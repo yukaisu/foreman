@@ -6,6 +6,8 @@ publish = false
 build = "build.rs"
 
 # 每加一個外部套件，先在 deps-allowlist.toml 寫理由；不在清單上的建不起來（build.rs 擋）。
+# 版本只寫到開工當天的小版號，實際用哪一版以 Cargo.lock 為準（建置都帶 --locked）。
+# 要跨大版號升級時再改這裡的數字，同一次把壞掉的地方修完。
 [dev-dependencies]
 toml = "1.2"
 

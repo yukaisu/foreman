@@ -15,9 +15,12 @@ jobs:
     timeout-minutes: 15 # 正常約 3 分鐘；卡住時不要吃到預設的 6 小時
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # 機器自帶 rustup；第一次叫 cargo 時它會照 rust-toolchain.toml 裝對的版本。
+      # 機器自帶 rustup；不帶參數的 toolchain install 會照 rust-toolchain.toml 裝對的版本。
+      # 不靠「第一次叫 cargo 時自動裝」：rustup 已經把那個行為標成之後會拿掉。
       - name: 裝編譯器
-        run: cargo --version
+        run: |
+          rustup toolchain install
+          cargo --version
       - name: 排版
         run: cargo fmt --check
       # 下面三步前面紅了也照跑，一輪就看到全部問題。
