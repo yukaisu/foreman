@@ -357,7 +357,7 @@ fn join(prefix: &str, key: &str) -> String {
 struct Outline {
     /// 表裡寫的 id 原文，只給問題那一行顯示用；沒寫或不是字串就是空的。
     label: String,
-    /// 合格的名字才有值。
+    /// 不是空白的字串就有值，名字合不合格不管：別處照抄同一個字去指它，要找得到。
     id: Option<String>,
     /// 四種之一才有值。
     kind: Option<String>,
@@ -374,11 +374,16 @@ impl Outline {
         };
         let label = text("id").unwrap_or_default();
         Outline {
-            id: Some(label.clone()).filter(|id| !id.trim().is_empty() && is_name(id)),
+            id: Some(label.clone()).filter(|id| !id.trim().is_empty()),
             label,
             kind: text("kind").filter(|k| KINDS.iter().any(|(name, _)| name == k)),
             sets: step.get("sets").map_or(Some(Vec::new()), names),
         }
+    }
+
+    /// id 壞了：沒寫、不是字串、只有空白，或名字不合格。這一格自己會報。
+    fn id_broken(&self) -> bool {
+        self.id.as_deref().is_none_or(|id| !is_name(id))
     }
 }
 
@@ -413,14 +418,20 @@ impl Checker<'_> {
         });
     }
 
-    /// 前 `upto` 格裡有沒有 id 讀不出來的格子。
-    /// 指到別格的欄位找不到那一格時先問這個：要找的可能就是那一格（它自己已經報了 id 的問題），
-    /// 是的話不再報一筆「表裡沒有這一格」。只看「可能被指到」的範圍，別處的格子讀不出來不影響。
-    fn id_unreadable_before(&self, upto: usize) -> bool {
-        self.outline.iter().take(upto).any(|o| o.id.is_none())
+    /// 前 `upto` 格裡有沒有 id 壞了的格子。
+    ///
+    /// 指到別格的四個欄位（`back_to`、`reject_to`、`from`、`set_by`）照同一條規則查：
+    /// 1. 先用 `find` 照表裡寫的原文找。找得到（就算那一格的名字不合格）就照常查位置、種類、`sets`。
+    /// 2. 找不到時，「可能被指到的範圍」裡有格子的 id 壞了，就不報「表裡沒有這一格」：
+    ///    要找的可能就是那一格，它自己已經報了 id 的問題。範圍裡沒有壞的才報。
+    ///
+    /// 範圍：`back_to` 看到自己為止，`reject_to` 與 `from` 看前面的格，`set_by` 看可能是程式格子的。
+    /// 範圍外的格子壞了不影響。
+    fn broken_id_before(&self, upto: usize) -> bool {
+        self.outline.iter().take(upto).any(Outline::id_broken)
     }
 
-    /// 第一個叫這個 id 的格子在第幾格（從 0 算）。
+    /// 第一個 id 原文是這個字的格子在第幾格（從 0 算）。
     fn find(&self, id: &str) -> Option<usize> {
         self.outline
             .iter()
@@ -549,14 +560,14 @@ impl Checker<'_> {
                 (None, false)
             }
             (false, Some(step)) => {
-                // 那一格的 id、kind 或 sets 讀不出來時這裡判不了、也不報：那一格自己會報。
+                // 那一格的 kind 或 sets 讀不出來時這裡判不了、也不報：那一格自己會報。
                 let setter = self.find(&step).and_then(|i| self.outline.get(i));
                 let setter = setter.map(|o| (o.kind.as_deref(), o.sets.as_deref()));
                 let lists = |sets: &[String]| sets.iter().any(|s| s == name);
                 let why = match setter {
-                    // id 讀不出來、又可能是程式格子的那一格，可能就是它要指的。
+                    // id 壞了、又可能是程式格子的那一格，可能就是它要指的。
                     None if !self.outline.iter().any(|o| {
-                        o.id.is_none() && o.kind.as_deref().is_none_or(|k| k == "program")
+                        o.id_broken() && o.kind.as_deref().is_none_or(|k| k == "program")
                     }) =>
                     {
                         Some(format!("set_by 寫 \"{step}\"，表裡沒有這一格"))
@@ -766,7 +777,7 @@ impl Checker<'_> {
             let field = "on_fail.back_to";
             match self.find(target) {
                 // 只能退回自己或前面的格，所以只看到這一格為止。
-                None if !self.id_unreadable_before(i + 1) => self.add(
+                None if !self.broken_id_before(i + 1) => self.add(
                     BackToUnknown,
                     field,
                     format!("{field} 寫 \"{target}\"，表裡沒有這一格"),
@@ -859,7 +870,7 @@ impl Checker<'_> {
         let reject_to = self.string(t, "", "reject_to", false);
         if let Some(target) = &reject_to {
             match self.find(target) {
-                None if !self.id_unreadable_before(i) => self.add(
+                None if !self.broken_id_before(i) => self.add(
                     RejectToUnknown,
                     "reject_to",
                     format!("reject_to 寫 \"{target}\"，表裡沒有這一格"),
@@ -884,7 +895,7 @@ impl Checker<'_> {
             .find(&from)
             .and_then(|at| Some((at, self.outline.get(at)?)))
         {
-            None if !self.id_unreadable_before(i) => Some("表裡沒有這一格"),
+            None if !self.broken_id_before(i) => Some("表裡沒有這一格"),
             Some((at, _)) if at >= i => Some("它不在這一格前面"),
             Some((_, o)) if o.kind.as_deref() == Some("gate") => {
                 Some("它是等你的格子，交不出子工作清單")

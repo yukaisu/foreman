@@ -1,7 +1,8 @@
 //! 步驟表的查錯規則：每一種查得出的錯，各有一份只錯那一處的表。
 //!
 //! 邊界：輸入全是寫在這裡的假表，直接餵給 `parse_with_files`；「檔案在不在」用一個假的回答
-//! （路徑以 `missing` 開頭的算不在），沒有真的讀檔。驗的是問題的代號與是哪一格，不比訊息的字。
+//! （路徑以 `missing` 開頭的算不在），沒有真的讀檔。驗的是問題的代號與是哪一格，不比訊息的字；
+//! 只有事實來源不對那幾種共用一個代號，另有一支比訊息裡的關鍵字。
 //! 保護不到：`foreman table check` 印出來的樣子與結束碼（`crates/foreman/tests/cli_table.rs`）、
 //! 範例表本身合不合格（`examples.rs`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -77,6 +78,7 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
         (t(&format!("[[step]]\nid = 3\nkind = \"gate\"\ntitle = \"x\"\n{A}on_fail = {{ back_to = \"g\", max = 1 }}\n")), BadValue, Some(1)),
         (t(&format!("[[step]]\nid = \"\"\nkind = \"gate\"\ntitle = \"x\"\n{A}on_fail = {{ back_to = \"g\", max = 1 }}\n")), BadValue, Some(1)),
         (t("[[step]]\nid = \"Plan\"\nkind = \"ai\"\nprompt = \"a.md\"\non_fail = { back_to = \"plan\", max = 1 }\n"), BadName, Some(1)),
+        (t(&format!("{N}[[step]]\nid = \"P\"\nkind = \"program\"\naction = \"fake-facts\"\nsets = [\"n\"]\n")), BadName, Some(1)),
         (t(&format!("[[step]]\nkind = \"ai\"\nprompt = \"a.md\"\n{G}reject_to = \"a\"\n")), MissingField, Some(1)),
         (t("[[step]]\nkind = \"ai\"\nprompt = \"a.md\"\n[[step]]\nid = \"c\"\nkind = \"children\"\nfrom = \"a\"\n"), MissingField, Some(1)),
         (t("[[step]]\nid = \"g\"\nkind = \"gate\"\ntitle = \" \"\n"), BadValue, Some(1)),
@@ -178,6 +180,10 @@ fn a_broken_step_does_not_hide_unrelated_problems() {
         format!("{A}when = [{{ fact = \"{fact}\", op = \"gt\", value = {value} }}]\n")
     };
     let no_id = "[[step]]\nkind = \"gate\"\ntitle = \"x\"\n";
+    // 名字不合格（大寫）的格子；別處照抄同一個字去指它。
+    let named = |id: &str, rest: &str| format!("[[step]]\nid = \"{id}\"\n{rest}");
+    let later = named("Later", "kind = \"ai\"\nprompt = \"a.md\"\n");
+    let n_by_plan = "[facts.n]\ntype = \"int\"\nset_by = \"Plan\"\n";
     let cases = [
         // 缺 id 的格子在後面，不可能是 back_to、reject_to、from 要指的那一格。
         (
@@ -225,6 +231,42 @@ fn a_broken_step_does_not_hide_unrelated_problems() {
                 (UnknownKind, Some(2)),
             ],
         ),
+        // 格子的名字不合格，別處照抄同一個字去指它：照樣找得到那一格，位置、種類、sets 照查。
+        (
+            t(&format!(
+                "{}[[step]]\nid = \"c\"\nkind = \"children\"\nfrom = \"Plan\"\n",
+                named("Plan", "kind = \"gate\"\ntitle = \"x\"\n")
+            )),
+            vec![(BadName, Some(1)), (ChildrenFromInvalid, Some(2))],
+        ),
+        (
+            t(&format!("{G}reject_to = \"Later\"\n{later}")),
+            vec![(RejectToNotEarlier, Some(1)), (BadName, Some(2))],
+        ),
+        (
+            t(&format!(
+                "{A}on_fail = {{ back_to = \"Later\", max = 1 }}\n{later}"
+            )),
+            vec![(BackToLater, Some(1)), (BadName, Some(2))],
+        ),
+        (
+            t(&format!(
+                "{n_by_plan}{}",
+                named("Plan", "kind = \"program\"\naction = \"fake-facts\"\n")
+            )),
+            vec![(FactSourceInvalid, None), (BadName, Some(1))],
+        ),
+        (
+            t(&format!(
+                "{n_by_plan}{}{}",
+                gt("n", "50"),
+                named(
+                    "Plan",
+                    "kind = \"program\"\naction = \"fake-facts\"\nsets = [\"n\"]\n"
+                )
+            )),
+            vec![(FactNotYetKnown, Some(1)), (BadName, Some(2))],
+        ),
     ];
     for (text, expected) in cases {
         let problems = check(&text).expect_err(&text);
@@ -233,6 +275,36 @@ fn a_broken_step_does_not_hide_unrelated_problems() {
             .map(|p| (p.code, p.step.as_ref().map(|s| s.0)))
             .collect();
         assert_eq!(found, expected, "{text}\n{problems:#?}");
+    }
+}
+
+#[test]
+fn set_by_problem_says_which_rule_was_broken() {
+    // 來源不對的幾種情況共用同一個代號，只有訊息分得出是哪一種，所以這裡比訊息裡的那幾個字。
+    let by = |step: &str| format!("[facts.n]\ntype = \"int\"\nset_by = \"{step}\"\n");
+    let gate = "[[step]]\nid = \"Plan\"\nkind = \"gate\"\ntitle = \"x\"\n";
+    let cases = [
+        (t(&format!("{}{A}", by("nowhere"))), "表裡沒有這一格"),
+        (t(&format!("{}{A}", by("a"))), "不是程式格子"),
+        // 那一格的名字不合格，照抄同一個字去指它：說的還是「不是程式格子」，不是「沒有這一格」。
+        (t(&format!("{}{gate}", by("Plan"))), "不是程式格子"),
+        (
+            t(&format!(
+                "{}[[step]]\nid = \"p\"\nkind = \"program\"\naction = \"fake-facts\"\n",
+                by("p")
+            )),
+            "sets 沒列 n",
+        ),
+    ];
+    for (text, words) in cases {
+        let problems = check(&text).expect_err(&text);
+        let details: Vec<_> = problems
+            .iter()
+            .filter(|p| p.code == FactSourceInvalid)
+            .map(|p| p.detail.as_str())
+            .collect();
+        assert_eq!(details.len(), 1, "{text}\n{problems:#?}");
+        assert!(details[0].contains(words), "{text}\n{problems:#?}");
     }
 }
 
