@@ -1,0 +1,28 @@
+use std::process::ExitCode;
+
+const USAGE: &str = "用法：
+  foreman table check <步驟表.toml>   查一份步驟表合不合格，合格就列出每一格
+  foreman --version";
+
+// 子指令還很少，參數自己讀，不為了它加一個套件；指令變多時再換。
+fn main() -> ExitCode {
+    // 不用 std::env::args：參數不是 UTF-8 時它會直接 panic。子指令用轉成文字的那份比對，
+    // 檔名用原本的那份傳下去（檔名不一定是 UTF-8）。
+    let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let args: Vec<String> = raw
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        ["--version"] | ["-V"] => {
+            foreman::cmd_table::say(concat!("foreman ", env!("CARGO_PKG_VERSION")));
+            ExitCode::SUCCESS
+        }
+        ["table", "check", _] => ExitCode::from(foreman::cmd_table::run_check(raw[2].as_ref())),
+        _ => {
+            eprintln!("{USAGE}");
+            ExitCode::from(2)
+        }
+    }
+}

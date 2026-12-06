@@ -1,0 +1,39 @@
+name: ci
+
+# PR 分支的 push 不另外跑：開著 PR 時 pull_request 已經會跑，兩個都開分鐘數加倍。
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read # 只需要把程式碼抓下來
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    # 正常約半分鐘（第一次跑 32 秒）；設 15 是卡住時不要吃到預設的 6 小時。
+    # 正常跑到超過 5 分鐘時先加快取，還是會碰到 15 再調高。
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # 後面的步驟會跑 repo 裡的建置腳本，不把權杖留在工作資料夾
+      # 機器自帶 rustup；不帶參數的 toolchain install 會照 rust-toolchain.toml 裝對的版本。
+      # 不靠「第一次叫 cargo 時自動裝」：rustup 已經把那個行為標成之後會拿掉。
+      - name: 裝編譯器
+        run: |
+          rustup toolchain install
+          cargo --version
+      - name: 排版
+        run: cargo fmt --all --check
+      # 下面三步前面紅了也照跑，一輪就看到全部問題。
+      - name: clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: 測試
+        if: ${{ !cancelled() }}
+        run: cargo test --workspace --locked
+      - name: 控制程式行數
+        if: ${{ !cancelled() }}
+        run: bash scripts/control-lines.sh

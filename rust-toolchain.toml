@@ -1,0 +1,6 @@
+# 釘住編譯器版本：本機和 GitHub 自動檢查用同一版，clippy 不會因為新版多了規則突然轉紅。
+# 1.100.1 是 2026-12-06 當天的 stable。要升級就改這個數字，同一次把新版 clippy 挑出的問題修掉。
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

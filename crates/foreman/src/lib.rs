@@ -1,0 +1,6 @@
+//! foreman：常駐的開發流程控制程式（執行檔這一半；只看輸入算答案的部分在 foreman-core）。
+//!
+//! `src/` 裡不寫測試（測試一律放 `tests/`），各 crate `src/` 的行數就是控制程式本身的行數，
+//! 由 `scripts/control-lines.sh` 計算、`tests/src_has_no_inline_tests.rs` 守。
+
+pub mod cmd_table;
