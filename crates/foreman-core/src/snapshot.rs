@@ -9,14 +9,20 @@
 //!   代價是意思一樣、寫法不同（多寫一個值本來就是預設的欄位）的兩份表，指紋不同。
 //! - 指紋是 `body` 那串位元組的 SHA-256。讀回時拿存下來的位元組直接算，不讀進來重排一次再算，
 //!   所以之後換 JSON 套件的版本，舊工作的指紋不會全部對不上。
+//! - 讀回時先看凍結的格式號、再比指紋：之後的新格式可能換指紋的算法，舊程式遇到它該說
+//!   「不認得這一版」，不是「被動過」。
+//! - 讀回時，裡面那份表用現在這一版程式的查表規則重查一次，不信「當初查過」：程式只認查表那一段
+//!   做出來的表。代價：同一個格式號的規則改嚴之後，已凍結的舊表會讀不回來（回 `BadTable`）。
+//! - `files` 裡多了表沒用到的檔不擋，讀回時直接不帶：凍結不會寫出這種內容，指紋又對，
+//!   只可能是別的程式寫的，沒用到的檔也不會被拿去用。
 //! - 指紋不是簽章：能同時改內容與指紋的人，改完照樣對得上。它防的是壞掉與不小心改到，不防有心人。
 //! - 檔案內容原樣收：不動換行、不去掉結尾空白；空檔收成空字串；不設大小上限。
 
-use crate::table::{self, Problem, ProblemCode, ReadFile, Table};
+use crate::table::{self, FileError, Problem, ProblemCode, ReadFile, Table};
 use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::fmt::Write;
+use std::fmt::{self, Write};
 use toml::Value as Raw;
 
 /// 凍結自己的格式號，管 `body` 那一行 JSON 的寫法；跟步驟表的 `format`（管表有哪些欄位）是兩回事。
@@ -36,6 +42,47 @@ pub struct Snapshot {
 pub struct Frozen {
     pub table: Table,
     pub files: BTreeMap<String, String>,
+}
+
+/// 讀不回來的五種原因，照 `thaw` 判斷的先後排。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThawError {
+    /// 內容讀到一半就沒了：存到一半、後面被截掉；極少數是中間壞掉、剛好壞成讀不完的樣子。
+    Truncated,
+    /// 凍結的格式號不是這支程式讀得懂的。
+    UnknownFormat { found: i64 },
+    /// 對內容重算的指紋跟當初存的不一樣：存下來之後壞了或被動過。
+    FingerprintMismatch { stored: String, actual: String },
+    /// 指紋對、格式號也對，內容卻不是凍結會寫出來的樣子；只有不是這支程式寫的才會這樣。
+    Malformed { detail: String },
+    /// 裡面那份表過不了現在的查表（表的格式號是不認得的版本、或程式改版後規則變嚴）。
+    BadTable(Vec<Problem>),
+}
+
+impl fmt::Display for ThawError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ThawError::Truncated => write!(f, "凍結的內容不完整（被截斷或壞掉）"),
+            ThawError::UnknownFormat { found } => write!(
+                f,
+                "凍結的格式號是 {found}，這支程式只讀得懂 {SNAPSHOT_FORMAT}"
+            ),
+            ThawError::FingerprintMismatch { stored, actual } => write!(
+                f,
+                "凍結的內容跟指紋對不上（存下來之後壞了或被動過）：存的是 {stored}，現在算出來是 {actual}"
+            ),
+            ThawError::Malformed { detail } => {
+                write!(f, "凍結的內容不是這支程式寫的樣子：{detail}")
+            }
+            ThawError::BadTable(problems) => {
+                write!(f, "凍結的那份表過不了現在的查表，{} 處：", problems.len())?;
+                for problem in problems {
+                    write!(f, "\n- {problem}")?;
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
 /// 一串位元組的 SHA-256，寫成 64 個小寫十六進位字。
@@ -80,6 +127,70 @@ pub fn freeze(text: &str, read: ReadFile) -> Result<(Snapshot, Frozen), Vec<Prob
     Ok((snapshot, Frozen { table, files }))
 }
 
+/// 讀回一份凍結的內容。`stored` 是當初存的指紋，`body` 是當初存的位元組。
+/// 吃位元組不吃文字：截斷切在一個中文字中間時，才不會先卡在「不是合法文字」。
+/// 判斷照下面的順序，先中哪一種就回哪一種（順序的理由見檔頭）。
+pub fn thaw(stored: &str, body: &[u8]) -> Result<Frozen, ThawError> {
+    let malformed = |detail: &str| ThawError::Malformed {
+        detail: detail.to_string(),
+    };
+    // 1. 讀到一半就沒了 → 截斷。拿掉它，截斷的內容會被當成「對不上」。
+    let parsed = serde_json::from_slice::<Json>(body);
+    if parsed.as_ref().is_err_and(serde_json::Error::is_eof) {
+        return Err(ThawError::Truncated);
+    }
+    // 2. 凍結的格式號是整數、但不是這一版 → 不認得的格式，先於比指紋。
+    let format = parsed
+        .as_ref()
+        .ok()
+        .and_then(|j| j.get("snapshot"))
+        .and_then(Json::as_i64);
+    if let Some(found) = format.filter(|n| *n != SNAPSHOT_FORMAT) {
+        return Err(ThawError::UnknownFormat { found });
+    }
+    // 3. 「內容被動過讀得出來」靠這一段；拿掉它 tests/snapshot.rs「對不上」那支會紅。
+    let actual = fingerprint(body);
+    if actual != stored {
+        return Err(ThawError::FingerprintMismatch {
+            stored: stored.to_string(),
+            actual,
+        });
+    }
+    // 4. 其餘不是凍結會寫出來的樣子 → 內容不對。
+    let top = parsed.map_err(|e| malformed(&format!("不是 JSON：{e}")))?;
+    let Json::Object(top) = top else {
+        return Err(malformed("最外層不是一組「欄位: 值」"));
+    };
+    let three = ["files", "snapshot", "table"];
+    if top.len() != three.len() || !top.keys().all(|k| three.contains(&k.as_str())) {
+        return Err(malformed("最外層要剛好是 files、snapshot、table 三個欄位"));
+    }
+    if format.is_none() {
+        return Err(malformed("snapshot 不是整數"));
+    }
+    let Some(Json::Object(raw_files)) = top.get("files") else {
+        return Err(malformed("files 不是一組「路徑: 內容」"));
+    };
+    let mut files = BTreeMap::new();
+    for (path, content) in raw_files {
+        let content = content
+            .as_str()
+            .ok_or_else(|| malformed(&format!("files 裡 {path} 的內容不是文字")))?;
+        files.insert(path.clone(), content.to_string());
+    }
+    let Some(raw_table) = top.get("table") else {
+        return Err(malformed("少了 table"));
+    };
+    let Raw::Table(root) = from_json(raw_table).map_err(|d| malformed(&d))? else {
+        return Err(malformed("table 不是一組「欄位: 值」"));
+    };
+    // 5. 用現在的查表重查一次；檔由 files 回答。
+    let read = |rel: &str| files.get(rel).cloned().ok_or(FileError::Missing);
+    let (table, used) = table::check(&root, &read).map_err(ThawError::BadTable)?;
+    // 6. 都過。只帶表用到的檔。
+    Ok(Frozen { table, files: used })
+}
+
 /// 表合格之後裡面只會有字串、整數、布林、清單、表五種；遇到別的（小數、日期）回錯誤，不 panic。
 /// 那些值過不了查表，所以這條錯誤的路照理走不到，沒有測試。
 fn to_json(v: &Raw) -> Result<Json, String> {
@@ -101,5 +212,26 @@ fn to_json(v: &Raw) -> Result<Json, String> {
             Json::Object(map)
         }
         other => return Err(format!("表裡有不該出現的值 {other}")),
+    })
+}
+
+/// `to_json` 的反方向。凍結只會寫出字串、整數、布林、清單、表；遇到空值或不是整數的數字回錯誤。
+fn from_json(v: &Json) -> Result<Raw, String> {
+    Ok(match v {
+        Json::String(s) => Raw::String(s.clone()),
+        Json::Bool(b) => Raw::Boolean(*b),
+        Json::Number(n) => Raw::Integer(
+            n.as_i64()
+                .ok_or_else(|| format!("table 裡的 {n} 不是整數"))?,
+        ),
+        Json::Array(items) => Raw::Array(items.iter().map(from_json).collect::<Result<_, _>>()?),
+        Json::Object(map) => {
+            let mut t = toml::Table::new();
+            for (key, value) in map {
+                t.insert(key.clone(), from_json(value)?);
+            }
+            Raw::Table(t)
+        }
+        Json::Null => return Err("table 裡有空值（null）".to_string()),
     })
 }

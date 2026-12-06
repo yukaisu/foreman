@@ -1,4 +1,5 @@
-//! 凍結：一份表連同它用到的檔收成一份帶指紋的內容，指紋只跟「寫了什麼」有關。
+//! 凍結與讀回：一份表連同它用到的檔收成一份帶指紋的內容，指紋只跟「寫了什麼」有關；
+//! 讀回時內容不完整、格式號不認得、被動過、不是凍結寫的樣子、表過不了現在的查表，各回各的錯。
 //!
 //! 邊界：輸入是寫在這裡的小表與假的讀檔函式；另有一支讀 repo 裡真的兩份範例表。
 //! 驗錯誤用型別（比列舉），不比訊息的字。
@@ -6,8 +7,8 @@
 //! 真的讀檔、連結指到外面（`read_under`，同樣在 `cli_table.rs`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use foreman_core::snapshot::{Frozen, Snapshot, freeze};
-use foreman_core::table::{Body, FileError, ProblemCode, parse_with_files};
+use foreman_core::snapshot::{Frozen, Snapshot, ThawError, fingerprint, freeze, thaw};
+use foreman_core::table::{Body, FileError, ProblemCode, Table, parse_with_files};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -251,5 +252,192 @@ fn both_examples_freeze_and_count_each_file_once() {
             freeze(&text, &read).unwrap().0,
             "{name}：兩次凍結不一樣"
         );
+    }
+}
+
+// ───────────── 讀回 ─────────────
+
+fn small() -> (Snapshot, Frozen) {
+    freeze_with(SMALL, &files(PROMPT, SCRIPT))
+}
+
+/// 把內容換掉一段後重算指紋，回（指紋, 內容）：模擬「指紋是照這份內容算的」。
+fn rewritten(body: &str, from: &str, to: &str) -> (String, String) {
+    let body = swap(body, from, to);
+    (fingerprint(body.as_bytes()), body)
+}
+
+fn kind(result: &Result<Frozen, ThawError>) -> &'static str {
+    match result {
+        Ok(_) => "讀得回來",
+        Err(ThawError::Truncated) => "截斷",
+        Err(ThawError::UnknownFormat { .. }) => "不認得的格式",
+        Err(ThawError::FingerprintMismatch { .. }) => "對不上",
+        Err(ThawError::Malformed { .. }) => "內容不對",
+        Err(ThawError::BadTable(_)) => "表不合格",
+    }
+}
+
+#[test]
+fn cut_anywhere_is_truncated() {
+    let (snapshot, _) = small();
+    let body = snapshot.body.as_bytes();
+    // 每一個位元組位置都截一次，包含切在中文字中間的位置。
+    for cut in 0..body.len() {
+        let result = thaw(&snapshot.fingerprint, &body[..cut]);
+        assert_eq!(result, Err(ThawError::Truncated), "截在第 {cut} 個位元組");
+    }
+    println!("截斷：試了 {} 個位置", body.len());
+    assert!(!body.is_empty());
+}
+
+#[test]
+fn unknown_snapshot_format_is_named_before_the_fingerprint_is_checked() {
+    let (snapshot, _) = small();
+    let (recomputed, body) = rewritten(&snapshot.body, "\"snapshot\":1", "\"snapshot\":2");
+    for stored in [&snapshot.fingerprint, &recomputed] {
+        let result = thaw(stored, body.as_bytes());
+        assert_eq!(result, Err(ThawError::UnknownFormat { found: 2 }));
+    }
+}
+
+#[test]
+fn a_changed_character_is_a_fingerprint_mismatch() {
+    let (snapshot, _) = small();
+    // 換一個字、長度不變。
+    let body = swap(&snapshot.body, "請做這件事", "請做那件事");
+    assert_eq!(body.len(), snapshot.body.len());
+    match thaw(&snapshot.fingerprint, body.as_bytes()) {
+        Err(ThawError::FingerprintMismatch { stored, actual }) => {
+            assert_eq!(stored, snapshot.fingerprint);
+            assert_ne!(stored, actual);
+            assert_eq!(actual, fingerprint(body.as_bytes()));
+        }
+        other => panic!("該是對不上：{other:?}"),
+    }
+}
+
+#[test]
+fn no_single_flipped_bit_reads_back() {
+    let (snapshot, _) = small();
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for i in 0..snapshot.body.len() {
+        let mut body = snapshot.body.as_bytes().to_vec();
+        body[i] ^= 0x01;
+        let result = thaw(&snapshot.fingerprint, &body);
+        assert!(result.is_err(), "第 {i} 個位元組改壞了還讀得回來");
+        *counts.entry(kind(&result)).or_default() += 1;
+    }
+    println!(
+        "逐位元組改壞：試了 {} 個位元組，{counts:?}",
+        snapshot.body.len()
+    );
+}
+
+#[test]
+fn content_not_shaped_like_a_snapshot_is_malformed_even_with_a_matching_fingerprint() {
+    let (snapshot, _) = small();
+    let body = &snapshot.body;
+    let three =
+        |files: &str, table: &str| format!(r#"{{"files":{files},"snapshot":1,"table":{table}}}"#);
+    // 每一列：怎麼不對、內容（指紋都照這份內容重算）。
+    let cases = [
+        ("不是 JSON", "[1,]".to_string()),
+        ("最外層不是一組欄位", "[1]".to_string()),
+        ("少了 files 與 table", r#"{"snapshot":1}"#.to_string()),
+        (
+            "多一個不認得的最外層欄位",
+            swap(body, "{\"files\"", "{\"extra\":1,\"files\""),
+        ),
+        (
+            "snapshot 不是整數",
+            swap(body, "\"snapshot\":1", "\"snapshot\":\"1\""),
+        ),
+        ("files 不是一組", three("[]", r#"{"format":1}"#)),
+        (
+            "files 的值是數字",
+            swap(body, "\"c.sh\":\"#!/bin/sh\\nexit 0\\n\"", "\"c.sh\":3"),
+        ),
+        ("table 不是一組", three("{}", "3")),
+        (
+            "table 裡有 null",
+            swap(body, "\"title\":\"小表\"", "\"title\":null"),
+        ),
+        ("table 裡有小數", swap(body, "\"value\":3", "\"value\":1.5")),
+    ];
+    for (what, body) in cases {
+        let result = thaw(&fingerprint(body.as_bytes()), body.as_bytes());
+        assert!(
+            matches!(result, Err(ThawError::Malformed { .. })),
+            "{what}：{result:?}"
+        );
+    }
+}
+
+#[test]
+fn a_table_the_current_check_rejects_does_not_read_back() {
+    let (snapshot, _) = small();
+    let (stored, body) = rewritten(&snapshot.body, "\"format\":1", "\"format\":2");
+    match thaw(&stored, body.as_bytes()) {
+        Err(ThawError::BadTable(problems)) => {
+            let codes: Vec<ProblemCode> = problems.iter().map(|p| p.code).collect();
+            assert_eq!(codes, [ProblemCode::UnsupportedFormat]);
+        }
+        other => panic!("表的格式是下一版，該是表不合格：{other:?}"),
+    }
+    let (stored, body) = rewritten(&snapshot.body, ",\"p/a.md\":", ",\"q/a.md\":");
+    match thaw(&stored, body.as_bytes()) {
+        Err(ThawError::BadTable(problems)) => {
+            let codes: Vec<ProblemCode> = problems.iter().map(|p| p.code).collect();
+            assert_eq!(codes, [ProblemCode::MissingFile]);
+        }
+        other => panic!("少了一個檔，該是表不合格：{other:?}"),
+    }
+}
+
+#[test]
+fn files_the_table_does_not_use_are_left_out_when_read_back() {
+    let (snapshot, frozen) = small();
+    let (stored, body) = rewritten(
+        &snapshot.body,
+        "{\"files\":{",
+        "{\"files\":{\"extra.md\":\"x\",",
+    );
+    assert_eq!(thaw(&stored, body.as_bytes()), Ok(frozen));
+}
+
+#[test]
+fn freeze_then_thaw_gives_back_exactly_what_was_frozen() {
+    let odd = "引號 \" 單引號 ' 反斜線 \\ 換行\n tab\t 表情 🙂 控制字 \u{1} 結尾空白  \n";
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/tables");
+    let from_disk =
+        |rel: &str| std::fs::read_to_string(dir.join(rel)).map_err(|_| FileError::Missing);
+    let mut cases: Vec<(String, Table, Snapshot, Frozen)> = Vec::new();
+    for (what, prompt) in [
+        ("小表", PROMPT),
+        ("怪字元的提示詞", odd),
+        ("空的提示詞", ""),
+    ] {
+        let (snapshot, frozen) = freeze_with(SMALL, &files(prompt, SCRIPT));
+        let read = |rel: &str| {
+            files(prompt, SCRIPT)
+                .get(rel)
+                .cloned()
+                .ok_or(FileError::Missing)
+        };
+        let direct = parse_with_files(SMALL, &read).unwrap();
+        cases.push((what.to_string(), direct, snapshot, frozen));
+    }
+    for name in ["code-change.toml", "umbrella.toml"] {
+        let text = std::fs::read_to_string(dir.join(name)).unwrap();
+        let (snapshot, frozen) = freeze(&text, &from_disk).unwrap();
+        let direct = parse_with_files(&text, &from_disk).unwrap();
+        cases.push((name.to_string(), direct, snapshot, frozen));
+    }
+    for (what, direct, snapshot, frozen) in cases {
+        let back = thaw(&snapshot.fingerprint, snapshot.body.as_bytes());
+        assert_eq!(back.as_ref(), Ok(&frozen), "{what}");
+        // 讀回的表、凍結當下的表、直接讀原檔的表三者相等。
+        assert_eq!(frozen.table, direct, "{what}");
     }
 }
