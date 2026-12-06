@@ -50,6 +50,9 @@ fn offence_recognises_what_it_guards() {
         ("#[cfg(all(unix, test))]", true),
         ("#[cfg(any(feature = \"x\", test))]", true),
         ("#[cfg(not(test))]", false),
+        // 整個字是 test 才算；testing 這種只是字裡面有 test 的不算。
+        ("#[cfg(testing)]", false),
+        ("#[cfg(feature = \"testing\")]", false),
         ("const TAG: &str = \"[latest]\";", false),
         ("// see [contest]", false),
         ("let cfg = run(testing);", false),
