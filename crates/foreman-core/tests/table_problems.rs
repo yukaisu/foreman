@@ -231,6 +231,24 @@ fn a_broken_step_does_not_hide_unrelated_problems() {
                 (UnknownKind, Some(2)),
             ],
         ),
+        // 沒寫 id、kind 也讀不出來的格子可能就是 set_by 要指的程式格子：宣告那邊不多報。
+        (
+            t(&format!(
+                "{N}[[step]]\nkind = \"programm\"\naction = \"fake-facts\"\nsets = [\"n\"]\n"
+            )),
+            vec![(MissingField, Some(1)), (UnknownKind, Some(1))],
+        ),
+        // 自己那一格沒寫 id：reject_to、from 只能指前面的格，不可能是指自己，找不到照樣報。
+        (
+            t("[[step]]\nkind = \"gate\"\ntitle = \"x\"\nreject_to = \"nowhere\"\n"),
+            vec![(MissingField, Some(1)), (RejectToUnknown, Some(1))],
+        ),
+        (
+            t(&format!(
+                "{A}[[step]]\nkind = \"children\"\nfrom = \"zzz\"\n"
+            )),
+            vec![(MissingField, Some(2)), (ChildrenFromInvalid, Some(2))],
+        ),
         // 格子的名字不合格，別處照抄同一個字去指它：照樣找得到那一格，位置、種類、sets 照查。
         (
             t(&format!(
