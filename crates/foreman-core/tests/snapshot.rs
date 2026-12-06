@@ -4,7 +4,9 @@
 //! 邊界：輸入是寫在這裡的小表與假的讀檔函式；另有一支讀 repo 裡真的兩份範例表。
 //! 驗錯誤用型別（比列舉），不比訊息的字。
 //! 保護不到：`foreman table check` 印出來的那一行（`crates/foreman/tests/cli_table.rs`）；
-//! 真的讀檔、連結指到外面（`read_under`，同樣在 `cli_table.rs`）。
+//! 真的讀檔、連結指到外面（`read_under`，同樣在 `cli_table.rs`）；
+//! `to_json` 遇到小數、日期的那條錯誤路徑（那些值過不了查表，走不到）；
+//! 凍結時自己排序鍵的那幾行（現在的設定下兩個套件本來就照鍵排，拿掉不會紅，防的是之後打開 preserve_order）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman_core::snapshot::{Frozen, Snapshot, ThawError, fingerprint, freeze, thaw};
@@ -85,6 +87,7 @@ fn small_table_has_the_fingerprint_computed_outside_this_program() {
 fn fingerprint_changes_with_anything_that_is_written() {
     let original = freeze_with(SMALL, &files(PROMPT, SCRIPT)).0.fingerprint;
     const STEP_A: &str = "[[step]]\nkind = \"ai\"\nid = \"a\"\nprompt = \"p/a.md\"\n\n";
+    let with_max = |max: u32| format!("id = \"p\"\non_fail = {{ back_to = \"a\", max = {max} }}\n");
     let step_d = "\n[[step]]\nid = \"d\"\nkind = \"gate\"\ntitle = \"再看\"\n";
     // 每一列：改了什麼、改過的表、改過的檔。
     let cases = [
@@ -99,6 +102,11 @@ fn fingerprint_changes_with_anything_that_is_written() {
             files(PROMPT, "#!/bin/sh\nexit 1\n"),
         ),
         (
+            "提示詞結尾多一個空白",
+            SMALL.to_string(),
+            files(&format!("{PROMPT} "), SCRIPT),
+        ),
+        (
             "某格的 title 改一個字",
             swap(SMALL, "核准", "核可"),
             files(PROMPT, SCRIPT),
@@ -109,6 +117,16 @@ fn fingerprint_changes_with_anything_that_is_written() {
             files(PROMPT, SCRIPT),
         ),
         ("多一格", format!("{SMALL}{step_d}"), files(PROMPT, SCRIPT)),
+        (
+            "on_fail 的 max 是 2",
+            swap(SMALL, "id = \"p\"\n", &with_max(2)),
+            files(PROMPT, SCRIPT),
+        ),
+        (
+            "on_fail 的 max 改成 3",
+            swap(SMALL, "id = \"p\"\n", &with_max(3)),
+            files(PROMPT, SCRIPT),
+        ),
         (
             "兩格對調",
             swap(
