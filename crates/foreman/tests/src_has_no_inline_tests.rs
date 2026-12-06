@@ -21,13 +21,46 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// 把一行裡「字串裡的字」與「`not(…)` 括號裡的字」換成空白，其餘照抄。
+/// 字串裡的是說明文字；`not(…)` 裡的是「不是這種情況才編」。
+/// `not(…)` 裡再包 `not(…)` 時，到最外層那個括號關起來為止整段拿掉（雙重否定不認）。
+fn outside_strings_and_not(line: &str) -> String {
+    let mut out = String::new();
+    let (mut in_str, mut escaped) = (false, false);
+    // `not_at`：最外層那個 `not(` 是在第幾層括號開的；`None` 是不在 `not(…)` 裡。
+    let (mut depth, mut not_at) = (0usize, None);
+    for c in line.chars() {
+        let hidden_before = in_str || not_at.is_some();
+        if in_str {
+            in_str = c != '"' || escaped;
+            escaped = c == '\\' && !escaped;
+        } else if c == '"' {
+            in_str = true;
+        } else if c == '(' {
+            if not_at.is_none() && out.trim_end().ends_with("not") {
+                not_at = Some(depth);
+            }
+            depth += 1;
+        } else if c == ')' {
+            depth = depth.saturating_sub(1);
+            if not_at == Some(depth) {
+                not_at = None;
+            }
+        }
+        let hidden = hidden_before || in_str || not_at.is_some();
+        out.push(if hidden { ' ' } else { c });
+    }
+    out
+}
+
 /// 這一行在 `src/` 裡不該出現的理由；沒問題就回 `None`。
 fn offence(line: &str) -> Option<&'static str> {
     // 測試：一行屬性（#[…] 或 #![…]）裡有 test 這個字——`#[test]`、`#[tokio::test]`、
-    // `#[cfg(test)]`、`#[cfg(all(unix, test))]` 都算；`not(test)` 是「不是測試時才編」，不算。
+    // `#[cfg(test)]`、`#[cfg(all(unix, test))]` 都算；字串裡的與 `not(…)` 裡的不算。
     let attr = line.trim_start().starts_with("#[") || line.trim_start().starts_with("#![");
-    let mut words = line.split(|c: char| !(c.is_alphanumeric() || c == '_'));
-    if attr && words.any(|w| w == "test") && !line.contains("not(test)") {
+    let counted = outside_strings_and_not(line);
+    let mut words = counted.split(|c: char| !(c.is_alphanumeric() || c == '_'));
+    if attr && words.any(|w| w == "test") {
         Some("測試要搬到 tests/")
     // 這兩個 lint 的名字在 src/ 裡沒有別的理由出現；allow、expect、拆成多行的寫法都會帶到它。
     } else if line.contains("unwrap_used") || line.contains("expect_used") {
@@ -53,6 +86,23 @@ fn offence_recognises_what_it_guards() {
         // 整個字是 test 才算；testing 這種只是字裡面有 test 的不算。
         ("#[cfg(testing)]", false),
         ("#[cfg(feature = \"testing\")]", false),
+        // 字串裡的 test 只是說明文字；not(…) 括號裡的是「不是測試時才編」。兩種都不算。
+        ("#[doc = \"runs the test suite\"]", false),
+        (
+            "#[expect(dead_code, reason = \"only the \\\"test\\\" harness calls it\")]",
+            false,
+        ),
+        // 套件自己取名叫 test 的 feature 也在字串裡，一樣不算（刻意的：認它就得認所有字串）。
+        ("#[cfg(feature = \"test\")]", false),
+        ("#[cfg(not(any(test, miri)))]", false),
+        ("#[cfg_attr(not(test), allow(dead_code))]", false),
+        ("#[cfg(all(not(test), unix))]", false),
+        // not(…) 裡面又有 not(…)：到最外層那個括號關起來為止都不算。
+        ("#[cfg(not(any(not(unix), test)))]", false),
+        // not(…) 外面另有 test 的照算。
+        ("#[cfg(any(test, not(test)))]", true),
+        ("#[cfg(any(not(unix), test))]", true),
+        ("#[cfg(all(feature = \"x\", test))]", true),
         ("const TAG: &str = \"[latest]\";", false),
         ("// see [contest]", false),
         ("let cfg = run(testing);", false),
