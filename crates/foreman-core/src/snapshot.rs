@@ -15,6 +15,8 @@
 //!   做出來的表。代價：同一個格式號的規則改嚴之後，已凍結的舊表會讀不回來（回 `BadTable`）。
 //! - `files` 裡多了表沒用到的檔不擋，讀回時直接不帶：凍結不會寫出這種內容，指紋又對，
 //!   只可能是別的程式寫的，沒用到的檔也不會被拿去用。
+//! - JSON 裡同一個鍵寫兩次不擋（後寫的蓋掉先寫的）：凍結不會寫出這種內容，指紋又對，
+//!   只可能是別的程式寫的；讀回的表照樣要過現在的查表。
 //! - 指紋不是簽章：能同時改內容與指紋的人，改完照樣對得上。它防的是壞掉與不小心改到，不防有心人。
 //! - 檔案內容原樣收：不動換行、不去掉結尾空白；空檔收成空字串；不設大小上限。
 
@@ -165,8 +167,10 @@ pub fn thaw(stored: &str, body: &[u8]) -> Result<Frozen, ThawError> {
     if top.len() != three.len() || !top.keys().all(|k| three.contains(&k.as_str())) {
         return Err(malformed("最外層要剛好是 files、snapshot、table 三個欄位"));
     }
-    if format.is_none() {
-        return Err(malformed("snapshot 不是整數"));
+    // 第 2 步只擋「是整數但不是這一版」；不是整數（字串、小數、超出範圍的大數）在這裡擋。
+    // 寫成「不等於這一版」而不只是「沒有值」：之後改了第 2 步，別的號碼也不會漏到後面。
+    if format != Some(SNAPSHOT_FORMAT) {
+        return Err(malformed("snapshot 不是凍結會寫出來的格式號（要是整數 1）"));
     }
     let Some(Json::Object(raw_files)) = top.get("files") else {
         return Err(malformed("files 不是一組「路徑: 內容」"));

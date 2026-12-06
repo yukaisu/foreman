@@ -343,7 +343,16 @@ fn no_single_flipped_bit_reads_back() {
         let mut body = snapshot.body.as_bytes().to_vec();
         body[i] ^= 0x01;
         let result = thaw(&snapshot.fingerprint, &body);
-        assert!(result.is_err(), "第 {i} 個位元組改壞了還讀得回來");
+        // 指紋要先於「內容不對」「表不合格」比：被動過的內容只能回這三種，不能回成別的。
+        assert!(
+            matches!(
+                result,
+                Err(ThawError::FingerprintMismatch { .. }
+                    | ThawError::Truncated
+                    | ThawError::UnknownFormat { .. })
+            ),
+            "第 {i} 個位元組改壞了：{result:?}"
+        );
         *counts.entry(kind(&result)).or_default() += 1;
     }
     println!(
@@ -389,6 +398,12 @@ fn content_not_shaped_like_a_snapshot_is_malformed_even_with_a_matching_fingerpr
             matches!(result, Err(ThawError::Malformed { .. })),
             "{what}：{result:?}"
         );
+        // 同一份內容帶當初的指紋（對不上）：要先回「對不上」，不是「內容不對」。
+        let result = thaw(&snapshot.fingerprint, body.as_bytes());
+        assert!(
+            matches!(result, Err(ThawError::FingerprintMismatch { .. })),
+            "{what}，指紋不對：{result:?}"
+        );
     }
 }
 
@@ -403,6 +418,12 @@ fn a_table_the_current_check_rejects_does_not_read_back() {
         }
         other => panic!("表的格式是下一版，該是表不合格：{other:?}"),
     }
+    // 同一份內容帶當初的指紋：要先回「對不上」，不是「表不合格」。
+    let result = thaw(&snapshot.fingerprint, body.as_bytes());
+    assert!(
+        matches!(result, Err(ThawError::FingerprintMismatch { .. })),
+        "{result:?}"
+    );
     let (stored, body) = rewritten(&snapshot.body, ",\"p/a.md\":", ",\"q/a.md\":");
     match thaw(&stored, body.as_bytes()) {
         Err(ThawError::BadTable(problems)) => {
