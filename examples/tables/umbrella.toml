@@ -19,7 +19,7 @@ reject_to = "breakdown"
 [[step]]
 id = "run-children"
 kind = "children"
-# children 必填。子工作清單取自前面哪一格交回的結果（不能是 gate）。
+# children 必填。子工作清單取自前面哪一格交回的結果（不能是 gate，也不能是另一個 children）。
 # 走到這一格時一次開好全部子工作，各走各的表，等它們都做完才往下；有子工作被取消就停下等你。
 from = "breakdown"
 

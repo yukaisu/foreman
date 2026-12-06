@@ -142,7 +142,7 @@ impl FactType {
 }
 
 impl Value {
-    fn ty(&self) -> FactType {
+    pub(crate) fn ty(&self) -> FactType {
         match self {
             Value::Bool(_) => FactType::Bool,
             Value::Int(_) => FactType::Int,
@@ -212,7 +212,7 @@ problem_codes! {
     FactNotYetKnown,
     /// 比大小用在不是 `int` 的事實上，或 `value` 的型別跟宣告不同。
     OpTypeMismatch,
-    /// `children.from` 指不到、不是前面的格子、或指到 `gate`。
+    /// `children.from` 指不到、不是前面的格子、或指到 `gate` 或另一個 `children`（兩種都交不出子工作清單）。
     ChildrenFromInvalid,
     /// `action` 不在內建名單。
     UnknownAction,
@@ -899,6 +899,9 @@ impl Checker<'_> {
             Some((at, _)) if at >= i => Some("它不在這一格前面"),
             Some((_, o)) if o.kind.as_deref() == Some("gate") => {
                 Some("它是等你的格子，交不出子工作清單")
+            }
+            Some((_, o)) if o.kind.as_deref() == Some("children") => {
+                Some("它是開子工作的格子，交不出子工作清單")
             }
             _ => None,
         };
