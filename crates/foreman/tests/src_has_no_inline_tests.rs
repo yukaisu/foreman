@@ -53,6 +53,7 @@ fn offence_recognises_what_it_guards() {
         ("const TAG: &str = \"[latest]\";", false),
         ("// see [contest]", false),
         ("let cfg = run(testing);", false),
+        ("let test = run();", false),
         ("#![expect(clippy::unwrap_used)]", true),
         ("    clippy::unwrap_used,", true),
         ("#![allow(clippy::unwrap_used, clippy::expect_used)]", true),
