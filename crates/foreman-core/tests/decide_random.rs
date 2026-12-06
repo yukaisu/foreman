@@ -370,8 +370,12 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
         let d = match decide(t, job, &ev) {
             Err(r) => {
                 stats.refused += 1;
-                if let (Refusal::StaleRun { current, got }, Some(cur)) = (&r, job.status.run()) {
-                    assert!(*current == cur && Some(*got) == ev.run(), "{r:?}");
+                // 查表合格的表、照規則開的工作，只會因為這四種被拒絕。
+                match (&r, job.status.run()) {
+                    (Refusal::StaleRun { current, got }, Some(cur))
+                        if *current == cur && Some(*got) == ev.run() => {}
+                    (Refusal::NotNow | Refusal::Finished | Refusal::WrongFact { .. }, _) => {}
+                    _ => bail(format!("{ev:?} 被拒絕的原因不對：{r:?}")),
                 }
                 return;
             }
@@ -388,8 +392,17 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
                 kind(new)
             ));
         }
-        if d.job.last_run < job.last_run || d.job.last_run > job.last_run + 1 {
-            bail(format!("編號從 {} 變成 {}", job.last_run, d.job.last_run));
+        // 變成帶編號的狀態，一定剛好發一個新編號、而且就是新狀態的那個；其他時候編號不動。
+        let fresh = if new.run().is_some() {
+            job.last_run + 1
+        } else {
+            job.last_run
+        };
+        if d.job.last_run != fresh || new.run().is_some_and(|r| r != d.job.last_run) {
+            bail(format!(
+                "編號沒照規則發：舊 {} 新 {}，狀態 {new:?}",
+                job.last_run, d.job.last_run
+            ));
         }
         for (i, s) in t.steps.iter().enumerate() {
             if let Body::Ai {
