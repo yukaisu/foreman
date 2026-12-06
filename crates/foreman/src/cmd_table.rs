@@ -3,6 +3,7 @@
 //! 結束碼：0 合格、1 不合格、2 檔案讀不到（跟「不合格」分得開）。
 
 use foreman_core::actions::{self, CURRENT_STAGE};
+use foreman_core::snapshot;
 use foreman_core::table::{self, Body, Cond, FileError, Op, Step, Table, Value};
 use std::io::Write;
 use std::path::Path;
@@ -21,11 +22,11 @@ pub fn run_check(path: &Path) -> u8 {
             return 2;
         }
     };
-    // 提示詞與腳本的路徑相對於表所在的資料夾。
+    // 提示詞與腳本的路徑相對於表所在的資料夾。查表就是凍結一次：合格代表凍結得起來。
     let dir = path.parent().unwrap_or(Path::new(""));
-    match table::parse_with_files(&text, &|rel| read_under(dir, rel)) {
-        Ok(table) => {
-            print_table(&table);
+    match snapshot::freeze(&text, &|rel| read_under(dir, rel)) {
+        Ok((snapshot, frozen)) => {
+            print_table(&frozen.table, frozen.files.len(), &snapshot.fingerprint);
             0
         }
         Err(problems) => {
@@ -38,9 +39,13 @@ pub fn run_check(path: &Path) -> u8 {
     }
 }
 
-fn print_table(table: &Table) {
+fn print_table(table: &Table, files: usize, fingerprint: &str) {
     let (name, format, count) = (&table.name, table.format, table.steps.len());
-    say(&format!("合格：{name}（格式 {format}），共 {count} 格"));
+    // 指紋只印前 12 個字給人對；完整的那一串之後跟著工作存。
+    let short = fingerprint.get(..12).unwrap_or(fingerprint);
+    say(&format!(
+        "合格：{name}（格式 {format}），共 {count} 格；收進 {files} 個檔，指紋 {short}"
+    ));
     let id_width = table.steps.iter().map(|s| s.id.len()).max().unwrap_or(0);
     for (i, step) in table.steps.iter().enumerate() {
         // 「誰做」最寬是三個中文字（6 欄）；中文字佔兩欄，所以自己補空白。

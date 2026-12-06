@@ -10,4 +10,6 @@ workspace = true
 # 這個 crate 只看輸入算答案，不碰檔案、時鐘、資料庫、程序。
 # 這裡能放哪些套件由 crates/foreman/tests/core_deps.rs 的短名單管，多一個測試就紅。
 [dependencies]
+serde_json.workspace = true
+sha2.workspace = true
 toml.workspace = true

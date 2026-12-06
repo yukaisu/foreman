@@ -2,8 +2,12 @@
 //!
 //! 邊界：真的起編好的執行檔。合格的輸入是 repo 裡真的範例表；不合格的表是這裡寫進暫存資料夾的假表。
 //! 預期的格子 id 由這支自己用 `parse` 從範例算，不抄在這裡。
+//! 表裡寫的檔拿不到的那幾支，在暫存資料夾真的建連結、用外部指令 `mkfifo` 建具名管道，只在 Unix 跑
+//! （CI 與開發機都是 Linux）；起執行檔時設 5 秒上限，讀到會一直等的檔時測試失敗、不會卡住。
 //! 保護不到：每一條查錯規則本身（`crates/foreman-core/tests/table_problems.rs`）；
-//! 合格時每格那一行後半的中文描述（條件、退回、子工作）只驗了幾個樣本，沒有逐格逐字驗。
+//! 合格時每格那一行後半的中文描述（條件、退回、子工作）只驗了幾個樣本，沒有逐格逐字驗；
+//! 「沒有權限」讀不到的檔沒有測試（用 root 跑會讀得到），它跟其他讀不到的情況走同一條路；
+//! 硬連結指到外面的檔刻意不擋，所以也沒有測試。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::{Path, PathBuf};
@@ -209,6 +213,32 @@ fn files_the_table_cannot_take_are_named_each_their_own_way() {
         let expected = format!("- 第 1 格 a〔{code_name}〕");
         assert!(lines[1].starts_with(&expected), "{prompt}：{out}");
     }
+}
+
+#[test]
+fn first_line_names_how_many_files_went_in_and_the_fingerprint() {
+    let path = scratch("fingerprint", &one_prompt("a.md"));
+    let first_line = || {
+        let (code, out, _) = foreman(&["table", "check", &path]);
+        assert_eq!(code, Some(0), "{out}");
+        out.lines().next().unwrap().to_string()
+    };
+    let line = first_line();
+    let (head, short) = line.split_at(line.len() - 12);
+    assert_eq!(
+        head, "合格：t（格式 1），共 1 格；收進 1 個檔，指紋 ",
+        "{line}"
+    );
+    assert!(
+        short
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+        "{line}"
+    );
+    assert_eq!(first_line(), line, "同一份表跑兩次要一樣");
+    let prompt = Path::new(&path).with_file_name("a.md");
+    std::fs::write(prompt, "示範！").unwrap();
+    assert_ne!(first_line(), line, "提示詞改了一個字，指紋要變");
 }
 
 #[cfg(unix)]
