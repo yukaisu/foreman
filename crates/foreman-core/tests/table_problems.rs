@@ -1,18 +1,26 @@
 //! 步驟表的查錯規則：每一種查得出的錯，各有一份只錯那一處的表。
 //!
-//! 邊界：輸入全是寫在這裡的假表，直接餵給 `parse_with_files`；「檔案在不在」用一個假的回答
-//! （路徑以 `missing` 開頭的算不在），沒有真的讀檔。驗的是問題的代號與是哪一格，不比訊息的字；
+//! 邊界：輸入全是寫在這裡的假表，直接餵給 `parse_with_files`；讀檔用一個假的回答
+//! （路徑的檔名照開頭回四種拿不到的原因，其餘回空內容），沒有真的讀檔。驗的是問題的代號與是哪一格，不比訊息的字；
 //! 只有事實來源不對那幾種共用一個代號，另有一支比訊息裡的關鍵字。
 //! 保護不到：`foreman table check` 印出來的樣子與結束碼（`crates/foreman/tests/cli_table.rs`）、
 //! 範例表本身合不合格（`examples.rs`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman_core::actions::ACTIONS;
-use foreman_core::table::{Problem, ProblemCode, ProblemCode::*, Table, parse_with_files};
+use foreman_core::table::{
+    FileError, Problem, ProblemCode, ProblemCode::*, Table, parse_with_files,
+};
 use std::collections::BTreeSet;
 
 fn check(text: &str) -> Result<Table, Vec<Problem>> {
-    parse_with_files(text, &|path| !path.starts_with("missing"))
+    parse_with_files(text, &|path| match path.split('.').next() {
+        Some("missing") => Err(FileError::Missing),
+        Some("outside") => Err(FileError::Outside),
+        Some("binary") => Err(FileError::NotText),
+        Some("locked") => Err(FileError::Unreadable("沒有權限".to_string())),
+        _ => Ok(String::new()),
+    })
 }
 
 /// 合格的表頭，後面接各列自己的 `[facts]` 與 `[[step]]`。
@@ -95,6 +103,9 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
         (t("[[step]]\nid = \"p\"\nkind = \"program\"\naction = \"fake-external\"\nscript = \"x/../../y.sh\"\n"), BadPath, Some(1)),
         (t("[[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = \"missing.md\"\n"), MissingFile, Some(1)),
         (t(&format!("{A}[[step]]\nid = \"p\"\nkind = \"program\"\naction = \"fake-external\"\nscript = \"missing.sh\"\n")), MissingFile, Some(2)),
+        (t("[[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = \"outside.md\"\n"), FileOutside, Some(1)),
+        (t(&format!("{A}[[step]]\nid = \"p\"\nkind = \"program\"\naction = \"fake-external\"\nscript = \"binary.sh\"\n")), FileNotText, Some(2)),
+        (t("[[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = \"locked.md\"\n"), FileUnreadable, Some(1)),
         (t(&format!("{A}on_fail = {{ back_to = \"plna\", max = 3 }}\n")), BackToUnknown, Some(1)),
         (t(&format!("{A}on_fail = {{ back_to = \"g\", max = 3 }}\n{G}")), BackToLater, Some(1)),
         (t(&format!("{A}on_fail = {{ back_to = \"a\", max = 0 }}\n")), BadMax, Some(1)),

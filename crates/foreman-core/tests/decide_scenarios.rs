@@ -15,7 +15,7 @@ use foreman_core::decide::{
     ChildSpec, Decision, Effect, Event, Feedback, Job, Note, Refusal, Skip, Status, Why, decide,
     new_job,
 };
-use foreman_core::table::{Body, Op, Table, Value, parse, parse_with_files};
+use foreman_core::table::{Body, FileError, Op, Table, Value, parse, parse_with_files};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -1210,7 +1210,10 @@ fn each_comparison_is_right_on_both_sides_of_the_edge() {
 fn example(name: &str) -> Table {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/tables");
     let text = std::fs::read_to_string(dir.join(name)).unwrap();
-    parse_with_files(&text, &|rel| dir.join(rel).is_file()).unwrap()
+    parse_with_files(&text, &|rel| {
+        std::fs::read_to_string(dir.join(rel)).map_err(|_| FileError::Missing)
+    })
+    .unwrap()
 }
 
 /// 測試自己算的條件（不呼叫 `decide`）。

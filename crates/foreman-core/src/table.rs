@@ -1,7 +1,7 @@
 //! 步驟表（格式第 1 版）：型別、把文字讀進來、查錯。
 //!
 //! 只吃文字，回「一份合格的表」或「全部的問題」；不在第一個錯就停。
-//! 這裡不碰檔案：提示詞與腳本檔在不在，由呼叫的人傳一個函式進來回答。
+//! 這裡不碰檔案：提示詞與腳本檔的內容，由呼叫的人傳一個讀檔的函式進來回答。
 //! 格式有哪些欄位，以下面幾份 `*_KEYS` 常數為準；每個欄位的意思寫在
 //! `examples/tables/code-change.toml` 的註解裡，不另寫一份格式文件。
 
@@ -190,6 +190,12 @@ problem_codes! {
     BadPath,
     /// `prompt`／`script` 指的檔不存在。
     MissingFile,
+    /// `prompt`／`script` 指的檔真正的位置在表的資料夾外面（連結指出去了）。
+    FileOutside,
+    /// `prompt`／`script` 指的檔不是 UTF-8 文字。
+    FileNotText,
+    /// `prompt`／`script` 指的檔在，但讀不到（指到資料夾、沒有權限）。
+    FileUnreadable,
     /// `on_fail.back_to` 指不到格子。
     BackToUnknown,
     /// `on_fail.back_to` 指到後面的格子。
@@ -240,25 +246,54 @@ impl fmt::Display for Problem {
 
 /// 讀一份步驟表，不查提示詞與腳本檔在不在。
 pub fn parse(text: &str) -> Result<Table, Vec<Problem>> {
-    parse_with_files(text, &|_| true)
+    parse_with_files(text, &|_| Ok(String::new()))
 }
 
-/// 讀一份步驟表。`file_exists` 回答「表裡寫的這個相對路徑有沒有檔」，
-/// 這樣檔案不在的問題能跟其他問題一次列完，這個 crate 自己又不用碰檔案。
-pub fn parse_with_files(
-    text: &str,
-    file_exists: &dyn Fn(&str) -> bool,
-) -> Result<Table, Vec<Problem>> {
-    use ProblemCode::*;
-    let head = |code, field: &str, detail: String| Problem {
+/// 照表裡寫的路徑拿不到檔的四種原因。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileError {
+    /// 沒有這個檔。
+    Missing,
+    /// 檔在，但真正的位置（跟著連結走到底）不在表的資料夾底下。
+    Outside,
+    /// 不是 UTF-8 文字。
+    NotText,
+    /// 其他讀不到的原因（指到資料夾、沒有權限），帶系統給的原文。
+    Unreadable(String),
+}
+
+/// 給表裡寫的相對路徑，回那個檔的內容。讀檔的人在這個 crate 外面，這裡只收結果。
+pub type ReadFile<'a> = &'a dyn Fn(&str) -> Result<String, FileError>;
+
+/// 讀一份步驟表。檔案拿不到的問題跟其他問題一次列完，這個 crate 自己又不用碰檔案。
+pub fn parse_with_files(text: &str, read: ReadFile) -> Result<Table, Vec<Problem>> {
+    let root = read_root(text)?;
+    check(&root, read).map(|(table, _)| table)
+}
+
+fn head(code: ProblemCode, field: &str, detail: String) -> Problem {
+    Problem {
         code,
         step: None,
         field: field.to_string(),
         detail,
-    };
-    let root: toml::Table = text
-        .parse()
-        .map_err(|e: toml::de::Error| vec![head(BadToml, "", e.to_string())])?;
+    }
+}
+
+/// 文字 → 樹。只給同一個 crate 用：凍結要拿這棵樹收進內容。
+pub(crate) fn read_root(text: &str) -> Result<toml::Table, Vec<Problem>> {
+    text.parse()
+        .map_err(|e: toml::de::Error| vec![head(ProblemCode::BadToml, "", e.to_string())])
+}
+
+/// 查一棵樹，回合格的表與表裡每個檔的內容。查表的規則只有這一份，凍結與讀回都走這裡。
+/// 讀回凍結的內容時也用現在這一版的規則重查：把同一個格式號的規則改嚴，
+/// 已凍結的舊表會讀不回來；要改嚴先想清楚舊工作怎麼辦。
+pub(crate) fn check(
+    root: &toml::Table,
+    read: ReadFile,
+) -> Result<(Table, BTreeMap<String, String>), Vec<Problem>> {
+    use ProblemCode::*;
     // 格式號不對就只回這一筆、不往下查：別的版本的欄位照這一版查，只會列出一串誤報。
     if root.get("format").and_then(Raw::as_integer) != Some(i64::from(FORMAT)) {
         let found = root
@@ -274,7 +309,8 @@ pub fn parse_with_files(
         .map_or(&[][..], Vec::as_slice);
     let raw_facts = root.get("facts").and_then(Raw::as_table);
     let mut c = Checker {
-        file_exists,
+        read,
+        files: BTreeMap::new(),
         outline: raw_steps.iter().map(Outline::of).collect(),
         decls: raw_facts
             .into_iter()
@@ -283,8 +319,8 @@ pub fn parse_with_files(
         at: None,
         problems: Vec::new(),
     };
-    c.unknown_keys(&root, TABLE_KEYS, "");
-    let name = c.string(&root, "", "name", true);
+    c.unknown_keys(root, TABLE_KEYS, "");
+    let name = c.string(root, "", "name", true);
     if let Some(n) = name.as_deref().filter(|n| !is_name(n)) {
         c.add(
             BadName,
@@ -292,8 +328,8 @@ pub fn parse_with_files(
             format!("name 寫 \"{n}\"，只能用小寫英文、數字與 -"),
         );
     }
-    let title = c.string(&root, "", "title", true);
-    for (fact, v) in c.table(&root, "", "facts", false).into_iter().flatten() {
+    let title = c.string(root, "", "title", true);
+    for (fact, v) in c.table(root, "", "facts", false).into_iter().flatten() {
         c.fact(fact, v);
     }
     match root.get("step") {
@@ -325,13 +361,14 @@ pub fn parse_with_files(
             ))
         };
         let facts = c.decls.into_iter().filter_map(fact).collect();
-        return Ok(Table {
+        let table = Table {
             format: FORMAT,
             name,
             title,
             facts,
             steps,
-        });
+        };
+        return Ok((table, c.files));
     }
     Err(c.problems)
 }
@@ -397,7 +434,9 @@ struct Decl {
 }
 
 struct Checker<'a> {
-    file_exists: &'a dyn Fn(&str) -> bool,
+    read: ReadFile<'a>,
+    /// 表裡每個提示詞、腳本的內容，鍵是表裡寫的路徑原文；同一個路徑被兩格用到只讀一次。
+    files: BTreeMap<String, String>,
     outline: Vec<Outline>,
     /// `[facts]` 裡每個名字讀出來的樣子。宣告本身寫錯的也在裡面（讀不出來的部分是空的），
     /// 免得用到它的地方再被報一次「沒宣告」。
@@ -739,17 +778,28 @@ impl Checker<'_> {
 
     fn path(&mut self, t: &toml::Table, key: &str, required: bool) -> Option<String> {
         let p = self.string(t, "", key, required)?;
-        // 只收表所在資料夾底下的相對路徑：這些檔的內容之後會收進工作裡，不讓一份表把別處的檔帶進來。
-        // 只看路徑的字面，不管連結指到哪；要放寬成能指到資料夾外，先想清楚誰能改表。
+        // 只收表所在資料夾底下的檔：這些檔的內容會收進工作裡，不讓一份表把別處的檔帶進來。
+        // 這裡擋字面（絕對路徑、..）；連結指到資料夾外由讀檔的那一方判斷、回 `FileError::Outside`。
+        // 要放寬成能指到資料夾外，先想清楚誰能改表。
         if p.starts_with('/') || p.split(['/', '\\']).any(|part| part == "..") {
             let detail = format!("{key} 寫 \"{p}\"，要是相對於表所在資料夾的路徑，不能含 ..");
             self.add(ProblemCode::BadPath, key, detail);
-        } else if !(self.file_exists)(&p) {
-            self.add(
-                ProblemCode::MissingFile,
-                key,
-                format!("{key} 寫 \"{p}\"，找不到這個檔"),
-            );
+        } else if !self.files.contains_key(&p) {
+            use ProblemCode::*;
+            let (code, why) = match (self.read)(&p) {
+                Ok(content) => {
+                    self.files.insert(p.clone(), content);
+                    return Some(p);
+                }
+                Err(FileError::Missing) => (MissingFile, "找不到這個檔".to_string()),
+                Err(FileError::Outside) => {
+                    let why = "它真正的位置在表的資料夾外面（是連結，指出去了）";
+                    (FileOutside, why.to_string())
+                }
+                Err(FileError::NotText) => (FileNotText, "它不是文字檔（要是 UTF-8）".to_string()),
+                Err(FileError::Unreadable(e)) => (FileUnreadable, format!("讀不到這個檔：{e}")),
+            };
+            self.add(code, key, format!("{key} 寫 \"{p}\"，{why}"));
         }
         Some(p)
     }

@@ -33,7 +33,7 @@ set_by = "collect"    # collect 那一格的 sets 要列出 changed_lines，兩�
 [[step]]
 id = "confirm"
 kind = "ai"
-prompt = "prompts/confirm.md"   # ai 必填。提示詞檔，路徑相對於這份表所在的資料夾；不能是絕對路徑或含 ..
+prompt = "prompts/confirm.md"   # ai 必填。提示詞檔（文字檔），路徑相對於這份表所在的資料夾；不能是絕對路徑或含 ..，也不能是指到資料夾外面的連結
 
 [[step]]
 id = "confirm-ok"
