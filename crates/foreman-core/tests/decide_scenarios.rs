@@ -1030,6 +1030,10 @@ fn s_table_broken() {
     w.job.status = Status::Ready { step: 0 };
     w.job.last_run = u64::MAX;
     assert!(matches!(w.no(Event::Next), Refusal::TableBroken { .. }));
+    // 進格次數用完：一樣拒絕。
+    w.job.last_run = 1;
+    w.job.entries.insert(0, u32::MAX);
+    assert!(matches!(w.no(Event::Next), Refusal::TableBroken { .. }));
 }
 
 fn s_not_now_and_finished() {
@@ -1154,7 +1158,9 @@ fn every_scenario_passes_and_every_reason_is_walked() {
     }
     let got = SEEN.with(|s| s.borrow().clone());
     let all = [WHY_NAMES, REFUSAL_NAMES, SKIP_NAMES].concat();
-    assert_eq!(all.len(), 13, "名字清單是空的或少了一類");
+    for list in [WHY_NAMES, REFUSAL_NAMES, SKIP_NAMES] {
+        assert!(!list.is_empty(), "名字清單有一份是空的，這支等於沒查");
+    }
     let missing: Vec<&&str> = all.iter().filter(|n| !got.contains(**n)).collect();
     let extra: Vec<&&str> = got.iter().filter(|n| !all.contains(n)).collect();
     assert!(missing.is_empty(), "這些原因沒有劇本走到：{missing:?}");
