@@ -19,18 +19,21 @@ fn run_in_scratch_repo(test: &str, files: &[(&str, &str)]) -> (Option<i32>, Stri
         std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
         std::fs::write(dir.join(path), content).unwrap();
     }
+    // 從 git 的 hook 裡跑測試時，環境會帶著外面那個 repo 的位置；清掉，這裡的 git 只認暫存 repo。
+    let here = |program: &str| {
+        let mut cmd = Command::new(program);
+        cmd.current_dir(&dir);
+        for var in ["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"] {
+            cmd.env_remove(var);
+        }
+        cmd
+    };
     for args in [&["init", "-q"][..], &["add", "-A"][..]] {
-        let git = Command::new("git")
-            .args(args)
-            .current_dir(&dir)
-            .env_remove("GIT_DIR")
-            .status();
+        let git = here("git").args(args).status();
         assert!(git.unwrap().success(), "git {args:?} 沒成功");
     }
-    let out = Command::new("bash")
+    let out = here("bash")
         .arg("scripts/control-lines.sh")
-        .current_dir(&dir)
-        .env_remove("GIT_DIR")
         .output()
         .unwrap();
     (out.status.code(), String::from_utf8(out.stdout).unwrap())

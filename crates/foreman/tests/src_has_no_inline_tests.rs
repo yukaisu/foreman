@@ -23,8 +23,11 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// 這一行在 `src/` 裡不該出現的理由；沒問題就回 `None`。
 fn offence(line: &str) -> Option<&'static str> {
-    // 測試：`#[test]`、`#[tokio::test]` 這類以 test] 結尾的屬性，或條件編譯提到 test。
-    if line.contains("test]") || (line.contains("cfg") && line.contains("(test")) {
+    // 測試：一行屬性（#[…] 或 #![…]）裡有 test 這個字——`#[test]`、`#[tokio::test]`、
+    // `#[cfg(test)]`、`#[cfg(all(unix, test))]` 都算；`not(test)` 是「不是測試時才編」，不算。
+    let attr = line.trim_start().starts_with("#[") || line.trim_start().starts_with("#![");
+    let mut words = line.split(|c: char| !(c.is_alphanumeric() || c == '_'));
+    if attr && words.any(|w| w == "test") && !line.contains("not(test)") {
         Some("測試要搬到 tests/")
     // 這兩個 lint 的名字在 src/ 裡沒有別的理由出現；allow、expect、拆成多行的寫法都會帶到它。
     } else if line.contains("unwrap_used") || line.contains("expect_used") {
@@ -44,6 +47,12 @@ fn offence_recognises_what_it_guards() {
         ("#[cfg(all(test, unix))]", true),
         ("#[cfg_attr(test, derive(Debug))]", true),
         ("#[tokio::test]", true),
+        ("#[cfg(all(unix, test))]", true),
+        ("#[cfg(any(feature = \"x\", test))]", true),
+        ("#[cfg(not(test))]", false),
+        ("const TAG: &str = \"[latest]\";", false),
+        ("// see [contest]", false),
+        ("let cfg = run(testing);", false),
         ("#![expect(clippy::unwrap_used)]", true),
         ("    clippy::unwrap_used,", true),
         ("#![allow(clippy::unwrap_used, clippy::expect_used)]", true),
