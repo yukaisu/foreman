@@ -9,7 +9,7 @@
 use foreman_core::decide::{
     ChildSpec, Effect, Event, Job, Note, Refusal, Status, Why, decide, new_job,
 };
-use foreman_core::table::{Body, Table, Value, parse, parse_with_files};
+use foreman_core::table::{Body, FileError, Table, Value, parse, parse_with_files};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -161,7 +161,10 @@ fn tables() -> Vec<Table> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/tables");
     let example = |name: &str| {
         let text = std::fs::read_to_string(dir.join(name)).unwrap();
-        parse_with_files(&text, &|rel| dir.join(rel).is_file()).unwrap()
+        parse_with_files(&text, &|rel| {
+            std::fs::read_to_string(dir.join(rel)).map_err(|_| FileError::Missing)
+        })
+        .unwrap()
     };
     vec![
         example("code-change.toml"),

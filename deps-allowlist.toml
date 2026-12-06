@@ -5,3 +5,11 @@
 [[dep]]
 name = "toml"
 why = "步驟表用 TOML 寫；建置時也用它讀各份 Cargo.toml 和這份清單"
+
+[[dep]]
+name = "serde_json"
+why = "凍結一份步驟表時，內容寫成 JSON 存、讀回來驗"
+
+[[dep]]
+name = "sha2"
+why = "算凍結內容的指紋（SHA-256）"

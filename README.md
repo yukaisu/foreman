@@ -37,7 +37,7 @@ cargo test --workspace --locked
 cargo run -q --locked -p foreman -- table check examples/tables/code-change.toml
 ```
 
-合格時第一行是 `合格：code-change（格式 1），共 19 格`，接著每格一行，結束碼 0。
+合格時第一行是 `合格：code-change（格式 1），共 19 格；收進 8 個檔，指紋 ` 加 12 個字，接著每格一行，結束碼 0。「收進幾個檔」是表裡用到的提示詞與腳本檔數。指紋是從表裡寫的欄位與這些檔的內容算出來的一串碼：內容改一個字它就變，只改註解、空行、欄位順序不變。
 
 不合格時第一行是 `不合格，N 處：`，接著每處一行，寫第幾格、方括號裡的問題代號、哪裡不對，結束碼 1。一份表的全部問題一次列完，不必改一個跑一次。例如把 `on_fail` 的 `back_to` 打錯字：
 
@@ -57,7 +57,7 @@ cargo run -q --locked -p foreman -- table check examples/tables/code-change.toml
 - `examples/tables/code-change.toml`：改一段程式的流程，每個欄位第一次出現的地方有說明。
 - `examples/tables/umbrella.toml`：一件工作開幾件子工作並等它們做完。
 
-抄一份範例去改，改完照上一節查。表裡寫的提示詞檔與腳本檔，路徑是從表所在的資料夾算起，所以表要跟它用到的 `prompts/`、`checks/` 放在一起；只把表複製到別處，查表會說找不到那些檔。
+抄一份範例去改，改完照上一節查。表裡寫的提示詞檔與腳本檔，路徑是從表所在的資料夾算起，所以表要跟它用到的 `prompts/`、`checks/` 放在一起；只把表複製到別處，查表會說找不到那些檔。提示詞與腳本要是表的資料夾底下的文字檔；用連結指到資料夾外面會被擋（`FileOutside`）。
 
 格式加了欄位卻沒寫進範例，測試會紅。
 

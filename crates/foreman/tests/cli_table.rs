@@ -2,8 +2,12 @@
 //!
 //! 邊界：真的起編好的執行檔。合格的輸入是 repo 裡真的範例表；不合格的表是這裡寫進暫存資料夾的假表。
 //! 預期的格子 id 由這支自己用 `parse` 從範例算，不抄在這裡。
+//! 表裡寫的檔拿不到的那幾支，在暫存資料夾真的建連結、用外部指令 `mkfifo` 建具名管道，只在 Unix 跑
+//! （CI 與開發機都是 Linux）；起執行檔時設 5 秒上限，讀到會一直等的檔時測試失敗、不會卡住。
 //! 保護不到：每一條查錯規則本身（`crates/foreman-core/tests/table_problems.rs`）；
-//! 合格時每格那一行後半的中文描述（條件、退回、子工作）只驗了幾個樣本，沒有逐格逐字驗。
+//! 合格時每格那一行後半的中文描述（條件、退回、子工作）只驗了幾個樣本，沒有逐格逐字驗；
+//! 「沒有權限」讀不到的檔沒有測試（用 root 跑會讀得到），它跟其他讀不到的情況走同一條路；
+//! 硬連結指到外面的檔刻意不擋，所以也沒有測試。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::{Path, PathBuf};
@@ -137,6 +141,118 @@ fn prompt_file_is_looked_up_next_to_the_table() {
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(lines.len(), 2, "{out}");
     assert!(lines[1].starts_with("- 第 2 格 b〔MissingFile〕"), "{out}");
+}
+
+/// 一份只有一格 AI 的表，提示詞寫 `prompt`。
+fn one_prompt(prompt: &str) -> String {
+    format!("{HEAD}[[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = \"{prompt}\"\n")
+}
+
+/// 起執行檔查一份表，最多等 5 秒：讀到具名管道這類會一直等的檔時，測試要失敗，不能卡住。
+fn check_within_5s(dir: &Path, table: &str) -> (Option<i32>, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_foreman"))
+        .current_dir(dir)
+        .args(["table", "check", table])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > std::time::Duration::from_secs(5) {
+            let _ = child.kill();
+            panic!("查 {table} 超過 5 秒還沒結束");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let out = child.wait_with_output().unwrap();
+    (out.status.code(), String::from_utf8(out.stdout).unwrap())
+}
+
+/// 表的資料夾 `<測試>/tables/`，旁邊另有一個資料夾 `<測試>/elsewhere/`（表的資料夾外面）。
+/// 兩邊各放一個文字檔，回（表的資料夾, 外面的資料夾）。
+fn inside_and_outside(test: &str) -> (PathBuf, PathBuf) {
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
+    let _ = std::fs::remove_dir_all(&base);
+    let (tables, elsewhere) = (base.join("tables"), base.join("elsewhere"));
+    std::fs::create_dir_all(tables.join("prompts")).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(tables.join("prompts/real.md"), "裡面的提示詞").unwrap();
+    std::fs::write(elsewhere.join("secret.md"), "外面的檔").unwrap();
+    (tables, elsewhere)
+}
+
+#[cfg(unix)] // 建連結與具名管道用的是這類系統的做法；CI 與開發機都是 Linux
+#[test]
+fn files_the_table_cannot_take_are_named_each_their_own_way() {
+    use std::os::unix::fs::symlink;
+    let (tables, elsewhere) = inside_and_outside("file-kinds");
+    symlink(elsewhere.join("secret.md"), tables.join("out.md")).unwrap();
+    symlink(&elsewhere, tables.join("outdir")).unwrap();
+    std::fs::write(tables.join("binary.md"), [0xff, 0xfe, 0x00]).unwrap();
+    std::fs::create_dir(tables.join("folder.md")).unwrap();
+    let made = Command::new("mkfifo")
+        .arg(tables.join("pipe.md"))
+        .status()
+        .unwrap();
+    assert!(made.success(), "mkfifo 建不出具名管道");
+    // 每一列：表裡寫的提示詞、預期的代號。
+    let cases = [
+        ("out.md", "FileOutside"),
+        ("outdir/secret.md", "FileOutside"),
+        ("binary.md", "FileNotText"),
+        ("folder.md", "FileUnreadable"),
+        ("pipe.md", "FileUnreadable"),
+    ];
+    for (prompt, code_name) in cases {
+        std::fs::write(tables.join("table.toml"), one_prompt(prompt)).unwrap();
+        let (code, out) = check_within_5s(&tables, "table.toml");
+        assert_eq!(code, Some(1), "{prompt}：{out}");
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 2, "{prompt}：{out}");
+        let expected = format!("- 第 1 格 a〔{code_name}〕");
+        assert!(lines[1].starts_with(&expected), "{prompt}：{out}");
+    }
+}
+
+#[test]
+fn first_line_names_how_many_files_went_in_and_the_fingerprint() {
+    let path = scratch("fingerprint", &one_prompt("a.md"));
+    let first_line = || {
+        let (code, out, _) = foreman(&["table", "check", &path]);
+        assert_eq!(code, Some(0), "{out}");
+        out.lines().next().unwrap().to_string()
+    };
+    let line = first_line();
+    let (head, short) = line.split_at(line.len() - 12);
+    assert_eq!(
+        head, "合格：t（格式 1），共 1 格；收進 1 個檔，指紋 ",
+        "{line}"
+    );
+    assert!(
+        short
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+        "{line}"
+    );
+    assert_eq!(first_line(), line, "同一份表跑兩次要一樣");
+    let prompt = Path::new(&path).with_file_name("a.md");
+    std::fs::write(prompt, "示範！").unwrap();
+    assert_ne!(first_line(), line, "提示詞改了一個字，指紋要變");
+}
+
+#[cfg(unix)]
+#[test]
+fn link_to_a_file_inside_the_table_folder_is_fine() {
+    use std::os::unix::fs::symlink;
+    let (tables, _) = inside_and_outside("link-inside");
+    symlink("prompts/real.md", tables.join("near.md")).unwrap();
+    std::fs::write(tables.join("table.toml"), one_prompt("near.md")).unwrap();
+    // 用不帶資料夾的檔名跑：表就在現在的資料夾，也要找得到它真正的位置。
+    let (code, out) = check_within_5s(&tables, "table.toml");
+    assert_eq!(code, Some(0), "{out}");
+    let (code, out) = check_within_5s(Path::new("/"), tables.join("table.toml").to_str().unwrap());
+    assert_eq!(code, Some(0), "{out}");
 }
 
 #[cfg(unix)] // 不是 UTF-8 的檔名只有這類系統建得出來；CI 與開發機都是 Linux

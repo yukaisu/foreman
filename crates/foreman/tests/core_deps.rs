@@ -9,8 +9,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 /// core 准用的套件。要加一個，先確認它不碰檔案、網路、時鐘、資料庫、程序，再補進來並寫用途。
-const ALLOWED: [&str; 1] = [
-    "toml", // 把步驟表的文字讀成樹
+const ALLOWED: [&str; 3] = [
+    "serde_json", // 凍結的內容寫成 JSON、讀回來；只在記憶體裡轉換
+    "sha2",       // 算指紋（SHA-256）；只做計算
+    "toml",       // 把步驟表的文字讀成樹
 ];
 
 /// 這份 Cargo.toml 會編進程式的相依裡，不在短名單上的名字。回（查了幾個, 名單外的）。

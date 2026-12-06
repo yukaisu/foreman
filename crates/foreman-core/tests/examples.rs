@@ -1,6 +1,6 @@
 //! 兩份範例表合格，而且合起來用到格式的每一個欄位——範例檔就是格式說明，漏寫一個欄位等於文件少一段。
 //!
-//! 邊界：讀的是 repo 裡真的 `examples/tables/*.toml`，提示詞與腳本檔在不在也是看磁碟；
+//! 邊界：讀的是 repo 裡真的 `examples/tables/*.toml`，提示詞與腳本檔的內容也是從磁碟讀；
 //! 「格式有哪些欄位」直接讀 `table` 模組的 `*_KEYS` 常數，這裡不另抄一份。
 //! 保護不到：範例的註解寫得對不對（只能靠讀）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -23,7 +23,10 @@ fn read(name: &str) -> String {
 #[test]
 fn examples_are_valid_and_their_files_exist() {
     for name in EXAMPLES {
-        let table = parse_with_files(&read(name), &|rel| dir().join(rel).is_file())
+        let from_disk = |rel: &str| {
+            std::fs::read_to_string(dir().join(rel)).map_err(|_| table::FileError::Missing)
+        };
+        let table = parse_with_files(&read(name), &from_disk)
             .unwrap_or_else(|problems| panic!("{name} 不合格：{problems:#?}"));
         assert_eq!(
             format!("{}.toml", table.name),

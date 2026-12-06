@@ -3,7 +3,8 @@
 //! 結束碼：0 合格、1 不合格、2 檔案讀不到（跟「不合格」分得開）。
 
 use foreman_core::actions::{self, CURRENT_STAGE};
-use foreman_core::table::{self, Body, Cond, Op, Step, Table, Value};
+use foreman_core::snapshot;
+use foreman_core::table::{self, Body, Cond, FileError, Op, Step, Table, Value};
 use std::io::Write;
 use std::path::Path;
 
@@ -21,11 +22,11 @@ pub fn run_check(path: &Path) -> u8 {
             return 2;
         }
     };
-    // 提示詞與腳本的路徑相對於表所在的資料夾。
+    // 提示詞與腳本的路徑相對於表所在的資料夾。查表就是凍結一次：合格代表凍結得起來。
     let dir = path.parent().unwrap_or(Path::new(""));
-    match table::parse_with_files(&text, &|rel| dir.join(rel).is_file()) {
-        Ok(table) => {
-            print_table(&table);
+    match snapshot::freeze(&text, &|rel| read_under(dir, rel)) {
+        Ok((snapshot, frozen)) => {
+            print_table(&frozen.table, frozen.files.len(), &snapshot.fingerprint);
             0
         }
         Err(problems) => {
@@ -38,9 +39,13 @@ pub fn run_check(path: &Path) -> u8 {
     }
 }
 
-fn print_table(table: &Table) {
+fn print_table(table: &Table, files: usize, fingerprint: &str) {
     let (name, format, count) = (&table.name, table.format, table.steps.len());
-    say(&format!("合格：{name}（格式 {format}），共 {count} 格"));
+    // 指紋只印前 12 個字給人對；完整的那一串之後跟著工作存。
+    let short = fingerprint.get(..12).unwrap_or(fingerprint);
+    say(&format!(
+        "合格：{name}（格式 {format}），共 {count} 格；收進 {files} 個檔，指紋 {short}"
+    ));
     let id_width = table.steps.iter().map(|s| s.id.len()).max().unwrap_or(0);
     for (i, step) in table.steps.iter().enumerate() {
         // 「誰做」最寬是三個中文字（6 欄）；中文字佔兩欄，所以自己補空白。
@@ -165,4 +170,36 @@ fn cond(c: &Cond) -> String {
         Value::Str(s) => format!("{s:?}"),
     };
     format!("{} {op} {value}", c.fact)
+}
+
+/// 讀表裡寫的一個檔：找出它真正的位置（跟著連結走到底），不在表的資料夾底下就不收。
+/// 之後開工作、紙上走一遍的指令都用這一個，不各寫一份。
+///
+/// 刻意不處理的兩件：
+/// - 找出位置與讀檔之間，有人把檔換成指到外面的連結：要有人同時在改那個資料夾才碰得到，這一版不防。
+/// - 硬連結（同一個檔在資料夾裡多一個名字）指到外面的檔不擋：它進不了 git，只有本來就讀得到
+///   那個檔的人做得出來，跟直接把內容複製進來沒有差別；用「這個檔有幾個名字」來擋會誤擋正常的檔。
+pub fn read_under(dir: &Path, rel: &str) -> Result<String, FileError> {
+    let cannot = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::NotFound => FileError::Missing,
+        _ => FileError::Unreadable(e.to_string()),
+    };
+    // 表就在現在的資料夾時 dir 是空的，換成 "." 才找得到真正的位置。
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    let root = dir.canonicalize().map_err(cannot)?;
+    let real = dir.join(rel).canonicalize().map_err(cannot)?;
+    // 「表不能把資料夾外的檔帶進來」靠這一行；拿掉它 tests/cli_table.rs 連結那幾支會紅。
+    if !real.starts_with(&root) {
+        return Err(FileError::Outside);
+    }
+    // 資料夾、具名管道、裝置不讀：讀具名管道會一直等。
+    if !std::fs::metadata(&real).map_err(cannot)?.is_file() {
+        return Err(FileError::Unreadable("不是一般的檔".to_string()));
+    }
+    let bytes = std::fs::read(&real).map_err(cannot)?;
+    String::from_utf8(bytes).map_err(|_| FileError::NotText)
 }

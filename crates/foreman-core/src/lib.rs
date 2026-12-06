@@ -3,8 +3,10 @@
 //! 這個 crate 不碰檔案、時鐘、資料庫、程序；要讀檔的事由 `foreman` 讀好再把內容傳進來。
 //! 能用哪些外部套件由 `crates/foreman/tests/core_deps.rs` 的短名單管，
 //! 標準函式庫用到哪些由 `tests/no_outside_world.rs` 的短名單管。
-//! `table` 讀步驟表、查錯；`decide` 照表算一件工作下一步怎麼走。
+//! `table` 讀步驟表、查錯；`decide` 照表算一件工作下一步怎麼走；
+//! `snapshot` 把一份表連同它用到的檔凍結成一份帶指紋的內容、讀回來驗。
 
 pub mod actions;
 pub mod decide;
+pub mod snapshot;
 pub mod table;
