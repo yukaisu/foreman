@@ -3,7 +3,8 @@
 //! 邊界：被測的 `check` 與 `MANIFESTS` 是用 include! 引進來的，跟 build.rs 跑的是同一份；
 //! 前兩支讀的是 repo 真的 Cargo.toml 與 deps-allowlist.toml，其餘的輸入是寫在這裡的假內容。
 //! 保護不到：build.rs 有沒有真的呼叫 `check` 並讓建置失敗——那要實際加一個套件跑
-//! `cargo build` 才看得出來（做法寫在引進這條規則的 PR 裡）。
+//! `cargo build` 才看得出來（做法寫在引進這條規則的 PR 裡）；build.rs 印的
+//! `rerun-if-changed` 對不對（少了的話，改了 Cargo.toml 要到下次別的原因重建才會查）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 include!("../build_support/deps_check.rs");
@@ -91,7 +92,8 @@ fn listed_packages_pass_whichever_way_they_are_written() {
             "[dependencies]\nmy_serde = { package = \"serde\", version = \"1\" }\n",
             1,
         ),
-        // 自己 workspace 裡的 crate、引根目錄那筆的寫法：都不算外部套件，不用登記。
+        // 自己 workspace 裡的 crate（下面 CORE 那份有被查）、引根目錄那筆的寫法：
+        // 都不算外部套件，不用登記。
         (
             "[dependencies]\nserde = \"1\"\nforeman-core = { path = \"../foreman-core\" }\n",
             1,
@@ -101,8 +103,30 @@ fn listed_packages_pass_whichever_way_they_are_written() {
             1,
         ),
     ];
+    const CORE: (&str, &str) = ("core/Cargo.toml", "[package]\nname = \"foreman-core\"\n");
     for (cargo, seen) in cases {
-        assert_eq!(check(&[("Cargo.toml", cargo)], ALLOW), Ok(seen), "{cargo}");
+        let got = check(&[("Cargo.toml", cargo), CORE], ALLOW);
+        assert_eq!(got, Ok(seen), "{cargo}");
+    }
+}
+
+#[test]
+fn path_dependency_on_a_crate_nobody_checks_is_rejected() {
+    // vendor/x 的 Cargo.toml 不在要查的清單裡：它用了清單外的套件也沒人會發現，所以引它就算沒過。
+    // 兩種寫法：直接引、改名引（比的是 package 寫的真名）。
+    let cases = [
+        "[dependencies]\nserde = \"1\"\nx = { path = \"../../vendor/x\" }\n",
+        "[dependencies]\nserde = \"1\"\nforeman-core = { package = \"x\", path = \"../../vendor/x\" }\n",
+    ];
+    const CORE: (&str, &str) = ("core/Cargo.toml", "[package]\nname = \"foreman-core\"\n");
+    for cargo in cases {
+        let errs = check(&[("a/Cargo.toml", cargo), CORE], ALLOW).expect_err(cargo);
+        assert_eq!(errs.len(), 1, "{cargo}：{errs:?}");
+        assert!(
+            errs[0].contains("「x」") && errs[0].contains("MANIFESTS"),
+            "{}",
+            errs[0]
+        );
     }
 }
 
@@ -116,7 +140,7 @@ fn allowlist_entry_without_reason_is_rejected() {
 
 #[test]
 fn allowlist_entry_nobody_uses_is_rejected() {
-    let cargo = "[dependencies]\nfoo = { path = \"../foo\" }\n";
+    let cargo = "[dependencies]\n";
     let errs = check(&[("Cargo.toml", cargo)], ALLOW).expect_err("登記了沒人用");
     assert_eq!(errs.len(), 1, "{errs:?}");
     assert!(errs[0].contains("「serde」"), "{}", errs[0]);

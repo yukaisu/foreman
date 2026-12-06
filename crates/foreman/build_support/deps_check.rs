@@ -3,8 +3,15 @@
 //
 // 每份 Cargo.toml 查 [dependencies]、[dev-dependencies]、[build-dependencies]、
 // [target.*] 底下同名的三種表，以及根目錄的 [workspace.dependencies]。
-// 有 package = "真名" 的比真名，不比別名。兩種寫法不算外部套件、跳過：
-// `path = …`（自己 workspace 裡的 crate）、`workspace = true`（真名與版本在根目錄那筆，已經查過）。
+// 有 package = "真名" 的比真名，不比別名。兩種寫法不算外部套件：
+// `workspace = true`（真名與版本在根目錄那筆，已經查過）；
+// `path = …`，但它指的 crate 要是 MANIFESTS 裡某一份的 [package].name——不是的話，
+// 那個 crate 自己用了什麼套件沒人查，等於繞過清單，所以算沒過。
+//
+// 查不到的（刻意不處理，靠審查）：根目錄的 [patch]／[replace] 與 .cargo/config.toml 換掉來源；
+// 清單上的套件自己再用到的套件。
+// 這支檢查由 foreman 的 build.rs 跑：只單獨建 foreman-core（cargo build -p foreman-core）不會跑到，
+// CI 與平常的建置都是整個 workspace，所以擋得到。
 
 // 要查的每一份 Cargo.toml，路徑從 repo 根目錄算。加新的 crate 時這裡要補一行；
 // tests/deps_allowlist.rs 會拿根目錄 Cargo.toml 的 members 對這份清單，漏了就紅。
@@ -15,7 +22,8 @@ pub const MANIFESTS: [&str; 3] = [
 ];
 
 /// `manifests` 是每份 Cargo.toml 的（給人看的路徑, 內容）。回傳查了幾筆外部套件。
-/// 三種情況算沒過：用了沒登記的、登記了沒寫 why、登記了但沒有任何一份 Cargo.toml 在用。
+/// 四種情況算沒過：用了沒登記的、登記了沒寫 why、登記了但沒有任何一份 Cargo.toml 在用、
+/// 用 path 引了一個不在 `manifests` 裡的 crate。
 pub fn check(manifests: &[(&str, &str)], allowlist: &str) -> Result<usize, Vec<String>> {
     const KINDS: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
     let allow: toml::Table = allowlist
@@ -37,14 +45,21 @@ pub fn check(manifests: &[(&str, &str)], allowlist: &str) -> Result<usize, Vec<S
         }
     }
 
-    let mut used = std::collections::BTreeSet::new();
-    let mut seen = 0;
+    let mut parsed: Vec<(&str, toml::Table)> = Vec::new();
     for (path, text) in manifests {
-        let manifest: toml::Table = text
+        let manifest = text
             .parse()
             .map_err(|e| vec![format!("{path} 讀不懂：{e}")])?;
+        parsed.push((path, manifest));
+    }
+    let own_name = |m: &toml::Table| Some(m.get("package")?.get("name")?.as_str()?.to_string());
+    let own: Vec<String> = parsed.iter().filter_map(|(_, m)| own_name(m)).collect();
+
+    let mut used = std::collections::BTreeSet::new();
+    let mut seen = 0;
+    for (path, manifest) in &parsed {
         let mut tables: Vec<&toml::Table> = Vec::new();
-        let mut scopes = vec![&manifest];
+        let mut scopes = vec![manifest];
         if let Some(targets) = manifest.get("target").and_then(|v| v.as_table()) {
             scopes.extend(targets.values().filter_map(|v| v.as_table()));
         }
@@ -57,15 +72,22 @@ pub fn check(manifests: &[(&str, &str)], allowlist: &str) -> Result<usize, Vec<S
         tables.extend(shared.and_then(|v| v.as_table()));
 
         for (alias, spec) in tables.into_iter().flatten() {
-            let local = spec.get("path").is_some()
-                || spec.get("workspace").and_then(|v| v.as_bool()) == Some(true);
-            if local {
+            if spec.get("workspace").and_then(|v| v.as_bool()) == Some(true) {
                 continue;
             }
             let real = spec
                 .get("package")
                 .and_then(|v| v.as_str())
                 .unwrap_or(alias);
+            if spec.get("path").is_some() {
+                if !own.iter().any(|name| name == real) {
+                    errs.push(format!(
+                        "{path} 用 path 引的「{real}」不在要查的 Cargo.toml 裡，它用了什麼套件沒人查。\
+                         把它的 Cargo.toml 加進 build_support/deps_check.rs 的 MANIFESTS"
+                    ));
+                }
+                continue;
+            }
             seen += 1;
             used.insert(real.to_string());
             if !allowed.contains(real) {

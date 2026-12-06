@@ -12,9 +12,13 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15 # 正常約 3 分鐘；卡住時不要吃到預設的 6 小時
+    # 正常約半分鐘（第一次跑 32 秒）；設 15 是卡住時不要吃到預設的 6 小時。
+    # 正常跑到超過 5 分鐘時先加快取，還是會碰到 15 再調高。
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # 後面的步驟會跑 repo 裡的建置腳本，不把權杖留在工作資料夾
       # 機器自帶 rustup；不帶參數的 toolchain install 會照 rust-toolchain.toml 裝對的版本。
       # 不靠「第一次叫 cargo 時自動裝」：rustup 已經把那個行為標成之後會拿掉。
       - name: 裝編譯器

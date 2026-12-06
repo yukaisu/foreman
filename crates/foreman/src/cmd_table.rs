@@ -124,7 +124,8 @@ fn describe(step: &Step) -> String {
         }
         Body::Gate { title, reject_to } => {
             parts.push(format!("「{title}」"));
-            parts.extend(reject_to.as_ref().map(|r| format!("退回 → {r}")));
+            let back = reject_to.as_deref().unwrap_or("取消這件工作");
+            parts.push(format!("退回 → {back}"));
         }
         Body::Children { from } => parts.push(format!("子工作清單取自 {from}，等它們都做完")),
     }
@@ -151,7 +152,8 @@ fn cond(c: &Cond) -> String {
     let value = match &c.value {
         Value::Bool(b) => b.to_string(),
         Value::Int(n) => n.to_string(),
-        Value::Str(s) => format!("\"{s}\""),
+        // 用 {:?}：值裡有引號時會跳脫，看得出字串到哪裡結束。
+        Value::Str(s) => format!("{s:?}"),
     };
     format!("{} {op} {value}", c.fact)
 }

@@ -6,7 +6,9 @@ const USAGE: &str = "用法：
 
 // 子指令還很少，參數自己讀，不為了它加一個套件；指令變多時再換。
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // 不用 std::env::args：參數不是 UTF-8 時它會直接 panic，這裡要的是照用法錯處理。
+    let args = std::env::args_os().skip(1);
+    let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         ["--version"] | ["-V"] => {

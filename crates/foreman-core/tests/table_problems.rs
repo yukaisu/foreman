@@ -59,10 +59,26 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
         (t(&format!("[facts.s]\ntype = \"float\"\ngiven = true\n{A}")), BadValue, None),
         (t(&format!("[facts.s]\ntype = \"string\"\ngiven = \"yes\"\n{A}")), BadValue, None),
         (t("[step]\nid = \"a\"\n"), BadValue, None),
+        (t("step = [1]\n"), BadValue, Some(1)),
+        (t(&format!("{A}when = [\"x\"]\n")), BadValue, Some(1)),
+        (t(&format!("[facts]\ns = 3\n{A}")), BadValue, None),
+        (t("[[step]]\nid = \"p\"\nkind = \"program\"\naction = \"fake-facts\"\nsets = [3]\n"), BadValue, Some(1)),
+        // 字串欄位寫成空字串：名字、按鈕上的字、路徑、對話名都不收。
+        (head("format = 1\nname = \"\"\ntitle = \"x\"\n"), BadValue, None),
+        (head("format = 1\nname = \"t\"\ntitle = \"\"\n"), BadValue, None),
+        (t("[[step]]\nid = \"g\"\nkind = \"gate\"\ntitle = \"\"\n"), BadValue, Some(1)),
+        (t("[[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = \"\"\n"), BadValue, Some(1)),
+        (t(&format!("{A}conversation = \"\"\n")), BadValue, Some(1)),
+        // 一處寫錯只報一筆：那一格自己報了，指到它的事實宣告不再多報。
+        (t(&format!("{N}[[step]]\nid = \"p\"\nkind = \"program\"\naction = \"fake-facts\"\nsets = \"n\"\n")), BadValue, Some(1)),
+        (t(&format!("{N}[[step]]\nid = \"p\"\nkind = \"programm\"\naction = \"fake-facts\"\nsets = [\"n\"]\n")), UnknownKind, Some(1)),
+        (t(&format!("{N}[[step]]\nkind = \"program\"\naction = \"fake-facts\"\nsets = [\"n\"]\n")), MissingField, Some(1)),
+        (t(&format!("{A}on_fail = {{ back_to = \"g\", max = 1 }}\n[[step]]\nid = 3\nkind = \"gate\"\ntitle = \"x\"\n")), BadValue, Some(2)),
         (t("[[step]]\nid = \"a\"\nkind = \"human\"\n"), UnknownKind, Some(1)),
         (t(""), NoSteps, None),
         (t("step = []\n"), NoSteps, None),
-        (head("format = 1\nname = \"My Table\"\ntitle = \"x\"\n"), BadName, None),
+        (head("format = 1\nname = \"my table\"\ntitle = \"x\"\n"), BadName, None),
+        (t("[[step]]\nid = \"Plan\"\nkind = \"gate\"\ntitle = \"x\"\n"), BadName, Some(1)),
         (t("[[step]]\nid = \"plan_review\"\nkind = \"gate\"\ntitle = \"x\"\n"), BadName, Some(1)),
         (t(&format!("{A}{G}{A}")), DuplicateStepId, Some(3)),
         (t("[[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = \"/etc/passwd\"\n"), BadPath, Some(1)),
@@ -82,6 +98,8 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
         (t(&format!("[facts.s]\ntype = \"string\"\n{A}")), FactSourceInvalid, None),
         (t(&format!("[facts.n]\ntype = \"int\"\ngiven = true\nset_by = \"p\"\n{P}")), FactSourceInvalid, None),
         (t(&format!("[facts.n]\ntype = \"int\"\nset_by = \"nowhere\"\n{A}")), FactSourceInvalid, None),
+        // set_by 打錯字，而真的那一格有列這個事實：只報宣告那一筆。
+        (t(&format!("[facts.n]\ntype = \"int\"\nset_by = \"pp\"\n{P}")), FactSourceInvalid, None),
         (t(&format!("[facts.n]\ntype = \"int\"\nset_by = \"a\"\n{A}")), FactSourceInvalid, None),
         (t(&format!("{N}[[step]]\nid = \"p\"\nkind = \"program\"\naction = \"fake-facts\"\n")), FactSourceInvalid, None),
         // 事實宣告成開工作時給，卻又有格子說要算它。
@@ -99,6 +117,7 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
         (t(&format!("{A}[[step]]\nid = \"c\"\nkind = \"children\"\nfrom = \"nowhere\"\n")), ChildrenFromInvalid, Some(2)),
         (t(&format!("[[step]]\nid = \"c\"\nkind = \"children\"\nfrom = \"a\"\n{A}")), ChildrenFromInvalid, Some(1)),
         (t(&format!("{G}[[step]]\nid = \"c\"\nkind = \"children\"\nfrom = \"g\"\n")), ChildrenFromInvalid, Some(2)),
+        (t(&format!("{A}[[step]]\nid = \"c\"\nkind = \"children\"\nfrom = \"c\"\n")), ChildrenFromInvalid, Some(2)),
         (t("[[step]]\nid = \"p\"\nkind = \"program\"\naction = \"rm-rf\"\n"), UnknownAction, Some(1)),
     ]
 }

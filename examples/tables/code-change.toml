@@ -22,7 +22,8 @@ given = true
 
 [facts.changed_lines]
 type = "int"
-set_by = "collect"    # collect 那一格的 sets 要列出 changed_lines，兩邊對不上查表時會指出來
+set_by = "collect"    # collect 那一格的 sets 要列出 changed_lines，兩邊對不上查表時會指出來。
+                      # 這種事實只能用在 collect 後面的格子的條件裡；collect 自己與它前面的格子還沒有值
 
 # 每一格是一段 [[step]]，照寫的順序由上往下走。每一格都有的欄位：
 #   id    必填。這一格的名字，表內不重複；只能用小寫英文、數字與 -
@@ -83,7 +84,8 @@ reject_to = "plan"
 [[step]]
 id = "open-workspace"
 kind = "program"
-action = "open-workspace"       # program 必填。程式動作的名字，只能從程式內建的名單裡挑
+action = "open-workspace"       # program 必填。程式動作的名字，只能從程式內建的名單裡挑；
+                                # 名單在 crates/foreman-core/src/actions.rs
 
 [[step]]
 id = "implement"

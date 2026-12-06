@@ -327,9 +327,12 @@ pub fn parse_with_files(
     Err(c.problems)
 }
 
+/// 表的 name 與格子的 id 只准小寫英文、數字與 `-`：它們之後會出現在程序名與鑰匙裡，
+/// 限成這幾種字就不用處理跳脫與大小寫。要放寬，先確認用到名字的每個地方都吃得下新的字。
+/// （空字串在讀欄位時就擋掉了，到不了這裡。）
 fn is_name(s: &str) -> bool {
     let ok = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
-    !s.is_empty() && s.bytes().all(ok)
+    s.bytes().all(ok)
 }
 
 fn join(prefix: &str, key: &str) -> String {
@@ -341,24 +344,26 @@ fn join(prefix: &str, key: &str) -> String {
 }
 
 /// 一格先粗讀出來的三樣，給「指到別格」的檢查用；這一步不報問題。
+/// 讀不出來的記成 `None`：那一格自己會報，指到它的地方就不再多報一筆。
 struct Outline {
     id: Option<String>,
+    /// 四種之一才有值。
     kind: Option<String>,
-    sets: Vec<String>,
+    /// 沒寫是空清單；寫了但不是一串字串是 `None`。
+    sets: Option<Vec<String>>,
 }
 
 impl Outline {
     fn of(step: &Raw) -> Outline {
         let text = |key: &str| step.get(key).and_then(Raw::as_str).map(str::to_string);
-        let sets = step
-            .get("sets")
-            .and_then(Raw::as_array)
-            .into_iter()
-            .flatten();
+        let names = |v: &Raw| {
+            let items = v.as_array()?.iter();
+            items.map(|s| s.as_str().map(str::to_string)).collect()
+        };
         Outline {
-            id: text("id"),
-            kind: text("kind"),
-            sets: sets.filter_map(Raw::as_str).map(str::to_string).collect(),
+            id: text("id").filter(|id| !id.is_empty()),
+            kind: text("kind").filter(|k| KINDS.iter().any(|(name, _)| name == k)),
+            sets: step.get("sets").map_or(Some(Vec::new()), names),
         }
     }
 }
@@ -384,6 +389,12 @@ impl Checker<'_> {
             field,
             detail,
         });
+    }
+
+    /// 指到別格的欄位找不到那一格時，要不要報「表裡沒有這一格」。
+    /// 有格子的 id 讀不出來時不報：要找的可能就是那一格，它自己已經報了。
+    fn all_ids_known(&self) -> bool {
+        self.outline.iter().all(|o| o.id.is_some())
     }
 
     /// 第一個叫這個 id 的格子在第幾格（從 0 算）。
@@ -441,9 +452,9 @@ impl Checker<'_> {
         key: &str,
         required: bool,
     ) -> Option<String> {
-        self.get((t, prefix, key), required, "字串", |v| {
-            v.as_str().map(str::to_string)
-        })
+        // 字串欄位一律不收空字串：空的名字、空的按鈕字、空的路徑都沒有意義。
+        let pick = |v: &Raw| v.as_str().filter(|s| !s.is_empty()).map(str::to_string);
+        self.get((t, prefix, key), required, "不是空的字串", pick)
     }
 
     fn integer(&mut self, t: &toml::Table, prefix: &str, key: &str, required: bool) -> Option<i64> {
@@ -511,20 +522,28 @@ impl Checker<'_> {
                 None
             }
             (false, Some(step)) => {
-                let why = match self.find(&step).and_then(|i| self.outline.get(i)) {
-                    None => Some(format!("set_by 寫 \"{step}\"，表裡沒有這一格")),
-                    Some(o) if o.kind.as_deref() != Some("program") => Some(format!(
+                // 那一格的 id、kind 或 sets 讀不出來時這裡判不了、也不報：那一格自己會報。
+                let setter = self.find(&step).and_then(|i| self.outline.get(i));
+                let setter = setter.map(|o| (o.kind.as_deref(), o.sets.as_deref()));
+                let lists = |sets: &[String]| sets.iter().any(|s| s == name);
+                let why = match setter {
+                    None if self.all_ids_known() => {
+                        Some(format!("set_by 寫 \"{step}\"，表裡沒有這一格"))
+                    }
+                    Some((Some(kind), _)) if kind != "program" => Some(format!(
                         "set_by 寫的 {step} 不是程式格子（kind = \"program\"）"
                     )),
-                    Some(o) if !o.sets.iter().any(|s| s == name) => {
+                    Some((Some(_), Some(sets))) if !lists(sets) => {
                         Some(format!("set_by 寫的 {step} 那一格的 sets 沒列 {name}"))
                     }
-                    Some(_) => None,
+                    _ => None,
                 };
+                let verified = matches!(setter, Some((Some("program"), Some(sets))) if lists(sets));
                 if let Some(why) = why {
                     self.add(FactSourceInvalid, &join(&field, "set_by"), bad(why));
                 }
-                Some(FactSource::SetBy(step))
+                // 來源沒查過關的事實不收：收了的話，用到它的格子會照錯的來源再報一次。
+                verified.then_some(FactSource::SetBy(step))
             }
         };
         if let (Some(ty), Some(source)) = (ty, source) {
@@ -681,7 +700,9 @@ impl Checker<'_> {
 
     fn path(&mut self, t: &toml::Table, key: &str, required: bool) -> Option<String> {
         let p = self.string(t, "", key, required)?;
-        if p.is_empty() || p.starts_with('/') || p.split(['/', '\\']).any(|part| part == "..") {
+        // 只收表所在資料夾底下的相對路徑：這些檔的內容之後會收進工作裡，不讓一份表把別處的檔帶進來。
+        // 只看路徑的字面，不管連結指到哪；要放寬成能指到資料夾外，先想清楚誰能改表。
+        if p.starts_with('/') || p.split(['/', '\\']).any(|part| part == "..") {
             let detail = format!("{key} 寫 \"{p}\"，要是相對於表所在資料夾的路徑，不能含 ..");
             self.add(ProblemCode::BadPath, key, detail);
         } else if !(self.file_exists)(&p) {
@@ -701,7 +722,7 @@ impl Checker<'_> {
             self.add(
                 ProblemCode::BadTimeout,
                 "timeout_min",
-                format!("timeout_min 寫 {n}，至少要 1"),
+                format!("timeout_min 寫 {n}，要是 1 到 {} 的整數", u32::MAX),
             );
         }
         ok
@@ -716,7 +737,7 @@ impl Checker<'_> {
         if let Some(target) = &back_to {
             let field = "on_fail.back_to";
             match self.find(target) {
-                None => self.add(
+                None if self.all_ids_known() => self.add(
                     BackToUnknown,
                     field,
                     format!("{field} 寫 \"{target}\"，表裡沒有這一格"),
@@ -728,7 +749,7 @@ impl Checker<'_> {
                     );
                     self.add(BackToLater, field, detail);
                 }
-                Some(_) => {}
+                _ => {}
             }
         }
         if let Some(n) = max.filter(|n| !(1..=MAX_BACK).contains(n)) {
@@ -809,7 +830,7 @@ impl Checker<'_> {
         let reject_to = self.string(t, "", "reject_to", false);
         if let Some(target) = &reject_to {
             match self.find(target) {
-                None => self.add(
+                None if self.all_ids_known() => self.add(
                     RejectToUnknown,
                     "reject_to",
                     format!("reject_to 寫 \"{target}\"，表裡沒有這一格"),
@@ -819,7 +840,7 @@ impl Checker<'_> {
                         format!("reject_to 寫 \"{target}\"，它不在這一格前面，只能退回前面的格");
                     self.add(RejectToNotEarlier, "reject_to", detail);
                 }
-                Some(_) => {}
+                _ => {}
             }
         }
         Some(Body::Gate {
@@ -834,12 +855,12 @@ impl Checker<'_> {
             .find(&from)
             .and_then(|at| Some((at, self.outline.get(at)?)))
         {
-            None => Some("表裡沒有這一格"),
+            None if self.all_ids_known() => Some("表裡沒有這一格"),
             Some((at, _)) if at >= i => Some("它不在這一格前面"),
             Some((_, o)) if o.kind.as_deref() == Some("gate") => {
                 Some("它是等你的格子，交不出子工作清單")
             }
-            Some(_) => None,
+            _ => None,
         };
         if let Some(why) = why {
             self.add(

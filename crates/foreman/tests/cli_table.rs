@@ -2,7 +2,8 @@
 //!
 //! 邊界：真的起編好的執行檔。合格的輸入是 repo 裡真的範例表；不合格的表是這裡寫進暫存資料夾的假表。
 //! 預期的格子 id 由這支自己用 `parse` 從範例算，不抄在這裡。
-//! 保護不到：每一條查錯規則本身（`crates/foreman-core/tests/table_problems.rs`）。
+//! 保護不到：每一條查錯規則本身（`crates/foreman-core/tests/table_problems.rs`）；
+//! 合格時每格那一行後半的中文描述（條件、退回、子工作）只驗了幾個樣本，沒有逐格逐字驗。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::{Path, PathBuf};
@@ -86,6 +87,24 @@ fn actions_without_a_program_yet_are_a_reminder_not_a_failure() {
 }
 
 #[test]
+fn step_lines_say_what_happens_and_only_unbuilt_actions_are_reminded() {
+    // p 用的動作已經有程式（不該被提醒）；g 沒寫 reject_to，條件的值裡有引號。
+    let text = format!(
+        "{HEAD}[facts.s]\ntype = \"string\"\ngiven = true\n\
+         [[step]]\nid = \"p\"\nkind = \"program\"\naction = \"fake-external\"\n\
+         [[step]]\nid = \"g\"\nkind = \"gate\"\ntitle = \"核准\"\n\
+         when = [{{ fact = \"s\", op = \"ne\", value = 'say \"hi\"' }}]\n"
+    );
+    let (code, out, _) = foreman(&["table", "check", &scratch("lines", &text)]);
+    assert_eq!(code, Some(0), "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 3, "只該有標題與兩格，不該有提醒：\n{out}");
+    assert!(lines[1].ends_with("動作 fake-external"), "{out}");
+    let gate = r#"s 不是 "say \"hi\"" 才停；「核准」；退回 → 取消這件工作"#;
+    assert!(lines[2].ends_with(gate), "{out}");
+}
+
+#[test]
 fn broken_table_lists_each_problem_and_exits_1() {
     let text = format!(
         "{HEAD}[[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = \"a.md\"\non_fail = {{ back_to = \"plna\", max = 3 }}\n\
@@ -123,8 +142,9 @@ fn prompt_file_is_looked_up_next_to_the_table() {
 #[test]
 fn unreadable_file_and_wrong_usage_exit_2() {
     let missing = scratch("unreadable", HEAD).replace("table.toml", "no-such.toml");
-    let cases: [&[&str]; 5] = [
+    let cases: [&[&str]; 6] = [
         &["table", "check", &missing],
+        &["table", "check", ""],
         &["table", "check"],
         &["table"],
         &["table", "walk", "x.toml"],

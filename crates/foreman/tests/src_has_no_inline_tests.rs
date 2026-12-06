@@ -3,7 +3,8 @@
 //!    測試混進去數字就不準。測試一律放各 crate 的 `tests/`。
 //! 2. `src/` 裡不准放開 unwrap／expect 的禁令（那行 allow 只有測試檔能寫）。
 //!
-//! 邊界：只看字面，讀的是磁碟上真的 `crates/*/src/`。
+//! 邊界：只看字面（一行一行看，認的寫法列在 `offence_recognises_what_it_guards`），
+//! 讀的是磁碟上真的 `crates/*/src/`。
 //! 保護不到：`src/` 裡真的寫了 unwrap 會不會紅——那由 clippy 那一步擋（根目錄 Cargo.toml 的 lints）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -22,11 +23,11 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// 這一行在 `src/` 裡不該出現的理由；沒問題就回 `None`。
 fn offence(line: &str) -> Option<&'static str> {
-    if line.contains("#[test]") || (line.contains("#[cfg(") && line.contains("test")) {
+    // 測試：`#[test]`、`#[tokio::test]` 這類以 test] 結尾的屬性，或條件編譯提到 test。
+    if line.contains("test]") || (line.contains("cfg") && line.contains("(test")) {
         Some("測試要搬到 tests/")
-    } else if line.contains("allow(")
-        && (line.contains("unwrap_used") || line.contains("expect_used"))
-    {
+    // 這兩個 lint 的名字在 src/ 裡沒有別的理由出現；allow、expect、拆成多行的寫法都會帶到它。
+    } else if line.contains("unwrap_used") || line.contains("expect_used") {
         Some("src/ 裡不准放開 unwrap／expect")
     } else {
         None
@@ -39,6 +40,12 @@ fn offence_recognises_what_it_guards() {
     let cases = [
         ("    #[test]", true),
         ("#[cfg(test)]", true),
+        ("#![cfg(test)]", true),
+        ("#[cfg(all(test, unix))]", true),
+        ("#[cfg_attr(test, derive(Debug))]", true),
+        ("#[tokio::test]", true),
+        ("#![expect(clippy::unwrap_used)]", true),
+        ("    clippy::unwrap_used,", true),
         ("#![allow(clippy::unwrap_used, clippy::expect_used)]", true),
         ("#[allow(clippy::expect_used)]", true),
         ("#[cfg(unix)]", false),
