@@ -1,0 +1,13 @@
+[package]
+name = "foreman"
+version = "0.1.0"
+edition = "2024"
+publish = false
+build = "build.rs"
+
+# 每加一個外部套件，先在 deps-allowlist.toml 寫理由；不在清單上的建不起來（build.rs 擋）。
+[dev-dependencies]
+toml = "1.2"
+
+[build-dependencies]
+toml = "1.2"
