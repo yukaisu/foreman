@@ -1,0 +1,1303 @@
+//! 照表走的判斷（`decide`）：每種狀態收哪些事、每種停下原因能做哪些事、每條規則的劇本。
+//!
+//! 邊界：小表是寫在這裡的假表，用 `table::parse` 讀（不查提示詞檔在不在）；兩份範例表讀 repo 裡真的檔。
+//! 「發生的事」全由測試手送，沒有真的 AI、程式動作或子工作。比對一律比列舉的種類，不比訊息字串。
+//! 下面兩張「收／不收」表是照計畫的兩張表手寫的，不從程式讀；程式裡沒有第二份。
+//! 保護不到：存資料、計時、真的叫 AI 或開子工作（之後的線）；一長串亂序事件下的不變量在
+//! `decide_random.rs`。新增一種停下、拒絕、跳過原因時，`*_name` 的 match 會先編譯不過；
+//! 補了那一列卻沒補進 `ALL_NAMES`、劇本也沒走到它，這裡擋不到。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use foreman_core::decide::{
+    ChildSpec, Decision, Effect, Event, Feedback, Job, Note, Refusal, Skip, Status, Why, decide,
+    new_job,
+};
+use foreman_core::table::{Body, Op, Table, Value, parse, parse_with_files};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+// ───────────── 小工具 ─────────────
+
+fn table(body: &str) -> Table {
+    let text = format!("format = 1\nname = \"t\"\ntitle = \"示範\"\n{body}");
+    parse(&text).unwrap_or_else(|p| panic!("測試裡的表寫錯：{p:#?}\n{text}"))
+}
+fn ai(id: &str) -> String {
+    format!("[[step]]\nid = \"{id}\"\nkind = \"ai\"\nprompt = \"{id}.md\"\n")
+}
+fn ai_back(id: &str, to: &str, max: u32) -> String {
+    format!(
+        "{}on_fail = {{ back_to = \"{to}\", max = {max} }}\n",
+        ai(id)
+    )
+}
+fn prog(id: &str, sets: &[&str]) -> String {
+    let sets: Vec<String> = sets.iter().map(|s| format!("\"{s}\"")).collect();
+    format!(
+        "[[step]]\nid = \"{id}\"\nkind = \"program\"\naction = \"fake-facts\"\nsets = [{}]\n",
+        sets.join(", ")
+    )
+}
+fn gate(id: &str, reject_to: Option<&str>) -> String {
+    let back = reject_to.map_or(String::new(), |t| format!("reject_to = \"{t}\"\n"));
+    format!("[[step]]\nid = \"{id}\"\nkind = \"gate\"\ntitle = \"核准\"\n{back}")
+}
+fn kids(id: &str, from: &str) -> String {
+    format!("[[step]]\nid = \"{id}\"\nkind = \"children\"\nfrom = \"{from}\"\n")
+}
+/// 在一格後面加條件，`conds` 是 `{ fact = …, op = …, value = … }` 用逗號接起來。
+fn when(step: String, conds: &str) -> String {
+    format!("{step}when = [{conds}]\n")
+}
+fn int(n: i64) -> Value {
+    Value::Int(n)
+}
+fn facts(pairs: &[(&str, Value)]) -> BTreeMap<String, Value> {
+    pairs
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.clone()))
+        .collect()
+}
+fn kid(title: &str) -> ChildSpec {
+    ChildSpec {
+        table: "code-change".to_string(),
+        title: title.to_string(),
+        facts: BTreeMap::new(),
+    }
+}
+
+// ───────────── 每種原因對到一個名字（不帶 `_`：新增一種時這裡先編譯不過） ─────────────
+
+fn why_name(w: &Why) -> &'static str {
+    match w {
+        Why::Gate => "停下:關卡",
+        Why::Failed { .. } => "停下:不過",
+        Why::Broken { .. } => "停下:沒做完",
+        Why::MissingFact { .. } => "停下:缺資料",
+        Why::ChildCancelled { .. } => "停下:子工作被取消",
+    }
+}
+fn refusal_name(r: &Refusal) -> &'static str {
+    match r {
+        Refusal::Finished => "拒絕:已經結束",
+        Refusal::NotNow => "拒絕:現在不收",
+        Refusal::StaleRun { .. } => "拒絕:編號不對",
+        Refusal::WrongFact { .. } => "拒絕:補錯資料",
+        Refusal::BadGiven { .. } => "拒絕:開工作的資料不對",
+        Refusal::TableBroken { .. } => "拒絕:表跟工作對不上",
+    }
+}
+fn skip_name(s: &Skip) -> &'static str {
+    match s {
+        Skip::CondFalse { .. } => "跳過:條件不成立",
+        Skip::NoChildren => "跳過:沒有子工作",
+    }
+}
+const ALL_NAMES: [&str; 13] = [
+    "停下:關卡",
+    "停下:不過",
+    "停下:沒做完",
+    "停下:缺資料",
+    "停下:子工作被取消",
+    "拒絕:已經結束",
+    "拒絕:現在不收",
+    "拒絕:編號不對",
+    "拒絕:補錯資料",
+    "拒絕:開工作的資料不對",
+    "拒絕:表跟工作對不上",
+    "跳過:條件不成立",
+    "跳過:沒有子工作",
+];
+
+thread_local! {
+    /// 這個執行緒上的劇本走過哪些原因。劇本表在同一支測試裡依序跑，所以收得齊。
+    static SEEN: RefCell<BTreeSet<&'static str>> = const { RefCell::new(BTreeSet::new()) };
+}
+fn seen(name: &'static str) {
+    SEEN.with(|s| s.borrow_mut().insert(name));
+}
+
+/// 狀態的種類，給轉移與「收／不收」表用。
+fn kind(s: &Status) -> &'static str {
+    match s {
+        Status::Pending => "等開始",
+        Status::Ready { .. } => "該走下一格",
+        Status::Running { .. } => "在跑",
+        Status::WaitingYou { .. } => "等你",
+        Status::WaitingChildren { .. } => "等子工作",
+        Status::Done => "做完",
+        Status::Cancelled => "取消",
+    }
+}
+
+// ───────────── 一件工作的駕駛座 ─────────────
+
+struct W {
+    t: Table,
+    job: Job,
+    /// 從開工作到現在記進歷史的每一筆。
+    notes: Vec<Note>,
+    /// 最近一次收下時要做的事。
+    effects: Vec<Effect>,
+}
+
+impl W {
+    fn new(t: Table, given: &[(&str, Value)]) -> W {
+        let job = new_job(&t, facts(given)).unwrap();
+        W {
+            t,
+            job,
+            notes: Vec::new(),
+            effects: Vec::new(),
+        }
+    }
+    fn of(body: &str) -> W {
+        W::new(table(body), &[])
+    }
+    fn send(&mut self, ev: &Event) -> Result<Decision, Refusal> {
+        let got = decide(&self.t, &self.job, ev);
+        match &got {
+            Ok(d) => {
+                for n in &d.notes {
+                    match n {
+                        Note::Stopped { why, .. } => seen(why_name(why)),
+                        Note::Skipped { why, .. } => seen(skip_name(why)),
+                        _ => {}
+                    }
+                }
+                self.job = d.job.clone();
+                self.notes.extend(d.notes.iter().cloned());
+                self.effects = d.effects.clone();
+            }
+            Err(r) => seen(refusal_name(r)),
+        }
+        got
+    }
+    fn ok(&mut self, ev: Event) -> Decision {
+        let status = self.job.status.clone();
+        self.send(&ev)
+            .unwrap_or_else(|r| panic!("{ev:?} 被拒絕：{r:?}，當時狀態 {status:?}"))
+    }
+    /// 送一件該被拒絕的事，並確認工作完全沒動。
+    fn no(&mut self, ev: Event) -> Refusal {
+        let before = self.job.clone();
+        let r = match self.send(&ev) {
+            Err(r) => r,
+            Ok(d) => panic!("{ev:?} 應該被拒絕，卻收下了：{:?}", d.job.status),
+        };
+        assert_eq!(self.job, before, "拒絕時工作被改了");
+        r
+    }
+    fn run(&self) -> u64 {
+        self.job
+            .status
+            .run()
+            .unwrap_or_else(|| panic!("{:?} 沒有編號", self.job.status))
+    }
+    /// 現在停在哪一格（id）。
+    fn at(&self) -> &str {
+        let s = match &self.job.status {
+            Status::Ready { step }
+            | Status::Running { step, .. }
+            | Status::WaitingYou { step, .. }
+            | Status::WaitingChildren { step, .. } => *step,
+            other => panic!("{other:?} 不在任何一格"),
+        };
+        &self.t.steps[s].id
+    }
+    fn idx(&self, id: &str) -> usize {
+        self.t.steps.iter().position(|s| s.id == id).unwrap()
+    }
+    fn why(&self) -> &Why {
+        match &self.job.status {
+            Status::WaitingYou { why, .. } => why,
+            other => panic!("沒在等你：{other:?}"),
+        }
+    }
+    fn start(&mut self) {
+        self.ok(Event::Start);
+    }
+    fn next(&mut self) {
+        self.ok(Event::Next);
+    }
+    fn pass(&mut self) {
+        self.pass_with(&[], None);
+    }
+    fn pass_with(&mut self, f: &[(&str, Value)], children: Option<Vec<ChildSpec>>) {
+        let run = self.run();
+        self.ok(Event::Passed {
+            run,
+            facts: facts(f),
+            children,
+        });
+    }
+    fn fail(&mut self, reason: &str) {
+        let run = self.run();
+        self.ok(Event::Failed {
+            run,
+            reason: reason.to_string(),
+        });
+    }
+    fn broke(&mut self, reason: &str) {
+        let run = self.run();
+        self.ok(Event::Broken {
+            run,
+            reason: reason.to_string(),
+        });
+    }
+    fn approve(&mut self) {
+        let run = self.run();
+        self.ok(Event::Approve { run });
+    }
+    fn reject(&mut self, note: &str) {
+        let run = self.run();
+        self.ok(Event::Reject {
+            run,
+            note: note.to_string(),
+        });
+    }
+    fn retry(&mut self) {
+        let run = self.run();
+        self.ok(Event::Retry { run });
+    }
+    fn kids_done(&mut self, cancelled: u32) {
+        let run = self.run();
+        self.ok(Event::ChildrenDone { run, cancelled });
+    }
+    /// 依序走到每一格並讓它過。
+    fn through(&mut self, ids: &[&str]) {
+        for id in ids {
+            self.go(id);
+            self.pass();
+        }
+    }
+    /// 一直送「走下一格」，直到停在 `id` 那一格在跑或等你。
+    fn go(&mut self, id: &str) {
+        for _ in 0..50 {
+            if let Status::Ready { .. } = self.job.status {
+                self.next();
+            }
+            if !matches!(self.job.status, Status::Ready { .. }) {
+                assert_eq!(self.at(), id, "停在別格：{:?}", self.job.status);
+                return;
+            }
+        }
+        panic!("走不到 {id}");
+    }
+}
+
+// ───────────── 「收／不收」表 ─────────────
+
+/// 十一種事的名字，順序同下面每列的 0/1。
+const EVENTS: [&str; 11] = [
+    "Start",
+    "Next",
+    "Passed",
+    "Failed",
+    "Broken",
+    "ChildrenDone",
+    "Approve",
+    "Reject",
+    "Retry",
+    "GiveFact",
+    "Cancel",
+];
+
+/// 帶著現在的編號（沒有就用 1）造一件事。`Passed` 交回的東西剛好對得上在跑的那一格；`GiveFact` 補的是缺的那個。
+fn event(name: &str, w: &W) -> Event {
+    let run = w.job.status.run().unwrap_or(1);
+    match name {
+        "Start" => Event::Start,
+        "Next" => Event::Next,
+        "Passed" => Event::Passed {
+            run,
+            facts: BTreeMap::new(),
+            children: None,
+        },
+        "Failed" => Event::Failed {
+            run,
+            reason: "x".into(),
+        },
+        "Broken" => Event::Broken {
+            run,
+            reason: "x".into(),
+        },
+        "ChildrenDone" => Event::ChildrenDone { run, cancelled: 0 },
+        "Approve" => Event::Approve { run },
+        "Reject" => Event::Reject {
+            run,
+            note: "x".into(),
+        },
+        "Retry" => Event::Retry { run },
+        "GiveFact" => Event::GiveFact {
+            run,
+            fact: "m".into(),
+            value: int(1),
+        },
+        "Cancel" => Event::Cancel,
+        other => panic!("{other}"),
+    }
+}
+
+/// 把一件新工作帶到指定的狀態（等你的那幾種另外指定原因）。
+fn reach(state: &str) -> W {
+    let line = || W::of(&format!("{}{}", ai("a"), ai("b")));
+    let with_kids = || {
+        let mut w = W::of(&format!("{}{}{}", ai("l"), kids("k", "l"), ai("z")));
+        w.start();
+        w.next();
+        w.pass_with(&[], Some(vec![kid("一")]));
+        w.next();
+        w
+    };
+    match state {
+        "等開始" => line(),
+        "該走下一格" => {
+            let mut w = line();
+            w.start();
+            w
+        }
+        "在跑" => {
+            let mut w = line();
+            w.start();
+            w.next();
+            w
+        }
+        "等子工作" => with_kids(),
+        "做完" => {
+            let mut w = W::of(&ai("a"));
+            w.start();
+            w.next();
+            w.pass();
+            w
+        }
+        "取消" => {
+            let mut w = line();
+            w.ok(Event::Cancel);
+            w
+        }
+        "等你:關卡" => {
+            let mut w = W::of(&format!("{}{}", ai("a"), gate("g", Some("a"))));
+            w.start();
+            w.go("a");
+            w.pass();
+            w.go("g");
+            w
+        }
+        "等你:不過" => {
+            let mut w = reach("在跑");
+            w.fail("x");
+            w
+        }
+        "等你:沒做完" => {
+            let mut w = reach("在跑");
+            w.broke("x");
+            w
+        }
+        "等你:缺資料" => {
+            let body = format!(
+                "[facts.flag]\ntype = \"bool\"\ngiven = true\n[facts.m]\ntype = \"int\"\nset_by = \"q\"\n{}{}",
+                when(
+                    prog("q", &["m"]),
+                    "{ fact = \"flag\", op = \"eq\", value = true }"
+                ),
+                when(ai("x"), "{ fact = \"m\", op = \"gt\", value = 0 }"),
+            );
+            let mut w = W::new(table(&body), &[("flag", Value::Bool(false))]);
+            w.start();
+            w.go("x");
+            w
+        }
+        "等你:子工作被取消" => {
+            let mut w = with_kids();
+            w.kids_done(1);
+            w
+        }
+        other => panic!("{other}"),
+    }
+}
+
+/// 每一列：狀態、十一種事各收（1）不收（0），順序同 `EVENTS`。照計畫上半兩張表手寫。
+#[rustfmt::skip]
+const ACCEPTS: [(&str, [u8; 11]); 11] = [
+    //                    Start Next Pass Fail Brok Kids Appr Rej Retry Give Cancel
+    ("等開始",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1]),
+    ("該走下一格",         [0,   1,   0,   0,   0,   0,   0,   0,  0,    0,   1]),
+    ("在跑",               [0,   0,   1,   1,   1,   0,   0,   0,  0,    0,   1]),
+    ("等子工作",           [0,   0,   0,   0,   1,   1,   0,   0,  0,    0,   1]),
+    ("做完",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0]),
+    ("取消",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0]),
+    ("等你:關卡",          [0,   0,   0,   0,   0,   0,   1,   1,  0,    0,   1]),
+    ("等你:不過",          [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1]),
+    ("等你:沒做完",        [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1]),
+    ("等你:缺資料",        [0,   0,   0,   0,   0,   0,   0,   0,  0,    1,   1]),
+    ("等你:子工作被取消",  [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1]),
+];
+
+#[test]
+fn each_state_accepts_exactly_its_events() {
+    let mut checked = 0;
+    for (state, row) in ACCEPTS {
+        let probe = reach(state);
+        // 確認真的帶到了想要的狀態，免得整列在比錯的東西。
+        let got = match &probe.job.status {
+            Status::WaitingYou { why, .. } => format!("等你:{}", &why_name(why)["停下:".len()..]),
+            s => kind(s).to_string(),
+        };
+        assert_eq!(got, state, "reach 帶錯了");
+        for (name, want) in EVENTS.iter().zip(row) {
+            let mut w = reach(state);
+            let ev = event(name, &w);
+            let got = w.send(&ev);
+            match (want, &got) {
+                (1, Ok(_)) => {}
+                (0, Err(Refusal::NotNow | Refusal::Finished)) => {}
+                _ => panic!(
+                    "{state} 收到 {name}：預期{}，得到 {got:?}",
+                    if want == 1 { "收下" } else { "拒絕" }
+                ),
+            }
+            if want == 0 {
+                assert_eq!(w.job, reach(state).job, "{state} 拒絕 {name} 時工作被改了");
+            }
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 11 * 11);
+}
+
+#[test]
+fn finished_jobs_refuse_with_finished_and_others_with_not_now() {
+    for state in ["做完", "取消"] {
+        for name in EVENTS {
+            let mut w = reach(state);
+            let ev = event(name, &w);
+            assert_eq!(w.no(ev), Refusal::Finished, "{state} {name}");
+        }
+    }
+}
+
+// ───────────── 劇本表 ─────────────
+
+fn s_straight_line() {
+    let mut w = W::of(&format!("{}{}", ai("a"), ai("b")));
+    w.start();
+    w.next();
+    assert_eq!(w.job.status, Status::Running { step: 0, run: 1 });
+    assert_eq!(
+        w.effects,
+        vec![Effect::Run {
+            step: 0,
+            run: 1,
+            entry: 1
+        }]
+    );
+    w.pass();
+    assert_eq!(w.job.status, Status::Ready { step: 1 });
+    w.next();
+    w.pass();
+    assert_eq!(w.job.status, Status::Done);
+    assert_eq!(w.notes.last(), Some(&Note::Finished));
+    assert_eq!(w.job.last_run, 2);
+}
+
+fn s_skip_until_done() {
+    let cond = "{ fact = \"flag\", op = \"eq\", value = true }";
+    let body = format!(
+        "[facts.flag]\ntype = \"bool\"\ngiven = true\n{}{}{}",
+        ai("a"),
+        when(ai("b"), cond),
+        when(ai("c"), cond)
+    );
+    let mut w = W::new(table(&body), &[("flag", Value::Bool(false))]);
+    w.start();
+    w.next();
+    w.pass();
+    w.next();
+    let skipped = Note::Skipped {
+        step: 1,
+        why: Skip::CondFalse {
+            fact: "flag".into(),
+        },
+    };
+    assert!(w.notes.contains(&skipped));
+    w.next();
+    assert_eq!(w.job.status, Status::Done, "最後一格被跳過也要到做完");
+    assert_eq!(w.job.entries.get(&1), None, "跳過的格子不算進過");
+}
+
+/// q 算 m（只有 flag 為真才做）；y 要 m 而且 flag；x 只要 m。
+fn missing_table() -> W {
+    let body = format!(
+        "[facts.flag]\ntype = \"bool\"\ngiven = true\n[facts.m]\ntype = \"int\"\nset_by = \"q\"\n{}{}{}",
+        when(
+            prog("q", &["m"]),
+            "{ fact = \"flag\", op = \"eq\", value = true }"
+        ),
+        when(
+            ai("y"),
+            "{ fact = \"m\", op = \"gt\", value = 0 }, { fact = \"flag\", op = \"eq\", value = true }"
+        ),
+        when(ai("x"), "{ fact = \"m\", op = \"gt\", value = 0 }"),
+    );
+    W::new(table(&body), &[("flag", Value::Bool(false))])
+}
+
+fn s_missing_fact_stops_unless_another_cond_is_false() {
+    let mut w = missing_table();
+    w.start();
+    w.next(); // q 跳過
+    w.next(); // y：m 缺值，但 flag 確定不成立 → 跳過
+    let y_skipped = Note::Skipped {
+        step: 1,
+        why: Skip::CondFalse {
+            fact: "flag".into(),
+        },
+    };
+    assert!(w.notes.contains(&y_skipped), "{:?}", w.notes);
+    w.next(); // x：只缺 m → 停下
+    assert_eq!(w.at(), "x");
+    assert_eq!(w.why(), &Why::MissingFact { fact: "m".into() });
+}
+
+fn s_give_fact() {
+    let mut w = missing_table();
+    w.start();
+    w.go("x");
+    let run = w.run();
+    let give = |fact: &str, value: Value| Event::GiveFact {
+        run,
+        fact: fact.into(),
+        value,
+    };
+    assert!(matches!(
+        w.no(give("flag", Value::Bool(true))),
+        Refusal::WrongFact { .. }
+    ));
+    assert!(matches!(
+        w.no(give("m", Value::Str("3".into()))),
+        Refusal::WrongFact { .. }
+    ));
+    w.ok(give("m", int(3)));
+    assert_eq!(w.job.status, Status::Ready { step: 2 });
+    assert_eq!(w.job.facts.get("m"), Some(&int(3)));
+    w.next();
+    assert_eq!(w.job.status, Status::Running { step: 2, run: 2 });
+}
+
+fn s_back_to_earlier_and_to_self() {
+    let mut w = W::of(&format!(
+        "{}{}{}",
+        ai("a"),
+        ai_back("r", "a", 2),
+        ai_back("s", "s", 1)
+    ));
+    w.start();
+    w.go("a");
+    w.pass();
+    w.go("r");
+    w.fail("缺測試");
+    assert_eq!(w.job.status, Status::Ready { step: 0 });
+    assert_eq!(
+        w.notes.last(),
+        Some(&Note::WentBack {
+            step: 1,
+            to: 0,
+            nth: 1,
+            max: 2,
+            reason: "缺測試".into()
+        })
+    );
+    w.go("a");
+    w.pass();
+    w.go("r");
+    w.pass();
+    w.go("s");
+    w.fail("再來");
+    assert_eq!(w.job.status, Status::Ready { step: 2 }, "退回自己");
+    w.go("s");
+    w.pass();
+    assert_eq!(w.job.status, Status::Done);
+}
+
+/// a，r 不過退回 a 最多 3 次；把 r 走到不過 `times` 次。
+fn max_table(times: u32) -> W {
+    let mut w = W::of(&format!("{}{}", ai("a"), ai_back("r", "a", 3)));
+    w.start();
+    for _ in 0..times {
+        w.go("a");
+        w.pass();
+        w.go("r");
+        w.fail("不過");
+    }
+    w
+}
+
+fn s_max_both_sides() {
+    let w = max_table(3);
+    assert_eq!(w.job.status, Status::Ready { step: 0 }, "第 3 次不過仍退回");
+    assert_eq!(w.job.backs.get(&1), Some(&3));
+    let w = max_table(4);
+    assert_eq!(w.at(), "r");
+    assert!(matches!(w.why(), Why::Failed { .. }), "第 4 次停下等你");
+    assert_eq!(w.job.backs.get(&1), Some(&3), "次數不超過 max");
+}
+
+fn s_fail_without_on_fail() {
+    let mut w = W::of(&ai("a"));
+    w.start();
+    w.next();
+    w.fail("壞了");
+    assert_eq!(
+        w.why(),
+        &Why::Failed {
+            reason: "壞了".into()
+        }
+    );
+    let first = w.job.status.run();
+    w.retry();
+    assert_eq!(
+        w.job.status,
+        Status::Ready { step: 0 },
+        "沒寫退回就重做這一格"
+    );
+    assert_eq!(w.notes.last(), Some(&Note::Retried { step: 0, to: 0 }));
+    w.next();
+    assert_eq!(
+        w.effects,
+        vec![Effect::Run {
+            step: 0,
+            run: 3,
+            entry: 2
+        }],
+        "同一格第二次進來 entry 是 2"
+    );
+    assert_ne!(w.job.status.run(), first);
+    assert_eq!(w.job.feedback.len(), 1, "不過的原因帶給重做的這一格");
+}
+
+fn s_retry_after_max_counts_again() {
+    let mut w = max_table(4);
+    w.retry();
+    assert_eq!(w.job.status, Status::Ready { step: 0 }, "照表再退回一次");
+    assert_eq!(w.job.backs.get(&1), None, "你按再試，次數重新算");
+    w.go("a");
+    w.pass();
+    w.go("r");
+    w.fail("又不過");
+    assert_eq!(w.job.status, Status::Ready { step: 0 }, "重新算後又能退回");
+    assert_eq!(w.job.backs.get(&1), Some(&1));
+}
+
+fn s_you_reject() {
+    // z 自己能退回自己；a、r（不過退回 a）；g 關卡退回 a；h 關卡沒寫退回。
+    let mut w = W::of(&format!(
+        "{}{}{}{}{}",
+        ai_back("z", "z", 2),
+        ai("a"),
+        ai_back("r", "a", 3),
+        gate("g", Some("a")),
+        gate("h", None)
+    ));
+    w.start();
+    w.go("z");
+    w.fail("z 不過");
+    w.go("z");
+    w.pass();
+    w.go("a");
+    w.pass();
+    w.go("r");
+    w.fail("r 不過");
+    w.go("a");
+    w.pass();
+    w.go("r");
+    w.pass();
+    w.go("g");
+    assert_eq!(w.job.backs.get(&2), Some(&1));
+    w.reject("計畫太大");
+    assert_eq!(w.job.status, Status::Ready { step: 1 });
+    assert_eq!(w.job.backs.get(&2), None, "退回路上的格子次數歸零");
+    assert_eq!(w.job.backs.get(&0), Some(&1), "退回範圍外的格子不動");
+    assert!(w.job.feedback.contains(&Feedback {
+        from: 3,
+        reason: "計畫太大".into(),
+        by_you: true
+    }));
+    w.go("a");
+    w.pass();
+    w.go("r");
+    w.pass();
+    w.go("g");
+    w.approve();
+    w.go("h");
+    w.reject("不做了");
+    assert_eq!(
+        w.job.status,
+        Status::Cancelled,
+        "沒寫 reject_to，退回就是取消"
+    );
+    let tail = &w.notes[w.notes.len() - 2..];
+    assert_eq!(
+        tail,
+        [
+            Note::Rejected {
+                step: 4,
+                to: None,
+                note: "不做了".into()
+            },
+            Note::Cancelled
+        ]
+    );
+}
+
+fn s_broken_stops_and_retry_keeps_entry() {
+    let mut w = W::of(&format!("{}{}", ai("a"), ai("b")));
+    w.start();
+    w.next();
+    w.broke("逾時");
+    assert_eq!(
+        w.effects,
+        vec![Effect::Stop { step: 0, run: 1 }],
+        "沒做完時叫停原本那個"
+    );
+    assert_eq!(w.job.status.run(), Some(2));
+    w.retry();
+    assert_eq!(w.job.status, Status::Running { step: 0, run: 3 });
+    assert_eq!(
+        w.effects,
+        vec![Effect::Run {
+            step: 0,
+            run: 3,
+            entry: 1
+        }],
+        "再試換新編號、entry 不變"
+    );
+    assert_eq!(w.job.entries.get(&0), Some(&1));
+    assert!(
+        w.job
+            .feedback
+            .iter()
+            .any(|f| f.reason == "逾時" && f.from == 0)
+    );
+    let tail = &w.notes[w.notes.len() - 2..];
+    assert_eq!(
+        tail,
+        [
+            Note::Retried { step: 0, to: 0 },
+            Note::Entered {
+                step: 0,
+                run: 3,
+                entry: 1
+            }
+        ]
+    );
+}
+
+fn s_list_step_skipped_second_round() {
+    // p 算 k；l 只在 k = 1 時做、交清單；c 開子工作；check 不過退回 p。
+    let body = format!(
+        "[facts.k]\ntype = \"int\"\nset_by = \"p\"\n{}{}{}{}",
+        prog("p", &["k"]),
+        when(ai("l"), "{ fact = \"k\", op = \"eq\", value = 1 }"),
+        kids("c", "l"),
+        ai_back("check", "p", 2)
+    );
+    let mut w = W::new(table(&body), &[]);
+    w.start();
+    w.go("p");
+    w.pass_with(&[("k", int(1))], None);
+    w.go("l");
+    w.pass_with(&[], Some(vec![kid("一")]));
+    w.go("c");
+    w.kids_done(0);
+    w.go("check");
+    w.fail("再來");
+    w.go("p");
+    w.pass_with(&[("k", int(0))], None);
+    assert_eq!(w.job.facts.get("k"), Some(&int(0)), "第二次進來蓋掉舊值");
+    w.next(); // l：k = 0，跳過
+    assert_eq!(w.job.lists.get(&1), None, "交清單的格子被跳過，舊清單拿掉");
+    w.next(); // c：沒有清單 → 跳過
+    assert_eq!(
+        w.notes.last(),
+        Some(&Note::Skipped {
+            step: 2,
+            why: Skip::NoChildren
+        })
+    );
+    assert_eq!(w.at(), "check");
+}
+
+/// 交回的東西對不上的表：p 算 n；l 交清單給 c；a 是普通 AI 格子。
+fn output_table() -> W {
+    let body = format!(
+        "[facts.n]\ntype = \"int\"\nset_by = \"p\"\n{}{}{}{}",
+        prog("p", &["n"]),
+        ai("l"),
+        kids("c", "l"),
+        ai("a")
+    );
+    let mut w = W::new(table(&body), &[]);
+    w.start();
+    w.next();
+    w
+}
+
+fn s_output_mismatch() {
+    type Out = (Vec<(&'static str, Value)>, Option<Vec<ChildSpec>>);
+    // 每一列：走到哪一格、交回什麼。
+    let rows: Vec<(&str, Out)> = vec![
+        ("p", (vec![], None)),                             // 該交的沒交
+        ("p", (vec![("n", int(1)), ("x", int(1))], None)), // 交了沒列的
+        ("p", (vec![("n", Value::Bool(true))], None)),     // 型別不對
+        ("a", (vec![("n", int(1))], None)),                // AI 格子交資料
+        ("l", (vec![], None)),                             // 該交清單沒交
+        ("a", (vec![], Some(vec![]))),                     // 不該交清單卻交
+    ];
+    for (at, (f, children)) in rows {
+        let mut w = output_table();
+        if at != "p" {
+            w.pass_with(&[("n", int(5))], None);
+            w.go("l");
+        }
+        if at == "a" {
+            w.pass_with(&[], Some(vec![])); // 空清單：c 會被跳過
+            w.go("a");
+        }
+        assert_eq!(w.at(), at);
+        let (before, run) = (w.job.facts.clone(), w.run());
+        w.pass_with(&f, children);
+        assert!(matches!(w.why(), Why::Broken { .. }), "{at} {f:?}");
+        assert_eq!(w.job.facts, before, "對不上時交回的資料一樣都不收");
+        assert_eq!(
+            w.effects,
+            vec![Effect::Stop {
+                step: w.idx(at),
+                run
+            }]
+        );
+    }
+}
+
+fn kids_table() -> W {
+    let mut w = W::of(&format!("{}{}{}", ai("l"), kids("c", "l"), ai("z")));
+    w.start();
+    w.go("l");
+    w
+}
+
+fn s_children() {
+    // 兩件：一次開好，都結束才往下。
+    let mut w = kids_table();
+    w.pass_with(&[], Some(vec![kid("一"), kid("二")]));
+    w.go("c");
+    let run = w.run();
+    assert_eq!(
+        w.effects,
+        vec![Effect::OpenChildren {
+            step: 1,
+            run,
+            entry: 1,
+            children: vec![kid("一"), kid("二")]
+        }]
+    );
+    w.kids_done(0);
+    assert_eq!(w.job.status, Status::Ready { step: 2 });
+
+    // 有一件被取消：停下等你，核准後照樣往下。
+    let mut w = kids_table();
+    w.pass_with(&[], Some(vec![kid("一"), kid("二")]));
+    w.go("c");
+    w.kids_done(1);
+    assert_eq!(w.why(), &Why::ChildCancelled { count: 1 });
+    w.approve();
+    assert_eq!(w.job.status, Status::Ready { step: 2 });
+
+    // 開不成：算沒做完，叫停；再試用同一個 entry、同一份清單。
+    let mut w = kids_table();
+    w.pass_with(&[], Some(vec![kid("一")]));
+    w.go("c");
+    let run = w.run();
+    w.broke("開不成");
+    assert_eq!(w.effects, vec![Effect::Stop { step: 1, run }]);
+    w.retry();
+    assert_eq!(
+        w.effects,
+        vec![Effect::OpenChildren {
+            step: 1,
+            run: run + 2,
+            entry: 1,
+            children: vec![kid("一")]
+        }]
+    );
+
+    // 空清單：跳過。
+    let mut w = kids_table();
+    w.pass_with(&[], Some(vec![]));
+    w.next();
+    assert_eq!(w.job.status, Status::Ready { step: 2 });
+    assert!(w.notes.contains(&Note::Skipped {
+        step: 1,
+        why: Skip::NoChildren
+    }));
+}
+
+fn s_cancel_everywhere() {
+    for state in ["等開始", "該走下一格", "在跑", "等子工作", "等你:關卡"] {
+        let mut w = reach(state);
+        let old = w.job.status.clone();
+        w.ok(Event::Cancel);
+        assert_eq!(w.job.status, Status::Cancelled, "{state}");
+        let stop: Vec<Effect> = match old {
+            Status::Running { step, run } | Status::WaitingChildren { step, run } => {
+                vec![Effect::Stop { step, run }]
+            }
+            _ => vec![],
+        };
+        assert_eq!(w.effects, stop, "{state}：在跑與等子工作才要叫停");
+        assert_eq!(w.no(Event::Cancel), Refusal::Finished, "取消過的不能再取消");
+    }
+}
+
+fn s_feedback_follows_the_way_back() {
+    let mut w = W::of(&format!(
+        "{}{}{}{}",
+        ai("a"),
+        ai("b"),
+        ai_back("r", "a", 3),
+        ai("c")
+    ));
+    w.start();
+    w.through(&["a", "b"]);
+    w.go("r");
+    w.fail("第一次");
+    w.through(&["a", "b"]);
+    w.go("r");
+    w.fail("第二次");
+    let only = |w: &W| w.job.feedback.clone();
+    assert_eq!(
+        only(&w),
+        vec![Feedback {
+            from: 2,
+            reason: "第二次".into(),
+            by_you: false
+        }],
+        "同一格只留最新一筆"
+    );
+    for id in ["a", "b", "r"] {
+        w.go(id);
+        assert_eq!(only(&w).len(), 1, "{id} 看得到退回原因");
+        w.pass();
+    }
+    w.go("c");
+    assert!(only(&w).is_empty(), "走過提出原因的那一格就丟掉");
+}
+
+fn s_new_job_checks_given() {
+    let t = table(&format!(
+        "[facts.flag]\ntype = \"bool\"\ngiven = true\n[facts.m]\ntype = \"int\"\nset_by = \"q\"\n{}",
+        prog("q", &["m"])
+    ));
+    let cases = [
+        facts(&[]),
+        facts(&[("flag", Value::Bool(true)), ("x", int(1))]),
+        facts(&[("flag", Value::Bool(true)), ("m", int(1))]),
+        facts(&[("flag", int(1))]),
+    ];
+    for given in cases {
+        let got = new_job(&t, given.clone());
+        let r = got.expect_err(&format!("{given:?} 應該被拒絕"));
+        seen(refusal_name(&r));
+        assert!(matches!(r, Refusal::BadGiven { .. }), "{given:?}");
+    }
+    assert!(new_job(&t, facts(&[("flag", Value::Bool(true))])).is_ok());
+}
+
+fn s_table_broken() {
+    let t = table(&format!("{}{}", ai("a"), gate("g", None)));
+    let mut job = new_job(&t, BTreeMap::new()).unwrap();
+    job.status = Status::Ready { step: 99 };
+    let mut w = W {
+        t: t.clone(),
+        job: job.clone(),
+        notes: vec![],
+        effects: vec![],
+    };
+    assert!(matches!(w.no(Event::Next), Refusal::TableBroken { .. }));
+    // 在跑的格子其實是關卡：形狀對不上的工作。
+    w.job.status = Status::Running { step: 1, run: 1 };
+    w.job.last_run = 1;
+    let r = w.no(Event::Passed {
+        run: 1,
+        facts: BTreeMap::new(),
+        children: None,
+    });
+    assert!(matches!(r, Refusal::TableBroken { .. }));
+}
+
+fn s_not_now_and_finished() {
+    let mut w = reach("在跑");
+    assert_eq!(w.no(Event::Next), Refusal::NotNow);
+    assert_eq!(w.no(Event::Start), Refusal::NotNow);
+    let mut w = reach("做完");
+    assert_eq!(w.no(Event::Next), Refusal::Finished);
+}
+
+// ───── 編號那一組：每一列先帶到「不比編號就會收下這件事」的狀態再送 ─────
+
+fn r_duplicate_report() {
+    let mut w = W::of(&format!("{}{}", ai("a"), ai("b")));
+    w.start();
+    w.go("a");
+    let first = Event::Passed {
+        run: w.run(),
+        facts: BTreeMap::new(),
+        children: None,
+    };
+    w.ok(first.clone());
+    w.go("b"); // 下一格已經在跑，不比編號的話這筆會被當成 b 過了
+    assert_eq!(w.no(first), Refusal::StaleRun { current: 2, got: 1 });
+}
+
+fn r_old_run_after_back() {
+    let mut w = W::of(&format!("{}{}", ai("a"), ai_back("r", "a", 3)));
+    w.start();
+    w.go("a");
+    w.pass();
+    w.go("r");
+    let old = w.run();
+    w.fail("x");
+    w.go("a"); // a 又在跑：舊的 r 回報不比編號就會被當成 a 的
+    let r = w.no(Event::Failed {
+        run: old,
+        reason: "遲到".into(),
+    });
+    assert!(matches!(r, Refusal::StaleRun { .. }));
+}
+
+fn r_future_run() {
+    let mut w = reach("在跑");
+    let run = w.run() + 1;
+    let r = w.no(Event::Passed {
+        run,
+        facts: BTreeMap::new(),
+        children: None,
+    });
+    assert!(matches!(r, Refusal::StaleRun { .. }), "還沒發過的編號");
+}
+
+fn r_late_report_after_stop() {
+    let mut w = reach("在跑");
+    let old = w.run();
+    w.broke("逾時");
+    w.retry(); // 同一格又在跑：逾時那個工人遲到的「過」不比編號就會被收下
+    let r = w.no(Event::Passed {
+        run: old,
+        facts: BTreeMap::new(),
+        children: None,
+    });
+    assert!(matches!(r, Refusal::StaleRun { .. }));
+}
+
+fn r_old_approve() {
+    let mut w = W::of(&format!("{}{}", gate("g1", None), gate("g2", None)));
+    w.start();
+    w.go("g1");
+    let old = w.run();
+    w.approve();
+    w.go("g2"); // 新的關卡停著：舊編號的核准不比編號就會核准它
+    assert!(matches!(
+        w.no(Event::Approve { run: old }),
+        Refusal::StaleRun { .. }
+    ));
+}
+
+/// 劇本表：一列一個名字、一段劇本。
+#[allow(clippy::type_complexity)]
+const SCENARIOS: &[(&str, fn())] = &[
+    ("直線走到做完", s_straight_line),
+    ("條件不成立跳過、最後一格被跳過也到做完", s_skip_until_done),
+    (
+        "條件缺值停下，另一條確定不成立時跳過",
+        s_missing_fact_stops_unless_another_cond_is_false,
+    ),
+    ("補值的名字或型別不對被拒絕", s_give_fact),
+    ("退回到前一格、退回到自己", s_back_to_earlier_and_to_self),
+    ("退回次數上限的兩側", s_max_both_sides),
+    (
+        "沒寫 on_fail 的不過、同一格第二次進來",
+        s_fail_without_on_fail,
+    ),
+    ("次數用完後再試會重新算", s_retry_after_max_counts_again),
+    ("你退回：路上次數歸零、沒寫退回就取消", s_you_reject),
+    (
+        "沒做完：叫停、再試換編號不換 entry",
+        s_broken_stops_and_retry_keeps_entry,
+    ),
+    ("交清單的格子第二輪被跳過", s_list_step_skipped_second_round),
+    ("交回的東西對不上", s_output_mismatch),
+    ("子工作", s_children),
+    ("每種非終點狀態取消", s_cancel_everywhere),
+    ("退回原因跟著退回路上走", s_feedback_follows_the_way_back),
+    ("開工作時給的資料", s_new_job_checks_given),
+    ("表跟工作對不上", s_table_broken),
+    ("現在不收與已經結束", s_not_now_and_finished),
+    ("編號：同一筆送兩次", r_duplicate_report),
+    ("編號：退回後舊的回報", r_old_run_after_back),
+    ("編號：還沒發過的", r_future_run),
+    ("編號：停下後才到的回報", r_late_report_after_stop),
+    ("編號：舊編號的核准", r_old_approve),
+];
+
+#[test]
+fn every_scenario_passes_and_every_reason_is_walked() {
+    for (name, f) in SCENARIOS {
+        println!("劇本：{name}");
+        f();
+    }
+    let got = SEEN.with(|s| s.borrow().clone());
+    let missing: Vec<&&str> = ALL_NAMES.iter().filter(|n| !got.contains(**n)).collect();
+    let extra: Vec<&&str> = got.iter().filter(|n| !ALL_NAMES.contains(n)).collect();
+    assert!(missing.is_empty(), "這些原因沒有劇本走到：{missing:?}");
+    assert!(extra.is_empty(), "這些名字沒列進 ALL_NAMES：{extra:?}");
+}
+
+// ───────────── 兩份範例表 ─────────────
+
+fn example(name: &str) -> Table {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/tables");
+    let text = std::fs::read_to_string(dir.join(name)).unwrap();
+    parse_with_files(&text, &|rel| dir.join(rel).is_file()).unwrap()
+}
+
+/// 測試自己算的條件（不呼叫 `decide`）。
+fn cond_holds(op: Op, have: &Value, want: &Value) -> bool {
+    match (op, have, want) {
+        (Op::Eq, a, b) => a == b,
+        (Op::Ne, a, b) => a != b,
+        (Op::Gt, Value::Int(a), Value::Int(b)) => a > b,
+        (Op::Ge, Value::Int(a), Value::Int(b)) => a >= b,
+        (Op::Lt, Value::Int(a), Value::Int(b)) => a < b,
+        (Op::Le, Value::Int(a), Value::Int(b)) => a <= b,
+        _ => panic!("範例的條件型別不對"),
+    }
+}
+
+/// 照表算預期會走過哪些格：條件全部成立的才走；`fail_once` 那一格不過一次時，從它退回的那一格到它再走一遍。
+fn expected(t: &Table, all: &BTreeMap<String, Value>, fail_once: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = t
+        .steps
+        .iter()
+        .filter(|s| {
+            s.when
+                .iter()
+                .all(|c| cond_holds(c.op, &all[&c.fact], &c.value))
+        })
+        .map(|s| s.id.clone())
+        .collect();
+    if let Some(f) = fail_once {
+        let step = t.steps.iter().find(|s| s.id == f).unwrap();
+        let back = match &step.body {
+            Body::Ai { on_fail, .. } | Body::Program { on_fail, .. } => {
+                on_fail.as_ref().unwrap().back_to.clone()
+            }
+            _ => panic!("{f} 不會不過"),
+        };
+        let (from, to) = (
+            out.iter().position(|s| *s == back).unwrap(),
+            out.iter().position(|s| s == f).unwrap(),
+        );
+        let again: Vec<String> = out[from..=to].to_vec();
+        out.splice(to + 1..to + 1, again);
+    }
+    out
+}
+
+/// 每一格都過、關卡都核准（`fail_once` 那一格第一次不過），走到做完；回走過的格子。
+fn walk(
+    t: &Table,
+    given: &[(&str, Value)],
+    sets: &[(&str, Value)],
+    fail_once: Option<&str>,
+) -> Vec<String> {
+    let mut w = W::new(t.clone(), given);
+    let mut failed = false;
+    w.start();
+    for _ in 0..500 {
+        match w.job.status.clone() {
+            Status::Ready { .. } => w.next(),
+            Status::Running { step, .. } => {
+                let s = &t.steps[step];
+                if Some(s.id.as_str()) == fail_once && !failed {
+                    failed = true;
+                    w.fail("示範不過");
+                    continue;
+                }
+                let out: Vec<(&str, Value)> = match &s.body {
+                    Body::Program { sets: names, .. } => names
+                        .iter()
+                        .map(|n| sets.iter().find(|(k, _)| k == n).unwrap().clone())
+                        .collect(),
+                    _ => vec![],
+                };
+                let feeds = t
+                    .steps
+                    .iter()
+                    .any(|o| matches!(&o.body, Body::Children { from } if *from == s.id));
+                w.pass_with(&out, feeds.then(|| vec![kid("一"), kid("二")]));
+            }
+            Status::WaitingYou { why: Why::Gate, .. } => w.approve(),
+            Status::WaitingChildren { .. } => w.kids_done(0),
+            Status::Done => {
+                return w
+                    .notes
+                    .iter()
+                    .filter_map(|n| match n {
+                        Note::Entered { step, .. }
+                        | Note::Stopped {
+                            step,
+                            why: Why::Gate,
+                            ..
+                        } => Some(t.steps[*step].id.clone()),
+                        _ => None,
+                    })
+                    .collect();
+            }
+            other => panic!("走到一半停在 {other:?}"),
+        }
+    }
+    panic!("走了 500 步還沒做完");
+}
+
+fn all_facts(given: &[(&str, Value)], sets: &[(&str, Value)]) -> BTreeMap<String, Value> {
+    facts(&[given, sets].concat())
+}
+
+#[test]
+fn code_change_walks_to_done() {
+    let t = example("code-change.toml");
+    let given = [
+        ("touches_ui", Value::Bool(true)),
+        ("risk", Value::Str("high".into())),
+    ];
+    for (lines, fail_once) in [(100, None), (100, Some("plan-review")), (30, None)] {
+        let sets = [("changed_lines", int(lines))];
+        let got = walk(&t, &given, &sets, fail_once);
+        let want = expected(&t, &all_facts(&given, &sets), fail_once);
+        assert_eq!(got, want, "改 {lines} 行、{fail_once:?} 不過一次");
+        let reviewed = got.iter().any(|s| s == "code-review");
+        assert_eq!(reviewed, lines > 50, "改 50 行以內免審");
+        if fail_once.is_some() {
+            assert_eq!(got.iter().filter(|s| *s == "plan").count(), 2);
+        }
+    }
+}
+
+#[test]
+fn umbrella_walks_to_done() {
+    let t = example("umbrella.toml");
+    let got = walk(&t, &[], &[], None);
+    assert_eq!(got, expected(&t, &BTreeMap::new(), None));
+    assert_eq!(got.len(), t.steps.len());
+}

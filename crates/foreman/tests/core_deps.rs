@@ -4,7 +4,8 @@
 //! 邊界：第一支讀的是磁碟上真的 `crates/foreman-core/Cargo.toml`，第二支的輸入是寫在這裡的假內容。
 //! 查的是會編進 core 的兩種相依（一般的、建置腳本的），連 `[target.*]` 底下的；
 //! 只有測試用的（`[dev-dependencies]`）不查，它不會進到程式裡。
-//! 保護不到：core 的程式有沒有直接用標準函式庫讀檔、讀時鐘、起程序。
+//! 保護不到：core 的程式有沒有直接用標準函式庫讀檔、讀時鐘、起程序——那由
+//! `crates/foreman-core/tests/no_outside_world.rs` 守。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 /// core 准用的套件。要加一個，先確認它不碰檔案、網路、時鐘、資料庫、程序，再補進來並寫用途。

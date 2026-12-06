@@ -126,6 +126,7 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
         (t(&format!("{A}[[step]]\nid = \"c\"\nkind = \"children\"\nfrom = \"nowhere\"\n")), ChildrenFromInvalid, Some(2)),
         (t(&format!("[[step]]\nid = \"c\"\nkind = \"children\"\nfrom = \"a\"\n{A}")), ChildrenFromInvalid, Some(1)),
         (t(&format!("{G}[[step]]\nid = \"c\"\nkind = \"children\"\nfrom = \"g\"\n")), ChildrenFromInvalid, Some(2)),
+        (t(&format!("{A}[[step]]\nid = \"c\"\nkind = \"children\"\nfrom = \"a\"\n[[step]]\nid = \"d\"\nkind = \"children\"\nfrom = \"c\"\n")), ChildrenFromInvalid, Some(3)),
         (t(&format!("{A}[[step]]\nid = \"c\"\nkind = \"children\"\nfrom = \"c\"\n")), ChildrenFromInvalid, Some(2)),
         (t("[[step]]\nid = \"p\"\nkind = \"program\"\naction = \"rm-rf\"\n"), UnknownAction, Some(1)),
     ]
