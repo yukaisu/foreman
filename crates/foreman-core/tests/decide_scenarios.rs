@@ -2,10 +2,13 @@
 //!
 //! 邊界：小表是寫在這裡的假表，用 `table::parse` 讀（不查提示詞檔在不在）；兩份範例表讀 repo 裡真的檔。
 //! 「發生的事」全由測試手送，沒有真的 AI、程式動作或子工作。比對一律比列舉的種類，不比訊息字串。
-//! 下面兩張「收／不收」表是照計畫的兩張表手寫的，不從程式讀；程式裡沒有第二份。
+//! 「收／不收」表（`ACCEPTS`）是照計畫的兩張表手寫的：前 6 列對第一張，「等你:」那 5 列對第二張；
+//! 不從程式讀，程式裡沒有第二份。
+//! 新增一種停下、拒絕、跳過原因時，`names!` 產生的 match 先編譯不過；補了一列，名字就在清單裡，
+//! 劇本沒走到它這裡就紅。
+//! 「拒絕時工作沒動」不在這裡測：`decide` 只拿得到 `&Job`、拒絕時不回新的一份，這件事由簽名保證。
 //! 保護不到：存資料、計時、真的叫 AI 或開子工作（之後的線）；一長串亂序事件下的不變量在
-//! `decide_random.rs`。新增一種停下、拒絕、跳過原因時，`*_name` 的 match 會先編譯不過；
-//! 補了那一列卻沒補進 `ALL_NAMES`、劇本也沒走到它，這裡擋不到。
+//! `decide_random.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman_core::decide::{
@@ -69,46 +72,36 @@ fn kid(title: &str) -> ChildSpec {
 
 // ───────────── 每種原因對到一個名字（不帶 `_`：新增一種時這裡先編譯不過） ─────────────
 
-fn why_name(w: &Why) -> &'static str {
-    match w {
-        Why::Gate => "停下:關卡",
-        Why::Failed { .. } => "停下:不過",
-        Why::Broken { .. } => "停下:沒做完",
-        Why::MissingFact { .. } => "停下:缺資料",
-        Why::ChildCancelled { .. } => "停下:子工作被取消",
-    }
+/// 從同一份清單產生「每一種對到一個名字」的 match 與全部名字的清單，兩邊不會對不上。
+macro_rules! names {
+    ($f:ident, $all:ident, $ty:ty, { $($pat:pat => $name:literal,)+ }) => {
+        fn $f(x: &$ty) -> &'static str {
+            match x {
+                $($pat => $name,)+
+            }
+        }
+        const $all: &[&str] = &[$($name,)+];
+    };
 }
-fn refusal_name(r: &Refusal) -> &'static str {
-    match r {
-        Refusal::Finished => "拒絕:已經結束",
-        Refusal::NotNow => "拒絕:現在不收",
-        Refusal::StaleRun { .. } => "拒絕:編號不對",
-        Refusal::WrongFact { .. } => "拒絕:補錯資料",
-        Refusal::BadGiven { .. } => "拒絕:開工作的資料不對",
-        Refusal::TableBroken { .. } => "拒絕:表跟工作對不上",
-    }
-}
-fn skip_name(s: &Skip) -> &'static str {
-    match s {
-        Skip::CondFalse { .. } => "跳過:條件不成立",
-        Skip::NoChildren => "跳過:沒有子工作",
-    }
-}
-const ALL_NAMES: [&str; 13] = [
-    "停下:關卡",
-    "停下:不過",
-    "停下:沒做完",
-    "停下:缺資料",
-    "停下:子工作被取消",
-    "拒絕:已經結束",
-    "拒絕:現在不收",
-    "拒絕:編號不對",
-    "拒絕:補錯資料",
-    "拒絕:開工作的資料不對",
-    "拒絕:表跟工作對不上",
-    "跳過:條件不成立",
-    "跳過:沒有子工作",
-];
+names!(why_name, WHY_NAMES, Why, {
+    Why::Gate => "停下:關卡",
+    Why::Failed { .. } => "停下:不過",
+    Why::Broken { .. } => "停下:沒做完",
+    Why::MissingFact { .. } => "停下:缺資料",
+    Why::ChildCancelled { .. } => "停下:子工作被取消",
+});
+names!(refusal_name, REFUSAL_NAMES, Refusal, {
+    Refusal::Finished => "拒絕:已經結束",
+    Refusal::NotNow => "拒絕:現在不收",
+    Refusal::StaleRun { .. } => "拒絕:編號不對",
+    Refusal::WrongFact { .. } => "拒絕:補錯資料",
+    Refusal::BadGiven { .. } => "拒絕:開工作的資料不對",
+    Refusal::TableBroken { .. } => "拒絕:表跟工作對不上",
+});
+names!(skip_name, SKIP_NAMES, Skip, {
+    Skip::CondFalse { .. } => "跳過:條件不成立",
+    Skip::NoChildren => "跳過:沒有子工作",
+});
 
 thread_local! {
     /// 這個執行緒上的劇本走過哪些原因。劇本表在同一支測試裡依序跑，所以收得齊。
@@ -179,15 +172,12 @@ impl W {
         self.send(&ev)
             .unwrap_or_else(|r| panic!("{ev:?} 被拒絕：{r:?}，當時狀態 {status:?}"))
     }
-    /// 送一件該被拒絕的事，並確認工作完全沒動。
+    /// 送一件該被拒絕的事。
     fn no(&mut self, ev: Event) -> Refusal {
-        let before = self.job.clone();
-        let r = match self.send(&ev) {
+        match self.send(&ev) {
             Err(r) => r,
             Ok(d) => panic!("{ev:?} 應該被拒絕，卻收下了：{:?}", d.job.status),
-        };
-        assert_eq!(self.job, before, "拒絕時工作被改了");
-        r
+        }
     }
     fn run(&self) -> u64 {
         self.job
@@ -458,9 +448,6 @@ fn each_state_accepts_exactly_its_events() {
                     if want == 1 { "收下" } else { "拒絕" }
                 ),
             }
-            if want == 0 {
-                assert_eq!(w.job, reach(state).job, "{state} 拒絕 {name} 時工作被改了");
-            }
             checked += 1;
         }
     }
@@ -729,6 +716,11 @@ fn s_you_reject() {
     w.go("r");
     w.pass();
     w.go("g");
+    assert_eq!(
+        w.job.entries.get(&3),
+        Some(&2),
+        "關卡第二次停下，進格次數是 2"
+    );
     w.approve();
     w.go("h");
     w.reject("不做了");
@@ -1034,6 +1026,10 @@ fn s_table_broken() {
         children: None,
     });
     assert!(matches!(r, Refusal::TableBroken { .. }));
+    // 編號用完（只有手改過的工作會這樣）：拒絕，不 panic、不繞回去重用舊號。
+    w.job.status = Status::Ready { step: 0 };
+    w.job.last_run = u64::MAX;
+    assert!(matches!(w.no(Event::Next), Refusal::TableBroken { .. }));
 }
 
 fn s_not_now_and_finished() {
@@ -1157,10 +1153,50 @@ fn every_scenario_passes_and_every_reason_is_walked() {
         f();
     }
     let got = SEEN.with(|s| s.borrow().clone());
-    let missing: Vec<&&str> = ALL_NAMES.iter().filter(|n| !got.contains(**n)).collect();
-    let extra: Vec<&&str> = got.iter().filter(|n| !ALL_NAMES.contains(n)).collect();
+    let all = [WHY_NAMES, REFUSAL_NAMES, SKIP_NAMES].concat();
+    assert_eq!(all.len(), 13, "名字清單是空的或少了一類");
+    let missing: Vec<&&str> = all.iter().filter(|n| !got.contains(**n)).collect();
+    let extra: Vec<&&str> = got.iter().filter(|n| !all.contains(n)).collect();
     assert!(missing.is_empty(), "這些原因沒有劇本走到：{missing:?}");
-    assert!(extra.is_empty(), "這些名字沒列進 ALL_NAMES：{extra:?}");
+    assert!(extra.is_empty(), "這些名字不在清單裡：{extra:?}");
+}
+
+// ───────────── 條件比大小的邊界 ─────────────
+
+#[test]
+fn each_comparison_is_right_on_both_sides_of_the_edge() {
+    // 每一列：比法、n 取 49／50／51 時條件成不成立（跟 50 比）。照比法的意思手寫，不呼叫程式算。
+    #[rustfmt::skip]
+    let rows = [
+        ("eq", [false, true, false]),
+        ("ne", [true, false, true]),
+        ("gt", [false, false, true]),
+        ("ge", [false, true, true]),
+        ("lt", [true, false, false]),
+        ("le", [true, true, false]),
+    ];
+    let mut checked = 0;
+    for (op, want) in rows {
+        let body = format!(
+            "[facts.n]\ntype = \"int\"\ngiven = true\n{}",
+            when(
+                ai("a"),
+                &format!("{{ fact = \"n\", op = \"{op}\", value = 50 }}")
+            )
+        );
+        for (n, holds) in [49, 50, 51].into_iter().zip(want) {
+            let mut w = W::new(table(&body), &[("n", int(n))]);
+            w.start();
+            w.next();
+            let got = matches!(w.job.status, Status::Running { .. });
+            assert_eq!(got, holds, "n = {n} {op} 50");
+            if !holds {
+                assert_eq!(w.job.status, Status::Done, "不成立就跳過");
+            }
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 18);
 }
 
 // ───────────── 兩份範例表 ─────────────
@@ -1281,7 +1317,13 @@ fn code_change_walks_to_done() {
         ("touches_ui", Value::Bool(true)),
         ("risk", Value::Str("high".into())),
     ];
-    for (lines, fail_once) in [(100, None), (100, Some("plan-review")), (30, None)] {
+    for (lines, fail_once) in [
+        (100, None),
+        (100, Some("plan-review")),
+        (30, None),
+        (50, None),
+        (51, None),
+    ] {
         let sets = [("changed_lines", int(lines))];
         let got = walk(&t, &given, &sets, fail_once);
         let want = expected(&t, &all_facts(&given, &sets), fail_once);

@@ -31,9 +31,20 @@ fn outside_the_list(text: &str) -> (usize, Vec<(usize, String, String)>) {
     let mut bad = Vec::new();
     for (n, line) in text.lines().enumerate() {
         let mut flag = |why: String| bad.push((n + 1, line.trim().to_string(), why));
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("use std as") || trimmed.starts_with("use std;") {
-            flag("把 std 整個引進來或換名字，之後的用法這支查不到".to_string());
+        // 單獨一個 `std` 後面接 `as` 或 `;`（`use std as s;`、`pub use std;`、`extern crate std as s;`、
+        // `use ::std as s;`）：換了名字之後 `s::fs::…` 就掃不到了。
+        for (at, _) in line.match_indices("std") {
+            let before = line[..at].chars().next_back();
+            let rest = &line[at + "std".len()..];
+            if before.is_some_and(is_ident) || rest.starts_with(is_ident) || rest.starts_with("::")
+            {
+                continue;
+            }
+            let rest = rest.trim_start();
+            if rest.starts_with(';') || rest.strip_prefix("as").is_some_and(|r| r.starts_with(' '))
+            {
+                flag("把 std 整個引進來或換名字，之後的用法這支查不到".to_string());
+            }
         }
         for (at, _) in line.match_indices("std::") {
             // 前一個字是名字的一部分（例如 `mystd::`）就不是標準函式庫。
@@ -109,6 +120,11 @@ fn each_way_of_reaching_outside_is_named() {
         ("use std::collections::{BTreeMap, HashMap};", true),
         ("use std as s;", true),
         ("use std;", true),
+        ("pub use std as s;", true),
+        ("pub(crate) use std as s;", true),
+        ("extern crate std as s;", true),
+        ("use ::std as s;", true),
+        ("use ::std::fs;", true),
         ("// 這裡不用 std::env", true),
         ("use std::collections::BTreeMapX;", true),
         ("use std::fmtx;", true),
@@ -117,6 +133,7 @@ fn each_way_of_reaching_outside_is_named() {
         ("use std::fmt;", false),
         ("impl std::fmt::Display for X {}", false),
         ("let x = mystd::fs::read();", false),
+        ("let stdout = 1; // std 的說明", false),
     ];
     for (line, named) in cases {
         let (_, bad) = outside_the_list(line);

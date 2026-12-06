@@ -360,14 +360,14 @@ impl<'a> Walk<'a> {
             (
                 S::Running { step, run } | S::WaitingChildren { step, run },
                 Event::Broken { reason, .. },
-            ) => self.broken(step, run, reason.clone()),
+            ) => self.broken(step, run, reason.clone())?,
             (S::WaitingChildren { step, run }, Event::ChildrenDone { cancelled, .. }) => {
                 if *cancelled == 0 {
                     self.notes.push(Note::Passed { step, run });
                     self.after(step);
                 } else {
                     let count = *cancelled;
-                    self.stop(step, Why::ChildCancelled { count });
+                    self.stop(step, Why::ChildCancelled { count })?;
                 }
             }
             (
@@ -441,9 +441,11 @@ impl<'a> Walk<'a> {
         found.ok_or_else(|| broken(format!("表裡沒有 {id} 這一格")))
     }
 
-    fn issue(&mut self) -> u64 {
-        self.job.last_run += 1;
-        self.job.last_run
+    /// 發一個新編號。數字用完（只有手改過的工作會這樣）回 `TableBroken`，不 panic、也不繞回去重用舊號。
+    fn issue(&mut self) -> Result<u64, Refusal> {
+        let next = self.job.last_run.checked_add(1);
+        self.job.last_run = next.ok_or_else(|| broken("編號用完了".to_string()))?;
+        Ok(self.job.last_run)
     }
 
     fn after(&mut self, s: usize) {
@@ -455,20 +457,22 @@ impl<'a> Walk<'a> {
         }
     }
 
-    fn stop(&mut self, step: usize, why: Why) {
-        let run = self.issue();
+    fn stop(&mut self, step: usize, why: Why) -> Result<(), Refusal> {
+        let run = self.issue()?;
         self.notes.push(Note::Stopped {
             step,
             run,
             why: why.clone(),
         });
         self.job.status = Status::WaitingYou { step, run, why };
+        Ok(())
     }
 
     /// 沒做完：停下等你，並叫停可能還在跑的那個（逾時時它可能還在跑）。
-    fn broken(&mut self, step: usize, old_run: u64, reason: String) {
-        self.stop(step, Why::Broken { reason });
+    fn broken(&mut self, step: usize, old_run: u64, reason: String) -> Result<(), Refusal> {
+        self.stop(step, Why::Broken { reason })?;
         self.effects.push(Effect::Stop { step, run: old_run });
+        Ok(())
     }
 
     fn give_feedback(&mut self, from: usize, reason: String, by_you: bool) {
@@ -506,13 +510,13 @@ impl<'a> Walk<'a> {
             }
         }
         if let Some(fact) = missing {
-            self.stop(s, Why::MissingFact { fact });
+            self.stop(s, Why::MissingFact { fact })?;
             return Ok(());
         }
         match &step.body {
             Body::Ai { .. } | Body::Program { .. } => {
-                let entry = self.bump(s);
-                let run = self.issue();
+                let entry = self.bump(s)?;
+                let run = self.issue()?;
                 self.notes.push(Note::Entered {
                     step: s,
                     run,
@@ -526,16 +530,16 @@ impl<'a> Walk<'a> {
                 self.job.status = Status::Running { step: s, run };
             }
             Body::Gate { .. } => {
-                self.bump(s);
-                self.stop(s, Why::Gate);
+                self.bump(s)?;
+                self.stop(s, Why::Gate)?;
             }
             Body::Children { from } => {
                 let from = self.index(from)?;
                 match self.job.lists.get(&from).filter(|l| !l.is_empty()).cloned() {
                     None => self.skip(s, Skip::NoChildren),
                     Some(children) => {
-                        let entry = self.bump(s);
-                        self.open_children(s, entry, children);
+                        let entry = self.bump(s)?;
+                        self.open_children(s, entry, children)?;
                     }
                 }
             }
@@ -543,14 +547,21 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
-    fn bump(&mut self, s: usize) -> u32 {
+    fn bump(&mut self, s: usize) -> Result<u32, Refusal> {
         let n = self.job.entries.entry(s).or_insert(0);
-        *n += 1;
-        *n
+        *n = n
+            .checked_add(1)
+            .ok_or_else(|| broken(format!("第 {s} 格進格次數用完了")))?;
+        Ok(*n)
     }
 
-    fn open_children(&mut self, step: usize, entry: u32, children: Vec<ChildSpec>) {
-        let run = self.issue();
+    fn open_children(
+        &mut self,
+        step: usize,
+        entry: u32,
+        children: Vec<ChildSpec>,
+    ) -> Result<(), Refusal> {
+        let run = self.issue()?;
         self.notes.push(Note::Entered { step, run, entry });
         self.effects.push(Effect::OpenChildren {
             step,
@@ -559,6 +570,7 @@ impl<'a> Walk<'a> {
             children,
         });
         self.job.status = Status::WaitingChildren { step, run };
+        Ok(())
     }
 
     fn passed(
@@ -570,7 +582,7 @@ impl<'a> Walk<'a> {
     ) -> Result<(), Refusal> {
         // 交回的東西跟表對不上，一樣都不收、算沒做完（AI 說的話一律不當真）。
         if let Some(reason) = self.mismatch(s, facts, children)? {
-            self.broken(s, run, reason);
+            self.broken(s, run, reason)?;
             return Ok(());
         }
         for (name, v) in facts {
@@ -664,7 +676,7 @@ impl<'a> Walk<'a> {
                 Why::Failed {
                     reason: reason.to_string(),
                 },
-            ),
+            )?,
         }
         Ok(())
     }
@@ -728,7 +740,7 @@ impl<'a> Walk<'a> {
         self.notes.push(Note::Retried { step: s, to: s });
         match &step.body {
             Body::Ai { .. } | Body::Program { .. } => {
-                let run = self.issue();
+                let run = self.issue()?;
                 self.notes.push(Note::Entered {
                     step: s,
                     run,
@@ -746,7 +758,7 @@ impl<'a> Walk<'a> {
                 let Some(children) = self.job.lists.get(&from).cloned() else {
                     return Err(broken(format!("第 {s} 格要重開子工作，清單卻不見了")));
                 };
-                self.open_children(s, entry, children);
+                self.open_children(s, entry, children)?;
             }
             Body::Gate { .. } => return Err(broken(format!("第 {s} 格是關卡，不會沒做完"))),
         }
