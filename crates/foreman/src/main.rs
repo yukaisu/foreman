@@ -16,7 +16,7 @@ fn main() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         ["--version"] | ["-V"] => {
-            println!("foreman {}", env!("CARGO_PKG_VERSION"));
+            foreman::cmd_table::say(concat!("foreman ", env!("CARGO_PKG_VERSION")));
             ExitCode::SUCCESS
         }
         ["table", "check", _] => ExitCode::from(foreman::cmd_table::run_check(raw[2].as_ref())),

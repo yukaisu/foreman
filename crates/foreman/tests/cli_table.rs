@@ -184,3 +184,27 @@ fn unreadable_file_and_wrong_usage_exit_2() {
         );
     }
 }
+
+#[test]
+fn output_into_a_closed_pipe_still_exits_with_the_check_result() {
+    // 讀的那一頭先關掉（像 `| head -1` 讀完第一行就走），指令寫不出去：不能當掉，結束碼照查表的結果。
+    // 關掉是在指令起來之後、它開始印之前做的；萬一它先印完了，這支會照樣綠（測不到），不會誤紅。
+    let bad = scratch(
+        "closed_pipe",
+        &format!("{HEAD}[[step]]\nid = \"a\"\nkind = \"human\"\n"),
+    );
+    let good = examples().join("code-change.toml");
+    for (path, expected) in [(good.to_str().unwrap(), 0), (bad.as_str(), 1)] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_foreman"))
+            .args(["table", "check", path])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop(child.stdout.take());
+        let out = child.wait_with_output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(expected), "{path}：{err}");
+        assert!(!err.contains("panicked"), "{path}：{err}");
+    }
+}

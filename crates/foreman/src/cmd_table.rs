@@ -4,7 +4,14 @@
 
 use foreman_core::actions::{self, CURRENT_STAGE};
 use foreman_core::table::{self, Body, Cond, Op, Step, Table, Value};
+use std::io::Write;
 use std::path::Path;
+
+/// 印一行到標準輸出。輸出接到會提早關掉的管線時（`| head -1`）寫不出去，用 `println!` 整支會當掉；
+/// 這裡寫不出去就算了，結束碼照樣是查表的結果。
+pub fn say(line: &str) {
+    let _ = writeln!(std::io::stdout(), "{line}");
+}
 
 pub fn run_check(path: &Path) -> u8 {
     let text = match std::fs::read_to_string(path) {
@@ -22,9 +29,9 @@ pub fn run_check(path: &Path) -> u8 {
             0
         }
         Err(problems) => {
-            println!("不合格，{} 處：", problems.len());
+            say(&format!("不合格，{} 處：", problems.len()));
             for problem in &problems {
-                println!("- {problem}");
+                say(&format!("- {problem}"));
             }
             1
         }
@@ -33,7 +40,7 @@ pub fn run_check(path: &Path) -> u8 {
 
 fn print_table(table: &Table) {
     let (name, format, count) = (&table.name, table.format, table.steps.len());
-    println!("合格：{name}（格式 {format}），共 {count} 格");
+    say(&format!("合格：{name}（格式 {format}），共 {count} 格"));
     let id_width = table.steps.iter().map(|s| s.id.len()).max().unwrap_or(0);
     for (i, step) in table.steps.iter().enumerate() {
         // 「誰做」最寬是三個中文字（6 欄）；中文字佔兩欄，所以自己補空白。
@@ -47,7 +54,7 @@ fn print_table(table: &Table) {
             step.id,
             describe(step)
         );
-        println!("{}", line.trim_end());
+        say(line.trim_end());
     }
     // 名單上只有名字、還沒有程式的動作：不算錯，只提醒。
     let mut pending: Vec<String> = Vec::new();
@@ -64,7 +71,9 @@ fn print_table(table: &Table) {
     }
     if !pending.is_empty() {
         let (n, list) = (pending.len(), pending.join("、"));
-        println!("提醒：{n} 個程式動作在內建名單上只有名字，還沒有程式：{list}");
+        say(&format!(
+            "提醒：{n} 個程式動作在內建名單上只有名字，還沒有程式：{list}"
+        ));
     }
 }
 
