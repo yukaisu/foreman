@@ -170,7 +170,9 @@ pub fn thaw(stored: &str, body: &[u8]) -> Result<Frozen, ThawError> {
     // 第 2 步只擋「是整數但不是這一版」；不是整數（字串、小數、超出範圍的大數）在這裡擋。
     // 寫成「不等於這一版」而不只是「沒有值」：之後改了第 2 步，別的號碼也不會漏到後面。
     if format != Some(SNAPSHOT_FORMAT) {
-        return Err(malformed("snapshot 不是凍結會寫出來的格式號（要是整數 1）"));
+        return Err(malformed(&format!(
+            "snapshot 不是凍結會寫出來的格式號（要是整數 {SNAPSHOT_FORMAT}）"
+        )));
     }
     let Some(Json::Object(raw_files)) = top.get("files") else {
         return Err(malformed("files 不是一組「路徑: 內容」"));
