@@ -139,6 +139,31 @@ fn prompt_file_is_looked_up_next_to_the_table() {
     assert!(lines[1].starts_with("- 第 2 格 b〔MissingFile〕"), "{out}");
 }
 
+#[cfg(unix)] // 不是 UTF-8 的檔名只有這類系統建得出來；CI 與開發機都是 Linux
+#[test]
+fn table_whose_file_name_is_not_utf8_is_still_read() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = Path::new(&scratch("odd-name", HEAD))
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let path = dir.join(std::ffi::OsStr::from_bytes(b"t\xff.toml"));
+    let text = format!("{HEAD}[[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = \"a.md\"\n");
+    std::fs::write(&path, text).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_foreman"))
+        .arg("table")
+        .arg("check")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 #[test]
 fn unreadable_file_and_wrong_usage_exit_2() {
     let missing = scratch("unreadable", HEAD).replace("table.toml", "no-such.toml");

@@ -276,11 +276,10 @@ pub fn parse_with_files(
     let mut c = Checker {
         file_exists,
         outline: raw_steps.iter().map(Outline::of).collect(),
-        declared: raw_facts
+        decls: raw_facts
             .into_iter()
-            .flat_map(|t| t.keys().cloned())
+            .flat_map(|t| t.keys().map(|name| (name.clone(), Decl::default())))
             .collect(),
-        facts: BTreeMap::new(),
         at: None,
         problems: Vec::new(),
     };
@@ -316,11 +315,21 @@ pub fn parse_with_files(
     if let (true, Some(name), Some(title), Some(steps)) =
         (c.problems.is_empty(), name, title, steps)
     {
+        let fact = |(name, d): (String, Decl)| {
+            Some((
+                name,
+                Fact {
+                    ty: d.ty?,
+                    source: d.source?,
+                },
+            ))
+        };
+        let facts = c.decls.into_iter().filter_map(fact).collect();
         return Ok(Table {
             format: FORMAT,
             name,
             title,
-            facts: c.facts,
+            facts,
             steps,
         });
     }
@@ -346,6 +355,9 @@ fn join(prefix: &str, key: &str) -> String {
 /// 一格先粗讀出來的三樣，給「指到別格」的檢查用；這一步不報問題。
 /// 讀不出來的記成 `None`：那一格自己會報，指到它的地方就不再多報一筆。
 struct Outline {
+    /// 表裡寫的 id 原文，只給問題那一行顯示用；沒寫或不是字串就是空的。
+    label: String,
+    /// 合格的名字才有值。
     id: Option<String>,
     /// 四種之一才有值。
     kind: Option<String>,
@@ -360,21 +372,31 @@ impl Outline {
             let items = v.as_array()?.iter();
             items.map(|s| s.as_str().map(str::to_string)).collect()
         };
+        let label = text("id").unwrap_or_default();
         Outline {
-            id: text("id").filter(|id| !id.is_empty()),
+            id: Some(label.clone()).filter(|id| !id.trim().is_empty() && is_name(id)),
+            label,
             kind: text("kind").filter(|k| KINDS.iter().any(|(name, _)| name == k)),
             sets: step.get("sets").map_or(Some(Vec::new()), names),
         }
     }
 }
 
+/// 一個事實的宣告。型別、來源各自讀得出來才有值，所以其中一樣寫錯，另一樣照樣拿來查用到它的地方。
+#[derive(Clone, Default)]
+struct Decl {
+    ty: Option<FactType>,
+    source: Option<FactSource>,
+    /// 來源查過關了：開工作時給，或 set_by 指的那一格真的是列了它的程式格子。
+    verified: bool,
+}
+
 struct Checker<'a> {
     file_exists: &'a dyn Fn(&str) -> bool,
     outline: Vec<Outline>,
-    /// `[facts]` 裡出現過的名字。宣告本身寫錯的也算，免得用到它的地方再被報一次「沒宣告」。
-    declared: Vec<String>,
-    /// 宣告得沒問題的事實。
-    facts: BTreeMap<String, Fact>,
+    /// `[facts]` 裡每個名字讀出來的樣子。宣告本身寫錯的也在裡面（讀不出來的部分是空的），
+    /// 免得用到它的地方再被報一次「沒宣告」。
+    decls: BTreeMap<String, Decl>,
     /// 現在在查哪一格；`None` 是表頭。
     at: Option<(usize, String)>,
     problems: Vec<Problem>,
@@ -391,10 +413,11 @@ impl Checker<'_> {
         });
     }
 
-    /// 指到別格的欄位找不到那一格時，要不要報「表裡沒有這一格」。
-    /// 有格子的 id 讀不出來時不報：要找的可能就是那一格，它自己已經報了。
-    fn all_ids_known(&self) -> bool {
-        self.outline.iter().all(|o| o.id.is_some())
+    /// 前 `upto` 格裡有沒有 id 讀不出來的格子。
+    /// 指到別格的欄位找不到那一格時先問這個：要找的可能就是那一格（它自己已經報了 id 的問題），
+    /// 是的話不再報一筆「表裡沒有這一格」。只看「可能被指到」的範圍，別處的格子讀不出來不影響。
+    fn id_unreadable_before(&self, upto: usize) -> bool {
+        self.outline.iter().take(upto).any(|o| o.id.is_none())
     }
 
     /// 第一個叫這個 id 的格子在第幾格（從 0 算）。
@@ -452,9 +475,13 @@ impl Checker<'_> {
         key: &str,
         required: bool,
     ) -> Option<String> {
-        // 字串欄位一律不收空字串：空的名字、空的按鈕字、空的路徑都沒有意義。
-        let pick = |v: &Raw| v.as_str().filter(|s| !s.is_empty()).map(str::to_string);
-        self.get((t, prefix, key), required, "不是空的字串", pick)
+        // 字串欄位一律不收空的或只有空白的：空的名字、空的按鈕字、空的路徑都沒有意義。
+        let pick = |v: &Raw| {
+            v.as_str()
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+        };
+        self.get((t, prefix, key), required, "不是空白的字串", pick)
     }
 
     fn integer(&mut self, t: &toml::Table, prefix: &str, key: &str, required: bool) -> Option<i64> {
@@ -503,15 +530,15 @@ impl Checker<'_> {
         let given = self.get((t, &field, "given"), false, " true 或 false", Raw::as_bool);
         let set_by = self.string(t, &field, "set_by", false);
         let bad = |why: String| format!("事實 {name} 的來源不對：{why}");
-        let source = match (given.unwrap_or(false), set_by) {
-            (true, None) => Some(FactSource::Given),
+        let (source, verified) = match (given.unwrap_or(false), set_by) {
+            (true, None) => (Some(FactSource::Given), true),
             (true, Some(_)) => {
                 self.add(
                     FactSourceInvalid,
                     &field,
                     bad("given 與 set_by 只能寫一個".to_string()),
                 );
-                None
+                (None, false)
             }
             (false, None) => {
                 // given 或 set_by 的型別寫錯時已經報過，不再多報一筆「沒寫來源」。
@@ -519,7 +546,7 @@ impl Checker<'_> {
                     let how = "要寫 given = true（開工作時給）或 set_by = \"<格子>\"（由那一格算）";
                     self.add(FactSourceInvalid, &field, bad(format!("沒寫來源，{how}")));
                 }
-                None
+                (None, false)
             }
             (false, Some(step)) => {
                 // 那一格的 id、kind 或 sets 讀不出來時這裡判不了、也不報：那一格自己會報。
@@ -527,7 +554,11 @@ impl Checker<'_> {
                 let setter = setter.map(|o| (o.kind.as_deref(), o.sets.as_deref()));
                 let lists = |sets: &[String]| sets.iter().any(|s| s == name);
                 let why = match setter {
-                    None if self.all_ids_known() => {
+                    // id 讀不出來、又可能是程式格子的那一格，可能就是它要指的。
+                    None if !self.outline.iter().any(|o| {
+                        o.id.is_none() && o.kind.as_deref().is_none_or(|k| k == "program")
+                    }) =>
+                    {
                         Some(format!("set_by 寫 \"{step}\"，表裡沒有這一格"))
                     }
                     Some((Some(kind), _)) if kind != "program" => Some(format!(
@@ -542,19 +573,21 @@ impl Checker<'_> {
                 if let Some(why) = why {
                     self.add(FactSourceInvalid, &join(&field, "set_by"), bad(why));
                 }
-                // 來源沒查過關的事實不收：收了的話，用到它的格子會照錯的來源再報一次。
-                verified.then_some(FactSource::SetBy(step))
+                (Some(FactSource::SetBy(step)), verified)
             }
         };
-        if let (Some(ty), Some(source)) = (ty, source) {
-            self.facts.insert(name.to_string(), Fact { ty, source });
-        }
+        let decl = Decl {
+            ty,
+            source,
+            verified,
+        };
+        self.decls.insert(name.to_string(), decl);
     }
 
     fn step(&mut self, i: usize, v: &Raw) -> Option<Step> {
         use ProblemCode::*;
-        let hint = self.outline.get(i).and_then(|o| o.id.clone());
-        self.at = Some((i + 1, hint.unwrap_or_default()));
+        let label = self.outline.get(i).map(|o| o.label.clone());
+        self.at = Some((i + 1, label.unwrap_or_default()));
         let Some(t) = v.as_table() else {
             self.add(BadValue, "step", "每一格要寫成一段 [[step]]".to_string());
             return None;
@@ -656,36 +689,31 @@ impl Checker<'_> {
             let (Some(fact), Some(op), Some(value)) = (fact, op, value) else {
                 continue;
             };
-            if !self.declared.contains(&fact) {
+            let Some(decl) = self.decls.get(&fact).cloned() else {
                 self.add(
                     UnknownFact,
                     &field,
                     format!("條件用到 {fact}，[facts] 裡沒有宣告它"),
                 );
                 continue;
+            };
+            // 宣告寫錯的那一樣已經在表頭報過；讀得出來的型別與來源照樣拿來查這條條件。
+            if let Some(FactSource::SetBy(step)) = &decl.source
+                && let Some(at) = self.find(step).filter(|at| *at >= i)
+            {
+                let detail = format!("條件用到 {fact}，它要到第 {} 格 {step} 才算得出來", at + 1);
+                self.add(FactNotYetKnown, &field, detail);
             }
-            // 宣告本身有問題的已經在表頭報過，這裡不再查它的型別與來源。
-            if let Some(decl) = self.facts.get(&fact).cloned() {
-                let setter = match &decl.source {
-                    FactSource::SetBy(step) => {
-                        self.find(step).filter(|at| *at >= i).map(|at| (at, step))
-                    }
-                    FactSource::Given => None,
-                };
-                if let Some((at, step)) = setter {
-                    let detail =
-                        format!("條件用到 {fact}，它要到第 {} 格 {step} 才算得出來", at + 1);
-                    self.add(FactNotYetKnown, &field, detail);
-                }
-                let ty = decl.ty.as_str();
+            if let Some(decl_ty) = decl.ty {
+                let ty = decl_ty.as_str();
                 let ordering = matches!(op, Op::Gt | Op::Ge | Op::Lt | Op::Le);
-                if value.ty() != decl.ty {
+                if value.ty() != decl_ty {
                     let detail = format!(
                         "{fact} 宣告成 {ty}，value 的型別卻是 {}",
                         value.ty().as_str()
                     );
                     self.add(OpTypeMismatch, &field, detail);
-                } else if ordering && decl.ty != FactType::Int {
+                } else if ordering && decl_ty != FactType::Int {
                     self.add(
                         OpTypeMismatch,
                         &field,
@@ -737,7 +765,8 @@ impl Checker<'_> {
         if let Some(target) = &back_to {
             let field = "on_fail.back_to";
             match self.find(target) {
-                None if self.all_ids_known() => self.add(
+                // 只能退回自己或前面的格，所以只看到這一格為止。
+                None if !self.id_unreadable_before(i + 1) => self.add(
                     BackToUnknown,
                     field,
                     format!("{field} 寫 \"{target}\"，表裡沒有這一格"),
@@ -799,15 +828,15 @@ impl Checker<'_> {
                 self.add(BadValue, &field, format!("{field} 要寫成字串，現在是 {v}"));
                 continue;
             };
-            let mine =
-                |f: &Fact| matches!(&f.source, FactSource::SetBy(s) if Some(s.as_str()) == id);
-            if !self.declared.iter().any(|d| d == name) {
+            let mine = |d: &Decl| matches!(&d.source, Some(FactSource::SetBy(s)) if Some(s.as_str()) == id);
+            if !self.decls.contains_key(name) {
                 self.add(
                     SetsUndeclared,
                     &field,
                     format!("sets 列了 {name}，[facts] 裡沒有宣告它"),
                 );
-            } else if self.facts.get(name).is_some_and(|f| !mine(f)) {
+            // 來源沒查過關的宣告已經在表頭報過，這裡不再照它報一次。
+            } else if self.decls.get(name).is_some_and(|d| d.verified && !mine(d)) {
                 let detail = format!("sets 列了 {name}，但 {name} 宣告的來源不是這一格");
                 self.add(FactSourceInvalid, &field, detail);
             }
@@ -830,7 +859,7 @@ impl Checker<'_> {
         let reject_to = self.string(t, "", "reject_to", false);
         if let Some(target) = &reject_to {
             match self.find(target) {
-                None if self.all_ids_known() => self.add(
+                None if !self.id_unreadable_before(i) => self.add(
                     RejectToUnknown,
                     "reject_to",
                     format!("reject_to 寫 \"{target}\"，表裡沒有這一格"),
@@ -855,7 +884,7 @@ impl Checker<'_> {
             .find(&from)
             .and_then(|at| Some((at, self.outline.get(at)?)))
         {
-            None if self.all_ids_known() => Some("表裡沒有這一格"),
+            None if !self.id_unreadable_before(i) => Some("表裡沒有這一格"),
             Some((at, _)) if at >= i => Some("它不在這一格前面"),
             Some((_, o)) if o.kind.as_deref() == Some("gate") => {
                 Some("它是等你的格子，交不出子工作清單")

@@ -73,7 +73,14 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
         (t(&format!("{N}[[step]]\nid = \"p\"\nkind = \"program\"\naction = \"fake-facts\"\nsets = \"n\"\n")), BadValue, Some(1)),
         (t(&format!("{N}[[step]]\nid = \"p\"\nkind = \"programm\"\naction = \"fake-facts\"\nsets = [\"n\"]\n")), UnknownKind, Some(1)),
         (t(&format!("{N}[[step]]\nkind = \"program\"\naction = \"fake-facts\"\nsets = [\"n\"]\n")), MissingField, Some(1)),
-        (t(&format!("{A}on_fail = {{ back_to = \"g\", max = 1 }}\n[[step]]\nid = 3\nkind = \"gate\"\ntitle = \"x\"\n")), BadValue, Some(2)),
+        // 前面有一格的 id 讀不出來（不是字串、空的、有不准的字）：指不到的那個名字可能就是它，不再多報。
+        (t(&format!("[[step]]\nid = 3\nkind = \"gate\"\ntitle = \"x\"\n{A}on_fail = {{ back_to = \"g\", max = 1 }}\n")), BadValue, Some(1)),
+        (t(&format!("[[step]]\nid = \"\"\nkind = \"gate\"\ntitle = \"x\"\n{A}on_fail = {{ back_to = \"g\", max = 1 }}\n")), BadValue, Some(1)),
+        (t("[[step]]\nid = \"Plan\"\nkind = \"ai\"\nprompt = \"a.md\"\non_fail = { back_to = \"plan\", max = 1 }\n"), BadName, Some(1)),
+        (t(&format!("[[step]]\nkind = \"ai\"\nprompt = \"a.md\"\n{G}reject_to = \"a\"\n")), MissingField, Some(1)),
+        (t("[[step]]\nkind = \"ai\"\nprompt = \"a.md\"\n[[step]]\nid = \"c\"\nkind = \"children\"\nfrom = \"a\"\n"), MissingField, Some(1)),
+        (t("[[step]]\nid = \"g\"\nkind = \"gate\"\ntitle = \" \"\n"), BadValue, Some(1)),
+        (t("[[step]]\nid = \"g\"\nkind = \"gate\"\ntitle = \"\u{3000}\"\n"), BadValue, Some(1)),
         (t("[[step]]\nid = \"a\"\nkind = \"human\"\n"), UnknownKind, Some(1)),
         (t(""), NoSteps, None),
         (t("step = []\n"), NoSteps, None),
@@ -161,6 +168,72 @@ fn three_problems_are_all_reported_at_once() {
         (UnknownAction, at(3, "p")),
     ];
     assert_eq!(found, expected, "{problems:#?}");
+}
+
+#[test]
+fn a_broken_step_does_not_hide_unrelated_problems() {
+    // 「一處寫錯只報一筆」不能變成吞掉別處的錯：每一列是一份有好幾處錯的表、預期的每一筆（代號, 第幾格）。
+    let s_typo = "[facts.s]\ntype = \"string\"\nset_by = \"pp\"\n";
+    let gt = |fact: &str, value: &str| {
+        format!("{A}when = [{{ fact = \"{fact}\", op = \"gt\", value = {value} }}]\n")
+    };
+    let no_id = "[[step]]\nkind = \"gate\"\ntitle = \"x\"\n";
+    let cases = [
+        // 缺 id 的格子在後面，不可能是 back_to、reject_to、from 要指的那一格。
+        (
+            t(&format!(
+                "{A}on_fail = {{ back_to = \"plna\", max = 1 }}\n{no_id}"
+            )),
+            vec![(BackToUnknown, Some(1)), (MissingField, Some(2))],
+        ),
+        (
+            t(&format!(
+                "{A}{G}reject_to = \"nowhere\"\n[[step]]\nid = \"c\"\nkind = \"children\"\nfrom = \"zzz\"\n{no_id}"
+            )),
+            vec![
+                (RejectToUnknown, Some(2)),
+                (ChildrenFromInvalid, Some(3)),
+                (MissingField, Some(4)),
+            ],
+        ),
+        // 缺 id 的是等你的格子，不可能是 set_by 要指的程式格子。
+        (
+            t(&format!("{s_typo}{A}{no_id}")),
+            vec![(FactSourceInvalid, None), (MissingField, Some(2))],
+        ),
+        // 事實的來源寫錯，型別照樣拿來查用到它的條件。
+        (
+            t(&format!("{s_typo}{}", gt("s", "\"a\""))),
+            vec![(FactSourceInvalid, None), (OpTypeMismatch, Some(1))],
+        ),
+        (
+            t(&format!(
+                "[facts.n]\ntype = \"int\"\n{}",
+                gt("n", "\"many\"")
+            )),
+            vec![(FactSourceInvalid, None), (OpTypeMismatch, Some(1))],
+        ),
+        // 算出事實的那一格 kind 打錯：條件用得太早、型別不合照樣報。
+        (
+            t(&format!(
+                "{N}{}[[step]]\nid = \"p\"\nkind = \"programm\"\nsets = [\"n\"]\n",
+                gt("n", "true")
+            )),
+            vec![
+                (FactNotYetKnown, Some(1)),
+                (OpTypeMismatch, Some(1)),
+                (UnknownKind, Some(2)),
+            ],
+        ),
+    ];
+    for (text, expected) in cases {
+        let problems = check(&text).expect_err(&text);
+        let found: Vec<_> = problems
+            .iter()
+            .map(|p| (p.code, p.step.as_ref().map(|s| s.0)))
+            .collect();
+        assert_eq!(found, expected, "{text}\n{problems:#?}");
+    }
 }
 
 #[test]

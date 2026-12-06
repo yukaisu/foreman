@@ -6,16 +6,16 @@ use foreman_core::actions::{self, CURRENT_STAGE};
 use foreman_core::table::{self, Body, Cond, Op, Step, Table, Value};
 use std::path::Path;
 
-pub fn run_check(path: &str) -> u8 {
+pub fn run_check(path: &Path) -> u8 {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) => {
-            eprintln!("讀不到 {path}：{e}");
+            eprintln!("讀不到 {}：{e}", path.display());
             return 2;
         }
     };
     // 提示詞與腳本的路徑相對於表所在的資料夾。
-    let dir = Path::new(path).parent().unwrap_or(Path::new(""));
+    let dir = path.parent().unwrap_or(Path::new(""));
     match table::parse_with_files(&text, &|rel| dir.join(rel).is_file()) {
         Ok(table) => {
             print_table(&table);
