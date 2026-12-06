@@ -1,7 +1,7 @@
 # 零件清單：這個 repo 直接用到的外部套件，每個都要寫為什麼需要它。
-# Cargo.toml 裡出現不在這裡的套件，建置會失敗（build.rs）。
+# 任何一份 Cargo.toml 裡出現不在這裡的套件，或這裡有一項沒人在用，建置會失敗（crates/foreman/build.rs）。
 # 只管直接用到的；它們自己再用到的套件由各自的維護者負責，全列會被上百個名字淹沒。
 
 [[dep]]
 name = "toml"
-why = "步驟表用 TOML 寫；建置時也用它讀 Cargo.toml 和這份清單"
+why = "步驟表用 TOML 寫；建置時也用它讀各份 Cargo.toml 和這份清單"

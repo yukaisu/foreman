@@ -1,0 +1,13 @@
+[package]
+name = "foreman-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# 這個 crate 只看輸入算答案，不碰檔案、時鐘、資料庫、程序。
+# 這裡能放哪些套件由 crates/foreman/tests/core_deps.rs 的短名單管，多一個測試就紅。
+[dependencies]
+toml.workspace = true

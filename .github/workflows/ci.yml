@@ -22,14 +22,14 @@ jobs:
           rustup toolchain install
           cargo --version
       - name: 排版
-        run: cargo fmt --check
+        run: cargo fmt --all --check
       # 下面三步前面紅了也照跑，一輪就看到全部問題。
       - name: clippy
         if: ${{ !cancelled() }}
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: 測試
         if: ${{ !cancelled() }}
-        run: cargo test --locked
+        run: cargo test --workspace --locked
       - name: 控制程式行數
         if: ${{ !cancelled() }}
         run: bash scripts/control-lines.sh
