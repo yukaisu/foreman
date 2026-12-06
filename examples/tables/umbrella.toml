@@ -1,0 +1,29 @@
+# 步驟表範例：一件大工作拆成幾件子工作，等它們都做完再收尾。
+# 欄位的說明在旁邊的 code-change.toml；這份只示範那邊沒有的 kind = "children"。
+
+format = 1
+name = "umbrella"
+title = "大工作：拆成幾件子工作，等全部做完再收尾"
+
+[[step]]
+id = "breakdown"
+kind = "ai"
+prompt = "prompts/breakdown.md"
+
+[[step]]
+id = "approve-breakdown"
+kind = "gate"
+title = "核准拆法"
+reject_to = "breakdown"
+
+[[step]]
+id = "run-children"
+kind = "children"
+# children 必填。子工作清單取自前面哪一格交回的結果（不能是 gate）。
+# 走到這一格時一次開好全部子工作，各走各的表，等它們都做完才往下；有子工作被取消就停下等你。
+from = "breakdown"
+
+[[step]]
+id = "wrap-up"
+kind = "ai"
+prompt = "prompts/wrap-up.md"

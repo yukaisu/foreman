@@ -1,0 +1,853 @@
+//! 步驟表（格式第 1 版）：型別、把文字讀進來、查錯。
+//!
+//! 只吃文字，回「一份合格的表」或「全部的問題」；不在第一個錯就停。
+//! 這裡不碰檔案：提示詞與腳本檔在不在，由呼叫的人傳一個函式進來回答。
+//! 格式有哪些欄位，以下面幾份 `*_KEYS` 常數為準；每個欄位的意思寫在
+//! `examples/tables/code-change.toml` 的註解裡，不另寫一份格式文件。
+
+use crate::actions;
+use std::collections::BTreeMap;
+use std::fmt;
+use toml::Value as Raw;
+
+/// 這支程式讀得懂的格式號。不認得的號碼一律拒絕，不試著當成最接近的版本讀（刻意的）：
+/// 下一版的欄位這一版看不懂，硬讀只會照錯的意思走。
+pub const FORMAT: u32 = 1;
+/// `on_fail.max` 的上限。擋手滑打成 300；真的要超過時改這個數，並在這裡寫為什麼。
+pub const MAX_BACK: i64 = 20;
+
+pub const TABLE_KEYS: &[&str] = &["format", "name", "title", "facts", "step"];
+pub const FACT_KEYS: &[&str] = &["type", "given", "set_by"];
+pub const COMMON_STEP_KEYS: &[&str] = &["id", "kind", "when"];
+pub const COND_KEYS: &[&str] = &["fact", "op", "value"];
+pub const ON_FAIL_KEYS: &[&str] = &["back_to", "max"];
+pub const AI_KEYS: &[&str] = &["prompt", "conversation", "model", "timeout_min", "on_fail"];
+pub const PROGRAM_KEYS: &[&str] = &["action", "script", "sets", "timeout_min", "on_fail"];
+pub const GATE_KEYS: &[&str] = &["title", "reject_to"];
+pub const CHILDREN_KEYS: &[&str] = &["from"];
+/// 四種格子，與各自能寫的欄位（另加 `COMMON_STEP_KEYS`）。
+pub const KINDS: &[(&str, &[&str])] = &[
+    ("ai", AI_KEYS),
+    ("program", PROGRAM_KEYS),
+    ("gate", GATE_KEYS),
+    ("children", CHILDREN_KEYS),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Table {
+    pub format: u32,
+    pub name: String,
+    pub title: String,
+    /// 用 `BTreeMap`：順序固定，之後算指紋時同一份內容才會得到同一串碼。
+    pub facts: BTreeMap<String, Fact>,
+    pub steps: Vec<Step>,
+}
+
+/// 條件用的資料（例如改了幾行）。宣告了卻沒被任何條件用到不算錯（刻意的）：
+/// 表可以先宣告、下一版才用。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fact {
+    pub ty: FactType,
+    pub source: FactSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FactType {
+    Bool,
+    Int,
+    String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FactSource {
+    /// 開工作時給。
+    Given,
+    /// 由這一格程式步驟算。
+    SetBy(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    pub id: String,
+    /// 全部成立才做這一格；空的就是一定做。
+    pub when: Vec<Cond>,
+    pub body: Body,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cond {
+    pub fact: String,
+    pub op: Op,
+    pub value: Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Op {
+    Eq,
+    Ne,
+    Gt,
+    Ge,
+    Lt,
+    Le,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Value {
+    Bool(bool),
+    Int(i64),
+    Str(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Body {
+    Ai {
+        prompt: String,
+        /// 同名的格子接同一段對話；表裡沒寫時就是這一格的 id（自己一段）。
+        conversation: String,
+        model: Option<String>,
+        timeout_min: Option<u32>,
+        on_fail: Option<BackTo>,
+    },
+    Program {
+        action: String,
+        script: Option<String>,
+        sets: Vec<String>,
+        timeout_min: Option<u32>,
+        on_fail: Option<BackTo>,
+    },
+    Gate {
+        title: String,
+        reject_to: Option<String>,
+    },
+    Children {
+        from: String,
+    },
+}
+
+/// 做完但結果是不過時退回哪一格、最多退幾次。「沒做完」（逾時、動作自己出錯）不走這裡。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackTo {
+    pub back_to: String,
+    pub max: u32,
+}
+
+impl FactType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FactType::Bool => "bool",
+            FactType::Int => "int",
+            FactType::String => "string",
+        }
+    }
+}
+
+impl Value {
+    fn ty(&self) -> FactType {
+        match self {
+            Value::Bool(_) => FactType::Bool,
+            Value::Int(_) => FactType::Int,
+            Value::Str(_) => FactType::String,
+        }
+    }
+}
+
+/// 代號的列舉與 `ALL` 由同一份清單產生，代號只寫一次。代號定了不改名：測試與之後的畫面靠它認問題。
+macro_rules! problem_codes {
+    ($($(#[$doc:meta])* $name:ident,)+) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum ProblemCode { $($(#[$doc])* $name,)+ }
+        impl ProblemCode {
+            pub const ALL: &[ProblemCode] = &[$(ProblemCode::$name,)+];
+            pub fn as_str(self) -> &'static str {
+                match self { $(ProblemCode::$name => stringify!($name),)+ }
+            }
+        }
+    };
+}
+
+problem_codes! {
+    /// TOML 語法錯。
+    BadToml,
+    /// 沒寫 `format`，或不是這支程式讀得懂的號碼。
+    UnsupportedFormat,
+    /// 出現格式裡沒有的欄位。
+    UnknownField,
+    /// 必填的欄位沒寫。
+    MissingField,
+    /// 寫了這種格子不該有的欄位。
+    FieldNotAllowed,
+    /// 欄位的值不是該有的型別，或不是准許的那幾個字（`op`、事實的 `type`）。
+    BadValue,
+    /// `kind` 不是四種之一。
+    UnknownKind,
+    /// 一格都沒有。
+    NoSteps,
+    /// `name` 或 `id` 有不准的字元。
+    BadName,
+    /// 兩格同名。
+    DuplicateStepId,
+    /// `prompt`／`script` 是絕對路徑或含 `..`。
+    BadPath,
+    /// `prompt`／`script` 指的檔不存在。
+    MissingFile,
+    /// `on_fail.back_to` 指不到格子。
+    BackToUnknown,
+    /// `on_fail.back_to` 指到後面的格子。
+    BackToLater,
+    /// `on_fail.max` 不在 1 到 `MAX_BACK`。
+    BadMax,
+    /// `timeout_min` 小於 1。
+    BadTimeout,
+    /// `reject_to` 指不到格子。
+    RejectToUnknown,
+    /// `reject_to` 不是前面的格子。
+    RejectToNotEarlier,
+    /// 事實的來源不對：沒寫、兩種都寫、`set_by` 指的不是列了它的程式格子，或別的格子的 `sets` 也列了它。
+    FactSourceInvalid,
+    /// `sets` 列了沒宣告的事實。
+    SetsUndeclared,
+    /// 條件用到沒宣告的事實。
+    UnknownFact,
+    /// 條件用到的事實要到這一格或後面的格子才算得出來。
+    FactNotYetKnown,
+    /// 比大小用在不是 `int` 的事實上，或 `value` 的型別跟宣告不同。
+    OpTypeMismatch,
+    /// `children.from` 指不到、不是前面的格子、或指到 `gate`。
+    ChildrenFromInvalid,
+    /// `action` 不在內建名單。
+    UnknownAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    pub code: ProblemCode,
+    /// 哪一格：（從 1 算的序號, id）；整份表的問題是 `None`。id 讀不出來時是空字串。
+    pub step: Option<(usize, String)>,
+    pub field: String,
+    pub detail: String,
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.step {
+            Some((n, id)) if id.is_empty() => write!(f, "第 {n} 格")?,
+            Some((n, id)) => write!(f, "第 {n} 格 {id}")?,
+            None => write!(f, "表頭")?,
+        }
+        write!(f, "〔{}〕：{}", self.code.as_str(), self.detail)
+    }
+}
+
+/// 讀一份步驟表，不查提示詞與腳本檔在不在。
+pub fn parse(text: &str) -> Result<Table, Vec<Problem>> {
+    parse_with_files(text, &|_| true)
+}
+
+/// 讀一份步驟表。`file_exists` 回答「表裡寫的這個相對路徑有沒有檔」，
+/// 這樣檔案不在的問題能跟其他問題一次列完，這個 crate 自己又不用碰檔案。
+pub fn parse_with_files(
+    text: &str,
+    file_exists: &dyn Fn(&str) -> bool,
+) -> Result<Table, Vec<Problem>> {
+    use ProblemCode::*;
+    let head = |code, field: &str, detail: String| Problem {
+        code,
+        step: None,
+        field: field.to_string(),
+        detail,
+    };
+    let root: toml::Table = text
+        .parse()
+        .map_err(|e: toml::de::Error| vec![head(BadToml, "", e.to_string())])?;
+    // 格式號不對就只回這一筆、不往下查：別的版本的欄位照這一版查，只會列出一串誤報。
+    if root.get("format").and_then(Raw::as_integer) != Some(i64::from(FORMAT)) {
+        let found = root
+            .get("format")
+            .map_or("沒寫".to_string(), |v| format!("寫 {v}"));
+        let detail = format!("format {found}，這支程式只讀得懂格式 {FORMAT}");
+        return Err(vec![head(UnsupportedFormat, "format", detail)]);
+    }
+
+    let raw_steps = root
+        .get("step")
+        .and_then(Raw::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let raw_facts = root.get("facts").and_then(Raw::as_table);
+    let mut c = Checker {
+        file_exists,
+        outline: raw_steps.iter().map(Outline::of).collect(),
+        declared: raw_facts
+            .into_iter()
+            .flat_map(|t| t.keys().cloned())
+            .collect(),
+        facts: BTreeMap::new(),
+        at: None,
+        problems: Vec::new(),
+    };
+    c.unknown_keys(&root, TABLE_KEYS, "");
+    let name = c.string(&root, "", "name", true);
+    if let Some(n) = name.as_deref().filter(|n| !is_name(n)) {
+        c.add(
+            BadName,
+            "name",
+            format!("name 寫 \"{n}\"，只能用小寫英文、數字與 -"),
+        );
+    }
+    let title = c.string(&root, "", "title", true);
+    for (fact, v) in c.table(&root, "", "facts", false).into_iter().flatten() {
+        c.fact(fact, v);
+    }
+    match root.get("step") {
+        Some(Raw::Array(a)) if !a.is_empty() => {}
+        None | Some(Raw::Array(_)) => c.add(NoSteps, "step", "一格都沒有".to_string()),
+        Some(_) => c.add(
+            BadValue,
+            "step",
+            "格子要寫成一段一段的 [[step]]".to_string(),
+        ),
+    }
+    let steps: Vec<Option<Step>> = raw_steps
+        .iter()
+        .enumerate()
+        .map(|(i, v)| c.step(i, v))
+        .collect();
+    let steps: Option<Vec<Step>> = steps.into_iter().collect();
+    // 讀不出來的欄位一定各記了一筆問題，所以沒有問題時這四樣都在。
+    if let (true, Some(name), Some(title), Some(steps)) =
+        (c.problems.is_empty(), name, title, steps)
+    {
+        return Ok(Table {
+            format: FORMAT,
+            name,
+            title,
+            facts: c.facts,
+            steps,
+        });
+    }
+    Err(c.problems)
+}
+
+fn is_name(s: &str) -> bool {
+    let ok = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+    !s.is_empty() && s.bytes().all(ok)
+}
+
+fn join(prefix: &str, key: &str) -> String {
+    if prefix.is_empty() {
+        key.to_string()
+    } else {
+        format!("{prefix}.{key}")
+    }
+}
+
+/// 一格先粗讀出來的三樣，給「指到別格」的檢查用；這一步不報問題。
+struct Outline {
+    id: Option<String>,
+    kind: Option<String>,
+    sets: Vec<String>,
+}
+
+impl Outline {
+    fn of(step: &Raw) -> Outline {
+        let text = |key: &str| step.get(key).and_then(Raw::as_str).map(str::to_string);
+        let sets = step
+            .get("sets")
+            .and_then(Raw::as_array)
+            .into_iter()
+            .flatten();
+        Outline {
+            id: text("id"),
+            kind: text("kind"),
+            sets: sets.filter_map(Raw::as_str).map(str::to_string).collect(),
+        }
+    }
+}
+
+struct Checker<'a> {
+    file_exists: &'a dyn Fn(&str) -> bool,
+    outline: Vec<Outline>,
+    /// `[facts]` 裡出現過的名字。宣告本身寫錯的也算，免得用到它的地方再被報一次「沒宣告」。
+    declared: Vec<String>,
+    /// 宣告得沒問題的事實。
+    facts: BTreeMap<String, Fact>,
+    /// 現在在查哪一格；`None` 是表頭。
+    at: Option<(usize, String)>,
+    problems: Vec<Problem>,
+}
+
+impl Checker<'_> {
+    fn add(&mut self, code: ProblemCode, field: &str, detail: String) {
+        let (step, field) = (self.at.clone(), field.to_string());
+        self.problems.push(Problem {
+            code,
+            step,
+            field,
+            detail,
+        });
+    }
+
+    /// 第一個叫這個 id 的格子在第幾格（從 0 算）。
+    fn find(&self, id: &str) -> Option<usize> {
+        self.outline
+            .iter()
+            .position(|o| o.id.as_deref() == Some(id))
+    }
+
+    fn unknown_keys(&mut self, t: &toml::Table, allowed: &[&str], prefix: &str) {
+        for key in t.keys().filter(|k| !allowed.contains(&k.as_str())) {
+            let field = join(prefix, key);
+            self.add(
+                ProblemCode::UnknownField,
+                &field,
+                format!("格式裡沒有 {field} 這個欄位"),
+            );
+        }
+    }
+
+    /// 取一個欄位。沒寫而必填、或型別不對，各記一筆問題並回 `None`。
+    fn get<'t, T>(
+        &mut self,
+        (t, prefix, key): (&'t toml::Table, &str, &str),
+        required: bool,
+        want: &str,
+        pick: impl Fn(&'t Raw) -> Option<T>,
+    ) -> Option<T> {
+        let field = join(prefix, key);
+        let Some(v) = t.get(key) else {
+            if required {
+                self.add(
+                    ProblemCode::MissingField,
+                    &field,
+                    format!("少了必填的 {field}"),
+                );
+            }
+            return None;
+        };
+        let got = pick(v);
+        if got.is_none() {
+            self.add(
+                ProblemCode::BadValue,
+                &field,
+                format!("{field} 要寫成{want}，現在是 {v}"),
+            );
+        }
+        got
+    }
+
+    fn string(
+        &mut self,
+        t: &toml::Table,
+        prefix: &str,
+        key: &str,
+        required: bool,
+    ) -> Option<String> {
+        self.get((t, prefix, key), required, "字串", |v| {
+            v.as_str().map(str::to_string)
+        })
+    }
+
+    fn integer(&mut self, t: &toml::Table, prefix: &str, key: &str, required: bool) -> Option<i64> {
+        self.get((t, prefix, key), required, "整數", Raw::as_integer)
+    }
+
+    fn table<'t>(
+        &mut self,
+        t: &'t toml::Table,
+        prefix: &str,
+        key: &str,
+        required: bool,
+    ) -> Option<&'t toml::Table> {
+        self.get(
+            (t, prefix, key),
+            required,
+            "一組「欄位 = 值」",
+            Raw::as_table,
+        )
+    }
+
+    fn array<'t>(&mut self, t: &'t toml::Table, key: &str) -> &'t [Raw] {
+        let got = self.get((t, "", key), false, "清單", Raw::as_array);
+        got.map_or(&[][..], Vec::as_slice)
+    }
+
+    fn fact(&mut self, name: &str, v: &Raw) {
+        use ProblemCode::*;
+        let field = format!("facts.{name}");
+        let Some(t) = v.as_table() else {
+            return self.add(BadValue, &field, format!("{field} 要寫成一組「欄位 = 值」"));
+        };
+        self.unknown_keys(t, FACT_KEYS, &field);
+        let ty = match self.string(t, &field, "type", true).as_deref() {
+            Some("bool") => Some(FactType::Bool),
+            Some("int") => Some(FactType::Int),
+            Some("string") => Some(FactType::String),
+            Some(other) => {
+                let detail = format!("{field}.type 寫 \"{other}\"，只能是 bool、int、string");
+                self.add(BadValue, &join(&field, "type"), detail);
+                None
+            }
+            None => None,
+        };
+        let before = self.problems.len();
+        let given = self.get((t, &field, "given"), false, " true 或 false", Raw::as_bool);
+        let set_by = self.string(t, &field, "set_by", false);
+        let bad = |why: String| format!("事實 {name} 的來源不對：{why}");
+        let source = match (given.unwrap_or(false), set_by) {
+            (true, None) => Some(FactSource::Given),
+            (true, Some(_)) => {
+                self.add(
+                    FactSourceInvalid,
+                    &field,
+                    bad("given 與 set_by 只能寫一個".to_string()),
+                );
+                None
+            }
+            (false, None) => {
+                // given 或 set_by 的型別寫錯時已經報過，不再多報一筆「沒寫來源」。
+                if self.problems.len() == before {
+                    let how = "要寫 given = true（開工作時給）或 set_by = \"<格子>\"（由那一格算）";
+                    self.add(FactSourceInvalid, &field, bad(format!("沒寫來源，{how}")));
+                }
+                None
+            }
+            (false, Some(step)) => {
+                let why = match self.find(&step).and_then(|i| self.outline.get(i)) {
+                    None => Some(format!("set_by 寫 \"{step}\"，表裡沒有這一格")),
+                    Some(o) if o.kind.as_deref() != Some("program") => Some(format!(
+                        "set_by 寫的 {step} 不是程式格子（kind = \"program\"）"
+                    )),
+                    Some(o) if !o.sets.iter().any(|s| s == name) => {
+                        Some(format!("set_by 寫的 {step} 那一格的 sets 沒列 {name}"))
+                    }
+                    Some(_) => None,
+                };
+                if let Some(why) = why {
+                    self.add(FactSourceInvalid, &join(&field, "set_by"), bad(why));
+                }
+                Some(FactSource::SetBy(step))
+            }
+        };
+        if let (Some(ty), Some(source)) = (ty, source) {
+            self.facts.insert(name.to_string(), Fact { ty, source });
+        }
+    }
+
+    fn step(&mut self, i: usize, v: &Raw) -> Option<Step> {
+        use ProblemCode::*;
+        let hint = self.outline.get(i).and_then(|o| o.id.clone());
+        self.at = Some((i + 1, hint.unwrap_or_default()));
+        let Some(t) = v.as_table() else {
+            self.add(BadValue, "step", "每一格要寫成一段 [[step]]".to_string());
+            return None;
+        };
+        let id = self.string(t, "", "id", true);
+        if let Some(id) = &id {
+            if !is_name(id) {
+                self.add(
+                    BadName,
+                    "id",
+                    format!("id 寫 \"{id}\"，只能用小寫英文、數字與 -"),
+                );
+            } else if let Some(first) = self.find(id).filter(|first| *first != i) {
+                self.add(
+                    DuplicateStepId,
+                    "id",
+                    format!("id \"{id}\" 跟第 {} 格重複", first + 1),
+                );
+            }
+        }
+        let kind = self.string(t, "", "kind", true);
+        let known = KINDS
+            .iter()
+            .find(|(name, _)| Some(*name) == kind.as_deref());
+        if let (Some(kind), None) = (&kind, known) {
+            let detail = format!("kind 寫 \"{kind}\"，只能是 ai、program、gate、children");
+            self.add(UnknownKind, "kind", detail);
+        }
+        for key in t.keys().map(String::as_str) {
+            if COMMON_STEP_KEYS.contains(&key) || known.is_some_and(|(_, keys)| keys.contains(&key))
+            {
+                continue;
+            }
+            let elsewhere = KINDS.iter().any(|(_, keys)| keys.contains(&key));
+            match (elsewhere, known) {
+                (false, _) => self.add(UnknownField, key, format!("格式裡沒有 {key} 這個欄位")),
+                (true, Some((kind, _))) => {
+                    self.add(FieldNotAllowed, key, format!("{kind} 這種格子不能寫 {key}"));
+                }
+                // kind 讀不出來，判不了這個欄位該不該有；kind 那一筆已經報了。
+                (true, None) => {}
+            }
+        }
+        let when = self.conds(i, t);
+        let body = match known.map(|(name, _)| *name) {
+            Some("ai") => self.ai(i, t, id.as_deref()),
+            Some("program") => self.program(i, t, id.as_deref()),
+            Some("gate") => self.gate(i, t),
+            Some("children") => self.children(i, t),
+            _ => None,
+        };
+        Some(Step {
+            id: id?,
+            when,
+            body: body?,
+        })
+    }
+
+    fn conds(&mut self, i: usize, t: &toml::Table) -> Vec<Cond> {
+        use ProblemCode::*;
+        let mut out = Vec::new();
+        for (n, item) in self.array(t, "when").iter().enumerate() {
+            let field = format!("when[{n}]");
+            let Some(c) = item.as_table() else {
+                self.add(
+                    BadValue,
+                    &field,
+                    format!("{field} 要寫成 {{ fact, op, value }}"),
+                );
+                continue;
+            };
+            self.unknown_keys(c, COND_KEYS, &field);
+            let fact = self.string(c, &field, "fact", true);
+            let op = match self.string(c, &field, "op", true).as_deref() {
+                Some("eq") => Some(Op::Eq),
+                Some("ne") => Some(Op::Ne),
+                Some("gt") => Some(Op::Gt),
+                Some("ge") => Some(Op::Ge),
+                Some("lt") => Some(Op::Lt),
+                Some("le") => Some(Op::Le),
+                Some(other) => {
+                    let detail = format!("op 寫 \"{other}\"，只能是 eq、ne、gt、ge、lt、le");
+                    self.add(BadValue, &join(&field, "op"), detail);
+                    None
+                }
+                None => None,
+            };
+            let value = self.get(
+                (c, &field, "value"),
+                true,
+                "字串、整數或 true／false",
+                |v| match v {
+                    Raw::Boolean(b) => Some(Value::Bool(*b)),
+                    Raw::Integer(n) => Some(Value::Int(*n)),
+                    Raw::String(s) => Some(Value::Str(s.clone())),
+                    _ => None,
+                },
+            );
+            let (Some(fact), Some(op), Some(value)) = (fact, op, value) else {
+                continue;
+            };
+            if !self.declared.contains(&fact) {
+                self.add(
+                    UnknownFact,
+                    &field,
+                    format!("條件用到 {fact}，[facts] 裡沒有宣告它"),
+                );
+                continue;
+            }
+            // 宣告本身有問題的已經在表頭報過，這裡不再查它的型別與來源。
+            if let Some(decl) = self.facts.get(&fact).cloned() {
+                let setter = match &decl.source {
+                    FactSource::SetBy(step) => {
+                        self.find(step).filter(|at| *at >= i).map(|at| (at, step))
+                    }
+                    FactSource::Given => None,
+                };
+                if let Some((at, step)) = setter {
+                    let detail =
+                        format!("條件用到 {fact}，它要到第 {} 格 {step} 才算得出來", at + 1);
+                    self.add(FactNotYetKnown, &field, detail);
+                }
+                let ty = decl.ty.as_str();
+                let ordering = matches!(op, Op::Gt | Op::Ge | Op::Lt | Op::Le);
+                if value.ty() != decl.ty {
+                    let detail = format!(
+                        "{fact} 宣告成 {ty}，value 的型別卻是 {}",
+                        value.ty().as_str()
+                    );
+                    self.add(OpTypeMismatch, &field, detail);
+                } else if ordering && decl.ty != FactType::Int {
+                    self.add(
+                        OpTypeMismatch,
+                        &field,
+                        format!("{fact} 是 {ty}，不能比大小（只有 int 可以）"),
+                    );
+                }
+            }
+            out.push(Cond { fact, op, value });
+        }
+        out
+    }
+
+    fn path(&mut self, t: &toml::Table, key: &str, required: bool) -> Option<String> {
+        let p = self.string(t, "", key, required)?;
+        if p.is_empty() || p.starts_with('/') || p.split(['/', '\\']).any(|part| part == "..") {
+            let detail = format!("{key} 寫 \"{p}\"，要是相對於表所在資料夾的路徑，不能含 ..");
+            self.add(ProblemCode::BadPath, key, detail);
+        } else if !(self.file_exists)(&p) {
+            self.add(
+                ProblemCode::MissingFile,
+                key,
+                format!("{key} 寫 \"{p}\"，找不到這個檔"),
+            );
+        }
+        Some(p)
+    }
+
+    fn timeout(&mut self, t: &toml::Table) -> Option<u32> {
+        let n = self.integer(t, "", "timeout_min", false)?;
+        let ok = u32::try_from(n).ok().filter(|n| *n >= 1);
+        if ok.is_none() {
+            self.add(
+                ProblemCode::BadTimeout,
+                "timeout_min",
+                format!("timeout_min 寫 {n}，至少要 1"),
+            );
+        }
+        ok
+    }
+
+    fn on_fail(&mut self, i: usize, t: &toml::Table) -> Option<BackTo> {
+        use ProblemCode::*;
+        let f = self.table(t, "", "on_fail", false)?;
+        self.unknown_keys(f, ON_FAIL_KEYS, "on_fail");
+        let back_to = self.string(f, "on_fail", "back_to", true);
+        let max = self.integer(f, "on_fail", "max", true);
+        if let Some(target) = &back_to {
+            let field = "on_fail.back_to";
+            match self.find(target) {
+                None => self.add(
+                    BackToUnknown,
+                    field,
+                    format!("{field} 寫 \"{target}\"，表裡沒有這一格"),
+                ),
+                Some(at) if at > i => {
+                    let detail = format!(
+                        "{field} 寫 \"{target}\"，它在後面（第 {} 格），只能退回自己或前面的格",
+                        at + 1
+                    );
+                    self.add(BackToLater, field, detail);
+                }
+                Some(_) => {}
+            }
+        }
+        if let Some(n) = max.filter(|n| !(1..=MAX_BACK).contains(n)) {
+            self.add(
+                BadMax,
+                "on_fail.max",
+                format!("on_fail.max 寫 {n}，只能是 1 到 {MAX_BACK}"),
+            );
+        }
+        Some(BackTo {
+            back_to: back_to?,
+            max: u32::try_from(max?).ok()?,
+        })
+    }
+
+    fn ai(&mut self, i: usize, t: &toml::Table, id: Option<&str>) -> Option<Body> {
+        let prompt = self.path(t, "prompt", true);
+        let conversation = self.string(t, "", "conversation", false);
+        let model = self.string(t, "", "model", false);
+        let timeout_min = self.timeout(t);
+        let on_fail = self.on_fail(i, t);
+        let conversation = conversation.or(id.map(str::to_string))?;
+        Some(Body::Ai {
+            prompt: prompt?,
+            conversation,
+            model,
+            timeout_min,
+            on_fail,
+        })
+    }
+
+    fn program(&mut self, i: usize, t: &toml::Table, id: Option<&str>) -> Option<Body> {
+        use ProblemCode::*;
+        let action = self.string(t, "", "action", true);
+        if let Some(a) = action.as_deref().filter(|a| actions::find(a).is_none()) {
+            self.add(
+                UnknownAction,
+                "action",
+                format!("action 寫 \"{a}\"，不在內建名單上"),
+            );
+        }
+        let script = self.path(t, "script", false);
+        let mut sets = Vec::new();
+        for (n, v) in self.array(t, "sets").iter().enumerate() {
+            let field = format!("sets[{n}]");
+            let Some(name) = v.as_str() else {
+                self.add(BadValue, &field, format!("{field} 要寫成字串，現在是 {v}"));
+                continue;
+            };
+            let mine =
+                |f: &Fact| matches!(&f.source, FactSource::SetBy(s) if Some(s.as_str()) == id);
+            if !self.declared.iter().any(|d| d == name) {
+                self.add(
+                    SetsUndeclared,
+                    &field,
+                    format!("sets 列了 {name}，[facts] 裡沒有宣告它"),
+                );
+            } else if self.facts.get(name).is_some_and(|f| !mine(f)) {
+                let detail = format!("sets 列了 {name}，但 {name} 宣告的來源不是這一格");
+                self.add(FactSourceInvalid, &field, detail);
+            }
+            sets.push(name.to_string());
+        }
+        let timeout_min = self.timeout(t);
+        let on_fail = self.on_fail(i, t);
+        Some(Body::Program {
+            action: action?,
+            script,
+            sets,
+            timeout_min,
+            on_fail,
+        })
+    }
+
+    fn gate(&mut self, i: usize, t: &toml::Table) -> Option<Body> {
+        use ProblemCode::*;
+        let title = self.string(t, "", "title", true);
+        let reject_to = self.string(t, "", "reject_to", false);
+        if let Some(target) = &reject_to {
+            match self.find(target) {
+                None => self.add(
+                    RejectToUnknown,
+                    "reject_to",
+                    format!("reject_to 寫 \"{target}\"，表裡沒有這一格"),
+                ),
+                Some(at) if at >= i => {
+                    let detail =
+                        format!("reject_to 寫 \"{target}\"，它不在這一格前面，只能退回前面的格");
+                    self.add(RejectToNotEarlier, "reject_to", detail);
+                }
+                Some(_) => {}
+            }
+        }
+        Some(Body::Gate {
+            title: title?,
+            reject_to,
+        })
+    }
+
+    fn children(&mut self, i: usize, t: &toml::Table) -> Option<Body> {
+        let from = self.string(t, "", "from", true)?;
+        let why = match self
+            .find(&from)
+            .and_then(|at| Some((at, self.outline.get(at)?)))
+        {
+            None => Some("表裡沒有這一格"),
+            Some((at, _)) if at >= i => Some("它不在這一格前面"),
+            Some((_, o)) if o.kind.as_deref() == Some("gate") => {
+                Some("它是等你的格子，交不出子工作清單")
+            }
+            Some(_) => None,
+        };
+        if let Some(why) = why {
+            self.add(
+                ProblemCode::ChildrenFromInvalid,
+                "from",
+                format!("from 寫 \"{from}\"，{why}"),
+            );
+        }
+        Some(Body::Children { from })
+    }
+}

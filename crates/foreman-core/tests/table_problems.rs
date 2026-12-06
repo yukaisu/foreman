@@ -1,0 +1,199 @@
+//! 步驟表的查錯規則：每一種查得出的錯，各有一份只錯那一處的表。
+//!
+//! 邊界：輸入全是寫在這裡的假表，直接餵給 `parse_with_files`；「檔案在不在」用一個假的回答
+//! （路徑以 `missing` 開頭的算不在），沒有真的讀檔。驗的是問題的代號與是哪一格，不比訊息的字。
+//! 保護不到：`foreman table check` 印出來的樣子與結束碼（`crates/foreman/tests/cli_table.rs`）、
+//! 範例表本身合不合格（`examples.rs`）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use foreman_core::actions::ACTIONS;
+use foreman_core::table::{Problem, ProblemCode, ProblemCode::*, Table, parse_with_files};
+use std::collections::BTreeSet;
+
+fn check(text: &str) -> Result<Table, Vec<Problem>> {
+    parse_with_files(text, &|path| !path.starts_with("missing"))
+}
+
+/// 合格的表頭，後面接各列自己的 `[facts]` 與 `[[step]]`。
+fn t(rest: &str) -> String {
+    format!("format = 1\nname = \"t\"\ntitle = \"示範\"\n{rest}")
+}
+
+const A: &str = "[[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = \"a.md\"\n";
+const G: &str = "[[step]]\nid = \"g\"\nkind = \"gate\"\ntitle = \"核准\"\n";
+/// 一格程式步驟，會算出事實 n。
+const P: &str =
+    "[[step]]\nid = \"p\"\nkind = \"program\"\naction = \"fake-facts\"\nsets = [\"n\"]\n";
+const N: &str = "[facts.n]\ntype = \"int\"\nset_by = \"p\"\n";
+const GIVEN: &str = "[facts.s]\ntype = \"string\"\ngiven = true\n";
+
+/// 每一列：一份只錯一處的表、預期的代號、預期是第幾格（從 1 算；`None` 是表頭）。
+/// 一個案例一列，不讓排版工具拆成多行。
+#[rustfmt::skip]
+fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
+    let when = |cond: &str| format!("{A}when = [{cond}]\n");
+    let head = |lines: &str| format!("{lines}{A}");
+    vec![
+        (t("[[step]\n"), BadToml, None),
+        (head("name = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
+        (head("format = 2\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
+        (head("format = \"1\"\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
+        (t(&format!("owner = \"me\"\n{A}")), UnknownField, None),
+        (t(&format!("{A}on_fial = {{ back_to = \"a\", max = 1 }}\n")), UnknownField, Some(1)),
+        (t(&format!("{A}on_fail = {{ back_to = \"a\", max = 1, wait = 3 }}\n")), UnknownField, Some(1)),
+        (t(&format!("{GIVEN}{}", when("{ fact = \"s\", op = \"eq\", value = \"x\", not = true }"))), UnknownField, Some(1)),
+        (t(&format!("[facts.s]\ntype = \"string\"\ngiven = true\ndefault = \"x\"\n{A}")), UnknownField, None),
+        (head("format = 1\nname = \"t\"\n"), MissingField, None),
+        (t("[[step]]\nid = \"a\"\nkind = \"ai\"\n"), MissingField, Some(1)),
+        (t(&format!("{A}[[step]]\nkind = \"gate\"\ntitle = \"x\"\n")), MissingField, Some(2)),
+        (t("[[step]]\nid = \"a\"\nprompt = \"a.md\"\n"), MissingField, Some(1)),
+        (t(&format!("{A}on_fail = {{ back_to = \"a\" }}\n")), MissingField, Some(1)),
+        (t(&format!("{GIVEN}{}", when("{ fact = \"s\", op = \"eq\" }"))), MissingField, Some(1)),
+        (t(&format!("{G}prompt = \"a.md\"\n")), FieldNotAllowed, Some(1)),
+        (t(&format!("{A}{G}timeout_min = 5\n")), FieldNotAllowed, Some(2)),
+        (t(&format!("{A}title = 3\n")), FieldNotAllowed, Some(1)),
+        (t("[[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = 3\n"), BadValue, Some(1)),
+        (t(&format!("{A}when = \"always\"\n")), BadValue, Some(1)),
+        (t(&format!("{GIVEN}{}", when("{ fact = \"s\", op = \"contains\", value = \"x\" }"))), BadValue, Some(1)),
+        (t(&format!("{GIVEN}{}", when("{ fact = \"s\", op = \"eq\", value = 1.5 }"))), BadValue, Some(1)),
+        (t(&format!("[facts.s]\ntype = \"float\"\ngiven = true\n{A}")), BadValue, None),
+        (t(&format!("[facts.s]\ntype = \"string\"\ngiven = \"yes\"\n{A}")), BadValue, None),
+        (t("[step]\nid = \"a\"\n"), BadValue, None),
+        (t("[[step]]\nid = \"a\"\nkind = \"human\"\n"), UnknownKind, Some(1)),
+        (t(""), NoSteps, None),
+        (t("step = []\n"), NoSteps, None),
+        (head("format = 1\nname = \"My Table\"\ntitle = \"x\"\n"), BadName, None),
+        (t("[[step]]\nid = \"plan_review\"\nkind = \"gate\"\ntitle = \"x\"\n"), BadName, Some(1)),
+        (t(&format!("{A}{G}{A}")), DuplicateStepId, Some(3)),
+        (t("[[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = \"/etc/passwd\"\n"), BadPath, Some(1)),
+        (t("[[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = \"../other/a.md\"\n"), BadPath, Some(1)),
+        (t("[[step]]\nid = \"p\"\nkind = \"program\"\naction = \"fake-external\"\nscript = \"x/../../y.sh\"\n"), BadPath, Some(1)),
+        (t("[[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = \"missing.md\"\n"), MissingFile, Some(1)),
+        (t(&format!("{A}[[step]]\nid = \"p\"\nkind = \"program\"\naction = \"fake-external\"\nscript = \"missing.sh\"\n")), MissingFile, Some(2)),
+        (t(&format!("{A}on_fail = {{ back_to = \"plna\", max = 3 }}\n")), BackToUnknown, Some(1)),
+        (t(&format!("{A}on_fail = {{ back_to = \"g\", max = 3 }}\n{G}")), BackToLater, Some(1)),
+        (t(&format!("{A}on_fail = {{ back_to = \"a\", max = 0 }}\n")), BadMax, Some(1)),
+        (t(&format!("{A}on_fail = {{ back_to = \"a\", max = 21 }}\n")), BadMax, Some(1)),
+        (t(&format!("{A}timeout_min = 0\n")), BadTimeout, Some(1)),
+        (t(&format!("{A}timeout_min = -5\n")), BadTimeout, Some(1)),
+        (t(&format!("{A}{G}reject_to = \"nowhere\"\n")), RejectToUnknown, Some(2)),
+        (t(&format!("{G}reject_to = \"g\"\n{A}")), RejectToNotEarlier, Some(1)),
+        (t(&format!("{G}reject_to = \"a\"\n{A}")), RejectToNotEarlier, Some(1)),
+        (t(&format!("[facts.s]\ntype = \"string\"\n{A}")), FactSourceInvalid, None),
+        (t(&format!("[facts.n]\ntype = \"int\"\ngiven = true\nset_by = \"p\"\n{P}")), FactSourceInvalid, None),
+        (t(&format!("[facts.n]\ntype = \"int\"\nset_by = \"nowhere\"\n{A}")), FactSourceInvalid, None),
+        (t(&format!("[facts.n]\ntype = \"int\"\nset_by = \"a\"\n{A}")), FactSourceInvalid, None),
+        (t(&format!("{N}[[step]]\nid = \"p\"\nkind = \"program\"\naction = \"fake-facts\"\n")), FactSourceInvalid, None),
+        // 事實宣告成開工作時給，卻又有格子說要算它。
+        (t(&format!("[facts.n]\ntype = \"int\"\ngiven = true\n{P}")), FactSourceInvalid, Some(1)),
+        // 兩格都說要算同一個事實。
+        (t(&format!("{N}{P}[[step]]\nid = \"q\"\nkind = \"program\"\naction = \"fake-facts\"\nsets = [\"n\"]\n")), FactSourceInvalid, Some(2)),
+        (t(P), SetsUndeclared, Some(1)),
+        (t(&when("{ fact = \"changed\", op = \"eq\", value = 1 }")), UnknownFact, Some(1)),
+        (t(&format!("{N}{}{P}", when("{ fact = \"n\", op = \"gt\", value = 50 }"))), FactNotYetKnown, Some(1)),
+        // 算出事實的那一格自己的條件也還用不到它。
+        (t(&format!("{N}{P}when = [{{ fact = \"n\", op = \"gt\", value = 50 }}]\n")), FactNotYetKnown, Some(1)),
+        (t(&format!("{GIVEN}{}", when("{ fact = \"s\", op = \"gt\", value = \"low\" }"))), OpTypeMismatch, Some(1)),
+        (t(&format!("{GIVEN}{}", when("{ fact = \"s\", op = \"eq\", value = 3 }"))), OpTypeMismatch, Some(1)),
+        (t(&format!("{N}{P}{}", when("{ fact = \"n\", op = \"eq\", value = true }"))), OpTypeMismatch, Some(2)),
+        (t(&format!("{A}[[step]]\nid = \"c\"\nkind = \"children\"\nfrom = \"nowhere\"\n")), ChildrenFromInvalid, Some(2)),
+        (t(&format!("[[step]]\nid = \"c\"\nkind = \"children\"\nfrom = \"a\"\n{A}")), ChildrenFromInvalid, Some(1)),
+        (t(&format!("{G}[[step]]\nid = \"c\"\nkind = \"children\"\nfrom = \"g\"\n")), ChildrenFromInvalid, Some(2)),
+        (t("[[step]]\nid = \"p\"\nkind = \"program\"\naction = \"rm-rf\"\n"), UnknownAction, Some(1)),
+    ]
+}
+
+#[test]
+fn each_broken_table_reports_exactly_its_one_problem() {
+    for (text, code, step) in cases() {
+        let problems = check(&text).expect_err(&text);
+        let found: Vec<_> = problems
+            .iter()
+            .map(|p| (p.code, p.step.as_ref().map(|s| s.0)))
+            .collect();
+        assert_eq!(found, vec![(code, step)], "{text}\n{problems:#?}");
+    }
+}
+
+#[test]
+fn every_problem_code_has_a_broken_table() {
+    let covered: BTreeSet<ProblemCode> = cases().into_iter().map(|c| c.1).collect();
+    let all: BTreeSet<ProblemCode> = ProblemCode::ALL.iter().copied().collect();
+    assert!(all.len() > 20, "代號清單只有 {} 個，不對勁", all.len());
+    let missing: Vec<_> = all.difference(&covered).collect();
+    assert!(
+        missing.is_empty(),
+        "這些代號還沒有只錯那一處的表：{missing:?}"
+    );
+}
+
+#[test]
+fn three_problems_are_all_reported_at_once() {
+    let text = t(&format!(
+        "{A}on_fail = {{ back_to = \"plna\", max = 3 }}\n{G}reject_to = \"nowhere\"\n\
+         [[step]]\nid = \"p\"\nkind = \"program\"\naction = \"rm-rf\"\n"
+    ));
+    let problems = check(&text).expect_err("三處錯");
+    let found: Vec<_> = problems.iter().map(|p| (p.code, p.step.clone())).collect();
+    let at = |n: usize, id: &str| Some((n, id.to_string()));
+    let expected = vec![
+        (BackToUnknown, at(1, "a")),
+        (RejectToUnknown, at(2, "g")),
+        (UnknownAction, at(3, "p")),
+    ];
+    assert_eq!(found, expected, "{problems:#?}");
+}
+
+#[test]
+fn edge_cases_that_are_allowed_are_not_reported() {
+    // 每一列都是合格的表，擋的是規則寫過頭。
+    let fine = [
+        ("表只有一格 gate", t(G)),
+        (
+            "back_to 指自己",
+            t(&format!("{A}on_fail = {{ back_to = \"a\", max = 1 }}\n")),
+        ),
+        (
+            "max 在上限",
+            t(&format!("{A}on_fail = {{ back_to = \"a\", max = 20 }}\n")),
+        ),
+        ("when 是空清單", t(&format!("{A}when = []\n"))),
+        ("timeout_min 是 1", t(&format!("{A}timeout_min = 1\n"))),
+        ("宣告了沒人用的事實", t(&format!("{GIVEN}{A}"))),
+        (
+            "事實算出來之後才用",
+            t(&format!(
+                "{N}{P}{}",
+                "[[step]]\nid = \"b\"\nkind = \"gate\"\ntitle = \"x\"\nwhen = [{ fact = \"n\", op = \"le\", value = 50 }]\n"
+            )),
+        ),
+        (
+            "children 取自前面的 ai",
+            t(&format!(
+                "{A}[[step]]\nid = \"c\"\nkind = \"children\"\nfrom = \"a\"\n"
+            )),
+        ),
+        (
+            "路徑在子資料夾",
+            t("[[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = \"prompts/a..b.md\"\n"),
+        ),
+    ];
+    for (what, text) in fine {
+        let table = check(&text).unwrap_or_else(|problems| panic!("{what}：{problems:#?}"));
+        assert!(!table.steps.is_empty(), "{what}");
+    }
+}
+
+#[test]
+fn problem_line_names_the_step_and_the_code() {
+    let text = t(&format!("{A}on_fail = {{ back_to = \"plna\", max = 3 }}\n"));
+    let line = check(&text).expect_err("寫錯的表")[0].to_string();
+    assert!(line.starts_with("第 1 格 a〔BackToUnknown〕："), "{line}");
+}
+
+#[test]
+fn action_names_are_unique() {
+    let names: BTreeSet<&str> = ACTIONS.iter().map(|a| a.name).collect();
+    assert!(names.len() > 5, "動作名單只有 {} 個，不對勁", names.len());
+    assert_eq!(names.len(), ACTIONS.len(), "內建動作名單有重複的名字");
+}

@@ -1,0 +1,151 @@
+# 步驟表範例：改一段程式，從確認方向走到合併與交接。
+#
+# 這份檔同時是格式說明：每個欄位第一次出現的地方有註解，不另寫格式文件。
+# 開子工作那種格子（kind = "children"）的寫法在旁邊的 umbrella.toml。
+# 查這份表：cargo run -q -p foreman -- table check examples/tables/code-change.toml
+# 這是示範；裡面的程式動作現在只有名字，真的照它跑之前會再定稿。
+
+format = 1            # 必填。格式號，這一版是 1；程式不認得的號碼一律拒絕
+name = "code-change"  # 必填。表的名字，開工作時用它指定走哪份表；只能用小寫英文、數字與 -
+title = "改一段程式：確認方向、寫計畫、實作、審查、合併"  # 必填。給人看的一句說明
+
+# [facts.<名字>]：宣告條件會用到的資料（下面叫「事實」）。
+# type 必填：bool、int、string 三選一。
+# 來源必填，兩種選一種：given = true（開工作時給），或 set_by = "<格子 id>"（由那一格程式步驟算）。
+[facts.touches_ui]
+type = "bool"
+given = true
+
+[facts.risk]
+type = "string"
+given = true
+
+[facts.changed_lines]
+type = "int"
+set_by = "collect"    # collect 那一格的 sets 要列出 changed_lines，兩邊對不上查表時會指出來
+
+# 每一格是一段 [[step]]，照寫的順序由上往下走。每一格都有的欄位：
+#   id    必填。這一格的名字，表內不重複；只能用小寫英文、數字與 -
+#   kind  必填。ai（AI 做）、program（程式做）、gate（停下等你）、children（開子工作並等）
+#   when  選填。條件清單，全部成立才做這一格；不成立就跳過
+
+[[step]]
+id = "confirm"
+kind = "ai"
+prompt = "prompts/confirm.md"   # ai 必填。提示詞檔，路徑相對於這份表所在的資料夾；不能是絕對路徑或含 ..
+
+[[step]]
+id = "confirm-ok"
+kind = "gate"
+title = "方向對嗎"              # gate 必填。按鈕上給人看的字
+reject_to = "confirm"           # 選填。你退回並附意見時回到前面哪一格；沒寫的話，退回等於取消這件工作
+
+[[step]]
+id = "mockup"
+kind = "ai"
+prompt = "prompts/mockup.md"
+# 每條條件是 { fact, op, value }：fact 是上面宣告過的事實；
+# op 是 eq（是）、ne（不是）、gt（大於）、ge（至少）、lt（小於）、le（至多），後四種只能用在 int；
+# value 的型別要跟事實宣告的一樣。
+when = [{ fact = "touches_ui", op = "eq", value = true }]
+
+[[step]]
+id = "approve-mockup"
+kind = "gate"
+title = "核准示意圖"
+when = [{ fact = "touches_ui", op = "eq", value = true }]
+reject_to = "mockup"
+
+[[step]]
+id = "plan"
+kind = "ai"
+prompt = "prompts/plan.md"
+model = "opus"                  # 選填。用哪個模型，原樣交給啟動 AI 的那一塊；不寫用預設
+
+[[step]]
+id = "plan-review"
+kind = "ai"
+prompt = "prompts/plan-review.md"
+conversation = "plan-reviewer"  # 選填。對話的名字：同名的格子接同一段對話，不寫就是這一格自己一段。
+                                # 審查的格子取一個別人沒用的名字，就是「另一個 AI、不帶寫計畫那位的脈絡」
+# 選填（ai、program）。這一格做完了、結果是不過時：帶著不過的原因退回 back_to 那一格
+# （只能是自己或前面的格），最多退 max 次（1 到 20）；第 max+1 次還不過就停下等你。
+# 沒寫 on_fail：不過就直接停下等你。逾時、動作自己出錯這種「沒做完」不走這裡，一律停下等你。
+on_fail = { back_to = "plan", max = 3 }
+
+[[step]]
+id = "approve-plan"
+kind = "gate"
+title = "核准計畫"
+when = [{ fact = "risk", op = "ne", value = "low" }]   # 風險低的工作不停這一格
+reject_to = "plan"
+
+[[step]]
+id = "open-workspace"
+kind = "program"
+action = "open-workspace"       # program 必填。程式動作的名字，只能從程式內建的名單裡挑
+
+[[step]]
+id = "implement"
+kind = "ai"
+prompt = "prompts/implement.md"
+timeout_min = 120               # 選填（ai、program）。這一格最多跑幾分鐘（1 以上）；超過算沒做完，停下等你
+
+[[step]]
+id = "checks"
+kind = "program"
+action = "run-checks"
+script = "checks/run.sh"        # 選填。這個動作要跑的檢查腳本檔，路徑規則同 prompt
+timeout_min = 30
+on_fail = { back_to = "implement", max = 5 }
+
+[[step]]
+id = "collect"
+kind = "program"
+action = "collect-changes"
+sets = ["changed_lines"]        # 選填。這一格會算出哪些事實；每個都要在上面宣告成 set_by 這一格
+
+[[step]]
+id = "push"
+kind = "program"
+action = "push-branch"
+
+[[step]]
+id = "open-pr"
+kind = "program"
+action = "open-pr"
+
+[[step]]
+id = "code-review"
+kind = "ai"
+prompt = "prompts/code-review.md"
+conversation = "code-reviewer"
+when = [{ fact = "changed_lines", op = "gt", value = 50 }]   # 改 50 行以內免審
+on_fail = { back_to = "implement", max = 3 }
+
+[[step]]
+id = "wait-ci"
+kind = "program"
+action = "wait-ci"
+timeout_min = 30
+on_fail = { back_to = "implement", max = 3 }
+
+[[step]]
+id = "approve-merge"
+kind = "gate"
+title = "合併"
+
+[[step]]
+id = "merge"
+kind = "program"
+action = "merge"
+
+[[step]]
+id = "cleanup"
+kind = "program"
+action = "cleanup"
+
+[[step]]
+id = "handoff"
+kind = "ai"
+prompt = "prompts/handoff.md"

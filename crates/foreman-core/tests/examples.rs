@@ -1,0 +1,110 @@
+//! 兩份範例表合格，而且合起來用到格式的每一個欄位——範例檔就是格式說明，漏寫一個欄位等於文件少一段。
+//!
+//! 邊界：讀的是 repo 裡真的 `examples/tables/*.toml`，提示詞與腳本檔在不在也是看磁碟；
+//! 「格式有哪些欄位」直接讀 `table` 模組的 `*_KEYS` 常數，這裡不另抄一份。
+//! 保護不到：範例的註解寫得對不對（只能靠讀）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use foreman_core::table::{self, parse_with_files};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use toml::Value;
+
+const EXAMPLES: [&str; 2] = ["code-change.toml", "umbrella.toml"];
+
+fn dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/tables")
+}
+
+fn read(name: &str) -> String {
+    std::fs::read_to_string(dir().join(name)).unwrap()
+}
+
+#[test]
+fn examples_are_valid_and_their_files_exist() {
+    for name in EXAMPLES {
+        let table = parse_with_files(&read(name), &|rel| dir().join(rel).is_file())
+            .unwrap_or_else(|problems| panic!("{name} 不合格：{problems:#?}"));
+        assert_eq!(
+            format!("{}.toml", table.name),
+            name,
+            "表的 name 跟檔名對不上"
+        );
+    }
+}
+
+#[test]
+fn examples_folder_has_no_table_this_test_skips() {
+    let mut found: Vec<String> = std::fs::read_dir(dir())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.ends_with(".toml"))
+        .collect();
+    found.sort();
+    assert_eq!(found, EXAMPLES, "examples/tables/ 的表跟這支測試查的對不上");
+}
+
+#[test]
+fn examples_use_every_field_of_the_format() {
+    // 收集兩份範例裡出現過的欄位，記成「哪一類.欄位名」。
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut note = |group: &str, t: &toml::Table| {
+        seen.extend(t.keys().map(|k| format!("{group}.{k}")));
+    };
+    for name in EXAMPLES {
+        let root: toml::Table = read(name).parse().unwrap();
+        note("table", &root);
+        for fact in root
+            .get("facts")
+            .and_then(Value::as_table)
+            .into_iter()
+            .flat_map(|t| t.values())
+        {
+            note("fact", fact.as_table().unwrap());
+        }
+        for step in root["step"].as_array().unwrap() {
+            let step = step.as_table().unwrap();
+            note("step", step);
+            note(step["kind"].as_str().unwrap(), step);
+            for cond in step
+                .get("when")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                note("cond", cond.as_table().unwrap());
+            }
+            if let Some(on_fail) = step.get("on_fail") {
+                note("on_fail", on_fail.as_table().unwrap());
+            }
+        }
+    }
+
+    let mut expected: Vec<String> = Vec::new();
+    let mut want = |group: &str, keys: &[&str]| {
+        expected.extend(keys.iter().map(|k| format!("{group}.{k}")));
+    };
+    want("table", table::TABLE_KEYS);
+    want("fact", table::FACT_KEYS);
+    want("cond", table::COND_KEYS);
+    want("on_fail", table::ON_FAIL_KEYS);
+    want("step", table::COMMON_STEP_KEYS);
+    for (kind, keys) in table::KINDS {
+        want(kind, keys);
+    }
+    assert!(
+        expected.len() > 20,
+        "格式只有 {} 個欄位，不對勁",
+        expected.len()
+    );
+    let missing: Vec<&String> = expected.iter().filter(|k| !seen.contains(*k)).collect();
+    println!(
+        "格式共 {} 個「哪一類.欄位」，範例沒用到 {} 個",
+        expected.len(),
+        missing.len()
+    );
+    assert!(
+        missing.is_empty(),
+        "範例沒用到這些欄位，補進 examples/tables/：{missing:?}"
+    );
+}

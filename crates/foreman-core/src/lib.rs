@@ -2,3 +2,6 @@
 //!
 //! 這個 crate 不碰檔案、時鐘、資料庫、程序；要讀檔的事由 `foreman` 讀好再把內容傳進來。
 //! 能用哪些外部套件由 `crates/foreman/tests/core_deps.rs` 的短名單管。
+
+pub mod actions;
+pub mod table;
