@@ -24,18 +24,29 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 /// 把一行裡「字串裡的字」與「`not(…)` 括號裡的字」換成空白，其餘照抄。
 /// 字串裡的是說明文字；`not(…)` 裡的是「不是這種情況才編」。
 /// `not(…)` 裡再包 `not(…)` 時，到最外層那個括號關起來為止整段拿掉（雙重否定不認）。
+/// 字串認兩種：一般的 `"…"`（看跳脫）與 `r"…"`、`r#"…"#` 這種（不看跳脫，結尾要配上開頭那幾個 `#`）。
+/// 刻意不處理的：字元 `'"'` 會被當成字串開頭；名字以 not 結尾的括號（`cannot(…)`）會被當成 `not(…)`。
+/// 前一種排版工具不會讓它後面同一行再接別的屬性，後一種編不過，都到不了 `src/`。
 fn outside_strings_and_not(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
     let mut out = String::new();
     let (mut in_str, mut escaped) = (false, false);
+    // 現在這個字串是 `r#"…"#` 這種時，記開頭有幾個 `#`；一般字串是 `None`。
+    let mut raw = None;
     // `not_at`：最外層那個 `not(` 是在第幾層括號開的；`None` 是不在 `not(…)` 裡。
     let (mut depth, mut not_at) = (0usize, None);
-    for c in line.chars() {
+    for (i, &c) in chars.iter().enumerate() {
         let hidden_before = in_str || not_at.is_some();
-        if in_str {
+        if let (true, Some(n)) = (in_str, raw) {
+            let closes = |tail: &[char]| tail.iter().all(|h| *h == '#');
+            in_str = c != '"' || !chars.get(i + 1..i + 1 + n).is_some_and(closes);
+        } else if in_str {
             in_str = c != '"' || escaped;
             escaped = c == '\\' && !escaped;
         } else if c == '"' {
             in_str = true;
+            let before = out.trim_end_matches('#');
+            raw = before.ends_with('r').then_some(out.len() - before.len());
         } else if c == '(' {
             if not_at.is_none() && out.trim_end().ends_with("not") {
                 not_at = Some(depth);
@@ -94,6 +105,10 @@ fn offence_recognises_what_it_guards() {
         ),
         // 套件自己取名叫 test 的 feature 也在字串裡，一樣不算（刻意的：認它就得認所有字串）。
         ("#[cfg(feature = \"test\")]", false),
+        // r"…"、r#"…"# 這種字串裡的引號與反斜線都只是字，結尾要配上開頭那幾個 #。
+        ("#[doc = r#\"the \"test\" suite\"#]", false),
+        ("#[doc = r##\"say \"#test\"# here\"##]", false),
+        ("#[cfg(all(feature = r#\"x\"#, test))]", true),
         ("#[cfg(not(any(test, miri)))]", false),
         ("#[cfg_attr(not(test), allow(dead_code))]", false),
         ("#[cfg(all(not(test), unix))]", false),
