@@ -376,8 +376,8 @@ pub(crate) fn check(
 
 /// 表的 name 與格子的 id 只准小寫英文、數字與 `-`：它們之後會出現在程序名與鑰匙裡，
 /// 限成這幾種字就不用處理跳脫與大小寫。要放寬，先確認用到名字的每個地方都吃得下新的字。
-/// （空字串在讀欄位時就擋掉了，到不了這裡。）
-fn is_name(s: &str) -> bool {
+/// 空字串也算過：讀表時讀欄位那一步就擋掉了；別處拿來驗名字（巡查驗子工作的表名）要自己擋空的。
+pub fn is_name(s: &str) -> bool {
     let ok = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
     s.bytes().all(ok)
 }

@@ -19,7 +19,7 @@ mod store_common;
 
 use engine_common::{
     AI1, AI1_LIMIT, Crash, DyingOutside, FakeClock, PROG1_LIMIT, ScriptHand, log_path,
-    open_effects, started, status,
+    open_effects, started, status, tables_dir,
 };
 use foreman::engine::outside::{AppendLog, Outside};
 use foreman::engine::{Engine, Hand, NoHand, Report};
@@ -46,6 +46,7 @@ fn engine<H: Hand>(db: &Path, h: &Handle, hand: H) -> Engine<Handle, H, AppendLo
         Reader::open(db).unwrap(),
         hand,
         AppendLog::new(log_path(db)),
+        tables_dir(db),
     )
 }
 
@@ -315,6 +316,7 @@ fn program_step_failing_across_rounds_times_out() {
         Reader::open(&db).unwrap(),
         ScriptHand::default(),
         outside,
+        tables_dir(&db),
     );
 
     for at in [t0, t0 + 20_000, t0 + 40_000, t0 + MIN - 1] {

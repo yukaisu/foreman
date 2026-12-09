@@ -11,6 +11,8 @@
 //! 6. 〔開始〕在每種狀態做什麼（對畫面格式那張四列表）、做完與取消的不收、帶舊版本號回畫面過期。
 //! 7. 明說要做的工作開出來就在跑。
 //! 8. 被取消（放棄、關卡退回取消）的去處一律是放棄；關卡退回取消的沒有放棄原因。
+//! 9. 等子工作的大工作移出本週：送「子工作都結束了」被拒、開一批子工作回「現在不行」，什麼都沒寫、版本號沒動；
+//!    拉回本週按開始後兩件都收。拿掉 `walk` 的「不能往下走不收子工作都結束了」，開子工作是最後一格時會在本週外做完。
 //!
 //! 保護不到：工人真的被叫停（之後的工人那條線領「叫停」）；巡查依先後或排定時間開始（之後的巡查那條線）。
 //! 放棄留原因、併進別件在 `tests/store_drop.rs`。
@@ -20,7 +22,9 @@ mod store_common;
 
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
-use foreman::store::{Actor, Applied, Changed, JobId, Move, NewJob, Shelf, StoreError};
+use foreman::store::{
+    Actor, Applied, Changed, JobId, Move, NewJob, OpenChildren, Opened, Shelf, StoreError,
+};
 use foreman_core::decide::{Effect, Event, Job, Note, Refusal, Status, Why};
 use foreman_core::place::Place;
 use rusqlite::Connection;
@@ -28,8 +32,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use store_common::{
-    bring_in_and_start, child, drop_job, move_to, passed, readable, send, snapshot_of,
-    started_walk_job, temp_dir, tick, ticking_clock, walk_job,
+    bring_in_and_start, child, drop_job, move_to, new_child, passed, readable, send, snapshot_of,
+    started_walk_job, temp_dir, tick, ticking_clock, to_children, walk_job,
 };
 
 const P: Actor = Actor::Program;
@@ -751,4 +755,40 @@ fn t8_cancelled_jobs_are_dropped() {
     let halted = h.open_job(started_walk_job("小工具", true)).unwrap();
     to(&h, halted, Shelf::Later);
     assert!(bring_in_and_start(&h, halted).started);
+}
+
+#[test]
+fn t9_a_parent_out_of_this_week_neither_opens_nor_moves_on() {
+    let (db, writer) = setup("place-children-out");
+    let h = writer.handle();
+    let (job, run, effect) = to_children(&h, &db, "大工作");
+    to(&h, job, Shelf::Later);
+    let before = dump(&db);
+    let done = Event::ChildrenDone { run, cancelled: 0 };
+    not_now(send(&h, job, done.clone(), P));
+    let open = |h: &Handle| {
+        h.open_children(OpenChildren {
+            effect,
+            parent: job,
+            run,
+            children: vec![new_child("子一")],
+        })
+    };
+    assert_eq!(open(&h).unwrap(), Opened::NotNow);
+    assert_eq!(dump(&db), before, "不在本週卻寫了東西");
+    let conn = Connection::open(&db).unwrap();
+    assert_eq!(row(&conn, job).0, "waiting_children", "狀態還是等子工作");
+
+    // 拉回本週按開始：開得出來；子工作都結束了才收（這裡直接放棄那一件）。
+    bring_in_and_start(&h, job);
+    let Opened::Opened(kids) = open(&h).unwrap() else {
+        panic!("拉回本週按開始後應該開得出來");
+    };
+    drop_job(&h, kids[0], "測試", P).unwrap();
+    let got = send(&h, job, Event::ChildrenDone { run, cancelled: 1 }, P).unwrap();
+    assert!(
+        matches!(got.job.status, Status::WaitingYou { .. }),
+        "有一件取消就停下等你：{:?}",
+        got.job.status
+    );
 }

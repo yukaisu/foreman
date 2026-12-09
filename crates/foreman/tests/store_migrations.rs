@@ -9,7 +9,9 @@
 //! 第 3 版的樣本跟第 4 版同一支程式造的（兩號同一張 PR 加進來，沒有只升到第 3 版的程式），
 //! 用來驗 004 不動已經有去處的列。第 5、6 版同理（006 不重補已經有每次執行那一列的工作）。
 //! 每次執行（第 5、6 版）：升級前在跑、在等子工作的工作各補一列，逐件比對寫死的答案；補上的列之後照常收尾。
-//! 放棄原因、被併進哪件、主線（第 7 版）：第 1～6 版的樣本升上來三欄全是空的；第 7 版的樣本逐件比。
+//! 放棄原因、被併進哪件、主線（第 7 版）：第 1～6 版的樣本升上來三欄全是空的；第 7 版起的樣本逐件比。
+//! 子工作哪一次執行開的、清單第幾件（第 8 版）：第 1～7 版的樣本升上來兩欄全是空的；第 8 版的樣本有一件
+//! 真的開過子工作的大工作，逐件比；整張重建 jobs 後兩欄的值與「同一批同一件只能一件」都還在。
 //! 保護不到：改版檔語意對不對（除了去處那兩欄，只驗升得上去、讀得回來）；第 1 版升上來的工作沒有歷史（第 2 版只加結構）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -18,8 +20,11 @@ mod store_common;
 use foreman::store::read::Reader;
 use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
 use foreman::store::writer::Writer;
-use foreman::store::{Actor, Ledger, LedgerAct, Move, NewJob, Opening, Shelf, StoreError, Words};
-use foreman_core::decide::{Event, Status};
+use foreman::store::{
+    Actor, Ledger, LedgerAct, Move, NewChild, NewJob, OpenChildren, Opened, Opening, Shelf,
+    StoreError, Words,
+};
+use foreman_core::decide::{Effect, Event, Status};
 use foreman_core::snapshot::fingerprint;
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
@@ -58,6 +63,10 @@ const PINNED: &[(&str, &str)] = &[
         "007_drop_merge_stream",
         "841eab6c1109b560fa95daaac08720e345c414ab4247f6e59e43c067825149d2",
     ),
+    (
+        "008_children",
+        "7cf639019d8ad9e27344d030a8894619466d19fa15e2ddad03b41d8e5018b9b7",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -65,7 +74,8 @@ type Place = (i64, &'static str, bool);
 
 /// 每份樣本升到最新後，每件工作的（編號, 去處, 按過開始）。第 1、2 版照 004 的規則手推：
 /// 取消的是放棄、等開始的是還沒決定、其他是本週；在跑、等你、等子工作、做完算按過開始。
-/// 第 3～6 版是當時的 `build_sample` 走出來的（九件），004、006 不該動它們；第 7 版是現在的（十一件）。
+/// 第 3～6 版是當時的 `build_sample` 走出來的（九件），004、006 不該動它們；第 7 版是當時的（十一件）；
+/// 第 8 版是現在的（十三件）。
 const PLACES: &[(usize, &[Place])] = &[
     (
         1,
@@ -94,7 +104,8 @@ const PLACES: &[(usize, &[Place])] = &[
     (4, BUILT_V6),
     (5, BUILT_V6),
     (6, BUILT_V6),
-    (7, BUILT),
+    (7, BUILT_V7),
+    (8, BUILT),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -110,8 +121,8 @@ const BUILT_V6: &[Place] = &[
     (9, "paused", false),    // 暫停的等開始
 ];
 
-/// 現在的 `build_sample` 造的十一件的（編號, 去處, 按過開始）。
-const BUILT: &[Place] = &[
+/// 第 7 版的 `build_sample` 造的十一件的（編號, 去處, 按過開始）。
+const BUILT_V7: &[Place] = &[
     (1, "undecided", false), // 等開始
     (2, "this_week", true),  // 在跑
     (3, "this_week", true),  // 等你
@@ -124,6 +135,54 @@ const BUILT: &[Place] = &[
     (10, "dropped", false),  // 還沒決定時放棄
     (11, "dropped", false),  // 併進做完的那件
 ];
+
+/// 現在的 `build_sample` 造的十三件的（編號, 去處, 按過開始）。
+const BUILT: &[Place] = &[
+    (1, "undecided", false), // 等開始
+    (2, "this_week", true),  // 在跑
+    (3, "this_week", true),  // 等你
+    (4, "this_week", true),  // 等子工作
+    (5, "this_week", true),  // 做完
+    (6, "dropped", false),   // 取消
+    (7, "later", false),     // 被停掉
+    (8, "later", false),     // 存著的該走下一格
+    (9, "paused", false),    // 暫停的等開始
+    (10, "dropped", false),  // 還沒決定時放棄
+    (11, "dropped", false),  // 併進做完的那件
+    (12, "this_week", true), // 第 4 件開的子工作
+    (13, "this_week", true), // 第 4 件開的子工作
+];
+
+/// 一件子工作的（編號, 父工作, 父工作第幾格, 哪一次執行開的, 清單第幾件）。
+type Batch = (i64, i64, i64, i64, i64);
+
+/// 現在的 `build_sample` 裡第 4 件（等子工作）開的兩件。
+const BATCH: &[Batch] = &[(12, 4, 2, 3, 0), (13, 4, 2, 3, 1)];
+
+/// 讀回來的一件子工作：批次兩欄可能是空的（讀的是任何有一欄有值的）。
+type BatchRow = (i64, i64, i64, Option<i64>, Option<i64>);
+
+/// 有 parent_run 或 parent_index 的每一件，照編號排。
+fn batch_columns(conn: &Connection) -> Vec<BatchRow> {
+    conn.prepare(
+        "SELECT id, parent_job, parent_step, parent_run, parent_index FROM jobs \
+         WHERE parent_run IS NOT NULL OR parent_index IS NOT NULL ORDER BY id",
+    )
+    .unwrap()
+    .query_map([], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+    })
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+fn want_batch_columns() -> Vec<BatchRow> {
+    BATCH
+        .iter()
+        .map(|(id, job, step, run, index)| (*id, *job, *step, Some(*run), Some(*index)))
+        .collect()
+}
 
 /// 現在的 `build_sample` 造的工作裡，有放棄原因或被併進哪件的（編號, 原因, 被併進哪件）。
 const DROPPED: &[(i64, &str, Option<i64>)] = &[
@@ -306,6 +365,17 @@ fn every_version_sample_upgrades_to_the_latest() {
             want,
             "第 {n} 版的樣本升級後放棄原因、被併進哪件或主線不對"
         );
+        // 第 8 版以前沒有這兩欄：升上來全是空的。
+        let want = if n < 8 {
+            Vec::new()
+        } else {
+            want_batch_columns()
+        };
+        assert_eq!(
+            batch_columns(&conn),
+            want,
+            "第 {n} 版的樣本升級後子工作的批次兩欄不對"
+        );
         seen.push(format!("第 {n} 版 {count} 件"));
     }
     println!(
@@ -446,18 +516,34 @@ CREATE TABLE jobs_new (
   dropped_reason TEXT
     CHECK (dropped_reason IS NULL OR trim(dropped_reason, ' ' || char(9, 10, 11, 12, 13, 12288)) <> ''),
   merged_into   INTEGER REFERENCES jobs(id) CHECK (merged_into IS NULL OR merged_into <> id),
-  stream        TEXT CHECK (stream IS NULL OR trim(stream, ' ' || char(9, 10, 11, 12, 13, 12288)) <> '')
+  stream        TEXT CHECK (stream IS NULL OR trim(stream, ' ' || char(9, 10, 11, 12, 13, 12288)) <> ''),
+  parent_run    INTEGER CHECK (parent_run IS NULL OR parent_run >= 0),
+  parent_index  INTEGER CHECK (parent_index IS NULL OR parent_index >= 0)
 ) STRICT;
 INSERT INTO jobs_new (id, version, project, title, fingerprint, state, waiting_since, not_before,
   parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, started,
-  dropped_reason, merged_into, stream)
+  dropped_reason, merged_into, stream, parent_run, parent_index)
   SELECT id, version, project, title, fingerprint, state, waiting_since, not_before,
   parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, started,
-  dropped_reason, merged_into, stream FROM jobs;
+  dropped_reason, merged_into, stream, parent_run, parent_index FROM jobs;
 DROP TABLE jobs;
 ALTER TABLE jobs_new RENAME TO jobs;
 CREATE INDEX jobs_by_status ON jobs(status);
 CREATE INDEX jobs_by_project ON jobs(project);
+CREATE UNIQUE INDEX jobs_child_once ON jobs(parent_job, parent_run, parent_index)
+  WHERE parent_run IS NOT NULL;
+CREATE TRIGGER jobs_child_rules_update BEFORE UPDATE ON jobs
+WHEN (NEW.parent_run IS NULL) IS NOT (NEW.parent_index IS NULL)
+  OR (NEW.parent_run IS NOT NULL AND NEW.parent_job IS NULL)
+BEGIN
+  SELECT RAISE(ABORT, 'x');
+END;
+CREATE TRIGGER jobs_child_rules_insert BEFORE INSERT ON jobs
+WHEN (NEW.parent_run IS NULL) IS NOT (NEW.parent_index IS NULL)
+  OR (NEW.parent_run IS NOT NULL AND NEW.parent_job IS NULL)
+BEGIN
+  SELECT RAISE(ABORT, 'x');
+END;
 CREATE TRIGGER jobs_place_rules_update BEFORE UPDATE ON jobs
 WHEN (NEW.place = 'dropped') IS NOT (coalesce(json_extract(NEW.state, '$.status.kind'), '') = 'cancelled')
   OR (NEW.place = 'done' AND coalesce(json_extract(NEW.state, '$.status.kind'), '') <> 'done')
@@ -518,6 +604,20 @@ fn one_more_migration_keeps_old_data() {
         want_drop_columns(),
         "整張重建後放棄原因、被併進哪件沒搬過去"
     );
+    assert_eq!(
+        batch_columns(&conn),
+        want_batch_columns(),
+        "整張重建後子工作的批次兩欄沒搬過去"
+    );
+    // 同一批同一件再塞一列（照抄第 12 件、換個編號）會被唯一索引擋。
+    let again = conn.execute(
+        "INSERT INTO jobs (id, version, project, title, fingerprint, state, created_at, updated_at, \
+         place, place_since, started, parent_job, parent_step, parent_run, parent_index) \
+         SELECT 99, 1, project, title, fingerprint, state, created_at, updated_at, place, place_since, \
+         started, parent_job, parent_step, parent_run, parent_index FROM jobs WHERE id = 12",
+        [],
+    );
+    assert!(again.is_err(), "整張重建後同一批同一件塞得進第二列");
     let waits: i64 = conn
         .query_row("SELECT count(*) FROM job_waits", [], |r| r.get(0))
         .unwrap();
@@ -596,7 +696,7 @@ fn a_newer_file_is_refused_and_left_alone() {
 }
 
 /// 七種狀態（存得下來的六種加被停掉）各一件，外加一件不在本週、存著的「該走下一格」、一件暫停的、
-/// 一件還沒決定時放棄的、一件併進做完那件的，用 `Handle` 真的走出來，存在 `db`；回最新一版的樣本內容（每張表每一列一句 INSERT）。
+/// 一件還沒決定時放棄的、一件併進做完那件的、等子工作那件開出的兩件子工作，用 `Handle` 真的走出來，存在 `db`；回最新一版的樣本內容（每張表每一列一句 INSERT）。
 fn build_sample(db: &Path) -> String {
     {
         let writer = Writer::open(db, clock()).unwrap();
@@ -675,6 +775,30 @@ fn build_sample(db: &Path) -> String {
 
         let job = open(walk_job("併進", true));
         move_to(&h, job, Move::MergeInto { into: 5 }, Actor::Web { seen: 1 }).unwrap();
+
+        // 第 4 件（等子工作）真的開出兩件子工作，讓樣本裡有批次兩欄有值的列。子工作開出來就在跑。
+        let effect = Reader::open(db)
+            .unwrap()
+            .open_effects()
+            .unwrap()
+            .into_iter()
+            .find(|e| e.job == 4 && matches!(e.effect, Ok(Effect::OpenChildren { .. })))
+            .expect("第 4 件沒有開子工作那一筆")
+            .id;
+        let kid = |title: &str| NewChild {
+            title: Words::new(title).unwrap(),
+            snapshot: snapshot_of(WALK, "子工作的提示詞"),
+            given: walk_job("", true).given,
+        };
+        let opened = h
+            .open_children(OpenChildren {
+                effect,
+                parent: 4,
+                run: 3,
+                children: vec![kid("子一"), kid("子二")],
+            })
+            .unwrap();
+        assert_eq!(opened, Opened::Opened(vec![12, 13]), "樣本的子工作沒開好");
     }
     let conn = Connection::open(db).unwrap();
     let statuses: Vec<String> = conn
@@ -700,6 +824,8 @@ fn build_sample(db: &Path) -> String {
         Status::Pending,
         Status::Cancelled,
         Status::Cancelled,
+        Status::Running { step: 0, run: 1 },
+        Status::Running { step: 0, run: 1 },
     ]
     .map(|s| {
         serde_json::to_value(s).unwrap()["kind"]
@@ -718,8 +844,13 @@ fn build_sample(db: &Path) -> String {
         want_drop_columns(),
         "樣本的放棄原因、被併進哪件不對"
     );
+    assert_eq!(
+        batch_columns(&conn),
+        want_batch_columns(),
+        "樣本的子工作不對"
+    );
     let mut out = format!(
-        "-- 資料檔第 {} 版的樣本資料：七種狀態各一件加兩件不在本週的、放棄與併進各一件，真的走出來的。由 store_migrations 的 write_sample_for_latest 產生，不要手改。\n",
+        "-- 資料檔第 {} 版的樣本資料：七種狀態各一件加兩件不在本週的、放棄與併進各一件、等子工作那件開的兩件子工作，真的走出來的。由 store_migrations 的 write_sample_for_latest 產生，不要手改。\n",
         MIGRATIONS.len()
     );
     for table in [

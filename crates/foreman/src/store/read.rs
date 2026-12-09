@@ -38,7 +38,28 @@ const RUN_COLUMNS: &str = "job_id, run, step, entry, started_at, ended_at, resul
 
 const JOB_COLUMNS: &str = "id, version, project, title, fingerprint, state, not_before, \
      waiting_since, parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, \
-     started, stream, dropped_reason, merged_into";
+     started, stream, dropped_reason, merged_into, parent_run, parent_index";
+
+/// 一件子工作「還沒結束」：狀態欄 `status` 不是做完、取消。狀態讀不出來（`status` 是 NULL）算沒結束。
+/// `children`、`waiting_parents` 與 `apply.rs` 的 `walk` 都用這一句。
+pub(super) fn child_open(status: &str) -> String {
+    format!("coalesce({status}, '') NOT IN ('done', 'cancelled')")
+}
+
+/// 一件在等子工作的大工作，加上那一次執行開的子工作數字（給巡查判斷要不要推它往下走）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingParent {
+    pub job: JobId,
+    pub run: u64,
+    pub place: Place,
+    pub started: bool,
+    /// 這一次執行開的子工作件數。
+    pub total: u32,
+    /// 其中還沒結束的。
+    pub open: u32,
+    /// 其中取消的。
+    pub cancelled: u32,
+}
 
 impl Reader {
     /// 用只能讀的方式開。檔不在回 Io（不會建檔）；不是 foreman 的檔回 Db（`schema::foreign`）；
@@ -236,8 +257,7 @@ impl Reader {
             None => None,
         };
         let sql = format!("SELECT {RUN_COLUMNS} FROM runs WHERE job_id = ?1 AND run = ?2");
-        let run = i64::try_from(run)
-            .map_err(|_| StoreError::Db(format!("執行編號 {run} 超過資料檔整數的範圍")))?;
+        let run = run_int(run)?;
         let current = self
             .conn
             .query_row(&sql, rusqlite::params![id, run], run_row)
@@ -246,6 +266,64 @@ impl Reader {
             ai_now(status, is_ai, current.as_ref(), now),
             last_output,
         )))
+    }
+
+    /// 這件工作第 `run` 次執行開的、還沒結束的子工作，照編號排。
+    pub fn children(&self, job: JobId, run: u64) -> Result<Vec<JobId>, StoreError> {
+        let sql = format!(
+            "SELECT id FROM jobs WHERE parent_job = ?1 AND parent_run = ?2 AND {} ORDER BY id",
+            child_open("status")
+        );
+        let run = run_int(run)?;
+        let mut stmt = self.conn.prepare(&sql)?;
+        let ids = stmt
+            .query_map(rusqlite::params![job, run], |r| r.get(0))?
+            .collect::<Result<Vec<JobId>, _>>()?;
+        Ok(ids)
+    }
+
+    /// 全部在等子工作的工作，照編號排，連同那一次執行的子工作件數、還沒結束的、取消的。
+    /// 去處讀不懂、執行編號讀不出來的跳過（它們讀的時候會標成讀不出來）。
+    pub fn waiting_parents(&self) -> Result<Vec<WaitingParent>, StoreError> {
+        let sql = format!(
+            "SELECT p.id, p.run, p.place, p.started, count(c.id), \
+             count(CASE WHEN c.id IS NOT NULL AND {open} THEN 1 END), \
+             count(CASE WHEN c.status = 'cancelled' THEN 1 END) \
+             FROM jobs p LEFT JOIN jobs c ON c.parent_job = p.id AND c.parent_run = p.run \
+             WHERE p.status = 'waiting_children' GROUP BY p.id ORDER BY p.id",
+            open = child_open("c.status")
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let raws = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, JobId>(0)?,
+                    r.get::<_, Option<i64>>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    (
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, i64>(5)?,
+                        r.get::<_, i64>(6)?,
+                    ),
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let count = |n: i64| u32::try_from(n).unwrap_or(u32::MAX);
+        Ok(raws
+            .into_iter()
+            .filter_map(|(job, run, place, started, (total, open, cancelled))| {
+                Some(WaitingParent {
+                    job,
+                    run: u64::try_from(run?).ok()?,
+                    place: Place::parse(&place)?,
+                    started: started == 1,
+                    total: count(total),
+                    open: count(open),
+                    cancelled: count(cancelled),
+                })
+            })
+            .collect())
     }
 
     /// 讀出凍結的內容再驗一次、讀回成表與檔。
@@ -282,6 +360,7 @@ impl Reader {
         let id = raw.id;
         let bad = |detail: String| StoreError::BadState { job: id, detail };
         let parent = parent(id, raw.parent_job, raw.parent_step)?;
+        let batch = batch(id, parent.is_some(), raw.parent_run, raw.parent_index)?;
         let place =
             Place::parse(&raw.place).ok_or_else(|| bad(format!("不認得的去處 {}", raw.place)))?;
         let job: Job = serde_json::from_str(&raw.state).map_err(|e| bad(e.to_string()))?;
@@ -303,6 +382,7 @@ impl Reader {
             not_before: raw.not_before,
             waiting_since: raw.waiting_since,
             parent,
+            batch,
             moved_from: raw.moved_from.clone(),
             place,
             place_since: raw.place_since,
@@ -471,6 +551,36 @@ fn parent(
     }
 }
 
+/// 子工作的另兩欄（哪一次執行開的、清單第幾件）：要同時有值或同時空、不能是負的，有值時一定有父工作。
+/// 不合是這一件讀不出來。
+fn batch(
+    id: JobId,
+    has_parent: bool,
+    run: Option<i64>,
+    index: Option<i64>,
+) -> Result<Option<(u64, u32)>, StoreError> {
+    let bad = |detail: String| StoreError::BadState { job: id, detail };
+    match (run, index) {
+        (None, None) => Ok(None),
+        (Some(_), Some(_)) if !has_parent => {
+            Err(bad("有 parent_run、parent_index 卻沒有父工作".to_string()))
+        }
+        (Some(r), Some(i)) => {
+            let r = u64::try_from(r).map_err(|_| bad(format!("parent_run 是負的：{r}")))?;
+            let i = u32::try_from(i).map_err(|_| bad(format!("parent_index 讀不出來：{i}")))?;
+            Ok(Some((r, i)))
+        }
+        _ => Err(bad(
+            "parent_run、parent_index 要同時有值或同時空".to_string()
+        )),
+    }
+}
+
+/// 執行編號存成 SQLite 的整數；太大只會是手改過的工作。
+fn run_int(run: u64) -> Result<i64, StoreError> {
+    i64::try_from(run).map_err(|_| StoreError::Db(format!("執行編號 {run} 超過資料檔整數的範圍")))
+}
+
 /// 一列的原始欄位，還沒驗、還沒轉。欄位名就是 `jobs` 表的欄位名。
 struct RawRow {
     id: JobId,
@@ -492,6 +602,8 @@ struct RawRow {
     stream: Option<String>,
     dropped_reason: Option<String>,
     merged_into: Option<JobId>,
+    parent_run: Option<i64>,
+    parent_index: Option<i64>,
 }
 
 impl RawRow {
@@ -506,6 +618,8 @@ impl RawRow {
             not_before: self.not_before,
             parent_job: self.parent_job,
             parent_step: self.parent_step,
+            parent_run: self.parent_run,
+            parent_index: self.parent_index,
             moved_from: self.moved_from,
             created_at: self.created_at,
             updated_at: self.updated_at,
@@ -542,6 +656,8 @@ fn raw_row(r: &Row) -> rusqlite::Result<RawRow> {
         stream: r.get(16)?,
         dropped_reason: r.get(17)?,
         merged_into: r.get(18)?,
+        parent_run: r.get(19)?,
+        parent_index: r.get(20)?,
     })
 }
 

@@ -61,6 +61,36 @@ pub struct NewJob {
     pub by: By,
 }
 
+/// 開一批子工作：大工作第 `run` 次執行那一格照清單開出來的。子工作的表由送要求的一方讀好、凍結好。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenChildren {
+    /// 「開子工作」那一筆要做的事：開好的同一筆寫入裡標做完。
+    pub effect: EffectId,
+    pub parent: JobId,
+    pub run: u64,
+    /// 照清單的順序，第幾件就是 `parent_index`。
+    pub children: Vec<NewChild>,
+}
+
+/// 一件子工作。專案、主線取大工作的；去處本週、算按過開始，開出來就走。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewChild {
+    pub title: Words,
+    pub snapshot: Snapshot,
+    pub given: BTreeMap<String, Value>,
+}
+
+/// 開一批子工作的結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Opened {
+    /// 開好了，照清單順序的編號。
+    Opened(Vec<JobId>),
+    /// 這一批已經開過（被砍掉重開後再領到同一筆）：只標那筆做完，不再開。
+    Already,
+    /// 大工作現在不能往下走（不在本週或沒按過開始）：什麼都沒寫，拉回本週按開始後再開。
+    NotNow,
+}
+
 /// 開工作時放哪。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opening {
@@ -168,6 +198,8 @@ pub struct JobRow {
     pub waiting_since: Option<Millis>,
     /// 子工作：誰開的、從那件的第幾格開的。
     pub parent: Option<(JobId, usize)>,
+    /// 子工作：父工作哪一次執行開的、清單第幾件（從 0 起）。有值時 `parent` 一定有值。
+    pub batch: Option<(u64, u32)>,
     pub moved_from: Option<String>,
     /// 去處、什麼時候換到這個去處、這次進本週後按過〔開始〕沒有。
     pub place: Place,
@@ -225,6 +257,8 @@ pub struct Unreadable {
     /// 父工作兩欄照原樣給：壞的可能就是它們。
     pub parent_job: Option<JobId>,
     pub parent_step: Option<i64>,
+    pub parent_run: Option<i64>,
+    pub parent_index: Option<i64>,
     pub moved_from: Option<String>,
     pub created_at: Millis,
     pub updated_at: Millis,

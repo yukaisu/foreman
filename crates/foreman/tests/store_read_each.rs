@@ -99,8 +99,8 @@ fn three_jobs(dir: &Path) -> String {
     conn.execute(
         "UPDATE jobs SET not_before = created_at + 1, waiting_since = created_at + 2, \
          place_since = created_at + 3, updated_at = created_at + 4, moved_from = '舊編號', \
-         place = 'this_week', started = 1, parent_job = 1, parent_step = 0, \
-         version = version + 1 WHERE id = 2",
+         place = 'this_week', started = 1, parent_job = 1, parent_step = 0, parent_run = 7, \
+         parent_index = 1, version = version + 1 WHERE id = 2",
         [],
     )
     .unwrap();

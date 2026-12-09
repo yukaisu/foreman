@@ -8,7 +8,8 @@ use foreman::engine::{Dispatch, Engine, Hand, Report, Store};
 use foreman::store::read::Reader;
 use foreman::store::writer::{Clock, Handle};
 use foreman::store::{
-    Act, Actor, Applied, By, EffectId, JobId, Millis, NewJob, Opening, Read, StoreError,
+    Act, Actor, Applied, By, EffectId, JobId, Millis, MoveAct, NewJob, OpenChildren, Opened,
+    Opening, Read, StoreError,
 };
 use foreman_core::decide::{Event, Refusal, Status};
 use std::cell::RefCell;
@@ -176,6 +177,11 @@ pub fn at(round: i64) -> Millis {
     NOW + 1_000_000 + round * 1_000
 }
 
+/// 放子工作步驟表的資料夾（巡查啟動時給的）；不一定有建。
+pub fn tables_dir(db: &Path) -> PathBuf {
+    db.with_file_name("tables")
+}
+
 /// 流水帳的檔放哪。
 pub fn log_path(db: &Path) -> PathBuf {
     db.with_file_name("outside.log")
@@ -269,7 +275,7 @@ impl Hand for ScriptHand {
     }
 }
 
-/// 三種交界。
+/// 交界：前三種給 `engine_crash`，後三種給 `engine_children`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Point {
     /// 要做的事記了、還沒做：`Outside::done` 被叫之前。
@@ -278,9 +284,18 @@ pub enum Point {
     AfterRecord,
     /// 資料檔記了結果、還沒標做完：`Store::apply` 寫進去之後（假工人交回結果也算）。
     AfterApply,
+    /// 要開子工作、還沒送給資料檔：`Store::open_children` 被叫、還沒寫之前。
+    BeforeOpen,
+    /// 資料檔開好了子工作，巡查還沒收到結果：`Store::open_children` 寫進去之後。
+    AfterOpen,
+    /// 放棄大工作時放掉一件子工作之後：`Store::move_job` 寫進去之後。
+    AfterDrop,
 }
 
 pub const POINTS: [Point; 3] = [Point::BeforeCheck, Point::AfterRecord, Point::AfterApply];
+
+/// 開子工作的兩種交界（不加進 `POINTS`：`engine_crash` 的次數寫死在 README）。
+pub const CHILD_POINTS: [Point; 2] = [Point::BeforeOpen, Point::AfterOpen];
 
 /// 「死了」的開關：第 `k` 次經過交界 `at` 時打開，之後每個動作都失敗。也數乾淨跑一次每種交界經過幾次。
 #[derive(Debug, Default)]
@@ -339,6 +354,27 @@ impl Store for DyingStore {
             return Err(died());
         }
         self.inner.mark_done(effect)
+    }
+    fn open_children(&self, req: OpenChildren) -> Result<Opened, StoreError> {
+        let dead = self.crash.borrow().dead;
+        if dead || self.crash.borrow_mut().pass(Point::BeforeOpen) {
+            return Err(died());
+        }
+        let r = self.inner.open_children(req)?;
+        if self.crash.borrow_mut().pass(Point::AfterOpen) {
+            return Err(died());
+        }
+        Ok(r)
+    }
+    fn move_job(&self, act: MoveAct) -> Result<Applied, StoreError> {
+        if self.crash.borrow().dead {
+            return Err(died());
+        }
+        let r = self.inner.move_job(act)?;
+        if self.crash.borrow_mut().pass(Point::AfterDrop) {
+            return Err(died());
+        }
+        Ok(r)
     }
 }
 

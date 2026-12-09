@@ -1541,6 +1541,7 @@ impl Site {
                 Reader::open(&self.db).unwrap(),
                 NoHand,
                 AppendLog::new(self.dir.join("outside.log")),
+                self.dir.join("tables"),
             );
             e.tick(foreman::cmd_job::now()).unwrap()
         })
