@@ -4,7 +4,7 @@ use super::text::{self, Steps};
 use super::{Ctx, no_db, open_reader, report};
 use crate::cmd_table::say;
 use crate::store::read::Reader;
-use crate::store::{Read, StoreError, Unreadable};
+use crate::store::{HistoryRow, Millis, Read, StoreError, Unreadable};
 use foreman_core::place::Place;
 use foreman_core::table::{FactSource, Value};
 
@@ -24,7 +24,13 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         Ok(h) => h,
         Err(e) => return report(ctx, &e),
     };
-    let (row, table) = (&read.row, read.table.as_ref());
+    let row = &read.row;
+    // 做完、取消的工作讀的那一層不讀回步驟表；這裡要印格子名，自己補讀一次（只讀）。
+    let finished_table = match &read.table {
+        None => reader.frozen(&row.fingerprint).ok().map(|f| f.table),
+        Some(_) => None,
+    };
+    let table = read.table.as_ref().or(finished_table.as_ref());
     let steps = Steps::new(table);
     let now = super::now();
 
@@ -35,8 +41,7 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         text::status(&row.job.status, &steps),
         row.version
     ));
-    // 做完、取消的工作讀的那一層不讀回步驟表。
-    let name = table.map_or("（工作已結束，不讀回）", |t| t.name.as_str());
+    let name = table.map_or("讀不回來", |t| t.name.as_str());
     let mut head = vec![
         format!("專案 {}", row.project),
         format!("步驟表 {name}"),
@@ -48,7 +53,7 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     );
     say(&head.join(" · "));
 
-    // 開工作時給的，與之後算出來、補上的分開印；表讀不回來時分不出來，全部算一起。
+    // 開工作時給的，與之後算出來、補上的分開印；做完的工作補讀表也失敗時分不出來，全部算一起。
     let given_here = |name: &str| {
         table.is_none_or(|t| {
             t.facts
@@ -76,20 +81,7 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         say(&format!("之後算出來或補上的資料：{later}"));
     }
 
-    if history.is_empty() {
-        say("歷史：還沒有");
-    } else {
-        say("歷史（誰按的：指令／網頁／程式）：");
-        for h in &history {
-            say(&format!(
-                "{:>4}  {}  {}  {}",
-                h.seq,
-                text::ago(now, h.at),
-                text::actor(&h.actor),
-                text::note(&h.note, &steps)
-            ));
-        }
-    }
+    print_history(&history, &steps, now);
     let finished = matches!(row.place, Place::Done | Place::Dropped);
     if !row.started && !finished {
         let start = ctx.cmd(&format!("start {job} --seen {}", row.version));
@@ -98,29 +90,46 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     0
 }
 
-/// 讀不出來的工作：印存著的那幾欄與原因，歷史讀得到就照印（格子只印序號）。結束碼 1。
+/// 讀不出來的工作：印存著的那幾欄與原因，歷史讀得到就照一般的格式印（格子只印序號）。結束碼 1。
 fn unreadable(ctx: &Ctx, reader: &Reader, u: &Unreadable) -> u8 {
+    // 去處讀得懂就照一般的說法，壞的可能就是它，讀不懂才印原文。
+    let place = Place::parse(&u.place).map_or_else(
+        || format!("去處存的是 {}", u.place),
+        |p| text::place(p).to_string(),
+    );
     say(&format!(
-        "工作 {}「{}」：讀不出來，去處存的是 {}（第 {} 版）",
-        u.id, u.title, u.place, u.version
+        "工作 {}「{}」：{place}，讀不出來（第 {} 版）",
+        u.id, u.title, u.version
     ));
     say(&format!("原因：{}", u.error));
+    let now = super::now();
     say(&format!(
         "專案 {} · 開於 {}",
         u.project,
-        text::ago(super::now(), u.created_at)
+        text::ago(now, u.created_at)
     ));
     match reader.history(u.id) {
-        Ok(history) => {
-            let steps = Steps::new(None);
-            for h in &history {
-                let note = text::note(&h.note, &steps);
-                say(&format!("{:>4}  {}  {note}", h.seq, text::actor(&h.actor)));
-            }
-        }
+        Ok(history) => print_history(&history, &Steps::new(None), now),
         Err(e) => return report(ctx, &e),
     }
     1
+}
+
+fn print_history(history: &[HistoryRow], steps: &Steps, now: Millis) {
+    if history.is_empty() {
+        say("歷史：還沒有");
+        return;
+    }
+    say("歷史（誰按的：指令／網頁／程式）：");
+    for h in history {
+        say(&format!(
+            "{:>4}  {}  {}  {}",
+            h.seq,
+            text::ago(now, h.at),
+            text::actor(&h.actor),
+            text::note(&h.note, steps)
+        ));
+    }
 }
 
 fn value(v: &Value) -> String {

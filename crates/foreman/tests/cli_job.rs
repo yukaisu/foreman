@@ -13,7 +13,8 @@ mod store_common;
 use foreman::store::read::Reader;
 use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
 use foreman::store::writer::{Handle, Writer};
-use foreman::store::{Actor, Move, MoveAct, Shelf};
+use foreman::store::{Act, Actor, Move, MoveAct, Shelf};
+use foreman_core::decide::Event;
 use foreman_core::place::Place;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -608,9 +609,10 @@ fn a_job_whose_state_cannot_be_read_is_shown_with_the_reason() {
     assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
     assert_eq!(
         o.first(),
-        "工作 1「壞掉的」：讀不出來，去處存的是 undecided（第 2 版）"
+        "工作 1「壞掉的」：還沒決定哪週做，讀不出來（第 2 版）"
     );
     assert!(o.out.contains("原因：工作 1 存的狀態讀不回來"), "{}", o.out);
+    assert!(o.out.contains("歷史：還沒有"), "{}", o.out);
     let o = p.run(&["job", "start", "1", "--seen", "2"]);
     assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
     assert!(
@@ -623,4 +625,29 @@ fn a_job_whose_state_cannot_be_read_is_shown_with_the_reason() {
         .query_row("SELECT version FROM jobs WHERE id = 1", [], |r| r.get(0))
         .unwrap();
     assert_eq!(v, 2, "被拒絕的 start 不能寫進去");
+}
+
+/// 取消了的工作：讀的那一層不帶回步驟表，show 自己補讀，歷史照樣印格子名。
+#[test]
+fn a_cancelled_job_still_shows_step_names() {
+    let p = site("cancelled");
+    p.new_demo("t", false);
+    assert_eq!(p.run(&["job", "start", "1", "--seen", "1"]).code, Some(0));
+    with_writer(&p.db, |h| {
+        let act = Act {
+            job: 1,
+            event: Event::Cancel,
+            actor: Actor::Cli { seen: 3 },
+        };
+        h.apply(act).unwrap();
+    });
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(
+        o.first().starts_with("工作 1「t」：放棄，取消了"),
+        "{}",
+        o.out
+    );
+    assert!(o.out.contains("步驟表 demo-gates"), "{}", o.out);
+    assert!(o.out.contains("第 1 格 look 停下等你：關卡"), "{}", o.out);
 }
