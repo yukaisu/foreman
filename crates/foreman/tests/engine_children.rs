@@ -17,7 +17,7 @@
 //! 7. 不會兩批同時在跑：這批還有沒結束的，直接送「子工作都結束了」被拒；整批開出來之後送「沒做完」被拒。
 //!    拿掉 `store/apply.rs` `walk` 的擋 1 或擋 2，這支紅。
 //!
-//! 保護不到：真的強制砍程式（寫檔寫到一半）；每秒自動巡一輪的指令（另一條線）。
+//! 保護不到：真的強制砍程式（`run_kill.rs`；流水帳寫到一半在 `ledger_tail.rs`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod engine_common;

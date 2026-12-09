@@ -11,7 +11,7 @@
 //! 每種交界從第 1 次砍到乾淨跑一次經過的最後一次。每一輪都查：三件都做完、流水帳每把鑰匙剛好一行、
 //! 要做的事全部標做完。拿掉 `program.rs` 的「先查」那一行，第 2 種交界會紅。
 //!
-//! 保護不到：寫檔寫到一半這種只有真的強制砍才碰得到的情況。
+//! 保護不到：真的強制砍（`run_kill.rs` 真的 `kill -9`）；流水帳寫到一半的那一行在 `ledger_tail.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod engine_common;
