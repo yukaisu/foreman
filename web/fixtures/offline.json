@@ -1,11 +1,11 @@
 {
-  "format": 2,
+  "format": 3,
   "scenario": "offline",
   "about": "連不上後端：手上那包停在 3 分鐘前，之後抓不到；會改東西的按鈕都停用，頁頂給〔重新整理〕",
   "now": 1796781600000,
   "transport": "down",
   "snapshot": {
-    "format": 2,
+    "format": 3,
     "at": 1796781420000,
     "boot": "b-20261209-0712",
     "paired": true,
