@@ -151,7 +151,7 @@ pub fn read_finish(dir: &Path) -> Result<Option<Finish>, ReadError> {
 }
 
 /// 先寫同資料夾的 `.<名字>.tmp`、寫完 `sync_all`、再改名：讀的人不會讀到寫一半的，
-/// 寫的人死在哪一刻都不會留下半個檔。
+/// 寫的人死在哪一刻都不會留下半個檔。暫存檔名固定：同一個資料夾同時只有一個寫的人（見 `run.rs` 檔頭）。
 fn write_json<T: Serialize>(dir: &Path, name: &str, value: &T) -> std::io::Result<()> {
     let bytes = serde_json::to_vec(value).map_err(std::io::Error::other)?;
     let tmp = dir.join(format!(".{name}.tmp"));

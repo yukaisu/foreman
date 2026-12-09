@@ -18,10 +18,9 @@ use foreman_core::decide::ChildSpec;
 use foreman_core::table::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use worker_common::{
     fake_ai, order, prepared, run_worker, sh, sigterm, start_worker, temp_dir, wait_file,
-    wait_worker,
 };
 
 const PASSED: &str = r#"{"type":"result","outcome":{"kind":"passed"}}"#;
@@ -121,6 +120,14 @@ fn outcome_comes_from_the_result_line_only() {
             )),
             Want::Failed("甲"),
         ),
+        // 18：題目比管道緩衝大很多、AI 先交結果才讀題目：主執行緒還卡在寫題目時，「讀輸出」就看到結果行，
+        // 要請主執行緒寫完再關。這條路徑（StdinSlot 的 close_requested）只有這列守，拿掉會逾時。
+        (
+            "18 大題目、先交結果才讀",
+            "長".repeat(1 << 20),
+            sh(&format!("echo '{PASSED}'; cat >/dev/null")),
+            Want::Passed(None),
+        ),
     ];
     for (name, prompt, argv, want) in rows {
         let dir = prepared(
@@ -154,24 +161,22 @@ fn outcome_comes_from_the_result_line_only() {
 
 /// 工人跑著時，每 10 毫秒讀一次回報，只留次數有變的那幾份。
 fn watch_beats(dir: &Path) -> Vec<Beat> {
-    let child = start_worker(dir);
-    let mut child = Some(child);
+    let mut worker = start_worker(dir);
     let mut beats: Vec<Beat> = Vec::new();
-    let started = Instant::now();
-    while let Some(mut c) = child.take() {
+    loop {
+        let done = worker.exited();
         if let Ok(Some(beat)) = read_beat(dir)
             && beats.last().is_none_or(|b| b.seq != beat.seq)
         {
             beats.push(beat);
         }
-        if c.try_wait().unwrap().is_none() && started.elapsed() < Duration::from_secs(10) {
-            child = Some(c);
-            std::thread::sleep(Duration::from_millis(10));
-        } else {
-            let ran = wait_worker(c, dir);
-            assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+        if done {
+            break;
         }
+        std::thread::sleep(Duration::from_millis(10));
     }
+    let ran = worker.wait();
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
     beats
 }
 
@@ -186,7 +191,7 @@ fn assert_seq_rises(beats: &[Beat]) {
 /// 7：維持連線不算有輸出。當成一般輸出的話「最後一次有輸出」會有值、這列紅。
 #[test]
 fn keep_alive_is_not_output() {
-    let prompt = "fake: work 600\nfake: keep-alive-every 50\nfake: result none";
+    let prompt = "fake: work 1000\nfake: keep-alive-every 50\nfake: result none";
     let dir = prepared("keep-alive", &order(prompt, fake_ai()));
     let beats = watch_beats(&dir);
     assert_seq_rises(&beats);
@@ -200,7 +205,7 @@ fn keep_alive_is_not_output() {
 #[test]
 fn real_output_moves_last_output_time() {
     let prompt =
-        "fake: work 600\nfake: keep-alive-every 50\nfake: output-every 100\nfake: result none";
+        "fake: work 1000\nfake: keep-alive-every 50\nfake: output-every 100\nfake: result none";
     let dir = prepared("output", &order(prompt, fake_ai()));
     let beats = watch_beats(&dir);
     assert_seq_rises(&beats);
@@ -217,31 +222,36 @@ fn real_output_moves_last_output_time() {
 }
 
 /// 8：交了結果之後，等輸入被關、AI 真的結束才寫結果；這段期間照常報平安、寫 AI 還在。
+/// AI 交了結果之後還留 0.4 秒、回報 50 毫秒一次，正常會有七、八份新回報；要求至少 3 份。
+/// AI 先等 0.2 秒才交結果，讓測試先讀到交結果之前的回報。只要求 1 份、或一開始就交的話，
+/// 「讀到結果行就停回報」改壞時，工人一起來就寫的那一份會讓它照樣過。
 #[test]
 fn result_waits_for_ai_to_exit_and_beats_go_on() {
-    let script = format!("read x; echo '{PASSED}'; touch A; cat >/dev/null; sleep 0.4; touch B");
+    let script =
+        format!("read x; sleep 0.2; echo '{PASSED}'; touch A; cat >/dev/null; sleep 0.4; touch B");
     let dir = prepared("linger", &order("x", sh(&script)));
-    let child = start_worker(&dir);
-    let (mut before_a, mut after_a) = (0u64, None::<Beat>);
-    let started = Instant::now();
-    let mut child = Some(child);
-    while let Some(mut c) = child.take() {
+    let mut worker = start_worker(&dir);
+    let (mut before_a, mut after_a) = (0u64, Vec::<Beat>::new());
+    loop {
+        let done = worker.exited();
         let seen_a = dir.join("A").exists();
         if let Ok(Some(beat)) = read_beat(&dir) {
             if !seen_a {
                 before_a = beat.seq;
-            } else if beat.seq > before_a && beat.ai_alive && after_a.is_none() {
-                after_a = Some(beat);
+            } else if beat.seq > before_a
+                && beat.ai_alive
+                && after_a.last().is_none_or(|b| b.seq != beat.seq)
+            {
+                after_a.push(beat);
             }
         }
-        if c.try_wait().unwrap().is_none() && started.elapsed() < Duration::from_secs(10) {
-            child = Some(c);
-            std::thread::sleep(Duration::from_millis(10));
-        } else {
-            let ran = wait_worker(c, &dir);
-            assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+        if done {
+            break;
         }
+        std::thread::sleep(Duration::from_millis(10));
     }
+    let ran = worker.wait();
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
     assert_eq!(finish(&dir).outcome, Outcome::Passed { children: None });
     assert!(dir.join("A").exists());
     assert!(dir.join("B").exists(), "沒有記號 B：輸入沒被關");
@@ -253,8 +263,9 @@ fn result_waits_for_ai_to_exit_and_beats_go_on() {
     };
     assert!(mtime(RESULT_FILE) >= mtime("B"), "結果檔比 AI 結束還早寫");
     assert!(
-        after_a.is_some(),
-        "交了結果之後沒有新的回報（A 之前最後是第 {before_a} 次）"
+        after_a.len() >= 3,
+        "交了結果之後只讀到 {} 份新回報（A 之前最後是第 {before_a} 次）：{after_a:?}",
+        after_a.len()
     );
 }
 
@@ -318,10 +329,10 @@ fn unreadable_order_is_broken_without_run() {
 /// 起工人、等 AI 寫下程序編號、對它送 SIGTERM，回工人跑完的樣子。
 fn kill_ai_midway(name: &str, script: &str) -> (std::path::PathBuf, worker_common::Ran) {
     let dir = prepared(name, &order("x", sh(script)));
-    let child = start_worker(&dir);
+    let worker = start_worker(&dir);
     let pid = wait_file(&dir.join("pid"));
     sigterm(&pid);
-    let ran = wait_worker(child, &dir);
+    let ran = worker.wait();
     (dir, ran)
 }
 

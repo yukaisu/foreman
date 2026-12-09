@@ -6,6 +6,9 @@
 //! - 沒有時限：AI 卡住不交結果，由控制程式照步驟表那一格的時限把工人收掉。
 //! - 不重試：起 AI 失敗、寫結果失敗都交給控制程式重派。
 //! - 不清舊的執行資料夾、不存 AI 每一行輸出的全文（之後清資料夾與看輸出全文的功能各自處理）。
+//! - 不擋同一個資料夾同時有兩個工人：交給系統起時，同一次執行只會有一個同名的單位在跑（之後交給系統起工人那條線保證），
+//!   所以檔不加鎖、暫存檔名固定。
+//! - AI 的一行輸出不設長度上限：假 AI 與 Claude Code 每行都有換行；之後叫真的 Claude Code 那條線再看要不要設。
 
 use super::line::{Line, classify, prompt_line};
 use super::message::{
@@ -26,7 +29,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// AI 結束後，等「讀輸出」讀到結尾最多多久。AI 開的孫程序可能還握著輸出管道，不能一直等它。
 /// 每一行在讀到當下就記下來，所以沒等到結尾也不會漏掉已經讀到的結果行；
-/// 唯一會漏的是孫程序握著管道、結果行又沒換行結尾（假 AI 與 Claude Code 都會換行）。
+/// 會漏的只有兩種：孫程序握著管道、結果行又沒換行結尾（假 AI 與 Claude Code 都會換行）；
+/// AI 結束超過 2 秒後才印出來的結果行（AI 已經結束了，那行只可能是孫程序印的，不算 AI 交的）。
 /// 拿掉這個上限、一直等讀到結尾的話，tests/worker_run.rs 第 13 列會紅。
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 
@@ -111,7 +115,15 @@ pub fn main(dir: &Path) -> u8 {
         // 控制程式那一側靠「次數變大」判斷有新回報。從 1 開始數的話 tests/worker_run.rs 第 9c 列會紅。
         let first = match read_beat(&dir) {
             Ok(Some(old)) => old.seq,
-            _ => 0,
+            Ok(None) => 0,
+            // 讀不懂就從 1 重數；這時次數會倒退，印一行讓紀錄查得到。
+            Err(e) => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "工人：舊的回報讀不懂，次數從 1 重數：{e}"
+                );
+                0
+            }
         };
         thread::spawn(move || beat_loop(&dir, every, first, &alive, &seen, &stop_rx))
     };
@@ -121,7 +133,10 @@ pub fn main(dir: &Path) -> u8 {
     alive.store(false, Ordering::SeqCst);
     // AI 沒交結果就自己結束時，輸入還在這裡，跟著收掉。
     drop(lock(&slot).stdin.take());
-    let _ = drained_rx.recv_timeout(DRAIN_GRACE);
+    // 被訊號砍掉的不寫結果，不用等讀到結尾。
+    if !matches!(&status, Ok(s) if s.signal().is_some()) {
+        let _ = drained_rx.recv_timeout(DRAIN_GRACE);
+    }
     let _ = stop_tx.send(());
     let _ = beats.join();
 
@@ -208,6 +223,7 @@ fn send_prompt(child: &mut Child, text: &str, slot: &Mutex<StdinSlot>) {
     let _ = stdin.write_all(format!("{}\n", prompt_line(text)).as_bytes());
     let _ = stdin.flush();
     let mut slot = lock(slot);
+    // 寫題目的期間「讀輸出」已經看到結果行：這裡關。拿掉的話 tests/worker_run.rs 第 18 列逾時。
     if slot.close_requested {
         drop(stdin);
     } else {
@@ -251,6 +267,7 @@ fn read_output(
             let mut slot = lock(slot);
             match slot.stdin.take() {
                 Some(stdin) => drop(stdin),
+                // 主執行緒還在寫題目：請它寫完就關。不設的話 tests/worker_run.rs 第 18 列逾時。
                 None => slot.close_requested = true,
             }
         }
@@ -310,7 +327,7 @@ fn deliver(dir: &Path, order: Option<&Order>, outcome: Outcome, ai: &str, starte
 fn summary(order: Option<&Order>, what: &str, started: Instant) {
     let who = match order {
         Some(o) => format!("工作 {}、執行編號 {}", o.job, o.run),
-        None => "派工單沒讀".to_string(),
+        None => "沒讀派工單".to_string(),
     };
     let secs = started.elapsed().as_secs_f64();
     let _ = writeln!(

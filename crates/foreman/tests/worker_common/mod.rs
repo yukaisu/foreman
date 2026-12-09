@@ -2,8 +2,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
 use foreman::worker::message::{Launch, Order, write_order};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// 測試用的回報間隔。
@@ -66,42 +67,66 @@ pub struct Ran {
     pub took: Duration,
 }
 
-/// 起工人，等它結束（最多 `WORKER_LIMIT`，超過就砍掉並讓這列失敗）。
+/// 起工人，等它結束（從起的那一刻算最多 `WORKER_LIMIT`，超過就整組砍掉並讓這列失敗）。
 pub fn run_worker(dir: &Path) -> Ran {
-    let child = start_worker(dir);
-    wait_worker(child, dir)
+    start_worker(dir).wait()
+}
+
+/// 一個在跑的工人。自己一個程序群組：逾時時連它起的 AI、孫程序一起砍，失敗的列不會留下孤兒。
+pub struct Worker {
+    child: Child,
+    dir: PathBuf,
+    started: Instant,
 }
 
 /// 只起工人、不等。
-pub fn start_worker(dir: &Path) -> std::process::Child {
-    Command::new(env!("CARGO_BIN_EXE_foreman"))
+pub fn start_worker(dir: &Path) -> Worker {
+    let child = Command::new(env!("CARGO_BIN_EXE_foreman"))
         .arg("worker")
         .arg(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
+        .process_group(0)
         .spawn()
-        .unwrap()
+        .unwrap();
+    Worker {
+        child,
+        dir: dir.to_path_buf(),
+        started: Instant::now(),
+    }
 }
 
-pub fn wait_worker(mut child: std::process::Child, dir: &Path) -> Ran {
-    let started = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            let mut stderr = String::new();
-            std::io::Read::read_to_string(child.stderr.as_mut().unwrap(), &mut stderr).unwrap();
-            return Ran {
-                code: status.code(),
-                stderr,
-                took: started.elapsed(),
-            };
+impl Worker {
+    /// 工人結束了沒；從起的那一刻算超過 `WORKER_LIMIT` 就整組砍掉並讓這列失敗。
+    pub fn exited(&mut self) -> bool {
+        if self.child.try_wait().unwrap().is_some() {
+            return true;
         }
-        if started.elapsed() > WORKER_LIMIT {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("工人 {WORKER_LIMIT:?} 內沒結束：{}", dir.display());
+        if self.started.elapsed() > WORKER_LIMIT {
+            // 程序群組編號就是工人的程序編號；負號代表整組。
+            let _ = Command::new("kill")
+                .args(["-KILL", "--", &format!("-{}", self.child.id())])
+                .status();
+            let _ = self.child.wait();
+            panic!("工人 {WORKER_LIMIT:?} 內沒結束：{}", self.dir.display());
         }
-        std::thread::sleep(Duration::from_millis(10));
+        false
+    }
+
+    /// 等工人結束，回它跑完的樣子。
+    pub fn wait(mut self) -> Ran {
+        while !self.exited() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let status = self.child.wait().unwrap();
+        let mut stderr = String::new();
+        std::io::Read::read_to_string(self.child.stderr.as_mut().unwrap(), &mut stderr).unwrap();
+        Ran {
+            code: status.code(),
+            stderr,
+            took: self.started.elapsed(),
+        }
     }
 }
 
