@@ -51,7 +51,7 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "006_runs_fill",
-        "c012bd2e7f2ef443008f2013daa362c0cf5c9af4d251a8f0ab9179a7ed256267",
+        "971168d1b74ebc5c4b8e9126434014df1f953c9c07f599750b3136d3b81be061",
     ),
 ];
 

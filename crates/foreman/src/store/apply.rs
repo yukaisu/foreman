@@ -12,7 +12,8 @@
 //!   不能往下走時停在「該走下一格」，等按開始；會讓 AI 開始做的結果（重試這類）整個不收。
 //!   兩處都在 `walk`，拿掉 `tests/store_place.rs` 測試 4 會紅。
 //! - 外面送不了開始、下一格、停下：開始只走〔開始〕或開工作時的「馬上開始」，下一格只由連走送，
-//!   停下只由移出本週送（`tests/store_place.rs` 測試 1 守）。
+//!   停下只由移出本週送（`tests/store_place.rs` 測試 1 守）。工人不見了只收程式送的（巡查確認工人停了才送；
+//!   重派不叫停舊的，人按錯會讓兩個工人同時做同一格），`tests/store_runs.rs` 測試 9 守。
 //! - 每次都讀回凍結的表、不快取（先量，慢了再另開線）。讀不回來的工作送什麼都拒絕、什麼都不寫，
 //!   其他工作照常；「讀不出來、等你處理」由讀的那一邊現算，這裡不另存錯誤原文。
 //! - 程式送的事（`Actor::Program`）不比版本號：版本號會因為跟那次回報無關的事變動，帶了會被誤擋；
@@ -79,6 +80,10 @@ pub(super) fn apply(conn: &mut Connection, now: Millis, act: &Act) -> Result<App
     let computed = match act.event {
         // 開始只走〔開始〕與開工作時的馬上開始、下一格只由連走送、停下只由移出本週送。
         Event::Start | Event::Next | Event::Halt => Err(StoreError::Refused(Refusal::NotNow)),
+        // 工人不見了只收巡查（程式）送的。
+        Event::Lost { .. } if act.actor != Actor::Program => {
+            Err(StoreError::Refused(Refusal::NotNow))
+        }
         _ => walk(&tx, &row, &act.event).map(|(d, close)| Change {
             state: Some(d.job),
             place: row.place,

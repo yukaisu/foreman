@@ -12,8 +12,9 @@ use foreman::store::read::{Reader, ai_now};
 use foreman::store::writer::{Clock, Handle, Writer};
 use foreman::store::{
     Actor, AiNow, JobId, Ledger, LedgerAct, Millis, Move, NewJob, Opening, RunRow, Shelf,
+    StoreError,
 };
-use foreman_core::decide::{Event, Status, Why};
+use foreman_core::decide::{Event, Refusal, Status, Why};
 use foreman_core::table::Value;
 use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet};
@@ -577,6 +578,45 @@ fn t5_times_only_move_forward_and_flips_are_dated_right() {
         "標成不在之後的續期不翻回在",
     );
 
+    // 剛好等於現在算還沒過期；標成不在之後再借出，是重新借給工人，算又在。
+    let job = b.open_runs_job("剛好到期");
+    let step = |t: i64, write: Ledger, want: (Option<bool>, i64, Option<i64>, i64), why: &str| {
+        b.dial.set(sec(t));
+        assert!(b.ledger(job, 1, write));
+        let (p, lease, out, since) = want;
+        let got = ledger_of(&b.run(job, 1));
+        assert_eq!(
+            got,
+            (p, Some(sec(lease)), out.map(sec), Some(sec(since))),
+            "{why}"
+        );
+    };
+    step(100, lend(sec(160)), (yes, 160, None, 100), "借出");
+    step(
+        160,
+        lend(sec(220)),
+        (yes, 220, None, 100),
+        "期限剛好是現在再借出：還沒過期，不翻面",
+    );
+    step(
+        220,
+        renew(sec(280), None),
+        (yes, 280, None, 100),
+        "期限剛好是現在續期：還沒過期，不翻面",
+    );
+    step(
+        230,
+        Ledger::Gone,
+        (no, 280, None, 230),
+        "期限前標不在：從現在起",
+    );
+    step(
+        240,
+        lend(sec(300)),
+        (yes, 300, None, 240),
+        "標成不在之後再借出：從現在起又是在",
+    );
+
     let job = b.open_runs_job("期限內就不在");
     b.dial.set(sec(100));
     assert!(b.ledger(job, 1, lend(sec(160))));
@@ -649,6 +689,7 @@ fn t7_ai_now_follows_the_table() {
     let now = sec(100);
     let lent = row(Some(true), Some(sec(160)), Some(sec(10)));
     let expired = row(Some(true), Some(sec(90)), Some(sec(10)));
+    let edge = row(Some(true), Some(now), Some(sec(10)));
     let gone = row(Some(false), Some(sec(160)), Some(sec(50)));
     let unlent = row(None, None, None);
     let answer = |running, since| AiNow { running, since };
@@ -664,6 +705,13 @@ fn t7_ai_now_follows_the_table() {
             &running,
             Some(true),
             Some(&lent),
+            answer(Some(true), Some(sec(10))),
+        ),
+        (
+            "期限剛好是現在：還沒過期",
+            &running,
+            Some(true),
+            Some(&edge),
             answer(Some(true), Some(sec(10))),
         ),
         (
@@ -793,4 +841,24 @@ fn t8_reader_ai_reads_the_ledger() {
             since: None
         }
     );
+}
+
+// ───────────── 9. 工人不見了只收程式送的 ─────────────
+
+#[test]
+fn t9_only_the_program_reports_a_lost_worker() {
+    let b = bench("runs-lost-actor");
+    let job = b.open_runs_job("不見");
+    let h = b.h();
+    for actor in [Actor::Web { seen: 1 }, Actor::Cli { seen: 1 }] {
+        let got = send(&h, job, Event::Lost { run: 1 }, actor);
+        assert_eq!(
+            got.err(),
+            Some(StoreError::Refused(Refusal::NotNow)),
+            "{actor:?} 送的工人不見了被收下"
+        );
+    }
+    assert_eq!(job_mark(&b, job).0, 1, "被拒絕卻寫了東西");
+    b.send(job, Event::Lost { run: 1 });
+    assert_eq!(b.run(job, 1).result.as_deref(), Some("lost"));
 }
