@@ -38,6 +38,8 @@ pub(super) fn apply(conn: &mut Connection, now: Millis, act: &Act) -> Result<App
         seen: expected,
     };
     let walked = match walk(&tx, &row, &act.event) {
+        // 資料庫、讀寫檔出錯照原樣回：那是後端壞了，重新整理也沒用，不能說成畫面過期。
+        Err(e @ (StoreError::Db(_) | StoreError::Io(_))) => return Err(e),
         // 他看到的已經是舊的：照表收不收都先叫他重新整理。這裡只挑回哪一種錯，擋寫入的是 write 裡的條件。
         Err(_) if expected != row.version => return Err(stale),
         other => other?,
