@@ -66,7 +66,7 @@ pub enum Opening {
     StartNow,
 }
 
-/// 人能直接移到的四個去處。做完由週回顧收工寫、放棄走取消，不在這裡。
+/// 人能直接移到的四個去處。做完由週回顧收工寫、放棄走 `Move::Drop`／`Move::MergeInto`，不在這裡。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shelf {
     Undecided,
@@ -86,17 +86,43 @@ impl Shelf {
     }
 }
 
+/// 放棄原因、主線名當成「空白」的字：半形空白、tab、換行（\n、\v、\f、\r）、全形空白。
+/// 資料檔 007 的 CHECK 用同一組（`tests/store_drop.rs` 兩邊逐字比）。
+/// 刻意不含不換行空格（U+00A0）、零寬字（U+200B）、NUL 這類：只有它們的原因照收，要擋得兩份一起加。
+pub const BLANK: &[char] = &[' ', '\t', '\n', '\u{b}', '\u{c}', '\r', '\u{3000}'];
+
+/// 不是空白的一段字：前後的 `BLANK` 拿掉後至少剩一個字，存的是拿掉後的。組不出空白的原因。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Words(String);
+
+impl Words {
+    /// 前後的空白拿掉；拿掉後是空的回 `None`。
+    pub fn new(s: &str) -> Option<Words> {
+        let t = s.trim_matches(BLANK);
+        (!t.is_empty()).then(|| Words(t.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// 工作層的動作：不是步驟表裡的事，是這件工作放哪、要不要動。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Move {
     /// 按〔開始〕。
     Start,
     /// 改去處。移出本週等於停下：在跑的 AI 會被叫停，回本週要再按開始。
     To(Shelf),
+    /// 放棄：狀態取消、去處放棄、原因，同一次寫入。不讀步驟表，讀不回表的工作也放得掉。
+    Drop { reason: Words },
+    /// 併進別件：跟放棄一樣，原因由程式寫成「併進：那件現在的標題」，另外記被併進哪件。
+    /// 對象要是別件、存在、還沒被放棄；做完的可以。
+    MergeInto { into: JobId },
 }
 
-/// 一次「這件工作被移動或按了開始」。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 一次「這件工作被移動、按了開始、放棄或併進」。
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MoveAct {
     pub job: JobId,
     pub mv: Move,
@@ -130,6 +156,12 @@ pub struct JobRow {
     pub created_at: Millis,
     /// 版本號最後一次加一的時間（畫面的 `changed_at` 從這裡來）。
     pub updated_at: Millis,
+    /// 主線名；寫它的動作在之後那條，現在都是 `None`。
+    pub stream: Option<String>,
+    /// 放棄原因；只有放棄的才有。升級前就取消的、關卡退回變取消的沒有。
+    pub dropped_reason: Option<String>,
+    /// 被併進哪件；只有併進的才有。
+    pub merged_into: Option<JobId>,
 }
 
 /// 讀一件工作的結果：讀得出來，或讀不出來（只壞這一件，其他件照常）。
@@ -180,6 +212,9 @@ pub struct Unreadable {
     pub place: String,
     pub place_since: Millis,
     pub started: bool,
+    pub stream: Option<String>,
+    pub dropped_reason: Option<String>,
+    pub merged_into: Option<JobId>,
     /// `BadState`、`BadSnapshot`、`NoSuchSnapshot` 三種之一；畫面的錯誤原文是它印出來的那句。
     #[serde(skip)]
     pub error: StoreError,
@@ -353,6 +388,11 @@ pub enum StoreError {
     },
     /// 沒有這筆要做的事（標做完時）。
     NoSuchEffect(EffectId),
+    /// 併進的對象不行：是自己，或已經被放棄。（不存在的是 `NoSuchJob`。）
+    BadMergeTarget {
+        into: JobId,
+        detail: String,
+    },
     /// 寫入的執行緒已經結束。
     Closed,
     Db(String),
@@ -389,6 +429,9 @@ impl fmt::Display for StoreError {
                 write!(f, "工作 {job} 存的狀態讀不回來：{detail}")
             }
             StoreError::NoSuchEffect(id) => write!(f, "沒有第 {id} 筆要做的事"),
+            StoreError::BadMergeTarget { into, detail } => {
+                write!(f, "不能併進工作 {into}：{detail}")
+            }
             StoreError::Closed => write!(f, "寫入資料檔的執行緒已經結束，這次沒有寫"),
             StoreError::Db(detail) => write!(f, "資料檔出錯：{detail}"),
             StoreError::Io(detail) => write!(f, "讀寫檔案出錯：{detail}"),

@@ -2,7 +2,7 @@
 //!
 //! 邊界：真的在暫存資料夾開資料檔、起寫入的執行緒；AI 那一塊由測試的假 hand 扮演，外界是流水帳檔。
 //! 1. 只有程式格子的工作巡幾輪走到做完，每筆標做完，流水帳每把鑰匙一行。
-//! 2. 取消之後舊的叫程式那筆不做、直接標做完；叫停照樣交出去。
+//! 2. 放棄（取消）之後舊的叫程式那筆不做、直接標做完；叫停照樣交出去。
 //! 3. hand 回「還不行」就留著下一輪再交，回「做完了」才標做完；沒有 hand 時 AI 那筆一直留著。
 //! 4. 讀不回來的工作（狀態壞了、凍結的表不見了）每一輪都跳過、不改它，其他工作照走。
 //! 5. 還沒有程式的動作讓工作停下等你，原因寫動作名。
@@ -28,7 +28,7 @@ use foreman::store::{Actor, JobId};
 use foreman_core::decide::{Event, Status, Why};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
-use store_common::{send, temp_dir, ticking_clock};
+use store_common::{drop_job, send, temp_dir, ticking_clock};
 
 const P: Actor = Actor::Program;
 
@@ -80,7 +80,7 @@ fn cancelled_job_skips_old_run_but_passes_stop() {
     let (db, writer) = setup("claim-cancel");
     let h = writer.handle();
     let job = h.open_job(started(PROG2, "取消")).unwrap();
-    send(&h, job, Event::Cancel, P).unwrap();
+    drop_job(&h, job, "不做了", P).unwrap();
 
     let mut e = engine(&db, &h, ScriptHand::default());
     let report = e.tick(at(0)).unwrap();
