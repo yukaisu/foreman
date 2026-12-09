@@ -83,6 +83,10 @@ fn wait_started(record: &Path, fake: &Fake) {
     });
 }
 
+fn has_any(record: &Path, event: RecordEvent) -> bool {
+    entries(record).iter().any(|e| e.event == event)
+}
+
 fn clashes(record: &Path) -> usize {
     entries(record)
         .iter()
@@ -129,6 +133,31 @@ fn after_a_kill_the_next_one_does_not_clash() {
     let second = Fake::start(&record, 7, 3, "fake: work 30000");
     wait_started(&record, &second);
     assert_eq!(clashes(&record), 0, "{:?}", entries(&record));
+}
+
+#[test]
+fn background_program_left_alive_does_not_hold_the_lock() {
+    let record = record_file("background-lock");
+    let mut first = Fake::start(&record, 7, 2, "fake: background 60000\nfake: work 30000");
+    wait_until(Duration::from_secs(5), "記下 background", || {
+        has_any(&record, RecordEvent::Background)
+    });
+    let bg = entries(&record)
+        .into_iter()
+        .find(|e| e.event == RecordEvent::Background)
+        .unwrap();
+    first.kill();
+    assert!(
+        Path::new(&format!("/proc/{}", bg.pid)).exists(),
+        "背景程式應該還活著"
+    );
+    // 鎖檔不讓子程序繼承：假 AI 死了，背景程式還活著也不握著鎖。
+    let second = Fake::start(&record, 7, 3, "fake: work 30000");
+    wait_started(&record, &second);
+    assert_eq!(clashes(&record), 0, "{:?}", entries(&record));
+    let _ = Command::new("kill")
+        .args(["-KILL", &bg.pid.to_string()])
+        .status();
 }
 
 #[test]
@@ -184,9 +213,7 @@ fn background_program_does_not_hold_the_output() {
     let record = record_file("background");
     let mut fake = Fake::start(&record, 7, 2, "fake: background 60000\nfake: result passed");
     wait_until(Duration::from_secs(5), "記下 background", || {
-        entries(&record)
-            .iter()
-            .any(|e| e.event == RecordEvent::Background)
+        has_any(&record, RecordEvent::Background)
     });
     let bg = entries(&record)
         .into_iter()

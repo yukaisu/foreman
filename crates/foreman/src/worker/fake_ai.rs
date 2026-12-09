@@ -29,7 +29,8 @@
 //! `<幾點，毫秒> <start|background|clash|end> <工作> <執行編號> <程序編號>`，`background` 那行的程序編號是背景程式的。
 //! 撞到怎麼知道：從開始到死掉都鎖住 `<檔>.j<工作>.lock`；鎖不到代表同一件工作另一個假 AI 還活著，
 //! 先記一行 `clash` 再照樣演。程序死掉時系統自動放鎖，被強制砍掉也不會留下假的鎖；
-//! 開的檔預設不讓子程序繼承，背景程式不會把鎖帶走。格式只在這個檔：寫的是 `Record`，讀的是 `read_record`。
+//! 開的檔預設不讓子程序繼承，背景程式不會把鎖帶走。`end` 只代表自己走完：被任何訊號殺死（含客氣的 SIGTERM）都不會有，
+//! 所以「有 `start` 沒 `end`」不代表還在跑，要不要算活著看鎖或程序。格式只在這個檔：寫的是 `Record`，讀的是 `read_record`。
 
 use super::line::{KEEP_ALIVE_LINE, parse_prompt_line, result_line};
 use super::message::Outcome;
