@@ -3,7 +3,7 @@
 //! 規矩：旗標放在哪個位置都可以；每個旗標後面接一個值（`--seen 3`）；`--given` 可以給好幾次，
 //! 其他旗標給兩次算打錯。打錯回一句中文，由呼叫的一方印用法、結束碼 2。
 
-use crate::store::JobId;
+use crate::store::{JobId, Words};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -36,6 +36,21 @@ pub enum Cmd {
         job: JobId,
         db: Option<PathBuf>,
     },
+    List {
+        db: Option<PathBuf>,
+    },
+    Approve {
+        job: JobId,
+        seen: i64,
+        db: Option<PathBuf>,
+    },
+    Reject {
+        job: JobId,
+        seen: i64,
+        /// 退回原因，前後空白拿掉後至少一個字。
+        note: Words,
+        db: Option<PathBuf>,
+    },
 }
 
 /// 讀到的旗標與位置參數，還沒分是哪個指令。
@@ -48,12 +63,13 @@ struct Raw {
     seen: Option<String>,
     stream: Option<String>,
     reason: Option<String>,
+    note: Option<String>,
     given: Vec<String>,
     /// 給了哪些旗標，照順序；拿來查這個指令收不收。
     flags: Vec<String>,
 }
 
-const FLAGS: [&str; 7] = [
+const FLAGS: [&str; 8] = [
     "--db",
     "--project",
     "--title",
@@ -61,21 +77,23 @@ const FLAGS: [&str; 7] = [
     "--given",
     "--stream",
     "--reason",
+    "--note",
 ];
 
 /// `args` 是 `job` 後面的參數（不含 `job` 本身）。
 pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
     let mut raw = read_flags(args)?;
     if raw.positional.is_empty() {
-        return Err("job 後面要接 new、start、drop 或 show".to_string());
+        return Err("job 後面要接一個指令，見下面的用法".to_string());
     }
     let sub = raw.positional.remove(0).to_string_lossy().into_owned();
     // 多給的旗標當打錯：默默丟掉的話，帶錯旗標的人以為生效了。
     let takes: &[&str] = match sub.as_str() {
         "new" => &["--db", "--project", "--title", "--given", "--stream"],
-        "start" => &["--db", "--seen"],
+        "start" | "approve" => &["--db", "--seen"],
+        "reject" => &["--db", "--seen", "--note"],
         "drop" => &["--db", "--seen", "--reason"],
-        "show" => &["--db"],
+        "show" | "list" => &["--db"],
         other => return Err(format!("job 底下沒有「{other}」這個指令")),
     };
     if let Some(extra) = raw.flags.iter().find(|f| !takes.contains(&f.as_str())) {
@@ -119,6 +137,36 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                 job: job_id(&job)?,
                 seen: seen(raw.seen, "job drop")?,
                 reason: raw.reason.ok_or("job drop 要給 --reason <為什麼不做了>")?,
+                db: raw.db.map(PathBuf::from),
+            })
+        }
+        "approve" => {
+            let [job] = take(raw.positional, "job approve 後面要接工作編號")?;
+            Ok(Cmd::Approve {
+                job: job_id(&job)?,
+                seen: seen(raw.seen, "job approve")?,
+                db: raw.db.map(PathBuf::from),
+            })
+        }
+        "reject" => {
+            let [job] = take(raw.positional, "job reject 後面要接工作編號")?;
+            Ok(Cmd::Reject {
+                job: job_id(&job)?,
+                seen: seen(raw.seen, "job reject")?,
+                note: raw
+                    .note
+                    .as_deref()
+                    .and_then(Words::new)
+                    .ok_or("job reject 要給 --note <退回原因>，不能是空白")?,
+                db: raw.db.map(PathBuf::from),
+            })
+        }
+        "list" => {
+            if let Some(extra) = raw.positional.first() {
+                let extra = extra.to_string_lossy();
+                return Err(format!("job list 不收參數，收到「{extra}」"));
+            }
+            Ok(Cmd::List {
                 db: raw.db.map(PathBuf::from),
             })
         }
@@ -168,6 +216,7 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             "--seen" => once(&mut raw.seen, lossy()).ok_or_else(twice)?,
             "--stream" => once(&mut raw.stream, lossy()).ok_or_else(twice)?,
             "--reason" => once(&mut raw.reason, lossy()).ok_or_else(twice)?,
+            "--note" => once(&mut raw.note, lossy()).ok_or_else(twice)?,
             "--given" => raw.given.push(lossy()),
             _ => return Err(format!("不認得 {flag}")),
         }

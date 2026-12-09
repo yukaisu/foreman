@@ -66,6 +66,14 @@ pub fn stream(s: Option<&str>) -> String {
     }
 }
 
+/// 讀不出來的工作存著的去處原文：讀得懂就照一般的說法（放棄的有原因就接上），壞的可能就是它，讀不懂才印原文。
+pub fn stored_place(raw: &str, reason: Option<&str>) -> String {
+    Place::parse(raw).map_or_else(
+        || format!("去處存的是 {raw}"),
+        |p| place_with_reason(p, reason),
+    )
+}
+
 pub fn status(s: &Status, steps: &Steps) -> String {
     match s {
         Status::Pending => "還沒開始".into(),

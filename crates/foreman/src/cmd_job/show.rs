@@ -114,12 +114,7 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
 
 /// 讀不出來的工作：印存著的那幾欄與原因，歷史讀得到就照一般的格式印（格子只印序號）。結束碼 1。
 fn unreadable(ctx: &Ctx, reader: &Reader, u: &Unreadable) -> u8 {
-    // 去處讀得懂就照一般的說法，壞的可能就是它，讀不懂才印原文。
-    let reason = u.dropped_reason.as_deref();
-    let place = Place::parse(&u.place).map_or_else(
-        || format!("去處存的是 {}", u.place),
-        |p| text::place_with_reason(p, reason),
-    );
+    let place = text::stored_place(&u.place, u.dropped_reason.as_deref());
     say(&format!(
         "工作 {}「{}」：{place}，讀不出來（第 {} 版）",
         u.id, u.title, u.version

@@ -1,4 +1,4 @@
-//! `foreman job …`：用指令開一件工作、叫它開始、放棄它、看它停在哪與每一步的經過。
+//! `foreman job …`：用指令開一件工作、叫它開始、在關卡上核准或退回、放棄它、列出全部、看它停在哪與每一步的經過。
 //!
 //! 結束碼各是什麼見 README「用指令操作工作」那節的表（只寫在那裡）；哪種錯算哪一碼在 `code`。
 //!
@@ -7,6 +7,7 @@
 
 pub mod act;
 pub mod args;
+pub mod list;
 pub mod new;
 pub mod show;
 pub mod text;
@@ -51,7 +52,10 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
         Cmd::New { db, .. }
         | Cmd::Start { db, .. }
         | Cmd::Drop { db, .. }
-        | Cmd::Show { db, .. } => db.clone(),
+        | Cmd::Show { db, .. }
+        | Cmd::List { db }
+        | Cmd::Approve { db, .. }
+        | Cmd::Reject { db, .. } => db.clone(),
     };
     let home = std::env::var_os("HOME");
     let Some(db) = db_path(flag.as_deref(), std::env::var_os("XDG_DATA_HOME"), home) else {
@@ -73,6 +77,11 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
             job, seen, reason, ..
         } => act::drop(&ctx, job, seen, &reason),
         Cmd::Show { job, .. } => show::run(&ctx, job),
+        Cmd::List { .. } => list::run(&ctx),
+        Cmd::Approve { job, seen, .. } => act::approve(&ctx, job, seen),
+        Cmd::Reject {
+            job, seen, note, ..
+        } => act::reject(&ctx, job, seen, &note),
     }
 }
 
