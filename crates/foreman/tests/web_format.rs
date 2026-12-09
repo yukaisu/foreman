@@ -2,10 +2,17 @@
 //!
 //! 邊界：只查說明、假資料、foreman 種類名三者對得上——對照表第一欄寫到每種狀態與停下原因、
 //! 「做不了」那節寫到每種拒絕原因、「資料檔出錯時」那節寫到資料檔每種錯、七份情境檔都在而且讀得成、
-//! 對照表每一列在它寫的情境檔裡至少有一件對得上、`act-replies` 每種回應都有。
-//! 保護不到：每個欄位的型別與必填（之後的假資料檢查做）；後端真的照表產資料（後端還沒寫）；
+//! 對照表每一列在它寫的情境檔裡至少有一件對得上、`act-replies` 每種回應都有、
+//! 等你類別表的代號與順序跟測試裡抄的規格順序一樣、假資料每件工作／每包／每份改版報告的
+//! 第一層欄位名剛好是說明表列的那些、假資料裡有核准後等你按開始、被併走、有併進來、
+//! 合併後本機沒更新這幾種工作，也有至少一份改版報告。
+//! 保護不到：每個欄位的型別，以及 `you.detail` 這類巢狀物件裡的鍵（欄位測試只比第一層的鍵集合）；
+//! 等你類別的順序是跟這裡手抄的常數比，規格正本在 repo 外、改了不會自動紅；
+//! 後端真的照表產資料（後端還沒寫）；
 //! 對照表第一欄的內部條件——比的是結果那五格，結果一樣的兩列（`failed` 與 `broken`、`ready` 與
-//! `waiting_children`、收工後與不在本週）其中一列的工作拿掉了，這裡照樣過。
+//! `waiting_children`、收工後與不在本週、核准後等你按開始與本週沒按過開始、合併後本機沒更新與
+//! 還沒有來源的要你親手做）其中一列的工作拿掉了，這裡照樣過；後兩組另由
+//! `fixtures_show_every_new_row` 查假資料裡有那種工作。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman::store::StoreError;
@@ -274,12 +281,22 @@ fn every_scenario_file_is_there_and_readable() {
     assert_eq!(on_disk, expected, "web/fixtures/ 的檔要剛好是七份情境");
     for name in SCENARIOS {
         let f = fixture(name);
-        assert_eq!(f["format"], 1, "{name}.json 的 format 要是 1");
+        assert_eq!(f["format"], 2, "{name}.json 的 format 要是 2");
         assert_eq!(f["scenario"], name, "{name}.json 的 scenario 要跟檔名一樣");
         assert_eq!(
-            f["snapshot"]["format"], 1,
-            "{name}.json 那包資料的 format 要是 1"
+            f["snapshot"]["format"], 2,
+            "{name}.json 那包資料的 format 要是 2"
         );
+        for (i, r) in f["replies"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(
+                r["sent"]["format"], 2,
+                "{name}.json 第 {i} 筆送出的 format 要是 2"
+            );
+            assert_eq!(
+                r["reply"]["format"], 2,
+                "{name}.json 第 {i} 筆回應的 format 要是 2"
+            );
+        }
         assert!(
             f["snapshot"]["jobs"].is_array(),
             "{name}.json 沒有 jobs 陣列"
@@ -390,6 +407,66 @@ fn version_section_and_replies_cover_everything() {
     }
 }
 
+/// 等你類別的代號，照畫面規格的順序由上到下，最後加 `other`。
+/// 正本是 now 新版《版面規格》第 8 節的類別表（不在這個 repo）；規格改了先改這裡，再改說明。
+const SPEC_CATEGORIES: [&str; 14] = [
+    "choose",
+    "confirm_direction",
+    "approve_plan",
+    "missing_fact",
+    "mockup",
+    "first_take",
+    "child_cancelled",
+    "failed",
+    "unreadable",
+    "revision",
+    "merge",
+    "report",
+    "by_hand",
+    "other",
+];
+const CATEGORIES: &str = "**`you.kind` 等你的哪一類**";
+
+/// 從開頭是 `start` 的那行往下，取第一張表每列第一格（去掉反引號，不含表頭與分隔列）。
+/// `start` 可以是表前那段話的開頭，也可以就是表頭那行。
+fn first_column_after(doc: &str, start: &str) -> Vec<String> {
+    let mut lines = doc.lines().skip_while(|l| !l.starts_with(start)).peekable();
+    let first = lines
+        .peek()
+        .unwrap_or_else(|| panic!("說明裡找不到「{start}」那一段"));
+    if !first.starts_with('|') {
+        lines.next();
+    }
+    lines
+        .skip_while(|l| !l.starts_with('|'))
+        .take_while(|l| l.starts_with('|'))
+        .skip(2)
+        .map(|l| {
+            l.trim_matches('|')
+                .split('|')
+                .next()
+                .unwrap()
+                .trim()
+                .trim_matches('`')
+                .to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn waiting_you_categories_follow_spec_order() {
+    let doc = doc();
+    let codes = first_column_after(&doc, CATEGORIES);
+    assert_eq!(
+        codes, SPEC_CATEGORIES,
+        "等你類別表的代號或順序跟規格第 8 節不一樣"
+    );
+    assert!(
+        doc.contains("`other` 現在只剩一種：`gate_unknown`"),
+        "`other` 的種類要只剩 gate_unknown；規格補了畫面位置的要改成正式類別"
+    );
+}
+
 #[test]
 fn doc_does_not_use_old_board_names() {
     let doc = doc();
@@ -399,4 +476,106 @@ fn doc_does_not_use_old_board_names() {
             "說明裡出現舊看板的名字 {old}：改用這份格式自己的欄位名"
         );
     }
+}
+
+/// 說明裡某張表每列第一格的欄位名；`a`、`b` 寫成一格的（「`from`、`to`」）拆成兩個。
+fn field_names(doc: &str, heading: &str, start: &str) -> BTreeSet<String> {
+    first_column_after(&section(doc, heading), start)
+        .iter()
+        .flat_map(|cell| {
+            cell.split('、')
+                .map(|n| n.trim().trim_matches('`').to_string())
+        })
+        .collect()
+}
+
+fn keys(v: &Value) -> BTreeSet<String> {
+    v.as_object().unwrap().keys().cloned().collect()
+}
+
+/// 兩份鍵集合不一樣時寫出多了哪些、少了哪些。
+fn key_diff(want: &BTreeSet<String>, got: &BTreeSet<String>) -> Option<String> {
+    let extra: Vec<&String> = got.difference(want).collect();
+    let lacking: Vec<&String> = want.difference(got).collect();
+    (!extra.is_empty() || !lacking.is_empty()).then(|| format!("多了 {extra:?}、少了 {lacking:?}"))
+}
+
+#[test]
+fn fixture_fields_match_doc_tables() {
+    let doc = doc();
+    let job_fields = field_names(&doc, "### 欄位", "| 欄位 |");
+    let snapshot_fields = field_names(&doc, "## 一包首頁資料", "| 欄位 |");
+    let revision_fields = field_names(&doc, "## 一包首頁資料", "**`revisions` 改版報告**");
+    assert!(
+        job_fields.contains("touches_ui"),
+        "欄位表解析不到：{job_fields:?}"
+    );
+    assert!(
+        snapshot_fields.contains("revisions"),
+        "整包表解析不到：{snapshot_fields:?}"
+    );
+    let mut wrong = Vec::new();
+    for name in SCENARIOS {
+        let f = fixture(name);
+        let snapshot = &f["snapshot"];
+        if let Some(d) = key_diff(&snapshot_fields, &keys(snapshot)) {
+            wrong.push(format!("{name}.json 整包：{d}"));
+        }
+        for job in snapshot["jobs"].as_array().unwrap() {
+            if let Some(d) = key_diff(&job_fields, &keys(job)) {
+                wrong.push(format!("{name}.json 第 {} 件：{d}", job["id"]));
+            }
+        }
+        // 成功的回應裡帶的是那件工作的新樣子，欄位一樣要齊。
+        for reply in f["replies"].as_array().unwrap() {
+            let job = &reply["reply"]["job"];
+            if job.is_object()
+                && let Some(d) = key_diff(&job_fields, &keys(job))
+            {
+                wrong.push(format!("{name}.json 回應裡的第 {} 件：{d}", job["id"]));
+            }
+        }
+        for rev in snapshot["revisions"].as_array().unwrap() {
+            if let Some(d) = key_diff(&revision_fields, &keys(rev)) {
+                wrong.push(format!("{name}.json 改版報告 {}：{d}", rev["id"]));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "假資料的欄位跟說明的表對不上：{wrong:#?}");
+}
+
+#[test]
+fn fixtures_show_every_new_row() {
+    let normal = fixture("normal");
+    let jobs = normal["snapshot"]["jobs"].as_array().unwrap();
+    assert!(
+        jobs.iter()
+            .any(|j| j["approved_waiting_start"] == true && j["state"] == "not_started"),
+        "normal.json 要有一件核准後等你按開始的工作（approved_waiting_start 是 true、還沒開始組）"
+    );
+    assert!(
+        jobs.iter()
+            .any(|j| !j["merged_into"].is_null() && j["place"] == "dropped"),
+        "normal.json 要有一件被併走的工作（merged_into 有值、去處是放棄）"
+    );
+    assert!(
+        jobs.iter()
+            .any(|j| j["merged_in"].as_array().is_some_and(|m| !m.is_empty())),
+        "normal.json 要有一件有併進來的工作（merged_in 不是空的）"
+    );
+    assert!(
+        normal["snapshot"]["revisions"]
+            .as_array()
+            .is_some_and(|r| !r.is_empty()),
+        "normal.json 要有一份改版報告"
+    );
+    let trouble = fixture("trouble");
+    assert!(
+        trouble["snapshot"]["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|j| j["you"]["kind"] == "by_hand" && !j["you"]["detail"]["local_update"].is_null()),
+        "trouble.json 要有一件合併後本機沒更新的工作（要你親手做、detail.local_update 有值）"
+    );
 }

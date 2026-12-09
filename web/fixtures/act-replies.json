@@ -1,11 +1,11 @@
 {
-  "format": 1,
+  "format": 2,
   "scenario": "act-replies",
   "about": "按了按鈕會收到的每種回應：成功、畫面過期（版本號不對、比對值不對）、沒配對、做不了的五種原因、後端出錯",
   "now": 1796781600000,
   "transport": "up",
   "snapshot": {
-    "format": 1,
+    "format": 2,
     "at": 1796781600000,
     "boot": "b-20261209-0712",
     "paired": true,
@@ -14,6 +14,7 @@
     "mode": "normal",
     "last_seen_all_at": 1796731200000,
     "buttons": {"B01": {"can": true}, "B08": {"can": true}},
+    "revisions": [],
     "jobs": [
       {
         "id": 412, "version": 7, "changed_at": 1796770800000,
@@ -26,6 +27,7 @@
         "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B15": {"can": true}}
       },
       {
@@ -39,6 +41,7 @@
         "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "buttons": {"B10": {"can": true}, "B33": {"can": true}, "B15": {"can": true}, "B36": {"can": true}}
       },
       {
@@ -52,6 +55,7 @@
         "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
         "intended": "書目頁的圖片捲到才載入，首頁開得比較快", "delivered": "書目頁圖片捲到才載入，首屏載入從 2.8 秒降到 1.9 秒",
         "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "buttons": {"B10": {"can": true}}
       }
     ]
@@ -60,9 +64,9 @@
     {
       "button": "B33",
       "job": 421,
-      "sent": {"format": 1, "button": "B33", "job": 421, "version": 2, "check": null, "input": null},
+      "sent": {"format": 2, "button": "B33", "job": 421, "version": 2, "check": null, "input": null},
       "reply": {
-        "format": 1,
+        "format": 2,
         "ok": true,
         "job": {
           "id": 421, "version": 3, "changed_at": 1796781602000,
@@ -75,6 +79,7 @@
           "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
           "buttons": {"B10": {"can": true}, "B36": {"can": true}}
         }
       }
@@ -82,62 +87,62 @@
     {
       "button": "B08",
       "job": null,
-      "sent": {"format": 1, "button": "B08", "job": null, "version": null, "check": null, "input": null},
-      "reply": {"format": 1, "ok": true, "job": null}
+      "sent": {"format": 2, "button": "B08", "job": null, "version": null, "check": null, "input": null},
+      "reply": {"format": 2, "ok": true, "job": null}
     },
     {
       "button": "B14",
       "job": 412,
-      "sent": {"format": 1, "button": "B14", "job": 412, "version": 6, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}, "input": null},
-      "reply": {"format": 1, "ok": false, "error": "stale", "current_version": 7}
+      "sent": {"format": 2, "button": "B14", "job": 412, "version": 6, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}, "input": null},
+      "reply": {"format": 2, "ok": false, "error": "stale", "current_version": 7}
     },
     {
       "button": "B14",
       "job": 412,
-      "sent": {"format": 1, "button": "B14", "job": 412, "version": 7, "check": {"plan": "0000aaaa", "review": "a01b77e3"}, "input": null},
-      "reply": {"format": 1, "ok": false, "error": "stale", "current_version": 7}
+      "sent": {"format": 2, "button": "B14", "job": 412, "version": 7, "check": {"plan": "0000aaaa", "review": "a01b77e3"}, "input": null},
+      "reply": {"format": 2, "ok": false, "error": "stale", "current_version": 7}
     },
     {
       "button": "B14",
       "job": 412,
-      "sent": {"format": 1, "button": "B14", "job": 412, "version": 7, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}, "input": null},
-      "reply": {"format": 1, "ok": false, "error": "not_paired"}
+      "sent": {"format": 2, "button": "B14", "job": 412, "version": 7, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}, "input": null},
+      "reply": {"format": 2, "ok": false, "error": "not_paired"}
     },
     {
       "button": "B21",
       "job": 412,
-      "sent": {"format": 1, "button": "B21", "job": 412, "version": 7, "check": null, "input": null},
-      "reply": {"format": 1, "ok": false, "error": "refused", "reason": "not_now", "raw": "現在的狀態不收這種事"}
+      "sent": {"format": 2, "button": "B21", "job": 412, "version": 7, "check": null, "input": null},
+      "reply": {"format": 2, "ok": false, "error": "refused", "reason": "not_now", "raw": "現在的狀態不收這種事"}
     },
     {
       "button": "B33",
       "job": 405,
-      "sent": {"format": 1, "button": "B33", "job": 405, "version": 15, "check": null, "input": null},
-      "reply": {"format": 1, "ok": false, "error": "refused", "reason": "finished", "raw": "工作已經做完或取消"}
+      "sent": {"format": 2, "button": "B33", "job": 405, "version": 15, "check": null, "input": null},
+      "reply": {"format": 2, "ok": false, "error": "refused", "reason": "finished", "raw": "工作已經做完或取消"}
     },
     {
       "button": "B23",
       "job": 421,
-      "sent": {"format": 1, "button": "B23", "job": 421, "version": 3, "check": null, "input": {"reason": "不做了"}},
-      "reply": {"format": 1, "ok": false, "error": "refused", "reason": "in_progress", "raw": "這件有別的動作還在做"}
+      "sent": {"format": 2, "button": "B23", "job": 421, "version": 3, "check": null, "input": {"reason": "不做了"}},
+      "reply": {"format": 2, "ok": false, "error": "refused", "reason": "in_progress", "raw": "這件有別的動作還在做"}
     },
     {
       "button": "B14",
       "job": 412,
-      "sent": {"format": 1, "button": "B14", "job": 412, "version": 7, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}, "input": null},
-      "reply": {"format": 1, "ok": false, "error": "refused", "reason": "buttons_off", "raw": "網頁按鈕沒開：後端不是從終端機起的"}
+      "sent": {"format": 2, "button": "B14", "job": 412, "version": 7, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}, "input": null},
+      "reply": {"format": 2, "ok": false, "error": "refused", "reason": "buttons_off", "raw": "網頁按鈕沒開：後端不是從終端機起的"}
     },
     {
       "button": "B12",
       "job": 412,
-      "sent": {"format": 1, "button": "B12", "job": 412, "version": 7, "check": null, "input": {"key": "c"}},
-      "reply": {"format": 1, "ok": false, "error": "refused", "reason": "failed", "raw": "補的資料不對：選項 c 不在這題的選項裡"}
+      "sent": {"format": 2, "button": "B12", "job": 412, "version": 7, "check": null, "input": {"key": "c"}},
+      "reply": {"format": 2, "ok": false, "error": "refused", "reason": "failed", "raw": "補的資料不對：選項 c 不在這題的選項裡"}
     },
     {
       "button": "B14",
       "job": 412,
-      "sent": {"format": 1, "button": "B14", "job": 412, "version": 7, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}, "input": null},
-      "reply": {"format": 1, "ok": false, "error": "server", "raw": "寫入資料檔的執行緒已經結束，這次沒有寫"}
+      "sent": {"format": 2, "button": "B14", "job": 412, "version": 7, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}, "input": null},
+      "reply": {"format": 2, "ok": false, "error": "server", "raw": "寫入資料檔的執行緒已經結束，這次沒有寫"}
     }
   ]
 }
