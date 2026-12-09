@@ -135,7 +135,7 @@
       {
         "id": 430, "version": 21, "changed_at": 1796779200000,
         "title": "新首頁分七件做完", "project": "foreman", "stream": "工具與流程", "moved_from": null,
-        "kind": "umbrella", "parent": null, "children": {"done": 1, "total": 3}, "created_at": 1796090400000,
+        "kind": "umbrella", "parent": null, "children": {"done": 1, "cancelled": 0, "total": 3}, "created_at": 1796090400000,
         "place": "this_week", "place_since": 1796608800000, "state": "working",
         "you": null,
         "waits_for": null, "ai": {"running": false, "last_output_at": 1796781240000, "doing": null},

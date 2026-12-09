@@ -65,7 +65,7 @@
 | `moved_from` | 從哪條舊線搬來（舊編號） | 字串 | 可 | 不會變 | 有 |
 | `kind` | `work` 一般工作、`topic` 討論線、`umbrella` 指揮線 | 代號 | 否 | 不會變 | `work` 有；另兩種還沒排 |
 | `parent` | 子工作才有：誰開的 `{id, title}`，畫成麵包屑 | 物件 | 可 | 不會變 | 第 1 關開子工作那件補 |
-| `children` | 指揮線才有：子工作 `{done, total}`，`done` 是已經結束的件數（做完或取消都算） | 物件 | 可 | 跟著子工作 | 第 1 關開子工作那件補 |
+| `children` | 指揮線才有：子工作 `{done, cancelled, total}`，做完幾件、取消幾件、共幾件；畫面寫「做完 done／共 total」 | 物件 | 可 | 跟著子工作 | 第 1 關開子工作那件補 |
 | `created_at` | 開工作的時間 | 時間 | 否 | 不會變 | 有 |
 | `place` | 去處，見下面「三個分類欄」 | 代號 | 否 | 會 | 第 1 關往下走那件補 |
 | `place_since` | 什麼時候換到這個去處 | 時間 | 否 | 會 | 第 1 關往下走那件補 |
@@ -298,7 +298,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 - 「擋 AI」是 `you.blocks_ai`：是＝true、否＝false、null＝不知道。
 - 「現在拿得出嗎」：「有」＝現在的資料檔就分得出這種情況；其他寫要等哪一關補。
 - 「情境」是哪一份假資料裡有這種工作（見「假資料」）。
-- 同一件有好幾類在等你（例如停在核准計畫的關卡，這次執行又有一題沒答）：取上面第一列（這例是選一個），其他類放進 `you.more`（這例是 `["approve_plan"]`）。
+- 同一件有好幾類在等你（例如之後看回報有了來源，一件停在核准計畫的工作同時有一份回報沒看）：取上面第一列（這例是核准計畫），其他類放進 `you.more`（這例是 `["report"]`）。停下等你時 foreman 會換一個新的執行編號，之前執行問的題不算「這次執行」，所以停在關卡時不會同時有選一個。
 
 | foreman 內部 | place | state | you.kind | other | 擋 AI | 現在拿得出嗎 | 情境 |
 |---|---|---|---|---|---|---|---|
@@ -308,7 +308,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | 不在本週（任何狀態） | * | — | — | — | — | 第 1 關往下走那件補 | normal |
 | 本週、這次進本週後沒按過開始（任何狀態） | this_week | not_started | — | — | — | 第 1 關往下走那件補 | normal |
 | 任一種等你＋晚點提醒 | this_week | snoozed | * | * | * | 第 4 關網頁後端 | normal |
-| `running` 或 `waiting_you`＋這次執行有沒答的題 | this_week | needs_you | choose | — | 是 | 有題目；選項第 1 關往下走那件補 | normal |
+| `running`＋這次執行有沒答的題（題目記的執行編號等於狀態裡現在的編號） | this_week | needs_you | choose | — | 是 | 有題目；選項第 1 關往下走那件補 | normal |
 | `waiting_you`＋`gate`，關卡標核准計畫 | this_week | needs_you | approve_plan | — | 是 | 第 3 關關卡加種類 | normal |
 | `waiting_you`＋`gate`，關卡標看示意圖 | this_week | needs_you | mockup | — | 是 | 第 3 關關卡加種類 | normal |
 | `waiting_you`＋`gate`，關卡標看初步看法 | this_week | needs_you | first_take | — | 是 | 第 3 關關卡加種類 | review |
