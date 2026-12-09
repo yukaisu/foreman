@@ -85,6 +85,13 @@ test('一份資料都沒拿到：只出一行並寫原因', () => {
   assert.equal(down[0].text, '連不上。');
 });
 
+test('格式外的值不讓頁面當掉：提醒那筆不是物件就略過、時間不是數字就寫不知道多久前', () => {
+  const lines = sysLines(view({ snapshot: snap({ health: [null, 'x', { raw: '磁碟只剩 4%', since: NOW }] }) }));
+  assert.deepEqual(lines.map((l) => l.text), ['磁碟只剩 4%（0 分鐘前開始）']);
+  const [stale] = sysLines(view({ transport: 'down', snapshot: snap({ at: '2026-12-09T07:00:00Z' }) }));
+  assert.equal(stale.bold, '資料停在 不知道多久前。');
+});
+
 test('每份假資料都畫得出系統橫條，trouble 有換版與提醒兩行、offline 寫 3 分鐘前', async () => {
   for (const name of ['normal', 'trouble', 'offline', 'unpaired']) {
     const fx = JSON.parse(await readFile(new URL(`../fixtures/${name}.json`, import.meta.url), 'utf8'));

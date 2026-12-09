@@ -9,8 +9,9 @@ export function dayLabel(ms, timeZone) {
   return `${get('month')}/${get('day')}（${WEEKDAY[get('weekday')] ?? '?'}）`;
 }
 
-// 「3 分鐘前」「2 小時前」「4 天前」；from 比 now 晚時當 0 分鐘，不寫負數。
+// 「3 分鐘前」「2 小時前」「4 天前」；from 比 now 晚時當 0 分鐘，不寫負數；不是數字就寫「不知道多久前」。
 export function ago(from, now) {
+  if (!Number.isFinite(from) || !Number.isFinite(now)) return '不知道多久前';
   const min = Math.max(0, Math.floor((now - from) / 60000));
   if (min < 60) return `${min} 分鐘前`;
   const hr = Math.floor(min / 60);
@@ -30,7 +31,7 @@ export const WHY = {
 export const GLOBAL_WHY = {
   offline: '連不上，先不能按',
   unpaired: '還沒配對，先不能按',
-  buttons_off: '網頁按鈕沒開',
+  buttons_off: '網頁按鈕沒開，先不能按',
 };
 
 export function whyText(code) {
@@ -55,7 +56,9 @@ export function sysLines(view) {
   if (s.upgrade_raw !== null && s.upgrade_raw !== undefined) {
     lines.push({ kind: 'upgrade', bold: '換新版沒換成。', text: s.upgrade_raw, refresh: false });
   }
-  for (const item of Array.isArray(s.health) ? s.health : []) {
+  // 格式外的那筆（不是物件、沒有 raw 原文）略過，不讓整排橫條畫不出來。
+  const health = (Array.isArray(s.health) ? s.health : []).filter((x) => typeof x?.raw === 'string');
+  for (const item of health) {
     lines.push({ kind: 'health', bold: '系統提醒：', text: `${item.raw}（${ago(item.since, now).replace('前', '前開始')}）`, refresh: false });
   }
   if (versionChanged) {

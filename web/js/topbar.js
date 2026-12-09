@@ -54,10 +54,20 @@ export function renderTop(view, timeZone) {
   renderSys(view);
 }
 
+// 畫畫面時出錯（後端給了格式外的值）：頁頂下面寫一行，不留一頁空殼。
+export function renderBroken(message) {
+  fill($('sys'),
+    h('div', { class: 'sys', role: 'status', 'data-sys': 'broken' },
+      h('span', { class: 'tx' }, h('b', {}, '畫面出錯。'), ` ${message}`),
+      refreshButton()));
+}
+
 export function bindTop() {
   $('cap').addEventListener('submit', (e) => {
     e.preventDefault();
-    if (!$('cap-btn').disabled) fill($('cap-res'), NOT_YET);
+    // 按 Enter 也會走到這裡：沒畫出來（hidden）或停用的〔記下〕都不送。
+    const btn = $('cap-btn');
+    if (!btn.hidden && !btn.disabled) fill($('cap-res'), NOT_YET);
   });
   $('menu').addEventListener('click', () => fill($('menu-res'), NOT_YET));
 }

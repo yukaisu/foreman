@@ -20,10 +20,15 @@ import { start, fixtureNames, WEB_ROOT } from './web-dev.mjs';
 import { pressable } from '../web/js/rules.js';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+// 寬度：已點頭的示意圖量的就是桌機 1000、手機 500（版面在 640 換排法），兩邊各開一次。
 const WIDTHS = [1000, 500];
 const HEIGHT = 900;
+// 字級下限：使用者定的「字都不小於 14px」（交付規格第 3 節內文 14px），要放寬先改規格。
 const MIN_PX = 14;
+// 對比下限：WCAG AA 一般字 4.5:1；規格第 1 節規定每段字都照這個，不用大字的 3:1。
 const MIN_RATIO = 4.5;
+// 不存在的情境名：頁面要寫「拿不到資料」、〔記下〕不畫，按 Enter 也送不出去。
+const MISSING = 'no-such-scenario';
 
 function arg(name) {
   const i = process.argv.indexOf(name);
@@ -159,7 +164,8 @@ async function measure(page) {
   return { hscroll, csp, findings, checked };
 }
 
-// 頁頂該長什麼樣：直接從假資料原文算，不經過畫面的 text.js。
+// 頁頂該長什麼樣：從假資料原文算。系統橫條與連線、配對自己算，不經過畫面的 text.js；
+// 〔記下〕能不能按照計畫直接用畫面同一支 rules.js（那支的四個條件另有 rules.test.mjs 逐一拿掉驗）。
 function expectedTop(fx) {
   const s = fx.snapshot;
   const sys = [];
@@ -179,6 +185,9 @@ function expectedTop(fx) {
 }
 
 async function shownTop(page) {
+  // 在輸入框按 Enter：〔記下〕停用或沒畫時，旁邊不能出現「還沒接上」（那代表送出去了）。
+  await page.fill('#cap-text', '測一句');
+  await page.press('#cap-text', 'Enter');
   return page.evaluate(() => {
     const btn = document.getElementById('cap-btn');
     const stale = document.querySelector('[data-sys="stale"]');
@@ -188,6 +197,7 @@ async function shownTop(page) {
       sys: [...document.querySelectorAll('[data-sys]')].map((e) => e.dataset.sys),
       b01: btn.hidden ? 'none' : btn.disabled ? 'off' : 'on',
       staleText: stale ? stale.textContent : null,
+      sentWhileOff: (btn.hidden || btn.disabled) && document.getElementById('cap-res').textContent === '還沒接上',
     };
   });
 }
@@ -197,6 +207,7 @@ function compareTop(want, got) {
   for (const k of ['conn', 'paired', 'b01']) if (want[k] !== got[k]) bad.push(`${k} 該是 ${want[k]}，畫面是 ${got[k]}`);
   if (want.sys.join(',') !== got.sys.join(',')) bad.push(`系統橫條該是 [${want.sys}]，畫面是 [${got.sys}]`);
   if (want.staleText && !got.staleText?.includes(want.staleText)) bad.push(`系統橫條該有「${want.staleText}」，畫面是「${got.staleText}」`);
+  if (got.sentWhileOff) bad.push('〔記下〕停用或沒畫，按 Enter 卻送出去了');
   return bad;
 }
 
@@ -219,8 +230,9 @@ async function runFixtures(chromium) {
         const { page, consoleErrors } = await openPage(browser, width, `${srv.url}?f=${name}`);
         const ready = await page.waitForSelector('body[data-ready="yes"]', { timeout: 5000 }).then(() => true, () => false);
         const m = await measure(page);
-        const topBad = ready ? compareTop(want, await shownTop(page)) : ['頁面沒畫完（body 沒有 data-ready）'];
+        // 先截圖再試按 Enter，截圖才是剛打開的樣子。
         await page.screenshot({ path: join(out, `${name}-${width}.png`), fullPage: true });
+        const topBad = ready ? compareTop(want, await shownTop(page)) : ['頁面沒畫完（body 沒有 data-ready）'];
         await page.close();
         const small = m.findings.filter((f) => f.type === 'small');
         const contrast = m.findings.filter((f) => f.type === 'contrast');
@@ -248,6 +260,18 @@ async function runFixtures(chromium) {
         }
       }
     }
+    // 不存在的情境：只查頁頂退路，不截圖、不算進情境數。
+    const { page, consoleErrors } = await openPage(browser, WIDTHS[0], `${srv.url}?f=${MISSING}`);
+    await page.waitForSelector('body[data-ready="yes"]', { timeout: 5000 }).catch(() => {});
+    const got = await shownTop(page);
+    await page.close();
+    const missBad = compareTop({ conn: 'unstable', paired: 'no', sys: ['no_data'], b01: 'none', staleText: null }, got);
+    if (consoleErrors.length || missBad.length) {
+      console.log(`?f=${MISSING}：`);
+      report([...consoleErrors.map((e) => `主控台錯誤：${e}`), ...missBad.map((b) => `頁頂對不上：${b}`)]);
+    }
+    total.console += consoleErrors.length;
+    total.top += missBad.length;
   } finally {
     await browser.close();
     srv.server.close();

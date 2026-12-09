@@ -1681,7 +1681,10 @@ fn nested_shapes_match_doc() {
     let mut places: Vec<(String, String, T)> = Vec::new();
     let page_sec = section(&doc, "## 一包首頁資料");
     let page_table = table(
-        page_sec.split_once("**`revisions` 改版報告**").unwrap().0,
+        page_sec
+            .split_once("**`revisions` 改版報告**")
+            .expect("「一包首頁資料」那節找不到改版報告的小標")
+            .0,
         "| 欄位 | 型別 | 意思 |",
     );
     for (path, t) in NESTED {
@@ -1695,7 +1698,7 @@ fn nested_shapes_match_doc() {
                 .rows
                 .iter()
                 .find(|r| r[0] == format!("`{n}`"))
-                .unwrap();
+                .unwrap_or_else(|| panic!("「一包首頁資料」表裡找不到 `{n}` 那列"));
             (n, row[2].clone())
         };
         places.push((format!("欄位表 {name}"), text, *t));

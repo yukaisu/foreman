@@ -57,7 +57,11 @@ export async function start({ port = 7340, root = WEB_ROOT } = {}) {
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, 'text/plain; charset=utf-8', '只收 GET');
     const path = req.url ?? '/';
     if (path.split('?')[0] === '/fixtures/index.json') {
-      return send(200, TYPES['.json'], JSON.stringify(await fixtureNames(root)));
+      try {
+        return send(200, TYPES['.json'], JSON.stringify(await fixtureNames(root)));
+      } catch {
+        return notFound();
+      }
     }
     const file = resolvePath(root, path);
     const type = file && TYPES[extname(file)];

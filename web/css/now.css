@@ -66,6 +66,7 @@ html{scrollbar-color:var(--edge) var(--bg)}
   .topi{flex-wrap:wrap;gap:8px 10px;padding:9px 12px}
   .menu{display:inline-block}
   .cap{order:5;flex-basis:100%}
+  .cap .res{white-space:normal;flex:0 1 auto}   /* 停用原因在窄螢幕換行，不把輸入框擠扁 */
   .conn{margin-left:auto}
   .conn .ct{display:none}
   .sys{padding:7px 12px}
