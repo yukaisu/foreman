@@ -46,7 +46,7 @@
 
 **只在畫面上動、不送後端的按鈕**：B02 重新整理、B03 輸入配對碼、B04 選單、B05 展開收起、B07 換分組、B09 全部攤開、B10 看摘要、B30 攤開收起、B36 選單、B50 關閉面板。這幾顆不受連線、配對、按鈕開關影響；B10、B36 照樣列在工作的 `buttons` 裡（表示這件有這顆），`can` 一律是 true。其他按鈕都算會改東西的。
 
-**連不上**：後端整個資料檔讀不了的時候（結構版本對不上、讀檔出錯、資料庫出錯），後端回不出整包，畫面照「連不上」處理，見「送出與回應」的斷線。
+**連不上**：後端整個資料檔讀不了的時候，後端回不出整包，畫面照「連不上」處理，見「送出與回應」的斷線；哪幾種錯算這種見「資料檔出錯時」。
 
 ## 一件工作
 
@@ -65,12 +65,12 @@
 | `moved_from` | 從哪條舊線搬來（舊編號） | 字串 | 可 | 不會變 | 有 |
 | `kind` | `work` 一般工作、`topic` 討論線、`umbrella` 指揮線 | 代號 | 否 | 不會變 | `work` 有；另兩種還沒排 |
 | `parent` | 子工作才有：誰開的 `{id, title}`，畫成麵包屑 | 物件 | 可 | 不會變 | 第 1 關開子工作那件補 |
-| `children` | 指揮線才有：子工作 `{done, total}` | 物件 | 可 | 跟著子工作 | 第 1 關開子工作那件補 |
+| `children` | 指揮線才有：子工作 `{done, total}`，`done` 是已經結束的件數（做完或取消都算） | 物件 | 可 | 跟著子工作 | 第 1 關開子工作那件補 |
 | `created_at` | 開工作的時間 | 時間 | 否 | 不會變 | 有 |
 | `place` | 去處，見下面「三個分類欄」 | 代號 | 否 | 會 | 第 1 關往下走那件補 |
 | `place_since` | 什麼時候換到這個去處 | 時間 | 否 | 會 | 第 1 關往下走那件補 |
 | `state` | 本週的哪一組，見下面「三個分類欄」；不在本週是 null | 代號 | 可 | 看原因，見「版本號」 | 一部分有，見對照表 |
-| `you` | 等你的事，見下面「`you`」；沒在等你是 null | 物件 | 可 | 會 | 一部分有，見對照表 |
+| `you` | 等你的事，見下面「`you`」；沒在等你是 null | 物件 | 可 | 會 | `kind`、`blocks_ai`、`other` 一部分有，見對照表；`since`、`unreadable` 的 `detail` 第 1 關往下走那件補；`asks` 第 2 關叫 AI 那層補；`choose` 的選項與後果第 1 關往下走那件補 |
 | `waits_for` | 在等什麼：`{jobs: [{id, title}], until}`，`until` 是排定的時間或 null；沒在等是 null | 物件 | 可 | 會 | 有 |
 | `ai` | 背景 AI：`{running, last_output_at, doing}`，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at` 第 1 關工人那件補；`doing` 第 2 關叫 AI 那層補 |
 | `snooze` | 晚點提醒：`{until, on_news}`；沒按過是 null | 物件 | 可 | 不會 | 第 4 關網頁後端補 |
@@ -128,7 +128,7 @@
 | 欄位 | 型別 | 意思 |
 |---|---|---|
 | `kind` | 代號 | 上表那十種之一 |
-| `blocks_ai` | 真假或 null | 這件事沒處理，AI 是不是停著；null＝不知道（讀不出來） |
+| `blocks_ai` | 真假或 null | 這件事沒處理，AI 是不是做不下去；null＝不知道（讀不出來）。選一個時 AI 程式可能還在、停在那題等，所以這時 `ai.running` 可能同時是 true |
 | `since` | 時間或 null | 從什麼時候開始等你；畫面算「等了多久」 |
 | `asks` | 字串或 null | 它在問什麼（AI 寫）；null 時畫面寫「AI 在等你，按〔看摘要〕」 |
 | `other` | 代號或 null | `kind` 是 `other` 時的種類，其他時候 null |
@@ -151,7 +151,7 @@
 
 ### `ai`
 
-`{running, last_output_at, doing}`：`running` 是真假或 null（null＝這件現在不該有 AI 在跑，或還不知道）；`last_output_at` 是背景 AI 最後一次有輸出的時間，畫面算「40 分鐘沒動」；`doing` 是一句現在在做什麼（AI 寫），null 時畫面寫標題。
+`{running, last_output_at, doing}`：`running` 是 true＝做事的 AI 程式還在、false＝不在（停著等你、還沒開始、做完，或該在卻不在＝`ai_gone`）、null＝不知道（後端還沒查到，或這件讀不出來）；`last_output_at` 是背景 AI 最後一次有輸出的時間，畫面算「40 分鐘沒動」；`doing` 是一句現在在做什麼（AI 寫），null 時畫面寫標題。
 
 ### `snooze`
 
@@ -263,7 +263,7 @@
 | `buttons_off` | 後端的網頁按鈕沒開 |
 | `failed` | foreman 照步驟表算出來做不了，原因在 `raw` |
 
-foreman 拒絕一個動作時的原因怎麼對：
+foreman 拒絕一個動作時的原因怎麼對（資料檔本身的錯見下一節）：
 
 | foreman 拒絕的原因 | 回應 |
 |---|---|
@@ -274,7 +274,18 @@ foreman 拒絕一個動作時的原因怎麼對：
 | `BadGiven`（開工作時給的資料跟表不合） | `refused`，`reason` 是 `failed`，`raw` 寫原文 |
 | `TableBroken`（表跟工作對不上） | `refused`，`reason` 是 `failed`，`raw` 寫原文 |
 
-資料檔寫入本身失敗（寫入的執行緒已經結束、資料庫出錯、讀寫檔出錯）回 `server`。
+### 資料檔出錯時
+
+foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
+
+| 資料檔的錯 | 什麼時候 | 畫面收到 |
+|---|---|---|
+| `Locked` | 後端起來時，已經有另一支程式在寫這個資料檔 | 後端起不來，畫面照「連不上」 |
+| `TooNew`、`NotCurrent` | 資料檔的結構跟後端程式的版本對不上 | 回不出整包，畫面照「連不上」 |
+| `BadSnapshot`、`NoSuchSnapshot`、`BadState` | 某一件工作讀不回來 | 那一件的 `you.kind` 是 `unreadable`，其他工作照常（見對照表第一列） |
+| `BadGiven`、`NoSuchJob`、`EmptyProject` | 開新工作時給的東西不對（資料不合表、要等的工作不存在、專案空白） | `refused`，`reason` 是 `failed`，`raw` 寫原文 |
+| `Closed` | 寫入的執行緒已經結束 | `server` |
+| `Db`、`Io` | 資料庫或讀寫檔出錯 | 產整包時遇到：回不出整包，畫面照「連不上」；按鈕寫入時遇到：`server` |
 
 ## foreman 的情況對到哪
 
@@ -287,16 +298,17 @@ foreman 拒絕一個動作時的原因怎麼對：
 - 「擋 AI」是 `you.blocks_ai`：是＝true、否＝false、null＝不知道。
 - 「現在拿得出嗎」：「有」＝現在的資料檔就分得出這種情況；其他寫要等哪一關補。
 - 「情境」是哪一份假資料裡有這種工作（見「假資料」）。
-- 同一件有好幾類在等你（例如停在關卡時又有一題沒答）：取上面第一列，其他類放進 `you.more`。
+- 同一件有好幾類在等你（例如停在核准計畫的關卡，這次執行又有一題沒答）：取上面第一列（這例是選一個），其他類放進 `you.more`（這例是 `["approve_plan"]`）。
 
 | foreman 內部 | place | state | you.kind | other | 擋 AI | 現在拿得出嗎 | 情境 |
 |---|---|---|---|---|---|---|---|
 | 讀不回來：`BadSnapshot`、`NoSuchSnapshot`、`BadState` | * | failed | unreadable | — | null | 第 1 關往下走那件補 | trouble |
 | `cancelled` | dropped | — | — | — | — | 第 1 關往下走那件補去處 | normal |
+| `done`，週回顧收工後 | done | — | — | — | — | 每週規劃回顧那段 | review |
 | 不在本週（任何狀態） | * | — | — | — | — | 第 1 關往下走那件補 | normal |
 | 本週、這次進本週後沒按過開始（任何狀態） | this_week | not_started | — | — | — | 第 1 關往下走那件補 | normal |
 | 任一種等你＋晚點提醒 | this_week | snoozed | * | * | * | 第 4 關網頁後端 | normal |
-| `running`＋這次執行有沒答的題 | this_week | needs_you | choose | — | 是 | 有題目；選項第 1 關往下走那件補 | normal |
+| `running` 或 `waiting_you`＋這次執行有沒答的題 | this_week | needs_you | choose | — | 是 | 有題目；選項第 1 關往下走那件補 | normal |
 | `waiting_you`＋`gate`，關卡標核准計畫 | this_week | needs_you | approve_plan | — | 是 | 第 3 關關卡加種類 | normal |
 | `waiting_you`＋`gate`，關卡標看示意圖 | this_week | needs_you | mockup | — | 是 | 第 3 關關卡加種類 | normal |
 | `waiting_you`＋`gate`，關卡標看初步看法 | this_week | needs_you | first_take | — | 是 | 第 3 關關卡加種類 | review |
@@ -310,9 +322,8 @@ foreman 拒絕一個動作時的原因怎麼對：
 | `running`，做事的 AI 已經不在 | this_week | ai_gone | — | — | — | 第 1 關工人那件補 | trouble |
 | `ready`、`running`（AI 在） | this_week | working | — | — | — | 有 | normal |
 | `waiting_children` | this_week | working | — | — | — | 有 | normal |
-| `pending`，按過開始、在等別件或時間 | this_week | waiting | — | — | — | 有 | normal |
-| `done`，週回顧還沒收工 | this_week | finished | — | — | — | 有 | normal |
-| `done`，週回顧收工後 | done | — | — | — | — | 每週規劃回顧那段 | review |
+| `pending`，按過開始、在等別件或時間 | this_week | waiting | — | — | — | 狀態有；要等去處補上才分得出跟還沒開始 | normal |
+| `done`，週回顧還沒收工 | this_week | finished | — | — | — | 狀態有；要等去處補上才分得出收工前後 | normal |
 | 還沒有來源：看回報 | this_week | needs_you | report | — | 否 | 還沒排 | normal |
 | 還沒有來源：要你親手做 | this_week | needs_you | by_hand | — | 否 | 還沒排 | normal |
 
@@ -353,5 +364,5 @@ foreman 拒絕一個動作時的原因怎麼對：
 
 - 加欄位、加代號：直接加，`format` 不動；畫面遇到不認得的照「共同寫法」的通用寫法畫。
 - 改名、拿掉欄位、改意思：`format` 加一，兩邊一起改。這條沒有程式能判斷「意思變了」，靠審查看。
-- foreman 多一種狀態、停下原因或拒絕原因：`crates/foreman/tests/web_format.rs` 會紅，回來補對照表與「做不了」那節。
-- 改了假資料或對照表：同一支測試會查對照表每一列在它寫的情境檔裡至少有一件對得上。
+- foreman 多一種狀態、停下原因、拒絕原因或資料檔的錯：`crates/foreman/tests/web_format.rs` 會紅，回來補對照表與「做不了」那節。
+- 改了假資料或對照表：同一支測試會查對照表每一列在它寫的情境檔裡，至少有一件工作的 place、state、you.kind、other、擋 AI 五格對得上。第一欄的內部條件測試看不到，所以結果五格一樣的兩列（例如 `failed` 與 `broken`）測試分不出來，要靠審查。

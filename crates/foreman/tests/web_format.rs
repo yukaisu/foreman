@@ -1,12 +1,16 @@
 //! 守 `web/format/README.md`（畫面與後端之間的資料格式）跟 foreman 內部的種類名、`web/fixtures/` 的假資料對得上。
 //!
 //! 邊界：只查說明、假資料、foreman 種類名三者對得上——對照表第一欄寫到每種狀態與停下原因、
-//! 「做不了」那節寫到每種拒絕原因、七份情境檔都在而且讀得成、對照表每一列在它寫的情境檔裡至少有一件對得上、
-//! `act-replies` 每種回應都有。
-//! 保護不到：每個欄位的型別與必填（之後的假資料檢查做）；後端真的照表產資料（後端還沒寫）。
+//! 「做不了」那節寫到每種拒絕原因、「資料檔出錯時」那節寫到資料檔每種錯、七份情境檔都在而且讀得成、
+//! 對照表每一列在它寫的情境檔裡至少有一件對得上、`act-replies` 每種回應都有。
+//! 保護不到：每個欄位的型別與必填（之後的假資料檢查做）；後端真的照表產資料（後端還沒寫）；
+//! 對照表第一欄的內部條件——比的是結果那五格，結果一樣的兩列（`failed` 與 `broken`、`ready` 與
+//! `waiting_children`、收工後與不在本週）其中一列的工作拿掉了，這裡照樣過。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use foreman::store::StoreError;
 use foreman_core::decide::{Refusal, Status, Why};
+use foreman_core::snapshot::ThawError;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -176,6 +180,64 @@ fn refusal_name(r: &Refusal) -> &'static str {
         Refusal::BadGiven { .. } => "BadGiven",
         Refusal::TableBroken { .. } => "TableBroken",
     }
+}
+
+/// 資料檔每種錯的名字。`match` 列舉全部：多一種這裡編不過，回來補「資料檔出錯時」那節。
+fn store_error_name(e: &StoreError) -> &'static str {
+    match e {
+        StoreError::Locked { .. } => "Locked",
+        StoreError::TooNew { .. } => "TooNew",
+        StoreError::NotCurrent { .. } => "NotCurrent",
+        StoreError::BadSnapshot(_) => "BadSnapshot",
+        StoreError::NoSuchSnapshot(_) => "NoSuchSnapshot",
+        StoreError::BadGiven(_) => "BadGiven",
+        StoreError::NoSuchJob(_) => "NoSuchJob",
+        StoreError::EmptyProject => "EmptyProject",
+        StoreError::BadState { .. } => "BadState",
+        StoreError::Closed => "Closed",
+        StoreError::Db(_) => "Db",
+        StoreError::Io(_) => "Io",
+    }
+}
+
+#[test]
+fn store_section_names_every_store_error() {
+    let all = [
+        StoreError::Locked {
+            lock_file: PathBuf::new(),
+        },
+        StoreError::TooNew {
+            file: 2,
+            program: 1,
+        },
+        StoreError::NotCurrent {
+            file: 1,
+            program: 2,
+        },
+        StoreError::BadSnapshot(ThawError::Truncated),
+        StoreError::NoSuchSnapshot(String::new()),
+        StoreError::BadGiven(String::new()),
+        StoreError::NoSuchJob(1),
+        StoreError::EmptyProject,
+        StoreError::BadState {
+            job: 1,
+            detail: String::new(),
+        },
+        StoreError::Closed,
+        StoreError::Db(String::new()),
+        StoreError::Io(String::new()),
+    ];
+    let names: BTreeSet<&str> = all.iter().map(store_error_name).collect();
+    assert_eq!(names.len(), 12, "資料檔每種錯要各一件");
+    let store = section(&doc(), "### 資料檔出錯時");
+    let missing: Vec<&&str> = names
+        .iter()
+        .filter(|n| !store.contains(&format!("`{n}`")))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "「資料檔出錯時」那節沒寫到這幾種資料檔的錯：{missing:?}"
+    );
 }
 
 #[test]

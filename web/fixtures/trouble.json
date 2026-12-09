@@ -96,7 +96,7 @@
       {
         "id": 456, "version": 10, "changed_at": 1796774400000,
         "title": "會員系統分三件做", "project": "foreman", "stream": "工具與流程", "moved_from": null,
-        "kind": "umbrella", "parent": null, "children": {"done": 1, "total": 3}, "created_at": 1796263200000,
+        "kind": "umbrella", "parent": null, "children": {"done": 3, "total": 3}, "created_at": 1796263200000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
         "you": {"kind": "other", "blocks_ai": true, "since": 1796774400000, "asks": null, "other": "child_cancelled", "more": [], "detail": {"count": 1}},
         "waits_for": null, "ai": {"running": false, "last_output_at": 1796774400000, "doing": null},

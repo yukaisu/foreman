@@ -47,7 +47,7 @@
         "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
         "place": "this_week", "place_since": 1796709600000, "state": "not_started",
         "you": null,
-        "waits_for": null, "ai": {"running": null, "last_output_at": null, "doing": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": null, "doing": null},
         "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null,
         "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
         "intended": null, "delivered": null,
