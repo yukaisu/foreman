@@ -49,7 +49,12 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         row.version
     ));
     if let Some(e) = &table_error {
-        say(&format!("（步驟表讀不回來，格子只印序號：{e}）"));
+        // 外層那句也是「讀不回來」，只印裡面那層原因。
+        let why = match e {
+            StoreError::BadSnapshot(inner) => inner.to_string(),
+            other => other.to_string(),
+        };
+        say(&format!("（步驟表讀不回來，格子只印序號：{why}）"));
     }
     let name = table.map_or("讀不回來", |t| t.name.as_str());
     let mut head = vec![
@@ -59,7 +64,7 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     ];
     head.extend(
         row.waiting_since
-            .map(|at| format!("從{}開始等你", text::ago(now, at))),
+            .map(|at| format!("從 {} 開始等你", text::ago(now, at))),
     );
     say(&head.join(" · "));
 

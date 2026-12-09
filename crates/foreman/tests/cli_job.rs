@@ -664,4 +664,13 @@ fn a_cancelled_job_still_shows_step_names() {
         o.out
     );
     assert!(o.out.contains("第 1 格 停下等你：關卡"), "{}", o.out);
+
+    // 資料檔本身出錯（查不了凍結的內容）不當成讀不回來：照常回報、結束碼 2。
+    rusqlite::Connection::open(&p.db)
+        .unwrap()
+        .execute_batch("ALTER TABLE snapshots RENAME COLUMN body TO b2;")
+        .unwrap();
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(o.code, Some(2), "{}{}", o.out, o.err);
+    assert!(o.first_err().starts_with("出錯："), "{}", o.err);
 }

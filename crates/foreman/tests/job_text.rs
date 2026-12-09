@@ -170,7 +170,7 @@ fn every_history_note_reads_as_a_chinese_line() {
                 nth: 1,
                 max: 3,
             },
-            "第 1 格 look 做的那個不見了（連續第 1 次，最多重派 3 次）",
+            "第 1 格 look 的工人不見了（連續第 1 次，最多重派 3 次）",
         ),
     ];
     covers(&samples, note_kind, 16);
@@ -428,5 +428,21 @@ fn exit_codes_split_refused_broken_and_locked() {
             lock_file: PathBuf::new()
         }),
         3
+    );
+}
+
+/// 格子序號是從資料檔讀出來的；被手改成極大的值時照樣印得出一句，不會溢位當掉。
+#[test]
+fn a_huge_step_number_does_not_overflow() {
+    let n = Note::WorkerLost {
+        step: usize::MAX,
+        run: u64::MAX,
+        nth: u32::MAX,
+        max: u32::MAX,
+    };
+    let got = text::note(&n, &Steps::new(None));
+    assert!(
+        got.starts_with(&format!("第 {} 格 的工人不見了", usize::MAX)),
+        "{got}"
     );
 }

@@ -21,8 +21,8 @@ impl<'a> Steps<'a> {
     /// 「第 N 格 id」（N 從 1 算）。
     pub fn name(&self, step: usize) -> String {
         match self.table.and_then(|t| t.steps.get(step)) {
-            Some(s) => format!("第 {} 格 {}", step + 1, s.id),
-            None => format!("第 {} 格", step + 1),
+            Some(s) => format!("第 {} 格 {}", step.saturating_add(1), s.id),
+            None => format!("第 {} 格", step.saturating_add(1)),
         }
     }
 
@@ -141,7 +141,7 @@ pub fn note(n: &Note, steps: &Steps) -> String {
         Note::Moved { to } => format!("移到{}", place(*to)),
         Note::StartPressed => "按了開始".into(),
         Note::WorkerLost { step, nth, max, .. } => format!(
-            "{} 做的那個不見了（連續第 {nth} 次，最多重派 {max} 次）",
+            "{} 的工人不見了（連續第 {nth} 次，最多重派 {max} 次）",
             steps.name(*step)
         ),
     }
