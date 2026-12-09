@@ -43,6 +43,7 @@ fn note_kind(n: &Note) -> &'static str {
         Note::Halted { .. } => "halted",
         Note::Moved { .. } => "moved",
         Note::StartPressed => "start_pressed",
+        Note::WorkerLost { .. } => "worker_lost",
     }
 }
 
@@ -162,8 +163,17 @@ fn every_history_note_reads_as_a_chinese_line() {
             "移到本週",
         ),
         (Note::StartPressed, "按了開始"),
+        (
+            Note::WorkerLost {
+                step: 0,
+                run: 2,
+                nth: 1,
+                max: 3,
+            },
+            "第 1 格 look 做的那個不見了（連續第 1 次，最多重派 3 次）",
+        ),
     ];
-    covers(&samples, note_kind, 15);
+    covers(&samples, note_kind, 16);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(

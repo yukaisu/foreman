@@ -140,6 +140,10 @@ pub fn note(n: &Note, steps: &Steps) -> String {
         } => "改回還沒決定哪週做".into(),
         Note::Moved { to } => format!("移到{}", place(*to)),
         Note::StartPressed => "按了開始".into(),
+        Note::WorkerLost { step, nth, max, .. } => format!(
+            "{} 做的那個不見了（連續第 {nth} 次，最多重派 {max} 次）",
+            steps.name(*step)
+        ),
     }
 }
 
