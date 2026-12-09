@@ -487,7 +487,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `running`，做事的 AI 已經不在 | this_week | ai_gone | — | — | — | 第 1 關工人那件補 | trouble |
 | `ready`、`running`（AI 在） | this_week | working | — | — | — | 有 | normal |
 | `waiting_children` | this_week | working | — | — | — | 有 | normal |
-| `pending`，按過開始、還沒輪到（要等的還沒結束、時間還沒到，或已經可以走但還沒被推下一步） | this_week | waiting | — | — | — | 有 | normal |
+| `pending`，按過開始、還沒輪到（要等的還沒結束、時間還沒到，或已經可以走但還沒被推下一步） | this_week | waiting | — | — | — | 欄位有；按開始現在一律馬上開始，要等之後的巡查才會出現這種 | normal |
 | `done`，週回顧還沒收工 | this_week | finished | — | — | — | 有（收工前去處是本週，收工後才寫做完） | normal |
 | 還沒有來源：看回報 | this_week | needs_you | report | — | 否 | 還沒排 | normal |
 | 還沒有來源：要你親手做 | this_week | needs_you | by_hand | — | 否 | 還沒排 | normal |

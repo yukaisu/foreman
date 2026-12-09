@@ -2,7 +2,8 @@
 //! 拉回本週再按開始從被打斷的那一格重做；不合理的組合資料檔自己擋。
 //!
 //! 邊界：真的在暫存資料夾開資料檔、起寫入的執行緒；工人與你都由測試扮演（直接送事、直接移動）。
-//! 1. 還沒決定的工作，送什麼都不動；移到本週、按開始才跑。外面送開始、下一格、停下一律拒絕。
+//! 1. 還沒決定的工作，送什麼都不動；移到本週、按開始才跑。外面送開始、下一格、停下一律拒絕
+//!    （另一支拿照表本來會收的狀態打：存著的該走下一格送下一格、在跑的送停下）。
 //! 2. 在跑的移到以後：叫停、舊回報被拒絕；拉回、按開始：同一格重做、進格次數不變。
 //! 3. 停在關卡的移出再拉回、按開始：還在關卡、從何時開始等你沒變、核准照收。
 //! 4. 不能往下走時：核准後停在該走下一格不跑；重試不收、什麼都沒寫；按開始後才跑。
@@ -226,6 +227,29 @@ fn t1_undecided_job_moves_only_after_start() {
     assert_eq!(after, place_since, "按開始不動去處的時間");
     // 按過了再按：不收。
     not_now(move_to(&h, job, Move::Start, P));
+}
+
+#[test]
+fn t1_outside_next_and_halt_are_refused_even_where_the_table_would_take_them() {
+    let (db, writer) = setup("place-outside");
+    let h = writer.handle();
+    // 以後、存著該走下一格：照表會收下一格，外面送的要擋。
+    let ready = h
+        .open_job(started_walk_job("以後的該走下一格", true))
+        .unwrap();
+    send(&h, ready, passed(1, Some(Vec::new())), P).unwrap();
+    to(&h, ready, Shelf::Later);
+    send(&h, ready, Event::Approve { run: 2 }, Actor::Web { seen: 3 }).unwrap();
+    // 在跑：照表會收停下，外面送的要擋（停下只由移出本週送）。
+    let running = h.open_job(started_walk_job("在跑", true)).unwrap();
+    // 停在關卡、已經按過開始：再按開始照表會收（只記按過開始），要擋。
+    let gate = h.open_job(started_walk_job("關卡", true)).unwrap();
+    send(&h, gate, passed(1, Some(Vec::new())), P).unwrap();
+    let before = dump(&db);
+    not_now(send(&h, ready, Event::Next, P));
+    not_now(send(&h, running, Event::Halt, P));
+    not_now(move_to(&h, gate, Move::Start, P));
+    assert_eq!(dump(&db), before, "被拒絕卻寫了東西");
 }
 
 #[test]
@@ -623,6 +647,42 @@ fn t7_a_job_opened_to_start_now_is_already_running() {
     assert_eq!(
         (read.place, read.place_since, read.started),
         (Place::ThisWeek, tick(0), true)
+    );
+}
+
+/// 第一格就是關卡。
+const GATE_FIRST: &str = r#"title = "先核准"
+name = "gate-first"
+format = 1
+
+[[step]]
+id = "g"
+kind = "gate"
+title = "核准"
+
+[[step]]
+id = "a"
+kind = "ai"
+prompt = "p/a.md"
+"#;
+
+#[test]
+fn t7_start_now_on_a_gate_first_table_records_when_waiting_began() {
+    let (db, writer) = setup("place-start-now-gate");
+    let h = writer.handle();
+    let job = h
+        .open_job(NewJob {
+            snapshot: snapshot_of(GATE_FIRST, "做一件事"),
+            given: BTreeMap::new(),
+            ..started_walk_job("先核准", true)
+        })
+        .unwrap();
+    let read = Reader::open(&db).unwrap().job(job).unwrap().unwrap();
+    assert!(matches!(read.job.status, Status::WaitingYou { .. }));
+    assert_eq!(
+        read.waiting_since,
+        Some(read.created_at),
+        "開出來就停在等你：從何時開始等你是開工作的時間"
     );
 }
 
