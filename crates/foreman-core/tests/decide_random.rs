@@ -355,6 +355,7 @@ struct Stats {
     ends: [u64; 3],
     whys: [u64; 5],
     halts: u64,
+    lost: u64,
 }
 
 /// 一串事件：先亂送，再只送該來的事直到停下。每次收下都驗不變量；失敗時印種子與整串事件。
@@ -391,7 +392,10 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
         stats.accepted += 1;
         let (old, new) = (&job.status, &d.job.status);
         let allowed = ALLOWED.iter().find(|(k, _)| *k == kind(old)).unwrap().1;
-        if !allowed.contains(&kind(new)) {
+        // 只為「工人不見了」開的例外：重派是在跑 → 在跑。別的事把在跑變成在跑照樣紅。
+        let lost = matches!(ev, Event::Lost { .. });
+        let rerun = lost && kind(old) == "在跑" && kind(new) == "在跑";
+        if !allowed.contains(&kind(new)) && !rerun {
             bail(format!(
                 "{} → {} 不在允許的轉移裡（{ev:?}）",
                 kind(old),
@@ -429,6 +433,7 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
         }
         // 新狀態是在跑就剛好一件對得上的 Run，是等子工作就剛好一件 OpenChildren；
         // 從在跑或等子工作變成「沒做完」、取消或被停掉，剛好一件帶舊編號的 Stop。其他時候三種都沒有。
+        // 例外：工人不見了停下時不叫停（送這件事的一方已經確認工人停了）。
         let at = |s: &Status, want: &str| match (want, s) {
             ("run", Status::Running { step, run })
             | ("open", Status::WaitingChildren { step, run })
@@ -445,7 +450,11 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
                     ..
                 }
             );
-        let want_stop = if halted { at(old, "stop") } else { vec![] };
+        let want_stop = if halted && !lost {
+            at(old, "stop")
+        } else {
+            vec![]
+        };
         if of(&d.effects, "run") != at(new, "run") || of(&d.effects, "open") != at(new, "open") {
             bail(format!("新狀態 {new:?}，要做的事卻是 {:?}", d.effects));
         }
@@ -464,6 +473,9 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
         if matches!(new, Status::Halted { .. }) {
             stats.halts += 1;
         }
+        if lost {
+            stats.lost += 1;
+        }
         if matches!(ev, Event::Cancel)
             || d.notes
                 .iter()
@@ -478,6 +490,13 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
         // 在跑時偶爾被移出本週（停下）；被停掉之後該來的事是開始，亂送的取消也照樣會到。
         if matches!(job.status, Status::Running { .. }) && rng.chance(5) {
             send(Event::Halt, &mut job, &mut sent, &mut cancel_ok);
+            continue;
+        }
+        // 在跑時偶爾工人不見了；連續幾次就會走到停下等你。
+        if let Status::Running { run, .. } = job.status
+            && rng.chance(8)
+        {
+            send(Event::Lost { run }, &mut job, &mut sent, &mut cancel_ok);
             continue;
         }
         let pick = rng.below(100);
@@ -539,8 +558,8 @@ fn ten_thousand_shuffled_series_keep_the_rules_and_stop() {
         stats.events, stats.accepted, stats.refused
     );
     println!(
-        "最後停在：做完 {} 串、等你 {} 串、取消 {} 串；卡在中間 0 串；中途停下 {} 次",
-        stats.ends[0], stats.ends[1], stats.ends[2], stats.halts
+        "最後停在：做完 {} 串、等你 {} 串、取消 {} 串；卡在中間 0 串；中途停下 {} 次、工人不見 {} 次",
+        stats.ends[0], stats.ends[1], stats.ends[2], stats.halts, stats.lost
     );
     let whys: Vec<String> = WHYS
         .iter()
@@ -551,6 +570,7 @@ fn ten_thousand_shuffled_series_keep_the_rules_and_stop() {
     // 擋「產生器壞了、其實什麼都沒測到」。
     assert!(stats.refused > 0 && stats.accepted > 0, "收下或拒絕是 0");
     assert!(stats.halts > 0, "一次都沒停下過");
+    assert!(stats.lost > 0, "一次都沒送過工人不見");
     assert!(
         stats.ends.iter().all(|n| *n > 0),
         "三種結局有一種沒出現：{:?}",
