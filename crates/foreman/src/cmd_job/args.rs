@@ -245,6 +245,13 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             .next()
             .ok_or(format!("{flag} 後面要接一個值"))?
             .to_os_string();
+        // 值剛好是另一個旗標名（`--moved-from --now`）多半是漏給值：照收的話，後面那個旗標會被悄悄吞掉。
+        if let Some(name) = value
+            .to_str()
+            .filter(|v| FLAGS.contains(v) || SWITCHES.contains(v))
+        {
+            return Err(format!("{flag} 後面要接一個值，收到的 {name} 是旗標"));
+        }
         let lossy = || value.to_string_lossy().into_owned();
         let twice = || format!("{flag} 給了兩次");
         match flag.as_str() {

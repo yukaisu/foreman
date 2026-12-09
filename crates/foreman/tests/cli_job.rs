@@ -445,7 +445,7 @@ fn mistyped_commands_exit_2_with_a_reason_and_the_usage() {
     let p = site("typo");
     let t = demo();
     let t = t.to_str().unwrap();
-    let cases: [(&[&str], &str); 33] = [
+    let cases: [(&[&str], &str); 35] = [
         (&["job", "--help"], "不認得 --help"),
         (&["job", "show", "1", "--help"], "不認得 --help"),
         (
@@ -553,6 +553,33 @@ fn mistyped_commands_exit_2_with_a_reason_and_the_usage() {
             "job start 不收 --now",
         ),
         (&["job", "show", "1", "--now"], "job show 不收 --now"),
+        (
+            &[
+                "job",
+                "new",
+                t,
+                "--project",
+                "p",
+                "--title",
+                "t",
+                "--moved-from",
+                "--now",
+            ],
+            "--moved-from 後面要接一個值，收到的 --now 是旗標",
+        ),
+        (
+            &[
+                "job",
+                "new",
+                t,
+                "--project",
+                "p",
+                "--title",
+                "t",
+                "--moved-from",
+            ],
+            "--moved-from 後面要接一個值，收到的 --db 是旗標",
+        ),
     ];
     for (args, want) in cases {
         let o = p.run(args);
