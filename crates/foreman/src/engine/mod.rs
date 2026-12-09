@@ -189,7 +189,8 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             // 檔被繞過程式改壞：不標做完，留著給人看。
             Err(why) => return Ok(Outcome::Retry(format!("讀不懂：{why}"))),
         };
-        let (step, run, entry) = match *effect {
+        // 現在該是什麼狀態，這筆才還要做。
+        let (step, run, entry, expect) = match *effect {
             // 叫停不管工作現在怎樣都照做，不讀工作（讀不回來的工作也照交）。
             Effect::Stop { run, .. } => {
                 return Ok(match self.hand.stop(now, row.job, run) {
@@ -197,9 +198,10 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
                     Dispatch::NotYet => Outcome::NotYet,
                 });
             }
-            Effect::Run { step, run, entry } => (step, run, entry),
-            // 開子工作：這一關還不領。
-            Effect::OpenChildren { .. } => return Ok(Outcome::NotYet),
+            Effect::Run { step, run, entry } => (step, run, entry, Status::Running { step, run }),
+            Effect::OpenChildren {
+                step, run, entry, ..
+            } => (step, run, entry, Status::WaitingChildren { step, run }),
         };
         let readable = match self.reader.job(row.job)? {
             None => return Ok(Outcome::Park(format!("沒有工作 {}", row.job))),
@@ -207,8 +209,12 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             Some(Read::Ok(r)) => r,
         };
         // 領之前比執行編號（要在用到表之前：做完、取消的工作讀回來沒有表）。
-        if readable.row.job.status != (Status::Running { step, run }) {
+        if readable.row.job.status != expect {
             return Ok(Outcome::Stale);
+        }
+        // 開子工作：這一關還不領（比過編號，放棄了的照樣清掉）。
+        if matches!(effect, Effect::OpenChildren { .. }) {
+            return Ok(Outcome::NotYet);
         }
         let body = readable
             .table

@@ -28,7 +28,7 @@ use foreman::store::{Actor, JobId};
 use foreman_core::decide::{Event, Status, Why};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
-use store_common::{drop_job, send, temp_dir, ticking_clock};
+use store_common::{child, drop_job, passed, send, started_walk_job, temp_dir, ticking_clock};
 
 const P: Actor = Actor::Program;
 
@@ -259,4 +259,56 @@ fn retry_after_outside_done_keeps_the_key() {
         "同一次進來不再做：{counts:?}"
     );
     assert_eq!(log_keys(&db), vec!["1:0:1", "1:1:1"]);
+}
+
+/// 重送結果不會變的錯「放著」：只記一次錯，之後每輪跳過、不標做完（留給人看）。
+/// 拿掉放著那一步，第二輪會再送一次、再記一次錯。
+#[test]
+fn unchangeable_errors_are_parked_once() {
+    let (db, writer) = setup("claim-park");
+    let h = writer.handle();
+    // 指到沒有的工作（只有繞過程式刪資料才會）。
+    let conn = Connection::open(&db).unwrap();
+    conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+    conn.execute(
+        r#"INSERT INTO effects (job_id, effect, created_at) VALUES (99, '{"kind":"run","step":0,"run":1,"entry":1}', 0)"#,
+        [],
+    )
+    .unwrap();
+    let mut e = engine(&db, &h, ScriptHand::default());
+
+    let first = e.tick(at(0)).unwrap();
+    say(0, &first);
+    assert_eq!((first.parked, first.errors.len()), (1, 1));
+    for round in 1..3 {
+        let r = e.tick(at(round)).unwrap();
+        assert_eq!((r.parked, r.errors.len()), (1, 0), "第 {round} 輪不再送");
+    }
+    assert_eq!(open_effects(&db).len(), 1, "放著的不標做完");
+}
+
+/// 開子工作那筆這一關不領，但工作已經放棄的，照樣比過執行編號就標做完，不會永遠留著。
+#[test]
+fn open_children_of_a_dropped_job_is_cleared() {
+    let (db, writer) = setup("claim-children-dropped");
+    let h = writer.handle();
+    let job = h.open_job(started_walk_job("大工作", true)).unwrap();
+    send(&h, job, passed(1, Some(vec![child("子")])), P).unwrap();
+    let run = match status(&db, job) {
+        Status::WaitingYou { run, .. } => run,
+        other => panic!("應該停在關卡，拿到 {other:?}"),
+    };
+    send(&h, job, Event::Approve { run }, P).unwrap();
+    assert!(
+        matches!(status(&db, job), Status::WaitingChildren { .. }),
+        "走到開子工作那格"
+    );
+    let mut e = engine(&db, &h, ScriptHand::default());
+    assert_eq!(e.tick(at(0)).unwrap().not_yet, 1, "還在等子工作時留著");
+
+    drop_job(&h, job, "不做了", P).unwrap();
+    let r = e.tick(at(1)).unwrap();
+    say(1, &r);
+    assert_eq!(r.not_yet, 0);
+    assert!(open_effects(&db).is_empty(), "放棄後開子工作那筆標做完");
 }

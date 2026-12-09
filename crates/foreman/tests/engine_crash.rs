@@ -58,11 +58,11 @@ fn engine(
 }
 
 /// 跑一輪：帶開關巡到死（沒設就巡到結束），丟掉重開、巡到全部結束，再查結果。
-/// 回這一輪每種交界經過幾次；結果不對回 `Err` 寫哪裡不對。
+/// 回這一輪每種交界經過幾次、開關真的打開了沒；結果不對回 `Err` 寫哪裡不對。
 fn scenario(
     name: &str,
     at_point: Option<(Point, usize)>,
-) -> (BTreeMap<String, usize>, Result<(), String>) {
+) -> (BTreeMap<String, usize>, bool, Result<(), String>) {
     let db = temp_dir(name).join("foreman.db");
     let writer = Writer::open(&db, ticking_clock()).unwrap();
     let h = writer.handle();
@@ -82,12 +82,13 @@ fn scenario(
     drop(e);
     drop(writer);
     let passed = crash.borrow().passed.clone();
+    let died = crash.borrow().dead;
 
     let writer = Writer::open(&db, ticking_clock()).unwrap();
     let alive = Crash::armed(None);
     let mut e = engine(&db, &writer, &alive);
     settle(&mut e, &db, &jobs, round + 1);
-    (passed, check(&db, &jobs))
+    (passed, died, check(&db, &jobs))
 }
 
 fn check(db: &Path, jobs: &[JobId]) -> Result<(), String> {
@@ -116,7 +117,7 @@ fn check(db: &Path, jobs: &[JobId]) -> Result<(), String> {
 
 #[test]
 fn crash_at_every_boundary_and_resume() {
-    let (clean, ok) = scenario("crash-clean", None);
+    let (clean, _, ok) = scenario("crash-clean", None);
     ok.unwrap();
     let count = |p: Point| clean.get(&format!("{p:?}")).copied().unwrap_or(0);
 
@@ -124,7 +125,12 @@ fn crash_at_every_boundary_and_resume() {
     let mut runs = 0;
     for p in POINTS {
         for k in 1..=count(p) {
-            let (_, result) = scenario(&format!("crash-{p:?}-{k}"), Some((p, k)));
+            let (_, died, result) = scenario(&format!("crash-{p:?}-{k}"), Some((p, k)));
+            // 開關沒打開就等於沒砍：包裝層接錯時這支不能安靜地綠。
+            if !died {
+                failures.push(format!("{}第 {k} 次：沒砍到", describe(p)));
+                continue;
+            }
             runs += 1;
             if let Err(why) = result {
                 failures.push(format!("{}第 {k} 次：{why}", describe(p)));
@@ -139,7 +145,7 @@ fn crash_at_every_boundary_and_resume() {
         "乾淨跑一次經過三種交界的次數：三件各三格程式；每一格交回結果記一次（三件各五格）"
     );
     println!(
-        "砍在交界：3 種交界，各從第 1 次砍到最後一次（{}、{}、{} 次），共 {runs} 輪",
+        "砍在交界：3 種交界，各從第 1 次砍到最後一次（{}、{}、{} 次），真的砍到 {runs} 輪",
         counts[0], counts[1], counts[2]
     );
     println!("  每一輪：3 件工作都走到做完；流水帳 9 行、9 把鑰匙各一行；要做的事全部標做完");
