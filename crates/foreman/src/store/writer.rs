@@ -14,8 +14,11 @@
 //! - 寫入的執行緒刻意不印任何摘要行：它沒有自己的輸出，常駐那條線加。
 
 use super::schema::{self, MIGRATIONS};
-use super::{Act, Applied, Changed, JobId, Millis, NewJob, StoreError, apply};
-use foreman_core::decide::{self, Refusal};
+use super::{
+    Act, Actor, Applied, Changed, JobId, Millis, MoveAct, NewJob, Opening, StoreError, apply,
+};
+use foreman_core::decide::{self, Event, Refusal, Status};
+use foreman_core::place::Place;
 use foreman_core::snapshot;
 use rusqlite::{Connection, TransactionBehavior, params};
 use std::collections::BTreeSet;
@@ -31,6 +34,7 @@ pub type Clock = Box<dyn Fn() -> Millis + Send>;
 enum Request {
     OpenJob(Box<NewJob>, SyncSender<Result<JobId, StoreError>>),
     Apply(Box<Act>, SyncSender<Result<Applied, StoreError>>),
+    Move(Box<MoveAct>, SyncSender<Result<Applied, StoreError>>),
     Subscribe(Sender<Changed>),
     Shutdown,
 }
@@ -139,7 +143,8 @@ impl Drop for Writer {
 }
 
 impl Handle {
-    /// 開一件工作，停在「等開始」。回新工作的編號。
+    /// 開一件工作。`Opening::Undecided` 停在「等開始」、去處還沒決定；`Opening::StartNow` 去處本週、
+    /// 算按過開始，同一筆寫入裡就開始走。回新工作的編號。
     pub fn open_job(&self, new: NewJob) -> Result<JobId, StoreError> {
         let (reply, answer) = mpsc::sync_channel(1);
         self.tx
@@ -154,6 +159,16 @@ impl Handle {
         let (reply, answer) = mpsc::sync_channel(1);
         self.tx
             .send(Request::Apply(Box::new(act), reply))
+            .map_err(|_| StoreError::Closed)?;
+        answer.recv().map_err(|_| StoreError::Closed)?
+    }
+
+    /// 改去處或按〔開始〕。人按的帶他看到的版本號，對不上回 `Stale`；現在不能這樣動回 `Refused`。
+    /// 被拒絕時什麼都沒寫、不發通知。
+    pub fn move_job(&self, act: MoveAct) -> Result<Applied, StoreError> {
+        let (reply, answer) = mpsc::sync_channel(1);
+        self.tx
+            .send(Request::Move(Box::new(act), reply))
             .map_err(|_| StoreError::Closed)?;
         answer.recv().map_err(|_| StoreError::Closed)?
     }
@@ -183,13 +198,12 @@ fn serve(mut conn: Connection, lock: File, clock: Clock, rx: Receiver<Request>) 
             }
             Request::Apply(act, reply) => {
                 let result = apply::apply(&mut conn, clock(), &act);
-                if let Ok(applied) = &result {
-                    let changed = Changed {
-                        job: act.job,
-                        version: applied.version,
-                    };
-                    subscribers.retain(|s| s.send(changed).is_ok());
-                }
+                notify(&mut subscribers, act.job, &result);
+                let _ = reply.send(result);
+            }
+            Request::Move(act, reply) => {
+                let result = apply::move_job(&mut conn, clock(), &act);
+                notify(&mut subscribers, act.job, &result);
                 let _ = reply.send(result);
             }
             Request::Subscribe(tx) => subscribers.push(tx),
@@ -199,6 +213,21 @@ fn serve(mut conn: Connection, lock: File, clock: Clock, rx: Receiver<Request>) 
     // 先關連線（最後一條連線關掉時 SQLite 還會寫檔）再放鎖；參數照宣告的反順序丟，不能靠它。
     drop(conn);
     drop(lock);
+}
+
+/// 寫成功才發通知，失敗不發。
+fn notify(
+    subscribers: &mut Vec<Sender<Changed>>,
+    job: JobId,
+    result: &Result<Applied, StoreError>,
+) {
+    if let Ok(applied) = result {
+        let changed = Changed {
+            job,
+            version: applied.version,
+        };
+        subscribers.retain(|s| s.send(changed).is_ok());
+    }
 }
 
 /// 開一件工作：檢查和寫入都在這裡。任何一項不過就什麼都沒寫。
@@ -214,7 +243,18 @@ fn insert_job(conn: &mut Connection, now: Millis, new: &NewJob) -> Result<JobId,
         // new_job 現在只回 BadGiven；其他的是表跟工作對不上，不當成「給的資料不對」。
         other => StoreError::Db(format!("開工作時表跟工作對不上：{other:?}")),
     })?;
-    let state = serde_json::to_string(&job).map_err(|e| StoreError::Db(e.to_string()))?;
+    // 明說要做的：同一筆寫入裡送開始並連走（跟按〔開始〕同一段），歷史與要做的事一起寫。
+    let (job, notes, effects, place, started) = match new.opening {
+        Opening::Undecided => (job, Vec::new(), Vec::new(), Place::Undecided, false),
+        Opening::StartNow => {
+            let d =
+                decide::decide(&frozen.table, &job, &Event::Start).map_err(StoreError::Refused)?;
+            let d = apply::walk_on(&frozen.table, d, true)?;
+            (d.job, d.notes, d.effects, Place::ThisWeek, true)
+        }
+    };
+    let waiting_since = matches!(job.status, Status::WaitingYou { .. }).then_some(now);
+    let state = serde_json::to_string(&job).map_err(apply::json_error)?;
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let after: BTreeSet<JobId> = new.after.iter().copied().collect();
@@ -232,7 +272,8 @@ fn insert_job(conn: &mut Connection, now: Millis, new: &NewJob) -> Result<JobId,
     )?;
     tx.execute(
         "INSERT INTO jobs (version, project, title, fingerprint, state, not_before, moved_from, \
-         created_at, updated_at) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+         waiting_since, place, place_since, started, created_at, updated_at) \
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?9, ?9)",
         params![
             new.project,
             new.title,
@@ -240,10 +281,15 @@ fn insert_job(conn: &mut Connection, now: Millis, new: &NewJob) -> Result<JobId,
             state,
             new.not_before,
             new.moved_from,
-            now
+            waiting_since,
+            place.as_str(),
+            now,
+            started
         ],
     )?;
     let id = tx.last_insert_rowid();
+    // 開工作的人是誰要等指令那條線接上來，先記成程式。
+    apply::record(&tx, id, 1, now, Actor::Program, &notes, &effects)?;
     for waits_for in &after {
         tx.execute(
             "INSERT INTO job_waits (job_id, waits_for) VALUES (?1, ?2)",

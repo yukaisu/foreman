@@ -4,9 +4,11 @@
 //! 能用哪些外部套件由 `crates/foreman/tests/core_deps.rs` 的短名單管，
 //! 標準函式庫用到哪些由 `tests/no_outside_world.rs` 的短名單管。
 //! `table` 讀步驟表、查錯；`decide` 照表算一件工作下一步怎麼走；
+//! `place` 是一件工作放在哪（本週、以後……）；
 //! `snapshot` 把一份表連同它用到的檔凍結成一份帶指紋的內容、讀回來驗。
 
 pub mod actions;
 pub mod decide;
+pub mod place;
 pub mod snapshot;
 pub mod table;
