@@ -93,10 +93,19 @@ fn three_jobs(dir: &Path) -> String {
     })
     .unwrap();
     h.open_job(new_job("三")).unwrap();
+    drop(writer);
+    // 第 2 件每個時間、選填欄位都給不一樣的值：讀不出來時抄錯欄位（例如去處時間抄成建立時間）才看得出來。
+    let conn = Connection::open(dir.join("foreman.db")).unwrap();
+    conn.execute(
+        "UPDATE jobs SET not_before = created_at + 1, waiting_since = created_at + 2, \
+         place_since = created_at + 3, updated_at = created_at + 4, moved_from = '舊編號', \
+         version = version + 1 WHERE id = 2",
+        [],
+    )
+    .unwrap();
     fp
 }
 
-/// 四種壞法：改哪裡、期望的錯誤種類。
 /// 一種壞法：叫什麼、改壞的那句 SQL、期望的錯誤種類。
 type Breakage = (&'static str, String, fn(&StoreError) -> bool);
 
@@ -125,6 +134,12 @@ fn breakages(fp: &str) -> Vec<Breakage> {
             "UPDATE jobs SET parent_job = 1, version = version + 1 WHERE id = 2".to_string(),
             |e| matches!(e, StoreError::BadState { job: 2, .. }),
         ),
+        (
+            // 資料檔的檢查擋著寫不進去（測試先關掉檢查）；程式換版少認一種去處時，舊資料會長這樣。
+            "不認得的去處",
+            "UPDATE jobs SET place = 'someday', version = version + 1 WHERE id = 2".to_string(),
+            |e| matches!(e, StoreError::BadState { job: 2, detail } if detail.contains("someday")),
+        ),
     ]
 }
 
@@ -137,6 +152,8 @@ fn one_broken_job_does_not_spoil_the_rest() {
         let (what, sql, want) = breakages(&fp).remove(n);
         let conn = Connection::open(&db).unwrap();
         conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+        conn.pragma_update(None, "ignore_check_constraints", "ON")
+            .unwrap();
         assert_eq!(
             conn.execute(&sql, []).unwrap(),
             1,
