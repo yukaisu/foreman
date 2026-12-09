@@ -6,6 +6,7 @@
 | 把程式編起來、跑測試 | 建置與測試 |
 | 查一份步驟表寫得對不對 | 查一份步驟表 |
 | 寫一份新的步驟表 | 步驟表怎麼寫 |
+| 開一件工作、叫它開始、看它停在哪 | 用指令操作工作 |
 | 加一個外部套件 | 加外部套件 |
 | 替資料檔加欄位或加表 | 資料檔 |
 | 手動跑一次工人、看假 AI 會演什麼 | 工人 |
@@ -60,10 +61,50 @@ cargo run -q --locked -p foreman -- table check examples/tables/code-change.toml
 
 - `examples/tables/code-change.toml`：改一段程式的流程，每個欄位第一次出現的地方有說明。
 - `examples/tables/umbrella.toml`：一件工作開幾件子工作並等它們做完。
+- `examples/tables/demo-gates.toml`：三格都是停下等你的關卡，拿來試下一節的指令。
 
 抄一份範例去改，改完照上一節查。表裡寫的提示詞檔與腳本檔，路徑是從表所在的資料夾算起，所以表要跟它用到的 `prompts/`、`checks/` 放在一起；只把表複製到別處，查表會說找不到那些檔。提示詞與腳本要是表的資料夾底下的文字檔；用連結指到資料夾外面會被擋（`FileOutside`）。
 
 格式加了欄位卻沒寫進範例，測試會紅。
+
+## 用指令操作工作
+
+用 `job` 底下的三個指令開一件工作、叫它開始、看它現在停在哪與每一步的經過。下面用示範表走一遍，資料檔放在 `/tmp`，不碰你平常用的那一份。在 repo 根目錄：
+
+```
+DB=/tmp/foreman-demo.db
+rm -f "$DB" "$DB".lock "$DB"-wal "$DB"-shm
+cargo run -q --locked -p foreman -- job new examples/tables/demo-gates.toml --project foreman --title "試走一件" --given extra=false --db "$DB"
+```
+
+應該看到 `開好了：工作 1「試走一件」，還沒決定哪週做、還沒開始（第 1 版）。`，同一行後半是照抄的開始指令。程式印的指令開頭是 `foreman`；在 repo 裡沒裝執行檔時，把開頭的 `foreman` 換成 `cargo run -q --locked -p foreman --`。開出來的工作停著：還沒決定哪週做，要按開始才會動。表裡宣告成開工作時給的資料，每一個都要用 `--given 名字=值` 給，少給、多給、型別不對都不開（結束碼 1）。
+
+```
+cargo run -q --locked -p foreman -- job start 1 --seen 1 --db "$DB"
+```
+
+應該看到 `開始了：工作 1 移到本週，現在停在第 1 格 look「先看一下」等你：關卡（第 3 版）`。工作不在本週時，這個指令先替它移到本週再開始，所以版本號從 1 跳到 3。
+
+`--seen` 是你看到的版本號，照 `job new` 或 `job show` 印的「第幾版」抄。每次有人或程式改動那件工作，版本號就加一；你看過之後它被改過，指令會回 `沒有照做：工作 1 現在是第 N 版，你帶的是第 1 版，你看到的已經是舊的`，什麼都沒寫。這時先看一次再決定要不要按。
+
+```
+cargo run -q --locked -p foreman -- job show 1 --db "$DB"
+```
+
+第一行是 `工作 1「試走一件」：本週，停在第 1 格 look「先看一下」等你：關卡（第 3 版）`，接著是專案、步驟表、開了多久、開工作時給的資料，最後是歷史：每一筆一行，寫多久前、誰做的（指令、網頁或程式）、發生什麼事。
+
+平常用時不給 `--db`：資料檔放在 `$XDG_DATA_HOME/foreman/foreman.db`，沒設 `XDG_DATA_HOME` 就放 `~/.local/share/foreman/foreman.db`，第一次 `job new` 時自動建。程式更新後資料檔要升級時，`job show` 會先替它升級再讀。
+
+結束碼：
+
+| 結束碼 | 什麼時候 |
+|---|---|
+| 0 | 照做了、讀到了 |
+| 1 | 沒照做：表不合格、版本號是舊的、工作已經開始了、工作不存在、給的資料不對、那件工作存的狀態或步驟表讀不回來；說明印在標準輸出 |
+| 2 | 指令打錯、表或資料檔讀不到、資料檔出錯、`--db` 指到的不是 foreman 的資料檔（這時不動那個檔）；說明印在錯誤輸出，打錯時接著印用法 |
+| 3 | 另一支程式正在寫同一個資料檔，這次沒寫；等它結束再跑一次 |
+
+結束碼 3 時讀的 `job show` 照樣能用；只有資料檔要先升級的那一次例外：升級要寫檔，`job show` 也會回 3，等寫的那支結束再跑一次。寫的那支程式結束或當掉，作業系統會自動放掉它的鎖，下一次就寫得進去。
 
 ## 加外部套件
 
@@ -75,7 +116,7 @@ cargo run -q --locked -p foreman -- table check examples/tables/code-change.toml
 
 所有工作的狀態存在一個 SQLite 檔。它的結構（有哪些表、哪些欄位）寫在 `crates/foreman/migrations/`，一個編號一個檔；程式開資料檔時會把還沒跑過的編號照順序跑完。已經合併的檔不能改，要改結構就加下一號：
 
-1. 在 `crates/foreman/migrations/` 加 `NNN_名字.sql`（NNN 接著現有的最大號，例如現在最大是 `006_runs_fill.sql`，下一個就是 `007_…`），並在 `crates/foreman/src/store/schema.rs` 的 `MIGRATIONS` 照順序加一列。
+1. 在 `crates/foreman/migrations/` 加 `NNN_名字.sql`（NNN 接著現有的最大號，例如現在最大是 `007_drop_merge_stream.sql`，下一個就是 `008_…`），並在 `crates/foreman/src/store/schema.rs` 的 `MIGRATIONS` 照順序加一列。
 2. 產一份這一版的樣本資料：
 
    ```
@@ -90,10 +131,11 @@ cargo run -q --locked -p foreman -- table check examples/tables/code-change.toml
 
 整個 repo 只有 `crates/foreman/src/store/writer.rs` 會開可以寫的連線，寫入的指令只在它和 `store/apply.rs` 兩個檔，其他地方都用只能讀的方式開；`store_single_writer` 這支測試守著。
 
-版本號什麼時候加一：`jobs` 那一列每改一次加 1，一件事連走幾格只加一次。不該讓版本號動的資料（工人還活著、要做的事做完的時間、使用者看過沒）放別張表，不寫進 `jobs`。資料檔自己擋：改 `jobs` 卻沒把版本號剛好加 1 的指令會被拒絕。之後的改版檔要補舊資料、會改到 `jobs` 時，同一句加 `version = version + 1`；要整張重建 `jobs`，在同一個檔把 `jobs_write_bumps_version`、`jobs_place_rules_update`、`jobs_place_rules_insert` 三個觸發器建回來，漏了 `store_apply`、`store_place` 的測試會紅。
+版本號什麼時候加一：`jobs` 那一列每改一次加 1，一件事連走幾格只加一次。不該讓版本號動的資料（工人還活著、要做的事做完的時間、使用者看過沒）放別張表，不寫進 `jobs`。資料檔自己擋：改 `jobs` 卻沒把版本號剛好加 1 的指令會被拒絕。之後的改版檔要補舊資料、會改到 `jobs` 時，同一句加 `version = version + 1`；要整張重建 `jobs`，在同一個檔把 `jobs_write_bumps_version`、`jobs_place_rules_update`、`jobs_place_rules_insert`、`jobs_drop_rules_update`、`jobs_drop_rules_insert` 五個觸發器建回來，漏了 `store_apply`、`store_place`、`store_drop` 的測試會紅。
 
 去處與按過開始：每件工作在 `jobs` 上有 `place`（去處：還沒決定、以後、本週、暫停、做完、放棄）、`place_since`（什麼時候換到這個去處）、`started`（這次進本週後按過〔開始〕沒有）。只有放在本週、而且按過開始的工作才會往下走（判斷寫在 `foreman-core` 的 `place::may_go`，派工、巡查也問它）。改去處、按開始走 `Handle::move_job`；外面直接送開始、下一格、停下一律不收。移出本週時在跑的 AI 會被叫停，狀態記成 `halted`，拉回本週再按開始從那一格重做。被取消的工作去處一律是放棄。去處、按過開始、狀態三樣對不上（例如 AI 在跑卻不在本週）的寫入，資料檔自己擋。
 
+放棄與併進：使用者要取消一件工作只走 `Handle::move_job` 的 `Move::Drop`（一定帶原因）或 `Move::MergeInto`（原因由程式寫成「併進：那件現在的標題」（標題前後的空白拿掉），另外記在 `merged_into`）；外面直接送取消一律不收。狀態取消、去處放棄、原因在同一次寫入裡寫完，中途失敗什麼都不留。放棄不讀步驟表，凍結的表讀不回來的工作也放得掉；存的狀態壞了的放不掉，要人手動修資料檔。併進的對象要是別件、還沒被放棄（做完的可以）。原因與主線（`stream`，寫入在之後那條）不能是空白（半形、全形空白、tab、換行都算），有原因或被併進哪件的一定是放棄、被併進的一定有原因，這些資料檔自己擋。放棄在跑、等子工作的工作時，那一次執行在同一筆寫入收尾成 `cancelled`。
 
 每次執行：AI 或程式每開始做一格，`runs` 表記一列（工作、執行編號、第幾格、第幾次進這一格、開始時間），離開那一格時同一筆寫入填上結束時間與結果。結果有七種：`passed`（過）、`failed`（不過）、`broken`（沒做完）、`children_done`（子工作都結束）、`cancelled`（取消）、`lost`（工人不見了）、`halted`（被移出本週叫停），還沒結束的是空的。審查第幾輪看 `entry`，結論看 `result`。同一列的 `worker`（借給哪個工人）、`lease_until`（幾點前要回報）、`beat_at`、`last_output_at`（AI 最後一次有輸出）、`present`（工人在不在）、`present_changed_at` 是記帳：走 `Handle::ledger`，只改還沒結束的那一列，不碰 `jobs`、版本號不加、不發通知。工人連續不見的那一格最多重派 3 次，第 4 次停下等你。
 

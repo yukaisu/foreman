@@ -79,8 +79,10 @@ pub fn lock_path(db: &Path) -> PathBuf {
 }
 
 impl Writer {
-    /// 照順序：拿鎖 → 開連線 → 看結構版本（比程式新就回 TooNew；到這裡還沒寫過檔）→ 設 WAL 與 synchronous
+    /// 照順序：拿鎖 → 開連線 → 不是 foreman 的檔就停 → 看結構版本（比程式新就回 TooNew；到這裡還沒寫過檔）→ 設 WAL 與 synchronous
     /// → 升級（migrate 自己關、開外鍵）→ 起執行緒。任何一步失敗都不起執行緒。
+    /// 鎖檔在認檔之前就建（鎖要在開資料庫之前拿），所以被拒絕時旁邊會留一個空的 `.lock`：
+    /// 它是這支程式自己的鎖檔、不是那個檔的一部分，刻意不刪（刪了別人可能正拿著它）。
     pub fn open(path: &Path, clock: Clock) -> Result<Writer, StoreError> {
         let lock_file = lock_path(path);
         let mut lock = OpenOptions::new()
@@ -107,6 +109,11 @@ impl Writer {
             .and_then(|()| writeln!(lock, "{}", std::process::id()));
 
         let mut conn = Connection::open(path)?;
+        // 先認是不是 foreman 的檔，再看結構版本：別支程式的檔結構版本很大時，該說「不是 foreman 的」，
+        // 不是叫人去升級。這一步拿掉 `tests/store_open.rs` 的「別支程式的檔」那支會紅。
+        if schema::foreign(&conn)? {
+            return Err(schema::foreign_error(path));
+        }
         schema::refuse_newer(&conn, MIGRATIONS)?;
         // WAL：寫的時候別人照樣讀得到。不支援的檔案系統上 SQLite 會悄悄留在別的模式，所以讀回來確認。
         conn.pragma_update(None, "journal_mode", "WAL")?;

@@ -1,0 +1,28 @@
+# 步驟表範例：三格都是「停下等你」的關卡，拿來試 foreman job 那幾個指令。
+# 欄位的說明在旁邊的 code-change.toml。這份不放 AI 或程式格子：現在還沒有東西會去做它們。
+# 試走的步驟見 README「用指令操作工作」一節（資料檔放 /tmp，不碰你平常用的那一份）。
+
+format = 1
+name = "demo-gates"
+title = "示範：三個關卡，中間那個只在開工作時說要多看一次才停"
+
+[facts.extra]
+type = "bool"
+given = true
+
+[[step]]
+id = "look"
+kind = "gate"
+title = "先看一下"
+
+[[step]]
+id = "extra-check"
+kind = "gate"
+title = "多看一次"
+when = [{ fact = "extra", op = "eq", value = true }]
+
+[[step]]
+id = "final"
+kind = "gate"
+title = "最後確認"
+reject_to = "look"

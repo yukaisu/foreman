@@ -19,8 +19,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Instant;
 use store_common::{
-    child, demo_snapshot, needs_fact_job, new_job, open_writer, passed, readable, send, temp_dir,
-    tick, ticking_clock, walk_job,
+    child, demo_snapshot, drop_job, needs_fact_job, new_job, open_writer, passed, readable, send,
+    temp_dir, tick, ticking_clock, walk_job,
 };
 
 const P: Actor = Actor::Program;
@@ -191,7 +191,7 @@ fn a_finished_job_does_not_read_back_its_table() {
     let fp = three_jobs(&dir);
     {
         let writer = open_writer(&dir);
-        send(&writer.handle(), 2, Event::Cancel, P).unwrap();
+        drop_job(&writer.handle(), 2, "不做了", P).unwrap();
     }
     let conn = Connection::open(&db).unwrap();
     let (_, sql, _) = breakages(&fp).remove(1);

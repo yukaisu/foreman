@@ -4,11 +4,12 @@
 use foreman::store::writer::{Clock, Handle, Writer};
 use foreman::store::{
     Act, Actor, Applied, JobId, Millis, Move, MoveAct, NewJob, Opening, Read, Readable, Shelf,
-    StoreError,
+    StoreError, Words,
 };
 use foreman_core::decide::{ChildSpec, Event};
 use foreman_core::snapshot::{Snapshot, freeze};
 use foreman_core::table::{FileError, Value};
+use rusqlite::Connection;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -249,8 +250,42 @@ pub fn move_to(h: &Handle, job: JobId, mv: Move, actor: Actor) -> Result<Applied
     h.move_job(MoveAct { job, mv, actor })
 }
 
+/// 放棄一件工作；`reason` 要不是空白。
+pub fn drop_job(h: &Handle, job: JobId, reason: &str, actor: Actor) -> Result<Applied, StoreError> {
+    let reason = Words::new(reason).expect("測試給的放棄原因是空白");
+    move_to(h, job, Move::Drop { reason }, actor)
+}
+
 /// 移到本週再按開始（程式送，不比版本號）。
 pub fn bring_in_and_start(h: &Handle, job: JobId) -> Applied {
     move_to(h, job, Move::To(Shelf::ThisWeek), Actor::Program).unwrap();
     move_to(h, job, Move::Start, Actor::Program).unwrap()
+}
+
+/// 整個資料檔每張表每一列，轉成文字（比「什麼都沒寫」用）。
+pub fn dump(db: &std::path::Path) -> String {
+    let conn = Connection::open(db).unwrap();
+    let tables: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let mut out = String::new();
+    for table in tables {
+        let mut stmt = conn.prepare(&format!("SELECT * FROM \"{table}\"")).unwrap();
+        let n = stmt.column_count();
+        let rows = stmt
+            .query_map([], |r| {
+                (0..n)
+                    .map(|i| r.get::<_, rusqlite::types::Value>(i))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .unwrap();
+        for values in rows {
+            out.push_str(&format!("{table}: {:?}\n", values.unwrap()));
+        }
+    }
+    out
 }

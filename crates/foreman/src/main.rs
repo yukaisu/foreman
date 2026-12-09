@@ -2,9 +2,16 @@ use std::process::ExitCode;
 
 const USAGE: &str = "用法：
   foreman table check <步驟表.toml>   查一份步驟表合不合格，合格就列出每一格
+  foreman job new <步驟表.toml> --project <專案> --title <標題> [--given 名字=值]…
+                                      開一件工作；開出來停著，還沒決定哪週做
+  foreman job start <編號> --seen <版本號>
+                                      叫工作開始走（不在本週先移到本週）；版本號照 job show 印的抄
+  foreman job show <編號>             看工作放在哪、停在哪、每一步的經過
   foreman worker <執行資料夾>          照資料夾裡的派工單叫 AI 做一格，結果寫回同一個資料夾
   foreman fake-ai                      測試用的假 AI：照輸入裡 fake: 開頭的行演
-  foreman --version";
+  foreman --version
+job 底下的指令都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
+沒設 XDG_DATA_HOME 用 ~/.local/share/foreman/foreman.db";
 
 // 子指令還很少，參數自己讀，不為了它加一個套件；指令變多時再換。
 fn main() -> ExitCode {
@@ -22,6 +29,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         ["table", "check", _] => ExitCode::from(foreman::cmd_table::run_check(raw[2].as_ref())),
+        ["job", ..] => ExitCode::from(foreman::cmd_job::run(&raw[1..], USAGE)),
         ["worker", _] => ExitCode::from(foreman::worker::run::main(raw[1].as_ref())),
         ["fake-ai"] => ExitCode::from(foreman::worker::fake_ai::main()),
         _ => {

@@ -28,6 +28,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "006_runs_fill",
         include_str!("../../migrations/006_runs_fill.sql"),
     ),
+    (
+        "007_drop_merge_stream",
+        include_str!("../../migrations/007_drop_merge_stream.sql"),
+    ),
 ];
 
 /// 資料檔現在第幾版（SQLite 的 user_version；空檔是 0）。
@@ -47,6 +51,36 @@ pub fn refuse_newer(conn: &Connection, steps: &[(&str, &str)]) -> Result<(), Sto
         return Err(StoreError::TooNew { file, program });
     }
     Ok(())
+}
+
+/// 不是 foreman 的資料檔（例如路徑打錯，指到別支程式的 SQLite 檔）：
+/// - 結構版本是 0 卻已經有東西：foreman 第 1 號升級跟設結構版本在同一筆交易，自己的檔不會停在 0 又有表；
+/// - 結構版本不是 0，卻缺第 1 版就有的 `jobs`、`snapshots` 兩張表。
+///
+/// 空檔不算（那是還沒建好的檔，建成 foreman 的無害）。寫入那一支在改檔之前、讀的那一支在讀之前都問這個。
+/// 刻意不處理：別支程式剛好有這兩張同名的表、又設了結構版本（要刻意造才碰得到）。
+pub fn foreign(conn: &Connection) -> Result<bool, StoreError> {
+    // 三個數字用一句查詢一起讀：分開讀的話，寫入那一支剛好在中間把第一次升級寫完，
+    // 會讀到「自家表 0 張、版本已經是最新」，把剛建好的檔誤認成別人的。
+    let (objects, ours, version): (i64, i64, i64) = conn.query_row(
+        "SELECT (SELECT count(*) FROM sqlite_master), \
+         (SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('jobs', 'snapshots')), \
+         (SELECT user_version FROM pragma_user_version())",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    Ok(match version {
+        0 => objects > 0,
+        _ => ours < 2,
+    })
+}
+
+/// `foreign` 成立時回的錯。
+pub fn foreign_error(path: &std::path::Path) -> StoreError {
+    StoreError::Db(format!(
+        "{} 不是 foreman 的資料檔，沒動它；檢查路徑有沒有打錯",
+        path.display()
+    ))
 }
 
 /// 把資料檔升到 `steps` 的最後一號。檔比 `steps` 新就回 `TooNew`、不動它。

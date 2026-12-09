@@ -1,0 +1,175 @@
+//! `foreman job …`：用指令開一件工作、叫它開始、看它停在哪與每一步的經過。
+//!
+//! 結束碼各是什麼見 README「用指令操作工作」那節的表（只寫在那裡）；哪種錯算哪一碼在 `code`。
+//!
+//! 讀的指令用只能讀的方式開資料檔，不搶鎖；寫的指令才開寫入的那一支（`store::writer`）。
+//! 刻意不處理：拿不到鎖不重試（結束碼 3 讓人或腳本自己決定何時再來）；寫入失敗不重試（同 `writer.rs`）。
+
+pub mod act;
+pub mod args;
+pub mod new;
+pub mod show;
+pub mod text;
+
+use crate::cmd_table::say;
+use crate::store::read::Reader;
+use crate::store::writer::{Clock, Writer};
+use crate::store::{JobId, Millis, StoreError};
+use args::Cmd;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+/// 這次指令用哪個資料檔、使用者有沒有自己用 `--db` 指定（有就照抄進印給他的指令裡）。
+pub struct Ctx {
+    pub db: PathBuf,
+    pub db_flag: Option<PathBuf>,
+}
+
+impl Ctx {
+    /// 印給人照抄的一整行指令，有給 `--db` 就帶上。
+    pub fn cmd(&self, rest: &str) -> String {
+        match &self.db_flag {
+            Some(p) => format!(
+                "foreman job {rest} --db {}",
+                shell_word(&p.to_string_lossy())
+            ),
+            None => format!("foreman job {rest}"),
+        }
+    }
+}
+
+/// `args` 是 `job` 後面的參數。
+pub fn run(args: &[OsString], usage: &str) -> u8 {
+    let cmd = match args::parse(args) {
+        Ok(cmd) => cmd,
+        Err(msg) => {
+            eprintln!("{msg}\n{usage}");
+            return 2;
+        }
+    };
+    let flag = match &cmd {
+        Cmd::New { db, .. } | Cmd::Start { db, .. } | Cmd::Show { db, .. } => db.clone(),
+    };
+    let home = std::env::var_os("HOME");
+    let Some(db) = db_path(flag.as_deref(), std::env::var_os("XDG_DATA_HOME"), home) else {
+        eprintln!("找不到資料檔該放哪：沒給 --db，也沒有 XDG_DATA_HOME 或 HOME");
+        return 2;
+    };
+    let ctx = Ctx { db, db_flag: flag };
+    match cmd {
+        Cmd::New {
+            table,
+            project,
+            title,
+            given,
+            ..
+        } => new::run(&ctx, &table, project, title, &given),
+        Cmd::Start { job, seen, .. } => act::start(&ctx, job, seen),
+        Cmd::Show { job, .. } => show::run(&ctx, job),
+    }
+}
+
+/// 資料檔放哪：`--db` → `$XDG_DATA_HOME/foreman/foreman.db` → `$HOME/.local/share/foreman/foreman.db`。
+/// `XDG_DATA_HOME` 是空的或不是絕對路徑時當沒設（照 XDG 的規定）。
+pub fn db_path(
+    flag: Option<&Path>,
+    xdg_data_home: Option<OsString>,
+    home: Option<OsString>,
+) -> Option<PathBuf> {
+    if let Some(p) = flag {
+        return Some(p.to_path_buf());
+    }
+    let xdg = xdg_data_home.map(PathBuf::from).filter(|p| p.is_absolute());
+    let home = home
+        .filter(|h| !h.is_empty())
+        .map(|h| PathBuf::from(h).join(".local/share"));
+    xdg.or(home).map(|base| base.join("foreman/foreman.db"))
+}
+
+/// 開只能讀的連線。檔還不在回 `Ok(None)`（讀的指令不建檔）。
+/// 檔的結構是舊的時，開一次寫入的那一支替它升級、馬上放掉，再開一次；拿不到鎖照樣回 `Locked`。
+pub fn open_reader(db: &Path) -> Result<Option<Reader>, StoreError> {
+    if !db.exists() {
+        return Ok(None);
+    }
+    match Reader::open(db) {
+        Err(StoreError::NotCurrent { .. }) => {
+            drop(Writer::open(db, clock())?);
+            Reader::open(db).map(Some)
+        }
+        other => other.map(Some),
+    }
+}
+
+/// 現在幾點（UTC 毫秒）。系統時間比 1970 早就當 0：只影響印的「幾分鐘前」。
+pub fn now() -> Millis {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| Millis::try_from(d.as_millis()).unwrap_or(Millis::MAX))
+        .unwrap_or(0)
+}
+
+pub fn clock() -> Clock {
+    Box::new(now)
+}
+
+/// 資料檔出錯時的結束碼。寫滿、不寫 `_ =>`：之後多一種錯，這裡編譯不過，逼人決定它算哪一類。
+pub fn code(e: &StoreError) -> u8 {
+    match e {
+        StoreError::Refused(_)
+        | StoreError::Stale { .. }
+        | StoreError::NoSuchJob(_)
+        | StoreError::BadGiven(_)
+        | StoreError::EmptyProject
+        | StoreError::BadSnapshot(_)
+        | StoreError::NoSuchSnapshot(_)
+        | StoreError::BadState { .. }
+        | StoreError::BadMergeTarget { .. } => 1,
+        StoreError::TooNew { .. }
+        | StoreError::NotCurrent { .. }
+        | StoreError::Db(_)
+        | StoreError::Io(_)
+        | StoreError::Closed => 2,
+        StoreError::Locked { .. } => 3,
+    }
+}
+
+/// 印一句話說明這個錯、回結束碼。沒照做（1）印在標準輸出，出錯與有人在寫（2、3）印在錯誤輸出。
+pub fn report(ctx: &Ctx, e: &StoreError) -> u8 {
+    let code = code(e);
+    let line = match e {
+        StoreError::Stale { job, current, seen } => format!(
+            "沒有照做：工作 {job} 現在是第 {current} 版，你帶的是第 {seen} 版，你看到的已經是舊的；先 {} 再決定",
+            ctx.cmd(&format!("show {job}"))
+        ),
+        StoreError::NoSuchJob(job) => format!("沒有照做：工作 {job} 不存在"),
+        StoreError::Locked { lock_file } => format!(
+            "有人在寫這個資料檔，這次沒寫；等它結束再試（鎖檔 {}）",
+            lock_file.display()
+        ),
+        other if code == 1 => format!("沒有照做：{other}"),
+        other => format!("出錯：{other}"),
+    };
+    if code == 1 {
+        say(&line);
+    } else {
+        eprintln!("{line}");
+    }
+    code
+}
+
+/// 資料檔還沒建時讀的指令印的話。
+pub fn no_db(job: JobId) -> u8 {
+    say(&format!("沒有照做：工作 {job} 不存在（資料檔還沒建）"));
+    1
+}
+
+/// 值照抄進指令時，有空白或特殊字（含空字串）就用單引號包起來。
+pub fn shell_word(s: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+=:,".contains(c);
+    if !s.is_empty() && s.chars().all(plain) {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', r"'\''"))
+    }
+}

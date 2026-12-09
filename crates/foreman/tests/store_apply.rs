@@ -20,8 +20,8 @@ use std::path::Path;
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 use store_common::{
-    WALK, needs_fact_job, passed, readable, send, snapshot_of, started_walk_job, temp_dir, tick,
-    ticking_clock,
+    WALK, drop_job, dump, needs_fact_job, passed, readable, send, snapshot_of, started_walk_job,
+    temp_dir, tick, ticking_clock,
 };
 
 const P: Actor = Actor::Program;
@@ -180,16 +180,25 @@ fn a_straight_job_runs_to_done_with_every_step_in_history() {
         "每叫一次 AI 要做的事各一筆"
     );
 
-    // 另一件由指令取消：歷史記 cli，在跑的那個要叫停。
-    let other = h.open_job(started_walk_job("指令取消", true)).unwrap();
-    let applied = send(&h, other, Event::Cancel, Actor::Cli { seen: 1 }).unwrap();
+    // 另一件由指令放棄：歷史記 cli，先記放棄再記取消，在跑的那個要叫停。
+    let other = h.open_job(started_walk_job("指令放棄", true)).unwrap();
+    let applied = drop_job(&h, other, "不做了", Actor::Cli { seen: 1 }).unwrap();
     assert_eq!(
         (applied.version, applied.job.status),
         (2, Status::Cancelled)
     );
-    let last = Reader::open(&db).unwrap().history(other).unwrap();
-    let last = last.last().unwrap();
-    assert_eq!((last.actor.as_str(), &last.note), ("cli", &Note::Cancelled));
+    let all = Reader::open(&db).unwrap().history(other).unwrap();
+    let tail: Vec<(&str, &Note)> = all[all.len() - 2..]
+        .iter()
+        .map(|h| (h.actor.as_str(), &h.note))
+        .collect();
+    let dropped = Note::Dropped {
+        reason: "不做了".into(),
+        merged_into: None,
+        from: foreman_core::place::Place::ThisWeek,
+        was: Status::Running { step: 0, run: 1 },
+    };
+    assert_eq!(tail, vec![("cli", &dropped), ("cli", &Note::Cancelled)]);
     assert_eq!(
         effects_of(&conn, other).last(),
         Some(&Effect::Stop { step: 0, run: 1 })
@@ -212,34 +221,6 @@ fn a_straight_job_runs_to_done_with_every_step_in_history() {
     println!("{} 次寫入共 {:.1} 毫秒", 3, took.as_secs_f64() * 1000.0);
 }
 
-/// 整個資料檔每張表每一列，轉成文字（比「什麼都沒寫」用）。
-fn dump(db: &Path) -> String {
-    let conn = Connection::open(db).unwrap();
-    let tables: Vec<String> = conn
-        .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
-        .unwrap()
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    let mut out = String::new();
-    for table in tables {
-        let mut stmt = conn.prepare(&format!("SELECT * FROM \"{table}\"")).unwrap();
-        let n = stmt.column_count();
-        let rows = stmt
-            .query_map([], |r| {
-                (0..n)
-                    .map(|i| r.get::<_, rusqlite::types::Value>(i))
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .unwrap();
-        for values in rows {
-            out.push_str(&format!("{table}: {:?}\n", values.unwrap()));
-        }
-    }
-    out
-}
-
 /// 被拒絕的一種：名字、把工作擺到那個狀態（可以送事、可以用自己的連線改檔）並回要送的那件事、該拿到哪一種錯。
 struct Case {
     name: &'static str,
@@ -259,11 +240,25 @@ fn at_gate(h: &Handle) -> JobId {
     job
 }
 
+/// 在跑的第 0 格（執行編號 1）回報沒做完：照表會收，要先讀回表與狀態。
+fn broke() -> Event {
+    Event::Broken {
+        run: 1,
+        reason: "逾時".to_string(),
+    }
+}
+
 fn cases() -> Vec<Case> {
     vec![
         Case {
-            name: "人帶舊版本號、照表會收（停在關卡時取消）",
-            setup: |h, _| (at_gate(h), Event::Cancel, Actor::Web { seen: 1 }),
+            name: "人帶舊版本號、照表會收（停在關卡時核准）",
+            setup: |h, _| {
+                (
+                    at_gate(h),
+                    Event::Approve { run: 2 },
+                    Actor::Web { seen: 1 },
+                )
+            },
             want: |e| {
                 matches!(
                     e,
@@ -294,28 +289,10 @@ fn cases() -> Vec<Case> {
             },
         },
         Case {
-            name: "先回報後取消（取消帶的是回報前的版本號）",
+            name: "先放棄後回報",
             setup: |h, _| {
                 let job = running(h);
-                send(h, job, passed(1, Some(Vec::new())), P).unwrap();
-                (job, Event::Cancel, Actor::Web { seen: 1 })
-            },
-            want: |e| {
-                matches!(
-                    e,
-                    StoreError::Stale {
-                        current: 2,
-                        seen: 1,
-                        ..
-                    }
-                )
-            },
-        },
-        Case {
-            name: "先取消後回報",
-            setup: |h, _| {
-                let job = running(h);
-                send(h, job, Event::Cancel, Actor::Cli { seen: 1 }).unwrap();
+                drop_job(h, job, "不做了", Actor::Cli { seen: 1 }).unwrap();
                 (job, passed(1, Some(Vec::new())), P)
             },
             want: |e| matches!(e, StoreError::Refused(Refusal::Finished)),
@@ -364,7 +341,7 @@ fn cases() -> Vec<Case> {
             want: |e| matches!(e, StoreError::NoSuchJob(999)),
         },
         Case {
-            // 取消也送不進去：取消一樣要先讀回步驟表。之後做出不讀表的取消時，這列跟著改。
+            // 放棄不讀表、放得掉，在 store_drop.rs 測試 5。
             name: "凍結的步驟表被弄壞",
             setup: |h, db| {
                 let new = NewJob {
@@ -381,7 +358,7 @@ fn cases() -> Vec<Case> {
                     )
                     .unwrap();
                 assert_eq!(changed, 1);
-                (job, Event::Cancel, Actor::Web { seen: 1 })
+                (job, broke(), Actor::Web { seen: 1 })
             },
             want: |e| matches!(e, StoreError::BadSnapshot(_)),
         },
@@ -395,7 +372,7 @@ fn cases() -> Vec<Case> {
                     [job],
                 )
                 .unwrap();
-                (job, Event::Cancel, P)
+                (job, broke(), P)
             },
             want: |e| matches!(e, StoreError::BadState { .. }),
         },
@@ -422,32 +399,12 @@ fn refused_events_write_nothing_and_notify_nobody() {
         assert!(rx.try_recv().is_err(), "{}：被拒絕卻發了通知", case.name);
         println!("{}：{err}", case.name);
     }
-    // 先回報後取消：先到的回報留著，工作停在關卡。
+    // 先放棄後回報：工作是取消。
     let reader = Reader::open(&db).unwrap();
-    let kept = readable(
-        reader
-            .job(jobs["先回報後取消（取消帶的是回報前的版本號）"])
-            .unwrap()
-            .unwrap(),
-    )
-    .row;
-    assert!(
-        matches!(
-            kept.job.status,
-            Status::WaitingYou {
-                step: 1,
-                why: Why::Gate,
-                ..
-            }
-        ),
-        "{:?}",
-        kept.job.status
-    );
-    // 先取消後回報：工作是取消。
-    let kept = readable(reader.job(jobs["先取消後回報"]).unwrap().unwrap()).row;
+    let kept = readable(reader.job(jobs["先放棄後回報"]).unwrap().unwrap()).row;
     assert_eq!(kept.job.status, Status::Cancelled);
     // 寫入的執行緒沒倒：送一件正常的事給別件工作照常成功。
-    let ok = send(&h, healthy, Event::Cancel, Actor::Web { seen: 1 }).unwrap();
+    let ok = send(&h, healthy, passed(1, Some(Vec::new())), P).unwrap();
     assert_eq!(ok.version, 2);
 }
 
@@ -498,7 +455,7 @@ fn a_broken_file_is_not_reported_as_a_stale_screen() {
     conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
     conn.execute("DROP TABLE snapshots", []).unwrap();
     for seen in [0, 1] {
-        let err = send(&h, job, Event::Cancel, Actor::Web { seen }).unwrap_err();
+        let err = send(&h, job, broke(), Actor::Web { seen }).unwrap_err();
         assert!(
             matches!(err, StoreError::Db(_)),
             "帶第 {seen} 版：拿到的是 {err:?}"

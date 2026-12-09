@@ -27,15 +27,19 @@ const RUN_COLUMNS: &str = "job_id, run, step, entry, started_at, ended_at, resul
 
 const JOB_COLUMNS: &str = "id, version, project, title, fingerprint, state, not_before, \
      waiting_since, parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, \
-     started";
+     started, stream, dropped_reason, merged_into";
 
 impl Reader {
-    /// 用只能讀的方式開。檔不在回 Io（不會建檔）；結構不是這支程式的最新版回 NotCurrent（讀的這一邊不升級）。
+    /// 用只能讀的方式開。檔不在回 Io（不會建檔）；不是 foreman 的檔回 Db（`schema::foreign`）；
+    /// 結構不是這支程式的最新版回 NotCurrent（讀的這一邊不升級）。
     pub fn open(path: &Path) -> Result<Reader, StoreError> {
         if !path.exists() {
             return Err(StoreError::Io(format!("資料檔不在：{}", path.display())));
         }
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        if schema::foreign(&conn)? {
+            return Err(schema::foreign_error(path));
+        }
         let (file, program) = (schema::version(&conn)?, schema::latest(MIGRATIONS));
         if file != program {
             return Err(StoreError::NotCurrent { file, program });
@@ -223,6 +227,9 @@ impl Reader {
             started: raw.started == 1,
             created_at: raw.created_at,
             updated_at: raw.updated_at,
+            stream: raw.stream.clone(),
+            dropped_reason: raw.dropped_reason.clone(),
+            merged_into: raw.merged_into,
         };
         // 做完、取消的不讀回表：它們不會再等你，讀回只會在檢查變嚴時讓早就收掉的工作一起冒出讀不出來。
         if done {
@@ -400,6 +407,9 @@ struct RawRow {
     place: String,
     place_since: Millis,
     started: i64,
+    stream: Option<String>,
+    dropped_reason: Option<String>,
+    merged_into: Option<JobId>,
 }
 
 impl RawRow {
@@ -420,6 +430,9 @@ impl RawRow {
             place: self.place,
             place_since: self.place_since,
             started: self.started == 1,
+            stream: self.stream,
+            dropped_reason: self.dropped_reason,
+            merged_into: self.merged_into,
             error,
         }
     }
@@ -444,5 +457,8 @@ fn raw_row(r: &Row) -> rusqlite::Result<RawRow> {
         place: r.get(13)?,
         place_since: r.get(14)?,
         started: r.get(15)?,
+        stream: r.get(16)?,
+        dropped_reason: r.get(17)?,
+        merged_into: r.get(18)?,
     })
 }

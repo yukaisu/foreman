@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use store_common::{
-    NOW, child, move_to, passed, readable, send, snapshot_of, started_walk_job, temp_dir,
+    NOW, child, drop_job, move_to, passed, readable, send, snapshot_of, started_walk_job, temp_dir,
 };
 
 /// 寫計畫 → 審計畫（不過退回寫計畫）→ 程式算一個數。
@@ -129,6 +129,10 @@ impl Bench {
     }
     fn send(&self, job: JobId, event: Event) {
         send(&self.h(), job, event, Actor::Program).unwrap();
+    }
+    /// 放棄（取消只走放棄、併進）。
+    fn drop(&self, job: JobId) {
+        drop_job(&self.h(), job, "不做了", Actor::Program).unwrap();
     }
     fn ledger(&self, job: JobId, run: u64, write: Ledger) -> bool {
         self.h().ledger(LedgerAct { job, run, write }).unwrap()
@@ -366,7 +370,7 @@ fn t2_every_way_out_closes_the_run() {
             "在跑＋取消",
             |b| {
                 let job = b.open_runs_job("取消");
-                b.send(job, Event::Cancel);
+                b.drop(job);
                 (job, 1)
             },
             "cancelled",
@@ -377,7 +381,7 @@ fn t2_every_way_out_closes_the_run() {
             "等子工作＋取消",
             |b| {
                 let job = waiting_children(b);
-                b.send(job, Event::Cancel);
+                b.drop(job);
                 (job, 3)
             },
             "cancelled",
@@ -639,7 +643,7 @@ fn t6_open_runs_lists_only_unfinished() {
     assert!(b.ledger(first, 2, lend(sec(60))));
     let second = b.open_runs_job("第二件");
     let third = b.open_runs_job("第三件");
-    b.send(third, Event::Cancel);
+    b.drop(third);
     let open: Vec<_> = b
         .reader()
         .open_runs()
