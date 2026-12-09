@@ -31,12 +31,16 @@ const JOB_COLUMNS: &str = "id, version, project, title, fingerprint, state, not_
      started, stream, dropped_reason, merged_into";
 
 impl Reader {
-    /// 用只能讀的方式開。檔不在回 Io（不會建檔）；結構不是這支程式的最新版回 NotCurrent（讀的這一邊不升級）。
+    /// 用只能讀的方式開。檔不在回 Io（不會建檔）；不是 foreman 的檔回 Db（`schema::foreign`）；
+    /// 結構不是這支程式的最新版回 NotCurrent（讀的這一邊不升級）。
     pub fn open(path: &Path) -> Result<Reader, StoreError> {
         if !path.exists() {
             return Err(StoreError::Io(format!("資料檔不在：{}", path.display())));
         }
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        if schema::foreign(&conn)? {
+            return Err(schema::foreign_error(path));
+        }
         let (file, program) = (schema::version(&conn)?, schema::latest(MIGRATIONS));
         if file != program {
             return Err(StoreError::NotCurrent { file, program });

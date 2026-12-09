@@ -8,7 +8,7 @@
 mod store_common;
 
 use foreman::store::read::Reader;
-use foreman::store::schema::{MIGRATIONS, latest};
+use foreman::store::schema::{self, MIGRATIONS, latest};
 use foreman::store::writer::Writer;
 use foreman::store::{Changed, NewJob, Read, StoreError};
 use foreman_core::decide::Status;
@@ -363,4 +363,88 @@ fn a_half_written_parent_is_unreadable_not_no_parent() {
     .unwrap();
     let row = readable(Reader::open(&db).unwrap().job(2).unwrap().unwrap()).row;
     assert_eq!(row.parent, Some((1, 0)), "對照組讀不回來，上面沒驗到東西");
+}
+
+/// 路徑打錯指到別支程式的 SQLite 檔：寫入那一支不開、不設 WAL、不升級，讀的那一支也不讀，檔原封不動。
+/// 別支程式剛好也有一張 `jobs` 表、或結構版本很大，一樣認得出來。空檔照常建成 foreman 的檔。
+/// 錯誤只比種類（資料檔出錯）；句子由指令那層的測試看。
+#[test]
+fn another_programs_sqlite_file_is_refused_and_left_untouched() {
+    let dir = temp_dir("open-foreign");
+    let cases = [
+        ("notes-0", "CREATE TABLE notes (body TEXT);", 0),
+        ("notes-2", "CREATE TABLE notes (body TEXT);", 2),
+        ("notes-99", "CREATE TABLE notes (body TEXT);", 99),
+        (
+            "jobs-0",
+            "CREATE TABLE jobs (id INTEGER PRIMARY KEY, queue TEXT);",
+            0,
+        ),
+        (
+            "jobs-2",
+            "CREATE TABLE jobs (id INTEGER PRIMARY KEY, queue TEXT);",
+            2,
+        ),
+        ("view-0", "CREATE VIEW v AS SELECT 1;", 0),
+    ];
+    for (name, sql, uv) in cases {
+        let db = dir.join(format!("{name}.db"));
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(&format!("{sql} PRAGMA user_version = {uv};"))
+            .unwrap();
+        drop(conn);
+        let err = Writer::open(&db, clock()).err();
+        assert!(matches!(err, Some(StoreError::Db(_))), "{name}：{err:?}");
+        let err = Reader::open(&db).err();
+        assert!(matches!(err, Some(StoreError::Db(_))), "{name}：{err:?}");
+        let conn = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        let got: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((mode.as_str(), got), ("delete", uv), "{name}：檔被動了");
+    }
+
+    let empty = dir.join("empty.db");
+    std::fs::write(&empty, b"").unwrap();
+    drop(Writer::open(&empty, clock()).unwrap());
+    let conn = Connection::open(&empty).unwrap();
+    let uv: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(uv, latest(MIGRATIONS));
+}
+
+/// 寫入那一支第一次建檔的同時，另一條執行緒一直用讀的那一支開：剛建好的檔不能被認成別人的檔
+/// （讀到還沒建好時回別的錯可以，就是不能說「不是 foreman 的資料檔」）。認檔的數字分開讀時，每個檔約 7% 被誤認，200 個檔幾乎每次都紅。
+#[test]
+fn a_file_being_created_is_never_taken_for_another_programs() {
+    let dir = temp_dir("open-race");
+    let mut wrong = 0;
+    for i in 0..200 {
+        let db = dir.join(format!("{i}.db"));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reader = {
+            let (db, stop) = (db.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let mut wrong = 0;
+                while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    // 跟「不是 foreman 的檔」那個錯整個比，措辭改了也跟著。
+                    if db.exists()
+                        && let Err(e) = Reader::open(&db)
+                        && e == schema::foreign_error(&db)
+                    {
+                        wrong += 1;
+                    }
+                }
+                wrong
+            })
+        };
+        drop(Writer::open(&db, clock()).unwrap());
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        wrong += reader.join().unwrap();
+    }
+    assert_eq!(wrong, 0, "剛建好的檔被說成不是 foreman 的");
 }
