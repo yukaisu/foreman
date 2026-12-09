@@ -1,0 +1,330 @@
+//! 巡查讓按過開始的工作等到了才開始、要等的被取消就停下，寫了時限的格子做太久判成沒做完。
+//!
+//! 邊界：真的在暫存資料夾開資料檔、起寫入的執行緒；寫入與巡查讀同一個假時鐘（`FakeClock`），才寫得出
+//! 「差一毫秒」。AI 那一塊是記下交了什麼的假 hand，外界是流水帳檔。
+//! 1. 要等工作 1：工作 1 沒做完，巡十輪都不開始；做完後下一輪開始走。
+//! 2. 最早時間：差一毫秒那輪不動，剛好到那輪開始。
+//! 3. 要等的被放棄：下一輪停在第 0 格等你；人核准就從第 0 格走（還有別件沒做完、時間沒到也一樣）；
+//!    另一件停下後放得掉。
+//! 4. 時限（AI 格子）：從交給工人那一刻算，差一毫秒不判、滿了判沒做完並記一筆叫停，下一輪叫停交給 hand。
+//! 5. 沒寫時限不判；AI 格子沒交給工人（沒有 hand）不判。
+//! 6. 巡查隔了 30 秒以上才回來（含重開巡查）：那一輪不判，起點算到回來那一刻，再滿時限才判。
+//! 7. 時限（程式格子）：對外動作一直出錯、跨輪還在跑的，從開始做那一刻算，滿了判沒做完。
+//!
+//! 保護不到：資料檔那層的再驗（`store_start.rs`）；指令印的句子（`cli_job.rs`）；工人真的卡住（第 2 關）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod engine_common;
+mod store_common;
+
+use engine_common::{
+    AI1, AI1_LIMIT, Crash, DyingOutside, FakeClock, PROG1_LIMIT, ScriptHand, log_path,
+    open_effects, started, status,
+};
+use foreman::engine::outside::{AppendLog, Outside};
+use foreman::engine::{Engine, Hand, NoHand, Report};
+use foreman::store::read::Reader;
+use foreman::store::writer::{Handle, Writer};
+use foreman::store::{Actor, By, JobId, Millis, NewJob, Opening};
+use foreman_core::decide::{Event, Status, Why};
+use std::path::{Path, PathBuf};
+use store_common::{NOW, bring_in_and_start, drop_job, passed, send, snapshot_of, temp_dir};
+
+const P: Actor = Actor::Program;
+const MIN: Millis = 60_000;
+
+fn setup(name: &str) -> (PathBuf, Writer, FakeClock) {
+    let db = temp_dir(name).join("foreman.db");
+    let clock = FakeClock::new(NOW);
+    let writer = Writer::open(&db, clock.clock()).unwrap();
+    (db, writer, clock)
+}
+
+fn engine<H: Hand>(db: &Path, h: &Handle, hand: H) -> Engine<Handle, H, AppendLog> {
+    Engine::new(
+        h.clone(),
+        Reader::open(db).unwrap(),
+        hand,
+        AppendLog::new(log_path(db)),
+    )
+}
+
+/// 把時鐘撥到 `at` 再巡一輪：寫入與巡查看到同一個時間。
+fn tick_at<H: Hand, O: Outside>(
+    e: &mut Engine<Handle, H, O>,
+    clock: &FakeClock,
+    at: Millis,
+) -> Report {
+    clock.set(at);
+    e.tick(at).unwrap()
+}
+
+/// 一格 AI、還沒決定哪週做的工作；`after`、`not_before` 是開始前要等的。
+fn waiting(title: &str, after: Vec<JobId>, not_before: Option<Millis>) -> NewJob {
+    NewJob {
+        stream: None,
+        project: "foreman".to_string(),
+        title: title.to_string(),
+        snapshot: snapshot_of(AI1, "做一件事"),
+        given: Default::default(),
+        after,
+        not_before,
+        moved_from: None,
+        by: By::Program,
+        opening: Opening::Undecided,
+    }
+}
+
+fn timed_out_status(run: u64) -> Status {
+    Status::WaitingYou {
+        step: 0,
+        run,
+        why: Why::Broken {
+            reason: "做超過時限 1 分鐘".to_string(),
+        },
+    }
+}
+
+#[test]
+fn starts_the_round_after_the_job_it_waits_for_is_done() {
+    let (db, writer, clock) = setup("start-after");
+    let h = writer.handle();
+    let first = h.open_job(started(AI1, "先做")).unwrap();
+    let later = h.open_job(waiting("後做", vec![first], None)).unwrap();
+    bring_in_and_start(&h, later);
+    let mut e = engine(&db, &h, ScriptHand::default());
+
+    let t0 = NOW + 1_000;
+    for i in 0..10 {
+        let r = tick_at(&mut e, &clock, t0 + i * 1_000);
+        assert!(r.started.is_empty(), "第 {i} 輪：工作 1 還沒做完就開始了");
+        assert_eq!(status(&db, later), Status::Pending, "第 {i} 輪");
+    }
+    println!("改前：工作 {first} 還沒做完，巡十輪工作 {later} 都停在還沒開始");
+
+    send(&h, first, passed(1, None), P).unwrap();
+    let r = tick_at(&mut e, &clock, t0 + 10_000);
+    assert_eq!(r.started, vec![later], "工作 1 做完的下一輪就開始");
+    assert_eq!(status(&db, later), Status::Running { step: 0, run: 1 });
+    println!("改後：工作 {first} 做完的下一輪，工作 {later} 開始走");
+}
+
+#[test]
+fn not_before_one_millisecond_short_does_not_start() {
+    let (db, writer, clock) = setup("start-not-before");
+    let h = writer.handle();
+    let at = NOW + 2 * 3_600_000;
+    let job = h.open_job(waiting("排兩小時後", vec![], Some(at))).unwrap();
+    bring_in_and_start(&h, job);
+    let mut e = engine(&db, &h, ScriptHand::default());
+
+    let r = tick_at(&mut e, &clock, at - 1);
+    assert!(r.started.is_empty(), "差一毫秒就開始了");
+    assert_eq!(status(&db, job), Status::Pending);
+
+    let r = tick_at(&mut e, &clock, at);
+    assert_eq!(r.started, vec![job], "時間剛好到那輪就開始");
+    assert_eq!(status(&db, job), Status::Running { step: 0, run: 1 });
+}
+
+#[test]
+fn cancelled_wait_holds_then_approve_starts_from_the_first_step() {
+    let (db, writer, clock) = setup("start-cancelled");
+    let h = writer.handle();
+    let a = h.open_job(waiting("會被放棄", vec![], None)).unwrap();
+    let b = h.open_job(waiting("還沒好", vec![], None)).unwrap();
+    let c = h
+        .open_job(waiting("等兩件", vec![a, b], Some(NOW + 3_600_000)))
+        .unwrap();
+    let d = h.open_job(waiting("也等它", vec![a], None)).unwrap();
+    bring_in_and_start(&h, c);
+    bring_in_and_start(&h, d);
+    let mut e = engine(&db, &h, ScriptHand::default());
+
+    let t0 = NOW + 1_000;
+    let r = tick_at(&mut e, &clock, t0);
+    assert!(r.held.is_empty() && r.started.is_empty(), "還沒有被取消的");
+
+    drop_job(&h, a, "不做了", P).unwrap();
+    let r = tick_at(&mut e, &clock, t0 + 1_000);
+    assert_eq!(r.held, vec![c, d], "被放棄的下一輪，等它的兩件都停下");
+    assert!(r.started.is_empty());
+    let run = match status(&db, c) {
+        Status::WaitingYou {
+            step: 0,
+            run,
+            why: Why::AfterCancelled { count: 1 },
+        } => run,
+        other => panic!("工作 {c} 應該停在第 0 格等你、原因是 1 件被取消，拿到 {other:?}"),
+    };
+    println!("改前：工作 {c}、{d} 停在第 0 格等你（要等的工作有 1 件被取消）");
+
+    // 人核准：b 還沒做完、時間也還沒到，照樣從第 0 格開始。
+    let seen = Reader::open(&db)
+        .unwrap()
+        .job(c)
+        .unwrap()
+        .map(store_common::readable)
+        .unwrap()
+        .row
+        .version;
+    send(&h, c, Event::Approve { run }, Actor::Cli { seen }).unwrap();
+    assert_eq!(
+        status(&db, c),
+        Status::Running {
+            step: 0,
+            run: run + 1
+        }
+    );
+    // 之後的巡查不會再讓它停下或再開始一次。
+    let r = tick_at(&mut e, &clock, t0 + 2_000);
+    assert!(r.held.is_empty() && r.started.is_empty());
+
+    // 另一件停下後放棄照常放得掉。
+    drop_job(&h, d, "前提變了", P).unwrap();
+    assert_eq!(status(&db, d), Status::Cancelled);
+    println!("改後：工作 {c} 核准後從第 0 格走，工作 {d} 放棄掉了");
+}
+
+#[test]
+fn ai_step_over_its_limit_is_broken_and_stopped() {
+    let (db, writer, clock) = setup("timeout-ai");
+    let t0 = NOW + 1_000;
+    clock.set(t0);
+    let h = writer.handle();
+    let job = h.open_job(started(AI1_LIMIT, "有時限")).unwrap();
+    let mut e = engine(&db, &h, ScriptHand::default());
+
+    // 第一輪交給工人（hand 回做完 = 工人真的起了），時限從這一刻算。
+    let r = tick_at(&mut e, &clock, t0);
+    assert_eq!(r.done, 1, "交給工人那筆標了做完");
+    for at in [t0 + 20_000, t0 + 40_000, t0 + MIN - 1] {
+        let r = tick_at(&mut e, &clock, at);
+        assert!(r.timed_out.is_empty(), "{} 毫秒就判逾時", at - t0);
+        assert_eq!(status(&db, job), Status::Running { step: 0, run: 1 });
+    }
+    println!("改前：交給工人 59.999 秒，還在跑");
+
+    let r = tick_at(&mut e, &clock, t0 + MIN);
+    assert_eq!(r.timed_out, vec![(job, 1)], "滿 1 分鐘那輪判沒做完");
+    assert_eq!(status(&db, job), timed_out_status(2));
+    assert!(
+        open_effects(&db).iter().any(|s| s.contains("Stop")),
+        "記了一筆叫停：{:?}",
+        open_effects(&db)
+    );
+
+    // 下一輪把叫停交給 hand。
+    tick_at(&mut e, &clock, t0 + MIN + 1_000);
+    assert_eq!(e.hand().stops, vec![(job, 1)], "叫停交給了工人");
+    println!("改後：滿 1 分鐘停下等你（沒做完：做超過時限 1 分鐘），叫停交給了工人");
+}
+
+#[test]
+fn no_limit_or_not_handed_out_is_never_judged() {
+    let (db, writer, clock) = setup("timeout-none");
+    let t0 = NOW + 1_000;
+    clock.set(t0);
+    let h = writer.handle();
+    let free = h.open_job(started(AI1, "沒寫時限")).unwrap();
+    let mut e = engine(&db, &h, ScriptHand::default());
+    for i in 0..30 {
+        let r = tick_at(&mut e, &clock, t0 + i * 20_000);
+        assert!(r.timed_out.is_empty(), "沒寫時限卻被判了");
+    }
+    assert_eq!(status(&db, free), Status::Running { step: 0, run: 1 });
+
+    // 沒有 hand：AI 那筆一直沒交出去，排隊的時間不算。
+    let (db, writer, clock) = setup("timeout-queued");
+    clock.set(t0);
+    let h = writer.handle();
+    let queued = h.open_job(started(AI1_LIMIT, "沒交出去")).unwrap();
+    let mut e = engine(&db, &h, NoHand);
+    for i in 0..30 {
+        let r = tick_at(&mut e, &clock, t0 + i * 20_000);
+        assert!(r.timed_out.is_empty(), "還沒交給工人就判了");
+    }
+    assert_eq!(status(&db, queued), Status::Running { step: 0, run: 1 });
+}
+
+#[test]
+fn a_gap_of_more_than_30_seconds_restarts_the_clock() {
+    let (db, writer, clock) = setup("timeout-gap");
+    let t0 = NOW + 1_000;
+    clock.set(t0);
+    let h = writer.handle();
+    let job = h.open_job(started(AI1_LIMIT, "巡查停過")).unwrap();
+    let mut e = engine(&db, &h, ScriptHand::default());
+    tick_at(&mut e, &clock, t0);
+    tick_at(&mut e, &clock, t0 + 20_000);
+    tick_at(&mut e, &clock, t0 + 40_000);
+
+    // 隔 31 秒才回來：從交出去算已經 71 秒，但這一輪不判，起點算到回來那一刻。
+    let back = t0 + 71_000;
+    let r = tick_at(&mut e, &clock, back);
+    assert!(r.timed_out.is_empty(), "停過回來那一輪就判了");
+    for at in [back + 20_000, back + 40_000, back + MIN - 1] {
+        let r = tick_at(&mut e, &clock, at);
+        assert!(r.timed_out.is_empty(), "回來後 {} 毫秒就判了", at - back);
+    }
+    let r = tick_at(&mut e, &clock, back + MIN);
+    assert_eq!(r.timed_out, vec![(job, 1)], "從回來那刻滿 1 分鐘才判");
+    println!("隔 31 秒回來：起點改算回來那一刻，再滿 1 分鐘才判");
+
+    // 重開巡查同理：第一輪從重開那刻算。
+    let (db, writer, clock) = setup("timeout-restart");
+    clock.set(t0);
+    let h = writer.handle();
+    let job = h.open_job(started(AI1_LIMIT, "重開")).unwrap();
+    let mut e = engine(&db, &h, ScriptHand::default());
+    tick_at(&mut e, &clock, t0);
+    tick_at(&mut e, &clock, t0 + 20_000);
+    drop(e);
+
+    let again = t0 + 70_000;
+    let mut e = engine(&db, &h, ScriptHand::default());
+    let r = tick_at(&mut e, &clock, again);
+    assert!(
+        r.timed_out.is_empty(),
+        "重開第一輪就判了（從交出去算已經 70 秒）"
+    );
+    for at in [again + 20_000, again + 40_000, again + MIN - 1] {
+        let r = tick_at(&mut e, &clock, at);
+        assert!(r.timed_out.is_empty(), "重開後 {} 毫秒就判了", at - again);
+    }
+    let r = tick_at(&mut e, &clock, again + MIN);
+    assert_eq!(r.timed_out, vec![(job, 1)], "從重開那刻滿 1 分鐘才判");
+    println!("重開巡查：從重開那一刻算，滿 1 分鐘才判");
+}
+
+#[test]
+fn program_step_failing_across_rounds_times_out() {
+    let (db, writer, clock) = setup("timeout-program");
+    let t0 = NOW + 1_000;
+    clock.set(t0);
+    let h = writer.handle();
+    let job = h.open_job(started(PROG1_LIMIT, "對外一直出錯")).unwrap();
+    let crash = Crash::armed(None);
+    crash.borrow_mut().dead = true;
+    let outside = DyingOutside {
+        inner: AppendLog::new(log_path(&db)),
+        crash,
+    };
+    let mut e = Engine::new(
+        h.clone(),
+        Reader::open(&db).unwrap(),
+        ScriptHand::default(),
+        outside,
+    );
+
+    for at in [t0, t0 + 20_000, t0 + 40_000, t0 + MIN - 1] {
+        let r = tick_at(&mut e, &clock, at);
+        assert!(!r.errors.is_empty(), "對外動作應該每輪都出錯");
+        assert!(r.timed_out.is_empty(), "{} 毫秒就判了", at - t0);
+        assert_eq!(status(&db, job), Status::Running { step: 0, run: 1 });
+    }
+    let r = tick_at(&mut e, &clock, t0 + MIN);
+    assert_eq!(r.timed_out, vec![(job, 1)], "從開始做滿 1 分鐘判沒做完");
+    assert_eq!(status(&db, job), timed_out_status(2));
+    println!("程式格子對外一直出錯 1 分鐘：停下等你（做超過時限 1 分鐘）");
+}

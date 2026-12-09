@@ -586,3 +586,50 @@ fn a_huge_step_number_does_not_overflow() {
         "{got}"
     );
 }
+
+/// 「還有多久」：分鐘無條件捨去，不到一分鐘、已經到了各有一句；天、小時、分只印不是 0 的。
+#[test]
+fn later_rounds_down_to_minutes_and_skips_zero_parts() {
+    let now = 1_000_000_000;
+    let min = 60_000;
+    let cases = [
+        (now - 1, "時間已經到了"),
+        (now, "時間已經到了"),
+        (now + 1, "不到 1 分鐘後"),
+        (now + min - 1, "不到 1 分鐘後"),
+        (now + min, "1 分後"),
+        (now + 2 * 60 * min - 1, "1 小時 59 分後"),
+        (now + 2 * 60 * min, "2 小時後"),
+        (now + 24 * 60 * min, "1 天後"),
+        (now + 27 * 60 * min + 5 * min, "1 天 3 小時 5 分後"),
+        (now + 24 * 60 * min + 5 * min, "1 天 5 分後"),
+    ];
+    for (at, want) in cases {
+        assert_eq!(text::later(now, at), want, "差 {} 毫秒", at - now);
+    }
+    assert_eq!(text::earliest(now, now), "最早時間已經到了");
+    assert_eq!(text::earliest(now, now + 2 * 60 * min), "最早 2 小時後");
+}
+
+#[test]
+fn waits_line_lists_each_job_then_the_earliest_time() {
+    use foreman_core::start::Waited;
+    let now = 1_000_000_000;
+    let waits = [
+        (1, Waited::NotYet),
+        (3, Waited::Done),
+        (4, Waited::Cancelled),
+    ];
+    assert_eq!(
+        text::waits_line(&waits, Some(now + 3_600_000), now),
+        "開始前要等：工作 1（還沒做完）、工作 3（做完了）、工作 4（被取消了）；最早 1 小時後"
+    );
+    assert_eq!(
+        text::waits_line(&[], Some(now), now),
+        "開始前要等：最早時間已經到了"
+    );
+    assert_eq!(
+        text::waits_line(&waits[..1], None, now),
+        "開始前要等：工作 1（還沒做完）"
+    );
+}
