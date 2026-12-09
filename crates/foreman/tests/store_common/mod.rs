@@ -3,7 +3,8 @@
 
 use foreman::store::writer::{Clock, Handle, Writer};
 use foreman::store::{
-    Act, Actor, Applied, JobId, Millis, Move, MoveAct, NewJob, Opening, Shelf, StoreError,
+    Act, Actor, Applied, JobId, Millis, Move, MoveAct, NewJob, Opening, Read, Readable, Shelf,
+    StoreError,
 };
 use foreman_core::decide::{ChildSpec, Event};
 use foreman_core::snapshot::{Snapshot, freeze};
@@ -227,6 +228,14 @@ pub fn passed(run: u64, children: Option<Vec<ChildSpec>>) -> Event {
         run,
         facts: BTreeMap::new(),
         children,
+    }
+}
+
+/// 讀出來的一件一定要讀得出來；讀不出來直接失敗並印錯誤原文（測試不因一件讀不出來就變寬鬆）。
+pub fn readable(read: Read) -> Readable {
+    match read {
+        Read::Ok(r) => *r,
+        Read::Unreadable(u) => panic!("工作 {} 讀不出來：{}", u.id, u.error),
     }
 }
 

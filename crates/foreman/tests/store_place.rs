@@ -28,8 +28,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use store_common::{
-    bring_in_and_start, child, move_to, passed, send, snapshot_of, started_walk_job, temp_dir,
-    tick, ticking_clock, walk_job,
+    bring_in_and_start, child, move_to, passed, readable, send, snapshot_of, started_walk_job,
+    temp_dir, tick, ticking_clock, walk_job,
 };
 
 const P: Actor = Actor::Program;
@@ -530,7 +530,9 @@ fn t5_every_place_code_is_accepted_by_the_file() {
             rusqlite::params![state(status), p.as_str()],
         )
         .unwrap_or_else(|e| panic!("資料檔不收去處 {}：{e}", p.as_str()));
-        let back = Reader::open(&db).unwrap().job(1).unwrap().unwrap().place;
+        let back = readable(Reader::open(&db).unwrap().job(1).unwrap().unwrap())
+            .row
+            .place;
         assert_eq!(back, p, "{} 讀回來不一樣", p.as_str());
     }
     let err = conn
@@ -643,7 +645,7 @@ fn t7_a_job_opened_to_start_now_is_already_running() {
             ),
         ]
     );
-    let read = Reader::open(&db).unwrap().job(job).unwrap().unwrap();
+    let read = readable(Reader::open(&db).unwrap().job(job).unwrap().unwrap()).row;
     assert_eq!(
         (read.place, read.place_since, read.started),
         (Place::ThisWeek, tick(0), true)
@@ -677,7 +679,7 @@ fn t7_start_now_on_a_gate_first_table_records_when_waiting_began() {
             ..started_walk_job("先核准", true)
         })
         .unwrap();
-    let read = Reader::open(&db).unwrap().job(job).unwrap().unwrap();
+    let read = readable(Reader::open(&db).unwrap().job(job).unwrap().unwrap()).row;
     assert!(matches!(read.job.status, Status::WaitingYou { .. }));
     assert_eq!(
         read.waiting_since,
@@ -737,7 +739,7 @@ fn t8_cancelled_jobs_are_dropped() {
             ("cancelled", "dropped", false)
         );
     }
-    let read = Reader::open(&db).unwrap().job(job).unwrap().unwrap();
+    let read = readable(Reader::open(&db).unwrap().job(job).unwrap().unwrap()).row;
     assert_eq!(read.place_since, tick(4), "去處的時間是取消那次寫入的時間");
     // 被停掉的工作移回本週再開始，用的是 store_common 的小工具，這裡順便確認它走得通。
     let halted = h.open_job(started_walk_job("小工具", true)).unwrap();
