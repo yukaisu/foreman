@@ -18,7 +18,9 @@ use foreman_core::decide::{Event, Status};
 use foreman_core::snapshot::fingerprint;
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
-use store_common::{NOW, WALK, child, clock, passed, send, snapshot_of, temp_dir, walk_job};
+use store_common::{
+    NOW, WALK, child, clock, passed, readable, send, snapshot_of, temp_dir, walk_job,
+};
 
 /// 已經合併的改版檔內容的指紋。要改舊檔就得同一張 PR 改這裡，diff 裡躲不掉。
 const PINNED: &[(&str, &str)] = &[
@@ -130,10 +132,11 @@ fn load_sample_then_upgrade(db: &Path, n: usize, upgrade_to: &[(&str, &str)]) ->
 fn read_everything(db: &Path) -> usize {
     let reader = Reader::open(db).unwrap();
     let jobs = reader.jobs().unwrap();
-    for row in &jobs {
-        reader.frozen(&row.fingerprint).unwrap();
+    let count = jobs.len();
+    for read in jobs {
+        reader.frozen(&readable(read).row.fingerprint).unwrap();
     }
-    jobs.len()
+    count
 }
 
 #[test]

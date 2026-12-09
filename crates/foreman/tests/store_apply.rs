@@ -20,7 +20,8 @@ use std::path::Path;
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 use store_common::{
-    WALK, needs_fact_job, passed, send, snapshot_of, temp_dir, tick, ticking_clock, walk_job,
+    WALK, needs_fact_job, passed, readable, send, snapshot_of, temp_dir, tick, ticking_clock,
+    walk_job,
 };
 
 const P: Actor = Actor::Program;
@@ -420,10 +421,13 @@ fn refused_events_write_nothing_and_notify_nobody() {
     }
     // 先回報後取消：先到的回報留著，工作停在關卡。
     let reader = Reader::open(&db).unwrap();
-    let kept = reader
-        .job(jobs["先回報後取消（取消帶的是回報前的版本號）"])
-        .unwrap()
-        .unwrap();
+    let kept = readable(
+        reader
+            .job(jobs["先回報後取消（取消帶的是回報前的版本號）"])
+            .unwrap()
+            .unwrap(),
+    )
+    .row;
     assert!(
         matches!(
             kept.job.status,
@@ -437,7 +441,7 @@ fn refused_events_write_nothing_and_notify_nobody() {
         kept.job.status
     );
     // 先取消後回報：工作是取消。
-    let kept = reader.job(jobs["先取消後回報"]).unwrap().unwrap();
+    let kept = readable(reader.job(jobs["先取消後回報"]).unwrap().unwrap()).row;
     assert_eq!(kept.job.status, Status::Cancelled);
     // 寫入的執行緒沒倒：送一件正常的事給別件工作照常成功。
     let ok = send(&h, healthy, Event::Cancel, Actor::Web { seen: 2 }).unwrap();

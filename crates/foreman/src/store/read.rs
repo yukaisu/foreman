@@ -1,10 +1,14 @@
 //! 讀資料檔：用只能讀的方式開，不掛鎖、不會被寫的那一支擋，也寫不進去。
+//!
+//! 讀工作時逐件讀到底：一件讀不出來（狀態轉不回、父工作兩欄不合、凍結的表讀不回）只標那一件，
+//! 其他件照常；每件順便算好要不要你出手（`foreman_core::needs_you`），網頁與指令都拿這份。
+//! 每件各讀回一次凍結的表、不快取：1,000 件同一份表量過不慢（`tests/store_read_each.rs` 的計時測試）。
 
 use super::schema::{self, MIGRATIONS};
-use super::{HistoryRow, JobId, JobRow, StoreError};
-use foreman_core::decide::Job;
+use super::{HistoryRow, JobId, JobRow, Millis, Read, Readable, StoreError, Unreadable, You};
+use foreman_core::decide::{Job, Status};
+use foreman_core::needs_you::{OpenQuestion, Waiting, needs_you};
 use foreman_core::snapshot::{self, Frozen};
-use rusqlite::types::Type;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row};
 use std::path::Path;
 
@@ -29,20 +33,22 @@ impl Reader {
         Ok(Reader { conn })
     }
 
-    pub fn job(&self, id: JobId) -> Result<Option<JobRow>, StoreError> {
+    /// 一件工作；沒有這件回 `None`。讀不出來回 `Read::Unreadable`，外層的錯只有整個資料檔讀不了。
+    pub fn job(&self, id: JobId) -> Result<Option<Read>, StoreError> {
         let sql = format!("SELECT {JOB_COLUMNS} FROM jobs WHERE id = ?1");
         let raw = self.conn.query_row(&sql, [id], raw_row).optional()?;
-        raw.map(|raw| self.finish(raw)).transpose()
+        raw.map(|raw| self.read_one(raw)).transpose()
     }
 
-    /// 全部的工作，照編號排。
-    pub fn jobs(&self) -> Result<Vec<JobRow>, StoreError> {
+    /// 全部的工作，照編號排。一件讀不出來不影響其他件：那件回 `Read::Unreadable`。
+    /// 外層的錯只有整個資料檔讀不了。
+    pub fn jobs(&self) -> Result<Vec<Read>, StoreError> {
         let sql = format!("SELECT {JOB_COLUMNS} FROM jobs ORDER BY id");
         let mut stmt = self.conn.prepare(&sql)?;
         let raws = stmt
             .query_map([], raw_row)?
             .collect::<Result<Vec<_>, _>>()?;
-        raws.into_iter().map(|raw| self.finish(raw)).collect()
+        raws.into_iter().map(|raw| self.read_one(raw)).collect()
     }
 
     /// 這件工作的歷史，照第幾筆排。沒有這件工作、或第 1 版升上來還沒走過的，回空的。
@@ -93,61 +99,179 @@ impl Reader {
         snapshot::thaw(fingerprint, &body).map_err(StoreError::BadSnapshot)
     }
 
-    fn finish(&self, (mut row, state): (JobRow, String)) -> Result<JobRow, StoreError> {
-        row.job = serde_json::from_str(&state).map_err(|e| StoreError::BadState {
-            job: row.id,
-            detail: e.to_string(),
-        })?;
+    /// 一件工作讀到底：驗父工作兩欄 → 轉狀態 → 讀要等的 →（做完、取消到此為止）→ 讀回凍結的表
+    /// → 讀沒答的題 → 算要不要你出手。
+    /// 這件自己的錯（`BadState`、`BadSnapshot`、`NoSuchSnapshot`）放進 `Read::Unreadable`；
+    /// 資料庫本身的錯往外回，那是後端壞了，不是這一件壞了。
+    fn read_one(&self, raw: RawRow) -> Result<Read, StoreError> {
+        match self.readable(&raw) {
+            Ok(r) => Ok(Read::Ok(Box::new(r))),
+            Err(
+                e @ (StoreError::BadState { .. }
+                | StoreError::BadSnapshot(_)
+                | StoreError::NoSuchSnapshot(_)),
+            ) => Ok(Read::Unreadable(Box::new(raw.unreadable(e)))),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn readable(&self, raw: &RawRow) -> Result<Readable, StoreError> {
+        let id = raw.id;
+        let bad = |detail: String| StoreError::BadState { job: id, detail };
+        let parent = parent(id, raw.parent_job, raw.parent_step)?;
+        let job: Job = serde_json::from_str(&raw.state).map_err(|e| bad(e.to_string()))?;
         let mut stmt = self
             .conn
             .prepare("SELECT waits_for FROM job_waits WHERE job_id = ?1 ORDER BY waits_for")?;
-        row.waits = stmt
-            .query_map([row.id], |r| r.get(0))?
+        let waits = stmt
+            .query_map([id], |r| r.get(0))?
             .collect::<Result<Vec<JobId>, _>>()?;
-        Ok(row)
+        let done = matches!(job.status, Status::Done | Status::Cancelled);
+        let row = JobRow {
+            id,
+            version: raw.version,
+            project: raw.project.clone(),
+            title: raw.title.clone(),
+            fingerprint: raw.fingerprint.clone(),
+            job,
+            waits,
+            not_before: raw.not_before,
+            waiting_since: raw.waiting_since,
+            parent,
+            moved_from: raw.moved_from.clone(),
+            created_at: raw.created_at,
+            updated_at: raw.updated_at,
+        };
+        // 做完、取消的不讀回表：它們不會再等你，讀回只會在檢查變嚴時讓早就收掉的工作一起冒出讀不出來。
+        if done {
+            return Ok(Readable {
+                row,
+                table: None,
+                you: None,
+            });
+        }
+        let table = self.frozen(&row.fingerprint)?.table;
+        let open = self.open_questions(id)?;
+        let asked: Vec<OpenQuestion> = open.iter().map(|(q, _)| *q).collect();
+        let you = match needs_you(&table, &row.job, &asked) {
+            None => None,
+            Some(need) => {
+                if let Waiting::MissingFact { fact, ty: None } = &need.waiting {
+                    // 畫面格式的 missing_fact.type 一定有值；只有手改過的工作會走到這裡，補了也會被拒。
+                    return Err(bad(format!("缺的資料 {fact} 步驟表沒宣告")));
+                }
+                let since = match &need.waiting {
+                    Waiting::Choose { questions } => open
+                        .iter()
+                        .filter(|(q, _)| questions.contains(&q.id))
+                        .map(|(_, at)| *at)
+                        .min(),
+                    _ => row.waiting_since,
+                };
+                Some(You { need, since })
+            }
+        };
+        Ok(Readable {
+            row,
+            table: Some(table),
+            you,
+        })
+    }
+
+    /// 這件工作還沒答的題，帶被問的時間。執行編號是負的回 `BadState`。
+    fn open_questions(&self, job: JobId) -> Result<Vec<(OpenQuestion, Millis)>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, run, asked_at FROM questions WHERE job_id = ?1 AND answer IS NULL ORDER BY id",
+        )?;
+        let raws = stmt
+            .query_map([job], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        raws.into_iter()
+            .map(|(id, run, at)| {
+                let run = u64::try_from(run).map_err(|_| StoreError::BadState {
+                    job,
+                    detail: format!("題目 {id} 的執行編號是負的：{run}"),
+                })?;
+                Ok((OpenQuestion { id, run }, at))
+            })
+            .collect()
     }
 }
 
-/// 一列先讀成 `JobRow`（狀態與先後還沒填）加上狀態原文；轉狀態要回自己的錯，不在這裡做。
-fn raw_row(r: &Row) -> rusqlite::Result<(JobRow, String)> {
-    let parent_job: Option<JobId> = r.get(8)?;
-    let parent_step: Option<i64> = r.get(9)?;
-    // 兩欄要同時有值或同時空、格子序號不能是負的；不合就報錯，不當成「沒有父工作」。
-    let parent = match (parent_job, parent_step) {
-        (None, None) => None,
-        (Some(job), Some(step)) => Some((
-            job,
-            usize::try_from(step).map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(9, Type::Integer, Box::new(e))
-            })?,
-        )),
-        _ => {
-            let what = "parent_step（要跟 parent_job 同時有值或同時空）".to_string();
-            return Err(rusqlite::Error::InvalidColumnType(9, what, Type::Null));
+/// 父工作兩欄：要同時有值或同時空、格子序號不能是負的；不合是這一件讀不出來，不當成「沒有父工作」。
+fn parent(
+    id: JobId,
+    job: Option<JobId>,
+    step: Option<i64>,
+) -> Result<Option<(JobId, usize)>, StoreError> {
+    let bad = |detail: String| StoreError::BadState { job: id, detail };
+    match (job, step) {
+        (None, None) => Ok(None),
+        (Some(j), Some(s)) => usize::try_from(s)
+            .map(|s| Some((j, s)))
+            .map_err(|_| bad(format!("parent_step 是負的：{s}"))),
+        _ => Err(bad("parent_job、parent_step 要同時有值或同時空".to_string())),
+    }
+}
+
+/// 一列的原始欄位，還沒驗、還沒轉。欄位名就是 `jobs` 表的欄位名。
+struct RawRow {
+    id: JobId,
+    version: i64,
+    project: String,
+    title: String,
+    fingerprint: String,
+    state: String,
+    not_before: Option<Millis>,
+    waiting_since: Option<Millis>,
+    parent_job: Option<JobId>,
+    parent_step: Option<i64>,
+    moved_from: Option<String>,
+    created_at: Millis,
+    updated_at: Millis,
+}
+
+impl RawRow {
+    fn unreadable(self, error: StoreError) -> Unreadable {
+        Unreadable {
+            id: self.id,
+            version: self.version,
+            project: self.project,
+            title: self.title,
+            fingerprint: self.fingerprint,
+            waiting_since: self.waiting_since,
+            not_before: self.not_before,
+            parent_job: self.parent_job,
+            parent_step: self.parent_step,
+            moved_from: self.moved_from,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            error,
         }
-    };
-    let row = JobRow {
+    }
+}
+
+/// 一列只讀原始欄位；驗與轉在 `readable`，錯的是那一件。
+fn raw_row(r: &Row) -> rusqlite::Result<RawRow> {
+    Ok(RawRow {
         id: r.get(0)?,
         version: r.get(1)?,
         project: r.get(2)?,
         title: r.get(3)?,
         fingerprint: r.get(4)?,
-        job: Job {
-            status: foreman_core::decide::Status::Pending,
-            facts: Default::default(),
-            lists: Default::default(),
-            entries: Default::default(),
-            backs: Default::default(),
-            feedback: Vec::new(),
-            last_run: 0,
-        },
-        waits: Vec::new(),
+        state: r.get(5)?,
         not_before: r.get(6)?,
         waiting_since: r.get(7)?,
-        parent,
+        parent_job: r.get(8)?,
+        parent_step: r.get(9)?,
         moved_from: r.get(10)?,
         created_at: r.get(11)?,
         updated_at: r.get(12)?,
-    };
-    Ok((row, r.get(5)?))
+    })
 }
