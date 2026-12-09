@@ -390,6 +390,60 @@ fn version_section_and_replies_cover_everything() {
     }
 }
 
+/// 等你類別的代號，照畫面規格的順序由上到下，最後加 `other`。
+/// 正本是 now 新版《版面規格》第 8 節的類別表（不在這個 repo）；規格改了先改這裡，再改說明。
+const SPEC_CATEGORIES: [&str; 14] = [
+    "choose",
+    "confirm_direction",
+    "approve_plan",
+    "missing_fact",
+    "mockup",
+    "first_take",
+    "child_cancelled",
+    "failed",
+    "unreadable",
+    "revision",
+    "merge",
+    "report",
+    "by_hand",
+    "other",
+];
+const CATEGORIES: &str = "**`you.kind` 等你的哪一類**";
+
+/// 從某一段開頭那行往下，取第一張表每列第一格（去掉反引號，不含表頭與分隔列）。
+fn first_column_after(doc: &str, start: &str) -> Vec<String> {
+    let mut lines = doc.lines().skip_while(|l| !l.starts_with(start));
+    assert!(lines.next().is_some(), "說明裡找不到「{start}」那一段");
+    lines
+        .skip_while(|l| !l.starts_with('|'))
+        .take_while(|l| l.starts_with('|'))
+        .skip(2)
+        .map(|l| {
+            l.trim_matches('|')
+                .split('|')
+                .next()
+                .unwrap()
+                .trim()
+                .trim_matches('`')
+                .to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn waiting_you_categories_follow_spec_order() {
+    let doc = doc();
+    let codes = first_column_after(&doc, CATEGORIES);
+    assert_eq!(
+        codes, SPEC_CATEGORIES,
+        "等你類別表的代號或順序跟規格第 8 節不一樣"
+    );
+    assert!(
+        doc.contains("`other` 現在只剩一種：`gate_unknown`"),
+        "`other` 的種類要只剩 gate_unknown；規格補了畫面位置的要改成正式類別"
+    );
+}
+
 #[test]
 fn doc_does_not_use_old_board_names() {
     let doc = doc();

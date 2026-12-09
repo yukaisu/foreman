@@ -106,28 +106,34 @@
 
 分組、排序由畫面做：同一組裡怎麼排、依主線分組時怎麼分，都是畫面的事。
 
-**`you.kind` 等你的哪一類**：規格第 8 節九類，照這個順序由上到下排，再加一個 `other`：
+**`you.kind` 等你的哪一類**：規格第 8 節十三類，照這個順序由上到下排，再加一個 `other`（第三欄是「沒處理 AI 就做不下去」）：
 
 | 代號 | 類別 | 擋住 AI |
 |---|---|---|
 | `choose` | 選一個 | 是 |
+| `confirm_direction` | 方向確認 | 是 |
 | `approve_plan` | 核准計畫 | 是 |
+| `missing_fact` | 補資料 | 是 |
 | `mockup` | 看示意圖 | 是 |
 | `first_take` | 看初步看法 | 是 |
+| `child_cancelled` | 子工作被取消 | 是 |
 | `failed` | 失敗了 | 是 |
 | `unreadable` | 讀不出來 | 不知道 |
+| `revision` | 改版報告：只用來排等你組的位置，不會出現在工作的 `you.kind`；資料放整包的 `revisions` | 否 |
 | `merge` | 合併 | 否 |
 | `report` | 看回報 | 否 |
-| `by_hand` | 要你親手做 | 否 |
-| `other` | foreman 有、規格還沒畫面位置的，種類寫在 `you.other` | 看情況 |
+| `by_hand` | 要你親手做（合併後本機沒更新也歸這類） | 否 |
+| `other` | foreman 有、規格沒畫面位置的，種類寫在 `you.other` | 看情況 |
 
-`other` 的種類（規格補上畫面位置後就改成正式類別、這裡拿掉）：`confirm` 方向確認、`missing_fact` 要補一個資料、`child_cancelled` 有子工作被取消、`gate_unknown` 關卡沒標是哪一種。畫面沒有專屬畫法時，列上寫「等你處理」加種類，給〔看摘要〕。
+`other` 現在只剩一種：`gate_unknown` 關卡沒標是哪一種。之後 foreman 再多出規格沒畫的停下原因，也先放這裡。畫面沒有專屬畫法時，列上寫「等你處理」加種類，給〔看摘要〕。
+
+改版報告不是一件工作（沒有主線、進度格、〔晚點提醒〕）：畫面排等你組時，把整包 `revisions` 的每一筆插在讀不出來與合併之間。
 
 ### `you`
 
 | 欄位 | 型別 | 意思 |
 |---|---|---|
-| `kind` | 代號 | 上表那十種之一 |
+| `kind` | 代號 | 上表之一（`revision` 除外） |
 | `blocks_ai` | 真假或 null | 這件事沒處理，AI 是不是做不下去；null＝不知道（讀不出來）。選一個時 AI 程式可能還在、停在那題等，所以這時 `ai.running` 可能同時是 true |
 | `since` | 時間或 null | 從什麼時候開始等你；畫面算「等了多久」 |
 | `asks` | 字串或 null | 它在問什麼（AI 寫）；null 時畫面寫「AI 在等你，按〔看摘要〕」 |
@@ -139,14 +145,15 @@
 
 `detail` 依類別：
 
-| `kind`（或 `other`） | `detail` |
+| `kind` | `detail` |
 |---|---|
 | `choose` | `{questions: [{id, text, options: [{key, text, outcome, recommended}], due}]}`；`outcome` 是選了會怎樣（AI 寫，沒有是 null）、`recommended` 真假；`due` 是 `{at, default, undoable}` 或 null：`at` 時間前不回，`undoable` 為 true 就照 `default`（選項的 `key`）做，false 只提醒、等到使用者回為止 |
 | `failed` | `{how, raw, pr_draft}`；`how` 是 `not_passed`（這一格不過、沒得退）或 `not_finished`（這一格沒做完：逾時、出錯）；`raw` 是原文；`pr_draft` 是 PR 草稿號或 null |
 | `unreadable` | `{raw}`：讀到的錯誤原文 |
-| `missing_fact` | `{fact}`：缺的資料名 |
+| `missing_fact` | `{fact, type, why}`：`fact` 是缺的資料名；`type` 是值的種類 `bool`、`int`、`string`（取步驟表那項資料的種類，字跟 foreman 的一樣）；`why` 是為什麼要問（AI 寫），null 時畫面只寫「要你補一項：<fact>」。問句本身照舊放 `you.asks` |
 | `child_cancelled` | `{count}`：幾件子工作被取消 |
-| `by_hand` | `{items: [{n, text, done}]}`：要他做的清單；單件就一筆 |
+| `by_hand` | `{items: [{n, text, done}], local_update}`：`items` 是要他做的清單，單件就一筆；`local_update` 是合併後本機沒更新時的 `{repo, raw}`（哪個 repo、更新被擋的錯誤原文），這時 `items` 是空陣列，其他時候是 null |
+| `confirm_direction` | null：列上用 `you.asks`；〔方向對…〕（B57）的字看這件工作的 `touches_ui` 挑 |
 | 其他 | null |
 
 ### `ai`
@@ -313,12 +320,12 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `waiting_you`＋`gate`，關卡標看示意圖 | this_week | needs_you | mockup | — | 是 | 第 3 關關卡加種類 | normal |
 | `waiting_you`＋`gate`，關卡標看初步看法 | this_week | needs_you | first_take | — | 是 | 第 3 關關卡加種類 | review |
 | `waiting_you`＋`gate`，關卡標合併 | this_week | needs_you | merge | — | 否 | 第 3 關關卡加種類 | normal |
-| `waiting_you`＋`gate`，關卡標方向確認 | this_week | needs_you | other | confirm | 是 | 第 3 關關卡加種類 | trouble |
+| `waiting_you`＋`gate`，關卡標方向確認 | this_week | needs_you | confirm_direction | — | 是 | 第 3 關關卡加種類 | trouble |
 | `waiting_you`＋`gate`，關卡沒標種類 | this_week | needs_you | other | gate_unknown | 是 | 有 | trouble |
 | `waiting_you`＋`failed` | this_week | failed | failed | — | 是 | 有 | trouble |
 | `waiting_you`＋`broken` | this_week | failed | failed | — | 是 | 有 | trouble |
-| `waiting_you`＋`missing_fact` | this_week | needs_you | other | missing_fact | 是 | 有 | trouble |
-| `waiting_you`＋`child_cancelled` | this_week | needs_you | other | child_cancelled | 是 | 有 | trouble |
+| `waiting_you`＋`missing_fact` | this_week | needs_you | missing_fact | — | 是 | 有 | trouble |
+| `waiting_you`＋`child_cancelled` | this_week | needs_you | child_cancelled | — | 是 | 有 | trouble |
 | `running`，做事的 AI 已經不在 | this_week | ai_gone | — | — | — | 第 1 關工人那件補 | trouble |
 | `ready`、`running`（AI 在） | this_week | working | — | — | — | 有 | normal |
 | `waiting_children` | this_week | working | — | — | — | 有 | normal |
