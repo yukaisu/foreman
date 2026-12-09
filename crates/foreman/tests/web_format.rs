@@ -1,0 +1,340 @@
+//! 守 `web/format/README.md`（畫面與後端之間的資料格式）跟 foreman 內部的種類名、`web/fixtures/` 的假資料對得上。
+//!
+//! 邊界：只查說明、假資料、foreman 種類名三者對得上——對照表第一欄寫到每種狀態與停下原因、
+//! 「做不了」那節寫到每種拒絕原因、七份情境檔都在而且讀得成、對照表每一列在它寫的情境檔裡至少有一件對得上、
+//! `act-replies` 每種回應都有。
+//! 保護不到：每個欄位的型別與必填（之後的假資料檢查做）；後端真的照表產資料（後端還沒寫）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use foreman_core::decide::{Refusal, Status, Why};
+use serde_json::Value;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+const SCENARIOS: [&str; 7] = [
+    "normal",
+    "planning",
+    "review",
+    "trouble",
+    "act-replies",
+    "unpaired",
+    "offline",
+];
+const TABLE: &str = "## foreman 的情況對到哪";
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn doc() -> String {
+    std::fs::read_to_string(repo().join("web/format/README.md")).unwrap()
+}
+
+fn fixture(name: &str) -> Value {
+    let path = repo().join(format!("web/fixtures/{name}.json"));
+    let text =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("讀不到 {}：{e}", path.display()));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{name}.json 不是合格的 JSON：{e}"))
+}
+
+/// 從標題那一行取到下一個同級或更高一級的標題前。
+fn section(doc: &str, heading: &str) -> String {
+    let level = heading.chars().take_while(|c| *c == '#').count();
+    let mut lines = doc.lines().skip_while(|l| l.trim_end() != heading);
+    assert!(lines.next().is_some(), "說明裡找不到「{heading}」這一節");
+    let mut out = String::new();
+    for line in lines {
+        let hashes = line.chars().take_while(|c| *c == '#').count();
+        if hashes > 0 && hashes <= level && line.chars().nth(hashes) == Some(' ') {
+            break;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+/// 對照表的每一列（不含表頭與分隔列），每列 8 格。
+fn table_rows() -> Vec<Vec<String>> {
+    let rows: Vec<Vec<String>> = section(&doc(), TABLE)
+        .lines()
+        .filter(|l| l.starts_with('|'))
+        .skip(2)
+        .map(|l| {
+            l.trim()
+                .trim_matches('|')
+                .split('|')
+                .map(|c| c.trim().to_string())
+                .collect()
+        })
+        .collect();
+    assert!(!rows.is_empty(), "「{TABLE}」那節解析不到任何列");
+    for row in &rows {
+        assert_eq!(row.len(), 8, "對照表這一列不是 8 格：{row:?}");
+    }
+    rows
+}
+
+/// foreman 每種狀態各一件。`match` 列舉全部：foreman 多一種狀態這裡編不過，回來補對照表。
+fn every_status() -> Vec<Status> {
+    let all = vec![
+        Status::Pending,
+        Status::Ready { step: 0 },
+        Status::Running { step: 0, run: 1 },
+        Status::WaitingYou {
+            step: 0,
+            run: 1,
+            why: Why::Gate,
+        },
+        Status::WaitingChildren { step: 0, run: 1 },
+        Status::Done,
+        Status::Cancelled,
+    ];
+    let seen: BTreeSet<usize> = all
+        .iter()
+        .map(|s| match s {
+            Status::Pending => 0,
+            Status::Ready { .. } => 1,
+            Status::Running { .. } => 2,
+            Status::WaitingYou { .. } => 3,
+            Status::WaitingChildren { .. } => 4,
+            Status::Done => 5,
+            Status::Cancelled => 6,
+        })
+        .collect();
+    assert_eq!(seen.len(), 7, "每種狀態要各一件");
+    all
+}
+
+/// foreman 每種停下原因各一件，同上。
+fn every_why() -> Vec<Why> {
+    let all = vec![
+        Why::Gate,
+        Why::Failed {
+            reason: String::new(),
+        },
+        Why::Broken {
+            reason: String::new(),
+        },
+        Why::MissingFact {
+            fact: String::new(),
+        },
+        Why::ChildCancelled { count: 1 },
+    ];
+    let seen: BTreeSet<usize> = all
+        .iter()
+        .map(|w| match w {
+            Why::Gate => 0,
+            Why::Failed { .. } => 1,
+            Why::Broken { .. } => 2,
+            Why::MissingFact { .. } => 3,
+            Why::ChildCancelled { .. } => 4,
+        })
+        .collect();
+    assert_eq!(seen.len(), 5, "每種停下原因要各一件");
+    all
+}
+
+/// 資料檔裡存的種類名（`{"kind": "waiting_you", …}` 的那個字）。
+fn kind_name(value: Value) -> String {
+    value["kind"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn table_names_every_status_and_why() {
+    let first: String = table_rows()
+        .iter()
+        .map(|r| r[0].clone())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut names: Vec<String> = every_status()
+        .iter()
+        .map(|s| kind_name(serde_json::to_value(s).unwrap()))
+        .collect();
+    names.extend(
+        every_why()
+            .iter()
+            .map(|w| kind_name(serde_json::to_value(w).unwrap())),
+    );
+    let missing: Vec<&String> = names
+        .iter()
+        .filter(|n| !first.contains(&format!("`{n}`")))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "對照表第一欄沒寫到這幾種 foreman 狀態或停下原因：{missing:?}"
+    );
+}
+
+/// foreman 每種拒絕原因的名字。`match` 列舉全部：多一種這裡編不過，回來補「做不了」那節。
+fn refusal_name(r: &Refusal) -> &'static str {
+    match r {
+        Refusal::Finished => "Finished",
+        Refusal::NotNow => "NotNow",
+        Refusal::StaleRun { .. } => "StaleRun",
+        Refusal::WrongFact { .. } => "WrongFact",
+        Refusal::BadGiven { .. } => "BadGiven",
+        Refusal::TableBroken { .. } => "TableBroken",
+    }
+}
+
+#[test]
+fn refused_section_names_every_refusal() {
+    let detail = || String::new();
+    let all = [
+        Refusal::Finished,
+        Refusal::NotNow,
+        Refusal::StaleRun { current: 2, got: 1 },
+        Refusal::WrongFact { detail: detail() },
+        Refusal::BadGiven { detail: detail() },
+        Refusal::TableBroken { detail: detail() },
+    ];
+    let names: BTreeSet<&str> = all.iter().map(refusal_name).collect();
+    assert_eq!(names.len(), 6, "每種拒絕原因要各一件");
+    let refused = section(&doc(), "### 做不了");
+    let missing: Vec<&&str> = names
+        .iter()
+        .filter(|n| !refused.contains(&format!("`{n}`")))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "「做不了」那節沒寫到這幾種 foreman 拒絕原因：{missing:?}"
+    );
+}
+
+#[test]
+fn every_scenario_file_is_there_and_readable() {
+    let on_disk: BTreeSet<String> = std::fs::read_dir(repo().join("web/fixtures"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    let expected: BTreeSet<String> = SCENARIOS.iter().map(|s| format!("{s}.json")).collect();
+    assert_eq!(on_disk, expected, "web/fixtures/ 的檔要剛好是七份情境");
+    for name in SCENARIOS {
+        let f = fixture(name);
+        assert_eq!(f["format"], 1, "{name}.json 的 format 要是 1");
+        assert_eq!(f["scenario"], name, "{name}.json 的 scenario 要跟檔名一樣");
+        assert_eq!(
+            f["snapshot"]["format"], 1,
+            "{name}.json 那包資料的 format 要是 1"
+        );
+        assert!(
+            f["snapshot"]["jobs"].is_array(),
+            "{name}.json 沒有 jobs 陣列"
+        );
+    }
+    for row in table_rows() {
+        assert!(
+            SCENARIOS.contains(&row[7].as_str()),
+            "對照表寫的情境檔「{}」不在 web/fixtures/：{row:?}",
+            row[7]
+        );
+    }
+}
+
+/// 一格對不對得上：`*` 什麼都對；`—` 要是沒有或 null；其他要等於那個字。
+fn cell_matches(cell: &str, value: Option<&Value>) -> bool {
+    match cell {
+        "*" => true,
+        "—" => value.is_none_or(Value::is_null),
+        _ => value.and_then(Value::as_str) == Some(cell),
+    }
+}
+
+/// 「擋 AI」那格：是、否、null 對 `you.blocks_ai`；`*`、`—` 同 `cell_matches`。
+fn blocks_matches(cell: &str, value: Option<&Value>) -> bool {
+    match cell {
+        "是" => value == Some(&Value::Bool(true)),
+        "否" => value == Some(&Value::Bool(false)),
+        "null" => value == Some(&Value::Null),
+        "*" | "—" => cell_matches(cell, value),
+        other => panic!("對照表「擋 AI」那格不認得：{other}"),
+    }
+}
+
+fn row_matches(row: &[String], job: &Value) -> bool {
+    let you = job.get("you").filter(|y| y.is_object());
+    let in_you = |key: &str| you.and_then(|y| y.get(key));
+    cell_matches(&row[1], job.get("place"))
+        && cell_matches(&row[2], job.get("state"))
+        && cell_matches(&row[3], in_you("kind"))
+        && cell_matches(&row[4], in_you("other"))
+        && blocks_matches(&row[5], in_you("blocks_ai"))
+}
+
+#[test]
+fn every_table_row_has_a_job_in_its_scenario() {
+    let mut missing = Vec::new();
+    for row in table_rows() {
+        let f = fixture(&row[7]);
+        let jobs = f["snapshot"]["jobs"].as_array().unwrap();
+        if !jobs.iter().any(|j| row_matches(&row, j)) {
+            missing.push(format!("{}（{}.json）", row[0], row[7]));
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "對照表這幾列在它寫的情境檔裡找不到對得上的工作：{missing:?}"
+    );
+}
+
+#[test]
+fn version_section_and_replies_cover_everything() {
+    let version = section(&doc(), "## 版本號");
+    for field in [
+        "ai.last_output_at",
+        "ai.doing",
+        "ai.running",
+        "snooze",
+        "seen_at",
+    ] {
+        assert!(
+            version.contains(&format!("`{field}`")),
+            "「版本號」那節沒寫到不讓版本號加一的 {field}"
+        );
+    }
+
+    let f = fixture("act-replies");
+    let replies: Vec<&Value> = f["replies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| &r["reply"])
+        .collect();
+    assert!(
+        replies.iter().any(|r| r["ok"] == true),
+        "act-replies 沒有成功的回應"
+    );
+    let errors: BTreeSet<&str> = replies.iter().filter_map(|r| r["error"].as_str()).collect();
+    let reasons: BTreeSet<&str> = replies
+        .iter()
+        .filter(|r| r["error"] == "refused")
+        .filter_map(|r| r["reason"].as_str())
+        .collect();
+    for error in ["stale", "not_paired", "refused", "server"] {
+        assert!(errors.contains(error), "act-replies 沒有 {error} 的回應");
+    }
+    for reason in [
+        "not_now",
+        "finished",
+        "in_progress",
+        "buttons_off",
+        "failed",
+    ] {
+        assert!(
+            reasons.contains(reason),
+            "act-replies 沒有做不了、原因 {reason} 的回應"
+        );
+    }
+}
+
+#[test]
+fn doc_does_not_use_old_board_names() {
+    let doc = doc();
+    for old in ["next.rows", "main.body", "/api/act", "grant_plan"] {
+        assert!(
+            !doc.contains(old),
+            "說明裡出現舊看板的名字 {old}：改用這份格式自己的欄位名"
+        );
+    }
+}
