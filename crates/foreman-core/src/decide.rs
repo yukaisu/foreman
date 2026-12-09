@@ -18,11 +18,14 @@
 //! - 已經被判成沒做完之後才到的「過」，一律拒絕（編號已經換了），不回頭補認。
 
 use crate::table::{Body, FactSource, Op, Step, Table, Value};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// 一件工作。全是普通資料，不指回步驟表，整份能存起來；格子一律用序號（從 0 算）。
 /// 時間不在這裡：歷史每一筆的時間由存的那一方加。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 欄位名與種類名就是資料檔裡的寫法，改名等於改資料檔結構（`tests/state_format.rs` 釘著）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Job {
     pub status: Status,
     /// 條件用的資料：開工作時給的，加上程式格子算出來的、你補的。
@@ -40,7 +43,8 @@ pub struct Job {
 }
 
 /// 七種狀態。帶 `run` 的三種，回報與你的回答都要帶同一個編號才收。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Status {
     /// 開好了，還沒輪到。
     Pending,
@@ -59,7 +63,8 @@ pub enum Status {
 }
 
 /// 停下等你的五種原因，各自能做的事不同。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Why {
     /// 表裡安排的關卡。能做：核准、退回。
     Gate,
@@ -74,7 +79,8 @@ pub enum Why {
 }
 
 /// 一件子工作：走哪份表、一句標題、開工作時給的資料。表名與資料對不對這裡不驗（這裡只有自己這份表）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ChildSpec {
     pub table: String,
     pub title: String,
@@ -82,7 +88,8 @@ pub struct ChildSpec {
 }
 
 /// 一筆退回原因。給退回路上的每一格看，走過提出它的那一格（`from`）才丟掉。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Feedback {
     pub from: usize,
     pub reason: String,

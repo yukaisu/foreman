@@ -91,7 +91,8 @@ pub enum Op {
     Le,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
 pub enum Value {
     Bool(bool),
     Int(i64),
