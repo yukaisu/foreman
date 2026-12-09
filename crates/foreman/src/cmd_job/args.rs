@@ -1,7 +1,7 @@
 //! 讀 `foreman job …` 的參數。不用現成的參數套件：它的錯誤訊息是英文、改不成中文。
 //!
-//! 規矩：旗標放在哪個位置都可以；每個旗標後面接一個值（`--seen 3`）；`--given` 可以給好幾次，
-//! 其他旗標給兩次算打錯。打錯回一句中文，由呼叫的一方印用法、結束碼 2。
+//! 規矩：旗標放在哪個位置都可以；除了 `--now`，每個旗標後面接一個值（`--seen 3`）；`--now` 不接值，
+//! 寫成 `--now=…` 算打錯；`--given` 可以給好幾次，其他旗標給兩次算打錯。打錯回一句中文，由呼叫的一方印用法、結束碼 2。
 
 use crate::store::{JobId, Words};
 use std::ffi::OsString;
@@ -11,13 +11,7 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cmd {
     New {
-        table: PathBuf,
-        project: String,
-        title: String,
-        /// `--given 名字=值`，照給的順序；值還沒照表轉型別。
-        given: Vec<(String, String)>,
-        /// `--stream <主線>`；還沒擋空白（交給開工作那一層的 `Words`）。
-        stream: Option<String>,
+        cmd: NewCmd,
         db: Option<PathBuf>,
     },
     Start {
@@ -53,6 +47,22 @@ pub enum Cmd {
     },
 }
 
+/// `job new` 讀好的參數。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewCmd {
+    pub table: PathBuf,
+    pub project: String,
+    pub title: String,
+    /// `--given 名字=值`，照給的順序；值還沒照表轉型別。
+    pub given: Vec<(String, String)>,
+    /// `--stream <主線>`；還沒擋空白（交給開工作那一層的 `Words`）。
+    pub stream: Option<String>,
+    /// `--moved-from <舊線代號>`；還沒擋空白（同 `stream`）。
+    pub moved_from: Option<String>,
+    /// 有給 `--now`：開好直接放本週並開始。
+    pub now: bool,
+}
+
 /// 讀到的旗標與位置參數，還沒分是哪個指令。
 #[derive(Default)]
 struct Raw {
@@ -64,12 +74,19 @@ struct Raw {
     stream: Option<String>,
     reason: Option<String>,
     note: Option<String>,
+    moved_from: Option<String>,
+    /// `--now` 給了沒（不接值）。
+    now: Option<()>,
     given: Vec<String>,
     /// 給了哪些旗標，照順序；拿來查這個指令收不收。
     flags: Vec<String>,
 }
 
-const FLAGS: [&str; 8] = [
+/// 不接值的旗標。
+const SWITCHES: [&str; 1] = ["--now"];
+
+/// 後面接一個值的旗標。
+const FLAGS: [&str; 9] = [
     "--db",
     "--project",
     "--title",
@@ -78,6 +95,7 @@ const FLAGS: [&str; 8] = [
     "--stream",
     "--reason",
     "--note",
+    "--moved-from",
 ];
 
 /// `args` 是 `job` 後面的參數（不含 `job` 本身）。
@@ -89,7 +107,15 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
     let sub = raw.positional.remove(0).to_string_lossy().into_owned();
     // 多給的旗標當打錯：默默丟掉的話，帶錯旗標的人以為生效了。
     let takes: &[&str] = match sub.as_str() {
-        "new" => &["--db", "--project", "--title", "--given", "--stream"],
+        "new" => &[
+            "--db",
+            "--project",
+            "--title",
+            "--given",
+            "--stream",
+            "--moved-from",
+            "--now",
+        ],
         "start" | "approve" => &["--db", "--seen"],
         "reject" => &["--db", "--seen", "--note"],
         "drop" => &["--db", "--seen", "--reason"],
@@ -115,11 +141,15 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                 given.push((name.to_string(), value.to_string()));
             }
             Ok(Cmd::New {
-                table: PathBuf::from(table),
-                project: raw.project.ok_or("job new 要給 --project <專案>")?,
-                title: raw.title.ok_or("job new 要給 --title <標題>")?,
-                given,
-                stream: raw.stream,
+                cmd: NewCmd {
+                    table: PathBuf::from(table),
+                    project: raw.project.ok_or("job new 要給 --project <專案>")?,
+                    title: raw.title.ok_or("job new 要給 --title <標題>")?,
+                    given,
+                    stream: raw.stream,
+                    moved_from: raw.moved_from,
+                    now: raw.now.is_some(),
+                },
                 db: raw.db.map(PathBuf::from),
             })
         }
@@ -191,9 +221,18 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             continue;
         }
         let flag = text.into_owned();
+        // 不接值的旗標先認：它不在 FLAGS 裡，放後面會被說成不認得。
+        if SWITCHES.contains(&flag.as_str()) {
+            raw.flags.push(flag.clone());
+            once(&mut raw.now, ()).ok_or_else(|| format!("{flag} 給了兩次"))?;
+            continue;
+        }
         // 先認旗標名、再吃值：不然 `--help` 會被說成「後面要接一個值」，指錯方向。
         if !FLAGS.contains(&flag.as_str()) {
             return Err(match flag.split_once('=') {
+                Some((name, _)) if SWITCHES.contains(&name) => {
+                    format!("{name} 不接值，只寫 {name}")
+                }
                 Some((name, value)) if FLAGS.contains(&name) => {
                     let value = super::shell_word(value);
                     format!("{flag}：旗標跟值之間用空白隔開，寫成 {name} {value}")
@@ -217,6 +256,7 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             "--stream" => once(&mut raw.stream, lossy()).ok_or_else(twice)?,
             "--reason" => once(&mut raw.reason, lossy()).ok_or_else(twice)?,
             "--note" => once(&mut raw.note, lossy()).ok_or_else(twice)?,
+            "--moved-from" => once(&mut raw.moved_from, lossy()).ok_or_else(twice)?,
             "--given" => raw.given.push(lossy()),
             _ => return Err(format!("不認得 {flag}")),
         }
