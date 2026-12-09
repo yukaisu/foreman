@@ -2,10 +2,12 @@ use std::process::ExitCode;
 
 const USAGE: &str = "用法：
   foreman table check <步驟表.toml>   查一份步驟表合不合格，合格就列出每一格
-  foreman job new <步驟表.toml> --project <專案> --title <標題> [--given 名字=值]…
+  foreman job new <步驟表.toml> --project <專案> --title <標題> [--stream <主線>] [--given 名字=值]…
                                       開一件工作；開出來停著，還沒決定哪週做
   foreman job start <編號> --seen <版本號>
                                       叫工作開始走（不在本週先移到本週）；版本號照 job show 印的抄
+  foreman job drop <編號> --seen <版本號> --reason <原因>
+                                      放棄這件工作，一定要寫原因
   foreman job show <編號>             看工作放在哪、停在哪、每一步的經過
   foreman worker <執行資料夾>          照資料夾裡的派工單叫 AI 做一格，結果寫回同一個資料夾
   foreman fake-ai                      測試用的假 AI：照輸入裡 fake: 開頭的行演

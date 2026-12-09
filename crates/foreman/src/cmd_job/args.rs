@@ -16,11 +16,20 @@ pub enum Cmd {
         title: String,
         /// `--given 名字=值`，照給的順序；值還沒照表轉型別。
         given: Vec<(String, String)>,
+        /// `--stream <主線>`；還沒擋空白（交給開工作那一層的 `Words`）。
+        stream: Option<String>,
         db: Option<PathBuf>,
     },
     Start {
         job: JobId,
         seen: i64,
+        db: Option<PathBuf>,
+    },
+    Drop {
+        job: JobId,
+        seen: i64,
+        /// 還沒擋空白（交給 `Words`）。
+        reason: String,
         db: Option<PathBuf>,
     },
     Show {
@@ -37,24 +46,35 @@ struct Raw {
     project: Option<String>,
     title: Option<String>,
     seen: Option<String>,
+    stream: Option<String>,
+    reason: Option<String>,
     given: Vec<String>,
     /// 給了哪些旗標，照順序；拿來查這個指令收不收。
     flags: Vec<String>,
 }
 
-const FLAGS: [&str; 5] = ["--db", "--project", "--title", "--seen", "--given"];
+const FLAGS: [&str; 7] = [
+    "--db",
+    "--project",
+    "--title",
+    "--seen",
+    "--given",
+    "--stream",
+    "--reason",
+];
 
 /// `args` 是 `job` 後面的參數（不含 `job` 本身）。
 pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
     let mut raw = read_flags(args)?;
     if raw.positional.is_empty() {
-        return Err("job 後面要接 new、start 或 show".to_string());
+        return Err("job 後面要接 new、start、drop 或 show".to_string());
     }
     let sub = raw.positional.remove(0).to_string_lossy().into_owned();
     // 多給的旗標當打錯：默默丟掉的話，帶錯旗標的人以為生效了。
     let takes: &[&str] = match sub.as_str() {
-        "new" => &["--db", "--project", "--title", "--given"],
+        "new" => &["--db", "--project", "--title", "--given", "--stream"],
         "start" => &["--db", "--seen"],
+        "drop" => &["--db", "--seen", "--reason"],
         "show" => &["--db"],
         other => return Err(format!("job 底下沒有「{other}」這個指令")),
     };
@@ -81,21 +101,24 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                 project: raw.project.ok_or("job new 要給 --project <專案>")?,
                 title: raw.title.ok_or("job new 要給 --title <標題>")?,
                 given,
+                stream: raw.stream,
                 db: raw.db.map(PathBuf::from),
             })
         }
         "start" => {
             let [job] = take(raw.positional, "job start 後面要接工作編號")?;
-            let seen = raw
-                .seen
-                .ok_or("job start 要給 --seen <你看到的版本號>（job show 印的「第幾版」）")?;
             Ok(Cmd::Start {
                 job: job_id(&job)?,
-                seen: seen
-                    .parse::<i64>()
-                    .ok()
-                    .filter(|n| *n > 0)
-                    .ok_or(format!("--seen 要是正整數，收到「{seen}」"))?,
+                seen: seen(raw.seen, "job start")?,
+                db: raw.db.map(PathBuf::from),
+            })
+        }
+        "drop" => {
+            let [job] = take(raw.positional, "job drop 後面要接工作編號")?;
+            Ok(Cmd::Drop {
+                job: job_id(&job)?,
+                seen: seen(raw.seen, "job drop")?,
+                reason: raw.reason.ok_or("job drop 要給 --reason <為什麼不做了>")?,
                 db: raw.db.map(PathBuf::from),
             })
         }
@@ -143,11 +166,24 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             "--project" => once(&mut raw.project, lossy()).ok_or_else(twice)?,
             "--title" => once(&mut raw.title, lossy()).ok_or_else(twice)?,
             "--seen" => once(&mut raw.seen, lossy()).ok_or_else(twice)?,
+            "--stream" => once(&mut raw.stream, lossy()).ok_or_else(twice)?,
+            "--reason" => once(&mut raw.reason, lossy()).ok_or_else(twice)?,
             "--given" => raw.given.push(lossy()),
             _ => return Err(format!("不認得 {flag}")),
         }
     }
     Ok(raw)
+}
+
+/// `--seen`：要有、要是正整數。`sub` 是哪個指令，寫進錯誤訊息。
+fn seen(raw: Option<String>, sub: &str) -> Result<i64, String> {
+    let seen = raw.ok_or(format!(
+        "{sub} 要給 --seen <你看到的版本號>（job show 印的「第幾版」）"
+    ))?;
+    seen.parse::<i64>()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or(format!("--seen 要是正整數，收到「{seen}」"))
 }
 
 /// 放進還空著的格子；已經有值回 `None`。

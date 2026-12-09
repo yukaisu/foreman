@@ -55,6 +55,8 @@ pub struct NewJob {
     pub moved_from: Option<String>,
     /// 開出來放哪：使用者明說要做的直接本週並開始，其他還沒決定。
     pub opening: Opening,
+    /// 主線；沒有是 `None`。
+    pub stream: Option<Words>,
 }
 
 /// 開工作時放哪。
@@ -129,6 +131,22 @@ pub struct MoveAct {
     pub actor: Actor,
 }
 
+/// 改工作的標題或主線。不動狀態、去處；做完、放棄了的也改得了。改成跟現在一樣的不收。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Edit {
+    Title(Words),
+    /// `None` 是拿掉主線。
+    Stream(Option<Words>),
+}
+
+/// 一次「改這件工作的標題或主線」。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditAct {
+    pub job: JobId,
+    pub edit: Edit,
+    pub actor: Actor,
+}
+
 /// 讀回來的一件工作。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobRow {
@@ -156,7 +174,7 @@ pub struct JobRow {
     pub created_at: Millis,
     /// 版本號最後一次加一的時間（畫面的 `changed_at` 從這裡來）。
     pub updated_at: Millis,
-    /// 主線名；寫它的動作在之後那條，現在都是 `None`。
+    /// 主線名；沒有是 `None`。
     pub stream: Option<String>,
     /// 放棄原因；只有放棄的才有。升級前就取消的、關卡退回變取消的沒有。
     pub dropped_reason: Option<String>,

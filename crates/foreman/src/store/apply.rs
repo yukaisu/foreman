@@ -1,5 +1,6 @@
 //! 一件事發生時的寫入：讀出工作、照凍結的步驟表算、連走到要等外面、比對版本號、一次寫進去。
 //! 改去處、按〔開始〕、放棄、併進（`move_job`）也在這裡，走同一個比版本號的 `write`。
+//! 改標題、主線（`edit_job`）也走同一個 `write`；改成跟現在一樣的不收（`tests/store_edit.rs` 測試 3 守）。
 //!
 //! 只收 `writer.rs` 開好的連線，自己不開（`tests/store_single_writer.rs` 守）。
 //!
@@ -30,7 +31,9 @@
 //!   現在是 `walk` 與 `plan_move` 移出本週那處；連走的 `walk_on` 只從該走下一格走，不會收尾。
 //!   收尾改到 0 列不算錯：升級補列之前就結束的舊工作、有人手改過資料檔都會這樣。
 
-use super::{Act, Actor, Applied, BLANK, EffectId, JobId, Millis, Move, MoveAct, StoreError};
+use super::{
+    Act, Actor, Applied, BLANK, Edit, EditAct, EffectId, JobId, Millis, Move, MoveAct, StoreError,
+};
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
 use foreman_core::place::{self, Place};
 use foreman_core::snapshot;
@@ -46,10 +49,13 @@ struct Loaded {
     place: Place,
     place_since: Millis,
     started: bool,
+    title: String,
+    stream: Option<String>,
 }
 
 /// 這次要寫進工作那一列的東西。`state` 是 `None` 表示狀態沒變（只改去處、只記按過開始），
-/// 這時 `state` 與 `waiting_since` 原封不動。`dropped_reason`、`merged_into` 是 `None` 表示不改。
+/// 這時 `state` 與 `waiting_since` 原封不動。`dropped_reason`、`merged_into`、`title` 是 `None` 表示不改；
+/// `stream` 外層 `None` 不改，`Some(None)` 是改成沒有主線。
 struct Change {
     state: Option<Job>,
     place: Place,
@@ -57,6 +63,8 @@ struct Change {
     started: bool,
     dropped_reason: Option<String>,
     merged_into: Option<JobId>,
+    title: Option<String>,
+    stream: Option<Option<String>>,
     notes: Vec<Note>,
     effects: Vec<Effect>,
     /// 這次要收尾的那一次執行；沒有就是 `None`。
@@ -101,6 +109,8 @@ pub(super) fn apply(conn: &mut Connection, now: Millis, act: &Act) -> Result<App
             started: row.started,
             dropped_reason: None,
             merged_into: None,
+            title: None,
+            stream: None,
             notes: d.notes,
             effects: d.effects,
             close,
@@ -119,6 +129,58 @@ pub(super) fn move_job(
     let row = load(&tx, act.job)?;
     let computed = plan_move(&tx, now, &row, &act.mv);
     commit(tx, now, act.job, act.actor, &row, computed)
+}
+
+/// 改標題、主線。跟 `move_job` 一樣：讀出 → 算 → 比版本號 → 寫，一筆交易；狀態讀不回來的在 `commit` 回 `BadState`。
+pub(super) fn edit_job(
+    conn: &mut Connection,
+    now: Millis,
+    act: &EditAct,
+) -> Result<Applied, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let row = load(&tx, act.job)?;
+    let computed = plan_edit(&row, &act.edit);
+    commit(tx, now, act.job, act.actor, &row, computed)
+}
+
+/// 改成跟現在一樣的不收（白白加版本號會讓別人的畫面過期）。不讀表、不看狀態：做完、放棄了的都改得了。
+fn plan_edit(row: &Loaded, edit: &Edit) -> Result<Change, StoreError> {
+    let (title, stream, note) = match edit {
+        Edit::Title(to) => {
+            if to.as_str() == row.title {
+                return Err(StoreError::Refused(Refusal::NotNow));
+            }
+            let note = Note::Retitled {
+                from: row.title.clone(),
+                to: to.as_str().to_string(),
+            };
+            (Some(to.as_str().to_string()), None, note)
+        }
+        Edit::Stream(to) => {
+            let to = to.as_ref().map(|w| w.as_str().to_string());
+            if to == row.stream {
+                return Err(StoreError::Refused(Refusal::NotNow));
+            }
+            let note = Note::StreamChanged {
+                from: row.stream.clone(),
+                to: to.clone(),
+            };
+            (None, Some(to), note)
+        }
+    };
+    Ok(Change {
+        state: None,
+        place: row.place,
+        place_since: row.place_since,
+        started: row.started,
+        dropped_reason: None,
+        merged_into: None,
+        title,
+        stream,
+        notes: vec![note],
+        effects: Vec::new(),
+        close: None,
+    })
 }
 
 /// 算好的結果比版本號、寫入、提交。照表不收又帶舊版本號時先回 `Stale`。
@@ -160,21 +222,27 @@ fn commit(
 fn load(tx: &Transaction, id: JobId) -> Result<Loaded, StoreError> {
     let row = tx
         .query_row(
-            "SELECT version, fingerprint, state, place, place_since, started FROM jobs WHERE id = ?1",
+            "SELECT version, fingerprint, state, place, place_since, started, title, stream \
+             FROM jobs WHERE id = ?1",
             [id],
             |r| {
                 Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, i64>(4)?,
-                    r.get::<_, i64>(5)?,
+                    (
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ),
+                    (
+                        r.get::<_, String>(3)?,
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, i64>(5)?,
+                    ),
+                    (r.get::<_, String>(6)?, r.get::<_, Option<String>>(7)?),
                 ))
             },
         )
         .optional()?;
-    let (version, fingerprint, state, place, place_since, started) =
+    let ((version, fingerprint, state), (place, place_since, started), (title, stream)) =
         row.ok_or(StoreError::NoSuchJob(id))?;
     Ok(Loaded {
         id,
@@ -184,6 +252,8 @@ fn load(tx: &Transaction, id: JobId) -> Result<Loaded, StoreError> {
         place: parse_place(&place)?,
         place_since,
         started: started == 1,
+        title,
+        stream,
     })
 }
 
@@ -344,6 +414,8 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<C
                 started: false,
                 dropped_reason: None,
                 merged_into: None,
+                title: None,
+                stream: None,
                 notes: Vec::new(),
                 effects: Vec::new(),
                 close: None,
@@ -371,6 +443,8 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<C
                 started: true,
                 dropped_reason: None,
                 merged_into: None,
+                title: None,
+                stream: None,
                 notes: vec![Note::StartPressed],
                 effects: Vec::new(),
                 // 開始只從等開始、被停掉、該走下一格走，都沒有還沒結束的執行。
@@ -435,6 +509,8 @@ fn drop_change(
         started: false,
         dropped_reason: Some(reason),
         merged_into,
+        title: None,
+        stream: None,
         notes,
         effects: d.effects,
         close,
@@ -490,7 +566,8 @@ fn write(
         .map_err(json_error)?;
     // 停下等你那次寫入寫上時間；每次停下都換新的執行編號，沒有「同一次等待被再寫一次」，所以不留保留原值那一支。
     // 狀態沒變（只改去處、只記按過開始）就不碰 state 與 waiting_since。
-    // 原因、被併進哪件跟狀態同一句寫進去；沒給的原樣留著。
+    // 原因、被併進哪件、標題、主線跟狀態同一句寫進去；沒給的原樣留著。
+    // 主線可以改成沒有，所以不用 coalesce，另帶一個「要不要改」（bool 綁成 0／1）。
     let waiting_since = c
         .state
         .as_ref()
@@ -499,7 +576,8 @@ fn write(
         "UPDATE jobs SET state = coalesce(?1, state), \
          waiting_since = CASE WHEN ?1 IS NULL THEN waiting_since ELSE ?2 END, \
          place = ?3, place_since = ?4, started = ?5, version = version + 1, updated_at = ?6, \
-         dropped_reason = coalesce(?9, dropped_reason), merged_into = coalesce(?10, merged_into) \
+         dropped_reason = coalesce(?9, dropped_reason), merged_into = coalesce(?10, merged_into), \
+         title = coalesce(?11, title), stream = CASE WHEN ?12 THEN ?13 ELSE stream END \
          WHERE id = ?7 AND version = ?8",
         params![
             state,
@@ -511,7 +589,10 @@ fn write(
             job,
             expected,
             c.dropped_reason,
-            c.merged_into
+            c.merged_into,
+            c.title,
+            c.stream.is_some(),
+            c.stream.flatten()
         ],
     )?;
     if changed != 1 {

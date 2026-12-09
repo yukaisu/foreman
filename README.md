@@ -70,15 +70,15 @@ cargo run -q --locked -p foreman -- table check examples/tables/code-change.toml
 
 ## 用指令操作工作
 
-用 `job` 底下的三個指令開一件工作、叫它開始、看它現在停在哪與每一步的經過。下面用示範表走一遍，資料檔放在 `/tmp`，不碰你平常用的那一份。在 repo 根目錄：
+用 `job` 底下的四個指令開一件工作、叫它開始、看它現在停在哪與每一步的經過、不做了就放棄。下面用示範表走一遍，資料檔放在 `/tmp`，不碰你平常用的那一份。在 repo 根目錄：
 
 ```
 DB=/tmp/foreman-demo.db
 rm -f "$DB" "$DB".lock "$DB"-wal "$DB"-shm
-cargo run -q --locked -p foreman -- job new examples/tables/demo-gates.toml --project foreman --title "試走一件" --given extra=false --db "$DB"
+cargo run -q --locked -p foreman -- job new examples/tables/demo-gates.toml --project foreman --title "試走一件" --stream 示範 --given extra=false --db "$DB"
 ```
 
-應該看到 `開好了：工作 1「試走一件」，還沒決定哪週做、還沒開始（第 1 版）。`，同一行後半是照抄的開始指令。程式印的指令開頭是 `foreman`；在 repo 裡沒裝執行檔時，把開頭的 `foreman` 換成 `cargo run -q --locked -p foreman --`。開出來的工作停著：還沒決定哪週做，要按開始才會動。表裡宣告成開工作時給的資料，每一個都要用 `--given 名字=值` 給，少給、多給、型別不對都不開（結束碼 1）。
+應該看到 `開好了：工作 1「試走一件」，還沒決定哪週做、還沒開始（第 1 版）。`，同一行後半是照抄的開始指令。程式印的指令開頭是 `foreman`；在 repo 裡沒裝執行檔時，把開頭的 `foreman` 換成 `cargo run -q --locked -p foreman --`。開出來的工作停著：還沒決定哪週做，要按開始才會動。`--stream` 是這件工作歸在哪條主線底下（例如「找書」），畫面拿來分組；可以不給，給了不能是空白。表裡宣告成開工作時給的資料，每一個都要用 `--given 名字=值` 給，少給、多給、型別不對都不開（結束碼 1）。
 
 ```
 cargo run -q --locked -p foreman -- job start 1 --seen 1 --db "$DB"
@@ -92,7 +92,15 @@ cargo run -q --locked -p foreman -- job start 1 --seen 1 --db "$DB"
 cargo run -q --locked -p foreman -- job show 1 --db "$DB"
 ```
 
-第一行是 `工作 1「試走一件」：本週，停在第 1 格 look「先看一下」等你：關卡（第 3 版）`，接著是專案、步驟表、開了多久、開工作時給的資料，最後是歷史：每一筆一行，寫多久前、誰做的（指令、網頁或程式）、發生什麼事。
+第一行是 `工作 1「試走一件」：本週，停在第 1 格 look「先看一下」等你：關卡（第 3 版）`，第二行是 `專案 foreman · 主線 示範 · 步驟表 demo-gates · 開於 剛剛 · 從 剛剛 開始等你`（沒給主線寫「沒有主線」），接著是開工作時給的資料，最後是歷史：每一筆一行，寫多久前、誰做的（指令、網頁或程式）、發生什麼事。
+
+不做了就放棄，一定要寫原因：
+
+```
+cargo run -q --locked -p foreman -- job drop 1 --seen 3 --reason "只是試走" --db "$DB"
+```
+
+應該看到 `放棄了工作 1（第 4 版）：只是試走`。之後 `job show 1` 的第一行是 `工作 1「試走一件」：放棄（原因：只是試走），取消了（第 4 版）`；被併進別件的，第二行多一句 `併進 → 工作 N「那件現在的標題」`。在跑的 AI 會被叫停。步驟表存壞、讀不出來的工作也放得掉；已經放棄或做完的不能再放棄。
 
 平常用時不給 `--db`：資料檔放在 `$XDG_DATA_HOME/foreman/foreman.db`，沒設 `XDG_DATA_HOME` 就放 `~/.local/share/foreman/foreman.db`，第一次 `job new` 時自動建。程式更新後資料檔要升級時，`job show` 會先替它升級再讀。
 
@@ -101,8 +109,8 @@ cargo run -q --locked -p foreman -- job show 1 --db "$DB"
 | 結束碼 | 什麼時候 |
 |---|---|
 | 0 | 照做了、讀到了 |
-| 1 | 沒照做：表不合格、版本號是舊的、工作已經開始了、工作不存在、給的資料不對、那件工作存的狀態或步驟表讀不回來；說明印在標準輸出 |
-| 2 | 指令打錯、表或資料檔讀不到、資料檔出錯、`--db` 指到的不是 foreman 的資料檔（這時不動那個檔）；說明印在錯誤輸出，打錯時接著印用法 |
+| 1 | 沒照做：表不合格、版本號是舊的、工作已經開始了、已經放棄或做完了、工作不存在、給的資料不對、那件工作存的狀態或步驟表讀不回來；說明印在標準輸出 |
+| 2 | 指令打錯、放棄原因或主線是空白、表或資料檔讀不到、資料檔出錯、`--db` 指到的不是 foreman 的資料檔（這時不動那個檔）；說明印在錯誤輸出，打錯時接著印用法 |
 | 3 | 另一支程式正在寫同一個資料檔，這次沒寫；等它結束再跑一次 |
 
 結束碼 3 時讀的 `job show` 照樣能用；只有資料檔要先升級的那一次例外：升級要寫檔，`job show` 也會回 3，等寫的那支結束再跑一次。寫的那支程式結束或當掉，作業系統會自動放掉它的鎖，下一次就寫得進去。

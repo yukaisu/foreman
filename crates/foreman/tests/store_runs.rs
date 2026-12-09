@@ -116,6 +116,7 @@ impl Bench {
     fn open_runs_job(&self, title: &str) -> JobId {
         self.h()
             .open_job(NewJob {
+                stream: None,
                 project: "foreman".to_string(),
                 title: title.to_string(),
                 snapshot: snapshot_of(RUNS, "做一件事"),
