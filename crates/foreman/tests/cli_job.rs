@@ -1254,6 +1254,23 @@ fn list_keeps_a_title_with_newlines_on_one_line() {
     );
 }
 
+/// 讀不出來的原因裡有換行（存的狀態裡帶換行的字）：那件還是一行。
+#[test]
+fn list_keeps_an_unreadable_reason_with_newlines_on_one_line() {
+    let p = site("list-newline-reason");
+    p.new_demo("t", false);
+    rusqlite::Connection::open(&p.db)
+        .unwrap()
+        .execute_batch(
+            r#"UPDATE jobs SET state = '{"status":{"kind":"zz\nyy"}}', version = version + 1 WHERE id = 1;"#,
+        )
+        .unwrap();
+    let o = p.run(&["job", "list"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert_eq!(o.out.lines().count(), 1, "{}", o.out);
+    assert!(o.out.contains("zz yy"), "{}", o.out);
+}
+
 #[test]
 fn list_still_reads_while_someone_is_writing() {
     let p = site("list-locked");
