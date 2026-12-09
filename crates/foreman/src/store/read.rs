@@ -159,16 +159,9 @@ impl Reader {
                 Ok((r.get::<_, JobId>(0)?, r.get::<_, Option<Millis>>(1)?))
             })?
             .collect::<Result<Vec<_>, _>>()?;
-        let mut waits = self.conn.prepare(
-            "SELECT j.status FROM job_waits w JOIN jobs j ON j.id = w.waits_for \
-             WHERE w.job_id = ?1 ORDER BY w.waits_for",
-        )?;
         jobs.into_iter()
             .map(|(id, not_before)| {
-                let waits = waits
-                    .query_map([id], |r| r.get::<_, Option<String>>(0))?
-                    .map(|k| k.map(|k| Waited::from_kind(k.as_deref())))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let waits = waits_of(&self.conn, id)?;
                 Ok(StartCandidate {
                     job: id,
                     waits,
@@ -550,4 +543,19 @@ fn raw_row(r: &Row) -> rusqlite::Result<RawRow> {
         dropped_reason: r.get(17)?,
         merged_into: r.get(18)?,
     })
+}
+
+/// 工作 `job` 開始前要等的各自怎樣，照要等的編號排。巡查挑候選與寫入前再驗都用這一句，兩邊才判得一樣。
+/// 要等的那件狀態讀不出來、或那一列不見了（外鍵擋著，只有繞過程式改資料檔才會）算還沒結束，
+/// 跟 `job show` 印的一致。
+pub(super) fn waits_of(conn: &Connection, job: JobId) -> Result<Vec<Waited>, StoreError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT j.status FROM job_waits w LEFT JOIN jobs j ON j.id = w.waits_for \
+         WHERE w.job_id = ?1 ORDER BY w.waits_for",
+    )?;
+    let waits = stmt
+        .query_map([job], |r| r.get::<_, Option<String>>(0))?
+        .map(|k| k.map(|k| Waited::from_kind(k.as_deref())))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(waits)
 }

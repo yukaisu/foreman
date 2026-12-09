@@ -1620,6 +1620,9 @@ fn every_not_before_form_opens_and_bad_ones_open_nothing() {
         ("2026-02-30T09:00+08:00", "沒有這一天"),
         ("tomorrow", "日期和時間之間要用 T 隔開"),
         ("+2w", "單位只收 m、h、d"),
+        ("++5h", "數字要是正整數"),
+        ("2026-12-10T09:00+8:00", "時差寫成 +HH:MM"),
+        ("2026-12-10T9:00+08:00", "時間寫成 HH:MM 或 HH:MM:SS"),
     ] {
         let o = p.new_with("排錯", &["--not-before", form]);
         assert_eq!(o.code, Some(2), "{form}：{}{}", o.out, o.err);

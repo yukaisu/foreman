@@ -43,7 +43,7 @@ use super::{
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
 use foreman_core::place::{self, Place};
 use foreman_core::snapshot;
-use foreman_core::start::{self, Gate, Waited};
+use foreman_core::start::{self, Gate};
 use foreman_core::table::Table;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
@@ -150,13 +150,7 @@ fn change_of(row: &Loaded, (d, close): (Decision, Option<Close>)) -> Change {
 /// 這件工作開始前要等的各自怎樣、最早時間，交給 `start::gate`。只讀。
 /// 要等的那件狀態讀不出來（`status` 是空的）算還沒結束。
 fn start_gate(tx: &Transaction, job: JobId, now: Millis) -> Result<Gate, StoreError> {
-    let mut stmt = tx.prepare(
-        "SELECT j.status FROM job_waits w JOIN jobs j ON j.id = w.waits_for WHERE w.job_id = ?1",
-    )?;
-    let waits = stmt
-        .query_map([job], |r| r.get::<_, Option<String>>(0))?
-        .map(|k| k.map(|k| Waited::from_kind(k.as_deref())))
-        .collect::<Result<Vec<_>, _>>()?;
+    let waits = super::read::waits_of(tx, job)?;
     let not_before: Option<Millis> =
         tx.query_row("SELECT not_before FROM jobs WHERE id = ?1", [job], |r| {
             r.get(0)

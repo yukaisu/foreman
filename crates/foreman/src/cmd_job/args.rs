@@ -332,9 +332,11 @@ pub fn not_before(text: &str) -> Result<NotBefore, String> {
             'd' => 86_400_000,
             _ => return Err(bad("單位只收 m、h、d")),
         };
-        let n = rest[..rest.len() - unit.len_utf8()]
-            .parse::<Millis>()
-            .ok()
+        let digits = &rest[..rest.len() - unit.len_utf8()];
+        // 只收 ASCII 數字：`parse` 自己吃得下開頭的 `+`（`++5h`），跟寫給人看的格式不一樣。
+        let n = (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| digits.parse::<Millis>().ok())
+            .flatten()
             .filter(|n| *n > 0)
             .ok_or_else(|| bad("數字要是正整數"))?;
         return n
@@ -355,16 +357,22 @@ pub fn not_before(text: &str) -> Result<NotBefore, String> {
             .then(|| s.parse().ok())
             .flatten()
     };
-    let parts = |s: &str, sep: char| -> Option<Vec<i64>> { s.split(sep).map(num).collect() };
-    let date = parts(date, '-').filter(|d| d.len() == 3);
+    // 每一段的位數照寫給人看的格式固定（年 4 位、其餘 2 位），`+8:00` 這種少一位的不收。
+    let parts = |s: &str, sep: char, widths: &[usize]| -> Option<Vec<i64>> {
+        let cut: Vec<&str> = s.split(sep).collect();
+        (cut.len() == widths.len() && cut.iter().zip(widths).all(|(c, w)| c.len() == *w))
+            .then(|| cut.into_iter().map(num).collect())
+            .flatten()
+    };
+    let date = parts(date, '-', &[4, 2, 2]);
     let [y, mo, d] = date.as_deref().ok_or_else(|| bad("日期寫成 YYYY-MM-DD"))? else {
         return Err(bad("日期寫成 YYYY-MM-DD"));
     };
-    let clock = parts(clock, ':').filter(|c| c.len() == 2 || c.len() == 3);
+    let clock = parts(clock, ':', &[2, 2]).or_else(|| parts(clock, ':', &[2, 2, 2]));
     let clock = clock.ok_or_else(|| bad("時間寫成 HH:MM 或 HH:MM:SS"))?;
     let (h, mi, sec) = (clock[0], clock[1], clock.get(2).copied().unwrap_or(0));
     let sign = if zone.starts_with('-') { -1 } else { 1 };
-    let zone = parts(&zone[1..], ':').filter(|z| z.len() == 2);
+    let zone = parts(&zone[1..], ':', &[2, 2]);
     let [zh, zm] = zone.as_deref().ok_or_else(|| bad("時差寫成 +HH:MM"))? else {
         return Err(bad("時差寫成 +HH:MM"));
     };
