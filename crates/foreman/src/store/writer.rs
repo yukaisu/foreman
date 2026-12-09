@@ -1,17 +1,20 @@
-//! 寫資料檔的唯一一條路：鎖、寫入的執行緒、開工作。整個 repo 只有這裡開「可寫」的連線。
+//! 寫資料檔的唯一一條路：鎖、寫入的執行緒、開工作；一件事發生時的寫入交給 `apply.rs`，用這裡開好的連線。
+//! 整個 repo 只有這裡開「可寫」的連線。
 //!
 //! - 鎖：資料檔路徑後面加 `.lock` 的小檔，用作業系統的檔案鎖，同時只有一支程式掛得上；
 //!   程式結束或被砍，鎖自動放掉。鎖在開資料庫之前拿，跟著寫入的執行緒一直拿到它結束。
 //! - 寫入由一條執行緒一次做一件，別人把要求排隊送給它。它不讀檔：開工作要的凍結內容由送要求的人先備好。
 //! - 寫成功之後才發「資料變了」的通知，失敗不發。訂閱和寫入走同一條佇列，先訂閱就一定收得到之後那一則。
 //! - 不重試：寫入失敗（磁碟滿、檔壞掉）重做一次結果不會不一樣，直接把錯誤回給送要求的人。
+//!   被拒絕的事（`Refused`、`Stale`）也不重試：重送一樣會被拒絕，由送的人重新讀過再決定。
 //!   照設計不會碰到「資料庫忙」（寫入只有這一條連線，別人只讀，WAL 下讀不擋寫）；
 //!   rusqlite 預設遇到忙自己等最多 5 秒，這個預設留著，真的逾時就當一般錯誤回出去。
 //! - 刻意不擋：`after` 指到已經做完或取消的工作（那代表「不用等」還是「開不了」，由之後決定何時開始的那條線定）；
 //!   有人繞過程式、直接拿別的工具改資料檔。
+//! - 寫入的執行緒刻意不印任何摘要行：它沒有自己的輸出，常駐那條線加。
 
 use super::schema::{self, MIGRATIONS};
-use super::{Changed, JobId, Millis, NewJob, StoreError};
+use super::{Act, Applied, Changed, JobId, Millis, NewJob, StoreError, apply};
 use foreman_core::decide::{self, Refusal};
 use foreman_core::snapshot;
 use rusqlite::{Connection, TransactionBehavior, params};
@@ -27,6 +30,7 @@ pub type Clock = Box<dyn Fn() -> Millis + Send>;
 
 enum Request {
     OpenJob(Box<NewJob>, SyncSender<Result<JobId, StoreError>>),
+    Apply(Box<Act>, SyncSender<Result<Applied, StoreError>>),
     Subscribe(Sender<Changed>),
     Shutdown,
 }
@@ -144,6 +148,16 @@ impl Handle {
         answer.recv().map_err(|_| StoreError::Closed)?
     }
 
+    /// 這件工作發生了一件事：照凍結的表算、連走到要等外面、一次寫進去。人按的帶他看到的版本號，
+    /// 對不上回 `Stale`；照表不收回 `Refused`。被拒絕時什麼都沒寫、不發通知。
+    pub fn apply(&self, act: Act) -> Result<Applied, StoreError> {
+        let (reply, answer) = mpsc::sync_channel(1);
+        self.tx
+            .send(Request::Apply(Box::new(act), reply))
+            .map_err(|_| StoreError::Closed)?;
+        answer.recv().map_err(|_| StoreError::Closed)?
+    }
+
     /// 之後每次寫成功都收到一則通知。
     pub fn subscribe(&self) -> Result<Receiver<Changed>, StoreError> {
         let (tx, rx) = mpsc::channel();
@@ -163,6 +177,17 @@ fn serve(mut conn: Connection, lock: File, clock: Clock, rx: Receiver<Request>) 
                 let result = insert_job(&mut conn, clock(), &new);
                 if let Ok(job) = result {
                     let changed = Changed { job, version: 1 };
+                    subscribers.retain(|s| s.send(changed).is_ok());
+                }
+                let _ = reply.send(result);
+            }
+            Request::Apply(act, reply) => {
+                let result = apply::apply(&mut conn, clock(), &act);
+                if let Ok(applied) = &result {
+                    let changed = Changed {
+                        job: act.job,
+                        version: applied.version,
+                    };
                     subscribers.retain(|s| s.send(changed).is_ok());
                 }
                 let _ = reply.send(result);

@@ -1,5 +1,6 @@
 //! 只有一條寫入的路：`crates/foreman/src/` 裡開「可寫」連線的只有 `store/writer.rs` 一處，
-//! 其他地方都用只能讀的方式開；寫入的 SQL 只准出現在 `store/writer.rs`。另驗只能讀的連線寫不進去。
+//! 其他地方都用只能讀的方式開；寫入的 SQL 只准出現在 `store/writer.rs` 與 `store/apply.rs`
+//! （後者只收前者開好的連線）。另驗只能讀的連線寫不進去。
 //!
 //! 邊界：掃的是原始碼文字（每個 .rs 一行一行看），第二支拿幾行寫在這裡的樣本驗掃描認得出違規。
 //! 第三支驗的是 SQLite 的唯讀旗標真的擋寫入；`Reader` 用的是不是這個旗標，由第一支的掃描守。
@@ -15,6 +16,8 @@ use std::path::{Path, PathBuf};
 use store_common::{new_job, open_writer, temp_dir};
 
 const WRITER: &str = "store/writer.rs";
+/// 一件事發生時的寫入；只收別人開好的連線，自己不開。
+const APPLY: &str = "store/apply.rs";
 const READER: &str = "store/read.rs";
 /// 會改資料或結構的 SQL 開頭的字。
 const WRITES: [&str; 7] = [
@@ -60,8 +63,10 @@ fn violations(files: &[(String, String)]) -> Vec<String> {
                 }
             }
             for word in WRITES {
-                if path != WRITER && has_sql(line, word) {
-                    found.push(format!("{at} 有 {word} 開頭的 SQL，寫入只准在 {WRITER}"));
+                if path != WRITER && path != APPLY && has_sql(line, word) {
+                    found.push(format!(
+                        "{at} 有 {word} 開頭的 SQL，寫入只准在 {WRITER} 與 {APPLY}"
+                    ));
                 }
             }
         }
@@ -117,6 +122,7 @@ fn the_scan_recognises_violations() {
             "other.rs",
             "let s = \"SELECT * FROM jobs\"; // 提到 update 這個字不算",
         ),
+        file(APPLY, "tx.execute(\"UPDATE jobs SET state = ?1\")"),
     ];
     assert!(violations(&clean).is_empty(), "{:?}", violations(&clean));
     let bad = [
@@ -135,6 +141,8 @@ fn the_scan_recognises_violations() {
         file("other.rs", "let c = Connection::open_in_memory()?;"),
         file("other.rs", "c.execute(\"REPLACE INTO jobs VALUES (1)\")"),
         file("other.rs", "c.execute(\"DROP TABLE jobs\")"),
+        file("third.rs", "tx.execute(\"UPDATE jobs SET state = ?1\")"),
+        file(APPLY, "let c = Connection::open(p)?;"),
     ];
     for extra in bad {
         let mut files = clean.clone();

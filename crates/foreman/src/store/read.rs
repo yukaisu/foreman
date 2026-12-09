@@ -1,7 +1,7 @@
 //! 讀資料檔：用只能讀的方式開，不掛鎖、不會被寫的那一支擋，也寫不進去。
 
 use super::schema::{self, MIGRATIONS};
-use super::{JobId, JobRow, StoreError};
+use super::{HistoryRow, JobId, JobRow, StoreError};
 use foreman_core::decide::Job;
 use foreman_core::snapshot::{self, Frozen};
 use rusqlite::types::Type;
@@ -43,6 +43,40 @@ impl Reader {
             .query_map([], raw_row)?
             .collect::<Result<Vec<_>, _>>()?;
         raws.into_iter().map(|raw| self.finish(raw)).collect()
+    }
+
+    /// 這件工作的歷史，照第幾筆排。沒有這件工作、或第 1 版升上來還沒走過的，回空的。
+    /// 哪一筆轉不回來回 `BadState`。
+    pub fn history(&self, job: JobId) -> Result<Vec<HistoryRow>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT seq, at, version, actor, note FROM history WHERE job_id = ?1 ORDER BY seq",
+        )?;
+        let raws = stmt
+            .query_map([job], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        raws.into_iter()
+            .map(|(seq, at, version, actor, note)| {
+                let note = serde_json::from_str(&note).map_err(|e| StoreError::BadState {
+                    job,
+                    detail: format!("歷史第 {seq} 筆：{e}"),
+                })?;
+                Ok(HistoryRow {
+                    seq,
+                    at,
+                    version,
+                    actor,
+                    note,
+                })
+            })
+            .collect()
     }
 
     /// 讀出凍結的內容再驗一次、讀回成表與檔。

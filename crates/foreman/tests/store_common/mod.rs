@@ -1,18 +1,33 @@
-//! 資料檔那幾支測試共用的小工具：暫存資料夾、固定的時鐘、一份示範表與凍結好的內容。
+//! 資料檔那幾支測試共用的小工具：暫存資料夾、固定的與會走的時鐘、幾份示範表與凍結好的內容、送事的小工具。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
-use foreman::store::writer::{Clock, Writer};
-use foreman::store::{Millis, NewJob};
+use foreman::store::writer::{Clock, Handle, Writer};
+use foreman::store::{Act, Actor, Applied, JobId, Millis, NewJob, StoreError};
+use foreman_core::decide::{ChildSpec, Event};
 use foreman_core::snapshot::{Snapshot, freeze};
 use foreman_core::table::{FileError, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 /// 固定的時間：2026-12-09 00:00 UTC。
 pub const NOW: Millis = 1_796_774_400_000;
 
 pub fn clock() -> Clock {
     Box::new(|| NOW)
+}
+
+/// 會走的時鐘：第 k 次叫（從 0 算）回 `NOW + k` 秒。寫入的執行緒每次寫（開工作、送事）叫一次，
+/// 所以第 k 次寫入的時間就是 `tick(k)`；固定的時鐘測不出更新時間寫錯。
+pub fn ticking_clock() -> Clock {
+    let calls = Arc::new(AtomicI64::new(0));
+    Box::new(move || tick(calls.fetch_add(1, Ordering::SeqCst)))
+}
+
+/// 會走的時鐘第 k 次叫回的時間。
+pub fn tick(k: i64) -> Millis {
+    NOW + k * 1_000
 }
 
 /// 這支測試自己的空資料夾（帶程序編號與測試名，跑之前先清空；跑完不刪，留著給失敗時查）。
@@ -77,4 +92,132 @@ pub fn new_job(title: &str) -> NewJob {
 
 pub fn open_writer(dir: &std::path::Path) -> Writer {
     Writer::open(&dir.join("foreman.db"), clock()).unwrap()
+}
+
+/// 會走的示範表：AI 寫計畫 → 關卡 → 開子工作（清單從計畫來）→ 有畫面才截圖 → AI 收尾。
+/// 計畫交回空清單時第 2 格被跳過，`ui = false` 時第 3 格被跳過。
+pub const WALK: &str = r#"title = "會走的示範"
+name = "walk"
+format = 1
+
+[facts.ui]
+type = "bool"
+given = true
+
+[[step]]
+id = "plan"
+kind = "ai"
+prompt = "p/a.md"
+
+[[step]]
+id = "ok"
+kind = "gate"
+title = "核准"
+reject_to = "plan"
+
+[[step]]
+id = "kids"
+kind = "children"
+from = "plan"
+
+[[step]]
+id = "shots"
+kind = "ai"
+prompt = "p/a.md"
+when = [{ fact = "ui", op = "eq", value = true }]
+
+[[step]]
+id = "wrap"
+kind = "ai"
+prompt = "p/a.md"
+"#;
+
+/// 缺資料的示範表：第 0 格（算 `m` 的程式格子）只有 `flag` 為真才做；第 1 格要 `m`。
+/// 開工作時給 `flag = false`，開始後第 0 格被跳過、第 1 格停在「缺資料 m」。
+pub const NEEDS_FACT: &str = r#"title = "缺資料的示範"
+name = "needs"
+format = 1
+
+[facts.flag]
+type = "bool"
+given = true
+
+[facts.m]
+type = "int"
+set_by = "q"
+
+[[step]]
+id = "q"
+kind = "program"
+action = "fake-facts"
+sets = ["m"]
+when = [{ fact = "flag", op = "eq", value = true }]
+
+[[step]]
+id = "x"
+kind = "ai"
+prompt = "p/a.md"
+when = [{ fact = "m", op = "gt", value = 0 }]
+"#;
+
+/// 凍結任一份表；`prompt` 是 p/a.md 的內容，換內容就是另一份凍結。
+pub fn snapshot_of(table: &str, prompt: &str) -> Snapshot {
+    let prompt = prompt.to_string();
+    let read = move |path: &str| {
+        if path == "p/a.md" {
+            Ok(prompt.clone())
+        } else {
+            Err(FileError::Missing)
+        }
+    };
+    freeze(table, &read).unwrap().0
+}
+
+/// 照 `WALK` 走的一件工作。
+pub fn walk_job(title: &str, ui: bool) -> NewJob {
+    NewJob {
+        project: "foreman".to_string(),
+        title: title.to_string(),
+        snapshot: snapshot_of(WALK, "做一件事"),
+        given: BTreeMap::from([("ui".to_string(), Value::Bool(ui))]),
+        after: Vec::new(),
+        not_before: None,
+        moved_from: None,
+    }
+}
+
+/// 照 `NEEDS_FACT` 走的一件工作（`flag = false`）。
+pub fn needs_fact_job(title: &str) -> NewJob {
+    NewJob {
+        project: "foreman".to_string(),
+        title: title.to_string(),
+        snapshot: snapshot_of(NEEDS_FACT, "做一件事"),
+        given: BTreeMap::from([("flag".to_string(), Value::Bool(false))]),
+        after: Vec::new(),
+        not_before: None,
+        moved_from: None,
+    }
+}
+
+/// 一份子工作清單裡的一件。
+pub fn child(title: &str) -> ChildSpec {
+    ChildSpec {
+        table: "code-change".to_string(),
+        title: title.to_string(),
+        facts: BTreeMap::new(),
+    }
+}
+
+/// 工人回報「過」：`children` 是交清單那一格要交的（`WALK` 的第 0 格一定要交，空的也要）。
+pub fn passed(run: u64, children: Option<Vec<ChildSpec>>) -> Event {
+    Event::Passed {
+        run,
+        facts: BTreeMap::new(),
+        children,
+    }
+}
+
+/// 送一件事。
+pub fn send(h: &Handle, job: JobId, event: Event, actor: Actor) -> Result<Applied, StoreError> {
+    h.apply(Act { job, event, actor })
 }

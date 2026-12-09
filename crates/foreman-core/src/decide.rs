@@ -144,7 +144,9 @@ pub enum Event {
 }
 
 /// 接下來要做的事。動手的一方自己從表讀提示詞、時限，這裡不抄。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 種類名與欄位名就是資料檔 `effects.effect` 裡的寫法（`tests/state_format.rs` 釘著）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Effect {
     /// 叫 AI 或程式做第 `step` 格。`entry` 是第幾次進這一格，對外動作拿「工作＋格子＋`entry`」當鑰匙。
     Run { step: usize, run: u64, entry: u32 },
@@ -160,7 +162,9 @@ pub enum Effect {
 }
 
 /// 要記進歷史的事。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 種類名與欄位名就是資料檔 `history.note` 裡的寫法（`tests/state_format.rs` 釘著）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Note {
     Started,
     Skipped {
@@ -209,7 +213,9 @@ pub enum Note {
 }
 
 /// 一格被跳過的原因。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 種類名與欄位名就是資料檔裡 `history.note` 的 `why` 那一段的寫法（`tests/state_format.rs` 釘著）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Skip {
     /// 這條條件確定不成立。
     CondFalse { fact: String },
@@ -232,6 +238,23 @@ pub enum Refusal {
     BadGiven { detail: String },
     /// 表跟工作對不上（查表合格的表走不到這裡）。
     TableBroken { detail: String },
+}
+
+/// 給人看的一句話（資料檔的 `StoreError::Refused` 印這句）。
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::Finished => write!(f, "工作已經做完或取消"),
+            Refusal::NotNow => write!(f, "工作現在的狀態不收這種事"),
+            Refusal::StaleRun { current, got } => write!(
+                f,
+                "帶的執行編號 {got} 跟現在的 {current} 不一樣（重複或過期的回報）"
+            ),
+            Refusal::WrongFact { detail } => write!(f, "補的資料不對：{detail}"),
+            Refusal::BadGiven { detail } => write!(f, "開工作時給的資料不對：{detail}"),
+            Refusal::TableBroken { detail } => write!(f, "步驟表跟工作對不上：{detail}"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
