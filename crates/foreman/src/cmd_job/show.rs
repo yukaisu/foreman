@@ -74,6 +74,9 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
             .map(|at| format!("從 {} 開始等你", text::ago(now, at))),
     );
     say(&head.join(" · "));
+    if let Some(from) = &row.moved_from {
+        say(&text::moved_from(from));
+    }
 
     // 開工作時給的，與之後算出來、補上的分開印；做完的工作補讀表也失敗時分不出來，全部算一起。
     let given_here = |name: &str| {
@@ -133,6 +136,9 @@ fn unreadable(ctx: &Ctx, reader: &Reader, u: &Unreadable) -> u8 {
         text::stream(u.stream.as_deref()),
         text::ago(now, u.created_at)
     ));
+    if let Some(from) = &u.moved_from {
+        say(&text::moved_from(from));
+    }
     match reader.history(u.id) {
         Ok(history) => print_history(&history, &Steps::new(None), now),
         Err(e) => return report(ctx, &e),

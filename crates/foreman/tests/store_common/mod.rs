@@ -3,7 +3,7 @@
 
 use foreman::store::writer::{Clock, Handle, Writer};
 use foreman::store::{
-    Act, Actor, Applied, JobId, Millis, Move, MoveAct, NewJob, Opening, Read, Readable, Shelf,
+    Act, Actor, Applied, By, JobId, Millis, Move, MoveAct, NewJob, Opening, Read, Readable, Shelf,
     StoreError, Words,
 };
 use foreman_core::decide::{ChildSpec, Event};
@@ -92,6 +92,7 @@ pub fn new_job(title: &str) -> NewJob {
         after: Vec::new(),
         not_before: None,
         moved_from: None,
+        by: By::Program,
         opening: Opening::Undecided,
     }
 }
@@ -190,6 +191,7 @@ pub fn walk_job(title: &str, ui: bool) -> NewJob {
         after: Vec::new(),
         not_before: None,
         moved_from: None,
+        by: By::Program,
         opening: Opening::Undecided,
     }
 }
@@ -213,6 +215,7 @@ pub fn needs_fact_job(title: &str) -> NewJob {
         after: Vec::new(),
         not_before: None,
         moved_from: None,
+        by: By::Program,
         opening: Opening::Undecided,
     }
 }
