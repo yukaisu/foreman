@@ -985,16 +985,17 @@ impl Checker<'_> {
         if place == Some("this_week") && state.is_none() {
             self.push(at, ProblemKind::WeekNoState, "在本週要有 state");
         }
-        if job.get("id").and_then(Value::as_u64) == Some(0) {
+        // 數字用 as_i64 讀：負數也要報，as_u64 會把它當成沒有。
+        if job.get("id").and_then(Value::as_i64).is_some_and(|i| i < 1) {
             self.push(&format!("{at}.id"), ProblemKind::OutOfRange, "編號從 1 起");
         }
         if let Some(p) = job.get("progress").filter(|p| p.is_object())
             && let (Some(track), Some(n)) = (
                 p.get("track").and_then(Value::as_str),
-                p.get("at").and_then(Value::as_u64),
+                p.get("at").and_then(Value::as_i64),
             )
             && let Some(cells) = spec.progress_cells.get(track)
-            && n >= *cells as u64
+            && (n < 0 || n >= *cells as i64)
         {
             self.push(
                 &format!("{at}.progress.at"),
@@ -1003,12 +1004,13 @@ impl Checker<'_> {
             );
         }
         if let Some(c) = job.get("children").filter(|c| c.is_object()) {
-            let n = |k: &str| c.get(k).and_then(Value::as_u64).unwrap_or(0);
-            if n("done") + n("cancelled") > n("total") {
+            let n = |k: &str| c.get(k).and_then(Value::as_i64).unwrap_or(0);
+            let parts = [n("done"), n("cancelled"), n("total")];
+            if parts.iter().any(|x| *x < 0) || n("done") + n("cancelled") > n("total") {
                 self.push(
                     &format!("{at}.children"),
                     ProblemKind::OutOfRange,
-                    "做完加取消比共幾件多",
+                    "件數不能是負的，做完加取消不比共幾件多",
                 );
             }
         }
@@ -1222,15 +1224,15 @@ impl Checker<'_> {
             );
         }
         // 頁面層的按鈕（`job` 是 null）：版本號、成功回應的 `job`、畫面過期的 `current_version` 都是 null；
-        // 工作的按鈕：成功回應帶的是同一件。
+        // 工作的按鈕：要帶版本號，成功回應帶的是同一件。
         let page_level = sent.get("job").is_none_or(Value::is_null);
         let reply = item.get("reply").unwrap_or(&Value::Null);
         let null_at = |v: &Value, k: &str| v.get(k).is_none_or(Value::is_null);
-        if page_level && !null_at(sent, "version") {
+        if page_level != null_at(sent, "version") {
             self.push(
                 at,
                 ProblemKind::ReplyShape,
-                "頁面層的按鈕 version 要是 null",
+                "送出的 version：頁面層的按鈕是 null，工作的按鈕要帶版本號",
             );
         }
         if reply.get("ok") == Some(&Value::Bool(true)) {
@@ -1515,6 +1517,14 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
             b("act-replies", None, |f| {
                 f["replies"][2]["reply"]["current_version"] = Value::Null;
             }),
+            // 工作的按鈕送出沒帶版本號；頁面層的按鈕畫面過期卻帶了版本號
+            b("act-replies", None, |f| {
+                f["replies"][0]["sent"]["version"] = Value::Null;
+            }),
+            b("act-replies", None, |f| {
+                f["replies"][1]["reply"] =
+                    json!({"format": 2, "ok": false, "error": "stale", "current_version": 5});
+            }),
         ],
         NoTableRow => vec![
             b("normal", Some(416), |j| j["you"]["blocks_ai"] = json!(true)),
@@ -1525,6 +1535,11 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
             b("normal", Some(412), |j| j["id"] = json!(0)),
             b("normal", Some(412), |j| j["progress"]["at"] = json!(5)),
             b("normal", Some(430), |j| j["children"]["done"] = json!(5)),
+            b("normal", Some(430), |j| {
+                j["children"]["cancelled"] = json!(9)
+            }),
+            b("normal", Some(412), |j| j["id"] = json!(-1)),
+            b("normal", Some(412), |j| j["progress"]["at"] = json!(-1)),
         ],
         AiGoneRunning => vec![b("trouble", Some(457), |j| {
             j["ai"]["running"] = json!(true);
