@@ -449,6 +449,10 @@ const NESTED: &[(&str, T)] = &[
             ("original", Str),
         ])),
     ),
+    (
+        "snapshot.health",
+        Arr(&Obj(&[("raw", Str), ("since", Time)])),
+    ),
 ];
 
 /// `you.detail` 依類別的形狀。不在這裡的類別 `detail` 一律是 null（說明「`detail` 依類別」那張表）。
@@ -1675,11 +1679,26 @@ fn nested_shapes_match_doc() {
             .clone()
     };
     let mut places: Vec<(String, String, T)> = Vec::new();
+    let page_sec = section(&doc, "## 一包首頁資料");
+    let page_table = table(
+        page_sec.split_once("**`revisions` 改版報告**").unwrap().0,
+        "| 欄位 | 型別 | 意思 |",
+    );
     for (path, t) in NESTED {
-        let name = path
-            .strip_prefix("job.")
-            .expect("NESTED 現在只放工作的欄位");
-        places.push((format!("欄位表 {name}"), cell(&job_table, name), *t));
+        let (name, text) = if let Some(n) = path.strip_prefix("job.") {
+            (n, cell(&job_table, n))
+        } else {
+            let n = path
+                .strip_prefix("snapshot.")
+                .expect("NESTED 只放工作與整包的欄位");
+            let row = page_table
+                .rows
+                .iter()
+                .find(|r| r[0] == format!("`{n}`"))
+                .unwrap();
+            (n, row[2].clone())
+        };
+        places.push((format!("欄位表 {name}"), text, *t));
         let heading = format!("### `{name}`");
         if doc.lines().any(|l| l.trim_end() == heading) {
             places.push((format!("「{heading}」那節"), section(&doc, &heading), *t));

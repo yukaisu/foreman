@@ -17,6 +17,9 @@
     "revisions": [
       {"id": 3, "table": "code-change", "from": 4, "to": 5, "summary": "審查改成兩輪：第一輪只看計畫有沒有漏，第二輪才看程式碼", "count": 3, "since": 1796767200000}
     ],
+    "web_version": "w-20261209-01",
+    "upgrade_raw": null,
+    "health": [],
     "jobs": [
       {
         "id": 412, "version": 7, "changed_at": 1796770800000,
