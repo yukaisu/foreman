@@ -1,0 +1,465 @@
+//! 要不要你出手（`needs_you`）：七種狀態、五種停下原因各一件，逐件比停在哪一格、在等什麼、收哪幾種回應。
+//!
+//! 邊界：工作是用 `decide` 照一份假表真的走出來的（每送一件事就像資料檔那樣連走到要等外面），
+//! 不是手捏的狀態；只有「缺的資料表裡沒宣告」那件是在走出來的工作上手改，因為照表走不出來。
+//! 期望的格子序號照格子名字從表裡查，不抄數字。
+//! 新增一種狀態或停下原因時，`names!` 產生的 match 先編譯不過；補了一列，名字就在清單裡，
+//! 這裡沒有一件走到它就紅。
+//! 保護不到：讀資料檔、從何時開始等你、經資料檔真的送出收不收（`crates/foreman/tests/store_read_each.rs`）；
+//! 回的類別跟畫面格式說明對不對得上（`crates/foreman/tests/needs_you_format.rs`）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use foreman_core::decide::{ChildSpec, Event, Job, Status, Why, decide, new_job};
+use foreman_core::needs_you::{
+    Can, FailedHow, OpenQuestion, Waiting, YouKind, YouNeed, needs_you, touches_ui,
+};
+use foreman_core::table::{FactType, Table, Value, parse};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// 寫計畫（交子工作清單）→ 有 flag 才算 m → 要 m 大於 0 才做 → 關卡 → 開子工作 → 收尾。
+const TABLE: &str = r#"format = 1
+name = "t"
+title = "示範"
+
+[facts.ui]
+type = "bool"
+given = true
+
+[facts.flag]
+type = "bool"
+given = true
+
+[facts.m]
+type = "int"
+set_by = "q"
+
+[[step]]
+id = "plan"
+kind = "ai"
+prompt = "plan.md"
+
+[[step]]
+id = "q"
+kind = "program"
+action = "fake-facts"
+sets = ["m"]
+when = [{ fact = "flag", op = "eq", value = true }]
+
+[[step]]
+id = "need"
+kind = "ai"
+prompt = "need.md"
+when = [{ fact = "m", op = "gt", value = 0 }]
+
+[[step]]
+id = "ok"
+kind = "gate"
+title = "核准"
+reject_to = "plan"
+
+[[step]]
+id = "kids"
+kind = "children"
+from = "plan"
+
+[[step]]
+id = "wrap"
+kind = "ai"
+prompt = "wrap.md"
+"#;
+
+macro_rules! names {
+    ($f:ident, $all:ident, $ty:ty, { $($pat:pat => $name:literal,)+ }) => {
+        fn $f(x: &$ty) -> &'static str {
+            match x {
+                $($pat => $name,)+
+            }
+        }
+        const $all: &[&str] = &[$($name,)+];
+    };
+}
+names!(status_name, STATUS_NAMES, Status, {
+    Status::Pending => "等開始",
+    Status::Ready { .. } => "該走下一格",
+    Status::Running { .. } => "在跑",
+    Status::WaitingYou { .. } => "等你",
+    Status::WaitingChildren { .. } => "等子工作",
+    Status::Done => "做完",
+    Status::Cancelled => "取消",
+});
+names!(why_name, WHY_NAMES, Why, {
+    Why::Gate => "關卡",
+    Why::Failed { .. } => "不過",
+    Why::Broken { .. } => "沒做完",
+    Why::MissingFact { .. } => "缺資料",
+    Why::ChildCancelled { .. } => "子工作被取消",
+});
+
+fn table() -> Table {
+    parse(TABLE).unwrap_or_else(|p| panic!("測試裡的表寫錯：{p:#?}"))
+}
+
+fn at(t: &Table, id: &str) -> usize {
+    t.steps.iter().position(|s| s.id == id).unwrap()
+}
+
+fn kid(title: &str) -> ChildSpec {
+    ChildSpec {
+        table: "code-change".to_string(),
+        title: title.to_string(),
+        facts: BTreeMap::new(),
+    }
+}
+
+/// 送一件事，再像資料檔那樣連走到要等外面。
+fn send(t: &Table, job: &Job, e: Event) -> Job {
+    let mut j = decide(t, job, &e)
+        .unwrap_or_else(|r| panic!("{e:?} 被拒：{r:?}"))
+        .job;
+    while matches!(j.status, Status::Ready { .. }) {
+        j = decide(t, &j, &Event::Next).unwrap().job;
+    }
+    j
+}
+
+fn run(j: &Job) -> u64 {
+    j.status.run().unwrap()
+}
+
+fn passed(run: u64, facts: &[(&str, Value)], children: Option<Vec<ChildSpec>>) -> Event {
+    Event::Passed {
+        run,
+        facts: facts
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect(),
+        children,
+    }
+}
+
+/// 開一件工作；`flag` 決定第 1 格算不算 m。
+fn opened(t: &Table, flag: bool) -> Job {
+    let given = BTreeMap::from([
+        ("ui".to_string(), Value::Bool(true)),
+        ("flag".to_string(), Value::Bool(flag)),
+    ]);
+    new_job(t, given).unwrap()
+}
+
+/// 開好、開始，停在第 0 格在跑。
+fn running(t: &Table, flag: bool) -> Job {
+    send(t, &opened(t, flag), Event::Start)
+}
+
+/// 計畫過了、m 算出 1、need 也過了，停在關卡。
+fn at_gate(t: &Table) -> Job {
+    let j = running(t, true);
+    let j = send(t, &j, passed(run(&j), &[], Some(vec![kid("一")])));
+    let j = send(t, &j, passed(run(&j), &[("m", Value::Int(1))], None));
+    send(t, &j, passed(run(&j), &[], None))
+}
+
+struct Case {
+    name: &'static str,
+    job: Job,
+    open: Vec<OpenQuestion>,
+    want: Option<YouNeed>,
+}
+
+fn cases(t: &Table) -> Vec<Case> {
+    let mut out = Vec::new();
+    let mut case = |name, job: Job, open, want| {
+        out.push(Case {
+            name,
+            job,
+            open,
+            want,
+        })
+    };
+
+    let j = opened(t, true);
+    case("等開始", j, vec![], None);
+
+    let j = decide(t, &opened(t, true), &Event::Start).unwrap().job;
+    case("該走下一格", j, vec![], None);
+
+    let j = running(t, true);
+    case("在跑、沒有題", j, vec![], None);
+
+    let j = running(t, true);
+    let r = run(&j);
+    let open = vec![
+        OpenQuestion { id: 7, run: r },
+        OpenQuestion { id: 3, run: r },
+    ];
+    let want = YouNeed {
+        step: at(t, "plan"),
+        waiting: Waiting::Choose {
+            questions: vec![7, 3],
+        },
+        can: vec![],
+    };
+    case("在跑、這次執行有題", j, open, Some(want));
+
+    // 停在關卡後退回、再跑：上一次執行問的題還沒答，不算這次的。
+    let g = at_gate(t);
+    let j = send(
+        t,
+        &g,
+        Event::Reject {
+            run: run(&g),
+            note: "重寫".to_string(),
+        },
+    );
+    let old = vec![OpenQuestion { id: 9, run: 1 }];
+    assert_ne!(run(&j), 1, "示範工作退回後編號應該換過");
+    case("在跑、只有舊執行的題", j, old, None);
+
+    let g = at_gate(t);
+    let want = YouNeed {
+        step: at(t, "ok"),
+        waiting: Waiting::GateUnknown,
+        can: vec![Can::Approve, Can::Reject],
+    };
+    case("等你：關卡", g, vec![], Some(want));
+
+    let j = running(t, true);
+    let j = send(
+        t,
+        &j,
+        Event::Failed {
+            run: run(&j),
+            reason: "測試沒過".to_string(),
+        },
+    );
+    let want = YouNeed {
+        step: at(t, "plan"),
+        waiting: Waiting::Failed {
+            how: FailedHow::NotPassed,
+            raw: "測試沒過".to_string(),
+        },
+        can: vec![Can::Retry],
+    };
+    case("等你：不過", j, vec![], Some(want));
+
+    let j = running(t, true);
+    let j = send(
+        t,
+        &j,
+        Event::Broken {
+            run: run(&j),
+            reason: "逾時".to_string(),
+        },
+    );
+    let want = YouNeed {
+        step: at(t, "plan"),
+        waiting: Waiting::Failed {
+            how: FailedHow::NotFinished,
+            raw: "逾時".to_string(),
+        },
+        can: vec![Can::Retry],
+    };
+    case("等你：沒做完", j, vec![], Some(want));
+
+    // flag 是 false：算 m 的格子被跳過，need 那格缺 m。
+    let j = running(t, false);
+    let j = send(t, &j, passed(run(&j), &[], Some(vec![kid("一")])));
+    let want = YouNeed {
+        step: at(t, "need"),
+        waiting: Waiting::MissingFact {
+            fact: "m".to_string(),
+            ty: Some(FactType::Int),
+        },
+        can: vec![Can::GiveFact],
+    };
+    case("等你：缺資料", j.clone(), vec![], Some(want));
+
+    // 照表走不出來，只有手改過的工作會這樣：缺的資料表裡沒宣告。照樣回補資料、型別 None，不試補資料。
+    let mut j = j;
+    let Status::WaitingYou { step, run: r, .. } = j.status else {
+        unreachable!()
+    };
+    j.status = Status::WaitingYou {
+        step,
+        run: r,
+        why: Why::MissingFact {
+            fact: "nope".to_string(),
+        },
+    };
+    let want = YouNeed {
+        step: at(t, "need"),
+        waiting: Waiting::MissingFact {
+            fact: "nope".to_string(),
+            ty: None,
+        },
+        can: vec![],
+    };
+    case("等你：缺的資料表裡沒宣告", j, vec![], Some(want));
+
+    let g = at_gate(t);
+    let j = send(t, &g, Event::Approve { run: run(&g) });
+    case("等子工作", j.clone(), vec![], None);
+
+    let k = send(
+        t,
+        &j,
+        Event::ChildrenDone {
+            run: run(&j),
+            cancelled: 2,
+        },
+    );
+    let want = YouNeed {
+        step: at(t, "kids"),
+        waiting: Waiting::ChildCancelled { count: 2 },
+        can: vec![Can::Approve],
+    };
+    case("等你：子工作被取消", k, vec![], Some(want));
+
+    let j = send(
+        t,
+        &j,
+        Event::ChildrenDone {
+            run: run(&j),
+            cancelled: 0,
+        },
+    );
+    let j = send(t, &j, passed(run(&j), &[], None));
+    let done_run = j.last_run;
+    // 做完的工作就算還有沒答的題（不會發生，但資料檔擋不住）也不等你。
+    case(
+        "做完",
+        j,
+        vec![OpenQuestion {
+            id: 1,
+            run: done_run,
+        }],
+        None,
+    );
+
+    let j = send(t, &running(t, true), Event::Cancel);
+    case("取消", j, vec![], None);
+
+    out
+}
+
+#[test]
+fn every_status_and_stop_reason_has_an_answer() {
+    let t = table();
+    let mut statuses = BTreeSet::new();
+    let mut whys = BTreeSet::new();
+    for c in cases(&t) {
+        statuses.insert(status_name(&c.job.status));
+        if let Status::WaitingYou { why, .. } = &c.job.status {
+            whys.insert(why_name(why));
+        }
+        let got = needs_you(&t, &c.job, &c.open);
+        assert_eq!(got, c.want, "「{}」答錯（狀態 {:?}）", c.name, c.job.status);
+    }
+    let missing: Vec<_> = STATUS_NAMES
+        .iter()
+        .filter(|n| !statuses.contains(*n))
+        .collect();
+    assert!(missing.is_empty(), "這幾種狀態沒有一件：{missing:?}");
+    let missing: Vec<_> = WHY_NAMES.iter().filter(|n| !whys.contains(*n)).collect();
+    assert!(missing.is_empty(), "這幾種停下原因沒有一件：{missing:?}");
+}
+
+/// 「收哪幾種」照 `decide` 試：說收的，真的送一定收；說不收的，真的送一定拒絕。
+/// 送的值跟函式試的不一樣（退回寫原因、補資料補真的值），證明試的結果不看這些內容。
+#[test]
+fn can_matches_what_decide_accepts() {
+    let t = table();
+    for c in cases(&t) {
+        let Some(need) = needs_you(&t, &c.job, &c.open) else {
+            continue;
+        };
+        let r = run(&c.job);
+        let tries = [
+            (Can::Approve, Event::Approve { run: r }),
+            (
+                Can::Reject,
+                Event::Reject {
+                    run: r,
+                    note: "不對，重寫".to_string(),
+                },
+            ),
+            (Can::Retry, Event::Retry { run: r }),
+            (
+                Can::GiveFact,
+                Event::GiveFact {
+                    run: r,
+                    fact: "m".to_string(),
+                    value: Value::Int(5),
+                },
+            ),
+        ];
+        for (can, e) in tries {
+            let accepted = decide(&t, &c.job, &e).is_ok();
+            assert_eq!(
+                need.can.contains(&can),
+                accepted,
+                "「{}」的 {can:?}：函式說 {}，decide {}",
+                c.name,
+                need.can.contains(&can),
+                if accepted { "收" } else { "不收" }
+            );
+        }
+    }
+}
+
+#[test]
+fn kind_other_and_blocks_ai_follow_what_it_waits_for() {
+    let need = |waiting| YouNeed {
+        step: 0,
+        waiting,
+        can: vec![],
+    };
+    let rows = [
+        (
+            Waiting::Choose { questions: vec![1] },
+            YouKind::Choose,
+            None,
+        ),
+        (
+            Waiting::MissingFact {
+                fact: "m".to_string(),
+                ty: Some(FactType::Int),
+            },
+            YouKind::MissingFact,
+            None,
+        ),
+        (
+            Waiting::ChildCancelled { count: 1 },
+            YouKind::ChildCancelled,
+            None,
+        ),
+        (
+            Waiting::Failed {
+                how: FailedHow::NotPassed,
+                raw: String::new(),
+            },
+            YouKind::Failed,
+            None,
+        ),
+        (Waiting::GateUnknown, YouKind::Other, Some("gate_unknown")),
+    ];
+    for (waiting, kind, other) in rows {
+        let n = need(waiting);
+        assert_eq!(n.kind(), kind, "{:?}", n.waiting);
+        assert_eq!(n.other(), other, "{:?}", n.waiting);
+        assert!(n.blocks_ai(), "{:?} 應該擋 AI", n.waiting);
+    }
+    assert_eq!(FailedHow::NotPassed.code(), "not_passed");
+    assert_eq!(FailedHow::NotFinished.code(), "not_finished");
+}
+
+#[test]
+fn touches_ui_reads_the_ui_fact() {
+    let t = table();
+    let mut j = opened(&t, true);
+    assert_eq!(touches_ui(&j), Some(true));
+    j.facts.insert("ui".to_string(), Value::Bool(false));
+    assert_eq!(touches_ui(&j), Some(false));
+    j.facts.remove("ui");
+    assert_eq!(touches_ui(&j), None, "表沒宣告 ui 時給 None");
+}
