@@ -1,0 +1,1786 @@
+//! 每份假資料（`web/fixtures/*.json`）逐欄照格式說明（`web/format/README.md`）檢查：
+//! 欄位齊不齊、型別對不對、可不可以是 null、代號是不是說明列的那些，以及說明明寫的連帶規則
+//! （例如 `state` 只在本週有值、停用的按鈕要寫原因）。
+//!
+//! 欄位名、型別、可否 null、每種代號有哪些值、按鈕編號範圍、只在畫面上動的按鈕、回應五種的鍵、
+//! 送出內容的鍵，都從說明讀，不在這裡抄第二份：說明加一個欄位或代號、假資料沒跟上，這裡就紅。
+//! 只有寫成句子的巢狀物件（`ai`、`snooze`、`you.detail` 這類）的欄位型別抄在 `NESTED`、`DETAILS`，
+//! 由 `nested_shapes_match_doc` 查說明裡真的有同樣的 `{a, b}` 那一段。
+//!
+//! 保護不到：說明沒明寫的關係（例如某個狀態該配哪幾顆按鈕）；後端真的照格式產資料（後端還沒寫，
+//! 接上網頁後端時可以拿 `check_fixture` 去查後端產的整包）；說明寫法大改時讀說明的程式會 panic 並印哪一節，
+//! 要回來跟著改。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod web_common;
+
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use web_common::{
+    SCENARIOS, codes_after, doc, fixture, mapping_rows, row_matches, section, table, ticked,
+};
+
+// ───────────────────────── 從說明讀出來的規格 ─────────────────────────
+
+/// 說明欄位表裡的型別字。
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Word {
+    Int,
+    Time,
+    Str,
+    Code,
+    Bool,
+    Obj,
+    Arr,
+    CodeArr,
+}
+
+fn word(s: &str) -> (Word, bool) {
+    let (base, null_ok) = match s.strip_suffix("或 null") {
+        Some(b) => (b.trim(), true),
+        None => (s.trim(), false),
+    };
+    let w = match base {
+        "整數" => Word::Int,
+        "時間" => Word::Time,
+        "字串" => Word::Str,
+        "代號" => Word::Code,
+        "真假" => Word::Bool,
+        "物件" => Word::Obj,
+        "陣列" => Word::Arr,
+        "代號陣列" => Word::CodeArr,
+        other => panic!(
+            "說明欄位表的型別「{other}」測試不認得：在 web_fixtures_shape.rs 的 word() 加上它"
+        ),
+    };
+    (w, null_ok)
+}
+
+/// 說明欄位表的一列。`path` 是「哪張表.欄位名」，例如 `job.place`。
+#[derive(Clone, Debug)]
+struct Field {
+    path: String,
+    name: String,
+    word: Word,
+    null_ok: bool,
+}
+
+struct Spec {
+    /// 假資料最外層的欄位名（「假資料」那節的表）。
+    fixture: Vec<String>,
+    snapshot: Vec<Field>,
+    job: Vec<Field>,
+    you: Vec<Field>,
+    revision: Vec<Field>,
+    /// 每種代號有哪些值，鍵見 `CODE_KEYS`。
+    codes: BTreeMap<String, BTreeSet<String>>,
+    /// 等你類別表的順序（`you.more` 要照它排）。
+    category_order: Vec<String>,
+    /// 按鈕編號範圍，例如 (1, 67)。
+    buttons: (u32, u32),
+    /// 只在畫面上動、`can` 一律是 true 的按鈕。
+    view_only: BTreeSet<String>,
+    /// 回應五種各有哪些鍵：成功的鍵是 `ok`，其他是 `error` 的值。
+    replies: BTreeMap<String, BTreeSet<String>>,
+    /// 送出內容的鍵（說明那段 JSON 例子）。
+    sent: BTreeSet<String>,
+    /// 對照表每一列（每件工作至少要對上一列）。
+    mapping: Vec<Vec<String>>,
+    /// 進度格每種 `track` 有幾格（「`work`（一般工作五格：計畫・核准・實作・審查・合併）」數「・」隔開的項目）。
+    progress_cells: BTreeMap<String, usize>,
+}
+
+/// 從表裡讀欄位：`名` 那欄可以一格寫兩個（「`from`、`to`」）；可否 null 看 `null_col`，沒有那欄就看型別字有沒有「或 null」。
+fn fields(owner: &str, t: &web_common::Table, null_col: Option<&str>) -> Vec<Field> {
+    let name_col = t.col("欄位");
+    let ty_col = t.col("型別");
+    let null_col = null_col.map(|c| t.col(c));
+    let mut out = Vec::new();
+    for row in &t.rows {
+        let (w, null_in_type) = word(&row[ty_col]);
+        let null_ok = match null_col {
+            Some(c) => match row[c].as_str() {
+                "可" => true,
+                "否" => null_in_type,
+                other => panic!("「可否 null」那格不認得：{other}（{row:?}）"),
+            },
+            None => null_in_type,
+        };
+        for name in ticked(&row[name_col]) {
+            out.push(Field {
+                path: format!("{owner}.{name}"),
+                name,
+                word: w,
+                null_ok,
+            });
+        }
+    }
+    assert!(!out.is_empty(), "{owner} 的欄位表一個欄位都沒讀到");
+    out
+}
+
+/// 寫在句子裡的代號：（代號的鍵、在哪一節、那一行要含什麼、從哪幾個字之後取）。
+const CODES_IN_SENTENCES: &[(&str, &str, &str, &str)] = &[
+    ("job.kind", "### 欄位", "| `kind` |", "| `kind` |"),
+    ("pr.state", "### 欄位", "| `pr` |", "`state` 是"),
+    ("job.place", "### 三個分類欄", "**`place` 去處**", "："),
+    (
+        "you.other",
+        "### 三個分類欄",
+        "`other` 現在只剩一種",
+        "現在只剩一種：",
+    ),
+    ("snapshot.mode", "## 一包首頁資料", "| `mode` |", "模式："),
+    (
+        "progress.track",
+        "### `progress`",
+        "`{track, at}`",
+        "`track` 是",
+    ),
+    ("failed.how", "### `you`", "| `failed` |", "`how` 是"),
+    (
+        "missing_fact.type",
+        "### `you`",
+        "| `missing_fact` |",
+        "`type` 是值的種類",
+    ),
+    (
+        "fixture.transport",
+        "## 假資料",
+        "| `transport` |",
+        "| `transport` |",
+    ),
+];
+
+/// 寫成表的代號：（代號的鍵、在哪一節、表頭）；取表的第一欄。
+const CODES_IN_TABLES: &[(&str, &str, &str)] = &[
+    ("job.state", "### 三個分類欄", "| 代號 | 組 | 意思 |"),
+    ("you.kind", "### 三個分類欄", "| 代號 | 類別 | 擋住 AI |"),
+    ("button.why", "## 按鈕", "| 代號 | 意思 |"),
+    ("reply.reason", "### 做不了", "| `reason` | 意思 |"),
+];
+
+/// 欄位表裡型別是代號（或代號陣列）的欄位，各用哪一種代號。
+const CODE_OF: &[(&str, &str)] = &[
+    ("job.kind", "job.kind"),
+    ("job.place", "job.place"),
+    ("job.state", "job.state"),
+    ("snapshot.mode", "snapshot.mode"),
+    ("you.kind", "you.kind"),
+    ("you.other", "you.other"),
+    ("you.more", "you.kind"),
+];
+
+fn line_with<'a>(text: &'a str, has: &str) -> &'a str {
+    let found: Vec<&str> = text.lines().filter(|l| l.contains(has)).collect();
+    assert!(
+        found.len() == 1,
+        "要剛好一行含「{has}」，找到 {} 行",
+        found.len()
+    );
+    found[0]
+}
+
+impl Spec {
+    fn from_doc(doc: &str) -> Spec {
+        let page = section(doc, "## 一包首頁資料");
+        // 這一節有兩張同表頭的表：整包的在前，改版報告的接在「`revisions` 改版報告」那段後面。
+        let (page_top, page_revisions) = page
+            .split_once("**`revisions` 改版報告**")
+            .expect("「一包首頁資料」那節找不到「`revisions` 改版報告」那段");
+        let job_sec = section(doc, "### 欄位");
+        let you_sec = section(doc, "### `you`");
+        let fixture_sec = section(doc, "## 假資料");
+        let send_sec = section(doc, "## 送出與回應");
+
+        let mut codes: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (key, sec, has, after) in CODES_IN_SENTENCES {
+            let text = section(doc, sec);
+            let found = codes_after(line_with(&text, has), after);
+            assert!(
+                !found.is_empty(),
+                "{key} 一個代號都沒讀到（{sec}「{has}」）"
+            );
+            codes.insert((*key).to_string(), found.into_iter().collect());
+        }
+        let mut category_order = Vec::new();
+        for (key, sec, header) in CODES_IN_TABLES {
+            let t = table(&section(doc, sec), header);
+            let first: Vec<String> = t
+                .rows
+                .iter()
+                .map(|r| r[0].trim_matches('`').to_string())
+                .collect();
+            if *key == "you.kind" {
+                category_order = first.clone();
+            }
+            codes.insert((*key).to_string(), first.into_iter().collect());
+        }
+        // 工作的 `you.kind` 是「上表之一（`revision` 除外）」：除外的那幾個從 `you` 表讀。
+        let you_table = table(&you_sec, "| 欄位 | 型別 | 意思 |");
+        let kind_row = you_table
+            .rows
+            .iter()
+            .find(|r| r[0] == "`kind`")
+            .expect("`you` 表沒有 kind 那列");
+        let excluded = codes_after(&kind_row[2], "上表之一");
+        let kinds = codes.get_mut("you.kind").unwrap();
+        for e in &excluded {
+            assert!(kinds.remove(e), "`you.kind` 說除外的 {e} 不在等你類別表裡");
+        }
+        category_order.retain(|c| !excluded.contains(c));
+
+        let replies_table = table(&send_sec, "| 情況 | 回應 | 畫面 |");
+        let mut replies = BTreeMap::new();
+        let mut errors = BTreeSet::new();
+        for row in &replies_table.rows {
+            let Some(shape) = ticked(&row[1]).into_iter().find(|t| t.starts_with('{')) else {
+                continue; // 斷線：沒有回應
+            };
+            let mut keys = BTreeSet::new();
+            let mut tag = None;
+            for part in shape.trim_matches(['{', '}']).split(',') {
+                let (name, value) = match part.split_once(':') {
+                    Some((n, v)) => (n.trim(), Some(v.trim().trim_matches('"'))),
+                    None => (part.trim(), None),
+                };
+                match (name, value) {
+                    ("ok", Some("true")) => tag = Some("ok".to_string()),
+                    ("error", Some(e)) => {
+                        tag = Some(e.to_string());
+                        errors.insert(e.to_string());
+                    }
+                    _ => {}
+                }
+                keys.insert(name.to_string());
+            }
+            let tag = tag.unwrap_or_else(|| panic!("回應「{shape}」看不出是成功還是哪種錯"));
+            replies.insert(tag, keys);
+        }
+        codes.insert("reply.error".to_string(), errors);
+
+        let sent_json = send_sec
+            .split("```json")
+            .nth(1)
+            .and_then(|s| s.split("```").next())
+            .expect("「送出與回應」那節找不到送出內容的 JSON 例子");
+        let sent: Value = serde_json::from_str(sent_json).expect("送出內容的例子不是合格的 JSON");
+        let sent = sent.as_object().unwrap().keys().cloned().collect();
+
+        let range = doc
+            .split_once("B01～B")
+            .expect("說明裡找不到按鈕編號範圍「B01～Bnn」")
+            .1;
+        let hi: String = range.chars().take_while(char::is_ascii_digit).collect();
+        let view_line = line_with(doc, "**只在畫面上動、不送後端的按鈕**");
+        let view_list = view_line
+            .split_once('：')
+            .unwrap()
+            .1
+            .split('。')
+            .next()
+            .unwrap();
+        let view_only: BTreeSet<String> = view_list
+            .split('、')
+            .filter_map(|item| item.split_whitespace().next())
+            .map(str::to_string)
+            .collect();
+        assert!(
+            view_only.iter().all(|b| is_button_name(b)),
+            "只在畫面上動的按鈕讀到不是按鈕編號的字：{view_only:?}"
+        );
+
+        let progress_sec = section(doc, "### `progress`");
+        let progress_line = line_with(&progress_sec, "`{track, at}`");
+        let progress_cells: BTreeMap<String, usize> = codes
+            .get("progress.track")
+            .unwrap()
+            .iter()
+            .map(|track| {
+                let after = progress_line
+                    .split_once(&format!("`{track}`（"))
+                    .unwrap_or_else(|| panic!("進度格那句找不到「`{track}`（」"))
+                    .1;
+                let inside = after.split('）').next().unwrap();
+                let items = inside.split_once('：').map_or(inside, |(_, x)| x);
+                (track.clone(), items.split('・').count())
+            })
+            .collect();
+
+        let fixture_names = ticked(
+            &table(&fixture_sec, "| 欄位 | 意思 |")
+                .rows
+                .iter()
+                .map(|r| r[0].clone())
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+        Spec {
+            fixture: fixture_names,
+            snapshot: fields("snapshot", &table(page_top, "| 欄位 | 型別 | 意思 |"), None),
+            job: fields(
+                "job",
+                &table(
+                    &job_sec,
+                    "| 欄位 | 意思 | 型別 | 可否 null | 版本號 | foreman 現在拿得出嗎 |",
+                ),
+                Some("可否 null"),
+            ),
+            you: fields("you", &you_table, None),
+            revision: fields(
+                "revision",
+                &table(page_revisions, "| 欄位 | 型別 | 意思 |"),
+                None,
+            ),
+            codes,
+            category_order,
+            buttons: (1, hi.parse().expect("按鈕編號範圍的上限不是數字")),
+            view_only,
+            replies,
+            sent,
+            mapping: mapping_rows(doc),
+            progress_cells,
+        }
+    }
+
+    fn code_set(&self, key: &str) -> &BTreeSet<String> {
+        self.codes
+            .get(key)
+            .unwrap_or_else(|| panic!("規格沒有讀到 {key} 這種代號"))
+    }
+
+    fn button_ok(&self, name: &str) -> bool {
+        is_button_name(name)
+            && name[1..]
+                .parse::<u32>()
+                .is_ok_and(|n| n >= self.buttons.0 && n <= self.buttons.1)
+    }
+}
+
+fn is_button_name(s: &str) -> bool {
+    s.len() == 3 && s.starts_with('B') && s[1..].chars().all(|c| c.is_ascii_digit())
+}
+
+// ───────────────────────── 寫成句子、只能抄在這裡的形狀 ─────────────────────────
+
+/// 一個值該長什麼樣。
+#[derive(Clone, Copy, Debug)]
+enum T {
+    Int,
+    /// 時間：非負整數（毫秒）。
+    Time,
+    Str,
+    Bool,
+    /// 代號，值是 `Spec.codes` 裡那個鍵的其中之一。
+    Code(&'static str),
+    Obj(&'static [(&'static str, T)]),
+    Arr(&'static T),
+    Opt(&'static T),
+    /// 物件，內層不查（後端放的比對值，畫面原樣送回）。
+    AnyObj,
+    /// 什麼都可以（使用者填的東西）。
+    Any,
+    /// 照說明欄位表查的：一件工作、一包首頁資料、等你、改版報告、一筆按鈕回應。
+    Job,
+    Snapshot,
+    You,
+    Revision,
+    Reply,
+    /// 照「按鈕」那節查。
+    Buttons,
+    /// 物件或 null，形狀看 `you.kind`，由 `check_job` 照 `DETAILS` 查。
+    Detail,
+}
+
+use T::{Any, AnyObj, Arr, Bool, Code, Int, Obj, Opt, Str, Time};
+
+const ID_TITLE: T = Obj(&[("id", Int), ("title", Str)]);
+
+/// 欄位表型別是物件或陣列、內層寫在句子裡的欄位。
+const NESTED: &[(&str, T)] = &[
+    ("job.parent", ID_TITLE),
+    (
+        "job.children",
+        Obj(&[("done", Int), ("cancelled", Int), ("total", Int)]),
+    ),
+    (
+        "job.waits_for",
+        Obj(&[("jobs", Arr(&ID_TITLE)), ("until", Opt(&Time))]),
+    ),
+    (
+        "job.ai",
+        Obj(&[
+            ("running", Opt(&Bool)),
+            ("last_output_at", Opt(&Time)),
+            ("doing", Opt(&Str)),
+        ]),
+    ),
+    (
+        "job.snooze",
+        Obj(&[("until", Opt(&Time)), ("on_news", Bool)]),
+    ),
+    (
+        "job.progress",
+        Obj(&[("track", Code("progress.track")), ("at", Int)]),
+    ),
+    (
+        "job.pr",
+        Obj(&[("number", Int), ("state", Code("pr.state"))]),
+    ),
+    (
+        "job.grants",
+        Obj(&[
+            ("plan", Opt(&Bool)),
+            ("merge", Opt(&Bool)),
+            ("children_plan", Opt(&Bool)),
+            ("children_merge", Opt(&Bool)),
+        ]),
+    ),
+    (
+        "job.merged_into",
+        Obj(&[("id", Int), ("title", Str), ("at", Time)]),
+    ),
+    (
+        "job.merged_in",
+        Arr(&Obj(&[
+            ("id", Int),
+            ("title", Str),
+            ("at", Time),
+            ("original", Str),
+        ])),
+    ),
+];
+
+/// `you.detail` 依類別的形狀。不在這裡的類別 `detail` 一律是 null（說明「`detail` 依類別」那張表）。
+const DETAILS: &[(&str, T)] = &[
+    (
+        "choose",
+        Obj(&[(
+            "questions",
+            Arr(&Obj(&[
+                ("id", Int),
+                ("text", Str),
+                (
+                    "options",
+                    Arr(&Obj(&[
+                        ("key", Str),
+                        ("text", Str),
+                        ("outcome", Opt(&Str)),
+                        ("recommended", Bool),
+                    ])),
+                ),
+                (
+                    "due",
+                    Opt(&Obj(&[("at", Time), ("default", Str), ("undoable", Bool)])),
+                ),
+            ])),
+        )]),
+    ),
+    (
+        "failed",
+        Obj(&[
+            ("how", Code("failed.how")),
+            ("raw", Str),
+            ("pr_draft", Opt(&Int)),
+        ]),
+    ),
+    ("unreadable", Obj(&[("raw", Str)])),
+    (
+        "missing_fact",
+        Obj(&[
+            ("fact", Str),
+            ("type", Code("missing_fact.type")),
+            ("why", Opt(&Str)),
+        ]),
+    ),
+    ("child_cancelled", Obj(&[("count", Int)])),
+    (
+        "by_hand",
+        Obj(&[
+            (
+                "items",
+                Arr(&Obj(&[("n", Int), ("text", Str), ("done", Bool)])),
+            ),
+            ("local_update", Opt(&Obj(&[("repo", Str), ("raw", Str)]))),
+        ]),
+    ),
+];
+
+/// 回應裡每個鍵的型別（鍵有哪些從說明的回應表讀）。
+const REPLY_TYPES: &[(&str, T)] = &[
+    ("format", Int),
+    ("ok", Bool),
+    ("job", Opt(&T::Job)),
+    ("error", Code("reply.error")),
+    ("current_version", Opt(&Int)),
+    ("reason", Code("reply.reason")),
+    ("raw", Str),
+];
+
+/// 送出內容每個鍵的型別（鍵有哪些從說明的 JSON 例子讀）。`button` 另查編號範圍。
+const SENT_TYPES: &[(&str, T)] = &[
+    ("format", Int),
+    ("button", Str),
+    // 是不是那顆按鈕的動作，由 web_actions.rs 照「每顆按鈕的動作」表查。
+    ("action", Str),
+    ("job", Opt(&Int)),
+    ("version", Opt(&Int)),
+    ("check", Opt(&AnyObj)),
+    ("input", Any),
+];
+
+/// 假資料最外層每個欄位的型別：「假資料」那節的表只有欄位與意思、沒有型別欄。
+const FIXTURE_TYPES: &[(&str, T)] = &[
+    ("format", Int),
+    ("scenario", Str),
+    ("about", Str),
+    ("now", Time),
+    ("transport", Code("fixture.transport")),
+    ("snapshot", T::Snapshot),
+    (
+        "replies",
+        Arr(&Obj(&[
+            ("button", Str),
+            ("job", Opt(&Int)),
+            ("sent", AnyObj),
+            ("reply", T::Reply),
+        ])),
+    ),
+];
+
+/// 欄位表裡型別是物件或陣列、由專屬的程式查的欄位，與理由。
+const OWN_CHECK: &[(&str, T, &str)] = &[
+    ("snapshot.jobs", Arr(&T::Job), "逐件照「一件工作」查"),
+    (
+        "snapshot.revisions",
+        Arr(&T::Revision),
+        "照改版報告那張表查",
+    ),
+    ("snapshot.buttons", T::Buttons, "照「按鈕」那節查"),
+    ("job.buttons", T::Buttons, "照「按鈕」那節查"),
+    ("job.you", T::You, "照「`you`」那張表查"),
+    ("you.detail", T::Detail, "依類別照 DETAILS 查"),
+];
+
+/// 物件或陣列、刻意不查內層的欄位與理由。現在沒有：說明新加一個這種欄位、又決定不查時加在這裡。
+const NOT_CHECKED_INSIDE: &[(&str, &str)] = &[];
+
+/// 說明欄位表裡一個欄位該照什麼查；找不到就回 None（`every_compound_field_is_covered` 會紅）。
+fn type_of(f: &Field) -> Option<T> {
+    match f.word {
+        Word::Int => Some(Int),
+        Word::Time => Some(Time),
+        Word::Str => Some(Str),
+        Word::Bool => Some(Bool),
+        Word::Code => CODE_OF
+            .iter()
+            .find(|(p, _)| *p == f.path)
+            .map(|(_, k)| Code(k)),
+        Word::CodeArr => {
+            const CODE_ARRAYS: &[(&str, T)] = &[("you.more", Arr(&Code("you.kind")))];
+            CODE_ARRAYS
+                .iter()
+                .find(|(p, _)| *p == f.path)
+                .map(|(_, t)| *t)
+        }
+        Word::Obj | Word::Arr => NESTED
+            .iter()
+            .find(|(p, _)| *p == f.path)
+            .map(|(_, t)| *t)
+            .or_else(|| {
+                OWN_CHECK
+                    .iter()
+                    .find(|(p, _, _)| *p == f.path)
+                    .map(|(_, t, _)| *t)
+            })
+            .or_else(|| {
+                NOT_CHECKED_INSIDE
+                    .iter()
+                    .find(|(p, _)| *p == f.path)
+                    .map(|_| Any)
+            }),
+    }
+}
+
+// ───────────────────────── 問題 ─────────────────────────
+
+/// 定義問題種類，同時產出 `ALL_KINDS`（不會漏列）。
+macro_rules! problem_kinds {
+    ($($k:ident),* $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        enum ProblemKind { $($k),* }
+        const ALL_KINDS: &[ProblemKind] = &[$(ProblemKind::$k),*];
+    };
+}
+
+problem_kinds![
+    // 少了必填（說明表上有）的欄位
+    Missing,
+    // 多了說明沒有的欄位
+    Extra,
+    // 型別不對
+    WrongType,
+    // 不可 null 的欄位是 null
+    NullNotAllowed,
+    // 代號不是說明列的那些
+    UnknownCode,
+    // 不在本週卻有 `state` 或 `you`（讀不出來除外）
+    OutsideWeek,
+    // `state` 是等你、晚點提醒、失敗三組之一，`you` 卻是 null；或反過來
+    YouVsState,
+    // `state` 是 `failed`，`you.kind` 卻不是 `failed` 或 `unreadable`
+    FailedKind,
+    // 讀不出來的那件：`state` 不是 `failed`、`blocks_ai` 不是 null，或給了要從狀態算的欄位
+    Unreadable,
+    // `you.other` 只在 `you.kind` 是 `other` 時有值
+    OtherMismatch,
+    // `you.more` 重複，或放了主類別
+    MoreBad,
+    // `you.more` 沒照類別表的順序
+    MoreOrder,
+    // `detail` 跟類別對不上：該 null 的有值、`due.default` 不是選項、本機沒更新時 `items` 不是空的
+    DetailShape,
+    // 晚點提醒：組是 `snoozed` 卻沒有 `snooze`；`on_news` 與 `until` 對不上；擋住 AI 的卻選了「有新動靜再說」
+    SnoozeBad,
+    // 不是指揮線，子工作的兩格授權卻有值
+    ChildGrants,
+    // 指揮線沒有 `children`
+    UmbrellaNoChildren,
+    // `approved_waiting_start` 是 true，`state` 卻不是 `not_started`
+    WaitingStart,
+    // 被併走（`merged_into` 有值）卻不在放棄
+    MergedNotDropped,
+    // `waits_for` 有值卻沒在等任何東西，或排定時間已經過了
+    WaitsFor,
+    // 按鈕編號不是 B01～Bnn 範圍內的
+    ButtonUnknown,
+    // 停用的按鈕沒寫原因，或能按的寫了原因
+    ButtonWhy,
+    // 只在畫面上動的按鈕被畫成停用
+    ViewOnlyDisabled,
+    // 按鈕開著卻有沒開的原因，或關著卻沒有
+    ButtonsOffRaw,
+    // 回應的鍵跟說明那種回應不一樣，或送出內容跟外層的按鈕、工作對不上
+    ReplyShape,
+    // 同一份裡工作編號重複
+    DuplicateId,
+    // 對照表一列都對不上（place、state、you.kind、other、擋 AI 五格的組合說明沒有）
+    NoTableRow,
+    // 在本週卻沒有 `state`
+    WeekNoState,
+    // 數字超出說明寫的範圍：編號從 1 起、進度格超過那種的格數、子工作做完加取消比共幾件多
+    OutOfRange,
+    // 組是 `ai_gone`，`ai.running` 卻不是 false
+    AiGoneRunning,
+];
+
+#[derive(Debug)]
+struct Problem {
+    at: String,
+    kind: ProblemKind,
+    what: String,
+}
+
+struct Checker<'a> {
+    spec: &'a Spec,
+    /// 這份假資料的「現在」。
+    now: Option<u64>,
+    out: Vec<Problem>,
+}
+
+fn is_time(v: &Value) -> bool {
+    v.is_u64()
+}
+
+fn is_int(v: &Value) -> bool {
+    v.is_i64() || v.is_u64()
+}
+
+impl Checker<'_> {
+    fn push(&mut self, at: &str, kind: ProblemKind, what: impl Into<String>) {
+        self.out.push(Problem {
+            at: at.to_string(),
+            kind,
+            what: what.into(),
+        });
+    }
+
+    fn value(&mut self, at: &str, v: &Value, t: T) {
+        match t {
+            Opt(inner) => {
+                if !v.is_null() {
+                    self.value(at, v, *inner);
+                }
+                return;
+            }
+            Any => return,
+            _ => {}
+        }
+        if v.is_null() {
+            self.push(at, ProblemKind::NullNotAllowed, "不可以是 null");
+            return;
+        }
+        let ok = match t {
+            Int => is_int(v),
+            Time => is_time(v),
+            Str => v.is_string(),
+            Bool => v.is_boolean(),
+            Code(_) => v.is_string(),
+            Arr(_) => v.is_array(),
+            _ => v.is_object(),
+        };
+        if !ok {
+            self.push(
+                at,
+                ProblemKind::WrongType,
+                format!("應該是 {t:?}，寫的是 {v}"),
+            );
+            return;
+        }
+        match t {
+            Code(key) => {
+                let s = v.as_str().unwrap();
+                if !self.spec.code_set(key).contains(s) {
+                    self.push(
+                        at,
+                        ProblemKind::UnknownCode,
+                        format!("不認得的代號 {s}（{key}）"),
+                    );
+                }
+            }
+            Obj(shape) => self.object(at, v, shape),
+            Arr(inner) => {
+                for (i, item) in v.as_array().unwrap().iter().enumerate() {
+                    self.value(&format!("{at}[{i}]"), item, *inner);
+                }
+            }
+            T::Job => self.job(at, v),
+            T::Snapshot => self.snapshot(at, v),
+            T::You => {
+                let spec = self.spec;
+                self.fields(at, v, &spec.you);
+            }
+            T::Revision => {
+                let spec = self.spec;
+                self.fields(at, v, &spec.revision);
+            }
+            T::Reply => self.reply(at, v),
+            T::Buttons => self.buttons(at, v),
+            _ => {}
+        }
+    }
+
+    /// 鍵要剛好是 `names`，少的報 Missing、多的報 Extra。
+    fn keys(&mut self, at: &str, v: &Value, names: &[&str]) {
+        let obj = v.as_object().unwrap();
+        for n in names {
+            if !obj.contains_key(*n) {
+                self.push(&format!("{at}.{n}"), ProblemKind::Missing, "少了這個欄位");
+            }
+        }
+        for k in obj.keys() {
+            if !names.contains(&k.as_str()) {
+                self.push(&format!("{at}.{k}"), ProblemKind::Extra, "說明沒有這個欄位");
+            }
+        }
+    }
+
+    fn object(&mut self, at: &str, v: &Value, shape: &[(&str, T)]) {
+        let names: Vec<&str> = shape.iter().map(|(n, _)| *n).collect();
+        self.keys(at, v, &names);
+        for (n, t) in shape {
+            if let Some(x) = v.get(*n) {
+                self.value(&format!("{at}.{n}"), x, *t);
+            }
+        }
+    }
+
+    fn fields(&mut self, at: &str, v: &Value, fields: &[Field]) {
+        let names: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
+        self.keys(at, v, &names);
+        for f in fields {
+            let Some(x) = v.get(&f.name) else { continue };
+            let here = format!("{at}.{}", f.name);
+            if x.is_null() {
+                if !f.null_ok {
+                    self.push(&here, ProblemKind::NullNotAllowed, "不可以是 null");
+                }
+                continue;
+            }
+            let t = type_of(f).unwrap_or_else(|| {
+                panic!("說明的 {} 是{:?}，測試不知道怎麼查它：加進 NESTED、OWN_CHECK 或 NOT_CHECKED_INSIDE", f.path, f.word)
+            });
+            self.value(&here, x, t);
+        }
+    }
+
+    fn fixture(&mut self, name: &str, f: &Value) {
+        self.now = f.get("now").and_then(Value::as_u64);
+        if !f.is_object() {
+            self.push(name, ProblemKind::WrongType, "最外層不是物件");
+            return;
+        }
+        let spec = self.spec;
+        let names: Vec<&str> = spec.fixture.iter().map(String::as_str).collect();
+        self.keys(name, f, &names);
+        for n in names {
+            let t = FIXTURE_TYPES
+                .iter()
+                .find(|(k, _)| *k == n)
+                .unwrap_or_else(|| panic!("假資料最外層的 {n} 在 FIXTURE_TYPES 沒有型別"))
+                .1;
+            if let Some(x) = f.get(n) {
+                self.value(&format!("{name}.{n}"), x, t);
+            }
+        }
+        if let Some(replies) = f.get("replies").and_then(Value::as_array) {
+            for (i, r) in replies.iter().enumerate() {
+                self.reply_item(&format!("{name}.replies[{i}]"), r);
+            }
+        }
+    }
+
+    fn snapshot(&mut self, at: &str, v: &Value) {
+        let spec = self.spec;
+        self.fields(at, v, &spec.snapshot);
+        let open = v.get("buttons_open");
+        let raw = v.get("buttons_off_raw");
+        if let (Some(open), Some(raw)) = (open, raw)
+            && (open == &Value::Bool(true)) != raw.is_null()
+        {
+            self.push(
+                &format!("{at}.buttons_off_raw"),
+                ProblemKind::ButtonsOffRaw,
+                format!("buttons_open 是 {open}，沒開的原因卻是 {raw}"),
+            );
+        }
+        let mut seen = BTreeSet::new();
+        for (i, job) in v
+            .get("jobs")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            if let Some(id) = job.get("id").and_then(Value::as_u64)
+                && !seen.insert(id)
+            {
+                self.push(
+                    &format!("{at}.jobs[{i}]"),
+                    ProblemKind::DuplicateId,
+                    format!("編號 {id} 重複"),
+                );
+            }
+        }
+    }
+
+    fn job(&mut self, at: &str, job: &Value) {
+        let at = &match job.get("id") {
+            Some(id) => format!("{at}（id {id}）"),
+            None => at.to_string(),
+        };
+        let spec = self.spec;
+        self.fields(at, job, &spec.job);
+
+        let s = |k: &str| job.get(k).and_then(Value::as_str);
+        let place = s("place");
+        let state = s("state");
+        let you = job.get("you").filter(|y| y.is_object());
+        let in_you = |k: &str| you.and_then(|y| y.get(k));
+        let ykind = in_you("kind").and_then(Value::as_str);
+        let unreadable = ykind == Some("unreadable");
+        let null = |k: &str| job.get(k).is_none_or(Value::is_null);
+
+        if place != Some("this_week") && !unreadable && (!null("state") || you.is_some()) {
+            self.push(
+                at,
+                ProblemKind::OutsideWeek,
+                format!("去處是 {place:?}，state 與 you 要是 null"),
+            );
+        }
+        let needs = matches!(state, Some("needs_you" | "snoozed" | "failed"));
+        if needs != you.is_some() {
+            self.push(
+                at,
+                ProblemKind::YouVsState,
+                format!(
+                    "state 是 {state:?}，you 卻{}",
+                    if you.is_some() { "有值" } else { "是 null" }
+                ),
+            );
+        }
+        if state == Some("failed") && !matches!(ykind, Some("failed" | "unreadable")) {
+            self.push(
+                at,
+                ProblemKind::FailedKind,
+                format!("state 是 failed，you.kind 是 {ykind:?}"),
+            );
+        }
+        if unreadable {
+            let ai_null = job
+                .get("ai")
+                .and_then(Value::as_object)
+                .is_none_or(|a| a.values().all(Value::is_null));
+            if state != Some("failed")
+                || in_you("blocks_ai").is_some_and(|b| !b.is_null())
+                || !null("progress")
+                || !null("waits_for")
+                || !ai_null
+            {
+                self.push(at, ProblemKind::Unreadable, "讀不出來的那件：state 要是 failed、blocks_ai、progress、waits_for 與 ai 裡的值要是 null");
+            }
+        }
+        if (ykind == Some("other")) != in_you("other").is_some_and(|o| !o.is_null()) {
+            self.push(
+                at,
+                ProblemKind::OtherMismatch,
+                "you.other 只在 you.kind 是 other 時有值",
+            );
+        }
+        if let Some(more) = in_you("more").and_then(Value::as_array) {
+            let more: Vec<&str> = more.iter().filter_map(Value::as_str).collect();
+            let set: BTreeSet<&str> = more.iter().copied().collect();
+            if set.len() != more.len() || ykind.is_some_and(|k| set.contains(k)) {
+                self.push(
+                    &format!("{at}.you.more"),
+                    ProblemKind::MoreBad,
+                    "重複或放了主類別",
+                );
+            }
+            let pos = |c: &str| self.spec.category_order.iter().position(|x| x == c);
+            let idx: Vec<Option<usize>> = more.iter().map(|c| pos(c)).collect();
+            if idx
+                .windows(2)
+                .any(|w| matches!((w[0], w[1]), (Some(a), Some(b)) if a >= b))
+            {
+                self.push(
+                    &format!("{at}.you.more"),
+                    ProblemKind::MoreOrder,
+                    "沒照類別表的順序",
+                );
+            }
+        }
+        if let Some(kind) = ykind {
+            match in_you("detail").filter(|d| !d.is_null()) {
+                Some(detail) => self.detail(&format!("{at}.you.detail"), kind, detail),
+                // 假資料要畫得出來：類別有 detail 形狀的就一定要給（後端在來源補上前可能給 null，
+                // 拿這支查後端時要另外放寬）。
+                None if DETAILS.iter().any(|(k, _)| *k == kind) => self.push(
+                    &format!("{at}.you.detail"),
+                    ProblemKind::DetailShape,
+                    format!("{kind} 要有 detail"),
+                ),
+                None => {}
+            }
+        }
+        if !spec.mapping.iter().any(|r| row_matches(r, job)) {
+            self.push(
+                at,
+                ProblemKind::NoTableRow,
+                format!(
+                    "place {place:?}、state {state:?}、you.kind {ykind:?}、other {:?}、擋 AI {:?} 對不上對照表任何一列",
+                    in_you("other"),
+                    in_you("blocks_ai")
+                ),
+            );
+        }
+        if place == Some("this_week") && state.is_none() {
+            self.push(at, ProblemKind::WeekNoState, "在本週要有 state");
+        }
+        // 數字用 as_i64 讀：負數也要報，as_u64 會把它當成沒有。
+        if job.get("id").and_then(Value::as_i64).is_some_and(|i| i < 1) {
+            self.push(&format!("{at}.id"), ProblemKind::OutOfRange, "編號從 1 起");
+        }
+        if let Some(p) = job.get("progress").filter(|p| p.is_object())
+            && let (Some(track), Some(n)) = (
+                p.get("track").and_then(Value::as_str),
+                p.get("at").and_then(Value::as_i64),
+            )
+            && let Some(cells) = spec.progress_cells.get(track)
+            && (n < 0 || n >= *cells as i64)
+        {
+            self.push(
+                &format!("{at}.progress.at"),
+                ProblemKind::OutOfRange,
+                format!("{track} 只有 {cells} 格（從 0 算），寫的是 {n}"),
+            );
+        }
+        if let Some(c) = job.get("children").filter(|c| c.is_object()) {
+            let n = |k: &str| c.get(k).and_then(Value::as_i64).unwrap_or(0);
+            let parts = [n("done"), n("cancelled"), n("total")];
+            if parts.iter().any(|x| *x < 0) || n("done") + n("cancelled") > n("total") {
+                self.push(
+                    &format!("{at}.children"),
+                    ProblemKind::OutOfRange,
+                    "件數不能是負的，做完加取消不比共幾件多",
+                );
+            }
+        }
+        if state == Some("ai_gone") && job.pointer("/ai/running") != Some(&Value::Bool(false)) {
+            self.push(
+                &format!("{at}.ai.running"),
+                ProblemKind::AiGoneRunning,
+                "ai_gone 是做事的 AI 已經不在，running 要是 false",
+            );
+        }
+        if state == Some("snoozed") && null("snooze") {
+            self.push(at, ProblemKind::SnoozeBad, "組是 snoozed，snooze 卻是 null");
+        }
+        if let Some(snooze) = job.get("snooze").filter(|z| z.is_object()) {
+            let on_news = snooze.get("on_news") == Some(&Value::Bool(true));
+            let has_until = snooze.get("until").is_some_and(|u| !u.is_null());
+            if on_news == has_until {
+                self.push(
+                    &format!("{at}.snooze"),
+                    ProblemKind::SnoozeBad,
+                    "on_news 為 true 時 until 是 null，否則 until 要有時間",
+                );
+            }
+            if on_news && in_you("blocks_ai") == Some(&Value::Bool(true)) {
+                self.push(
+                    &format!("{at}.snooze"),
+                    ProblemKind::SnoozeBad,
+                    "擋住 AI 的類別只會有時間",
+                );
+            }
+        }
+        let umbrella = s("kind") == Some("umbrella");
+        if !umbrella
+            && let Some(g) = job.get("grants").filter(|g| g.is_object())
+            && ["children_plan", "children_merge"]
+                .iter()
+                .any(|k| g.get(*k).is_some_and(|x| !x.is_null()))
+        {
+            self.push(
+                &format!("{at}.grants"),
+                ProblemKind::ChildGrants,
+                "子工作的兩格授權只有指揮線有值",
+            );
+        }
+        if umbrella && null("children") {
+            self.push(at, ProblemKind::UmbrellaNoChildren, "指揮線一定有 children");
+        }
+        if job.get("approved_waiting_start") == Some(&Value::Bool(true))
+            && place == Some("this_week")
+            && state != Some("not_started")
+        {
+            self.push(
+                at,
+                ProblemKind::WaitingStart,
+                format!("approved_waiting_start 是 true，state 是 {state:?}"),
+            );
+        }
+        if !null("merged_into") && place != Some("dropped") {
+            self.push(
+                at,
+                ProblemKind::MergedNotDropped,
+                format!("被併走了，去處是 {place:?}"),
+            );
+        }
+        if let Some(w) = job.get("waits_for").filter(|w| w.is_object()) {
+            let no_jobs = w
+                .get("jobs")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty);
+            let until = w.get("until").and_then(Value::as_u64);
+            if no_jobs && until.is_none() {
+                self.push(
+                    &format!("{at}.waits_for"),
+                    ProblemKind::WaitsFor,
+                    "沒在等任何東西時整個要是 null",
+                );
+            }
+            if let (Some(u), Some(now)) = (until, self.now)
+                && u <= now
+            {
+                self.push(
+                    &format!("{at}.waits_for.until"),
+                    ProblemKind::WaitsFor,
+                    "排定時間已經過了",
+                );
+            }
+        }
+    }
+
+    fn detail(&mut self, at: &str, kind: &str, detail: &Value) {
+        let Some((_, shape)) = DETAILS.iter().find(|(k, _)| *k == kind) else {
+            self.push(
+                at,
+                ProblemKind::DetailShape,
+                format!("{kind} 的 detail 要是 null"),
+            );
+            return;
+        };
+        self.value(at, detail, *shape);
+        let arr = |v: &Value, k: &str| {
+            v.get(k)
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        };
+        if kind == "choose" {
+            for q in arr(detail, "questions") {
+                let keys: BTreeSet<String> = arr(&q, "options")
+                    .iter()
+                    .filter_map(|o| o.get("key").and_then(Value::as_str).map(str::to_string))
+                    .collect();
+                if let Some(d) = q.pointer("/due/default").and_then(Value::as_str)
+                    && !keys.contains(d)
+                {
+                    self.push(
+                        at,
+                        ProblemKind::DetailShape,
+                        format!("due.default {d} 不是這題的選項"),
+                    );
+                }
+            }
+        }
+        if kind == "by_hand"
+            && detail.get("local_update").is_some_and(|l| !l.is_null())
+            && !arr(detail, "items").is_empty()
+        {
+            self.push(
+                at,
+                ProblemKind::DetailShape,
+                "本機沒更新時 items 要是空陣列",
+            );
+        }
+    }
+
+    fn buttons(&mut self, at: &str, v: &Value) {
+        for (name, b) in v.as_object().unwrap() {
+            let here = format!("{at}.{name}");
+            if !self.spec.button_ok(name) {
+                self.push(&here, ProblemKind::ButtonUnknown, "不是規格裡的按鈕編號");
+            }
+            if !b.is_object() {
+                self.push(&here, ProblemKind::WrongType, "按鈕要是物件");
+                continue;
+            }
+            let obj = b.as_object().unwrap();
+            for k in obj.keys() {
+                if !["can", "check", "why"].contains(&k.as_str()) {
+                    self.push(
+                        &format!("{here}.{k}"),
+                        ProblemKind::Extra,
+                        "按鈕只有 can、check、why",
+                    );
+                }
+            }
+            match obj.get("can") {
+                None => self.push(&format!("{here}.can"), ProblemKind::Missing, "少了 can"),
+                Some(c) => self.value(&format!("{here}.can"), c, Bool),
+            }
+            if let Some(c) = obj.get("check") {
+                self.value(&format!("{here}.check"), c, AnyObj);
+            }
+            if let Some(w) = obj.get("why") {
+                self.value(&format!("{here}.why"), w, Code("button.why"));
+            }
+            let can = obj.get("can").and_then(Value::as_bool);
+            if can.is_some() && (can == Some(false)) != obj.contains_key("why") {
+                self.push(&here, ProblemKind::ButtonWhy, "停用的要寫 why，能按的不寫");
+            }
+            if self.spec.view_only.contains(name) && can == Some(false) {
+                self.push(
+                    &here,
+                    ProblemKind::ViewOnlyDisabled,
+                    "只在畫面上動的按鈕 can 一律是 true",
+                );
+            }
+        }
+    }
+
+    /// `replies` 的一筆：`{button, job, sent, reply}`；型別由 `fixture.replies` 的形狀查，這裡查送出內容與兩邊對得上。
+    fn reply_item(&mut self, at: &str, item: &Value) {
+        let Some(sent) = item.get("sent").filter(|s| s.is_object()) else {
+            return;
+        };
+        let spec = self.spec;
+        let names: Vec<&str> = spec.sent.iter().map(String::as_str).collect();
+        self.keys(&format!("{at}.sent"), sent, &names);
+        for n in names {
+            let t = SENT_TYPES
+                .iter()
+                .find(|(k, _)| *k == n)
+                .unwrap_or_else(|| panic!("送出內容的 {n} 在 SENT_TYPES 沒有型別"))
+                .1;
+            if let Some(x) = sent.get(n) {
+                self.value(&format!("{at}.sent.{n}"), x, t);
+            }
+        }
+        if let Some(b) = sent.get("button").and_then(Value::as_str)
+            && !self.spec.button_ok(b)
+        {
+            self.push(
+                &format!("{at}.sent.button"),
+                ProblemKind::ButtonUnknown,
+                "不是規格裡的按鈕編號",
+            );
+        }
+        if sent.get("button") != item.get("button") || sent.get("job") != item.get("job") {
+            self.push(
+                at,
+                ProblemKind::ReplyShape,
+                "送出內容的 button、job 跟外層對不上",
+            );
+        }
+        // 頁面層的按鈕（`job` 是 null）：版本號、成功回應的 `job`、畫面過期的 `current_version` 都是 null；
+        // 工作的按鈕：要帶版本號，成功回應帶的是同一件。
+        let page_level = sent.get("job").is_none_or(Value::is_null);
+        let reply = item.get("reply").unwrap_or(&Value::Null);
+        let null_at = |v: &Value, k: &str| v.get(k).is_none_or(Value::is_null);
+        if page_level != null_at(sent, "version") {
+            self.push(
+                at,
+                ProblemKind::ReplyShape,
+                "送出的 version：頁面層的按鈕是 null，工作的按鈕要帶版本號",
+            );
+        }
+        if reply.get("ok") == Some(&Value::Bool(true)) {
+            let same = reply.pointer("/job/id") == sent.get("job");
+            if (page_level && !null_at(reply, "job")) || (!page_level && !same) {
+                self.push(
+                    at,
+                    ProblemKind::ReplyShape,
+                    "成功回應的 job：頁面層的按鈕是 null，工作的按鈕是送出的那件",
+                );
+            }
+        }
+        if reply.get("error").and_then(Value::as_str) == Some("stale")
+            && page_level != null_at(reply, "current_version")
+        {
+            self.push(
+                at,
+                ProblemKind::ReplyShape,
+                "畫面過期的 current_version：頁面層的按鈕是 null，工作的按鈕是現在的版本號",
+            );
+        }
+    }
+
+    fn reply(&mut self, at: &str, r: &Value) {
+        let tag = if r.get("ok") == Some(&Value::Bool(true)) {
+            Some("ok".to_string())
+        } else {
+            r.get("error").and_then(Value::as_str).map(str::to_string)
+        };
+        let Some(keys) = tag.as_ref().and_then(|t| self.spec.replies.get(t)).cloned() else {
+            self.push(
+                at,
+                ProblemKind::ReplyShape,
+                format!(
+                    "看不出是哪種回應：ok={:?} error={:?}",
+                    r.get("ok"),
+                    r.get("error")
+                ),
+            );
+            return;
+        };
+        let got: BTreeSet<String> = r.as_object().unwrap().keys().cloned().collect();
+        if got != keys {
+            self.push(
+                at,
+                ProblemKind::ReplyShape,
+                format!("{} 的回應要剛好有 {keys:?}，寫的是 {got:?}", tag.unwrap()),
+            );
+        }
+        for (k, x) in r.as_object().unwrap() {
+            if let Some((_, t)) = REPLY_TYPES.iter().find(|(n, _)| n == k) {
+                self.value(&format!("{at}.{k}"), x, *t);
+            }
+        }
+    }
+}
+
+fn check_fixture(name: &str, f: &Value, spec: &Spec) -> Vec<Problem> {
+    let mut c = Checker {
+        spec,
+        now: None,
+        out: Vec::new(),
+    };
+    c.fixture(&format!("{name}.json"), f);
+    c.out
+}
+
+fn report(problems: &[Problem]) -> String {
+    problems
+        .iter()
+        .map(|p| format!("- {}：{}（{:?}）", p.at, p.what, p.kind))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+// ───────────────────────── 測試 ─────────────────────────
+
+#[test]
+fn every_fixture_matches_format() {
+    let spec = Spec::from_doc(&doc());
+    let mut all = Vec::new();
+    for name in SCENARIOS {
+        all.extend(check_fixture(name, &fixture(name), &spec));
+    }
+    assert!(
+        all.is_empty(),
+        "假資料不合格式，{} 處：\n{}",
+        all.len(),
+        report(&all)
+    );
+}
+
+/// 一種弄壞法：拿哪份假資料、改哪一件（`job` 是 None 就改整份）、怎麼改。
+struct Broken {
+    file: &'static str,
+    job: Option<u64>,
+    edit: fn(&mut Value),
+}
+
+fn b(file: &'static str, job: Option<u64>, edit: fn(&mut Value)) -> Broken {
+    Broken { file, job, edit }
+}
+
+/// 一份合格的「看回報」等你（拿來塞給不該有 `you` 的工作）。
+fn report_you() -> Value {
+    json!({"kind": "report", "blocks_ai": false, "since": null,
+        "asks": null, "other": null, "more": [], "detail": null})
+}
+
+/// 每種問題的弄壞法。`match` 列全部：新增一種問題沒補這裡編譯不過。
+fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
+    use ProblemKind::*;
+    match kind {
+        Missing => vec![
+            b("normal", Some(412), |j| {
+                j.as_object_mut().unwrap().remove("place_since");
+            }),
+            b("normal", Some(413), |j| {
+                j["you"]["detail"]["questions"][0]["options"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("recommended");
+            }),
+        ],
+        Extra => vec![
+            b("normal", Some(412), |j| j["color"] = json!("red")),
+            b("normal", Some(412), |j| j["ai"]["mood"] = json!("ok")),
+        ],
+        WrongType => vec![
+            b("normal", Some(412), |j| j["version"] = json!("7")),
+            b("normal", Some(412), |j| j["created_at"] = json!(-1)),
+            b("normal", Some(412), |j| j["you"]["more"] = json!("report")),
+        ],
+        NullNotAllowed => vec![
+            b("normal", Some(412), |j| j["title"] = Value::Null),
+            b("normal", Some(420), |j| {
+                j["snooze"]["on_news"] = Value::Null
+            }),
+        ],
+        UnknownCode => vec![
+            b("normal", Some(412), |j| j["place"] = json!("someday")),
+            b("normal", Some(412), |j| {
+                j["you"]["kind"] = json!("revision")
+            }),
+            b("trouble", Some(453), |j| j["pr"]["state"] = json!("open")),
+        ],
+        OutsideWeek => vec![
+            b("normal", Some(440), |j| j["state"] = json!("working")),
+            b("normal", Some(440), |j| j["you"] = report_you()),
+        ],
+        YouVsState => vec![
+            b("normal", Some(418), |j| j["state"] = json!("needs_you")),
+            b("normal", Some(412), |j| j["you"] = Value::Null),
+            b("normal", Some(418), |j| j["you"] = report_you()),
+        ],
+        FailedKind => vec![b("normal", Some(412), |j| j["state"] = json!("failed"))],
+        Unreadable => vec![
+            b("trouble", Some(450), |j| {
+                j["progress"] = json!({"track": "work", "at": 1});
+            }),
+            b("trouble", Some(450), |j| j["state"] = json!("needs_you")),
+            b("trouble", Some(450), |j| {
+                j["you"]["blocks_ai"] = json!(true)
+            }),
+            b("trouble", Some(450), |j| {
+                j["waits_for"] = json!({"jobs": [], "until": 1_900_000_000_000_u64});
+            }),
+            b("trouble", Some(450), |j| j["ai"]["running"] = json!(false)),
+        ],
+        OtherMismatch => vec![
+            b("normal", Some(412), |j| {
+                j["you"]["other"] = json!("gate_unknown")
+            }),
+            b("trouble", Some(452), |j| j["you"]["other"] = Value::Null),
+        ],
+        MoreBad => vec![
+            b("normal", Some(412), |j| {
+                j["you"]["more"] = json!(["approve_plan"])
+            }),
+            b("normal", Some(412), |j| {
+                j["you"]["more"] = json!(["report", "report"])
+            }),
+        ],
+        MoreOrder => vec![b("normal", Some(412), |j| {
+            j["you"]["more"] = json!(["report", "merge"]);
+        })],
+        DetailShape => vec![
+            b("normal", Some(412), |j| {
+                j["you"]["detail"] = json!({"raw": "x"})
+            }),
+            b("normal", Some(413), |j| {
+                j["you"]["detail"]["questions"][0]["due"]["default"] = json!("z");
+            }),
+            b("trouble", Some(459), |j| {
+                j["you"]["detail"]["items"] = json!([{"n": 1, "text": "x", "done": false}]);
+            }),
+            b("trouble", Some(453), |j| j["you"]["detail"] = Value::Null),
+        ],
+        SnoozeBad => vec![
+            b("normal", Some(420), |j| j["snooze"] = Value::Null),
+            b("normal", Some(420), |j| {
+                j["snooze"]["on_news"] = json!(true)
+            }),
+            // 只踩「擋住 AI 的只會有時間」那條：on_news 與 until 本身對得上。
+            b("normal", Some(420), |j| {
+                j["snooze"] = json!({"until": null, "on_news": true});
+            }),
+        ],
+        ChildGrants => vec![
+            b("normal", Some(412), |j| {
+                j["grants"]["children_plan"] = json!(false)
+            }),
+            b("normal", Some(412), |j| {
+                j["grants"]["children_merge"] = json!(true)
+            }),
+        ],
+        UmbrellaNoChildren => vec![b("normal", Some(430), |j| j["children"] = Value::Null)],
+        WaitingStart => vec![b("normal", Some(412), |j| {
+            j["approved_waiting_start"] = json!(true);
+        })],
+        MergedNotDropped => vec![b("normal", Some(412), |j| {
+            j["merged_into"] = json!({"id": 1, "title": "x", "at": 1});
+        })],
+        WaitsFor => vec![
+            b("normal", Some(422), |j| {
+                j["waits_for"] = json!({"jobs": [], "until": null});
+            }),
+            b("normal", Some(423), |j| j["waits_for"]["until"] = json!(1)),
+        ],
+        ButtonUnknown => vec![
+            b("normal", Some(412), |j| {
+                j["buttons"]["B99"] = json!({"can": true})
+            }),
+            b("act-replies", None, |f| {
+                f["replies"][0]["sent"]["button"] = json!("B99")
+            }),
+        ],
+        ButtonWhy => vec![
+            b("normal", Some(412), |j| {
+                j["buttons"]["B11"] = json!({"can": false})
+            }),
+            b("normal", Some(412), |j| {
+                j["buttons"]["B11"] = json!({"can": true, "why": "not_now"});
+            }),
+        ],
+        ViewOnlyDisabled => vec![b("normal", Some(412), |j| {
+            j["buttons"]["B10"] = json!({"can": false, "why": "not_now"});
+        })],
+        ButtonsOffRaw => vec![
+            b("normal", None, |f| {
+                f["snapshot"]["buttons_off_raw"] = json!("沒開")
+            }),
+            b("normal", None, |f| {
+                f["snapshot"]["buttons_open"] = json!(false)
+            }),
+        ],
+        ReplyShape => vec![
+            b("act-replies", None, |f| {
+                f["replies"][2]["reply"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("current_version");
+            }),
+            b("act-replies", None, |f| {
+                f["replies"][2]["reply"]["error"] = json!("oops")
+            }),
+            b("act-replies", None, |f| f["replies"][2]["job"] = json!(1)),
+            b("act-replies", None, |f| {
+                f["replies"][2]["button"] = json!("B11")
+            }),
+            // 頁面層的按鈕（B08）帶了版本號、成功回應帶了一件工作
+            b("act-replies", None, |f| {
+                f["replies"][1]["sent"]["version"] = json!(3)
+            }),
+            b("act-replies", None, |f| {
+                f["replies"][1]["reply"]["job"] = f["replies"][0]["reply"]["job"].clone();
+            }),
+            // 工作的按鈕：成功回應帶的是別件、畫面過期卻沒有現在的版本號
+            b("act-replies", None, |f| {
+                f["replies"][0]["reply"]["job"]["id"] = json!(999);
+            }),
+            b("act-replies", None, |f| {
+                f["replies"][2]["reply"]["current_version"] = Value::Null;
+            }),
+            // 工作的按鈕送出沒帶版本號；頁面層的按鈕畫面過期卻帶了版本號
+            b("act-replies", None, |f| {
+                f["replies"][0]["sent"]["version"] = Value::Null;
+            }),
+            b("act-replies", None, |f| {
+                f["replies"][1]["reply"] =
+                    json!({"format": 2, "ok": false, "error": "stale", "current_version": 5});
+            }),
+        ],
+        NoTableRow => vec![
+            b("normal", Some(416), |j| j["you"]["blocks_ai"] = json!(true)),
+            b("trouble", Some(453), |j| j["state"] = json!("needs_you")),
+        ],
+        WeekNoState => vec![b("normal", Some(418), |j| j["state"] = Value::Null)],
+        OutOfRange => vec![
+            b("normal", Some(412), |j| j["id"] = json!(0)),
+            b("normal", Some(412), |j| j["progress"]["at"] = json!(5)),
+            b("normal", Some(430), |j| j["children"]["done"] = json!(5)),
+            b("normal", Some(430), |j| {
+                j["children"]["cancelled"] = json!(9)
+            }),
+            b("normal", Some(430), |j| j["children"]["done"] = json!(-1)),
+            b("normal", Some(412), |j| j["id"] = json!(-1)),
+            b("normal", Some(412), |j| j["progress"]["at"] = json!(-1)),
+        ],
+        AiGoneRunning => vec![b("trouble", Some(457), |j| {
+            j["ai"]["running"] = json!(true);
+        })],
+        DuplicateId => vec![b("normal", None, |f| {
+            let first = f["snapshot"]["jobs"][0].clone();
+            f["snapshot"]["jobs"].as_array_mut().unwrap().push(first);
+        })],
+    }
+}
+
+#[test]
+fn broken_cases_are_caught() {
+    let spec = Spec::from_doc(&doc());
+    let mut missed = Vec::new();
+    for kind in ALL_KINDS {
+        let cases = broken_cases(*kind);
+        assert!(!cases.is_empty(), "{kind:?} 沒有弄壞法");
+        for (n, case) in cases.iter().enumerate() {
+            let mut f = fixture(case.file);
+            match case.job {
+                Some(id) => {
+                    let job = f["snapshot"]["jobs"]
+                        .as_array_mut()
+                        .unwrap()
+                        .iter_mut()
+                        .find(|j| j["id"] == id)
+                        .unwrap_or_else(|| panic!("{}.json 沒有 id {id} 這件", case.file));
+                    (case.edit)(job);
+                }
+                None => (case.edit)(&mut f),
+            }
+            let found = check_fixture(case.file, &f, &spec);
+            if !found.iter().any(|p| p.kind == *kind) {
+                missed.push(format!(
+                    "{kind:?} 第 {n} 種弄壞法沒被抓到，抓到的是：\n{}",
+                    report(&found)
+                ));
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
+#[test]
+fn doc_edits_flow_into_spec() {
+    let original = doc();
+    let normal = fixture("normal");
+
+    // 欄位表多一列：每件工作都報少了它。
+    let row = "| `buttons` | 這件的按鈕，見「按鈕」 | 物件 | 否 | 不會 | 第 4 關網頁後端補 |";
+    assert!(
+        original.contains(row),
+        "欄位表的 buttons 那列改過了，這支測試要跟著改"
+    );
+    let added = original.replace(
+        row,
+        &format!("{row}\n| `priority` | 測試加的 | 整數 | 否 | 會 | 有 |"),
+    );
+    let problems = check_fixture("normal", &normal, &Spec::from_doc(&added));
+    let jobs = normal["snapshot"]["jobs"].as_array().unwrap().len();
+    let missing = problems
+        .iter()
+        .filter(|p| p.kind == ProblemKind::Missing && p.at.ends_with(".priority"))
+        .count();
+    assert!(
+        missing >= jobs,
+        "欄位表加了 priority，{jobs} 件工作只報了 {missing} 件少這個欄位"
+    );
+
+    // 去處拿掉 paused：用到它的報不認得的代號。
+    let paused = "`paused` 暫停、";
+    assert!(
+        original.contains(paused),
+        "去處那句改過了，這支測試要跟著改"
+    );
+    let removed = original.replace(paused, "");
+    let problems = check_fixture("normal", &normal, &Spec::from_doc(&removed));
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.kind == ProblemKind::UnknownCode && p.what.contains("paused")),
+        "去處拿掉 paused 之後，normal.json 那件暫停的工作沒有報不認得的代號：\n{}",
+        report(&problems)
+    );
+}
+
+/// 一個形狀寫成說明裡的樣子：`{a, b: [{c, d}], e}`（陣列裡是物件的寫在冒號後面）。
+fn render(shape: &[(&str, T)]) -> String {
+    let parts: Vec<String> = shape
+        .iter()
+        .map(|(n, t)| match t {
+            Arr(Obj(inner)) => format!("{n}: [{}]", render(inner)),
+            _ => (*n).to_string(),
+        })
+        .collect();
+    format!("{{{}}}", parts.join(", "))
+}
+
+/// 一個形狀裡所有的物件（含巢在裡面的），每個都要在說明裡找得到同樣的寫法。
+fn all_objects(t: T, out: &mut Vec<String>) {
+    match t {
+        Obj(shape) => {
+            out.push(render(shape));
+            for (_, inner) in shape {
+                all_objects(*inner, out);
+            }
+        }
+        Arr(inner) | Opt(inner) => all_objects(*inner, out),
+        _ => {}
+    }
+}
+
+#[test]
+fn nested_shapes_match_doc() {
+    let doc = doc();
+    // 每個形狀只在它自己那一格找：欄位表那個欄位的「意思」、detail 表那個類別、假資料表那個欄位；
+    // 另有「### `名字`」小節的，小節裡也要找得到。同樣的寫法出現在說明別處不算。
+    let job_table = table(
+        &section(&doc, "### 欄位"),
+        "| 欄位 | 意思 | 型別 | 可否 null | 版本號 | foreman 現在拿得出嗎 |",
+    );
+    let detail_table = table(&section(&doc, "### `you`"), "| `kind` | `detail` |");
+    let fixture_table = table(&section(&doc, "## 假資料"), "| 欄位 | 意思 |");
+    let cell = |t: &web_common::Table, key: &str| -> String {
+        t.rows
+            .iter()
+            .find(|r| r[0] == format!("`{key}`"))
+            .unwrap_or_else(|| panic!("表裡找不到 `{key}` 那列"))[1]
+            .clone()
+    };
+    let mut places: Vec<(String, String, T)> = Vec::new();
+    for (path, t) in NESTED {
+        let name = path
+            .strip_prefix("job.")
+            .expect("NESTED 現在只放工作的欄位");
+        places.push((format!("欄位表 {name}"), cell(&job_table, name), *t));
+        let heading = format!("### `{name}`");
+        if doc.lines().any(|l| l.trim_end() == heading) {
+            places.push((format!("「{heading}」那節"), section(&doc, &heading), *t));
+        }
+    }
+    for (kind, t) in DETAILS {
+        places.push((format!("detail 表 {kind}"), cell(&detail_table, kind), *t));
+    }
+    for (name, t) in FIXTURE_TYPES {
+        places.push((format!("假資料表 {name}"), cell(&fixture_table, name), *t));
+    }
+    let mut missing = Vec::new();
+    for (where_, text, t) in &places {
+        let mut wanted = Vec::new();
+        all_objects(*t, &mut wanted);
+        for w in wanted {
+            if !text.contains(&w) {
+                missing.push(format!("{where_}：{w}"));
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "測試抄的這幾個形狀在說明那一格找不到（說明改了寫法就回來改 NESTED／DETAILS）：{missing:#?}"
+    );
+    // 說明「`detail` 依類別」那張表寫成物件的類別，都要在 DETAILS；寫 null 的不能在。
+    let t = table(&section(&doc, "### `you`"), "| `kind` | `detail` |");
+    for row in &t.rows {
+        let kind = row[0].trim_matches('`');
+        let has = DETAILS.iter().any(|(k, _)| *k == kind);
+        let is_obj = row[1].starts_with("`{");
+        assert_eq!(
+            has,
+            is_obj,
+            "detail 表的 {kind}：說明{}寫成物件，DETAILS {}有它",
+            if is_obj { "" } else { "沒" },
+            if has { "" } else { "沒" }
+        );
+    }
+    // 回應與送出內容：說明有的鍵，這裡都要有型別。
+    let spec = Spec::from_doc(&doc);
+    for keys in spec.replies.values() {
+        for k in keys {
+            assert!(
+                REPLY_TYPES.iter().any(|(n, _)| n == k),
+                "回應的 {k} 在 REPLY_TYPES 沒有型別"
+            );
+        }
+    }
+    for k in &spec.sent {
+        assert!(
+            SENT_TYPES.iter().any(|(n, _)| n == k),
+            "送出內容的 {k} 在 SENT_TYPES 沒有型別"
+        );
+    }
+    for k in &spec.fixture {
+        assert!(
+            FIXTURE_TYPES.iter().any(|(n, _)| n == k),
+            "假資料最外層的 {k} 在 FIXTURE_TYPES 沒有型別"
+        );
+    }
+}
+
+#[test]
+fn every_compound_field_is_covered() {
+    let spec = Spec::from_doc(&doc());
+    let mut uncovered = Vec::new();
+    for f in spec
+        .snapshot
+        .iter()
+        .chain(&spec.job)
+        .chain(&spec.you)
+        .chain(&spec.revision)
+    {
+        if matches!(f.word, Word::Obj | Word::Arr | Word::Code | Word::CodeArr)
+            && type_of(f).is_none()
+        {
+            uncovered.push(f.path.clone());
+        }
+    }
+    assert!(
+        uncovered.is_empty(),
+        "說明這幾個欄位是物件、陣列或代號，測試沒人管：{uncovered:?}（加進 NESTED、CODE_OF、OWN_CHECK，或寫了理由的 NOT_CHECKED_INSIDE）"
+    );
+    // 反過來：清單裡寫的欄位，說明都還有（拿掉欄位時一起清）。
+    let paths: BTreeSet<&str> = spec
+        .snapshot
+        .iter()
+        .chain(&spec.job)
+        .chain(&spec.you)
+        .map(|f| f.path.as_str())
+        .collect();
+    let listed = NESTED
+        .iter()
+        .map(|(p, _)| *p)
+        .chain(OWN_CHECK.iter().map(|(p, _, _)| *p))
+        .chain(NOT_CHECKED_INSIDE.iter().map(|(p, _)| *p))
+        .chain(CODE_OF.iter().map(|(p, _)| *p));
+    let stale: Vec<&str> = listed.filter(|p| !paths.contains(p)).collect();
+    assert!(
+        stale.is_empty(),
+        "這幾個欄位說明已經沒有了，清單要清掉：{stale:?}"
+    );
+}

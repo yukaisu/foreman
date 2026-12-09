@@ -1,12 +1,13 @@
 //! 守 `web/format/README.md`（畫面與後端之間的資料格式）跟 foreman 內部的種類名、`web/fixtures/` 的假資料對得上。
 //!
 //! 邊界：只查說明、假資料、foreman 種類名三者對得上——對照表第一欄寫到每種狀態與停下原因、
-//! 「做不了」那節寫到每種拒絕原因、「資料檔出錯時」那節寫到資料檔每種錯、七份情境檔都在而且讀得成、
+//! 「做不了」那節寫到每種拒絕原因、「資料檔出錯時」那節寫到資料檔每種錯、每份情境檔都在而且讀得成、
 //! 對照表每一列在它寫的情境檔裡至少有一件對得上、`act-replies` 每種回應都有、
 //! 等你類別表的代號與順序跟測試裡抄的規格順序一樣、假資料每件工作／每包／每份改版報告的
 //! 第一層欄位名剛好是說明表列的那些、假資料裡有核准後等你按開始、被併走、有併進來、
 //! 合併後本機沒更新這幾種工作，也有至少一份改版報告。
-//! 保護不到：每個欄位的型別，以及 `you.detail` 這類巢狀物件裡的鍵（欄位測試只比第一層的鍵集合）；
+//! 保護不到：每個欄位的型別與連帶規則、`you.detail` 這類巢狀物件裡的鍵（這裡只比第一層的鍵集合；
+//! 這些由 `web_fixtures_shape.rs` 查）；
 //! 等你類別的順序是跟這裡手抄的常數比，規格正本在 repo 外、改了不會自動紅；
 //! 後端真的照表產資料（後端還沒寫）；
 //! 對照表第一欄的內部條件——比的是結果那五格，結果一樣的兩列（`failed` 與 `broken`、`ready` 與
@@ -23,29 +24,11 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 mod web_common;
-use web_common::{SCENARIOS, doc, fixture, repo, section};
 
-const TABLE: &str = "## foreman 的情況對到哪";
+use web_common::{SCENARIOS, doc, fixture, mapping_rows, row_matches, section};
 
-/// 對照表的每一列（不含表頭與分隔列），每列 8 格。
 fn table_rows() -> Vec<Vec<String>> {
-    let rows: Vec<Vec<String>> = section(&doc(), TABLE)
-        .lines()
-        .filter(|l| l.starts_with('|'))
-        .skip(2)
-        .map(|l| {
-            l.trim()
-                .trim_matches('|')
-                .split('|')
-                .map(|c| c.trim().to_string())
-                .collect()
-        })
-        .collect();
-    assert!(!rows.is_empty(), "「{TABLE}」那節解析不到任何列");
-    for row in &rows {
-        assert_eq!(row.len(), 8, "對照表這一列不是 8 格：{row:?}");
-    }
-    rows
+    mapping_rows(&doc())
 }
 
 /// foreman 每種狀態各一件。`match` 列舉全部：foreman 多一種狀態這裡編不過，回來補對照表。
@@ -243,12 +226,15 @@ fn refused_section_names_every_refusal() {
 
 #[test]
 fn every_scenario_file_is_there_and_readable() {
-    let on_disk: BTreeSet<String> = std::fs::read_dir(repo().join("web/fixtures"))
+    let on_disk: BTreeSet<String> = std::fs::read_dir(web_common::repo().join("web/fixtures"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     let expected: BTreeSet<String> = SCENARIOS.iter().map(|s| format!("{s}.json")).collect();
-    assert_eq!(on_disk, expected, "web/fixtures/ 的檔要剛好是七份情境");
+    assert_eq!(
+        on_disk, expected,
+        "web/fixtures/ 的檔要剛好是 SCENARIOS 列的那幾份情境"
+    );
     for name in SCENARIOS {
         let f = fixture(name);
         assert_eq!(f["format"], 3, "{name}.json 的 format 要是 3");
@@ -279,36 +265,6 @@ fn every_scenario_file_is_there_and_readable() {
             row[7]
         );
     }
-}
-
-/// 一格對不對得上：`*` 什麼都對；`—` 要是沒有或 null；其他要等於那個字。
-fn cell_matches(cell: &str, value: Option<&Value>) -> bool {
-    match cell {
-        "*" => true,
-        "—" => value.is_none_or(Value::is_null),
-        _ => value.and_then(Value::as_str) == Some(cell),
-    }
-}
-
-/// 「擋 AI」那格：是、否、null 對 `you.blocks_ai`；`*`、`—` 同 `cell_matches`。
-fn blocks_matches(cell: &str, value: Option<&Value>) -> bool {
-    match cell {
-        "是" => value == Some(&Value::Bool(true)),
-        "否" => value == Some(&Value::Bool(false)),
-        "null" => value == Some(&Value::Null),
-        "*" | "—" => cell_matches(cell, value),
-        other => panic!("對照表「擋 AI」那格不認得：{other}"),
-    }
-}
-
-fn row_matches(row: &[String], job: &Value) -> bool {
-    let you = job.get("you").filter(|y| y.is_object());
-    let in_you = |key: &str| you.and_then(|y| y.get(key));
-    cell_matches(&row[1], job.get("place"))
-        && cell_matches(&row[2], job.get("state"))
-        && cell_matches(&row[3], in_you("kind"))
-        && cell_matches(&row[4], in_you("other"))
-        && blocks_matches(&row[5], in_you("blocks_ai"))
 }
 
 #[test]
