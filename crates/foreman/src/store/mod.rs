@@ -2,15 +2,17 @@
 //!
 //! - 結構（有哪些表、哪些欄位）寫在 `crates/foreman/migrations/`，一個編號一個檔，由 `schema` 照順序跑。
 //! - 寫只走 `writer`：要寫的程式先在資料檔旁邊的鎖檔掛上記號，同一時間只有一支掛得上；
-//!   寫入由一條專門的執行緒一次做一件。整個 repo 只有 `writer.rs` 開「可寫」的連線
+//!   寫入由一條專門的執行緒一次做一件。整個 repo 只有 `writer.rs` 開「可寫」的連線，
+//!   寫入的 SQL 只在它和 `apply.rs`（一件事發生時的寫入，用 `writer` 開好的連線）兩個檔
 //!   （`tests/store_single_writer.rs` 守）。
 //! - 讀走 `read`：用只能讀的方式開，不掛鎖、不會被擋。
 
+mod apply;
 pub mod read;
 pub mod schema;
 pub mod writer;
 
-use foreman_core::decide::Job;
+use foreman_core::decide::{Event, Job, Note, Refusal};
 use foreman_core::snapshot::{Snapshot, ThawError};
 use foreman_core::table::Value;
 use std::collections::BTreeMap;
@@ -42,7 +44,8 @@ pub struct NewJob {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobRow {
     pub id: JobId,
-    /// 每寫一次加 1；開工作時是 1。
+    /// 工作這一列每改一次加 1（一件事連走幾格只加一次）；開工作時是 1。
+    /// 不該讓它動的資料放別張表，資料檔自己擋（002 的 jobs_write_bumps_version）。
     pub version: i64,
     pub project: String,
     pub title: String,
@@ -58,7 +61,66 @@ pub struct JobRow {
     pub parent: Option<(JobId, usize)>,
     pub moved_from: Option<String>,
     pub created_at: Millis,
+    /// 版本號最後一次加一的時間（畫面的 `changed_at` 從這裡來）。
     pub updated_at: Millis,
+}
+
+/// 誰讓這次寫入發生。人按的兩種一定帶他看到的版本號，組不出沒帶的；資料檔裡寫 web、cli、program。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Actor {
+    /// 網頁按的；`seen` 是他畫面上那件工作的版本號。
+    Web { seen: i64 },
+    /// 指令下的；`seen` 是指令讀到那件工作時的版本號（不是送出前再讀一次，那樣永遠對得上）。
+    Cli { seen: i64 },
+    /// 程式自己（工人回報、巡查）：不比版本號，靠事件裡的執行編號擋。
+    Program,
+}
+
+impl Actor {
+    /// 帶來的版本號；程式送的是 `None`。
+    pub fn seen(&self) -> Option<i64> {
+        match self {
+            Actor::Web { seen } | Actor::Cli { seen } => Some(*seen),
+            Actor::Program => None,
+        }
+    }
+
+    /// 資料檔 `history.actor` 裡的寫法。
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Actor::Web { .. } => "web",
+            Actor::Cli { .. } => "cli",
+            Actor::Program => "program",
+        }
+    }
+}
+
+/// 一次「這件工作發生了一件事」。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Act {
+    pub job: JobId,
+    pub event: Event,
+    pub actor: Actor,
+}
+
+/// 寫成功之後這件工作的樣子。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Applied {
+    pub version: i64,
+    pub job: Job,
+}
+
+/// 歷史裡的一筆。同一次寫入的幾筆 `version`、`actor`、`at` 一樣。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryRow {
+    /// 這件工作的第幾筆，從 1 起。
+    pub seq: i64,
+    pub at: Millis,
+    /// 這一筆屬於哪一次寫入（寫完後的版本號）。
+    pub version: i64,
+    /// `web`、`cli`、`program`。
+    pub actor: String,
+    pub note: Note,
 }
 
 /// 寫成功之後發給訂閱者的通知：哪件工作變了、變成第幾版。
@@ -91,8 +153,16 @@ pub enum StoreError {
     NoSuchSnapshot(String),
     /// 開工作時給的資料跟表宣告的不合。
     BadGiven(String),
-    /// 要等的工作不存在。
+    /// 指到的工作不存在（開工作時是要等的那件，送事時是要動的那件）。
     NoSuchJob(JobId),
+    /// 帶來的版本號跟現在的不一樣：他看到的已經是舊的，這次什麼都沒寫。
+    Stale {
+        job: JobId,
+        current: i64,
+        seen: i64,
+    },
+    /// 照步驟表算，這件事現在不收。
+    Refused(Refusal),
     /// 專案是空的。
     EmptyProject,
     /// 存的狀態讀不回來。
@@ -125,7 +195,12 @@ impl fmt::Display for StoreError {
             StoreError::BadSnapshot(e) => write!(f, "凍結的步驟表讀不回來：{e}"),
             StoreError::NoSuchSnapshot(fp) => write!(f, "資料檔裡沒有指紋 {fp} 的凍結內容"),
             StoreError::BadGiven(detail) => write!(f, "開工作時給的資料不對：{detail}"),
-            StoreError::NoSuchJob(id) => write!(f, "要等的工作 {id} 不存在"),
+            StoreError::NoSuchJob(id) => write!(f, "工作 {id} 不存在"),
+            StoreError::Stale { job, current, seen } => write!(
+                f,
+                "工作 {job} 現在是第 {current} 版，這次帶來的是第 {seen} 版：畫面上看到的已經是舊的，這次沒有照做"
+            ),
+            StoreError::Refused(why) => write!(f, "這件事現在不收：{why}"),
             StoreError::EmptyProject => write!(f, "專案不能是空的"),
             StoreError::BadState { job, detail } => {
                 write!(f, "工作 {job} 存的狀態讀不回來：{detail}")

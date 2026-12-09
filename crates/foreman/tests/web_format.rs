@@ -199,6 +199,8 @@ fn store_error_name(e: &StoreError) -> &'static str {
         StoreError::NoSuchSnapshot(_) => "NoSuchSnapshot",
         StoreError::BadGiven(_) => "BadGiven",
         StoreError::NoSuchJob(_) => "NoSuchJob",
+        StoreError::Stale { .. } => "Stale",
+        StoreError::Refused(_) => "Refused",
         StoreError::EmptyProject => "EmptyProject",
         StoreError::BadState { .. } => "BadState",
         StoreError::Closed => "Closed",
@@ -225,6 +227,12 @@ fn store_section_names_every_store_error() {
         StoreError::NoSuchSnapshot(String::new()),
         StoreError::BadGiven(String::new()),
         StoreError::NoSuchJob(1),
+        StoreError::Stale {
+            job: 1,
+            current: 2,
+            seen: 1,
+        },
+        StoreError::Refused(Refusal::NotNow),
         StoreError::EmptyProject,
         StoreError::BadState {
             job: 1,
@@ -235,7 +243,7 @@ fn store_section_names_every_store_error() {
         StoreError::Io(String::new()),
     ];
     let names: BTreeSet<&str> = all.iter().map(store_error_name).collect();
-    assert_eq!(names.len(), 12, "資料檔每種錯要各一件");
+    assert_eq!(names.len(), 14, "資料檔每種錯要各一件");
     let store = section(&doc(), "### 資料檔出錯時");
     let missing: Vec<&&str> = names
         .iter()

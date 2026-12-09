@@ -329,8 +329,10 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 |---|---|---|
 | `Locked` | 後端起來時，已經有另一支程式在寫這個資料檔 | 後端起不來，畫面照「連不上」 |
 | `TooNew`、`NotCurrent` | 資料檔的結構跟後端程式的版本對不上 | 回不出整包，畫面照「連不上」 |
-| `BadSnapshot`、`NoSuchSnapshot`、`BadState` | 某一件工作讀不回來 | 那一件的 `you.kind` 是 `unreadable`，其他工作照常（見對照表第一列） |
-| `BadGiven`、`NoSuchJob`、`EmptyProject` | 開新工作時給的東西不對（資料不合表、要等的工作不存在、專案空白） | `refused`，`reason` 是 `failed`，`raw` 寫原文 |
+| `BadSnapshot`、`NoSuchSnapshot`、`BadState` | 某一件工作讀不回來 | 產整包時：那一件的 `you.kind` 是 `unreadable`，其他工作照常（見對照表第一列）；按鈕寫入時遇到：`refused`，`reason` 是 `failed`，`raw` 寫原文 |
+| `BadGiven`、`NoSuchJob`、`EmptyProject` | 開新工作時給的東西不對（資料不合表、要等的工作不存在、專案空白），或按鈕指到的工作不存在 | `refused`，`reason` 是 `failed`，`raw` 寫原文 |
+| `Stale` | 按鈕帶來的版本號跟現在的不一樣 | `stale`，`current_version` 用錯誤裡帶的現在版本號 |
+| `Refused` | foreman 照步驟表算，這個動作現在不收 | 依裡面的拒絕原因，照「做不了」那節的表回 |
 | `Closed` | 寫入的執行緒已經結束 | `server` |
 | `Db`、`Io` | 資料庫或讀寫檔出錯 | 產整包時遇到：回不出整包，畫面照「連不上」；按鈕寫入時遇到：`server` |
 

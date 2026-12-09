@@ -1,14 +1,17 @@
-//! 釘住一件工作的狀態存成 JSON 的寫法：資料檔的 `jobs.state` 欄存的就是這串字。
-//! 這裡寫死的字串一變，等於改了資料檔結構——已經存在資料檔裡的舊狀態會讀不回來。
+//! 釘住存成 JSON 的寫法：資料檔的 `jobs.state` 存一件工作、`history.note` 存歷史的一筆（`Note`，
+//! 裡面帶 `Skip`）、`effects.effect` 存要做的事（`Effect`），存的就是這裡寫死的字串。
+//! 這裡寫死的字串一變，等於改了資料檔結構——已經存在資料檔裡的舊資料會讀不回來。
 //!
 //! 邊界：七種狀態、五種等你的原因各一件（一張表跑一個迴圈），外加一件各欄位都有值的工作；
+//! `Note` 12 種、`Skip` 2 種、`Effect` 3 種各一件（另一張表）。
 //! 轉成 JSON 要等於寫死的字串、轉回來要等於原本那件；多一個欄位、少一個欄位、不認得的種類都要拒絕。
-//! 保護不到：不帶欄位的那幾種（`pending`、`done`、`cancelled`、`gate`）多了欄位照樣讀得進來——
+//! 保護不到：不帶欄位的那幾種（狀態的 `pending`、`done`、`cancelled`、原因的 `gate`，
+//! 歷史的 `started`、`finished`、`cancelled`，跳過原因的 `no_children`）多了欄位照樣讀得進來——
 //! `serde` 的 `deny_unknown_fields` 對內部帶種類、又沒有欄位的那幾種不生效。
 //! `today_these_slip_through` 把這個缺口釘住：哪天 serde 修掉了會紅，到時把它們搬進拒絕的那張表。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use foreman_core::decide::{ChildSpec, Feedback, Job, Status, Why};
+use foreman_core::decide::{ChildSpec, Effect, Feedback, Job, Note, Skip, Status, Why};
 use foreman_core::table::Value;
 use std::collections::BTreeMap;
 
@@ -215,6 +218,246 @@ fn today_these_slip_through() {
         assert!(
             serde_json::from_str::<Job>(&text).is_ok(),
             "serde 現在會擋這串了：把它搬進 extra_missing_or_unknown_is_refused，再改檔頭：{text}"
+        );
+    }
+    for text in [
+        r#"{"kind":"started","extra":1}"#,
+        r#"{"kind":"finished","extra":1}"#,
+        r#"{"kind":"cancelled","extra":1}"#,
+        r#"{"kind":"skipped","step":2,"why":{"kind":"no_children","extra":1}}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<Note>(text).is_ok(),
+            "serde 現在會擋這串了：把它搬進 notes_and_effects_refuse_extra_or_unknown，再改檔頭：{text}"
+        );
+    }
+}
+
+/// 歷史的每一種（裡面帶兩種跳過原因）與要做的事每一種，各一件和它在資料檔裡的寫法。
+fn note_cases() -> Vec<(Note, &'static str)> {
+    let skipped = |why| Note::Skipped { step: 2, why };
+    vec![
+        (Note::Started, r#"{"kind":"started"}"#),
+        (
+            skipped(Skip::CondFalse {
+                fact: "ui".to_string(),
+            }),
+            r#"{"kind":"skipped","step":2,"why":{"kind":"cond_false","fact":"ui"}}"#,
+        ),
+        (
+            skipped(Skip::NoChildren),
+            r#"{"kind":"skipped","step":2,"why":{"kind":"no_children"}}"#,
+        ),
+        (
+            Note::Entered {
+                step: 0,
+                run: 1,
+                entry: 2,
+            },
+            r#"{"kind":"entered","step":0,"run":1,"entry":2}"#,
+        ),
+        (
+            Note::Passed { step: 0, run: 1 },
+            r#"{"kind":"passed","step":0,"run":1}"#,
+        ),
+        (
+            Note::WentBack {
+                step: 3,
+                to: 1,
+                nth: 1,
+                max: 2,
+                reason: "測試沒過".to_string(),
+            },
+            r#"{"kind":"went_back","step":3,"to":1,"nth":1,"max":2,"reason":"測試沒過"}"#,
+        ),
+        (
+            Note::Stopped {
+                step: 1,
+                run: 2,
+                why: Why::MissingFact {
+                    fact: "m".to_string(),
+                },
+            },
+            r#"{"kind":"stopped","step":1,"run":2,"why":{"kind":"missing_fact","fact":"m"}}"#,
+        ),
+        (
+            Note::Approved { step: 1 },
+            r#"{"kind":"approved","step":1}"#,
+        ),
+        (
+            Note::Rejected {
+                step: 1,
+                to: Some(0),
+                note: "再想".to_string(),
+            },
+            r#"{"kind":"rejected","step":1,"to":0,"note":"再想"}"#,
+        ),
+        (
+            Note::Rejected {
+                step: 1,
+                to: None,
+                note: "不做了".to_string(),
+            },
+            r#"{"kind":"rejected","step":1,"to":null,"note":"不做了"}"#,
+        ),
+        (
+            Note::Retried { step: 4, to: 4 },
+            r#"{"kind":"retried","step":4,"to":4}"#,
+        ),
+        (
+            Note::FactGiven {
+                step: 1,
+                fact: "m".to_string(),
+            },
+            r#"{"kind":"fact_given","step":1,"fact":"m"}"#,
+        ),
+        (Note::Finished, r#"{"kind":"finished"}"#),
+        (Note::Cancelled, r#"{"kind":"cancelled"}"#),
+    ]
+}
+
+fn effect_cases() -> Vec<(Effect, &'static str)> {
+    vec![
+        (
+            Effect::Run {
+                step: 0,
+                run: 1,
+                entry: 1,
+            },
+            r#"{"kind":"run","step":0,"run":1,"entry":1}"#,
+        ),
+        (
+            Effect::OpenChildren {
+                step: 2,
+                run: 3,
+                entry: 1,
+                children: vec![ChildSpec {
+                    table: "code-change".to_string(),
+                    title: "子".to_string(),
+                    facts: BTreeMap::from([("ui".to_string(), Value::Bool(true))]),
+                }],
+            },
+            concat!(
+                r#"{"kind":"open_children","step":2,"run":3,"entry":1,"#,
+                r#""children":[{"table":"code-change","title":"子","facts":{"ui":true}}]}"#
+            ),
+        ),
+        (
+            Effect::Stop { step: 0, run: 1 },
+            r#"{"kind":"stop","step":0,"run":1}"#,
+        ),
+    ]
+}
+
+fn note_index(note: &Note) -> usize {
+    match note {
+        Note::Started => 0,
+        Note::Skipped { .. } => 1,
+        Note::Entered { .. } => 2,
+        Note::Passed { .. } => 3,
+        Note::WentBack { .. } => 4,
+        Note::Stopped { .. } => 5,
+        Note::Approved { .. } => 6,
+        Note::Rejected { .. } => 7,
+        Note::Retried { .. } => 8,
+        Note::FactGiven { .. } => 9,
+        Note::Finished => 10,
+        Note::Cancelled => 11,
+    }
+}
+
+fn skip_index(skip: &Skip) -> usize {
+    match skip {
+        Skip::CondFalse { .. } => 0,
+        Skip::NoChildren => 1,
+    }
+}
+
+fn effect_index(effect: &Effect) -> usize {
+    match effect {
+        Effect::Run { .. } => 0,
+        Effect::OpenChildren { .. } => 1,
+        Effect::Stop { .. } => 2,
+    }
+}
+
+#[test]
+fn every_note_and_effect_has_a_pinned_form() {
+    let notes = note_cases();
+    for (note, form) in &notes {
+        assert_eq!(&serde_json::to_string(note).unwrap(), form, "{CHANGED}");
+        assert_eq!(
+            &serde_json::from_str::<Note>(form).unwrap(),
+            note,
+            "{CHANGED}"
+        );
+    }
+    let effects = effect_cases();
+    for (effect, form) in &effects {
+        assert_eq!(&serde_json::to_string(effect).unwrap(), form, "{CHANGED}");
+        assert_eq!(
+            &serde_json::from_str::<Effect>(form).unwrap(),
+            effect,
+            "{CHANGED}"
+        );
+    }
+    // 下面三個 match 沒有萬用分支：多一種就編譯不過，提醒補進表。
+    let kinds: std::collections::BTreeSet<usize> =
+        notes.iter().map(|(n, _)| note_index(n)).collect();
+    let skips: std::collections::BTreeSet<usize> = notes
+        .iter()
+        .filter_map(|(n, _)| match n {
+            Note::Skipped { why, .. } => Some(skip_index(why)),
+            _ => None,
+        })
+        .collect();
+    let effect_kinds: std::collections::BTreeSet<usize> =
+        effects.iter().map(|(e, _)| effect_index(e)).collect();
+    assert_eq!(kinds.len(), 12, "表裡缺了某種歷史");
+    assert_eq!(skips.len(), 2, "表裡缺了某種跳過原因");
+    assert_eq!(effect_kinds.len(), 3, "表裡缺了某種要做的事");
+    println!(
+        "釘住了 {} 種歷史寫法、{} 種要做的事寫法",
+        notes.len(),
+        effects.len()
+    );
+}
+
+#[test]
+fn notes_and_effects_refuse_extra_or_unknown() {
+    // 帶欄位的每一種多一個欄位都要被拒絕；不帶欄位的那幾種見 today_these_slip_through。
+    for (_, form) in note_cases() {
+        if !form.contains(',') {
+            continue;
+        }
+        let text = format!("{},\"extra\":1}}", &form[..form.len() - 1]);
+        assert!(
+            serde_json::from_str::<Note>(&text).is_err(),
+            "這串應該讀不進來：{text}"
+        );
+    }
+    for (_, form) in effect_cases() {
+        let text = format!("{},\"extra\":1}}", &form[..form.len() - 1]);
+        assert!(
+            serde_json::from_str::<Effect>(&text).is_err(),
+            "這串應該讀不進來：{text}"
+        );
+    }
+    for text in [
+        r#"{"kind":"paused"}"#,
+        r#"{"kind":"skipped","step":2,"why":{"kind":"lost"}}"#,
+        r#"{"kind":"skipped","step":2,"why":{"kind":"cond_false","fact":"ui","extra":1}}"#,
+        r#"{"kind":"passed","step":0}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<Note>(text).is_err(),
+            "這串應該讀不進來：{text}"
+        );
+    }
+    for text in [r#"{"kind":"wait"}"#, r#"{"kind":"stop","step":0}"#] {
+        assert!(
+            serde_json::from_str::<Effect>(text).is_err(),
+            "這串應該讀不進來：{text}"
         );
     }
 }

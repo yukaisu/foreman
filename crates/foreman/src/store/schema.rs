@@ -12,8 +12,13 @@ use rusqlite::Connection;
 use rusqlite_migration::{M, Migrations};
 
 /// 改版檔清單，照編號排。加一號：在 migrations/ 放 NNN_名字.sql，這裡加一列。
-pub const MIGRATIONS: &[(&str, &str)] =
-    &[("001_init", include_str!("../../migrations/001_init.sql"))];
+pub const MIGRATIONS: &[(&str, &str)] = &[
+    ("001_init", include_str!("../../migrations/001_init.sql")),
+    (
+        "002_history_effects",
+        include_str!("../../migrations/002_history_effects.sql"),
+    ),
+];
 
 /// 資料檔現在第幾版（SQLite 的 user_version；空檔是 0）。
 pub fn version(conn: &Connection) -> Result<i64, StoreError> {

@@ -4,7 +4,8 @@
 //! 邊界：真的在暫存資料夾開資料檔。樣本資料在 `tests/fixtures/db/vNNN.sql`，只有 INSERT。
 //! 最新那一版的樣本由 `write_sample_for_latest`（手動跑）產生，`latest_sample_is_not_stale` 比它沒過期；
 //! 更舊的版本現在的程式寫不出來，靠它在 git 裡不動。
-//! 保護不到：樣本裡等開始以外的六種狀態是手造的，不是程式真的走出來的；改版檔語意對不對（只驗升得上去、讀得回來）。
+//! 第 2 版起的樣本是用 `Handle::apply` 真的把工作走出來的（連同歷史與要做的事）；第 1 版的樣本是手造的。
+//! 保護不到：改版檔語意對不對（只驗升得上去、讀得回來）；第 1 版升上來的工作沒有歷史（第 2 版只加結構）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
@@ -12,18 +13,24 @@ mod store_common;
 use foreman::store::read::Reader;
 use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
 use foreman::store::writer::Writer;
-use foreman::store::{NewJob, StoreError};
-use foreman_core::decide::{Job, Status, Why};
+use foreman::store::{Actor, NewJob, StoreError};
+use foreman_core::decide::{Event, Status};
 use foreman_core::snapshot::fingerprint;
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
-use store_common::{NOW, clock, demo_snapshot, new_job, temp_dir};
+use store_common::{NOW, WALK, child, clock, passed, send, snapshot_of, temp_dir, walk_job};
 
 /// 已經合併的改版檔內容的指紋。要改舊檔就得同一張 PR 改這裡，diff 裡躲不掉。
-const PINNED: &[(&str, &str)] = &[(
-    "001_init",
-    "486156b394556dffc8766c96d648ab35165ea0b360511d6ea213feb0758e7c3d",
-)];
+const PINNED: &[(&str, &str)] = &[
+    (
+        "001_init",
+        "486156b394556dffc8766c96d648ab35165ea0b360511d6ea213feb0758e7c3d",
+    ),
+    (
+        "002_history_effects",
+        "830b268c7e1d83fd4b64838ec4cff64f867fed0db1b2746bfa3a2314d934b217",
+    ),
+];
 
 const REGENERATE: &str =
     "cargo test --locked -p foreman --test store_migrations -- --ignored write_sample_for_latest";
@@ -269,66 +276,95 @@ fn a_newer_file_is_refused_and_left_alone() {
     assert_eq!(migrate(&mut conn, MIGRATIONS), Err(want));
 }
 
-/// 七種狀態各一件的工作，存在 `db`；回最新一版的樣本內容（每張表每一列一句 INSERT）。
+/// 六種存得下來的狀態各一件（「該走下一格」存不下來），用 `Handle::apply` 真的走出來，存在 `db`；
+/// 回最新一版的樣本內容（每張表每一列一句 INSERT）。
 fn build_sample(db: &Path) -> String {
     {
         let writer = Writer::open(db, clock()).unwrap();
         let h = writer.handle();
         let open = |new: NewJob| h.open_job(new).unwrap();
-        open(new_job("等開始"));
-        open(NewJob {
+        let go = |job, event, actor| {
+            send(&h, job, event, actor).unwrap();
+        };
+        let p = Actor::Program;
+        let none = || Some(Vec::new());
+
+        open(walk_job("等開始", true));
+
+        let job = open(NewJob {
             after: vec![1],
             not_before: Some(NOW + 3_600_000),
-            ..new_job("該走下一格")
+            ..walk_job("某格在跑", true)
         });
-        open(NewJob {
+        go(job, Event::Start, p);
+
+        let job = open(NewJob {
             moved_from: Some("C123".to_string()),
-            ..new_job("某格在跑")
+            ..walk_job("等你", true)
         });
-        open(NewJob {
+        go(job, Event::Start, p);
+        go(job, passed(1, none()), p);
+
+        let job = open(NewJob {
             after: vec![1, 2],
-            ..new_job("等你")
+            ..walk_job("等子工作", true)
         });
-        open(new_job("等子工作"));
-        open(new_job("做完"));
-        open(NewJob {
-            snapshot: demo_snapshot("另一份提示詞"),
-            ..new_job("取消")
+        go(job, Event::Start, p);
+        go(job, passed(1, Some(vec![child("子一"), child("子二")])), p);
+        go(job, Event::Approve { run: 2 }, Actor::Web { seen: 3 });
+
+        let job = open(walk_job("做完", false));
+        go(job, Event::Start, p);
+        go(job, passed(1, none()), p);
+        go(job, Event::Approve { run: 2 }, Actor::Web { seen: 3 });
+        go(job, passed(3, None), p);
+
+        let job = open(NewJob {
+            snapshot: snapshot_of(WALK, "另一份提示詞"),
+            ..walk_job("取消", true)
         });
+        go(job, Event::Start, p);
+        go(job, Event::Cancel, Actor::Cli { seen: 2 });
     }
     let conn = Connection::open(db).unwrap();
-    let statuses = [
-        Status::Ready { step: 0 },
+    let statuses: Vec<String> = conn
+        .prepare("SELECT status FROM jobs ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let want = [
+        Status::Pending,
         Status::Running { step: 0, run: 1 },
         Status::WaitingYou {
-            step: 0,
+            step: 1,
             run: 2,
-            why: Why::Gate,
+            why: foreman_core::decide::Why::Gate,
         },
-        Status::WaitingChildren { step: 0, run: 3 },
+        Status::WaitingChildren { step: 2, run: 3 },
         Status::Done,
         Status::Cancelled,
-    ];
-    for (i, status) in statuses.into_iter().enumerate() {
-        let id = i64::try_from(i).unwrap() + 2;
-        let state: String = conn
-            .query_row("SELECT state FROM jobs WHERE id = ?1", [id], |r| r.get(0))
-            .unwrap();
-        let mut job: Job = serde_json::from_str(&state).unwrap();
-        job.last_run = status.run().unwrap_or(0);
-        job.status = status;
-        let text = serde_json::to_string(&job).unwrap();
-        conn.execute(
-            "UPDATE jobs SET state = ?1 WHERE id = ?2",
-            rusqlite::params![text, id],
-        )
-        .unwrap();
-    }
+    ]
+    .map(|s| {
+        serde_json::to_value(s).unwrap()["kind"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    });
+    assert_eq!(statuses, want, "樣本沒走到該到的狀態");
     let mut out = format!(
-        "-- 資料檔第 {} 版的樣本資料：七種狀態各一件。由 store_migrations 的 write_sample_for_latest 產生，不要手改。\n",
+        "-- 資料檔第 {} 版的樣本資料：六種存得下來的狀態各一件，真的走出來的。由 store_migrations 的 write_sample_for_latest 產生，不要手改。\n",
         MIGRATIONS.len()
     );
-    for table in ["snapshots", "jobs", "job_waits", "questions"] {
+    for table in [
+        "snapshots",
+        "jobs",
+        "job_waits",
+        "questions",
+        "history",
+        "effects",
+    ] {
         // pragma_table_info 不列算出來的欄位（那幾欄也寫不進去）。
         let columns: Vec<String> = conn
             .prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")

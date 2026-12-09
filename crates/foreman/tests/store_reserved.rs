@@ -3,7 +3,7 @@
 //! 這張對照表抄自設計定案稿第四版（2026-12-09）第五節第 1 關 (c) 與第四節網頁小節；
 //! 定案稿不在這個 repo，有出入時以定案稿為準、回頭改這裡。
 //! 邊界：查的是升到最新之後資料檔實際的結構（`pragma_table_xinfo`，連算出來的欄位）。
-//! 保護不到：欄位的意思對不對；定案稿點名但移到之後線上的項目（歷史、每次執行、要做的事、按鈕）不在這裡。
+//! 保護不到：欄位的意思對不對；定案稿點名但移到之後線上的項目（每次執行、按鈕）不在這裡。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
@@ -23,6 +23,7 @@ const RESERVED: &[(&str, &str, &str)] = &[
     ("從何時開始等你", "jobs", "waiting_since"),
     ("版本號", "jobs", "version"),
     ("狀態（查詢用）", "jobs", "status"),
+    ("走過哪幾步", "history", "note"),
     ("帶預設的問題：問題", "questions", "question"),
     ("帶預設的問題：預設", "questions", "default_answer"),
     ("帶預設的問題：到期照預設走嗎", "questions", "undoable"),

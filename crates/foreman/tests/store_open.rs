@@ -8,6 +8,7 @@
 mod store_common;
 
 use foreman::store::read::Reader;
+use foreman::store::schema::{MIGRATIONS, latest};
 use foreman::store::writer::Writer;
 use foreman::store::{Changed, NewJob, StoreError};
 use foreman_core::decide::Status;
@@ -259,7 +260,11 @@ fn the_file_itself_refuses_bad_rows() {
         ("state 不是 JSON", insert_job("1", "p", "not json")),
         (
             "算出來的欄位不能寫",
-            conn.execute("UPDATE jobs SET status = 'done' WHERE id = 1", []),
+            // 同一句把版本號加一：擋下它的只剩「算出來的欄位」這個原因，不會被版本號的檢查蓋掉。
+            conn.execute(
+                "UPDATE jobs SET status = 'done', version = version + 1 WHERE id = 1",
+                [],
+            ),
         ),
     ];
     for (what, result) in bad {
@@ -280,10 +285,7 @@ fn a_reader_does_not_open_a_missing_or_old_file() {
     drop(Connection::open(&db).unwrap());
     assert!(matches!(
         Reader::open(&db),
-        Err(StoreError::NotCurrent {
-            file: 0,
-            program: 1
-        })
+        Err(StoreError::NotCurrent { file: 0, program }) if program == latest(MIGRATIONS)
     ));
     drop(Writer::open(&db, clock()).unwrap());
     assert!(Reader::open(&db).is_ok());
@@ -329,8 +331,12 @@ fn a_half_written_parent_is_an_error_not_no_parent() {
         ("parent_job = 1, parent_step = NULL", "只有一邊有值"),
         ("parent_job = 1, parent_step = -1", "格子序號是負的"),
     ] {
-        conn.execute(&format!("UPDATE jobs SET {set} WHERE id = 2"), [])
-            .unwrap();
+        // 改工作那一列要同一句把版本號加一，不然資料檔自己就擋了。
+        conn.execute(
+            &format!("UPDATE jobs SET {set}, version = version + 1 WHERE id = 2"),
+            [],
+        )
+        .unwrap();
         let reader = Reader::open(&db).unwrap();
         assert!(
             reader.job(2).is_err(),
@@ -338,7 +344,7 @@ fn a_half_written_parent_is_an_error_not_no_parent() {
         );
     }
     conn.execute(
-        "UPDATE jobs SET parent_job = 1, parent_step = 0 WHERE id = 2",
+        "UPDATE jobs SET parent_job = 1, parent_step = 0, version = version + 1 WHERE id = 2",
         [],
     )
     .unwrap();
