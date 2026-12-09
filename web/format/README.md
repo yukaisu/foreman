@@ -79,7 +79,7 @@
 | `changed_at` | 這件最後一次有變的時間：版本號最後加一、或 `ai.running` 最後變動，取較晚那個。用來判斷「新的」 | 時間 | 否 | 跟著走 | 第 1 關往下走那件補（現在的更新時間每寫一次都變，要改成只跟版本號走） |
 | `title` | 標題 | 字串 | 否 | 會 | 有 |
 | `project` | 所在的 repo | 字串 | 否 | 會 | 有 |
-| `stream` | 主線名（例如「找書」） | 字串 | 可 | 會 | 第 1 關往下走那件補 |
+| `stream` | 主線名（例如「找書」） | 字串 | 可 | 會 | 欄位有，寫入在下一條 |
 | `moved_from` | 從哪條舊線搬來（舊編號） | 字串 | 可 | 不會變 | 有 |
 | `kind` | `work` 一般工作、`topic` 討論線、`umbrella` 指揮線 | 代號 | 否 | 不會變 | `work` 有；另兩種還沒排 |
 | `parent` | 子工作才有：誰開的 `{id, title}`，畫成麵包屑 | 物件 | 可 | 不會變 | 第 1 關開子工作那件補 |
@@ -97,12 +97,12 @@
 | `grants` | 授權：`{plan, merge, children_plan, children_merge}`，四個真假或 null（null＝還不知道）；後兩個只有指揮線有值，其他是 null | 物件 | 否 | 會 | 第 4 關網頁後端補；之前四個都給 null |
 | `intended` | 原本想做（AI 寫，核准計畫那一刻存下） | 字串 | 可 | 會 | 第 2 關叫 AI 那層補 |
 | `delivered` | 做出了（AI 寫，收尾時寫） | 字串 | 可 | 會 | 第 2 關叫 AI 那層補 |
-| `dropped_reason` | 放棄的原因（使用者寫的） | 字串 | 可 | 會 | 第 1 關往下走那件補 |
+| `dropped_reason` | 放棄的原因（使用者寫的） | 字串 | 可 | 會 | 有 |
 | `seen_at` | 使用者上次看這件的時間 | 時間 | 可 | 不會 | 第 4 關網頁後端補 |
 | `touches_ui` | 要不要改畫面：true、false，null＝還不知道；畫面拿來挑〔方向對…〕（B57）的字。取這件工作的資料 `ui`（開工作時給，或停下來補資料時補上），格式用規格的詞當欄位名 | 真假 | 可 | 會 | 有（步驟表宣告了 `ui` 這項資料時；沒宣告或還沒值是 null） |
 | `approved_waiting_start` | 已核准、步驟表規定停一格等你按〔開始寫程式〕（B63）的工作是 true（目前是找書的工作）；這時 `state` 是 `not_started`，列右邊寫「等你按開始」。跟 foreman 的 `pending`（等前一件做完或等排定時間）不同 | 真假 | 否 | 會 | 第 3 關關卡加種類 |
-| `merged_into` | 被併進哪件：`{id, title, at}`，`at` 是併進的時間；沒被併是 null。畫在放棄清單那列：「併進 → 那件（時間）」 | 物件 | 可 | 會 | 還沒排 |
-| `merged_in` | 併進來的：`[{id, title, at, original}]`，`original` 是被併那件建立時的標題與說明（原文）；沒有就是空陣列 | 陣列 | 否 | 會 | 還沒排 |
+| `merged_into` | 被併進哪件：`{id, title, at}`，`at` 是併進的時間；沒被併是 null。畫在放棄清單那列：「併進 → 那件（時間）」 | 物件 | 可 | 會 | 有：`id` 是這件記的被併進哪件，`title` 取被併進那件現在的標題，`at` 取被併掉這件自己的 `place_since` |
+| `merged_in` | 併進來的：`[{id, title, at, original}]`，`original` 是被併那件建立時的標題與說明（原文）；沒有就是空陣列 | 陣列 | 否 | 會 | `id`、`title`、`at` 資料檔有、網頁後端組；`original` 的說明資料檔沒存、還沒排 |
 | `buttons` | 這件的按鈕，見「按鈕」 | 物件 | 否 | 不會 | 第 4 關網頁後端補 |
 
 **還拿不出來時給什麼**：不可 null 的欄位，後端還沒有來源時照這張給。後端補上來源就照真的給，畫面不靠這些預設值做判斷。
@@ -448,6 +448,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `TooNew`、`NotCurrent` | 資料檔的結構跟後端程式的版本對不上 | 回不出整包，畫面照「連不上」 |
 | `BadSnapshot`、`NoSuchSnapshot`、`BadState` | 某一件工作讀不回來 | 產整包時：那一件的 `you.kind` 是 `unreadable`，其他工作照常（見對照表第一列）；按鈕寫入時遇到：`refused`，`reason` 是 `failed`，`raw` 寫原文 |
 | `BadGiven`、`NoSuchJob`、`EmptyProject` | 開新工作時給的東西不對（資料不合表、要等的工作不存在、專案空白），或按鈕指到的工作不存在 | `refused`，`reason` 是 `failed`，`raw` 寫原文 |
+| `BadMergeTarget` | 〔併進…〕選的那件不能併：是自己，或那件已經放棄 | `refused`，`reason` 是 `failed`，`raw` 寫原文 |
 | `Stale` | 按鈕帶來的版本號跟現在的不一樣 | `stale`，`current_version` 用錯誤裡帶的現在版本號 |
 | `Refused` | foreman 照步驟表算，這個動作現在不收 | 依裡面的拒絕原因，照「做不了」那節的表回 |
 | `Closed` | 寫入的執行緒已經結束 | `server` |

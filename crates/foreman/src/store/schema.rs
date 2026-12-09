@@ -23,6 +23,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "004_place_fill",
         include_str!("../../migrations/004_place_fill.sql"),
     ),
+    (
+        "005_drop_merge_stream",
+        include_str!("../../migrations/005_drop_merge_stream.sql"),
+    ),
 ];
 
 /// 資料檔現在第幾版（SQLite 的 user_version；空檔是 0）。

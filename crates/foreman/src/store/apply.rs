@@ -1,5 +1,5 @@
 //! 一件事發生時的寫入：讀出工作、照凍結的步驟表算、連走到要等外面、比對版本號、一次寫進去。
-//! 改去處、按〔開始〕（`move_job`）也在這裡，走同一個比版本號的 `write`。
+//! 改去處、按〔開始〕、放棄、併進（`move_job`）也在這裡，走同一個比版本號的 `write`。
 //!
 //! 只收 `writer.rs` 開好的連線，自己不開（`tests/store_single_writer.rs` 守）。
 //!
@@ -13,8 +13,13 @@
 //!   兩處都在 `walk`，拿掉 `tests/store_place.rs` 測試 4 會紅。
 //! - 外面送不了開始、下一格、停下：開始只走〔開始〕或開工作時的「馬上開始」，下一格只由連走送，
 //!   停下只由移出本週送（`tests/store_place.rs` 測試 1 守）。
+//! - 外面也送不了取消：取消只走放棄、併進（`Move::Drop`／`Move::MergeInto`），一定帶原因，
+//!   原因、去處、狀態同一次寫入（`tests/store_drop.rs` 測試 4 守）。關卡退回、表沒寫退回哪一步而變取消的，
+//!   去處一樣是放棄、原因留空（退回時打的那句在歷史裡）。
 //! - 每次都讀回凍結的表、不快取（先量，慢了再另開線）。讀不回來的工作送什麼都拒絕、什麼都不寫，
 //!   其他工作照常；「讀不出來、等你處理」由讀的那一邊現算，這裡不另存錯誤原文。
+//!   放棄、併進例外：取消不用看表（`decide::cancel`），讀不回表的工作也放得掉；
+//!   存的狀態讀不回來的放不掉（寫不出新狀態），回 `BadState`。
 //! - 程式送的事（`Actor::Program`）不比版本號：版本號會因為跟那次回報無關的事變動，帶了會被誤擋；
 //!   它靠事件裡的執行編號擋。把人按的事標成程式送進來擋不到，靠呼叫的那一邊。
 //! - 去處、按過開始、狀態三樣不能對不上（例如 AI 在跑卻不在本週），資料檔的觸發器擋（003）；
@@ -39,12 +44,14 @@ struct Loaded {
 }
 
 /// 這次要寫進工作那一列的東西。`state` 是 `None` 表示狀態沒變（只改去處、只記按過開始），
-/// 這時 `state` 與 `waiting_since` 原封不動。
+/// 這時 `state` 與 `waiting_since` 原封不動。`dropped_reason`、`merged_into` 是 `None` 表示不改。
 struct Change {
     state: Option<Job>,
     place: Place,
     place_since: Millis,
     started: bool,
+    dropped_reason: Option<String>,
+    merged_into: Option<JobId>,
     notes: Vec<Note>,
     effects: Vec<Effect>,
 }
@@ -55,13 +62,18 @@ pub(super) fn apply(conn: &mut Connection, now: Millis, act: &Act) -> Result<App
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let row = load(&tx, act.job)?;
     let computed = match act.event {
-        // 開始只走〔開始〕與開工作時的馬上開始、下一格只由連走送、停下只由移出本週送。
-        Event::Start | Event::Next | Event::Halt => Err(StoreError::Refused(Refusal::NotNow)),
+        // 開始只走〔開始〕與開工作時的馬上開始、下一格只由連走送、停下只由移出本週送；
+        // 取消只走放棄、併進（一定帶原因）。
+        Event::Start | Event::Next | Event::Halt | Event::Cancel => {
+            Err(StoreError::Refused(Refusal::NotNow))
+        }
         _ => walk(&tx, &row, &act.event).map(|d| Change {
             state: Some(d.job),
             place: row.place,
             place_since: row.place_since,
             started: row.started,
+            dropped_reason: None,
+            merged_into: None,
             notes: d.notes,
             effects: d.effects,
         }),
@@ -69,7 +81,7 @@ pub(super) fn apply(conn: &mut Connection, now: Millis, act: &Act) -> Result<App
     commit(tx, now, act.job, act.actor, &row, computed)
 }
 
-/// 改去處或按〔開始〕。跟 `apply` 一樣：讀出 → 算 → 比版本號 → 寫，一筆交易。
+/// 改去處、按〔開始〕、放棄、併進。跟 `apply` 一樣：讀出 → 算 → 比版本號 → 寫，一筆交易。
 pub(super) fn move_job(
     conn: &mut Connection,
     now: Millis,
@@ -77,7 +89,7 @@ pub(super) fn move_job(
 ) -> Result<Applied, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let row = load(&tx, act.job)?;
-    let computed = plan_move(&tx, now, &row, act.mv);
+    let computed = plan_move(&tx, now, &row, &act.mv);
     commit(tx, now, act.job, act.actor, &row, computed)
 }
 
@@ -208,15 +220,21 @@ pub(super) fn walk_on(table: &Table, mut d: Decision, go: bool) -> Result<Decisi
     Ok(d)
 }
 
-/// 改去處、按開始要寫什麼。只讀。
-fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: Move) -> Result<Change, StoreError> {
+/// 改去處、按開始、放棄、併進要寫什麼。只讀。
+fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<Change, StoreError> {
     let job = parse_state(row)?;
-    // 做完的留在本週、按過開始，等每週回顧收工寫做完；取消的已經是放棄。兩種都不能再移。
+    // 做完的留在本週、按過開始，等每週回顧收工寫做完；取消的已經是放棄。兩種都不能再移、再放棄。
     if matches!(job.status, Status::Done | Status::Cancelled) {
         return Err(StoreError::Refused(Refusal::Finished));
     }
     let not_now = || Err(StoreError::Refused(Refusal::NotNow));
     match mv {
+        // 放棄、併進都不讀表，只看存的狀態：讀不回表的工作也放得掉。
+        Move::Drop { reason } => drop_change(now, row, &job, reason.as_str().to_string(), None),
+        Move::MergeInto { into } => {
+            let title = merge_target(tx, row.id, *into)?;
+            drop_change(now, row, &job, format!("併進：{title}"), Some(*into))
+        }
         Move::To(shelf) => {
             let to = shelf.place();
             if to == row.place {
@@ -229,6 +247,8 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: Move) -> Result<Ch
                 place_since: now,
                 // 移出本週清掉；移進本週要再按一次開始；其他移動本來就是 0。
                 started: false,
+                dropped_reason: None,
+                merged_into: None,
                 notes: Vec::new(),
                 effects: Vec::new(),
             };
@@ -252,6 +272,8 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: Move) -> Result<Ch
                 place: row.place,
                 place_since: row.place_since,
                 started: true,
+                dropped_reason: None,
+                merged_into: None,
                 notes: vec![Note::StartPressed],
                 effects: Vec::new(),
             };
@@ -287,8 +309,60 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: Move) -> Result<Ch
     }
 }
 
+/// 放棄、併進要寫的：照 `decide::cancel` 算新狀態（在跑、等子工作的多一筆叫停），
+/// 去處放棄、原因、被併進哪件放進同一份 `Change`，`write` 一句寫完。
+/// 歷史先記放棄（帶放棄前的去處與狀態，給之後的〔復原〕），再接取消。
+fn drop_change(
+    now: Millis,
+    row: &Loaded,
+    job: &Job,
+    reason: String,
+    merged_into: Option<JobId>,
+) -> Result<Change, StoreError> {
+    let d = decide::cancel(job).map_err(StoreError::Refused)?;
+    let mut notes = vec![Note::Dropped {
+        reason: reason.clone(),
+        merged_into,
+        from: row.place,
+        was: job.status.clone(),
+    }];
+    notes.extend(d.notes);
+    Ok(Change {
+        state: Some(d.job),
+        place: Place::Dropped,
+        place_since: now,
+        started: false,
+        dropped_reason: Some(reason),
+        merged_into,
+        notes,
+        effects: d.effects,
+    })
+}
+
+/// 併進的對象：要是別件、存在、還沒被放棄（做完的可以）。回它現在的標題。
+/// 查和寫在同一筆 IMMEDIATE 交易、寫入只有一條執行緒，中間不會被改掉。
+fn merge_target(tx: &Transaction, id: JobId, into: JobId) -> Result<String, StoreError> {
+    let bad = |detail: &str| StoreError::BadMergeTarget {
+        into,
+        detail: detail.to_string(),
+    };
+    if into == id {
+        return Err(bad("不能併進自己"));
+    }
+    let target: Option<(String, String)> = tx
+        .query_row("SELECT title, place FROM jobs WHERE id = ?1", [into], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?;
+    let (title, place) = target.ok_or(StoreError::NoSuchJob(into))?;
+    if parse_place(&place)? == Place::Dropped {
+        return Err(bad("那件已經放棄了"));
+    }
+    Ok(title)
+}
+
 /// 比對版本號和它保護的寫入放在同一個函式：UPDATE 的條件就是比對，改到的不是剛好 1 列就什麼都不寫、回 `None`。
-/// 成功回寫完後的版本號、去處、按過開始沒。新狀態是取消時一律改成放棄（直接送取消、關卡退回取消都會走到）。
+/// 成功回寫完後的版本號、去處、按過開始沒。新狀態是取消時一律改成放棄（放棄、併進、關卡退回取消都會走到）。
 fn write(
     tx: &Transaction,
     now: Millis,
@@ -313,6 +387,7 @@ fn write(
         .map_err(json_error)?;
     // 停下等你那次寫入寫上時間；每次停下都換新的執行編號，沒有「同一次等待被再寫一次」，所以不留保留原值那一支。
     // 狀態沒變（只改去處、只記按過開始）就不碰 state 與 waiting_since。
+    // 原因、被併進哪件跟狀態同一句寫進去；沒給的原樣留著。
     let waiting_since = c
         .state
         .as_ref()
@@ -320,7 +395,8 @@ fn write(
     let changed = tx.execute(
         "UPDATE jobs SET state = coalesce(?1, state), \
          waiting_since = CASE WHEN ?1 IS NULL THEN waiting_since ELSE ?2 END, \
-         place = ?3, place_since = ?4, started = ?5, version = version + 1, updated_at = ?6 \
+         place = ?3, place_since = ?4, started = ?5, version = version + 1, updated_at = ?6, \
+         dropped_reason = coalesce(?9, dropped_reason), merged_into = coalesce(?10, merged_into) \
          WHERE id = ?7 AND version = ?8",
         params![
             state,
@@ -330,7 +406,9 @@ fn write(
             c.started,
             now,
             job,
-            expected
+            expected,
+            c.dropped_reason,
+            c.merged_into
         ],
     )?;
     if changed != 1 {

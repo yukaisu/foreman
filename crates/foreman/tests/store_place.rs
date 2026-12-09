@@ -10,10 +10,10 @@
 //! 5. 不該出現的組合，直接新增、修改資料檔都被擋；六個去處代號資料檔都收。
 //! 6. 〔開始〕在每種狀態做什麼（對畫面格式那張四列表）、做完與取消的不收、帶舊版本號回畫面過期。
 //! 7. 明說要做的工作開出來就在跑。
-//! 8. 被取消（直接取消、關卡退回取消）的去處一律是放棄。
+//! 8. 被取消（放棄、關卡退回取消）的去處一律是放棄；關卡退回取消的沒有放棄原因。
 //!
-//! 保護不到：工人真的被叫停（之後的工人那條線領「叫停」）；巡查依先後或排定時間開始（之後的巡查那條線）；
-//! 放棄留原因、併進別件（下一條新線）。
+//! 保護不到：工人真的被叫停（之後的工人那條線領「叫停」）；巡查依先後或排定時間開始（之後的巡查那條線）。
+//! 放棄留原因、併進別件在 `tests/store_drop.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
@@ -28,8 +28,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use store_common::{
-    bring_in_and_start, child, move_to, passed, readable, send, snapshot_of, started_walk_job,
-    temp_dir, tick, ticking_clock, walk_job,
+    bring_in_and_start, child, drop_job, move_to, passed, readable, send, snapshot_of,
+    started_walk_job, temp_dir, tick, ticking_clock, walk_job,
 };
 
 const P: Actor = Actor::Program;
@@ -595,10 +595,10 @@ fn t6_start_does_what_the_format_table_says() {
     send(&h, done, Event::Approve { run: 2 }, Actor::Web { seen: 2 }).unwrap();
     send(&h, done, passed(3, None), P).unwrap();
     let cancelled = h.open_job(walk_job("取消", true)).unwrap();
-    send(&h, cancelled, Event::Cancel, P).unwrap();
+    drop_job(&h, cancelled, "不做了", P).unwrap();
     for job in [done, cancelled] {
         for mv in [Move::Start, Move::To(Shelf::Later)] {
-            let r = move_to(&h, job, mv, P);
+            let r = move_to(&h, job, mv.clone(), P);
             assert!(
                 matches!(r, Err(StoreError::Refused(Refusal::Finished))),
                 "{job} {mv:?}：{r:?}"
@@ -709,8 +709,8 @@ fn t8_cancelled_jobs_are_dropped() {
     let (db, writer) = setup("place-dropped");
     let h = writer.handle();
     let conn = Connection::open(&db).unwrap();
-    let direct = h.open_job(started_walk_job("直接取消", true)).unwrap();
-    let got = send(&h, direct, Event::Cancel, Actor::Cli { seen: 1 }).unwrap();
+    let direct = h.open_job(started_walk_job("放棄", true)).unwrap();
+    let got = drop_job(&h, direct, "不做了", Actor::Cli { seen: 1 }).unwrap();
     assert_eq!((got.place, got.started), (Place::Dropped, false));
 
     let job = h
@@ -741,6 +741,11 @@ fn t8_cancelled_jobs_are_dropped() {
     }
     let read = readable(Reader::open(&db).unwrap().job(job).unwrap().unwrap()).row;
     assert_eq!(read.place_since, tick(4), "去處的時間是取消那次寫入的時間");
+    assert_eq!(
+        (read.dropped_reason, read.merged_into),
+        (None, None),
+        "關卡退回取消的沒有放棄原因（退回時打的那句在歷史裡）"
+    );
     // 被停掉的工作移回本週再開始，用的是 store_common 的小工具，這裡順便確認它走得通。
     let halted = h.open_job(started_walk_job("小工具", true)).unwrap();
     to(&h, halted, Shelf::Later);

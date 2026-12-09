@@ -8,6 +8,7 @@
 //! 去處與按過開始（第 3、4 版）：每份樣本升上來後逐件比對寫死的答案，補錯值會紅。
 //! 第 3 版的樣本跟第 4 版同一支程式造的（兩號同一張 PR 加進來，沒有只升到第 3 版的程式），
 //! 用來驗 004 不動已經有去處的列。
+//! 放棄原因、被併進哪件、主線（第 5 版）：第 1～4 版的樣本升上來三欄全是空的；第 5 版的樣本逐件比。
 //! 保護不到：改版檔語意對不對（除了去處那兩欄，只驗升得上去、讀得回來）；第 1 版升上來的工作沒有歷史（第 2 版只加結構）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -22,8 +23,8 @@ use foreman_core::snapshot::fingerprint;
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use store_common::{
-    NOW, WALK, child, clock, move_to, passed, readable, send, snapshot_of, started_walk_job,
-    temp_dir, walk_job,
+    NOW, WALK, child, clock, drop_job, move_to, passed, readable, send, snapshot_of,
+    started_walk_job, temp_dir, walk_job,
 };
 
 /// 已經合併的改版檔內容的指紋。要改舊檔就得同一張 PR 改這裡，diff 裡躲不掉。
@@ -44,6 +45,10 @@ const PINNED: &[(&str, &str)] = &[
         "004_place_fill",
         "876940a39109944e6671dc9726f7885997c8099e8345dfdb02d4325aaf610585",
     ),
+    (
+        "005_drop_merge_stream",
+        "c09f4d29609997cef8d19dc2f32602c0fb7768448a87401175c6c2f41cbf309c",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -51,7 +56,7 @@ type Place = (i64, &'static str, bool);
 
 /// 每份樣本升到最新後，每件工作的（編號, 去處, 按過開始）。第 1、2 版照 004 的規則手推：
 /// 取消的是放棄、等開始的是還沒決定、其他是本週；在跑、等你、等子工作、做完算按過開始。
-/// 第 3、4 版是 `build_sample` 照現在的程式走出來的，004 不該動它們。
+/// 第 3、4 版是當時的 `build_sample` 走出來的（九件），004 不該動它們；第 5 版是現在的（十一件）。
 const PLACES: &[(usize, &[Place])] = &[
     (
         1,
@@ -76,12 +81,13 @@ const PLACES: &[(usize, &[Place])] = &[
             (6, "dropped", false),
         ],
     ),
-    (3, BUILT),
-    (4, BUILT),
+    (3, BUILT_V4),
+    (4, BUILT_V4),
+    (5, BUILT),
 ];
 
-/// `build_sample` 造的九件的（編號, 去處, 按過開始）。
-const BUILT: &[Place] = &[
+/// 第 3、4 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
+const BUILT_V4: &[Place] = &[
     (1, "undecided", false), // 等開始
     (2, "this_week", true),  // 在跑
     (3, "this_week", true),  // 等你
@@ -92,6 +98,51 @@ const BUILT: &[Place] = &[
     (8, "later", false),     // 存著的該走下一格
     (9, "paused", false),    // 暫停的等開始
 ];
+
+/// 現在的 `build_sample` 造的十一件的（編號, 去處, 按過開始）。
+const BUILT: &[Place] = &[
+    (1, "undecided", false), // 等開始
+    (2, "this_week", true),  // 在跑
+    (3, "this_week", true),  // 等你
+    (4, "this_week", true),  // 等子工作
+    (5, "this_week", true),  // 做完
+    (6, "dropped", false),   // 取消
+    (7, "later", false),     // 被停掉
+    (8, "later", false),     // 存著的該走下一格
+    (9, "paused", false),    // 暫停的等開始
+    (10, "dropped", false),  // 還沒決定時放棄
+    (11, "dropped", false),  // 併進做完的那件
+];
+
+/// 現在的 `build_sample` 造的工作裡，有放棄原因或被併進哪件的（編號, 原因, 被併進哪件）。
+const DROPPED: &[(i64, &str, Option<i64>)] = &[
+    (6, "不做了", None),
+    (10, "跟別件重複", None),
+    (11, "併進：做完", Some(5)),
+];
+
+/// 一件工作的（編號, 放棄原因, 被併進哪件, 主線）。
+type DropColumns = (i64, Option<String>, Option<i64>, Option<String>);
+
+/// 每件有放棄原因、被併進哪件或主線的，照編號排。
+fn drop_columns(conn: &Connection) -> Vec<DropColumns> {
+    conn.prepare(
+        "SELECT id, dropped_reason, merged_into, stream FROM jobs \
+         WHERE dropped_reason IS NOT NULL OR merged_into IS NOT NULL OR stream IS NOT NULL ORDER BY id",
+    )
+    .unwrap()
+    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+fn want_drop_columns() -> Vec<DropColumns> {
+    DROPPED
+        .iter()
+        .map(|(id, reason, into)| (*id, Some(reason.to_string()), *into, None))
+        .collect()
+}
 
 /// 每件工作的（編號, 去處, 按過開始），照編號排。
 fn places(conn: &Connection) -> Vec<(i64, String, bool)> {
@@ -233,6 +284,17 @@ fn every_version_sample_upgrades_to_the_latest() {
             want_places(n),
             "第 {n} 版的樣本升級後去處或按過開始不對"
         );
+        // 第 5 版以前沒有這三欄：升上來全是空的；之後的樣本是現在的程式造的，逐件比。
+        let want = if n < 5 {
+            Vec::new()
+        } else {
+            want_drop_columns()
+        };
+        assert_eq!(
+            drop_columns(&conn),
+            want,
+            "第 {n} 版的樣本升級後放棄原因、被併進哪件或主線不對"
+        );
         seen.push(format!("第 {n} 版 {count} 件"));
     }
     println!(
@@ -265,12 +327,18 @@ CREATE TABLE jobs_new (
   place         TEXT NOT NULL DEFAULT 'this_week'
     CHECK (place IN ('undecided', 'later', 'this_week', 'paused', 'done', 'dropped')),
   place_since   INTEGER NOT NULL DEFAULT 0,
-  started       INTEGER NOT NULL DEFAULT 0 CHECK (started IN (0, 1))
+  started       INTEGER NOT NULL DEFAULT 0 CHECK (started IN (0, 1)),
+  dropped_reason TEXT
+    CHECK (dropped_reason IS NULL OR trim(dropped_reason, ' ' || char(9, 10, 11, 12, 13, 12288)) <> ''),
+  merged_into   INTEGER REFERENCES jobs(id) CHECK (merged_into IS NULL OR merged_into <> id),
+  stream        TEXT CHECK (stream IS NULL OR trim(stream, ' ' || char(9, 10, 11, 12, 13, 12288)) <> '')
 ) STRICT;
 INSERT INTO jobs_new (id, version, project, title, fingerprint, state, waiting_since, not_before,
-  parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, started)
+  parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, started,
+  dropped_reason, merged_into, stream)
   SELECT id, version, project, title, fingerprint, state, waiting_since, not_before,
-  parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, started FROM jobs;
+  parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, started,
+  dropped_reason, merged_into, stream FROM jobs;
 DROP TABLE jobs;
 ALTER TABLE jobs_new RENAME TO jobs;
 CREATE INDEX jobs_by_status ON jobs(status);
@@ -295,6 +363,20 @@ WHEN (NEW.place = 'dropped') IS NOT (coalesce(json_extract(NEW.state, '$.status.
 BEGIN
   SELECT RAISE(ABORT, 'x');
 END;
+CREATE TRIGGER jobs_drop_rules_update BEFORE UPDATE ON jobs
+WHEN (NEW.dropped_reason IS NOT NULL AND NEW.place <> 'dropped')
+  OR (NEW.merged_into IS NOT NULL AND NEW.place <> 'dropped')
+  OR (NEW.merged_into IS NOT NULL AND NEW.dropped_reason IS NULL)
+BEGIN
+  SELECT RAISE(ABORT, 'x');
+END;
+CREATE TRIGGER jobs_drop_rules_insert BEFORE INSERT ON jobs
+WHEN (NEW.dropped_reason IS NOT NULL AND NEW.place <> 'dropped')
+  OR (NEW.merged_into IS NOT NULL AND NEW.place <> 'dropped')
+  OR (NEW.merged_into IS NOT NULL AND NEW.dropped_reason IS NULL)
+BEGIN
+  SELECT RAISE(ABORT, 'x');
+END;
 ";
 
 #[test]
@@ -315,6 +397,11 @@ fn one_more_migration_keeps_old_data() {
         places(&conn),
         want_places(n),
         "整張重建後去處或按過開始沒搬過去"
+    );
+    assert_eq!(
+        drop_columns(&conn),
+        want_drop_columns(),
+        "整張重建後放棄原因、被併進哪件沒搬過去"
     );
     let waits: i64 = conn
         .query_row("SELECT count(*) FROM job_waits", [], |r| r.get(0))
@@ -393,8 +480,8 @@ fn a_newer_file_is_refused_and_left_alone() {
     assert_eq!(migrate(&mut conn, MIGRATIONS), Err(want));
 }
 
-/// 七種狀態（存得下來的六種加被停掉）各一件，外加一件不在本週、存著的「該走下一格」與一件暫停的，
-/// 用 `Handle` 真的走出來，存在 `db`；回最新一版的樣本內容（每張表每一列一句 INSERT）。
+/// 七種狀態（存得下來的六種加被停掉）各一件，外加一件不在本週、存著的「該走下一格」、一件暫停的、
+/// 一件還沒決定時放棄的、一件併進做完那件的，用 `Handle` 真的走出來，存在 `db`；回最新一版的樣本內容（每張表每一列一句 INSERT）。
 fn build_sample(db: &Path) -> String {
     {
         let writer = Writer::open(db, clock()).unwrap();
@@ -439,7 +526,7 @@ fn build_sample(db: &Path) -> String {
             snapshot: snapshot_of(WALK, "另一份提示詞"),
             ..started_walk_job("取消", true)
         });
-        go(job, Event::Cancel, Actor::Cli { seen: 1 });
+        drop_job(&h, job, "不做了", Actor::Cli { seen: 1 }).unwrap();
 
         let job = open(started_walk_job("被停掉", true));
         shelve(job, Shelf::Later);
@@ -454,6 +541,13 @@ fn build_sample(db: &Path) -> String {
             ..walk_job("暫停", true)
         });
         shelve(job, Shelf::Paused);
+
+        // 前後的空白存進去前拿掉。
+        let job = open(walk_job("放棄", true));
+        drop_job(&h, job, " 跟別件重複\u{3000}", Actor::Web { seen: 1 }).unwrap();
+
+        let job = open(walk_job("併進", true));
+        move_to(&h, job, Move::MergeInto { into: 5 }, Actor::Web { seen: 1 }).unwrap();
     }
     let conn = Connection::open(db).unwrap();
     let statuses: Vec<String> = conn
@@ -477,6 +571,8 @@ fn build_sample(db: &Path) -> String {
         Status::Halted { step: 0 },
         Status::Ready { step: 2 },
         Status::Pending,
+        Status::Cancelled,
+        Status::Cancelled,
     ]
     .map(|s| {
         serde_json::to_value(s).unwrap()["kind"]
@@ -490,8 +586,13 @@ fn build_sample(db: &Path) -> String {
         want_places(MIGRATIONS.len()),
         "樣本的去處不對"
     );
+    assert_eq!(
+        drop_columns(&conn),
+        want_drop_columns(),
+        "樣本的放棄原因、被併進哪件不對"
+    );
     let mut out = format!(
-        "-- 資料檔第 {} 版的樣本資料：七種狀態各一件加兩件不在本週的，真的走出來的。由 store_migrations 的 write_sample_for_latest 產生，不要手改。\n",
+        "-- 資料檔第 {} 版的樣本資料：七種狀態各一件加兩件不在本週的、放棄與併進各一件，真的走出來的。由 store_migrations 的 write_sample_for_latest 產生，不要手改。\n",
         MIGRATIONS.len()
     );
     for table in [
