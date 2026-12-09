@@ -30,7 +30,7 @@
 //!   現在是 `walk` 與 `plan_move` 移出本週那處；連走的 `walk_on` 只從該走下一格走，不會收尾。
 //!   收尾改到 0 列不算錯：升級補列之前就結束的舊工作、有人手改過資料檔都會這樣。
 
-use super::{Act, Actor, Applied, BLANK, JobId, Millis, Move, MoveAct, StoreError};
+use super::{Act, Actor, Applied, BLANK, EffectId, JobId, Millis, Move, MoveAct, StoreError};
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
 use foreman_core::place::{self, Place};
 use foreman_core::snapshot;
@@ -587,6 +587,23 @@ pub(super) fn record(
 pub(super) fn sql_int<T: TryInto<i64> + Copy + std::fmt::Display>(n: T) -> Result<i64, StoreError> {
     n.try_into()
         .map_err(|_| StoreError::Db(format!("{n} 超過資料檔整數的範圍")))
+}
+
+/// 標一筆要做的事做完。只改 effects：jobs 不動，版本號不加。已經標過的不改時間、照樣回 Ok。
+pub(super) fn mark_done(
+    conn: &mut Connection,
+    now: Millis,
+    id: EffectId,
+) -> Result<(), StoreError> {
+    let n = conn.execute(
+        "UPDATE effects SET done_at = coalesce(done_at, ?1) WHERE id = ?2",
+        params![now, id],
+    )?;
+    if n == 1 {
+        Ok(())
+    } else {
+        Err(StoreError::NoSuchEffect(id))
+    }
 }
 
 /// 轉 JSON 失敗只會是程式自己的型別寫錯，當資料檔的錯回出去。

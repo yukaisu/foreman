@@ -12,7 +12,7 @@ pub mod read;
 pub mod schema;
 pub mod writer;
 
-use foreman_core::decide::{Event, Job, Note, Refusal};
+use foreman_core::decide::{Effect, Event, Job, Note, Refusal};
 use foreman_core::needs_you::YouNeed;
 use foreman_core::place::Place;
 use foreman_core::snapshot::{Snapshot, ThawError};
@@ -26,6 +26,18 @@ use std::path::PathBuf;
 pub type JobId = i64;
 /// 時間：UTC、從 1970 起算的毫秒數。
 pub type Millis = i64;
+/// 一筆要做的事的編號（`effects.id`），從 1 起、不重用。
+pub type EffectId = i64;
+
+/// 一筆還沒做完的要做的事。`effect` 讀不懂（檔被繞過程式改壞）時是 `Err`，帶讀不懂的原因；
+/// 一筆讀不懂不影響其他筆。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectRow {
+    pub id: EffectId,
+    pub job: JobId,
+    pub effect: Result<Effect, String>,
+    pub created_at: Millis,
+}
 
 /// 開一件工作要給的東西。`snapshot` 由送要求的人先凍結好（寫入的執行緒不讀檔），寫入前會再驗一次。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -374,6 +386,8 @@ pub enum StoreError {
         job: JobId,
         detail: String,
     },
+    /// 沒有這筆要做的事（標做完時）。
+    NoSuchEffect(EffectId),
     /// 併進的對象不行：是自己，或已經被放棄。（不存在的是 `NoSuchJob`。）
     BadMergeTarget {
         into: JobId,
@@ -414,6 +428,7 @@ impl fmt::Display for StoreError {
             StoreError::BadState { job, detail } => {
                 write!(f, "工作 {job} 存的狀態讀不回來：{detail}")
             }
+            StoreError::NoSuchEffect(id) => write!(f, "沒有第 {id} 筆要做的事"),
             StoreError::BadMergeTarget { into, detail } => {
                 write!(f, "不能併進工作 {into}：{detail}")
             }

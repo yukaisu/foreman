@@ -6,7 +6,8 @@
 
 use super::schema::{self, MIGRATIONS};
 use super::{
-    AiNow, HistoryRow, JobId, JobRow, Millis, Read, Readable, RunRow, StoreError, Unreadable, You,
+    AiNow, EffectRow, HistoryRow, JobId, JobRow, Millis, Read, Readable, RunRow, StoreError,
+    Unreadable, You,
 };
 use foreman_core::decide::{Job, Status};
 use foreman_core::needs_you::{OpenQuestion, Waiting, needs_you};
@@ -97,6 +98,26 @@ impl Reader {
                 })
             })
             .collect()
+    }
+
+    /// 還沒做完的要做的事，照編號排（巡查一筆筆領）。一筆的 `effect` 讀不懂只標那一筆，其他筆照常；
+    /// 外層的錯只有整個資料檔讀不了。
+    pub fn open_effects(&self) -> Result<Vec<EffectRow>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, job_id, effect, created_at FROM effects WHERE done_at IS NULL ORDER BY id",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                let text: String = r.get(2)?;
+                Ok(EffectRow {
+                    id: r.get(0)?,
+                    job: r.get(1)?,
+                    effect: serde_json::from_str(&text).map_err(|e| format!("{e}：{text}")),
+                    created_at: r.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     /// 一件工作每次執行的每一列，照編號排。沒有這件工作回空的。

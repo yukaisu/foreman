@@ -1,0 +1,428 @@
+//! 巡查那幾支測試共用的：幾份步驟表、記下交了什麼的假 hand、「死掉」開關與包了它的資料檔與外界、
+//! 會自己交回結果的假工人、一直巡到全部結束的小工具。
+#![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
+
+use crate::store_common::{NOW, snapshot_of};
+use foreman::engine::outside::{AppendLog, Outside};
+use foreman::engine::{Dispatch, Engine, Hand, Report, Store};
+use foreman::store::read::Reader;
+use foreman::store::writer::Handle;
+use foreman::store::{
+    Act, Actor, Applied, EffectId, JobId, Millis, NewJob, Opening, Read, StoreError,
+};
+use foreman_core::decide::{Event, Refusal, Status};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+/// 一直巡到全部結束，最多巡幾輪；超過就紅。上限只是為了卡住時停得下來、印出卡在哪，不是等待時間：
+/// 這裡的表最長五格，乾淨跑一次 5 輪就結束，200 留了幾十倍餘裕。表加到上百格時再調。
+pub const MAX_ROUNDS: i64 = 200;
+
+/// 兩格都是假的對外動作。
+pub const PROG2: &str = r#"title = "兩格程式"
+name = "prog2"
+format = 1
+
+[[step]]
+id = "a"
+kind = "program"
+action = "fake-external"
+
+[[step]]
+id = "b"
+kind = "program"
+action = "fake-external"
+"#;
+
+/// 程式格子 → 關卡（退回到程式格子）。
+pub const PROG_GATE: &str = r#"title = "程式加關卡"
+name = "prog-gate"
+format = 1
+
+[[step]]
+id = "p"
+kind = "program"
+action = "fake-external"
+
+[[step]]
+id = "ok"
+kind = "gate"
+title = "核准"
+reject_to = "p"
+"#;
+
+/// 一格 AI。
+pub const AI1: &str = r#"title = "一格 AI"
+name = "ai1"
+format = 1
+
+[[step]]
+id = "x"
+kind = "ai"
+prompt = "p/a.md"
+"#;
+
+/// 一格還沒有程式的動作。
+pub const MERGE1: &str = r#"title = "還沒有程式的動作"
+name = "merge1"
+format = 1
+
+[[step]]
+id = "m"
+kind = "program"
+action = "merge"
+"#;
+
+/// 砍掉重開那支用的五格：程式、AI、程式、程式、AI。
+pub const CRASH5: &str = r#"title = "五格"
+name = "crash5"
+format = 1
+
+[[step]]
+id = "p1"
+kind = "program"
+action = "fake-external"
+
+[[step]]
+id = "a1"
+kind = "ai"
+prompt = "p/a.md"
+
+[[step]]
+id = "p2"
+kind = "program"
+action = "fake-external"
+
+[[step]]
+id = "p3"
+kind = "program"
+action = "fake-external"
+
+[[step]]
+id = "a2"
+kind = "ai"
+prompt = "p/a.md"
+"#;
+
+/// 照 `table` 走、開出來就在本週並開始走的一件工作。
+pub fn started(table: &str, title: &str) -> NewJob {
+    NewJob {
+        project: "foreman".to_string(),
+        title: title.to_string(),
+        snapshot: snapshot_of(table, "做一件事"),
+        given: BTreeMap::new(),
+        after: Vec::new(),
+        not_before: None,
+        moved_from: None,
+        opening: Opening::StartNow,
+    }
+}
+
+/// 第 `round` 輪巡查的時間。
+pub fn at(round: i64) -> Millis {
+    NOW + 1_000_000 + round * 1_000
+}
+
+/// 流水帳的檔放哪。
+pub fn log_path(db: &Path) -> PathBuf {
+    db.with_file_name("outside.log")
+}
+
+pub fn log_keys(db: &Path) -> Vec<String> {
+    AppendLog::new(log_path(db)).keys().unwrap()
+}
+
+/// 每把鑰匙出現幾次。
+pub fn key_counts(db: &Path) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    for k in log_keys(db) {
+        *counts.entry(k).or_insert(0) += 1;
+    }
+    counts
+}
+
+pub fn status(db: &Path, job: JobId) -> Status {
+    match Reader::open(db).unwrap().job(job).unwrap().unwrap() {
+        Read::Ok(r) => r.row.job.status,
+        Read::Unreadable(u) => panic!("工作 {job} 讀不出來：{}", u.error),
+    }
+}
+
+/// 還沒做完的要做的事，一筆一句。
+pub fn open_effects(db: &Path) -> Vec<String> {
+    Reader::open(db)
+        .unwrap()
+        .open_effects()
+        .unwrap()
+        .into_iter()
+        .map(|r| format!("#{} 工作 {}：{:?}", r.id, r.job, r.effect))
+        .collect()
+}
+
+/// 全部結束：每件都做完或停下等你，而且沒有沒做完的要做的事。
+/// （只看清單空了不夠：叫 AI 做的那筆交出去就標做完，結果晚一輪才回來。）
+pub fn settled(db: &Path, jobs: &[JobId]) -> bool {
+    jobs.iter().all(|j| {
+        matches!(
+            status(db, *j),
+            Status::Done | Status::WaitingYou { .. } | Status::Cancelled
+        )
+    }) && open_effects(db).is_empty()
+}
+
+/// 從第 `from` 輪起一直巡到全部結束，回巡了幾輪；超過 `MAX_ROUNDS` 就紅，印卡在哪一件、哪一格、還有哪幾筆沒做完。
+pub fn settle<S: Store, H: Hand, O: Outside>(
+    engine: &mut Engine<S, H, O>,
+    db: &Path,
+    jobs: &[JobId],
+    from: i64,
+) -> i64 {
+    for n in 0..MAX_ROUNDS {
+        if settled(db, jobs) {
+            return n;
+        }
+        engine.tick(at(from + n)).unwrap();
+    }
+    let stuck: Vec<String> = jobs
+        .iter()
+        .map(|j| format!("工作 {j}：{:?}", status(db, *j)))
+        .collect();
+    panic!(
+        "巡了 {MAX_ROUNDS} 輪還沒結束。{stuck:?}；沒做完的要做的事：{:?}",
+        open_effects(db)
+    );
+}
+
+/// 記下交了什麼的假 hand。`answers` 依序回給 `start`，用完之後一律回「做完了」。
+#[derive(Default)]
+pub struct ScriptHand {
+    pub answers: VecDeque<Dispatch>,
+    pub starts: Vec<(JobId, usize, u64, u32)>,
+    pub stops: Vec<(JobId, u64)>,
+    pub ticks: u32,
+}
+
+impl Hand for ScriptHand {
+    fn start(&mut self, _: Millis, job: JobId, step: usize, run: u64, entry: u32) -> Dispatch {
+        self.starts.push((job, step, run, entry));
+        self.answers.pop_front().unwrap_or(Dispatch::Done)
+    }
+    fn stop(&mut self, _: Millis, job: JobId, run: u64) -> Dispatch {
+        self.stops.push((job, run));
+        Dispatch::Done
+    }
+    fn tick(&mut self, _: Millis) {
+        self.ticks += 1;
+    }
+}
+
+/// 三種交界。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Point {
+    /// 要做的事記了、還沒做：`Outside::done` 被叫之前。
+    BeforeCheck,
+    /// 外面做了、資料檔還沒記：`Outside::record` 寫進去之後。
+    AfterRecord,
+    /// 資料檔記了結果、還沒標做完：`Store::apply` 寫進去之後（假工人交回結果也算）。
+    AfterApply,
+}
+
+pub const POINTS: [Point; 3] = [Point::BeforeCheck, Point::AfterRecord, Point::AfterApply];
+
+/// 「死了」的開關：第 `k` 次經過交界 `at` 時打開，之後每個動作都失敗。也數乾淨跑一次每種交界經過幾次。
+#[derive(Debug, Default)]
+pub struct Crash {
+    pub at: Option<(Point, usize)>,
+    pub passed: BTreeMap<String, usize>,
+    pub dead: bool,
+}
+
+pub type Switch = Rc<RefCell<Crash>>;
+
+impl Crash {
+    pub fn armed(at: Option<(Point, usize)>) -> Switch {
+        Rc::new(RefCell::new(Crash {
+            at,
+            ..Crash::default()
+        }))
+    }
+
+    /// 經過一次交界 `p`；這一次是要死的那一次就打開開關並回 true。
+    fn pass(&mut self, p: Point) -> bool {
+        let n = self.passed.entry(format!("{p:?}")).or_insert(0);
+        *n += 1;
+        if self.at == Some((p, *n)) {
+            self.dead = true;
+        }
+        self.dead
+    }
+}
+
+fn died() -> StoreError {
+    StoreError::Io("測試：程式已經死了".to_string())
+}
+
+/// 包了「死了」開關的資料檔寫入。
+#[derive(Clone)]
+pub struct DyingStore {
+    pub inner: Handle,
+    pub crash: Switch,
+}
+
+impl Store for DyingStore {
+    fn apply(&self, act: Act) -> Result<Applied, StoreError> {
+        if self.crash.borrow().dead {
+            return Err(died());
+        }
+        let r = self.inner.apply(act)?;
+        // 寫成功了，這一次就回錯誤：做了、還沒回報就死。
+        if self.crash.borrow_mut().pass(Point::AfterApply) {
+            return Err(died());
+        }
+        Ok(r)
+    }
+    fn mark_done(&self, effect: EffectId) -> Result<(), StoreError> {
+        if self.crash.borrow().dead {
+            return Err(died());
+        }
+        self.inner.mark_done(effect)
+    }
+}
+
+/// 包了「死了」開關的流水帳。
+pub struct DyingOutside {
+    pub inner: AppendLog,
+    pub crash: Switch,
+}
+
+impl Outside for DyingOutside {
+    fn done(&self, key: &str) -> Result<bool, String> {
+        let dead = self.crash.borrow().dead;
+        if dead || self.crash.borrow_mut().pass(Point::BeforeCheck) {
+            return Err("測試：程式已經死了".to_string());
+        }
+        self.inner.done(key)
+    }
+    fn record(&mut self, key: &str) -> Result<(), String> {
+        if self.crash.borrow().dead {
+            return Err("測試：程式已經死了".to_string());
+        }
+        self.inner.record(key)?;
+        if self.crash.borrow_mut().pass(Point::AfterRecord) {
+            return Err("測試：程式已經死了".to_string());
+        }
+        Ok(())
+    }
+}
+
+/// 假工人：叫它做一格就記一行「起了」，在它的 `tick` 把結果（過）交回資料檔（跟真工人一樣晚一輪）。
+/// 起過哪個執行編號、交回過沒，都記在它自己的只能往後加的檔，重開後照檔判斷：同一個編號不起第二次、
+/// 交回過的不再交。也看同一個「死了」開關：死了就不再寫自己的檔。
+pub struct FakeWorker {
+    store: DyingStore,
+    file: PathBuf,
+    crash: Switch,
+    /// 起過、還沒交回的（工作, 執行編號）；編號是每件工作各自往上加的。
+    pending: BTreeSet<(JobId, u64)>,
+    reported: BTreeSet<(JobId, u64)>,
+}
+
+impl FakeWorker {
+    /// 照自己的檔接回之前的樣子。
+    pub fn open(store: DyingStore, file: PathBuf) -> FakeWorker {
+        let crash = store.crash.clone();
+        let mut w = FakeWorker {
+            store,
+            file,
+            crash,
+            pending: BTreeSet::new(),
+            reported: BTreeSet::new(),
+        };
+        let text = std::fs::read_to_string(&w.file).unwrap_or_default();
+        for line in text.lines() {
+            let parts: Vec<&str> = line.split(' ').collect();
+            let (job, run): (JobId, u64) = (parts[1].parse().unwrap(), parts[2].parse().unwrap());
+            match parts[0] {
+                "start" => {
+                    w.pending.insert((job, run));
+                }
+                "report" => {
+                    w.pending.remove(&(job, run));
+                    w.reported.insert((job, run));
+                }
+                other => panic!("假工人的檔有不認得的一行：{other}"),
+            }
+        }
+        w
+    }
+
+    /// 寫自己的檔；死了就不寫、回 false。
+    fn note(&self, what: &str, job: JobId, run: u64) -> bool {
+        if self.crash.borrow().dead {
+            return false;
+        }
+        let mut f = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.file)
+            .unwrap();
+        f.write_all(format!("{what} {job} {run}\n").as_bytes())
+            .unwrap();
+        true
+    }
+}
+
+impl Hand for FakeWorker {
+    fn start(&mut self, _: Millis, job: JobId, _: usize, run: u64, _: u32) -> Dispatch {
+        if self.pending.contains(&(job, run)) || self.reported.contains(&(job, run)) {
+            return Dispatch::Done;
+        }
+        if !self.note("start", job, run) {
+            return Dispatch::NotYet;
+        }
+        self.pending.insert((job, run));
+        Dispatch::Done
+    }
+
+    fn stop(&mut self, _: Millis, _: JobId, _: u64) -> Dispatch {
+        Dispatch::Done
+    }
+
+    fn tick(&mut self, _: Millis) {
+        let pending: Vec<(JobId, u64)> = self.pending.iter().copied().collect();
+        for (job, run) in pending {
+            let act = Act {
+                job,
+                event: Event::Passed {
+                    run,
+                    facts: BTreeMap::new(),
+                    children: None,
+                },
+                actor: Actor::Program,
+            };
+            match self.store.apply(act) {
+                // 重開後再送一次被拒絕：之前其實交回了。
+                Ok(_) | Err(StoreError::Refused(Refusal::StaleRun { .. } | Refusal::Finished)) => {
+                    if self.note("report", job, run) {
+                        self.pending.remove(&(job, run));
+                        self.reported.insert((job, run));
+                    }
+                }
+                Err(StoreError::Io(_)) => {}
+                Err(e) => panic!("假工人交回工作 {job} 編號 {run} 被拒絕：{e}"),
+            }
+        }
+    }
+}
+
+/// 照 `report` 印一行（`--nocapture` 看得到）。
+pub fn say(round: i64, report: &Report) {
+    println!(
+        "第 {round} 輪：做了 {}、不該做 {}、還不行 {}、放著 {}、讀不回來 {:?}、錯 {:?}",
+        report.done, report.stale, report.not_yet, report.parked, report.unreadable, report.errors
+    );
+}
