@@ -1,0 +1,148 @@
+//! 只有一條寫入的路：`crates/foreman/src/` 裡開「可寫」連線的只有 `store/writer.rs` 一處，
+//! 其他地方都用只能讀的方式開；寫入的 SQL 只准出現在 `store/writer.rs`。另驗只能讀的連線寫不進去。
+//!
+//! 邊界：掃的是原始碼文字（每個 .rs 一行一行看），第二支拿幾行寫在這裡的樣本驗掃描認得出違規。
+//! 保護不到：繞過字面的寫法（例如把 SQL 拆成兩段字串拼起來、或用別的套件開資料庫）；
+//! 測試程式自己開的連線（`tests/` 不掃，測試要自己造舊版的檔）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod store_common;
+
+use rusqlite::{Connection, OpenFlags};
+use std::path::{Path, PathBuf};
+use store_common::{new_job, open_writer, temp_dir};
+
+const WRITER: &str = "store/writer.rs";
+const READER: &str = "store/read.rs";
+
+/// 一行裡有沒有以這個字開頭的字串（不分大小寫，前面可以有空白）。
+fn has_sql(line: &str, word: &str) -> bool {
+    line.split('"').skip(1).step_by(2).any(|inside| {
+        inside
+            .trim_start()
+            .to_ascii_uppercase()
+            .starts_with(&format!("{word} "))
+    })
+}
+
+/// 回違規的地方。`files` 是（相對於 src/ 的路徑, 內容）。
+fn violations(files: &[(String, String)]) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut writable_opens = 0;
+    for (path, text) in files {
+        for (n, line) in text.lines().enumerate() {
+            let at = format!("{path}:{}", n + 1);
+            if line.contains("Connection::open(") {
+                if path == WRITER {
+                    writable_opens += 1;
+                } else {
+                    found.push(format!("{at} 開了可寫的連線，只准在 {WRITER}"));
+                }
+            }
+            if line.contains("open_with_flags") {
+                if path != READER {
+                    found.push(format!("{at} 用 open_with_flags 開連線，只准在 {READER}"));
+                } else if !line.contains("SQLITE_OPEN_READ_ONLY") {
+                    found.push(format!(
+                        "{at} open_with_flags 同一行要有 SQLITE_OPEN_READ_ONLY"
+                    ));
+                }
+            }
+            for word in ["INSERT", "UPDATE", "DELETE"] {
+                if path != WRITER && has_sql(line, word) {
+                    found.push(format!("{at} 有 {word} 開頭的 SQL，寫入只准在 {WRITER}"));
+                }
+            }
+        }
+    }
+    if writable_opens != 1 {
+        found.push(format!(
+            "{WRITER} 開可寫連線的地方應該剛好一處，數到 {writable_opens} 處"
+        ));
+    }
+    found
+}
+
+fn rs_files(dir: &Path, root: &Path, out: &mut Vec<(String, String)>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path: PathBuf = entry.unwrap().path();
+        if path.is_dir() {
+            rs_files(&path, root, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            let rel = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.push((rel, std::fs::read_to_string(&path).unwrap()));
+        }
+    }
+}
+
+#[test]
+fn only_the_writer_opens_a_writable_connection() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    rs_files(&src, &src, &mut files);
+    assert!(files.iter().any(|(p, _)| p == WRITER), "沒掃到 {WRITER}");
+    let found = violations(&files);
+    assert!(found.is_empty(), "{}", found.join("\n"));
+    println!("掃了 {} 個檔，沒有別的寫入路", files.len());
+}
+
+#[test]
+fn the_scan_recognises_violations() {
+    let file = |p: &str, t: &str| (p.to_string(), t.to_string());
+    let clean = vec![
+        file(
+            WRITER,
+            "let c = Connection::open(path)?;\nx.execute(\"INSERT INTO jobs\")",
+        ),
+        file(
+            READER,
+            "Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_ONLY)",
+        ),
+        file(
+            "other.rs",
+            "let s = \"SELECT * FROM jobs\"; // 提到 update 這個字不算",
+        ),
+    ];
+    assert!(violations(&clean).is_empty(), "{:?}", violations(&clean));
+    let bad = [
+        file("other.rs", "let c = Connection::open(p)?;"),
+        file(
+            "other.rs",
+            "Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_ONLY)",
+        ),
+        file(
+            READER,
+            "Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_WRITE)",
+        ),
+        file("other.rs", "c.execute(\"  update jobs SET x = 1\")"),
+        file(READER, "c.execute(\"DELETE FROM jobs\")"),
+        file("other.rs", "c.execute(\"insert into jobs\")"),
+    ];
+    for extra in bad {
+        let mut files = clean.clone();
+        files.push(extra.clone());
+        assert_eq!(violations(&files).len(), 1, "沒認出來：{extra:?}");
+    }
+    let twice = vec![file(WRITER, "Connection::open(a)\nConnection::open(b)")];
+    assert_eq!(violations(&twice).len(), 1);
+    assert_eq!(violations(&[]).len(), 1, "沒有寫入的地方也算違規");
+}
+
+#[test]
+fn a_read_only_connection_cannot_write() {
+    let dir = temp_dir("single-writer");
+    let writer = open_writer(&dir);
+    writer.handle().open_job(new_job("一件")).unwrap();
+    let ro = Connection::open_with_flags(dir.join("foreman.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap();
+    let err = ro.execute("DELETE FROM jobs", []).unwrap_err();
+    assert!(err.to_string().contains("readonly"), "{err}");
+    let n: i64 = ro
+        .query_row("SELECT count(*) FROM jobs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 1);
+}
