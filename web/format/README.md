@@ -66,7 +66,7 @@
 
 ### 欄位
 
-「版本號」欄：這個欄位變了，這件工作的 `version` 會不會加一（見「版本號」一節）。「foreman 現在拿得出嗎」欄：「有」＝現在的資料檔就有；其他寫要等哪一關補，或「還沒排」。拿不出來的欄位，後端先給 `null`。
+「版本號」欄：這個欄位變了，這件工作的 `version` 會不會加一（見「版本號」一節）。「foreman 現在拿得出嗎」欄：「有」＝現在的資料檔就有；其他寫要等哪一關補，或「還沒排」。拿不出來的欄位：可以 null 的先給 `null`；不可 null 的照下面「還拿不出來時給什麼」。
 
 | 欄位 | 意思 | 型別 | 可否 null | 版本號 | foreman 現在拿得出嗎 |
 |---|---|---|---|---|---|
@@ -79,18 +79,18 @@
 | `moved_from` | 從哪條舊線搬來（舊編號） | 字串 | 可 | 不會變 | 有 |
 | `kind` | `work` 一般工作、`topic` 討論線、`umbrella` 指揮線 | 代號 | 否 | 不會變 | `work` 有；另兩種還沒排 |
 | `parent` | 子工作才有：誰開的 `{id, title}`，畫成麵包屑 | 物件 | 可 | 不會變 | 第 1 關開子工作那件補 |
-| `children` | 指揮線才有：子工作 `{done, cancelled, total}`，做完幾件、取消幾件、共幾件；畫面寫「做完 done／共 total」 | 物件 | 可 | 跟著子工作 | 第 1 關開子工作那件補 |
+| `children` | 開過子工作的都有（指揮線一定有；一般工作走到開子工作那格後也有）：子工作 `{done, cancelled, total}`，做完幾件、取消幾件、共幾件；畫面寫「做完 done／共 total」 | 物件 | 可 | 跟著子工作 | 第 1 關開子工作那件補 |
 | `created_at` | 開工作的時間 | 時間 | 否 | 不會變 | 有 |
 | `place` | 去處，見下面「三個分類欄」 | 代號 | 否 | 會 | 第 1 關往下走那件補 |
 | `place_since` | 什麼時候換到這個去處 | 時間 | 否 | 會 | 第 1 關往下走那件補 |
 | `state` | 本週的哪一組，見下面「三個分類欄」；不在本週是 null | 代號 | 可 | 看原因，見「版本號」 | 一部分有，見對照表 |
 | `you` | 等你的事，見下面「`you`」；沒在等你是 null | 物件 | 可 | 會 | `kind`、`blocks_ai`、`other` 一部分有，見對照表；`since`、`unreadable` 的 `detail` 第 1 關往下走那件補；`asks` 第 2 關叫 AI 那層補；`choose` 的選項與後果第 1 關往下走那件補 |
-| `waits_for` | 在等什麼：`{jobs: [{id, title}], until}`，`until` 是排定的時間或 null；沒在等是 null | 物件 | 可 | 會 | 有 |
+| `waits_for` | 在等什麼：`{jobs: [{id, title}], until}`，`jobs` 只列還沒結束的，`until` 是排定的時間或 null；都結束了而且沒有排定時間就整個是 null | 物件 | 可 | 會 | 有 |
 | `ai` | 背景 AI：`{running, last_output_at, doing}`，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at` 第 1 關工人那件補；`doing` 第 2 關叫 AI 那層補 |
 | `snooze` | 晚點提醒：`{until, on_news}`；沒按過是 null | 物件 | 可 | 不會 | 第 4 關網頁後端補 |
 | `progress` | 進度格：`{track, at}`，見下面「`progress`」 | 物件 | 可 | 會 | 第 3 關步驟表格子標進度段後補 |
 | `pr` | PR：`{number, state}`，`state` 是 `checking` 等檢查或等審、`mergeable` 可以合、`merged` 已合併、`draft` 草稿、`closed` 已關 | 物件 | 可 | 會 | 第 4 關開 PR 那件補 |
-| `grants` | 授權：`{plan, merge, children_plan, children_merge}`，四個真假；後兩個只有指揮線有值，其他是 null | 物件 | 否 | 會 | 還沒排 |
+| `grants` | 授權：`{plan, merge, children_plan, children_merge}`，四個真假或 null（null＝還不知道）；後兩個只有指揮線有值，其他是 null | 物件 | 否 | 會 | 第 4 關網頁後端補；之前四個都給 null |
 | `intended` | 原本想做（AI 寫，核准計畫那一刻存下） | 字串 | 可 | 會 | 第 2 關叫 AI 那層補 |
 | `delivered` | 做出了（AI 寫，收尾時寫） | 字串 | 可 | 會 | 第 2 關叫 AI 那層補 |
 | `dropped_reason` | 放棄的原因（使用者寫的） | 字串 | 可 | 會 | 第 1 關往下走那件補 |
@@ -101,6 +101,19 @@
 | `merged_in` | 併進來的：`[{id, title, at, original}]`，`original` 是被併那件建立時的標題與說明（原文）；沒有就是空陣列 | 陣列 | 否 | 會 | 還沒排 |
 | `buttons` | 這件的按鈕，見「按鈕」 | 物件 | 否 | 不會 | 第 4 關網頁後端補 |
 
+**還拿不出來時給什麼**：不可 null 的欄位，後端還沒有來源時照這張給。後端補上來源就照真的給，畫面不靠這些預設值做判斷。
+
+| 欄位 | 先給什麼 |
+|---|---|
+| `place` | 對照表推得出的照推（`cancelled` 給 `dropped`），其餘給 `this_week` |
+| `place_since` | 這件的 `created_at` |
+| `changed_at` | 資料檔裡這件現在的更新時間 |
+| `grants` | 四個都給 null |
+| `ai` | `{running: null, last_output_at: null, doing: null}` |
+| `buttons` | `{}`（一顆都不畫） |
+| `approved_waiting_start` | false |
+| `merged_in` | `[]` |
+
 **「新的」怎麼判**（整列亮底）：由畫面判。`changed_at` 晚於「`seen_at` 與整包的 `last_seen_all_at` 較晚那個」就是新的；兩個都是 null 也算新的。
 
 ### 三個分類欄
@@ -108,6 +121,12 @@
 **`place` 去處**（每件都有）：`undecided` 還沒決定、`later` 以後、`this_week` 本週、`paused` 暫停、`done` 做完、`dropped` 放棄。
 
 新開的工作：使用者明說要做的，開出來就是 `this_week` 並直接開始；其他的是 `undecided`，等他按〔開始〕。
+
+去處跟 foreman 的工作狀態是兩樣東西，三條規矩讓它們不打架：
+
+- 放棄（B23）在同一筆寫入裡做完四件事：取消工作、去處寫 `dropped`、寫放棄原因、版本號加一。併進（B31）同理，原因寫「併進：那件的標題」，`merged_into` 一起寫。
+- 去處寫 `done` 只在狀態是做完時，而且只由週回顧收工寫。
+- 去處存在工作狀態之外（那件讀不出來時還給得出），foreman 判斷下一步時把它當輸入讀進去，不另存一份。
 
 **`state` 本週的哪一組**（只有 `this_week` 有值，其他去處是 null；唯一例外是讀不出來，不管去處都是 `failed`）：
 
@@ -264,7 +283,9 @@
 
 `job`、`version` 是那件工作的；頁面層的按鈕兩個都是 null。`check` 照 `buttons` 給的原樣送；沒給就是 null。`input` 是使用者填的東西（選的選項、寫的原因），沒有就是 null。不要加時間戳之類每次不一樣的欄位，否則防連按失效。
 
-**防連按**：一模一樣的送出內容、而且上一次還在做，後端不再做一次，等那次做完回同一個結果。上一次做完之後再送一模一樣的，照常處理。
+**防連按**：兩邊各擋一層。畫面：按下後到收到回應前，那顆按鈕停用。後端：送出內容一模一樣（同一顆按鈕、同一件、同一個版本號、同樣的 `check` 與 `input`）而且上一次還在做，等它做完回同一個結果；上一次成功了，從回應那刻起 5 秒內再收到一模一樣的，也回同一個成功，不再做一次。失敗的不記，馬上可以重按。過了 5 秒照常處理。
+
+為什麼要記 5 秒：寫入一筆只要幾毫秒，連按第二下到的時候第一下早就做完了；只擋「還在做」的話，第二下會被當成新的一次，使用者先看到「完成」又看到「畫面過期」，不帶版本號的頁面層按鈕（例如 B01 記下）還會真的記兩筆。兩個分頁 5 秒內送一模一樣的內容也算同一次，這是刻意的。
 
 回應五種，外加斷線：
 
@@ -350,7 +371,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `running`，做事的 AI 已經不在 | this_week | ai_gone | — | — | — | 第 1 關工人那件補 | trouble |
 | `ready`、`running`（AI 在） | this_week | working | — | — | — | 有 | normal |
 | `waiting_children` | this_week | working | — | — | — | 有 | normal |
-| `pending`，按過開始、在等別件或時間 | this_week | waiting | — | — | — | 狀態有；要等去處補上才分得出跟還沒開始 | normal |
+| `pending`，按過開始、還沒輪到（要等的還沒結束、時間還沒到，或已經可以走但還沒被推下一步） | this_week | waiting | — | — | — | 狀態有；要等去處補上才分得出跟還沒開始 | normal |
 | `done`，週回顧還沒收工 | this_week | finished | — | — | — | 狀態有；要等去處補上才分得出收工前後 | normal |
 | 還沒有來源：看回報 | this_week | needs_you | report | — | 否 | 還沒排 | normal |
 | 還沒有來源：要你親手做 | this_week | needs_you | by_hand | — | 否 | 還沒排 | normal |
