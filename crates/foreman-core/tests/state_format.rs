@@ -4,7 +4,8 @@
 //! 邊界：七種狀態、五種等你的原因各一件（一張表跑一個迴圈），外加一件各欄位都有值的工作；
 //! 轉成 JSON 要等於寫死的字串、轉回來要等於原本那件；多一個欄位、少一個欄位、不認得的種類都要拒絕。
 //! 保護不到：不帶欄位的那幾種（`pending`、`done`、`cancelled`、`gate`）多了欄位照樣讀得進來——
-//! `serde` 的 `deny_unknown_fields` 對內部帶種類、又沒有欄位的那幾種不生效；這裡只驗得到它現在的樣子。
+//! `serde` 的 `deny_unknown_fields` 對內部帶種類、又沒有欄位的那幾種不生效。
+//! `today_these_slip_through` 把這個缺口釘住：哪天 serde 修掉了會紅，到時把它們搬進拒絕的那張表。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman_core::decide::{ChildSpec, Feedback, Job, Status, Why};
@@ -80,6 +81,28 @@ fn cases() -> Vec<(Status, &'static str)> {
     ]
 }
 
+fn status_index(status: &Status) -> usize {
+    match status {
+        Status::Pending => 0,
+        Status::Ready { .. } => 1,
+        Status::Running { .. } => 2,
+        Status::WaitingYou { .. } => 3,
+        Status::WaitingChildren { .. } => 4,
+        Status::Done => 5,
+        Status::Cancelled => 6,
+    }
+}
+
+fn why_index(why: &Why) -> usize {
+    match why {
+        Why::Gate => 0,
+        Why::Failed { .. } => 1,
+        Why::Broken { .. } => 2,
+        Why::MissingFact { .. } => 3,
+        Why::ChildCancelled { .. } => 4,
+    }
+}
+
 #[test]
 fn every_status_and_reason_has_a_pinned_form() {
     let cases = cases();
@@ -91,17 +114,17 @@ fn every_status_and_reason_has_a_pinned_form() {
         let back: Job = serde_json::from_str(&want).unwrap();
         assert_eq!(back, job, "{form} 讀回來跟原本不一樣。{CHANGED}");
     }
-    // 七種狀態、五種原因都要在表裡；之後多一種卻沒補進來，這裡會紅。
-    let kinds: std::collections::BTreeSet<String> = cases
-        .iter()
-        .map(|(_, form)| form.split('"').nth(3).unwrap().to_string())
-        .collect();
-    assert_eq!(kinds.len(), 7, "{kinds:?}");
-    let whys = cases
-        .iter()
-        .filter(|(s, _)| matches!(s, Status::WaitingYou { .. }))
-        .count();
-    assert_eq!(whys, 5);
+    // 七種狀態、五種原因都要在表裡：下面兩個 match 沒有萬用分支，多一種就編譯不過，提醒補進表。
+    let mut kinds = std::collections::BTreeSet::new();
+    let mut whys = std::collections::BTreeSet::new();
+    for (status, _) in &cases {
+        kinds.insert(status_index(status));
+        if let Status::WaitingYou { why, .. } = status {
+            whys.insert(why_index(why));
+        }
+    }
+    assert_eq!(kinds.len(), 7, "表裡缺了某種狀態");
+    assert_eq!(whys.len(), 5, "表裡缺了某種等你的原因");
     println!("釘住了 {} 種寫法（七種狀態、五種等你的原因）", cases.len());
 }
 
@@ -177,6 +200,21 @@ fn extra_missing_or_unknown_is_refused() {
         assert!(
             serde_json::from_str::<Job>(text).is_err(),
             "這串應該讀不進來：{text}"
+        );
+    }
+}
+
+#[test]
+fn today_these_slip_through() {
+    for status in [
+        r#"{"kind":"pending","extra":1}"#,
+        r#"{"kind":"done","extra":1}"#,
+        r#"{"kind":"waiting_you","step":2,"run":7,"why":{"kind":"gate","extra":1}}"#,
+    ] {
+        let text = format!(r#"{{"status":{status},{EMPTY_TAIL}"#);
+        assert!(
+            serde_json::from_str::<Job>(&text).is_ok(),
+            "serde 現在會擋這串了：把它搬進 extra_missing_or_unknown_is_refused，再改檔頭：{text}"
         );
     }
 }

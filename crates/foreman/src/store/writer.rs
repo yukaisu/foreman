@@ -43,9 +43,23 @@ pub struct Handle {
     tx: Sender<Request>,
 }
 
-/// 鎖檔的路徑：資料檔路徑後面加 `.lock`。
+/// 鎖檔的路徑：資料檔真正的位置後面加 `.lock`。同一個檔換一條路徑開（符號連結、相對路徑）
+/// 也要對到同一個鎖檔，所以先找出檔真正在哪；檔還不在時找它所在資料夾真正在哪。
 pub fn lock_path(db: &Path) -> PathBuf {
-    let mut name = db.as_os_str().to_owned();
+    let real = db
+        .canonicalize()
+        .ok()
+        .or_else(|| {
+            let dir = db.parent().filter(|p| !p.as_os_str().is_empty());
+            Some(
+                dir.unwrap_or(Path::new("."))
+                    .canonicalize()
+                    .ok()?
+                    .join(db.file_name()?),
+            )
+        })
+        .unwrap_or_else(|| db.to_path_buf());
+    let mut name = real.into_os_string();
     name.push(".lock");
     PathBuf::from(name)
 }
@@ -80,7 +94,15 @@ impl Writer {
 
         let mut conn = Connection::open(path)?;
         schema::refuse_newer(&conn, MIGRATIONS)?;
+        // WAL：寫的時候別人照樣讀得到。不支援的檔案系統上 SQLite 會悄悄留在別的模式，所以讀回來確認。
         conn.pragma_update(None, "journal_mode", "WAL")?;
+        let mode: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Err(StoreError::Db(format!(
+                "資料檔開不了 WAL 模式（現在是 {mode}），寫的時候別人會讀不到，不開"
+            )));
+        }
+        // FULL：每筆寫完等磁碟確認。這支程式一秒寫不到幾筆，選最保守的；量到寫入變成瓶頸再放開。
         conn.pragma_update(None, "synchronous", "FULL")?;
         schema::migrate(&mut conn, MIGRATIONS)?;
 
@@ -131,8 +153,8 @@ impl Handle {
     }
 }
 
-/// 寫入的執行緒。`_lock` 拿在這裡，函式結束才放。
-fn serve(mut conn: Connection, _lock: File, clock: Clock, rx: Receiver<Request>) {
+/// 寫入的執行緒。`lock` 拿在這裡，連線關掉之後才放。
+fn serve(mut conn: Connection, lock: File, clock: Clock, rx: Receiver<Request>) {
     let mut subscribers: Vec<Sender<Changed>> = Vec::new();
     while let Ok(request) = rx.recv() {
         match request {
@@ -148,6 +170,9 @@ fn serve(mut conn: Connection, _lock: File, clock: Clock, rx: Receiver<Request>)
             Request::Shutdown => break,
         }
     }
+    // 先關連線（最後一條連線關掉時 SQLite 還會寫檔）再放鎖；參數照宣告的反順序丟，不能靠它。
+    drop(conn);
+    drop(lock);
 }
 
 /// 開一件工作：檢查和寫入都在這裡。任何一項不過就什麼都沒寫。
@@ -160,7 +185,8 @@ fn insert_job(conn: &mut Connection, now: Millis, new: &NewJob) -> Result<JobId,
         .map_err(StoreError::BadSnapshot)?;
     let job = decide::new_job(&frozen.table, new.given.clone()).map_err(|r| match r {
         Refusal::BadGiven { detail } => StoreError::BadGiven(detail),
-        other => StoreError::BadGiven(format!("{other:?}")),
+        // new_job 現在只回 BadGiven；其他的是表跟工作對不上，不當成「給的資料不對」。
+        other => StoreError::Db(format!("開工作時表跟工作對不上：{other:?}")),
     })?;
     let state = serde_json::to_string(&job).map_err(|e| StoreError::Db(e.to_string()))?;
 

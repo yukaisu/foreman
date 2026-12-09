@@ -2,7 +2,9 @@
 //! 其他地方都用只能讀的方式開；寫入的 SQL 只准出現在 `store/writer.rs`。另驗只能讀的連線寫不進去。
 //!
 //! 邊界：掃的是原始碼文字（每個 .rs 一行一行看），第二支拿幾行寫在這裡的樣本驗掃描認得出違規。
+//! 第三支驗的是 SQLite 的唯讀旗標真的擋寫入；`Reader` 用的是不是這個旗標，由第一支的掃描守。
 //! 保護不到：繞過字面的寫法（例如把 SQL 拆成兩段字串拼起來、或用別的套件開資料庫）；
+//! 原始字串跨行、換行之後才寫的 SQL（只看同一行引號裡開頭的字）；`open_with_flags` 的引數被折成多行時會誤報；
 //! 測試程式自己開的連線（`tests/` 不掃，測試要自己造舊版的檔）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -14,6 +16,10 @@ use store_common::{new_job, open_writer, temp_dir};
 
 const WRITER: &str = "store/writer.rs";
 const READER: &str = "store/read.rs";
+/// 會改資料或結構的 SQL 開頭的字。
+const WRITES: [&str; 7] = [
+    "INSERT", "UPDATE", "DELETE", "REPLACE", "DROP", "CREATE", "ALTER",
+];
 
 /// 一行裡有沒有以這個字開頭的字串（不分大小寫，前面可以有空白）。
 fn has_sql(line: &str, word: &str) -> bool {
@@ -39,6 +45,11 @@ fn violations(files: &[(String, String)]) -> Vec<String> {
                     found.push(format!("{at} 開了可寫的連線，只准在 {WRITER}"));
                 }
             }
+            if line.contains("Connection::open_in_memory(") {
+                found.push(format!(
+                    "{at} 開了記憶體裡的可寫連線，資料檔之外不該有別的資料庫"
+                ));
+            }
             if line.contains("open_with_flags") {
                 if path != READER {
                     found.push(format!("{at} 用 open_with_flags 開連線，只准在 {READER}"));
@@ -48,7 +59,7 @@ fn violations(files: &[(String, String)]) -> Vec<String> {
                     ));
                 }
             }
-            for word in ["INSERT", "UPDATE", "DELETE"] {
+            for word in WRITES {
                 if path != WRITER && has_sql(line, word) {
                     found.push(format!("{at} 有 {word} 開頭的 SQL，寫入只准在 {WRITER}"));
                 }
@@ -121,6 +132,9 @@ fn the_scan_recognises_violations() {
         file("other.rs", "c.execute(\"  update jobs SET x = 1\")"),
         file(READER, "c.execute(\"DELETE FROM jobs\")"),
         file("other.rs", "c.execute(\"insert into jobs\")"),
+        file("other.rs", "let c = Connection::open_in_memory()?;"),
+        file("other.rs", "c.execute(\"REPLACE INTO jobs VALUES (1)\")"),
+        file("other.rs", "c.execute(\"DROP TABLE jobs\")"),
     ];
     for extra in bad {
         let mut files = clean.clone();
@@ -140,7 +154,11 @@ fn a_read_only_connection_cannot_write() {
     let ro = Connection::open_with_flags(dir.join("foreman.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)
         .unwrap();
     let err = ro.execute("DELETE FROM jobs", []).unwrap_err();
-    assert!(err.to_string().contains("readonly"), "{err}");
+    assert_eq!(
+        err.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::ReadOnly),
+        "{err}"
+    );
     let n: i64 = ro
         .query_row("SELECT count(*) FROM jobs", [], |r| r.get(0))
         .unwrap();

@@ -33,6 +33,14 @@ fn demo_frozen(prompt: &str) -> Frozen {
 /// （哪種情況, 那次的要求, 錯誤種類對不對）
 type Refused = (&'static str, NewJob, fn(&StoreError) -> bool);
 
+/// 用一份資料檔裡還沒有的凍結：失敗時要是留下了凍結那一列，前後比對看得出來。
+fn unsaved() -> NewJob {
+    NewJob {
+        snapshot: demo_snapshot("沒存過的提示詞"),
+        ..new_job("x")
+    }
+}
+
 fn read_only(db: &Path) -> Connection {
     Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
 }
@@ -124,7 +132,7 @@ fn a_refused_job_writes_nothing_and_notifies_nobody() {
             "帶的資料跟表宣告的不合",
             NewJob {
                 given: given(1, true).into_iter().take(1).collect(),
-                ..new_job("x")
+                ..unsaved()
             },
             |e| matches!(e, StoreError::BadGiven(_)),
         ),
@@ -132,7 +140,7 @@ fn a_refused_job_writes_nothing_and_notifies_nobody() {
             "要等的工作不存在",
             NewJob {
                 after: vec![1, 7],
-                ..new_job("x")
+                ..unsaved()
             },
             |e| matches!(e, StoreError::NoSuchJob(7)),
         ),
@@ -148,7 +156,7 @@ fn a_refused_job_writes_nothing_and_notifies_nobody() {
             "專案是空的",
             NewJob {
                 project: "  ".to_string(),
-                ..new_job("x")
+                ..unsaved()
             },
             |e| matches!(e, StoreError::EmptyProject),
         ),
@@ -279,4 +287,29 @@ fn a_reader_does_not_open_a_missing_or_old_file() {
     ));
     drop(Writer::open(&db, clock()).unwrap());
     assert!(Reader::open(&db).is_ok());
+}
+
+#[test]
+fn a_notice_arrives_only_after_the_job_is_readable() {
+    // 開工作放另一條執行緒，這裡一收到通知就讀：通知要是排在提交前，讀得到之前就會收到。
+    let dir = temp_dir("open-notice-order");
+    let writer = open_writer(&dir);
+    let handle = writer.handle();
+    let changes = handle.subscribe().unwrap();
+    let reader = Reader::open(&dir.join("foreman.db")).unwrap();
+    let total = 200;
+    let opener = std::thread::spawn(move || {
+        for i in 0..total {
+            handle.open_job(new_job(&format!("第 {i} 件"))).unwrap();
+        }
+    });
+    for _ in 0..total {
+        let notice = changes.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(
+            reader.job(notice.job).unwrap().is_some(),
+            "收到通知時讀不到 {}",
+            notice.job
+        );
+    }
+    opener.join().unwrap();
 }

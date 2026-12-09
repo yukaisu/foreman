@@ -15,7 +15,7 @@ pub fn clock() -> Clock {
     Box::new(|| NOW)
 }
 
-/// 這支測試自己的空資料夾（帶程序編號與測試名，跑之前先清空）。
+/// 這支測試自己的空資料夾（帶程序編號與測試名，跑之前先清空；跑完不刪，留著給失敗時查）。
 pub fn temp_dir(test: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("foreman-store-{}-{test}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

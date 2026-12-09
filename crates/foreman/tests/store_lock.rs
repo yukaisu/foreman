@@ -2,7 +2,8 @@
 //!
 //! 邊界：兩次都在這支測試程式裡開。鎖跟著「開檔的那一次」走，同一支程式開兩次跟兩支程式各開一次，
 //! 作業系統的判法一樣。
-//! 保護不到：程式被砍之後鎖有沒有放（作業系統保證，這裡沒有第二支執行檔可以砍）。
+//! 保護不到：程式被砍之後鎖有沒有放（作業系統保證，這裡沒有第二支執行檔可以砍）；
+//! 「鎖在開資料庫連線之前拿」（排到後面，第二支只是多開一次連線、多跑一次空的升級才被擋，這裡看不出來）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
@@ -41,4 +42,23 @@ fn second_writer_is_refused_until_the_first_closes() {
     drop(first);
     let again = Writer::open(&db, clock()).unwrap();
     again.handle().open_job(new_job("第二件")).unwrap();
+}
+
+#[test]
+fn another_path_to_the_same_file_gets_the_same_lock() {
+    let dir = temp_dir("lock-symlink");
+    let db = dir.join("foreman.db");
+    let first = Writer::open(&db, clock()).unwrap();
+    let link = dir.join("link.db");
+    std::os::unix::fs::symlink(&db, &link).unwrap();
+    assert!(matches!(
+        Writer::open(&link, clock()),
+        Err(StoreError::Locked { .. })
+    ));
+    let relative = dir.join(".").join("foreman.db");
+    assert!(matches!(
+        Writer::open(&relative, clock()),
+        Err(StoreError::Locked { .. })
+    ));
+    drop(first);
 }

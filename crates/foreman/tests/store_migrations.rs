@@ -217,6 +217,31 @@ fn one_more_migration_keeps_old_data() {
 }
 
 #[test]
+fn a_migration_that_leaves_dangling_rows_is_rolled_back() {
+    let dir = temp_dir("mig-dangling");
+    let db = dir.join("foreman.db");
+    let n = MIGRATIONS.len();
+    load_sample_then_upgrade(&db, n, MIGRATIONS);
+    let mut steps = MIGRATIONS.to_vec();
+    // 樣本裡第 2 件要等第 1 件：刪掉第 1 件，先後那一列就指不到了。
+    steps.push(("999_test_dangling", "DELETE FROM jobs WHERE id = 1;"));
+    let mut conn = Connection::open(&db).unwrap();
+    assert!(
+        migrate(&mut conn, &steps).is_err(),
+        "留下指不到的列卻升級成功"
+    );
+    assert_eq!(
+        version(&conn).unwrap(),
+        latest(MIGRATIONS),
+        "失敗了版本卻動了"
+    );
+    let jobs: i64 = conn
+        .query_row("SELECT count(*) FROM jobs WHERE id = 1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(jobs, 1, "失敗的那一號沒有整筆退回");
+}
+
+#[test]
 fn a_newer_file_is_refused_and_left_alone() {
     let dir = temp_dir("mig-too-new");
     let db = dir.join("foreman.db");

@@ -4,6 +4,7 @@ use super::schema::{self, MIGRATIONS};
 use super::{JobId, JobRow, StoreError};
 use foreman_core::decide::Job;
 use foreman_core::snapshot::{self, Frozen};
+use rusqlite::types::Type;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row};
 use std::path::Path;
 
@@ -77,9 +78,19 @@ impl Reader {
 fn raw_row(r: &Row) -> rusqlite::Result<(JobRow, String)> {
     let parent_job: Option<JobId> = r.get(8)?;
     let parent_step: Option<i64> = r.get(9)?;
+    // 兩欄要同時有值或同時空、格子序號不能是負的；不合就報錯，不當成「沒有父工作」。
     let parent = match (parent_job, parent_step) {
-        (Some(job), Some(step)) => usize::try_from(step).ok().map(|step| (job, step)),
-        _ => None,
+        (None, None) => None,
+        (Some(job), Some(step)) => Some((
+            job,
+            usize::try_from(step).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(9, Type::Integer, Box::new(e))
+            })?,
+        )),
+        _ => {
+            let what = "parent_step（要跟 parent_job 同時有值或同時空）".to_string();
+            return Err(rusqlite::Error::InvalidColumnType(9, what, Type::Null));
+        }
     };
     let row = JobRow {
         id: r.get(0)?,
