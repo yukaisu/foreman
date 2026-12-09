@@ -11,6 +11,7 @@
 | 替資料檔加欄位或加表 | 資料檔 |
 | 手動跑一次工人、看假 AI 會演什麼、列出或收掉系統裡的工人 | 工人 |
 | 看控制程式現在幾行 | 控制程式行數 |
+| 在終端機跑巡查，讓工作自己往下走 | 巡查（在前景跑） |
 | 看控制程式怎麼領要做的事、被砍掉怎麼接著走 | 巡查 |
 | 在本機打開新首頁、檢查畫面 | 新首頁 |
 | 看畫面跟後端之間的資料長什麼樣 | `web/format/README.md`（另一份檔） |
@@ -63,6 +64,7 @@ cargo run -q --locked -p foreman -- table check examples/tables/code-change.toml
 - `examples/tables/code-change.toml`：改一段程式的流程，每個欄位第一次出現的地方有說明。
 - `examples/tables/umbrella.toml`：一件工作開幾件子工作並等它們做完。
 - `examples/tables/demo-gates.toml`：三格都是停下等你的關卡，拿來試下一節的指令。
+- `examples/tables/demo-program.toml`：三格都是程式做的假對外動作，拿來試「巡查」一節的在前景跑。
 
 抄一份範例去改，改完照上一節查。表裡寫的提示詞檔與腳本檔，路徑是從表所在的資料夾算起，所以表要跟它用到的 `prompts/`、`checks/` 放在一起；只把表複製到別處，查表會說找不到那些檔。提示詞與腳本要是表的資料夾底下的文字檔；用連結指到資料夾外面會被擋（`FileOutside`）。
 
@@ -354,6 +356,46 @@ cargo test --locked -p foreman --test engine_crash -- --nocapture
 | （還沒有）推播通知 | 送到手機，讀不回來 | 查不到：寧可多發還是寧可少發，寫推播的那一次先問清楚再寫 |
 
 程式的動作名單（`crates/foreman-core/src/actions.rs` 的 `ACTIONS`）加了動作、這張表沒寫，`readme_actions` 這支測試會紅。加一個會碰外面的動作，也要在 `engine_crash` 的表加一格用它，讓它也在每種交界被砍過一遍。
+
+### 在前景跑
+
+`foreman run` 在終端機開著跑巡查：每秒巡一輪，有做事才印一行，按 Ctrl-C 停。下面用三格程式格子的示範表走一遍，資料檔與流水帳都放 `/tmp`，不碰你平常用的那一份。在 repo 根目錄：
+
+```
+DB=/tmp/foreman-run-demo.db
+LEDGER=/tmp/foreman-run-demo.log
+rm -f "$DB" "$DB".lock "$DB"-wal "$DB"-shm "$LEDGER"
+cargo run -q --locked -p foreman -- job new examples/tables/demo-program.toml --project foreman --title 跑巡查 --now --db "$DB"
+cargo run -q --locked -p foreman -- run --ledger "$LEDGER" --tables examples/tables --db "$DB"
+```
+
+應該看到開場兩行 `巡查開始：資料檔 /tmp/foreman-run-demo.db，每 1 秒一輪。…` 與 `AI 格子還沒接上工人：…`，接著每秒一行 `第 1 輪：做了 1 筆`、`第 2 輪：做了 1 筆`、`第 3 輪：做了 1 筆`，之後沒事做的輪不印。按一次 Ctrl-C，做完那一輪就停，最後一行是 `停了：共巡 N 輪、做了 3 筆、跑了 N 秒；一輪最長 N 毫秒、平均 N 毫秒。`，結束碼 0。這時 `job show 1` 的第一行是 `工作 1「跑巡查」：本週，走完了（第 4 版）`，`cat "$LEDGER"` 是三行，每格一把鑰匙。
+
+- `--ledger`：假的對外動作（`fake-external`）寫在哪個檔，就是上面說的流水帳。現在程式格子能做的對外動作只有假的，所以一定要給；接上真的對外動作後拿掉。
+- `--tables`：開子工作時去哪個資料夾找表。
+- `--db`：不給用跟 `job` 指令一樣的預設位置。資料檔還不在就不跑（先用 `job new` 開一件），免得打錯路徑時悄悄開一個空的。
+- `--every <毫秒>`：每幾毫秒巡一輪，預設 1000，最多 10000（兩輪隔超過 30 秒，巡查會當成自己停過、把做太久的計時歸零）。測試用它跑快一點。
+
+出錯時錯誤原文接在那一輪下面，開頭是 `  錯：`；同一個錯連著好幾輪只印第一次，換了內容才再印。有工作存的狀態讀不回來時，那一輪寫 `；跳過讀不回來的 N 件（工作 a、b）`。
+
+巡查跑著的時候握著資料檔的寫入權（資料檔同時只有一支程式能寫），`job new`、`job start` 這類會改資料的指令會回「有人在寫這個資料檔」（結束碼 3）；先按 Ctrl-C 停掉巡查再下。`job show`、`job list` 照常能看。
+
+某一輪卡住、按一次 Ctrl-C 停不下來時，再按一次就馬上停，跟被強制砍一樣，資料檔與流水帳都不會壞，下次起來接著走。
+
+| 結束碼 | 什麼時候 |
+|---|---|
+| 0 | 按 Ctrl-C 或收到 SIGTERM，做完那一輪停下 |
+| 2 | 參數打錯、資料檔還不在、`--tables` 不是資料夾（幾個錯一起印）；跑到一半寫資料檔的那一支停了 |
+| 3 | 另一支程式正在寫同一個資料檔 |
+| 130、143 | 第二次按 Ctrl-C（130）或第二次 SIGTERM（143），馬上停 |
+
+被強制砍（`kill -9`）也不重做：`run_kill` 這支測試真的起 `foreman run`、隨機等一下就 `kill -9`，重複 30 次：
+
+```
+cargo test --locked -p foreman --test run_kill -- --nocapture
+```
+
+應該看到 `30 次都是被 kill -9 收掉的；…`、`…0 件因為被砍而停下`、`流水帳 N 行、N 把鑰匙各一行；要做的事全部標做完`，接著 `test result: ok.`。種子印在第一行，`FOREMAN_KILL_SEED=<種子>` 重放同一組等待時間。
 
 ### 開子工作
 

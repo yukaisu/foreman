@@ -17,10 +17,12 @@ const USAGE: &str = "用法：
                                       放棄這件工作，一定要寫原因
   foreman job show <編號>             看工作放在哪、停在哪、每一步的經過
   foreman job list                    全部工作一件一行：去處、停在哪、專案、標題、版本號
+  foreman run --ledger <流水帳> --tables <步驟表資料夾> [--db <資料檔>] [--every <毫秒>]
+                                      在前景每秒巡一輪，有做事才印一行；Ctrl-C 做完這一輪就停
   foreman worker <執行資料夾>          照資料夾裡的派工單叫 AI 做一格，結果寫回同一個資料夾
   foreman fake-ai [--record <檔>]      測試用的假 AI：照輸入裡 fake: 開頭的行演，可另記起落紀錄
   foreman --version
-job 底下的指令都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
+job 底下的指令與 run 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
 沒設 XDG_DATA_HOME 用 ~/.local/share/foreman/foreman.db";
 
 // 子指令還很少，參數自己讀，不為了它加一個套件；指令變多時再換。
@@ -40,6 +42,7 @@ fn main() -> ExitCode {
         }
         ["table", "check", _] => ExitCode::from(foreman::cmd_table::run_check(raw[2].as_ref())),
         ["job", ..] => ExitCode::from(foreman::cmd_job::run(&raw[1..], USAGE)),
+        ["run", ..] => ExitCode::from(foreman::cmd_run::main(&raw[1..], USAGE)),
         ["worker", _] => ExitCode::from(foreman::worker::run::main(raw[1].as_ref())),
         ["fake-ai", ..] => ExitCode::from(foreman::worker::fake_ai::main(&raw[1..])),
         _ => {

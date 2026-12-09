@@ -1,0 +1,324 @@
+//! `foreman run`：在前景每隔一段時間巡一輪（預設每秒），有做事才印一行；停下時印一行總結。
+//!
+//! - 參數與檔案一次查完、全部錯一起印（結束碼 2）；資料檔另一支程式在寫，結束碼 3。
+//! - 巡查跑著時握著資料檔的寫入權不放（資料檔同時只有一支程式能寫），`job` 的寫入指令會回結束碼 3。
+//! - 第一次收到 Ctrl-C（SIGINT）或 SIGTERM：做完這一輪才停，結束碼 0。第二次：馬上停（130／143），
+//!   給「這一輪卡住了」時用；跟被強制砍一樣，資料檔與流水帳都不會壞（`tests/run_kill.rs` 真的砍過）。
+//! - 印的規則：這一輪有做事、出了上一輪沒有的錯、多了上一輪沒有的讀不回來的工作，才印；
+//!   錯誤只印這一輪新出現的。同一個錯每秒都會再遇到一次，每秒印會把畫面洗掉。
+//! - 重試：每一輪本身就是重試，哪些錯會停見 `engine/mod.rs` 檔頭（只有寫入的那一支停了才停）。
+//!
+//! 刻意不處理：
+//! - 被第二次訊號或強制砍收掉時不印總結（跟被砍一樣）。
+//! - 寫入的那一支停了（`Closed`）不重開，印一句、結束碼 2：之後交給常駐服務的管理員重起。
+//! - AI 格子：還沒有接工人的那一塊，用 `NoHand`，走到 AI 格子的工作停在那一格。主迴圈 `patrol`
+//!   對 `Hand` 泛型，接上時換掉 `main` 裡那個參數。
+
+use crate::cmd_job::{self, Ctx};
+use crate::cmd_table::say;
+use crate::engine::outside::{AppendLog, Outside};
+use crate::engine::{Engine, Hand, NoHand, Report, Store};
+use crate::store::JobId;
+use crate::store::read::Reader;
+use crate::store::writer::Writer;
+use signal_hook::consts::{SIGINT, SIGTERM};
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+/// `--every` 的上限（毫秒）。兩輪隔超過 `engine::BACK_GAP`（30 秒），巡查會當成自己停過、
+/// 把時限的起點挪到現在，時限就永遠算不滿；10 秒留了餘裕。
+pub const MAX_EVERY: u64 = 10_000;
+
+/// 讀好的參數。`db` 沒給是 `None`（用預設位置）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opts {
+    pub ledger: PathBuf,
+    pub tables: PathBuf,
+    pub db: Option<PathBuf>,
+    /// 每幾毫秒巡一輪。
+    pub every: u64,
+}
+
+/// 讀 `run` 後面的參數。每個旗標接一個值、給兩次算打錯；全部錯一起回。
+pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
+    let (mut ledger, mut tables, mut db, mut every) = (None, None, None, None);
+    let mut errors = Vec::new();
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        let name = flag.to_string_lossy();
+        let slot = match name.as_ref() {
+            "--ledger" => &mut ledger,
+            "--tables" => &mut tables,
+            "--db" => &mut db,
+            "--every" => &mut every,
+            other => {
+                errors.push(format!("不認得的參數：{other}"));
+                continue;
+            }
+        };
+        match it.next() {
+            None => errors.push(format!("{name} 後面要接一個值")),
+            Some(_) if slot.is_some() => errors.push(format!("{name} 給了兩次")),
+            Some(v) => *slot = Some(v.clone()),
+        }
+    }
+    if ledger.is_none() {
+        errors.push("要給 --ledger <流水帳>：假的對外動作寫在哪個檔".to_string());
+    }
+    if tables.is_none() {
+        errors.push("要給 --tables <步驟表資料夾>：開子工作時去哪裡找表".to_string());
+    }
+    let every = match every {
+        None => Some(1_000),
+        Some(v) => match v.to_string_lossy().parse::<u64>() {
+            Ok(n) if (1..=MAX_EVERY).contains(&n) => Some(n),
+            _ => {
+                errors.push(format!(
+                    "--every 要是 1～{MAX_EVERY} 的整數（毫秒），給的是 {}",
+                    v.to_string_lossy()
+                ));
+                None
+            }
+        },
+    };
+    match (ledger, tables, every) {
+        (Some(ledger), Some(tables), Some(every)) if errors.is_empty() => Ok(Opts {
+            ledger: ledger.into(),
+            tables: tables.into(),
+            db: db.map(PathBuf::from),
+            every,
+        }),
+        _ => Err(errors),
+    }
+}
+
+/// `args` 是 `run` 後面的參數。回結束碼。
+pub fn main(args: &[OsString], usage: &str) -> u8 {
+    let opts = match parse(args) {
+        Ok(o) => o,
+        Err(all) => {
+            eprintln!("{}\n{usage}", all.join("\n"));
+            return 2;
+        }
+    };
+    let home = std::env::var_os("HOME");
+    let db = cmd_job::db_path(opts.db.as_deref(), std::env::var_os("XDG_DATA_HOME"), home);
+    let mut errors = Vec::new();
+    match &db {
+        None => {
+            errors.push("找不到資料檔該放哪：沒給 --db，也沒有 XDG_DATA_HOME 或 HOME".to_string())
+        }
+        Some(p) if !p.exists() => errors.push(format!(
+            "資料檔還不在：{}；先用 foreman job new 開一件工作",
+            p.display()
+        )),
+        Some(_) => {}
+    }
+    if !opts.tables.is_dir() {
+        errors.push(format!(
+            "--tables 給的不是資料夾：{}",
+            opts.tables.display()
+        ));
+    }
+    let Some(db) = db.filter(|_| errors.is_empty()) else {
+        eprintln!("{}", errors.join("\n"));
+        return 2;
+    };
+    let ctx = Ctx {
+        db: db.clone(),
+        db_flag: opts.db.clone(),
+    };
+    // 先拿寫入權（順便升級資料檔的結構），再開讀的連線。
+    let writer = match Writer::open(&db, cmd_job::clock()) {
+        Ok(w) => w,
+        Err(e) => return cmd_job::report(&ctx, &e).max(2),
+    };
+    let reader = match Reader::open(&db) {
+        Ok(r) => r,
+        Err(e) => return cmd_job::report(&ctx, &e).max(2),
+    };
+    // 訊號一定在印開場那兩行之前接好：接好之前送到的訊號會讓系統直接收掉程式。
+    let stop = Arc::new(AtomicBool::new(false));
+    if let Err(e) = listen(&stop) {
+        eprintln!("接不了 Ctrl-C 與 SIGTERM：{e}");
+        return 2;
+    }
+    let mut engine = Engine::new(
+        writer.handle(),
+        reader,
+        NoHand,
+        AppendLog::new(opts.ledger),
+        opts.tables,
+    );
+    say(&format!(
+        "巡查開始：資料檔 {}，每 {}一輪。按 Ctrl-C 做完這一輪就停；再按一次馬上停。",
+        db.display(),
+        spell_every(opts.every)
+    ));
+    say("AI 格子還沒接上工人：走到 AI 格子的工作會停在那一格不動。");
+    let code = patrol(&mut engine, Duration::from_millis(opts.every), &stop);
+    drop(engine);
+    drop(writer);
+    code
+}
+
+/// 第一次收到：只把 `stop` 設成真；第二次（`stop` 已經是真）：馬上以 130／143 結束。
+/// 先登記「已經是真就結束」，再登記「設成真」：同一次訊號照登記順序跑，第一次那個看到的還是假。
+fn listen(stop: &Arc<AtomicBool>) -> std::io::Result<()> {
+    for (sig, code) in [(SIGINT, 130), (SIGTERM, 143)] {
+        signal_hook::flag::register_conditional_shutdown(sig, code, Arc::clone(stop))?;
+        signal_hook::flag::register(sig, Arc::clone(stop))?;
+    }
+    Ok(())
+}
+
+/// 一直巡到 `stop` 變真；回結束碼。對 `Hand` 泛型：接上工人時換掉 `main` 傳的那一個就好。
+pub fn patrol<S: Store, H: Hand, O: Outside>(
+    engine: &mut Engine<S, H, O>,
+    every: Duration,
+    stop: &AtomicBool,
+) -> u8 {
+    let (mut seen, mut total) = (Seen::default(), Total::new());
+    while !stop.load(Ordering::SeqCst) {
+        let began = Instant::now();
+        let report = match engine.tick(cmd_job::now()) {
+            Ok(r) => r,
+            Err(_) => {
+                eprintln!("寫入的那一支已經停了，巡查跟著停");
+                say(&total.summary());
+                return 2;
+            }
+        };
+        total.add(&report, began.elapsed());
+        if let Some(l) = line(total.rounds, &report, &mut seen) {
+            say(&l);
+        }
+        nap_until(began + every, stop);
+    }
+    say(&total.summary());
+    0
+}
+
+/// 睡到 `deadline`，每 100 毫秒看一次 `stop`。已經過了就不睡。
+fn nap_until(deadline: Instant, stop: &AtomicBool) {
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        std::thread::sleep(left.min(Duration::from_millis(100)));
+    }
+}
+
+fn spell_every(ms: u64) -> String {
+    if ms.is_multiple_of(1_000) {
+        format!("{} 秒", ms / 1_000)
+    } else {
+        format!("{ms} 毫秒")
+    }
+}
+
+/// 上一輪的錯與讀不回來的工作：這一輪只印新出現的。
+#[derive(Debug, Default)]
+pub struct Seen {
+    errors: BTreeSet<String>,
+    unreadable: BTreeSet<JobId>,
+}
+
+/// 第 `round` 輪印的那幾行；不用印回 `None`。`seen` 換成這一輪的。
+pub fn line(round: u64, r: &Report, seen: &mut Seen) -> Option<String> {
+    let counts = [
+        (r.done as usize, "做了", "筆"),
+        (r.stale as usize, "不用再做", "筆"),
+        (r.started.len(), "開始", "件"),
+        (r.pushed as usize, "推往下走", "件"),
+        (r.held.len(), "停下等你", "件"),
+        (r.timed_out.len(), "做太久", "件"),
+    ];
+    let did: Vec<String> = counts
+        .iter()
+        .filter(|(n, ..)| *n > 0)
+        .map(|(n, what, unit)| format!("{what} {n} {unit}"))
+        .collect();
+    let new_errors: Vec<&String> = r
+        .errors
+        .iter()
+        .filter(|e| !seen.errors.contains(*e))
+        .collect();
+    let unreadable: BTreeSet<JobId> = r.unreadable.iter().copied().collect();
+    let more_unreadable = unreadable.iter().any(|j| !seen.unreadable.contains(j));
+    let print = !did.is_empty() || !new_errors.is_empty() || more_unreadable;
+    let mut out = None;
+    if print {
+        let mut text = format!(
+            "第 {round} 輪：{}",
+            if did.is_empty() {
+                "沒做事".to_string()
+            } else {
+                did.join("、")
+            }
+        );
+        if !unreadable.is_empty() {
+            let ids: Vec<String> = unreadable.iter().map(|j| j.to_string()).collect();
+            text.push_str(&format!(
+                "；跳過讀不回來的 {} 件（工作 {}）",
+                ids.len(),
+                ids.join("、")
+            ));
+        }
+        for e in &new_errors {
+            text.push_str(&format!("\n  錯：{e}"));
+        }
+        out = Some(text);
+    }
+    seen.errors = r.errors.iter().cloned().collect();
+    seen.unreadable = unreadable;
+    out
+}
+
+/// 從開始到現在的總數。
+struct Total {
+    began: Instant,
+    rounds: u64,
+    done: u64,
+    longest: Duration,
+    busy: Duration,
+}
+
+impl Total {
+    fn new() -> Total {
+        Total {
+            began: Instant::now(),
+            rounds: 0,
+            done: 0,
+            longest: Duration::ZERO,
+            busy: Duration::ZERO,
+        }
+    }
+
+    fn add(&mut self, r: &Report, took: Duration) {
+        self.rounds += 1;
+        self.done += u64::from(r.done);
+        self.longest = self.longest.max(took);
+        self.busy += took;
+    }
+
+    fn summary(&self) -> String {
+        let average = self.busy.as_millis() / u128::from(self.rounds.max(1));
+        format!(
+            "停了：共巡 {} 輪、做了 {} 筆、跑了 {} 秒；一輪最長 {} 毫秒、平均 {} 毫秒。",
+            self.rounds,
+            self.done,
+            self.began.elapsed().as_secs(),
+            self.longest.as_millis(),
+            average
+        )
+    }
+}

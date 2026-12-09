@@ -10,7 +10,12 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use toml::Value;
 
-const EXAMPLES: [&str; 3] = ["code-change.toml", "demo-gates.toml", "umbrella.toml"];
+const EXAMPLES: [&str; 4] = [
+    "code-change.toml",
+    "demo-gates.toml",
+    "demo-program.toml",
+    "umbrella.toml",
+];
 
 fn dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/tables")
