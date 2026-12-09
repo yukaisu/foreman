@@ -654,7 +654,7 @@
     {
       "button": "B31",
       "job": 440,
-      "sent": {"format": 3, "button": "B31", "action": "place_this_week", "job": 440, "version": 1, "check": null, "input": {"know": "不太懂", "depth": "要懂透"}},
+      "sent": {"format": 3, "button": "B31", "action": "place_this_week", "job": 440, "version": 1, "check": null, "input": {"know": "不太懂", "depth": "要能自己改"}},
       "reply": {
         "format": 3,
         "ok": true,
@@ -677,7 +677,7 @@
     {
       "button": "B31",
       "job": 441,
-      "sent": {"format": 3, "button": "B31", "action": "place_later", "job": 441, "version": 1, "check": null, "input": {"know": "不太懂", "depth": "要懂透"}},
+      "sent": {"format": 3, "button": "B31", "action": "place_later", "job": 441, "version": 1, "check": null, "input": {"know": "不太懂", "depth": "要能自己改"}},
       "reply": {
         "format": 3,
         "ok": true,
@@ -700,7 +700,7 @@
     {
       "button": "B31",
       "job": 440,
-      "sent": {"format": 3, "button": "B31", "action": "job_merge_into", "job": 440, "version": 1, "check": null, "input": {"into": 418, "know": "不太懂", "depth": "要懂透"}},
+      "sent": {"format": 3, "button": "B31", "action": "job_merge_into", "job": 440, "version": 1, "check": null, "input": {"into": 418, "know": "不太懂", "depth": "要能自己改"}},
       "reply": {
         "format": 3,
         "ok": true,
@@ -724,7 +724,7 @@
     {
       "button": "B31",
       "job": 441,
-      "sent": {"format": 3, "button": "B31", "action": "place_drop", "job": 441, "version": 1, "check": null, "input": {"reason": "相似書要先有書目分類，現在做不了", "know": "不太懂", "depth": "要懂透"}},
+      "sent": {"format": 3, "button": "B31", "action": "place_drop", "job": 441, "version": 1, "check": null, "input": {"reason": "相似書要先有書目分類，現在做不了", "know": "不太懂", "depth": "要能自己改"}},
       "reply": {
         "format": 3,
         "ok": true,

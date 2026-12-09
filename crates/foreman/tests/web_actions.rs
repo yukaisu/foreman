@@ -101,14 +101,30 @@ fn ids_in(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// 「只在畫面上動」那段提到的編號（含同一段寫的 B32 跟 B31 一起送、B65 是讀檔）。
+/// 「只在畫面上動」那段開頭那串編號（到「其他按鈕都算會改東西的」為止；同一段後面提到的不算）。
 fn only_screen_ids() -> BTreeSet<String> {
+    ids_in(only_screen_paragraph().split(LIST_END).next().unwrap())
+}
+
+const LIST_END: &str = "其他按鈕都算會改東西的";
+
+/// 不在動作表、也不只在畫面上動的按鈕，各要在「只在畫面上動」那段有一句交代。
+const NOT_SENT_ALONE: [(&str, &str); 2] = [
+    ("B32", "B32（懂多少、要懂到多深）不單獨送"),
+    ("B65", "B65 打開是讀檔"),
+];
+
+fn only_screen_paragraph() -> String {
     let doc = doc();
     let para = doc
         .lines()
         .find(|l| l.starts_with(ONLY_SCREEN))
         .unwrap_or_else(|| panic!("說明裡找不到「{ONLY_SCREEN}」那段"));
-    ids_in(para)
+    assert!(
+        para.contains(LIST_END),
+        "「{ONLY_SCREEN}」那段要有「{LIST_END}」這句"
+    );
+    para.to_string()
 }
 
 /// 表格那格去掉括號裡的說明（「不變（工作沒有模型欄）」→「不變」）。
@@ -130,6 +146,12 @@ fn every_button_number_has_a_place() {
         .unwrap();
     let mut known: BTreeSet<String> = action_rows().into_iter().map(|r| r.button).collect();
     known.extend(only_screen_ids());
+    let para = only_screen_paragraph();
+    for (id, sentence) in NOT_SENT_ALONE {
+        if para.contains(sentence) {
+            known.insert(id.to_string());
+        }
+    }
     let missing: Vec<String> = (1..=max)
         .map(|n| format!("B{n:02}"))
         .filter(|b| !known.contains(b))
