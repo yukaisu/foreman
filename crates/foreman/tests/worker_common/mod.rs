@@ -109,10 +109,10 @@ pub fn wait_worker(mut child: std::process::Child, dir: &Path) -> Ran {
 pub fn wait_file(path: &Path) -> String {
     let started = Instant::now();
     loop {
-        if let Ok(text) = std::fs::read_to_string(path) {
-            if !text.is_empty() {
-                return text;
-            }
+        if let Ok(text) = std::fs::read_to_string(path)
+            && !text.is_empty()
+        {
+            return text;
         }
         assert!(
             started.elapsed() < Duration::from_secs(5),
