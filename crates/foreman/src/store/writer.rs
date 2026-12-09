@@ -13,11 +13,13 @@
 //! - 刻意不擋：`after` 指到已經做完或取消的工作（那代表「不用等」還是「開不了」，由之後決定何時開始的那條線定）；
 //!   有人繞過程式、直接拿別的工具改資料檔。
 //! - 寫入的執行緒刻意不印任何摘要行：它沒有自己的輸出，常駐那條線加。
+//! - 記帳（`Handle::ledger`）只改每次執行那一列，成功也不發通知、不加版本號。它跟交結果、重派走同一條
+//!   寫入的執行緒，一件一件做，所以一列收尾之後才到的記帳改不到它（條件帶 `ended_at IS NULL`）。
 
 use super::schema::{self, MIGRATIONS};
 use super::{
-    Act, Actor, Applied, Changed, EffectId, JobId, Millis, MoveAct, NewJob, Opening, StoreError,
-    apply,
+    Act, Actor, Applied, Changed, EffectId, JobId, Ledger, LedgerAct, Millis, MoveAct, NewJob,
+    Opening, StoreError, apply,
 };
 use foreman_core::decide::{self, Event, Refusal, Status};
 use foreman_core::place::Place;
@@ -40,6 +42,8 @@ enum Request {
     /// 標一筆要做的事做完了。記帳類：只改 effects，不動 jobs、不發通知。
     MarkDone(EffectId, SyncSender<Result<(), StoreError>>),
     Subscribe(Sender<Changed>),
+    /// 記帳：只改每次執行那一列，成功也不發通知。
+    Ledger(Box<LedgerAct>, SyncSender<Result<bool, StoreError>>),
     Shutdown,
 }
 
@@ -187,6 +191,16 @@ impl Handle {
         answer.recv().map_err(|_| StoreError::Closed)?
     }
 
+    /// 記帳：借出、續期、標成不在。回 `true` 是改到那一列；`false` 是這次執行已經結束或沒有這一列
+    /// （呼叫的一方靠它判斷「已經結束，不要起工人」，所以不當成錯）。不加版本號、不發通知。
+    pub fn ledger(&self, act: LedgerAct) -> Result<bool, StoreError> {
+        let (reply, answer) = mpsc::sync_channel(1);
+        self.tx
+            .send(Request::Ledger(Box::new(act), reply))
+            .map_err(|_| StoreError::Closed)?;
+        answer.recv().map_err(|_| StoreError::Closed)?
+    }
+
     /// 之後每次寫成功都收到一則通知。
     pub fn subscribe(&self) -> Result<Receiver<Changed>, StoreError> {
         let (tx, rx) = mpsc::channel();
@@ -224,6 +238,9 @@ fn serve(mut conn: Connection, lock: File, clock: Clock, rx: Receiver<Request>) 
             Request::MarkDone(id, reply) => {
                 let _ = reply.send(apply::mark_done(&mut conn, clock(), id));
             }
+            Request::Ledger(act, reply) => {
+                let _ = reply.send(ledger(&conn, clock(), &act));
+            }
             Request::Subscribe(tx) => subscribers.push(tx),
             Request::Shutdown => break,
         }
@@ -246,6 +263,54 @@ fn notify(
         };
         subscribers.retain(|s| s.send(changed).is_ok());
     }
+}
+
+/// 記帳的三種寫入。都只改對得上而且還沒結束的那一列，不碰 `jobs`。
+/// `lease_until`、`last_output_at` 只往後。`present_changed_at` 記「在不在」照讀的那邊
+/// （`read::ai_now`：標成不在、或期限過了算不在）最後一次翻面的時間，所以三種各自判斷有沒有翻面：
+/// - 借出：原本標成在、期限也還沒過就不動，其他（空的、不在、期限已經過了）改成現在。
+///   借出一律標成在：標成不在之後又借出，是重新借給一個工人，算又在了（續期不算，見下一條）。
+/// - 續期：原本標成在、期限卻已經過了（那段時間算不在）改成現在；其他不動，標成不在之後才到的續期不翻回在。
+/// - 不在：原本就是不在不動；期限早就過了改成期限（那時就已經算不在）；否則改成現在。
+fn ledger(conn: &Connection, now: Millis, act: &LedgerAct) -> Result<bool, StoreError> {
+    let (job, run) = (act.job, apply::sql_int(act.run)?);
+    let changed = match &act.write {
+        Ledger::Lend {
+            worker,
+            lease_until,
+        } => conn.execute(
+            "UPDATE runs SET worker = ?1, \
+             lease_until = max(coalesce(lease_until, ?2), ?2), \
+             present_changed_at = CASE WHEN present IS 1 AND lease_until >= ?3 \
+               THEN present_changed_at ELSE ?3 END, \
+             present = 1, beat_at = ?3 \
+             WHERE job_id = ?4 AND run = ?5 AND ended_at IS NULL",
+            params![worker, lease_until, now, job, run],
+        )?,
+        Ledger::Renew {
+            lease_until,
+            last_output_at,
+        } => conn.execute(
+            "UPDATE runs SET \
+             present_changed_at = CASE WHEN present IS 1 AND lease_until < ?3 \
+               THEN ?3 ELSE present_changed_at END, \
+             lease_until = max(coalesce(lease_until, ?1), ?1), \
+             last_output_at = CASE WHEN ?2 IS NULL THEN last_output_at \
+               ELSE max(coalesce(last_output_at, ?2), ?2) END, \
+             beat_at = ?3 \
+             WHERE job_id = ?4 AND run = ?5 AND ended_at IS NULL",
+            params![lease_until, last_output_at, now, job, run],
+        )?,
+        Ledger::Gone => conn.execute(
+            "UPDATE runs SET \
+             present_changed_at = CASE WHEN present IS 0 THEN present_changed_at \
+               WHEN lease_until < ?1 THEN lease_until ELSE ?1 END, \
+             present = 0 \
+             WHERE job_id = ?2 AND run = ?3 AND ended_at IS NULL",
+            params![now, job, run],
+        )?,
+    };
+    Ok(changed == 1)
 }
 
 /// 開一件工作：檢查和寫入都在這裡。任何一項不過就什麼都沒寫。
@@ -307,7 +372,13 @@ fn insert_job(conn: &mut Connection, now: Millis, new: &NewJob) -> Result<JobId,
     )?;
     let id = tx.last_insert_rowid();
     // 開工作的人是誰要等指令那條線接上來，先記成程式。
-    apply::record(&tx, id, 1, now, Actor::Program, &notes, &effects)?;
+    // 新工作沒有舊的執行要收尾。
+    let trail = apply::Trail {
+        notes: &notes,
+        effects: &effects,
+        close: None,
+    };
+    apply::record(&tx, id, 1, now, Actor::Program, &trail)?;
     for waits_for in &after {
         tx.execute(
             "INSERT INTO job_waits (job_id, waits_for) VALUES (?1, ?2)",
