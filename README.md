@@ -9,6 +9,7 @@
 | 加一個外部套件 | 加外部套件 |
 | 替資料檔加欄位或加表 | 資料檔 |
 | 看控制程式現在幾行 | 控制程式行數 |
+| 在本機打開新首頁、檢查畫面 | 新首頁 |
 | 看畫面跟後端之間的資料長什麼樣 | `web/format/README.md`（另一份檔） |
 
 程式分兩個 crate：`crates/foreman-core` 只看輸入算答案（不碰檔案、時鐘、資料庫），`crates/foreman` 是執行檔。
@@ -73,7 +74,7 @@ cargo run -q --locked -p foreman -- table check examples/tables/code-change.toml
 
 所有工作的狀態存在一個 SQLite 檔。它的結構（有哪些表、哪些欄位）寫在 `crates/foreman/migrations/`，一個編號一個檔；程式開資料檔時會把還沒跑過的編號照順序跑完。已經合併的檔不能改，要改結構就加下一號：
 
-1. 在 `crates/foreman/migrations/` 加 `NNN_名字.sql`（NNN 接著現有的最大號，例如現在最大是 `002_history_effects.sql`，下一個就是 `003_…`），並在 `crates/foreman/src/store/schema.rs` 的 `MIGRATIONS` 照順序加一列。
+1. 在 `crates/foreman/migrations/` 加 `NNN_名字.sql`（NNN 接著現有的最大號，例如現在最大是 `004_place_fill.sql`，下一個就是 `005_…`），並在 `crates/foreman/src/store/schema.rs` 的 `MIGRATIONS` 照順序加一列。
 2. 產一份這一版的樣本資料：
 
    ```
@@ -81,14 +82,16 @@ cargo run -q --locked -p foreman -- table check examples/tables/code-change.toml
    ```
 
    應該印出 `寫好 …/tests/fixtures/db/vNNN.sql`，並多出那個檔。它的內容是用現在的程式開出來、走出來的工作，不要手改。
-3. 跑 `cargo test --locked -p foreman --test store_migrations`。第一次會紅，訊息寫「NNN_名字 的指紋是 …」；把這個名字和指紋照順序加進同一個測試檔的 `PINNED`。
+3. 跑 `cargo test --locked -p foreman --test store_migrations`。第一次會紅，訊息寫「NNN_名字 的指紋是 …」；把這個名字和指紋照順序加進同一個測試檔的 `PINNED`。再紅一次、訊息寫「PLACES 沒寫第 N 版樣本的答案」時，在同一個檔的 `PLACES` 加一列（新樣本跟上一版同一支程式造的就寫 `(N, BUILT)`）。
 4. 再跑一次，最後一行是 `test result: ok.`；加 `-- --nocapture` 會看到「驗了 N 份樣本資料檔…都升到最新的第 N 版」。
 
 改結構和補舊資料分成兩號：加欄位、建表一號，把舊資料補進新欄位另一號。改版檔只寫升上去的方向；升級失敗時整筆退回，資料檔停在原本的版本。
 
 整個 repo 只有 `crates/foreman/src/store/writer.rs` 會開可以寫的連線，寫入的指令只在它和 `store/apply.rs` 兩個檔，其他地方都用只能讀的方式開；`store_single_writer` 這支測試守著。
 
-版本號什麼時候加一：`jobs` 那一列每改一次加 1，一件事連走幾格只加一次。不該讓版本號動的資料（工人還活著、要做的事做完的時間、使用者看過沒）放別張表，不寫進 `jobs`。資料檔自己擋：改 `jobs` 卻沒把版本號剛好加 1 的指令會被拒絕。之後的改版檔要補舊資料、會改到 `jobs` 時，同一句加 `version = version + 1`；要整張重建 `jobs`，在同一個檔把 `jobs_write_bumps_version` 建回來，漏了 `store_apply` 的測試會紅。
+版本號什麼時候加一：`jobs` 那一列每改一次加 1，一件事連走幾格只加一次。不該讓版本號動的資料（工人還活著、要做的事做完的時間、使用者看過沒）放別張表，不寫進 `jobs`。資料檔自己擋：改 `jobs` 卻沒把版本號剛好加 1 的指令會被拒絕。之後的改版檔要補舊資料、會改到 `jobs` 時，同一句加 `version = version + 1`；要整張重建 `jobs`，在同一個檔把 `jobs_write_bumps_version`、`jobs_place_rules_update`、`jobs_place_rules_insert` 三個觸發器建回來，漏了 `store_apply`、`store_place` 的測試會紅。
+
+去處與按過開始：每件工作在 `jobs` 上有 `place`（去處：還沒決定、以後、本週、暫停、做完、放棄）、`place_since`（什麼時候換到這個去處）、`started`（這次進本週後按過〔開始〕沒有）。只有放在本週、而且按過開始的工作才會往下走（判斷寫在 `foreman-core` 的 `place::may_go`，派工、巡查也問它）。改去處、按開始走 `Handle::move_job`；外面直接送開始、下一格、停下一律不收。移出本週時在跑的 AI 會被叫停，狀態記成 `halted`，拉回本週再按開始從那一格重做。被取消的工作去處一律是放棄。去處、按過開始、狀態三樣對不上（例如 AI 在跑卻不在本週）的寫入，資料檔自己擋。
 
 ## 控制程式行數
 
@@ -97,3 +100,32 @@ bash scripts/control-lines.sh
 ```
 
 印出一行 `控制程式行數：` 加數字，算的是兩個 crate 的 `src/`，不含測試。
+
+## 新首頁
+
+新首頁的畫面在 `web/`，現在讀 `web/fixtures/` 的假資料。需要 Node 22.7 以上（`node --version` 看）。
+
+打開：
+
+```
+node scripts/web-dev.mjs
+```
+
+應該看到第一行 `新首頁：http://127.0.0.1:7340/`，第二行列出情境名。瀏覽器開那個網址是平常那份；網址後面加 `?f=offline` 這類換一份，每份演什麼見 `web/format/README.md`「假資料」那節。7340 被佔用時加 `--port 7341`。
+
+跑測試（不用瀏覽器，CI 也跑這行）：
+
+```
+node --test web/tests/*.test.mjs
+```
+
+最後幾行應該是 `ℹ fail 0`。
+
+在真瀏覽器檢查每份假資料的寬螢幕與手機寬度（要 playwright 與它的 chromium；沒裝時這支會印裝法並結束）：
+
+```
+node scripts/web-check.mjs
+node scripts/web-check.mjs --self-test
+```
+
+第一個指令印的最後一行應該每一項都是 0，截圖在 `target/web-shots/`；第二個指令應該印一行「自我檢查：」開頭，前三類各至少 1 處、合格那段 0 處。任一項不是 0 時，上面會逐條列出是哪份、哪個寬度、哪一段字。

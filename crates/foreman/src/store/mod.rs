@@ -14,6 +14,7 @@ pub mod writer;
 
 use foreman_core::decide::{Event, Job, Note, Refusal};
 use foreman_core::needs_you::YouNeed;
+use foreman_core::place::Place;
 use foreman_core::snapshot::{Snapshot, ThawError};
 use foreman_core::table::{Table, Value};
 use serde::Serialize;
@@ -40,6 +41,54 @@ pub struct NewJob {
     pub not_before: Option<Millis>,
     /// 從哪條舊線搬來（舊編號）。
     pub moved_from: Option<String>,
+    /// 開出來放哪：使用者明說要做的直接本週並開始，其他還沒決定。
+    pub opening: Opening,
+}
+
+/// 開工作時放哪。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opening {
+    /// 去處還沒決定，停在等開始；要移到本週、按〔開始〕才會動。
+    Undecided,
+    /// 使用者明說要做：去處本週、算按過開始，開工作的同一筆寫入裡就開始走。
+    StartNow,
+}
+
+/// 人能直接移到的四個去處。做完由週回顧收工寫、放棄走取消，不在這裡。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shelf {
+    Undecided,
+    Later,
+    ThisWeek,
+    Paused,
+}
+
+impl Shelf {
+    pub fn place(self) -> Place {
+        match self {
+            Shelf::Undecided => Place::Undecided,
+            Shelf::Later => Place::Later,
+            Shelf::ThisWeek => Place::ThisWeek,
+            Shelf::Paused => Place::Paused,
+        }
+    }
+}
+
+/// 工作層的動作：不是步驟表裡的事，是這件工作放哪、要不要動。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Move {
+    /// 按〔開始〕。
+    Start,
+    /// 改去處。移出本週等於停下：在跑的 AI 會被叫停，回本週要再按開始。
+    To(Shelf),
+}
+
+/// 一次「這件工作被移動或按了開始」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MoveAct {
+    pub job: JobId,
+    pub mv: Move,
+    pub actor: Actor,
 }
 
 /// 讀回來的一件工作。
@@ -62,6 +111,10 @@ pub struct JobRow {
     /// 子工作：誰開的、從那件的第幾格開的。
     pub parent: Option<(JobId, usize)>,
     pub moved_from: Option<String>,
+    /// 去處、什麼時候換到這個去處、這次進本週後按過〔開始〕沒有。
+    pub place: Place,
+    pub place_since: Millis,
+    pub started: bool,
     pub created_at: Millis,
     /// 版本號最後一次加一的時間（畫面的 `changed_at` 從這裡來）。
     pub updated_at: Millis,
@@ -111,6 +164,10 @@ pub struct Unreadable {
     pub moved_from: Option<String>,
     pub created_at: Millis,
     pub updated_at: Millis,
+    /// 去處照存的原文給：壞的可能就是它。
+    pub place: String,
+    pub place_since: Millis,
+    pub started: bool,
     /// `BadState`、`BadSnapshot`、`NoSuchSnapshot` 三種之一；畫面的錯誤原文是它印出來的那句。
     #[serde(skip)]
     pub error: StoreError,
@@ -159,6 +216,8 @@ pub struct Act {
 pub struct Applied {
     pub version: i64,
     pub job: Job,
+    pub place: Place,
+    pub started: bool,
 }
 
 /// 歷史裡的一筆。同一次寫入的幾筆 `version`、`actor`、`at` 一樣。

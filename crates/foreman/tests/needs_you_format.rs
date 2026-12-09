@@ -147,7 +147,6 @@ fn made(t: &Table) -> Vec<(&'static str, Vec<Made>)> {
     )
     .unwrap()
     .job;
-    let pending = new_job(t, BTreeMap::from([("flag".to_string(), Value::Bool(true))])).unwrap();
     let done = {
         let j = waiting_children(t);
         let e = Event::ChildrenDone {
@@ -205,10 +204,6 @@ fn made(t: &Table) -> Vec<(&'static str, Vec<Made>)> {
             vec![(ready, none()), (running(t, true), none())],
         ),
         ("`waiting_children`", vec![(waiting_children(t), none())]),
-        (
-            "`pending`，按過開始、還沒輪到（要等的還沒結束、時間還沒到，或已經可以走但還沒被推下一步）",
-            vec![(pending, none())],
-        ),
         ("`done`，週回顧還沒收工", vec![(done, none())]),
     ]
 }

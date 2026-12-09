@@ -10,7 +10,7 @@ mod store_common;
 
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
-use foreman::store::{Actor, JobId, NewJob, Read, StoreError, Unreadable};
+use foreman::store::{Actor, JobId, NewJob, Opening, Read, StoreError, Unreadable};
 use foreman_core::decide::{Event, Status};
 use foreman_core::needs_you::{Can, Waiting};
 use foreman_core::table::Value;
@@ -25,10 +25,52 @@ use store_common::{
 
 const P: Actor = Actor::Program;
 
+/// 讀不出來不帶的 `jobs` 欄位，各附理由。
+const LEFT_OUT: [(&str, &str); 4] = [
+    ("state", "壞的就是它，要從它算的都不給"),
+    ("status", "資料檔從 state 算的"),
+    ("step", "資料檔從 state 算的"),
+    ("run", "資料檔從 state 算的"),
+];
+
+/// 資料檔裡這件工作存的欄位（扣掉 `LEFT_OUT`），照原值轉成 JSON；`started` 存 0／1，轉成真假。
+/// 跟讀不出來轉成的 JSON 比，期望值從資料檔另查，不從讀的那一邊來。
+fn stored(conn: &Connection, id: JobId) -> serde_json::Value {
+    use rusqlite::types::ValueRef;
+    let mut stmt = conn.prepare("SELECT * FROM jobs WHERE id = ?1").unwrap();
+    let names: Vec<String> = stmt.column_names().map(str::to_string).collect();
+    stmt.query_row([id], |r| {
+        let mut out = serde_json::Map::new();
+        for (i, name) in names.iter().enumerate() {
+            if LEFT_OUT.iter().any(|(n, _)| n == name) {
+                continue;
+            }
+            let v = match r.get_ref(i)? {
+                ValueRef::Null => serde_json::Value::Null,
+                ValueRef::Integer(n) if name == "started" => serde_json::Value::Bool(n == 1),
+                ValueRef::Integer(n) => n.into(),
+                ValueRef::Text(t) => String::from_utf8_lossy(t).into_owned().into(),
+                other => panic!("{name} 是沒想到的型別：{other:?}"),
+            };
+            out.insert(name.clone(), v);
+        }
+        Ok(serde_json::Value::Object(out))
+    })
+    .unwrap()
+}
+
 fn unreadable(read: Read) -> Unreadable {
     match read {
         Read::Unreadable(u) => *u,
         Read::Ok(r) => panic!("應該讀不出來，卻讀得出來：{:?}", r.row.job.status),
+    }
+}
+
+/// 開工作的同一筆寫入裡就開始走（去處本週、算按過開始）。
+fn start_now(job: NewJob) -> NewJob {
+    NewJob {
+        opening: Opening::StartNow,
+        ..job
     }
 }
 
@@ -100,13 +142,7 @@ fn one_broken_job_does_not_spoil_the_rest() {
             1,
             "{what}：改壞那句沒改到一列"
         );
-        let (version, project, title): (i64, String, String) = conn
-            .query_row(
-                "SELECT version, project, title FROM jobs WHERE id = 2",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .unwrap();
+        let want_row = stored(&conn, 2);
 
         let reader = Reader::open(&db).unwrap();
         let all = reader.jobs().unwrap();
@@ -119,11 +155,8 @@ fn one_broken_job_does_not_spoil_the_rest() {
             unreadable(broken),
             unreadable(reader.job(2).unwrap().unwrap()),
         ] {
-            assert_eq!(
-                (u.id, u.version, u.project.as_str(), u.title.as_str()),
-                (2, version, project.as_str(), title.as_str()),
-                "{what}"
-            );
+            let got = serde_json::to_value(&u).unwrap();
+            assert_eq!(got, want_row, "{what}：帶的欄位值要跟資料檔存的一樣");
             assert!(want(&u.error), "{what}：錯誤種類不對：{:?}", u.error);
             assert!(!u.error.to_string().is_empty(), "{what}：要帶錯誤原文");
             println!("{what}：{}", u.error);
@@ -164,8 +197,7 @@ fn missing_an_undeclared_fact_is_unreadable() {
     {
         let writer = open_writer(&dir);
         let h = writer.handle();
-        let id = h.open_job(needs_fact_job("缺資料")).unwrap();
-        send(&h, id, Event::Start, P).unwrap();
+        h.open_job(start_now(needs_fact_job("缺資料"))).unwrap();
     }
     let reader = Reader::open(&db).unwrap();
     let before = readable(reader.job(1).unwrap().unwrap());
@@ -194,16 +226,60 @@ fn missing_an_undeclared_fact_is_unreadable() {
     }
 }
 
+/// 手改過、資料檔擋不住的另外三種：停的格子超出步驟表、題目的執行編號是負的，都只標那一件讀不出來；
+/// 資料庫本身壞了（少一張表）是後端壞了，整包回錯。
+#[test]
+fn hand_edits_mark_one_job_but_a_broken_file_fails_the_whole_read() {
+    let dir = temp_dir("read-each-hand");
+    let db = dir.join("foreman.db");
+    {
+        let writer = open_writer(&dir);
+        let h = writer.handle();
+        for title in ["停的格子超出表", "題目的執行編號是負的", "好的那件"] {
+            h.open_job(start_now(needs_fact_job(title))).unwrap();
+        }
+    }
+    let conn = Connection::open(&db).unwrap();
+    let changed = conn
+        .execute(
+            "UPDATE jobs SET state = json_set(state, '$.status.step', 99), \
+             version = version + 1 WHERE id = 1",
+            [],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    conn.execute(
+        "INSERT INTO questions (job_id, run, question, default_answer, undoable, asked_at) \
+         VALUES (2, -1, '選哪個', 'a', 1, 0)",
+        [],
+    )
+    .unwrap();
+    let reader = Reader::open(&db).unwrap();
+    let mut all = reader.jobs().unwrap().into_iter();
+    for (id, word) in [(1, "99"), (2, "-1")] {
+        for read in [all.next().unwrap(), reader.job(id).unwrap().unwrap()] {
+            let u = unreadable(read);
+            assert!(
+                matches!(&u.error, StoreError::BadState { job, detail } if *job == id && detail.contains(word)),
+                "工作 {id}：{:?}",
+                u.error
+            );
+        }
+    }
+    readable(all.next().unwrap());
+
+    conn.execute("DROP TABLE questions", []).unwrap();
+    let reader = Reader::open(&db).unwrap();
+    assert!(
+        matches!(reader.jobs(), Err(StoreError::Db(_))),
+        "資料庫本身壞了要整包回錯，不是標成某一件讀不出來"
+    );
+    assert!(matches!(reader.job(3), Err(StoreError::Db(_))));
+}
+
 /// 讀不出來帶的欄位要跟 `jobs` 表一致：表多一欄沒跟上就紅。
 #[test]
 fn unreadable_carries_every_stored_column() {
-    // 不帶的欄位，各附理由。
-    const LEFT_OUT: [(&str, &str); 4] = [
-        ("state", "壞的就是它，要從它算的都不給"),
-        ("status", "資料檔從 state 算的"),
-        ("step", "資料檔從 state 算的"),
-        ("run", "資料檔從 state 算的"),
-    ];
     let dir = temp_dir("read-each-columns");
     let db = dir.join("foreman.db");
     three_jobs(&dir);
@@ -240,21 +316,18 @@ fn since_comes_from_the_store() {
     let db = dir.join("foreman.db");
     let writer = Writer::open(&db, ticking_clock()).unwrap();
     let h = writer.handle();
-    // 第 0、1 次寫入：開兩件。
-    let gate = h.open_job(walk_job("停在關卡", true)).unwrap();
-    let choose = h.open_job(walk_job("在跑有題", true)).unwrap();
-    // 第 2、3 次寫入：停在關卡那件開始、計畫過了。
-    send(&h, gate, Event::Start, P).unwrap();
+    // 第 0、1 次寫入：開兩件，都在開的那一筆就開始走。第 2 次寫入：停在關卡那件計畫過了。
+    let gate = h.open_job(start_now(walk_job("停在關卡", true))).unwrap();
+    let choose = h.open_job(start_now(walk_job("在跑有題", true))).unwrap();
     let reader = Reader::open(&db).unwrap();
     let (_, r) = now_of(&reader, gate);
     send(&h, gate, passed(r, Some(vec![child("一")])), P).unwrap();
     let got = readable(reader.job(gate).unwrap().unwrap());
     let you = got.you.expect("停在關卡要等你");
     assert_eq!(you.need.waiting, Waiting::GateUnknown);
-    assert_eq!(you.since, Some(tick(3)), "停下等你：轉進等你那次寫入的時間");
+    assert_eq!(you.since, Some(tick(2)), "停下等你：轉進等你那次寫入的時間");
 
     // 在跑那件：這次執行兩題（被問的時間 50、20）、上一次執行一題（10）、答過一題（5）。
-    send(&h, choose, Event::Start, P).unwrap();
     let (_, r) = now_of(&reader, choose);
     let conn = Connection::open(&db).unwrap();
     for (run, asked, answer) in [
@@ -288,8 +361,7 @@ fn since_comes_from_the_store() {
 /// 走到五種停下原因之一，回工作編號。
 fn stopped(h: &Handle, reader: &Reader, why: &str) -> JobId {
     let start = |job| {
-        let id = h.open_job(job).unwrap();
-        send(h, id, Event::Start, P).unwrap();
+        let id = h.open_job(start_now(job)).unwrap();
         (id, now_of(reader, id).1)
     };
     match why {
@@ -383,7 +455,10 @@ fn can_matches_what_the_store_accepts() {
     }
 }
 
-/// 量讀全部的時間：1,000 件同一份表，每件各讀回一次凍結。印毫秒，數字寫進 PR；超過 200 毫秒要另想快取。
+/// 量讀全部的時間：1,000 件同一份表，每件各讀回一次凍結。
+/// CI 不跑（`#[ignore]`）：時間看機器，放進 CI 只會偶爾誤紅。改讀取這段程式的人在發 PR 前手動跑一次
+/// （`cargo test --locked -p foreman --test store_read_each -- --ignored --nocapture thousand_jobs_one_table`），
+/// 毫秒數寫進 PR。刻意只印數字、不斷言：超過 200 毫秒由寫 PR 的人停下，另開線想快取。
 #[test]
 #[ignore]
 fn thousand_jobs_one_table() {

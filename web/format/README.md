@@ -43,6 +43,9 @@
 | `buttons` | 物件 | 頁面層的按鈕（例如 B01 記下、B08 全部看過、B41 全部開始），寫法跟工作的一樣，見「按鈕」 |
 | `revisions` | 陣列 | 步驟表改版報告，每筆一份，見下面；沒有就是空陣列 |
 | `jobs` | 陣列 | 每件工作一筆，見下一節；不分去處，全部都在 |
+| `web_version` | 字串 | 後端在送的網頁檔版本碼。跟這個頁面打開時拿到的第一包不同＝網頁檔換過，系統橫條提示重新整理 |
+| `upgrade_raw` | 字串或 null | 程式改過、換新版沒換成的原因原文；沒有是 null |
+| `health` | 陣列 | 系統層的提醒，每筆 `{raw, since}`：`raw` 原文、`since` 從什麼時候開始；沒有就是空陣列 |
 
 **`revisions` 改版報告**：步驟表換新版、有做到一半的工作要換過去時出一份。每筆 `{id, table, from, to, summary, count, since}`：
 
@@ -487,7 +490,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `running`，做事的 AI 已經不在 | this_week | ai_gone | — | — | — | 第 1 關工人那件補 | trouble |
 | `ready`、`running`（AI 在） | this_week | working | — | — | — | 有 | normal |
 | `waiting_children` | this_week | working | — | — | — | 有 | normal |
-| `pending`，按過開始、還沒輪到（要等的還沒結束、時間還沒到，或已經可以走但還沒被推下一步） | this_week | waiting | — | — | — | 有 | normal |
+| `pending`，按過開始、還沒輪到（要等的還沒結束、時間還沒到，或已經可以走但還沒被推下一步） | this_week | waiting | — | — | — | 欄位有；按開始現在一律馬上開始，要等之後的巡查才會出現這種 | normal |
 | `done`，週回顧還沒收工 | this_week | finished | — | — | — | 有（收工前去處是本週，收工後才寫做完） | normal |
 | 還沒有來源：看回報 | this_week | needs_you | report | — | 否 | 還沒排 | normal |
 | 還沒有來源：要你親手做 | this_week | needs_you | by_hand | — | 否 | 還沒排 | normal |
@@ -519,7 +522,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `normal` | 平常的一天：對照表標 normal 的每一種各一件，加上還沒決定、以後、暫停、放棄幾件 |
 | `planning` | 規劃中：多幾件還沒決定與以後，等著拉進本週 |
 | `review` | 回顧中：做完與沒做完各幾件、一件討論線在等你看初步看法 |
-| `trouble` | 出問題：對照表標 trouble 的每一種各一件，加一件 PR 還在檢查 |
+| `trouble` | 出問題：對照表標 trouble 的每一種各一件，加一件 PR 還在檢查，加上換版沒換成與一筆系統提醒 |
 | `act-replies` | 按了按鈕會收到的每種回應各一筆，做不了的每種原因各一筆；各動作按了成功的例子在其他情境檔 |
 | `unpaired` | 這個瀏覽器還沒配對：`paired` 是 false，會改東西的按鈕都畫成停用 |
 | `offline` | 連不上後端：`transport` 是 `down`，手上那包停在 3 分鐘前 |

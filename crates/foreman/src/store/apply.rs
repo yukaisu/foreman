@@ -1,4 +1,5 @@
 //! 一件事發生時的寫入：讀出工作、照凍結的步驟表算、連走到要等外面、比對版本號、一次寫進去。
+//! 改去處、按〔開始〕（`move_job`）也在這裡，走同一個比版本號的 `write`。
 //!
 //! 只收 `writer.rs` 開好的連線，自己不開（`tests/store_single_writer.rs` 守）。
 //!
@@ -6,16 +7,24 @@
 //! - 比對版本號只有一處：`write` 裡 UPDATE 的條件。比對和它保護的寫入放同一個函式，
 //!   拿掉條件 `tests/store_apply.rs` 的「人帶舊版本號、照表會收」那列會紅。
 //! - 版本號對不上、照表也不收，兩種同時成立時回 `Stale`：重新整理後他才看得到真正該按什麼。
-//! - 連走在同一筆交易裡做完：程式在任何一刻被砍掉，工作不是「這件事發生前」就是「走到要等外面」，
-//!   存下來的狀態不會是「該走下一格」。
+//! - 能往下走（`place::may_go`：本週、而且這次進本週後按過開始）時，連走在同一筆交易裡做完：
+//!   程式在任何一刻被砍掉，工作不是「這件事發生前」就是「走到要等外面」，存下來的狀態不會是「該走下一格」。
+//!   不能往下走時停在「該走下一格」，等按開始；會讓 AI 開始做的結果（重試這類）整個不收。
+//!   兩處都在 `walk`，拿掉 `tests/store_place.rs` 測試 4 會紅。
+//! - 外面送不了開始、下一格、停下：開始只走〔開始〕或開工作時的「馬上開始」，下一格只由連走送，
+//!   停下只由移出本週送（`tests/store_place.rs` 測試 1 守）。
 //! - 每次都讀回凍結的表、不快取（先量，慢了再另開線）。讀不回來的工作送什麼都拒絕、什麼都不寫，
 //!   其他工作照常；「讀不出來、等你處理」由讀的那一邊現算，這裡不另存錯誤原文。
 //! - 程式送的事（`Actor::Program`）不比版本號：版本號會因為跟那次回報無關的事變動，帶了會被誤擋；
 //!   它靠事件裡的執行編號擋。把人按的事標成程式送進來擋不到，靠呼叫的那一邊。
+//! - 去處、按過開始、狀態三樣不能對不上（例如 AI 在跑卻不在本週），資料檔的觸發器擋（003）；
+//!   這裡寫錯會被拒絕成 `Db`，不會存進去。
 
-use super::{Act, Applied, JobId, Millis, StoreError};
-use foreman_core::decide::{self, Decision, Event, Job, Refusal, Status};
+use super::{Act, Actor, Applied, JobId, Millis, Move, MoveAct, StoreError};
+use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status};
+use foreman_core::place::{self, Place};
 use foreman_core::snapshot;
+use foreman_core::table::Table;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 /// 從資料檔讀出來、還沒照表算的一件工作。
@@ -24,6 +33,20 @@ struct Loaded {
     version: i64,
     fingerprint: String,
     state: String,
+    place: Place,
+    place_since: Millis,
+    started: bool,
+}
+
+/// 這次要寫進工作那一列的東西。`state` 是 `None` 表示狀態沒變（只改去處、只記按過開始），
+/// 這時 `state` 與 `waiting_since` 原封不動。
+struct Change {
+    state: Option<Job>,
+    place: Place,
+    place_since: Millis,
+    started: bool,
+    notes: Vec<Note>,
+    effects: Vec<Effect>,
 }
 
 /// 照順序：開交易 → 讀出這件工作 → 讀回凍結的表、decide、連走 → 比對版本號並寫入 → 提交。
@@ -31,47 +54,113 @@ struct Loaded {
 pub(super) fn apply(conn: &mut Connection, now: Millis, act: &Act) -> Result<Applied, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let row = load(&tx, act.job)?;
-    let expected = act.actor.seen().unwrap_or(row.version);
+    let computed = match act.event {
+        // 開始只走〔開始〕與開工作時的馬上開始、下一格只由連走送、停下只由移出本週送。
+        Event::Start | Event::Next | Event::Halt => Err(StoreError::Refused(Refusal::NotNow)),
+        _ => walk(&tx, &row, &act.event).map(|d| Change {
+            state: Some(d.job),
+            place: row.place,
+            place_since: row.place_since,
+            started: row.started,
+            notes: d.notes,
+            effects: d.effects,
+        }),
+    };
+    commit(tx, now, act.job, act.actor, &row, computed)
+}
+
+/// 改去處或按〔開始〕。跟 `apply` 一樣：讀出 → 算 → 比版本號 → 寫，一筆交易。
+pub(super) fn move_job(
+    conn: &mut Connection,
+    now: Millis,
+    act: &MoveAct,
+) -> Result<Applied, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let row = load(&tx, act.job)?;
+    let computed = plan_move(&tx, now, &row, act.mv);
+    commit(tx, now, act.job, act.actor, &row, computed)
+}
+
+/// 算好的結果比版本號、寫入、提交。照表不收又帶舊版本號時先回 `Stale`。
+fn commit(
+    tx: Transaction,
+    now: Millis,
+    job: JobId,
+    actor: Actor,
+    row: &Loaded,
+    computed: Result<Change, StoreError>,
+) -> Result<Applied, StoreError> {
+    let expected = actor.seen().unwrap_or(row.version);
     let stale = StoreError::Stale {
-        job: act.job,
+        job,
         current: row.version,
         seen: expected,
     };
-    let walked = match walk(&tx, &row, &act.event) {
+    let change = match computed {
         // 資料庫、讀寫檔出錯照原樣回：那是後端壞了，重新整理也沒用，不能說成畫面過期。
         Err(e @ (StoreError::Db(_) | StoreError::Io(_))) => return Err(e),
         // 他看到的已經是舊的：照表收不收都先叫他重新整理。這裡只挑回哪一種錯，擋寫入的是 write 裡的條件。
         Err(_) if expected != row.version => return Err(stale),
         other => other?,
     };
-    let version = write(&tx, now, act, expected, &walked)?.ok_or(stale)?;
+    let job_now = match &change.state {
+        Some(j) => j.clone(),
+        None => parse_state(row)?,
+    };
+    let (version, place, started) = write(&tx, now, job, expected, actor, change)?.ok_or(stale)?;
     tx.commit()?;
     Ok(Applied {
         version,
-        job: walked.job,
+        job: job_now,
+        place,
+        started,
     })
 }
 
 fn load(tx: &Transaction, id: JobId) -> Result<Loaded, StoreError> {
     let row = tx
         .query_row(
-            "SELECT version, fingerprint, state FROM jobs WHERE id = ?1",
+            "SELECT version, fingerprint, state, place, place_since, started FROM jobs WHERE id = ?1",
             [id],
             |r| {
-                Ok(Loaded {
-                    id,
-                    version: r.get(0)?,
-                    fingerprint: r.get(1)?,
-                    state: r.get(2)?,
-                })
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(5)?,
+                ))
             },
         )
         .optional()?;
-    row.ok_or(StoreError::NoSuchJob(id))
+    let (version, fingerprint, state, place, place_since, started) =
+        row.ok_or(StoreError::NoSuchJob(id))?;
+    Ok(Loaded {
+        id,
+        version,
+        fingerprint,
+        state,
+        place: parse_place(&place)?,
+        place_since,
+        started: started == 1,
+    })
 }
 
-/// 讀回凍結的表、照表算、連走到要等外面。只讀。
-fn walk(tx: &Transaction, row: &Loaded, event: &Event) -> Result<Decision, StoreError> {
+/// 資料檔的 CHECK 只收六個代號，讀到別的是檔被繞過程式改壞了。
+pub(super) fn parse_place(s: &str) -> Result<Place, StoreError> {
+    Place::parse(s).ok_or_else(|| StoreError::Db(format!("資料檔裡有不認得的去處 {s}")))
+}
+
+fn parse_state(row: &Loaded) -> Result<Job, StoreError> {
+    serde_json::from_str(&row.state).map_err(|e| StoreError::BadState {
+        job: row.id,
+        detail: e.to_string(),
+    })
+}
+
+/// 讀回凍結的表與存的狀態。只讀。
+fn thaw(tx: &Transaction, row: &Loaded) -> Result<(Table, Job), StoreError> {
     let body: Option<Vec<u8>> = tx
         .query_row(
             "SELECT body FROM snapshots WHERE fingerprint = ?1",
@@ -83,22 +172,35 @@ fn walk(tx: &Transaction, row: &Loaded, event: &Event) -> Result<Decision, Store
     let table = snapshot::thaw(&row.fingerprint, &body)
         .map_err(StoreError::BadSnapshot)?
         .table;
-    let job: Job = serde_json::from_str(&row.state).map_err(|e| StoreError::BadState {
-        job: row.id,
-        detail: e.to_string(),
-    })?;
-    let mut d = decide::decide(&table, &job, event).map_err(StoreError::Refused)?;
+    Ok((table, parse_state(row)?))
+}
+
+/// 讀回凍結的表、照表算；能往下走就連走到要等外面。只讀。
+fn walk(tx: &Transaction, row: &Loaded, event: &Event) -> Result<Decision, StoreError> {
+    let (table, job) = thaw(tx, row)?;
+    let go = place::may_go(row.place, row.started);
+    let d = decide::decide(&table, &job, event).map_err(StoreError::Refused)?;
+    // 不能往下走時，會讓 AI 開始做的結果不收（重試這類分支不經過該走下一格，連走的 go 擋不到）。
+    let starts_work = |e: &Effect| matches!(e, Effect::Run { .. } | Effect::OpenChildren { .. });
+    if !go && d.effects.iter().any(starts_work) {
+        return Err(StoreError::Refused(Refusal::NotNow));
+    }
+    walk_on(&table, d, go)
+}
+
+/// 連走到要等外面；不能往下走（不在本週或沒按過開始）時停在該走下一格。開工作與按開始共用。
+pub(super) fn walk_on(table: &Table, mut d: Decision, go: bool) -> Result<Decision, StoreError> {
     // 每送一次 Next 不是往後一格就是停下，所以最多送「格數＋1」次；超過代表表跟工作對不上。
     let limit = table.steps.len() + 1;
     let mut sent = 0;
-    while matches!(d.job.status, Status::Ready { .. }) {
+    while go && matches!(d.job.status, Status::Ready { .. }) {
         if sent == limit {
             return Err(StoreError::Refused(Refusal::TableBroken {
                 detail: format!("連走送了 {limit} 次「下一格」還停在該走下一格"),
             }));
         }
         sent += 1;
-        let next = decide::decide(&table, &d.job, &Event::Next).map_err(StoreError::Refused)?;
+        let next = decide::decide(table, &d.job, &Event::Next).map_err(StoreError::Refused)?;
         d.job = next.job;
         d.notes.extend(next.notes);
         d.effects.extend(next.effects);
@@ -106,60 +208,178 @@ fn walk(tx: &Transaction, row: &Loaded, event: &Event) -> Result<Decision, Store
     Ok(d)
 }
 
+/// 改去處、按開始要寫什麼。只讀。
+fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: Move) -> Result<Change, StoreError> {
+    let job = parse_state(row)?;
+    // 做完的留在本週、按過開始，等每週回顧收工寫做完；取消的已經是放棄。兩種都不能再移。
+    if matches!(job.status, Status::Done | Status::Cancelled) {
+        return Err(StoreError::Refused(Refusal::Finished));
+    }
+    let not_now = || Err(StoreError::Refused(Refusal::NotNow));
+    match mv {
+        Move::To(shelf) => {
+            let to = shelf.place();
+            if to == row.place {
+                return not_now();
+            }
+            let mut notes = vec![Note::Moved { to }];
+            let mut change = Change {
+                state: None,
+                place: to,
+                place_since: now,
+                // 移出本週清掉；移進本週要再按一次開始；其他移動本來就是 0。
+                started: false,
+                notes: Vec::new(),
+                effects: Vec::new(),
+            };
+            // 移出本週等於停下：在跑的 AI 叫停，狀態記成被停掉。
+            if row.place == Place::ThisWeek && matches!(job.status, Status::Running { .. }) {
+                let (table, job) = thaw(tx, row)?;
+                let d = decide::decide(&table, &job, &Event::Halt).map_err(StoreError::Refused)?;
+                notes.extend(d.notes);
+                change.state = Some(d.job);
+                change.effects = d.effects;
+            }
+            change.notes = notes;
+            Ok(change)
+        }
+        Move::Start => {
+            if row.place != Place::ThisWeek || row.started {
+                return not_now();
+            }
+            let mut change = Change {
+                state: None,
+                place: row.place,
+                place_since: row.place_since,
+                started: true,
+                notes: vec![Note::StartPressed],
+                effects: Vec::new(),
+            };
+            // 〔開始〕按在各種狀態上做什麼（web/format/README.md「〔開始〕（B33）按了各狀態會怎樣」）。
+            let d = match job.status {
+                Status::Pending | Status::Halted { .. } => {
+                    let (table, job) = thaw(tx, row)?;
+                    let d =
+                        decide::decide(&table, &job, &Event::Start).map_err(StoreError::Refused)?;
+                    Some(walk_on(&table, d, true)?)
+                }
+                Status::Ready { .. } => {
+                    let (table, job) = thaw(tx, row)?;
+                    let d = Decision {
+                        job,
+                        notes: Vec::new(),
+                        effects: Vec::new(),
+                    };
+                    Some(walk_on(&table, d, true)?)
+                }
+                // 停著等你、等子工作：只記按過開始，狀態與從何時開始等你都不動。
+                Status::WaitingYou { .. } | Status::WaitingChildren { .. } => None,
+                // 在跑的一定在本週而且按過開始（資料檔擋），走不到這裡。
+                Status::Running { .. } | Status::Done | Status::Cancelled => return not_now(),
+            };
+            if let Some(d) = d {
+                change.notes.extend(d.notes);
+                change.effects = d.effects;
+                change.state = Some(d.job);
+            }
+            Ok(change)
+        }
+    }
+}
+
 /// 比對版本號和它保護的寫入放在同一個函式：UPDATE 的條件就是比對，改到的不是剛好 1 列就什麼都不寫、回 `None`。
-/// 成功回寫完後的版本號。
+/// 成功回寫完後的版本號、去處、按過開始沒。新狀態是取消時一律改成放棄（直接送取消、關卡退回取消都會走到）。
 fn write(
     tx: &Transaction,
     now: Millis,
-    act: &Act,
+    job: JobId,
     expected: i64,
-    d: &Decision,
-) -> Result<Option<i64>, StoreError> {
-    let state = serde_json::to_string(&d.job).map_err(json_error)?;
+    actor: Actor,
+    mut c: Change,
+) -> Result<Option<(i64, Place, bool)>, StoreError> {
+    if c.state
+        .as_ref()
+        .is_some_and(|j| matches!(j.status, Status::Cancelled))
+    {
+        c.place = Place::Dropped;
+        c.place_since = now;
+        c.started = false;
+    }
+    let state = c
+        .state
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(json_error)?;
     // 停下等你那次寫入寫上時間；每次停下都換新的執行編號，沒有「同一次等待被再寫一次」，所以不留保留原值那一支。
-    let waiting_since = matches!(d.job.status, Status::WaitingYou { .. }).then_some(now);
+    // 狀態沒變（只改去處、只記按過開始）就不碰 state 與 waiting_since。
+    let waiting_since = c
+        .state
+        .as_ref()
+        .and_then(|j| matches!(j.status, Status::WaitingYou { .. }).then_some(now));
     let changed = tx.execute(
-        "UPDATE jobs SET state = ?1, version = version + 1, waiting_since = ?2, updated_at = ?3 \
-         WHERE id = ?4 AND version = ?5",
-        params![state, waiting_since, now, act.job, expected],
+        "UPDATE jobs SET state = coalesce(?1, state), \
+         waiting_since = CASE WHEN ?1 IS NULL THEN waiting_since ELSE ?2 END, \
+         place = ?3, place_since = ?4, started = ?5, version = version + 1, updated_at = ?6 \
+         WHERE id = ?7 AND version = ?8",
+        params![
+            state,
+            waiting_since,
+            c.place.as_str(),
+            c.place_since,
+            c.started,
+            now,
+            job,
+            expected
+        ],
     )?;
     if changed != 1 {
         return Ok(None);
     }
     let version = expected + 1;
+    record(tx, job, version, now, actor, &c.notes, &c.effects)?;
+    Ok(Some((version, c.place, c.started)))
+}
+
+/// 把這次寫入的歷史與要做的事寫進去。`apply`、`move_job`、開工作三處共用。
+pub(super) fn record(
+    tx: &Transaction,
+    job: JobId,
+    version: i64,
+    now: Millis,
+    actor: Actor,
+    notes: &[Note],
+    effects: &[Effect],
+) -> Result<(), StoreError> {
     let last: i64 = tx.query_row(
         "SELECT coalesce(max(seq), 0) FROM history WHERE job_id = ?1",
-        [act.job],
+        [job],
         |r| r.get(0),
     )?;
-    for (seq, note) in (last + 1..).zip(&d.notes) {
+    for (seq, note) in (last + 1..).zip(notes) {
         tx.execute(
             "INSERT INTO history (job_id, seq, at, version, actor, note) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
-                act.job,
+                job,
                 seq,
                 now,
                 version,
-                act.actor.as_str(),
+                actor.as_str(),
                 serde_json::to_string(note).map_err(json_error)?
             ],
         )?;
     }
-    for effect in &d.effects {
+    for effect in effects {
         tx.execute(
             "INSERT INTO effects (job_id, effect, created_at) VALUES (?1, ?2, ?3)",
-            params![
-                act.job,
-                serde_json::to_string(effect).map_err(json_error)?,
-                now
-            ],
+            params![job, serde_json::to_string(effect).map_err(json_error)?, now],
         )?;
     }
-    Ok(Some(version))
+    Ok(())
 }
 
 /// 轉 JSON 失敗只會是程式自己的型別寫錯，當資料檔的錯回出去。
-fn json_error(e: serde_json::Error) -> StoreError {
+pub(super) fn json_error(e: serde_json::Error) -> StoreError {
     StoreError::Db(e.to_string())
 }

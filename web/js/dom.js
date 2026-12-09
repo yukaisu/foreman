@@ -1,0 +1,54 @@
+// 全站唯一建元素的地方。字一律當純文字（textNode），不當 HTML 解析；屬性只收白名單。
+// h('button', {class: 'btn', disabled: true, on: {click}}, '記下')
+// h('svg', {class: 'ic'}, h('use', {href: 'assets/icons.svg#i-menu'}))
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const SVG_TAGS = new Set(['svg', 'use']);
+const PLAIN = new Set(['class', 'id', 'type', 'role', 'title', 'placeholder', 'name', 'value', 'for', 'tabindex']);
+const BOOL = new Set(['disabled', 'hidden']);
+
+function okAttr(name) {
+  return PLAIN.has(name) || name.startsWith('aria-') || name.startsWith('data-');
+}
+
+export function h(tag, attrs = {}, ...children) {
+  const svg = SVG_TAGS.has(tag);
+  const el = svg ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs ?? {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === 'on') {
+      for (const [ev, fn] of Object.entries(v)) el.addEventListener(ev, fn);
+    } else if (k === 'href') {
+      // 只給 <use> 引自家的圖示檔；其他連結這一版用不到。
+      if (tag !== 'use' || !String(v).startsWith('assets/')) throw new Error(`不收這個 href：${v}`);
+      el.setAttribute('href', String(v));
+    } else if (BOOL.has(k)) {
+      el.toggleAttribute(k, Boolean(v));
+    } else if (okAttr(k)) {
+      el.setAttribute(k, String(v));
+    } else {
+      throw new Error(`不收這個屬性：${k}`);
+    }
+  }
+  append(el, children);
+  return el;
+}
+
+function append(el, children) {
+  for (const c of children) {
+    if (c === null || c === undefined || c === false) continue;
+    if (Array.isArray(c)) append(el, c);
+    else if (typeof c === 'string' || typeof c === 'number') el.append(document.createTextNode(String(c)));
+    else el.append(c);
+  }
+}
+
+export function icon(name, cls = 'plain') {
+  return h('svg', { class: `ic ${cls}`, 'aria-hidden': 'true' }, h('use', { href: `assets/icons.svg#i-${name}` }));
+}
+
+// 換掉一個容器裡的全部內容。
+export function fill(el, ...children) {
+  el.replaceChildren();
+  append(el, children);
+}

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>now</title>
+<link rel="stylesheet" href="css/now.css">
+<script type="module" src="js/main.js"></script>
+</head>
+<body>
+<header class="top">
+  <div class="topi">
+    <button class="btn ghost sm menu" type="button" id="menu" aria-label="選單"><svg class="ic" aria-hidden="true"><use href="assets/icons.svg#i-menu"/></svg> 選單</button>
+    <span class="res" id="menu-res" aria-live="polite"></span>
+    <span class="brand">now</span><span class="today" id="today"></span>
+    <form class="cap" id="cap">
+      <input id="cap-text" aria-label="記一句" placeholder="記一句：想到什麼先記下，之後再整理">
+      <button class="btn ghost" type="submit" id="cap-btn">記下</button>
+      <span class="res" id="cap-res" aria-live="polite"></span>
+    </form>
+    <span class="conn" id="conn"><span class="lamp" id="lamp"></span><span class="ct" id="conn-text"></span><span id="pair"></span></span>
+  </div>
+  <div id="sys"></div>
+</header>
+<div class="lay">
+  <aside class="side" aria-label="左欄"><p class="slot">左欄：下一步接上</p></aside>
+  <main class="main"><p class="slot">本週總表：下一步接上</p></main>
+</div>
+</body>
+</html>

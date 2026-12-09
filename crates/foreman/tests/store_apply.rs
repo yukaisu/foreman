@@ -12,7 +12,7 @@ mod store_common;
 
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
-use foreman::store::{Actor, Changed, JobId, StoreError};
+use foreman::store::{Actor, Changed, JobId, NewJob, Opening, StoreError};
 use foreman_core::decide::{Effect, Event, Note, Refusal, Skip, Status, Why};
 use foreman_core::table::Value;
 use rusqlite::Connection;
@@ -20,8 +20,8 @@ use std::path::Path;
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 use store_common::{
-    WALK, needs_fact_job, passed, readable, send, snapshot_of, temp_dir, tick, ticking_clock,
-    walk_job,
+    WALK, needs_fact_job, passed, readable, send, snapshot_of, started_walk_job, temp_dir, tick,
+    ticking_clock,
 };
 
 const P: Actor = Actor::Program;
@@ -69,17 +69,17 @@ fn a_straight_job_runs_to_done_with_every_step_in_history() {
     let rx = h.subscribe().unwrap();
     let conn = Connection::open(&db).unwrap();
 
-    let job = h.open_job(walk_job("直線", false)).unwrap(); // 時鐘第 0 次
+    // 時鐘第 0 次；明說要做，開出來就在跑（外面不能送開始）。
+    let job = h.open_job(started_walk_job("直線", false)).unwrap();
     one_notice(&rx, job, 1);
-    assert_eq!(row(&conn, job), (1, tick(0), None, "pending".to_string()));
+    assert_eq!(row(&conn, job), (1, tick(0), None, "running".to_string()));
 
     // （送什麼、誰送、寫完的狀態、寫完的從何時開始等你）；第 k 次寫入的時間是 tick(k)。
     let steps: Vec<(Event, Actor, &str, Option<i64>)> = vec![
-        (Event::Start, P, "running", None),
-        (passed(1, Some(Vec::new())), P, "waiting_you", Some(tick(2))),
+        (passed(1, Some(Vec::new())), P, "waiting_you", Some(tick(1))),
         (
             Event::Approve { run: 2 },
-            Actor::Web { seen: 3 },
+            Actor::Web { seen: 2 },
             "running",
             None,
         ),
@@ -93,15 +93,19 @@ fn a_straight_job_runs_to_done_with_every_step_in_history() {
         one_notice(&rx, job, k + 1);
         let want = (k + 1, tick(k), waiting, status.to_string());
         assert_eq!(row(&conn, job), want, "第 {k} 次寫入後工作那一列不對");
-        assert_eq!(ready_rows(&conn), 0, "存下來的狀態不該是「該走下一格」");
+        assert_eq!(
+            ready_rows(&conn),
+            0,
+            "能往下走的工作，存下來的狀態不該是「該走下一格」"
+        );
     }
     let took = started.elapsed();
 
     let history = Reader::open(&db).unwrap().history(job).unwrap();
     let want: Vec<(i64, &str, Note)> = vec![
-        (2, "program", Note::Started),
+        (1, "program", Note::Started),
         (
-            2,
+            1,
             "program",
             Note::Entered {
                 step: 0,
@@ -109,9 +113,9 @@ fn a_straight_job_runs_to_done_with_every_step_in_history() {
                 entry: 1,
             },
         ),
-        (3, "program", Note::Passed { step: 0, run: 1 }),
+        (2, "program", Note::Passed { step: 0, run: 1 }),
         (
-            3,
+            2,
             "program",
             Note::Stopped {
                 step: 1,
@@ -119,9 +123,9 @@ fn a_straight_job_runs_to_done_with_every_step_in_history() {
                 why: Why::Gate,
             },
         ),
-        (4, "web", Note::Approved { step: 1 }),
+        (3, "web", Note::Approved { step: 1 }),
         (
-            4,
+            3,
             "web",
             Note::Skipped {
                 step: 2,
@@ -129,7 +133,7 @@ fn a_straight_job_runs_to_done_with_every_step_in_history() {
             },
         ),
         (
-            4,
+            3,
             "web",
             Note::Skipped {
                 step: 3,
@@ -139,7 +143,7 @@ fn a_straight_job_runs_to_done_with_every_step_in_history() {
             },
         ),
         (
-            4,
+            3,
             "web",
             Note::Entered {
                 step: 4,
@@ -147,8 +151,8 @@ fn a_straight_job_runs_to_done_with_every_step_in_history() {
                 entry: 1,
             },
         ),
-        (5, "program", Note::Passed { step: 4, run: 3 }),
-        (5, "program", Note::Finished),
+        (4, "program", Note::Passed { step: 4, run: 3 }),
+        (4, "program", Note::Finished),
     ];
     let got: Vec<(i64, &str, Note)> = history
         .iter()
@@ -177,12 +181,11 @@ fn a_straight_job_runs_to_done_with_every_step_in_history() {
     );
 
     // 另一件由指令取消：歷史記 cli，在跑的那個要叫停。
-    let other = h.open_job(walk_job("指令取消", true)).unwrap();
-    send(&h, other, Event::Start, P).unwrap();
-    let applied = send(&h, other, Event::Cancel, Actor::Cli { seen: 2 }).unwrap();
+    let other = h.open_job(started_walk_job("指令取消", true)).unwrap();
+    let applied = send(&h, other, Event::Cancel, Actor::Cli { seen: 1 }).unwrap();
     assert_eq!(
         (applied.version, applied.job.status),
-        (3, Status::Cancelled)
+        (2, Status::Cancelled)
     );
     let last = Reader::open(&db).unwrap().history(other).unwrap();
     let last = last.last().unwrap();
@@ -192,7 +195,7 @@ fn a_straight_job_runs_to_done_with_every_step_in_history() {
         Some(&Effect::Stop { step: 0, run: 1 })
     );
 
-    println!("工作 {job}：版本號 1 → 5，狀態 done");
+    println!("工作 {job}：版本號 1 → 4，狀態 done");
     println!("第幾筆 版本 誰      種類     內容");
     for h in &history {
         // 內容印資料檔裡存的那串（欄位照宣告的順序）；種類另外取出來。
@@ -206,7 +209,7 @@ fn a_straight_job_runs_to_done_with_every_step_in_history() {
             note["kind"].as_str().unwrap()
         );
     }
-    println!("{} 次寫入共 {:.1} 毫秒", 4, took.as_secs_f64() * 1000.0);
+    println!("{} 次寫入共 {:.1} 毫秒", 3, took.as_secs_f64() * 1000.0);
 }
 
 /// 整個資料檔每張表每一列，轉成文字（比「什麼都沒寫」用）。
@@ -244,14 +247,12 @@ struct Case {
     want: fn(&StoreError) -> bool,
 }
 
-/// 開一件 `WALK` 的工作並開始：停在第 0 格在跑，執行編號 1，版本號 2。
+/// 開一件明說要做的 `WALK` 工作：停在第 0 格在跑，執行編號 1，版本號 1。
 fn running(h: &Handle) -> JobId {
-    let job = h.open_job(walk_job("在跑", true)).unwrap();
-    send(h, job, Event::Start, P).unwrap();
-    job
+    h.open_job(started_walk_job("在跑", true)).unwrap()
 }
 
-/// 再回報「過」（空清單）：停在第 1 格關卡，執行編號 2，版本號 3。
+/// 再回報「過」（空清單）：停在第 1 格關卡，執行編號 2，版本號 2。
 fn at_gate(h: &Handle) -> JobId {
     let job = running(h);
     send(h, job, passed(1, Some(Vec::new())), P).unwrap();
@@ -261,8 +262,8 @@ fn at_gate(h: &Handle) -> JobId {
 fn cases() -> Vec<Case> {
     vec![
         Case {
-            name: "人帶舊版本號、照表會收（在跑時取消）",
-            setup: |h, _| (running(h), Event::Cancel, Actor::Web { seen: 1 }),
+            name: "人帶舊版本號、照表會收（停在關卡時取消）",
+            setup: |h, _| (at_gate(h), Event::Cancel, Actor::Web { seen: 1 }),
             want: |e| {
                 matches!(
                     e,
@@ -278,26 +279,8 @@ fn cases() -> Vec<Case> {
             name: "人帶舊版本號、照表不收（核准一個已經過了的關卡）",
             setup: |h, _| {
                 let job = at_gate(h);
-                send(h, job, Event::Approve { run: 2 }, Actor::Web { seen: 3 }).unwrap();
-                (job, Event::Approve { run: 2 }, Actor::Web { seen: 3 })
-            },
-            want: |e| {
-                matches!(
-                    e,
-                    StoreError::Stale {
-                        current: 4,
-                        seen: 3,
-                        ..
-                    }
-                )
-            },
-        },
-        Case {
-            name: "先回報後取消（取消帶的是回報前的版本號）",
-            setup: |h, _| {
-                let job = running(h);
-                send(h, job, passed(1, Some(Vec::new())), P).unwrap();
-                (job, Event::Cancel, Actor::Web { seen: 2 })
+                send(h, job, Event::Approve { run: 2 }, Actor::Web { seen: 2 }).unwrap();
+                (job, Event::Approve { run: 2 }, Actor::Web { seen: 2 })
             },
             want: |e| {
                 matches!(
@@ -311,10 +294,28 @@ fn cases() -> Vec<Case> {
             },
         },
         Case {
+            name: "先回報後取消（取消帶的是回報前的版本號）",
+            setup: |h, _| {
+                let job = running(h);
+                send(h, job, passed(1, Some(Vec::new())), P).unwrap();
+                (job, Event::Cancel, Actor::Web { seen: 1 })
+            },
+            want: |e| {
+                matches!(
+                    e,
+                    StoreError::Stale {
+                        current: 2,
+                        seen: 1,
+                        ..
+                    }
+                )
+            },
+        },
+        Case {
             name: "先取消後回報",
             setup: |h, _| {
                 let job = running(h);
-                send(h, job, Event::Cancel, Actor::Cli { seen: 2 }).unwrap();
+                send(h, job, Event::Cancel, Actor::Cli { seen: 1 }).unwrap();
                 (job, passed(1, Some(Vec::new())), P)
             },
             want: |e| matches!(e, StoreError::Refused(Refusal::Finished)),
@@ -325,7 +326,7 @@ fn cases() -> Vec<Case> {
                 (
                     running(h),
                     Event::Approve { run: 1 },
-                    Actor::Web { seen: 2 },
+                    Actor::Web { seen: 1 },
                 )
             },
             want: |e| matches!(e, StoreError::Refused(Refusal::NotNow)),
@@ -343,14 +344,17 @@ fn cases() -> Vec<Case> {
         Case {
             name: "補的資料不是缺的那個",
             setup: |h, _| {
-                let job = h.open_job(needs_fact_job("缺資料")).unwrap();
-                send(h, job, Event::Start, P).unwrap();
+                let new = NewJob {
+                    opening: Opening::StartNow,
+                    ..needs_fact_job("缺資料")
+                };
+                let job = h.open_job(new).unwrap();
                 let give = Event::GiveFact {
                     run: 1,
                     fact: "flag".to_string(),
                     value: Value::Bool(true),
                 };
-                (job, give, Actor::Web { seen: 2 })
+                (job, give, Actor::Web { seen: 1 })
             },
             want: |e| matches!(e, StoreError::Refused(Refusal::WrongFact { .. })),
         },
@@ -363,12 +367,11 @@ fn cases() -> Vec<Case> {
             // 取消也送不進去：取消一樣要先讀回步驟表。之後做出不讀表的取消時，這列跟著改。
             name: "凍結的步驟表被弄壞",
             setup: |h, db| {
-                let new = foreman::store::NewJob {
+                let new = NewJob {
                     snapshot: snapshot_of(WALK, "只給這件用的提示詞"),
-                    ..walk_job("表會壞", true)
+                    ..started_walk_job("表會壞", true)
                 };
                 let job = h.open_job(new).unwrap();
-                send(h, job, Event::Start, P).unwrap();
                 let conn = Connection::open(db).unwrap();
                 let changed = conn
                     .execute(
@@ -378,7 +381,7 @@ fn cases() -> Vec<Case> {
                     )
                     .unwrap();
                 assert_eq!(changed, 1);
-                (job, Event::Cancel, Actor::Web { seen: 2 })
+                (job, Event::Cancel, Actor::Web { seen: 1 })
             },
             want: |e| matches!(e, StoreError::BadSnapshot(_)),
         },
@@ -444,8 +447,8 @@ fn refused_events_write_nothing_and_notify_nobody() {
     let kept = readable(reader.job(jobs["先取消後回報"]).unwrap().unwrap()).row;
     assert_eq!(kept.job.status, Status::Cancelled);
     // 寫入的執行緒沒倒：送一件正常的事給別件工作照常成功。
-    let ok = send(&h, healthy, Event::Cancel, Actor::Web { seen: 2 }).unwrap();
-    assert_eq!(ok.version, 3);
+    let ok = send(&h, healthy, Event::Cancel, Actor::Web { seen: 1 }).unwrap();
+    assert_eq!(ok.version, 2);
 }
 
 #[test]
@@ -454,7 +457,10 @@ fn the_file_refuses_a_job_write_that_skips_the_version() {
     let db = dir.join("foreman.db");
     {
         let writer = Writer::open(&db, ticking_clock()).unwrap();
-        writer.handle().open_job(walk_job("一件", true)).unwrap();
+        writer
+            .handle()
+            .open_job(started_walk_job("一件", true))
+            .unwrap();
     }
     let conn = Connection::open(&db).unwrap();
     for sql in [
@@ -491,7 +497,7 @@ fn a_broken_file_is_not_reported_as_a_stale_screen() {
     // 先關外鍵（jobs 指著 snapshots），才刪得掉。
     conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
     conn.execute("DROP TABLE snapshots", []).unwrap();
-    for seen in [1, 2] {
+    for seen in [0, 1] {
         let err = send(&h, job, Event::Cancel, Actor::Web { seen }).unwrap_err();
         assert!(
             matches!(err, StoreError::Db(_)),

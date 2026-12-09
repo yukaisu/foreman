@@ -2,7 +2,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
 use foreman::store::writer::{Clock, Handle, Writer};
-use foreman::store::{Act, Actor, Applied, JobId, Millis, NewJob, Read, Readable, StoreError};
+use foreman::store::{
+    Act, Actor, Applied, JobId, Millis, Move, MoveAct, NewJob, Opening, Read, Readable, Shelf,
+    StoreError,
+};
 use foreman_core::decide::{ChildSpec, Event};
 use foreman_core::snapshot::{Snapshot, freeze};
 use foreman_core::table::{FileError, Value};
@@ -87,6 +90,7 @@ pub fn new_job(title: &str) -> NewJob {
         after: Vec::new(),
         not_before: None,
         moved_from: None,
+        opening: Opening::Undecided,
     }
 }
 
@@ -183,6 +187,15 @@ pub fn walk_job(title: &str, ui: bool) -> NewJob {
         after: Vec::new(),
         not_before: None,
         moved_from: None,
+        opening: Opening::Undecided,
+    }
+}
+
+/// 照 `WALK` 走、使用者明說要做的一件工作：開出來就在本週、已經開始走（停在第 0 格在跑）。
+pub fn started_walk_job(title: &str, ui: bool) -> NewJob {
+    NewJob {
+        opening: Opening::StartNow,
+        ..walk_job(title, ui)
     }
 }
 
@@ -196,6 +209,7 @@ pub fn needs_fact_job(title: &str) -> NewJob {
         after: Vec::new(),
         not_before: None,
         moved_from: None,
+        opening: Opening::Undecided,
     }
 }
 
@@ -228,4 +242,15 @@ pub fn readable(read: Read) -> Readable {
 /// 送一件事。
 pub fn send(h: &Handle, job: JobId, event: Event, actor: Actor) -> Result<Applied, StoreError> {
     h.apply(Act { job, event, actor })
+}
+
+/// 改去處或按開始。
+pub fn move_to(h: &Handle, job: JobId, mv: Move, actor: Actor) -> Result<Applied, StoreError> {
+    h.move_job(MoveAct { job, mv, actor })
+}
+
+/// 移到本週再按開始（程式送，不比版本號）。
+pub fn bring_in_and_start(h: &Handle, job: JobId) -> Applied {
+    move_to(h, job, Move::To(Shelf::ThisWeek), Actor::Program).unwrap();
+    move_to(h, job, Move::Start, Actor::Program).unwrap()
 }

@@ -8,6 +8,7 @@ use super::schema::{self, MIGRATIONS};
 use super::{HistoryRow, JobId, JobRow, Millis, Read, Readable, StoreError, Unreadable, You};
 use foreman_core::decide::{Job, Status};
 use foreman_core::needs_you::{OpenQuestion, Waiting, needs_you};
+use foreman_core::place::Place;
 use foreman_core::snapshot::{self, Frozen};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row};
 use std::path::Path;
@@ -17,7 +18,8 @@ pub struct Reader {
 }
 
 const JOB_COLUMNS: &str = "id, version, project, title, fingerprint, state, not_before, \
-     waiting_since, parent_job, parent_step, moved_from, created_at, updated_at";
+     waiting_since, parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, \
+     started";
 
 impl Reader {
     /// 用只能讀的方式開。檔不在回 Io（不會建檔）；結構不是這支程式的最新版回 NotCurrent（讀的這一邊不升級）。
@@ -119,6 +121,8 @@ impl Reader {
         let id = raw.id;
         let bad = |detail: String| StoreError::BadState { job: id, detail };
         let parent = parent(id, raw.parent_job, raw.parent_step)?;
+        let place =
+            Place::parse(&raw.place).ok_or_else(|| bad(format!("不認得的去處 {}", raw.place)))?;
         let job: Job = serde_json::from_str(&raw.state).map_err(|e| bad(e.to_string()))?;
         let mut stmt = self
             .conn
@@ -139,6 +143,9 @@ impl Reader {
             waiting_since: raw.waiting_since,
             parent,
             moved_from: raw.moved_from.clone(),
+            place,
+            place_since: raw.place_since,
+            started: raw.started == 1,
             created_at: raw.created_at,
             updated_at: raw.updated_at,
         };
@@ -151,6 +158,15 @@ impl Reader {
             });
         }
         let table = self.frozen(&row.fingerprint)?.table;
+        // 停的格子不在表裡（只有手改過的工作會這樣）：照表試收哪幾種會說能做、真的送卻被拒，所以標讀不出來。
+        if let Some(step) = step_of(&row.job.status)
+            && step >= table.steps.len()
+        {
+            let n = table.steps.len();
+            return Err(bad(format!(
+                "停在第 {step} 格（從 0 算），步驟表只有 {n} 格"
+            )));
+        }
         let open = self.open_questions(id)?;
         let asked: Vec<OpenQuestion> = open.iter().map(|(q, _)| *q).collect();
         let you = match needs_you(&table, &row.job, &asked) {
@@ -204,6 +220,18 @@ impl Reader {
     }
 }
 
+/// 狀態停在第幾格；沒有格子的狀態是 `None`。不寫 `_`：狀態多一種時這裡編不過。
+fn step_of(status: &Status) -> Option<usize> {
+    match status {
+        Status::Ready { step }
+        | Status::Running { step, .. }
+        | Status::WaitingYou { step, .. }
+        | Status::WaitingChildren { step, .. }
+        | Status::Halted { step } => Some(*step),
+        Status::Pending | Status::Done | Status::Cancelled => None,
+    }
+}
+
 /// 父工作兩欄：要同時有值或同時空、格子序號不能是負的；不合是這一件讀不出來，不當成「沒有父工作」。
 fn parent(
     id: JobId,
@@ -235,6 +263,9 @@ struct RawRow {
     moved_from: Option<String>,
     created_at: Millis,
     updated_at: Millis,
+    place: String,
+    place_since: Millis,
+    started: i64,
 }
 
 impl RawRow {
@@ -252,6 +283,9 @@ impl RawRow {
             moved_from: self.moved_from,
             created_at: self.created_at,
             updated_at: self.updated_at,
+            place: self.place,
+            place_since: self.place_since,
+            started: self.started == 1,
             error,
         }
     }
@@ -273,5 +307,8 @@ fn raw_row(r: &Row) -> rusqlite::Result<RawRow> {
         moved_from: r.get(10)?,
         created_at: r.get(11)?,
         updated_at: r.get(12)?,
+        place: r.get(13)?,
+        place_since: r.get(14)?,
+        started: r.get(15)?,
     })
 }
