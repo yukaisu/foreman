@@ -19,7 +19,7 @@ use foreman_core::table::{Table, parse};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use store_common::{clock, new_job, temp_dir};
+use store_common::{clock, new_job, readable, temp_dir};
 
 fn demo_table() -> Table {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tables/demo-gates.toml");
@@ -315,7 +315,7 @@ fn send_uses_the_version_from_the_row_shown_and_a_changed_job_is_stale() {
     let w = Writer::open(&db, clock()).unwrap();
     let h = w.handle();
     let job = h.open_job(new_job("t")).unwrap();
-    let shown = Reader::open(&db).unwrap().job(job).unwrap().unwrap();
+    let shown = readable(Reader::open(&db).unwrap().job(job).unwrap().unwrap()).row;
     // 給人看過之後，別的地方把它移到以後。
     let act = MoveAct {
         job,
@@ -333,7 +333,7 @@ fn send_uses_the_version_from_the_row_shown_and_a_changed_job_is_stale() {
             seen: 1
         })
     );
-    let now = Reader::open(&db).unwrap().job(job).unwrap().unwrap();
+    let now = readable(Reader::open(&db).unwrap().job(job).unwrap().unwrap()).row;
     assert_eq!(
         (now.version, now.place),
         (2, Place::Later),

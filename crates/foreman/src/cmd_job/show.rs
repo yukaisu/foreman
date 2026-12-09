@@ -3,7 +3,8 @@
 use super::text::{self, Steps};
 use super::{Ctx, no_db, open_reader, report};
 use crate::cmd_table::say;
-use crate::store::StoreError;
+use crate::store::read::Reader;
+use crate::store::{Read, StoreError, Unreadable};
 use foreman_core::place::Place;
 use foreman_core::table::{FactSource, Value};
 
@@ -13,8 +14,9 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         Ok(None) => return no_db(job),
         Err(e) => return report(ctx, &e),
     };
-    let row = match reader.job(job) {
-        Ok(Some(row)) => row,
+    let read = match reader.job(job) {
+        Ok(Some(Read::Ok(read))) => *read,
+        Ok(Some(Read::Unreadable(u))) => return unreadable(ctx, &reader, &u),
         Ok(None) => return report(ctx, &StoreError::NoSuchJob(job)),
         Err(e) => return report(ctx, &e),
     };
@@ -22,8 +24,7 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         Ok(h) => h,
         Err(e) => return report(ctx, &e),
     };
-    let frozen = reader.frozen(&row.fingerprint);
-    let table = frozen.as_ref().ok().map(|f| &f.table);
+    let (row, table) = (&read.row, read.table.as_ref());
     let steps = Steps::new(table);
     let now = super::now();
 
@@ -34,10 +35,8 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         text::status(&row.job.status, &steps),
         row.version
     ));
-    if let Err(e) = &frozen {
-        say(&format!("（步驟表讀不回來，格子只印序號：{e}）"));
-    }
-    let name = table.map_or("讀不回來", |t| t.name.as_str());
+    // 做完、取消的工作讀的那一層不讀回步驟表。
+    let name = table.map_or("（工作已結束，不讀回）", |t| t.name.as_str());
     let mut head = vec![
         format!("專案 {}", row.project),
         format!("步驟表 {name}"),
@@ -97,6 +96,31 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         say(&format!("還沒按開始。要它動：{start}"));
     }
     0
+}
+
+/// 讀不出來的工作：印存著的那幾欄與原因，歷史讀得到就照印（格子只印序號）。結束碼 1。
+fn unreadable(ctx: &Ctx, reader: &Reader, u: &Unreadable) -> u8 {
+    say(&format!(
+        "工作 {}「{}」：讀不出來，去處存的是 {}（第 {} 版）",
+        u.id, u.title, u.place, u.version
+    ));
+    say(&format!("原因：{}", u.error));
+    say(&format!(
+        "專案 {} · 開於 {}",
+        u.project,
+        text::ago(super::now(), u.created_at)
+    ));
+    match reader.history(u.id) {
+        Ok(history) => {
+            let steps = Steps::new(None);
+            for h in &history {
+                let note = text::note(&h.note, &steps);
+                say(&format!("{:>4}  {}  {note}", h.seq, text::actor(&h.actor)));
+            }
+        }
+        Err(e) => return report(ctx, &e),
+    }
+    1
 }
 
 fn value(v: &Value) -> String {

@@ -12,7 +12,7 @@ use super::text::{self, Steps};
 use super::{Ctx, no_db, open_reader, report};
 use crate::cmd_table::say;
 use crate::store::writer::{Handle, Writer};
-use crate::store::{Actor, Applied, JobId, Move, MoveAct, Shelf, StoreError};
+use crate::store::{Actor, Applied, JobId, Move, MoveAct, Read, Shelf, StoreError};
 use foreman_core::place::Place;
 
 /// 用指令送一次移動或開始。`seen` 由呼叫的一方給：讀給人看的那一列，或這個指令上一筆自己寫完的結果。
@@ -30,13 +30,15 @@ pub fn start(ctx: &Ctx, job: JobId, seen: i64) -> u8 {
         Ok(None) => return no_db(job),
         Err(e) => return report(ctx, &e),
     };
-    let row = match reader.job(job) {
-        Ok(Some(row)) => row,
+    let read = match reader.job(job) {
+        Ok(Some(Read::Ok(read))) => *read,
+        // 讀不出來的工作送什麼都會被拒絕，先照實說原因，不搶鎖。
+        Ok(Some(Read::Unreadable(u))) => return report(ctx, &u.error),
         Ok(None) => return report(ctx, &StoreError::NoSuchJob(job)),
         Err(e) => return report(ctx, &e),
     };
-    let frozen = reader.frozen(&row.fingerprint).ok();
-    let steps = Steps::new(frozen.as_ref().map(|f| &f.table));
+    let row = read.row;
+    let steps = Steps::new(read.table.as_ref());
     if row.place == Place::ThisWeek && row.started {
         say(&format!(
             "沒有照做：工作 {job} 已經開始了（第 {} 版）",

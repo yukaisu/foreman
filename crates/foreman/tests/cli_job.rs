@@ -18,7 +18,7 @@ use foreman_core::place::Place;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use store_common::{clock, temp_dir};
+use store_common::{clock, readable, temp_dir};
 
 struct Out {
     code: Option<i32>,
@@ -186,7 +186,7 @@ fn start_moves_to_this_week_and_stops_at_the_first_gate_all_by_the_cli() {
 
         // 資料檔裡也是：本週、按過開始、歷史都記成 cli。
         let r = Reader::open(&p.db).unwrap();
-        let row = r.job(1).unwrap().unwrap();
+        let row = readable(r.job(1).unwrap().unwrap()).row;
         assert_eq!(
             (row.place, row.started, row.version),
             (Place::ThisWeek, true, 3)
@@ -249,7 +249,7 @@ fn start_with_an_old_version_is_stale_and_writes_nothing() {
         "{}",
         o.out
     );
-    let row = Reader::open(&p.db).unwrap().job(1).unwrap().unwrap();
+    let row = readable(Reader::open(&p.db).unwrap().job(1).unwrap().unwrap()).row;
     assert_eq!(
         (row.version, row.place, row.started),
         (2, Place::Later, false)
@@ -276,7 +276,7 @@ fn someone_writing_blocks_new_and_start_with_3_but_show_still_reads() {
     let o = p.run(&["job", "show", "1"]);
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     drop(w);
-    let row = Reader::open(&p.db).unwrap().job(1).unwrap().unwrap();
+    let row = readable(Reader::open(&p.db).unwrap().job(1).unwrap().unwrap()).row;
     assert_eq!(row.version, 1, "被擋下的 start 不能寫進去");
     assert!(Reader::open(&p.db).unwrap().job(2).unwrap().is_none());
 }
@@ -581,4 +581,35 @@ fn a_db_that_is_not_foremans_is_left_untouched() {
             "uv={uv}：旁邊多了檔（改成 WAL 才會有）"
         );
     }
+}
+
+/// 存壞的工作（狀態讀不回來）：show 印存著的欄位與原因、start 照實說原因，都回 1、什麼都不寫。
+#[test]
+fn a_job_whose_state_cannot_be_read_is_shown_with_the_reason() {
+    let p = site("unreadable");
+    p.new_demo("壞掉的", false);
+    // 繞過程式直接改壞；資料檔要求改 jobs 一定把版本號加一。
+    rusqlite::Connection::open(&p.db)
+        .unwrap()
+        .execute_batch(r#"UPDATE jobs SET state = '{"x":1}', version = version + 1 WHERE id = 1;"#)
+        .unwrap();
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    assert_eq!(
+        o.first(),
+        "工作 1「壞掉的」：讀不出來，去處存的是 undecided（第 2 版）"
+    );
+    assert!(o.out.contains("原因：工作 1 存的狀態讀不回來"), "{}", o.out);
+    let o = p.run(&["job", "start", "1", "--seen", "2"]);
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    assert!(
+        o.first().starts_with("沒有照做：工作 1 存的狀態讀不回來"),
+        "{}",
+        o.out
+    );
+    let conn = rusqlite::Connection::open(&p.db).unwrap();
+    let v: i64 = conn
+        .query_row("SELECT version FROM jobs WHERE id = 1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(v, 2, "被拒絕的 start 不能寫進去");
 }
