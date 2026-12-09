@@ -1230,6 +1230,30 @@ fn list_shows_every_job_one_line_each_even_an_unreadable_one() {
     assert!(lines[2].starts_with("   3  本週 · 走完了"), "{}", o.out);
 }
 
+/// 標題裡有換行：列表裡那件還是一行（換行換成空格）。
+#[test]
+fn list_keeps_a_title_with_newlines_on_one_line() {
+    let p = site("list-newline");
+    let o = p.run(&[
+        "job",
+        "new",
+        demo().to_str().unwrap(),
+        "--project",
+        "foreman",
+        "--title",
+        "兩行\r\n標題",
+        "--given",
+        "extra=false",
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let o = p.run(&["job", "list"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert_eq!(
+        o.out,
+        "   1  還沒決定哪週做 · 還沒開始 · foreman · 兩行  標題 · 第 1 版 · 剛剛\n"
+    );
+}
+
 #[test]
 fn list_still_reads_while_someone_is_writing() {
     let p = site("list-locked");

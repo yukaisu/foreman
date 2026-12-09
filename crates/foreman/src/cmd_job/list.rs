@@ -67,5 +67,8 @@ fn line(
     version: i64,
     ago: String,
 ) -> String {
+    // 標題、專案裡的換行換成空格：一件工作只佔一行。
+    let flat = |s: &str| s.replace(['\r', '\n'], " ");
+    let (project, title) = (flat(project), flat(title));
     format!("{id:>4}  {place} · {status} · {project} · {title} · 第 {version} 版 · {ago}")
 }
