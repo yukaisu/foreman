@@ -176,7 +176,7 @@ cargo run -q --locked -p foreman -- job new examples/tables/demo-gates.toml --pr
 
 所有工作的狀態存在一個 SQLite 檔。它的結構（有哪些表、哪些欄位）寫在 `crates/foreman/migrations/`，一個編號一個檔；程式開資料檔時會把還沒跑過的編號照順序跑完。已經合併的檔不能改，要改結構就加下一號：
 
-1. 在 `crates/foreman/migrations/` 加 `NNN_名字.sql`（NNN 接著現有的最大號，例如現在最大是 `007_drop_merge_stream.sql`，下一個就是 `008_…`），並在 `crates/foreman/src/store/schema.rs` 的 `MIGRATIONS` 照順序加一列。
+1. 在 `crates/foreman/migrations/` 加 `NNN_名字.sql`（NNN 接著現有的最大號，例如現在最大是 `008_children.sql`，下一個就是 `009_…`），並在 `crates/foreman/src/store/schema.rs` 的 `MIGRATIONS` 照順序加一列。
 2. 產一份這一版的樣本資料：
 
    ```
@@ -191,7 +191,7 @@ cargo run -q --locked -p foreman -- job new examples/tables/demo-gates.toml --pr
 
 整個 repo 只有 `crates/foreman/src/store/writer.rs` 會開可以寫的連線，寫入的指令只在它和 `store/apply.rs` 兩個檔，其他地方都用只能讀的方式開；`store_single_writer` 這支測試守著。
 
-版本號什麼時候加一：`jobs` 那一列每改一次加 1，一件事連走幾格只加一次。不該讓版本號動的資料（工人還活著、要做的事做完的時間、使用者看過沒）放別張表，不寫進 `jobs`。資料檔自己擋：改 `jobs` 卻沒把版本號剛好加 1 的指令會被拒絕。之後的改版檔要補舊資料、會改到 `jobs` 時，同一句加 `version = version + 1`；要整張重建 `jobs`，在同一個檔把 `jobs_write_bumps_version`、`jobs_place_rules_update`、`jobs_place_rules_insert`、`jobs_drop_rules_update`、`jobs_drop_rules_insert` 五個觸發器建回來，漏了 `store_apply`、`store_place`、`store_drop` 的測試會紅。
+版本號什麼時候加一：`jobs` 那一列每改一次加 1，一件事連走幾格只加一次。不該讓版本號動的資料（工人還活著、要做的事做完的時間、使用者看過沒）放別張表，不寫進 `jobs`。資料檔自己擋：改 `jobs` 卻沒把版本號剛好加 1 的指令會被拒絕。之後的改版檔要補舊資料、會改到 `jobs` 時，同一句加 `version = version + 1`；要整張重建 `jobs`，在同一個檔把 `jobs_write_bumps_version`、`jobs_place_rules_update`、`jobs_place_rules_insert`、`jobs_drop_rules_update`、`jobs_drop_rules_insert`、`jobs_child_rules_update`、`jobs_child_rules_insert` 七個觸發器與 `jobs_by_status`、`jobs_by_project`、`jobs_child_once` 三個索引建回來。漏了觸發器 `store_apply`、`store_place`、`store_drop`、`store_children_schema` 的測試會紅；這份清單跟資料檔裡真的有的對不上，`store_children_schema` 也會紅。
 
 去處與按過開始：每件工作在 `jobs` 上有 `place`（去處：還沒決定、以後、本週、暫停、做完、放棄）、`place_since`（什麼時候換到這個去處）、`started`（這次進本週後按過〔開始〕沒有）。只有放在本週、而且按過開始的工作才會往下走（判斷寫在 `foreman-core` 的 `place::may_go`，派工、巡查也問它）。改去處、按開始走 `Handle::move_job`；外面直接送開始、下一格、停下一律不收。移出本週時在跑的 AI 會被叫停，狀態記成 `halted`，拉回本週再按開始從那一格重做。被取消的工作去處一律是放棄。去處、按過開始、狀態三樣對不上（例如 AI 在跑卻不在本週）的寫入，資料檔自己擋。
 
@@ -308,7 +308,7 @@ journalctl --user -u foreman-demo-j7-r3.service --no-pager
 
 - 叫 AI 做某一格、叫停：交給做工人的那一塊，它回「做完了」才標做完，「還不行」留著下一輪再交。
 - 叫程式做某一格：巡查自己做，結果送回資料檔。
-- 開子工作：還不領。
+- 開子工作：照清單整批開，見下面「開子工作」。
 - 領之前先比執行編號：工作之後被取消、或那一格換了新的執行編號，舊的那筆不做、直接標做完（叫停例外，照做）。
 - 讀不回來的工作每一輪都跳過，不送任何事。
 
@@ -322,12 +322,12 @@ cargo test --locked -p foreman --test engine_crash -- --nocapture
 
 最後兩行應該是 `砍在交界：3 種交界，各從第 1 次砍到最後一次（9、9、15 次），真的砍到 33 輪` 與 `每一輪：3 件工作都走到做完；…`，接著 `test result: ok.`。
 
-每個對外動作查不查得到做過沒，照下表。「查得到」的被砍重來先查，做過就不做；「重做無妨」的直接再做一次。除了 `fake-external`，其他動作（含 `fake-facts`）還沒有程式，這張表是寫它們時的規格：
+每個對外動作查不查得到做過沒，照下表。「查得到」的被砍重來先查，做過就不做；「重做無妨」的直接再做一次。除了 `fake-external`、`fake-facts`，其他動作還沒有程式，這張表是寫它們時的規格：
 
 | 動作 | 做什麼 | 被砍重來怎麼辦 |
 |---|---|---|
 | `fake-external` | 假的對外動作，只在測試用，寫流水帳 | 查得到：流水帳有這把鑰匙就不做 |
-| `fake-facts` | 假的，交回寫死的資料 | 重做無妨：不碰外面 |
+| `fake-facts` | 假的，只在測試用，交回格子 `script` 指的 JSON 小檔裡寫的資料與子工作清單（`{"facts": {…}, "children": [{"table", "title", "facts"}]}`，兩個鍵都可以省略，沒寫 `script` 等於 `{}`） | 重做無妨：不碰外面 |
 | `open-workspace` | 開工作資料夾與分支 | 查得到：在就沿用 |
 | `run-checks`、`wait-ci`、`collect-changes` | 跑檢查、等自動檢查、取回 AI 的改動 | 重做無妨：只讀，或只寫本機 |
 | `push-branch` | 推分支 | 查得到：遠端已經是這一版就不推 |
@@ -338,6 +338,24 @@ cargo test --locked -p foreman --test engine_crash -- --nocapture
 | （還沒有）推播通知 | 送到手機，讀不回來 | 查不到：寧可多發還是寧可少發，寫推播的那一次先問清楚再寫 |
 
 程式的動作名單（`crates/foreman-core/src/actions.rs` 的 `ACTIONS`）加了動作、這張表沒寫，`readme_actions` 這支測試會紅。加一個會碰外面的動作，也要在 `engine_crash` 的表加一格用它，讓它也在每種交界被砍過一遍。
+
+### 開子工作
+
+大工作走到開子工作那一格時，巡查照前一格交回的清單開子工作。清單每件寫表名、標題、開工作時給的資料；表名 `code-change` 就讀放表資料夾裡的 `code-change.toml`（巡查啟動時給的資料夾），在開的那一刻凍結。
+
+- 表名只收小寫英文、數字、`-`，而且要跟表裡寫的 `name` 一樣；資料夾裡指到外面的連結不讀。清單可能是 AI 寫的，不讓它指到資料夾外面的檔。
+- 一批在同一筆寫入裡全部開好，連「開子工作」那筆標做完：在任何一刻被砍掉，子工作要嘛一件都沒有、要嘛全部都在。子工作跟大工作同一個專案、主線，放本週、算按過開始，開出來就走。
+- 有一件開不成（表找不到、表有錯、給的資料不對、標題空白），一件都不開，大工作停下等你，原因寫第幾件哪裡不對。修好表按再試會重新讀表再開；清單本身寫錯修不好，只能放棄重開。
+- 子工作都結束（做完或取消）後巡查推大工作往下走；有取消的就停下等你，按核准才走。
+- 大工作放棄時，巡查先放棄它開的、還沒結束的子工作（原因「跟著父工作 N 放棄」），孫工作下一輪跟著放。
+- 大工作移出本週：子工作照跑，大工作不往下走；整批還沒開的先不開。拉回本週按開始才接著。
+- 退回後再進開子工作那一格，照清單再開一批新的；上一批一定都結束了，不會兩批同時在跑（資料檔自己擋）。
+
+```
+cargo test --locked -p foreman --test engine_children -- --nocapture
+```
+
+應該看到 `第 2 輪：工作 1 開出 3 件子工作（本週、按過開始）：…`、`第 4 輪：子工作都做完了，工作 1 往下走`，以及 `砍在開子工作的交界：2 種交界（…），各從第 1 次砍到最後一次（3、3 次），共 6 輪`，接著 `test result: ok.`。
 
 ## 控制程式行數
 

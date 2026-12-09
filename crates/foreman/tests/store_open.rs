@@ -331,9 +331,26 @@ fn a_half_written_parent_is_unreadable_not_no_parent() {
         writer
     });
     let conn = Connection::open(&db).unwrap();
+    // 子工作批次兩欄的壞法資料檔自己擋（008 的觸發器與 CHECK）；程式換版少認一種時舊資料會長這樣，先關掉。
+    conn.execute("DROP TRIGGER jobs_child_rules_update", [])
+        .unwrap();
+    conn.pragma_update(None, "ignore_check_constraints", "ON")
+        .unwrap();
     for (set, what) in [
         ("parent_job = 1, parent_step = NULL", "只有一邊有值"),
         ("parent_job = 1, parent_step = -1", "格子序號是負的"),
+        (
+            "parent_job = 1, parent_step = 0, parent_run = 3, parent_index = NULL",
+            "批次只有一邊有值",
+        ),
+        (
+            "parent_job = 1, parent_step = 0, parent_run = -1, parent_index = 0",
+            "批次的執行編號是負的",
+        ),
+        (
+            "parent_job = NULL, parent_step = NULL, parent_run = 3, parent_index = 0",
+            "有批次卻沒有父工作",
+        ),
     ] {
         // 改工作那一列要同一句把版本號加一，不然資料檔自己就擋了。
         conn.execute(
@@ -357,12 +374,14 @@ fn a_half_written_parent_is_unreadable_not_no_parent() {
         readable(all[0].clone());
     }
     conn.execute(
-        "UPDATE jobs SET parent_job = 1, parent_step = 0, version = version + 1 WHERE id = 2",
+        "UPDATE jobs SET parent_job = 1, parent_step = 0, parent_run = 3, parent_index = 0, \
+         version = version + 1 WHERE id = 2",
         [],
     )
     .unwrap();
     let row = readable(Reader::open(&db).unwrap().job(2).unwrap().unwrap()).row;
     assert_eq!(row.parent, Some((1, 0)), "對照組讀不回來，上面沒驗到東西");
+    assert_eq!(row.batch, Some((3, 0)), "對照組的批次讀不回來");
 }
 
 /// 路徑打錯指到別支程式的 SQLite 檔：寫入那一支不開、不設 WAL、不升級，讀的那一支也不讀，檔原封不動。

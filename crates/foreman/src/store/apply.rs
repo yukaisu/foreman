@@ -30,6 +30,10 @@
 //!   收尾舊的那一列（`closing`）。凡是呼叫 `decide` 而且舊狀態可能是在跑、等子工作的地方都要算收尾：
 //!   現在是 `walk` 與 `plan_move` 移出本週那處；連走的 `walk_on` 只從該走下一格走，不會收尾。
 //!   收尾改到 0 列不算錯：升級補列之前就結束的舊工作、有人手改過資料檔都會這樣。
+//! - 等子工作：`walk` 裡三個擋，跟寫入同一筆交易。(1) 這一批還有沒結束的子工作，不收「子工作都結束了」；
+//!   (2) 這一批已經開出子工作，不收「沒做完」（按再試會照同一份清單再開一批，跟還在跑的舊批同時跑）；
+//!   (3) 不能往下走（不在本週或沒按過開始）時不收「子工作都結束了」。所以不會兩批同時在跑。
+//!   三個各有一支拿掉會紅的測試（`tests/store_place.rs`、`tests/engine_children.rs`）。
 
 use super::{
     Act, Actor, Applied, BLANK, By, Edit, EditAct, EffectId, JobId, Millis, Move, MoveAct,
@@ -297,6 +301,19 @@ fn walk(
     let (table, job) = thaw(tx, row)?;
     let go = place::may_go(row.place, row.started);
     let d = decide::decide(&table, &job, event).map_err(StoreError::Refused)?;
+    // 等子工作時的三個擋，跟寫入同一筆交易（見檔頭「等子工作」）。
+    if let Status::WaitingChildren { run, .. } = job.status {
+        let not_now = Err(StoreError::Refused(Refusal::NotNow));
+        match event {
+            // 擋 3：不能往下走時不收（開子工作是最後一格時，收下就會在本週外直接變成做完）。
+            Event::ChildrenDone { .. } if !go => return not_now,
+            // 擋 1：這一批還有沒結束的不收。不要求件數 > 0：沒開過子工作的（測試直接送）照收。
+            Event::ChildrenDone { .. } if batch(tx, row.id, run, true)? > 0 => return not_now,
+            // 擋 2：這一批開出來之後不收沒做完（按再試會照同一份清單再開一批，跟舊批同時跑）。
+            Event::Broken { .. } if batch(tx, row.id, run, false)? > 0 => return not_now,
+            _ => {}
+        }
+    }
     let close = closing(&job.status, event, &d)?;
     // 不能往下走時，會讓 AI 開始做的結果不收（重試這類分支不經過該走下一格，連走的 go 擋不到）。
     let starts_work = |e: &Effect| matches!(e, Effect::Run { .. } | Effect::OpenChildren { .. });
@@ -304,6 +321,18 @@ fn walk(
         return Err(StoreError::Refused(Refusal::NotNow));
     }
     Ok((walk_on(&table, d, go)?, close))
+}
+
+/// 工作 `job` 第 `run` 次執行開的子工作有幾件；`open` 只數還沒結束的（條件跟讀的那邊同一句）。
+fn batch(tx: &Transaction, job: JobId, run: u64, open: bool) -> Result<i64, StoreError> {
+    let only_open = if open {
+        format!(" AND {}", super::read::child_open("status"))
+    } else {
+        String::new()
+    };
+    let sql =
+        format!("SELECT count(*) FROM jobs WHERE parent_job = ?1 AND parent_run = ?2{only_open}");
+    Ok(tx.query_row(&sql, params![job, sql_int(run)?], |r| r.get(0))?)
 }
 
 /// 這件事被收下後，舊的那一次執行怎麼收尾。舊狀態不是在跑、等子工作就沒有要收的。
@@ -674,11 +703,7 @@ pub(super) fn sql_int<T: TryInto<i64> + Copy + std::fmt::Display>(n: T) -> Resul
 }
 
 /// 標一筆要做的事做完。只改 effects：jobs 不動，版本號不加。已經標過的不改時間、照樣回 Ok。
-pub(super) fn mark_done(
-    conn: &mut Connection,
-    now: Millis,
-    id: EffectId,
-) -> Result<(), StoreError> {
+pub(super) fn mark_done(conn: &Connection, now: Millis, id: EffectId) -> Result<(), StoreError> {
     let n = conn.execute(
         "UPDATE effects SET done_at = coalesce(done_at, ?1) WHERE id = ?2",
         params![now, id],

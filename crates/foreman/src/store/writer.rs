@@ -18,14 +18,15 @@
 
 use super::schema::{self, MIGRATIONS};
 use super::{
-    Act, Applied, Changed, EditAct, EffectId, JobId, Ledger, LedgerAct, Millis, MoveAct, NewJob,
-    Opening, StoreError, Words, apply,
+    Act, Applied, By, Changed, EditAct, EffectId, JobId, Ledger, LedgerAct, Millis, MoveAct,
+    NewJob, OpenChildren, Opened, Opening, StoreError, Words, apply,
 };
-use foreman_core::decide::{self, Event, Refusal, Status};
-use foreman_core::place::Place;
-use foreman_core::snapshot;
-use rusqlite::{Connection, TransactionBehavior, params};
-use std::collections::BTreeSet;
+use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
+use foreman_core::place::{self, Place};
+use foreman_core::snapshot::{self, Snapshot};
+use foreman_core::table::Value;
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -37,6 +38,7 @@ pub type Clock = Box<dyn Fn() -> Millis + Send>;
 
 enum Request {
     OpenJob(Box<NewJob>, SyncSender<Result<JobId, StoreError>>),
+    OpenChildren(Box<OpenChildren>, SyncSender<Result<Opened, StoreError>>),
     Apply(Box<Act>, SyncSender<Result<Applied, StoreError>>),
     Move(Box<MoveAct>, SyncSender<Result<Applied, StoreError>>),
     Edit(Box<EditAct>, SyncSender<Result<Applied, StoreError>>),
@@ -169,6 +171,16 @@ impl Handle {
         answer.recv().map_err(|_| StoreError::Closed)?
     }
 
+    /// 開一批子工作（大工作走到開子工作那一格時，巡查送）。見 `open_children` 的說明；
+    /// 開好了每件發一則「資料變了」（版本 1），大工作沒變、不發。
+    pub fn open_children(&self, req: OpenChildren) -> Result<Opened, StoreError> {
+        let (reply, answer) = mpsc::sync_channel(1);
+        self.tx
+            .send(Request::OpenChildren(Box::new(req), reply))
+            .map_err(|_| StoreError::Closed)?;
+        answer.recv().map_err(|_| StoreError::Closed)?
+    }
+
     /// 這件工作發生了一件事：照凍結的表算、連走到要等外面、一次寫進去。人按的帶他看到的版本號，
     /// 對不上回 `Stale`；照表不收回 `Refused`。被拒絕時什麼都沒寫、不發通知。
     pub fn apply(&self, act: Act) -> Result<Applied, StoreError> {
@@ -242,6 +254,19 @@ fn serve(mut conn: Connection, lock: File, clock: Clock, rx: Receiver<Request>) 
                 }
                 let _ = reply.send(result);
             }
+            Request::OpenChildren(req, reply) => {
+                let result = open_children(&mut conn, clock(), &req);
+                if let Ok(Opened::Opened(ids)) = &result {
+                    for job in ids {
+                        let changed = Changed {
+                            job: *job,
+                            version: 1,
+                        };
+                        subscribers.retain(|s| s.send(changed).is_ok());
+                    }
+                }
+                let _ = reply.send(result);
+            }
             Request::Apply(act, reply) => {
                 let result = apply::apply(&mut conn, clock(), &act);
                 notify(&mut subscribers, act.job, &result);
@@ -259,7 +284,7 @@ fn serve(mut conn: Connection, lock: File, clock: Clock, rx: Receiver<Request>) 
             }
             // 記帳，不叫 notify：工作沒變。
             Request::MarkDone(id, reply) => {
-                let _ = reply.send(apply::mark_done(&mut conn, clock(), id));
+                let _ = reply.send(apply::mark_done(&conn, clock(), id));
             }
             Request::Ledger(act, reply) => {
                 let _ = reply.send(ledger(&conn, clock(), &act));
@@ -341,27 +366,7 @@ fn insert_job(conn: &mut Connection, now: Millis, new: &NewJob) -> Result<JobId,
     if new.project.trim().is_empty() {
         return Err(StoreError::EmptyProject);
     }
-    // 不信送要求的人凍結得對：內容跟指紋要對得上、表要過得了現在的查表。
-    let frozen = snapshot::thaw(&new.snapshot.fingerprint, new.snapshot.body.as_bytes())
-        .map_err(StoreError::BadSnapshot)?;
-    let job = decide::new_job(&frozen.table, new.given.clone()).map_err(|r| match r {
-        Refusal::BadGiven { detail } => StoreError::BadGiven(detail),
-        // new_job 現在只回 BadGiven；其他的是表跟工作對不上，不當成「給的資料不對」。
-        other => StoreError::Db(format!("開工作時表跟工作對不上：{other:?}")),
-    })?;
-    // 明說要做的：同一筆寫入裡送開始並連走（跟按〔開始〕同一段），歷史與要做的事一起寫。
-    let (job, notes, effects, place, started) = match new.opening {
-        Opening::Undecided => (job, Vec::new(), Vec::new(), Place::Undecided, false),
-        Opening::StartNow => {
-            let d =
-                decide::decide(&frozen.table, &job, &Event::Start).map_err(StoreError::Refused)?;
-            let d = apply::walk_on(&frozen.table, d, true)?;
-            (d.job, d.notes, d.effects, Place::ThisWeek, true)
-        }
-    };
-    let waiting_since = matches!(job.status, Status::WaitingYou { .. }).then_some(now);
-    let state = serde_json::to_string(&job).map_err(apply::json_error)?;
-
+    let prepared = prepare_job(now, &new.snapshot, &new.given, new.opening)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let after: BTreeSet<JobId> = new.after.iter().copied().collect();
     for id in &after {
@@ -372,36 +377,17 @@ fn insert_job(conn: &mut Connection, now: Millis, new: &NewJob) -> Result<JobId,
             return Err(StoreError::NoSuchJob(*id));
         }
     }
-    tx.execute(
-        "INSERT OR IGNORE INTO snapshots (fingerprint, body, created_at) VALUES (?1, ?2, ?3)",
-        params![new.snapshot.fingerprint, new.snapshot.body.as_bytes(), now],
-    )?;
-    tx.execute(
-        "INSERT INTO jobs (version, project, title, fingerprint, state, not_before, moved_from, \
-         waiting_since, place, place_since, started, created_at, updated_at, stream) \
-         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?9, ?9, ?11)",
-        params![
-            new.project,
-            new.title,
-            new.snapshot.fingerprint,
-            state,
-            new.not_before,
-            new.moved_from.as_ref().map(Words::as_str),
-            waiting_since,
-            place.as_str(),
-            now,
-            started,
-            new.stream.as_ref().map(Words::as_str)
-        ],
-    )?;
-    let id = tx.last_insert_rowid();
-    // 新工作沒有舊的執行要收尾。
-    let trail = apply::Trail {
-        notes: &notes,
-        effects: &effects,
-        close: None,
+    let fields = JobFields {
+        project: &new.project,
+        title: &new.title,
+        snapshot: &new.snapshot,
+        not_before: new.not_before,
+        moved_from: new.moved_from.as_ref().map(Words::as_str),
+        stream: new.stream.as_ref().map(Words::as_str),
+        parent: None,
+        by: new.by,
     };
-    apply::record(&tx, id, 1, now, new.by, &trail)?;
+    let id = write_job(&tx, now, &fields, &prepared)?;
     for waits_for in &after {
         tx.execute(
             "INSERT INTO job_waits (job_id, waits_for) VALUES (?1, ?2)",
@@ -410,4 +396,210 @@ fn insert_job(conn: &mut Connection, now: Millis, new: &NewJob) -> Result<JobId,
     }
     tx.commit()?;
     Ok(id)
+}
+
+/// 算好、還沒寫的一件新工作：狀態、去處、歷史、要做的事。
+struct Prepared {
+    state: String,
+    waiting_since: Option<Millis>,
+    place: Place,
+    started: bool,
+    notes: Vec<Note>,
+    effects: Vec<Effect>,
+}
+
+/// 開工作要算的：驗凍結、驗給的資料、明說要做的連走。只算不寫，開工作與開子工作共用。
+fn prepare_job(
+    now: Millis,
+    snap: &Snapshot,
+    given: &BTreeMap<String, Value>,
+    opening: Opening,
+) -> Result<Prepared, StoreError> {
+    // 不信送要求的人凍結得對：內容跟指紋要對得上、表要過得了現在的查表。
+    let frozen =
+        snapshot::thaw(&snap.fingerprint, snap.body.as_bytes()).map_err(StoreError::BadSnapshot)?;
+    let job = decide::new_job(&frozen.table, given.clone()).map_err(|r| match r {
+        Refusal::BadGiven { detail } => StoreError::BadGiven(detail),
+        // new_job 現在只回 BadGiven；其他的是表跟工作對不上，不當成「給的資料不對」。
+        other => StoreError::Db(format!("開工作時表跟工作對不上：{other:?}")),
+    })?;
+    // 明說要做的：同一筆寫入裡送開始並連走（跟按〔開始〕同一段），歷史與要做的事一起寫。
+    let (job, notes, effects, place, started) = match opening {
+        Opening::Undecided => (job, Vec::new(), Vec::new(), Place::Undecided, false),
+        Opening::StartNow => {
+            let d =
+                decide::decide(&frozen.table, &job, &Event::Start).map_err(StoreError::Refused)?;
+            let d = apply::walk_on(&frozen.table, d, true)?;
+            (d.job, d.notes, d.effects, Place::ThisWeek, true)
+        }
+    };
+    let waiting_since = matches!(job.status, Status::WaitingYou { .. }).then_some(now);
+    let state = serde_json::to_string(&job).map_err(apply::json_error)?;
+    Ok(Prepared {
+        state,
+        waiting_since,
+        place,
+        started,
+        notes,
+        effects,
+    })
+}
+
+/// 寫進 `jobs` 那一列、不是算出來的欄位。
+struct JobFields<'a> {
+    project: &'a str,
+    title: &'a str,
+    snapshot: &'a Snapshot,
+    not_before: Option<Millis>,
+    moved_from: Option<&'a str>,
+    stream: Option<&'a str>,
+    parent: Option<Parent>,
+    /// 誰開的：開工作那次寫入的歷史記成他。
+    by: By,
+}
+
+/// 子工作記的父工作：哪件、第幾格、哪一次執行、清單第幾件。
+struct Parent {
+    job: JobId,
+    step: usize,
+    run: u64,
+    index: usize,
+}
+
+/// 把一件新工作寫進交易：凍結內容、工作那一列、歷史、要做的事、每次執行。回新工作的編號。
+fn write_job(
+    tx: &Transaction,
+    now: Millis,
+    f: &JobFields,
+    p: &Prepared,
+) -> Result<JobId, StoreError> {
+    tx.execute(
+        "INSERT OR IGNORE INTO snapshots (fingerprint, body, created_at) VALUES (?1, ?2, ?3)",
+        params![f.snapshot.fingerprint, f.snapshot.body.as_bytes(), now],
+    )?;
+    let (parent_job, parent_step, parent_run, parent_index) = match &f.parent {
+        None => (None, None, None, None),
+        Some(x) => (
+            Some(x.job),
+            Some(apply::sql_int(x.step)?),
+            Some(apply::sql_int(x.run)?),
+            Some(apply::sql_int(x.index)?),
+        ),
+    };
+    tx.execute(
+        "INSERT INTO jobs (version, project, title, fingerprint, state, not_before, moved_from, \
+         waiting_since, place, place_since, started, created_at, updated_at, stream, \
+         parent_job, parent_step, parent_run, parent_index) \
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?9, ?9, ?11, ?12, ?13, ?14, ?15)",
+        params![
+            f.project,
+            f.title,
+            f.snapshot.fingerprint,
+            p.state,
+            f.not_before,
+            f.moved_from,
+            p.waiting_since,
+            p.place.as_str(),
+            now,
+            p.started,
+            f.stream,
+            parent_job,
+            parent_step,
+            parent_run,
+            parent_index
+        ],
+    )?;
+    let id = tx.last_insert_rowid();
+    // 新工作沒有舊的執行要收尾。
+    let trail = apply::Trail {
+        notes: &p.notes,
+        effects: &p.effects,
+        close: None,
+    };
+    apply::record(tx, id, 1, now, f.by, &trail)?;
+    Ok(id)
+}
+
+/// 開一批子工作，連「開子工作」那筆標做完，同一筆寫入：被砍在任何一刻，子工作要嘛一件都沒有、要嘛全部都在。
+/// 照順序：
+/// 1. 大工作要停在等這一次執行的子工作；不是回 `Refused`（換了編號 `StaleRun`、結束了 `Finished`）。
+///    不能往下走（不在本週或沒按過開始）回 `NotNow`，什麼都不寫：移出本週不換編號，比編號擋不到。
+/// 2. 這一批已經開過（同一件、同一次執行已有子工作）：只標那筆做完、回 `Already`。
+///    拿掉這一步，第二次開會撞唯一索引回 `Db`（`tests/engine_children.rs` 的「同一筆開兩次」紅）。
+/// 3. 每件照開工作同一套算（驗凍結、驗給的資料、開始並連走），去處本週、算按過開始，專案、主線取大工作的。
+///    第 i 件給的資料不對回 `BadGiven("第 i 件：…")`，整筆丟掉。
+fn open_children(
+    conn: &mut Connection,
+    now: Millis,
+    req: &OpenChildren,
+) -> Result<Opened, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let parent: Option<(String, Option<String>, String, String, i64)> = tx
+        .query_row(
+            "SELECT project, stream, state, place, started FROM jobs WHERE id = ?1",
+            [req.parent],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()?;
+    let (project, stream, state, place, started) =
+        parent.ok_or(StoreError::NoSuchJob(req.parent))?;
+    let job: Job = serde_json::from_str(&state).map_err(|e| StoreError::BadState {
+        job: req.parent,
+        detail: e.to_string(),
+    })?;
+    let step = match job.status {
+        Status::WaitingChildren { step, run } if run == req.run => step,
+        Status::Done | Status::Cancelled => return Err(StoreError::Refused(Refusal::Finished)),
+        ref other => {
+            return Err(StoreError::Refused(match other.run() {
+                Some(current) => Refusal::StaleRun {
+                    current,
+                    got: req.run,
+                },
+                None => Refusal::NotNow,
+            }));
+        }
+    };
+    if !place::may_go(apply::parse_place(&place)?, started == 1) {
+        return Ok(Opened::NotNow);
+    }
+    let opened: i64 = tx.query_row(
+        "SELECT count(*) FROM jobs WHERE parent_job = ?1 AND parent_run = ?2",
+        params![req.parent, apply::sql_int(req.run)?],
+        |r| r.get(0),
+    )?;
+    if opened > 0 {
+        apply::mark_done(&tx, now, req.effect)?;
+        tx.commit()?;
+        return Ok(Opened::Already);
+    }
+    let mut ids = Vec::with_capacity(req.children.len());
+    for (index, child) in req.children.iter().enumerate() {
+        let nth = |e: StoreError| match e {
+            StoreError::BadGiven(d) => StoreError::BadGiven(format!("第 {} 件：{d}", index + 1)),
+            other => other,
+        };
+        let prepared =
+            prepare_job(now, &child.snapshot, &child.given, Opening::StartNow).map_err(nth)?;
+        let fields = JobFields {
+            project: &project,
+            title: child.title.as_str(),
+            snapshot: &child.snapshot,
+            not_before: None,
+            moved_from: None,
+            stream: stream.as_deref(),
+            parent: Some(Parent {
+                job: req.parent,
+                step,
+                run: req.run,
+                index,
+            }),
+            // 子工作是巡查開的。
+            by: By::Program,
+        };
+        ids.push(write_job(&tx, now, &fields, &prepared)?);
+    }
+    apply::mark_done(&tx, now, req.effect)?;
+    tx.commit()?;
+    Ok(Opened::Opened(ids))
 }

@@ -10,9 +10,9 @@
 //!    接著沒做完再試（換了執行編號、同一次進來），流水帳不多一行。鑰匙少了第幾次 → (a) 紅；
 //!    改用執行編號 → (b) 紅。
 //! 7. 重送結果不會變的錯「放著」：只記一次錯，之後每輪跳過、不標做完。
-//! 8. 開子工作那筆這一關不領，但工作放棄之後比過執行編號就標做完。
+//! 8. 開子工作那筆：大工作不在本週時留著不領；大工作放棄之後比過執行編號就標做完。
 //!
-//! 保護不到：在每種交界砍掉重開（`engine_crash.rs`）；開子工作那筆真的去開子工作（這一關不領）。
+//! 保護不到：在每種交界砍掉重開（`engine_crash.rs`）；開子工作那筆真的去開子工作（`engine_children.rs`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod engine_common;
@@ -20,17 +20,19 @@ mod store_common;
 
 use engine_common::{
     AI1, MERGE1, PROG_GATE, PROG2, ScriptHand, at, key_counts, log_keys, log_path, open_effects,
-    say, settle, started, status,
+    say, settle, started, status, tables_dir,
 };
 use foreman::engine::outside::{AppendLog, Outside};
 use foreman::engine::{Dispatch, Engine, NoHand};
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
-use foreman::store::{Actor, JobId};
+use foreman::store::{Actor, JobId, Move, Shelf};
 use foreman_core::decide::{Event, Status, Why};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
-use store_common::{child, drop_job, passed, send, started_walk_job, temp_dir, ticking_clock};
+use store_common::{
+    child, drop_job, move_to, passed, send, started_walk_job, temp_dir, ticking_clock,
+};
 
 const P: Actor = Actor::Program;
 
@@ -46,6 +48,7 @@ fn engine(db: &Path, h: &Handle, hand: ScriptHand) -> Engine<Handle, ScriptHand,
         Reader::open(db).unwrap(),
         hand,
         AppendLog::new(log_path(db)),
+        tables_dir(db),
     )
 }
 
@@ -126,6 +129,7 @@ fn without_hand_the_ai_effect_stays() {
         Reader::open(&db).unwrap(),
         NoHand,
         AppendLog::new(log_path(&db)),
+        tables_dir(&db),
     );
     for round in 0..3 {
         assert_eq!(e.tick(at(round)).unwrap().not_yet, 1);
@@ -305,8 +309,9 @@ fn open_children_of_a_dropped_job_is_cleared() {
         matches!(status(&db, job), Status::WaitingChildren { .. }),
         "走到開子工作那格"
     );
+    move_to(&h, job, Move::To(Shelf::Later), P).unwrap();
     let mut e = engine(&db, &h, ScriptHand::default());
-    assert_eq!(e.tick(at(0)).unwrap().not_yet, 1, "還在等子工作時留著");
+    assert_eq!(e.tick(at(0)).unwrap().not_yet, 1, "大工作不在本週時留著");
 
     drop_job(&h, job, "不做了", P).unwrap();
     let r = e.tick(at(1)).unwrap();
