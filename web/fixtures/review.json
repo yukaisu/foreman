@@ -1,0 +1,112 @@
+{
+  "format": 1,
+  "scenario": "review",
+  "about": "回顧中：做完兩件、沒做完三件還沒選去處，一件討論線在等你看初步看法，一件上週收工後已進做完",
+  "now": 1796781600000,
+  "transport": "up",
+  "snapshot": {
+    "format": 1,
+    "at": 1796781600000,
+    "boot": "b-20261209-0712",
+    "paired": true,
+    "buttons_open": true,
+    "buttons_off_raw": null,
+    "mode": "review",
+    "last_seen_all_at": 1796731200000,
+    "buttons": {"B01": {"can": true}, "B08": {"can": true}, "B45": {"can": false, "why": "needs_pick"}, "B46": {"can": true}},
+    "jobs": [
+      {
+        "id": 460, "version": 6, "changed_at": 1796763600000,
+        "title": "要不要改用新的搜尋引擎", "project": "foreman", "stream": "找書", "moved_from": null,
+        "kind": "topic", "parent": null, "children": null, "created_at": 1796263200000,
+        "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
+        "you": {"kind": "first_take", "blocks_ai": true, "since": 1796763600000, "asks": "初步看法：先不換，現在的搜尋夠快，換的好處是錯字容錯", "other": null, "more": [], "detail": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": 1796763600000, "doing": null},
+        "snooze": null, "progress": {"track": "topic", "at": 1}, "pr": null,
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "intended": null, "delivered": null,
+        "dropped_reason": null, "seen_at": null,
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B19": {"can": true, "check": {"take": "4be0a7d1"}}, "B20": {"can": true}, "B44": {"can": true}}
+      },
+      {
+        "id": 418, "version": 12, "changed_at": 1796780100000,
+        "title": "書目頁的作者連結改成可點", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
+        "place": "this_week", "place_since": 1796608800000, "state": "working",
+        "you": null,
+        "waits_for": null, "ai": {"running": true, "last_output_at": 1796781420000, "doing": "正在補作者頁的測試，剩兩個案例"},
+        "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
+        "grants": {"plan": true, "merge": false, "children_plan": null, "children_merge": null},
+        "intended": null, "delivered": null,
+        "dropped_reason": null, "seen_at": null,
+        "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B44": {"can": true}}
+      },
+      {
+        "id": 421, "version": 2, "changed_at": 1796709600000,
+        "title": "首頁載入時間量一次", "project": "foreman", "stream": "工具與流程", "moved_from": null,
+        "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
+        "place": "this_week", "place_since": 1796709600000, "state": "not_started",
+        "you": null,
+        "waits_for": null, "ai": {"running": false, "last_output_at": null, "doing": null},
+        "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null,
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "intended": null, "delivered": null,
+        "dropped_reason": null, "seen_at": null,
+        "buttons": {"B10": {"can": true}, "B33": {"can": true}, "B36": {"can": true}, "B44": {"can": true}}
+      },
+      {
+        "id": 422, "version": 3, "changed_at": 1796770800000,
+        "title": "搜尋頁加上庫存篩選", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
+        "place": "this_week", "place_since": 1796608800000, "state": "waiting",
+        "you": null,
+        "waits_for": {"jobs": [{"id": 418, "title": "書目頁的作者連結改成可點"}], "until": null}, "ai": {"running": false, "last_output_at": null, "doing": null},
+        "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null,
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "intended": null, "delivered": null,
+        "dropped_reason": null, "seen_at": null,
+        "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B44": {"can": true}}
+      },
+      {
+        "id": 405, "version": 15, "changed_at": 1796688000000,
+        "title": "書目頁圖片延遲載入", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "kind": "work", "parent": null, "children": null, "created_at": 1796004000000,
+        "place": "this_week", "place_since": 1796349600000, "state": "finished",
+        "you": null,
+        "waits_for": null, "ai": {"running": false, "last_output_at": 1796688000000, "doing": null},
+        "snooze": null, "progress": {"track": "work", "at": 4}, "pr": {"number": 231, "state": "merged"},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "intended": "書目頁的圖片捲到才載入，首頁開得比較快", "delivered": "書目頁圖片捲到才載入，首屏載入從 2.8 秒降到 1.9 秒",
+        "dropped_reason": null, "seen_at": null,
+        "buttons": {"B10": {"can": true}}
+      },
+      {
+        "id": 406, "version": 17, "changed_at": 1796608800000,
+        "title": "價格頁加上歷史低價", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "kind": "work", "parent": null, "children": null, "created_at": 1796090400000,
+        "place": "this_week", "place_since": 1796263200000, "state": "finished",
+        "you": null,
+        "waits_for": null, "ai": {"running": false, "last_output_at": null, "doing": null},
+        "snooze": null, "progress": {"track": "work", "at": 4}, "pr": {"number": 228, "state": "merged"},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "intended": "價格頁看得到這本書一年內的最低價", "delivered": "價格頁多一行「一年內最低價」，資料每天更新",
+        "dropped_reason": null, "seen_at": null,
+        "buttons": {"B10": {"can": true}}
+      },
+      {
+        "id": 400, "version": 19, "changed_at": 1796176800000,
+        "title": "搜尋框記住上次的字", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "kind": "work", "parent": null, "children": null, "created_at": 1795053600000,
+        "place": "done", "place_since": 1796176800000, "state": null,
+        "you": null,
+        "waits_for": null, "ai": {"running": false, "last_output_at": null, "doing": null},
+        "snooze": null, "progress": {"track": "work", "at": 4}, "pr": {"number": 220, "state": "merged"},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "intended": "搜尋框打開時帶上次搜的字", "delivered": "搜尋框記住上次的字，換裝置不帶",
+        "dropped_reason": null, "seen_at": null,
+        "buttons": {"B10": {"can": true}}
+      }
+    ]
+  },
+  "replies": []
+}
