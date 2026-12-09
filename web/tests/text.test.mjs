@@ -1,4 +1,6 @@
 // 畫面句子怎麼組：日期、幾分鐘前、停用原因、系統橫條。
+// 假的部分：snap() 手寫一包只有頁頂用到的欄位；最後一個測試另讀 web/fixtures/ 四份真的假資料。
+// 守不到：句子放上畫面的樣子（web-check 守）、讀資料與網頁版本碼怎麼比（source.test.mjs 守）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';

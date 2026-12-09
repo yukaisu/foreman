@@ -1,4 +1,5 @@
 // 會改東西的按鈕能不能按：四個條件逐一拿掉一個，都要變停用並給對的原因。
+// 假的部分：輸入全是手寫的最小物件。守不到：停用時畫面寫什麼字（text.test.mjs）、按鈕真的停用（web-check）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { pressable } from '../js/rules.js';

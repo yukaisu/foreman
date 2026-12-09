@@ -21,6 +21,7 @@ import { pressable } from '../web/js/rules.js';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 // 寬度：已點頭的示意圖量的就是桌機 1000、手機 500（版面在 640 換排法），兩邊各開一次。
+// 要多量更窄的手機（例如 360）就加進來；拿掉任一種要先有新的示意圖寬度取代它。
 const WIDTHS = [1000, 500];
 const HEIGHT = 900;
 // 字級下限：使用者定的「字都不小於 14px」（交付規格第 3 節內文 14px），要放寬先改規格。

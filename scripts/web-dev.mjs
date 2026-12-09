@@ -1,6 +1,14 @@
 #!/usr/bin/env node
 // 新首頁的本機開發伺服器：只送 web/ 底下的檔，每個回應都帶 web/security-headers.json 的標頭。
 // 用法：node scripts/web-dev.mjs [--port 7340]（--port 0 是隨便挑一個空的）
+// 安全標頭各條為什麼這樣設（標頭本身在 web/security-headers.json，JSON 不能寫註解）：
+//   default-src 'none'：沒列的一律不准，新加一種資源要明寫。
+//   script-src、style-src 'self'：只跑自家檔；不准行內程式與樣式，被塞進畫面的字就算長得像程式也不會跑。
+//   img-src 'self' data:：圖示與之後的截圖縮圖；data: 給瀏覽器自己產的小圖。
+//   connect-src 'self'：只向自家後端拿資料與送按鈕。
+//   font-src 'none'：用系統字，不載字型檔（交付規格第 3 節）。
+//   base-uri、form-action、frame-ancestors 'none'：不准改相對網址的基準、不准表單送到別處、不准被別的網頁嵌進去。
+//   nosniff：瀏覽器照標頭的類型讀檔，不自己猜；no-referrer：網址不外流；no-store：資料不留在快取。
 // 另給 /fixtures/index.json：web/fixtures/ 裡有哪些情境（檔名去掉 .json），畫面拿它判斷 ?f= 給的名字在不在。
 import { createServer } from 'node:http';
 import { readFile, readdir, stat } from 'node:fs/promises';

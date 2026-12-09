@@ -1,4 +1,6 @@
 // 讀資料那支：選哪份情境、抓不到時怎麼退、網頁版本碼跟第一包比。
+// 假的部分：fetch 換成手寫的（給一份檔名到內容的對照、或一律丟錯當連不上），情境內容也是手寫的幾欄。
+// 守不到：真的開發伺服器回什麼（web-dev.test.mjs 守）、畫面怎麼畫（web-check 在真瀏覽器守）。
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
