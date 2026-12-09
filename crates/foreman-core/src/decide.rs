@@ -261,6 +261,16 @@ pub enum Note {
         from: Place,
         was: Status,
     },
+    /// 標題改了。資料檔那層記的，`decide` 不發。
+    Retitled {
+        from: String,
+        to: String,
+    },
+    /// 主線改了；`None` 是沒有主線。資料檔那層記的，`decide` 不發。
+    StreamChanged {
+        from: Option<String>,
+        to: Option<String>,
+    },
 }
 
 /// 一格被跳過的原因。
