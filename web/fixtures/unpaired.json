@@ -1,11 +1,11 @@
 {
-  "format": 2,
+  "format": 3,
   "scenario": "unpaired",
   "about": "這個瀏覽器還沒配對：資料照常看得到，會改東西的按鈕都畫成停用，頁頂給〔輸入配對碼〕",
   "now": 1796781600000,
   "transport": "up",
   "snapshot": {
-    "format": 2,
+    "format": 3,
     "at": 1796781600000,
     "boot": "b-20261209-0712",
     "paired": false,

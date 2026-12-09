@@ -521,6 +521,8 @@ const REPLY_TYPES: &[(&str, T)] = &[
 const SENT_TYPES: &[(&str, T)] = &[
     ("format", Int),
     ("button", Str),
+    // 是不是那顆按鈕的動作，由 web_actions.rs 照「每顆按鈕的動作」表查。
+    ("action", Str),
     ("job", Opt(&Int)),
     ("version", Opt(&Int)),
     ("check", Opt(&AnyObj)),

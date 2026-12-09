@@ -1,11 +1,11 @@
 {
-  "format": 2,
+  "format": 3,
   "scenario": "review",
   "about": "回顧中：做完兩件、沒做完三件還沒選去處，一件討論線在等你看初步看法，一件上週收工後已進做完",
   "now": 1796781600000,
   "transport": "up",
   "snapshot": {
-    "format": 2,
+    "format": 3,
     "at": 1796781600000,
     "boot": "b-20261209-0712",
     "paired": true,
@@ -28,7 +28,7 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B19": {"can": true, "check": {"take": "4be0a7d1"}}, "B20": {"can": true}, "B44": {"can": true}}
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B19": {"can": true, "check": {"take": "4be0a7d1"}}, "B20": {"can": true, "check": {"take": "4be0a7d1"}}, "B44": {"can": true}}
       },
       {
         "id": 418, "version": 12, "changed_at": 1796780100000,
@@ -116,5 +116,58 @@
       }
     ]
   },
-  "replies": []
+  "replies": [
+    {
+      "button": "B19",
+      "job": 460,
+      "sent": {"format": 3, "button": "B19", "action": "take_accept", "job": 460, "version": 6, "check": {"take": "4be0a7d1"}, "input": null},
+      "reply": {
+        "format": 3,
+        "ok": true,
+        "job": {
+          "id": 460, "version": 7, "changed_at": 1796781602000,
+          "title": "要不要改用新的搜尋引擎", "project": "foreman", "stream": "找書", "moved_from": null,
+          "kind": "topic", "parent": null, "children": null, "created_at": 1796263200000,
+          "place": "this_week", "place_since": 1796608800000, "state": "finished",
+          "you": null,
+          "waits_for": null, "ai": {"running": false, "last_output_at": 1796763600000, "doing": null},
+          "snooze": null, "progress": {"track": "topic", "at": 2}, "pr": null,
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "intended": null, "delivered": "先不換搜尋引擎；錯字容錯改在現有搜尋上加同音字對照",
+          "dropped_reason": null, "seen_at": null,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "buttons": {"B10": {"can": true}}
+        }
+      }
+    },
+    {
+      "button": "B20",
+      "job": 460,
+      "sent": {"format": 3, "button": "B20", "action": "take_comment", "job": 460, "version": 6, "check": {"take": "4be0a7d1"}, "input": {"text": "錯字容錯能不能在現有的搜尋上補？"}},
+      "reply": {
+        "format": 3,
+        "ok": true,
+        "job": {
+          "id": 460, "version": 7, "changed_at": 1796781602000,
+          "title": "要不要改用新的搜尋引擎", "project": "foreman", "stream": "找書", "moved_from": null,
+          "kind": "topic", "parent": null, "children": null, "created_at": 1796263200000,
+          "place": "this_week", "place_since": 1796608800000, "state": "working",
+          "you": null,
+          "waits_for": null, "ai": {"running": true, "last_output_at": 1796763600000, "doing": null},
+          "snooze": null, "progress": {"track": "topic", "at": 1}, "pr": null,
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "intended": null, "delivered": null,
+          "dropped_reason": null, "seen_at": null,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B44": {"can": true}}
+        }
+      }
+    },
+    {
+      "button": "B46",
+      "job": null,
+      "sent": {"format": 3, "button": "B46", "action": "week_summary_edit", "job": null, "version": null, "check": null, "input": {"text": "本週做完兩件；搜尋引擎先不換"}},
+      "reply": {"format": 3, "ok": true, "job": null}
+    }
+  ]
 }

@@ -229,20 +229,20 @@ fn every_scenario_file_is_there_and_readable() {
     );
     for name in SCENARIOS {
         let f = fixture(name);
-        assert_eq!(f["format"], 2, "{name}.json 的 format 要是 2");
+        assert_eq!(f["format"], 3, "{name}.json 的 format 要是 3");
         assert_eq!(f["scenario"], name, "{name}.json 的 scenario 要跟檔名一樣");
         assert_eq!(
-            f["snapshot"]["format"], 2,
-            "{name}.json 那包資料的 format 要是 2"
+            f["snapshot"]["format"], 3,
+            "{name}.json 那包資料的 format 要是 3"
         );
         for (i, r) in f["replies"].as_array().unwrap().iter().enumerate() {
             assert_eq!(
-                r["sent"]["format"], 2,
-                "{name}.json 第 {i} 筆送出的 format 要是 2"
+                r["sent"]["format"], 3,
+                "{name}.json 第 {i} 筆送出的 format 要是 3"
             );
             assert_eq!(
-                r["reply"]["format"], 2,
-                "{name}.json 第 {i} 筆回應的 format 要是 2"
+                r["reply"]["format"], 3,
+                "{name}.json 第 {i} 筆回應的 format 要是 3"
             );
         }
         assert!(
