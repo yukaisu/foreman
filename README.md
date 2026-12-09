@@ -115,7 +115,7 @@ cargo run -q --locked -p foreman -- job show 1 --db "$DB"
 
 所有工作的狀態存在一個 SQLite 檔。它的結構（有哪些表、哪些欄位）寫在 `crates/foreman/migrations/`，一個編號一個檔；程式開資料檔時會把還沒跑過的編號照順序跑完。已經合併的檔不能改，要改結構就加下一號：
 
-1. 在 `crates/foreman/migrations/` 加 `NNN_名字.sql`（NNN 接著現有的最大號，例如現在最大是 `006_runs_fill.sql`，下一個就是 `007_…`），並在 `crates/foreman/src/store/schema.rs` 的 `MIGRATIONS` 照順序加一列。
+1. 在 `crates/foreman/migrations/` 加 `NNN_名字.sql`（NNN 接著現有的最大號，例如現在最大是 `007_drop_merge_stream.sql`，下一個就是 `008_…`），並在 `crates/foreman/src/store/schema.rs` 的 `MIGRATIONS` 照順序加一列。
 2. 產一份這一版的樣本資料：
 
    ```
@@ -130,10 +130,11 @@ cargo run -q --locked -p foreman -- job show 1 --db "$DB"
 
 整個 repo 只有 `crates/foreman/src/store/writer.rs` 會開可以寫的連線，寫入的指令只在它和 `store/apply.rs` 兩個檔，其他地方都用只能讀的方式開；`store_single_writer` 這支測試守著。
 
-版本號什麼時候加一：`jobs` 那一列每改一次加 1，一件事連走幾格只加一次。不該讓版本號動的資料（工人還活著、要做的事做完的時間、使用者看過沒）放別張表，不寫進 `jobs`。資料檔自己擋：改 `jobs` 卻沒把版本號剛好加 1 的指令會被拒絕。之後的改版檔要補舊資料、會改到 `jobs` 時，同一句加 `version = version + 1`；要整張重建 `jobs`，在同一個檔把 `jobs_write_bumps_version`、`jobs_place_rules_update`、`jobs_place_rules_insert` 三個觸發器建回來，漏了 `store_apply`、`store_place` 的測試會紅。
+版本號什麼時候加一：`jobs` 那一列每改一次加 1，一件事連走幾格只加一次。不該讓版本號動的資料（工人還活著、要做的事做完的時間、使用者看過沒）放別張表，不寫進 `jobs`。資料檔自己擋：改 `jobs` 卻沒把版本號剛好加 1 的指令會被拒絕。之後的改版檔要補舊資料、會改到 `jobs` 時，同一句加 `version = version + 1`；要整張重建 `jobs`，在同一個檔把 `jobs_write_bumps_version`、`jobs_place_rules_update`、`jobs_place_rules_insert`、`jobs_drop_rules_update`、`jobs_drop_rules_insert` 五個觸發器建回來，漏了 `store_apply`、`store_place`、`store_drop` 的測試會紅。
 
 去處與按過開始：每件工作在 `jobs` 上有 `place`（去處：還沒決定、以後、本週、暫停、做完、放棄）、`place_since`（什麼時候換到這個去處）、`started`（這次進本週後按過〔開始〕沒有）。只有放在本週、而且按過開始的工作才會往下走（判斷寫在 `foreman-core` 的 `place::may_go`，派工、巡查也問它）。改去處、按開始走 `Handle::move_job`；外面直接送開始、下一格、停下一律不收。移出本週時在跑的 AI 會被叫停，狀態記成 `halted`，拉回本週再按開始從那一格重做。被取消的工作去處一律是放棄。去處、按過開始、狀態三樣對不上（例如 AI 在跑卻不在本週）的寫入，資料檔自己擋。
 
+放棄與併進：使用者要取消一件工作只走 `Handle::move_job` 的 `Move::Drop`（一定帶原因）或 `Move::MergeInto`（原因由程式寫成「併進：那件現在的標題」（標題前後的空白拿掉），另外記在 `merged_into`）；外面直接送取消一律不收。狀態取消、去處放棄、原因在同一次寫入裡寫完，中途失敗什麼都不留。放棄不讀步驟表，凍結的表讀不回來的工作也放得掉；存的狀態壞了的放不掉，要人手動修資料檔。併進的對象要是別件、還沒被放棄（做完的可以）。原因與主線（`stream`，寫入在之後那條）不能是空白（半形、全形空白、tab、換行都算），有原因或被併進哪件的一定是放棄、被併進的一定有原因，這些資料檔自己擋。放棄在跑、等子工作的工作時，那一次執行在同一筆寫入收尾成 `cancelled`。
 
 每次執行：AI 或程式每開始做一格，`runs` 表記一列（工作、執行編號、第幾格、第幾次進這一格、開始時間），離開那一格時同一筆寫入填上結束時間與結果。結果有七種：`passed`（過）、`failed`（不過）、`broken`（沒做完）、`children_done`（子工作都結束）、`cancelled`（取消）、`lost`（工人不見了）、`halted`（被移出本週叫停），還沒結束的是空的。審查第幾輪看 `entry`，結論看 `result`。同一列的 `worker`（借給哪個工人）、`lease_until`（幾點前要回報）、`beat_at`、`last_output_at`（AI 最後一次有輸出）、`present`（工人在不在）、`present_changed_at` 是記帳：走 `Handle::ledger`，只改還沒結束的那一列，不碰 `jobs`、版本號不加、不發通知。工人連續不見的那一格最多重派 3 次，第 4 次停下等你。
 

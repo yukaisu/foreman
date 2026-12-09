@@ -253,6 +253,14 @@ pub enum Note {
         nth: u32,
         max: u32,
     },
+    /// 使用者放棄了這件（`merged_into` 有值是併進那件）。`from`、`was` 是放棄前的去處與狀態，
+    /// 留給之後的〔復原〕還原。資料檔那層記的，`decide` 不發；同一次寫入後面接 `Cancelled`。
+    Dropped {
+        reason: String,
+        merged_into: Option<i64>,
+        from: Place,
+        was: Status,
+    },
 }
 
 /// 一格被跳過的原因。
@@ -391,6 +399,29 @@ pub fn decide(table: &Table, job: &Job, event: &Event) -> Result<Decision, Refus
     })
 }
 
+/// 取消不用看表：讀不回步驟表的工作也收得掉。`decide` 的取消也走這裡，只有一套。
+/// 做完、取消的回 `Finished`；在跑、等子工作的叫停那個編號。
+pub fn cancel(job: &Job) -> Result<Decision, Refusal> {
+    let mut d = Decision {
+        job: job.clone(),
+        notes: Vec::new(),
+        effects: Vec::new(),
+    };
+    match job.status {
+        Status::Done | Status::Cancelled => return Err(Refusal::Finished),
+        Status::Running { step, run } | Status::WaitingChildren { step, run } => {
+            d.effects.push(Effect::Stop { step, run })
+        }
+        Status::Pending
+        | Status::Ready { .. }
+        | Status::WaitingYou { .. }
+        | Status::Halted { .. } => {}
+    }
+    d.notes.push(Note::Cancelled);
+    d.job.status = Status::Cancelled;
+    Ok(d)
+}
+
 /// 走一步時的草稿。中途拒絕就整份丟掉，所以拒絕時工作一定沒動。
 struct Walk<'a> {
     table: &'a Table,
@@ -507,12 +538,11 @@ impl<'a> Walk<'a> {
                 self.notes.push(Note::Started);
                 self.rerun(step)?;
             }
-            (status, Event::Cancel) => {
-                if let S::Running { step, run } | S::WaitingChildren { step, run } = status {
-                    self.effects.push(Effect::Stop { step, run });
-                }
-                self.notes.push(Note::Cancelled);
-                self.job.status = S::Cancelled;
+            (_, Event::Cancel) => {
+                let d = cancel(&self.job)?;
+                self.notes.extend(d.notes);
+                self.effects.extend(d.effects);
+                self.job = d.job;
             }
             _ => return Err(Refusal::NotNow),
         }
