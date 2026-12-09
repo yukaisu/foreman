@@ -31,6 +31,14 @@ impl Reader {
         Ok(Reader { conn })
     }
 
+    /// 檔裡已經有表、結構版本卻是 0：不是 foreman 建的檔（例如 `--db` 打錯指到別支程式的 SQLite 檔）。
+    /// 升級或寫入之前先問這個，別去改別人的檔。空檔（0 位元組）不算：那是還沒建好的檔，建成 foreman 的無害。
+    pub fn foreign(path: &Path) -> Result<bool, StoreError> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let tables: i64 = conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))?;
+        Ok(schema::version(&conn)? == 0 && tables > 0)
+    }
+
     pub fn job(&self, id: JobId) -> Result<Option<JobRow>, StoreError> {
         let sql = format!("SELECT {JOB_COLUMNS} FROM jobs WHERE id = ?1");
         let raw = self.conn.query_row(&sql, [id], raw_row).optional()?;

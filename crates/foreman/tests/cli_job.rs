@@ -421,7 +421,18 @@ fn mistyped_commands_exit_2_with_a_reason_and_the_usage() {
     let p = site("typo");
     let t = demo();
     let t = t.to_str().unwrap();
-    let cases: [(&[&str], &str); 11] = [
+    let cases: [(&[&str], &str); 16] = [
+        (&["job", "--help"], "不認得 --help"),
+        (&["job", "show", "1", "--help"], "不認得 --help"),
+        (
+            &["job", "start", "1", "--seen=1"],
+            "--seen=1：旗標跟值之間用空白隔開",
+        ),
+        (&["job", "show", "1", "--seen", "5"], "job show 不收 --seen"),
+        (
+            &["job", "start", "1", "--seen", "1", "--given", "a=1"],
+            "job start 不收 --given",
+        ),
         (&["job"], "job 後面要接 new、start 或 show"),
         (&["job", "list"], "job 底下沒有「list」這個指令"),
         (&["job", "show"], "job show 後面要接工作編號"),
@@ -488,4 +499,42 @@ fn usage_lists_every_job_command_the_readme_lists() {
             "用法裡沒有 job {c}：{usage}"
         );
     }
+}
+
+/// `--db` 打錯指到別支程式的 SQLite 檔：讀的、寫的指令都不去升級或寫它，結束碼 2。
+#[test]
+fn a_db_that_is_not_foremans_is_left_untouched() {
+    let p = site("foreign");
+    std::fs::create_dir_all(p.db.parent().unwrap()).unwrap();
+    let shape = |db: &Path| {
+        let conn = rusqlite::Connection::open(db).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT name FROM sqlite_master ORDER BY name")
+            .unwrap();
+        let names: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        (names, mode, version(&conn).unwrap())
+    };
+    rusqlite::Connection::open(&p.db)
+        .unwrap()
+        .execute_batch("CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('別人的');")
+        .unwrap();
+    let before = shape(&p.db);
+    assert_eq!(before, (vec!["notes".to_string()], "delete".to_string(), 0));
+
+    for o in [
+        p.run(&["job", "show", "1"]),
+        p.run(&["job", "start", "1", "--seen", "1"]),
+        p.new_demo("t", false),
+    ] {
+        assert_eq!(o.code, Some(2), "{}{}", o.out, o.err);
+        assert!(o.first_err().contains("不是 foreman 的資料檔"), "{}", o.err);
+    }
+    assert_eq!(shape(&p.db), before, "別人的檔被動了");
 }

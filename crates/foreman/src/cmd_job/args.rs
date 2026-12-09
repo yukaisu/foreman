@@ -38,7 +38,11 @@ struct Raw {
     title: Option<String>,
     seen: Option<String>,
     given: Vec<String>,
+    /// 給了哪些旗標，照順序；拿來查這個指令收不收。
+    flags: Vec<String>,
 }
+
+const FLAGS: [&str; 5] = ["--db", "--project", "--title", "--seen", "--given"];
 
 /// `args` 是 `job` 後面的參數（不含 `job` 本身）。
 pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
@@ -47,6 +51,16 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
         return Err("job 後面要接 new、start 或 show".to_string());
     }
     let sub = raw.positional.remove(0).to_string_lossy().into_owned();
+    // 多給的旗標當打錯：默默丟掉的話，帶錯旗標的人以為生效了。
+    let takes: &[&str] = match sub.as_str() {
+        "new" => &["--db", "--project", "--title", "--given"],
+        "start" => &["--db", "--seen"],
+        "show" => &["--db"],
+        other => return Err(format!("job 底下沒有「{other}」這個指令")),
+    };
+    if let Some(extra) = raw.flags.iter().find(|f| !takes.contains(&f.as_str())) {
+        return Err(format!("job {sub} 不收 {extra}"));
+    }
     match sub.as_str() {
         "new" => {
             let [table] = take(raw.positional, "job new 後面要接一份步驟表的路徑")?;
@@ -106,6 +120,16 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             continue;
         }
         let flag = text.into_owned();
+        // 先認旗標名、再吃值：不然 `--help` 會被說成「後面要接一個值」，指錯方向。
+        if !FLAGS.contains(&flag.as_str()) {
+            return Err(match flag.split_once('=') {
+                Some((name, _)) if FLAGS.contains(&name) => {
+                    format!("{flag}：旗標跟值之間用空白隔開，例如 {name} 1")
+                }
+                _ => format!("不認得 {flag}"),
+            });
+        }
+        raw.flags.push(flag.clone());
         let value = it
             .next()
             .ok_or(format!("{flag} 後面要接一個值"))?

@@ -92,11 +92,23 @@ pub fn open_reader(db: &Path) -> Result<Option<Reader>, StoreError> {
     }
     match Reader::open(db) {
         Err(StoreError::NotCurrent { .. }) => {
+            refuse_foreign(db)?;
             drop(Writer::open(db, clock())?);
             Reader::open(db).map(Some)
         }
         other => other.map(Some),
     }
+}
+
+/// 檔已經在、卻不是 foreman 的資料檔時回錯（結束碼 2），不升級、不寫進去。
+pub fn refuse_foreign(db: &Path) -> Result<(), StoreError> {
+    if db.exists() && Reader::foreign(db)? {
+        return Err(StoreError::Db(format!(
+            "{} 不是 foreman 的資料檔（裡面有別的表），沒動它；檢查 --db 有沒有打錯",
+            db.display()
+        )));
+    }
+    Ok(())
 }
 
 /// 現在幾點（UTC 毫秒）。系統時間比 1970 早就當 0：只影響印的「幾分鐘前」。

@@ -40,6 +40,9 @@ pub fn run(
         eprintln!("建不了放資料檔的資料夾 {}：{e}", parent.display());
         return 2;
     }
+    if let Err(e) = super::refuse_foreign(&ctx.db) {
+        return report(ctx, &e);
+    }
     let writer = match Writer::open(&ctx.db, super::clock()) {
         Ok(w) => w,
         Err(e) => return report(ctx, &e),
