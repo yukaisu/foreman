@@ -116,7 +116,7 @@ pub fn main(dir: &Path) -> u8 {
         let first = match read_beat(&dir) {
             Ok(Some(old)) => old.seq,
             Ok(None) => 0,
-            // 讀不懂就從 1 重數；這時次數會倒退，印一行讓紀錄查得到。
+            // 讀不懂就從 1 重數；這時次數會倒退，印一行讓紀錄查得到。tests/worker_run.rs 第 9d 列守這一行。
             Err(e) => {
                 let _ = writeln!(
                     std::io::stderr(),
@@ -133,10 +133,8 @@ pub fn main(dir: &Path) -> u8 {
     alive.store(false, Ordering::SeqCst);
     // AI 沒交結果就自己結束時，輸入還在這裡，跟著收掉。
     drop(lock(&slot).stdin.take());
-    // 被訊號砍掉的不寫結果，不用等讀到結尾。
-    if !matches!(&status, Ok(s) if s.signal().is_some()) {
-        let _ = drained_rx.recv_timeout(DRAIN_GRACE);
-    }
+    // 被訊號砍掉的也照樣等：交了結果之後才被砍的，要讀到那筆結果行才分得出「先看被砍」這條規則有沒有守住（第 12b 列）。
+    let _ = drained_rx.recv_timeout(DRAIN_GRACE);
     let _ = stop_tx.send(());
     let _ = beats.join();
 

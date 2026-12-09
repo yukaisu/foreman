@@ -104,11 +104,7 @@ impl Worker {
             return true;
         }
         if self.started.elapsed() > WORKER_LIMIT {
-            // 程序群組編號就是工人的程序編號；負號代表整組。
-            let _ = Command::new("kill")
-                .args(["-KILL", "--", &format!("-{}", self.child.id())])
-                .status();
-            let _ = self.child.wait();
+            // 整組砍掉交給 Drop（panic 時也會跑）。
             panic!("工人 {WORKER_LIMIT:?} 內沒結束：{}", self.dir.display());
         }
         false
@@ -126,6 +122,20 @@ impl Worker {
             code: status.code(),
             stderr,
             took: self.started.elapsed(),
+        }
+    }
+}
+
+/// 測試在任何地方失敗（逾時、等不到檔）時，還沒結束的工人連它起的 AI、孫程序整組砍掉，不留孤兒。
+/// 工人已經結束（被收過）的不動：那時程序群組編號可能已經被別的程序拿去用。
+impl Drop for Worker {
+    fn drop(&mut self) {
+        if let Ok(None) = self.child.try_wait() {
+            // 程序群組編號就是工人的程序編號；負號代表整組。
+            let _ = Command::new("kill")
+                .args(["-KILL", "--", &format!("-{}", self.child.id())])
+                .status();
+            let _ = self.child.wait();
         }
     }
 }

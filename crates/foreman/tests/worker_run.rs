@@ -310,6 +310,21 @@ fn beat_seq_continues_from_old_beat() {
     assert!(seq > 40, "回報次數倒退成 {seq}");
 }
 
+/// 9d：舊回報讀不懂：次數從 1 重數，並在工人的錯誤輸出留一行，紀錄查得到次數為什麼倒退。
+#[test]
+fn unreadable_old_beat_is_logged() {
+    let dir = prepared("bad-beat", &order("fake: result passed", fake_ai()));
+    std::fs::write(dir.join("beat.json"), "壞掉的回報").unwrap();
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains("舊的回報讀不懂，次數從 1 重數"),
+        "{}",
+        ran.stderr
+    );
+    assert!(read_beat(&dir).unwrap().is_some(), "重數之後該寫出新的回報");
+}
+
 /// 10：派工單讀不懂：交一筆沒做完，執行編號是空的。
 #[test]
 fn unreadable_order_is_broken_without_run() {
