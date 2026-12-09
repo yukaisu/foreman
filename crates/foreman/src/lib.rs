@@ -5,4 +5,5 @@
 //! 由 `scripts/control-lines.sh` 計算、`tests/src_has_no_inline_tests.rs` 守。
 
 pub mod cmd_table;
+pub mod engine;
 pub mod store;

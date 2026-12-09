@@ -1,0 +1,262 @@
+//! 巡一輪：把還沒做完的要做的事一筆筆領出來，交給該做的人。
+//!
+//! 邊界：真的在暫存資料夾開資料檔、起寫入的執行緒；AI 那一塊由測試的假 hand 扮演，外界是流水帳檔。
+//! 1. 只有程式格子的工作巡幾輪走到做完，每筆標做完，流水帳每把鑰匙一行。
+//! 2. 取消之後舊的叫程式那筆不做、直接標做完；叫停照樣交出去。
+//! 3. hand 回「還不行」就留著下一輪再交，回「做完了」才標做完；沒有 hand 時 AI 那筆一直留著。
+//! 4. 讀不回來的工作（狀態壞了、凍結的表不見了）每一輪都跳過、不改它，其他工作照走。
+//! 5. 還沒有程式的動作讓工作停下等你，原因寫動作名。
+//! 6. 鑰匙：(a) 被退回後再進同一格，流水帳多一行新鑰匙；(b) 外面做了、資料檔還沒記，
+//!    接著沒做完再試（換了執行編號、同一次進來），流水帳不多一行。鑰匙少了第幾次 → (a) 紅；
+//!    改用執行編號 → (b) 紅。
+//!
+//! 保護不到：在每種交界砍掉重開（`engine_crash.rs`）；開子工作那筆（這一關不領）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod engine_common;
+mod store_common;
+
+use engine_common::{
+    AI1, MERGE1, PROG_GATE, PROG2, ScriptHand, at, key_counts, log_keys, log_path, open_effects,
+    say, settle, started, status,
+};
+use foreman::engine::outside::{AppendLog, Outside};
+use foreman::engine::{Dispatch, Engine, NoHand};
+use foreman::store::read::Reader;
+use foreman::store::writer::{Handle, Writer};
+use foreman::store::{Actor, JobId};
+use foreman_core::decide::{Event, Status, Why};
+use rusqlite::Connection;
+use std::path::{Path, PathBuf};
+use store_common::{send, temp_dir, ticking_clock};
+
+const P: Actor = Actor::Program;
+
+fn setup(name: &str) -> (PathBuf, Writer) {
+    let db = temp_dir(name).join("foreman.db");
+    let writer = Writer::open(&db, ticking_clock()).unwrap();
+    (db, writer)
+}
+
+fn engine(db: &Path, h: &Handle, hand: ScriptHand) -> Engine<Handle, ScriptHand, AppendLog> {
+    Engine::new(
+        h.clone(),
+        Reader::open(db).unwrap(),
+        hand,
+        AppendLog::new(log_path(db)),
+    )
+}
+
+fn version(db: &Path, job: JobId) -> i64 {
+    Connection::open(db)
+        .unwrap()
+        .query_row("SELECT version FROM jobs WHERE id = ?1", [job], |r| {
+            r.get(0)
+        })
+        .unwrap()
+}
+
+#[test]
+fn program_only_job_walks_to_done() {
+    let (db, writer) = setup("claim-program");
+    let h = writer.handle();
+    let job = h.open_job(started(PROG2, "只有程式")).unwrap();
+    println!("改前：工作 1 {:?}", status(&db, job));
+    println!("要做的事：{:?}", open_effects(&db));
+
+    let mut e = engine(&db, &h, ScriptHand::default());
+    let rounds = settle(&mut e, &db, &[job], 0);
+
+    assert_eq!(status(&db, job), Status::Done);
+    assert_eq!(rounds, 2, "巡一輪做一格");
+    assert!(open_effects(&db).is_empty(), "每筆都標了做完");
+    assert_eq!(log_keys(&db), vec!["1:0:1", "1:1:1"], "每把鑰匙一行");
+    println!("改後：工作 1 {:?}，巡了 {rounds} 輪", status(&db, job));
+    println!("流水帳：{:?}", log_keys(&db));
+}
+
+#[test]
+fn cancelled_job_skips_old_run_but_passes_stop() {
+    let (db, writer) = setup("claim-cancel");
+    let h = writer.handle();
+    let job = h.open_job(started(PROG2, "取消")).unwrap();
+    send(&h, job, Event::Cancel, P).unwrap();
+
+    let mut e = engine(&db, &h, ScriptHand::default());
+    let report = e.tick(at(0)).unwrap();
+    say(0, &report);
+
+    assert_eq!(report.stale, 1, "舊的叫程式那筆不做");
+    assert_eq!(report.done, 1, "叫停交出去了");
+    assert!(log_keys(&db).is_empty(), "外面沒被碰");
+    assert_eq!(e.hand().stops, vec![(job, 1)]);
+    assert!(open_effects(&db).is_empty());
+}
+
+#[test]
+fn hand_not_yet_keeps_the_effect_until_done() {
+    let (db, writer) = setup("claim-not-yet");
+    let h = writer.handle();
+    let job = h.open_job(started(AI1, "AI")).unwrap();
+    let hand = ScriptHand {
+        answers: [Dispatch::NotYet].into(),
+        ..ScriptHand::default()
+    };
+    let mut e = engine(&db, &h, hand);
+
+    let first = e.tick(at(0)).unwrap();
+    assert_eq!((first.done, first.not_yet), (0, 1));
+    assert_eq!(open_effects(&db).len(), 1, "還不行就留著");
+    let second = e.tick(at(1)).unwrap();
+    assert_eq!((second.done, second.not_yet), (1, 0));
+    assert!(open_effects(&db).is_empty(), "做完了才標");
+    assert_eq!(e.hand().starts, vec![(job, 0, 1, 1), (job, 0, 1, 1)]);
+    assert_eq!(e.hand().ticks, 2, "每一輪最後叫一次 hand.tick");
+}
+
+#[test]
+fn without_hand_the_ai_effect_stays() {
+    let (db, writer) = setup("claim-no-hand");
+    let h = writer.handle();
+    h.open_job(started(AI1, "AI")).unwrap();
+    let mut e = Engine::new(
+        h.clone(),
+        Reader::open(&db).unwrap(),
+        NoHand,
+        AppendLog::new(log_path(&db)),
+    );
+    for round in 0..3 {
+        assert_eq!(e.tick(at(round)).unwrap().not_yet, 1);
+    }
+    assert_eq!(open_effects(&db).len(), 1);
+}
+
+#[test]
+fn unreadable_jobs_are_skipped_and_left_alone() {
+    let (db, writer) = setup("claim-unreadable");
+    let h = writer.handle();
+    let broken_state = h.open_job(started(PROG2, "狀態壞了")).unwrap();
+    // 凍結的表照指紋只存一列，同一份會連累別件，所以這件用另一份表。
+    let lost_table = h.open_job(started(MERGE1, "表不見了")).unwrap();
+    let fine = h.open_job(started(PROG2, "好好的")).unwrap();
+    let conn = Connection::open(&db).unwrap();
+    conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+    conn.pragma_update(None, "ignore_check_constraints", "ON")
+        .unwrap();
+    conn.execute(
+        r#"UPDATE jobs SET state = '{"x":1}', version = version + 1 WHERE id = ?1"#,
+        [broken_state],
+    )
+    .unwrap();
+    conn.execute(
+        "DELETE FROM snapshots WHERE fingerprint = (SELECT fingerprint FROM jobs WHERE id = ?1)",
+        [lost_table],
+    )
+    .unwrap();
+    let before = (version(&db, broken_state), version(&db, lost_table));
+
+    let mut e = engine(&db, &h, ScriptHand::default());
+    for round in 0..3 {
+        let report = e.tick(at(round)).unwrap();
+        say(round, &report);
+        assert_eq!(report.unreadable, vec![broken_state, lost_table]);
+    }
+
+    assert_eq!(status(&db, fine), Status::Done, "其他工作照走");
+    assert_eq!(
+        (version(&db, broken_state), version(&db, lost_table)),
+        before,
+        "讀不回來的沒被改"
+    );
+    assert_eq!(log_keys(&db), vec!["3:0:1", "3:1:1"]);
+}
+
+#[test]
+fn action_without_code_stops_and_waits_for_you() {
+    let (db, writer) = setup("claim-no-code");
+    let h = writer.handle();
+    let job = h.open_job(started(MERGE1, "合併")).unwrap();
+    let mut e = engine(&db, &h, ScriptHand::default());
+    settle(&mut e, &db, &[job], 0);
+
+    match status(&db, job) {
+        Status::WaitingYou {
+            why: Why::Broken { reason },
+            ..
+        } => assert!(reason.contains("merge"), "原因寫動作名：{reason}"),
+        other => panic!("應該停下等你（沒做完），拿到 {other:?}"),
+    }
+    assert!(log_keys(&db).is_empty());
+}
+
+/// (a) 被退回後再進同一格是第 2 次進來，換新鑰匙、該再做一次。鑰匙少了第幾次，這裡只會有一行。
+#[test]
+fn going_back_into_a_step_is_a_new_key() {
+    let (db, writer) = setup("claim-key-back");
+    let h = writer.handle();
+    let job = h.open_job(started(PROG_GATE, "退回")).unwrap();
+    let mut e = engine(&db, &h, ScriptHand::default());
+    settle(&mut e, &db, &[job], 0);
+    let run = match status(&db, job) {
+        Status::WaitingYou { run, .. } => run,
+        other => panic!("應該停在關卡，拿到 {other:?}"),
+    };
+    send(
+        &h,
+        job,
+        Event::Reject {
+            run,
+            note: "再做一次".to_string(),
+        },
+        P,
+    )
+    .unwrap();
+    settle(&mut e, &db, &[job], 10);
+
+    assert_eq!(log_keys(&db), vec!["1:0:1", "1:0:2"]);
+}
+
+/// (b) 外面做了、資料檔還沒記，接著沒做完、按再試：執行編號換了、還是同一次進來，同一把鑰匙查得到。
+/// 鑰匙改用執行編號，這裡會多一行。
+#[test]
+fn retry_after_outside_done_keeps_the_key() {
+    let (db, writer) = setup("claim-key-retry");
+    let h = writer.handle();
+    let job = h.open_job(started(PROG2, "再試")).unwrap();
+    // 外面已經做了第 0 格（被砍在寫流水帳之後、送結果之前）。
+    AppendLog::new(log_path(&db)).record("1:0:1").unwrap();
+    send(
+        &h,
+        job,
+        Event::Broken {
+            run: 1,
+            reason: "做到一半".to_string(),
+        },
+        P,
+    )
+    .unwrap();
+    let run = match status(&db, job) {
+        Status::WaitingYou { run, .. } => run,
+        other => panic!("應該停下等你，拿到 {other:?}"),
+    };
+    send(&h, job, Event::Retry { run }, P).unwrap();
+    assert!(
+        matches!(status(&db, job), Status::Running { step: 0, run: r } if r != 1),
+        "再試換了執行編號"
+    );
+
+    let mut e = engine(&db, &h, ScriptHand::default());
+    let first = e.tick(at(0)).unwrap();
+    say(0, &first);
+    assert_eq!(first.stale, 1, "舊編號那筆不做");
+    settle(&mut e, &db, &[job], 1);
+
+    assert_eq!(status(&db, job), Status::Done);
+    let counts = key_counts(&db);
+    assert_eq!(
+        counts.get("1:0:1"),
+        Some(&1),
+        "同一次進來不再做：{counts:?}"
+    );
+    assert_eq!(log_keys(&db), vec!["1:0:1", "1:1:1"]);
+}
