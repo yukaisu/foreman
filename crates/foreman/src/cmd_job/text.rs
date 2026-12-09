@@ -50,6 +50,11 @@ pub fn place(p: Place) -> &'static str {
     }
 }
 
+/// 讀不出來的工作存著的去處原文：讀得懂就照一般的說法，壞的可能就是它，讀不懂才印原文。
+pub fn stored_place(raw: &str) -> String {
+    Place::parse(raw).map_or_else(|| format!("去處存的是 {raw}"), |p| place(p).to_string())
+}
+
 pub fn status(s: &Status, steps: &Steps) -> String {
     match s {
         Status::Pending => "還沒開始".into(),

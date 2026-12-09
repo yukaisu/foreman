@@ -1,4 +1,4 @@
-//! `foreman job new／start／approve／reject／show` 整支跑起來：印什麼、結束碼是幾、資料檔裡變成什麼。
+//! `foreman job new／start／approve／reject／show／list` 整支跑起來：印什麼、結束碼是幾、資料檔裡變成什麼。
 //!
 //! 邊界：真的起編好的執行檔，表用 repo 裡的 `examples/tables/demo-gates.toml`。每次起執行檔都把
 //! `HOME`、`XDG_DATA_HOME` 指到這支測試自己的暫存資料夾，碰不到使用者真的資料檔。
@@ -439,7 +439,7 @@ fn mistyped_commands_exit_2_with_a_reason_and_the_usage() {
     let p = site("typo");
     let t = demo();
     let t = t.to_str().unwrap();
-    let cases: [(&[&str], &str); 24] = [
+    let cases: [(&[&str], &str); 25] = [
         (&["job", "--help"], "不認得 --help"),
         (&["job", "show", "1", "--help"], "不認得 --help"),
         (
@@ -460,7 +460,8 @@ fn mistyped_commands_exit_2_with_a_reason_and_the_usage() {
             "job start 不收 --given",
         ),
         (&["job"], "job 後面要接一個指令"),
-        (&["job", "list"], "job 底下沒有「list」這個指令"),
+        (&["job", "lsit"], "job 底下沒有「lsit」這個指令"),
+        (&["job", "list", "1"], "job list 不收參數，收到「1」"),
         (&["job", "show"], "job show 後面要接工作編號"),
         (&["job", "show", "x"], "工作編號要是正整數，收到「x」"),
         (&["job", "show", "1", "2"], "多給了參數"),
@@ -540,7 +541,7 @@ fn usage_lists_every_job_command_the_readme_lists() {
     commands.dedup();
     assert_eq!(
         commands,
-        ["approve", "new", "reject", "show", "start"],
+        ["approve", "list", "new", "reject", "show", "start"],
         "README 列的指令"
     );
     let usage = run_env(Path::new("/nonexistent"), None, &["job"]).err;
@@ -912,4 +913,87 @@ fn someone_writing_blocks_approve_and_reject_with_3() {
     drop(w);
     let row = readable(Reader::open(&p.db).unwrap().job(1).unwrap().unwrap()).row;
     assert_eq!(row.version, 3, "被擋下的不能寫進去");
+}
+
+#[test]
+fn list_with_no_db_or_no_jobs_says_so_and_exits_0() {
+    let p = site("list-empty");
+    let o = p.run(&["job", "list"]);
+    assert_eq!(
+        (o.code, o.out.as_str()),
+        (Some(0), "還沒有工作\n"),
+        "{}",
+        o.err
+    );
+    assert!(!p.db.exists(), "讀的指令不該建資料檔");
+    // 資料檔在、裡面沒有工作（寫入那一支建好的空檔）。
+    std::fs::create_dir_all(p.db.parent().unwrap()).unwrap();
+    with_writer(&p.db, |_| ());
+    let o = p.run(&["job", "list"]);
+    assert_eq!(
+        (o.code, o.out.as_str()),
+        (Some(0), "還沒有工作\n"),
+        "{}",
+        o.err
+    );
+}
+
+/// 三件不同狀態的各一行，照編號排；一件讀不出來的照樣一行寫原因，其他件照常，結束碼還是 0。
+#[test]
+fn list_shows_every_job_one_line_each_even_an_unreadable_one() {
+    let p = site("list");
+    p.new_demo("還沒開始的", false);
+    p.new_demo("停在關卡的", false);
+    p.new_demo("走完的", false);
+    assert_eq!(p.run(&["job", "start", "2", "--seen", "1"]).code, Some(0));
+    assert_eq!(p.run(&["job", "start", "3", "--seen", "1"]).code, Some(0));
+    assert_eq!(p.run(&["job", "approve", "3", "--seen", "3"]).code, Some(0));
+    assert_eq!(p.run(&["job", "approve", "3", "--seen", "4"]).code, Some(0));
+    let o = p.run(&["job", "list"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert_eq!(
+        o.out.lines().collect::<Vec<_>>(),
+        [
+            "   1  還沒決定哪週做 · 還沒開始 · foreman · 還沒開始的 · 第 1 版 · 剛剛",
+            "   2  本週 · 停在第 1 格 look「先看一下」等你：關卡 · foreman · 停在關卡的 · 第 3 版 · 剛剛",
+            "   3  本週 · 走完了 · foreman · 走完的 · 第 5 版 · 剛剛",
+        ]
+    );
+
+    // 第 2 件存壞：那件寫原因，其他件照常。
+    rusqlite::Connection::open(&p.db)
+        .unwrap()
+        .execute_batch(r#"UPDATE jobs SET state = '{"x":1}', version = version + 1 WHERE id = 2;"#)
+        .unwrap();
+    let o = p.run(&["job", "list"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let lines: Vec<&str> = o.out.lines().collect();
+    assert_eq!(lines.len(), 3, "{}", o.out);
+    assert!(
+        lines[1].starts_with("   2  本週 · 讀不出來：工作 2 存的狀態讀不回來"),
+        "{}",
+        o.out
+    );
+    assert!(
+        lines[1].ends_with(" · foreman · 停在關卡的 · 第 4 版 · 剛剛"),
+        "{}",
+        o.out
+    );
+    assert!(
+        lines[0].starts_with("   1  還沒決定哪週做 · 還沒開始"),
+        "{}",
+        o.out
+    );
+    assert!(lines[2].starts_with("   3  本週 · 走完了"), "{}", o.out);
+}
+
+#[test]
+fn list_still_reads_while_someone_is_writing() {
+    let p = site("list-locked");
+    p.new_demo("t", false);
+    let w = Writer::open(&p.db, clock()).unwrap();
+    let o = p.run(&["job", "list"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(o.first().starts_with("   1  還沒決定哪週做"), "{}", o.out);
+    drop(w);
 }

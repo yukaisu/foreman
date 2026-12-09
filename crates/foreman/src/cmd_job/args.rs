@@ -27,6 +27,9 @@ pub enum Cmd {
         job: JobId,
         db: Option<PathBuf>,
     },
+    List {
+        db: Option<PathBuf>,
+    },
     Approve {
         job: JobId,
         seen: i64,
@@ -76,7 +79,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
         "new" => &["--db", "--project", "--title", "--given"],
         "start" | "approve" => &["--db", "--seen"],
         "reject" => &["--db", "--seen", "--note"],
-        "show" => &["--db"],
+        "show" | "list" => &["--db"],
         other => return Err(format!("job 底下沒有「{other}」這個指令")),
     };
     if let Some(extra) = raw.flags.iter().find(|f| !takes.contains(&f.as_str())) {
@@ -123,6 +126,15 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                         .ok_or("job reject 要給 --note <退回原因>，不能是空白")?,
                     db,
                 },
+            })
+        }
+        "list" => {
+            if let Some(extra) = raw.positional.first() {
+                let extra = extra.to_string_lossy();
+                return Err(format!("job list 不收參數，收到「{extra}」"));
+            }
+            Ok(Cmd::List {
+                db: raw.db.map(PathBuf::from),
             })
         }
         "show" => {

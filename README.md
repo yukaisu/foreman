@@ -112,6 +112,14 @@ cargo run -q --locked -p foreman -- job reject 1 --seen 4 --note "標題打錯" 
 
 再核准兩次（`--seen 5`、`--seen 6`）就會看到 `核准了：工作 1 走完了（第 7 版）`。工作不在關卡上時（還沒開始、已經走完）按核准或退回，回 `沒有照做：工作 1 現在…，不收核准`，什麼都沒寫。
 
+想看全部工作，一件一行：
+
+```
+cargo run -q --locked -p foreman -- job list --db "$DB"
+```
+
+應該看到 `   1  本週 · 走完了 · foreman · 試走一件 · 第 7 版 · 剛剛`：編號、去處、停在哪、專案、標題、版本號、多久前改過。做完、放棄的也列；某一件存的狀態讀不出來時，那件照樣一行、停在哪那欄寫原因，其他件照常。
+
 網頁格式裡的按鈕動作（`web/format/README.md`「每顆按鈕的動作」）只有標了種類的關卡（例如核准計畫）有名字；一般關卡的核准、退回，要等關卡能標種類之後才對得上那張表。
 
 平常用時不給 `--db`：資料檔放在 `$XDG_DATA_HOME/foreman/foreman.db`，沒設 `XDG_DATA_HOME` 就放 `~/.local/share/foreman/foreman.db`，第一次 `job new` 時自動建。程式更新後資料檔要升級時，`job show` 會先替它升級再讀。

@@ -11,6 +11,7 @@ const USAGE: &str = "用法：
   foreman job reject <編號> --seen <版本號> --note <原因>
                                       在關卡上退回：退到關卡寫的那一格，沒寫就取消整件
   foreman job show <編號>             看工作放在哪、停在哪、每一步的經過
+  foreman job list                    全部工作一件一行：去處、停在哪、專案、標題、版本號
   foreman worker <執行資料夾>          照資料夾裡的派工單叫 AI 做一格，結果寫回同一個資料夾
   foreman fake-ai                      測試用的假 AI：照輸入裡 fake: 開頭的行演
   foreman --version
