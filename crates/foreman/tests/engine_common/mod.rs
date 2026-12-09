@@ -325,9 +325,9 @@ pub struct FakeWorker {
     store: DyingStore,
     file: PathBuf,
     crash: Switch,
-    /// 起過、還沒交回的：執行編號 → 工作。
-    pending: BTreeMap<u64, JobId>,
-    reported: BTreeSet<u64>,
+    /// 起過、還沒交回的（工作, 執行編號）；編號是每件工作各自往上加的。
+    pending: BTreeSet<(JobId, u64)>,
+    reported: BTreeSet<(JobId, u64)>,
 }
 
 impl FakeWorker {
@@ -338,7 +338,7 @@ impl FakeWorker {
             store,
             file,
             crash,
-            pending: BTreeMap::new(),
+            pending: BTreeSet::new(),
             reported: BTreeSet::new(),
         };
         let text = std::fs::read_to_string(&w.file).unwrap_or_default();
@@ -347,11 +347,11 @@ impl FakeWorker {
             let (job, run): (JobId, u64) = (parts[1].parse().unwrap(), parts[2].parse().unwrap());
             match parts[0] {
                 "start" => {
-                    w.pending.insert(run, job);
+                    w.pending.insert((job, run));
                 }
                 "report" => {
-                    w.pending.remove(&run);
-                    w.reported.insert(run);
+                    w.pending.remove(&(job, run));
+                    w.reported.insert((job, run));
                 }
                 other => panic!("假工人的檔有不認得的一行：{other}"),
             }
@@ -377,13 +377,13 @@ impl FakeWorker {
 
 impl Hand for FakeWorker {
     fn start(&mut self, _: Millis, job: JobId, _: usize, run: u64, _: u32) -> Dispatch {
-        if self.pending.contains_key(&run) || self.reported.contains(&run) {
+        if self.pending.contains(&(job, run)) || self.reported.contains(&(job, run)) {
             return Dispatch::Done;
         }
         if !self.note("start", job, run) {
             return Dispatch::NotYet;
         }
-        self.pending.insert(run, job);
+        self.pending.insert((job, run));
         Dispatch::Done
     }
 
@@ -392,8 +392,8 @@ impl Hand for FakeWorker {
     }
 
     fn tick(&mut self, _: Millis) {
-        let pending: Vec<(u64, JobId)> = self.pending.iter().map(|(r, j)| (*r, *j)).collect();
-        for (run, job) in pending {
+        let pending: Vec<(JobId, u64)> = self.pending.iter().copied().collect();
+        for (job, run) in pending {
             let act = Act {
                 job,
                 event: Event::Passed {
@@ -407,8 +407,8 @@ impl Hand for FakeWorker {
                 // 重開後再送一次被拒絕：之前其實交回了。
                 Ok(_) | Err(StoreError::Refused(Refusal::StaleRun { .. } | Refusal::Finished)) => {
                     if self.note("report", job, run) {
-                        self.pending.remove(&run);
-                        self.reported.insert(run);
+                        self.pending.remove(&(job, run));
+                        self.reported.insert((job, run));
                     }
                 }
                 Err(StoreError::Io(_)) => {}

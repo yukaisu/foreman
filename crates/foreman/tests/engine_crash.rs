@@ -1,0 +1,146 @@
+//! 在任何兩個步驟中間被砍掉再重開，工作都接著走，同一件對外的事最多做一次。
+//!
+//! 邊界：砍掉在程式裡模擬，不真的砍。三件工作各走同一份五格的表（程式、AI、程式、程式、AI；
+//! AI 由假工人做）。資料檔的寫入與外界各包一層，共用一個「死了」的開關：第 k 次經過交界時打開，
+//! 之後每個動作都失敗。那一輪跑完後丟掉巡查、寫入的執行緒與假工人，只留檔，重開一份一直巡到全部結束。
+//! 三種交界：
+//! 1. 要做的事記了、還沒做（`Outside::done` 被叫之前）；
+//! 2. 外面做了、資料檔還沒記（`Outside::record` 寫進去之後）；
+//! 3. 資料檔記了結果、還沒標做完（`Store::apply` 寫進去之後；假工人交回結果也算）。
+//!
+//! 每種交界從第 1 次砍到乾淨跑一次經過的最後一次。每一輪都查：三件都做完、流水帳每把鑰匙剛好一行、
+//! 要做的事全部標做完。拿掉 `program.rs` 的「先查」那一行，第 2 種交界會紅。
+//!
+//! 保護不到：寫檔寫到一半這種只有真的強制砍才碰得到的情況。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod engine_common;
+mod store_common;
+
+use engine_common::{
+    CRASH5, Crash, DyingOutside, DyingStore, FakeWorker, MAX_ROUNDS, POINTS, Point, at, key_counts,
+    log_path, open_effects, settle, settled, started, status,
+};
+use foreman::engine::Engine;
+use foreman::engine::outside::AppendLog;
+use foreman::store::JobId;
+use foreman::store::read::Reader;
+use foreman::store::writer::Writer;
+use foreman_core::decide::Status;
+use std::collections::BTreeMap;
+use std::path::Path;
+use store_common::{temp_dir, ticking_clock};
+
+fn describe(p: Point) -> &'static str {
+    match p {
+        Point::BeforeCheck => "第 1 種交界（要做的事記了、還沒做）",
+        Point::AfterRecord => "第 2 種交界（外面做了、資料檔還沒記）",
+        Point::AfterApply => "第 3 種交界（資料檔記了結果、還沒標做完）",
+    }
+}
+
+/// 開一份巡查：資料檔寫入、假工人、外界都包上開關 `crash`。
+fn engine(
+    db: &Path,
+    writer: &Writer,
+    crash: &engine_common::Switch,
+) -> Engine<DyingStore, FakeWorker, DyingOutside> {
+    let store = DyingStore {
+        inner: writer.handle(),
+        crash: crash.clone(),
+    };
+    let worker = FakeWorker::open(store.clone(), db.with_file_name("worker.log"));
+    let outside = DyingOutside {
+        inner: AppendLog::new(log_path(db)),
+        crash: crash.clone(),
+    };
+    Engine::new(store, Reader::open(db).unwrap(), worker, outside)
+}
+
+/// 跑一輪：帶開關巡到死（沒設就巡到結束），丟掉重開、巡到全部結束，再查結果。
+/// 回這一輪每種交界經過幾次；結果不對回 `Err` 寫哪裡不對。
+fn scenario(
+    name: &str,
+    at_point: Option<(Point, usize)>,
+) -> (BTreeMap<String, usize>, Result<(), String>) {
+    let db = temp_dir(name).join("foreman.db");
+    let writer = Writer::open(&db, ticking_clock()).unwrap();
+    let h = writer.handle();
+    let jobs: Vec<JobId> = ["一", "二", "三"]
+        .iter()
+        .map(|t| h.open_job(started(CRASH5, t)).unwrap())
+        .collect();
+
+    let crash = Crash::armed(at_point);
+    let mut e = engine(&db, &writer, &crash);
+    let mut round = 0;
+    while !crash.borrow().dead && !settled(&db, &jobs) && round < MAX_ROUNDS {
+        e.tick(at(round)).unwrap();
+        round += 1;
+    }
+    // 程式死了：丟掉巡查、寫入的執行緒、假工人，只留檔。
+    drop(e);
+    drop(writer);
+    let passed = crash.borrow().passed.clone();
+
+    let writer = Writer::open(&db, ticking_clock()).unwrap();
+    let alive = Crash::armed(None);
+    let mut e = engine(&db, &writer, &alive);
+    settle(&mut e, &db, &jobs, round + 1);
+    (passed, check(&db, &jobs))
+}
+
+fn check(db: &Path, jobs: &[JobId]) -> Result<(), String> {
+    for j in jobs {
+        let s = status(db, *j);
+        if s != Status::Done {
+            return Err(format!("工作 {j} 沒做完：{s:?}"));
+        }
+    }
+    let counts = key_counts(db);
+    if let Some((key, n)) = counts.iter().find(|(_, n)| **n != 1) {
+        return Err(format!("鑰匙 {key} 在流水帳出現 {n} 次"));
+    }
+    if counts.len() != 9 {
+        return Err(format!(
+            "流水帳應該有 9 把鑰匙，有 {}：{counts:?}",
+            counts.len()
+        ));
+    }
+    let open = open_effects(db);
+    if !open.is_empty() {
+        return Err(format!("還有沒標做完的要做的事：{open:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn crash_at_every_boundary_and_resume() {
+    let (clean, ok) = scenario("crash-clean", None);
+    ok.unwrap();
+    let count = |p: Point| clean.get(&format!("{p:?}")).copied().unwrap_or(0);
+
+    let mut failures = Vec::new();
+    let mut runs = 0;
+    for p in POINTS {
+        for k in 1..=count(p) {
+            let (_, result) = scenario(&format!("crash-{p:?}-{k}"), Some((p, k)));
+            runs += 1;
+            if let Err(why) = result {
+                failures.push(format!("{}第 {k} 次：{why}", describe(p)));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    let counts: Vec<usize> = POINTS.iter().map(|p| count(*p)).collect();
+    assert_eq!(
+        counts,
+        vec![9, 9, 15],
+        "乾淨跑一次經過三種交界的次數：三件各三格程式；每一格交回結果記一次（三件各五格）"
+    );
+    println!(
+        "砍在交界：3 種交界，各從第 1 次砍到最後一次（{}、{}、{} 次），共 {runs} 輪",
+        counts[0], counts[1], counts[2]
+    );
+    println!("  每一輪：3 件工作都走到做完；流水帳 9 行、9 把鑰匙各一行；要做的事全部標做完");
+}
