@@ -313,3 +313,35 @@ fn a_notice_arrives_only_after_the_job_is_readable() {
     }
     opener.join().unwrap();
 }
+
+#[test]
+fn a_half_written_parent_is_an_error_not_no_parent() {
+    let dir = temp_dir("open-parent");
+    let db = dir.join("foreman.db");
+    drop({
+        let writer = open_writer(&dir);
+        writer.handle().open_job(new_job("一")).unwrap();
+        writer.handle().open_job(new_job("二")).unwrap();
+        writer
+    });
+    let conn = Connection::open(&db).unwrap();
+    for (set, what) in [
+        ("parent_job = 1, parent_step = NULL", "只有一邊有值"),
+        ("parent_job = 1, parent_step = -1", "格子序號是負的"),
+    ] {
+        conn.execute(&format!("UPDATE jobs SET {set} WHERE id = 2"), [])
+            .unwrap();
+        let reader = Reader::open(&db).unwrap();
+        assert!(
+            reader.job(2).is_err(),
+            "{what}：應該回錯誤，不是當成沒有父工作"
+        );
+    }
+    conn.execute(
+        "UPDATE jobs SET parent_job = 1, parent_step = 0 WHERE id = 2",
+        [],
+    )
+    .unwrap();
+    let row = Reader::open(&db).unwrap().job(2).unwrap().unwrap();
+    assert_eq!(row.parent, Some((1, 0)), "對照組讀不回來，上面沒驗到東西");
+}
