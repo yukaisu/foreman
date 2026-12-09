@@ -33,7 +33,7 @@ pub fn run(
     match action {
         "fake-external" => {
             let key = format!("{job}:{step}:{entry}");
-            // 先查：被砍重來時同一把鑰匙已經做過就不再做。拿掉這一行 engine_crash 第 2 種交界紅。
+            // 先查：被砍重來時同一把鑰匙已經做過就不再做。拿掉這一行 engine_crash 第 2 種交界與 run_kill 都紅。
             if !outside.done(&key)? {
                 outside.record(&key)?;
             }
