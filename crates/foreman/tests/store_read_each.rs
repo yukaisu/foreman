@@ -99,6 +99,7 @@ fn three_jobs(dir: &Path) -> String {
     conn.execute(
         "UPDATE jobs SET not_before = created_at + 1, waiting_since = created_at + 2, \
          place_since = created_at + 3, updated_at = created_at + 4, moved_from = '舊編號', \
+         place = 'this_week', started = 1, parent_job = 1, parent_step = 0, \
          version = version + 1 WHERE id = 2",
         [],
     )
@@ -131,13 +132,15 @@ fn breakages(fp: &str) -> Vec<Breakage> {
         ),
         (
             "父工作只有一欄",
-            "UPDATE jobs SET parent_job = 1, version = version + 1 WHERE id = 2".to_string(),
+            "UPDATE jobs SET parent_step = NULL, version = version + 1 WHERE id = 2".to_string(),
             |e| matches!(e, StoreError::BadState { job: 2, .. }),
         ),
         (
             // 資料檔的檢查擋著寫不進去（測試先關掉檢查）；程式換版少認一種去處時，舊資料會長這樣。
             "不認得的去處",
-            "UPDATE jobs SET place = 'someday', version = version + 1 WHERE id = 2".to_string(),
+            // 按過開始只能在本週（資料檔的觸發器擋，關掉檢查也擋），所以同一句清掉。
+            "UPDATE jobs SET place = 'someday', started = 0, version = version + 1 WHERE id = 2"
+                .to_string(),
             |e| matches!(e, StoreError::BadState { job: 2, detail } if detail.contains("someday")),
         ),
     ]
@@ -252,19 +255,33 @@ fn hand_edits_mark_one_job_but_a_broken_file_fails_the_whole_read() {
     {
         let writer = open_writer(&dir);
         let h = writer.handle();
-        for title in ["停的格子超出表", "題目的執行編號是負的", "好的那件"] {
+        for title in [
+            "停的格子超出表",
+            "題目的執行編號是負的",
+            "好的那件",
+            "停的格子剛好等於格數",
+        ] {
             h.open_job(start_now(needs_fact_job(title))).unwrap();
         }
+        h.open_job(start_now(walk_job("在跑的格子等於格數", true)))
+            .unwrap();
     }
     let conn = Connection::open(&db).unwrap();
-    let changed = conn
-        .execute(
-            "UPDATE jobs SET state = json_set(state, '$.status.step', 99), \
-             version = version + 1 WHERE id = 1",
-            [],
-        )
+    // 缺資料的示範表 2 格、會走的示範表 5 格：等於格數就已經超出（格子從 0 算）。
+    for (id, step) in [(1, 99), (4, 2), (5, 5)] {
+        let changed = conn
+            .execute(
+                "UPDATE jobs SET state = json_set(state, '$.status.step', ?1), \
+                 version = version + 1 WHERE id = ?2",
+                [step, id],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+    }
+    let kind: String = conn
+        .query_row("SELECT status FROM jobs WHERE id = 5", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(changed, 1);
+    assert_eq!(kind, "running", "第 5 件要是在跑，才驗到等你以外的狀態");
     conn.execute(
         "INSERT INTO questions (job_id, run, question, default_answer, undoable, asked_at) \
          VALUES (2, -1, '選哪個', 'a', 1, 0)",
@@ -272,9 +289,12 @@ fn hand_edits_mark_one_job_but_a_broken_file_fails_the_whole_read() {
     )
     .unwrap();
     let reader = Reader::open(&db).unwrap();
-    let mut all = reader.jobs().unwrap().into_iter();
-    for (id, word) in [(1, "99"), (2, "-1")] {
-        for read in [all.next().unwrap(), reader.job(id).unwrap().unwrap()] {
+    let all = reader.jobs().unwrap();
+    assert_eq!(all.len(), 5);
+    readable(all[2].clone());
+    for (id, word) in [(1, "99"), (2, "-1"), (4, "第 2 格"), (5, "第 5 格")] {
+        let i = usize::try_from(id - 1).unwrap();
+        for read in [all[i].clone(), reader.job(id).unwrap().unwrap()] {
             let u = unreadable(read);
             assert!(
                 matches!(&u.error, StoreError::BadState { job, detail } if *job == id && detail.contains(word)),
@@ -283,7 +303,6 @@ fn hand_edits_mark_one_job_but_a_broken_file_fails_the_whole_read() {
             );
         }
     }
-    readable(all.next().unwrap());
 
     conn.execute("DROP TABLE questions", []).unwrap();
     let reader = Reader::open(&db).unwrap();
