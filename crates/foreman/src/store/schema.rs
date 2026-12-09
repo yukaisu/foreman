@@ -57,7 +57,7 @@ pub fn refuse_newer(conn: &Connection, steps: &[(&str, &str)]) -> Result<(), Sto
 /// 刻意不處理：別支程式剛好有這兩張同名的表、又設了結構版本（要刻意造才碰得到）。
 pub fn foreign(conn: &Connection) -> Result<bool, StoreError> {
     // 三個數字用一句查詢一起讀：分開讀的話，寫入那一支剛好在中間把第一次升級寫完，
-    // 會讀到「自家表 0 張、版本 4」，把剛建好的檔誤認成別人的。
+    // 會讀到「自家表 0 張、版本已經是最新」，把剛建好的檔誤認成別人的。
     let (objects, ours, version): (i64, i64, i64) = conn.query_row(
         "SELECT (SELECT count(*) FROM sqlite_master), \
          (SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('jobs', 'snapshots')), \

@@ -8,7 +8,7 @@
 mod store_common;
 
 use foreman::store::read::Reader;
-use foreman::store::schema::{MIGRATIONS, latest};
+use foreman::store::schema::{self, MIGRATIONS, latest};
 use foreman::store::writer::Writer;
 use foreman::store::{Changed, NewJob, Read, StoreError};
 use foreman_core::decide::Status;
@@ -418,7 +418,7 @@ fn another_programs_sqlite_file_is_refused_and_left_untouched() {
 }
 
 /// 寫入那一支第一次建檔的同時，另一條執行緒一直用讀的那一支開：剛建好的檔不能被認成別人的檔
-/// （讀到還沒建好時回別的錯可以，就是不能說「不是 foreman 的資料檔」）。認檔的數字分開讀時，這裡約 7% 會紅。
+/// （讀到還沒建好時回別的錯可以，就是不能說「不是 foreman 的資料檔」）。認檔的數字分開讀時，每個檔約 7% 被誤認，200 個檔幾乎每次都紅。
 #[test]
 fn a_file_being_created_is_never_taken_for_another_programs() {
     let dir = temp_dir("open-race");
@@ -431,9 +431,10 @@ fn a_file_being_created_is_never_taken_for_another_programs() {
             std::thread::spawn(move || {
                 let mut wrong = 0;
                 while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    // 跟「不是 foreman 的檔」那個錯整個比，措辭改了也跟著。
                     if db.exists()
-                        && let Err(StoreError::Db(m)) = Reader::open(&db)
-                        && m.contains("不是 foreman")
+                        && let Err(e) = Reader::open(&db)
+                        && e == schema::foreign_error(&db)
                     {
                         wrong += 1;
                     }
