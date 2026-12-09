@@ -140,6 +140,16 @@ pub fn note(n: &Note, steps: &Steps) -> String {
         } => "改回還沒決定哪週做".into(),
         Note::Moved { to } => format!("移到{}", place(*to)),
         Note::StartPressed => "按了開始".into(),
+        Note::Dropped {
+            reason,
+            merged_into: Some(into),
+            ..
+        } => format!("放棄了，併進工作 {into}：{reason}"),
+        Note::Dropped {
+            reason,
+            merged_into: None,
+            ..
+        } => format!("放棄了：{reason}"),
         Note::WorkerLost { step, nth, max, .. } => format!(
             "{} 的工人不見了（連續第 {nth} 次，最多重派 {max} 次）",
             steps.name(*step)

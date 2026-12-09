@@ -44,6 +44,7 @@ fn note_kind(n: &Note) -> &'static str {
         Note::Moved { .. } => "moved",
         Note::StartPressed => "start_pressed",
         Note::WorkerLost { .. } => "worker_lost",
+        Note::Dropped { .. } => "dropped",
     }
 }
 
@@ -172,8 +173,17 @@ fn every_history_note_reads_as_a_chinese_line() {
             },
             "第 1 格 look 的工人不見了（連續第 1 次，最多重派 3 次）",
         ),
+        (
+            Note::Dropped {
+                reason: "重複了".into(),
+                merged_into: Some(7),
+                from: Place::ThisWeek,
+                was: Status::Pending,
+            },
+            "放棄了，併進工作 7：重複了",
+        ),
     ];
-    covers(&samples, note_kind, 16);
+    covers(&samples, note_kind, 17);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(
@@ -181,6 +191,13 @@ fn every_history_note_reads_as_a_chinese_line() {
             "{n:?} 印成「{got}」，要以「{want}」開頭"
         );
     }
+    let dropped = Note::Dropped {
+        reason: "不做了".into(),
+        merged_into: None,
+        from: Place::Later,
+        was: Status::Pending,
+    };
+    assert_eq!(text::note(&dropped, &steps), "放棄了：不做了");
     // 關卡退回到「取消這件工作」、移回還沒決定，各有自己的說法。
     let cancel = Note::Rejected {
         step: 0,
@@ -407,6 +424,10 @@ fn exit_codes_split_refused_broken_and_locked() {
         StoreError::NoSuchJob(1),
         StoreError::BadGiven(String::new()),
         StoreError::EmptyProject,
+        StoreError::BadMergeTarget {
+            into: 1,
+            detail: String::new(),
+        },
     ];
     for e in &one {
         assert_eq!(code(e), 1, "{e:?}");

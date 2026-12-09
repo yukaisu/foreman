@@ -13,8 +13,7 @@ mod store_common;
 use foreman::store::read::Reader;
 use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
 use foreman::store::writer::{Handle, Writer};
-use foreman::store::{Act, Actor, Move, MoveAct, Shelf};
-use foreman_core::decide::Event;
+use foreman::store::{Actor, Move, MoveAct, Shelf, Words};
 use foreman_core::place::Place;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -634,12 +633,14 @@ fn a_cancelled_job_still_shows_step_names() {
     p.new_demo("t", false);
     assert_eq!(p.run(&["job", "start", "1", "--seen", "1"]).code, Some(0));
     with_writer(&p.db, |h| {
-        let act = Act {
+        let act = MoveAct {
             job: 1,
-            event: Event::Cancel,
+            mv: Move::Drop {
+                reason: Words::new("不做了").unwrap(),
+            },
             actor: Actor::Cli { seen: 3 },
         };
-        h.apply(act).unwrap();
+        h.move_job(act).unwrap();
     });
     let o = p.run(&["job", "show", "1"]);
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);

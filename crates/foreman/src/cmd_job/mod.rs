@@ -123,7 +123,8 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::EmptyProject
         | StoreError::BadSnapshot(_)
         | StoreError::NoSuchSnapshot(_)
-        | StoreError::BadState { .. } => 1,
+        | StoreError::BadState { .. }
+        | StoreError::BadMergeTarget { .. } => 1,
         StoreError::TooNew { .. }
         | StoreError::NotCurrent { .. }
         | StoreError::Db(_)
