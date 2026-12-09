@@ -105,6 +105,7 @@ dependencies = [
  "foreman-core",
  "rusqlite",
  "rusqlite_migration",
+ "serde",
  "serde_json",
  "toml",
 ]
