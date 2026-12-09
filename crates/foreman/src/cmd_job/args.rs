@@ -123,8 +123,8 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
         // 先認旗標名、再吃值：不然 `--help` 會被說成「後面要接一個值」，指錯方向。
         if !FLAGS.contains(&flag.as_str()) {
             return Err(match flag.split_once('=') {
-                Some((name, _)) if FLAGS.contains(&name) => {
-                    format!("{flag}：旗標跟值之間用空白隔開，例如 {name} 1")
+                Some((name, value)) if FLAGS.contains(&name) => {
+                    format!("{flag}：旗標跟值之間用空白隔開，寫成 {name} {value}")
                 }
                 _ => format!("不認得 {flag}"),
             });

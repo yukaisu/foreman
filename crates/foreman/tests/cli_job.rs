@@ -12,11 +12,12 @@ mod store_common;
 
 use foreman::store::read::Reader;
 use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
-use foreman::store::writer::Writer;
+use foreman::store::writer::{Handle, Writer};
 use foreman::store::{Actor, Move, MoveAct, Shelf};
 use foreman_core::place::Place;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use store_common::{clock, temp_dir};
 
 struct Out {
@@ -34,6 +35,18 @@ impl Out {
     }
 }
 
+/// 起子行程與「測試自己開寫入那一支、用完放掉」不能同時發生：子行程剛分出來、還沒換成執行檔的那一瞬間，
+/// 會跟著拿著當時開著的鎖檔，這邊放掉鎖之後鎖還在，緊接著跑的指令就回「有人在寫」。
+/// 只有同一個測試行程裡好幾支測試並行時才會這樣（單執行緒跑不會），所以只在測試裡排開。
+static FORK: Mutex<()> = Mutex::new(());
+
+/// 拿著 `FORK` 開寫入那一支、做完放掉，這段時間別的測試起不了子行程。
+fn with_writer<T>(db: &Path, f: impl FnOnce(&Handle) -> T) -> T {
+    let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
+    let w = Writer::open(db, clock()).unwrap();
+    f(&w.handle())
+}
+
 /// 起執行檔；`HOME` 指到 `home`、`XDG_DATA_HOME` 照 `xdg` 設（`None` 是不設）。
 fn run_env(home: &Path, xdg: Option<&str>, args: &[&str]) -> Out {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_foreman"));
@@ -41,7 +54,13 @@ fn run_env(home: &Path, xdg: Option<&str>, args: &[&str]) -> Out {
     if let Some(x) = xdg {
         cmd.env("XDG_DATA_HOME", x);
     }
-    let o = cmd.output().unwrap();
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    // spawn 等到子行程換成執行檔才回來，之後就不再拿著這邊的鎖檔。
+    let child = {
+        let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
+        cmd.spawn().unwrap()
+    };
+    let o = child.wait_with_output().unwrap();
     Out {
         code: o.status.code(),
         out: String::from_utf8(o.stdout).unwrap(),
@@ -191,16 +210,15 @@ fn start_twice_says_already_started() {
 fn start_already_in_this_week_only_presses_start() {
     let p = site("in-week");
     p.new_demo("t", false);
-    {
-        let w = Writer::open(&p.db, clock()).unwrap();
+    with_writer(&p.db, |h| {
         let mv = Move::To(Shelf::ThisWeek);
         let act = MoveAct {
             job: 1,
             mv,
             actor: Actor::Cli { seen: 1 },
         };
-        w.handle().move_job(act).unwrap();
-    }
+        h.move_job(act).unwrap();
+    });
     let o = p.run(&["job", "start", "1", "--seen", "2"]);
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     assert_eq!(
@@ -214,15 +232,14 @@ fn start_with_an_old_version_is_stale_and_writes_nothing() {
     let p = site("stale");
     p.new_demo("t", false);
     // 在他看過第 1 版之後，工作被別的地方改了。
-    {
-        let w = Writer::open(&p.db, clock()).unwrap();
+    with_writer(&p.db, |h| {
         let act = MoveAct {
             job: 1,
             mv: Move::To(Shelf::Later),
             actor: Actor::Program,
         };
-        assert_eq!(w.handle().move_job(act).unwrap().version, 2);
-    }
+        assert_eq!(h.move_job(act).unwrap().version, 2);
+    });
     let o = p.run(&["job", "start", "1", "--seen", "1"]);
     assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
     assert!(
@@ -243,6 +260,7 @@ fn start_with_an_old_version_is_stale_and_writes_nothing() {
 fn someone_writing_blocks_new_and_start_with_3_but_show_still_reads() {
     let p = site("locked");
     p.new_demo("t", false);
+    // 這支刻意拿著鎖起子行程，不走 with_writer（拿著 FORK 起不了子行程）；放掉之後只用唯讀的連線查。
     let w = Writer::open(&p.db, clock()).unwrap();
     let o = p.new_demo("u", false);
     assert_eq!(o.code, Some(3), "{}{}", o.out, o.err);
@@ -426,7 +444,7 @@ fn mistyped_commands_exit_2_with_a_reason_and_the_usage() {
         (&["job", "show", "1", "--help"], "不認得 --help"),
         (
             &["job", "start", "1", "--seen=1"],
-            "--seen=1：旗標跟值之間用空白隔開",
+            "--seen=1：旗標跟值之間用空白隔開，寫成 --seen 1",
         ),
         (&["job", "show", "1", "--seen", "5"], "job show 不收 --seen"),
         (
@@ -501,40 +519,66 @@ fn usage_lists_every_job_command_the_readme_lists() {
     }
 }
 
-/// `--db` 打錯指到別支程式的 SQLite 檔：讀的、寫的指令都不去升級或寫它，結束碼 2。
+/// `--db` 打錯指到別支程式的 SQLite 檔：結構版本是幾都一樣，三個指令都回 2，檔與旁邊都沒被動。
 #[test]
 fn a_db_that_is_not_foremans_is_left_untouched() {
-    let p = site("foreign");
-    std::fs::create_dir_all(p.db.parent().unwrap()).unwrap();
-    let shape = |db: &Path| {
-        let conn = rusqlite::Connection::open(db).unwrap();
-        let mut stmt = conn
-            .prepare("SELECT name FROM sqlite_master ORDER BY name")
-            .unwrap();
-        let names: Vec<String> = stmt
-            .query_map([], |r| r.get(0))
+    for uv in [0, 1, 3, 4] {
+        let p = site(&format!("foreign-{uv}"));
+        let dir = p.db.parent().unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        let shape = |db: &Path| {
+            let conn = rusqlite::Connection::open(db).unwrap();
+            let mut stmt = conn
+                .prepare("SELECT name FROM sqlite_master ORDER BY name")
+                .unwrap();
+            let names: Vec<String> = stmt
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            let mode: String = conn
+                .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+                .unwrap();
+            (names, mode, version(&conn).unwrap())
+        };
+        rusqlite::Connection::open(&p.db)
             .unwrap()
-            .map(Result::unwrap)
-            .collect();
-        let mode: String = conn
-            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .execute_batch(&format!(
+                "CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('別人的'); \
+                 PRAGMA user_version = {uv};"
+            ))
             .unwrap();
-        (names, mode, version(&conn).unwrap())
-    };
-    rusqlite::Connection::open(&p.db)
-        .unwrap()
-        .execute_batch("CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('別人的');")
-        .unwrap();
-    let before = shape(&p.db);
-    assert_eq!(before, (vec!["notes".to_string()], "delete".to_string(), 0));
+        let before = shape(&p.db);
+        assert_eq!(
+            before,
+            (vec!["notes".to_string()], "delete".to_string(), uv)
+        );
 
-    for o in [
-        p.run(&["job", "show", "1"]),
-        p.run(&["job", "start", "1", "--seen", "1"]),
-        p.new_demo("t", false),
-    ] {
-        assert_eq!(o.code, Some(2), "{}{}", o.out, o.err);
-        assert!(o.first_err().contains("不是 foreman 的資料檔"), "{}", o.err);
+        let runs = [
+            p.run(&["job", "show", "1"]),
+            p.run(&["job", "start", "1", "--seen", "1"]),
+            p.new_demo("t", false),
+        ];
+        for o in &runs {
+            assert_eq!(o.code, Some(2), "uv={uv}：{}{}", o.out, o.err);
+        }
+        // 會去開寫入那一支的（新開工作；結構不是最新時讀的也會）要說清楚是哪裡不對。
+        assert!(
+            runs[2].first_err().contains("不是 foreman 的資料檔"),
+            "uv={uv}：{}",
+            runs[2].err
+        );
+        assert_eq!(shape(&p.db), before, "uv={uv}：別人的檔被動了");
+        let mut beside: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| !n.ends_with(".lock"))
+            .collect();
+        beside.sort();
+        assert_eq!(
+            beside,
+            ["foreman.db"],
+            "uv={uv}：旁邊多了檔（改成 WAL 才會有）"
+        );
     }
-    assert_eq!(shape(&p.db), before, "別人的檔被動了");
 }
