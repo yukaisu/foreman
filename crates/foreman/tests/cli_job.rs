@@ -1,0 +1,692 @@
+//! `foreman job new／start／show` 整支跑起來：印什麼、結束碼是幾、資料檔裡變成什麼。
+//!
+//! 邊界：真的起編好的執行檔，表用 repo 裡的 `examples/tables/demo-gates.toml`。每次起執行檔都把
+//! `HOME`、`XDG_DATA_HOME` 指到這支測試自己的暫存資料夾，碰不到使用者真的資料檔。
+//! 「有人在寫」那支由測試行程自己開寫入的那一支掛著鎖，執行檔是另一個行程。
+//! 舊結構的資料檔用 `tests/fixtures/db/v001.sql` 造。
+//! 保護不到：「幾分鐘前」這類時間字（執行檔用真的時鐘，這裡只看得到「剛剛」；邊界在 `job_text.rs`）；
+//! 兩筆寫入中間第二筆失敗的那句話（要讓資料檔在兩筆之間壞掉才碰得到）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod store_common;
+
+use foreman::store::read::Reader;
+use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
+use foreman::store::writer::{Handle, Writer};
+use foreman::store::{Actor, Move, MoveAct, Shelf, Words};
+use foreman_core::place::Place;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use store_common::{clock, readable, temp_dir};
+
+struct Out {
+    code: Option<i32>,
+    out: String,
+    err: String,
+}
+
+impl Out {
+    fn first(&self) -> &str {
+        self.out.lines().next().unwrap_or("")
+    }
+    fn first_err(&self) -> &str {
+        self.err.lines().next().unwrap_or("")
+    }
+}
+
+/// 起子行程與「測試自己開寫入那一支、用完放掉」不能同時發生：子行程剛分出來、還沒換成執行檔的那一瞬間，
+/// 會跟著拿著當時開著的鎖檔，這邊放掉鎖之後鎖還在，緊接著跑的指令就回「有人在寫」。
+/// 只有同一個測試行程裡好幾支測試並行時才會這樣（單執行緒跑不會），所以只在測試裡排開。
+static FORK: Mutex<()> = Mutex::new(());
+
+/// 拿著 `FORK` 開寫入那一支、做完放掉，這段時間別的測試起不了子行程。
+fn with_writer<T>(db: &Path, f: impl FnOnce(&Handle) -> T) -> T {
+    let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
+    let w = Writer::open(db, clock()).unwrap();
+    f(&w.handle())
+}
+
+/// 起執行檔；`HOME` 指到 `home`、`XDG_DATA_HOME` 照 `xdg` 設（`None` 是不設）。
+fn run_env(home: &Path, xdg: Option<&str>, args: &[&str]) -> Out {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_foreman"));
+    cmd.args(args).env("HOME", home).env_remove("XDG_DATA_HOME");
+    if let Some(x) = xdg {
+        cmd.env("XDG_DATA_HOME", x);
+    }
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    // spawn 等到子行程換成執行檔才回來，之後就不再拿著這邊的鎖檔。
+    let child = {
+        let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
+        cmd.spawn().unwrap()
+    };
+    let o = child.wait_with_output().unwrap();
+    Out {
+        code: o.status.code(),
+        out: String::from_utf8(o.stdout).unwrap(),
+        err: String::from_utf8(o.stderr).unwrap(),
+    }
+}
+
+/// 一支測試的場地：暫存資料夾當 HOME 與 XDG_DATA_HOME，資料檔一律用 `--db` 指到 `db`。
+struct Site {
+    dir: PathBuf,
+    db: PathBuf,
+}
+
+fn site(test: &str) -> Site {
+    let dir = temp_dir(&format!("cli-job-{test}"));
+    let db = dir.join("data/foreman.db");
+    Site { dir, db }
+}
+
+impl Site {
+    fn run(&self, args: &[&str]) -> Out {
+        let mut all: Vec<&str> = args.to_vec();
+        all.extend(["--db", self.db.to_str().unwrap()]);
+        run_env(&self.dir, Some(self.dir.to_str().unwrap()), &all)
+    }
+
+    fn new_demo(&self, title: &str, extra: bool) -> Out {
+        let given = format!("extra={extra}");
+        self.run(&[
+            "job",
+            "new",
+            demo().to_str().unwrap(),
+            "--project",
+            "foreman",
+            "--title",
+            title,
+            "--given",
+            &given,
+        ])
+    }
+}
+
+fn demo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tables/demo-gates.toml")
+}
+
+#[test]
+fn new_then_show_has_no_history_and_prints_the_start_command() {
+    let p = site("new-show");
+    let o = p.new_demo("試走一件", false);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(
+        o.first()
+            .starts_with("開好了：工作 1「試走一件」，還沒決定哪週做、還沒開始（第 1 版）"),
+        "{}",
+        o.out
+    );
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert_eq!(
+        o.first(),
+        "工作 1「試走一件」：還沒決定哪週做，還沒開始（第 1 版）"
+    );
+    assert!(
+        o.out.contains("開工作時給的資料：extra = false"),
+        "{}",
+        o.out
+    );
+    assert!(o.out.contains("歷史：還沒有"), "{}", o.out);
+    assert!(
+        o.out.contains("foreman job start 1 --seen 1 --db "),
+        "沒按過開始要印照抄的指令，而且帶 --db：{}",
+        o.out
+    );
+}
+
+#[test]
+fn start_moves_to_this_week_and_stops_at_the_first_gate_all_by_the_cli() {
+    for extra in [false, true] {
+        let p = site(&format!("start-{extra}"));
+        assert_eq!(p.new_demo("試走一件", extra).code, Some(0));
+        let o = p.run(&["job", "start", "1", "--seen", "1"]);
+        assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+        assert_eq!(
+            o.first(),
+            "開始了：工作 1 移到本週，現在停在第 1 格 look「先看一下」等你：關卡（第 3 版）"
+        );
+
+        let o = p.run(&["job", "show", "1"]);
+        assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+        assert_eq!(
+            o.first(),
+            "工作 1「試走一件」：本週，停在第 1 格 look「先看一下」等你：關卡（第 3 版）"
+        );
+        assert!(o.out.contains(&format!("extra = {extra}")), "{}", o.out);
+        let history: Vec<&str> = o
+            .out
+            .lines()
+            .skip_while(|l| !l.starts_with("歷史"))
+            .skip(1)
+            .collect();
+        let notes: Vec<&str> = history
+            .iter()
+            .map(|l| l.split("  ").last().unwrap())
+            .collect();
+        assert_eq!(
+            notes,
+            [
+                "移到本週",
+                "按了開始",
+                "開始走",
+                "第 1 格 look 停下等你：關卡"
+            ],
+            "{}",
+            o.out
+        );
+        assert!(
+            history.iter().all(|l| l.contains("  指令  ")),
+            "每筆的「誰」都要是指令：{}",
+            o.out
+        );
+        assert!(!o.out.contains("要它動"), "已經開始了不該再叫人按開始");
+
+        // 資料檔裡也是：本週、按過開始、歷史都記成 cli。
+        let r = Reader::open(&p.db).unwrap();
+        let row = readable(r.job(1).unwrap().unwrap()).row;
+        assert_eq!(
+            (row.place, row.started, row.version),
+            (Place::ThisWeek, true, 3)
+        );
+        let actors: Vec<String> = r.history(1).unwrap().into_iter().map(|h| h.actor).collect();
+        assert_eq!(actors, ["cli"; 4]);
+    }
+}
+
+#[test]
+fn start_twice_says_already_started() {
+    let p = site("twice");
+    p.new_demo("t", false);
+    assert_eq!(p.run(&["job", "start", "1", "--seen", "1"]).code, Some(0));
+    let o = p.run(&["job", "start", "1", "--seen", "3"]);
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    assert_eq!(o.first(), "沒有照做：工作 1 已經開始了（第 3 版）");
+}
+
+#[test]
+fn start_already_in_this_week_only_presses_start() {
+    let p = site("in-week");
+    p.new_demo("t", false);
+    with_writer(&p.db, |h| {
+        let mv = Move::To(Shelf::ThisWeek);
+        let act = MoveAct {
+            job: 1,
+            mv,
+            actor: Actor::Cli { seen: 1 },
+        };
+        h.move_job(act).unwrap();
+    });
+    let o = p.run(&["job", "start", "1", "--seen", "2"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert_eq!(
+        o.first(),
+        "開始了：工作 1 現在停在第 1 格 look「先看一下」等你：關卡（第 3 版）"
+    );
+}
+
+#[test]
+fn start_with_an_old_version_is_stale_and_writes_nothing() {
+    let p = site("stale");
+    p.new_demo("t", false);
+    // 在他看過第 1 版之後，工作被別的地方改了。
+    with_writer(&p.db, |h| {
+        let act = MoveAct {
+            job: 1,
+            mv: Move::To(Shelf::Later),
+            actor: Actor::Program,
+        };
+        assert_eq!(h.move_job(act).unwrap().version, 2);
+    });
+    let o = p.run(&["job", "start", "1", "--seen", "1"]);
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    assert!(
+        o.first().starts_with(
+            "沒有照做：工作 1 現在是第 2 版，你帶的是第 1 版，你看到的已經是舊的；先 foreman job show 1 --db "
+        ),
+        "{}",
+        o.out
+    );
+    let row = readable(Reader::open(&p.db).unwrap().job(1).unwrap().unwrap()).row;
+    assert_eq!(
+        (row.version, row.place, row.started),
+        (2, Place::Later, false)
+    );
+}
+
+#[test]
+fn someone_writing_blocks_new_and_start_with_3_but_show_still_reads() {
+    let p = site("locked");
+    p.new_demo("t", false);
+    // 這支刻意拿著鎖起子行程，不走 with_writer（拿著 FORK 起不了子行程）；放掉之後只用唯讀的連線查。
+    let w = Writer::open(&p.db, clock()).unwrap();
+    let o = p.new_demo("u", false);
+    assert_eq!(o.code, Some(3), "{}{}", o.out, o.err);
+    assert!(
+        o.first_err()
+            .starts_with("有人在寫這個資料檔，這次沒寫；等它結束再試"),
+        "{}",
+        o.err
+    );
+    let o = p.run(&["job", "start", "1", "--seen", "1"]);
+    assert_eq!(o.code, Some(3), "{}{}", o.out, o.err);
+    assert!(o.first_err().starts_with("有人在寫這個資料檔"), "{}", o.err);
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    drop(w);
+    let row = readable(Reader::open(&p.db).unwrap().job(1).unwrap().unwrap()).row;
+    assert_eq!(row.version, 1, "被擋下的 start 不能寫進去");
+    assert!(Reader::open(&p.db).unwrap().job(2).unwrap().is_none());
+}
+
+#[test]
+fn missing_db_show_and_start_say_job_missing_and_create_nothing() {
+    let p = site("no-db");
+    for args in [
+        &["job", "show", "1"][..],
+        &["job", "start", "1", "--seen", "1"],
+    ] {
+        let o = p.run(args);
+        assert_eq!(o.code, Some(1), "{args:?}：{}{}", o.out, o.err);
+        assert_eq!(o.first(), "沒有照做：工作 1 不存在（資料檔還沒建）");
+    }
+    assert!(!p.db.exists(), "讀的指令不該建資料檔");
+    p.new_demo("t", false);
+    let o = p.run(&["job", "show", "2"]);
+    assert_eq!((o.code, o.first()), (Some(1), "沒有照做：工作 2 不存在"));
+}
+
+#[test]
+fn show_upgrades_an_old_structure_db_then_reads_it() {
+    let p = site("old");
+    std::fs::create_dir_all(p.db.parent().unwrap()).unwrap();
+    {
+        let mut conn = rusqlite::Connection::open(&p.db).unwrap();
+        migrate(&mut conn, &MIGRATIONS[..1]).unwrap();
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/db/v001.sql");
+        conn.execute_batch(&std::fs::read_to_string(sample).unwrap())
+            .unwrap();
+        assert_eq!(version(&conn).unwrap(), 1);
+    }
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(o.first().starts_with("工作 1「等開始」："), "{}", o.out);
+    let conn = rusqlite::Connection::open(&p.db).unwrap();
+    assert_eq!(version(&conn).unwrap(), latest(MIGRATIONS));
+}
+
+#[test]
+fn without_db_flag_the_db_goes_under_xdg_data_home_else_home() {
+    let table = demo();
+    let new = [
+        "job",
+        "new",
+        table.to_str().unwrap(),
+        "--project",
+        "p",
+        "--title",
+        "t",
+    ];
+    let new: Vec<&str> = new.into_iter().chain(["--given", "extra=false"]).collect();
+
+    let dir = temp_dir("cli-job-xdg");
+    let xdg = dir.join("xdg");
+    let o = run_env(&dir, Some(xdg.to_str().unwrap()), &new);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(xdg.join("foreman/foreman.db").exists());
+    assert!(
+        o.out.ends_with("foreman job start 1 --seen 1\n"),
+        "沒給 --db 就不帶：{}",
+        o.out
+    );
+    assert!(!dir.join(".local").exists());
+
+    // 空的、不是絕對路徑的 XDG_DATA_HOME 當沒設，改用 HOME。
+    for xdg in [Some(""), Some("relative/x"), None] {
+        let dir = temp_dir(&format!(
+            "cli-job-home-{}",
+            xdg.map_or("unset", |x| if x.is_empty() { "empty" } else { "rel" })
+        ));
+        let o = run_env(&dir, xdg, &new);
+        assert_eq!(o.code, Some(0), "{xdg:?}：{}{}", o.out, o.err);
+        assert!(
+            dir.join(".local/share/foreman/foreman.db").exists(),
+            "{xdg:?}"
+        );
+        let o = run_env(&dir, xdg, &["job", "show", "1"]);
+        assert_eq!(o.code, Some(0), "{xdg:?}：{}{}", o.out, o.err);
+    }
+}
+
+#[test]
+fn wrong_given_blank_project_and_bad_table_are_refused_with_1() {
+    let p = site("refused");
+    let table = demo();
+    let t = table.to_str().unwrap();
+    let base = ["job", "new", t, "--project", "p", "--title", "t"];
+    let cases: [(&[&str], &str); 4] = [
+        (&[], "沒有照做：開工作時給的資料不對"),
+        (
+            &["--given", "extra=false", "--given", "more=1"],
+            "沒有照做：開工作時給的資料不對",
+        ),
+        (
+            &["--given", "extra=maybe"],
+            "沒有照做：開工作時給的資料不對",
+        ),
+        (&["--given", "extra=1"], "沒有照做：開工作時給的資料不對"),
+    ];
+    for (extra, want) in cases {
+        let args: Vec<&str> = base.iter().copied().chain(extra.iter().copied()).collect();
+        let o = p.run(&args);
+        assert_eq!(o.code, Some(1), "{extra:?}：{}{}", o.out, o.err);
+        assert!(o.first().starts_with(want), "{extra:?}：{}", o.out);
+    }
+    let o = p.run(&[
+        "job",
+        "new",
+        t,
+        "--project",
+        " ",
+        "--title",
+        "t",
+        "--given",
+        "extra=true",
+    ]);
+    assert_eq!((o.code, o.first()), (Some(1), "沒有照做：專案不能是空的"));
+
+    let bad = p.dir.join("bad.toml");
+    std::fs::write(&bad, "format = 1\nname = \"bad\"\ntitle = \"x\"\n").unwrap();
+    let o = p.run(&[
+        "job",
+        "new",
+        bad.to_str().unwrap(),
+        "--project",
+        "p",
+        "--title",
+        "t",
+    ]);
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    assert!(o.first().starts_with("不合格，"), "{}", o.out);
+
+    let o = p.run(&[
+        "job",
+        "new",
+        "/no/such/table.toml",
+        "--project",
+        "p",
+        "--title",
+        "t",
+    ]);
+    assert_eq!(o.code, Some(2), "{}{}", o.out, o.err);
+    assert!(
+        o.first_err().starts_with("讀不到 /no/such/table.toml"),
+        "{}",
+        o.err
+    );
+    assert!(
+        Reader::open(&p.db)
+            .map(|r| r.jobs().unwrap().is_empty())
+            .unwrap_or(true),
+        "被拒絕的都不能開出工作"
+    );
+}
+
+#[test]
+fn mistyped_commands_exit_2_with_a_reason_and_the_usage() {
+    let p = site("typo");
+    let t = demo();
+    let t = t.to_str().unwrap();
+    let cases: [(&[&str], &str); 18] = [
+        (&["job", "--help"], "不認得 --help"),
+        (&["job", "show", "1", "--help"], "不認得 --help"),
+        (
+            &["job", "start", "1", "--seen=1"],
+            "--seen=1：旗標跟值之間用空白隔開，寫成 --seen 1",
+        ),
+        (
+            &["job", "show", "1", "--db=/tmp/a b.db"],
+            "--db=/tmp/a b.db：旗標跟值之間用空白隔開，寫成 --db '/tmp/a b.db'",
+        ),
+        (
+            &["job", "start", "1", "--seen="],
+            "--seen=：旗標跟值之間用空白隔開，寫成 --seen ''",
+        ),
+        (&["job", "show", "1", "--seen", "5"], "job show 不收 --seen"),
+        (
+            &["job", "start", "1", "--seen", "1", "--given", "a=1"],
+            "job start 不收 --given",
+        ),
+        (&["job"], "job 後面要接 new、start 或 show"),
+        (&["job", "list"], "job 底下沒有「list」這個指令"),
+        (&["job", "show"], "job show 後面要接工作編號"),
+        (&["job", "show", "x"], "工作編號要是正整數，收到「x」"),
+        (&["job", "show", "1", "2"], "多給了參數"),
+        (&["job", "start", "1"], "job start 要給 --seen"),
+        (
+            &["job", "start", "1", "--seen", "x"],
+            "--seen 要是正整數，收到「x」",
+        ),
+        (&["job", "new", t, "--title", "t"], "job new 要給 --project"),
+        (&["job", "new", t, "--project", "p"], "job new 要給 --title"),
+        (
+            &[
+                "job",
+                "new",
+                t,
+                "--project",
+                "p",
+                "--title",
+                "t",
+                "--given",
+                "x",
+            ],
+            "--given 要寫成 名字=值",
+        ),
+        (&["job", "show", "1", "--color", "red"], "不認得 --color"),
+    ];
+    for (args, want) in cases {
+        let o = p.run(args);
+        assert_eq!(o.code, Some(2), "{args:?}：{}{}", o.out, o.err);
+        assert!(o.first_err().starts_with(want), "{args:?}：{}", o.err);
+        assert!(o.err.contains("用法："), "{args:?} 要接著印用法");
+    }
+    // 旗標可以放在前面，給兩次算打錯。
+    let o = p.run(&["job", "--seen", "1", "--seen", "2", "start", "1"]);
+    assert_eq!((o.code, o.first_err()), (Some(2), "--seen 給了兩次"));
+}
+
+/// README「用指令操作工作」一節實際跑的每個 `job …` 指令，用法說明裡都要有（兩份各寫一次，這裡比對）。
+#[test]
+fn usage_lists_every_job_command_the_readme_lists() {
+    let readme =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md"))
+            .unwrap();
+    let section: String = readme
+        .split("\n## ")
+        .find(|s| s.starts_with("用指令操作工作"))
+        .expect("README 要有「用指令操作工作」一節")
+        .to_string();
+    // README 的指令是 `cargo run … -- job new …` 的寫法。
+    let mut commands: Vec<&str> = section
+        .split("-- job ")
+        .skip(1)
+        .filter_map(|rest| rest.split_whitespace().next())
+        .collect();
+    commands.sort_unstable();
+    commands.dedup();
+    assert_eq!(commands, ["new", "show", "start"], "README 列的指令");
+    let usage = run_env(Path::new("/nonexistent"), None, &["job"]).err;
+    for c in commands {
+        assert!(
+            usage.contains(&format!("foreman job {c} ")),
+            "用法裡沒有 job {c}：{usage}"
+        );
+    }
+}
+
+/// `--db` 打錯指到別支程式的 SQLite 檔：結構版本是幾、有沒有同名的 jobs 表都一樣，三個指令都回 2、說不是 foreman 的檔，檔與旁邊都沒被動。
+#[test]
+fn a_db_that_is_not_foremans_is_left_untouched() {
+    for (table, uv) in [
+        ("notes", 0),
+        ("notes", 1),
+        ("notes", 4),
+        ("notes", 99),
+        ("jobs", 0),
+    ] {
+        let p = site(&format!("foreign-{table}-{uv}"));
+        let dir = p.db.parent().unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        let shape = |db: &Path| {
+            let conn = rusqlite::Connection::open(db).unwrap();
+            let mut stmt = conn
+                .prepare("SELECT name FROM sqlite_master ORDER BY name")
+                .unwrap();
+            let names: Vec<String> = stmt
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            let mode: String = conn
+                .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+                .unwrap();
+            (names, mode, version(&conn).unwrap())
+        };
+        rusqlite::Connection::open(&p.db)
+            .unwrap()
+            .execute_batch(&format!(
+                "CREATE TABLE {table} (body TEXT); INSERT INTO {table} VALUES ('別人的'); \
+                 PRAGMA user_version = {uv};"
+            ))
+            .unwrap();
+        let before = shape(&p.db);
+        assert_eq!(before, (vec![table.to_string()], "delete".to_string(), uv));
+
+        let runs = [
+            p.run(&["job", "show", "1"]),
+            p.run(&["job", "start", "1", "--seen", "1"]),
+            p.new_demo("t", false),
+        ];
+        for o in &runs {
+            assert_eq!(o.code, Some(2), "{table} uv={uv}：{}{}", o.out, o.err);
+            assert!(
+                o.first_err().contains("不是 foreman 的資料檔"),
+                "{table} uv={uv}：{}",
+                o.err
+            );
+        }
+        assert_eq!(shape(&p.db), before, "{table} uv={uv}：別人的檔被動了");
+        let mut beside: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            // 寫入那一支在認檔之前就建鎖檔（鎖要在開資料庫之前拿），刻意留著，見 Writer::open 的說明。
+            .filter(|n| !n.ends_with(".lock"))
+            .collect();
+        beside.sort();
+        assert_eq!(
+            beside,
+            ["foreman.db"],
+            "{table} uv={uv}：旁邊多了檔（改成 WAL 才會有）"
+        );
+    }
+}
+
+/// 存壞的工作（狀態讀不回來）：show 印存著的欄位與原因、start 照實說原因，都回 1、什麼都不寫。
+#[test]
+fn a_job_whose_state_cannot_be_read_is_shown_with_the_reason() {
+    let p = site("unreadable");
+    p.new_demo("壞掉的", false);
+    // 繞過程式直接改壞；資料檔要求改 jobs 一定把版本號加一。
+    rusqlite::Connection::open(&p.db)
+        .unwrap()
+        .execute_batch(r#"UPDATE jobs SET state = '{"x":1}', version = version + 1 WHERE id = 1;"#)
+        .unwrap();
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    assert_eq!(
+        o.first(),
+        "工作 1「壞掉的」：還沒決定哪週做，讀不出來（第 2 版）"
+    );
+    assert!(o.out.contains("原因：工作 1 存的狀態讀不回來"), "{}", o.out);
+    assert!(o.out.contains("歷史：還沒有"), "{}", o.out);
+    let o = p.run(&["job", "start", "1", "--seen", "2"]);
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    assert!(
+        o.first().starts_with("沒有照做：工作 1 存的狀態讀不回來"),
+        "{}",
+        o.out
+    );
+    let conn = rusqlite::Connection::open(&p.db).unwrap();
+    let v: i64 = conn
+        .query_row("SELECT version FROM jobs WHERE id = 1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(v, 2, "被拒絕的 start 不能寫進去");
+}
+
+/// 取消了的工作：讀的那一層不帶回步驟表，show 自己補讀，歷史照樣印格子名。
+#[test]
+fn a_cancelled_job_still_shows_step_names() {
+    let p = site("cancelled");
+    p.new_demo("t", false);
+    assert_eq!(p.run(&["job", "start", "1", "--seen", "1"]).code, Some(0));
+    with_writer(&p.db, |h| {
+        let act = MoveAct {
+            job: 1,
+            mv: Move::Drop {
+                reason: Words::new("不做了").unwrap(),
+            },
+            actor: Actor::Cli { seen: 3 },
+        };
+        h.move_job(act).unwrap();
+    });
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(
+        o.first().starts_with("工作 1「t」：放棄，取消了"),
+        "{}",
+        o.out
+    );
+    assert!(o.out.contains("步驟表 demo-gates"), "{}", o.out);
+    assert!(o.out.contains("第 1 格 look 停下等你：關卡"), "{}", o.out);
+
+    // 凍結的內容壞了（被截斷）：只印裡面那層原因，不再接「凍結的步驟表讀不回來」那層。
+    rusqlite::Connection::open(&p.db)
+        .unwrap()
+        .execute_batch("UPDATE snapshots SET body = substr(body, 1, 5);")
+        .unwrap();
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(
+        o.out
+            .contains("（步驟表讀不回來，格子只印序號：凍結的內容不完整（被截斷或壞掉））"),
+        "{}",
+        o.out
+    );
+    assert!(!o.out.contains("凍結的步驟表讀不回來"), "{}", o.out);
+
+    // 凍結的內容不見了：其他欄照印，格子只印序號，並寫原因。
+    rusqlite::Connection::open(&p.db)
+        .unwrap()
+        .execute_batch("PRAGMA foreign_keys = OFF; DELETE FROM snapshots;")
+        .unwrap();
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(
+        o.out.contains("（步驟表讀不回來，格子只印序號："),
+        "{}",
+        o.out
+    );
+    assert!(o.out.contains("第 1 格 停下等你：關卡"), "{}", o.out);
+
+    // 資料檔本身出錯（查不了凍結的內容）不當成讀不回來：照常回報、結束碼 2。
+    rusqlite::Connection::open(&p.db)
+        .unwrap()
+        .execute_batch("ALTER TABLE snapshots RENAME COLUMN body TO b2;")
+        .unwrap();
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(o.code, Some(2), "{}{}", o.out, o.err);
+    assert!(o.first_err().starts_with("出錯："), "{}", o.err);
+}

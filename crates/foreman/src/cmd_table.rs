@@ -4,7 +4,7 @@
 
 use foreman_core::actions::{self, CURRENT_STAGE};
 use foreman_core::snapshot;
-use foreman_core::table::{self, Body, Cond, FileError, Op, Step, Table, Value};
+use foreman_core::table::{self, Body, Cond, FileError, Op, Problem, Step, Table, Value};
 use std::io::Write;
 use std::path::Path;
 
@@ -30,12 +30,17 @@ pub fn run_check(path: &Path) -> u8 {
             0
         }
         Err(problems) => {
-            say(&format!("不合格，{} 處：", problems.len()));
-            for problem in &problems {
-                say(&format!("- {problem}"));
-            }
+            print_problems(&problems);
             1
         }
+    }
+}
+
+/// 表不合格時印的那幾行：「不合格，N 處：」加每處一行。開工作的指令也用這個。
+pub fn print_problems(problems: &[Problem]) {
+    say(&format!("不合格，{} 處：", problems.len()));
+    for problem in problems {
+        say(&format!("- {problem}"));
     }
 }
 
