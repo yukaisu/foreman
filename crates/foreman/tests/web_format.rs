@@ -524,10 +524,10 @@ fn fixture_fields_match_doc_tables() {
         // 成功的回應裡帶的是那件工作的新樣子，欄位一樣要齊。
         for reply in f["replies"].as_array().unwrap() {
             let job = &reply["reply"]["job"];
-            if job.is_object() {
-                if let Some(d) = key_diff(&job_fields, &keys(job)) {
-                    wrong.push(format!("{name}.json 回應裡的第 {} 件：{d}", job["id"]));
-                }
+            if job.is_object()
+                && let Some(d) = key_diff(&job_fields, &keys(job))
+            {
+                wrong.push(format!("{name}.json 回應裡的第 {} 件：{d}", job["id"]));
             }
         }
         for rev in snapshot["revisions"].as_array().unwrap() {
