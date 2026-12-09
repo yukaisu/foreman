@@ -1,4 +1,4 @@
-//! 工人那兩支測試共用的小工具：暫存資料夾、派工單、起工人（有時限）、等檔出現。
+//! 工人那幾支測試共用的小工具：暫存資料夾、派工單、起工人（有時限）、等檔出現、等條件成立。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
 use foreman::worker::message::{Launch, Order, write_order};
@@ -166,4 +166,13 @@ pub fn sigterm(pid: &str) {
         .unwrap()
         .success();
     assert!(ok, "送不出 SIGTERM 給 {pid}");
+}
+
+/// 每 50 毫秒看一次 `check`，成立就回來；`limit` 內都不成立就讓這列失敗，訊息寫等的是什麼。
+pub fn wait_until(limit: Duration, what: &str, mut check: impl FnMut() -> bool) {
+    let started = Instant::now();
+    while !check() {
+        assert!(started.elapsed() < limit, "等了 {limit:?} 還沒等到：{what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
