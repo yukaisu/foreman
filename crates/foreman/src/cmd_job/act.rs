@@ -14,7 +14,7 @@
 //!   存的狀態讀不回來的由資料檔那層回 `BadState`。
 
 use super::text::{self, Steps};
-use super::{Ctx, no_db, open_reader, report};
+use super::{Ctx, no_db, open_reader, report, show};
 use crate::cmd_table::say;
 use crate::store::writer::{Handle, Writer};
 use crate::store::{
@@ -22,6 +22,7 @@ use crate::store::{
 };
 use foreman_core::decide::{Event, Refusal, Status};
 use foreman_core::place::Place;
+use foreman_core::start::Waited;
 use foreman_core::table::Body;
 
 /// 用指令送一次移動或開始。`seen` 由呼叫的一方給：讀給人看的那一列，或這個指令上一筆自己寫完的結果。
@@ -77,7 +78,12 @@ pub fn start(ctx: &Ctx, job: JobId, seen: i64) -> u8 {
         _ => None,
     };
     let started = row.place == Place::ThisWeek && row.started;
-    if let Some(over) = over.or(started.then_some("已經開始了")) {
+    let pressed = if row.job.status == Status::Pending {
+        "已經按過開始，在等要等的"
+    } else {
+        "已經開始了"
+    };
+    if let Some(over) = over.or(started.then_some(pressed)) {
         say(&format!(
             "沒有照做：工作 {job} {over}（第 {} 版）",
             row.version
@@ -102,6 +108,31 @@ pub fn start(ctx: &Ctx, job: JobId, seen: i64) -> u8 {
         }
     }
     match send(&handle, job, seen, Move::Start) {
+        // 還要等：只記了按過開始，巡查等到了再開始（要等的有被取消的，下一輪停下等你）。
+        Ok(applied) if applied.job.status == Status::Pending => {
+            let how = if moved { "移到本週，" } else { "" };
+            let waits = match open_reader(&ctx.db).and_then(|r| match r {
+                Some(r) => show::wait_states(&r, &row.waits),
+                None => Ok(Vec::new()),
+            }) {
+                Ok(w) => w,
+                Err(e) => return report(ctx, &e),
+            };
+            let cancelled = waits
+                .iter()
+                .filter(|(_, w)| *w == Waited::Cancelled)
+                .count();
+            let what = if cancelled > 0 {
+                format!("要等的工作有 {cancelled} 件被取消，下一輪會停下等你")
+            } else {
+                "要等的還沒好，好了會自己開始".to_string()
+            };
+            say(&format!(
+                "按過開始了：工作 {job} {how}{what}（第 {} 版）",
+                applied.version
+            ));
+            0
+        }
         Ok(applied) => {
             let how = if moved { "移到本週，" } else { "" };
             say(&format!(

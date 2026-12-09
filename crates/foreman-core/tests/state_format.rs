@@ -2,7 +2,7 @@
 //! 裡面帶 `Skip`）、`effects.effect` 存要做的事（`Effect`），存的就是這裡寫死的字串。
 //! 這裡寫死的字串一變，等於改了資料檔結構——已經存在資料檔裡的舊資料會讀不回來。
 //!
-//! 邊界：八種狀態、五種等你的原因各一件（一張表跑一個迴圈），外加一件各欄位都有值的工作；
+//! 邊界：八種狀態、六種等你的原因各一件（一張表跑一個迴圈），外加一件各欄位都有值的工作；
 //! `Note` 19 種、`Skip` 2 種、`Effect` 3 種各一件（另一張表）。
 //! 轉成 JSON 要等於寫死的字串、轉回來要等於原本那件；多一個欄位、少一個欄位、不認得的種類都要拒絕。
 //! 例外：工作的 `lost`（每一格連續幾次工人不見）是後來加的，舊資料沒有，所以少了照樣讀得進來、空的時候不寫出來
@@ -81,6 +81,10 @@ fn cases() -> Vec<(Status, &'static str)> {
             r#"{"kind":"waiting_you","step":2,"run":7,"why":{"kind":"child_cancelled","count":2}}"#,
         ),
         (
+            wait(Why::AfterCancelled { count: 1 }),
+            r#"{"kind":"waiting_you","step":2,"run":7,"why":{"kind":"after_cancelled","count":1}}"#,
+        ),
+        (
             Status::WaitingChildren { step: 5, run: 9 },
             r#"{"kind":"waiting_children","step":5,"run":9}"#,
         ),
@@ -110,6 +114,7 @@ fn why_index(why: &Why) -> usize {
         Why::Broken { .. } => 2,
         Why::MissingFact { .. } => 3,
         Why::ChildCancelled { .. } => 4,
+        Why::AfterCancelled { .. } => 5,
     }
 }
 
@@ -124,7 +129,7 @@ fn every_status_and_reason_has_a_pinned_form() {
         let back: Job = serde_json::from_str(&want).unwrap();
         assert_eq!(back, job, "{form} 讀回來跟原本不一樣。{CHANGED}");
     }
-    // 八種狀態、五種原因都要在表裡：下面兩個 match 沒有萬用分支，多一種就編譯不過，提醒補進表。
+    // 八種狀態、六種原因都要在表裡：下面兩個 match 沒有萬用分支，多一種就編譯不過，提醒補進表。
     let mut kinds = std::collections::BTreeSet::new();
     let mut whys = std::collections::BTreeSet::new();
     for (status, _) in &cases {
@@ -134,8 +139,8 @@ fn every_status_and_reason_has_a_pinned_form() {
         }
     }
     assert_eq!(kinds.len(), 8, "表裡缺了某種狀態");
-    assert_eq!(whys.len(), 5, "表裡缺了某種等你的原因");
-    println!("釘住了 {} 種寫法（八種狀態、五種等你的原因）", cases.len());
+    assert_eq!(whys.len(), 6, "表裡缺了某種等你的原因");
+    println!("釘住了 {} 種寫法（八種狀態、六種等你的原因）", cases.len());
 }
 
 #[test]

@@ -10,8 +10,8 @@
 //!   被拒絕的事（`Refused`、`Stale`）也不重試：重送一樣會被拒絕，由送的人重新讀過再決定。
 //!   照設計不會碰到「資料庫忙」（寫入只有這一條連線，別人只讀，WAL 下讀不擋寫）；
 //!   rusqlite 預設遇到忙自己等最多 5 秒，這個預設留著，真的逾時就當一般錯誤回出去。
-//! - 刻意不擋：`after` 指到已經做完或取消的工作（那代表「不用等」還是「開不了」，由之後決定何時開始的那條線定）；
-//!   有人繞過程式、直接拿別的工具改資料檔。
+//! - `after` 指到已經做完的工作等於不用等；指到已經取消的照樣開得成，按過開始後由巡查停下等你
+//!   （規則在 `foreman_core::start`）。刻意不擋：有人繞過程式、直接拿別的工具改資料檔。
 //! - 寫入的執行緒刻意不印任何摘要行：它沒有自己的輸出，常駐那條線加。
 //! - 記帳（`Handle::ledger`）只改每次執行那一列，成功也不發通知、不加版本號。它跟交結果、重派走同一條
 //!   寫入的執行緒，一件一件做，所以一列收尾之後才到的記帳改不到它（條件帶 `ended_at IS NULL`）。
@@ -24,6 +24,7 @@ use super::{
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
 use foreman_core::snapshot::{self, Snapshot};
+use foreman_core::start::{self, Gate, Waited};
 use foreman_core::table::Value;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::{BTreeMap, BTreeSet};
@@ -366,17 +367,19 @@ fn insert_job(conn: &mut Connection, now: Millis, new: &NewJob) -> Result<JobId,
     if new.project.trim().is_empty() {
         return Err(StoreError::EmptyProject);
     }
-    let prepared = prepare_job(now, &new.snapshot, &new.given, new.opening)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let after: BTreeSet<JobId> = new.after.iter().copied().collect();
+    // 要等的各自怎樣；先確認都存在。這時 job_waits 還沒寫，直接照編號查。
+    let mut waits = Vec::new();
     for id in &after {
-        let found: i64 = tx.query_row("SELECT count(*) FROM jobs WHERE id = ?1", [id], |r| {
-            r.get(0)
-        })?;
-        if found == 0 {
-            return Err(StoreError::NoSuchJob(*id));
-        }
+        let kind: Option<Option<String>> = tx
+            .query_row("SELECT status FROM jobs WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?;
+        let kind = kind.ok_or(StoreError::NoSuchJob(*id))?;
+        waits.push(Waited::from_kind(kind.as_deref()));
     }
+    let hold = start::gate(&waits, new.not_before, now) != Gate::Go;
+    let prepared = prepare_job(now, &new.snapshot, &new.given, new.opening, hold)?;
     let fields = JobFields {
         project: &new.project,
         title: &new.title,
@@ -409,11 +412,13 @@ struct Prepared {
 }
 
 /// 開工作要算的：驗凍結、驗給的資料、明說要做的連走。只算不寫，開工作與開子工作共用。
+/// `hold`：開始前還要等（要等的沒做完、時間沒到、有被取消的），明說要做的也只記按過開始。
 fn prepare_job(
     now: Millis,
     snap: &Snapshot,
     given: &BTreeMap<String, Value>,
     opening: Opening,
+    hold: bool,
 ) -> Result<Prepared, StoreError> {
     // 不信送要求的人凍結得對：內容跟指紋要對得上、表要過得了現在的查表。
     let frozen =
@@ -423,9 +428,17 @@ fn prepare_job(
         // new_job 現在只回 BadGiven；其他的是表跟工作對不上，不當成「給的資料不對」。
         other => StoreError::Db(format!("開工作時表跟工作對不上：{other:?}")),
     })?;
-    // 明說要做的：同一筆寫入裡送開始並連走（跟按〔開始〕同一段），歷史與要做的事一起寫。
+    // 明說要做的：要等的都好了，同一筆寫入裡送開始並連走（跟按〔開始〕同一段），歷史與要做的事一起寫；
+    // 還要等（或要等的有被取消）只記按過開始，由巡查等到了再送開始或停下。
     let (job, notes, effects, place, started) = match opening {
         Opening::Undecided => (job, Vec::new(), Vec::new(), Place::Undecided, false),
+        Opening::StartNow if hold => (
+            job,
+            vec![Note::StartPressed],
+            Vec::new(),
+            Place::ThisWeek,
+            true,
+        ),
         Opening::StartNow => {
             let d =
                 decide::decide(&frozen.table, &job, &Event::Start).map_err(StoreError::Refused)?;
@@ -579,8 +592,8 @@ fn open_children(
             StoreError::BadGiven(d) => StoreError::BadGiven(format!("第 {} 件：{d}", index + 1)),
             other => other,
         };
-        let prepared =
-            prepare_job(now, &child.snapshot, &child.given, Opening::StartNow).map_err(nth)?;
+        let prepared = prepare_job(now, &child.snapshot, &child.given, Opening::StartNow, false)
+            .map_err(nth)?;
         let fields = JobFields {
             project: &project,
             title: child.title.as_str(),

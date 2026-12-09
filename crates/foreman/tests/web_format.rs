@@ -79,6 +79,7 @@ fn every_why() -> Vec<Why> {
             fact: String::new(),
         },
         Why::ChildCancelled { count: 1 },
+        Why::AfterCancelled { count: 1 },
     ];
     let seen: BTreeSet<usize> = all
         .iter()
@@ -88,9 +89,10 @@ fn every_why() -> Vec<Why> {
             Why::Broken { .. } => 2,
             Why::MissingFact { .. } => 3,
             Why::ChildCancelled { .. } => 4,
+            Why::AfterCancelled { .. } => 5,
         })
         .collect();
-    assert_eq!(seen.len(), 5, "每種停下原因要各一件");
+    assert_eq!(seen.len(), 6, "每種停下原因要各一件");
     all
 }
 
@@ -398,8 +400,8 @@ fn waiting_you_categories_follow_spec_order() {
         "等你類別表的代號或順序跟規格第 8 節不一樣"
     );
     assert!(
-        doc.contains("`other` 現在只剩一種：`gate_unknown`"),
-        "`other` 的種類要只剩 gate_unknown；規格補了畫面位置的要改成正式類別"
+        doc.contains("`other` 現在有兩種：`gate_unknown`、`after_cancelled`。"),
+        "`other` 的種類要是 gate_unknown、after_cancelled 兩種；規格補了畫面位置的要改成正式類別"
     );
 }
 

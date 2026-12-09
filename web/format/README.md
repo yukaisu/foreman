@@ -89,7 +89,7 @@
 | `place_since` | 什麼時候換到這個去處 | 時間 | 否 | 會 | 有 |
 | `state` | 本週的哪一組，見下面「三個分類欄」；不在本週是 null | 代號 | 可 | 看原因，見「版本號」 | 一部分有，見對照表 |
 | `you` | 等你的事，見下面「`you`」；沒在等你是 null | 物件 | 可 | 會 | `kind`、`blocks_ai`、`other` 一部分有，見對照表；`since`、`unreadable` 的 `detail` 有；`asks` 第 2 關叫 AI 那層補；`choose` 的選項與後果第 2 關叫 AI 那層補 |
-| `waits_for` | 在等什麼：`{jobs: [{id, title}], until}`，`jobs` 只列還沒結束的（做完、取消都算結束），`until` 是還沒到的排定時間或 null；`jobs` 都結束了、而且沒有還沒到的排定時間，就整個是 null（不給空的 `jobs` 加已經過了的時間）。等的那件被取消、這件因此開不了時怎麼顯示還沒定，之後補；補上之前照這條給 null | 物件 | 可 | 會 | 有 |
+| `waits_for` | 在等什麼：`{jobs: [{id, title}], until}`，`jobs` 只列還沒結束的（做完、取消都算結束），`until` 是還沒到的排定時間或 null；`jobs` 都結束了、而且沒有還沒到的排定時間，就整個是 null（不給空的 `jobs` 加已經過了的時間）。等的那件被取消時這件不在「在等」組，會停下等你（`you.other` 是 `after_cancelled`，見對照表），這裡照樣只列還沒結束的 | 物件 | 可 | 會 | 有 |
 | `ai` | 背景 AI：`{running, last_output_at, doing}`，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at` 資料檔有，組畫面資料那一關接；`doing` 第 2 關叫 AI 那層補 |
 | `snooze` | 晚點提醒：`{until, on_news}`；沒按過是 null | 物件 | 可 | 不會 | 第 4 關網頁後端補 |
 | `progress` | 進度格：`{track, at}`，見下面「`progress`」 | 物件 | 可 | 會 | 第 3 關步驟表格子標進度段後補 |
@@ -136,7 +136,7 @@
 |---|---|---|
 | `not_started` | 還沒開始 | 這次進本週後還沒按過〔開始〕，或 `approved_waiting_start` 是 true（已核准、等你按〔開始寫程式〕） |
 | `working` | 在做 | AI 在做，或指揮線在等子工作 |
-| `waiting` | 在等 | 等別件做完或等排定的時間，看 `waits_for`；`waits_for` 是 null 時是要等的都好了、還沒被推下一步，畫面寫「馬上接著走」（等的那件被取消的情形還沒定，見 `waits_for`） |
+| `waiting` | 在等 | 等別件做完或等排定的時間，看 `waits_for`；`waits_for` 是 null 時是要等的都好了、還沒被推下一步，畫面寫「馬上接著走」（等的那件被取消時，最晚下一輪巡查就停下等你，改看 `you`） |
 | `needs_you` | 等你 | 看 `you.kind` |
 | `snoozed` | 晚點提醒 | 原本在等你、使用者按了〔晚點提醒〕；`you` 照樣有值 |
 | `failed` | 等你組裡的失敗了、讀不出來 | 看 `you.kind` 是 `failed` 還是 `unreadable` |
@@ -164,7 +164,7 @@
 | `by_hand` | 要你親手做（合併後本機沒更新也歸這類） | 否 |
 | `other` | foreman 有、規格沒畫面位置的，種類寫在 `you.other` | 看情況 |
 
-`other` 現在只剩一種：`gate_unknown` 關卡沒標是哪一種。之後 foreman 再多出規格沒畫的停下原因，也先放這裡。畫面沒有專屬畫法時，列上寫「等你處理」加種類，給〔看摘要〕。
+`other` 現在有兩種：`gate_unknown`、`after_cancelled`。`gate_unknown` 是關卡沒標是哪一種；`after_cancelled` 是開始前要等的工作有被取消（放棄或併進別件），這件還沒開始就停下等你：核准（現在只有指令 `job approve`）＝現在就從第一格開始（其他還在等的、時間沒到的一併不等），不然就放棄它。之後 foreman 再多出規格沒畫的停下原因，也先放這裡。畫面沒有專屬畫法時，列上寫「等你處理」加種類，給〔看摘要〕。
 
 改版報告不是一件工作（沒有主線、進度格、〔晚點提醒〕）：畫面排等你組時，把整包 `revisions` 的每一筆插在讀不出來與合併之間。
 
@@ -381,11 +381,13 @@
 | 按之前 foreman 內部停在哪 | 按了之後畫面看到 |
 |---|---|
 | 從沒開始過 | 在做（`working`） |
+| 從沒開始過，要等的還沒做完或排定時間還沒到 | 在等（`waiting`）；都好了巡查自己推，進在做 |
+| 從沒開始過，要等的有被取消 | 先在等（`waiting`），最晚下一輪巡查停下等你（`other`＋`after_cancelled`） |
 | 移出本週前停在等你 | 回到等你組，`you` 照原本的；只記「按過開始」 |
 | 移出本週時正在跑、被停掉 | 在做，從被打斷那一格重做 |
 | 正在判斷下一格 | 在做 |
 
-這四列在 foreman 內部依序是：`pending`（送開始並往下走）、`waiting_you` 與 `waiting_children`（只記按過開始，狀態不動）、`halted`（從那一格重做，第幾次進這一格不變）、`ready`（往下走）。
+這六列在 foreman 內部依序是：`pending`（要等的都好了才送開始並往下走；還要等或有被取消的只記按過開始，交給巡查）、`waiting_you` 與 `waiting_children`（只記按過開始，狀態不動）、`halted`（從那一格重做，第幾次進這一格不變）、`ready`（往下走）。
 
 foreman 內部怎麼做，以控制程式那邊的定案為準；定案跟這張表不同時改這張表。
 
@@ -489,10 +491,11 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `waiting_you`＋`broken` | this_week | failed | failed | — | 是 | 有 | trouble |
 | `waiting_you`＋`missing_fact` | this_week | needs_you | missing_fact | — | 是 | 有 | trouble |
 | `waiting_you`＋`child_cancelled` | this_week | needs_you | child_cancelled | — | 是 | 有 | trouble |
+| `waiting_you`＋`after_cancelled`（開始前要等的工作被取消） | this_week | needs_you | other | after_cancelled | 是 | 有 | trouble |
 | `running`，做事的 AI 已經不在 | this_week | ai_gone | — | — | — | 資料檔有，組畫面資料那一關接 | trouble |
 | `ready`、`running`（AI 在） | this_week | working | — | — | — | 有 | normal |
 | `waiting_children` | this_week | working | — | — | — | 有 | normal |
-| `pending`，按過開始、還沒輪到（要等的還沒結束、時間還沒到，或已經可以走但還沒被推下一步） | this_week | waiting | — | — | — | 欄位有；按開始現在一律馬上開始，要等之後的巡查才會出現這種 | normal |
+| `pending`，按過開始、還沒輪到（要等的還沒結束、時間還沒到，或已經可以走但還沒被推下一步） | this_week | waiting | — | — | — | 有 | normal |
 | `done`，週回顧還沒收工 | this_week | finished | — | — | — | 有（收工前去處是本週，收工後才寫做完） | normal |
 | 還沒有來源：看回報 | this_week | needs_you | report | — | 否 | 還沒排 | normal |
 | 還沒有來源：要你親手做 | this_week | needs_you | by_hand | — | 否 | 還沒排 | normal |

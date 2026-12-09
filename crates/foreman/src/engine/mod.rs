@@ -6,6 +6,9 @@
 //!   連這一筆標做完同一筆寫入。有一件開不成就一件都不開，送「沒做完」讓大工作停下等你，原因寫第幾件。
 //! - 叫停：先放棄那一次執行開的、還沒結束的子工作（孫工作靠子工作自己那筆叫停，下一輪處理），都放完才交給 `Hand`。
 //! - 推大工作往下走：要做的事那一圈之後，在等子工作、而且那一批全結束的，送「子工作都結束了」。
+//! - 推完、`hand.tick` 之後再做兩件：按過開始、在等開始的工作，照 `foreman_core::start::gate` 送開始或
+//!   「要等的被取消」（`push_starts`）；寫了時限的格子做太久送沒做完（`check_timeouts`）。
+//!   放在 `hand.tick` 後面：同一輪工人剛交回的結果先收，不會先被判逾時。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 領之前比執行編號：表裡的列是「當時算出來該做的」，工作之後被取消、換了執行編號，舊的那列還在。
@@ -16,6 +19,11 @@
 //!   資料檔保證在本週、按過開始（觸發器擋）；移出本週會換掉執行編號，比編號那一步就擋掉。
 //!   開子工作、推大工作往下走要判：等子工作的大工作移出本週，狀態與執行編號都不變，比編號擋不到。
 //!   資料檔那邊也擋（`store/apply.rs` 的 `walk`、`store/writer.rs` 的 `open_children`），這裡判只是省一次被拒。
+//!   開始的候選由資料檔查詢只挑本週、按過開始的；寫入那邊用自己的時鐘再驗一次，被拒不算錯、下一輪再看。
+//! - 時限的起點：AI 格子從交給工人那筆標做完的時間算（還在排隊不算），程式格子從開始做那一刻算，都在資料檔。
+//!   巡查隔了 30 秒以上才回來（剛起來、機器睡眠）的那一輪起，起點最早算到回來那一刻（`back_at`）：
+//!   寧可晚判，不把停著的時間算成做太久；代價是卡住的 AI 在重開後多給一次時限。
+//!   程式格子在巡查裡當場做，能被判逾時的只有對外動作一直出錯、每輪重試的；動作本身卡死會卡住整輪，判不到。
 //! - 這一輪自己寫進去的新要做的事，下一輪才領（清單在開頭列一次）。
 //! - 重試不設上限：資料檔的 Db／Io 錯、外面出錯留著下一輪再來，重試只是再讀一次檔，不會做出東西；
 //!   一直失敗會一直出現在 `Report.errors`。只有寫入的執行緒已經結束（`Closed`）時整輪停下、回 `Err`。
@@ -33,10 +41,17 @@ use crate::store::{
 use foreman_core::decide::{self, ChildSpec, Effect, Event, Refusal, Status};
 use foreman_core::place;
 use foreman_core::snapshot;
+use foreman_core::start::{Gate, gate};
 use foreman_core::table::{self, Body, FileError};
 use outside::Outside;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+
+/// 這一輪距離上一輪超過這麼久，算巡查自己停過（剛起來、機器睡眠）：時限的起點最早算到這一輪。
+/// 巡查正常每秒一輪；跟工人那一塊判「控制程式停很久才回來」用同一個門檻。
+/// 什麼時候要重估：巡查不再是每秒一輪（例如改成忙時才巡、間隔可能超過幾秒），或格子的時限有短到
+/// 幾分鐘以下的——那時 30 秒的空檔已經不算「停過」，要改成跟巡查間隔一起算。
+pub const BACK_GAP: Millis = 30_000;
 
 /// 資料檔的寫入（正式是 `store::writer::Handle`；測試包一層，讓它在某一刻「死掉」）。
 pub trait Store {
@@ -111,6 +126,12 @@ pub struct Report {
     pub errors: Vec<String>,
     /// 子工作都結束、推往下走的大工作件數。
     pub pushed: u32,
+    /// 送了開始、真的開始走的工作。
+    pub started: Vec<JobId>,
+    /// 要等的被取消、停下等你的工作。
+    pub held: Vec<JobId>,
+    /// 做超過時限、判成沒做完的（工作, 執行編號）。
+    pub timed_out: Vec<(JobId, u64)>,
 }
 
 /// 一筆處理完的去向。
@@ -136,6 +157,10 @@ pub struct Engine<S: Store, H: Hand, O: Outside> {
     parked: BTreeSet<EffectId>,
     /// 推往下走時遇到重送結果不會變的錯的（工作, 執行編號）：同一次執行不再推，重開程式後再試一次。
     no_push: BTreeSet<(JobId, u64)>,
+    /// 上一輪的時間；剛起來是 `None`。
+    last_tick: Option<Millis>,
+    /// 最近一次「隔很久才回來」的那一輪的時間：時限的起點最早算到這裡。
+    back_at: Millis,
 }
 
 impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
@@ -148,6 +173,8 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             tables,
             parked: BTreeSet::new(),
             no_push: BTreeSet::new(),
+            last_tick: None,
+            back_at: Millis::MIN,
         }
     }
 
@@ -159,6 +186,13 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
     /// 一輪巡查。時間由叫它的一方傳（測試傳固定的）。只有寫入的執行緒已經結束（`Closed`）回 `Err`。
     pub fn tick(&mut self, now: Millis) -> Result<Report, StoreError> {
         let mut report = Report::default();
+        if self
+            .last_tick
+            .is_none_or(|last| now.saturating_sub(last) > BACK_GAP)
+        {
+            self.back_at = now;
+        }
+        self.last_tick = Some(now);
         let rows = match self.reader.open_effects() {
             Ok(rows) => rows,
             Err(e) => {
@@ -215,7 +249,137 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             Err(e) => report.errors.push(format!("列不出等子工作的工作：{e}")),
         }
         self.hand.tick(now);
+        // 工人剛交回的先收，再判開始與逾時。
+        self.push_starts(now, &mut report)?;
+        self.check_timeouts(now, &mut report)?;
         Ok(report)
+    }
+
+    /// 按過開始、在等開始的每件問 `gate`：可以就送開始，要等的被取消就送停下，其餘跳過。
+    /// 寫入那邊再驗一次；被拒不算錯（條件剛好變了），下一輪再看。
+    fn push_starts(&mut self, now: Millis, report: &mut Report) -> Result<(), StoreError> {
+        let candidates = match self.reader.start_candidates() {
+            Ok(c) => c,
+            Err(e) => {
+                report.errors.push(format!("列不出等開始的工作：{e}"));
+                return Ok(());
+            }
+        };
+        for c in candidates {
+            let event = match gate(&c.waits, c.not_before, now) {
+                Gate::Go => Event::Start,
+                Gate::Cancelled { count } => Event::AfterCancelled { count },
+                Gate::Wait => continue,
+            };
+            let start = event == Event::Start;
+            let act = Act {
+                job: c.job,
+                event,
+                actor: Actor::Program,
+            };
+            match self.store.apply(act) {
+                Ok(_) if start => report.started.push(c.job),
+                Ok(_) => report.held.push(c.job),
+                Err(e) => self.note_refusal(c.job, e, report)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// 還沒結束的每次執行：在跑、那一格寫了時限、從起點算已經滿了，就送沒做完。
+    fn check_timeouts(&mut self, now: Millis, report: &mut Report) -> Result<(), StoreError> {
+        let runs = match self.reader.open_runs() {
+            Ok(r) => r,
+            Err(e) => {
+                report.errors.push(format!("列不出在跑的執行：{e}"));
+                return Ok(());
+            }
+        };
+        if runs.is_empty() {
+            return Ok(());
+        }
+        let handed = match self.reader.handed_times() {
+            Ok(h) => h,
+            Err(e) => {
+                report.errors.push(format!("查不到交給工人的時間：{e}"));
+                return Ok(());
+            }
+        };
+        for r in runs {
+            let readable = match self.reader.job(r.job) {
+                Ok(Some(Read::Ok(x))) => x,
+                // 讀不回來、不見了的跳過（領要做的事那段已經記了）。
+                Ok(_) => continue,
+                Err(e) => {
+                    report.errors.push(format!("工作 {}：{e}", r.job));
+                    continue;
+                }
+            };
+            if readable.row.job.status
+                != (Status::Running {
+                    step: r.step,
+                    run: r.run,
+                })
+            {
+                continue;
+            }
+            let body = readable.table.as_ref().and_then(|t| t.steps.get(r.step));
+            let (limit, since) = match body.map(|s| &s.body) {
+                Some(Body::Ai {
+                    timeout_min: Some(m),
+                    ..
+                }) => match handed.get(&(r.job, r.run)) {
+                    Some(at) => (*m, *at),
+                    // 還沒交給工人：排隊的時間不算。
+                    None => continue,
+                },
+                Some(Body::Program {
+                    timeout_min: Some(m),
+                    ..
+                }) => (*m, r.started_at),
+                _ => continue,
+            };
+            let since = since.max(self.back_at);
+            if now.saturating_sub(since) < i64::from(limit).saturating_mul(60_000) {
+                continue;
+            }
+            let act = Act {
+                job: r.job,
+                event: Event::Broken {
+                    run: r.run,
+                    reason: format!("做超過時限 {limit} 分鐘"),
+                },
+                actor: Actor::Program,
+            };
+            match self.store.apply(act) {
+                Ok(_) => report.timed_out.push((r.job, r.run)),
+                Err(e) => self.note_refusal(r.job, e, report)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// 巡查自己送的開始、停下、逾時被拒：照表不收（條件剛好變了、剛好交回了）不算錯；
+    /// 讀不回來的記一筆；`Closed` 整輪停；其他記成錯，下一輪再看。
+    fn note_refusal(
+        &mut self,
+        job: JobId,
+        e: StoreError,
+        report: &mut Report,
+    ) -> Result<(), StoreError> {
+        match e {
+            StoreError::Closed => return Err(StoreError::Closed),
+            StoreError::Refused(_) => {}
+            StoreError::BadState { .. }
+            | StoreError::BadSnapshot(_)
+            | StoreError::NoSuchSnapshot(_) => {
+                if !report.unreadable.contains(&job) {
+                    report.unreadable.push(job);
+                }
+            }
+            other => report.errors.push(format!("工作 {job}：{other}")),
+        }
+        Ok(())
     }
 
     /// 大工作那一批子工作都結束了、能往下走，就送「子工作都結束了」。只有 `Closed` 回 `Err`。

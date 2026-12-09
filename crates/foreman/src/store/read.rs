@@ -13,10 +13,20 @@ use foreman_core::decide::{Job, Status};
 use foreman_core::needs_you::{OpenQuestion, Waiting, needs_you};
 use foreman_core::place::Place;
 use foreman_core::snapshot::{self, Frozen};
+use foreman_core::start::Waited;
 use foreman_core::table::Body;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row};
+use std::collections::BTreeMap;
 use std::path::Path;
+
+/// 按過開始、還在等開始的一件工作，給巡查判能不能開始。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartCandidate {
+    pub job: JobId,
+    pub waits: Vec<Waited>,
+    pub not_before: Option<Millis>,
+}
 
 pub struct Reader {
     conn: Connection,
@@ -156,6 +166,57 @@ impl Reader {
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([], run_row)?.collect::<Result<_, _>>()?;
         Ok(rows)
+    }
+
+    /// 按過開始、還在等開始的每件工作（本週、按過開始、狀態是等開始），照編號排，給巡查判能不能開始：
+    /// 編號、要等的各自怎樣（照 `job_waits` 的編號排）、最早時間。要等的那件狀態讀不出來算還沒結束。
+    pub fn start_candidates(&self) -> Result<Vec<StartCandidate>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, not_before FROM jobs \
+             WHERE status = 'pending' AND place = 'this_week' AND started = 1 ORDER BY id",
+        )?;
+        let jobs = stmt
+            .query_map([], |r| {
+                Ok((r.get::<_, JobId>(0)?, r.get::<_, Option<Millis>>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        jobs.into_iter()
+            .map(|(id, not_before)| {
+                let waits = waits_of(&self.conn, id)?;
+                Ok(StartCandidate {
+                    job: id,
+                    waits,
+                    not_before,
+                })
+            })
+            .collect()
+    }
+
+    /// 還沒結束的每次執行，叫 AI 做那一格的那筆要做的事是什麼時候交給工人的（那筆標做完的時間）。
+    /// 還沒交出去的不在裡面。鍵是（工作, 執行編號）。一句查完，巡查每輪查一次。
+    pub fn handed_times(&self) -> Result<BTreeMap<(JobId, u64), Millis>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT r.job_id, r.run, min(e.done_at) FROM runs r JOIN effects e \
+             ON e.job_id = r.job_id AND json_extract(e.effect, '$.kind') = 'run' \
+             AND json_extract(e.effect, '$.run') = r.run \
+             WHERE r.ended_at IS NULL AND e.done_at IS NOT NULL GROUP BY r.job_id, r.run",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, JobId>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Millis>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|(job, run, at)| {
+                let run = u64::try_from(run)
+                    .map_err(|_| StoreError::Db(format!("執行編號 {run} 是負的")))?;
+                Ok(((job, run), at))
+            })
+            .collect()
     }
 
     /// 這件工作的 AI 現在在不在（見 `ai_now`），加上這件工作所有執行裡最晚的「AI 最後輸出時間」
@@ -598,4 +659,19 @@ fn raw_row(r: &Row) -> rusqlite::Result<RawRow> {
         parent_run: r.get(19)?,
         parent_index: r.get(20)?,
     })
+}
+
+/// 工作 `job` 開始前要等的各自怎樣，照要等的編號排。巡查挑候選與寫入前再驗都用這一句，兩邊才判得一樣。
+/// 要等的那件狀態讀不出來、或那一列不見了（外鍵擋著，只有繞過程式改資料檔才會）算還沒結束，
+/// 跟 `job show` 印的一致。
+pub(super) fn waits_of(conn: &Connection, job: JobId) -> Result<Vec<Waited>, StoreError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT j.status FROM job_waits w LEFT JOIN jobs j ON j.id = w.waits_for \
+         WHERE w.job_id = ?1 ORDER BY w.waits_for",
+    )?;
+    let waits = stmt
+        .query_map([job], |r| r.get::<_, Option<String>>(0))?
+        .map(|k| k.map(|k| Waited::from_kind(k.as_deref())))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(waits)
 }

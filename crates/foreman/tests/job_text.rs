@@ -57,6 +57,7 @@ fn why_kind(w: &Why) -> &'static str {
         Why::Broken { .. } => "broken",
         Why::MissingFact { .. } => "missing_fact",
         Why::ChildCancelled { .. } => "child_cancelled",
+        Why::AfterCancelled { .. } => "after_cancelled",
     }
 }
 
@@ -262,8 +263,9 @@ fn every_status_why_skip_and_place_reads_as_chinese() {
         ),
         (Why::MissingFact { fact: "m".into() }, "缺資料 m"),
         (Why::ChildCancelled { count: 2 }, "2 件子工作被取消"),
+        (Why::AfterCancelled { count: 1 }, "要等的工作有 1 件被取消"),
     ];
-    covers(&whys, why_kind, 5);
+    covers(&whys, why_kind, 6);
     for (w, want) in &whys {
         assert_eq!(text::why_text(w), *want);
     }
@@ -346,7 +348,7 @@ fn opened_now_says_it_opened_even_when_reading_back_fails() {
     let show = "foreman job show 1";
     let read = || Reader::open(&db).unwrap().job(id);
 
-    let line = text::opened_now(id, "t", read(), show);
+    let line = text::opened_now(id, "t", read(), None, show);
     assert!(
         line.starts_with("開好了：工作 1「t」，在本週開始了，現在"),
         "{line}"
@@ -364,17 +366,17 @@ fn opened_now_says_it_opened_even_when_reading_back_fails() {
     let why = u.error.to_string();
     assert!(why.starts_with("工作 1 存的狀態讀不回來"), "{why}");
     assert_eq!(
-        text::opened_now(id, "t", back, show),
+        text::opened_now(id, "t", back, None, show),
         format!(
             "開好了：工作 1「t」，在本週開始了（讀不回現在停在哪：{why}；用 foreman job show 1 看）"
         )
     );
     assert_eq!(
-        text::opened_now(id, "t", Ok(None), show),
+        text::opened_now(id, "t", Ok(None), None, show),
         "開好了：工作 1「t」，在本週開始了（讀不回現在停在哪：資料檔裡找不到這件；用 foreman job show 1 看）"
     );
     assert_eq!(
-        text::opened_now(id, "t", Err(StoreError::Closed), show),
+        text::opened_now(id, "t", Err(StoreError::Closed), None, show),
         format!(
             "開好了：工作 1「t」，在本週開始了（讀不回現在停在哪：{}；用 foreman job show 1 看）",
             StoreError::Closed
@@ -582,5 +584,52 @@ fn a_huge_step_number_does_not_overflow() {
     assert!(
         got.starts_with(&format!("第 {} 格 的工人不見了", usize::MAX)),
         "{got}"
+    );
+}
+
+/// 「還有多久」：分鐘無條件捨去，不到一分鐘、已經到了各有一句；天、小時、分只印不是 0 的。
+#[test]
+fn later_rounds_down_to_minutes_and_skips_zero_parts() {
+    let now = 1_000_000_000;
+    let min = 60_000;
+    let cases = [
+        (now - 1, "時間已經到了"),
+        (now, "時間已經到了"),
+        (now + 1, "不到 1 分鐘後"),
+        (now + min - 1, "不到 1 分鐘後"),
+        (now + min, "1 分後"),
+        (now + 2 * 60 * min - 1, "1 小時 59 分後"),
+        (now + 2 * 60 * min, "2 小時後"),
+        (now + 24 * 60 * min, "1 天後"),
+        (now + 27 * 60 * min + 5 * min, "1 天 3 小時 5 分後"),
+        (now + 24 * 60 * min + 5 * min, "1 天 5 分後"),
+    ];
+    for (at, want) in cases {
+        assert_eq!(text::later(now, at), want, "差 {} 毫秒", at - now);
+    }
+    assert_eq!(text::earliest(now, now), "最早時間已經到了");
+    assert_eq!(text::earliest(now, now + 2 * 60 * min), "最早 2 小時後");
+}
+
+#[test]
+fn waits_line_lists_each_job_then_the_earliest_time() {
+    use foreman_core::start::Waited;
+    let now = 1_000_000_000;
+    let waits = [
+        (1, Waited::NotYet),
+        (3, Waited::Done),
+        (4, Waited::Cancelled),
+    ];
+    assert_eq!(
+        text::waits_line(&waits, Some(now + 3_600_000), now),
+        "開始前要等：工作 1（還沒做完）、工作 3（做完了）、工作 4（被取消了）；最早 1 小時後"
+    );
+    assert_eq!(
+        text::waits_line(&[], Some(now), now),
+        "開始前要等：最早時間已經到了"
+    );
+    assert_eq!(
+        text::waits_line(&waits[..1], None, now),
+        "開始前要等：工作 1（還沒做完）"
     );
 }

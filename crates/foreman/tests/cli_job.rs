@@ -1507,3 +1507,181 @@ fn new_with_moved_from_shows_it_and_a_blank_one_creates_nothing() {
     let o = p.run(&["job", "show", "2"]);
     assert!(!o.out.contains("搬來"), "{}", o.out);
 }
+
+impl Site {
+    /// 開一件 demo 表的工作，後面再接 `extra` 這些參數。
+    fn new_with(&self, title: &str, extra: &[&str]) -> Out {
+        let demo = demo();
+        let mut args = vec![
+            "job",
+            "new",
+            demo.to_str().unwrap(),
+            "--project",
+            "foreman",
+            "--title",
+            title,
+            "--given",
+            "extra=false",
+        ];
+        args.extend_from_slice(extra);
+        self.run(&args)
+    }
+
+    fn job_count(&self) -> usize {
+        Reader::open(&self.db).unwrap().jobs().unwrap().len()
+    }
+
+    /// 測試行程自己巡一輪（沒有 hand，AI 那筆不交出去）。
+    fn tick(&self) -> foreman::engine::Report {
+        use foreman::engine::outside::AppendLog;
+        use foreman::engine::{Engine, NoHand};
+        with_writer(&self.db, |h| {
+            let mut e = Engine::new(
+                h.clone(),
+                Reader::open(&self.db).unwrap(),
+                NoHand,
+                AppendLog::new(self.dir.join("outside.log")),
+                self.dir.join("tables"),
+            );
+            e.tick(foreman::cmd_job::now()).unwrap()
+        })
+    }
+}
+
+#[test]
+fn new_with_after_and_not_before_presses_start_and_waits() {
+    let p = site("new-after");
+    assert_eq!(p.new_demo("先做", false).code, Some(0));
+    // 同一個編號給兩次只算一次。
+    let o = p.new_with(
+        "等第一件",
+        &["--after", "1", "--after", "1", "--not-before", "+2h"],
+    );
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(
+        o.first().starts_with(
+            "開好了：工作 2「等第一件」，還沒決定哪週做、還沒開始；開始前要等工作 1 做完、最早 2 小時後（第 1 版）。要它動："
+        ),
+        "{}",
+        o.out
+    );
+    let row = readable(Reader::open(&p.db).unwrap().job(2).unwrap().unwrap()).row;
+    assert_eq!(row.waits.len(), 1, "重複的編號只記一次");
+
+    let o = p.run(&["job", "show", "2"]);
+    assert!(
+        o.out
+            .contains("開始前要等：工作 1（還沒做完）；最早 1 小時 59 分後"),
+        "{}",
+        o.out
+    );
+
+    let o = p.run(&["job", "start", "2", "--seen", "1"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert_eq!(
+        o.first(),
+        "按過開始了：工作 2 移到本週，要等的還沒好，好了會自己開始（第 3 版）"
+    );
+    let o = p.run(&["job", "show", "2"]);
+    assert_eq!(
+        o.first(),
+        "工作 2「等第一件」：本週，按過開始、在等（第 3 版）"
+    );
+    let o = p.run(&["job", "list"]);
+    assert!(o.out.contains("按過開始、在等"), "{}", o.out);
+
+    // 巡一輪：工作 1 沒做完、時間也沒到，還在等。
+    assert!(p.tick().started.is_empty());
+    let o = p.run(&["job", "start", "2", "--seen", "3"]);
+    assert_eq!(o.code, Some(1));
+    assert_eq!(
+        o.first(),
+        "沒有照做：工作 2 已經按過開始，在等要等的（第 3 版）"
+    );
+}
+
+#[test]
+fn every_not_before_form_opens_and_bad_ones_open_nothing() {
+    let p = site("new-not-before");
+    for (n, form) in ["+30m", "+1d", "2026-12-10T09:00+08:00"].iter().enumerate() {
+        let o = p.new_with("排時間", &["--not-before", form]);
+        assert_eq!(o.code, Some(0), "{form}：{}{}", o.out, o.err);
+        assert!(o.first().contains("；開始前最早"), "{form}：{}", o.out);
+        assert_eq!(p.job_count(), n + 1);
+    }
+    let row = readable(Reader::open(&p.db).unwrap().job(3).unwrap().unwrap()).row;
+    assert_eq!(
+        row.not_before,
+        Some(1_796_864_400_000),
+        "台灣 9 點是 UTC 1 點"
+    );
+
+    for (form, why) in [
+        ("2026-12-10T09:00", "沒寫時差"),
+        ("2026-02-30T09:00+08:00", "沒有這一天"),
+        ("tomorrow", "日期和時間之間要用 T 隔開"),
+        ("+2w", "單位只收 m、h、d"),
+        ("++5h", "數字要是正整數"),
+        ("2026-12-10T09:00+8:00", "時差寫成 +HH:MM"),
+        ("2026-12-10T9:00+08:00", "時間寫成 HH:MM 或 HH:MM:SS"),
+    ] {
+        let o = p.new_with("排錯", &["--not-before", form]);
+        assert_eq!(o.code, Some(2), "{form}：{}{}", o.out, o.err);
+        assert!(o.err.contains(why), "{form}：{}", o.err);
+    }
+    let o = p.new_with("等錯", &["--after", "x"]);
+    assert_eq!(o.code, Some(2), "{}{}", o.out, o.err);
+    let o = p.new_with("等沒有的", &["--after", "9"]);
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    assert_eq!(p.job_count(), 3, "寫錯的一件都沒開");
+}
+
+#[test]
+fn new_now_with_after_says_it_is_waiting() {
+    let p = site("new-now-after");
+    assert_eq!(p.new_demo("先做", false).code, Some(0));
+    let o = p.new_with("一開就等", &["--now", "--after", "1"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert_eq!(
+        o.first(),
+        "開好了：工作 2「一開就等」，移到本週、按過開始，要等的還沒好，好了會自己開始；開始前要等工作 1 做完（第 1 版）"
+    );
+}
+
+#[test]
+fn a_cancelled_wait_holds_and_approve_starts_from_the_first_step() {
+    let p = site("after-cancelled");
+    assert_eq!(p.new_demo("會被放棄", false).code, Some(0));
+    assert_eq!(p.new_with("等它", &["--after", "1"]).code, Some(0));
+    let o = p.run(&["job", "drop", "1", "--seen", "1", "--reason", "不做了"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+
+    let o = p.run(&["job", "start", "2", "--seen", "1"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert_eq!(
+        o.first(),
+        "按過開始了：工作 2 移到本週，要等的工作有 1 件被取消，下一輪會停下等你（第 3 版）"
+    );
+
+    assert_eq!(p.tick().held, vec![2]);
+    let o = p.run(&["job", "show", "2"]);
+    assert_eq!(
+        o.first(),
+        "工作 2「等它」：本週，停在第 1 格 look「先看一下」等你：要等的工作有 1 件被取消（第 4 版）"
+    );
+    assert!(
+        o.out.contains("開始前要等：工作 1（被取消了）"),
+        "{}",
+        o.out
+    );
+
+    let o = p.run(&["job", "approve", "2", "--seen", "4"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let o = p.run(&["job", "show", "2"]);
+    assert!(
+        o.first()
+            .starts_with("工作 2「等它」：本週，停在第 1 格 look「先看一下」等你：關卡"),
+        "核准後從第 1 格走，停在第 1 格的關卡：{}",
+        o.out
+    );
+}

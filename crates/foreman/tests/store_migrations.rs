@@ -649,7 +649,7 @@ fn a_migration_that_leaves_dangling_rows_is_rolled_back() {
     let n = MIGRATIONS.len();
     load_sample_then_upgrade(&db, n, MIGRATIONS);
     let mut steps = MIGRATIONS.to_vec();
-    // 樣本裡第 2 件要等第 1 件：刪掉第 1 件，先後那一列就指不到了。
+    // 最新的樣本裡第 9 件要等第 1 件：刪掉第 1 件，先後那一列就指不到了（舊版的樣本是第 2、4 件）。
     steps.push(("999_test_dangling", "DELETE FROM jobs WHERE id = 1;"));
     let mut conn = Connection::open(&db).unwrap();
     assert!(
@@ -713,9 +713,9 @@ fn build_sample(db: &Path) -> String {
 
         open(walk_job("等開始", true));
 
+        // 最早時間已經過了才開得出來就在跑（要等的沒好、時間沒到的只記按過開始）。
         open(NewJob {
-            after: vec![1],
-            not_before: Some(NOW + 3_600_000),
+            not_before: Some(NOW - 3_600_000),
             ..started_walk_job("某格在跑", true)
         });
 
@@ -725,10 +725,7 @@ fn build_sample(db: &Path) -> String {
         });
         go(job, passed(1, none()), p);
 
-        let job = open(NewJob {
-            after: vec![1, 2],
-            ..started_walk_job("等子工作", true)
-        });
+        let job = open(started_walk_job("等子工作", true));
         go(job, passed(1, Some(vec![child("子一"), child("子二")])), p);
         go(job, Event::Approve { run: 2 }, Actor::Web { seen: 2 });
 
@@ -751,8 +748,10 @@ fn build_sample(db: &Path) -> String {
         shelve(job, Shelf::Later);
         go(job, Event::Approve { run: 2 }, Actor::Web { seen: 3 });
 
+        // 先後掛在還沒開始的這件（要等的還沒好）。
         let job = open(NewJob {
             opening: Opening::Undecided,
+            after: vec![1, 2],
             ..walk_job("暫停", true)
         });
         shelve(job, Shelf::Paused);

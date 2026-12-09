@@ -37,7 +37,7 @@ impl Rng {
 
 /// 允許的轉移：（舊狀態種類, 能變成哪些種類）。照計畫設計第 5 節手寫。
 const ALLOWED: [(&str, &[&str]); 8] = [
-    ("等開始", &["該走下一格", "取消"]),
+    ("等開始", &["該走下一格", "等你", "取消"]),
     (
         "該走下一格",
         &["該走下一格", "在跑", "等你", "等子工作", "做完", "取消"],
@@ -63,7 +63,14 @@ fn kind(s: &Status) -> &'static str {
     }
 }
 
-const WHYS: [&str; 5] = ["關卡", "不過", "沒做完", "缺資料", "子工作被取消"];
+const WHYS: [&str; 6] = [
+    "關卡",
+    "不過",
+    "沒做完",
+    "缺資料",
+    "子工作被取消",
+    "要等的被取消",
+];
 fn why_index(w: &Why) -> usize {
     match w {
         Why::Gate => 0,
@@ -71,6 +78,7 @@ fn why_index(w: &Why) -> usize {
         Why::Broken { .. } => 2,
         Why::MissingFact { .. } => 3,
         Why::ChildCancelled { .. } => 4,
+        Why::AfterCancelled { .. } => 5,
     }
 }
 
@@ -246,6 +254,10 @@ fn passed(t: &Table, step: usize, run: u64, rng: &mut Rng) -> Event {
 fn due(t: &Table, job: &Job, rng: &mut Rng, you: bool) -> Option<Event> {
     let reason = || "示範".to_string();
     Some(match &job.status {
+        // 等開始時偶爾是要等的工作被取消（巡查送的）。
+        Status::Pending if rng.chance(10) => Event::AfterCancelled {
+            count: 1 + rng.below(2) as u32,
+        },
         Status::Pending | Status::Halted { .. } => Event::Start,
         Status::Ready { .. } => Event::Next,
         Status::Running { step, run } => match rng.below(10) {
@@ -281,7 +293,9 @@ fn due(t: &Table, job: &Job, rng: &mut Rng, you: bool) -> Option<Event> {
                     run,
                     note: reason(),
                 },
-                Why::Gate | Why::ChildCancelled { .. } => Event::Approve { run },
+                Why::Gate | Why::ChildCancelled { .. } | Why::AfterCancelled { .. } => {
+                    Event::Approve { run }
+                }
                 Why::Failed { .. } | Why::Broken { .. } => Event::Retry { run },
                 Why::MissingFact { fact } => Event::GiveFact {
                     run,
@@ -323,10 +337,13 @@ fn off_run(job: &Job, rng: &mut Rng) -> Event {
     }
 }
 
-/// 不管狀態亂按的核准、退回、再試（帶現在的編號，沒有就帶 0）。
+/// 不管狀態亂按的核准、退回、再試（帶現在的編號，沒有就帶 0），加上不管狀態亂送的「要等的被取消」（件數可能是 0）。
 fn random_you(job: &Job, rng: &mut Rng) -> Event {
     let run = job.status.run().unwrap_or(0);
-    match rng.below(3) {
+    match rng.below(4) {
+        3 => Event::AfterCancelled {
+            count: rng.below(3) as u32,
+        },
         0 => Event::Approve { run },
         1 => Event::Reject {
             run,
@@ -353,7 +370,7 @@ struct Stats {
     accepted: u64,
     refused: u64,
     ends: [u64; 3],
-    whys: [u64; 5],
+    whys: [u64; 6],
     halts: u64,
     lost: u64,
 }
@@ -365,7 +382,14 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
     let mut sent: Vec<Event> = Vec::new();
     let mut cancel_ok = false;
     let allow_cancel = seed.is_multiple_of(4);
-    let len = 40 + rng.below(161) as usize;
+    // 每 50 串有一串一開工作就收到「要等的被取消」、不亂送：只有剛開好的工作收得到它，
+    // 不這樣的話幾乎不會停在這個原因上，最後的統計數不到。
+    let held = seed.is_multiple_of(50);
+    let len = if held {
+        0
+    } else {
+        40 + rng.below(161) as usize
+    };
 
     let mut send = |ev: Event, job: &mut Job, sent: &mut Vec<Event>, cancel_ok: &mut bool| {
         sent.push(ev.clone());
@@ -491,6 +515,15 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
         *job = d.job;
     };
 
+    if held {
+        let count = 1 + rng.below(2) as u32;
+        send(
+            Event::AfterCancelled { count },
+            &mut job,
+            &mut sent,
+            &mut cancel_ok,
+        );
+    }
     for _ in 0..len {
         // 在跑時偶爾被移出本週（停下）；被停掉之後該來的事是開始，亂送的取消也照樣會到。
         if matches!(job.status, Status::Running { .. }) && rng.chance(5) {
@@ -583,7 +616,7 @@ fn ten_thousand_shuffled_series_keep_the_rules_and_stop() {
     );
     assert!(
         stats.whys.iter().all(|n| *n > 0),
-        "五種停下原因有一種沒出現：{:?}",
+        "六種停下原因有一種沒出現：{:?}",
         stats.whys
     );
 }

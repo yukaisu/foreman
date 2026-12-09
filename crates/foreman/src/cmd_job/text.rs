@@ -6,6 +6,7 @@
 use crate::store::{By, JobId, Millis, Read, StoreError};
 use foreman_core::decide::{Note, Skip, Status, Why};
 use foreman_core::place::Place;
+use foreman_core::start::Waited;
 use foreman_core::table::{Body, Table};
 
 /// 格子怎麼稱呼。讀得回步驟表就印表裡的 id（關卡另有標題），讀不回來只印序號。
@@ -98,6 +99,16 @@ pub fn status(s: &Status, steps: &Steps) -> String {
     }
 }
 
+/// 一件工作在哪一步，`job show` 第一行與 `job list` 共用：按過開始、還在等開始的寫「按過開始、在等」，
+/// 其他照 `status`。
+pub fn row_status(s: &Status, place: Place, started: bool, steps: &Steps) -> String {
+    if *s == Status::Pending && place == Place::ThisWeek && started {
+        "按過開始、在等".into()
+    } else {
+        status(s, steps)
+    }
+}
+
 pub fn why_text(w: &Why) -> String {
     match w {
         Why::Gate => "關卡".into(),
@@ -105,6 +116,7 @@ pub fn why_text(w: &Why) -> String {
         Why::Broken { reason } => format!("沒做完：{reason}"),
         Why::MissingFact { fact } => format!("缺資料 {fact}"),
         Why::ChildCancelled { count } => format!("{count} 件子工作被取消"),
+        Why::AfterCancelled { count } => format!("要等的工作有 {count} 件被取消"),
     }
 }
 
@@ -214,20 +226,85 @@ pub fn actor(a: &str) -> &str {
     }
 }
 
+/// `job show` 的「開始前要等：工作 1（還沒做完）、工作 3（做完了）；最早 1 小時 58 分後」。
+pub fn waits_line(waits: &[(JobId, Waited)], not_before: Option<Millis>, now: Millis) -> String {
+    let jobs: Vec<String> = waits
+        .iter()
+        .map(|(id, w)| {
+            let how = match w {
+                Waited::Done => "做完了",
+                Waited::Cancelled => "被取消了",
+                Waited::NotYet => "還沒做完",
+            };
+            format!("工作 {id}（{how}）")
+        })
+        .collect();
+    let mut parts = Vec::new();
+    if !jobs.is_empty() {
+        parts.push(jobs.join("、"));
+    }
+    if let Some(at) = not_before {
+        parts.push(earliest(now, at));
+    }
+    format!("開始前要等：{}", parts.join("；"))
+}
+
+/// 最早開始時間：「最早 2 小時後」，已經過了是「最早時間已經到了」。
+pub fn earliest(now: Millis, at: Millis) -> String {
+    if at <= now {
+        "最早時間已經到了".into()
+    } else {
+        format!("最早 {}", later(now, at))
+    }
+}
+
+/// `at` 離 `now` 還有多久：「2 小時後」「1 小時 58 分後」「1 天 3 小時後」；分鐘無條件捨去，
+/// 剩不到一分鐘是「不到 1 分鐘後」，已經過了是「時間已經到了」。不印幾點幾分（免得要知道本機時區）。
+pub fn later(now: Millis, at: Millis) -> String {
+    let left = at.saturating_sub(now);
+    if left <= 0 {
+        return "時間已經到了".into();
+    }
+    let mins = left / 60_000;
+    if mins == 0 {
+        return "不到 1 分鐘後".into();
+    }
+    let (d, h, m) = (mins / 1440, mins % 1440 / 60, mins % 60);
+    let mut parts = Vec::new();
+    if d > 0 {
+        parts.push(format!("{d} 天"));
+    }
+    if h > 0 {
+        parts.push(format!("{h} 小時"));
+    }
+    if m > 0 {
+        parts.push(format!("{m} 分"));
+    }
+    format!("{}後", parts.join(" "))
+}
+
 /// `job new --now` 開好後印的那句。`back` 是開好後讀回那件的結果；讀不回來照樣說開好了，
 /// 原因寫在括號裡、叫他用 `show`（整句的指令）自己看——工作已經開了，不能讓人以為沒開而重開一件。
+/// `wait` 是開的時候給的「要等…」（`--after`、`--not-before`）：讀回來還在等開始，就說按過開始、在等哪些。
 pub fn opened_now(
     id: JobId,
     title: &str,
     back: Result<Option<Read>, StoreError>,
+    wait: Option<&str>,
     show: &str,
 ) -> String {
-    let head = format!("開好了：工作 {id}「{title}」，在本週開始了");
     let why = match back {
         Ok(Some(Read::Ok(r))) => {
+            if r.row.job.status == Status::Pending {
+                let wait = wait.map(|w| format!("；開始前{w}")).unwrap_or_default();
+                return format!(
+                    "開好了：工作 {id}「{title}」，移到本週、按過開始，要等的還沒好，好了會自己開始{wait}（第 {} 版）",
+                    r.row.version
+                );
+            }
             let steps = Steps::new(r.table.as_ref());
             return format!(
-                "{head}，現在{}（第 {} 版）",
+                "開好了：工作 {id}「{title}」，在本週開始了，現在{}（第 {} 版）",
                 status(&r.row.job.status, &steps),
                 r.row.version
             );
@@ -235,6 +312,11 @@ pub fn opened_now(
         Ok(Some(Read::Unreadable(u))) => u.error.to_string(),
         Ok(None) => "資料檔裡找不到這件".to_string(),
         Err(e) => e.to_string(),
+    };
+    // 讀不回來時不知道真的開始了沒：有要等的就只說按過開始。
+    let head = match wait {
+        Some(_) => format!("開好了：工作 {id}「{title}」，在本週、按過開始"),
+        None => format!("開好了：工作 {id}「{title}」，在本週開始了"),
     };
     format!("{head}（讀不回現在停在哪：{why}；用 {show} 看）")
 }

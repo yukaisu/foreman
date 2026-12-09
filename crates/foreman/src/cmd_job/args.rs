@@ -1,9 +1,11 @@
 //! 讀 `foreman job …` 的參數。不用現成的參數套件：它的錯誤訊息是英文、改不成中文。
 //!
 //! 規矩：旗標放在哪個位置都可以；除了 `--now`，每個旗標後面接一個值（`--seen 3`）；`--now` 不接值，
-//! 寫成 `--now=…` 算打錯；`--given` 可以給好幾次，其他旗標給兩次算打錯。打錯回一句中文，由呼叫的一方印用法、結束碼 2。
+//! 寫成 `--now=…` 算打錯；`--given`、`--after` 可以給好幾次，其他旗標給兩次算打錯。
+//! 打錯回一句中文，由呼叫的一方印用法、結束碼 2。
+//! `--not-before` 只在這裡認格式；「+2h」從現在算幾點，由開工作那一段用它的時鐘算。
 
-use crate::store::{JobId, Words};
+use crate::store::{JobId, Millis, Words};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -61,6 +63,19 @@ pub struct NewCmd {
     pub moved_from: Option<String>,
     /// 有給 `--now`：開好直接放本週並開始。
     pub now: bool,
+    /// `--after <編號>`，照給的順序；存不存在由開工作那一層查。
+    pub after: Vec<JobId>,
+    /// `--not-before <時間>`。
+    pub not_before: Option<NotBefore>,
+}
+
+/// `--not-before` 的兩種寫法。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotBefore {
+    /// `+30m`、`+2h`、`+1d`：從現在起再過這麼多毫秒。
+    In(Millis),
+    /// 帶時差的時間（`2026-12-10T09:00+08:00`），換算成 UTC 毫秒。
+    At(Millis),
 }
 
 /// 讀到的旗標與位置參數，還沒分是哪個指令。
@@ -77,7 +92,9 @@ struct Raw {
     moved_from: Option<String>,
     /// `--now` 給了沒（不接值）。
     now: Option<()>,
+    not_before: Option<String>,
     given: Vec<String>,
+    after: Vec<String>,
     /// 給了哪些旗標，照順序；拿來查這個指令收不收。
     flags: Vec<String>,
 }
@@ -86,7 +103,7 @@ struct Raw {
 const SWITCHES: [&str; 1] = ["--now"];
 
 /// 後面接一個值的旗標。
-const FLAGS: [&str; 9] = [
+const FLAGS: [&str; 11] = [
     "--db",
     "--project",
     "--title",
@@ -96,6 +113,8 @@ const FLAGS: [&str; 9] = [
     "--reason",
     "--note",
     "--moved-from",
+    "--after",
+    "--not-before",
 ];
 
 /// `args` 是 `job` 後面的參數（不含 `job` 本身）。
@@ -115,6 +134,8 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
             "--stream",
             "--moved-from",
             "--now",
+            "--after",
+            "--not-before",
         ],
         "start" | "approve" => &["--db", "--seen"],
         "reject" => &["--db", "--seen", "--note"],
@@ -140,6 +161,17 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                 seen_names.push(name);
                 given.push((name.to_string(), value.to_string()));
             }
+            let after = raw
+                .after
+                .iter()
+                .map(|a| {
+                    a.parse::<JobId>()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .ok_or(format!("--after 要接工作編號（正整數），收到「{a}」"))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let not_before = raw.not_before.as_deref().map(not_before).transpose()?;
             Ok(Cmd::New {
                 cmd: NewCmd {
                     table: PathBuf::from(table),
@@ -149,6 +181,8 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                     stream: raw.stream,
                     moved_from: raw.moved_from,
                     now: raw.now.is_some(),
+                    after,
+                    not_before,
                 },
                 db: raw.db.map(PathBuf::from),
             })
@@ -264,7 +298,9 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             "--reason" => once(&mut raw.reason, lossy()).ok_or_else(twice)?,
             "--note" => once(&mut raw.note, lossy()).ok_or_else(twice)?,
             "--moved-from" => once(&mut raw.moved_from, lossy()).ok_or_else(twice)?,
+            "--not-before" => once(&mut raw.not_before, lossy()).ok_or_else(twice)?,
             "--given" => raw.given.push(lossy()),
+            "--after" => raw.after.push(lossy()),
             _ => return Err(format!("不認得 {flag}")),
         }
     }
@@ -280,6 +316,98 @@ fn seen(raw: Option<String>, sub: &str) -> Result<i64, String> {
         .ok()
         .filter(|n| *n > 0)
         .ok_or(format!("--seen 要是正整數，收到「{seen}」"))
+}
+
+const NOT_BEFORE_FORMS: &str = "寫成 +30m、+2h、+1d（從現在起），或帶時差的 2026-12-10T09:00+08:00";
+
+/// `--not-before`：`+N` 接 `m`（分）、`h`（小時）、`d`（天），或 `YYYY-MM-DDTHH:MM[:SS]` 接時差 `±HH:MM`。
+/// 沒寫時差不收：本機時區猜錯就差好幾小時，寧可要人寫清楚。
+pub fn not_before(text: &str) -> Result<NotBefore, String> {
+    let bad = |why: &str| format!("--not-before 看不懂「{text}」：{why}；{NOT_BEFORE_FORMS}");
+    if let Some(rest) = text.strip_prefix('+') {
+        let unit = rest.chars().last().ok_or_else(|| bad("+ 後面沒東西"))?;
+        let per: Millis = match unit {
+            'm' => 60_000,
+            'h' => 3_600_000,
+            'd' => 86_400_000,
+            _ => return Err(bad("單位只收 m、h、d")),
+        };
+        let digits = &rest[..rest.len() - unit.len_utf8()];
+        // 只收 ASCII 數字：`parse` 自己吃得下開頭的 `+`（`++5h`），跟寫給人看的格式不一樣。
+        let n = (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| digits.parse::<Millis>().ok())
+            .flatten()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| bad("數字要是正整數"))?;
+        return n
+            .checked_mul(per)
+            .map(NotBefore::In)
+            .ok_or_else(|| bad("太久了"));
+    }
+    let at = text
+        .find('T')
+        .ok_or_else(|| bad("日期和時間之間要用 T 隔開"))?;
+    let (date, rest) = (&text[..at], &text[at + 1..]);
+    let zone_at = rest
+        .find(['+', '-'])
+        .ok_or_else(|| bad("沒寫時差（例如台灣是 +08:00）"))?;
+    let (clock, zone) = rest.split_at(zone_at);
+    let num = |s: &str| -> Option<i64> {
+        (!s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
+            .then(|| s.parse().ok())
+            .flatten()
+    };
+    // 每一段的位數照寫給人看的格式固定（年 4 位、其餘 2 位），`+8:00` 這種少一位的不收。
+    let parts = |s: &str, sep: char, widths: &[usize]| -> Option<Vec<i64>> {
+        let cut: Vec<&str> = s.split(sep).collect();
+        (cut.len() == widths.len() && cut.iter().zip(widths).all(|(c, w)| c.len() == *w))
+            .then(|| cut.into_iter().map(num).collect())
+            .flatten()
+    };
+    let date = parts(date, '-', &[4, 2, 2]);
+    let [y, mo, d] = date.as_deref().ok_or_else(|| bad("日期寫成 YYYY-MM-DD"))? else {
+        return Err(bad("日期寫成 YYYY-MM-DD"));
+    };
+    let clock = parts(clock, ':', &[2, 2]).or_else(|| parts(clock, ':', &[2, 2, 2]));
+    let clock = clock.ok_or_else(|| bad("時間寫成 HH:MM 或 HH:MM:SS"))?;
+    let (h, mi, sec) = (clock[0], clock[1], clock.get(2).copied().unwrap_or(0));
+    let sign = if zone.starts_with('-') { -1 } else { 1 };
+    let zone = parts(&zone[1..], ':', &[2, 2]);
+    let [zh, zm] = zone.as_deref().ok_or_else(|| bad("時差寫成 +HH:MM"))? else {
+        return Err(bad("時差寫成 +HH:MM"));
+    };
+    if !(1..=9999).contains(y) || !(1..=12).contains(mo) || *d < 1 || *d > days_in_month(*y, *mo) {
+        return Err(bad("沒有這一天"));
+    }
+    if h > 23 || mi > 59 || sec > 59 || *zh > 23 || *zm > 59 {
+        return Err(bad("時、分、秒或時差超出範圍"));
+    }
+    let local = days_from_civil(*y, *mo, *d) * 86_400 + h * 3600 + mi * 60 + sec;
+    let utc = local - sign * (zh * 3600 + zm * 60);
+    Ok(NotBefore::At(utc * 1000))
+}
+
+/// 公曆那個月有幾天。
+fn days_in_month(y: i64, m: i64) -> i64 {
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    match m {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// 公曆年月日是 1970-01-01 之後第幾天（之前是負的）。用通用的換算公式（把三月當一年的第一個月），
+/// 不加時間套件。
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
 }
 
 /// 放進還空著的格子；已經有值回 `None`。
