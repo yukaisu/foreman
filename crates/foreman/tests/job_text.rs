@@ -1,0 +1,422 @@
+//! 指令印的中文、資料檔放哪、結束碼怎麼分，以及「人下的指令送出時帶的是他看到的版本號」。
+//!
+//! 邊界：直接叫 `cmd_job` 的函式，不起執行檔。每種歷史、停下原因、狀態、去處各造一個，比開頭的字；
+//! 「造全了沒有」由各自的 `kind` 函式守：那幾個 `match` 不寫 `_ =>`，`foreman-core` 多一種時這支編譯不過，
+//! 要補一個樣本才會綠。
+//! 保護不到：句子後半的細節（只比開頭）；執行檔接上這些函式的那一段（`cli_job.rs`）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod store_common;
+
+use foreman::cmd_job::text::{self, Steps};
+use foreman::cmd_job::{act, code, db_path};
+use foreman::store::read::Reader;
+use foreman::store::writer::Writer;
+use foreman::store::{Actor, Move, MoveAct, Shelf, StoreError};
+use foreman_core::decide::{Note, Refusal, Skip, Status, Why};
+use foreman_core::place::Place;
+use foreman_core::table::{Table, parse};
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use store_common::{clock, new_job, temp_dir};
+
+fn demo_table() -> Table {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tables/demo-gates.toml");
+    parse(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn note_kind(n: &Note) -> &'static str {
+    match n {
+        Note::Started => "started",
+        Note::Skipped { .. } => "skipped",
+        Note::Entered { .. } => "entered",
+        Note::Passed { .. } => "passed",
+        Note::WentBack { .. } => "went_back",
+        Note::Stopped { .. } => "stopped",
+        Note::Approved { .. } => "approved",
+        Note::Rejected { .. } => "rejected",
+        Note::Retried { .. } => "retried",
+        Note::FactGiven { .. } => "fact_given",
+        Note::Finished => "finished",
+        Note::Cancelled => "cancelled",
+        Note::Halted { .. } => "halted",
+        Note::Moved { .. } => "moved",
+        Note::StartPressed => "start_pressed",
+    }
+}
+
+fn why_kind(w: &Why) -> &'static str {
+    match w {
+        Why::Gate => "gate",
+        Why::Failed { .. } => "failed",
+        Why::Broken { .. } => "broken",
+        Why::MissingFact { .. } => "missing_fact",
+        Why::ChildCancelled { .. } => "child_cancelled",
+    }
+}
+
+fn status_kind(s: &Status) -> &'static str {
+    match s {
+        Status::Pending => "pending",
+        Status::Ready { .. } => "ready",
+        Status::Running { .. } => "running",
+        Status::WaitingYou { .. } => "waiting_you",
+        Status::WaitingChildren { .. } => "waiting_children",
+        Status::Halted { .. } => "halted",
+        Status::Done => "done",
+        Status::Cancelled => "cancelled",
+    }
+}
+
+fn skip_kind(s: &Skip) -> &'static str {
+    match s {
+        Skip::CondFalse { .. } => "cond_false",
+        Skip::NoChildren => "no_children",
+    }
+}
+
+/// 一組樣本每一種都要有、不能重複。
+fn covers<T>(samples: &[(T, &str)], kind: fn(&T) -> &'static str, total: usize) {
+    let kinds: BTreeSet<&str> = samples.iter().map(|(s, _)| kind(s)).collect();
+    assert_eq!(kinds.len(), samples.len(), "樣本有重複的種類");
+    assert_eq!(kinds.len(), total, "樣本沒造全：{kinds:?}");
+}
+
+fn reason() -> String {
+    "測試沒過".to_string()
+}
+
+#[test]
+fn every_history_note_reads_as_a_chinese_line() {
+    let table = demo_table();
+    let steps = Steps::new(Some(&table));
+    let samples: Vec<(Note, &str)> = vec![
+        (Note::Started, "開始走"),
+        (
+            Note::Skipped {
+                step: 1,
+                why: Skip::CondFalse {
+                    fact: "extra".into(),
+                },
+            },
+            "第 2 格 extra-check 跳過：條件不成立（extra）",
+        ),
+        (
+            Note::Entered {
+                step: 0,
+                run: 4,
+                entry: 2,
+            },
+            "第 1 格 look 開始做（第 2 次進這一格",
+        ),
+        (Note::Passed { step: 0, run: 1 }, "第 1 格 look 過了"),
+        (
+            Note::WentBack {
+                step: 2,
+                to: 0,
+                nth: 1,
+                max: 3,
+                reason: reason(),
+            },
+            "第 3 格 final 不過，退回第 1 格 look（第 1 次，最多 3 次）：測試沒過",
+        ),
+        (
+            Note::Stopped {
+                step: 0,
+                run: 1,
+                why: Why::Gate,
+            },
+            "第 1 格 look 停下等你：關卡",
+        ),
+        (Note::Approved { step: 0 }, "第 1 格 look 核准了"),
+        (
+            Note::Rejected {
+                step: 2,
+                to: Some(0),
+                note: "重看".into(),
+            },
+            "第 3 格 final 退回第 1 格 look：重看",
+        ),
+        (
+            Note::Retried { step: 2, to: 0 },
+            "第 3 格 final 再試，從第 1 格 look 重做",
+        ),
+        (
+            Note::FactGiven {
+                step: 1,
+                fact: "extra".into(),
+            },
+            "第 2 格 extra-check 補上資料 extra",
+        ),
+        (Note::Finished, "走完了"),
+        (Note::Cancelled, "取消了"),
+        (
+            Note::Halted { step: 0, run: 2 },
+            "第 1 格 look 做到一半被停掉",
+        ),
+        (
+            Note::Moved {
+                to: Place::ThisWeek,
+            },
+            "移到本週",
+        ),
+        (Note::StartPressed, "按了開始"),
+    ];
+    covers(&samples, note_kind, 15);
+    for (n, want) in &samples {
+        let got = text::note(n, &steps);
+        assert!(
+            got.starts_with(want),
+            "{n:?} 印成「{got}」，要以「{want}」開頭"
+        );
+    }
+    // 關卡退回到「取消這件工作」、移回還沒決定，各有自己的說法。
+    let cancel = Note::Rejected {
+        step: 0,
+        to: None,
+        note: "不做了".into(),
+    };
+    assert_eq!(
+        text::note(&cancel, &steps),
+        "第 1 格 look 退回，取消這件工作：不做了"
+    );
+    let back = Note::Moved {
+        to: Place::Undecided,
+    };
+    assert_eq!(text::note(&back, &steps), "改回還沒決定哪週做");
+}
+
+#[test]
+fn every_status_why_skip_and_place_reads_as_chinese() {
+    let table = demo_table();
+    let steps = Steps::new(Some(&table));
+    let whys: Vec<(Why, &str)> = vec![
+        (Why::Gate, "關卡"),
+        (Why::Failed { reason: reason() }, "不過，沒得退了：測試沒過"),
+        (
+            Why::Broken {
+                reason: "逾時".into(),
+            },
+            "沒做完：逾時",
+        ),
+        (Why::MissingFact { fact: "m".into() }, "缺資料 m"),
+        (Why::ChildCancelled { count: 2 }, "2 件子工作被取消"),
+    ];
+    covers(&whys, why_kind, 5);
+    for (w, want) in &whys {
+        assert_eq!(text::why_text(w), *want);
+    }
+
+    let statuses: Vec<(Status, &str)> = vec![
+        (Status::Pending, "還沒開始"),
+        (
+            Status::Ready { step: 1 },
+            "準備判斷第 2 格 extra-check 做不做",
+        ),
+        (
+            Status::Running { step: 0, run: 3 },
+            "第 1 格 look 正在做（執行編號 3）",
+        ),
+        (
+            Status::WaitingYou {
+                step: 0,
+                run: 1,
+                why: Why::Gate,
+            },
+            "停在第 1 格 look「先看一下」等你：關卡",
+        ),
+        (
+            Status::WaitingChildren { step: 2, run: 1 },
+            "第 3 格 final 在等子工作做完",
+        ),
+        (Status::Halted { step: 0 }, "第 1 格 look 做到一半被停掉"),
+        (Status::Done, "走完了"),
+        (Status::Cancelled, "取消了"),
+    ];
+    covers(&statuses, status_kind, 8);
+    for (s, want) in &statuses {
+        let got = text::status(s, &steps);
+        assert!(got.starts_with(want), "{s:?} 印成「{got}」");
+    }
+
+    let skips: Vec<(Skip, &str)> = vec![
+        (
+            Skip::CondFalse {
+                fact: "extra".into(),
+            },
+            "條件不成立（extra）",
+        ),
+        (Skip::NoChildren, "沒有子工作可開"),
+    ];
+    covers(&skips, skip_kind, 2);
+    for (s, want) in &skips {
+        assert_eq!(text::skip(s), *want);
+    }
+
+    let places: Vec<&str> = Place::ALL.iter().map(|p| text::place(*p)).collect();
+    assert_eq!(
+        places,
+        ["還沒決定哪週做", "以後", "本週", "暫停", "做完", "放棄"]
+    );
+    let names: BTreeSet<&str> = places.iter().copied().collect();
+    assert_eq!(names.len(), Place::ALL.len(), "兩個去處印成同一句");
+
+    for (raw, want) in [
+        ("cli", "指令"),
+        ("web", "網頁"),
+        ("program", "程式"),
+        ("x", "x"),
+    ] {
+        assert_eq!(text::actor(raw), want);
+    }
+}
+
+#[test]
+fn steps_fall_back_to_the_number_when_the_table_cannot_be_read() {
+    let steps = Steps::new(None);
+    assert_eq!(steps.titled(0), "第 1 格");
+    let waiting = Status::WaitingYou {
+        step: 0,
+        run: 1,
+        why: Why::Gate,
+    };
+    assert_eq!(text::status(&waiting, &steps), "停在第 1 格 等你：關卡");
+    let table = demo_table();
+    let steps = Steps::new(Some(&table));
+    assert_eq!(steps.titled(2), "第 3 格 final「最後確認」");
+    assert_eq!(steps.name(2), "第 3 格 final");
+    assert_eq!(steps.titled(9), "第 10 格", "表裡沒有那一格就只印序號");
+}
+
+#[test]
+fn ago_rounds_down_at_each_boundary() {
+    let now = 10_000_000_000;
+    let cases = [
+        (59_999, "剛剛"),
+        (60_000, "1 分鐘前"),
+        (3_599_999, "59 分鐘前"),
+        (3_600_000, "1 小時前"),
+        (86_399_999, "23 小時前"),
+        (86_400_000, "1 天前"),
+        (-5_000, "剛剛"),
+    ];
+    for (diff, want) in cases {
+        assert_eq!(text::ago(now, now - diff), want, "差 {diff} 毫秒");
+    }
+}
+
+/// 人下的指令送出時，版本號用的是「讀出來給人看的那一列」：那一列讀出來之後工作被改了，就要被擋下。
+/// `send` 自己重讀一次再送的話，這裡會變成照做，測試紅。
+#[test]
+fn send_uses_the_version_from_the_row_shown_and_a_changed_job_is_stale() {
+    let dir = temp_dir("job-text-send");
+    let db = dir.join("foreman.db");
+    let w = Writer::open(&db, clock()).unwrap();
+    let h = w.handle();
+    let job = h.open_job(new_job("t")).unwrap();
+    let shown = Reader::open(&db).unwrap().job(job).unwrap().unwrap();
+    // 給人看過之後，別的地方把它移到以後。
+    let act = MoveAct {
+        job,
+        mv: Move::To(Shelf::Later),
+        actor: Actor::Program,
+    };
+    h.move_job(act).unwrap();
+
+    let got = act::send(&h, job, shown.version, Move::To(Shelf::ThisWeek));
+    assert_eq!(
+        got,
+        Err(StoreError::Stale {
+            job,
+            current: 2,
+            seen: 1
+        })
+    );
+    let now = Reader::open(&db).unwrap().job(job).unwrap().unwrap();
+    assert_eq!(
+        (now.version, now.place),
+        (2, Place::Later),
+        "被擋下的不能寫進去"
+    );
+    let actors: Vec<String> = Reader::open(&db)
+        .unwrap()
+        .history(job)
+        .unwrap()
+        .into_iter()
+        .map(|h| h.actor)
+        .collect();
+    assert_eq!(actors, ["program"]);
+
+    // 用剛讀到的版本號送就照做，歷史記成指令。
+    let applied = act::send(&h, job, 2, Move::To(Shelf::ThisWeek)).unwrap();
+    assert_eq!((applied.version, applied.place), (3, Place::ThisWeek));
+    let last = Reader::open(&db)
+        .unwrap()
+        .history(job)
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(last.actor, "cli");
+}
+
+#[test]
+fn db_path_prefers_the_flag_then_xdg_then_home() {
+    let os = |s: &str| Some(OsString::from(s));
+    let flag = PathBuf::from("my.db");
+    assert_eq!(db_path(Some(&flag), os("/x"), os("/h")), Some(flag.clone()));
+    assert_eq!(
+        db_path(None, os("/x"), os("/h")),
+        Some(PathBuf::from("/x/foreman/foreman.db"))
+    );
+    let home = Some(PathBuf::from("/h/.local/share/foreman/foreman.db"));
+    assert_eq!(
+        db_path(None, os(""), os("/h")),
+        home,
+        "空的 XDG_DATA_HOME 當沒設"
+    );
+    assert_eq!(
+        db_path(None, os("rel"), os("/h")),
+        home,
+        "相對路徑的 XDG_DATA_HOME 當沒設"
+    );
+    assert_eq!(db_path(None, None, os("/h")), home);
+    assert_eq!(db_path(None, None, os("")), None);
+    assert_eq!(db_path(None, None, None), None);
+}
+
+#[test]
+fn exit_codes_split_refused_broken_and_locked() {
+    let one = [
+        StoreError::Refused(Refusal::NotNow),
+        StoreError::Stale {
+            job: 1,
+            current: 2,
+            seen: 1,
+        },
+        StoreError::NoSuchJob(1),
+        StoreError::BadGiven(String::new()),
+        StoreError::EmptyProject,
+    ];
+    for e in &one {
+        assert_eq!(code(e), 1, "{e:?}");
+    }
+    let two = [
+        StoreError::TooNew {
+            file: 9,
+            program: 4,
+        },
+        StoreError::Db(String::new()),
+        StoreError::Io(String::new()),
+        StoreError::Closed,
+    ];
+    for e in &two {
+        assert_eq!(code(e), 2, "{e:?}");
+    }
+    assert_eq!(
+        code(&StoreError::Locked {
+            lock_file: PathBuf::new()
+        }),
+        3
+    );
+}
