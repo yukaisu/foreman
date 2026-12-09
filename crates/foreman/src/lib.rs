@@ -8,3 +8,4 @@ pub mod cmd_job;
 pub mod cmd_table;
 pub mod engine;
 pub mod store;
+pub mod worker;
