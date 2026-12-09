@@ -856,10 +856,16 @@ fn a_merged_job_points_at_the_job_it_went_into() {
     p.new_demo("被併進的", false);
     p.new_demo("留下的", false);
     with_writer(&p.db, |h| {
+        let act = EditAct {
+            job: 1,
+            edit: Edit::Stream(Some(Words::new("找書").unwrap())),
+            actor: Actor::Cli { seen: 1 },
+        };
+        h.edit_job(act).unwrap();
         let act = MoveAct {
             job: 1,
             mv: Move::MergeInto { into: 2 },
-            actor: Actor::Cli { seen: 1 },
+            actor: Actor::Cli { seen: 2 },
         };
         h.move_job(act).unwrap();
     });
@@ -867,7 +873,7 @@ fn a_merged_job_points_at_the_job_it_went_into() {
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     assert_eq!(
         o.first(),
-        "工作 1「被併進的」：放棄（原因：併進：留下的），取消了（第 2 版）"
+        "工作 1「被併進的」：放棄（原因：併進：留下的），取消了（第 3 版）"
     );
     assert_eq!(
         o.out.lines().nth(1),
@@ -904,7 +910,7 @@ fn a_merged_job_points_at_the_job_it_went_into() {
     assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
     assert_eq!(
         o.first(),
-        "工作 1「被併進的」：放棄（原因：併進：留下的），讀不出來（第 3 版）"
+        "工作 1「被併進的」：放棄（原因：併進：留下的），讀不出來（第 4 版）"
     );
     assert_eq!(
         o.out.lines().nth(1),
@@ -913,7 +919,20 @@ fn a_merged_job_points_at_the_job_it_went_into() {
         o.out
     );
     assert!(
-        o.out.contains("專案 foreman · 沒有主線 · 開於"),
+        o.out.contains("專案 foreman · 主線 找書 · 開於"),
+        "{}",
+        o.out
+    );
+
+    // 被併進的那件自己也存壞了：照樣印它的標題。
+    rusqlite::Connection::open(&p.db)
+        .unwrap()
+        .execute_batch(r#"UPDATE jobs SET state = '{"x":1}', version = version + 1 WHERE id = 2;"#)
+        .unwrap();
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(
+        o.out.lines().nth(1),
+        Some("併進 → 工作 2「找書搜尋改版」"),
         "{}",
         o.out
     );

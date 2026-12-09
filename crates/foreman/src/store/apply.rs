@@ -207,6 +207,8 @@ fn commit(
     };
     let job_now = match &change.state {
         Some(j) => j.clone(),
+        // 改標題、主線不讀狀態，要到這裡才發現狀態壞了：先回畫面過期，跟其他寫入同一個先後。
+        None if expected != row.version => return Err(stale),
         None => parse_state(row)?,
     };
     let (version, place, started) = write(&tx, now, job, expected, actor, change)?.ok_or(stale)?;

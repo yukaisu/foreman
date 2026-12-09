@@ -6,7 +6,8 @@
 //!    去處與狀態沒動、發一則「資料變了」；只改標題時主線原樣、只改主線時標題原樣。
 //! 3. 改成跟現在一樣的不收、什麼都沒寫（拿掉 `plan_edit` 的相同比對會紅）。
 //! 4. 人帶舊版本號回畫面過期、什麼都沒寫。
-//! 5. 放棄了、走完的改得了；凍結的表壞了的改得了；存的狀態壞了的回狀態讀不回來、什麼都沒寫；不存在的回沒有這件。
+//! 5. 放棄了、走完的改得了；凍結的表壞了的改得了；存的狀態壞了的回狀態讀不回來、帶舊版本號先回畫面過期（跟放棄同一個先後），
+//!    什麼都沒寫；不存在的回沒有這件。
 //! 6. 放棄過的改標題，原因與被併進哪件原樣留著。
 //!
 //! 保護不到：標題欄本身的空白（資料檔沒有這條檢查，程式靠 `Words` 擋）；網頁怎麼接這兩個寫入。
@@ -255,6 +256,14 @@ fn t5_finished_dropped_and_broken_table_jobs_can_be_edited_bad_state_cannot() {
     let before = dump(&db);
     let err = edit(&h, bad_state, Edit::Stream(Some(words("找書"))), 2).unwrap_err();
     assert!(matches!(err, StoreError::BadState { .. }), "{err:?}");
+    // 帶舊版本號：跟放棄一樣先回畫面過期（他重新整理後才看得到壞掉的原因）。
+    let err = edit(&h, bad_state, Edit::Title(words("新的")), 1).unwrap_err();
+    assert!(matches!(err, StoreError::Stale { .. }), "{err:?}");
+    let err = drop_job(&h, bad_state, "不做了", Actor::Web { seen: 1 }).unwrap_err();
+    assert!(
+        matches!(err, StoreError::Stale { .. }),
+        "放棄的先後變了：{err:?}"
+    );
     assert_eq!(dump(&db), before, "狀態壞了的卻寫了東西");
 
     let err = edit(&h, 999, Edit::Title(words("沒有")), 1).unwrap_err();

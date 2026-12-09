@@ -146,6 +146,7 @@ fn unreadable(ctx: &Ctx, reader: &Reader, u: &Unreadable) -> u8 {
 }
 
 /// 被併進的那件：印那件現在的標題（讀不出來的那件也有標題）。
+/// 「那件不在了」照理走不到（`merged_into` 有外鍵），只有繞過程式關掉外鍵刪掉那件才會碰到，不另寫測試。
 fn merged_line(reader: &Reader, into: JobId) -> Result<String, StoreError> {
     Ok(match reader.job(into)? {
         Some(Read::Ok(r)) => format!("併進 → 工作 {into}「{}」", r.row.title),
