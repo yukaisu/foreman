@@ -474,3 +474,24 @@ fn the_file_refuses_a_job_write_that_skips_the_version() {
         .unwrap();
     assert_eq!(changed, 1, "加一的對照組要成功");
 }
+
+#[test]
+fn a_broken_file_is_not_reported_as_a_stale_screen() {
+    // 版本號對不上、而且讀資料檔本身出錯：照實回資料庫的錯，不說成畫面過期（重新整理也沒用）。
+    let dir = temp_dir("apply-db-error");
+    let db = dir.join("foreman.db");
+    let writer = Writer::open(&db, ticking_clock()).unwrap();
+    let h = writer.handle();
+    let job = running(&h);
+    let conn = Connection::open(&db).unwrap();
+    // 先關外鍵（jobs 指著 snapshots），才刪得掉。
+    conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+    conn.execute("DROP TABLE snapshots", []).unwrap();
+    for seen in [1, 2] {
+        let err = send(&h, job, Event::Cancel, Actor::Web { seen }).unwrap_err();
+        assert!(
+            matches!(err, StoreError::Db(_)),
+            "帶第 {seen} 版：拿到的是 {err:?}"
+        );
+    }
+}
