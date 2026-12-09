@@ -416,3 +416,34 @@ fn another_programs_sqlite_file_is_refused_and_left_untouched() {
         .unwrap();
     assert_eq!(uv, latest(MIGRATIONS));
 }
+
+/// 寫入那一支第一次建檔的同時，另一條執行緒一直用讀的那一支開：剛建好的檔不能被認成別人的檔
+/// （讀到還沒建好時回別的錯可以，就是不能說「不是 foreman 的資料檔」）。認檔的數字分開讀時，這裡約 7% 會紅。
+#[test]
+fn a_file_being_created_is_never_taken_for_another_programs() {
+    let dir = temp_dir("open-race");
+    let mut wrong = 0;
+    for i in 0..200 {
+        let db = dir.join(format!("{i}.db"));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reader = {
+            let (db, stop) = (db.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let mut wrong = 0;
+                while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    if db.exists()
+                        && let Err(StoreError::Db(m)) = Reader::open(&db)
+                        && m.contains("不是 foreman")
+                    {
+                        wrong += 1;
+                    }
+                }
+                wrong
+            })
+        };
+        drop(Writer::open(&db, clock()).unwrap());
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        wrong += reader.join().unwrap();
+    }
+    assert_eq!(wrong, 0, "剛建好的檔被說成不是 foreman 的");
+}

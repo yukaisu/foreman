@@ -51,13 +51,16 @@ pub fn refuse_newer(conn: &Connection, steps: &[(&str, &str)]) -> Result<(), Sto
 /// 空檔不算（那是還沒建好的檔，建成 foreman 的無害）。寫入那一支在改檔之前、讀的那一支在讀之前都問這個。
 /// 刻意不處理：別支程式剛好有這兩張同名的表、又設了結構版本（要刻意造才碰得到）。
 pub fn foreign(conn: &Connection) -> Result<bool, StoreError> {
-    let objects: i64 = conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))?;
-    let ours: i64 = conn.query_row(
-        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('jobs', 'snapshots')",
+    // 三個數字用一句查詢一起讀：分開讀的話，寫入那一支剛好在中間把第一次升級寫完，
+    // 會讀到「自家表 0 張、版本 4」，把剛建好的檔誤認成別人的。
+    let (objects, ours, version): (i64, i64, i64) = conn.query_row(
+        "SELECT (SELECT count(*) FROM sqlite_master), \
+         (SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('jobs', 'snapshots')), \
+         (SELECT user_version FROM pragma_user_version())",
         [],
-        |r| r.get(0),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
-    Ok(match version(conn)? {
+    Ok(match version {
         0 => objects > 0,
         _ => ours < 2,
     })
