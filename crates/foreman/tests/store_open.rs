@@ -365,31 +365,47 @@ fn a_half_written_parent_is_unreadable_not_no_parent() {
     assert_eq!(row.parent, Some((1, 0)), "對照組讀不回來，上面沒驗到東西");
 }
 
-/// 路徑打錯指到別支程式的 SQLite 檔（有表、沒有 jobs 表）：寫入那一支不開、不設 WAL、不升級，檔原封不動。
-/// 空檔照常建成 foreman 的檔。
+/// 路徑打錯指到別支程式的 SQLite 檔：寫入那一支不開、不設 WAL、不升級，讀的那一支也不讀，檔原封不動。
+/// 別支程式剛好也有一張 `jobs` 表、或結構版本很大，一樣認得出來。空檔照常建成 foreman 的檔。
+/// 錯誤只比種類（資料檔出錯）；句子由指令那層的測試看。
 #[test]
-fn writer_refuses_another_programs_sqlite_file_and_leaves_it_untouched() {
+fn another_programs_sqlite_file_is_refused_and_left_untouched() {
     let dir = temp_dir("open-foreign");
-    let db = dir.join("other.db");
-    let conn = Connection::open(&db).unwrap();
-    conn.execute_batch("CREATE TABLE notes (body TEXT); PRAGMA user_version = 2;")
-        .unwrap();
-    drop(conn);
-    let err = Writer::open(&db, clock())
-        .err()
-        .expect("別人的檔不該開得起來");
-    assert!(
-        matches!(&err, StoreError::Db(m) if m.contains("不是 foreman 的資料檔")),
-        "{err:?}"
-    );
-    let conn = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-    let mode: String = conn
-        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
-        .unwrap();
-    let uv: i64 = conn
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!((mode.as_str(), uv), ("delete", 2));
+    let cases = [
+        ("notes-0", "CREATE TABLE notes (body TEXT);", 0),
+        ("notes-2", "CREATE TABLE notes (body TEXT);", 2),
+        ("notes-99", "CREATE TABLE notes (body TEXT);", 99),
+        (
+            "jobs-0",
+            "CREATE TABLE jobs (id INTEGER PRIMARY KEY, queue TEXT);",
+            0,
+        ),
+        (
+            "jobs-2",
+            "CREATE TABLE jobs (id INTEGER PRIMARY KEY, queue TEXT);",
+            2,
+        ),
+        ("view-0", "CREATE VIEW v AS SELECT 1;", 0),
+    ];
+    for (name, sql, uv) in cases {
+        let db = dir.join(format!("{name}.db"));
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(&format!("{sql} PRAGMA user_version = {uv};"))
+            .unwrap();
+        drop(conn);
+        let err = Writer::open(&db, clock()).err();
+        assert!(matches!(err, Some(StoreError::Db(_))), "{name}：{err:?}");
+        let err = Reader::open(&db).err();
+        assert!(matches!(err, Some(StoreError::Db(_))), "{name}：{err:?}");
+        let conn = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        let got: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((mode.as_str(), got), ("delete", uv), "{name}：檔被動了");
+    }
 
     let empty = dir.join("empty.db");
     std::fs::write(&empty, b"").unwrap();

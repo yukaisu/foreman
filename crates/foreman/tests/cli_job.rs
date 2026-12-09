@@ -519,11 +519,17 @@ fn usage_lists_every_job_command_the_readme_lists() {
     }
 }
 
-/// `--db` 打錯指到別支程式的 SQLite 檔：結構版本是幾都一樣，三個指令都回 2，檔與旁邊都沒被動。
+/// `--db` 打錯指到別支程式的 SQLite 檔：結構版本是幾、有沒有同名的 jobs 表都一樣，三個指令都回 2、說不是 foreman 的檔，檔與旁邊都沒被動。
 #[test]
 fn a_db_that_is_not_foremans_is_left_untouched() {
-    for uv in [0, 1, 3, 4] {
-        let p = site(&format!("foreign-{uv}"));
+    for (table, uv) in [
+        ("notes", 0),
+        ("notes", 1),
+        ("notes", 4),
+        ("notes", 99),
+        ("jobs", 0),
+    ] {
+        let p = site(&format!("foreign-{table}-{uv}"));
         let dir = p.db.parent().unwrap();
         std::fs::create_dir_all(dir).unwrap();
         let shape = |db: &Path| {
@@ -544,15 +550,12 @@ fn a_db_that_is_not_foremans_is_left_untouched() {
         rusqlite::Connection::open(&p.db)
             .unwrap()
             .execute_batch(&format!(
-                "CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('別人的'); \
+                "CREATE TABLE {table} (body TEXT); INSERT INTO {table} VALUES ('別人的'); \
                  PRAGMA user_version = {uv};"
             ))
             .unwrap();
         let before = shape(&p.db);
-        assert_eq!(
-            before,
-            (vec!["notes".to_string()], "delete".to_string(), uv)
-        );
+        assert_eq!(before, (vec![table.to_string()], "delete".to_string(), uv));
 
         let runs = [
             p.run(&["job", "show", "1"]),
@@ -560,25 +563,25 @@ fn a_db_that_is_not_foremans_is_left_untouched() {
             p.new_demo("t", false),
         ];
         for o in &runs {
-            assert_eq!(o.code, Some(2), "uv={uv}：{}{}", o.out, o.err);
+            assert_eq!(o.code, Some(2), "{table} uv={uv}：{}{}", o.out, o.err);
+            assert!(
+                o.first_err().contains("不是 foreman 的資料檔"),
+                "{table} uv={uv}：{}",
+                o.err
+            );
         }
-        // 會去開寫入那一支的（新開工作；結構不是最新時讀的也會）要說清楚是哪裡不對。
-        assert!(
-            runs[2].first_err().contains("不是 foreman 的資料檔"),
-            "uv={uv}：{}",
-            runs[2].err
-        );
-        assert_eq!(shape(&p.db), before, "uv={uv}：別人的檔被動了");
+        assert_eq!(shape(&p.db), before, "{table} uv={uv}：別人的檔被動了");
         let mut beside: Vec<String> = std::fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
+            // 寫入那一支在認檔之前就建鎖檔（鎖要在開資料庫之前拿），刻意留著，見 Writer::open 的說明。
             .filter(|n| !n.ends_with(".lock"))
             .collect();
         beside.sort();
         assert_eq!(
             beside,
             ["foreman.db"],
-            "uv={uv}：旁邊多了檔（改成 WAL 才會有）"
+            "{table} uv={uv}：旁邊多了檔（改成 WAL 才會有）"
         );
     }
 }

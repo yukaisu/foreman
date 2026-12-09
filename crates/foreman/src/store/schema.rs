@@ -44,6 +44,33 @@ pub fn refuse_newer(conn: &Connection, steps: &[(&str, &str)]) -> Result<(), Sto
     Ok(())
 }
 
+/// 不是 foreman 的資料檔（例如路徑打錯，指到別支程式的 SQLite 檔）：
+/// - 結構版本是 0 卻已經有東西：foreman 第 1 號升級跟設結構版本在同一筆交易，自己的檔不會停在 0 又有表；
+/// - 結構版本不是 0，卻缺第 1 版就有的 `jobs`、`snapshots` 兩張表。
+///
+/// 空檔不算（那是還沒建好的檔，建成 foreman 的無害）。寫入那一支在改檔之前、讀的那一支在讀之前都問這個。
+/// 刻意不處理：別支程式剛好有這兩張同名的表、又設了結構版本（要刻意造才碰得到）。
+pub fn foreign(conn: &Connection) -> Result<bool, StoreError> {
+    let objects: i64 = conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))?;
+    let ours: i64 = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('jobs', 'snapshots')",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(match version(conn)? {
+        0 => objects > 0,
+        _ => ours < 2,
+    })
+}
+
+/// `foreign` 成立時回的錯。
+pub fn foreign_error(path: &std::path::Path) -> StoreError {
+    StoreError::Db(format!(
+        "{} 不是 foreman 的資料檔，沒動它；檢查路徑有沒有打錯",
+        path.display()
+    ))
+}
+
 /// 把資料檔升到 `steps` 的最後一號。檔比 `steps` 新就回 `TooNew`、不動它。
 ///
 /// 升級時外鍵是關的：SQLite 要改欄位的檢查條件或算出來的欄位只能整張表重建，外鍵開著時刪舊表會失敗；
