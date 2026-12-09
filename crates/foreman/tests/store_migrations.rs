@@ -1,0 +1,397 @@
+//! 改版：改版檔的編號與清單一致、合併後不改、空檔升得到最新、每一版的樣本資料升到最新讀得回來、
+//! 多一號（把「工作」整張表重建）再升時舊資料還在、結構比程式新的檔不開也不動。
+//!
+//! 邊界：真的在暫存資料夾開資料檔。樣本資料在 `tests/fixtures/db/vNNN.sql`，只有 INSERT。
+//! 最新那一版的樣本由 `write_sample_for_latest`（手動跑）產生，`latest_sample_is_not_stale` 比它沒過期；
+//! 更舊的版本現在的程式寫不出來，靠它在 git 裡不動。
+//! 保護不到：樣本裡等開始以外的六種狀態是手造的，不是程式真的走出來的；改版檔語意對不對（只驗升得上去、讀得回來）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod store_common;
+
+use foreman::store::read::Reader;
+use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
+use foreman::store::writer::Writer;
+use foreman::store::{NewJob, StoreError};
+use foreman_core::decide::{Job, Status, Why};
+use foreman_core::snapshot::fingerprint;
+use rusqlite::Connection;
+use std::path::{Path, PathBuf};
+use store_common::{NOW, clock, demo_snapshot, new_job, temp_dir};
+
+/// 已經合併的改版檔內容的指紋。要改舊檔就得同一張 PR 改這裡，diff 裡躲不掉。
+const PINNED: &[(&str, &str)] = &[(
+    "001_init",
+    "486156b394556dffc8766c96d648ab35165ea0b360511d6ea213feb0758e7c3d",
+)];
+
+const REGENERATE: &str =
+    "cargo test --locked -p foreman --test store_migrations -- --ignored write_sample_for_latest";
+
+fn manifest_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn sample_path(n: usize) -> PathBuf {
+    manifest_dir().join(format!("tests/fixtures/db/v{n:03}.sql"))
+}
+
+#[test]
+fn numbers_and_list_match_the_folder() {
+    let mut files: Vec<String> = std::fs::read_dir(manifest_dir().join("migrations"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    let names: Vec<String> = files
+        .iter()
+        .map(|f| {
+            f.strip_suffix(".sql")
+                .unwrap_or_else(|| panic!("{f} 不是 .sql"))
+                .to_string()
+        })
+        .collect();
+    let listed: Vec<String> = MIGRATIONS.iter().map(|(n, _)| n.to_string()).collect();
+    assert_eq!(
+        names, listed,
+        "migrations/ 裡的檔要跟 schema.rs 的 MIGRATIONS 一致、順序一樣"
+    );
+    for (i, name) in names.iter().enumerate() {
+        assert_eq!(
+            &name[..3],
+            format!("{:03}", i + 1),
+            "{name}：編號要從 001 起連續"
+        );
+        assert_eq!(name.as_bytes()[3], b'_', "{name}：編號後面接底線");
+    }
+    println!("改版檔 {} 號，編號連續、跟清單一致", names.len());
+}
+
+#[test]
+fn merged_migrations_are_not_edited() {
+    for (i, (name, sql)) in MIGRATIONS.iter().enumerate() {
+        let actual = fingerprint(sql.as_bytes());
+        let pinned = PINNED.get(i).filter(|(n, _)| n == name).map(|(_, fp)| *fp);
+        assert_eq!(
+            pinned,
+            Some(actual.as_str()),
+            "{name} 的指紋是 {actual}。已經合併的改版檔不能改，把改動還原、要改結構就加下一號；\
+             這張 PR 自己新加的檔才更新這裡的 PINNED"
+        );
+    }
+    assert_eq!(
+        PINNED.len(),
+        MIGRATIONS.len(),
+        "PINNED 多了清單上沒有的改版檔"
+    );
+}
+
+#[test]
+fn an_empty_file_reaches_the_latest() {
+    let dir = temp_dir("mig-empty");
+    drop(Writer::open(&dir.join("foreman.db"), clock()).unwrap());
+    let conn = Connection::open(dir.join("foreman.db")).unwrap();
+    assert_eq!(version(&conn).unwrap(), latest(MIGRATIONS));
+}
+
+/// 開一個空檔、升到第 `n` 版、放進第 `n` 版的樣本、升到最新。回樣本裡幾件工作。
+fn load_sample_then_upgrade(db: &Path, n: usize, upgrade_to: &[(&str, &str)]) -> usize {
+    let sample = std::fs::read_to_string(sample_path(n)).unwrap_or_else(|_| {
+        panic!(
+            "第 {n} 版沒有樣本資料（{}）。產生它：{REGENERATE}",
+            sample_path(n).display()
+        )
+    });
+    let mut conn = Connection::open(db).unwrap();
+    migrate(&mut conn, &MIGRATIONS[..n]).unwrap();
+    conn.execute_batch(&sample).unwrap();
+    migrate(&mut conn, upgrade_to).unwrap();
+    let ok: String = conn
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(ok, "ok", "第 {n} 版的樣本升級後檔壞了");
+    let dangling: i64 = conn
+        .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(dangling, 0, "第 {n} 版的樣本升級後有指不到的列");
+    sample.matches("INSERT INTO \"jobs\"").count()
+}
+
+/// 用 Reader 把每件工作讀出來、每份凍結讀回來；回件數。
+fn read_everything(db: &Path) -> usize {
+    let reader = Reader::open(db).unwrap();
+    let jobs = reader.jobs().unwrap();
+    for row in &jobs {
+        reader.frozen(&row.fingerprint).unwrap();
+    }
+    jobs.len()
+}
+
+#[test]
+fn every_version_sample_upgrades_to_the_latest() {
+    let mut seen = Vec::new();
+    for n in 1..=MIGRATIONS.len() {
+        let dir = temp_dir(&format!("mig-sample-{n}"));
+        let db = dir.join("foreman.db");
+        let count = load_sample_then_upgrade(&db, n, MIGRATIONS);
+        assert!(count > 0, "第 {n} 版的樣本沒有工作");
+        assert_eq!(read_everything(&db), count, "第 {n} 版的樣本升級後件數不對");
+        seen.push(format!("第 {n} 版 {count} 件"));
+    }
+    println!(
+        "驗了 {} 份樣本資料檔（{}）：都升到最新的第 {} 版，每件都讀得回來",
+        seen.len(),
+        seen.join("、"),
+        MIGRATIONS.len()
+    );
+}
+
+/// 測試用的下一號：把 jobs 整張重建（建新表、搬資料、刪舊表、改名），模擬之後改欄位的檢查條件。
+const REBUILD_JOBS: &str = "
+CREATE TABLE jobs_new (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  version       INTEGER NOT NULL CHECK (version >= 1),
+  project       TEXT NOT NULL CHECK (project <> '' AND length(project) < 200),
+  title         TEXT NOT NULL,
+  fingerprint   TEXT NOT NULL REFERENCES snapshots(fingerprint),
+  state         TEXT NOT NULL CHECK (json_valid(state)),
+  status        TEXT    GENERATED ALWAYS AS (json_extract(state, '$.status.kind')) VIRTUAL,
+  step          INTEGER GENERATED ALWAYS AS (json_extract(state, '$.status.step')) VIRTUAL,
+  run           INTEGER GENERATED ALWAYS AS (json_extract(state, '$.status.run'))  VIRTUAL,
+  waiting_since INTEGER,
+  not_before    INTEGER,
+  parent_job    INTEGER REFERENCES jobs(id) CHECK (parent_job < id),
+  parent_step   INTEGER,
+  moved_from    TEXT,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL
+) STRICT;
+INSERT INTO jobs_new (id, version, project, title, fingerprint, state, waiting_since, not_before,
+  parent_job, parent_step, moved_from, created_at, updated_at)
+  SELECT id, version, project, title, fingerprint, state, waiting_since, not_before,
+  parent_job, parent_step, moved_from, created_at, updated_at FROM jobs;
+DROP TABLE jobs;
+ALTER TABLE jobs_new RENAME TO jobs;
+CREATE INDEX jobs_by_status ON jobs(status);
+CREATE INDEX jobs_by_project ON jobs(project);
+";
+
+#[test]
+fn one_more_migration_keeps_old_data() {
+    let dir = temp_dir("mig-one-more");
+    let db = dir.join("foreman.db");
+    let mut steps = MIGRATIONS.to_vec();
+    steps.push(("999_test_rebuild_jobs", REBUILD_JOBS));
+    let n = MIGRATIONS.len();
+    let count = load_sample_then_upgrade(&db, n, &steps);
+    let conn = Connection::open(&db).unwrap();
+    assert_eq!(version(&conn).unwrap(), latest(&steps));
+    let jobs: i64 = conn
+        .query_row("SELECT count(*) FROM jobs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(jobs, i64::try_from(count).unwrap());
+    let waits: i64 = conn
+        .query_row("SELECT count(*) FROM job_waits", [], |r| r.get(0))
+        .unwrap();
+    let sample = std::fs::read_to_string(sample_path(n)).unwrap();
+    assert_eq!(
+        waits,
+        i64::try_from(sample.matches("INSERT INTO \"job_waits\"").count()).unwrap()
+    );
+    assert!(waits > 0, "樣本裡沒有先後，這支驗不到先後還在");
+    drop(conn);
+
+    // 升完外鍵是開的：migrate 自己關了要再開。
+    let mut conn = Connection::open(&db).unwrap();
+    conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+    migrate(&mut conn, &steps).unwrap();
+    let on: i64 = conn
+        .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(on, 1, "升級完外鍵沒有再開");
+    let dangling = conn.execute("INSERT INTO job_waits VALUES (100, 99)", []);
+    assert!(dangling.is_err(), "指到不存在工作的先後寫進去了");
+    println!("多加一號測試用的改版檔再升一次：第 {n} 版那 {count} 件都還在");
+}
+
+#[test]
+fn a_migration_that_leaves_dangling_rows_is_rolled_back() {
+    let dir = temp_dir("mig-dangling");
+    let db = dir.join("foreman.db");
+    let n = MIGRATIONS.len();
+    load_sample_then_upgrade(&db, n, MIGRATIONS);
+    let mut steps = MIGRATIONS.to_vec();
+    // 樣本裡第 2 件要等第 1 件：刪掉第 1 件，先後那一列就指不到了。
+    steps.push(("999_test_dangling", "DELETE FROM jobs WHERE id = 1;"));
+    let mut conn = Connection::open(&db).unwrap();
+    assert!(
+        migrate(&mut conn, &steps).is_err(),
+        "留下指不到的列卻升級成功"
+    );
+    assert_eq!(
+        version(&conn).unwrap(),
+        latest(MIGRATIONS),
+        "失敗了版本卻動了"
+    );
+    let jobs: i64 = conn
+        .query_row("SELECT count(*) FROM jobs WHERE id = 1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(jobs, 1, "失敗的那一號沒有整筆退回");
+}
+
+#[test]
+fn a_newer_file_is_refused_and_left_alone() {
+    let dir = temp_dir("mig-too-new");
+    let db = dir.join("foreman.db");
+    {
+        // 刻意不設 WAL：設了 WAL 檔頭就會變，守的是「判斷排在設 WAL 之前」。
+        let mut conn = Connection::open(&db).unwrap();
+        migrate(&mut conn, MIGRATIONS).unwrap();
+        conn.pragma_update(None, "user_version", latest(MIGRATIONS) + 1)
+            .unwrap();
+    }
+    let before = std::fs::read(&db).unwrap();
+    let err = Writer::open(&db, clock()).err().unwrap();
+    let want = StoreError::TooNew {
+        file: latest(MIGRATIONS) + 1,
+        program: latest(MIGRATIONS),
+    };
+    assert_eq!(err, want);
+    println!("{err}");
+    assert_eq!(
+        std::fs::read(&db).unwrap(),
+        before,
+        "結構比程式新的檔被動了"
+    );
+    let mut conn = Connection::open(&db).unwrap();
+    assert_eq!(migrate(&mut conn, MIGRATIONS), Err(want));
+}
+
+/// 七種狀態各一件的工作，存在 `db`；回最新一版的樣本內容（每張表每一列一句 INSERT）。
+fn build_sample(db: &Path) -> String {
+    {
+        let writer = Writer::open(db, clock()).unwrap();
+        let h = writer.handle();
+        let open = |new: NewJob| h.open_job(new).unwrap();
+        open(new_job("等開始"));
+        open(NewJob {
+            after: vec![1],
+            not_before: Some(NOW + 3_600_000),
+            ..new_job("該走下一格")
+        });
+        open(NewJob {
+            moved_from: Some("C123".to_string()),
+            ..new_job("某格在跑")
+        });
+        open(NewJob {
+            after: vec![1, 2],
+            ..new_job("等你")
+        });
+        open(new_job("等子工作"));
+        open(new_job("做完"));
+        open(NewJob {
+            snapshot: demo_snapshot("另一份提示詞"),
+            ..new_job("取消")
+        });
+    }
+    let conn = Connection::open(db).unwrap();
+    let statuses = [
+        Status::Ready { step: 0 },
+        Status::Running { step: 0, run: 1 },
+        Status::WaitingYou {
+            step: 0,
+            run: 2,
+            why: Why::Gate,
+        },
+        Status::WaitingChildren { step: 0, run: 3 },
+        Status::Done,
+        Status::Cancelled,
+    ];
+    for (i, status) in statuses.into_iter().enumerate() {
+        let id = i64::try_from(i).unwrap() + 2;
+        let state: String = conn
+            .query_row("SELECT state FROM jobs WHERE id = ?1", [id], |r| r.get(0))
+            .unwrap();
+        let mut job: Job = serde_json::from_str(&state).unwrap();
+        job.last_run = status.run().unwrap_or(0);
+        job.status = status;
+        let text = serde_json::to_string(&job).unwrap();
+        conn.execute(
+            "UPDATE jobs SET state = ?1 WHERE id = ?2",
+            rusqlite::params![text, id],
+        )
+        .unwrap();
+    }
+    let mut out = format!(
+        "-- 資料檔第 {} 版的樣本資料：七種狀態各一件。由 store_migrations 的 write_sample_for_latest 產生，不要手改。\n",
+        MIGRATIONS.len()
+    );
+    for table in ["snapshots", "jobs", "job_waits", "questions"] {
+        // pragma_table_info 不列算出來的欄位（那幾欄也寫不進去）。
+        let columns: Vec<String> = conn
+            .prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")
+            .unwrap()
+            .query_map([table], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let names = columns
+            .iter()
+            .map(|c| format!("\"{c}\""))
+            .collect::<Vec<_>>();
+        let values = columns
+            .iter()
+            .map(|c| format!("quote(\"{c}\")"))
+            .collect::<Vec<_>>();
+        let sql = format!(
+            "SELECT {} FROM \"{table}\" ORDER BY {}, {}",
+            values.join(" || ', ' || "),
+            names[0],
+            names[1]
+        );
+        let mut stmt = conn.prepare(&sql).unwrap();
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
+        for row in rows {
+            out.push_str(&format!(
+                "INSERT INTO \"{table}\" ({}) VALUES ({});\n",
+                names.join(", "),
+                row.unwrap()
+            ));
+        }
+    }
+    out
+}
+
+#[test]
+#[ignore = "手動跑：最新那一版的樣本資料不在時產生它"]
+fn write_sample_for_latest() {
+    let path = sample_path(MIGRATIONS.len());
+    if path.exists() {
+        println!("{} 已經在，不動它（要重產先刪掉）", path.display());
+        return;
+    }
+    let dir = temp_dir("mig-write-sample");
+    let sample = build_sample(&dir.join("foreman.db"));
+    std::fs::write(&path, sample).unwrap();
+    println!("寫好 {}", path.display());
+}
+
+#[test]
+fn latest_sample_is_not_stale() {
+    let path = sample_path(MIGRATIONS.len());
+    let Ok(stored) = std::fs::read_to_string(&path) else {
+        panic!(
+            "最新一版沒有樣本資料（{}）。產生它：{REGENERATE}",
+            path.display()
+        );
+    };
+    let dir = temp_dir("mig-stale");
+    let fresh = build_sample(&dir.join("foreman.db"));
+    assert!(
+        stored == fresh,
+        "{} 跟現在的程式產生的不一樣。先刪掉它，再跑：{REGENERATE}",
+        path.display()
+    );
+}

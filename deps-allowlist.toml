@@ -13,3 +13,15 @@ why = "凍結一份步驟表時，內容寫成 JSON 存、讀回來驗"
 [[dep]]
 name = "sha2"
 why = "算凍結內容的指紋（SHA-256）"
+
+[[dep]]
+name = "serde"
+why = "把一件工作的狀態轉成 JSON 存進資料檔、讀回來"
+
+[[dep]]
+name = "rusqlite"
+why = "讀寫資料檔（SQLite）；連 SQLite 本身一起編進來"
+
+[[dep]]
+name = "rusqlite_migration"
+why = "照編號跑資料檔的改版檔，記住跑到第幾號"

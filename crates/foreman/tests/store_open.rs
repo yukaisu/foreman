@@ -1,0 +1,347 @@
+//! 開一件工作：存進資料檔、關掉重開讀得回來；被拒絕時什麼都沒寫、也沒發通知；
+//! 同一份凍結只存一份；寫成功剛好發一則通知；資料檔自己擋得住不合的寫入。
+//!
+//! 邊界：真的在暫存資料夾開資料檔，時間是固定值。錯誤比種類，不比句子。
+//! 保護不到：工作往下走之後的寫入（還沒有）；`after` 指到已經結束的工作刻意不擋，這裡也不驗。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod store_common;
+
+use foreman::store::read::Reader;
+use foreman::store::writer::Writer;
+use foreman::store::{Changed, NewJob, StoreError};
+use foreman_core::decide::Status;
+use foreman_core::snapshot::{Frozen, freeze};
+use foreman_core::table::FileError;
+use rusqlite::{Connection, OpenFlags};
+use std::path::Path;
+use std::time::Duration;
+use store_common::{NOW, clock, demo_snapshot, given, new_job, open_writer, temp_dir};
+
+fn demo_frozen(prompt: &str) -> Frozen {
+    let prompt = prompt.to_string();
+    let read = move |p: &str| {
+        if p == "p/a.md" {
+            Ok(prompt.clone())
+        } else {
+            Err(FileError::Missing)
+        }
+    };
+    freeze(store_common::DEMO, &read).unwrap().1
+}
+
+/// （哪種情況, 那次的要求, 錯誤種類對不對）
+type Refused = (&'static str, NewJob, fn(&StoreError) -> bool);
+
+/// 用一份資料檔裡還沒有的凍結：失敗時要是留下了凍結那一列，前後比對看得出來。
+fn unsaved() -> NewJob {
+    NewJob {
+        snapshot: demo_snapshot("沒存過的提示詞"),
+        ..new_job("x")
+    }
+}
+
+fn read_only(db: &Path) -> Connection {
+    Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
+}
+
+/// 四張表的每一列，寫成一段字；拿來比「有沒有被動過」。
+fn dump(db: &Path) -> String {
+    let conn = read_only(db);
+    let mut out = String::new();
+    for table in ["snapshots", "jobs", "job_waits", "questions"] {
+        let mut stmt = conn
+            .prepare(&format!("SELECT * FROM {table} ORDER BY 1"))
+            .unwrap();
+        let n = stmt.column_count();
+        let mut rows = stmt.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            let cells: Vec<String> = (0..n)
+                .map(|i| format!("{:?}", row.get_ref(i).unwrap()))
+                .collect();
+            out.push_str(&format!("{table}: {}\n", cells.join(" | ")));
+        }
+    }
+    out
+}
+
+#[test]
+fn a_job_survives_closing_everything() {
+    let dir = temp_dir("open-survives");
+    let db = dir.join("foreman.db");
+    let writer = open_writer(&dir);
+    let handle = writer.handle();
+    let first = handle.open_job(new_job("第一件")).unwrap();
+    let second = handle.open_job(new_job("第二件")).unwrap();
+    let id = handle
+        .open_job(NewJob {
+            title: "示範：改一段程式".to_string(),
+            after: vec![second, first, first],
+            not_before: Some(NOW + 60_000),
+            moved_from: Some("C123".to_string()),
+            ..new_job("")
+        })
+        .unwrap();
+    assert_eq!((first, second, id), (1, 2, 3));
+    drop(handle);
+    drop(writer);
+
+    let reader = Reader::open(&db).unwrap();
+    let row = reader.job(id).unwrap().unwrap();
+    assert_eq!(row.version, 1);
+    assert_eq!(row.project, "foreman");
+    assert_eq!(row.title, "示範：改一段程式");
+    assert_eq!(row.job.status, Status::Pending);
+    assert_eq!(row.job.facts, given(120, true));
+    assert_eq!(row.waits, vec![1, 2], "要等的去掉重複、照編號排");
+    assert_eq!(row.not_before, Some(NOW + 60_000));
+    assert_eq!(row.moved_from.as_deref(), Some("C123"));
+    assert_eq!((row.created_at, row.updated_at), (NOW, NOW));
+    assert_eq!((row.parent, row.waiting_since), (None, None));
+    assert_eq!(row.fingerprint, demo_snapshot("做一件事").fingerprint);
+    assert_eq!(
+        reader.frozen(&row.fingerprint).unwrap(),
+        demo_frozen("做一件事")
+    );
+    assert_eq!(reader.jobs().unwrap().len(), 3);
+    assert_eq!(reader.job(99).unwrap(), None);
+
+    // 算出來的欄位跟著狀態走：Status 的寫法一變，這裡會變成空的。
+    let (status, step, run): (String, Option<i64>, Option<i64>) = read_only(&db)
+        .query_row("SELECT status, step, run FROM jobs WHERE id = 3", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .unwrap();
+    assert_eq!((status.as_str(), step, run), ("pending", None, None));
+}
+
+#[test]
+fn a_refused_job_writes_nothing_and_notifies_nobody() {
+    let dir = temp_dir("open-refused");
+    let db = dir.join("foreman.db");
+    let writer = open_writer(&dir);
+    let handle = writer.handle();
+    handle.open_job(new_job("已經有的一件")).unwrap();
+    let changes = handle.subscribe().unwrap();
+    let before = dump(&db);
+
+    let mut tampered = demo_snapshot("做一件事");
+    tampered.body = tampered.body.replace("做一件事", "做別的事");
+    let cases: Vec<Refused> = vec![
+        (
+            "帶的資料跟表宣告的不合",
+            NewJob {
+                given: given(1, true).into_iter().take(1).collect(),
+                ..unsaved()
+            },
+            |e| matches!(e, StoreError::BadGiven(_)),
+        ),
+        (
+            "要等的工作不存在",
+            NewJob {
+                after: vec![1, 7],
+                ..unsaved()
+            },
+            |e| matches!(e, StoreError::NoSuchJob(7)),
+        ),
+        (
+            "凍結的內容跟指紋對不上",
+            NewJob {
+                snapshot: tampered,
+                ..new_job("x")
+            },
+            |e| matches!(e, StoreError::BadSnapshot(_)),
+        ),
+        (
+            "專案是空的",
+            NewJob {
+                project: "  ".to_string(),
+                ..unsaved()
+            },
+            |e| matches!(e, StoreError::EmptyProject),
+        ),
+    ];
+    for (what, new, expected) in cases {
+        let err = handle.open_job(new).unwrap_err();
+        assert!(expected(&err), "{what}：拿到 {err:?}");
+        assert_eq!(dump(&db), before, "{what}：資料檔被動了");
+    }
+    // 通知走同一條佇列：上面都處理完了才會處理這一件，所以收得到的第一則一定是它。
+    let ok = handle.open_job(new_job("之後這件")).unwrap();
+    let first = changes.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(
+        first,
+        Changed {
+            job: ok,
+            version: 1
+        },
+        "被拒絕的也發了通知"
+    );
+}
+
+#[test]
+fn one_snapshot_row_and_one_notice_per_success() {
+    let dir = temp_dir("open-dedup");
+    let db = dir.join("foreman.db");
+    let writer = open_writer(&dir);
+    let handle = writer.handle();
+    let changes = handle.subscribe().unwrap();
+    let reader = Reader::open(&db).unwrap();
+    for title in ["甲", "乙"] {
+        let id = handle.open_job(new_job(title)).unwrap();
+        let notice = changes.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            notice,
+            Changed {
+                job: id,
+                version: 1
+            }
+        );
+        assert!(reader.job(id).unwrap().is_some(), "收到通知時讀不到 {id}");
+    }
+    assert!(changes.try_recv().is_err(), "多發了通知");
+    let other = handle
+        .open_job(NewJob {
+            snapshot: demo_snapshot("另一份提示詞"),
+            ..new_job("丙")
+        })
+        .unwrap();
+    changes.recv_timeout(Duration::from_secs(5)).unwrap();
+    let count: i64 = read_only(&db)
+        .query_row("SELECT count(*) FROM snapshots", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 2, "同一份凍結開兩件，只該存一列");
+    assert_eq!(
+        reader
+            .frozen(&reader.job(other).unwrap().unwrap().fingerprint)
+            .unwrap(),
+        demo_frozen("另一份提示詞")
+    );
+
+    // 寫入的那一支關掉之後，送要求回 Closed。
+    drop(writer);
+    assert_eq!(handle.open_job(new_job("丁")), Err(StoreError::Closed));
+}
+
+#[test]
+fn the_file_itself_refuses_bad_rows() {
+    let dir = temp_dir("open-constraints");
+    let db = dir.join("foreman.db");
+    let writer = open_writer(&dir);
+    writer.handle().open_job(new_job("一")).unwrap();
+    writer.handle().open_job(new_job("二")).unwrap();
+    drop(writer);
+    let conn = Connection::open(&db).unwrap();
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    let fp = demo_snapshot("做一件事").fingerprint;
+    let insert_job = |version: &str, project: &str, state: &str| {
+        conn.execute(
+            &format!(
+                "INSERT INTO jobs (version, project, title, fingerprint, state, created_at, updated_at) \
+                 VALUES ({version}, '{project}', 't', '{fp}', '{state}', 0, 0)"
+            ),
+            [],
+        )
+    };
+    let ok_state = r#"{"status":{"kind":"pending"}}"#;
+    let bad = [
+        (
+            "要等的對象編號不比自己小",
+            conn.execute("INSERT INTO job_waits VALUES (1, 2)", []),
+        ),
+        (
+            "要等的對象不存在",
+            conn.execute("INSERT INTO job_waits VALUES (9, 1)", []),
+        ),
+        ("版本號型別不對", insert_job("'x'", "p", ok_state)),
+        ("版本號小於 1", insert_job("0", "p", ok_state)),
+        ("專案是空的", insert_job("1", "", ok_state)),
+        ("state 不是 JSON", insert_job("1", "p", "not json")),
+        (
+            "算出來的欄位不能寫",
+            conn.execute("UPDATE jobs SET status = 'done' WHERE id = 1", []),
+        ),
+    ];
+    for (what, result) in bad {
+        assert!(result.is_err(), "{what}：資料檔應該擋下來");
+    }
+    assert!(
+        insert_job("1", "p", ok_state).is_ok(),
+        "對照組寫不進去，上面沒驗到東西"
+    );
+}
+
+#[test]
+fn a_reader_does_not_open_a_missing_or_old_file() {
+    let dir = temp_dir("open-reader");
+    let db = dir.join("foreman.db");
+    assert!(matches!(Reader::open(&db), Err(StoreError::Io(_))));
+    assert!(!db.exists(), "唯讀開不該建檔");
+    drop(Connection::open(&db).unwrap());
+    assert!(matches!(
+        Reader::open(&db),
+        Err(StoreError::NotCurrent {
+            file: 0,
+            program: 1
+        })
+    ));
+    drop(Writer::open(&db, clock()).unwrap());
+    assert!(Reader::open(&db).is_ok());
+}
+
+#[test]
+fn a_notice_arrives_only_after_the_job_is_readable() {
+    // 開工作放另一條執行緒，這裡一收到通知就讀：通知要是排在提交前，讀得到之前就會收到。
+    let dir = temp_dir("open-notice-order");
+    let writer = open_writer(&dir);
+    let handle = writer.handle();
+    let changes = handle.subscribe().unwrap();
+    let reader = Reader::open(&dir.join("foreman.db")).unwrap();
+    let total = 200;
+    let opener = std::thread::spawn(move || {
+        for i in 0..total {
+            handle.open_job(new_job(&format!("第 {i} 件"))).unwrap();
+        }
+    });
+    for _ in 0..total {
+        let notice = changes.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(
+            reader.job(notice.job).unwrap().is_some(),
+            "收到通知時讀不到 {}",
+            notice.job
+        );
+    }
+    opener.join().unwrap();
+}
+
+#[test]
+fn a_half_written_parent_is_an_error_not_no_parent() {
+    let dir = temp_dir("open-parent");
+    let db = dir.join("foreman.db");
+    drop({
+        let writer = open_writer(&dir);
+        writer.handle().open_job(new_job("一")).unwrap();
+        writer.handle().open_job(new_job("二")).unwrap();
+        writer
+    });
+    let conn = Connection::open(&db).unwrap();
+    for (set, what) in [
+        ("parent_job = 1, parent_step = NULL", "只有一邊有值"),
+        ("parent_job = 1, parent_step = -1", "格子序號是負的"),
+    ] {
+        conn.execute(&format!("UPDATE jobs SET {set} WHERE id = 2"), [])
+            .unwrap();
+        let reader = Reader::open(&db).unwrap();
+        assert!(
+            reader.job(2).is_err(),
+            "{what}：應該回錯誤，不是當成沒有父工作"
+        );
+    }
+    conn.execute(
+        "UPDATE jobs SET parent_job = 1, parent_step = 0 WHERE id = 2",
+        [],
+    )
+    .unwrap();
+    let row = Reader::open(&db).unwrap().job(2).unwrap().unwrap();
+    assert_eq!(row.parent, Some((1, 0)), "對照組讀不回來，上面沒驗到東西");
+}

@@ -10,6 +10,9 @@ workspace = true
 
 [dependencies]
 foreman-core = { path = "../foreman-core" }
+rusqlite.workspace = true
+rusqlite_migration.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 toml.workspace = true

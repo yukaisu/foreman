@@ -1,0 +1,230 @@
+//! 寫資料檔的唯一一條路：鎖、寫入的執行緒、開工作。整個 repo 只有這裡開「可寫」的連線。
+//!
+//! - 鎖：資料檔路徑後面加 `.lock` 的小檔，用作業系統的檔案鎖，同時只有一支程式掛得上；
+//!   程式結束或被砍，鎖自動放掉。鎖在開資料庫之前拿，跟著寫入的執行緒一直拿到它結束。
+//! - 寫入由一條執行緒一次做一件，別人把要求排隊送給它。它不讀檔：開工作要的凍結內容由送要求的人先備好。
+//! - 寫成功之後才發「資料變了」的通知，失敗不發。訂閱和寫入走同一條佇列，先訂閱就一定收得到之後那一則。
+//! - 不重試：寫入失敗（磁碟滿、檔壞掉）重做一次結果不會不一樣，直接把錯誤回給送要求的人。
+//!   照設計不會碰到「資料庫忙」（寫入只有這一條連線，別人只讀，WAL 下讀不擋寫）；
+//!   rusqlite 預設遇到忙自己等最多 5 秒，這個預設留著，真的逾時就當一般錯誤回出去。
+//! - 刻意不擋：`after` 指到已經做完或取消的工作（那代表「不用等」還是「開不了」，由之後決定何時開始的那條線定）；
+//!   有人繞過程式、直接拿別的工具改資料檔。
+
+use super::schema::{self, MIGRATIONS};
+use super::{Changed, JobId, Millis, NewJob, StoreError};
+use foreman_core::decide::{self, Refusal};
+use foreman_core::snapshot;
+use rusqlite::{Connection, TransactionBehavior, params};
+use std::collections::BTreeSet;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::thread::JoinHandle;
+
+/// 現在幾點；測試傳固定的時間。
+pub type Clock = Box<dyn Fn() -> Millis + Send>;
+
+enum Request {
+    OpenJob(Box<NewJob>, SyncSender<Result<JobId, StoreError>>),
+    Subscribe(Sender<Changed>),
+    Shutdown,
+}
+
+/// 擁有寫入的執行緒。丟掉時叫它結束並等它結束（鎖跟著放掉）。
+pub struct Writer {
+    tx: Sender<Request>,
+    thread: Option<JoinHandle<()>>,
+}
+
+/// 給別的執行緒送要求用。
+#[derive(Clone)]
+pub struct Handle {
+    tx: Sender<Request>,
+}
+
+/// 鎖檔的路徑：資料檔真正的位置後面加 `.lock`。同一個檔換一條路徑開（符號連結、相對路徑）
+/// 也要對到同一個鎖檔，所以先找出檔真正在哪；檔還不在時找它所在資料夾真正在哪。
+/// 刻意不處理：資料檔本身是指向還不存在的檔的連結時，連結與目標各對到一把鎖（要先特地放這種連結才會碰到）。
+pub fn lock_path(db: &Path) -> PathBuf {
+    let real = db
+        .canonicalize()
+        .ok()
+        .or_else(|| {
+            let dir = db.parent().filter(|p| !p.as_os_str().is_empty());
+            Some(
+                dir.unwrap_or(Path::new("."))
+                    .canonicalize()
+                    .ok()?
+                    .join(db.file_name()?),
+            )
+        })
+        .unwrap_or_else(|| db.to_path_buf());
+    let mut name = real.into_os_string();
+    name.push(".lock");
+    PathBuf::from(name)
+}
+
+impl Writer {
+    /// 照順序：拿鎖 → 開連線 → 看結構版本（比程式新就回 TooNew；到這裡還沒寫過檔）→ 設 WAL 與 synchronous
+    /// → 升級（migrate 自己關、開外鍵）→ 起執行緒。任何一步失敗都不起執行緒。
+    pub fn open(path: &Path, clock: Clock) -> Result<Writer, StoreError> {
+        let lock_file = lock_path(path);
+        let mut lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_file)
+            .map_err(|e| StoreError::Io(format!("開不了鎖檔 {}：{e}", lock_file.display())))?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(StoreError::Locked { lock_file });
+            }
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(StoreError::Io(format!(
+                    "拿不到鎖 {}：{e}",
+                    lock_file.display()
+                )));
+            }
+        }
+        // 只給人看是誰拿著，程式不讀它；寫不進去不影響鎖。
+        let _ = lock
+            .set_len(0)
+            .and_then(|()| writeln!(lock, "{}", std::process::id()));
+
+        let mut conn = Connection::open(path)?;
+        schema::refuse_newer(&conn, MIGRATIONS)?;
+        // WAL：寫的時候別人照樣讀得到。不支援的檔案系統上 SQLite 會悄悄留在別的模式，所以讀回來確認。
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        let mode: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Err(StoreError::Db(format!(
+                "資料檔開不了 WAL 模式（現在是 {mode}），寫的時候別人會讀不到，不開"
+            )));
+        }
+        // FULL：每筆寫完等磁碟確認。這支程式一秒寫不到幾筆，選最保守的；量到寫入變成瓶頸再放開。
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        schema::migrate(&mut conn, MIGRATIONS)?;
+
+        let (tx, rx) = mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("foreman-store-writer".to_string())
+            .spawn(move || serve(conn, lock, clock, rx))
+            .map_err(|e| StoreError::Io(format!("起不了寫入的執行緒：{e}")))?;
+        Ok(Writer {
+            tx,
+            thread: Some(thread),
+        })
+    }
+
+    pub fn handle(&self) -> Handle {
+        Handle {
+            tx: self.tx.clone(),
+        }
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Request::Shutdown);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Handle {
+    /// 開一件工作，停在「等開始」。回新工作的編號。
+    pub fn open_job(&self, new: NewJob) -> Result<JobId, StoreError> {
+        let (reply, answer) = mpsc::sync_channel(1);
+        self.tx
+            .send(Request::OpenJob(Box::new(new), reply))
+            .map_err(|_| StoreError::Closed)?;
+        answer.recv().map_err(|_| StoreError::Closed)?
+    }
+
+    /// 之後每次寫成功都收到一則通知。
+    pub fn subscribe(&self) -> Result<Receiver<Changed>, StoreError> {
+        let (tx, rx) = mpsc::channel();
+        self.tx
+            .send(Request::Subscribe(tx))
+            .map_err(|_| StoreError::Closed)?;
+        Ok(rx)
+    }
+}
+
+/// 寫入的執行緒。`lock` 拿在這裡，連線關掉之後才放。
+fn serve(mut conn: Connection, lock: File, clock: Clock, rx: Receiver<Request>) {
+    let mut subscribers: Vec<Sender<Changed>> = Vec::new();
+    while let Ok(request) = rx.recv() {
+        match request {
+            Request::OpenJob(new, reply) => {
+                let result = insert_job(&mut conn, clock(), &new);
+                if let Ok(job) = result {
+                    let changed = Changed { job, version: 1 };
+                    subscribers.retain(|s| s.send(changed).is_ok());
+                }
+                let _ = reply.send(result);
+            }
+            Request::Subscribe(tx) => subscribers.push(tx),
+            Request::Shutdown => break,
+        }
+    }
+    // 先關連線（最後一條連線關掉時 SQLite 還會寫檔）再放鎖；參數照宣告的反順序丟，不能靠它。
+    drop(conn);
+    drop(lock);
+}
+
+/// 開一件工作：檢查和寫入都在這裡。任何一項不過就什麼都沒寫。
+fn insert_job(conn: &mut Connection, now: Millis, new: &NewJob) -> Result<JobId, StoreError> {
+    if new.project.trim().is_empty() {
+        return Err(StoreError::EmptyProject);
+    }
+    // 不信送要求的人凍結得對：內容跟指紋要對得上、表要過得了現在的查表。
+    let frozen = snapshot::thaw(&new.snapshot.fingerprint, new.snapshot.body.as_bytes())
+        .map_err(StoreError::BadSnapshot)?;
+    let job = decide::new_job(&frozen.table, new.given.clone()).map_err(|r| match r {
+        Refusal::BadGiven { detail } => StoreError::BadGiven(detail),
+        // new_job 現在只回 BadGiven；其他的是表跟工作對不上，不當成「給的資料不對」。
+        other => StoreError::Db(format!("開工作時表跟工作對不上：{other:?}")),
+    })?;
+    let state = serde_json::to_string(&job).map_err(|e| StoreError::Db(e.to_string()))?;
+
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let after: BTreeSet<JobId> = new.after.iter().copied().collect();
+    for id in &after {
+        let found: i64 = tx.query_row("SELECT count(*) FROM jobs WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })?;
+        if found == 0 {
+            return Err(StoreError::NoSuchJob(*id));
+        }
+    }
+    tx.execute(
+        "INSERT OR IGNORE INTO snapshots (fingerprint, body, created_at) VALUES (?1, ?2, ?3)",
+        params![new.snapshot.fingerprint, new.snapshot.body.as_bytes(), now],
+    )?;
+    tx.execute(
+        "INSERT INTO jobs (version, project, title, fingerprint, state, not_before, moved_from, \
+         created_at, updated_at) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+        params![
+            new.project,
+            new.title,
+            new.snapshot.fingerprint,
+            state,
+            new.not_before,
+            new.moved_from,
+            now
+        ],
+    )?;
+    let id = tx.last_insert_rowid();
+    for waits_for in &after {
+        tx.execute(
+            "INSERT INTO job_waits (job_id, waits_for) VALUES (?1, ?2)",
+            [id, *waits_for],
+        )?;
+    }
+    tx.commit()?;
+    Ok(id)
+}
