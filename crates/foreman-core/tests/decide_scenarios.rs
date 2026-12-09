@@ -12,8 +12,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman_core::decide::{
-    ChildSpec, Decision, Effect, Event, Feedback, Job, Note, Refusal, Skip, Status, Why, decide,
-    new_job,
+    ChildSpec, Decision, Effect, Event, Feedback, Job, Note, Refusal, Skip, Status, Why, cancel,
+    decide, new_job,
 };
 use foreman_core::table::{Body, FileError, Op, Table, Value, parse, parse_with_files};
 use std::cell::RefCell;
@@ -462,6 +462,24 @@ fn each_state_accepts_exactly_its_events() {
         }
     }
     assert_eq!(checked, 12 * 12);
+}
+
+/// 不吃表的 `cancel` 跟照表算的 `decide(Cancel)` 對每種狀態結果一樣（收的新狀態、歷史、要做的事；不收的原因）。
+/// 資料檔那層放棄讀不回表的工作走 `cancel`，兩邊分岔的話放棄跟取消會變成兩種結果。
+#[test]
+fn cancel_without_table_matches_decide_cancel_in_every_state() {
+    let mut accepted = 0;
+    for (state, _) in ACCEPTS {
+        let w = reach(state);
+        let by_table = decide(&w.t, &w.job, &Event::Cancel);
+        let alone = cancel(&w.job);
+        assert_eq!(alone, by_table, "{state}：cancel 跟 decide(Cancel) 不一樣");
+        if alone.is_ok() {
+            accepted += 1;
+        }
+    }
+    // 做完、取消兩列不收，其他十列都收；少了代表 reach 帶錯或表少列，比的東西不夠。
+    assert_eq!(accepted, 10);
 }
 
 #[test]

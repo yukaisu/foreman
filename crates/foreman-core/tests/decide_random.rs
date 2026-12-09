@@ -453,12 +453,13 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
         if got_stop != want_stop {
             bail(format!("{old:?} → {new:?}，叫停的卻是 {got_stop:?}"));
         }
-        // 去處換了、按了開始是資料檔那層記的，`decide` 永遠不發。
-        if let Some(n) = d
-            .notes
-            .iter()
-            .find(|n| matches!(n, Note::Moved { .. } | Note::StartPressed))
-        {
+        // 去處換了、按了開始、放棄是資料檔那層記的，`decide` 永遠不發。
+        if let Some(n) = d.notes.iter().find(|n| {
+            matches!(
+                n,
+                Note::Moved { .. } | Note::StartPressed | Note::Dropped { .. }
+            )
+        }) {
             bail(format!("decide 發了資料檔那層才記的歷史 {n:?}"));
         }
         if matches!(new, Status::Halted { .. }) {
