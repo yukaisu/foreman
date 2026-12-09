@@ -176,7 +176,7 @@ cargo run -q --locked -p foreman -- job new examples/tables/demo-gates.toml --pr
 
 所有工作的狀態存在一個 SQLite 檔。它的結構（有哪些表、哪些欄位）寫在 `crates/foreman/migrations/`，一個編號一個檔；程式開資料檔時會把還沒跑過的編號照順序跑完。已經合併的檔不能改，要改結構就加下一號：
 
-1. 在 `crates/foreman/migrations/` 加 `NNN_名字.sql`（NNN 接著現有的最大號，例如現在最大是 `007_drop_merge_stream.sql`，下一個就是 `008_…`），並在 `crates/foreman/src/store/schema.rs` 的 `MIGRATIONS` 照順序加一列。
+1. 在 `crates/foreman/migrations/` 加 `NNN_名字.sql`（NNN 接著現有的最大號，例如現在最大是 `008_children.sql`，下一個就是 `009_…`），並在 `crates/foreman/src/store/schema.rs` 的 `MIGRATIONS` 照順序加一列。
 2. 產一份這一版的樣本資料：
 
    ```
