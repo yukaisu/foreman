@@ -1538,6 +1538,7 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
             b("normal", Some(430), |j| {
                 j["children"]["cancelled"] = json!(9)
             }),
+            b("normal", Some(430), |j| j["children"]["done"] = json!(-1)),
             b("normal", Some(412), |j| j["id"] = json!(-1)),
             b("normal", Some(412), |j| j["progress"]["at"] = json!(-1)),
         ],
