@@ -178,6 +178,65 @@ pub struct HistoryRow {
     pub note: Note,
 }
 
+/// 記帳的三種寫入。只改每次執行那一列裡還沒結束的，不碰 `jobs`、版本號不加、不發通知
+/// （工人每幾秒回報一次，要是加版本號，使用者按什麼都會被擋成畫面過期）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ledger {
+    /// 借給一個工人（單位名）、幾點前要回報；同時標成在。再記一次無害。
+    Lend { worker: String, lease_until: Millis },
+    /// 工人回報還活著：期限延後、記 AI 最後一次有輸出的時間（`None` 是這次沒有新輸出）。
+    Renew {
+        lease_until: Millis,
+        last_output_at: Option<Millis>,
+    },
+    /// 確認工人不在了。
+    Gone,
+}
+
+/// 一次記帳：哪件工作的哪一次執行、寫什麼。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LedgerAct {
+    pub job: JobId,
+    pub run: u64,
+    pub write: Ledger,
+}
+
+/// 每次執行那張表的一列。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunRow {
+    pub job: JobId,
+    pub run: u64,
+    pub step: usize,
+    /// 第幾次進這一格（審查第幾輪看這裡）。
+    pub entry: u32,
+    pub started_at: Millis,
+    /// 還沒結束是 `None`。
+    pub ended_at: Option<Millis>,
+    /// `passed`、`failed`、`broken`、`children_done`、`cancelled`、`lost`、`halted`；還沒結束是 `None`。
+    pub result: Option<String>,
+    pub reason: Option<String>,
+    /// 交回的東西，JSON 原文。
+    pub returned: Option<String>,
+    pub account: Option<String>,
+    pub reported_by: Option<String>,
+    pub worker: Option<String>,
+    pub lease_until: Option<Millis>,
+    pub beat_at: Option<Millis>,
+    pub last_output_at: Option<Millis>,
+    /// 工人在不在；`None` 是還沒借出。
+    pub present: Option<bool>,
+    pub present_changed_at: Option<Millis>,
+}
+
+/// AI 現在在不在做這件工作。`running` 是 `None` 表示不知道。
+/// `since` 是記帳裡「在不在最後一次翻面」的時間；沒有就是 `None`（那時改變的那次寫入加了版本號，
+/// 時間在工作的 `updated_at`）。畫面的 `changed_at` 取 `max(updated_at, since)`，由組畫面資料的那一層算。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AiNow {
+    pub running: Option<bool>,
+    pub since: Option<Millis>,
+}
+
 /// 寫成功之後發給訂閱者的通知：哪件工作變了、變成第幾版。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Changed {

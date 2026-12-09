@@ -1,0 +1,794 @@
+//! 每次執行那張表（`runs`）：AI 或程式每開始做一格開一列、離開在跑或等子工作時收尾；記帳三種寫入
+//! （借出、續期、標成不在）不動工作的版本號；「AI 在不在」照記帳算。
+//!
+//! 邊界：真的資料檔、真的寫入的執行緒、真的 `decide`；時間是假的（測試自己撥的時鐘）。
+//! 沒有真的工人與巡查：記帳與「工人不見了」都由測試直接送。
+//! 保護不到：巡查多久送一次、期限延多長（之後的線定，這裡只收傳進來的值）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod store_common;
+
+use foreman::store::read::{Reader, ai_now};
+use foreman::store::writer::{Clock, Handle, Writer};
+use foreman::store::{
+    Actor, AiNow, JobId, Ledger, LedgerAct, Millis, Move, NewJob, Opening, RunRow, Shelf,
+};
+use foreman_core::decide::{Event, Status, Why};
+use foreman_core::table::Value;
+use rusqlite::Connection;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+use store_common::{NOW, child, move_to, passed, send, snapshot_of, started_walk_job, temp_dir};
+
+/// 寫計畫 → 審計畫（不過退回寫計畫）→ 程式算一個數。
+const RUNS: &str = r#"title = "寫計畫與審計畫"
+name = "runs"
+format = 1
+
+[facts.n]
+type = "int"
+set_by = "calc"
+
+[[step]]
+id = "write"
+kind = "ai"
+prompt = "p/a.md"
+
+[[step]]
+id = "review"
+kind = "ai"
+prompt = "p/a.md"
+on_fail = { back_to = "write", max = 3 }
+
+[[step]]
+id = "calc"
+kind = "program"
+action = "fake-facts"
+sets = ["n"]
+"#;
+
+const STEPS: [&str; 3] = ["寫計畫", "審計畫", "算數"];
+
+/// 測試自己撥的時鐘：`set` 之後寫入的執行緒每次叫都回那個時間。
+#[derive(Clone)]
+struct Dial(Arc<AtomicI64>);
+impl Dial {
+    fn new() -> Dial {
+        Dial(Arc::new(AtomicI64::new(NOW)))
+    }
+    fn clock(&self) -> Clock {
+        let t = self.0.clone();
+        Box::new(move || t.load(Ordering::SeqCst))
+    }
+    fn set(&self, t: Millis) {
+        self.0.store(t, Ordering::SeqCst);
+    }
+}
+
+/// 當天幾點幾分（NOW 是 00:00）。
+fn at(h: i64, m: i64) -> Millis {
+    NOW + (h * 60 + m) * 60_000
+}
+/// NOW 之後第幾秒。
+fn sec(s: i64) -> Millis {
+    NOW + s * 1_000
+}
+fn hhmm(t: Option<Millis>) -> String {
+    t.map_or(String::new(), |t| {
+        let m = (t - NOW) / 60_000;
+        format!("{:02}:{:02}", m / 60, m % 60)
+    })
+}
+
+struct Bench {
+    db: PathBuf,
+    dial: Dial,
+    writer: Writer,
+}
+
+fn bench(name: &str) -> Bench {
+    let dir = temp_dir(name);
+    let db = dir.join("foreman.db");
+    let dial = Dial::new();
+    let writer = Writer::open(&db, dial.clock()).unwrap();
+    Bench { db, dial, writer }
+}
+
+impl Bench {
+    fn h(&self) -> Handle {
+        self.writer.handle()
+    }
+    fn reader(&self) -> Reader {
+        Reader::open(&self.db).unwrap()
+    }
+    fn runs(&self, job: JobId) -> Vec<RunRow> {
+        self.reader().runs(job).unwrap()
+    }
+    fn run(&self, job: JobId, run: u64) -> RunRow {
+        self.runs(job).into_iter().find(|r| r.run == run).unwrap()
+    }
+    /// 開一件照 `RUNS` 走、馬上開始的工作：停在寫計畫在跑（編號 1）。
+    fn open_runs_job(&self, title: &str) -> JobId {
+        self.h()
+            .open_job(NewJob {
+                project: "foreman".to_string(),
+                title: title.to_string(),
+                snapshot: snapshot_of(RUNS, "做一件事"),
+                given: BTreeMap::new(),
+                after: Vec::new(),
+                not_before: None,
+                moved_from: None,
+                opening: Opening::StartNow,
+            })
+            .unwrap()
+    }
+    fn send(&self, job: JobId, event: Event) {
+        send(&self.h(), job, event, Actor::Program).unwrap();
+    }
+    fn ledger(&self, job: JobId, run: u64, write: Ledger) -> bool {
+        self.h().ledger(LedgerAct { job, run, write }).unwrap()
+    }
+}
+
+fn lend(lease_until: Millis) -> Ledger {
+    Ledger::Lend {
+        worker: "foreman-1a2b3c4d-j1-r1.service".to_string(),
+        lease_until,
+    }
+}
+fn renew(lease_until: Millis, out: Option<Millis>) -> Ledger {
+    Ledger::Renew {
+        lease_until,
+        last_output_at: out,
+    }
+}
+fn failed(run: u64, reason: &str) -> Event {
+    Event::Failed {
+        run,
+        reason: reason.to_string(),
+    }
+}
+fn broken(run: u64, reason: &str) -> Event {
+    Event::Broken {
+        run,
+        reason: reason.to_string(),
+    }
+}
+
+// ───────────── 1. 不過退回後同一格有第幾次進 1、2 兩列 ─────────────
+
+#[test]
+fn t1_failed_review_gives_two_entries_of_the_same_step() {
+    let b = bench("runs-entries");
+    b.dial.set(at(10, 0));
+    let job = b.open_runs_job("寫計畫");
+    b.dial.set(at(10, 4));
+    b.send(job, passed(1, None));
+    b.dial.set(at(10, 7));
+    b.send(job, failed(2, "漏了風險"));
+    b.dial.set(at(10, 12));
+    b.send(job, passed(3, None));
+    assert!(b.ledger(job, 4, lend(at(10, 14))));
+    b.dial.set(at(10, 13));
+    assert!(b.ledger(job, 4, renew(at(10, 14), Some(at(10, 13)))));
+
+    let rows = b.runs(job);
+    println!(
+        "工作 執行 格      第幾次進 開始  結束  結果    原因      工人                           期限  最後輸出 在不在"
+    );
+    for r in &rows {
+        println!(
+            "{:>3} {:>4}  {:<6} {:>4}     {:5} {:5} {:7} {:9} {:30} {:5} {:5}    {}",
+            r.job,
+            r.run,
+            STEPS[r.step],
+            r.entry,
+            hhmm(Some(r.started_at)),
+            hhmm(r.ended_at),
+            r.result.as_deref().unwrap_or(""),
+            r.reason.as_deref().unwrap_or(""),
+            r.worker.as_deref().unwrap_or(""),
+            hhmm(r.lease_until),
+            hhmm(r.last_output_at),
+            match r.present {
+                Some(true) => "在",
+                Some(false) => "不在",
+                None => "",
+            }
+        );
+    }
+    let got: Vec<_> = rows
+        .iter()
+        .map(|r| {
+            (
+                r.run,
+                STEPS[r.step],
+                r.entry,
+                r.started_at,
+                r.ended_at,
+                r.result.as_deref(),
+                r.reason.as_deref(),
+            )
+        })
+        .collect();
+    let want = vec![
+        (
+            1,
+            "寫計畫",
+            1,
+            at(10, 0),
+            Some(at(10, 4)),
+            Some("passed"),
+            None,
+        ),
+        (
+            2,
+            "審計畫",
+            1,
+            at(10, 4),
+            Some(at(10, 7)),
+            Some("failed"),
+            Some("漏了風險"),
+        ),
+        (
+            3,
+            "寫計畫",
+            2,
+            at(10, 7),
+            Some(at(10, 12)),
+            Some("passed"),
+            None,
+        ),
+        (4, "審計畫", 2, at(10, 12), None, None, None),
+    ];
+    assert_eq!(got, want);
+    let last = &rows[3];
+    assert_eq!(
+        (last.lease_until, last.last_output_at, last.present),
+        (Some(at(10, 14)), Some(at(10, 13)), Some(true))
+    );
+}
+
+// ───────────── 2. 收尾：每一種離開在跑、等子工作的路各一件 ─────────────
+
+/// 照 `WALK` 走到等子工作（第 2 格、編號 3）的一件。
+fn waiting_children(b: &Bench) -> JobId {
+    let h = b.h();
+    let job = h.open_job(started_walk_job("等子工作", true)).unwrap();
+    b.send(job, passed(1, Some(vec![child("子一")])));
+    send(&h, job, Event::Approve { run: 2 }, Actor::Web { seen: 2 }).unwrap();
+    job
+}
+
+/// 一列：說明、把工作帶到該收尾的那一刻並送出那件事（回工作與被收尾的編號）、預期的結果、原因、交回。
+type Case = (
+    &'static str,
+    fn(&Bench) -> (JobId, u64),
+    &'static str,
+    Option<&'static str>,
+    Option<&'static str>,
+);
+
+#[test]
+fn t2_every_way_out_closes_the_run() {
+    let cases: &[Case] = &[
+        (
+            "在跑＋過",
+            |b| {
+                let job = b.open_runs_job("過");
+                b.send(job, passed(1, None));
+                b.send(job, passed(2, None));
+                let facts = BTreeMap::from([("n".to_string(), Value::Int(5))]);
+                let ev = Event::Passed {
+                    run: 3,
+                    facts,
+                    children: None,
+                };
+                b.send(job, ev);
+                (job, 3)
+            },
+            "passed",
+            None,
+            Some(r#"{"facts":{"n":5},"children":null}"#),
+        ),
+        (
+            "在跑＋過，交回的跟表對不上",
+            |b| {
+                let job = b.open_runs_job("對不上");
+                let facts = BTreeMap::from([("n".to_string(), Value::Int(1))]);
+                let ev = Event::Passed {
+                    run: 1,
+                    facts,
+                    children: None,
+                };
+                b.send(job, ev);
+                (job, 1)
+            },
+            "broken",
+            Some("AI 格子交了資料 n，只有程式格子能算資料"),
+            None,
+        ),
+        (
+            "在跑＋不過",
+            |b| {
+                let job = b.open_runs_job("不過");
+                b.send(job, passed(1, None));
+                b.send(job, failed(2, "漏了風險"));
+                (job, 2)
+            },
+            "failed",
+            Some("漏了風險"),
+            None,
+        ),
+        (
+            "在跑＋沒做完",
+            |b| {
+                let job = b.open_runs_job("沒做完");
+                b.send(job, broken(1, "逾時"));
+                (job, 1)
+            },
+            "broken",
+            Some("逾時"),
+            None,
+        ),
+        (
+            "等子工作＋沒做完",
+            |b| {
+                let job = waiting_children(b);
+                b.send(job, broken(3, "子工作開不成"));
+                (job, 3)
+            },
+            "broken",
+            Some("子工作開不成"),
+            None,
+        ),
+        (
+            "等子工作＋都結束",
+            |b| {
+                let job = waiting_children(b);
+                let ev = Event::ChildrenDone {
+                    run: 3,
+                    cancelled: 1,
+                };
+                b.send(job, ev);
+                (job, 3)
+            },
+            "children_done",
+            None,
+            Some(r#"{"cancelled":1}"#),
+        ),
+        (
+            "在跑＋取消",
+            |b| {
+                let job = b.open_runs_job("取消");
+                b.send(job, Event::Cancel);
+                (job, 1)
+            },
+            "cancelled",
+            None,
+            None,
+        ),
+        (
+            "等子工作＋取消",
+            |b| {
+                let job = waiting_children(b);
+                b.send(job, Event::Cancel);
+                (job, 3)
+            },
+            "cancelled",
+            None,
+            None,
+        ),
+        (
+            "在跑＋工人不見了",
+            |b| {
+                let job = b.open_runs_job("不見");
+                b.send(job, Event::Lost { run: 1 });
+                (job, 1)
+            },
+            "lost",
+            None,
+            None,
+        ),
+        (
+            "在跑＋移出本週",
+            |b| {
+                let job = b.open_runs_job("移出本週");
+                let mv = Move::To(Shelf::Later);
+                move_to(&b.h(), job, mv, Actor::Program).unwrap();
+                (job, 1)
+            },
+            "halted",
+            None,
+            None,
+        ),
+    ];
+    let b = bench("runs-close");
+    let mut results = BTreeSet::new();
+    for (i, (name, go, result, reason, returned)) in cases.iter().enumerate() {
+        let t = at(9, i as i64);
+        b.dial.set(t);
+        let (job, run) = go(&b);
+        let r = b.run(job, run);
+        let got = (
+            r.ended_at,
+            r.result.as_deref(),
+            r.reason.as_deref(),
+            r.returned.as_deref(),
+        );
+        assert_eq!(got, (Some(t), Some(*result), *reason, *returned), "{name}");
+        // 收尾之後這件工作最多只有一列沒結束（往下走開的新那一列）。
+        let open = b.runs(job).iter().filter(|r| r.ended_at.is_none()).count();
+        assert!(open <= 1, "{name}：還沒結束的列有 {open} 列");
+        results.insert(*result);
+        println!("{name}：收成 {result}");
+    }
+    // 七種結果都真的寫進資料檔過一次：資料檔的 CHECK 少收一種，上面就會紅。
+    let all = [
+        "passed",
+        "failed",
+        "broken",
+        "children_done",
+        "cancelled",
+        "lost",
+        "halted",
+    ];
+    assert_eq!(results, BTreeSet::from(all));
+}
+
+// ───────────── 3～5. 記帳 ─────────────
+
+/// 工作那一列與歷史：版本號、更新時間、歷史筆數。
+fn job_mark(b: &Bench, job: JobId) -> (i64, Millis, usize) {
+    let r = b.reader();
+    let row = r.job(job).unwrap().unwrap();
+    (row.version, row.updated_at, r.history(job).unwrap().len())
+}
+
+#[test]
+fn t3_ledger_writes_leave_the_job_alone() {
+    let b = bench("runs-ledger-quiet");
+    let job = b.open_runs_job("記帳");
+    let before = job_mark(&b, job);
+    let rx = b.h().subscribe().unwrap();
+    b.dial.set(sec(30));
+    assert!(b.ledger(job, 1, lend(sec(90))));
+    assert!(b.ledger(job, 1, renew(sec(100), Some(sec(29)))));
+    assert!(b.ledger(job, 1, Ledger::Gone));
+    assert_eq!(
+        job_mark(&b, job),
+        before,
+        "記帳動了工作的版本號、時間或歷史"
+    );
+    assert!(rx.try_recv().is_err(), "記帳發了通知");
+    let r = b.run(job, 1);
+    assert_eq!(
+        (r.worker.is_some(), r.present, r.last_output_at),
+        (true, Some(false), Some(sec(29)))
+    );
+}
+
+#[test]
+fn t4_ledger_on_a_finished_run_changes_nothing() {
+    let b = bench("runs-ledger-ended");
+    let job = b.open_runs_job("結束了");
+    assert!(b.ledger(job, 1, lend(sec(60))));
+    b.send(job, passed(1, None));
+    let before = b.run(job, 1);
+    assert!(before.ended_at.is_some());
+    b.dial.set(sec(10));
+    for write in [lend(sec(200)), renew(sec(300), Some(sec(9))), Ledger::Gone] {
+        assert!(
+            !b.ledger(job, 1, write.clone()),
+            "已經結束的 {write:?} 回了改到"
+        );
+        assert!(
+            !b.ledger(job, 99, write.clone()),
+            "沒有的編號 {write:?} 回了改到"
+        );
+    }
+    assert_eq!(b.run(job, 1), before, "已經結束的列被改了");
+}
+
+/// （在不在, 期限, 最後輸出, 在不在翻面的時間）
+fn ledger_of(r: &RunRow) -> (Option<bool>, Option<Millis>, Option<Millis>, Option<Millis>) {
+    (
+        r.present,
+        r.lease_until,
+        r.last_output_at,
+        r.present_changed_at,
+    )
+}
+
+#[test]
+fn t5_times_only_move_forward_and_flips_are_dated_right() {
+    let b = bench("runs-ledger-times");
+    let job = b.open_runs_job("期限");
+    let step = |t: i64, write: Ledger, want: (Option<bool>, i64, Option<i64>, i64), why: &str| {
+        b.dial.set(sec(t));
+        assert!(b.ledger(job, 1, write));
+        let (p, lease, out, since) = want;
+        let got = ledger_of(&b.run(job, 1));
+        assert_eq!(
+            got,
+            (p, Some(sec(lease)), out.map(sec), Some(sec(since))),
+            "{why}"
+        );
+    };
+    let yes = Some(true);
+    let no = Some(false);
+    step(100, lend(sec(160)), (yes, 160, None, 100), "第一次借出");
+    step(
+        110,
+        lend(sec(150)),
+        (yes, 160, None, 100),
+        "再借一次：期限不往回、沒翻面",
+    );
+    step(
+        120,
+        renew(sec(170), Some(sec(115))),
+        (yes, 170, Some(115), 100),
+        "續期",
+    );
+    step(
+        125,
+        renew(sec(165), Some(sec(110))),
+        (yes, 170, Some(115), 100),
+        "期限與輸出不往回",
+    );
+    step(
+        126,
+        renew(sec(170), None),
+        (yes, 170, Some(115), 100),
+        "沒有新輸出不動",
+    );
+    step(
+        200,
+        renew(sec(260), None),
+        (yes, 260, Some(115), 200),
+        "期限過了才續期：從現在起又是在",
+    );
+    step(
+        300,
+        lend(sec(360)),
+        (yes, 360, Some(115), 300),
+        "期限過了才再借出：起點是現在",
+    );
+    step(
+        400,
+        Ledger::Gone,
+        (no, 360, Some(115), 360),
+        "期限過了才標不在：從期限起",
+    );
+    step(
+        410,
+        Ledger::Gone,
+        (no, 360, Some(115), 360),
+        "再標一次不在不動",
+    );
+    step(
+        420,
+        renew(sec(480), None),
+        (no, 480, Some(115), 360),
+        "標成不在之後的續期不翻回在",
+    );
+
+    let job = b.open_runs_job("期限內就不在");
+    b.dial.set(sec(100));
+    assert!(b.ledger(job, 1, lend(sec(160))));
+    b.dial.set(sec(130));
+    assert!(b.ledger(job, 1, Ledger::Gone));
+    assert_eq!(
+        ledger_of(&b.run(job, 1)),
+        (no, Some(sec(160)), None, Some(sec(130))),
+        "期限還沒到就標不在：從現在起"
+    );
+}
+
+// ───────────── 6. 列出還沒結束的執行 ─────────────
+
+#[test]
+fn t6_open_runs_lists_only_unfinished() {
+    let b = bench("runs-open");
+    let first = b.open_runs_job("第一件");
+    b.send(first, passed(1, None));
+    assert!(b.ledger(first, 2, lend(sec(60))));
+    let second = b.open_runs_job("第二件");
+    let third = b.open_runs_job("第三件");
+    b.send(third, Event::Cancel);
+    let open: Vec<_> = b
+        .reader()
+        .open_runs()
+        .unwrap()
+        .iter()
+        .map(|r| (r.job, r.run, r.step, r.entry, r.worker.is_some(), r.present))
+        .collect();
+    assert_eq!(
+        open,
+        vec![
+            (first, 2, 1, 1, true, Some(true)),
+            (second, 1, 0, 1, false, None)
+        ]
+    );
+}
+
+// ───────────── 7. AI 在不在（純函式） ─────────────
+
+fn row(present: Option<bool>, lease: Option<Millis>, since: Option<Millis>) -> RunRow {
+    RunRow {
+        job: 1,
+        run: 1,
+        step: 0,
+        entry: 1,
+        started_at: NOW,
+        ended_at: None,
+        result: None,
+        reason: None,
+        returned: None,
+        account: None,
+        reported_by: None,
+        worker: present.map(|_| "w".to_string()),
+        lease_until: lease,
+        beat_at: None,
+        last_output_at: None,
+        present,
+        present_changed_at: since,
+    }
+}
+
+/// （說明, 工作的狀態, 那一格是不是 AI, 這次執行的列, 該回的）
+type AiCase<'a> = (&'a str, &'a Status, Option<bool>, Option<&'a RunRow>, AiNow);
+
+#[test]
+fn t7_ai_now_follows_the_table() {
+    let running = Status::Running { step: 0, run: 1 };
+    let now = sec(100);
+    let lent = row(Some(true), Some(sec(160)), Some(sec(10)));
+    let expired = row(Some(true), Some(sec(90)), Some(sec(10)));
+    let gone = row(Some(false), Some(sec(160)), Some(sec(50)));
+    let unlent = row(None, None, None);
+    let answer = |running, since| AiNow { running, since };
+    let wait = Status::WaitingYou {
+        step: 0,
+        run: 2,
+        why: Why::Gate,
+    };
+    let kids = Status::WaitingChildren { step: 0, run: 2 };
+    let rows: Vec<AiCase> = vec![
+        (
+            "借出去、期限還沒到",
+            &running,
+            Some(true),
+            Some(&lent),
+            answer(Some(true), Some(sec(10))),
+        ),
+        (
+            "期限過了",
+            &running,
+            Some(true),
+            Some(&expired),
+            answer(Some(false), Some(sec(90))),
+        ),
+        (
+            "確認不在了",
+            &running,
+            Some(true),
+            Some(&gone),
+            answer(Some(false), Some(sec(50))),
+        ),
+        (
+            "還沒借出去",
+            &running,
+            Some(true),
+            Some(&unlent),
+            answer(None, None),
+        ),
+        ("沒有這一列", &running, Some(true), None, answer(None, None)),
+        (
+            "程式格子",
+            &running,
+            Some(false),
+            None,
+            answer(Some(true), None),
+        ),
+        (
+            "表讀不回來",
+            &running,
+            None,
+            Some(&lent),
+            answer(None, None),
+        ),
+        (
+            "等你",
+            &wait,
+            Some(true),
+            Some(&lent),
+            answer(Some(false), None),
+        ),
+        ("等子工作", &kids, None, None, answer(Some(false), None)),
+        ("做完", &Status::Done, None, None, answer(Some(false), None)),
+    ];
+    for (name, status, is_ai, run, want) in rows {
+        assert_eq!(ai_now(status, is_ai, run, now), want, "{name}");
+    }
+}
+
+// ───────────── 8. 從資料檔讀 AI 在不在 ─────────────
+
+fn break_snapshot(db: &Path) {
+    Connection::open(db)
+        .unwrap()
+        .execute("UPDATE snapshots SET body = x'00'", [])
+        .unwrap();
+}
+
+#[test]
+fn t8_reader_ai_reads_the_ledger() {
+    let b = bench("runs-reader-ai");
+    let job = b.open_runs_job("AI 在不在");
+    b.dial.set(sec(10));
+    let ai = |b: &Bench, t| b.reader().ai(job, sec(t)).unwrap().unwrap();
+    assert_eq!(
+        ai(&b, 10),
+        (
+            AiNow {
+                running: None,
+                since: None
+            },
+            None
+        ),
+        "還沒借出"
+    );
+    assert!(b.ledger(job, 1, lend(sec(70))));
+    assert!(b.ledger(job, 1, renew(sec(70), Some(sec(9)))));
+    let lent = AiNow {
+        running: Some(true),
+        since: Some(sec(10)),
+    };
+    assert_eq!(ai(&b, 20), (lent, Some(sec(9))));
+    // 工人不見了、重派：新的那一列還沒借出也還沒輸出，最後輸出時間照樣看得到上一次的。
+    b.send(job, Event::Lost { run: 1 });
+    assert_eq!(
+        ai(&b, 30),
+        (
+            AiNow {
+                running: None,
+                since: None
+            },
+            Some(sec(9))
+        )
+    );
+
+    // 程式格子在跑算在。
+    let job = b.open_runs_job("程式格子");
+    b.send(job, passed(1, None));
+    b.send(job, passed(2, None));
+    let got = b.reader().ai(job, sec(30)).unwrap().unwrap();
+    assert_eq!(
+        got.0,
+        AiNow {
+            running: Some(true),
+            since: None
+        }
+    );
+    assert_eq!(b.reader().ai(999, sec(30)).unwrap(), None, "沒有這件工作");
+
+    // 凍結的表被改壞：在跑的那一格是 AI 還是程式不知道。
+    let Bench { db, writer, .. } = b;
+    drop(writer);
+    break_snapshot(&db);
+    let got = Reader::open(&db)
+        .unwrap()
+        .ai(job, sec(30))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        got.0,
+        AiNow {
+            running: None,
+            since: None
+        }
+    );
+}
