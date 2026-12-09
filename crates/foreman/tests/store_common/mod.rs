@@ -1,12 +1,13 @@
 //! 資料檔那幾支測試共用的小工具：暫存資料夾、固定的與會走的時鐘、幾份示範表與凍結好的內容、送事的小工具。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
+use foreman::store::read::Reader;
 use foreman::store::writer::{Clock, Handle, Writer};
 use foreman::store::{
-    Act, Actor, Applied, By, JobId, Millis, Move, MoveAct, NewJob, Opening, Read, Readable, Shelf,
-    StoreError, Words,
+    Act, Actor, Applied, By, EffectId, JobId, Millis, Move, MoveAct, NewChild, NewJob, Opening,
+    Read, Readable, Shelf, StoreError, Words,
 };
-use foreman_core::decide::{ChildSpec, Event};
+use foreman_core::decide::{ChildSpec, Effect, Event, Status};
 use foreman_core::snapshot::{Snapshot, freeze};
 use foreman_core::table::{FileError, Value};
 use rusqlite::Connection;
@@ -235,6 +236,41 @@ pub fn passed(run: u64, children: Option<Vec<ChildSpec>>) -> Event {
         run,
         facts: BTreeMap::new(),
         children,
+    }
+}
+
+/// 照 `WALK` 走到開子工作那一格的大工作：交兩件的清單、核准。回（工作, 開子工作那次的執行編號, 那一筆要做的事的編號）。
+pub fn to_children(h: &Handle, db: &std::path::Path, title: &str) -> (JobId, u64, EffectId) {
+    let job = h.open_job(started_walk_job(title, true)).unwrap();
+    send(
+        h,
+        job,
+        passed(1, Some(vec![child("子一"), child("子二")])),
+        Actor::Program,
+    )
+    .unwrap();
+    send(h, job, Event::Approve { run: 2 }, Actor::Program).unwrap();
+    let reader = Reader::open(db).unwrap();
+    let status = readable(reader.job(job).unwrap().unwrap()).row.job.status;
+    let Status::WaitingChildren { run, .. } = status else {
+        panic!("大工作應該停在等子工作，拿到 {status:?}");
+    };
+    let effect = reader
+        .open_effects()
+        .unwrap()
+        .into_iter()
+        .find(|e| e.job == job && matches!(e.effect, Ok(Effect::OpenChildren { .. })))
+        .expect("大工作沒有開子工作那一筆")
+        .id;
+    (job, run, effect)
+}
+
+/// 照 `WALK` 走的一件子工作（開出來就在第 0 格在跑）。
+pub fn new_child(title: &str) -> NewChild {
+    NewChild {
+        title: Words::new(title).unwrap(),
+        snapshot: snapshot_of(WALK, "子工作的提示詞"),
+        given: BTreeMap::from([("ui".to_string(), Value::Bool(true))]),
     }
 }
 

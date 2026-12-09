@@ -36,6 +36,9 @@ fn describe(p: Point) -> &'static str {
         Point::BeforeCheck => "第 1 種交界（要做的事記了、還沒做）",
         Point::AfterRecord => "第 2 種交界（外面做了、資料檔還沒記）",
         Point::AfterApply => "第 3 種交界（資料檔記了結果、還沒標做完）",
+        Point::BeforeOpen | Point::AfterOpen | Point::AfterDrop => {
+            unreachable!("開子工作的交界在 engine_children")
+        }
     }
 }
 
@@ -54,7 +57,13 @@ fn engine(
         inner: AppendLog::new(log_path(db)),
         crash: crash.clone(),
     };
-    Engine::new(store, Reader::open(db).unwrap(), worker, outside)
+    Engine::new(
+        store,
+        Reader::open(db).unwrap(),
+        worker,
+        outside,
+        engine_common::tables_dir(db),
+    )
 }
 
 /// 跑一輪：帶開關巡到死（沒設就巡到結束），丟掉重開、巡到全部結束，再查結果。

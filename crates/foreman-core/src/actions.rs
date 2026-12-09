@@ -15,7 +15,7 @@ pub const CURRENT_STAGE: u8 = 1;
 #[rustfmt::skip]
 pub const ACTIONS: &[Action] = &[
     Action { name: "fake-external", stage: 1, about: "假的對外動作，驗「同一個動作不做兩次」用" },
-    Action { name: "fake-facts", stage: 1, about: "交回寫死的事實，驗帶條件的格子用" },
+    Action { name: "fake-facts", stage: 1, about: "交回腳本裡寫死的資料與子工作清單，測試用" },
     Action { name: "open-workspace", stage: 4, about: "開這件工作的資料夾與分支" },
     Action { name: "run-checks", stage: 4, about: "跑檢查腳本，結果是過或不過" },
     Action { name: "collect-changes", stage: 4, about: "取回 AI 的改動，算出改了幾行" },
