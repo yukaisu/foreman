@@ -14,6 +14,7 @@
     "mode": "normal",
     "last_seen_all_at": 1796731200000,
     "buttons": {"B01": {"can": true}, "B08": {"can": true}},
+    "revisions": [],
     "jobs": [
       {
         "id": 412, "version": 7, "changed_at": 1796770800000,
@@ -26,6 +27,7 @@
         "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B15": {"can": true}}
       },
       {
@@ -39,6 +41,7 @@
         "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "buttons": {"B10": {"can": true}, "B33": {"can": true}, "B15": {"can": true}, "B36": {"can": true}}
       },
       {
@@ -52,6 +55,7 @@
         "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
         "intended": "書目頁的圖片捲到才載入，首頁開得比較快", "delivered": "書目頁圖片捲到才載入，首屏載入從 2.8 秒降到 1.9 秒",
         "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "buttons": {"B10": {"can": true}}
       }
     ]
@@ -75,6 +79,7 @@
           "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
           "buttons": {"B10": {"can": true}, "B36": {"can": true}}
         }
       }

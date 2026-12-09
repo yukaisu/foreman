@@ -40,7 +40,21 @@
 | `mode` | 代號 | 首頁現在哪種模式：`normal` 平常、`planning` 規劃中、`review` 回顧中 |
 | `last_seen_all_at` | 時間或 null | 使用者上次按〔全部看過〕（B08）的時間 |
 | `buttons` | 物件 | 頁面層的按鈕（例如 B01 記下、B08 全部看過、B41 全部開始），寫法跟工作的一樣，見「按鈕」 |
+| `revisions` | 陣列 | 步驟表改版報告，每筆一份，見下面；沒有就是空陣列 |
 | `jobs` | 陣列 | 每件工作一筆，見下一節；不分去處，全部都在 |
+
+**`revisions` 改版報告**：步驟表換新版、有做到一半的工作要換過去時出一份。每筆 `{id, table, from, to, summary, count, since}`：
+
+| 欄位 | 型別 | 意思 |
+|---|---|---|
+| `id` | 整數 | 這份報告的編號；按鈕送出時帶它 |
+| `table` | 字串 | 哪份步驟表 |
+| `from`、`to` | 整數 | 第幾版換到第幾版 |
+| `summary` | 字串 | 一句改了什麼（AI 寫） |
+| `count` | 整數 | 幾件做到一半的工作要換 |
+| `since` | 時間 | 什麼時候出的；畫面算「等了多久」 |
+
+控制程式第 3 關（步驟表換新版那關）做出來才有資料，欄位名先照規格的詞寫，到時以第 3 關的實作為準，對不上就照「改這份格式時」改。只在前三次改版出現（AI 逐件判斷怎麼換，先給使用者看）；之後改版只出一則看回報。每件的判斷與面板裡的按鈕是面板內容，之後另寫。
 
 **會改東西的按鈕什麼時候能按**：連得上後端、而且 `paired` 是 true、而且 `buttons_open` 是 true、而且那顆按鈕的 `can` 是 true，四樣都要。前三樣是全域的，後端不逐顆重寫；`buttons_open` 缺了或不是 true 都當關著。
 
@@ -81,6 +95,10 @@
 | `delivered` | 做出了（AI 寫，收尾時寫） | 字串 | 可 | 會 | 第 2 關叫 AI 那層補 |
 | `dropped_reason` | 放棄的原因（使用者寫的） | 字串 | 可 | 會 | 第 1 關往下走那件補 |
 | `seen_at` | 使用者上次看這件的時間 | 時間 | 可 | 不會 | 第 4 關網頁後端補 |
+| `touches_ui` | 要不要改畫面：true、false，null＝還不知道；畫面拿來挑〔方向對…〕（B57）的字。取這件工作的資料 `ui`（開工作時給，或停下來補資料時補上），格式用規格的詞當欄位名 | 真假 | 可 | 會 | 有（步驟表宣告了 `ui` 這項資料時；沒宣告或還沒值是 null） |
+| `approved_waiting_start` | 已核准、步驟表規定停一格等你按〔開始寫程式〕（B63）的工作是 true（目前是找書的工作）；這時 `state` 是 `not_started`，列右邊寫「等你按開始」。跟 foreman 的 `pending`（等前一件做完或等排定時間）不同 | 真假 | 否 | 會 | 第 3 關關卡加種類 |
+| `merged_into` | 被併進哪件：`{id, title, at}`，`at` 是併進的時間；沒被併是 null。畫在放棄清單那列：「併進 → 那件（時間）」 | 物件 | 可 | 會 | 還沒排 |
+| `merged_in` | 併進來的：`[{id, title, at, original}]`，`original` 是被併那件建立時的標題與說明（原文）；沒有就是空陣列 | 陣列 | 否 | 會 | 還沒排 |
 | `buttons` | 這件的按鈕，見「按鈕」 | 物件 | 否 | 不會 | 第 4 關網頁後端補 |
 
 **「新的」怎麼判**（整列亮底）：由畫面判。`changed_at` 晚於「`seen_at` 與整包的 `last_seen_all_at` 較晚那個」就是新的；兩個都是 null 也算新的。
@@ -95,9 +113,9 @@
 
 | 代號 | 組 | 意思 |
 |---|---|---|
-| `not_started` | 還沒開始 | 這次進本週後還沒按過〔開始〕 |
+| `not_started` | 還沒開始 | 這次進本週後還沒按過〔開始〕，或 `approved_waiting_start` 是 true（已核准、等你按〔開始寫程式〕） |
 | `working` | 在做 | AI 在做，或指揮線在等子工作 |
-| `waiting` | 在等 | 等別件做完或等排定的時間，看 `waits_for` |
+| `waiting` | 在等 | 等別件做完或等排定的時間，看 `waits_for`；`waits_for` 是 null 時是要等的都好了、還沒被推下一步，畫面寫「馬上接著走」 |
 | `needs_you` | 等你 | 看 `you.kind` |
 | `snoozed` | 晚點提醒 | 原本在等你、使用者按了〔晚點提醒〕；`you` 照樣有值 |
 | `failed` | 等你組裡的失敗了、讀不出來 | 看 `you.kind` 是 `failed` 還是 `unreadable` |
@@ -183,6 +201,7 @@
   "snooze": null, "progress": { "track": "work", "at": 1 }, "pr": null,
   "grants": { "plan": false, "merge": false, "children_plan": null, "children_merge": null },
   "intended": null, "delivered": null, "dropped_reason": null, "seen_at": null,
+  "touches_ui": false, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
   "buttons": { "B10": { "can": true }, "B11": { "can": true },
                "B14": { "can": true, "check": { "plan": "9f2c41d0", "review": "a01b77e3" } } } }
 ```
@@ -311,6 +330,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 |---|---|---|---|---|---|---|---|
 | 讀不回來：`BadSnapshot`、`NoSuchSnapshot`、`BadState` | * | failed | unreadable | — | null | 第 1 關往下走那件補 | trouble |
 | `cancelled` | dropped | — | — | — | — | 第 1 關往下走那件補去處 | normal |
+| 還沒有來源：合併後本機沒更新（不管狀態是不是做完） | this_week | needs_you | by_hand | — | 否 | 還沒排 | trouble |
 | `done`，週回顧收工後 | done | — | — | — | — | 每週規劃回顧那段 | review |
 | 不在本週（任何狀態） | * | — | — | — | — | 第 1 關往下走那件補 | normal |
 | 本週、這次進本週後沒按過開始（任何狀態） | this_week | not_started | — | — | — | 第 1 關往下走那件補 | normal |
@@ -320,6 +340,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `waiting_you`＋`gate`，關卡標看示意圖 | this_week | needs_you | mockup | — | 是 | 第 3 關關卡加種類 | normal |
 | `waiting_you`＋`gate`，關卡標看初步看法 | this_week | needs_you | first_take | — | 是 | 第 3 關關卡加種類 | review |
 | `waiting_you`＋`gate`，關卡標合併 | this_week | needs_you | merge | — | 否 | 第 3 關關卡加種類 | normal |
+| `waiting_you`＋`gate`，關卡標等你按開始（`approved_waiting_start` 是 true） | this_week | not_started | — | — | — | 第 3 關關卡加種類 | normal |
 | `waiting_you`＋`gate`，關卡標方向確認 | this_week | needs_you | confirm_direction | — | 是 | 第 3 關關卡加種類 | trouble |
 | `waiting_you`＋`gate`，關卡沒標種類 | this_week | needs_you | other | gate_unknown | 是 | 有 | trouble |
 | `waiting_you`＋`failed` | this_week | failed | failed | — | 是 | 有 | trouble |
@@ -339,7 +360,8 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 - `failed` 的 `detail.how`：`failed` 那列是 `not_passed`，`broken` 那列是 `not_finished`。
 - 讀不回來是「`state` 只在本週有值」的唯一例外，一律 `failed`；這時後端只給直接存在資料檔表上的欄位（編號、版本號、標題、專案、去處這類），要從工作狀態算的（`progress`、`waits_for`、`ai` 裡的值）給 null。
 - 沒有 `place` 之前（第 1 關往下走那件補上以前），`pending` 分不出「還沒開始」與「在等」。
-- 「還沒有來源」那兩列是規格有、foreman 還沒有對應情況的；先在假資料裡有，畫面照畫。
+- 「還沒有來源」那三列是規格有、foreman 還沒有對應情況的；先在假資料裡有，畫面照畫。合併後本機沒更新那列放在 `done` 兩列前面：那件可能已經做完，放在後面會先被 `done` 那列對走。
+- 改版報告不是工作，不在這張表；見「一包首頁資料」的 `revisions`。
 
 ## 假資料
 
@@ -372,4 +394,4 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 - 加欄位、加代號：直接加，`format` 不動；畫面遇到不認得的照「共同寫法」的通用寫法畫。
 - 改名、拿掉欄位、改意思：`format` 加一，兩邊一起改。這條沒有程式能判斷「意思變了」，靠審查看。
 - foreman 多一種狀態、停下原因、拒絕原因或資料檔的錯：`crates/foreman/tests/web_format.rs` 會紅，回來補對照表與「做不了」那節。
-- 改了假資料或對照表：同一支測試會查對照表每一列在它寫的情境檔裡，至少有一件工作的 place、state、you.kind、other、擋 AI 五格對得上。第一欄的內部條件測試看不到，所以結果五格一樣的兩列（例如 `failed` 與 `broken`）測試分不出來，要靠審查。
+- 改了假資料或對照表：同一支測試會查對照表每一列在它寫的情境檔裡，至少有一件工作的 place、state、you.kind、other、擋 AI 五格對得上。第一欄的內部條件測試看不到，所以結果五格一樣的幾組（`failed` 與 `broken`、`ready` 與 `waiting_children`、收工後與不在本週、核准後等你按開始與本週沒按過開始、合併後本機沒更新與還沒有來源的要你親手做）測試分不出來，要靠審查；其中新加的兩組另由 `fixtures_show_every_new_row` 查假資料裡有那種工作。

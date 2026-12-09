@@ -5,7 +5,9 @@
 //! 對照表每一列在它寫的情境檔裡至少有一件對得上、`act-replies` 每種回應都有。
 //! 保護不到：每個欄位的型別與必填（之後的假資料檢查做）；後端真的照表產資料（後端還沒寫）；
 //! 對照表第一欄的內部條件——比的是結果那五格，結果一樣的兩列（`failed` 與 `broken`、`ready` 與
-//! `waiting_children`、收工後與不在本週）其中一列的工作拿掉了，這裡照樣過。
+//! `waiting_children`、收工後與不在本週、核准後等你按開始與本週沒按過開始、合併後本機沒更新與
+//! 還沒有來源的要你親手做）其中一列的工作拿掉了，這裡照樣過；後兩組另由
+//! `fixtures_show_every_new_row` 查假資料裡有那種工作。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman::store::StoreError;
@@ -410,10 +412,16 @@ const SPEC_CATEGORIES: [&str; 14] = [
 ];
 const CATEGORIES: &str = "**`you.kind` 等你的哪一類**";
 
-/// 從某一段開頭那行往下，取第一張表每列第一格（去掉反引號，不含表頭與分隔列）。
+/// 從開頭是 `start` 的那行往下，取第一張表每列第一格（去掉反引號，不含表頭與分隔列）。
+/// `start` 可以是表前那段話的開頭，也可以就是表頭那行。
 fn first_column_after(doc: &str, start: &str) -> Vec<String> {
-    let mut lines = doc.lines().skip_while(|l| !l.starts_with(start));
-    assert!(lines.next().is_some(), "說明裡找不到「{start}」那一段");
+    let mut lines = doc.lines().skip_while(|l| !l.starts_with(start)).peekable();
+    let first = lines
+        .peek()
+        .unwrap_or_else(|| panic!("說明裡找不到「{start}」那一段"));
+    if !first.starts_with('|') {
+        lines.next();
+    }
     lines
         .skip_while(|l| !l.starts_with('|'))
         .take_while(|l| l.starts_with('|'))
@@ -453,4 +461,106 @@ fn doc_does_not_use_old_board_names() {
             "說明裡出現舊看板的名字 {old}：改用這份格式自己的欄位名"
         );
     }
+}
+
+/// 說明裡某張表每列第一格的欄位名；`a`、`b` 寫成一格的（「`from`、`to`」）拆成兩個。
+fn field_names(doc: &str, heading: &str, start: &str) -> BTreeSet<String> {
+    first_column_after(&section(doc, heading), start)
+        .iter()
+        .flat_map(|cell| {
+            cell.split('、')
+                .map(|n| n.trim().trim_matches('`').to_string())
+        })
+        .collect()
+}
+
+fn keys(v: &Value) -> BTreeSet<String> {
+    v.as_object().unwrap().keys().cloned().collect()
+}
+
+/// 兩份鍵集合不一樣時寫出多了哪些、少了哪些。
+fn key_diff(want: &BTreeSet<String>, got: &BTreeSet<String>) -> Option<String> {
+    let extra: Vec<&String> = got.difference(want).collect();
+    let lacking: Vec<&String> = want.difference(got).collect();
+    (!extra.is_empty() || !lacking.is_empty()).then(|| format!("多了 {extra:?}、少了 {lacking:?}"))
+}
+
+#[test]
+fn fixture_fields_match_doc_tables() {
+    let doc = doc();
+    let job_fields = field_names(&doc, "### 欄位", "| 欄位 |");
+    let snapshot_fields = field_names(&doc, "## 一包首頁資料", "| 欄位 |");
+    let revision_fields = field_names(&doc, "## 一包首頁資料", "**`revisions` 改版報告**");
+    assert!(
+        job_fields.contains("touches_ui"),
+        "欄位表解析不到：{job_fields:?}"
+    );
+    assert!(
+        snapshot_fields.contains("revisions"),
+        "整包表解析不到：{snapshot_fields:?}"
+    );
+    let mut wrong = Vec::new();
+    for name in SCENARIOS {
+        let f = fixture(name);
+        let snapshot = &f["snapshot"];
+        if let Some(d) = key_diff(&snapshot_fields, &keys(snapshot)) {
+            wrong.push(format!("{name}.json 整包：{d}"));
+        }
+        for job in snapshot["jobs"].as_array().unwrap() {
+            if let Some(d) = key_diff(&job_fields, &keys(job)) {
+                wrong.push(format!("{name}.json 第 {} 件：{d}", job["id"]));
+            }
+        }
+        // 成功的回應裡帶的是那件工作的新樣子，欄位一樣要齊。
+        for reply in f["replies"].as_array().unwrap() {
+            let job = &reply["reply"]["job"];
+            if job.is_object() {
+                if let Some(d) = key_diff(&job_fields, &keys(job)) {
+                    wrong.push(format!("{name}.json 回應裡的第 {} 件：{d}", job["id"]));
+                }
+            }
+        }
+        for rev in snapshot["revisions"].as_array().unwrap() {
+            if let Some(d) = key_diff(&revision_fields, &keys(rev)) {
+                wrong.push(format!("{name}.json 改版報告 {}：{d}", rev["id"]));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "假資料的欄位跟說明的表對不上：{wrong:#?}");
+}
+
+#[test]
+fn fixtures_show_every_new_row() {
+    let normal = fixture("normal");
+    let jobs = normal["snapshot"]["jobs"].as_array().unwrap();
+    assert!(
+        jobs.iter()
+            .any(|j| j["approved_waiting_start"] == true && j["state"] == "not_started"),
+        "normal.json 要有一件核准後等你按開始的工作（approved_waiting_start 是 true、還沒開始組）"
+    );
+    assert!(
+        jobs.iter()
+            .any(|j| !j["merged_into"].is_null() && j["place"] == "dropped"),
+        "normal.json 要有一件被併走的工作（merged_into 有值、去處是放棄）"
+    );
+    assert!(
+        jobs.iter()
+            .any(|j| j["merged_in"].as_array().is_some_and(|m| !m.is_empty())),
+        "normal.json 要有一件有併進來的工作（merged_in 不是空的）"
+    );
+    assert!(
+        normal["snapshot"]["revisions"]
+            .as_array()
+            .is_some_and(|r| !r.is_empty()),
+        "normal.json 要有一份改版報告"
+    );
+    let trouble = fixture("trouble");
+    assert!(
+        trouble["snapshot"]["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|j| j["you"]["kind"] == "by_hand" && !j["you"]["detail"]["local_update"].is_null()),
+        "trouble.json 要有一件合併後本機沒更新的工作（要你親手做、detail.local_update 有值）"
+    );
 }

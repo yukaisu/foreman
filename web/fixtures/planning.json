@@ -14,6 +14,7 @@
     "mode": "planning",
     "last_seen_all_at": 1796731200000,
     "buttons": {"B01": {"can": true}, "B08": {"can": true}, "B40": {"can": true}, "B41": {"can": true}, "B42": {"can": true}, "B43": {"can": true}},
+    "revisions": [],
     "jobs": [
       {
         "id": 421, "version": 2, "changed_at": 1796709600000,
@@ -26,6 +27,7 @@
         "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "buttons": {"B10": {"can": true}, "B33": {"can": true}, "B15": {"can": true}, "B36": {"can": true}}
       },
       {
@@ -39,6 +41,7 @@
         "grants": {"plan": true, "merge": false, "children_plan": null, "children_merge": null},
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "buttons": {"B10": {"can": true}, "B36": {"can": true}}
       },
       {
@@ -52,6 +55,7 @@
         "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "buttons": {"B10": {"can": true}, "B33": {"can": true}, "B15": {"can": true}, "B36": {"can": true}}
       },
       {
@@ -65,6 +69,7 @@
         "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "buttons": {"B10": {"can": true}, "B39": {"can": true}}
       },
       {
@@ -78,6 +83,7 @@
         "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "buttons": {"B10": {"can": true}, "B39": {"can": true}}
       },
       {
@@ -91,6 +97,7 @@
         "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "buttons": {"B10": {"can": true}, "B39": {"can": true}}
       },
       {
@@ -104,6 +111,7 @@
         "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "buttons": {"B10": {"can": true}, "B39": {"can": true}}
       },
       {
@@ -117,6 +125,7 @@
         "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "buttons": {"B10": {"can": true}, "B39": {"can": true}}
       },
       {
@@ -130,6 +139,7 @@
         "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "buttons": {"B10": {"can": true}, "B39": {"can": true}}
       }
     ]
