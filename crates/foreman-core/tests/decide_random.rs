@@ -36,15 +36,16 @@ impl Rng {
 }
 
 /// 允許的轉移：（舊狀態種類, 能變成哪些種類）。照計畫設計第 5 節手寫。
-const ALLOWED: [(&str, &[&str]); 7] = [
+const ALLOWED: [(&str, &[&str]); 8] = [
     ("等開始", &["該走下一格", "取消"]),
     (
         "該走下一格",
         &["該走下一格", "在跑", "等你", "等子工作", "做完", "取消"],
     ),
-    ("在跑", &["該走下一格", "等你", "做完", "取消"]),
+    ("在跑", &["該走下一格", "等你", "做完", "取消", "被停掉"]),
     ("等你", &["該走下一格", "在跑", "等子工作", "做完", "取消"]),
     ("等子工作", &["該走下一格", "等你", "做完", "取消"]),
+    ("被停掉", &["在跑", "取消"]),
     ("做完", &[]),
     ("取消", &[]),
 ];
@@ -56,6 +57,7 @@ fn kind(s: &Status) -> &'static str {
         Status::Running { .. } => "在跑",
         Status::WaitingYou { .. } => "等你",
         Status::WaitingChildren { .. } => "等子工作",
+        Status::Halted { .. } => "被停掉",
         Status::Done => "做完",
         Status::Cancelled => "取消",
     }
@@ -244,7 +246,7 @@ fn passed(t: &Table, step: usize, run: u64, rng: &mut Rng) -> Event {
 fn due(t: &Table, job: &Job, rng: &mut Rng, you: bool) -> Option<Event> {
     let reason = || "示範".to_string();
     Some(match &job.status {
-        Status::Pending => Event::Start,
+        Status::Pending | Status::Halted { .. } => Event::Start,
         Status::Ready { .. } => Event::Next,
         Status::Running { step, run } => match rng.below(10) {
             0..=5 => passed(t, *step, *run, rng),
@@ -352,6 +354,7 @@ struct Stats {
     refused: u64,
     ends: [u64; 3],
     whys: [u64; 5],
+    halts: u64,
 }
 
 /// 一串事件：先亂送，再只送該來的事直到停下。每次收下都驗不變量；失敗時印種子與整串事件。
@@ -425,7 +428,7 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
             }
         }
         // 新狀態是在跑就剛好一件對得上的 Run，是等子工作就剛好一件 OpenChildren；
-        // 從在跑或等子工作變成「沒做完」或取消，剛好一件帶舊編號的 Stop。其他時候三種都沒有。
+        // 從在跑或等子工作變成「沒做完」、取消或被停掉，剛好一件帶舊編號的 Stop。其他時候三種都沒有。
         let at = |s: &Status, want: &str| match (want, s) {
             ("run", Status::Running { step, run })
             | ("open", Status::WaitingChildren { step, run })
@@ -434,7 +437,7 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
             }
             _ => vec![],
         };
-        let halted = matches!(new, Status::Cancelled)
+        let halted = matches!(new, Status::Cancelled | Status::Halted { .. })
             || matches!(
                 new,
                 Status::WaitingYou {
@@ -450,6 +453,17 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
         if got_stop != want_stop {
             bail(format!("{old:?} → {new:?}，叫停的卻是 {got_stop:?}"));
         }
+        // 去處換了、按了開始是資料檔那層記的，`decide` 永遠不發。
+        if let Some(n) = d
+            .notes
+            .iter()
+            .find(|n| matches!(n, Note::Moved { .. } | Note::StartPressed))
+        {
+            bail(format!("decide 發了資料檔那層才記的歷史 {n:?}"));
+        }
+        if matches!(new, Status::Halted { .. }) {
+            stats.halts += 1;
+        }
         if matches!(ev, Event::Cancel)
             || d.notes
                 .iter()
@@ -461,6 +475,11 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
     };
 
     for _ in 0..len {
+        // 在跑時偶爾被移出本週（停下）；被停掉之後該來的事是開始，亂送的取消也照樣會到。
+        if matches!(job.status, Status::Running { .. }) && rng.chance(5) {
+            send(Event::Halt, &mut job, &mut sent, &mut cancel_ok);
+            continue;
+        }
         let pick = rng.below(100);
         let ev = match pick {
             0..=59 => due(t, &job, &mut rng, true),
@@ -520,8 +539,8 @@ fn ten_thousand_shuffled_series_keep_the_rules_and_stop() {
         stats.events, stats.accepted, stats.refused
     );
     println!(
-        "最後停在：做完 {} 串、等你 {} 串、取消 {} 串；卡在中間 0 串",
-        stats.ends[0], stats.ends[1], stats.ends[2]
+        "最後停在：做完 {} 串、等你 {} 串、取消 {} 串；卡在中間 0 串；中途停下 {} 次",
+        stats.ends[0], stats.ends[1], stats.ends[2], stats.halts
     );
     let whys: Vec<String> = WHYS
         .iter()
@@ -531,6 +550,7 @@ fn ten_thousand_shuffled_series_keep_the_rules_and_stop() {
     println!("停下等你的原因：{}", whys.join("、"));
     // 擋「產生器壞了、其實什麼都沒測到」。
     assert!(stats.refused > 0 && stats.accepted > 0, "收下或拒絕是 0");
+    assert!(stats.halts > 0, "一次都沒停下過");
     assert!(
         stats.ends.iter().all(|n| *n > 0),
         "三種結局有一種沒出現：{:?}",

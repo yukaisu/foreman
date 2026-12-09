@@ -2,16 +2,17 @@
 //! 裡面帶 `Skip`）、`effects.effect` 存要做的事（`Effect`），存的就是這裡寫死的字串。
 //! 這裡寫死的字串一變，等於改了資料檔結構——已經存在資料檔裡的舊資料會讀不回來。
 //!
-//! 邊界：七種狀態、五種等你的原因各一件（一張表跑一個迴圈），外加一件各欄位都有值的工作；
-//! `Note` 12 種、`Skip` 2 種、`Effect` 3 種各一件（另一張表）。
+//! 邊界：八種狀態、五種等你的原因各一件（一張表跑一個迴圈），外加一件各欄位都有值的工作；
+//! `Note` 15 種、`Skip` 2 種、`Effect` 3 種各一件（另一張表）。
 //! 轉成 JSON 要等於寫死的字串、轉回來要等於原本那件；多一個欄位、少一個欄位、不認得的種類都要拒絕。
 //! 保護不到：不帶欄位的那幾種（狀態的 `pending`、`done`、`cancelled`、原因的 `gate`，
-//! 歷史的 `started`、`finished`、`cancelled`，跳過原因的 `no_children`）多了欄位照樣讀得進來——
+//! 歷史的 `started`、`finished`、`cancelled`、`start_pressed`，跳過原因的 `no_children`）多了欄位照樣讀得進來——
 //! `serde` 的 `deny_unknown_fields` 對內部帶種類、又沒有欄位的那幾種不生效。
 //! `today_these_slip_through` 把這個缺口釘住：哪天 serde 修掉了會紅，到時把它們搬進拒絕的那張表。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman_core::decide::{ChildSpec, Effect, Feedback, Job, Note, Skip, Status, Why};
+use foreman_core::place::Place;
 use foreman_core::table::Value;
 use std::collections::BTreeMap;
 
@@ -79,6 +80,7 @@ fn cases() -> Vec<(Status, &'static str)> {
             Status::WaitingChildren { step: 5, run: 9 },
             r#"{"kind":"waiting_children","step":5,"run":9}"#,
         ),
+        (Status::Halted { step: 2 }, r#"{"kind":"halted","step":2}"#),
         (Status::Done, r#"{"kind":"done"}"#),
         (Status::Cancelled, r#"{"kind":"cancelled"}"#),
     ]
@@ -93,6 +95,7 @@ fn status_index(status: &Status) -> usize {
         Status::WaitingChildren { .. } => 4,
         Status::Done => 5,
         Status::Cancelled => 6,
+        Status::Halted { .. } => 7,
     }
 }
 
@@ -117,7 +120,7 @@ fn every_status_and_reason_has_a_pinned_form() {
         let back: Job = serde_json::from_str(&want).unwrap();
         assert_eq!(back, job, "{form} 讀回來跟原本不一樣。{CHANGED}");
     }
-    // 七種狀態、五種原因都要在表裡：下面兩個 match 沒有萬用分支，多一種就編譯不過，提醒補進表。
+    // 八種狀態、五種原因都要在表裡：下面兩個 match 沒有萬用分支，多一種就編譯不過，提醒補進表。
     let mut kinds = std::collections::BTreeSet::new();
     let mut whys = std::collections::BTreeSet::new();
     for (status, _) in &cases {
@@ -126,9 +129,9 @@ fn every_status_and_reason_has_a_pinned_form() {
             whys.insert(why_index(why));
         }
     }
-    assert_eq!(kinds.len(), 7, "表裡缺了某種狀態");
+    assert_eq!(kinds.len(), 8, "表裡缺了某種狀態");
     assert_eq!(whys.len(), 5, "表裡缺了某種等你的原因");
-    println!("釘住了 {} 種寫法（七種狀態、五種等你的原因）", cases.len());
+    println!("釘住了 {} 種寫法（八種狀態、五種等你的原因）", cases.len());
 }
 
 #[test]
@@ -224,6 +227,7 @@ fn today_these_slip_through() {
         r#"{"kind":"started","extra":1}"#,
         r#"{"kind":"finished","extra":1}"#,
         r#"{"kind":"cancelled","extra":1}"#,
+        r#"{"kind":"start_pressed","extra":1}"#,
         r#"{"kind":"skipped","step":2,"why":{"kind":"no_children","extra":1}}"#,
     ] {
         assert!(
@@ -313,6 +317,15 @@ fn note_cases() -> Vec<(Note, &'static str)> {
         ),
         (Note::Finished, r#"{"kind":"finished"}"#),
         (Note::Cancelled, r#"{"kind":"cancelled"}"#),
+        (
+            Note::Halted { step: 0, run: 3 },
+            r#"{"kind":"halted","step":0,"run":3}"#,
+        ),
+        (
+            Note::Moved { to: Place::Later },
+            r#"{"kind":"moved","to":"later"}"#,
+        ),
+        (Note::StartPressed, r#"{"kind":"start_pressed"}"#),
     ]
 }
 
@@ -363,6 +376,9 @@ fn note_index(note: &Note) -> usize {
         Note::FactGiven { .. } => 9,
         Note::Finished => 10,
         Note::Cancelled => 11,
+        Note::Halted { .. } => 12,
+        Note::Moved { .. } => 13,
+        Note::StartPressed => 14,
     }
 }
 
@@ -413,7 +429,7 @@ fn every_note_and_effect_has_a_pinned_form() {
         .collect();
     let effect_kinds: std::collections::BTreeSet<usize> =
         effects.iter().map(|(e, _)| effect_index(e)).collect();
-    assert_eq!(kinds.len(), 12, "表裡缺了某種歷史");
+    assert_eq!(kinds.len(), 15, "表裡缺了某種歷史");
     assert_eq!(skips.len(), 2, "表裡缺了某種跳過原因");
     assert_eq!(effect_kinds.len(), 3, "表裡缺了某種要做的事");
     println!(
@@ -448,6 +464,7 @@ fn notes_and_effects_refuse_extra_or_unknown() {
         r#"{"kind":"skipped","step":2,"why":{"kind":"lost"}}"#,
         r#"{"kind":"skipped","step":2,"why":{"kind":"cond_false","fact":"ui","extra":1}}"#,
         r#"{"kind":"passed","step":0}"#,
+        r#"{"kind":"moved","to":"someday"}"#,
     ] {
         assert!(
             serde_json::from_str::<Note>(text).is_err(),
