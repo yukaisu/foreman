@@ -142,6 +142,7 @@ fn raw_row(r: &Row) -> rusqlite::Result<(JobRow, String)> {
             backs: Default::default(),
             feedback: Vec::new(),
             last_run: 0,
+            lost: Default::default(),
         },
         waits: Vec::new(),
         not_before: r.get(6)?,

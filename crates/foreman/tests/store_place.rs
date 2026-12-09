@@ -410,6 +410,7 @@ fn state(status: Status) -> String {
         backs: BTreeMap::new(),
         feedback: Vec::new(),
         last_run: 1,
+        lost: BTreeMap::new(),
     })
     .unwrap()
 }
