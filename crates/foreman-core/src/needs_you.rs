@@ -1,0 +1,258 @@
+//! 要不要你出手：給一件工作的狀態、它凍結的步驟表、還沒答的題，回「要的話是哪一類、停在哪一格、
+//! 在等什麼、照步驟表現在收哪幾種回應」，不要就回 `None`。
+//!
+//! 只看輸入算答案：不看時間（「從何時開始等你」由讀資料檔那層補）、不看去處（組畫面資料時才合）。
+//! 網頁與指令要畫「等你」都問這裡，不各寫一套。
+//!
+//! 刻意這樣，改之前先讀：
+//! - 類別、`other`、擋不擋 AI 都從「在等什麼」推，不另存，組不出「類別說失敗、在等的是補資料」這種不一致。
+//! - 「收哪幾種回應」不另寫一張「哪種狀態收什麼」的表：直接拿 `decide` 對四種回應各試一次，收的就是能做。
+//!   只代表照步驟表收不收；去處、按過開始沒這類條件由組畫面那層再擋。
+//! - 停在缺資料、但步驟表沒宣告那項資料（只有手改過的工作會這樣）時照樣回補資料、型別給 `None`：
+//!   回 `None` 會讓停住的工作從等你清單消失。讀資料檔那層看到型別是 `None` 就把那件標成讀不出來。
+//! - 一件現在最多一類在等你（選一個只在跑的時候、其他只在停下時），所以不做「同一件還有哪幾類」。
+
+use crate::decide::{Event, Job, Status, Why, decide};
+use crate::table::{FactType, Table, Value};
+
+/// 一題還沒答的題：題目編號，與哪一次執行問的。讀資料檔那層給。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenQuestion {
+    pub id: i64,
+    pub run: u64,
+}
+
+/// 在等你什麼。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Waiting {
+    /// 這次執行問了題、還沒答（題目編號照傳進來的順序）。
+    Choose { questions: Vec<i64> },
+    /// 缺一項資料；`ty` 是步驟表宣告的型別，表裡查不到時是 `None`。
+    MissingFact { fact: String, ty: Option<FactType> },
+    /// 有 `count` 件子工作被取消。
+    ChildCancelled { count: u32 },
+    /// 這一格不過（沒得退了）或沒做完；`raw` 是原文。
+    Failed { how: FailedHow, raw: String },
+    /// 停在關卡。關卡分種類（核准計畫、看示意圖…）要等步驟表換版那關，之前一律是這個。
+    GateUnknown,
+}
+
+/// 失敗的兩種。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailedHow {
+    /// 這一格不過，而且沒得退了。
+    NotPassed,
+    /// 這一格沒做完：逾時、出錯。
+    NotFinished,
+}
+
+impl FailedHow {
+    /// 畫面格式裡 `you.detail.how` 的寫法。
+    pub fn code(self) -> &'static str {
+        match self {
+            FailedHow::NotPassed => "not_passed",
+            FailedHow::NotFinished => "not_finished",
+        }
+    }
+}
+
+/// 照步驟表能送的四種回應。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Can {
+    Approve,
+    Reject,
+    Retry,
+    GiveFact,
+}
+
+impl Can {
+    pub const ALL: [Can; 4] = [Can::Approve, Can::Reject, Can::Retry, Can::GiveFact];
+}
+
+/// 要你出手的一件事。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct YouNeed {
+    /// 停在第幾格（從 0 算）；選一個是正在跑的那一格。
+    pub step: usize,
+    pub waiting: Waiting,
+    /// 照步驟表現在收哪幾種回應，照 `Can::ALL` 的順序。
+    pub can: Vec<Can>,
+}
+
+/// 等你的類別，照畫面格式 `you.kind` 那張表的順序（不含只用來排位置的改版報告）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum YouKind {
+    Choose,
+    ConfirmDirection,
+    ApprovePlan,
+    MissingFact,
+    Mockup,
+    FirstTake,
+    ChildCancelled,
+    Failed,
+    Unreadable,
+    Merge,
+    Report,
+    ByHand,
+    Other,
+}
+
+impl YouKind {
+    /// 照畫面格式的順序；`crates/foreman/tests/needs_you_format.rs` 拿它對說明那張表。
+    pub const ALL: [YouKind; 13] = [
+        YouKind::Choose,
+        YouKind::ConfirmDirection,
+        YouKind::ApprovePlan,
+        YouKind::MissingFact,
+        YouKind::Mockup,
+        YouKind::FirstTake,
+        YouKind::ChildCancelled,
+        YouKind::Failed,
+        YouKind::Unreadable,
+        YouKind::Merge,
+        YouKind::Report,
+        YouKind::ByHand,
+        YouKind::Other,
+    ];
+
+    /// 畫面格式裡 `you.kind` 的寫法。
+    pub fn code(self) -> &'static str {
+        match self {
+            YouKind::Choose => "choose",
+            YouKind::ConfirmDirection => "confirm_direction",
+            YouKind::ApprovePlan => "approve_plan",
+            YouKind::MissingFact => "missing_fact",
+            YouKind::Mockup => "mockup",
+            YouKind::FirstTake => "first_take",
+            YouKind::ChildCancelled => "child_cancelled",
+            YouKind::Failed => "failed",
+            YouKind::Unreadable => "unreadable",
+            YouKind::Merge => "merge",
+            YouKind::Report => "report",
+            YouKind::ByHand => "by_hand",
+            YouKind::Other => "other",
+        }
+    }
+}
+
+impl YouNeed {
+    pub fn kind(&self) -> YouKind {
+        match self.waiting {
+            Waiting::Choose { .. } => YouKind::Choose,
+            Waiting::MissingFact { .. } => YouKind::MissingFact,
+            Waiting::ChildCancelled { .. } => YouKind::ChildCancelled,
+            Waiting::Failed { .. } => YouKind::Failed,
+            Waiting::GateUnknown => YouKind::Other,
+        }
+    }
+
+    /// 類別是 `Other` 時的種類（畫面 `you.other`），其他時候 `None`。
+    pub fn other(&self) -> Option<&'static str> {
+        match self.waiting {
+            Waiting::GateUnknown => Some("gate_unknown"),
+            Waiting::Choose { .. }
+            | Waiting::MissingFact { .. }
+            | Waiting::ChildCancelled { .. }
+            | Waiting::Failed { .. } => None,
+        }
+    }
+
+    /// 這件事沒處理，AI 是不是做不下去。現在分得出的幾種都是：選一個時 AI 停在那題等，
+    /// 其他幾種是工作停在那一格。
+    pub fn blocks_ai(&self) -> bool {
+        match self.waiting {
+            Waiting::Choose { .. }
+            | Waiting::MissingFact { .. }
+            | Waiting::ChildCancelled { .. }
+            | Waiting::Failed { .. }
+            | Waiting::GateUnknown => true,
+        }
+    }
+}
+
+/// 要不要你出手；不要回 `None`。`open` 是這件工作還沒答的題（不分哪次執行，這裡挑）。
+pub fn needs_you(table: &Table, job: &Job, open: &[OpenQuestion]) -> Option<YouNeed> {
+    // 不寫 `_`：狀態多一種時這裡編不過，逼著想清楚它要不要你出手。
+    let (step, run, waiting) = match &job.status {
+        Status::Running { step, run } => {
+            // 只認這次執行問的；舊的一次執行留下沒答的題不算。
+            let questions: Vec<i64> = open
+                .iter()
+                .filter(|q| q.run == *run)
+                .map(|q| q.id)
+                .collect();
+            if questions.is_empty() {
+                return None;
+            }
+            (*step, *run, Waiting::Choose { questions })
+        }
+        Status::WaitingYou { step, run, why } => {
+            let waiting = match why {
+                Why::Gate => Waiting::GateUnknown,
+                Why::Failed { reason } => Waiting::Failed {
+                    how: FailedHow::NotPassed,
+                    raw: reason.clone(),
+                },
+                Why::Broken { reason } => Waiting::Failed {
+                    how: FailedHow::NotFinished,
+                    raw: reason.clone(),
+                },
+                Why::MissingFact { fact } => Waiting::MissingFact {
+                    fact: fact.clone(),
+                    ty: table.facts.get(fact).map(|f| f.ty),
+                },
+                Why::ChildCancelled { count } => Waiting::ChildCancelled { count: *count },
+            };
+            (*step, *run, waiting)
+        }
+        // 被停掉（做到一半被移出本週）在畫面上屬於「還沒開始」組，不是等你。
+        Status::Pending
+        | Status::Ready { .. }
+        | Status::Halted { .. }
+        | Status::WaitingChildren { .. }
+        | Status::Done
+        | Status::Cancelled => return None,
+    };
+    let can = Can::ALL
+        .into_iter()
+        .filter(|c| event(*c, run, &waiting).is_some_and(|e| decide(table, job, &e).is_ok()))
+        .collect();
+    Some(YouNeed { step, waiting, can })
+}
+
+/// 試送用的事。`decide` 不看退回原因的內容、補資料只看名字與型別，所以試的結果跟真的送一樣。
+/// 不是停在缺資料、或缺的資料型別查不到，就不試補資料。
+fn event(can: Can, run: u64, waiting: &Waiting) -> Option<Event> {
+    Some(match can {
+        Can::Approve => Event::Approve { run },
+        Can::Reject => Event::Reject {
+            run,
+            note: String::new(),
+        },
+        Can::Retry => Event::Retry { run },
+        Can::GiveFact => {
+            let Waiting::MissingFact { fact, ty: Some(ty) } = waiting else {
+                return None;
+            };
+            let value = match ty {
+                FactType::Bool => Value::Bool(false),
+                FactType::Int => Value::Int(0),
+                FactType::String => Value::Str(String::new()),
+            };
+            Event::GiveFact {
+                run,
+                fact: fact.clone(),
+                value,
+            }
+        }
+    })
+}
+
+/// 要不要改畫面（畫面 `touches_ui`）：工作的資料 `ui` 是真假時給那個值；
+/// 步驟表沒宣告 `ui`、或還沒有值，給 `None`。
+pub fn touches_ui(job: &Job) -> Option<bool> {
+    match job.facts.get("ui") {
+        Some(Value::Bool(b)) => Some(*b),
+        _ => None,
+    }
+}

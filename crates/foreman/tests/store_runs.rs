@@ -20,7 +20,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
-use store_common::{NOW, child, move_to, passed, send, snapshot_of, started_walk_job, temp_dir};
+use store_common::{
+    NOW, child, move_to, passed, readable, send, snapshot_of, started_walk_job, temp_dir,
+};
 
 /// 寫計畫 → 審計畫（不過退回寫計畫）→ 程式算一個數。
 const RUNS: &str = r#"title = "寫計畫與審計畫"
@@ -443,7 +445,7 @@ fn t2_every_way_out_closes_the_run() {
 /// 工作那一列與歷史：版本號、更新時間、歷史筆數。
 fn job_mark(b: &Bench, job: JobId) -> (i64, Millis, usize) {
     let r = b.reader();
-    let row = r.job(job).unwrap().unwrap();
+    let row = readable(r.job(job).unwrap().unwrap()).row;
     (row.version, row.updated_at, r.history(job).unwrap().len())
 }
 
@@ -775,7 +777,7 @@ fn t8_reader_ai_reads_the_ledger() {
     );
     assert_eq!(b.reader().ai(999, sec(30)).unwrap(), None, "沒有這件工作");
 
-    // 凍結的表被改壞：在跑的那一格是 AI 還是程式不知道。
+    // 凍結的表被改壞：這件讀不出來，在跑的那一格是 AI 還是程式不知道。
     let Bench { db, writer, .. } = b;
     drop(writer);
     break_snapshot(&db);

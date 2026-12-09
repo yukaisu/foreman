@@ -10,14 +10,14 @@ mod store_common;
 use foreman::store::read::Reader;
 use foreman::store::schema::{MIGRATIONS, latest};
 use foreman::store::writer::Writer;
-use foreman::store::{Changed, NewJob, StoreError};
+use foreman::store::{Changed, NewJob, Read, StoreError};
 use foreman_core::decide::Status;
 use foreman_core::snapshot::{Frozen, freeze};
 use foreman_core::table::FileError;
 use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
 use std::time::Duration;
-use store_common::{NOW, clock, demo_snapshot, given, new_job, open_writer, temp_dir};
+use store_common::{NOW, clock, demo_snapshot, given, new_job, open_writer, readable, temp_dir};
 
 fn demo_frozen(prompt: &str) -> Frozen {
     let prompt = prompt.to_string();
@@ -88,7 +88,7 @@ fn a_job_survives_closing_everything() {
     drop(writer);
 
     let reader = Reader::open(&db).unwrap();
-    let row = reader.job(id).unwrap().unwrap();
+    let row = readable(reader.job(id).unwrap().unwrap()).row;
     assert_eq!(row.version, 1);
     assert_eq!(row.project, "foreman");
     assert_eq!(row.title, "示範：改一段程式");
@@ -104,7 +104,9 @@ fn a_job_survives_closing_everything() {
         reader.frozen(&row.fingerprint).unwrap(),
         demo_frozen("做一件事")
     );
-    assert_eq!(reader.jobs().unwrap().len(), 3);
+    let all = reader.jobs().unwrap();
+    assert_eq!(all.len(), 3);
+    all.into_iter().for_each(|r| drop(readable(r)));
     assert_eq!(reader.job(99).unwrap(), None);
 
     // 算出來的欄位跟著狀態走：Status 的寫法一變，這裡會變成空的。
@@ -198,7 +200,8 @@ fn one_snapshot_row_and_one_notice_per_success() {
                 version: 1
             }
         );
-        assert!(reader.job(id).unwrap().is_some(), "收到通知時讀不到 {id}");
+        let read = reader.job(id).unwrap();
+        readable(read.unwrap_or_else(|| panic!("收到通知時讀不到 {id}")));
     }
     assert!(changes.try_recv().is_err(), "多發了通知");
     let other = handle
@@ -214,7 +217,11 @@ fn one_snapshot_row_and_one_notice_per_success() {
     assert_eq!(count, 2, "同一份凍結開兩件，只該存一列");
     assert_eq!(
         reader
-            .frozen(&reader.job(other).unwrap().unwrap().fingerprint)
+            .frozen(
+                &readable(reader.job(other).unwrap().unwrap())
+                    .row
+                    .fingerprint
+            )
             .unwrap(),
         demo_frozen("另一份提示詞")
     );
@@ -307,17 +314,14 @@ fn a_notice_arrives_only_after_the_job_is_readable() {
     });
     for _ in 0..total {
         let notice = changes.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(
-            reader.job(notice.job).unwrap().is_some(),
-            "收到通知時讀不到 {}",
-            notice.job
-        );
+        let read = reader.job(notice.job).unwrap();
+        readable(read.unwrap_or_else(|| panic!("收到通知時讀不到 {}", notice.job)));
     }
     opener.join().unwrap();
 }
 
 #[test]
-fn a_half_written_parent_is_an_error_not_no_parent() {
+fn a_half_written_parent_is_unreadable_not_no_parent() {
     let dir = temp_dir("open-parent");
     let db = dir.join("foreman.db");
     drop({
@@ -338,16 +342,25 @@ fn a_half_written_parent_is_an_error_not_no_parent() {
         )
         .unwrap();
         let reader = Reader::open(&db).unwrap();
-        assert!(
-            reader.job(2).is_err(),
-            "{what}：應該回錯誤，不是當成沒有父工作"
-        );
+        // 只壞這一件：讀全部照樣成功，第 1 件讀得出來。
+        let all = reader.jobs().unwrap();
+        for read in [reader.job(2).unwrap().unwrap(), all[1].clone()] {
+            let Read::Unreadable(u) = read else {
+                panic!("{what}：應該讀不出來，不是當成沒有父工作：{read:?}");
+            };
+            assert!(
+                matches!(u.error, StoreError::BadState { job: 2, .. }),
+                "{what}：{:?}",
+                u.error
+            );
+        }
+        readable(all[0].clone());
     }
     conn.execute(
         "UPDATE jobs SET parent_job = 1, parent_step = 0, version = version + 1 WHERE id = 2",
         [],
     )
     .unwrap();
-    let row = Reader::open(&db).unwrap().job(2).unwrap().unwrap();
+    let row = readable(Reader::open(&db).unwrap().job(2).unwrap().unwrap()).row;
     assert_eq!(row.parent, Some((1, 0)), "對照組讀不回來，上面沒驗到東西");
 }

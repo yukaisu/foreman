@@ -13,9 +13,11 @@ pub mod schema;
 pub mod writer;
 
 use foreman_core::decide::{Event, Job, Note, Refusal};
+use foreman_core::needs_you::YouNeed;
 use foreman_core::place::Place;
 use foreman_core::snapshot::{Snapshot, ThawError};
-use foreman_core::table::Value;
+use foreman_core::table::{Table, Value};
+use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
@@ -116,6 +118,59 @@ pub struct JobRow {
     pub created_at: Millis,
     /// 版本號最後一次加一的時間（畫面的 `changed_at` 從這裡來）。
     pub updated_at: Millis,
+}
+
+/// 讀一件工作的結果：讀得出來，或讀不出來（只壞這一件，其他件照常）。
+/// 「讀不出來」不存進資料檔，每次讀的時候現算：程式換版後舊的凍結表可能過不了新版的檢查，
+/// 沒人碰的工作也要在讀的時候被發現。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Read {
+    Ok(Box<Readable>),
+    Unreadable(Box<Unreadable>),
+}
+
+/// 讀得出來的一件工作。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Readable {
+    pub row: JobRow,
+    /// 讀回來的凍結步驟表；做完、取消的工作不讀回（它們不會再等你，也不收任何回應），是 `None`。
+    pub table: Option<Table>,
+    /// 要不要你出手；不要是 `None`。
+    pub you: Option<You>,
+}
+
+/// 要你出手的事，加上從何時開始等你。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct You {
+    pub need: YouNeed,
+    /// 停下等你：轉進等你那次寫入的時間；選一個：這次執行最早那題被問的時間。
+    pub since: Option<Millis>,
+}
+
+/// 讀不出來的一件工作：直接存在 `jobs` 表上的欄位照原樣給（欄位名就是表的欄位名），加上錯誤。
+/// 要從狀態算的都不給。`tests/store_read_each.rs` 拿轉成 JSON 的鍵對 `jobs` 表的欄位，表多一欄沒跟上就紅。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Unreadable {
+    pub id: JobId,
+    pub version: i64,
+    pub project: String,
+    pub title: String,
+    pub fingerprint: String,
+    pub waiting_since: Option<Millis>,
+    pub not_before: Option<Millis>,
+    /// 父工作兩欄照原樣給：壞的可能就是它們。
+    pub parent_job: Option<JobId>,
+    pub parent_step: Option<i64>,
+    pub moved_from: Option<String>,
+    pub created_at: Millis,
+    pub updated_at: Millis,
+    /// 去處照存的原文給：壞的可能就是它。
+    pub place: String,
+    pub place_since: Millis,
+    pub started: bool,
+    /// `BadState`、`BadSnapshot`、`NoSuchSnapshot` 三種之一；畫面的錯誤原文是它印出來的那句。
+    #[serde(skip)]
+    pub error: StoreError,
 }
 
 /// 誰讓這次寫入發生。人按的兩種一定帶他看到的版本號，組不出沒帶的；資料檔裡寫 web、cli、program。
