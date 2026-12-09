@@ -1,4 +1,4 @@
-//! `foreman job new／start／show` 整支跑起來：印什麼、結束碼是幾、資料檔裡變成什麼。
+//! `foreman job new／start／approve／reject／show` 整支跑起來：印什麼、結束碼是幾、資料檔裡變成什麼。
 //!
 //! 邊界：真的起編好的執行檔，表用 repo 裡的 `examples/tables/demo-gates.toml`。每次起執行檔都把
 //! `HOME`、`XDG_DATA_HOME` 指到這支測試自己的暫存資料夾，碰不到使用者真的資料檔。
@@ -439,7 +439,7 @@ fn mistyped_commands_exit_2_with_a_reason_and_the_usage() {
     let p = site("typo");
     let t = demo();
     let t = t.to_str().unwrap();
-    let cases: [(&[&str], &str); 18] = [
+    let cases: [(&[&str], &str); 24] = [
         (&["job", "--help"], "不認得 --help"),
         (&["job", "show", "1", "--help"], "不認得 --help"),
         (
@@ -459,7 +459,7 @@ fn mistyped_commands_exit_2_with_a_reason_and_the_usage() {
             &["job", "start", "1", "--seen", "1", "--given", "a=1"],
             "job start 不收 --given",
         ),
-        (&["job"], "job 後面要接 new、start 或 show"),
+        (&["job"], "job 後面要接一個指令"),
         (&["job", "list"], "job 底下沒有「list」這個指令"),
         (&["job", "show"], "job show 後面要接工作編號"),
         (&["job", "show", "x"], "工作編號要是正整數，收到「x」"),
@@ -486,6 +486,27 @@ fn mistyped_commands_exit_2_with_a_reason_and_the_usage() {
             "--given 要寫成 名字=值",
         ),
         (&["job", "show", "1", "--color", "red"], "不認得 --color"),
+        (&["job", "approve", "1"], "job approve 要給 --seen"),
+        (
+            &["job", "approve", "1", "--seen", "3", "--note", "x"],
+            "job approve 不收 --note",
+        ),
+        (
+            &["job", "reject", "1", "--seen", "3"],
+            "job reject 要給 --note",
+        ),
+        (
+            &["job", "reject", "1", "--seen", "3", "--note", "  "],
+            "job reject 要給 --note",
+        ),
+        (
+            &["job", "reject", "1", "--seen", "3", "--note", "\u{3000}\n"],
+            "job reject 要給 --note",
+        ),
+        (
+            &["job", "reject", "--seen", "3"],
+            "job reject 後面要接工作編號",
+        ),
     ];
     for (args, want) in cases {
         let o = p.run(args);
@@ -517,7 +538,11 @@ fn usage_lists_every_job_command_the_readme_lists() {
         .collect();
     commands.sort_unstable();
     commands.dedup();
-    assert_eq!(commands, ["new", "show", "start"], "README 列的指令");
+    assert_eq!(
+        commands,
+        ["approve", "new", "reject", "show", "start"],
+        "README 列的指令"
+    );
     let usage = run_env(Path::new("/nonexistent"), None, &["job"]).err;
     for c in commands {
         assert!(
@@ -689,4 +714,202 @@ fn a_cancelled_job_still_shows_step_names() {
     let o = p.run(&["job", "show", "1"]);
     assert_eq!(o.code, Some(2), "{}{}", o.out, o.err);
     assert!(o.first_err().starts_with("出錯："), "{}", o.err);
+}
+
+/// 歷史裡每一筆的「發生什麼事」與「誰」。
+fn history_of(o: &Out) -> Vec<(String, String)> {
+    o.out
+        .lines()
+        .skip_while(|l| !l.starts_with("歷史"))
+        .skip(1)
+        .map(|l| {
+            let parts: Vec<&str> = l.split("  ").collect();
+            let who = parts[parts.len() - 2].to_string();
+            (parts.last().unwrap().to_string(), who)
+        })
+        .collect()
+}
+
+/// README 的示範：開、開始、核准（中間那格被跳過）、退回到第 1 格、再核准兩次走完。全程只用指令。
+#[test]
+fn the_demo_job_walks_to_done_by_approve_and_reject_alone() {
+    let p = site("walk");
+    p.new_demo("試走一件", false);
+    assert_eq!(p.run(&["job", "start", "1", "--seen", "1"]).code, Some(0));
+    let steps: [(&[&str], &str); 4] = [
+        (
+            &["job", "approve", "1", "--seen", "3"],
+            "核准了：工作 1 現在停在第 3 格 final「最後確認」等你：關卡（第 4 版）",
+        ),
+        (
+            &["job", "reject", "1", "--seen", "4", "--note", "  標題打錯 "],
+            "退回了：工作 1 退回到第 1 格 look，現在停在第 1 格 look「先看一下」等你：關卡（第 5 版）",
+        ),
+        (
+            &["job", "approve", "1", "--seen", "5"],
+            "核准了：工作 1 現在停在第 3 格 final「最後確認」等你：關卡（第 6 版）",
+        ),
+        (
+            &["job", "approve", "1", "--seen", "6"],
+            "核准了：工作 1 走完了（第 7 版）",
+        ),
+    ];
+    for (args, want) in steps {
+        let o = p.run(args);
+        assert_eq!(o.code, Some(0), "{args:?}：{}{}", o.out, o.err);
+        assert_eq!(o.first(), want, "{args:?}");
+    }
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert_eq!(o.first(), "工作 1「試走一件」：本週，走完了（第 7 版）");
+    let history = history_of(&o);
+    let notes: Vec<&str> = history.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        notes,
+        [
+            "移到本週",
+            "按了開始",
+            "開始走",
+            "第 1 格 look 停下等你：關卡",
+            "第 1 格 look 核准了",
+            "第 2 格 extra-check 跳過：條件不成立（extra）",
+            "第 3 格 final 停下等你：關卡",
+            "第 3 格 final 退回第 1 格 look：標題打錯",
+            "第 1 格 look 停下等你：關卡",
+            "第 1 格 look 核准了",
+            "第 2 格 extra-check 跳過：條件不成立（extra）",
+            "第 3 格 final 停下等你：關卡",
+            "第 3 格 final 核准了",
+            "走完了",
+        ],
+        "{}",
+        o.out
+    );
+    assert!(
+        history.iter().all(|(_, who)| who == "指令"),
+        "每筆的「誰」都要是指令：{}",
+        o.out
+    );
+
+    // 走完了：再開始、再核准都不收，版本號不變。
+    let o = p.run(&["job", "start", "1", "--seen", "7"]);
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    assert_eq!(o.first(), "沒有照做：工作 1 已經走完了（第 7 版）");
+    let o = p.run(&["job", "approve", "1", "--seen", "7"]);
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    assert_eq!(
+        o.first(),
+        "沒有照做：工作 1 現在走完了，不收核准（第 7 版）"
+    );
+    let row = readable(Reader::open(&p.db).unwrap().job(1).unwrap().unwrap()).row;
+    assert_eq!(row.version, 7);
+}
+
+#[test]
+fn with_extra_the_first_approve_stops_at_the_middle_gate() {
+    let p = site("extra");
+    p.new_demo("t", true);
+    assert_eq!(p.run(&["job", "start", "1", "--seen", "1"]).code, Some(0));
+    let o = p.run(&["job", "approve", "1", "--seen", "3"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert_eq!(
+        o.first(),
+        "核准了：工作 1 現在停在第 2 格 extra-check「多看一次」等你：關卡（第 4 版）"
+    );
+}
+
+/// 不在關卡上、版本號是舊的：回 1、說原因，什麼都不寫。
+#[test]
+fn approve_and_reject_off_a_gate_or_with_an_old_version_write_nothing() {
+    let p = site("gate-refused");
+    p.new_demo("t", false);
+    let o = p.run(&["job", "approve", "1", "--seen", "1"]);
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    assert_eq!(
+        o.first(),
+        "沒有照做：工作 1 現在還沒開始，不收核准（第 1 版）"
+    );
+    let o = p.run(&["job", "reject", "1", "--seen", "1", "--note", "x"]);
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    assert_eq!(
+        o.first(),
+        "沒有照做：工作 1 現在還沒開始，不收退回（第 1 版）"
+    );
+
+    assert_eq!(p.run(&["job", "start", "1", "--seen", "1"]).code, Some(0));
+    let o = p.run(&["job", "approve", "1", "--seen", "2"]);
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    assert!(
+        o.first()
+            .starts_with("沒有照做：工作 1 現在是第 3 版，你帶的是第 2 版，你看到的已經是舊的"),
+        "{}",
+        o.out
+    );
+    let r = Reader::open(&p.db).unwrap();
+    assert_eq!(readable(r.job(1).unwrap().unwrap()).row.version, 3);
+    assert_eq!(r.history(1).unwrap().len(), 4, "被拒絕的不能寫進歷史");
+}
+
+/// 關卡沒寫退回到哪：退回就取消整件，去處變放棄，之後開始也不收。
+#[test]
+fn reject_at_a_gate_without_reject_to_cancels_the_job() {
+    let p = site("reject-cancel");
+    let table = p.dir.join("one-gate.toml");
+    std::fs::write(
+        &table,
+        "format = 1\nname = \"one-gate\"\ntitle = \"一個關卡\"\n\n\
+         [[step]]\nid = \"look\"\nkind = \"gate\"\ntitle = \"看一下\"\n",
+    )
+    .unwrap();
+    let o = p.run(&[
+        "job",
+        "new",
+        table.to_str().unwrap(),
+        "--project",
+        "foreman",
+        "--title",
+        "t",
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert_eq!(p.run(&["job", "start", "1", "--seen", "1"]).code, Some(0));
+    let o = p.run(&["job", "reject", "1", "--seen", "3", "--note", "不要了"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert_eq!(
+        o.first(),
+        "退回了：第 1 格 look 沒寫退到哪，工作 1 已取消（第 4 版）"
+    );
+    let o = p.run(&["job", "show", "1"]);
+    assert!(
+        o.first().starts_with("工作 1「t」：放棄，取消了"),
+        "{}",
+        o.out
+    );
+    assert!(
+        o.out.contains("第 1 格 look 退回，取消這件工作：不要了"),
+        "{}",
+        o.out
+    );
+    let o = p.run(&["job", "start", "1", "--seen", "4"]);
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    assert_eq!(o.first(), "沒有照做：工作 1 已經取消了（第 4 版）");
+}
+
+#[test]
+fn someone_writing_blocks_approve_and_reject_with_3() {
+    let p = site("locked-gate");
+    p.new_demo("t", false);
+    assert_eq!(p.run(&["job", "start", "1", "--seen", "1"]).code, Some(0));
+    // 跟上面「有人在寫」那支一樣，刻意拿著鎖起子行程。
+    let w = Writer::open(&p.db, clock()).unwrap();
+    for args in [
+        &["job", "approve", "1", "--seen", "3"][..],
+        &["job", "reject", "1", "--seen", "3", "--note", "x"],
+    ] {
+        let o = p.run(args);
+        assert_eq!(o.code, Some(3), "{args:?}：{}{}", o.out, o.err);
+        assert!(o.first_err().starts_with("有人在寫這個資料檔"), "{}", o.err);
+    }
+    drop(w);
+    let row = readable(Reader::open(&p.db).unwrap().job(1).unwrap().unwrap()).row;
+    assert_eq!(row.version, 3, "被擋下的不能寫進去");
 }

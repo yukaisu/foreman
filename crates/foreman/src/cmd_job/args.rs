@@ -3,7 +3,7 @@
 //! 規矩：旗標放在哪個位置都可以；每個旗標後面接一個值（`--seen 3`）；`--given` 可以給好幾次，
 //! 其他旗標給兩次算打錯。打錯回一句中文，由呼叫的一方印用法、結束碼 2。
 
-use crate::store::JobId;
+use crate::store::{JobId, Words};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -27,6 +27,18 @@ pub enum Cmd {
         job: JobId,
         db: Option<PathBuf>,
     },
+    Approve {
+        job: JobId,
+        seen: i64,
+        db: Option<PathBuf>,
+    },
+    Reject {
+        job: JobId,
+        seen: i64,
+        /// 退回原因，前後空白拿掉後至少一個字。
+        note: Words,
+        db: Option<PathBuf>,
+    },
 }
 
 /// 讀到的旗標與位置參數，還沒分是哪個指令。
@@ -37,24 +49,33 @@ struct Raw {
     project: Option<String>,
     title: Option<String>,
     seen: Option<String>,
+    note: Option<String>,
     given: Vec<String>,
     /// 給了哪些旗標，照順序；拿來查這個指令收不收。
     flags: Vec<String>,
 }
 
-const FLAGS: [&str; 5] = ["--db", "--project", "--title", "--seen", "--given"];
+const FLAGS: [&str; 6] = [
+    "--db",
+    "--project",
+    "--title",
+    "--seen",
+    "--given",
+    "--note",
+];
 
 /// `args` 是 `job` 後面的參數（不含 `job` 本身）。
 pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
     let mut raw = read_flags(args)?;
     if raw.positional.is_empty() {
-        return Err("job 後面要接 new、start 或 show".to_string());
+        return Err("job 後面要接一個指令，見下面的用法".to_string());
     }
     let sub = raw.positional.remove(0).to_string_lossy().into_owned();
     // 多給的旗標當打錯：默默丟掉的話，帶錯旗標的人以為生效了。
     let takes: &[&str] = match sub.as_str() {
         "new" => &["--db", "--project", "--title", "--given"],
-        "start" => &["--db", "--seen"],
+        "start" | "approve" => &["--db", "--seen"],
+        "reject" => &["--db", "--seen", "--note"],
         "show" => &["--db"],
         other => return Err(format!("job 底下沒有「{other}」這個指令")),
     };
@@ -84,19 +105,24 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                 db: raw.db.map(PathBuf::from),
             })
         }
-        "start" => {
-            let [job] = take(raw.positional, "job start 後面要接工作編號")?;
-            let seen = raw
-                .seen
-                .ok_or("job start 要給 --seen <你看到的版本號>（job show 印的「第幾版」）")?;
-            Ok(Cmd::Start {
-                job: job_id(&job)?,
-                seen: seen
-                    .parse::<i64>()
-                    .ok()
-                    .filter(|n| *n > 0)
-                    .ok_or(format!("--seen 要是正整數，收到「{seen}」"))?,
-                db: raw.db.map(PathBuf::from),
+        "start" | "approve" | "reject" => {
+            let [job] = take(raw.positional, &format!("job {sub} 後面要接工作編號"))?;
+            let job = job_id(&job)?;
+            let seen = seen(raw.seen, &sub)?;
+            let db = raw.db.map(PathBuf::from);
+            Ok(match sub.as_str() {
+                "start" => Cmd::Start { job, seen, db },
+                "approve" => Cmd::Approve { job, seen, db },
+                _ => Cmd::Reject {
+                    job,
+                    seen,
+                    note: raw
+                        .note
+                        .as_deref()
+                        .and_then(Words::new)
+                        .ok_or("job reject 要給 --note <退回原因>，不能是空白")?,
+                    db,
+                },
             })
         }
         "show" => {
@@ -143,6 +169,7 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             "--project" => once(&mut raw.project, lossy()).ok_or_else(twice)?,
             "--title" => once(&mut raw.title, lossy()).ok_or_else(twice)?,
             "--seen" => once(&mut raw.seen, lossy()).ok_or_else(twice)?,
+            "--note" => once(&mut raw.note, lossy()).ok_or_else(twice)?,
             "--given" => raw.given.push(lossy()),
             _ => return Err(format!("不認得 {flag}")),
         }
@@ -166,6 +193,17 @@ fn take(positional: Vec<OsString>, missing: &str) -> Result<[OsString; 1], Strin
         0 => missing.to_string(),
         _ => format!("多給了參數：只要一個，收到 {n} 個"),
     })
+}
+
+/// `--seen` 要給、要是正整數。
+fn seen(raw: Option<String>, sub: &str) -> Result<i64, String> {
+    let seen = raw.ok_or(format!(
+        "job {sub} 要給 --seen <你看到的版本號>（job show 印的「第幾版」）"
+    ))?;
+    seen.parse::<i64>()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or(format!("--seen 要是正整數，收到「{seen}」"))
 }
 
 fn job_id(raw: &OsString) -> Result<JobId, String> {

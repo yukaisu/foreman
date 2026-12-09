@@ -13,7 +13,7 @@ use foreman::cmd_job::{act, code, db_path};
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
 use foreman::store::{Actor, Move, MoveAct, Shelf, StoreError};
-use foreman_core::decide::{Note, Refusal, Skip, Status, Why};
+use foreman_core::decide::{Event, Note, Refusal, Skip, Status, Why};
 use foreman_core::place::Place;
 use foreman_core::table::{Table, parse};
 use std::collections::BTreeSet;
@@ -385,6 +385,40 @@ fn send_uses_the_version_from_the_row_shown_and_a_changed_job_is_stale() {
         .pop()
         .unwrap();
     assert_eq!(last.actor, "cli");
+}
+
+/// 核准、退回跟 `send` 同一套：版本號用讀出來給人看的那一列，之後工作被改了就擋下、什麼都不寫。
+/// `send_event` 自己重讀一次再送的話，這裡會變成照表判斷（回「不收」），測試紅。
+#[test]
+fn send_event_uses_the_version_from_the_row_shown_and_a_changed_job_is_stale() {
+    let dir = temp_dir("job-text-send-event");
+    let db = dir.join("foreman.db");
+    let w = Writer::open(&db, clock()).unwrap();
+    let h = w.handle();
+    let job = h.open_job(new_job("t")).unwrap();
+    let shown = readable(Reader::open(&db).unwrap().job(job).unwrap().unwrap()).row;
+    let act = MoveAct {
+        job,
+        mv: Move::To(Shelf::Later),
+        actor: Actor::Program,
+    };
+    h.move_job(act).unwrap();
+
+    let got = act::send_event(&h, job, shown.version, Event::Approve { run: 0 });
+    assert_eq!(
+        got,
+        Err(StoreError::Stale {
+            job,
+            current: 2,
+            seen: 1
+        })
+    );
+    let now = readable(Reader::open(&db).unwrap().job(job).unwrap().unwrap()).row;
+    assert_eq!(now.version, 2, "被擋下的不能寫進去");
+
+    // 帶現在的版本號就輪到照表判斷：還沒開始的工作不收核准。
+    let got = act::send_event(&h, job, 2, Event::Approve { run: 0 });
+    assert_eq!(got, Err(StoreError::Refused(Refusal::NotNow)));
 }
 
 #[test]
