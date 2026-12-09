@@ -29,7 +29,10 @@ impl Ctx {
     /// 印給人照抄的一整行指令，有給 `--db` 就帶上。
     pub fn cmd(&self, rest: &str) -> String {
         match &self.db_flag {
-            Some(p) => format!("foreman job {rest} --db {}", shell_word(p)),
+            Some(p) => format!(
+                "foreman job {rest} --db {}",
+                shell_word(&p.to_string_lossy())
+            ),
             None => format!("foreman job {rest}"),
         }
     }
@@ -160,12 +163,11 @@ pub fn no_db(job: JobId) -> u8 {
     1
 }
 
-/// 路徑照抄進指令時，有空白或特殊字就用單引號包起來。
-fn shell_word(p: &Path) -> String {
-    let s = p.to_string_lossy();
+/// 值照抄進指令時，有空白或特殊字（含空字串）就用單引號包起來。
+pub fn shell_word(s: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+=:,".contains(c);
     if !s.is_empty() && s.chars().all(plain) {
-        s.into_owned()
+        s.to_string()
     } else {
         format!("'{}'", s.replace('\'', r"'\''"))
     }

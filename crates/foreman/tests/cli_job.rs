@@ -439,12 +439,20 @@ fn mistyped_commands_exit_2_with_a_reason_and_the_usage() {
     let p = site("typo");
     let t = demo();
     let t = t.to_str().unwrap();
-    let cases: [(&[&str], &str); 16] = [
+    let cases: [(&[&str], &str); 18] = [
         (&["job", "--help"], "不認得 --help"),
         (&["job", "show", "1", "--help"], "不認得 --help"),
         (
             &["job", "start", "1", "--seen=1"],
             "--seen=1：旗標跟值之間用空白隔開，寫成 --seen 1",
+        ),
+        (
+            &["job", "show", "1", "--db=/tmp/a b.db"],
+            "--db=/tmp/a b.db：旗標跟值之間用空白隔開，寫成 --db '/tmp/a b.db'",
+        ),
+        (
+            &["job", "start", "1", "--seen="],
+            "--seen=：旗標跟值之間用空白隔開，寫成 --seen ''",
         ),
         (&["job", "show", "1", "--seen", "5"], "job show 不收 --seen"),
         (

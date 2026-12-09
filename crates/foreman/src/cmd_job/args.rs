@@ -124,6 +124,7 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
         if !FLAGS.contains(&flag.as_str()) {
             return Err(match flag.split_once('=') {
                 Some((name, value)) if FLAGS.contains(&name) => {
+                    let value = super::shell_word(value);
                     format!("{flag}：旗標跟值之間用空白隔開，寫成 {name} {value}")
                 }
                 _ => format!("不認得 {flag}"),
