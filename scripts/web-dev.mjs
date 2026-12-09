@@ -4,7 +4,7 @@
 // 安全標頭各條為什麼這樣設（標頭本身在 web/security-headers.json，JSON 不能寫註解）：
 //   default-src 'none'：沒列的一律不准，新加一種資源要明寫。
 //   script-src、style-src 'self'：只跑自家檔；不准行內程式與樣式，被塞進畫面的字就算長得像程式也不會跑。
-//   img-src 'self' data:：圖示與之後的截圖縮圖；data: 給瀏覽器自己產的小圖。
+//   img-src 'self' data:：目前只有自家的圖示檔；data: 現在沒用到，是照舊看板的教訓先留著（之前 CSP 沒寫 img-src，圖全被擋），之後要內嵌小圖時用得到，確定用不到可以拿掉。
 //   connect-src 'self'：只向自家後端拿資料與送按鈕。
 //   font-src 'none'：用系統字，不載字型檔（交付規格第 3 節）。
 //   base-uri、form-action、frame-ancestors 'none'：不准改相對網址的基準、不准表單送到別處、不准被別的網頁嵌進去。
