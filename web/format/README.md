@@ -82,8 +82,8 @@
 | `parent` | 子工作才有：誰開的 `{id, title}`，畫成麵包屑 | 物件 | 可 | 不會變 | 第 1 關開子工作那件補 |
 | `children` | 開過子工作的都有（指揮線一定有；一般工作走到開子工作那格後也有）：子工作 `{done, cancelled, total}`，做完幾件、取消幾件、共幾件；畫面寫「做完 done／共 total」 | 物件 | 可 | 跟著子工作 | 第 1 關開子工作那件補 |
 | `created_at` | 開工作的時間 | 時間 | 否 | 不會變 | 有 |
-| `place` | 去處，見下面「三個分類欄」 | 代號 | 否 | 會 | 第 1 關往下走那件補 |
-| `place_since` | 什麼時候換到這個去處 | 時間 | 否 | 會 | 第 1 關往下走那件補 |
+| `place` | 去處，見下面「三個分類欄」 | 代號 | 否 | 會 | 有 |
+| `place_since` | 什麼時候換到這個去處 | 時間 | 否 | 會 | 有 |
 | `state` | 本週的哪一組，見下面「三個分類欄」；不在本週是 null | 代號 | 可 | 看原因，見「版本號」 | 一部分有，見對照表 |
 | `you` | 等你的事，見下面「`you`」；沒在等你是 null | 物件 | 可 | 會 | `kind`、`blocks_ai`、`other` 一部分有，見對照表；`since`、`unreadable` 的 `detail` 有；`asks` 第 2 關叫 AI 那層補；`choose` 的選項與後果第 2 關叫 AI 那層補 |
 | `waits_for` | 在等什麼：`{jobs: [{id, title}], until}`，`jobs` 只列還沒結束的（做完、取消都算結束），`until` 是還沒到的排定時間或 null；`jobs` 都結束了、而且沒有還沒到的排定時間，就整個是 null（不給空的 `jobs` 加已經過了的時間）。等的那件被取消、這件因此開不了時怎麼顯示還沒定，之後補；補上之前照這條給 null | 物件 | 可 | 會 | 有 |
@@ -106,8 +106,6 @@
 
 | 欄位 | 先給什麼 |
 |---|---|
-| `place` | 對照表推得出的照推（`cancelled` 給 `dropped`），其餘給 `this_week` |
-| `place_since` | 這件的 `created_at` |
 | `changed_at` | 資料檔裡這件現在的更新時間 |
 | `grants` | 四個都給 null |
 | `ai` | `{running: null, last_output_at: null, doing: null}` |
@@ -384,6 +382,8 @@
 | 移出本週時正在跑、被停掉 | 在做，從被打斷那一格重做 |
 | 正在判斷下一格 | 在做 |
 
+這四列在 foreman 內部依序是：`pending`（送開始並往下走）、`waiting_you` 與 `waiting_children`（只記按過開始，狀態不動）、`halted`（從那一格重做，第幾次進這一格不變）、`ready`（往下走）。
+
 foreman 內部怎麼做，以控制程式那邊的定案為準；定案跟這張表不同時改這張表。
 
 ## 送出與回應
@@ -452,7 +452,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 
 ## foreman 的情況對到哪
 
-後端把 foreman 內部的狀態換成畫面的 `place`、`state`、`you`，照這張表。左欄是 foreman 內部的名字與條件（`Status` 七種、`Why` 五種、資料檔讀不回來的錯）。
+後端把 foreman 內部的狀態換成畫面的 `place`、`state`、`you`，照這張表。左欄是 foreman 內部的名字與條件（`Status` 八種、`Why` 五種、資料檔讀不回來的錯）。
 
 怎麼讀：
 
@@ -466,11 +466,11 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | foreman 內部 | place | state | you.kind | other | 擋 AI | 現在拿得出嗎 | 情境 |
 |---|---|---|---|---|---|---|---|
 | 讀不回來：`BadSnapshot`、`NoSuchSnapshot`、`BadState` | * | failed | unreadable | — | null | 有 | trouble |
-| `cancelled` | dropped | — | — | — | — | 第 1 關往下走那件補去處 | normal |
+| `cancelled` | dropped | — | — | — | — | 有 | normal |
 | 還沒有來源：合併後本機沒更新（不管狀態是不是做完） | this_week | needs_you | by_hand | — | 否 | 還沒排 | trouble |
 | `done`，週回顧收工後 | done | — | — | — | — | 每週規劃回顧那段 | review |
-| 不在本週（任何狀態） | * | — | — | — | — | 第 1 關往下走那件補 | normal |
-| 本週、這次進本週後沒按過開始（任何狀態） | this_week | not_started | — | — | — | 第 1 關往下走那件補 | normal |
+| 不在本週（任何狀態） | * | — | — | — | — | 有 | normal |
+| 本週、這次進本週後沒按過開始（任何狀態；做到一半被移出本週的 `halted` 一定在這列或上一列） | this_week | not_started | — | — | — | 有 | normal |
 | 任一種等你＋晚點提醒 | this_week | snoozed | * | * | * | 第 4 關網頁後端 | normal |
 | `running`＋這次執行有沒答的題（題目記的執行編號等於狀態裡現在的編號） | this_week | needs_you | choose | — | 是 | 有題目；選項第 2 關叫 AI 那層補 | normal |
 | `waiting_you`＋`gate`，關卡標核准計畫 | this_week | needs_you | approve_plan | — | 是 | 第 3 關關卡加種類 | normal |
@@ -487,8 +487,8 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `running`，做事的 AI 已經不在 | this_week | ai_gone | — | — | — | 第 1 關工人那件補 | trouble |
 | `ready`、`running`（AI 在） | this_week | working | — | — | — | 有 | normal |
 | `waiting_children` | this_week | working | — | — | — | 有 | normal |
-| `pending`，按過開始、還沒輪到（要等的還沒結束、時間還沒到，或已經可以走但還沒被推下一步） | this_week | waiting | — | — | — | 狀態有；要等去處補上才分得出跟還沒開始 | normal |
-| `done`，週回顧還沒收工 | this_week | finished | — | — | — | 狀態有；要等去處補上才分得出收工前後 | normal |
+| `pending`，按過開始、還沒輪到（要等的還沒結束、時間還沒到，或已經可以走但還沒被推下一步） | this_week | waiting | — | — | — | 有 | normal |
+| `done`，週回顧還沒收工 | this_week | finished | — | — | — | 有（收工前去處是本週，收工後才寫做完） | normal |
 | 還沒有來源：看回報 | this_week | needs_you | report | — | 否 | 還沒排 | normal |
 | 還沒有來源：要你親手做 | this_week | needs_you | by_hand | — | 否 | 還沒排 | normal |
 
@@ -496,7 +496,6 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 
 - `failed` 的 `detail.how`：`failed` 那列是 `not_passed`，`broken` 那列是 `not_finished`。
 - 讀不回來是「`state` 只在本週有值」的唯一例外，一律 `failed`；這時後端只給直接存在資料檔表上的欄位（編號、版本號、標題、專案、去處這類），要從工作狀態算的（`progress`、`waits_for`、`ai` 裡的值）給 null。做完、取消的工作不讀回步驟表（它們不會再等你、也不收任何回應），所以凍結的步驟表壞了或不見時照樣讀得出來；只有存的狀態本身壞了才讀不回來。
-- 沒有 `place` 之前（第 1 關往下走那件補上以前），`pending` 分不出「還沒開始」與「在等」。
 - 「還沒有來源」那三列是規格有、foreman 還沒有對應情況的；先在假資料裡有，畫面照畫。合併後本機沒更新那列放在 `done` 兩列前面：那件可能已經做完，放在後面會先被 `done` 那列對走。
 - 改版報告不是工作，不在這張表；見「一包首頁資料」的 `revisions`。
 - 「合併後本機沒更新」的工作，由偵測到這件事的程式另做一筆專用寫入把去處改回本週（帶版本號比對、版本號加一；做完的工作也改，不走一般的換去處，那條不收做完的工作），所以讀的時候存的去處就是本週，畫面上的去處跟存的不會兩樣。加偵測來源的改動要補一支測試守這條。

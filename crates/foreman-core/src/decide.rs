@@ -16,7 +16,11 @@
 //! - 退回、或你退回到一個開子工作的格子，會把同一份清單再開一次。要不要擋，等真的開子工作那一塊定。
 //! - 終點（做完、取消）不收任何事，取消一件已經取消的工作也是拒絕。
 //! - 已經被判成沒做完之後才到的「過」，一律拒絕（編號已經換了），不回頭補認。
+//! - 被停掉（移出本週）的那一格，按開始重做時跟「沒做完再試」一樣：`entry` 不變、只換編號。
+//!   被停掉時沒有編號，停下之前發的那個編號帶來的回報一律拒絕。
+//! - 這裡不知道去處：能不能往下走由呼叫的一方決定要不要送 `Start`／`Next`／`Halt`。
 
+use crate::place::Place;
 use crate::table::{Body, FactSource, Op, Step, Table, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -42,7 +46,7 @@ pub struct Job {
     pub last_run: u64,
 }
 
-/// 七種狀態。帶 `run` 的三種，回報與你的回答都要帶同一個編號才收。
+/// 八種狀態。帶 `run` 的三種，回報與你的回答都要帶同一個編號才收。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Status {
@@ -56,6 +60,8 @@ pub enum Status {
     WaitingYou { step: usize, run: u64, why: Why },
     /// 第 `step` 格開出去的子工作還沒全部結束。
     WaitingChildren { step: usize, run: u64 },
+    /// 第 `step` 格做到一半被停掉（移出本週）。沒有編號：舊的回報一律不收；按開始從這一格重做，進格次數不變。
+    Halted { step: usize },
     /// 終點：走完最後一格。
     Done,
     /// 終點：取消了。
@@ -100,7 +106,7 @@ pub struct Feedback {
 /// 發生的事。帶 `run` 的要跟現在的編號一樣才收。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// 開始走（由之後的控制程式送）。
+    /// 開始走；也用在被停掉的工作接著做（資料檔那層在〔開始〕時送）。
     Start,
     /// 判斷下一格（由之後的控制程式送）。
     Next,
@@ -141,6 +147,8 @@ pub enum Event {
         value: Value,
     },
     Cancel,
+    /// 停下在跑的那一格（資料檔那層在移出本週時送）。
+    Halt,
 }
 
 /// 接下來要做的事。動手的一方自己從表讀提示詞、時限，這裡不抄。
@@ -210,6 +218,17 @@ pub enum Note {
     },
     Finished,
     Cancelled,
+    /// 第 `step` 格做到一半被停掉，`run` 是被叫停的那個編號。
+    Halted {
+        step: usize,
+        run: u64,
+    },
+    /// 去處換了。資料檔那層記的，`decide` 不發。
+    Moved {
+        to: Place,
+    },
+    /// 按了〔開始〕。資料檔那層記的，`decide` 不發。
+    StartPressed,
 }
 
 /// 一格被跳過的原因。
@@ -271,7 +290,11 @@ impl Status {
             Status::Running { run, .. }
             | Status::WaitingYou { run, .. }
             | Status::WaitingChildren { run, .. } => Some(*run),
-            Status::Pending | Status::Ready { .. } | Status::Done | Status::Cancelled => None,
+            Status::Pending
+            | Status::Ready { .. }
+            | Status::Halted { .. }
+            | Status::Done
+            | Status::Cancelled => None,
         }
     }
 }
@@ -288,7 +311,7 @@ impl Event {
             | Event::Reject { run, .. }
             | Event::Retry { run }
             | Event::GiveFact { run, .. } => Some(*run),
-            Event::Start | Event::Next | Event::Cancel => None,
+            Event::Start | Event::Next | Event::Cancel | Event::Halt => None,
         }
     }
 }
@@ -443,6 +466,15 @@ impl<'a> Walk<'a> {
                 },
                 Event::GiveFact { fact, value, .. },
             ) => self.give_fact(step, &want, fact, value)?,
+            (S::Running { step, run }, Event::Halt) => {
+                self.effects.push(Effect::Stop { step, run });
+                self.notes.push(Note::Halted { step, run });
+                self.job.status = S::Halted { step };
+            }
+            (S::Halted { step }, Event::Start) => {
+                self.notes.push(Note::Started);
+                self.rerun(step)?;
+            }
             (status, Event::Cancel) => {
                 if let S::Running { step, run } | S::WaitingChildren { step, run } = status {
                     self.effects.push(Effect::Stop { step, run });
@@ -761,13 +793,20 @@ impl<'a> Walk<'a> {
     }
 
     fn retry_broken(&mut self, s: usize, reason: String) -> Result<(), Refusal> {
-        // 同一次進格再做一次：entry 不加、只換編號（鑰匙同一把，見檔頭）。
-        let Some(entry) = self.job.entries.get(&s).copied() else {
+        if !self.job.entries.contains_key(&s) {
             return Err(broken(format!("第 {s} 格沒進過，卻停在沒做完")));
-        };
-        let step = self.step(s)?;
+        }
         self.give_feedback(s, reason, false);
         self.notes.push(Note::Retried { step: s, to: s });
+        self.rerun(s)
+    }
+
+    /// 同一次進格再做一次：entry 不加、只換編號（鑰匙同一把，見檔頭）。沒做完再試、被停掉後開始共用。
+    fn rerun(&mut self, s: usize) -> Result<(), Refusal> {
+        let Some(entry) = self.job.entries.get(&s).copied() else {
+            return Err(broken(format!("第 {s} 格沒進過，卻要重做")));
+        };
+        let step = self.step(s)?;
         match &step.body {
             Body::Ai { .. } | Body::Program { .. } => {
                 let run = self.issue()?;
@@ -790,7 +829,7 @@ impl<'a> Walk<'a> {
                 };
                 self.open_children(s, entry, children)?;
             }
-            Body::Gate { .. } => return Err(broken(format!("第 {s} 格是關卡，不會沒做完"))),
+            Body::Gate { .. } => return Err(broken(format!("第 {s} 格是關卡，不會重做"))),
         }
         Ok(())
     }

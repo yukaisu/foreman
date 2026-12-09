@@ -84,6 +84,7 @@ names!(status_name, STATUS_NAMES, Status, {
     Status::Running { .. } => "在跑",
     Status::WaitingYou { .. } => "等你",
     Status::WaitingChildren { .. } => "等子工作",
+    Status::Halted { .. } => "被停掉",
     Status::Done => "做完",
     Status::Cancelled => "取消",
 });
@@ -338,6 +339,12 @@ fn cases(t: &Table) -> Vec<Case> {
 
     let j = send(t, &running(t, true), Event::Cancel);
     case("取消", j, vec![], None);
+
+    // 做到一半被移出本週：畫面上是還沒開始，不是等你；停下前那次執行問的題也不算。
+    let j = running(t, true);
+    let r = run(&j);
+    let j = send(t, &j, Event::Halt);
+    case("被停掉", j, vec![OpenQuestion { id: 4, run: r }], None);
 
     out
 }

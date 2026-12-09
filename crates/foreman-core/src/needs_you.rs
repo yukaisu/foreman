@@ -205,8 +205,10 @@ pub fn needs_you(table: &Table, job: &Job, open: &[OpenQuestion]) -> Option<YouN
             };
             (*step, *run, waiting)
         }
+        // 被停掉（做到一半被移出本週）在畫面上屬於「還沒開始」組，不是等你。
         Status::Pending
         | Status::Ready { .. }
+        | Status::Halted { .. }
         | Status::WaitingChildren { .. }
         | Status::Done
         | Status::Cancelled => return None,

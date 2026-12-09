@@ -6,9 +6,8 @@
 //! `YouKind::ALL` 的代號與順序要等於說明 `you.kind` 那張表扣掉只用來排位置的 `revision`。
 //!
 //! 邊界：工作用 `decide` 照一份假表真的走出來，不經資料檔；`you` 只組函式負責的三格。
-//! 保護不到：讀不回來那一列（由讀資料檔那層產生，`store_read_each.rs` 驗）；去處、`state` 兩格
-//! （函式不看去處，組畫面那層的事）。之後去處那個改動把 `cancelled`、不在本週、本週沒按過開始改成「有」時，
-//! 那幾列加進 `NOT_MINE`（理由：看的是去處，函式不看去處）。
+//! 保護不到：讀不回來那一列（由讀資料檔那層產生，`store_read_each.rs` 驗）；看去處的那幾列與
+//! 去處、`state` 兩格（函式不看去處，組畫面那層的事），都列在 `NOT_MINE`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod web_common;
@@ -21,10 +20,18 @@ use std::collections::BTreeMap;
 use web_common::{blocks_matches, cell_matches, doc, mapping_rows, table};
 
 /// 對照表寫「有」、但不歸這支函式管的列，各附理由。
-const NOT_MINE: [(&str, &str); 1] = [(
-    "讀不回來：`BadSnapshot`、`NoSuchSnapshot`、`BadState`",
-    "由讀資料檔那層產生（函式拿不到讀不回來的工作），store_read_each.rs 驗",
-)];
+const NOT_MINE: [(&str, &str); 4] = [
+    (
+        "讀不回來：`BadSnapshot`、`NoSuchSnapshot`、`BadState`",
+        "由讀資料檔那層產生（函式拿不到讀不回來的工作），store_read_each.rs 驗",
+    ),
+    ("`cancelled`", "看的是去處，函式不看去處"),
+    ("不在本週（任何狀態）", "看的是去處，函式不看去處"),
+    (
+        "本週、這次進本週後沒按過開始（任何狀態；做到一半被移出本週的 `halted` 一定在這列或上一列）",
+        "看的是去處與按過開始沒，函式不看這兩樣",
+    ),
+];
 
 /// 寫計畫（交子工作清單）→ 有 flag 才算 m → 要 m 大於 0 才做 → 關卡 → 開子工作 → 收尾。
 const TABLE: &str = r#"format = 1
@@ -140,6 +147,16 @@ fn made(t: &Table) -> Vec<(&'static str, Vec<Made>)> {
     )
     .unwrap()
     .job;
+    let pending = new_job(t, BTreeMap::from([("flag".to_string(), Value::Bool(true))])).unwrap();
+    let done = {
+        let j = waiting_children(t);
+        let e = Event::ChildrenDone {
+            run: run(&j),
+            cancelled: 0,
+        };
+        send(t, &j, e)
+    };
+    assert_eq!(done.status, Status::Done, "示範表開完子工作就該做完");
     let missing = {
         let j = running(t, false);
         send(t, &j, passed(run(&j), &[], true))
@@ -188,6 +205,11 @@ fn made(t: &Table) -> Vec<(&'static str, Vec<Made>)> {
             vec![(ready, none()), (running(t, true), none())],
         ),
         ("`waiting_children`", vec![(waiting_children(t), none())]),
+        (
+            "`pending`，按過開始、還沒輪到（要等的還沒結束、時間還沒到，或已經可以走但還沒被推下一步）",
+            vec![(pending, none())],
+        ),
+        ("`done`，週回顧還沒收工", vec![(done, none())]),
     ]
 }
 

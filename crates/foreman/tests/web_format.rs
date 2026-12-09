@@ -5,7 +5,7 @@
 //! 對照表每一列在它寫的情境檔裡至少有一件對得上、`act-replies` 每種回應都有、
 //! 等你類別表的代號與順序跟測試裡抄的規格順序一樣、假資料每件工作／每包／每份改版報告的
 //! 第一層欄位名剛好是說明表列的那些、假資料裡有核准後等你按開始、被併走、有併進來、
-//! 合併後本機沒更新這幾種工作，也有至少一份改版報告。
+//! 合併後本機沒更新這幾種工作，也有至少一份改版報告；foreman 的六個去處代號跟說明列的一樣。
 //! 保護不到：每個欄位的型別與連帶規則、`you.detail` 這類巢狀物件裡的鍵（這裡只比第一層的鍵集合；
 //! 這些由 `web_fixtures_shape.rs` 查）；
 //! 等你類別的順序是跟這裡手抄的常數比，規格正本在 repo 外、改了不會自動紅；
@@ -18,6 +18,7 @@
 
 use foreman::store::StoreError;
 use foreman_core::decide::{Refusal, Status, Why};
+use foreman_core::place::Place;
 use foreman_core::snapshot::ThawError;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -25,7 +26,7 @@ use std::path::PathBuf;
 
 mod web_common;
 
-use web_common::{SCENARIOS, doc, fixture, mapping_rows, row_matches, section};
+use web_common::{SCENARIOS, codes_after, doc, fixture, mapping_rows, row_matches, section};
 
 fn table_rows() -> Vec<Vec<String>> {
     mapping_rows(&doc())
@@ -43,6 +44,7 @@ fn every_status() -> Vec<Status> {
             why: Why::Gate,
         },
         Status::WaitingChildren { step: 0, run: 1 },
+        Status::Halted { step: 0 },
         Status::Done,
         Status::Cancelled,
     ];
@@ -56,9 +58,10 @@ fn every_status() -> Vec<Status> {
             Status::WaitingChildren { .. } => 4,
             Status::Done => 5,
             Status::Cancelled => 6,
+            Status::Halted { .. } => 7,
         })
         .collect();
-    assert_eq!(seen.len(), 7, "每種狀態要各一件");
+    assert_eq!(seen.len(), 8, "每種狀態要各一件");
     all
 }
 
@@ -504,4 +507,25 @@ fn fixtures_show_every_new_row() {
             .any(|j| j["you"]["kind"] == "by_hand" && !j["you"]["detail"]["local_update"].is_null()),
         "trouble.json 要有一件合併後本機沒更新的工作（要你親手做、detail.local_update 有值）"
     );
+}
+
+/// foreman 的去處代號（`Place`）跟說明「`place` 去處」那行列的一樣：多一個少一個、拼錯都紅。
+/// 資料檔 CHECK 那一份由 `store_place.rs` 比。
+#[test]
+fn place_codes_match_the_doc() {
+    let listed: BTreeSet<String> = codes_after(&doc(), "**`place` 去處**（每件都有）：")
+        .into_iter()
+        .collect();
+    let ours: BTreeSet<String> = Place::ALL.iter().map(|p| p.as_str().to_string()).collect();
+    assert_eq!(listed.len(), 6, "說明那行應該列六個去處：{listed:?}");
+    assert_eq!(ours, listed, "foreman 的去處代號跟說明列的不一樣");
+    for p in Place::ALL {
+        assert_eq!(Place::parse(p.as_str()), Some(p), "{p:?} 讀不回來");
+        let json = serde_json::to_value(p).unwrap();
+        assert_eq!(
+            json,
+            Value::String(p.as_str().to_string()),
+            "存成 JSON 的寫法跟代號不一樣"
+        );
+    }
 }
