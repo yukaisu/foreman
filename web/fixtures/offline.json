@@ -15,6 +15,9 @@
     "last_seen_all_at": 1796731200000,
     "buttons": {"B01": {"can": true}, "B08": {"can": true}},
     "revisions": [],
+    "web_version": "w-20261209-01",
+    "upgrade_raw": null,
+    "health": [],
     "jobs": [
       {
         "id": 412, "version": 7, "changed_at": 1796770800000,

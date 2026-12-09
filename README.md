@@ -9,6 +9,7 @@
 | 加一個外部套件 | 加外部套件 |
 | 替資料檔加欄位或加表 | 資料檔 |
 | 看控制程式現在幾行 | 控制程式行數 |
+| 在本機打開新首頁、檢查畫面 | 新首頁 |
 | 看畫面跟後端之間的資料長什麼樣 | `web/format/README.md`（另一份檔） |
 
 程式分兩個 crate：`crates/foreman-core` 只看輸入算答案（不碰檔案、時鐘、資料庫），`crates/foreman` 是執行檔。
@@ -99,3 +100,32 @@ bash scripts/control-lines.sh
 ```
 
 印出一行 `控制程式行數：` 加數字，算的是兩個 crate 的 `src/`，不含測試。
+
+## 新首頁
+
+新首頁的畫面在 `web/`，現在讀 `web/fixtures/` 的假資料。需要 Node 22.7 以上（`node --version` 看）。
+
+打開：
+
+```
+node scripts/web-dev.mjs
+```
+
+應該看到第一行 `新首頁：http://127.0.0.1:7340/`，第二行列出情境名。瀏覽器開那個網址是平常那份；網址後面加 `?f=offline` 這類換一份，每份演什麼見 `web/format/README.md`「假資料」那節。7340 被佔用時加 `--port 7341`。
+
+跑測試（不用瀏覽器，CI 也跑這行）：
+
+```
+node --test web/tests/*.test.mjs
+```
+
+最後幾行應該是 `ℹ fail 0`。
+
+在真瀏覽器檢查每份假資料的寬螢幕與手機寬度（要 playwright 與它的 chromium；沒裝時這支會印裝法並結束）：
+
+```
+node scripts/web-check.mjs
+node scripts/web-check.mjs --self-test
+```
+
+第一個指令印的最後一行應該每一項都是 0，截圖在 `target/web-shots/`；第二個指令應該印一行「自我檢查：」開頭，前三類各至少 1 處、合格那段 0 處。任一項不是 0 時，上面會逐條列出是哪份、哪個寬度、哪一段字。
