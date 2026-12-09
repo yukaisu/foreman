@@ -1,0 +1,242 @@
+//! 叫這台機器管背景程式的系統服務（使用者層 systemd，不用管理員權限）起工人、收工人、列出活著的工人。
+//!
+//! 什麼時候起、什麼時候收不在這裡決定，這裡只有四個動作：起、收、強制砍、列出活著的。
+//! 呼叫的一方每秒巡一輪，所以每個動作都送出就回來、不等它真的停，也都不重試（下一輪再叫）。
+//!
+//! 判斷的方向一律是「寧可當成還活著」：問不到系統回錯誤、不回空名單；列表裡不認得的狀態算活著；
+//! 呼叫的一方收到錯誤會當成可能還活著、不起新的，只會停著等，不會同一件工作多起一個 AI。
+//!
+//! 系統回失敗時不讀它的錯誤訊息文字（換語言、換版本會變），改成再列一次那個名字來判斷。
+//!
+//! 系統指令不另設時限：使用者層 systemd 卡住時，一次呼叫最多等 systemd 內建的逾時（約 25 秒）；
+//! 起、收、強制砍失敗後還會再列一次，所以一個動作最多約兩次逾時。
+
+use std::ffi::OsString;
+use std::fmt;
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
+
+/// 客氣地請工人結束後，等多久系統自己強制砍。10 秒：工人自己不處理訊號、馬上死；AI 收到後要收尾
+/// （寫完正在寫的檔），給它幾秒；再長，卡住的工人佔位更久。
+/// 呼叫的一方「請收之後多久還活著就停下」的期限要比它大。
+/// 起服務時的 `TimeoutStopSec` 從這裡算（改小或拿掉的話，tests/worker_service.rs 參數那列與
+/// tests/worker_systemd.rs「不理客氣結束」那列會紅）。
+pub const STOP_GRACE: Duration = Duration::from_secs(10);
+
+/// 起工人的指令與要帶的環境。
+///
+/// 系統起的服務**拿不到**呼叫者的環境：它的環境是使用者層 systemd 的那一份（`PATH` 通常沒有
+/// `~/.cargo/bin`、工作資料夾是家目錄），只多 `env` 列的那幾個。所以 `argv` 的程式與執行資料夾都要給絕對路徑，
+/// 工人要的環境變數放 `env`。
+#[derive(Debug, Clone, Default)]
+pub struct WorkerCommand {
+    pub argv: Vec<OsString>,
+    pub env: Vec<(OsString, OsString)>,
+}
+
+/// 起的結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Started {
+    Started,
+    /// 同名的已經在跑，這次沒有起第二個。
+    AlreadyThere,
+}
+
+/// 系統問不到、或回了判斷不了的失敗。帶給人看的說明。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceError(pub String);
+
+impl fmt::Display for ServiceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ServiceError {}
+
+/// 起、收、強制砍、列出活著的。正式的是 `Systemd`；測試可以換成自己的假實作。
+pub trait Services {
+    /// 起一個名字是 `unit` 的工人。同名的還活著時不起第二個，回 `AlreadyThere`。
+    fn start(&self, unit: &str, cmd: &WorkerCommand) -> Result<Started, ServiceError>;
+    /// 送出「請結束」就回來，不等它真的停。成功＝系統收下了要求，或它本來就不在。
+    /// 系統先客氣地請它結束，`STOP_GRACE` 後還在就自己強制砍。停了沒要之後再列一次。
+    fn stop(&self, unit: &str) -> Result<(), ServiceError>;
+    /// 對整組送 SIGKILL，同樣不等。成功＝系統收下了，或它本來就不在。
+    fn kill(&self, unit: &str) -> Result<(), ServiceError>;
+    /// 開頭是 `prefix` 的、還活著的名字（含 `.service`），排好序。問不到回錯誤，不回空名單。
+    fn alive(&self, prefix: &str) -> Result<Vec<String>, ServiceError>;
+}
+
+/// 用 `systemctl --user`、`systemd-run --user` 的正式實作。
+#[derive(Debug, Clone)]
+pub struct Systemd {
+    systemctl: OsString,
+    systemd_run: OsString,
+}
+
+impl Default for Systemd {
+    fn default() -> Self {
+        Systemd::with_programs("systemctl", "systemd-run")
+    }
+}
+
+impl Systemd {
+    /// 指定兩個系統指令的位置（測試換成假扮的小腳本用）。
+    pub fn with_programs(systemctl: impl Into<OsString>, systemd_run: impl Into<OsString>) -> Self {
+        Systemd {
+            systemctl: systemctl.into(),
+            systemd_run: systemd_run.into(),
+        }
+    }
+
+    /// 收或強制砍失敗之後：再列一次，已經不在就算成功。
+    fn gone_or_error(&self, unit: &str, what: &str, failed: String) -> Result<(), ServiceError> {
+        // 還在、或問不到都回錯誤（拿掉這一段改成直接回成功，tests/worker_service.rs 收與砍「還在」那兩列會紅）。
+        match self.alive(unit) {
+            Ok(names) if !names.iter().any(|n| n == unit) => Ok(()),
+            Ok(_) => Err(ServiceError(format!(
+                "{what} {unit} 失敗，它還在：{failed}"
+            ))),
+            Err(e) => Err(ServiceError(format!(
+                "{what} {unit} 失敗：{failed}；再問一次也問不到：{e}"
+            ))),
+        }
+    }
+}
+
+impl Services for Systemd {
+    fn start(&self, unit: &str, cmd: &WorkerCommand) -> Result<Started, ServiceError> {
+        let mut args: Vec<OsString> = vec![
+            "--user".into(),
+            format!("--unit={unit}").into(),
+            // 結束（含失敗）就清掉，不留成 failed 佔著名字，同名下一次起得來。
+            "--collect".into(),
+            "--quiet".into(),
+            "-p".into(),
+            format!("TimeoutStopSec={}", STOP_GRACE.as_secs()).into(),
+            // 預設值，寫出來是因為「主程序一死，系統把同一個服務裡剩下的程序（AI 和它開的背景程式）一起收掉」靠它
+            // （換成 process 的話 tests/worker_systemd.rs 背景程式那列會紅）。
+            // 工人執行檔不存在時 systemd-run 起之前自己會查、回失敗（systemd 255 實測），這裡回錯誤、不會回起好了。
+            "-p".into(),
+            "KillMode=control-group".into(),
+        ];
+        for (name, value) in &cmd.env {
+            let mut pair = name.clone();
+            pair.push("=");
+            pair.push(value);
+            args.push("-E".into());
+            args.push(pair);
+        }
+        args.push("--".into());
+        args.extend(cmd.argv.iter().cloned());
+        let failed = match call(&self.systemd_run, &args) {
+            Ok(out) if out.status.success() => return Ok(Started::Started),
+            Ok(out) => describe(&out),
+            Err(e) => e.0,
+        };
+        // 起不來時看同名的是不是還活著（拿掉這段改成直接回錯誤，tests/worker_service.rs 起「同名在」那列會紅）。
+        match self.alive(unit) {
+            Ok(names) if names.iter().any(|n| n == unit) => Ok(Started::AlreadyThere),
+            Ok(_) => Err(ServiceError(format!("起 {unit} 失敗：{failed}"))),
+            Err(e) => Err(ServiceError(format!(
+                "起 {unit} 失敗：{failed}；再問一次也問不到：{e}"
+            ))),
+        }
+    }
+
+    fn stop(&self, unit: &str) -> Result<(), ServiceError> {
+        let args: [OsString; 4] = [
+            "--user".into(),
+            "stop".into(),
+            "--no-block".into(),
+            unit.into(),
+        ];
+        match call(&self.systemctl, &args) {
+            Ok(out) if out.status.success() => Ok(()),
+            Ok(out) => self.gone_or_error(unit, "收", describe(&out)),
+            Err(e) => self.gone_or_error(unit, "收", e.0),
+        }
+    }
+
+    fn kill(&self, unit: &str) -> Result<(), ServiceError> {
+        let args: [OsString; 4] = [
+            "--user".into(),
+            "kill".into(),
+            "--signal=SIGKILL".into(),
+            unit.into(),
+        ];
+        match call(&self.systemctl, &args) {
+            Ok(out) if out.status.success() => Ok(()),
+            Ok(out) => self.gone_or_error(unit, "強制砍", describe(&out)),
+            Err(e) => self.gone_or_error(unit, "強制砍", e.0),
+        }
+    }
+
+    fn alive(&self, prefix: &str) -> Result<Vec<String>, ServiceError> {
+        let args: [OsString; 8] = [
+            "--user".into(),
+            "list-units".into(),
+            "--type=service".into(),
+            "--all".into(),
+            "--no-legend".into(),
+            "--plain".into(),
+            "--no-pager".into(),
+            format!("{prefix}*").into(),
+        ];
+        // 叫不起來或回非 0 都回錯誤，不當成沒有活著的（改成回空名單的話 tests/worker_service.rs 列表回 1 那列會紅）。
+        let out = call(&self.systemctl, &args)?;
+        if !out.status.success() {
+            return Err(ServiceError(format!("列不出工人：{}", describe(&out))));
+        }
+        let listing = String::from_utf8_lossy(&out.stdout);
+        let mut names = parse_alive(&listing)
+            .map_err(|why| ServiceError(format!("列出來的格式認不得：{why}")))?;
+        names.retain(|n| n.starts_with(prefix));
+        names.sort();
+        Ok(names)
+    }
+}
+
+/// 讀 `systemctl list-units --no-legend --plain` 的輸出，回還活著的名字。
+///
+/// 每行只看第 1 欄（名字）與第 3 欄（ACTIVE），不靠總欄數：正在收的那行中間會多一欄。
+/// 第 3 欄是 `inactive`、`failed` 不算；其他（`active`、`activating`、`deactivating`、`reloading`，
+/// 以及不認得的新狀態）都算活著（`deactivating` 改成不算的話 tests/worker_name.rs 解析那列會紅）。
+/// 有一行不到 3 欄代表輸出格式變了，整個回錯誤；空的回空名單。
+pub fn parse_alive(listing: &str) -> Result<Vec<String>, String> {
+    let mut names = Vec::new();
+    for (i, line) in listing.lines().enumerate() {
+        // 終端機模式會在行首印圓點（`●`）或 `*`，--plain 不印；兩種都先去掉。
+        let line = line.trim().trim_start_matches(['●', '*']).trim();
+        if line.is_empty() {
+            continue;
+        }
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        let (Some(name), Some(active)) = (cols.first(), cols.get(2)) else {
+            return Err(format!("第 {} 行不到 3 欄：{line}", i + 1));
+        };
+        if !matches!(*active, "inactive" | "failed") {
+            names.push((*name).to_string());
+        }
+    }
+    Ok(names)
+}
+
+/// 叫一個系統指令、收它的輸出。叫不起來回錯誤。
+fn call(program: &OsString, args: &[OsString]) -> Result<Output, ServiceError> {
+    Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| ServiceError(format!("叫不起 {}：{e}", program.to_string_lossy())))
+}
+
+/// 失敗的系統指令：結束碼與錯誤輸出前 200 字。
+fn describe(out: &Output) -> String {
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let head: String = stderr.trim().chars().take(200).collect();
+    match out.status.code() {
+        Some(code) => format!("結束碼 {code}：{head}"),
+        None => format!("被訊號砍掉：{head}"),
+    }
+}

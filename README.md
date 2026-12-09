@@ -9,7 +9,7 @@
 | 開一件工作、叫它開始、看它停在哪 | 用指令操作工作 |
 | 加一個外部套件 | 加外部套件 |
 | 替資料檔加欄位或加表 | 資料檔 |
-| 手動跑一次工人、看假 AI 會演什麼 | 工人 |
+| 手動跑一次工人、看假 AI 會演什麼、列出或收掉系統裡的工人 | 工人 |
 | 看控制程式現在幾行 | 控制程式行數 |
 | 看控制程式怎麼領要做的事、被砍掉怎麼接著走 | 巡查 |
 | 在本機打開新首頁、檢查畫面 | 新首頁 |
@@ -255,6 +255,52 @@ cat "$RUN/result.json"
 應該印 `{"format":1,"run":2,"outcome":{"kind":"failed","reason":"少了測試"}}`。同一個資料夾再跑一次 `"$FOREMAN" worker "$RUN"`，會印「結果本來就在、沒叫 AI」、結束碼 0，結果檔不變。
 
 假 AI 照題目裡 `fake:` 開頭的行演（做多久、印不印維持連線、交什麼結果、結束碼幾號）。指令表只寫在 `crates/foreman/src/worker/fake_ai.rs` 的檔頭，要演別的情況就改 `prompt`：一行一個指令，例如要它交「過」但結束碼是 1，`prompt` 寫 `"fake: result passed\nfake: exit 1"`。
+
+### 系統裡的工人
+
+控制程式起工人時不自己當它的父程序，而是請這台機器管背景程式的系統服務（使用者層 systemd，不用管理員權限）起：控制程式重啟時工人不受影響，收工人時系統把工人、AI 和 AI 自己開的背景程式整組收掉。程式在 `crates/foreman/src/worker/service.rs`，名字怎麼組在同一個資料夾的 `name.rs`。
+
+控制程式起的工人名字長這樣：`foreman-3f9a01c2-j7-r2.service`。`j7-r2` 是工作 7、執行編號 2；`3f9a01c2` 是從放執行資料夾的上層資料夾位置算出來的 8 個字，一份資料檔一個，同一台機器上兩份資料檔同時跑也不撞名。
+
+接著上面那段，手動用系統起一個工人看看。上面那個資料夾已經有結果、工人會直接結束，所以另開一個，題目讓假 AI 做 60 秒：
+
+```
+RUN2="$(mktemp -d)/j7-r3"
+mkdir -p "$RUN2"
+cat > "$RUN2/order.json" <<JSON
+{"format":1,"job":7,"run":3,"step":1,"step_name":"審查","entry":1,
+ "prompt":"請審查\nfake: work 60000",
+ "feedback":[],"model":null,"conversation":null,"beat_every_ms":1000,
+ "ai":{"argv":["$FOREMAN","fake-ai"]}}
+JSON
+systemd-run --user --unit=foreman-demo-j7-r3.service --collect "$FOREMAN" worker "$RUN2"
+```
+
+應該看到 `Running as unit: foreman-demo-j7-r3.service; invocation ID: …`。系統起的程式拿不到你終端機的環境，所以工人與資料夾都用完整路徑（`$FOREMAN`、`$RUN2` 在這裡就是）。名字只要 `foreman-` 開頭下面的列表就列得到；控制程式起的才是帶 8 個字的那種格式。
+
+列出現在活著的工人：
+
+```
+systemctl --user list-units 'foreman-*' --all --no-legend --plain
+```
+
+應該看到一行 `foreman-demo-j7-r3.service loaded active running …/foreman worker …/j7-r3`。沒有任何工人在跑時什麼都不印。
+
+收掉它：
+
+```
+systemctl --user stop foreman-demo-j7-r3.service
+```
+
+不印東西、結束碼 0；再列一次是空的。系統先客氣地請它結束，約 10 秒還不走就自己強制砍（秒數在 `service.rs` 的 `STOP_GRACE`），等的這段期間列出來第 3 欄是 `deactivating`，仍算活著。
+
+看工人印了什麼：
+
+```
+journalctl --user -u foreman-demo-j7-r3.service --no-pager
+```
+
+被收掉的工人只看得到 `Started`、`Stopping`、`Stopped` 三行（同一個名字之前起過的也會一起列在前面）；自己做完結束的工人，這裡會多一行跟上面手動跑時一樣的 `工人結束：工作 7、…` 摘要。
 
 ## 巡查
 
