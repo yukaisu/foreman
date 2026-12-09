@@ -3,6 +3,9 @@
 //! - 叫 AI 做某一格、叫停：交給 `Hand`（做工人的那一塊）；它回「做完了」才標做完，「還不行」留著下一輪再交。
 //! - 叫程式做某一格：巡查自己做（`program.rs`），先查外面做過沒才做，再把結果送給資料檔。
 //! - 開子工作：還不領，留著（開子工作的那一塊做）。
+//! - 領完、`hand.tick` 之後再做兩件：按過開始、在等開始的工作，照 `foreman_core::start::gate` 送開始或
+//!   「要等的被取消」（`push_starts`）；寫了時限的格子做太久送沒做完（`check_timeouts`）。
+//!   放在 `hand.tick` 後面：同一輪工人剛交回的結果先收，不會先被判逾時。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 領之前比執行編號：表裡的列是「當時算出來該做的」，工作之後被取消、換了執行編號，舊的那列還在。
@@ -11,6 +14,11 @@
 //!   （送了也會被拒，每秒失敗一次），交給「要不要你出手」顯示成讀不出來。
 //! - 不另外判 `place::may_go`：能領到的「叫 AI／程式做某一格」都對得上現在的執行編號，在跑的工作
 //!   資料檔保證在本週、按過開始（觸發器擋）；移出本週會換掉執行編號，比編號那一步就擋掉。
+//!   開始的候選由資料檔查詢只挑本週、按過開始的；寫入那邊用自己的時鐘再驗一次，被拒不算錯、下一輪再看。
+//! - 時限的起點：AI 格子從交給工人那筆標做完的時間算（還在排隊不算），程式格子從開始做那一刻算，都在資料檔。
+//!   巡查隔了 30 秒以上才回來（剛起來、機器睡眠）的那一輪起，起點最早算到回來那一刻（`back_at`）：
+//!   寧可晚判，不把停著的時間算成做太久；代價是卡住的 AI 在重開後多給一次時限。
+//!   程式格子在巡查裡當場做，能被判逾時的只有對外動作一直出錯、每輪重試的；動作本身卡死會卡住整輪，判不到。
 //! - 這一輪自己寫進去的新要做的事，下一輪才領（清單在開頭列一次）。
 //! - 重試不設上限：資料檔的 Db／Io 錯、外面出錯留著下一輪再來，重試只是再讀一次檔，不會做出東西；
 //!   一直失敗會一直出現在 `Report.errors`。只有寫入的執行緒已經結束（`Closed`）時整輪停下、回 `Err`。
@@ -21,10 +29,15 @@ pub mod program;
 use crate::store::read::Reader;
 use crate::store::writer::Handle;
 use crate::store::{Act, Actor, Applied, EffectId, EffectRow, JobId, Millis, Read, StoreError};
-use foreman_core::decide::{Effect, Refusal, Status};
+use foreman_core::decide::{Effect, Event, Refusal, Status};
+use foreman_core::start::{Gate, gate};
 use foreman_core::table::Body;
 use outside::Outside;
 use std::collections::BTreeSet;
+
+/// 這一輪距離上一輪超過這麼久，算巡查自己停過（剛起來、機器睡眠）：時限的起點最早算到這一輪。
+/// 巡查正常每秒一輪；跟工人那一塊判「控制程式停很久才回來」用同一個門檻。
+pub const BACK_GAP: Millis = 30_000;
 
 /// 資料檔的寫入（正式是 `store::writer::Handle`；測試包一層，讓它在某一刻「死掉」）。
 pub trait Store {
@@ -45,6 +58,8 @@ impl Store for Handle {
 pub trait Hand {
     /// 叫 AI 做第 `step` 格。同一個執行編號可能交好幾次（回 `NotYet` 之後；回 `Done` 後還沒標做完就被砍），
     /// 交第二次不能起第二個。
+    /// 回 `Done` 表示工人真的起了（或結果已經在）：時限從這筆標做完那一刻算。還在排隊、暫停派工要回 `NotYet`，
+    /// 不然排隊的時間會算進時限。回 `Done` 後還沒標做完就被砍，重開後再交一次才標，起點晚一點，照算。
     fn start(&mut self, now: Millis, job: JobId, step: usize, run: u64, entry: u32) -> Dispatch;
     /// 叫停帶這個編號的。會收到從沒交給它起過的編號（程式格子沒做完、取消時一律發叫停）：沒起過就回 `Done`。
     fn stop(&mut self, now: Millis, job: JobId, run: u64) -> Dispatch;
@@ -89,6 +104,12 @@ pub struct Report {
     pub unreadable: Vec<JobId>,
     /// 這一輪遇到的錯，一筆一句。
     pub errors: Vec<String>,
+    /// 送了開始、真的開始走的工作。
+    pub started: Vec<JobId>,
+    /// 要等的被取消、停下等你的工作。
+    pub held: Vec<JobId>,
+    /// 做超過時限、判成沒做完的（工作, 執行編號）。
+    pub timed_out: Vec<(JobId, u64)>,
 }
 
 /// 一筆處理完的去向。
@@ -110,6 +131,10 @@ pub struct Engine<S: Store, H: Hand, O: Outside> {
     hand: H,
     outside: O,
     parked: BTreeSet<EffectId>,
+    /// 上一輪的時間；剛起來是 `None`。
+    last_tick: Option<Millis>,
+    /// 最近一次「隔很久才回來」的那一輪的時間：時限的起點最早算到這裡。
+    back_at: Millis,
 }
 
 impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
@@ -120,6 +145,8 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             hand,
             outside,
             parked: BTreeSet::new(),
+            last_tick: None,
+            back_at: Millis::MIN,
         }
     }
 
@@ -131,6 +158,13 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
     /// 一輪巡查。時間由叫它的一方傳（測試傳固定的）。只有寫入的執行緒已經結束（`Closed`）回 `Err`。
     pub fn tick(&mut self, now: Millis) -> Result<Report, StoreError> {
         let mut report = Report::default();
+        if self
+            .last_tick
+            .is_none_or(|last| now.saturating_sub(last) > BACK_GAP)
+        {
+            self.back_at = now;
+        }
+        self.last_tick = Some(now);
         let rows = match self.reader.open_effects() {
             Ok(rows) => rows,
             Err(e) => {
@@ -179,7 +213,137 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             }
         }
         self.hand.tick(now);
+        // 工人剛交回的先收，再判開始與逾時。
+        self.push_starts(now, &mut report)?;
+        self.check_timeouts(now, &mut report)?;
         Ok(report)
+    }
+
+    /// 按過開始、在等開始的每件問 `gate`：可以就送開始，要等的被取消就送停下，其餘跳過。
+    /// 寫入那邊再驗一次；被拒不算錯（條件剛好變了），下一輪再看。
+    fn push_starts(&mut self, now: Millis, report: &mut Report) -> Result<(), StoreError> {
+        let candidates = match self.reader.start_candidates() {
+            Ok(c) => c,
+            Err(e) => {
+                report.errors.push(format!("列不出等開始的工作：{e}"));
+                return Ok(());
+            }
+        };
+        for c in candidates {
+            let event = match gate(&c.waits, c.not_before, now) {
+                Gate::Go => Event::Start,
+                Gate::Cancelled { count } => Event::AfterCancelled { count },
+                Gate::Wait => continue,
+            };
+            let start = event == Event::Start;
+            let act = Act {
+                job: c.job,
+                event,
+                actor: Actor::Program,
+            };
+            match self.store.apply(act) {
+                Ok(_) if start => report.started.push(c.job),
+                Ok(_) => report.held.push(c.job),
+                Err(e) => self.note_refusal(c.job, e, report)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// 還沒結束的每次執行：在跑、那一格寫了時限、從起點算已經滿了，就送沒做完。
+    fn check_timeouts(&mut self, now: Millis, report: &mut Report) -> Result<(), StoreError> {
+        let runs = match self.reader.open_runs() {
+            Ok(r) => r,
+            Err(e) => {
+                report.errors.push(format!("列不出在跑的執行：{e}"));
+                return Ok(());
+            }
+        };
+        if runs.is_empty() {
+            return Ok(());
+        }
+        let handed = match self.reader.handed_times() {
+            Ok(h) => h,
+            Err(e) => {
+                report.errors.push(format!("查不到交給工人的時間：{e}"));
+                return Ok(());
+            }
+        };
+        for r in runs {
+            let readable = match self.reader.job(r.job) {
+                Ok(Some(Read::Ok(x))) => x,
+                // 讀不回來、不見了的跳過（領要做的事那段已經記了）。
+                Ok(_) => continue,
+                Err(e) => {
+                    report.errors.push(format!("工作 {}：{e}", r.job));
+                    continue;
+                }
+            };
+            if readable.row.job.status
+                != (Status::Running {
+                    step: r.step,
+                    run: r.run,
+                })
+            {
+                continue;
+            }
+            let body = readable.table.as_ref().and_then(|t| t.steps.get(r.step));
+            let (limit, since) = match body.map(|s| &s.body) {
+                Some(Body::Ai {
+                    timeout_min: Some(m),
+                    ..
+                }) => match handed.get(&(r.job, r.run)) {
+                    Some(at) => (*m, *at),
+                    // 還沒交給工人：排隊的時間不算。
+                    None => continue,
+                },
+                Some(Body::Program {
+                    timeout_min: Some(m),
+                    ..
+                }) => (*m, r.started_at),
+                _ => continue,
+            };
+            let since = since.max(self.back_at);
+            if now.saturating_sub(since) < i64::from(limit).saturating_mul(60_000) {
+                continue;
+            }
+            let act = Act {
+                job: r.job,
+                event: Event::Broken {
+                    run: r.run,
+                    reason: format!("做超過時限 {limit} 分鐘"),
+                },
+                actor: Actor::Program,
+            };
+            match self.store.apply(act) {
+                Ok(_) => report.timed_out.push((r.job, r.run)),
+                Err(e) => self.note_refusal(r.job, e, report)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// 巡查自己送的開始、停下、逾時被拒：照表不收（條件剛好變了、剛好交回了）不算錯；
+    /// 讀不回來的記一筆；`Closed` 整輪停；其他記成錯，下一輪再看。
+    fn note_refusal(
+        &mut self,
+        job: JobId,
+        e: StoreError,
+        report: &mut Report,
+    ) -> Result<(), StoreError> {
+        match e {
+            StoreError::Closed => return Err(StoreError::Closed),
+            StoreError::Refused(_) => {}
+            StoreError::BadState { .. }
+            | StoreError::BadSnapshot(_)
+            | StoreError::NoSuchSnapshot(_) => {
+                if !report.unreadable.contains(&job) {
+                    report.unreadable.push(job);
+                }
+            }
+            other => report.errors.push(format!("工作 {job}：{other}")),
+        }
+        Ok(())
     }
 
     /// 處理一筆，回它的去向。外層的 `Err` 只有讀資料檔本身出錯（下一輪再來）與 `Closed`。

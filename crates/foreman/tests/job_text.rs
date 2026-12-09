@@ -57,6 +57,7 @@ fn why_kind(w: &Why) -> &'static str {
         Why::Broken { .. } => "broken",
         Why::MissingFact { .. } => "missing_fact",
         Why::ChildCancelled { .. } => "child_cancelled",
+        Why::AfterCancelled { .. } => "after_cancelled",
     }
 }
 
@@ -262,8 +263,9 @@ fn every_status_why_skip_and_place_reads_as_chinese() {
         ),
         (Why::MissingFact { fact: "m".into() }, "缺資料 m"),
         (Why::ChildCancelled { count: 2 }, "2 件子工作被取消"),
+        (Why::AfterCancelled { count: 1 }, "要等的工作有 1 件被取消"),
     ];
-    covers(&whys, why_kind, 5);
+    covers(&whys, why_kind, 6);
     for (w, want) in &whys {
         assert_eq!(text::why_text(w), *want);
     }

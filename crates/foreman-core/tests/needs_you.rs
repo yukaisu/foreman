@@ -1,4 +1,4 @@
-//! 要不要你出手（`needs_you`）：七種狀態、五種停下原因各一件，逐件比停在哪一格、在等什麼、收哪幾種回應。
+//! 要不要你出手（`needs_you`）：七種狀態、六種停下原因各一件，逐件比停在哪一格、在等什麼、收哪幾種回應。
 //!
 //! 邊界：工作是用 `decide` 照一份假表真的走出來的（每送一件事就像資料檔那樣連走到要等外面），
 //! 不是手捏的狀態；只有「缺的資料表裡沒宣告」那件是在走出來的工作上手改，因為照表走不出來。
@@ -94,6 +94,7 @@ names!(why_name, WHY_NAMES, Why, {
     Why::Broken { .. } => "沒做完",
     Why::MissingFact { .. } => "缺資料",
     Why::ChildCancelled { .. } => "子工作被取消",
+    Why::AfterCancelled { .. } => "要等的被取消",
 });
 
 fn table() -> Table {
@@ -337,6 +338,15 @@ fn cases(t: &Table) -> Vec<Case> {
         None,
     );
 
+    // 開始前要等的有兩件被取消：停在第 0 格等你，核准＝現在開始；歸「其他」。
+    let j = send(t, &opened(t, true), Event::AfterCancelled { count: 2 });
+    let want = YouNeed {
+        step: 0,
+        waiting: Waiting::AfterCancelled { count: 2 },
+        can: vec![Can::Approve],
+    };
+    case("等你：要等的被取消", j, vec![], Some(want));
+
     let j = send(t, &running(t, true), Event::Cancel);
     case("取消", j, vec![], None);
 
@@ -449,6 +459,11 @@ fn kind_other_and_blocks_ai_follow_what_it_waits_for() {
             None,
         ),
         (Waiting::GateUnknown, YouKind::Other, Some("gate_unknown")),
+        (
+            Waiting::AfterCancelled { count: 1 },
+            YouKind::Other,
+            Some("after_cancelled"),
+        ),
     ];
     for (waiting, kind, other) in rows {
         let n = need(waiting);

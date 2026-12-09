@@ -105,6 +105,7 @@ pub fn why_text(w: &Why) -> String {
         Why::Broken { reason } => format!("沒做完：{reason}"),
         Why::MissingFact { fact } => format!("缺資料 {fact}"),
         Why::ChildCancelled { count } => format!("{count} 件子工作被取消"),
+        Why::AfterCancelled { count } => format!("要等的工作有 {count} 件被取消"),
     }
 }
 

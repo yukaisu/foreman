@@ -127,8 +127,8 @@ const CODES_IN_SENTENCES: &[(&str, &str, &str, &str)] = &[
     (
         "you.other",
         "### 三個分類欄",
-        "`other` 現在只剩一種",
-        "現在只剩一種：",
+        "`other` 現在有兩種",
+        "現在有兩種：",
     ),
     ("snapshot.mode", "## 一包首頁資料", "| `mode` |", "模式："),
     (

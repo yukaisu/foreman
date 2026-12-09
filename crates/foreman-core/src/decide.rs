@@ -23,6 +23,9 @@
 //!   重派跟沒做完再試一樣，`entry` 不變、只換編號。連續不見的次數只有交回結果（過、不過、沒做完）或你按再試
 //!   才歸零；被停掉後按開始不歸零，不然一直移出本週再拉回就能無限重派。
 //! - `Job.lost` 舊資料沒有，讀的時候給空的、空的時候不寫出來：「少一個欄位就拒讀」對這一欄不成立。
+//! - 要等的工作被取消（`AfterCancelled`）停在第 0 格等你，這時還沒進過任何一格；核准＝現在就從第 0 格開始，
+//!   其餘還在等的、最早時間沒到的一併不等（不走 `after`，不會跳過第 0 格）。這裡不知道要等誰：
+//!   能不能送由資料檔那層照 `start::gate` 判。
 
 use crate::place::Place;
 use crate::table::{Body, FactSource, Op, Step, Table, Value};
@@ -81,7 +84,7 @@ pub enum Status {
     Cancelled,
 }
 
-/// 停下等你的五種原因，各自能做的事不同。
+/// 停下等你的六種原因，各自能做的事不同。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Why {
@@ -95,6 +98,8 @@ pub enum Why {
     MissingFact { fact: String },
     /// 有子工作被取消。能做：核准。
     ChildCancelled { count: u32 },
+    /// 開始前要等的工作有 `count` 件被取消，還沒開始（停在第 0 格）。能做：核准（＝現在開始）。
+    AfterCancelled { count: u32 },
 }
 
 /// 一件子工作：走哪份表、一句標題、開工作時給的資料。表名與資料對不對這裡不驗（這裡只有自己這份表）。
@@ -165,6 +170,10 @@ pub enum Event {
     /// 跑這一格的工人不見了（沒交結果就不在了）。由確認工人已經停了的那一方送。
     Lost {
         run: u64,
+    },
+    /// 開始前要等的工作有 `count` 件被取消（由巡查送；資料檔那層照 `start::gate` 再驗一次）。
+    AfterCancelled {
+        count: u32,
     },
 }
 
@@ -354,7 +363,11 @@ impl Event {
             | Event::Retry { run }
             | Event::GiveFact { run, .. }
             | Event::Lost { run } => Some(*run),
-            Event::Start | Event::Next | Event::Cancel | Event::Halt => None,
+            Event::Start
+            | Event::Next
+            | Event::Cancel
+            | Event::Halt
+            | Event::AfterCancelled { .. } => None,
         }
     }
 }
@@ -465,6 +478,9 @@ impl<'a> Walk<'a> {
                 self.notes.push(Note::Started);
                 self.job.status = S::Ready { step: 0 };
             }
+            (S::Pending, Event::AfterCancelled { count }) if *count > 0 => {
+                self.stop(0, Why::AfterCancelled { count: *count })?
+            }
             (S::Ready { step }, Event::Next) => self.next(step)?,
             (
                 S::Running { step, run },
@@ -506,6 +522,18 @@ impl<'a> Walk<'a> {
             ) => {
                 self.notes.push(Note::Approved { step });
                 self.after(step);
+            }
+            // 核准＝現在就從第 0 格開始，不走 `after`（第 0 格還沒做過）。
+            (
+                S::WaitingYou {
+                    why: Why::AfterCancelled { .. },
+                    ..
+                },
+                Event::Approve { .. },
+            ) => {
+                self.notes.push(Note::Approved { step: 0 });
+                self.notes.push(Note::Started);
+                self.job.status = S::Ready { step: 0 };
             }
             (
                 S::WaitingYou {

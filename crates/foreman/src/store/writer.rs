@@ -10,8 +10,8 @@
 //!   被拒絕的事（`Refused`、`Stale`）也不重試：重送一樣會被拒絕，由送的人重新讀過再決定。
 //!   照設計不會碰到「資料庫忙」（寫入只有這一條連線，別人只讀，WAL 下讀不擋寫）；
 //!   rusqlite 預設遇到忙自己等最多 5 秒，這個預設留著，真的逾時就當一般錯誤回出去。
-//! - 刻意不擋：`after` 指到已經做完或取消的工作（那代表「不用等」還是「開不了」，由之後決定何時開始的那條線定）；
-//!   有人繞過程式、直接拿別的工具改資料檔。
+//! - `after` 指到已經做完的工作等於不用等；指到已經取消的照樣開得成，按過開始後由巡查停下等你
+//!   （規則在 `foreman_core::start`）。刻意不擋：有人繞過程式、直接拿別的工具改資料檔。
 //! - 寫入的執行緒刻意不印任何摘要行：它沒有自己的輸出，常駐那條線加。
 //! - 記帳（`Handle::ledger`）只改每次執行那一列，成功也不發通知、不加版本號。它跟交結果、重派走同一條
 //!   寫入的執行緒，一件一件做，所以一列收尾之後才到的記帳改不到它（條件帶 `ended_at IS NULL`）。
@@ -21,10 +21,11 @@ use super::{
     Act, Actor, Applied, Changed, EditAct, EffectId, JobId, Ledger, LedgerAct, Millis, MoveAct,
     NewJob, Opening, StoreError, Words, apply,
 };
-use foreman_core::decide::{self, Event, Refusal, Status};
+use foreman_core::decide::{self, Event, Note, Refusal, Status};
 use foreman_core::place::Place;
 use foreman_core::snapshot;
-use rusqlite::{Connection, TransactionBehavior, params};
+use foreman_core::start::{self, Gate, Waited};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -349,9 +350,28 @@ fn insert_job(conn: &mut Connection, now: Millis, new: &NewJob) -> Result<JobId,
         // new_job 現在只回 BadGiven；其他的是表跟工作對不上，不當成「給的資料不對」。
         other => StoreError::Db(format!("開工作時表跟工作對不上：{other:?}")),
     })?;
-    // 明說要做的：同一筆寫入裡送開始並連走（跟按〔開始〕同一段），歷史與要做的事一起寫。
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let after: BTreeSet<JobId> = new.after.iter().copied().collect();
+    // 要等的各自怎樣；先確認都存在。這時 job_waits 還沒寫，直接照編號查。
+    let mut waits = Vec::new();
+    for id in &after {
+        let kind: Option<Option<String>> = tx
+            .query_row("SELECT status FROM jobs WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?;
+        let kind = kind.ok_or(StoreError::NoSuchJob(*id))?;
+        waits.push(Waited::from_kind(kind.as_deref()));
+    }
+    // 明說要做的：要等的都好了，同一筆寫入裡送開始並連走（跟按〔開始〕同一段），歷史與要做的事一起寫；
+    // 還要等（或要等的有被取消）只記按過開始，由巡查等到了再送開始或停下。
     let (job, notes, effects, place, started) = match new.opening {
         Opening::Undecided => (job, Vec::new(), Vec::new(), Place::Undecided, false),
+        Opening::StartNow if start::gate(&waits, new.not_before, now) != Gate::Go => (
+            job,
+            vec![Note::StartPressed],
+            Vec::new(),
+            Place::ThisWeek,
+            true,
+        ),
         Opening::StartNow => {
             let d =
                 decide::decide(&frozen.table, &job, &Event::Start).map_err(StoreError::Refused)?;
@@ -362,16 +382,6 @@ fn insert_job(conn: &mut Connection, now: Millis, new: &NewJob) -> Result<JobId,
     let waiting_since = matches!(job.status, Status::WaitingYou { .. }).then_some(now);
     let state = serde_json::to_string(&job).map_err(apply::json_error)?;
 
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let after: BTreeSet<JobId> = new.after.iter().copied().collect();
-    for id in &after {
-        let found: i64 = tx.query_row("SELECT count(*) FROM jobs WHERE id = ?1", [id], |r| {
-            r.get(0)
-        })?;
-        if found == 0 {
-            return Err(StoreError::NoSuchJob(*id));
-        }
-    }
     tx.execute(
         "INSERT OR IGNORE INTO snapshots (fingerprint, body, created_at) VALUES (?1, ?2, ?3)",
         params![new.snapshot.fingerprint, new.snapshot.body.as_bytes(), now],

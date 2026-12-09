@@ -12,8 +12,13 @@
 //!   程式在任何一刻被砍掉，工作不是「這件事發生前」就是「走到要等外面」，存下來的狀態不會是「該走下一格」。
 //!   不能往下走時停在「該走下一格」，等按開始；會讓 AI 開始做的結果（重試這類）整個不收。
 //!   兩處都在 `walk`，拿掉 `tests/store_place.rs` 測試 4 會紅。
-//! - 外面送不了開始、下一格、停下：開始只走〔開始〕或開工作時的「馬上開始」，下一格只由連走送，
-//!   停下只由移出本週送（`tests/store_place.rs` 測試 1 守）。工人不見了只收程式送的（巡查確認工人停了才送；
+//! - 外面送不了下一格、停下：下一格只由連走送，停下只由移出本週送（`tests/store_place.rs` 測試 1 守）。
+//!   人送的開始也不收：人要開始只走〔開始〕或開工作時的「馬上開始」。程式（巡查）送的開始、
+//!   「要等的被取消」只在等開始、能往下走、`start::gate` 說可以（被取消的件數也要一樣）時收；
+//!   判斷跟寫入在同一個函式同一筆交易，時間用寫入執行緒的時鐘（`program_gate`）。
+//!   拿掉這次驗證 `tests/store_start.rs` 的「程式直接送、條件不到」那支會紅。
+//! - 按〔開始〕、開工作就要開始時還要等（要等的沒做完、時間沒到、有被取消的）：只記按過開始，狀態不動，
+//!   由巡查等到了再送開始或停下。工人不見了只收程式送的（巡查確認工人停了才送；
 //!   重派不叫停舊的，人按錯會讓兩個工人同時做同一格），`tests/store_runs.rs` 測試 9 守。
 //! - 外面也送不了取消：取消只走放棄、併進（`Move::Drop`／`Move::MergeInto`），一定帶原因，
 //!   原因、去處、狀態同一次寫入（`tests/store_drop.rs` 測試 4 守）。關卡退回、表沒寫退回哪一步而變取消的，
@@ -37,6 +42,7 @@ use super::{
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
 use foreman_core::place::{self, Place};
 use foreman_core::snapshot;
+use foreman_core::start::{self, Gate, Waited};
 use foreman_core::table::Table;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
@@ -93,30 +99,77 @@ pub(super) fn apply(conn: &mut Connection, now: Millis, act: &Act) -> Result<App
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let row = load(&tx, act.job)?;
     let computed = match act.event {
-        // 開始只走〔開始〕與開工作時的馬上開始、下一格只由連走送、停下只由移出本週送；
+        // 巡查送的開始：等開始、能往下走、要等的都好了才收；檢查跟寫入同一筆交易。
+        Event::Start if act.actor == Actor::Program => {
+            program_gate(&tx, &row, now).and_then(|gate| match gate {
+                Gate::Go => walk(&tx, &row, &act.event).map(|w| change_of(&row, w)),
+                Gate::Wait | Gate::Cancelled { .. } => Err(StoreError::Refused(Refusal::NotNow)),
+            })
+        }
+        // 巡查送的「要等的被取消」：現在算出來的被取消件數要一樣才收。
+        Event::AfterCancelled { count } if act.actor == Actor::Program => {
+            program_gate(&tx, &row, now).and_then(|gate| match gate {
+                Gate::Cancelled { count: n } if n == count => {
+                    walk(&tx, &row, &act.event).map(|w| change_of(&row, w))
+                }
+                _ => Err(StoreError::Refused(Refusal::NotNow)),
+            })
+        }
+        // 人送的開始只走〔開始〕與開工作時的馬上開始、下一格只由連走送、停下只由移出本週送；
         // 取消只走放棄、併進（一定帶原因）。
-        Event::Start | Event::Next | Event::Halt | Event::Cancel => {
+        Event::Start | Event::Next | Event::Halt | Event::Cancel | Event::AfterCancelled { .. } => {
             Err(StoreError::Refused(Refusal::NotNow))
         }
         // 工人不見了只收巡查（程式）送的。
         Event::Lost { .. } if act.actor != Actor::Program => {
             Err(StoreError::Refused(Refusal::NotNow))
         }
-        _ => walk(&tx, &row, &act.event).map(|(d, close)| Change {
-            state: Some(d.job),
-            place: row.place,
-            place_since: row.place_since,
-            started: row.started,
-            dropped_reason: None,
-            merged_into: None,
-            title: None,
-            stream: None,
-            notes: d.notes,
-            effects: d.effects,
-            close,
-        }),
+        _ => walk(&tx, &row, &act.event).map(|w| change_of(&row, w)),
     };
     commit(tx, now, act.job, act.actor, &row, computed)
+}
+
+/// `apply` 收下的事寫回原本的去處與按過開始（照表走不改去處）。
+fn change_of(row: &Loaded, (d, close): (Decision, Option<Close>)) -> Change {
+    Change {
+        state: Some(d.job),
+        place: row.place,
+        place_since: row.place_since,
+        started: row.started,
+        dropped_reason: None,
+        merged_into: None,
+        title: None,
+        stream: None,
+        notes: d.notes,
+        effects: d.effects,
+        close,
+    }
+}
+
+/// 這件工作開始前要等的各自怎樣、最早時間，交給 `start::gate`。只讀。
+/// 要等的那件狀態讀不出來（`status` 是空的）算還沒結束。
+fn start_gate(tx: &Transaction, job: JobId, now: Millis) -> Result<Gate, StoreError> {
+    let mut stmt = tx.prepare(
+        "SELECT j.status FROM job_waits w JOIN jobs j ON j.id = w.waits_for WHERE w.job_id = ?1",
+    )?;
+    let waits = stmt
+        .query_map([job], |r| r.get::<_, Option<String>>(0))?
+        .map(|k| k.map(|k| Waited::from_kind(k.as_deref())))
+        .collect::<Result<Vec<_>, _>>()?;
+    let not_before: Option<Millis> =
+        tx.query_row("SELECT not_before FROM jobs WHERE id = ?1", [job], |r| {
+            r.get(0)
+        })?;
+    Ok(start::gate(&waits, not_before, now))
+}
+
+/// 巡查送的開始、停下收不收：等開始、能往下走（本週、按過開始）才問 `start_gate`，其餘一律還要等。
+fn program_gate(tx: &Transaction, row: &Loaded, now: Millis) -> Result<Gate, StoreError> {
+    let job = parse_state(row)?;
+    if job.status != Status::Pending || !place::may_go(row.place, row.started) {
+        return Ok(Gate::Wait);
+    }
+    start_gate(tx, row.id, now)
 }
 
 /// 改去處、按〔開始〕、放棄、併進。跟 `apply` 一樣：讀出 → 算 → 比版本號 → 寫，一筆交易。
@@ -361,7 +414,8 @@ fn closing(old: &Status, event: &Event, d: &Decision) -> Result<Option<Close>, S
         | Event::Approve { .. }
         | Event::Reject { .. }
         | Event::Retry { .. }
-        | Event::GiveFact { .. } => return Ok(None),
+        | Event::GiveFact { .. }
+        | Event::AfterCancelled { .. } => return Ok(None),
     };
     Ok(Some(c))
 }
@@ -454,6 +508,8 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<C
             };
             // 〔開始〕按在各種狀態上做什麼（web/format/README.md「〔開始〕（B33）按了各狀態會怎樣」）。
             let d = match job.status {
+                // 還要等（要等的沒做完、時間沒到、有被取消的）：只記按過開始，巡查等到了再送開始或停下。
+                Status::Pending if start_gate(tx, row.id, now)? != Gate::Go => None,
                 Status::Pending | Status::Halted { .. } => {
                     let (table, job) = thaw(tx, row)?;
                     let d =
@@ -469,7 +525,7 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<C
                     };
                     Some(walk_on(&table, d, true)?)
                 }
-                // 停著等你、等子工作：只記按過開始，狀態與從何時開始等你都不動。
+                // 停著等你、等子工作：只記按過開始，狀態與從何時開始等你都不動（要等的被取消而停下的也是）。
                 Status::WaitingYou { .. } | Status::WaitingChildren { .. } => None,
                 // 在跑的一定在本週而且按過開始（資料檔擋），走不到這裡。
                 Status::Running { .. } | Status::Done | Status::Cancelled => return not_now(),

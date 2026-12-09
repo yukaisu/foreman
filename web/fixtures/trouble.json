@@ -158,6 +158,20 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B29": {"can": true}, "B36": {"can": true}}
+      },
+      {
+        "id": 460, "version": 4, "changed_at": 1796778000000,
+        "title": "門市頁加上營業時間", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
+        "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
+        "you": {"kind": "other", "blocks_ai": true, "since": 1796778000000, "asks": null, "other": "after_cancelled", "more": [], "detail": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": null, "doing": null},
+        "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null,
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "intended": null, "delivered": null,
+        "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}}
       }
     ]
   },

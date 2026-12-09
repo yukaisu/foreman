@@ -31,6 +31,8 @@ pub enum Waiting {
     MissingFact { fact: String, ty: Option<FactType> },
     /// 有 `count` 件子工作被取消。
     ChildCancelled { count: u32 },
+    /// 開始前要等的工作有 `count` 件被取消。
+    AfterCancelled { count: u32 },
     /// 這一格不過（沒得退了）或沒做完；`raw` 是原文。
     Failed { how: FailedHow, raw: String },
     /// 停在關卡。關卡分種類（核准計畫、看示意圖…）要等步驟表換版那關，之前一律是這個。
@@ -142,7 +144,7 @@ impl YouNeed {
             Waiting::MissingFact { .. } => YouKind::MissingFact,
             Waiting::ChildCancelled { .. } => YouKind::ChildCancelled,
             Waiting::Failed { .. } => YouKind::Failed,
-            Waiting::GateUnknown => YouKind::Other,
+            Waiting::GateUnknown | Waiting::AfterCancelled { .. } => YouKind::Other,
         }
     }
 
@@ -150,6 +152,7 @@ impl YouNeed {
     pub fn other(&self) -> Option<&'static str> {
         match self.waiting {
             Waiting::GateUnknown => Some("gate_unknown"),
+            Waiting::AfterCancelled { .. } => Some("after_cancelled"),
             Waiting::Choose { .. }
             | Waiting::MissingFact { .. }
             | Waiting::ChildCancelled { .. }
@@ -158,14 +161,15 @@ impl YouNeed {
     }
 
     /// 這件事沒處理，AI 是不是做不下去。現在分得出的幾種都是：選一個時 AI 停在那題等，
-    /// 其他幾種是工作停在那一格。
+    /// 其他幾種是工作停在那一格（要等的被取消時是還沒開始）。
     pub fn blocks_ai(&self) -> bool {
         match self.waiting {
             Waiting::Choose { .. }
             | Waiting::MissingFact { .. }
             | Waiting::ChildCancelled { .. }
             | Waiting::Failed { .. }
-            | Waiting::GateUnknown => true,
+            | Waiting::GateUnknown
+            | Waiting::AfterCancelled { .. } => true,
         }
     }
 }
@@ -202,6 +206,7 @@ pub fn needs_you(table: &Table, job: &Job, open: &[OpenQuestion]) -> Option<YouN
                     ty: table.facts.get(fact).map(|f| f.ty),
                 },
                 Why::ChildCancelled { count } => Waiting::ChildCancelled { count: *count },
+                Why::AfterCancelled { count } => Waiting::AfterCancelled { count: *count },
             };
             (*step, *run, waiting)
         }

@@ -2,7 +2,7 @@
 //!
 //! 邊界：小表是寫在這裡的假表，用 `table::parse` 讀（不查提示詞檔在不在）；兩份範例表讀 repo 裡真的檔。
 //! 「發生的事」全由測試手送，沒有真的 AI、程式動作或子工作。比對一律比列舉的種類，不比訊息字串。
-//! 「收／不收」表（`ACCEPTS`）是照計畫的兩張表手寫的：前 7 列對第一張（「被停掉」那列與「停下」「工人不見」兩欄是後來加的），「等你:」那 5 列對第二張；
+//! 「收／不收」表（`ACCEPTS`）是照計畫的兩張表手寫的：前 7 列對第一張（「被停掉」那列與「停下」「工人不見」「要等的被取消」三欄是後來加的），「等你:」那 6 列對第二張（「要等的被取消」那列是後來加的）；
 //! 不從程式讀，程式裡沒有第二份。
 //! 新增一種停下、拒絕、跳過原因時，`names!` 產生的 match 先編譯不過；補了一列，名字就在清單裡，
 //! 劇本沒走到它這裡就紅。
@@ -89,6 +89,7 @@ names!(why_name, WHY_NAMES, Why, {
     Why::Broken { .. } => "停下:沒做完",
     Why::MissingFact { .. } => "停下:缺資料",
     Why::ChildCancelled { .. } => "停下:子工作被取消",
+    Why::AfterCancelled { .. } => "停下:要等的被取消",
 });
 names!(refusal_name, REFUSAL_NAMES, Refusal, {
     Refusal::Finished => "拒絕:已經結束",
@@ -284,8 +285,8 @@ impl W {
 
 // ───────────── 「收／不收」表 ─────────────
 
-/// 十三種事的名字，順序同下面每列的 0/1。
-const EVENTS: [&str; 13] = [
+/// 十四種事的名字，順序同下面每列的 0/1。
+const EVENTS: [&str; 14] = [
     "Start",
     "Next",
     "Passed",
@@ -299,6 +300,7 @@ const EVENTS: [&str; 13] = [
     "Cancel",
     "Halt",
     "Lost",
+    "AfterCancelled",
 ];
 
 /// 帶著現在的編號（沒有就用 1）造一件事。`Passed` 交回的東西剛好對得上在跑的那一格；`GiveFact` 補的是缺的那個。
@@ -335,6 +337,7 @@ fn event(name: &str, w: &W) -> Event {
         "Cancel" => Event::Cancel,
         "Halt" => Event::Halt,
         "Lost" => Event::Lost { run },
+        "AfterCancelled" => Event::AfterCancelled { count: 1 },
         other => panic!("{other}"),
     }
 }
@@ -418,27 +421,34 @@ fn reach(state: &str) -> W {
             w.kids_done(1);
             w
         }
+        "等你:要等的被取消" => {
+            let mut w = line();
+            w.ok(Event::AfterCancelled { count: 1 });
+            w
+        }
         other => panic!("{other}"),
     }
 }
 
-/// 每一列：狀態、十三種事各收（1）不收（0），順序同 `EVENTS`。照計畫上半兩張表手寫。
+/// 每一列：狀態、十四種事各收（1）不收（0），順序同 `EVENTS`。照計畫上半兩張表手寫。
 /// 「停下」「工人不見」只有在跑的收：等子工作、等你、等開始的都沒有 AI 在這件工作上跑。
+/// 「要等的被取消」（最後一欄、最後一列）是後來加的：只有等開始收；停下後只收核准與取消。
 #[rustfmt::skip]
-const ACCEPTS: [(&str, [u8; 13]); 12] = [
-    //                    Start Next Pass Fail Brok Kids Appr Rej Retry Give Cancel Halt Lost
-    ("等開始",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0]),
-    ("該走下一格",         [0,   1,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0]),
-    ("在跑",               [0,   0,   1,   1,   1,   0,   0,   0,  0,    0,   1,     1,   1]),
-    ("等子工作",           [0,   0,   0,   0,   1,   1,   0,   0,  0,    0,   1,     0,   0]),
-    ("被停掉",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0]),
-    ("做完",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0]),
-    ("取消",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0]),
-    ("等你:關卡",          [0,   0,   0,   0,   0,   0,   1,   1,  0,    0,   1,     0,   0]),
-    ("等你:不過",          [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0,   0]),
-    ("等你:沒做完",        [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0,   0]),
-    ("等你:缺資料",        [0,   0,   0,   0,   0,   0,   0,   0,  0,    1,   1,     0,   0]),
-    ("等你:子工作被取消",  [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0]),
+const ACCEPTS: [(&str, [u8; 14]); 13] = [
+    //                    Start Next Pass Fail Brok Kids Appr Rej Retry Give Cancel Halt Lost AftC
+    ("等開始",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   1]),
+    ("該走下一格",         [0,   1,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   0]),
+    ("在跑",               [0,   0,   1,   1,   1,   0,   0,   0,  0,    0,   1,     1,   1,   0]),
+    ("等子工作",           [0,   0,   0,   0,   1,   1,   0,   0,  0,    0,   1,     0,   0,   0]),
+    ("被停掉",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   0]),
+    ("做完",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0,   0]),
+    ("取消",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0,   0]),
+    ("等你:關卡",          [0,   0,   0,   0,   0,   0,   1,   1,  0,    0,   1,     0,   0,   0]),
+    ("等你:不過",          [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0,   0,   0]),
+    ("等你:沒做完",        [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0,   0,   0]),
+    ("等你:缺資料",        [0,   0,   0,   0,   0,   0,   0,   0,  0,    1,   1,     0,   0,   0]),
+    ("等你:子工作被取消",  [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0,   0]),
+    ("等你:要等的被取消",  [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0,   0]),
 ];
 
 #[test]
@@ -467,7 +477,7 @@ fn each_state_accepts_exactly_its_events() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 12 * 13);
+    assert_eq!(checked, 13 * 14);
 }
 
 /// 不吃表的 `cancel` 跟照表算的 `decide(Cancel)` 對每種狀態結果一樣（收的新狀態、歷史、要做的事；不收的原因）。
@@ -484,8 +494,8 @@ fn cancel_without_table_matches_decide_cancel_in_every_state() {
             accepted += 1;
         }
     }
-    // 做完、取消兩列不收，其他十列都收；少了代表 reach 帶錯或表少列，比的東西不夠。
-    assert_eq!(accepted, 10);
+    // 做完、取消兩列不收，其他十一列都收；少了代表 reach 帶錯或表少列，比的東西不夠。
+    assert_eq!(accepted, 11);
 }
 
 #[test]
@@ -1153,6 +1163,43 @@ fn s_children() {
     }));
 }
 
+fn s_after_cancelled() {
+    // 要等的被取消：停在第 0 格等你、發新編號、還沒進過任何一格；不叫停任何東西。
+    let mut w = W::of(&format!("{}{}", ai("a"), ai("b")));
+    w.ok(Event::AfterCancelled { count: 2 });
+    assert_eq!(w.why(), &Why::AfterCancelled { count: 2 });
+    assert_eq!(w.at(), "a");
+    assert_eq!(w.run(), 1);
+    assert!(w.effects.is_empty(), "還沒開始，沒有東西要叫停");
+    assert!(w.job.entries.is_empty(), "停下時還沒進過任何一格");
+    // 核准＝現在開始：從第 0 格走（不跳到下一格），記核准與開始。
+    w.approve();
+    assert_eq!(w.job.status, Status::Ready { step: 0 });
+    assert_eq!(
+        &w.notes[w.notes.len() - 2..],
+        &[Note::Approved { step: 0 }, Note::Started]
+    );
+    w.next();
+    assert_eq!(w.at(), "a");
+    assert_eq!(w.job.entries.get(&0), Some(&1));
+
+    // 件數是 0 不收；停下後不收開始、再一次停下、退回。
+    let mut w = W::of(&ai("a"));
+    assert_eq!(w.no(Event::AfterCancelled { count: 0 }), Refusal::NotNow);
+    w.ok(Event::AfterCancelled { count: 1 });
+    assert_eq!(w.no(Event::Start), Refusal::NotNow);
+    assert_eq!(w.no(Event::AfterCancelled { count: 1 }), Refusal::NotNow);
+    let run = w.run();
+    let r = w.no(Event::Reject {
+        run,
+        note: "x".into(),
+    });
+    assert_eq!(r, Refusal::NotNow);
+    // 取消照收。
+    w.ok(Event::Cancel);
+    assert_eq!(w.job.status, Status::Cancelled);
+}
+
 fn s_cancel_everywhere() {
     for state in [
         "等開始",
@@ -1372,6 +1419,10 @@ const SCENARIOS: &[(&str, fn())] = &[
     ("交清單的格子第二輪被跳過", s_list_step_skipped_second_round),
     ("交回的東西對不上", s_output_mismatch),
     ("子工作", s_children),
+    (
+        "要等的被取消：停在第 0 格，核准從第 0 格開始",
+        s_after_cancelled,
+    ),
     ("每種非終點狀態取消", s_cancel_everywhere),
     ("退回原因跟著退回路上走", s_feedback_follows_the_way_back),
     ("開工作時給的資料", s_new_job_checks_given),
