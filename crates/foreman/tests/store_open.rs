@@ -351,3 +351,39 @@ fn a_half_written_parent_is_an_error_not_no_parent() {
     let row = Reader::open(&db).unwrap().job(2).unwrap().unwrap();
     assert_eq!(row.parent, Some((1, 0)), "對照組讀不回來，上面沒驗到東西");
 }
+
+/// 路徑打錯指到別支程式的 SQLite 檔（有表、沒有 jobs 表）：寫入那一支不開、不設 WAL、不升級，檔原封不動。
+/// 空檔照常建成 foreman 的檔。
+#[test]
+fn writer_refuses_another_programs_sqlite_file_and_leaves_it_untouched() {
+    let dir = temp_dir("open-foreign");
+    let db = dir.join("other.db");
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch("CREATE TABLE notes (body TEXT); PRAGMA user_version = 2;")
+        .unwrap();
+    drop(conn);
+    let err = Writer::open(&db, clock())
+        .err()
+        .expect("別人的檔不該開得起來");
+    assert!(
+        matches!(&err, StoreError::Db(m) if m.contains("不是 foreman 的資料檔")),
+        "{err:?}"
+    );
+    let conn = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap();
+    let uv: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!((mode.as_str(), uv), ("delete", 2));
+
+    let empty = dir.join("empty.db");
+    std::fs::write(&empty, b"").unwrap();
+    drop(Writer::open(&empty, clock()).unwrap());
+    let conn = Connection::open(&empty).unwrap();
+    let uv: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(uv, latest(MIGRATIONS));
+}

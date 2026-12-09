@@ -74,7 +74,7 @@ pub fn lock_path(db: &Path) -> PathBuf {
 }
 
 impl Writer {
-    /// 照順序：拿鎖 → 開連線 → 看結構版本（比程式新就回 TooNew；到這裡還沒寫過檔）→ 設 WAL 與 synchronous
+    /// 照順序：拿鎖 → 開連線 → 看結構版本（比程式新就回 TooNew）→ 不是 foreman 的檔就停（到這裡還沒寫過檔）→ 設 WAL 與 synchronous
     /// → 升級（migrate 自己關、開外鍵）→ 起執行緒。任何一步失敗都不起執行緒。
     pub fn open(path: &Path, clock: Clock) -> Result<Writer, StoreError> {
         let lock_file = lock_path(path);
@@ -103,6 +103,7 @@ impl Writer {
 
         let mut conn = Connection::open(path)?;
         schema::refuse_newer(&conn, MIGRATIONS)?;
+        refuse_foreign(&conn, path)?;
         // WAL：寫的時候別人照樣讀得到。不支援的檔案系統上 SQLite 會悄悄留在別的模式，所以讀回來確認。
         conn.pragma_update(None, "journal_mode", "WAL")?;
         let mode: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
@@ -131,6 +132,25 @@ impl Writer {
             tx: self.tx.clone(),
         }
     }
+}
+
+/// 檔裡已經有東西、卻沒有 `jobs` 表：不是 foreman 的資料檔（例如路徑打錯，指到別支程式的 SQLite 檔）。
+/// 在設 WAL、升級之前就停：這兩步都會改那個檔。檢查放在這裡、不放呼叫的一方，之後新的呼叫者也擋得到；
+/// 拿掉它 `tests/store_open.rs` 的「別支程式的檔」那支會紅。
+/// 刻意不處理：別支程式剛好也有一張叫 `jobs` 的表（要刻意造才碰得到）。空檔（0 位元組）照常建成 foreman 的檔。
+fn refuse_foreign(conn: &Connection, path: &Path) -> Result<(), StoreError> {
+    let (objects, jobs): (i64, i64) = conn.query_row(
+        "SELECT count(*), coalesce(sum(type = 'table' AND name = 'jobs'), 0) FROM sqlite_master",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if objects > 0 && jobs == 0 {
+        return Err(StoreError::Db(format!(
+            "{} 不是 foreman 的資料檔（裡面有別的表、沒有 jobs 表），沒動它；檢查路徑有沒有打錯",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 impl Drop for Writer {

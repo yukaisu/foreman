@@ -1,7 +1,6 @@
 //! `foreman job …`：用指令開一件工作、叫它開始、看它停在哪與每一步的經過。
 //!
-//! 結束碼：0 照做了／讀到了；1 沒照做（表不合格、版本號是舊的、現在不收、工作不存在）；
-//! 2 指令打錯或資料檔、檔案出錯；3 另一支程式正在寫這個資料檔，這次沒寫。
+//! 結束碼各是什麼見 README「用指令操作工作」那節的表（只寫在那裡）；哪種錯算哪一碼在 `code`。
 //!
 //! 讀的指令用只能讀的方式開資料檔，不搶鎖；寫的指令才開寫入的那一支（`store::writer`）。
 //! 刻意不處理：拿不到鎖不重試（結束碼 3 讓人或腳本自己決定何時再來）；寫入失敗不重試（同 `writer.rs`）。
@@ -92,23 +91,11 @@ pub fn open_reader(db: &Path) -> Result<Option<Reader>, StoreError> {
     }
     match Reader::open(db) {
         Err(StoreError::NotCurrent { .. }) => {
-            refuse_foreign(db)?;
             drop(Writer::open(db, clock())?);
             Reader::open(db).map(Some)
         }
         other => other.map(Some),
     }
-}
-
-/// 檔已經在、卻不是 foreman 的資料檔時回錯（結束碼 2），不升級、不寫進去。
-pub fn refuse_foreign(db: &Path) -> Result<(), StoreError> {
-    if db.exists() && Reader::foreign(db)? {
-        return Err(StoreError::Db(format!(
-            "{} 不是 foreman 的資料檔（裡面有別的表），沒動它；檢查 --db 有沒有打錯",
-            db.display()
-        )));
-    }
-    Ok(())
 }
 
 /// 現在幾點（UTC 毫秒）。系統時間比 1970 早就當 0：只影響印的「幾分鐘前」。
