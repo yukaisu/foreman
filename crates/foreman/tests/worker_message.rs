@@ -3,7 +3,7 @@
 //! AI 的一行輸出分得出維持連線、結果行、讀不懂的結果行與一般輸出。
 //!
 //! 邊界：全是真的函式、真的檔（暫存資料夾）；沒有起任何程序。
-//! 保護不到：工人真的照這些長相做事（tests/worker_run.rs）；經系統的服務管理起與收工人（之後交給系統起工人那條線）。
+//! 保護不到：工人真的照這些長相做事（tests/worker_run.rs）；經系統的服務管理起與收工人（tests/worker_systemd.rs）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod worker_common;

@@ -116,8 +116,7 @@ impl Services for Systemd {
             format!("TimeoutStopSec={}", STOP_GRACE.as_secs()).into(),
             // 預設值，寫出來是因為「主程序一死，系統把同一個服務裡剩下的程序（AI 和它開的背景程式）一起收掉」靠它
             // （換成 process 的話 tests/worker_systemd.rs 背景程式那列會紅）。
-            // 服務類型用預設的 simple：工人執行檔不存在時照樣回成功、服務馬上結束，呼叫的一方會看到「不見了」；
-            // 改成 exec 會變成每次都起不來的錯誤，分不出是系統壞了還是指令寫錯。
+            // 工人執行檔不存在時 systemd-run 起之前自己會查、回失敗（systemd 255 實測），這裡回錯誤、不會回起好了。
             "-p".into(),
             "KillMode=control-group".into(),
         ];

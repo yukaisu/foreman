@@ -14,13 +14,34 @@
 //! | `fake: children <JSON>` | 交「過」時一起交的子工作清單（`ChildSpec` 的陣列） | 不交 |
 //! | `fake: exit <結束碼>` | 最後的結束碼 | 0 |
 //! | `fake: linger <毫秒>` | 輸入被關之後再留多久才結束 | 0 |
+//! | `fake: background <毫秒>` | 開始做事時另開一個活這麼久的背景程式（學 AI 自己開的背景工作），不等它、不收它 | 不開 |
+//! | `fake: ignore-term` | 客氣的結束要求（SIGTERM）不理，只有強制砍才死 | 會死 |
 //!
 //! 第一行不是題目、`fake:` 後面不認得或數字讀不懂：錯誤輸出寫是哪一行、結束碼 2（打錯字不會默默照預設演）。
+//!
+//! `ignore-term` 的做法：讀完題目後把自己換成 `/bin/sh -c 'trap "" TERM; exec <自己> fake-ai … --term-ignored <劇本>'`，
+//! 程序編號不變（工人看著的還是它），「不理」的設定在換成新程式之後還在。`--term-ignored` 只給這一步自己用：
+//! 帶著它時不再讀第一行，劇本從參數拿（只傳 `fake:` 那幾行，題目可能很長）。前提是工人送完題目那一行就不再寫，
+//! 換之前不會多讀走後面的東西。
+//!
+//! 起落紀錄（`--record <檔>`）：給測試看「同一件工作是不是同時有兩個 AI 在跑」。工作與執行編號從工人設的
+//! `FOREMAN_JOB`、`FOREMAN_RUN` 讀（缺了或讀不懂結束碼 2）。每行用 tab 隔開五欄：
+//! `<幾點，毫秒> <start|background|clash|end> <工作> <執行編號> <程序編號>`，`background` 那行的程序編號是背景程式的。
+//! 撞到怎麼知道：從開始到死掉都鎖住 `<檔>.j<工作>.lock`；鎖不到代表同一件工作另一個假 AI 還活著，
+//! 先記一行 `clash` 再照樣演。程序死掉時系統自動放鎖，被強制砍掉也不會留下假的鎖；
+//! 開的檔預設不讓子程序繼承，背景程式不會把鎖帶走。格式只在這個檔：寫的是 `Record`，讀的是 `read_record`。
 
 use super::line::{KEEP_ALIVE_LINE, parse_prompt_line, result_line};
 use super::message::Outcome;
+use super::run::now_ms;
+use crate::store::{JobId, Millis};
 use foreman_core::decide::ChildSpec;
+use std::ffi::OsString;
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{BufRead, Write};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// 讀不懂輸入或指令時的結束碼。
@@ -37,25 +58,52 @@ struct Script {
     children: Option<Vec<ChildSpec>>,
     exit: u8,
     linger: Duration,
+    background: Option<Duration>,
+    ignore_term: bool,
+    /// `fake:` 開頭的原文行，換成「不理客氣結束」的那一份時從參數傳過去。
+    lines: Vec<String>,
 }
 
-pub fn main() -> u8 {
-    let mut first = String::new();
+/// 指令列參數。
+#[derive(Debug, Default)]
+struct Opts {
+    record: Option<PathBuf>,
+    /// 已經換成「不理客氣結束」的那一份：劇本在這裡，不再讀第一行。
+    term_ignored: Option<String>,
+}
+
+pub fn main(args: &[OsString]) -> u8 {
+    let opts = match parse_args(args) {
+        Ok(opts) => opts,
+        Err(why) => return refuse(&why),
+    };
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
-    if let Err(e) = input.read_line(&mut first) {
-        return refuse(&format!("讀不到輸入：{e}"));
-    }
-    let Some(text) = parse_prompt_line(&first) else {
-        return refuse(&format!("第一行不是題目：{}", first.trim_end()));
+    // 換成「不理客氣結束」的那一份：第一行已經被前一份讀走，劇本從參數拿。
+    let script = match &opts.term_ignored {
+        Some(text) => parse_script(text),
+        None => read_first_line(&mut input).and_then(|text| parse_script(&text)),
     };
-    let script = match parse_script(&text) {
+    let script = match script {
         Ok(script) => script,
         Err(why) => return refuse(&why),
     };
+    if script.ignore_term && opts.term_ignored.is_none() {
+        // 成功不會回來。
+        return refuse(&become_term_ignored(&opts, &script));
+    }
+    let record = match opts.record.as_deref().map(Record::open).transpose() {
+        Ok(record) => record,
+        Err(why) => return refuse(&why),
+    };
+    if let Some(ms) = script.background
+        && let Err(why) = start_background(ms, record.as_ref())
+    {
+        return refuse(&why);
+    }
     work(&script);
     let Some(outcome) = script.result else {
-        return script.exit;
+        return finish(record.as_ref(), script.exit);
     };
     let outcome = match (outcome, script.children) {
         (Outcome::Passed { .. }, Some(children)) => Outcome::Passed {
@@ -67,7 +115,82 @@ pub fn main() -> u8 {
     // 學 Claude Code：交了結果還不走，等輸入被關才結束。讀到結尾或讀錯都算關了。
     let _ = std::io::copy(&mut input, &mut std::io::sink());
     std::thread::sleep(script.linger);
-    script.exit
+    finish(record.as_ref(), script.exit)
+}
+
+fn parse_args(args: &[OsString]) -> Result<Opts, String> {
+    let mut opts = Opts::default();
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let mut value = |name: &str| {
+            rest.next()
+                .cloned()
+                .ok_or_else(|| format!("{name} 後面少了值"))
+        };
+        match arg.to_str() {
+            Some("--record") => opts.record = Some(PathBuf::from(value("--record")?)),
+            Some("--term-ignored") => {
+                let text = value("--term-ignored")?;
+                let text = text
+                    .into_string()
+                    .map_err(|_| "--term-ignored 的劇本不是 UTF-8".to_string())?;
+                opts.term_ignored = Some(text);
+            }
+            _ => return Err(format!("不認得的參數：{}", arg.to_string_lossy())),
+        }
+    }
+    Ok(opts)
+}
+
+/// 讀工人送來的第一行，解出題目。
+fn read_first_line(input: &mut impl BufRead) -> Result<String, String> {
+    let mut first = String::new();
+    input
+        .read_line(&mut first)
+        .map_err(|e| format!("讀不到輸入：{e}"))?;
+    parse_prompt_line(&first).ok_or_else(|| format!("第一行不是題目：{}", first.trim_end()))
+}
+
+/// 把自己換成先設好「不理 SIGTERM」的自己。成功不會回來；回來的是失敗原因。
+fn become_term_ignored(opts: &Opts, script: &Script) -> String {
+    let me = match std::env::current_exe() {
+        Ok(me) => me,
+        Err(e) => return format!("找不到自己的執行檔：{e}"),
+    };
+    let mut cmd = Command::new("/bin/sh");
+    // sh 先設好不理 TERM，再 exec 成自己：「不理」的設定跨過 exec 留著（Rust 標準函式庫自己設不了）。
+    cmd.arg("-c")
+        .arg(r#"trap "" TERM; exec "$0" fake-ai "$@""#)
+        .arg(me);
+    if let Some(record) = &opts.record {
+        cmd.arg("--record").arg(record);
+    }
+    cmd.arg("--term-ignored").arg(script.lines.join("\n"));
+    let e = cmd.exec();
+    format!("換不成不理客氣結束的那一份：{e}")
+}
+
+/// 另開一個活 `ms` 的背景程式，不握住工人的管道、不等它。
+fn start_background(ms: Duration, record: Option<&Record>) -> Result<(), String> {
+    let child = Command::new("sleep")
+        .arg(format!("{}.{:03}", ms.as_secs(), ms.subsec_millis()))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("背景程式起不來：{e}"))?;
+    if let Some(record) = record {
+        record.write(RecordEvent::Background, child.id())?;
+    }
+    Ok(())
+}
+
+/// 正常結束前記 `end`，回結束碼。記不進去就照讀不懂的結束碼走（測試會看到）。
+fn finish(record: Option<&Record>, exit: u8) -> u8 {
+    match record.map(|r| r.write(RecordEvent::End, std::process::id())) {
+        Some(Err(why)) => refuse(&why),
+        _ => exit,
+    }
 }
 
 fn parse_script(text: &str) -> Result<Script, String> {
@@ -80,6 +203,7 @@ fn parse_script(text: &str) -> Result<Script, String> {
             continue;
         };
         let rest = rest.trim();
+        script.lines.push(line.trim().to_string());
         let (word, arg) = rest.split_once(' ').unwrap_or((rest, ""));
         let arg = arg.trim();
         let ms = || -> Result<Duration, String> {
@@ -103,6 +227,8 @@ fn parse_script(text: &str) -> Result<Script, String> {
                 script.children = Some(children);
             }
             "result" => script.result = parse_result(arg).ok_or(format!("「{line}」不認得"))?,
+            "background" => script.background = Some(ms()?),
+            "ignore-term" if arg.is_empty() => script.ignore_term = true,
             _ => return Err(format!("不認得的指令：「{line}」")),
         }
     }
@@ -163,4 +289,134 @@ fn say(line: &str) {
 fn refuse(why: &str) -> u8 {
     let _ = writeln!(std::io::stderr(), "假 AI：{why}");
     EXIT_BAD_SCRIPT
+}
+
+/// 起落紀錄的一種事。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordEvent {
+    Start,
+    End,
+    Background,
+    /// 開始時鎖不到這件工作的鎖：同一件工作另一個假 AI 還活著。
+    Clash,
+}
+
+impl RecordEvent {
+    fn word(self) -> &'static str {
+        match self {
+            RecordEvent::Start => "start",
+            RecordEvent::End => "end",
+            RecordEvent::Background => "background",
+            RecordEvent::Clash => "clash",
+        }
+    }
+}
+
+/// 起落紀錄的一行。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordEntry {
+    pub at: Millis,
+    pub event: RecordEvent,
+    pub job: JobId,
+    pub run: u64,
+    pub pid: u32,
+}
+
+/// 寫起落紀錄的一方：握著這件工作的鎖直到程序結束。
+struct Record {
+    path: PathBuf,
+    job: JobId,
+    run: u64,
+    /// 只是握著；程序結束時系統放掉。
+    _lock: File,
+}
+
+impl Record {
+    /// 讀工作與執行編號、掛這件工作的鎖（鎖不到記 `clash`），再記 `start`。
+    fn open(path: &Path) -> Result<Record, String> {
+        let job: JobId = env_number("FOREMAN_JOB")?;
+        let run: u64 = env_number("FOREMAN_RUN")?;
+        let mut lock_path = path.as_os_str().to_owned();
+        lock_path.push(format!(".j{job}.lock"));
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|e| format!("開不了鎖檔 {}：{e}", Path::new(&lock_path).display()))?;
+        let clash = match lock.try_lock() {
+            Ok(()) => false,
+            Err(TryLockError::WouldBlock) => true,
+            Err(TryLockError::Error(e)) => return Err(format!("鎖不了 {}：{e}", path.display())),
+        };
+        let record = Record {
+            path: path.to_path_buf(),
+            job,
+            run,
+            _lock: lock,
+        };
+        if clash {
+            record.write(RecordEvent::Clash, std::process::id())?;
+        }
+        record.write(RecordEvent::Start, std::process::id())?;
+        Ok(record)
+    }
+
+    /// 附加一整行（一次寫進去，幾個程序同時寫也不會交錯）。
+    fn write(&self, event: RecordEvent, pid: u32) -> Result<(), String> {
+        let line = format!(
+            "{}\t{}\t{}\t{}\t{pid}\n",
+            now_ms(),
+            event.word(),
+            self.job,
+            self.run
+        );
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .and_then(|mut f| f.write_all(line.as_bytes()))
+            .map_err(|e| format!("寫不進起落紀錄 {}：{e}", self.path.display()))
+    }
+}
+
+fn env_number<T: std::str::FromStr>(name: &str) -> Result<T, String> {
+    let text = std::env::var(name).map_err(|_| format!("要記起落紀錄，但沒有 {name}"))?;
+    text.parse()
+        .map_err(|_| format!("要記起落紀錄，但 {name} 讀不懂：{text}"))
+}
+
+/// 讀起落紀錄。檔還不在回空的（還沒有假 AI 開始過）；讀不懂的行回錯誤，寫明第幾行。
+pub fn read_record(path: &Path) -> Result<Vec<RecordEntry>, String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("讀不到 {}：{e}", path.display())),
+    };
+    text.lines()
+        .enumerate()
+        .map(|(i, line)| parse_record_line(line).ok_or(format!("第 {} 行讀不懂：{line}", i + 1)))
+        .collect()
+}
+
+fn parse_record_line(line: &str) -> Option<RecordEntry> {
+    let cols: Vec<&str> = line.split('\t').collect();
+    let [at, event, job, run, pid] = cols.as_slice() else {
+        return None;
+    };
+    let event = [
+        RecordEvent::Start,
+        RecordEvent::End,
+        RecordEvent::Background,
+        RecordEvent::Clash,
+    ]
+    .into_iter()
+    .find(|e| e.word() == *event)?;
+    Some(RecordEntry {
+        at: at.parse().ok()?,
+        event,
+        job: job.parse().ok()?,
+        run: run.parse().ok()?,
+        pid: pid.parse().ok()?,
+    })
 }

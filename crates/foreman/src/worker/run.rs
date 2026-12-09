@@ -6,7 +6,7 @@
 //! - 沒有時限：AI 卡住不交結果，由控制程式照步驟表那一格的時限把工人收掉。
 //! - 不重試：起 AI 失敗、寫結果失敗都交給控制程式重派。
 //! - 不清舊的執行資料夾、不存 AI 每一行輸出的全文（之後清資料夾與看輸出全文的功能各自處理）。
-//! - 不擋同一個資料夾同時有兩個工人：交給系統起時，同一次執行只會有一個同名的單位在跑（之後交給系統起工人那條線保證），
+//! - 不擋同一個資料夾同時有兩個工人：交給系統起時，同一次執行只會有一個同名的單位在跑（`service.rs` 的 `Services::start` 同名回 `AlreadyThere`），
 //!   所以檔不加鎖、暫存檔名固定。
 //! - AI 的一行輸出不設長度上限：假 AI 與 Claude Code 每行都有換行；之後叫真的 Claude Code 那條線再看要不要設。
 
@@ -354,7 +354,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// 現在幾點（從 1970 起算的毫秒，跟資料檔同一種）。系統時鐘早於 1970 時回 0。
-fn now_ms() -> Millis {
+pub(super) fn now_ms() -> Millis {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| {
         Millis::try_from(d.as_millis()).unwrap_or(Millis::MAX)
     })
