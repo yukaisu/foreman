@@ -3,6 +3,7 @@
 use super::schema::{self, MIGRATIONS};
 use super::{HistoryRow, JobId, JobRow, StoreError};
 use foreman_core::decide::Job;
+use foreman_core::place::Place;
 use foreman_core::snapshot::{self, Frozen};
 use rusqlite::types::Type;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row};
@@ -13,7 +14,8 @@ pub struct Reader {
 }
 
 const JOB_COLUMNS: &str = "id, version, project, title, fingerprint, state, not_before, \
-     waiting_since, parent_job, parent_step, moved_from, created_at, updated_at";
+     waiting_since, parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, \
+     started";
 
 impl Reader {
     /// 用只能讀的方式開。檔不在回 Io（不會建檔）；結構不是這支程式的最新版回 NotCurrent（讀的這一邊不升級）。
@@ -148,6 +150,18 @@ fn raw_row(r: &Row) -> rusqlite::Result<(JobRow, String)> {
         moved_from: r.get(10)?,
         created_at: r.get(11)?,
         updated_at: r.get(12)?,
+        place: {
+            let code: String = r.get(13)?;
+            Place::parse(&code).ok_or_else(|| {
+                rusqlite::Error::InvalidColumnType(
+                    13,
+                    format!("place（不認得的 {code}）"),
+                    Type::Text,
+                )
+            })?
+        },
+        place_since: r.get(14)?,
+        started: r.get::<_, i64>(15)? == 1,
     };
     Ok((row, r.get(5)?))
 }

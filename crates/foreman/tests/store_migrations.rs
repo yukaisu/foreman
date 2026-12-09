@@ -5,7 +5,10 @@
 //! 最新那一版的樣本由 `write_sample_for_latest`（手動跑）產生，`latest_sample_is_not_stale` 比它沒過期；
 //! 更舊的版本現在的程式寫不出來，靠它在 git 裡不動。
 //! 第 2 版起的樣本是用 `Handle::apply` 真的把工作走出來的（連同歷史與要做的事）；第 1 版的樣本是手造的。
-//! 保護不到：改版檔語意對不對（只驗升得上去、讀得回來）；第 1 版升上來的工作沒有歷史（第 2 版只加結構）。
+//! 去處與按過開始（第 3、4 版）：每份樣本升上來後逐件比對寫死的答案，補錯值會紅。
+//! 第 3 版的樣本跟第 4 版同一支程式造的（兩號同一張 PR 加進來，沒有只升到第 3 版的程式），
+//! 用來驗 004 不動已經有去處的列。
+//! 保護不到：改版檔語意對不對（除了去處那兩欄，只驗升得上去、讀得回來）；第 1 版升上來的工作沒有歷史（第 2 版只加結構）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
@@ -13,12 +16,15 @@ mod store_common;
 use foreman::store::read::Reader;
 use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
 use foreman::store::writer::Writer;
-use foreman::store::{Actor, NewJob, StoreError};
+use foreman::store::{Actor, Move, NewJob, Opening, Shelf, StoreError};
 use foreman_core::decide::{Event, Status};
 use foreman_core::snapshot::fingerprint;
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
-use store_common::{NOW, WALK, child, clock, passed, send, snapshot_of, temp_dir, walk_job};
+use store_common::{
+    NOW, WALK, child, clock, move_to, passed, send, snapshot_of, started_walk_job, temp_dir,
+    walk_job,
+};
 
 /// 已經合併的改版檔內容的指紋。要改舊檔就得同一張 PR 改這裡，diff 裡躲不掉。
 const PINNED: &[(&str, &str)] = &[
@@ -30,7 +36,82 @@ const PINNED: &[(&str, &str)] = &[
         "002_history_effects",
         "830b268c7e1d83fd4b64838ec4cff64f867fed0db1b2746bfa3a2314d934b217",
     ),
+    (
+        "003_place",
+        "313dfd2c6e07b22f6ecd3cbc2c82d7daf5e37f2683851b5c0c245612cba834c4",
+    ),
+    (
+        "004_place_fill",
+        "876940a39109944e6671dc9726f7885997c8099e8345dfdb02d4325aaf610585",
+    ),
 ];
+
+/// 一件工作的（編號, 去處, 按過開始）。
+type Place = (i64, &'static str, bool);
+
+/// 每份樣本升到最新後，每件工作的（編號, 去處, 按過開始）。第 1、2 版照 004 的規則手推：
+/// 取消的是放棄、等開始的是還沒決定、其他是本週；在跑、等你、等子工作、做完算按過開始。
+/// 第 3、4 版是 `build_sample` 照現在的程式走出來的，004 不該動它們。
+const PLACES: &[(usize, &[Place])] = &[
+    (
+        1,
+        &[
+            (1, "undecided", false), // 等開始
+            (2, "this_week", false), // 該走下一格
+            (3, "this_week", true),  // 在跑
+            (4, "this_week", true),  // 等你
+            (5, "this_week", true),  // 等子工作
+            (6, "this_week", true),  // 做完
+            (7, "dropped", false),   // 取消
+        ],
+    ),
+    (
+        2,
+        &[
+            (1, "undecided", false),
+            (2, "this_week", true),
+            (3, "this_week", true),
+            (4, "this_week", true),
+            (5, "this_week", true),
+            (6, "dropped", false),
+        ],
+    ),
+    (3, BUILT),
+    (4, BUILT),
+];
+
+/// `build_sample` 造的九件的（編號, 去處, 按過開始）。
+const BUILT: &[Place] = &[
+    (1, "undecided", false), // 等開始
+    (2, "this_week", true),  // 在跑
+    (3, "this_week", true),  // 等你
+    (4, "this_week", true),  // 等子工作
+    (5, "this_week", true),  // 做完
+    (6, "dropped", false),   // 取消
+    (7, "later", false),     // 被停掉
+    (8, "later", false),     // 存著的該走下一格
+    (9, "paused", false),    // 暫停的等開始
+];
+
+/// 每件工作的（編號, 去處, 按過開始），照編號排。
+fn places(conn: &Connection) -> Vec<(i64, String, bool)> {
+    conn.prepare("SELECT id, place, started FROM jobs ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? == 1)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn want_places(n: usize) -> Vec<(i64, String, bool)> {
+    let (_, rows) = PLACES
+        .iter()
+        .find(|(v, _)| *v == n)
+        .unwrap_or_else(|| panic!("PLACES 沒寫第 {n} 版樣本的答案"));
+    rows.iter()
+        .map(|(id, p, s)| (*id, p.to_string(), *s))
+        .collect()
+}
 
 const REGENERATE: &str =
     "cargo test --locked -p foreman --test store_migrations -- --ignored write_sample_for_latest";
@@ -145,6 +226,12 @@ fn every_version_sample_upgrades_to_the_latest() {
         let count = load_sample_then_upgrade(&db, n, MIGRATIONS);
         assert!(count > 0, "第 {n} 版的樣本沒有工作");
         assert_eq!(read_everything(&db), count, "第 {n} 版的樣本升級後件數不對");
+        let conn = Connection::open(&db).unwrap();
+        assert_eq!(
+            places(&conn),
+            want_places(n),
+            "第 {n} 版的樣本升級後去處或按過開始不對"
+        );
         seen.push(format!("第 {n} 版 {count} 件"));
     }
     println!(
@@ -173,16 +260,40 @@ CREATE TABLE jobs_new (
   parent_step   INTEGER,
   moved_from    TEXT,
   created_at    INTEGER NOT NULL,
-  updated_at    INTEGER NOT NULL
+  updated_at    INTEGER NOT NULL,
+  place         TEXT NOT NULL DEFAULT 'this_week'
+    CHECK (place IN ('undecided', 'later', 'this_week', 'paused', 'done', 'dropped')),
+  place_since   INTEGER NOT NULL DEFAULT 0,
+  started       INTEGER NOT NULL DEFAULT 0 CHECK (started IN (0, 1))
 ) STRICT;
 INSERT INTO jobs_new (id, version, project, title, fingerprint, state, waiting_since, not_before,
-  parent_job, parent_step, moved_from, created_at, updated_at)
+  parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, started)
   SELECT id, version, project, title, fingerprint, state, waiting_since, not_before,
-  parent_job, parent_step, moved_from, created_at, updated_at FROM jobs;
+  parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, started FROM jobs;
 DROP TABLE jobs;
 ALTER TABLE jobs_new RENAME TO jobs;
 CREATE INDEX jobs_by_status ON jobs(status);
 CREATE INDEX jobs_by_project ON jobs(project);
+CREATE TRIGGER jobs_place_rules_update BEFORE UPDATE ON jobs
+WHEN (NEW.place = 'dropped') IS NOT (coalesce(json_extract(NEW.state, '$.status.kind'), '') = 'cancelled')
+  OR (NEW.place = 'done' AND coalesce(json_extract(NEW.state, '$.status.kind'), '') <> 'done')
+  OR (NEW.started = 1 AND NEW.place <> 'this_week')
+  OR (json_extract(NEW.state, '$.status.kind') = 'running' AND NOT (NEW.place = 'this_week' AND NEW.started = 1))
+  OR (json_extract(NEW.state, '$.status.kind') = 'halted' AND NEW.started = 1)
+  OR (json_extract(NEW.state, '$.status.kind') = 'ready' AND NEW.place = 'this_week' AND NEW.started = 1)
+BEGIN
+  SELECT RAISE(ABORT, 'x');
+END;
+CREATE TRIGGER jobs_place_rules_insert BEFORE INSERT ON jobs
+WHEN (NEW.place = 'dropped') IS NOT (coalesce(json_extract(NEW.state, '$.status.kind'), '') = 'cancelled')
+  OR (NEW.place = 'done' AND coalesce(json_extract(NEW.state, '$.status.kind'), '') <> 'done')
+  OR (NEW.started = 1 AND NEW.place <> 'this_week')
+  OR (json_extract(NEW.state, '$.status.kind') = 'running' AND NOT (NEW.place = 'this_week' AND NEW.started = 1))
+  OR (json_extract(NEW.state, '$.status.kind') = 'halted' AND NEW.started = 1)
+  OR (json_extract(NEW.state, '$.status.kind') = 'ready' AND NEW.place = 'this_week' AND NEW.started = 1)
+BEGIN
+  SELECT RAISE(ABORT, 'x');
+END;
 ";
 
 #[test]
@@ -199,6 +310,11 @@ fn one_more_migration_keeps_old_data() {
         .query_row("SELECT count(*) FROM jobs", [], |r| r.get(0))
         .unwrap();
     assert_eq!(jobs, i64::try_from(count).unwrap());
+    assert_eq!(
+        places(&conn),
+        want_places(n),
+        "整張重建後去處或按過開始沒搬過去"
+    );
     let waits: i64 = conn
         .query_row("SELECT count(*) FROM job_waits", [], |r| r.get(0))
         .unwrap();
@@ -276,8 +392,8 @@ fn a_newer_file_is_refused_and_left_alone() {
     assert_eq!(migrate(&mut conn, MIGRATIONS), Err(want));
 }
 
-/// 六種存得下來的狀態各一件（「該走下一格」存不下來），用 `Handle::apply` 真的走出來，存在 `db`；
-/// 回最新一版的樣本內容（每張表每一列一句 INSERT）。
+/// 七種狀態（存得下來的六種加被停掉）各一件，外加一件不在本週、存著的「該走下一格」與一件暫停的，
+/// 用 `Handle` 真的走出來，存在 `db`；回最新一版的樣本內容（每張表每一列一句 INSERT）。
 fn build_sample(db: &Path) -> String {
     {
         let writer = Writer::open(db, clock()).unwrap();
@@ -286,45 +402,57 @@ fn build_sample(db: &Path) -> String {
         let go = |job, event, actor| {
             send(&h, job, event, actor).unwrap();
         };
+        let shelve = |job, shelf| {
+            move_to(&h, job, Move::To(shelf), Actor::Program).unwrap();
+        };
         let p = Actor::Program;
         let none = || Some(Vec::new());
 
         open(walk_job("等開始", true));
 
-        let job = open(NewJob {
+        open(NewJob {
             after: vec![1],
             not_before: Some(NOW + 3_600_000),
-            ..walk_job("某格在跑", true)
+            ..started_walk_job("某格在跑", true)
         });
-        go(job, Event::Start, p);
 
         let job = open(NewJob {
             moved_from: Some("C123".to_string()),
-            ..walk_job("等你", true)
+            ..started_walk_job("等你", true)
         });
-        go(job, Event::Start, p);
         go(job, passed(1, none()), p);
 
         let job = open(NewJob {
             after: vec![1, 2],
-            ..walk_job("等子工作", true)
+            ..started_walk_job("等子工作", true)
         });
-        go(job, Event::Start, p);
         go(job, passed(1, Some(vec![child("子一"), child("子二")])), p);
-        go(job, Event::Approve { run: 2 }, Actor::Web { seen: 3 });
+        go(job, Event::Approve { run: 2 }, Actor::Web { seen: 2 });
 
-        let job = open(walk_job("做完", false));
-        go(job, Event::Start, p);
+        let job = open(started_walk_job("做完", false));
         go(job, passed(1, none()), p);
-        go(job, Event::Approve { run: 2 }, Actor::Web { seen: 3 });
+        go(job, Event::Approve { run: 2 }, Actor::Web { seen: 2 });
         go(job, passed(3, None), p);
 
         let job = open(NewJob {
             snapshot: snapshot_of(WALK, "另一份提示詞"),
-            ..walk_job("取消", true)
+            ..started_walk_job("取消", true)
         });
-        go(job, Event::Start, p);
-        go(job, Event::Cancel, Actor::Cli { seen: 2 });
+        go(job, Event::Cancel, Actor::Cli { seen: 1 });
+
+        let job = open(started_walk_job("被停掉", true));
+        shelve(job, Shelf::Later);
+
+        let job = open(started_walk_job("以後才走下一格", true));
+        go(job, passed(1, none()), p);
+        shelve(job, Shelf::Later);
+        go(job, Event::Approve { run: 2 }, Actor::Web { seen: 3 });
+
+        let job = open(NewJob {
+            opening: Opening::Undecided,
+            ..walk_job("暫停", true)
+        });
+        shelve(job, Shelf::Paused);
     }
     let conn = Connection::open(db).unwrap();
     let statuses: Vec<String> = conn
@@ -345,6 +473,9 @@ fn build_sample(db: &Path) -> String {
         Status::WaitingChildren { step: 2, run: 3 },
         Status::Done,
         Status::Cancelled,
+        Status::Halted { step: 0 },
+        Status::Ready { step: 2 },
+        Status::Pending,
     ]
     .map(|s| {
         serde_json::to_value(s).unwrap()["kind"]
@@ -353,8 +484,13 @@ fn build_sample(db: &Path) -> String {
             .to_string()
     });
     assert_eq!(statuses, want, "樣本沒走到該到的狀態");
+    assert_eq!(
+        places(&conn),
+        want_places(MIGRATIONS.len()),
+        "樣本的去處不對"
+    );
     let mut out = format!(
-        "-- 資料檔第 {} 版的樣本資料：六種存得下來的狀態各一件，真的走出來的。由 store_migrations 的 write_sample_for_latest 產生，不要手改。\n",
+        "-- 資料檔第 {} 版的樣本資料：七種狀態各一件加兩件不在本週的，真的走出來的。由 store_migrations 的 write_sample_for_latest 產生，不要手改。\n",
         MIGRATIONS.len()
     );
     for table in [
