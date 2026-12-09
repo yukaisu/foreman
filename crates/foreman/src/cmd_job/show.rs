@@ -26,9 +26,16 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     };
     let row = &read.row;
     // 做完、取消的工作讀的那一層不讀回步驟表；這裡要印格子名，自己補讀一次（只讀）。
-    let finished_table = match &read.table {
-        None => reader.frozen(&row.fingerprint).ok().map(|f| f.table),
-        Some(_) => None,
+    // 讀不回來（凍結的內容壞了、不見了）照印其他欄、格子只印序號並寫原因；資料檔本身出錯照常回報。
+    let (finished_table, table_error) = match &read.table {
+        Some(_) => (None, None),
+        None => match reader.frozen(&row.fingerprint) {
+            Ok(f) => (Some(f.table), None),
+            Err(e @ (StoreError::BadSnapshot(_) | StoreError::NoSuchSnapshot(_))) => {
+                (None, Some(e))
+            }
+            Err(e) => return report(ctx, &e),
+        },
     };
     let table = read.table.as_ref().or(finished_table.as_ref());
     let steps = Steps::new(table);
@@ -41,6 +48,9 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         text::status(&row.job.status, &steps),
         row.version
     ));
+    if let Some(e) = &table_error {
+        say(&format!("（步驟表讀不回來，格子只印序號：{e}）"));
+    }
     let name = table.map_or("讀不回來", |t| t.name.as_str());
     let mut head = vec![
         format!("專案 {}", row.project),

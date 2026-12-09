@@ -650,4 +650,18 @@ fn a_cancelled_job_still_shows_step_names() {
     );
     assert!(o.out.contains("步驟表 demo-gates"), "{}", o.out);
     assert!(o.out.contains("第 1 格 look 停下等你：關卡"), "{}", o.out);
+
+    // 凍結的內容不見了：其他欄照印，格子只印序號，並寫原因。
+    rusqlite::Connection::open(&p.db)
+        .unwrap()
+        .execute_batch("PRAGMA foreign_keys = OFF; DELETE FROM snapshots;")
+        .unwrap();
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(
+        o.out.contains("（步驟表讀不回來，格子只印序號："),
+        "{}",
+        o.out
+    );
+    assert!(o.out.contains("第 1 格 停下等你：關卡"), "{}", o.out);
 }
