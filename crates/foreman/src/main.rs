@@ -2,6 +2,8 @@ use std::process::ExitCode;
 
 const USAGE: &str = "用法：
   foreman table check <步驟表.toml>   查一份步驟表合不合格，合格就列出每一格
+  foreman worker <執行資料夾>          照資料夾裡的派工單叫 AI 做一格，結果寫回同一個資料夾
+  foreman fake-ai                      測試用的假 AI：照輸入裡 fake: 開頭的行演
   foreman --version";
 
 // 子指令還很少，參數自己讀，不為了它加一個套件；指令變多時再換。
@@ -20,6 +22,8 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         ["table", "check", _] => ExitCode::from(foreman::cmd_table::run_check(raw[2].as_ref())),
+        ["worker", _] => ExitCode::from(foreman::worker::run::main(raw[1].as_ref())),
+        ["fake-ai"] => ExitCode::from(foreman::worker::fake_ai::main()),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)
