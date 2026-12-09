@@ -111,6 +111,7 @@ prompt = "p/a.md"
 /// 照 `table` 走、開出來就在本週並開始走的一件工作。
 pub fn started(table: &str, title: &str) -> NewJob {
     NewJob {
+        stream: None,
         project: "foreman".to_string(),
         title: title.to_string(),
         snapshot: snapshot_of(table, "做一件事"),

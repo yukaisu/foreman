@@ -1,4 +1,4 @@
-//! `foreman job new／start／approve／reject／show／list` 整支跑起來：印什麼、結束碼是幾、資料檔裡變成什麼。
+//! `foreman job new／start／approve／reject／drop／show／list` 整支跑起來：印什麼、結束碼是幾、資料檔裡變成什麼。
 //!
 //! 邊界：真的起編好的執行檔，表用 repo 裡的 `examples/tables/demo-gates.toml`。每次起執行檔都把
 //! `HOME`、`XDG_DATA_HOME` 指到這支測試自己的暫存資料夾，碰不到使用者真的資料檔。
@@ -13,7 +13,7 @@ mod store_common;
 use foreman::store::read::Reader;
 use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
 use foreman::store::writer::{Handle, Writer};
-use foreman::store::{Actor, Move, MoveAct, Shelf, Words};
+use foreman::store::{Actor, Edit, EditAct, Move, MoveAct, Shelf, Words};
 use foreman_core::place::Place;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -270,14 +270,19 @@ fn someone_writing_blocks_new_and_start_with_3_but_show_still_reads() {
         "{}",
         o.err
     );
-    let o = p.run(&["job", "start", "1", "--seen", "1"]);
-    assert_eq!(o.code, Some(3), "{}{}", o.out, o.err);
-    assert!(o.first_err().starts_with("有人在寫這個資料檔"), "{}", o.err);
+    for args in [
+        &["job", "start", "1", "--seen", "1"][..],
+        &["job", "drop", "1", "--seen", "1", "--reason", "不做了"],
+    ] {
+        let o = p.run(args);
+        assert_eq!(o.code, Some(3), "{args:?}：{}{}", o.out, o.err);
+        assert!(o.first_err().starts_with("有人在寫這個資料檔"), "{}", o.err);
+    }
     let o = p.run(&["job", "show", "1"]);
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     drop(w);
     let row = readable(Reader::open(&p.db).unwrap().job(1).unwrap().unwrap()).row;
-    assert_eq!(row.version, 1, "被擋下的 start 不能寫進去");
+    assert_eq!(row.version, 1, "被擋下的 start、drop 不能寫進去");
     assert!(Reader::open(&p.db).unwrap().job(2).unwrap().is_none());
 }
 
@@ -287,6 +292,7 @@ fn missing_db_show_and_start_say_job_missing_and_create_nothing() {
     for args in [
         &["job", "show", "1"][..],
         &["job", "start", "1", "--seen", "1"],
+        &["job", "drop", "1", "--seen", "1", "--reason", "不做了"],
     ] {
         let o = p.run(args);
         assert_eq!(o.code, Some(1), "{args:?}：{}{}", o.out, o.err);
@@ -439,7 +445,7 @@ fn mistyped_commands_exit_2_with_a_reason_and_the_usage() {
     let p = site("typo");
     let t = demo();
     let t = t.to_str().unwrap();
-    let cases: [(&[&str], &str); 25] = [
+    let cases: [(&[&str], &str); 29] = [
         (&["job", "--help"], "不認得 --help"),
         (&["job", "show", "1", "--help"], "不認得 --help"),
         (
@@ -460,6 +466,22 @@ fn mistyped_commands_exit_2_with_a_reason_and_the_usage() {
             "job start 不收 --given",
         ),
         (&["job"], "job 後面要接一個指令"),
+        (
+            &["job", "drop", "1", "--seen", "1"],
+            "job drop 要給 --reason",
+        ),
+        (
+            &["job", "drop", "1", "--reason", "重複"],
+            "job drop 要給 --seen",
+        ),
+        (
+            &["job", "drop", "--seen", "1", "--reason", "重複"],
+            "job drop 後面要接工作編號",
+        ),
+        (
+            &["job", "start", "1", "--seen", "1", "--stream", "找書"],
+            "job start 不收 --stream",
+        ),
         (&["job", "lsit"], "job 底下沒有「lsit」這個指令"),
         (&["job", "list", "1"], "job list 不收參數，收到「1」"),
         (&["job", "show"], "job show 後面要接工作編號"),
@@ -541,7 +563,7 @@ fn usage_lists_every_job_command_the_readme_lists() {
     commands.dedup();
     assert_eq!(
         commands,
-        ["approve", "list", "new", "reject", "show", "start"],
+        ["approve", "drop", "list", "new", "reject", "show", "start"],
         "README 列的指令"
     );
     let usage = run_env(Path::new("/nonexistent"), None, &["job"]).err;
@@ -553,7 +575,7 @@ fn usage_lists_every_job_command_the_readme_lists() {
     }
 }
 
-/// `--db` 打錯指到別支程式的 SQLite 檔：結構版本是幾、有沒有同名的 jobs 表都一樣，三個指令都回 2、說不是 foreman 的檔，檔與旁邊都沒被動。
+/// `--db` 打錯指到別支程式的 SQLite 檔：結構版本是幾、有沒有同名的 jobs 表都一樣，四個指令都回 2、說不是 foreman 的檔，檔與旁邊都沒被動。
 #[test]
 fn a_db_that_is_not_foremans_is_left_untouched() {
     for (table, uv) in [
@@ -594,6 +616,7 @@ fn a_db_that_is_not_foremans_is_left_untouched() {
         let runs = [
             p.run(&["job", "show", "1"]),
             p.run(&["job", "start", "1", "--seen", "1"]),
+            p.run(&["job", "drop", "1", "--seen", "1", "--reason", "不做了"]),
             p.new_demo("t", false),
         ];
         for o in &runs {
@@ -671,7 +694,8 @@ fn a_cancelled_job_still_shows_step_names() {
     let o = p.run(&["job", "show", "1"]);
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     assert!(
-        o.first().starts_with("工作 1「t」：放棄，取消了"),
+        o.first()
+            .starts_with("工作 1「t」：放棄（原因：不做了），取消了"),
         "{}",
         o.out
     );
@@ -715,6 +739,225 @@ fn a_cancelled_job_still_shows_step_names() {
     let o = p.run(&["job", "show", "1"]);
     assert_eq!(o.code, Some(2), "{}{}", o.out, o.err);
     assert!(o.first_err().starts_with("出錯："), "{}", o.err);
+}
+
+/// 開工作帶主線：show 第二行印主線，沒給印「沒有主線」；主線空白回 2、什麼都不建。
+#[test]
+fn new_with_a_stream_shows_it_and_a_blank_stream_creates_nothing() {
+    let p = site("stream");
+    let blank = p.run(&[
+        "job",
+        "new",
+        demo().to_str().unwrap(),
+        "--project",
+        "foreman",
+        "--title",
+        "t",
+        "--stream",
+        "\u{3000}",
+    ]);
+    assert_eq!(blank.code, Some(2), "{}{}", blank.out, blank.err);
+    assert_eq!(blank.first_err(), "主線名不能是空白");
+    assert!(!p.db.exists(), "主線空白卻建了資料檔");
+
+    let o = p.run(&[
+        "job",
+        "new",
+        demo().to_str().unwrap(),
+        "--project",
+        "findmybook",
+        "--title",
+        "搜尋結果加上庫存",
+        "--stream",
+        " 找書 ",
+        "--given",
+        "extra=false",
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let o = p.run(&["job", "show", "1"]);
+    assert!(
+        o.out
+            .contains("專案 findmybook · 主線 找書 · 步驟表 demo-gates"),
+        "{}",
+        o.out
+    );
+    p.new_demo("沒主線", false);
+    let o = p.run(&["job", "show", "2"]);
+    assert!(
+        o.out.contains("專案 foreman · 沒有主線 · 步驟表"),
+        "{}",
+        o.out
+    );
+}
+
+/// `job drop`：成功印原因、show 第一行看得到；舊版本號、已放棄回 1，原因空白回 2，都什麼都不寫。
+#[test]
+fn drop_needs_a_reason_and_the_seen_version() {
+    let p = site("drop");
+    p.new_demo("t", false);
+    p.new_demo("u", false);
+    let version = |job: i64| {
+        readable(Reader::open(&p.db).unwrap().job(job).unwrap().unwrap())
+            .row
+            .version
+    };
+
+    let o = p.run(&["job", "drop", "1", "--seen", "1", "--reason", "  重複\t"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert_eq!(o.first(), "放棄了工作 1（第 2 版）：重複");
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert_eq!(
+        o.first(),
+        "工作 1「t」：放棄（原因：重複），取消了（第 2 版）"
+    );
+    assert!(
+        o.out.contains("放棄了：重複"),
+        "歷史要有放棄那筆：{}",
+        o.out
+    );
+    assert!(
+        !o.out.contains("還沒按開始"),
+        "放棄了的不該叫人開始：{}",
+        o.out
+    );
+
+    // 已經放棄的再放棄一次。
+    let o = p.run(&["job", "drop", "1", "--seen", "2", "--reason", "再一次"]);
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    assert!(o.first().starts_with("沒有照做："), "{}", o.out);
+    assert_eq!(version(1), 2);
+
+    // 帶舊版本號：畫面過期，叫他先 show。
+    let o = p.run(&["job", "drop", "2", "--seen", "5", "--reason", "重複"]);
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    assert!(
+        o.first()
+            .starts_with("沒有照做：工作 2 現在是第 1 版，你帶的是第 5 版"),
+        "{}",
+        o.out
+    );
+    // 原因空白：不開資料檔就擋。
+    let o = p.run(&["job", "drop", "2", "--seen", "1", "--reason", " \u{3000}"]);
+    assert_eq!(o.code, Some(2), "{}{}", o.out, o.err);
+    assert_eq!(o.first_err(), "放棄原因不能是空白");
+    assert_eq!(version(2), 1, "被拒絕的 drop 不能寫進去");
+
+    let o = p.run(&["job", "drop", "9", "--seen", "1", "--reason", "重複"]);
+    assert_eq!((o.code, o.first()), (Some(1), "沒有照做：工作 9 不存在"));
+}
+
+/// 步驟表存壞的工作：start 先擋下，drop 照樣放得掉，放完 show 讀得出來。
+#[test]
+fn a_job_whose_table_is_broken_can_still_be_dropped() {
+    let p = site("drop-broken");
+    p.new_demo("壞表", false);
+    rusqlite::Connection::open(&p.db)
+        .unwrap()
+        .execute_batch("UPDATE snapshots SET body = substr(body, 1, 5);")
+        .unwrap();
+    let o = p.run(&["job", "start", "1", "--seen", "1"]);
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    let o = p.run(&["job", "drop", "1", "--seen", "1", "--reason", "表壞了"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert_eq!(o.first(), "放棄了工作 1（第 2 版）：表壞了");
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(
+        o.first()
+            .starts_with("工作 1「壞表」：放棄（原因：表壞了），取消了"),
+        "{}",
+        o.out
+    );
+}
+
+/// 被併進的工作：show 第二行指到那件，印那件現在的標題；讀不出來的那件也印原因、主線、併進。
+#[test]
+fn a_merged_job_points_at_the_job_it_went_into() {
+    let p = site("merged");
+    p.new_demo("被併進的", false);
+    p.new_demo("留下的", false);
+    with_writer(&p.db, |h| {
+        let act = EditAct {
+            job: 1,
+            edit: Edit::Stream(Some(Words::new("找書").unwrap())),
+            actor: Actor::Cli { seen: 1 },
+        };
+        h.edit_job(act).unwrap();
+        let act = MoveAct {
+            job: 1,
+            mv: Move::MergeInto { into: 2 },
+            actor: Actor::Cli { seen: 2 },
+        };
+        h.move_job(act).unwrap();
+    });
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert_eq!(
+        o.first(),
+        "工作 1「被併進的」：放棄（原因：併進：留下的），取消了（第 3 版）"
+    );
+    assert_eq!(
+        o.out.lines().nth(1),
+        Some("併進 → 工作 2「留下的」"),
+        "{}",
+        o.out
+    );
+
+    // 那件改了標題：印它現在的標題。
+    with_writer(&p.db, |h| {
+        let act = EditAct {
+            job: 2,
+            edit: Edit::Title(Words::new("找書搜尋改版").unwrap()),
+            actor: Actor::Cli { seen: 1 },
+        };
+        h.edit_job(act).unwrap();
+    });
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(
+        o.out.lines().nth(1),
+        Some("併進 → 工作 2「找書搜尋改版」"),
+        "{}",
+        o.out
+    );
+
+    // 被併進的這件狀態存壞了：走讀不出來那條，原因、併進、主線照印。
+    rusqlite::Connection::open(&p.db)
+        .unwrap()
+        .execute_batch(
+            r#"UPDATE jobs SET state = '{"status":{"kind":"cancelled"},"x":1}', version = version + 1 WHERE id = 1;"#,
+        )
+        .unwrap();
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    assert_eq!(
+        o.first(),
+        "工作 1「被併進的」：放棄（原因：併進：留下的），讀不出來（第 4 版）"
+    );
+    assert_eq!(
+        o.out.lines().nth(1),
+        Some("併進 → 工作 2「找書搜尋改版」"),
+        "{}",
+        o.out
+    );
+    assert!(
+        o.out.contains("專案 foreman · 主線 找書 · 開於"),
+        "{}",
+        o.out
+    );
+
+    // 被併進的那件自己也存壞了：照樣印它的標題。
+    rusqlite::Connection::open(&p.db)
+        .unwrap()
+        .execute_batch(r#"UPDATE jobs SET state = '{"x":1}', version = version + 1 WHERE id = 2;"#)
+        .unwrap();
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(
+        o.out.lines().nth(1),
+        Some("併進 → 工作 2「找書搜尋改版」"),
+        "{}",
+        o.out
+    );
 }
 
 /// 歷史裡每一筆的「發生什麼事」與「誰」。

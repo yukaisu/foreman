@@ -50,9 +50,28 @@ pub fn place(p: Place) -> &'static str {
     }
 }
 
-/// 讀不出來的工作存著的去處原文：讀得懂就照一般的說法，壞的可能就是它，讀不懂才印原文。
-pub fn stored_place(raw: &str) -> String {
-    Place::parse(raw).map_or_else(|| format!("去處存的是 {raw}"), |p| place(p).to_string())
+/// 第一行的去處：放棄的有原因就接「（原因：…）」。
+pub fn place_with_reason(p: Place, reason: Option<&str>) -> String {
+    match reason {
+        Some(r) => format!("{}（原因：{r}）", place(p)),
+        None => place(p).to_string(),
+    }
+}
+
+/// 第二行的主線那一格。
+pub fn stream(s: Option<&str>) -> String {
+    match s {
+        Some(s) => format!("主線 {s}"),
+        None => "沒有主線".into(),
+    }
+}
+
+/// 讀不出來的工作存著的去處原文：讀得懂就照一般的說法（放棄的有原因就接上），壞的可能就是它，讀不懂才印原文。
+pub fn stored_place(raw: &str, reason: Option<&str>) -> String {
+    Place::parse(raw).map_or_else(
+        || format!("去處存的是 {raw}"),
+        |p| place_with_reason(p, reason),
+    )
 }
 
 pub fn status(s: &Status, steps: &Steps) -> String {
@@ -159,6 +178,24 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             "{} 的工人不見了（連續第 {nth} 次，最多重派 {max} 次）",
             steps.name(*step)
         ),
+        Note::Retitled { from, to } => format!("標題從「{from}」改成「{to}」"),
+        Note::StreamChanged {
+            from: None,
+            to: Some(to),
+        } => format!("設了主線「{to}」"),
+        Note::StreamChanged {
+            from: Some(from),
+            to: None,
+        } => format!("拿掉主線「{from}」"),
+        Note::StreamChanged {
+            from: Some(from),
+            to: Some(to),
+        } => format!("主線從「{from}」改成「{to}」"),
+        // 資料檔那層改成一樣的不收，不會寫這種；寫滿不留 `_ =>`。
+        Note::StreamChanged {
+            from: None,
+            to: None,
+        } => "主線改成沒有".into(),
     }
 }
 

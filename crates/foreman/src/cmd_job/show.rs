@@ -4,7 +4,7 @@ use super::text::{self, Steps};
 use super::{Ctx, no_db, open_reader, report};
 use crate::cmd_table::say;
 use crate::store::read::Reader;
-use crate::store::{HistoryRow, Millis, Read, StoreError, Unreadable};
+use crate::store::{HistoryRow, JobId, Millis, Read, StoreError, Unreadable};
 use foreman_core::place::Place;
 use foreman_core::table::{FactSource, Value};
 
@@ -44,10 +44,16 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     say(&format!(
         "工作 {job}「{}」：{}，{}（第 {} 版）",
         row.title,
-        text::place(row.place),
+        text::place_with_reason(row.place, row.dropped_reason.as_deref()),
         text::status(&row.job.status, &steps),
         row.version
     ));
+    if let Some(into) = row.merged_into {
+        match merged_line(&reader, into) {
+            Ok(line) => say(&line),
+            Err(e) => return report(ctx, &e),
+        }
+    }
     if let Some(e) = &table_error {
         // 外層那句也是「讀不回來」，只印裡面那層原因。
         let why = match e {
@@ -59,6 +65,7 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     let name = table.map_or("讀不回來", |t| t.name.as_str());
     let mut head = vec![
         format!("專案 {}", row.project),
+        text::stream(row.stream.as_deref()),
         format!("步驟表 {name}"),
         format!("開於 {}", text::ago(now, row.created_at)),
     ];
@@ -107,16 +114,23 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
 
 /// 讀不出來的工作：印存著的那幾欄與原因，歷史讀得到就照一般的格式印（格子只印序號）。結束碼 1。
 fn unreadable(ctx: &Ctx, reader: &Reader, u: &Unreadable) -> u8 {
-    let place = text::stored_place(&u.place);
+    let place = text::stored_place(&u.place, u.dropped_reason.as_deref());
     say(&format!(
         "工作 {}「{}」：{place}，讀不出來（第 {} 版）",
         u.id, u.title, u.version
     ));
+    if let Some(into) = u.merged_into {
+        match merged_line(reader, into) {
+            Ok(line) => say(&line),
+            Err(e) => return report(ctx, &e),
+        }
+    }
     say(&format!("原因：{}", u.error));
     let now = super::now();
     say(&format!(
-        "專案 {} · 開於 {}",
+        "專案 {} · {} · 開於 {}",
         u.project,
+        text::stream(u.stream.as_deref()),
         text::ago(now, u.created_at)
     ));
     match reader.history(u.id) {
@@ -124,6 +138,16 @@ fn unreadable(ctx: &Ctx, reader: &Reader, u: &Unreadable) -> u8 {
         Err(e) => return report(ctx, &e),
     }
     1
+}
+
+/// 被併進的那件：印那件現在的標題（讀不出來的那件也有標題）。
+/// 「那件不在了」照理走不到（`merged_into` 有外鍵），只有繞過程式關掉外鍵刪掉那件才會碰到，不另寫測試。
+fn merged_line(reader: &Reader, into: JobId) -> Result<String, StoreError> {
+    Ok(match reader.job(into)? {
+        Some(Read::Ok(r)) => format!("併進 → 工作 {into}「{}」", r.row.title),
+        Some(Read::Unreadable(u)) => format!("併進 → 工作 {into}「{}」", u.title),
+        None => format!("併進 → 工作 {into}（那件不在了）"),
+    })
 }
 
 fn print_history(history: &[HistoryRow], steps: &Steps, now: Millis) {

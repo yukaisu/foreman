@@ -44,7 +44,7 @@ pub fn run(ctx: &Ctx) -> u8 {
             }
             Read::Unreadable(u) => line(
                 u.id,
-                text::stored_place(&u.place),
+                text::stored_place(&u.place, None),
                 format!("讀不出來：{}", u.error),
                 &u.project,
                 &u.title,

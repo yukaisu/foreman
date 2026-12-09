@@ -84,6 +84,7 @@ pub fn given(lines: i64, ui: bool) -> BTreeMap<String, Value> {
 
 pub fn new_job(title: &str) -> NewJob {
     NewJob {
+        stream: None,
         project: "foreman".to_string(),
         title: title.to_string(),
         snapshot: demo_snapshot("做一件事"),
@@ -181,6 +182,7 @@ pub fn snapshot_of(table: &str, prompt: &str) -> Snapshot {
 /// 照 `WALK` 走的一件工作。
 pub fn walk_job(title: &str, ui: bool) -> NewJob {
     NewJob {
+        stream: None,
         project: "foreman".to_string(),
         title: title.to_string(),
         snapshot: snapshot_of(WALK, "做一件事"),
@@ -203,6 +205,7 @@ pub fn started_walk_job(title: &str, ui: bool) -> NewJob {
 /// 照 `NEEDS_FACT` 走的一件工作（`flag = false`）。
 pub fn needs_fact_job(title: &str) -> NewJob {
     NewJob {
+        stream: None,
         project: "foreman".to_string(),
         title: title.to_string(),
         snapshot: snapshot_of(NEEDS_FACT, "做一件事"),

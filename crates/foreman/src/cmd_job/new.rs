@@ -1,11 +1,11 @@
-//! `foreman job new <步驟表> --project … --title … [--given 名字=值]…`：開一件工作。
+//! `foreman job new <步驟表> --project … --title … [--stream 主線] [--given 名字=值]…`：開一件工作。
 //!
 //! 開出來停著：還沒決定哪週做、還沒開始，要 `job start` 才動。
 
 use super::{Ctx, report};
 use crate::cmd_table::{print_problems, read_under, say};
 use crate::store::writer::Writer;
-use crate::store::{NewJob, Opening};
+use crate::store::{NewJob, Opening, Words};
 use foreman_core::snapshot;
 use foreman_core::table::{FactType, Table, Value};
 use std::collections::BTreeMap;
@@ -17,7 +17,17 @@ pub fn run(
     project: String,
     title: String,
     given: &[(String, String)],
+    stream: Option<String>,
 ) -> u8 {
+    // 在碰任何檔之前擋：主線空白什麼都不建。
+    let stream = match stream.as_deref().map(Words::new) {
+        None => None,
+        Some(Some(w)) => Some(w),
+        Some(None) => {
+            eprintln!("主線名不能是空白");
+            return 2;
+        }
+    };
     let text = match std::fs::read_to_string(table_path) {
         Ok(text) => text,
         Err(e) => {
@@ -53,6 +63,7 @@ pub fn run(
         not_before: None,
         moved_from: None,
         opening: Opening::Undecided,
+        stream,
     };
     match writer.handle().open_job(new) {
         Ok(id) => {

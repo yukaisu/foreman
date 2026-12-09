@@ -45,6 +45,8 @@ fn note_kind(n: &Note) -> &'static str {
         Note::StartPressed => "start_pressed",
         Note::WorkerLost { .. } => "worker_lost",
         Note::Dropped { .. } => "dropped",
+        Note::Retitled { .. } => "retitled",
+        Note::StreamChanged { .. } => "stream_changed",
     }
 }
 
@@ -182,8 +184,22 @@ fn every_history_note_reads_as_a_chinese_line() {
             },
             "放棄了，併進工作 7：重複了",
         ),
+        (
+            Note::Retitled {
+                from: "搜尋結果加上庫存".into(),
+                to: "搜尋結果顯示庫存".into(),
+            },
+            "標題從「搜尋結果加上庫存」改成「搜尋結果顯示庫存」",
+        ),
+        (
+            Note::StreamChanged {
+                from: None,
+                to: Some("找書".into()),
+            },
+            "設了主線「找書」",
+        ),
     ];
-    covers(&samples, note_kind, 17);
+    covers(&samples, note_kind, 19);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(
@@ -212,6 +228,23 @@ fn every_history_note_reads_as_a_chinese_line() {
         to: Place::Undecided,
     };
     assert_eq!(text::note(&back, &steps), "改回還沒決定哪週做");
+    // 主線改動四種組合各一句（資料檔那層不會寫「沒有改成沒有」，照樣印得出來）。
+    let stream = |from: Option<&str>, to: Option<&str>| Note::StreamChanged {
+        from: from.map(str::to_string),
+        to: to.map(str::to_string),
+    };
+    let lines = [
+        (stream(None, Some("找書")), "設了主線「找書」"),
+        (stream(Some("找書"), None), "拿掉主線「找書」"),
+        (
+            stream(Some("找書"), Some("vfa")),
+            "主線從「找書」改成「vfa」",
+        ),
+        (stream(None, None), "主線改成沒有"),
+    ];
+    for (n, want) in &lines {
+        assert_eq!(text::note(n, &steps), *want);
+    }
 }
 
 #[test]

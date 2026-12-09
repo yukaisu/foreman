@@ -18,8 +18,8 @@
 
 use super::schema::{self, MIGRATIONS};
 use super::{
-    Act, Actor, Applied, Changed, EffectId, JobId, Ledger, LedgerAct, Millis, MoveAct, NewJob,
-    Opening, StoreError, apply,
+    Act, Actor, Applied, Changed, EditAct, EffectId, JobId, Ledger, LedgerAct, Millis, MoveAct,
+    NewJob, Opening, StoreError, Words, apply,
 };
 use foreman_core::decide::{self, Event, Refusal, Status};
 use foreman_core::place::Place;
@@ -39,6 +39,7 @@ enum Request {
     OpenJob(Box<NewJob>, SyncSender<Result<JobId, StoreError>>),
     Apply(Box<Act>, SyncSender<Result<Applied, StoreError>>),
     Move(Box<MoveAct>, SyncSender<Result<Applied, StoreError>>),
+    Edit(Box<EditAct>, SyncSender<Result<Applied, StoreError>>),
     /// 標一筆要做的事做完了。記帳類：只改 effects，不動 jobs、不發通知。
     MarkDone(EffectId, SyncSender<Result<(), StoreError>>),
     Subscribe(Sender<Changed>),
@@ -188,6 +189,16 @@ impl Handle {
         answer.recv().map_err(|_| StoreError::Closed)?
     }
 
+    /// 改標題或主線。人按的帶他看到的版本號，對不上回 `Stale`；改成跟現在一樣回 `Refused(NotNow)`；
+    /// 狀態讀不回來回 `BadState`。被拒絕時什麼都沒寫、不發通知。
+    pub fn edit_job(&self, act: EditAct) -> Result<Applied, StoreError> {
+        let (reply, answer) = mpsc::sync_channel(1);
+        self.tx
+            .send(Request::Edit(Box::new(act), reply))
+            .map_err(|_| StoreError::Closed)?;
+        answer.recv().map_err(|_| StoreError::Closed)?
+    }
+
     /// 標一筆要做的事做完了。只改 `effects`：工作的版本號不加、不發通知；已經標過的再標一次照樣回 Ok、
     /// 時間留第一次的。沒有這筆回 `NoSuchEffect`。
     pub fn mark_done(&self, effect: EffectId) -> Result<(), StoreError> {
@@ -238,6 +249,11 @@ fn serve(mut conn: Connection, lock: File, clock: Clock, rx: Receiver<Request>) 
             }
             Request::Move(act, reply) => {
                 let result = apply::move_job(&mut conn, clock(), &act);
+                notify(&mut subscribers, act.job, &result);
+                let _ = reply.send(result);
+            }
+            Request::Edit(act, reply) => {
+                let result = apply::edit_job(&mut conn, clock(), &act);
                 notify(&mut subscribers, act.job, &result);
                 let _ = reply.send(result);
             }
@@ -362,8 +378,8 @@ fn insert_job(conn: &mut Connection, now: Millis, new: &NewJob) -> Result<JobId,
     )?;
     tx.execute(
         "INSERT INTO jobs (version, project, title, fingerprint, state, not_before, moved_from, \
-         waiting_since, place, place_since, started, created_at, updated_at) \
-         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?9, ?9)",
+         waiting_since, place, place_since, started, created_at, updated_at, stream) \
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?9, ?9, ?11)",
         params![
             new.project,
             new.title,
@@ -374,7 +390,8 @@ fn insert_job(conn: &mut Connection, now: Millis, new: &NewJob) -> Result<JobId,
             waiting_since,
             place.as_str(),
             now,
-            started
+            started,
+            new.stream.as_ref().map(Words::as_str)
         ],
     )?;
     let id = tx.last_insert_rowid();
