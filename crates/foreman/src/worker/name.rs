@@ -1,0 +1,43 @@
+//! 工人在系統裡的名字（使用者層 systemd 的服務名）。名字只在這裡組，別處不自己拼。
+//!
+//! `foreman-<8 字>-j<工作>-r<執行編號>.service`：8 字是「放所有執行資料夾的上層資料夾」實際位置的
+//! SHA-256 開頭，一份資料庫一個，同一台機器上兩份資料庫同時跑（例如測試）也不撞名。
+
+use crate::store::JobId;
+use foreman_core::snapshot::fingerprint;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+
+/// 組一份資料庫底下所有工人名字的工具。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Names {
+    /// 8 個十六進位字。
+    tag: String,
+}
+
+impl Names {
+    /// `run_root` 是放所有執行資料夾的上層資料夾（控制程式設定裡的那一個，一份資料庫一個），要已經存在：
+    /// 先解開捷徑、`./` 再算，同一個資料夾換一種寫法名字一樣（tests/worker_name.rs 捷徑那列）。
+    pub fn new(run_root: &Path) -> std::io::Result<Names> {
+        let real = run_root.canonicalize()?;
+        let mut tag = fingerprint(real.as_os_str().as_bytes());
+        tag.truncate(8);
+        Ok(Names { tag })
+    }
+
+    /// 一次執行的完整名字，跟系統列出來的一字不差（含 `.service`）。
+    pub fn unit(&self, job: JobId, run: u64) -> String {
+        format!("{}j{job}-r{run}.service", self.all_prefix())
+    }
+
+    /// 一件工作所有執行共同的開頭。含到 `-r`：工作 1 的開頭才對不到工作 12 的名字
+    /// （拿掉 `-r` 的話 tests/worker_name.rs 工作 1 對 12 那列會紅）。
+    pub fn job_prefix(&self, job: JobId) -> String {
+        format!("{}j{job}-r", self.all_prefix())
+    }
+
+    /// 這份資料庫所有工人共同的開頭。
+    pub fn all_prefix(&self) -> String {
+        format!("foreman-{}-", self.tag)
+    }
+}

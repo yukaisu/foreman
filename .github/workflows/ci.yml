@@ -27,10 +27,20 @@ jobs:
           cargo --version
       - name: 排版
         run: cargo fmt --all --check
-      # 下面三步前面紅了也照跑，一輪就看到全部問題。
+      # 下面幾步前面紅了也照跑，一輪就看到全部問題。
       - name: clippy
         if: ${{ !cancelled() }}
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # tests/worker_systemd.rs 要真的起使用者層的服務。GitHub 的機器預設沒有開，這步打開並等它好。
+      - name: 打開使用者層 systemd
+        if: ${{ !cancelled() }}
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          # 等到真的問得到（systemctl --user 走 $XDG_RUNTIME_DIR/systemd/private，不靠 D-Bus 的連線檔）。
+          for _ in $(seq 1 50); do systemctl --user list-units --no-legend >/dev/null 2>&1 && exit 0; sleep 0.2; done
+          echo "等了 10 秒，systemctl --user 還是問不到" >&2; systemctl --user list-units --no-legend; exit 1
       - name: 測試
         if: ${{ !cancelled() }}
         run: cargo test --workspace --locked
