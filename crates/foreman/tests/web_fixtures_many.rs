@@ -343,7 +343,8 @@ const REWRITE: &str =
 fn many_json_is_up_to_date() {
     let path = repo().join("web/fixtures/many.json");
     let fresh = generate();
-    if std::env::var_os("FOREMAN_WRITE_FIXTURES").is_some() {
+    // 只認 1：設成 0 或空字串不該默默把檔蓋掉。
+    if std::env::var("FOREMAN_WRITE_FIXTURES").as_deref() == Ok("1") {
         std::fs::write(&path, &fresh).unwrap();
         println!("已重寫 {}", path.display());
         return;
