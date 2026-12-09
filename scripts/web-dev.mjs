@@ -1,0 +1,87 @@
+#!/usr/bin/env node
+// 新首頁的本機開發伺服器：只送 web/ 底下的檔，每個回應都帶 web/security-headers.json 的標頭。
+// 用法：node scripts/web-dev.mjs [--port 7340]（--port 0 是隨便挑一個空的）
+// 另給 /fixtures/index.json：web/fixtures/ 裡有哪些情境（檔名去掉 .json），畫面拿它判斷 ?f= 給的名字在不在。
+import { createServer } from 'node:http';
+import { readFile, readdir, stat } from 'node:fs/promises';
+import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const WEB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'web');
+
+const TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+};
+
+export async function securityHeaders(root = WEB_ROOT) {
+  return JSON.parse(await readFile(join(root, 'security-headers.json'), 'utf8'));
+}
+
+export async function fixtureNames(root = WEB_ROOT) {
+  const files = await readdir(join(root, 'fixtures'));
+  return files
+    .filter((f) => f.endsWith('.json') && f !== 'index.json')
+    .map((f) => f.slice(0, -'.json'.length))
+    .sort();
+}
+
+// 把網址路徑換成 web/ 底下的檔；跑出 web/ 或寫法不對回 null。
+export function resolvePath(root, rawPath) {
+  let p;
+  try {
+    p = decodeURIComponent(rawPath.split('?')[0]);
+  } catch {
+    return null;
+  }
+  if (p.includes('\0') || p.includes('\\')) return null;
+  if (p.endsWith('/')) p += 'index.html';
+  const full = normalize(join(root, p));
+  if (!full.startsWith(root + sep)) return null;
+  return full;
+}
+
+export async function start({ port = 7340, root = WEB_ROOT } = {}) {
+  const headers = await securityHeaders(root);
+  const server = createServer(async (req, res) => {
+    const send = (code, type, body) => {
+      res.writeHead(code, { ...headers, 'Content-Type': type });
+      res.end(body);
+    };
+    const notFound = () => send(404, 'text/plain; charset=utf-8', '找不到');
+    if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, 'text/plain; charset=utf-8', '只收 GET');
+    const path = req.url ?? '/';
+    if (path.split('?')[0] === '/fixtures/index.json') {
+      return send(200, TYPES['.json'], JSON.stringify(await fixtureNames(root)));
+    }
+    const file = resolvePath(root, path);
+    const type = file && TYPES[extname(file)];
+    if (!type) return notFound();
+    try {
+      if (!(await stat(file)).isFile()) return notFound();
+      send(200, type, await readFile(file));
+    } catch {
+      notFound();
+    }
+  });
+  await new Promise((ok, fail) => {
+    server.once('error', fail);
+    server.listen(port, '127.0.0.1', ok);
+  });
+  const real = server.address().port;
+  return { server, port: real, url: `http://127.0.0.1:${real}/` };
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const i = process.argv.indexOf('--port');
+  const port = i > 0 ? Number(process.argv[i + 1]) : 7340;
+  const { url } = await start({ port });
+  const names = await fixtureNames();
+  console.log(`新首頁：${url}            （預設平常那份；加 ?f=<情境名> 換一份）`);
+  console.log(`情境：${names.join('、')}`);
+}

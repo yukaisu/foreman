@@ -1,0 +1,74 @@
+/* now 新版首頁。從示意圖第 4 版原稿（now4.css，外觀 E）整理：前半版面與後半顏色合成一層，色碼直接用定案值。
+   這份只放顏色、字、按鈕、圖示、版面骨架、頁頂與系統橫條；左欄入口、摘要行、組框、列、面板由之後的改動搬進來。
+   一條規則一行，照原稿的寫法。 */
+*{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg:#282c33;--panel:#2f343e;--raise:#363c46;--line:#363c46;--edge:#464b57;
+  --fg:#dce0e5;--fg2:#c3c8d2;--fg3:#a9afbc;
+  --blue:#74ade8;--wait:#dec184;--run:#74ade8;--done:#a1c181;--stuck:#e5848b;--mid:#a9afbc;
+  --newbg:#343945;--selbg:#333f4e;
+  --ink:#1e2228;           /* 實心色塊上的深色字 */
+  --sysbg:#4c4a43;--sysedge:#9e8d68;
+  color-scheme:dark;
+}
+html{background:var(--bg)}
+body{background:var(--bg);color:var(--fg);font:14px/1.55 "Noto Sans","Noto Sans CJK TC",sans-serif;font-variant-numeric:tabular-nums}
+::selection{background:#3d5a8c;color:#fff}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+input::placeholder,textarea::placeholder{color:#a9afbc}
+html{scrollbar-color:var(--edge) var(--bg)}
+.sp{flex:1}
+.n{color:var(--fg3);font-weight:400;white-space:nowrap}   /* 件數、時間、編號、小標 */
+
+/* ① 頁頂橫條（含系統橫條） */
+.top{position:sticky;top:0;z-index:5;background:var(--panel);border-bottom:1px solid var(--edge)}
+.topi{display:flex;align-items:center;gap:14px;padding:10px 16px}
+.brand{font-weight:700;font-size:16px}
+.today{color:var(--fg2);white-space:nowrap}
+.cap{flex:1;display:flex;align-items:center;gap:8px;min-width:0}
+.cap input{flex:1;min-width:0;background:var(--bg);border:1px solid var(--edge);border-radius:6px;padding:6px 10px}
+.conn{display:flex;align-items:center;gap:6px;white-space:nowrap}
+.lamp{width:9px;height:9px;border-radius:50%;background:var(--done);flex:none}
+.lamp.y{background:var(--wait)}
+.menu{display:none;position:relative}
+.menu .ic{display:inline-block;vertical-align:-3px}
+.sys{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:7px 16px;background:var(--sysbg);border-top:1px solid var(--sysedge);color:var(--fg)}
+.sys b{font-weight:700}
+.sys .tx{flex:1 1 240px;min-width:0}
+
+/* 按鈕（所有元件共用）：主要實心藍、深色字；其他灰底細框 */
+.btn{background:var(--blue);color:var(--ink);border:1px solid var(--blue);border-radius:6px;padding:4px 12px;font-weight:600;white-space:nowrap;line-height:1.45}
+.btn:hover{background:#8bbbee}
+.btn.ghost,.btn.line{background:var(--raise);border-color:var(--edge);color:var(--fg)}
+.btn.ghost:hover,.btn.line:hover{background:#3e4451}
+.btn.sm{padding:2px 10px}
+.btn[disabled]{background:var(--raise);border-color:var(--raise);color:var(--fg3);cursor:not-allowed}
+.res{white-space:nowrap}                    /* 按鈕旁的結果字 */
+.res:empty{display:none}                    /* 沒字時不佔 flex 的間距 */
+.res.ok{color:var(--done)}
+.res.ask{color:var(--wait);font-weight:600;white-space:normal}
+.res.bad{color:var(--stuck);font-weight:600;white-space:normal}
+
+/* 圖示 */
+.ic{width:16px;height:16px;flex:none;display:block}
+.ic.plain{color:var(--fg2)}
+
+/* 版面：左欄＋總表（右側面板之後加） */
+.lay{display:grid;grid-template-columns:216px minmax(0,1fr);gap:22px;padding:14px 16px 32px;align-items:start}
+.main{min-width:0}
+.side{display:flex;flex-direction:column;gap:16px;position:sticky;top:64px}
+.slot{border:1px dashed var(--edge);border-radius:6px;padding:12px}
+
+/* 寬 640 以下：左欄不顯示，頁頂多〔選單〕，記一句換到第二行 */
+@media (max-width:640px){
+  .topi{flex-wrap:wrap;gap:8px 10px;padding:9px 12px}
+  .menu{display:inline-block}
+  .cap{order:5;flex-basis:100%}
+  .conn{margin-left:auto}
+  .conn .ct{display:none}
+  .sys{padding:7px 12px}
+  .lay{grid-template-columns:minmax(0,1fr);padding:12px 12px 28px}
+  .side{display:none}
+}

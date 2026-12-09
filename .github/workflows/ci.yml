@@ -37,3 +37,8 @@ jobs:
       - name: 控制程式行數
         if: ${{ !cancelled() }}
         run: bash scripts/control-lines.sh
+      - name: 網頁測試
+        if: ${{ !cancelled() }}
+        run: |
+          node --version
+          node --test web/tests/*.test.mjs
