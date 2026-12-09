@@ -1,11 +1,11 @@
 {
-  "format": 2,
+  "format": 3,
   "scenario": "trouble",
   "about": "出問題：讀不出來、失敗兩種、AI 沒在跑、還沒有畫面位置的一種等你（關卡沒標種類）、方向確認、補資料、子工作被取消、合併後本機沒更新，加一件 PR 還在檢查",
   "now": 1796781600000,
   "transport": "up",
   "snapshot": {
-    "format": 2,
+    "format": 3,
     "at": 1796781600000,
     "boot": "b-20261209-0712",
     "paired": true,
@@ -42,7 +42,7 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}}
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B57": {"can": true, "check": {"direction": "7a3f90c2"}}, "B58": {"can": true, "check": {"direction": "7a3f90c2"}}}
       },
       {
         "id": 452, "version": 7, "changed_at": 1796767200000,
@@ -98,7 +98,7 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}}
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B59": {"can": true, "check": {"fact": "ui"}}}
       },
       {
         "id": 456, "version": 10, "changed_at": 1796774400000,
@@ -112,7 +112,7 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}}
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B60": {"can": true}}
       },
       {
         "id": 457, "version": 8, "changed_at": 1796778300000,
@@ -140,7 +140,7 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-        "buttons": {"B10": {"can": true}, "B36": {"can": true}}
+        "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B25": {"can": true, "check": {"pr": 237}}}
       },
       {
         "id": 459, "version": 16, "changed_at": 1796779800000,
@@ -158,5 +158,213 @@
       }
     ]
   },
-  "replies": []
+  "replies": [
+    {
+      "button": "B21",
+      "job": 454,
+      "sent": {"format": 3, "button": "B21", "action": "job_retry", "job": 454, "version": 6, "check": null, "input": null},
+      "reply": {
+        "format": 3,
+        "ok": true,
+        "job": {
+          "id": 454, "version": 7, "changed_at": 1796781602000,
+          "title": "書評匯入", "project": "findmybook", "stream": "找書", "moved_from": null,
+          "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
+          "place": "this_week", "place_since": 1796608800000, "state": "working",
+          "you": null,
+          "waits_for": null, "ai": {"running": true, "last_output_at": 1796777400000, "doing": null},
+          "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "intended": null, "delivered": null,
+          "dropped_reason": null, "seen_at": null,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "buttons": {"B10": {"can": true}, "B36": {"can": true}}
+        }
+      }
+    },
+    {
+      "button": "B22",
+      "job": 453,
+      "sent": {"format": 3, "button": "B22", "action": "place_pause", "job": 453, "version": 14, "check": null, "input": null},
+      "reply": {
+        "format": 3,
+        "ok": true,
+        "job": {
+          "id": 453, "version": 15, "changed_at": 1796781602000,
+          "title": "價格頁改用新資料表", "project": "findmybook", "stream": "找書", "moved_from": null,
+          "kind": "work", "parent": null, "children": null, "created_at": 1796349600000,
+          "place": "paused", "place_since": 1796781602000, "state": null,
+          "you": null,
+          "waits_for": null, "ai": {"running": false, "last_output_at": 1796776200000, "doing": null},
+          "snooze": null, "progress": {"track": "work", "at": 3}, "pr": {"number": 236, "state": "draft"},
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "intended": null, "delivered": null,
+          "dropped_reason": null, "seen_at": null,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "buttons": {"B10": {"can": true}, "B38": {"can": true}}
+        }
+      }
+    },
+    {
+      "button": "B23",
+      "job": 454,
+      "sent": {"format": 3, "button": "B23", "action": "place_drop", "job": 454, "version": 6, "check": null, "input": {"reason": "書評來源的網站改版了，先不做"}},
+      "reply": {
+        "format": 3,
+        "ok": true,
+        "job": {
+          "id": 454, "version": 7, "changed_at": 1796781602000,
+          "title": "書評匯入", "project": "findmybook", "stream": "找書", "moved_from": null,
+          "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
+          "place": "dropped", "place_since": 1796781602000, "state": null,
+          "you": null,
+          "waits_for": null, "ai": {"running": false, "last_output_at": 1796777400000, "doing": null},
+          "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "intended": null, "delivered": null,
+          "dropped_reason": "書評來源的網站改版了，先不做", "seen_at": null,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "buttons": {"B10": {"can": true}}
+        }
+      }
+    },
+    {
+      "button": "B25",
+      "job": 458,
+      "sent": {"format": 3, "button": "B25", "action": "pr_merge_agree", "job": 458, "version": 13, "check": {"pr": 237}, "input": {"on": true}},
+      "reply": {
+        "format": 3,
+        "ok": true,
+        "job": {
+          "id": 458, "version": 14, "changed_at": 1796781602000,
+          "title": "結帳頁顯示預計到貨日", "project": "findmybook", "stream": "找書", "moved_from": null,
+          "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
+          "place": "this_week", "place_since": 1796608800000, "state": "working",
+          "you": null,
+          "waits_for": null, "ai": {"running": true, "last_output_at": 1796781360000, "doing": "等自動檢查跑完"},
+          "snooze": null, "progress": {"track": "work", "at": 3}, "pr": {"number": 237, "state": "checking"},
+          "grants": {"plan": false, "merge": true, "children_plan": null, "children_merge": null},
+          "intended": null, "delivered": null,
+          "dropped_reason": null, "seen_at": null,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B25": {"can": true, "check": {"pr": 237}}}
+        }
+      }
+    },
+    {
+      "button": "B34",
+      "job": 457,
+      "sent": {"format": 3, "button": "B34", "action": "job_restart", "job": 457, "version": 8, "check": null, "input": null},
+      "reply": {
+        "format": 3,
+        "ok": true,
+        "job": {
+          "id": 457, "version": 8, "changed_at": 1796781602000,
+          "title": "書目頁結構化資料", "project": "findmybook", "stream": "找書", "moved_from": null,
+          "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
+          "place": "this_week", "place_since": 1796608800000, "state": "working",
+          "you": null,
+          "waits_for": null, "ai": {"running": true, "last_output_at": 1796778300000, "doing": null},
+          "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "intended": null, "delivered": null,
+          "dropped_reason": null, "seen_at": null,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "buttons": {"B10": {"can": true}, "B36": {"can": true}}
+        }
+      }
+    },
+    {
+      "button": "B57",
+      "job": 451,
+      "sent": {"format": 3, "button": "B57", "action": "direction_ok", "job": 451, "version": 4, "check": {"direction": "7a3f90c2"}, "input": null},
+      "reply": {
+        "format": 3,
+        "ok": true,
+        "job": {
+          "id": 451, "version": 5, "changed_at": 1796781602000,
+          "title": "購物車改版", "project": "findmybook", "stream": "找書", "moved_from": null,
+          "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
+          "place": "this_week", "place_since": 1796608800000, "state": "working",
+          "you": null,
+          "waits_for": null, "ai": {"running": true, "last_output_at": 1796760000000, "doing": null},
+          "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null,
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "intended": null, "delivered": null,
+          "dropped_reason": null, "seen_at": null,
+          "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "buttons": {"B10": {"can": true}, "B36": {"can": true}}
+        }
+      }
+    },
+    {
+      "button": "B58",
+      "job": 451,
+      "sent": {"format": 3, "button": "B58", "action": "direction_change", "job": 451, "version": 4, "check": {"direction": "7a3f90c2"}, "input": {"text": "運費提早顯示先不做，只移結帳按鈕"}},
+      "reply": {
+        "format": 3,
+        "ok": true,
+        "job": {
+          "id": 451, "version": 5, "changed_at": 1796781602000,
+          "title": "購物車改版", "project": "findmybook", "stream": "找書", "moved_from": null,
+          "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
+          "place": "this_week", "place_since": 1796608800000, "state": "working",
+          "you": null,
+          "waits_for": null, "ai": {"running": true, "last_output_at": 1796760000000, "doing": null},
+          "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null,
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "intended": null, "delivered": null,
+          "dropped_reason": null, "seen_at": null,
+          "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "buttons": {"B10": {"can": true}, "B36": {"can": true}}
+        }
+      }
+    },
+    {
+      "button": "B59",
+      "job": 455,
+      "sent": {"format": 3, "button": "B59", "action": "fact_give", "job": 455, "version": 5, "check": {"fact": "ui"}, "input": {"value": true}},
+      "reply": {
+        "format": 3,
+        "ok": true,
+        "job": {
+          "id": 455, "version": 6, "changed_at": 1796781602000,
+          "title": "依地區顯示門市", "project": "findmybook", "stream": "找書", "moved_from": null,
+          "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
+          "place": "this_week", "place_since": 1796608800000, "state": "working",
+          "you": null,
+          "waits_for": null, "ai": {"running": true, "last_output_at": 1796770800000, "doing": null},
+          "snooze": null, "progress": {"track": "work", "at": 1}, "pr": null,
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "intended": null, "delivered": null,
+          "dropped_reason": null, "seen_at": null,
+          "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "buttons": {"B10": {"can": true}, "B36": {"can": true}}
+        }
+      }
+    },
+    {
+      "button": "B60",
+      "job": 456,
+      "sent": {"format": 3, "button": "B60", "action": "children_go_on", "job": 456, "version": 10, "check": null, "input": null},
+      "reply": {
+        "format": 3,
+        "ok": true,
+        "job": {
+          "id": 456, "version": 11, "changed_at": 1796781602000,
+          "title": "會員系統分三件做", "project": "foreman", "stream": "工具與流程", "moved_from": null,
+          "kind": "umbrella", "parent": null, "children": {"done": 2, "cancelled": 1, "total": 3}, "created_at": 1796263200000,
+          "place": "this_week", "place_since": 1796608800000, "state": "working",
+          "you": null,
+          "waits_for": null, "ai": {"running": false, "last_output_at": 1796774400000, "doing": null},
+          "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
+          "grants": {"plan": false, "merge": false, "children_plan": false, "children_merge": false},
+          "intended": null, "delivered": null,
+          "dropped_reason": null, "seen_at": null,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "buttons": {"B10": {"can": true}, "B36": {"can": true}}
+        }
+      }
+    }
+  ]
 }
