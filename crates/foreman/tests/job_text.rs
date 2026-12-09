@@ -12,7 +12,7 @@ use foreman::cmd_job::text::{self, Steps};
 use foreman::cmd_job::{act, code, db_path};
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
-use foreman::store::{Actor, Move, MoveAct, Shelf, StoreError};
+use foreman::store::{Actor, By, Move, MoveAct, NewJob, Opening, Read, Shelf, StoreError};
 use foreman_core::decide::{Event, Note, Refusal, Skip, Status, Why};
 use foreman_core::place::Place;
 use foreman_core::table::{Table, parse};
@@ -324,14 +324,64 @@ fn every_status_why_skip_and_place_reads_as_chinese() {
     let names: BTreeSet<&str> = places.iter().copied().collect();
     assert_eq!(names.len(), Place::ALL.len(), "兩個去處印成同一句");
 
-    for (raw, want) in [
-        ("cli", "指令"),
-        ("web", "網頁"),
-        ("program", "程式"),
-        ("x", "x"),
-    ] {
-        assert_eq!(text::actor(raw), want);
-    }
+    // 每種「誰」各一句固定的中文（照 `By::ALL` 的順序），不認得的原樣印。
+    let actors: Vec<&str> = By::ALL.iter().map(|b| text::actor(b.as_str())).collect();
+    assert_eq!(actors, ["網頁", "指令", "程式"]);
+    assert_eq!(text::actor("x"), "x");
+}
+
+/// `job new --now` 開好後那句：讀得回來印停在哪與版本號；讀不回來（讀不出來、找不到、讀的時候出錯）
+/// 照樣說開好了，括號裡寫原因與照抄的 show 指令。
+#[test]
+fn opened_now_says_it_opened_even_when_reading_back_fails() {
+    let dir = temp_dir("text-opened-now");
+    let db = dir.join("foreman.db");
+    let writer = Writer::open(&db, clock()).unwrap();
+    let id = writer
+        .handle()
+        .open_job(NewJob {
+            opening: Opening::StartNow,
+            ..new_job("t")
+        })
+        .unwrap();
+    drop(writer);
+    let show = "foreman job show 1";
+    let read = || Reader::open(&db).unwrap().job(id);
+
+    let line = text::opened_now(id, "t", read(), None, show);
+    assert!(
+        line.starts_with("開好了：工作 1「t」，在本週開始了，現在"),
+        "{line}"
+    );
+    assert!(line.ends_with("（第 1 版）"), "{line}");
+
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch(r#"UPDATE jobs SET state = '{"x":1}', version = version + 1 WHERE id = 1;"#)
+        .unwrap();
+    let back = read();
+    let Ok(Some(Read::Unreadable(u))) = &back else {
+        panic!("改壞的那件要讀成讀不出來：{back:?}");
+    };
+    let why = u.error.to_string();
+    assert!(why.starts_with("工作 1 存的狀態讀不回來"), "{why}");
+    assert_eq!(
+        text::opened_now(id, "t", back, None, show),
+        format!(
+            "開好了：工作 1「t」，在本週開始了（讀不回現在停在哪：{why}；用 foreman job show 1 看）"
+        )
+    );
+    assert_eq!(
+        text::opened_now(id, "t", Ok(None), None, show),
+        "開好了：工作 1「t」，在本週開始了（讀不回現在停在哪：資料檔裡找不到這件；用 foreman job show 1 看）"
+    );
+    assert_eq!(
+        text::opened_now(id, "t", Err(StoreError::Closed), None, show),
+        format!(
+            "開好了：工作 1「t」，在本週開始了（讀不回現在停在哪：{}；用 foreman job show 1 看）",
+            StoreError::Closed
+        )
+    );
 }
 
 #[test]

@@ -51,12 +51,14 @@ pub struct NewJob {
     pub after: Vec<JobId>,
     /// 最早何時開始；`None` 是隨時。
     pub not_before: Option<Millis>,
-    /// 從哪條舊線搬來（舊編號）。
-    pub moved_from: Option<String>,
+    /// 從哪條舊線搬來（舊編號）；空白組不出來。
+    pub moved_from: Option<Words>,
     /// 開出來放哪：使用者明說要做的直接本週並開始，其他還沒決定。
     pub opening: Opening,
     /// 主線；沒有是 `None`。
     pub stream: Option<Words>,
+    /// 誰開的；開工作那次寫入的歷史記成他。
+    pub by: By,
 }
 
 /// 開工作時放哪。
@@ -258,13 +260,40 @@ impl Actor {
         }
     }
 
-    /// 資料檔 `history.actor` 裡的寫法。
-    pub fn as_str(&self) -> &'static str {
+    /// 誰（不帶版本號）；資料檔裡的寫法見 `By::as_str`。
+    pub fn by(&self) -> By {
         match self {
-            Actor::Web { .. } => "web",
-            Actor::Cli { .. } => "cli",
-            Actor::Program => "program",
+            Actor::Web { .. } => By::Web,
+            Actor::Cli { .. } => By::Cli,
+            Actor::Program => By::Program,
         }
+    }
+}
+
+/// 誰，不帶版本號：開工作沒有舊版本可比，用這個；歷史 `history.actor` 也只記到這一層。
+/// 資料檔 002 的 CHECK 收同一組字（`tests/store_open.rs` 從升級後的資料檔讀出來逐字比）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum By {
+    Web,
+    Cli,
+    Program,
+}
+
+impl By {
+    pub const ALL: [By; 3] = [By::Web, By::Cli, By::Program];
+
+    /// 資料檔 `history.actor` 裡的寫法；三個字只寫在這裡。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            By::Web => "web",
+            By::Cli => "cli",
+            By::Program => "program",
+        }
+    }
+
+    /// 資料檔裡的寫法讀回來；不認得回 `None`。
+    pub fn parse(s: &str) -> Option<By> {
+        By::ALL.into_iter().find(|b| b.as_str() == s)
     }
 }
 

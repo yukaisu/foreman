@@ -8,7 +8,7 @@ use foreman::engine::{Dispatch, Engine, Hand, Report, Store};
 use foreman::store::read::Reader;
 use foreman::store::writer::{Clock, Handle};
 use foreman::store::{
-    Act, Actor, Applied, EffectId, JobId, Millis, NewJob, Opening, Read, StoreError,
+    Act, Actor, Applied, By, EffectId, JobId, Millis, NewJob, Opening, Read, StoreError,
 };
 use foreman_core::decide::{Event, Refusal, Status};
 use std::cell::RefCell;
@@ -166,6 +166,7 @@ pub fn started(table: &str, title: &str) -> NewJob {
         after: Vec::new(),
         not_before: None,
         moved_from: None,
+        by: By::Program,
         opening: Opening::StartNow,
     }
 }

@@ -18,8 +18,8 @@
 
 use super::schema::{self, MIGRATIONS};
 use super::{
-    Act, Actor, Applied, Changed, EditAct, EffectId, JobId, Ledger, LedgerAct, Millis, MoveAct,
-    NewJob, Opening, StoreError, Words, apply,
+    Act, Applied, Changed, EditAct, EffectId, JobId, Ledger, LedgerAct, Millis, MoveAct, NewJob,
+    Opening, StoreError, Words, apply,
 };
 use foreman_core::decide::{self, Event, Note, Refusal, Status};
 use foreman_core::place::Place;
@@ -396,7 +396,7 @@ fn insert_job(conn: &mut Connection, now: Millis, new: &NewJob) -> Result<JobId,
             new.snapshot.fingerprint,
             state,
             new.not_before,
-            new.moved_from,
+            new.moved_from.as_ref().map(Words::as_str),
             waiting_since,
             place.as_str(),
             now,
@@ -405,14 +405,13 @@ fn insert_job(conn: &mut Connection, now: Millis, new: &NewJob) -> Result<JobId,
         ],
     )?;
     let id = tx.last_insert_rowid();
-    // 開工作的人是誰要等指令那條線接上來，先記成程式。
     // 新工作沒有舊的執行要收尾。
     let trail = apply::Trail {
         notes: &notes,
         effects: &effects,
         close: None,
     };
-    apply::record(&tx, id, 1, now, Actor::Program, &trail)?;
+    apply::record(&tx, id, 1, now, new.by, &trail)?;
     for waits_for in &after {
         tx.execute(
             "INSERT INTO job_waits (job_id, waits_for) VALUES (?1, ?2)",

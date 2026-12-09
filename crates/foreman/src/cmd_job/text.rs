@@ -3,7 +3,7 @@
 //! 正本是 `foreman-core` 的型別（`decide.rs`、`place.rs`）；這裡每一種各寫一句，`match` 寫滿、不寫 `_ =>`，
 //! 那邊多一種時這裡編譯不過，不會悄悄印不出來。
 
-use crate::store::{JobId, Millis};
+use crate::store::{By, JobId, Millis, Read, StoreError};
 use foreman_core::decide::{Note, Skip, Status, Why};
 use foreman_core::place::Place;
 use foreman_core::start::Waited;
@@ -211,13 +211,18 @@ pub fn note(n: &Note, steps: &Steps) -> String {
     }
 }
 
-/// 歷史裡記的「誰」：資料檔寫 cli、web、program。
+/// 從哪條舊線搬來（`job show` 那行）。
+pub fn moved_from(from: &str) -> String {
+    format!("從舊線 {from} 搬來")
+}
+
+/// 歷史裡記的「誰」：資料檔的寫法照 `By` 認，不認得的原樣印。
 pub fn actor(a: &str) -> &str {
-    match a {
-        "cli" => "指令",
-        "web" => "網頁",
-        "program" => "程式",
-        other => other,
+    match By::parse(a) {
+        Some(By::Cli) => "指令",
+        Some(By::Web) => "網頁",
+        Some(By::Program) => "程式",
+        None => a,
     }
 }
 
@@ -276,6 +281,44 @@ pub fn later(now: Millis, at: Millis) -> String {
         parts.push(format!("{m} 分"));
     }
     format!("{}後", parts.join(" "))
+}
+
+/// `job new --now` 開好後印的那句。`back` 是開好後讀回那件的結果；讀不回來照樣說開好了，
+/// 原因寫在括號裡、叫他用 `show`（整句的指令）自己看——工作已經開了，不能讓人以為沒開而重開一件。
+/// `wait` 是開的時候給的「要等…」（`--after`、`--not-before`）：讀回來還在等開始，就說按過開始、在等哪些。
+pub fn opened_now(
+    id: JobId,
+    title: &str,
+    back: Result<Option<Read>, StoreError>,
+    wait: Option<&str>,
+    show: &str,
+) -> String {
+    let why = match back {
+        Ok(Some(Read::Ok(r))) => {
+            if r.row.job.status == Status::Pending {
+                let wait = wait.map(|w| format!("；開始前{w}")).unwrap_or_default();
+                return format!(
+                    "開好了：工作 {id}「{title}」，移到本週、按過開始，要等的還沒好，好了會自己開始{wait}（第 {} 版）",
+                    r.row.version
+                );
+            }
+            let steps = Steps::new(r.table.as_ref());
+            return format!(
+                "開好了：工作 {id}「{title}」，在本週開始了，現在{}（第 {} 版）",
+                status(&r.row.job.status, &steps),
+                r.row.version
+            );
+        }
+        Ok(Some(Read::Unreadable(u))) => u.error.to_string(),
+        Ok(None) => "資料檔裡找不到這件".to_string(),
+        Err(e) => e.to_string(),
+    };
+    // 讀不回來時不知道真的開始了沒：有要等的就只說按過開始。
+    let head = match wait {
+        Some(_) => format!("開好了：工作 {id}「{title}」，在本週、按過開始"),
+        None => format!("開好了：工作 {id}「{title}」，在本週開始了"),
+    };
+    format!("{head}（讀不回現在停在哪：{why}；用 {show} 看）")
 }
 
 /// `at` 離 `now` 多久：剛剛（不到一分鐘）、N 分鐘前、N 小時前、N 天前。`at` 在未來（時鐘被調過）也印剛剛。

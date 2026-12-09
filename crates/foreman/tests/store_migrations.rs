@@ -18,7 +18,7 @@ mod store_common;
 use foreman::store::read::Reader;
 use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
 use foreman::store::writer::Writer;
-use foreman::store::{Actor, Ledger, LedgerAct, Move, NewJob, Opening, Shelf, StoreError};
+use foreman::store::{Actor, Ledger, LedgerAct, Move, NewJob, Opening, Shelf, StoreError, Words};
 use foreman_core::decide::{Event, Status};
 use foreman_core::snapshot::fingerprint;
 use rusqlite::Connection;
@@ -620,7 +620,7 @@ fn build_sample(db: &Path) -> String {
         });
 
         let job = open(NewJob {
-            moved_from: Some("C123".to_string()),
+            moved_from: Words::new("C123"),
             ..started_walk_job("等你", true)
         });
         go(job, passed(1, none()), p);

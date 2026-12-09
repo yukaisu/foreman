@@ -37,7 +37,8 @@
 //!   收尾改到 0 列不算錯：升級補列之前就結束的舊工作、有人手改過資料檔都會這樣。
 
 use super::{
-    Act, Actor, Applied, BLANK, Edit, EditAct, EffectId, JobId, Millis, Move, MoveAct, StoreError,
+    Act, Actor, Applied, BLANK, By, Edit, EditAct, EffectId, JobId, Millis, Move, MoveAct,
+    StoreError,
 };
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
 use foreman_core::place::{self, Place};
@@ -662,7 +663,7 @@ fn write(
         effects: &c.effects,
         close: c.close.as_ref(),
     };
-    record(tx, job, version, now, actor, &trail)?;
+    record(tx, job, version, now, actor.by(), &trail)?;
     Ok(Some((version, c.place, c.started)))
 }
 
@@ -672,7 +673,7 @@ pub(super) fn record(
     job: JobId,
     version: i64,
     now: Millis,
-    actor: Actor,
+    by: By,
     trail: &Trail,
 ) -> Result<(), StoreError> {
     let (notes, effects, close) = (trail.notes, trail.effects, trail.close);
@@ -690,7 +691,7 @@ pub(super) fn record(
                 seq,
                 now,
                 version,
-                actor.as_str(),
+                by.as_str(),
                 serde_json::to_string(note).map_err(json_error)?
             ],
         )?;

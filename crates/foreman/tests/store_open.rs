@@ -10,7 +10,7 @@ mod store_common;
 use foreman::store::read::Reader;
 use foreman::store::schema::{self, MIGRATIONS, latest};
 use foreman::store::writer::Writer;
-use foreman::store::{Changed, NewJob, Read, StoreError};
+use foreman::store::{By, Changed, NewJob, Opening, Read, StoreError, Words};
 use foreman_core::decide::Status;
 use foreman_core::snapshot::{Frozen, freeze};
 use foreman_core::table::FileError;
@@ -79,7 +79,7 @@ fn a_job_survives_closing_everything() {
             title: "示範：改一段程式".to_string(),
             after: vec![second, first, first],
             not_before: Some(NOW + 60_000),
-            moved_from: Some("C123".to_string()),
+            moved_from: Words::new("C123"),
             ..new_job("")
         })
         .unwrap();
@@ -447,4 +447,63 @@ fn a_file_being_created_is_never_taken_for_another_programs() {
         wrong += reader.join().unwrap();
     }
     assert_eq!(wrong, 0, "剛建好的檔被說成不是 foreman 的");
+}
+
+/// 帶 `--now` 開（`Opening::StartNow`）：開工作那次寫入的歷史記成開的人，三種各試一次。
+/// 拿掉 `insert_job` 傳 `new.by`、改回寫死某一種，至少兩種會紅。
+#[test]
+fn the_history_of_opening_records_who_opened_it() {
+    let dir = temp_dir("open-by");
+    let db = dir.join("foreman.db");
+    let writer = open_writer(&dir);
+    let handle = writer.handle();
+    let mut opened = Vec::new();
+    for by in By::ALL {
+        let id = handle
+            .open_job(NewJob {
+                opening: Opening::StartNow,
+                by,
+                ..new_job(by.as_str())
+            })
+            .unwrap();
+        opened.push((by, id));
+    }
+    drop(handle);
+    drop(writer);
+
+    let reader = Reader::open(&db).unwrap();
+    for (by, id) in opened {
+        let history = reader.history(id).unwrap();
+        assert!(!history.is_empty(), "{by:?} 開的工作一筆歷史都沒有");
+        for h in &history {
+            assert_eq!(h.actor, by.as_str(), "{by:?} 開的工作第 {} 筆", h.seq);
+        }
+    }
+}
+
+/// 資料檔 `history.actor` 的限制收的那幾個字，跟程式的 `By::ALL` 一樣：任一邊多一個就紅。
+/// 讀的是升級到最新的資料檔裡那張表現在的定義，之後哪一號改了那張表也照樣比得到。
+#[test]
+fn the_files_actor_check_matches_the_programs_list() {
+    let dir = temp_dir("open-actor-check");
+    drop(open_writer(&dir));
+    let sql: String = read_only(&dir.join("foreman.db"))
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'history'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let (_, rest) = sql
+        .split_once("actor IN (")
+        .expect("history 表要有 actor IN (…) 的限制");
+    let (list, _) = rest.split_once(')').unwrap();
+    let mut in_file: Vec<String> = list
+        .split(',')
+        .map(|w| w.trim().trim_matches('\'').to_string())
+        .collect();
+    let mut in_program: Vec<String> = By::ALL.iter().map(|b| b.as_str().to_string()).collect();
+    in_file.sort();
+    in_program.sort();
+    assert_eq!(in_file, in_program);
 }

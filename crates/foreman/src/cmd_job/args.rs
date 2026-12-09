@@ -1,7 +1,8 @@
 //! 讀 `foreman job …` 的參數。不用現成的參數套件：它的錯誤訊息是英文、改不成中文。
 //!
-//! 規矩：旗標放在哪個位置都可以；每個旗標後面接一個值（`--seen 3`）；`--given`、`--after` 可以給好幾次，
-//! 其他旗標給兩次算打錯。打錯回一句中文，由呼叫的一方印用法、結束碼 2。
+//! 規矩：旗標放在哪個位置都可以；除了 `--now`，每個旗標後面接一個值（`--seen 3`）；`--now` 不接值，
+//! 寫成 `--now=…` 算打錯；`--given`、`--after` 可以給好幾次，其他旗標給兩次算打錯。
+//! 打錯回一句中文，由呼叫的一方印用法、結束碼 2。
 //! `--not-before` 只在這裡認格式；「+2h」從現在算幾點，由開工作那一段用它的時鐘算。
 
 use crate::store::{JobId, Millis, Words};
@@ -12,17 +13,7 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cmd {
     New {
-        table: PathBuf,
-        project: String,
-        title: String,
-        /// `--given 名字=值`，照給的順序；值還沒照表轉型別。
-        given: Vec<(String, String)>,
-        /// `--stream <主線>`；還沒擋空白（交給開工作那一層的 `Words`）。
-        stream: Option<String>,
-        /// `--after <編號>`，照給的順序；存不存在由開工作那一層查。
-        after: Vec<JobId>,
-        /// `--not-before <時間>`。
-        not_before: Option<NotBefore>,
+        cmd: NewCmd,
         db: Option<PathBuf>,
     },
     Start {
@@ -58,6 +49,26 @@ pub enum Cmd {
     },
 }
 
+/// `job new` 讀好的參數。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewCmd {
+    pub table: PathBuf,
+    pub project: String,
+    pub title: String,
+    /// `--given 名字=值`，照給的順序；值還沒照表轉型別。
+    pub given: Vec<(String, String)>,
+    /// `--stream <主線>`；還沒擋空白（交給開工作那一層的 `Words`）。
+    pub stream: Option<String>,
+    /// `--moved-from <舊線代號>`；還沒擋空白（同 `stream`）。
+    pub moved_from: Option<String>,
+    /// 有給 `--now`：開好直接放本週並開始。
+    pub now: bool,
+    /// `--after <編號>`，照給的順序；存不存在由開工作那一層查。
+    pub after: Vec<JobId>,
+    /// `--not-before <時間>`。
+    pub not_before: Option<NotBefore>,
+}
+
 /// `--not-before` 的兩種寫法。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotBefore {
@@ -78,6 +89,9 @@ struct Raw {
     stream: Option<String>,
     reason: Option<String>,
     note: Option<String>,
+    moved_from: Option<String>,
+    /// `--now` 給了沒（不接值）。
+    now: Option<()>,
     not_before: Option<String>,
     given: Vec<String>,
     after: Vec<String>,
@@ -85,7 +99,11 @@ struct Raw {
     flags: Vec<String>,
 }
 
-const FLAGS: [&str; 10] = [
+/// 不接值的旗標。
+const SWITCHES: [&str; 1] = ["--now"];
+
+/// 後面接一個值的旗標。
+const FLAGS: [&str; 11] = [
     "--db",
     "--project",
     "--title",
@@ -94,6 +112,7 @@ const FLAGS: [&str; 10] = [
     "--stream",
     "--reason",
     "--note",
+    "--moved-from",
     "--after",
     "--not-before",
 ];
@@ -113,6 +132,8 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
             "--title",
             "--given",
             "--stream",
+            "--moved-from",
+            "--now",
             "--after",
             "--not-before",
         ],
@@ -152,13 +173,17 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                 .collect::<Result<Vec<_>, _>>()?;
             let not_before = raw.not_before.as_deref().map(not_before).transpose()?;
             Ok(Cmd::New {
-                table: PathBuf::from(table),
-                project: raw.project.ok_or("job new 要給 --project <專案>")?,
-                title: raw.title.ok_or("job new 要給 --title <標題>")?,
-                given,
-                stream: raw.stream,
-                after,
-                not_before,
+                cmd: NewCmd {
+                    table: PathBuf::from(table),
+                    project: raw.project.ok_or("job new 要給 --project <專案>")?,
+                    title: raw.title.ok_or("job new 要給 --title <標題>")?,
+                    given,
+                    stream: raw.stream,
+                    moved_from: raw.moved_from,
+                    now: raw.now.is_some(),
+                    after,
+                    not_before,
+                },
                 db: raw.db.map(PathBuf::from),
             })
         }
@@ -230,9 +255,18 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             continue;
         }
         let flag = text.into_owned();
+        // 不接值的旗標先認：它不在 FLAGS 裡，放後面會被說成不認得。
+        if SWITCHES.contains(&flag.as_str()) {
+            raw.flags.push(flag.clone());
+            once(&mut raw.now, ()).ok_or_else(|| format!("{flag} 給了兩次"))?;
+            continue;
+        }
         // 先認旗標名、再吃值：不然 `--help` 會被說成「後面要接一個值」，指錯方向。
         if !FLAGS.contains(&flag.as_str()) {
             return Err(match flag.split_once('=') {
+                Some((name, _)) if SWITCHES.contains(&name) => {
+                    format!("{name} 不接值，只寫 {name}")
+                }
                 Some((name, value)) if FLAGS.contains(&name) => {
                     let value = super::shell_word(value);
                     format!("{flag}：旗標跟值之間用空白隔開，寫成 {name} {value}")
@@ -245,6 +279,13 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             .next()
             .ok_or(format!("{flag} 後面要接一個值"))?
             .to_os_string();
+        // 值剛好是另一個旗標名（`--moved-from --now`）多半是漏給值：照收的話，後面那個旗標會被悄悄吞掉。
+        if let Some(name) = value
+            .to_str()
+            .filter(|v| FLAGS.contains(v) || SWITCHES.contains(v))
+        {
+            return Err(format!("{flag} 後面要接一個值，收到的 {name} 是旗標"));
+        }
         let lossy = || value.to_string_lossy().into_owned();
         let twice = || format!("{flag} 給了兩次");
         match flag.as_str() {
@@ -256,6 +297,7 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             "--stream" => once(&mut raw.stream, lossy()).ok_or_else(twice)?,
             "--reason" => once(&mut raw.reason, lossy()).ok_or_else(twice)?,
             "--note" => once(&mut raw.note, lossy()).ok_or_else(twice)?,
+            "--moved-from" => once(&mut raw.moved_from, lossy()).ok_or_else(twice)?,
             "--not-before" => once(&mut raw.not_before, lossy()).ok_or_else(twice)?,
             "--given" => raw.given.push(lossy()),
             "--after" => raw.after.push(lossy()),

@@ -11,7 +11,7 @@ mod store_common;
 use foreman::store::read::{Reader, ai_now};
 use foreman::store::writer::{Clock, Handle, Writer};
 use foreman::store::{
-    Actor, AiNow, JobId, Ledger, LedgerAct, Millis, Move, NewJob, Opening, RunRow, Shelf,
+    Actor, AiNow, By, JobId, Ledger, LedgerAct, Millis, Move, NewJob, Opening, RunRow, Shelf,
     StoreError,
 };
 use foreman_core::decide::{Event, Refusal, Status, Why};
@@ -124,6 +124,7 @@ impl Bench {
                 after: Vec::new(),
                 not_before: None,
                 moved_from: None,
+                by: By::Program,
                 opening: Opening::StartNow,
             })
             .unwrap()

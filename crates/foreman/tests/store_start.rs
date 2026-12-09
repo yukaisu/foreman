@@ -19,7 +19,7 @@ mod store_common;
 use engine_common::{AI1, FakeClock};
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
-use foreman::store::{Actor, Move, NewJob, Opening, Shelf, StoreError};
+use foreman::store::{Actor, By, Move, NewJob, Opening, Shelf, StoreError};
 use foreman_core::decide::{Event, Note, Refusal, Status, Why};
 use foreman_core::place::Place;
 use std::path::{Path, PathBuf};
@@ -48,6 +48,7 @@ fn job(title: &str, after: Vec<i64>, not_before: Option<i64>, opening: Opening) 
         not_before,
         moved_from: None,
         opening,
+        by: By::Program,
     }
 }
 

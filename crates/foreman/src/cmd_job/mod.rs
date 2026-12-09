@@ -64,27 +64,7 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
     };
     let ctx = Ctx { db, db_flag: flag };
     match cmd {
-        Cmd::New {
-            table,
-            project,
-            title,
-            given,
-            stream,
-            after,
-            not_before,
-            ..
-        } => new::run(
-            &ctx,
-            &table,
-            new::Opening {
-                project,
-                title,
-                given,
-                stream,
-                after,
-                not_before,
-            },
-        ),
+        Cmd::New { cmd, .. } => new::run(&ctx, cmd),
         Cmd::Start { job, seen, .. } => act::start(&ctx, job, seen),
         Cmd::Drop {
             job, seen, reason, ..
