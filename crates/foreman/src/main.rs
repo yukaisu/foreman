@@ -2,8 +2,9 @@ use std::process::ExitCode;
 
 const USAGE: &str = "用法：
   foreman table check <步驟表.toml>   查一份步驟表合不合格，合格就列出每一格
-  foreman job new <步驟表.toml> --project <專案> --title <標題> [--stream <主線>] [--given 名字=值]…
-                                      開一件工作；開出來停著，還沒決定哪週做
+  foreman job new <步驟表.toml> --project <專案> --title <標題> [--stream <主線>]
+                  [--moved-from <舊線代號>] [--now] [--given 名字=值]…
+                                      開一件工作；開出來停著，還沒決定哪週做；帶 --now 直接放本週並開始
   foreman job start <編號> --seen <版本號>
                                       叫工作開始走（不在本週先移到本週）；版本號照 job show 印的抄
   foreman job approve <編號> --seen <版本號>

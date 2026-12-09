@@ -445,7 +445,7 @@ fn mistyped_commands_exit_2_with_a_reason_and_the_usage() {
     let p = site("typo");
     let t = demo();
     let t = t.to_str().unwrap();
-    let cases: [(&[&str], &str); 29] = [
+    let cases: [(&[&str], &str); 35] = [
         (&["job", "--help"], "不認得 --help"),
         (&["job", "show", "1", "--help"], "不認得 --help"),
         (
@@ -529,6 +529,56 @@ fn mistyped_commands_exit_2_with_a_reason_and_the_usage() {
         (
             &["job", "reject", "--seen", "3"],
             "job reject 後面要接工作編號",
+        ),
+        (
+            &["job", "new", t, "--project", "p", "--title", "t", "--now=1"],
+            "--now 不接值，只寫 --now",
+        ),
+        (
+            &[
+                "job",
+                "new",
+                t,
+                "--project",
+                "p",
+                "--title",
+                "t",
+                "--now",
+                "--now",
+            ],
+            "--now 給了兩次",
+        ),
+        (
+            &["job", "start", "1", "--seen", "1", "--now"],
+            "job start 不收 --now",
+        ),
+        (&["job", "show", "1", "--now"], "job show 不收 --now"),
+        (
+            &[
+                "job",
+                "new",
+                t,
+                "--project",
+                "p",
+                "--title",
+                "t",
+                "--moved-from",
+                "--now",
+            ],
+            "--moved-from 後面要接一個值，收到的 --now 是旗標",
+        ),
+        (
+            &[
+                "job",
+                "new",
+                t,
+                "--project",
+                "p",
+                "--title",
+                "t",
+                "--moved-from",
+            ],
+            "--moved-from 後面要接一個值，收到的 --db 是旗標",
         ),
     ];
     for (args, want) in cases {
@@ -647,7 +697,20 @@ fn a_db_that_is_not_foremans_is_left_untouched() {
 #[test]
 fn a_job_whose_state_cannot_be_read_is_shown_with_the_reason() {
     let p = site("unreadable");
-    p.new_demo("壞掉的", false);
+    let o = p.run(&[
+        "job",
+        "new",
+        demo().to_str().unwrap(),
+        "--project",
+        "foreman",
+        "--title",
+        "壞掉的",
+        "--given",
+        "extra=false",
+        "--moved-from",
+        "old-42",
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     // 繞過程式直接改壞；資料檔要求改 jobs 一定把版本號加一。
     rusqlite::Connection::open(&p.db)
         .unwrap()
@@ -660,6 +723,7 @@ fn a_job_whose_state_cannot_be_read_is_shown_with_the_reason() {
         "工作 1「壞掉的」：還沒決定哪週做，讀不出來（第 2 版）"
     );
     assert!(o.out.contains("原因：工作 1 存的狀態讀不回來"), "{}", o.out);
+    assert!(o.out.contains("\n從舊線 old-42 搬來\n"), "{}", o.out);
     assert!(o.out.contains("歷史：還沒有"), "{}", o.out);
     let o = p.run(&["job", "start", "1", "--seen", "2"]);
     assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
@@ -1280,4 +1344,166 @@ fn list_still_reads_while_someone_is_writing() {
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     assert!(o.first().starts_with("   1  還沒決定哪週做"), "{}", o.out);
     drop(w);
+}
+
+/// `job new --now`：一個指令開好就在本週開始，同一次寫入所以是第 1 版；資料檔裡去處本週、按過開始，
+/// 歷史每一筆都記成指令開的。跟 `--stream`、`--moved-from` 一起給也照收。
+#[test]
+fn new_now_opens_in_this_week_already_started_by_the_cli() {
+    let p = site("new-now");
+    let o = p.run(&[
+        "job",
+        "new",
+        demo().to_str().unwrap(),
+        "--project",
+        "foreman",
+        "--title",
+        "試走一件",
+        "--given",
+        "extra=false",
+        "--now",
+        "--stream",
+        "示範",
+        "--moved-from",
+        "old-42",
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert_eq!(
+        o.first(),
+        "開好了：工作 1「試走一件」，在本週開始了，現在停在第 1 格 look「先看一下」等你：關卡（第 1 版）"
+    );
+    let reader = Reader::open(&p.db).unwrap();
+    let row = readable(reader.job(1).unwrap().unwrap()).row;
+    assert_eq!(
+        (row.place, row.started, row.version),
+        (Place::ThisWeek, true, 1)
+    );
+    assert_eq!(row.stream.as_deref(), Some("示範"));
+    let history = reader.history(1).unwrap();
+    assert!(!history.is_empty(), "開始走要寫進歷史");
+    assert!(
+        history.iter().all(|h| h.actor == "cli"),
+        "{:?}",
+        history.iter().map(|h| &h.actor).collect::<Vec<_>>()
+    );
+    drop(reader);
+
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(
+        o.first(),
+        "工作 1「試走一件」：本週，停在第 1 格 look「先看一下」等你：關卡（第 1 版）"
+    );
+    assert!(o.out.contains("  指令  開始走"), "{}", o.out);
+    assert!(!o.out.contains("還沒按開始"), "{}", o.out);
+    // 版本號照開好那句的第 1 版帶，核准得動。
+    let o = p.run(&["job", "approve", "1", "--seen", "1"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+}
+
+/// 第一格是 AI 格的表帶 `--now`：同一次寫入就開出第 1 次執行，開好那句印正在做。
+#[test]
+fn new_now_on_a_table_that_starts_with_ai_says_it_is_running() {
+    let p = site("new-now-ai");
+    let table =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tables/code-change.toml");
+    let o = p.run(&[
+        "job",
+        "new",
+        table.to_str().unwrap(),
+        "--project",
+        "foreman",
+        "--title",
+        "AI 先做",
+        "--given",
+        "touches_ui=false",
+        "--given",
+        "risk=low",
+        "--now",
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert_eq!(
+        o.first(),
+        "開好了：工作 1「AI 先做」，在本週開始了，現在第 1 格 confirm 正在做（執行編號 1）（第 1 版）"
+    );
+}
+
+/// `--now` 而給的資料不對：跟不帶 `--now` 一樣整件不開、結束碼 1，資料檔裡一件都沒有。
+#[test]
+fn new_now_with_wrong_given_opens_nothing() {
+    let p = site("new-now-bad-given");
+    let o = p.run(&[
+        "job",
+        "new",
+        demo().to_str().unwrap(),
+        "--project",
+        "foreman",
+        "--title",
+        "t",
+        "--now",
+    ]);
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    assert!(
+        o.first().starts_with("沒有照做：開工作時給的資料不對"),
+        "{}",
+        o.out
+    );
+    assert!(Reader::open(&p.db).unwrap().jobs().unwrap().is_empty());
+}
+
+/// `--moved-from`：前後空白拿掉後存，`job show` 印「從舊線 … 搬來」；沒給就沒有那行；開好那句跟沒給一樣。
+/// 空字串與只有空白回 2、說原因，資料檔沒建，建了之後也不多一件。
+#[test]
+fn new_with_moved_from_shows_it_and_a_blank_one_creates_nothing() {
+    let p = site("moved-from");
+    let new = |moved: &str| {
+        p.run(&[
+            "job",
+            "new",
+            demo().to_str().unwrap(),
+            "--project",
+            "foreman",
+            "--title",
+            "搬來的",
+            "--given",
+            "extra=false",
+            "--moved-from",
+            moved,
+        ])
+    };
+    for blank in ["", " ", "\u{3000}\n"] {
+        let o = new(blank);
+        assert_eq!(o.code, Some(2), "{blank:?}：{}{}", o.out, o.err);
+        assert_eq!(o.first_err(), "舊線代號不能是空白", "{blank:?}");
+        assert!(!o.err.contains("用法："), "空白不是打錯指令，不印用法");
+        assert!(!p.db.exists(), "{blank:?} 空白卻建了資料檔");
+    }
+
+    let o = new(" old-42 ");
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(
+        o.first()
+            .starts_with("開好了：工作 1「搬來的」，還沒決定哪週做、還沒開始（第 1 版）"),
+        "只帶 --moved-from 開好那句不變：{}",
+        o.out
+    );
+    let row = readable(Reader::open(&p.db).unwrap().job(1).unwrap().unwrap()).row;
+    assert_eq!(row.moved_from.as_deref(), Some("old-42"));
+    let o = p.run(&["job", "show", "1"]);
+    assert!(
+        o.out
+            .contains("步驟表 demo-gates · 開於 剛剛\n從舊線 old-42 搬來\n"),
+        "{}",
+        o.out
+    );
+
+    assert_eq!(new("\t").code, Some(2));
+    assert_eq!(
+        Reader::open(&p.db).unwrap().jobs().unwrap().len(),
+        1,
+        "空白多開了一件"
+    );
+
+    p.new_demo("沒搬", false);
+    let o = p.run(&["job", "show", "2"]);
+    assert!(!o.out.contains("搬來"), "{}", o.out);
 }
