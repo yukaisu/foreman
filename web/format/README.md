@@ -76,7 +76,7 @@
 |---|---|---|---|---|---|
 | `id` | 工作編號，從 1 起、不重用；按鈕送出都帶它 | 整數 | 否 | 不會變 | 有 |
 | `version` | 這件工作的版本號，見「版本號」 | 整數 | 否 | — | 有 |
-| `changed_at` | 這件最後一次有變的時間：版本號最後加一、或 `ai.running` 最後變動，取較晚那個。用來判斷「新的」 | 時間 | 否 | 跟著走 | 第 1 關往下走那件補（現在的更新時間每寫一次都變，要改成只跟版本號走） |
+| `changed_at` | 這件最後一次有變的時間：版本號最後加一、或 `ai.running` 最後變動，取較晚那個。用來判斷「新的」 | 時間 | 否 | 跟著走 | 第 1 關往下走那件補（現在的更新時間每寫一次都變，要改成只跟版本號走）；`ai.running` 最後變動的時間由每次執行那張表來 |
 | `title` | 標題 | 字串 | 否 | 會 | 有 |
 | `project` | 所在的 repo | 字串 | 否 | 會 | 有 |
 | `stream` | 主線名（例如「找書」） | 字串 | 可 | 會 | 欄位有，寫入在下一條 |
@@ -90,7 +90,7 @@
 | `state` | 本週的哪一組，見下面「三個分類欄」；不在本週是 null | 代號 | 可 | 看原因，見「版本號」 | 一部分有，見對照表 |
 | `you` | 等你的事，見下面「`you`」；沒在等你是 null | 物件 | 可 | 會 | `kind`、`blocks_ai`、`other` 一部分有，見對照表；`since`、`unreadable` 的 `detail` 有；`asks` 第 2 關叫 AI 那層補；`choose` 的選項與後果第 2 關叫 AI 那層補 |
 | `waits_for` | 在等什麼：`{jobs: [{id, title}], until}`，`jobs` 只列還沒結束的（做完、取消都算結束），`until` 是還沒到的排定時間或 null；`jobs` 都結束了、而且沒有還沒到的排定時間，就整個是 null（不給空的 `jobs` 加已經過了的時間）。等的那件被取消、這件因此開不了時怎麼顯示還沒定，之後補；補上之前照這條給 null | 物件 | 可 | 會 | 有 |
-| `ai` | 背景 AI：`{running, last_output_at, doing}`，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at` 第 1 關工人那件補；`doing` 第 2 關叫 AI 那層補 |
+| `ai` | 背景 AI：`{running, last_output_at, doing}`，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at` 資料檔有，組畫面資料那一關接；`doing` 第 2 關叫 AI 那層補 |
 | `snooze` | 晚點提醒：`{until, on_news}`；沒按過是 null | 物件 | 可 | 不會 | 第 4 關網頁後端補 |
 | `progress` | 進度格：`{track, at}`，見下面「`progress`」 | 物件 | 可 | 會 | 第 3 關步驟表格子標進度段後補 |
 | `pr` | PR：`{number, state}`，`state` 是 `checking` 等檢查或等審、`mergeable` 可以合、`merged` 已合併、`draft` 草稿、`closed` 已關 | 物件 | 可 | 會 | 第 4 關開 PR 那件補 |
@@ -197,7 +197,7 @@
 
 ### `ai`
 
-`{running, last_output_at, doing}`：`running` 是 true＝做事的 AI 程式還在、false＝不在（停著等你、還沒開始、做完，或該在卻不在＝`ai_gone`）、null＝不知道（後端還沒查到，或這件讀不出來）；`last_output_at` 是背景 AI 最後一次有輸出的時間，畫面算「40 分鐘沒動」；`doing` 是一句現在在做什麼（AI 寫），null 時畫面寫標題。
+`{running, last_output_at, doing}`：`running` 是 true＝做事的 AI 程式還在、false＝不在（停著等你、還沒開始、做完，或該在卻不在＝`ai_gone`）、null＝不知道（後端還沒查到，或這件讀不出來）。在跑的是程式格子時 `running` 是 true（控制程式自己在做，不看 AI）；AI 格子看工人：借出去、期限還沒到是 true，期限過了或確認不在是 false，還沒派出去是 null；`last_output_at` 是背景 AI 最後一次有輸出的時間，畫面算「40 分鐘沒動」；`doing` 是一句現在在做什麼（AI 寫），null 時畫面寫標題。
 
 ### `snooze`
 
@@ -447,7 +447,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `Locked` | 後端起來時，已經有另一支程式在寫這個資料檔 | 後端起不來，畫面照「連不上」 |
 | `TooNew`、`NotCurrent` | 資料檔的結構跟後端程式的版本對不上 | 回不出整包，畫面照「連不上」 |
 | `BadSnapshot`、`NoSuchSnapshot`、`BadState` | 某一件工作讀不回來 | 產整包時：那一件的 `you.kind` 是 `unreadable`，其他工作照常（見對照表第一列）；按鈕寫入時遇到：`refused`，`reason` 是 `failed`，`raw` 寫原文 |
-| `BadGiven`、`NoSuchJob`、`EmptyProject` | 開新工作時給的東西不對（資料不合表、要等的工作不存在、專案空白），或按鈕指到的工作不存在 | `refused`，`reason` 是 `failed`，`raw` 寫原文 |
+| `BadGiven`、`NoSuchJob`、`EmptyProject` | 開新工作時給的東西不對（資料不合表、要等的工作不存在、專案空白），或按鈕指到的工作不存在（〔併進…〕選的那件不存在也是這一種，編號是那件的） | `refused`，`reason` 是 `failed`，`raw` 寫原文 |
 | `BadMergeTarget` | 〔併進…〕選的那件不能併：是自己，或那件已經放棄 | `refused`，`reason` 是 `failed`，`raw` 寫原文 |
 | `Stale` | 按鈕帶來的版本號跟現在的不一樣 | `stale`，`current_version` 用錯誤裡帶的現在版本號 |
 | `Refused` | foreman 照步驟表算，這個動作現在不收 | 依裡面的拒絕原因，照「做不了」那節的表回 |
@@ -488,7 +488,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `waiting_you`＋`broken` | this_week | failed | failed | — | 是 | 有 | trouble |
 | `waiting_you`＋`missing_fact` | this_week | needs_you | missing_fact | — | 是 | 有 | trouble |
 | `waiting_you`＋`child_cancelled` | this_week | needs_you | child_cancelled | — | 是 | 有 | trouble |
-| `running`，做事的 AI 已經不在 | this_week | ai_gone | — | — | — | 第 1 關工人那件補 | trouble |
+| `running`，做事的 AI 已經不在 | this_week | ai_gone | — | — | — | 資料檔有，組畫面資料那一關接 | trouble |
 | `ready`、`running`（AI 在） | this_week | working | — | — | — | 有 | normal |
 | `waiting_children` | this_week | working | — | — | — | 有 | normal |
 | `pending`，按過開始、還沒輪到（要等的還沒結束、時間還沒到，或已經可以走但還沒被推下一步） | this_week | waiting | — | — | — | 欄位有；按開始現在一律馬上開始，要等之後的巡查才會出現這種 | normal |

@@ -7,8 +7,9 @@
 //! 第 2 版起的樣本是用 `Handle::apply` 真的把工作走出來的（連同歷史與要做的事）；第 1 版的樣本是手造的。
 //! 去處與按過開始（第 3、4 版）：每份樣本升上來後逐件比對寫死的答案，補錯值會紅。
 //! 第 3 版的樣本跟第 4 版同一支程式造的（兩號同一張 PR 加進來，沒有只升到第 3 版的程式），
-//! 用來驗 004 不動已經有去處的列。
-//! 放棄原因、被併進哪件、主線（第 5 版）：第 1～4 版的樣本升上來三欄全是空的；第 5 版的樣本逐件比。
+//! 用來驗 004 不動已經有去處的列。第 5、6 版同理（006 不重補已經有每次執行那一列的工作）。
+//! 每次執行（第 5、6 版）：升級前在跑、在等子工作的工作各補一列，逐件比對寫死的答案；補上的列之後照常收尾。
+//! 放棄原因、被併進哪件、主線（第 7 版）：第 1～6 版的樣本升上來三欄全是空的；第 7 版的樣本逐件比。
 //! 保護不到：改版檔語意對不對（除了去處那兩欄，只驗升得上去、讀得回來）；第 1 版升上來的工作沒有歷史（第 2 版只加結構）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -17,7 +18,7 @@ mod store_common;
 use foreman::store::read::Reader;
 use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
 use foreman::store::writer::Writer;
-use foreman::store::{Actor, Move, NewJob, Opening, Shelf, StoreError};
+use foreman::store::{Actor, Ledger, LedgerAct, Move, NewJob, Opening, Shelf, StoreError};
 use foreman_core::decide::{Event, Status};
 use foreman_core::snapshot::fingerprint;
 use rusqlite::Connection;
@@ -46,8 +47,16 @@ const PINNED: &[(&str, &str)] = &[
         "876940a39109944e6671dc9726f7885997c8099e8345dfdb02d4325aaf610585",
     ),
     (
-        "005_drop_merge_stream",
-        "c09f4d29609997cef8d19dc2f32602c0fb7768448a87401175c6c2f41cbf309c",
+        "005_runs",
+        "1e2c9d1a9752231731aec01fd8add0353c0c98f8209a063a04656bb79a154aa4",
+    ),
+    (
+        "006_runs_fill",
+        "971168d1b74ebc5c4b8e9126434014df1f953c9c07f599750b3136d3b81be061",
+    ),
+    (
+        "007_drop_merge_stream",
+        "841eab6c1109b560fa95daaac08720e345c414ab4247f6e59e43c067825149d2",
     ),
 ];
 
@@ -56,7 +65,7 @@ type Place = (i64, &'static str, bool);
 
 /// 每份樣本升到最新後，每件工作的（編號, 去處, 按過開始）。第 1、2 版照 004 的規則手推：
 /// 取消的是放棄、等開始的是還沒決定、其他是本週；在跑、等你、等子工作、做完算按過開始。
-/// 第 3、4 版是當時的 `build_sample` 走出來的（九件），004 不該動它們；第 5 版是現在的（十一件）。
+/// 第 3～6 版是當時的 `build_sample` 走出來的（九件），004、006 不該動它們；第 7 版是現在的（十一件）。
 const PLACES: &[(usize, &[Place])] = &[
     (
         1,
@@ -81,13 +90,15 @@ const PLACES: &[(usize, &[Place])] = &[
             (6, "dropped", false),
         ],
     ),
-    (3, BUILT_V4),
-    (4, BUILT_V4),
-    (5, BUILT),
+    (3, BUILT_V6),
+    (4, BUILT_V6),
+    (5, BUILT_V6),
+    (6, BUILT_V6),
+    (7, BUILT),
 ];
 
-/// 第 3、4 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
-const BUILT_V4: &[Place] = &[
+/// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
+const BUILT_V6: &[Place] = &[
     (1, "undecided", false), // 等開始
     (2, "this_week", true),  // 在跑
     (3, "this_week", true),  // 等你
@@ -284,8 +295,8 @@ fn every_version_sample_upgrades_to_the_latest() {
             want_places(n),
             "第 {n} 版的樣本升級後去處或按過開始不對"
         );
-        // 第 5 版以前沒有這三欄：升上來全是空的；之後的樣本是現在的程式造的，逐件比。
-        let want = if n < 5 {
+        // 第 7 版以前沒有這三欄：升上來全是空的；之後的樣本是現在的程式造的，逐件比。
+        let want = if n < 7 {
             Vec::new()
         } else {
             want_drop_columns()
@@ -303,6 +314,110 @@ fn every_version_sample_upgrades_to_the_latest() {
         seen.join("、"),
         MIGRATIONS.len()
     );
+}
+
+/// 一列還沒結束的執行的（工作, 編號, 格子, 第幾次進, 開始時間）。
+type OpenRun = (i64, i64, i64, i64, i64);
+
+/// 第 1～4 版的樣本升上來後，006 補的列：在跑、在等子工作的工作各一列。照 006 的規則手推：
+/// 格子與編號照狀態、第幾次進取狀態裡記的（第 1 版手造的樣本沒記，給 1）、開始時間取 updated_at。
+const FILLED: &[(usize, &[OpenRun])] = &[
+    (1, &[(3, 1, 0, 1, NOW), (5, 3, 0, 1, NOW)]),
+    (2, &[(2, 1, 0, 1, NOW), (4, 3, 2, 1, NOW)]),
+    (3, &[(2, 1, 0, 1, NOW), (4, 3, 2, 1, NOW)]),
+    (4, &[(2, 1, 0, 1, NOW), (4, 3, 2, 1, NOW)]),
+];
+
+fn open_runs(conn: &Connection) -> Vec<OpenRun> {
+    conn.prepare(
+        "SELECT job_id, run, step, entry, started_at FROM runs WHERE ended_at IS NULL ORDER BY job_id, run",
+    )
+    .unwrap()
+    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+#[test]
+fn old_running_and_waiting_jobs_get_a_run_row() {
+    for (n, want) in FILLED {
+        let dir = temp_dir(&format!("mig-fill-{n}"));
+        let db = dir.join("foreman.db");
+        load_sample_then_upgrade(&db, *n, MIGRATIONS);
+        let conn = Connection::open(&db).unwrap();
+        assert_eq!(open_runs(&conn), want.to_vec(), "第 {n} 版的樣本補的列不對");
+        let all: i64 = conn
+            .query_row("SELECT count(*) FROM runs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(all, want.len() as i64, "第 {n} 版的樣本多補了列");
+    }
+    // 用新程式產的樣本本來就有列：不重補、不撞主鍵。
+    for n in 5..=MIGRATIONS.len() {
+        let dir = temp_dir(&format!("mig-fill-{n}"));
+        let db = dir.join("foreman.db");
+        let sample = std::fs::read_to_string(sample_path(n)).unwrap();
+        load_sample_then_upgrade(&db, n, MIGRATIONS);
+        let conn = Connection::open(&db).unwrap();
+        let rows: i64 = conn
+            .query_row("SELECT count(*) FROM runs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            rows,
+            sample.matches("INSERT INTO \"runs\"").count() as i64,
+            "第 {n} 版的樣本升上來多了列"
+        );
+    }
+    println!("第 1～4 版樣本升上來各補 2 列；第 5 版以後的樣本不重補");
+}
+
+#[test]
+fn filled_rows_close_like_any_other() {
+    let dir = temp_dir("mig-fill-close");
+    let db = dir.join("foreman.db");
+    load_sample_then_upgrade(&db, 4, MIGRATIONS);
+    // 第 4 件（等子工作）補上的列先用測試自己的連線刪掉，模擬補列之前就沒有列的情況。
+    Connection::open(&db)
+        .unwrap()
+        .execute("DELETE FROM runs WHERE job_id = 4", [])
+        .unwrap();
+    {
+        let writer = Writer::open(&db, clock()).unwrap();
+        let h = writer.handle();
+        send(&h, 2, passed(1, Some(Vec::new())), Actor::Program).unwrap();
+        send(
+            &h,
+            4,
+            Event::ChildrenDone {
+                run: 3,
+                cancelled: 0,
+            },
+            Actor::Program,
+        )
+        .unwrap();
+    }
+    let conn = Connection::open(&db).unwrap();
+    let closed: (Option<i64>, Option<String>) = conn
+        .query_row(
+            "SELECT ended_at, result FROM runs WHERE job_id = 2 AND run = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        closed,
+        (Some(NOW), Some("passed".to_string())),
+        "補上的列沒收尾"
+    );
+    // 沒有列的那件照常收下：舊編號 3 沒有列、也沒補出來；往下走到下一格開了新的一列。
+    let rows: Vec<(i64, Option<String>)> = conn
+        .prepare("SELECT run, result FROM runs WHERE job_id = 4 ORDER BY run")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(rows, vec![(4, None)], "沒有列的那件收下結果後列不對");
 }
 
 /// 測試用的下一號：把 jobs 整張重建（建新表、搬資料、刪舊表、改名），模擬之後改欄位的檢查條件。
@@ -542,6 +657,19 @@ fn build_sample(db: &Path) -> String {
         });
         shelve(job, Shelf::Paused);
 
+        // 在跑的那件借給一個工人，讓樣本裡有記帳欄有值的列。
+        let lent = h
+            .ledger(LedgerAct {
+                job: 2,
+                run: 1,
+                write: Ledger::Lend {
+                    worker: "foreman-sample-j2-r1.service".to_string(),
+                    lease_until: NOW + 60_000,
+                },
+            })
+            .unwrap();
+        assert!(lent, "樣本裡在跑的那件借不出去");
+
         // 前後的空白存進去前拿掉。
         let job = open(walk_job("放棄", true));
         drop_job(&h, job, " 跟別件重複\u{3000}", Actor::Web { seen: 1 }).unwrap();
@@ -602,6 +730,7 @@ fn build_sample(db: &Path) -> String {
         "questions",
         "history",
         "effects",
+        "runs",
     ] {
         // pragma_table_info 不列算出來的欄位（那幾欄也寫不進去）。
         let columns: Vec<String> = conn

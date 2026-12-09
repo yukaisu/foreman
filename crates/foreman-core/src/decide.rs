@@ -19,11 +19,20 @@
 //! - 被停掉（移出本週）的那一格，按開始重做時跟「沒做完再試」一樣：`entry` 不變、只換編號。
 //!   被停掉時沒有編號，停下之前發的那個編號帶來的回報一律拒絕。
 //! - 這裡不知道去處：能不能往下走由呼叫的一方決定要不要送 `Start`／`Next`／`Halt`。
+//! - 工人不見了（`Lost`）重派時不發 `Effect::Stop`、到上限停下時也不發：送這件事的一方已經確認工人停了。
+//!   重派跟沒做完再試一樣，`entry` 不變、只換編號。連續不見的次數只有交回結果（過、不過、沒做完）或你按再試
+//!   才歸零；被停掉後按開始不歸零，不然一直移出本週再拉回就能無限重派。
+//! - `Job.lost` 舊資料沒有，讀的時候給空的、空的時候不寫出來：「少一個欄位就拒讀」對這一欄不成立。
 
 use crate::place::Place;
 use crate::table::{Body, FactSource, Op, Step, Table, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+/// 同一格工人連續不見，最多重派幾次；再不見一次就停下等你。照 Machinist（現成的 AI 工作排程工具）的 3 次。
+/// 在健康的機器上也常用完三次的話再調，調之前先查工人為什麼一直死。
+/// 步驟表第 1 版沒有欄位放它，要逐格設等步驟表改格式。
+pub const MAX_LOST: u32 = 3;
 
 /// 一件工作。全是普通資料，不指回步驟表，整份能存起來；格子一律用序號（從 0 算）。
 /// 時間不在這裡：歷史每一筆的時間由存的那一方加。
@@ -44,6 +53,10 @@ pub struct Job {
     pub feedback: Vec<Feedback>,
     /// 發過的最後一個編號；0 是還沒發過。
     pub last_run: u64,
+    /// 每一格連續幾次工人不見（沒交結果就不在了）。交回結果或你按再試歸零。
+    /// 舊資料沒有這一欄；空的時候不寫出來，所以「少一個欄位就拒讀」對這一欄不成立。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lost: BTreeMap<usize, u32>,
 }
 
 /// 八種狀態。帶 `run` 的三種，回報與你的回答都要帶同一個編號才收。
@@ -149,6 +162,10 @@ pub enum Event {
     Cancel,
     /// 停下在跑的那一格（資料檔那層在移出本週時送）。
     Halt,
+    /// 跑這一格的工人不見了（沒交結果就不在了）。由確認工人已經停了的那一方送。
+    Lost {
+        run: u64,
+    },
 }
 
 /// 接下來要做的事。動手的一方自己從表讀提示詞、時限，這裡不抄。
@@ -229,6 +246,13 @@ pub enum Note {
     },
     /// 按了〔開始〕。資料檔那層記的，`decide` 不發。
     StartPressed,
+    /// 第 `step` 格帶編號 `run` 的工人不見了，這一格連續第 `nth` 次；`max` 是最多重派幾次。
+    WorkerLost {
+        step: usize,
+        run: u64,
+        nth: u32,
+        max: u32,
+    },
     /// 使用者放棄了這件（`merged_into` 有值是併進那件）。`from`、`was` 是放棄前的去處與狀態，
     /// 留給之後的〔復原〕還原。資料檔那層記的，`decide` 不發；同一次寫入後面接 `Cancelled`。
     Dropped {
@@ -318,7 +342,8 @@ impl Event {
             | Event::Approve { run }
             | Event::Reject { run, .. }
             | Event::Retry { run }
-            | Event::GiveFact { run, .. } => Some(*run),
+            | Event::GiveFact { run, .. }
+            | Event::Lost { run } => Some(*run),
             Event::Start | Event::Next | Event::Cancel | Event::Halt => None,
         }
     }
@@ -354,6 +379,7 @@ pub fn new_job(table: &Table, given: BTreeMap<String, Value>) -> Result<Job, Ref
         backs: BTreeMap::new(),
         feedback: Vec::new(),
         last_run: 0,
+        lost: BTreeMap::new(),
     })
 }
 
@@ -436,15 +462,21 @@ impl<'a> Walk<'a> {
                     facts, children, ..
                 },
             ) => {
+                self.job.lost.remove(&step);
                 self.passed(step, run, facts, children)?;
             }
             (S::Running { step, .. }, Event::Failed { reason, .. }) => {
+                self.job.lost.remove(&step);
                 self.failed(step, reason)?;
             }
             (
                 S::Running { step, run } | S::WaitingChildren { step, run },
                 Event::Broken { reason, .. },
-            ) => self.broken(step, run, reason.clone())?,
+            ) => {
+                self.job.lost.remove(&step);
+                self.broken(step, run, reason.clone())?;
+            }
+            (S::Running { step, run }, Event::Lost { .. }) => self.lost(step, run)?,
             (S::WaitingChildren { step, run }, Event::ChildrenDone { cancelled, .. }) => {
                 if *cancelled == 0 {
                     self.notes.push(Note::Passed { step, run });
@@ -814,8 +846,9 @@ impl<'a> Walk<'a> {
                 return Err(broken(format!("第 {s} 格不是 AI 或程式格子，不會不過")));
             }
         };
-        // 你按再試，這一格的退回次數重新算。
+        // 你按再試，這一格的退回次數、工人不見次數重新算。
         self.job.backs.remove(&s);
+        self.job.lost.remove(&s);
         self.give_feedback(s, reason, false);
         self.notes.push(Note::Retried { step: s, to });
         self.job.status = Status::Ready { step: to };
@@ -826,12 +859,34 @@ impl<'a> Walk<'a> {
         if !self.job.entries.contains_key(&s) {
             return Err(broken(format!("第 {s} 格沒進過，卻停在沒做完")));
         }
+        // 你按再試，工人不見次數重新算。
+        self.job.lost.remove(&s);
         self.give_feedback(s, reason, false);
         self.notes.push(Note::Retried { step: s, to: s });
         self.rerun(s)
     }
 
-    /// 同一次進格再做一次：entry 不加、只換編號（鑰匙同一把，見檔頭）。沒做完再試、被停掉後開始共用。
+    /// 工人不見了：不到上限就同一次進格重做（換編號），到了就停下等你。判斷和重派放一起。
+    fn lost(&mut self, s: usize, old_run: u64) -> Result<(), Refusal> {
+        let before = self.job.lost.get(&s).copied().unwrap_or(0);
+        let nth = before
+            .checked_add(1)
+            .ok_or_else(|| broken(format!("第 {s} 格不見次數用完了")))?;
+        self.job.lost.insert(s, nth);
+        self.notes.push(Note::WorkerLost {
+            step: s,
+            run: old_run,
+            nth,
+            max: MAX_LOST,
+        });
+        if nth <= MAX_LOST {
+            return self.rerun(s);
+        }
+        let reason = format!("跑這一格的工人連續不見 {nth} 次（最多重派 {MAX_LOST} 次）");
+        self.stop(s, Why::Broken { reason })
+    }
+
+    /// 同一次進格再做一次：entry 不加、只換編號（鑰匙同一把，見檔頭）。沒做完再試、被停掉後開始、工人不見重派共用。
     fn rerun(&mut self, s: usize) -> Result<(), Refusal> {
         let Some(entry) = self.job.entries.get(&s).copied() else {
             return Err(broken(format!("第 {s} 格沒進過，卻要重做")));

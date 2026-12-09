@@ -2,7 +2,7 @@
 //!
 //! 邊界：小表是寫在這裡的假表，用 `table::parse` 讀（不查提示詞檔在不在）；兩份範例表讀 repo 裡真的檔。
 //! 「發生的事」全由測試手送，沒有真的 AI、程式動作或子工作。比對一律比列舉的種類，不比訊息字串。
-//! 「收／不收」表（`ACCEPTS`）是照計畫的兩張表手寫的：前 7 列對第一張（「被停掉」那列與「停下」那欄是後來加的），「等你:」那 5 列對第二張；
+//! 「收／不收」表（`ACCEPTS`）是照計畫的兩張表手寫的：前 7 列對第一張（「被停掉」那列與「停下」「工人不見」兩欄是後來加的），「等你:」那 5 列對第二張；
 //! 不從程式讀，程式裡沒有第二份。
 //! 新增一種停下、拒絕、跳過原因時，`names!` 產生的 match 先編譯不過；補了一列，名字就在清單裡，
 //! 劇本沒走到它這裡就紅。
@@ -12,8 +12,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman_core::decide::{
-    ChildSpec, Decision, Effect, Event, Feedback, Job, Note, Refusal, Skip, Status, Why, cancel,
-    decide, new_job,
+    ChildSpec, Decision, Effect, Event, Feedback, Job, MAX_LOST, Note, Refusal, Skip, Status, Why,
+    cancel, decide, new_job,
 };
 use foreman_core::table::{Body, FileError, Op, Table, Value, parse, parse_with_files};
 use std::cell::RefCell;
@@ -252,6 +252,10 @@ impl W {
         let run = self.run();
         self.ok(Event::Retry { run });
     }
+    fn lose(&mut self) {
+        let run = self.run();
+        self.ok(Event::Lost { run });
+    }
     fn kids_done(&mut self, cancelled: u32) {
         let run = self.run();
         self.ok(Event::ChildrenDone { run, cancelled });
@@ -280,8 +284,8 @@ impl W {
 
 // ───────────── 「收／不收」表 ─────────────
 
-/// 十二種事的名字，順序同下面每列的 0/1。
-const EVENTS: [&str; 12] = [
+/// 十三種事的名字，順序同下面每列的 0/1。
+const EVENTS: [&str; 13] = [
     "Start",
     "Next",
     "Passed",
@@ -294,6 +298,7 @@ const EVENTS: [&str; 12] = [
     "GiveFact",
     "Cancel",
     "Halt",
+    "Lost",
 ];
 
 /// 帶著現在的編號（沒有就用 1）造一件事。`Passed` 交回的東西剛好對得上在跑的那一格；`GiveFact` 補的是缺的那個。
@@ -329,6 +334,7 @@ fn event(name: &str, w: &W) -> Event {
         },
         "Cancel" => Event::Cancel,
         "Halt" => Event::Halt,
+        "Lost" => Event::Lost { run },
         other => panic!("{other}"),
     }
 }
@@ -416,23 +422,23 @@ fn reach(state: &str) -> W {
     }
 }
 
-/// 每一列：狀態、十二種事各收（1）不收（0），順序同 `EVENTS`。照計畫上半兩張表手寫。
-/// 「停下」只有在跑的收：等子工作、等你、等開始的都沒有 AI 在這件工作上跑。
+/// 每一列：狀態、十三種事各收（1）不收（0），順序同 `EVENTS`。照計畫上半兩張表手寫。
+/// 「停下」「工人不見」只有在跑的收：等子工作、等你、等開始的都沒有 AI 在這件工作上跑。
 #[rustfmt::skip]
-const ACCEPTS: [(&str, [u8; 12]); 12] = [
-    //                    Start Next Pass Fail Brok Kids Appr Rej Retry Give Cancel Halt
-    ("等開始",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0]),
-    ("該走下一格",         [0,   1,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0]),
-    ("在跑",               [0,   0,   1,   1,   1,   0,   0,   0,  0,    0,   1,     1]),
-    ("等子工作",           [0,   0,   0,   0,   1,   1,   0,   0,  0,    0,   1,     0]),
-    ("被停掉",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0]),
-    ("做完",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0]),
-    ("取消",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0]),
-    ("等你:關卡",          [0,   0,   0,   0,   0,   0,   1,   1,  0,    0,   1,     0]),
-    ("等你:不過",          [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0]),
-    ("等你:沒做完",        [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0]),
-    ("等你:缺資料",        [0,   0,   0,   0,   0,   0,   0,   0,  0,    1,   1,     0]),
-    ("等你:子工作被取消",  [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0]),
+const ACCEPTS: [(&str, [u8; 13]); 12] = [
+    //                    Start Next Pass Fail Brok Kids Appr Rej Retry Give Cancel Halt Lost
+    ("等開始",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0]),
+    ("該走下一格",         [0,   1,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0]),
+    ("在跑",               [0,   0,   1,   1,   1,   0,   0,   0,  0,    0,   1,     1,   1]),
+    ("等子工作",           [0,   0,   0,   0,   1,   1,   0,   0,  0,    0,   1,     0,   0]),
+    ("被停掉",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0]),
+    ("做完",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0]),
+    ("取消",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0]),
+    ("等你:關卡",          [0,   0,   0,   0,   0,   0,   1,   1,  0,    0,   1,     0,   0]),
+    ("等你:不過",          [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0,   0]),
+    ("等你:沒做完",        [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0,   0]),
+    ("等你:缺資料",        [0,   0,   0,   0,   0,   0,   0,   0,  0,    1,   1,     0,   0]),
+    ("等你:子工作被取消",  [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0]),
 ];
 
 #[test]
@@ -461,7 +467,7 @@ fn each_state_accepts_exactly_its_events() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 12 * 12);
+    assert_eq!(checked, 12 * 13);
 }
 
 /// 不吃表的 `cancel` 跟照表算的 `decide(Cancel)` 對每種狀態結果一樣（收的新狀態、歷史、要做的事；不收的原因）。
@@ -873,6 +879,131 @@ fn s_halted_cancel_sends_no_stop() {
     assert_eq!(w.effects, vec![], "已經停了，取消不再叫停");
 }
 
+/// 在跑的第 `s` 格：連三次工人不見都重派（換編號、`entry` 不變、只發 Run），第四次停下等你、不發 Stop。
+fn lose_until_stop(w: &mut W, s: usize) {
+    let entry = w.job.entries[&s];
+    for nth in 1..=MAX_LOST {
+        let old = w.run();
+        w.lose();
+        let run = w.run();
+        assert_eq!(
+            w.job.status,
+            Status::Running { step: s, run },
+            "第 {nth} 次不見要重派"
+        );
+        assert_eq!(run, old + 1, "重派換新編號");
+        assert_eq!(
+            w.effects,
+            vec![Effect::Run {
+                step: s,
+                run,
+                entry
+            }],
+            "重派只發 Run、entry 不變，不叫停（工人已經確認停了）"
+        );
+        let tail = &w.notes[w.notes.len() - 2..];
+        assert_eq!(
+            tail,
+            [
+                Note::WorkerLost {
+                    step: s,
+                    run: old,
+                    nth,
+                    max: MAX_LOST
+                },
+                Note::Entered {
+                    step: s,
+                    run,
+                    entry
+                }
+            ]
+        );
+        assert_eq!(w.job.lost.get(&s), Some(&nth));
+    }
+    let old = w.run();
+    w.lose();
+    assert!(
+        matches!(w.why(), Why::Broken { .. }),
+        "第 {} 次不見要停下等你（沒做完）：{:?}",
+        MAX_LOST + 1,
+        w.job.status
+    );
+    assert_eq!(w.effects, vec![], "停下時不叫停：工人已經確認停了");
+    assert_eq!(w.job.entries[&s], entry, "從頭到尾第幾次進這一格沒變");
+    assert!(matches!(
+        &w.notes[w.notes.len() - 2..],
+        [
+            Note::WorkerLost { step, run, nth, .. },
+            Note::Stopped { why: Why::Broken { .. }, .. }
+        ] if *step == s && *run == old && *nth == MAX_LOST + 1
+    ));
+}
+
+fn s_worker_lost() {
+    // 連三次重派、第四次停下；停下後按再試，次數從 0 重算。
+    let mut w = W::of(&format!("{}{}", ai("a"), ai("b")));
+    w.start();
+    w.next();
+    lose_until_stop(&mut w, 0);
+    let entry = w.job.entries[&0];
+    w.retry();
+    assert!(w.job.lost.is_empty(), "按再試歸零");
+    assert_eq!(w.job.entries[&0], entry);
+    lose_until_stop(&mut w, 0);
+    println!("工人不見了四次的那件工作，歷史：");
+    for n in &w.notes {
+        println!("  {n:?}");
+    }
+
+    // 不見 2 次 → 過 → 後面一格不過、退回這一格 → 再不見 3 次都重派、第 4 次才停。
+    let mut w = W::of(&format!("{}{}", ai("a"), ai_back("b", "a", 5)));
+    w.start();
+    w.next();
+    w.lose();
+    w.lose();
+    w.pass();
+    assert!(w.job.lost.is_empty(), "過了歸零");
+    w.go("b");
+    w.fail("漏了風險");
+    w.go("a");
+    lose_until_stop(&mut w, 0);
+
+    // 不見 2 次 → 不過（退回自己）→ 同上。
+    let mut w = W::of(&ai_back("a", "a", 5));
+    w.start();
+    w.next();
+    w.lose();
+    w.lose();
+    w.fail("再寫");
+    assert!(w.job.lost.is_empty(), "不過歸零");
+    w.go("a");
+    lose_until_stop(&mut w, 0);
+
+    // 不見 2 次 → 沒做完 → 按再試 → 同上。
+    let mut w = W::of(&ai("a"));
+    w.start();
+    w.next();
+    w.lose();
+    w.lose();
+    w.broke("逾時");
+    assert!(w.job.lost.is_empty(), "沒做完歸零");
+    w.retry();
+    lose_until_stop(&mut w, 0);
+
+    // 被停掉後按開始不歸零：一直移出本週再拉回不能無限重派。
+    let mut w = W::of(&ai("a"));
+    w.start();
+    w.next();
+    w.lose();
+    w.ok(Event::Halt);
+    w.start();
+    assert_eq!(w.job.lost.get(&0), Some(&1), "被停掉再開始不歸零");
+    w.lose();
+    w.lose();
+    w.lose();
+    assert!(matches!(w.why(), Why::Broken { .. }), "加起來第 4 次停下");
+}
+
 fn s_list_step_skipped_second_round() {
     // p 算 k；l 只在 k = 1 時做、交清單；c 開子工作；check 不過退回 p。
     let body = format!(
@@ -1234,6 +1365,10 @@ const SCENARIOS: &[(&str, fn())] = &[
         s_halt_then_start_reruns_same_entry,
     ),
     ("被停掉的取消不再叫停", s_halted_cancel_sends_no_stop),
+    (
+        "工人不見：三次重派、第四次停下，交回結果或再試歸零",
+        s_worker_lost,
+    ),
     ("交清單的格子第二輪被跳過", s_list_step_skipped_second_round),
     ("交回的東西對不上", s_output_mismatch),
     ("子工作", s_children),

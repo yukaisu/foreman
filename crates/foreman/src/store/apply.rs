@@ -12,7 +12,8 @@
 //!   不能往下走時停在「該走下一格」，等按開始；會讓 AI 開始做的結果（重試這類）整個不收。
 //!   兩處都在 `walk`，拿掉 `tests/store_place.rs` 測試 4 會紅。
 //! - 外面送不了開始、下一格、停下：開始只走〔開始〕或開工作時的「馬上開始」，下一格只由連走送，
-//!   停下只由移出本週送（`tests/store_place.rs` 測試 1 守）。
+//!   停下只由移出本週送（`tests/store_place.rs` 測試 1 守）。工人不見了只收程式送的（巡查確認工人停了才送；
+//!   重派不叫停舊的，人按錯會讓兩個工人同時做同一格），`tests/store_runs.rs` 測試 9 守。
 //! - 外面也送不了取消：取消只走放棄、併進（`Move::Drop`／`Move::MergeInto`），一定帶原因，
 //!   原因、去處、狀態同一次寫入（`tests/store_drop.rs` 測試 4 守）。關卡退回、表沒寫退回哪一步而變取消的，
 //!   去處一樣是放棄、原因留空（退回時打的那句在歷史裡）。
@@ -24,9 +25,13 @@
 //!   它靠事件裡的執行編號擋。把人按的事標成程式送進來擋不到，靠呼叫的那一邊。
 //! - 去處、按過開始、狀態三樣不能對不上（例如 AI 在跑卻不在本週），資料檔的觸發器擋（003）；
 //!   這裡寫錯會被拒絕成 `Db`，不會存進去。
+//! - 每次執行那張表（`runs`）跟往下走同一筆交易：每個 `Note::Entered` 開一列；離開在跑或等子工作時
+//!   收尾舊的那一列（`closing`）。凡是呼叫 `decide` 而且舊狀態可能是在跑、等子工作的地方都要算收尾：
+//!   現在是 `walk` 與 `plan_move` 移出本週那處；連走的 `walk_on` 只從該走下一格走，不會收尾。
+//!   收尾改到 0 列不算錯：升級補列之前就結束的舊工作、有人手改過資料檔都會這樣。
 
-use super::{Act, Actor, Applied, JobId, Millis, Move, MoveAct, StoreError};
-use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status};
+use super::{Act, Actor, Applied, BLANK, JobId, Millis, Move, MoveAct, StoreError};
+use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
 use foreman_core::place::{self, Place};
 use foreman_core::snapshot;
 use foreman_core::table::Table;
@@ -54,6 +59,24 @@ struct Change {
     merged_into: Option<JobId>,
     notes: Vec<Note>,
     effects: Vec<Effect>,
+    /// 這次要收尾的那一次執行；沒有就是 `None`。
+    close: Option<Close>,
+}
+
+/// 收尾一次執行要寫的東西。
+pub(super) struct Close {
+    run: u64,
+    /// 跟 `runs.result` 的 CHECK 是兩份：`tests/store_runs.rs` 每一種都真的寫一次，少一個會紅。
+    result: &'static str,
+    reason: Option<String>,
+    returned: Option<String>,
+}
+
+/// 這次寫入要記的歷史、要做的事、要收尾的執行。`apply`、`move_job`、開工作三處都經 `record` 寫。
+pub(super) struct Trail<'a> {
+    pub(super) notes: &'a [Note],
+    pub(super) effects: &'a [Effect],
+    pub(super) close: Option<&'a Close>,
 }
 
 /// 照順序：開交易 → 讀出這件工作 → 讀回凍結的表、decide、連走 → 比對版本號並寫入 → 提交。
@@ -67,7 +90,11 @@ pub(super) fn apply(conn: &mut Connection, now: Millis, act: &Act) -> Result<App
         Event::Start | Event::Next | Event::Halt | Event::Cancel => {
             Err(StoreError::Refused(Refusal::NotNow))
         }
-        _ => walk(&tx, &row, &act.event).map(|d| Change {
+        // 工人不見了只收巡查（程式）送的。
+        Event::Lost { .. } if act.actor != Actor::Program => {
+            Err(StoreError::Refused(Refusal::NotNow))
+        }
+        _ => walk(&tx, &row, &act.event).map(|(d, close)| Change {
             state: Some(d.job),
             place: row.place,
             place_since: row.place_since,
@@ -76,6 +103,7 @@ pub(super) fn apply(conn: &mut Connection, now: Millis, act: &Act) -> Result<App
             merged_into: None,
             notes: d.notes,
             effects: d.effects,
+            close,
         }),
     };
     commit(tx, now, act.job, act.actor, &row, computed)
@@ -187,17 +215,83 @@ fn thaw(tx: &Transaction, row: &Loaded) -> Result<(Table, Job), StoreError> {
     Ok((table, parse_state(row)?))
 }
 
-/// 讀回凍結的表、照表算；能往下走就連走到要等外面。只讀。
-fn walk(tx: &Transaction, row: &Loaded, event: &Event) -> Result<Decision, StoreError> {
+/// 讀回凍結的表、照表算；能往下走就連走到要等外面。回算好的結果與要收尾的執行。只讀。
+fn walk(
+    tx: &Transaction,
+    row: &Loaded,
+    event: &Event,
+) -> Result<(Decision, Option<Close>), StoreError> {
     let (table, job) = thaw(tx, row)?;
     let go = place::may_go(row.place, row.started);
     let d = decide::decide(&table, &job, event).map_err(StoreError::Refused)?;
+    let close = closing(&job.status, event, &d)?;
     // 不能往下走時，會讓 AI 開始做的結果不收（重試這類分支不經過該走下一格，連走的 go 擋不到）。
     let starts_work = |e: &Effect| matches!(e, Effect::Run { .. } | Effect::OpenChildren { .. });
     if !go && d.effects.iter().any(starts_work) {
         return Err(StoreError::Refused(Refusal::NotNow));
     }
-    walk_on(&table, d, go)
+    Ok((walk_on(&table, d, go)?, close))
+}
+
+/// 這件事被收下後，舊的那一次執行怎麼收尾。舊狀態不是在跑、等子工作就沒有要收的。
+/// 只在 `decide` 收下之後呼叫，所以「在等子工作卻收到不過」這類照表會被拒絕的組合走不到。
+fn closing(old: &Status, event: &Event, d: &Decision) -> Result<Option<Close>, StoreError> {
+    let run = match old {
+        Status::Running { run, .. } | Status::WaitingChildren { run, .. } => *run,
+        _ => return Ok(None),
+    };
+    let close = |result, reason: Option<&str>, returned| Close {
+        run,
+        result,
+        reason: reason.map(str::to_string),
+        returned,
+    };
+    // 不寫萬用分支：之後加新的事，這裡編譯不過，逼著想清楚它要不要收尾。
+    let c = match event {
+        Event::Passed {
+            facts, children, ..
+        } => {
+            let took = d
+                .notes
+                .iter()
+                .any(|n| matches!(n, Note::Passed { run: r, .. } if *r == run));
+            if took {
+                // 交回的資料與子工作清單：`{"facts":…,"children":…}`。
+                let returned = format!(
+                    r#"{{"facts":{},"children":{}}}"#,
+                    serde_json::to_string(facts).map_err(json_error)?,
+                    serde_json::to_string(children).map_err(json_error)?
+                );
+                close("passed", None, Some(returned))
+            } else {
+                // 交回的東西跟表對不上，被判成沒做完：原因取停下那一筆的。
+                let reason = d.notes.iter().find_map(|n| match n {
+                    Note::Stopped {
+                        why: Why::Broken { reason },
+                        ..
+                    } => Some(reason.as_str()),
+                    _ => None,
+                });
+                close("broken", reason, None)
+            }
+        }
+        Event::Failed { reason, .. } => close("failed", Some(reason), None),
+        Event::Broken { reason, .. } => close("broken", Some(reason), None),
+        Event::ChildrenDone { cancelled, .. } => {
+            let returned = serde_json::json!({ "cancelled": cancelled }).to_string();
+            close("children_done", None, Some(returned))
+        }
+        Event::Cancel => close("cancelled", None, None),
+        Event::Lost { .. } => close("lost", None, None),
+        Event::Halt => close("halted", None, None),
+        Event::Start
+        | Event::Next
+        | Event::Approve { .. }
+        | Event::Reject { .. }
+        | Event::Retry { .. }
+        | Event::GiveFact { .. } => return Ok(None),
+    };
+    Ok(Some(c))
 }
 
 /// 連走到要等外面；不能往下走（不在本週或沒按過開始）時停在該走下一格。開工作與按開始共用。
@@ -233,6 +327,7 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<C
         Move::Drop { reason } => drop_change(now, row, &job, reason.as_str().to_string(), None),
         Move::MergeInto { into } => {
             let title = merge_target(tx, row.id, *into)?;
+            let title = title.trim_matches(BLANK);
             drop_change(now, row, &job, format!("併進：{title}"), Some(*into))
         }
         Move::To(shelf) => {
@@ -251,11 +346,13 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<C
                 merged_into: None,
                 notes: Vec::new(),
                 effects: Vec::new(),
+                close: None,
             };
-            // 移出本週等於停下：在跑的 AI 叫停，狀態記成被停掉。
+            // 移出本週等於停下：在跑的 AI 叫停，狀態記成被停掉，那一次執行收尾成被移出本週。
             if row.place == Place::ThisWeek && matches!(job.status, Status::Running { .. }) {
                 let (table, job) = thaw(tx, row)?;
                 let d = decide::decide(&table, &job, &Event::Halt).map_err(StoreError::Refused)?;
+                change.close = closing(&job.status, &Event::Halt, &d)?;
                 notes.extend(d.notes);
                 change.state = Some(d.job);
                 change.effects = d.effects;
@@ -276,6 +373,8 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<C
                 merged_into: None,
                 notes: vec![Note::StartPressed],
                 effects: Vec::new(),
+                // 開始只從等開始、被停掉、該走下一格走，都沒有還沒結束的執行。
+                close: None,
             };
             // 〔開始〕按在各種狀態上做什麼（web/format/README.md「〔開始〕（B33）按了各狀態會怎樣」）。
             let d = match job.status {
@@ -309,7 +408,7 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<C
     }
 }
 
-/// 放棄、併進要寫的：照 `decide::cancel` 算新狀態（在跑、等子工作的多一筆叫停），
+/// 放棄、併進要寫的：照 `decide::cancel` 算新狀態（在跑、等子工作的多一筆叫停、那一次執行收尾成取消），
 /// 去處放棄、原因、被併進哪件放進同一份 `Change`，`write` 一句寫完。
 /// 歷史先記放棄（帶放棄前的去處與狀態，給之後的〔復原〕），再接取消。
 fn drop_change(
@@ -320,6 +419,8 @@ fn drop_change(
     merged_into: Option<JobId>,
 ) -> Result<Change, StoreError> {
     let d = decide::cancel(job).map_err(StoreError::Refused)?;
+    // 在跑、等子工作的那一次執行在同一筆寫入收尾成取消。
+    let close = closing(&job.status, &Event::Cancel, &d)?;
     let mut notes = vec![Note::Dropped {
         reason: reason.clone(),
         merged_into,
@@ -336,10 +437,12 @@ fn drop_change(
         merged_into,
         notes,
         effects: d.effects,
+        close,
     })
 }
 
 /// 併進的對象：要是別件、存在、還沒被放棄（做完的可以）。回它現在的標題。
+/// 不看對象的狀態：狀態讀不出來的對象也併得進去（它只是被指到，不會被改）。
 /// 查和寫在同一筆 IMMEDIATE 交易、寫入只有一條執行緒，中間不會被改掉。
 fn merge_target(tx: &Transaction, id: JobId, into: JobId) -> Result<String, StoreError> {
     let bad = |detail: &str| StoreError::BadMergeTarget {
@@ -415,20 +518,25 @@ fn write(
         return Ok(None);
     }
     let version = expected + 1;
-    record(tx, job, version, now, actor, &c.notes, &c.effects)?;
+    let trail = Trail {
+        notes: &c.notes,
+        effects: &c.effects,
+        close: c.close.as_ref(),
+    };
+    record(tx, job, version, now, actor, &trail)?;
     Ok(Some((version, c.place, c.started)))
 }
 
-/// 把這次寫入的歷史與要做的事寫進去。`apply`、`move_job`、開工作三處共用。
+/// 把這次寫入的歷史、要做的事、每次執行的開列與收尾寫進去。`apply`、`move_job`、開工作三處共用。
 pub(super) fn record(
     tx: &Transaction,
     job: JobId,
     version: i64,
     now: Millis,
     actor: Actor,
-    notes: &[Note],
-    effects: &[Effect],
+    trail: &Trail,
 ) -> Result<(), StoreError> {
+    let (notes, effects, close) = (trail.notes, trail.effects, trail.close);
     let last: i64 = tx.query_row(
         "SELECT coalesce(max(seq), 0) FROM history WHERE job_id = ?1",
         [job],
@@ -448,6 +556,24 @@ pub(super) fn record(
             ],
         )?;
     }
+    // 先收舊的那一列、再開新的（重派時同一格接著開下一個編號）。
+    if let Some(c) = close {
+        // 改到 0 列不算錯：升級補列之前就結束的舊工作、有人手改過資料檔。
+        tx.execute(
+            "UPDATE runs SET ended_at = ?1, result = ?2, reason = ?3, returned = ?4 \
+             WHERE job_id = ?5 AND run = ?6 AND ended_at IS NULL",
+            params![now, c.result, c.reason, c.returned, job, sql_int(c.run)?],
+        )?;
+    }
+    for note in notes {
+        // 關卡停下也發編號，但不發 Entered：那不是一次執行，不開列。
+        if let Note::Entered { step, run, entry } = note {
+            tx.execute(
+                "INSERT INTO runs (job_id, run, step, entry, started_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![job, sql_int(*run)?, sql_int(*step)?, entry, now],
+            )?;
+        }
+    }
     for effect in effects {
         tx.execute(
             "INSERT INTO effects (job_id, effect, created_at) VALUES (?1, ?2, ?3)",
@@ -455,6 +581,12 @@ pub(super) fn record(
         )?;
     }
     Ok(())
+}
+
+/// 編號、格子序號存成 SQLite 的整數。超過範圍只會是手改過的工作，當資料檔的錯回出去。
+pub(super) fn sql_int<T: TryInto<i64> + Copy + std::fmt::Display>(n: T) -> Result<i64, StoreError> {
+    n.try_into()
+        .map_err(|_| StoreError::Db(format!("{n} 超過資料檔整數的範圍")))
 }
 
 /// 轉 JSON 失敗只會是程式自己的型別寫錯，當資料檔的錯回出去。

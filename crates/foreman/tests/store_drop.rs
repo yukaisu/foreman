@@ -3,8 +3,9 @@
 //!
 //! 邊界：真的在暫存資料夾開資料檔、起寫入的執行緒；工人與你都由測試扮演（直接送事、直接移動）。
 //! 1. 停在等開始、在跑、等你、被停掉的各放棄一次：四樣一起變、版本號加一、歷史放棄接取消同一個版本號；
-//!    在跑的多一筆叫停，之後的舊回報被拒絕；人帶舊版本號回畫面過期。
-//! 2. 併進：原因是「併進：那件現在的標題」、記被併進哪件；做完的也收；自己、已放棄、不存在的拒絕。
+//!    在跑的多一筆叫停、那一次執行收尾成取消，之後的舊回報被拒絕；人帶舊版本號回畫面過期。
+//! 2. 併進：原因是「併進：那件現在的標題」、記被併進哪件；做完的、狀態讀不出來的也收；
+//!    自己、已放棄、不存在的拒絕；帶舊版本號時先回畫面過期。
 //! 3. 寫歷史、寫要做的事那一步失敗：整份資料檔跟之前一樣。
 //! 4. 外面直接送取消被拒絕、什麼都沒寫。
 //! 5. 凍結的表壞了、不見了的放得掉，放完讀得出來；存的狀態壞了的放不掉、什麼都沒寫。
@@ -164,6 +165,13 @@ fn t1_dropping_writes_state_place_and_reason_together() {
         let new_effects = &effects_of(&conn, job)[effects_before..];
         if job == running {
             assert_eq!(new_effects, [Effect::Stop { step: 0, run: 1 }]);
+            // 那一次執行在同一筆寫入收尾成取消。
+            let runs = reader.runs(job).unwrap();
+            let last = runs.last().unwrap();
+            assert_eq!(
+                (last.run, last.result.as_deref(), last.ended_at.is_some()),
+                (1, Some("cancelled"), true)
+            );
         } else {
             assert!(
                 new_effects.is_empty(),
@@ -184,7 +192,10 @@ fn t2_merging_records_the_target_and_its_title() {
     let (db, writer) = setup("drop-merge");
     let h = writer.handle();
     let conn = Connection::open(&db).unwrap();
-    let target = h.open_job(started_walk_job("找書搜尋改版", true)).unwrap();
+    // 標題前後的空白不進原因。
+    let target = h
+        .open_job(started_walk_job(" 找書搜尋改版\u{3000}", true))
+        .unwrap();
     let finished = done(&h, "做完那件");
     let dup = h.open_job(walk_job("重複一", true)).unwrap();
     let dup2 = h.open_job(walk_job("重複二", true)).unwrap();
@@ -221,6 +232,17 @@ fn t2_merging_records_the_target_and_its_title() {
         seen: version_of(&conn, victim),
     };
     let before = dump(&db);
+    // 版本號舊了先回畫面過期，不管對象行不行（重新整理後他才看得到真正的狀況）。
+    let old = Actor::Web {
+        seen: version_of(&conn, victim) - 1,
+    };
+    for into in [victim, dropped, 999] {
+        let err = merge(&h, victim, into, old).unwrap_err();
+        assert!(
+            matches!(err, StoreError::Stale { .. }),
+            "併進 {into}：{err:?}"
+        );
+    }
     for into in [victim, dropped] {
         let err = merge(&h, victim, into, seen).unwrap_err();
         assert!(
@@ -234,6 +256,17 @@ fn t2_merging_records_the_target_and_its_title() {
         Err(StoreError::NoSuchJob(999))
     );
     assert_eq!(dump(&db), before, "被拒絕的併進寫了東西");
+
+    // 對象狀態讀不出來也併得進去：只讀它的標題與去處，不改它。
+    let broken = h.open_job(walk_job("狀態壞了", true)).unwrap();
+    conn.execute(
+        "UPDATE jobs SET state = '{\"x\":1}', version = version + 1 WHERE id = ?1",
+        [broken],
+    )
+    .unwrap();
+    merge(&h, victim, broken, seen).unwrap();
+    let row = readable(Reader::open(&db).unwrap().job(victim).unwrap().unwrap()).row;
+    assert_eq!(row.merged_into, Some(broken));
 }
 
 #[test]
@@ -368,7 +401,8 @@ fn bad_rows() -> Vec<Bad> {
     };
     vec![
         keep("有原因卻沒放棄", 1, "'x'", "merged_into", "stream"),
-        keep("有被併進哪件卻沒放棄", 1, "'x'", "2", "stream"),
+        // 這列由第 1 條擋：第 2 條（有被併進哪件卻沒放棄）被第 1、3 條包含，是備援。
+        keep("有被併進哪件、有原因卻沒放棄", 1, "'x'", "2", "stream"),
         keep("有被併進哪件卻沒原因", 2, "NULL", "1", "stream"),
         keep("原因是空字串", 2, "''", "merged_into", "stream"),
         keep("原因只有 tab", 2, "char(9)", "merged_into", "stream"),

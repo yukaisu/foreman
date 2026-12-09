@@ -5,17 +5,25 @@
 //! 每件各讀回一次凍結的表、不快取：1,000 件同一份表量過不慢（`tests/store_read_each.rs` 的計時測試）。
 
 use super::schema::{self, MIGRATIONS};
-use super::{HistoryRow, JobId, JobRow, Millis, Read, Readable, StoreError, Unreadable, You};
+use super::{
+    AiNow, HistoryRow, JobId, JobRow, Millis, Read, Readable, RunRow, StoreError, Unreadable, You,
+};
 use foreman_core::decide::{Job, Status};
 use foreman_core::needs_you::{OpenQuestion, Waiting, needs_you};
 use foreman_core::place::Place;
 use foreman_core::snapshot::{self, Frozen};
+use foreman_core::table::Body;
+use rusqlite::types::Type;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row};
 use std::path::Path;
 
 pub struct Reader {
     conn: Connection,
 }
+
+const RUN_COLUMNS: &str = "job_id, run, step, entry, started_at, ended_at, result, reason, \
+     returned, account, reported_by, worker, lease_until, beat_at, last_output_at, present, \
+     present_changed_at";
 
 const JOB_COLUMNS: &str = "id, version, project, title, fingerprint, state, not_before, \
      waiting_since, parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, \
@@ -85,6 +93,73 @@ impl Reader {
                 })
             })
             .collect()
+    }
+
+    /// 一件工作每次執行的每一列，照編號排。沒有這件工作回空的。
+    pub fn runs(&self, job: JobId) -> Result<Vec<RunRow>, StoreError> {
+        let sql = format!("SELECT {RUN_COLUMNS} FROM runs WHERE job_id = ?1 ORDER BY run");
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([job], run_row)?.collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// 全部還沒結束的執行，照工作、編號排（給巡查用）。
+    pub fn open_runs(&self) -> Result<Vec<RunRow>, StoreError> {
+        let sql =
+            format!("SELECT {RUN_COLUMNS} FROM runs WHERE ended_at IS NULL ORDER BY job_id, run");
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([], run_row)?.collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// 這件工作的 AI 現在在不在（見 `ai_now`），加上這件工作所有執行裡最晚的「AI 最後輸出時間」
+    /// （重派後新那一列還沒輸出時，照樣看得到上一次的）。沒有這件工作回 `None`。
+    /// 這件讀不出來（狀態或凍結的表讀不回）時，在跑的是 AI 還是程式不知道，回不知道。
+    pub fn ai(
+        &self,
+        id: JobId,
+        now: Millis,
+    ) -> Result<Option<(AiNow, Option<Millis>)>, StoreError> {
+        let last_output: Option<Millis> = self.conn.query_row(
+            "SELECT max(last_output_at) FROM runs WHERE job_id = ?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        let read = match self.job(id)? {
+            None => return Ok(None),
+            Some(Read::Unreadable(_)) => {
+                let unknown = AiNow {
+                    running: None,
+                    since: None,
+                };
+                return Ok(Some((unknown, last_output)));
+            }
+            Some(Read::Ok(r)) => r,
+        };
+        let status = &read.row.job.status;
+        let Status::Running { step, run } = *status else {
+            return Ok(Some((ai_now(status, None, None, now), last_output)));
+        };
+        // 在跑的工作一定讀回了表（只有做完、取消不讀）；格子對不上表就當不知道。
+        let is_ai = match read.table.as_ref().and_then(|t| t.steps.get(step)) {
+            Some(s) => match s.body {
+                Body::Ai { .. } => Some(true),
+                Body::Program { .. } => Some(false),
+                Body::Gate { .. } | Body::Children { .. } => None,
+            },
+            None => None,
+        };
+        let sql = format!("SELECT {RUN_COLUMNS} FROM runs WHERE job_id = ?1 AND run = ?2");
+        let run = i64::try_from(run)
+            .map_err(|_| StoreError::Db(format!("執行編號 {run} 超過資料檔整數的範圍")))?;
+        let current = self
+            .conn
+            .query_row(&sql, rusqlite::params![id, run], run_row)
+            .optional()?;
+        Ok(Some((
+            ai_now(status, is_ai, current.as_ref(), now),
+            last_output,
+        )))
     }
 
     /// 讀出凍結的內容再驗一次、讀回成表與檔。
@@ -221,6 +296,65 @@ impl Reader {
             })
             .collect()
     }
+}
+
+/// AI 現在在不在。照順序：
+/// 1. 工作不是在跑：不在；`since` 空（離開在跑那次寫入加了版本號，`updated_at` 已經記了時間）。
+/// 2. 在跑的是程式格子：在（控制程式自己在做，不看工人）；`since` 空（進格那次寫入記了時間）。
+/// 3. 不知道這一格是 AI 還是程式（`is_ai` 空，表讀不回來）：不知道。
+/// 4. 沒有這次執行的列、或還沒借出：不知道。
+/// 5. 標成不在：不在，從標成不在那一刻起。
+/// 6. 期限過了：不在，從期限那一刻起（巡查確認工人是不是真的停了的這段時間，畫面看到的是不在）。
+/// 7. 其他：在，從最後一次翻成在起。
+pub fn ai_now(status: &Status, is_ai: Option<bool>, run: Option<&RunRow>, now: Millis) -> AiNow {
+    let answer = |running, since| AiNow { running, since };
+    if !matches!(status, Status::Running { .. }) {
+        return answer(Some(false), None);
+    }
+    match is_ai {
+        Some(false) => return answer(Some(true), None),
+        None => return answer(None, None),
+        Some(true) => {}
+    }
+    let Some(r) = run else {
+        return answer(None, None);
+    };
+    match r.present {
+        None => answer(None, None),
+        Some(false) => answer(Some(false), r.present_changed_at),
+        Some(true) => match r.lease_until {
+            Some(until) if until < now => answer(Some(false), Some(until)),
+            _ => answer(Some(true), r.present_changed_at),
+        },
+    }
+}
+
+/// 每次執行一列。編號、格子、進格次數是負的或太大只會是有人手改過資料檔，當讀錯回出去。
+fn run_row(r: &Row) -> rusqlite::Result<RunRow> {
+    let int = |i: usize| -> rusqlite::Result<i64> { r.get(i) };
+    let bad = |i: usize, e: std::num::TryFromIntError| {
+        rusqlite::Error::FromSqlConversionFailure(i, Type::Integer, Box::new(e))
+    };
+    let present: Option<i64> = r.get(15)?;
+    Ok(RunRow {
+        job: r.get(0)?,
+        run: u64::try_from(int(1)?).map_err(|e| bad(1, e))?,
+        step: usize::try_from(int(2)?).map_err(|e| bad(2, e))?,
+        entry: u32::try_from(int(3)?).map_err(|e| bad(3, e))?,
+        started_at: r.get(4)?,
+        ended_at: r.get(5)?,
+        result: r.get(6)?,
+        reason: r.get(7)?,
+        returned: r.get(8)?,
+        account: r.get(9)?,
+        reported_by: r.get(10)?,
+        worker: r.get(11)?,
+        lease_until: r.get(12)?,
+        beat_at: r.get(13)?,
+        last_output_at: r.get(14)?,
+        present: present.map(|p| p == 1),
+        present_changed_at: r.get(16)?,
+    })
 }
 
 /// 狀態停在第幾格；沒有格子的狀態是 `None`。不寫 `_`：狀態多一種時這裡編不過。
