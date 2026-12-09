@@ -4,7 +4,8 @@
 //! - 鎖：資料檔路徑後面加 `.lock` 的小檔，用作業系統的檔案鎖，同時只有一支程式掛得上；
 //!   程式結束或被砍，鎖自動放掉。鎖在開資料庫之前拿，跟著寫入的執行緒一直拿到它結束。
 //! - 寫入由一條執行緒一次做一件，別人把要求排隊送給它。它不讀檔：開工作要的凍結內容由送要求的人先備好。
-//! - 寫成功之後才發「資料變了」的通知，失敗不發。訂閱和寫入走同一條佇列，先訂閱就一定收得到之後那一則。
+//! - 寫成功之後才發「資料變了」的通知，失敗不發。標一筆要做的事做完（`mark_done`）是記帳，
+//!   只改 `effects`、不動工作那一列，所以版本號不加、也不發通知。訂閱和寫入走同一條佇列，先訂閱就一定收得到之後那一則。
 //! - 不重試：寫入失敗（磁碟滿、檔壞掉）重做一次結果不會不一樣，直接把錯誤回給送要求的人。
 //!   被拒絕的事（`Refused`、`Stale`）也不重試：重送一樣會被拒絕，由送的人重新讀過再決定。
 //!   照設計不會碰到「資料庫忙」（寫入只有這一條連線，別人只讀，WAL 下讀不擋寫）；
@@ -15,7 +16,8 @@
 
 use super::schema::{self, MIGRATIONS};
 use super::{
-    Act, Actor, Applied, Changed, JobId, Millis, MoveAct, NewJob, Opening, StoreError, apply,
+    Act, Actor, Applied, Changed, EffectId, JobId, Millis, MoveAct, NewJob, Opening, StoreError,
+    apply,
 };
 use foreman_core::decide::{self, Event, Refusal, Status};
 use foreman_core::place::Place;
@@ -35,6 +37,8 @@ enum Request {
     OpenJob(Box<NewJob>, SyncSender<Result<JobId, StoreError>>),
     Apply(Box<Act>, SyncSender<Result<Applied, StoreError>>),
     Move(Box<MoveAct>, SyncSender<Result<Applied, StoreError>>),
+    /// 標一筆要做的事做完了。記帳類：只改 effects，不動 jobs、不發通知。
+    MarkDone(EffectId, SyncSender<Result<(), StoreError>>),
     Subscribe(Sender<Changed>),
     Shutdown,
 }
@@ -173,6 +177,16 @@ impl Handle {
         answer.recv().map_err(|_| StoreError::Closed)?
     }
 
+    /// 標一筆要做的事做完了。只改 `effects`：工作的版本號不加、不發通知；已經標過的再標一次照樣回 Ok、
+    /// 時間留第一次的。沒有這筆回 `NoSuchEffect`。
+    pub fn mark_done(&self, effect: EffectId) -> Result<(), StoreError> {
+        let (reply, answer) = mpsc::sync_channel(1);
+        self.tx
+            .send(Request::MarkDone(effect, reply))
+            .map_err(|_| StoreError::Closed)?;
+        answer.recv().map_err(|_| StoreError::Closed)?
+    }
+
     /// 之後每次寫成功都收到一則通知。
     pub fn subscribe(&self) -> Result<Receiver<Changed>, StoreError> {
         let (tx, rx) = mpsc::channel();
@@ -205,6 +219,10 @@ fn serve(mut conn: Connection, lock: File, clock: Clock, rx: Receiver<Request>) 
                 let result = apply::move_job(&mut conn, clock(), &act);
                 notify(&mut subscribers, act.job, &result);
                 let _ = reply.send(result);
+            }
+            // 記帳，不叫 notify：工作沒變。
+            Request::MarkDone(id, reply) => {
+                let _ = reply.send(apply::mark_done(&mut conn, clock(), id));
             }
             Request::Subscribe(tx) => subscribers.push(tx),
             Request::Shutdown => break,

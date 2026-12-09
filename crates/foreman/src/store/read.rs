@@ -5,7 +5,9 @@
 //! 每件各讀回一次凍結的表、不快取：1,000 件同一份表量過不慢（`tests/store_read_each.rs` 的計時測試）。
 
 use super::schema::{self, MIGRATIONS};
-use super::{HistoryRow, JobId, JobRow, Millis, Read, Readable, StoreError, Unreadable, You};
+use super::{
+    EffectRow, HistoryRow, JobId, JobRow, Millis, Read, Readable, StoreError, Unreadable, You,
+};
 use foreman_core::decide::{Job, Status};
 use foreman_core::needs_you::{OpenQuestion, Waiting, needs_you};
 use foreman_core::place::Place;
@@ -85,6 +87,26 @@ impl Reader {
                 })
             })
             .collect()
+    }
+
+    /// 還沒做完的要做的事，照編號排（巡查一筆筆領）。一筆的 `effect` 讀不懂只標那一筆，其他筆照常；
+    /// 外層的錯只有整個資料檔讀不了。
+    pub fn open_effects(&self) -> Result<Vec<EffectRow>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, job_id, effect, created_at FROM effects WHERE done_at IS NULL ORDER BY id",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                let text: String = r.get(2)?;
+                Ok(EffectRow {
+                    id: r.get(0)?,
+                    job: r.get(1)?,
+                    effect: serde_json::from_str(&text).map_err(|e| format!("{e}：{text}")),
+                    created_at: r.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     /// 讀出凍結的內容再驗一次、讀回成表與檔。

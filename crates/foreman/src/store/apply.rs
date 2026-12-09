@@ -20,7 +20,7 @@
 //! - 去處、按過開始、狀態三樣不能對不上（例如 AI 在跑卻不在本週），資料檔的觸發器擋（003）；
 //!   這裡寫錯會被拒絕成 `Db`，不會存進去。
 
-use super::{Act, Actor, Applied, JobId, Millis, Move, MoveAct, StoreError};
+use super::{Act, Actor, Applied, EffectId, JobId, Millis, Move, MoveAct, StoreError};
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
 use foreman_core::snapshot;
@@ -377,6 +377,23 @@ pub(super) fn record(
         )?;
     }
     Ok(())
+}
+
+/// 標一筆要做的事做完。只改 effects：jobs 不動，版本號不加。已經標過的不改時間、照樣回 Ok。
+pub(super) fn mark_done(
+    conn: &mut Connection,
+    now: Millis,
+    id: EffectId,
+) -> Result<(), StoreError> {
+    let n = conn.execute(
+        "UPDATE effects SET done_at = coalesce(done_at, ?1) WHERE id = ?2",
+        params![now, id],
+    )?;
+    if n == 1 {
+        Ok(())
+    } else {
+        Err(StoreError::NoSuchEffect(id))
+    }
 }
 
 /// 轉 JSON 失敗只會是程式自己的型別寫錯，當資料檔的錯回出去。
