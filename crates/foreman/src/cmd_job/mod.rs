@@ -129,7 +129,9 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::NotCurrent { .. }
         | StoreError::Db(_)
         | StoreError::Io(_)
-        | StoreError::Closed => 2,
+        | StoreError::Closed
+        // 只有巡查標做完時會遇到（那一筆被繞過程式刪掉），指令碰不到；真的碰到算資料檔出錯。
+        | StoreError::NoSuchEffect(_) => 2,
         StoreError::Locked { .. } => 3,
     }
 }
