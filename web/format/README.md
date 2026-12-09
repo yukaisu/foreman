@@ -43,6 +43,9 @@
 | `buttons` | 物件 | 頁面層的按鈕（例如 B01 記下、B08 全部看過、B41 全部開始），寫法跟工作的一樣，見「按鈕」 |
 | `revisions` | 陣列 | 步驟表改版報告，每筆一份，見下面；沒有就是空陣列 |
 | `jobs` | 陣列 | 每件工作一筆，見下一節；不分去處，全部都在 |
+| `web_version` | 字串 | 後端在送的網頁檔版本碼。跟這個頁面打開時拿到的第一包不同＝網頁檔換過，系統橫條提示重新整理 |
+| `upgrade_raw` | 字串或 null | 程式改過、換新版沒換成的原因原文；沒有是 null |
+| `health` | 陣列 | 系統層的提醒，每筆 `{raw, since}`：`raw` 原文、`since` 從什麼時候開始；沒有就是空陣列 |
 
 **`revisions` 改版報告**：步驟表換新版、有做到一半的工作要換過去時出一份。每筆 `{id, table, from, to, summary, count, since}`：
 
@@ -85,7 +88,7 @@
 | `place` | 去處，見下面「三個分類欄」 | 代號 | 否 | 會 | 有 |
 | `place_since` | 什麼時候換到這個去處 | 時間 | 否 | 會 | 有 |
 | `state` | 本週的哪一組，見下面「三個分類欄」；不在本週是 null | 代號 | 可 | 看原因，見「版本號」 | 一部分有，見對照表 |
-| `you` | 等你的事，見下面「`you`」；沒在等你是 null | 物件 | 可 | 會 | `kind`、`blocks_ai`、`other` 一部分有，見對照表；`since`、`unreadable` 的 `detail` 第 1 關往下走那件補；`asks` 第 2 關叫 AI 那層補；`choose` 的選項與後果第 1 關往下走那件補 |
+| `you` | 等你的事，見下面「`you`」；沒在等你是 null | 物件 | 可 | 會 | `kind`、`blocks_ai`、`other` 一部分有，見對照表；`since`、`unreadable` 的 `detail` 有；`asks` 第 2 關叫 AI 那層補；`choose` 的選項與後果第 2 關叫 AI 那層補 |
 | `waits_for` | 在等什麼：`{jobs: [{id, title}], until}`，`jobs` 只列還沒結束的（做完、取消都算結束），`until` 是還沒到的排定時間或 null；`jobs` 都結束了、而且沒有還沒到的排定時間，就整個是 null（不給空的 `jobs` 加已經過了的時間）。等的那件被取消、這件因此開不了時怎麼顯示還沒定，之後補；補上之前照這條給 null | 物件 | 可 | 會 | 有 |
 | `ai` | 背景 AI：`{running, last_output_at, doing}`，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at` 第 1 關工人那件補；`doing` 第 2 關叫 AI 那層補 |
 | `snooze` | 晚點提醒：`{until, on_news}`；沒按過是 null | 物件 | 可 | 不會 | 第 4 關網頁後端補 |
@@ -465,14 +468,14 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 
 | foreman 內部 | place | state | you.kind | other | 擋 AI | 現在拿得出嗎 | 情境 |
 |---|---|---|---|---|---|---|---|
-| 讀不回來：`BadSnapshot`、`NoSuchSnapshot`、`BadState` | * | failed | unreadable | — | null | 第 1 關往下走那件補 | trouble |
+| 讀不回來：`BadSnapshot`、`NoSuchSnapshot`、`BadState` | * | failed | unreadable | — | null | 有 | trouble |
 | `cancelled` | dropped | — | — | — | — | 有 | normal |
 | 還沒有來源：合併後本機沒更新（不管狀態是不是做完） | this_week | needs_you | by_hand | — | 否 | 還沒排 | trouble |
 | `done`，週回顧收工後 | done | — | — | — | — | 每週規劃回顧那段 | review |
 | 不在本週（任何狀態） | * | — | — | — | — | 有 | normal |
 | 本週、這次進本週後沒按過開始（任何狀態；做到一半被移出本週的 `halted` 一定在這列或上一列） | this_week | not_started | — | — | — | 有 | normal |
 | 任一種等你＋晚點提醒 | this_week | snoozed | * | * | * | 第 4 關網頁後端 | normal |
-| `running`＋這次執行有沒答的題（題目記的執行編號等於狀態裡現在的編號） | this_week | needs_you | choose | — | 是 | 有題目；選項第 1 關往下走那件補 | normal |
+| `running`＋這次執行有沒答的題（題目記的執行編號等於狀態裡現在的編號） | this_week | needs_you | choose | — | 是 | 有題目；選項第 2 關叫 AI 那層補 | normal |
 | `waiting_you`＋`gate`，關卡標核准計畫 | this_week | needs_you | approve_plan | — | 是 | 第 3 關關卡加種類 | normal |
 | `waiting_you`＋`gate`，關卡標看示意圖 | this_week | needs_you | mockup | — | 是 | 第 3 關關卡加種類 | normal |
 | `waiting_you`＋`gate`，關卡標看初步看法 | this_week | needs_you | first_take | — | 是 | 第 3 關關卡加種類 | review |
@@ -495,9 +498,10 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 補充：
 
 - `failed` 的 `detail.how`：`failed` 那列是 `not_passed`，`broken` 那列是 `not_finished`。
-- 讀不回來是「`state` 只在本週有值」的唯一例外，一律 `failed`；這時後端只給直接存在資料檔表上的欄位（編號、版本號、標題、專案、去處這類），要從工作狀態算的（`progress`、`waits_for`、`ai` 裡的值）給 null。
+- 讀不回來是「`state` 只在本週有值」的唯一例外，一律 `failed`；這時後端只給直接存在資料檔表上的欄位（編號、版本號、標題、專案、去處這類），要從工作狀態算的（`progress`、`waits_for`、`ai` 裡的值）給 null。做完、取消的工作不讀回步驟表（它們不會再等你、也不收任何回應），所以凍結的步驟表壞了或不見時照樣讀得出來；只有存的狀態本身壞了才讀不回來。
 - 「還沒有來源」那三列是規格有、foreman 還沒有對應情況的；先在假資料裡有，畫面照畫。合併後本機沒更新那列放在 `done` 兩列前面：那件可能已經做完，放在後面會先被 `done` 那列對走。
 - 改版報告不是工作，不在這張表；見「一包首頁資料」的 `revisions`。
+- 「合併後本機沒更新」的工作，由偵測到這件事的程式另做一筆專用寫入把去處改回本週（帶版本號比對、版本號加一；做完的工作也改，不走一般的換去處，那條不收做完的工作），所以讀的時候存的去處就是本週，畫面上的去處跟存的不會兩樣。加偵測來源的改動要補一支測試守這條。
 
 ## 假資料
 
@@ -518,7 +522,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `normal` | 平常的一天：對照表標 normal 的每一種各一件，加上還沒決定、以後、暫停、放棄幾件 |
 | `planning` | 規劃中：多幾件還沒決定與以後，等著拉進本週 |
 | `review` | 回顧中：做完與沒做完各幾件、一件討論線在等你看初步看法 |
-| `trouble` | 出問題：對照表標 trouble 的每一種各一件，加一件 PR 還在檢查 |
+| `trouble` | 出問題：對照表標 trouble 的每一種各一件，加一件 PR 還在檢查，加上換版沒換成與一筆系統提醒 |
 | `act-replies` | 按了按鈕會收到的每種回應各一筆，做不了的每種原因各一筆；各動作按了成功的例子在其他情境檔 |
 | `unpaired` | 這個瀏覽器還沒配對：`paired` 是 false，會改東西的按鈕都畫成停用 |
 | `offline` | 連不上後端：`transport` 是 `down`，手上那包停在 3 分鐘前 |

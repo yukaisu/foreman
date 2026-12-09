@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>web-check 自我檢查用的壞示範</title>
+<!-- 給 node scripts/web-check.mjs --self-test 開的，用 file:// 開所以可以寫行內樣式。
+     data-expect 標這段該被抓到哪一類：contrast 對比不夠、small 字太小、overlay 疊在半透明底上不夠、ok 合格（一處都不該報）。 -->
+<style>
+  body { margin: 0; padding: 16px; background: #282c33; color: #dce0e5; font: 14px/1.55 sans-serif; }
+  section { margin: 0 0 16px; padding: 12px; }
+  .low { color: #5b616c; }
+  .tiny { font-size: 12px; }
+  .veil { background: rgba(255, 255, 255, 0.75); }
+  .tint { background: rgba(255, 255, 255, 0.05); }
+</style>
+</head>
+<body>
+<section data-expect="contrast"><p class="low">灰字疊在深底上，對比只有 2 左右</p></section>
+<section data-expect="small"><p class="tiny">字只有 12px</p></section>
+<section data-expect="overlay"><div class="veil"><p>亮字疊在七成五白的半透明底上：不把底疊起來算，會以為底是深色而放過</p></div></section>
+<section data-expect="ok">
+  <p>正常的字：14px、#dce0e5 疊在 #282c33 上</p>
+  <div class="tint"><p>疊在百分之五白的半透明底上：把半透明當實心白算的話會誤報</p></div>
+  <button type="button" style="background:#74ade8;color:#1e2228;border:0;font:600 14px sans-serif;padding:4px 12px">實心藍底深色字的按鈕</button>
+</section>
+</body>
+</html>
