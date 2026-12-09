@@ -9,6 +9,8 @@
 //! 4. 開工作就開始：要等的沒好只記按過開始、放本週；都好了照舊開出來就在跑。
 //! 5. 要等的被取消：程式送「被取消 n 件」，件數對才收、停在第 0 格等你；件數不對、沒被取消的不收。
 //!    停下後人核准就從第 0 格開始；放棄照常放得掉。
+//! 6. 要等的那件整列不見了（外鍵擋著，只有繞過程式改資料檔才會）：算還沒做完，巡查的候選照列、
+//!    程式送開始被拒，跟 `job show` 印的一致。
 //!
 //! 保護不到：巡查自己挑候選、每輪送（`engine_start.rs`）；指令印的句子（`cli_job.rs`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -22,6 +24,7 @@ use foreman::store::writer::{Handle, Writer};
 use foreman::store::{Actor, By, Move, NewJob, Opening, Shelf, StoreError};
 use foreman_core::decide::{Event, Note, Refusal, Status, Why};
 use foreman_core::place::Place;
+use foreman_core::start::Waited;
 use std::path::{Path, PathBuf};
 use store_common::{
     NOW, bring_in_and_start, drop_job, dump, move_to, passed, readable, send, snapshot_of, temp_dir,
@@ -304,4 +307,33 @@ fn t5_after_cancelled_stops_and_approve_starts_now() {
     )
     .unwrap();
     assert_eq!(dropped.job.status, Status::Cancelled);
+}
+
+#[test]
+fn t6_a_missing_wait_counts_as_not_done() {
+    let (db, writer, _clock) = setup("start-missing-wait");
+    let h = writer.handle();
+    let a = h
+        .open_job(job("會被刪掉", vec![], None, Opening::Undecided))
+        .unwrap();
+    let b = h
+        .open_job(job("等它", vec![a], None, Opening::Undecided))
+        .unwrap();
+    bring_in_and_start(&h, b);
+
+    // 繞過程式：關掉外鍵、整列刪掉要等的那件。
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+    conn.execute("DELETE FROM jobs WHERE id = ?1", [a]).unwrap();
+    drop(conn);
+
+    let candidates = Reader::open(&db).unwrap().start_candidates().unwrap();
+    let mine: Vec<_> = candidates.iter().filter(|c| c.job == b).collect();
+    assert_eq!(mine.len(), 1, "按過開始、在等的那件照列");
+    assert_eq!(mine[0].waits, vec![Waited::NotYet], "不見的那件算還沒做完");
+
+    let before = dump(&db);
+    not_now(send(&h, b, Event::Start, P), "要等的不見了");
+    assert_eq!(dump(&db), before, "被拒時什麼都沒寫");
+    assert_eq!(status(&db, b), Status::Pending);
 }
