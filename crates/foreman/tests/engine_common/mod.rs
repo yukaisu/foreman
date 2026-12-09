@@ -1,12 +1,12 @@
 //! 巡查那幾支測試共用的：幾份步驟表、記下交了什麼的假 hand、「死掉」開關與包了它的資料檔與外界、
-//! 會自己交回結果的假工人、一直巡到全部結束的小工具。
+//! 會自己交回結果的假工人、一直巡到全部結束的小工具、寫入與巡查讀同一個值的假時鐘。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
 use crate::store_common::{NOW, snapshot_of};
 use foreman::engine::outside::{AppendLog, Outside};
 use foreman::engine::{Dispatch, Engine, Hand, Report, Store};
 use foreman::store::read::Reader;
-use foreman::store::writer::Handle;
+use foreman::store::writer::{Clock, Handle};
 use foreman::store::{
     Act, Actor, Applied, EffectId, JobId, Millis, NewJob, Opening, Read, StoreError,
 };
@@ -17,6 +17,8 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 /// 一直巡到全部結束，最多巡幾輪；超過就紅。上限只是為了卡住時停得下來、印出卡在哪，不是等待時間：
 /// 這裡的表最長五格，乾淨跑一次 5 輪就結束，200 留了幾十倍餘裕。表加到上百格時再調。
@@ -107,6 +109,51 @@ id = "a2"
 kind = "ai"
 prompt = "p/a.md"
 "#;
+
+/// 一格 AI，寫了時限 1 分鐘。
+pub const AI1_LIMIT: &str = r#"title = "一格 AI，有時限"
+name = "ai1-limit"
+format = 1
+
+[[step]]
+id = "x"
+kind = "ai"
+prompt = "p/a.md"
+timeout_min = 1
+"#;
+
+/// 一格假的對外動作，寫了時限 1 分鐘。
+pub const PROG1_LIMIT: &str = r#"title = "一格程式，有時限"
+name = "prog1-limit"
+format = 1
+
+[[step]]
+id = "p"
+kind = "program"
+action = "fake-external"
+timeout_min = 1
+"#;
+
+/// 測試能調的共用假時鐘：寫入的執行緒（`clock()`）與巡查（`now()`）讀同一個值，才寫得出「差一毫秒」。
+#[derive(Clone)]
+pub struct FakeClock(Arc<AtomicI64>);
+
+impl FakeClock {
+    pub fn new(at: Millis) -> FakeClock {
+        FakeClock(Arc::new(AtomicI64::new(at)))
+    }
+    pub fn set(&self, at: Millis) {
+        self.0.store(at, Ordering::SeqCst);
+    }
+    pub fn now(&self) -> Millis {
+        self.0.load(Ordering::SeqCst)
+    }
+    /// 給寫入的執行緒用的時鐘。
+    pub fn clock(&self) -> Clock {
+        let c = self.0.clone();
+        Box::new(move || c.load(Ordering::SeqCst))
+    }
+}
 
 /// 照 `table` 走、開出來就在本週並開始走的一件工作。
 pub fn started(table: &str, title: &str) -> NewJob {

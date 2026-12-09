@@ -5,7 +5,9 @@ use super::{Ctx, no_db, open_reader, report};
 use crate::cmd_table::say;
 use crate::store::read::Reader;
 use crate::store::{HistoryRow, JobId, Millis, Read, StoreError, Unreadable};
+use foreman_core::decide::Status;
 use foreman_core::place::Place;
+use foreman_core::start::Waited;
 use foreman_core::table::{FactSource, Value};
 
 pub fn run(ctx: &Ctx, job: i64) -> u8 {
@@ -41,11 +43,12 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     let steps = Steps::new(table);
     let now = super::now();
 
+    // 按過開始、還在等開始的，是在等要等的（下面那行印在等什麼）。
+    let status = text::row_status(&row.job.status, row.place, row.started, &steps);
     say(&format!(
-        "工作 {job}「{}」：{}，{}（第 {} 版）",
+        "工作 {job}「{}」：{}，{status}（第 {} 版）",
         row.title,
         text::place_with_reason(row.place, row.dropped_reason.as_deref()),
-        text::status(&row.job.status, &steps),
         row.version
     ));
     if let Some(into) = row.merged_into {
@@ -74,6 +77,13 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
             .map(|at| format!("從 {} 開始等你", text::ago(now, at))),
     );
     say(&head.join(" · "));
+    if !row.waits.is_empty() || row.not_before.is_some() {
+        let waits = match wait_states(&reader, &row.waits) {
+            Ok(w) => w,
+            Err(e) => return report(ctx, &e),
+        };
+        say(&text::waits_line(&waits, row.not_before, now));
+    }
 
     // 開工作時給的，與之後算出來、補上的分開印；做完的工作補讀表也失敗時分不出來，全部算一起。
     let given_here = |name: &str| {
@@ -110,6 +120,23 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         say(&format!("還沒按開始。要它動：{start}"));
     }
     0
+}
+
+/// 要等的每件現在怎樣（照給的順序）。那件讀不出來算還沒做完；不見了（只有繞過程式刪資料才會）也算還沒做完。
+pub fn wait_states(reader: &Reader, ids: &[JobId]) -> Result<Vec<(JobId, Waited)>, StoreError> {
+    ids.iter()
+        .map(|id| {
+            let w = match reader.job(*id)? {
+                Some(Read::Ok(r)) => match r.row.job.status {
+                    Status::Done => Waited::Done,
+                    Status::Cancelled => Waited::Cancelled,
+                    _ => Waited::NotYet,
+                },
+                Some(Read::Unreadable(_)) | None => Waited::NotYet,
+            };
+            Ok((*id, w))
+        })
+        .collect()
 }
 
 /// 讀不出來的工作：印存著的那幾欄與原因，歷史讀得到就照一般的格式印（格子只印序號）。結束碼 1。

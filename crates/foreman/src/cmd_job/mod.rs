@@ -70,8 +70,21 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
             title,
             given,
             stream,
+            after,
+            not_before,
             ..
-        } => new::run(&ctx, &table, project, title, &given, stream),
+        } => new::run(
+            &ctx,
+            &table,
+            new::Opening {
+                project,
+                title,
+                given,
+                stream,
+                after,
+                not_before,
+            },
+        ),
         Cmd::Start { job, seen, .. } => act::start(&ctx, job, seen),
         Cmd::Drop {
             job, seen, reason, ..

@@ -3,9 +3,10 @@
 //! 正本是 `foreman-core` 的型別（`decide.rs`、`place.rs`）；這裡每一種各寫一句，`match` 寫滿、不寫 `_ =>`，
 //! 那邊多一種時這裡編譯不過，不會悄悄印不出來。
 
-use crate::store::Millis;
+use crate::store::{JobId, Millis};
 use foreman_core::decide::{Note, Skip, Status, Why};
 use foreman_core::place::Place;
+use foreman_core::start::Waited;
 use foreman_core::table::{Body, Table};
 
 /// 格子怎麼稱呼。讀得回步驟表就印表裡的 id（關卡另有標題），讀不回來只印序號。
@@ -95,6 +96,16 @@ pub fn status(s: &Status, steps: &Steps) -> String {
         }
         Status::Done => "走完了".into(),
         Status::Cancelled => "取消了".into(),
+    }
+}
+
+/// 一件工作在哪一步，`job show` 第一行與 `job list` 共用：按過開始、還在等開始的寫「按過開始、在等」，
+/// 其他照 `status`。
+pub fn row_status(s: &Status, place: Place, started: bool, steps: &Steps) -> String {
+    if *s == Status::Pending && place == Place::ThisWeek && started {
+        "按過開始、在等".into()
+    } else {
+        status(s, steps)
     }
 }
 
@@ -208,6 +219,63 @@ pub fn actor(a: &str) -> &str {
         "program" => "程式",
         other => other,
     }
+}
+
+/// `job show` 的「開始前要等：工作 1（還沒做完）、工作 3（做完了）；最早 1 小時 58 分後」。
+pub fn waits_line(waits: &[(JobId, Waited)], not_before: Option<Millis>, now: Millis) -> String {
+    let jobs: Vec<String> = waits
+        .iter()
+        .map(|(id, w)| {
+            let how = match w {
+                Waited::Done => "做完了",
+                Waited::Cancelled => "被取消了",
+                Waited::NotYet => "還沒做完",
+            };
+            format!("工作 {id}（{how}）")
+        })
+        .collect();
+    let mut parts = Vec::new();
+    if !jobs.is_empty() {
+        parts.push(jobs.join("、"));
+    }
+    if let Some(at) = not_before {
+        parts.push(earliest(now, at));
+    }
+    format!("開始前要等：{}", parts.join("；"))
+}
+
+/// 最早開始時間：「最早 2 小時後」，已經過了是「最早時間已經到了」。
+pub fn earliest(now: Millis, at: Millis) -> String {
+    if at <= now {
+        "最早時間已經到了".into()
+    } else {
+        format!("最早 {}", later(now, at))
+    }
+}
+
+/// `at` 離 `now` 還有多久：「2 小時後」「1 小時 58 分後」「1 天 3 小時後」；分鐘無條件捨去，
+/// 剩不到一分鐘是「不到 1 分鐘後」，已經過了是「時間已經到了」。不印幾點幾分（免得要知道本機時區）。
+pub fn later(now: Millis, at: Millis) -> String {
+    let left = at.saturating_sub(now);
+    if left <= 0 {
+        return "時間已經到了".into();
+    }
+    let mins = left / 60_000;
+    if mins == 0 {
+        return "不到 1 分鐘後".into();
+    }
+    let (d, h, m) = (mins / 1440, mins % 1440 / 60, mins % 60);
+    let mut parts = Vec::new();
+    if d > 0 {
+        parts.push(format!("{d} 天"));
+    }
+    if h > 0 {
+        parts.push(format!("{h} 小時"));
+    }
+    if m > 0 {
+        parts.push(format!("{m} 分"));
+    }
+    format!("{}後", parts.join(" "))
 }
 
 /// `at` 離 `now` 多久：剛剛（不到一分鐘）、N 分鐘前、N 小時前、N 天前。`at` 在未來（時鐘被調過）也印剛剛。
