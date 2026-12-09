@@ -7,3 +7,4 @@
 pub mod cmd_job;
 pub mod cmd_table;
 pub mod store;
+pub mod worker;

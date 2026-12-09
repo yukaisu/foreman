@@ -9,6 +9,7 @@
 | 開一件工作、叫它開始、看它停在哪 | 用指令操作工作 |
 | 加一個外部套件 | 加外部套件 |
 | 替資料檔加欄位或加表 | 資料檔 |
+| 手動跑一次工人、看假 AI 會演什麼 | 工人 |
 | 看控制程式現在幾行 | 控制程式行數 |
 | 在本機打開新首頁、檢查畫面 | 新首頁 |
 | 看畫面跟後端之間的資料長什麼樣 | `web/format/README.md`（另一份檔） |
@@ -153,6 +154,45 @@ python3 -c 'import sqlite3,sys; c=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro"
 3 | 0 | 2 | passed | None | None | None
 4 | 1 | 2 | None | None | foreman-1a2b3c4d-j1-r1.service | 1
 ```
+
+## 工人
+
+工人（`foreman worker <執行資料夾>`）替一件工作叫 AI 做一格：照資料夾裡的派工單起 AI、把題目交給它、定時報平安，AI 結束後把結果寫回同一個資料夾。它跟控制程式是分開的兩支程式，兩邊只靠這個資料夾裡的檔傳話：
+
+| 檔 | 誰寫 | 誰讀 | 內容 |
+|---|---|---|---|
+| `order.json` | 控制程式（起工人之前） | 工人 | 派工單：哪件工作、第幾格、題目、AI 怎麼啟動、多久報一次平安 |
+| `beat.json` | 工人（每隔一段時間整檔換掉） | 控制程式 | 回報：第幾次、AI 還在不在、AI 最後一次有輸出是幾點 |
+| `result.json` | 工人（只寫一次） | 控制程式 | 結果：過、不過（帶原因）、沒做完（帶原因） |
+| `ai-stderr.log` | AI 的錯誤輸出 | 人 | 查問題用，接在後面寫 |
+
+過不過只看 AI 交的結果行，不看 AI 的結束碼。AI 被訊號砍掉時工人不寫結果、結束碼 3；`result.json` 已經在時工人不再叫 AI。欄位與規則的正本在 `crates/foreman/src/worker/` 各檔的檔頭。
+
+手動跑一次（用假 AI，不叫真的 Claude Code；要先照〈建置與測試〉裝好編譯器）。在 repo 根目錄先編好，再放一份派工單：
+
+```
+cargo build --locked
+FOREMAN="$PWD/target/debug/foreman"
+RUN="$(mktemp -d)/j7-r2"
+mkdir -p "$RUN"
+cat > "$RUN/order.json" <<JSON
+{"format":1,"job":7,"run":2,"step":1,"step_name":"審查","entry":1,
+ "prompt":"請審查\nfake: work 300\nfake: result failed 少了測試",
+ "feedback":[],"model":null,"conversation":null,"beat_every_ms":100,
+ "ai":{"argv":["$FOREMAN","fake-ai"]}}
+JSON
+"$FOREMAN" worker "$RUN"; echo "結束碼 $?"
+```
+
+應該看到 `工人結束：工作 7、執行編號 2、結果 failed、AI 結束碼 0、花了 0.3 秒` 和 `結束碼 0`（秒數每次略有不同）。接著：
+
+```
+cat "$RUN/result.json"
+```
+
+應該印 `{"format":1,"run":2,"outcome":{"kind":"failed","reason":"少了測試"}}`。同一個資料夾再跑一次 `"$FOREMAN" worker "$RUN"`，會印「結果本來就在、沒叫 AI」、結束碼 0，結果檔不變。
+
+假 AI 照題目裡 `fake:` 開頭的行演（做多久、印不印維持連線、交什麼結果、結束碼幾號）。指令表只寫在 `crates/foreman/src/worker/fake_ai.rs` 的檔頭，要演別的情況就改 `prompt`：一行一個指令，例如要它交「過」但結束碼是 1，`prompt` 寫 `"fake: result passed\nfake: exit 1"`。
 
 ## 控制程式行數
 

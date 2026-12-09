@@ -1,0 +1,191 @@
+//! 工人與控制程式之間的三種訊息：派工單、回報、結果。上半是長相，下半是怎麼放進執行資料夾。
+//! 之後要換成連線，只換下半。
+//!
+//! 多一個不認得的欄位照樣讀，格式號不認得才拒讀。這跟 `decide.rs` 的型別、存進資料檔的狀態
+//! （一律拒讀多出的欄位，見 `tests/state_format.rs` 檔頭）不同：那些是同一支程式自己寫自己讀；
+//! 這裡是兩支程式之間傳話，換新版時會有一段時間舊版控制程式配新版工人（反過來也有），
+//! 新版多加一個欄位舊版就拒讀的話，工作會被當成「結果讀不懂」停下來。
+//! 規則：只加一個讀的人可以不管的欄位，不換格式號，新欄位在型別上給 `#[serde(default)]`；
+//! 改了既有欄位的意思才把 `FORMAT` 加一。
+//! 結果裡的子工作清單直接用 core 的 `ChildSpec`，照舊拒讀多出的欄位：清單跟步驟表一起改，改時換格式號。
+
+use crate::store::{JobId, Millis};
+use foreman_core::decide::ChildSpec;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+/// 三種訊息現在的格式號。
+pub const FORMAT: u32 = 1;
+
+/// 執行資料夾裡的檔名，別處不另外拼。
+pub const ORDER_FILE: &str = "order.json";
+pub const BEAT_FILE: &str = "beat.json";
+pub const RESULT_FILE: &str = "result.json";
+pub const STDERR_FILE: &str = "ai-stderr.log";
+
+/// 讀不懂時，錯誤裡帶原文的前幾個字。
+const HEAD_CHARS: usize = 200;
+
+/// 派工單：控制程式寫好才起工人，工人只讀。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Order {
+    pub format: u32,
+    pub job: JobId,
+    pub run: u64,
+    pub step: usize,
+    pub step_name: String,
+    /// 第幾次進這一格。
+    pub entry: u32,
+    /// 凍結那份步驟表裡的提示詞全文。
+    pub prompt: String,
+    /// 還有效的退回原因，舊的在前。
+    pub feedback: Vec<String>,
+    pub model: Option<String>,
+    pub conversation: Option<String>,
+    /// 多久寫一次回報。
+    pub beat_every_ms: u64,
+    pub ai: Launch,
+}
+
+/// AI 要怎麼啟動。之後叫真的 Claude Code 那條線會在這裡加環境變數的設定。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Launch {
+    /// 第一個是程式，其餘是參數。
+    pub argv: Vec<String>,
+}
+
+/// 回報：工人整檔換掉，每次 `seq` 加一。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Beat {
+    pub format: u32,
+    pub seq: u64,
+    pub at: Millis,
+    pub ai_alive: bool,
+    /// AI 最後一次有輸出（不含「維持連線」）是幾點；還沒有過是空的。
+    pub last_output_at: Option<Millis>,
+}
+
+/// 結果：只寫一次。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Finish {
+    pub format: u32,
+    /// 只有在派工單讀不懂時是空的（那時工人不知道編號；讀的人照資料夾本來就知道是哪一次）。
+    pub run: Option<u64>,
+    pub outcome: Outcome,
+}
+
+/// AI 交的結果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Outcome {
+    Passed {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        children: Option<Vec<ChildSpec>>,
+    },
+    Failed {
+        reason: String,
+    },
+    Broken {
+        reason: String,
+    },
+}
+
+/// 讀一個訊息檔出錯。檔不在不算錯（回 `Ok(None)`）。
+#[derive(Debug)]
+pub enum ReadError {
+    /// 讀檔本身出錯。
+    Io(std::io::Error),
+    /// 內容讀不懂：不是合法 JSON、少欄位、格式號不認得。`head` 是原文前 200 個字。
+    Bad { why: String, head: String },
+}
+
+impl fmt::Display for ReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ReadError::Io(e) => write!(f, "讀不到：{e}"),
+            ReadError::Bad { why, head } => write!(f, "{why}；原文開頭：{head}"),
+        }
+    }
+}
+
+/// 一段字的前 200 個字（照字數，不照位元組，中文不會被切半）。
+pub fn head(text: &str) -> String {
+    text.chars().take(HEAD_CHARS).collect()
+}
+
+// ---- 下半：放進執行資料夾 ----
+
+/// 一次執行的資料夾：`<root>/j<工作>-r<執行編號>`。
+pub fn run_dir(root: &Path, job: JobId, run: u64) -> PathBuf {
+    root.join(format!("j{job}-r{run}"))
+}
+
+/// 寫派工單（資料夾不在會先建）。
+pub fn write_order(dir: &Path, order: &Order) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    write_json(dir, ORDER_FILE, order)
+}
+
+pub fn write_beat(dir: &Path, beat: &Beat) -> std::io::Result<()> {
+    write_json(dir, BEAT_FILE, beat)
+}
+
+/// 寫結果。控制程式那一側的測試扮演工人時也用這個，不另外手拼格式。
+pub fn write_finish(dir: &Path, finish: &Finish) -> std::io::Result<()> {
+    write_json(dir, RESULT_FILE, finish)
+}
+
+pub fn read_order(dir: &Path) -> Result<Option<Order>, ReadError> {
+    read_json(dir, ORDER_FILE)
+}
+
+pub fn read_beat(dir: &Path) -> Result<Option<Beat>, ReadError> {
+    read_json(dir, BEAT_FILE)
+}
+
+pub fn read_finish(dir: &Path) -> Result<Option<Finish>, ReadError> {
+    read_json(dir, RESULT_FILE)
+}
+
+/// 先寫同資料夾的 `.<名字>.tmp`、寫完 `sync_all`、再改名：讀的人不會讀到寫一半的，
+/// 寫的人死在哪一刻都不會留下半個檔。暫存檔名固定：同一個資料夾同時只有一個寫的人（見 `run.rs` 檔頭）。
+fn write_json<T: Serialize>(dir: &Path, name: &str, value: &T) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec(value).map_err(std::io::Error::other)?;
+    let tmp = dir.join(format!(".{name}.tmp"));
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    std::fs::rename(&tmp, dir.join(name))
+}
+
+fn read_json<T: DeserializeOwned>(dir: &Path, name: &str) -> Result<Option<T>, ReadError> {
+    let text = match std::fs::read_to_string(dir.join(name)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            return Err(bad("不是 UTF-8 文字".to_string(), ""));
+        }
+        Err(e) => return Err(ReadError::Io(e)),
+    };
+    // 先只看格式號：號碼不認得時，後面的欄位長什麼樣都不該拿來猜。
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| bad(format!("不是合法 JSON：{e}"), &text))?;
+    match value.get("format").and_then(serde_json::Value::as_u64) {
+        Some(n) if n == u64::from(FORMAT) => {}
+        Some(n) => return Err(bad(format!("格式號 {n} 不認得（認得 {FORMAT}）"), &text)),
+        None => return Err(bad("沒有格式號".to_string(), &text)),
+    }
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(|e| bad(format!("欄位不對：{e}"), &text))
+}
+
+fn bad(why: String, text: &str) -> ReadError {
+    ReadError::Bad {
+        why,
+        head: head(text),
+    }
+}
