@@ -276,12 +276,22 @@ fn every_scenario_file_is_there_and_readable() {
     assert_eq!(on_disk, expected, "web/fixtures/ 的檔要剛好是七份情境");
     for name in SCENARIOS {
         let f = fixture(name);
-        assert_eq!(f["format"], 1, "{name}.json 的 format 要是 1");
+        assert_eq!(f["format"], 2, "{name}.json 的 format 要是 2");
         assert_eq!(f["scenario"], name, "{name}.json 的 scenario 要跟檔名一樣");
         assert_eq!(
-            f["snapshot"]["format"], 1,
-            "{name}.json 那包資料的 format 要是 1"
+            f["snapshot"]["format"], 2,
+            "{name}.json 那包資料的 format 要是 2"
         );
+        for (i, r) in f["replies"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(
+                r["sent"]["format"], 2,
+                "{name}.json 第 {i} 筆送出的 format 要是 2"
+            );
+            assert_eq!(
+                r["reply"]["format"], 2,
+                "{name}.json 第 {i} 筆回應的 format 要是 2"
+            );
+        }
         assert!(
             f["snapshot"]["jobs"].is_array(),
             "{name}.json 沒有 jobs 陣列"

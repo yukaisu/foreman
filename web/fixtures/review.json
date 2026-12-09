@@ -1,11 +1,11 @@
 {
-  "format": 1,
+  "format": 2,
   "scenario": "review",
   "about": "回顧中：做完兩件、沒做完三件還沒選去處，一件討論線在等你看初步看法，一件上週收工後已進做完",
   "now": 1796781600000,
   "transport": "up",
   "snapshot": {
-    "format": 1,
+    "format": 2,
     "at": 1796781600000,
     "boot": "b-20261209-0712",
     "paired": true,

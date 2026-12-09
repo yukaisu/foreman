@@ -1,11 +1,11 @@
 {
-  "format": 1,
+  "format": 2,
   "scenario": "trouble",
   "about": "出問題：讀不出來、失敗兩種、AI 沒在跑、還沒有畫面位置的一種等你（關卡沒標種類）、方向確認、補資料、子工作被取消、合併後本機沒更新，加一件 PR 還在檢查",
   "now": 1796781600000,
   "transport": "up",
   "snapshot": {
-    "format": 1,
+    "format": 2,
     "at": 1796781600000,
     "boot": "b-20261209-0712",
     "paired": true,

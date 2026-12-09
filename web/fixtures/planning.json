@@ -1,11 +1,11 @@
 {
-  "format": 1,
+  "format": 2,
   "scenario": "planning",
   "about": "規劃中：拉了兩件進本週還沒開始，挑選欄裡有還沒決定與以後各三件",
   "now": 1796781600000,
   "transport": "up",
   "snapshot": {
-    "format": 1,
+    "format": 2,
     "at": 1796781600000,
     "boot": "b-20261209-0712",
     "paired": true,
