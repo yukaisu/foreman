@@ -7,6 +7,7 @@
 | 查一份步驟表寫得對不對 | 查一份步驟表 |
 | 寫一份新的步驟表 | 步驟表怎麼寫 |
 | 加一個外部套件 | 加外部套件 |
+| 替資料檔加欄位或加表 | 資料檔 |
 | 看控制程式現在幾行 | 控制程式行數 |
 
 程式分兩個 crate：`crates/foreman-core` 只看輸入算答案（不碰檔案、時鐘、資料庫），`crates/foreman` 是執行檔。
@@ -66,6 +67,25 @@ cargo run -q --locked -p foreman -- table check examples/tables/code-change.toml
 先在 `deps-allowlist.toml` 補一項並寫理由，再改 `Cargo.toml`。不在清單上的套件建置會失敗，錯誤訊息會印出要補的那幾行；清單上有、卻沒有任何 `Cargo.toml` 在用的，建置也會失敗。
 
 `crates/foreman-core` 能用的套件另有一份更短的名單，在 `crates/foreman/tests/core_deps.rs`。
+
+## 資料檔
+
+所有工作的狀態存在一個 SQLite 檔。它的結構（有哪些表、哪些欄位）寫在 `crates/foreman/migrations/`，一個編號一個檔；程式開資料檔時會把還沒跑過的編號照順序跑完。已經合併的檔不能改，要改結構就加下一號：
+
+1. 在 `crates/foreman/migrations/` 加 `NNN_名字.sql`（NNN 接著現有的最大號，例如現在最大是 `001_init.sql`，下一個就是 `002_…`），並在 `crates/foreman/src/store/schema.rs` 的 `MIGRATIONS` 照順序加一列。
+2. 產一份這一版的樣本資料：
+
+   ```
+   cargo test --locked -p foreman --test store_migrations -- --ignored write_sample_for_latest
+   ```
+
+   應該印出 `寫好 …/tests/fixtures/db/vNNN.sql`，並多出那個檔。它的內容是用現在的程式開出來的工作，不要手改。
+3. 跑 `cargo test --locked -p foreman --test store_migrations`。第一次會紅，訊息寫「NNN_名字 的指紋是 …」；把這個名字和指紋照順序加進同一個測試檔的 `PINNED`。
+4. 再跑一次，最後一行是 `test result: ok.`；加 `-- --nocapture` 會看到「驗了 N 份樣本資料檔…都升到最新的第 N 版」。
+
+改結構和補舊資料分成兩號：加欄位、建表一號，把舊資料補進新欄位另一號。改版檔只寫升上去的方向；升級失敗時整筆退回，資料檔停在原本的版本。
+
+整個 repo 只有 `crates/foreman/src/store/writer.rs` 會寫資料檔，其他地方都用只能讀的方式開；`store_single_writer` 這支測試守著。
 
 ## 控制程式行數
 
