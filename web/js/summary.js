@@ -1,19 +1,17 @@
 // 總表上面的摘要行：今天早會稿一行；規劃中、回顧中多一行寫那個模式的內容。
 // 數字怎麼算在 week.js、句子怎麼組在 text.js，這裡只把結果放上畫面。summaryRows 可以重複呼叫（按鈕成功後重畫）。
 import { h, fill, icon } from './dom.js';
-import { button } from './rows.js';
+import { button, rowState, whyLine } from './rows.js';
 import { planLine, reviewLine, staleLater, standupParts, standupText } from './week.js';
 import {
   CHECK_KIND, monthDay, planSentence, whyText, reviewSentence, RULE_LABEL, standupHead, STANDUP_PART, unpickedNote,
 } from './text.js';
-import { press, resultFor } from './act.js';
+import { draft, press, setDraft } from './act.js';
 import { NOT_YET } from './topbar.js';
 
 // 畫面自己的狀態：早會稿攤開沒、正在改哪一句。
 const ui = { open: false, editing: null };
 
-const rowState = () => ({ res: h('span', { class: 'res', 'aria-live': 'polite' }), whys: new Set() });
-const whyLine = (rs) => (rs.whys.size ? h('span', { class: 'res why' }, [...rs.whys].join('；')) : null);
 // 模式那行按鈕的停用原因：「還有沒選去處的」那句上面的句子已經講了，不再寫一次；其他原因照寫。
 const modeActs = (rs) => {
   rs.whys.delete(whyText('needs_pick'));
@@ -56,7 +54,7 @@ function standupBody(env, st) {
       copyRes.className = 'res bad';
     }
   } } }, '複製');
-  const pageRs = rowState();
+  const pageRs = rowState(null);
   const parts = standupParts(st).map((sec) => h('div', { class: 'sus', 'data-stream': sec.stream },
     h('div', { class: 'sut' }, sec.stream),
     sec.parts.map((p) => h('div', { class: 'sup' },
@@ -69,11 +67,16 @@ function standupBody(env, st) {
 
 function standupLine(env, l, pageRs) {
   const { ctx } = env;
-  const rs = rowState();
+  const rs = rowState(`line:${l.n}`);
   const where = h('span', { class: 'res', 'aria-live': 'polite' });
   if (ui.editing === l.n) {
-    const box = h('input', { class: 'fld', value: l.text ?? '', 'aria-label': `改第 ${l.n} 句` });
-    const save = button(ctx, rs, null, 'B06', '存', { cls: '', action: 'standup_edit', scope: `line:${l.n}`, input: () => ({ line: l.n, text: box.value }) });
+    // 打到一半的字存在 act.js（重畫時照鍵填回）；存好了收起輸入框。
+    const key = `line:${l.n}`;
+    const box = h('input', { class: 'fld', value: draft(key) || (l.text ?? ''), 'aria-label': `改第 ${l.n} 句`, 'data-draft': key, on: { input: (e) => setDraft(key, e.target.value) } });
+    const save = button(ctx, rs, null, 'B06', '存', {
+      cls: '', action: 'standup_edit', scope: key, draftKeys: [key], input: () => ({ line: l.n, text: box.value }),
+      onOk: () => { ui.editing = null; },
+    });
     const cancel = h('button', { class: 'btn ghost sm', type: 'button', on: { click: () => { ui.editing = null; env.redraw(); } } }, '取消');
     return h('div', { class: 'sul', 'data-line': l.n, 'data-to': l.job ?? null }, h('div', { class: 'ln' }, box, save, cancel, rs.res));
   }
@@ -94,7 +97,7 @@ function planningRow(env) {
   const { ctx, tz } = env;
   const s = ctx.snapshot;
   const line = planLine(s);
-  const rs = rowState();
+  const rs = rowState('mode');
   const btns = [
     button(ctx, rs, null, 'B40', '先存著', { action: 'week_plan_save', scope: 'mode' }),
     button(ctx, rs, null, 'B41', '全部開始', { cls: '', action: 'week_start_all', scope: 'mode' }),
@@ -112,19 +115,26 @@ function goalEditor(env) {
   const { ctx } = env;
   const goals = (Array.isArray(ctx.snapshot.week?.goals) ? ctx.snapshot.week.goals : []).filter((g) => g && Number.isFinite(g.id));
   const rows = goals.map((g) => {
-    const rs = rowState();
-    const del = button(ctx, rs, null, 'B43', '刪掉', { action: 'goal_remove', scope: `goal:${g.id}`, input: () => ({ goal: g.id }) });
-    const box = h('input', { class: 'fld', value: g.text ?? '', 'aria-label': '本週目標', disabled: !del || del.disabled });
+    const scope = `goal:${g.id}`;
+    const rs = rowState(scope);
+    const del = button(ctx, rs, null, 'B43', '刪掉', { action: 'goal_remove', key: 'goal_remove', scope, input: () => ({ goal: g.id }) });
+    // 改字：離開框才送（字沒變不送）；打到一半的字存在 act.js，送成功才清。
+    const box = h('input', {
+      class: 'fld', value: draft(scope) || (g.text ?? ''), 'aria-label': '本週目標', 'data-draft': scope, disabled: !del || del.disabled,
+      on: { input: (e) => setDraft(scope, e.target.value) },
+    });
     box.addEventListener('change', () => {
       if (box.value === (g.text ?? '')) return;
-      press({ code: 'B43', action: 'goal_edit', job: null, check: null, scope: `goal:${g.id}`, input: () => ({ goal: g.id, text: box.value }) });
-      fill(rs.res, resultFor(`goal:${g.id}`));
+      press({ code: 'B43', action: 'goal_edit', key: 'goal_edit', job: null, check: ctx.snapshot.buttons?.B43?.check ?? null, scope, draftKeys: [scope], input: () => ({ goal: g.id, text: box.value }) });
     });
     return h('div', { class: 'gl', 'data-goal': g.id }, icon('goal'), box, del, rs.res);
   });
-  const rs = rowState();
-  const box = h('input', { class: 'fld', placeholder: '再寫一個目標（一週 3～5 個）', 'aria-label': '再寫一個目標' });
-  const add = button(ctx, rs, null, 'B43', '加上', { action: 'goal_add', scope: 'goal:new', input: () => (box.value.trim() ? { text: box.value.trim() } : null) });
+  const rs = rowState('goal:new');
+  const box = h('input', {
+    class: 'fld', placeholder: '再寫一個目標（一週 3～5 個）', 'aria-label': '再寫一個目標', value: draft('goal:new'), 'data-draft': 'goal:new',
+    on: { input: (e) => setDraft('goal:new', e.target.value) },
+  });
+  const add = button(ctx, rs, null, 'B43', '加上', { action: 'goal_add', scope: 'goal:new', draftKeys: ['goal:new'], input: () => (box.value.trim() ? { text: box.value.trim() } : null) });
   if (add?.disabled) box.disabled = true;
   rows.push(h('div', { class: 'gl' }, icon('goal'), box, add, rs.res));
   return h('div', { class: 'exp goals' }, rows, whyLine(rs));
@@ -135,14 +145,14 @@ function goalEditor(env) {
 function reviewRow(env) {
   const { ctx, tz } = env;
   const s = ctx.snapshot;
-  const rs = rowState();
+  const rs = rowState('mode');
   const close = button(ctx, rs, null, 'B45', '收工', { cls: '', action: 'week_review_close', scope: 'mode' });
   const items = [];
   if (s.week) items.push(summaryItem(env));
   for (const c of Array.isArray(s.checks) ? s.checks : []) if (c && typeof c === 'object') items.push(checkItem(env, c));
   const stale = staleLater(s, env.view.now);
   if (stale > 0) {
-    const r = rowState();
+    const r = rowState(null);
     items.push(h('div', { class: 'xi', 'data-item': 'stale-later' }, icon('later'),
       h('div', {},
         h('div', { class: 'l1' }, h('span', { class: 'hd' }, `以後裡放超過四週的 ${stale} 件`)),
@@ -157,12 +167,15 @@ function reviewRow(env) {
 
 function summaryItem(env) {
   const { ctx } = env;
-  const rs = rowState();
+  const rs = rowState('B46');
   const b = button(ctx, rs, null, 'B46', '存', { action: 'week_summary_edit', scope: 'B46' });
-  const box = h('textarea', { class: 'fld sumtext', 'aria-label': '本週摘要', 'data-button': 'B46', disabled: !b || b.disabled }, ctx.snapshot.week.summary ?? '');
+  // 離開框就存；打到一半的字存在 act.js，送成功才清。
+  const box = h('textarea', {
+    class: 'fld sumtext', 'aria-label': '本週摘要', 'data-button': 'B46', 'data-draft': 'B46', disabled: !b || b.disabled,
+    on: { input: (e) => setDraft('B46', e.target.value) },
+  }, draft('B46') || (ctx.snapshot.week.summary ?? ''));
   box.addEventListener('change', () => {
-    press({ code: 'B46', action: 'week_summary_edit', job: null, check: null, scope: 'B46', input: () => ({ text: box.value }) });
-    fill(rs.res, resultFor('B46'));
+    press({ code: 'B46', action: 'week_summary_edit', job: null, check: ctx.snapshot.buttons?.B46?.check ?? null, scope: 'B46', draftKeys: ['B46'], input: () => ({ text: box.value }) });
   });
   return h('div', { class: 'xi', 'data-item': 'summary' }, icon('note'),
     h('div', {},
@@ -173,8 +186,8 @@ function summaryItem(env) {
 
 function checkItem(env, c) {
   const { ctx, tz } = env;
-  const rs = rowState();
   const scope = `check:${c.id}`;
+  const rs = rowState(scope);
   const list = c.buttons && typeof c.buttons === 'object' ? c.buttons : {};
   const btns = [];
   if (c.kind === 'suggestion') {
@@ -182,7 +195,7 @@ function checkItem(env, c) {
   } else {
     for (const a of Array.isArray(c.actions) ? c.actions : []) {
       if (!Object.hasOwn(RULE_LABEL, a)) continue;
-      btns.push(button(ctx, rs, null, 'B47', RULE_LABEL[a], { cls: a === 'rule_enforce' ? '' : 'line', list, scope, action: a, input: () => ({ rule: c.id }) }));
+      btns.push(button(ctx, rs, null, 'B47', RULE_LABEL[a], { cls: a === 'rule_enforce' ? '' : 'line', list, scope, action: a, key: a, input: () => ({ rule: c.id }) }));
     }
   }
   btns.push(button(ctx, rs, null, 'B10', '看摘要', { always: true, onClick: () => fill(rs.res, NOT_YET) }));

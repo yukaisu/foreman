@@ -1,19 +1,241 @@
-// 最小外框，之後由面板與送出那次改動換成完整版（真的送出、處理中、按兩下確認、原因框、畫面過期）。
-// 這一版按了只記下「還沒接上」，畫面照 resultFor 把它寫在那顆按鈕旁。
-// 結果字以那件工作為鍵；頁面層按鈕用 scope（沒給是 page）。
-import { NOT_YET } from './topbar.js';
+// 會改東西的按鈕怎麼送出（不碰畫面，node 測得起來）：組送出內容、兩次確認、處理中停用、結果字、打到一半的字。
+// 送出、重畫、重抓整包、時鐘都由 main.js 開頭呼叫 setupAct() 交進來；這支不 import main.js 與 source.js。
+// 照格式說明「每顆按鈕的動作」與「送出與回應」：一顆按鈕按一下送一個動作，回應五種加斷線，各有自己的字。
+import { DOWN_TEXT, resultText } from './text.js';
 
-const results = new Map();
+// 按鈕編號 → 它的動作名。格式說明「每顆按鈕的動作」表的第二份（format-sync 測試逐項比）。
+export const ACTIONS = {
+  B01: ['note_add'],
+  B06: ['standup_edit', 'standup_drop_line'],
+  B08: ['seen_all'],
+  B11: ['snooze_set', 'snooze_clear'],
+  B12: ['question_answer'],
+  B13: ['question_rediscuss'],
+  B14: ['plan_approve'],
+  B15: ['plan_pass'],
+  B16: ['children_plan_pass'],
+  B17: ['mockup_accept'],
+  B18: ['mockup_comment'],
+  B19: ['take_accept'],
+  B20: ['take_comment'],
+  B21: ['job_retry'],
+  B22: ['place_pause'],
+  B23: ['place_drop'],
+  B24: ['pr_merge'],
+  B25: ['pr_merge_agree'],
+  B26: ['pr_return'],
+  B27: ['report_seen', 'suggestion_seen'],
+  B28: ['quiz_answer', 'quiz_reveal', 'quiz_skip'],
+  B29: ['by_hand_done'],
+  B31: ['place_this_week', 'place_later', 'job_merge_into', 'place_drop'],
+  B33: ['job_start'],
+  B34: ['job_restart'],
+  B35: ['goal_assign'],
+  B37: ['chat_send'],
+  B38: ['place_this_week'],
+  B39: ['place_this_week'],
+  B40: ['week_plan_save'],
+  B41: ['week_start_all'],
+  B42: ['week_plan_done'],
+  B43: ['goal_add', 'goal_remove', 'goal_edit'],
+  B44: ['review_pick'],
+  B45: ['week_review_close'],
+  B46: ['week_summary_edit'],
+  B47: ['rule_enforce', 'rule_observe_more', 'rule_retire', 'rule_ack', 'rule_keep', 'rule_reenforce', 'rule_fix_line'],
+  B48: ['note_to_job', 'note_merge_into', 'note_later', 'note_delete'],
+  B49: ['digest_react'],
+  B51: ['main_merge_agree'],
+  B52: ['auto_main_merge'],
+  B53: ['said_confirm'],
+  B54: ['suggestion_to_job', 'digest_to_job'],
+  B55: ['children_merge_pass'],
+  B56: ['model_set'],
+  B57: ['direction_ok'],
+  B58: ['direction_change'],
+  B59: ['fact_give'],
+  B60: ['children_go_on'],
+  B61: ['upgrade_keep_old'],
+  B62: ['upgrade_apply'],
+  B63: ['job_start'],
+  B66: ['job_merge_undo'],
+  B67: ['upgrade_pick'],
+  B68: ['week_plan_open'],
+  B69: ['week_review_open'],
+};
 
-const keyOf = (jobOrScope) => (jobOrScope && typeof jobOrScope === 'object' ? `job:${jobOrScope.id}` : String(jobOrScope ?? 'page'));
+// 要按兩下的：表裡「兩次」是「是」的列。同一顆另有「否」的列時寫「編號 選項字」（B44 只有放棄那列要兩下）。
+export const TWICE = new Set(['B14', 'B19', 'B23', 'B24', 'B26', 'B51', 'B44 放棄']);
+// 第一下之後等第二下多久；過了變回原字。照舊 now 看板。
+export const ARM_MS = 3000;
 
-// opts：{code, action, variant, job, check, input, reason, label, scope, onOk}。input 是函式時回 null 就不送。
-export function press(opts) {
-  const input = typeof opts.input === 'function' ? opts.input() : opts.input ?? null;
-  if (typeof opts.input === 'function' && input === null) return;
-  results.set(keyOf(opts.job ?? opts.scope), NOT_YET);
+const isTwice = (code, variant) => TWICE.has(code) || (variant != null && TWICE.has(`${code} ${variant}`));
+
+let deps = {
+  send: async () => {
+    throw new Error('還沒 setupAct');
+  },
+  redraw: () => {},
+  reload: async () => {},
+  now: () => 0,
+  getView: () => null,
+  later: (fn, ms) => setTimeout(fn, ms),
+};
+
+export function setupAct(d) {
+  deps = { ...deps, ...d };
 }
 
+// 一顆按鈕的身分：同一件同一顆、不同選項（B12 的選項、B29 清單的一件）用 key 分開。
+const scopeOf = (me) => (me.job ? `job:${me.job.id}` : me.scope ?? 'page');
+export const idOf = (me) => [me.code, me.variant ?? '', scopeOf(me), me.key ?? ''].join('|');
+// 原因框打的字存在哪：例 reason:B23:430、reason:B31:放棄:441。
+export const reasonKey = (me) => `reason:${me.code}${me.variant ? `:${me.variant}` : ''}:${me.job ? me.job.id : me.scope ?? 'page'}`;
+
+const pending = new Set();
+const results = new Map();
+const drafts = new Map();
+let armed = null; // {id, at, timed}
+
+export function isPending(me) {
+  return pending.has(idOf(me));
+}
+
+// 第一下按過、在等第二下（要原因的一直等到送出或取消；不用原因的 3 秒內）。
+export function isArmed(me) {
+  if (!armed || armed.id !== idOf(me)) return false;
+  return !armed.timed || deps.now() - armed.at < ARM_MS;
+}
+
+// 第二下那顆的字：要按兩下的寫紅色〔確定…？〕，只要原因的照原字。
+export function confirmLabel(me, label) {
+  return isTwice(me.code, me.variant) && typeof label === 'string' ? `確定${label}？` : label;
+}
+export const needsConfirm = (me) => isTwice(me.code, me.variant);
+
+// 收起原因框、取消等第二下。
+export function disarm(me) {
+  if (armed && (!me || armed.id === idOf(me))) {
+    armed = null;
+    deps.redraw();
+  }
+}
+
+// 那件工作（數字）或頁面層的 scope（字串）最後一次按的結果：{code, phase: 'pending'|'ok'|'bad', text} 或 null。
 export function resultFor(jobOrScope) {
-  return results.get(keyOf(jobOrScope)) ?? '';
+  const key = typeof jobOrScope === 'number' ? `job:${jobOrScope}` : jobOrScope ?? 'page';
+  return results.get(key) ?? null;
+}
+
+// 打到一半的字：鍵是那格的用途加工作編號（chat:418、reason:B23:430），畫格子時照鍵填回。
+export const draft = (key) => drafts.get(key) ?? '';
+export function setDraft(key, value) {
+  if (value === '' || value === null || value === undefined) drafts.delete(key);
+  else drafts.set(key, String(value));
+}
+
+function actionOf(code, action) {
+  const list = ACTIONS[code];
+  if (!list) throw new Error(`${code} 不是會送出的按鈕`);
+  if (action === undefined || action === null) {
+    if (list.length !== 1) throw new Error(`${code} 有好幾個動作，要指定是哪個`);
+    return list[0];
+  }
+  if (!list.includes(action)) throw new Error(`${code} 沒有 ${action} 這個動作`);
+  return action;
+}
+
+// 按下一顆會改東西的按鈕。me：{code, action, variant, key, job, check, input, reason, scope, draftKeys, onOk}
+//   job 是那件工作（頁面層是 null）；input 是函式或值，函式回 null＝不送；reason 為 true 先出原因框；
+//   draftKeys 是送出成功後要清掉的打字格鍵；onOk(reply) 成功後再做的事；onBad() 沒成功時、重畫前再做的事。
+// 回一個字說這次怎麼了：armed（第一下）、need_reason（原因空白）、busy（還在送）、no_input、ok、bad、unpaired。
+export async function press(me) {
+  const action = actionOf(me.code, me.action);
+  const id = idOf(me);
+  if (pending.has(id)) return 'busy';
+  const twice = isTwice(me.code, me.variant);
+  let reason = null;
+  if (me.reason) {
+    if (!isArmed(me)) {
+      armed = { id, at: deps.now(), timed: false };
+      deps.redraw();
+      return 'armed';
+    }
+    reason = draft(reasonKey(me)).trim();
+    if (!reason) return 'need_reason';
+  } else if (twice && !isArmed(me)) {
+    armed = { id, at: deps.now(), timed: true };
+    deps.later(() => {
+      if (armed?.id === id && deps.now() - armed.at >= ARM_MS) {
+        armed = null;
+        deps.redraw();
+      }
+    }, ARM_MS);
+    deps.redraw();
+    return 'armed';
+  }
+  let input = typeof me.input === 'function' ? me.input() : me.input ?? null;
+  if (typeof me.input === 'function' && input === null) return 'no_input';
+  if (reason !== null) input = { ...(input ?? {}), reason };
+  if (armed?.id === id) armed = null;
+
+  const job = me.job ?? null;
+  const body = { format: 3, button: me.code, action, job: job ? job.id : null, version: job ? job.version : null, check: me.check ?? null, input };
+  const key = scopeOf(me);
+  pending.add(id);
+  results.set(key, { code: me.code, phase: 'pending', text: '處理中…' });
+  deps.redraw();
+  let reply;
+  let said;
+  try {
+    reply = await deps.send(body);
+    said = resultText(reply);
+  } catch {
+    // 連不上或逾時：不自動重送（格式規定），寫「這次可能沒送到」。
+    said = { phase: 'bad', text: DOWN_TEXT };
+  }
+  pending.delete(id);
+  if (said.phase === 'unpaired') {
+    // 沒配對：頁頂回到〔輸入配對碼〕、會改東西的按鈕全停用（停用原因寫在列上），不另寫結果字。
+    results.delete(key);
+    const v = deps.getView();
+    if (v?.snapshot) v.snapshot.paired = false;
+    deps.redraw();
+    return 'unpaired';
+  }
+  results.set(key, { code: me.code, phase: said.phase, text: said.text });
+  if (said.phase !== 'ok') {
+    // 要原因的沒成功：原因框照樣開著（字也還在），改一改再按；處理中已經開了別顆的就不搶。
+    if (me.reason && !armed) armed = { id, at: deps.now(), timed: false };
+    me.onBad?.();
+    deps.redraw();
+    return 'bad';
+  }
+  drafts.delete(reasonKey(me));
+  for (const k of me.draftKeys ?? []) drafts.delete(k);
+  // 頁面層按鈕（B41、B45）的 check 放每件的版本號：單件換掉後那份會舊，按它時後端回畫面過期，重新整理就好；
+  // 每週規劃回顧那件接上那兩顆時再看要不要換掉一件就重抓整包。
+  try {
+    const v = deps.getView();
+    const newJob = reply.job;
+    if (newJob && typeof newJob === 'object' && Number.isFinite(newJob.id) && Array.isArray(v?.snapshot?.jobs)) {
+      const i = v.snapshot.jobs.findIndex((j) => j?.id === newJob.id);
+      if (i >= 0) v.snapshot.jobs[i] = newJob;
+      else v.snapshot.jobs.push(newJob);
+    } else {
+      await deps.reload();
+    }
+    me.onOk?.(reply);
+  } finally {
+    // 重抓或成功後的動作出錯也要重畫一次，不讓畫面停在「處理中…」。
+    deps.redraw();
+  }
+  return 'ok';
+}
+
+// 測試用：清掉所有狀態。
+export function resetAct() {
+  pending.clear();
+  results.clear();
+  drafts.clear();
+  armed = null;
 }

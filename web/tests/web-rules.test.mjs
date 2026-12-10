@@ -17,7 +17,7 @@ function offenders(pattern, except = []) {
 }
 
 test('有掃到網頁程式', () => {
-  for (const f of ['dom.js', 'source.js', 'text.js', 'rules.js', 'board.js', 'topbar.js', 'main.js', 'rows.js', 'table.js', 'side.js']) assert.ok(files.includes(f), f);
+  for (const f of ['dom.js', 'source.js', 'text.js', 'rules.js', 'board.js', 'topbar.js', 'main.js', 'rows.js', 'table.js', 'side.js', 'act.js', 'panel.js', 'views.js']) assert.ok(files.includes(f), f);
 });
 
 test('不把字串當 HTML 塞進畫面', () => {
@@ -37,4 +37,19 @@ test('純函式那四支不碰畫面、也不引畫畫面的檔', () => {
     assert.doesNotMatch(code(f), /\b(document|window|location|navigator)\b/, f);
     assert.doesNotMatch(code(f), /from\s+['"]\.\/(dom|topbar|main|source|rows|table|side|summary|picker|panel|act)\.js['"]/, f);
   }
+});
+
+// 會改東西的按鈕只能經 act.js 的 press() 送出：向後端要東西只在 source.js，送按鈕那個函式只交給 main.js。
+test('fetch 只出現在 source.js', () => {
+  assert.deepEqual(offenders(/\bfetch\s*\(/, ['source.js']), []);
+});
+
+test('source.js 的 act 只有 main.js 引（交給 setupAct）', () => {
+  const importsAct = (f) => /import\s*\{[^}]*\bact\b[^}]*\}\s*from\s*['"]\.\/source\.js['"]/.test(code(f));
+  assert.deepEqual(files.filter(importsAct), ['main.js']);
+});
+
+test('act.js 不引 main.js、source.js，也不碰畫面（node 測得起來）', () => {
+  assert.doesNotMatch(code('act.js'), /from\s+['"]\.\/(main|source|dom|rows|table|panel|views)\.js['"]/);
+  assert.doesNotMatch(code('act.js'), /\b(document|window|location)\b/);
 });

@@ -8,6 +8,7 @@ import { button, rowState, whyLine } from './rows.js';
 import { monthDay, NOTE_SOURCE } from './text.js';
 import { openPanel, panelKey, redrawPanel } from './panel.js';
 import { currentQuery, onSearch } from './table.js';
+import { openJobPanel } from './views.js';
 
 const KEY = 'pick';
 const TABS = [
@@ -32,7 +33,7 @@ function itemsOf(tab) {
 
 function jobCard(job, tab) {
   const ctx = ctxOf();
-  const rs = rowState();
+  const rs = rowState(job.id);
   const go = button(ctx, rs, job, 'B39', '→ 本週', { cls: '' });
   const more = button(ctx, rs, job, 'B36', null, { attrs: { class: 'more', 'aria-label': '更多：改去處、對話' } });
   if (more) more.append(icon('dots', 'more-ic'));
@@ -50,7 +51,7 @@ function jobCard(job, tab) {
   h('div', {},
     h('div', { class: 'hd' }, job.title ?? ''),
     h('div', { class: 'l2' }, h('span', { class: 'tx' }, job.stream ?? job.project ? h('span', { class: 'tag' }, job.stream ?? job.project) : null, `${monthDay(job.created_at, timeZone)} 建立`)),
-    h('div', { class: 'r' }, go, button(ctx, rs, job, 'B10', '看摘要'), whyLine(rs), rs.res)),
+    h('div', { class: 'r' }, go, button(ctx, rs, job, 'B10', '看摘要', { onClick: () => openJobPanel(job) }), whyLine(rs), rs.res)),
   more ?? h('span'));
   return card;
 }
@@ -63,7 +64,7 @@ function mergeInto(note, ctx, rs) {
     h('option', { value: '', selected: guess === null }, '併進哪一件…'),
     targets.map((j) => h('option', { value: String(j.id), selected: guess === j.id }, `#${j.id} ${j.title ?? ''}`)));
   const go = button(ctx, rs, null, 'B48', '併進', {
-    cls: 'line', list: note.buttons ?? {}, scope: `note:${note.id}`, action: 'note_merge_into',
+    cls: 'line', list: note.buttons ?? {}, scope: `note:${note.id}`, action: 'note_merge_into', key: 'note_merge_into',
     input: () => (sel.value === '' ? null : { note: note.id, into: Number(sel.value) }),
   });
   if (!go) return null;
@@ -73,8 +74,9 @@ function mergeInto(note, ctx, rs) {
 
 function noteCard(note) {
   const ctx = ctxOf();
-  const rs = rowState();
-  const b = (code, label, action, input, cls = 'line') => button(ctx, rs, null, code, label, { cls, list: note.buttons ?? {}, scope: `note:${note.id}`, action, input: () => input });
+  const scope = `note:${note.id}`;
+  const rs = rowState(scope);
+  const b = (code, label, action, input, cls = 'line') => button(ctx, rs, null, code, label, { cls, list: note.buttons ?? {}, scope, action, key: action, input: () => input });
   const source = typeof note.source === 'string' && Object.hasOwn(NOTE_SOURCE, note.source) ? NOTE_SOURCE[note.source] : '記下的';
   return h('div', { class: 'card note', 'data-note': note.id },
     icon('note', 'q'),

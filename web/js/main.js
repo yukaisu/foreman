@@ -1,17 +1,71 @@
-// 新首頁的進入點：讀資料、畫頁頂、左欄、本週總表，綁按鈕。
-import { load, webVersionChanged } from './source.js';
+// 新首頁的進入點：讀資料、畫頁頂、左欄、本週總表，把送按鈕、重畫、重抓整包交給 act.js 與面板。
+import { act, load, nowMs, webVersionChanged } from './source.js';
 import { bindTop, renderBroken, renderTop } from './topbar.js';
 import { renderSide, setPlanEntry } from './side.js';
-import { renderTable } from './table.js';
+import { refreshTable, renderTable, markMerged } from './table.js';
+import { setupAct } from './act.js';
+import { redrawPanel, setupPanel } from './panel.js';
+import { setupViews } from './views.js';
 import { openPicker, setupPicker } from './picker.js';
 
 // 日期與「幾分鐘前」一律用台北時間算，不跟著瀏覽器的時區跑。
 const TIME_ZONE = 'Asia/Taipei';
 
-bindTop();
+// 整頁只有這一份；重抓整包時換裡面的欄位，各處拿到的都是同一份。
+const view = { transport: 'down', now: 0, snapshot: null, error: null, versionChanged: false };
+
+// 重抓整包。抓不到時留著手上那包、標成連不上（系統橫條寫資料停在什麼時候），不讓畫面空掉。
+async function reload() {
+  let v;
+  try {
+    v = await load(location.search);
+  } catch {
+    v = { transport: 'down', snapshot: null, error: { kind: 'unreachable' } };
+  }
+  if (!v.snapshot && view.snapshot) {
+    view.transport = 'down';
+    return;
+  }
+  Object.assign(view, v, { versionChanged: webVersionChanged(v.snapshot) });
+}
+
+// 打到一半的字：重畫前記下焦點在哪一格（data-draft）與游標位置，重畫後照鍵找回那格還回去。
+function remember() {
+  const el = document.activeElement;
+  const key = el?.dataset?.draft;
+  if (!key) return null;
+  return { key, inPanel: !!el.closest('#panel'), start: el.selectionStart ?? null, end: el.selectionEnd ?? null };
+}
+function restore(m) {
+  if (!m) return;
+  const root = document.getElementById(m.inPanel ? 'panel' : 'board');
+  const el = [...(root?.querySelectorAll('[data-draft]') ?? [])].find((e) => e.dataset.draft === m.key);
+  if (!el || el.disabled) return;
+  el.focus();
+  if (m.start !== null && typeof el.setSelectionRange === 'function') {
+    try {
+      el.setSelectionRange(m.start, m.end);
+    } catch {}
+  }
+}
+
+// 按鈕有了結果、面板開關、整包換過：頁頂、左欄、總表、面板一起重畫。每週規劃回顧接上時也呼叫它。
+export function redraw() {
+  if (!view.snapshot) return;
+  const m = remember();
+  renderTop(view, TIME_ZONE);
+  renderSide(view, TIME_ZONE);
+  refreshTable(view);
+  redrawPanel();
+  restore(m);
+}
+
+setupAct({ send: act, redraw, reload, now: nowMs, getView: () => view });
+setupPanel(() => refreshTable(view));
+setupViews({ getView: () => view, tz: TIME_ZONE, markMerged, reload });
+bindTop(() => view);
 try {
-  const view = await load(location.search);
-  view.versionChanged = webVersionChanged(view.snapshot);
+  await reload();
   renderTop(view, TIME_ZONE);
   // 拿不到資料時頁頂已經寫「拿不到資料」，左欄與總表都不畫。
   if (view.snapshot) {

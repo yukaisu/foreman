@@ -1,0 +1,96 @@
+{
+  "format": 3,
+  "scenario": "trouble",
+  "jobs": {
+    "450": {
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": null,
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": null
+    },
+    "451": {
+      "summary": {"want":"購物車頁的結帳按鈕移到最上面，運費在加入購物車時就顯示。","how":["結帳按鈕移到購物車頂端。","加入購物車時算一次運費，顯示在按鈕旁。"],"not_doing":"不改結帳流程本身。","review_note":null,"outcome":"打開購物車，第一眼看到〔結帳〕與運費。","changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": null,
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": []
+    },
+    "452": {
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": null,
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": [{"who":"ai","at":1796784000000,"text":"這一格沒標是哪一種關卡，停下來等你。"}]
+    },
+    "453": {
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": {"text":"# 價格頁改用新資料表\n\n價格頁的資料從新的價格表讀。\n","sha":"45345301"},
+      "review": {"text":"審查第 1 輪：測試 tests/price.rs 兩筆空值沒處理。\n","sha":"45345302"},
+      "mockup": null,
+      "outputs": null,
+      "chat": [{"who":"ai","at":1796778600000,"text":"測試沒過：價格欄位有兩筆是空的，退回次數用完了。"}]
+    },
+    "454": {
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": null,
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": [{"who":"ai","at":1796776800000,"text":"書評匯入跑到一半，逾時了。"}]
+    },
+    "455": {
+      "summary": {"want":"門市頁依使用者所在的地區，先列最近的門市。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": null,
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": []
+    },
+    "456": {
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":[{"id":471,"title":"會員等級的徽章","at":1796782800000,"by":"you","reason":"先不要，等會員系統上線再說"}],"others":{"done":2,"total":3},"steps":null},
+      "plan": {"text":"# 會員系統分三件做\n\n註冊、登入、會員等級，各一件。\n","sha":"45645601"},
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": []
+    },
+    "457": {
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": null,
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": [{"who":"ai","at":1796778000000,"text":"正在補書目頁的 JSON-LD。"}]
+    },
+    "458": {
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":"結帳頁多一行預計到貨日。","checks":"自動檢查還在跑。","context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": null,
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": []
+    },
+    "459": {
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":["到電腦上的 findmybook 資料夾，看 web/src/style.css 的改動：要留就存成新版本，不要就丟掉。","回來按〔做好了〕，系統再更新一次。"]},
+      "plan": null,
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": []
+    },
+    "460": {
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": null,
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": [{"who":"ai","at":1796785200000,"text":"開始前要等的「門市資料匯入」被取消了，這件先停下。"}]
+    }
+  },
+  "revisions": {},
+  "files": {}
+}

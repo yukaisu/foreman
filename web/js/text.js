@@ -302,3 +302,72 @@ export function leftoverCounts(picked, notPicked) {
   if (!picked) return `（${notPicked} 件都還沒選）`;
   return `（${picked} 件已選、${notPicked} 件還沒選）`;
 }
+
+// ---- 按鈕送出後的結果字 ----
+
+// 做不了五種原因的字。格式說明「### 做不了」表的第二份（format-sync 測試比代號，前四句比原文）；
+// failed 的原因在 raw，自己寫一句接原文。
+export const REFUSED = {
+  not_now: '這件現在的狀態不收這個動作',
+  finished: '這件已經做完或放棄',
+  in_progress: '這件有別的動作還在做',
+  buttons_off: '後端的網頁按鈕沒開',
+  failed: '照步驟表算出來做不了：',
+};
+export const DOWN_TEXT = '沒成功：連不上，這次可能沒送到';
+
+// 一個回應換成結果字：{phase: 'ok'|'bad'|'unpaired', text}。格式外的（不是物件、沒有 ok）當後端出錯。
+export function resultText(reply) {
+  if (!reply || typeof reply !== 'object' || typeof reply.ok !== 'boolean') return { phase: 'bad', text: '沒成功：後端出錯：回應看不懂' };
+  if (reply.ok) return { phase: 'ok', text: '完成' };
+  const raw = typeof reply.raw === 'string' ? reply.raw : '';
+  switch (reply.error) {
+    case 'stale':
+      return { phase: 'bad', text: '沒成功：畫面過期，重新整理再按' };
+    case 'not_paired':
+      return { phase: 'unpaired', text: '' };
+    case 'refused': {
+      if (reply.reason === 'failed') return { phase: 'bad', text: raw ? `沒成功：${REFUSED.failed}${raw}` : `沒成功：${REFUSED.failed.replace(/：$/, '')}` };
+      const why = own(REFUSED, reply.reason);
+      if (why) return { phase: 'bad', text: `沒成功：${why}` };
+      const code = typeof reply.reason === 'string' ? `（${reply.reason}）` : '';
+      return { phase: 'bad', text: `沒成功：做不了${code}${raw ? `：${raw}` : ''}` };
+    }
+    case 'server':
+      return { phase: 'bad', text: raw ? `沒成功：後端出錯：${raw}` : '沒成功：後端出錯' };
+    default:
+      return { phase: 'bad', text: `沒成功：後端出錯：${raw || `看不懂的回應（${reply.error}）`}` };
+  }
+}
+
+// ---- 晚點提醒的選項 ----
+
+// 某個時區裡的年月日時分與星期幾（拿 Intl 算，不靠瀏覽器時區）。
+function partsIn(ms, timeZone) {
+  const p = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', weekday: 'short', hourCycle: 'h23' }).formatToParts(new Date(ms));
+  const get = (t) => p.find((x) => x.type === t)?.value;
+  return { y: +get('year'), m: +get('month'), d: +get('day'), h: +get('hour'), min: +get('minute'), wd: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(get('weekday')) };
+}
+
+// 那個時區的某天幾點（d 可以超出當月，Date.UTC 自己進位）換成毫秒。時區跟 now 那一刻的時差一樣（台北沒有日光節約）。
+function atLocal(now, timeZone, { y, m, d, h }) {
+  const local = partsIn(now, timeZone);
+  const offset = Date.UTC(local.y, local.m - 1, local.d, local.h, local.min) - Math.floor(now / 60000) * 60000;
+  return Date.UTC(y, m - 1, d, h, 0) - offset;
+}
+
+// 〔晚點提醒〕攤開的選項：[{label, until, on_news}]，字後面括號寫換算後的時間。
+// 「今天 18:00」過了就不列；「下週一」是今天之後的第一個週一（週一按是下一週）；onNews 為 true 多一個「有新動靜再說」。
+export function snoozeChoices(now, timeZone, onNews = false) {
+  const t = partsIn(now, timeZone);
+  const out = [];
+  const add = (label, until) => out.push({ label: `${label}（${clock(until, timeZone)}）`, until, on_news: false });
+  add('1 小時後', now + 3600000);
+  const six = atLocal(now, timeZone, { y: t.y, m: t.m, d: t.d, h: 18 });
+  if (six > now) add('今天 18:00', six);
+  add('明天 09:00', atLocal(now, timeZone, { y: t.y, m: t.m, d: t.d + 1, h: 9 }));
+  const toMonday = (8 - t.wd) % 7 || 7;
+  add('下週一 09:00', atLocal(now, timeZone, { y: t.y, m: t.m, d: t.d + toMonday, h: 9 }));
+  if (onNews) out.push({ label: '有新動靜再說', until: null, on_news: true });
+  return out;
+}

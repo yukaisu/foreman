@@ -5,6 +5,9 @@ import { readFile } from 'node:fs/promises';
 import { CHECK_KIND, GLOBAL_WHY, KIND_LABEL, NOTE_SOURCE, PR_STATES, REVIEW_PICK, RULE_LABEL, STANDUP_PART, TRACKS, WHY } from '../js/text.js';
 import { KIND_ORDER, PLACES, STATE_GROUP } from '../js/board.js';
 import { LOCAL_ONLY } from '../js/rules.js';
+import { ACTIONS, TWICE } from '../js/act.js';
+import { REFUSED } from '../js/text.js';
+import { SUMMARY_KEYS } from '../js/views.js';
 
 const doc = await readFile(new URL('../format/README.md', import.meta.url), 'utf8');
 
@@ -116,4 +119,44 @@ test('只在畫面動的按鈕跟格式說明那段第一句一樣', () => {
   assert.ok(line, '格式說明找不到「只在畫面上動、不送後端的按鈕」那段');
   const first = line.split('。')[0];
   assert.deepEqual([...LOCAL_ONLY].sort(), [...first.matchAll(/B\d\d/g)].map((m) => m[0]).sort());
+});
+
+// 「每顆按鈕的動作」那張大表：[{code, label, action, twice}]。
+function actionRows() {
+  const sec = doc.split('## 每顆按鈕的動作')[1].split('\n## ')[0];
+  const rows = [...sec.matchAll(/^\| (B\d\d)([^|]*)\| `([a-z_]+)` \| [^|]+ \| ([^|]+) \|/gm)].map((m) => ({ code: m[1], label: m[2].trim(), action: m[3], twice: m[4].trim() }));
+  assert.ok(rows.length >= 70, `動作表只讀到 ${rows.length} 列`);
+  return rows;
+}
+
+test('每顆按鈕的動作名跟格式說明那張表一樣', () => {
+  const want = {};
+  for (const r of actionRows()) (want[r.code] ??= new Set()).add(r.action);
+  assert.deepEqual(Object.keys(ACTIONS).sort(), Object.keys(want).sort());
+  for (const [code, list] of Object.entries(ACTIONS)) assert.deepEqual([...list].sort(), [...want[code]].sort(), code);
+});
+
+test('要按兩下的跟表裡「兩次」是「是」的列一樣；同一顆另有「否」的列時照選項字分', () => {
+  const rows = actionRows();
+  const want = new Set();
+  for (const r of rows.filter((x) => x.twice === '是')) {
+    const split = rows.some((x) => x.code === r.code && x.twice !== '是');
+    want.add(split ? `${r.code} ${r.label}` : r.code);
+  }
+  assert.ok(want.size >= 7, [...want].join('、'));
+  assert.deepEqual([...TWICE].sort(), [...want].sort());
+});
+
+test('做不了的原因代號跟「### 做不了」表一樣，前四種的字照抄「意思」欄', () => {
+  const sec = doc.split('### 做不了')[1].split('\n### ')[0];
+  const rows = [...sec.split('foreman 拒絕一個動作時')[0].matchAll(/^\| `([a-z_]+)` \| ([^|]+) \|$/gm)].map((m) => [m[1], m[2].trim()]).filter(([c]) => c !== 'reason');
+  assert.equal(rows.length, 5);
+  assert.deepEqual(Object.keys(REFUSED).sort(), rows.map((r) => r[0]).sort());
+  for (const [code, mean] of rows) if (code !== 'failed') assert.equal(REFUSED[code], mean, code);
+});
+
+test('面板摘要的欄位名跟「面板的摘要」表一樣', () => {
+  const sec = doc.split('### 面板的摘要')[1].split('\n### ')[0];
+  const names = [...sec.matchAll(/^\| `([a-z_]+)` \|/gm)].map((m) => m[1]);
+  assert.deepEqual(SUMMARY_KEYS, names);
 });

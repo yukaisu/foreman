@@ -110,9 +110,11 @@ function weekEntry(view, e, inMode, res, dot) {
       if (e.mode === 'planning' && onPlanEntry) onPlanEntry();
       return;
     }
-    press({ code: e.code, action: e.action, job: null, check: b?.check ?? null, input: null, label: e.name, scope: e.code });
-    fill(res, `${e.name}：${resultFor(e.code)}`);
+    press({ code: e.code, action: e.action, job: null, check: b?.check ?? null, input: null, scope: e.code });
   };
+  // 按過的結果字（處理中、完成、沒成功）寫在左欄最下面那行。
+  const r = resultFor(e.code);
+  if (r) fill(res, `${e.name}：${r.text}`);
   return h('button', {
     class: `ent${inMode ? ' cur' : ''}`, type: 'button', title: state && !state.can ? `${e.name}（${whyText(state.why)}）` : e.name,
     'data-entry': e.key, 'data-button': inMode ? null : e.code, 'data-mode': inMode ? e.mode : null, 'data-new': lit ? 'yes' : null,

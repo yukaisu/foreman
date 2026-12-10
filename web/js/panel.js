@@ -88,6 +88,8 @@ function focusKey(el) {
   const d = el.dataset;
   if (d.tab) return `[data-tab="${d.tab}"]`;
   if (el.id === 'panel-title') return '#panel-title';
+  if (el.classList.contains('back')) return '.ph .back';
+  if (el.classList.contains('close')) return '.ph .close';
   if (!d.button) return null;
   return `[data-button="${d.button}"]${d.option ? `[data-option="${d.option}"]` : ''}${d.item ? `[data-item="${d.item}"]` : ''}`;
 }

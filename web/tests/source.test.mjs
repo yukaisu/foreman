@@ -75,3 +75,72 @@ test('網頁版本碼：第一包沒有這欄就等下一包有的再記', async
   assert.equal(webVersionChanged({ web_version: 'w1' }), false);
   assert.equal(webVersionChanged({ web_version: 'w2' }), true);
 });
+
+// 送按鈕、拿面板與檔：記下每次 fetch 的網址與內容，回 text 給的原文。
+function recordFetch(text, { down = false } = {}) {
+  const calls = [];
+  globalThis.fetch = async (path, init = {}) => {
+    calls.push({ path, init });
+    if (path === 'fixtures/index.json') return { ok: true, status: 200, json: async () => ['normal', 'trouble'] };
+    if (path.startsWith('fixtures/')) return { ok: true, status: 200, json: async () => FX };
+    if (down) throw new TypeError('fetch failed');
+    return { ok: true, status: 200, text: async () => text };
+  };
+  return calls;
+}
+
+test('送按鈕：POST api/press，帶這頁的情境名與 JSON 內容；回應原樣解開', async () => {
+  const { load, act } = await fresh();
+  const calls = recordFetch('{"format":3,"ok":true,"job":null}');
+  await load('?f=trouble');
+  const body = { format: 3, button: 'B08', action: 'seen_all', job: null, version: null, check: null, input: null };
+  assert.deepEqual(await act(body), { format: 3, ok: true, job: null });
+  const last = calls.at(-1);
+  assert.equal(last.path, 'api/press?f=trouble');
+  assert.equal(last.init.method, 'POST');
+  assert.equal(last.init.headers['Content-Type'], 'application/json');
+  assert.deepEqual(JSON.parse(last.init.body), body);
+  assert.ok(last.init.signal, '要帶逾時用的 signal');
+});
+
+test('送按鈕：回的不是 JSON 給 undefined；連不上丟例外', async () => {
+  let m = await fresh();
+  recordFetch('<html>壞了</html>');
+  assert.equal(await m.act({}), undefined);
+  m = await fresh();
+  recordFetch('', { down: true });
+  await assert.rejects(() => m.act({}));
+});
+
+test('面板與讀檔的網址：編號與檔名照樣編碼，情境名接在最後', async () => {
+  const { load, panel, file } = await fresh();
+  const calls = recordFetch('{"ok":true}');
+  await load('?f=normal');
+  await panel({ job: 412 });
+  await panel({ revision: 3 });
+  await file(416, '抽查 結果.csv');
+  assert.deepEqual(calls.slice(-3).map((c) => c.path), [
+    'api/panel?job=412&f=normal',
+    'api/panel?revision=3&f=normal',
+    `api/file?job=416&name=${encodeURIComponent('抽查 結果.csv')}&f=normal`,
+  ]);
+});
+
+test('送按鈕：15 秒沒回就中止（當連不上）', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { act } = await fresh();
+  globalThis.fetch = (path, init) => new Promise((_, fail) => init.signal.addEventListener('abort', () => fail(new Error('aborted'))));
+  const p = act({});
+  t.mock.timers.tick(14999);
+  let settled = false;
+  p.catch(() => {}).finally(() => (settled = true));
+  await Promise.resolve();
+  assert.equal(settled, false);
+  t.mock.timers.tick(1);
+  await assert.rejects(p, /aborted/);
+});
+
+test('nowMs 是真的時鐘', async () => {
+  const { nowMs } = await fresh();
+  assert.ok(Math.abs(nowMs() - Date.now()) < 1000);
+});
