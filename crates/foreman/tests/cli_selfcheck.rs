@@ -559,3 +559,63 @@ fn selfcheck_lock_taken() {
     assert_eq!(std::fs::read(copies.join("copy.db")).unwrap(), b"left over");
     drop(lock);
 }
+
+/// 對副本開寫入那一支時拿不到副本的鎖（`copy.db.lock` 被別人拿著）：跟這一版好不好無關，回 75 不是 1。
+#[test]
+fn selfcheck_copy_lock_taken() {
+    let dir = temp_dir("selfcheck-copy-lock");
+    let db = dir.join("foreman.db");
+    make(&db);
+    let copies = copy_dir(&db);
+    std::fs::create_dir_all(&copies).unwrap();
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(copies.join("copy.db.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    let out = run(
+        Bin::Foreman,
+        &dir,
+        &["selfcheck", "--db", db.to_str().unwrap()],
+    );
+    assert_eq!(out.code, Some(75), "{}", out.show());
+    assert!(out.last().starts_with("沒試成："), "{}", out.show());
+    assert!(out.out.contains("改版時副本寫不進去"), "{}", out.show());
+    drop(lock);
+}
+
+/// 資料檔路徑不是 UTF-8：回 2，旁邊不建試跑的資料夾。
+#[test]
+fn selfcheck_non_utf8_path() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = temp_dir("selfcheck-non-utf8");
+    let good = dir.join("foreman.db");
+    make(&good);
+    let name = std::ffi::OsStr::from_bytes(b"f\xff.db");
+    let bad = dir.join(name);
+    std::fs::rename(&good, &bad).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_foreman"));
+    cmd.arg("selfcheck")
+        .arg("--db")
+        .arg(&bad)
+        .env("HOME", &dir)
+        .env_remove("XDG_DATA_HOME");
+    let o = {
+        let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
+        cmd.output().unwrap()
+    };
+    assert_eq!(
+        o.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let mut side = bad.into_os_string();
+    side.push(".selfcheck");
+    assert!(
+        !Path::new(&side).exists(),
+        "路徑錯了卻在旁邊建了試跑的資料夾"
+    );
+}

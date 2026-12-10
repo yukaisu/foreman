@@ -77,6 +77,13 @@ pub fn check_source(src: &Path) -> Result<(), StoreError> {
 }
 
 fn open_source(src: &Path) -> Result<Connection, StoreError> {
+    // 副本放在原檔旁邊、路徑交給 SQLite 要是文字：原檔路徑不是 UTF-8 時副本一定寫不出來，重跑也一樣。
+    if src.to_str().is_none() {
+        return Err(StoreError::Io(format!(
+            "資料檔路徑不是 UTF-8，試跑放不了副本：{}",
+            src.display()
+        )));
+    }
     if !src.exists() {
         return Err(StoreError::Io(format!("資料檔不在：{}", src.display())));
     }
