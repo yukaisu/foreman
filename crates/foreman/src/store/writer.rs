@@ -537,9 +537,13 @@ fn write_job(
         ],
     )?;
     let id = tx.last_insert_rowid();
+    // 歷史第一筆一定是「開了」，記成開的人；有沒有馬上開始都一樣。
+    let notes: Vec<Note> = std::iter::once(Note::Opened)
+        .chain(p.notes.iter().cloned())
+        .collect();
     // 新工作沒有舊的執行要收尾。
     let trail = apply::Trail {
-        notes: &p.notes,
+        notes: &notes,
         effects: &p.effects,
         close: None,
     };

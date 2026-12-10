@@ -130,6 +130,7 @@ pub fn skip(s: &Skip) -> String {
 /// 歷史的一筆。
 pub fn note(n: &Note, steps: &Steps) -> String {
     match n {
+        Note::Opened => "開了".into(),
         Note::Started => "開始走".into(),
         Note::Skipped { step, why } => format!("{} 跳過：{}", steps.name(*step), skip(why)),
         Note::Entered { step, run, entry } => format!(

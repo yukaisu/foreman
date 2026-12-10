@@ -293,15 +293,22 @@ fn a_parent_opens_three_children_and_moves_on_when_they_finish() {
             (parent.project.as_str(), parent.stream.as_deref()),
             "子工作的專案、主線跟大工作一樣"
         );
-        let opened_with: Vec<Note> = Reader::open(&db)
+        let opened_with: Vec<(Note, String)> = Reader::open(&db)
             .unwrap()
             .history(k.id)
             .unwrap()
             .into_iter()
-            .map(|h| h.note)
-            .take(1)
+            .map(|h| (h.note, h.actor))
+            .take(2)
             .collect();
-        assert_eq!(opened_with, vec![Note::Started], "開出來就開始走");
+        assert_eq!(
+            opened_with,
+            vec![
+                (Note::Opened, "program".to_string()),
+                (Note::Started, "program".to_string())
+            ],
+            "歷史第一筆是程式記的開了，第二筆開始走"
+        );
         assert_eq!(
             (k.place, k.created_at <= k.place_since),
             (foreman_core::place::Place::ThisWeek, true),
