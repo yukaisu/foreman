@@ -2,14 +2,14 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { request } from 'node:http';
-import { readdir } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { start, securityHeaders, WEB_ROOT } from '../../scripts/web-dev.mjs';
+import { start, securityHeaders, sameJson, WEB_ROOT } from '../../scripts/web-dev.mjs';
 
 let srv;
 let headers;
 before(async () => {
-  srv = await start({ port: 0 });
+  srv = await start({ port: 0, delay: 0 });
   headers = await securityHeaders();
 });
 after(() => srv.server.close());
@@ -100,4 +100,80 @@ test('只收 GET', async () => {
   });
   assert.equal(res.statusCode, 405);
   res.resume();
+});
+
+// 送一個請求，回 {status, headers, json}。
+function call(path, { method = 'GET', body = null, type = 'application/json' } = {}) {
+  return new Promise((ok, fail) => {
+    const req = request({ host: '127.0.0.1', port: srv.port, path, method, headers: body === null ? {} : { 'Content-Type': type } }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => (text += c));
+      res.on('end', () => ok({ status: res.statusCode, headers: res.headers, json: JSON.parse(text) }));
+    });
+    req.on('error', fail);
+    if (body !== null) req.write(body);
+    req.end();
+  });
+}
+const fixture = async (name) => JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', `${name}.json`), 'utf8'));
+
+test('假後端：每筆 replies 的送出內容拿回第一筆送出一樣的回應', async () => {
+  const dup = [];
+  for (const name of ['normal', 'trouble', 'planning', 'review', 'act-replies']) {
+    const fx = await fixture(name);
+    for (const [i, r] of fx.replies.entries()) {
+      const first = fx.replies.find((x) => sameJson(x.sent, r.sent));
+      if (first !== r) dup.push(`${name} 第 ${i + 1} 筆`);
+      const res = await call(`/api/press?f=${name}`, { method: 'POST', body: JSON.stringify(r.sent) });
+      assert.equal(res.status, 200);
+      hasAllSecurityHeaders(res);
+      assert.deepEqual(res.json, first.reply, `${name} 第 ${i + 1} 筆`);
+    }
+  }
+  // 送出內容一樣的只有這兩筆（跟第 5 筆一樣）；多了少了都要回來看假後端該回哪筆。
+  assert.deepEqual(dup, ['act-replies 第 9 筆', 'act-replies 第 11 筆']);
+});
+
+test('假後端：沒有例子的按法回成功、那件原樣；頁面層 job 是 null', async () => {
+  const fx = await fixture('normal');
+  const j431 = fx.snapshot.jobs.find((j) => j.id === 431);
+  const sent = { format: 3, button: 'B14', action: 'plan_approve', job: 431, version: j431.version, check: j431.buttons.B14.check ?? null, input: null };
+  assert.deepEqual((await call('/api/press?f=normal', { method: 'POST', body: JSON.stringify(sent) })).json, { format: 3, ok: true, job: j431 });
+  const page = { format: 3, button: 'B08', action: 'seen_all', job: null, version: null, check: null, input: null };
+  assert.deepEqual((await call('/api/press?f=normal', { method: 'POST', body: JSON.stringify(page) })).json, { format: 3, ok: true, job: null });
+});
+
+test('假後端：按鈕只收 POST 的 JSON，64 KB 以內；情境名不在清單回 404', async () => {
+  assert.equal((await call('/api/press?f=normal', { method: 'POST', body: 'not json' })).status, 400);
+  assert.equal((await call('/api/press?f=normal', { method: 'POST', body: '{}', type: 'text/plain' })).status, 400);
+  assert.equal((await call('/api/press?f=normal', { method: 'POST', body: JSON.stringify({ x: 'a'.repeat(70 * 1024) }) })).status, 400);
+  assert.equal((await call('/api/press?f=normal')).status, 405);
+  const res = await call('/api/press?f=../security-headers', { method: 'POST', body: '{}' });
+  assert.equal(res.status, 404);
+  assert.equal(res.json.error, 'not_found');
+});
+
+test('假後端：面板找得到回 panel，找不到回 not_found；改版報告另一個鍵', async () => {
+  const ok = await call('/api/panel?job=412&f=normal');
+  assert.equal(ok.status, 200);
+  assert.equal(ok.json.ok, true);
+  assert.ok(ok.json.panel.plan.text.length > 0);
+  const rev = await call('/api/panel?revision=3&f=normal');
+  assert.ok(Array.isArray(rev.json.revision_panel.items));
+  for (const path of ['/api/panel?job=999&f=normal', '/api/panel?job=constructor&f=normal', '/api/panel?job=412&f=many', '/api/panel?revision=9&f=normal']) {
+    const res = await call(path);
+    assert.equal(res.status, 404, path);
+    assert.equal(res.json.error, 'not_found', path);
+  }
+});
+
+test('假後端：讀檔只讀那件自己的，檔名帶 / 或 .. 一律找不到', async () => {
+  const ok = await call(`/api/file?job=416&name=${encodeURIComponent('README.md')}&f=normal`);
+  assert.equal(ok.json.kind, 'text');
+  for (const name of ['../README.md', '..', 'a/b', '..%2fREADME.md', 'README.md%00']) {
+    const res = await call(`/api/file?job=416&name=${encodeURIComponent(name)}&f=normal`);
+    assert.equal(res.status, 404, name);
+  }
+  assert.equal((await call('/api/file?job=405&name=README.md&f=normal')).status, 404);
 });
