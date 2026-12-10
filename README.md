@@ -428,6 +428,21 @@ cargo test --locked -p foreman --test run_restart -- --nocapture
 
 應該看到兩段「重開後 foreman run 印的：」，一段裡有 `第 1 輪：接回工人 1 個`，另一段裡有 `第 1 輪：對不上收掉 1 個` 與上面那句錯，最後 `test result: ok. 2 passed`。
 
+控制程式與工人混著隨機砍很多次的測試是 `crates/foreman/tests/run_and_worker_kill.rs`（要有使用者層 systemd，本機約 50 秒、GitHub 上約 45 秒）：開 100 件工作（一格 AI 與三格 AI 各半，分散在前 30 秒陸續開始），真的 `foreman run` 被強制砍 20 次、工人被整組強制砍 20 次，兩種隨機穿插，其中至少 3 次是趁控制程式停著時砍工人；查每件工作做完或照規則停下、工人沒被砍過的那一格不重做、同一件工作從頭到尾沒有同時兩個 AI 或兩個工人、至少 10 支重開的 `foreman run` 接回了工人。在 repo 根目錄跑：
+
+```
+cargo test --locked -p foreman --test run_and_worker_kill -- --nocapture
+```
+
+應該看到第一行 `真的砍控制程式與工人各 20 次（亂數種子 <數字>；…）`、一張結果表（「同時兩個 AI」「同時兩個工人」「沒被砍工人卻重做的格子」都是 0），最後 `test result: ok. 1 passed`。不過時，用那個種子重放同一組工作長度、開始時間、動作順序與間隔（真的砍在哪一刻每次還是不同）：
+
+```
+SEED=1796880967   # 換成你那次第一行印的種子
+FOREMAN_BOTH_KILL_SEED="$SEED" cargo test --locked -p foreman --test run_and_worker_kill -- --nocapture
+```
+
+第一行應該印同一個種子。按 Ctrl-C 中斷過的話，照下面 `worker_kill` 那段最後的做法，用開場印的工人名字開頭收掉留下的工人。
+
 每次執行的資料夾放在資料檔旁邊的 `<資料檔名>-runs/`。重建資料檔（刪掉再開）時舊的資料夾會留著，同名的資料夾不是這次執行寫的，起工人前會被搬到旁邊（`j1-r1.old-<時間>`），裡面舊的結果不算數。工人在系統裡的名字從這個資料夾的位置算，要搬它或改名，先停掉 `foreman run`（裝成服務的話 `systemctl --user stop foreman`）、用下面「系統裡的工人」那段收掉所有 `foreman-` 開頭的工人。
 
 多久回報一次、多久沒回報算卡住、請收之後多久強制砍、隔多久算控制程式自己停過，四個數字都在 `watch.rs` 的 `Config::new`，每個數字旁邊寫了為什麼是這個值。
