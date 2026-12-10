@@ -1,5 +1,5 @@
 /* now 新版首頁。從示意圖第 4 版原稿（now4.css，外觀 E）整理：前半版面與後半顏色合成一層，色碼直接用定案值。
-   這份只放顏色、字、按鈕、圖示、版面骨架、頁頂與系統橫條；左欄入口、摘要行、組框、列、面板由之後的改動搬進來。
+   這份放顏色、字、按鈕、圖示、版面骨架、頁頂與系統橫條、左欄入口、摘要行、總表的組框與列；右側面板由之後的改動搬進來。
    一條規則一行，照原稿的寫法。 */
 *{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -50,16 +50,112 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .res.ok{color:var(--done)}
 .res.ask{color:var(--wait);font-weight:600;white-space:normal}
 .res.bad{color:var(--stuck);font-weight:600;white-space:normal}
+.res.why{white-space:normal}               /* 停用原因 */
+.btn.rec{background:var(--selbg);border-color:var(--blue);color:var(--fg);font-weight:700}   /* 選一個的「建議」選項 */
+.btn.rec em{font-style:normal;color:var(--blue);margin-left:4px}
+.more{background:transparent;border:0;border-radius:6px;width:28px;height:24px;display:inline-flex;align-items:center;justify-content:center;color:var(--fg2);flex:none}   /* 〔⋯〕 */
+.more:hover{background:var(--raise)}
+.chk{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;cursor:pointer}
+.chk input{accent-color:var(--blue);width:15px;height:15px}
+.chk:has(input:disabled){cursor:not-allowed}
+.sel{background:var(--bg);border:1px solid var(--edge);border-radius:6px;padding:1px 6px;max-width:100%}
+.sel:disabled{color:var(--fg3);opacity:1;cursor:not-allowed}
+.fld{background:var(--bg);border:1px solid var(--edge);border-radius:6px;padding:3px 9px;min-width:0}
 
 /* 圖示 */
 .ic{width:16px;height:16px;flex:none;display:block}
 .ic.plain{color:var(--fg2)}
+.ic.run{color:var(--run)}.ic.done{color:var(--done)}.ic.wait{color:var(--wait)}.ic.fail,.ic.stall{color:var(--stuck)}   /* 等你黃、在做藍、失敗紅、做完綠、在等灰 */
+.ic.clock,.ic.todo,.ic.q,.ic.drop{color:var(--fg3)}
 
 /* 版面：左欄＋總表（右側面板之後加） */
 .lay{display:grid;grid-template-columns:216px minmax(0,1fr);gap:22px;padding:14px 16px 32px;align-items:start}
 .main{min-width:0}
 .side{display:flex;flex-direction:column;gap:16px;position:sticky;top:64px}
-.slot{border:1px dashed var(--edge);border-radius:6px;padding:12px}
+
+/* ② 左欄入口：圖示、名稱、件數、黃點 */
+.sec{display:flex;flex-direction:column;gap:1px}
+.sec>.n{padding:0 8px 2px}
+.ent{display:grid;grid-template-columns:16px minmax(0,1fr) auto 8px;align-items:center;column-gap:8px;padding:5px 8px;border-radius:6px;color:var(--fg);background:transparent;border:0;text-align:left;width:100%}
+.ent:hover{background:var(--panel)}
+.ent .nm{min-width:0}
+.ent .dot,.menu .dot{width:7px;height:7px;border-radius:50%;background:var(--wait)}
+.ent.cur{background:var(--raise);box-shadow:inset 0 0 0 1px var(--blue)}
+.ent.cur .n{color:var(--blue)}
+.side .res{padding:0 8px;white-space:normal}
+.menu .dot{position:absolute;top:-3px;right:-3px;width:9px;height:9px;border:2px solid var(--panel)}
+
+/* ③ 摘要行 */
+.sumrow{background:var(--panel);border:1px solid var(--edge);border-radius:6px;padding:9px 12px;margin-bottom:8px}
+.sumrow .sh{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap}
+.sumrow .sh b{font-weight:700}
+.sumrow.mode .sh b{color:var(--blue)}
+.sumrow.rv .sh b{color:var(--done)}
+
+/* 總表標題列 */
+.bh{display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap;margin:14px 0 12px}
+.bh h2{font-size:17px;font-weight:700}
+.search{flex:1 1 150px;min-width:120px;background:var(--bg);border:1px solid var(--edge);border-radius:6px;padding:4px 10px}
+.seg{display:inline-flex;background:var(--raise);border-radius:8px;padding:3px;gap:2px}
+.seg button{background:transparent;border:0;border-radius:6px;padding:1px 10px;color:var(--fg2);white-space:nowrap}
+.seg button.on{background:var(--bg);color:#fff;font-weight:600}
+
+/* 組：一組一個外框，組名在表頭，列之間一條細線；等你組是整頁唯一的暖色 */
+.grp{border:1px solid var(--edge);border-radius:6px;background:var(--bg);overflow:hidden;margin-bottom:16px}
+.gh{display:flex;align-items:center;gap:8px;background:var(--panel);padding:8px 12px;border-bottom:1px solid var(--edge)}
+.gh h3{font-size:15px;font-weight:700}
+.grp.you{border-color:var(--sysedge)}
+.grp.you>.gh{background:var(--sysbg);border-color:var(--sysedge)}
+.grp.you>.gh h3{color:var(--wait)}
+.grp.you>.gh .n{color:var(--fg2)}
+.grp>.gh:last-child{border-bottom:0}
+.empty{padding:12px;color:var(--fg2)}
+
+/* ④⑤ 列（工作列、一般列同一套骨架） */
+.row{display:grid;grid-template-columns:16px minmax(0,1fr);column-gap:10px;padding:9px 12px;border-top:1px solid var(--line)}
+.grp>.gh+.row{border-top:0}
+.row>.ic{margin-top:3px}
+.row.new{background:var(--newbg)}
+.l1{display:flex;align-items:baseline;gap:4px 8px;flex-wrap:wrap;min-width:0}
+.l1 .hd{font-weight:600}
+.l1 .right{display:flex;align-items:center;gap:10px;margin-left:auto;white-space:nowrap}
+.kind{background:var(--wait);color:var(--ink);border-radius:2em;padding:0 9px;font-weight:700;white-space:nowrap}   /* 類別字膠囊 */
+.kind.f{background:var(--stuck)}
+.l2{display:flex;align-items:center;gap:4px 10px;flex-wrap:wrap;margin-top:3px}
+.l2 .tx{flex:1 1 180px;min-width:0}
+.tag{display:inline-block;color:var(--fg2);border:1px solid var(--edge);border-radius:10px;padding:0 8px;line-height:1.45;white-space:nowrap;margin-right:6px}   /* 主線標籤 */
+.crumb{color:var(--fg2)}
+.chev{width:14px;height:14px;display:inline-block;vertical-align:-2px;margin:0 3px;color:var(--fg)}
+.auth{background:var(--done);color:var(--ink);border-radius:2em;padding:0 9px;font-weight:600}   /* 授權字膠囊 */
+.red{background:var(--stuck);color:var(--ink);border-radius:2em;padding:0 9px;font-weight:700}   /* AI 沒在跑：紅膠囊（紅字疊在新的列亮底上對比不到 4.5） */
+.pg{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.p5{display:inline-flex;gap:2px}
+.p5 i{width:13px;height:6px;border-radius:2px;background:#3b414d}
+.p5.t i{width:22px}
+.p5 i.on{background:#4e6d8e}
+.p5 i.cur{background:var(--blue)}
+.p5.w i.cur{background:var(--wait)}
+.p5.f i.cur{background:var(--stuck)}
+.p5.d i{background:var(--done)}   /* 做完全綠 */
+.pn{color:var(--fg2)}
+.pr{white-space:nowrap;font-weight:600}
+.pr.y{color:var(--wait)}.pr.g{color:var(--done)}.pr.m{color:var(--blue)}.pr.x{color:var(--fg3);font-weight:400}
+.acts{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:7px}
+.due{margin-top:5px}
+.was,.got{display:grid;grid-template-columns:72px minmax(0,1fr);column-gap:10px;margin-top:3px}
+.was .k,.got .k{color:var(--fg2)}
+.got .k::before{content:"→ ";color:var(--done)}
+
+/* ⑥ 列上展開：同底色往下長一段，小列之間細線 */
+.exp{margin-top:9px;border-top:1px solid var(--line);padding-top:4px}
+.xi{display:grid;grid-template-columns:16px minmax(0,1fr);column-gap:10px;padding:6px 0;border-bottom:1px solid var(--line)}
+.xi:last-child{border-bottom:0}
+.exp>.row{padding:6px 0;border-top:0;border-bottom:1px solid var(--line)}
+.exp>.row:last-child{border-bottom:0}
+.xi>.ic{margin-top:3px}
+.xi .acts{margin-top:6px}
+.xi.ok .tx{color:var(--done)}
+.xi.new{background:var(--newbg);margin:0 -12px;padding-left:12px;padding-right:12px}
 
 /* 寬 640 以下：左欄不顯示，頁頂多〔選單〕，記一句換到第二行 */
 @media (max-width:640px){
@@ -72,4 +168,10 @@ html{scrollbar-color:var(--edge) var(--bg)}
   .sys{padding:7px 12px}
   .lay{grid-template-columns:minmax(0,1fr);padding:12px 12px 28px}
   .side{display:none}
+  .l1 .right{margin-left:0}                       /* 〔⋯〕固定在列右上，進度格掉到第二行 */
+  .row{position:relative}
+  .row>div>.l1{padding-right:30px}
+  .row>div>.l1 .right .more{position:absolute;top:7px;right:6px}
+  .l2 .pg{flex-basis:100%}
+  .was,.got{grid-template-columns:64px minmax(0,1fr)}
 }

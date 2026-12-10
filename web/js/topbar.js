@@ -4,7 +4,7 @@ import { dayLabel, sysLines, whyText } from './text.js';
 import { pressable } from './rules.js';
 
 const $ = (id) => document.getElementById(id);
-const NOT_YET = '還沒接上';
+export const NOT_YET = '還沒接上';
 
 function refreshButton() {
   return h('button', { class: 'btn sm', type: 'button', 'data-button': 'B02', on: { click: () => location.reload() } }, '重新整理');
