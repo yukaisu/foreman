@@ -300,15 +300,21 @@ impl<V: Services> Watcher<V> {
             }
             return self.lend(now, job, run, &mine, true);
         }
+        // 第 3.5 步：記過借出、同名工人卻不在（控制程式在記借出與標完成之間被砍，重開前工人也死了，
+        // 或交完結果才結束）：不起，同一輪的巡查收結果或判「工人不見了」、換執行編號重派。
+        // 用同一個編號重起會讓 AI 在同一次執行底下跑兩次、也不算進連續不見。拿掉 tests/watch_tick.rs 第 40 列會紅。
+        if seen.lent {
+            return Dispatch::Done;
+        }
         // 第 4 步，不變量：同一件工作同時最多一個工人。這個檢查跟下面的「起」放同一個函式，
         // 拿掉它 tests/watch_tick.rs 第 2、6 列與 tests/worker_kill.rs 劇本一會紅。
         if !alive.is_empty() {
             return self.wait_for_old(now, job, run, &alive);
         }
         self.blocked_since.remove(&(job, run));
-        // 第 5 步：上一輪起過而且做完了，結果由 tick 收。資料夾要是這次執行的（派工單記的開始時間對得上）；
-        // 不是的（重建資料檔前留下的同名資料夾）搬到旁邊再重新派，舊結果不算數。拿掉這個比對第 25 列會紅。
-        // 只看派工單、不看借出過沒：已借出、工人交完結果就不在了的照結果走，不重起、不搬（第 36 列守）。
+        // 第 5 步：上一輪起了、還沒記借出就被砍，工人已經做完：補記，結果由 tick 收。資料夾要是這次執行的
+        // （派工單記的開始時間對得上）；不是的（重建資料檔前留下的同名資料夾）搬到旁邊再重新派，舊結果不算數。
+        // 拿掉這個比對第 25 列會紅。記過借出的走不到這裡（第 3.5 步），交完結果才死的由第 36 列守。
         let dir = run_dir(&self.config.run_root, job, run);
         let (ours, opened) = (seen.order_matches, seen.opened);
         if dir.exists() {
