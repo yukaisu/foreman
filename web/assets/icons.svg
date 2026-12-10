@@ -1,6 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg">
-<!-- 圖示 sprite，從示意圖第 4 版原稿 build.cjs 的 SPRITE 搬來。用法：<svg class="ic"><use href="assets/icons.svg#i-menu"/><symbol id="i-chev" viewBox="0 0 16 16"><path d="M6 3.5L10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
-</svg> -->
+<!-- 圖示 sprite，從示意圖第 4 版原稿 build.cjs 的 SPRITE 搬來。用法：<svg class="ic"><use href="assets/icons.svg#i-menu"/></svg> -->
 <symbol id="i-run" viewBox="0 0 16 16"><circle cx="8" cy="8" r="4" fill="currentColor"/><circle cx="8" cy="8" r="4" fill="none" stroke="currentColor" stroke-width="1.5"><animate attributeName="r" from="4" to="7.5" dur="1.6s" repeatCount="indefinite"/><animate attributeName="opacity" from=".8" to="0" dur="1.6s" repeatCount="indefinite"/></circle></symbol>
 <symbol id="i-wait" viewBox="0 0 16 16"><circle cx="8" cy="8" r="4.5" fill="currentColor"/></symbol>
 <symbol id="i-fail" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="currentColor"/><rect x="7.1" y="3.6" width="1.8" height="5.6" rx=".9" fill="#17191D"/><circle cx="8" cy="11.6" r="1.05" fill="#17191D"/></symbol>

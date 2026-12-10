@@ -244,7 +244,14 @@ function expectedBoard(fx) {
     return marks.length === 0 || j.changed_at > Math.max(...marks);
   };
   const places = Object.fromEntries(FIVE.map((p) => [p, { n: s.jobs.filter((j) => j.place === p).length, dot: s.jobs.some((j) => j.place === p && fresh(j)) }]));
+  // 等你組每一列該標的類別：讀不出來就是 unreadable；格式說明表裡沒有的（或 revision）照 other。
+  const kindOf = new Map([...waiting].map((id) => {
+    const j = s.jobs.find((x) => x.id === id);
+    const k = unreadable(j) ? 'unreadable' : j.you?.kind;
+    return [id, k];
+  }));
   return {
+    kindOf, waitingRows: waiting.size + s.revisions.length,
     should, revs: s.revisions.length, title: tab ? `${tab} 件等你 · now` : 'now', count: `${count} 件`, places,
     menuDot: FIVE.some((p) => places[p].dot), mode: s.mode,
     finished: s.jobs.filter((j) => j.place === 'this_week' && j.state === 'finished').map((j) => j.id),
@@ -258,15 +265,19 @@ async function countBoard(page, want, label) {
     revs: document.querySelectorAll('#board [data-rev]').length,
   }));
   const bad = [];
-  const seen = new Map();
-  for (const id of got.jobs) seen.set(id, (seen.get(id) ?? 0) + 1);
-  for (const id of want.should) if (seen.get(id) !== 1) bad.push(`${label}：#${id} 出現 ${seen.get(id) ?? 0} 次，該是 1 次`);
-  for (const [id, n] of seen) if (!want.should.has(id)) bad.push(`${label}：#${id} 不該出現，出現 ${n} 次`);
+  const times = new Map();
+  for (const id of got.jobs) times.set(id, (times.get(id) ?? 0) + 1);
+  for (const id of want.should) if (times.get(id) !== 1) bad.push(`${label}：#${id} 出現 ${times.get(id) ?? 0} 次，該是 1 次`);
+  for (const [id, n] of times) if (!want.should.has(id)) bad.push(`${label}：#${id} 不該出現，出現 ${n} 次`);
+  seen.jobs += got.jobs.length;
   if (got.revs !== want.revs) bad.push(`${label}：改版報告 ${got.revs} 份，該是 ${want.revs} 份`);
   return bad;
 }
 
 // 剛打開時：分頁標題、總表件數、左欄件數與黃點、〔選單〕黃點、等你組順序、模式標示。
+// 各項比了幾筆，印在結尾那行：數字是 0 就代表那項檢查空轉。
+const seen = { youRows: 0, jobs: 0, buttons: 0 };
+
 async function checkFresh(page, want, width, order) {
   const got = await page.evaluate(() => ({
     title: document.title,
@@ -274,6 +285,7 @@ async function checkFresh(page, want, width, order) {
     places: Object.fromEntries([...document.querySelectorAll('#side [data-place]')].map((e) => [e.dataset.place, { n: e.querySelector('.n').textContent, dot: !!e.querySelector('.dot') }])),
     menuDot: !!document.querySelector('#menu .dot'),
     kinds: [...document.querySelectorAll('[data-group="you"] > [data-kind]')].map((e) => e.dataset.kind),
+    youRows: [...document.querySelectorAll('[data-group="you"] > [data-job], [data-group="you"] > [data-rev]')].map((e) => ({ job: e.dataset.job ?? null, kind: e.dataset.kind ?? null })),
     modeEntry: document.querySelector('#side [data-mode]')?.dataset.mode ?? null,
     modeSum: !!document.querySelector('[data-sum="mode"]'),
     jobs: [...document.querySelectorAll('#board [data-job]')].map((e) => Number(e.dataset.job)),
@@ -290,8 +302,19 @@ async function checkFresh(page, want, width, order) {
   } else if (got.menuDot !== want.menuDot) {
     bad.push(`〔選單〕黃點${got.menuDot ? '有' : '沒有'}，該${want.menuDot ? '有' : '沒有'}`);
   }
+  // 等你組：列數要對（不然拿掉標記也會空過）、每列標的類別要等於原文、由上到下不倒退。
+  if (got.youRows.length !== want.waitingRows) bad.push(`等你組有 ${got.youRows.length} 列，該是 ${want.waitingRows} 列`);
+  for (const r of got.youRows) {
+    const raw = r.job === null ? 'revision' : want.kindOf.get(Number(r.job));
+    const wantKind = order.includes(raw) ? raw : 'other';
+    if (r.kind !== wantKind) bad.push(`等你組 ${r.job === null ? '改版報告' : `#${r.job}`} 標成 ${r.kind}，原文是 ${wantKind}`);
+  }
   const rank = got.kinds.map((k) => order.indexOf(k));
-  for (let i = 1; i < rank.length; i++) if (rank[i] < rank[i - 1] || rank[i] < 0) bad.push(`等你組第 ${i + 1} 列是 ${got.kinds[i]}，排在 ${got.kinds[i - 1]} 後面不對`);
+  for (let i = 0; i < rank.length; i++) {
+    if (rank[i] < 0) bad.push(`等你組第 ${i + 1} 列的類別 ${got.kinds[i]} 不在格式說明的表裡`);
+    else if (i > 0 && rank[i] < rank[i - 1]) bad.push(`等你組第 ${i + 1} 列是 ${got.kinds[i]}，排在 ${got.kinds[i - 1]} 後面不對`);
+  }
+  seen.youRows += got.youRows.length;
   const inMode = want.mode === 'planning' || want.mode === 'review';
   if (inMode && (got.modeEntry !== want.mode || !got.modeSum)) bad.push(`${want.mode} 模式：左欄標示 ${got.modeEntry}、摘要行多一行 ${got.modeSum}`);
   if (!inMode && (got.modeEntry || got.modeSum)) bad.push('平常模式卻有模式標示');
@@ -321,6 +344,7 @@ async function checkButtons(page, fx, name) {
     else if (st.can === b.disabled) bad.push(`${b.code}（#${b.job ?? '頁面'}）該${st.can ? '能按' : '停用'}，畫面${b.disabled ? '停用' : '能按'}`);
   }
   if (checked === 0) bad.push('一顆會改東西的按鈕都沒找到');
+  seen.buttons += checked;
   if (name === 'normal') {
     const btn = page.locator('#board [data-job] button[data-button="B12"]:not([disabled])').first();
     await btn.click();
@@ -450,7 +474,8 @@ async function runFixtures(chromium) {
   const rel = out.startsWith(REPO) ? out.slice(REPO.length + 1) + '/' : out;
   console.log(
     `${names.length} 份情境 × 寬 ${WIDTHS.join('、')}（剛打開與全部攤開各量一次）：橫向捲動 ${total.hscroll}、主控台錯誤 ${total.console}、安全設定攔截 ${total.csp}、` +
-      `小於 ${MIN_PX}px 的字 ${total.small}、對比不夠 ${total.contrast}、頁頂對不上 ${total.top}、總表對不上 ${total.board}；截圖在 ${rel}`,
+      `小於 ${MIN_PX}px 的字 ${total.small}、對比不夠 ${total.contrast}、頁頂對不上 ${total.top}、總表對不上 ${total.board}` +
+      `（數了 ${seen.jobs} 列工作、比了 ${seen.youRows} 列等你的類別、${seen.buttons} 顆會改東西的按鈕）；截圖在 ${rel}`,
   );
   return Object.values(total).every((v) => v === 0);
 }

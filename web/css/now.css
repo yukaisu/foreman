@@ -117,12 +117,12 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .row>.ic{margin-top:3px}
 .row.new{background:var(--newbg)}
 .l1{display:flex;align-items:baseline;gap:4px 8px;flex-wrap:wrap;min-width:0}
-.l1 .hd{font-weight:600}
+.l1 .hd{font-weight:600;overflow-wrap:anywhere;min-width:0}
 .l1 .right{display:flex;align-items:center;gap:10px;margin-left:auto;white-space:nowrap}
 .kind{background:var(--wait);color:var(--ink);border-radius:2em;padding:0 9px;font-weight:700;white-space:nowrap}   /* 類別字膠囊 */
 .kind.f{background:var(--stuck)}
 .l2{display:flex;align-items:center;gap:4px 10px;flex-wrap:wrap;margin-top:3px}
-.l2 .tx{flex:1 1 180px;min-width:0}
+.l2 .tx{flex:1 1 180px;min-width:0;overflow-wrap:anywhere}   /* 很長、不斷行的字（網址）自己折行，不被組框裁掉 */
 .tag{display:inline-block;color:var(--fg2);border:1px solid var(--edge);border-radius:10px;padding:0 8px;line-height:1.45;white-space:nowrap;margin-right:6px}   /* 主線標籤 */
 .crumb{color:var(--fg2)}
 .chev{width:14px;height:14px;display:inline-block;vertical-align:-2px;margin:0 3px;color:var(--fg)}

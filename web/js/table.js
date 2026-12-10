@@ -154,9 +154,11 @@ function setBy(by) {
   draw();
 }
 
+// 〔全部收起〕連預設攤開的（回顧中的做完組）也收起，跟按鈕的字一致。
 function toggleAll() {
   ui.allOpen = !ui.allOpen;
   ui.open.clear();
   ui.closed.clear();
+  if (!ui.allOpen) ui.closed.add('finished');
   draw();
 }
