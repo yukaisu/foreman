@@ -33,6 +33,18 @@ export function goalCounts(snapshot) {
   return out;
 }
 
+// 本週沒掛目標（goal 是 null，或掛到不在 week.goals 的編號）的做完幾件、共幾件：{done, total}。做完組「不掛目標」那段用。
+export function ungoaled(snapshot) {
+  const known = new Set(objects(snapshot?.week?.goals).filter((g) => Number.isFinite(g.id)).map((g) => g.id));
+  const out = { done: 0, total: 0 };
+  for (const j of jobsOf(snapshot)) {
+    if (!inWeek(j) || known.has(j.goal)) continue;
+    out.total++;
+    if (j.state === 'finished') out.done++;
+  }
+  return out;
+}
+
 // 規劃中那句的數字：{start, end, planned, avg, diff, unpicked, unpickedYou}。
 //   planned 本週件數；avg 過去幾週做完件數的平均（四捨五入，沒有資料是 null）；diff = planned - avg；
 //   unpicked 本週裡有去處鈕、還沒選的件數；unpickedYou 其中停在等你組（含晚點提醒）的件數。

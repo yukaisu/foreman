@@ -51,6 +51,10 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .res.ask{color:var(--wait);font-weight:600;white-space:normal}
 .res.bad{color:var(--stuck);font-weight:600;white-space:normal}
 .res.why{white-space:normal}               /* 停用原因 */
+.btn.on.keep{background:#3a423f;border-color:var(--done);color:var(--done)}   /* 去處選了「下週繼續」 */
+.btn.on.held{background:#43423f;border-color:var(--wait);color:var(--wait)}   /* 去處選了以後、暫停、放棄 */
+.row.need{box-shadow:inset 0 0 0 1px var(--sysedge)}   /* 還沒選去處的那列 */
+.xi.need{box-shadow:inset 0 0 0 1px var(--sysedge);margin:0 -12px;padding-left:12px;padding-right:12px}
 .btn.rec{background:var(--selbg);border-color:var(--blue);color:var(--fg);font-weight:700}   /* 選一個的「建議」選項 */
 .btn.rec em{font-style:normal;color:var(--blue);margin-left:4px}
 .more{background:transparent;border:0;border-radius:6px;width:28px;height:24px;display:inline-flex;align-items:center;justify-content:center;color:var(--fg2);flex:none}   /* 〔⋯〕 */
@@ -146,6 +150,11 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .grp.you>.gh h3{color:var(--wait)}
 .grp.you>.gh .n{color:var(--fg2)}
 .grp>.gh:last-child{border-bottom:0}
+/* 做完組依本週目標分段的段標 */
+.goalsec{display:flex;align-items:baseline;gap:8px;padding:8px 12px 6px;border-top:1px solid var(--line);background:var(--panel)}
+.goalsec b{font-weight:700}
+.grp>.gh+.goalsec{border-top:0}
+.goalsec+.row{border-top:0}
 .empty{padding:12px;color:var(--fg2)}
 
 /* ④⑤ 列（工作列、一般列同一套骨架） */

@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { canPick, goalCounts, planLine, reviewLine, shownLines, staleLater, standupParts, standupText, unpicked } from '../js/week.js';
+import { canPick, goalCounts, planLine, ungoaled, reviewLine, shownLines, staleLater, standupParts, standupText, unpicked } from '../js/week.js';
 
 const fx = async (n) => JSON.parse(await readFile(new URL(`../fixtures/${n}.json`, import.meta.url), 'utf8'));
 const DAY = 86_400_000;
@@ -26,6 +26,15 @@ test('goalCounts：只數本週、掛到那個目標的；做完另數；不掛�
   assert.deepEqual(c.get(1), { done: 1, total: 2 });
   assert.deepEqual(c.get(2), { done: 0, total: 1 });
   assert.equal(goalCounts({ week: null, jobs: [job({ goal: 1 })] }).size, 0);
+});
+
+test('ungoaled：本週沒掛目標的，連掛到不認得的目標編號一起算；不在本週的不算', () => {
+  const s = {
+    week: week(),
+    jobs: [job({ goal: null }), job({ goal: null, state: 'finished' }), job({ goal: 9, state: 'finished' }), job({ goal: 1 }), job({ goal: null, place: 'later', state: null })],
+  };
+  assert.deepEqual(ungoaled(s), { done: 2, total: 3 });
+  assert.deepEqual(ungoaled({ week: null, jobs: [job({ goal: 1 })] }), { done: 0, total: 1 }, '沒有本週目標時每件都算沒掛');
 });
 
 test('planLine：過去幾週沒資料、多了、少了、一樣', () => {

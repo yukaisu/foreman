@@ -1,13 +1,14 @@
 // 摘要行、本週總表的標題列與各組。分組與排法在 board.js，一列怎麼畫在 rows.js。
 // 摘要行與標題列只在第一次畫（搜尋框不被換掉，打字時游標不會跑掉）；之後切分組、攤開、搜尋都只重畫 #groups。
 import { h, fill, icon } from './dom.js';
-import { byStream, classify, GROUP_ORDER, revealKeys, tabCount } from './board.js';
+import { byStream, classify, GROUP_ORDER, revealKeys, slotOf, tabCount } from './board.js';
 import { button, jobRow, newJobRow, revisionRow } from './rows.js';
-import { snoozeText } from './text.js';
+import { goalDone, leftoverCounts, snoozeText } from './text.js';
+import { goalCounts, ungoaled, unpicked } from './week.js';
 import { summaryRows } from './summary.js';
 
 const $ = (id) => document.getElementById(id);
-const TITLES = { you: '等你', working: '在做', waiting: '在等', not_started: '還沒開始', finished: '做完' };
+const TITLES = { you: '等你', working: '在做', waiting: '在等', not_started: '還沒開始', finished: '做完', leftover: '上週沒選去處' };
 
 // 畫面自己的狀態：分組方式、搜尋字、攤開了哪些（key 例：finished、new、snoozed、kids:430、list:419）。
 const ui = { by: 'state', query: '', allOpen: false, open: new Set(), closed: new Set() };
@@ -45,9 +46,9 @@ function toggleButton(key, label) {
   return h('button', { class: 'btn ghost sm', type: 'button', 'data-button': 'B30', 'aria-expanded': String(on), on: { click: () => toggle(key) } }, on ? '收起' : label);
 }
 
-function section(key, title, n, rows, { you = false, tool = null } = {}) {
+function section(key, title, n, rows, { you = false, tool = null, note = null } = {}) {
   return h('section', { class: `grp${you ? ' you' : ''}`, 'aria-label': title, 'data-group': key },
-    h('div', { class: 'gh' }, h('h3', {}, title), h('span', { class: 'n' }, `${n} 件`), h('span', { class: 'sp' }), tool),
+    h('div', { class: 'gh' }, h('h3', {}, title), h('span', { class: 'n' }, `${n} 件`), note ? h('span', { class: 'n' }, note) : null, h('span', { class: 'sp' }), tool),
     rows);
 }
 
@@ -59,7 +60,7 @@ function bottomLines(c, cx) {
     lines.push(h('div', { class: 'row', 'data-line': 'new' }, icon('q', 'q'),
       h('div', {},
         h('div', { class: 'l1' }, h('span', { class: 'hd' }, `${c.newJobs.length} 件新工作等你決定去留`), h('span', { class: 'right' }, toggleButton('new', '攤開'))),
-        h('div', { class: 'l2' }, h('span', { class: 'tx' }, '還沒決定要不要做，攤開逐件選。')),
+        h('div', { class: 'l2' }, h('span', { class: 'tx' }, view.snapshot.mode === 'planning' ? '也列在右邊挑選欄的「還沒決定」。' : '還沒決定要不要做，攤開逐件選。')),
         open ? h('div', { class: 'exp' }, c.newJobs.map((j) => newJobRow(j, cx))) : null)));
   }
   if (c.snoozed.length) {
@@ -79,16 +80,39 @@ function waitingRows(items, cx) {
   return items.map((w) => (w.type === 'rev' ? revisionRow(w.rev, cx) : jobRow(w.job, 'you', cx)));
 }
 
+// 做完組攤開時依本週目標分段：照 week.goals 的順序，段標「目標名 做完 x／共 y」，沒掛目標（或掛到不認得的）的放最後「不掛目標」。
+// 沒有本週目標時不分段；沒有做完列的目標不畫段標（左欄本週目標那段照樣寫件數）。
+function finishedRows(list, cx) {
+  const goals = (Array.isArray(view.snapshot.week?.goals) ? view.snapshot.week.goals : []).filter((g) => g && Number.isFinite(g.id));
+  if (!goals.length) return list.map((j) => jobRow(j, 'finished', cx));
+  const counts = goalCounts(view.snapshot);
+  const known = new Set(goals.map((g) => g.id));
+  const parts = [
+    ...goals.map((g) => ({ id: g.id, name: g.text, count: counts.get(g.id), jobs: list.filter((j) => j.goal === g.id) })),
+    { id: 'none', name: '不掛目標', count: ungoaled(view.snapshot), jobs: list.filter((j) => !known.has(j.goal)) },
+  ];
+  return parts.filter((p) => p.jobs.length).flatMap((p) => [
+    h('div', { class: 'goalsec', 'data-goal': p.id }, h('b', {}, p.name), h('span', { class: 'n' }, goalDone(p.count))),
+    ...p.jobs.map((j) => jobRow(j, 'finished', cx)),
+  ]);
+}
+
 function byStateGroups(c, cx) {
   const out = [];
   const tail = bottomLines(c, cx);
   if (c.waiting.length || tail.length) out.push(section('you', TITLES.you, c.waiting.length, [...waitingRows(c.waiting, cx), ...tail], { you: true }));
+  // 規劃中「上週沒選去處」：等你組下面，組名後寫幾件已選、幾件還沒選；每列照它原本的狀態畫，多一排去處鈕。
+  if (c.leftover.length) {
+    const open = c.leftover.filter(unpicked).length;
+    out.push(section('leftover', TITLES.leftover, c.leftover.length, c.leftover.map((j) => jobRow(j, slotOf(j), cx)), { note: leftoverCounts(c.leftover.length - open, open) }));
+  }
   for (const g of GROUP_ORDER) {
     const list = c.groups[g];
     if (!list.length) continue;
     // 做完組平常摺起，只有表頭與〔攤開〕；其他組一直攤著。
     const folded = g === 'finished' && !isOpen('finished');
-    out.push(section(g, TITLES[g], list.length, folded ? [] : list.map((j) => jobRow(j, g, cx)), { tool: g === 'finished' ? toggleButton('finished', '攤開') : null }));
+    const rows = folded ? [] : g === 'finished' ? finishedRows(list, cx) : list.map((j) => jobRow(j, g, cx));
+    out.push(section(g, TITLES[g], list.length, rows, { tool: g === 'finished' ? toggleButton('finished', '攤開') : null }));
   }
   return out;
 }
