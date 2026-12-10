@@ -1,5 +1,10 @@
 // 畫面上的句子怎麼組（純函式，不碰畫面、不讀真的時鐘；時間與時區都由呼叫端給）。
 
+// 查表只認自己的鍵：後端給了 `constructor` 這類名字時，不會查到物件原型上的函式。
+const own = (table, key) => (typeof key === 'string' && Object.hasOwn(table, key) ? table[key] : undefined);
+// 時間要是 Date 表示得出的毫秒數（正負 8.64e15 以內）才算，其他當不知道。
+const isTime = (ms) => Number.isFinite(ms) && Math.abs(ms) <= 8.64e15;
+
 const WEEKDAY = { Sun: '日', Mon: '一', Tue: '二', Wed: '三', Thu: '四', Fri: '五', Sat: '六' };
 
 // 12/9（三）
@@ -35,7 +40,7 @@ export const GLOBAL_WHY = {
 };
 
 export function whyText(code) {
-  return WHY[code] ?? GLOBAL_WHY[code] ?? `現在不能按（${code}）`;
+  return own(WHY, code) ?? own(GLOBAL_WHY, code) ?? `現在不能按（${code}）`;
 }
 
 // 系統橫條（頁頂下面，一則一行，由上往下）。每行 {kind, bold, text, refresh}：
@@ -71,7 +76,7 @@ export function sysLines(view) {
 
 // 幾分鐘、幾小時、幾天；from 比 now 晚時當 0。不是數字回 null（呼叫端不畫那一格）。
 function span(from, now) {
-  if (!Number.isFinite(from) || !Number.isFinite(now)) return null;
+  if (!isTime(from) || !isTime(now)) return null;
   const min = Math.max(0, Math.floor((now - from) / 60000));
   if (min < 60) return `${min} 分鐘`;
   const hr = Math.floor(min / 60);
@@ -93,8 +98,13 @@ export function idle(at, now) {
 
 // 「12/11 09:00」（24 小時制，照給的時區）
 export function clock(ms, timeZone) {
-  if (!Number.isFinite(ms)) return '時間不明';
-  const parts = new Intl.DateTimeFormat('en-US', { timeZone, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(ms));
+  if (!isTime(ms)) return '時間不明';
+  let parts;
+  try {
+    parts = new Intl.DateTimeFormat('en-US', { timeZone, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(ms));
+  } catch {
+    return '時間不明'; // 不認得的時區
+  }
   const get = (t) => parts.find((p) => p.type === t)?.value;
   return `${get('month')}/${get('day')} ${get('hour')}:${get('minute')}`;
 }
@@ -124,6 +134,7 @@ const OTHER_LABEL = {
 };
 
 // 一列第一行的粗字：等你的寫它在問什麼（各類有例外），其他寫標題。
+// 補資料寫「要你補一項：」接它問的那句（asks），沒有問句才接資料名（fact）：資料名是步驟表裡的代號（例如 ui），使用者看不懂。
 export function headline(job) {
   const y = job?.you;
   const title = typeof job?.title === 'string' ? job.title : `#${job?.id}`;
@@ -133,16 +144,16 @@ export function headline(job) {
     case 'missing_fact':
       return `要你補一項：${y.asks ?? d.fact ?? '一項資料'}`;
     case 'child_cancelled':
-      return `${d.count ?? '有'} 件子工作被取消了，剩下的要照樣做完嗎？`;
+      return Number.isFinite(d.count) ? `${d.count} 件子工作被取消了，剩下的要照樣做完嗎？` : '有子工作被取消了，剩下的要照樣做完嗎？';
     case 'unreadable':
       return '這條讀不出來';
     case 'by_hand':
       if (d.local_update) return `合併好了，但你電腦上的 ${d.local_update.repo} repo 沒跟著更新`;
       break;
     case 'other':
-      return `等你處理（${OTHER_LABEL[y.other] ?? y.other ?? '沒寫種類'}）`;
+      return `等你處理（${own(OTHER_LABEL, y.other) ?? (typeof y.other === 'string' ? y.other : '沒寫種類')}）`;
     default:
-      if (!(y.kind in KIND_LABEL)) return `等你處理（${y.kind}）`;
+      if (!own(KIND_LABEL, y.kind)) return `等你處理（${y.kind}）`;
   }
   return y.asks ?? 'AI 在等你，按〔看摘要〕';
 }
@@ -151,9 +162,9 @@ export function headline(job) {
 export function waitsText(w, timeZone) {
   if (!w) return '馬上接著走。';
   const parts = [];
-  const jobs = Array.isArray(w.jobs) ? w.jobs : [];
-  if (jobs.length) parts.push(`等${jobs.map((j) => `「${j.title}」`).join('、')}做完`);
-  if (Number.isFinite(w.until)) parts.push(`等到 ${clock(w.until, timeZone)}`);
+  const jobs = (Array.isArray(w.jobs) ? w.jobs : []).filter((j) => j && typeof j === 'object');
+  if (jobs.length) parts.push(`等${jobs.map((j) => `「${typeof j.title === 'string' ? j.title : `#${j.id}`}」`).join('、')}做完`);
+  if (isTime(w.until)) parts.push(`等到 ${clock(w.until, timeZone)}`);
   return parts.length ? `${parts.join('，')}。` : '馬上接著走。';
 }
 
@@ -181,14 +192,15 @@ export const PR_STATES = {
 // 列上的 PR 號：{text, cls, title}。草稿與已關把狀態字寫出來，其他只寫號碼、狀態放顏色與滑過的說明。
 export function prText(pr) {
   if (!pr || !Number.isFinite(pr.number)) return null;
-  const s = PR_STATES[pr.state] ?? { text: pr.state ?? '狀態不明', cls: 'x' };
-  const quiet = s.cls === 'x' || !(pr.state in PR_STATES);
+  const known = own(PR_STATES, pr.state);
+  const s = known ?? { text: typeof pr.state === 'string' ? pr.state : '狀態不明', cls: 'x' };
+  const quiet = s.cls === 'x' || !known;
   return { text: quiet ? `#${pr.number} ${s.text}` : `#${pr.number}`, cls: s.cls, title: `PR #${pr.number}：${s.text}` };
 }
 
 // 晚點提醒放到什麼時候：「已放到 12/9 17:00」或「有新動靜再說」。
 export function snoozeText(snooze, timeZone) {
   if (snooze?.on_news === true) return '有新動靜再說';
-  if (Number.isFinite(snooze?.until)) return `已放到 ${clock(snooze.until, timeZone)}`;
+  if (isTime(snooze?.until)) return `已放到 ${clock(snooze.until, timeZone)}`;
   return '晚點提醒';
 }

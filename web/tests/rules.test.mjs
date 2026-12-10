@@ -65,6 +65,8 @@ test('「新的」：兩個看過時間都是 null 算新；只有一個照那�
   assert.equal(isNew({ changed_at: 5, seen_at: 5 }, s(null)), false, '等於不算新');
   assert.equal(isNew({ changed_at: 5, seen_at: 1 }, s(6)), false, '取兩個看過時間較晚那個');
   assert.equal(isNew({ changed_at: 7, seen_at: 1 }, s(6)), true);
+  assert.equal(isNew({ changed_at: null, seen_at: null }, s(null)), true, '兩個看過時間都 null 就算新，不看 changed_at');
+  assert.equal(isNew({ changed_at: null, seen_at: 1 }, s(null)), false);
 });
 
 test('只在畫面動的按鈕不包含會改東西的', () => {

@@ -27,6 +27,9 @@ export const GROUP_ORDER = ['working', 'waiting', 'not_started', 'finished'];
 // 六個去處（格式說明「`place` 去處」那行的第二份）。
 export const PLACES = ['undecided', 'later', 'this_week', 'paused', 'done', 'dropped'];
 
+// 查表一律只認自己的鍵：後端給了 `constructor`、`toString` 這類名字時，不會查到物件原型上的函式。
+const own = (table, key) => (typeof key === 'string' && Object.hasOwn(table, key) ? table[key] : undefined);
+
 const isUnreadable = (j) => j?.state === 'failed' && j?.you?.kind === 'unreadable';
 
 // 這件該不該畫在總表（等你組最下面那行的新工作另算）：本週的，加上不管去處都算的讀不出來。
@@ -42,7 +45,7 @@ export function isNewJob(j) {
 // 這件落在哪一組。`you` 是 null 卻在等你的（格式外）照「不認得的狀態」放在做組。
 export function slotOf(j) {
   if (isUnreadable(j)) return 'you';
-  const g = STATE_GROUP[j?.state];
+  const g = own(STATE_GROUP, j?.state);
   if (g === 'you' && !(j.you && typeof j.you.kind === 'string')) return 'working';
   return g ?? 'working';
 }
@@ -77,6 +80,7 @@ const byId = (a, b) => a.id - b.id;
 const text = (v) => (typeof v === 'string' ? v : '');
 
 // 搜尋：標題、問句、主線、專案、#編號、從哪搬來的舊編號，不分大小寫；空字串＝全部。
+// 改版報告不是工作，比它的摘要與步驟表名（revMatches）；沒有符合的就不出現。
 export function matches(job, query) {
   const q = text(query).trim().toLowerCase();
   if (!q) return true;
@@ -90,10 +94,12 @@ function revMatches(rev, query) {
 }
 
 // 往上找最上層、而且在總表上的那件（孫工作只縮一層，放最上層指揮線的攤開處）。
+// 指到自己或繞成一圈（格式外）時當沒有上一層，照自己的狀態放。
 function rootOf(job, board) {
   let top = null;
-  const seen = new Set();
-  for (let p = job.parent; p && board.has(p.id) && !seen.has(p.id); p = board.get(p.id).parent) {
+  const seen = new Set([job.id]);
+  for (let p = job.parent; p && board.has(p.id); p = board.get(p.id).parent) {
+    if (seen.has(p.id)) return null;
     seen.add(p.id);
     top = board.get(p.id);
   }
@@ -109,6 +115,7 @@ function rootOf(job, board) {
 //   newJobs  去處還沒決定的工作；snoozed 晚點提醒的工作
 //   children 指揮線編號 → 它攤開處要畫的子工作；above 指揮線編號 → {you, snoozed} 有幾件子工作在上面等你／在晚點提醒
 //   count    總表件數（畫在各組、攤開處與晚點提醒那行的工作；不含新工作、改版報告）
+//   streams  project → 它底下不是 null 的主線（依主線的組名用；照沒有搜尋字的全部算，組名不跟著搜尋變）
 export function classify(snapshot, { query = '', flat = false } = {}) {
   const jobs = Array.isArray(snapshot?.jobs) ? snapshot.jobs.filter((j) => j && Number.isFinite(j.id)) : [];
   const board = new Map(jobs.filter(onBoard).map((j) => [j.id, j]));
@@ -123,7 +130,13 @@ export function classify(snapshot, { query = '', flat = false } = {}) {
     above: {},
     count: 0,
     flat: !nest,
+    streams: new Map(),
   };
+  for (const j of board.values()) {
+    if (j.stream === null || j.stream === undefined) continue;
+    if (!out.streams.has(j.project)) out.streams.set(j.project, new Set());
+    out.streams.get(j.project).add(j.stream);
+  }
   for (const j of board.values()) {
     if (!matches(j, query)) continue;
     out.count++;
@@ -163,12 +176,7 @@ export function byStream(classified) {
     ...GROUP_ORDER.flatMap((g) => classified.groups[g].map((job) => ({ job, slot: g }))),
     ...Object.values(classified.children).flat().map((job) => ({ job, slot: slotOf(job) })),
   ];
-  const streamsOf = new Map();
-  for (const { job } of [...items, ...classified.snoozed.map((job) => ({ job }))]) {
-    if (job.stream === null || job.stream === undefined) continue;
-    if (!streamsOf.has(job.project)) streamsOf.set(job.project, new Set());
-    streamsOf.get(job.project).add(job.stream);
-  }
+  const streamsOf = classified.streams ?? new Map();
   const groups = new Map();
   for (const it of items) {
     const key = String(it.job.stream ?? it.job.project ?? '');
@@ -198,6 +206,6 @@ export function byStream(classified) {
 // 左欄每個去處的件數（照 `place` 算全部工作）。
 export function placeCounts(jobs) {
   const counts = Object.fromEntries(PLACES.map((p) => [p, 0]));
-  for (const j of Array.isArray(jobs) ? jobs : []) if (j && j.place in counts) counts[j.place]++;
+  for (const j of Array.isArray(jobs) ? jobs : []) if (j && typeof j.place === 'string' && Object.hasOwn(counts, j.place)) counts[j.place]++;
   return counts;
 }

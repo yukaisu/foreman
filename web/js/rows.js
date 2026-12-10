@@ -7,6 +7,11 @@ import { isNew, LOCAL_ONLY, pressable } from './rules.js';
 import { childLine, clock, headline, idle, KIND_LABEL, prText, snoozeText, TRACKS, waited, waitsText, whyText } from './text.js';
 import { NOT_YET } from './topbar.js';
 
+// 格式外的值不讓整張總表畫不出來：陣列只留物件、查表只認自己的鍵。
+const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
+const handItems = (job) => objects(job.you?.detail?.items);
+const firstQuestion = (job) => objects(job.you?.detail?.questions)[0] ?? null;
+
 // 每列的「結果字」與「停用原因」兩格；按鈕按了寫進結果字。
 function rowState() {
   return { res: h('span', { class: 'res', 'aria-live': 'polite' }), whys: new Set() };
@@ -63,7 +68,7 @@ function stateIcon(job, slot) {
 // 進度格＋目前那格的名字；目前那格依狀態上色（在做藍、等你黃、失敗紅、做完全綠）。
 function progress(job, slot) {
   const p = job.progress;
-  const names = TRACKS[p?.track];
+  const names = typeof p?.track === 'string' && Object.hasOwn(TRACKS, p.track) ? TRACKS[p.track] : null;
   if (!names || !Number.isInteger(p.at)) return null;
   const at = Math.min(Math.max(p.at, 0), names.length - 1);
   const done = slot === 'finished';
@@ -104,7 +109,7 @@ function tagOf(job) {
 // 第二行那一句。
 function sentence(job, slot, ctx) {
   const title = job.title ?? '';
-  if (slot === 'snoozed') return `${title}，等你（${snoozeText(job.snooze, ctx.tz)}）`;
+  if (slot === 'snoozed') return `${title ? `${title}，` : ''}等你（${snoozeText(job.snooze, ctx.tz)}）`;
   if (slot === 'you') return title;
   if (job.state === 'ai_gone') return `上次在做：${job.ai?.doing ?? title}`;
   if (slot === 'waiting') return waitsText(job.waits_for, ctx.tz);
@@ -137,8 +142,7 @@ function youButtons(job, ctx, rs, open) {
   const d = job.you?.detail ?? {};
   switch (kindOf(job)) {
     case 'choose': {
-      const q = Array.isArray(d.questions) ? d.questions[0] : null;
-      return (q?.options ?? []).map((o) =>
+      return objects(firstQuestion(job)?.options).map((o) =>
         button(ctx, rs, job, 'B12', o.recommended ? [o.text, h('em', {}, '建議')] : o.text, { cls: o.recommended ? 'rec' : 'line', attrs: { 'data-option': o.key } }));
     }
     case 'confirm_direction': {
@@ -155,7 +159,7 @@ function youButtons(job, ctx, rs, open) {
     case 'report':
       return [button(ctx, rs, job, 'B27', '看完了', { cls: '' }), button(ctx, rs, job, 'B28', '附 1 題', { cls: 'line' })];
     case 'by_hand': {
-      const items = Array.isArray(d.items) ? d.items : [];
+      const items = handItems(job);
       if (items.length > 1) {
         const key = `list:${job.id}`;
         return [button(ctx, rs, job, 'B30', open(key) ? '收起清單' : `攤開清單（${items.length} 件）`, { always: true, attrs: { 'aria-expanded': String(open(key)) }, onClick: () => ctx.toggle(key) })];
@@ -169,8 +173,7 @@ function youButtons(job, ctx, rs, open) {
 
 // 要你親手做的清單攤開：每件一小列，做好的綠勾。
 function byHandList(job, ctx, rs) {
-  const items = job.you?.detail?.items ?? [];
-  return h('div', { class: 'exp' }, items.map((it) =>
+  return h('div', { class: 'exp' }, handItems(job).map((it) =>
     h('div', { class: `xi${it.done ? ' ok' : ''}` },
       it.done ? icon('done', 'done') : icon('todo', 'todo'),
       h('div', {},
@@ -206,9 +209,9 @@ export function jobRow(job, slot, ctx) {
     h('span', { class: 'tx' }, tagOf(job), crumbOf(job), sentence(job, slot, ctx)),
     goalSelect(), progress(job, slot));
   const extra = [];
-  const q = kind === 'choose' && Array.isArray(job.you?.detail?.questions) ? job.you.detail.questions[0] : null;
+  const q = kind === 'choose' ? firstQuestion(job) : null;
   if (q?.due && Number.isFinite(q.due.at)) {
-    const def = q.options?.find((o) => o.key === q.due.default)?.text;
+    const def = objects(q.options).find((o) => o.key === q.due.default)?.text;
     extra.push(h('div', { class: 'due' }, q.due.undoable === true && def ? `${clock(q.due.at, ctx.tz)} 前不回，就照「${def}」做。` : `${clock(q.due.at, ctx.tz)} 前沒回會再提醒，一直等你。`));
   }
   if (kind === 'missing_fact' && job.you?.detail?.why) extra.push(h('div', { class: 'due' }, job.you.detail.why));
@@ -238,7 +241,7 @@ export function jobRow(job, slot, ctx) {
   if (!acts) l1.querySelector('.right').prepend(rs.res);
 
   const below = [];
-  if (kind === 'by_hand' && (job.you?.detail?.items?.length ?? 0) > 1 && open(`list:${job.id}`)) below.push(byHandList(job, ctx, rs));
+  if (kind === 'by_hand' && handItems(job).length > 1 && open(`list:${job.id}`)) below.push(byHandList(job, ctx, rs));
   if (hasKids(job, ctx) && open(kidsKey)) below.push(childArea(job, ctx));
 
   return h('div', {
@@ -282,7 +285,7 @@ export function revisionRow(rev, ctx) {
         h('span', { class: 'kind' }, KIND_LABEL.revision),
         h('span', { class: 'hd' }, `步驟表換新版：${n} 件做到一半的工作要換過去`),
         h('span', { class: 'right' }, h('span', { class: 'n' }, waited(rev.since, ctx.now)))),
-      h('div', { class: 'l2' }, h('span', { class: 'tx' }, `${rev.summary ?? ''}。你按之前，這 ${n} 件照舊版繼續走。`.replace(/^。/, ''))),
+      h('div', { class: 'l2' }, h('span', { class: 'tx' }, `${typeof rev.summary === 'string' && rev.summary.trim() ? `${rev.summary.trim().replace(/。$/, '')}。` : ''}你按之前，這 ${n} 件照舊版繼續走。`)),
       h('div', { class: 'acts' }, button(ctx, rs, null, 'B10', '看摘要', { always: true }), rs.res)));
 }
 

@@ -1,5 +1,5 @@
-// 畫面句子怎麼組：日期、幾分鐘前、停用原因、系統橫條。
-// 假的部分：snap() 手寫一包只有頁頂用到的欄位；最後一個測試另讀 web/fixtures/ 四份真的假資料。
+// 畫面句子怎麼組：日期、幾分鐘前、停用原因、系統橫條，與總表用的句子（等了多久、時間、在等什麼、第一行粗字、PR 號…）。
+// 假的部分：snap() 手寫一包只有頁頂用到的欄位；「---- 總表用的句子 ----」之前那個測試另讀 web/fixtures/ 四份真的假資料；總表句子全用手寫的最小物件。
 // 守不到：句子放上畫面的樣子（web-check 守）、讀資料與網頁版本碼怎麼比（source.test.mjs 守）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -157,4 +157,25 @@ test('子線件數、PR 號、晚點提醒', () => {
   assert.equal(prText(null), null);
   assert.equal(snoozeText({ until: NOW, on_news: false }, TZ), '已放到 12/9 10:00');
   assert.equal(snoozeText({ until: null, on_news: true }, TZ), '有新動靜再說');
+});
+
+test('時間的邊界：剛好 24 小時、午夜寫 00 不寫 24、壞時間與不認得的時區寫「時間不明」', () => {
+  assert.equal(waited(NOW - 24 * 60 * MIN, NOW), '等了 1 天');
+  assert.equal(waited(NOW - (24 * 60 - 1) * MIN, NOW), '等了 23 小時');
+  assert.equal(clock(NOW + 14 * 60 * MIN, TZ), '12/10 00:00');
+  assert.equal(clock(1e20, TZ), '時間不明');
+  assert.equal(clock(NOW, 'Mars/Base'), '時間不明');
+  assert.equal(waited(-1e300, NOW), null);
+});
+
+test('格式外的值：原型上的名字當不認得、等的工作缺標題寫編號、取消件數不明', () => {
+  const j = (kind, more = {}) => ({ id: 1, title: '標題', state: 'needs_you', you: { kind, asks: 'q', other: null, detail: null, ...more } });
+  assert.equal(headline(j('toString')), '等你處理（toString）');
+  assert.equal(headline(j('other', { other: 'constructor' })), '等你處理（constructor）');
+  assert.equal(headline(j('other', { other: { x: 1 } })), '等你處理（沒寫種類）');
+  assert.equal(headline(j('child_cancelled', { detail: null })), '有子工作被取消了，剩下的要照樣做完嗎？');
+  assert.equal(headline({ id: 7, title: null, state: 'working', you: null }), '#7');
+  assert.equal(prText({ number: 1, state: 'constructor' }).text, '#1 constructor');
+  assert.equal(whyText('constructor'), '現在不能按（constructor）');
+  assert.equal(waitsText({ jobs: [null, { id: 3 }], until: null }, TZ), '等「#3」做完。');
 });
