@@ -828,11 +828,11 @@ async function checkTyping(browser, url, fx) {
 
 // ---- 示意圖並排 ----
 
-const MOCKUP_GROUPS = ['approve', 'chat', 'trouble', 'gaps-panels', 'gaps-home'];
+const MOCKUP_GROUPS = ['approve', 'chat', 'trouble', 'gaps-panels', 'gaps-home', 'planning', 'review'];
 
 // 每組對到哪份情境、打開什麼：照計畫的對照。
 async function mockupShot(browser, srvUrl, group, width) {
-  const scenario = ['trouble', 'gaps-panels'].includes(group) ? 'trouble' : 'normal';
+  const scenario = ['trouble', 'gaps-panels'].includes(group) ? 'trouble' : ['planning', 'review'].includes(group) ? group : 'normal';
   const { page } = await openPage(browser, width, `${srvUrl}?f=${scenario}`);
   try {
     await waitReady(page);
@@ -846,6 +846,8 @@ async function mockupShot(browser, srvUrl, group, width) {
     if (group === 'trouble') await open((await page.$('#board [data-job="416"] button[data-button="B10"]')) ? 416 : 453);
     if (group === 'gaps-panels') await open(451);
     if (group === 'gaps-home') await page.click('#board [data-line="new"] button[data-button="B30"]');
+    // 規劃中寬 500 一打開是全寬挑選欄；示意圖 planning-500 畫的是按〔← 回總表〕之後的總表。
+    if (group === 'planning' && width <= 640) await page.click('#panel .ph .back');
     await page.evaluate(() => window.scrollTo(0, 0));
     return await page.screenshot({ fullPage: true });
   } finally {
