@@ -75,7 +75,8 @@ function mergeInto(note, ctx, rs) {
   return [sel, go];
 }
 
-function noteCard(note) {
+// 記下的事一則（挑選欄與左欄「記下的事」清單共用）；row 給了加 data-row="<row>:<編號>"（清單的件數檢查數它）。
+export function noteCard(note, { row = null } = {}) {
   const ctx = ctxOf();
   const scope = `note:${note.id}`;
   const rs = rowState(scope);
@@ -90,7 +91,7 @@ function noteCard(note) {
   // 一則記下的事只能有一個去處：任何一顆在送，整則的按鈕與下拉都停用，不會同時刪掉又變成工作。
   if (resultFor(scope)?.phase === 'pending') for (const el of acts) el.disabled = true;
   const source = typeof note.source === 'string' && Object.hasOwn(NOTE_SOURCE, note.source) ? NOTE_SOURCE[note.source] : '記下的';
-  return h('div', { class: 'card note', 'data-note': note.id },
+  return h('div', { class: 'card note', 'data-note': note.id, 'data-row': row ? `${row}:${note.id}` : null },
     icon('note', 'q'),
     h('div', {},
       h('div', { class: 'src' }, note.stream ? `${source}・${note.stream}` : source),

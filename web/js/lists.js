@@ -13,7 +13,10 @@ import {
   clock, courseText, dateLabel, doneWeekLabel, monthDay, quizStateText, REACTIONS, reactionText, TRACKS, tryText, weekStartOf,
 } from './text.js';
 import { isStaleLater } from './week.js';
-import { pickerBack } from './picker.js';
+import { noteCard, pickerBack } from './picker.js';
+import { checkItem } from './summary.js';
+import { standupParts } from './week.js';
+import { CHECK_KIND, STANDUP_PART } from './text.js';
 
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
 const str = (v) => (typeof v === 'string' && v.trim() ? v : null);
@@ -51,12 +54,20 @@ export const LISTS = {
   paused: { ...PLACE_LIST('paused', '暫停', 'pause', 'place_since'), draw: (env, items) => items.map((j) => pausedRow(env, j)), foot: '按〔回本週〕放回本週「還沒開始」，再按〔開始〕從停下那一步接著做。' },
   done: { ...PLACE_LIST('done', '做完', 'done', 'place_since'), draw: (env, items) => doneBody(env, items) },
   dropped: { ...PLACE_LIST('dropped', '放棄', 'drop', 'place_since'), draw: (env, items) => items.map((j) => droppedRow(env, j)) },
-  // 回報：還沒看、看過的兩頁；看完的離開第一頁。
+  // 記下的事：一頁，新的在上；每則照挑選欄的畫法（變成工作、併進、以後、刪掉，你說過的多〔就照現在這樣〕）。
+  notes: {
+    name: '記下的事', ic: 'note', field: 'notes',
+    tabs: null,
+    rows: (s) => objs(s, 'notes').sort(newest('at')),
+    draw: (env, items) => items.map((x) => noteCard(x, { row: 'notes' })),
+    hint: '每則選一個去處：變成工作、併進某件、放到以後或刪掉。',
+  },
+  // 回報：還沒看、看過的兩頁；看完的離開第一頁。第三頁是過去每天的早會稿（整包有 standups_past 才有）。
   reports: {
     name: '回報', ic: 'report', field: 'reports',
-    tabs: (s) => [{ key: 'new', label: `還沒看 ${unseenReports(s).length}` }, { key: 'seen', label: '看過的' }],
-    rows: (s, tab) => (tab === 'seen' ? objs(s, 'reports').filter((r) => r.seen === true) : unseenReports(s)).sort(newest('at')),
-    draw: (env, items) => items.map((r) => reportRow(env, r)),
+    tabs: (s) => [{ key: 'new', label: `還沒看 ${unseenReports(s).length}` }, { key: 'seen', label: '看過的' }, ...('standups_past' in s ? [{ key: 'past', label: '每天的早會稿' }] : [])],
+    rows: (s, tab) => (tab === 'past' ? objs(s, 'standups_past') : (tab === 'seen' ? objs(s, 'reports').filter((r) => r.seen === true) : unseenReports(s)).sort(newest('at'))),
+    draw: (env, items, tab) => items.map((r) => (tab === 'past' ? pastRow(env, r) : reportRow(env, r))),
   },
   // 每日整理：分頁是有整理的日期（點開那天才抓內文）；件數是整包給的最新那天的則數。
   digest: {
@@ -74,6 +85,13 @@ export const LISTS = {
     draw: (env, items) => items.map((q) => quizRow(env, q)),
     hint: '工作收尾時附的題目，沒答完的留在這裡。用自己的話答，AI 判對錯。',
   },
+  // 檢討與試行：一頁兩段（檢討建議、新擋下試行），件數是全部；每項照回顧中的畫法。
+  checks: {
+    name: '檢討與試行', ic: 'check', field: 'checks',
+    tabs: null,
+    rows: (s) => objs(s, 'checks').sort(newest('since')),
+    draw: (env, items) => checkSections(items).map(([label, list]) => [h('div', { class: 'lsec' }, label), list.map((c) => checkItem({ ctx: env.ctx, tz: env.ctx.tz }, c, { inList: true }))]),
+  },
   course: {
     name: '可以上的課', ic: 'course', field: 'courses',
     tabs: null,
@@ -84,6 +102,19 @@ export const LISTS = {
 };
 
 const unseenReports = (s) => objs(s, 'reports').filter((r) => r.seen !== true);
+
+// 檢討與試行分段：檢討建議在前、試行在後，不認得的種類照它的代號另成一段排最後。
+export function checkSections(items) {
+  const order = Object.keys(CHECK_KIND);
+  const groups = new Map();
+  for (const c of items) {
+    const k = typeof c.kind === 'string' ? c.kind : '';
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(c);
+  }
+  const rank = (k) => (order.includes(k) ? order.indexOf(k) : order.length);
+  return [...groups].sort(([a], [b]) => rank(a) - rank(b)).map(([k, list]) => [Object.hasOwn(CHECK_KIND, k) ? CHECK_KIND[k] : `其他（${k || '沒寫種類'}）`, list]);
+}
 
 // 左欄黃點（只算回報、每日整理、考題；去處、記下的事、檢討與試行在 side.js）：
 // 回報、考題有一則還沒看（答）而且比上次〔全部看過〕新；每日整理最新那天還沒點開過。
@@ -527,4 +558,46 @@ function courseRow(env, c) {
     lines: t.lines.map((l) => h('span', { class: 'tx' }, l)),
     acts: [str(c.cmd) ? copy(c.cmd, '複製上課指令', '', 'cmd') : null, c.notes_exists === true && str(c.notes) ? copy(c.notes, '複製筆記位置', 'ghost', 'notes') : null],
   });
+}
+
+// ---- 過去的早會稿 ----
+
+// 回報第三頁的一列：「12/8 的早會稿・6 句」＋〔看全文〕。
+function pastRow(env, p) {
+  const rs = rowState(null);
+  const full = h('button', { class: 'btn ghost sm', type: 'button', 'data-item': `${p.id}-standup`, on: { click: () => openStandup(p.id) } }, '看全文');
+  return card(env, 'standup', p.id, 'report', 'plain', {
+    title: `${dateLabel(p.date)} 的早會稿`, right: n(Number.isInteger(p.count) ? `${p.count} 句` : ''), rs,
+    acts: [full],
+  });
+}
+
+// 過去某天的早會稿全文：唯讀，照今天那份的分段（主線 › 昨天做完／現在在做／今天等我處理）畫；標題「回報 › 12/8 的早會稿」。
+export function openStandup(id) {
+  const ck = `standup:${id}`;
+  fetchInto(ck, { standup: id }, 'standup', ck, { redraw: false });
+  openPanel({ ...standupSpec(id), key: ck, tab: null, back: null, origin: 'reports', refresh: () => standupSpec(id) });
+}
+
+function standupSpec(id) {
+  const view = deps.getView();
+  const p = objs(view?.snapshot, 'standups_past').find((x) => x.id === id);
+  if (!p) return null;
+  const env = envOf(view, 'reports');
+  const ck = `standup:${id}`;
+  const entry = cache.get(ck);
+  const st = entry?.data ?? null;
+  return {
+    crumbs: [{ text: env.from.label, onClick: () => { lastTab.set('reports', 'past'); openList('reports'); } }, `${dateLabel(p.date)} 的早會稿`],
+    tabs: null,
+    body: () => [
+      loadLine(entry, () => retry(ck, { standup: id }, 'standup', ck)),
+      st ? standupParts(st).map((sec) => h('div', { class: 'sus', 'data-stream': sec.stream },
+        h('div', { class: 'sut' }, sec.stream),
+        sec.parts.map((part) => h('div', { class: 'sup' },
+          h('div', { class: 'n' }, STANDUP_PART[part.part] ?? '其他'),
+          part.lines.map((l) => h('div', { class: 'tx' }, `・${l.text ?? ''}`)))))) : null,
+    ],
+    foot: () => null,
+  };
 }

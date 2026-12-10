@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
-import { countOf, doneLines, doneWeeks, droppedSay, firstRows, laterNote, listDot, LISTS, stoppedAt, UNDECIDED_WHERE } from '../js/lists.js';
+import { checkSections, countOf, doneLines, doneWeeks, droppedSay, firstRows, laterNote, listDot, LISTS, stoppedAt, UNDECIDED_WHERE } from '../js/lists.js';
 import { courseText, dateLabel, quizStateText, reactionText, tryText } from '../js/text.js';
 import { placeCounts } from '../js/board.js';
 import { doneWeekLabel, weekStartOf } from '../js/text.js';
@@ -197,4 +197,11 @@ test('四類清單的句子：日期、考題狀態、答過的一次、反應�
   assert.deepEqual(courseText({ state: 'error', why: '讀不到' }), { right: '進度讀不到', lines: ['原因：讀不到'] });
   assert.equal(courseText({ state: 'none' }).right, '還沒開課');
   assert.equal(courseText({ state: 'x' }).right, '狀態：x');
+});
+
+test('檢討與試行一頁兩段：檢討建議在前、試行在後，不認得的種類另成一段排最後；件數是全部', () => {
+  const items = [{ id: 1, kind: 'rule' }, { id: 2, kind: 'odd' }, { id: 3, kind: 'suggestion' }, { id: 4, kind: 'rule' }];
+  assert.deepEqual(checkSections(items).map(([label, list]) => [label, list.map((c) => c.id)]), [['檢討建議', [3]], ['新擋下試行', [1, 4]], ['其他（odd）', [2]]]);
+  assert.equal(countOf({ checks: items }, 'checks'), 4);
+  assert.equal(countOf({ notes: [{ id: 1 }, { id: 2 }] }, 'notes'), 2);
 });

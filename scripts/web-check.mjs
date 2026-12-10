@@ -622,7 +622,7 @@ async function checkPanelMiss(browser, url, fx, width) {
 // ---- 左欄清單：從假資料原文自己算，不 import 畫面的 lists.js ----
 
 // 左欄各類的名字（面板標題第一段）；寫死一份，對回畫面靠下面逐項比。
-const LIST_NAME = { undecided: '還沒決定', later: '以後', paused: '暫停', done: '做完', dropped: '放棄', reports: '回報', digest: '每日整理', quiz: '考題', course: '可以上的課' };
+const LIST_NAME = { undecided: '還沒決定', later: '以後', paused: '暫停', done: '做完', dropped: '放棄', notes: '記下的事', reports: '回報', digest: '每日整理', quiz: '考題', course: '可以上的課', checks: '檢討與試行' };
 
 // 每類該怎麼比：{key: {n: 左欄件數, ids: 第一頁該列的編號（null＝面板內容拿不到，只比左欄與原文）, tab: 第一頁分頁的字或 null,
 // jump: 點進第一列的按鈕與標題}}。整包沒有那一欄的類不列。
@@ -636,6 +636,8 @@ function expectedLists(fx, panels) {
       out[p] = { n: list.length, ids: ids(list), tab: null, jump: (id) => ({ sel: 'button[data-button="B10"]', title: s.jobs.find((j) => String(j.id) === id)?.title, must: !!s.jobs.find((j) => String(j.id) === id)?.buttons?.B10 }) };
     }
   }
+  if ('notes' in s) out.notes = { n: s.notes.length, ids: ids(s.notes), tab: null, jump: null };
+  if ('checks' in s) out.checks = { n: s.checks.length, ids: ids(s.checks), tab: null, jump: null };
   if ('reports' in s) {
     const list = s.reports.filter((r) => r.seen !== true);
     out.reports = { n: list.length, ids: ids(list), tab: `還沒看 ${list.length}`, jump: (id) => ({ sel: `[data-item="${id}-full"]`, title: s.reports.find((r) => String(r.id) === id)?.title, must: true }) };
@@ -758,6 +760,24 @@ async function checkLists(browser, url, fx, panels, name, out) {
         if (focus !== key) bad.push(`「${label}」從清單點進一件再〔關閉〕，焦點在 ${focus}，該回左欄「${label}」`);
       }
     }
+    // 回報第三頁「每天的早會稿」：每份恰好一列，點第一份〔看全文〕標題「回報 › 12/8 的早會稿」、句數對得上，點「回報」回到第三頁。
+    const past = fx.snapshot.standups_past;
+    if (Array.isArray(past) && past.length && fx.transport === 'up' && panels) {
+      await page.click('#side [data-entry="reports"]');
+      await page.click('#panel [data-tab="past"]');
+      const rows = await page.evaluate(() => [...document.querySelectorAll('#panel [data-row^="standup:"]')].map((e) => e.dataset.row.slice(8)));
+      if (rows.join() !== past.map((p) => String(p.id)).join()) bad.push(`「每天的早會稿」列的是 ${rows.join('、')}，該是 ${past.map((p) => p.id).join('、')}`);
+      const p = past[0];
+      await page.click(`#panel [data-item="${p.id}-standup"]`);
+      await panelLoaded(page, `standup:${p.id}`);
+      const got = await page.evaluate(() => ({ title: document.getElementById('panel-title')?.textContent ?? '', lines: [...document.querySelectorAll('#panel .sup .tx')].length }));
+      const md = p.date.slice(5).split('-').map(Number).join('/');
+      const lines = panels.standups[String(p.id)].lines.filter((l) => !l.dropped).length;
+      if (got.title !== `回報 › ${md} 的早會稿` || got.lines !== lines) bad.push(`早會稿 ${p.id} 是「${got.title}」${got.lines} 句，該是「回報 › ${md} 的早會稿」${lines} 句`);
+      await page.click('#panel-title [data-crumb]');
+      if ((await page.evaluate(() => document.querySelector('#panel [role="tab"][aria-selected="true"]')?.dataset.tab)) !== 'past') bad.push('早會稿點「回報」沒回到「每天的早會稿」那頁');
+      seen.listJumps++;
+    }
   } finally {
     await page.close();
   }
@@ -866,6 +886,28 @@ async function checkListPresses(browser, url) {
       const t = await page.textContent('#panel [data-row="digest:902"] .res.bad');
       if (!t.startsWith('沒成功')) bad.push(`每日整理 902 沒成功那列寫「${t}」`);
     });
+  } finally {
+    await page.close();
+  }
+  return { bad, consoleErrors };
+}
+
+// 回顧中那段兩顆〔看摘要〕：「以後裡放超過四週的 N 件」打開以後清單、檢討建議那項打開檢討與試行清單。
+async function checkReviewLinks(browser, url) {
+  const { page, consoleErrors } = await openPage(browser, WIDTHS[0], url);
+  const bad = [];
+  try {
+    if (!(await waitReady(page))) return { bad: ['頁面沒畫完'], consoleErrors };
+    for (const [sel, want] of [['[data-item="stale-later"] button[data-button="B10"]', 'list:later'], ['[data-check] button[data-button="B10"]', 'list:checks']]) {
+      if (!(await page.$(`#board ${sel}`))) {
+        bad.push(`回顧中找不到 ${sel}`);
+        continue;
+      }
+      await page.click(`#board ${sel}`);
+      const got = await page.evaluate(() => document.getElementById('panel').dataset.panel ?? null);
+      if (got !== want) bad.push(`回顧中按 ${sel} 打開的是 ${got}，該是 ${want}`);
+      seen.listJumps++;
+    }
   } finally {
     await page.close();
   }
@@ -1765,6 +1807,7 @@ async function runFixtures(chromium) {
       ['typing', '打到一半的字', await checkTyping(browser, `${srv.url}?f=normal`, await loadFx('normal'))],
       ['lists', '清單上的按鈕', await checkListPresses(browser, `${srv.url}?f=normal`)],
       ['lists', '還沒配對時的清單', await checkListsLocked(browser, `${srv.url}?f=unpaired`, await loadFx('unpaired'))],
+      ['lists', '回顧中的〔看摘要〕', await checkReviewLinks(browser, `${srv.url}?f=review`)],
     ];
     for (const [kind, title, r] of flows) {
       total[kind] += r.bad.length;
