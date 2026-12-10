@@ -16,6 +16,7 @@
 //! | `fake: linger <毫秒>` | 輸入被關之後再留多久才結束 | 0 |
 //! | `fake: background <毫秒>` | 開始做事時另開一個活這麼久的背景程式（學 AI 自己開的背景工作），不等它、不收它 | 不開 |
 //! | `fake: ignore-term` | 客氣的結束要求（SIGTERM）不理，只有強制砍才死 | 會死 |
+//! | `fake: record <檔>` | 起落紀錄寫進這個檔（絕對路徑），跟 `--record <檔>` 一樣；兩個都給算錯 | 不記 |
 //!
 //! 第一行不是題目、`fake:` 後面不認得或數字讀不懂：錯誤輸出寫是哪一行、結束碼 2（打錯字不會默默照預設演）。
 //!
@@ -24,7 +25,9 @@
 //! 帶著它時不再讀第一行，劇本從參數拿（只傳 `fake:` 那幾行，題目可能很長）。前提是工人送完題目那一行就不再寫，
 //! 換之前不會多讀走後面的東西。
 //!
-//! 起落紀錄（`--record <檔>`）：給測試看「同一件工作是不是同時有兩個 AI 在跑」。工作與執行編號從工人設的
+//! 起落紀錄（`--record <檔>`）：給測試看「同一件工作是不是同時有兩個 AI 在跑」。也可以寫在題目裡（`fake: record <檔>`），
+//! 給真的控制程式起的假 AI 用：控制程式起假 AI 時不帶 `--record`。題目裡的要絕對路徑（假 AI 的工作資料夾是每次執行
+//! 自己的資料夾，相對路徑會散成很多份）。工作與執行編號從工人設的
 //! `FOREMAN_JOB`、`FOREMAN_RUN` 讀（缺了或讀不懂結束碼 2）。每行用 tab 隔開五欄：
 //! `<幾點，毫秒> <start|background|clash|end> <工作> <執行編號> <程序編號>`，`background` 那行的程序編號是背景程式的。
 //! 撞到怎麼知道：從開始到死掉都鎖住 `<檔>.j<工作>.lock`；鎖不到代表同一件工作另一個假 AI 還活著，
@@ -61,6 +64,8 @@ struct Script {
     linger: Duration,
     background: Option<Duration>,
     ignore_term: bool,
+    /// `fake: record <檔>`：起落紀錄寫在哪。
+    record: Option<PathBuf>,
     /// `fake:` 開頭的原文行，換成「不理客氣結束」的那一份時從參數傳過去。
     lines: Vec<String>,
 }
@@ -89,11 +94,16 @@ pub fn main(args: &[OsString]) -> u8 {
         Ok(script) => script,
         Err(why) => return refuse(&why),
     };
+    // 兩個都給就拒絕，不默默挑一個；換成「不理客氣結束」那一份之前就先擋。
+    let path = match (&opts.record, &script.record) {
+        (Some(_), Some(_)) => return refuse("--record 與題目裡的 fake: record 只能給一個"),
+        (a, b) => a.as_ref().or(b.as_ref()),
+    };
     if script.ignore_term && opts.term_ignored.is_none() {
         // 成功不會回來。
         return refuse(&become_term_ignored(&opts, &script));
     }
-    let record = match opts.record.as_deref().map(Record::open).transpose() {
+    let record = match path.map(PathBuf::as_path).map(Record::open).transpose() {
         Ok(record) => record,
         Err(why) => return refuse(&why),
     };
@@ -230,10 +240,23 @@ fn parse_script(text: &str) -> Result<Script, String> {
             "result" => script.result = parse_result(arg).ok_or(format!("「{line}」不認得"))?,
             "background" => script.background = Some(ms()?),
             "ignore-term" if arg.is_empty() => script.ignore_term = true,
+            "record" => script.record = Some(record_path(line, arg, &script.record)?),
             _ => return Err(format!("不認得的指令：「{line}」")),
         }
     }
     Ok(script)
+}
+
+/// `fake: record` 後面那段：要絕對路徑，同一份題目只能寫一次。
+fn record_path(line: &str, arg: &str, before: &Option<PathBuf>) -> Result<PathBuf, String> {
+    if before.is_some() {
+        return Err(format!("「{line}」：fake: record 寫了兩次"));
+    }
+    let path = PathBuf::from(arg);
+    if !path.is_absolute() {
+        return Err(format!("「{line}」：紀錄檔要寫絕對路徑"));
+    }
+    Ok(path)
 }
 
 /// `result` 後面那段。外層 `None` 是讀不懂，內層 `None` 是 `none`（不交）。
