@@ -352,12 +352,27 @@ impl<V: Services> Watcher<V> {
 
     /// 記借出。改到 0 列＝這次執行已經結束（剛被取消）：活著的那個請收，回 Done。
     fn lend(&mut self, now: Millis, job: JobId, run: u64, unit: &str, alive: bool) -> Dispatch {
+        // 活著的先問主程序是哪一支，跟借出同一筆記下來，重開後拿它核對。問不到就先不記借出：
+        // 下一輪第 3 步會再來。拿掉這段（問不到照記）tests/watch_tick.rs 第 32 列會紅。
+        // 單位在、表裡卻沒有它（主程序已經結束：做很快或剛被砍）照記、兩欄空著，之後由 tick 收結果或判不見。
+        let proc = if alive {
+            match self.services.procs(unit) {
+                Ok(found) => found.get(unit).copied(),
+                Err(e) => {
+                    self.unreachable(&e.to_string());
+                    return Dispatch::NotYet;
+                }
+            }
+        } else {
+            None
+        };
         let act = LedgerAct {
             job,
             run,
             write: Ledger::Lend {
                 worker: unit.to_string(),
                 lease_until: now.saturating_add(ms(self.config.lease)),
+                proc,
             },
         };
         match self.handle.ledger(act) {

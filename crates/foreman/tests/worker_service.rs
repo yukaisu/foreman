@@ -1,4 +1,4 @@
-//! 叫系統起、收、強制砍、列出活著的工人：系統回失敗時怎麼判斷，與起服務時帶了哪些設定。
+//! 叫系統起、收、強制砍、列出活著的工人與它們的主程序：系統回失敗時怎麼判斷，與起服務時帶了哪些設定。
 //!
 //! 邊界：`Systemd::with_programs` 指到這裡寫在暫存資料夾的小 `sh` 腳本，假扮 systemctl／systemd-run：
 //! 照這列設定回結束碼與列表文字，並把收到的參數記進檔。除了腳本，`Systemd` 本身都是真的。
@@ -8,9 +8,11 @@
 //! 保護不到：真的系統照這些參數做事（tests/worker_systemd.rs）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use foreman::store::ProcId;
 use foreman::worker::service::{
-    STOP_GRACE, ServiceError, Services, Started, Systemd, WorkerCommand,
+    STOP_GRACE, ServiceError, Services, Started, Systemd, WorkerCommand, parse_procs,
 };
+use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -29,6 +31,8 @@ struct Fake {
 struct Acts {
     /// `list-units` 的結束碼與印的文字。
     list: (i32, String),
+    /// `show` 的結束碼與印的文字。
+    show: (i32, String),
     stop: i32,
     kill: i32,
     run: i32,
@@ -37,6 +41,7 @@ struct Acts {
 fn ok() -> Acts {
     Acts {
         list: (0, String::new()),
+        show: (0, String::new()),
         stop: 0,
         kill: 0,
         run: 0,
@@ -53,10 +58,14 @@ impl Fake {
         let listing = dir.join("listing.txt");
         let (list_rc, text) = acts.list;
         std::fs::write(&listing, text).unwrap();
+        let shown = dir.join("show.txt");
+        let (show_rc, text) = acts.show;
+        std::fs::write(&shown, text).unwrap();
         let systemctl = format!(
-            "#!/bin/sh\necho \"$*\" >> '{log}'\ncase \"$2\" in\n  list-units) cat '{listing}'; exit {list_rc};;\n  stop) exit {stop};;\n  kill) exit {kill};;\nesac\nexit 99\n",
+            "#!/bin/sh\necho \"$*\" >> '{log}'\ncase \"$2\" in\n  list-units) cat '{listing}'; exit {list_rc};;\n  show) cat '{shown}'; exit {show_rc};;\n  stop) exit {stop};;\n  kill) exit {kill};;\nesac\nexit 99\n",
             log = dir.join("systemctl.log").display(),
             listing = listing.display(),
+            shown = shown.display(),
             stop = acts.stop,
             kill = acts.kill,
         );
@@ -311,4 +320,85 @@ fn start_passes_settings_and_environment() {
     assert_eq!(fake.run_args(), want);
     // 起成功不必再列。
     assert!(fake.systemctl_calls().is_empty());
+}
+
+fn proc(pid: u32, started: u64) -> ProcId {
+    ProcId { pid, started }
+}
+
+#[test]
+fn parse_procs_reads_each_block_by_key() {
+    // 兩個單位、段內順序打亂（systemd 255 實測 Id 排最後）、一個 .socket、一個主程序已經結束（正在收）、
+    // 一個開頭不對、一個啟動時間是 0。
+    let text = "MainPID=4312\nExecMainStartTimestampMonotonic=9000001\nId=foreman-x-j7-r2.service\n\n\
+Id=foreman-x-j8-r1.service\nExecMainStartTimestampMonotonic=9000002\nMainPID=4313\n\n\
+Id=foreman-x-j9-r1.socket\n\n\
+MainPID=0\nExecMainStartTimestampMonotonic=9000003\nId=foreman-x-j10-r1.service\n\n\
+MainPID=4400\nExecMainStartTimestampMonotonic=9000004\nId=other-j1-r1.service\n\n\
+MainPID=4401\nExecMainStartTimestampMonotonic=0\nId=foreman-x-j11-r1.service\n";
+    let want: BTreeMap<String, ProcId> = [
+        ("foreman-x-j7-r2.service".to_string(), proc(4312, 9_000_001)),
+        ("foreman-x-j8-r1.service".to_string(), proc(4313, 9_000_002)),
+    ]
+    .into();
+    assert_eq!(
+        parse_procs(text, "foreman-x-").unwrap(),
+        want,
+        "主程序是 0（正在收）、啟動時間是 0、不是服務、開頭不對的都不列"
+    );
+    assert_eq!(parse_procs("", "foreman-x-").unwrap(), BTreeMap::new());
+    assert_eq!(parse_procs("\n\n", "foreman-x-").unwrap(), BTreeMap::new());
+    // 格式變了：整個回錯誤，不當成沒有。
+    let bad_number = "Id=foreman-x-j7-r2.service\nMainPID=abc\nExecMainStartTimestampMonotonic=1\n";
+    let err = parse_procs(bad_number, "foreman-x-").unwrap_err();
+    assert!(err.contains("MainPID 讀不懂"), "{err}");
+    let no_id = "MainPID=4312\nExecMainStartTimestampMonotonic=1\n";
+    let err = parse_procs(no_id, "foreman-x-").unwrap_err();
+    assert!(err.contains("沒有 Id"), "{err}");
+}
+
+#[test]
+fn procs_asks_with_the_pattern_and_errors_when_system_cannot_be_asked() {
+    let fake = Fake::new(
+        "show-ok",
+        Acts {
+            show: (
+                0,
+                format!("Id={UNIT}\nMainPID=4312\nExecMainStartTimestampMonotonic=77\n"),
+            ),
+            ..ok()
+        },
+    );
+    let got = fake.systemd().procs("foreman-x-").unwrap();
+    assert_eq!(got.get(UNIT), Some(&proc(4312, 77)));
+    assert_eq!(
+        fake.systemctl_calls(),
+        ["--user show --no-pager -p Id -p MainPID -p ExecMainStartTimestampMonotonic foreman-x-*"]
+    );
+    drop(fake);
+    // 回非 0：錯誤，不是空表（改成回空表的話這列會紅）。
+    let fake = Fake::new(
+        "show-1",
+        Acts {
+            show: (1, String::new()),
+            ..ok()
+        },
+    );
+    assert_err(
+        fake.systemd().procs("foreman-x-"),
+        "問不到工人的主程序：結束碼 1",
+    );
+    drop(fake);
+    let fake = Fake::new(
+        "show-bad",
+        Acts {
+            show: (0, "MainPID=1\n".to_string()),
+            ..ok()
+        },
+    );
+    assert_err(fake.systemd().procs("foreman-x-"), "認不得");
+    drop(fake);
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let missing = Systemd::with_programs("/沒有這支/systemctl", "/沒有這支/systemd-run");
+    assert_err(missing.procs("foreman-x-"), "叫不起");
 }

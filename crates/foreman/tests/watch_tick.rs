@@ -18,7 +18,7 @@ use foreman::engine::outside::AppendLog;
 use foreman::engine::{self, Dispatch, Engine};
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
-use foreman::store::{Actor, JobId, Ledger, LedgerAct, Millis, NewJob, Read, RunRow};
+use foreman::store::{Actor, JobId, Ledger, LedgerAct, Millis, NewJob, ProcId, Read, RunRow};
 use foreman::worker::message::{
     BEAT_FILE, Beat, FORMAT, Finish, Outcome, RESULT_FILE, read_order, run_dir, write_beat,
     write_finish,
@@ -28,7 +28,7 @@ use foreman::worker::watch::{self, Config, Watcher};
 use foreman_core::decide::{Event, Status, Why};
 use rusqlite::Connection;
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -69,6 +69,25 @@ struct World {
     kills: Vec<String>,
     /// 下一次起成功之後馬上做的事（擺「起了之後、記借出之前」的局面）。
     on_start: Option<Box<dyn FnOnce()>>,
+    /// 單位 → 主程序。在 `alive` 裡卻不在這裡的，是主程序已經結束、系統正在收的。
+    procs: BTreeMap<String, ProcId>,
+    /// 只有「問主程序」問不到。
+    procs_fail: bool,
+    /// 問過主程序幾次。
+    procs_asked: u32,
+    /// 下一個發出去的程序編號。
+    next_pid: u32,
+}
+
+impl World {
+    /// 發一支新的主程序（編號與啟動時間都不重複）。
+    fn new_proc(&mut self) -> ProcId {
+        self.next_pid += 1;
+        ProcId {
+            pid: 4000 + self.next_pid,
+            started: 1_000_000 * u64::from(self.next_pid),
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -97,6 +116,8 @@ impl Services for Sys {
             w.starts.push(unit.to_string());
             w.commands.push(cmd.argv.clone());
             w.alive.insert(unit.to_string());
+            let p = w.new_proc();
+            w.procs.insert(unit.to_string(), p);
             w.on_start.take()
         };
         if let Some(hook) = hook {
@@ -132,6 +153,19 @@ impl Services for Sys {
             .iter()
             .filter(|u| u.starts_with(prefix))
             .cloned()
+            .collect())
+    }
+
+    fn procs(&self, prefix: &str) -> Result<BTreeMap<String, ProcId>, ServiceError> {
+        let mut w = self.w();
+        w.procs_asked += 1;
+        if w.unreachable || w.procs_fail {
+            return Err(ServiceError("測試：問不到主程序".to_string()));
+        }
+        Ok(w.alive
+            .iter()
+            .filter(|u| u.starts_with(prefix))
+            .filter_map(|u| w.procs.get(u).map(|p| (u.clone(), *p)))
             .collect())
     }
 }
@@ -266,12 +300,19 @@ impl Rig {
     /// 這個單位不在了（被砍、自己結束）。
     fn die(&self, job: JobId, run: u64) {
         let u = self.unit(job, run);
-        self.sys.w().alive.remove(&u);
+        let mut w = self.sys.w();
+        w.alive.remove(&u);
+        w.procs.remove(&u);
     }
 
-    fn alive(&self, job: JobId, run: u64) {
+    /// 這個單位活著，主程序是新發的一支；回那一支。
+    fn alive(&self, job: JobId, run: u64) -> ProcId {
         let u = self.unit(job, run);
-        self.sys.w().alive.insert(u);
+        let mut w = self.sys.w();
+        let p = w.new_proc();
+        w.alive.insert(u.clone());
+        w.procs.insert(u, p);
+        p
     }
 
     fn starts(&self) -> Vec<String> {

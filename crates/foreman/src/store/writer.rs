@@ -327,15 +327,24 @@ fn ledger(conn: &Connection, now: Millis, act: &LedgerAct) -> Result<bool, Store
         Ledger::Lend {
             worker,
             lease_until,
-        } => conn.execute(
-            "UPDATE runs SET worker = ?1, \
-             lease_until = max(coalesce(lease_until, ?2), ?2), \
-             present_changed_at = CASE WHEN present IS 1 AND lease_until >= ?3 \
-               THEN present_changed_at ELSE ?3 END, \
-             present = 1, beat_at = ?3 \
-             WHERE job_id = ?4 AND run = ?5 AND ended_at IS NULL",
-            params![worker, lease_until, now, job, run],
-        )?,
+            proc,
+        } => {
+            let (pid, started) = match proc {
+                Some(p) => (Some(p.pid), Some(apply::sql_int(p.started)?)),
+                None => (None, None),
+            };
+            conn.execute(
+                "UPDATE runs SET worker = ?1, \
+                 lease_until = max(coalesce(lease_until, ?2), ?2), \
+                 present_changed_at = CASE WHEN present IS 1 AND lease_until >= ?3 \
+                   THEN present_changed_at ELSE ?3 END, \
+                 present = 1, beat_at = ?3, \
+                 worker_pid = coalesce(?6, worker_pid), \
+                 worker_started = coalesce(?7, worker_started) \
+                 WHERE job_id = ?4 AND run = ?5 AND ended_at IS NULL",
+                params![worker, lease_until, now, job, run, pid, started],
+            )?
+        }
         Ledger::Renew {
             lease_until,
             last_output_at,

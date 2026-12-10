@@ -366,7 +366,12 @@ pub struct HistoryRow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ledger {
     /// 借給一個工人（單位名）、幾點前要回報；同時標成在。再記一次無害。
-    Lend { worker: String, lease_until: Millis },
+    /// `proc` 是那個工人的主程序（起了之後問系統得到的）；`None` 不動已經記的。
+    Lend {
+        worker: String,
+        lease_until: Millis,
+        proc: Option<ProcId>,
+    },
     /// 工人回報還活著：期限延後、記 AI 最後一次有輸出的時間（`None` 是這次沒有新輸出）。
     Renew {
         lease_until: Millis,
@@ -374,6 +379,14 @@ pub enum Ledger {
     },
     /// 確認工人不在了。
     Gone,
+}
+
+/// 系統裡的一支程序：程序編號加啟動時間。編號會被系統拿去給後來的程序用，兩個一起才認得出是不是同一支。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcId {
+    pub pid: u32,
+    /// 系統記的啟動時間（開機後第幾微秒）。
+    pub started: u64,
 }
 
 /// 一次記帳：哪件工作的哪一次執行、寫什麼。
@@ -409,6 +422,8 @@ pub struct RunRow {
     /// 工人在不在；`None` 是還沒借出。
     pub present: Option<bool>,
     pub present_changed_at: Option<Millis>,
+    /// 借給的工人的主程序；兩欄都記了才是 `Some`。
+    pub proc: Option<ProcId>,
 }
 
 /// AI 現在在不在做這件工作。`running` 是 `None` 表示不知道。
