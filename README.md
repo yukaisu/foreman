@@ -433,7 +433,7 @@ systemctl --user kill --signal=SIGKILL "$(systemctl --user list-units 'foreman-*
 
 第一行應該是 `工作 1「會被砍」：本週，走完了（第 3 版）`，歷史裡有 `第 1 格 x 的工人不見了（連續第 1 次，最多重派 3 次）`，下一筆是 `第 1 格 x 開始做（第 1 次進這一格，執行編號 2）`。每次執行的資料夾在 `$D/demo.db-runs/`（`j1-r1`、`j1-r2`）。
 
-上面是手動砍一次。真的砍很多次的測試是 `crates/foreman/tests/worker_kill.rs`（要有使用者層 systemd，約 15 秒）：開 30 件三格 AI 的工作，隨機砍工人 30 次、凍住 10 次，查每件工作做完或照規則停下、同一件工作從頭到尾沒有同時兩個 AI；另外兩個固定劇本守「舊工人還在系統裡收尾時不起新的」與「系統正在收的工人算活著」。在 repo 根目錄跑：
+上面是手動砍一次。真的砍很多次的測試是 `crates/foreman/tests/worker_kill.rs`（要有使用者層 systemd，本機約 11 秒、GitHub 上約 16 秒）：開 30 件三格 AI 的工作，隨機砍工人 30 次、凍住 10 次，查每件工作做完或照規則停下、同一件工作從頭到尾沒有同時兩個 AI；另外兩個固定劇本守「舊工人還在系統裡收尾時不起新的」與「系統正在收的工人算活著」。在 repo 根目錄跑：
 
 ```
 cargo test --locked -p foreman --test worker_kill -- --nocapture

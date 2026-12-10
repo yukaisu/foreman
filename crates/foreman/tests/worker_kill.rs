@@ -40,13 +40,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use store_common::{send, temp_dir};
 
-/// 巡查一輪最少隔多久。
+/// 巡查一輪最少隔多久。正式是每秒一輪；縮到 50 毫秒，回報 100 毫秒、租約 500 毫秒才看得出差別。
+/// 要比補課門檻（0.4 秒）短很多，不然每一輪都是補課、永遠不判過期。
 const ROUND: Duration = Duration::from_millis(50);
 /// 亂砍：一批幾件、砍幾次、凍住幾次。
 const JOBS: usize = 30;
 const KILLS: u32 = 30;
 const FREEZES: u32 = 10;
-/// 砍手兩次動作之間隔多久（毫秒，含頭尾）。
+/// 砍手兩次動作之間隔多久（毫秒，含頭尾）。比一格 AI 最短的 100 毫秒短，砍得到做到一半的；
+/// 40 次動作本機約 2 秒做完。間隔放長只會讓測試變慢，不影響查的東西。
 const GAP_MS: (u64, u64) = (20, 80);
 
 /// 三格 AI。
@@ -480,6 +482,7 @@ fn random_kills_never_run_two_ais() {
         let _raise = RaiseOnDrop(&stop);
         let began = Instant::now();
         while !man.is_finished() {
+            // 本機約 2 秒就砍滿；120 秒只是卡住時停得下來（例如工人一直起不來、挑不到可砍的）。
             assert!(
                 began.elapsed() < Duration::from_secs(120),
                 "120 秒還沒砍滿 {KILLS} 次、凍滿 {FREEZES} 次"
@@ -493,6 +496,7 @@ fn random_kills_never_run_two_ais() {
     // 砍滿之後繼續巡：每件都結束，再等到系統裡這支測試的工人都收完。
     let began = Instant::now();
     while !jobs.iter().all(|j| ended(&rig.status(*j))) {
+        // 砍完後剩下的工作每件最多三格、每格 0.3 秒內做完；120 秒只是卡住時停得下來、印出卡在哪。
         if began.elapsed() > Duration::from_secs(120) {
             let stuck: Vec<String> = jobs
                 .iter()
@@ -504,6 +508,7 @@ fn random_kills_never_run_two_ais() {
         }
         rig.round();
     }
+    // 凍住後被請收的單位，最慢要系統的寬限 `STOP_GRACE` 才收完；多 5 秒給系統與巡查的延遲。
     let began = Instant::now();
     while !rig.alive().is_empty() && began.elapsed() < STOP_GRACE + Duration::from_secs(5) {
         rig.round();
@@ -617,6 +622,7 @@ fn ended(s: &Status) -> bool {
 /// 開一件 `STUBBORN` 的工作，巡到它的 AI 開始、單位在名單上。回（工作, 執行編號, 單位）。
 fn stubborn_running(rig: &mut Rig) -> (JobId, u64, String) {
     let job = rig.open(job(AI1, &[("p/a.md", STUBBORN)]));
+    // 起一個工人加 AI 開始，本機一兩百毫秒；10 秒只是起不來時停得下來。
     rig.round_until(
         Duration::from_secs(10),
         "第一次執行的 AI 開始",
@@ -644,6 +650,8 @@ fn new_run_waits_until_old_worker_is_gone() {
         rig.alive().contains(&old),
         "沒擺出該擋的局面：換編號時 1 號已經不在名單上"
     );
+    // 1 號的 AI 不理客氣的結束要求，要等系統的寬限 `STOP_GRACE` 才被強制砍，之後 2 號才起；
+    // 多 10 秒給系統收單位與起新工人（CI 機器慢）。
     let began = Instant::now();
     loop {
         assert!(
@@ -694,6 +702,7 @@ fn stopping_worker_counts_as_alive() {
     let mut staged = false;
     let began = Instant::now();
     loop {
+        // 同劇本一：AI 1 要等系統的寬限才被砍，多 10 秒給系統與 CI 的延遲。
         let limit = STOP_GRACE + Duration::from_secs(10);
         assert!(began.elapsed() < limit, "等了 {limit:?} 2 號還沒起");
         let lost_before = rig.total.lost;
@@ -720,6 +729,7 @@ fn stopping_worker_counts_as_alive() {
         if let Some(at) = asked_at
             && !staged
         {
+            // 請收之後工人（凍住的會先被解凍）收到結束要求馬上死，寫計畫時實測 0.5 秒內；給 2 秒。
             staged = !owns(worker, &unit) && ai_alive();
             assert!(
                 staged || at.elapsed() < Duration::from_secs(2),
