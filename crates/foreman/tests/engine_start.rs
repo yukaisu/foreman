@@ -11,6 +11,7 @@
 //! 6. 巡查隔了 30 秒以上才回來（含重開巡查）：那一輪不判，起點算到回來那一刻，再滿時限才判。
 //! 7. 時限（程式格子）：對外動作一直出錯、跨輪還在跑的，從開始做那一刻算，滿了判沒做完。
 //! 8. 按過開始的工作被手改到開始不了（執行編號用完）：送開始被拒，記一次錯，之後幾輪不再送也不再記。
+//!    逾時那條路一樣：做太久要判沒做完、但編號用完發不出叫停的新編號，記一次錯、之後不再送。
 //!
 //! 保護不到：資料檔那層的再驗（`store_start.rs`）；指令印的句子（`cli_job.rs`）；工人真的卡住（第 2 關）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -418,4 +419,71 @@ fn a_start_that_can_never_succeed_is_reported_once_and_not_resent() {
     );
     assert_eq!(applies.get(), 1, "重送結果不會變，之後幾輪不再送");
     assert_eq!(status(&db, job), Status::Pending);
+}
+
+#[test]
+fn a_timeout_that_can_never_be_sent_is_reported_once_and_not_resent() {
+    let (db, writer, clock) = setup("timeout-runs-used-up");
+    let t0 = NOW + 1_000;
+    clock.set(t0);
+    let h = writer.handle();
+    let job = h.open_job(started(PROG1_LIMIT, "編號用完還逾時")).unwrap();
+    // 手改資料檔：執行編號已經用到最大，判沒做完時要發的新編號發不出來。
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let state: String = conn
+            .query_row("SELECT state FROM jobs WHERE id = ?1", [job], |r| r.get(0))
+            .unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(&state).unwrap();
+        v["last_run"] = serde_json::json!(u64::MAX);
+        conn.execute(
+            "UPDATE jobs SET state = ?1, version = version + 1 WHERE id = ?2",
+            rusqlite::params![v.to_string(), job],
+        )
+        .unwrap();
+    }
+    let crash = Crash::armed(None);
+    crash.borrow_mut().dead = true;
+    let applies = Rc::new(Cell::new(0));
+    let mut e = Engine::new(
+        Counting {
+            inner: h.clone(),
+            applies: Rc::clone(&applies),
+        },
+        Reader::open(&db).unwrap(),
+        NoHand,
+        DyingOutside {
+            inner: AppendLog::new(log_path(&db)),
+            crash,
+        },
+        tables_dir(&db),
+    );
+    // 對外動作一直出錯（每輪一筆錯，不送事）；每 20 秒巡一輪（隔 30 秒以上起點會重算），滿 1 分鐘後連三輪。
+    for at in [t0, t0 + 20_000, t0 + 40_000] {
+        clock.set(at);
+        let _ = e.tick(at).unwrap();
+    }
+    let broken = |r: &Report| -> Vec<String> {
+        r.errors
+            .iter()
+            .filter(|x| x.contains("對不上"))
+            .cloned()
+            .collect()
+    };
+    let mut seen = Vec::new();
+    for i in 0..3 {
+        clock.set(t0 + MIN + i * 1_000);
+        let r = e.tick(t0 + MIN + i * 1_000).unwrap();
+        assert!(r.timed_out.is_empty(), "第 {i} 輪：發不出編號不該算判了");
+        seen.push(broken(&r));
+    }
+    println!("三輪的錯：{seen:?}；送了 {} 次逾時", applies.get());
+    assert_eq!(seen[0].len(), 1, "第一次被拒要記一筆錯：{seen:?}");
+    assert!(seen[0][0].contains("編號用完了"), "{seen:?}");
+    assert!(
+        seen[1].is_empty() && seen[2].is_empty(),
+        "之後幾輪不再記：{seen:?}"
+    );
+    assert_eq!(applies.get(), 1, "重送結果不會變，之後幾輪不再送");
+    assert_eq!(status(&db, job), Status::Running { step: 0, run: 1 });
 }

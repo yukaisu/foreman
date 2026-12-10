@@ -21,7 +21,7 @@
 //!   資料檔那邊也擋（`store/apply.rs` 的 `walk`、`store/writer.rs` 的 `open_children`），這裡判只是省一次被拒。
 //!   開始的候選由資料檔查詢只挑本週、按過開始的；寫入那邊用自己的時鐘再驗一次，被拒不算錯、下一輪再看。
 //!   例外：被拒的原因是表跟工作對不上（手改到執行編號用完這類），重送結果不會變，記一次錯、之後不再送
-//!   （`no_start`，比照推往下走的 `no_push`），重開程式後再試一次。
+//!   （開始記在 `no_start`、逾時記在 `no_timeout`，比照推往下走的 `no_push`），重開程式後再試一次。
 //! - 時限的起點：AI 格子從交給工人那筆標做完的時間算（還在排隊不算），程式格子從開始做那一刻算，都在資料檔。
 //!   巡查隔了 30 秒以上才回來（剛起來、機器睡眠）的那一輪起，起點最早算到回來那一刻（`back_at`）：
 //!   寧可晚判，不把停著的時間算成做太久；代價是卡住的 AI 在重開後多給一次時限。
@@ -161,6 +161,8 @@ pub struct Engine<S: Store, H: Hand, O: Outside> {
     no_push: BTreeSet<(JobId, u64)>,
     /// 送開始被拒、表跟工作對不上（例如手改到執行編號用完）的工作：記一次錯，之後不再送，重開程式後再試一次。
     no_start: BTreeSet<JobId>,
+    /// 送逾時被拒、表跟工作對不上的（工作, 執行編號）：同上，同一次執行不再送。
+    no_timeout: BTreeSet<(JobId, u64)>,
     /// 上一輪的時間；剛起來是 `None`。
     last_tick: Option<Millis>,
     /// 最近一次「隔很久才回來」的那一輪的時間：時限的起點最早算到這裡。
@@ -178,6 +180,7 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             parked: BTreeSet::new(),
             no_push: BTreeSet::new(),
             no_start: BTreeSet::new(),
+            no_timeout: BTreeSet::new(),
             last_tick: None,
             back_at: Millis::MIN,
         }
@@ -318,6 +321,9 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             }
         };
         for r in runs {
+            if self.no_timeout.contains(&(r.job, r.run)) {
+                continue;
+            }
             let readable = match self.reader.job(r.job) {
                 Ok(Some(Read::Ok(x))) => x,
                 // 讀不回來、不見了的跳過（領要做的事那段已經記了）。
@@ -365,10 +371,10 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             };
             match self.store.apply(act) {
                 Ok(_) => report.timed_out.push((r.job, r.run)),
-                // 表跟工作對不上時每輪照樣再送、再記一次錯（畫面那邊同一個錯只印一次）：
-                // 能送逾時的格子一定在表裡、寫了時限，這條路造不出這種錯，不另記一份不再送的清單。
                 Err(e) => {
-                    self.note_refusal(r.job, e, report)?;
+                    if self.note_refusal(r.job, e, report)? {
+                        self.no_timeout.insert((r.job, r.run));
+                    }
                 }
             }
         }
