@@ -351,6 +351,11 @@ fn session_line_is_told_apart() {
         ),
         ("沒有 id", r#"{"type":"session"}"#.to_string(), Line::Output),
         (
+            "id 是空的",
+            r#"{"type":"session","id":""}"#.to_string(),
+            Line::Output,
+        ),
+        (
             "id 不是字串",
             r#"{"type":"session","id":3}"#.to_string(),
             Line::Output,

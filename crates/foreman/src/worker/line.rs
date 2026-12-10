@@ -29,9 +29,10 @@ pub fn classify(line: &str) -> Line {
     };
     match value.get("type").and_then(Value::as_str) {
         Some("keep_alive") => Line::KeepAlive,
+        // 空的編號記下去也接不回，當一般輸出。
         Some("session") => match value.get("id").and_then(Value::as_str) {
-            Some(id) => Line::Session(id.to_string()),
-            None => Line::Output,
+            Some(id) if !id.is_empty() => Line::Session(id.to_string()),
+            _ => Line::Output,
         },
         Some("result") => match value
             .get("outcome")
