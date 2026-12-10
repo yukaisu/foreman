@@ -826,6 +826,7 @@ fn stopping_waits_for_connections_in_flight_but_not_forever() {
             .unwrap()
     };
     assert!(ok.success());
+    // 收到 SIGTERM 到收件口關掉，正常約 0.2 秒（最多等一次 100 毫秒的小睡加這一輪巡完）；抓 0.5 秒。
     std::thread::sleep(Duration::from_millis(500));
     assert!(
         UnixStream::connect(&sock).is_err(),
