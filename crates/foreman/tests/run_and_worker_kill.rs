@@ -54,7 +54,7 @@ const RUN_KILLS: u32 = 20;
 const WORKER_KILLS: u32 = 20;
 /// 每格 AI 做多久（毫秒，含頭尾）。
 const WORK_MS: (u64, u64) = (2_000, 8_000);
-/// 每件工作在開好之後幾毫秒內開始（「幾點後才開始」由亂數在這段裡挑）。40 個動作本機約 40 秒做完；
+/// 每件工作在開好之後幾毫秒內開始（「幾點後才開始」由亂數在這段裡挑）。40 個動作本機約 40 秒做完（整支約 50 秒）；
 /// 開始時間拉到 30 秒，最後幾件做到 50 秒以上，動作串在慢的機器上拖長也還有工人可砍。
 const SPREAD_MS: u64 = 30_000;
 /// 兩次動作之間隔多久（毫秒，含頭尾）。
@@ -436,6 +436,15 @@ fn kill_run_then_worker(
     pick: &mut Rng,
     (wait, down): (Duration, Duration),
 ) {
+    // 先讓控制程式跑滿 `wait`，再確認有可砍的工人，確認完馬上砍：
+    // 順序反過來的話，等那 0.2～0.9 秒裡唯一可砍的工人可能剛好做完，這一組就砍不到停著那段。
+    while stage.current.is_none() {
+        stage.nap(SLICE);
+    }
+    let up = stage.up_since.elapsed();
+    if up < wait {
+        stage.nap(wait - up);
+    }
     let began = Instant::now();
     while candidates(stage).is_empty() {
         assert!(
@@ -444,7 +453,7 @@ fn kill_run_then_worker(
         );
         stage.nap(SLICE);
     }
-    kill_run(stage, tally, wait, down);
+    kill_run(stage, tally, Duration::ZERO, down);
     // 不排重起：停著的這段只有砍工人。
     stage.restart_at = None;
     kill_worker(stage, jobs, tally, pick);
