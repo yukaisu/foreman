@@ -1,7 +1,7 @@
 // 新首頁的進入點：讀資料、畫頁頂、左欄、本週總表，把送按鈕、重畫、重抓整包交給 act.js 與面板。
 import { act, load, nowMs, webVersionChanged } from './source.js';
 import { bindTop, renderBroken, renderTop } from './topbar.js';
-import { renderSide, setPlanEntry } from './side.js';
+import { openMenu, renderSide, setPlanEntry } from './side.js';
 import { refreshTable, renderTable, markMerged } from './table.js';
 import { setupAct } from './act.js';
 import { redrawPanel, setupPanel } from './panel.js';
@@ -69,8 +69,8 @@ setupPanel(() => {
   refreshTable(view);
 });
 setupViews({ getView: () => view, tz: TIME_ZONE, markMerged, reload });
-setupLists({ getView: () => view, tz: TIME_ZONE, markMerged, reload, redraw });
-bindTop(() => view);
+setupLists({ getView: () => view, tz: TIME_ZONE, markMerged, reload, redraw, openMenu: () => openMenu(view) });
+bindTop(() => view, { onMenu: () => openMenu(view) });
 try {
   await reload();
   renderTop(view, TIME_ZONE);

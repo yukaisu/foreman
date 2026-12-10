@@ -258,3 +258,32 @@ test('圖的網址只收 api/、fixtures/ 開頭、不帶 ..', () => {
 test('每顆按鈕的動作至少一個', () => {
   for (const [code, list] of Object.entries(ACTIONS)) assert.ok(list.length > 0, code);
 });
+
+test('同一件工作、不同 scope（清單裡同一件的兩題考題）：結果字與處理中各自分開，沒給 scope 照舊記在那件', async () => {
+  const quiz = (id) => ({ code: 'B28', action: 'quiz_skip', job: view.snapshot.jobs[0], check: { quiz: id }, scope: `quiz:${id}` });
+  let release;
+  reply = () => new Promise((ok) => { release = () => ok({ format: 3, ok: true, job: { id: 412, version: 8 } }); });
+  const first = press(quiz(31));
+  assert.equal(isPending(quiz(31)), true);
+  assert.equal(isPending(quiz(30)), false, '另一題不算處理中');
+  assert.equal(resultFor('quiz:31').phase, 'pending');
+  assert.equal(resultFor('quiz:30'), null);
+  assert.equal(resultFor(412), null, '結果字不記在那件工作身上');
+  release();
+  await first;
+  assert.equal(resultFor('quiz:31').phase, 'ok');
+  reply = { format: 3, ok: true, job: { id: 412, version: 9 } };
+  await press({ code: 'B21', job: view.snapshot.jobs[0] });
+  assert.equal(resultFor(412).phase, 'ok', '沒給 scope 的照舊記在 job:412');
+  assert.notEqual(reasonKey(quiz(31)), reasonKey(quiz(30)), '原因框的字也照 scope 分開');
+});
+
+test('看完回報、答考題：回來的那件換進去之後還重抓整包（回報、考題記在整包外層）；一般單件動作不重抓', async () => {
+  await press({ code: 'B27', action: 'report_seen', job: view.snapshot.jobs[0], check: { report: 31 }, scope: 'report:31' });
+  assert.equal(reloads, 1);
+  assert.equal(view.snapshot.jobs[0].version, 8, '那件照樣先換進去');
+  for (const action of ['quiz_answer', 'quiz_reveal', 'quiz_skip']) await press({ code: 'B28', action, job: view.snapshot.jobs[0], check: { quiz: 31 }, scope: `quiz:31:${action}`, input: action === 'quiz_answer' ? { answer: 'a' } : null });
+  assert.equal(reloads, 4);
+  await press({ code: 'B21', job: view.snapshot.jobs[0] });
+  assert.equal(reloads, 4, '重新開始這類單件動作不重抓');
+});

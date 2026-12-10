@@ -13,7 +13,7 @@
 // 假後端：照格式說明的三個網址回答，資料取自 ?f= 那份情境（只在開發時用，不改任何真資料）：
 //   POST api/press  按鈕送出：先找假資料 replies 裡送出內容整筆一樣的，再找按鈕、工作、動作一樣的，
 //                   都沒有就回成功、那件原樣（頁面層 job 是 null）。回之前停 250 毫秒，「處理中…」才看得到。
-//   GET  api/panel  ?job= 或 ?revision=：從 web/fixtures/panels/<情境>.json 拿面板。
+//   GET  api/panel  ?job=、?revision=、?report=、?digest=<日期>、?standup=：從 web/fixtures/panels/<情境>.json 拿面板。
 //   GET  api/file   ?job=&name=：同一份的 files；檔名帶 / 或 .. 的一律找不到。
 import { createServer } from 'node:http';
 import { readFile, readdir, stat } from 'node:fs/promises';
@@ -128,15 +128,20 @@ async function api(req, root, delay) {
   }
   const own = (o, k) => (o && Object.hasOwn(o, k) ? o[k] : undefined);
   if (url.pathname === '/api/panel') {
-    const job = url.searchParams.get('job');
-    const rev = url.searchParams.get('revision');
-    if (job !== null) {
-      const panel = own(panels.jobs, job);
-      return panel ? { code: 200, body: { format: 3, ok: true, panel } } : { code: 404, body: notFoundReply(`找不到 #${job} 的面板`) };
-    }
-    if (rev === null) return { code: 404, body: notFoundReply('沒說要哪件工作或哪份改版報告') };
-    const revisionPanel = own(panels.revisions, rev);
-    return revisionPanel ? { code: 200, body: { format: 3, ok: true, revision_panel: revisionPanel } } : { code: 404, body: notFoundReply(`找不到改版報告 ${rev} 的面板`) };
+    // 五種查法，給了好幾個照這個順序取第一個：[網址參數, 面板假資料裡的哪一欄, 回應裡的欄名, 找不到時寫什麼]。
+    const KINDS = [
+      ['job', 'jobs', 'panel', (v) => `找不到 #${v} 的面板`],
+      ['revision', 'revisions', 'revision_panel', (v) => `找不到改版報告 ${v} 的面板`],
+      ['report', 'reports', 'report_panel', (v) => `找不到回報 ${v} 的全文`],
+      ['digest', 'digests', 'digest_panel', (v) => `找不到 ${v} 的每日整理`],
+      ['standup', 'standups', 'standup', (v) => `找不到早會稿 ${v}`],
+    ];
+    const kind = KINDS.find(([q]) => url.searchParams.get(q) !== null);
+    if (!kind) return { code: 404, body: notFoundReply('沒說要哪件工作、哪份改版報告、哪則回報、哪天的每日整理或哪份早會稿') };
+    const [q, field, out, miss] = kind;
+    const v = url.searchParams.get(q);
+    const found = own(panels[field], v);
+    return found ? { code: 200, body: { format: 3, ok: true, [out]: found } } : { code: 404, body: notFoundReply(miss(v)) };
   }
   if (url.pathname === '/api/file') {
     const job = url.searchParams.get('job') ?? '';

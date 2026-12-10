@@ -388,3 +388,53 @@ export function snoozeChoices(now, timeZone, onNews = false) {
   if (onNews) out.push({ label: '有新動靜再說', until: null, on_news: true });
   return out;
 }
+
+// ---- 左欄清單：回報、每日整理、考題、可以上的課 ----
+
+// 後端給的日期字（台北時間「2026-12-09」）寫成「12/9」；格式不對照原字。
+export function dateLabel(date) {
+  const m = typeof date === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(date) : null;
+  return m ? `${Number(m[2])}/${Number(m[3])}` : String(date ?? '日期不明');
+}
+
+// 考題到哪一步：還沒答不寫；不認得的代號照寫代號（格式說明「代號」那條）。
+const QUIZ_STATE = { open: null, judging: '答了，在等 AI 判', retry: '沒全對，再答一次', done: '答完了' };
+export function quizStateText(state) {
+  return Object.hasOwn(QUIZ_STATE, state) ? QUIZ_STATE[state] : `狀態：${state}`;
+}
+
+// 答過的一次：「你答：…」後面接 AI 判的「→ 錯：…」；還沒判（剛送出）寫「→ 等 AI 判」。
+const VERDICT = { right: '對', wrong: '錯', partly: '對一半' };
+export function tryText(t) {
+  const v = t?.verdict;
+  const judged = v === null || v === undefined ? '等 AI 判' : Object.hasOwn(VERDICT, v) ? VERDICT[v] : `判：${v}`;
+  return `你答：${t?.answer ?? ''} → ${judged}${t?.note ? `：${t.note}` : ''}`;
+}
+
+// 每日整理一則的反應鈕：時機三選一（現在就想試、有空再看、沒用），另兩顆（有趣、早就知道了）各自開關；照示意圖的順序。
+export const REACTIONS = [['now', '現在就想試'], ['later', '有空再看'], ['fun', '有趣'], ['useless', '沒用'], ['known', '早就知道了']];
+const TIMING = { now: '現在就想試', later: '有空再看', useless: '沒用' };
+// 「你：有空再看、有趣」；一顆都沒按回 null。
+export function reactionText(item) {
+  const said = [Object.hasOwn(TIMING, item?.reaction) ? TIMING[item.reaction] : null, item?.fun === true ? '有趣' : null, item?.known === true ? '早就知道了' : null].filter(Boolean);
+  return said.length ? `你：${said.join('、')}` : null;
+}
+
+// 可以上的課一列：右邊一句、下面幾行。照 state 四種寫；不認得的寫代號。
+export function courseText(c) {
+  switch (c?.state) {
+    case 'ok': {
+      const n = Number.isInteger(c.total) ? `${c.done ?? 0}／${c.total}` : `${c.done ?? 0}`;
+      const next = c.next && Number.isInteger(c.next.no) ? `下一課 ${c.next.no}「${c.next.title ?? ''}」` : '都上完了';
+      return { right: `上完 ${n} 課`, lines: [next, Number.isInteger(c.due) && c.due > 0 ? `今天要複考 ${c.due} 題` : null].filter(Boolean) };
+    }
+    case 'incomplete':
+      return { right: '第一次還沒做完', lines: [Number.isInteger(c.missing) ? `還缺 ${c.missing} 項，貼上課指令接著做` : '貼上課指令接著做'] };
+    case 'error':
+      return { right: '進度讀不到', lines: [`原因：${c.why ?? '沒寫'}`] };
+    case 'none':
+      return { right: '還沒開課', lines: [] };
+    default:
+      return { right: `狀態：${c?.state}`, lines: [] };
+  }
+}

@@ -1022,6 +1022,12 @@
     {
       "button": "B54",
       "job": null,
+      "sent": {"format": 3, "button": "B54", "action": "digest_to_job", "job": null, "version": null, "check": null, "input": {"item": 902}},
+      "reply": {"format": 3, "ok": false, "error": "refused", "reason": "not_now", "raw": "這則上一次變成工作還在處理"}
+    },
+    {
+      "button": "B54",
+      "job": null,
       "sent": {"format": 3, "button": "B54", "action": "suggestion_to_job", "job": null, "version": null, "check": null, "input": {"item": 61}},
       "reply": {"format": 3, "ok": true, "job": null}
     },

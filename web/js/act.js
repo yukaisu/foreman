@@ -86,10 +86,15 @@ export function setupAct(d) {
 }
 
 // 一顆按鈕的身分：同一件同一顆、不同選項（B12 的選項、B29 清單的一件）用 key 分開。
-const scopeOf = (me) => (me.job ? `job:${me.job.id}` : me.scope ?? 'page');
+// 給了 scope 先用 scope：左欄清單裡同一件工作的兩題考題、兩則回報，結果字與處理中各自分開。
+const scopeOf = (me) => me.scope ?? (me.job ? `job:${me.job.id}` : 'page');
 export const idOf = (me) => [me.code, me.variant ?? '', scopeOf(me), me.key ?? ''].join('|');
 // 原因框打的字存在哪：例 reason:B23:430、reason:B31:放棄:441。
-export const reasonKey = (me) => `reason:${me.code}${me.variant ? `:${me.variant}` : ''}:${me.job ? me.job.id : me.scope ?? 'page'}`;
+export const reasonKey = (me) => `reason:${me.code}${me.variant ? `:${me.variant}` : ''}:${me.scope ?? (me.job ? me.job.id : 'page')}`;
+
+// 成功後回來的那件換進去還不夠、要重抓整包的動作：看過的回報、答過的考題記在整包外層的 reports、quizzes，
+// 只換那件工作的話左欄件數與清單停在舊的。
+const OUTER = new Set(['report_seen', 'notice_seen', 'quiz_answer', 'quiz_reveal', 'quiz_skip']);
 
 const pending = new Set();
 const results = new Map();
@@ -212,7 +217,7 @@ export async function press(me) {
   }
   drafts.delete(reasonKey(me));
   for (const k of me.draftKeys ?? []) drafts.delete(k);
-  // 回來的那件先換進手上那包（重抓失敗時那件至少是新的）。平常模式到此為止；規劃中、回顧中再重抓整包：
+  // 回來的那件先換進手上那包（重抓失敗時那件至少是新的）。平常模式到此為止（回報、考題那幾個動作例外，見 OUTER）；規劃中、回顧中再重抓整包：
   // 頁面層的〔全部開始〕〔收工〕能不能按、它們 check 裡每件的版本號都跟著單件變（選完最後一件去處才按得動收工），
   // 只換一件會留著舊的。頁面層按鈕（job 是 null）沒有回來的那件，一律重抓。
   try {
@@ -225,7 +230,7 @@ export async function press(me) {
       if (i >= 0) v.snapshot.jobs[i] = newJob;
       else v.snapshot.jobs.push(newJob);
     }
-    if (weekly || !swapped) await deps.reload();
+    if (weekly || !swapped || OUTER.has(action)) await deps.reload();
     me.onOk?.(reply);
   } finally {
     // 重抓或成功後的動作出錯也要重畫一次，不讓畫面停在「處理中…」。

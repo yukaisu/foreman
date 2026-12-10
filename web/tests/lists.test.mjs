@@ -5,7 +5,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
-import { countOf, doneLines, doneWeeks, droppedSay, firstRows, laterNote, LISTS, stoppedAt, UNDECIDED_WHERE } from '../js/lists.js';
+import { countOf, doneLines, doneWeeks, droppedSay, firstRows, laterNote, listDot, LISTS, stoppedAt, UNDECIDED_WHERE } from '../js/lists.js';
+import { courseText, dateLabel, quizStateText, reactionText, tryText } from '../js/text.js';
 import { placeCounts } from '../js/board.js';
 import { doneWeekLabel, weekStartOf } from '../js/text.js';
 import { isStaleLater, staleLater } from '../js/week.js';
@@ -154,4 +155,46 @@ test('暫停那列：照進度格寫停在哪一格；格子編號超出範圍�
 
 test('還沒決定那排：每個送出的動作都寫得出移到哪，放棄與併進都寫移到放棄', () => {
   assert.deepEqual(UNDECIDED_WHERE, { place_this_week: '移到本週', place_later: '移到以後', place_drop: '移到放棄', job_merge_into: '併進別件，移到放棄' });
+});
+
+test('回報、考題、上課、每日整理的件數：各自第一頁；整包沒那一欄回 null；每日整理用整包給的則數，null 是 0', () => {
+  const s = {
+    reports: [{ id: 1, seen: false }, { id: 2, seen: true }, { id: 3, seen: 'x' }, null],
+    quizzes: [{ id: 1, state: 'open' }, { id: 2, state: 'done' }, { id: 3, state: 'nope' }],
+    courses: [{ id: 1 }, { id: 2 }, { id: 'x' }],
+    digest: { date: '2026-12-09', count: 7, seen: false },
+  };
+  assert.equal(countOf(s, 'reports'), 2, '看過的不算；seen 不是 true 的當還沒看');
+  assert.deepEqual(firstRows(s, 'quiz').map((q) => q.id), [1, 3], '狀態不認得的放第一頁');
+  assert.equal(countOf(s, 'course'), 2, '編號不是數字的那筆不算');
+  assert.equal(countOf(s, 'digest'), 7);
+  assert.equal(countOf({ ...s, digest: null }, 'digest'), 0);
+  for (const k of ['reports', 'quiz', 'course', 'digest']) assert.equal(countOf({ jobs: [] }, k), null, k);
+});
+
+test('左欄黃點：回報、考題要還沒看（答）而且比上次全部看過新；每日整理那天還沒看', () => {
+  const s = { last_seen_all_at: 100, reports: [{ id: 1, seen: false, at: 50 }], quizzes: [{ id: 1, state: 'done', at: 200 }], digest: { date: 'd', count: 1, seen: true } };
+  for (const k of ['reports', 'quiz', 'digest']) assert.equal(listDot(s, k), false, k);
+  assert.equal(listDot({ ...s, reports: [{ id: 1, seen: false, at: 150 }] }, 'reports'), true);
+  assert.equal(listDot({ ...s, quizzes: [{ id: 1, state: 'retry', at: 150 }] }, 'quiz'), true);
+  assert.equal(listDot({ ...s, digest: { seen: false } }, 'digest'), true);
+  assert.equal(listDot({ ...s, last_seen_all_at: null, reports: [{ id: 1, seen: false, at: 1 }] }, 'reports'), true, '沒按過全部看過：當最早');
+});
+
+test('四類清單的句子：日期、考題狀態、答過的一次、反應、上課四種狀態', () => {
+  assert.equal(dateLabel('2026-12-09'), '12/9');
+  assert.equal(dateLabel('昨天'), '昨天');
+  assert.equal(quizStateText('open'), null);
+  assert.equal(quizStateText('judging'), '答了，在等 AI 判');
+  assert.equal(quizStateText('weird'), '狀態：weird');
+  assert.equal(tryText({ answer: 'a', verdict: 'wrong', note: 'n' }), '你答：a → 錯：n');
+  assert.equal(tryText({ answer: 'a', verdict: null, note: null }), '你答：a → 等 AI 判');
+  assert.equal(reactionText({ reaction: 'later', fun: true, known: false }), '你：有空再看、有趣');
+  assert.equal(reactionText({ reaction: null, fun: false, known: false }), null);
+  assert.deepEqual(courseText({ state: 'ok', done: 2, total: 8, next: { no: 3, title: '步驟表' }, due: 2 }), { right: '上完 2／8 課', lines: ['下一課 3「步驟表」', '今天要複考 2 題'] });
+  assert.deepEqual(courseText({ state: 'ok', done: 8, total: 8, next: null, due: 0 }), { right: '上完 8／8 課', lines: ['都上完了'] });
+  assert.deepEqual(courseText({ state: 'incomplete', missing: 2 }).lines, ['還缺 2 項，貼上課指令接著做']);
+  assert.deepEqual(courseText({ state: 'error', why: '讀不到' }), { right: '進度讀不到', lines: ['原因：讀不到'] });
+  assert.equal(courseText({ state: 'none' }).right, '還沒開課');
+  assert.equal(courseText({ state: 'x' }).right, '狀態：x');
 });
