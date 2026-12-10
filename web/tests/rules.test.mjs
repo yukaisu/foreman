@@ -2,7 +2,7 @@
 // 假的部分：輸入全是手寫的最小物件。守不到：停用時畫面寫什麼字（text.test.mjs）、按鈕真的停用（web-check）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pressable } from '../js/rules.js';
+import { isNew, LOCAL_ONLY, pressable } from '../js/rules.js';
 
 const ok = () => ({ up: true, snapshot: { paired: true, buttons_open: true }, button: { can: true } });
 
@@ -55,4 +55,21 @@ test('連不上又沒配對：先講連不上', () => {
   a.up = false;
   a.snapshot.paired = false;
   assert.equal(pressable(a).why, 'offline');
+});
+
+test('「新的」：兩個看過時間都是 null 算新；只有一個照那個比；等於不算、晚於才算', () => {
+  const s = (all) => ({ last_seen_all_at: all });
+  assert.equal(isNew({ changed_at: 5, seen_at: null }, s(null)), true);
+  assert.equal(isNew({ changed_at: 5, seen_at: 9 }, s(null)), false);
+  assert.equal(isNew({ changed_at: 5, seen_at: null }, s(3)), true);
+  assert.equal(isNew({ changed_at: 5, seen_at: 5 }, s(null)), false, '等於不算新');
+  assert.equal(isNew({ changed_at: 5, seen_at: 1 }, s(6)), false, '取兩個看過時間較晚那個');
+  assert.equal(isNew({ changed_at: 7, seen_at: 1 }, s(6)), true);
+  assert.equal(isNew({ changed_at: null, seen_at: null }, s(null)), true, '兩個看過時間都 null 就算新，不看 changed_at');
+  assert.equal(isNew({ changed_at: null, seen_at: 1 }, s(null)), false);
+});
+
+test('只在畫面動的按鈕不包含會改東西的', () => {
+  for (const b of ['B01', 'B08', 'B11', 'B12', 'B33']) assert.equal(LOCAL_ONLY.has(b), false, b);
+  assert.equal(LOCAL_ONLY.has('B10'), true);
 });

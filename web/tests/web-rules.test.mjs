@@ -17,7 +17,7 @@ function offenders(pattern, except = []) {
 }
 
 test('有掃到網頁程式', () => {
-  for (const f of ['dom.js', 'source.js', 'text.js', 'rules.js', 'topbar.js', 'main.js']) assert.ok(files.includes(f), f);
+  for (const f of ['dom.js', 'source.js', 'text.js', 'rules.js', 'board.js', 'topbar.js', 'main.js', 'rows.js', 'table.js', 'side.js']) assert.ok(files.includes(f), f);
 });
 
 test('不把字串當 HTML 塞進畫面', () => {
@@ -32,9 +32,9 @@ test('只有 source.js 碰得到真的時鐘', () => {
   assert.deepEqual(offenders(/\bDate\.now\s*\(|\bnew Date\s*\(\s*\)|\bperformance\.now\s*\(/, ['source.js']), []);
 });
 
-test('純函式那兩支不碰畫面、也不引畫畫面的檔', () => {
-  for (const f of ['text.js', 'rules.js']) {
+test('純函式那三支不碰畫面、也不引畫畫面的檔', () => {
+  for (const f of ['text.js', 'rules.js', 'board.js']) {
     assert.doesNotMatch(code(f), /\b(document|window|location)\b/, f);
-    assert.doesNotMatch(code(f), /from\s+['"]\.\/(dom|topbar|main|source)\.js['"]/, f);
+    assert.doesNotMatch(code(f), /from\s+['"]\.\/(dom|topbar|main|source|rows|table|side)\.js['"]/, f);
   }
 });

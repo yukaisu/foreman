@@ -1,6 +1,8 @@
-// 新首頁的進入點：讀資料、畫頁頂、綁按鈕。左欄與總表之後接上。
+// 新首頁的進入點：讀資料、畫頁頂、左欄、本週總表，綁按鈕。
 import { load, webVersionChanged } from './source.js';
 import { bindTop, renderBroken, renderTop } from './topbar.js';
+import { renderSide } from './side.js';
+import { renderTable } from './table.js';
 
 // 日期與「幾分鐘前」一律用台北時間算，不跟著瀏覽器的時區跑。
 const TIME_ZONE = 'Asia/Taipei';
@@ -10,6 +12,11 @@ try {
   const view = await load(location.search);
   view.versionChanged = webVersionChanged(view.snapshot);
   renderTop(view, TIME_ZONE);
+  // 拿不到資料時頁頂已經寫「拿不到資料」，左欄與總表都不畫。
+  if (view.snapshot) {
+    renderSide(view, TIME_ZONE);
+    renderTable(view, TIME_ZONE);
+  }
 } catch (e) {
   renderBroken(String(e?.message ?? e));
 }

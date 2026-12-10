@@ -1,10 +1,10 @@
-// 畫面句子怎麼組：日期、幾分鐘前、停用原因、系統橫條。
-// 假的部分：snap() 手寫一包只有頁頂用到的欄位；最後一個測試另讀 web/fixtures/ 四份真的假資料。
+// 畫面句子怎麼組：日期、幾分鐘前、停用原因、系統橫條，與總表用的句子（等了多久、時間、在等什麼、第一行粗字、PR 號…）。
+// 假的部分：snap() 手寫一包只有頁頂用到的欄位；「---- 總表用的句子 ----」之前那個測試另讀 web/fixtures/ 四份真的假資料；總表句子全用手寫的最小物件。
 // 守不到：句子放上畫面的樣子（web-check 守）、讀資料與網頁版本碼怎麼比（source.test.mjs 守）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { ago, dayLabel, sysLines, whyText } from '../js/text.js';
+import { ago, childLine, clock, dayLabel, headline, idle, prText, snoozeText, sysLines, waited, waitsText, whyText } from '../js/text.js';
 
 const TZ = 'Asia/Taipei';
 const MIN = 60000;
@@ -102,4 +102,80 @@ test('每份假資料都畫得出系統橫條，trouble 有換版與提醒兩行
     assert.deepEqual(lines.map((l) => l.kind), want, name);
     if (name === 'offline') assert.equal(lines[0].bold, '資料停在 3 分鐘前。');
   }
+});
+
+// ---- 總表用的句子 ----
+
+test('等了多久、多久沒動：分鐘、小時、天；比現在晚的當 0；不是數字不畫', () => {
+  assert.equal(waited(NOW - 50 * MIN, NOW), '等了 50 分鐘');
+  assert.equal(waited(NOW - 3 * 60 * MIN, NOW), '等了 3 小時');
+  assert.equal(waited(NOW - 2 * 24 * 60 * MIN, NOW), '等了 2 天');
+  assert.equal(idle(NOW - 3 * MIN, NOW), '3 分鐘沒動');
+  assert.equal(idle(NOW + 5 * MIN, NOW), '0 分鐘沒動');
+  assert.equal(waited(null, NOW), null);
+  assert.equal(idle(undefined, NOW), null);
+});
+
+test('時間照台北時間寫，24 小時制', () => {
+  assert.equal(clock(NOW, TZ), '12/9 10:00');
+  assert.equal(clock(NOW + 11 * 60 * MIN, TZ), '12/9 21:00');
+  assert.equal(clock(NOW + 15 * 60 * MIN, TZ), '12/10 01:00');
+  assert.equal(clock(null, TZ), '時間不明');
+});
+
+test('在等什麼：等工作、等時間、兩樣都有、都沒有', () => {
+  assert.equal(waitsText({ jobs: [{ id: 1, title: 'A' }], until: null }, TZ), '等「A」做完。');
+  assert.equal(waitsText({ jobs: [], until: NOW }, TZ), '等到 12/9 10:00。');
+  assert.equal(waitsText({ jobs: [{ id: 1, title: 'A' }, { id: 2, title: 'B' }], until: NOW }, TZ), '等「A」、「B」做完，等到 12/9 10:00。');
+  assert.equal(waitsText(null, TZ), '馬上接著走。');
+});
+
+test('第一行粗字：各類的例外', () => {
+  const j = (kind, more = {}) => ({ id: 1, title: '標題', state: 'needs_you', you: { kind, asks: null, other: null, detail: null, ...more } });
+  assert.equal(headline({ id: 1, title: '標題', state: 'working', you: null }), '標題');
+  assert.equal(headline(j('approve_plan', { asks: '計畫寫好了' })), '計畫寫好了');
+  assert.equal(headline(j('approve_plan')), 'AI 在等你，按〔看摘要〕');
+  assert.equal(headline(j('missing_fact', { detail: { fact: 'ui' } })), '要你補一項：ui');
+  assert.equal(headline(j('missing_fact', { asks: '要改畫面嗎？', detail: { fact: 'ui' } })), '要你補一項：要改畫面嗎？');
+  assert.equal(headline(j('child_cancelled', { detail: { count: 2 } })), '2 件子工作被取消了，剩下的要照樣做完嗎？');
+  assert.equal(headline({ ...j('unreadable'), state: 'failed' }), '這條讀不出來');
+  assert.equal(headline(j('by_hand', { detail: { items: [], local_update: { repo: 'findmybook', raw: 'x' } } })), '合併好了，但你電腦上的 findmybook repo 沒跟著更新');
+  assert.equal(headline(j('other', { other: 'gate_unknown' })), '等你處理（關卡沒標是哪一種）');
+  assert.equal(headline(j('other', { other: 'brand_new' })), '等你處理（brand_new）');
+  assert.equal(headline(j('brand_new_kind', { asks: '問句' })), '等你處理（brand_new_kind）');
+});
+
+test('子線件數、PR 號、晚點提醒', () => {
+  assert.equal(childLine({ done: 1, cancelled: 0, total: 3 }), '子線做完 1／共 3');
+  assert.equal(childLine(null), null);
+  assert.deepEqual(prText({ number: 90, state: 'draft' }), { text: '#90 草稿', cls: 'x', title: 'PR #90：草稿' });
+  assert.deepEqual(prText({ number: 412, state: 'mergeable' }), { text: '#412', cls: 'g', title: 'PR #412：可以合' });
+  assert.equal(prText({ number: 1, state: 'checking' }).cls, 'y');
+  assert.equal(prText({ number: 1, state: 'merged' }).cls, 'm');
+  assert.equal(prText({ number: 1, state: 'closed' }).text, '#1 已關');
+  assert.equal(prText({ number: 1, state: 'odd' }).text, '#1 odd');
+  assert.equal(prText(null), null);
+  assert.equal(snoozeText({ until: NOW, on_news: false }, TZ), '已放到 12/9 10:00');
+  assert.equal(snoozeText({ until: null, on_news: true }, TZ), '有新動靜再說');
+});
+
+test('時間的邊界：剛好 24 小時、午夜寫 00 不寫 24、壞時間與不認得的時區寫「時間不明」', () => {
+  assert.equal(waited(NOW - 24 * 60 * MIN, NOW), '等了 1 天');
+  assert.equal(waited(NOW - (24 * 60 - 1) * MIN, NOW), '等了 23 小時');
+  assert.equal(clock(NOW + 14 * 60 * MIN, TZ), '12/10 00:00');
+  assert.equal(clock(1e20, TZ), '時間不明');
+  assert.equal(clock(NOW, 'Mars/Base'), '時間不明');
+  assert.equal(waited(-1e300, NOW), null);
+});
+
+test('格式外的值：原型上的名字當不認得、等的工作缺標題寫編號、取消件數不明', () => {
+  const j = (kind, more = {}) => ({ id: 1, title: '標題', state: 'needs_you', you: { kind, asks: 'q', other: null, detail: null, ...more } });
+  assert.equal(headline(j('toString')), '等你處理（toString）');
+  assert.equal(headline(j('other', { other: 'constructor' })), '等你處理（constructor）');
+  assert.equal(headline(j('other', { other: { x: 1 } })), '等你處理（沒寫種類）');
+  assert.equal(headline(j('child_cancelled', { detail: null })), '有子工作被取消了，剩下的要照樣做完嗎？');
+  assert.equal(headline({ id: 7, title: null, state: 'working', you: null }), '#7');
+  assert.equal(prText({ number: 1, state: 'constructor' }).text, '#1 constructor');
+  assert.equal(whyText('constructor'), '現在不能按（constructor）');
+  assert.equal(waitsText({ jobs: [null, { id: 3 }], until: null }, TZ), '等「#3」做完。');
 });

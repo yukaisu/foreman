@@ -1,0 +1,221 @@
+// 本週總表的分組與排法（board.js）。
+// 假的部分：前半讀 web/fixtures/ 每份真的假資料原文；後半用 job() 手造幾件最小的工作。
+// 守不到：分好的結構畫上畫面的樣子與畫面上每件出現幾次（web-check 守）。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile, readdir } from 'node:fs/promises';
+import { byStream, classify, KIND_ORDER, matches, placeCounts, tabCount } from '../js/board.js';
+
+const dir = new URL('../fixtures/', import.meta.url);
+const names = (await readdir(dir)).filter((f) => f.endsWith('.json') && f !== 'index.json').map((f) => f.replace(/\.json$/, ''));
+const fixtures = Object.fromEntries(await Promise.all(names.map(async (n) => [n, JSON.parse(await readFile(new URL(`${n}.json`, dir), 'utf8'))])));
+
+// 從原文算該出現的：本週的、去處還沒決定的、讀不出來的（不管去處）。
+function expectedIds(snapshot) {
+  return snapshot.jobs
+    .filter((j) => j.place === 'this_week' || j.place === 'undecided' || (j.state === 'failed' && j.you?.kind === 'unreadable'))
+    .map((j) => j.id)
+    .sort((a, b) => a - b);
+}
+
+// 分好的結構裡收集每件工作的編號（會重複就留重複）。
+function collected(c) {
+  return [
+    ...c.waiting.filter((w) => w.type === 'job').map((w) => w.job.id),
+    ...Object.values(c.groups).flat().map((j) => j.id),
+    ...Object.values(c.children).flat().map((j) => j.id),
+    ...c.snoozed.map((j) => j.id),
+    ...c.newJobs.map((j) => j.id),
+  ].sort((a, b) => a - b);
+}
+
+test('每份假資料：該出現的每件恰好一次，依狀態與攤平各算一次', () => {
+  assert.ok(names.length >= 8, `只讀到 ${names.length} 份假資料`);
+  for (const n of names) {
+    const s = fixtures[n].snapshot;
+    for (const flat of [false, true]) {
+      assert.deepEqual(collected(classify(s, { flat })), expectedIds(s), `${n} flat=${flat}`);
+    }
+    assert.equal(classify(s).waiting.filter((w) => w.type === 'rev').length, s.revisions.length, n);
+  }
+});
+
+test('依主線：每件仍只出現一次', () => {
+  for (const n of names) {
+    const c = classify(fixtures[n].snapshot, { flat: true });
+    const ids = byStream(c).flatMap((g) => g.items.filter((it) => it.job).map((it) => it.job.id));
+    const rest = [...c.snoozed, ...c.newJobs].map((j) => j.id);
+    assert.deepEqual([...ids, ...rest].sort((a, b) => a - b), expectedIds(fixtures[n].snapshot), n);
+  }
+});
+
+let nextId = 1000;
+function job(over = {}) {
+  const id = over.id ?? nextId++;
+  return {
+    id, title: `工作 ${id}`, project: 'p', stream: '主線', moved_from: null, kind: 'work', parent: null, children: null,
+    place: 'this_week', state: 'working', you: null, ...over,
+  };
+}
+const you = (kind, since = 100, more = {}) => ({ kind, since, asks: null, other: null, more: [], detail: null, blocks_ai: true, ...more });
+const snap = (jobs, revisions = []) => ({ jobs, revisions });
+
+test('讀不出來、去處是暫停：照樣進等你組', () => {
+  const c = classify(snap([job({ id: 1, place: 'paused', state: 'failed', you: you('unreadable') })]));
+  assert.deepEqual(c.waiting.map((w) => w.id), [1]);
+  assert.equal(c.count, 1);
+});
+
+test('十三類打亂順序：照格式說明的順序排；同類早的在上、since 是 null 的最後', () => {
+  const kinds = KIND_ORDER.filter((k) => k !== 'revision');
+  const jobs = [...kinds].reverse().map((k, i) => job({ id: 10 + i, state: k === 'failed' || k === 'unreadable' ? 'failed' : 'needs_you', you: you(k) }));
+  jobs.push(job({ id: 90, state: 'needs_you', you: you('choose', null) }));
+  jobs.push(job({ id: 91, state: 'needs_you', you: you('choose', 50) }));
+  const c = classify(snap(jobs));
+  assert.deepEqual(c.waiting.map((w) => w.kind), ['choose', 'choose', 'choose', ...kinds.slice(1)]);
+  assert.deepEqual(c.waiting.slice(0, 3).map((w) => w.id), [91, jobs.find((j) => j.you.kind === 'choose' && j.id < 90).id, 90]);
+});
+
+test('改版報告插在讀不出來與合併之間；只有改版報告時也在等你組', () => {
+  const jobs = [
+    job({ id: 1, state: 'needs_you', you: you('merge') }),
+    job({ id: 2, state: 'failed', you: you('unreadable') }),
+  ];
+  const revs = [{ id: 7, since: 300, summary: 's', table: 't', count: 1 }, { id: 3, since: 300, summary: 's', table: 't', count: 2 }];
+  const c = classify(snap(jobs, revs));
+  assert.deepEqual(c.waiting.map((w) => `${w.type}${w.id}`), ['job2', 'rev3', 'rev7', 'job1']);
+  assert.equal(c.count, 2, '改版報告不算工作件數');
+  assert.deepEqual(classify(snap([], revs)).waiting.map((w) => w.id), [3, 7]);
+  assert.equal(tabCount(classify(snap([], revs))), 2);
+});
+
+test('子工作：等你、晚點提醒在上面並記在指揮線；其他放進指揮線攤開處；孫工作放最上層', () => {
+  const top = job({ id: 1, kind: 'umbrella' });
+  const p = { id: 1, title: '指揮線' };
+  const jobs = [
+    top,
+    job({ id: 2, parent: p, state: 'needs_you', you: you('approve_plan') }),
+    job({ id: 3, parent: p, state: 'snoozed', you: you('approve_plan') }),
+    job({ id: 4, parent: p, state: 'not_started' }),
+    job({ id: 5, parent: { id: 4, title: '工作 4' }, state: 'working' }),
+    job({ id: 6, parent: { id: 99, title: '不在畫面上' }, state: 'waiting' }),
+  ];
+  const c = classify(snap(jobs));
+  assert.deepEqual(c.waiting.map((w) => w.id), [2]);
+  assert.deepEqual(c.snoozed.map((j) => j.id), [3]);
+  assert.deepEqual(c.children[1].map((j) => j.id), [5, 4], '攤開處照組序：在做在前');
+  assert.deepEqual(c.above[1], { you: 1, snoozed: 1 });
+  assert.deepEqual(c.groups.working.map((j) => j.id), [1]);
+  assert.deepEqual(c.groups.waiting.map((j) => j.id), [6], '指揮線不在畫面上的子工作照自己的狀態放');
+  // 搜尋或攤平時不收進攤開處
+  const f = classify(snap(jobs), { flat: true });
+  assert.deepEqual(f.children, {});
+  assert.deepEqual(f.groups.not_started.map((j) => j.id), [4]);
+});
+
+test('不認得的狀態、類別，與在等你卻沒有 you：都不丟例外', () => {
+  const c = classify(snap([
+    job({ id: 1, state: 'weird' }),
+    job({ id: 2, state: 'needs_you', you: you('brand_new_kind') }),
+    job({ id: 3, state: 'needs_you', you: null }),
+  ]));
+  assert.deepEqual(c.groups.working.map((j) => j.id), [1, 3]);
+  assert.deepEqual(c.waiting.map((w) => [w.id, w.kind]), [[2, 'other']]);
+});
+
+test('依主線：組名照 stream ?? project，同一個 repo 有兩條主線時加 repo 名', () => {
+  const labels = (n) => byStream(classify(fixtures[n].snapshot, { flat: true })).map((g) => g.label).sort();
+  assert.deepEqual(labels('review'), ['foreman・工具與流程', '找書'].sort());
+  assert.deepEqual(labels('trouble'), ['findmybook', '工具與流程', '找書'].sort());
+  const many = byStream(classify(fixtures.many.snapshot, { flat: true }));
+  const where = (id) => many.find((g) => g.items.some((it) => it.job?.id === id))?.label;
+  assert.equal(where(3), '部署', '子工作進自己主線那組，不跟著指揮線');
+  assert.equal(where(1), '工具與流程');
+  assert.equal(where(4), undefined, '晚點提醒照樣在最後那行');
+  const normal = byStream(classify(fixtures.normal.snapshot, { flat: true }));
+  assert.equal(normal[0].label, '步驟表改版');
+  assert.deepEqual(normal[0].items.map((it) => it.rev.id), [3]);
+});
+
+test('依主線：組內等你在最上面，照類別順序', () => {
+  const g = byStream(classify(fixtures.normal.snapshot, { flat: true })).find((x) => x.label === '找書');
+  const slots = g.items.map((it) => it.slot);
+  assert.deepEqual(slots, [...slots].sort((a, b) => ['you', 'working', 'waiting', 'not_started', 'finished'].indexOf(a) - ['you', 'working', 'waiting', 'not_started', 'finished'].indexOf(b)));
+  const kinds = g.items.filter((it) => it.slot === 'you').map((it) => KIND_ORDER.indexOf(it.w.kind));
+  assert.deepEqual(kinds, [...kinds].sort((a, b) => a - b));
+});
+
+test('搜尋：比標題、問句、#編號、主線，不分大小寫；空字串是全部', () => {
+  const j = job({ id: 412, title: 'Search Stock', stream: '找書', you: you('choose', 1, { asks: '要含運費嗎？' }), moved_from: 'C88' });
+  for (const q of ['search', 'STOCK', '運費', '#412', '找書', 'c88', '', '  ']) assert.equal(matches(j, q), true, q);
+  for (const q of ['#41', '庫存']) assert.equal(matches(j, q), q === '#41', q);
+  const c = classify(fixtures.normal.snapshot, { query: '搜尋結果加上庫存' });
+  assert.deepEqual(collected(c), [412]);
+  assert.equal(c.flat, true);
+});
+
+test('分頁標題的件數：平常那份 9、沒有等你時 0', () => {
+  assert.equal(tabCount(classify(fixtures.normal.snapshot)), 9);
+  assert.equal(tabCount(classify(snap([job()]))), 0);
+});
+
+test('左欄去處件數照 place 算', () => {
+  const c = placeCounts(fixtures.normal.snapshot.jobs);
+  assert.deepEqual(c, { undecided: 2, later: 1, this_week: 16, paused: 1, done: 0, dropped: 3 });
+});
+
+// ---- 審查第 1 輪：用手造的亂序輸入釘住排法 ----
+
+test('其他組照編號由小到大；AI 沒在跑放在做組；晚點提醒照等多久', () => {
+  const c = classify(snap([
+    job({ id: 9, state: 'waiting' }), job({ id: 3, state: 'waiting' }), job({ id: 7, state: 'ai_gone' }), job({ id: 2, state: 'working' }),
+    job({ id: 5, state: 'snoozed', you: you('approve_plan', 300) }), job({ id: 4, state: 'snoozed', you: you('approve_plan', 100) }),
+  ]));
+  assert.deepEqual(c.groups.waiting.map((j) => j.id), [3, 9]);
+  assert.deepEqual(c.groups.working.map((j) => j.id), [2, 7]);
+  assert.deepEqual(c.snoozed.map((j) => j.id), [4, 5]);
+});
+
+test('讀不出來又是還沒決定：只在等你組出現一次', () => {
+  const c = classify(snap([job({ id: 1, place: 'undecided', state: 'failed', you: you('unreadable') })]));
+  assert.deepEqual(collected(c), [1]);
+  assert.deepEqual(c.waiting.map((w) => w.id), [1]);
+});
+
+test('改版報告照等多久排、搜尋時比摘要與步驟表名', () => {
+  const revs = [{ id: 1, since: 500, summary: '審查改兩輪', table: 'code-change', count: 1 }, { id: 2, since: 100, summary: '別的', table: 'deploy', count: 1 }];
+  assert.deepEqual(classify(snap([], revs)).waiting.map((w) => w.id), [2, 1]);
+  assert.deepEqual(classify(snap([], revs), { query: '兩輪' }).waiting.map((w) => w.id), [1]);
+  assert.deepEqual(classify(snap([], revs), { query: 'DEPLOY' }).waiting.map((w) => w.id), [2]);
+  assert.deepEqual(classify(snap([], revs), { query: '沒有' }).waiting, []);
+});
+
+test('搜尋比專案名', () => {
+  assert.equal(matches(job({ project: 'findmybook' }), 'FindMy'), true);
+});
+
+test('依主線：組照組名排，組內照組序再照編號；組名照全部工作算，不跟著搜尋變', () => {
+  const jobs = [
+    job({ id: 8, stream: 'B', project: 'r', state: 'working' }), job({ id: 4, stream: 'B', project: 'r', state: 'working' }),
+    job({ id: 6, stream: 'B', project: 'r', state: 'needs_you', you: you('merge') }),
+    job({ id: 5, stream: 'A', project: 'r', state: 'finished' }), job({ id: 1, stream: 'A', project: 'x', state: 'working' }),
+  ];
+  const g = byStream(classify(snap(jobs), { flat: true }));
+  assert.deepEqual(g.map((x) => x.label), ['A', 'r・B'], 'A 組混了 r 與 x 不加 repo 名；B 組全是 r、r 有兩條主線才加');
+  assert.deepEqual(g[1].items.map((it) => it.job.id), [6, 4, 8]);
+  assert.deepEqual(g[0].items.map((it) => it.job.id), [1, 5]);
+  const searched = byStream(classify(snap(jobs), { query: 'B', flat: true }));
+  assert.deepEqual(searched.map((x) => x.label), ['r・B'], '搜尋後只剩 B，組名照樣加 repo 名');
+});
+
+test('格式外的值不丟例外：原型上的名字、指到自己或繞圈的上一層', () => {
+  const c = classify(snap([
+    job({ id: 1, state: 'constructor' }), job({ id: 2, state: 'toString' }),
+    job({ id: 3, parent: { id: 3, title: '自己' } }),
+    job({ id: 4, parent: { id: 5, title: '5' } }), job({ id: 5, parent: { id: 4, title: '4' } }),
+  ]));
+  assert.deepEqual(c.groups.working.map((j) => j.id), [1, 2, 3, 4, 5]);
+  assert.deepEqual(c.children, {});
+  const counts = placeCounts([{ place: 'toString' }, { place: 'constructor' }, { place: 'later' }]);
+  assert.deepEqual(counts, { undecided: 0, later: 1, this_week: 0, paused: 0, done: 0, dropped: 0 });
+});
