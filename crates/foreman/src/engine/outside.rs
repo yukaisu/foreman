@@ -138,7 +138,7 @@ fn not_ours(path: &Path) -> String {
     )
 }
 
-/// 寫到一半的最後一段截掉：截到最後一個 `\n` 之後（沒有 `\n` 就截成空的）。附加模式下截短後，
+/// 寫到一半的最後一段截掉：截到最後一個 `\n` 之後（沒有 `\n` 就截成空的；整個檔只有 0 不算半行，不截）。附加模式下截短後，
 /// 之後的寫入照樣寫到新的檔尾。看不出是我們寫的就回錯、不截。整個檔讀一遍（`done` 也是每次讀整個檔）。
 fn cut_half_line(file: &mut File, path: &Path) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("寫不進流水帳 {}：{e}", path.display());
