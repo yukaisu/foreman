@@ -12,8 +12,9 @@
 //
 //   node scripts/web-check.mjs                     全部情境，截圖寫到 target/web-shots/
 //   node scripts/web-check.mjs --out <資料夾>       截圖改寫到別處
-//   node scripts/web-check.mjs --mockups <資料夾>   另把資料夾裡 approve、chat、trouble、gaps-panels、gaps-home 五組示意圖
-//                                                   （檔名含「組名-寬度」的 png）各跟實作截圖左右並排，寫到 --out 的資料夾「並排-<組>-<寬>.png」
+//   node scripts/web-check.mjs --mockups <資料夾>   另把資料夾裡的示意圖各跟實作截圖左右並排，寫到 --out 的資料夾「並排-<組>-<寬>.png」：
+//                                                   面板那組（approve、chat、trouble、gaps-panels、gaps-home、planning、review，檔名含「組名-寬度」）、
+//                                                   左欄清單那組（檔名結尾「-<清單名>-<寬度>.png」，見 LIST_MOCKUPS）；資料夾裡有哪組的圖就比哪組
 //   node scripts/web-check.mjs --url <網址或檔案>   只查那一頁的字級與對比（拿示意圖原稿校算法用）
 //   node scripts/web-check.mjs --self-test         開 web/tests/pages/bad-contrast.html，四類壞示範都要報得出來
 //
@@ -1153,6 +1154,31 @@ async function checkTyping(browser, url, fx) {
 // ---- 示意圖並排 ----
 
 const MOCKUP_GROUPS = ['approve', 'chat', 'trouble', 'gaps-panels', 'gaps-home', 'planning', 'review'];
+// 左欄清單那組示意圖：檔名結尾「-<名字>-<寬>.png」，[名字, 左欄哪一類, 寬, 怎麼打開]；怎麼打開：menu＝從〔選單〕進、open＝點進第一則。
+const LIST_MOCKUPS = [
+  ['還沒決定', 'undecided', 1000], ['以後', 'later', 1000], ['以後', 'later', 500, 'menu'], ['暫停', 'paused', 1000], ['做完', 'done', 1000],
+  ['放棄', 'dropped', 1000], ['記下的事', 'notes', 1000], ['回報', 'reports', 1000], ['回報點進一則', 'reports', 1000, 'open'],
+  ['每日整理', 'digest', 1000], ['考題', 'quiz', 1000], ['可以上的課', 'course', 1000], ['檢討與試行', 'checks', 1000], ['手機選單', null, 500, 'menu'],
+];
+
+// 左欄清單那組：normal 打開那一類（或選單），截剛打開的畫面。
+async function listMockupShot(browser, srvUrl, key, width, how) {
+  const { page } = await openPage(browser, width, `${srvUrl}?f=normal`);
+  try {
+    await waitReady(page);
+    if (how === 'menu') await page.click('#menu');
+    if (key) await page.click(`${how === 'menu' ? '#panel' : '#side'} [data-entry="${key}"]`);
+    await listSettled(page);
+    if (how === 'open') {
+      await page.click('#panel [data-row^="reports:"] [data-item$="-full"]');
+      await listSettled(page);
+    }
+    await page.evaluate(() => window.scrollTo(0, 0));
+    return await page.screenshot({ fullPage: false });
+  } finally {
+    await page.close();
+  }
+}
 
 // 每組對到哪份情境、打開什麼：照計畫的對照。
 async function mockupShot(browser, srvUrl, group, width) {
@@ -1180,34 +1206,41 @@ async function mockupShot(browser, srvUrl, group, width) {
 }
 
 // 示意圖（左）與實作（右）並排成一張：另開一頁沒有安全標頭的空白頁，兩張圖用 data: 放進去截圖。
+// 資料夾裡有哪一組的圖就比哪一組（面板那組、左欄清單那組各自一個資料夾）；有那組的圖卻缺了某張，算缺。
 async function sideBySide(browser, srvUrl, dir, out) {
   const files = (await readdir(dir)).filter((f) => f.endsWith('.png'));
   const made = [];
   const missing = [];
-  for (const group of MOCKUP_GROUPS) {
-    for (const width of WIDTHS) {
-      const file = files.find((f) => f.includes(`${group}-${width}.png`));
-      if (!file) {
-        missing.push(`${group}-${width}`);
-        continue;
-      }
-      const mock = (await readFile(join(dir, file))).toString('base64');
-      const real = (await mockupShot(browser, srvUrl, group, width)).toString('base64');
-      const page = await browser.newPage({ viewport: { width: width * 2 + 72, height: HEIGHT } });
-      try {
-        const col = (title, b64) => `<figure><figcaption>${title}</figcaption><img src="data:image/png;base64,${b64}"></figure>`;
-        await page.setContent(
-          '<!doctype html><meta charset="utf-8"><style>body{margin:0;padding:16px;display:flex;gap:24px;align-items:flex-start;background:#fff;font:16px sans-serif;color:#111}' +
-            `figure{margin:0;width:${width}px}figcaption{margin:0 0 8px;font-weight:bold}img{display:block;width:${width}px;outline:1px solid #888}</style>` +
-            col(`示意圖：${file}`, mock) + col(`實作：${group}（寬 ${width}）`, real),
-          { waitUntil: 'load' },
-        );
-        const path = join(out, `並排-${group}-${width}.png`);
-        await page.screenshot({ path, fullPage: true });
-        made.push(path);
-      } finally {
-        await page.close();
-      }
+  const shots = [];
+  if (files.some((f) => MOCKUP_GROUPS.some((g) => f.includes(`${g}-`)))) {
+    for (const group of MOCKUP_GROUPS) for (const width of WIDTHS) shots.push({ group, width, find: (f) => f.includes(`${group}-${width}.png`), shoot: () => mockupShot(browser, srvUrl, group, width) });
+  }
+  if (files.some((f) => LIST_MOCKUPS.some(([n, , w]) => f.endsWith(`-${n}-${w}.png`)))) {
+    for (const [n, key, width, how] of LIST_MOCKUPS) shots.push({ group: n, width, find: (f) => f.endsWith(`-${n}-${width}.png`), shoot: () => listMockupShot(browser, srvUrl, key, width, how) });
+  }
+  if (!shots.length) missing.push('（資料夾裡沒有認得的示意圖）');
+  for (const { group, width, find, shoot } of shots) {
+    const file = files.find(find);
+    if (!file) {
+      missing.push(`${group}-${width}`);
+      continue;
+    }
+    const mock = (await readFile(join(dir, file))).toString('base64');
+    const real = (await shoot()).toString('base64');
+    const page = await browser.newPage({ viewport: { width: width * 2 + 72, height: HEIGHT } });
+    try {
+      const col = (title, b64) => `<figure><figcaption>${title}</figcaption><img src="data:image/png;base64,${b64}"></figure>`;
+      await page.setContent(
+        '<!doctype html><meta charset="utf-8"><style>body{margin:0;padding:16px;display:flex;gap:24px;align-items:flex-start;background:#fff;font:16px sans-serif;color:#111}' +
+          `figure{margin:0;width:${width}px}figcaption{margin:0 0 8px;font-weight:bold}img{display:block;width:${width}px;outline:1px solid #888}</style>` +
+          col(`示意圖：${file}`, mock) + col(`實作：${group}（寬 ${width}）`, real),
+        { waitUntil: 'load' },
+      );
+      const path = join(out, `並排-${group}-${width}.png`);
+      await page.screenshot({ path, fullPage: true });
+      made.push(path);
+    } finally {
+      await page.close();
     }
   }
   return { made, missing };
