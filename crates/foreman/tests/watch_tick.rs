@@ -1348,3 +1348,30 @@ fn row_39_result_unreadable_in_the_restart_round_is_checked_next_round() {
     assert_eq!(r.w().mismatched, 1, "下一輪沒有再核對那一筆");
     assert_eq!(r.stops_of(job, 1), 1);
 }
+
+#[test]
+fn row_40_lent_worker_gone_before_restart_is_lost_not_restarted() {
+    let (mut r, job, _) = lent_job("r40");
+    r.unmark_run(job, 1);
+    r.die(job, 1);
+    r.restart();
+    r.tick();
+    assert_eq!(r.starts().len(), 1, "記過借出的執行用同一個編號又起了一次");
+    assert_eq!(r.w().started, 0);
+    assert_eq!(r.w().lost, 1, "同一輪沒判工人不見了");
+    assert_eq!(r.count(job, "worker_lost"), 1);
+    assert_eq!(r.status(job), Status::Running { step: 0, run: 2 });
+    r.tick();
+    assert_eq!(r.starts(), vec![r.unit(job, 1), r.unit(job, 2)]);
+    // 同一個時序連續發生，跟平常工人死掉一樣算進連續不見，第 4 次停下等你。
+    for run in 2..=4 {
+        r.unmark_run(job, run);
+        r.die(job, run);
+        r.restart();
+        r.tick(); // 判不見、送出去
+        r.tick(); // 領新的那筆、起新工人（第 4 次已停下，不起）
+    }
+    assert_eq!(r.count(job, "worker_lost"), 4);
+    assert_eq!(r.starts().len(), 4, "每次執行只起過一次工人");
+    assert!(r.why(job).contains("連續不見 4 次"), "{}", r.why(job));
+}
