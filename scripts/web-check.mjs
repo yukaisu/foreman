@@ -304,7 +304,7 @@ async function countBoard(page, want, label) {
 
 // 剛打開時：分頁標題、總表件數、左欄件數與黃點、〔選單〕黃點、等你組順序、模式標示。
 // 各項比了幾筆，印在結尾那行：數字是 0 就代表那項檢查空轉。
-const seen = { lists: 0, week: 0, pick: 0, youRows: 0, jobs: 0, buttons: 0, panels: 0, panelButtons: 0, panelCats: new Set(), replies: 0, replyKinds: new Set(), typing: 0 };
+const seen = { lists: 0, listJumps: 0, week: 0, pick: 0, youRows: 0, jobs: 0, buttons: 0, panels: 0, panelButtons: 0, panelCats: new Set(), replies: 0, replyKinds: new Set(), typing: 0 };
 
 async function checkFresh(page, want, width, order) {
   const got = await page.evaluate(() => ({
@@ -675,22 +675,26 @@ async function checkLists(browser, url, fx, name, out) {
       for (const id of got.rows) times.set(id, (times.get(id) ?? 0) + 1);
       for (const id of ids) if (times.get(id) !== 1) bad.push(`「${label}」#${id} 出現 ${times.get(id) ?? 0} 次，該是 1 次`);
       for (const id of times.keys()) if (!ids.includes(id)) bad.push(`「${label}」不該有 #${id}`);
-      if (!measures.some((m) => m.cat === key)) {
-        measures.push({ cat: `清單 ${label}`, ...(await measure(page)) });
-        await page.screenshot({ path: join(out, `${name}-${WIDTHS[0]}-list-${key}.png`), fullPage: false });
-      }
-      // 點進第一列再點回來。
+      measures.push({ cat: `清單 ${label}`, ...(await measure(page)) });
+      await page.screenshot({ path: join(out, `${name}-${WIDTHS[0]}-list-${key}.png`), fullPage: false });
+      // 點進第一列再點回來。那件有〔看摘要〕（buttons 列了 B10）卻找不到那顆，算錯，不靜默跳過。
       const first = got.rows[0];
       if (first === undefined) continue;
       const sum = `#panel [data-row="${key}:${first}"] button[data-button="B10"]`;
-      if (!(await page.$(sum))) continue;
+      if (!(await page.$(sum))) {
+        if (fx.snapshot.jobs.find((j) => String(j.id) === first)?.buttons?.B10) bad.push(`「${label}」#${first} 有〔看摘要〕，清單那列找不到`);
+        continue;
+      }
+      seen.listJumps++;
       await page.click(sum);
-      const inner = await page.evaluate(() => ({
+      const inner = await page.evaluate((k) => ({
         title: document.getElementById('panel-title')?.textContent ?? '',
         crumb: document.querySelector('#panel-title [data-crumb]')?.textContent ?? null,
-      }));
+        current: document.querySelector(`#side [data-entry="${k}"]`)?.getAttribute('aria-current') ?? null,
+      }), key);
       const title = fx.snapshot.jobs.find((j) => String(j.id) === first)?.title;
       if (inner.crumb !== label || inner.title !== `${label} › ${title}`) bad.push(`「${label}」點進 #${first} 標題是「${inner.title}」，該是「${label} › ${title}」（「${label}」點得回去）`);
+      if (inner.current !== 'true') bad.push(`「${label}」點進 #${first} 後左欄那一項沒標成選中`);
       if (inner.crumb === label) {
         await page.click('#panel-title [data-crumb]');
         const back = await page.evaluate(() => ({
@@ -699,6 +703,11 @@ async function checkLists(browser, url, fx, name, out) {
           top: document.querySelector('#panel .pb')?.scrollTop ?? null,
         }));
         if (back.panel !== `list:${key}` || back.tab !== got.tab || back.top !== 0) bad.push(`「${label}」點回清單後是 ${back.panel}、分頁 ${back.tab}、捲在 ${back.top}，該是 list:${key}、分頁 ${got.tab}、捲在頂`);
+        // 再點進去一次按〔關閉〕：焦點還給左欄那一項（鍵盤使用者不掉到頁首）。
+        await page.click(sum);
+        await page.click('#panel .ph .close');
+        const focus = await page.evaluate(() => document.activeElement?.dataset?.entry ?? document.activeElement?.tagName ?? null);
+        if (focus !== key) bad.push(`「${label}」從清單點進一件再〔關閉〕，焦點在 ${focus}，該回左欄「${label}」`);
       }
     }
   } finally {
@@ -1589,12 +1598,13 @@ async function runFixtures(chromium) {
   // 比到的數字是 0 就代表那項檢查空轉，算成對不上。
   if (!seen.panels) total.panel++;
   if (!seen.lists) total.lists++;
+  if (!seen.listJumps) total.lists++;
   if (!seen.replies) total.press++;
   if (!seen.typing) total.typing++;
   console.log(
     `${names.length} 份情境 × 寬 ${WIDTHS.join('、')}（剛打開、全部攤開、每類面板各量一次）：橫向捲動 ${total.hscroll}、主控台錯誤 ${total.console}、安全設定攔截 ${total.csp}、` +
       `小於 ${MIN_PX}px 的字 ${total.small}、對比不夠 ${total.contrast}、頁頂對不上 ${total.top}、總表對不上 ${total.board}、` +
-      `面板對不上 ${total.panel}、左欄清單對不上 ${total.lists}（比了 ${seen.lists} 項，打開最慢 ${Math.round(slowest.ms)} 毫秒在 ${slowest.name}）、按鈕回應對不上 ${total.press}、打字對不上 ${total.typing}、` +
+      `面板對不上 ${total.panel}、左欄清單對不上 ${total.lists}（比了 ${seen.lists} 項、點進去再回來 ${seen.listJumps} 次，打開最慢 ${Math.round(slowest.ms)} 毫秒在 ${slowest.name}）、按鈕回應對不上 ${total.press}、打字對不上 ${total.typing}、` +
       `每週內容對不上 ${total.week}（比了 ${seen.week} 項）、挑選欄對不上 ${total.pick}（比了 ${seen.pick} 件）` +
       `（數了 ${seen.jobs} 列工作、比了 ${seen.youRows} 列等你的類別、${seen.buttons} 顆會改東西的按鈕、` +
       `${seen.panels} 個面板（${seen.panelCats.size} 種類別）與裡面 ${seen.panelButtons} 顆按鈕、${seen.replies} 筆回應與 ${seen.replyKinds.size} 種送出情況、${seen.typing} 種打字情況；` +

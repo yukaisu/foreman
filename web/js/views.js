@@ -99,13 +99,15 @@ async function retry(key, q) {
 
 // ---- 一件工作的面板 ----
 
-// from {label, onClick}：從左欄清單打開時，標題第一段換成它（點了回清單）；總表打開是 null。
+// from {label, onClick, key}：從左欄清單打開時，標題第一段換成它（點了回清單），關掉時焦點還給左欄那一項；總表打開是 null。
+// 打開後那件換了去處（例：在面板裡按〔本週做〕離開以後），標題第一段改回它現在的組名，不再指回已經沒有它的清單。
 export function openJobPanel(job, tab = null, from = null) {
   const key = `job:${job.id}`;
-  if (!jobSpec(job.id, from)) return;
+  const back = from ? { ...from, place: job.place } : null;
+  if (!jobSpec(job.id, back)) return;
   // 每次打開都重抓一次（對話、示意圖會變），上次的內容先照樣畫；連不上時 loadEntry 當場記成拿不到，所以 spec 在它之後才組。
   loadEntry(key, { job: job.id });
-  openPanel({ ...jobSpec(job.id, from), key, tab: tab ?? 'sum', back: pickerBack(), refresh: () => jobSpec(job.id, from) });
+  openPanel({ ...jobSpec(job.id, back), key, tab: tab ?? 'sum', back: pickerBack(), origin: from?.key ?? null, refresh: () => jobSpec(job.id, back) });
 }
 
 function groupLabel(job) {
@@ -128,7 +130,7 @@ function jobSpec(id, from = null) {
   if (data?.outputs) tabs.push({ key: 'outputs', label: '產出' });
   if (data && data.chat !== null && data.chat !== undefined) tabs.push({ key: 'chat', label: '對話' });
   return {
-    crumbs: [from ? { text: from.label, onClick: from.onClick } : groupLabel(job), job.title ?? `#${job.id}`],
+    crumbs: [from && job.place === from.place ? { text: from.label, onClick: from.onClick } : groupLabel(job), job.title ?? `#${job.id}`],
     tabs,
     body: (tab) => {
       const top = entry.state === 'bad' ? failLine(entry, () => retry(key, { job: id })) : entry.state === 'loading' && !data ? h('p', { class: 'hint' }, '讀取中…') : null;

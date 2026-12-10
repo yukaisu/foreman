@@ -3,7 +3,7 @@
 // 左欄件數（countOf）跟面板第一個分頁畫的（firstRows）是同一串，兩邊不會各算各的。
 // 外框（表頭、分頁、關閉）在 panel.js；按鈕跟總表同一套（rows.js 的 button），句子怎麼組在 text.js。
 import { h, icon } from './dom.js';
-import { openPanel, panelKey } from './panel.js';
+import { openPanel, panelKey, panelOrigin } from './panel.js';
 import { openJobPanel } from './views.js';
 import { button, newJobActs, rowState, tagOf, whyLine } from './rows.js';
 import { clock, doneWeekLabel, monthDay, TRACKS, weekStartOf } from './text.js';
@@ -68,10 +68,10 @@ export function openList(key, { fresh = false } = {}) {
   openPanel({ ...spec, key: `list:${key}`, tab: lastTab.get(key) ?? null, back: pickerBack(), refresh: () => listSpec(key) });
 }
 
-// 現在打開的是哪一類清單（左欄那一項加框用）；不是清單回 null。
+// 現在打開的是哪一類清單（左欄那一項加框用）：清單本身，或從清單點進去的一件；都不是回 null。
 export function openListKey() {
   const k = panelKey();
-  return k?.startsWith('list:') ? k.slice(5) : null;
+  return k?.startsWith('list:') ? k.slice(5) : panelOrigin();
 }
 
 function listSpec(key) {
@@ -99,13 +99,20 @@ function listSpec(key) {
 }
 
 // 清單最上面那行：按了會讓那件離開清單的按鈕（〔→ 本週〕〔回本週〕、新工作那排），結果字寫這裡（那列已經不在了）。
+// 按的那顆跟著那列不見了，焦點移到這行（鍵盤使用者不會掉到頁首，螢幕閱讀器念得到這句）；只移一次。
+// 這行每次重畫都是新的元素，靠 aria-live 多半念不到，所以靠移焦點。
 function resLine(key) {
   const r = listRes.get(key);
-  return h('p', { class: `res lres${r ? ` ${r.phase}` : ''}`, id: 'list-res', 'aria-live': 'polite', 'data-result': r?.phase ?? null }, r?.text ?? '');
+  const el = h('p', { class: `res lres${r ? ` ${r.phase}` : ''}`, id: 'list-res', tabindex: -1, 'aria-live': 'polite', 'data-result': r?.phase ?? null }, r?.text ?? '');
+  if (r?.focus) {
+    r.focus = false;
+    queueMicrotask(() => el.isConnected && el.focus({ preventScroll: true }));
+  }
+  return el;
 }
 
 function envOf(view, key) {
-  const from = { label: LISTS[key].name, onClick: () => openList(key) };
+  const from = { label: LISTS[key].name, onClick: () => openList(key), key };
   return {
     key, from,
     ctx: {
@@ -114,7 +121,7 @@ function envOf(view, key) {
       markMerged: (id) => deps.markMerged(id),
     },
     // 那件離開這份清單時，清單最上面寫一句「完成：『那件』移到本週」。
-    left: (job, where) => listRes.set(key, { phase: 'ok', text: `完成：「${job.title ?? `#${job.id}`}」${where}` }),
+    left: (job, where) => listRes.set(key, { phase: 'ok', text: `完成：「${job.title ?? `#${job.id}`}」${where}`, focus: true }),
     toggle: (k) => {
       if (opened.has(k)) opened.delete(k);
       else opened.add(k);
@@ -156,10 +163,12 @@ function moreOf(env, job, rs) {
   return { btn: b, area };
 }
 
+// 還沒決定那排按了之後，清單最上面那句的後半：照送出的動作寫移到哪。
+export const UNDECIDED_WHERE = { place_this_week: '移到本週', place_later: '移到以後', place_drop: '移到放棄', job_merge_into: '併進別件，移到放棄' };
+
 function undecidedRow(env, job) {
   const rs = rowState(job.id);
-  const where = { place_this_week: '移到本週', place_later: '移到以後', place_drop: '移到放棄', job_merge_into: '併進別件，移到放棄' };
-  const acts = job.buttons?.B31 ? newJobActs(job, env.ctx, rs, { onOk: (action) => env.left(job, where[action] ?? '換了去處') }) : [];
+  const acts = job.buttons?.B31 ? newJobActs(job, env.ctx, rs, { onOk: (action) => env.left(job, UNDECIDED_WHERE[action] ?? '換了去處') }) : [];
   return card(env, 'undecided', job.id, 'q', 'q', {
     title: job.title ?? `#${job.id}`, right: n(`${clock(job.created_at, env.ctx.tz)} 開的`), rs,
     lines: [tagOf(job) ? h('span', { class: 'tx' }, tagOf(job)) : null],
@@ -167,19 +176,21 @@ function undecidedRow(env, job) {
   });
 }
 
+// 以後那列的日期字：「12/3 放進以後」，放超過 28 天加「・超過四週」（跟回顧中那行同一個判斷）。
+export const laterNote = (job, now, tz) => `${monthDay(job.place_since, tz)} 放進以後${isStaleLater(job, now) ? '・超過四週' : ''}`;
+
 function laterRow(env, job) {
   const rs = rowState(job.id);
   const m = moreOf(env, job, rs);
-  const stale = isStaleLater(job, env.ctx.now);
   return card(env, 'later', job.id, 'later', 'plain', {
     title: job.title ?? `#${job.id}`, rs, more: m.btn, below: [m.area],
-    lines: [h('span', { class: 'tx' }, tagOf(job), n(`${monthDay(job.place_since, env.ctx.tz)} 放進以後${stale ? '・超過四週' : ''}`))],
+    lines: [h('span', { class: 'tx' }, tagOf(job), n(laterNote(job, env.ctx.now, env.ctx.tz)))],
     acts: [button(env.ctx, rs, job, 'B39', '→ 本週', { cls: '', attrs: item(job), onOk: () => env.left(job, '移到本週') }), summary(env, job, rs)],
   });
 }
 
 // 停在哪一格：照進度格的名字（「實作」）；沒有進度格不寫。
-function stoppedAt(job) {
+export function stoppedAt(job) {
   const p = job.progress;
   const names = typeof p?.track === 'string' && Object.hasOwn(TRACKS, p.track) ? TRACKS[p.track] : null;
   return names && Number.isInteger(p.at) && p.at >= 0 && p.at < names.length ? `，停在「${names[p.at]}」` : '';
@@ -232,14 +243,19 @@ function doneRow(env, job) {
   });
 }
 
+// 放棄那列的字：併進別件的 {text: '併進 → 那件', at: 併進時間, target: 整包裡的那件或 null}，
+// 其他 {text: '原因：…'（沒寫就寫「沒寫」）, at: 放棄時間, target: null}。
+export function droppedSay(job, snapshot) {
+  const into = job.merged_into && typeof job.merged_into === 'object' ? job.merged_into : null;
+  if (!into) return { text: `原因：${str(job.dropped_reason) ?? '沒寫'}`, at: job.place_since, target: null };
+  return { text: `併進 → ${into.title ?? `#${into.id}`}`, at: into.at, target: objects(snapshot?.jobs).find((j) => j.id === into.id) ?? null };
+}
+
 // 放棄：併進別件的寫「併進 → 那件（時間）」＋〔看那件〕（那件在整包裡才畫），其他寫「原因：…」。
 function droppedRow(env, job) {
   const rs = rowState(job.id);
-  const into = job.merged_into && typeof job.merged_into === 'object' ? job.merged_into : null;
-  const target = into ? objects(env.ctx.snapshot.jobs).find((j) => j.id === into.id) : null;
-  const say = into
-    ? h('span', { class: 'tx' }, `併進 → ${into.title ?? `#${into.id}`} `, n(`（${clock(into.at, env.ctx.tz)}）`))
-    : h('span', { class: 'tx' }, `原因：${str(job.dropped_reason) ?? '沒寫'} `, n(`（${clock(job.place_since, env.ctx.tz)}）`));
+  const { text, at, target } = droppedSay(job, env.ctx.snapshot);
+  const say = h('span', { class: 'tx' }, `${text} `, n(`（${clock(at, env.ctx.tz)}）`));
   const see = target ? h('button', { class: 'btn ghost sm', type: 'button', 'data-item': `${job.id}-into`, on: { click: () => openJobPanel(target, null, env.from) } }, '看那件') : null;
   return card(env, 'dropped', job.id, 'drop', 'drop', {
     title: job.title ?? `#${job.id}`, rs, lines: [say],

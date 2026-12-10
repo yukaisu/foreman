@@ -7,7 +7,8 @@
 //     body、foot  (tab) => 元素；foot 回 null 不畫底部
 //     back    {label, onClick} 或 null：例如規劃中的〔回到挑選〕
 //     refresh () => 新的 spec：畫面重畫（按鈕有了結果）時照它重組；沒給就照舊的畫
-//   closePanel()、panelKey()、showTab(key)、redrawPanel()
+//     origin  從左欄哪一類清單點進來的（例 later）：關掉時焦點還給左欄那一項，左欄那一項照樣框著
+//   closePanel()、panelKey()、panelOrigin()、showTab(key)、redrawPanel()
 import { h, fill } from './dom.js';
 
 const $ = (id) => document.getElementById(id);
@@ -27,6 +28,11 @@ export function setupPanel(fn) {
 
 export function panelKey() {
   return cur?.key ?? null;
+}
+
+// 這個面板是從左欄哪一類清單點進來的；不是回 null。
+export function panelOrigin() {
+  return cur?.origin ?? null;
 }
 
 const hasTab = (spec, key) => (spec.tabs ?? []).some((t) => t.key === key);
@@ -54,6 +60,7 @@ export function openPanel(spec) {
 export function closePanel() {
   if (!cur) return;
   const key = cur.key;
+  const origin = cur.origin ?? null;
   cur = null;
   lost = null;
   $('lay').classList.remove('open');
@@ -61,11 +68,11 @@ export function closePanel() {
   el.hidden = true;
   el.replaceChildren();
   onChange();
-  // 焦點還給打開它的地方，鍵盤使用者不會掉到頁首：左欄清單還給左欄那一項（寬 640 以下左欄看不到，還給〔選單〕），
-  // 其他還給選中那列的〔看摘要〕。
+  // 焦點還給打開它的地方，鍵盤使用者不會掉到頁首：左欄清單、從清單點進去的一件還給左欄那一項
+  // （寬 640 以下左欄看不到，還給〔選單〕），其他還給選中那列的〔看摘要〕。
   const [kind, id] = key.split(':');
-  if (kind === 'list' || kind === 'menu') {
-    const entry = document.querySelector(`#side [data-entry="${id}"]`);
+  if (kind === 'list' || kind === 'menu' || origin) {
+    const entry = document.querySelector(`#side [data-entry="${CSS.escape(origin ?? id ?? '')}"]`);
     (entry && entry.getClientRects().length ? entry : document.getElementById('menu'))?.focus();
     return;
   }

@@ -1,10 +1,11 @@
 // 左欄各類清單（lists.js）不碰畫面的部分：件數、第一個分頁列哪些、做完依週分段、做完那列的退路。
 // 假的部分：手造幾件最小的工作；另拿 web/fixtures/ 每份原文對一次去處件數。
+// 列上的字（以後的「超過四週」、放棄的併進寫法與原因、暫停停在哪格、還沒決定按完移到哪）抽成純函式在這裡測。
 // 守不到：清單畫上畫面、按鈕按了怎麼變（web-check 守）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
-import { countOf, doneLines, doneWeeks, firstRows, LISTS } from '../js/lists.js';
+import { countOf, doneLines, doneWeeks, droppedSay, firstRows, laterNote, LISTS, stoppedAt, UNDECIDED_WHERE } from '../js/lists.js';
 import { placeCounts } from '../js/board.js';
 import { doneWeekLabel, weekStartOf } from '../js/text.js';
 import { isStaleLater, staleLater } from '../js/week.js';
@@ -118,4 +119,39 @@ test('超過四週：單件判斷跟件數同一個（剛好四週不算）', ()
   assert.deepEqual(jobs.map((j) => isStaleLater(j, now)), [true, false, false, false]);
   assert.equal(staleLater({ jobs }, now), 1);
   assert.equal(isStaleLater(at(40), null), false);
+});
+
+test('以後那列：放 28 天以內只寫日期，超過加「超過四週」，跟回顧中那行同一個判斷', () => {
+  const now = tpe(2026, 12, 10, 12);
+  const fresh = job({ place: 'later', place_since: tpe(2026, 11, 13, 9) });
+  const old = job({ place: 'later', place_since: tpe(2026, 11, 1, 9) });
+  assert.equal(laterNote(fresh, now, TZ), '11/13 放進以後');
+  assert.equal(laterNote(old, now, TZ), '11/1 放進以後・超過四週');
+  assert.equal(isStaleLater(old, now), true);
+  assert.equal(isStaleLater(fresh, now), false);
+});
+
+test('放棄那列：併進別件寫「併進 → 那件」與併進時間，那件在整包裡才給看那件；沒併進寫原因，沒寫原因寫「沒寫」', () => {
+  const target = job({ title: '搜尋建議字詞' });
+  const merged = job({ place: 'dropped', place_since: 5, merged_into: { id: target.id, title: '搜尋建議字詞', at: 9 } });
+  const gone = job({ place: 'dropped', merged_into: { id: 99999, title: '已經不在的那件', at: 9 } });
+  const why = job({ place: 'dropped', place_since: 7, dropped_reason: '沒必要', merged_into: null });
+  const blank = job({ place: 'dropped', dropped_reason: '  ', merged_into: null });
+  const s = { jobs: [target, merged, gone, why, blank] };
+  assert.deepEqual(droppedSay(merged, s), { text: '併進 → 搜尋建議字詞', at: 9, target });
+  assert.deepEqual(droppedSay(gone, s), { text: '併進 → 已經不在的那件', at: 9, target: null });
+  assert.deepEqual(droppedSay(why, s), { text: '原因：沒必要', at: 7, target: null });
+  assert.equal(droppedSay(blank, s).text, '原因：沒寫');
+  assert.equal(droppedSay(job({ place: 'dropped', merged_into: { id: 3, title: null, at: 1 } }), s).text, '併進 → #3');
+});
+
+test('暫停那列：照進度格寫停在哪一格；格子編號超出範圍或沒有進度格不寫', () => {
+  assert.equal(stoppedAt(job({ progress: { track: 'work', at: 2 } })), '，停在「實作」');
+  assert.equal(stoppedAt(job({ progress: { track: 'work', at: 5 } })), '');
+  assert.equal(stoppedAt(job({ progress: { track: 'nope', at: 0 } })), '');
+  assert.equal(stoppedAt(job({ progress: null })), '');
+});
+
+test('還沒決定那排：每個送出的動作都寫得出移到哪，放棄與併進都寫移到放棄', () => {
+  assert.deepEqual(UNDECIDED_WHERE, { place_this_week: '移到本週', place_later: '移到以後', place_drop: '移到放棄', job_merge_into: '併進別件，移到放棄' });
 });
