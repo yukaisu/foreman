@@ -935,7 +935,9 @@ function expectedWeek(fx) {
 async function checkWeek(page, fx, w, width) {
   const s = fx.snapshot;
   const got = await page.evaluate(() => ({
-    goals: [...document.querySelectorAll('#side [data-goal]')].map((e) => ({ id: Number(e.dataset.goal), text: e.querySelector('.nm').textContent, n: e.querySelector('.lg').textContent })),
+    // 讀看得到的字（innerText）：左欄收成窄條時只剩「x／y」，攤開時是「做完 x／共 y」。
+    rail: document.getElementById('lay').classList.contains('open'),
+    goals: [...document.querySelectorAll('#side [data-goal]')].map((e) => ({ id: Number(e.dataset.goal), text: e.querySelector('.nm').textContent, n: e.querySelector(':scope > .n').innerText.trim() })),
     notes: document.querySelector('#side [data-list="notes"]') && { n: document.querySelector('#side [data-list="notes"] .n').textContent, dot: !!document.querySelector('#side [data-list="notes"] .dot') },
     checks: document.querySelector('#side [data-list="checks"]') && { n: document.querySelector('#side [data-list="checks"] .n').textContent, dot: !!document.querySelector('#side [data-list="checks"] .dot') },
     entries: Object.fromEntries([...document.querySelectorAll('#side [data-entry]')].map((e) => [e.dataset.entry, e.dataset.new === 'yes'])),
@@ -954,7 +956,7 @@ async function checkWeek(page, fx, w, width) {
   };
   if (width >= 1000) {
     eq('左欄本週目標個數', got.goals.length, w.goals.length);
-    for (const g of w.goals) eq(`左欄目標 ${g.id}`, got.goals.find((x) => x.id === g.id)?.n, `做完 ${g.done}／共 ${g.total}`);
+    for (const g of w.goals) eq(`左欄目標 ${g.id}${got.rail ? '（窄條）' : ''}`, got.goals.find((x) => x.id === g.id)?.n, got.rail ? `${g.done}／${g.total}` : `做完 ${g.done}／共 ${g.total}`);
     eq('左欄記下的事件數', got.notes?.n, String(w.notes));
     eq('左欄記下的事黃點', got.notes?.dot, w.notesDot);
     eq('左欄檢討與試行件數', got.checks?.n, String(w.checks));
@@ -1087,6 +1089,151 @@ async function checkPicker(page, w) {
   return bad;
 }
 
+// 挑選欄的其他走法（寬 1000，跟 checkPicker 同一頁、不送出）：分頁字件數、搜尋一起濾、〔關閉〕後左欄〔週規劃〕打回來、
+// 〔看摘要〕打開工作面板有〔回到挑選〕、按了回挑選欄。
+async function checkPickerWays(page, fx, w, panels) {
+  const bad = [];
+  const tabs = () => page.evaluate(() => Object.fromEntries([...document.querySelectorAll('#panel [data-tab]')].map((b) => [b.dataset.tab, b.textContent])));
+  const label = (want) => ({ undecided: `還沒決定 ${want.undecided}`, later: `以後 ${want.later}`, notes: `記下的事 ${want.notes}` });
+  const cmp = (what, got, want) => {
+    for (const k of Object.keys(want)) {
+      seen.pick++;
+      if (got[k] !== want[k]) bad.push(`${what}分頁字是「${got[k]}」，該是「${want[k]}」`);
+    }
+  };
+  const all = () => label({ undecided: w.pickList.undecided.length, later: w.pickList.later.length, notes: w.pickList.notes.length });
+  cmp('剛打開', await tabs(), all());
+  // 搜尋：打第一件還沒決定的編號，挑選欄只剩那件；記下的事照那句話比。
+  const id = w.pickList.undecided[0];
+  const q = `#${id}`;
+  const box = page.locator('#board input.search');
+  await box.fill(q);
+  const notes = fx.snapshot.notes.filter((n) => String(n.text ?? '').toLowerCase().includes(q)).length;
+  cmp(`搜尋「${q}」後`, await tabs(), label({ undecided: 1, later: 0, notes }));
+  const ids = await page.evaluate(() => [...document.querySelectorAll('#panel [data-job]')].map((e) => Number(e.dataset.job)));
+  seen.pick++;
+  if (ids.join() !== String(id)) bad.push(`搜尋「${q}」後挑選欄列了 [${ids}]，該只有 #${id}`);
+  await box.fill('');
+  cmp('清掉搜尋後', await tabs(), all());
+  // 〔關閉〕→ 左欄〔週規劃〕打回來。
+  await page.click('#panel .close');
+  const closed = await page.evaluate(() => document.getElementById('panel').hidden);
+  await page.click('#side [data-mode="planning"]');
+  const back = await page.evaluate(() => (document.getElementById('panel').hidden ? null : document.getElementById('panel').dataset.panel ?? null));
+  seen.pick += 2;
+  if (!closed) bad.push('挑選欄按〔關閉〕後面板還開著');
+  if (back !== 'pick') bad.push(`關掉後按左欄〔週規劃〕，面板是「${back}」，該是挑選欄`);
+  // 〔看摘要〕→ 工作面板有〔回到挑選〕→ 按了回挑選欄。沒有面板假資料的情境跳過（拿不到內容會多一行主控台錯誤）。
+  if (!panels) return bad;
+  await page.click(`#panel [data-job="${id}"] [data-button="B10"]`);
+  const job = await page.evaluate(() => ({ key: document.getElementById('panel').dataset.panel, back: [...document.querySelectorAll('#panel .ph button')].some((b) => b.textContent === '回到挑選') }));
+  seen.pick += 2;
+  if (job.key !== `job:${id}`) bad.push(`挑選欄按 #${id}〔看摘要〕，面板是「${job.key}」`);
+  if (!job.back) bad.push(`從挑選欄打開 #${id} 的工作面板沒有〔回到挑選〕`);
+  else {
+    await page.click('#panel .ph button:has-text("回到挑選")');
+    const again = await page.evaluate(() => document.getElementById('panel').dataset.panel);
+    seen.pick++;
+    if (again !== 'pick') bad.push(`按〔回到挑選〕後面板是「${again}」`);
+  }
+  return bad;
+}
+
+// 挑選欄的按鈕（另開一頁，寬 1000）：記下的事每顆送的動作與內容對、同一則一顆在送時其他顆停用；
+// 用鍵盤按第二張卡的〔→ 本週〕，送完焦點還在那張卡那顆（不跳到第一張）。
+async function checkPickerActs(browser, url, fx) {
+  const bad = [];
+  const page = await browser.newPage({ viewport: { width: 1000, height: HEIGHT } });
+  const sent = [];
+  page.on('request', (r) => {
+    if (new URL(r.url()).pathname === '/api/press' && r.method() === 'POST') sent.push(JSON.parse(r.postData()));
+  });
+  await page.goto(url);
+  await page.waitForSelector('body[data-ready="yes"]');
+  const settle = (sel) => page.waitForFunction((s) => { const r = document.querySelector(s); return r && r.textContent && r.textContent !== '處理中…'; }, sel, { timeout: 3000 }).catch(() => {});
+  const cards = await page.locator('#panel [data-job]:has([data-button="B39"]:not([disabled]))').evaluateAll((es) => es.map((e) => e.dataset.job));
+  if (cards.length < 2) bad.push(`挑選欄能按〔→ 本週〕的卡只有 ${cards.length} 張，焦點檢查要兩張`);
+  else {
+    const id = cards[1];
+    await page.focus(`#panel [data-job="${id}"] [data-button="B39"]`);
+    await page.keyboard.press('Enter');
+    await settle(`#panel [data-job="${id}"] .res[aria-live]`);
+    const at = await page.evaluate(() => ({ btn: document.activeElement?.dataset?.button ?? null, item: document.activeElement?.dataset?.item ?? null }));
+    seen.pick++;
+    if (at.btn !== 'B39' || at.item !== id) bad.push(`鍵盤按 #${id}〔→ 本週〕送完，焦點在 ${at.btn ?? '別處'} #${at.item ?? '?'}，該留在 #${id} 那顆`);
+  }
+  await page.click('#panel [data-tab="notes"]');
+  const NAMES = { note_to_job: '變成工作', note_merge_into: '併進', note_later: '以後', note_delete: '刪掉', said_confirm: '就照現在這樣' };
+  for (const n of fx.snapshot.notes) {
+    const want = [
+      ['B48', 'note_to_job', { note: n.id }],
+      ...(Number.isFinite(n.guess?.id) ? [['B48', 'note_merge_into', { note: n.id, into: n.guess.id }]] : []),
+      ['B48', 'note_later', { note: n.id }],
+      ['B48', 'note_delete', { note: n.id }],
+      ...(n.source === 'said' ? [['B53', 'said_confirm', { said: n.id }]] : []),
+    ];
+    for (const [code, action, input] of want) {
+      const card = `#panel [data-note="${n.id}"]`;
+      const before = sent.length;
+      await page.click(`${card} [data-item="${n.id}-${action}"]`);
+      // 送出中：同一則別的按鈕與下拉都要停用。
+      const open = await page.evaluate((c) => [...document.querySelectorAll(`${c} .r button, ${c} .r select`)].filter((e) => !e.disabled).map((e) => (e.tagName === 'SELECT' ? '併進的下拉' : e.textContent.trim())), card);
+      await settle(`${card} .res[aria-live]`);
+      seen.pick += 2;
+      const got = sent.slice(before);
+      if (got.length !== 1 || got[0].button !== code || got[0].action !== action || JSON.stringify(got[0].input) !== JSON.stringify(input)) {
+        bad.push(`記下的事 #${n.id}〔${NAMES[action]}〕送了 ${JSON.stringify(got.map((x) => [x.button, x.action, x.input]))}，該是 ${JSON.stringify([[code, action, input]])}`);
+      }
+      if (open.length) bad.push(`記下的事 #${n.id} 按〔${NAMES[action]}〕送出中，同一則還按得到 ${open.join('、')}`);
+    }
+  }
+  await page.close();
+  return bad;
+}
+
+// 規劃中的打字（另開一頁，寬 1000）：改目標字後點下一格打字，字要進下一格、不會先送出；
+// Enter 才送那個目標；早會稿〔改〕後焦點在框裡，打字後〔取消〕，再〔改〕是原句。
+async function checkWeekEdits(browser, url, fx) {
+  const bad = [];
+  const page = await browser.newPage({ viewport: { width: 1000, height: HEIGHT } });
+  const sent = [];
+  page.on('request', (r) => {
+    if (new URL(r.url()).pathname === '/api/press' && r.method() === 'POST') sent.push(JSON.parse(r.postData()));
+  });
+  await page.goto(url);
+  await page.waitForSelector('body[data-ready="yes"]');
+  await page.click('#panel .close');
+  const [g1, g2] = fx.snapshot.week.goals;
+  const box = (g) => page.locator(`[data-sum="mode"] [data-goal="${g.id}"] input`);
+  await box(g1).fill(`${g1.text}改`);
+  await box(g2).click();
+  await page.keyboard.type('XYZ');
+  const typed = await box(g2).inputValue();
+  seen.week += 2;
+  if (!typed.endsWith('XYZ')) bad.push(`改完第一個目標點第二格打 XYZ，第二格是「${typed}」，字掉了`);
+  if (sent.length) bad.push(`改目標字還沒按〔存〕就送出了：${sent.map((x) => x.action).join('、')}`);
+  await box(g1).press('Enter');
+  await page.waitForTimeout(400);
+  const edit = sent.find((x) => x.action === 'goal_edit');
+  seen.week++;
+  if (!edit || edit.input?.goal !== g1.id || edit.input?.text !== `${g1.text}改`) bad.push(`第一個目標按 Enter 送的是 ${JSON.stringify(edit ?? null)}，該是 goal ${g1.id}、「${g1.text}改」`);
+  // 早會稿：〔改〕→ 打字 →〔取消〕→〔改〕，框裡是原句。
+  const line = fx.snapshot.standup.lines.find((l) => !l.dropped);
+  await page.click('[data-sum="standup"] [data-button="B05"]');
+  const row = `[data-sum="standup"] [data-line="${line.n}"]`;
+  await page.click(`${row} [data-button="B06"][data-action="standup_edit"]`);
+  const focused = await page.evaluate((r) => document.activeElement?.closest(r) != null && document.activeElement.tagName === 'INPUT', row);
+  await page.keyboard.type('亂打的字');
+  await page.click(`${row} button:has-text("取消")`);
+  await page.click(`${row} [data-button="B06"][data-action="standup_edit"]`);
+  const again = await page.locator(`${row} input`).inputValue();
+  seen.week += 2;
+  if (!focused) bad.push('早會稿按〔改〕後焦點不在輸入框');
+  if (again !== line.text) bad.push(`早會稿〔改〕打字後〔取消〕，再〔改〕框裡是「${again}」，該是原句`);
+  await page.close();
+  return bad;
+}
+
 // 拖拉：第一張能按〔→ 本週〕的卡拖到總表，結果字要跟重新開頁直接按那顆一樣。
 async function checkDrag(browser, url) {
   const bad = [];
@@ -1135,6 +1282,7 @@ async function runFixtures(chromium) {
       const wantBoard = expectedBoard(fx);
       const wantWeek = expectedWeek(fx);
       const weekBefore = seen.week;
+      const pickBefore = seen.pick;
       for (const width of WIDTHS) {
         const { page, consoleErrors, presses } = await openPage(browser, width, `${srv.url}?f=${name}`);
         const ready = await waitReady(page);
@@ -1156,7 +1304,7 @@ async function runFixtures(chromium) {
           });
           if (!full.panel) pickBad.push('規劃中一打開沒有挑選欄');
           else if (width < 1000 && (full.board || full.panel < width - 40)) pickBad.push(`寬 ${width} 挑選欄寬 ${Math.round(full.panel)}、總表${full.board ? '看得到' : '收起'}，該佔滿全寬、總表收起`);
-          if (width === WIDTHS[0]) pickBad.push(...(await checkPicker(page, wantWeek)));
+          if (width === WIDTHS[0]) pickBad.push(...(await checkPicker(page, wantWeek)), ...(await checkPickerWays(page, fx, wantWeek, panels)));
           if (width < 1000) {
             await page.click('#panel .back');
             Object.assign(mBoard, await measure(page));
@@ -1182,7 +1330,10 @@ async function runFixtures(chromium) {
           if (name === 'normal' && width === WIDTHS[0]) boardBad.push(...(await checkSearch(page, fx, wantBoard)));
         }
         await page.close();
-        if (ready && fx.snapshot.mode === 'planning' && width === WIDTHS[0]) pickBad.push(...(await checkDrag(browser, `${srv.url}?f=${name}`)));
+        if (ready && fx.snapshot.mode === 'planning' && width === WIDTHS[0]) {
+          pickBad.push(...(await checkDrag(browser, `${srv.url}?f=${name}`)), ...(await checkPickerActs(browser, `${srv.url}?f=${name}`, fx)));
+          if (name === 'planning') weekBad.push(...(await checkWeekEdits(browser, `${srv.url}?f=${name}`, fx)));
+        }
         // 右側面板：另開一頁（上面按過按鈕，畫面已經不是原文的樣子）。有面板假資料的每列都打開，沒有的查拿不到內容那行。
         const pn = panels
           ? await checkPanels(browser, `${srv.url}?f=${name}`, fx, panels, name, width, out)
@@ -1225,6 +1376,10 @@ async function runFixtures(chromium) {
           console.log(`${name} 寬 ${width}：`);
           report(lines);
         }
+      }
+      if (fx.snapshot.mode === 'planning' && seen.pick === pickBefore) {
+        console.log(`${name}：挑選欄一件都沒比到`);
+        total.pick++;
       }
       // 每週內容比到 0 項就是檢查空轉（例如選擇器對不上畫面），算錯。
       if (['planning', 'review', 'normal'].includes(name) && seen.week === weekBefore) {

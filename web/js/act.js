@@ -212,12 +212,13 @@ export async function press(me) {
   }
   drafts.delete(reasonKey(me));
   for (const k of me.draftKeys ?? []) drafts.delete(k);
-  // 頁面層按鈕（B41、B45）的 check 放每件的版本號：單件換掉後那份會舊，按它時後端回畫面過期，重新整理就好；
-  // 每週規劃回顧那件接上那兩顆時再看要不要換掉一件就重抓整包。
+  // 平常模式只換掉回來的那件。規劃中、回顧中一律重抓整包：頁面層的〔全部開始〕〔收工〕能不能按、
+  // 它們 check 裡每件的版本號都跟著單件變（選完最後一件去處才按得動收工），只換一件會留著舊的。
   try {
     const v = deps.getView();
     const newJob = reply.job;
-    if (newJob && typeof newJob === 'object' && Number.isFinite(newJob.id) && Array.isArray(v?.snapshot?.jobs)) {
+    const weekly = v?.snapshot?.mode === 'planning' || v?.snapshot?.mode === 'review';
+    if (!weekly && newJob && typeof newJob === 'object' && Number.isFinite(newJob.id) && Array.isArray(v?.snapshot?.jobs)) {
       const i = v.snapshot.jobs.findIndex((j) => j?.id === newJob.id);
       if (i >= 0) v.snapshot.jobs[i] = newJob;
       else v.snapshot.jobs.push(newJob);

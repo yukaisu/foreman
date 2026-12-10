@@ -100,9 +100,13 @@ function stickTop() {
   document.documentElement.style.setProperty('--toph', `${top}px`);
 }
 
+// 按下的那顆送出中會停用，焦點掉到頁面最外層：記著是哪顆，送完重畫時那顆能按了再還回去。
+let lost = null;
+
 function draw({ keepScroll = true } = {}) {
   const el = $('panel');
-  const focus = focusKey(document.activeElement);
+  const active = document.activeElement;
+  const focus = focusKey(active) ?? (!active || active === document.body ? lost : null);
   const scroll = keepScroll ? el.querySelector('.pb')?.scrollTop ?? 0 : 0;
   stickTop();
   $('lay').classList.add('open');
@@ -138,7 +142,9 @@ function draw({ keepScroll = true } = {}) {
   const pb = h('div', { class: 'pb', id: 'panel-body', role: tabRow ? 'tabpanel' : null, 'aria-labelledby': tabRow ? `ptab-${cur.tab}` : null }, body);
   fill(el, head, tabRow, pb, foot ? h('div', { class: 'pf' }, foot) : null);
   pb.scrollTop = scroll;
-  if (focus) el.querySelector(focus)?.focus();
+  const back = focus ? el.querySelector(focus) : null;
+  if (back && !back.disabled) back.focus();
+  lost = back?.disabled ? focus : null;
 }
 
 // 分頁列：左右鍵換分頁（照常見的分頁按法）。

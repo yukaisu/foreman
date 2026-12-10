@@ -103,7 +103,7 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .lay.open .sec>.n,.lay.open .ent .nm,.lay.open .side .res{display:none}
 .lay.open .ent{grid-template-columns:1fr;justify-items:center;row-gap:1px;padding:5px 2px;position:relative}
 .lay.open .ent .dot{position:absolute;top:4px;right:6px}
-.lay.open .ent:not(:has(.dot))>span:last-child{display:none}
+.lay.open .ent:not(.goal):not(:has(.dot))>span:last-child{display:none}
 .lay.open .ent .lg{display:none}
 .lay.open .ent .st{display:inline}
 

@@ -5,6 +5,7 @@
 import { h, icon } from './dom.js';
 import { matches } from './board.js';
 import { button, rowState, whyLine } from './rows.js';
+import { resultFor } from './act.js';
 import { monthDay, NOTE_SOURCE } from './text.js';
 import { openPanel, panelKey, redrawPanel } from './panel.js';
 import { currentQuery, onSearch } from './table.js';
@@ -34,8 +35,10 @@ function itemsOf(tab) {
 function jobCard(job, tab) {
   const ctx = ctxOf();
   const rs = rowState(job.id);
-  const go = button(ctx, rs, job, 'B39', '→ 本週', { cls: '' });
-  const more = button(ctx, rs, job, 'B36', null, { attrs: { class: 'more', 'aria-label': '更多：改去處、對話' } });
+  // data-item：重畫後焦點找回同一張卡的同一顆（面板只認 data-button 會跳到第一張卡、捲回最上面）。
+  const item = { 'data-item': String(job.id) };
+  const go = button(ctx, rs, job, 'B39', '→ 本週', { cls: '', attrs: item });
+  const more = button(ctx, rs, job, 'B36', null, { attrs: { class: 'more', 'aria-label': '更多：改去處、對話', ...item } });
   if (more) more.append(icon('dots', 'more-ic'));
   const card = h('div', {
     class: 'card', 'data-job': job.id, 'data-place': tab, draggable: go && !go.disabled ? 'true' : null,
@@ -51,7 +54,7 @@ function jobCard(job, tab) {
   h('div', {},
     h('div', { class: 'hd' }, job.title ?? ''),
     h('div', { class: 'l2' }, h('span', { class: 'tx' }, job.stream ?? job.project ? h('span', { class: 'tag' }, job.stream ?? job.project) : null, `${monthDay(job.created_at, timeZone)} 建立`)),
-    h('div', { class: 'r' }, go, button(ctx, rs, job, 'B10', '看摘要', { onClick: () => openJobPanel(job) }), whyLine(rs), rs.res)),
+    h('div', { class: 'r' }, go, button(ctx, rs, job, 'B10', '看摘要', { attrs: item, onClick: () => openJobPanel(job) }), whyLine(rs), rs.res)),
   more ?? h('span'));
   return card;
 }
@@ -64,7 +67,7 @@ function mergeInto(note, ctx, rs) {
     h('option', { value: '', selected: guess === null }, '併進哪一件…'),
     targets.map((j) => h('option', { value: String(j.id), selected: guess === j.id }, `#${j.id} ${j.title ?? ''}`)));
   const go = button(ctx, rs, null, 'B48', '併進', {
-    cls: 'line', list: note.buttons ?? {}, scope: `note:${note.id}`, action: 'note_merge_into', key: 'note_merge_into',
+    cls: 'line', list: note.buttons ?? {}, scope: `note:${note.id}`, action: 'note_merge_into', key: 'note_merge_into', attrs: { 'data-item': `${note.id}-note_merge_into` },
     input: () => (sel.value === '' ? null : { note: note.id, into: Number(sel.value) }),
   });
   if (!go) return null;
@@ -76,7 +79,16 @@ function noteCard(note) {
   const ctx = ctxOf();
   const scope = `note:${note.id}`;
   const rs = rowState(scope);
-  const b = (code, label, action, input, cls = 'line') => button(ctx, rs, null, code, label, { cls, list: note.buttons ?? {}, scope, action, key: action, input: () => input });
+  const b = (code, label, action, input, cls = 'line') => button(ctx, rs, null, code, label, { cls, list: note.buttons ?? {}, scope, action, key: action, attrs: { 'data-item': `${note.id}-${action}` }, input: () => input });
+  const acts = [
+    b('B48', '變成工作', 'note_to_job', { note: note.id }, ''),
+    mergeInto(note, ctx, rs),
+    b('B48', '以後', 'note_later', { note: note.id }),
+    b('B48', '刪掉', 'note_delete', { note: note.id }),
+    note.source === 'said' ? b('B53', '就照現在這樣', 'said_confirm', { said: note.id }) : null,
+  ].flat().filter(Boolean);
+  // 一則記下的事只能有一個去處：任何一顆在送，整則的按鈕與下拉都停用，不會同時刪掉又變成工作。
+  if (resultFor(scope)?.phase === 'pending') for (const el of acts) el.disabled = true;
   const source = typeof note.source === 'string' && Object.hasOwn(NOTE_SOURCE, note.source) ? NOTE_SOURCE[note.source] : '記下的';
   return h('div', { class: 'card note', 'data-note': note.id },
     icon('note', 'q'),
@@ -84,13 +96,7 @@ function noteCard(note) {
       h('div', { class: 'src' }, note.stream ? `${source}・${note.stream}` : source),
       h('div', { class: 'tx' }, note.text ?? ''),
       h('div', { class: 'l2' }, h('span', { class: 'n' }, `${monthDay(note.at, timeZone)} 記下`)),
-      h('div', { class: 'r' },
-        b('B48', '變成工作', 'note_to_job', { note: note.id }, ''),
-        mergeInto(note, ctx, rs),
-        b('B48', '以後', 'note_later', { note: note.id }),
-        b('B48', '刪掉', 'note_delete', { note: note.id }),
-        note.source === 'said' ? b('B53', '就照現在這樣', 'said_confirm', { said: note.id }) : null,
-        whyLine(rs), rs.res)),
+      h('div', { class: 'r' }, acts, whyLine(rs), rs.res)),
     h('span'));
 }
 
