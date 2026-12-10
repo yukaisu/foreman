@@ -154,11 +154,12 @@ function setBy(by) {
   draw();
 }
 
-// 〔全部收起〕連預設攤開的（回顧中的做完組）也收起，跟按鈕的字一致。
+// 〔全部收起〕連預設攤開的（回顧中的做完組）也收起，跟按鈕的字一致。只在回顧中記：
+// 平常做完組本來就摺起，記了反而讓之後搜尋時做完組攤不開。
 function toggleAll() {
   ui.allOpen = !ui.allOpen;
   ui.open.clear();
   ui.closed.clear();
-  if (!ui.allOpen) ui.closed.add('finished');
+  if (!ui.allOpen && view.snapshot.mode === 'review') ui.closed.add('finished');
   draw();
 }
