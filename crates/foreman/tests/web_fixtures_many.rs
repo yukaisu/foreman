@@ -143,11 +143,14 @@ impl Maker {
         job["stream"] = json!(stream);
         job["seen_at"] = Value::Null;
         job["merged_in"] = json!([]);
-        // 範本可能來自別份情境（目標編號不同），一律重掛；回顧選的去處只在回顧中，這份是平常模式。
+        // 範本可能來自別份情境（目標編號不同），一律重掛；選去處（review_pick 與 B44）只在回顧中、規劃中，這份是平常模式。
         let n = self.goals.len() as u64;
         let pick = self.rng.range(0, n + 1) as usize;
         job["goal"] = self.goals.get(pick).cloned().unwrap_or(Value::Null);
         job["review_pick"] = Value::Null;
+        if let Some(b) = job["buttons"].as_object_mut() {
+            b.remove("B44");
+        }
         if job["pr"].is_object() {
             job["pr"]["number"] = json!(self.next_pr);
             self.next_pr += 1;

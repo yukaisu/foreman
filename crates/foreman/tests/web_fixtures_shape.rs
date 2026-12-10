@@ -7,7 +7,7 @@
 //! 只有寫成句子的巢狀物件（`ai`、`snooze`、`you.detail` 這類）的欄位型別抄在 `NESTED`、`DETAILS`，
 //! 由 `nested_shapes_match_doc` 查說明裡真的有同樣的 `{a, b}` 那一段。
 //!
-//! 保護不到：說明沒明寫的關係（例如某個狀態該配哪幾顆按鈕）；後端真的照格式產資料（後端還沒寫，
+//! 保護不到：說明沒明寫的關係（例如等你的哪一類該配哪幾顆按鈕）；後端真的照格式產資料（後端還沒寫，
 //! 接上網頁後端時可以拿 `check_fixture` 去查後端產的整包）；說明寫法大改時讀說明的程式會 panic 並印哪一節，
 //! 要回來跟著改。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -305,6 +305,16 @@ impl Spec {
             actions
                 .rows
                 .iter()
+                .map(|r| r[1].trim_matches('`').to_string())
+                .collect(),
+        );
+        // 試行規則能做的動作（`check.actions` 的值）：只收動作表裡 B47 那幾列。
+        codes.insert(
+            "rule.action".to_string(),
+            actions
+                .rows
+                .iter()
+                .filter(|r| r[0].starts_with("B47"))
                 .map(|r| r[1].trim_matches('`').to_string())
                 .collect(),
         );
@@ -671,7 +681,7 @@ fn type_of(f: &Field) -> Option<T> {
         Word::CodeArr => {
             const CODE_ARRAYS: &[(&str, T)] = &[
                 ("you.more", Arr(&Code("you.kind"))),
-                ("check.actions", Arr(&Code("button.action"))),
+                ("check.actions", Arr(&Code("rule.action"))),
             ];
             CODE_ARRAYS
                 .iter()
@@ -775,6 +785,8 @@ problem_kinds![
     PickOutsideWeek,
     // 該選去處的工作沒有 B44：回顧中本週沒做完的每件、規劃中 `week.leftover` 的每件
     PickButtonMissing,
+    // 不該選去處的工作有 B44（上面兩種以外的，例如平常模式的每件）
+    PickButtonStray,
     // 檢討與試行那筆有 B47，`actions` 卻是空的
     RuleNoActions,
 ];
@@ -1009,7 +1021,7 @@ impl Checker<'_> {
     }
 
     /// 每週功能的連帶規則：工作掛的目標要在這週的目標裡、上週沒選去處的要是本週的工作、
-    /// 該選去處的工作都有 B44（回顧中本週沒做完的每件、規劃中上週沒選去處的每件）。
+    /// 該選去處的工作都有 B44（回顧中本週沒做完的每件、規劃中上週沒選去處的每件），其他的都沒有。
     fn weekly_links(&mut self, at: &str, v: &Value) {
         let jobs: Vec<&Value> = v
             .get("jobs")
@@ -1070,6 +1082,13 @@ impl Checker<'_> {
                     &format!("{at}.jobs（id {}）.buttons", j["id"]),
                     ProblemKind::PickButtonMissing,
                     format!("{mode:?} 模式裡這件要選去處，buttons 卻沒有 B44"),
+                );
+            }
+            if !must && has_b44(j) {
+                self.push(
+                    &format!("{at}.jobs（id {}）.buttons", j["id"]),
+                    ProblemKind::PickButtonStray,
+                    format!("{mode:?} 模式裡這件不用選去處，buttons 卻有 B44"),
                 );
             }
         }
@@ -1604,6 +1623,10 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
             b("normal", None, |f| {
                 f["snapshot"]["checks"][1]["actions"] = json!(["rule_fly"]);
             }),
+            // 動作表裡有、但不是 B47 的動作
+            b("normal", None, |f| {
+                f["snapshot"]["checks"][1]["actions"] = json!(["job_start"]);
+            }),
             b("normal", None, |f| {
                 f["snapshot"]["notes"][0]["source"] = json!("email");
             }),
@@ -1783,9 +1806,16 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
             b("planning", None, |f| {
                 f["snapshot"]["week"]["leftover"] = json!([999]);
             }),
-            // 440 在還沒決定，不在本週
+            // 440 在還沒決定，不在本週（另給它 B44，免得同時違反「要選去處的都有 B44」）
             b("planning", None, |f| {
                 f["snapshot"]["week"]["leftover"] = json!([440]);
+                let j = f["snapshot"]["jobs"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|j| j["id"] == 440)
+                    .unwrap();
+                j["buttons"]["B44"] = json!({"can": true});
             }),
         ],
         PickOutsideWeek => vec![b("planning", Some(440), |j| {
@@ -1800,6 +1830,12 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
             b("planning", Some(471), |j| {
                 j["buttons"].as_object_mut().unwrap().remove("B44");
             }),
+        ],
+        PickButtonStray => vec![
+            // 平常模式
+            b("normal", Some(418), |j| j["buttons"]["B44"] = json!({"can": true})),
+            // 回顧中已經做完的
+            b("review", Some(406), |j| j["buttons"]["B44"] = json!({"can": true})),
         ],
         RuleNoActions => vec![b("normal", None, |f| {
             f["snapshot"]["checks"][1]["actions"] = json!([]);
