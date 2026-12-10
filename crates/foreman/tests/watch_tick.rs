@@ -57,7 +57,10 @@ prompt = "p/a.md"
 #[derive(Default)]
 struct World {
     alive: BTreeSet<String>,
+    /// 全部問不到。
     unreachable: bool,
+    /// 只有「列出活著的」問不到，起、收、砍照常。
+    list_fails: bool,
     /// 接下來幾次起不來。
     start_fails: u32,
     starts: Vec<String>,
@@ -122,7 +125,7 @@ impl Services for Sys {
 
     fn alive(&self, prefix: &str) -> Result<Vec<String>, ServiceError> {
         let w = self.w();
-        if w.unreachable {
+        if w.unreachable || w.list_fails {
             return Err(ServiceError("測試：問不到".to_string()));
         }
         Ok(w.alive
@@ -566,6 +569,14 @@ fn row_11_unreachable_system_starts_stops_and_loses_nothing_but_collects_results
     let mut w = r.fresh();
     assert_eq!(w.start_worker(r.t, fresh, 0, 1, 1), Dispatch::NotYet);
     assert_eq!(w.stop_worker(r.t, dead, 1), Dispatch::NotYet);
+    // 只有列不出來、起得來：照樣當成還有活著的，不起。
+    {
+        let mut sys = r.sys.w();
+        sys.unreachable = false;
+        sys.list_fails = true;
+    }
+    assert_eq!(w.start_worker(r.t, fresh, 0, 1, 1), Dispatch::NotYet);
+    assert_eq!(r.starts().len(), 2, "列不出活著的就起了工作 {fresh} 的工人");
 }
 
 #[test]
