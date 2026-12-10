@@ -1,0 +1,158 @@
+//! 指令那一側：拿得到寫入權就自己寫（跟以前一樣）；拿不到（控制程式開著）就把要求從通道交給控制程式寫。
+//!
+//! 對外四個方法跟 `Handle` 同名同回傳，呼叫的一方挑字的程式不用分兩份。順序：
+//! - 開的時候不試連（試連會讓控制程式多收一條空連線），每次送要求才連。
+//! - 連不上（控制程式還沒開好通道、或只剩被砍掉時留下的舊連接口）：回當初拿不到寫入權的那個 `Locked`
+//!   （結束碼 3），這時確定沒送出。
+//! - 送出之後才斷、10 秒沒回、或回的一行讀不懂（舊版控制程式回的長相不同，它可能已經寫了）：
+//!   回 `NoReply`（結束碼 4），不知道寫了沒。
+//! - 回「不收」：`Inbox(原因)`（結束碼 2），確定沒寫。
+//!
+//! 刻意不處理：不重試、不重送（重送 `job new` 會開出第二件；帶版本號的由人重下，寫過了會被擋成舊的）。
+
+use super::serve::sock_path;
+use super::wire::{self, Ask, LIMIT, NewAsk, Reply, Request};
+use crate::store::writer::{Clock, Writer};
+use crate::store::{Act, Applied, EditAct, JobId, MoveAct, NewJob, StoreError};
+use foreman_core::decide::{Event, Refusal};
+use serde::de::DeserializeOwned;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// 送出、等回覆各自最多等多久（每次讀寫的上限，不是整個要求的總時限）。一筆寫入只要幾毫秒，20 件同時送也遠不到。
+/// 什麼時候放開：控制程式那邊一筆寫入常常要好幾秒（看它印的「一輪最長」）。
+const WAIT: Duration = Duration::from_secs(10);
+
+/// 寫入要走哪條路。
+pub enum Door {
+    /// 自己拿到寫入權。丟掉時放掉。
+    Own(Writer),
+    /// 有別支程式拿著寫入權：送給通道；連不上時回 `locked`。
+    Daemon { sock: PathBuf, locked: StoreError },
+}
+
+impl Door {
+    /// 先試著拿寫入權；拿不到才改走通道。其他錯照回。
+    pub fn open(db: &Path, clock: Clock) -> Result<Door, StoreError> {
+        match Writer::open(db, clock) {
+            Ok(w) => Ok(Door::Own(w)),
+            Err(locked @ StoreError::Locked { .. }) => Ok(Door::Daemon {
+                sock: sock_path(db),
+                locked,
+            }),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn open_job(&self, new: NewJob) -> Result<JobId, StoreError> {
+        match self {
+            Door::Own(w) => w.handle().open_job(new),
+            Door::Daemon { .. } => self.ask(None, Ask::OpenJob(NewAsk::from_job(new))),
+        }
+    }
+
+    pub fn move_job(&self, act: MoveAct) -> Result<Applied, StoreError> {
+        match self {
+            Door::Own(w) => w.handle().move_job(act),
+            Door::Daemon { .. } => {
+                let seen = human(act.actor.seen())?;
+                let (job, mv) = (act.job, act.mv);
+                self.ask(Some(job), Ask::Move { job, mv, seen })
+            }
+        }
+    }
+
+    /// 通道只收人會送的事件；其他（只有程式自己會送的）回 `Refused(NotNow)`，指令不會這樣叫，防呆。
+    pub fn apply(&self, act: Act) -> Result<Applied, StoreError> {
+        if let Door::Own(w) = self {
+            return w.handle().apply(act);
+        }
+        let seen = human(act.actor.seen())?;
+        let job = act.job;
+        // 列滿、不寫 `_ =>`：多一種事件這裡編不過，逼人決定它要不要過通道。
+        let ask = match act.event {
+            Event::Approve { run } => Ask::Approve { job, run, seen },
+            Event::Reject { run, note } => Ask::Reject {
+                job,
+                run,
+                note,
+                seen,
+            },
+            Event::Retry { run } => Ask::Retry { job, run, seen },
+            Event::GiveFact { run, fact, value } => Ask::Give {
+                job,
+                run,
+                fact,
+                value,
+                seen,
+            },
+            Event::Start
+            | Event::Next
+            | Event::Passed { .. }
+            | Event::Failed { .. }
+            | Event::Broken { .. }
+            | Event::ChildrenDone { .. }
+            | Event::Cancel
+            | Event::Halt
+            | Event::Lost { .. }
+            | Event::AfterCancelled { .. } => return Err(StoreError::Refused(Refusal::NotNow)),
+        };
+        self.ask(Some(job), ask)
+    }
+
+    pub fn edit_job(&self, act: EditAct) -> Result<Applied, StoreError> {
+        match self {
+            Door::Own(w) => w.handle().edit_job(act),
+            Door::Daemon { .. } => {
+                let seen = human(act.actor.seen())?;
+                let (job, edit) = (act.job, act.edit);
+                self.ask(Some(job), Ask::Edit { job, edit, seen })
+            }
+        }
+    }
+
+    /// 送一個要求、等一行回覆。只在 `Daemon` 時叫。
+    fn ask<T: DeserializeOwned>(&self, job: Option<JobId>, ask: Ask) -> Result<T, StoreError> {
+        let Door::Daemon { sock, locked } = self else {
+            return Err(StoreError::Closed);
+        };
+        let Some(line) = wire::line(&Request::new(ask)) else {
+            return Err(StoreError::Inbox("要求轉不成一行字".to_string()));
+        };
+        if line.len() > LIMIT + 1 {
+            return Err(StoreError::Inbox(
+                "要求超過 16 MiB（步驟表連提示詞太大），控制程式開著時送不進去".to_string(),
+            ));
+        }
+        let Ok(mut stream) = UnixStream::connect(sock) else {
+            return Err(locked.clone());
+        };
+        let no_reply = StoreError::NoReply { job };
+        let ready = stream
+            .set_read_timeout(Some(WAIT))
+            .and_then(|()| stream.set_write_timeout(Some(WAIT)))
+            .and_then(|()| stream.write_all(&line));
+        if ready.is_err() {
+            return Err(no_reply);
+        }
+        let mut buf = Vec::new();
+        let limit = u64::try_from(LIMIT).unwrap_or(u64::MAX) + 1;
+        let read = BufReader::new((&stream).take(limit)).read_until(b'\n', &mut buf);
+        if read.is_err() || buf.last() != Some(&b'\n') {
+            return Err(no_reply);
+        }
+        match serde_json::from_slice::<Reply<T>>(&buf) {
+            Ok(Reply::Ok(v)) => Ok(v),
+            Ok(Reply::Err(e)) => Err(e),
+            Ok(Reply::Refused(why)) => Err(StoreError::Inbox(why)),
+            Err(_) => Err(no_reply),
+        }
+    }
+}
+
+/// 人送的一定帶版本號；程式送的（沒有）不過通道。
+fn human(seen: Option<i64>) -> Result<i64, StoreError> {
+    seen.ok_or(StoreError::Refused(Refusal::NotNow))
+}
