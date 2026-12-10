@@ -16,7 +16,7 @@ export function nowMs() {
 let scenario = DEFAULT;
 const withScenario = (path) => `${path}${path.includes('?') ? '&' : '?'}f=${encodeURIComponent(scenario)}`;
 
-// 回 JSON 原文解出來的值；不是 JSON 回 undefined（畫面當「回應看不懂」）。連不上、逾時丟例外。
+// 回 JSON 原文解出來的值（是不是物件由呼叫端判）；不是 JSON 回 undefined（畫面當「回應看不懂」）。連不上、逾時丟例外。
 async function call(path, init = {}, timeoutMs = PRESS_TIMEOUT_MS) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);

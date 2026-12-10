@@ -1,5 +1,6 @@
 // 面板假資料（web/fixtures/panels/*.json）照格式說明「點開面板時向後端要什麼、回什麼」那節檢查。
-// 欄位名與代號從格式說明原文讀，不抄在這裡：說明改了、假資料沒跟上就紅。
+// 頂層三張表（面板的欄位、面板的摘要、改版報告每件）的欄位名、型別與代號從格式說明原文讀；
+// 寫成 `{a, b}` 的巢狀寫法是這裡抄的第二份（說明「面板的假資料」那段寫明了），說明改了這裡跟著改。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir, access } from 'node:fs/promises';
@@ -55,12 +56,20 @@ function checkPanel(p, where) {
     keysAre(c, ['id', 'title', 'at', 'by', 'reason'], `${where}.summary.cancelled`);
     assert.ok(['you', 'ai'].includes(c.by), `${where} cancelled.by`);
   }
-  if (p.summary.others) keysAre(p.summary.others, ['done', 'total'], `${where}.summary.others`);
+  for (const c of p.summary.cancelled ?? []) assert.ok(isInt(c.id) && isInt(c.at) && isStr(c.title) && isStr(c.reason), `${where} cancelled 的型別`);
+  if (p.summary.others) {
+    keysAre(p.summary.others, ['done', 'total'], `${where}.summary.others`);
+    assert.ok(isInt(p.summary.others.done) && isInt(p.summary.others.total), `${where} others 是整數`);
+  }
   for (const k of ['plan', 'review']) if (p[k]) { keysAre(p[k], ['text', 'sha'], `${where}.${k}`); assert.ok(isStr(p[k].text) && isStr(p[k].sha)); }
   if (p.mockup) {
     keysAre(p.mockup, ['n', 'images'], `${where}.mockup`);
     assert.ok(isInt(p.mockup.n) && p.mockup.images.length > 0, `${where}.mockup`);
-    for (const im of p.mockup.images) { keysAre(im, ['name', 'url', 'w', 'h'], `${where}.mockup.images`); assert.ok(im.url.startsWith('fixtures/panels/img/'), im.url); }
+    for (const im of p.mockup.images) {
+      keysAre(im, ['name', 'url', 'w', 'h'], `${where}.mockup.images`);
+      assert.ok(im.url.startsWith('fixtures/panels/img/'), im.url);
+      assert.ok(isStr(im.name) && isInt(im.w) && isInt(im.h), `${where} 示意圖的型別`);
+    }
   }
   if (p.outputs) {
     keysAre(p.outputs, ['dir', 'files'], `${where}.outputs`);
@@ -68,6 +77,7 @@ function checkPanel(p, where) {
       keysAre(f, ['name', 'kind', 'size', 'rows', 'modified_at'], `${where}.outputs.files`);
       assert.ok(KINDS.includes(f.kind), `${where} 檔案種類 ${f.kind}`);
       assert.ok(f.rows === null || isInt(f.rows));
+      assert.ok(isStr(f.name) && isInt(f.size) && isInt(f.modified_at), `${where} 產出檔 ${f.name} 的型別`);
     }
   }
   for (const m of p.chat ?? []) {
@@ -84,7 +94,9 @@ function checkRevision(r, where) {
     for (const x of REV_ITEM) assert.ok(typeOk(x.type, it[x.name]), `${where}.items[${it.job}].${x.name} 型別該是「${x.type}」`);
     assert.ok(VERDICTS.includes(it.verdict), `${where} verdict ${it.verdict}`);
     assert.equal(it.verdict === 'unsure', it.choices.length > 0, `${where} #${it.job}：拿不準才有做法可選`);
+    for (const [code, b] of Object.entries(it.buttons)) assert.ok(['B61', 'B67'].includes(code) && typeof b.can === 'boolean', `${where} #${it.job} 的按鈕 ${code}`);
   }
+  for (const [code, b] of Object.entries(r.buttons)) assert.ok(code === 'B62' && typeof b.can === 'boolean', `${where} 整份的按鈕 ${code}`);
   keysAre(r.cells, ['old', 'new'], `${where}.cells`);
   for (const c of [...r.cells.old, ...r.cells.new]) assert.ok([null, 'changed', 'added', 'removed'].includes(c.mark), `${where} mark ${c.mark}`);
 }

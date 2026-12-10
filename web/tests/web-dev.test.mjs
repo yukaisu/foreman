@@ -146,6 +146,8 @@ test('假後端：沒有例子的按法回成功、那件原樣；頁面層 job 
 
 test('假後端：按鈕只收 POST 的 JSON，64 KB 以內；情境名不在清單回 404', async () => {
   assert.equal((await call('/api/press?f=normal', { method: 'POST', body: 'not json' })).status, 400);
+  for (const body of ['null', '1', '"x"', '[]']) assert.equal((await call('/api/press?f=normal', { method: 'POST', body })).status, 400, body);
+  assert.equal((await call('/api/press?f=normal', { method: 'POST', body: '{}', type: 'Application/JSON; charset=utf-8' })).status, 200);
   assert.equal((await call('/api/press?f=normal', { method: 'POST', body: '{}', type: 'text/plain' })).status, 400);
   assert.equal((await call('/api/press?f=normal', { method: 'POST', body: JSON.stringify({ x: 'a'.repeat(70 * 1024) }) })).status, 400);
   assert.equal((await call('/api/press?f=normal')).status, 405);

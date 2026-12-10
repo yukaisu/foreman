@@ -126,6 +126,20 @@ test('面板與讀檔的網址：編號與檔名照樣編碼，情境名接在�
   ]);
 });
 
+test('送按鈕：15 秒沒回就中止（當連不上）', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { act } = await fresh();
+  globalThis.fetch = (path, init) => new Promise((_, fail) => init.signal.addEventListener('abort', () => fail(new Error('aborted'))));
+  const p = act({});
+  t.mock.timers.tick(14999);
+  let settled = false;
+  p.catch(() => {}).finally(() => (settled = true));
+  await Promise.resolve();
+  assert.equal(settled, false);
+  t.mock.timers.tick(1);
+  await assert.rejects(p, /aborted/);
+});
+
 test('nowMs 是真的時鐘', async () => {
   const { nowMs } = await fresh();
   assert.ok(Math.abs(nowMs() - Date.now()) < 1000);

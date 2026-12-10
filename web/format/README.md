@@ -461,7 +461,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 
 ## 點開面板時向後端要什麼、回什麼
 
-首頁那一包只放列上畫得出來的東西；按〔看摘要〕（B10）打開右側面板時，畫面再向後端要這件的面板內容，按產出裡的〔打開〕（B65）再要那個檔。讀面板與讀檔都不改東西，不用配對、不看 `buttons_open`；連不上時畫面不去要，面板直接寫連不上。
+首頁那一包只放列上畫得出來的東西；按〔看摘要〕（B10）打開右側面板時，畫面再向後端要這件的面板內容（改版報告那列的〔看摘要〕要的是那份報告的面板），按產出裡的〔打開〕（B65）再要那個檔。讀面板與讀檔都不改東西，不用配對、不看 `buttons_open`；連不上時畫面不去要，面板直接寫連不上。
 
 | 要什麼 | 網址 | 成功回 |
 |---|---|---|
@@ -469,7 +469,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | 一份改版報告的面板 | `GET api/panel?revision=<編號>` | `{format, ok: true, revision_panel}`，見「改版報告面板」 |
 | 產出資料夾裡的一個檔 | `GET api/file?job=<編號>&name=<檔名>` | 見「讀產出的檔」 |
 
-找不到那件、那份或那個檔回 `{format, ok: false, error: "not_found", raw}`；後端出錯照「送出與回應」的 `server`。畫面收到這兩種都在面板裡寫「拿不到這件的內容：」接原因，旁邊給〔再試一次〕；不自動重試。
+`job` 與 `revision` 只給一個；兩個都給照 `job`。找不到那件、那份或那個檔回 `{format, ok: false, error: "not_found", raw}`；後端出錯照「送出與回應」的 `server`。畫面收到這兩種都在面板裡寫「拿不到這件的內容：」接原因，旁邊給〔再試一次〕；不自動重試。
 
 ### 面板的欄位
 
@@ -480,11 +480,13 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `summary` | 物件 | 摘要分頁要的、首頁那包沒有的句子，見「面板的摘要」 |
 | `plan` | 物件或 null | 計畫全文 `{text, sha}`：`text` 原文、`sha` 那一版的指紋 |
 | `review` | 物件或 null | 審查全文 `{text, sha}` |
-| `mockup` | 物件或 null | 示意圖 `{n, images}`：`n` 第幾版，`images` 每張 `{name, url, w, h}`（`url` 是同站網址） |
+| `mockup` | 物件或 null | 示意圖 `{n, images}`：`n` 第幾版，`images` 每張 `{name, url, w, h}`（`url` 見下面「圖的網址」） |
 | `outputs` | 物件或 null | 產出資料夾 `{dir, files}`：`dir` 資料夾路徑原文，`files` 每個檔 `{name, kind, size, rows, modified_at}`；`kind` 是 `text`、`table`、`image`、`other`，`size` 位元組數，`rows` 表格的列數（不是表格是 null），`modified_at` 時間 |
 | `chat` | 陣列或 null | 對話 `[{who, at, text}]`：`who` 是 `ai` 或 `you`，`at` 時間，舊的在上；這件沒有對話可看是 null |
 
 長文（計畫、審查、回報、檔案內容）都是原文，畫面照原樣顯示、不排版。
+
+**圖的網址**（示意圖的 `url`、讀檔回的圖）：同站的相對網址，不帶開頭的 `/`、不帶 `..`，由後端自己在 `api/` 底下給圖（例如 `api/file?job=416&name=圖.png&raw=1`，網址怎麼排由後端定）。畫面只收 `api/` 開頭的網址，開發用的假資料另收 `fixtures/` 開頭；其他網址那張圖不畫，寫「這張圖的網址不對」。
 
 ### 面板的摘要
 
@@ -527,17 +529,17 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 
 ### 讀產出的檔
 
-`GET api/file?job=<編號>&name=<檔名>` 只讀那件工作自己的產出資料夾；檔名帶 `/`、`..` 這類跑出資料夾的回 `not_found`。
+`GET api/file?job=<編號>&name=<檔名>` 只讀那件工作自己的產出資料夾：`name` 要是那件 `outputs.files` 列出的某個檔名原字（產出資料夾裡直接的一個檔），其他一律回 `not_found`（含 `/`、`\`、`..`、空字串）。
 
-- 文字與表格：`{format, ok: true, kind: "text", text, cut}`：只給前 200 KB，`cut` 是有沒有截掉。
-- 圖：`{format, ok: true, kind: "image", url}`：`url` 是同站網址，畫面放進 `<img>`。
+- 文字與表格：`{format, ok: true, kind: "text", text, cut}`：只給前 204,800 位元組（截在完整的字之後，不切壞一個字），`cut` 是有沒有截掉。
+- 圖：`{format, ok: true, kind: "image", url}`：`url` 見「圖的網址」，畫面放進 `<img>`。
 - 其他：`not_found`，`raw` 寫「這種檔不在網頁上開」。
 
 ### 面板的假資料
 
 `web/fixtures/panels/<情境>.json` 一份情境一個檔：`{format, scenario, jobs, revisions, files}`。`jobs` 鍵是工作編號、值是 `panel`；`revisions` 鍵是改版報告編號、值是 `revision_panel`；`files` 鍵是「編號/檔名」、值是讀檔的回應。那份情境裡有〔看摘要〕的工作每件一筆。`offline`（連不上）與 `many`（件數接近真實）不放：前者畫面不去要，後者演「拿不到這件的內容」。示意圖與產出的圖放 `web/fixtures/panels/img/`。
 
-每份面板假資料的欄位照上面幾張表，由 `web/tests/panels.test.mjs` 讀這份說明檢查。
+每份面板假資料的欄位照上面幾張表，由 `web/tests/panels.test.mjs` 讀這份說明檢查；寫成 `{a, b}` 的巢狀寫法是那支測試裡抄的第二份，這裡改了寫法那支測試也要跟著改。
 
 ## foreman 的情況對到哪
 

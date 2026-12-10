@@ -105,7 +105,7 @@ async function api(req, root, delay) {
   if (!(await fixtureNames(root)).includes(name)) return { code: 404, body: notFoundReply(`沒有「${name}」這份假資料`) };
   if (url.pathname === '/api/press') {
     if (req.method !== 'POST') return { code: 405, body: { format: 3, ok: false, error: 'server', raw: '只收 POST' } };
-    if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) return { code: 400, body: { format: 3, ok: false, error: 'server', raw: '只收 JSON' } };
+    if (!String(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) return { code: 400, body: { format: 3, ok: false, error: 'server', raw: '只收 JSON' } };
     const text = await readBody(req);
     if (text === null) return { code: 400, body: { format: 3, ok: false, error: 'server', raw: '送出內容太大' } };
     let sent;
@@ -114,6 +114,7 @@ async function api(req, root, delay) {
     } catch {
       return { code: 400, body: { format: 3, ok: false, error: 'server', raw: '送出內容不是 JSON' } };
     }
+    if (!sent || typeof sent !== 'object' || Array.isArray(sent)) return { code: 400, body: { format: 3, ok: false, error: 'server', raw: '送出內容不是物件' } };
     const reply = pressReply(await readJson(join(root, 'fixtures', `${name}.json`)), sent);
     if (delay) await new Promise((ok) => setTimeout(ok, delay));
     return { code: 200, body: reply };
@@ -133,7 +134,8 @@ async function api(req, root, delay) {
       const panel = own(panels.jobs, job);
       return panel ? { code: 200, body: { format: 3, ok: true, panel } } : { code: 404, body: notFoundReply(`找不到 #${job} 的面板`) };
     }
-    const revisionPanel = own(panels.revisions, rev ?? '');
+    if (rev === null) return { code: 404, body: notFoundReply('沒說要哪件工作或哪份改版報告') };
+    const revisionPanel = own(panels.revisions, rev);
     return revisionPanel ? { code: 200, body: { format: 3, ok: true, revision_panel: revisionPanel } } : { code: 404, body: notFoundReply(`找不到改版報告 ${rev} 的面板`) };
   }
   if (url.pathname === '/api/file') {
