@@ -108,7 +108,7 @@ fn demo() -> PathBuf {
 }
 
 #[test]
-fn new_then_show_has_no_history_and_prints_the_start_command() {
+fn new_then_show_lists_who_opened_it_and_prints_the_start_command() {
     let p = site("new-show");
     let o = p.new_demo("試走一件", false);
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
@@ -129,7 +129,13 @@ fn new_then_show_has_no_history_and_prints_the_start_command() {
         "{}",
         o.out
     );
-    assert!(o.out.contains("歷史：還沒有"), "{}", o.out);
+    assert!(!o.out.contains("歷史：還沒有"), "{}", o.out);
+    assert!(
+        o.out
+            .contains("歷史（誰按的：指令／網頁／程式）：\n   1  剛剛  指令  開了\n"),
+        "沒開始的工作歷史第一筆就是開了：{}",
+        o.out
+    );
     assert!(
         o.out.contains("foreman job start 1 --seen 1 --db "),
         "沒按過開始要印照抄的指令，而且帶 --db：{}",
@@ -169,6 +175,7 @@ fn start_moves_to_this_week_and_stops_at_the_first_gate_all_by_the_cli() {
         assert_eq!(
             notes,
             [
+                "開了",
                 "移到本週",
                 "按了開始",
                 "開始走",
@@ -192,7 +199,7 @@ fn start_moves_to_this_week_and_stops_at_the_first_gate_all_by_the_cli() {
             (Place::ThisWeek, true, 3)
         );
         let actors: Vec<String> = r.history(1).unwrap().into_iter().map(|h| h.actor).collect();
-        assert_eq!(actors, ["cli"; 4]);
+        assert_eq!(actors, ["cli"; 5]);
     }
 }
 
@@ -726,7 +733,12 @@ fn a_job_whose_state_cannot_be_read_is_shown_with_the_reason() {
     );
     assert!(o.out.contains("原因：工作 1 存的狀態讀不回來"), "{}", o.out);
     assert!(o.out.contains("\n從舊線 old-42 搬來\n"), "{}", o.out);
-    assert!(o.out.contains("歷史：還沒有"), "{}", o.out);
+    assert!(
+        o.out
+            .contains("歷史（誰按的：指令／網頁／程式）：\n   1  剛剛  指令  開了\n"),
+        "讀不出來的工作照樣印出歷史：{}",
+        o.out
+    );
     let o = p.run(&["job", "start", "1", "--seen", "2"]);
     assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
     assert!(
@@ -1077,6 +1089,7 @@ fn the_demo_job_walks_to_done_by_approve_and_reject_alone() {
     assert_eq!(
         notes,
         [
+            "開了",
             "移到本週",
             "按了開始",
             "開始走",
@@ -1157,7 +1170,7 @@ fn approve_and_reject_off_a_gate_or_with_an_old_version_write_nothing() {
     );
     let r = Reader::open(&p.db).unwrap();
     assert_eq!(readable(r.job(1).unwrap().unwrap()).row.version, 3);
-    assert_eq!(r.history(1).unwrap().len(), 4, "被拒絕的不能寫進歷史");
+    assert_eq!(r.history(1).unwrap().len(), 5, "被拒絕的不能寫進歷史");
 }
 
 /// 關卡沒寫退回到哪：退回就取消整件，去處變放棄，之後開始也不收。
@@ -1686,4 +1699,19 @@ fn a_cancelled_wait_holds_and_approve_starts_from_the_first_step() {
         "核准後從第 1 格走，停在第 1 格的關卡：{}",
         o.out
     );
+}
+
+/// 升級前開的工作沒有「開了」那筆：歷史是空的照舊印「歷史：還沒有」。
+#[test]
+fn a_job_opened_before_the_upgrade_still_says_no_history() {
+    let p = site("old-no-history");
+    let o = p.new_demo("舊的", false);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    rusqlite::Connection::open(&p.db)
+        .unwrap()
+        .execute("DELETE FROM history WHERE job_id = 1", [])
+        .unwrap();
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(o.out.contains("歷史：還沒有"), "{}", o.out);
 }
