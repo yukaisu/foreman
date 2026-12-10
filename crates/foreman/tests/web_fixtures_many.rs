@@ -14,7 +14,7 @@
 mod web_common;
 
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use web_common::{doc, fixture, mapping_rows, repo, row_matches};
 
 /// 每個去處造幾件（替使用者定的數字：做完約一個月收的量；以後是現在「還沒開始＋擱置」的三四倍）。
@@ -328,6 +328,38 @@ fn generate() -> String {
     let mut snapshot: Map<String, Value> = normal["snapshot"].as_object().unwrap().clone();
     snapshot.remove("jobs");
     snapshot.insert("revisions".to_string(), json!([]));
+    // 左欄清單照 normal 抄。工作身上的〔看完了〕（B27）、考題按鈕（B28）指到的那則，所屬工作換成第一件指到它的
+    // 複製品（一則只屬於一件）；同一個範本後面幾份拿掉那顆。沒有複製品認領、又有所屬工作的那則拿掉
+    // （編號在這份指到別件）；系統通知照抄。每日整理給 null：這份沒有面板假資料，點開也要不到內文。
+    let mut claimed: BTreeSet<(&str, String)> = BTreeSet::new();
+    for j in &mut jobs {
+        for (button, key, list) in [("B27", "report", "reports"), ("B28", "quiz", "quizzes")] {
+            let Some(id) = j
+                .pointer(&format!("/buttons/{button}/check/{key}"))
+                .cloned()
+            else {
+                continue;
+            };
+            let item = snapshot
+                .get_mut(list)
+                .and_then(Value::as_array_mut)
+                .and_then(|items| items.iter_mut().find(|x| x["id"] == id));
+            match item {
+                Some(it) if claimed.insert((list, id.to_string())) => {
+                    it["job"] = json!({"id": j["id"], "title": j["title"]});
+                }
+                _ => {
+                    j["buttons"].as_object_mut().unwrap().remove(button);
+                }
+            }
+        }
+    }
+    for list in ["reports", "quizzes"] {
+        if let Some(items) = snapshot.get_mut(list).and_then(Value::as_array_mut) {
+            items.retain(|x| x["job"].is_null() || claimed.contains(&(list, x["id"].to_string())));
+        }
+    }
+    snapshot.insert("digest".to_string(), Value::Null);
     let mut outer: Map<String, Value> = normal.as_object().unwrap().clone();
     outer.remove("snapshot");
     outer.insert("scenario".to_string(), json!("many"));

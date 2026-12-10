@@ -68,8 +68,8 @@ export function renderBroken(message) {
       refreshButton()));
 }
 
-// getView：拿當下那份資料（整包換過也拿得到新的）。
-export function bindTop(getView) {
+// getView：拿當下那份資料（整包換過也拿得到新的）；onMenu：按〔選單〕做的事（打開整個左欄），沒給寫「還沒接上」。
+export function bindTop(getView, { onMenu = null } = {}) {
   $('cap').addEventListener('submit', (e) => {
     e.preventDefault();
     // 按 Enter 也會走到這裡：沒畫出來（hidden）或停用的〔記下〕都不送；空白不送。
@@ -79,5 +79,5 @@ export function bindTop(getView) {
     // 成功後只在框裡還是送出那句時清空：處理中又打的字留著。
     press({ ...capture(getView()), input: () => ({ text }), onOk: () => { if ($('cap-text').value.trim() === text) $('cap-text').value = ''; } });
   });
-  $('menu').addEventListener('click', () => fill($('menu-res'), NOT_YET));
+  $('menu').addEventListener('click', () => (onMenu ? onMenu() : fill($('menu-res'), NOT_YET)));
 }

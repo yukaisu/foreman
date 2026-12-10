@@ -72,10 +72,14 @@ export function reviewLine(snapshot) {
   return { start: w.start, end: w.end, done, notDone: week.length - done, unpicked: week.filter(unpicked).length };
 }
 
-// 以後裡放超過四週的件數（剛好四週不算）。
+// 這件在以後裡放超過四週了嗎（剛好四週不算）。以後清單每列的「超過四週」也用這個。
+export function isStaleLater(job, now) {
+  return Number.isFinite(now) && job?.place === 'later' && Number.isFinite(job.place_since) && job.place_since < now - STALE_DAYS * DAY;
+}
+
+// 以後裡放超過四週的件數。
 export function staleLater(snapshot, now) {
-  if (!Number.isFinite(now)) return 0;
-  return jobsOf(snapshot).filter((j) => j.place === 'later' && Number.isFinite(j.place_since) && j.place_since < now - STALE_DAYS * DAY).length;
+  return jobsOf(snapshot).filter((j) => isStaleLater(j, now)).length;
 }
 
 // 早會稿沒拿掉的句子。

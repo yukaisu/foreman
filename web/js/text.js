@@ -356,6 +356,23 @@ function atLocal(now, timeZone, { y, m, d, h }) {
   return Date.UTC(y, m - 1, d, h, 0) - offset;
 }
 
+// 那一刻所在那週的週一 00:00（照給的時區）；不是時間回 null。做完清單依週分段用。
+export function weekStartOf(ms, timeZone) {
+  if (!isTime(ms)) return null;
+  const t = partsIn(ms, timeZone);
+  return atLocal(ms, timeZone, { y: t.y, m: t.m, d: t.d - ((t.wd + 6) % 7), h: 0 });
+}
+
+// 做完清單的段標：「本週 12/7～12/11」「上週 11/30～12/4」，更早的只寫「11/23～11/27」（週一到週五）。
+export function doneWeekLabel(start, now, timeZone) {
+  if (start === null) return '時間不明';
+  const range = weekRange(start, start + 4 * 86_400_000, timeZone);
+  const cur = weekStartOf(now, timeZone);
+  if (start === cur) return `本週 ${range}`;
+  if (cur !== null && start === weekStartOf(cur - 1, timeZone)) return `上週 ${range}`;
+  return range;
+}
+
 // 〔晚點提醒〕攤開的選項：[{label, until, on_news}]，字後面括號寫換算後的時間。
 // 「今天 18:00」過了就不列；「下週一」是今天之後的第一個週一（週一按是下一週）；onNews 為 true 多一個「有新動靜再說」。
 export function snoozeChoices(now, timeZone, onNews = false) {
@@ -370,4 +387,54 @@ export function snoozeChoices(now, timeZone, onNews = false) {
   add('下週一 09:00', atLocal(now, timeZone, { y: t.y, m: t.m, d: t.d + toMonday, h: 9 }));
   if (onNews) out.push({ label: '有新動靜再說', until: null, on_news: true });
   return out;
+}
+
+// ---- 左欄清單：回報、每日整理、考題、可以上的課 ----
+
+// 後端給的日期字（台北時間「2026-12-09」）寫成「12/9」；格式不對照原字。
+export function dateLabel(date) {
+  const m = typeof date === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(date) : null;
+  return m ? `${Number(m[2])}/${Number(m[3])}` : String(date ?? '日期不明');
+}
+
+// 考題到哪一步：還沒答不寫；不認得的代號照寫代號（格式說明「代號」那條）。
+const QUIZ_STATE = { open: null, judging: '答了，在等 AI 判', retry: '沒全對，再答一次', done: '答完了' };
+export function quizStateText(state) {
+  return Object.hasOwn(QUIZ_STATE, state) ? QUIZ_STATE[state] : `狀態：${state}`;
+}
+
+// 答過的一次：「你答：…」後面接 AI 判的「→ 錯：…」；還沒判（剛送出）寫「→ 等 AI 判」。
+const VERDICT = { right: '對', wrong: '錯', partly: '對一半' };
+export function tryText(t) {
+  const v = t?.verdict;
+  const judged = v === null || v === undefined ? '等 AI 判' : Object.hasOwn(VERDICT, v) ? VERDICT[v] : `判：${v}`;
+  return `你答：${t?.answer ?? ''} → ${judged}${t?.note ? `：${t.note}` : ''}`;
+}
+
+// 每日整理一則的反應鈕：時機三選一（現在就想試、有空再看、沒用），另兩顆（有趣、早就知道了）各自開關；照示意圖的順序。
+export const REACTIONS = [['now', '現在就想試'], ['later', '有空再看'], ['fun', '有趣'], ['useless', '沒用'], ['known', '早就知道了']];
+const TIMING = { now: '現在就想試', later: '有空再看', useless: '沒用' };
+// 「你：有空再看、有趣」；一顆都沒按回 null。
+export function reactionText(item) {
+  const said = [Object.hasOwn(TIMING, item?.reaction) ? TIMING[item.reaction] : null, item?.fun === true ? '有趣' : null, item?.known === true ? '早就知道了' : null].filter(Boolean);
+  return said.length ? `你：${said.join('、')}` : null;
+}
+
+// 可以上的課一列：右邊一句、下面幾行。照 state 四種寫；不認得的寫代號。
+export function courseText(c) {
+  switch (c?.state) {
+    case 'ok': {
+      const n = Number.isInteger(c.total) ? `${c.done ?? 0}／${c.total}` : `${c.done ?? 0}`;
+      const next = c.next && Number.isInteger(c.next.no) ? `下一課 ${c.next.no}「${c.next.title ?? ''}」` : '都上完了';
+      return { right: `上完 ${n} 課`, lines: [next, Number.isInteger(c.due) && c.due > 0 ? `今天要複考 ${c.due} 題` : null].filter(Boolean) };
+    }
+    case 'incomplete':
+      return { right: '第一次還沒做完', lines: [Number.isInteger(c.missing) ? `還缺 ${c.missing} 項，貼上課指令接著做` : '貼上課指令接著做'] };
+    case 'error':
+      return { right: '進度讀不到', lines: [`原因：${c.why ?? '沒寫'}`] };
+    case 'none':
+      return { right: '還沒開課', lines: [] };
+    default:
+      return { right: `狀態：${c?.state}`, lines: [] };
+  }
 }

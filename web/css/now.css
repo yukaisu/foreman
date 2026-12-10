@@ -89,6 +89,8 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .ent .dot,.menu .dot{width:7px;height:7px;border-radius:50%;background:var(--wait)}
 .ent.cur{background:var(--raise);box-shadow:inset 0 0 0 1px var(--blue)}
 .ent.cur .n{color:var(--blue)}
+.ent[aria-current="true"]{background:var(--raise);box-shadow:inset 0 0 0 1px var(--blue)}   /* 右側面板打開的是這一類清單 */
+.ent[aria-current="true"] .n{color:var(--blue)}
 .side .res{padding:0 8px;white-space:normal}
 .ent[disabled]{color:var(--fg3);cursor:not-allowed;background:transparent}
 .ent.goal{grid-template-columns:16px minmax(0,1fr) 8px;align-items:start;cursor:default}
@@ -98,14 +100,17 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .ent.goal .n{grid-column:2;grid-row:2}
 .ent .st{display:none}
 .menu .dot{position:absolute;top:-3px;right:-3px;width:9px;height:9px;border:2px solid var(--panel)}
-/* 左欄收成窄條：只剩圖示與件數，黃點疊在右上 */
+/* 左欄收成窄條：只剩圖示與件數，黃點疊在右上（只管左欄本身；手機〔選單〕面板裡那份照原樣攤開） */
 .lay.open .side{gap:10px}
-.lay.open .sec>.n,.lay.open .ent .nm,.lay.open .side .res{display:none}
-.lay.open .ent{grid-template-columns:1fr;justify-items:center;row-gap:1px;padding:5px 2px;position:relative}
-.lay.open .ent .dot{position:absolute;top:4px;right:6px}
-.lay.open .ent:not(.goal):not(:has(.dot))>span:last-child{display:none}
-.lay.open .ent .lg{display:none}
-.lay.open .ent .st{display:inline}
+.lay.open .side .sec>.n,.lay.open .side .ent .nm,.lay.open .side .res{display:none}
+.lay.open .side .ent{grid-template-columns:1fr;justify-items:center;row-gap:1px;padding:5px 2px;position:relative}
+.lay.open .side .ent .dot{position:absolute;top:4px;right:6px}
+.lay.open .side .ent:not(.goal):not(:has(.dot))>span:last-child{display:none}
+.lay.open .side .ent .lg{display:none}
+.lay.open .side .ent .st{display:inline}
+/* 手機〔選單〕面板：整個左欄照桌機的樣子攤開 */
+.mside{display:flex;flex-direction:column;gap:10px}
+.mside .res{padding:0 8px;white-space:normal}
 
 /* ③ 摘要行 */
 .sumrow{background:var(--panel);border:1px solid var(--edge);border-radius:6px;padding:9px 12px;margin-bottom:8px}
@@ -228,6 +233,8 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .ph .tl{flex:1;min-width:0;font-size:14px;font-weight:700;overflow-wrap:anywhere}
 .ph .tl .up{color:var(--fg2);font-weight:400}
 .ph .back{display:none}
+.ph .tl button.up{background:transparent;border:0;padding:0;color:var(--fg2);font-weight:400;text-decoration:underline;text-decoration-color:var(--edge);text-underline-offset:3px}   /* 麵包屑點得回上一層 */
+.ph .tl button.up:hover{color:#fff;text-decoration-color:var(--fg2)}
 .ptabs{display:flex;flex-wrap:wrap;gap:2px;padding:6px 8px 0;border-bottom:1px solid var(--line)}
 .ptabs button{background:transparent;border:0;border-bottom:2px solid transparent;padding:4px 8px 6px;color:var(--fg2);white-space:nowrap}
 .ptabs button.on{color:#fff;font-weight:700;border-bottom-color:var(--blue)}
@@ -266,6 +273,13 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .mk.changed{color:var(--wait)}
 .mk.added{color:var(--done)}
 .mk.removed{color:var(--fg3);text-decoration:line-through}
+/* 左欄清單：段標（做完的週）、清單最上面那行結果字 */
+.lsec{color:var(--fg2);font-weight:700;padding:10px 0 0}
+.lsec:first-child,.lres:empty+.lsec{padding-top:2px}
+.lres{display:block;margin-bottom:6px;white-space:normal}
+.lres:empty{display:none}
+.lc .l2 .tx .n{margin-right:6px}
+.lc .was,.lc .got{grid-template-columns:64px minmax(0,1fr)}
 .pf{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-top:1px solid var(--line)}
 .pf textarea{width:100%;min-height:64px;resize:vertical;background:var(--bg);border:1px solid var(--edge);border-radius:6px;padding:7px 9px}
 
@@ -291,3 +305,5 @@ html{scrollbar-color:var(--edge) var(--bg)}
   .l2 .pg{flex-basis:100%}
   .was,.got{grid-template-columns:64px minmax(0,1fr)}
 }
+/* 考題的作答格：佔滿那列 */
+.lc .qa{width:100%;min-height:56px;resize:vertical;margin-top:6px}

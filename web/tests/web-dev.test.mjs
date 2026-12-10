@@ -170,6 +170,20 @@ test('假後端：面板找得到回 panel，找不到回 not_found；改版報�
   }
 });
 
+test('假後端：回報全文、某天的每日整理、過去的早會稿各回自己的欄；找不到、沒說要什麼回 not_found；好幾個照順序取第一個', async () => {
+  assert.equal(typeof (await call('/api/panel?report=31&f=normal')).json.report_panel.text, 'string');
+  const day = (await call('/api/panel?digest=2026-12-09&f=normal')).json.digest_panel;
+  assert.equal(day.date, '2026-12-09');
+  assert.ok(Array.isArray(day.items) && day.items.length > 0);
+  assert.ok(Array.isArray((await call('/api/panel?standup=30&f=normal')).json.standup.lines));
+  assert.equal((await call('/api/panel?standup=30&report=31&f=normal')).json.report_panel.text.length > 0, true, 'report 排在 standup 前面');
+  for (const path of ['/api/panel?report=999&f=normal', '/api/panel?digest=2020-01-01&f=normal', '/api/panel?standup=constructor&f=normal', '/api/panel?f=normal', '/api/panel?report=31&f=many']) {
+    const res = await call(path);
+    assert.equal(res.status, 404, path);
+    assert.equal(res.json.error, 'not_found', path);
+  }
+});
+
 test('假後端：讀檔只讀那件自己的，檔名帶 / 或 .. 一律找不到', async () => {
   const ok = await call(`/api/file?job=416&name=${encodeURIComponent('README.md')}&f=normal`);
   assert.equal(ok.json.kind, 'text');

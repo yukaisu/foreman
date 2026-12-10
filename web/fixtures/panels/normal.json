@@ -177,6 +177,22 @@
       "mockup": null,
       "outputs": null,
       "chat": null
+    },
+    "450": {
+      "summary": {"want":"取貨通知從 email 改成簡訊。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": null,
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": null
+    },
+    "451": {
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": null,
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": null
     }
   },
   "revisions": {
@@ -196,5 +212,19 @@
     "416/抽查結果.csv": {"format":3,"ok":true,"kind":"text","text":"照片,舊毛邊,新毛邊\nA001.jpg,14,6\nA002.jpg,9,4\nA003.jpg,22,11\n","cut":false},
     "416/前後對照.svg": {"format":3,"ok":true,"kind":"image","url":"fixtures/panels/img/compare.svg"},
     "405/載入時間.csv": {"format":3,"ok":true,"kind":"text","text":"頁面,改前秒數,改後秒數\n首頁,2.8,1.9\n書目頁,3.1,2.0\n","cut":false}
+  },
+  "reports": {
+    "31": {"text":"搜尋紀錄保留 30 天做完了。\n每天凌晨 3 點刪 30 天前的紀錄，刪了幾筆寫進日誌。\n測試：刪之前先數一次筆數，三天的假資料都對得上。"},
+    "32": {"text":"背景被拒 2 件：\n1. 書目頁的作者連結：推送時分支名帶了本機代號，被擋。\n2. 搜尋頁的庫存篩選：同上。\n兩條都已改用新的分支名重推。"},
+    "30": {"text":"門市取貨通知改成簡訊，已合併（PR #226）。\n到貨就發簡訊，三天沒取再發一次。"},
+    "29": {"text":"訂單匯出 CSV 暫停前做到「實作」：匯出按鈕與分批寫檔做好了，還沒寫測試。"}
+  },
+  "digests": {
+    "2026-12-09": {"date":"2026-12-09","days":["2026-12-09","2026-12-08"],"items":[{"id":901,"title":"瀏覽器可以直接畫出彈出卡的箭頭","source":"網頁","text":"新的 CSS 寫法讓提示框自己指向按鈕，不用再算位置。","url":"https://example.com/anchor","reaction":null,"fun":false,"known":false,"taken":null,"buttons":{"B49":{"can":true},"B54":{"can":true}}},{"id":902,"title":"小模型看圖找小字的新做法","source":"論文","text":"先放大可能有字的區域再讀，小字準確率高很多。","url":null,"reaction":"later","fun":true,"known":false,"taken":null,"buttons":{"B49":{"can":true},"B54":{"can":true}}},{"id":903,"title":"終端機裡直接預覽圖片","source":"工具","text":"新版終端機支援在指令輸出裡顯示圖。","url":null,"reaction":"useless","fun":false,"known":true,"taken":{"id":440,"title":"會員登入改用信箱連結"},"buttons":{"B49":{"can":true}}}]},
+    "2026-12-08": {"date":"2026-12-08","days":["2026-12-09","2026-12-08"],"items":[{"id":895,"title":"資料庫備份改成每小時增量","source":"資料庫","text":"只備份改過的部分，一小時一次也不佔空間。","url":null,"reaction":null,"fun":false,"known":false,"taken":null,"buttons":{"B49":{"can":true},"B54":{"can":true}}},{"id":896,"title":"手機鍵盤遮住輸入框的修法","source":"網頁","text":"用新的視窗高度單位，鍵盤跳出來時版面自己縮。","url":null,"reaction":null,"fun":false,"known":false,"taken":null,"buttons":{"B49":{"can":true},"B54":{"can":true}}}]}
+  },
+  "standups": {
+    "30": {"id":30,"at":1796688000000,"lines":[{"n":1,"stream":"找書","part":"done","job":405,"text":"書目頁圖片延遲載入做完，PR #231 已合併。","dropped":false},{"n":2,"stream":"找書","part":"doing","job":418,"text":"書目頁的作者連結：正在補作者頁的測試，剩兩個案例。","dropped":false},{"n":3,"stream":"找書","part":"doing","job":422,"text":"搜尋頁的庫存篩選：等搜尋結果加上庫存做完才接著做。","dropped":false},{"n":4,"stream":"找書","part":"you","job":412,"text":"搜尋結果加上庫存：計畫寫好了，等你核准。","dropped":false},{"n":5,"stream":"找書","part":"you","job":413,"text":"價格比對要不要含運費：等你選一個。","dropped":true},{"n":6,"stream":"商品辨識","part":"you","job":416,"text":"商品照去背換新模型：改好了，檢查都過，等你合併。","dropped":false},{"n":7,"stream":"商品辨識","part":"you","job":419,"text":"雲端金鑰要你親手設定，AI 碰不到。","dropped":false}]},
+    "29": {"id":29,"at":1796601600000,"lines":[{"n":1,"stream":"找書","part":"done","job":405,"text":"書目頁圖片延遲載入做完，PR #231 已合併。","dropped":false},{"n":2,"stream":"找書","part":"doing","job":418,"text":"書目頁的作者連結：正在補作者頁的測試，剩兩個案例。","dropped":false},{"n":3,"stream":"找書","part":"doing","job":422,"text":"搜尋頁的庫存篩選：等搜尋結果加上庫存做完才接著做。","dropped":false},{"n":4,"stream":"找書","part":"you","job":412,"text":"搜尋結果加上庫存：計畫寫好了，等你核准。","dropped":false},{"n":5,"stream":"找書","part":"you","job":413,"text":"價格比對要不要含運費：等你選一個。","dropped":true},{"n":6,"stream":"商品辨識","part":"you","job":416,"text":"商品照去背換新模型：改好了，檢查都過，等你合併。","dropped":false}]}
   }
 }

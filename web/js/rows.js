@@ -451,13 +451,14 @@ function mergeTargets(job, ctx) {
 }
 
 // 新工作那排：兩格標籤、〔本週做〕〔以後〕〔併進…〕下拉〔放棄〕（寫原因，不按兩下）。
-export function newJobActs(job, ctx, rs) {
+// opts.onOk(action)：成功後再做的事（左欄清單拿來寫「移到哪」），〔併進…〕先照舊記下剛併掉的那件。
+export function newJobActs(job, ctx, rs, opts = {}) {
   const kKey = `know:${job.id}`;
   const dKey = `depth:${job.id}`;
   const intoKey = `into:${job.id}`;
   const tags = () => ({ know: draft(kKey) || KNOW_DEFAULT, depth: draft(dKey) || DEPTH_DEFAULT });
   const keys = [kKey, dKey, intoKey];
-  const b31 = (label, action, extra = {}) => button(ctx, rs, job, 'B31', label, { cls: label === '本週做' ? '' : 'line', action, key: action, input: tags, draftKeys: keys, ...extra });
+  const b31 = (label, action, extra = {}) => button(ctx, rs, job, 'B31', label, { cls: label === '本週做' ? '' : 'line', action, key: action, input: tags, draftKeys: keys, onOk: () => opts.onOk?.(action), attrs: { 'data-item': String(job.id) }, ...extra });
   const go = b31('本週做', 'place_this_week');
   const later = b31('以後', 'place_later');
   const drop = b31('放棄', 'place_drop', { variant: '放棄', reason: true });
@@ -465,12 +466,14 @@ export function newJobActs(job, ctx, rs) {
   let into = null;
   if (any) {
     // 沒成功就把下拉退回「併進…」，同一件才能再選一次。
-    const me = { code: 'B31', action: 'job_merge_into', key: 'job_merge_into', job, check: job.buttons?.B31?.check ?? null, draftKeys: keys, onOk: () => ctx.markMerged?.(job.id), onBad: () => setDraft(intoKey, '') };
+    const me = { code: 'B31', action: 'job_merge_into', key: 'job_merge_into', job, check: job.buttons?.B31?.check ?? null, draftKeys: keys, onOk: () => { ctx.markMerged?.(job.id); opts.onOk?.('job_merge_into'); }, onBad: () => setDraft(intoKey, '') };
     into = draftSelect(intoKey, '併進哪一件', mergeTargets(job, ctx), {
       first: '併進…', disabled: any.disabled,
       onPick: (v) => v && press({ ...me, input: () => ({ into: Number(v), ...tags() }) }),
     });
     into.dataset.button = 'B31';
+    // data-item：清單裡有好幾件新工作時，重畫後焦點找回同一件的鈕（面板只認 data-button 會跳到第一件）。
+    into.dataset.item = String(job.id);
   }
   return [
     h('span', { class: 'n' }, '你現在懂多少'), draftSelect(kKey, '你現在懂多少', KNOW.map((v) => [v, v]), { def: KNOW_DEFAULT, disabled: any?.disabled }),

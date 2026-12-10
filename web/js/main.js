@@ -1,12 +1,13 @@
 // 新首頁的進入點：讀資料、畫頁頂、左欄、本週總表，把送按鈕、重畫、重抓整包交給 act.js 與面板。
 import { act, load, nowMs, webVersionChanged } from './source.js';
 import { bindTop, renderBroken, renderTop } from './topbar.js';
-import { renderSide, setPlanEntry } from './side.js';
+import { openMenu, renderSide, setPlanEntry } from './side.js';
 import { refreshTable, renderTable, markMerged } from './table.js';
 import { setupAct } from './act.js';
 import { redrawPanel, setupPanel } from './panel.js';
 import { setupViews } from './views.js';
 import { openPicker, setupPicker } from './picker.js';
+import { setupLists } from './lists.js';
 
 // 日期與「幾分鐘前」一律用台北時間算，不跟著瀏覽器的時區跑。
 const TIME_ZONE = 'Asia/Taipei';
@@ -61,9 +62,15 @@ export function redraw() {
 }
 
 setupAct({ send: act, redraw, reload, now: nowMs, getView: () => view });
-setupPanel(() => refreshTable(view));
+// 面板開關：總表選中那列的框、左欄打開的那類加框都跟著變。
+setupPanel(() => {
+  if (!view.snapshot) return;
+  renderSide(view, TIME_ZONE);
+  refreshTable(view);
+});
 setupViews({ getView: () => view, tz: TIME_ZONE, markMerged, reload });
-bindTop(() => view);
+setupLists({ getView: () => view, tz: TIME_ZONE, markMerged, reload, redraw, openMenu: () => openMenu(view) });
+bindTop(() => view, { onMenu: () => openMenu(view) });
 try {
   await reload();
   renderTop(view, TIME_ZONE);

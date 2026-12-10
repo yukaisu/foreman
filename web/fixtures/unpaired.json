@@ -28,8 +28,25 @@
         {"n": 3, "stream": "找書", "part": "you", "job": 421, "text": "首頁載入時間量一次：拉進本週了，等你按〔開始〕。", "dropped": false}
       ]
     },
-    "notes": [],
-    "checks": [],
+    "notes": [
+      {"id": 21, "source": "mine", "text": "配對碼要能在手機上輸入", "at": 1796778000000, "stream": null, "guess": null, "buttons": {"B48": {"can": true}}}
+    ],
+    "checks": [
+      {"id": 21, "kind": "suggestion", "title": "沒配對時按鈕寫清楚原因", "text": "上週有兩次按了沒反應，原因寫在旁邊比較好找。", "since": 1796695200000, "until": null, "actions": [], "buttons": {"B27": {"can": true}, "B54": {"can": true}}}
+    ],
+    "reports": [
+      {"id": 21, "job": null, "stream": null, "title": "背景被拒 1 件", "gist": "一條背景工作推送時被擋，已改走別的分支名。", "at": 1796774400000, "seen": false, "buttons": {"B27": {"can": true, "check": {"report": 21}}}}
+    ],
+    "digest": {"date": "2026-12-09", "count": 1, "seen": false},
+    "quizzes": [
+      {"id": 21, "job": {"id": 412, "title": "搜尋結果加上庫存"}, "question": "這件為什麼要先配對才能按？", "at": 1796774400000, "state": "open", "tries": [], "hint": null, "answer": null, "buttons": {"B28": {"can": true, "check": {"quiz": 21}}}}
+    ],
+    "courses": [
+      {"id": 1, "name": "foreman", "state": "error", "done": null, "total": null, "next": null, "due": null, "missing": null, "why": "進度檔讀不到：格式不對", "cmd": "/learn-repo foreman", "notes": "~/workspace/learn/foreman/", "notes_exists": true}
+    ],
+    "standups_past": [
+      {"id": 21, "date": "2026-12-08", "count": 1}
+    ],
     "jobs": [
       {
         "id": 412, "version": 7, "changed_at": 1796770800000,

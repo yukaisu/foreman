@@ -12,8 +12,9 @@
 //
 //   node scripts/web-check.mjs                     全部情境，截圖寫到 target/web-shots/
 //   node scripts/web-check.mjs --out <資料夾>       截圖改寫到別處
-//   node scripts/web-check.mjs --mockups <資料夾>   另把資料夾裡 approve、chat、trouble、gaps-panels、gaps-home 五組示意圖
-//                                                   （檔名含「組名-寬度」的 png）各跟實作截圖左右並排，寫到 --out 的資料夾「並排-<組>-<寬>.png」
+//   node scripts/web-check.mjs --mockups <資料夾>   另把資料夾裡的示意圖各跟實作截圖左右並排，寫到 --out 的資料夾「並排-<組>-<寬>.png」：
+//                                                   面板那組（approve、chat、trouble、gaps-panels、gaps-home、planning、review，檔名含「組名-寬度」）、
+//                                                   左欄清單那組（檔名結尾「-<清單名>-<寬度>.png」，見 LIST_MOCKUPS）；資料夾裡有哪組的圖就比哪組
 //   node scripts/web-check.mjs --url <網址或檔案>   只查那一頁的字級與對比（拿示意圖原稿校算法用）
 //   node scripts/web-check.mjs --self-test         開 web/tests/pages/bad-contrast.html，四類壞示範都要報得出來
 //
@@ -277,9 +278,9 @@ function expectedBoard(fx) {
   return {
     kindOf, waitingRows: waiting.size + s.revisions.length,
     should, revs: s.revisions.length, title: tab ? `${tab} 件等你 · now` : 'now', count: `${count} 件`, places,
-    // 〔選單〕黃點：五個去處、記下的事、檢討與試行有新的，或今天該做週規劃、週回顧。
+    // 〔選單〕黃點：五個去處、記下的事、檢討與試行、回報、每日整理、考題有新的，或今天該做週規劃、週回顧。
     menuDot: FIVE.some((p) => places[p].dot) || s.notes.some((n) => n.at > (s.last_seen_all_at ?? -Infinity))
-      || s.checks.some((c) => c.since > (s.last_seen_all_at ?? -Infinity)) || ['plan', 'review'].includes(s.week?.nudge),
+      || s.checks.some((c) => c.since > (s.last_seen_all_at ?? -Infinity)) || Object.values(expectedListDots(s)).some(Boolean) || ['plan', 'review'].includes(s.week?.nudge),
     mode: s.mode,
     // 回顧中預設攤開的做完組：收在本週指揮線攤開處的子工作不算（要按〔攤開子線〕）。
     finished: s.jobs.filter((j) => j.place === 'this_week' && j.state === 'finished' && !(j.parent && s.jobs.some((p) => p.id === j.parent.id && p.place === 'this_week'))).map((j) => j.id),
@@ -304,7 +305,7 @@ async function countBoard(page, want, label) {
 
 // 剛打開時：分頁標題、總表件數、左欄件數與黃點、〔選單〕黃點、等你組順序、模式標示。
 // 各項比了幾筆，印在結尾那行：數字是 0 就代表那項檢查空轉。
-const seen = { week: 0, pick: 0, youRows: 0, jobs: 0, buttons: 0, panels: 0, panelButtons: 0, panelCats: new Set(), replies: 0, replyKinds: new Set(), typing: 0 };
+const seen = { lists: 0, listJumps: 0, listPresses: 0, menu: 0, week: 0, pick: 0, youRows: 0, jobs: 0, buttons: 0, panels: 0, panelButtons: 0, panelCats: new Set(), replies: 0, replyKinds: new Set(), typing: 0 };
 
 async function checkFresh(page, want, width, order) {
   const got = await page.evaluate(() => ({
@@ -619,6 +620,375 @@ async function checkPanelMiss(browser, url, fx, width) {
   return { bad, consoleErrors };
 }
 
+// ---- 左欄清單：從假資料原文自己算，不 import 畫面的 lists.js ----
+
+// 左欄各類的名字（面板標題第一段）；寫死一份，對回畫面靠下面逐項比。
+const LIST_NAME = { undecided: '還沒決定', later: '以後', paused: '暫停', done: '做完', dropped: '放棄', notes: '記下的事', reports: '回報', digest: '每日整理', quiz: '考題', course: '可以上的課', checks: '檢討與試行' };
+
+// 每類該怎麼比：{key: {n: 左欄件數, ids: 第一頁該列的編號（null＝面板內容拿不到，只比左欄與原文）, tab: 第一頁分頁的字或 null,
+// jump: 點進第一列的按鈕與標題}}。整包沒有那一欄的類不列。
+function expectedLists(fx, panels) {
+  const s = fx.snapshot;
+  const out = {};
+  const ids = (arr) => arr.map((x) => String(x.id));
+  if (Array.isArray(s.jobs)) {
+    for (const p of FIVE) {
+      const list = s.jobs.filter((j) => j.place === p);
+      out[p] = { n: list.length, ids: ids(list), tab: null, jump: (id) => ({ sel: 'button[data-button="B10"]', title: s.jobs.find((j) => String(j.id) === id)?.title, must: !!s.jobs.find((j) => String(j.id) === id)?.buttons?.B10 }) };
+    }
+  }
+  if ('notes' in s) out.notes = { n: s.notes.length, ids: ids(s.notes), tab: null, jump: null };
+  if ('checks' in s) out.checks = { n: s.checks.length, ids: ids(s.checks), tab: null, jump: null };
+  if ('reports' in s) {
+    const list = s.reports.filter((r) => r.seen !== true);
+    out.reports = { n: list.length, ids: ids(list), tab: `還沒看 ${list.length}`, jump: (id) => ({ sel: `[data-item="${id}-full"]`, title: s.reports.find((r) => String(r.id) === id)?.title, must: true }) };
+  }
+  if ('quizzes' in s) {
+    const list = s.quizzes.filter((q) => q.state !== 'done');
+    out.quiz = { n: list.length, ids: ids(list), tab: `還沒答 ${list.length}`, jump: null };
+  }
+  if ('courses' in s) out.course = { n: s.courses.length, ids: ids(s.courses), tab: null, jump: null };
+  if ('digest' in s) {
+    const d = s.digest;
+    // 每日整理內文點開才抓：連不上、沒有面板假資料（件數很多那份）時清單拿不到，只比左欄與原文。
+    const day = d && fx.transport === 'up' ? panels?.digests?.[d.date] : undefined;
+    out.digest = { n: d ? d.count : 0, ids: !d ? [] : day ? ids(day.items) : null, tab: null, jump: null };
+  }
+  return out;
+}
+
+// 左欄回報、每日整理、考題三項的黃點（照原文算）：回報、考題有還沒看（答）的而且比上次〔全部看過〕新；每日整理那天還沒看。
+function expectedListDots(s) {
+  const seen = s.last_seen_all_at ?? -Infinity;
+  return {
+    reports: Array.isArray(s.reports) && s.reports.some((r) => r.seen !== true && r.at > seen),
+    quiz: Array.isArray(s.quizzes) && s.quizzes.some((q) => q.state !== 'done' && q.at > seen),
+    digest: s.digest?.seen === false,
+  };
+}
+
+// 面板內容是點開才抓的（每日整理）：等到列出來、寫「沒有」或「拿不到」。
+const listSettled = (page) => page.waitForFunction(() => {
+  const p = document.getElementById('panel');
+  return p && !p.hidden && !p.textContent.includes('讀取中…');
+}, null, { timeout: 3000 }).then(() => true, () => false);
+
+// 寬 1000 逐項點左欄：左欄件數＝面板第一頁的列數＝從原文算的數；每件恰好一次；黃點照原文；
+// 點第一列（工作的〔看摘要〕、回報的〔看全文〕）標題是「那類 › 那件」，點那類回到同一份清單、同一個分頁，再點進去〔關閉〕焦點回左欄。
+// 每類量一次字級與對比、截一張圖。
+async function checkLists(browser, url, fx, panels, name, out) {
+  // 點進一件會向後端要面板：沒有面板假資料的情境（件數很多、規劃好了）要不到，瀏覽器自己印的載入失敗不算錯。
+  const { page, consoleErrors } = await openPage(browser, WIDTHS[0], url, { expectNet: true });
+  const bad = [];
+  const measures = [];
+  let slowest = 0;
+  try {
+    if (!(await waitReady(page))) return { bad: ['頁面沒畫完（body 沒有 data-ready）'], measures, consoleErrors, slowest };
+    const dots = expectedListDots(fx.snapshot);
+    const gotDots = await page.evaluate(() => Object.fromEntries(['reports', 'quiz', 'digest'].map((k) => [k, !!document.querySelector(`#side [data-entry="${k}"] .dot`)])));
+    for (const [k, v] of Object.entries(dots)) if (gotDots[k] !== v) bad.push(`左欄「${LIST_NAME[k]}」黃點${gotDots[k] ? '有' : '沒有'}，該${v ? '有' : '沒有'}`);
+    const want = expectedLists(fx, panels);
+    for (const [key, w] of Object.entries(want)) {
+      const label = LIST_NAME[key];
+      // 從按下到面板畫好的時間（畫面是同步畫的，量 click() 前後）。
+      const ms = await page.evaluate((k) => {
+        const el = document.querySelector(`#side [data-entry="${k}"]`);
+        if (!el) return null;
+        const t = performance.now();
+        el.click();
+        return performance.now() - t;
+      }, key);
+      if (ms === null) {
+        bad.push(`左欄沒有「${label}」`);
+        continue;
+      }
+      slowest = Math.max(slowest, ms);
+      if (!(await listSettled(page))) bad.push(`「${label}」面板一直在讀取中`);
+      const got = await page.evaluate((k) => ({
+        panel: document.getElementById('panel').dataset.panel ?? null,
+        title: document.getElementById('panel-title')?.textContent ?? null,
+        side: document.querySelector(`#side [data-entry="${k}"] .n`)?.textContent ?? null,
+        current: document.querySelector(`#side [data-entry="${k}"]`)?.getAttribute('aria-current') ?? null,
+        rows: [...document.querySelectorAll(`#panel [data-row^="${k}:"]`)].map((e) => e.dataset.row.slice(k.length + 1)),
+        tab: document.querySelector('#panel [role="tab"][aria-selected="true"]')?.dataset.tab ?? null,
+        tabText: document.querySelector('#panel [role="tab"][aria-selected="true"]')?.textContent ?? null,
+      }), key);
+      seen.lists++;
+      if (got.panel !== `list:${key}`) bad.push(`點「${label}」面板是 ${got.panel}，該是 list:${key}`);
+      if (got.title !== label) bad.push(`「${label}」面板標題是「${got.title}」`);
+      if (got.current !== 'true') bad.push(`「${label}」打開時左欄那一項沒標成選中`);
+      if (got.side !== String(w.n)) bad.push(`「${label}」左欄寫 ${got.side}，假資料原文算是 ${w.n} 件`);
+      if (w.tab !== null && got.tabText !== w.tab) bad.push(`「${label}」第一個分頁寫「${got.tabText}」，該是「${w.tab}」`);
+      if (w.ids !== null) {
+        if (got.rows.length !== w.ids.length) bad.push(`「${label}」面板 ${got.rows.length} 列，假資料原文算是 ${w.ids.length} 件`);
+        const times = new Map();
+        for (const id of got.rows) times.set(id, (times.get(id) ?? 0) + 1);
+        for (const id of w.ids) if (times.get(id) !== 1) bad.push(`「${label}」#${id} 出現 ${times.get(id) ?? 0} 次，該是 1 次`);
+        for (const id of times.keys()) if (!w.ids.includes(id)) bad.push(`「${label}」不該有 #${id}`);
+      }
+      measures.push({ cat: `清單 ${label}`, ...(await measure(page)) });
+      await page.screenshot({ path: join(out, `${name}-${WIDTHS[0]}-list-${key}.png`), fullPage: false });
+      // 點進第一列再點回來。那件有那顆鈕（工作列了 B10、回報一律有〔看全文〕）卻找不到，算錯，不靜默跳過。
+      const first = got.rows[0];
+      if (first === undefined || !w.jump) continue;
+      const j = w.jump(first);
+      const sel = `#panel [data-row="${key}:${first}"] ${j.sel}`;
+      if (!(await page.$(sel))) {
+        if (j.must) bad.push(`「${label}」#${first} 該有點進去的鈕，清單那列找不到`);
+        continue;
+      }
+      seen.listJumps++;
+      await page.click(sel);
+      const inner = await page.evaluate((k) => ({
+        title: document.getElementById('panel-title')?.textContent ?? '',
+        crumb: document.querySelector('#panel-title [data-crumb]')?.textContent ?? null,
+        current: document.querySelector(`#side [data-entry="${k}"]`)?.getAttribute('aria-current') ?? null,
+      }), key);
+      if (inner.crumb !== label || inner.title !== `${label} › ${j.title}`) bad.push(`「${label}」點進 #${first} 標題是「${inner.title}」，該是「${label} › ${j.title}」（「${label}」點得回去）`);
+      if (inner.current !== 'true') bad.push(`「${label}」點進 #${first} 後左欄那一項沒標成選中`);
+      if (inner.crumb === label) {
+        await page.click('#panel-title [data-crumb]');
+        const back = await page.evaluate(() => ({
+          panel: document.getElementById('panel').dataset.panel ?? null,
+          tab: document.querySelector('#panel [role="tab"][aria-selected="true"]')?.dataset.tab ?? null,
+          top: document.querySelector('#panel .pb')?.scrollTop ?? null,
+        }));
+        if (back.panel !== `list:${key}` || back.tab !== got.tab || back.top !== 0) bad.push(`「${label}」點回清單後是 ${back.panel}、分頁 ${back.tab}、捲在 ${back.top}，該是 list:${key}、分頁 ${got.tab}、捲在頂`);
+        // 再點進去一次按〔關閉〕：焦點還給左欄那一項（鍵盤使用者不掉到頁首）。
+        await page.click(sel);
+        await page.click('#panel .ph .close');
+        const focus = await page.evaluate(() => document.activeElement?.dataset?.entry ?? document.activeElement?.tagName ?? null);
+        if (focus !== key) bad.push(`「${label}」從清單點進一件再〔關閉〕，焦點在 ${focus}，該回左欄「${label}」`);
+      }
+    }
+    // 回報第三頁「每天的早會稿」：每份恰好一列，點第一份〔看全文〕標題「回報 › 12/8 的早會稿」、句數對得上，點「回報」回到第三頁。
+    const past = fx.snapshot.standups_past;
+    if (Array.isArray(past) && past.length && fx.transport === 'up' && panels) {
+      await page.click('#side [data-entry="reports"]');
+      await page.click('#panel [data-tab="past"]');
+      const rows = await page.evaluate(() => [...document.querySelectorAll('#panel [data-row^="standup:"]')].map((e) => e.dataset.row.slice(8)));
+      if (rows.join() !== past.map((p) => String(p.id)).join()) bad.push(`「每天的早會稿」列的是 ${rows.join('、')}，該是 ${past.map((p) => p.id).join('、')}`);
+      const p = past[0];
+      await page.click(`#panel [data-item="${p.id}-standup"]`);
+      await panelLoaded(page, `standup:${p.id}`);
+      const got = await page.evaluate(() => ({ title: document.getElementById('panel-title')?.textContent ?? '', lines: [...document.querySelectorAll('#panel .sup .tx')].length }));
+      const md = p.date.slice(5).split('-').map(Number).join('/');
+      const lines = panels.standups[String(p.id)].lines.filter((l) => !l.dropped).length;
+      if (got.title !== `回報 › ${md} 的早會稿` || got.lines !== lines) bad.push(`早會稿 ${p.id} 是「${got.title}」${got.lines} 句，該是「回報 › ${md} 的早會稿」${lines} 句`);
+      await page.click('#panel-title [data-crumb]');
+      if ((await page.evaluate(() => document.querySelector('#panel [role="tab"][aria-selected="true"]')?.dataset.tab)) !== 'past') bad.push('早會稿點「回報」沒回到「每天的早會稿」那頁');
+      seen.listJumps++;
+    }
+  } finally {
+    await page.close();
+  }
+  return { bad, measures, consoleErrors, slowest };
+}
+
+// 寬 500：〔選單〕打開佔滿全寬、每一類與件數都在；點一項換成那類清單，標題「選單 › 那類」，點「選單」回去。
+// 每類清單在寬 500 也量一次字級與對比、截一張圖。
+async function checkMenu(browser, url, fx, panels, name, out) {
+  const { page, consoleErrors } = await openPage(browser, WIDTHS[1], url, { expectNet: true });
+  const bad = [];
+  const measures = [];
+  try {
+    if (!(await waitReady(page))) return { bad: ['頁面沒畫完（body 沒有 data-ready）'], measures, consoleErrors };
+    await page.click('#menu');
+    const shown = await page.evaluate(() => {
+      const p = document.getElementById('panel');
+      return {
+        panel: p.dataset.panel ?? null, width: p.getBoundingClientRect().width, title: document.getElementById('panel-title')?.textContent ?? null,
+        n: Object.fromEntries([...p.querySelectorAll('[data-entry]')].map((e) => [e.dataset.entry, e.querySelector('.n')?.textContent ?? null])),
+      };
+    });
+    if (shown.panel !== 'menu' || shown.title !== '選單') bad.push(`〔選單〕打開是 ${shown.panel}「${shown.title}」，該是 menu「選單」`);
+    if (shown.width < WIDTHS[1] - 40) bad.push(`〔選單〕面板寬 ${Math.round(shown.width)}，該佔滿全寬`);
+    measures.push({ cat: '選單', ...(await measure(page)) });
+    await page.screenshot({ path: join(out, `${name}-${WIDTHS[1]}-menu.png`), fullPage: true });
+    for (const [key, w] of Object.entries(expectedLists(fx, panels))) {
+      const label = LIST_NAME[key];
+      seen.menu++;
+      if (shown.n[key] !== String(w.n)) bad.push(`〔選單〕裡「${label}」寫 ${shown.n[key]}，假資料原文算是 ${w.n} 件`);
+      if (!(await page.$(`#panel [data-entry="${key}"]`))) continue;
+      await page.click(`#panel [data-entry="${key}"]`);
+      await listSettled(page);
+      const got = await page.evaluate(() => ({ panel: document.getElementById('panel').dataset.panel ?? null, title: document.getElementById('panel-title')?.textContent ?? '' }));
+      if (got.panel !== `list:${key}` || got.title !== `選單 › ${label}`) bad.push(`〔選單〕點「${label}」是 ${got.panel}「${got.title}」，該是 list:${key}「選單 › ${label}」`);
+      measures.push({ cat: `清單 ${label}（寬 ${WIDTHS[1]}）`, ...(await measure(page)) });
+      await page.screenshot({ path: join(out, `${name}-${WIDTHS[1]}-list-${key}.png`), fullPage: true });
+      if (!(await page.$('#panel-title [data-crumb]'))) {
+        bad.push(`「選單 › ${label}」的「選單」點不了`);
+        await page.click('#menu');
+        continue;
+      }
+      await page.click('#panel-title [data-crumb]');
+      if ((await page.evaluate(() => document.getElementById('panel').dataset.panel)) !== 'menu') bad.push(`「選單 › ${label}」點「選單」沒回到選單`);
+    }
+  } finally {
+    await page.close();
+  }
+  return { bad, measures, consoleErrors };
+}
+
+// normal 寬 1000：清單上會改東西的按鈕照假資料回應。離開清單的結果字寫在清單最上面、焦點移過去，左欄件數跟著變；
+// 留在清單的（考題答了、每日整理反應）結果字寫在那一列；沒成功（假資料寫好的做不了）那列寫「沒成功」。
+async function checkListPresses(browser, url) {
+  const { page, consoleErrors, presses } = await openPage(browser, WIDTHS[0], url);
+  const bad = [];
+  const sideN = (k) => page.evaluate((x) => document.querySelector(`#side [data-entry="${x}"] .n`)?.textContent ?? null, k);
+  const resOf = () => page.evaluate(() => ({ text: document.getElementById('list-res')?.textContent ?? '', focus: document.activeElement?.id ?? null }));
+  try {
+    if (!(await waitReady(page))) return { bad: ['頁面沒畫完'], consoleErrors };
+    const step = async (title, fn) => {
+      const before = presses.n;
+      try {
+        await fn();
+      } catch (e) {
+        bad.push(`${title}：${String(e?.message ?? e).split('\n')[0]}`);
+      }
+      if (presses.n !== before + 1) bad.push(`${title}：假後端收到 ${presses.n - before} 次送出，該是 1 次`);
+      seen.listPresses++;
+    };
+    await step('以後 #442 按〔→ 本週〕', async () => {
+      await page.click('#side [data-entry="later"]');
+      await page.click('#panel [data-row="later:442"] button[data-button="B39"]');
+      await page.waitForSelector('#list-res[data-result="ok"]', { timeout: 3000 });
+      const r = await resOf();
+      if (r.text !== '完成：「影像辨識換 GPU 版」移到本週') bad.push(`以後 #442 按〔→ 本週〕清單最上面寫「${r.text}」`);
+      if (r.focus !== 'list-res') bad.push(`以後 #442 按〔→ 本週〕後焦點在 ${r.focus}，該在清單最上面那行`);
+      if ((await sideN('later')) !== '0' || (await page.$('#panel [data-row="later:442"]'))) bad.push('以後 #442 按〔→ 本週〕後還在以後清單或左欄件數沒變 0');
+    });
+    await step('回報 31 按〔看完了〕', async () => {
+      await page.click('#side [data-entry="reports"]');
+      await page.click('#panel [data-row="reports:31"] [data-item="31-seen"]');
+      await page.waitForSelector('#list-res[data-result="ok"]', { timeout: 3000 });
+      await page.waitForFunction(() => !document.querySelector('#panel [data-row="reports:31"]'), null, { timeout: 3000 });
+      if ((await sideN('reports')) !== '1') bad.push(`回報 31 看完後左欄寫 ${await sideN('reports')}，該是 1`);
+      await page.click('#panel [data-tab="seen"]');
+      if (!(await page.$('#panel [data-row="reports:31"]'))) bad.push('回報 31 看完後「看過的」那頁沒有它');
+    });
+    await step('回報 32（系統通知）開全文按〔看完了〕', async () => {
+      await page.click('#panel [data-tab="new"]');
+      await page.click('#panel [data-row="reports:32"] [data-item="32-full"]');
+      await page.click('#panel .pf [data-item="32-seen"]');
+      await page.waitForSelector('#panel .pf .res.ok', { timeout: 3000 });
+      const f = await page.evaluate(() => document.activeElement?.id ?? document.activeElement?.tagName);
+      if (f !== 'panel-title') bad.push(`回報 32 全文按〔看完了〕後焦點在 ${f}，該在面板標題（那顆不見了）`);
+    });
+    await step('考題 31 打字送出', async () => {
+      await page.click('#side [data-entry="quiz"]');
+      await page.fill('#panel [data-row="quiz:31"] textarea', '查詢時刪會拖慢查詢，凌晨沒人用');
+      await page.click('#panel [data-row="quiz:31"] [data-item="31-quiz_answer"]');
+      await page.waitForSelector('#panel [data-row="quiz:31"] .res.ok', { timeout: 3000 });
+      const t = await page.textContent('#panel [data-row="quiz:31"]');
+      if (!t.includes('答了，在等 AI 判') || !t.includes('你答：查詢時刪會拖慢查詢')) bad.push(`考題 31 送出後那列沒寫在等 AI 判與你答的：${t}`);
+    });
+    await step('每日整理 901 按〔現在就想試〕', async () => {
+      await page.click('#side [data-entry="digest"]');
+      await page.waitForSelector('#panel [data-row="digest:901"]', { timeout: 3000 });
+      await page.click('#panel [data-item="901-now"]');
+      await page.waitForSelector('#panel [data-item="901-now"][aria-pressed="true"]', { timeout: 3000 });
+    });
+    await step('每日整理 902 按〔變成工作〕（假資料寫好做不了）', async () => {
+      await page.click('#panel [data-item="902-job"]');
+      await page.waitForSelector('#panel [data-row="digest:902"] .res.bad', { timeout: 3000 });
+      const t = await page.textContent('#panel [data-row="digest:902"] .res.bad');
+      if (!t.startsWith('沒成功')) bad.push(`每日整理 902 沒成功那列寫「${t}」`);
+    });
+    // 每日整理關掉再從左欄打開：重抓最新那天一次（後端可能又補了幾則），抓回來前上次的列照樣在。
+    {
+      let asked = 0;
+      const count = (r) => r.url().includes('api/panel?digest=') && asked++;
+      page.on('request', count);
+      await page.click('#panel .ph .close');
+      await page.click('#side [data-entry="digest"]');
+      const kept = await page.$('#panel [data-row="digest:901"]');
+      await page.waitForFunction(() => !document.getElementById('panel').textContent.includes('讀取中…'), null, { timeout: 3000 }).catch(() => {});
+      await page.waitForTimeout(400);
+      page.off('request', count);
+      if (asked !== 1 || !kept) bad.push(`每日整理關掉再打開：向後端要了 ${asked} 次（該 1 次），重抓中上次的列${kept ? '在' : '不見了'}`);
+      seen.listPresses++;
+    }
+    await step('試行 #62 按〔再記錄〕（還留在清單）', async () => {
+      await page.click('#side [data-entry="checks"]');
+      await page.click('#panel [data-row="checks:62"] button[data-button="B47"]:has-text("再記錄")');
+      await page.waitForSelector('#panel [data-row="checks:62"] .res.ok', { timeout: 3000 });
+      const r = await resOf();
+      if (r.text !== '') bad.push(`試行 #62 按〔再記錄〕後還在清單，最上面卻寫「${r.text}」`);
+    });
+    // 假後端不會讓記下的事消失：這一步讓重抓的整包少掉 #51，看那則離開清單時結果字寫在最上面、焦點移過去。
+    await step('記下的事 #51 按〔刪掉〕、那則離開清單', async () => {
+      await page.route('**/fixtures/normal.json', async (route) => {
+        const res = await route.fetch();
+        const fx = await res.json();
+        fx.snapshot.notes = fx.snapshot.notes.filter((x) => x.id !== 51);
+        await route.fulfill({ response: res, json: fx });
+      });
+      await page.click('#side [data-entry="notes"]');
+      await page.click('#panel [data-item="51-note_delete"]');
+      await page.waitForSelector('#list-res[data-result="ok"]', { timeout: 3000 });
+      const r = await resOf();
+      if (r.text !== '完成：「書目頁的出版社也要能點」刪掉了' || r.focus !== 'list-res') bad.push(`記下的事 #51 刪掉後最上面寫「${r.text}」、焦點在 ${r.focus}`);
+      if ((await page.$('#panel [data-row="notes:51"]')) || (await sideN('notes')) !== '2') bad.push('記下的事 #51 刪掉後還在清單或左欄件數沒變 2');
+      await page.unroute('**/fixtures/normal.json');
+    });
+  } finally {
+    await page.close();
+  }
+  return { bad, consoleErrors };
+}
+
+// 回顧中那段兩顆〔看摘要〕：「以後裡放超過四週的 N 件」打開以後清單、檢討建議那項打開檢討與試行清單。
+async function checkReviewLinks(browser, url) {
+  const { page, consoleErrors } = await openPage(browser, WIDTHS[0], url);
+  const bad = [];
+  try {
+    if (!(await waitReady(page))) return { bad: ['頁面沒畫完'], consoleErrors };
+    for (const [sel, want] of [['[data-item="stale-later"] button[data-button="B10"]', 'list:later'], ['[data-check] button[data-button="B10"]', 'list:checks']]) {
+      if (!(await page.$(`#board ${sel}`))) {
+        bad.push(`回顧中找不到 ${sel}`);
+        continue;
+      }
+      await page.click(`#board ${sel}`);
+      const got = await page.evaluate(() => document.getElementById('panel').dataset.panel ?? null);
+      if (got !== want) bad.push(`回顧中按 ${sel} 打開的是 ${got}，該是 ${want}`);
+      seen.listJumps++;
+    }
+  } finally {
+    await page.close();
+  }
+  return { bad, consoleErrors };
+}
+
+// 還沒配對（unpaired）：每類清單裡會改東西的按鈕都畫成停用，逐顆按也送不出去（假後端收到 0 次）；至少要有幾顆可查。
+async function checkListsLocked(browser, url, fx) {
+  const { page, consoleErrors, presses } = await openPage(browser, WIDTHS[0], url);
+  const bad = [];
+  let checked = 0;
+  try {
+    if (!(await waitReady(page))) return { bad: ['頁面沒畫完'], consoleErrors };
+    for (const key of Object.keys(expectedLists(fx, null))) {
+      if (!(await page.$(`#side [data-entry="${key}"]`))) continue;
+      await page.click(`#side [data-entry="${key}"]`);
+      await listSettled(page);
+      const btns = await page.$$('#panel .pb button[data-button]');
+      for (const b of btns) {
+        const code = await b.getAttribute('data-button');
+        if (LOCAL_ONLY.has(code)) continue;
+        checked++;
+        if (!(await b.isDisabled())) bad.push(`還沒配對時「${LIST_NAME[key]}」的 ${code} 沒停用`);
+        await b.click({ force: true }).catch(() => {});
+      }
+    }
+    if (presses.n !== 0) bad.push(`還沒配對時按清單裡的鈕，假後端收到 ${presses.n} 次送出`);
+    if (checked < 4) bad.push(`還沒配對的清單只查到 ${checked} 顆會改東西的鈕，假資料每類該至少一則帶按鈕`);
+    seen.listPresses += checked;
+  } finally {
+    await page.close();
+  }
+  return { bad, consoleErrors };
+}
+
 // ---- 按鈕送出（只在寬 1000）----
 
 // normal 的 412 在面板按〔核准〕：一下不送、3 秒後變回原字、兩下送一次；413 的選項連按兩下送一次。
@@ -829,6 +1199,31 @@ async function checkTyping(browser, url, fx) {
 // ---- 示意圖並排 ----
 
 const MOCKUP_GROUPS = ['approve', 'chat', 'trouble', 'gaps-panels', 'gaps-home', 'planning', 'review'];
+// 左欄清單那組示意圖：檔名結尾「-<名字>-<寬>.png」，[名字, 左欄哪一類, 寬, 怎麼打開]；怎麼打開：menu＝從〔選單〕進、open＝點進第一則。
+const LIST_MOCKUPS = [
+  ['還沒決定', 'undecided', 1000], ['以後', 'later', 1000], ['以後', 'later', 500, 'menu'], ['暫停', 'paused', 1000], ['做完', 'done', 1000],
+  ['放棄', 'dropped', 1000], ['記下的事', 'notes', 1000], ['回報', 'reports', 1000], ['回報點進一則', 'reports', 1000, 'open'],
+  ['每日整理', 'digest', 1000], ['考題', 'quiz', 1000], ['可以上的課', 'course', 1000], ['檢討與試行', 'checks', 1000], ['手機選單', null, 500, 'menu'],
+];
+
+// 左欄清單那組：normal 打開那一類（或選單），截剛打開的畫面。
+async function listMockupShot(browser, srvUrl, key, width, how) {
+  const { page } = await openPage(browser, width, `${srvUrl}?f=normal`);
+  try {
+    await waitReady(page);
+    if (how === 'menu') await page.click('#menu');
+    if (key) await page.click(`${how === 'menu' ? '#panel' : '#side'} [data-entry="${key}"]`);
+    await listSettled(page);
+    if (how === 'open') {
+      await page.click('#panel [data-row^="reports:"] [data-item$="-full"]');
+      await listSettled(page);
+    }
+    await page.evaluate(() => window.scrollTo(0, 0));
+    return await page.screenshot({ fullPage: false });
+  } finally {
+    await page.close();
+  }
+}
 
 // 每組對到哪份情境、打開什麼：照計畫的對照。
 async function mockupShot(browser, srvUrl, group, width) {
@@ -856,34 +1251,41 @@ async function mockupShot(browser, srvUrl, group, width) {
 }
 
 // 示意圖（左）與實作（右）並排成一張：另開一頁沒有安全標頭的空白頁，兩張圖用 data: 放進去截圖。
+// 資料夾裡有哪一組的圖就比哪一組（面板那組、左欄清單那組各自一個資料夾）；有那組的圖卻缺了某張，算缺。
 async function sideBySide(browser, srvUrl, dir, out) {
   const files = (await readdir(dir)).filter((f) => f.endsWith('.png'));
   const made = [];
   const missing = [];
-  for (const group of MOCKUP_GROUPS) {
-    for (const width of WIDTHS) {
-      const file = files.find((f) => f.includes(`${group}-${width}.png`));
-      if (!file) {
-        missing.push(`${group}-${width}`);
-        continue;
-      }
-      const mock = (await readFile(join(dir, file))).toString('base64');
-      const real = (await mockupShot(browser, srvUrl, group, width)).toString('base64');
-      const page = await browser.newPage({ viewport: { width: width * 2 + 72, height: HEIGHT } });
-      try {
-        const col = (title, b64) => `<figure><figcaption>${title}</figcaption><img src="data:image/png;base64,${b64}"></figure>`;
-        await page.setContent(
-          '<!doctype html><meta charset="utf-8"><style>body{margin:0;padding:16px;display:flex;gap:24px;align-items:flex-start;background:#fff;font:16px sans-serif;color:#111}' +
-            `figure{margin:0;width:${width}px}figcaption{margin:0 0 8px;font-weight:bold}img{display:block;width:${width}px;outline:1px solid #888}</style>` +
-            col(`示意圖：${file}`, mock) + col(`實作：${group}（寬 ${width}）`, real),
-          { waitUntil: 'load' },
-        );
-        const path = join(out, `並排-${group}-${width}.png`);
-        await page.screenshot({ path, fullPage: true });
-        made.push(path);
-      } finally {
-        await page.close();
-      }
+  const shots = [];
+  if (files.some((f) => MOCKUP_GROUPS.some((g) => f.includes(`${g}-`)))) {
+    for (const group of MOCKUP_GROUPS) for (const width of WIDTHS) shots.push({ group, width, find: (f) => f.includes(`${group}-${width}.png`), shoot: () => mockupShot(browser, srvUrl, group, width) });
+  }
+  if (files.some((f) => LIST_MOCKUPS.some(([n, , w]) => f.endsWith(`-${n}-${w}.png`)))) {
+    for (const [n, key, width, how] of LIST_MOCKUPS) shots.push({ group: n, width, find: (f) => f.endsWith(`-${n}-${width}.png`), shoot: () => listMockupShot(browser, srvUrl, key, width, how) });
+  }
+  if (!shots.length) missing.push('（資料夾裡沒有認得的示意圖）');
+  for (const { group, width, find, shoot } of shots) {
+    const file = files.find(find);
+    if (!file) {
+      missing.push(`${group}-${width}`);
+      continue;
+    }
+    const mock = (await readFile(join(dir, file))).toString('base64');
+    const real = (await shoot()).toString('base64');
+    const page = await browser.newPage({ viewport: { width: width * 2 + 72, height: HEIGHT } });
+    try {
+      const col = (title, b64) => `<figure><figcaption>${title}</figcaption><img src="data:image/png;base64,${b64}"></figure>`;
+      await page.setContent(
+        '<!doctype html><meta charset="utf-8"><style>body{margin:0;padding:16px;display:flex;gap:24px;align-items:flex-start;background:#fff;font:16px sans-serif;color:#111}' +
+          `figure{margin:0;width:${width}px}figcaption{margin:0 0 8px;font-weight:bold}img{display:block;width:${width}px;outline:1px solid #888}</style>` +
+          col(`示意圖：${file}`, mock) + col(`實作：${group}（寬 ${width}）`, real),
+        { waitUntil: 'load' },
+      );
+      const path = join(out, `並排-${group}-${width}.png`);
+      await page.screenshot({ path, fullPage: true });
+      made.push(path);
+    } finally {
+      await page.close();
     }
   }
   return { made, missing };
@@ -1331,12 +1733,13 @@ async function runFixtures(chromium) {
   const srv = await start({ port: 0 });
   const browser = await chromium.launch();
   const names = await fixtureNames();
-  const total = { hscroll: 0, console: 0, csp: 0, small: 0, contrast: 0, top: 0, board: 0, panel: 0, press: 0, typing: 0, week: 0, pick: 0 };
+  const total = { hscroll: 0, console: 0, csp: 0, small: 0, contrast: 0, top: 0, board: 0, panel: 0, lists: 0, press: 0, typing: 0, week: 0, pick: 0 };
   const order = [...(await kindOrderFromDoc())];
   const doc = await replyTextsFromDoc();
   const mockups = arg('--mockups');
   let side = null;
   const started = Date.now();
+  const slowest = { ms: 0, name: null };
   try {
     for (const name of names) {
       const fx = JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', `${name}.json`), 'utf8'));
@@ -1403,7 +1806,13 @@ async function runFixtures(chromium) {
           ? await checkPanels(browser, `${srv.url}?f=${name}`, fx, panels, name, width, out)
           : { measures: [], ...(await checkPanelMiss(browser, `${srv.url}?f=${name}`, fx, width)) };
         consoleErrors.push(...pn.consoleErrors);
-        const pm = pn.measures;
+        // 左欄清單：寬 1000 逐項點左欄；寬 500 走〔選單〕。
+        const ls = width === WIDTHS[0]
+          ? await checkLists(browser, `${srv.url}?f=${name}`, fx, panels, name, out)
+          : fx.snapshot ? { slowest: 0, ...(await checkMenu(browser, `${srv.url}?f=${name}`, fx, panels, name, out)) } : { bad: [], measures: [], consoleErrors: [], slowest: 0 };
+        consoleErrors.push(...ls.consoleErrors);
+        if (ls.slowest > slowest.ms) Object.assign(slowest, { ms: ls.slowest, name });
+        const pm = [...pn.measures, ...ls.measures];
         const found = [...m.findings, ...mOpen.findings, ...mBoard.findings, ...pm.flatMap((x) => x.findings)];
         const small = found.filter((f) => f.type === 'small');
         const contrast = found.filter((f) => f.type === 'contrast');
@@ -1411,6 +1820,7 @@ async function runFixtures(chromium) {
         total.console += consoleErrors.length;
         total.csp += m.csp.length + mOpen.csp.length + mBoard.csp.length + pm.reduce((n, x) => n + x.csp.length, 0);
         total.panel += pn.bad.length;
+        total.lists += ls.bad.length;
         total.small += small.length;
         total.contrast += contrast.length;
         total.top += topBad.length;
@@ -1429,6 +1839,7 @@ async function runFixtures(chromium) {
           ...topBad.map((b) => `頁頂對不上：${b}`),
           ...boardBad.map((b) => `總表對不上：${b}`),
           ...pn.bad.map((b) => `面板對不上：${b}`),
+          ...ls.bad.map((b) => `左欄清單對不上：${b}`),
           ...weekBad.map((b) => `每週內容對不上：${b}`),
           ...pickBad.map((b) => `挑選欄對不上：${b}`),
         ];
@@ -1472,13 +1883,16 @@ async function runFixtures(chromium) {
       ['press', '每種回應', await checkReplies(browser, `${srv.url}?f=act-replies`, await loadFx('act-replies'), doc)],
       ['press', '斷線', await checkDown(browser, `${srv.url}?f=normal`, doc)],
       ['typing', '打到一半的字', await checkTyping(browser, `${srv.url}?f=normal`, await loadFx('normal'))],
+      ['lists', '清單上的按鈕', await checkListPresses(browser, `${srv.url}?f=normal`)],
+      ['lists', '還沒配對時的清單', await checkListsLocked(browser, `${srv.url}?f=unpaired`, await loadFx('unpaired'))],
+      ['lists', '回顧中的〔看摘要〕', await checkReviewLinks(browser, `${srv.url}?f=review`)],
     ];
     for (const [kind, title, r] of flows) {
       total[kind] += r.bad.length;
       total.console += r.consoleErrors.length;
       if (r.bad.length || r.consoleErrors.length) {
         console.log(`${title}（寬 ${WIDTHS[0]}）：`);
-        report([...r.consoleErrors.map((e) => `主控台錯誤：${e}`), ...r.bad.map((b) => `${kind === 'press' ? '按鈕回應' : '打字'}對不上：${b}`)]);
+        report([...r.consoleErrors.map((e) => `主控台錯誤：${e}`), ...r.bad.map((b) => `${{ press: '按鈕回應', typing: '打字', lists: '左欄清單' }[kind]}對不上：${b}`)]);
       }
     }
     if (mockups) side = await sideBySide(browser, srv.url, resolve(mockups), out);
@@ -1493,12 +1907,16 @@ async function runFixtures(chromium) {
   }
   // 比到的數字是 0 就代表那項檢查空轉，算成對不上。
   if (!seen.panels) total.panel++;
+  if (!seen.lists) total.lists++;
+  if (!seen.listJumps) total.lists++;
+  if (!seen.menu) total.lists++;
+  if (!seen.listPresses) total.lists++;
   if (!seen.replies) total.press++;
   if (!seen.typing) total.typing++;
   console.log(
     `${names.length} 份情境 × 寬 ${WIDTHS.join('、')}（剛打開、全部攤開、每類面板各量一次）：橫向捲動 ${total.hscroll}、主控台錯誤 ${total.console}、安全設定攔截 ${total.csp}、` +
       `小於 ${MIN_PX}px 的字 ${total.small}、對比不夠 ${total.contrast}、頁頂對不上 ${total.top}、總表對不上 ${total.board}、` +
-      `面板對不上 ${total.panel}、按鈕回應對不上 ${total.press}、打字對不上 ${total.typing}、` +
+      `面板對不上 ${total.panel}、左欄清單對不上 ${total.lists}（比了 ${seen.lists} 項、選單裡 ${seen.menu} 項、點進去再回來 ${seen.listJumps} 次、按了 ${seen.listPresses} 顆，打開最慢 ${Math.round(slowest.ms)} 毫秒在 ${slowest.name}）、按鈕回應對不上 ${total.press}、打字對不上 ${total.typing}、` +
       `每週內容對不上 ${total.week}（比了 ${seen.week} 項）、挑選欄對不上 ${total.pick}（比了 ${seen.pick} 件）` +
       `（數了 ${seen.jobs} 列工作、比了 ${seen.youRows} 列等你的類別、${seen.buttons} 顆會改東西的按鈕、` +
       `${seen.panels} 個面板（${seen.panelCats.size} 種類別）與裡面 ${seen.panelButtons} 顆按鈕、${seen.replies} 筆回應與 ${seen.replyKinds.size} 種送出情況、${seen.typing} 種打字情況；` +

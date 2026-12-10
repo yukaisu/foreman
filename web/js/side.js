@@ -1,13 +1,15 @@
-// 左欄：最上面本週目標（每個做完幾件）；各去處幾件、有新的加黃點；記下的事、檢討與試行寫件數；
+// 左欄：最上面本週目標（每個做完幾件）；各類幾件（件數都由 lists.js 的 countOf 算）、有新的加黃點；
 // 每週那段的〔週規劃〕〔週回顧〕在整包列了 B68、B69 時是會送出的按鈕，今天該亮的那個加黃點，在那個模式裡時框起來。
-// 寬 640 以下左欄收起，〔選單〕上的黃點代替。回報、每日整理這幾項格式還沒有資料，只畫名稱；點了寫「還沒接上」（各類清單是之後的改動）。
+// 寬 640 以下左欄收起，〔選單〕上的黃點代替；按〔選單〕右側面板打開整個左欄（openMenu），點一項換成那類清單。
+// 每一項按了在右側面板打開那類清單（lists.js），件數跟清單第一個分頁同一串算；整包沒有那類的欄位時不寫數、按了寫「還沒接上」。
 import { h, fill, icon } from './dom.js';
-import { placeCounts } from './board.js';
 import { isNew, pressable } from './rules.js';
 import { goalCounts } from './week.js';
 import { goalDone, whyText } from './text.js';
 import { press, resultFor } from './act.js';
 import { NOT_YET } from './topbar.js';
+import { countOf, listDot, openList, openListKey } from './lists.js';
+import { openPanel } from './panel.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -50,36 +52,55 @@ export function setPlanEntry(fn) {
   onPlanEntry = fn;
 }
 
-export function renderSide(view) {
+const dot = (label = '有新的') => h('span', { class: 'dot', role: 'img', 'aria-label': label });
+
+// 左欄的內容（本週目標、各段各項、最下面那行結果字）：左欄與手機〔選單〕面板共用。
+// inMenu 為 true 時是選單面板裡那份：點一項打開的清單標題前面多一段「選單」，不標選中。
+export function sideEntries(view, { inMenu = false } = {}) {
   const s = view.snapshot;
-  const counts = placeCounts(s.jobs);
   const fresh = placesWithNew(s);
   const res = h('p', { class: 'res', 'aria-live': 'polite' });
-  const dot = (label = '有新的') => h('span', { class: 'dot', role: 'img', 'aria-label': label });
 
   const entry = (e) => {
     const inMode = e.mode && s.mode === e.mode;
     if (e.code) return weekEntry(view, e, inMode, res, dot);
-    const isNewHere = e.place ? fresh.has(e.place) : e.list ? freshIn(s, e.list, e.at) : false;
-    const n = e.place ? String(counts[e.place]) : e.list ? String(list(s, e.list).length) : '';
+    const lk = e.place ?? e.key;
+    const isNewHere = e.place ? fresh.has(e.place) : e.list ? freshIn(s, e.list, e.at) : listDot(s, lk);
+    const c = countOf(s, lk);
+    const n = c === null ? '' : String(c);
     return h('button', {
       class: 'ent', type: 'button', title: e.name,
-      'data-place': e.place ?? null, 'data-list': e.list ?? null, 'data-new': isNewHere ? 'yes' : null,
-      on: { click: () => fill(res, `${e.name}：${NOT_YET}`) },
+      'data-entry': lk, 'data-place': e.place ?? null, 'data-list': e.list ?? null, 'data-new': isNewHere ? 'yes' : null,
+      'aria-current': !inMenu && openListKey() === lk ? 'true' : null,
+      on: { click: () => (c === null ? fill(res, `${e.name}：${NOT_YET}`) : openList(lk, { fresh: true, fromMenu: inMenu })) },
     },
     icon(e.ic),
     h('span', { class: 'nm' }, e.name),
     h('span', { class: 'n' }, n),
     isNewHere ? dot() : h('span'));
   };
-  const goals = goalSection(s);
-  fill($('side'), goals, SECTIONS.map(([title, items]) => h('div', { class: 'sec' }, h('span', { class: 'n' }, title), items.map(entry))), res);
+  return [goalSection(s), SECTIONS.map(([title, items]) => h('div', { class: 'sec' }, h('span', { class: 'n' }, title), items.map(entry))), res];
+}
 
+// 左欄任何一項有黃點：寬 640 以下〔選單〕上加黃點。
+export function sideHasNew(s) {
+  return [...placesWithNew(s)].some((p) => p !== 'this_week') || freshIn(s, 'notes', 'at') || freshIn(s, 'checks', 'since')
+    || ['reports', 'digest', 'quiz'].some((k) => listDot(s, k)) || ['plan', 'review'].includes(s.week?.nudge);
+}
+
+export function renderSide(view) {
+  fill($('side'), sideEntries(view));
   // 寬 640 以下左欄收起：〔選單〕上的黃點表示左欄有新的。
   const menu = $('menu');
   menu.querySelector('.dot')?.remove();
-  const anyNew = [...fresh].some((p) => p !== 'this_week') || freshIn(s, 'notes', 'at') || freshIn(s, 'checks', 'since') || ['plan', 'review'].includes(s.week?.nudge);
-  if (anyNew) menu.append(dot('左欄有新的'));
+  if (sideHasNew(view.snapshot)) menu.append(dot('左欄有新的'));
+}
+
+// 手機〔選單〕：右側面板（寬 640 以下佔滿全寬）打開整個左欄；點一項換成那類清單，標題「選單 › 以後」，點「選單」回來。
+export function openMenu(view) {
+  const spec = () => (view.snapshot ? { crumbs: ['選單'], tabs: null, body: () => h('div', { class: 'mside', 'data-menu': 'yes' }, sideEntries(view, { inMenu: true })), foot: () => null } : null);
+  if (!spec()) return;
+  openPanel({ ...spec(), key: 'menu', tab: null, back: null, refresh: spec });
 }
 
 // 本週目標：每個一行，名稱、下一行「做完 x／共 y」；左欄收成窄條時只剩圖示與「x／y」。

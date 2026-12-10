@@ -2,12 +2,13 @@
 // 打開時 #lay 加 open：左欄收成只剩圖示與件數的窄條、總表變窄、右邊出現面板；寬 640 以下面板佔滿全寬、總表收起。
 //   openPanel({key, crumbs, tabs, tab, body, foot, back, refresh})
 //     key     這個面板是誰（例 job:412、rev:3、pick），選中那列照它加框
-//     crumbs  麵包屑字串陣列，最後一個是標題
+//     crumbs  麵包屑陣列，最後一個是標題；每項是字串，或 {text, onClick}（點得回上一層，例：清單裡點進一件時的「以後」）
 //     tabs    [{key, label}]；只有一個時不畫分頁列
 //     body、foot  (tab) => 元素；foot 回 null 不畫底部
 //     back    {label, onClick} 或 null：例如規劃中的〔回到挑選〕
 //     refresh () => 新的 spec：畫面重畫（按鈕有了結果）時照它重組；沒給就照舊的畫
-//   closePanel()、panelKey()、showTab(key)、redrawPanel()
+//     origin  從左欄哪一類清單點進來的（例 later）：關掉時焦點還給左欄那一項，左欄那一項照樣框著
+//   closePanel()、panelKey()、panelOrigin()、showTab(key)、redrawPanel()
 import { h, fill } from './dom.js';
 
 const $ = (id) => document.getElementById(id);
@@ -27,6 +28,11 @@ export function setupPanel(fn) {
 
 export function panelKey() {
   return cur?.key ?? null;
+}
+
+// 這個面板是從左欄哪一類清單點進來的；不是回 null。
+export function panelOrigin() {
+  return cur?.origin ?? null;
 }
 
 const hasTab = (spec, key) => (spec.tabs ?? []).some((t) => t.key === key);
@@ -54,6 +60,7 @@ export function openPanel(spec) {
 export function closePanel() {
   if (!cur) return;
   const key = cur.key;
+  const origin = cur.origin ?? null;
   cur = null;
   lost = null;
   $('lay').classList.remove('open');
@@ -61,8 +68,14 @@ export function closePanel() {
   el.hidden = true;
   el.replaceChildren();
   onChange();
-  // 焦點還給選中的那列的〔看摘要〕，鍵盤使用者不會掉到頁首。
-  const id = key.split(':')[1];
+  // 焦點還給打開它的地方，鍵盤使用者不會掉到頁首：左欄清單、從清單點進去的一件還給左欄那一項
+  // （寬 640 以下左欄看不到，還給〔選單〕），其他還給選中那列的〔看摘要〕。
+  const [kind, id] = key.split(':');
+  if (kind === 'list' || kind === 'menu' || origin) {
+    const entry = document.querySelector(`#side [data-entry="${CSS.escape(origin ?? id ?? '')}"]`);
+    (entry && entry.getClientRects().length ? entry : document.getElementById('menu'))?.focus();
+    return;
+  }
   document.querySelector(`[data-job="${id}"] [data-button="B10"], [data-rev="${id}"] [data-button="B10"]`)?.focus();
 }
 
@@ -97,6 +110,7 @@ function focusKey(el) {
   if (el.id === 'panel-title') return '#panel-title';
   if (el.classList.contains('back')) return '.ph .back';
   if (el.classList.contains('close')) return '.ph .close';
+  if (d.crumb) return `[data-crumb="${CSS.escape(d.crumb)}"]`;
   if (!d.button) return null;
   return `[data-button="${d.button}"]${d.option ? `[data-option="${d.option}"]` : ''}${d.item ? `[data-item="${d.item}"]` : ''}`;
 }
@@ -119,11 +133,11 @@ function draw({ keepScroll = true } = {}) {
   $('lay').classList.add('open');
   el.hidden = false;
   const crumbs = cur.crumbs ?? [];
-  const title = crumbs.at(-1) ?? '';
+  const title = textOf(crumbs.at(-1) ?? '');
   const tabs = cur.tabs ?? [];
   const head = h('div', { class: 'ph' },
     h('button', { class: 'btn ghost sm back', type: 'button', 'data-button': 'B50', on: { click: closePanel } }, '← 回總表'),
-    h('h2', { class: 'tl', id: 'panel-title', tabindex: -1 }, crumbs.slice(0, -1).map((c) => [h('span', { class: 'up' }, c), ' › ']), title),
+    h('h2', { class: 'tl', id: 'panel-title', tabindex: -1 }, crumbs.slice(0, -1).map((c) => [crumb(c), ' › ']), title),
     cur.back ? h('button', { class: 'btn ghost sm', type: 'button', on: { click: cur.back.onClick } }, cur.back.label) : null,
     h('button', { class: 'btn ghost sm close', type: 'button', 'data-button': 'B50', on: { click: closePanel } }, '關閉'));
   const tabRow = tabs.length > 1
@@ -152,7 +166,17 @@ function draw({ keepScroll = true } = {}) {
   const back = focus ? el.querySelector(focus) : null;
   // 捲動位置上面已經還回去，還焦點不再捲。
   if (back && !back.disabled) back.focus({ preventScroll: true });
+  // 按的那顆送完不見了（例：回報全文按〔看完了〕、考題送出後按鈕收掉）：焦點落在頁面最外層，移到面板標題，
+  // 鍵盤使用者不會掉到頁首。清單另有更貼切的去處（最上面那行結果字），它會在這之後再移一次。
+  else if (focus && !back && document.activeElement === document.body) document.getElementById('panel-title')?.focus({ preventScroll: true });
   lost = back?.disabled ? focus : null;
+}
+
+// 麵包屑的一項：字串畫成灰字；{text, onClick} 畫成點得回去的按鈕。
+const textOf = (c) => (typeof c === 'string' ? c : c?.text ?? '');
+function crumb(c) {
+  if (typeof c === 'string' || !c?.onClick) return h('span', { class: 'up' }, textOf(c));
+  return h('button', { class: 'up', type: 'button', 'data-crumb': c.text, on: { click: c.onClick } }, c.text);
 }
 
 // 分頁列：左右鍵換分頁（照常見的分頁按法）。

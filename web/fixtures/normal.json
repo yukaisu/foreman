@@ -1,7 +1,7 @@
 {
   "format": 3,
   "scenario": "normal",
-  "about": "平常的一天：本週每種狀態各一件、等你的每一類各一件（合併多一件改本機設定庫的）、一件已核准等你按開始，加上還沒決定、以後、暫停、放棄幾件（其中一件併進別件、一件剛併進還能復原），和一份步驟表改版報告",
+  "about": "平常的一天：本週每種狀態各一件、等你的每一類各一件（合併多一件改本機設定庫的）、一件已核准等你按開始，加上還沒決定、以後、暫停、放棄幾件（其中一件併進別件、一件剛併進還能復原）、前兩週收工的兩件做完（一件 AI 沒寫原本想做與做出了），以及左欄回報、每日整理、考題、可以上的課、過去的早會稿各幾則，和一份步驟表改版報告",
   "now": 1796781600000,
   "transport": "up",
   "snapshot": {
@@ -40,8 +40,29 @@
       {"id": 53, "source": "stream", "text": "條碼辨識門檻要重調", "at": 1796313600000, "stream": "商品辨識", "guess": null, "buttons": {"B48": {"can": true}}}
     ],
     "checks": [
-      {"id": 61, "kind": "suggestion", "title": "核准計畫平均等了 1.5 天", "text": "上週 3 件計畫都等超過一天才核准，AI 在那段時間停著。建議週一、週三早上各看一次等你組。", "since": 1796605200000, "until": null, "actions": [], "buttons": {"B27": {"can": true}}},
+      {"id": 61, "kind": "suggestion", "title": "核准計畫平均等了 1.5 天", "text": "上週 3 件計畫都等超過一天才核准，AI 在那段時間停著。建議週一、週三早上各看一次等你組。", "since": 1796605200000, "until": null, "actions": [], "buttons": {"B27": {"can": true}, "B54": {"can": true}}},
       {"id": 62, "kind": "rule", "title": "PR 標題超過 25 字就擋", "text": "記錄期間有 4 次會被擋下；背景 AI 逐筆看過，3 次該擋、1 次是誤擋。", "since": 1796436000000, "until": 1797004800000, "actions": ["rule_enforce", "rule_retire", "rule_observe_more"], "buttons": {"B47": {"can": true}}}
+    ],
+    "reports": [
+      {"id": 31, "job": {"id": 417, "title": "搜尋紀錄保留 30 天"}, "stream": "找書", "title": "搜尋紀錄保留 30 天：做完了", "gist": "每天凌晨刪 30 天前的紀錄，刪了幾筆寫進日誌。", "at": 1796770800000, "seen": false, "buttons": {"B27": {"can": true, "check": {"report": 31}}}},
+      {"id": 32, "job": null, "stream": null, "title": "背景被拒 2 件", "gist": "兩條背景工作推送時被擋，已改走別的分支名。", "at": 1796742000000, "seen": false, "buttons": {"B27": {"can": true, "check": {"report": 32}}}},
+      {"id": 30, "job": {"id": 450, "title": "門市取貨通知改成簡訊"}, "stream": "找書", "title": "門市取貨通知改成簡訊：已合併", "gist": "到貨就發簡訊，三天沒取再發一次。", "at": 1796464800000, "seen": true, "buttons": {}},
+      {"id": 29, "job": {"id": 443, "title": "訂單匯出 CSV"}, "stream": "找書", "title": "訂單匯出 CSV：暫停前做到哪", "gist": null, "at": 1796436000000, "seen": true, "buttons": {}}
+    ],
+    "digest": {"date": "2026-12-09", "count": 3, "seen": false},
+    "quizzes": [
+      {"id": 31, "job": {"id": 417, "title": "搜尋紀錄保留 30 天"}, "question": "紀錄為什麼放在凌晨一次刪，不在每次查詢時順便刪？", "at": 1796770800000, "state": "open", "tries": [], "hint": null, "answer": null, "buttons": {"B28": {"can": true, "check": {"quiz": 31}}}},
+      {"id": 30, "job": {"id": 450, "title": "門市取貨通知改成簡訊"}, "question": "三天沒取再發一次，這個「三天」由誰決定？", "at": 1796464800000, "state": "retry", "tries": [{"answer": "寫在簡訊範本裡", "verdict": "wrong", "note": "範本只有字，什麼時候發是排程在管。"}], "hint": "想想是誰決定什麼時候發第二次。", "answer": null, "buttons": {"B28": {"can": true, "check": {"quiz": 30}}}},
+      {"id": 29, "job": {"id": 443, "title": "訂單匯出 CSV"}, "question": "匯出為什麼分批寫檔？", "at": 1796760000000, "state": "done", "tries": [{"answer": "一次讀全部會吃光記憶體", "verdict": "right", "note": "對，每 1,000 筆寫一次。"}], "hint": null, "answer": "訂單一次全讀會超過記憶體，所以每 1,000 筆寫一次。", "buttons": {}}
+    ],
+    "courses": [
+      {"id": 1, "name": "foreman", "state": "ok", "done": 2, "total": 8, "next": {"no": 3, "title": "步驟表怎麼推進一件工作"}, "due": 2, "missing": null, "why": null, "cmd": "/learn-repo foreman", "notes": "~/workspace/learn/foreman/", "notes_exists": true},
+      {"id": 2, "name": "vfa", "state": "incomplete", "done": null, "total": null, "next": null, "due": null, "missing": 2, "why": null, "cmd": "/learn-repo vfa", "notes": "~/workspace/learn/vfa/", "notes_exists": true},
+      {"id": 3, "name": "findmybook", "state": "none", "done": null, "total": null, "next": null, "due": null, "missing": null, "why": null, "cmd": "/learn-repo findmybook", "notes": "~/workspace/learn/findmybook/", "notes_exists": false}
+    ],
+    "standups_past": [
+      {"id": 30, "date": "2026-12-08", "count": 6},
+      {"id": 29, "date": "2026-12-07", "count": 5}
     ],
     "jobs": [
       {
@@ -147,7 +168,7 @@
         "dropped_reason": null, "seen_at": 1796745600000,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B27": {"can": true, "check": {"report": "5d0c9e12"}}, "B28": {"can": true, "check": {"quiz": 31}}, "B35": {"can": true}}
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B27": {"can": true, "check": {"report": 31}}, "B28": {"can": true, "check": {"quiz": 31}}, "B35": {"can": true}}
       },
       {
         "id": 419, "version": 4, "changed_at": 1796702400000,
@@ -327,7 +348,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B39": {"can": true}}
+        "buttons": {"B10": {"can": true}, "B39": {"can": true}, "B36": {"can": true}}
       },
       {
         "id": 443, "version": 11, "changed_at": 1796436000000,
@@ -342,7 +363,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B38": {"can": true}}
+        "buttons": {"B10": {"can": true}, "B38": {"can": true}, "B36": {"can": true}}
       },
       {
         "id": 444, "version": 6, "changed_at": 1796522400000,
@@ -388,6 +409,36 @@
         "touches_ui": null, "approved_waiting_start": false, "merged_into": {"id": 418, "title": "書目頁的作者連結改成可點", "at": 1796781596000}, "merged_in": [],
         "goal": null, "review_pick": null,
         "buttons": {"B10": {"can": true}, "B66": {"can": true}}
+      },
+      {
+        "id": 450, "version": 14, "changed_at": 1796464800000,
+        "title": "門市取貨通知改成簡訊", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "kind": "work", "parent": null, "children": null, "created_at": 1795510800000,
+        "place": "done", "place_since": 1796464800000, "state": null,
+        "you": null,
+        "waits_for": null, "ai": {"running": false, "last_output_at": null, "doing": null},
+        "snooze": null, "progress": {"track": "work", "at": 4}, "pr": {"number": 226, "state": "merged"},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "intended": "取貨通知從 email 改成簡訊。", "delivered": "到貨就發簡訊，三天沒取再發一次。",
+        "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
+        "buttons": {"B10": {"can": true}}
+      },
+      {
+        "id": 451, "version": 9, "changed_at": 1795773600000,
+        "title": "書目頁載入改成先出文字", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "kind": "work", "parent": null, "children": null, "created_at": 1795510800000,
+        "place": "done", "place_since": 1795773600000, "state": null,
+        "you": null,
+        "waits_for": null, "ai": {"running": false, "last_output_at": null, "doing": null},
+        "snooze": null, "progress": {"track": "work", "at": 4}, "pr": {"number": 219, "state": "merged"},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "intended": null, "delivered": null,
+        "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
+        "buttons": {"B10": {"can": true}}
       }
     ]
   },
@@ -665,7 +716,7 @@
     {
       "button": "B27",
       "job": 417,
-      "sent": {"format": 3, "button": "B27", "action": "report_seen", "job": 417, "version": 6, "check": {"report": "5d0c9e12"}, "input": null},
+      "sent": {"format": 3, "button": "B27", "action": "report_seen", "job": 417, "version": 6, "check": {"report": 31}, "input": null},
       "reply": {
         "format": 3,
         "ok": true,
@@ -853,6 +904,132 @@
           "buttons": {"B10": {"can": true}, "B33": {"can": true}, "B15": {"can": true}, "B36": {"can": true}}
         }
       }
+    },
+    {
+      "button": "B39",
+      "job": 442,
+      "sent": {"format": 3, "button": "B39", "action": "place_this_week", "job": 442, "version": 2, "check": null, "input": null},
+      "reply": {
+        "format": 3,
+        "ok": true,
+        "job": {
+          "id": 442, "version": 3, "changed_at": 1796781602000,
+          "title": "影像辨識換 GPU 版", "project": "vfa", "stream": "商品辨識", "moved_from": null,
+          "kind": "work", "parent": null, "children": null, "created_at": 1795744800000,
+          "place": "this_week", "place_since": 1796781602000, "state": "not_started",
+          "you": null,
+          "waits_for": null, "ai": {"running": false, "last_output_at": null, "doing": null},
+          "snooze": null, "progress": null, "pr": null,
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "intended": null, "delivered": null,
+          "dropped_reason": null, "seen_at": null,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": null, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B33": {"can": true}, "B15": {"can": true}, "B36": {"can": true}}
+        }
+      }
+    },
+    {
+      "button": "B28",
+      "job": 417,
+      "sent": {"format": 3, "button": "B28", "action": "quiz_answer", "job": 417, "version": 6, "check": {"quiz": 31}, "input": {"answer": "查詢時刪會拖慢查詢，凌晨沒人用"}},
+      "reply": {
+        "format": 3,
+        "ok": true,
+        "job": {
+          "id": 417, "version": 7, "changed_at": 1796781602000,
+          "title": "搜尋紀錄保留 30 天", "project": "findmybook", "stream": "找書", "moved_from": null,
+          "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
+          "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
+          "you": {"kind": "report", "blocks_ai": false, "since": 1796709600000, "asks": "搜尋紀錄保留天數量完了：30 天夠用", "other": null, "more": [], "detail": null},
+          "waits_for": null, "ai": {"running": false, "last_output_at": 1796709600000, "doing": null},
+          "snooze": null, "progress": null, "pr": null,
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "intended": null, "delivered": null,
+          "dropped_reason": null, "seen_at": 1796745600000,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": null, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B27": {"can": true, "check": {"report": 31}}, "B28": {"can": true, "check": {"quiz": 31}}, "B35": {"can": true}}
+        }
+      }
+    },
+    {
+      "button": "B28",
+      "job": 417,
+      "sent": {"format": 3, "button": "B28", "action": "quiz_skip", "job": 417, "version": 6, "check": {"quiz": 31}, "input": null},
+      "reply": {
+        "format": 3,
+        "ok": true,
+        "job": {
+          "id": 417, "version": 7, "changed_at": 1796781602000,
+          "title": "搜尋紀錄保留 30 天", "project": "findmybook", "stream": "找書", "moved_from": null,
+          "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
+          "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
+          "you": {"kind": "report", "blocks_ai": false, "since": 1796709600000, "asks": "搜尋紀錄保留天數量完了：30 天夠用", "other": null, "more": [], "detail": null},
+          "waits_for": null, "ai": {"running": false, "last_output_at": 1796709600000, "doing": null},
+          "snooze": null, "progress": null, "pr": null,
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "intended": null, "delivered": null,
+          "dropped_reason": null, "seen_at": 1796745600000,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": null, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B27": {"can": true, "check": {"report": 31}}, "B28": {"can": true, "check": {"quiz": 31}}, "B35": {"can": true}}
+        }
+      }
+    },
+    {
+      "button": "B28",
+      "job": 450,
+      "sent": {"format": 3, "button": "B28", "action": "quiz_reveal", "job": 450, "version": 14, "check": {"quiz": 30}, "input": null},
+      "reply": {
+        "format": 3,
+        "ok": true,
+        "job": {
+          "id": 450, "version": 15, "changed_at": 1796781602000,
+          "title": "門市取貨通知改成簡訊", "project": "findmybook", "stream": "找書", "moved_from": null,
+          "kind": "work", "parent": null, "children": null, "created_at": 1795510800000,
+          "place": "done", "place_since": 1796464800000, "state": null,
+          "you": null,
+          "waits_for": null, "ai": {"running": false, "last_output_at": null, "doing": null},
+          "snooze": null, "progress": {"track": "work", "at": 4}, "pr": {"number": 226, "state": "merged"},
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "intended": "取貨通知從 email 改成簡訊。", "delivered": "到貨就發簡訊，三天沒取再發一次。",
+          "dropped_reason": null, "seen_at": null,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": null, "review_pick": null,
+          "buttons": {"B10": {"can": true}}
+        }
+      }
+    },
+    {
+      "button": "B27",
+      "job": null,
+      "sent": {"format": 3, "button": "B27", "action": "notice_seen", "job": null, "version": null, "check": {"report": 32}, "input": null},
+      "reply": {"format": 3, "ok": true, "job": null}
+    },
+    {
+      "button": "B49",
+      "job": null,
+      "sent": {"format": 3, "button": "B49", "action": "digest_react", "job": null, "version": null, "check": null, "input": {"item": 901, "reaction": "now"}},
+      "reply": {"format": 3, "ok": true, "job": null}
+    },
+    {
+      "button": "B54",
+      "job": null,
+      "sent": {"format": 3, "button": "B54", "action": "digest_to_job", "job": null, "version": null, "check": null, "input": {"item": 901}},
+      "reply": {"format": 3, "ok": true, "job": null}
+    },
+    {
+      "button": "B54",
+      "job": null,
+      "sent": {"format": 3, "button": "B54", "action": "digest_to_job", "job": null, "version": null, "check": null, "input": {"item": 902}},
+      "reply": {"format": 3, "ok": false, "error": "refused", "reason": "not_now", "raw": "這則上一次變成工作還在處理"}
+    },
+    {
+      "button": "B54",
+      "job": null,
+      "sent": {"format": 3, "button": "B54", "action": "suggestion_to_job", "job": null, "version": null, "check": null, "input": {"item": 61}},
+      "reply": {"format": 3, "ok": true, "job": null}
     },
     {
       "button": "B51",
