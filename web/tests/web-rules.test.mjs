@@ -32,10 +32,10 @@ test('只有 source.js 碰得到真的時鐘', () => {
   assert.deepEqual(offenders(/\bDate\.now\s*\(|\bnew Date\s*\(\s*\)|\bperformance\.now\s*\(/, ['source.js']), []);
 });
 
-test('純函式那三支不碰畫面、也不引畫畫面的檔', () => {
-  for (const f of ['text.js', 'rules.js', 'board.js']) {
-    assert.doesNotMatch(code(f), /\b(document|window|location)\b/, f);
-    assert.doesNotMatch(code(f), /from\s+['"]\.\/(dom|topbar|main|source|rows|table|side)\.js['"]/, f);
+test('純函式那四支不碰畫面、也不引畫畫面的檔', () => {
+  for (const f of ['text.js', 'rules.js', 'board.js', 'week.js']) {
+    assert.doesNotMatch(code(f), /\b(document|window|location|navigator)\b/, f);
+    assert.doesNotMatch(code(f), /from\s+['"]\.\/(dom|topbar|main|source|rows|table|side|summary|picker|panel|act)\.js['"]/, f);
   }
 });
 

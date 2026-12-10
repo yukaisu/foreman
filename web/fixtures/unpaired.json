@@ -13,11 +13,23 @@
     "buttons_off_raw": null,
     "mode": "normal",
     "last_seen_all_at": 1796731200000,
-    "buttons": {"B01": {"can": true}, "B08": {"can": true}},
+    "buttons": {"B01": {"can": true}, "B08": {"can": true}, "B68": {"can": true}, "B69": {"can": true}, "B06": {"can": true}},
     "revisions": [],
     "web_version": "w-20261209-01",
     "upgrade_raw": null,
     "health": [],
+    "week": {"start": 1796572800000, "end": 1796918400000, "goals": [{"id": 1, "text": "找書：新版搜尋週四上正式站"}, {"id": 2, "text": "商品辨識：去背換新模型上線"}, {"id": 3, "text": "工具與流程：新首頁打得開"}], "done_before": [5, 4, 6], "summary": null, "leftover": [], "nudge": "plan"},
+    "standup": {
+      "id": 31,
+      "at": 1796774400000,
+      "lines": [
+        {"n": 1, "stream": "找書", "part": "doing", "job": 418, "text": "書目頁的作者連結：正在補作者頁的測試，剩兩個案例。", "dropped": false},
+        {"n": 2, "stream": "找書", "part": "you", "job": 412, "text": "搜尋結果加上庫存：計畫寫好了，等你核准。", "dropped": false},
+        {"n": 3, "stream": "找書", "part": "you", "job": 421, "text": "首頁載入時間量一次：拉進本週了，等你按〔開始〕。", "dropped": false}
+      ]
+    },
+    "notes": [],
+    "checks": [],
     "jobs": [
       {
         "id": 412, "version": 7, "changed_at": 1796770800000,
@@ -31,7 +43,8 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B15": {"can": true}}
+        "goal": 1, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B15": {"can": true}, "B35": {"can": true}}
       },
       {
         "id": 418, "version": 12, "changed_at": 1796780100000,
@@ -45,7 +58,8 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-        "buttons": {"B10": {"can": true}, "B36": {"can": true}}
+        "goal": 1, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
       },
       {
         "id": 421, "version": 2, "changed_at": 1796709600000,
@@ -59,7 +73,8 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-        "buttons": {"B10": {"can": true}, "B33": {"can": true}, "B15": {"can": true}, "B36": {"can": true}}
+        "goal": 3, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B33": {"can": true}, "B15": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
       }
     ]
   },

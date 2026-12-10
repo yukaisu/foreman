@@ -5,7 +5,8 @@
 import { h, fill, icon } from './dom.js';
 import { kindOf, slotOf } from './board.js';
 import { isNew, LOCAL_ONLY, pressable } from './rules.js';
-import { childLine, clock, headline, idle, KIND_LABEL, prText, snoozeChoices, snoozeText, TRACKS, waited, waitsText, whyText } from './text.js';
+import { childLine, clock, headline, idle, KIND_LABEL, pickResult, prText, REVIEW_PICK, snoozeChoices, snoozeText, TRACKS, waited, waitsText, whyText } from './text.js';
+import { canPick, unpicked } from './week.js';
 import { confirmLabel, disarm, draft, isArmed, isPending, needsConfirm, press, reasonKey, resultFor, setDraft } from './act.js';
 import { NOT_YET } from './topbar.js';
 
@@ -94,9 +95,44 @@ export function checkbox(ctx, rs, job, code, label, checked, opts = {}) {
   return h('label', { class: 'chk' }, input, label);
 }
 
-// 停用的「掛到哪個目標」下拉：格式還沒有目標，選項只有「還沒接上」（每週功能那件接）。
-function goalSelect(label = '掛到哪個目標', code = 'B35') {
-  return h('select', { class: 'sel', disabled: true, 'aria-label': label, 'data-button': code }, h('option', { selected: true }, NOT_YET));
+// 掛到哪個目標：本週目標加「不掛目標」，選中那件掛的；能不能按照 B35，改了送 {goal}（「不掛目標」送 null）。
+// B35 沒列在那件的 buttons 就不畫；還沒有本週目標時畫停用的、寫「還沒有本週目標」。
+function goalSelect(ctx, rs, job) {
+  const b = job.buttons && Object.hasOwn(job.buttons, 'B35') ? job.buttons.B35 : undefined;
+  if (b === undefined) return null;
+  const goals = objects(ctx.snapshot.week?.goals).filter((g) => Number.isFinite(g.id));
+  const attrs = { class: 'sel', 'aria-label': '掛到哪個目標', 'data-button': 'B35' };
+  if (!goals.length) return h('select', { ...attrs, disabled: true }, h('option', { selected: true }, '還沒有本週目標'));
+  const state = pressable({ up: ctx.up, snapshot: ctx.snapshot, button: b });
+  if (state && !state.can) rs.whys.add(whyText(state.why));
+  const mine = goals.some((g) => g.id === job.goal) ? job.goal : null;
+  const me = { code: 'B35', action: 'goal_assign', job, check: b?.check ?? null };
+  const sel = h('select', { ...attrs, disabled: !state?.can || isPending(me) },
+    goals.map((g) => h('option', { value: String(g.id), selected: mine === g.id }, g.text)),
+    h('option', { value: '', selected: mine === null }, '不掛目標'));
+  sel.addEventListener('change', () => press({ ...me, input: () => ({ goal: sel.value === '' ? null : Number(sel.value) }) }));
+  return sel;
+}
+
+// 選去處那排：那件的 buttons 有 B44 才畫（回顧中每件沒做完的、規劃中上週沒選去處的），跟「還有 N 件沒選」同一個範圍。
+// 四顆都送 review_pick {to}；〔放棄〕另指到動作表「B44 放棄」那列（要按兩下、寫原因，原因框進 rs.below）。
+// 選了的那顆上色（下週繼續綠、其他黃）、後面接結果字；還沒選的四顆都不上色，後面黃字「還沒選去處」。
+// 送出後的處理中、完成、沒成功寫在那一列原本的結果字。
+function pickRow(job, ctx, rs) {
+  if (!canPick(job)) return null;
+  const picked = typeof job.review_pick === 'string' && Object.hasOwn(REVIEW_PICK, job.review_pick) ? job.review_pick : null;
+  const btns = Object.entries(REVIEW_PICK).map(([to, label]) => {
+    const on = picked === to;
+    return button(ctx, rs, job, 'B44', label, {
+      cls: on ? `on ${to === 'keep' ? 'keep' : 'held'}` : 'line',
+      action: 'review_pick',
+      key: to,
+      input: () => ({ to }),
+      ...(to === 'dropped' ? { variant: '放棄', reason: true } : {}),
+      attrs: { 'data-to': to, 'aria-pressed': String(on) },
+    });
+  });
+  return h('div', { class: 'acts pick' }, btns, h('span', { class: `res ${unpicked(job) ? 'ask' : 'ok'}`, 'data-pick': picked ?? '' }, pickResult(job.review_pick)));
 }
 
 // 下拉：值存在 act.js 的打字格（鍵 key），重畫時照選回；first 是沒選時那一項。
@@ -319,7 +355,7 @@ export function jobRow(job, slot, ctx) {
     rightSide(job, slot, ctx, rs));
   const l2 = h('div', { class: 'l2' },
     h('span', { class: 'tx' }, tagOf(job), crumbOf(job), sentence(job, slot, ctx)),
-    goalSelect(), progress(job, slot));
+    goalSelect(ctx, rs, job), progress(job, slot));
   const extra = [];
   const q = kind === 'choose' ? firstQuestion(job) : null;
   if (q?.due && Number.isFinite(q.due.at)) {
@@ -344,6 +380,7 @@ export function jobRow(job, slot, ctx) {
   const snoozeKey = `snooze:${job.id}`;
   const tail = isYou ? button(ctx, rs, job, 'B11', '晚點提醒', { cls: 'line', attrs: { 'aria-expanded': String(open(snoozeKey)) }, local: () => ctx.toggle(snoozeKey) }) : null;
   const shown = btns.filter(Boolean);
+  const pick = pickRow(job, ctx, rs);
   const acts = shown.length || tail || rs.whys.size
     ? h('div', { class: 'acts' }, shown, whyLine(rs), rs.res, h('span', { class: 'sp' }), tail)
     : null;
@@ -356,12 +393,12 @@ export function jobRow(job, slot, ctx) {
   if (hasKids(job, ctx) && open(kidsKey)) below.push(childArea(job, ctx));
 
   return h('div', {
-    class: `row${isNew(job, ctx.snapshot) ? ' new' : ''}${ctx.sel === `job:${job.id}` ? ' sel' : ''}`,
+    class: `row${isNew(job, ctx.snapshot) ? ' new' : ''}${ctx.sel === `job:${job.id}` ? ' sel' : ''}${unpicked(job) ? ' need' : ''}`,
     'data-job': job.id, 'data-kind': slot === 'you' ? kind : null, 'data-slot': slot,
-  }, stateIcon(job, slot), h('div', {}, l1, l2, extra, acts, below));
+  }, stateIcon(job, slot), h('div', {}, l1, l2, extra, acts, pick, below));
 }
 
-// 指揮線攤開處的一小列：沒有目標下拉；孫工作寫「上一層 › 這一件」。
+// 指揮線攤開處的一小列：沒有目標下拉；孫工作寫「上一層 › 這一件」；有去處鈕時多一排。
 function childRow(job, ctx, root) {
   const rs = rowState(job.id);
   const slot = slotOf(job);
@@ -375,14 +412,16 @@ function childRow(job, ctx, root) {
   if (job.state === 'ai_gone') btns.push(button(ctx, rs, job, 'B34', '重新開始', { cls: '' }));
   else if (slot === 'not_started') btns.push(job.approved_waiting_start === true ? button(ctx, rs, job, 'B63', '開始寫程式', { cls: '' }) : button(ctx, rs, job, 'B33', '開始', { cls: '' }));
   const shown = btns.filter(Boolean);
-  return h('div', { class: `xi${isNew(job, ctx.snapshot) ? ' new' : ''}`, 'data-job': job.id, 'data-slot': slot },
+  const pick = pickRow(job, ctx, rs);
+  return h('div', { class: `xi${isNew(job, ctx.snapshot) ? ' new' : ''}${unpicked(job) ? ' need' : ''}`, 'data-job': job.id, 'data-slot': slot },
     stateIcon(job, slot),
     h('div', {},
       h('div', { class: 'l1' },
         h('span', { class: 'hd' }, job.parent && job.parent.id !== root.id ? [job.parent.title, chev(), job.title] : job.title),
         h('span', { class: 'right' }, right.filter(Boolean).map((b) => (typeof b === 'string' ? h('span', { class: 'n' }, b) : b)), prBadge(job), shown.length ? null : rs.res)),
       h('div', { class: 'l2' }, h('span', { class: 'tx' }, say), progress(job, slot)),
-      shown.length ? h('div', { class: 'acts' }, shown, whyLine(rs), rs.res) : null));
+      shown.length ? h('div', { class: 'acts' }, shown, whyLine(rs), rs.res) : null,
+      pick, rs.below));
 }
 
 // 改版報告：一份一列，插在等你組的讀不出來與合併之間；不是工作，沒有主線標籤、進度格、目標下拉、〔晚點提醒〕。

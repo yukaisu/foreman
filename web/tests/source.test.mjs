@@ -144,3 +144,26 @@ test('nowMs 是真的時鐘', async () => {
   const { nowMs } = await fresh();
   assert.ok(Math.abs(nowMs() - Date.now()) < 1000);
 });
+
+test('假資料：送出成功回來的那件，重抓時疊回去；失敗的、別份情境的不疊', async () => {
+  const { load, act } = await fresh();
+  const snap = { at: 1, web_version: 'w1', jobs: [{ id: 1, version: 1, title: '舊' }, { id: 2, version: 1 }] };
+  const replies = [
+    { format: 3, ok: true, job: { id: 1, version: 2, title: '新' } },
+    { format: 3, ok: false, error: 'refused', job: { id: 2, version: 9 } },
+    { format: 3, ok: true, job: { id: 7, version: 1 } },
+  ];
+  const files = { 'fixtures/index.json': ['planning', 'review'], 'fixtures/planning.json': { ...FX, snapshot: snap }, 'fixtures/review.json': { ...FX, snapshot: snap } };
+  globalThis.fetch = async (path, init) => {
+    if (init?.method === 'POST') return { text: async () => JSON.stringify(replies.shift()) };
+    if (!(path in files)) return { ok: false, status: 404, json: async () => ({}) };
+    return { ok: true, status: 200, json: async () => structuredClone(files[path]) };
+  };
+  await load('?f=planning');
+  for (let i = 0; i < 3; i++) await act({ format: 3 });
+  const v = await load('?f=planning');
+  assert.deepEqual(v.snapshot.jobs.map((j) => [j.id, j.version]), [[1, 2], [2, 1], [7, 1]]);
+  assert.equal(v.snapshot.jobs[0].title, '新');
+  const other = await load('?f=review');
+  assert.deepEqual(other.snapshot.jobs.map((j) => j.version), [1, 1], '別份情境照原樣');
+});

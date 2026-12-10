@@ -17,6 +17,12 @@ let onChange = () => {};
 // main.js 交進來：面板開關之後要重畫總表（選中那列的框、左欄窄條）。
 export function setupPanel(fn) {
   onChange = fn;
+  // 送出中使用者自己點了別處或捲動：送完不把焦點搶回那顆鈕。
+  const forget = () => {
+    lost = null;
+  };
+  document.addEventListener('pointerdown', forget, true);
+  document.addEventListener('wheel', forget, { capture: true, passive: true });
 }
 
 export function panelKey() {
@@ -49,6 +55,7 @@ export function closePanel() {
   if (!cur) return;
   const key = cur.key;
   cur = null;
+  lost = null;
   $('lay').classList.remove('open');
   const el = $('panel');
   el.hidden = true;
@@ -100,9 +107,13 @@ function stickTop() {
   document.documentElement.style.setProperty('--toph', `${top}px`);
 }
 
+// 按下的那顆送出中會停用，焦點掉到頁面最外層：記著是哪顆，送完重畫時那顆能按了再還回去。
+let lost = null;
+
 function draw({ keepScroll = true } = {}) {
   const el = $('panel');
-  const focus = focusKey(document.activeElement);
+  const active = document.activeElement;
+  const focus = focusKey(active) ?? (!active || active === document.body ? lost : null);
   const scroll = keepScroll ? el.querySelector('.pb')?.scrollTop ?? 0 : 0;
   stickTop();
   $('lay').classList.add('open');
@@ -138,7 +149,10 @@ function draw({ keepScroll = true } = {}) {
   const pb = h('div', { class: 'pb', id: 'panel-body', role: tabRow ? 'tabpanel' : null, 'aria-labelledby': tabRow ? `ptab-${cur.tab}` : null }, body);
   fill(el, head, tabRow, pb, foot ? h('div', { class: 'pf' }, foot) : null);
   pb.scrollTop = scroll;
-  if (focus) el.querySelector(focus)?.focus();
+  const back = focus ? el.querySelector(focus) : null;
+  // 捲動位置上面已經還回去，還焦點不再捲。
+  if (back && !back.disabled) back.focus({ preventScroll: true });
+  lost = back?.disabled ? focus : null;
 }
 
 // 分頁列：左右鍵換分頁（照常見的分頁按法）。

@@ -3,7 +3,8 @@
 //! 邊界：查的是——規格的每個按鈕編號在說明裡都有著落（動作表，或「只在畫面上動」那段）；
 //! 動作表每一列的寫法（動作名、退、兩次、版本號、範例欄只收固定的幾種字）；假資料裡出現的按鈕都查得到；
 //! 每筆送出範例的動作屬於它送的那顆按鈕、`check` 與 `input` 的欄名跟表一樣；成功的範例送出的版本號與
-//! `check` 跟假資料裡那件一樣、回來的版本號照表加一或不變；B41、B45 的件號清單跟同一份檔對得上；
+//! `check` 跟假資料裡那件一樣（記下的事、檢討與試行的按鈕到那一則找）、回來的版本號照表加一或不變；
+//! B41、B45 的件號清單跟同一份檔對得上；
 //! 範例欄寫「有」的動作都有成功的例子；〔開始〕兩種結果都有例子。
 //! 保護不到：後端真的照表做事（後端還沒寫）；`input` 每欄值的型別；退與兩次抄得對不對——正本是
 //! 《版面規格》第 9 節，不在這個 repo，靠改表時逐列對照與審查；成功範例回來那件除了版本號以外改得合不合理。
@@ -222,6 +223,11 @@ fn buttons_in(f: &Value) -> BTreeSet<String> {
     for job in f["snapshot"]["jobs"].as_array().unwrap() {
         add(&job["buttons"]);
     }
+    for list in ["notes", "checks"] {
+        for item in f["snapshot"][list].as_array().into_iter().flatten() {
+            add(&item["buttons"]);
+        }
+    }
     for r in f["replies"].as_array().unwrap() {
         add(&r["reply"]["job"]["buttons"]);
     }
@@ -276,6 +282,40 @@ fn job_list_problem(f: &Value, button: &str, check: &Value) -> Option<String> {
         .map(|j| (j["id"].as_i64().unwrap(), j["version"].as_i64().unwrap()))
         .collect();
     (want != got).then(|| format!("{button} 的件號與版本號清單要是 {want:?}，現在是 {got:?}"))
+}
+
+/// 頁面層的動作裡，按鈕放在記下的事或檢討與試行那一則的（格式說明「按鈕放在哪」）：
+/// （按鈕、動作名開頭、放在整包的哪一欄、`input` 裡哪個欄位是那一則的編號）。照按鈕與動作名判斷，
+/// 不照 `input` 的鍵名：每日整理的 B49、B54 也用 `item`，卻不在 `checks`；B01 記下是 `note_add`，卻在整包。
+const ITEM_ACTIONS: &[(&str, &str, &str, &str)] = &[
+    ("B48", "note_", "notes", "note"),
+    ("B53", "said_confirm", "notes", "said"),
+    ("B27", "suggestion_", "checks", "item"),
+    ("B54", "suggestion_", "checks", "item"),
+    ("B47", "rule_", "checks", "rule"),
+];
+
+/// 頁面層送出的那顆按鈕在哪一則：`Ok(None)` 是在整包的 `buttons`；`Err` 是 `input` 指到的那則找不到。
+fn page_item<'a>(
+    f: &'a Value,
+    button: &str,
+    action: &str,
+    input: &Value,
+) -> Result<Option<&'a Value>, String> {
+    let Some((_, _, list, key)) = ITEM_ACTIONS
+        .iter()
+        .find(|(b, p, _, _)| *b == button && action.starts_with(p))
+    else {
+        return Ok(None);
+    };
+    let id = &input[*key];
+    f["snapshot"][*list]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|item| item["id"] == *id)
+        .map(Some)
+        .ok_or_else(|| format!("{action} 的 input.{key} 是 {id}，整包的 {list} 裡找不到那一則"))
 }
 
 #[test]
@@ -354,7 +394,14 @@ fn every_reply_example_matches_the_table_and_its_fixture() {
                 if !sent["version"].is_null() || !r["reply"]["job"].is_null() {
                     wrong.push(format!("{at}：頁面層的送出 version 與回應 job 都要是 null"));
                 }
-                &f["snapshot"]["buttons"][button]
+                match page_item(&f, button, action, &sent["input"]) {
+                    Ok(Some(item)) => &item["buttons"][button],
+                    Ok(None) => &f["snapshot"]["buttons"][button],
+                    Err(why) => {
+                        wrong.push(format!("{at}：{why}"));
+                        continue;
+                    }
+                }
             } else {
                 let Some(job) = jobs.iter().find(|j| j["id"] == sent["job"]) else {
                     wrong.push(format!("{at}：同一份檔裡找不到工作 {}", sent["job"]));

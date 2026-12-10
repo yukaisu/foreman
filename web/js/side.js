@@ -1,8 +1,12 @@
-// 左欄：各去處幾件、有新的加黃點；每週那段在規劃中、回顧中時框起來。寬 640 以下左欄收起，〔選單〕上的黃點代替。
-// 件數只有去處五項寫得出來；記下的事、回報這幾項格式還沒有資料，只畫名稱。點任一項都寫「還沒接上」（面板是之後的改動）。
+// 左欄：最上面本週目標（每個做完幾件）；各去處幾件、有新的加黃點；記下的事、檢討與試行寫件數；
+// 每週那段的〔週規劃〕〔週回顧〕在整包列了 B68、B69 時是會送出的按鈕，今天該亮的那個加黃點，在那個模式裡時框起來。
+// 寬 640 以下左欄收起，〔選單〕上的黃點代替。回報、每日整理這幾項格式還沒有資料，只畫名稱；點了寫「還沒接上」（各類清單是之後的改動）。
 import { h, fill, icon } from './dom.js';
 import { placeCounts } from './board.js';
-import { isNew } from './rules.js';
+import { isNew, pressable } from './rules.js';
+import { goalCounts } from './week.js';
+import { goalDone, whyText } from './text.js';
+import { press, resultFor } from './act.js';
 import { NOT_YET } from './topbar.js';
 
 const $ = (id) => document.getElementById(id);
@@ -14,12 +18,15 @@ const SECTIONS = [
     { place: 'paused', name: '暫停', ic: 'pause' },
     { place: 'done', name: '做完', ic: 'done' },
     { place: 'dropped', name: '放棄', ic: 'drop' },
-    { key: 'notes', name: '記下的事', ic: 'note' },
+    { key: 'notes', name: '記下的事', ic: 'note', list: 'notes', at: 'at' },
   ]],
   ['看過的東西', [{ key: 'reports', name: '回報', ic: 'report' }, { key: 'digest', name: '每日整理', ic: 'digest' }]],
   ['學的', [{ key: 'quiz', name: '考題', ic: 'quiz' }, { key: 'course', name: '可以上的課', ic: 'course' }]],
-  ['檢討與試行', [{ key: 'checks', name: '檢討與試行', ic: 'check' }]],
-  ['每週', [{ key: 'plan', name: '週規劃', ic: 'plan', mode: 'planning', modeText: '規劃中' }, { key: 'review', name: '週回顧', ic: 'retro', mode: 'review', modeText: '回顧中' }]],
+  ['檢討與試行', [{ key: 'checks', name: '檢討與試行', ic: 'check', list: 'checks', at: 'since' }]],
+  ['每週', [
+    { key: 'plan', name: '週規劃', ic: 'plan', mode: 'planning', modeText: '規劃中', code: 'B68', action: 'week_plan_open', nudge: 'plan' },
+    { key: 'review', name: '週回顧', ic: 'retro', mode: 'review', modeText: '回顧中', code: 'B69', action: 'week_review_open', nudge: 'review' },
+  ]],
 ];
 
 // 哪幾個去處有一件「新的」。
@@ -29,28 +36,92 @@ export function placesWithNew(snapshot) {
   return out;
 }
 
+const list = (s, key) => (Array.isArray(s?.[key]) ? s[key].filter((x) => x && typeof x === 'object') : []);
+
+// 記下的事、檢討與試行：有一則比上次〔全部看過〕新的就加黃點。
+function freshIn(s, key, at) {
+  const seen = Number.isFinite(s.last_seen_all_at) ? s.last_seen_all_at : -Infinity;
+  return list(s, key).some((x) => Number.isFinite(x[at]) && x[at] > seen);
+}
+
+// 規劃中按〔週規劃〕：打開挑選欄（挑選欄那邊註冊；沒註冊就什麼都不做）。
+let onPlanEntry = null;
+export function setPlanEntry(fn) {
+  onPlanEntry = fn;
+}
+
 export function renderSide(view) {
   const s = view.snapshot;
   const counts = placeCounts(s.jobs);
   const fresh = placesWithNew(s);
   const res = h('p', { class: 'res', 'aria-live': 'polite' });
+  const dot = (label = '有新的') => h('span', { class: 'dot', role: 'img', 'aria-label': label });
+
   const entry = (e) => {
     const inMode = e.mode && s.mode === e.mode;
-    const isNewHere = e.place && fresh.has(e.place);
+    if (e.code) return weekEntry(view, e, inMode, res, dot);
+    const isNewHere = e.place ? fresh.has(e.place) : e.list ? freshIn(s, e.list, e.at) : false;
+    const n = e.place ? String(counts[e.place]) : e.list ? String(list(s, e.list).length) : '';
     return h('button', {
-      class: `ent${inMode ? ' cur' : ''}`, type: 'button', title: e.name,
-      'data-place': e.place, 'data-mode': inMode ? e.mode : null, 'data-new': isNewHere ? 'yes' : null,
+      class: 'ent', type: 'button', title: e.name,
+      'data-place': e.place ?? null, 'data-list': e.list ?? null, 'data-new': isNewHere ? 'yes' : null,
       on: { click: () => fill(res, `${e.name}：${NOT_YET}`) },
     },
     icon(e.ic),
     h('span', { class: 'nm' }, e.name),
-    h('span', { class: 'n' }, inMode ? e.modeText : e.place ? String(counts[e.place]) : ''),
-    isNewHere ? h('span', { class: 'dot', role: 'img', 'aria-label': '有新的' }) : h('span'));
+    h('span', { class: 'n' }, n),
+    isNewHere ? dot() : h('span'));
   };
-  fill($('side'), SECTIONS.map(([title, items]) => h('div', { class: 'sec' }, h('span', { class: 'n' }, title), items.map(entry))), res);
+  const goals = goalSection(s);
+  fill($('side'), goals, SECTIONS.map(([title, items]) => h('div', { class: 'sec' }, h('span', { class: 'n' }, title), items.map(entry))), res);
 
   // 寬 640 以下左欄收起：〔選單〕上的黃點表示左欄有新的。
   const menu = $('menu');
   menu.querySelector('.dot')?.remove();
-  if (fresh.size && [...fresh].some((p) => p !== 'this_week')) menu.append(h('span', { class: 'dot', role: 'img', 'aria-label': '左欄有新的' }));
+  const anyNew = [...fresh].some((p) => p !== 'this_week') || freshIn(s, 'notes', 'at') || freshIn(s, 'checks', 'since') || ['plan', 'review'].includes(s.week?.nudge);
+  if (anyNew) menu.append(dot('左欄有新的'));
+}
+
+// 本週目標：每個一行，名稱、下一行「做完 x／共 y」；左欄收成窄條時只剩圖示與「x／y」。
+function goalSection(s) {
+  const goals = list(s.week ?? {}, 'goals').filter((g) => Number.isFinite(g.id));
+  if (!goals.length) return null;
+  const counts = goalCounts(s);
+  return h('div', { class: 'sec', 'data-sec': 'goals' }, h('span', { class: 'n' }, '本週目標'),
+    goals.map((g) => {
+      const c = counts.get(g.id);
+      return h('div', { class: 'ent goal', title: g.text ?? '', 'data-goal': g.id },
+        icon('goal'),
+        h('span', { class: 'nm' }, g.text ?? ''),
+        h('span', { class: 'n' }, h('span', { class: 'lg' }, goalDone(c)), h('span', { class: 'st' }, `${c?.done ?? 0}／${c?.total ?? 0}`)));
+    }));
+}
+
+// 〔週規劃〕〔週回顧〕：整包列了這顆就照能不能按畫；在那個模式裡時框起來、寫模式名、按了不送；
+// 兩樣都不是（例如規劃中的〔週回顧〕）畫成停用的入口。入口一律畫。
+function weekEntry(view, e, inMode, res, dot) {
+  const s = view.snapshot;
+  const b = s.buttons && Object.hasOwn(s.buttons, e.code) ? s.buttons[e.code] : undefined;
+  const state = pressable({ up: view.transport === 'up', snapshot: s, button: b });
+  const lit = s.week?.nudge === e.nudge;
+  const disabled = !inMode && !(state?.can);
+  const click = () => {
+    if (inMode) {
+      if (e.mode === 'planning' && onPlanEntry) onPlanEntry();
+      return;
+    }
+    press({ code: e.code, action: e.action, job: null, check: b?.check ?? null, input: null, scope: e.code });
+  };
+  // 按過的結果字（處理中、完成、沒成功）寫在左欄最下面那行。
+  const r = resultFor(e.code);
+  if (r) fill(res, `${e.name}：${r.text}`);
+  return h('button', {
+    class: `ent${inMode ? ' cur' : ''}`, type: 'button', title: state && !state.can ? `${e.name}（${whyText(state.why)}）` : e.name,
+    'data-entry': e.key, 'data-button': inMode ? null : e.code, 'data-mode': inMode ? e.mode : null, 'data-new': lit ? 'yes' : null,
+    disabled, on: { click },
+  },
+  icon(e.ic),
+  h('span', { class: 'nm' }, e.name),
+  h('span', { class: 'n' }, inMode ? e.modeText : ''),
+  lit ? dot('今天該做') : h('span'));
 }

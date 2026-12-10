@@ -13,11 +13,15 @@
     "buttons_off_raw": null,
     "mode": "normal",
     "last_seen_all_at": 1796731200000,
-    "buttons": {"B01": {"can": true}, "B08": {"can": true}},
+    "buttons": {"B01": {"can": true}, "B08": {"can": true}, "B68": {"can": true}, "B69": {"can": true}},
     "revisions": [],
     "web_version": "w-20261209-01",
     "upgrade_raw": "試跑沒過：新版開不起來（資料檔結構比程式新）",
     "health": [{"raw": "背景工作的磁碟只剩 4%", "since": 1796779800000}],
+    "week": {"start": 1796572800000, "end": 1796918400000, "goals": [], "done_before": [], "summary": null, "leftover": [], "nudge": null},
+    "standup": null,
+    "notes": [],
+    "checks": [],
     "jobs": [
       {
         "id": 450, "version": 9, "changed_at": 1796779200000,
@@ -31,6 +35,7 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
         "buttons": {"B10": {"can": true}}
       },
       {
@@ -45,6 +50,7 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
         "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B57": {"can": true, "check": {"direction": "7a3f90c2"}}, "B58": {"can": true, "check": {"direction": "7a3f90c2"}}}
       },
       {
@@ -59,6 +65,7 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
         "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}}
       },
       {
@@ -73,6 +80,7 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
         "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B21": {"can": true}, "B22": {"can": true}, "B23": {"can": true}}
       },
       {
@@ -87,6 +95,7 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
         "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B21": {"can": true}, "B22": {"can": true}, "B23": {"can": true}}
       },
       {
@@ -101,6 +110,7 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
         "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B59": {"can": true, "check": {"fact": "ui"}}}
       },
       {
@@ -115,6 +125,7 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
         "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B60": {"can": true}}
       },
       {
@@ -129,6 +140,7 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
         "buttons": {"B10": {"can": true}, "B34": {"can": true}, "B36": {"can": true}}
       },
       {
@@ -143,6 +155,7 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
         "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B25": {"can": true, "check": {"pr": 237}}}
       },
       {
@@ -157,6 +170,7 @@
         "intended": "書目頁內文字級從 15 調到 17，行距跟著放寬", "delivered": "內文字級改成 17、行距 1.7，手機版一起改",
         "dropped_reason": null, "seen_at": null,
         "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
         "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B29": {"can": true}, "B36": {"can": true}}
       },
       {
@@ -171,6 +185,7 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
         "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}}
       }
     ]
@@ -195,6 +210,7 @@
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": null, "review_pick": null,
           "buttons": {"B10": {"can": true}, "B36": {"can": true}}
         }
       }
@@ -218,6 +234,7 @@
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": null, "review_pick": null,
           "buttons": {"B10": {"can": true}, "B38": {"can": true}}
         }
       }
@@ -241,6 +258,7 @@
           "intended": null, "delivered": null,
           "dropped_reason": "書評來源的網站改版了，先不做", "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": null, "review_pick": null,
           "buttons": {"B10": {"can": true}}
         }
       }
@@ -264,6 +282,7 @@
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": null, "review_pick": null,
           "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B25": {"can": true, "check": {"pr": 237}}}
         }
       }
@@ -287,6 +306,7 @@
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": null, "review_pick": null,
           "buttons": {"B10": {"can": true}, "B36": {"can": true}}
         }
       }
@@ -310,6 +330,7 @@
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": null, "review_pick": null,
           "buttons": {"B10": {"can": true}, "B36": {"can": true}}
         }
       }
@@ -333,6 +354,7 @@
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": null, "review_pick": null,
           "buttons": {"B10": {"can": true}, "B36": {"can": true}}
         }
       }
@@ -356,6 +378,7 @@
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": null, "review_pick": null,
           "buttons": {"B10": {"can": true}, "B36": {"can": true}}
         }
       }
@@ -379,6 +402,7 @@
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": null, "review_pick": null,
           "buttons": {"B10": {"can": true}, "B36": {"can": true}}
         }
       }

@@ -53,6 +53,10 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .res.ask{color:var(--wait);font-weight:600;white-space:normal}
 .res.bad{color:var(--stuck);font-weight:600;white-space:normal}
 .res.why{white-space:normal}               /* 停用原因 */
+.btn.on.keep{background:#3a423f;border-color:var(--done);color:var(--done)}   /* 去處選了「下週繼續」 */
+.btn.on.held{background:#43423f;border-color:var(--wait);color:var(--wait)}   /* 去處選了以後、暫停、放棄 */
+.row.need{box-shadow:inset 0 0 0 1px var(--sysedge)}   /* 還沒選去處的那列 */
+.xi.need{box-shadow:inset 0 0 0 1px var(--sysedge);margin:0 -12px;padding-left:12px;padding-right:12px}
 .btn.rec{background:var(--selbg);border-color:var(--blue);color:var(--fg);font-weight:700}   /* 選一個的「建議」選項 */
 .btn.rec em{font-style:normal;color:var(--blue);margin-left:4px}
 .more{background:transparent;border:0;border-radius:6px;width:28px;height:24px;display:inline-flex;align-items:center;justify-content:center;color:var(--fg2);flex:none}   /* 〔⋯〕 */
@@ -86,20 +90,59 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .ent.cur{background:var(--raise);box-shadow:inset 0 0 0 1px var(--blue)}
 .ent.cur .n{color:var(--blue)}
 .side .res{padding:0 8px;white-space:normal}
+.ent[disabled]{color:var(--fg3);cursor:not-allowed;background:transparent}
+.ent.goal{grid-template-columns:16px minmax(0,1fr) 8px;align-items:start;cursor:default}
+.ent.goal:hover{background:transparent}
+.ent.goal .ic{margin-top:3px}
+.ent.goal .nm{font-weight:600;grid-column:2}
+.ent.goal .n{grid-column:2;grid-row:2}
+.ent .st{display:none}
 .menu .dot{position:absolute;top:-3px;right:-3px;width:9px;height:9px;border:2px solid var(--panel)}
 /* 左欄收成窄條：只剩圖示與件數，黃點疊在右上 */
 .lay.open .side{gap:10px}
 .lay.open .sec>.n,.lay.open .ent .nm,.lay.open .side .res{display:none}
 .lay.open .ent{grid-template-columns:1fr;justify-items:center;row-gap:1px;padding:5px 2px;position:relative}
 .lay.open .ent .dot{position:absolute;top:4px;right:6px}
-.lay.open .ent:not(:has(.dot))>span:last-child{display:none}
+.lay.open .ent:not(.goal):not(:has(.dot))>span:last-child{display:none}
+.lay.open .ent .lg{display:none}
+.lay.open .ent .st{display:inline}
 
 /* ③ 摘要行 */
 .sumrow{background:var(--panel);border:1px solid var(--edge);border-radius:6px;padding:9px 12px;margin-bottom:8px}
 .sumrow .sh{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap}
 .sumrow .sh b{font-weight:700}
-.sumrow.mode .sh b{color:var(--blue)}
-.sumrow.rv .sh b{color:var(--done)}
+.sumrow .sh .btns{display:flex;gap:6px;flex-wrap:wrap;margin-left:auto}
+.sumrow .sh .say{flex:1 1 320px;min-width:0}
+.sumrow.mode .sh>b{color:var(--blue)}
+.sumrow.rv .sh>b{color:var(--done)}
+.sumrow .say b.hl{color:var(--fg);font-weight:700}
+.sumrow.rv .say b.hl{color:var(--wait)}                 /* 回顧中「還有 N 件沒選去處」 */
+.sumrow .warn{color:var(--wait);font-weight:600;margin-top:6px}   /* 上週沒選去處沒選完 */
+.sumrow>.acts:has(>.res:empty:only-child){display:none}   /* 沒有停用原因、也還沒按過：不佔一行 */
+/* 規劃中的目標：一行一個輸入框＋〔刪掉〕 */
+.goals{display:flex;flex-direction:column;gap:6px;padding-top:8px}
+.gl{display:grid;grid-template-columns:16px minmax(0,1fr) auto;align-items:center;column-gap:10px}
+.gl .fld{width:100%}
+.gl .res{grid-column:2/-1}
+/* 回顧中：本週摘要、檢討建議、試行規則、以後放太久的，一項一小列 */
+.sumtext{display:block;width:100%;min-height:8.5em;margin-top:6px;resize:vertical;line-height:1.6;field-sizing:content}
+/* 早會稿攤開：一條主線一段，段內三小段，每句一行 */
+.sub .acts:first-child{margin-top:4px}
+.sus{padding:8px 0 2px;border-top:1px solid var(--line)}
+.sus:first-of-type{border-top:0}
+.sut{font-weight:700}
+.sup{margin-top:4px}
+.sup>.n{display:block;margin-top:2px}
+.sul{display:flex;align-items:baseline;gap:4px 10px;flex-wrap:wrap;padding:3px 0}
+.sul>.lt{flex:1 1 260px;min-width:0;text-align:left;background:transparent;border:0;padding:0;color:var(--fg);overflow-wrap:anywhere}
+.sul>button.lt:hover{color:#fff;text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--edge)}
+.sul>.acts{margin-top:0}
+.sul .ln{display:flex;gap:8px;align-items:center;flex:1;flex-wrap:wrap}
+.sul .ln .fld{flex:1 1 240px}
+/* 點早會稿一句找到的那件：亮一下 */
+.flash{animation:flash 1.2s ease-out}
+@keyframes flash{from{background:var(--selbg);box-shadow:inset 0 0 0 1px var(--blue)}to{background:transparent;box-shadow:inset 0 0 0 1px transparent}}
+@media (prefers-reduced-motion:reduce){.flash{animation:none;box-shadow:inset 0 0 0 1px var(--blue)}}
 
 /* 總表標題列 */
 .bh{display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap;margin:14px 0 12px}
@@ -119,6 +162,11 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .grp.you>.gh h3{color:var(--wait)}
 .grp.you>.gh .n{color:var(--fg2)}
 .grp>.gh:last-child{border-bottom:0}
+/* 做完組依本週目標分段的段標 */
+.goalsec{display:flex;align-items:baseline;gap:8px;padding:8px 12px 6px;border-top:1px solid var(--line);background:var(--panel)}
+.goalsec b{font-weight:700}
+.grp>.gh+.goalsec{border-top:0}
+.goalsec+.row{border-top:0}
 .empty{padding:12px;color:var(--fg2)}
 
 /* ④⑤ 列（工作列、一般列同一套骨架） */
@@ -197,6 +245,12 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .card{display:grid;grid-template-columns:16px minmax(0,1fr) auto;column-gap:10px;align-items:start;background:var(--panel);border:1px solid var(--edge);border-radius:6px;padding:8px 10px;margin:6px 0}
 .card>.ic{margin-top:3px}
 .card .r{margin-top:6px}
+.card .hd{font-weight:600;overflow-wrap:anywhere}
+.card .l2{margin-top:2px}
+.card[draggable="true"]{cursor:grab}
+.note .src{color:var(--fg2);font-weight:600}
+.note .tx{overflow-wrap:anywhere}
+.main.drop{outline:2px dashed var(--blue);outline-offset:4px;border-radius:6px}   /* 挑選欄的卡拖到總表上方 */
 .ok-y{color:var(--wait)}
 .msg{display:grid;grid-template-columns:16px minmax(0,1fr);column-gap:10px;background:var(--panel);border:1px solid var(--edge);border-radius:6px;padding:8px 10px;margin-bottom:6px}
 .msg.me{background:var(--selbg)}

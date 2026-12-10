@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { GLOBAL_WHY, KIND_LABEL, PR_STATES, TRACKS, WHY } from '../js/text.js';
+import { CHECK_KIND, GLOBAL_WHY, KIND_LABEL, NOTE_SOURCE, PR_STATES, REVIEW_PICK, RULE_LABEL, STANDUP_PART, TRACKS, WHY } from '../js/text.js';
 import { KIND_ORDER, PLACES, STATE_GROUP } from '../js/board.js';
 import { LOCAL_ONLY } from '../js/rules.js';
 import { ACTIONS, TWICE } from '../js/act.js';
@@ -85,6 +85,33 @@ test('PR 五種狀態跟格式說明欄位表 `pr` 那列一樣', () => {
   const codes = [...row.split('`state` 是')[1].matchAll(/`([a-z_]+)`/g)].map((m) => m[1]);
   assert.equal(codes.length, 5, row);
   assert.deepEqual(Object.keys(PR_STATES).sort(), codes.sort());
+});
+
+// 一行裡某幾個字之後、到「；」「。」或「|」之前的代號（跟形狀測試讀代號的寫法一樣）。
+function codesIn(startsWith, lead) {
+  const line = doc.split('\n').find((l) => l.startsWith(startsWith));
+  assert.ok(line, `格式說明找不到「${startsWith}」那行`);
+  const rest = line.split(lead)[1];
+  assert.ok(rest !== undefined, `「${startsWith}」那行沒有「${lead}」`);
+  return [...rest.split(/[；。|]/)[0].matchAll(/`([a-z_]+)`/g)].map((m) => m[1]);
+}
+
+test('每週功能的五組代號跟格式說明一樣：回顧選的去處、早會稿的段、記下的事從哪來、檢討與試行兩種、該亮哪個入口', () => {
+  assert.deepEqual(Object.keys(REVIEW_PICK), codesIn('| `review_pick` |', '選了哪個：'));
+  assert.deepEqual(Object.keys(STANDUP_PART), codesIn('| `lines` |', '是哪一段：'));
+  assert.deepEqual(Object.keys(NOTE_SOURCE), codesIn('| `source` |', '從哪來：'));
+  assert.deepEqual(Object.keys(CHECK_KIND), codesIn('| `kind` | 代號 | 哪種', '哪種：'));
+  assert.deepEqual(['plan', 'review'], codesIn('| `nudge` |', '入口：'));
+});
+
+test('試行規則 B47 的按鈕字跟動作表那幾列一樣', () => {
+  const rows = doc.split('\n').filter((l) => l.startsWith('| B47 '));
+  const inDoc = Object.fromEntries(rows.map((l) => {
+    const c = l.split('|').map((x) => x.trim());
+    return [c[2].replaceAll('`', ''), c[1].replace(/^B47 /, '')];
+  }));
+  assert.ok(rows.length >= 7, `動作表只讀到 ${rows.length} 列 B47`);
+  assert.deepEqual(RULE_LABEL, inDoc);
 });
 
 test('只在畫面動的按鈕跟格式說明那段第一句一樣', () => {

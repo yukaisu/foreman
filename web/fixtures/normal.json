@@ -13,13 +13,36 @@
     "buttons_off_raw": null,
     "mode": "normal",
     "last_seen_all_at": 1796731200000,
-    "buttons": {"B01": {"can": true}, "B08": {"can": true}},
-    "revisions": [
-      {"id": 3, "table": "code-change", "from": 4, "to": 5, "summary": "審查改成兩輪：第一輪只看計畫有沒有漏，第二輪才看程式碼", "count": 3, "since": 1796767200000}
-    ],
+    "buttons": {"B01": {"can": true}, "B08": {"can": true}, "B06": {"can": true}, "B68": {"can": true}, "B69": {"can": true}},
+    "revisions": [{"id": 3, "table": "code-change", "from": 4, "to": 5, "summary": "審查改成兩輪：第一輪只看計畫有沒有漏，第二輪才看程式碼", "count": 3, "since": 1796767200000}],
     "web_version": "w-20261209-01",
     "upgrade_raw": null,
     "health": [],
+    "week": {"start": 1796572800000, "end": 1796918400000, "goals": [{"id": 1, "text": "找書：新版搜尋週四上正式站"}, {"id": 2, "text": "商品辨識：去背換新模型上線"}, {"id": 3, "text": "工具與流程：新首頁打得開"}], "done_before": [5, 4, 6], "summary": null, "leftover": [], "nudge": "plan"},
+    "standup": {
+      "id": 31,
+      "at": 1796774400000,
+      "lines": [
+        {"n": 1, "stream": "找書", "part": "done", "job": 405, "text": "書目頁圖片延遲載入做完，PR #231 已合併。", "dropped": false},
+        {"n": 2, "stream": "找書", "part": "doing", "job": 418, "text": "書目頁的作者連結：正在補作者頁的測試，剩兩個案例。", "dropped": false},
+        {"n": 3, "stream": "找書", "part": "doing", "job": 422, "text": "搜尋頁的庫存篩選：等搜尋結果加上庫存做完才接著做。", "dropped": false},
+        {"n": 4, "stream": "找書", "part": "you", "job": 412, "text": "搜尋結果加上庫存：計畫寫好了，等你核准。", "dropped": false},
+        {"n": 5, "stream": "找書", "part": "you", "job": 413, "text": "價格比對要不要含運費：等你選一個。", "dropped": true},
+        {"n": 6, "stream": "商品辨識", "part": "you", "job": 416, "text": "商品照去背換新模型：改好了，檢查都過，等你合併。", "dropped": false},
+        {"n": 7, "stream": "商品辨識", "part": "you", "job": 419, "text": "雲端金鑰要你親手設定，AI 碰不到。", "dropped": false},
+        {"n": 8, "stream": "工具與流程", "part": "doing", "job": 430, "text": "新首頁分三件做：一件做完，一件在上面等你核准。", "dropped": false},
+        {"n": 9, "stream": "工具與流程", "part": "you", "job": 433, "text": "回覆檢查多擋一種寫法：等你同意併回 main。", "dropped": false}
+      ]
+    },
+    "notes": [
+      {"id": 51, "source": "mine", "text": "書目頁的出版社也要能點", "at": 1796736600000, "stream": "找書", "guess": {"id": 418, "title": "書目頁的作者連結改成可點"}, "buttons": {"B48": {"can": true}}},
+      {"id": 52, "source": "said", "text": "回顧摘要要不要列出每件花了多久，還沒說定", "at": 1796626800000, "stream": "工具與流程", "guess": null, "buttons": {"B48": {"can": true}, "B53": {"can": true}}},
+      {"id": 53, "source": "stream", "text": "條碼辨識門檻要重調", "at": 1796313600000, "stream": "商品辨識", "guess": null, "buttons": {"B48": {"can": true}}}
+    ],
+    "checks": [
+      {"id": 61, "kind": "suggestion", "title": "核准計畫平均等了 1.5 天", "text": "上週 3 件計畫都等超過一天才核准，AI 在那段時間停著。建議週一、週三早上各看一次等你組。", "since": 1796605200000, "until": null, "actions": [], "buttons": {"B27": {"can": true}}},
+      {"id": 62, "kind": "rule", "title": "PR 標題超過 25 字就擋", "text": "記錄期間有 4 次會被擋下；背景 AI 逐筆看過，3 次該擋、1 次是誤擋。", "since": 1796436000000, "until": 1797004800000, "actions": ["rule_enforce", "rule_retire", "rule_observe_more"], "buttons": {"B47": {"can": true}}}
+    ],
     "jobs": [
       {
         "id": 412, "version": 7, "changed_at": 1796770800000,
@@ -33,7 +56,8 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B15": {"can": true}}
+        "goal": 1, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B15": {"can": true}, "B35": {"can": true}}
       },
       {
         "id": 431, "version": 7, "changed_at": 1796770800000,
@@ -47,7 +71,8 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B15": {"can": true}}
+        "goal": 3, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B15": {"can": true}, "B35": {"can": true}}
       },
       {
         "id": 413, "version": 9, "changed_at": 1796778600000,
@@ -61,7 +86,8 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B13": {"can": true, "check": {"question": 88}}, "B12": {"can": true, "check": {"question": 88, "text": "價格比對要含運費嗎？"}}}
+        "goal": 1, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B13": {"can": true, "check": {"question": 88}}, "B12": {"can": true, "check": {"question": 88, "text": "價格比對要含運費嗎？"}}, "B35": {"can": true}}
       },
       {
         "id": 414, "version": 5, "changed_at": 1796763600000,
@@ -75,7 +101,8 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B17": {"can": true, "check": {"mockup": "v2"}}, "B18": {"can": true, "check": {"mockup": "v2"}}}
+        "goal": 1, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B17": {"can": true, "check": {"mockup": "v2"}}, "B18": {"can": true, "check": {"mockup": "v2"}}, "B35": {"can": true}}
       },
       {
         "id": 416, "version": 18, "changed_at": 1796774400000,
@@ -89,7 +116,8 @@
         "intended": "去背改用新模型，邊緣毛邊少一半", "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B24": {"can": true, "check": {"pr": 233, "head": "c3d9e1a2"}}, "B26": {"can": true, "check": {"pr": 233}}}
+        "goal": 2, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B24": {"can": true, "check": {"pr": 233, "head": "c3d9e1a2"}}, "B26": {"can": true, "check": {"pr": 233}}, "B35": {"can": true}}
       },
       {
         "id": 433, "version": 9, "changed_at": 1796774400000,
@@ -103,7 +131,8 @@
         "intended": "回覆裡出現自己造的詞時擋下來要求重寫", "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B51": {"can": true, "check": {"head": "8e21f0b7"}}}
+        "goal": null, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B51": {"can": true, "check": {"head": "8e21f0b7"}}, "B35": {"can": true}}
       },
       {
         "id": 417, "version": 6, "changed_at": 1796709600000,
@@ -117,7 +146,8 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": 1796745600000,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B27": {"can": true, "check": {"report": "5d0c9e12"}}, "B28": {"can": true, "check": {"quiz": 31}}}
+        "goal": null, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B27": {"can": true, "check": {"report": "5d0c9e12"}}, "B28": {"can": true, "check": {"quiz": 31}}, "B35": {"can": true}}
       },
       {
         "id": 419, "version": 4, "changed_at": 1796702400000,
@@ -131,7 +161,8 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-        "buttons": {"B11": {"can": true}, "B29": {"can": true}, "B36": {"can": true}}
+        "goal": 2, "review_pick": null,
+        "buttons": {"B11": {"can": true}, "B29": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
       },
       {
         "id": 420, "version": 8, "changed_at": 1796673600000,
@@ -145,7 +176,8 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "51aa0c3e", "review": "77d2b019"}}}
+        "goal": 1, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "51aa0c3e", "review": "77d2b019"}}, "B35": {"can": true}}
       },
       {
         "id": 418, "version": 12, "changed_at": 1796780100000,
@@ -158,9 +190,9 @@
         "grants": {"plan": true, "merge": false, "children_plan": null, "children_merge": null},
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
-        "touches_ui": true, "approved_waiting_start": false, "merged_into": null,
-        "merged_in": [{"id": 448, "title": "作者名字在手機上點不到", "at": 1796695200000, "original": "作者名字在手機上點不到：書目頁手機版作者那行字太小，常按到旁邊的出版社"}],
-        "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B37": {"can": true}}
+        "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [{"id": 448, "title": "作者名字在手機上點不到", "at": 1796695200000, "original": "作者名字在手機上點不到：書目頁手機版作者那行字太小，常按到旁邊的出版社"}],
+        "goal": 1, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B37": {"can": true}, "B35": {"can": true}}
       },
       {
         "id": 430, "version": 21, "changed_at": 1796779200000,
@@ -174,7 +206,8 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-        "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B16": {"can": true}, "B55": {"can": true}}
+        "goal": 3, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B16": {"can": true}, "B55": {"can": true}, "B35": {"can": true}}
       },
       {
         "id": 422, "version": 3, "changed_at": 1796770800000,
@@ -188,7 +221,8 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-        "buttons": {"B10": {"can": true}, "B36": {"can": true}}
+        "goal": 1, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
       },
       {
         "id": 423, "version": 4, "changed_at": 1796716800000,
@@ -202,7 +236,8 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-        "buttons": {"B10": {"can": true}, "B36": {"can": true}}
+        "goal": 3, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
       },
       {
         "id": 421, "version": 2, "changed_at": 1796709600000,
@@ -216,7 +251,8 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-        "buttons": {"B10": {"can": true}, "B33": {"can": true}, "B15": {"can": true}, "B36": {"can": true}}
+        "goal": 3, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B33": {"can": true}, "B15": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
       },
       {
         "id": 432, "version": 6, "changed_at": 1796752800000,
@@ -230,7 +266,8 @@
         "intended": "書目頁底下列出同作者的其他書，最多六本，照出版日期新到舊", "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": true, "approved_waiting_start": true, "merged_into": null, "merged_in": [],
-        "buttons": {"B10": {"can": true}, "B63": {"can": true}, "B36": {"can": true}}
+        "goal": null, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B63": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
       },
       {
         "id": 405, "version": 15, "changed_at": 1796688000000,
@@ -244,6 +281,7 @@
         "intended": "書目頁的圖片捲到才載入，首頁開得比較快", "delivered": "書目頁圖片捲到才載入，首屏載入從 2.8 秒降到 1.9 秒",
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": 1, "review_pick": null,
         "buttons": {"B10": {"can": true}}
       },
       {
@@ -258,6 +296,7 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
         "buttons": {"B10": {"can": true}, "B31": {"can": true}}
       },
       {
@@ -272,6 +311,7 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
         "buttons": {"B10": {"can": true}, "B31": {"can": true}}
       },
       {
@@ -286,6 +326,7 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
         "buttons": {"B10": {"can": true}, "B39": {"can": true}}
       },
       {
@@ -300,6 +341,7 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
         "buttons": {"B10": {"can": true}, "B38": {"can": true}}
       },
       {
@@ -314,6 +356,7 @@
         "intended": null, "delivered": null,
         "dropped_reason": "新首頁不放輪播了", "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
         "buttons": {"B10": {"can": true}}
       },
       {
@@ -327,8 +370,8 @@
         "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
         "intended": null, "delivered": null,
         "dropped_reason": "併進：書目頁的作者連結改成可點", "seen_at": null,
-        "touches_ui": null, "approved_waiting_start": false,
-        "merged_into": {"id": 418, "title": "書目頁的作者連結改成可點", "at": 1796695200000}, "merged_in": [],
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": {"id": 418, "title": "書目頁的作者連結改成可點", "at": 1796695200000}, "merged_in": [],
+        "goal": null, "review_pick": null,
         "buttons": {"B10": {"can": true}}
       },
       {
@@ -342,8 +385,8 @@
         "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
         "intended": null, "delivered": null,
         "dropped_reason": "併進：書目頁的作者連結改成可點", "seen_at": null,
-        "touches_ui": null, "approved_waiting_start": false,
-        "merged_into": {"id": 418, "title": "書目頁的作者連結改成可點", "at": 1796781596000}, "merged_in": [],
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": {"id": 418, "title": "書目頁的作者連結改成可點", "at": 1796781596000}, "merged_in": [],
+        "goal": null, "review_pick": null,
         "buttons": {"B10": {"can": true}, "B66": {"can": true}}
       }
     ]
@@ -374,7 +417,8 @@
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-          "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B15": {"can": true}}
+          "goal": 1, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B15": {"can": true}, "B35": {"can": true}}
         }
       }
     },
@@ -397,7 +441,8 @@
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-          "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "51aa0c3e", "review": "77d2b019"}}}
+          "goal": 1, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "51aa0c3e", "review": "77d2b019"}}, "B35": {"can": true}}
         }
       }
     },
@@ -420,7 +465,8 @@
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-          "buttons": {"B10": {"can": true}, "B36": {"can": true}}
+          "goal": 1, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
         }
       }
     },
@@ -443,7 +489,8 @@
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-          "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B13": {"can": true, "check": {"question": 88}}, "B12": {"can": true, "check": {"question": 88, "text": "價格比對要含運費嗎？"}}}
+          "goal": 1, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B13": {"can": true, "check": {"question": 88}}, "B12": {"can": true, "check": {"question": 88, "text": "價格比對要含運費嗎？"}}, "B35": {"can": true}}
         }
       }
     },
@@ -466,7 +513,8 @@
           "intended": "搜尋結果每本書旁邊顯示門市庫存，庫存每小時從門市系統抓一次", "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-          "buttons": {"B10": {"can": true}, "B36": {"can": true}}
+          "goal": 1, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
         }
       }
     },
@@ -489,7 +537,8 @@
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-          "buttons": {"B10": {"can": true}, "B33": {"can": true}, "B15": {"can": true}, "B36": {"can": true}}
+          "goal": 3, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B33": {"can": true}, "B15": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
         }
       }
     },
@@ -512,7 +561,8 @@
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-          "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B16": {"can": true}, "B55": {"can": true}}
+          "goal": 3, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B16": {"can": true}, "B55": {"can": true}, "B35": {"can": true}}
         }
       }
     },
@@ -535,7 +585,8 @@
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-          "buttons": {"B10": {"can": true}, "B36": {"can": true}}
+          "goal": 1, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
         }
       }
     },
@@ -558,7 +609,8 @@
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-          "buttons": {"B10": {"can": true}, "B36": {"can": true}}
+          "goal": 1, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
         }
       }
     },
@@ -581,7 +633,8 @@
           "intended": "去背改用新模型，邊緣毛邊少一半", "delivered": "商品照去背改用新模型，邊緣毛邊少了，處理時間差不多",
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-          "buttons": {"B10": {"can": true}}
+          "goal": 2, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B35": {"can": true}}
         }
       }
     },
@@ -604,7 +657,8 @@
           "intended": "去背改用新模型，邊緣毛邊少一半", "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-          "buttons": {"B10": {"can": true}, "B36": {"can": true}}
+          "goal": 2, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
         }
       }
     },
@@ -627,7 +681,8 @@
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": 1796745600000,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-          "buttons": {"B10": {"can": true}}
+          "goal": null, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B35": {"can": true}}
         }
       }
     },
@@ -650,7 +705,8 @@
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-          "buttons": {"B10": {"can": true}}
+          "goal": 2, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B35": {"can": true}}
         }
       }
     },
@@ -673,6 +729,7 @@
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": null, "review_pick": null,
           "buttons": {"B10": {"can": true}, "B33": {"can": true}, "B15": {"can": true}, "B36": {"can": true}}
         }
       }
@@ -696,6 +753,7 @@
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": null, "review_pick": null,
           "buttons": {"B10": {"can": true}, "B39": {"can": true}}
         }
       }
@@ -718,8 +776,8 @@
           "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
           "intended": null, "delivered": null,
           "dropped_reason": "併進：書目頁的作者連結改成可點", "seen_at": null,
-          "touches_ui": null, "approved_waiting_start": false,
-          "merged_into": {"id": 418, "title": "書目頁的作者連結改成可點", "at": 1796781602000}, "merged_in": [],
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": {"id": 418, "title": "書目頁的作者連結改成可點", "at": 1796781602000}, "merged_in": [],
+          "goal": null, "review_pick": null,
           "buttons": {"B10": {"can": true}, "B66": {"can": true}}
         }
       }
@@ -743,6 +801,7 @@
           "intended": null, "delivered": null,
           "dropped_reason": "相似書要先有書目分類，現在做不了", "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": null, "review_pick": null,
           "buttons": {"B10": {"can": true}}
         }
       }
@@ -765,9 +824,9 @@
           "grants": {"plan": true, "merge": false, "children_plan": null, "children_merge": null},
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
-          "touches_ui": true, "approved_waiting_start": false, "merged_into": null,
-          "merged_in": [{"id": 448, "title": "作者名字在手機上點不到", "at": 1796695200000, "original": "作者名字在手機上點不到：書目頁手機版作者那行字太小，常按到旁邊的出版社"}],
-          "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B37": {"can": true}}
+          "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [{"id": 448, "title": "作者名字在手機上點不到", "at": 1796695200000, "original": "作者名字在手機上點不到：書目頁手機版作者那行字太小，常按到旁邊的出版社"}],
+          "goal": 1, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B37": {"can": true}, "B35": {"can": true}}
         }
       }
     },
@@ -790,6 +849,7 @@
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": null, "review_pick": null,
           "buttons": {"B10": {"can": true}, "B33": {"can": true}, "B15": {"can": true}, "B36": {"can": true}}
         }
       }
@@ -813,7 +873,8 @@
           "intended": "回覆裡出現自己造的詞時擋下來要求重寫", "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-          "buttons": {"B10": {"can": true}, "B36": {"can": true}}
+          "goal": null, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
         }
       }
     },
@@ -836,7 +897,8 @@
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-          "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B16": {"can": true}, "B55": {"can": true}}
+          "goal": 3, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B16": {"can": true}, "B55": {"can": true}, "B35": {"can": true}}
         }
       }
     },
@@ -859,7 +921,8 @@
           "intended": "書目頁底下列出同作者的其他書，最多六本，照出版日期新到舊", "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-          "buttons": {"B10": {"can": true}, "B36": {"can": true}}
+          "goal": null, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
         }
       }
     },
@@ -882,9 +945,112 @@
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": null, "review_pick": null,
           "buttons": {"B10": {"can": true}, "B31": {"can": true}}
         }
       }
+    },
+    {
+      "button": "B06",
+      "job": null,
+      "sent": {"format": 3, "button": "B06", "action": "standup_edit", "job": null, "version": null, "check": null, "input": {"line": 2, "text": "書目頁的作者連結：作者頁的測試剩兩個案例，今天補完。"}},
+      "reply": {"format": 3, "ok": true, "job": null}
+    },
+    {
+      "button": "B06",
+      "job": null,
+      "sent": {"format": 3, "button": "B06", "action": "standup_drop_line", "job": null, "version": null, "check": null, "input": {"line": 3}},
+      "reply": {"format": 3, "ok": true, "job": null}
+    },
+    {
+      "button": "B68",
+      "job": null,
+      "sent": {"format": 3, "button": "B68", "action": "week_plan_open", "job": null, "version": null, "check": null, "input": null},
+      "reply": {"format": 3, "ok": true, "job": null}
+    },
+    {
+      "button": "B69",
+      "job": null,
+      "sent": {"format": 3, "button": "B69", "action": "week_review_open", "job": null, "version": null, "check": null, "input": null},
+      "reply": {"format": 3, "ok": true, "job": null}
+    },
+    {
+      "button": "B35",
+      "job": 421,
+      "sent": {"format": 3, "button": "B35", "action": "goal_assign", "job": 421, "version": 2, "check": null, "input": {"goal": 1}},
+      "reply": {
+        "format": 3,
+        "ok": true,
+        "job": {
+          "id": 421, "version": 2, "changed_at": 1796709600000,
+          "title": "首頁載入時間量一次", "project": "foreman", "stream": "工具與流程", "moved_from": null,
+          "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
+          "place": "this_week", "place_since": 1796709600000, "state": "not_started",
+          "you": null,
+          "waits_for": null, "ai": {"running": false, "last_output_at": null, "doing": null},
+          "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null,
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "intended": null, "delivered": null,
+          "dropped_reason": null, "seen_at": null,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": 1, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B33": {"can": true}, "B15": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
+        }
+      }
+    },
+    {
+      "button": "B27",
+      "job": null,
+      "sent": {"format": 3, "button": "B27", "action": "suggestion_seen", "job": null, "version": null, "check": null, "input": {"item": 61}},
+      "reply": {"format": 3, "ok": true, "job": null}
+    },
+    {
+      "button": "B47",
+      "job": null,
+      "sent": {"format": 3, "button": "B47", "action": "rule_enforce", "job": null, "version": null, "check": null, "input": {"rule": 62}},
+      "reply": {"format": 3, "ok": true, "job": null}
+    },
+    {
+      "button": "B47",
+      "job": null,
+      "sent": {"format": 3, "button": "B47", "action": "rule_retire", "job": null, "version": null, "check": null, "input": {"rule": 62}},
+      "reply": {"format": 3, "ok": true, "job": null}
+    },
+    {
+      "button": "B47",
+      "job": null,
+      "sent": {"format": 3, "button": "B47", "action": "rule_observe_more", "job": null, "version": null, "check": null, "input": {"rule": 62}},
+      "reply": {"format": 3, "ok": true, "job": null}
+    },
+    {
+      "button": "B48",
+      "job": null,
+      "sent": {"format": 3, "button": "B48", "action": "note_to_job", "job": null, "version": null, "check": null, "input": {"note": 51}},
+      "reply": {"format": 3, "ok": true, "job": null}
+    },
+    {
+      "button": "B48",
+      "job": null,
+      "sent": {"format": 3, "button": "B48", "action": "note_merge_into", "job": null, "version": null, "check": null, "input": {"note": 51, "into": 418}},
+      "reply": {"format": 3, "ok": true, "job": null}
+    },
+    {
+      "button": "B48",
+      "job": null,
+      "sent": {"format": 3, "button": "B48", "action": "note_later", "job": null, "version": null, "check": null, "input": {"note": 53}},
+      "reply": {"format": 3, "ok": true, "job": null}
+    },
+    {
+      "button": "B48",
+      "job": null,
+      "sent": {"format": 3, "button": "B48", "action": "note_delete", "job": null, "version": null, "check": null, "input": {"note": 53}},
+      "reply": {"format": 3, "ok": true, "job": null}
+    },
+    {
+      "button": "B53",
+      "job": null,
+      "sent": {"format": 3, "button": "B53", "action": "said_confirm", "job": null, "version": null, "check": null, "input": {"said": 52}},
+      "reply": {"format": 3, "ok": true, "job": null}
     }
   ]
 }
