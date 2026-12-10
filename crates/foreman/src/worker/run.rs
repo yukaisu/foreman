@@ -24,7 +24,9 @@
 //!   所以檔不加鎖、暫存檔名固定。
 //! - 取回改動（派工單有 `collect` 才做，`collect.rs`）時，AI 留下的背景程式可能還在寫檔（它們要等工人結束才被
 //!   系統收掉），收到的是讀到那一刻的內容；收回沒有時限，由控制程式照那一格的時限管。
-//! - AI 的一行輸出不設長度上限：假 AI 與 Claude Code 每行都有換行；之後叫真的 Claude Code 那條線再看要不要設。
+//! - AI 的一行輸出不設長度上限：假 AI 與 Claude Code 每行都有換行，2026-12-10 錄到 Claude Code 最長的一行約 5,100 字。
+//!   一行是整份讀進記憶體，AI 讀很大的檔時那一行會跟著大；真的出問題（工人記憶體長到被系統砍）時再設，
+//!   現在設了反而要決定截斷後怎麼判讀。
 
 use super::collect::{self, Collector, Counts};
 use super::launch::{Launcher, Talk, new_talk_id, pick};

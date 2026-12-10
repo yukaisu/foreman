@@ -5,7 +5,7 @@
 //! 邊界：AI 是假的（`foreman fake-ai` 或一小段 `/bin/sh`）；從工人程式開始都是真的：真的起程序、
 //! 真的檔、真的訊號、真的時間（回報 50 毫秒一次）。每一列起工人最多等 10 秒，超過就砍掉、這列失敗。
 //! 保護不到：經系統的服務管理起與收工人、整組收掉時工人跟 AI 一起死（tests/worker_systemd.rs）；
-//! 真的 Claude Code 的輸出長相（之後叫真的 Claude Code 那條線）；交了結果賴著不走、過了等待上限被工人砍掉，
+//! 真的 Claude Code 的輸出長相（tests/worker_claude.rs、tests/claude_real.rs）；交了結果賴著不走、過了等待上限被工人砍掉，
 //! 與對話編號、AI 的資料夾、環境（tests/worker_launch.rs）；收回 AI 的改動（tests/worker_collect.rs）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

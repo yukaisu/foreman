@@ -92,7 +92,7 @@ pub struct Config {
     pub worker_argv: Vec<OsString>,
     /// 工人要帶的環境變數（系統起的工人拿不到呼叫者的環境，見 `service::WorkerCommand`）。
     pub worker_env: Vec<(OsString, OsString)>,
-    /// 派工單裡「AI 要怎麼啟動」：哪一種、指令、要加與要拿掉的環境變數。這一版是假 AI。
+    /// 派工單裡「AI 要怎麼啟動」：哪一種、指令、要加與要拿掉的環境變數。預設是假 AI；`foreman run --ai claude` 換成 Claude Code。
     pub ai_kind: AiKind,
     pub ai_argv: Vec<String>,
     pub ai_env: BTreeMap<String, String>,

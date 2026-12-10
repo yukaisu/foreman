@@ -321,7 +321,7 @@ python3 -c 'import sqlite3,sys; c=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro"
 | `changes.json` | 工人（AI 結束後、寫結果之前） | 人 | 這一格 AI 新增、改過、刪掉了哪些檔；派工單有 `"collect":"copy"` 才有 |
 | `changes/` | 工人 | 人 | 新增與改過的檔各一份，照原本的路徑放 |
 
-過不過只看 AI 交的結果行，不看 AI 的結束碼。AI 被訊號砍掉時工人不寫結果、結束碼 3；`result.json` 已經在時工人不再叫 AI。欄位與規則的正本在 `crates/foreman/src/worker/` 各檔的檔頭。
+過不過只看 AI 交的結果行，不看 AI 的結束碼。AI 被別人砍掉時（被訊號殺死；Claude Code 是自己用結束碼 143 結束）工人不寫結果、結束碼 3；`result.json` 已經在時工人不再叫 AI。欄位與規則的正本在 `crates/foreman/src/worker/` 各檔的檔頭。
 
 執行資料夾以外，還有三樣是每件工作一份、每次執行共用的：
 
@@ -377,6 +377,50 @@ cat "$RUN/result.json"
 - **收不回來**（磁碟滿、目的地寫不進去）：這一格算沒做完，原因寫「AI 說過了，但改動取不回來：…」（AI 說不過時兩個原因都寫），工作停下等你。
 - **開始前的底記不下來、或已經有的底讀不懂**：AI 不起，這一格算沒做完，原因寫底的完整路徑。看過內容後刪掉那個檔、再 `foreman job retry <工作>`；刪掉後，這一輪先前寫的檔不會出現在清單。
 - **不收的**：AI 被別人砍掉、沒寫結果的那一次（它改的檔由同一格下一次執行的清單涵蓋）；跑檢查腳本的格子。舊的清單、複製出來的檔與底不會自動清。
+
+### 叫真的 Claude Code
+
+`foreman run --ai claude` 把 AI 格子交給真的 Claude Code，不加就是假 AI。先在同一個終端機確認 `claude` 找得到、已經用訂閱登入（`claude` 能開對話就是登入了）；它會用你的訂閱額度。`foreman run` 啟動時在自己的 PATH 找 `claude`（只看絕對路徑的資料夾），找不到印 `找不到 claude：PATH 裡每個資料夾都沒有（--ai claude 要先裝好 Claude Code 並登入）`、結束碼 2，一輪都不巡。登入過期這裡驗不出來：第一格會以「Claude Code 回報出錯」停下等你，重新登入後用 `job retry` 再跑。
+
+走一遍（在 repo 根目錄；會叫一次最便宜的模型）：
+
+```
+DB=/tmp/foreman-claude-demo.db
+rm -rf "$DB" "$DB".lock "$DB"-wal "$DB"-shm "$DB"-runs "$DB"-work /tmp/foreman-claude-demo-tables
+mkdir -p /tmp/foreman-claude-demo-tables/p
+printf '在目前資料夾建立 hello.txt，內容只有 OK。做完回報過。\n' > /tmp/foreman-claude-demo-tables/p/hello.md
+printf 'title = "叫一次"\nname = "hello"\nformat = 1\n\n[[step]]\nid = "x"\nkind = "ai"\nprompt = "p/hello.md"\nmodel = "claude-haiku-5-5"\n' > /tmp/foreman-claude-demo-tables/hello.toml
+cargo run -q --locked -p foreman -- job new /tmp/foreman-claude-demo-tables/hello.toml --project foreman --title 叫一次 --now --db "$DB"
+cargo run -q --locked -p foreman -- run --ai claude --ledger /tmp/foreman-claude-demo.log --tables /tmp/foreman-claude-demo-tables --db "$DB"
+```
+
+開場第二行應該是 `AI 格子交給工人做（真的 Claude Code：/home/<你>/.local/bin/claude），…`，幾秒後印 `第 N 輪：收了結果 1 筆`。按 Ctrl-C 停下，再看：
+
+```
+cat /tmp/foreman-claude-demo.db-work/j1/hello.txt
+cat /tmp/foreman-claude-demo.db-runs/j1-r1/result.json
+```
+
+應該看到 `OK`（AI 常不寫換行，下一道的輸出會接在它後面）與 `{"format":1,"run":1,"outcome":{"kind":"passed"},"conversation_id":"<36 個字的編號>"}`。
+
+跟假 AI 不一樣的地方：
+
+- **怎麼起**：參數全由 `crates/foreman/src/worker/claude.rs` 組，每一項為什麼要帶寫在那裡。不讀你家目錄的設定、規則、檢查與外掛工具（安全模式），所以 AI 資料夾裡的 `CLAUDE.md` 也不讀；對話紀錄保留天數明寫成 365 天。AI 的環境帶 `foreman run` 自己的 PATH，拿掉 `ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`。
+- **過不過**：AI 照固定格式填一張表（`passed` 或 `failed` 加原因），只看這張表。Claude Code 自己回報出錯（額度用完、連不上、接不回對話）一律算「沒做完」停下等你，不算「不過」。
+- **AI 碰得到什麼**：它用的是你的帳號，程式沒有另外關它，讀檔、改檔、下任何指令都准（讀得到改得到你讀得到改得到的一切，也連得上網路）；其他會跳出詢問的動作一律自動拒絕，被擋了幾個印在工人的紀錄（`journalctl --user -u <工人單位>`）。照平常習慣叫系統另開服務會失敗（AI 的環境拿掉了 `XDG_RUNTIME_DIR`、`DBUS_SESSION_BUS_ADDRESS`，見上面〈工人〉講環境那段）；它故意把設定加回去就擋不住。
+- **被砍**：只對 Claude Code 那一支送 SIGTERM 時它用結束碼 143 結束，工人當成被砍、不寫結果，控制程式重派。重派後拿對話編號接回同一段對話，題目多一段「上一次做到一半被中斷了」。
+- **接不回對話**（Claude Code 清掉了那段紀錄）：停下等你，原因寫 `接不回原本的對話（Claude Code 找不到 <編號>）`。要讓它開新對話重做：打開 `<資料檔>-runs/j<工作>-talks.json`（內容像 `{"format":1,"talks":{"<對話名字>":"<編號>"}}`），把那個名字連同編號刪掉，再 `job retry`。
+- 題目裡 `fake:` 開頭的行只有假 AI 認得，真的 Claude Code 會當成題目的一部分；那種步驟表不要配 `--ai claude`。
+- 裝成常駐服務（`foreman service install`）照舊是假 AI：服務檔不帶 `--ai`，服務的環境裡 PATH 也沒有 `claude`。
+
+真的叫 Claude Code 的五支測試在 `crates/foreman/tests/claude_real.rs`，GitHub 上不跑（沒有登入）。改到 `worker/claude.rs`、`worker/launch.rs` 或工人起 AI 那一段的人，合併前在本機跑；第一次在一台機器上跑先只跑第 1 支：
+
+```
+PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_real starts_and_returns -- --ignored --nocapture
+PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_real -- --ignored --test-threads=1 --nocapture
+```
+
+第一道應該看到 `超過 30 天的對話紀錄：跑前 N 份、跑後 N 份`（兩個數一樣）與 `test result: ok. 1 passed`；數字變少就停下、不要再跑（Claude Code 清掉了你的舊對話紀錄）。第二道約一分鐘、六次模型呼叫，最後 `test result: ok. 5 passed`。紅了先看它貼出的 `ai-stderr.log` 與結果：原因是「Claude Code 回報出錯」多半是登入過期或額度用完，重新登入或等額度回來再跑。
 
 ### 系統裡的工人
 
@@ -584,12 +628,13 @@ cargo run -q --locked -p foreman -- job new examples/tables/demo-program.toml --
 cargo run -q --locked -p foreman -- run --ledger "$LEDGER" --tables examples/tables --db "$DB"
 ```
 
-應該看到開場三行 `巡查開始：資料檔 /tmp/foreman-run-demo.db，每 1 秒一輪。…`、`AI 格子交給工人做（這一版是假 AI），每次執行的資料夾在 /tmp/foreman-run-demo.db-runs，AI 的資料夾在 /tmp/foreman-run-demo.db-work` 與 `指令通道：/tmp/foreman-run-demo.db.sock（控制程式開著時，job 的寫入指令從這裡送進來）`，接著每秒一行 `第 1 輪：做了 1 筆`、`第 2 輪：做了 1 筆`、`第 3 輪：做了 1 筆`，之後沒事做的輪不印。按一次 Ctrl-C，做完那一輪就停，最後一行是 `停了：共巡 N 輪、做了 3 筆、跑了 N 秒；一輪最長 N 毫秒、平均 N 毫秒。`，結束碼 0。這時 `job show 1` 的第一行是 `工作 1「跑巡查」：本週，走完了（第 4 版）`，`cat "$LEDGER"` 是三行，每格一把鑰匙。
+應該看到開場三行 `巡查開始：資料檔 /tmp/foreman-run-demo.db，每 1 秒一輪。…`、`AI 格子交給工人做（假 AI；要叫真的 Claude Code 加 --ai claude），每次執行的資料夾在 /tmp/foreman-run-demo.db-runs，AI 的資料夾在 /tmp/foreman-run-demo.db-work` 與 `指令通道：/tmp/foreman-run-demo.db.sock（控制程式開著時，job 的寫入指令從這裡送進來）`，接著每秒一行 `第 1 輪：做了 1 筆`、`第 2 輪：做了 1 筆`、`第 3 輪：做了 1 筆`，之後沒事做的輪不印。按一次 Ctrl-C，做完那一輪就停，最後一行是 `停了：共巡 N 輪、做了 3 筆、跑了 N 秒；一輪最長 N 毫秒、平均 N 毫秒。`，結束碼 0。這時 `job show 1` 的第一行是 `工作 1「跑巡查」：本週，走完了（第 4 版）`，`cat "$LEDGER"` 是三行，每格一把鑰匙。
 
 - `--ledger`：假的對外動作（`fake-external`）寫在哪個檔，就是上面說的流水帳。現在程式格子能做的對外動作只有假的，所以一定要給；接上真的對外動作後拿掉。檔第一次記才建，放它的資料夾要先在。最後一行寫到一半（被砍、斷電）算那次沒寫，下次寫之前切掉；指到的檔最後一行看不出是流水帳寫的（例如打錯指到別的檔），每輪報錯、不動那個檔。
 - `--tables`：開子工作時去哪個資料夾找表。
 - `--db`：不給用跟 `job` 指令一樣的預設位置。資料檔還不在就不跑（先用 `job new` 開一件），免得打錯路徑時悄悄開一個空的。
 - `--every <毫秒>`：每幾毫秒巡一輪，預設 1000，最多 10000（兩輪隔超過 30 秒，巡查會當成自己停過、把做太久的計時歸零）。測試用它跑快一點。
+- `--ai fake|claude`：AI 格子交給誰做，預設 `fake`（假 AI）；`claude` 叫真的 Claude Code，見〈工人〉的「叫真的 Claude Code」。
 
 出錯時錯誤原文接在那一輪下面，開頭是 `  錯：`；同一個錯連著好幾輪只印第一次，換了內容才再印。有工作存的狀態讀不回來時，那一輪寫 `；跳過讀不回來的 N 件（工作 a、b）`。
 
@@ -602,7 +647,7 @@ cargo run -q --locked -p foreman -- run --ledger "$LEDGER" --tables examples/tab
 | 結束碼 | 什麼時候 |
 |---|---|
 | 0 | 按 Ctrl-C 或收到 SIGTERM，做完那一輪停下 |
-| 2 | 參數打錯、資料檔還不在、`--tables` 不是資料夾、`--ledger` 放的資料夾不在（幾個錯一起印）；指令通道開不了（資料檔路徑太長、連接口的路徑超過系統上限 107 個位元組，換短一點的路徑；或建不了檔） |
+| 2 | 參數打錯、資料檔還不在、`--tables` 不是資料夾、`--ledger` 放的資料夾不在、`--ai claude` 在 PATH 找不到 `claude`（幾個錯一起印）；指令通道開不了（資料檔路徑太長、連接口的路徑超過系統上限 107 個位元組，換短一點的路徑；或建不了檔） |
 | 3 | 另一支程式正在寫同一個資料檔 |
 | 75 | 跑到一半寫資料檔的那一支停了（暫時失敗，重起一次通常就好；裝成服務時系統會自己重起） |
 | 130、143 | 第二次按 Ctrl-C（130）或第二次 SIGTERM（143），馬上停 |

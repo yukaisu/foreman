@@ -14,7 +14,7 @@
 
 mod worker_common;
 
-use foreman::cmd_run::{DEFAULT_EVERY, Opts};
+use foreman::cmd_run::{Ai, DEFAULT_EVERY, Opts};
 use foreman::cmd_service::{
     Cmd, Owned, Places, Systemctl, Unit, check_name, install, owned, parse, quote, quote_exe,
     remove, unit_text, watch,
@@ -599,6 +599,7 @@ impl Scratch {
             tables: dir.join("tables"),
             db: Some(db),
             every: DEFAULT_EVERY,
+            ai: Ai::Fake,
         };
         Scratch { dir, places, opts }
     }
