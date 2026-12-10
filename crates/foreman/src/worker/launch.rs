@@ -1,0 +1,83 @@
+//! 「怎麼啟動 AI」這一塊：起 AI 的整串指令、送進輸入的那一行、輸出的每一行算哪一種、怎樣算被別人砍掉。
+//! 工人本體（`run.rs`）只認 `Launcher`；要換一種 AI：加一個實作、`AiKind` 加一個值、`pick` 加一臂。
+//! 不在這一塊的：AI 的資料夾與環境變數（派工單直接寫，哪一種都照做）、對話編號記在哪（`talks.rs`）。
+
+use super::line::{self, Line};
+use super::message::{AiKind, Order};
+use std::io::Read;
+use std::os::unix::process::ExitStatusExt;
+use std::process::ExitStatus;
+
+/// 這次要開新對話還是接回舊的；字串是對話編號。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Talk {
+    New(String),
+    Resume(String),
+}
+
+/// 一種 AI 怎麼起、怎麼跟它講話。「讀輸出」那條執行緒也要用，所以要能跨執行緒共用。
+pub trait Launcher: Send + Sync {
+    /// 起 AI 的整串指令（第一個是程式）。
+    fn argv(&self, order: &Order, talk: &Talk) -> Result<Vec<String>, String>;
+    /// 送進 AI 輸入的那一行（不含換行）。
+    fn prompt_line(&self, text: &str) -> String;
+    /// AI 的一行輸出是哪一種。
+    fn classify(&self, line: &str) -> Line;
+    /// AI 的結束方式算不算「被別人砍掉」（算的話工人不寫結果）。工人自己砍的不問這裡。
+    fn killed(&self, status: ExitStatus) -> bool;
+}
+
+/// 照派工單寫的種類挑實作。不認得的種類走不到這裡：讀派工單時就整份拒讀了。
+pub fn pick(kind: AiKind) -> Box<dyn Launcher> {
+    match kind {
+        AiKind::Fake => Box::new(FakeAi),
+    }
+}
+
+/// 測試用的假 AI（`foreman fake-ai`），行格式在 `line.rs`。
+pub struct FakeAi;
+
+impl Launcher for FakeAi {
+    fn argv(&self, order: &Order, talk: &Talk) -> Result<Vec<String>, String> {
+        if order.ai.argv.is_empty() {
+            return Err("指令是空的".to_string());
+        }
+        let (flag, id) = match talk {
+            Talk::New(id) => ("--session-id", id),
+            Talk::Resume(id) => ("--resume", id),
+        };
+        let mut argv = order.ai.argv.clone();
+        argv.extend([flag.to_string(), id.clone()]);
+        Ok(argv)
+    }
+
+    fn prompt_line(&self, text: &str) -> String {
+        line::prompt_line(text)
+    }
+
+    fn classify(&self, text: &str) -> Line {
+        line::classify(text)
+    }
+
+    fn killed(&self, status: ExitStatus) -> bool {
+        status.signal().is_some()
+    }
+}
+
+/// 新的對話編號：UUID 第 4 版的形狀（8-4-4-4-12 小寫十六進位）。亂數從 `/dev/urandom` 讀，不多加套件。
+pub fn new_talk_id() -> std::io::Result<String> {
+    let mut b = [0u8; 16];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
+    // 第 4 版：第 7 個位元組高 4 位是 4；變體：第 9 個位元組高 2 位是 10。
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    ))
+}

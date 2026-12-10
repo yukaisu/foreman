@@ -35,7 +35,8 @@ pub fn fake_ai() -> Vec<String> {
     ]
 }
 
-/// 一段 `sh` 當 AI。工作資料夾就是執行資料夾，記號檔寫相對路徑就落在裡面。
+/// 一段 `sh` 當 AI。派工單沒寫 `cwd` 時工作資料夾就是執行資料夾，記號檔寫相對路徑就落在裡面。
+/// 工人會在指令後面接對話編號的兩個參數，`sh -c` 把它們當成 `$0`、`$1`，不影響腳本。
 pub fn sh(script: &str) -> Vec<String> {
     vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()]
 }
@@ -54,8 +55,13 @@ pub fn order(prompt: &str, argv: Vec<String>) -> Order {
         model: None,
         conversation: None,
         beat_every_ms: BEAT_MS,
-        ai: Launch { argv },
+        ai: Launch {
+            argv,
+            ..Launch::default()
+        },
         opened_at: None,
+        interrupted: false,
+        wait_after_result_ms: None,
     }
 }
 
@@ -88,9 +94,15 @@ pub struct Worker {
 
 /// 只起工人、不等。
 pub fn start_worker(dir: &Path) -> Worker {
+    start_worker_env(dir, &[])
+}
+
+/// 只起工人、不等；工人的環境多 `env` 這幾個變數（AI 會繼承）。
+pub fn start_worker_env(dir: &Path, env: &[(&str, &str)]) -> Worker {
     let child = Command::new(env!("CARGO_BIN_EXE_foreman"))
         .arg("worker")
         .arg(dir)
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -115,6 +127,14 @@ impl Worker {
             panic!("工人 {WORKER_LIMIT:?} 內沒結束：{}", self.dir.display());
         }
         false
+    }
+
+    /// 工人連它起的 AI 整組強制砍掉（學系統收整個單位），回它跑完的樣子。
+    pub fn kill_group(self) -> Ran {
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &format!("-{}", self.child.id())])
+            .status();
+        self.wait()
     }
 
     /// 等工人結束，回它跑完的樣子。

@@ -9,6 +9,7 @@
 //! 3. 流水帳換成具名管道讓某一輪卡死：送一次不停、第二次馬上停（143／130）。
 //! 4. 同一個錯連著好幾輪只印一次，換了內容再印；印的規則另有直接餵 `Report` 的表格測試。
 //! 5. README「在前景跑」那段：指令用到的參數用法裡都有；照那段的順序實際走一遍。
+//! 6. 開場第二行印 AI 的資料夾、那個資料夾建好了；資料檔路徑不是 UTF-8 時啟動就擋、不留下建了一半的資料夾。
 //!
 //! 保護不到：真的強制砍（`run_kill.rs`）；巡一輪裡做了什麼（`engine_*` 那幾支）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -197,7 +198,12 @@ fn demo_job_prints_only_busy_rounds_and_stops_after_the_round() {
         assert!(lines[0].starts_with("巡查開始：資料檔 "), "{lines:#?}");
         assert!(lines[0].contains("每 100 毫秒一輪"), "{lines:#?}");
         assert!(lines[1].starts_with("AI 格子交給工人做"), "{lines:#?}");
-        assert!(lines[1].ends_with("demo.db-runs"), "{lines:#?}");
+        assert!(
+            lines[1].contains("demo.db-runs，AI 的資料夾在 "),
+            "{lines:#?}"
+        );
+        assert!(lines[1].ends_with("demo.db-work"), "{lines:#?}");
+        assert!(db.with_file_name("demo.db-work").is_dir());
         assert!(lines[2].starts_with("指令通道："), "{lines:#?}");
         assert!(lines[2].contains("demo.db.sock（"), "{lines:#?}");
         let last = lines.last().unwrap();
@@ -588,4 +594,50 @@ impl From<Child> for Running {
             reader: Some(reader),
         }
     }
+}
+
+#[test]
+fn non_utf8_data_file_path_stops_before_making_folders() {
+    use std::os::unix::ffi::OsStrExt;
+    // 派工單是 JSON，AI 的資料夾路徑不是 UTF-8 寫不進去：啟動時就擋，而且不留下建了一半的資料夾。
+    // 拿掉這個檢查這列會紅（控制程式照常起來）。
+    let dir = temp_dir("cli-run-non-utf8");
+    let db = dir.join(std::ffi::OsStr::from_bytes(b"\xffdemo.db"));
+    drop(Writer::open(&db, clock()).unwrap());
+    let ledger = dir.join("ledger.txt");
+    let mut child = cmd(&dir, &[])
+        .arg("run")
+        .arg("--ledger")
+        .arg(&ledger)
+        .arg("--tables")
+        .arg(tables())
+        .arg("--db")
+        .arg(&db)
+        .arg("--every")
+        .arg("100")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // 沒擋的話控制程式會照常一直巡：最多等 10 秒，還在跑就砍掉、這列失敗。
+    let started = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed() > Duration::from_secs(10) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("非 UTF-8 的資料檔路徑沒被擋，控制程式照常起來了");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let out = child.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), bad_input(), "{err}");
+    assert!(err.contains("不是 UTF-8"), "{err}");
+    let made: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with("-runs") || n.ends_with("-work"))
+        .collect();
+    assert!(made.is_empty(), "{made:?}");
 }

@@ -1,6 +1,7 @@
 //! 假 AI 的起落紀錄與兩種新演法：同一件工作同時兩個在跑會記 `clash`、不同工作或前一個死了不會；
 //! `ignore-term` 收到 SIGTERM 不死、強制砍才死；`background` 開的背景程式不會拖住讀它輸出的一方；
 //! 紀錄檔位置寫在題目裡（`fake: record <檔>`）也記得到，寫錯（相對路徑、兩次、跟 `--record` 一起給）結束碼 2。
+//! `--session-id`、`--resume` 讀完題目後先印「對話開了」；`fake: sh` 在目前資料夾跑完才交結果。
 //!
 //! 邊界：直接起 `foreman fake-ai`（不經工人），自己設 `FOREMAN_JOB`、`FOREMAN_RUN`、送題目行；
 //! 程序、檔、鎖、訊號、時間都是真的。
@@ -10,8 +11,8 @@
 mod worker_common;
 
 use foreman::worker::fake_ai::{RecordEntry, RecordEvent, read_record};
-use foreman::worker::line::prompt_line;
-use std::io::{Read, Write};
+use foreman::worker::line::{Line, classify, prompt_line};
+use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -362,4 +363,158 @@ fn bad_arguments_or_missing_job_exit_2() {
     std::fs::write(&broken, "1\tstart\t7\t2\t9\n壞掉的一行\n").unwrap();
     let why = read_record(&broken).unwrap_err();
     assert!(why.contains("第 2 行"), "{why}");
+}
+
+/// 不帶紀錄跑一次假 AI：在 `cwd` 起、送題目、關輸入、讀到結尾。回（結束碼, 輸出的每一行, 錯誤輸出）。
+fn play(cwd: &Path, args: &[&str], prompt: &str) -> (Option<i32>, Vec<String>, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_foreman"))
+        .arg("fake-ai")
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let _ = writeln!(stdin, "{}", prompt_line(prompt));
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::to_string)
+            .collect(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn session_flags_print_conversation_opened_first() {
+    let cwd = temp_dir("fake-ai-session");
+    for flag in ["--session-id", "--resume"] {
+        let (code, lines, err) = play(&cwd, &[flag, "X-1"], "fake: result passed");
+        assert_eq!(code, Some(0), "{err}");
+        assert_eq!(
+            classify(&lines[0]),
+            Line::Session("X-1".to_string()),
+            "{flag}：{lines:?}"
+        );
+        assert!(matches!(classify(&lines[1]), Line::Result(_)), "{lines:?}");
+    }
+    // 都沒給：不印對話開了，第一行就是結果。
+    let (_, lines, _) = play(&cwd, &[], "fake: result passed");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(matches!(classify(&lines[0]), Line::Result(_)), "{lines:?}");
+    // 少值：結束碼 2。
+    let (code, _, err) = play(&cwd, &["--session-id"], "fake: result passed");
+    assert_eq!(code, Some(2), "{err}");
+    // 換成不理客氣結束的那一份也只印一次。
+    let (code, lines, err) = play(
+        &cwd,
+        &["--session-id", "X-2"],
+        "fake: ignore-term\nfake: result passed",
+    );
+    assert_eq!(code, Some(0), "{err}");
+    let sessions = lines
+        .iter()
+        .filter(|l| matches!(classify(l), Line::Session(_)))
+        .count();
+    assert_eq!(sessions, 1, "{lines:?}");
+}
+
+/// 一個不送題目就起的假 AI：輸出由另一條執行緒一行一行讀進通道，測試可以「等一下看有沒有新的一行」。
+struct Live {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    lines: std::sync::mpsc::Receiver<String>,
+}
+
+impl Live {
+    fn start(cwd: &Path, args: &[&str]) -> Live {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_foreman"))
+            .arg("fake-ai")
+            .args(args)
+            .current_dir(cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stdout).lines() {
+                let Ok(line) = line else { return };
+                if tx.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        Live {
+            child,
+            stdin,
+            lines,
+        }
+    }
+
+    fn send_prompt(&mut self, prompt: &str) {
+        let stdin = self.stdin.as_mut().unwrap();
+        writeln!(stdin, "{}", prompt_line(prompt)).unwrap();
+        stdin.flush().unwrap();
+    }
+
+    /// 等下一行，最多 `limit`；沒有回 `None`。
+    fn next(&self, limit: Duration) -> Option<String> {
+        self.lines.recv_timeout(limit).ok()
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        drop(self.stdin.take());
+        if let Ok(None) = self.child.try_wait() {
+            let _ = self.child.kill();
+        }
+        let _ = self.child.wait();
+    }
+}
+
+/// 學 Claude Code 收到第一句話才開對話：題目沒送進去之前不印「對話開了」。
+/// 改成一起來就印（讀題目之前）這列會紅。
+#[test]
+fn conversation_opened_only_after_the_prompt_arrives() {
+    let cwd = temp_dir("fake-ai-session-late");
+    let mut live = Live::start(&cwd, &["--session-id", "X-3"]);
+    assert_eq!(live.next(Duration::from_millis(300)), None);
+    live.send_prompt("fake: result passed");
+    let first = live.next(Duration::from_secs(5)).unwrap();
+    assert_eq!(classify(&first), Line::Session("X-3".to_string()));
+}
+
+#[test]
+fn sh_runs_in_the_current_folder_before_the_result() {
+    let cwd = temp_dir("fake-ai-sh");
+    // 第二行失敗了照樣往下。輸入不關、讀到結果行的那一刻兩個檔都已經在（假 AI 跑完指令才印結果）：
+    // 把跑指令挪到印結果行之後這列會紅。
+    let mut live = Live::start(&cwd, &[]);
+    live.send_prompt(
+        "fake: sh sleep 0.2; echo 一 > a.txt\nfake: sh false\nfake: sh echo 二 >> a.txt\nfake: result failed 照交",
+    );
+    let first = live.next(Duration::from_secs(5)).unwrap();
+    assert!(
+        matches!(classify(&first), Line::Result(_)),
+        "指令的輸出不該進 AI 的輸出：{first}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("a.txt")).unwrap(),
+        "一\n二\n"
+    );
+    drop(live.stdin.take());
+    assert_eq!(live.child.wait().unwrap().code(), Some(0));
+    // `sh` 後面沒有指令：讀不懂、結束碼 2。
+    let (code, _, err) = play(&cwd, &[], "fake: sh");
+    assert_eq!(code, Some(2), "{err}");
 }

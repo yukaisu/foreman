@@ -1,5 +1,5 @@
 //! 工人與控制程式之間的三種訊息：派工單、回報、結果。上半是長相，下半是怎麼放進執行資料夾。
-//! 之後要換成連線，只換下半。
+//! 之後要換成連線，只換下半。對話編號紀錄檔不是訊息（只有工人讀寫），長相在 `talks.rs`，讀寫借用這裡的下半。
 //!
 //! 多一個不認得的欄位照樣讀，格式號不認得才拒讀。這跟 `decide.rs` 的型別、存進資料檔的狀態
 //! （一律拒讀多出的欄位，見 `tests/state_format.rs` 檔頭）不同：那些是同一支程式自己寫自己讀；
@@ -13,6 +13,7 @@ use crate::store::{JobId, Millis};
 use foreman_core::decide::ChildSpec;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -51,13 +52,40 @@ pub struct Order {
     /// 這次執行在資料檔裡開始的時間。工人不看；控制程式拿它認出「資料夾是這次執行的，不是重建資料檔前留下的同名資料夾」。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_at: Option<Millis>,
+    /// 這一格緊接著的上一次執行做到一半被收掉（工人不見了，或移出本週被停下）：題目後面多一段請 AI 先看做到哪。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupted: bool,
+    /// AI 交了結果後最多再等它多久（毫秒）；沒寫用工人的預設（`run.rs` 的 `WAIT_AFTER_RESULT`）。只有測試會寫。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_after_result_ms: Option<u64>,
 }
 
-/// AI 要怎麼啟動。之後叫真的 Claude Code 那條線會在這裡加環境變數的設定。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// 起 AI 的方式有哪幾種。派工單寫了不認得的字，整份派工單算讀不懂（工人交「沒做完」）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiKind {
+    /// 測試用的假 AI（`foreman fake-ai`）。
+    #[default]
+    Fake,
+}
+
+/// AI 要怎麼啟動。資料夾與環境變數哪一種 AI 都照做；指令後面要再接什麼由那一種自己決定（`launch.rs`）。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Launch {
-    /// 第一個是程式，其餘是參數。
+    /// 舊版控制程式寫的派工單沒有這欄，當假 AI。
+    #[serde(default)]
+    pub kind: AiKind,
+    /// 第一個是程式，其餘是固定帶的參數。
     pub argv: Vec<String>,
+    /// 要加的環境變數。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    /// 要從 AI 的環境拿掉的變數名。先拿掉、再加：同名以加的為準。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_remove: Vec<String>,
+    /// AI 的工作資料夾；沒寫是執行資料夾。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<PathBuf>,
 }
 
 /// 回報：工人整檔換掉，每次 `seq` 加一。
@@ -78,6 +106,9 @@ pub struct Finish {
     /// 只有在派工單讀不懂時是空的（那時工人不知道編號；讀的人照資料夾本來就知道是哪一次）。
     pub run: Option<u64>,
     pub outcome: Outcome,
+    /// 這次 AI 用的對話編號（AI 報了才有）。給人從結果查是哪一段對話，控制程式不看。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
 }
 
 /// AI 交的結果。
@@ -142,20 +173,20 @@ pub fn write_finish(dir: &Path, finish: &Finish) -> std::io::Result<()> {
 }
 
 pub fn read_order(dir: &Path) -> Result<Option<Order>, ReadError> {
-    read_json(dir, ORDER_FILE)
+    read_json(dir, ORDER_FILE, FORMAT)
 }
 
 pub fn read_beat(dir: &Path) -> Result<Option<Beat>, ReadError> {
-    read_json(dir, BEAT_FILE)
+    read_json(dir, BEAT_FILE, FORMAT)
 }
 
 pub fn read_finish(dir: &Path) -> Result<Option<Finish>, ReadError> {
-    read_json(dir, RESULT_FILE)
+    read_json(dir, RESULT_FILE, FORMAT)
 }
 
 /// 先寫同資料夾的 `.<名字>.tmp`、寫完 `sync_all`、再改名：讀的人不會讀到寫一半的，
 /// 寫的人死在哪一刻都不會留下半個檔。暫存檔名固定：同一個資料夾同時只有一個寫的人（見 `run.rs` 檔頭）。
-fn write_json<T: Serialize>(dir: &Path, name: &str, value: &T) -> std::io::Result<()> {
+pub(super) fn write_json<T: Serialize>(dir: &Path, name: &str, value: &T) -> std::io::Result<()> {
     let bytes = serde_json::to_vec(value).map_err(std::io::Error::other)?;
     let tmp = dir.join(format!(".{name}.tmp"));
     let mut file = std::fs::File::create(&tmp)?;
@@ -164,7 +195,12 @@ fn write_json<T: Serialize>(dir: &Path, name: &str, value: &T) -> std::io::Resul
     std::fs::rename(&tmp, dir.join(name))
 }
 
-fn read_json<T: DeserializeOwned>(dir: &Path, name: &str) -> Result<Option<T>, ReadError> {
+/// 讀 `dir` 裡的 `name`，格式號要是 `format`。
+pub(super) fn read_json<T: DeserializeOwned>(
+    dir: &Path,
+    name: &str,
+    format: u32,
+) -> Result<Option<T>, ReadError> {
     let text = match std::fs::read_to_string(dir.join(name)) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -177,8 +213,8 @@ fn read_json<T: DeserializeOwned>(dir: &Path, name: &str) -> Result<Option<T>, R
     let value: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| bad(format!("不是合法 JSON：{e}"), &text))?;
     match value.get("format").and_then(serde_json::Value::as_u64) {
-        Some(n) if n == u64::from(FORMAT) => {}
-        Some(n) => return Err(bad(format!("格式號 {n} 不認得（認得 {FORMAT}）"), &text)),
+        Some(n) if n == u64::from(format) => {}
+        Some(n) => return Err(bad(format!("格式號 {n} 不認得（認得 {format}）"), &text)),
         None => return Err(bad("沒有格式號".to_string(), &text)),
     }
     serde_json::from_value(value)

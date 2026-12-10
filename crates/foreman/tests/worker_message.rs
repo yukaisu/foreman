@@ -1,6 +1,7 @@
 //! 工人與控制程式之間的三種訊息（派工單、回報、結果）長相固定、讀得回來；
 //! 多一個不認得的欄位照樣讀（兩支程式換新版時會混著跑），格式號不認得、不是 JSON 才拒讀；
-//! AI 的一行輸出分得出維持連線、結果行、讀不懂的結果行與一般輸出。
+//! AI 的一行輸出分得出維持連線、對話開了、結果行、讀不懂的結果行與一般輸出；
+//! 對話編號紀錄檔讀寫來回、檔不在是空的、亂寫是讀不懂。
 //!
 //! 邊界：全是真的函式、真的檔（暫存資料夾）；沒有起任何程序。
 //! 保護不到：工人真的照這些長相做事（tests/worker_run.rs）；經系統的服務管理起與收工人（tests/worker_systemd.rs）。
@@ -9,16 +10,18 @@
 mod worker_common;
 
 use foreman::worker::line::{
-    KEEP_ALIVE_LINE, Line, classify, parse_prompt_line, prompt_line, result_line,
+    KEEP_ALIVE_LINE, Line, classify, parse_prompt_line, prompt_line, result_line, session_line,
 };
 use foreman::worker::message::{
-    BEAT_FILE, Beat, Finish, ORDER_FILE, Order, Outcome, RESULT_FILE, ReadError, read_beat,
-    read_finish, read_order, run_dir, write_beat, write_finish, write_order,
+    AiKind, BEAT_FILE, Beat, Finish, Launch, ORDER_FILE, Order, Outcome, RESULT_FILE, ReadError,
+    read_beat, read_finish, read_order, run_dir, write_beat, write_finish, write_order,
 };
+use foreman::worker::talks::{read_talks, remember, talks_path};
 use foreman_core::decide::ChildSpec;
 use foreman_core::table::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::path::PathBuf;
 use worker_common::temp_dir;
 
 fn an_order() -> Order {
@@ -34,14 +37,20 @@ fn an_order() -> Order {
         model: Some("opus".to_string()),
         conversation: None,
         beat_every_ms: 50,
-        ai: foreman::worker::message::Launch {
+        ai: Launch {
             argv: vec!["claude".to_string(), "-p".to_string()],
+            ..Launch::default()
         },
         opened_at: None,
+        interrupted: false,
+        wait_after_result_ms: None,
     }
 }
 
-const ORDER_TEXT: &str = r#"{"format":1,"job":7,"run":2,"step":1,"step_name":"審查","entry":1,"prompt":"請審查","feedback":["少了測試"],"model":"opus","conversation":null,"beat_every_ms":50,"ai":{"argv":["claude","-p"]}}"#;
+const ORDER_TEXT: &str = r#"{"format":1,"job":7,"run":2,"step":1,"step_name":"審查","entry":1,"prompt":"請審查","feedback":["少了測試"],"model":"opus","conversation":null,"beat_every_ms":50,"ai":{"kind":"fake","argv":["claude","-p"]}}"#;
+
+/// 這條線之前的控制程式寫的派工單：沒有 `kind`、`env`、`env_remove`、`cwd`、`interrupted`、`wait_after_result_ms`。
+const OLD_ORDER_TEXT: &str = r#"{"format":1,"job":7,"run":2,"step":1,"step_name":"審查","entry":1,"prompt":"請審查","feedback":["少了測試"],"model":"opus","conversation":null,"beat_every_ms":50,"ai":{"argv":["claude","-p"]}}"#;
 
 fn a_beat() -> Beat {
     Beat {
@@ -63,6 +72,7 @@ fn a_finish() -> Finish {
         outcome: Outcome::Failed {
             reason: "少了測試".to_string(),
         },
+        conversation_id: None,
     }
 }
 
@@ -277,4 +287,114 @@ fn result_dir_helper_is_under_root() {
         run_dir(Path::new("/x"), 12, 30),
         Path::new("/x").join("j12-r30")
     );
+}
+
+#[test]
+fn old_messages_without_new_fields_still_read() {
+    let dir = temp_dir("old-fields");
+    std::fs::write(dir.join(ORDER_FILE), OLD_ORDER_TEXT).unwrap();
+    std::fs::write(dir.join(RESULT_FILE), FINISH_TEXT).unwrap();
+    let order = read_order(&dir).unwrap().unwrap();
+    assert_eq!(order, an_order());
+    assert_eq!(order.ai.kind, AiKind::Fake);
+    assert_eq!(order.ai.cwd, None);
+    assert!(!order.interrupted);
+    assert_eq!(read_finish(&dir).unwrap().unwrap().conversation_id, None);
+}
+
+#[test]
+fn new_fields_are_written_when_set_and_read_back() {
+    let dir = temp_dir("new-fields");
+    let mut order = an_order();
+    order.ai.env = BTreeMap::from([("A".to_string(), "1".to_string())]);
+    order.ai.env_remove = vec!["B".to_string()];
+    order.ai.cwd = Some(PathBuf::from("/w/j7"));
+    order.interrupted = true;
+    order.wait_after_result_ms = Some(300);
+    write_order(&dir, &order).unwrap();
+    let text = std::fs::read_to_string(dir.join(ORDER_FILE)).unwrap();
+    for part in [
+        r#""env":{"A":"1"}"#,
+        r#""env_remove":["B"]"#,
+        r#""cwd":"/w/j7""#,
+        r#""interrupted":true"#,
+        r#""wait_after_result_ms":300"#,
+    ] {
+        assert!(text.contains(part), "少了 {part}：{text}");
+    }
+    assert_eq!(read_order(&dir).unwrap(), Some(order));
+
+    let mut finish = a_finish();
+    finish.conversation_id = Some("abc".to_string());
+    write_finish(&dir, &finish).unwrap();
+    let text = std::fs::read_to_string(dir.join(RESULT_FILE)).unwrap();
+    assert!(text.contains(r#""conversation_id":"abc""#), "{text}");
+    assert_eq!(read_finish(&dir).unwrap(), Some(finish));
+}
+
+#[test]
+fn unknown_ai_kind_makes_the_order_unreadable() {
+    let dir = temp_dir("unknown-kind");
+    let text = ORDER_TEXT.replace(r#""kind":"fake""#, r#""kind":"robot""#);
+    std::fs::write(dir.join(ORDER_FILE), text).unwrap();
+    let (why, _) = bad_head(read_order(&dir).unwrap_err());
+    assert!(why.contains("欄位不對"), "{why}");
+}
+
+#[test]
+fn session_line_is_told_apart() {
+    let cases: Vec<(&str, String, Line)> = vec![
+        (
+            "對話開了",
+            session_line("8e60fbca"),
+            Line::Session("8e60fbca".to_string()),
+        ),
+        ("沒有 id", r#"{"type":"session"}"#.to_string(), Line::Output),
+        (
+            "id 是空的",
+            r#"{"type":"session","id":""}"#.to_string(),
+            Line::Output,
+        ),
+        (
+            "id 不是字串",
+            r#"{"type":"session","id":3}"#.to_string(),
+            Line::Output,
+        ),
+    ];
+    for (name, line, want) in cases {
+        assert_eq!(classify(&line), want, "{name}");
+    }
+}
+
+#[test]
+fn talks_round_trip_missing_is_empty_and_junk_is_unreadable() {
+    let root = temp_dir("talks");
+    assert_eq!(talks_path(&root, 7), root.join("j7-talks.json"));
+    assert!(read_talks(&root, 7).unwrap().is_empty());
+
+    remember(&root, 7, "寫程式", "id-1").unwrap();
+    remember(&root, 7, "審查", "id-2").unwrap();
+    remember(&root, 7, "寫程式", "id-3").unwrap();
+    let want = BTreeMap::from([
+        ("審查".to_string(), "id-2".to_string()),
+        ("寫程式".to_string(), "id-3".to_string()),
+    ]);
+    assert_eq!(read_talks(&root, 7).unwrap(), want);
+    assert_eq!(
+        std::fs::read_to_string(talks_path(&root, 7)).unwrap(),
+        r#"{"format":1,"talks":{"審查":"id-2","寫程式":"id-3"}}"#
+    );
+    // 別件工作是別的檔。
+    assert!(read_talks(&root, 8).unwrap().is_empty());
+    // 寫完沒有暫存檔。
+    let names: Vec<String> = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["j7-talks.json"]);
+
+    std::fs::write(talks_path(&root, 7), "亂寫").unwrap();
+    let (why, _) = bad_head(read_talks(&root, 7).unwrap_err());
+    assert!(why.contains("不是合法 JSON"), "{why}");
+    assert!(remember(&root, 7, "寫程式", "id-4").is_err());
 }

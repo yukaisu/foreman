@@ -1,25 +1,38 @@
 //! 工人本體：`foreman worker <執行資料夾>`。照派工單起 AI、把題目交給它、看著它、定時報平安，
-//! AI 結束後把結果寫回同一個資料夾。
+//! AI 結束後把結果寫回同一個資料夾。怎麼起 AI、怎麼跟它講話交給 `launch::Launcher`（派工單的 `ai.kind` 挑），
+//! 這裡不認得任何一種 AI 的長相。
+//!
+//! 對話：派工單有對話名字時，對話編號紀錄檔（`talks.rs`）記過這個名字就叫 AI 接回那段對話，沒記過就開新的；
+//! AI 印出「對話開了」才記（被砍在中間的話，下一次開另一段新的）。AI 在派工單的 `ai.cwd` 做事，
+//! 同一件工作每次執行都是同一個資料夾；沒寫才用執行資料夾。
+//!
+//! AI 交了結果卻不結束（多半是在等它自己開的背景程式）：最多再等 `WAIT_AFTER_RESULT`，工人把 AI 那一支強制砍掉、
+//! 照它交的結果寫；它開的背景程式隨工人結束被系統整組收掉。
 //!
 //! 刻意不做的：
 //! - 不處理任何訊號：系統收工人時對整組送訊號，工人與 AI 一起結束；檔都是改名寫入，死在哪一刻都不會留下半個結果。
-//! - 沒有時限：AI 卡住不交結果，由控制程式照步驟表那一格的時限把工人收掉。
+//! - AI 沒交結果時沒有時限：AI 卡住不交結果，由控制程式照步驟表那一格的時限把工人收掉。
+//! - 對話編號記不進紀錄檔（磁碟滿、沒權限）：錯誤輸出印一行、照樣做完。紀錄檔跟結果檔在同一個上層資料夾，
+//!   那裡壞了結果多半也寫不進去、控制程式會重派；真的只有紀錄檔寫不進去時，代價是下一次開新對話、AI 不記得前面
+//!   （結果檔的 `conversation_id` 還查得到用的是哪一段）。
 //! - 不重試：起 AI 失敗、寫結果失敗都交給控制程式重派。
 //! - 不清舊的執行資料夾、不存 AI 每一行輸出的全文（之後清資料夾與看輸出全文的功能各自處理）。
 //! - 不擋同一個資料夾同時有兩個工人：交給系統起時，同一次執行只會有一個同名的單位在跑（`service.rs` 的 `Services::start` 同名回 `AlreadyThere`），
 //!   所以檔不加鎖、暫存檔名固定。
 //! - AI 的一行輸出不設長度上限：假 AI 與 Claude Code 每行都有換行；之後叫真的 Claude Code 那條線再看要不要設。
 
-use super::line::{Line, classify, prompt_line};
+use super::launch::{Launcher, Talk, new_talk_id, pick};
+use super::line::Line;
 use super::message::{
     Beat, FORMAT, Finish, ORDER_FILE, Order, Outcome, RESULT_FILE, STDERR_FILE, head, read_beat,
     read_order, write_beat, write_finish,
 };
+use super::talks::{read_talks, remember};
 use super::{EXIT_KILLED, EXIT_OK, EXIT_WRITE_FAILED};
-use crate::store::Millis;
+use crate::store::{JobId, Millis};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::ExitStatusExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -37,17 +50,39 @@ const DRAIN_GRACE: Duration = Duration::from_secs(2);
 /// 回報間隔的下限：派工單寫 0 時不會整支忙著寫檔。
 const MIN_BEAT: Duration = Duration::from_millis(10);
 
+/// AI 交了結果後最多再等它多久。Claude Code 交完結果會等它開的背景程式（2026-12-10 實測），官方的上限設定
+/// 對還在跑的背景指令沒用；不設上限，AI 留一個不會結束的程式（例如開著的伺服器），這一格就卡到時限。
+/// 60 秒：跑幾秒的收尾（測試、排版）等得到，開著不關的等不到。
+/// 之後要改成「AI 開的背景工作都結束才算做完」時改這裡。測試用派工單的 `wait_after_result_ms` 調短。
+const WAIT_AFTER_RESULT: Duration = Duration::from_secs(60);
+
+/// 多久問一次 AI 結束沒：每個工人結束時最多多等這麼久，跟回報間隔的下限同一級，再短只是多醒幾次。
+/// 用輪詢是因為標準函式庫沒有「等到某個時間為止」的等法。
+const WAIT_POLL: Duration = Duration::from_millis(20);
+
 /// 「讀輸出」記下的事，回報與最後的判斷都讀這一份。
 #[derive(Default)]
 struct Seen {
     last_output_at: Option<Millis>,
     /// 第一筆結果行（`Line::Result` 或 `Line::BadResult`）；之後的結果行當一般輸出。
     result: Option<Line>,
+    /// 讀到第一筆結果行的時間：從這裡算交了結果之後等了多久。
+    result_at: Option<Instant>,
+    /// AI 第一次報的對話編號；之後再報的當一般輸出。
+    session: Option<String>,
 }
 
-/// AI 的輸入由誰關。主執行緒寫題目時輸入握在自己手上（不在這裡）；寫完才放進來。
+/// 「讀輸出」記對話編號要用的：記在哪、哪件工作、哪個對話名字（派工單沒寫就不記）、這次給 AI 的編號。
+struct TalkLog {
+    root: PathBuf,
+    job: JobId,
+    name: Option<String>,
+    given: String,
+}
+
+/// AI 的輸入由誰關。送題目的執行緒寫題目時輸入握在自己手上（不在這裡）；寫完才放進來。
 /// 「讀輸出」看到結果行時：輸入在這裡就拿出來丟掉（關），不在就設 `close_requested`，
-/// 主執行緒寫完題目看到它就直接丟掉。兩邊都在鎖裡判斷，不會漏關、也不會在題目寫到一半時關。
+/// 送題目的執行緒寫完題目看到它就直接丟掉。兩邊都在鎖裡判斷，不會漏關、也不會在題目寫到一半時關。
 #[derive(Default)]
 struct StdinSlot {
     stdin: Option<ChildStdin>,
@@ -58,7 +93,7 @@ pub fn main(dir: &Path) -> u8 {
     let started = Instant::now();
     // 同一個資料夾不做第二次：結果已經在就不叫 AI。拿掉它 tests/worker_run.rs 第 9 列會紅。
     if dir.join(RESULT_FILE).exists() {
-        summary(None, "結果本來就在、沒叫 AI", started);
+        summary(None, "結果本來就在、沒叫 AI", None, started);
         return EXIT_OK;
     }
     let order = match read_order(dir) {
@@ -70,6 +105,7 @@ pub fn main(dir: &Path) -> u8 {
                 None,
                 Outcome::Broken { reason: why },
                 "AI 沒起",
+                None,
                 started,
             );
         }
@@ -80,11 +116,30 @@ pub fn main(dir: &Path) -> u8 {
                 None,
                 Outcome::Broken { reason: why },
                 "AI 沒起",
+                None,
                 started,
             );
         }
     };
-    let mut child = match spawn_ai(dir, &order) {
+    let launcher: Arc<dyn Launcher> = Arc::from(pick(order.ai.kind));
+    // 紀錄檔放在執行資料夾的上層，跟這件工作別次執行共用。先轉成絕對路徑：手動在執行資料夾裡跑
+    // `foreman worker .` 時，`.` 的上層算出來是空的，紀錄檔會寫進執行資料夾裡（tests/worker_launch.rs 第 15 列守）。
+    let abs = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let root = abs.parent().unwrap_or(&abs).to_path_buf();
+    let talk = match talk_for(&root, &order) {
+        Ok(talk) => talk,
+        Err(why) => {
+            return deliver(
+                dir,
+                Some(&order),
+                Outcome::Broken { reason: why },
+                "AI 沒起",
+                None,
+                started,
+            );
+        }
+    };
+    let mut child = match spawn_ai(dir, &order, launcher.as_ref(), &talk) {
         Ok(child) => child,
         Err(why) => {
             let why = format!("AI 起不來：{why}");
@@ -93,6 +148,7 @@ pub fn main(dir: &Path) -> u8 {
                 Some(&order),
                 Outcome::Broken { reason: why },
                 "AI 沒起",
+                None,
                 started,
             );
         }
@@ -104,8 +160,18 @@ pub fn main(dir: &Path) -> u8 {
     // 先開兩條執行緒再送題目：題目很長時，AI 一邊讀題目一邊印東西也不會互等。
     let (drained_tx, drained_rx) = mpsc::channel();
     if let Some(stdout) = child.stdout.take() {
-        let (seen, slot) = (Arc::clone(&seen), Arc::clone(&slot));
-        thread::spawn(move || read_output(stdout, &seen, &slot, &drained_tx));
+        let (seen, slot, launcher) = (Arc::clone(&seen), Arc::clone(&slot), Arc::clone(&launcher));
+        let log = TalkLog {
+            root,
+            job: order.job,
+            name: order.conversation.clone(),
+            given: match &talk {
+                Talk::New(id) | Talk::Resume(id) => id.clone(),
+            },
+        };
+        thread::spawn(move || {
+            read_output(stdout, launcher.as_ref(), &log, &seen, &slot, &drained_tx)
+        });
     }
     let (stop_tx, stop_rx) = mpsc::channel();
     let beats = {
@@ -128,8 +194,19 @@ pub fn main(dir: &Path) -> u8 {
         thread::spawn(move || beat_loop(&dir, every, first, &alive, &seen, &stop_rx))
     };
 
-    send_prompt(&mut child, &prompt_text(&order), &slot);
-    let status = child.wait();
+    // 題目在另一條執行緒寫：AI 不讀題目就交結果時，寫超過管道容量的題目會卡住，卡在這裡就到不了下面的等待上限
+    // （tests/worker_launch.rs 第 16 列守）。AI 結束後寫入會出錯、那條執行緒自己結束。
+    if let Some(stdin) = child.stdin.take() {
+        let (line, slot) = (
+            launcher.prompt_line(&prompt_text(&order)),
+            Arc::clone(&slot),
+        );
+        thread::spawn(move || send_prompt(stdin, &line, &slot));
+    }
+    let limit = order
+        .wait_after_result_ms
+        .map_or(WAIT_AFTER_RESULT, Duration::from_millis);
+    let (status, gave_up) = wait_ai(&mut child, &seen, limit);
     alive.store(false, Ordering::SeqCst);
     // AI 沒交結果就自己結束時，輸入還在這裡，跟著收掉。
     drop(lock(&slot).stdin.take());
@@ -138,6 +215,7 @@ pub fn main(dir: &Path) -> u8 {
     let _ = stop_tx.send(());
     let _ = beats.join();
 
+    let session = lock(&seen).session.clone();
     let status = match status {
         Ok(status) => status,
         Err(e) => {
@@ -147,23 +225,34 @@ pub fn main(dir: &Path) -> u8 {
                 Some(&order),
                 Outcome::Broken { reason: why },
                 "AI 結束碼不明",
+                session.as_deref(),
                 started,
             );
         }
     };
-    // AI 是被訊號砍掉的（多半是系統在收整個工人）：不交結果，讓控制程式當成「不見了」重派。
+    // AI 是被別人砍掉的（多半是系統在收整個工人）：不交結果，讓控制程式當成「不見了」重派。
     // 先看這個、再看有沒有結果：交了「過」之後才被砍的也不寫，寧可重做一次，
     // 不收一個不確定 AI 有沒有做完收尾的結果。拿掉它 tests/worker_run.rs 第 12 列會紅；
     // 跟下面對調順序第 12b 列會紅。
-    if let Some(signal) = status.signal() {
+    // 工人自己砍的（交了結果、等滿了）不問 `killed`：那是「AI 賴著不走」，照它已經交的結果寫。
+    // 拿掉 `!gave_up` tests/worker_launch.rs 第 10 列會紅。
+    if !gave_up && launcher.killed(status) {
         summary(
             Some(&order),
-            &format!("沒寫結果：AI 被訊號 {signal} 砍掉"),
+            &format!("沒寫結果：{}", killed_text(status)),
+            session.as_deref(),
             started,
         );
         return EXIT_KILLED;
     }
-    let ai = format!("AI 結束碼 {}", code_text(status));
+    let ai = if gave_up {
+        format!(
+            "AI 交了結果 {:.1} 秒還沒結束、工人把它砍了",
+            limit.as_secs_f64()
+        )
+    } else {
+        format!("AI 結束碼 {}", code_text(status))
+    };
     // 過不過只看 AI 交的那一筆，不看結束碼（Claude Code 做完了也可能是 1）。第 5 列守。
     let outcome = match lock(&seen).result.take() {
         Some(Line::Result(outcome)) => outcome,
@@ -174,13 +263,35 @@ pub fn main(dir: &Path) -> u8 {
             reason: format!("AI 沒交結果就結束（結束碼 {}）", code_text(status)),
         },
     };
-    deliver(dir, Some(&order), outcome, &ai, started)
+    deliver(dir, Some(&order), outcome, &ai, session.as_deref(), started)
 }
 
-/// 起 AI：工作資料夾就是執行資料夾（之後叫真的 Claude Code 那條線改成要改的程式碼所在的資料夾）。
-/// 錯誤輸出接在 `ai-stderr.log` 後面，同一次執行的工人被重起時不蓋掉前一次的。
-fn spawn_ai(dir: &Path, order: &Order) -> Result<Child, String> {
-    let Some((program, args)) = order.ai.argv.split_first() else {
+/// 這次要開新對話還是接回。派工單有對話名字、紀錄檔記過它 → 接回；其餘開新的。
+/// 派工單沒有對話名字（手寫的）：每次開新的、不讀紀錄檔。
+/// 紀錄檔讀不懂不起 AI（回錯）：當成沒記過的話，會默默開一段不記得前面的新對話。
+fn talk_for(root: &Path, order: &Order) -> Result<Talk, String> {
+    if let Some(name) = &order.conversation {
+        let talks = read_talks(root, order.job).map_err(|e| format!("對話紀錄讀不懂：{e}"))?;
+        if let Some(id) = talks.get(name) {
+            return Ok(Talk::Resume(id.clone()));
+        }
+    }
+    new_talk_id()
+        .map(Talk::New)
+        .map_err(|e| format!("產不出對話編號：{e}"))
+}
+
+/// 起 AI：指令由那一種 AI 自己組（`Launcher::argv`，含對話編號）；工作資料夾是派工單的 `ai.cwd`，
+/// 沒寫（舊版控制程式寫的、測試手寫的）用執行資料夾。
+/// 錯誤輸出接在執行資料夾的 `ai-stderr.log` 後面，同一次執行的工人被重起時不蓋掉前一次的。
+fn spawn_ai(
+    dir: &Path,
+    order: &Order,
+    launcher: &dyn Launcher,
+    talk: &Talk,
+) -> Result<Child, String> {
+    let argv = launcher.argv(order, talk)?;
+    let Some((program, args)) = argv.split_first() else {
         return Err("指令是空的".to_string());
     };
     let stderr = std::fs::OpenOptions::new()
@@ -188,9 +299,15 @@ fn spawn_ai(dir: &Path, order: &Order) -> Result<Child, String> {
         .append(true)
         .open(dir.join(STDERR_FILE))
         .map_err(|e| format!("開不了 {STDERR_FILE}：{e}"))?;
-    Command::new(program)
-        .args(args)
-        .current_dir(dir)
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .current_dir(order.ai.cwd.as_deref().unwrap_or(dir));
+    // 先拿掉、再加、最後才是工人自己設的兩個：同名時加的蓋過拿掉的，派工單蓋不掉工作與執行編號。
+    // 拿掉這個迴圈 tests/worker_launch.rs 第 8 列與 tests/worker_systemd.rs 另開那支會紅。
+    for name in &order.ai.env_remove {
+        cmd.env_remove(name);
+    }
+    cmd.envs(&order.ai.env)
         .env("FOREMAN_JOB", order.job.to_string())
         .env("FOREMAN_RUN", order.run.to_string())
         .stdin(Stdio::piped())
@@ -200,7 +317,8 @@ fn spawn_ai(dir: &Path, order: &Order) -> Result<Child, String> {
         .map_err(|e| format!("{program}：{e}"))
 }
 
-/// 題目＝提示詞全文；有退回原因時後面接一段「上次被退回的原因：」逐條列。
+/// 題目＝提示詞全文；有退回原因時後面接一段「上次被退回的原因：」逐條列；
+/// 上一次被中斷（`interrupted`）時最後再接一段請 AI 先看做到哪。
 fn prompt_text(order: &Order) -> String {
     let mut text = order.prompt.clone();
     if !order.feedback.is_empty() {
@@ -209,16 +327,16 @@ fn prompt_text(order: &Order) -> String {
             text.push_str(&format!("- {reason}\n"));
         }
     }
+    if order.interrupted {
+        text.push_str("\n\n這一格上一次做到一半被中斷了。先看哪些已經做完，只補還沒做完的。\n");
+    }
     text
 }
 
-/// 把題目當成一行寫進 AI 的輸入，不關：AI 要等輸入關了才會結束，關的時機是看到結果行（見 `StdinSlot`）。
+/// 把題目那一行（已經照那一種 AI 組好）寫進 AI 的輸入，不關：AI 要等輸入關了才會結束，關的時機是看到結果行（見 `StdinSlot`）。
 /// 寫不進去（AI 已經結束）不算錯，照樣等它結束、照它交了什麼判。
-fn send_prompt(child: &mut Child, text: &str, slot: &Mutex<StdinSlot>) {
-    let Some(mut stdin) = child.stdin.take() else {
-        return;
-    };
-    let _ = stdin.write_all(format!("{}\n", prompt_line(text)).as_bytes());
+fn send_prompt(mut stdin: ChildStdin, text: &str, slot: &Mutex<StdinSlot>) {
+    let _ = stdin.write_all(format!("{text}\n").as_bytes());
     let _ = stdin.flush();
     let mut slot = lock(slot);
     // 寫題目的期間「讀輸出」已經看到結果行：這裡關。拿掉的話 tests/worker_run.rs 第 18 列逾時。
@@ -229,10 +347,12 @@ fn send_prompt(child: &mut Child, text: &str, slot: &Mutex<StdinSlot>) {
     }
 }
 
-/// 「讀輸出」：一行一行讀到結尾，讀到時就記進 `seen`；讀到第一筆結果行就關 AI 的輸入。
-/// 讀完（或讀錯）送一個記號給主執行緒。
+/// 「讀輸出」：一行一行讀到結尾，讀到時就記進 `seen`；讀到第一筆結果行就關 AI 的輸入；
+/// 讀到第一筆「對話開了」就記對話編號。讀完（或讀錯）送一個記號給主執行緒。
 fn read_output(
     stdout: ChildStdout,
+    launcher: &dyn Launcher,
+    log: &TalkLog,
     seen: &Mutex<Seen>,
     slot: &Mutex<StdinSlot>,
     drained: &Sender<()>,
@@ -245,11 +365,17 @@ fn read_output(
             Ok(0) | Err(_) => break,
             Ok(_) => {}
         }
-        let line = classify(&String::from_utf8_lossy(&buf));
+        let line = launcher.classify(&String::from_utf8_lossy(&buf));
+        // 對話開了：AI 印了才記。起 AI 之前就記的話，AI 還沒真的開對話就被砍時，下一次會去接一段不存在的對話
+        // （tests/worker_launch.rs 第 3 列守）。只記第一次報的。
+        if let Line::Session(id) = &line {
+            note_session(log, seen, id);
+        }
         let first_result = {
             let mut seen = lock(seen);
             // 維持連線不算有在動。當成一般輸出的話 tests/worker_run.rs 第 7 列會紅。
-            if line != Line::KeepAlive {
+            // 對話開了也不算：那是 AI 起來時固定印的一行，不代表在做事（算的話同一列也會紅）。
+            if !matches!(line, Line::KeepAlive | Line::Session(_)) {
                 seen.last_output_at = Some(now_ms());
             }
             // 只記第一筆結果行，記最後一筆的話第 17 列會紅。
@@ -257,6 +383,7 @@ fn read_output(
                 matches!(line, Line::Result(_) | Line::BadResult(_)) && seen.result.is_none();
             if first {
                 seen.result = Some(line);
+                seen.result_at = Some(Instant::now());
             }
             first
         };
@@ -265,12 +392,60 @@ fn read_output(
             let mut slot = lock(slot);
             match slot.stdin.take() {
                 Some(stdin) => drop(stdin),
-                // 主執行緒還在寫題目：請它寫完就關。不設的話 tests/worker_run.rs 第 18 列逾時。
+                // 送題目的執行緒還在寫：請它寫完就關。不設的話 tests/worker_run.rs 第 18 列逾時。
                 None => slot.close_requested = true,
             }
         }
     }
     let _ = drained.send(());
+}
+
+/// 記下 AI 報的對話編號（只記第一次）；派工單有對話名字就寫進紀錄檔。照 AI 報的記：下次要接回的是
+/// AI 那邊真的在用的編號；跟這次給的不一樣時印一行讓紀錄查得到。記不進去印一行、照樣做完（理由見檔頭）。
+fn note_session(log: &TalkLog, seen: &Mutex<Seen>, id: &str) {
+    {
+        let mut seen = lock(seen);
+        if seen.session.is_some() {
+            return;
+        }
+        seen.session = Some(id.to_string());
+    }
+    let mut err = std::io::stderr();
+    if id != log.given {
+        let _ = writeln!(
+            err,
+            "工人：AI 報的對話編號 {id} 跟給的 {} 不一樣，照 AI 報的記",
+            log.given
+        );
+    }
+    if let Some(name) = &log.name
+        && let Err(e) = remember(&log.root, log.job, name, id)
+    {
+        let _ = writeln!(err, "工人：對話編號記不進去：{e}");
+    }
+}
+
+/// 等 AI 結束。已經收到結果行、又過了 `limit` 還沒結束：工人自己強制砍，第二個值回 `true`。
+/// 「已經收到結果行」跟「砍」放同一個函式；拿掉這個條件 tests/worker_launch.rs 第 12 列會紅。
+fn wait_ai(
+    child: &mut Child,
+    seen: &Mutex<Seen>,
+    limit: Duration,
+) -> (std::io::Result<ExitStatus>, bool) {
+    let mut gave_up = false;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return (Ok(status), gave_up),
+            Ok(None) => {}
+            Err(e) => return (Err(e), gave_up),
+        }
+        let overdue = lock(seen).result_at.is_some_and(|at| at.elapsed() >= limit);
+        if overdue && !gave_up {
+            let _ = child.kill();
+            gave_up = true;
+        }
+        thread::sleep(WAIT_POLL);
+    }
 }
 
 /// 「回報」：立刻寫一次，之後每 `every` 寫一次，主執行緒說停才停。
@@ -302,30 +477,46 @@ fn beat_loop(
 }
 
 /// 寫結果、印摘要。寫不進去回 1：控制程式看到的是「工人不在了、沒有結果」，會重派。
-fn deliver(dir: &Path, order: Option<&Order>, outcome: Outcome, ai: &str, started: Instant) -> u8 {
+/// `talk` 是 AI 報過的對話編號（沒報過、AI 沒起是 `None`），寫進結果檔與摘要。
+fn deliver(
+    dir: &Path,
+    order: Option<&Order>,
+    outcome: Outcome,
+    ai: &str,
+    talk: Option<&str>,
+    started: Instant,
+) -> u8 {
     let kind = kind(&outcome);
     let finish = Finish {
         format: FORMAT,
         run: order.map(|o| o.run),
         outcome,
+        conversation_id: talk.map(str::to_string),
     };
     match write_finish(dir, &finish) {
         Ok(()) => {
-            summary(order, &format!("結果 {kind}、{ai}"), started);
+            summary(order, &format!("結果 {kind}、{ai}"), talk, started);
             EXIT_OK
         }
         Err(e) => {
-            summary(order, &format!("結果 {kind} 寫不進去：{e}、{ai}"), started);
+            summary(
+                order,
+                &format!("結果 {kind} 寫不進去：{e}、{ai}"),
+                talk,
+                started,
+            );
             EXIT_WRITE_FAILED
         }
     }
 }
 
-/// 每個出口在工人的錯誤輸出印一行摘要。交給系統起時，這一行會進系統的紀錄，查得到每一次工人怎麼結束。
-fn summary(order: Option<&Order>, what: &str, started: Instant) {
-    let who = match order {
-        Some(o) => format!("工作 {}、執行編號 {}", o.job, o.run),
-        None => "沒讀派工單".to_string(),
+/// 每個出口在工人的錯誤輸出印一行摘要。交給系統起時，這一行會進系統的紀錄，查得到每一次工人怎麼結束；
+/// AI 報過對話編號就帶上（接不回對話時從紀錄查得到用的是哪一段）。
+fn summary(order: Option<&Order>, what: &str, talk: Option<&str>, started: Instant) {
+    let who = match (order, talk) {
+        (Some(o), Some(t)) => format!("工作 {}、執行編號 {}、對話 {t}", o.job, o.run),
+        (Some(o), None) => format!("工作 {}、執行編號 {}", o.job, o.run),
+        (None, _) => "沒讀派工單".to_string(),
     };
     let secs = started.elapsed().as_secs_f64();
     let _ = writeln!(
@@ -339,6 +530,14 @@ fn kind(outcome: &Outcome) -> &'static str {
         Outcome::Passed { .. } => "passed",
         Outcome::Failed { .. } => "failed",
         Outcome::Broken { .. } => "broken",
+    }
+}
+
+/// 被別人砍掉的那一句：被訊號砍的寫訊號，其餘（別種 AI 認的結束碼）寫結束碼。
+fn killed_text(status: ExitStatus) -> String {
+    match status.signal() {
+        Some(signal) => format!("AI 被訊號 {signal} 砍掉"),
+        None => format!("AI 被砍掉（結束碼 {}）", code_text(status)),
     }
 }
 
