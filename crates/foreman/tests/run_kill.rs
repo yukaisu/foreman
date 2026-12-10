@@ -444,7 +444,7 @@ fn killed_thirty_times_every_job_ends_and_nothing_is_done_twice() {
         counts.len()
     );
     // 這支測試守「不做兩次」靠的就是砍在這個縫：一次都沒砍到等於沒驗到。
-    // 本機每 30 次砍到 5～15 次，一次都沒砍到的機率約十萬分之二。
+    // 本機每 30 次砍裡，砍下去時卡在這個縫的有 5～15 件，連跑十幾次沒有一次是 0。
     assert!(
         gap_hits >= 1,
         "{KILLS} 次都沒砍在「外面做了、資料檔還沒記」那一刻，驗不到不做兩次（種子 {seed}）"

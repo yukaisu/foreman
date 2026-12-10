@@ -96,6 +96,19 @@ fn a_tail_of_zero_bytes_counts_as_half() {
     assert!(!std::fs::read_to_string(&path).unwrap().contains('\0'));
 }
 
+/// 寫了一截、後面接一段 0（斷電）：也算半行。
+#[test]
+fn a_half_line_followed_by_zero_bytes_counts_as_half() {
+    let path = ledger("half-then-zero", &format!("{WHOLE}{HALF}\0\0\0"));
+    let mut log = AppendLog::new(path.clone());
+    assert_eq!(log.keys().unwrap(), vec!["1:0:1".to_string()]);
+    log.record("1:1:1").unwrap();
+    assert_eq!(
+        log.keys().unwrap(),
+        vec!["1:0:1".to_string(), "1:1:1".to_string()]
+    );
+}
+
 #[test]
 fn someone_elses_file_without_newline_is_left_alone() {
     for text in [
