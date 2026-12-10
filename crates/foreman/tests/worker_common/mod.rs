@@ -1,10 +1,16 @@
-//! 工人那幾支測試共用的小工具：暫存資料夾、派工單、起工人（有時限）、等檔出現、等條件成立。
+//! 工人那幾支測試共用的小工具：暫存資料夾、派工單、起工人（有時限）、等檔出現、等條件成立；
+//! 真的砍的那幾支（`run_kill`、`worker_kill`、`run_restart`、`run_and_worker_kill`）共用的亂數、
+//! 起好的 `foreman run`、對整個單位送訊號、三格 AI 表與照題目開工作。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
+use foreman::store::{By, Millis, NewJob, Opening};
 use foreman::worker::message::{Launch, Order, write_order};
+use foreman_core::snapshot::freeze;
+use foreman_core::table::FileError;
+use std::collections::BTreeMap;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 /// 測試用的回報間隔。
@@ -175,5 +181,123 @@ pub fn wait_until(limit: Duration, what: &str, mut check: impl FnMut() -> bool) 
     while !check() {
         assert!(started.elapsed() < limit, "等了 {limit:?} 還沒等到：{what}");
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// 三格 AI。
+pub const AI3: &str = r#"title = "三格 AI"
+name = "ai3"
+format = 1
+
+[[step]]
+id = "a"
+kind = "ai"
+prompt = "p/a.md"
+
+[[step]]
+id = "b"
+kind = "ai"
+prompt = "p/b.md"
+
+[[step]]
+id = "c"
+kind = "ai"
+prompt = "p/c.md"
+"#;
+
+/// 一件按過開始的工作；`prompts` 是每個題目檔的內容。`not_before` 有給就到那時才開始（巡查自己送開始）。
+pub fn job(
+    table: &str,
+    prompts: &[(&str, &str)],
+    title: &str,
+    not_before: Option<Millis>,
+) -> NewJob {
+    let files: BTreeMap<String, String> = prompts
+        .iter()
+        .map(|(p, t)| (p.to_string(), t.to_string()))
+        .collect();
+    let read = move |path: &str| files.get(path).cloned().ok_or(FileError::Missing);
+    NewJob {
+        stream: None,
+        project: "foreman".to_string(),
+        title: title.to_string(),
+        snapshot: freeze(table, &read).unwrap().0,
+        given: BTreeMap::new(),
+        after: Vec::new(),
+        not_before,
+        moved_from: None,
+        by: By::Program,
+        opening: Opening::StartNow,
+    }
+}
+
+/// 測試裡的亂數（xorshift64）。種子不能是 0（0 會一直是 0），呼叫的一方用 `seed.max(1)`。
+pub struct Rng(pub u64);
+
+impl Rng {
+    pub fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+
+    /// `lo` 到 `hi`（含頭尾）之間挑一個。
+    pub fn between(&mut self, lo: u64, hi: u64) -> u64 {
+        lo + self.below(hi - lo + 1)
+    }
+}
+
+/// 叫系統對整個單位送訊號。成功只代表單位還在系統裡（正在收的也算），不代表一定打到了程序；
+/// 失敗回 `systemctl` 的錯誤輸出（單位已經不在、或問不到系統，呼叫的一方自己分）。
+pub fn signal_unit(sig: &str, unit: &str) -> Result<(), String> {
+    let out = Command::new("systemctl")
+        .args(["--user", "kill", "-s", sig, unit])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("叫不起 systemctl：{e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "systemctl --user kill -s {sig} {unit} 結束碼 {:?}：{}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
+/// 起好的 `foreman run`；測試中途丟例外時也一定收掉，不留握著寫入權的孤兒行程。
+pub struct Running(pub Child);
+
+impl Running {
+    /// 強制砍掉（SIGKILL）並等它真的結束，回它怎麼結束的。
+    pub fn kill(mut self) -> ExitStatus {
+        self.0.kill().unwrap();
+        self.0.wait().unwrap()
+    }
+
+    /// 客氣地請它停（SIGTERM，做完這一輪就停），等它結束，讓印的東西都寫完。回它怎麼結束的。
+    pub fn stop(mut self) -> ExitStatus {
+        let ok = Command::new("kill")
+            .args(["-TERM", &self.0.id().to_string()])
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "送不出 SIGTERM");
+        for _ in 0..100 {
+            if let Some(status) = self.0.try_wait().unwrap() {
+                return status;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("foreman run 收到 SIGTERM 5 秒還沒停");
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }

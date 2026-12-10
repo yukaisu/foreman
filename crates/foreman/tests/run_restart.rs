@@ -8,7 +8,7 @@
 //! 要能用 `systemctl --user`：本機登入就有；GitHub 上由 CI 的「打開使用者層 systemd」那步打開。
 //! 把重開後的核對改成一律對不上（不接回），劇本一會紅；拿掉核對（一律對得上），劇本二會紅。
 //!
-//! 保護不到：隨機砍很多次（之後那條線）；控制程式停著時工人剛好做完（劇本一留 6 秒給慢的機器，正常重開不到 1 秒）；
+//! 保護不到：隨機砍很多次（tests/run_and_worker_kill.rs）；控制程式停著時工人剛好做完（劇本一留 6 秒給慢的機器，正常重開不到 1 秒）；
 //! 裝成常駐服務、被系統自己重起（之後那條線）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -25,10 +25,10 @@ use foreman::worker::name::Names;
 use foreman::worker::service::{Services, Systemd};
 use foreman_core::decide::Status;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 use store_common::snapshot_of;
-use worker_common::{temp_dir, wait_until};
+use worker_common::{Running, temp_dir, wait_until};
 
 /// 一個劇本的現場：自己的資料夾、資料檔、工人名字的開頭。結束時把這個開頭底下的單位全部強制砍掉。
 struct Stage {
@@ -161,41 +161,6 @@ impl Drop for Stage {
     }
 }
 
-/// 起好的 `foreman run`；測試中途丟例外時也一定收掉，不留握著寫入權的孤兒行程。
-struct Running(Child);
-
-impl Running {
-    /// 強制砍掉（SIGKILL）並等它真的結束。
-    fn kill(mut self) {
-        self.0.kill().unwrap();
-        self.0.wait().unwrap();
-    }
-
-    /// 客氣地請它停（SIGTERM，做完這一輪就停），等它結束，讓印的東西都寫完。
-    fn stop(mut self) {
-        let ok = Command::new("kill")
-            .args(["-TERM", &self.0.id().to_string()])
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok, "送不出 SIGTERM");
-        for _ in 0..100 {
-            if self.0.try_wait().unwrap().is_some() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        panic!("foreman run 收到 SIGTERM 5 秒還沒停");
-    }
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 fn wait_out(stage: &Stage, n: usize, want: &str) {
     wait_until(Duration::from_secs(10), want, || {
         stage.output(n).contains(want)
@@ -215,7 +180,7 @@ fn scene_1_restart_halfway_adopts_the_worker_and_does_not_redo() {
         Some(recorded),
         "記下的跟系統回報的主程序不一樣"
     );
-    first.kill();
+    let _ = first.kill();
     assert!(stage.listed(&unit), "控制程式被砍，工人跟著不見了");
     let second = stage.run(2);
     wait_out(&stage, 2, "接回工人 1 個");
@@ -225,7 +190,7 @@ fn scene_1_restart_halfway_adopts_the_worker_and_does_not_redo() {
         "重開後工人的主程序換了一支"
     );
     stage.wait_done(job);
-    second.stop();
+    let _ = second.stop();
     let out = stage.output(2);
     println!("重開後 foreman run 印的：\n{out}");
     assert!(!out.contains("對不上收掉"), "同一支被當成對不上：\n{out}");
@@ -246,7 +211,7 @@ fn scene_2_same_name_replaced_while_stopped_is_stopped_and_redone() {
     let unit = stage.names.unit(job, 1);
     let first = stage.run(1);
     let recorded = stage.wait_recorded(job, 1);
-    first.kill();
+    let _ = first.kill();
     // 控制程式停著時，把工人換成同名的另一支程式。
     stage.sys.kill(&unit).unwrap();
     wait_until(Duration::from_secs(5), "原本的工人不在", || {
@@ -270,7 +235,7 @@ fn scene_2_same_name_replaced_while_stopped_is_stopped_and_redone() {
         || stage.proc_now(&unit) != Some(other),
     );
     stage.wait_done(job);
-    second.stop();
+    let _ = second.stop();
     let out = stage.output(2);
     println!("重開後 foreman run 印的：\n{out}");
     assert!(

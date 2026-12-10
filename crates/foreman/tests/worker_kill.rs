@@ -14,32 +14,35 @@
 //! 拿掉判斷一定紅的是兩個劇本（拿掉 `watch.rs` `try_start` 第 4 步劇本一紅；`service.rs` `parse_alive`
 //! 把 `deactivating` 改成不算活著劇本二紅）。
 //!
-//! 保護不到：控制程式自己被砍、重啟後接回還在跑的工人（固定劇本在 tests/run_restart.rs，隨機砍還沒有）；
+//! 保護不到：控制程式自己被砍、重啟後接回還在跑的工人（固定劇本在 tests/run_restart.rs，
+//! 跟砍工人混著隨機砍在 tests/run_and_worker_kill.rs）；
 //! AI 自己用系統指令另開、跑到工人外面的程序。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod engine_common;
 mod store_common;
+mod worker_common;
 
+use engine_common::AI1;
 use foreman::cmd_job;
 use foreman::engine::Engine;
 use foreman::engine::outside::AppendLog;
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
-use foreman::store::{Actor, By, JobId, NewJob, Opening, Read};
+use foreman::store::{Actor, JobId, NewJob, Read};
 use foreman::worker::fake_ai::{RecordEntry, RecordEvent, read_record};
 use foreman::worker::name::Names;
 use foreman::worker::service::{STOP_GRACE, Services, Systemd};
 use foreman::worker::watch::{self, Config, Watcher};
 use foreman_core::decide::{Event, MAX_LOST, Status, Why};
-use foreman_core::snapshot::freeze;
-use foreman_core::table::FileError;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use store_common::{send, temp_dir};
+use worker_common::{AI3, Rng, signal_unit};
 
 /// 巡查一輪最少隔多久。正式是每秒一輪；縮到 50 毫秒，回報 100 毫秒、租約 500 毫秒才看得出差別。
 /// 要比補課門檻（0.4 秒）短很多，不然每一輪都是補課、永遠不判過期。
@@ -52,72 +55,12 @@ const FREEZES: u32 = 10;
 /// 40 次動作本機約 2 秒做完。間隔放長只會讓測試變慢，不影響查的東西。
 const GAP_MS: (u64, u64) = (20, 80);
 
-/// 三格 AI。
-const AI3: &str = r#"title = "三格 AI"
-name = "ai3"
-format = 1
-
-[[step]]
-id = "a"
-kind = "ai"
-prompt = "p/a.md"
-
-[[step]]
-id = "b"
-kind = "ai"
-prompt = "p/b.md"
-
-[[step]]
-id = "c"
-kind = "ai"
-prompt = "p/c.md"
-"#;
-
-/// 一格 AI。
-const AI1: &str = r#"title = "一格 AI"
-name = "ai1"
-format = 1
-
-[[step]]
-id = "x"
-kind = "ai"
-prompt = "p/a.md"
-"#;
-
 /// 劇本用的題目：不理客氣的結束要求、做 60 秒（短了 AI 會在 `STOP_GRACE` 內自己交完走掉）。
 const STUBBORN: &str = "fake: ignore-term\nfake: work 60000";
 
 /// 一件開出來就開始走的工作；`prompts` 是每個題目檔的內容。
 fn job(table: &str, prompts: &[(&str, &str)]) -> NewJob {
-    let files: BTreeMap<String, String> = prompts
-        .iter()
-        .map(|(p, t)| (p.to_string(), t.to_string()))
-        .collect();
-    let read = move |path: &str| files.get(path).cloned().ok_or(FileError::Missing);
-    NewJob {
-        stream: None,
-        project: "foreman".to_string(),
-        title: "真的砍工人".to_string(),
-        snapshot: freeze(table, &read).unwrap().0,
-        given: BTreeMap::new(),
-        after: Vec::new(),
-        not_before: None,
-        moved_from: None,
-        by: By::Program,
-        opening: Opening::StartNow,
-    }
-}
-
-/// 測試裡的亂數（xorshift64），決定挑誰、怎麼砍、隔多久。
-struct Rng(u64);
-
-impl Rng {
-    fn below(&mut self, n: u64) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0 % n
-    }
+    worker_common::job(table, prompts, "真的砍工人", None)
 }
 
 /// 一支測試的現場：自己的資料夾、資料檔、正式的巡查（裡面是看著真系統的 `Watcher`）。
@@ -329,15 +272,6 @@ fn signal(sig: &str, pid: u32) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// 叫系統對整個單位送訊號。結束碼 0 只代表單位還在系統裡（正在收的也回 0），不代表一定打到了程序。
-fn signal_unit(sig: &str, unit: &str) -> bool {
-    Command::new("systemctl")
-        .args(["--user", "kill", "-s", sig, unit])
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-}
-
 fn seed() -> u64 {
     std::env::var("FOREMAN_WORKER_KILL_SEED")
         .ok()
@@ -425,7 +359,7 @@ fn hit_man(
         let how = rng.below(3) as usize;
         // 回：送出去算數了沒、算哪一種（凍住是 None）。
         let (sent, kind) = if freeze {
-            (signal_unit("SIGSTOP", unit), None)
+            (signal_unit("SIGSTOP", unit).is_ok(), None)
         } else {
             match how {
                 1 => {
@@ -435,9 +369,9 @@ fn hit_man(
                 2 => match started_in(&read_record(record).unwrap(), *job, *run) {
                     Some(e) => (owns(e.pid, unit) && signal("-KILL", e.pid), Some(2)),
                     // AI 還沒開始：改成整組砍。
-                    None => (signal_unit("SIGKILL", unit), Some(0)),
+                    None => (signal_unit("SIGKILL", unit).is_ok(), Some(0)),
                 },
-                _ => (signal_unit("SIGKILL", unit), Some(0)),
+                _ => (signal_unit("SIGKILL", unit).is_ok(), Some(0)),
             }
         };
         let mut t = tally.lock().unwrap();
