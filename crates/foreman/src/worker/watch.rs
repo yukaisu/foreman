@@ -7,15 +7,22 @@
 //!
 //! 一輪巡查（`tick`）的順序是固定的，改之前先讀：
 //! 1. 先問系統這份資料檔的工人哪些還活著（一次問全部）。問不到：只收結果與回報，不判不見、不判過期、不收沒人管的。
-//! 2. 對每一筆還沒結束、借出去了的執行：先收結果檔，再收回報，最後才判不見了與過期。
+//!    要核對的那一輪（見下面「重開後核對」）接著再問一次每個工人的主程序，也是一次問全部。
+//! 2. 對每一筆還沒結束、借出去了的執行：先收結果檔，（要核對的那一輪）再核對，再收回報，最後才判不見了與過期。
 //!    先收結果：工人交完結果才結束。活著的名單在看結果檔之前就問好了，名單上不在的工人一定在問之前就結束，
 //!    結果檔（有的話）那時已經寫好，所以「不在名單上、也沒有結果檔」才算不見了。
+//!    在活著的名單上、卻問不到主程序的，主程序在問之前就結束了：有交結果的話那時結果檔已經寫好、先收走；
+//!    沒交結果的（被砍、系統正在收它底下剩的程式）那一輪不判，等它從名單上消失再判不見了。
 //!    先收回報：不然控制程式自己慢了一拍，會把剛回報的工人當成過期。
 //! 3. 名單裡活著、卻不屬於任何還沒結束的執行的單位（取消後沒收成的、編號換掉的舊工人）：每輪請收，滿時限強制砍。
 //!
 //! 兩次被叫隔超過 `Config::away_grace`（或程式剛起來）算「補課」：那段時間是控制程式自己沒在看，
 //! 不是工人沒回報，所以那一輪把還活著的工人都續期、不判過期，請收與等舊工人的計時也重新算。
 //! 判斷放在每一輪第一次被叫的地方（`notice`）：巡查先交「叫 AI 做」才叫 `tick`，放在 `tick` 裡會晚一步。
+//!
+//! 重開後核對：借出時連同工人的主程序（程序編號＋啟動時間，跟系統要的）一起記進資料檔。剛起來或停過再回來的那一輪
+//! （`notice` 判成補課時設 `recheck`），系統裡同名的工人主程序要是當初記的那一支才接回（`Report::adopted`）；
+//! 不是的請收、照「工人不見了」重派（`Report::mismatched`）。問不到主程序時那一輪不收任何工人，下一輪再核對。
 //!
 //! 單位名裡分辨資料檔的那 8 個字從放執行資料夾的位置算（`name.rs`）。那個資料夾搬家、改名時，
 //! 搬之前還活著的工人不在新名單裡，可能同一件工作多起一個：搬之前先停掉控制程式、收掉所有 `foreman-` 開頭的工人。
@@ -28,6 +35,13 @@
 //! - 升上來的舊工作沒有「每次執行」那一列：借出記不上，起了的工人會被當成沒人管收掉。
 //! - 記憶體裡的東西（回報看到第幾次、第一次請收是幾點、送過被拒的）重啟就忘：第一輪是補課，全部續期；
 //!   請收再送一次無害；被拒的再送一次也一樣被拒。
+//! - 平常每秒那一輪不核對主程序：工人活著時系統不准同名的起第二個，會起這個名字的只有控制程式，
+//!   同一份資料檔同時只有一支控制程式（開資料檔先拿鎖）。醒著時有人剛好在工人死掉那一秒手動起了同名的，
+//!   照改前的路走：60 秒沒回報當成卡住、收掉重派。
+//! - 讀不回來的工作，它的工人不核對（那種工作本來就送不進任何事）；結果送過被拒絕、那一列卻還開著的
+//!   （資料對不上，每輪只記一筆錯）也不核對。
+//! - 重開那一輪有一筆結果檔讀不到：核對留到下一輪，讀不到多久就每輪多問一次主程序，不設上限。
+//! - 已經記了借出、卻沒記過主程序的（這個功能上線前起的工人）一律算對不上，收掉重派一次。
 
 use super::message::{
     Beat, FORMAT, Finish, Launch, Order, Outcome, RESULT_FILE, ReadError, read_beat, read_finish,
@@ -38,7 +52,9 @@ use super::service::{Services, Started, WorkerCommand};
 use crate::engine::{self, Dispatch, Hand};
 use crate::store::read::Reader;
 use crate::store::writer::Handle;
-use crate::store::{Act, Actor, JobId, Ledger, LedgerAct, Millis, Read, Readable, StoreError};
+use crate::store::{
+    Act, Actor, JobId, Ledger, LedgerAct, Millis, ProcId, Read, Readable, StoreError,
+};
 use foreman_core::decide::{Event, Refusal, Status};
 use foreman_core::table::Body;
 use std::collections::{BTreeMap, BTreeSet};
@@ -99,6 +115,10 @@ pub struct Report {
     pub beats: u32,
     /// 送了「工人不見了」。
     pub lost: u32,
+    /// 重開後核對：系統裡同名的工人就是當初起的那一支，接著看它。
+    pub adopted: u32,
+    /// 重開後核對：系統裡同名的工人不是當初起的那一支，請收、送了「工人不見了」（不算進 `lost`）。
+    pub mismatched: u32,
     /// 真的請系統起了的工人。
     pub started: u32,
     /// `start_worker` 回「還不行」。
@@ -151,6 +171,12 @@ pub struct Watcher<V: Services> {
     last_seen: Option<Millis>,
     /// 這一輪是補課（`notice` 判，`tick` 用完清掉）。
     catch_up: bool,
+    /// 還沒核對過工人是不是當初起的那一支（補課時設，問到主程序、核對完那一輪清掉）。
+    recheck: bool,
+    /// 要核對的那一輪，有一筆結果檔讀不到、沒走到核對：`recheck` 留著，下一輪再核對。
+    recheck_again: bool,
+    /// 這一輪才記借出的（工作, 執行編號）：剛起的不算「接回」。`tick` 結束清掉。
+    lent_now: BTreeSet<(JobId, u64)>,
     /// （工作, 執行編號）→ 上次看到的回報第幾次。
     beats_seen: BTreeMap<(JobId, u64), u64>,
     /// 送過、被拒絕的（工作, 執行編號）：之後不再送。
@@ -181,6 +207,9 @@ impl<V: Services> Watcher<V> {
             config,
             last_seen: None,
             catch_up: false,
+            recheck: false,
+            recheck_again: false,
+            lent_now: BTreeSet::new(),
             beats_seen: BTreeMap::new(),
             sent: BTreeSet::new(),
             stop_asked: BTreeMap::new(),
@@ -254,8 +283,21 @@ impl<V: Services> Watcher<V> {
             }
         };
         let mine = self.names.unit(job, run);
-        // 第 3 步：上一輪起了、還沒記借出就被砍。
+        let Some(seen) = self.seen(job, run) else {
+            return Dispatch::NotYet;
+        };
+        // 第 3 步：上一輪起了、還沒記借出就被砍。同名的要真的是這次執行的才補記；
+        // 不是的（重建或還原資料檔前留下的同名工人）當成舊工人，請收、等它不在了再重新派。
         if alive.contains(&mine) {
+            // 已經記過借出：不再記（再記會拿現在那一支的數字蓋掉當初記的），是不是同一支由 tick 核對。
+            // 拿掉這個判斷 tests/watch_tick.rs 第 35 列會紅。
+            if seen.lent {
+                return Dispatch::Done;
+            }
+            // 拿掉這個比對 tests/watch_tick.rs 第 31 列會紅。
+            if !seen.order_matches {
+                return self.wait_for_old(now, job, run, &alive);
+            }
             return self.lend(now, job, run, &mine, true);
         }
         // 第 4 步，不變量：同一件工作同時最多一個工人。這個檢查跟下面的「起」放同一個函式，
@@ -266,16 +308,10 @@ impl<V: Services> Watcher<V> {
         self.blocked_since.remove(&(job, run));
         // 第 5 步：上一輪起過而且做完了，結果由 tick 收。資料夾要是這次執行的（派工單記的開始時間對得上）；
         // 不是的（重建資料檔前留下的同名資料夾）搬到旁邊再重新派，舊結果不算數。拿掉這個比對第 25 列會紅。
+        // 只看派工單、不看借出過沒：已借出、工人交完結果就不在了的照結果走，不重起、不搬（第 36 列守）。
         let dir = run_dir(&self.config.run_root, job, run);
-        let opened = match self.reader.runs(job) {
-            Ok(rows) => rows.iter().find(|r| r.run == run).map(|r| r.started_at),
-            Err(e) => {
-                self.error(format!("工作 {job}：讀不到每次執行：{e}"));
-                return Dispatch::NotYet;
-            }
-        };
+        let (ours, opened) = (seen.order_matches, seen.opened);
         if dir.exists() {
-            let ours = matches!(read_order(&dir), Ok(Some(o)) if o.opened_at.is_some() && o.opened_at == opened);
             if ours && dir.join(RESULT_FILE).exists() {
                 return self.lend(now, job, run, &mine, false);
             }
@@ -322,6 +358,25 @@ impl<V: Services> Watcher<V> {
         self.lend(now, job, run, &mine, true)
     }
 
+    /// 這次執行在資料檔與執行資料夾裡的樣子。讀不到資料檔記一筆錯、回 `None`。
+    fn seen(&mut self, job: JobId, run: u64) -> Option<Seen> {
+        let row = match self.reader.runs(job) {
+            Ok(rows) => rows.into_iter().find(|r| r.run == run),
+            Err(e) => {
+                self.error(format!("工作 {job}：讀不到每次執行：{e}"));
+                return None;
+            }
+        };
+        let opened = row.as_ref().map(|r| r.started_at);
+        let dir = run_dir(&self.config.run_root, job, run);
+        let order_matches = matches!(read_order(&dir), Ok(Some(o)) if o.opened_at.is_some() && o.opened_at == opened);
+        Some(Seen {
+            lent: row.is_some_and(|r| r.worker.is_some()),
+            order_matches,
+            opened,
+        })
+    }
+
     /// 舊工人還活著：每一個都請收、回「還不行」；這次執行等滿 `stop_deadline` 還這樣，就強制砍舊的，
     /// 這次執行送「沒做完：舊工人收不掉」讓工作停下等你。
     fn wait_for_old(&mut self, now: Millis, job: JobId, run: u64, alive: &[String]) -> Dispatch {
@@ -352,16 +407,34 @@ impl<V: Services> Watcher<V> {
 
     /// 記借出。改到 0 列＝這次執行已經結束（剛被取消）：活著的那個請收，回 Done。
     fn lend(&mut self, now: Millis, job: JobId, run: u64, unit: &str, alive: bool) -> Dispatch {
+        // 活著的先問主程序是哪一支，跟借出同一筆記下來，重開後拿它核對。問不到就先不記借出：
+        // 下一輪第 3 步會再來。拿掉這段（問不到照記）tests/watch_tick.rs 第 32 列會紅。
+        // 單位在、表裡卻沒有它（主程序已經結束：做很快或剛被砍）照記、兩欄空著，之後由 tick 收結果或判不見。
+        let proc = if alive {
+            match self.services.procs(unit) {
+                Ok(found) => found.get(unit).copied(),
+                Err(e) => {
+                    self.unreachable(&e.to_string());
+                    return Dispatch::NotYet;
+                }
+            }
+        } else {
+            None
+        };
         let act = LedgerAct {
             job,
             run,
             write: Ledger::Lend {
                 worker: unit.to_string(),
                 lease_until: now.saturating_add(ms(self.config.lease)),
+                proc,
             },
         };
         match self.handle.ledger(act) {
-            Ok(true) => Dispatch::Done,
+            Ok(true) => {
+                self.lent_now.insert((job, run));
+                Dispatch::Done
+            }
             Ok(false) => {
                 if alive {
                     self.ask_stop(now, unit);
@@ -459,6 +532,7 @@ impl<V: Services> Watcher<V> {
         self.notice(now);
         let catch_up = std::mem::take(&mut self.catch_up);
         self.round(now, catch_up);
+        self.lent_now.clear();
         self.last = std::mem::take(&mut self.current);
     }
 
@@ -471,6 +545,7 @@ impl<V: Services> Watcher<V> {
         self.last_seen = Some(now);
         if away {
             self.catch_up = true;
+            self.recheck = true;
             self.stop_asked.clear();
             self.blocked_since.clear();
         }
@@ -484,6 +559,18 @@ impl<V: Services> Watcher<V> {
                 None
             }
         };
+        // 要核對的那一輪（剛起來、停過再回來，或上次問不到）：活著的名單問得到才接著問主程序，一次問全部。
+        // 問不到記一筆、`recheck` 留著，下一輪再問；這一輪不收任何工人（照舊當成還活著）。
+        let procs: Option<BTreeMap<String, ProcId>> = match (&alive, self.recheck) {
+            (Some(_), true) => match self.services.procs(&self.names.all_prefix()) {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    self.unreachable(&e.to_string());
+                    None
+                }
+            },
+            _ => None,
+        };
         let runs = match self.reader.open_runs() {
             Ok(r) => r,
             Err(e) => {
@@ -492,6 +579,7 @@ impl<V: Services> Watcher<V> {
             }
         };
         let mut skip = BTreeSet::new();
+        self.recheck_again = false;
         for r in &runs {
             if r.worker.is_none() || skip.contains(&r.job) {
                 continue;
@@ -501,14 +589,20 @@ impl<V: Services> Watcher<V> {
                 run: r.run,
                 lease_until: r.lease_until,
                 gone: r.present == Some(false),
+                proc: r.proc,
             };
-            match self.watch(now, &lent, alive.as_ref(), catch_up) {
+            match self.watch(now, &lent, alive.as_ref(), procs.as_ref(), catch_up) {
                 Flow::Next => {}
                 Flow::SkipJob => {
                     skip.insert(r.job);
                 }
                 Flow::Closed => return,
             }
+        }
+        // 走完一輪才算核對過；寫入的那一支停了提早離開、或有一筆結果檔讀不到沒走到核對時留著，下一輪再核對。
+        // 拿掉「讀不到留著」tests/watch_tick.rs 第 39 列會紅。
+        if procs.is_some() {
+            self.recheck = std::mem::take(&mut self.recheck_again);
         }
         let open: BTreeSet<(JobId, u64)> = runs.iter().map(|r| (r.job, r.run)).collect();
         if let Some(alive) = &alive {
@@ -528,12 +622,13 @@ impl<V: Services> Watcher<V> {
         self.blocked_since.retain(|k, _| open.contains(k));
     }
 
-    /// 一筆借出去的執行：收結果 → 收回報 → 判不見了與過期。
+    /// 一筆借出去的執行：收結果 →（要核對的那一輪）核對 → 收回報 → 判不見了與過期。
     fn watch(
         &mut self,
         now: Millis,
         r: &Lent,
         alive: Option<&BTreeSet<String>>,
+        procs: Option<&BTreeMap<String, ProcId>>,
         catch_up: bool,
     ) -> Flow {
         let key = (r.job, r.run);
@@ -551,9 +646,25 @@ impl<V: Services> Watcher<V> {
         if let Some(flow) = self.collect(r.job, r.run, &dir) {
             return flow;
         }
-        // 第 2 步：回報。
         let unit = self.names.unit(r.job, r.run);
         let is_alive = alive.map(|a| a.contains(&unit));
+        // 核對（只在剛起來或停過再回來、而且問得到主程序的那一輪）：系統裡同名的單位，主程序要是當初記的那一支。
+        // 放在收結果後面：對不上、但結果已經交出來的照結果走（拿掉順序 tests/watch_tick.rs 第 29 列會紅）。
+        // 這一輪才記借出的不算（剛起的，不是接回；拿掉這個排除第 37 列會紅）。
+        // 拿掉這段 tests/watch_tick.rs 第 28 列與 tests/run_restart.rs 劇本二會紅。
+        if let Some(procs) = procs
+            && is_alive == Some(true)
+            && !self.lent_now.contains(&key)
+        {
+            // 系統那邊沒有主程序（正在收）：不判，照舊等它從名單上消失。「正在收的工人算活著」不能動，
+            // 把這一臂併進對不上 tests/watch_tick.rs 第 34 列會紅。
+            match procs.get(&unit).copied() {
+                None => {}
+                Some(live) if r.proc == Some(live) => self.current.adopted += 1,
+                Some(live) => return self.mismatch(now, r, &unit, live),
+            }
+        }
+        // 第 2 步：回報。
         let mut lease = r.lease_until;
         let beat = match read_beat(&dir) {
             Ok(b) => b,
@@ -595,7 +706,7 @@ impl<V: Services> Watcher<V> {
         };
         if !alive.contains(&unit) {
             // 名單在第 1 步之前就問好了：不在名單上的工人在那之前就結束，結果檔有的話第 1 步已經收了。
-            return self.lost(r);
+            return self.lost(r, false);
         }
         if !catch_up && lease.is_some_and(|l| l < now) {
             if !self.stop_asked.contains_key(&unit) {
@@ -629,6 +740,7 @@ impl<V: Services> Watcher<V> {
             },
             Err(ReadError::Io(e)) => {
                 self.error(format!("工作 {job} 執行 {run}：結果讀不到：{e}"));
+                self.recheck_again = true;
                 return Some(Flow::Next);
             }
         };
@@ -643,9 +755,30 @@ impl<V: Services> Watcher<V> {
         })
     }
 
-    /// 工人沒交結果就不在了：記帳標成不在 → 送「工人不見了」。
+    /// 系統裡同名的工人不是當初起的那一支：記一句錯、請系統收掉它，再照「工人不見了」走（這一格重派）。
+    /// 新的工人由 `try_start` 第 4 步擋到這一支真的不在了才起；之後每一輪由「沒人管的單位」那段接著請收、滿時限強制砍。
+    fn mismatch(&mut self, now: Millis, r: &Lent, unit: &str, live: ProcId) -> Flow {
+        // 讀不回來的工作不核對、不收它的工人（那種工作本來就送不進任何事）。拿掉 tests/watch_tick.rs 第 38 列會紅。
+        if let Ok(Some(Read::Unreadable(u))) = self.reader.job(r.job) {
+            self.unreadable(u.id);
+            return Flow::SkipJob;
+        }
+        let which = match r.proc {
+            None => format!("沒記過是哪一支、現在是程序 {}", live.pid),
+            Some(was) if was.pid == live.pid => format!("程序編號都是 {}、啟動時間不同", live.pid),
+            Some(was) => format!("記的是程序 {}、現在是程序 {}", was.pid, live.pid),
+        };
+        self.error(format!(
+            "工作 {} 執行 {}：系統裡同名的工人不是當初起的那一個（{which}），已請系統收掉，這一格重派",
+            r.job, r.run
+        ));
+        self.wind_down(now, unit);
+        self.lost(r, true)
+    }
+
+    /// 工人沒交結果就不在了（或認出不是當初那一支，`mismatched`）：記帳標成不在 → 送「工人不見了」。
     /// 已經標成不在、還沒結束的，每輪照同一條規則再判（標完就被砍、沒送出去的補得回來）。
-    fn lost(&mut self, r: &Lent) -> Flow {
+    fn lost(&mut self, r: &Lent, mismatched: bool) -> Flow {
         if !r.gone {
             let act = LedgerAct {
                 job: r.job,
@@ -665,7 +798,11 @@ impl<V: Services> Watcher<V> {
         // 送出去會被照表拒絕（編號已經換了），重派不會發生。
         match self.send(r.job, r.run, Event::Lost { run: r.run }) {
             Sent::Took => {
-                self.current.lost += 1;
+                if mismatched {
+                    self.current.mismatched += 1;
+                } else {
+                    self.current.lost += 1;
+                }
                 Flow::Next
             }
             Sent::Refused | Sent::Retry => Flow::Next,
@@ -769,6 +906,15 @@ struct Lent {
     lease_until: Option<Millis>,
     /// 已經標成不在。
     gone: bool,
+    /// 借出時記的工人主程序；沒記過是 `None`。
+    proc: Option<ProcId>,
+}
+
+/// 這次執行：記過借出沒、資料夾裡的派工單是不是這次的、資料檔記的開始時間。
+struct Seen {
+    lent: bool,
+    order_matches: bool,
+    opened: Option<Millis>,
 }
 
 /// 結果檔換成送給資料檔的事。檔裡寫的執行編號跟資料夾對不上：算沒做完。
@@ -810,6 +956,8 @@ impl<V: Services> Hand for Watcher<V> {
     fn report_into(&self, report: &mut engine::Report) {
         let r = &self.last;
         report.hand = vec![
+            ("接回工人", r.adopted, "個"),
+            ("對不上收掉", r.mismatched, "個"),
             ("起了工人", r.started, "個"),
             ("收了結果", r.results, "筆"),
             ("工人不見", r.lost, "個"),

@@ -12,6 +12,7 @@
 //! 放棄原因、被併進哪件、主線（第 7 版）：第 1～6 版的樣本升上來三欄全是空的；第 7 版起的樣本逐件比。
 //! 子工作哪一次執行開的、清單第幾件（第 8 版）：第 1～7 版的樣本升上來兩欄全是空的；第 8 版的樣本有一件
 //! 真的開過子工作的大工作，逐件比；整張重建 jobs 後兩欄的值與「同一批同一件只能一件」都還在。
+//! 借給的工人的主程序（第 9 版）：第 1～8 版的樣本升上來兩欄全是空的；第 9 版的樣本裡借出那一列有值，逐列比。
 //! 保護不到：改版檔語意對不對（除了去處那兩欄，只驗升得上去、讀得回來）；第 1 版升上來的工作沒有歷史（第 2 版只加結構）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -21,7 +22,7 @@ use foreman::store::read::Reader;
 use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
 use foreman::store::writer::Writer;
 use foreman::store::{
-    Actor, Ledger, LedgerAct, Move, NewChild, NewJob, OpenChildren, Opened, Opening, Shelf,
+    Actor, Ledger, LedgerAct, Move, NewChild, NewJob, OpenChildren, Opened, Opening, ProcId, Shelf,
     StoreError, Words,
 };
 use foreman_core::decide::{Effect, Event, Status};
@@ -67,6 +68,10 @@ const PINNED: &[(&str, &str)] = &[
         "008_children",
         "7cf639019d8ad9e27344d030a8894619466d19fa15e2ddad03b41d8e5018b9b7",
     ),
+    (
+        "009_worker_proc",
+        "ad3ea4895fa6afb7ffc0bdef6c9afbe185a25987498fb1272d5eb34d9e9e9692",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -75,7 +80,7 @@ type Place = (i64, &'static str, bool);
 /// 每份樣本升到最新後，每件工作的（編號, 去處, 按過開始）。第 1、2 版照 004 的規則手推：
 /// 取消的是放棄、等開始的是還沒決定、其他是本週；在跑、等你、等子工作、做完算按過開始。
 /// 第 3～6 版是當時的 `build_sample` 走出來的（九件），004、006 不該動它們；第 7 版是當時的（十一件）；
-/// 第 8 版是現在的（十三件）。
+/// 第 8、9 版是現在的（十三件）。
 const PLACES: &[(usize, &[Place])] = &[
     (
         1,
@@ -106,6 +111,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (6, BUILT_V6),
     (7, BUILT_V7),
     (8, BUILT),
+    (9, BUILT),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -182,6 +188,37 @@ fn want_batch_columns() -> Vec<BatchRow> {
         .iter()
         .map(|(id, job, step, run, index)| (*id, *job, *step, Some(*run), Some(*index)))
         .collect()
+}
+
+/// 現在的 `build_sample` 借出時記的主程序（工作 2 執行 1）。
+const SAMPLE_PROC: ProcId = ProcId {
+    pid: 4312,
+    started: 12_345_678_901,
+};
+
+/// 一列執行的（工作, 編號, 主程序編號, 啟動時間）。
+type ProcColumns = (i64, i64, Option<i64>, Option<i64>);
+
+/// 主程序兩欄有任一欄有值的每一列，照工作、編號排。
+fn proc_columns(conn: &Connection) -> Vec<ProcColumns> {
+    conn.prepare(
+        "SELECT job_id, run, worker_pid, worker_started FROM runs \
+         WHERE worker_pid IS NOT NULL OR worker_started IS NOT NULL ORDER BY job_id, run",
+    )
+    .unwrap()
+    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+fn want_proc_columns() -> Vec<ProcColumns> {
+    vec![(
+        2,
+        1,
+        Some(i64::from(SAMPLE_PROC.pid)),
+        Some(i64::try_from(SAMPLE_PROC.started).unwrap()),
+    )]
 }
 
 /// 現在的 `build_sample` 造的工作裡，有放棄原因或被併進哪件的（編號, 原因, 被併進哪件）。
@@ -375,6 +412,17 @@ fn every_version_sample_upgrades_to_the_latest() {
             batch_columns(&conn),
             want,
             "第 {n} 版的樣本升級後子工作的批次兩欄不對"
+        );
+        // 第 9 版以前沒有這兩欄：升上來全是空的。
+        let want = if n < 9 {
+            Vec::new()
+        } else {
+            want_proc_columns()
+        };
+        assert_eq!(
+            proc_columns(&conn),
+            want,
+            "第 {n} 版的樣本升級後工人主程序兩欄不對"
         );
         seen.push(format!("第 {n} 版 {count} 件"));
     }
@@ -609,6 +657,11 @@ fn one_more_migration_keeps_old_data() {
         want_batch_columns(),
         "整張重建後子工作的批次兩欄沒搬過去"
     );
+    assert_eq!(
+        proc_columns(&conn),
+        want_proc_columns(),
+        "再升一號後工人主程序兩欄不見了"
+    );
     // 同一批同一件再塞一列（照抄第 12 件、換個編號）會被唯一索引擋。
     let again = conn.execute(
         "INSERT INTO jobs (id, version, project, title, fingerprint, state, created_at, updated_at, \
@@ -764,6 +817,7 @@ fn build_sample(db: &Path) -> String {
                 write: Ledger::Lend {
                     worker: "foreman-sample-j2-r1.service".to_string(),
                     lease_until: NOW + 60_000,
+                    proc: Some(SAMPLE_PROC),
                 },
             })
             .unwrap();
@@ -848,6 +902,11 @@ fn build_sample(db: &Path) -> String {
         batch_columns(&conn),
         want_batch_columns(),
         "樣本的子工作不對"
+    );
+    assert_eq!(
+        proc_columns(&conn),
+        want_proc_columns(),
+        "樣本借出那一列的主程序不對"
     );
     let mut out = format!(
         "-- 資料檔第 {} 版的樣本資料：七種狀態各一件加兩件不在本週的、放棄與併進各一件、等子工作那件開的兩件子工作，真的走出來的。由 store_migrations 的 write_sample_for_latest 產生，不要手改。\n",

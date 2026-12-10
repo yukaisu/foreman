@@ -6,8 +6,8 @@
 
 use super::schema::{self, MIGRATIONS};
 use super::{
-    AiNow, EffectRow, HistoryRow, JobId, JobRow, Millis, Read, Readable, RunRow, StoreError,
-    Unreadable, You,
+    AiNow, EffectRow, HistoryRow, JobId, JobRow, Millis, ProcId, Read, Readable, RunRow,
+    StoreError, Unreadable, You,
 };
 use foreman_core::decide::{Job, Status};
 use foreman_core::needs_you::{OpenQuestion, Waiting, needs_you};
@@ -34,7 +34,7 @@ pub struct Reader {
 
 const RUN_COLUMNS: &str = "job_id, run, step, entry, started_at, ended_at, result, reason, \
      returned, account, reported_by, worker, lease_until, beat_at, last_output_at, present, \
-     present_changed_at";
+     present_changed_at, worker_pid, worker_started";
 
 const JOB_COLUMNS: &str = "id, version, project, title, fingerprint, state, not_before, \
      waiting_since, parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, \
@@ -520,7 +520,23 @@ fn run_row(r: &Row) -> rusqlite::Result<RunRow> {
         last_output_at: r.get(14)?,
         present: present.map(|p| p == 1),
         present_changed_at: r.get(16)?,
+        proc: proc_of(r)?,
     })
+}
+
+/// 第 17、18 欄（工人主程序的編號與啟動時間）：兩欄都有值才算記過。
+fn proc_of(r: &Row) -> rusqlite::Result<Option<ProcId>> {
+    let bad = |i: usize, e: std::num::TryFromIntError| {
+        rusqlite::Error::FromSqlConversionFailure(i, Type::Integer, Box::new(e))
+    };
+    let (pid, started): (Option<i64>, Option<i64>) = (r.get(17)?, r.get(18)?);
+    let (Some(pid), Some(started)) = (pid, started) else {
+        return Ok(None);
+    };
+    Ok(Some(ProcId {
+        pid: u32::try_from(pid).map_err(|e| bad(17, e))?,
+        started: u64::try_from(started).map_err(|e| bad(18, e))?,
+    }))
 }
 
 /// 狀態停在第幾格；沒有格子的狀態是 `None`。不寫 `_`：狀態多一種時這裡編不過。

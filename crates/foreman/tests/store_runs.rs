@@ -11,8 +11,8 @@ mod store_common;
 use foreman::store::read::{Reader, ai_now};
 use foreman::store::writer::{Clock, Handle, Writer};
 use foreman::store::{
-    Actor, AiNow, By, JobId, Ledger, LedgerAct, Millis, Move, NewJob, Opening, RunRow, Shelf,
-    StoreError,
+    Actor, AiNow, By, JobId, Ledger, LedgerAct, Millis, Move, NewJob, Opening, ProcId, RunRow,
+    Shelf, StoreError,
 };
 use foreman_core::decide::{Event, Refusal, Status, Why};
 use foreman_core::table::Value;
@@ -145,6 +145,14 @@ fn lend(lease_until: Millis) -> Ledger {
     Ledger::Lend {
         worker: "foreman-1a2b3c4d-j1-r1.service".to_string(),
         lease_until,
+        proc: None,
+    }
+}
+fn lend_proc(lease_until: Millis, proc: ProcId) -> Ledger {
+    Ledger::Lend {
+        worker: "foreman-1a2b3c4d-j1-r1.service".to_string(),
+        lease_until,
+        proc: Some(proc),
     }
 }
 fn renew(lease_until: Millis, out: Option<Millis>) -> Ledger {
@@ -683,6 +691,7 @@ fn row(present: Option<bool>, lease: Option<Millis>, since: Option<Millis>) -> R
         last_output_at: None,
         present,
         present_changed_at: since,
+        proc: None,
     }
 }
 
@@ -867,4 +876,47 @@ fn t9_only_the_program_reports_a_lost_worker() {
     assert_eq!(job_mark(&b, job).0, 1, "被拒絕卻寫了東西");
     b.send(job, Event::Lost { run: 1 });
     assert_eq!(b.run(job, 1).result.as_deref(), Some("lost"));
+}
+
+// ───────────── 10. 借出時記下工人的主程序 ─────────────
+
+#[test]
+fn t10_lend_records_the_worker_process_and_none_keeps_it() {
+    let b = bench("runs-proc");
+    let job = b.open_runs_job("記主程序");
+    let first = ProcId {
+        pid: 4312,
+        started: 9_876_543_210,
+    };
+    assert_eq!(b.run(job, 1).proc, None, "還沒借出就有主程序");
+    assert!(b.ledger(job, 1, lend_proc(sec(60), first)));
+    assert_eq!(b.run(job, 1).proc, Some(first), "借出帶的主程序沒記下來");
+    // 再記一次不帶：不洗掉。
+    assert!(b.ledger(job, 1, lend(sec(70))));
+    assert_eq!(
+        b.run(job, 1).proc,
+        Some(first),
+        "不帶主程序的借出把記過的洗掉了"
+    );
+    // 帶新的一支：換成新的（同一次執行用同一個編號重起的工人）。
+    let second = ProcId {
+        pid: 4312,
+        started: 9_999_000_000,
+    };
+    assert!(b.ledger(job, 1, lend_proc(sec(80), second)));
+    assert_eq!(b.run(job, 1).proc, Some(second));
+    // 已經結束的列改不到。
+    b.send(job, passed(1, None));
+    let before = b.run(job, 1);
+    assert!(!b.ledger(job, 1, lend_proc(sec(90), first)));
+    assert_eq!(b.run(job, 1), before, "已經結束的列被改了主程序");
+    // 只有一欄有值（資料檔被手改）讀成沒記過。
+    Connection::open(&b.db)
+        .unwrap()
+        .execute(
+            "UPDATE runs SET worker_started = NULL WHERE job_id = ?1 AND run = 1",
+            [job],
+        )
+        .unwrap();
+    assert_eq!(b.run(job, 1).proc, None, "只有一欄有值卻讀成記過");
 }

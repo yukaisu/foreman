@@ -1,6 +1,7 @@
 //! 叫這台機器管背景程式的系統服務（使用者層 systemd，不用管理員權限）起工人、收工人、列出活著的工人。
 //!
-//! 什麼時候起、什麼時候收不在這裡決定，這裡只有四個動作：起、收、強制砍、列出活著的。
+//! 什麼時候起、什麼時候收不在這裡決定，這裡只有四個動作：起、收、強制砍、列出活著的；
+//! 另外有一個只問不動的：列出每個工人的主程序（控制程式重開後拿來核對是不是自己當初起的那一支）。
 //! 呼叫的一方每秒巡一輪，所以每個動作都送出就回來、不等它真的停，也都不重試（下一輪再叫）。
 //!
 //! 判斷的方向一律是「寧可當成還活著」：問不到系統回錯誤、不回空名單；列表裡不認得的狀態算活著；
@@ -11,6 +12,8 @@
 //! 系統指令不另設時限：使用者層 systemd 卡住時，一次呼叫最多等 systemd 內建的逾時（約 25 秒）；
 //! 起、收、強制砍失敗後還會再列一次，所以一個動作最多約兩次逾時。
 
+use crate::store::ProcId;
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
 use std::process::{Command, Output, Stdio};
@@ -65,6 +68,8 @@ pub trait Services {
     fn kill(&self, unit: &str) -> Result<(), ServiceError>;
     /// 開頭是 `prefix` 的、還活著的名字（含 `.service`），排好序。問不到回錯誤，不回空名單。
     fn alive(&self, prefix: &str) -> Result<Vec<String>, ServiceError>;
+    /// 開頭是 `prefix` 的單位各自的主程序。主程序已經不在的單位（正在收）不列。問不到回錯誤，不回空的。
+    fn procs(&self, prefix: &str) -> Result<BTreeMap<String, ProcId>, ServiceError>;
 }
 
 /// 用 `systemctl --user`、`systemd-run --user` 的正式實作。
@@ -195,6 +200,96 @@ impl Services for Systemd {
         names.sort();
         Ok(names)
     }
+
+    fn procs(&self, prefix: &str) -> Result<BTreeMap<String, ProcId>, ServiceError> {
+        // 一次問全部符合樣式的單位；沒有符合的時輸出是空的、結束碼 0（systemd 255 實測）。
+        let args: [OsString; 10] = [
+            "--user".into(),
+            "show".into(),
+            "--no-pager".into(),
+            "-p".into(),
+            "Id".into(),
+            "-p".into(),
+            "MainPID".into(),
+            "-p".into(),
+            "ExecMainStartTimestampMonotonic".into(),
+            format!("{prefix}*").into(),
+        ];
+        // 叫不起來或回非 0 都回錯誤，不當成沒有主程序（改成回空表的話 tests/worker_service.rs 問主程序回非 0 那列會紅）。
+        let out = call(&self.systemctl, &args)?;
+        if !out.status.success() {
+            return Err(ServiceError(format!(
+                "問不到工人的主程序：{}",
+                describe(&out)
+            )));
+        }
+        parse_procs(&String::from_utf8_lossy(&out.stdout), prefix)
+            .map_err(|why| ServiceError(format!("主程序的格式認不得：{why}")))
+    }
+}
+
+/// 讀 `systemctl show -p Id -p MainPID -p ExecMainStartTimestampMonotonic` 對好幾個單位一次問的輸出，
+/// 回開頭是 `prefix` 的服務各自的主程序。
+///
+/// 一個單位一段、段與段之間空一行，段內每行 `名字=值`、順序不固定（systemd 255 實測 `Id` 排最後），
+/// 所以照鍵找、不靠順序。不是服務的單位（`.socket` 這類）、開頭不對的略過。
+/// 沒有主程序（`MainPID` 沒有或是 0：主程序已經結束、系統正在收它底下剩的程式）的不列：那時啟動時間還留著舊值，
+/// 只看 `MainPID`（改成照列的話 tests/worker_service.rs 主程序是 0 那列會紅）；啟動時間是 0 或沒有的也不列。
+/// 下面幾種代表輸出格式變了，整個回錯誤，不當成沒有（漏掉一個工人，它之後就永遠不核對）：某段沒有 `Id`；
+/// 同一段裡同一個鍵出現兩次（段與段之間沒有空行、換行變成 `\r\n` 時，好幾個單位會黏成一段）；
+/// 服務那段少了 `MainPID` 或啟動時間的鍵（systemd 對服務一定印這兩個，沒有主程序時值是 0）；數字讀不懂。
+/// 空的回空表。拿掉任一種 tests/worker_service.rs 解析那列會紅。
+pub fn parse_procs(text: &str, prefix: &str) -> Result<BTreeMap<String, ProcId>, String> {
+    let mut found = BTreeMap::new();
+    for (i, block) in text.split("\n\n").enumerate() {
+        if block.trim().is_empty() {
+            continue;
+        }
+        let mut id = None;
+        let mut pid = None;
+        let mut started = None;
+        for line in block.lines() {
+            let Some((key, value)) = line.trim().split_once('=') else {
+                continue;
+            };
+            let slot = match key {
+                "Id" => &mut id,
+                "MainPID" => &mut pid,
+                "ExecMainStartTimestampMonotonic" => &mut started,
+                _ => continue,
+            };
+            if slot.replace(value).is_some() {
+                return Err(format!(
+                    "第 {} 段的 {key} 出現兩次：{}",
+                    i + 1,
+                    block.trim()
+                ));
+            }
+        }
+        let Some(id) = id else {
+            return Err(format!("第 {} 段沒有 Id：{}", i + 1, block.trim()));
+        };
+        if !id.starts_with(prefix) || !id.ends_with(".service") {
+            continue;
+        }
+        let number = |what: &str, v: Option<&str>| -> Result<u64, String> {
+            match v {
+                None => Err(format!("{id} 那段少了 {what}")),
+                Some("") => Ok(0),
+                Some(v) => v
+                    .parse::<u64>()
+                    .map_err(|_| format!("{id} 的 {what} 讀不懂：{v}")),
+            }
+        };
+        let pid = number("MainPID", pid)?;
+        let started = number("ExecMainStartTimestampMonotonic", started)?;
+        if pid == 0 || started == 0 {
+            continue;
+        }
+        let pid = u32::try_from(pid).map_err(|_| format!("{id} 的 MainPID 太大：{pid}"))?;
+        found.insert(id.to_string(), ProcId { pid, started });
+    }
+    Ok(found)
 }
 
 /// 讀 `systemctl list-units --no-legend --plain` 的輸出，回還活著的名字。

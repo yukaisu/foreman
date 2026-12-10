@@ -1,6 +1,7 @@
 //! 真的交給系統（使用者層 systemd）起、收、強制砍工人：名字跟系統列出來的一字不差、同名不起第二個、
 //! 做完的工人列不出來、收或砍不存在的回成功；工人主程序被砍時 AI 開的背景程式一起收掉；
-//! 凍住的收得掉；AI 不理客氣結束時系統等 `STOP_GRACE` 才強制砍，這段期間照樣列得到。
+//! 凍住的收得掉；AI 不理客氣結束時系統等 `STOP_GRACE` 才強制砍，這段期間照樣列得到；
+//! 問得到工人的主程序（剛起就有、不會變），主程序被砍、系統還在收的那段期間不列主程序。
 //!
 //! 邊界：系統、工人程式、檔、訊號、時間都是真的；AI 是假 AI（`foreman fake-ai`）。
 //! 每支測試自己一個暫存根目錄、自己的名字開頭，彼此不撞名；結束時（失敗也一樣）把這個開頭底下的全部強制砍掉。
@@ -232,4 +233,45 @@ fn kill_right_after_stop_does_not_wait_for_the_grace() {
     wait_until(Duration::from_secs(2), "強制砍之後列不到", || {
         !scene.listed()
     });
+}
+
+#[test]
+fn procs_gives_the_main_process_right_after_start_and_it_does_not_change() {
+    let scene = Scene::new("procs", "fake: work 60000");
+    assert_eq!(scene.start(), Started::Started);
+    // 起的指令一回來馬上問：就要有值（控制程式起了工人接著就記借出）。
+    let first = scene.sys.procs(&scene.names.all_prefix()).unwrap();
+    let got = *first
+        .get(&scene.unit())
+        .unwrap_or_else(|| panic!("剛起的工人問不到主程序：{first:?}"));
+    assert_eq!(got.pid, main_pid(&scene.unit()));
+    assert!(alive_pid(got.pid), "主程序 {} 不在", got.pid);
+    assert!(got.started > 0);
+    std::thread::sleep(Duration::from_millis(500));
+    let again = scene.sys.procs(&scene.unit()).unwrap();
+    assert_eq!(again.get(&scene.unit()), Some(&got), "隔一下再問變了");
+    scene.sys.kill(&scene.unit()).unwrap();
+    wait_until(Duration::from_secs(2), "強制砍之後列不到", || {
+        !scene.listed()
+    });
+    let after = scene.sys.procs(&scene.names.all_prefix()).unwrap();
+    assert!(after.is_empty(), "砍掉之後還問得到主程序：{after:?}");
+}
+
+#[test]
+fn procs_leaves_out_a_unit_whose_main_process_is_gone_but_still_listed() {
+    // 主程序被砍、AI 不理客氣結束：系統正在收，名單上還有它，但沒有主程序。
+    let scene = Scene::new("procs-draining", "fake: ignore-term\nfake: work 60000");
+    scene.start();
+    wait_event(&scene.record, RecordEvent::Start);
+    signal("-KILL", main_pid(&scene.unit()));
+    wait_until(Duration::from_secs(2), "主程序不在", || {
+        main_pid(&scene.unit()) == 0
+    });
+    assert!(scene.listed(), "正在收的工人要列得到（算活著）");
+    let procs = scene.sys.procs(&scene.names.all_prefix()).unwrap();
+    assert!(
+        !procs.contains_key(&scene.unit()),
+        "主程序已經不在、正在收的工人卻問得到主程序：{procs:?}"
+    );
 }

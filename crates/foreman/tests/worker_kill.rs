@@ -14,7 +14,8 @@
 //! 拿掉判斷一定紅的是兩個劇本（拿掉 `watch.rs` `try_start` 第 4 步劇本一紅；`service.rs` `parse_alive`
 //! 把 `deactivating` 改成不算活著劇本二紅）。
 //!
-//! 保護不到：控制程式自己被砍、重啟後接回還在跑的工人；AI 自己用系統指令另開、跑到工人外面的程序。
+//! 保護不到：控制程式自己被砍、重啟後接回還在跑的工人（固定劇本在 tests/run_restart.rs，隨機砍還沒有）；
+//! AI 自己用系統指令另開、跑到工人外面的程序。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;

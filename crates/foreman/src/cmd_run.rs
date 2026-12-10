@@ -13,6 +13,8 @@
 //! - 寫入的那一支停了（`Closed`）不重開，印一句、結束碼 2：之後交給常駐服務的管理員重起。
 //! - AI 格子交給工人（`worker::watch::Watcher`，經過使用者層 systemd 起），AI 是假 AI（`foreman fake-ai`）；
 //!   叫真的 Claude Code 是之後的事。每次執行的資料夾放在資料檔旁邊的 `<資料檔名>-runs/`（`runs_dir`）。
+//! - 被砍掉或重開後，還在跑的工人照樣做；重開後第一輪核對它們是不是當初起的那一支，
+//!   印「接回工人 N 個」或「對不上收掉 N 個」（`worker::watch` 檔頭「重開後核對」）。
 
 use crate::cmd_job::{self, Ctx};
 use crate::cmd_table::say;
