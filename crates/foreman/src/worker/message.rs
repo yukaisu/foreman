@@ -58,6 +58,28 @@ pub struct Order {
     /// AI 交了結果後最多再等它多久（毫秒）；沒寫用工人的預設（`run.rs` 的 `WAIT_AFTER_RESULT`）。只有測試會寫。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_after_result_ms: Option<u64>,
+    /// 怎麼取回 AI 的改動；沒寫（舊版控制程式寫的、手寫的）是不取回。
+    #[serde(default, skip_serializing_if = "CollectKind::is_off")]
+    pub collect: CollectKind,
+}
+
+/// 怎麼取回 AI 的改動。派工單寫了不認得的字，整份派工單算讀不懂（工人交「沒做完」）。
+/// 多一種做法（例如用 git 取回）就多一個值，`collect.rs` 的 `pick` 多一臂。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CollectKind {
+    /// 不取回。
+    #[default]
+    Off,
+    /// 比對這一格開始前後，新增與改過的檔複製進執行資料夾、列清單（`collect.rs`）。
+    Copy,
+}
+
+impl CollectKind {
+    /// 是不是「不取回」（寫派工單時這個值不寫出來，舊版工人讀到的跟改前一樣）。
+    pub fn is_off(&self) -> bool {
+        *self == CollectKind::Off
+    }
 }
 
 /// 起 AI 的方式有哪幾種。派工單寫了不認得的字，整份派工單算讀不懂（工人交「沒做完」）。

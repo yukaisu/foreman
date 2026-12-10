@@ -6,6 +6,9 @@
 //! AI 印出「對話開了」才記（被砍在中間的話，下一次開另一段新的）。AI 在派工單的 `ai.cwd` 做事，
 //! 同一件工作每次執行都是同一個資料夾；沒寫才用執行資料夾。
 //!
+//! 取回改動：派工單寫了 `collect` 時，起 AI 之前記下 AI 資料夾的底、AI 結束後把改過的檔收進執行資料夾並列清單
+//! （怎麼做交給 `collect::Collector`）。收尾的順序是收回 → 停回報 → 寫結果（`wrap_up`）。
+//!
 //! AI 交了結果卻不結束（多半是在等它自己開的背景程式）：最多再等 `WAIT_AFTER_RESULT`，工人把 AI 那一支強制砍掉、
 //! 照它交的結果寫；它開的背景程式隨工人結束被系統整組收掉。
 //!
@@ -19,8 +22,11 @@
 //! - 不清舊的執行資料夾、不存 AI 每一行輸出的全文（之後清資料夾與看輸出全文的功能各自處理）。
 //! - 不擋同一個資料夾同時有兩個工人：交給系統起時，同一次執行只會有一個同名的單位在跑（`service.rs` 的 `Services::start` 同名回 `AlreadyThere`），
 //!   所以檔不加鎖、暫存檔名固定。
+//! - 取回改動（派工單有 `collect` 才做，`collect.rs`）時，AI 留下的背景程式可能還在寫檔（它們要等工人結束才被
+//!   系統收掉），收到的是讀到那一刻的內容；收回沒有時限，由控制程式照那一格的時限管。
 //! - AI 的一行輸出不設長度上限：假 AI 與 Claude Code 每行都有換行；之後叫真的 Claude Code 那條線再看要不要設。
 
+use super::collect::{self, Collector, Counts};
 use super::launch::{Launcher, Talk, new_talk_id, pick};
 use super::line::Line;
 use super::message::{
@@ -37,7 +43,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// AI 結束後，等「讀輸出」讀到結尾最多多久。AI 開的孫程序可能還握著輸出管道，不能一直等它。
@@ -139,6 +145,22 @@ pub fn main(dir: &Path) -> u8 {
             );
         }
     };
+    // 派工單寫了要取回改動才有（`collect.rs`）。底要在 AI 動手之前記好；記不下來就不起 AI（起了也分不出哪些是它改的）。
+    // 拿掉這段 tests/worker_collect.rs 第 7 列會紅。
+    let collector = collect::pick(order.collect);
+    if let Some(c) = &collector
+        && let Err(why) = c.before(&order, &root)
+    {
+        let why = format!("開始前的樣子記不下來：{why}");
+        return deliver(
+            dir,
+            Some(&order),
+            Outcome::Broken { reason: why },
+            "AI 沒起",
+            None,
+            started,
+        );
+    }
     let mut child = match spawn_ai(dir, &order, launcher.as_ref(), &talk) {
         Ok(child) => child,
         Err(why) => {
@@ -162,7 +184,7 @@ pub fn main(dir: &Path) -> u8 {
     if let Some(stdout) = child.stdout.take() {
         let (seen, slot, launcher) = (Arc::clone(&seen), Arc::clone(&slot), Arc::clone(&launcher));
         let log = TalkLog {
-            root,
+            root: root.clone(),
             job: order.job,
             name: order.conversation.clone(),
             given: match &talk {
@@ -191,7 +213,10 @@ pub fn main(dir: &Path) -> u8 {
                 0
             }
         };
-        thread::spawn(move || beat_loop(&dir, every, first, &alive, &seen, &stop_rx))
+        Beats {
+            stop: stop_tx,
+            thread: thread::spawn(move || beat_loop(&dir, every, first, &alive, &seen, &stop_rx)),
+        }
     };
 
     // 題目在另一條執行緒寫：AI 不讀題目就交結果時，寫超過管道容量的題目會卡住，卡在這裡就到不了下面的等待上限
@@ -212,13 +237,13 @@ pub fn main(dir: &Path) -> u8 {
     drop(lock(&slot).stdin.take());
     // 被訊號砍掉的也照樣等：交了結果之後才被砍的，要讀到那筆結果行才分得出「先看被砍」這條規則有沒有守住（第 12b 列）。
     let _ = drained_rx.recv_timeout(DRAIN_GRACE);
-    let _ = stop_tx.send(());
-    let _ = beats.join();
+    // 回報還不停：走到最後的交給 `wrap_up`，收回改動之後才停。提早離開的兩條路各自在離開前停。
 
     let session = lock(&seen).session.clone();
     let status = match status {
         Ok(status) => status,
         Err(e) => {
+            beats.stop();
             let why = format!("等不到 AI 結束：{e}");
             return deliver(
                 dir,
@@ -237,6 +262,7 @@ pub fn main(dir: &Path) -> u8 {
     // 工人自己砍的（交了結果、等滿了）不問 `killed`：那是「AI 賴著不走」，照它已經交的結果寫。
     // 拿掉 `!gave_up` tests/worker_launch.rs 第 10 列會紅。
     if !gave_up && launcher.killed(status) {
+        beats.stop();
         summary(
             Some(&order),
             &format!("沒寫結果：{}", killed_text(status)),
@@ -263,7 +289,91 @@ pub fn main(dir: &Path) -> u8 {
             reason: format!("AI 沒交結果就結束（結束碼 {}）", code_text(status)),
         },
     };
-    deliver(dir, Some(&order), outcome, &ai, session.as_deref(), started)
+    // AI 沒交結果就自己結束、交了讀不懂的、交了結果賴著不走被工人砍：都照樣收（AI 跑過，可能改了檔）。
+    let end = End {
+        outcome,
+        ai,
+        talk: session,
+        started,
+    };
+    wrap_up(dir, &order, &root, collector.as_deref(), beats, end)
+}
+
+/// 「回報」那條執行緒與叫它停的線。
+struct Beats {
+    stop: Sender<()>,
+    thread: JoinHandle<()>,
+}
+
+impl Beats {
+    /// 叫回報停、等它真的停：之後不會再寫回報。
+    fn stop(self) {
+        let _ = self.stop.send(());
+        let _ = self.thread.join();
+    }
+}
+
+/// AI 跑完之後要寫進結果與摘要的。
+struct End {
+    outcome: Outcome,
+    /// 摘要裡 AI 那一段（結束碼或被工人砍）。
+    ai: String,
+    talk: Option<String>,
+    started: Instant,
+}
+
+/// AI 跑過之後的收尾，順序不能換：先收回改動（這段期間照常回報，不然收很久時控制程式會當工人卡住）、
+/// 停回報、才寫結果。收不回來：結果改成沒做完，AI 交的是過或不過都一樣。
+/// 所以派工單寫了要取回的格子，「有結果檔、而且不是沒做完」就代表改動已經收好。
+/// 先寫結果再收，tests/worker_collect.rs 第 6 列會紅；先停回報再收，第 12 列會紅。
+fn wrap_up(
+    dir: &Path,
+    order: &Order,
+    root: &Path,
+    collector: Option<&dyn Collector>,
+    beats: Beats,
+    end: End,
+) -> u8 {
+    let (outcome, got) = match collector.map(|c| c.after(order, root, dir)) {
+        None => (end.outcome, None),
+        Some(Ok(counts)) => (end.outcome, Some(counts)),
+        Some(Err(why)) => (not_collected(end.outcome, &why), None),
+    };
+    beats.stop();
+    let ai = match got {
+        Some(c) => format!("{}、{}", end.ai, counts_text(c)),
+        None => end.ai,
+    };
+    deliver(
+        dir,
+        Some(order),
+        outcome,
+        &ai,
+        end.talk.as_deref(),
+        end.started,
+    )
+}
+
+/// 改動收不回來時結果改成什麼：一律沒做完，原因留著 AI 原本說的。
+fn not_collected(outcome: Outcome, why: &str) -> Outcome {
+    let reason = match outcome {
+        Outcome::Passed { .. } => format!("AI 說過了，但改動取不回來：{why}"),
+        Outcome::Failed { reason } => format!("AI 說不過（{reason}），但改動取不回來：{why}"),
+        Outcome::Broken { reason } => format!("{reason}；改動也取不回來：{why}"),
+    };
+    Outcome::Broken { reason }
+}
+
+/// 摘要裡清單那一段。
+fn counts_text(c: Counts) -> String {
+    format!(
+        "清單 {} 筆（新增 {}、改過 {}、刪掉 {}，掃了 {} 個檔）",
+        c.added + c.modified + c.deleted,
+        c.added,
+        c.modified,
+        c.deleted,
+        c.scanned
+    )
 }
 
 /// 這次要開新對話還是接回。派工單有對話名字、紀錄檔記過它 → 接回；其餘開新的。

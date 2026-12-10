@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
 use foreman::store::{By, Millis, NewJob, Opening};
-use foreman::worker::message::{Launch, Order, write_order};
+use foreman::worker::message::{CollectKind, Launch, Order, write_order};
 use foreman_core::snapshot::freeze;
 use foreman_core::table::FileError;
 use std::collections::BTreeMap;
@@ -62,6 +62,7 @@ pub fn order(prompt: &str, argv: Vec<String>) -> Order {
         opened_at: None,
         interrupted: false,
         wait_after_result_ms: None,
+        collect: CollectKind::Off,
     }
 }
 

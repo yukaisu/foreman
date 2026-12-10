@@ -27,6 +27,7 @@
 //! - `service`：叫系統（使用者層 systemd）起、收、強制砍工人，列出活著的。
 //! - `watch`：控制程式那一側：起工人、收結果與回報、工人不見了或卡住時確認停了再重派。
 
+pub mod collect;
 pub mod fake_ai;
 pub mod launch;
 pub mod line;
