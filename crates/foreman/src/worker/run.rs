@@ -80,9 +80,9 @@ struct TalkLog {
     given: String,
 }
 
-/// AI 的輸入由誰關。主執行緒寫題目時輸入握在自己手上（不在這裡）；寫完才放進來。
+/// AI 的輸入由誰關。送題目的執行緒寫題目時輸入握在自己手上（不在這裡）；寫完才放進來。
 /// 「讀輸出」看到結果行時：輸入在這裡就拿出來丟掉（關），不在就設 `close_requested`，
-/// 主執行緒寫完題目看到它就直接丟掉。兩邊都在鎖裡判斷，不會漏關、也不會在題目寫到一半時關。
+/// 送題目的執行緒寫完題目看到它就直接丟掉。兩邊都在鎖裡判斷，不會漏關、也不會在題目寫到一半時關。
 #[derive(Default)]
 struct StdinSlot {
     stdin: Option<ChildStdin>,
@@ -122,8 +122,10 @@ pub fn main(dir: &Path) -> u8 {
         }
     };
     let launcher: Arc<dyn Launcher> = Arc::from(pick(order.ai.kind));
-    // 紀錄檔放在執行資料夾的上層，跟這件工作別次執行共用。
-    let root = dir.parent().unwrap_or(dir).to_path_buf();
+    // 紀錄檔放在執行資料夾的上層，跟這件工作別次執行共用。先轉成絕對路徑：手動在執行資料夾裡跑
+    // `foreman worker .` 時，`.` 的上層算出來是空的，紀錄檔會寫進執行資料夾裡（tests/worker_launch.rs 第 15 列守）。
+    let abs = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let root = abs.parent().unwrap_or(&abs).to_path_buf();
     let talk = match talk_for(&root, &order) {
         Ok(talk) => talk,
         Err(why) => {
@@ -192,11 +194,15 @@ pub fn main(dir: &Path) -> u8 {
         thread::spawn(move || beat_loop(&dir, every, first, &alive, &seen, &stop_rx))
     };
 
-    send_prompt(
-        &mut child,
-        &launcher.prompt_line(&prompt_text(&order)),
-        &slot,
-    );
+    // 題目在另一條執行緒寫：AI 不讀題目就交結果時，寫超過管道容量的題目會卡住，卡在這裡就到不了下面的等待上限
+    // （tests/worker_launch.rs 第 16 列守）。AI 結束後寫入會出錯、那條執行緒自己結束。
+    if let Some(stdin) = child.stdin.take() {
+        let (line, slot) = (
+            launcher.prompt_line(&prompt_text(&order)),
+            Arc::clone(&slot),
+        );
+        thread::spawn(move || send_prompt(stdin, &line, &slot));
+    }
     let limit = order
         .wait_after_result_ms
         .map_or(WAIT_AFTER_RESULT, Duration::from_millis);
@@ -329,10 +335,7 @@ fn prompt_text(order: &Order) -> String {
 
 /// 把題目那一行（已經照那一種 AI 組好）寫進 AI 的輸入，不關：AI 要等輸入關了才會結束，關的時機是看到結果行（見 `StdinSlot`）。
 /// 寫不進去（AI 已經結束）不算錯，照樣等它結束、照它交了什麼判。
-fn send_prompt(child: &mut Child, text: &str, slot: &Mutex<StdinSlot>) {
-    let Some(mut stdin) = child.stdin.take() else {
-        return;
-    };
+fn send_prompt(mut stdin: ChildStdin, text: &str, slot: &Mutex<StdinSlot>) {
     let _ = stdin.write_all(format!("{text}\n").as_bytes());
     let _ = stdin.flush();
     let mut slot = lock(slot);
@@ -389,7 +392,7 @@ fn read_output(
             let mut slot = lock(slot);
             match slot.stdin.take() {
                 Some(stdin) => drop(stdin),
-                // 主執行緒還在寫題目：請它寫完就關。不設的話 tests/worker_run.rs 第 18 列逾時。
+                // 送題目的執行緒還在寫：請它寫完就關。不設的話 tests/worker_run.rs 第 18 列逾時。
                 None => slot.close_requested = true,
             }
         }

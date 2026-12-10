@@ -16,6 +16,7 @@ use foreman::worker::message::{
 use foreman::worker::talks::{read_talks, talks_path};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 use worker_common::{
     order, run_worker, sh, sigterm, start_worker, start_worker_env, temp_dir, wait_file, wait_until,
@@ -79,6 +80,7 @@ fn is_uuid(id: &str) -> bool {
             .chars()
             .all(|c| c == '-' || c.is_ascii_digit() || ('a'..='f').contains(&c))
         && parts[2].starts_with('4')
+        && parts[3].starts_with(['8', '9', 'a', 'b'])
 }
 
 /// 1、2：第一次開新對話，AI 印了對話開了才記進紀錄檔；同一件工作下一次執行接回同一個。
@@ -327,7 +329,12 @@ fn lingering_after_unreadable_result_is_killed_too() {
 #[test]
 fn working_ai_without_result_is_not_killed() {
     let root = temp_dir("launch-no-result");
-    let (dir, mut o) = prepare(&root, 2, None, r#"echo $$ > "$P/pid"; exec sleep 30"#);
+    let (dir, mut o) = prepare(
+        &root,
+        2,
+        None,
+        &format!(r#"{SESSION} echo $$ > "$P/pid"; exec sleep 30"#),
+    );
     o.wait_after_result_ms = Some(100);
     write(&dir, &o);
     let mut worker = start_worker(&dir);
@@ -338,6 +345,14 @@ fn working_ai_without_result_is_not_killed() {
     let ran = worker.wait();
     assert_eq!(ran.code, Some(3), "{}", ran.stderr);
     assert!(!dir.join(RESULT_FILE).exists());
+    // 沒寫結果的那行摘要也帶對話編號（接不回時從紀錄查得到用的是哪一段）。
+    let (_, id) = args(&dir);
+    assert!(
+        ran.stderr
+            .contains(&format!("執行編號 2、對話 {id}、沒寫結果")),
+        "{}",
+        ran.stderr
+    );
 }
 
 /// 13：派工單寫了不認得的 AI 種類：整份讀不懂，交「沒做完：派工單讀不懂」。
@@ -373,4 +388,75 @@ fn empty_ai_command_is_broken() {
         other => panic!("{other:?}"),
     }
     assert!(!talks_path(&root, 7).exists());
+}
+
+/// 15：在執行資料夾裡手動跑 `foreman worker .`：紀錄檔照樣放在上層，不是執行資料夾裡。
+#[test]
+fn relative_dot_dir_still_keeps_talks_one_level_up() {
+    let root = temp_dir("launch-dot");
+    let (dir, _) = prepare(&root, 2, Some(NAME), &format!("{SESSION} {}", pass()));
+    let out = Command::new(env!("CARGO_BIN_EXE_foreman"))
+        .args(["worker", "."])
+        .current_dir(&dir)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(talks_path(&root, 7).exists(), "紀錄檔該在上層");
+    assert!(!dir.join("j7-talks.json").exists(), "不該寫進執行資料夾");
+}
+
+/// 16：AI 不讀題目就交結果、賴著不走，題目又大過管道容量：等待上限照樣生效。
+/// 改回在等 AI 的同一條執行緒寫題目，工人卡在寫題目、這列逾時。
+#[test]
+fn huge_unread_prompt_does_not_block_the_wait_limit() {
+    let root = temp_dir("launch-huge");
+    let dir = root.join("j7-r2");
+    std::fs::create_dir_all(&dir).unwrap();
+    // 這支 AI 不讀輸入：直接交結果、記下程序編號、一直睡。
+    let mut o = order(
+        &"字".repeat(2_000_000),
+        sh(&format!(
+            r#"echo '{PASSED}'; echo $$ > '{}/pid'; exec sleep 30"#,
+            dir.display()
+        )),
+    );
+    o.wait_after_result_ms = Some(300);
+    write_order(&dir, &o).unwrap();
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(ran.took < Duration::from_secs(5), "花了 {:?}", ran.took);
+    assert_eq!(finish(&dir).outcome, Outcome::Passed { children: None });
+}
+
+/// 17：AI 報的對話編號跟給的不一樣：照 AI 報的記、印一行；之後再報的不算。
+/// 改成記給的編號、或拿掉「只記第一次」，這列會紅。
+#[test]
+fn reported_talk_id_wins_and_only_the_first_counts() {
+    let root = temp_dir("launch-other-id");
+    let (dir, _) = prepare(
+        &root,
+        2,
+        Some(NAME),
+        &format!(
+            r#"printf '{{"type":"session","id":"AAA"}}\n'; printf '{{"type":"session","id":"BBB"}}\n'; {}"#,
+            pass()
+        ),
+    );
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let (_, given) = args(&dir);
+    assert_eq!(talks(&root).get(NAME).map(String::as_str), Some("AAA"));
+    assert_eq!(finish(&dir).conversation_id.as_deref(), Some("AAA"));
+    assert!(
+        ran.stderr
+            .contains(&format!("AI 報的對話編號 AAA 跟給的 {given} 不一樣")),
+        "{}",
+        ran.stderr
+    );
 }
