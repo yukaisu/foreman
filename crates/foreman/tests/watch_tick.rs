@@ -1324,3 +1324,27 @@ fn row_38_unreadable_job_is_not_checked_and_its_worker_is_left_alone() {
     assert_eq!(r.w().mismatched, 0);
     assert_eq!(r.w().unreadable, vec![job]);
 }
+
+#[test]
+fn row_39_result_unreadable_in_the_restart_round_is_checked_next_round() {
+    let (mut r, job, was) = lent_job("r39");
+    r.swap_proc(
+        job,
+        1,
+        ProcId {
+            pid: was.pid + 1,
+            started: was.started + 1,
+        },
+    );
+    // 結果檔的位置是個資料夾：讀得到「有東西」但讀不出來（讀不到的錯）。
+    let result = r.dir(job, 1).join(RESULT_FILE);
+    std::fs::create_dir_all(&result).unwrap();
+    r.restart();
+    r.tick();
+    assert!(r.has_error("結果讀不到"), "{:?}", r.w().errors);
+    assert_eq!(r.w().mismatched, 0, "結果讀不到的那一筆沒走到核對");
+    std::fs::remove_dir(&result).unwrap();
+    r.tick();
+    assert_eq!(r.w().mismatched, 1, "下一輪沒有再核對那一筆");
+    assert_eq!(r.stops_of(job, 1), 1);
+}

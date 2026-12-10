@@ -235,7 +235,10 @@ impl Services for Systemd {
 /// 所以照鍵找、不靠順序。不是服務的單位（`.socket` 這類）、開頭不對的略過。
 /// 沒有主程序（`MainPID` 沒有或是 0：主程序已經結束、系統正在收它底下剩的程式）的不列：那時啟動時間還留著舊值，
 /// 只看 `MainPID`（改成照列的話 tests/worker_service.rs 主程序是 0 那列會紅）；啟動時間是 0 或沒有的也不列。
-/// 某段沒有 `Id`、或數字讀不懂代表輸出格式變了，整個回錯誤，不當成沒有；空的回空表。
+/// 下面幾種代表輸出格式變了，整個回錯誤，不當成沒有（漏掉一個工人，它之後就永遠不核對）：某段沒有 `Id`；
+/// 同一段裡同一個鍵出現兩次（段與段之間沒有空行、換行變成 `\r\n` 時，好幾個單位會黏成一段）；
+/// 服務那段少了 `MainPID` 或啟動時間的鍵（systemd 對服務一定印這兩個，沒有主程序時值是 0）；數字讀不懂。
+/// 空的回空表。拿掉任一種 tests/worker_service.rs 解析那列會紅。
 pub fn parse_procs(text: &str, prefix: &str) -> Result<BTreeMap<String, ProcId>, String> {
     let mut found = BTreeMap::new();
     for (i, block) in text.split("\n\n").enumerate() {
@@ -249,11 +252,18 @@ pub fn parse_procs(text: &str, prefix: &str) -> Result<BTreeMap<String, ProcId>,
             let Some((key, value)) = line.trim().split_once('=') else {
                 continue;
             };
-            match key {
-                "Id" => id = Some(value),
-                "MainPID" => pid = Some(value),
-                "ExecMainStartTimestampMonotonic" => started = Some(value),
-                _ => {}
+            let slot = match key {
+                "Id" => &mut id,
+                "MainPID" => &mut pid,
+                "ExecMainStartTimestampMonotonic" => &mut started,
+                _ => continue,
+            };
+            if slot.replace(value).is_some() {
+                return Err(format!(
+                    "第 {} 段的 {key} 出現兩次：{}",
+                    i + 1,
+                    block.trim()
+                ));
             }
         }
         let Some(id) = id else {
@@ -264,7 +274,8 @@ pub fn parse_procs(text: &str, prefix: &str) -> Result<BTreeMap<String, ProcId>,
         }
         let number = |what: &str, v: Option<&str>| -> Result<u64, String> {
             match v {
-                None | Some("") => Ok(0),
+                None => Err(format!("{id} 那段少了 {what}")),
+                Some("") => Ok(0),
                 Some(v) => v
                     .parse::<u64>()
                     .map_err(|_| format!("{id} 的 {what} 讀不懂：{v}")),

@@ -355,6 +355,23 @@ MainPID=4401\nExecMainStartTimestampMonotonic=0\nId=foreman-x-j11-r1.service\n";
     let no_id = "MainPID=4312\nExecMainStartTimestampMonotonic=1\n";
     let err = parse_procs(no_id, "foreman-x-").unwrap_err();
     assert!(err.contains("沒有 Id"), "{err}");
+    // 段與段之間沒有空行、換行是 \r\n：兩個單位黏成一段，不能默默只留後面那個。
+    let glued = "Id=foreman-x-j1-r1.service\nMainPID=11\nExecMainStartTimestampMonotonic=111\n\
+Id=foreman-x-j2-r1.service\nMainPID=22\nExecMainStartTimestampMonotonic=222\n";
+    let err = parse_procs(glued, "foreman-x-").unwrap_err();
+    assert!(err.contains("出現兩次"), "{err}");
+    let crlf = glued.replace('\n', "\r\n");
+    let err = parse_procs(&crlf, "foreman-x-").unwrap_err();
+    assert!(err.contains("出現兩次"), "{err}");
+    // 服務那段少了鍵：不能當成沒有主程序。
+    for text in [
+        "Id=foreman-x-j7-r2.service\nExecMainStartTimestampMonotonic=1\n",
+        "Id=foreman-x-j7-r2.service\nMainPID=4312\n",
+        "Id=foreman-x-j7-r2.service\n",
+    ] {
+        let err = parse_procs(text, "foreman-x-").unwrap_err();
+        assert!(err.contains("少了"), "{text:?}：{err}");
+    }
 }
 
 #[test]

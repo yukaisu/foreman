@@ -171,6 +171,8 @@ pub struct Watcher<V: Services> {
     catch_up: bool,
     /// 還沒核對過工人是不是當初起的那一支（補課時設，問到主程序、核對完那一輪清掉）。
     recheck: bool,
+    /// 要核對的那一輪，有一筆結果檔讀不到、沒走到核對：`recheck` 留著，下一輪再核對。
+    recheck_again: bool,
     /// 這一輪才記借出的（工作, 執行編號）：剛起的不算「接回」。`tick` 結束清掉。
     lent_now: BTreeSet<(JobId, u64)>,
     /// （工作, 執行編號）→ 上次看到的回報第幾次。
@@ -204,6 +206,7 @@ impl<V: Services> Watcher<V> {
             last_seen: None,
             catch_up: false,
             recheck: false,
+            recheck_again: false,
             lent_now: BTreeSet::new(),
             beats_seen: BTreeMap::new(),
             sent: BTreeSet::new(),
@@ -574,6 +577,7 @@ impl<V: Services> Watcher<V> {
             }
         };
         let mut skip = BTreeSet::new();
+        self.recheck_again = false;
         for r in &runs {
             if r.worker.is_none() || skip.contains(&r.job) {
                 continue;
@@ -593,9 +597,10 @@ impl<V: Services> Watcher<V> {
                 Flow::Closed => return,
             }
         }
-        // 走完一輪才算核對過；寫入的那一支停了提早離開時留著，下一輪再核對。
+        // 走完一輪才算核對過；寫入的那一支停了提早離開、或有一筆結果檔讀不到沒走到核對時留著，下一輪再核對。
+        // 拿掉「讀不到留著」tests/watch_tick.rs 第 39 列會紅。
         if procs.is_some() {
-            self.recheck = false;
+            self.recheck = std::mem::take(&mut self.recheck_again);
         }
         let open: BTreeSet<(JobId, u64)> = runs.iter().map(|r| (r.job, r.run)).collect();
         if let Some(alive) = &alive {
@@ -733,6 +738,7 @@ impl<V: Services> Watcher<V> {
             },
             Err(ReadError::Io(e)) => {
                 self.error(format!("工作 {job} 執行 {run}：結果讀不到：{e}"));
+                self.recheck_again = true;
                 return Some(Flow::Next);
             }
         };
