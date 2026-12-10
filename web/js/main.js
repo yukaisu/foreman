@@ -7,6 +7,7 @@ import { setupAct } from './act.js';
 import { redrawPanel, setupPanel } from './panel.js';
 import { setupViews } from './views.js';
 import { openPicker, setupPicker } from './picker.js';
+import { setupLists } from './lists.js';
 
 // 日期與「幾分鐘前」一律用台北時間算，不跟著瀏覽器的時區跑。
 const TIME_ZONE = 'Asia/Taipei';
@@ -61,8 +62,14 @@ export function redraw() {
 }
 
 setupAct({ send: act, redraw, reload, now: nowMs, getView: () => view });
-setupPanel(() => refreshTable(view));
+// 面板開關：總表選中那列的框、左欄打開的那類加框都跟著變。
+setupPanel(() => {
+  if (!view.snapshot) return;
+  renderSide(view, TIME_ZONE);
+  refreshTable(view);
+});
 setupViews({ getView: () => view, tz: TIME_ZONE, markMerged, reload });
+setupLists({ getView: () => view, tz: TIME_ZONE, markMerged, reload, redraw });
 bindTop(() => view);
 try {
   await reload();

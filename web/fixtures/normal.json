@@ -1,7 +1,7 @@
 {
   "format": 3,
   "scenario": "normal",
-  "about": "平常的一天：本週每種狀態各一件、等你的每一類各一件（合併多一件改本機設定庫的）、一件已核准等你按開始，加上還沒決定、以後、暫停、放棄幾件（其中一件併進別件、一件剛併進還能復原），和一份步驟表改版報告",
+  "about": "平常的一天：本週每種狀態各一件、等你的每一類各一件（合併多一件改本機設定庫的）、一件已核准等你按開始，加上還沒決定、以後、暫停、放棄幾件（其中一件併進別件、一件剛併進還能復原）、前兩週收工的兩件做完（一件 AI 沒寫原本想做與做出了），和一份步驟表改版報告",
   "now": 1796781600000,
   "transport": "up",
   "snapshot": {
@@ -327,7 +327,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B39": {"can": true}}
+        "buttons": {"B10": {"can": true}, "B39": {"can": true}, "B36": {"can": true}}
       },
       {
         "id": 443, "version": 11, "changed_at": 1796436000000,
@@ -342,7 +342,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B38": {"can": true}}
+        "buttons": {"B10": {"can": true}, "B38": {"can": true}, "B36": {"can": true}}
       },
       {
         "id": 444, "version": 6, "changed_at": 1796522400000,
@@ -388,6 +388,36 @@
         "touches_ui": null, "approved_waiting_start": false, "merged_into": {"id": 418, "title": "書目頁的作者連結改成可點", "at": 1796781596000}, "merged_in": [],
         "goal": null, "review_pick": null,
         "buttons": {"B10": {"can": true}, "B66": {"can": true}}
+      },
+      {
+        "id": 450, "version": 14, "changed_at": 1796464800000,
+        "title": "搜尋紀錄保留 30 天", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "kind": "work", "parent": null, "children": null, "created_at": 1795510800000,
+        "place": "done", "place_since": 1796464800000, "state": null,
+        "you": null,
+        "waits_for": null, "ai": {"running": false, "last_output_at": null, "doing": null},
+        "snooze": null, "progress": {"track": "work", "at": 4}, "pr": {"number": 226, "state": "merged"},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "intended": "搜尋紀錄只留 30 天，舊的自動刪。", "delivered": "每天凌晨刪 30 天前的紀錄，刪了幾筆寫進日誌。",
+        "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
+        "buttons": {"B10": {"can": true}}
+      },
+      {
+        "id": 451, "version": 9, "changed_at": 1795773600000,
+        "title": "書目頁載入改成先出文字", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "kind": "work", "parent": null, "children": null, "created_at": 1795510800000,
+        "place": "done", "place_since": 1795773600000, "state": null,
+        "you": null,
+        "waits_for": null, "ai": {"running": false, "last_output_at": null, "doing": null},
+        "snooze": null, "progress": {"track": "work", "at": 4}, "pr": {"number": 219, "state": "merged"},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "intended": null, "delivered": null,
+        "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
+        "buttons": {"B10": {"can": true}}
       }
     ]
   },
@@ -845,6 +875,30 @@
           "you": null,
           "waits_for": null, "ai": {"running": false, "last_output_at": null, "doing": null},
           "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "intended": null, "delivered": null,
+          "dropped_reason": null, "seen_at": null,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": null, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B33": {"can": true}, "B15": {"can": true}, "B36": {"can": true}}
+        }
+      }
+    },
+    {
+      "button": "B39",
+      "job": 442,
+      "sent": {"format": 3, "button": "B39", "action": "place_this_week", "job": 442, "version": 2, "check": null, "input": null},
+      "reply": {
+        "format": 3,
+        "ok": true,
+        "job": {
+          "id": 442, "version": 3, "changed_at": 1796781602000,
+          "title": "影像辨識換 GPU 版", "project": "vfa", "stream": "商品辨識", "moved_from": null,
+          "kind": "work", "parent": null, "children": null, "created_at": 1795744800000,
+          "place": "this_week", "place_since": 1796781602000, "state": "not_started",
+          "you": null,
+          "waits_for": null, "ai": {"running": false, "last_output_at": null, "doing": null},
+          "snooze": null, "progress": null, "pr": null,
           "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,

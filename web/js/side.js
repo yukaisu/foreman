@@ -1,13 +1,14 @@
 // 左欄：最上面本週目標（每個做完幾件）；各去處幾件、有新的加黃點；記下的事、檢討與試行寫件數；
 // 每週那段的〔週規劃〕〔週回顧〕在整包列了 B68、B69 時是會送出的按鈕，今天該亮的那個加黃點，在那個模式裡時框起來。
-// 寬 640 以下左欄收起，〔選單〕上的黃點代替。回報、每日整理這幾項格式還沒有資料，只畫名稱；點了寫「還沒接上」（各類清單是之後的改動）。
+// 寬 640 以下左欄收起，〔選單〕上的黃點代替。每一項按了在右側面板打開那類清單（lists.js），件數跟清單第一個分頁同一串算；
+// 整包沒有那類的欄位時不寫數、按了寫「還沒接上」。
 import { h, fill, icon } from './dom.js';
-import { placeCounts } from './board.js';
 import { isNew, pressable } from './rules.js';
 import { goalCounts } from './week.js';
 import { goalDone, whyText } from './text.js';
 import { press, resultFor } from './act.js';
 import { NOT_YET } from './topbar.js';
+import { countOf, openList, openListKey } from './lists.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -52,7 +53,6 @@ export function setPlanEntry(fn) {
 
 export function renderSide(view) {
   const s = view.snapshot;
-  const counts = placeCounts(s.jobs);
   const fresh = placesWithNew(s);
   const res = h('p', { class: 'res', 'aria-live': 'polite' });
   const dot = (label = '有新的') => h('span', { class: 'dot', role: 'img', 'aria-label': label });
@@ -61,11 +61,14 @@ export function renderSide(view) {
     const inMode = e.mode && s.mode === e.mode;
     if (e.code) return weekEntry(view, e, inMode, res, dot);
     const isNewHere = e.place ? fresh.has(e.place) : e.list ? freshIn(s, e.list, e.at) : false;
-    const n = e.place ? String(counts[e.place]) : e.list ? String(list(s, e.list).length) : '';
+    const lk = e.place ?? e.key;
+    const c = countOf(s, lk);
+    const n = c !== null ? String(c) : e.list ? String(list(s, e.list).length) : '';
     return h('button', {
       class: 'ent', type: 'button', title: e.name,
-      'data-place': e.place ?? null, 'data-list': e.list ?? null, 'data-new': isNewHere ? 'yes' : null,
-      on: { click: () => fill(res, `${e.name}：${NOT_YET}`) },
+      'data-entry': lk, 'data-place': e.place ?? null, 'data-list': e.list ?? null, 'data-new': isNewHere ? 'yes' : null,
+      'aria-current': openListKey() === lk ? 'true' : null,
+      on: { click: () => (c === null ? fill(res, `${e.name}：${NOT_YET}`) : openList(lk, { fresh: true })) },
     },
     icon(e.ic),
     h('span', { class: 'nm' }, e.name),

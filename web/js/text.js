@@ -356,6 +356,23 @@ function atLocal(now, timeZone, { y, m, d, h }) {
   return Date.UTC(y, m - 1, d, h, 0) - offset;
 }
 
+// 那一刻所在那週的週一 00:00（照給的時區）；不是時間回 null。做完清單依週分段用。
+export function weekStartOf(ms, timeZone) {
+  if (!isTime(ms)) return null;
+  const t = partsIn(ms, timeZone);
+  return atLocal(ms, timeZone, { y: t.y, m: t.m, d: t.d - ((t.wd + 6) % 7), h: 0 });
+}
+
+// 做完清單的段標：「本週 12/7～12/11」「上週 11/30～12/4」，更早的只寫「11/23～11/27」（週一到週五）。
+export function doneWeekLabel(start, now, timeZone) {
+  if (start === null) return '時間不明';
+  const range = weekRange(start, start + 4 * 86_400_000, timeZone);
+  const cur = weekStartOf(now, timeZone);
+  if (start === cur) return `本週 ${range}`;
+  if (cur !== null && start === weekStartOf(cur - 1, timeZone)) return `上週 ${range}`;
+  return range;
+}
+
 // 〔晚點提醒〕攤開的選項：[{label, until, on_news}]，字後面括號寫換算後的時間。
 // 「今天 18:00」過了就不列；「下週一」是今天之後的第一個週一（週一按是下一週）；onNews 為 true 多一個「有新動靜再說」。
 export function snoozeChoices(now, timeZone, onNews = false) {

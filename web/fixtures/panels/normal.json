@@ -177,6 +177,22 @@
       "mockup": null,
       "outputs": null,
       "chat": null
+    },
+    "450": {
+      "summary": {"want":"搜尋紀錄只留 30 天，舊的自動刪。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": null,
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": null
+    },
+    "451": {
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": null,
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": null
     }
   },
   "revisions": {
