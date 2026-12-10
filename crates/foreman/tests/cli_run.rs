@@ -1,0 +1,543 @@
+//! `foreman run` 整支跑起來：印什麼、什麼時候停、結束碼是幾。
+//!
+//! 邊界：真的起編好的執行檔、真的送 SIGTERM／SIGINT（叫系統的 `kill`）。每次起執行檔都把 `HOME`、
+//! `XDG_DATA_HOME` 指到這支測試自己的暫存資料夾，碰不到使用者真的資料檔；工作用 `job new` 開。
+//! 巡查用 `--every 100` 跑快一點。
+//! 1. 示範表走一遍：有做事才印一行，`共巡 N 輪` 的 N 大於印出的輪數行；送一次訊號做完那一輪停、結束碼 0。
+//! 2. 參數與檔案的錯一起印、結束碼 2；資料檔另一支程式在寫，結束碼 3。
+//! 3. 流水帳換成具名管道讓某一輪卡死：送一次不停、第二次馬上停（143／130）。
+//! 4. 同一個錯連著好幾輪只印一次，換了內容再印；印的規則另有直接餵 `Report` 的表格測試。
+//! 5. README「在前景跑」那段：指令用到的參數用法裡都有；照那段的順序實際走一遍。
+//!
+//! 保護不到：真的強制砍（`run_kill.rs`）；巡一輪裡做了什麼（`engine_*` 那幾支）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod store_common;
+
+use foreman::cmd_run::{Seen, line};
+use foreman::engine::Report;
+use foreman::store::writer::Writer;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use store_common::{clock, temp_dir};
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn tables() -> PathBuf {
+    repo().join("examples/tables")
+}
+
+fn cmd(home: &Path, args: &[&str]) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_foreman"));
+    c.args(args).env("HOME", home).env_remove("XDG_DATA_HOME");
+    c
+}
+
+/// 跑完一個指令：結束碼、標準輸出、錯誤輸出。
+fn once(home: &Path, args: &[&str]) -> (Option<i32>, String, String) {
+    let out = cmd(home, args).output().unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// 用示範表開一件開好就開始的工作。
+fn new_job(dir: &Path, db: &Path) {
+    let table = tables().join("demo-program.toml");
+    let (code, out, err) = once(
+        dir,
+        &[
+            "job",
+            "new",
+            table.to_str().unwrap(),
+            "--project",
+            "foreman",
+            "--title",
+            "示範",
+            "--now",
+            "--db",
+            db.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, Some(0), "{out}{err}");
+}
+
+/// 一支跑著的 `foreman run`：標準輸出一行一行收進來；丟掉時一定收掉，不留孤兒行程。
+struct Running {
+    child: Child,
+    lines: Arc<Mutex<Vec<String>>>,
+    /// 收標準輸出的那一支：行程結束後等它讀完最後幾行。
+    reader: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Running {
+    fn start(home: &Path, args: &[&str]) -> Running {
+        let child = cmd(home, args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        Running::from(child)
+    }
+
+    fn lines(&self) -> Vec<String> {
+        self.lines.lock().unwrap().clone()
+    }
+
+    /// 等到有一行讓 `want` 成立；10 秒還沒有就紅。
+    fn wait_for(&self, what: &str, want: impl Fn(&[String]) -> bool) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < until {
+            if want(&self.lines()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("等不到{what}：{:#?}", self.lines());
+    }
+
+    fn signal(&self, sig: &str) {
+        let ok = Command::new("kill")
+            .args([format!("-{sig}"), self.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(ok.success(), "kill -{sig} 送不出去");
+    }
+
+    /// 等它結束，5 秒還沒結束就紅。
+    fn wait(&mut self) -> ExitStatus {
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until {
+            if let Some(s) = self.child.try_wait().unwrap() {
+                // 行程結束、標準輸出關了，收的那一支讀完最後幾行就會結束。
+                if let Some(r) = self.reader.take() {
+                    r.join().unwrap();
+                }
+                return s;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("送了訊號 5 秒還沒結束：{:#?}", self.lines());
+    }
+
+    fn alive(&mut self) -> bool {
+        self.child.try_wait().unwrap().is_none()
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn run_args<'a>(db: &'a str, ledger: &'a str, tables: &'a str) -> Vec<&'a str> {
+    vec![
+        "run", "--ledger", ledger, "--tables", tables, "--db", db, "--every", "100",
+    ]
+}
+
+/// 「共巡 N 輪」的 N。
+fn rounds(summary: &str) -> usize {
+    summary
+        .split("共巡 ")
+        .nth(1)
+        .and_then(|s| s.split(' ').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("總結行讀不出輪數：{summary}"))
+}
+
+#[test]
+fn demo_job_prints_only_busy_rounds_and_stops_after_the_round() {
+    for sig in ["TERM", "INT"] {
+        let dir = temp_dir(&format!("demo-{sig}"));
+        let (db, ledger) = (dir.join("demo.db"), dir.join("ledger.log"));
+        new_job(&dir, &db);
+        let t = tables();
+        let mut run = Running::start(
+            &dir,
+            &run_args(
+                db.to_str().unwrap(),
+                ledger.to_str().unwrap(),
+                t.to_str().unwrap(),
+            ),
+        );
+        run.wait_for("三格都做完", |ls| {
+            ls.iter().filter(|l| l.contains("做了 1 筆")).count() == 3
+        });
+        // 再空跑幾輪：沒事做的輪不印。
+        std::thread::sleep(Duration::from_millis(500));
+        run.signal(sig);
+        let status = run.wait();
+        let lines = run.lines();
+        assert_eq!(status.code(), Some(0), "{sig}：{lines:#?}");
+        assert!(lines[0].starts_with("巡查開始：資料檔 "), "{lines:#?}");
+        assert!(lines[0].contains("每 100 毫秒一輪"), "{lines:#?}");
+        assert!(lines[1].starts_with("AI 格子還沒接上工人"), "{lines:#?}");
+        let last = lines.last().unwrap();
+        assert!(
+            last.starts_with("停了：共巡 "),
+            "最後一行要是總結：{lines:#?}"
+        );
+        assert!(last.contains("做了 3 筆"), "{last}");
+        let printed = lines.iter().filter(|l| l.starts_with("第 ")).count();
+        assert_eq!(printed, 3, "只有做事的三輪印一行：{lines:#?}");
+        assert!(rounds(last) > printed, "沒事做的輪也要算進總數：{lines:#?}");
+        let keys = std::fs::read_to_string(&ledger).unwrap();
+        assert_eq!(keys.lines().count(), 3, "{keys}");
+        let (_, show, _) = once(&dir, &["job", "show", "1", "--db", db.to_str().unwrap()]);
+        assert!(show.starts_with("工作 1「示範」：本週，走完了"), "{show}");
+    }
+}
+
+#[test]
+fn argument_errors_are_printed_together_and_exit_2() {
+    let dir = temp_dir("args");
+    // 參數那一層：少給 --ledger、--every 不是整數，兩個錯一起印，接著印用法。
+    let (code, _, err) = once(&dir, &["run", "--tables", "x", "--every", "abc"]);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("要給 --ledger"), "{err}");
+    assert!(err.contains("--every 要是 1～10000 的整數"), "{err}");
+    assert!(err.contains("用法："), "{err}");
+    let (code, _, err) = once(&dir, &["run"]);
+    assert_eq!(code, Some(2));
+    assert!(
+        err.contains("要給 --ledger") && err.contains("要給 --tables"),
+        "{err}"
+    );
+    for (args, want) in [
+        (vec!["--every", "0"], "--every 要是"),
+        (vec!["--every", "10001"], "--every 要是"),
+        (vec!["--every", "1.5"], "--every 要是"),
+        (vec!["--every", "-3"], "--every 要是"),
+        (vec!["--what", "1"], "不認得的參數：--what"),
+        (vec!["--db", "a", "--db", "b"], "--db 給了兩次"),
+        (vec!["--db"], "--db 後面要接一個值"),
+        (vec!["--db", "--every", "100"], "--db 後面要接一個值"),
+    ] {
+        let mut all = vec!["run", "--ledger", "l", "--tables", "t"];
+        all.extend(args.iter().copied());
+        let (code, _, err) = once(&dir, &all);
+        assert_eq!(code, Some(2), "{all:?}：{err}");
+        assert!(err.contains(want), "{all:?}：{err}");
+    }
+    // 檔案那一層：資料檔不在、--tables 不是資料夾，一起印；資料檔沒被建出來。
+    let db = dir.join("nope.db");
+    let (code, out, err) = once(
+        &dir,
+        &[
+            "run",
+            "--ledger",
+            "l",
+            "--tables",
+            dir.join("not-a-dir").to_str().unwrap(),
+            "--db",
+            db.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, Some(2), "{out}{err}");
+    assert!(err.contains("資料檔還不在"), "{err}");
+    assert!(err.contains("--tables 給的不是資料夾"), "{err}");
+    // 流水帳放的資料夾不在，一樣一開始就擋。
+    let (code, _, err) = once(
+        &dir,
+        &[
+            "run",
+            "--ledger",
+            dir.join("no-such-dir/l").to_str().unwrap(),
+            "--tables",
+            ".",
+            "--db",
+            db.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, Some(2));
+    assert!(err.contains("--ledger 放的資料夾不在"), "{err}");
+    assert!(!db.exists(), "資料檔不在時不能悄悄建一個");
+    // 不給 --db 用預設位置（HOME 底下），那裡也還沒有。
+    let (code, _, err) = once(&dir, &["run", "--ledger", "l", "--tables", "."]);
+    assert_eq!(code, Some(2));
+    assert!(
+        err.contains(&format!(
+            "資料檔還不在：{}",
+            dir.join(".local/share/foreman/foreman.db").display()
+        )),
+        "{err}"
+    );
+}
+
+#[test]
+fn someone_else_writing_exits_3() {
+    let dir = temp_dir("locked");
+    let db = dir.join("demo.db");
+    new_job(&dir, &db);
+    let writer = Writer::open(&db, clock()).unwrap();
+    let t = tables();
+    let (code, out, err) = once(
+        &dir,
+        &[
+            "run",
+            "--ledger",
+            dir.join("l").to_str().unwrap(),
+            "--tables",
+            t.to_str().unwrap(),
+            "--db",
+            db.to_str().unwrap(),
+        ],
+    );
+    drop(writer);
+    assert_eq!(code, Some(3), "{out}{err}");
+    assert!(err.contains("有人在寫這個資料檔"), "{err}");
+    assert!(out.is_empty(), "沒開始巡就不印開場：{out}");
+}
+
+#[test]
+fn a_stuck_round_stops_on_the_second_signal() {
+    for (sig, code) in [("TERM", 143), ("INT", 130)] {
+        let dir = temp_dir(&format!("stuck-{sig}"));
+        let (db, ledger) = (dir.join("demo.db"), dir.join("ledger.fifo"));
+        new_job(&dir, &db);
+        // 具名管道：讀的一方打開它時會一直等有人來寫，那一輪就卡死在先查那一步。
+        let made = Command::new("mkfifo").arg(&ledger).status().unwrap();
+        assert!(made.success());
+        let t = tables();
+        let mut run = Running::start(
+            &dir,
+            &run_args(
+                db.to_str().unwrap(),
+                ledger.to_str().unwrap(),
+                t.to_str().unwrap(),
+            ),
+        );
+        run.wait_for("開場兩行", |ls| ls.len() >= 2);
+        std::thread::sleep(Duration::from_millis(300));
+        run.signal(sig);
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(run.alive(), "{sig}：卡住的那一輪沒做完，送一次不該停");
+        run.signal(sig);
+        let status = run.wait();
+        assert_eq!(status.code(), Some(code), "{sig}：{:#?}", run.lines());
+        assert!(
+            !run.lines().iter().any(|l| l.starts_with("停了：")),
+            "第二次訊號馬上停，不印總結：{:#?}",
+            run.lines()
+        );
+    }
+}
+
+#[test]
+fn the_same_error_is_printed_once_until_it_changes() {
+    let dir = temp_dir("same-error");
+    let (db, ledger) = (dir.join("demo.db"), dir.join("ledger"));
+    new_job(&dir, &db);
+    // 流水帳是指到資料夾的連結：每一輪都讀不了，同一個錯。之後換連結用 rename，一次換好，
+    // 中間不會有一輪看到流水帳不在（不在會當成沒做過、當場做掉）。
+    let (folder, bad) = (dir.join("a-folder"), dir.join("bad.log"));
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(&bad, "壞掉的一行\n").unwrap();
+    std::os::unix::fs::symlink(&folder, &ledger).unwrap();
+    let t = tables();
+    let mut run = Running::start(
+        &dir,
+        &run_args(
+            db.to_str().unwrap(),
+            ledger.to_str().unwrap(),
+            t.to_str().unwrap(),
+        ),
+    );
+    let errors = |ls: &[String]| ls.iter().filter(|l| l.starts_with("  錯：")).count();
+    run.wait_for("第一個錯", |ls| errors(ls) == 1);
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(
+        errors(&run.lines()),
+        1,
+        "同一個錯只印一次：{:#?}",
+        run.lines()
+    );
+    // 換成中間一行壞掉的檔：另一個錯，要再印。
+    let next = dir.join("ledger.next");
+    std::os::unix::fs::symlink(&bad, &next).unwrap();
+    std::fs::rename(&next, &ledger).unwrap();
+    run.wait_for("換了的錯", |ls| errors(ls) == 2);
+    std::thread::sleep(Duration::from_millis(600));
+    run.signal("TERM");
+    let status = run.wait();
+    let lines = run.lines();
+    assert_eq!(status.code(), Some(0));
+    assert_eq!(errors(&lines), 2, "{lines:#?}");
+    let errs: Vec<&String> = lines.iter().filter(|l| l.starts_with("  錯：")).collect();
+    assert!(errs[0].contains("讀不了流水帳"), "{errs:?}");
+    assert!(errs[1].contains("流水帳第 1 行讀不懂"), "{errs:?}");
+    let rounds_printed: Vec<&String> = lines.iter().filter(|l| l.starts_with("第 ")).collect();
+    assert_eq!(rounds_printed.len(), 2, "只在錯換了的那兩輪印：{lines:#?}");
+    assert!(rounds_printed[0].contains("沒做事"), "{lines:#?}");
+}
+
+/// 印的規則，直接餵 `Report`。
+#[test]
+fn line_prints_only_when_something_new_happened() {
+    let mut seen = Seen::default();
+    assert_eq!(line(1, &Report::default(), &mut seen), None, "沒事不印");
+    let busy = Report {
+        done: 2,
+        stale: 1,
+        pushed: 1,
+        started: vec![4],
+        held: vec![5, 6],
+        timed_out: vec![(7, 1)],
+        ..Report::default()
+    };
+    assert_eq!(
+        line(2, &busy, &mut seen).as_deref(),
+        Some(
+            "第 2 輪：做了 2 筆、不用再做 1 筆、開始 1 件、推往下走 1 件、停下等你 2 件、做太久 1 件"
+        )
+    );
+    let bad = Report {
+        unreadable: vec![9, 7],
+        errors: vec!["甲".to_string()],
+        ..Report::default()
+    };
+    assert_eq!(
+        line(3, &bad, &mut seen).as_deref(),
+        Some("第 3 輪：沒做事；跳過讀不回來的 2 件（工作 7、9）\n  錯：甲")
+    );
+    assert_eq!(line(4, &bad, &mut seen), None, "跟上一輪一樣不印");
+    let more = Report {
+        done: 1,
+        unreadable: vec![7, 9],
+        errors: vec!["甲".to_string(), "乙".to_string()],
+        ..Report::default()
+    };
+    assert_eq!(
+        line(5, &more, &mut seen).as_deref(),
+        Some("第 5 輪：做了 1 筆；跳過讀不回來的 2 件（工作 7、9）\n  錯：乙"),
+        "只印新出現的錯"
+    );
+    let fewer = Report {
+        unreadable: vec![7],
+        errors: vec!["乙".to_string()],
+        ..Report::default()
+    };
+    assert_eq!(line(6, &fewer, &mut seen), None, "少了不算新的");
+    assert_eq!(
+        line(7, &bad, &mut seen).as_deref(),
+        Some("第 7 輪：沒做事；跳過讀不回來的 2 件（工作 7、9）\n  錯：甲"),
+        "消失過再出現算新的"
+    );
+}
+
+/// README「在前景跑」那段。
+fn readme_section() -> String {
+    let readme = std::fs::read_to_string(repo().join("README.md")).unwrap();
+    let start = readme
+        .find("### 在前景跑")
+        .expect("README 要有「在前景跑」一節");
+    let rest = &readme[start..];
+    let end = rest[4..].find("\n#").map_or(rest.len(), |i| i + 4);
+    rest[..end].to_string()
+}
+
+/// README 那段的 `cargo run … -- <指令>` 每一行，拆成參數。
+fn readme_commands(section: &str) -> Vec<Vec<String>> {
+    section
+        .lines()
+        .filter_map(|l| l.strip_prefix("cargo run -q --locked -p foreman -- "))
+        .map(|l| l.split_whitespace().map(str::to_string).collect())
+        .collect()
+}
+
+#[test]
+fn usage_lists_every_flag_the_readme_uses() {
+    let section = readme_section();
+    let runs: Vec<Vec<String>> = readme_commands(&section)
+        .into_iter()
+        .filter(|c| c[0] == "run")
+        .collect();
+    assert!(!runs.is_empty(), "README 那段要有 run 指令");
+    let (_, _, usage) = once(Path::new("/nonexistent"), &["run"]);
+    let usage_line = usage
+        .lines()
+        .find(|l| l.contains("foreman run "))
+        .unwrap_or_else(|| panic!("用法裡沒有 foreman run：{usage}"));
+    for flag in runs.iter().flatten().filter(|a| a.starts_with("--")) {
+        assert!(
+            usage_line.contains(&format!("{flag} ")),
+            "README 用了 {flag}，用法沒寫：{usage_line}"
+        );
+    }
+    assert!(section.contains("`--every"), "用法有 --every，README 沒講");
+}
+
+#[test]
+fn readme_walkthrough_runs_as_written() {
+    let dir = temp_dir("readme");
+    let (db, ledger) = (dir.join("demo.db"), dir.join("demo.log"));
+    let fill = |a: &String| {
+        a.replace("\"$DB\"", db.to_str().unwrap())
+            .replace("\"$LEDGER\"", ledger.to_str().unwrap())
+    };
+    let commands = readme_commands(&readme_section());
+    assert_eq!(
+        commands.iter().map(|c| c[0].as_str()).collect::<Vec<_>>(),
+        ["job", "run"],
+        "README 那段是先開工作、再跑巡查"
+    );
+    // 在 repo 根目錄跑（README 的表路徑從那裡算）。
+    let job: Vec<String> = commands[0].iter().map(fill).collect();
+    let out = cmd(&dir, &job.iter().map(String::as_str).collect::<Vec<_>>())
+        .current_dir(repo())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let mut run: Vec<String> = commands[1].iter().map(fill).collect();
+    run.extend(["--every".to_string(), "100".to_string()]);
+    let mut c = cmd(&dir, &run.iter().map(String::as_str).collect::<Vec<_>>());
+    c.current_dir(repo());
+    let child = c
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut running = Running::from(child);
+    running.wait_for("三格都做完", |ls| {
+        ls.iter().filter(|l| l.contains("做了 1 筆")).count() == 3
+    });
+    running.signal("INT");
+    assert_eq!(running.wait().code(), Some(0), "{:#?}", running.lines());
+    let (_, show, _) = once(&dir, &["job", "show", "1", "--db", db.to_str().unwrap()]);
+    assert!(
+        show.starts_with("工作 1「跑巡查」：本週，走完了（第 4 版）"),
+        "README 寫的 job show 第一行對不上：{show}"
+    );
+    assert_eq!(std::fs::read_to_string(&ledger).unwrap().lines().count(), 3);
+}
+
+impl From<Child> for Running {
+    fn from(mut child: Child) -> Running {
+        let out = child.stdout.take().unwrap();
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&lines);
+        let reader = std::thread::spawn(move || {
+            for l in BufReader::new(out).lines() {
+                match l {
+                    Ok(l) => sink.lock().unwrap().push(l),
+                    Err(_) => break,
+                }
+            }
+        });
+        Running {
+            child,
+            lines,
+            reader: Some(reader),
+        }
+    }
+}

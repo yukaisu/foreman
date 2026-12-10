@@ -1,0 +1,22 @@
+# 步驟表範例：三格都是程式做的假對外動作，給 README「巡查」一節「在前景跑」示範用。
+# 欄位的說明在旁邊的 code-change.toml。fake-external 每做一次就在流水帳（foreman run --ledger 給的檔）加一行，
+# 不碰真的外面；同一件事做過就不再做。
+
+format = 1
+name = "demo-program"
+title = "示範：三格程式格子，巡查跑起來會自己一格一格做完"
+
+[[step]]
+id = "first"
+kind = "program"
+action = "fake-external"
+
+[[step]]
+id = "second"
+kind = "program"
+action = "fake-external"
+
+[[step]]
+id = "third"
+kind = "program"
+action = "fake-external"

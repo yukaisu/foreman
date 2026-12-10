@@ -25,3 +25,7 @@ why = "讀寫資料檔（SQLite）；連 SQLite 本身一起編進來"
 [[dep]]
 name = "rusqlite_migration"
 why = "照編號跑資料檔的改版檔，記住跑到第幾號"
+
+[[dep]]
+name = "signal-hook"
+why = "前景巡查接 Ctrl-C 與 SIGTERM，做完這一輪才停、第二次馬上停；標準庫沒有接訊號的辦法，不加它就要在 repo 裡寫 unsafe 的系統呼叫"
