@@ -1,0 +1,283 @@
+//! 真的 `foreman run` 被強制砍掉再起：還在跑的工人是當初起的那一支就接回、不重做；
+//! 同名的換成了別支程式就收掉、重派那一格。
+//!
+//! 邊界：真的起編好的執行檔（`--every 100`）、真的 SIGKILL（`Child::kill`）、真的使用者層 systemd、真的工人與假 AI。
+//! 工作由測試自己用 `Writer` 開（開完放掉寫入權，`foreman run` 才拿得到）。查的是資料檔（每次執行那幾列、歷史）、
+//! 系統回報的主程序與 `foreman run` 印的那幾行；`foreman run` 起假 AI 時沒帶起落紀錄，所以不靠它。
+//! 每個劇本自己一個暫存資料夾（工人名字的開頭從它算，不撞名）；結束時（失敗也一樣）把自己開頭底下的單位全部強制砍掉。
+//! 要能用 `systemctl --user`：本機登入就有；GitHub 上由 CI 的「打開使用者層 systemd」那步打開。
+//! 把重開後的核對改成一律對不上（不接回），劇本一會紅；拿掉核對（一律對得上），劇本二會紅。
+//!
+//! 保護不到：隨機砍很多次（之後那條線）；控制程式停著時工人剛好做完（劇本一留 6 秒給慢的機器，正常重開不到 1 秒）；
+//! 裝成常駐服務、被系統自己重起（之後那條線）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod engine_common;
+mod store_common;
+mod worker_common;
+
+use engine_common::AI1;
+use foreman::cmd_run::runs_dir;
+use foreman::store::read::Reader;
+use foreman::store::writer::Writer;
+use foreman::store::{JobId, ProcId, Read, RunRow};
+use foreman::worker::name::Names;
+use foreman::worker::service::{Services, Systemd};
+use foreman_core::decide::Status;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+use store_common::snapshot_of;
+use worker_common::{temp_dir, wait_until};
+
+/// 一個劇本的現場：自己的資料夾、資料檔、工人名字的開頭。結束時把這個開頭底下的單位全部強制砍掉。
+struct Stage {
+    dir: PathBuf,
+    db: PathBuf,
+    names: Names,
+    sys: Systemd,
+}
+
+impl Stage {
+    fn new(name: &str) -> Stage {
+        let dir = temp_dir(&format!("run-restart-{name}"));
+        let db = dir.join("foreman.db");
+        let runs = runs_dir(&db);
+        std::fs::create_dir_all(&runs).unwrap();
+        std::fs::create_dir_all(dir.join("tables")).unwrap();
+        // 名字的組法跟 `foreman run` 一樣從執行資料夾算，不自己拼。
+        let names = Names::new(&runs).unwrap();
+        Stage {
+            dir,
+            db,
+            names,
+            sys: Systemd::default(),
+        }
+    }
+
+    /// 開一件一格 AI、馬上開始的工作，題目是 `prompt`（假 AI 照它演）。
+    fn open(&self, prompt: &str) -> JobId {
+        let writer = Writer::open(&self.db, foreman::cmd_job::clock()).unwrap();
+        let mut new = engine_common::started(AI1, "重開");
+        new.snapshot = snapshot_of(AI1, prompt);
+        writer.handle().open_job(new).unwrap()
+    }
+
+    /// 起 `foreman run`，標準輸出寫進 `run-<n>.out`。
+    fn run(&self, n: usize) -> Running {
+        let out = std::fs::File::create(self.out_path(n)).unwrap();
+        let err = std::fs::File::create(self.dir.join(format!("run-{n}.err"))).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_foreman"))
+            .args(["run", "--every", "100", "--ledger"])
+            .arg(self.dir.join("outside.log"))
+            .arg("--tables")
+            .arg(self.dir.join("tables"))
+            .arg("--db")
+            .arg(&self.db)
+            .stdout(Stdio::from(out))
+            .stderr(Stdio::from(err))
+            .spawn()
+            .map(Running)
+            .unwrap()
+    }
+
+    fn out_path(&self, n: usize) -> PathBuf {
+        self.dir.join(format!("run-{n}.out"))
+    }
+
+    /// 那一次 `foreman run` 印的全部（含錯誤輸出），失敗時貼出來看。
+    fn output(&self, n: usize) -> String {
+        let out = std::fs::read_to_string(self.out_path(n)).unwrap_or_default();
+        let err =
+            std::fs::read_to_string(self.dir.join(format!("run-{n}.err"))).unwrap_or_default();
+        format!("{out}{err}")
+    }
+
+    fn rows(&self, job: JobId) -> Vec<RunRow> {
+        Reader::open(&self.db).unwrap().runs(job).unwrap()
+    }
+
+    fn status(&self, job: JobId) -> Status {
+        match Reader::open(&self.db).unwrap().job(job).unwrap() {
+            Some(Read::Ok(r)) => r.row.job.status,
+            other => panic!("工作 {job} 讀不出來：{other:?}"),
+        }
+    }
+
+    fn history_kinds(&self, job: JobId) -> Vec<String> {
+        Reader::open(&self.db)
+            .unwrap()
+            .history(job)
+            .unwrap()
+            .into_iter()
+            .map(|r| {
+                let v = serde_json::to_value(&r.note).unwrap();
+                v["kind"].as_str().unwrap().to_string()
+            })
+            .collect()
+    }
+
+    /// 等到這次執行記了借出、兩個數字也有了，回那一支。
+    fn wait_recorded(&self, job: JobId, run: u64) -> ProcId {
+        let mut got = None;
+        wait_until(Duration::from_secs(10), "借出時記下主程序", || {
+            got = self
+                .rows(job)
+                .into_iter()
+                .find(|r| r.run == run)
+                .and_then(|r| r.proc);
+            got.is_some()
+        });
+        got.unwrap()
+    }
+
+    /// 系統現在回報的主程序。
+    fn proc_now(&self, unit: &str) -> Option<ProcId> {
+        self.sys.procs(unit).unwrap().get(unit).copied()
+    }
+
+    fn listed(&self, unit: &str) -> bool {
+        self.sys
+            .alive(&self.names.all_prefix())
+            .unwrap()
+            .iter()
+            .any(|u| u == unit)
+    }
+
+    fn wait_done(&self, job: JobId) {
+        wait_until(Duration::from_secs(30), "工作做完", || {
+            self.status(job) == Status::Done
+        });
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        if let Ok(units) = self.sys.alive(&self.names.all_prefix()) {
+            for unit in units {
+                let _ = self.sys.kill(&unit);
+            }
+        }
+    }
+}
+
+/// 起好的 `foreman run`；測試中途丟例外時也一定收掉，不留握著寫入權的孤兒行程。
+struct Running(Child);
+
+impl Running {
+    /// 強制砍掉（SIGKILL）並等它真的結束。
+    fn kill(mut self) {
+        self.0.kill().unwrap();
+        self.0.wait().unwrap();
+    }
+
+    /// 客氣地請它停（SIGTERM，做完這一輪就停），等它結束，讓印的東西都寫完。
+    fn stop(mut self) {
+        let ok = Command::new("kill")
+            .args(["-TERM", &self.0.id().to_string()])
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "送不出 SIGTERM");
+        for _ in 0..100 {
+            if self.0.try_wait().unwrap().is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("foreman run 收到 SIGTERM 5 秒還沒停");
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn wait_out(stage: &Stage, n: usize, want: &str) {
+    wait_until(Duration::from_secs(10), want, || {
+        stage.output(n).contains(want)
+    });
+}
+
+#[test]
+fn scene_1_restart_halfway_adopts_the_worker_and_does_not_redo() {
+    let stage = Stage::new("adopt");
+    // 6 秒：停掉到再起中間通常不到 1 秒，留長是給慢的 CI，免得假 AI 在控制程式停著時就做完、那一輪沒有工人可接。
+    let job = stage.open("fake: work 6000");
+    let unit = stage.names.unit(job, 1);
+    let first = stage.run(1);
+    let recorded = stage.wait_recorded(job, 1);
+    assert_eq!(
+        stage.proc_now(&unit),
+        Some(recorded),
+        "記下的跟系統回報的主程序不一樣"
+    );
+    first.kill();
+    assert!(stage.listed(&unit), "控制程式被砍，工人跟著不見了");
+    let second = stage.run(2);
+    wait_out(&stage, 2, "接回工人 1 個");
+    assert_eq!(
+        stage.proc_now(&unit),
+        Some(recorded),
+        "重開後工人的主程序換了一支"
+    );
+    stage.wait_done(job);
+    second.stop();
+    let out = stage.output(2);
+    println!("重開後 foreman run 印的：\n{out}");
+    assert!(!out.contains("對不上收掉"), "同一支被當成對不上：\n{out}");
+    let rows = stage.rows(job);
+    assert_eq!(rows.len(), 1, "重做了：{rows:?}");
+    assert_eq!(rows[0].result.as_deref(), Some("passed"));
+    assert_eq!(rows[0].proc, Some(recorded), "記的主程序被改了");
+    assert!(
+        !stage.history_kinds(job).iter().any(|k| k == "worker_lost"),
+        "歷史有工人不見了"
+    );
+}
+
+#[test]
+fn scene_2_same_name_replaced_while_stopped_is_stopped_and_redone() {
+    let stage = Stage::new("replaced");
+    let job = stage.open("fake: work 4000");
+    let unit = stage.names.unit(job, 1);
+    let first = stage.run(1);
+    let recorded = stage.wait_recorded(job, 1);
+    first.kill();
+    // 控制程式停著時，把工人換成同名的另一支程式。
+    stage.sys.kill(&unit).unwrap();
+    wait_until(Duration::from_secs(5), "原本的工人不在", || {
+        !stage.listed(&unit)
+    });
+    let ok = Command::new("systemd-run")
+        .args(["--user", "--quiet", "--collect"])
+        .arg(format!("--unit={unit}"))
+        .args(["sleep", "60"])
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "起不了同名的另一支程式");
+    let other = stage.proc_now(&unit).expect("同名的另一支問不到主程序");
+    assert_ne!(other, recorded);
+    let second = stage.run(2);
+    wait_out(&stage, 2, "對不上收掉 1 個");
+    wait_until(
+        Duration::from_secs(15),
+        "同名的另一支被收掉",
+        || stage.proc_now(&unit) != Some(other),
+    );
+    stage.wait_done(job);
+    second.stop();
+    let out = stage.output(2);
+    println!("重開後 foreman run 印的：\n{out}");
+    assert!(
+        out.contains("系統裡同名的工人不是當初起的那一個"),
+        "沒印為什麼收掉：\n{out}"
+    );
+    let rows = stage.rows(job);
+    let results: Vec<_> = rows.iter().map(|r| r.result.as_deref()).collect();
+    assert_eq!(results, [Some("lost"), Some("passed")], "{rows:?}");
+}
