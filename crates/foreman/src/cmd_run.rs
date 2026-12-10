@@ -15,8 +15,9 @@
 //! 刻意不處理：
 //! - 被第二次訊號或強制砍收掉時不印總結（跟被砍一樣）。
 //! - 寫入的那一支停了（`Closed`）不在程式裡重開，印一句、結束碼 75（`exit::TRY_AGAIN`）：裝成服務時系統會重起（`cmd_service.rs`）。
-//! - AI 格子交給工人（`worker::watch::Watcher`，經過使用者層 systemd 起），AI 是假 AI（`foreman fake-ai`）；
-//!   叫真的 Claude Code 是之後的事。每次執行的資料夾放在資料檔旁邊的 `<資料檔名>-runs/`（`runs_dir`），
+//! - AI 格子交給工人（`worker::watch::Watcher`，經過使用者層 systemd 起），AI 預設是假 AI（`foreman fake-ai`）；
+//!   `--ai claude` 叫真的 Claude Code（啟動時在 PATH 找到它的絕對路徑，找不到結束碼 2；登入有沒有過期這裡驗不到，
+//!   過期時第一格以「Claude Code 回報出錯」停下）。每次執行的資料夾放在資料檔旁邊的 `<資料檔名>-runs/`（`runs_dir`），
 //!   AI 做事的資料夾放在 `<資料檔名>-work/`（`work_dir`，每件工作一個）。
 //! - 被砍掉或重開後，還在跑的工人照樣做；重開後第一輪核對它們是不是當初起的那一支，
 //!   印「接回工人 N 個」或「對不上收掉 N 個」（`worker::watch` 檔頭「重開後核對」）。
@@ -30,6 +31,7 @@ use crate::inbox::serve::Inbox;
 use crate::store::JobId;
 use crate::store::read::Reader;
 use crate::store::writer::Writer;
+use crate::worker::message::AiKind;
 use crate::worker::service::Systemd;
 use crate::worker::watch::{Config, Watcher};
 use signal_hook::consts::{SIGINT, SIGTERM};
@@ -60,11 +62,28 @@ pub struct Opts {
     pub db: Option<PathBuf>,
     /// 每幾毫秒巡一輪。
     pub every: u64,
+    /// AI 格子交給誰做。
+    pub ai: Ai,
+}
+
+/// AI 格子交給誰做。預設是假 AI：現有測試與砍不壞的驗收都靠它；真的工作開始時再改預設。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Ai {
+    #[default]
+    Fake,
+    Claude,
+}
+
+/// 啟動時把 `Ai` 解開的結果：叫真的 Claude Code 時帶找到的絕對路徑與 `foreman run` 自己的 PATH。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Chosen {
+    Fake,
+    Claude { program: String, path_env: String },
 }
 
 /// 讀 `run` 後面的參數。每個旗標接一個值、給兩次算打錯；全部錯一起回。
 pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
-    let (mut ledger, mut tables, mut db, mut every) = (None, None, None, None);
+    let (mut ledger, mut tables, mut db, mut every, mut ai) = (None, None, None, None, None);
     let mut errors = Vec::new();
     let mut it = args.iter().peekable();
     while let Some(flag) = it.next() {
@@ -74,6 +93,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
             "--tables" => &mut tables,
             "--db" => &mut db,
             "--every" => &mut every,
+            "--ai" => &mut ai,
             other => {
                 errors.push(format!("不認得的參數：{other}"));
                 continue;
@@ -108,12 +128,22 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
             }
         },
     };
-    match (ledger, tables, every) {
-        (Some(ledger), Some(tables), Some(every)) if errors.is_empty() => Ok(Opts {
+    let ai = match ai.as_ref().map(|v| v.to_string_lossy()) {
+        None => Some(Ai::Fake),
+        Some(v) if v == "fake" => Some(Ai::Fake),
+        Some(v) if v == "claude" => Some(Ai::Claude),
+        Some(v) => {
+            errors.push(format!("--ai 要是 fake 或 claude，給的是 {v}"));
+            None
+        }
+    };
+    match (ledger, tables, every, ai) {
+        (Some(ledger), Some(tables), Some(every), Some(ai)) if errors.is_empty() => Ok(Opts {
             ledger: ledger.into(),
             tables: tables.into(),
             db: db.map(PathBuf::from),
             every,
+            ai,
         }),
         _ => Err(errors),
     }
@@ -128,9 +158,13 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             return exit::BAD_INPUT;
         }
     };
-    let db = match check(&opts) {
-        Ok(db) => db,
-        Err(errors) => {
+    // 找 claude 跟檔案檢查一起做、錯一起印；不放進 `check`：`service install` 也跑 `check`，
+    // 服務檔不帶 --ai（服務的環境裡 PATH 也沒有 claude），裝的當下在終端機找得到不代表服務起來找得到。
+    let (db, chosen) = match (check(&opts), choose(opts.ai, std::env::var_os("PATH"))) {
+        (Ok(db), Ok(chosen)) => (db, chosen),
+        (checked, chosen) => {
+            let mut errors = checked.err().unwrap_or_default();
+            errors.extend(chosen.err());
             eprintln!("{}", errors.join("\n"));
             return exit::BAD_INPUT;
         }
@@ -150,7 +184,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     };
     let runs = runs_dir(&db);
     let work = work_dir(&db);
-    let watcher = match watcher(&db, &runs, &work, &writer) {
+    let watcher = match watcher(&db, &runs, &work, &writer, &chosen) {
         Ok(w) => w,
         Err(why) => {
             eprintln!("{why}");
@@ -182,8 +216,12 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         db.display(),
         spell_every(opts.every)
     ));
+    let who = match &chosen {
+        Chosen::Fake => "假 AI；要叫真的 Claude Code 加 --ai claude".to_string(),
+        Chosen::Claude { program, .. } => format!("真的 Claude Code：{program}"),
+    };
     say(&format!(
-        "AI 格子交給工人做（這一版是假 AI），每次執行的資料夾在 {}，AI 的資料夾在 {}",
+        "AI 格子交給工人做（{who}），每次執行的資料夾在 {}，AI 的資料夾在 {}",
         runs.display(),
         work.display()
     ));
@@ -254,6 +292,49 @@ pub fn work_dir(db: &Path) -> PathBuf {
     db.with_file_name(name)
 }
 
+/// `--ai` 解成要起的 AI。`claude` 照 `path`（`foreman run` 自己的 PATH）逐個資料夾找叫 `claude`、可以執行的一般檔
+/// （相對路徑與空的那幾項跳過：系統起的工人在另一個資料夾，相對路徑對不上），
+/// 回第一個的絕對路徑；不解開捷徑：`~/.local/bin/claude` 是指到版本資料夾的捷徑，升版後捷徑會換，照捷徑起才跟得上。
+/// 派工單是 JSON：路徑或 PATH 不是 UTF-8 寫不進去，回錯。
+fn choose(ai: Ai, path: Option<OsString>) -> Result<Chosen, String> {
+    if ai == Ai::Fake {
+        return Ok(Chosen::Fake);
+    }
+    let path = path.unwrap_or_default();
+    let Some(path_env) = path.to_str() else {
+        return Err("PATH 不是 UTF-8，派工單寫不進去（--ai claude 要把它交給 AI）".to_string());
+    };
+    let found = std::env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("claude"))
+        .find(|file| is_program(file));
+    let Some(found) = found else {
+        return Err(
+            "找不到 claude：PATH 裡每個資料夾都沒有（--ai claude 要先裝好 Claude Code 並登入）"
+                .to_string(),
+        );
+    };
+    let program = found
+        .to_str()
+        .ok_or_else(|| {
+            format!(
+                "claude 的路徑不是 UTF-8，派工單寫不進去：{}",
+                found.display()
+            )
+        })?
+        .to_string();
+    Ok(Chosen::Claude {
+        program,
+        path_env: path_env.to_string(),
+    })
+}
+
+/// 是一般檔（跟著捷徑看）而且有人能執行。
+fn is_program(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
 /// 看著工人的那一塊：工人與假 AI 都是這支程式自己（給絕對路徑，系統起的工人拿不到呼叫者的 PATH）。
 /// 派工單是 JSON，AI 的資料夾路徑不是 UTF-8 寫不進去：啟動時就驗。
 fn watcher(
@@ -261,6 +342,7 @@ fn watcher(
     runs: &Path,
     work: &Path,
     writer: &Writer,
+    ai: &Chosen,
 ) -> Result<Watcher<Systemd>, String> {
     // 先驗再建：驗不過時不留下建了一半的資料夾。拿掉這個檢查 tests/cli_run.rs 非 UTF-8 那列會紅。
     if work.to_str().is_none() {
@@ -283,12 +365,24 @@ fn watcher(
             )
         })?
         .to_string();
-    let config = Config::new(
+    let mut config = Config::new(
         runs.to_path_buf(),
         work.to_path_buf(),
         vec![exe.into_os_string(), "worker".into()],
-        vec![exe_text, "fake-ai".to_string()],
+        match ai {
+            Chosen::Fake => vec![exe_text, "fake-ai".to_string()],
+            Chosen::Claude { program, .. } => vec![program.clone()],
+        },
     );
+    if let Chosen::Claude { path_env, .. } = ai {
+        config.ai_kind = AiKind::ClaudeCode;
+        // 系統起的工人拿不到終端機的 PATH，Claude Code 自己要找 git、node 這類程式，給它 foreman run 自己的。
+        config.ai_env.insert("PATH".to_string(), path_env.clone());
+        // 現在的 Claude Code 沒加 --bare 時會忽略金鑰、用訂閱登入；還是拿掉，行為哪天變了也不會改用金鑰。
+        config
+            .ai_env_remove
+            .extend(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].map(String::from));
+    }
     let reader = Reader::open(db).map_err(|e| e.to_string())?;
     Watcher::new(writer.handle(), reader, Systemd::default(), config)
         .map_err(|e| format!("每次執行的資料夾 {} 讀不到：{e}", runs.display()))

@@ -1,5 +1,6 @@
 //! 假 AI 的行格式：AI 的一行輸出是哪一種，以及送進 AI 輸入的那一行怎麼組與解。工人經 `launch::FakeAi` 用它，
-//! 假 AI 自己印的時候也用這一份。別種 AI 的格式寫在它自己的 `Launcher` 實作（`launch.rs`），工人本體不動。
+//! 假 AI 自己印的時候也用這一份。別種 AI 的格式寫在它自己的 `Launcher` 實作（Claude Code 的在 `claude.rs`），
+//! 工人本體不動；`Line` 是各種 AI 共用的判讀結果。
 //!
 //! 一行一個 JSON：`{"type":"keep_alive"}` 是維持連線，`{"type":"session","id":"<編號>"}` 是「對話開了」，
 //! `{"type":"result","outcome":{…跟 Outcome 一樣…}}` 是結果行，其他（不是 JSON、`type` 是別的、純文字）都算一般輸出。
