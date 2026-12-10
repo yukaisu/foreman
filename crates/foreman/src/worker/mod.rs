@@ -20,6 +20,7 @@
 //! - `fake_ai`：測試用的假 AI（`foreman fake-ai`），指令表寫在它的檔頭。
 //! - `name`：工人在系統裡的名字，只在這裡組。
 //! - `service`：叫系統（使用者層 systemd）起、收、強制砍工人，列出活著的。
+//! - `watch`：控制程式那一側：起工人、收結果與回報、工人不見了或卡住時確認停了再重派。
 
 pub mod fake_ai;
 pub mod line;
@@ -27,6 +28,7 @@ pub mod message;
 pub mod name;
 pub mod run;
 pub mod service;
+pub mod watch;
 
 /// 工人正常結束：結果寫好了（含「沒做完」），或結果本來就在。
 pub const EXIT_OK: u8 = 0;

@@ -48,6 +48,9 @@ pub struct Order {
     /// 多久寫一次回報。
     pub beat_every_ms: u64,
     pub ai: Launch,
+    /// 這次執行在資料檔裡開始的時間。工人不看；控制程式拿它認出「資料夾是這次執行的，不是重建資料檔前留下的同名資料夾」。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_at: Option<Millis>,
 }
 
 /// AI 要怎麼啟動。之後叫真的 Claude Code 那條線會在這裡加環境變數的設定。

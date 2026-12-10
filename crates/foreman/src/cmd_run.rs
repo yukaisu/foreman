@@ -11,20 +11,22 @@
 //! 刻意不處理：
 //! - 被第二次訊號或強制砍收掉時不印總結（跟被砍一樣）。
 //! - 寫入的那一支停了（`Closed`）不重開，印一句、結束碼 2：之後交給常駐服務的管理員重起。
-//! - AI 格子：還沒有接工人的那一塊，用 `NoHand`，走到 AI 格子的工作停在那一格。主迴圈 `patrol`
-//!   對 `Hand` 泛型，接上時換掉 `main` 裡那個參數。
+//! - AI 格子交給工人（`worker::watch::Watcher`，經過使用者層 systemd 起），AI 是假 AI（`foreman fake-ai`）；
+//!   叫真的 Claude Code 是之後的事。每次執行的資料夾放在資料檔旁邊的 `<資料檔名>-runs/`（`runs_dir`）。
 
 use crate::cmd_job::{self, Ctx};
 use crate::cmd_table::say;
 use crate::engine::outside::{AppendLog, Outside};
-use crate::engine::{Engine, Hand, NoHand, Report, Store};
+use crate::engine::{Engine, Hand, Report, Store};
 use crate::store::JobId;
 use crate::store::read::Reader;
 use crate::store::writer::Writer;
+use crate::worker::service::Systemd;
+use crate::worker::watch::{Config, Watcher};
 use signal_hook::consts::{SIGINT, SIGTERM};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -161,6 +163,14 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         Ok(r) => r,
         Err(e) => return cmd_job::report(&ctx, &e).max(2),
     };
+    let runs = runs_dir(&db);
+    let watcher = match watcher(&db, &runs, &writer) {
+        Ok(w) => w,
+        Err(why) => {
+            eprintln!("{why}");
+            return 2;
+        }
+    };
     // 訊號一定在印開場那兩行之前接好：接好之前送到的訊號會讓系統直接收掉程式。
     let stop = Arc::new(AtomicBool::new(false));
     if let Err(e) = listen(&stop) {
@@ -170,7 +180,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     let mut engine = Engine::new(
         writer.handle(),
         reader,
-        NoHand,
+        watcher,
         AppendLog::new(opts.ledger),
         opts.tables,
     );
@@ -179,11 +189,46 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         db.display(),
         spell_every(opts.every)
     ));
-    say("AI 格子還沒接上工人：走到 AI 格子的工作會停在那一格不動。");
+    say(&format!(
+        "AI 格子交給工人做（這一版是假 AI），每次執行的資料夾在 {}",
+        runs.display()
+    ));
     let code = patrol(&mut engine, Duration::from_millis(opts.every), &stop);
     drop(engine);
     drop(writer);
     code
+}
+
+/// 每次執行的資料夾放哪：資料檔旁邊的 `<資料檔名>-runs/`。一份資料檔一個，工人的名字從它的位置算，
+/// 兩份資料檔同時跑也不撞名。
+pub fn runs_dir(db: &Path) -> PathBuf {
+    let mut name = db.file_name().unwrap_or_default().to_os_string();
+    name.push("-runs");
+    db.with_file_name(name)
+}
+
+/// 看著工人的那一塊：工人與假 AI 都是這支程式自己（給絕對路徑，系統起的工人拿不到呼叫者的 PATH）。
+fn watcher(db: &Path, runs: &Path, writer: &Writer) -> Result<Watcher<Systemd>, String> {
+    std::fs::create_dir_all(runs)
+        .map_err(|e| format!("建不了每次執行的資料夾 {}：{e}", runs.display()))?;
+    let exe = std::env::current_exe().map_err(|e| format!("找不到這支程式自己在哪：{e}"))?;
+    let exe_text = exe
+        .to_str()
+        .ok_or_else(|| {
+            format!(
+                "這支程式的路徑不是 UTF-8，派工單寫不進去：{}",
+                exe.display()
+            )
+        })?
+        .to_string();
+    let config = Config::new(
+        runs.to_path_buf(),
+        vec![exe.into_os_string(), "worker".into()],
+        vec![exe_text, "fake-ai".to_string()],
+    );
+    let reader = Reader::open(db).map_err(|e| e.to_string())?;
+    Watcher::new(writer.handle(), reader, Systemd::default(), config)
+        .map_err(|e| format!("每次執行的資料夾 {} 讀不到：{e}", runs.display()))
 }
 
 /// 第一次收到：只把 `stop` 設成真；第二次（`stop` 已經是真）：馬上以 130／143 結束。
@@ -262,8 +307,13 @@ pub fn line(round: u64, r: &Report, seen: &mut Seen) -> Option<String> {
         (r.held.len(), "停下等你", "件"),
         (r.timed_out.len(), "做太久", "件"),
     ];
-    let did: Vec<String> = counts
+    let hand = r
+        .hand
         .iter()
+        .map(|(what, n, unit)| (*n as usize, *what, *unit));
+    let did: Vec<String> = counts
+        .into_iter()
+        .chain(hand)
         .filter(|(n, ..)| *n > 0)
         .map(|(n, what, unit)| format!("{what} {n} {unit}"))
         .collect();

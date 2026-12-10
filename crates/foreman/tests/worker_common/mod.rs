@@ -49,6 +49,7 @@ pub fn order(prompt: &str, argv: Vec<String>) -> Order {
         conversation: None,
         beat_every_ms: BEAT_MS,
         ai: Launch { argv },
+        opened_at: None,
     }
 }
 
