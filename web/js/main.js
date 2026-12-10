@@ -73,8 +73,8 @@ try {
     renderTable(view, TIME_ZONE);
     // 規劃中一打開就是挑選欄；關掉後按左欄〔週規劃〕打回來。
     setupPicker(view, TIME_ZONE);
-    setPlanEntry(openPicker);
-    openPicker();
+    setPlanEntry(() => openPicker());
+    openPicker({ auto: true });
   }
 } catch (e) {
   renderBroken(String(e?.message ?? e));

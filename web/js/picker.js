@@ -116,9 +116,11 @@ function spec() {
 }
 
 // 打開挑選欄（規劃中頁面一打開、按左欄〔週規劃〕時）。
-export function openPicker() {
+// 頁面一打開就自動開的那次（auto）不搶焦點：面板會把焦點移到標題，那是給按了按鈕的鍵盤使用者的。
+export function openPicker({ auto = false } = {}) {
   if (!view || view.snapshot?.mode !== 'planning') return;
   openPanel(spec());
+  if (auto && document.activeElement?.id === 'panel-title') document.activeElement.blur();
 }
 
 // 給工作面板的〔回到挑選〕：規劃中回按鈕的字與動作，其他模式回 null。
