@@ -9,7 +9,7 @@
 //! 刪服務檔與補充設定、reload、清失敗狀態，並強制砍掉自己開頭底下的工人。
 //! 要能用 `systemctl --user`：本機登入就有；GitHub 上由 CI 的「打開使用者層 systemd」那步打開。
 //!
-//! 保護不到：隨機砍很多次（之後那條線）；開機自己起（要真的重開機，只驗 `enable` 之後系統記成開機會起）；
+//! 保護不到：隨機砍很多次（tests/run_kill.rs、tests/run_and_worker_kill.rs、tests/swap_kill.rs）；開機自己起（要真的重開機，只驗 `enable` 之後系統記成開機會起）；
 //! 撞到 60 秒 5 次的上限（只驗服務檔寫了，`service_unit.rs`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

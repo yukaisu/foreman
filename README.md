@@ -520,6 +520,33 @@ FOREMAN_BOTH_KILL_SEED="$SEED" cargo test --locked -p foreman --test run_and_wor
 
 第一行應該印同一個種子。按 Ctrl-C 中斷過的話，照下面 `worker_kill` 那段最後的做法，用開場印的工人名字開頭收掉留下的工人。
 
+換新版加上亂砍的測試是 `crates/foreman/tests/swap_kill.rs`（要有使用者層 systemd）。每件工作 5 格，有一般的、等別件做完才開始的、會開子工作的、表裡有關卡的、沒按開始的、中途被暫停的；真的砍控制程式與工人，中間換 3 次新版（照〈換新版之前先試跑〉那四步的做法：試跑過了 → 舊的客氣地停 → 換檔 → 起新的，其中 1 次帶資料檔改版），另有 1 個試跑沒過的新版不換上去。查每件工作做完、照表停在關卡、照安排沒動，或是被砍造成的停下（不超過 1%）；同一件對外的事最多做一次、沒有同時兩個 AI 或兩個工人、工人沒被砍過的 AI 格子不重做、每次換新版都接回還在跑的工人。分兩種：
+
+- 縮小版（100 件、砍 20 次，本機約 45 秒）：`cargo test` 整套都會跑到，GitHub 上每張 PR 也跑。
+- 千件版（1,000 件、砍 112 次，本機約 4 分半）：GitHub 上不跑（要幾分鐘，那邊的機器跑不跑得動沒量過）。要換掉巡查、工人、資料檔的寫法，或一個大階段做完時，在本機手動跑一次。
+
+兩種都要先編測試用的新版，再跑（在 repo 根目錄）：
+
+```
+cargo build --locked -p foreman --example foreman-next
+cargo test --locked -p foreman --test swap_kill -- --nocapture
+```
+
+應該看到第一行 `換新版加上亂砍・縮小版（亂數種子 <數字>；…）`、一張結果表（「同一件對外的事做兩次 0」「同時兩個 AI 0」「同時兩個工人 0」「沒被砍卻重做的格子 0」、換新版 3 次都接回），最後 `test result: ok. 1 passed; 0 failed; 1 ignored`。千件版把第二行換成：
+
+```
+cargo test --locked -p foreman --test swap_kill -- --ignored --nocapture thousand
+```
+
+結果表一樣，第一行是 `千件版`，「被砍造成的停下」是 3（故意對 3 件的同一格連砍 4 次）。不過時用第一行的種子重放：
+
+```
+SEED=1796880967   # 換成你那次第一行印的種子
+FOREMAN_SWAP_KILL_SEED="$SEED" cargo test --locked -p foreman --test swap_kill -- --nocapture
+```
+
+按 Ctrl-C 中斷過的話，照下面 `worker_kill` 那段最後的做法，用開場印的工人名字開頭收掉留下的工人。
+
 每次執行的資料夾放在資料檔旁邊的 `<資料檔名>-runs/`，AI 的資料夾放在 `<資料檔名>-work/`。重建資料檔（刪掉再開）時舊的資料夾會留著，同名的資料夾不是這次執行寫的，起工人前會被搬到旁邊（`j1-r1.old-<時間>`），裡面舊的結果不算數。AI 的資料夾與對話編號紀錄檔也一樣：`<資料檔名>-work/` 裡每件工作旁邊有一個歸屬記號 `j<工作>.owner`，記這件工作在資料檔裡建立的時間；對不上（新的工作 1 不是舊的工作 1）時，舊的 `j1/`（不是空的才搬，空的直接用）搬成 `j1.old-<時間>`、舊的 `j1-talks.json` 搬成 `j1-talks.json.old-<時間>`，新的工作不會接回舊工作的對話、也看不到它的檔。工人在系統裡的名字從這個資料夾的位置算，要搬它或改名，先停掉 `foreman run`（裝成服務的話 `systemctl --user stop foreman`）、用下面「系統裡的工人」那段收掉所有 `foreman-` 開頭的工人。
 
 多久回報一次、多久沒回報算卡住、請收之後多久強制砍、隔多久算控制程式自己停過，四個數字都在 `watch.rs` 的 `Config::new`，每個數字旁邊寫了為什麼是這個值。
@@ -819,7 +846,13 @@ cargo test --locked -p foreman --test engine_children -- --nocapture
 bash scripts/control-lines.sh
 ```
 
-印出一行 `控制程式行數：` 加數字，算的是兩個 crate 的 `src/`，不含測試。
+印出兩行：`控制程式行數：` 加數字（各 crate 的 `src/`，不含測試、不含網頁後端）與 `網頁後端行數：` 加數字（哪幾個位置算網頁後端見腳本開頭的註解，還沒有時是 `0（還沒有網頁後端）`）。加 `--detail` 再列控制程式每一塊各幾行：
+
+```
+bash scripts/control-lines.sh --detail
+```
+
+應該看到上面兩行，接著每一塊一行（像 `  crates/foreman/src/worker/：4062`，由大到小），最後一行 `各塊合計：` 加的數字跟第一行一樣。
 
 ## 新首頁
 

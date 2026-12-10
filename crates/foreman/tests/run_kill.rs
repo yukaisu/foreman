@@ -10,7 +10,7 @@
 //! 拿掉 `program.rs` 的「先查」那一行，這支會紅（砍在「外面做了、資料檔還沒記」那一刻的會做第二次）。
 //! 亂數種子印在第一行，`FOREMAN_KILL_SEED=<種子>` 重放同一組等待時間（砍到哪一行還是會不同）。
 //!
-//! 保護不到：AI 格子與工人（接上工人那條線、千件版驗收）；換新版；斷電時磁碟快取沒寫進去
+//! 保護不到：AI 格子與工人（tests/run_and_worker_kill.rs、tests/swap_kill.rs）；換新版（tests/swap_kill.rs）；斷電時磁碟快取沒寫進去
 //! （`sync_data` 之後的事，靠 SQLite 與作業系統）；流水帳寫到一半（幾乎砍不到，`ledger_tail.rs` 用造好的檔測）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
