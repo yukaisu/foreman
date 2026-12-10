@@ -404,7 +404,7 @@ cargo test --locked -p foreman --test engine_crash -- --nocapture
 
 ### 在前景跑
 
-`foreman run` 在終端機開著跑巡查：每秒巡一輪，有做事才印一行，按 Ctrl-C 停。它每一輪都會問使用者層 systemd 有哪些工人活著，所以要在登入的桌面或 SSH 裡跑（`systemctl --user list-units` 要能回東西）；問不到時每一輪的第一次會印 `錯：問不到系統：…`，AI 格子不會派出去。下面用三格程式格子的示範表走一遍，資料檔與流水帳都放 `/tmp`，不碰你平常用的那一份。在 repo 根目錄：
+`foreman run` 在終端機開著跑巡查：每秒巡一輪，有做事才印一行，按 Ctrl-C 停。它每一輪都會問使用者層 systemd 有哪些工人活著，所以要在登入的桌面或 SSH 裡跑（`systemctl --user list-units` 要能回東西）；問不到時印一次 `錯：問不到系統：…`（同一句不重複印），AI 格子不會派出去，問得到之後照常派。下面用三格程式格子的示範表走一遍，資料檔與流水帳都放 `/tmp`，不碰你平常用的那一份。在 repo 根目錄：
 
 ```
 DB=/tmp/foreman-run-demo.db
