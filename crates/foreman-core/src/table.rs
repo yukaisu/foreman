@@ -155,7 +155,8 @@ impl Value {
 /// 代號的列舉與 `ALL` 由同一份清單產生，代號只寫一次。代號定了不改名：測試與之後的畫面靠它認問題。
 macro_rules! problem_codes {
     ($($(#[$doc:meta])* $name:ident,)+) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        // JSON 寫法就是代號本身（跟 `as_str` 一樣），是指令通道格式的一部分。
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
         pub enum ProblemCode { $($(#[$doc])* $name,)+ }
         impl ProblemCode {
             pub const ALL: &[ProblemCode] = &[$(ProblemCode::$name,)+];
@@ -225,7 +226,9 @@ problem_codes! {
     UnknownAction,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// JSON 長相是指令通道格式的一部分（`foreman` 的 `inbox/wire.rs`），改了那邊的格式號要加一。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Problem {
     pub code: ProblemCode,
     /// 哪一格：（從 1 算的序號, id）；整份表的問題是 `None`。id 讀不出來時是空字串。

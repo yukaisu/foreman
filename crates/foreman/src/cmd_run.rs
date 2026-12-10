@@ -1,7 +1,8 @@
 //! `foreman run`：在前景每隔一段時間巡一輪（預設每秒），有做事才印一行；停下時印一行總結。
 //!
 //! - 參數與檔案一次查完、全部錯一起印（結束碼 2）；資料檔另一支程式在寫，結束碼 3。
-//! - 巡查跑著時握著資料檔的寫入權不放（資料檔同時只有一支程式能寫），`job` 的寫入指令會回結束碼 3。
+//! - 巡查跑著時握著資料檔的寫入權不放（資料檔同時只有一支程式能寫）；`job` 的寫入指令從資料檔旁邊的
+//!   指令通道（`inbox`）把要求交進來，跟巡查排同一隊寫，每個要求印一行。通道開不了（路徑太長）結束碼 2。
 //! - 第一次收到 Ctrl-C（SIGINT）或 SIGTERM：做完這一輪才停，結束碼 0。第二次：馬上停（130／143），
 //!   給「這一輪卡住了」時用；跟被強制砍一樣，資料檔與流水帳都不會壞（`tests/run_kill.rs` 真的砍過）。
 //! - 印的規則：這一輪有做事、出了上一輪沒有的錯、多了上一輪沒有的讀不回來的工作，才印；
@@ -20,6 +21,7 @@ use crate::cmd_job::{self, Ctx};
 use crate::cmd_table::say;
 use crate::engine::outside::{AppendLog, Outside};
 use crate::engine::{Engine, Hand, Report, Store};
+use crate::inbox::serve::Inbox;
 use crate::store::JobId;
 use crate::store::read::Reader;
 use crate::store::writer::Writer;
@@ -179,6 +181,13 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         eprintln!("接不了 Ctrl-C 與 SIGTERM：{e}");
         return 2;
     }
+    let inbox = match Inbox::open(&db, &writer) {
+        Ok(i) => i,
+        Err(why) => {
+            eprintln!("{why}");
+            return 2;
+        }
+    };
     let mut engine = Engine::new(
         writer.handle(),
         reader,
@@ -195,7 +204,13 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         "AI 格子交給工人做（這一版是假 AI），每次執行的資料夾在 {}",
         runs.display()
     ));
+    say(&format!(
+        "指令通道：{}（控制程式開著時，job 的寫入指令從這裡送進來）",
+        inbox.path().display()
+    ));
     let code = patrol(&mut engine, Duration::from_millis(opts.every), &stop);
+    // 先刪通道再放鎖：反過來的話，新起的控制程式開好的通道會被這裡刪掉。`inbox` 借著 `writer`，寫反編譯不過。
+    drop(inbox);
     drop(engine);
     drop(writer);
     code

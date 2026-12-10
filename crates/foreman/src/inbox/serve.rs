@@ -1,0 +1,236 @@
+//! 控制程式那一側：在資料檔旁邊開通道（`<資料檔>.sock`），收指令送來的要求，排進寫入的執行緒，回一行結果。
+//!
+//! - 開：拿著寫入權才走到這裡，留著的舊連接口（含開到一半留下的 `.sock.new`）一定是死掉的控制程式的，
+//!   兩個都先刪；綁在 `.sock.new`、權限設成只給本人（0600）、再改名成正式名，權限設好才出現。
+//! - 收：一條執行緒（`foreman-inbox`）不擋住地等連線、每 100 毫秒看一次要不要停；每個連線另起一條執行緒，
+//!   讀寫各等最多 5 秒。寫照舊排進寫入的執行緒，一件一件寫，跟巡查同一隊。
+//! - 每處理完一個要求印一行（`指令：核准 工作 1 → 照做了（第 4 版）`）：拿到結束碼 4 的人回來查得到那次寫了沒。
+//!   連上卻一個字都沒送就斷的連線不回、不印（指令那一側不會這樣做）。
+//! - 停：設停止旗標、等收件的執行緒結束、刪連接口。`Inbox` 借著 `Writer`，一定比它先丟：
+//!   反過來的話，鎖放掉後新起的控制程式開好的通道會被這裡刪掉。
+//!
+//! 保護不到：通道只有本人這個帳號連得進去，但用這個帳號跑的任何程式（包括 AI）都送得進核准，
+//! 跟控制程式沒開時直接下 `job approve` 一樣。誰能核准的區分是之後「退不回的動作要你點頭」那一關的事。
+//!
+//! 刻意不處理：連線數不設上限（只有本人連得進來）；壞的要求回「不收」、印一行，控制程式照常跑。
+
+use super::wire::{self, Ask, LIMIT, Reply};
+use crate::cmd_table::say;
+use crate::store::writer::{Handle, Writer, beside};
+use crate::store::{Act, Actor, Applied, By, EditAct, JobId, MoveAct, StoreError};
+use foreman_core::decide::Event;
+use std::fs::{self, Permissions};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::marker::PhantomData;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+/// 連接口路徑最長幾個位元組（系統的上限 108 含結尾的 0）。
+pub const MAX_PATH: usize = 107;
+
+/// 多久看一次要不要停。
+const NAP: Duration = Duration::from_millis(100);
+
+/// 每個連線讀一行、寫一行各等多久。
+const IO_WAIT: Duration = Duration::from_secs(5);
+
+/// 通道的路徑：資料檔真正的位置後面加 `.sock`（跟鎖檔同一套找法）。
+pub fn sock_path(db: &Path) -> PathBuf {
+    beside(db, ".sock")
+}
+
+/// 開著的通道。丟掉時停下收件、刪連接口。
+pub struct Inbox<'w> {
+    path: PathBuf,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+    _writer: PhantomData<&'w Writer>,
+}
+
+impl<'w> Inbox<'w> {
+    /// 開通道。失敗回給人看的一句話（控制程式照它結束、結束碼 2）。
+    pub fn open(db: &Path, writer: &'w Writer) -> Result<Inbox<'w>, String> {
+        let path = sock_path(db);
+        let mut temp = path.clone().into_os_string();
+        temp.push(".new");
+        let temp = PathBuf::from(temp);
+        let len = temp.as_os_str().len();
+        if len > MAX_PATH {
+            return Err(format!(
+                "指令通道的路徑太長（{len} 個位元組，系統上限 {MAX_PATH}）：{}；把資料檔換到短一點的路徑",
+                temp.display()
+            ));
+        }
+        for old in [&path, &temp] {
+            match fs::remove_file(old) {
+                Ok(()) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("刪不掉舊的指令通道 {}：{e}", old.display())),
+            }
+        }
+        let listener = UnixListener::bind(&temp)
+            .map_err(|e| format!("開不了指令通道 {}：{e}", temp.display()))?;
+        let ready = fs::set_permissions(&temp, Permissions::from_mode(0o600))
+            .and_then(|()| fs::rename(&temp, &path))
+            .and_then(|()| listener.set_nonblocking(true));
+        if let Err(e) = ready {
+            let _ = fs::remove_file(&temp);
+            let _ = fs::remove_file(&path);
+            return Err(format!("開不了指令通道 {}：{e}", path.display()));
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let (flag, handle) = (Arc::clone(&stop), writer.handle());
+        let thread = std::thread::Builder::new()
+            .name("foreman-inbox".to_string())
+            .spawn(move || accept(&listener, &handle, &flag))
+            .map_err(|e| {
+                let _ = fs::remove_file(&path);
+                format!("起不了收指令的執行緒：{e}")
+            })?;
+        Ok(Inbox {
+            path,
+            stop,
+            thread: Some(thread),
+            _writer: PhantomData,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for Inbox<'_> {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// 收件的執行緒：等連線，每個連線交給一條新的執行緒。
+fn accept(listener: &UnixListener, handle: &Handle, stop: &AtomicBool) {
+    while !stop.load(Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let h = handle.clone();
+                // 起不了執行緒時連線跟著關掉，指令那一側拿到結束碼 4（這時其實沒寫，但它分不出來）。
+                let _ = std::thread::Builder::new()
+                    .name("foreman-inbox-conn".to_string())
+                    .spawn(move || serve_one(stream, &h));
+            }
+            Err(_) => std::thread::sleep(NAP),
+        }
+    }
+}
+
+/// 一個連線：讀一行要求 → 寫 → 印一行 → 回一行。
+fn serve_one(stream: UnixStream, h: &Handle) {
+    let ready = stream
+        .set_nonblocking(false)
+        .and_then(|()| stream.set_read_timeout(Some(IO_WAIT)))
+        .and_then(|()| stream.set_write_timeout(Some(IO_WAIT)));
+    if ready.is_err() {
+        return;
+    }
+    let mut buf = Vec::new();
+    let limit = u64::try_from(LIMIT).unwrap_or(u64::MAX) + 1;
+    let read = BufReader::new((&stream).take(limit)).read_until(b'\n', &mut buf);
+    if read.is_err() {
+        say("指令：讀到一半逾時，沒照做");
+        return;
+    }
+    if buf.is_empty() {
+        return;
+    }
+    if buf.last() != Some(&b'\n') {
+        if buf.len() > LIMIT {
+            refuse(&stream, "要求超過 16 MiB".to_string());
+        } else {
+            say("指令：讀到一半就斷了，沒照做");
+        }
+        return;
+    }
+    buf.pop();
+    let req = match wire::read_request(&buf) {
+        Ok(req) => req,
+        Err(why) => return refuse(&stream, why),
+    };
+    let (name, job) = (req.ask.name(), req.ask.job());
+    let what = match job {
+        Some(job) => format!("{name} 工作 {job}"),
+        None => name.to_string(),
+    };
+    let (said, line) = match to_store(req.ask, h) {
+        Ok(Answer::Opened(id)) => (format!("開好了工作 {id}"), wire::line(&Reply::Ok(id))),
+        Ok(Answer::Applied(a)) => (
+            format!("照做了（第 {} 版）", a.version),
+            wire::line(&Reply::Ok(*a)),
+        ),
+        Err(e) => (format!("沒照做：{e}"), wire::line(&Reply::<()>::Err(e))),
+    };
+    say(&format!("指令：{what} → {said}"));
+    if let Some(line) = line {
+        let _ = (&stream).write_all(&line);
+    }
+}
+
+/// 不收：印一行、回原因。
+fn refuse(stream: &UnixStream, why: String) {
+    say(&format!("指令：一個要求 → 不收：{why}"));
+    if let Some(line) = wire::line(&Reply::<()>::Refused(why)) {
+        let _ = (&*stream).write_all(&line);
+    }
+}
+
+/// 寫完的結果：開工作回編號，其他回寫完後的樣子。
+enum Answer {
+    Opened(JobId),
+    Applied(Box<Applied>),
+}
+
+/// 通道的要求轉成寫入的唯一一處。身分一律寫成指令：通道的格式裡沒有「是誰」，由這裡填。
+fn to_store(ask: Ask, h: &Handle) -> Result<Answer, StoreError> {
+    let cli = |seen| Actor::Cli { seen };
+    let act = |job, event, seen| Act {
+        job,
+        event,
+        actor: cli(seen),
+    };
+    let applied = match ask {
+        Ask::OpenJob(new) => return h.open_job(new.by(By::Cli)).map(Answer::Opened),
+        Ask::Move { job, mv, seen } => h.move_job(MoveAct {
+            job,
+            mv,
+            actor: cli(seen),
+        }),
+        Ask::Approve { job, run, seen } => h.apply(act(job, Event::Approve { run }, seen)),
+        Ask::Reject {
+            job,
+            run,
+            note,
+            seen,
+        } => h.apply(act(job, Event::Reject { run, note }, seen)),
+        Ask::Retry { job, run, seen } => h.apply(act(job, Event::Retry { run }, seen)),
+        Ask::Give {
+            job,
+            run,
+            fact,
+            value,
+            seen,
+        } => h.apply(act(job, Event::GiveFact { run, fact, value }, seen)),
+        Ask::Edit { job, edit, seen } => h.edit_job(EditAct {
+            job,
+            edit,
+            actor: cli(seen),
+        }),
+    };
+    applied.map(|a| Answer::Applied(Box::new(a)))
+}

@@ -8,8 +8,10 @@
 //!   「讀出來給人看的那一列」或「這個指令上一筆自己寫完的結果」，`send`、`send_event` 裡不重讀——送出前再讀一次
 //!   永遠對得上，等於沒比。真正擋寫入的是 `store/apply.rs` 裡 UPDATE 的條件；這裡先比一次只是省得為
 //!   一個註定被擋的寫入搶鎖。
-//! - 工作不在本週時先替它移到本週再開始：兩筆寫入用同一個寫入的那一支，鎖一直拿著，別人插不進來；
+//! - 工作不在本週時先替它移到本週再開始：兩筆寫入。控制程式開著時兩筆各從通道送一次，中間巡查可能插進來
+//!   寫別件；這件沒按過開始，巡查不會動它，真被別人改了第二筆會回版本對不上。
 //!   第二筆失敗（讀不回表、資料檔出錯）時已經移到本週、還沒開始，照實印出來，不自動補做。
+//! - 寫入走 `inbox::door::Door`：拿得到寫入權自己寫，拿不到（控制程式開著）交給控制程式寫，挑字的程式同一份。
 //! - 什麼狀態收核准、退回、再試、補資料只由照表算下一步的那段（`foreman_core::decide`）與資料檔那層
 //!   （不在本週或沒按過開始時不准叫 AI）判斷，這裡不另寫一份；被拒時印讀出來那一列的狀態（拒的時候
 //!   什麼都沒寫，那就是現在的狀態）。再試、補資料收下但工作還不會動、或因為不在本週被拒時，只照讀到的
@@ -21,7 +23,7 @@
 use super::text::{self, Steps};
 use super::{Ctx, new, no_db, open_reader, report, show};
 use crate::cmd_table::say;
-use crate::store::writer::{Handle, Writer};
+use crate::inbox::door::Door;
 use crate::store::{
     Act, Actor, Applied, JobId, JobRow, Move, MoveAct, Read, Readable, Shelf, StoreError, Words,
 };
@@ -31,8 +33,8 @@ use foreman_core::start::Waited;
 use foreman_core::table::Body;
 
 /// 用指令送一次移動或開始。`seen` 由呼叫的一方給：讀給人看的那一列，或這個指令上一筆自己寫完的結果。
-pub fn send(handle: &Handle, job: JobId, seen: i64, mv: Move) -> Result<Applied, StoreError> {
-    handle.move_job(MoveAct {
+pub fn send(door: &Door, job: JobId, seen: i64, mv: Move) -> Result<Applied, StoreError> {
+    door.move_job(MoveAct {
         job,
         mv,
         actor: Actor::Cli { seen },
@@ -40,13 +42,8 @@ pub fn send(handle: &Handle, job: JobId, seen: i64, mv: Move) -> Result<Applied,
 }
 
 /// 用指令送一件事（核准、退回）。`seen` 的規矩跟 `send` 一樣。
-pub fn send_event(
-    handle: &Handle,
-    job: JobId,
-    seen: i64,
-    event: Event,
-) -> Result<Applied, StoreError> {
-    handle.apply(Act {
+pub fn send_event(door: &Door, job: JobId, seen: i64, event: Event) -> Result<Applied, StoreError> {
+    door.apply(Act {
         job,
         event,
         actor: Actor::Cli { seen },
@@ -99,20 +96,19 @@ pub fn start(ctx: &Ctx, job: JobId, seen: i64) -> u8 {
         let current = row.version;
         return report(ctx, &StoreError::Stale { job, current, seen });
     }
-    let writer = match Writer::open(&ctx.db, super::clock()) {
-        Ok(w) => w,
+    let door = match Door::open(&ctx.db, super::clock()) {
+        Ok(d) => d,
         Err(e) => return report(ctx, &e),
     };
-    let handle = writer.handle();
     let mut seen = seen;
     let moved = row.place != Place::ThisWeek;
     if moved {
-        match send(&handle, job, seen, Move::To(Shelf::ThisWeek)) {
+        match send(&door, job, seen, Move::To(Shelf::ThisWeek)) {
             Ok(applied) => seen = applied.version,
             Err(e) => return report(ctx, &e),
         }
     }
-    match send(&handle, job, seen, Move::Start) {
+    match send(&door, job, seen, Move::Start) {
         // 還要等：只記了按過開始，巡查等到了再開始（要等的有被取消的，下一輪停下等你）。
         Ok(applied) if applied.job.status == Status::Pending => {
             let how = if moved { "移到本週，" } else { "" };
@@ -186,11 +182,11 @@ fn gate(ctx: &Ctx, job: JobId, seen: i64, note: Option<&Words>) -> u8 {
             },
         ),
     };
-    let writer = match Writer::open(&ctx.db, super::clock()) {
-        Ok(w) => w,
+    let door = match Door::open(&ctx.db, super::clock()) {
+        Ok(d) => d,
         Err(e) => return report(ctx, &e),
     };
-    let applied = match send_event(&writer.handle(), job, seen, event) {
+    let applied = match send_event(&door, job, seen, event) {
         Ok(applied) => applied,
         Err(StoreError::Refused(
             Refusal::Finished | Refusal::NotNow | Refusal::StaleRun { .. },
@@ -278,11 +274,11 @@ pub fn retry(ctx: &Ctx, job: JobId, seen: i64) -> u8 {
     };
     let row = &read.row;
     let steps = Steps::new(read.table.as_ref());
-    let writer = match Writer::open(&ctx.db, super::clock()) {
-        Ok(w) => w,
+    let door = match Door::open(&ctx.db, super::clock()) {
+        Ok(d) => d,
         Err(e) => return report(ctx, &e),
     };
-    let applied = match send_event(&writer.handle(), job, seen, Event::Retry { run }) {
+    let applied = match send_event(&door, job, seen, Event::Retry { run }) {
         Ok(applied) => applied,
         // 沒做完的再試要馬上叫 AI 重做，不在本週（或沒按開始）時資料檔那層不准，回 `NotNow`。
         Err(StoreError::Refused(Refusal::NotNow))
@@ -357,8 +353,8 @@ pub fn give(ctx: &Ctx, job: JobId, seen: i64, fact: &str, raw: &str) -> u8 {
     let steps = Steps::new(read.table.as_ref());
     let value = new::typed_one(read.table.as_ref(), fact, raw);
     let shown = text::value(&value);
-    let writer = match Writer::open(&ctx.db, super::clock()) {
-        Ok(w) => w,
+    let door = match Door::open(&ctx.db, super::clock()) {
+        Ok(d) => d,
         Err(e) => return report(ctx, &e),
     };
     let event = Event::GiveFact {
@@ -366,7 +362,7 @@ pub fn give(ctx: &Ctx, job: JobId, seen: i64, fact: &str, raw: &str) -> u8 {
         fact: fact.to_string(),
         value,
     };
-    let applied = match send_event(&writer.handle(), job, seen, event) {
+    let applied = match send_event(&door, job, seen, event) {
         Ok(applied) => applied,
         // 不交給 `report`：它印的是資料檔錯誤的說法，會多一段「這件事現在不收：」。
         Err(StoreError::Refused(wrong @ Refusal::WrongFact { .. })) => {
@@ -423,12 +419,12 @@ pub fn drop(ctx: &Ctx, job: JobId, seen: i64, reason: &str) -> u8 {
     if seen != current {
         return report(ctx, &StoreError::Stale { job, current, seen });
     }
-    let writer = match Writer::open(&ctx.db, super::clock()) {
-        Ok(w) => w,
+    let door = match Door::open(&ctx.db, super::clock()) {
+        Ok(d) => d,
         Err(e) => return report(ctx, &e),
     };
     let text = reason.as_str().to_string();
-    match send(&writer.handle(), job, seen, Move::Drop { reason }) {
+    match send(&door, job, seen, Move::Drop { reason }) {
         Ok(applied) => {
             say(&format!(
                 "放棄了工作 {job}（第 {} 版）：{text}",

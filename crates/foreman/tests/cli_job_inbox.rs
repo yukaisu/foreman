@@ -1,0 +1,749 @@
+//! 控制程式（`foreman run`）開著時，`job` 的寫入指令從資料檔旁邊的通道交給它寫：印的字、結束碼、歷史「誰做的」
+//! 跟控制程式沒開時一樣；各種出錯的情況回對的結束碼。
+//!
+//! 邊界：真的起編好的執行檔（`foreman run --every 100` 與 `foreman job …`），表寫在這支測試自己的暫存資料夾，
+//! `HOME`、`XDG_DATA_HOME` 指到那裡。要假的對方時，測試自己拿寫入權、自己在通道位置開連接口（假通道），
+//! 或直接對真的控制程式的通道送一行。
+//! 有 AI 格子的劇本（比對、邊跑邊放棄）會真的經過使用者層 systemd 起工人與假 AI，結束時（失敗也一樣）
+//! 把自己開頭底下的單位全部強制砍掉。要能用 `systemctl --user`（GitHub 上由 CI 那步打開）。
+//! 把控制程式填「指令」那一步（`serve::to_store`）換成「程式」，比對那一條要紅（歷史「誰做的」對不上）。
+//!
+//! 保護不到：送出後真的等滿 10 秒沒回（測試用「收了就斷」走同一條路，不等 10 秒）；控制程式在寫入當下被砍
+//! （結束碼 4 的句子由假通道驗）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod store_common;
+
+use foreman::cmd_run::runs_dir;
+use foreman::inbox::serve::sock_path;
+use foreman::inbox::wire::{self, Ask, RESTART, Reply, Request};
+use foreman::store::read::Reader;
+use foreman::store::schema::{MIGRATIONS, migrate};
+use foreman::store::writer::{Handle, Writer, lock_path};
+use foreman::store::{Actor, Applied, Edit, HistoryRow, JobId, Move, Readable, Shelf, Words};
+use foreman::worker::name::Names;
+use foreman::worker::service::{Services, Systemd};
+use foreman_core::decide::{Event, Status};
+use std::io::{BufRead, BufReader, Read as _, Write as _};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use store_common::{clock, readable, send, temp_dir};
+
+/// 起子行程與「測試自己開寫入那一支、用完放掉」不能同時發生（原因見 `cli_job.rs` 同名的那個）。
+static FORK: Mutex<()> = Mutex::new(());
+
+#[derive(Debug, PartialEq, Eq)]
+struct Out {
+    code: Option<i32>,
+    out: String,
+    err: String,
+}
+
+fn spawn(mut cmd: Command) -> Child {
+    let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
+    cmd.spawn().unwrap()
+}
+
+/// 拿著 `FORK` 放掉寫入權：放掉的當下不能有剛分出來的子行程帶著鎖。
+fn release(w: Writer) {
+    let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
+    drop(w);
+}
+
+const GATES: &str = r#"title = "三個關卡"
+name = "gates"
+format = 1
+
+[facts.extra]
+type = "bool"
+given = true
+
+[[step]]
+id = "look"
+kind = "gate"
+title = "先看一下"
+
+[[step]]
+id = "extra-check"
+kind = "gate"
+title = "多看一次"
+when = [{ fact = "extra", op = "eq", value = true }]
+
+[[step]]
+id = "final"
+kind = "gate"
+title = "最後確認"
+reject_to = "look"
+"#;
+
+const ONE_AI: &str = r#"title = "一格 AI"
+name = "one-ai"
+format = 1
+
+[[step]]
+id = "write"
+kind = "ai"
+prompt = "p/a.md"
+"#;
+
+/// AI 做很久：邊跑邊放棄用。
+const SLOW_AI: &str = r#"title = "做很久的 AI"
+name = "slow-ai"
+format = 1
+
+[[step]]
+id = "write"
+kind = "ai"
+prompt = "p/slow.md"
+"#;
+
+/// 缺資料：`flag = false` 時算 size 的程式格子被跳過，下一格要看 size → 停下等你補。
+const NEEDS: &str = r#"title = "缺資料"
+name = "needs"
+format = 1
+
+[facts.flag]
+type = "bool"
+given = true
+
+[facts.size]
+type = "int"
+set_by = "calc"
+
+[[step]]
+id = "calc"
+kind = "program"
+action = "fake-facts"
+sets = ["size"]
+when = [{ fact = "flag", op = "eq", value = true }]
+
+[[step]]
+id = "write"
+kind = "ai"
+prompt = "p/a.md"
+when = [{ fact = "size", op = "gt", value = 0 }]
+"#;
+
+/// 三格程式：巡查自己做完，不經過 systemd。
+const PROG: &str = r#"title = "三格程式"
+name = "prog"
+format = 1
+
+[[step]]
+id = "a"
+kind = "program"
+action = "fake-external"
+
+[[step]]
+id = "b"
+kind = "program"
+action = "fake-external"
+"#;
+
+/// 一支測試的場地：暫存資料夾當 HOME，表在 `t/`，資料檔一律用 `--db` 指到 `db`。
+/// 結束時把這個資料檔的工人（名字從它的執行資料夾算）全部強制砍掉。
+struct Site {
+    dir: PathBuf,
+    db: PathBuf,
+}
+
+/// 名字取短：連接口的路徑有上限（107 個位元組）。
+fn site(name: &str) -> Site {
+    let dir = temp_dir(&format!("ci-{name}"));
+    std::fs::create_dir_all(dir.join("t/p")).unwrap();
+    std::fs::write(dir.join("t/p/a.md"), "做一件事\n").unwrap();
+    std::fs::write(dir.join("t/p/slow.md"), "fake: work 60000\n").unwrap();
+    for (name, text) in [
+        ("gates", GATES),
+        ("one-ai", ONE_AI),
+        ("slow-ai", SLOW_AI),
+        ("needs", NEEDS),
+        ("prog", PROG),
+    ] {
+        std::fs::write(dir.join(format!("t/{name}.toml")), text).unwrap();
+    }
+    let db = dir.join("f.db");
+    Site { dir, db }
+}
+
+impl Site {
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_foreman"));
+        cmd.args(args)
+            .arg("--db")
+            .arg(&self.db)
+            .env("HOME", &self.dir)
+            .env("XDG_DATA_HOME", &self.dir)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd
+    }
+
+    fn run(&self, args: &[&str]) -> Out {
+        let o = spawn(self.command(args)).wait_with_output().unwrap();
+        Out {
+            code: o.status.code(),
+            out: String::from_utf8(o.stdout).unwrap(),
+            err: String::from_utf8(o.stderr).unwrap(),
+        }
+    }
+
+    /// 印出來的字裡，這個場地的資料夾換成 `<場地>`：兩個場地才比得起來。
+    fn run_plain(&self, args: &[&str]) -> Out {
+        let o = self.run(args);
+        let here = self.dir.to_str().unwrap();
+        Out {
+            code: o.code,
+            out: o.out.replace(here, "<場地>"),
+            err: o.err.replace(here, "<場地>"),
+        }
+    }
+
+    fn table(&self, name: &str) -> String {
+        self.dir
+            .join(format!("t/{name}.toml"))
+            .to_str()
+            .unwrap()
+            .to_string()
+    }
+
+    /// 用指令開一件工作，要結束碼 0。
+    fn new_job(&self, table: &str, extra: &[&str]) -> Out {
+        let t = self.table(table);
+        let mut args = vec!["job", "new", &t, "--project", "foreman", "--title", "試"];
+        args.extend(extra);
+        let o = self.run(&args);
+        assert_eq!(o.code, Some(0), "{o:?}");
+        o
+    }
+
+    fn read(&self, job: JobId) -> Readable {
+        readable(Reader::open(&self.db).unwrap().job(job).unwrap().unwrap())
+    }
+
+    fn history(&self, job: JobId) -> Vec<HistoryRow> {
+        Reader::open(&self.db).unwrap().history(job).unwrap()
+    }
+
+    fn with_writer<T>(&self, f: impl FnOnce(&Handle) -> T) -> T {
+        let w = {
+            let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
+            Writer::open(&self.db, clock()).unwrap()
+        };
+        let got = f(&w.handle());
+        release(w);
+        got
+    }
+
+    /// 起控制程式，等到它印出通道那一行。
+    fn daemon(&self) -> Daemon {
+        let out = self.dir.join("run.out");
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_foreman"));
+        cmd.args(["run", "--every", "100", "--ledger"])
+            .arg(self.dir.join("ledger"))
+            .arg("--tables")
+            .arg(self.dir.join("t"))
+            .arg("--db")
+            .arg(&self.db)
+            .env("HOME", &self.dir)
+            .env("XDG_DATA_HOME", &self.dir)
+            .stdout(Stdio::from(std::fs::File::create(&out).unwrap()))
+            .stderr(Stdio::from(
+                std::fs::File::create(self.dir.join("run.err")).unwrap(),
+            ));
+        let d = Daemon {
+            child: spawn(cmd),
+            out,
+        };
+        wait_until(
+            Duration::from_secs(10),
+            "控制程式印出通道那一行",
+            || d.text().contains("指令通道："),
+        );
+        d
+    }
+
+    fn sock(&self) -> PathBuf {
+        sock_path(&self.db)
+    }
+}
+
+impl Drop for Site {
+    fn drop(&mut self) {
+        let sys = Systemd::default();
+        if let Ok(names) = Names::new(&runs_dir(&self.db))
+            && let Ok(units) = sys.alive(&names.all_prefix())
+        {
+            for unit in units {
+                let _ = sys.kill(&unit);
+            }
+        }
+    }
+}
+
+/// 起好的控制程式；測試中途失敗也一定收掉。
+struct Daemon {
+    child: Child,
+    out: PathBuf,
+}
+
+impl Daemon {
+    fn text(&self) -> String {
+        std::fs::read_to_string(&self.out).unwrap_or_default()
+    }
+
+    /// 「指令：」開頭的行。
+    fn said(&self) -> Vec<String> {
+        self.text()
+            .lines()
+            .filter(|l| l.starts_with("指令："))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// 客氣地請它停，等它結束，回結束碼。
+    fn stop(mut self) -> Option<i32> {
+        let ok = Command::new("kill")
+            .args(["-TERM", &self.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let until = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < until {
+            if let Some(s) = self.child.try_wait().unwrap() {
+                return s.code();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("控制程式收到 SIGTERM 10 秒還沒停");
+    }
+
+    /// 強制砍掉（SIGKILL）。
+    fn kill(mut self) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn wait_until(limit: Duration, what: &str, mut check: impl FnMut() -> bool) {
+    let until = Instant::now() + limit;
+    while Instant::now() < until {
+        if check() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("等不到：{what}");
+}
+
+/// 直接對通道送一行、讀回一行（沒有回覆是空字串）。
+fn send_line(sock: &Path, line: &[u8]) -> String {
+    let mut s = UnixStream::connect(sock).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    s.write_all(line).unwrap();
+    let mut back = String::new();
+    BufReader::new(&s).read_line(&mut back).unwrap();
+    back
+}
+
+fn send_ask(sock: &Path, ask: Ask) -> String {
+    send_line(sock, &wire::line(&Request::new(ask)).unwrap())
+}
+
+/// 同一串指令，控制程式開著與沒開各跑一次：每一行印的字與結束碼一樣，歷史一樣（「誰做的」都是指令）。
+#[test]
+fn the_same_commands_print_the_same_with_the_control_program_running() {
+    let plain = site("same-a");
+    let inbox = site("same-b");
+    let mut printed = Vec::new();
+    for s in [&plain, &inbox] {
+        // 起控制程式之前先造好：工作 1 停在缺資料，工作 2 停在不過。
+        let mut outs = vec![
+            s.new_job("needs", &["--given", "flag=false", "--now"]),
+            s.new_job("one-ai", &["--now"]),
+        ];
+        s.with_writer(|h| {
+            let failed = Event::Failed {
+                run: 1,
+                reason: "少了測試".to_string(),
+            };
+            send(h, 2, failed, Actor::Program).unwrap();
+        });
+        let daemon = std::ptr::eq(s, &inbox).then(|| s.daemon());
+        let gates = s.table("gates");
+        let steps: Vec<Vec<&str>> = vec![
+            vec!["job", "give", "1", "--seen", "1", "size=5"],
+            vec!["job", "retry", "2", "--seen", "2"],
+            vec![
+                "job",
+                "new",
+                &gates,
+                "--project",
+                "p",
+                "--title",
+                "關卡",
+                "--given",
+                "extra=false",
+            ],
+            vec!["job", "start", "3", "--seen", "1"],
+            vec!["job", "approve", "3", "--seen", "3"],
+            vec!["job", "reject", "3", "--seen", "4", "--note", "再看"],
+            // 帶舊版本號：指令自己先比，被擋。
+            vec!["job", "approve", "3", "--seen", "1"],
+            vec![
+                "job",
+                "new",
+                &gates,
+                "--project",
+                "p",
+                "--title",
+                "馬上",
+                "--given",
+                "extra=true",
+                "--now",
+            ],
+            vec!["job", "drop", "4", "--seen", "1", "--reason", "不要了"],
+            // 不在關卡上（已經放棄）就核准：送出去、被照表擋下。
+            vec!["job", "approve", "4", "--seen", "2"],
+        ];
+        for step in &steps {
+            outs.push(s.run_plain(step));
+        }
+        if let Some(d) = daemon {
+            // 開始那件不在本週，一個指令送兩個要求；舊版本號那個沒送。
+            wait_until(
+                Duration::from_secs(5),
+                "控制程式印完每個要求",
+                || d.said().len() == 10,
+            );
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(d.said().len(), 10, "{:#?}", d.said());
+            assert!(
+                d.said()
+                    .iter()
+                    .any(|l| l.starts_with("指令：核准 工作 3 → 照做了")),
+                "{:#?}",
+                d.said()
+            );
+            assert_eq!(d.stop(), Some(0));
+        }
+        printed.push(outs);
+    }
+    assert_eq!(printed[0], printed[1]);
+    let codes: Vec<Option<i32>> = printed[1].iter().map(|o| o.code).collect();
+    assert_eq!(
+        codes,
+        [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1].map(Some),
+        "{:#?}",
+        printed[1]
+    );
+    // 歷史：控制程式那邊之後可能還有巡查自己寫的（AI 做完），只比到指令寫完為止。
+    for job in 1..=4 {
+        let a = plain.history(job);
+        let b = inbox.history(job);
+        let strip = |rows: &[HistoryRow]| -> Vec<(i64, String, String)> {
+            rows.iter()
+                .map(|r| (r.version, r.actor.clone(), format!("{:?}", r.note)))
+                .collect()
+        };
+        assert!(b.len() >= a.len(), "工作 {job}：{b:#?}");
+        assert_eq!(strip(&a), strip(&b[..a.len()]), "工作 {job} 的歷史對不上");
+        assert_eq!(
+            b[a.len() - 1].actor,
+            "cli",
+            "工作 {job}：最後一個指令寫的要記成指令"
+        );
+    }
+}
+
+/// 有 AI 在做的工作被 `job drop`：工作放棄、那次執行收尾成取消、工人單位被收掉、之後沒有多出新的執行。
+#[test]
+fn dropping_a_job_while_its_ai_runs_stops_the_worker() {
+    let s = site("drop");
+    s.new_job("gates", &["--given", "extra=false"]);
+    let d = s.daemon();
+    s.new_job("slow-ai", &["--now"]);
+    let runs = |s: &Site| Reader::open(&s.db).unwrap().runs(2).unwrap();
+    wait_until(Duration::from_secs(15), "工人借出", || {
+        runs(&s).first().is_some_and(|r| r.present == Some(true))
+    });
+    let unit = runs(&s)[0].worker.clone().unwrap();
+    let seen = s.read(2).row.version.to_string();
+    let o = s.run(&["job", "drop", "2", "--seen", &seen, "--reason", "不要了"]);
+    assert_eq!(o.code, Some(0), "{o:?}");
+    assert_eq!(s.read(2).row.job.status, Status::Cancelled);
+    let sys = Systemd::default();
+    let prefix = Names::new(&runs_dir(&s.db)).unwrap().all_prefix();
+    wait_until(
+        Duration::from_secs(30),
+        "那次執行收尾成取消、工人收掉",
+        || {
+            let ended = runs(&s)[0].result.as_deref() == Some("cancelled");
+            ended && !sys.alive(&prefix).unwrap().contains(&unit)
+        },
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(runs(&s).len(), 1, "放棄之後不能再派：{:#?}", runs(&s));
+    assert_eq!(d.stop(), Some(0));
+}
+
+/// 同時 20 支 `job new --now` 送進去：都開好、都走完，沒有一支回 3；控制程式每個要求印一行。
+#[test]
+fn twenty_commands_at_once_all_get_in() {
+    let s = site("twenty");
+    s.new_job("gates", &["--given", "extra=false"]);
+    let d = s.daemon();
+    let t = s.table("prog");
+    let children: Vec<Child> = (0..20)
+        .map(|_| {
+            spawn(s.command(&[
+                "job",
+                "new",
+                &t,
+                "--project",
+                "p",
+                "--title",
+                "並行",
+                "--now",
+            ]))
+        })
+        .collect();
+    for c in children {
+        let o = c.wait_with_output().unwrap();
+        assert_eq!(o.status.code(), Some(0), "{o:?}");
+    }
+    wait_until(Duration::from_secs(20), "20 件都走完", || {
+        (2..=21).all(|j| s.read(j).row.job.status == Status::Done)
+    });
+    assert_eq!(d.said().len(), 20, "{:#?}", d.said());
+    assert_eq!(d.stop(), Some(0));
+}
+
+/// 被 `kill -9` 留下的舊連接口（含開到一半的 `.sock.new`）：沒有控制程式時指令直接寫；再起控制程式開得起來。
+/// 別支普通指令拿著寫入權時：照舊回 3、印原本那句。
+#[test]
+fn leftovers_from_a_killed_control_program_do_not_block() {
+    let s = site("left");
+    s.new_job("gates", &["--given", "extra=false"]);
+    s.daemon().kill();
+    assert!(s.sock().exists(), "被強制砍掉的會留下連接口");
+    let mut half = s.sock().into_os_string();
+    half.push(".new");
+    drop(UnixListener::bind(&half).unwrap());
+    let o = s.run(&["job", "start", "1", "--seen", "1"]);
+    assert_eq!(o.code, Some(0), "沒有控制程式時要直接寫：{o:?}");
+    // 別支拿著寫入權、連接口是死的：確定沒送出，回 3。
+    let w = {
+        let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
+        Writer::open(&s.db, clock()).unwrap()
+    };
+    let o = s.run(&["job", "approve", "1", "--seen", "3"]);
+    release(w);
+    assert_eq!(o.code, Some(3), "{o:?}");
+    assert!(o.err.starts_with("有人在寫這個資料檔，這次沒寫"), "{o:?}");
+    let d = s.daemon();
+    let o = s.run(&["job", "approve", "1", "--seen", "3"]);
+    assert_eq!(o.code, Some(0), "{o:?}");
+    assert!(!PathBuf::from(&half).exists(), "開好之後不留暫存名");
+    assert_eq!(d.said().len(), 1, "{:#?}", d.said());
+    assert_eq!(d.stop(), Some(0));
+}
+
+/// 假通道：測試自己拿著寫入權、在通道位置開連接口，收一個要求後照 `answer` 做。
+fn fake_inbox(s: &Site, answer: Option<&'static str>, args: &[&str]) -> Out {
+    let w = {
+        let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
+        Writer::open(&s.db, clock()).unwrap()
+    };
+    let _ = std::fs::remove_file(s.sock());
+    let listener = UnixListener::bind(s.sock()).unwrap();
+    let serve = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        if let Some(a) = answer {
+            (&stream).write_all(a.as_bytes()).unwrap();
+        }
+        line
+    });
+    let o = s.run(args);
+    let got = serve.join().unwrap();
+    assert!(got.starts_with(r#"{"format":1,"#), "{got}");
+    release(w);
+    let _ = std::fs::remove_file(s.sock());
+    o
+}
+
+/// 指令那一側：收了就斷、回讀不懂的 → 4；回「不收」→ 2、印原因。
+#[test]
+fn the_command_side_tells_no_reply_from_refused() {
+    let s = site("fake");
+    s.new_job("gates", &["--given", "extra=false", "--now"]);
+    let approve = ["job", "approve", "1", "--seen", "1"];
+    for answer in [None, Some("這不是 JSON\n")] {
+        let o = fake_inbox(&s, answer, &approve);
+        assert_eq!(o.code, Some(4), "{answer:?}：{o:?}");
+        let first = o.err.lines().next().unwrap_or("");
+        assert!(
+            first.starts_with(
+                "送給控制程式了，但它沒有回覆就斷了，不知道這次寫進去沒有；先 foreman job show 1"
+            ),
+            "{o:?}"
+        );
+    }
+    let gates = s.table("gates");
+    let new = [
+        "job",
+        "new",
+        &gates,
+        "--project",
+        "p",
+        "--title",
+        "t",
+        "--given",
+        "extra=true",
+    ];
+    let o = fake_inbox(&s, None, &new);
+    assert_eq!(o.code, Some(4), "{o:?}");
+    assert!(
+        o.err.contains("先 foreman job list"),
+        "開工作要叫人先找：{o:?}"
+    );
+    let o = fake_inbox(&s, Some("{\"refused\":\"不收的原因\"}\n"), &approve);
+    assert_eq!(o.code, Some(2), "{o:?}");
+    assert_eq!(o.err.trim(), "出錯：控制程式不收這個要求：不收的原因");
+    assert_eq!(s.read(1).row.version, 1, "假通道沒寫，資料檔不能動");
+}
+
+/// 資料檔是舊版結構、有人拿著寫入權（舊版控制程式開著）：讀寫的指令都回 2 叫人重啟它，不是 3。
+#[test]
+fn an_old_file_held_by_someone_says_restart_not_wait() {
+    let s = site("old");
+    let mut conn = rusqlite::Connection::open(&s.db).unwrap();
+    migrate(&mut conn, &MIGRATIONS[..MIGRATIONS.len() - 1]).unwrap();
+    drop(conn);
+    let lock = std::fs::File::create(lock_path(&s.db)).unwrap();
+    lock.try_lock().unwrap();
+    for args in [
+        &["job", "approve", "1", "--seen", "1"][..],
+        &["job", "show", "1"][..],
+    ] {
+        let o = s.run(args);
+        assert_eq!(o.code, Some(2), "{args:?}：{o:?}");
+        assert!(o.err.contains("控制程式開著的話，先用新版重啟它"), "{o:?}");
+    }
+}
+
+/// 控制程式那一側：版本不同、讀不懂、太大回「不收」、照常跑、每個印一行；空連線不回不印；
+/// 沒有指令的改標題、改去處、併進直接送一筆也寫得進去、記成指令；連接口只給本人；停下後連接口不在。
+#[test]
+fn the_control_program_side_refuses_bad_lines_and_keeps_going() {
+    let s = site("serve");
+    s.new_job("gates", &["--given", "extra=false"]);
+    s.new_job("gates", &["--given", "extra=false"]);
+    let d = s.daemon();
+    let sock = s.sock();
+    let mode = std::fs::metadata(&sock).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "連接口只給本人");
+    let schema = wire::schema();
+    let restart = format!("{{\"refused\":\"{RESTART}\"}}\n");
+    let other_format = format!(r#"{{"format":2,"schema":{schema},"ask":{{"teleport":{{}}}}}}"#);
+    let other_schema = format!(
+        r#"{{"format":1,"schema":{},"ask":{{"retry":{{"job":1,"run":1,"seen":1}}}}}}"#,
+        schema + 1
+    );
+    for line in [other_format, other_schema] {
+        assert_eq!(send_line(&sock, format!("{line}\n").as_bytes()), restart);
+    }
+    let back = send_line(&sock, "不是 JSON\n".as_bytes());
+    assert!(back.starts_with(r#"{"refused":"讀不懂這個要求"#), "{back}");
+    let big = vec![b'x'; wire::LIMIT + 10];
+    let back = send_line(&sock, &big);
+    assert_eq!(back, "{\"refused\":\"要求超過 16 MiB\"}\n");
+    // 連上就斷：不回、不印。
+    drop(UnixStream::connect(&sock).unwrap());
+
+    let words = |w: &str| Words::new(w).unwrap();
+    let ok = |back: String| -> Applied {
+        match serde_json::from_str::<Reply<Applied>>(&back).unwrap() {
+            Reply::Ok(a) => a,
+            other => panic!("{other:?}"),
+        }
+    };
+    let title = Ask::Edit {
+        job: 2,
+        edit: Edit::Title(words("新標題")),
+        seen: 1,
+    };
+    assert_eq!(ok(send_ask(&sock, title)).version, 2);
+    let later = Ask::Move {
+        job: 2,
+        mv: Move::To(Shelf::Later),
+        seen: 2,
+    };
+    assert_eq!(ok(send_ask(&sock, later)).version, 3);
+    let merge = Ask::Move {
+        job: 2,
+        mv: Move::MergeInto { into: 1 },
+        seen: 3,
+    };
+    assert_eq!(ok(send_ask(&sock, merge)).version, 4);
+    let row = s.read(2).row;
+    assert_eq!((row.title.as_str(), row.merged_into), ("新標題", Some(1)));
+    let actors: Vec<String> = s.history(2).into_iter().skip(1).map(|h| h.actor).collect();
+    assert!(
+        !actors.is_empty() && actors.iter().all(|a| a == "cli"),
+        "通道送的一律記成指令：{actors:?}"
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    let said = d.said();
+    assert_eq!(said.len(), 7, "每個要求一行、空連線不印：{said:#?}");
+    assert_eq!(
+        said.iter().filter(|l| l.contains("→ 不收：")).count(),
+        4,
+        "{said:#?}"
+    );
+    assert_eq!(d.stop(), Some(0), "壞的要求不能讓控制程式停");
+    assert!(!sock.exists(), "停下後連接口不在");
+}
+
+/// 資料檔路徑長到連接口放不下：控制程式不啟動、結束碼 2、說明換短一點的路徑。
+#[test]
+fn a_path_too_long_for_the_socket_stops_the_control_program() {
+    let s = site("long");
+    let deep = s.dir.join("a".repeat(90));
+    std::fs::create_dir_all(&deep).unwrap();
+    let long = Site {
+        dir: s.dir.clone(),
+        db: deep.join("f.db"),
+    };
+    long.new_job("gates", &["--given", "extra=false"]);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_foreman"));
+    cmd.args(["run", "--ledger"])
+        .arg(s.dir.join("ledger"))
+        .arg("--tables")
+        .arg(s.dir.join("t"))
+        .arg("--db")
+        .arg(&long.db)
+        .env("HOME", &s.dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let o = spawn(cmd).wait_with_output().unwrap();
+    let err = String::from_utf8(o.stderr).unwrap();
+    assert_eq!(o.status.code(), Some(2), "{err}");
+    assert!(err.contains("指令通道的路徑太長"), "{err}");
+    let mut out = String::new();
+    o.stdout.as_slice().read_to_string(&mut out).unwrap();
+    assert!(out.is_empty(), "沒開好通道就不印開場：{out}");
+}

@@ -1,0 +1,226 @@
+//! 通道上傳的一行字長什麼樣。要求一行 JSON、回覆一行 JSON，都以換行結尾。
+//!
+//! 要求：`{"format":1,"schema":<資料檔結構版本>,"ask":{…}}`。讀的一方分兩步：
+//! 1. 只讀 `format`、`schema` 兩欄（不擋多的欄位、不要求 `ask` 在）：號碼跟自己不同就回「先重啟控制程式」。
+//!    之後的版本可能改了 `ask` 的長相或在頂層加欄位，這一步要讀得過，舊的控制程式才說得出「版本不同」，
+//!    不是「讀不懂」。
+//! 2. 號碼相同才把整行嚴格讀一次（多的欄位、不認得的種類都拒絕）。
+//!
+//! 回覆：`{"ok":…}`、`{"err":<StoreError>}` 或 `{"refused":"<為什麼不收>"}`。**這層外殼（三個鍵、
+//! `refused` 的值是一句字串）永遠不改**：新版指令要讀得懂舊控制程式回的「不收」。
+//!
+//! `Ask` 與回覆用到的任何型別（`StoreError`、`Applied`、`Move`、`Edit`、`Shelf`、`Opening`、`Words`、
+//! `Job`、`Refusal`、`ThawError`、`Problem`、`ProblemCode`、`Snapshot`、`Value`、`Place`）JSON 長相一改，
+//! `FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
+//!
+//! `Ask` 只有人會做的事；「AI 交結果」「工人不見了」這類只有程式自己該送的事，格式裡根本沒有。
+//! 也沒有「是誰」這一欄：收的一方一律記成指令（`serve::to_store`）。
+
+use crate::store::schema::MIGRATIONS;
+use crate::store::{Edit, JobId, Millis, Move, NewJob, Opening, StoreError, Words};
+use foreman_core::snapshot::Snapshot;
+use foreman_core::table::Value;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// 通道格式號。上面列的型別 JSON 長相一改就加一。
+pub const FORMAT: u32 = 1;
+
+/// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
+pub const LIMIT: usize = 16 * 1024 * 1024;
+
+/// 版本不同時回的原因；指令照印給人看。
+pub const RESTART: &str = "控制程式的版本跟這支指令不一樣，先重啟控制程式";
+
+/// 這支程式的資料檔結構版本：升級檔有幾號。
+pub fn schema() -> u32 {
+    u32::try_from(MIGRATIONS.len()).unwrap_or(u32::MAX)
+}
+
+/// 一行要求。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    pub format: u32,
+    pub schema: u32,
+    pub ask: Ask,
+}
+
+impl Request {
+    /// 用這支程式的格式號與結構版本包一個要求。
+    pub fn new(ask: Ask) -> Request {
+        Request {
+            format: FORMAT,
+            schema: schema(),
+            ask,
+        }
+    }
+}
+
+/// 第一步只讀的兩欄。不加 `deny_unknown_fields`。
+#[derive(Deserialize)]
+struct Head {
+    format: u32,
+    schema: u32,
+}
+
+/// 收到的一行讀成要求；讀不了回給人看的原因（照樣回 `refused`）。
+pub fn read_request(line: &[u8]) -> Result<Request, String> {
+    let head: Head = serde_json::from_slice(line).map_err(|e| format!("讀不懂這個要求：{e}"))?;
+    if head.format != FORMAT || head.schema != schema() {
+        return Err(RESTART.to_string());
+    }
+    serde_json::from_slice(line).map_err(|e| format!("讀不懂這個要求：{e}"))
+}
+
+/// 人會做的事。欄位就是 `Handle` 那幾個方法要的，少了「是誰」。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Ask {
+    OpenJob(NewAsk),
+    Move {
+        job: JobId,
+        mv: Move,
+        seen: i64,
+    },
+    Approve {
+        job: JobId,
+        run: u64,
+        seen: i64,
+    },
+    Reject {
+        job: JobId,
+        run: u64,
+        note: String,
+        seen: i64,
+    },
+    Retry {
+        job: JobId,
+        run: u64,
+        seen: i64,
+    },
+    Give {
+        job: JobId,
+        run: u64,
+        fact: String,
+        value: Value,
+        seen: i64,
+    },
+    Edit {
+        job: JobId,
+        edit: Edit,
+        seen: i64,
+    },
+}
+
+impl Ask {
+    /// 要動哪件；開工作是 `None`。
+    pub fn job(&self) -> Option<JobId> {
+        match self {
+            Ask::OpenJob(_) => None,
+            Ask::Move { job, .. }
+            | Ask::Approve { job, .. }
+            | Ask::Reject { job, .. }
+            | Ask::Retry { job, .. }
+            | Ask::Give { job, .. }
+            | Ask::Edit { job, .. } => Some(*job),
+        }
+    }
+
+    /// 控制程式印的那一行裡叫它什麼。
+    pub fn name(&self) -> &'static str {
+        match self {
+            Ask::OpenJob(_) => "開工作",
+            Ask::Move { mv, .. } => match mv {
+                Move::Start => "開始",
+                Move::To(_) => "改去處",
+                Move::Drop { .. } => "放棄",
+                Move::MergeInto { .. } => "併進別件",
+            },
+            Ask::Approve { .. } => "核准",
+            Ask::Reject { .. } => "退回",
+            Ask::Retry { .. } => "再試",
+            Ask::Give { .. } => "補資料",
+            Ask::Edit { edit, .. } => match edit {
+                Edit::Title(_) => "改標題",
+                Edit::Stream(_) => "改主線",
+            },
+        }
+    }
+}
+
+/// 開一件工作：`NewJob` 少了「是誰」。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewAsk {
+    pub project: String,
+    pub title: String,
+    pub snapshot: Snapshot,
+    pub given: BTreeMap<String, Value>,
+    pub after: Vec<JobId>,
+    pub not_before: Option<Millis>,
+    pub moved_from: Option<Words>,
+    pub opening: Opening,
+    pub stream: Option<Words>,
+}
+
+impl NewAsk {
+    /// 拿掉「是誰」：送的一方用。
+    pub fn from_job(new: NewJob) -> NewAsk {
+        let NewJob {
+            project,
+            title,
+            snapshot,
+            given,
+            after,
+            not_before,
+            moved_from,
+            opening,
+            stream,
+            by: _,
+        } = new;
+        NewAsk {
+            project,
+            title,
+            snapshot,
+            given,
+            after,
+            not_before,
+            moved_from,
+            opening,
+            stream,
+        }
+    }
+
+    /// 補上「是誰」：收的一方用，只在 `serve::to_store` 叫。
+    pub fn by(self, by: crate::store::By) -> NewJob {
+        NewJob {
+            project: self.project,
+            title: self.title,
+            snapshot: self.snapshot,
+            given: self.given,
+            after: self.after,
+            not_before: self.not_before,
+            moved_from: self.moved_from,
+            opening: self.opening,
+            stream: self.stream,
+            by,
+        }
+    }
+}
+
+/// 一行回覆。`T` 是開工作時的編號，或其他要求寫完後的 `Applied`。外殼永遠不改（見檔頭）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reply<T> {
+    Ok(T),
+    Err(StoreError),
+    Refused(String),
+}
+
+/// 轉成一行（含換行）。轉不了（理論上不會：裡面只有字串、數字、路徑）回 `None`。
+pub fn line<T: Serialize>(v: &T) -> Option<Vec<u8>> {
+    let mut out = serde_json::to_vec(v).ok()?;
+    out.push(b'\n');
+    Some(out)
+}
