@@ -4,9 +4,10 @@
 //! 一次 `write_all` 的中間（`run_kill` 不查這件）。
 //! 1. 最後一段沒有換行結尾：`keys` 不算它、`done` 回沒做過。拿掉「不算」那段，這支紅（讀到就回錯）。
 //! 2. 再記一把鑰匙：半行先切掉，新的一行不黏在半行後面。拿掉切掉那段，這支紅（黏成一行壞掉的）。
-//! 3. 半行比一次讀的一塊（4096 byte）還長、整個檔只有半行：一樣切乾淨。
+//! 3. 半行很長（超過 4096 byte）、整個檔只有半行：一樣切乾淨；檔尾是一段 0（斷電常見）也算半行。
 //! 4. 中間有一行壞掉：照舊回錯，不當成沒做過。
 //! 5. 經過巡查：程式格子的鑰匙停在半行，巡查照樣做一次，寫完那把鑰匙剛好一整行。
+//! 6. 看不出是我們寫的、沒換行結尾的檔（`--ledger` 打錯指到別人的檔）：回錯、一個 byte 都不動。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod engine_common;
@@ -79,6 +80,36 @@ fn long_half_line_alone_is_cut_to_empty() {
         log.keys().unwrap(),
         vec!["1:0:1".to_string(), "2:0:1".to_string()]
     );
+}
+
+#[test]
+fn a_tail_of_zero_bytes_counts_as_half() {
+    let path = ledger("zero-tail", &format!("{WHOLE}\0\0\0\0"));
+    let mut log = AppendLog::new(path.clone());
+    assert_eq!(log.keys().unwrap(), vec!["1:0:1".to_string()]);
+    log.record("1:1:1").unwrap();
+    assert_eq!(
+        log.keys().unwrap(),
+        vec!["1:0:1".to_string(), "1:1:1".to_string()]
+    );
+    assert!(!std::fs::read_to_string(&path).unwrap().contains('\0'));
+}
+
+#[test]
+fn someone_elses_file_without_newline_is_left_alone() {
+    for text in ["{\"name\":\"cfg\"}", "port = 8080", "{\"at\" "] {
+        let path = ledger("not-ours", text);
+        let mut log = AppendLog::new(path.clone());
+        let err = log.keys().unwrap_err();
+        assert!(err.contains("看不出是寫到一半的一行"), "{text:?}：{err}");
+        assert!(log.done("1:0:1").is_err(), "{text:?}：不能當成沒做過");
+        assert!(log.record("1:0:1").is_err(), "{text:?}：不能寫進去");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            text,
+            "別人的檔一個 byte 都不能動"
+        );
+    }
 }
 
 #[test]
