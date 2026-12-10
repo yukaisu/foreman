@@ -647,6 +647,13 @@ fn each_install_step_that_fails_returns_its_code_and_keeps_the_file() {
             "UnitFileState=enabled-runtime ActiveState=failed",
             exit::NOT_DONE,
         ),
+        // 只有 start 會失敗：一律用 restart 起（服務檔被刪過、單位還在跑時 start 不換參數），照裝好回 0。
+        (
+            "restart-not-start",
+            "start",
+            "UnitFileState=enabled-runtime ActiveState=active SubState=running ExecMainCode=0 ExecMainStatus=0 NRestarts=0",
+            exit::OK,
+        ),
         // 起了但馬上當掉、等著被系統重起：沒起來、回 1。
         (
             "crash",
