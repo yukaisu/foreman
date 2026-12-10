@@ -29,6 +29,7 @@ fn demo_table() -> Table {
 
 fn note_kind(n: &Note) -> &'static str {
     match n {
+        Note::Opened => "opened",
         Note::Started => "started",
         Note::Skipped { .. } => "skipped",
         Note::Entered { .. } => "entered",
@@ -98,6 +99,7 @@ fn every_history_note_reads_as_a_chinese_line() {
     let table = demo_table();
     let steps = Steps::new(Some(&table));
     let samples: Vec<(Note, &str)> = vec![
+        (Note::Opened, "開了"),
         (Note::Started, "開始走"),
         (
             Note::Skipped {
@@ -201,7 +203,7 @@ fn every_history_note_reads_as_a_chinese_line() {
             "設了主線「找書」",
         ),
     ];
-    covers(&samples, note_kind, 19);
+    covers(&samples, note_kind, 20);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(
@@ -460,7 +462,8 @@ fn send_uses_the_version_from_the_row_shown_and_a_changed_job_is_stale() {
         .into_iter()
         .map(|h| h.actor)
         .collect();
-    assert_eq!(actors, ["program"]);
+    // 開了、移到以後各一筆；被擋下的不多出一筆。
+    assert_eq!(actors, ["program", "program"]);
 
     // 用剛讀到的版本號送就照做，歷史記成指令。
     let applied = act::send(&door, job, 2, Move::To(Shelf::ThisWeek)).unwrap();

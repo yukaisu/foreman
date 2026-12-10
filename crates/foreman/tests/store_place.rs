@@ -211,6 +211,7 @@ fn t1_undecided_job_moves_only_after_start() {
     assert_eq!(
         notes_of(&db, job),
         vec![
+            Note::Opened,
             Note::Moved {
                 to: Place::ThisWeek
             },
@@ -638,6 +639,7 @@ fn t7_a_job_opened_to_start_now_is_already_running() {
     assert_eq!(
         got,
         vec![
+            (1, "program", Note::Opened),
             (1, "program", Note::Started),
             (
                 1,

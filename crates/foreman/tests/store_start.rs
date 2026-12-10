@@ -210,7 +210,7 @@ fn t4_start_now_waits_like_the_button() {
     let r = readable(Reader::open(&db).unwrap().job(waiting).unwrap().unwrap()).row;
     assert_eq!(r.job.status, Status::Pending, "要等的沒好，不開始");
     assert_eq!((r.place, r.started), (Place::ThisWeek, true));
-    assert_eq!(notes(&db, waiting), vec![Note::StartPressed]);
+    assert_eq!(notes(&db, waiting), vec![Note::Opened, Note::StartPressed]);
 
     let later = h
         .open_job(job("時間沒到", vec![], Some(NOW + 1), Opening::StartNow))
