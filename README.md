@@ -73,7 +73,7 @@ cargo run -q --locked -p foreman -- table check examples/tables/code-change.toml
 
 ## 用指令操作工作
 
-用 `job` 底下的指令開一件工作、叫它開始、在關卡上核准或退回、看它現在停在哪與每一步的經過、不做了就放棄。下面用示範表走一遍，資料檔放在 `/tmp`，不碰你平常用的那一份。在 repo 根目錄：
+用 `job` 底下的指令開一件工作、叫它開始、在關卡上核准或退回、停下時再試或補資料、看它現在停在哪與每一步的經過、不做了就放棄。下面用示範表走一遍，資料檔放在 `/tmp`，不碰你平常用的那一份。在 repo 根目錄：
 
 ```
 DB=/tmp/foreman-demo.db
@@ -165,7 +165,80 @@ cargo run -q --locked -p foreman -- job start 4 --seen 1 --db "$DB"
 
 要等的那件被放棄或併進別件，這件不會自己開始：最晚下一輪巡查停在第 1 格等你，`job show` 寫 `要等的工作有 1 件被取消`。`job approve` 核准就現在從第 1 格開始（其他還在等的、時間沒到的一併不等），不然就放棄它。
 
-網頁格式裡的按鈕動作（`web/format/README.md`「每顆按鈕的動作」）只有標了種類的關卡（例如核准計畫）有名字；一般關卡的核准、退回，要等關卡能標種類之後才對得上那張表。
+工作停下等你，除了停在關卡上，還有兩種用指令推得動：AI 或程式那一格不過、沒做完（逾時、出錯），按再試；缺一筆資料，補上。
+
+先試補資料。用一份臨時寫在 `/tmp` 的表：開工作時給 `flag=false`，算 size 的那格程式被跳過，下一格要看 size 才知道做不做，就停下等你補：
+
+```
+D=/tmp/foreman-fix-demo
+rm -rf "$D"
+mkdir -p "$D/tables/p"
+printf '請做一件事\n' > "$D/tables/p/a.md"
+cat > "$D/tables/needs.toml" <<'TOML'
+title = "缺資料的示範"
+name = "needs"
+format = 1
+
+[facts.flag]
+type = "bool"
+given = true
+
+[facts.size]
+type = "int"
+set_by = "calc"
+
+[[step]]
+id = "calc"
+kind = "program"
+action = "fake-facts"
+sets = ["size"]
+when = [{ fact = "flag", op = "eq", value = true }]
+
+[[step]]
+id = "write"
+kind = "ai"
+prompt = "p/a.md"
+when = [{ fact = "size", op = "gt", value = 0 }]
+TOML
+cargo run -q --locked -p foreman -- job new "$D/tables/needs.toml" --project foreman --title 示範補資料 --given flag=false --now --db "$D/demo.db"
+cargo run -q --locked -p foreman -- job give 1 --seen 1 size=5 --db "$D/demo.db"
+```
+
+應該看到 `開好了：工作 1「示範補資料」，在本週開始了，現在停在第 2 格 write 等你：缺資料 size（第 1 版）`，接著 `補上了：工作 1 的 size 是 5，現在第 2 格 write 正在做（執行編號 2）（第 2 版）`，結束碼 0。這裡還沒開巡查，所以它停在「正在做」、還沒有人做，下面開巡查時會一起做掉。一次補一筆，寫成 `名字=值`，值照表宣告的型別讀（是非寫 `true`／`false`、數字只收整數）；名字不是缺的那個、或型別不對，回 `沒有照做：補的資料不對：size 宣告成 int，補的是 string` 這類，什麼都沒寫（結束碼 1）。
+
+再試要有 AI 真的回「不過」。用假 AI（照題目裡 `fake:` 開頭的行演，不叫真的 Claude Code）加巡查跑一次；巡查要能問使用者層 systemd，前提跟下面〈控制程式怎麼看著工人〉的砍工人示範一樣。接著上面，在同一個資料檔再開一件，題目叫假 AI 交「不過」：
+
+```
+printf 'title = "一格 AI"\nname = "ai-once"\nformat = 1\n\n[[step]]\nid = "write"\nkind = "ai"\nprompt = "p/fail.md"\n' > "$D/tables/ai-once.toml"
+printf '請做一件事\nfake: result failed 少了測試\n' > "$D/tables/p/fail.md"
+cargo run -q --locked -p foreman -- job new "$D/tables/ai-once.toml" --project foreman --title 示範再試 --now --db "$D/demo.db"
+cargo run -q --locked -p foreman -- run --ledger "$D/ledger.log" --tables "$D/tables" --db "$D/demo.db"
+```
+
+巡查每一輪有做事才印一行，`收了結果 N 筆` 是那一輪收到幾件的結果。等兩件都收到（通常第 1 輪那行就是 `收了結果 2 筆`，偶爾分在兩輪各 1 筆；另一件是工作 1，補完資料的那格也一起做了）就按 Ctrl-C。`--ledger` 是什麼見〈巡查〉的〈在前景跑〉。再看工作 2：
+
+```
+cargo run -q --locked -p foreman -- job show 2 --db "$D/demo.db"
+```
+
+第一行應該是 `工作 2「示範再試」：本週，停在第 1 格 write 等你：不過，沒得退了：少了測試（第 2 版）`。「沒得退了」是表裡沒寫不過要退回哪一格（`on_fail`），或退回次數用完了。按再試：
+
+```
+cargo run -q --locked -p foreman -- job retry 2 --seen 2 --db "$D/demo.db"
+```
+
+應該看到 `再試了：工作 2 從第 1 格 write 重做，現在第 1 格 write 正在做（執行編號 3）（第 3 版）`，`job show 2` 的歷史多兩筆 `第 1 格 write 再試，從第 1 格 write 重做` 與 `第 1 格 write 開始做（第 2 次進這一格，執行編號 3）`，誰按的寫「指令」。執行編號每次重做都換新的。表裡寫了不過要退回別格的，從那一格重做，回的話也寫那一格。
+
+工作走到一半被移出本週（例如移到「之後」），或移出再移回本週、還沒重新按開始時，程式不會叫 AI 做事。這時再試、補資料回的話會講下一步，句子裡寫的是「不在本週」或「還沒按開始」：
+
+- 停在「不過」的再試、停在「缺資料」的補資料：照收（結束碼 0），只是先記下、不動，回 `再試了：工作 N 會從第 1 格 write 重做，但它不在本週，還不會往下走；要它動先 foreman job start N --seen M`。
+- 停在「沒做完」的再試：再試會馬上叫 AI 重做，所以不收（結束碼 1），什麼都沒寫，回 `沒有照做：工作 N 不在本週，再試會叫 AI 馬上重做；先 foreman job start N --seen M，再照它印的版本號再試`。
+
+兩句裡的開始指令是整行印好的（`N`、`M` 已經填上工作編號與現在的版本號），照抄就好；`job start` 不在本週的會先移回本週再開始。
+
+停在關卡、開好之後還沒按過開始（一步都還沒走）、已經走完的工作，再試或補資料都回 `沒有照做：工作 N 現在…，不收再試`（或「不收補資料」），什麼都沒寫。
+
+網頁格式裡的按鈕動作（`web/format/README.md`「每顆按鈕的動作」）只有標了種類的關卡（例如核准計畫）有名字；一般關卡的核准、退回，要等關卡能標種類之後才對得上那張表。再試對到 B21 `job_retry`，補資料對到 B59 `fact_give`。
 
 平常用時不給 `--db`：資料檔放在 `$XDG_DATA_HOME/foreman/foreman.db`，沒設 `XDG_DATA_HOME` 就放 `~/.local/share/foreman/foreman.db`，第一次 `job new` 時自動建。程式更新後資料檔要升級時，`job show` 會先替它升級再讀。
 
@@ -174,7 +247,7 @@ cargo run -q --locked -p foreman -- job start 4 --seen 1 --db "$DB"
 | 結束碼 | 什麼時候 |
 |---|---|
 | 0 | 照做了、讀到了 |
-| 1 | 沒照做：表不合格、版本號是舊的、工作已經開始了、已經放棄或做完了、工作現在不收這個動作（例如不在關卡上就核准）、工作不存在、給的資料不對、那件工作存的狀態或步驟表讀不回來；說明印在標準輸出 |
+| 1 | 沒照做：表不合格、版本號是舊的、工作已經開始了、已經放棄或做完了、工作現在不收這個動作（例如不在關卡上就核准）、工作不存在、給的資料不對、補的資料不對、那件工作存的狀態或步驟表讀不回來；說明印在標準輸出 |
 | 2 | 指令打錯、放棄原因、退回原因、主線或舊線代號是空白、表或資料檔讀不到、資料檔出錯、`--db` 指到的不是 foreman 的資料檔（這時不動那個檔）；說明印在錯誤輸出，打錯時接著印用法 |
 | 3 | 另一支程式正在寫同一個資料檔，這次沒寫；等它結束再跑一次 |
 

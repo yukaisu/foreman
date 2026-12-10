@@ -7,7 +7,7 @@ use crate::store::{By, JobId, Millis, Read, StoreError};
 use foreman_core::decide::{Note, Skip, Status, Why};
 use foreman_core::place::Place;
 use foreman_core::start::Waited;
-use foreman_core::table::{Body, Table};
+use foreman_core::table::{Body, Table, Value};
 
 /// 格子怎麼稱呼。讀得回步驟表就印表裡的 id（關卡另有標題），讀不回來只印序號。
 pub struct Steps<'a> {
@@ -329,5 +329,14 @@ pub fn ago(now: Millis, at: Millis) -> String {
         60..3600 => format!("{} 分鐘前", secs / 60),
         3600..86400 => format!("{} 小時前", secs / 3600),
         _ => format!("{} 天前", secs / 86400),
+    }
+}
+
+/// 資料的值：是非、數字照寫，文字帶引號（看得出空字串與前後空白）。
+pub fn value(v: &Value) -> String {
+    match v {
+        Value::Bool(b) => b.to_string(),
+        Value::Int(n) => n.to_string(),
+        Value::Str(s) => format!("{s:?}"),
     }
 }
