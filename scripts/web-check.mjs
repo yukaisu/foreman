@@ -1241,6 +1241,15 @@ async function checkWeekEdits(browser, url, fx) {
   seen.week += 2;
   if (!focused) bad.push('早會稿按〔改〕後焦點不在輸入框');
   if (again !== line.text) bad.push(`早會稿〔改〕打字後〔取消〕，再〔改〕框裡是「${again}」，該是原句`);
+  // 目標按 Enter 送出中就按 Tab 走開：送完焦點不被拉回目標框。
+  await box(g2).fill(`${g2.text}再改`);
+  await box(g2).press('Enter');
+  await page.keyboard.press('Tab');
+  const away = await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 80) ?? null);
+  await page.waitForFunction(() => ![...document.querySelectorAll('.res[aria-live]')].some((r) => r.textContent === '處理中…'), null, { timeout: 5000 }).catch(() => {});
+  const pulled = await page.evaluate((id) => document.activeElement === document.querySelector(`[data-sum="mode"] [data-goal="${id}"] input`), g2.id);
+  seen.week++;
+  if (pulled) bad.push(`目標按 Enter 送出中按 Tab 走到 ${away}，送完焦點又被拉回目標框`);
   await page.close();
   return bad;
 }

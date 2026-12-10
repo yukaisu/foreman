@@ -126,7 +126,7 @@ function planningRow(env) {
     s.week ? goalEditor(env) : null);
 }
 
-// 在目標框按 Enter 送出：送出中框會停用、焦點掉到頁面最外層，送完（不論成敗）還給同一格。
+// 在目標框按 Enter 送出：送出中框會停用、焦點掉到頁面最外層，送完（不論成敗）還給同一格；那段時間使用者去了別處就不還。
 let refocusGoal = null;
 
 function goalEditor(env) {
@@ -152,6 +152,13 @@ function goalEditor(env) {
         keydown: (e) => {
           if (isEnter(e) && save && !save.disabled && !save.hidden) {
             refocusGoal = scope;
+            // 送出中使用者按了別的鍵（Tab 走開）或點了別處：送完就不還焦點。這次 Enter 的事件已經過了
+            // document 那一層，掛上去只會接到下一下。重畫會換掉整頁的元素，不能靠送完時焦點在哪判斷。
+            const forget = () => {
+              if (refocusGoal === scope) refocusGoal = null;
+            };
+            document.addEventListener('keydown', forget, { capture: true, once: true });
+            document.addEventListener('pointerdown', forget, { capture: true, once: true });
             save.click();
           }
         },
