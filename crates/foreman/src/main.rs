@@ -23,6 +23,10 @@ const USAGE: &str = "用法：
   foreman job list                    全部工作一件一行：去處、停在哪、專案、標題、版本號
   foreman run --ledger <流水帳> --tables <步驟表資料夾> [--db <資料檔>] [--every <毫秒>]
                                       在前景每秒巡一輪，有做事才印一行；Ctrl-C 做完這一輪就停
+  foreman service install --ledger <流水帳> --tables <步驟表資料夾> [--db <資料檔>] [--name <名字>] [--runtime]
+                                      把巡查裝成使用者層的常駐服務：開機自己起，被砍掉 1 秒後系統自己起回來
+  foreman service remove [--name <名字>] [--runtime]
+                                      停掉、取消開機自己起、刪掉服務檔；還在跑的工人不受影響
   foreman worker <執行資料夾>          照資料夾裡的派工單叫 AI 做一格，結果寫回同一個資料夾
   foreman fake-ai [--record <檔>]      測試用的假 AI：照輸入裡 fake: 開頭的行演，可另記起落紀錄
   foreman --version
@@ -47,6 +51,7 @@ fn main() -> ExitCode {
         ["table", "check", _] => ExitCode::from(foreman::cmd_table::run_check(raw[2].as_ref())),
         ["job", ..] => ExitCode::from(foreman::cmd_job::run(&raw[1..], USAGE)),
         ["run", ..] => ExitCode::from(foreman::cmd_run::main(&raw[1..], USAGE)),
+        ["service", ..] => ExitCode::from(foreman::cmd_service::main(&raw[1..], USAGE)),
         ["worker", _] => ExitCode::from(foreman::worker::run::main(raw[1].as_ref())),
         ["fake-ai", ..] => ExitCode::from(foreman::worker::fake_ai::main(&raw[1..])),
         _ => {
