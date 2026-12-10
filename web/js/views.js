@@ -68,18 +68,20 @@ async function loadEntry(key, q) {
     cache.set(key, { state: 'bad', why: '連不上，拿不到這件的內容' });
     return redrawIf(key);
   }
-  cache.set(key, { state: 'loading' });
+  // 重抓時先留著上次的內容照樣畫，回來再換。
+  const prev = cache.get(key);
+  cache.set(key, { state: 'loading', data: prev?.data ?? null });
   redrawIf(key);
   let reply;
   try {
     reply = await getPanel(q);
   } catch {
-    cache.set(key, { state: 'bad', why: '拿不到這件的內容：連不上' });
+    cache.set(key, { state: 'bad', why: '拿不到這件的內容：連不上', data: prev?.data ?? null });
     return redrawIf(key);
   }
   const data = q.job !== undefined ? reply?.panel : reply?.revision_panel;
   if (reply?.ok === true && data && typeof data === 'object') cache.set(key, { state: 'ok', data });
-  else cache.set(key, { state: 'bad', why: `拿不到這件的內容：${reply?.error === 'not_found' ? '後端沒有這件的面板' : str(reply?.raw) ?? '回應看不懂'}` });
+  else cache.set(key, { state: 'bad', why: `拿不到這件的內容：${reply?.error === 'not_found' ? '後端沒有這件的面板' : str(reply?.raw) ?? '回應看不懂'}`, data: prev?.data ?? null });
   redrawIf(key);
 }
 
@@ -100,7 +102,8 @@ export function openJobPanel(job, tab = null) {
   const key = `job:${job.id}`;
   const spec = jobSpec(job.id);
   if (!spec) return;
-  if (!cache.has(key) || cache.get(key).state === 'bad') loadEntry(key, { job: job.id });
+  // 每次打開都重抓一次（對話、示意圖會變），上次的內容先照樣畫。
+  loadEntry(key, { job: job.id });
   openPanel({ ...jobSpec(job.id), key, tab: tab ?? 'sum', back: null /* 每週規劃那件合併後換成挑選欄的〔回到挑選〕 */, refresh: () => jobSpec(job.id) });
 }
 
@@ -115,7 +118,7 @@ function jobSpec(id) {
   if (!job) return null;
   const key = `job:${id}`;
   const entry = cache.get(key) ?? { state: 'loading' };
-  const data = entry.state === 'ok' ? entry.data : null;
+  const data = entry.data ?? null;
   const ctx = ctxOf(view);
   const tabs = [{ key: 'sum', label: '摘要' }];
   if (data?.plan) tabs.push({ key: 'plan', label: '計畫全文' });
@@ -127,14 +130,14 @@ function jobSpec(id) {
     crumbs: [groupLabel(job), job.title ?? `#${job.id}`],
     tabs,
     body: (tab) => {
-      const top = entry.state === 'bad' ? failLine(entry, () => retry(key, { job: id })) : entry.state === 'loading' ? h('p', { class: 'hint' }, '讀取中…') : null;
-      switch (tab) {
+      const top = entry.state === 'bad' ? failLine(entry, () => retry(key, { job: id })) : entry.state === 'loading' && !data ? h('p', { class: 'hint' }, '讀取中…') : null;
+      switch (data ? tab : 'sum') {
         case 'plan': return doc(data.plan.text);
         case 'review': return doc(data.review.text);
         case 'mockup': return mockupBody(key, data.mockup);
         case 'outputs': return outputsBody(key, job, data.outputs);
         case 'chat': return chatBody(data.chat, ctx);
-        default: return [top, summaryBody(job, data?.summary ?? null, ctx)];
+        default: return [top, summaryBody(job, data, ctx)];
       }
     },
     foot: (tab) => (tab === 'chat' ? chatFoot(job, ctx, key) : actionFoot(job, ctx)),
@@ -142,8 +145,10 @@ function jobSpec(id) {
 }
 
 // 摘要分頁：照等你的類別挑要寫哪幾格；沒在等你的寫一般摘要。
-function summaryBody(job, s, ctx) {
-  const S = s ?? {};
+function summaryBody(job, data, ctx) {
+  const s = data?.summary ?? null;
+  const S = s && typeof s === 'object' ? s : {};
+  const none = data ? 'AI 還沒寫' : null;
   const slot = slotOf(job);
   const isYou = slot === 'you' || slot === 'snoozed';
   const kind = isYou ? kindOf(job) : null;
@@ -172,10 +177,10 @@ function summaryBody(job, s, ctx) {
       break;
     }
     case 'mockup':
-      rows.push(kv('在問什麼', asks), kv('你要的', S.want), kv('做完看到', S.outcome), kv('示意圖', '在「示意圖」分頁，點圖放大。'));
+      rows.push(kv('在問什麼', asks), kv('你要的', S.want), kv('做完看到', S.outcome), kv('示意圖', data?.mockup ? '在「示意圖」分頁，點圖放大。' : null));
       break;
     case 'first_take':
-      rows.push(kv('在問什麼', asks), kv('初步看法', str(S.take) ? doc(S.take) : null, 'AI 還沒寫'));
+      rows.push(kv('在問什麼', asks), kv('初步看法', str(S.take) ? doc(S.take) : null, none));
       break;
     case 'failed':
       rows.push(kv('發生什麼', asks ?? (d.how === 'not_passed' ? '這一格的檢查不過，退回次數用完了。' : '這一格沒做完（逾時或出錯）。')), kv('原文', str(d.raw) ? doc(d.raw) : null), kv('PR 草稿', Number.isFinite(d.pr_draft) ? `#${d.pr_draft}` : null));
@@ -184,7 +189,7 @@ function summaryBody(job, s, ctx) {
       rows.push(kv('發生什麼', '這件存的狀態讀不回來，AI 不會再往下做。'), kv('原文', str(d.raw) ? doc(d.raw) : null));
       break;
     case 'confirm_direction': {
-      const w = 'AI 還沒寫';
+      const w = none;
       rows.push(kv('在問什麼', asks), kv('你要的', S.want, w), kv('做完看到', S.outcome, w), kv('不做', S.not_doing, w), kv('打算怎麼做', S.how, w));
       break;
     }
@@ -247,7 +252,12 @@ function textBox(key, label, placeholder) {
     on: { input: (e) => setDraft(key, e.target.value) },
   }, draft(key));
 }
-const textInput = (key) => () => (draft(key).trim() ? { text: draft(key).trim() } : null);
+// 送一段話：空白不送，旁邊寫一句。
+const textInput = (key, rs) => () => {
+  if (draft(key).trim()) return { text: draft(key).trim() };
+  fill(rs.res, '先寫一句再送');
+  return null;
+};
 
 // 底部按鈕區：照類別放會改東西的按鈕；結果字、停用原因、原因框都在這裡，按鈕按完不見了也看得到「完成」。
 function actionFoot(job, ctx) {
@@ -258,21 +268,21 @@ function actionFoot(job, ctx) {
   const d = job.you?.detail ?? {};
   const line = [];
   const more = [];
-  let note = null;
+  const notes = [];
   const b = (code, label, opts) => button(ctx, rs, job, code, label, opts);
   switch (kind) {
     case 'approve_plan':
       more.push(checkbox(ctx, rs, job, 'B15', '計畫審過就直接做', job.grants?.plan));
       line.push(b('B14', '核准', { cls: '' }));
-      note = '按了會變成〔確定核准？〕，再按一次才送出。';
+      notes.push('按了會變成〔確定核准？〕，再按一次才送出。');
       break;
     case 'merge':
       if (job.buttons?.B24) {
         line.push(b('B24', '合併', { cls: '' }));
-        note = '按了會變成〔確定合併？〕，再按一次才送出；合併後收不回來。';
+        notes.push('按了會變成〔確定合併？〕，再按一次才送出；合併後收不回來。');
       } else more.push(checkbox(ctx, rs, job, 'B25', '檢查過了就自己合', job.grants?.merge));
       line.push(b('B51', '併回 main', { cls: '', input: { on: true } }));
-      if (job.buttons?.B51) note = '按了會變成〔確定併回 main？〕，再按一次才送出；開跑後收不回來。';
+      if (job.buttons?.B51) notes.push('按了會變成〔確定併回 main？〕，再按一次才送出；開跑後收不回來。');
       line.push(b('B26', '退回去修', { reason: true }));
       break;
     case 'choose':
@@ -283,35 +293,35 @@ function actionFoot(job, ctx) {
       const k = `mockup:${job.id}`;
       line.push(b('B17', '示意圖可以，開始寫計畫', { cls: '' }));
       if (job.buttons?.B18) more.push(textBox(k, '對示意圖的意見', '哪裡要改？寫了按〔送意見〕，AI 照著改下一版'));
-      line.push(b('B18', '送意見', { input: textInput(k), draftKeys: [k] }));
+      line.push(b('B18', '送意見', { input: textInput(k, rs), draftKeys: [k] }));
       break;
     }
     case 'first_take': {
       const k = `take:${job.id}`;
       line.push(b('B19', '確定同意', { cls: '' }));
       if (job.buttons?.B20) more.push(textBox(k, '對初步看法的意見', '哪裡不同意？寫了按〔提意見〕'));
-      line.push(b('B20', '提意見', { input: textInput(k), draftKeys: [k] }));
-      note = '按了會變成〔確定同意？〕，再按一次才送出；同意後收不回來。';
+      line.push(b('B20', '提意見', { input: textInput(k, rs), draftKeys: [k] }));
+      notes.push('按了會變成〔確定同意？〕，再按一次才送出；同意後收不回來。');
       break;
     }
     case 'failed':
       line.push(b('B21', '重試', { cls: '' }), b('B22', '暫停'), b('B23', '放棄', { reason: true }));
-      if (job.buttons?.B23) note = '放棄要寫一句原因，按兩下才送出。';
+      if (job.buttons?.B23) notes.push('放棄要寫一句原因，按兩下才送出。');
       break;
     case 'confirm_direction': {
       const k = `direction:${job.id}`;
       line.push(b('B57', directionLabel(job), { cls: '' }));
       if (job.buttons?.B58) more.push(textBox(k, '方向要改哪裡', '寫哪裡要改，AI 照著重寫方向'));
-      line.push(b('B58', '改方向', { input: textInput(k), draftKeys: [k] }));
+      line.push(b('B58', '改方向', { input: textInput(k, rs), draftKeys: [k] }));
       break;
     }
     case 'missing_fact':
       line.push(...factInputs(job, ctx, rs));
-      if (d.type === 'int') note = '只收整數。';
+      if (d.type === 'int') notes.push('只收整數。');
       break;
     case 'child_cancelled':
       line.push(b('B60', '照樣做完剩下的', { cls: '' }), b('B23', '放棄整件', { reason: true }));
-      if (job.buttons?.B23) note = '放棄整件要寫一句原因，按兩下才送出。';
+      if (job.buttons?.B23) notes.push('放棄整件要寫一句原因，按兩下才送出。');
       break;
     case 'report':
       line.push(b('B27', '看完了', { cls: '', action: 'report_seen' }), b('B28', '附 1 題', { cls: 'line', local: () => fill(rs.res, NOT_YET) }));
@@ -343,7 +353,7 @@ function actionFoot(job, ctx) {
     rs.below,
     why ? h('div', { class: 'r' }, why) : null,
     rs.res.textContent ? h('div', { class: 'r' }, rs.res) : rs.res,
-    note && btns.some((x) => x.tagName === 'BUTTON' && !x.disabled) ? hint(note) : null,
+    notes.length && btns.some((x) => x.tagName === 'BUTTON' && !x.disabled) ? notes.map(hint) : null,
   ];
 }
 
@@ -367,10 +377,11 @@ function chatFoot(job, ctx, key) {
     cls: '', draftKeys: [k],
     input: () => {
       sent = draft(k).trim();
+      if (!sent) fill(rs.res, '先寫一句再送');
       return sent ? { text: sent } : null;
     },
     onOk: () => {
-      // 送出成功先接在最後；之後重抓面板時以後端為準。
+      // 送出成功先接在最後；下次打開面板重抓時以後端為準。
       const entry = cache.get(key);
       if (entry?.state === 'ok' && Array.isArray(entry.data.chat)) entry.data.chat.push({ who: 'you', at: deps.getView()?.now ?? null, text: sent });
     },
@@ -385,6 +396,12 @@ function chatFoot(job, ctx, key) {
 
 // ---- 示意圖 ----
 
+// 圖：網址照格式說明「圖的網址」，不合的那張不畫、寫一句。
+const okSrc = (u) => typeof u === 'string' && /^(api|fixtures)\//.test(u) && !u.includes('..');
+function img(url, alt, cls = null) {
+  return okSrc(url) ? h('img', { class: cls, src: url, alt }) : h('p', { class: 'miss' }, '這張圖的網址不對');
+}
+
 function mockupBody(key, m) {
   const images = objects(m.images);
   const big = zoom.get(key);
@@ -392,13 +409,13 @@ function mockupBody(key, m) {
   if (shown) {
     return [
       h('div', { class: 'r' }, h('b', {}, `第 ${m.n} 版：${shown.name}`), h('span', { class: 'sp' }), h('button', { class: 'btn ghost sm', type: 'button', on: { click: () => { zoom.delete(key); redrawPanel(); } } }, '回到縮圖')),
-      h('img', { class: 'big', src: shown.url, alt: `示意圖第 ${m.n} 版：${shown.name}` }),
+      img(shown.url, `示意圖第 ${m.n} 版：${shown.name}`, 'big'),
     ];
   }
   return [
     hint(`第 ${m.n} 版，${images.length} 張；點圖放大。`),
     h('div', { class: 'thumbs' }, images.map((i) => h('button', { class: 'thumb', type: 'button', on: { click: () => { zoom.set(key, i.name); redrawPanel(); } } },
-      h('img', { src: i.url, alt: `示意圖：${i.name}` }), h('span', {}, i.name)))),
+      img(i.url, `示意圖：${i.name}`), h('span', {}, i.name)))),
   ];
 }
 
@@ -454,7 +471,7 @@ function fileBody(key, f) {
   if (f.state === 'loading') return [head, hint('讀取中…')];
   if (f.state === 'bad') return [head, h('div', { class: 'miss' }, `打不開：${f.reply ? str(f.reply.raw) ?? '後端沒有這個檔' : '連不上'}`)];
   const r = f.reply;
-  if (r.kind === 'image') return [head, h('img', { class: 'big', src: r.url, alt: f.name })];
+  if (r.kind === 'image') return [head, img(r.url, f.name, 'big')];
   return [head, r.cut ? hint('檔案太大，只顯示前 200 KB。') : null, doc(r.text ?? '')];
 }
 
@@ -462,7 +479,7 @@ function fileBody(key, f) {
 
 export function openRevisionPanel(rev) {
   const key = `rev:${rev.id}`;
-  if (!cache.has(key) || cache.get(key).state === 'bad') loadEntry(key, { revision: rev.id });
+  loadEntry(key, { revision: rev.id });
   openPanel({ ...revSpec(rev.id), key, tab: 'sum', back: null, refresh: () => revSpec(rev.id) });
 }
 
@@ -480,20 +497,20 @@ function revSpec(id) {
   if (!rev) return null;
   const key = `rev:${id}`;
   const entry = cache.get(key) ?? { state: 'loading' };
-  const data = entry.state === 'ok' ? entry.data : null;
+  const data = entry.data ?? null;
   const ctx = ctxOf(view);
   const rs = rowState(key);
   const refetch = () => loadEntry(key, { revision: id });
   const items = objects(data?.items);
-  const open = items.filter((it) => !it.settled && !it.kept_old);
+  const open = items.filter((it) => !it.settled && !it.kept_old && it.verdict !== 'keep_old');
   const undecided = items.filter((it) => it.verdict === 'unsure' && !it.picked && !it.kept_old && !it.settled);
   return {
     crumbs: ['等你', '步驟表換新版'],
     tabs: data ? [{ key: 'sum', label: '摘要' }, { key: 'cells', label: '新舊對照' }] : [{ key: 'sum', label: '摘要' }],
     body: (tab) => {
-      if (tab === 'cells') return cellsBody(data.cells);
+      if (tab === 'cells' && data) return cellsBody(data.cells);
       return [
-        entry.state === 'bad' ? failLine(entry, () => retry(key, { revision: id })) : entry.state === 'loading' ? hint('讀取中…') : null,
+        entry.state === 'bad' ? failLine(entry, () => retry(key, { revision: id })) : entry.state === 'loading' && !data ? hint('讀取中…') : null,
         kv('換了什麼', `${str(rev.summary) ?? ''}（「${rev.table}」第 ${rev.from} 版 → 第 ${rev.to} 版）`),
         kv('為什麼給你看', '前三次改版都先給你看 AI 怎麼判；判錯的退回，那件留在舊版走完。'),
         items.map((it) => revCard(it, ctx, rs, key, refetch)),

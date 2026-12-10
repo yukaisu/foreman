@@ -23,16 +23,25 @@ export function panelKey() {
   return cur?.key ?? null;
 }
 
+const hasTab = (spec, key) => (spec.tabs ?? []).some((t) => t.key === key);
+
+// 要的分頁還沒有（內容還在讀）：先停在第一個，記著 want，內容回來有那個分頁時再切過去。
+function pickTab(spec, want) {
+  if (want && hasTab(spec, want)) return { tab: want, want: null };
+  return { tab: spec.tabs?.[0]?.key ?? null, want: want ?? null };
+}
+
 export function openPanel(spec) {
   const same = cur?.key === spec.key;
-  const tab = spec.tab ?? (same ? cur.tab : null);
-  cur = { ...spec, tab: (spec.tabs ?? []).some((t) => t.key === tab) ? tab : spec.tabs?.[0]?.key ?? null };
-  draw();
+  const want = spec.tab ?? (same ? cur.want ?? cur.tab : null);
+  cur = { ...spec, ...pickTab(spec, want) };
+  draw({ keepScroll: false });
   if (!same) {
     onChange();
-    $('panel').scrollTop = 0;
     // 手機寬度總表收起：把面板捲到看得到。
     if (window.matchMedia('(max-width: 640px)').matches) window.scrollTo(0, 0);
+    // 鍵盤使用者：焦點移到面板標題。
+    document.getElementById('panel-title')?.focus();
   }
 }
 
@@ -50,10 +59,12 @@ export function closePanel() {
   document.querySelector(`[data-job="${id}"] [data-button="B10"], [data-rev="${id}"] [data-button="B10"]`)?.focus();
 }
 
+// 換分頁：只收這個面板有的分頁；使用者自己換過就不再等之前想去的那個。
 export function showTab(key) {
-  if (!cur) return;
+  if (!cur || !hasTab(cur, key)) return;
   cur.tab = key;
-  draw();
+  cur.want = null;
+  draw({ keepScroll: false });
 }
 
 // 畫面重畫時呼叫：照 refresh 重組內容，分頁不變。
@@ -62,9 +73,23 @@ export function redrawPanel() {
   if (cur.refresh) {
     const next = cur.refresh();
     if (!next) return closePanel();
-    cur = { ...cur, ...next, tab: (next.tabs ?? []).some((t) => t.key === cur.tab) ? cur.tab : next.tabs?.[0]?.key ?? null };
+    const merged = { ...cur, ...next };
+    const picked = cur.want && hasTab(merged, cur.want) ? { tab: cur.want, want: null } : { tab: hasTab(merged, cur.tab) ? cur.tab : merged.tabs?.[0]?.key ?? null, want: cur.want };
+    const moved = picked.tab !== cur.tab;
+    cur = { ...merged, ...picked };
+    return draw({ keepScroll: !moved });
   }
-  draw();
+  draw({ keepScroll: true });
+}
+
+// 重畫前焦點在面板裡哪一顆（分頁、按鈕、選項），重畫後找回來；打字格由 main.js 的 redraw 還。
+function focusKey(el) {
+  if (!el || !$('panel').contains(el) || el.dataset.draft) return null;
+  const d = el.dataset;
+  if (d.tab) return `[data-tab="${d.tab}"]`;
+  if (el.id === 'panel-title') return '#panel-title';
+  if (!d.button) return null;
+  return `[data-button="${d.button}"]${d.option ? `[data-option="${d.option}"]` : ''}${d.item ? `[data-item="${d.item}"]` : ''}`;
 }
 
 // 面板黏在頁頂下面：頁頂高度跟著系統橫條變，量了設給 CSS。
@@ -73,8 +98,10 @@ function stickTop() {
   document.documentElement.style.setProperty('--toph', `${top}px`);
 }
 
-function draw() {
+function draw({ keepScroll = true } = {}) {
   const el = $('panel');
+  const focus = focusKey(document.activeElement);
+  const scroll = keepScroll ? el.querySelector('.pb')?.scrollTop ?? 0 : 0;
   stickTop();
   $('lay').classList.add('open');
   el.hidden = false;
@@ -83,19 +110,42 @@ function draw() {
   const tabs = cur.tabs ?? [];
   const head = h('div', { class: 'ph' },
     h('button', { class: 'btn ghost sm back', type: 'button', 'data-button': 'B50', on: { click: closePanel } }, '← 回總表'),
-    h('h2', { class: 'tl', id: 'panel-title' }, crumbs.slice(0, -1).map((c) => [h('span', { class: 'up' }, c), ' › ']), title),
+    h('h2', { class: 'tl', id: 'panel-title', tabindex: -1 }, crumbs.slice(0, -1).map((c) => [h('span', { class: 'up' }, c), ' › ']), title),
     cur.back ? h('button', { class: 'btn ghost sm', type: 'button', on: { click: cur.back.onClick } }, cur.back.label) : null,
     h('button', { class: 'btn ghost sm close', type: 'button', 'data-button': 'B50', on: { click: closePanel } }, '關閉'));
   const tabRow = tabs.length > 1
-    ? h('div', { class: 'ptabs', role: 'tablist', 'aria-label': '面板分頁' }, tabs.map((t) =>
+    ? h('div', { class: 'ptabs', role: 'tablist', 'aria-label': '面板分頁', on: { keydown: tabKeys } }, tabs.map((t) =>
       h('button', {
-        type: 'button', role: 'tab', class: t.key === cur.tab ? 'on' : null, 'aria-selected': String(t.key === cur.tab), 'data-tab': t.key,
+        type: 'button', role: 'tab', id: `ptab-${t.key}`, class: t.key === cur.tab ? 'on' : null, 'aria-selected': String(t.key === cur.tab),
+        'aria-controls': 'panel-body', tabindex: t.key === cur.tab ? 0 : -1, 'data-tab': t.key,
         on: { click: () => showTab(t.key) },
       }, t.label)))
     : null;
-  const body = typeof cur.body === 'function' ? cur.body(cur.tab) : cur.body;
-  const foot = typeof cur.foot === 'function' ? cur.foot(cur.tab) : cur.foot;
+  // 內容畫壞（後端給了格式外的值）不留半套：面板裡寫一行，按鈕區不畫。
+  let body;
+  let foot;
+  try {
+    body = typeof cur.body === 'function' ? cur.body(cur.tab) : cur.body;
+    foot = typeof cur.foot === 'function' ? cur.foot(cur.tab) : cur.foot;
+  } catch (e) {
+    body = h('p', { class: 'miss' }, `這一頁畫不出來：${String(e?.message ?? e)}`);
+    foot = null;
+  }
   el.setAttribute('aria-labelledby', 'panel-title');
   el.dataset.panel = cur.key;
-  fill(el, head, tabRow, h('div', { class: 'pb', role: tabRow ? 'tabpanel' : null }, body), foot ? h('div', { class: 'pf' }, foot) : null);
+  const pb = h('div', { class: 'pb', id: 'panel-body', role: tabRow ? 'tabpanel' : null, 'aria-labelledby': tabRow ? `ptab-${cur.tab}` : null }, body);
+  fill(el, head, tabRow, pb, foot ? h('div', { class: 'pf' }, foot) : null);
+  pb.scrollTop = scroll;
+  if (focus) el.querySelector(focus)?.focus();
+}
+
+// 分頁列：左右鍵換分頁（照常見的分頁按法）。
+function tabKeys(e) {
+  if (!cur || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+  const keys = (cur.tabs ?? []).map((t) => t.key);
+  const i = keys.indexOf(cur.tab);
+  const next = e.key === 'Home' ? 0 : e.key === 'End' ? keys.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : keys.length - 1)) % keys.length;
+  e.preventDefault();
+  showTab(keys[next]);
+  document.getElementById(`ptab-${keys[next]}`)?.focus();
 }
