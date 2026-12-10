@@ -508,7 +508,8 @@ fn stopping_the_unit_takes_the_background_program_too() {
 fn killed_halfway_resumes_the_same_conversation() {
     let stage = Stage::new("resume");
     let job = stage.open(
-        "依序做，每步分開：1) 建立 part1.txt 內容 A；2) 用 Bash 前景執行 `timeout 20 tail -f /dev/null`；3) 建立 part2.txt 內容 B。做完回報過。",
+        // 「內容 A」曾被 AI 讀成「內容待提供」而停下：寫明檔案內容就是那一個字母。
+        "依序做，每步分開做：1) 建立檔案 part1.txt，檔案內容就是一個大寫英文字母 A；2) 用 Bash 前景執行 `timeout 20 tail -f /dev/null`（會等 20 秒，這是正常的）；3) 建立檔案 part2.txt，檔案內容就是一個大寫英文字母 B。三步都做完回報過。",
     );
     let run = stage.run();
     let part1 = stage.work(job).join("part1.txt");
