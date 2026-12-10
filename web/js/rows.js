@@ -6,6 +6,7 @@ import { kindOf, slotOf } from './board.js';
 import { isNew, LOCAL_ONLY, pressable } from './rules.js';
 import { childLine, clock, headline, idle, KIND_LABEL, prText, snoozeText, TRACKS, waited, waitsText, whyText } from './text.js';
 import { NOT_YET } from './topbar.js';
+import { press, resultFor } from './act.js';
 
 // 格式外的值不讓整張總表畫不出來：陣列只留物件、查表只認自己的鍵。
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
@@ -18,18 +19,25 @@ function rowState() {
 }
 
 // 一顆按鈕。job 是 null 時看整包的頁面層按鈕。回 null＝這顆沒列、不畫。
-// opts：cls 樣式、onClick 只在畫面動的按鈕自己的動作、attrs 多的屬性、always 沒列也畫（只給只在畫面動的）。
+// opts：cls 樣式、onClick 只在畫面動的按鈕自己的動作、attrs 多的屬性、always 沒列也畫（只給只在畫面動的）；
+//   會改東西的按鈕另收 action（一顆按鈕有好幾個動作時必給）、input（() => 物件，回 null 不送）、reason、variant、
+//   list（代替 job.buttons／snapshot.buttons，記下的事與檢討試行那一則用）、scope（頁面層結果字的鍵）。送出走 act.js 的 press。
 export function button(ctx, rs, job, code, label, opts = {}) {
-  const list = job ? job.buttons ?? {} : ctx.snapshot.buttons ?? {};
-  const attrs = { class: `btn sm ${opts.cls ?? 'ghost'}`, type: 'button', 'data-button': code, ...(opts.attrs ?? {}) };
+  const list = opts.list ?? (job ? job.buttons ?? {} : ctx.snapshot.buttons ?? {});
+  const attrs = { class: `btn sm ${opts.cls ?? 'ghost'}`, type: 'button', 'data-button': code, 'data-action': opts.action ?? null, ...(opts.attrs ?? {}) };
   if (LOCAL_ONLY.has(code)) {
-    if (!opts.always && !(code in list)) return null;
+    if (!opts.always && !Object.hasOwn(list, code)) return null;
     return h('button', { ...attrs, on: { click: opts.onClick ?? (() => fill(rs.res, NOT_YET)) } }, label);
   }
-  const state = pressable({ up: ctx.up, snapshot: ctx.snapshot, button: list[code] });
+  const b = Object.hasOwn(list, code) ? list[code] : undefined;
+  const state = pressable({ up: ctx.up, snapshot: ctx.snapshot, button: b });
   if (state === null) return null;
   if (!state.can) rs.whys.add(whyText(state.why));
-  return h('button', { ...attrs, disabled: !state.can, on: { click: () => fill(rs.res, NOT_YET) } }, label);
+  const click = () => {
+    press({ code, action: opts.action, variant: opts.variant, job, check: b?.check ?? null, input: opts.input, reason: opts.reason, label, scope: opts.scope });
+    fill(rs.res, resultFor(job ?? opts.scope));
+  };
+  return h('button', { ...attrs, disabled: !state.can, on: { click } }, label);
 }
 
 // 停用原因：同一列好幾顆停用時只寫一次。

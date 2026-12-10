@@ -1,10 +1,10 @@
 // 摘要行、本週總表的標題列與各組。分組與排法在 board.js，一列怎麼畫在 rows.js。
 // 摘要行與標題列只在第一次畫（搜尋框不被換掉，打字時游標不會跑掉）；之後切分組、攤開、搜尋都只重畫 #groups。
 import { h, fill, icon } from './dom.js';
-import { byStream, classify, GROUP_ORDER, tabCount } from './board.js';
+import { byStream, classify, GROUP_ORDER, revealKeys, tabCount } from './board.js';
 import { button, jobRow, newJobRow, revisionRow } from './rows.js';
 import { snoozeText } from './text.js';
-import { NOT_YET } from './topbar.js';
+import { summaryRows } from './summary.js';
 
 const $ = (id) => document.getElementById(id);
 const TITLES = { you: '等你', working: '在做', waiting: '在等', not_started: '還沒開始', finished: '做完' };
@@ -17,8 +17,9 @@ let els;
 
 const searching = () => ui.query.trim() !== '';
 
-// 預設攤開：搜尋時全部攤開；回顧中做完組攤開。
+// 預設攤開：搜尋時全部攤開；回顧中做完組攤開。搜尋時做完組一律攤開（收起過也一樣，不然搜得到卻看不到）。
 function isOpen(key) {
+  if (key === 'finished' && searching()) return true;
   if (ui.closed.has(key)) return false;
   return ui.allOpen || ui.open.has(key) || searching() || (key === 'finished' && view.snapshot.mode === 'review');
 }
@@ -123,11 +124,8 @@ export function renderTable(v, tz) {
   const n = tabCount(classify(s));
   document.title = n ? `${n} 件等你 · now` : 'now';
 
-  const sums = [h('div', { class: 'sumrow', 'data-sum': 'standup' }, h('div', { class: 'sh' }, h('b', {}, '今天早會稿'), h('span', {}, NOT_YET)))];
-  if (s.mode === 'planning' || s.mode === 'review') {
-    sums.push(h('div', { class: `sumrow ${s.mode === 'planning' ? 'mode' : 'rv'}`, 'data-sum': 'mode' },
-      h('div', { class: 'sh' }, h('b', {}, s.mode === 'planning' ? '規劃中' : '回顧中'), h('span', {}, `內容${NOT_YET}`))));
-  }
+  // 摘要行畫在 #sums，refreshTable() 重畫時只換它與 #groups，不動搜尋框。
+  const sums = h('div', { id: 'sums' });
   const pageRs = { res: h('span', { class: 'res', 'aria-live': 'polite' }), whys: new Set() };
   const cx = ctxFor({ children: {}, above: {} });
   const seenAll = button(cx, pageRs, null, 'B08', '全部看過');
@@ -137,6 +135,7 @@ export function renderTable(v, tz) {
     byStream: h('button', { type: 'button', 'data-button': 'B07', on: { click: () => setBy('stream') } }, '依主線'),
     openAll: h('button', { class: 'btn ghost sm', type: 'button', 'data-button': 'B09', on: { click: toggleAll } }),
     groups: h('div', { id: 'groups' }),
+    sums,
   };
   const search = h('input', { class: 'search', type: 'search', 'aria-label': '搜尋工作', placeholder: '搜尋工作', on: { input: (e) => { ui.query = e.target.value; draw(); } } });
   fill($('board'), sums,
@@ -146,7 +145,43 @@ export function renderTable(v, tz) {
       seenAll, els.openAll,
       pageRs.whys.size ? h('span', { class: 'res why' }, [...pageRs.whys].join('；')) : null, pageRs.res),
     els.groups);
+  refreshTable();
+}
+
+// 重畫摘要行與各組（按鈕成功後、早會稿攤開收起時用）；搜尋框與標題列不換。
+export function refreshTable() {
+  fill(els.sums, summaryRows({ view, tz: timeZone, ctx: ctxFor({ children: {}, above: {} }), redraw: refreshTable, reveal }));
   draw();
+}
+
+// 點早會稿一句：在總表找那件、捲到眼前並亮一下。被收起的先攤開（做完組、晚點提醒、新工作、指揮線底下），
+// 被搜尋濾掉的先清掉搜尋字。不在本週總表回 false。
+export function reveal(id) {
+  const find = () => els.groups.querySelector(`[data-job="${Number(id)}"]`);
+  let el = find();
+  if (!el) {
+    if (searching()) {
+      ui.query = '';
+      const box = document.querySelector('#board input.search');
+      if (box) box.value = '';
+    }
+    if (ui.by !== 'state') setBy('state');
+    const keys = revealKeys(classify(view.snapshot), Number(id));
+    if (keys === null) return false;
+    for (const k of keys) {
+      ui.closed.delete(k);
+      ui.open.add(k);
+    }
+    draw();
+    el = find();
+  }
+  if (!el) return false;
+  el.scrollIntoView({ block: 'center' });
+  el.classList.remove('flash');
+  void el.offsetWidth;
+  el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 1200);
+  return true;
 }
 
 function setBy(by) {
