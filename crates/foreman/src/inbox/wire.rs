@@ -15,6 +15,9 @@
 //!
 //! `Ask` 只有人會做的事；「AI 交結果」「工人不見了」這類只有程式自己該送的事，格式裡根本沒有。
 //! 也沒有「是誰」這一欄：收的一方一律記成指令（`serve::to_store`）。
+//!
+//! 刻意不處理：版本不同時不試著轉換舊長相（叫人重啟控制程式就好，兩邊是同一支程式）；不壓縮、不分段
+//! （一行最多 16 MiB，本機送幾毫秒）。
 
 use crate::store::schema::MIGRATIONS;
 use crate::store::{Edit, JobId, Millis, Move, NewJob, Opening, StoreError, Words};
@@ -27,6 +30,7 @@ use std::collections::BTreeMap;
 pub const FORMAT: u32 = 1;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
+/// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
 pub const LIMIT: usize = 16 * 1024 * 1024;
 
 /// 版本不同時回的原因；指令照印給人看。

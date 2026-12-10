@@ -1,12 +1,14 @@
 //! 控制程式那一側：在資料檔旁邊開通道（`<資料檔>.sock`），收指令送來的要求，排進寫入的執行緒，回一行結果。
 //!
 //! - 開：拿著寫入權才走到這裡，留著的舊連接口（含開到一半留下的 `.sock.new`）一定是死掉的控制程式的，
-//!   兩個都先刪；綁在 `.sock.new`、權限設成只給本人（0600）、再改名成正式名，權限設好才出現。
+//!   兩個都先刪；綁在 `.sock.new`、權限設成只給本人（0600）、再改名成正式名：正式名出現時權限已經設好。
+//!   暫存名剛綁好到設權限之間那一瞬間權限照 umask；指令只連正式名，不會連到它。
 //! - 收：一條執行緒（`foreman-inbox`）不擋住地等連線、每 100 毫秒看一次要不要停；每個連線另起一條執行緒，
 //!   讀寫各等最多 5 秒。寫照舊排進寫入的執行緒，一件一件寫，跟巡查同一隊。
 //! - 每處理完一個要求印一行（`指令：核准 工作 1 → 照做了（第 4 版）`）：拿到結束碼 4 的人回來查得到那次寫了沒。
 //!   連上卻一個字都沒送就斷的連線不回、不印（指令那一側不會這樣做）。
-//! - 停：設停止旗標、等收件的執行緒結束、刪連接口。`Inbox` 借著 `Writer`，一定比它先丟：
+//! - 停：設停止旗標、等收件的執行緒與還在處理的連線都結束（每個連線最多等讀寫各 5 秒）、刪連接口：
+//!   停下當下送進來、已經寫了的要求，那一行一定印得出來。`Inbox` 借著 `Writer`，一定比它先丟：
 //!   反過來的話，鎖放掉後新起的控制程式開好的通道會被這裡刪掉。
 //!
 //! 保護不到：通道只有本人這個帳號連得進去，但用這個帳號跑的任何程式（包括 AI）都送得進核准，
@@ -33,10 +35,11 @@ use std::time::Duration;
 /// 連接口路徑最長幾個位元組（系統的上限 108 含結尾的 0）。
 pub const MAX_PATH: usize = 107;
 
-/// 多久看一次要不要停。
+/// 沒有連線時多久看一次要不要停：按 Ctrl-C 到停下多等這麼久，人感覺不到；再短只是多醒幾次。
 const NAP: Duration = Duration::from_millis(100);
 
-/// 每個連線讀一行、寫一行各等多久。
+/// 每個連線讀、寫各自最多等多久（每次讀寫的上限，不是整個要求的總時限）。指令那一側送完一整行才等回覆，
+/// 正常幾毫秒就送完；什麼時候放開：要求大到本機送一行要超過幾秒（現在的表只有幾 KB）。
 const IO_WAIT: Duration = Duration::from_secs(5);
 
 /// 通道的路徑：資料檔真正的位置後面加 `.sock`（跟鎖檔同一套找法）。
@@ -115,19 +118,27 @@ impl Drop for Inbox<'_> {
     }
 }
 
-/// 收件的執行緒：等連線，每個連線交給一條新的執行緒。
+/// 收件的執行緒：等連線，每個連線交給一條新的執行緒；停的時候等還在處理的連線都結束才回。
 fn accept(listener: &UnixListener, handle: &Handle, stop: &AtomicBool) {
+    let mut busy: Vec<JoinHandle<()>> = Vec::new();
     while !stop.load(Ordering::SeqCst) {
+        busy.retain(|t| !t.is_finished());
         match listener.accept() {
             Ok((stream, _)) => {
                 let h = handle.clone();
                 // 起不了執行緒時連線跟著關掉，指令那一側拿到結束碼 4（這時其實沒寫，但它分不出來）。
-                let _ = std::thread::Builder::new()
+                if let Ok(t) = std::thread::Builder::new()
                     .name("foreman-inbox-conn".to_string())
-                    .spawn(move || serve_one(stream, &h));
+                    .spawn(move || serve_one(stream, &h))
+                {
+                    busy.push(t);
+                }
             }
             Err(_) => std::thread::sleep(NAP),
         }
+    }
+    for t in busy {
+        let _ = t.join();
     }
 }
 

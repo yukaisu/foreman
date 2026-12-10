@@ -21,7 +21,8 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// 送出後等回覆最多多久。一筆寫入只要幾毫秒，20 件同時送也遠不到。
+/// 送出、等回覆各自最多等多久（每次讀寫的上限，不是整個要求的總時限）。一筆寫入只要幾毫秒，20 件同時送也遠不到。
+/// 什麼時候放開：控制程式那邊一筆寫入常常要好幾秒（看它印的「一輪最長」）。
 const WAIT: Duration = Duration::from_secs(10);
 
 /// 寫入要走哪條路。

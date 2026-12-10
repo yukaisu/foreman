@@ -34,7 +34,12 @@ use std::time::{Duration, Instant};
 use store_common::{clock, readable, send, temp_dir};
 
 /// 起子行程與「測試自己開寫入那一支、用完放掉」不能同時發生（原因見 `cli_job.rs` 同名的那個）。
+/// 這支檔裡起子行程的地方（含問 systemd、送 `kill`）一律拿著它。
 static FORK: Mutex<()> = Mutex::new(());
+
+fn forking() -> std::sync::MutexGuard<'static, ()> {
+    FORK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 #[derive(Debug, PartialEq, Eq)]
 struct Out {
@@ -44,13 +49,13 @@ struct Out {
 }
 
 fn spawn(mut cmd: Command) -> Child {
-    let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = forking();
     cmd.spawn().unwrap()
 }
 
 /// 拿著 `FORK` 放掉寫入權：放掉的當下不能有剛分出來的子行程帶著鎖。
 fn release(w: Writer) {
-    let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = forking();
     drop(w);
 }
 
@@ -231,7 +236,7 @@ impl Site {
 
     fn with_writer<T>(&self, f: impl FnOnce(&Handle) -> T) -> T {
         let w = {
-            let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = forking();
             Writer::open(&self.db, clock()).unwrap()
         };
         let got = f(&w.handle());
@@ -274,6 +279,7 @@ impl Site {
 
 impl Drop for Site {
     fn drop(&mut self) {
+        let _guard = forking();
         let sys = Systemd::default();
         if let Ok(names) = Names::new(&runs_dir(&self.db))
             && let Ok(units) = sys.alive(&names.all_prefix())
@@ -307,10 +313,13 @@ impl Daemon {
 
     /// 客氣地請它停，等它結束，回結束碼。
     fn stop(mut self) -> Option<i32> {
-        let ok = Command::new("kill")
-            .args(["-TERM", &self.child.id().to_string()])
-            .status()
-            .unwrap();
+        let ok = {
+            let _guard = forking();
+            Command::new("kill")
+                .args(["-TERM", &self.child.id().to_string()])
+                .status()
+                .unwrap()
+        };
         assert!(ok.success());
         let until = Instant::now() + Duration::from_secs(10);
         while Instant::now() < until {
@@ -490,7 +499,11 @@ fn dropping_a_job_while_its_ai_runs_stops_the_worker() {
         "那次執行收尾成取消、工人收掉",
         || {
             let ended = runs(&s)[0].result.as_deref() == Some("cancelled");
-            ended && !sys.alive(&prefix).unwrap().contains(&unit)
+            let alive = {
+                let _guard = forking();
+                sys.alive(&prefix).unwrap()
+            };
+            ended && !alive.contains(&unit)
         },
     );
     std::thread::sleep(Duration::from_millis(300));
@@ -545,7 +558,7 @@ fn leftovers_from_a_killed_control_program_do_not_block() {
     assert_eq!(o.code, Some(0), "沒有控制程式時要直接寫：{o:?}");
     // 別支拿著寫入權、連接口是死的：確定沒送出，回 3。
     let w = {
-        let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = forking();
         Writer::open(&s.db, clock()).unwrap()
     };
     let o = s.run(&["job", "approve", "1", "--seen", "3"]);
@@ -563,7 +576,7 @@ fn leftovers_from_a_killed_control_program_do_not_block() {
 /// 假通道：測試自己拿著寫入權、在通道位置開連接口，收一個要求後照 `answer` 做。
 fn fake_inbox(s: &Site, answer: Option<&'static str>, args: &[&str]) -> Out {
     let w = {
-        let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = forking();
         Writer::open(&s.db, clock()).unwrap()
     };
     let _ = std::fs::remove_file(s.sock());
@@ -746,4 +759,35 @@ fn a_path_too_long_for_the_socket_stops_the_control_program() {
     let mut out = String::new();
     o.stdout.as_slice().read_to_string(&mut out).unwrap();
     assert!(out.is_empty(), "沒開好通道就不印開場：{out}");
+}
+
+/// 控制程式那一側：送了半行就斷、送了半行就停著不動（5 秒後逾時），都不寫、不回，各印一行，控制程式照常跑。
+#[test]
+fn half_a_line_is_not_written_and_is_reported() {
+    let s = site("half");
+    s.new_job("gates", &["--given", "extra=false"]);
+    let d = s.daemon();
+    let half = br#"{"format":1,"schema":"#;
+    let mut gone = UnixStream::connect(s.sock()).unwrap();
+    gone.write_all(half).unwrap();
+    drop(gone);
+    let mut stuck = UnixStream::connect(s.sock()).unwrap();
+    stuck.write_all(half).unwrap();
+    wait_until(Duration::from_secs(10), "兩行都印出來", || {
+        d.said().len() == 2
+    });
+    let said = d.said();
+    assert!(
+        said.contains(&"指令：讀到一半就斷了，沒照做".to_string()),
+        "{said:#?}"
+    );
+    assert!(
+        said.contains(&"指令：讀到一半逾時，沒照做".to_string()),
+        "{said:#?}"
+    );
+    let mut back = String::new();
+    stuck.read_to_string(&mut back).unwrap();
+    assert_eq!(back, "", "逾時的不回");
+    assert_eq!(s.read(1).row.version, 1);
+    assert_eq!(d.stop(), Some(0));
 }
