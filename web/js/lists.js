@@ -156,8 +156,10 @@ export function openList(key, { fresh = false, fromMenu = false } = {}) {
   if (fresh) {
     listRes.delete(key);
     viaMenu.set(key, fromMenu);
-    // 每日整理從左欄打開就重抓（頁面開著時後端可能又補了幾則，上次拿不到的也再試一次）；從一件點回來的不重抓。
-    if (key === 'digest') for (const k of [...cache.keys()]) if (k.startsWith('digest:')) cache.delete(k);
+    // 每日整理從左欄打開就重抓最新那天（頁面開著時後端可能又補了幾則，上次拿不到的也再試一次）；
+    // 抓回來前上次的內容與分頁照樣畫。從一件點回來的不重抓；沒抓過的由畫的時候抓。
+    const d = deps.getView()?.snapshot?.digest?.date;
+    if (key === 'digest' && typeof d === 'string' && cache.has(`digest:${d}`)) fetchInto(`digest:${d}`, { digest: d }, 'digest_panel', 'list:digest', { redraw: false });
   }
   const spec = listSpec(key);
   if (!spec) return;

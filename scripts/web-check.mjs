@@ -895,6 +895,20 @@ async function checkListPresses(browser, url) {
       const t = await page.textContent('#panel [data-row="digest:902"] .res.bad');
       if (!t.startsWith('沒成功')) bad.push(`每日整理 902 沒成功那列寫「${t}」`);
     });
+    // 每日整理關掉再從左欄打開：重抓最新那天一次（後端可能又補了幾則），抓回來前上次的列照樣在。
+    {
+      let asked = 0;
+      const count = (r) => r.url().includes('api/panel?digest=') && asked++;
+      page.on('request', count);
+      await page.click('#panel .ph .close');
+      await page.click('#side [data-entry="digest"]');
+      const kept = await page.$('#panel [data-row="digest:901"]');
+      await page.waitForFunction(() => !document.getElementById('panel').textContent.includes('讀取中…'), null, { timeout: 3000 }).catch(() => {});
+      await page.waitForTimeout(400);
+      page.off('request', count);
+      if (asked !== 1 || !kept) bad.push(`每日整理關掉再打開：向後端要了 ${asked} 次（該 1 次），重抓中上次的列${kept ? '在' : '不見了'}`);
+      seen.listPresses++;
+    }
     await step('試行 #62 按〔再記錄〕（還留在清單）', async () => {
       await page.click('#side [data-entry="checks"]');
       await page.click('#panel [data-row="checks:62"] button[data-button="B47"]:has-text("再記錄")');
