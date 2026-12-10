@@ -144,7 +144,7 @@ function actionOf(code, action) {
 
 // 按下一顆會改東西的按鈕。me：{code, action, variant, key, job, check, input, reason, scope, draftKeys, onOk}
 //   job 是那件工作（頁面層是 null）；input 是函式或值，函式回 null＝不送；reason 為 true 先出原因框；
-//   draftKeys 是送出成功後要清掉的打字格鍵；onOk(reply) 成功後再做的事。
+//   draftKeys 是送出成功後要清掉的打字格鍵；onOk(reply) 成功後再做的事；onBad() 沒成功時、重畫前再做的事。
 // 回一個字說這次怎麼了：armed（第一下）、need_reason（原因空白）、busy（還在送）、no_input、ok、bad、unpaired。
 export async function press(me) {
   const action = actionOf(me.code, me.action);
@@ -202,8 +202,9 @@ export async function press(me) {
   }
   results.set(key, { code: me.code, phase: said.phase, text: said.text });
   if (said.phase !== 'ok') {
-    // 要原因的沒成功：原因框照樣開著（字也還在），改一改再按。
-    if (me.reason) armed = { id, at: deps.now(), timed: false };
+    // 要原因的沒成功：原因框照樣開著（字也還在），改一改再按；處理中已經開了別顆的就不搶。
+    if (me.reason && !armed) armed = { id, at: deps.now(), timed: false };
+    me.onBad?.();
     deps.redraw();
     return 'bad';
   }

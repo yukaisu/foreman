@@ -11,6 +11,11 @@ function okAttr(name) {
   return PLAIN.has(name) || name.startsWith('aria-') || name.startsWith('data-');
 }
 
+// 圖的網址收不收：照格式說明「圖的網址」，同站相對網址、api/ 開頭（開發假資料另收 fixtures/），不帶 ..。
+export function okSrc(v) {
+  return typeof v === 'string' && /^(fixtures|api)\//.test(v) && !v.includes('..');
+}
+
 export function h(tag, attrs = {}, ...children) {
   const svg = SVG_TAGS.has(tag);
   const el = svg ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);
@@ -24,7 +29,7 @@ export function h(tag, attrs = {}, ...children) {
       el.setAttribute('href', String(v));
     } else if (k === 'src') {
       // 只給 <img>，只收同站的假資料圖與後端給的圖（fixtures/、api/ 開頭）；其他網址一律不收。
-      if (tag !== 'img' || !/^(fixtures|api)\//.test(String(v)) || String(v).includes('..')) throw new Error(`不收這個 src：${v}`);
+      if (tag !== 'img' || !okSrc(v)) throw new Error(`不收這個 src：${v}`);
       el.setAttribute('src', String(v));
     } else if (BOOL.has(k)) {
       el.toggleAttribute(k, Boolean(v));

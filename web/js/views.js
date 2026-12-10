@@ -1,7 +1,7 @@
 // 右側面板的內容：一件工作的面板（摘要、計畫全文、審查全文、示意圖、產出、對話）與改版報告面板。
 // 外框在 panel.js；面板內容打開時才向後端要（source.js 的 panel、file），按鈕跟列上同一套（rows.js 的 button），
 // 句子怎麼組在 text.js。拿不到內容時面板照樣打開，寫原因與〔再試一次〕。
-import { h, fill, icon } from './dom.js';
+import { h, fill, icon, okSrc } from './dom.js';
 import { kindOf, slotOf } from './board.js';
 import { childLine, clock, headline, KIND_LABEL, prText, snoozeText, waitsText } from './text.js';
 import { draft, setDraft } from './act.js';
@@ -65,7 +65,7 @@ function failLine(entry, retry) {
 async function loadEntry(key, q) {
   const view = deps.getView();
   if (view?.transport !== 'up') {
-    cache.set(key, { state: 'bad', why: '連不上，拿不到這件的內容' });
+    cache.set(key, { state: 'bad', why: '連不上，拿不到這件的內容', data: cache.get(key)?.data ?? null });
     return redrawIf(key);
   }
   // 重抓時先留著上次的內容照樣畫，回來再換。
@@ -397,7 +397,6 @@ function chatFoot(job, ctx, key) {
 // ---- 示意圖 ----
 
 // 圖：網址照格式說明「圖的網址」，不合的那張不畫、寫一句。
-const okSrc = (u) => typeof u === 'string' && /^(api|fixtures)\//.test(u) && !u.includes('..');
 function img(url, alt, cls = null) {
   return okSrc(url) ? h('img', { class: cls, src: url, alt }) : h('p', { class: 'miss' }, '這張圖的網址不對');
 }

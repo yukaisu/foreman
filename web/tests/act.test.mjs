@@ -4,6 +4,8 @@
 import { test, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { ACTIONS, ARM_MS, draft, isArmed, isPending, press, reasonKey, resetAct, resultFor, setDraft, setupAct } from '../js/act.js';
+import { isEnter } from '../js/rows.js';
+import { okSrc } from '../js/dom.js';
 
 let sent;
 let reply;
@@ -202,6 +204,37 @@ test('打到一半的字：存的字跨重畫還在，只有送成功才清；�
   await press({ code: 'B37', job: view.snapshot.jobs[0], input: () => ({ text: draft('chat:412') }), draftKeys: ['chat:412'] });
   assert.equal(draft('chat:412'), '');
   assert.equal(sent[1].input.text, '作者連結加底線');
+});
+
+test('沒成功：onBad 在重畫前做；處理中別顆開了原因框，這顆失敗不搶', async () => {
+  reply = { format: 3, ok: false, error: 'refused', reason: 'not_now', raw: 'x' };
+  const a = { code: 'B23', job: view.snapshot.jobs[0], reason: true };
+  const b = { code: 'B23', job: view.snapshot.jobs[1], reason: true };
+  await press(a);
+  setDraft(reasonKey(a), '不做了');
+  let release;
+  const order = [];
+  reply = () => new Promise((ok) => (release = ok));
+  setupAct({ redraw: () => order.push('redraw') });
+  const pa = press({ ...a, onBad: () => order.push('bad') });
+  await press(b); // 處理中開了 b 的原因框
+  release({ format: 3, ok: false, error: 'refused', reason: 'not_now', raw: 'x' });
+  assert.equal(await pa, 'bad');
+  assert.equal(isArmed(b), true);
+  assert.equal(isArmed(a), false);
+  assert.deepEqual(order.slice(-2), ['bad', 'redraw']);
+});
+
+test('Enter 才算送出；輸入法還在選字的不算', () => {
+  assert.equal(isEnter({ key: 'Enter', isComposing: false, keyCode: 13 }), true);
+  assert.equal(isEnter({ key: 'Enter', isComposing: true, keyCode: 13 }), false);
+  assert.equal(isEnter({ key: 'Enter', isComposing: false, keyCode: 229 }), false);
+  assert.equal(isEnter({ key: 'a', isComposing: false, keyCode: 65 }), false);
+});
+
+test('圖的網址只收 api/、fixtures/ 開頭、不帶 ..', () => {
+  for (const ok of ['api/file?job=1&name=a.png&raw=1', 'fixtures/panels/img/a.svg']) assert.equal(okSrc(ok), true, ok);
+  for (const bad of ['/api/x', 'https://x/a.png', 'javascript:alert(1)', 'api/../x', 'fixtures\\x', 'img/a.png', null, 3]) assert.equal(okSrc(bad), false, String(bad));
 });
 
 test('每顆按鈕的動作至少一個', () => {

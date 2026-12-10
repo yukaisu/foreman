@@ -425,11 +425,11 @@ export function newJobActs(job, ctx, rs) {
   const any = go ?? later ?? drop;
   let into = null;
   if (any) {
-    const me = { code: 'B31', action: 'job_merge_into', key: 'job_merge_into', job, check: job.buttons?.B31?.check ?? null, draftKeys: keys, onOk: () => ctx.markMerged?.(job.id) };
+    // 沒成功就把下拉退回「併進…」，同一件才能再選一次。
+    const me = { code: 'B31', action: 'job_merge_into', key: 'job_merge_into', job, check: job.buttons?.B31?.check ?? null, draftKeys: keys, onOk: () => ctx.markMerged?.(job.id), onBad: () => setDraft(intoKey, '') };
     into = draftSelect(intoKey, '併進哪一件', mergeTargets(job, ctx), {
       first: '併進…', disabled: any.disabled,
-      // 沒成功就把下拉退回「併進…」，同一件才能再選一次。
-      onPick: async (v) => v && (await press({ ...me, input: () => ({ into: Number(v), ...tags() }) })) !== 'ok' && setDraft(intoKey, ''),
+      onPick: (v) => v && press({ ...me, input: () => ({ into: Number(v), ...tags() }) }),
     });
     into.dataset.button = 'B31';
   }
