@@ -3,11 +3,14 @@
 //! 邊界：查的是——規格的每個按鈕編號在說明裡都有著落（動作表，或「只在畫面上動」那段）；
 //! 動作表每一列的寫法（動作名、退、兩次、版本號、範例欄只收固定的幾種字）；假資料裡出現的按鈕都查得到；
 //! 每筆送出範例的動作屬於它送的那顆按鈕、`check` 與 `input` 的欄名跟表一樣；成功的範例送出的版本號與
-//! `check` 跟假資料裡那件一樣（記下的事、檢討與試行的按鈕到那一則找）、回來的版本號照表加一或不變；
+//! `check` 跟假資料裡那件一樣（記下的事、檢討與試行的按鈕到那一則找；回報、考題先找工作、工作身上沒有就照
+//! `check.report`、`check.quiz` 到整包 `reports`、`quizzes` 找；每日整理照 `input.item` 到面板假資料的 `digests` 找）、
+//! 回來的版本號照表加一或不變；
 //! B41、B45 的件號清單跟同一份檔對得上；
 //! 範例欄寫「有」的動作都有成功的例子；〔開始〕兩種結果都有例子。
 //! 保護不到：後端真的照表做事（後端還沒寫）；`input` 每欄值的型別；退與兩次抄得對不對——正本是
-//! 《版面規格》第 9 節，不在這個 repo，靠改表時逐列對照與審查；成功範例回來那件除了版本號以外改得合不合理。
+//! 《版面規格》第 9 節，不在這個 repo，靠改表時逐列對照與審查；成功範例回來那件除了版本號以外改得合不合理；
+//! `notice_seen` 的範例有沒有指到沒有所屬工作的那則回報（只查找得到那則與它的按鈕）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod web_common;
@@ -342,7 +345,12 @@ fn digest_item(p: &Value, input: &Value) -> Result<Value, String> {
         .flat_map(|day| day["items"].as_array().into_iter().flatten())
         .find(|it| it["id"] == input["item"])
         .cloned()
-        .ok_or_else(|| format!("input.item 是 {}，面板假資料的 digests 裡找不到那一則", input["item"]))
+        .ok_or_else(|| {
+            format!(
+                "input.item 是 {}，面板假資料的 digests 裡找不到那一則",
+                input["item"]
+            )
+        })
 }
 
 /// 頁面層送出的那顆按鈕在哪一則：`Ok(None)` 是在整包的 `buttons`；`Err` 是 `input` 指到的那則找不到。
@@ -497,7 +505,9 @@ fn every_reply_example_matches_the_table_and_its_fixture() {
                 // 那件身上沒有這顆（例如做完的工作附的考題）：到整包的回報、考題找同一則。
                 if job["buttons"][button].is_null() {
                     match check_item(&f, button, action, &sent["check"]) {
-                        Ok(Some(item)) if item["job"]["id"] == sent["job"] => &item["buttons"][button],
+                        Ok(Some(item)) if item["job"]["id"] == sent["job"] => {
+                            &item["buttons"][button]
+                        }
                         Ok(Some(_)) => {
                             wrong.push(format!("{at}：check 指到的那則不屬於送出的這件"));
                             continue;

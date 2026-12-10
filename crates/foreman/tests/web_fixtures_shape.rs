@@ -7,7 +7,12 @@
 //! 只有寫成句子的巢狀物件（`ai`、`snooze`、`you.detail` 這類）的欄位型別抄在 `NESTED`、`DETAILS`，
 //! 由 `nested_shapes_match_doc` 查說明裡真的有同樣的 `{a, b}` 那一段。
 //!
-//! 保護不到：說明沒明寫的關係（例如等你的哪一類該配哪幾顆按鈕）；後端真的照格式產資料（後端還沒寫，
+//! 左欄清單的 `reports`、`quizzes`、`courses`、`standups_past`、`digest` 與面板的 `digests` 也照說明的表查；
+//! 工作身上的〔看完了〕、考題按鈕要指到同一份裡的那一則（`RuleReport`、`RuleQuiz` 兩條連帶規則）。
+//!
+//! 保護不到：說明沒明寫的關係（例如等你的哪一類該配哪幾顆按鈕）；說明用句子寫、這裡沒逐條查的幾條：
+//! 可以上的課 `state` 不是 `ok` 時 `done`、`total`、`next`、`due` 要是 null，`missing` 只在 `incomplete`、`why` 只在 `error`，
+//! 看過的回報不列按鈕；後端真的照格式產資料（後端還沒寫，
 //! 接上網頁後端時可以拿 `check_fixture` 去查後端產的整包）；說明寫法大改時讀說明的程式會 panic 並印哪一節，
 //! 要回來跟著改。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -700,7 +705,11 @@ const OWN_CHECK: &[(&str, T, &str)] = &[
         Arr(&T::Table("report")),
         "逐則照「回報」那張表查",
     ),
-    ("snapshot.digest", T::Table("digest"), "照「每日整理」那張表查"),
+    (
+        "snapshot.digest",
+        T::Table("digest"),
+        "照「每日整理」那張表查",
+    ),
     (
         "snapshot.quizzes",
         Arr(&T::Table("quiz")),
@@ -1096,7 +1105,12 @@ impl Checker<'_> {
             ("B27", "report", "reports", ProblemKind::ReportLink),
             ("B28", "quiz", "quizzes", ProblemKind::QuizLink),
         ];
-        for job in v.get("jobs").and_then(Value::as_array).into_iter().flatten() {
+        for job in v
+            .get("jobs")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             for (button, key, list, kind) in LINKS {
                 let Some(id) = job.pointer(&format!("/buttons/{button}/check/{key}")) else {
                     continue;
@@ -1120,7 +1134,11 @@ impl Checker<'_> {
                         *kind,
                         format!(
                             "check.{key} 是 {id}，{list} 裡要有同一個編號、屬於這件、{}的那則",
-                            if *key == "report" { "還沒看" } else { "還沒答完" }
+                            if *key == "report" {
+                                "還沒看"
+                            } else {
+                                "還沒答完"
+                            }
                         ),
                     );
                 }

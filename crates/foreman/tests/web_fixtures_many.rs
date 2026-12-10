@@ -334,7 +334,10 @@ fn generate() -> String {
     let mut claimed: BTreeSet<(&str, String)> = BTreeSet::new();
     for j in &mut jobs {
         for (button, key, list) in [("B27", "report", "reports"), ("B28", "quiz", "quizzes")] {
-            let Some(id) = j.pointer(&format!("/buttons/{button}/check/{key}")).cloned() else {
+            let Some(id) = j
+                .pointer(&format!("/buttons/{button}/check/{key}"))
+                .cloned()
+            else {
                 continue;
             };
             let item = snapshot
