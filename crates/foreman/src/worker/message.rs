@@ -77,7 +77,7 @@ pub struct Launch {
     /// 舊版控制程式寫的派工單沒有這欄，當假 AI。
     #[serde(default)]
     pub kind: AiKind,
-    /// 第一個是程式，其餘是固定帶的參數。
+    /// 第一個是程式，其餘是固定帶的參數（Claude Code 那一種只准寫程式，參數由 `claude.rs` 組）。
     pub argv: Vec<String>,
     /// 要加的環境變數。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

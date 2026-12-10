@@ -229,8 +229,8 @@ fn launch_arguments_follow_the_rules() {
         // 只讀 AI 資料夾裡的設定，不讀使用者那一份。
         assert_eq!(value_of(&argv, "--setting-sources"), Some("project,local"));
         // 權限模式有明寫（不寫會從「每步都問」起跑）。
-        let mode = value_of(&argv, "--permission-mode").expect("權限模式沒明寫");
-        assert!(!mode.starts_with('-'), "{mode}");
+        // 改檔自動准、其他照白名單；換成全部放行的模式白名單就沒意義了。
+        assert_eq!(value_of(&argv, "--permission-mode"), Some("acceptEdits"));
         // 准許的工具是一個逗號字串：後面緊接的是下一個參數。
         let at = argv
             .iter()
@@ -279,6 +279,16 @@ fn launch_arguments_follow_the_rules() {
             .argv(&empty, &Talk::New("x".to_string()))
             .is_err()
     );
+    // 派工單只能寫程式：多寫參數回錯，不默默丟掉。
+    let mut extra = claude_order(None);
+    extra
+        .ai
+        .argv
+        .push("--dangerously-skip-permissions".to_string());
+    let err = ClaudeCode
+        .argv(&extra, &Talk::New("x".to_string()))
+        .unwrap_err();
+    assert!(err.contains("只能寫程式"), "{err}");
 }
 
 /// 送進輸入的那一行：轉回 JSON 後是原文（含換行與引號）。
@@ -411,6 +421,33 @@ fn init_line_feeds_the_talk_log() {
     let talks = foreman::worker::talks::read_talks(&root, 7).unwrap();
     assert_eq!(talks.get("寫程式"), Some(&id));
     assert!(!ran.stderr.contains("不一樣"), "{}", ran.stderr);
+}
+
+/// 用的是金鑰、有動作被擋：照樣算過，錯誤輸出（會進系統紀錄）各印一行。拿掉那兩行印的這列會紅。
+#[test]
+fn api_key_and_denials_are_logged() {
+    let root = temp_dir("claude-notes");
+    let body = "cat \"$F/init-api-key-handmade.jsonl\" \"$F/result-passed-denied-handmade.jsonl\"; cat > /dev/null";
+    let dir = prepare(&root, &fake_claude(&root, body), |_| {});
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let finish = read_finish(&dir).unwrap().unwrap();
+    assert!(
+        matches!(finish.outcome, Outcome::Passed { .. }),
+        "{:?}",
+        finish.outcome
+    );
+    assert!(
+        ran.stderr
+            .contains("Claude Code：用的不是訂閱登入（apiKeySource=ANTHROPIC_API_KEY）"),
+        "{}",
+        ran.stderr
+    );
+    assert!(
+        ran.stderr.contains("Claude Code：被擋的動作 1 個（Bash）"),
+        "{}",
+        ran.stderr
+    );
 }
 
 /// 交了「過」之後不結束：等滿上限工人自己砍（強制砍，不經被砍判定），照交的結果寫過。

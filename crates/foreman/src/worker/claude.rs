@@ -61,14 +61,23 @@ pub const FIXED: &[&str] = &[
 ];
 
 /// 要 AI 做完照填的表格（`--json-schema`）。只有這一份：判讀照它的欄位讀。
-pub const RESULT_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["outcome"],"properties":{"outcome":{"type":"string","enum":["passed","failed"],"description":"這一格要你做的事做完了填 passed；做不到或檢查沒過填 failed"},"reason":{"type":"string","description":"填 failed 時必填：哪裡沒過，寫給下一個接手的人看"},"children":{"type":"array","description":"只有這一格要你列子工作時才填","items":{"type":"object","additionalProperties":false,"required":["table","title"],"properties":{"table":{"type":"string"},"title":{"type":"string"},"facts":{"type":"object"}}}}}}"#;
+pub const RESULT_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["outcome"],"properties":{"outcome":{"type":"string","enum":["passed","failed"],"description":"這一格要你做的事做完了填 passed；做不到或檢查沒過填 failed"},"reason":{"type":"string","description":"填 failed 時必填：哪裡沒過，寫給下一個接手的人看"},"children":{"type":"array","description":"只有這一格要你列子工作時才填","items":{"type":"object","additionalProperties":false,"required":["table","title"],"properties":{"table":{"type":"string"},"title":{"type":"string"},"facts":{"type":"object","description":"值只能是字串、整數或布林","additionalProperties":{"type":["string","integer","boolean"]}}}}}}}"#;
 
 /// 接不回對話時 Claude Code 在結果行 `startup_failure_reason` 寫的值（實測）。
 const RESUME_MISSING: &str = "resume_target_not_found";
 
 impl Launcher for ClaudeCode {
+    /// 派工單的 `ai.argv` 只取第一個（程式）：參數全由這裡組，多寫的回錯，不默默丟掉。
     fn argv(&self, order: &Order, talk: &Talk) -> Result<Vec<String>, String> {
-        let program = order.ai.argv.first().ok_or("指令是空的")?;
+        let program = match order.ai.argv.as_slice() {
+            [] => return Err("指令是空的".to_string()),
+            [program] => program,
+            [_, extra @ ..] => {
+                return Err(format!(
+                    "Claude Code 的參數由工人組，派工單只能寫程式，多寫了 {extra:?}"
+                ));
+            }
+        };
         let mut argv = vec![program.clone()];
         argv.extend(FIXED.iter().map(|s| (*s).to_string()));
         argv.extend(["--json-schema".to_string(), RESULT_SCHEMA.to_string()]);
@@ -127,6 +136,8 @@ impl Launcher for ClaudeCode {
 
 /// 結果行怎麼判。「Claude Code 回報出錯」排在「AI 填的過」前面：同一行兩個都有時算沒做完，
 /// 對調的話 tests/worker_claude.rs「出錯但表格填過」那列會紅。
+/// `startup_failure_reason`、`is_error` 的型別不對（不是字串、不是布林）時照「沒有」往下判：錄到的真實行型別都對，
+/// 不為沒見過的長相猜意思；`subtype` 不是 `success` 那一步還是會擋下大部分出錯。
 fn classify_result(value: &Value, raw: &str, denied: usize) -> Line {
     let field = |name: &str| value.get(name).and_then(Value::as_str);
     if let Some(why) = field("startup_failure_reason") {
