@@ -59,6 +59,8 @@ export const ACTIONS = {
   B63: ['job_start'],
   B66: ['job_merge_undo'],
   B67: ['upgrade_pick'],
+  B68: ['week_plan_open'],
+  B69: ['week_review_open'],
 };
 
 // 要按兩下的：表裡「兩次」是「是」的列。同一顆另有「否」的列時寫「編號 選項字」（B44 只有放棄那列要兩下）。
@@ -210,18 +212,20 @@ export async function press(me) {
   }
   drafts.delete(reasonKey(me));
   for (const k of me.draftKeys ?? []) drafts.delete(k);
-  // 頁面層按鈕（B41、B45）的 check 放每件的版本號：單件換掉後那份會舊，按它時後端回畫面過期，重新整理就好；
-  // 每週規劃回顧那件接上那兩顆時再看要不要換掉一件就重抓整包。
+  // 回來的那件先換進手上那包（重抓失敗時那件至少是新的）。平常模式到此為止；規劃中、回顧中再重抓整包：
+  // 頁面層的〔全部開始〕〔收工〕能不能按、它們 check 裡每件的版本號都跟著單件變（選完最後一件去處才按得動收工），
+  // 只換一件會留著舊的。頁面層按鈕（job 是 null）沒有回來的那件，一律重抓。
   try {
     const v = deps.getView();
     const newJob = reply.job;
-    if (newJob && typeof newJob === 'object' && Number.isFinite(newJob.id) && Array.isArray(v?.snapshot?.jobs)) {
+    const weekly = v?.snapshot?.mode === 'planning' || v?.snapshot?.mode === 'review';
+    const swapped = newJob && typeof newJob === 'object' && Number.isFinite(newJob.id) && Array.isArray(v?.snapshot?.jobs);
+    if (swapped) {
       const i = v.snapshot.jobs.findIndex((j) => j?.id === newJob.id);
       if (i >= 0) v.snapshot.jobs[i] = newJob;
       else v.snapshot.jobs.push(newJob);
-    } else {
-      await deps.reload();
     }
+    if (weekly || !swapped) await deps.reload();
     me.onOk?.(reply);
   } finally {
     // 重抓或成功後的動作出錯也要重畫一次，不讓畫面停在「處理中…」。

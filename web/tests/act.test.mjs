@@ -145,6 +145,24 @@ test('成功：回來的那件換掉整包裡同編號那件；按的那顆不�
   assert.equal(reloads, 0);
 });
 
+test('規劃中、回顧中：單件成功後重抓整包，頁面層按鈕與它的 check 才跟著新', async () => {
+  for (const mode of ['planning', 'review']) {
+    view.snapshot.mode = mode;
+    const before = reloads;
+    reply = { format: 3, ok: true, job: { ...view.snapshot.jobs[1], version: view.snapshot.jobs[1].version + 1 } };
+    const want = reply.job.version;
+    let seen = null;
+    setupAct({ reload: async () => { seen = view.snapshot.jobs[1].version; reloads++; } });
+    await press({ code: 'B44', job: view.snapshot.jobs[1], input: { to: 'later' } });
+    assert.equal(reloads, before + 1, mode);
+    assert.equal(seen, want, `${mode}：重抓之前回來的那件已換進去（重抓失敗時至少那件是新的）`);
+  }
+  view.snapshot.mode = 'normal';
+  const before = reloads;
+  await press({ code: 'B33', job: view.snapshot.jobs[1] });
+  assert.equal(reloads, before, '平常模式只換那一件');
+});
+
 test('回來的那件不在手上那包：加進去', async () => {
   reply = { format: 3, ok: true, job: { id: 999, version: 1 } };
   await press({ code: 'B33', job: view.snapshot.jobs[1] });

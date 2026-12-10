@@ -116,13 +116,17 @@ function rootOf(job, board) {
 //   children 指揮線編號 → 它攤開處要畫的子工作；above 指揮線編號 → {you, snoozed} 有幾件子工作在上面等你／在晚點提醒
 //   count    總表件數（畫在各組、攤開處與晚點提醒那行的工作；不含新工作、改版報告）
 //   streams  project → 它底下不是 null 的主線（依主線的組名用；照沒有搜尋字的全部算，組名不跟著搜尋變）
+//   leftover 規劃中「上週沒選去處」那組（`week.leftover` 裡、原本落在在做／在等／還沒開始／做完的）；
+//            只在規劃中、依狀態分組而且沒在搜尋時有，其他時候是空陣列、那幾件照留在原本的組
 export function classify(snapshot, { query = '', flat = false } = {}) {
   const jobs = Array.isArray(snapshot?.jobs) ? snapshot.jobs.filter((j) => j && Number.isFinite(j.id)) : [];
   const board = new Map(jobs.filter(onBoard).map((j) => [j.id, j]));
   const searching = text(query).trim() !== '';
   const nest = !flat && !searching;
+  const leftover = new Set(nest && snapshot?.mode === 'planning' && Array.isArray(snapshot?.week?.leftover) ? snapshot.week.leftover : []);
   const out = {
     waiting: [],
+    leftover: [],
     groups: Object.fromEntries(GROUP_ORDER.map((g) => [g, []])),
     newJobs: jobs.filter((j) => isNewJob(j) && matches(j, query)).sort(byId),
     snoozed: [],
@@ -144,6 +148,7 @@ export function classify(snapshot, { query = '', flat = false } = {}) {
     const root = nest ? rootOf(j, board) : null;
     if (slot === 'you') out.waiting.push(waitingItem(j));
     else if (slot === 'snoozed') out.snoozed.push(j);
+    else if (leftover.has(j.id)) out.leftover.push(j);
     else if (root) (out.children[root.id] ??= []).push(j);
     else out.groups[slot].push(j);
     if (root && (slot === 'you' || slot === 'snoozed')) {
@@ -155,9 +160,34 @@ export function classify(snapshot, { query = '', flat = false } = {}) {
   for (const r of revs) if (r && revMatches(r, query)) out.waiting.push(revisionItem(r));
   out.waiting = sortWaiting(out.waiting);
   for (const g of GROUP_ORDER) out.groups[g].sort(byId);
+  out.leftover.sort(byId);
   out.snoozed.sort((a, b) => bySince({ id: a.id, since: a.you?.since }, { id: b.id, since: b.you?.since }));
   for (const k of Object.keys(out.children)) out.children[k].sort((a, b) => GROUP_ORDER.indexOf(slotOf(a)) - GROUP_ORDER.indexOf(slotOf(b)) || a.id - b.id);
   return out;
+}
+
+// 點早會稿一句要找到那件：它被收在哪幾處，要先攤開哪幾處（攤開的鍵跟 table.js 的 isOpen 同一套）。
+// 傳進來的要是沒有搜尋字、依狀態分組的那份。回 null＝這件不在總表上（不在本週）。
+//   做完組 finished、晚點提醒 snoozed、新工作 new；在指揮線攤開處的再加 kids:<指揮線編號>，
+//   並接著找指揮線自己收在哪（例：指揮線也做完了，就連 finished 一起）。
+export function revealKeys(classified, id) {
+  const keys = [];
+  const seen = new Set();
+  let cur = id;
+  for (;;) {
+    if (seen.has(cur)) return keys;
+    seen.add(cur);
+    const is = (list) => list.some((j) => j.id === cur);
+    if (is(classified.newJobs)) return [...keys, 'new'];
+    if (is(classified.snoozed)) return [...keys, 'snoozed'];
+    if (is(classified.groups.finished)) return [...keys, 'finished'];
+    if (classified.waiting.some((w) => w.type === 'job' && w.job.id === cur)) return keys;
+    if (is(classified.leftover ?? []) || GROUP_ORDER.some((g) => g !== 'finished' && is(classified.groups[g]))) return keys;
+    const root = Object.keys(classified.children).find((k) => classified.children[k].some((j) => j.id === cur));
+    if (root === undefined) return keys.length ? keys : null;
+    keys.push(`kids:${root}`);
+    cur = Number(root);
+  }
 }
 
 // 分頁標題的「N 件等你」：等你組的項目數（不含最下面兩行）。搜尋時呼叫端拿沒有搜尋字的那份算。

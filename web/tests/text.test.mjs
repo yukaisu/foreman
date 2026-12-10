@@ -4,7 +4,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { ago, childLine, clock, dayLabel, headline, idle, prText, snoozeText, sysLines, waited, waitsText, whyText, resultText, snoozeChoices } from '../js/text.js';
+import {
+  ago, childLine, clock, dayLabel, goalDone, headline, idle, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
+  reviewSentence, snoozeChoices, snoozeText, standupHead, sysLines, unpickedNote, waited, waitsText, weekRange, whyText,
+} from '../js/text.js';
 
 const TZ = 'Asia/Taipei';
 const MIN = 60000;
@@ -178,6 +181,59 @@ test('格式外的值：原型上的名字當不認得、等的工作缺標題�
   assert.equal(prText({ number: 1, state: 'constructor' }).text, '#1 constructor');
   assert.equal(whyText('constructor'), '現在不能按（constructor）');
   assert.equal(waitsText({ jobs: [null, { id: 3 }], until: null }, TZ), '等「#3」做完。');
+});
+
+// ---- 每週功能用的句子 ----
+
+const WEEK_START = 1796572800000; // 12/7（一）00:00 台北
+const WEEK_END = WEEK_START + 4 * 86_400_000;
+const pl = (over) => ({ start: WEEK_START, end: WEEK_END, planned: 6, avg: 5, diff: 1, weeks: 3, unpicked: 0, unpickedYou: 0, ...over });
+
+test('規劃中那句：多了、還排得下、剛好、沒有過去的資料、沒有這週', () => {
+  assert.deepEqual(planSentence(pl(), TZ), { lead: '12/7～12/11 這週排了 6 件；過去三週平均做完 5 件，', strong: '多了 1 件', tail: '。' });
+  assert.equal(planSentence(pl({ diff: -2 }), TZ).strong, '還排得下 2 件');
+  assert.equal(planSentence(pl({ diff: 0 }), TZ).strong, '剛好');
+  assert.equal(planSentence(pl({ weeks: 1 }), TZ).lead, '12/7～12/11 這週排了 6 件；過去一週平均做完 5 件，');
+  assert.deepEqual(planSentence(pl({ avg: null, diff: null, weeks: 0 }), TZ), { lead: '12/7～12/11 這週排了 6 件。', strong: null, tail: '' });
+  assert.equal(planSentence(null, TZ).strong, null);
+});
+
+test('規劃中沒選完的黃字：都選了沒有、有幾件在等你組另寫', () => {
+  assert.equal(unpickedNote(pl()), null);
+  assert.equal(unpickedNote(pl({ unpicked: 1 })), '「上週沒選去處」還有 1 件沒選，選完才能全部開始。');
+  assert.equal(unpickedNote(pl({ unpicked: 3, unpickedYou: 1 })), '「上週沒選去處」還有 3 件沒選，選完才能全部開始。（其中 1 件在等你組）');
+});
+
+test('回顧中那句：還有沒選的、都選了', () => {
+  const rl = { start: WEEK_START, end: WEEK_END, done: 2, notDone: 5, unpicked: 3 };
+  assert.deepEqual(reviewSentence(rl, TZ), { lead: '12/7～12/11 這週做完 2 件、沒做完 5 件。', strong: '還有 3 件沒選去處', tail: '，選完才能收工。' });
+  assert.deepEqual(reviewSentence({ ...rl, unpicked: 0 }, TZ), { lead: '12/7～12/11 這週做完 2 件、沒做完 5 件。都選了去處，可以收工。', strong: null, tail: '' });
+});
+
+test('去處的結果字：四種、還沒選、不認得', () => {
+  assert.deepEqual(['keep', 'later', 'paused', 'dropped'].map(pickResult), ['留在本週', '移到「以後」', '移到「暫停」', '放棄']);
+  assert.equal(pickResult(null), '還沒選去處');
+  assert.equal(pickResult(undefined), '還沒選去處');
+  assert.equal(pickResult('constructor'), '選了 constructor');
+  assert.deepEqual(Object.keys(REVIEW_PICK), ['keep', 'later', 'paused', 'dropped']);
+});
+
+test('早會稿那行：句數不算拿掉的、時間照台北；還沒寫好', () => {
+  const at = WEEK_START + 2 * 86_400_000 + 8 * 3_600_000; // 12/9 08:00
+  const lines = [{ dropped: false }, { dropped: true }, { dropped: false }];
+  assert.equal(standupHead({ at, lines }, TZ), '2 句，08:00 自動寫好');
+  assert.equal(standupHead(null, TZ), '今天的還沒寫好');
+  assert.equal(standupHead({ at: null, lines: [] }, TZ), '0 句，時間不明 自動寫好');
+});
+
+test('週的範圍、目標件數、上週沒選去處組名、試行記錄到哪天', () => {
+  assert.equal(weekRange(WEEK_START, WEEK_END, TZ), '12/7～12/11');
+  assert.equal(goalDone({ done: 1, total: 2 }), '做完 1／共 2');
+  assert.equal(goalDone(undefined), '做完 0／共 0');
+  assert.equal(leftoverCounts(1, 1), '（1 件已選、1 件還沒選）');
+  assert.equal(leftoverCounts(0, 2), '（2 件都還沒選）');
+  assert.equal(leftoverCounts(2, 0), '（都選了）');
+  assert.equal(monthDay(WEEK_END + 86_400_000, TZ), '12/12');
 });
 
 // ---- 晚點提醒的選項、結果字 ----

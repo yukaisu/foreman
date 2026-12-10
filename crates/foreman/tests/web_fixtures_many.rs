@@ -126,6 +126,8 @@ struct Maker {
     now: u64,
     next_id: u64,
     next_pr: u64,
+    /// normal 那份本週目標的編號：每件隨機掛一個或不掛（整包的 `week` 照抄 normal 的）。
+    goals: Vec<Value>,
 }
 
 impl Maker {
@@ -141,6 +143,14 @@ impl Maker {
         job["stream"] = json!(stream);
         job["seen_at"] = Value::Null;
         job["merged_in"] = json!([]);
+        // 範本可能來自別份情境（目標編號不同），一律重掛；選去處（review_pick 與 B44）只在回顧中、規劃中，這份是平常模式。
+        let n = self.goals.len() as u64;
+        let pick = self.rng.range(0, n + 1) as usize;
+        job["goal"] = self.goals.get(pick).cloned().unwrap_or(Value::Null);
+        job["review_pick"] = Value::Null;
+        if let Some(b) = job["buttons"].as_object_mut() {
+            b.remove("B44");
+        }
         if job["pr"].is_object() {
             job["pr"]["number"] = json!(self.next_pr);
             self.next_pr += 1;
@@ -217,6 +227,12 @@ fn generate() -> String {
         now,
         next_id: 1,
         next_pr: 300,
+        goals: normal["snapshot"]["week"]["goals"]
+            .as_array()
+            .expect("normal.json 要有本週目標，many 照它掛")
+            .iter()
+            .map(|g| g["id"].clone())
+            .collect(),
     };
     let counts: BTreeMap<&str, usize> = COUNTS.into_iter().collect();
     let mut jobs: Vec<Value> = Vec::new();

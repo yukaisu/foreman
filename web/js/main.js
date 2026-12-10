@@ -1,11 +1,12 @@
 // 新首頁的進入點：讀資料、畫頁頂、左欄、本週總表，把送按鈕、重畫、重抓整包交給 act.js 與面板。
 import { act, load, nowMs, webVersionChanged } from './source.js';
 import { bindTop, renderBroken, renderTop } from './topbar.js';
-import { renderSide } from './side.js';
+import { renderSide, setPlanEntry } from './side.js';
 import { refreshTable, renderTable, markMerged } from './table.js';
 import { setupAct } from './act.js';
 import { redrawPanel, setupPanel } from './panel.js';
 import { setupViews } from './views.js';
+import { openPicker, setupPicker } from './picker.js';
 
 // 日期與「幾分鐘前」一律用台北時間算，不跟著瀏覽器的時區跑。
 const TIME_ZONE = 'Asia/Taipei';
@@ -70,6 +71,10 @@ try {
   if (view.snapshot) {
     renderSide(view, TIME_ZONE);
     renderTable(view, TIME_ZONE);
+    // 規劃中一打開就是挑選欄；關掉後按左欄〔週規劃〕打回來。
+    setupPicker(view, TIME_ZONE);
+    setPlanEntry(() => openPicker());
+    openPicker({ auto: true });
   }
 } catch (e) {
   renderBroken(String(e?.message ?? e));

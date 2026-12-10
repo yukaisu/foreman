@@ -11,6 +11,7 @@ import {
   button, byHandList, checkbox, directionLabel, factInputs, firstQuestion, handItems, newJobActs, rowState, snoozeArea, stateIcon, whyLine, workButtons,
 } from './rows.js';
 import { NOT_YET } from './topbar.js';
+import { pickerBack } from './picker.js';
 
 // 面板摘要的十三個欄位：格式說明「面板的摘要」表的第二份（format-sync 測試比）。
 export const SUMMARY_KEYS = ['want', 'how', 'not_doing', 'review_note', 'outcome', 'changes', 'checks', 'context', 'take', 'report', 'cancelled', 'others', 'steps'];
@@ -104,7 +105,7 @@ export function openJobPanel(job, tab = null) {
   if (!spec) return;
   // 每次打開都重抓一次（對話、示意圖會變），上次的內容先照樣畫。
   loadEntry(key, { job: job.id });
-  openPanel({ ...jobSpec(job.id), key, tab: tab ?? 'sum', back: null /* 每週規劃那件合併後換成挑選欄的〔回到挑選〕 */, refresh: () => jobSpec(job.id) });
+  openPanel({ ...jobSpec(job.id), key, tab: tab ?? 'sum', back: pickerBack(), refresh: () => jobSpec(job.id) });
 }
 
 function groupLabel(job) {

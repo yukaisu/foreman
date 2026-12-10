@@ -33,9 +33,28 @@ async function call(path, init = {}, timeoutMs = PRESS_TIMEOUT_MS) {
   }
 }
 
+// 假資料檔不會因為按了鈕就變，重抓整包會拿回原樣。送出成功回來的那件記在這裡（照情境分），
+// load() 讀完假資料再疊上去，規劃中、回顧中按完重抓才看得到結果。接上真後端時整段拿掉。
+const applied = new Map();
+
 // 按鈕送出：body 照格式說明「送出與回應」。
-export function act(body) {
-  return call('api/press', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+export async function act(body) {
+  const reply = await call('api/press', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const job = reply?.ok === true ? reply.job : null;
+  if (job && typeof job === 'object' && Number.isFinite(job.id)) {
+    if (!applied.has(scenario)) applied.set(scenario, new Map());
+    applied.get(scenario).set(job.id, job);
+  }
+  return reply;
+}
+
+// 把送出回來的那幾件疊到剛讀的假資料上：同編號換掉，沒有的加在最後。
+function overlay(snapshot, name) {
+  const mine = applied.get(name);
+  if (!mine || !Array.isArray(snapshot?.jobs)) return snapshot;
+  const jobs = snapshot.jobs.map((j) => mine.get(j?.id) ?? j);
+  for (const [id, j] of mine) if (!jobs.some((k) => k?.id === id)) jobs.push(j);
+  return { ...snapshot, jobs };
 }
 
 // 面板內容：q 是 {job: 編號} 或 {revision: 編號}。
@@ -85,5 +104,5 @@ export async function load(search) {
   } catch {
     return down('unreachable');
   }
-  return { transport: fx.transport === 'up' ? 'up' : 'down', now: fx.now, snapshot: fx.snapshot ?? null, error: null };
+  return { transport: fx.transport === 'up' ? 'up' : 'down', now: fx.now, snapshot: fx.snapshot ? overlay(fx.snapshot, name) : null, error: null };
 }
