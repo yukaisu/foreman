@@ -23,7 +23,8 @@
 //! 兩支測試開頭拿同一把鎖、先設回正式版那份。
 //!
 //! 亂數這部分不宣稱「拿掉任何一個判斷一定紅」（理由同 tests/worker_kill.rs 檔頭）。明說會紅的兩種：
-//! `foreman_core::decide::MAX_LOST` 改成 0（被砍造成的停下超過 1%，千件版紅）、`worker/watch.rs` 重開後的
+//! `foreman_core::decide::MAX_LOST` 改成 0（工人被砍一次就停下等你：兩種規模都在一分鐘內紅，實測紅在「要暫停的工作還沒送就停了」：
+//! 暫停的目標第一個 AI 格做很久，最常被隨機砍到）、`worker/watch.rs` 重開後的
 //! 核對改成一律對不上（換新版沒接回，縮小版就紅）。
 //!
 //! 亂數種子印在第一行，`FOREMAN_SWAP_KILL_SEED=<種子>` 重放同一組工作長度、開始時間、動作順序與間隔
@@ -168,13 +169,19 @@ const CHILD_WORK_MS: u64 = 2_000;
 /// 中途暫停、連砍目標的第一個 AI 格做多久（毫秒）：它們不會做完（被暫停、被砍到停下），
 /// 只要比整串動作長，什麼時候輪到它們的動作都還在跑。
 const LONG_WORK_MS: u64 = 600_000;
+/// 隨機砍工人時，同一件最多砍幾次：跟 `MAX_LOST`（連續不見幾次還重派）同值，所以隨機砍砍不出
+/// 「被砍造成的停下」，那一欄只會是連砍目標。刻意寫死、不引用 `MAX_LOST`：把 `MAX_LOST` 改小時，
+/// 隨機砍照樣砍到 3 次、停下的件數超過 1%，這支會紅（引用的話挑不到工人，紅在別的地方、看不出原因）。
+const RANDOM_KILL_CAP: u32 = 3;
 /// 換新版前至少要有幾個可砍的工人：確保換的當下有工人可接回。
 const MIN_WORKERS_AT_SWAP: usize = 5;
 /// 換新版幾次（依序：正式版的複本、帶改版的下一版、下一版的複本）。
 const SWAPS: usize = 3;
-/// 中途暫停最多等多久等到它的第一個 AI 格在跑、送得進去。
+/// 中途暫停最多等多久等到它的第一個 AI 格在跑、送得進去。暫停的目標一開好就開始、第一個 AI 格做 10 分鐘，
+/// 正常幾秒內就送得進去；60 秒是給控制程式剛好被砍、換新版時多等幾輪的餘裕。機器慢到常常等超過才放開。
 const PAUSE_LIMIT: Duration = Duration::from_secs(60);
 /// 起新版之後最多等多久等它印「接回工人」：重開後第一輪就核對，`--every 100` 時 10 秒綽綽有餘。
+/// 等不到不在這裡失敗（記成沒接回，最後斷言）；巡一輪常常超過幾秒時才放開。
 const ADOPT_LIMIT: Duration = Duration::from_secs(10);
 
 /// 每種規模的參數。
@@ -203,7 +210,7 @@ struct Scale {
     end_limit: Duration,
 }
 
-/// 縮小版：每張 PR 都跑。動作 30 個左右，本機約 1～2 分鐘。
+/// 縮小版：每張 PR 都跑。動作 30 個左右，本機約 45 秒。
 /// 數量是千件版的十分之一；不連砍（被砍造成的停下要是 0 件），所以隨機砍工人避開已經砍過 3 次的工作。
 /// 等工作結束 2 分鐘，跟 tests/run_and_worker_kill.rs 一樣。
 const SMALL: Scale = Scale {
@@ -226,7 +233,7 @@ const SMALL: Scale = Scale {
 };
 
 /// 千件版：手動跑（理由見檔頭）。1,000 件、砍合計 100 次以上。開始時間拉到 4 分鐘，同時活著的工人維持在
-/// 幾十個（1,000 件 × 2 格 × 平均 4 秒 ÷ 240 秒 ≈ 35）；動作 170 個左右，跑完時工作還沒全部開始，
+/// 幾十個（1,000 件 × 2 格 × 平均 4 秒 ÷ 240 秒 ≈ 35）；動作 150 個左右，跑完時工作還沒全部開始，
 /// 最後幾件照樣有工人可砍。
 const THOUSAND: Scale = Scale {
     name: "千件版",
@@ -684,8 +691,8 @@ fn classify(
             (None, None) => panic!("工作 {id} 不是這支測試開的"),
         };
         let runs = stage.reader.runs(*id).unwrap().len();
+        // 沒按開始、暫停的先分：它們被跑到做完也是壞了，不能被「做完」那一臂吃掉。
         let end = match (&r.job.status, kind) {
-            (Status::Done, _) => End::Done,
             (
                 Status::WaitingYou {
                     step: 3,
@@ -715,6 +722,7 @@ fn classify(
                     r.place, r.version
                 )),
             },
+            (Status::Done, _) => End::Done,
             (
                 Status::WaitingYou {
                     why: Why::Broken { .. },
@@ -800,13 +808,14 @@ fn drive(scale: &Scale) {
     stage.start_run();
     for act in acts {
         check_doubled(&stage, &ids, &mut tally);
-        // 隨機砍工人避開連砍目標與已經砍過 3 次的工作：被砍造成的停下只該出現在連砍目標上。
+        // 隨機砍工人避開連砍目標與已經砍過 `RANDOM_KILL_CAP` 次的工作：被砍造成的停下只該出現在連砍目標上。
         let mut times: BTreeMap<JobId, u32> = BTreeMap::new();
         for (j, _) in &tally.touched {
             *times.entry(*j).or_default() += 1;
         }
-        let allow =
-            |j: JobId| !chains.contains(&j) && times.get(&j).copied().unwrap_or(0) < MAX_LOST;
+        let allow = |j: JobId| {
+            !chains.contains(&j) && times.get(&j).copied().unwrap_or(0) < RANDOM_KILL_CAP
+        };
         match act {
             Act::Run => {
                 let wait = Duration::from_millis(rng_between(&mut rng, scale.gap_ms));
@@ -937,8 +946,13 @@ fn drive(scale: &Scale) {
             )
         })
         .collect();
-    let of = |want: &End| should_finish.iter().filter(|(_, e)| e == want).count();
-    let (done, lost, dragged) = (of(&End::Done), of(&End::Lost), of(&End::Dragged));
+    let done = should_finish
+        .iter()
+        .filter(|(_, e)| *e == End::Done)
+        .count();
+    // 被砍造成的停下與被拖住的數全部工作（關卡、暫停那幾種被砍停下也算進來），分母才只算該做完的。
+    let of = |want: &End| ends.values().filter(|(_, e)| e == want).count();
+    let (lost, dragged) = (of(&End::Lost), of(&End::Dragged));
     let stuck: Vec<String> = ends
         .iter()
         .filter_map(|(j, (k, e))| match e {
@@ -1018,6 +1032,9 @@ fn drive(scale: &Scale) {
 
     assert_eq!(status.code(), Some(0), "最後一支收到 SIGTERM 沒有正常結束");
     assert!(stuck.is_empty(), "有卡在中間的工作：\n{}", stuck.join("\n"));
+    assert_eq!(gates, scale.gate, "表裡有關卡的沒有全部停在關卡");
+    assert_eq!(still_undecided, scale.undecided, "沒按開始的有自己動了");
+    assert_eq!(still_paused, scale.paused, "暫停的有自己動了");
     assert!(
         (lost + dragged) * 100 <= should_finish.len(),
         "被砍造成的停下（含被拖住的）{} 件，超過該做完的 {} 件的 1%",
