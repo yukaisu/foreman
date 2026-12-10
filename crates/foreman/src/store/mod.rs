@@ -17,7 +17,7 @@ use foreman_core::needs_you::YouNeed;
 use foreman_core::place::Place;
 use foreman_core::snapshot::{Snapshot, ThawError};
 use foreman_core::table::{Table, Value};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
@@ -92,7 +92,8 @@ pub enum Opened {
 }
 
 /// 開工作時放哪。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Opening {
     /// 去處還沒決定，停在等開始；要移到本週、按〔開始〕才會動。
     Undecided,
@@ -101,7 +102,8 @@ pub enum Opening {
 }
 
 /// 人能直接移到的四個去處。做完由週回顧收工寫、放棄走 `Move::Drop`／`Move::MergeInto`，不在這裡。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Shelf {
     Undecided,
     Later,
@@ -126,8 +128,23 @@ impl Shelf {
 pub const BLANK: &[char] = &[' ', '\t', '\n', '\u{b}', '\u{c}', '\r', '\u{3000}'];
 
 /// 不是空白的一段字：前後的 `BLANK` 拿掉後至少剩一個字，存的是拿掉後的。組不出空白的原因。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// JSON 是一個字串；讀回時一樣經過 `Words::new`，空白的讀不回來。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct Words(String);
+
+impl TryFrom<String> for Words {
+    type Error = &'static str;
+    fn try_from(s: String) -> Result<Words, &'static str> {
+        Words::new(&s).ok_or("不能是空白")
+    }
+}
+
+impl From<Words> for String {
+    fn from(w: Words) -> String {
+        w.0
+    }
+}
 
 impl Words {
     /// 前後的空白拿掉；拿掉後是空的回 `None`。
@@ -142,7 +159,8 @@ impl Words {
 }
 
 /// 工作層的動作：不是步驟表裡的事，是這件工作放哪、要不要動。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Move {
     /// 按〔開始〕。
     Start,
@@ -164,7 +182,8 @@ pub struct MoveAct {
 }
 
 /// 改工作的標題或主線。不動狀態、去處；做完、放棄了的也改得了。改成跟現在一樣的不收。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Edit {
     Title(Words),
     /// `None` 是拿掉主線。
@@ -340,7 +359,8 @@ pub struct Act {
 }
 
 /// 寫成功之後這件工作的樣子。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Applied {
     pub version: i64,
     pub job: Job,
@@ -443,7 +463,10 @@ pub struct Changed {
 }
 
 /// 資料檔的錯。測試比種類，不比句子。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 這裡（含 `Applied`、`Move`、`Edit`、`Shelf`、`Opening`、`Words`）的 JSON 長相是指令通道格式的一部分
+/// （`inbox/wire.rs`）：改了要把那邊的 `FORMAT` 加一。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum StoreError {
     /// 已經有另一支程式掛著鎖在寫。
     Locked {
@@ -493,6 +516,13 @@ pub enum StoreError {
     Closed,
     Db(String),
     Io(String),
+    /// 要求從通道送給控制程式了，卻沒等到讀得懂的回覆（被砍、逾時、版本不同回了讀不懂的）：
+    /// 不知道寫進去沒有。`job` 是要動的那件；開工作時是 `None`。
+    NoReply {
+        job: Option<JobId>,
+    },
+    /// 控制程式不收這個要求（版本不同、讀不懂、太大）；字串是它回的原因。這次確定沒寫。
+    Inbox(String),
 }
 
 impl fmt::Display for StoreError {
@@ -531,6 +561,11 @@ impl fmt::Display for StoreError {
             StoreError::Closed => write!(f, "寫入資料檔的執行緒已經結束，這次沒有寫"),
             StoreError::Db(detail) => write!(f, "資料檔出錯：{detail}"),
             StoreError::Io(detail) => write!(f, "讀寫檔案出錯：{detail}"),
+            StoreError::NoReply { .. } => write!(
+                f,
+                "送給控制程式了，但它沒有回覆就斷了，不知道這次寫進去沒有"
+            ),
+            StoreError::Inbox(why) => write!(f, "控制程式不收這個要求：{why}"),
         }
     }
 }

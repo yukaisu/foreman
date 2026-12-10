@@ -10,6 +10,7 @@ mod store_common;
 
 use foreman::cmd_job::text::{self, Steps};
 use foreman::cmd_job::{act, code, db_path};
+use foreman::inbox::door::Door;
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
 use foreman::store::{Actor, By, Move, MoveAct, NewJob, Opening, Read, Shelf, StoreError};
@@ -426,6 +427,7 @@ fn send_uses_the_version_from_the_row_shown_and_a_changed_job_is_stale() {
     let db = dir.join("foreman.db");
     let w = Writer::open(&db, clock()).unwrap();
     let h = w.handle();
+    let door = Door::Own(w);
     let job = h.open_job(new_job("t")).unwrap();
     let shown = readable(Reader::open(&db).unwrap().job(job).unwrap().unwrap()).row;
     // 給人看過之後，別的地方把它移到以後。
@@ -436,7 +438,7 @@ fn send_uses_the_version_from_the_row_shown_and_a_changed_job_is_stale() {
     };
     h.move_job(act).unwrap();
 
-    let got = act::send(&h, job, shown.version, Move::To(Shelf::ThisWeek));
+    let got = act::send(&door, job, shown.version, Move::To(Shelf::ThisWeek));
     assert_eq!(
         got,
         Err(StoreError::Stale {
@@ -461,7 +463,7 @@ fn send_uses_the_version_from_the_row_shown_and_a_changed_job_is_stale() {
     assert_eq!(actors, ["program"]);
 
     // 用剛讀到的版本號送就照做，歷史記成指令。
-    let applied = act::send(&h, job, 2, Move::To(Shelf::ThisWeek)).unwrap();
+    let applied = act::send(&door, job, 2, Move::To(Shelf::ThisWeek)).unwrap();
     assert_eq!((applied.version, applied.place), (3, Place::ThisWeek));
     let last = Reader::open(&db)
         .unwrap()
@@ -480,6 +482,7 @@ fn send_event_uses_the_version_from_the_row_shown_and_a_changed_job_is_stale() {
     let db = dir.join("foreman.db");
     let w = Writer::open(&db, clock()).unwrap();
     let h = w.handle();
+    let door = Door::Own(w);
     let job = h.open_job(new_job("t")).unwrap();
     let shown = readable(Reader::open(&db).unwrap().job(job).unwrap().unwrap()).row;
     let act = MoveAct {
@@ -489,7 +492,7 @@ fn send_event_uses_the_version_from_the_row_shown_and_a_changed_job_is_stale() {
     };
     h.move_job(act).unwrap();
 
-    let got = act::send_event(&h, job, shown.version, Event::Approve { run: 0 });
+    let got = act::send_event(&door, job, shown.version, Event::Approve { run: 0 });
     assert_eq!(
         got,
         Err(StoreError::Stale {
@@ -502,7 +505,7 @@ fn send_event_uses_the_version_from_the_row_shown_and_a_changed_job_is_stale() {
     assert_eq!(now.version, 2, "被擋下的不能寫進去");
 
     // 帶現在的版本號就輪到照表判斷：還沒開始的工作不收核准。
-    let got = act::send_event(&h, job, 2, Event::Approve { run: 0 });
+    let got = act::send_event(&door, job, 2, Event::Approve { run: 0 });
     assert_eq!(got, Err(StoreError::Refused(Refusal::NotNow)));
 }
 
@@ -559,6 +562,7 @@ fn exit_codes_split_refused_broken_and_locked() {
         StoreError::Db(String::new()),
         StoreError::Io(String::new()),
         StoreError::Closed,
+        StoreError::Inbox(String::new()),
     ];
     for e in &two {
         assert_eq!(code(e), 2, "{e:?}");
@@ -569,6 +573,8 @@ fn exit_codes_split_refused_broken_and_locked() {
         }),
         3
     );
+    // 送給控制程式了、沒等到回覆：不知道寫了沒，跟確定沒寫的 3 分開。
+    assert_eq!(code(&StoreError::NoReply { job: Some(1) }), 4);
 }
 
 /// 格子序號是從資料檔讀出來的；被手改成極大的值時照樣印得出一句，不會溢位當掉。

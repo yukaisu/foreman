@@ -296,7 +296,9 @@ pub enum Skip {
 }
 
 /// 拒絕的原因。拒絕時工作完全不動。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// JSON 長相是指令通道格式的一部分（`foreman` 的 `inbox/wire.rs`），改了那邊的格式號要加一。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Refusal {
     /// 工作已經做完或取消。
     Finished,

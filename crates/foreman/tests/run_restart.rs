@@ -9,7 +9,7 @@
 //! 把重開後的核對改成一律對不上（不接回），劇本一會紅；拿掉核對（一律對得上），劇本二會紅。
 //!
 //! 保護不到：隨機砍很多次（tests/run_and_worker_kill.rs）；控制程式停著時工人剛好做完（劇本一留 6 秒給慢的機器，正常重開不到 1 秒）；
-//! 裝成常駐服務、被系統自己重起（之後那條線）。
+//! 裝成常駐服務、被系統自己重起（`service_install.rs`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod engine_common;

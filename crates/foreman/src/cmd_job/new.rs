@@ -9,7 +9,7 @@
 use super::args::{NewCmd, NotBefore};
 use super::{Ctx, open_reader, report, text};
 use crate::cmd_table::{print_problems, read_under, say};
-use crate::store::writer::Writer;
+use crate::inbox::door::Door;
 use crate::store::{By, JobId, Millis, NewJob, Opening, Words};
 use foreman_core::snapshot;
 use foreman_core::table::{FactType, Table, Value};
@@ -70,8 +70,8 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
         eprintln!("建不了放資料檔的資料夾 {}：{e}", parent.display());
         return 2;
     }
-    let writer = match Writer::open(&ctx.db, super::clock()) {
-        Ok(w) => w,
+    let door = match Door::open(&ctx.db, super::clock()) {
+        Ok(d) => d,
         Err(e) => return report(ctx, &e),
     };
     let new = NewJob {
@@ -90,12 +90,12 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
         stream,
         by: By::Cli,
     };
-    let opened = writer.handle().open_job(new);
+    let opened = door.open_job(new);
     let wait = waits(&after, not_before, at);
     match opened {
         Ok(id) if now => {
             // 先放掉寫入的那一支再讀回：讀的那一層開的是另一條只能讀的連線。
-            drop(writer);
+            drop(door);
             let back = open_reader(&ctx.db).and_then(|r| match r {
                 Some(r) => r.job(id),
                 None => Ok(None),

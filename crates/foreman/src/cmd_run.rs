@@ -1,7 +1,11 @@
 //! `foreman run`：在前景每隔一段時間巡一輪（預設每秒），有做事才印一行；停下時印一行總結。
 //!
-//! - 參數與檔案一次查完、全部錯一起印（結束碼 2）；資料檔另一支程式在寫，結束碼 3。
-//! - 巡查跑著時握著資料檔的寫入權不放（資料檔同時只有一支程式能寫），`job` 的寫入指令會回結束碼 3。
+//! - 參數與檔案一次查完、全部錯一起印（結束碼 2）；資料檔另一支程式在寫，結束碼 3。結束碼只從 `exit.rs` 拿
+//!   （服務檔照那份決定哪些不重起；這裡寫死數字 `tests/exit_codes_one_place.rs` 會紅）。
+//! - 巡查跑著時握著資料檔的寫入權不放（資料檔同時只有一支程式能寫）；`job` 的寫入指令從資料檔旁邊的
+//!   指令通道（`inbox`）把要求交進來，跟巡查排同一隊寫，每個要求印一行。通道開不了（路徑太長）結束碼 2。
+//!   路徑太長在開頭的檢查就擋（`service install` 也跑同一段）；其他開不了的（刪不掉舊的、綁不上，含開檔數滿、
+//!   磁碟滿這類暫時的）也是 2、裝成服務時不重起，要手動 `systemctl --user start`：分不出暫時與否，刻意不處理。
 //! - 第一次收到 Ctrl-C（SIGINT）或 SIGTERM：做完這一輪才停，結束碼 0。第二次：馬上停（130／143），
 //!   給「這一輪卡住了」時用；跟被強制砍一樣，資料檔與流水帳都不會壞（`tests/run_kill.rs` 真的砍過）。
 //! - 印的規則：這一輪有做事、出了上一輪沒有的錯、多了上一輪沒有的讀不回來的工作，才印；
@@ -10,7 +14,7 @@
 //!
 //! 刻意不處理：
 //! - 被第二次訊號或強制砍收掉時不印總結（跟被砍一樣）。
-//! - 寫入的那一支停了（`Closed`）不重開，印一句、結束碼 2：之後交給常駐服務的管理員重起。
+//! - 寫入的那一支停了（`Closed`）不在程式裡重開，印一句、結束碼 75（`exit::TRY_AGAIN`）：裝成服務時系統會重起（`cmd_service.rs`）。
 //! - AI 格子交給工人（`worker::watch::Watcher`，經過使用者層 systemd 起），AI 是假 AI（`foreman fake-ai`）；
 //!   叫真的 Claude Code 是之後的事。每次執行的資料夾放在資料檔旁邊的 `<資料檔名>-runs/`（`runs_dir`）。
 //! - 被砍掉或重開後，還在跑的工人照樣做；重開後第一輪核對它們是不是當初起的那一支，
@@ -20,6 +24,8 @@ use crate::cmd_job::{self, Ctx};
 use crate::cmd_table::say;
 use crate::engine::outside::{AppendLog, Outside};
 use crate::engine::{Engine, Hand, Report, Store};
+use crate::exit;
+use crate::inbox::serve::Inbox;
 use crate::store::JobId;
 use crate::store::read::Reader;
 use crate::store::writer::Writer;
@@ -118,39 +124,15 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         Ok(o) => o,
         Err(all) => {
             eprintln!("{}\n{usage}", all.join("\n"));
-            return 2;
+            return exit::BAD_INPUT;
         }
     };
-    let home = std::env::var_os("HOME");
-    let db = cmd_job::db_path(opts.db.as_deref(), std::env::var_os("XDG_DATA_HOME"), home);
-    let mut errors = Vec::new();
-    match &db {
-        None => {
-            errors.push("找不到資料檔該放哪：沒給 --db，也沒有 XDG_DATA_HOME 或 HOME".to_string())
+    let db = match check(&opts) {
+        Ok(db) => db,
+        Err(errors) => {
+            eprintln!("{}", errors.join("\n"));
+            return exit::BAD_INPUT;
         }
-        Some(p) if !p.exists() => errors.push(format!(
-            "資料檔還不在：{}；先用 foreman job new 開一件工作",
-            p.display()
-        )),
-        Some(_) => {}
-    }
-    // 流水帳第一次記才建，但它在的資料夾要先在：不然要等有程式格子要做時才每輪報錯。
-    let ledger_dir = match opts.ledger.parent() {
-        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
-        _ => PathBuf::from("."),
-    };
-    if !ledger_dir.is_dir() {
-        errors.push(format!("--ledger 放的資料夾不在：{}", ledger_dir.display()));
-    }
-    if !opts.tables.is_dir() {
-        errors.push(format!(
-            "--tables 給的不是資料夾：{}",
-            opts.tables.display()
-        ));
-    }
-    let Some(db) = db.filter(|_| errors.is_empty()) else {
-        eprintln!("{}", errors.join("\n"));
-        return 2;
     };
     let ctx = Ctx {
         db: db.clone(),
@@ -159,26 +141,33 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     // 先拿寫入權（順便升級資料檔的結構），再開讀的連線。
     let writer = match Writer::open(&db, cmd_job::clock()) {
         Ok(w) => w,
-        Err(e) => return cmd_job::report(&ctx, &e).max(2),
+        Err(e) => return cmd_job::report(&ctx, &e).max(exit::BAD_INPUT),
     };
     let reader = match Reader::open(&db) {
         Ok(r) => r,
-        Err(e) => return cmd_job::report(&ctx, &e).max(2),
+        Err(e) => return cmd_job::report(&ctx, &e).max(exit::BAD_INPUT),
     };
     let runs = runs_dir(&db);
     let watcher = match watcher(&db, &runs, &writer) {
         Ok(w) => w,
         Err(why) => {
             eprintln!("{why}");
-            return 2;
+            return exit::BAD_INPUT;
         }
     };
     // 訊號一定在印開場那兩行之前接好：接好之前送到的訊號會讓系統直接收掉程式。
     let stop = Arc::new(AtomicBool::new(false));
     if let Err(e) = listen(&stop) {
         eprintln!("接不了 Ctrl-C 與 SIGTERM：{e}");
-        return 2;
+        return exit::BAD_INPUT;
     }
+    let inbox = match Inbox::open(&db, &writer) {
+        Ok(i) => i,
+        Err(why) => {
+            eprintln!("{why}");
+            return exit::BAD_INPUT;
+        }
+    };
     let mut engine = Engine::new(
         writer.handle(),
         reader,
@@ -195,10 +184,56 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         "AI 格子交給工人做（這一版是假 AI），每次執行的資料夾在 {}",
         runs.display()
     ));
+    say(&format!(
+        "指令通道：{}（控制程式開著時，job 的寫入指令從這裡送進來）",
+        inbox.path().display()
+    ));
     let code = patrol(&mut engine, Duration::from_millis(opts.every), &stop);
+    // 先刪通道再放鎖：反過來的話，新起的控制程式開好的通道會被這裡刪掉。`inbox` 借著 `writer`，寫反編譯不過。
+    drop(inbox);
     drop(engine);
     drop(writer);
     code
+}
+
+/// 開始巡之前查檔案：資料檔在不在、指令通道的路徑放不放得下、流水帳的資料夾在不在、`--tables` 是不是資料夾。全部錯一起回；
+/// 沒錯回資料檔的位置（沒給 `--db` 時照預設算）。`foreman service install` 裝之前也跑這一段，錯的不寫服務檔。
+pub fn check(opts: &Opts) -> Result<PathBuf, Vec<String>> {
+    let home = std::env::var_os("HOME");
+    let db = cmd_job::db_path(opts.db.as_deref(), std::env::var_os("XDG_DATA_HOME"), home);
+    let mut errors = Vec::new();
+    match &db {
+        None => {
+            errors.push("找不到資料檔該放哪：沒給 --db，也沒有 XDG_DATA_HOME 或 HOME".to_string())
+        }
+        Some(p) if !p.exists() => errors.push(format!(
+            "資料檔還不在：{}；先用 foreman job new 開一件工作",
+            p.display()
+        )),
+        Some(p) => {
+            if let Err(why) = crate::inbox::serve::fits(p) {
+                errors.push(why);
+            }
+        }
+    }
+    // 流水帳第一次記才建，但它在的資料夾要先在：不然要等有程式格子要做時才每輪報錯。
+    let ledger_dir = match opts.ledger.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    if !ledger_dir.is_dir() {
+        errors.push(format!("--ledger 放的資料夾不在：{}", ledger_dir.display()));
+    }
+    if !opts.tables.is_dir() {
+        errors.push(format!(
+            "--tables 給的不是資料夾：{}",
+            opts.tables.display()
+        ));
+    }
+    match db {
+        Some(db) if errors.is_empty() => Ok(db),
+        _ => Err(errors),
+    }
 }
 
 /// 每次執行的資料夾放哪：資料檔旁邊的 `<資料檔名>-runs/`。一份資料檔一個，工人的名字從它的位置算，
@@ -257,7 +292,7 @@ pub fn patrol<S: Store, H: Hand, O: Outside>(
             Err(_) => {
                 eprintln!("寫入的那一支已經停了，巡查跟著停");
                 say(&total.summary());
-                return 2;
+                return exit::TRY_AGAIN;
             }
         };
         total.add(&report, began.elapsed());
@@ -267,7 +302,7 @@ pub fn patrol<S: Store, H: Hand, O: Outside>(
         nap_until(began + every, stop);
     }
     say(&total.summary());
-    0
+    exit::OK
 }
 
 /// 睡到 `deadline`，每 `NAP` 看一次 `stop`。已經過了就不睡。

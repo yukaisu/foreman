@@ -4,7 +4,8 @@
 //! `XDG_DATA_HOME` 指到這支測試自己的暫存資料夾，碰不到使用者真的資料檔；工作用 `job new` 開。
 //! 巡查用 `--every 100` 跑快一點。
 //! 1. 示範表走一遍：有做事才印一行，`共巡 N 輪` 的 N 大於印出的輪數行；送一次訊號做完那一輪停、結束碼 0。
-//! 2. 參數與檔案的錯一起印、結束碼 2；資料檔另一支程式在寫，結束碼 3。
+//! 2. 參數與檔案的錯一起印、結束碼 2；資料檔另一支程式在寫，結束碼 3；寫資料檔的那一半停了，巡查回 75。
+//!    數字都跟 `exit.rs` 比（服務檔照那份決定哪些不重起）。
 //! 3. 流水帳換成具名管道讓某一輪卡死：送一次不停、第二次馬上停（143／130）。
 //! 4. 同一個錯連著好幾輪只印一次，換了內容再印；印的規則另有直接餵 `Report` 的表格測試。
 //! 5. README「在前景跑」那段：指令用到的參數用法裡都有；照那段的順序實際走一遍。
@@ -12,17 +13,31 @@
 //! 保護不到：真的強制砍（`run_kill.rs`）；巡一輪裡做了什麼（`engine_*` 那幾支）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod engine_common;
 mod store_common;
 
-use foreman::cmd_run::{Seen, line};
-use foreman::engine::Report;
+use engine_common::PROG2;
+use foreman::cmd_run::{Seen, line, patrol};
+use foreman::engine::outside::AppendLog;
+use foreman::engine::{Engine, NoHand, Report};
+use foreman::exit;
+use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use store_common::{clock, temp_dir};
+
+fn bad_input() -> Option<i32> {
+    Some(i32::from(exit::BAD_INPUT))
+}
+
+fn busy() -> Option<i32> {
+    Some(i32::from(exit::BUSY))
+}
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -183,6 +198,8 @@ fn demo_job_prints_only_busy_rounds_and_stops_after_the_round() {
         assert!(lines[0].contains("每 100 毫秒一輪"), "{lines:#?}");
         assert!(lines[1].starts_with("AI 格子交給工人做"), "{lines:#?}");
         assert!(lines[1].ends_with("demo.db-runs"), "{lines:#?}");
+        assert!(lines[2].starts_with("指令通道："), "{lines:#?}");
+        assert!(lines[2].contains("demo.db.sock（"), "{lines:#?}");
         let last = lines.last().unwrap();
         assert!(
             last.starts_with("停了：共巡 "),
@@ -204,12 +221,12 @@ fn argument_errors_are_printed_together_and_exit_2() {
     let dir = temp_dir("args");
     // 參數那一層：少給 --ledger、--every 不是整數，兩個錯一起印，接著印用法。
     let (code, _, err) = once(&dir, &["run", "--tables", "x", "--every", "abc"]);
-    assert_eq!(code, Some(2), "{err}");
+    assert_eq!(code, bad_input(), "{err}");
     assert!(err.contains("要給 --ledger"), "{err}");
     assert!(err.contains("--every 要是 1～10000 的整數"), "{err}");
     assert!(err.contains("用法："), "{err}");
     let (code, _, err) = once(&dir, &["run"]);
-    assert_eq!(code, Some(2));
+    assert_eq!(code, bad_input());
     assert!(
         err.contains("要給 --ledger") && err.contains("要給 --tables"),
         "{err}"
@@ -227,7 +244,7 @@ fn argument_errors_are_printed_together_and_exit_2() {
         let mut all = vec!["run", "--ledger", "l", "--tables", "t"];
         all.extend(args.iter().copied());
         let (code, _, err) = once(&dir, &all);
-        assert_eq!(code, Some(2), "{all:?}：{err}");
+        assert_eq!(code, bad_input(), "{all:?}：{err}");
         assert!(err.contains(want), "{all:?}：{err}");
     }
     // 檔案那一層：資料檔不在、--tables 不是資料夾，一起印；資料檔沒被建出來。
@@ -244,7 +261,7 @@ fn argument_errors_are_printed_together_and_exit_2() {
             db.to_str().unwrap(),
         ],
     );
-    assert_eq!(code, Some(2), "{out}{err}");
+    assert_eq!(code, bad_input(), "{out}{err}");
     assert!(err.contains("資料檔還不在"), "{err}");
     assert!(err.contains("--tables 給的不是資料夾"), "{err}");
     // 流水帳放的資料夾不在，一樣一開始就擋。
@@ -260,12 +277,12 @@ fn argument_errors_are_printed_together_and_exit_2() {
             db.to_str().unwrap(),
         ],
     );
-    assert_eq!(code, Some(2));
+    assert_eq!(code, bad_input());
     assert!(err.contains("--ledger 放的資料夾不在"), "{err}");
     assert!(!db.exists(), "資料檔不在時不能悄悄建一個");
     // 不給 --db 用預設位置（HOME 底下），那裡也還沒有。
     let (code, _, err) = once(&dir, &["run", "--ledger", "l", "--tables", "."]);
-    assert_eq!(code, Some(2));
+    assert_eq!(code, bad_input());
     assert!(
         err.contains(&format!(
             "資料檔還不在：{}",
@@ -295,9 +312,39 @@ fn someone_else_writing_exits_3() {
         ],
     );
     drop(writer);
-    assert_eq!(code, Some(3), "{out}{err}");
+    assert_eq!(code, busy(), "{out}{err}");
     assert!(err.contains("有人在寫這個資料檔"), "{err}");
     assert!(out.is_empty(), "沒開始巡就不印開場：{out}");
+}
+
+#[test]
+fn writer_gone_stops_the_patrol_with_try_again() {
+    assert_eq!(exit::TRY_AGAIN, 75, "服務檔與 README 都寫 75");
+    let dir = temp_dir("writer-gone");
+    let db = dir.join("foreman.db");
+    let writer = Writer::open(&db, clock()).unwrap();
+    let handle = writer.handle();
+    // 已經開始、有程式格子要做：巡查一定要寫資料檔（沒開始的工作巡查不寫，只會等到下面那條執行緒停它而回 0）。
+    handle
+        .open_job(engine_common::started(PROG2, "寫入停了"))
+        .unwrap();
+    drop(writer);
+    let mut engine = Engine::new(
+        handle,
+        Reader::open(&db).unwrap(),
+        NoHand,
+        AppendLog::new(dir.join("outside.log")),
+        dir.join("tables"),
+    );
+    // 寫錯時巡查會一直巡下去：10 秒後叫停，拿到 0 而紅，不會卡住。
+    let stop = Arc::new(AtomicBool::new(false));
+    let later = Arc::clone(&stop);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(10));
+        later.store(true, Ordering::SeqCst);
+    });
+    let code = patrol(&mut engine, Duration::from_millis(50), &stop);
+    assert_eq!(code, exit::TRY_AGAIN);
 }
 
 #[test]
@@ -318,7 +365,7 @@ fn a_stuck_round_stops_on_the_second_signal() {
                 t.to_str().unwrap(),
             ),
         );
-        run.wait_for("開場兩行", |ls| ls.len() >= 2);
+        run.wait_for("開場三行", |ls| ls.len() >= 3);
         std::thread::sleep(Duration::from_millis(300));
         run.signal(sig);
         std::thread::sleep(Duration::from_secs(1));

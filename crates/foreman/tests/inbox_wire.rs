@@ -1,0 +1,477 @@
+//! 指令通道一行字的長相：每種要求、每種資料檔的錯、每種拒絕原因與一份寫完的結果，轉成 JSON 跟寫死的原文逐字比，
+//! 再讀回來要一樣；版本不同時讀得出「先重啟」，不是「讀不懂」。
+//!
+//! 邊界：只呼叫 `inbox::wire` 的讀寫，不開通道、不起程式（真的連線在 `cli_job_inbox.rs`）。
+//! 逐字樣本紅了：表示通道上傳的長相改了。先把 `wire::FORMAT` 加一，再照紅的訊息更新樣本；
+//! 不加一的話，舊的控制程式會把新長相當成讀不懂、不會叫人重啟。
+//! 列舉種類的 `match` 不寫 `_ =>`：多一種要求或錯，這裡編不過，逼人補樣本。
+//!
+//! 保護不到：`Job` 裡 `Status`、`Why` 每一種沒逐一列（那兩個的長相由資料檔格式的測試釘著，改了資料檔也要升版）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use foreman::inbox::wire::{self, Ask, FORMAT, NewAsk, RESTART, Reply, Request};
+use foreman::store::{Applied, Edit, Move, Opening, Shelf, StoreError, Words};
+use foreman_core::decide::{Job, Refusal, Status};
+use foreman_core::place::Place;
+use foreman_core::snapshot::{Snapshot, ThawError};
+use foreman_core::table::{Problem, ProblemCode, Value};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+fn words(s: &str) -> Words {
+    Words::new(s).unwrap()
+}
+
+/// 每種要求各一份（`Move`、`Edit` 每一種也各一份）。
+fn every_ask() -> Vec<Ask> {
+    let new = NewAsk {
+        project: "foreman".to_string(),
+        title: "試".to_string(),
+        snapshot: Snapshot {
+            fingerprint: "ab".to_string(),
+            body: "{}".to_string(),
+        },
+        given: BTreeMap::from([
+            ("n".to_string(), Value::Int(3)),
+            ("ok".to_string(), Value::Bool(true)),
+            ("s".to_string(), Value::Str("x".to_string())),
+        ]),
+        after: vec![1, 2],
+        not_before: Some(5),
+        moved_from: Some(words("C1")),
+        opening: Opening::StartNow,
+        stream: Some(words("找書")),
+    };
+    let asks = vec![
+        Ask::OpenJob(new.clone()),
+        Ask::OpenJob(NewAsk {
+            not_before: None,
+            moved_from: None,
+            opening: Opening::Undecided,
+            stream: None,
+            after: Vec::new(),
+            given: BTreeMap::new(),
+            ..new
+        }),
+        Ask::Move {
+            job: 1,
+            mv: Move::Start,
+            seen: 2,
+        },
+        Ask::Move {
+            job: 1,
+            mv: Move::To(Shelf::Undecided),
+            seen: 2,
+        },
+        Ask::Move {
+            job: 1,
+            mv: Move::To(Shelf::Later),
+            seen: 2,
+        },
+        Ask::Move {
+            job: 1,
+            mv: Move::To(Shelf::ThisWeek),
+            seen: 2,
+        },
+        Ask::Move {
+            job: 1,
+            mv: Move::To(Shelf::Paused),
+            seen: 2,
+        },
+        Ask::Move {
+            job: 1,
+            mv: Move::Drop {
+                reason: words("不要了"),
+            },
+            seen: 2,
+        },
+        Ask::Move {
+            job: 1,
+            mv: Move::MergeInto { into: 3 },
+            seen: 2,
+        },
+        Ask::Approve {
+            job: 1,
+            run: 4,
+            seen: 2,
+        },
+        Ask::Reject {
+            job: 1,
+            run: 4,
+            note: "再看".to_string(),
+            seen: 2,
+        },
+        Ask::Retry {
+            job: 1,
+            run: 4,
+            seen: 2,
+        },
+        Ask::Give {
+            job: 1,
+            run: 4,
+            fact: "size".to_string(),
+            value: Value::Int(5),
+            seen: 2,
+        },
+        Ask::Edit {
+            job: 1,
+            edit: Edit::Title(words("新標題")),
+            seen: 2,
+        },
+        Ask::Edit {
+            job: 1,
+            edit: Edit::Stream(Some(words("找書"))),
+            seen: 2,
+        },
+        Ask::Edit {
+            job: 1,
+            edit: Edit::Stream(None),
+            seen: 2,
+        },
+    ];
+    // 每種都要在上面：多一種這裡編不過。
+    let mut seen = [false; 11];
+    for a in &asks {
+        let i = match a {
+            Ask::OpenJob(_) => 0,
+            Ask::Move { mv, .. } => match mv {
+                Move::Start => 1,
+                Move::To(_) => 2,
+                Move::Drop { .. } => 3,
+                Move::MergeInto { .. } => 4,
+            },
+            Ask::Approve { .. } => 5,
+            Ask::Reject { .. } => 6,
+            Ask::Retry { .. } => 7,
+            Ask::Give { .. } => 8,
+            Ask::Edit { edit, .. } => match edit {
+                Edit::Title(_) => 9,
+                Edit::Stream(_) => 10,
+            },
+        };
+        seen[i] = true;
+    }
+    assert!(seen.iter().all(|s| *s), "要求有一種沒放樣本：{seen:?}");
+    asks
+}
+
+/// 每種拒絕原因各一份。
+fn every_refusal() -> Vec<Refusal> {
+    let all = vec![
+        Refusal::Finished,
+        Refusal::NotNow,
+        Refusal::StaleRun { current: 3, got: 2 },
+        Refusal::WrongFact {
+            detail: "型別".to_string(),
+        },
+        Refusal::BadGiven {
+            detail: "少了".to_string(),
+        },
+        Refusal::TableBroken {
+            detail: "壞".to_string(),
+        },
+    ];
+    let mut seen = [false; 6];
+    for r in &all {
+        let i = match r {
+            Refusal::Finished => 0,
+            Refusal::NotNow => 1,
+            Refusal::StaleRun { .. } => 2,
+            Refusal::WrongFact { .. } => 3,
+            Refusal::BadGiven { .. } => 4,
+            Refusal::TableBroken { .. } => 5,
+        };
+        seen[i] = true;
+    }
+    assert!(seen.iter().all(|s| *s), "拒絕原因有一種沒放樣本：{seen:?}");
+    all
+}
+
+/// 每種資料檔的錯各一份（`ThawError` 每一種也各一份）。
+fn every_error() -> Vec<StoreError> {
+    let problem = Problem {
+        code: ProblemCode::BadToml,
+        step: Some((1, "a".to_string())),
+        field: "f".to_string(),
+        detail: "d".to_string(),
+    };
+    let all = vec![
+        StoreError::Locked {
+            lock_file: PathBuf::from("/x/foreman.db.lock"),
+        },
+        StoreError::TooNew {
+            file: 10,
+            program: 9,
+        },
+        StoreError::NotCurrent {
+            file: 8,
+            program: 9,
+        },
+        StoreError::BadSnapshot(ThawError::Truncated),
+        StoreError::BadSnapshot(ThawError::UnknownFormat { found: 2 }),
+        StoreError::BadSnapshot(ThawError::FingerprintMismatch {
+            stored: "a".to_string(),
+            actual: "b".to_string(),
+        }),
+        StoreError::BadSnapshot(ThawError::Malformed {
+            detail: "m".to_string(),
+        }),
+        StoreError::BadSnapshot(ThawError::BadTable(vec![
+            problem.clone(),
+            Problem {
+                step: None,
+                code: ProblemCode::UnknownAction,
+                ..problem
+            },
+        ])),
+        StoreError::NoSuchSnapshot("ab".to_string()),
+        StoreError::BadGiven("少了".to_string()),
+        StoreError::NoSuchJob(7),
+        StoreError::Stale {
+            job: 1,
+            current: 3,
+            seen: 2,
+        },
+        StoreError::EmptyProject,
+        StoreError::BadState {
+            job: 1,
+            detail: "壞".to_string(),
+        },
+        StoreError::NoSuchEffect(4),
+        StoreError::BadMergeTarget {
+            into: 2,
+            detail: "自己".to_string(),
+        },
+        StoreError::Closed,
+        StoreError::Db("db".to_string()),
+        StoreError::Io("io".to_string()),
+        StoreError::NoReply { job: Some(1) },
+        StoreError::NoReply { job: None },
+        StoreError::Inbox("不收".to_string()),
+    ]
+    .into_iter()
+    .chain(every_refusal().into_iter().map(StoreError::Refused))
+    .collect::<Vec<_>>();
+    let mut seen = [false; 22];
+    for e in &all {
+        let i = match e {
+            StoreError::Locked { .. } => 0,
+            StoreError::TooNew { .. } => 1,
+            StoreError::NotCurrent { .. } => 2,
+            StoreError::BadSnapshot(t) => match t {
+                ThawError::Truncated => 3,
+                ThawError::UnknownFormat { .. } => 4,
+                ThawError::FingerprintMismatch { .. } => 5,
+                ThawError::Malformed { .. } => 6,
+                ThawError::BadTable(_) => 7,
+            },
+            StoreError::NoSuchSnapshot(_) => 8,
+            StoreError::BadGiven(_) => 9,
+            StoreError::NoSuchJob(_) => 10,
+            StoreError::Stale { .. } => 11,
+            StoreError::Refused(_) => 12,
+            StoreError::EmptyProject => 13,
+            StoreError::BadState { .. } => 14,
+            StoreError::NoSuchEffect(_) => 15,
+            StoreError::BadMergeTarget { .. } => 16,
+            StoreError::Closed => 17,
+            StoreError::Db(_) => 18,
+            StoreError::Io(_) => 19,
+            StoreError::NoReply { .. } => 20,
+            StoreError::Inbox(_) => 21,
+        };
+        seen[i] = true;
+    }
+    assert!(
+        seen.iter().all(|s| *s),
+        "資料檔的錯有一種沒放樣本：{seen:?}"
+    );
+    all
+}
+
+fn applied() -> Applied {
+    Applied {
+        version: 4,
+        job: Job {
+            status: Status::Done,
+            facts: BTreeMap::from([("n".to_string(), Value::Int(1))]),
+            lists: BTreeMap::new(),
+            entries: BTreeMap::from([(0, 1)]),
+            backs: BTreeMap::new(),
+            feedback: Vec::new(),
+            last_run: 2,
+            lost: BTreeMap::new(),
+        },
+        place: Place::ThisWeek,
+        started: true,
+    }
+}
+
+fn text<T: serde::Serialize>(v: &T) -> String {
+    let line = wire::line(v).unwrap();
+    String::from_utf8(line).unwrap().trim_end().to_string()
+}
+
+/// 要求、回覆的每一行，照固定順序。
+fn all_lines() -> Vec<String> {
+    let mut out = Vec::new();
+    for a in every_ask() {
+        out.push(text(&Request {
+            format: 1,
+            schema: 9,
+            ask: a,
+        }));
+    }
+    out.push(text(&Reply::Ok(7_i64)));
+    out.push(text(&Reply::Ok(applied())));
+    out.push(text(&Reply::<()>::Refused(RESTART.to_string())));
+    for e in every_error() {
+        out.push(text(&Reply::<()>::Err(e)));
+    }
+    out
+}
+
+/// 寫死的原文。紅了先把 `wire::FORMAT` 加一，再換成紅的訊息裡印的那份。
+const SAMPLES: &str = r#"
+{"format":1,"schema":9,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{"n":3,"ok":true,"s":"x"},"after":[1,2],"not_before":5,"moved_from":"C1","opening":"start_now","stream":"找書"}}}
+{"format":1,"schema":9,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{},"after":[],"not_before":null,"moved_from":null,"opening":"undecided","stream":null}}}
+{"format":1,"schema":9,"ask":{"move":{"job":1,"mv":"start","seen":2}}}
+{"format":1,"schema":9,"ask":{"move":{"job":1,"mv":{"to":"undecided"},"seen":2}}}
+{"format":1,"schema":9,"ask":{"move":{"job":1,"mv":{"to":"later"},"seen":2}}}
+{"format":1,"schema":9,"ask":{"move":{"job":1,"mv":{"to":"this_week"},"seen":2}}}
+{"format":1,"schema":9,"ask":{"move":{"job":1,"mv":{"to":"paused"},"seen":2}}}
+{"format":1,"schema":9,"ask":{"move":{"job":1,"mv":{"drop":{"reason":"不要了"}},"seen":2}}}
+{"format":1,"schema":9,"ask":{"move":{"job":1,"mv":{"merge_into":{"into":3}},"seen":2}}}
+{"format":1,"schema":9,"ask":{"approve":{"job":1,"run":4,"seen":2}}}
+{"format":1,"schema":9,"ask":{"reject":{"job":1,"run":4,"note":"再看","seen":2}}}
+{"format":1,"schema":9,"ask":{"retry":{"job":1,"run":4,"seen":2}}}
+{"format":1,"schema":9,"ask":{"give":{"job":1,"run":4,"fact":"size","value":5,"seen":2}}}
+{"format":1,"schema":9,"ask":{"edit":{"job":1,"edit":{"title":"新標題"},"seen":2}}}
+{"format":1,"schema":9,"ask":{"edit":{"job":1,"edit":{"stream":"找書"},"seen":2}}}
+{"format":1,"schema":9,"ask":{"edit":{"job":1,"edit":{"stream":null},"seen":2}}}
+{"ok":7}
+{"ok":{"version":4,"job":{"status":{"kind":"done"},"facts":{"n":1},"lists":{},"entries":{"0":1},"backs":{},"feedback":[],"last_run":2},"place":"this_week","started":true}}
+{"refused":"控制程式的版本跟這支指令不一樣，先重啟控制程式"}
+{"err":{"locked":{"lock_file":"/x/foreman.db.lock"}}}
+{"err":{"too_new":{"file":10,"program":9}}}
+{"err":{"not_current":{"file":8,"program":9}}}
+{"err":{"bad_snapshot":"truncated"}}
+{"err":{"bad_snapshot":{"unknown_format":{"found":2}}}}
+{"err":{"bad_snapshot":{"fingerprint_mismatch":{"stored":"a","actual":"b"}}}}
+{"err":{"bad_snapshot":{"malformed":{"detail":"m"}}}}
+{"err":{"bad_snapshot":{"bad_table":[{"code":"BadToml","step":[1,"a"],"field":"f","detail":"d"},{"code":"UnknownAction","step":null,"field":"f","detail":"d"}]}}}
+{"err":{"no_such_snapshot":"ab"}}
+{"err":{"bad_given":"少了"}}
+{"err":{"no_such_job":7}}
+{"err":{"stale":{"job":1,"current":3,"seen":2}}}
+{"err":"empty_project"}
+{"err":{"bad_state":{"job":1,"detail":"壞"}}}
+{"err":{"no_such_effect":4}}
+{"err":{"bad_merge_target":{"into":2,"detail":"自己"}}}
+{"err":"closed"}
+{"err":{"db":"db"}}
+{"err":{"io":"io"}}
+{"err":{"no_reply":{"job":1}}}
+{"err":{"no_reply":{"job":null}}}
+{"err":{"inbox":"不收"}}
+{"err":{"refused":"finished"}}
+{"err":{"refused":"not_now"}}
+{"err":{"refused":{"stale_run":{"current":3,"got":2}}}}
+{"err":{"refused":{"wrong_fact":{"detail":"型別"}}}}
+{"err":{"refused":{"bad_given":{"detail":"少了"}}}}
+{"err":{"refused":{"table_broken":{"detail":"壞"}}}}
+"#;
+
+#[test]
+fn every_line_matches_the_frozen_sample_word_for_word() {
+    let got = all_lines().join("\n");
+    assert_eq!(
+        got,
+        SAMPLES.trim(),
+        "改了通道格式：FORMAT 加一，再更新樣本。現在印出來的是：\n{got}"
+    );
+    // 樣本是照第 1 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
+    assert_eq!(FORMAT, 1, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
+}
+
+#[test]
+fn every_ask_and_error_round_trips() {
+    for a in every_ask() {
+        let line = wire::line(&Request::new(a.clone())).unwrap();
+        let back = wire::read_request(&line[..line.len() - 1]).unwrap();
+        assert_eq!(back.ask, a);
+    }
+    for e in every_error() {
+        let line = wire::line(&Reply::<()>::Err(e.clone())).unwrap();
+        let back: Reply<()> = serde_json::from_slice(&line).unwrap();
+        assert_eq!(back, Reply::Err(e));
+    }
+    let line = wire::line(&Reply::Ok(applied())).unwrap();
+    let back: Reply<Applied> = serde_json::from_slice(&line).unwrap();
+    assert_eq!(back, Reply::Ok(applied()));
+}
+
+/// 號碼不同就說「先重啟」，就算之後的版本改了 `ask` 的長相、頂層多了欄位、沒有 `ask`。
+#[test]
+fn a_different_format_or_schema_says_restart_even_when_the_rest_is_unknown() {
+    let schema = wire::schema();
+    let cases = [
+        format!(r#"{{"format":2,"schema":{schema},"ask":{{"teleport":{{"job":1}}}}}}"#),
+        format!(r#"{{"format":2,"schema":{schema},"pair":"abc"}}"#),
+        format!(
+            r#"{{"format":{FORMAT},"schema":{},"ask":{{"retry":{{"job":1,"run":1,"seen":1}}}}}}"#,
+            schema + 1
+        ),
+    ];
+    for c in cases {
+        assert_eq!(
+            wire::read_request(c.as_bytes()),
+            Err(RESTART.to_string()),
+            "{c}"
+        );
+    }
+}
+
+/// 號碼相同時嚴格讀：多的欄位、不認得的種類、沒有 `ask`、沒有號碼都是讀不懂，不是先重啟。
+#[test]
+fn the_same_format_is_read_strictly() {
+    let schema = wire::schema();
+    let cases = [
+        format!(
+            r#"{{"format":{FORMAT},"schema":{schema},"ask":{{"retry":{{"job":1,"run":1,"seen":1,"by":"web"}}}}}}"#
+        ),
+        format!(r#"{{"format":{FORMAT},"schema":{schema},"ask":{{"lost":{{"job":1,"run":1}}}}}}"#),
+        format!(
+            r#"{{"format":{FORMAT},"schema":{schema},"ask":{{"retry":{{"job":1,"run":1,"seen":1}}}},"pair":"x"}}"#
+        ),
+        format!(r#"{{"format":{FORMAT},"schema":{schema}}}"#),
+        r#"{"ask":{"retry":{"job":1,"run":1,"seen":1}}}"#.to_string(),
+        "不是 JSON".to_string(),
+    ];
+    for c in cases {
+        let got = wire::read_request(c.as_bytes()).unwrap_err();
+        assert!(got.starts_with("讀不懂這個要求"), "{c} → {got}");
+    }
+}
+
+/// 空白的原因、主線名、標題讀不回來：通道送不進空白的字。
+#[test]
+fn blank_words_are_not_read_back() {
+    for blank in [r#""""#, r#""  ""#, "\"\u{3000}\\n\""] {
+        assert!(serde_json::from_str::<Words>(blank).is_err(), "{blank}");
+    }
+    assert_eq!(
+        serde_json::from_str::<Words>(r#"" 好 ""#).unwrap(),
+        words("好")
+    );
+}
+
+/// 回覆的外殼永遠讀得懂：不管期待的是編號還是寫完的結果，「不收」都讀得出原因。
+#[test]
+fn a_refusal_is_read_whatever_answer_was_expected() {
+    let line = r#"{"refused":"先重啟"}"#.as_bytes();
+    let a: Reply<i64> = serde_json::from_slice(line).unwrap();
+    let b: Reply<Applied> = serde_json::from_slice(line).unwrap();
+    assert_eq!(a, Reply::Refused("先重啟".to_string()));
+    assert_eq!(b, Reply::Refused("先重啟".to_string()));
+}
