@@ -73,7 +73,7 @@ function bottomLines(c, cx) {
     const open = isOpen('new');
     lines.push(h('div', { class: 'row', 'data-line': 'new' }, icon('q', 'q'),
       h('div', {},
-        h('div', { class: 'l1' }, h('span', { class: 'hd' }, `${c.newJobs.length} 件新工作等你決定去留`), h('span', { class: 'right' }, toggleButton('new', '攤開'))),
+        h('div', { class: 'l1' }, h('span', { class: 'hd' }, c.newJobs.length ? `${c.newJobs.length} 件新工作等你決定去留` : '新工作都決定好了'), h('span', { class: 'right' }, toggleButton('new', '攤開'))),
         h('div', { class: 'l2' }, h('span', { class: 'tx' }, '還沒決定要不要做，攤開逐件選。')),
         open ? h('div', { class: 'exp' }, c.newJobs.map((j) => newJobRow(j, cx)), merged.map((j) => mergedRow(j, cx))) : null)));
   }
@@ -142,11 +142,12 @@ function sumRows(s) {
   return sums;
 }
 
-// 標題列上的頁面層按鈕（〔全部看過〕）與它的停用原因、結果字。
+// 標題列上的頁面層按鈕（〔全部看過〕）與它的停用原因、結果字（排在〔全部攤開〕後面）。
 function pageTools() {
   const rs = rowState('B08');
   const seenAll = button(ctxFor({ children: {}, above: {} }), rs, null, 'B08', '全部看過', { scope: 'B08' });
-  return [seenAll, whyLine(rs), rs.res];
+  fill(els.tools, seenAll);
+  fill(els.toolRes, whyLine(rs), rs.res);
 }
 
 // 分頁標題：等你組幾項（不含最下面兩行）；搜尋時不變，所以拿沒有搜尋字的那份算。
@@ -164,19 +165,20 @@ export function renderTable(v, tz) {
     count: h('span', { class: 'n' }),
     sums: h('div', { id: 'sums' }),
     tools: h('span', { class: 'tools' }),
+    toolRes: h('span', { class: 'tools' }),
     byState: h('button', { type: 'button', 'data-button': 'B07', on: { click: () => setBy('state') } }, '依狀態'),
     byStream: h('button', { type: 'button', 'data-button': 'B07', on: { click: () => setBy('stream') } }, '依主線'),
     openAll: h('button', { class: 'btn ghost sm', type: 'button', 'data-button': 'B09', on: { click: toggleAll } }),
     groups: h('div', { id: 'groups' }),
   };
   fill(els.sums, sumRows(s));
-  fill(els.tools, pageTools());
+  pageTools();
   const search = h('input', { class: 'search', type: 'search', 'aria-label': '搜尋工作', placeholder: '搜尋工作', on: { input: (e) => { ui.query = e.target.value; draw(); } } });
   fill($('board'), els.sums,
     h('div', { class: 'bh' },
       h('h2', {}, '本週總表'), els.count, search,
       h('span', { class: 'seg', role: 'group', 'aria-label': '分組' }, els.byState, els.byStream),
-      els.tools, els.openAll),
+      els.tools, els.openAll, els.toolRes),
     els.groups);
   draw();
 }
@@ -187,7 +189,7 @@ export function refreshTable(v = view) {
   view = v;
   tabTitle(v.snapshot);
   fill(els.sums, sumRows(v.snapshot));
-  fill(els.tools, pageTools());
+  pageTools();
   draw();
 }
 

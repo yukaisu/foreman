@@ -47,6 +47,8 @@ test('要按兩下的：第一下不送、變成等第二下；3 秒內再按送
   assert.equal(await press(approve()), 'ok');
   assert.equal(sent.length, 1);
   assert.deepEqual(sent[0], { format: 3, button: 'B14', action: 'plan_approve', job: 412, version: 7, check: { plan: 'p', review: 'r' }, input: null });
+  assert.equal(isArmed(approve()), false, '送出後不再等第二下');
+  assert.equal(await press(approve()), 'armed', '再按又要兩下');
 });
 
 test('要按兩下的：過了 3 秒變回原字（重畫一次），再按又是第一下', async () => {
@@ -132,11 +134,38 @@ test('六種回應各自的字；失敗字留到同一顆重按成功', async ()
 test('成功：回來的那件換掉整包裡同編號那件；按的那顆不見了結果字照樣在', async () => {
   const me = approve();
   await press(me);
+  const before = redraws;
   await press(me);
+  assert.ok(redraws >= before + 2, '處理中與成功後各重畫一次');
   assert.equal(view.snapshot.jobs[0].version, 8);
   assert.equal(view.snapshot.jobs[0].title, '搜尋結果加上庫存（新）');
   assert.deepEqual(resultFor(412), { code: 'B14', phase: 'ok', text: '完成' });
   assert.equal(reloads, 0);
+});
+
+test('回來的那件不在手上那包：加進去', async () => {
+  reply = { format: 3, ok: true, job: { id: 999, version: 1 } };
+  await press({ code: 'B33', job: view.snapshot.jobs[1] });
+  assert.equal(view.snapshot.jobs.at(-1).id, 999);
+});
+
+test('重抓整包出錯也重畫，按鈕不停在處理中', async () => {
+  reply = { format: 3, ok: true, job: null };
+  setupAct({ reload: async () => { throw new Error('抓不到'); } });
+  const before = redraws;
+  await assert.rejects(() => press({ code: 'B08', job: null, scope: 'B08' }));
+  assert.ok(redraws > before + 1);
+  assert.equal(isPending({ code: 'B08', job: null, scope: 'B08' }), false);
+});
+
+test('要原因的沒成功：原因框照樣開著、字還在', async () => {
+  reply = { format: 3, ok: false, error: 'refused', reason: 'not_now', raw: 'x' };
+  const drop = { code: 'B23', job: view.snapshot.jobs[0], reason: true };
+  await press(drop);
+  setDraft(reasonKey(drop), '不做了');
+  assert.equal(await press(drop), 'bad');
+  assert.equal(isArmed(drop), true);
+  assert.equal(draft(reasonKey(drop)), '不做了');
 });
 
 test('頁面層：job 是 null、結果字照 scope 存；成功後重抓整包', async () => {

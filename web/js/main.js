@@ -13,8 +13,18 @@ const TIME_ZONE = 'Asia/Taipei';
 // 整頁只有這一份；重抓整包時換裡面的欄位，各處拿到的都是同一份。
 const view = { transport: 'down', now: 0, snapshot: null, error: null, versionChanged: false };
 
+// 重抓整包。抓不到時留著手上那包、標成連不上（系統橫條寫資料停在什麼時候），不讓畫面空掉。
 async function reload() {
-  const v = await load(location.search);
+  let v;
+  try {
+    v = await load(location.search);
+  } catch {
+    v = { transport: 'down', snapshot: null, error: { kind: 'unreachable' } };
+  }
+  if (!v.snapshot && view.snapshot) {
+    view.transport = 'down';
+    return;
+  }
   Object.assign(view, v, { versionChanged: webVersionChanged(v.snapshot) });
 }
 
@@ -38,7 +48,7 @@ function restore(m) {
   }
 }
 
-// 按鈕有了結果、面板開關、整包換過：頁頂、左欄、總表、面板一起重畫。C595 的每週功能也呼叫它。
+// 按鈕有了結果、面板開關、整包換過：頁頂、左欄、總表、面板一起重畫。每週規劃回顧接上時也呼叫它。
 export function redraw() {
   if (!view.snapshot) return;
   const m = remember();

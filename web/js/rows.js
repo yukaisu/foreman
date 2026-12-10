@@ -14,6 +14,9 @@ const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'ob
 export const handItems = (job) => objects(job.you?.detail?.items);
 export const firstQuestion = (job) => objects(job.you?.detail?.questions)[0] ?? null;
 
+// 按 Enter 等於按旁邊那顆；輸入法還在選字時的 Enter 不算。
+export const isEnter = (e) => e.key === 'Enter' && !e.isComposing && e.keyCode !== 229;
+
 // 結果字：完成綠、沒成功紅粗、處理中照一般字。
 export function resultSpan(r) {
   const cls = r?.phase === 'ok' ? ' ok' : r?.phase === 'bad' ? ' bad' : '';
@@ -39,7 +42,7 @@ function reasonBox(me, label) {
   return h('div', { class: 'reason' },
     h('input', {
       class: 'fld', type: 'text', 'aria-label': `${label}的原因`, placeholder: '寫一句原因，寫了才送得出去', value: draft(key), 'data-draft': key,
-      on: { input: (e) => setDraft(key, e.target.value), keydown: (e) => e.key === 'Enter' && press(me) },
+      on: { input: (e) => setDraft(key, e.target.value), keydown: (e) => isEnter(e) && press(me) },
     }),
     h('button', { class: 'btn ghost sm', type: 'button', on: { click: () => disarm(me) } }, '取消'));
 }
@@ -213,7 +216,7 @@ export function factInputs(job, ctx, rs) {
   const field = h('input', {
     class: 'fld', type: 'text', inputmode: isInt ? 'numeric' : null, 'aria-label': `要你補的${d.fact ?? '資料'}`,
     placeholder: isInt ? '只收數字' : '打一個字或一句', value: draft(key), 'data-draft': key, disabled: send.disabled,
-    on: { input: (e) => setDraft(key, e.target.value), keydown: (e) => e.key === 'Enter' && send.click() },
+    on: { input: (e) => setDraft(key, e.target.value), keydown: (e) => isEnter(e) && send.click() },
   });
   return [field, send];
 }
@@ -259,9 +262,10 @@ export function byHandList(job, ctx, rs) {
 // 〔晚點提醒〕攤開：幾個時間，晚點提醒中的多〔拿回來〕。看回報與要你親手做多「有新動靜再說」。
 export function snoozeArea(job, ctx, rs) {
   const onNews = ['report', 'by_hand'].includes(kindOf(job));
+  const close = () => ctx.isOpen(`snooze:${job.id}`) && ctx.toggle(`snooze:${job.id}`);
   const picks = snoozeChoices(ctx.now, ctx.tz, onNews).map((c, i) =>
-    button(ctx, rs, job, 'B11', c.label, { cls: 'line', action: 'snooze_set', key: `t${i}`, input: { until: c.until, on_news: c.on_news }, onOk: () => ctx.toggle(`snooze:${job.id}`) }));
-  const back = job.state === 'snoozed' ? button(ctx, rs, job, 'B11', '拿回來', { cls: '', action: 'snooze_clear', key: 'clear' }) : null;
+    button(ctx, rs, job, 'B11', c.label, { cls: 'line', action: 'snooze_set', key: `t${i}`, input: { until: c.until, on_news: c.on_news }, onOk: () => close() }));
+  const back = job.state === 'snoozed' ? button(ctx, rs, job, 'B11', '拿回來', { cls: '', action: 'snooze_clear', key: 'clear', onOk: close }) : null;
   return h('div', { class: 'exp pick' }, h('span', { class: 'n' }, '晚點提醒到：'), picks, back);
 }
 
@@ -424,7 +428,8 @@ export function newJobActs(job, ctx, rs) {
     const me = { code: 'B31', action: 'job_merge_into', key: 'job_merge_into', job, check: job.buttons?.B31?.check ?? null, draftKeys: keys, onOk: () => ctx.markMerged?.(job.id) };
     into = draftSelect(intoKey, '併進哪一件', mergeTargets(job, ctx), {
       first: '併進…', disabled: any.disabled,
-      onPick: (v) => v && press({ ...me, input: () => ({ into: Number(v), ...tags() }) }),
+      // 沒成功就把下拉退回「併進…」，同一件才能再選一次。
+      onPick: async (v) => v && (await press({ ...me, input: () => ({ into: Number(v), ...tags() }) })) !== 'ok' && setDraft(intoKey, ''),
     });
     into.dataset.button = 'B31';
   }

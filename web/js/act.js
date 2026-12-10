@@ -202,22 +202,30 @@ export async function press(me) {
   }
   results.set(key, { code: me.code, phase: said.phase, text: said.text });
   if (said.phase !== 'ok') {
+    // 要原因的沒成功：原因框照樣開著（字也還在），改一改再按。
+    if (me.reason) armed = { id, at: deps.now(), timed: false };
     deps.redraw();
     return 'bad';
   }
   drafts.delete(reasonKey(me));
   for (const k of me.draftKeys ?? []) drafts.delete(k);
-  const v = deps.getView();
-  const newJob = reply.job;
-  if (newJob && typeof newJob === 'object' && Number.isFinite(newJob.id) && Array.isArray(v?.snapshot?.jobs)) {
-    const i = v.snapshot.jobs.findIndex((j) => j?.id === newJob.id);
-    if (i >= 0) v.snapshot.jobs[i] = newJob;
-    else v.snapshot.jobs.push(newJob);
-  } else {
-    await deps.reload();
+  // 頁面層按鈕（B41、B45）的 check 放每件的版本號：單件換掉後那份會舊，按它時後端回畫面過期，重新整理就好；
+  // 每週規劃回顧那件接上那兩顆時再看要不要換掉一件就重抓整包。
+  try {
+    const v = deps.getView();
+    const newJob = reply.job;
+    if (newJob && typeof newJob === 'object' && Number.isFinite(newJob.id) && Array.isArray(v?.snapshot?.jobs)) {
+      const i = v.snapshot.jobs.findIndex((j) => j?.id === newJob.id);
+      if (i >= 0) v.snapshot.jobs[i] = newJob;
+      else v.snapshot.jobs.push(newJob);
+    } else {
+      await deps.reload();
+    }
+    me.onOk?.(reply);
+  } finally {
+    // 重抓或成功後的動作出錯也要重畫一次，不讓畫面停在「處理中…」。
+    deps.redraw();
   }
-  me.onOk?.(reply);
-  deps.redraw();
   return 'ok';
 }
 

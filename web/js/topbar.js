@@ -76,7 +76,8 @@ export function bindTop(getView) {
     const btn = $('cap-btn');
     const text = $('cap-text').value.trim();
     if (btn.hidden || btn.disabled || !text) return;
-    press({ ...capture(getView()), input: () => ({ text }), onOk: () => { $('cap-text').value = ''; } });
+    // 成功後只在框裡還是送出那句時清空：處理中又打的字留著。
+    press({ ...capture(getView()), input: () => ({ text }), onOk: () => { if ($('cap-text').value.trim() === text) $('cap-text').value = ''; } });
   });
   $('menu').addEventListener('click', () => fill($('menu-res'), NOT_YET));
 }

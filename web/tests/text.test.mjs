@@ -212,4 +212,7 @@ test('結果字：不認得的拒絕原因寫代號與原文，不認得的錯�
   assert.deepEqual(resultText({ ok: false, error: 'teapot', raw: '' }), { phase: 'bad', text: '沒成功：後端出錯：看不懂的回應（teapot）' });
   assert.deepEqual(resultText({ ok: false, error: 'not_paired' }), { phase: 'unpaired', text: '' });
   assert.deepEqual(resultText(null), { phase: 'bad', text: '沒成功：後端出錯：回應看不懂' });
+  assert.deepEqual(resultText({ ok: false, error: 'refused' }), { phase: 'bad', text: '沒成功：做不了' });
+  assert.deepEqual(resultText({ ok: false, error: 'refused', reason: 'failed', raw: '' }), { phase: 'bad', text: '沒成功：照步驟表算出來做不了' });
+  assert.deepEqual(resultText({ ok: false, error: 'server' }), { phase: 'bad', text: '沒成功：後端出錯' });
 });

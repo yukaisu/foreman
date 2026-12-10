@@ -229,12 +229,14 @@ export function resultText(reply) {
     case 'not_paired':
       return { phase: 'unpaired', text: '' };
     case 'refused': {
-      if (reply.reason === 'failed') return { phase: 'bad', text: `沒成功：${REFUSED.failed}${raw}` };
+      if (reply.reason === 'failed') return { phase: 'bad', text: raw ? `沒成功：${REFUSED.failed}${raw}` : `沒成功：${REFUSED.failed.replace(/：$/, '')}` };
       const why = own(REFUSED, reply.reason);
-      return { phase: 'bad', text: `沒成功：${why ?? `做不了（${reply.reason}）${raw ? `：${raw}` : ''}`}` };
+      if (why) return { phase: 'bad', text: `沒成功：${why}` };
+      const code = typeof reply.reason === 'string' ? `（${reply.reason}）` : '';
+      return { phase: 'bad', text: `沒成功：做不了${code}${raw ? `：${raw}` : ''}` };
     }
     case 'server':
-      return { phase: 'bad', text: `沒成功：後端出錯：${raw}` };
+      return { phase: 'bad', text: raw ? `沒成功：後端出錯：${raw}` : '沒成功：後端出錯' };
     default:
       return { phase: 'bad', text: `沒成功：後端出錯：${raw || `看不懂的回應（${reply.error}）`}` };
   }
