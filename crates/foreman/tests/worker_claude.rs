@@ -1,0 +1,433 @@
+//! Claude Code 那一塊（`worker/claude.rs`）：輸出的每一行怎麼判、啟動參數、送進輸入的那一行、怎樣算被砍；
+//! 再用一支假扮 Claude Code 的小腳本經過真的工人，確認結束碼與結果行合起來判得對。
+//!
+//! 邊界：判讀吃的行放在 tests/fixtures/claude/（一種一個小檔），是 2026-12-10 用 Claude Code 2.1.341 在工人底下
+//! 實測錄下的行。放進 repo 前刪掉了用量、工具清單等判讀不讀的欄位，`cwd` 換成 `/work`，結果行 `result` 那一欄
+//! （AI 講的話）與表格的 `reason` 換成「（略）」。檔名帶 `handmade` 的是拿錄到的行手改的（真的長相沒錄到）：
+//! 出錯又填過、被擋又填過、有子工作、表格填錯、沒填表、沒寫原因、不是 success、用的是金鑰。
+//! Claude Code 本身是假扮的腳本；工人程式、程序、檔、結束碼是真的。
+//! 保護不到：真的 Claude Code 改了輸出格式或參數的意思（由 tests/claude_real.rs 守，要有人在本機跑）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod worker_common;
+
+use foreman::worker::claude::{ClaudeCode, EXIT_SIGTERM};
+use foreman::worker::launch::{Launcher, Talk};
+use foreman::worker::line::Line;
+use foreman::worker::message::{AiKind, Order, Outcome, RESULT_FILE, read_finish, write_order};
+use foreman_core::decide::ChildSpec;
+use foreman_core::table::Value as FactValue;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use worker_common::{order, run_worker, temp_dir};
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/claude");
+
+/// 錄到的那兩段對話的編號。
+const SCHEMA_TALK: &str = "8e60fbca-86ac-430e-8f3e-a0ee721af3c3";
+const MISSING_TALK: &str = "db586085-a948-4c58-8001-93acb763a2a3";
+
+fn fixture(name: &str) -> String {
+    std::fs::read_to_string(format!("{FIXTURES}/{name}.jsonl"))
+        .unwrap_or_else(|e| panic!("讀不到 {name}.jsonl：{e}"))
+}
+
+/// 一列該判成什麼。
+enum Want {
+    Output,
+    KeepAlive,
+    Session(&'static str),
+    Passed(Option<Vec<ChildSpec>>),
+    Failed(&'static str),
+    /// 沒做完，原因以這段字開頭。
+    Broken(&'static str),
+    BadResult,
+}
+
+fn check(name: &str, got: &Line, want: &Want) {
+    let ok = match (want, got) {
+        (Want::Output, Line::Output) | (Want::KeepAlive, Line::KeepAlive) => true,
+        (Want::Session(id), Line::Session(got)) => got == id,
+        (Want::Passed(children), Line::Result(Outcome::Passed { children: got })) => {
+            got == children
+        }
+        (Want::Failed(reason), Line::Result(Outcome::Failed { reason: got })) => got == reason,
+        (Want::Broken(head), Line::Result(Outcome::Broken { reason })) => reason.starts_with(head),
+        (Want::BadResult, Line::BadResult(_)) => true,
+        _ => false,
+    };
+    assert!(ok, "{name} 判成 {got:?}");
+}
+
+fn two_children() -> Vec<ChildSpec> {
+    vec![
+        ChildSpec {
+            table: "review".to_string(),
+            title: "審第一章".to_string(),
+            facts: BTreeMap::from([("chapter".to_string(), FactValue::Int(1))]),
+        },
+        ChildSpec {
+            table: "review".to_string(),
+            title: "審第二章".to_string(),
+            facts: BTreeMap::new(),
+        },
+    ]
+}
+
+/// 判讀表：設計的每一種至少一筆，由上往下先符合的算。
+/// 「出錯但表格填過」那列判成沒做完：把出錯那一步移到看表格後面，這列會紅。
+#[test]
+fn every_recorded_line_is_classified() {
+    let table: Vec<(&str, Want)> = vec![
+        ("init", Want::Session(SCHEMA_TALK)),
+        ("init-api-key-handmade", Want::Session(SCHEMA_TALK)),
+        ("keep-alive", Want::KeepAlive),
+        ("rate-limit", Want::Output),
+        ("assistant-tool-use", Want::Output),
+        ("permission-denied", Want::Output),
+        ("result-passed", Want::Passed(None)),
+        ("result-passed-denied-handmade", Want::Passed(None)),
+        ("result-failed-denied", Want::Failed("（略）")),
+        (
+            "result-passed-children-handmade",
+            Want::Passed(Some(two_children())),
+        ),
+        (
+            "result-failed-no-reason-handmade",
+            Want::Failed("（AI 沒寫原因）"),
+        ),
+        (
+            "result-resume-missing",
+            Want::Broken("接不回原本的對話（Claude Code 找不到 db586085-"),
+        ),
+        (
+            "result-error-but-passed-handmade",
+            Want::Broken("Claude Code 回報出錯：subtype=success、api_error_status=529"),
+        ),
+        (
+            "result-not-success-handmade",
+            Want::Broken("Claude Code 回報出錯：subtype=error_max_turns"),
+        ),
+        ("result-outside-form-handmade", Want::BadResult),
+        ("result-no-form-handmade", Want::BadResult),
+    ];
+    for (name, want) in &table {
+        check(name, &ClaudeCode.classify(&fixture(name)), want);
+    }
+    // 資料夾裡每個檔都要在表裡：多錄一種卻沒寫該判成什麼，這裡會紅。
+    let listed: Vec<&str> = table.iter().map(|(n, _)| *n).collect();
+    for entry in std::fs::read_dir(FIXTURES).unwrap() {
+        let file = entry.unwrap().file_name().into_string().unwrap();
+        let name = file.trim_end_matches(".jsonl");
+        assert!(listed.contains(&name), "{file} 沒在判讀表裡");
+    }
+    // 不是 JSON、空行、對話編號是空的：當一般輸出。
+    check("不是 JSON", &ClaudeCode.classify("hello\n"), &Want::Output);
+    check("空行", &ClaudeCode.classify("\n"), &Want::Output);
+    let empty_id = fixture("init").replace(SCHEMA_TALK, "");
+    check("編號是空的", &ClaudeCode.classify(&empty_id), &Want::Output);
+}
+
+/// 接不回對話的原因寫出是哪一段；表格外的字、子工作少標題都算讀不懂。
+#[test]
+fn odd_results_are_explained() {
+    let Line::Result(Outcome::Broken { reason }) =
+        ClaudeCode.classify(&fixture("result-resume-missing"))
+    else {
+        panic!("接不回對話沒判成沒做完");
+    };
+    assert_eq!(
+        reason,
+        format!("接不回原本的對話（Claude Code 找不到 {MISSING_TALK}）")
+    );
+    let passed: Value = serde_json::from_str(&fixture("result-passed")).unwrap();
+    for (what, form) in [
+        (
+            "子工作少標題",
+            r#"{"outcome":"passed","children":[{"table":"t"}]}"#,
+        ),
+        (
+            "子工作不是清單",
+            r#"{"outcome":"passed","children":{"table":"t"}}"#,
+        ),
+        (
+            "facts 不是物件",
+            r#"{"outcome":"passed","children":[{"table":"t","title":"x","facts":3}]}"#,
+        ),
+        ("表格不是物件", r#""passed""#),
+    ] {
+        let mut line = passed.clone();
+        line["structured_output"] = serde_json::from_str(form).unwrap();
+        assert!(
+            matches!(ClaudeCode.classify(&line.to_string()), Line::BadResult(_)),
+            "{what}"
+        );
+    }
+    // 起不來的其他原因照原值寫出來。
+    let mut line: Value = serde_json::from_str(&fixture("result-resume-missing")).unwrap();
+    line["startup_failure_reason"] = "something_new".into();
+    check(
+        "其他起不來的原因",
+        &ClaudeCode.classify(&line.to_string()),
+        &Want::Broken("Claude Code 起不來：something_new"),
+    );
+}
+
+/// 固定樣本裡不能有本機路徑（放進 repo 前要換掉）。
+#[test]
+fn fixtures_hold_no_local_paths() {
+    for entry in std::fs::read_dir(FIXTURES).unwrap() {
+        let path = entry.unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        for bad in ["/tmp/", "/home/", "/run/user/"] {
+            assert!(!text.contains(bad), "{} 有 {bad}", path.display());
+        }
+    }
+}
+
+fn claude_order(model: Option<&str>) -> Order {
+    let mut o = order("請寫", vec!["/opt/claude/bin/claude".to_string()]);
+    o.ai.kind = AiKind::ClaudeCode;
+    o.model = model.map(str::to_string);
+    o
+}
+
+/// 一個參數後面接的那一個值；參數不在回 `None`，出現兩次這列失敗。
+fn value_of<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
+    let at: Vec<usize> = argv
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| *a == flag)
+        .map(|(i, _)| i)
+        .collect();
+    assert!(at.len() <= 1, "{flag} 出現 {} 次：{argv:?}", at.len());
+    at.first().map(|i| argv[i + 1].as_str())
+}
+
+/// 啟動參數：期望值照規則列，不從被測的常數抄。
+#[test]
+fn launch_arguments_follow_the_rules() {
+    for (talk, model) in [
+        (Talk::New("n-1".to_string()), Some("claude-haiku-5-5")),
+        (Talk::Resume("r-1".to_string()), None),
+    ] {
+        let argv = ClaudeCode.argv(&claude_order(model), &talk).unwrap();
+        assert_eq!(argv[0], "/opt/claude/bin/claude");
+        for flag in [
+            "-p",
+            "--verbose",
+            "--strict-mcp-config",
+            "--safe-mode",
+            "--disable-slash-commands",
+        ] {
+            assert!(argv.iter().any(|a| a == flag), "少了 {flag}：{argv:?}");
+        }
+        assert_eq!(value_of(&argv, "--input-format"), Some("stream-json"));
+        assert_eq!(value_of(&argv, "--output-format"), Some("stream-json"));
+        // 只讀 AI 資料夾裡的設定，不讀使用者那一份。
+        assert_eq!(value_of(&argv, "--setting-sources"), Some("project,local"));
+        // 權限模式有明寫（不寫會從「每步都問」起跑）。
+        let mode = value_of(&argv, "--permission-mode").expect("權限模式沒明寫");
+        assert!(!mode.starts_with('-'), "{mode}");
+        // 准許的工具是一個逗號字串：後面緊接的是下一個參數。
+        let at = argv
+            .iter()
+            .position(|a| a == "--allowedTools")
+            .expect("沒有 --allowedTools");
+        assert!(
+            argv[at + 1].contains(',') && !argv[at + 1].starts_with('-'),
+            "{argv:?}"
+        );
+        assert!(
+            argv[at + 2].starts_with("--"),
+            "--allowedTools 後面不只一個值：{argv:?}"
+        );
+        assert_eq!(value_of(&argv, "--permission-prompts"), Some("none"));
+        // 對話紀錄保留天數明寫成 365。
+        let settings: Value = serde_json::from_str(value_of(&argv, "--settings").unwrap()).unwrap();
+        assert_eq!(settings["cleanupPeriodDays"], 365);
+        // 固定格式：合法 JSON，而且一定要填 outcome。
+        let schema: Value =
+            serde_json::from_str(value_of(&argv, "--json-schema").expect("沒有固定格式")).unwrap();
+        assert!(
+            schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "outcome"),
+            "{schema}"
+        );
+        assert_eq!(value_of(&argv, "--model"), model);
+        // 新對話帶新編號、接回帶舊編號，兩種不會同時出現。
+        match &talk {
+            Talk::New(id) => {
+                assert_eq!(value_of(&argv, "--session-id"), Some(id.as_str()));
+                assert_eq!(value_of(&argv, "--resume"), None);
+            }
+            Talk::Resume(id) => {
+                assert_eq!(value_of(&argv, "--resume"), Some(id.as_str()));
+                assert_eq!(value_of(&argv, "--session-id"), None);
+            }
+        }
+    }
+    let mut empty = claude_order(None);
+    empty.ai.argv.clear();
+    assert!(
+        ClaudeCode
+            .argv(&empty, &Talk::New("x".to_string()))
+            .is_err()
+    );
+}
+
+/// 送進輸入的那一行：轉回 JSON 後是原文（含換行與引號）。
+#[test]
+fn prompt_line_carries_the_text_as_is() {
+    let text = "第一行\n第二行有 \"引號\" 與 \\ 反斜線\n/nosuchcommand 開頭的也照送";
+    let line = ClaudeCode.prompt_line(text);
+    assert!(!line.contains('\n'), "一行裡不能有換行：{line}");
+    let value: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(value["type"], "user");
+    assert_eq!(value["message"]["role"], "user");
+    assert_eq!(value["message"]["content"][0]["type"], "text");
+    assert_eq!(value["message"]["content"][0]["text"], text);
+}
+
+/// 被砍：被訊號殺死、或結束碼 143；結束碼 1 不算。
+#[test]
+fn killed_means_signal_or_143() {
+    let status = |script: &str| {
+        Command::new("/bin/sh")
+            .args(["-c", script])
+            .status()
+            .unwrap()
+    };
+    assert_eq!(EXIT_SIGTERM, 143);
+    assert!(ClaudeCode.killed(status("exit 143")));
+    assert!(ClaudeCode.killed(status("kill -9 $$")));
+    assert!(!ClaudeCode.killed(status("exit 1")));
+    assert!(!ClaudeCode.killed(status("exit 130")));
+}
+
+// ---- 假扮 Claude Code 的腳本經過真的工人 ----
+
+/// 寫一支假扮 Claude Code 的腳本：從參數找出工人給的對話編號、讀一行題目、照 `body` 演。
+/// `body` 裡 `$ID` 是那個編號，`$F` 是固定樣本的資料夾。
+fn fake_claude(root: &Path, body: &str) -> PathBuf {
+    let path = root.join("claude");
+    let script = format!(
+        "#!/bin/sh\nF='{FIXTURES}'\nID=\nwhile [ $# -gt 0 ]; do case \"$1\" in --session-id|--resume) ID=\"$2\";; esac; shift; done\nIFS= read -r line\n{body}\n"
+    );
+    std::fs::write(&path, script).unwrap();
+    let ok = Command::new("chmod")
+        .arg("+x")
+        .arg(&path)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
+    path
+}
+
+/// 把派工單放進 `root/j7-r2`、AI 是 `program`。
+fn prepare(root: &Path, program: &Path, edit: impl FnOnce(&mut Order)) -> PathBuf {
+    let dir = root.join("j7-r2");
+    let mut o = claude_order(None);
+    o.ai.argv = vec![program.to_str().unwrap().to_string()];
+    edit(&mut o);
+    write_order(&dir, &o).unwrap();
+    dir
+}
+
+/// 印出一個固定樣本、等輸入關、照 `code` 結束。
+fn print_then_exit(fixture: &str, code: i32) -> String {
+    format!("cat \"$F/{fixture}.jsonl\"; cat > /dev/null; exit {code}")
+}
+
+/// 結束碼 1 但表格填過 → 過；結束碼 1 而且回報出錯 → 沒做完（不是不過）；沒交就結束 → 沒做完。
+#[test]
+fn fake_claude_through_the_worker() {
+    let rows: [(&str, String, &str); 3] = [
+        (
+            "結束碼 1 但表格填過",
+            print_then_exit("result-passed", 1),
+            "passed",
+        ),
+        (
+            "結束碼 1 而且回報出錯",
+            print_then_exit("result-error-but-passed-handmade", 1),
+            "Claude Code 回報出錯",
+        ),
+        ("沒交就結束", "exit 0".to_string(), "AI 沒交結果就結束"),
+    ];
+    for (i, (what, body, want)) in rows.into_iter().enumerate() {
+        let root = temp_dir(&format!("claude-row{i}"));
+        let dir = prepare(&root, &fake_claude(&root, &body), |_| {});
+        let ran = run_worker(&dir);
+        assert_eq!(ran.code, Some(0), "{what}：{}", ran.stderr);
+        let finish = read_finish(&dir).unwrap().expect(what);
+        match (&finish.outcome, want) {
+            (Outcome::Passed { .. }, "passed") => {}
+            (Outcome::Broken { reason }, head) if reason.starts_with(head) => {}
+            (got, _) => panic!("{what}：判成 {got:?}"),
+        }
+    }
+}
+
+/// 結束碼 143（只有 Claude Code 那一支收到結束要求）→ 不寫結果、工人以「被砍」結束，摘要寫得出結束碼。
+/// 把 143 從被砍判定拿掉，這列會紅（會寫出結果檔）。
+#[test]
+fn exit_143_leaves_no_result() {
+    let root = temp_dir("claude-143");
+    let body = "cat \"$F/init.jsonl\"; exit 143";
+    let dir = prepare(&root, &fake_claude(&root, body), |_| {});
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(3), "{}", ran.stderr);
+    assert!(!dir.join(RESULT_FILE).exists());
+    assert!(
+        ran.stderr.contains("AI 被砍掉（結束碼 143）"),
+        "{}",
+        ran.stderr
+    );
+}
+
+/// 開場那行帶的對話編號接得上工人的記編號：結果檔與紀錄檔都是它。
+#[test]
+fn init_line_feeds_the_talk_log() {
+    let root = temp_dir("claude-session");
+    let body = "sed \"s/8e60fbca-86ac-430e-8f3e-a0ee721af3c3/$ID/\" \"$F/init.jsonl\"; cat \"$F/result-passed.jsonl\"; cat > /dev/null";
+    let dir = prepare(&root, &fake_claude(&root, body), |o| {
+        o.conversation = Some("寫程式".to_string());
+    });
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let id = read_finish(&dir)
+        .unwrap()
+        .unwrap()
+        .conversation_id
+        .expect("結果檔沒有對話編號");
+    assert!(!id.is_empty() && id != SCHEMA_TALK, "{id}");
+    let talks = foreman::worker::talks::read_talks(&root, 7).unwrap();
+    assert_eq!(talks.get("寫程式"), Some(&id));
+    assert!(!ran.stderr.contains("不一樣"), "{}", ran.stderr);
+}
+
+/// 交了「過」之後不結束：等滿上限工人自己砍（強制砍，不經被砍判定），照交的結果寫過。
+#[test]
+fn lingering_after_passing_is_cut_and_kept() {
+    let root = temp_dir("claude-linger");
+    let body = "cat \"$F/result-passed.jsonl\"; exec sleep 30";
+    let dir = prepare(&root, &fake_claude(&root, body), |o| {
+        o.wait_after_result_ms = Some(300);
+    });
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let finish = read_finish(&dir).unwrap().unwrap();
+    assert!(
+        matches!(finish.outcome, Outcome::Passed { .. }),
+        "{:?}",
+        finish.outcome
+    );
+    assert!(ran.stderr.contains("工人把它砍了"), "{}", ran.stderr);
+}

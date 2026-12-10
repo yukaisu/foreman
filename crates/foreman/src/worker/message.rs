@@ -67,6 +67,8 @@ pub enum AiKind {
     /// 測試用的假 AI（`foreman fake-ai`）。
     #[default]
     Fake,
+    /// 真的 Claude Code（`foreman run --ai claude`），怎麼起、怎麼判見 `claude.rs`。
+    ClaudeCode,
 }
 
 /// AI 要怎麼啟動。資料夾與環境變數哪一種 AI 都照做；指令後面要再接什麼由那一種自己決定（`launch.rs`）。

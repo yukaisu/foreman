@@ -1,0 +1,224 @@
+//! 「怎麼啟動 AI」的 Claude Code 實作：啟動參數、送進輸入的那一行、輸出的每一行怎麼判、怎樣算被砍。
+//! 依據是 2026-12-10 用 Claude Code 2.1.341 在工人底下實測的行為（tests/fixtures/claude/ 是那次錄下的行）。
+//! Claude Code 改版時只改這個檔，改完在本機跑 tests/claude_real.rs（它會真的叫 Claude Code，GitHub 上不跑）。
+//!
+//! 過不過只看 AI 照固定格式填的那張表（結果行的 `structured_output`），不讀它講的話、不讀結束碼、不讀錯誤訊息的文字
+//! （文字換版本會變）。Claude Code 自己回報出錯（額度、連線、接不回對話）一律算「沒做完」停下等人，不算「不過」：
+//! 「不過」會照步驟表退回前面的格子重做，出錯時退回重做不對。哪幾種出錯值得自動再試，要看過真的額度與連線錯誤
+//! 長什麼樣才分得出來，現在刻意不分。
+
+use super::launch::{Launcher, Talk};
+use super::line::Line;
+use super::message::{Order, Outcome};
+use foreman_core::decide::ChildSpec;
+use serde_json::{Value, json};
+use std::io::Write;
+use std::os::unix::process::ExitStatusExt;
+use std::process::ExitStatus;
+
+pub struct ClaudeCode;
+
+/// 只有 Claude Code 那一支收到 SIGTERM 時，它自己用這個碼結束、不交結果（官方文件 headless 那頁
+/// 「exits with code 143」；2026-12-10 實測 0.9 秒後以它結束）。算被砍：不寫結果、讓控制程式重派。
+/// 只認 143：130（SIGINT）官方寫的是「結束這一輪」，不是被收掉。拿掉它 tests/worker_claude.rs 結束碼 143 那列會紅。
+pub const EXIT_SIGTERM: i32 = 143;
+
+/// 固定帶的參數（接在程式後面、`--json-schema` 前面），每一項旁邊寫為什麼、什麼時候可以拿掉。
+/// 少了哪一項 tests/worker_claude.rs 啟動參數那列會紅。
+pub const FIXED: &[&str] = &[
+    // 用程式叫、一行一個 JSON 進出；`--verbose` 是 stream-json 輸出規定要帶的。
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    // 不讀使用者家目錄那份設定，只讀 AI 資料夾裡的。那些規則與檢查已經不歸 AI 做（整體設計定的）。
+    "--setting-sources",
+    "project,local",
+    // 不接使用者設的外掛工具。
+    "--strict-mcp-config",
+    // 規則檔、檢查程式、技能全部不載入；只帶上面那一個擋不住使用者的規則檔（實測）。代價：AI 資料夾裡的
+    // 說明檔也不讀。什麼時候可以拿掉：AI 的資料夾裡有要它讀的說明、而且另有辦法擋使用者的規則時。
+    "--safe-mode",
+    // 沒事先准的動作怎麼處理要明寫：不寫的話 2.1.337 起從「每步都問」起跑。
+    "--permission-mode",
+    "acceptEdits",
+    // 准哪些工具：一個逗號字串，拆成好幾個值啟動會失敗（2.1.333 起）。
+    // 現在准讀檔、改檔、下任何指令（跟使用者派到背景的 Claude Code 一樣多）；改成只准讀檔改檔時拿掉 Bash。
+    "--allowedTools",
+    "Bash,Read,Write,Edit",
+    // 沒人回答詢問：會跳詢問的動作一律自動拒絕，不會卡著等人。被擋的動作列在結果行 `permission_denials`。
+    "--permission-prompts",
+    "none",
+    // 題目以 / 開頭時當一般文字，不當成指令（2026-12-10 實測）。
+    "--disable-slash-commands",
+    // 不讀使用者設定後，對話紀錄保留天數會回到 Claude Code 的預設 30 天，啟動時可能清掉使用者更舊的對話紀錄；
+    // 明寫成跟使用者現在設的一樣長。365 是照使用者 2026-11 的設定抄的，他改了這裡不會跟著變。
+    // 什麼時候可以拿掉：改成讀得到使用者設定、或 AI 用自己的設定資料夾時。
+    "--settings",
+    r#"{"cleanupPeriodDays":365}"#,
+];
+
+/// 要 AI 做完照填的表格（`--json-schema`）。只有這一份：判讀照它的欄位讀。
+pub const RESULT_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["outcome"],"properties":{"outcome":{"type":"string","enum":["passed","failed"],"description":"這一格要你做的事做完了填 passed；做不到或檢查沒過填 failed"},"reason":{"type":"string","description":"填 failed 時必填：哪裡沒過，寫給下一個接手的人看"},"children":{"type":"array","description":"只有這一格要你列子工作時才填","items":{"type":"object","additionalProperties":false,"required":["table","title"],"properties":{"table":{"type":"string"},"title":{"type":"string"},"facts":{"type":"object"}}}}}}"#;
+
+/// 接不回對話時 Claude Code 在結果行 `startup_failure_reason` 寫的值（實測）。
+const RESUME_MISSING: &str = "resume_target_not_found";
+
+impl Launcher for ClaudeCode {
+    fn argv(&self, order: &Order, talk: &Talk) -> Result<Vec<String>, String> {
+        let program = order.ai.argv.first().ok_or("指令是空的")?;
+        let mut argv = vec![program.clone()];
+        argv.extend(FIXED.iter().map(|s| (*s).to_string()));
+        argv.extend(["--json-schema".to_string(), RESULT_SCHEMA.to_string()]);
+        if let Some(model) = &order.model {
+            argv.extend(["--model".to_string(), model.clone()]);
+        }
+        // 新對話用自己給的編號（工人先記下才知道要接回哪一段）；接回用 --resume。兩個不會同時出現。
+        match talk {
+            Talk::New(id) => argv.extend(["--session-id".to_string(), id.clone()]),
+            Talk::Resume(id) => argv.extend(["--resume".to_string(), id.clone()]),
+        }
+        Ok(argv)
+    }
+
+    fn prompt_line(&self, text: &str) -> String {
+        json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}})
+            .to_string()
+    }
+
+    /// 由上往下，先符合的算。這個函式只有兩種副作用，都是在錯誤輸出印一行（工人的錯誤輸出進系統紀錄，
+    /// `journalctl --user -u <單位>` 查得到）：開場那行用的不是訂閱登入時、結果行有被擋下的動作時。
+    fn classify(&self, text: &str) -> Line {
+        let text = text.trim_end_matches(['\n', '\r']);
+        let Ok(value) = serde_json::from_str::<Value>(text) else {
+            return Line::Output;
+        };
+        let field = |name: &str| value.get(name).and_then(Value::as_str);
+        match field("type") {
+            Some("keep_alive") => Line::KeepAlive,
+            Some("system") if field("subtype") == Some("init") => match field("session_id") {
+                Some(id) if !id.is_empty() => {
+                    warn_api_key(field("apiKeySource"));
+                    Line::Session(id.to_string())
+                }
+                _ => Line::Output,
+            },
+            Some("result") => {
+                let denied = denials(&value);
+                if !denied.is_empty() {
+                    note(&format!(
+                        "Claude Code：被擋的動作 {} 個（{}）",
+                        denied.len(),
+                        denied.join("、")
+                    ));
+                }
+                classify_result(&value, text, denied.len())
+            }
+            _ => Line::Output,
+        }
+    }
+
+    fn killed(&self, status: ExitStatus) -> bool {
+        status.signal().is_some() || status.code() == Some(EXIT_SIGTERM)
+    }
+}
+
+/// 結果行怎麼判。「Claude Code 回報出錯」排在「AI 填的過」前面：同一行兩個都有時算沒做完，
+/// 對調的話 tests/worker_claude.rs「出錯但表格填過」那列會紅。
+fn classify_result(value: &Value, raw: &str, denied: usize) -> Line {
+    let field = |name: &str| value.get(name).and_then(Value::as_str);
+    if let Some(why) = field("startup_failure_reason") {
+        let reason = if why == RESUME_MISSING {
+            let id = field("session_id").unwrap_or("（沒寫）");
+            format!("接不回原本的對話（Claude Code 找不到 {id}）")
+        } else {
+            format!("Claude Code 起不來：{why}")
+        };
+        return Line::Result(Outcome::Broken { reason });
+    }
+    let is_error = value.get("is_error").and_then(Value::as_bool) == Some(true);
+    if is_error || field("subtype") != Some("success") {
+        let show = |name: &str| match value.get(name) {
+            None | Some(Value::Null) => "（沒寫）".to_string(),
+            Some(Value::String(s)) => s.clone(),
+            Some(other) => other.to_string(),
+        };
+        let reason = format!(
+            "Claude Code 回報出錯：subtype={}、api_error_status={}、terminal_reason={}；被擋的動作 {denied} 個",
+            show("subtype"),
+            show("api_error_status"),
+            show("terminal_reason"),
+        );
+        return Line::Result(Outcome::Broken { reason });
+    }
+    let form = value.get("structured_output");
+    match form.and_then(|f| f.get("outcome")).and_then(Value::as_str) {
+        Some("passed") => match children(form) {
+            Ok(children) => Line::Result(Outcome::Passed { children }),
+            Err(()) => Line::BadResult(raw.to_string()),
+        },
+        Some("failed") => {
+            let reason = form
+                .and_then(|f| f.get("reason"))
+                .and_then(Value::as_str)
+                .filter(|r| !r.trim().is_empty())
+                .unwrap_or("（AI 沒寫原因）")
+                .to_string();
+            Line::Result(Outcome::Failed { reason })
+        }
+        _ => Line::BadResult(raw.to_string()),
+    }
+}
+
+/// 表格裡的子工作清單：沒填是 `None`；每筆缺 `facts` 當空的；形狀不對回錯（整行算讀不懂）。
+fn children(form: Option<&Value>) -> Result<Option<Vec<ChildSpec>>, ()> {
+    let Some(list) = form.and_then(|f| f.get("children")) else {
+        return Ok(None);
+    };
+    let list = list.as_array().ok_or(())?;
+    list.iter()
+        .map(|item| {
+            // 表格准 AI 不填 `facts`，子工作清單的型別要有：補成空的再照那個型別讀（多出欄位、型別不對都讀不懂）。
+            let mut item = item.as_object().ok_or(())?.clone();
+            item.entry("facts").or_insert_with(|| json!({}));
+            serde_json::from_value::<ChildSpec>(Value::Object(item)).map_err(|_| ())
+        })
+        .collect::<Result<Vec<_>, ()>>()
+        .map(Some)
+}
+
+/// 結果行裡被擋下的動作，每個寫工具名。
+fn denials(value: &Value) -> Vec<String> {
+    value
+        .get("permission_denials")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .map(|d| {
+                    d.get("tool_name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("（沒寫工具名）")
+                        .to_string()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 開場那行寫的登入方式不是訂閱（`none`）時印一行：控制程式已經從 AI 的環境拿掉金鑰，還是用了金鑰代表環境有漏。
+/// 這裡只留紀錄、不擋（「環境裡沒有任何金鑰」由整體設計第 2 關正式驗）。
+fn warn_api_key(source: Option<&str>) {
+    if let Some(source) = source
+        && source != "none"
+    {
+        note(&format!(
+            "Claude Code：用的不是訂閱登入（apiKeySource={source}）"
+        ));
+    }
+}
+
+fn note(text: &str) {
+    let _ = writeln!(std::io::stderr(), "{text}");
+}
