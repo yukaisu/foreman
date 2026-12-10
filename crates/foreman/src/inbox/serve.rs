@@ -48,6 +48,22 @@ pub fn sock_path(db: &Path) -> PathBuf {
     beside(db, ".sock")
 }
 
+/// 通道（含綁好前的暫存名）的路徑放不放得進連接口：放得進回暫存名，放不進回給人看的一句話。
+/// `foreman run` 開頭的檢查（也是 `service install` 裝之前的檢查）先跑這一段，太長的不起、不寫服務檔。
+pub fn fits(db: &Path) -> Result<PathBuf, String> {
+    let mut temp = sock_path(db).into_os_string();
+    temp.push(".new");
+    let temp = PathBuf::from(temp);
+    let len = temp.as_os_str().len();
+    if len > MAX_PATH {
+        return Err(format!(
+            "指令通道的路徑太長（{len} 個位元組，系統上限 {MAX_PATH}）：{}；把資料檔換到短一點的路徑",
+            temp.display()
+        ));
+    }
+    Ok(temp)
+}
+
 /// 開著的通道。丟掉時停下收件、刪連接口。
 pub struct Inbox<'w> {
     path: PathBuf,
@@ -60,16 +76,7 @@ impl<'w> Inbox<'w> {
     /// 開通道。失敗回給人看的一句話（控制程式照它結束、結束碼 2）。
     pub fn open(db: &Path, writer: &'w Writer) -> Result<Inbox<'w>, String> {
         let path = sock_path(db);
-        let mut temp = path.clone().into_os_string();
-        temp.push(".new");
-        let temp = PathBuf::from(temp);
-        let len = temp.as_os_str().len();
-        if len > MAX_PATH {
-            return Err(format!(
-                "指令通道的路徑太長（{len} 個位元組，系統上限 {MAX_PATH}）：{}；把資料檔換到短一點的路徑",
-                temp.display()
-            ));
-        }
+        let temp = fits(db)?;
         for old in [&path, &temp] {
             match fs::remove_file(old) {
                 Ok(()) => {}
