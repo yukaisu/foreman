@@ -21,7 +21,7 @@
     "week": {"start": 1796572800000, "end": 1796918400000, "goals": [{"id": 1, "text": "找書：新版搜尋週四上正式站"}, {"id": 2, "text": "商品辨識：前處理快一倍"}, {"id": 3, "text": "工具與流程：新首頁打得開"}], "done_before": [5, 4, 6], "summary": null, "leftover": [470, 471, 472], "nudge": null},
     "standup": {
       "id": 31,
-      "at": 1796774400000,
+      "at": 1796780400000,
       "lines": [
         {"n": 1, "stream": "找書", "part": "done", "job": null, "text": "上週五收的三件都合併了，正式站沒有錯誤回報。", "dropped": false},
         {"n": 2, "stream": "找書", "part": "doing", "job": 418, "text": "書目頁的作者連結：正在補作者頁的測試。", "dropped": false},
@@ -41,7 +41,7 @@
       {"id": 54, "source": "mine", "text": "週報要附上每件的 PR 連結", "at": 1796486400000, "stream": null, "guess": null, "buttons": {"B48": {"can": true}}}
     ],
     "checks": [
-      {"id": 61, "kind": "suggestion", "title": "核准計畫平均等了 1.5 天", "text": "這週 3 件計畫都等超過一天才核准，AI 在那段時間停著。建議週一、週三早上各看一次等你組。", "since": 1796605200000, "until": null, "actions": [], "buttons": {"B27": {"can": true}}},
+      {"id": 61, "kind": "suggestion", "title": "核准計畫平均等了 1.5 天", "text": "上週 3 件計畫都等超過一天才核准，AI 在那段時間停著。建議週一、週三早上各看一次等你組。", "since": 1796605200000, "until": null, "actions": [], "buttons": {"B27": {"can": true}}},
       {"id": 62, "kind": "rule", "title": "PR 標題超過 25 字就擋", "text": "記錄期間有 4 次會被擋下；背景 AI 逐筆看過，3 次該擋、1 次是誤擋。", "since": 1796436000000, "until": 1797004800000, "actions": ["rule_enforce", "rule_retire", "rule_observe_more"], "buttons": {"B47": {"can": true}}}
     ],
     "jobs": [
@@ -121,7 +121,7 @@
         "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}, "B44": {"can": true}}
       },
       {
-        "id": 472, "version": 5, "changed_at": 1796695200000,
+        "id": 472, "version": 5, "changed_at": 1796779200000,
         "title": "搜尋紀錄保留 30 天", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1795795200000,
         "place": "this_week", "place_since": 1795968000000, "state": "needs_you",
@@ -133,7 +133,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": 1, "review_pick": "keep",
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "5d1e0a73", "review": "9c42b818"}}, "B35": {"can": true}, "B44": {"can": true}}
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "5c1e7a90", "review": "9c42b818"}}, "B35": {"can": true}, "B44": {"can": true}}
       },
       {
         "id": 440, "version": 1, "changed_at": 1796688000000,

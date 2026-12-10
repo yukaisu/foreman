@@ -23,14 +23,14 @@
       "id": 31,
       "at": 1796774400000,
       "lines": [
-        {"n": 1, "stream": "找書", "part": "done", "job": 405, "text": "書目頁圖片延遲載入做完，PR #405 已合併。", "dropped": false},
+        {"n": 1, "stream": "找書", "part": "done", "job": 405, "text": "書目頁圖片延遲載入做完，PR #231 已合併。", "dropped": false},
         {"n": 2, "stream": "找書", "part": "doing", "job": 418, "text": "書目頁的作者連結：正在補作者頁的測試，剩兩個案例。", "dropped": false},
         {"n": 3, "stream": "找書", "part": "doing", "job": 422, "text": "搜尋頁的庫存篩選：等搜尋結果加上庫存做完才接著做。", "dropped": false},
         {"n": 4, "stream": "找書", "part": "you", "job": 412, "text": "搜尋結果加上庫存：計畫寫好了，等你核准。", "dropped": false},
         {"n": 5, "stream": "找書", "part": "you", "job": 413, "text": "價格比對要不要含運費：等你選一個。", "dropped": true},
         {"n": 6, "stream": "商品辨識", "part": "you", "job": 416, "text": "商品照去背換新模型：改好了，檢查都過，等你合併。", "dropped": false},
         {"n": 7, "stream": "商品辨識", "part": "you", "job": 419, "text": "雲端金鑰要你親手設定，AI 碰不到。", "dropped": false},
-        {"n": 8, "stream": "工具與流程", "part": "doing", "job": 430, "text": "新首頁分七件做：兩件在做，一件在上面等你核准。", "dropped": false},
+        {"n": 8, "stream": "工具與流程", "part": "doing", "job": 430, "text": "新首頁分三件做：一件做完，一件在上面等你核准。", "dropped": false},
         {"n": 9, "stream": "工具與流程", "part": "you", "job": 433, "text": "回覆檢查多擋一種寫法：等你同意併回 main。", "dropped": false}
       ]
     },
@@ -40,7 +40,7 @@
       {"id": 53, "source": "stream", "text": "條碼辨識門檻要重調", "at": 1796313600000, "stream": "商品辨識", "guess": null, "buttons": {"B48": {"can": true}}}
     ],
     "checks": [
-      {"id": 61, "kind": "suggestion", "title": "核准計畫平均等了 1.5 天", "text": "這週 3 件計畫都等超過一天才核准，AI 在那段時間停著。建議週一、週三早上各看一次等你組。", "since": 1796605200000, "until": null, "actions": [], "buttons": {"B27": {"can": true}}},
+      {"id": 61, "kind": "suggestion", "title": "核准計畫平均等了 1.5 天", "text": "上週 3 件計畫都等超過一天才核准，AI 在那段時間停著。建議週一、週三早上各看一次等你組。", "since": 1796605200000, "until": null, "actions": [], "buttons": {"B27": {"can": true}}},
       {"id": 62, "kind": "rule", "title": "PR 標題超過 25 字就擋", "text": "記錄期間有 4 次會被擋下；背景 AI 逐筆看過，3 次該擋、1 次是誤擋。", "since": 1796436000000, "until": 1797004800000, "actions": ["rule_enforce", "rule_retire", "rule_observe_more"], "buttons": {"B47": {"can": true}}}
     ],
     "jobs": [

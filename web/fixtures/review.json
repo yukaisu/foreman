@@ -23,7 +23,7 @@
       "id": 33,
       "at": 1796774400000,
       "lines": [
-        {"n": 1, "stream": "找書", "part": "done", "job": 406, "text": "價格頁加上歷史低價做完。", "dropped": false},
+        {"n": 1, "stream": "找書", "part": "done", "job": 407, "text": "解碼速度量測做完：顯卡比 CPU 快 2.3 倍。", "dropped": false},
         {"n": 2, "stream": "找書", "part": "doing", "job": 418, "text": "書目頁的作者連結：正在補作者頁的測試。", "dropped": false},
         {"n": 3, "stream": "找書", "part": "you", "job": 460, "text": "要不要改用新的搜尋引擎：初步看法寫好了，等你看。", "dropped": false},
         {"n": 4, "stream": "工具與流程", "part": "done", "job": 482, "text": "早會稿改成依專案分段做完。", "dropped": false},
@@ -34,7 +34,7 @@
       {"id": 51, "source": "mine", "text": "書目頁的出版社也要能點", "at": 1796736600000, "stream": "找書", "guess": {"id": 418, "title": "書目頁的作者連結改成可點"}, "buttons": {"B48": {"can": true}}}
     ],
     "checks": [
-      {"id": 61, "kind": "suggestion", "title": "核准計畫平均等了 1.5 天", "text": "這週 3 件計畫都等超過一天才核准，AI 在那段時間停著。建議週一、週三早上各看一次等你組。", "since": 1796605200000, "until": null, "actions": [], "buttons": {"B27": {"can": true}}},
+      {"id": 61, "kind": "suggestion", "title": "核准計畫平均等了 1.5 天", "text": "上週 3 件計畫都等超過一天才核准，AI 在那段時間停著。建議週一、週三早上各看一次等你組。", "since": 1796605200000, "until": null, "actions": [], "buttons": {"B27": {"can": true}}},
       {"id": 62, "kind": "rule", "title": "PR 標題超過 25 字就擋", "text": "記錄期間有 4 次會被擋下；背景 AI 逐筆看過，3 次該擋、1 次是誤擋。", "since": 1796436000000, "until": 1797004800000, "actions": ["rule_enforce", "rule_retire", "rule_observe_more"], "buttons": {"B47": {"can": true}}}
     ],
     "jobs": [
@@ -161,7 +161,7 @@
       {
         "id": 482, "version": 11, "changed_at": 1796695200000,
         "title": "早會稿改成依專案分", "project": "foreman", "stream": "工具與流程", "moved_from": null,
-        "kind": "work", "parent": {"id": 480, "title": "看板換成新版首頁（指揮線）"}, "children": null, "created_at": 1796054400000,
+        "kind": "work", "parent": {"id": 480, "title": "看板換成新版首頁（指揮線）"}, "children": null, "created_at": 1795968000000,
         "place": "this_week", "place_since": 1795968000000, "state": "finished",
         "you": null,
         "waits_for": null, "ai": {"running": false, "last_output_at": 1796695200000, "doing": null},
@@ -287,7 +287,7 @@
     {
       "button": "B46",
       "job": null,
-      "sent": {"format": 3, "button": "B46", "action": "week_summary_edit", "job": null, "version": null, "check": null, "input": {"text": "本週做完兩件；搜尋引擎先不換"}},
+      "sent": {"format": 3, "button": "B46", "action": "week_summary_edit", "job": null, "version": null, "check": null, "input": {"text": "本週做完四件；搜尋引擎先不換"}},
       "reply": {"format": 3, "ok": true, "job": null}
     },
     {
