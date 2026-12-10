@@ -43,7 +43,7 @@ impl AppendLog {
         };
         // 最後一段沒換行結尾＝寫到一半就斷了：不算（`record` 寫之前會切掉它）。
         let (whole, tail) = text.split_at(text.rfind('\n').map_or(0, |i| i + 1));
-        if !is_half_line(tail.as_bytes()) {
+        if !is_half_line(tail.as_bytes(), !whole.is_empty()) {
             return Err(not_ours(&self.path));
         }
         whole
@@ -98,12 +98,16 @@ const LINE_END: &[u8] = br#""}"#;
 /// 或整段照上面那一行的寫法走、在某一處斷掉（至少寫到 `at` 的第一個數字）。其他的不當成半行，
 /// 免得把別人的檔當流水帳截掉；斷在前 6 個字以內的真的半行因此會回錯、停下給人看（一行是一次寫進去的，
 /// 斷在那麼前面幾乎不會發生，寧可停下也不清別人的檔）。鑰匙只有數字與冒號（`program.rs` 組的）。
-fn is_half_line(tail: &[u8]) -> bool {
+/// `after_line`：前面已經有完整的一行。整個檔只有一段 0 時不當半行（可能是別人預先配好空間的檔）。
+fn is_half_line(tail: &[u8], after_line: bool) -> bool {
+    if tail.is_empty() {
+        return true;
+    }
     // 斷電時可能寫了一截、後面再接一段 0：去掉尾端的 0 再比對。
     let end = tail.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1);
     let tail = &tail[..end];
     if tail.is_empty() {
-        return true;
+        return after_line;
     }
     let Some(rest) = tail.strip_prefix(LINE_HEAD) else {
         return false;
@@ -146,7 +150,7 @@ fn cut_half_line(file: &mut File, path: &Path) -> Result<(), String> {
     if tail.is_empty() {
         return Ok(());
     }
-    if !is_half_line(tail) {
+    if !is_half_line(tail, keep > 0) {
         return Err(not_ours(path));
     }
     file.set_len(keep as u64).map_err(fail)
