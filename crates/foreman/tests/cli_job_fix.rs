@@ -722,3 +722,44 @@ when = [{ fact = "note", op = "eq", value = "a=b" }]
         o.out
     );
 }
+
+/// 補資料按在不過、沒做完、正在做的工作上，再試按在正在做的工作上：都不收、印現在的狀態，版本號不變。
+#[test]
+fn give_and_retry_on_steps_that_do_not_take_them_write_nothing() {
+    let p = site("not-taken");
+    p.stopped(true); // 工作 1：不過
+    p.new_job("one-ai", &[], true);
+    p.program(
+        2,
+        Event::Broken {
+            run: 1,
+            reason: "做太久".to_string(),
+        },
+    ); // 工作 2：沒做完
+    p.new_job("one-ai", &[], true); // 工作 3：正在做
+    let cases: [(JobId, &[&str], &str); 4] = [
+        (1, &["size=5"], "補資料"),
+        (2, &["size=5"], "補資料"),
+        (3, &["size=5"], "補資料"),
+        (3, &[], "再試"),
+    ];
+    for (job, extra, what) in cases {
+        let before = p.read(job).row;
+        let seen = before.version.to_string();
+        let id = job.to_string();
+        let sub = if extra.is_empty() { "retry" } else { "give" };
+        let mut args = vec!["job", sub, &id, "--seen", &seen];
+        args.extend_from_slice(extra);
+        let o = p.run(&args);
+        assert_eq!(o.code, Some(1), "{args:?}：{}{}", o.out, o.err);
+        assert!(
+            o.first().starts_with(&format!("沒有照做：工作 {job} 現在"))
+                && o.first()
+                    .ends_with(&format!("，不收{what}（第 {seen} 版）")),
+            "{args:?}：{}",
+            o.out
+        );
+        let after = p.read(job).row;
+        assert_eq!((after.version, after.job), (before.version, before.job));
+    }
+}
