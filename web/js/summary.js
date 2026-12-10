@@ -225,20 +225,22 @@ function summaryItem(env) {
 }
 
 // 檢討建議、試行規則一項（回顧中那段與左欄「檢討與試行」清單共用）。inList 為 true 時是清單裡那份：
-// 不畫〔看摘要〕（它就是打開這份清單）、加 data-row="checks:<編號>"。
-export function checkItem(env, c, { inList = false } = {}) {
+// 不畫〔看摘要〕（它就是打開這份清單）、標題不寫種類（清單的段標寫了）、加 data-row="checks:<編號>"。
+// onOk(action) 是任何一顆送出成功後再做的事（清單拿來在最上面寫結果字）。
+export function checkItem(env, c, { inList = false, onOk = null } = {}) {
   const { ctx, tz } = env;
   const scope = `check:${c.id}`;
   const rs = rowState(scope);
   const list = c.buttons && typeof c.buttons === 'object' ? c.buttons : {};
   const btns = [];
+  const ok = (a) => (onOk ? () => onOk(a) : undefined);
   if (c.kind === 'suggestion') {
-    btns.push(button(ctx, rs, null, 'B27', '看完了', { cls: '', list, scope, action: 'suggestion_seen', input: () => ({ item: c.id }) }));
-    btns.push(button(ctx, rs, null, 'B54', '變成工作', { cls: 'line', list, scope, action: 'suggestion_to_job', key: 'suggestion_to_job', input: () => ({ item: c.id }) }));
+    btns.push(button(ctx, rs, null, 'B27', '看完了', { cls: '', list, scope, action: 'suggestion_seen', input: () => ({ item: c.id }), onOk: ok('suggestion_seen') }));
+    btns.push(button(ctx, rs, null, 'B54', '變成工作', { cls: 'line', list, scope, action: 'suggestion_to_job', key: 'suggestion_to_job', input: () => ({ item: c.id }), onOk: ok('suggestion_to_job') }));
   } else {
     for (const a of Array.isArray(c.actions) ? c.actions : []) {
       if (!Object.hasOwn(RULE_LABEL, a)) continue;
-      btns.push(button(ctx, rs, null, 'B47', RULE_LABEL[a], { cls: a === 'rule_enforce' ? '' : 'line', list, scope, action: a, key: a, input: () => ({ rule: c.id }) }));
+      btns.push(button(ctx, rs, null, 'B47', RULE_LABEL[a], { cls: a === 'rule_enforce' ? '' : 'line', list, scope, action: a, key: a, input: () => ({ rule: c.id }), onOk: ok(a) }));
     }
   }
   if (!inList) btns.push(button(ctx, rs, null, 'B10', '看摘要', { always: true, onClick: () => openList('checks', { fresh: true }) }));
@@ -246,7 +248,7 @@ export function checkItem(env, c, { inList = false } = {}) {
   return h('div', { class: `xi${inList ? ' card' : ''}`, 'data-check': c.id, 'data-kind': c.kind, 'data-row': inList ? `checks:${c.id}` : null },
     icon('check'),
     h('div', {},
-      h('div', { class: 'l1' }, h('span', { class: 'hd' }, `${kind}：${c.title ?? ''}`),
+      h('div', { class: 'l1' }, h('span', { class: 'hd' }, inList ? c.title ?? '' : `${kind}：${c.title ?? ''}`),
         Number.isFinite(c.until) ? h('span', { class: 'right' }, h('span', { class: 'n' }, `記錄到 ${monthDay(c.until, tz)}`)) : null),
       c.text ? h('div', { class: 'l2' }, h('span', { class: 'tx' }, c.text)) : null,
       h('div', { class: 'acts' }, btns.filter(Boolean), whyLine(rs), rs.res)));

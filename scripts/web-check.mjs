@@ -887,6 +887,29 @@ async function checkListPresses(browser, url) {
       const t = await page.textContent('#panel [data-row="digest:902"] .res.bad');
       if (!t.startsWith('沒成功')) bad.push(`每日整理 902 沒成功那列寫「${t}」`);
     });
+    await step('試行 #62 按〔再記錄〕（還留在清單）', async () => {
+      await page.click('#side [data-entry="checks"]');
+      await page.click('#panel [data-row="checks:62"] button[data-button="B47"]:has-text("再記錄")');
+      await page.waitForSelector('#panel [data-row="checks:62"] .res.ok', { timeout: 3000 });
+      const r = await resOf();
+      if (r.text !== '') bad.push(`試行 #62 按〔再記錄〕後還在清單，最上面卻寫「${r.text}」`);
+    });
+    // 假後端不會讓記下的事消失：這一步讓重抓的整包少掉 #51，看那則離開清單時結果字寫在最上面、焦點移過去。
+    await step('記下的事 #51 按〔刪掉〕、那則離開清單', async () => {
+      await page.route('**/fixtures/normal.json', async (route) => {
+        const res = await route.fetch();
+        const fx = await res.json();
+        fx.snapshot.notes = fx.snapshot.notes.filter((x) => x.id !== 51);
+        await route.fulfill({ response: res, json: fx });
+      });
+      await page.click('#side [data-entry="notes"]');
+      await page.click('#panel [data-item="51-note_delete"]');
+      await page.waitForSelector('#list-res[data-result="ok"]', { timeout: 3000 });
+      const r = await resOf();
+      if (r.text !== '完成：「書目頁的出版社也要能點」刪掉了' || r.focus !== 'list-res') bad.push(`記下的事 #51 刪掉後最上面寫「${r.text}」、焦點在 ${r.focus}`);
+      if ((await page.$('#panel [data-row="notes:51"]')) || (await sideN('notes')) !== '2') bad.push('記下的事 #51 刪掉後還在清單或左欄件數沒變 2');
+      await page.unroute('**/fixtures/normal.json');
+    });
   } finally {
     await page.close();
   }

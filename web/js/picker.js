@@ -60,7 +60,7 @@ function jobCard(job, tab) {
 }
 
 // 〔併進…〕：選項是本週與還沒決定的工作，預選 AI 猜的那件；選了再按〔併進〕送。
-function mergeInto(note, ctx, rs) {
+function mergeInto(note, ctx, rs, onOk) {
   const targets = objects(view.snapshot.jobs).filter((j) => Number.isFinite(j.id) && (j.place === 'this_week' || j.place === 'undecided')).sort((a, b) => a.id - b.id);
   const guess = Number.isFinite(note.guess?.id) ? note.guess.id : null;
   const sel = h('select', { class: 'sel', 'aria-label': '併進哪一件' },
@@ -68,22 +68,24 @@ function mergeInto(note, ctx, rs) {
     targets.map((j) => h('option', { value: String(j.id), selected: guess === j.id }, `#${j.id} ${j.title ?? ''}`)));
   const go = button(ctx, rs, null, 'B48', '併進', {
     cls: 'line', list: note.buttons ?? {}, scope: `note:${note.id}`, action: 'note_merge_into', key: 'note_merge_into', attrs: { 'data-item': `${note.id}-note_merge_into` },
-    input: () => (sel.value === '' ? null : { note: note.id, into: Number(sel.value) }),
+    input: () => (sel.value === '' ? null : { note: note.id, into: Number(sel.value) }), onOk,
   });
   if (!go) return null;
   sel.disabled = go.disabled;
   return [sel, go];
 }
 
-// 記下的事一則（挑選欄與左欄「記下的事」清單共用）；row 給了加 data-row="<row>:<編號>"（清單的件數檢查數它）。
-export function noteCard(note, { row = null } = {}) {
+// 記下的事一則（挑選欄與左欄「記下的事」清單共用）；row 給了加 data-row="<row>:<編號>"（清單的件數檢查數它）；
+// onOk(action) 是任何一顆送出成功後再做的事（清單拿來在最上面寫結果字）。
+export function noteCard(note, { row = null, onOk = null } = {}) {
   const ctx = ctxOf();
   const scope = `note:${note.id}`;
   const rs = rowState(scope);
-  const b = (code, label, action, input, cls = 'line') => button(ctx, rs, null, code, label, { cls, list: note.buttons ?? {}, scope, action, key: action, attrs: { 'data-item': `${note.id}-${action}` }, input: () => input });
+  const ok = onOk ? (action) => () => onOk(action) : () => undefined;
+  const b = (code, label, action, input, cls = 'line') => button(ctx, rs, null, code, label, { cls, list: note.buttons ?? {}, scope, action, key: action, attrs: { 'data-item': `${note.id}-${action}` }, input: () => input, onOk: ok(action) });
   const acts = [
     b('B48', '變成工作', 'note_to_job', { note: note.id }, ''),
-    mergeInto(note, ctx, rs),
+    mergeInto(note, ctx, rs, ok('note_merge_into')),
     b('B48', '以後', 'note_later', { note: note.id }),
     b('B48', '刪掉', 'note_delete', { note: note.id }),
     note.source === 'said' ? b('B53', '就照現在這樣', 'said_confirm', { said: note.id }) : null,

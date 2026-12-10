@@ -10,13 +10,11 @@ import { button, newJobActs, rowState, tagOf, whyLine } from './rows.js';
 import { draft, setDraft } from './act.js';
 import { panel as getPanel } from './source.js';
 import {
-  clock, courseText, dateLabel, doneWeekLabel, monthDay, quizStateText, REACTIONS, reactionText, TRACKS, tryText, weekStartOf,
+  CHECK_KIND, clock, courseText, dateLabel, doneWeekLabel, monthDay, quizStateText, REACTIONS, reactionText, STANDUP_PART, TRACKS, tryText, weekStartOf,
 } from './text.js';
-import { isStaleLater } from './week.js';
+import { isStaleLater, standupParts } from './week.js';
 import { noteCard, pickerBack } from './picker.js';
 import { checkItem } from './summary.js';
-import { standupParts } from './week.js';
-import { CHECK_KIND, STANDUP_PART } from './text.js';
 
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
 const str = (v) => (typeof v === 'string' && v.trim() ? v : null);
@@ -59,7 +57,7 @@ export const LISTS = {
     name: '記下的事', ic: 'note', field: 'notes',
     tabs: null,
     rows: (s) => objs(s, 'notes').sort(newest('at')),
-    draw: (env, items) => items.map((x) => noteCard(x, { row: 'notes' })),
+    draw: (env, items) => items.map((x) => noteCard(x, { row: 'notes', onOk: (a) => env.leftIfGone(`notes:${x.id}`, str(x.text) ?? `記下的事 ${x.id}`, DONE_WHERE[a]) })),
     hint: '每則選一個去處：變成工作、併進某件、放到以後或刪掉。',
   },
   // 回報：還沒看、看過的兩頁；看完的離開第一頁。第三頁是過去每天的早會稿（整包有 standups_past 才有）。
@@ -90,7 +88,8 @@ export const LISTS = {
     name: '檢討與試行', ic: 'check', field: 'checks',
     tabs: null,
     rows: (s) => objs(s, 'checks').sort(newest('since')),
-    draw: (env, items) => checkSections(items).map(([label, list]) => [h('div', { class: 'lsec' }, label), list.map((c) => checkItem({ ctx: env.ctx, tz: env.ctx.tz }, c, { inList: true }))]),
+    draw: (env, items) => checkSections(items).map(([label, list]) => [h('div', { class: 'lsec' }, label),
+      list.map((c) => checkItem({ ctx: env.ctx, tz: env.ctx.tz }, c, { inList: true, onOk: (a) => env.leftIfGone(`checks:${c.id}`, str(c.title) ?? `#${c.id}`, DONE_WHERE[a]) }))]),
   },
   course: {
     name: '可以上的課', ic: 'course', field: 'courses',
@@ -99,6 +98,12 @@ export const LISTS = {
     draw: (env, items) => items.map((c) => courseRow(env, c)),
     foot: '上課指令貼到新的 Claude 分頁就開始上課；筆記位置是這門課的筆記放在哪。',
   },
+};
+
+// 記下的事、檢討與試行按完之後那則離開清單時，最上面那句的後半；沒列的寫「處理好了」。
+const DONE_WHERE = {
+  note_to_job: '變成工作', note_merge_into: '併進那件', note_later: '放到以後', note_delete: '刪掉了', said_confirm: '照現在這樣定了',
+  suggestion_seen: '看完了', suggestion_to_job: '變成工作', rule_enforce: '打開，開始擋', rule_retire: '停掉了',
 };
 
 const unseenReports = (s) => objs(s, 'reports').filter((r) => r.seen !== true);
@@ -178,6 +183,8 @@ function listSpec(key) {
       if (!(def.field in s)) return h('p', { class: 'hint' }, '還沒接上');
       if (def.body) return [resLine(key), def.body(env, s, tab)];
       const items = def.rows(s, tab);
+      const r = listRes.get(key);
+      if (r?.unless && items.some((x) => `${key}:${x.id}` === r.unless)) listRes.delete(key);
       return [
         resLine(key),
         def.hint ? h('p', { class: 'hint' }, def.hint) : null,
@@ -213,6 +220,8 @@ function envOf(view, key) {
     },
     // 那件離開這份清單（或這一頁）時，清單最上面寫一句「完成：『那件』移到本週」。
     left: (name, where) => listRes.set(key, { phase: 'ok', text: `完成：「${name}」${where}`, focus: true }),
+    // 按完不一定離開清單（例：試行規則〔再記錄〕）：重畫時那列還在就不寫（結果字照舊在那一列），不在了才寫在最上面。
+    leftIfGone: (row, name, where) => listRes.set(key, { phase: 'ok', text: `完成：「${name}」${where ?? '處理好了'}`, focus: true, unless: row }),
     toggle: (k) => {
       if (opened.has(k)) opened.delete(k);
       else opened.add(k);
