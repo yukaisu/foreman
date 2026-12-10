@@ -1,0 +1,876 @@
+//! `foreman service install|remove`：把巡查（`foreman run`）裝成使用者層 systemd 的常駐服務，或整個拿掉。
+//!
+//! 裝起來之後開機自己起；被砍掉、當掉由系統 1 秒後起回來，起回來那一輪照樣核對還在跑的工人
+//! （`worker::watch` 檔頭「重開後核對」）。這裡起、停的是控制程式自己的服務，不是工人
+//! （起工人只有 `worker/watch.rs` 一處，`tests/only_one_place_starts_workers.rs` 守）。
+//!
+//! - 服務檔的內容由 `unit_text` 從參數算出來：路徑在裝的當下換成完整的寫進去（系統起的服務拿不到你終端機的
+//!   目前資料夾與環境變數）；哪些結束碼不重起從 `exit.rs` 組，跟 `run` 實際回的同一份。
+//! - 裝之前跟 `run` 開頭同一段檢查（`cmd_run::check`），加上名字、路徑能不能寫進服務檔、另一處有沒有同名的；
+//!   錯全部一起印、不寫服務檔。有任一個是「參數或檔案錯了」就回 2，只有「另一處有同名」回 1。
+//! - 服務檔第一行是標記加內容的指紋：指紋對得上（沒人改過）才換掉或刪掉；被手改過、或不是這裡寫的，
+//!   重裝與移除都不動它、回 1，印出要你自己下的指令。指紋只蓋服務檔本身，`<名字>.service.d/` 補充設定不管。
+//! - 系統指令失敗時不讀錯誤文字（換語言、換版本會變），再問一次狀態判斷是不是其實已經達成；
+//!   沒達成才印原文、回 2，不重試（是人下的指令，印原文讓他重下）。`daemon-reload` 例外：失敗直接回錯，
+//!   沒 reload 時問到的狀態判不準。
+//! - 起了之後看 3 秒：中途停了、等著被系統重起、或系統已經重起過，就照實說「沒起來」和結束碼、回 1，服務檔留著。
+//!
+//! 刻意不處理：
+//! - 連續當掉撞到系統的上限（60 秒內起 5 次）停下時不通知，要自己 `systemctl --user status` 看；
+//!   `install` 起之前先 `reset-failed` 把次數歸零。
+//! - 不擋從建置資料夾（`target/`）裝，只多印一行提醒。
+//! - 不加看狀態、看紀錄的子指令：系統的 `systemctl --user status`、`journalctl --user -u` 就有。
+//! - 只查服務檔放的兩處（設定資料夾、`--runtime` 那處），系統其他放服務檔的位置不查。
+
+use crate::cmd_run::{self, DEFAULT_EVERY, Opts};
+use crate::cmd_table::say;
+use crate::exit;
+use foreman_core::snapshot::fingerprint;
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+/// 沒給 `--name` 時的服務名字。
+pub const DEFAULT_NAME: &str = "foreman";
+
+/// 工人單位名字的開頭（`worker/name.rs`）。服務不准用：README 教的「收掉所有工人」會連它一起收。
+const WORKER_PREFIX: &str = "foreman-";
+
+/// 連續當掉的上限：`START_LIMIT_SEC` 秒內起了 `START_LIMIT_BURST` 次，系統就停下不再起。
+/// 什麼時候改：使用者要「永遠重起」或系統預設的 10 秒，見計畫待決定第 1 題。
+pub const START_LIMIT_SEC: u32 = 60;
+pub const START_LIMIT_BURST: u32 = 5;
+
+/// 起了之後看多久、多久看一次。3 秒：控制程式拿不到寫入權、參數錯都在起來後幾十毫秒內結束，
+/// 系統重起要等 1 秒，3 秒內看得到；再長，裝的人乾等。
+const WATCH_FOR: Duration = Duration::from_secs(3);
+const WATCH_EVERY: Duration = Duration::from_millis(200);
+
+/// 標記行：`MARK_HEAD` + 指紋 16 個字 + `MARK_TAIL`。
+const MARK_HEAD: &str = "# 由 foreman service install 寫的（指紋 ";
+const MARK_TAIL: &str = "）；手改過的話重裝與移除都不會動它";
+
+/// 讀好的參數。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cmd {
+    Install {
+        ledger: PathBuf,
+        tables: PathBuf,
+        db: Option<PathBuf>,
+        name: String,
+        runtime: bool,
+    },
+    Remove {
+        name: String,
+        runtime: bool,
+    },
+}
+
+/// 讀 `service` 後面的參數。旗標接一個值（`--runtime` 不接）、給兩次算打錯；全部錯一起回。
+pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
+    let Some((what, rest)) = args.split_first() else {
+        return Err(vec!["service 後面要接 install 或 remove".to_string()]);
+    };
+    let install = match what.to_string_lossy().as_ref() {
+        "install" => true,
+        "remove" => false,
+        other => {
+            return Err(vec![format!(
+                "service 後面要接 install 或 remove，給的是 {other}"
+            )]);
+        }
+    };
+    let (mut ledger, mut tables, mut db, mut name) = (None, None, None, None);
+    let mut runtime = false;
+    let mut errors = Vec::new();
+    let mut it = rest.iter().peekable();
+    while let Some(flag) = it.next() {
+        let flag_name = flag.to_string_lossy();
+        let slot = match (flag_name.as_ref(), install) {
+            ("--runtime", _) => {
+                if runtime {
+                    errors.push("--runtime 給了兩次".to_string());
+                }
+                runtime = true;
+                continue;
+            }
+            ("--name", _) => &mut name,
+            ("--ledger", true) => &mut ledger,
+            ("--tables", true) => &mut tables,
+            ("--db", true) => &mut db,
+            (other, _) => {
+                errors.push(format!("不認得的參數：{other}"));
+                continue;
+            }
+        };
+        // 值是下一個旗標：算少給值，不把下一個旗標吞掉（跟 `run` 一樣）。
+        let next_is_flag = it
+            .peek()
+            .is_some_and(|v| v.to_string_lossy().starts_with("--"));
+        match if next_is_flag { None } else { it.next() } {
+            None => errors.push(format!("{flag_name} 後面要接一個值")),
+            Some(_) if slot.is_some() => errors.push(format!("{flag_name} 給了兩次")),
+            Some(v) => *slot = Some(v.clone()),
+        }
+    }
+    let name = name.map_or_else(
+        || DEFAULT_NAME.to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    if !install {
+        return if errors.is_empty() {
+            Ok(Cmd::Remove { name, runtime })
+        } else {
+            Err(errors)
+        };
+    }
+    if ledger.is_none() {
+        errors.push("要給 --ledger <流水帳>：假的對外動作寫在哪個檔".to_string());
+    }
+    if tables.is_none() {
+        errors.push("要給 --tables <步驟表資料夾>：開子工作時去哪裡找表".to_string());
+    }
+    match (ledger, tables) {
+        (Some(ledger), Some(tables)) if errors.is_empty() => Ok(Cmd::Install {
+            ledger: ledger.into(),
+            tables: tables.into(),
+            db: db.map(PathBuf::from),
+            name,
+            runtime,
+        }),
+        _ => Err(errors),
+    }
+}
+
+/// 名字能不能用：只准英數字、`-`、`_`，不是空的，不以 `-` 或 `foreman-` 開頭。
+pub fn check_name(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("--name 不能是空的".to_string());
+    }
+    if let Some(stem) = name.strip_suffix(".service") {
+        return Err(format!("--name 不用帶 .service，給 {stem} 就好"));
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(format!("--name 只准英數字、-、_，給的是 {name}"));
+    }
+    // `-` 開頭會被 systemctl 當成選項。
+    if name.starts_with('-') {
+        return Err(format!("--name 不能以 - 開頭，給的是 {name}"));
+    }
+    if name.starts_with(WORKER_PREFIX) {
+        return Err(format!(
+            "--name 不能以 {WORKER_PREFIX} 開頭（給的是 {name}）：工人的名字都是這樣開頭，收掉所有工人時會連它一起收掉"
+        ));
+    }
+    Ok(())
+}
+
+/// 服務檔放的兩處。`None`＝環境裡找不到。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Places {
+    /// `--runtime` 那處：`$XDG_RUNTIME_DIR/systemd/user`，重開機就清掉。
+    pub runtime: Option<PathBuf>,
+    /// 設定資料夾那處：`$XDG_CONFIG_HOME/systemd/user`，沒設用 `~/.config/systemd/user`。
+    pub config: Option<PathBuf>,
+}
+
+impl Places {
+    /// 照 XDG 的規定：空的或不是絕對路徑的當沒設。
+    pub fn from_env(
+        runtime_dir: Option<OsString>,
+        config_home: Option<OsString>,
+        home: Option<OsString>,
+    ) -> Places {
+        let absolute = |v: Option<OsString>| v.map(PathBuf::from).filter(|p| p.is_absolute());
+        let config = absolute(config_home)
+            .or_else(|| absolute(home).map(|h| h.join(".config")))
+            .map(|c| c.join("systemd/user"));
+        Places {
+            runtime: absolute(runtime_dir).map(|r| r.join("systemd/user")),
+            config,
+        }
+    }
+
+    fn process() -> Places {
+        Places::from_env(
+            std::env::var_os("XDG_RUNTIME_DIR"),
+            std::env::var_os("XDG_CONFIG_HOME"),
+            std::env::var_os("HOME"),
+        )
+    }
+
+    /// 這次要用的那處與另一處。要用的那處找不到回錯。
+    fn pick(&self, runtime: bool) -> Result<(PathBuf, Option<PathBuf>), String> {
+        let (mine, other) = if runtime {
+            (&self.runtime, &self.config)
+        } else {
+            (&self.config, &self.runtime)
+        };
+        match mine {
+            Some(dir) => Ok((dir.clone(), other.clone())),
+            None if runtime => Err(
+                "--runtime 要有 XDG_RUNTIME_DIR（而且是絕對路徑）：只裝到這次開機的服務檔放在它底下".to_string(),
+            ),
+            None => Err("找不到服務檔該放哪：沒有 XDG_CONFIG_HOME，也沒有 HOME".to_string()),
+        }
+    }
+}
+
+/// 要寫進服務檔的四個完整路徑，都已確認是 UTF-8、沒有換行或其他控制字元，執行檔的路徑也沒有 systemd 不收的引號與反斜線。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unit {
+    pub exe: String,
+    pub ledger: String,
+    pub tables: String,
+    pub db: String,
+}
+
+impl Unit {
+    /// 四個路徑轉成文字；不是 UTF-8、有換行或控制字元的全部一起回錯（服務檔一行一個設定，寫不進去）。
+    /// 執行檔的路徑另外不收 `\`、`"`、`'`：systemd 255 實測，跳脫了它也拒絕（「Executable name contains special characters」）。
+    pub fn new(exe: &Path, ledger: &Path, tables: &Path, db: &Path) -> Result<Unit, Vec<String>> {
+        let mut errors = Vec::new();
+        let mut text = |what: &str, p: &Path| match p.to_str() {
+            None => {
+                errors.push(format!(
+                    "{what}的路徑不是 UTF-8，服務檔寫不進去：{}",
+                    p.display()
+                ));
+                String::new()
+            }
+            Some(s) if s.chars().any(char::is_control) => {
+                errors.push(format!(
+                    "{what}的路徑有換行或控制字元，服務檔寫不進去：{s:?}"
+                ));
+                String::new()
+            }
+            Some(s) => s.to_string(),
+        };
+        let unit = Unit {
+            exe: text("執行檔", exe),
+            ledger: text("流水帳", ledger),
+            tables: text("步驟表資料夾", tables),
+            db: text("資料檔", db),
+        };
+        if unit.exe.contains(['\\', '"', '\'']) {
+            errors.push(format!(
+                "執行檔的路徑有 systemd 不收的字（\\、\"、'）：{}；把程式放到別的資料夾（例如 cargo install 到 ~/.cargo/bin）再裝",
+                unit.exe
+            ));
+        }
+        if errors.is_empty() {
+            Ok(unit)
+        } else {
+            Err(errors)
+        }
+    }
+}
+
+/// 服務檔的全文：標記行（含其餘內容的指紋）加上設定。
+///
+/// - `Type=exec`：程式真的執行起來 `start` 才回成功，執行檔不在時 `start` 直接失敗。
+/// - `Restart=always`＋`RestartPreventExitStatus`：用 `systemctl stop` 叫停的不起；參數或檔案錯了、
+///   另一支在寫的不起（重起結果一樣）；其他（被砍、當掉、寫資料檔的那一半停了、自己以 0 結束）1 秒後起。
+/// - `KillMode=mixed`：停服務時停止訊號只送給控制程式本身（做完這一輪再停），逾時才整組強制砍。
+pub fn unit_text(u: &Unit) -> String {
+    let body = format!(
+        "[Unit]
+Description=foreman 控制程式
+StartLimitIntervalSec={START_LIMIT_SEC}
+StartLimitBurst={START_LIMIT_BURST}
+[Service]
+Type=exec
+ExecStart={} run --ledger {} --tables {} --db {}
+Restart=always
+RestartSec=1
+RestartPreventExitStatus={} {}
+KillMode=mixed
+[Install]
+WantedBy=default.target
+",
+        quote_exe(&u.exe),
+        quote(&u.ledger),
+        quote(&u.tables),
+        quote(&u.db),
+        exit::BAD_INPUT,
+        exit::BUSY,
+    );
+    format!("{MARK_HEAD}{}{MARK_TAIL}\n{body}", mark_of(&body))
+}
+
+/// 標記行裡的指紋：其餘內容的 SHA-256 前 16 個十六進位字。
+fn mark_of(body: &str) -> String {
+    fingerprint(body.as_bytes()).chars().take(16).collect()
+}
+
+/// 執行檔寫進 `ExecStart`：雙引號包起來，只把 `%` 寫成 `%%`。systemd 255 實測：執行檔不展開 `$`
+/// （寫成 `$$` 會照字面找 `$$`），`\`、`"`、`'` 跳脫了也不收（`Unit::new` 先擋）。
+pub fn quote_exe(s: &str) -> String {
+    format!("\"{}\"", s.replace('%', "%%"))
+}
+
+/// 一個參數寫進 `ExecStart`：雙引號包起來，裡面 `\`、`"` 照 systemd 命令列的規則跳脫，
+/// `%`（systemd 的代換符號）寫成 `%%`、`$`（環境變數）寫成 `$$`。
+pub fn quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '%' => out.push_str("%%"),
+            '$' => out.push_str("$$"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// 一份已經在的服務檔是誰的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owned {
+    /// 有標記、指紋對得上：這裡寫的、沒人改過。
+    Ours,
+    /// 有標記、指紋對不上：被手改過。
+    Edited,
+    /// 沒有標記：不是這裡寫的。
+    Foreign,
+}
+
+/// 看第一行的標記，與其餘內容算出來的指紋比。
+pub fn owned(text: &str) -> Owned {
+    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+    match first
+        .strip_prefix(MARK_HEAD)
+        .and_then(|m| m.strip_suffix(MARK_TAIL))
+    {
+        None => Owned::Foreign,
+        Some(mark) if mark == mark_of(rest) => Owned::Ours,
+        Some(_) => Owned::Edited,
+    }
+}
+
+/// `systemctl --user show` 問到的屬性。
+pub type Props = BTreeMap<String, String>;
+
+fn prop<'a>(p: &'a Props, key: &str) -> &'a str {
+    p.get(key).map_or("", String::as_str)
+}
+
+/// 叫 `systemctl --user`。位置可換（測試換成會失敗的小腳本，驗「失敗後再問一次」）。
+#[derive(Debug, Clone)]
+pub struct Systemctl {
+    program: OsString,
+}
+
+impl Default for Systemctl {
+    fn default() -> Self {
+        Systemctl::with_program("systemctl")
+    }
+}
+
+impl Systemctl {
+    pub fn with_program(program: impl Into<OsString>) -> Self {
+        Systemctl {
+            program: program.into(),
+        }
+    }
+
+    fn call(&self, args: &[&str]) -> Result<Output, String> {
+        Command::new(&self.program)
+            .arg("--user")
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("叫不起 {}：{e}", self.program.to_string_lossy()))
+    }
+
+    /// 問一個單位的幾個屬性。系統不認得的單位也回得到（`LoadState=not-found`）。
+    pub fn show(&self, unit: &str, keys: &[&str]) -> Result<Props, String> {
+        let mut args = vec!["show", "--no-pager"];
+        for k in keys {
+            args.extend(["-p", k]);
+        }
+        args.push(unit);
+        let out = self.call(&args)?;
+        if !out.status.success() {
+            return Err(format!("問不到 {unit} 的狀態：{}", describe(&out)));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| l.split_once('='))
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect())
+    }
+
+    /// 跑一步；系統指令失敗（或叫不起來）就再問一次 `keys`，`done` 說已經達成就算成功。
+    fn step(
+        &self,
+        args: &[&str],
+        unit: &str,
+        keys: &[&str],
+        done: impl Fn(&Props) -> bool,
+    ) -> Result<(), String> {
+        let failed = match self.call(args) {
+            Ok(out) if out.status.success() => return Ok(()),
+            Ok(out) => describe(&out),
+            Err(e) => e,
+        };
+        let what = format!("systemctl --user {}", args.join(" "));
+        match self.show(unit, keys) {
+            Ok(p) if done(&p) => Ok(()),
+            Ok(p) => {
+                let now: Vec<String> = keys
+                    .iter()
+                    .map(|k| format!("{k}={}", prop(&p, k)))
+                    .collect();
+                Err(format!(
+                    "{what} 失敗：{failed}；再問一次，現在是 {}",
+                    now.join("、")
+                ))
+            }
+            Err(e) => Err(format!("{what} 失敗：{failed}；再問一次也問不到：{e}")),
+        }
+    }
+
+    /// 重讀服務檔。失敗不再問：沒 reload 時問到的狀態判不準。
+    pub fn daemon_reload(&self) -> Result<(), String> {
+        match self.call(&["daemon-reload"])? {
+            out if out.status.success() => Ok(()),
+            out => Err(format!(
+                "systemctl --user daemon-reload 失敗：{}",
+                describe(&out)
+            )),
+        }
+    }
+
+    /// 設成開機自己起（`--runtime`：只到這次開機）。
+    pub fn enable(&self, unit: &str, runtime: bool) -> Result<(), String> {
+        let mut args = vec!["enable"];
+        if runtime {
+            args.push("--runtime");
+        }
+        args.push(unit);
+        self.step(&args, unit, &["UnitFileState"], |p| {
+            prop(p, "UnitFileState").starts_with("enabled")
+        })
+    }
+
+    /// 停掉並取消開機自己起。
+    pub fn disable_now(&self, unit: &str, runtime: bool) -> Result<(), String> {
+        let mut args = vec!["disable"];
+        if runtime {
+            args.push("--runtime");
+        }
+        args.extend(["--now", unit]);
+        self.step(&args, unit, &["UnitFileState", "ActiveState"], |p| {
+            !prop(p, "UnitFileState").starts_with("enabled")
+                && matches!(prop(p, "ActiveState"), "inactive" | "failed")
+        })
+    }
+
+    /// 把失敗狀態與重起次數歸零。系統不認得這個單位時也回失敗，那時一樣算達成。
+    pub fn reset_failed(&self, unit: &str) -> Result<(), String> {
+        self.step(&["reset-failed", unit], unit, &["ActiveState"], |p| {
+            prop(p, "ActiveState") != "failed"
+        })
+    }
+
+    /// 起（`restart`：在跑就停掉再起）。不再問，起了之後由呼叫的一方看 3 秒。
+    pub fn start(&self, unit: &str, restart: bool) -> Result<(), String> {
+        let verb = if restart { "restart" } else { "start" };
+        match self.call(&[verb, unit])? {
+            out if out.status.success() => Ok(()),
+            out => Err(format!(
+                "systemctl --user {verb} {unit} 失敗：{}",
+                describe(&out)
+            )),
+        }
+    }
+}
+
+/// 失敗的系統指令：結束碼與錯誤輸出前 200 字。
+fn describe(out: &Output) -> String {
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let head: String = stderr.trim().chars().take(200).collect();
+    match out.status.code() {
+        Some(code) => format!("結束碼 {code}：{head}"),
+        None => format!("被訊號砍掉：{head}"),
+    }
+}
+
+/// `args` 是 `service` 後面的參數。回結束碼。
+pub fn main(args: &[OsString], usage: &str) -> u8 {
+    let cmd = match parse(args) {
+        Ok(c) => c,
+        Err(all) => {
+            eprintln!("{}\n{usage}", all.join("\n"));
+            return exit::BAD_INPUT;
+        }
+    };
+    let sys = Systemctl::default();
+    match cmd {
+        Cmd::Install {
+            ledger,
+            tables,
+            db,
+            name,
+            runtime,
+        } => {
+            let opts = Opts {
+                ledger,
+                tables,
+                db,
+                every: DEFAULT_EVERY,
+            };
+            install(&opts, &name, runtime, &Places::process(), &sys)
+        }
+        Cmd::Remove { name, runtime } => remove(&name, runtime, &Places::process(), &sys),
+    }
+}
+
+/// 裝之前查到的錯：結束碼與說明。
+type Problems = Vec<(u8, String)>;
+
+/// 印出全部錯；有任一個是「參數或檔案錯了」就回它，其餘回「沒照做」。
+fn fail(problems: &Problems) -> u8 {
+    for (_, why) in problems {
+        eprintln!("{why}");
+    }
+    problems
+        .iter()
+        .map(|(c, _)| *c)
+        .max()
+        .unwrap_or(exit::NOT_DONE)
+}
+
+fn completed(p: &Path) -> Result<PathBuf, String> {
+    std::path::absolute(p).map_err(|e| format!("算不出 {} 的完整路徑：{e}", p.display()))
+}
+
+/// 裝起來。步驟：檢查 → 看已有的服務檔 → 寫檔 → reload → enable → 次數歸零 → 起 → 看 3 秒。
+pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Systemctl) -> u8 {
+    let mut problems: Problems = Vec::new();
+    let db = match cmd_run::check(opts) {
+        Ok(db) => Some(db),
+        Err(errors) => {
+            problems.extend(errors.into_iter().map(|e| (exit::BAD_INPUT, e)));
+            None
+        }
+    };
+    let name_ok = match check_name(name) {
+        Ok(()) => true,
+        Err(e) => {
+            problems.push((exit::BAD_INPUT, e));
+            false
+        }
+    };
+    let file_name = format!("{name}.service");
+    let dir = match places.pick(runtime) {
+        Ok((dir, other)) => {
+            if let Some(other) = other.map(|o| o.join(&file_name)).filter(|_| name_ok)
+                && other.exists()
+            {
+                problems.push((
+                    exit::NOT_DONE,
+                    format!(
+                        "另一處已經有同名的服務檔：{}；兩份會打架，先拿掉那一份（foreman service remove --name {name}{}）",
+                        other.display(),
+                        if runtime { "" } else { " --runtime" }
+                    ),
+                ));
+            }
+            Some(dir)
+        }
+        Err(e) => {
+            problems.push((exit::BAD_INPUT, e));
+            None
+        }
+    };
+    let exe = std::env::current_exe().map_err(|e| format!("找不到這支程式自己在哪：{e}"));
+    let paths = (
+        exe,
+        completed(&opts.ledger),
+        completed(&opts.tables),
+        db.as_deref().map(completed),
+    );
+    let unit = match paths {
+        (Ok(exe), Ok(ledger), Ok(tables), Some(Ok(db))) => {
+            match Unit::new(&exe, &ledger, &tables, &db) {
+                Ok(u) => Some(u),
+                Err(errors) => {
+                    problems.extend(errors.into_iter().map(|e| (exit::BAD_INPUT, e)));
+                    None
+                }
+            }
+        }
+        (exe, ledger, tables, db) => {
+            for e in [
+                exe.err(),
+                ledger.err(),
+                tables.err(),
+                db.and_then(Result::err),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                problems.push((exit::BAD_INPUT, e));
+            }
+            None
+        }
+    };
+    let (Some(dir), Some(unit), true) = (dir, unit, problems.is_empty()) else {
+        return fail(&problems);
+    };
+    let file = dir.join(&file_name);
+    let replacing = match std::fs::read(&file) {
+        Ok(old) => match owned(&String::from_utf8_lossy(&old)) {
+            Owned::Ours => true,
+            other => {
+                say(&not_ours(other, name, &file));
+                return exit::NOT_DONE;
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => {
+            eprintln!("讀不到已經在的服務檔 {}：{e}", file.display());
+            return exit::BAD_INPUT;
+        }
+    };
+    if let Err(e) = write_unit(&dir, &file, &unit_text(&unit)) {
+        eprintln!("{e}");
+        return exit::BAD_INPUT;
+    }
+    say(&format!(
+        "{}服務檔：{}\n  執行檔：{}\n  資料檔：{}\n  步驟表：{}\n  流水帳：{}",
+        if replacing { "換好" } else { "寫好" },
+        file.display(),
+        unit.exe,
+        unit.db,
+        unit.tables,
+        unit.ledger
+    ));
+    if unit.exe.contains("/target/debug/") || unit.exe.contains("/target/release/") {
+        say(
+            "提醒：這份程式在建置資料夾（target/）裡，資料夾刪掉服務就起不來；正式用先 cargo install 再裝",
+        );
+    }
+    let extra = dir.join(format!("{file_name}.d"));
+    if extra.is_dir() {
+        say(&format!("另有補充設定 {}，會一起套用", extra.display()));
+    }
+    let steps = sys
+        .daemon_reload()
+        .and_then(|()| sys.enable(&file_name, runtime))
+        .and_then(|()| sys.reset_failed(&file_name));
+    if let Err(e) = steps {
+        eprintln!("{e}");
+        return exit::SYSTEM_FAILED;
+    }
+    let up = match sys.start(&file_name, replacing) {
+        Ok(()) => watch(sys, &file_name),
+        Err(e) => Err(format!("叫系統起它失敗：{e}")),
+    };
+    match up {
+        Ok(()) => {
+            say(&format!(
+                "{}，也起好了（等了 {} 秒還在跑）。看它在做什麼：journalctl --user -u {name} -f",
+                if runtime {
+                    "只裝到這次開機，重開機就不見"
+                } else {
+                    "已設成開機自己起"
+                },
+                WATCH_FOR.as_secs()
+            ));
+            say(&format!(
+                "控制程式開著時，job new、job start 這類改資料的指令會被擋下（結束碼 {}）；要下這類指令先 systemctl --user stop {name}，下完再 systemctl --user start {name}。",
+                exit::BUSY
+            ));
+            exit::OK
+        }
+        Err(why) => {
+            say(&format!(
+                "沒起來：{why}。服務檔留著；處理完用 systemctl --user start {name} 再起，原因看 journalctl --user -u {name} -n 20"
+            ));
+            exit::NOT_DONE
+        }
+    }
+}
+
+/// 同一個資料夾先寫暫存檔再改名：寫到一半被砍，系統不會讀到半份服務檔。
+fn write_unit(dir: &Path, file: &Path, text: &str) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("建不了 {}：{e}", dir.display()))?;
+    let tmp = dir.join(format!(
+        ".{}.tmp-{}",
+        file.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id()
+    ));
+    std::fs::write(&tmp, text)
+        .and_then(|()| std::fs::rename(&tmp, file))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("寫不了服務檔 {}：{e}", file.display())
+        })
+}
+
+/// 被手改過、或不是這裡寫的：不動它，印要你自己下的指令。
+fn not_ours(how: Owned, name: &str, file: &Path) -> String {
+    let why = match how {
+        Owned::Edited => "被手改過（指紋對不上）",
+        _ => "不是 foreman service install 寫的（第一行沒有標記）",
+    };
+    format!(
+        "沒有照做：{} {why}，不動它。要換掉或拿掉，自己下：\n  systemctl --user disable --now {name}\n  rm {}",
+        file.display(),
+        crate::cmd_job::shell_word(&file.to_string_lossy())
+    )
+}
+
+/// 起了之後看 `WATCH_FOR`：每次都要是 `active/running`、也沒被系統重起過才算起好了。
+/// 沒起來回說明：看過不是 0 的結束碼就說最後一個是幾，沒看過就說系統回報的結果。
+fn watch(sys: &Systemctl, unit: &str) -> Result<(), String> {
+    let keys = [
+        "ActiveState",
+        "SubState",
+        "Result",
+        "ExecMainStatus",
+        "NRestarts",
+    ];
+    let until = Instant::now() + WATCH_FOR;
+    let mut last_code: Option<i64> = None;
+    loop {
+        let p = sys.show(unit, &keys)?;
+        if let Ok(code) = prop(&p, "ExecMainStatus").parse::<i64>()
+            && code != 0
+        {
+            last_code = Some(code);
+        }
+        let restarted = prop(&p, "NRestarts").parse::<u64>().unwrap_or(0) > 0;
+        let running = prop(&p, "ActiveState") == "active" && prop(&p, "SubState") == "running";
+        if restarted || !running {
+            return Err(match last_code {
+                Some(code) => format!("控制程式起來後馬上結束了，結束碼 {code}{}", meaning(code)),
+                None => format!(
+                    "系統回報 {}（{}／{}）",
+                    prop(&p, "Result"),
+                    prop(&p, "ActiveState"),
+                    prop(&p, "SubState")
+                ),
+            });
+        }
+        if Instant::now() >= until {
+            return Ok(());
+        }
+        std::thread::sleep(WATCH_EVERY);
+    }
+}
+
+/// 控制程式結束碼的白話說明。
+fn meaning(code: i64) -> &'static str {
+    match u8::try_from(code) {
+        Ok(c) if c == exit::BAD_INPUT => "（參數或檔案錯了）",
+        Ok(c) if c == exit::BUSY => "（另一支程式正在寫同一個資料檔）",
+        Ok(c) if c == exit::TRY_AGAIN => "（寫資料檔的那一半停了，系統會再起）",
+        _ => "",
+    }
+}
+
+/// 拿掉。步驟：看服務檔是不是這裡寫的 → 停掉並取消開機自己起 → 刪檔 → reload → 失敗狀態歸零 → 確認系統不認得它了。
+pub fn remove(name: &str, runtime: bool, places: &Places, sys: &Systemctl) -> u8 {
+    let mut problems: Problems = Vec::new();
+    if let Err(e) = check_name(name) {
+        problems.push((exit::BAD_INPUT, e));
+    }
+    let picked = match places.pick(runtime) {
+        Ok(p) => Some(p),
+        Err(e) => {
+            problems.push((exit::BAD_INPUT, e));
+            None
+        }
+    };
+    let Some((dir, other)) = picked.filter(|_| problems.is_empty()) else {
+        return fail(&problems);
+    };
+    let file_name = format!("{name}.service");
+    let file = dir.join(&file_name);
+    match std::fs::read(&file) {
+        Ok(text) => match owned(&String::from_utf8_lossy(&text)) {
+            Owned::Ours => {}
+            other => {
+                say(&not_ours(other, name, &file));
+                return exit::NOT_DONE;
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut msg = format!("沒有照做：沒有這個服務檔：{}", file.display());
+            if let Some(o) = other.map(|o| o.join(&file_name)).filter(|o| o.exists()) {
+                msg.push_str(&format!(
+                    "\n另一處有：{}；要拿掉那一份，{} --runtime 再跑一次",
+                    o.display(),
+                    if runtime { "拿掉" } else { "加上" }
+                ));
+            }
+            say(&msg);
+            return exit::NOT_DONE;
+        }
+        Err(e) => {
+            eprintln!("讀不到服務檔 {}：{e}", file.display());
+            return exit::BAD_INPUT;
+        }
+    }
+    if let Err(e) = sys.disable_now(&file_name, runtime) {
+        eprintln!("{e}");
+        return exit::SYSTEM_FAILED;
+    }
+    match std::fs::remove_file(&file) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            eprintln!("停了，但刪不掉服務檔 {}：{e}", file.display());
+            return exit::BAD_INPUT;
+        }
+    }
+    if let Err(e) = gone(sys, &file_name) {
+        eprintln!("{e}");
+        return exit::SYSTEM_FAILED;
+    }
+    say(&format!(
+        "停了、取消開機自己起、刪掉服務檔：{}\n還在跑的工人不受影響，做完的結果留在它的資料夾，下次控制程式起來再收。",
+        file.display()
+    ));
+    let extra = dir.join(format!("{file_name}.d"));
+    if extra.is_dir() {
+        say(&format!(
+            "補充設定 {} 留著，要拿掉請自己刪",
+            extra.display()
+        ));
+    }
+    exit::OK
+}
+
+/// 刪檔之後：reload，停在失敗狀態的歸零，確認系統不認得它（`not-found` 而且 `inactive`）。
+fn gone(sys: &Systemctl, unit: &str) -> Result<(), String> {
+    let keys = ["LoadState", "ActiveState"];
+    sys.daemon_reload()?;
+    let mut p = sys.show(unit, &keys)?;
+    // 停在失敗狀態的，刪檔加 reload 後是 not-found＋failed，要 reset-failed 才會被系統放掉。
+    if prop(&p, "ActiveState") == "failed" {
+        sys.reset_failed(unit)?;
+        p = sys.show(unit, &keys)?;
+    }
+    if prop(&p, "LoadState") == "not-found" && prop(&p, "ActiveState") == "inactive" {
+        Ok(())
+    } else {
+        Err(format!(
+            "服務檔刪了，系統還認得 {unit}（LoadState={}、ActiveState={}）；看 systemctl --user status {unit}",
+            prop(&p, "LoadState"),
+            prop(&p, "ActiveState")
+        ))
+    }
+}

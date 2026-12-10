@@ -152,7 +152,8 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::Closed
         // 只有巡查標做完時會遇到（那一筆被繞過程式刪掉），指令碰不到；真的碰到算資料檔出錯。
         | StoreError::NoSuchEffect(_) => 2,
-        StoreError::Locked { .. } => 3,
+        // 服務檔不重起的結束碼從 `exit.rs` 組，這個 3 要跟它同一份。
+        StoreError::Locked { .. } => crate::exit::BUSY,
     }
 }
 
