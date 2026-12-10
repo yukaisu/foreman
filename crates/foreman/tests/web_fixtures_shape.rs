@@ -1833,9 +1833,13 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
         ],
         PickButtonStray => vec![
             // 平常模式
-            b("normal", Some(418), |j| j["buttons"]["B44"] = json!({"can": true})),
+            b("normal", Some(418), |j| {
+                j["buttons"]["B44"] = json!({"can": true})
+            }),
             // 回顧中已經做完的
-            b("review", Some(406), |j| j["buttons"]["B44"] = json!({"can": true})),
+            b("review", Some(406), |j| {
+                j["buttons"]["B44"] = json!({"can": true})
+            }),
         ],
         RuleNoActions => vec![b("normal", None, |f| {
             f["snapshot"]["checks"][1]["actions"] = json!([]);
