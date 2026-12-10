@@ -2,9 +2,10 @@
 //! 的檢查跟這一處放在同一個函式；別處多一個起工人的呼叫，就繞過了那個檢查。
 //!
 //! 邊界：只看字面，兩個 crate 的 `src/` 都掃（磁碟上真的檔）。認的寫法：叫起工人的三種寫法
-//! （`services.start(`、`Services::start(`、`Systemd::start(`），以及直接叫系統起程式的指令名 `systemd-run`
-//! （只准出現在正式實作 `worker/service.rs`）。
-//! 保護不到：換一個名字的變數去叫 `start`（例如 `let s = &self.services; s.start(…)`）——審查時看。
+//! （`services.start(`、`Services::start(`、`Systemd::start(`，去掉空白與換行再比，排版拆成兩行也認得），
+//! 以及直接叫系統起程式的指令名 `systemd-run`（只准出現在正式實作 `worker/service.rs`）。
+//! 保護不到：換一個名字的變數去叫 `start`（例如 `let s = &self.services; s.start(…)`）、用 `systemctl --user start`
+//! 起服務——審查時看。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::{Path, PathBuf};
@@ -45,13 +46,41 @@ fn hits(needles: &[&str]) -> Vec<(String, usize)> {
     out
 }
 
+/// 每個檔去掉空白與換行之後，含幾次 `needles` 裡的字（相對 repo 的路徑, 次數），只列有的。
+fn calls(needles: &[&str]) -> Vec<(String, usize)> {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    for krate in ["crates/foreman/src", "crates/foreman-core/src"] {
+        rust_files(&repo.join(krate), &mut files);
+    }
+    files.sort();
+    let mut out = Vec::new();
+    for file in files {
+        let text: String = std::fs::read_to_string(&file)
+            .unwrap()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let n: usize = needles.iter().map(|n| text.matches(n).count()).sum();
+        if n > 0 {
+            let rel = file
+                .strip_prefix(&repo)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            out.push((rel, n));
+        }
+    }
+    out
+}
+
 #[test]
 fn only_watch_starts_workers() {
-    let found = hits(&["services.start(", "Services::start(", "Systemd::start("]);
-    assert_eq!(found.len(), 1, "起工人的地方要剛好一處：{found:?}");
+    let found = calls(&["services.start(", "Services::start(", "Systemd::start("]);
     assert_eq!(
-        found[0].0, "crates/foreman/src/worker/watch.rs",
-        "{found:?}"
+        found,
+        vec![("crates/foreman/src/worker/watch.rs".to_string(), 1)],
+        "起工人的地方要剛好一處"
     );
 }
 

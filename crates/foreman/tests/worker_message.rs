@@ -37,6 +37,7 @@ fn an_order() -> Order {
         ai: foreman::worker::message::Launch {
             argv: vec!["claude".to_string(), "-p".to_string()],
         },
+        opened_at: None,
     }
 }
 

@@ -8,16 +8,22 @@
 //! 一輪巡查（`tick`）的順序是固定的，改之前先讀：
 //! 1. 先問系統這份資料檔的工人哪些還活著（一次問全部）。問不到：只收結果與回報，不判不見、不判過期、不收沒人管的。
 //! 2. 對每一筆還沒結束、借出去了的執行：先收結果檔，再收回報，最後才判不見了與過期。
-//!    先收結果：工人交完結果才結束，「單位不在＋有結果檔」一定是做完了，判不見之前再看一次結果檔。
+//!    先收結果：工人交完結果才結束。活著的名單在看結果檔之前就問好了，名單上不在的工人一定在問之前就結束，
+//!    結果檔（有的話）那時已經寫好，所以「不在名單上、也沒有結果檔」才算不見了。
 //!    先收回報：不然控制程式自己慢了一拍，會把剛回報的工人當成過期。
 //! 3. 名單裡活著、卻不屬於任何還沒結束的執行的單位（取消後沒收成的、編號換掉的舊工人）：每輪請收，滿時限強制砍。
 //!
-//! 兩輪隔超過 `Config::away_grace`（或程式剛起來的第一輪）算「補課」：那段時間是控制程式自己沒在看，
-//! 不是工人沒回報，所以那一輪把還活著的工人都續期、不判過期，請收的計時也重新算。
+//! 兩次被叫隔超過 `Config::away_grace`（或程式剛起來）算「補課」：那段時間是控制程式自己沒在看，
+//! 不是工人沒回報，所以那一輪把還活著的工人都續期、不判過期，請收與等舊工人的計時也重新算。
+//! 判斷放在每一輪第一次被叫的地方（`notice`）：巡查先交「叫 AI 做」才叫 `tick`，放在 `tick` 裡會晚一步。
+//!
+//! 單位名裡分辨資料檔的那 8 個字從放執行資料夾的位置算（`name.rs`）。那個資料夾搬家、改名時，
+//! 搬之前還活著的工人不在新名單裡，可能同一件工作多起一個：搬之前先停掉控制程式、收掉所有 `foreman-` 開頭的工人。
 //!
 //! 刻意不處理（各由之後的功能接）：
 //! - 起不來、問不到不設次數上限，回「還不行」由下一秒那一輪再來；連續問不到多久要亮出來，是控制程式常駐那一段的事。
-//! - 舊的執行資料夾不清；AI 自己用系統指令另開到別的單位的程序不管（叫真的 Claude Code 那一段處理）；
+//! - 舊的執行資料夾不清。同名的資料夾不是這次執行寫的（重建資料檔前留下的），起工人前搬到旁邊（`.old-<時間>`）。
+//! - AI 自己用系統指令另開到別的單位的程序不管（叫真的 Claude Code 那一段處理）；
 //!   同時幾個工人不設上限。
 //! - 升上來的舊工作沒有「每次執行」那一列：借出記不上，起了的工人會被當成沒人管收掉。
 //! - 記憶體裡的東西（回報看到第幾次、第一次請收是幾點、送過被拒的）重啟就忘：第一輪是補課，全部續期；
@@ -25,7 +31,7 @@
 
 use super::message::{
     Beat, FORMAT, Finish, Launch, Order, Outcome, RESULT_FILE, ReadError, read_beat, read_finish,
-    run_dir, write_order,
+    read_order, run_dir, write_order,
 };
 use super::name::Names;
 use super::service::{Services, Started, WorkerCommand};
@@ -74,8 +80,11 @@ impl Config {
             // `Report::lease_expired_alive` 在沒有故意凍住工人時不是 0，代表健康的工人被誤收，要調大。
             lease: Duration::from_secs(60),
             // 系統「客氣地請它結束，`service::STOP_GRACE` 後強制砍」，正常 10 秒多收完；這裡給三倍。
+            // 什麼時候調：`STOP_GRACE` 改了要跟著改（tests/watch_tick.rs 第 21 列守大小關係）；
+            // 常常有健康的工人因為收尾慢被判收不掉時調大。
             stop_deadline: Duration::from_secs(30),
             // 巡查正常每秒一輪，隔了 30 秒一定是控制程式自己停過（被砍重啟、機器睡眠）。跟巡查判時限用同一個門檻。
+            // 什麼時候調：巡查不再是每秒一輪、間隔可能超過幾秒時，要改成跟巡查間隔一起算；必須比 `lease` 短。
             away_grace: Duration::from_millis(engine::BACK_GAP.unsigned_abs()),
         }
     }
@@ -138,7 +147,10 @@ pub struct Watcher<V: Services> {
     services: V,
     names: Names,
     config: Config,
-    last_tick: Option<Millis>,
+    /// 上一次被叫（起、停、巡）的時間；剛起來是 `None`。
+    last_seen: Option<Millis>,
+    /// 這一輪是補課（`notice` 判，`tick` 用完清掉）。
+    catch_up: bool,
     /// （工作, 執行編號）→ 上次看到的回報第幾次。
     beats_seen: BTreeMap<(JobId, u64), u64>,
     /// 送過、被拒絕的（工作, 執行編號）：之後不再送。
@@ -167,7 +179,8 @@ impl<V: Services> Watcher<V> {
             services,
             names,
             config,
-            last_tick: None,
+            last_seen: None,
+            catch_up: false,
             beats_seen: BTreeMap::new(),
             sent: BTreeSet::new(),
             stop_asked: BTreeMap::new(),
@@ -197,6 +210,7 @@ impl<V: Services> Watcher<V> {
         run: u64,
         entry: u32,
     ) -> Dispatch {
+        self.notice(now);
         let answer = self.try_start(now, job, step, run, entry);
         if answer == Dispatch::NotYet {
             self.current.not_yet += 1;
@@ -250,13 +264,35 @@ impl<V: Services> Watcher<V> {
             return self.wait_for_old(now, job, run, &alive);
         }
         self.blocked_since.remove(&(job, run));
-        // 第 5 步：上一輪起過而且做完了，結果由 tick 收。
+        // 第 5 步：上一輪起過而且做完了，結果由 tick 收。資料夾要是這次執行的（派工單記的開始時間對得上）；
+        // 不是的（重建資料檔前留下的同名資料夾）搬到旁邊再重新派，舊結果不算數。拿掉這個比對第 25 列會紅。
         let dir = run_dir(&self.config.run_root, job, run);
-        if dir.join(RESULT_FILE).exists() {
-            return self.lend(now, job, run, &mine, false);
+        let opened = match self.reader.runs(job) {
+            Ok(rows) => rows.iter().find(|r| r.run == run).map(|r| r.started_at),
+            Err(e) => {
+                self.error(format!("工作 {job}：讀不到每次執行：{e}"));
+                return Dispatch::NotYet;
+            }
+        };
+        if dir.exists() {
+            let ours = matches!(read_order(&dir), Ok(Some(o)) if o.opened_at.is_some() && o.opened_at == opened);
+            if ours && dir.join(RESULT_FILE).exists() {
+                return self.lend(now, job, run, &mine, false);
+            }
+            if !ours {
+                let mut name = dir.file_name().unwrap_or_default().to_os_string();
+                name.push(format!(".old-{now}"));
+                if let Err(e) = std::fs::rename(&dir, dir.with_file_name(name)) {
+                    self.error(format!(
+                        "工作 {job}：舊的執行資料夾 {} 搬不開：{e}",
+                        dir.display()
+                    ));
+                    return Dispatch::NotYet;
+                }
+            }
         }
         // 第 6 步：派工單。
-        let order = match self.order(&readable, job, step, run, entry) {
+        let order = match self.order(&readable, job, step, run, entry, opened) {
             Ok(o) => o,
             Err(why) => {
                 self.error(format!("工作 {job} 第 {step} 格：派工單組不出來：{why}"));
@@ -330,6 +366,14 @@ impl<V: Services> Watcher<V> {
                 if alive {
                     self.ask_stop(now, unit);
                 }
+                // 正常是剛被取消；這次執行根本沒有那一列（升上來的舊工作）就記一筆，不然工作停在在跑卻沒人知道。
+                if let Ok(rows) = self.reader.runs(job)
+                    && !rows.iter().any(|r| r.run == run)
+                {
+                    self.error(format!(
+                        "工作 {job} 執行 {run}：沒有每次執行那一列，借出記不上，工人已請收"
+                    ));
+                }
                 Dispatch::Done
             }
             Err(e) => {
@@ -346,6 +390,7 @@ impl<V: Services> Watcher<V> {
         step: usize,
         run: u64,
         entry: u32,
+        opened_at: Option<Millis>,
     ) -> Result<Order, String> {
         let table = r.table.as_ref().ok_or("讀不到步驟表")?;
         let s = table.steps.get(step).ok_or("步驟表沒有這一格")?;
@@ -387,12 +432,14 @@ impl<V: Services> Watcher<V> {
             ai: Launch {
                 argv: self.config.ai_argv.clone(),
             },
+            opened_at,
         })
     }
 
     /// 巡查領到「叫停」時叫它：請系統收掉那次執行的單位，不等。沒起過的也回 Done（系統回「本來就不在」）。
     /// 停了沒由 tick 每輪再看：沒人管的單位每輪請收、滿時限強制砍；要起新的時 `start_worker` 會擋。
     pub fn stop_worker(&mut self, now: Millis, job: JobId, run: u64) -> Dispatch {
+        self.notice(now);
         let unit = self.names.unit(job, run);
         match self.services.stop(&unit) {
             Ok(()) => {
@@ -409,19 +456,27 @@ impl<V: Services> Watcher<V> {
 
     /// 一輪巡查，順序見檔頭。
     pub fn tick(&mut self, now: Millis) {
-        self.round(now);
+        self.notice(now);
+        let catch_up = std::mem::take(&mut self.catch_up);
+        self.round(now, catch_up);
         self.last = std::mem::take(&mut self.current);
     }
 
-    fn round(&mut self, now: Millis) {
-        let catch_up = self
-            .last_tick
+    /// 每次被叫先看：離上一次被叫超過 `away_grace`（或剛起來）就是補課，請收與等舊工人的計時重新算。
+    /// 拿掉「等舊工人的計時也重新算」的話 tests/watch_tick.rs 第 24 列會紅。
+    fn notice(&mut self, now: Millis) {
+        let away = self
+            .last_seen
             .is_none_or(|last| now.saturating_sub(last) > ms(self.config.away_grace));
-        self.last_tick = Some(now);
-        if catch_up {
+        self.last_seen = Some(now);
+        if away {
+            self.catch_up = true;
             self.stop_asked.clear();
             self.blocked_since.clear();
         }
+    }
+
+    fn round(&mut self, now: Millis, catch_up: bool) {
         let alive: Option<BTreeSet<String>> = match self.services.alive(&self.names.all_prefix()) {
             Ok(a) => Some(a.into_iter().collect()),
             Err(e) => {
@@ -485,6 +540,10 @@ impl<V: Services> Watcher<V> {
         // 送過被拒絕、那一列卻還開著：不每秒重送。拿掉這段第 22 列會紅。
         if self.sent.contains(&key) {
             self.current.rejected_open += 1;
+            self.error(format!(
+                "工作 {} 執行 {}：結果送出去被拒絕，那一次執行卻還開著（資料對不上）",
+                r.job, r.run
+            ));
             return Flow::Next;
         }
         let dir = run_dir(&self.config.run_root, r.job, r.run);
@@ -535,10 +594,7 @@ impl<V: Services> Watcher<V> {
             return Flow::Next;
         };
         if !alive.contains(&unit) {
-            // 它可能在第 1 步之後才交完再結束。拿掉這次再看，第 4 列會紅。
-            if let Some(flow) = self.collect(r.job, r.run, &dir) {
-                return flow;
-            }
+            // 名單在第 1 步之前就問好了：不在名單上的工人在那之前就結束，結果檔有的話第 1 步已經收了。
             return self.lost(r);
         }
         if !catch_up && lease.is_some_and(|l| l < now) {

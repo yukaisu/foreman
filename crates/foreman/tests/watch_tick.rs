@@ -4,7 +4,7 @@
 //! - 假的：系統（`Sys`，記下被叫了什麼，由測試決定哪些單位算活著、問不問得到、起不起得來）、時間（`FakeClock`，
 //!   寫入與巡查讀同一個值）、工人寫的檔（測試自己寫結果檔與回報檔扮演工人）。
 //! - 真的：資料檔（暫存資料夾裡開、起寫入的執行緒）、`decide`、巡查（`Engine`）、`Watcher` 本身。
-//! - 第 N 列對到計畫裡那張表的第 N 列（函式名開頭的 `row_N`）。
+//! - 函式名開頭的 `row_N` 是列號，程式註解裡「第 N 列會紅」指的就是它。
 //!
 //! 保護不到：真的經過系統起與砍（單位名跟系統列出來的一字不差、系統還在收的算活著，在 tests/worker_name.rs、
 //! tests/worker_service.rs；真的砍工人不會同時跑兩個 AI，是之後專門的一支）；真的工人與假 AI 怎麼寫檔（tests/worker_run.rs）。
@@ -601,9 +601,12 @@ fn row_13_started_but_not_lent_is_picked_up_after_restart() {
     r.tick();
     assert!(r.starts().is_empty());
     assert!(r.run_row(job, 1).worker.is_some());
-    // 不在了但結果檔在：補記，結果由同一輪收。
+    // 不在了但結果檔在：補記，結果由同一輪收。派工單由一次真的派工寫好（那次系統起不來，像起了之後沒記借出）。
     let mut r = rig("r13b");
     let job = r.open(AI1);
+    r.sys.w().start_fails = 1;
+    r.tick();
+    assert!(r.starts().is_empty());
     r.finish(job, 1, passed());
     r.tick();
     assert!(r.starts().is_empty());
@@ -817,4 +820,67 @@ fn row_23_regular_beats_keep_the_lease_and_last_output() {
     r.tick();
     assert_eq!(r.stops_of(job, 1), 0, "新回報在判過期之前收");
     assert!(r.run_row(job, 1).lease_until.unwrap() > until);
+}
+
+#[test]
+fn row_24_controller_away_while_waiting_for_old_worker_does_not_kill_it() {
+    let mut r = rig("r24");
+    let job = r.open(AI2);
+    r.tick();
+    r.finish(job, 1, passed());
+    r.tick();
+    r.tick();
+    assert_eq!(r.w().not_yet, 1, "開始等舊工人");
+    r.tick_after(10 * 60 * SEC);
+    assert_eq!(r.kills_of(job, 1), 0, "睡了 10 分鐘醒來，不是舊工人收不掉");
+    assert_eq!(r.status(job), Status::Running { step: 1, run: 2 });
+    assert_eq!(r.starts().len(), 1);
+}
+
+#[test]
+fn row_25_leftover_run_folder_from_an_old_data_file_is_moved_aside() {
+    let mut r = rig("r25");
+    // 重建資料檔前留下的同名資料夾：有結果檔，沒有這次的派工單。
+    r.finish(1, 1, passed());
+    let job = r.open(AI1);
+    assert_eq!(job, 1);
+    r.tick();
+    assert_eq!(r.starts().len(), 1, "舊結果不算數，照樣起工人");
+    assert_eq!(r.status(job), Status::Running { step: 0, run: 1 });
+    assert!(!r.dir(job, 1).join(RESULT_FILE).exists());
+    let moved = std::fs::read_dir(&r.runs)
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("j1-r1.old-")
+        })
+        .count();
+    assert_eq!(moved, 1, "舊的搬到旁邊，沒有刪");
+    let order = read_order(&r.dir(job, 1)).unwrap().unwrap();
+    assert_eq!(order.opened_at, Some(r.run_row(job, 1).started_at));
+}
+
+#[test]
+fn row_26_worker_that_stops_beating_expires_even_though_its_beat_file_stays() {
+    let mut r = rig("r26");
+    let job = r.open(AI1);
+    r.tick();
+    for seq in 1..=3 {
+        r.beat(job, 1, seq, None);
+        r.ticks(10);
+    }
+    // 之後不再寫，回報檔留在原地（第幾次一直是 3）：不能每輪當成新的續期。
+    let until = r.run_row(job, 1).lease_until.unwrap();
+    while r.t <= until {
+        r.tick();
+    }
+    assert_eq!(r.stops_of(job, 1), 1, "回報停了，期限過了要請收");
+    assert_eq!(
+        r.run_row(job, 1).lease_until,
+        Some(until),
+        "同一次回報不再續期"
+    );
 }
