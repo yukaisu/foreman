@@ -308,6 +308,7 @@ fn deliver(dir: &Path, order: Option<&Order>, outcome: Outcome, ai: &str, starte
         format: FORMAT,
         run: order.map(|o| o.run),
         outcome,
+        conversation_id: None,
     };
     match write_finish(dir, &finish) {
         Ok(()) => {

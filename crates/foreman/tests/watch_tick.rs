@@ -327,6 +327,7 @@ impl Rig {
             format: FORMAT,
             run: Some(run),
             outcome,
+            conversation_id: None,
         };
         write_finish(&dir, &f).unwrap();
     }

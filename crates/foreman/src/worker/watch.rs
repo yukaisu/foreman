@@ -504,8 +504,11 @@ impl<V: Services> Watcher<V> {
             beat_every_ms: u64::try_from(self.config.beat_every.as_millis()).unwrap_or(u64::MAX),
             ai: Launch {
                 argv: self.config.ai_argv.clone(),
+                ..Launch::default()
             },
             opened_at,
+            interrupted: false,
+            wait_after_result_ms: None,
         })
     }
 

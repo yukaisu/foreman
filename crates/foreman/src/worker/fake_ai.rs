@@ -16,6 +16,10 @@
 //! | `fake: linger <毫秒>` | 輸入被關之後再留多久才結束 | 0 |
 //! | `fake: background <毫秒>` | 開始做事時另開一個活這麼久的背景程式（學 AI 自己開的背景工作），不等它、不收它 | 不開 |
 //! | `fake: ignore-term` | 客氣的結束要求（SIGTERM）不理，只有強制砍才死 | 會死 |
+//! | `fake: sh <一行指令>` | 學 AI 自己下一行指令：開始做事時用 `/bin/sh -c` 在前景跑完再往下，可以寫好幾行、照順序；輸入輸出接到空的，錯誤輸出照原樣，結束碼不管 | 不跑 |
+//!
+//! 參數 `--session-id <編號>`（開新對話）或 `--resume <編號>`（接回）：讀完題目後先印一行「對話開了」
+//! （`line::session_line`），學 Claude Code 收到第一句話才開對話；都沒給就不印。
 //!
 //! 第一行不是題目、`fake:` 後面不認得或數字讀不懂：錯誤輸出寫是哪一行、結束碼 2（打錯字不會默默照預設演）。
 //!
@@ -32,7 +36,7 @@
 //! 開的檔預設不讓子程序繼承，背景程式不會把鎖帶走。`end` 只代表自己走完：被任何訊號殺死（含客氣的 SIGTERM）都不會有，
 //! 所以「有 `start` 沒 `end`」不代表還在跑，要不要算活著看鎖或程序。格式只在這個檔：寫的是 `Record`，讀的是 `read_record`。
 
-use super::line::{KEEP_ALIVE_LINE, parse_prompt_line, result_line};
+use super::line::{KEEP_ALIVE_LINE, parse_prompt_line, result_line, session_line};
 use super::message::Outcome;
 use super::run::now_ms;
 use crate::store::{JobId, Millis};
@@ -61,6 +65,8 @@ struct Script {
     linger: Duration,
     background: Option<Duration>,
     ignore_term: bool,
+    /// `fake: sh` 的指令，照順序。
+    sh: Vec<String>,
     /// `fake:` 開頭的原文行，換成「不理客氣結束」的那一份時從參數傳過去。
     lines: Vec<String>,
 }
@@ -71,6 +77,8 @@ struct Opts {
     record: Option<PathBuf>,
     /// 已經換成「不理客氣結束」的那一份：劇本在這裡，不再讀第一行。
     term_ignored: Option<String>,
+    /// `--session-id` 或 `--resume` 給的對話編號：讀完題目後印「對話開了」。
+    session: Option<String>,
 }
 
 pub fn main(args: &[OsString]) -> u8 {
@@ -89,6 +97,10 @@ pub fn main(args: &[OsString]) -> u8 {
         Ok(script) => script,
         Err(why) => return refuse(&why),
     };
+    // 換成「不理客氣結束」那一份之前印：換過去的那一份不帶這個參數，不會印兩次。
+    if let Some(id) = &opts.session {
+        say(&session_line(id));
+    }
     if script.ignore_term && opts.term_ignored.is_none() {
         // 成功不會回來。
         return refuse(&become_term_ignored(&opts, &script));
@@ -101,6 +113,11 @@ pub fn main(args: &[OsString]) -> u8 {
         && let Err(why) = start_background(ms, record.as_ref())
     {
         return refuse(&why);
+    }
+    for line in &script.sh {
+        if let Err(why) = run_sh(line) {
+            return refuse(&why);
+        }
     }
     work(&script);
     let Some(outcome) = script.result else {
@@ -136,6 +153,12 @@ fn parse_args(args: &[OsString]) -> Result<Opts, String> {
                     .into_string()
                     .map_err(|_| "--term-ignored 的劇本不是 UTF-8".to_string())?;
                 opts.term_ignored = Some(text);
+            }
+            Some(flag @ ("--session-id" | "--resume")) => {
+                let id = value(flag)?
+                    .into_string()
+                    .map_err(|_| format!("{flag} 的編號不是 UTF-8"))?;
+                opts.session = Some(id);
             }
             _ => return Err(format!("不認得的參數：{}", arg.to_string_lossy())),
         }
@@ -186,6 +209,19 @@ fn start_background(ms: Duration, record: Option<&Record>) -> Result<(), String>
     Ok(())
 }
 
+/// 在目前資料夾用 `/bin/sh -c` 跑一行、等它結束。指令失敗照樣往下（AI 下的指令失敗是常有的事）；
+/// `/bin/sh` 起不來才回錯。
+fn run_sh(line: &str) -> Result<(), String> {
+    Command::new("/bin/sh")
+        .arg("-c")
+        .arg(line)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .status()
+        .map(|_| ())
+        .map_err(|e| format!("「{line}」起不來：{e}"))
+}
+
 /// 正常結束前記 `end`，回結束碼。記不進去就照讀不懂的結束碼走（測試會看到）。
 fn finish(record: Option<&Record>, exit: u8) -> u8 {
     match record.map(|r| r.write(RecordEvent::End, std::process::id())) {
@@ -229,6 +265,7 @@ fn parse_script(text: &str) -> Result<Script, String> {
             }
             "result" => script.result = parse_result(arg).ok_or(format!("「{line}」不認得"))?,
             "background" => script.background = Some(ms()?),
+            "sh" if !arg.is_empty() => script.sh.push(arg.to_string()),
             "ignore-term" if arg.is_empty() => script.ignore_term = true,
             _ => return Err(format!("不認得的指令：「{line}」")),
         }

@@ -1,10 +1,8 @@
-//! AI 的一行輸出是哪一種，以及送進 AI 輸入的那一行怎麼組與解。工人與假 AI 共用這一份。
+//! 假 AI 的行格式：AI 的一行輸出是哪一種，以及送進 AI 輸入的那一行怎麼組與解。工人經 `launch::FakeAi` 用它，
+//! 假 AI 自己印的時候也用這一份。別種 AI 的格式寫在它自己的 `Launcher` 實作（`launch.rs`），工人本體不動。
 //!
-//! 現在的長相是假 AI 的：一行一個 JSON，`{"type":"keep_alive"}` 是維持連線，
+//! 一行一個 JSON：`{"type":"keep_alive"}` 是維持連線，`{"type":"session","id":"<編號>"}` 是「對話開了」，
 //! `{"type":"result","outcome":{…跟 Outcome 一樣…}}` 是結果行，其他（不是 JSON、`type` 是別的、純文字）都算一般輸出。
-//! 之後叫真的 Claude Code 時，它的輸出長得不一樣：那條線加一個把它的行轉成 `Line` 的函式；
-//! 送進輸入的那一行（真的長相是 `{"type":"user","message":{"role":"user","content":[…]}}`）改 `prompt_line`／`parse_prompt_line` 這一對，
-//! 工人本體不動。
 
 use super::message::Outcome;
 use serde_json::{Value, json};
@@ -16,6 +14,8 @@ pub enum Line {
     Output,
     /// 維持連線：AI 閒著時也會定時送，不算有在動，不然卡死了「最後一次有輸出」也一直往後。
     KeepAlive,
+    /// 對話開了，帶對話編號。工人記下來，下一次執行拿它接回同一段對話。
+    Session(String),
     /// 讀得懂的結果行。
     Result(Outcome),
     /// `type` 是 `result` 但內容讀不懂，帶原文。
@@ -29,6 +29,10 @@ pub fn classify(line: &str) -> Line {
     };
     match value.get("type").and_then(Value::as_str) {
         Some("keep_alive") => Line::KeepAlive,
+        Some("session") => match value.get("id").and_then(Value::as_str) {
+            Some(id) => Line::Session(id.to_string()),
+            None => Line::Output,
+        },
         Some("result") => match value
             .get("outcome")
             .map(|o| serde_json::from_value::<Outcome>(o.clone()))
@@ -60,6 +64,11 @@ pub fn parse_prompt_line(line: &str) -> Option<String> {
 /// 結果行（不含換行），假 AI 印的就是這個。
 pub fn result_line(outcome: &Outcome) -> String {
     json!({ "type": "result", "outcome": outcome }).to_string()
+}
+
+/// 「對話開了」那一行（不含換行），假 AI 讀完題目後先印這個。
+pub fn session_line(id: &str) -> String {
+    json!({ "type": "session", "id": id }).to_string()
 }
 
 /// 維持連線那一行（不含換行）。

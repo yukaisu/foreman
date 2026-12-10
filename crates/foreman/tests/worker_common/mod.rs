@@ -29,7 +29,8 @@ pub fn fake_ai() -> Vec<String> {
     ]
 }
 
-/// 一段 `sh` 當 AI。工作資料夾就是執行資料夾，記號檔寫相對路徑就落在裡面。
+/// 一段 `sh` 當 AI。派工單沒寫 `cwd` 時工作資料夾就是執行資料夾，記號檔寫相對路徑就落在裡面。
+/// 工人會在指令後面接對話編號的兩個參數，`sh -c` 把它們當成 `$0`、`$1`，不影響腳本。
 pub fn sh(script: &str) -> Vec<String> {
     vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()]
 }
@@ -48,8 +49,13 @@ pub fn order(prompt: &str, argv: Vec<String>) -> Order {
         model: None,
         conversation: None,
         beat_every_ms: BEAT_MS,
-        ai: Launch { argv },
+        ai: Launch {
+            argv,
+            ..Launch::default()
+        },
         opened_at: None,
+        interrupted: false,
+        wait_after_result_ms: None,
     }
 }
 
