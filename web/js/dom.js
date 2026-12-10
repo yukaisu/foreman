@@ -4,11 +4,16 @@
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const SVG_TAGS = new Set(['svg', 'use']);
-const PLAIN = new Set(['class', 'id', 'type', 'role', 'title', 'placeholder', 'name', 'value', 'for', 'tabindex']);
+const PLAIN = new Set(['class', 'id', 'type', 'role', 'title', 'placeholder', 'name', 'value', 'for', 'tabindex', 'alt', 'rows', 'inputmode']);
 const BOOL = new Set(['disabled', 'hidden', 'checked', 'selected']);
 
 function okAttr(name) {
   return PLAIN.has(name) || name.startsWith('aria-') || name.startsWith('data-');
+}
+
+// 圖的網址收不收：照格式說明「圖的網址」，同站相對網址、api/ 開頭（開發假資料另收 fixtures/），不帶 ..。
+export function okSrc(v) {
+  return typeof v === 'string' && /^(fixtures|api)\//.test(v) && !v.includes('..');
 }
 
 export function h(tag, attrs = {}, ...children) {
@@ -22,6 +27,10 @@ export function h(tag, attrs = {}, ...children) {
       // 只給 <use> 引自家的圖示檔；其他連結這一版用不到。
       if (tag !== 'use' || !String(v).startsWith('assets/')) throw new Error(`不收這個 href：${v}`);
       el.setAttribute('href', String(v));
+    } else if (k === 'src') {
+      // 只給 <img>，只收同站的假資料圖與後端給的圖（fixtures/、api/ 開頭）；其他網址一律不收。
+      if (tag !== 'img' || !okSrc(v)) throw new Error(`不收這個 src：${v}`);
+      el.setAttribute('src', String(v));
     } else if (BOOL.has(k)) {
       el.toggleAttribute(k, Boolean(v));
     } else if (okAttr(k)) {

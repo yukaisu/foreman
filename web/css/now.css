@@ -1,5 +1,5 @@
 /* now 新版首頁。從示意圖第 4 版原稿（now4.css，外觀 E）整理：前半版面與後半顏色合成一層，色碼直接用定案值。
-   這份放顏色、字、按鈕、圖示、版面骨架、頁頂與系統橫條、左欄入口、摘要行、總表的組框與列；右側面板由之後的改動搬進來。
+   這份放顏色、字、按鈕、圖示、版面骨架、頁頂與系統橫條、左欄入口、摘要行、總表的組框與列、右側面板。
    一條規則一行，照原稿的寫法。 */
 *{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -45,6 +45,8 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .btn.ghost:hover,.btn.line:hover{background:#3e4451}
 .btn.sm{padding:2px 10px}
 .btn[disabled]{background:var(--raise);border-color:var(--raise);color:var(--fg3);cursor:not-allowed}
+.btn.confirm{background:var(--stuck);border-color:var(--stuck);color:var(--ink)}   /* 按兩下的第二下〔確定…？〕：確認紅 */
+.btn.confirm:hover{background:#ec9aa0}
 .res{white-space:nowrap}                    /* 按鈕旁的結果字 */
 .res:empty{display:none}                    /* 沒字時不佔 flex 的間距 */
 .res.ok{color:var(--done)}
@@ -68,8 +70,9 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .ic.run{color:var(--run)}.ic.done{color:var(--done)}.ic.wait{color:var(--wait)}.ic.fail,.ic.stall{color:var(--stuck)}   /* 等你黃、在做藍、失敗紅、做完綠、在等灰 */
 .ic.clock,.ic.todo,.ic.q,.ic.drop{color:var(--fg3)}
 
-/* 版面：左欄＋總表（右側面板之後加） */
+/* 版面：左欄＋總表；面板打開時左欄收成窄條、右邊多一欄面板 */
 .lay{display:grid;grid-template-columns:216px minmax(0,1fr);gap:22px;padding:14px 16px 32px;align-items:start}
+.lay.open{grid-template-columns:52px minmax(0,1fr) 336px;gap:14px}
 .main{min-width:0}
 .side{display:flex;flex-direction:column;gap:16px;position:sticky;top:64px}
 
@@ -84,6 +87,12 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .ent.cur .n{color:var(--blue)}
 .side .res{padding:0 8px;white-space:normal}
 .menu .dot{position:absolute;top:-3px;right:-3px;width:9px;height:9px;border:2px solid var(--panel)}
+/* 左欄收成窄條：只剩圖示與件數，黃點疊在右上 */
+.lay.open .side{gap:10px}
+.lay.open .sec>.n,.lay.open .ent .nm,.lay.open .side .res{display:none}
+.lay.open .ent{grid-template-columns:1fr;justify-items:center;row-gap:1px;padding:5px 2px;position:relative}
+.lay.open .ent .dot{position:absolute;top:4px;right:6px}
+.lay.open .ent:not(:has(.dot))>span:last-child{display:none}
 
 /* ③ 摘要行 */
 .sumrow{background:var(--panel);border:1px solid var(--edge);border-radius:6px;padding:9px 12px;margin-bottom:8px}
@@ -95,6 +104,7 @@ html{scrollbar-color:var(--edge) var(--bg)}
 /* 總表標題列 */
 .bh{display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap;margin:14px 0 12px}
 .bh h2{font-size:17px;font-weight:700}
+.tools{display:contents}
 .search{flex:1 1 150px;min-width:120px;background:var(--bg);border:1px solid var(--edge);border-radius:6px;padding:4px 10px}
 .seg{display:inline-flex;background:var(--raise);border-radius:8px;padding:3px;gap:2px}
 .seg button{background:transparent;border:0;border-radius:6px;padding:1px 10px;color:var(--fg2);white-space:nowrap}
@@ -116,6 +126,7 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .grp>.gh+.row{border-top:0}
 .row>.ic{margin-top:3px}
 .row.new{background:var(--newbg)}
+.row.sel{background:var(--selbg);box-shadow:inset 0 0 0 1px var(--blue)}   /* 面板打開的那一列 */
 .l1{display:flex;align-items:baseline;gap:4px 8px;flex-wrap:wrap;min-width:0}
 .l1 .hd{font-weight:600;overflow-wrap:anywhere;min-width:0}
 .l1 .right{display:flex;align-items:center;gap:10px;margin-left:auto;white-space:nowrap}
@@ -157,6 +168,53 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .xi.ok .tx{color:var(--done)}
 .xi.new{background:var(--newbg);margin:0 -12px;padding-left:12px;padding-right:12px}
 
+/* 列下攤開的選項（晚點提醒的時間、〔⋯〕）與寫原因的格子 */
+.exp.pick{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding-top:8px}
+.reason{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:7px}
+.reason .fld{flex:1 1 200px}
+
+/* ⑦ 右側面板：表頭、分頁、內容、底部按鈕區 */
+.panel{background:var(--bg);border:1px solid var(--edge);border-radius:6px;position:sticky;top:calc(var(--toph,56px) + 14px);display:flex;flex-direction:column;max-height:calc(100vh - var(--toph,56px) - 28px);min-width:0}
+.panel[hidden]{display:none}
+.ph{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--edge);background:var(--panel);border-radius:6px 6px 0 0}
+.ph .tl{flex:1;min-width:0;font-size:14px;font-weight:700;overflow-wrap:anywhere}
+.ph .tl .up{color:var(--fg2);font-weight:400}
+.ph .back{display:none}
+.ptabs{display:flex;flex-wrap:wrap;gap:2px;padding:6px 8px 0;border-bottom:1px solid var(--line)}
+.ptabs button{background:transparent;border:0;border-bottom:2px solid transparent;padding:4px 8px 6px;color:var(--fg2);white-space:nowrap}
+.ptabs button.on{color:#fff;font-weight:700;border-bottom-color:var(--blue)}
+.pb{flex:1;min-height:0;overflow:auto;padding:10px 12px}
+.pb ol{padding-left:18px}
+.pb .r,.pf .r{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.kv{display:grid;grid-template-columns:68px minmax(0,1fr);column-gap:10px;padding:5px 0;border-bottom:1px solid var(--line)}
+.kv:last-child{border-bottom:0}
+.kv .k{color:var(--fg3)}
+.kv .v{min-width:0;overflow-wrap:anywhere}
+.kindline{margin-bottom:4px}
+.doc,.path{white-space:pre-wrap;overflow-wrap:anywhere}
+.hint{color:var(--fg2)}
+.miss{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:8px;color:var(--stuck);font-weight:600}
+.card{display:grid;grid-template-columns:16px minmax(0,1fr) auto;column-gap:10px;align-items:start;background:var(--panel);border:1px solid var(--edge);border-radius:6px;padding:8px 10px;margin:6px 0}
+.card>.ic{margin-top:3px}
+.card .r{margin-top:6px}
+.ok-y{color:var(--wait)}
+.msg{display:grid;grid-template-columns:16px minmax(0,1fr);column-gap:10px;background:var(--panel);border:1px solid var(--edge);border-radius:6px;padding:8px 10px;margin-bottom:6px}
+.msg.me{background:var(--selbg)}
+.msg>.ic{margin-top:3px}
+.msg .tx{overflow-wrap:anywhere}
+.thumbs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px}
+.thumb{display:flex;flex-direction:column;gap:4px;background:var(--panel);border:1px solid var(--edge);border-radius:6px;padding:6px;color:var(--fg);text-align:left}
+.thumb:hover{border-color:var(--blue)}
+.thumb img,.big{display:block;max-width:100%;height:auto;border-radius:4px}
+.big{margin-top:8px}
+.cells{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.cells ol{padding-left:18px}
+.mk.changed{color:var(--wait)}
+.mk.added{color:var(--done)}
+.mk.removed{color:var(--fg3);text-decoration:line-through}
+.pf{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-top:1px solid var(--line)}
+.pf textarea{width:100%;min-height:64px;resize:vertical;background:var(--bg);border:1px solid var(--edge);border-radius:6px;padding:7px 9px}
+
 /* 寬 640 以下：左欄不顯示，頁頂多〔選單〕，記一句換到第二行 */
 @media (max-width:640px){
   .topi{flex-wrap:wrap;gap:8px 10px;padding:9px 12px}
@@ -166,8 +224,12 @@ html{scrollbar-color:var(--edge) var(--bg)}
   .conn{margin-left:auto}
   .conn .ct{display:none}
   .sys{padding:7px 12px}
-  .lay{grid-template-columns:minmax(0,1fr);padding:12px 12px 28px}
+  .lay,.lay.open{grid-template-columns:minmax(0,1fr);padding:12px 12px 28px}
   .side{display:none}
+  .lay.open .main{display:none}                   /* 面板佔滿全寬，〔← 回總表〕回來 */
+  .panel{position:static;max-height:none}
+  .ph .back{display:inline-block}
+  .ph .close{display:none}
   .l1 .right{margin-left:0}                       /* 〔⋯〕固定在列右上，進度格掉到第二行 */
   .row{position:relative}
   .row>div>.l1{padding-right:30px}

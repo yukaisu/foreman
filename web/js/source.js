@@ -1,8 +1,53 @@
 // 讀資料。現在讀 web/fixtures/ 的假資料，控制程式接上網頁後端那一關改成抓後端整包，回傳的形狀不變：
 //   {transport: 'up'|'down', now: 毫秒, snapshot: 一包首頁資料或 null, error: null | {kind: 'missing'|'unreachable', name}}
-// 網頁程式裡只有這支能讀真的時鐘；畫面算「等多久」一律用這裡回的 now。
+// 網頁程式裡只有這支能讀真的時鐘；畫面算「等多久」一律用這裡回的 now，按鈕倒數用 nowMs()。
+// 另有向後端送按鈕（act）、拿面板內容（panel）、拿產出的檔（file）三個：網址照格式說明，
+// 開發時由 scripts/web-dev.mjs 的假後端照假資料回答；網址帶 ?f=<情境>，真的後端忽略它。
 
 const DEFAULT = 'normal';
+// 送出等多久沒回當連不上。
+const PRESS_TIMEOUT_MS = 15000;
+
+export function nowMs() {
+  return Date.now();
+}
+
+// 這頁讀的是哪份情境，送按鈕、拿面板時一起帶。
+let scenario = DEFAULT;
+const withScenario = (path) => `${path}${path.includes('?') ? '&' : '?'}f=${encodeURIComponent(scenario)}`;
+
+// 回 JSON 原文解出來的值（是不是物件由呼叫端判）；不是 JSON 回 undefined（畫面當「回應看不懂」）。連不上、逾時丟例外。
+async function call(path, init = {}, timeoutMs = PRESS_TIMEOUT_MS) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const res = await fetch(withScenario(path), { cache: 'no-store', ...init, signal: ctl.signal });
+    const text = await res.text();
+    try {
+      return JSON.parse(text);
+    } catch {
+      return undefined;
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// 按鈕送出：body 照格式說明「送出與回應」。
+export function act(body) {
+  return call('api/press', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+}
+
+// 面板內容：q 是 {job: 編號} 或 {revision: 編號}。
+export function panel(q) {
+  const [k, v] = 'job' in q ? ['job', q.job] : ['revision', q.revision];
+  return call(`api/panel?${k}=${encodeURIComponent(v)}`);
+}
+
+// 產出資料夾裡的一個檔。
+export function file(job, name) {
+  return call(`api/file?job=${encodeURIComponent(job)}&name=${encodeURIComponent(name)}`);
+}
 
 async function getJson(path) {
   const res = await fetch(path, { cache: 'no-store' });
@@ -25,6 +70,7 @@ export function webVersionChanged(snapshot) {
 
 export async function load(search) {
   const name = scenarioOf(search);
+  scenario = name;
   const down = (kind) => ({ transport: 'down', now: Date.now(), snapshot: null, error: { kind, name } });
   let names;
   try {

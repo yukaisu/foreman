@@ -2,6 +2,7 @@
 import { h, fill } from './dom.js';
 import { dayLabel, sysLines, whyText } from './text.js';
 import { pressable } from './rules.js';
+import { isPending, press, resultFor } from './act.js';
 
 const $ = (id) => document.getElementById(id);
 export const NOT_YET = '還沒接上';
@@ -37,14 +38,19 @@ function renderConn(view) {
   }
 }
 
+// 〔記下〕送出時的那筆：輸入框的字在按下那刻讀。
+const capture = (view) => ({ code: 'B01', job: null, scope: 'B01', check: view.snapshot?.buttons?.B01?.check ?? null });
+
 function renderCapture(view) {
   const btn = $('cap-btn');
   const res = $('cap-res');
   const state = pressable({ up: view.transport === 'up', snapshot: view.snapshot, button: view.snapshot?.buttons?.B01 });
   btn.hidden = state === null;
-  btn.disabled = state !== null && !state.can;
+  btn.disabled = state !== null && (!state.can || isPending(capture(view)));
   btn.dataset.button = 'B01';
-  fill(res, state && !state.can ? whyText(state.why) : '');
+  const r = resultFor('B01');
+  res.className = `res${state && !state.can ? '' : r?.phase === 'ok' ? ' ok' : r?.phase === 'bad' ? ' bad' : ''}`;
+  fill(res, state && !state.can ? whyText(state.why) : r?.text ?? '');
 }
 
 export function renderTop(view, timeZone) {
@@ -62,12 +68,16 @@ export function renderBroken(message) {
       refreshButton()));
 }
 
-export function bindTop() {
+// getView：拿當下那份資料（整包換過也拿得到新的）。
+export function bindTop(getView) {
   $('cap').addEventListener('submit', (e) => {
     e.preventDefault();
-    // 按 Enter 也會走到這裡：沒畫出來（hidden）或停用的〔記下〕都不送。
+    // 按 Enter 也會走到這裡：沒畫出來（hidden）或停用的〔記下〕都不送；空白不送。
     const btn = $('cap-btn');
-    if (!btn.hidden && !btn.disabled) fill($('cap-res'), NOT_YET);
+    const text = $('cap-text').value.trim();
+    if (btn.hidden || btn.disabled || !text) return;
+    // 成功後只在框裡還是送出那句時清空：處理中又打的字留著。
+    press({ ...capture(getView()), input: () => ({ text }), onOk: () => { if ($('cap-text').value.trim() === text) $('cap-text').value = ''; } });
   });
   $('menu').addEventListener('click', () => fill($('menu-res'), NOT_YET));
 }

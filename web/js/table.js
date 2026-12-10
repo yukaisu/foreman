@@ -1,24 +1,36 @@
 // 摘要行、本週總表的標題列與各組。分組與排法在 board.js，一列怎麼畫在 rows.js。
-// 摘要行與標題列只在第一次畫（搜尋框不被換掉，打字時游標不會跑掉）；之後切分組、攤開、搜尋都只重畫 #groups。
+// 標題列只在第一次畫（搜尋框不被換掉，打字時游標不會跑掉）；之後切分組、攤開、搜尋都只重畫 #groups，
+// 按鈕有了結果（refreshTable）再多重畫摘要行 #sums 與標題列那幾顆按鈕。
 import { h, fill, icon } from './dom.js';
 import { byStream, classify, GROUP_ORDER, tabCount } from './board.js';
-import { button, jobRow, newJobRow, revisionRow } from './rows.js';
+import { button, jobRow, mergedRow, newJobRow, revisionRow, rowState, whyLine } from './rows.js';
 import { snoozeText } from './text.js';
 import { NOT_YET } from './topbar.js';
+import { panelKey } from './panel.js';
+import { openJobPanel, openRevisionPanel } from './views.js';
 
 const $ = (id) => document.getElementById(id);
 const TITLES = { you: '等你', working: '在做', waiting: '在等', not_started: '還沒開始', finished: '做完' };
 
-// 畫面自己的狀態：分組方式、搜尋字、攤開了哪些（key 例：finished、new、snoozed、kids:430、list:419）。
-const ui = { by: 'state', query: '', allOpen: false, open: new Set(), closed: new Set() };
+// 畫面自己的狀態：分組方式、搜尋字、攤開了哪些（key 例：finished、new、snoozed、kids:430、list:419、more:418、snooze:412）、
+// 剛按〔併進…〕併掉的新工作（留一小列給〔復原〕）。
+const ui = { by: 'state', query: '', allOpen: false, open: new Set(), closed: new Set(), merged: new Set() };
+// 只跟著這一列的小攤開（〔⋯〕、〔晚點提醒〕）不跟〔全部攤開〕、搜尋一起攤。
+const SMALL = /^(more|snooze):/;
 let view;
 let timeZone;
 let els;
 
 const searching = () => ui.query.trim() !== '';
 
+// 剛按〔併進…〕併掉的新工作：在新工作那塊留一小列（併到哪、〔復原〕）。
+export function markMerged(id) {
+  ui.merged.add(id);
+}
+
 // 預設攤開：搜尋時全部攤開；回顧中做完組攤開。
 function isOpen(key) {
+  if (SMALL.test(key)) return ui.open.has(key);
   if (ui.closed.has(key)) return false;
   return ui.allOpen || ui.open.has(key) || searching() || (key === 'finished' && view.snapshot.mode === 'review');
 }
@@ -35,7 +47,10 @@ function toggle(key) {
 }
 
 function ctxFor(c) {
-  return { up: view.transport === 'up', snapshot: view.snapshot, now: view.now, tz: timeZone, isOpen, toggle, children: c.children, above: c.above };
+  return {
+    up: view.transport === 'up', snapshot: view.snapshot, now: view.now, tz: timeZone, isOpen, toggle, children: c.children, above: c.above,
+    sel: panelKey(), openJob: (job, tab) => openJobPanel(job, tab), openRev: (rev) => openRevisionPanel(rev), markMerged,
+  };
 }
 
 // 組頭右邊的〔攤開〕〔收起〕。
@@ -53,13 +68,14 @@ function section(key, title, n, rows, { you = false, tool = null } = {}) {
 // 等你組最下面兩行（一般列）：新工作等你決定去留、晚點提醒。
 function bottomLines(c, cx) {
   const lines = [];
-  if (c.newJobs.length) {
+  const merged = (view.snapshot.jobs ?? []).filter((j) => j && ui.merged.has(j.id) && j.merged_into);
+  if (c.newJobs.length || merged.length) {
     const open = isOpen('new');
     lines.push(h('div', { class: 'row', 'data-line': 'new' }, icon('q', 'q'),
       h('div', {},
-        h('div', { class: 'l1' }, h('span', { class: 'hd' }, `${c.newJobs.length} 件新工作等你決定去留`), h('span', { class: 'right' }, toggleButton('new', '攤開'))),
+        h('div', { class: 'l1' }, h('span', { class: 'hd' }, c.newJobs.length ? `${c.newJobs.length} 件新工作等你決定去留` : '新工作都決定好了'), h('span', { class: 'right' }, toggleButton('new', '攤開'))),
         h('div', { class: 'l2' }, h('span', { class: 'tx' }, '還沒決定要不要做，攤開逐件選。')),
-        open ? h('div', { class: 'exp' }, c.newJobs.map((j) => newJobRow(j, cx))) : null)));
+        open ? h('div', { class: 'exp' }, c.newJobs.map((j) => newJobRow(j, cx)), merged.map((j) => mergedRow(j, cx))) : null)));
   }
   if (c.snoozed.length) {
     const open = isOpen('snoozed');
@@ -102,6 +118,7 @@ function byStreamGroups(c, cx) {
 }
 
 function draw() {
+  if (!els) return;
   const c = classify(view.snapshot, { query: ui.query, flat: ui.by === 'stream' });
   const cx = ctxFor(c);
   fill(els.count, `${c.count} 件`);
@@ -115,37 +132,64 @@ function draw() {
   fill(els.groups, groups);
 }
 
-export function renderTable(v, tz) {
-  view = v;
-  timeZone = tz;
-  const s = v.snapshot;
-  // 分頁標題：等你組幾項（不含最下面兩行）；搜尋時不變，所以拿沒有搜尋字的那份算。
-  const n = tabCount(classify(s));
-  document.title = n ? `${n} 件等你 · now` : 'now';
-
+// 摘要行（早會稿、規劃中、回顧中）：每週功能那件接上內容；這裡先寫還沒接上。
+function sumRows(s) {
   const sums = [h('div', { class: 'sumrow', 'data-sum': 'standup' }, h('div', { class: 'sh' }, h('b', {}, '今天早會稿'), h('span', {}, NOT_YET)))];
   if (s.mode === 'planning' || s.mode === 'review') {
     sums.push(h('div', { class: `sumrow ${s.mode === 'planning' ? 'mode' : 'rv'}`, 'data-sum': 'mode' },
       h('div', { class: 'sh' }, h('b', {}, s.mode === 'planning' ? '規劃中' : '回顧中'), h('span', {}, `內容${NOT_YET}`))));
   }
-  const pageRs = { res: h('span', { class: 'res', 'aria-live': 'polite' }), whys: new Set() };
-  const cx = ctxFor({ children: {}, above: {} });
-  const seenAll = button(cx, pageRs, null, 'B08', '全部看過');
+  return sums;
+}
+
+// 標題列上的頁面層按鈕（〔全部看過〕）與它的停用原因、結果字（排在〔全部攤開〕後面）。
+function pageTools() {
+  const rs = rowState('B08');
+  const seenAll = button(ctxFor({ children: {}, above: {} }), rs, null, 'B08', '全部看過', { scope: 'B08' });
+  fill(els.tools, seenAll);
+  fill(els.toolRes, whyLine(rs), rs.res);
+}
+
+// 分頁標題：等你組幾項（不含最下面兩行）；搜尋時不變，所以拿沒有搜尋字的那份算。
+function tabTitle(s) {
+  const n = tabCount(classify(s));
+  document.title = n ? `${n} 件等你 · now` : 'now';
+}
+
+export function renderTable(v, tz) {
+  view = v;
+  timeZone = tz;
+  const s = v.snapshot;
+  tabTitle(s);
   els = {
     count: h('span', { class: 'n' }),
+    sums: h('div', { id: 'sums' }),
+    tools: h('span', { class: 'tools' }),
+    toolRes: h('span', { class: 'tools' }),
     byState: h('button', { type: 'button', 'data-button': 'B07', on: { click: () => setBy('state') } }, '依狀態'),
     byStream: h('button', { type: 'button', 'data-button': 'B07', on: { click: () => setBy('stream') } }, '依主線'),
     openAll: h('button', { class: 'btn ghost sm', type: 'button', 'data-button': 'B09', on: { click: toggleAll } }),
     groups: h('div', { id: 'groups' }),
   };
+  fill(els.sums, sumRows(s));
+  pageTools();
   const search = h('input', { class: 'search', type: 'search', 'aria-label': '搜尋工作', placeholder: '搜尋工作', on: { input: (e) => { ui.query = e.target.value; draw(); } } });
-  fill($('board'), sums,
+  fill($('board'), els.sums,
     h('div', { class: 'bh' },
       h('h2', {}, '本週總表'), els.count, search,
       h('span', { class: 'seg', role: 'group', 'aria-label': '分組' }, els.byState, els.byStream),
-      seenAll, els.openAll,
-      pageRs.whys.size ? h('span', { class: 'res why' }, [...pageRs.whys].join('；')) : null, pageRs.res),
+      els.tools, els.openAll, els.toolRes),
     els.groups);
+  draw();
+}
+
+// 按鈕有了結果、整包換過之後重畫：摘要行、標題列的頁面層按鈕、各組；搜尋框與搜尋字不動。
+export function refreshTable(v = view) {
+  if (!els || !v?.snapshot) return;
+  view = v;
+  tabTitle(v.snapshot);
+  fill(els.sums, sumRows(v.snapshot));
+  pageTools();
   draw();
 }
 
