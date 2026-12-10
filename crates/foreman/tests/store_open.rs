@@ -11,7 +11,7 @@ use foreman::store::read::Reader;
 use foreman::store::schema::{self, MIGRATIONS, latest};
 use foreman::store::writer::Writer;
 use foreman::store::{By, Changed, NewJob, Opening, Read, StoreError, Words};
-use foreman_core::decide::Status;
+use foreman_core::decide::{Note, Status};
 use foreman_core::snapshot::{Frozen, freeze};
 use foreman_core::table::FileError;
 use rusqlite::{Connection, OpenFlags};
@@ -468,34 +468,59 @@ fn a_file_being_created_is_never_taken_for_another_programs() {
     assert_eq!(wrong, 0, "剛建好的檔被說成不是 foreman 的");
 }
 
-/// 帶 `--now` 開（`Opening::StartNow`）：開工作那次寫入的歷史記成開的人，三種各試一次。
-/// 拿掉 `insert_job` 傳 `new.by`、改回寫死某一種，至少兩種會紅。
+/// 每件新開的工作，歷史第一筆都是「開了」，記成開的人（三種來源各試一遍）；
+/// 沒開始、開了就開始、開了就開始但要等另一件還沒做完的，三種開法都一樣，而且「開了」只有一筆、都是第 1 版。
+/// 拿掉 `write_job` 補「開了」的那一行、或改回寫死某一種來源，這裡就紅。
 #[test]
-fn the_history_of_opening_records_who_opened_it() {
+fn the_history_of_opening_starts_with_opened_by_whoever_opened_it() {
     let dir = temp_dir("open-by");
     let db = dir.join("foreman.db");
     let writer = open_writer(&dir);
     let handle = writer.handle();
+    // 一件還沒做完的工作，給「要等它」那種開法用。
+    let blocker = handle.open_job(new_job("還沒做完的")).unwrap();
     let mut opened = Vec::new();
     for by in By::ALL {
-        let id = handle
-            .open_job(NewJob {
-                opening: Opening::StartNow,
-                by,
-                ..new_job(by.as_str())
-            })
-            .unwrap();
-        opened.push((by, id));
+        for (how, opening, after) in [
+            ("先不開始", Opening::Undecided, vec![]),
+            ("開了就開始", Opening::StartNow, vec![]),
+            ("開了就開始但要等", Opening::StartNow, vec![blocker]),
+        ] {
+            let id = handle
+                .open_job(NewJob {
+                    opening,
+                    after,
+                    by,
+                    ..new_job(how)
+                })
+                .unwrap();
+            opened.push((by, how, id));
+        }
     }
     drop(handle);
     drop(writer);
 
     let reader = Reader::open(&db).unwrap();
-    for (by, id) in opened {
+    for (by, how, id) in opened {
         let history = reader.history(id).unwrap();
-        assert!(!history.is_empty(), "{by:?} 開的工作一筆歷史都沒有");
+        let first = history.first().expect("一筆歷史都沒有");
+        assert_eq!(
+            (first.version, first.actor.as_str(), &first.note),
+            (1, by.as_str(), &Note::Opened),
+            "{by:?}「{how}」開的工作，第一筆要是開了"
+        );
+        assert_eq!(
+            history.iter().filter(|h| h.note == Note::Opened).count(),
+            1,
+            "{by:?}「{how}」：開了只能有一筆"
+        );
         for h in &history {
-            assert_eq!(h.actor, by.as_str(), "{by:?} 開的工作第 {} 筆", h.seq);
+            assert_eq!(
+                h.actor,
+                by.as_str(),
+                "{by:?}「{how}」開的工作第 {} 筆",
+                h.seq
+            );
         }
     }
 }

@@ -202,6 +202,8 @@ pub enum Effect {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Note {
+    /// 開了這件工作。資料檔那層記的，`decide` 不發；開工作那次寫入的第一筆。
+    Opened,
     Started,
     Skipped {
         step: usize,

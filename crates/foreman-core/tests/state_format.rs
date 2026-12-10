@@ -3,12 +3,12 @@
 //! 這裡寫死的字串一變，等於改了資料檔結構——已經存在資料檔裡的舊資料會讀不回來。
 //!
 //! 邊界：八種狀態、六種等你的原因各一件（一張表跑一個迴圈），外加一件各欄位都有值的工作；
-//! `Note` 19 種、`Skip` 2 種、`Effect` 3 種各一件（另一張表）。
+//! `Note` 20 種、`Skip` 2 種、`Effect` 3 種各一件（另一張表）。
 //! 轉成 JSON 要等於寫死的字串、轉回來要等於原本那件；多一個欄位、少一個欄位、不認得的種類都要拒絕。
 //! 例外：工作的 `lost`（每一格連續幾次工人不見）是後來加的，舊資料沒有，所以少了照樣讀得進來、空的時候不寫出來
 //! （`lost_may_be_missing_and_is_left_out_when_empty` 釘住）。
 //! 保護不到：不帶欄位的那幾種（狀態的 `pending`、`done`、`cancelled`、原因的 `gate`，
-//! 歷史的 `started`、`finished`、`cancelled`、`start_pressed`，跳過原因的 `no_children`）多了欄位照樣讀得進來——
+//! 歷史的 `opened`、`started`、`finished`、`cancelled`、`start_pressed`，跳過原因的 `no_children`）多了欄位照樣讀得進來——
 //! `serde` 的 `deny_unknown_fields` 對內部帶種類、又沒有欄位的那幾種不生效。
 //! 另外 `stream_changed` 少了 `from` 或 `to` 照樣讀得進來、讀成沒有主線（`serde` 對 `Option` 欄位缺了就給 `None`）。
 //! `today_these_slip_through` 把這些缺口釘住：哪天 serde 修掉了會紅，到時把它們搬進拒絕的那張表。
@@ -246,6 +246,7 @@ fn today_these_slip_through() {
         );
     }
     for text in [
+        r#"{"kind":"opened","extra":1}"#,
         r#"{"kind":"started","extra":1}"#,
         r#"{"kind":"finished","extra":1}"#,
         r#"{"kind":"cancelled","extra":1}"#,
@@ -350,6 +351,7 @@ fn note_cases() -> Vec<(Note, &'static str)> {
             r#"{"kind":"moved","to":"later"}"#,
         ),
         (Note::StartPressed, r#"{"kind":"start_pressed"}"#),
+        (Note::Opened, r#"{"kind":"opened"}"#),
         (
             Note::WorkerLost {
                 step: 0,
@@ -455,6 +457,7 @@ fn note_index(note: &Note) -> usize {
         Note::Dropped { .. } => 16,
         Note::Retitled { .. } => 17,
         Note::StreamChanged { .. } => 18,
+        Note::Opened => 19,
     }
 }
 
@@ -505,7 +508,7 @@ fn every_note_and_effect_has_a_pinned_form() {
         .collect();
     let effect_kinds: std::collections::BTreeSet<usize> =
         effects.iter().map(|(e, _)| effect_index(e)).collect();
-    assert_eq!(kinds.len(), 19, "表裡缺了某種歷史");
+    assert_eq!(kinds.len(), 20, "表裡缺了某種歷史");
     assert_eq!(skips.len(), 2, "表裡缺了某種跳過原因");
     assert_eq!(effect_kinds.len(), 3, "表裡缺了某種要做的事");
     println!(

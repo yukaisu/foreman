@@ -491,6 +491,7 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
             matches!(
                 n,
                 Note::Moved { .. }
+                    | Note::Opened
                     | Note::StartPressed
                     | Note::Dropped { .. }
                     | Note::Retitled { .. }

@@ -103,6 +103,7 @@ fn a_straight_job_runs_to_done_with_every_step_in_history() {
 
     let history = Reader::open(&db).unwrap().history(job).unwrap();
     let want: Vec<(i64, &str, Note)> = vec![
+        (1, "program", Note::Opened),
         (1, "program", Note::Started),
         (
             1,
