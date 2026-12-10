@@ -166,6 +166,9 @@ function draw({ keepScroll = true } = {}) {
   const back = focus ? el.querySelector(focus) : null;
   // 捲動位置上面已經還回去，還焦點不再捲。
   if (back && !back.disabled) back.focus({ preventScroll: true });
+  // 按的那顆送完不見了（例：回報全文按〔看完了〕、考題送出後按鈕收掉）：焦點落在頁面最外層，移到面板標題，
+  // 鍵盤使用者不會掉到頁首。清單另有更貼切的去處（最上面那行結果字），它會在這之後再移一次。
+  else if (focus && !back && document.activeElement === document.body) document.getElementById('panel-title')?.focus({ preventScroll: true });
   lost = back?.disabled ? focus : null;
 }
 

@@ -867,6 +867,14 @@ async function checkListPresses(browser, url) {
       await page.click('#panel [data-tab="seen"]');
       if (!(await page.$('#panel [data-row="reports:31"]'))) bad.push('回報 31 看完後「看過的」那頁沒有它');
     });
+    await step('回報 32（系統通知）開全文按〔看完了〕', async () => {
+      await page.click('#panel [data-tab="new"]');
+      await page.click('#panel [data-row="reports:32"] [data-item="32-full"]');
+      await page.click('#panel .pf [data-item="32-seen"]');
+      await page.waitForSelector('#panel .pf .res.ok', { timeout: 3000 });
+      const f = await page.evaluate(() => document.activeElement?.id ?? document.activeElement?.tagName);
+      if (f !== 'panel-title') bad.push(`回報 32 全文按〔看完了〕後焦點在 ${f}，該在面板標題（那顆不見了）`);
+    });
     await step('考題 31 打字送出', async () => {
       await page.click('#side [data-entry="quiz"]');
       await page.fill('#panel [data-row="quiz:31"] textarea', '查詢時刪會拖慢查詢，凌晨沒人用');

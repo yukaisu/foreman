@@ -156,6 +156,8 @@ export function openList(key, { fresh = false, fromMenu = false } = {}) {
   if (fresh) {
     listRes.delete(key);
     viaMenu.set(key, fromMenu);
+    // 每日整理從左欄打開就重抓（頁面開著時後端可能又補了幾則，上次拿不到的也再試一次）；從一件點回來的不重抓。
+    if (key === 'digest') for (const k of [...cache.keys()]) if (k.startsWith('digest:')) cache.delete(k);
   }
   const spec = listSpec(key);
   if (!spec) return;

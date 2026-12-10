@@ -177,6 +177,7 @@ test('左欄黃點：回報、考題要還沒看（答）而且比上次全部�
   for (const k of ['reports', 'quiz', 'digest']) assert.equal(listDot(s, k), false, k);
   assert.equal(listDot({ ...s, reports: [{ id: 1, seen: false, at: 150 }] }, 'reports'), true);
   assert.equal(listDot({ ...s, quizzes: [{ id: 1, state: 'retry', at: 150 }] }, 'quiz'), true);
+  assert.equal(listDot({ ...s, quizzes: [{ id: 1, state: 'open', at: 50 }] }, 'quiz'), false, '還沒答但比上次全部看過舊：不亮');
   assert.equal(listDot({ ...s, digest: { seen: false } }, 'digest'), true);
   assert.equal(listDot({ ...s, last_seen_all_at: null, reports: [{ id: 1, seen: false, at: 1 }] }, 'reports'), true, '沒按過全部看過：當最早');
 });
