@@ -7,7 +7,7 @@
 //! - 函式名開頭的 `row_N` 是列號，程式註解裡「第 N 列會紅」指的就是它。
 //!
 //! 保護不到：真的經過系統起與砍（單位名跟系統列出來的一字不差、系統還在收的算活著，在 tests/worker_name.rs、
-//! tests/worker_service.rs；真的砍工人不會同時跑兩個 AI，是之後專門的一支）；真的工人與假 AI 怎麼寫檔（tests/worker_run.rs）。
+//! tests/worker_service.rs；真的砍工人不會同時跑兩個 AI，在 tests/worker_kill.rs）；真的工人與假 AI 怎麼寫檔（tests/worker_run.rs）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod engine_common;

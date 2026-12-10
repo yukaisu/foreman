@@ -433,6 +433,30 @@ systemctl --user kill --signal=SIGKILL "$(systemctl --user list-units 'foreman-*
 
 第一行應該是 `工作 1「會被砍」：本週，走完了（第 3 版）`，歷史裡有 `第 1 格 x 的工人不見了（連續第 1 次，最多重派 3 次）`，下一筆是 `第 1 格 x 開始做（第 1 次進這一格，執行編號 2）`。每次執行的資料夾在 `$D/demo.db-runs/`（`j1-r1`、`j1-r2`）。
 
+上面是手動砍一次。真的砍很多次的測試是 `crates/foreman/tests/worker_kill.rs`（要有使用者層 systemd，約 15 秒）：開 30 件三格 AI 的工作，隨機砍工人 30 次、凍住 10 次，查每件工作做完或照規則停下、同一件工作從頭到尾沒有同時兩個 AI；另外兩個固定劇本守「舊工人還在系統裡收尾時不起新的」與「系統正在收的工人算活著」。在 repo 根目錄跑：
+
+```
+cargo test --locked -p foreman --test worker_kill -- --nocapture
+```
+
+應該看到第一行 `真的亂砍工人（亂數種子 <數字>；…）`、一張結果表，最後 `test result: ok. 3 passed`。不過時，用那個種子重放同一組挑誰、怎麼砍、隔多久（真的撞在哪一刻每次還是不同）：
+
+```
+SEED=1796872925   # 換成你那次第一行印的種子
+FOREMAN_WORKER_KILL_SEED="$SEED" cargo test --locked -p foreman --test worker_kill -- --nocapture random
+```
+
+第一行應該印同一個種子。
+
+按 Ctrl-C 中斷過的話，被凍住的工人會留在系統裡。每支測試開場印一行 `…：這支測試的工人名字開頭 foreman-<8 字>-`，照那個開頭收掉（別收全部 `foreman-` 開頭的，會連你正在跑的 `foreman run` 的工人一起收掉）：
+
+```
+PREFIX=foreman-350ba5e4-   # 換成你那次開場印的開頭
+systemctl --user kill --signal=SIGKILL "${PREFIX}*"
+```
+
+不印東西；再照〈系統裡的工人〉那段列一次，那個開頭的應該都不在了。
+
 ## 巡查
 
 工作每往下走一步，資料檔就記一筆「接下來要做的事」（`effects` 表）：叫 AI 做某一格、叫程式做某一格、開子工作、叫停。巡查（`crates/foreman/src/engine/`）每巡一輪把還沒做完的一筆筆領出來：
