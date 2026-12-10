@@ -201,7 +201,8 @@ impl Services for Systemd {
 ///
 /// 每行只看第 1 欄（名字）與第 3 欄（ACTIVE），不靠總欄數：正在收的那行中間會多一欄。
 /// 第 3 欄是 `inactive`、`failed` 不算；其他（`active`、`activating`、`deactivating`、`reloading`，
-/// 以及不認得的新狀態）都算活著（`deactivating` 改成不算的話 tests/worker_name.rs 解析那列會紅）。
+/// 以及不認得的新狀態）都算活著（`deactivating` 改成不算的話 tests/worker_name.rs 解析那列
+/// 與 tests/worker_kill.rs 劇本二會紅）。
 /// 有一行不到 3 欄代表輸出格式變了，整個回錯誤；空的回空名單。
 pub fn parse_alive(listing: &str) -> Result<Vec<String>, String> {
     let mut names = Vec::new();

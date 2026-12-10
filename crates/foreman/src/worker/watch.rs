@@ -259,7 +259,7 @@ impl<V: Services> Watcher<V> {
             return self.lend(now, job, run, &mine, true);
         }
         // 第 4 步，不變量：同一件工作同時最多一個工人。這個檢查跟下面的「起」放同一個函式，
-        // 拿掉它 tests/watch_tick.rs 第 2、6 列會紅。
+        // 拿掉它 tests/watch_tick.rs 第 2、6 列與 tests/worker_kill.rs 劇本一會紅。
         if !alive.is_empty() {
             return self.wait_for_old(now, job, run, &alive);
         }
