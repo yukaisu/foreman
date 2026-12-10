@@ -424,7 +424,7 @@ cargo test --locked -p foreman --test run_restart -- --nocapture
 
 應該看到兩段「重開後 foreman run 印的：」，一段裡有 `第 1 輪：接回工人 1 個`，另一段裡有 `第 1 輪：對不上收掉 1 個` 與上面那句錯，最後 `test result: ok. 2 passed`。
 
-控制程式與工人混著隨機砍很多次的測試是 `crates/foreman/tests/run_and_worker_kill.rs`（要有使用者層 systemd，本機約 40 秒）：開 100 件工作（一格 AI 與三格 AI 各半，分散在前 20 秒陸續開始），真的 `foreman run` 被強制砍 20 次、工人被整組強制砍 20 次，兩種隨機穿插；查每件工作做完或照規則停下、工人沒被砍過的那一格不重做、同一件工作從頭到尾沒有同時兩個 AI 或兩個工人、至少 10 支重開的 `foreman run` 接回了工人。在 repo 根目錄跑：
+控制程式與工人混著隨機砍很多次的測試是 `crates/foreman/tests/run_and_worker_kill.rs`（要有使用者層 systemd，本機約 40 秒）：開 100 件工作（一格 AI 與三格 AI 各半，分散在前 30 秒陸續開始），真的 `foreman run` 被強制砍 20 次、工人被整組強制砍 20 次，兩種隨機穿插，其中至少 3 次是趁控制程式停著時砍工人；查每件工作做完或照規則停下、工人沒被砍過的那一格不重做、同一件工作從頭到尾沒有同時兩個 AI 或兩個工人、至少 10 支重開的 `foreman run` 接回了工人。在 repo 根目錄跑：
 
 ```
 cargo test --locked -p foreman --test run_and_worker_kill -- --nocapture
