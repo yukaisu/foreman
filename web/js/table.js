@@ -18,6 +18,14 @@ let els;
 
 const searching = () => ui.query.trim() !== '';
 
+// 搜尋字給挑選欄用：它跟總表一起濾。
+const searchHooks = [];
+export const currentQuery = () => ui.query;
+export function onSearch(fn) {
+  searchHooks.push(fn);
+}
+const searched = () => searchHooks.forEach((fn) => fn());
+
 // 預設攤開：搜尋時全部攤開；回顧中做完組攤開。搜尋時做完組一律攤開（收起過也一樣，不然搜得到卻看不到）。
 function isOpen(key) {
   if (key === 'finished' && searching()) return true;
@@ -161,7 +169,7 @@ export function renderTable(v, tz) {
     groups: h('div', { id: 'groups' }),
     sums,
   };
-  const search = h('input', { class: 'search', type: 'search', 'aria-label': '搜尋工作', placeholder: '搜尋工作', on: { input: (e) => { ui.query = e.target.value; draw(); } } });
+  const search = h('input', { class: 'search', type: 'search', 'aria-label': '搜尋工作', placeholder: '搜尋工作', on: { input: (e) => { ui.query = e.target.value; draw(); searched(); } } });
   fill($('board'), sums,
     h('div', { class: 'bh' },
       h('h2', {}, '本週總表'), els.count, search,
@@ -188,6 +196,7 @@ export function reveal(id) {
       ui.query = '';
       const box = document.querySelector('#board input.search');
       if (box) box.value = '';
+      searched();
     }
     if (ui.by !== 'state') setBy('state');
     const keys = revealKeys(classify(view.snapshot), Number(id));

@@ -15,7 +15,7 @@ const handItems = (job) => objects(job.you?.detail?.items);
 const firstQuestion = (job) => objects(job.you?.detail?.questions)[0] ?? null;
 
 // 每列的「結果字」與「停用原因」兩格；按鈕按了寫進結果字。
-function rowState() {
+export function rowState() {
   return { res: h('span', { class: 'res', 'aria-live': 'polite' }), whys: new Set() };
 }
 
@@ -42,7 +42,7 @@ export function button(ctx, rs, job, code, label, opts = {}) {
 }
 
 // 停用原因：同一列好幾顆停用時只寫一次。
-function whyLine(rs) {
+export function whyLine(rs) {
   return rs.whys.size ? h('span', { class: 'res why' }, [...rs.whys].join('；')) : null;
 }
 
