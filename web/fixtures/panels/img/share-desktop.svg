@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="260" viewBox="0 0 400 260">
+  <!-- 假資料：書單分享頁示意圖第 2 版（桌機兩欄） -->
+  <rect width="400" height="260" fill="#f4f1ea"/>
+  <rect x="0" y="0" width="400" height="36" fill="#2f343e"/>
+  <rect x="312" y="9" width="72" height="18" rx="4" fill="#74ade8"/>
+  <rect x="20" y="52" width="170" height="90" rx="6" fill="#ffffff" stroke="#d8d2c4"/>
+  <rect x="210" y="52" width="170" height="90" rx="6" fill="#ffffff" stroke="#d8d2c4"/>
+  <rect x="20" y="156" width="170" height="90" rx="6" fill="#ffffff" stroke="#d8d2c4"/>
+  <rect x="210" y="156" width="170" height="90" rx="6" fill="#ffffff" stroke="#d8d2c4"/>
+  <g fill="#b9b2a2">
+    <rect x="32" y="64" width="40" height="66" rx="3"/><rect x="222" y="64" width="40" height="66" rx="3"/>
+    <rect x="32" y="168" width="40" height="66" rx="3"/><rect x="222" y="168" width="40" height="66" rx="3"/>
+  </g>
+  <g fill="#8a8373">
+    <rect x="84" y="70" width="90" height="8" rx="2"/><rect x="274" y="70" width="90" height="8" rx="2"/>
+    <rect x="84" y="174" width="90" height="8" rx="2"/><rect x="274" y="174" width="90" height="8" rx="2"/>
+  </g>
+</svg>

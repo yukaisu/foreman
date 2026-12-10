@@ -245,6 +245,8 @@ fn every_scenario_file_is_there_and_readable() {
     let on_disk: BTreeSet<String> = std::fs::read_dir(web_common::repo().join("web/fixtures"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        // 子資料夾 panels/ 是面板的假資料，不是情境。
+        .filter(|n| n.ends_with(".json"))
         .collect();
     let expected: BTreeSet<String> = SCENARIOS.iter().map(|s| format!("{s}.json")).collect();
     assert_eq!(
