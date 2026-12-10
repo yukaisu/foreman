@@ -125,7 +125,7 @@ impl Config {
             // （2026-12-10 實測），程式就不會跑到工人外面、收工人時收不到。擋不住：AI 自己把設定加回去。
             // 代價：AI 自己要用這個系統或靠同一條連線的工具也會失敗。
             // 什麼時候可以拿掉：AI 被關在連不到那個系統的地方之後。
-            // 清空的話 tests/watch_tick.rs 派工單那列與 tests/worker_systemd.rs 另開那支會紅。
+            // 清空的話 tests/watch_tick.rs 第 41 列與 tests/worker_systemd.rs 另開那支會紅。
             ai_env_remove: vec![
                 "XDG_RUNTIME_DIR".to_string(),
                 "DBUS_SESSION_BUS_ADDRESS".to_string(),
@@ -340,15 +340,21 @@ impl<V: Services> Watcher<V> {
             }
             return self.lend(now, job, run, &mine, true);
         }
+        // 第 3.5 步：記過借出、同名工人卻不在（控制程式在記借出與標完成之間被砍，重開前工人也死了，
+        // 或交完結果才結束）：不起，同一輪的巡查收結果或判「工人不見了」、換執行編號重派。
+        // 用同一個編號重起會讓 AI 在同一次執行底下跑兩次、也不算進連續不見。拿掉 tests/watch_tick.rs 第 40 列會紅。
+        if seen.lent {
+            return Dispatch::Done;
+        }
         // 第 4 步，不變量：同一件工作同時最多一個工人。這個檢查跟下面的「起」放同一個函式，
         // 拿掉它 tests/watch_tick.rs 第 2、6 列與 tests/worker_kill.rs 劇本一會紅。
         if !alive.is_empty() {
             return self.wait_for_old(now, job, run, &alive);
         }
         self.blocked_since.remove(&(job, run));
-        // 第 5 步：上一輪起過而且做完了，結果由 tick 收。資料夾要是這次執行的（派工單記的開始時間對得上）；
-        // 不是的（重建資料檔前留下的同名資料夾）搬到旁邊再重新派，舊結果不算數。拿掉這個比對第 25 列會紅。
-        // 只看派工單、不看借出過沒：已借出、工人交完結果就不在了的照結果走，不重起、不搬（第 36 列守）。
+        // 第 5 步：上一輪起了、還沒記借出就被砍，工人已經做完：補記，結果由 tick 收。資料夾要是這次執行的
+        // （派工單記的開始時間對得上）；不是的（重建資料檔前留下的同名資料夾）搬到旁邊再重新派，舊結果不算數。
+        // 拿掉這個比對第 25 列會紅。記過借出的走不到這裡（第 3.5 步），交完結果才死的由第 36 列守。
         let dir = run_dir(&self.config.run_root, job, run);
         let (ours, opened) = (seen.order_matches, seen.opened);
         if dir.exists() {
@@ -428,7 +434,7 @@ impl<V: Services> Watcher<V> {
         // 這一格這一次進格，緊接著的上一次執行是不是做到一半被收掉的（工人不見了，或移出本週時被停下）。
         // 重派與停下後再開始都是同一個 `entry`、只換執行編號；執行編號每件工作只會變大。
         // 只看最後一筆：中間隔了一次 AI 自己交結果的就不算（改成看任何一筆，tests/watch_tick.rs
-        //「不見 → 沒做完 → 再試」那列會紅）。「同一格、同一次進格」現在不會改變結果：照 `decide.rs`，
+        // 第 48 列會紅）。「同一格、同一次進格」現在不會改變結果：照 `decide.rs`，
         // 不見了、被停下之後只會同一格同一次進格重做，換格一定隔著一次交結果；留著是防之後多了別的走法時，
         // 下一格的 AI 收到不屬於它的「被中斷了」。
         // `lost`、`halted` 兩個字的正本在 `store/apply.rs`，tests/watch_tick.rs 真的走過資料檔對回去。
@@ -437,7 +443,7 @@ impl<V: Services> Watcher<V> {
             .filter(|r| r.run < run && r.step == step && r.entry == entry)
             .max_by_key(|r| r.run)
             .is_some_and(|r| {
-                // 被停下的要真的借出過工人才算：還沒起工人就被移出本週，AI 根本沒跑過（第 48 列守）。
+                // 被停下的要真的借出過工人才算：還沒起工人就被移出本週，AI 根本沒跑過（tests/watch_tick.rs 第 49 列守）。
                 // `lost` 一定借出過（記了借出才會判不見）。
                 match r.result.as_deref() {
                     Some("lost") => true,
@@ -461,13 +467,13 @@ impl<V: Services> Watcher<V> {
     /// 補建資料夾就好；其餘（沒有記號、對不上、讀不懂）舊資料夾（不是空的才搬）與舊的對話編號紀錄檔改名搬開，
     /// 再寫記號、建資料夾。先寫記號再建資料夾：死在中間，下一輪記號對得上、補建就好。
     /// 不看「是不是這件工作第一次執行」：程式格也發執行編號，第一格不是 AI 格就認不出來。
-    /// 拿掉搬開 tests/watch_tick.rs 記號對不上那列會紅。
+    /// 拿掉搬開 tests/watch_tick.rs 第 45 列會紅。
     fn prepare_work(&self, now: Millis, job: JobId, created_at: Millis) -> Result<PathBuf, String> {
         let root = &self.config.work_root;
         let work = root.join(format!("j{job}"));
         let owner_name = format!("j{job}.owner");
         // 讀不到（磁碟的錯、權限）不算對不上：搬開的話這件工作的對話就接不回了，回錯、下一輪再試
-        // （第 49 列守）。只有不在、讀不懂、對不上才搬。
+        // （tests/watch_tick.rs 第 50 列守）。只有不在、讀不懂、對不上才搬。
         let ours = match read_json::<Owner>(root, &owner_name, OWNER_FORMAT) {
             Ok(Some(o)) => o.created_at == created_at,
             Ok(None) | Err(ReadError::Bad { .. }) => false,

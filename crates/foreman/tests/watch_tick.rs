@@ -1407,6 +1407,33 @@ fn row_39_result_unreadable_in_the_restart_round_is_checked_next_round() {
     assert_eq!(r.stops_of(job, 1), 1);
 }
 
+#[test]
+fn row_40_lent_worker_gone_before_restart_is_lost_not_restarted() {
+    let (mut r, job, _) = lent_job("r40");
+    r.unmark_run(job, 1);
+    r.die(job, 1);
+    r.restart();
+    r.tick();
+    assert_eq!(r.starts().len(), 1, "記過借出的執行用同一個編號又起了一次");
+    assert_eq!(r.w().started, 0);
+    assert_eq!(r.w().lost, 1, "同一輪沒判工人不見了");
+    assert_eq!(r.count(job, "worker_lost"), 1);
+    assert_eq!(r.status(job), Status::Running { step: 0, run: 2 });
+    r.tick();
+    assert_eq!(r.starts(), vec![r.unit(job, 1), r.unit(job, 2)]);
+    // 同一個時序連續發生，跟平常工人死掉一樣算進連續不見，第 4 次停下等你。
+    for run in 2..=4 {
+        r.unmark_run(job, run);
+        r.die(job, run);
+        r.restart();
+        r.tick(); // 判不見、送出去
+        r.tick(); // 領新的那筆、起新工人（第 4 次已停下，不起）
+    }
+    assert_eq!(r.count(job, "worker_lost"), 4);
+    assert_eq!(r.starts().len(), 4, "每次執行只起過一次工人");
+    assert!(r.why(job).contains("連續不見 4 次"), "{}", r.why(job));
+}
+
 /// `root` 底下名字以 `prefix` 開頭的有幾個。
 fn named(root: &Path, prefix: &str) -> Vec<PathBuf> {
     std::fs::read_dir(root)
@@ -1417,8 +1444,8 @@ fn named(root: &Path, prefix: &str) -> Vec<PathBuf> {
 }
 
 #[test]
-fn row_40_order_carries_ai_folder_kind_and_env_to_remove() {
-    let mut r = rig("r40");
+fn row_41_order_carries_ai_folder_kind_and_env_to_remove() {
+    let mut r = rig("r41");
     let job = r.open(AI1);
     r.tick();
     let order = r.order(job, 1);
@@ -1440,8 +1467,8 @@ fn row_40_order_carries_ai_folder_kind_and_env_to_remove() {
 }
 
 #[test]
-fn row_41_redispatch_after_lost_is_interrupted_in_the_same_folder() {
-    let mut r = rig("r41");
+fn row_42_redispatch_after_lost_is_interrupted_in_the_same_folder() {
+    let mut r = rig("r42");
     let job = r.open(AI1);
     r.tick();
     r.die(job, 1);
@@ -1453,8 +1480,8 @@ fn row_41_redispatch_after_lost_is_interrupted_in_the_same_folder() {
 }
 
 #[test]
-fn row_42_restart_after_pause_is_interrupted() {
-    let mut r = rig("r42");
+fn row_43_restart_after_pause_is_interrupted() {
+    let mut r = rig("r43");
     let job = r.open(AI1);
     r.tick();
     move_to(
@@ -1474,11 +1501,11 @@ fn row_42_restart_after_pause_is_interrupted() {
 }
 
 #[test]
-fn row_43_next_step_or_new_entry_is_not_interrupted() {
+fn row_44_next_step_or_new_entry_is_not_interrupted() {
     // 第一格過了、第二格：同一個資料夾，沒被中斷。
     // 這一列守不到 `seen` 裡「同一格、同一次進格」那個條件：照現在的 decide，被中斷之後只會同一格同一次進格重做，
     // 換格或重進一定隔著一次交結果，拿掉那個條件結果也一樣（原因見 watch.rs 的 `seen`）。這一列守的是結果本身。
-    let mut r = rig("r43");
+    let mut r = rig("r44");
     let job = r.open(AI2);
     r.tick();
     r.finish(job, 1, passed());
@@ -1491,7 +1518,7 @@ fn row_43_next_step_or_new_entry_is_not_interrupted() {
     assert_eq!(order.ai.cwd, Some(r.work(job)));
 
     // 被關卡退回、重進第一格（第幾次進格加一）：沒被中斷。
-    let mut r = rig("r43b");
+    let mut r = rig("r44b");
     let job = r.open(AI_GATE);
     r.tick();
     r.finish(job, 1, passed());
@@ -1552,8 +1579,8 @@ fn assert_moved_aside(r: &Rig, job: JobId) {
 }
 
 #[test]
-fn row_44_owner_mismatch_moves_old_folder_and_talks_aside() {
-    let mut r = rig("r44");
+fn row_45_owner_mismatch_moves_old_folder_and_talks_aside() {
+    let mut r = rig("r45");
     leftovers(&r, 1);
     let job = r.open(AI1);
     assert_eq!(job, 1);
@@ -1563,7 +1590,7 @@ fn row_44_owner_mismatch_moves_old_folder_and_talks_aside() {
 
     // 第一格是程式格、第二格才是 AI 格：AI 格已經不是這件工作第一次執行，照樣搬開。
     // 改成「這件工作第一次執行才搬」這段會紅。
-    let mut r = rig("r44b");
+    let mut r = rig("r45b");
     leftovers(&r, 1);
     let job = r.open(CRASH5);
     for _ in 0..5 {
@@ -1575,8 +1602,8 @@ fn row_44_owner_mismatch_moves_old_folder_and_talks_aside() {
 }
 
 #[test]
-fn row_45_no_owner_moves_a_non_empty_folder_but_reuses_an_empty_one() {
-    let mut r = rig("r45");
+fn row_46_no_owner_moves_a_non_empty_folder_but_reuses_an_empty_one() {
+    let mut r = rig("r46");
     std::fs::create_dir_all(r.work(1)).unwrap();
     std::fs::write(r.work(1).join("舊檔"), "舊").unwrap();
     let job = r.open(AI1);
@@ -1584,7 +1611,7 @@ fn row_45_no_owner_moves_a_non_empty_folder_but_reuses_an_empty_one() {
     assert_eq!(named(&work_root(&r.runs), "j1.old-").len(), 1);
     assert_eq!(std::fs::read_dir(r.work(job)).unwrap().count(), 0);
 
-    let mut r = rig("r45b");
+    let mut r = rig("r46b");
     std::fs::create_dir_all(r.work(1)).unwrap();
     let job = r.open(AI1);
     r.tick();
@@ -1595,7 +1622,7 @@ fn row_45_no_owner_moves_a_non_empty_folder_but_reuses_an_empty_one() {
     );
 
     // 記號內容讀不懂（被寫壞）：當成不是這件工作的，舊資料夾搬開。當成「是我的」這段會紅。
-    let mut r = rig("r45c");
+    let mut r = rig("r46c");
     std::fs::create_dir_all(r.work(1)).unwrap();
     std::fs::write(r.work(1).join("舊檔"), "舊").unwrap();
     std::fs::write(work_root(&r.runs).join("j1.owner"), "亂寫").unwrap();
@@ -1607,8 +1634,8 @@ fn row_45_no_owner_moves_a_non_empty_folder_but_reuses_an_empty_one() {
 }
 
 #[test]
-fn row_46_matching_owner_keeps_files_and_recreates_a_deleted_folder() {
-    let mut r = rig("r46");
+fn row_47_matching_owner_keeps_files_and_recreates_a_deleted_folder() {
+    let mut r = rig("r47");
     let job = r.open(AI1);
     r.tick();
     // 扮演第一次的 AI 與工人：寫了檔、記了對話。
@@ -1636,10 +1663,10 @@ fn row_46_matching_owner_keeps_files_and_recreates_a_deleted_folder() {
 }
 
 #[test]
-fn row_47_only_the_run_right_before_counts_as_interrupted() {
+fn row_48_only_the_run_right_before_counts_as_interrupted() {
     // 不見 → 重派後 AI 交「沒做完」→ 按再試：上一次是 AI 自己交的，不算被中斷。
     // 改成「前面任何一筆被收掉都算」這段會紅。
-    let mut r = rig("r47");
+    let mut r = rig("r48");
     let job = r.open(AI1);
     r.tick();
     r.die(job, 1);
@@ -1664,7 +1691,7 @@ fn row_47_only_the_run_right_before_counts_as_interrupted() {
     assert!(!r.order(job, run).interrupted);
 
     // 連續不見到上限停下 → 按再試：上一次是不見了，算被中斷。
-    let mut r = rig("r47b");
+    let mut r = rig("r48b");
     let job = r.open(AI1);
     r.tick();
     for run in 1..=4 {
@@ -1684,10 +1711,10 @@ fn row_47_only_the_run_right_before_counts_as_interrupted() {
 }
 
 #[test]
-fn row_48_halted_before_any_worker_started_is_not_interrupted() {
+fn row_49_halted_before_any_worker_started_is_not_interrupted() {
     // 開了就移出本週，巡查還沒起工人：執行 1 收尾成 halted，但 AI 沒跑過。
     // 拿掉「被停下的要借出過工人」這列會紅。
-    let mut r = rig("r48");
+    let mut r = rig("r49");
     let job = r.open(AI1);
     move_to(
         &r.h,
@@ -1706,10 +1733,10 @@ fn row_48_halted_before_any_worker_started_is_not_interrupted() {
 }
 
 #[test]
-fn row_49_owner_unreadable_from_disk_moves_nothing_and_retries() {
+fn row_50_owner_unreadable_from_disk_moves_nothing_and_retries() {
     // 歸屬記號的位置是一個資料夾（讀檔出錯，不是內容讀不懂）：不搬、不起，記一筆錯、下一輪再來。
     // 把讀檔出錯當成對不上這列會紅（AI 資料夾被搬開）。
-    let mut r = rig("r49");
+    let mut r = rig("r50");
     std::fs::create_dir_all(r.work(1)).unwrap();
     std::fs::write(r.work(1).join("做到一半.txt"), "一半").unwrap();
     std::fs::create_dir_all(work_root(&r.runs).join("j1.owner")).unwrap();
