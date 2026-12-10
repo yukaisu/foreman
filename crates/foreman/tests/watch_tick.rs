@@ -3,11 +3,13 @@
 //! 邊界：
 //! - 假的：系統（`Sys`，記下被叫了什麼，由測試決定哪些單位算活著、問不問得到、起不起得來）、時間（`FakeClock`，
 //!   寫入與巡查讀同一個值）、工人寫的檔（測試自己寫結果檔與回報檔扮演工人）。
-//! - 真的：資料檔（暫存資料夾裡開、起寫入的執行緒）、`decide`、巡查（`Engine`）、`Watcher` 本身。
+//! - 真的：資料檔（暫存資料夾裡開、起寫入的執行緒）、`decide`、巡查（`Engine`）、`Watcher` 本身；
+//!   AI 的資料夾、歸屬記號、對話編號紀錄檔都是真的檔，搬開也是真的改名。
 //! - 函式名開頭的 `row_N` 是列號，程式註解裡「第 N 列會紅」指的就是它。
 //!
 //! 保護不到：真的經過系統起與砍（單位名跟系統列出來的一字不差、系統還在收的算活著，在 tests/worker_name.rs、
-//! tests/worker_service.rs；真的砍工人不會同時跑兩個 AI，在 tests/worker_kill.rs）；真的工人與假 AI 怎麼寫檔（tests/worker_run.rs）。
+//! tests/worker_service.rs；真的砍工人不會同時跑兩個 AI，在 tests/worker_kill.rs）；真的工人與假 AI 怎麼寫檔（tests/worker_run.rs）；
+//! 工人真的照派工單的 `cwd`、`interrupted`、`env_remove` 做事（tests/worker_launch.rs）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod engine_common;
@@ -1474,6 +1476,8 @@ fn row_42_restart_after_pause_is_interrupted() {
 #[test]
 fn row_43_next_step_or_new_entry_is_not_interrupted() {
     // 第一格過了、第二格：同一個資料夾，沒被中斷。
+    // 這一列守不到 `seen` 裡「同一格、同一次進格」那個條件：照現在的 decide，被中斷之後只會同一格同一次進格重做，
+    // 換格或重進一定隔著一次交結果，拿掉那個條件結果也一樣（原因見 watch.rs 的 `seen`）。這一列守的是結果本身。
     let mut r = rig("r43");
     let job = r.open(AI2);
     r.tick();
@@ -1589,6 +1593,17 @@ fn row_45_no_owner_moves_a_non_empty_folder_but_reuses_an_empty_one() {
         named(&work_root(&r.runs), "j1.old-").is_empty(),
         "空的直接用"
     );
+
+    // 記號內容讀不懂（被寫壞）：當成不是這件工作的，舊資料夾搬開。當成「是我的」這段會紅。
+    let mut r = rig("r45c");
+    std::fs::create_dir_all(r.work(1)).unwrap();
+    std::fs::write(r.work(1).join("舊檔"), "舊").unwrap();
+    std::fs::write(work_root(&r.runs).join("j1.owner"), "亂寫").unwrap();
+    let job = r.open(AI1);
+    r.tick();
+    assert_eq!(r.starts().len(), 1);
+    assert_eq!(named(&work_root(&r.runs), "j1.old-").len(), 1);
+    assert!(!r.work(job).join("舊檔").exists());
 }
 
 #[test]
@@ -1666,4 +1681,42 @@ fn row_47_only_the_run_right_before_counts_as_interrupted() {
     let run = r.last_run(job);
     assert_eq!(run, 6);
     assert!(r.order(job, run).interrupted);
+}
+
+#[test]
+fn row_48_halted_before_any_worker_started_is_not_interrupted() {
+    // 開了就移出本週，巡查還沒起工人：執行 1 收尾成 halted，但 AI 沒跑過。
+    // 拿掉「被停下的要借出過工人」這列會紅。
+    let mut r = rig("r48");
+    let job = r.open(AI1);
+    move_to(
+        &r.h,
+        job,
+        foreman::store::Move::To(foreman::store::Shelf::Paused),
+        P,
+    )
+    .unwrap();
+    r.tick();
+    assert_eq!(r.starts().len(), 0, "移出本週前沒起工人");
+    bring_in_and_start(&r.h, job);
+    r.tick();
+    let run = r.last_run(job);
+    assert_eq!(r.run_row(job, 1).result.as_deref(), Some("halted"));
+    assert!(!r.order(job, run).interrupted);
+}
+
+#[test]
+fn row_49_owner_unreadable_from_disk_moves_nothing_and_retries() {
+    // 歸屬記號的位置是一個資料夾（讀檔出錯，不是內容讀不懂）：不搬、不起，記一筆錯、下一輪再來。
+    // 把讀檔出錯當成對不上這列會紅（AI 資料夾被搬開）。
+    let mut r = rig("r49");
+    std::fs::create_dir_all(r.work(1)).unwrap();
+    std::fs::write(r.work(1).join("做到一半.txt"), "一半").unwrap();
+    std::fs::create_dir_all(work_root(&r.runs).join("j1.owner")).unwrap();
+    let job = r.open(AI1);
+    r.tick();
+    assert_eq!(r.starts().len(), 0);
+    assert!(r.has_error("歸屬記號"), "{:?}", r.w().errors);
+    assert!(r.work(job).join("做到一半.txt").exists(), "沒被搬開");
+    assert!(named(&work_root(&r.runs), "j1.old-").is_empty());
 }

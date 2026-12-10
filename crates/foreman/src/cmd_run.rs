@@ -262,16 +262,17 @@ fn watcher(
     work: &Path,
     writer: &Writer,
 ) -> Result<Watcher<Systemd>, String> {
-    std::fs::create_dir_all(runs)
-        .map_err(|e| format!("建不了每次執行的資料夾 {}：{e}", runs.display()))?;
-    std::fs::create_dir_all(work)
-        .map_err(|e| format!("建不了 AI 的資料夾 {}：{e}", work.display()))?;
+    // 先驗再建：驗不過時不留下建了一半的資料夾。拿掉這個檢查 tests/cli_run.rs 非 UTF-8 那列會紅。
     if work.to_str().is_none() {
         return Err(format!(
             "AI 的資料夾路徑不是 UTF-8，派工單寫不進去：{}",
             work.display()
         ));
     }
+    std::fs::create_dir_all(runs)
+        .map_err(|e| format!("建不了每次執行的資料夾 {}：{e}", runs.display()))?;
+    std::fs::create_dir_all(work)
+        .map_err(|e| format!("建不了 AI 的資料夾 {}：{e}", work.display()))?;
     let exe = std::env::current_exe().map_err(|e| format!("找不到這支程式自己在哪：{e}"))?;
     let exe_text = exe
         .to_str()

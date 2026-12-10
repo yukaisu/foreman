@@ -436,7 +436,15 @@ impl<V: Services> Watcher<V> {
             .iter()
             .filter(|r| r.run < run && r.step == step && r.entry == entry)
             .max_by_key(|r| r.run)
-            .is_some_and(|r| matches!(r.result.as_deref(), Some("lost" | "halted")));
+            .is_some_and(|r| {
+                // 被停下的要真的借出過工人才算：還沒起工人就被移出本週，AI 根本沒跑過（第 48 列守）。
+                // `lost` 一定借出過（記了借出才會判不見）。
+                match r.result.as_deref() {
+                    Some("lost") => true,
+                    Some("halted") => r.worker.is_some(),
+                    _ => false,
+                }
+            });
         let row = rows.into_iter().find(|r| r.run == run);
         let opened = row.as_ref().map(|r| r.started_at);
         let dir = run_dir(&self.config.run_root, job, run);
@@ -458,10 +466,18 @@ impl<V: Services> Watcher<V> {
         let root = &self.config.work_root;
         let work = root.join(format!("j{job}"));
         let owner_name = format!("j{job}.owner");
-        let ours = matches!(
-            read_json::<Owner>(root, &owner_name, OWNER_FORMAT),
-            Ok(Some(o)) if o.created_at == created_at
-        );
+        // 讀不到（磁碟的錯、權限）不算對不上：搬開的話這件工作的對話就接不回了，回錯、下一輪再試
+        // （第 49 列守）。只有不在、讀不懂、對不上才搬。
+        let ours = match read_json::<Owner>(root, &owner_name, OWNER_FORMAT) {
+            Ok(Some(o)) => o.created_at == created_at,
+            Ok(None) | Err(ReadError::Bad { .. }) => false,
+            Err(ReadError::Io(e)) => {
+                return Err(format!(
+                    "歸屬記號 {} 讀不到：{e}",
+                    root.join(&owner_name).display()
+                ));
+            }
+        };
         if !ours {
             let non_empty = std::fs::read_dir(&work).is_ok_and(|mut d| d.next().is_some());
             if non_empty {
