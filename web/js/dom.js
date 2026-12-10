@@ -5,7 +5,7 @@
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const SVG_TAGS = new Set(['svg', 'use']);
 const PLAIN = new Set(['class', 'id', 'type', 'role', 'title', 'placeholder', 'name', 'value', 'for', 'tabindex']);
-const BOOL = new Set(['disabled', 'hidden']);
+const BOOL = new Set(['disabled', 'hidden', 'checked', 'selected']);
 
 function okAttr(name) {
   return PLAIN.has(name) || name.startsWith('aria-') || name.startsWith('data-');

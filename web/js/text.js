@@ -66,3 +66,129 @@ export function sysLines(view) {
   }
   return lines;
 }
+
+// ---- 總表用的句子 ----
+
+// 幾分鐘、幾小時、幾天；from 比 now 晚時當 0。不是數字回 null（呼叫端不畫那一格）。
+function span(from, now) {
+  if (!Number.isFinite(from) || !Number.isFinite(now)) return null;
+  const min = Math.max(0, Math.floor((now - from) / 60000));
+  if (min < 60) return `${min} 分鐘`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr} 小時`;
+  return `${Math.floor(hr / 24)} 天`;
+}
+
+// 「等了 3 小時」
+export function waited(since, now) {
+  const s = span(since, now);
+  return s === null ? null : `等了 ${s}`;
+}
+
+// 「3 分鐘沒動」
+export function idle(at, now) {
+  const s = span(at, now);
+  return s === null ? null : `${s}沒動`;
+}
+
+// 「12/11 09:00」（24 小時制，照給的時區）
+export function clock(ms, timeZone) {
+  if (!Number.isFinite(ms)) return '時間不明';
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(ms));
+  const get = (t) => parts.find((p) => p.type === t)?.value;
+  return `${get('month')}/${get('day')} ${get('hour')}:${get('minute')}`;
+}
+
+// 等你的十三類加 other 的字。格式說明 `you.kind` 表的第二份（format-sync 測試比代號）。
+export const KIND_LABEL = {
+  choose: '選一個',
+  confirm_direction: '方向確認',
+  approve_plan: '核准計畫',
+  missing_fact: '補資料',
+  mockup: '看示意圖',
+  first_take: '看初步看法',
+  child_cancelled: '子工作被取消',
+  failed: '失敗了',
+  unreadable: '讀不出來',
+  revision: '改版報告',
+  merge: '合併',
+  report: '看回報',
+  by_hand: '要你親手做',
+  other: '等你處理',
+};
+
+// `you.other` 認得的兩種；不認得的照代號寫。
+const OTHER_LABEL = {
+  gate_unknown: '關卡沒標是哪一種',
+  after_cancelled: '開始前要等的工作被取消了',
+};
+
+// 一列第一行的粗字：等你的寫它在問什麼（各類有例外），其他寫標題。
+export function headline(job) {
+  const y = job?.you;
+  const title = typeof job?.title === 'string' ? job.title : `#${job?.id}`;
+  if (!y || typeof y.kind !== 'string' || !['needs_you', 'snoozed', 'failed'].includes(job.state)) return title;
+  const d = y.detail ?? {};
+  switch (y.kind) {
+    case 'missing_fact':
+      return `要你補一項：${y.asks ?? d.fact ?? '一項資料'}`;
+    case 'child_cancelled':
+      return `${d.count ?? '有'} 件子工作被取消了，剩下的要照樣做完嗎？`;
+    case 'unreadable':
+      return '這條讀不出來';
+    case 'by_hand':
+      if (d.local_update) return `合併好了，但你電腦上的 ${d.local_update.repo} repo 沒跟著更新`;
+      break;
+    case 'other':
+      return `等你處理（${OTHER_LABEL[y.other] ?? y.other ?? '沒寫種類'}）`;
+    default:
+      if (!(y.kind in KIND_LABEL)) return `等你處理（${y.kind}）`;
+  }
+  return y.asks ?? 'AI 在等你，按〔看摘要〕';
+}
+
+// 在等什麼：「等「A」做完，等到 12/11 09:00。」；null 是「馬上接著走。」
+export function waitsText(w, timeZone) {
+  if (!w) return '馬上接著走。';
+  const parts = [];
+  const jobs = Array.isArray(w.jobs) ? w.jobs : [];
+  if (jobs.length) parts.push(`等${jobs.map((j) => `「${j.title}」`).join('、')}做完`);
+  if (Number.isFinite(w.until)) parts.push(`等到 ${clock(w.until, timeZone)}`);
+  return parts.length ? `${parts.join('，')}。` : '馬上接著走。';
+}
+
+// 「子線做完 1／共 3」
+export function childLine(children) {
+  if (!children || !Number.isFinite(children.total)) return null;
+  return `子線做完 ${children.done ?? 0}／共 ${children.total}`;
+}
+
+// 進度格兩種：格式說明「`progress`」那節的第二份（format-sync 測試比）。
+export const TRACKS = {
+  work: ['計畫', '核准', '實作', '審查', '合併'],
+  topic: ['查資料', '初步看法', '定結論'],
+};
+
+// PR 五種狀態：字與顏色（等檢查黃、可以合綠、已合併藍、草稿與已關灰）。格式說明欄位表 `pr` 那列的第二份。
+export const PR_STATES = {
+  checking: { text: '等檢查', cls: 'y' },
+  mergeable: { text: '可以合', cls: 'g' },
+  merged: { text: '已合併', cls: 'm' },
+  draft: { text: '草稿', cls: 'x' },
+  closed: { text: '已關', cls: 'x' },
+};
+
+// 列上的 PR 號：{text, cls, title}。草稿與已關把狀態字寫出來，其他只寫號碼、狀態放顏色與滑過的說明。
+export function prText(pr) {
+  if (!pr || !Number.isFinite(pr.number)) return null;
+  const s = PR_STATES[pr.state] ?? { text: pr.state ?? '狀態不明', cls: 'x' };
+  const quiet = s.cls === 'x' || !(pr.state in PR_STATES);
+  return { text: quiet ? `#${pr.number} ${s.text}` : `#${pr.number}`, cls: s.cls, title: `PR #${pr.number}：${s.text}` };
+}
+
+// 晚點提醒放到什麼時候：「已放到 12/9 17:00」或「有新動靜再說」。
+export function snoozeText(snooze, timeZone) {
+  if (snooze?.on_news === true) return '有新動靜再說';
+  if (Number.isFinite(snooze?.until)) return `已放到 ${clock(snooze.until, timeZone)}`;
+  return '晚點提醒';
+}
