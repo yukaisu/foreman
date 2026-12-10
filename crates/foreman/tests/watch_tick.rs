@@ -13,17 +13,18 @@
 mod engine_common;
 mod store_common;
 
-use engine_common::{AI1, FakeClock, at, log_path, started, tables_dir};
+use engine_common::{AI1, CRASH5, FakeClock, at, log_path, started, tables_dir};
 use foreman::engine::outside::AppendLog;
 use foreman::engine::{self, Dispatch, Engine};
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{Actor, JobId, Ledger, LedgerAct, Millis, NewJob, ProcId, Read, RunRow};
 use foreman::worker::message::{
-    BEAT_FILE, Beat, FORMAT, Finish, Outcome, RESULT_FILE, read_order, run_dir, write_beat,
-    write_finish, write_order,
+    AiKind, BEAT_FILE, Beat, FORMAT, Finish, Order, Outcome, RESULT_FILE, read_order, run_dir,
+    write_beat, write_finish, write_order,
 };
 use foreman::worker::service::{STOP_GRACE, ServiceError, Services, Started, WorkerCommand};
+use foreman::worker::talks::talks_path;
 use foreman::worker::watch::{self, Config, Watcher};
 use foreman_core::decide::{Event, Status, Why};
 use rusqlite::Connection;
@@ -51,6 +52,23 @@ prompt = "p/a.md"
 id = "y"
 kind = "ai"
 prompt = "p/a.md"
+"#;
+
+/// 一格 AI 加一個關卡，退回到那格 AI。
+const AI_GATE: &str = r#"title = "AI 加關卡"
+name = "ai-gate"
+format = 1
+
+[[step]]
+id = "x"
+kind = "ai"
+prompt = "p/a.md"
+
+[[step]]
+id = "ok"
+kind = "gate"
+title = "核准"
+reject_to = "x"
 "#;
 
 /// 假的系統。
@@ -182,9 +200,15 @@ struct Rig {
     t: Millis,
 }
 
+/// AI 的資料夾放在執行資料夾旁邊的 `work/`。
+fn work_root(runs: &Path) -> PathBuf {
+    runs.with_file_name("work")
+}
+
 fn config(runs: &Path) -> Config {
     Config::new(
         runs.to_path_buf(),
+        work_root(runs),
         vec!["/opt/foreman".into(), "worker".into()],
         vec!["/opt/foreman".to_string(), "fake-ai".to_string()],
     )
@@ -317,6 +341,37 @@ impl Rig {
 
     fn dir(&self, job: JobId, run: u64) -> PathBuf {
         run_dir(&self.runs, job, run)
+    }
+
+    /// 這件工作的 AI 資料夾。
+    fn work(&self, job: JobId) -> PathBuf {
+        work_root(&self.runs).join(format!("j{job}"))
+    }
+
+    /// 執行 `run` 的派工單。
+    fn order(&self, job: JobId, run: u64) -> Order {
+        read_order(&self.dir(job, run))
+            .unwrap()
+            .unwrap_or_else(|| panic!("工作 {job} 執行 {run} 沒有派工單"))
+    }
+
+    fn created_at(&self, job: JobId) -> Millis {
+        match Reader::open(&self.db).unwrap().job(job).unwrap().unwrap() {
+            Read::Ok(r) => r.row.created_at,
+            Read::Unreadable(u) => panic!("工作 {} 讀不回來", u.id),
+        }
+    }
+
+    /// 這件工作最後一次執行的編號。
+    fn last_run(&self, job: JobId) -> u64 {
+        Reader::open(&self.db)
+            .unwrap()
+            .runs(job)
+            .unwrap()
+            .iter()
+            .map(|r| r.run)
+            .max()
+            .unwrap()
     }
 
     /// 扮演工人交結果。
@@ -1348,4 +1403,267 @@ fn row_39_result_unreadable_in_the_restart_round_is_checked_next_round() {
     r.tick();
     assert_eq!(r.w().mismatched, 1, "下一輪沒有再核對那一筆");
     assert_eq!(r.stops_of(job, 1), 1);
+}
+
+/// `root` 底下名字以 `prefix` 開頭的有幾個。
+fn named(root: &Path, prefix: &str) -> Vec<PathBuf> {
+    std::fs::read_dir(root)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(prefix))
+        .collect()
+}
+
+#[test]
+fn row_40_order_carries_ai_folder_kind_and_env_to_remove() {
+    let mut r = rig("r40");
+    let job = r.open(AI1);
+    r.tick();
+    let order = r.order(job, 1);
+    assert_eq!(order.ai.cwd, Some(r.work(job)));
+    assert!(r.work(job).is_dir());
+    assert_eq!(order.ai.kind, AiKind::Fake);
+    assert!(!order.interrupted, "第一次執行沒被中斷");
+    // 名字由測試自己寫，不從被測的常數抄；清空預設值這列會紅。
+    let defaults = config(&r.runs).ai_env_remove;
+    assert_eq!(order.ai.env_remove, defaults);
+    for name in ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
+        assert!(defaults.iter().any(|n| n == name), "{name}");
+    }
+    let owner = std::fs::read_to_string(work_root(&r.runs).join(format!("j{job}.owner"))).unwrap();
+    assert_eq!(
+        owner,
+        format!(r#"{{"format":1,"created_at":{}}}"#, r.created_at(job))
+    );
+}
+
+#[test]
+fn row_41_redispatch_after_lost_is_interrupted_in_the_same_folder() {
+    let mut r = rig("r41");
+    let job = r.open(AI1);
+    r.tick();
+    r.die(job, 1);
+    r.tick();
+    r.tick();
+    let order = r.order(job, 2);
+    assert!(order.interrupted, "工人不見了重派");
+    assert_eq!(order.ai.cwd, Some(r.work(job)));
+}
+
+#[test]
+fn row_42_restart_after_pause_is_interrupted() {
+    let mut r = rig("r42");
+    let job = r.open(AI1);
+    r.tick();
+    move_to(
+        &r.h,
+        job,
+        foreman::store::Move::To(foreman::store::Shelf::Paused),
+        P,
+    )
+    .unwrap();
+    r.tick();
+    r.die(job, 1);
+    r.tick();
+    assert_eq!(r.run_row(job, 1).result.as_deref(), Some("halted"));
+    bring_in_and_start(&r.h, job);
+    r.tick();
+    assert!(r.order(job, 2).interrupted, "移出本週被停下、拉回再開始");
+}
+
+#[test]
+fn row_43_next_step_or_new_entry_is_not_interrupted() {
+    // 第一格過了、第二格：同一個資料夾，沒被中斷。
+    let mut r = rig("r43");
+    let job = r.open(AI2);
+    r.tick();
+    r.finish(job, 1, passed());
+    r.tick();
+    r.die(job, 1);
+    r.tick();
+    let order = r.order(job, 2);
+    assert_eq!(order.step, 1);
+    assert!(!order.interrupted);
+    assert_eq!(order.ai.cwd, Some(r.work(job)));
+
+    // 被關卡退回、重進第一格（第幾次進格加一）：沒被中斷。
+    let mut r = rig("r43b");
+    let job = r.open(AI_GATE);
+    r.tick();
+    r.finish(job, 1, passed());
+    r.tick();
+    r.die(job, 1);
+    send(
+        &r.h,
+        job,
+        Event::Reject {
+            run: 2,
+            note: "再改".to_string(),
+        },
+        Actor::Program,
+    )
+    .unwrap();
+    r.tick();
+    r.tick();
+    let order = r.order(job, r.last_run(job));
+    assert_eq!((order.step, order.entry), (0, 2));
+    assert!(!order.interrupted);
+}
+
+/// 先放一份別件工作留下的：對不上的記號、對話編號紀錄檔、AI 資料夾裡的舊檔。
+fn leftovers(r: &Rig, job: JobId) {
+    let root = work_root(&r.runs);
+    std::fs::create_dir_all(r.work(job)).unwrap();
+    std::fs::write(r.work(job).join("舊檔"), "舊").unwrap();
+    std::fs::write(
+        root.join(format!("j{job}.owner")),
+        r#"{"format":1,"created_at":12345}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        talks_path(&r.runs, job),
+        r#"{"format":1,"talks":{"x":"舊"}}"#,
+    )
+    .unwrap();
+}
+
+fn assert_moved_aside(r: &Rig, job: JobId) {
+    let root = work_root(&r.runs);
+    let old = named(&root, &format!("j{job}.old-"));
+    assert_eq!(old.len(), 1, "舊資料夾搬到旁邊：{old:?}");
+    assert!(old[0].join("舊檔").exists(), "搬開、沒有刪");
+    assert_eq!(
+        named(&r.runs, &format!("j{job}-talks.json.old-")).len(),
+        1,
+        "舊的對話編號紀錄檔搬開"
+    );
+    assert!(!talks_path(&r.runs, job).exists());
+    assert_eq!(
+        std::fs::read_dir(r.work(job)).unwrap().count(),
+        0,
+        "新資料夾是空的"
+    );
+    let owner = std::fs::read_to_string(root.join(format!("j{job}.owner"))).unwrap();
+    assert!(owner.contains(&r.created_at(job).to_string()), "{owner}");
+}
+
+#[test]
+fn row_44_owner_mismatch_moves_old_folder_and_talks_aside() {
+    let mut r = rig("r44");
+    leftovers(&r, 1);
+    let job = r.open(AI1);
+    assert_eq!(job, 1);
+    r.tick();
+    assert_eq!(r.starts().len(), 1);
+    assert_moved_aside(&r, job);
+
+    // 第一格是程式格、第二格才是 AI 格：AI 格已經不是這件工作第一次執行，照樣搬開。
+    // 改成「這件工作第一次執行才搬」這段會紅。
+    let mut r = rig("r44b");
+    leftovers(&r, 1);
+    let job = r.open(CRASH5);
+    for _ in 0..5 {
+        r.tick();
+    }
+    let order = r.order(job, 2);
+    assert_eq!(order.step, 1);
+    assert_moved_aside(&r, job);
+}
+
+#[test]
+fn row_45_no_owner_moves_a_non_empty_folder_but_reuses_an_empty_one() {
+    let mut r = rig("r45");
+    std::fs::create_dir_all(r.work(1)).unwrap();
+    std::fs::write(r.work(1).join("舊檔"), "舊").unwrap();
+    let job = r.open(AI1);
+    r.tick();
+    assert_eq!(named(&work_root(&r.runs), "j1.old-").len(), 1);
+    assert_eq!(std::fs::read_dir(r.work(job)).unwrap().count(), 0);
+
+    let mut r = rig("r45b");
+    std::fs::create_dir_all(r.work(1)).unwrap();
+    let job = r.open(AI1);
+    r.tick();
+    assert!(r.work(job).is_dir());
+    assert!(
+        named(&work_root(&r.runs), "j1.old-").is_empty(),
+        "空的直接用"
+    );
+}
+
+#[test]
+fn row_46_matching_owner_keeps_files_and_recreates_a_deleted_folder() {
+    let mut r = rig("r46");
+    let job = r.open(AI1);
+    r.tick();
+    // 扮演第一次的 AI 與工人：寫了檔、記了對話。
+    std::fs::write(r.work(job).join("做到一半.txt"), "一半").unwrap();
+    std::fs::write(
+        talks_path(&r.runs, job),
+        r#"{"format":1,"talks":{"x":"t1"}}"#,
+    )
+    .unwrap();
+    r.die(job, 1);
+    r.tick();
+    r.tick();
+    assert_eq!(r.starts().len(), 2);
+    assert!(r.work(job).join("做到一半.txt").exists());
+    assert!(talks_path(&r.runs, job).exists());
+    assert!(named(&work_root(&r.runs), &format!("j{job}.old-")).is_empty());
+    // 資料夾被人刪了：補建。
+    std::fs::remove_dir_all(r.work(job)).unwrap();
+    r.die(job, 2);
+    r.tick();
+    r.tick();
+    assert_eq!(r.starts().len(), 3);
+    assert!(r.work(job).is_dir());
+    assert!(talks_path(&r.runs, job).exists(), "記號對得上，不搬紀錄檔");
+}
+
+#[test]
+fn row_47_only_the_run_right_before_counts_as_interrupted() {
+    // 不見 → 重派後 AI 交「沒做完」→ 按再試：上一次是 AI 自己交的，不算被中斷。
+    // 改成「前面任何一筆被收掉都算」這段會紅。
+    let mut r = rig("r47");
+    let job = r.open(AI1);
+    r.tick();
+    r.die(job, 1);
+    r.tick();
+    r.tick();
+    r.finish(
+        job,
+        2,
+        Outcome::Broken {
+            reason: "沒做完".to_string(),
+        },
+    );
+    r.tick();
+    r.die(job, 2);
+    // 停下等你時發過一個新編號（還沒有執行那一列），按鈕帶的是它。
+    let last = r.last_run(job) + 1;
+    send(&r.h, job, Event::Retry { run: last }, P).unwrap();
+    r.tick();
+    r.tick();
+    let run = r.last_run(job);
+    assert_eq!(run, 4);
+    assert!(!r.order(job, run).interrupted);
+
+    // 連續不見到上限停下 → 按再試：上一次是不見了，算被中斷。
+    let mut r = rig("r47b");
+    let job = r.open(AI1);
+    r.tick();
+    for run in 1..=4 {
+        r.die(job, run);
+        r.tick();
+        r.tick();
+    }
+    assert!(r.why(job).contains("連續不見"), "{}", r.why(job));
+    // 停下等你時發過一個新編號（還沒有執行那一列），按鈕帶的是它。
+    let last = r.last_run(job) + 1;
+    send(&r.h, job, Event::Retry { run: last }, P).unwrap();
+    r.tick();
+    r.tick();
+    let run = r.last_run(job);
+    assert_eq!(run, 6);
+    assert!(r.order(job, run).interrupted);
 }

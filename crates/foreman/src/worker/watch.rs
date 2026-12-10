@@ -24,14 +24,19 @@
 //! （`notice` 判成補課時設 `recheck`），系統裡同名的工人主程序要是當初記的那一支才接回（`Report::adopted`）；
 //! 不是的請收、照「工人不見了」重派（`Report::mismatched`）。問不到主程序時那一輪不收任何工人，下一輪再核對。
 //!
+//! AI 的資料夾：每件工作一個 `<work_root>/j<工作>/`，每次執行都在同一個（對話照資料夾存，換了接不回；下一格也要看得到
+//! 上一格寫的檔）。旁邊放歸屬記號 `j<工作>.owner`（記這件工作在資料檔裡建立的時間）：重建資料檔後同號的新工作
+//! 記號對不上，舊資料夾與舊的對話編號紀錄檔改名搬開（`.old-<時間>`），不沿用別件工作的對話與檔（`prepare_work`）。
+//!
 //! 單位名裡分辨資料檔的那 8 個字從放執行資料夾的位置算（`name.rs`）。那個資料夾搬家、改名時，
 //! 搬之前還活著的工人不在新名單裡，可能同一件工作多起一個：搬之前先停掉控制程式、收掉所有 `foreman-` 開頭的工人。
 //!
 //! 刻意不處理（各由之後的功能接）：
 //! - 起不來、問不到不設次數上限，回「還不行」由下一秒那一輪再來；連續問不到多久要亮出來，是控制程式常駐那一段的事。
 //! - 舊的執行資料夾不清。同名的資料夾不是這次執行寫的（重建資料檔前留下的），起工人前搬到旁邊（`.old-<時間>`）。
-//! - AI 自己用系統指令另開到別的單位的程序不管（叫真的 Claude Code 那一段處理）；
-//!   同時幾個工人不設上限。
+//! - AI 自己叫系統另開一個單位跑的程序：照平常習慣下的指令已經擋掉（派工單的 `env_remove` 拿掉它找系統要用的兩個設定），
+//!   AI 自己把設定加回去的擋不住。同時幾個工人不設上限。
+//! - 舊的 AI 資料夾與對話編號紀錄檔不清（工作做完、取消後留著）。
 //! - 升上來的舊工作沒有「每次執行」那一列：借出記不上，起了的工人會被當成沒人管收掉。
 //! - 記憶體裡的東西（回報看到第幾次、第一次請收是幾點、送過被拒的）重啟就忘：第一輪是補課，全部續期；
 //!   請收再送一次無害；被拒的再送一次也一樣被拒。
@@ -44,11 +49,12 @@
 //! - 已經記了借出、卻沒記過主程序的（這個功能上線前起的工人）一律算對不上，收掉重派一次。
 
 use super::message::{
-    Beat, FORMAT, Finish, Launch, Order, Outcome, RESULT_FILE, ReadError, read_beat, read_finish,
-    read_order, run_dir, write_order,
+    AiKind, Beat, FORMAT, Finish, Launch, Order, Outcome, RESULT_FILE, ReadError, read_beat,
+    read_finish, read_json, read_order, run_dir, write_json, write_order,
 };
 use super::name::Names;
 use super::service::{Services, Started, WorkerCommand};
+use super::talks::talks_path;
 use crate::engine::{self, Dispatch, Hand};
 use crate::store::read::Reader;
 use crate::store::writer::Handle;
@@ -57,22 +63,38 @@ use crate::store::{
 };
 use foreman_core::decide::{Event, Refusal, Status};
 use foreman_core::table::Body;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+/// 歸屬記號的格式號。
+const OWNER_FORMAT: u32 = 1;
+
+/// 歸屬記號：AI 的資料夾是哪一件工作的（那件工作在資料檔裡建立的時間）。
+#[derive(Debug, Serialize, Deserialize)]
+struct Owner {
+    format: u32,
+    created_at: Millis,
+}
 
 /// 起工人、看著它要用的設定。四個數字只在 `Config::new` 給預設值，別處不抄。
 #[derive(Debug, Clone)]
 pub struct Config {
     /// 放每次執行資料夾的上層資料夾（一份資料檔一個），要已經存在。
     pub run_root: PathBuf,
+    /// 放 AI 資料夾的上層資料夾（一份資料檔一個）；每件工作一個 `j<工作>/`，沒有會建。
+    pub work_root: PathBuf,
     /// 起工人的指令（這支程式自己的絕對路徑加 `worker`）；執行資料夾接在最後。
     pub worker_argv: Vec<OsString>,
     /// 工人要帶的環境變數（系統起的工人拿不到呼叫者的環境，見 `service::WorkerCommand`）。
     pub worker_env: Vec<(OsString, OsString)>,
-    /// 派工單裡「AI 要怎麼啟動」；這一版是假 AI。
+    /// 派工單裡「AI 要怎麼啟動」：哪一種、指令、要加與要拿掉的環境變數。這一版是假 AI。
+    pub ai_kind: AiKind,
     pub ai_argv: Vec<String>,
+    pub ai_env: BTreeMap<String, String>,
+    pub ai_env_remove: Vec<String>,
     /// 工人多久回報一次。
     pub beat_every: Duration,
     /// 多久沒回報算過期。
@@ -84,12 +106,30 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn new(run_root: PathBuf, worker_argv: Vec<OsString>, ai_argv: Vec<String>) -> Config {
+    /// `work_root` 沒有預設值：AI 的資料夾放哪由呼叫的一方決定，這裡不從 `run_root` 猜。
+    pub fn new(
+        run_root: PathBuf,
+        work_root: PathBuf,
+        worker_argv: Vec<OsString>,
+        ai_argv: Vec<String>,
+    ) -> Config {
         Config {
             run_root,
+            work_root,
             worker_argv,
             worker_env: Vec::new(),
+            ai_kind: AiKind::Fake,
             ai_argv,
+            ai_env: BTreeMap::new(),
+            // AI 靠這兩個設定找到這台機器管背景程式的系統；拿掉後它照平常的習慣叫系統另開一個單位會失敗
+            // （2026-12-10 實測），程式就不會跑到工人外面、收工人時收不到。擋不住：AI 自己把設定加回去。
+            // 代價：AI 自己要用這個系統或靠同一條連線的工具也會失敗。
+            // 什麼時候可以拿掉：AI 被關在連不到那個系統的地方之後。
+            // 清空的話 tests/watch_tick.rs 派工單那列與 tests/worker_systemd.rs 另開那支會紅。
+            ai_env_remove: vec![
+                "XDG_RUNTIME_DIR".to_string(),
+                "DBUS_SESSION_BUS_ADDRESS".to_string(),
+            ],
             // 畫面上「多久沒動」跟著回報走，10 秒夠細；一次回報是換掉一個小檔。量到換檔拖慢機器再調大。
             beat_every: Duration::from_secs(10),
             // 等於連漏 6 次回報。被砍掉的工人靠每秒問系統 1～2 秒就發現，租約只管卡住沒死的，寬一點沒關係。
@@ -283,7 +323,7 @@ impl<V: Services> Watcher<V> {
             }
         };
         let mine = self.names.unit(job, run);
-        let Some(seen) = self.seen(job, run) else {
+        let Some(seen) = self.seen(job, run, step, entry) else {
             return Dispatch::NotYet;
         };
         // 第 3 步：上一輪起了、還沒記借出就被砍。同名的要真的是這次執行的才補記；
@@ -327,8 +367,26 @@ impl<V: Services> Watcher<V> {
                 }
             }
         }
-        // 第 6 步：派工單。
-        let order = match self.order(&readable, job, step, run, entry, opened) {
+        // 第 6 步：AI 的資料夾、派工單。
+        let work = match self.prepare_work(now, job, readable.row.created_at) {
+            Ok(work) => work,
+            Err(why) => {
+                self.error(format!("工作 {job}：{why}"));
+                return Dispatch::NotYet;
+            }
+        };
+        let order = match self.order(
+            &readable,
+            Ticket {
+                job,
+                step,
+                run,
+                entry,
+            },
+            opened,
+            work,
+            seen.interrupted,
+        ) {
             Ok(o) => o,
             Err(why) => {
                 self.error(format!("工作 {job} 第 {step} 格：派工單組不出來：{why}"));
@@ -359,14 +417,27 @@ impl<V: Services> Watcher<V> {
     }
 
     /// 這次執行在資料檔與執行資料夾裡的樣子。讀不到資料檔記一筆錯、回 `None`。
-    fn seen(&mut self, job: JobId, run: u64) -> Option<Seen> {
-        let row = match self.reader.runs(job) {
-            Ok(rows) => rows.into_iter().find(|r| r.run == run),
+    fn seen(&mut self, job: JobId, run: u64, step: usize, entry: u32) -> Option<Seen> {
+        let rows = match self.reader.runs(job) {
+            Ok(rows) => rows,
             Err(e) => {
                 self.error(format!("工作 {job}：讀不到每次執行：{e}"));
                 return None;
             }
         };
+        // 這一格這一次進格，緊接著的上一次執行是不是做到一半被收掉的（工人不見了，或移出本週時被停下）。
+        // 重派與停下後再開始都是同一個 `entry`、只換執行編號；執行編號每件工作只會變大。
+        // 只看最後一筆：中間隔了一次 AI 自己交結果的就不算（改成看任何一筆，tests/watch_tick.rs
+        //「不見 → 沒做完 → 再試」那列會紅）。「同一格、同一次進格」現在不會改變結果：照 `decide.rs`，
+        // 不見了、被停下之後只會同一格同一次進格重做，換格一定隔著一次交結果；留著是防之後多了別的走法時，
+        // 下一格的 AI 收到不屬於它的「被中斷了」。
+        // `lost`、`halted` 兩個字的正本在 `store/apply.rs`，tests/watch_tick.rs 真的走過資料檔對回去。
+        let interrupted = rows
+            .iter()
+            .filter(|r| r.run < run && r.step == step && r.entry == entry)
+            .max_by_key(|r| r.run)
+            .is_some_and(|r| matches!(r.result.as_deref(), Some("lost" | "halted")));
+        let row = rows.into_iter().find(|r| r.run == run);
         let opened = row.as_ref().map(|r| r.started_at);
         let dir = run_dir(&self.config.run_root, job, run);
         let order_matches = matches!(read_order(&dir), Ok(Some(o)) if o.opened_at.is_some() && o.opened_at == opened);
@@ -374,7 +445,49 @@ impl<V: Services> Watcher<V> {
             lent: row.is_some_and(|r| r.worker.is_some()),
             order_matches,
             opened,
+            interrupted,
         })
+    }
+
+    /// 這件工作的 AI 資料夾，回它的路徑。歸屬記號 `j<工作>.owner` 記的建立時間跟資料檔的對得上，就是這件工作的，
+    /// 補建資料夾就好；其餘（沒有記號、對不上、讀不懂）舊資料夾（不是空的才搬）與舊的對話編號紀錄檔改名搬開，
+    /// 再寫記號、建資料夾。先寫記號再建資料夾：死在中間，下一輪記號對得上、補建就好。
+    /// 不看「是不是這件工作第一次執行」：程式格也發執行編號，第一格不是 AI 格就認不出來。
+    /// 拿掉搬開 tests/watch_tick.rs 記號對不上那列會紅。
+    fn prepare_work(&self, now: Millis, job: JobId, created_at: Millis) -> Result<PathBuf, String> {
+        let root = &self.config.work_root;
+        let work = root.join(format!("j{job}"));
+        let owner_name = format!("j{job}.owner");
+        let ours = matches!(
+            read_json::<Owner>(root, &owner_name, OWNER_FORMAT),
+            Ok(Some(o)) if o.created_at == created_at
+        );
+        if !ours {
+            let non_empty = std::fs::read_dir(&work).is_ok_and(|mut d| d.next().is_some());
+            if non_empty {
+                let old = root.join(format!("j{job}.old-{now}"));
+                std::fs::rename(&work, &old)
+                    .map_err(|e| format!("舊的 AI 資料夾 {} 搬不開：{e}", work.display()))?;
+            }
+            let talks = talks_path(&self.config.run_root, job);
+            if talks.exists() {
+                let mut name = talks.file_name().unwrap_or_default().to_os_string();
+                name.push(format!(".old-{now}"));
+                std::fs::rename(&talks, talks.with_file_name(name))
+                    .map_err(|e| format!("舊的對話編號紀錄檔 {} 搬不開：{e}", talks.display()))?;
+            }
+            std::fs::create_dir_all(root)
+                .map_err(|e| format!("建不了 AI 資料夾的上層 {}：{e}", root.display()))?;
+            let owner = Owner {
+                format: OWNER_FORMAT,
+                created_at,
+            };
+            write_json(root, &owner_name, &owner)
+                .map_err(|e| format!("歸屬記號寫不進 {}：{e}", root.display()))?;
+        }
+        std::fs::create_dir_all(&work)
+            .map_err(|e| format!("建不了 AI 的資料夾 {}：{e}", work.display()))?;
+        Ok(work)
     }
 
     /// 舊工人還活著：每一個都請收、回「還不行」；這次執行等滿 `stop_deadline` 還這樣，就強制砍舊的，
@@ -459,12 +572,17 @@ impl<V: Services> Watcher<V> {
     fn order(
         &self,
         r: &Readable,
-        job: JobId,
-        step: usize,
-        run: u64,
-        entry: u32,
+        t: Ticket,
         opened_at: Option<Millis>,
+        work: PathBuf,
+        interrupted: bool,
     ) -> Result<Order, String> {
+        let Ticket {
+            job,
+            step,
+            run,
+            entry,
+        } = t;
         let table = r.table.as_ref().ok_or("讀不到步驟表")?;
         let s = table.steps.get(step).ok_or("步驟表沒有這一格")?;
         let Body::Ai {
@@ -503,11 +621,14 @@ impl<V: Services> Watcher<V> {
             conversation: Some(conversation.clone()),
             beat_every_ms: u64::try_from(self.config.beat_every.as_millis()).unwrap_or(u64::MAX),
             ai: Launch {
+                kind: self.config.ai_kind,
                 argv: self.config.ai_argv.clone(),
-                ..Launch::default()
+                env: self.config.ai_env.clone(),
+                env_remove: self.config.ai_env_remove.clone(),
+                cwd: Some(work),
             },
             opened_at,
-            interrupted: false,
+            interrupted,
             wait_after_result_ms: None,
         })
     }
@@ -913,11 +1034,21 @@ struct Lent {
     proc: Option<ProcId>,
 }
 
-/// 這次執行：記過借出沒、資料夾裡的派工單是不是這次的、資料檔記的開始時間。
+/// 這次執行：記過借出沒、資料夾裡的派工單是不是這次的、資料檔記的開始時間、上一次是不是被中斷的。
 struct Seen {
     lent: bool,
     order_matches: bool,
     opened: Option<Millis>,
+    interrupted: bool,
+}
+
+/// 要做的是哪件工作、哪一格、哪一次執行、第幾次進格。
+#[derive(Clone, Copy)]
+struct Ticket {
+    job: JobId,
+    step: usize,
+    run: u64,
+    entry: u32,
 }
 
 /// 結果檔換成送給資料檔的事。檔裡寫的執行編號跟資料夾對不上：算沒做完。

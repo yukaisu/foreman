@@ -148,6 +148,7 @@ impl Rig {
         let exe = env!("CARGO_BIN_EXE_foreman");
         let mut config = Config::new(
             runs,
+            dir.join("work"),
             vec![exe.into(), "worker".into()],
             vec![
                 exe.to_string(),

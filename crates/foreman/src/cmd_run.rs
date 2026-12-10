@@ -13,7 +13,8 @@
 //! - 被第二次訊號或強制砍收掉時不印總結（跟被砍一樣）。
 //! - 寫入的那一支停了（`Closed`）不重開，印一句、結束碼 2：之後交給常駐服務的管理員重起。
 //! - AI 格子交給工人（`worker::watch::Watcher`，經過使用者層 systemd 起），AI 是假 AI（`foreman fake-ai`）；
-//!   叫真的 Claude Code 是之後的事。每次執行的資料夾放在資料檔旁邊的 `<資料檔名>-runs/`（`runs_dir`）。
+//!   叫真的 Claude Code 是之後的事。每次執行的資料夾放在資料檔旁邊的 `<資料檔名>-runs/`（`runs_dir`），
+//!   AI 做事的資料夾放在 `<資料檔名>-work/`（`work_dir`，每件工作一個）。
 //! - 被砍掉或重開後，還在跑的工人照樣做；重開後第一輪核對它們是不是當初起的那一支，
 //!   印「接回工人 N 個」或「對不上收掉 N 個」（`worker::watch` 檔頭「重開後核對」）。
 
@@ -168,7 +169,8 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         Err(e) => return cmd_job::report(&ctx, &e).max(2),
     };
     let runs = runs_dir(&db);
-    let watcher = match watcher(&db, &runs, &writer) {
+    let work = work_dir(&db);
+    let watcher = match watcher(&db, &runs, &work, &writer) {
         Ok(w) => w,
         Err(why) => {
             eprintln!("{why}");
@@ -201,8 +203,9 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         spell_every(opts.every)
     ));
     say(&format!(
-        "AI 格子交給工人做（這一版是假 AI），每次執行的資料夾在 {}",
-        runs.display()
+        "AI 格子交給工人做（這一版是假 AI），每次執行的資料夾在 {}，AI 的資料夾在 {}",
+        runs.display(),
+        work.display()
     ));
     say(&format!(
         "指令通道：{}（控制程式開著時，job 的寫入指令從這裡送進來）",
@@ -224,10 +227,31 @@ pub fn runs_dir(db: &Path) -> PathBuf {
     db.with_file_name(name)
 }
 
+/// AI 做事的資料夾放哪：資料檔旁邊的 `<資料檔名>-work/`，每件工作一個 `j<工作>/`（跟 `runs_dir` 同一個拼法）。
+pub fn work_dir(db: &Path) -> PathBuf {
+    let mut name = db.file_name().unwrap_or_default().to_os_string();
+    name.push("-work");
+    db.with_file_name(name)
+}
+
 /// 看著工人的那一塊：工人與假 AI 都是這支程式自己（給絕對路徑，系統起的工人拿不到呼叫者的 PATH）。
-fn watcher(db: &Path, runs: &Path, writer: &Writer) -> Result<Watcher<Systemd>, String> {
+/// 派工單是 JSON，AI 的資料夾路徑不是 UTF-8 寫不進去：啟動時就驗。
+fn watcher(
+    db: &Path,
+    runs: &Path,
+    work: &Path,
+    writer: &Writer,
+) -> Result<Watcher<Systemd>, String> {
     std::fs::create_dir_all(runs)
         .map_err(|e| format!("建不了每次執行的資料夾 {}：{e}", runs.display()))?;
+    std::fs::create_dir_all(work)
+        .map_err(|e| format!("建不了 AI 的資料夾 {}：{e}", work.display()))?;
+    if work.to_str().is_none() {
+        return Err(format!(
+            "AI 的資料夾路徑不是 UTF-8，派工單寫不進去：{}",
+            work.display()
+        ));
+    }
     let exe = std::env::current_exe().map_err(|e| format!("找不到這支程式自己在哪：{e}"))?;
     let exe_text = exe
         .to_str()
@@ -240,6 +264,7 @@ fn watcher(db: &Path, runs: &Path, writer: &Writer) -> Result<Watcher<Systemd>, 
         .to_string();
     let config = Config::new(
         runs.to_path_buf(),
+        work.to_path_buf(),
         vec![exe.into_os_string(), "worker".into()],
         vec![exe_text, "fake-ai".to_string()],
     );

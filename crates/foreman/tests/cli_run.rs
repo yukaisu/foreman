@@ -182,7 +182,12 @@ fn demo_job_prints_only_busy_rounds_and_stops_after_the_round() {
         assert!(lines[0].starts_with("巡查開始：資料檔 "), "{lines:#?}");
         assert!(lines[0].contains("每 100 毫秒一輪"), "{lines:#?}");
         assert!(lines[1].starts_with("AI 格子交給工人做"), "{lines:#?}");
-        assert!(lines[1].ends_with("demo.db-runs"), "{lines:#?}");
+        assert!(
+            lines[1].contains("demo.db-runs，AI 的資料夾在 "),
+            "{lines:#?}"
+        );
+        assert!(lines[1].ends_with("demo.db-work"), "{lines:#?}");
+        assert!(db.with_file_name("demo.db-work").is_dir());
         assert!(lines[2].starts_with("指令通道："), "{lines:#?}");
         assert!(lines[2].contains("demo.db.sock（"), "{lines:#?}");
         let last = lines.last().unwrap();
