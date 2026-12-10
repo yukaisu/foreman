@@ -24,7 +24,7 @@ export const ACTIONS = {
   B24: ['pr_merge'],
   B25: ['pr_merge_agree'],
   B26: ['pr_return'],
-  B27: ['report_seen', 'suggestion_seen'],
+  B27: ['report_seen', 'suggestion_seen', 'notice_seen'],
   B28: ['quiz_answer', 'quiz_reveal', 'quiz_skip'],
   B29: ['by_hand_done'],
   B31: ['place_this_week', 'place_later', 'job_merge_into', 'place_drop'],

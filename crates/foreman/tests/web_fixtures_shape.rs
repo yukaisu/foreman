@@ -77,6 +77,8 @@ struct Spec {
     standup: Vec<Field>,
     note: Vec<Field>,
     check: Vec<Field>,
+    /// 「左欄清單」那節的五張表（回報、每日整理、考題、可以上的課、過去的早會稿），鍵見 `LIST_TABLES`。
+    lists: BTreeMap<String, Vec<Field>>,
     /// 每種代號有哪些值，鍵見 `CODE_KEYS`。
     codes: BTreeMap<String, BTreeSet<String>>,
     /// 等你類別表的順序（`you.more` 要照它排）。
@@ -165,15 +167,27 @@ const CODES_IN_SENTENCES: &[(&str, &str, &str, &str)] = &[
     ("standup.part", "### 早會稿", "| `lines` |", "是哪一段："),
     ("note.source", "### 記下的事", "| `source` |", "從哪來："),
     ("check.kind", "### 檢討與試行", "| `kind` |", "哪種："),
+    ("quiz.state", "### 考題", "| `state` |", "到哪一步："),
+    ("quiz.verdict", "### 考題", "| `tries` |", "`verdict` 是"),
+    ("course.state", "### 可以上的課", "| `state` |", "哪一種："),
 ];
 
-/// 「每週功能」那節的四張表：（欄位路徑的開頭、小節標題）。表頭都是「| 欄位 | 型別 | 意思 |」。
+/// 「每週功能」與「左欄清單」兩節的表：（欄位路徑的開頭、小節標題）。表頭都是「| 欄位 | 型別 | 意思 |」。
+/// 前四張各有自己的 `Spec` 欄位與 `T`；`LIST_TABLES` 那幾張放在 `Spec.lists`、用 `T::Table` 查。
 const WEEKLY_TABLES: &[(&str, &str)] = &[
     ("week", "### 週與目標"),
     ("standup", "### 早會稿"),
     ("note", "### 記下的事"),
     ("check", "### 檢討與試行"),
+    ("report", "### 回報"),
+    ("digest", "### 每日整理"),
+    ("quiz", "### 考題"),
+    ("course", "### 可以上的課"),
+    ("standup_past", "### 過去的早會稿"),
 ];
+
+/// 「左欄清單」那節的五張表（欄位路徑的開頭）。
+const LIST_TABLES: &[&str] = &["report", "digest", "quiz", "course", "standup_past"];
 
 fn weekly_table(doc: &str, owner: &str) -> web_common::Table {
     let heading = WEEKLY_TABLES
@@ -205,6 +219,8 @@ const CODE_OF: &[(&str, &str)] = &[
     ("week.nudge", "week.nudge"),
     ("note.source", "note.source"),
     ("check.kind", "check.kind"),
+    ("quiz.state", "quiz.state"),
+    ("course.state", "course.state"),
 ];
 
 fn line_with<'a>(text: &'a str, has: &str) -> &'a str {
@@ -396,6 +412,10 @@ impl Spec {
             standup: fields("standup", &weekly_table(doc, "standup"), None),
             note: fields("note", &weekly_table(doc, "note"), None),
             check: fields("check", &weekly_table(doc, "check"), None),
+            lists: LIST_TABLES
+                .iter()
+                .map(|o| ((*o).to_string(), fields(o, &weekly_table(doc, o), None)))
+                .collect(),
             codes,
             category_order,
             buttons: (1, hi.parse().expect("按鈕編號範圍的上限不是數字")),
@@ -455,6 +475,8 @@ enum T {
     Standup,
     Note,
     Check,
+    /// 照「左欄清單」那節那一張表查（鍵見 `LIST_TABLES`）。
+    Table(&'static str),
     /// 照「按鈕」那節查。
     Buttons,
     /// 物件或 null，形狀看 `you.kind`，由 `check_job` 照 `DETAILS` 查。
@@ -537,6 +559,17 @@ const NESTED: &[(&str, T)] = &[
         ])),
     ),
     ("note.guess", ID_TITLE),
+    ("report.job", ID_TITLE),
+    ("quiz.job", ID_TITLE),
+    (
+        "quiz.tries",
+        Arr(&Obj(&[
+            ("answer", Str),
+            ("verdict", Code("quiz.verdict")),
+            ("note", Opt(&Str)),
+        ])),
+    ),
+    ("course.next", Obj(&[("no", Int), ("title", Str)])),
 ];
 
 /// `you.detail` 依類別的形狀。不在這裡的類別 `detail` 一律是 null（說明「`detail` 依類別」那張表）。
@@ -662,6 +695,29 @@ const OWN_CHECK: &[(&str, T, &str)] = &[
     ),
     ("note.buttons", T::Buttons, "照「按鈕」那節查"),
     ("check.buttons", T::Buttons, "照「按鈕」那節查"),
+    (
+        "snapshot.reports",
+        Arr(&T::Table("report")),
+        "逐則照「回報」那張表查",
+    ),
+    ("snapshot.digest", T::Table("digest"), "照「每日整理」那張表查"),
+    (
+        "snapshot.quizzes",
+        Arr(&T::Table("quiz")),
+        "逐題照「考題」那張表查",
+    ),
+    (
+        "snapshot.courses",
+        Arr(&T::Table("course")),
+        "逐門照「可以上的課」那張表查",
+    ),
+    (
+        "snapshot.standups_past",
+        Arr(&T::Table("standup_past")),
+        "逐份照「過去的早會稿」那張表查",
+    ),
+    ("report.buttons", T::Buttons, "照「按鈕」那節查"),
+    ("quiz.buttons", T::Buttons, "照「按鈕」那節查"),
 ];
 
 /// 物件或陣列、刻意不查內層的欄位與理由。現在沒有：說明新加一個這種欄位、又決定不查時加在這裡。
@@ -789,6 +845,10 @@ problem_kinds![
     PickButtonStray,
     // 檢討與試行那筆有 B47，`actions` 卻是空的
     RuleNoActions,
+    // 工作身上的〔看完了〕（B27）的 `check.report` 不是同一份 `reports` 裡這件、還沒看的那則
+    ReportLink,
+    // 工作身上的考題按鈕（B28）的 `check.quiz` 不是同一份 `quizzes` 裡這件、還沒答完的那題
+    QuizLink,
 ];
 
 #[derive(Debug)]
@@ -910,6 +970,14 @@ impl Checker<'_> {
                     );
                 }
             }
+            T::Table(owner) => {
+                let spec = self.spec;
+                let fields = spec
+                    .lists
+                    .get(owner)
+                    .unwrap_or_else(|| panic!("LIST_TABLES 沒有 {owner}"));
+                self.fields(at, v, fields);
+            }
             T::Buttons => self.buttons(at, v),
             _ => {}
         }
@@ -1018,6 +1086,46 @@ impl Checker<'_> {
             }
         }
         self.weekly_links(at, v);
+        self.list_links(at, v);
+    }
+
+    /// 左欄清單的連帶規則：工作身上的〔看完了〕、考題按鈕指到的那則，清單裡一定有同一則
+    /// （是這件的、還沒看或還沒答完），列上按了跟清單裡按了是同一件事。
+    fn list_links(&mut self, at: &str, v: &Value) {
+        const LINKS: &[(&str, &str, &str, ProblemKind)] = &[
+            ("B27", "report", "reports", ProblemKind::ReportLink),
+            ("B28", "quiz", "quizzes", ProblemKind::QuizLink),
+        ];
+        for job in v.get("jobs").and_then(Value::as_array).into_iter().flatten() {
+            for (button, key, list, kind) in LINKS {
+                let Some(id) = job.pointer(&format!("/buttons/{button}/check/{key}")) else {
+                    continue;
+                };
+                let found = v
+                    .get(*list)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .find(|item| item.get("id") == Some(id));
+                let ok = found.is_some_and(|item| {
+                    item.pointer("/job/id") == job.get("id")
+                        && match *key {
+                            "report" => item.get("seen") == Some(&Value::Bool(false)),
+                            _ => item.get("state").and_then(Value::as_str) != Some("done"),
+                        }
+                });
+                if !ok {
+                    self.push(
+                        &format!("{at}.jobs（id {}）.buttons.{button}", job["id"]),
+                        *kind,
+                        format!(
+                            "check.{key} 是 {id}，{list} 裡要有同一個編號、屬於這件、{}的那則",
+                            if *key == "report" { "還沒看" } else { "還沒答完" }
+                        ),
+                    );
+                }
+            }
+        }
     }
 
     /// 每週功能的連帶規則：工作掛的目標要在這週的目標裡、上週沒選去處的要是本週的工作、
@@ -1848,6 +1956,32 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
             let first = f["snapshot"]["jobs"][0].clone();
             f["snapshot"]["jobs"].as_array_mut().unwrap().push(first);
         })],
+        // 看回報那件（417）的〔看完了〕：指到不存在的那則；或那則已經看過。
+        ReportLink => vec![
+            b("normal", Some(417), |j| {
+                j["buttons"]["B27"]["check"]["report"] = json!(9999);
+            }),
+            b("normal", None, |f| {
+                for r in f["snapshot"]["reports"].as_array_mut().unwrap() {
+                    if r["job"]["id"] == 417 {
+                        r["seen"] = json!(true);
+                    }
+                }
+            }),
+        ],
+        // 417 身上的考題按鈕：指到不存在的那題；或那題已經答完。
+        QuizLink => vec![
+            b("normal", Some(417), |j| {
+                j["buttons"]["B28"]["check"]["quiz"] = json!(9999);
+            }),
+            b("normal", None, |f| {
+                for q in f["snapshot"]["quizzes"].as_array_mut().unwrap() {
+                    if q["job"]["id"] == 417 {
+                        q["state"] = json!("done");
+                    }
+                }
+            }),
+        ],
     }
 }
 
@@ -2098,6 +2232,7 @@ fn every_compound_field_is_covered() {
         .chain(&spec.standup)
         .chain(&spec.note)
         .chain(&spec.check)
+        .chain(spec.lists.values().flatten())
     {
         if matches!(f.word, Word::Obj | Word::Arr | Word::Code | Word::CodeArr)
             && type_of(f).is_none()
@@ -2119,6 +2254,7 @@ fn every_compound_field_is_covered() {
         .chain(&spec.standup)
         .chain(&spec.note)
         .chain(&spec.check)
+        .chain(spec.lists.values().flatten())
         .map(|f| f.path.as_str())
         .collect();
     let listed = NESTED

@@ -14,7 +14,7 @@ mod web_common;
 
 use serde_json::Value;
 use std::collections::BTreeSet;
-use web_common::{SCENARIOS, doc, fixture, section};
+use web_common::{SCENARIOS, doc, fixture, repo, section};
 
 const ACTIONS: &str = "## 每顆按鈕的動作";
 const ACTION_HEADER: &str = "| 按鈕 | 動作 |";
@@ -223,7 +223,7 @@ fn buttons_in(f: &Value) -> BTreeSet<String> {
     for job in f["snapshot"]["jobs"].as_array().unwrap() {
         add(&job["buttons"]);
     }
-    for list in ["notes", "checks"] {
+    for list in ["notes", "checks", "reports", "quizzes"] {
         for item in f["snapshot"][list].as_array().into_iter().flatten() {
             add(&item["buttons"]);
         }
@@ -295,6 +295,56 @@ const ITEM_ACTIONS: &[(&str, &str, &str, &str)] = &[
     ("B47", "rule_", "checks", "rule"),
 ];
 
+/// 一份情境的面板假資料（`web/fixtures/panels/<情境>.json`）；那份情境沒有面板假資料是 null。
+fn panels(name: &str) -> Value {
+    std::fs::read_to_string(repo().join(format!("web/fixtures/panels/{name}.json")))
+        .map_or(Value::Null, |t| serde_json::from_str(&t).unwrap())
+}
+
+/// 列在整包某一欄、用 `check` 裡的編號認那一則的：（按鈕、動作名、整包的哪一欄、`check` 裡的欄名）。
+/// 系統通知那種回報沒有所屬工作，是頁面層送出；有所屬工作的回報與考題送出帶那件，
+/// 那件身上沒有這顆時（例如已經做完的工作附的考題）也到這裡找。
+const CHECK_ITEMS: &[(&str, &str, &str, &str)] = &[
+    ("B27", "notice_seen", "reports", "report"),
+    ("B27", "report_seen", "reports", "report"),
+    ("B28", "quiz_", "quizzes", "quiz"),
+];
+
+/// 照 `check` 裡的編號到整包那一欄找那一則；不是 `CHECK_ITEMS` 的動作回 `Ok(None)`。
+fn check_item<'a>(
+    f: &'a Value,
+    button: &str,
+    action: &str,
+    check: &Value,
+) -> Result<Option<&'a Value>, String> {
+    let Some((_, _, list, key)) = CHECK_ITEMS
+        .iter()
+        .find(|(b, p, _, _)| *b == button && action.starts_with(p))
+    else {
+        return Ok(None);
+    };
+    let id = &check[*key];
+    f["snapshot"][*list]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|item| item["id"] == *id)
+        .map(Some)
+        .ok_or_else(|| format!("{action} 的 check.{key} 是 {id}，整包的 {list} 裡找不到那一則"))
+}
+
+/// 每日整理的按鈕（B49、`digest_` 開頭的 B54）在面板假資料 `digests` 某天的 `items` 裡，照 `input.item` 找。
+fn digest_item(p: &Value, input: &Value) -> Result<Value, String> {
+    p["digests"]
+        .as_object()
+        .into_iter()
+        .flat_map(|days| days.values())
+        .flat_map(|day| day["items"].as_array().into_iter().flatten())
+        .find(|it| it["id"] == input["item"])
+        .cloned()
+        .ok_or_else(|| format!("input.item 是 {}，面板假資料的 digests 裡找不到那一則", input["item"]))
+}
+
 /// 頁面層送出的那顆按鈕在哪一則：`Ok(None)` 是在整包的 `buttons`；`Err` 是 `input` 指到的那則找不到。
 fn page_item<'a>(
     f: &'a Value,
@@ -330,6 +380,7 @@ fn every_reply_example_matches_the_table_and_its_fixture() {
     let mut wrong = Vec::new();
     for name in SCENARIOS {
         let f = fixture(name);
+        let panel = panels(name);
         let jobs = f["snapshot"]["jobs"].as_array().unwrap();
         for b in ["B41", "B45"] {
             let check = &f["snapshot"]["buttons"][b]["check"];
@@ -390,16 +441,32 @@ fn every_reply_example_matches_the_table_and_its_fixture() {
             if r["reply"]["ok"] != true {
                 continue;
             }
+            let digest;
             let btn = if page_level {
                 if !sent["version"].is_null() || !r["reply"]["job"].is_null() {
                     wrong.push(format!("{at}：頁面層的送出 version 與回應 job 都要是 null"));
                 }
-                match page_item(&f, button, action, &sent["input"]) {
-                    Ok(Some(item)) => &item["buttons"][button],
-                    Ok(None) => &f["snapshot"]["buttons"][button],
-                    Err(why) => {
-                        wrong.push(format!("{at}：{why}"));
-                        continue;
+                if action.starts_with("digest_") {
+                    match digest_item(&panel, &sent["input"]) {
+                        Ok(item) => digest = item,
+                        Err(why) => {
+                            wrong.push(format!("{at}：{why}"));
+                            continue;
+                        }
+                    }
+                    &digest["buttons"][button]
+                } else {
+                    let found = match check_item(&f, button, action, &sent["check"]) {
+                        Ok(None) => page_item(&f, button, action, &sent["input"]),
+                        other => other,
+                    };
+                    match found {
+                        Ok(Some(item)) => &item["buttons"][button],
+                        Ok(None) => &f["snapshot"]["buttons"][button],
+                        Err(why) => {
+                            wrong.push(format!("{at}：{why}"));
+                            continue;
+                        }
                     }
                 }
             } else {
@@ -427,7 +494,23 @@ fn every_reply_example_matches_the_table_and_its_fixture() {
                     )),
                     _ => {}
                 }
-                &job["buttons"][button]
+                // 那件身上沒有這顆（例如做完的工作附的考題）：到整包的回報、考題找同一則。
+                if job["buttons"][button].is_null() {
+                    match check_item(&f, button, action, &sent["check"]) {
+                        Ok(Some(item)) if item["job"]["id"] == sent["job"] => &item["buttons"][button],
+                        Ok(Some(_)) => {
+                            wrong.push(format!("{at}：check 指到的那則不屬於送出的這件"));
+                            continue;
+                        }
+                        Ok(None) => &job["buttons"][button],
+                        Err(why) => {
+                            wrong.push(format!("{at}：{why}"));
+                            continue;
+                        }
+                    }
+                } else {
+                    &job["buttons"][button]
+                }
             };
             if btn["can"] != true {
                 wrong.push(format!("{at}：成功的例子，那顆按鈕在假資料裡要能按"));

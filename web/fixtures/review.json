@@ -37,6 +37,11 @@
       {"id": 61, "kind": "suggestion", "title": "核准計畫平均等了 1.5 天", "text": "上週 3 件計畫都等超過一天才核准，AI 在那段時間停著。建議週一、週三早上各看一次等你組。", "since": 1796605200000, "until": null, "actions": [], "buttons": {"B27": {"can": true}}},
       {"id": 62, "kind": "rule", "title": "PR 標題超過 25 字就擋", "text": "記錄期間有 4 次會被擋下；背景 AI 逐筆看過，3 次該擋、1 次是誤擋。", "since": 1796436000000, "until": 1797004800000, "actions": ["rule_enforce", "rule_retire", "rule_observe_more"], "buttons": {"B47": {"can": true}}}
     ],
+    "reports": [],
+    "digest": null,
+    "quizzes": [],
+    "courses": [],
+    "standups_past": [],
     "jobs": [
       {
         "id": 460, "version": 6, "changed_at": 1796763600000,

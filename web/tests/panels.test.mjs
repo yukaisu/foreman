@@ -21,6 +21,8 @@ const codesIn = (text) => [...text.matchAll(/`([a-z_]+)`/g)].map((m) => m[1]);
 const PANEL = rows('面板的欄位');
 const SUMMARY = rows('面板的摘要');
 const REV_ITEM = rows('改版報告面板');
+const DIGEST_ITEM = rows('每日整理那天');
+const REACTIONS = codesIn(DIGEST_ITEM.find((r) => r.name === 'reaction').mean.split('；')[0]);
 const KINDS = codesIn(PANEL.find((r) => r.name === 'outputs').mean.split('`kind` 是')[1].split('，')[0]);
 const VERDICTS = codesIn(REV_ITEM.find((r) => r.name === 'verdict').mean);
 
@@ -30,6 +32,8 @@ test('從格式說明讀到的表不是空的', () => {
   assert.ok(REV_ITEM.length >= 12, `改版報告每件只讀到 ${REV_ITEM.length} 欄`);
   assert.deepEqual(KINDS, ['text', 'table', 'image', 'other']);
   assert.deepEqual(VERDICTS, ['keep_old', 'move_on', 'move_back', 'unsure']);
+  assert.equal(DIGEST_ITEM.length, 10);
+  assert.deepEqual(REACTIONS, ['now', 'later', 'useless']);
 });
 
 const isInt = Number.isInteger;
@@ -101,6 +105,31 @@ function checkRevision(r, where) {
   for (const c of [...r.cells.old, ...r.cells.new]) assert.ok([null, 'changed', 'added', 'removed'].includes(c.mark), `${where} mark ${c.mark}`);
 }
 
+// 每日整理那天：`{date, days, items}`，每則照「每日整理那天」那張表。
+function checkDigest(dp, date, where) {
+  keysAre(dp, ['date', 'days', 'items'], where);
+  assert.equal(dp.date, date, `${where} 的 date 跟鍵一樣`);
+  assert.ok(dp.days.includes(date) && dp.days.every(isStr), `${where}.days 含這天`);
+  for (const it of dp.items) {
+    keysAre(it, DIGEST_ITEM.map((r) => r.name), `${where}.items`);
+    for (const r of DIGEST_ITEM) assert.ok(typeOk(r.type, it[r.name]), `${where} #${it.id}.${r.name} 型別該是「${r.type}」`);
+    assert.ok(it.reaction === null || REACTIONS.includes(it.reaction), `${where} #${it.id} reaction ${it.reaction}`);
+    if (it.taken) { keysAre(it.taken, ['id', 'title'], `${where} #${it.id}.taken`); assert.ok(isInt(it.taken.id) && isStr(it.taken.title)); }
+    for (const [code, b] of Object.entries(it.buttons)) assert.ok(['B49', 'B54'].includes(code) && typeof b.can === 'boolean', `${where} #${it.id} 的按鈕 ${code}`);
+  }
+}
+
+// 過去的早會稿：形狀跟整包的 standup 一樣 `{id, at, lines}`。
+function checkStandup(st, id, where) {
+  keysAre(st, ['id', 'at', 'lines'], where);
+  assert.equal(String(st.id), id, `${where} 的 id 跟鍵一樣`);
+  assert.ok(isInt(st.at), `${where}.at`);
+  for (const l of st.lines) {
+    keysAre(l, ['n', 'stream', 'part', 'job', 'text', 'dropped'], `${where}.lines`);
+    assert.ok(isInt(l.n) && isStr(l.stream) && isStr(l.text) && typeof l.dropped === 'boolean' && (l.job === null || isInt(l.job)), `${where} 第 ${l.n} 句的型別`);
+  }
+}
+
 const dir = new URL('fixtures/panels/', WEB);
 const names = (await readdir(dir)).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).sort();
 
@@ -112,7 +141,7 @@ for (const name of names) {
   test(`${name}：每件有〔看摘要〕的工作都有面板，欄位照格式說明`, async () => {
     const pf = JSON.parse(await readFile(new URL(`${name}.json`, dir), 'utf8'));
     const fx = JSON.parse(await readFile(new URL(`fixtures/${name}.json`, WEB), 'utf8'));
-    keysAre(pf, ['format', 'scenario', 'jobs', 'revisions', 'files'], name);
+    keysAre(pf, ['format', 'scenario', 'jobs', 'revisions', 'files', 'reports', 'digests', 'standups'], name);
     assert.equal(pf.format, 3);
     assert.equal(pf.scenario, name);
     const jobs = new Map(fx.snapshot.jobs.map((j) => [String(j.id), j]));
@@ -132,6 +161,20 @@ for (const name of names) {
       if (reply.kind === 'text') keysAre(reply, ['format', 'ok', 'kind', 'text', 'cut'], key);
       else { keysAre(reply, ['format', 'ok', 'kind', 'url'], key); assert.equal(reply.kind, 'image'); }
     }
+    // 左欄清單點開要的：整包每則回報、每份過去的早會稿、每日整理那天與它的每一天，各一筆。
+    const s = fx.snapshot;
+    assert.deepEqual(Object.keys(pf.reports).sort(), s.reports.map((r) => String(r.id)).sort(), `${name}：回報全文每則一筆`);
+    for (const [id, r] of Object.entries(pf.reports)) { keysAre(r, ['text'], `${name} 回報 ${id}`); assert.ok(isStr(r.text)); }
+    assert.deepEqual(Object.keys(pf.standups).sort(), s.standups_past.map((x) => String(x.id)).sort(), `${name}：過去的早會稿每份一筆`);
+    for (const [id, st] of Object.entries(pf.standups)) {
+      checkStandup(st, id, `${name} 早會稿 ${id}`);
+      const head = s.standups_past.find((x) => String(x.id) === id);
+      assert.equal(st.lines.filter((l) => !l.dropped).length, head.count, `${name} 早會稿 ${id}：整包寫 ${head.count} 句`);
+    }
+    const days = s.digest ? pf.digests[s.digest.date]?.days ?? [] : [];
+    assert.deepEqual(Object.keys(pf.digests).sort(), [...days].sort(), `${name}：每日整理那天與它列的每一天各一筆`);
+    for (const [date, dp] of Object.entries(pf.digests)) checkDigest(dp, date, `${name} 每日整理 ${date}`);
+    if (s.digest) assert.equal(pf.digests[s.digest.date].items.length, s.digest.count, `${name}：整包寫那天 ${s.digest.count} 則`);
     // 每張圖的檔都在（網址是 web/ 底下的相對路徑）。
     const urls = [
       ...Object.values(pf.jobs).flatMap((p) => p.mockup?.images.map((i) => i.url) ?? []),

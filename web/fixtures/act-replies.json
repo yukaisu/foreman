@@ -22,6 +22,11 @@
     "standup": null,
     "notes": [],
     "checks": [],
+    "reports": [],
+    "digest": null,
+    "quizzes": [],
+    "courses": [],
+    "standups_past": [],
     "jobs": [
       {
         "id": 412, "version": 7, "changed_at": 1796770800000,
