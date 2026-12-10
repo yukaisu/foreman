@@ -126,15 +126,19 @@ function planningRow(env) {
     s.week ? goalEditor(env) : null);
 }
 
+// 在目標框按 Enter 送出：送出中框會停用、焦點掉到頁面最外層，送完（不論成敗）還給同一格。
+let refocusGoal = null;
+
 function goalEditor(env) {
   const { ctx } = env;
   const goals = (Array.isArray(ctx.snapshot.week?.goals) ? ctx.snapshot.week.goals : []).filter((g) => g && Number.isFinite(g.id));
   const rows = goals.map((g) => {
     const scope = `goal:${g.id}`;
+    const same = (v) => !v.trim() || v === (g.text ?? '');
     const rs = rowState(scope);
     const del = button(ctx, rs, null, 'B43', '刪掉', { action: 'goal_remove', key: 'goal_remove', scope, input: () => ({ goal: g.id }) });
     // 改字：按〔存〕或 Enter 才送，離開框不送（離開就送會把下一下點擊與 Tab 後打的字吃掉）。
-    // 〔存〕只在字跟原本不一樣時出現；打到一半的字存在 act.js，送成功才清。
+    // 〔存〕只在字跟原本不一樣、也不是空白時出現（空白按了不會送）；打到一半的字存在 act.js，送成功才清。
     const save = button(ctx, rs, null, 'B43', '存', {
       action: 'goal_edit', key: 'goal_edit', scope, draftKeys: [scope], input: () => (box.value.trim() && box.value !== (g.text ?? '') ? { goal: g.id, text: box.value } : null),
     });
@@ -143,14 +147,21 @@ function goalEditor(env) {
       on: {
         input: (e) => {
           setDraft(scope, e.target.value);
-          if (save) save.hidden = e.target.value === (g.text ?? '');
+          if (save) save.hidden = same(e.target.value);
         },
         keydown: (e) => {
-          if (isEnter(e) && save && !save.disabled && !save.hidden) save.click();
+          if (isEnter(e) && save && !save.disabled && !save.hidden) {
+            refocusGoal = scope;
+            save.click();
+          }
         },
       },
     });
-    if (save) save.hidden = box.value === (g.text ?? '');
+    if (save) save.hidden = same(box.value);
+    if (refocusGoal === scope && !box.disabled) {
+      refocusGoal = null;
+      queueMicrotask(() => box.isConnected && box.focus());
+    }
     return h('div', { class: 'gl', 'data-goal': g.id }, icon('goal'), box, save, del, rs.res);
   });
   const rs = rowState('goal:new');

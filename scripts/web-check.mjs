@@ -1213,10 +1213,21 @@ async function checkWeekEdits(browser, url, fx) {
   if (!typed.endsWith('XYZ')) bad.push(`改完第一個目標點第二格打 XYZ，第二格是「${typed}」，字掉了`);
   if (sent.length) bad.push(`改目標字還沒按〔存〕就送出了：${sent.map((x) => x.action).join('、')}`);
   await box(g1).press('Enter');
-  await page.waitForTimeout(400);
+  // 等送完：沒有「處理中…」、目標框又能打字（不靠固定等幾毫秒）。
+  await page.waitForFunction((id) => {
+    const b = document.querySelector(`[data-sum="mode"] [data-goal="${id}"] input`);
+    return b && !b.disabled && ![...document.querySelectorAll('.res[aria-live]')].some((r) => r.textContent === '處理中…');
+  }, g1.id, { timeout: 5000 }).catch(() => {});
   const edit = sent.find((x) => x.action === 'goal_edit');
-  seen.week++;
+  const back = await page.evaluate((id) => document.activeElement === document.querySelector(`[data-sum="mode"] [data-goal="${id}"] input`), g1.id);
+  seen.week += 2;
   if (!edit || edit.input?.goal !== g1.id || edit.input?.text !== `${g1.text}改`) bad.push(`第一個目標按 Enter 送的是 ${JSON.stringify(edit ?? null)}，該是 goal ${g1.id}、「${g1.text}改」`);
+  if (!back) bad.push('第一個目標按 Enter 送完，焦點沒回到那格');
+  // 清成空白：〔存〕不出現（空白按了不會送，露出來只會按了沒反應）。
+  await box(g2).fill('   ');
+  const blankSave = await page.locator(`[data-sum="mode"] [data-goal="${g2.id}"] button:has-text("存")`).isVisible();
+  seen.week++;
+  if (blankSave) bad.push('目標清成空白，〔存〕還露出來');
   // 早會稿：〔改〕→ 打字 →〔取消〕→〔改〕，框裡是原句。
   const line = fx.snapshot.standup.lines.find((l) => !l.dropped);
   await page.click('[data-sum="standup"] [data-button="B05"]');
@@ -1230,6 +1241,50 @@ async function checkWeekEdits(browser, url, fx) {
   seen.week += 2;
   if (!focused) bad.push('早會稿按〔改〕後焦點不在輸入框');
   if (again !== line.text) bad.push(`早會稿〔改〕打字後〔取消〕，再〔改〕框裡是「${again}」，該是原句`);
+  await page.close();
+  return bad;
+}
+
+// 按完畫面真的變了（另開一頁，寬 1000）：規劃中重抓整包後，送出回來的那件要留在畫面上，不被假資料原樣蓋回去。
+// 〔→ 本週〕：那張卡離開挑選欄、總表多出那件；〔去處〕：按的那顆亮起來（aria-pressed）。
+async function checkWeekApplied(browser, url, fx) {
+  const bad = [];
+  const page = await browser.newPage({ viewport: { width: 1000, height: HEIGHT } });
+  await page.goto(url);
+  await page.waitForSelector('body[data-ready="yes"]');
+  const done = () => page.waitForFunction(() => ![...document.querySelectorAll('.res[aria-live]')].some((r) => r.textContent === '處理中…'), null, { timeout: 5000 });
+  const moved = (fx.replies ?? []).find((r) => r.sent.button === 'B39' && r.reply.ok && r.reply.job?.place === 'this_week');
+  // 送出中點了面板空白處：送完焦點不被拉回那顆鈕。
+  const stay = await page.locator('#panel [data-job]:has([data-button="B39"]:not([disabled]))').evaluateAll((es, m) => es.map((e) => e.dataset.job).find((j) => Number(j) !== m), moved?.sent.job);
+  if (stay) {
+    await page.click(`#panel [data-job="${stay}"] [data-button="B39"]`);
+    await page.locator('#panel .pb').click({ position: { x: 2, y: 2 } });
+    await done();
+    const at = await page.evaluate(() => document.activeElement?.dataset?.button ?? null);
+    seen.week++;
+    if (at === 'B39') bad.push(`按 #${stay}〔→ 本週〕送出中點了別處，送完焦點又被拉回那顆`);
+  }
+  if (!moved) bad.push('假資料裡沒有〔→ 本週〕成功搬進本週的回應，按完畫面變了沒查');
+  else {
+    const id = moved.sent.job;
+    await page.click(`#panel [data-job="${id}"] [data-button="B39"]`);
+    await done();
+    const at = await page.evaluate((i) => ({ picker: !!document.querySelector(`#panel [data-job="${i}"]`), board: !!document.querySelector(`#board [data-job="${i}"]`) }), id);
+    seen.week++;
+    if (at.picker || !at.board) bad.push(`按 #${id}〔→ 本週〕成功後${at.picker ? '卡片還在挑選欄' : ''}${!at.board ? '總表沒有那件' : ''}`);
+  }
+  const pick = (fx.replies ?? []).find((r) => r.sent.button === 'B44' && r.reply.ok && r.reply.job);
+  if (!pick) bad.push('假資料裡沒有去處鈕成功的回應，按完畫面變了沒查');
+  else {
+    const id = pick.sent.job;
+    const btn = `#board [data-job="${id}"] [data-button="B44"][data-to="${pick.sent.input.to}"]`;
+    if (await page.locator('#panel .close').isVisible()) await page.click('#panel .close');
+    await page.click(btn);
+    await done();
+    const on = await page.locator(btn).getAttribute('aria-pressed');
+    seen.week++;
+    if (on !== 'true') bad.push(`按 #${id} 去處〔${pick.sent.input.to}〕成功後那顆沒亮（aria-pressed=${on}）`);
+  }
   await page.close();
   return bad;
 }
@@ -1332,7 +1387,7 @@ async function runFixtures(chromium) {
         await page.close();
         if (ready && fx.snapshot.mode === 'planning' && width === WIDTHS[0]) {
           pickBad.push(...(await checkDrag(browser, `${srv.url}?f=${name}`)), ...(await checkPickerActs(browser, `${srv.url}?f=${name}`, fx)));
-          if (name === 'planning') weekBad.push(...(await checkWeekEdits(browser, `${srv.url}?f=${name}`, fx)));
+          if (name === 'planning') weekBad.push(...(await checkWeekEdits(browser, `${srv.url}?f=${name}`, fx)), ...(await checkWeekApplied(browser, `${srv.url}?f=${name}`, fx)));
         }
         // 右側面板：另開一頁（上面按過按鈕，畫面已經不是原文的樣子）。有面板假資料的每列都打開，沒有的查拿不到內容那行。
         const pn = panels

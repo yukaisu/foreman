@@ -17,6 +17,12 @@ let onChange = () => {};
 // main.js 交進來：面板開關之後要重畫總表（選中那列的框、左欄窄條）。
 export function setupPanel(fn) {
   onChange = fn;
+  // 送出中使用者自己點了別處或捲動：送完不把焦點搶回那顆鈕。
+  const forget = () => {
+    lost = null;
+  };
+  document.addEventListener('pointerdown', forget, true);
+  document.addEventListener('wheel', forget, { capture: true, passive: true });
 }
 
 export function panelKey() {
@@ -49,6 +55,7 @@ export function closePanel() {
   if (!cur) return;
   const key = cur.key;
   cur = null;
+  lost = null;
   $('lay').classList.remove('open');
   const el = $('panel');
   el.hidden = true;
@@ -143,7 +150,8 @@ function draw({ keepScroll = true } = {}) {
   fill(el, head, tabRow, pb, foot ? h('div', { class: 'pf' }, foot) : null);
   pb.scrollTop = scroll;
   const back = focus ? el.querySelector(focus) : null;
-  if (back && !back.disabled) back.focus();
+  // 捲動位置上面已經還回去，還焦點不再捲。
+  if (back && !back.disabled) back.focus({ preventScroll: true });
   lost = back?.disabled ? focus : null;
 }
 
