@@ -22,3 +22,9 @@ toml.workspace = true
 
 [build-dependencies]
 toml.workspace = true
+
+# 只給測試用的「下一版」執行檔：比正式版多一號改版檔，換新版的測試拿它當新版。
+# 登記成 example：cargo install 不會裝它；放 tests/ 底下，不算控制程式行數。
+[[example]]
+name = "foreman-next"
+path = "tests/next_version/next.rs"
