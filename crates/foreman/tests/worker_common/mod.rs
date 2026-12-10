@@ -1,5 +1,5 @@
 //! 工人那幾支測試共用的小工具：暫存資料夾、派工單、起工人（有時限）、等檔出現、等條件成立；
-//! 真的砍的那幾支（`run_kill`、`worker_kill`、`run_restart`、`run_and_worker_kill`）共用的亂數、
+//! 真的砍的那幾支（`run_kill`、`worker_kill`、`run_restart`、`run_and_worker_kill`、`swap_kill`；後兩支的砍法另在 `kill_common`）共用的亂數、
 //! 起好的 `foreman run`、對整個單位送訊號、三格 AI 表與照題目開工作。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
