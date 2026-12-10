@@ -13,6 +13,10 @@ const USAGE: &str = "用法：
                                       在工作停著的關卡上核准
   foreman job reject <編號> --seen <版本號> --note <原因>
                                       在關卡上退回：退到關卡寫的那一格，沒寫就取消整件
+  foreman job retry <編號> --seen <版本號>
+                                      停在不過或沒做完時再試
+  foreman job give <編號> --seen <版本號> 名字=值
+                                      停在缺資料時補上那一筆
   foreman job drop <編號> --seen <版本號> --reason <原因>
                                       放棄這件工作，一定要寫原因
   foreman job show <編號>             看工作放在哪、停在哪、每一步的經過

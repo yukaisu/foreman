@@ -1,4 +1,6 @@
 //! `foreman job start／approve／reject <編號> --seen <版本號>`：叫一件工作開始走、在關卡上核准或退回。
+//! `foreman job retry <編號> --seen <版本號>`：停在不過或沒做完時再試。
+//! `foreman job give <編號> --seen <版本號> 名字=值`：停在缺資料時補上那一筆。
 //! `foreman job drop <編號> --seen <版本號> --reason <原因>`：放棄一件工作。
 //!
 //! 刻意這樣，改之前先讀：
@@ -8,20 +10,23 @@
 //!   一個註定被擋的寫入搶鎖。
 //! - 工作不在本週時先替它移到本週再開始：兩筆寫入用同一個寫入的那一支，鎖一直拿著，別人插不進來；
 //!   第二筆失敗（讀不回表、資料檔出錯）時已經移到本週、還沒開始，照實印出來，不自動補做。
-//! - 什麼狀態收核准、退回只由照表算下一步的那段（`foreman_core::decide`）判斷，這裡不另寫一份；
-//!   被拒時印讀出來那一列的狀態（拒的時候什麼都沒寫，那就是現在的狀態）。
+//! - 什麼狀態收核准、退回、再試、補資料只由照表算下一步的那段（`foreman_core::decide`）與資料檔那層
+//!   （不在本週或沒按過開始時不准叫 AI）判斷，這裡不另寫一份；被拒時印讀出來那一列的狀態（拒的時候
+//!   什麼都沒寫，那就是現在的狀態）。再試、補資料收下但工作還不會動、或因為不在本週被拒時，只照讀到的
+//!   去處挑一句告訴人下一步（`not_going`、`fail_back_to` 是照表那段與 `place::may_go` 的第二份說法，
+//!   只拿來挑字）。
 //! - `drop` 不照 `start` 先擋讀不出來的工作：放棄要讓步驟表存壞的工作也清得掉（資料檔那層不讀表）。
 //!   存的狀態讀不回來的由資料檔那層回 `BadState`。
 
 use super::text::{self, Steps};
-use super::{Ctx, no_db, open_reader, report, show};
+use super::{Ctx, new, no_db, open_reader, report, show};
 use crate::cmd_table::say;
 use crate::store::writer::{Handle, Writer};
 use crate::store::{
-    Act, Actor, Applied, JobId, Move, MoveAct, Read, Readable, Shelf, StoreError, Words,
+    Act, Actor, Applied, JobId, JobRow, Move, MoveAct, Read, Readable, Shelf, StoreError, Words,
 };
-use foreman_core::decide::{Event, Refusal, Status};
-use foreman_core::place::Place;
+use foreman_core::decide::{Event, Refusal, Status, Why};
+use foreman_core::place::{self, Place};
 use foreman_core::start::Waited;
 use foreman_core::table::Body;
 
@@ -165,18 +170,12 @@ pub fn reject(ctx: &Ctx, job: JobId, seen: i64, note: &Words) -> u8 {
 
 /// 核准（`note` 是 `None`）或退回共用的一段：讀出那一列 → 比版本號 → 送 → 照結果印。
 fn gate(ctx: &Ctx, job: JobId, seen: i64, note: Option<&Words>) -> u8 {
-    let read = match read_row(ctx, job) {
-        Ok(read) => read,
+    let (read, run) = match checked_row(ctx, job, seen) {
+        Ok(pair) => pair,
         Err(code) => return code,
     };
     let row = &read.row;
     let steps = Steps::new(read.table.as_ref());
-    if seen != row.version {
-        let current = row.version;
-        return report(ctx, &StoreError::Stale { job, current, seen });
-    }
-    // 狀態沒有執行編號時帶上一次的，照樣送：收不收只由照表算下一步的那段判斷。
-    let run = row.job.status.run().unwrap_or(row.job.last_run);
     let (what, event) = match note {
         None => ("核准", Event::Approve { run }),
         Some(n) => (
@@ -195,14 +194,7 @@ fn gate(ctx: &Ctx, job: JobId, seen: i64, note: Option<&Words>) -> u8 {
         Ok(applied) => applied,
         Err(StoreError::Refused(
             Refusal::Finished | Refusal::NotNow | Refusal::StaleRun { .. },
-        )) => {
-            say(&format!(
-                "沒有照做：工作 {job} 現在{}，不收{what}（第 {} 版）",
-                text::status(&row.job.status, &steps),
-                row.version
-            ));
-            return 1;
-        }
+        )) => return refused_here(job, row, &steps, what),
         Err(e) => return report(ctx, &e),
     };
     let version = applied.version;
@@ -230,6 +222,169 @@ fn gate(ctx: &Ctx, job: JobId, seen: i64, note: Option<&Words>) -> u8 {
                 _ => format!("退回了：工作 {job} 現在{now}（第 {version} 版）"),
             }
         }
+    };
+    say(&line);
+    0
+}
+
+/// 這件事在讀出來那一列的狀態下不收（做完了、停的地方不對、執行編號對不上）：印現在的狀態，結束碼 1。
+fn refused_here(job: JobId, row: &JobRow, steps: &Steps, what: &str) -> u8 {
+    say(&format!(
+        "沒有照做：工作 {job} 現在{}，不收{what}（第 {} 版）",
+        text::status(&row.job.status, steps),
+        row.version
+    ));
+    1
+}
+
+/// 讀出來那一列（比過版本號），與這次送的事要帶的執行編號。
+fn checked_row(ctx: &Ctx, job: JobId, seen: i64) -> Result<(Readable, u64), u8> {
+    let read = read_row(ctx, job)?;
+    let row = &read.row;
+    if seen != row.version {
+        let current = row.version;
+        return Err(report(ctx, &StoreError::Stale { job, current, seen }));
+    }
+    // 狀態沒有執行編號時帶上一次的，照樣送：收不收只由照表算下一步的那段判斷。
+    let run = row.job.status.run().unwrap_or(row.job.last_run);
+    Ok((read, run))
+}
+
+/// 工作為什麼還不會往下走（只在 `place::may_go` 不成立時呼叫）。
+fn not_going(place: Place, started: bool) -> &'static str {
+    match (place, started) {
+        (Place::ThisWeek, _) => "還沒按開始",
+        _ => "不在本週",
+    }
+}
+
+/// 收下了、但它不會往下走時接在後面的那半句：「，但它不在本週，還不會往下走；要它動先 …」。會走就是空的。
+fn stays(ctx: &Ctx, job: JobId, applied: &Applied) -> Option<String> {
+    if place::may_go(applied.place, applied.started) {
+        return None;
+    }
+    let start = ctx.cmd(&format!("start {job} --seen {}", applied.version));
+    Some(format!(
+        "，但它{}，還不會往下走；要它動先 {start}",
+        not_going(applied.place, applied.started)
+    ))
+}
+
+/// 停在不過或沒做完時再試。
+pub fn retry(ctx: &Ctx, job: JobId, seen: i64) -> u8 {
+    let (read, run) = match checked_row(ctx, job, seen) {
+        Ok(pair) => pair,
+        Err(code) => return code,
+    };
+    let row = &read.row;
+    let steps = Steps::new(read.table.as_ref());
+    let writer = match Writer::open(&ctx.db, super::clock()) {
+        Ok(w) => w,
+        Err(e) => return report(ctx, &e),
+    };
+    let applied = match send_event(&writer.handle(), job, seen, Event::Retry { run }) {
+        Ok(applied) => applied,
+        // 沒做完的再試要馬上叫 AI 重做，不在本週（或沒按開始）時資料檔那層不准，回 `NotNow`。
+        Err(StoreError::Refused(Refusal::NotNow))
+            if matches!(
+                row.job.status,
+                Status::WaitingYou {
+                    why: Why::Broken { .. },
+                    ..
+                }
+            ) && !place::may_go(row.place, row.started) =>
+        {
+            let start = ctx.cmd(&format!("start {job} --seen {}", row.version));
+            say(&format!(
+                "沒有照做：工作 {job} {}，再試會叫 AI 馬上重做；先 {start}，再照它印的版本號再試",
+                not_going(row.place, row.started)
+            ));
+            return 1;
+        }
+        Err(StoreError::Refused(
+            Refusal::Finished | Refusal::NotNow | Refusal::StaleRun { .. },
+        )) => return refused_here(job, row, &steps, "再試"),
+        Err(e) => return report(ctx, &e),
+    };
+    // 收了就一定是停在不過或沒做完；從哪格重做照表那段的規則再說一次，只拿來印。
+    let from = match &row.job.status {
+        Status::WaitingYou {
+            step,
+            why: Why::Failed { .. },
+            ..
+        } => steps.name(fail_back_to(&read, *step)),
+        Status::WaitingYou { step, .. } => steps.name(*step),
+        // 照表那段只在停下等你時收再試，走不到這裡；真的走到也照實印現在的狀態。
+        _ => String::new(),
+    };
+    let version = applied.version;
+    let line = match stays(ctx, job, &applied) {
+        _ if from.is_empty() => format!(
+            "再試了：工作 {job} 現在{}（第 {version} 版）",
+            text::row_status(&applied.job.status, applied.place, applied.started, &steps)
+        ),
+        None => format!(
+            "再試了：工作 {job} 從{from} 重做，現在{}（第 {version} 版）",
+            text::status(&applied.job.status, &steps)
+        ),
+        Some(rest) => format!("再試了：工作 {job} 會從{from} 重做{rest}"),
+    };
+    say(&line);
+    0
+}
+
+/// 不過的那格表裡寫的「退回到哪一格」（從 0 算）；沒寫、讀不到是原格。照 `decide` 的 `retry_failed`。
+fn fail_back_to(read: &Readable, step: usize) -> usize {
+    let to = read.table.as_ref().and_then(|table| {
+        let (Body::Ai { on_fail, .. } | Body::Program { on_fail, .. }) =
+            &table.steps.get(step)?.body
+        else {
+            return None;
+        };
+        let id = &on_fail.as_ref()?.back_to;
+        table.steps.iter().position(|s| &s.id == id)
+    });
+    to.unwrap_or(step)
+}
+
+/// 停在缺資料時補上那一筆。值照表宣告的型別轉，轉不過去原樣送，由照表那段回「不對」。
+pub fn give(ctx: &Ctx, job: JobId, seen: i64, fact: &str, raw: &str) -> u8 {
+    let (read, run) = match checked_row(ctx, job, seen) {
+        Ok(pair) => pair,
+        Err(code) => return code,
+    };
+    let row = &read.row;
+    let steps = Steps::new(read.table.as_ref());
+    let value = new::typed_one(read.table.as_ref(), fact, raw);
+    let shown = text::value(&value);
+    let writer = match Writer::open(&ctx.db, super::clock()) {
+        Ok(w) => w,
+        Err(e) => return report(ctx, &e),
+    };
+    let event = Event::GiveFact {
+        run,
+        fact: fact.to_string(),
+        value,
+    };
+    let applied = match send_event(&writer.handle(), job, seen, event) {
+        Ok(applied) => applied,
+        // 不交給 `report`：它印的是資料檔錯誤的說法，會多一段「這件事現在不收：」。
+        Err(StoreError::Refused(wrong @ Refusal::WrongFact { .. })) => {
+            say(&format!("沒有照做：{wrong}"));
+            return 1;
+        }
+        Err(StoreError::Refused(
+            Refusal::Finished | Refusal::NotNow | Refusal::StaleRun { .. },
+        )) => return refused_here(job, row, &steps, "補資料"),
+        Err(e) => return report(ctx, &e),
+    };
+    let version = applied.version;
+    let line = match stays(ctx, job, &applied) {
+        None => format!(
+            "補上了：工作 {job} 的 {fact} 是 {shown}，現在{}（第 {version} 版）",
+            text::status(&applied.job.status, &steps)
+        ),
+        Some(rest) => format!("補上了：工作 {job} 的 {fact} 是 {shown}{rest}"),
     };
     say(&line);
     0

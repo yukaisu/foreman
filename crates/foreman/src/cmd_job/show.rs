@@ -8,7 +8,7 @@ use crate::store::{HistoryRow, JobId, Millis, Read, StoreError, Unreadable};
 use foreman_core::decide::Status;
 use foreman_core::place::Place;
 use foreman_core::start::Waited;
-use foreman_core::table::{FactSource, Value};
+use foreman_core::table::FactSource;
 
 pub fn run(ctx: &Ctx, job: i64) -> u8 {
     let reader = match open_reader(&ctx.db) {
@@ -102,7 +102,7 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
             .facts
             .iter()
             .filter(|(k, _)| given_here(k) == given)
-            .map(|(k, v)| format!("{k} = {}", value(v)))
+            .map(|(k, v)| format!("{k} = {}", text::value(v)))
             .collect();
         list.join("、")
     };
@@ -197,13 +197,5 @@ fn print_history(history: &[HistoryRow], steps: &Steps, now: Millis) {
             text::actor(&h.actor),
             text::note(&h.note, steps)
         ));
-    }
-}
-
-fn value(v: &Value) -> String {
-    match v {
-        Value::Bool(b) => b.to_string(),
-        Value::Int(n) => n.to_string(),
-        Value::Str(s) => format!("{s:?}"),
     }
 }

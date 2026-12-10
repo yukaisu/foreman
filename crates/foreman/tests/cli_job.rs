@@ -613,7 +613,9 @@ fn usage_lists_every_job_command_the_readme_lists() {
     commands.dedup();
     assert_eq!(
         commands,
-        ["approve", "drop", "list", "new", "reject", "show", "start"],
+        [
+            "approve", "drop", "give", "list", "new", "reject", "retry", "show", "start"
+        ],
         "README 列的指令"
     );
     let usage = run_env(Path::new("/nonexistent"), None, &["job"]).err;

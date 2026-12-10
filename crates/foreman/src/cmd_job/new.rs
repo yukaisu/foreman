@@ -154,17 +154,18 @@ fn words(raw: Option<&str>, blank: &str) -> Result<Option<Words>, ()> {
 fn typed(table: &Table, given: &[(String, String)]) -> BTreeMap<String, Value> {
     given
         .iter()
-        .map(|(name, raw)| {
-            let ty = table.facts.get(name).map(|f| f.ty);
-            let value = match ty {
-                Some(FactType::Bool) => raw.parse::<bool>().ok().map(Value::Bool),
-                Some(FactType::Int) => raw.parse::<i64>().ok().map(Value::Int),
-                Some(FactType::String) | None => None,
-            };
-            (
-                name.clone(),
-                value.unwrap_or_else(|| Value::Str(raw.clone())),
-            )
-        })
+        .map(|(name, raw)| (name.clone(), typed_one(Some(table), name, raw)))
         .collect()
+}
+
+/// 一筆資料照表宣告的型別轉（`job new --given`、`job give` 共用）。表讀不回來、名字沒宣告、轉不過去的
+/// 原樣當字串，由照表那段回「不對」。
+pub fn typed_one(table: Option<&Table>, name: &str, raw: &str) -> Value {
+    let ty = table.and_then(|t| t.facts.get(name)).map(|f| f.ty);
+    let value = match ty {
+        Some(FactType::Bool) => raw.parse::<bool>().ok().map(Value::Bool),
+        Some(FactType::Int) => raw.parse::<i64>().ok().map(Value::Int),
+        Some(FactType::String) | None => None,
+    };
+    value.unwrap_or_else(|| Value::Str(raw.to_string()))
 }

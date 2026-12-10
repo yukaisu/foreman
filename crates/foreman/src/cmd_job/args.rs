@@ -47,6 +47,20 @@ pub enum Cmd {
         note: Words,
         db: Option<PathBuf>,
     },
+    Retry {
+        job: JobId,
+        seen: i64,
+        db: Option<PathBuf>,
+    },
+    Give {
+        job: JobId,
+        seen: i64,
+        /// 補哪一筆資料（名字不空白，有沒有宣告由照表那段判斷）。
+        fact: String,
+        /// 值還沒照表轉型別。
+        raw: String,
+        db: Option<PathBuf>,
+    },
 }
 
 /// `job new` 讀好的參數。
@@ -137,7 +151,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
             "--after",
             "--not-before",
         ],
-        "start" | "approve" => &["--db", "--seen"],
+        "start" | "approve" | "retry" | "give" => &["--db", "--seen"],
         "reject" => &["--db", "--seen", "--note"],
         "drop" => &["--db", "--seen", "--reason"],
         "show" | "list" => &["--db"],
@@ -222,6 +236,39 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                     .as_deref()
                     .and_then(Words::new)
                     .ok_or("job reject 要給 --note <退回原因>，不能是空白")?,
+                db: raw.db.map(PathBuf::from),
+            })
+        }
+        "retry" => {
+            let [job] = take(raw.positional, "job retry 後面要接工作編號")?;
+            Ok(Cmd::Retry {
+                job: job_id(&job)?,
+                seen: seen(raw.seen, "job retry")?,
+                db: raw.db.map(PathBuf::from),
+            })
+        }
+        "give" => {
+            let n = raw.positional.len();
+            let Ok([job, item]) = <[OsString; 2]>::try_from(raw.positional) else {
+                return Err(match n {
+                    0 => "job give 後面要接工作編號和 名字=值".to_string(),
+                    1 => "job give 工作編號後面要接 名字=值".to_string(),
+                    _ => format!("多給了參數：只要工作編號和一個 名字=值，收到 {n} 個"),
+                });
+            };
+            let item = item.to_string_lossy();
+            // 照第一個 `=` 切：值裡可以有 `=`，也可以是空的（文字資料）。
+            let Some((fact, value)) = item.split_once('=') else {
+                return Err(format!("job give 的資料要寫成 名字=值，收到「{item}」"));
+            };
+            if fact.trim().is_empty() {
+                return Err(format!("job give 的資料名字不能是空白，收到「{item}」"));
+            }
+            Ok(Cmd::Give {
+                job: job_id(&job)?,
+                seen: seen(raw.seen, "job give")?,
+                fact: fact.to_string(),
+                raw: value.to_string(),
                 db: raw.db.map(PathBuf::from),
             })
         }
