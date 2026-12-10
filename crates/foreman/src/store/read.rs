@@ -97,7 +97,7 @@ impl Reader {
         raws.into_iter().map(|raw| self.read_one(raw)).collect()
     }
 
-    /// 這件工作的歷史，照第幾筆排。沒有這件工作、或第 1 版升上來還沒走過的，回空的。
+    /// 這件工作的歷史，照第幾筆排。沒有這件工作、或這版之前開、還沒走過的，回空的。
     /// 哪一筆轉不回來回 `BadState`。
     pub fn history(&self, job: JobId) -> Result<Vec<HistoryRow>, StoreError> {
         let mut stmt = self.conn.prepare(
