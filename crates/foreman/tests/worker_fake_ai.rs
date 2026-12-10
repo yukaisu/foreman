@@ -1,8 +1,9 @@
 //! 假 AI 的起落紀錄與兩種新演法：同一件工作同時兩個在跑會記 `clash`、不同工作或前一個死了不會；
 //! `ignore-term` 收到 SIGTERM 不死、強制砍才死；`background` 開的背景程式不會拖住讀它輸出的一方；
+//! 紀錄檔位置寫在題目裡（`fake: record <檔>`）也記得到，寫錯（相對路徑、兩次、跟 `--record` 一起給）結束碼 2。
 //! `--session-id`、`--resume` 讀完題目後先印「對話開了」；`fake: sh` 在目前資料夾跑完才交結果。
 //!
-//! 邊界：直接起 `foreman fake-ai --record`（不經工人），自己設 `FOREMAN_JOB`、`FOREMAN_RUN`、送題目行；
+//! 邊界：直接起 `foreman fake-ai`（不經工人），自己設 `FOREMAN_JOB`、`FOREMAN_RUN`、送題目行；
 //! 程序、檔、鎖、訊號、時間都是真的。
 //! 保護不到：經工人與系統起的假 AI（tests/worker_systemd.rs）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -25,9 +26,14 @@ struct Fake {
 
 impl Fake {
     fn start(record: &Path, job: i64, run: u64, prompt: &str) -> Fake {
+        Fake::spawn(&["--record".as_ref(), record.as_os_str()], job, run, prompt)
+    }
+
+    /// 起假 AI，指令列參數照給（`fake-ai` 後面那些）。
+    fn spawn(args: &[&std::ffi::OsStr], job: i64, run: u64, prompt: &str) -> Fake {
         let mut child = Command::new(env!("CARGO_BIN_EXE_foreman"))
-            .args(["fake-ai", "--record"])
-            .arg(record)
+            .arg("fake-ai")
+            .args(args)
             .env("FOREMAN_JOB", job.to_string())
             .env("FOREMAN_RUN", run.to_string())
             .stdin(Stdio::piped())
@@ -246,28 +252,94 @@ fn background_program_does_not_hold_the_output() {
         .status();
 }
 
+/// 起假 AI、送題目、關輸入、等它結束，回（結束碼, 錯誤輸出）。
+fn run_once(args: &[&str], env: &[(&str, &str)], prompt: &str) -> (Option<i32>, String) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_foreman"));
+    cmd.arg("fake-ai")
+        .args(args)
+        .env_remove("FOREMAN_JOB")
+        .env_remove("FOREMAN_RUN")
+        .envs(env.iter().copied())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let _ = writeln!(stdin, "{}", prompt_line(prompt));
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn record_in_prompt_writes_start_and_end() {
+    let record = record_file("prompt-record");
+    let prompt = format!("fake: record {}\nfake: result passed", record.display());
+    let mut fake = Fake::spawn(&[], 7, 2, &prompt);
+    wait_started(&record, &fake);
+    drop(fake.stdin.take());
+    assert_eq!(fake.child.wait().unwrap().code(), Some(0));
+    let rows = entries(&record);
+    let events: Vec<(RecordEvent, i64, u64, u32)> = rows
+        .iter()
+        .map(|e| (e.event, e.job, e.run, e.pid))
+        .collect();
+    let pid = fake.pid();
+    assert_eq!(
+        events,
+        [
+            (RecordEvent::Start, 7, 2, pid),
+            (RecordEvent::End, 7, 2, pid)
+        ],
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn record_in_prompt_survives_becoming_term_ignored() {
+    let record = record_file("prompt-record-ignore-term");
+    let prompt = format!(
+        "fake: ignore-term\nfake: record {}\nfake: work 30000",
+        record.display()
+    );
+    let mut fake = Fake::spawn(&[], 7, 2, &prompt);
+    // 換成「不理」那一份之後才開紀錄檔：記得到代表紀錄檔位置跟著劇本傳過去了。
+    wait_started(&record, &fake);
+    fake.kill();
+    assert_eq!(clashes(&record), 0, "{:?}", entries(&record));
+}
+
+#[test]
+fn record_in_prompt_mistakes_exit_2() {
+    let record = record_file("prompt-record-bad");
+    let abs = record.to_str().unwrap();
+    let env = [("FOREMAN_JOB", "7"), ("FOREMAN_RUN", "2")];
+    // 相對路徑、空的：會落進每次執行自己的資料夾，散成很多份。
+    for line in ["fake: record 紀錄.txt", "fake: record"] {
+        let (code, err) = run_once(&[], &env, line);
+        assert_eq!(code, Some(2), "{line}：{err}");
+        assert!(err.contains(line) && err.contains("絕對路徑"), "{err}");
+    }
+    let twice = format!("fake: record {abs}\nfake: record {abs}");
+    let (code, err) = run_once(&[], &env, &twice);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("寫了兩次") && err.contains(abs), "{err}");
+    // 指令列與題目都給：不默默挑一個；配「不理客氣結束」也一樣在換之前就擋。
+    for extra in ["", "\nfake: ignore-term"] {
+        let prompt = format!("fake: record {abs}{extra}");
+        let (code, err) = run_once(&["--record", abs], &env, &prompt);
+        assert_eq!(code, Some(2), "{prompt}：{err}");
+        assert!(err.contains("只能給一個"), "{err}");
+    }
+    assert!(entries(&record).is_empty(), "寫錯時不該記任何一行");
+}
+
 #[test]
 fn bad_arguments_or_missing_job_exit_2() {
-    let run = |args: &[&str], env: &[(&str, &str)]| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_foreman"));
-        cmd.arg("fake-ai")
-            .args(args)
-            .env_remove("FOREMAN_JOB")
-            .env_remove("FOREMAN_RUN")
-            .envs(env.iter().copied())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-        let mut child = cmd.spawn().unwrap();
-        let mut stdin = child.stdin.take().unwrap();
-        let _ = writeln!(stdin, "{}", prompt_line("fake: result passed"));
-        drop(stdin);
-        let out = child.wait_with_output().unwrap();
-        (
-            out.status.code(),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-        )
-    };
+    let run = |args: &[&str], env: &[(&str, &str)]| run_once(args, env, "fake: result passed");
     let record = record_file("bad");
     let record = record.to_str().unwrap();
     let (code, err) = run(&["--不認得"], &[]);

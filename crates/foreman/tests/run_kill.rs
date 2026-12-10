@@ -14,6 +14,8 @@
 //! （`sync_data` 之後的事，靠 SQLite 與作業系統）；流水帳寫到一半（幾乎砍不到，`ledger_tail.rs` 用造好的檔測）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod worker_common;
+
 use foreman::cmd_table::read_under;
 use foreman::engine::outside::AppendLog;
 use foreman::store::read::Reader;
@@ -26,6 +28,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+use worker_common::Rng;
 
 const KILLS: usize = 30;
 const MAX_WAIT_MS: u64 = 400;
@@ -104,18 +107,6 @@ const BIG_SCRIPT: &str = r#"{"children": [
     {"table": "line4", "title": "子二", "facts": {}},
     {"table": "line4", "title": "子三", "facts": {}}
 ]}"#;
-
-/// 測試裡的亂數（xorshift64），只用來決定等多久。
-struct Rng(u64);
-
-impl Rng {
-    fn below(&mut self, n: u64) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0 % n
-    }
-}
 
 struct Place {
     dir: PathBuf,
