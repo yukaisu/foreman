@@ -21,7 +21,7 @@ use foreman::store::writer::{Handle, Writer};
 use foreman::store::{Actor, JobId, Ledger, LedgerAct, Millis, NewJob, ProcId, Read, RunRow};
 use foreman::worker::message::{
     BEAT_FILE, Beat, FORMAT, Finish, Outcome, RESULT_FILE, read_order, run_dir, write_beat,
-    write_finish,
+    write_finish, write_order,
 };
 use foreman::worker::service::{STOP_GRACE, ServiceError, Services, Started, WorkerCommand};
 use foreman::worker::watch::{self, Config, Watcher};
@@ -225,6 +225,54 @@ fn rig(name: &str) -> Rig {
 }
 
 impl Rig {
+    /// 控制程式重開：巡查與裡面看著工人的都換成新的（記憶體裡的全忘），資料檔、假系統、時間照舊。
+    fn restart(&mut self) {
+        let watcher = self.fresh();
+        self.engine = Engine::new(
+            self.h.clone(),
+            Reader::open(&self.db).unwrap(),
+            watcher,
+            AppendLog::new(log_path(&self.db)),
+            tables_dir(&self.db),
+        );
+    }
+
+    /// 「叫 AI 做執行 `run`」那筆擺回沒標做完（控制程式記了借出、還沒標做完就被砍）。
+    fn unmark_run(&self, job: JobId, run: u64) {
+        let n = Connection::open(&self.db)
+            .unwrap()
+            .execute(
+                "UPDATE effects SET done_at = NULL WHERE job_id = ?1 AND kind = 'run' \
+                 AND json_extract(effect, '$.run') = ?2",
+                rusqlite::params![job, i64::try_from(run).unwrap()],
+            )
+            .unwrap();
+        assert_eq!(n, 1, "工作 {job} 執行 {run} 沒有叫 AI 做那一筆");
+    }
+
+    /// 假系統裡這個單位現在的主程序。
+    fn proc_now(&self, job: JobId, run: u64) -> Option<ProcId> {
+        let u = self.unit(job, run);
+        self.sys.w().procs.get(&u).copied()
+    }
+
+    /// 把系統裡這個單位的主程序換成 `p`（同名的換了一支）。
+    fn swap_proc(&self, job: JobId, run: u64, p: ProcId) {
+        let u = self.unit(job, run);
+        self.sys.w().procs.insert(u, p);
+    }
+
+    /// 這個單位還在名單上，但主程序已經不在（系統正在收）。
+    fn draining(&self, job: JobId, run: u64) {
+        let u = self.unit(job, run);
+        self.sys.w().procs.remove(&u);
+    }
+
+    /// 上一輪的錯裡有沒有含這段字的。
+    fn has_error(&self, part: &str) -> bool {
+        self.w().errors.iter().any(|e| e.contains(part))
+    }
+
     /// 另一個看著工人的（像控制程式重開了），跟巡查裡那個共用同一個假系統與資料檔。
     fn fresh(&self) -> Watcher<Sys> {
         let reader = Reader::open(&self.db).unwrap();
@@ -635,13 +683,18 @@ fn row_12_failed_start_records_nothing_and_retries() {
 
 #[test]
 fn row_13_started_but_not_lent_is_picked_up_after_restart() {
-    // 還活著：補記，不起第二個。
+    // 還活著、資料夾的派工單是這次的：補記（連同主程序），不起第二個。
+    // 派工單由一次真的派工寫好（那次系統起不來，像起了之後沒記借出）。
     let mut r = rig("r13a");
     let job = r.open(AI1);
-    r.alive(job, 1);
+    r.sys.w().start_fails = 1;
+    r.tick();
+    let p = r.alive(job, 1);
     r.tick();
     assert!(r.starts().is_empty());
-    assert!(r.run_row(job, 1).worker.is_some());
+    let row = r.run_row(job, 1);
+    assert!(row.worker.is_some());
+    assert_eq!(row.proc, Some(p), "補記時沒記下主程序");
     // 不在了但結果檔在：補記，結果由同一輪收。派工單由一次真的派工寫好（那次系統起不來，像起了之後沒記借出）。
     let mut r = rig("r13b");
     let job = r.open(AI1);
@@ -924,4 +977,350 @@ fn row_26_worker_that_stops_beating_expires_even_though_its_beat_file_stays() {
         Some(until),
         "同一次回報不再續期"
     );
+}
+
+// ───────────── 控制程式重開後核對工人是不是當初起的那一支（第 27～37 列） ─────────────
+
+/// 起好一件一格 AI 的工作、借給工人（兩個數字記好了），回工作與那一支主程序。
+fn lent_job(name: &str) -> (Rig, JobId, ProcId) {
+    let mut r = rig(name);
+    let job = r.open(AI1);
+    r.tick();
+    let p = r.proc_now(job, 1).expect("起了的工人沒有主程序");
+    assert_eq!(r.run_row(job, 1).proc, Some(p), "借出時沒記下主程序");
+    (r, job, p)
+}
+
+#[test]
+fn row_27_restart_adopts_the_same_worker() {
+    let (mut r, job, p) = lent_job("r27");
+    r.ticks(5);
+    assert_eq!(r.w().adopted, 0, "平常那一輪不核對");
+    r.restart();
+    r.tick();
+    assert_eq!(r.w().adopted, 1);
+    assert_eq!(r.w().mismatched, 0);
+    assert_eq!(r.stops_of(job, 1), 0, "對得上的被請收了");
+    assert_eq!(r.starts().len(), 1, "對得上的被重派了");
+    assert_eq!(
+        r.run_row(job, 1).lease_until,
+        Some(r.t + 60 * SEC),
+        "期限從現在起再給 60 秒"
+    );
+    assert_eq!(r.run_row(job, 1).proc, Some(p));
+    r.tick();
+    assert_eq!(r.w().adopted, 0, "只核對重開那一輪");
+    r.finish(job, 1, passed());
+    r.tick();
+    assert_eq!(r.status(job), Status::Done);
+    assert_eq!(r.count(job, "worker_lost"), 0);
+}
+
+/// 第 28 列的三小段：怎麼讓系統裡的那一支跟記的對不上，與錯誤句要有的字。
+fn mismatch_case(name: &str, skew: impl FnOnce(&Rig, JobId, ProcId), want: &str) {
+    let (mut r, job, _) = lent_job(name);
+    skew(&r, job, r.proc_now(job, 1).unwrap());
+    r.restart();
+    r.tick();
+    assert_eq!(r.w().mismatched, 1, "{name}：沒認出對不上");
+    assert_eq!(r.w().lost, 0, "{name}：對不上算進了工人不見");
+    assert_eq!(r.w().adopted, 0);
+    assert_eq!(r.stops_of(job, 1), 1, "{name}：同名的那一支沒被請收");
+    assert_eq!(
+        r.count(job, "worker_lost"),
+        1,
+        "{name}：歷史記的是工人不見了"
+    );
+    assert!(
+        r.has_error(want),
+        "{name}：錯誤句沒有「{want}」：{:?}",
+        r.w().errors
+    );
+    assert!(
+        r.has_error("已請系統收掉，這一格重派"),
+        "{:?}",
+        r.w().errors
+    );
+    // 重派出來的新執行：舊的還在時不起。
+    r.tick();
+    assert_eq!(r.status(job), Status::Running { step: 0, run: 2 });
+    assert_eq!(r.starts().len(), 1, "{name}：舊的還在就起了新的");
+    r.die(job, 1);
+    r.tick();
+    assert_eq!(r.starts(), vec![r.unit(job, 1), r.unit(job, 2)], "{name}");
+}
+
+#[test]
+fn row_28_restart_stops_and_redispatches_a_different_worker_of_the_same_name() {
+    mismatch_case(
+        "r28a",
+        |r, job, was| {
+            r.swap_proc(
+                job,
+                1,
+                ProcId {
+                    pid: was.pid + 777,
+                    started: was.started + 5,
+                },
+            )
+        },
+        "記的是程序",
+    );
+    mismatch_case(
+        "r28b",
+        |r, job, was| {
+            r.swap_proc(
+                job,
+                1,
+                ProcId {
+                    pid: was.pid,
+                    started: was.started + 5,
+                },
+            )
+        },
+        "程序編號都是",
+    );
+    mismatch_case(
+        "r28c",
+        |r, job, _| {
+            Connection::open(&r.db)
+                .unwrap()
+                .execute(
+                    "UPDATE runs SET worker_pid = NULL, worker_started = NULL WHERE job_id = ?1",
+                    [job],
+                )
+                .unwrap();
+        },
+        "沒記過是哪一支",
+    );
+}
+
+#[test]
+fn row_29_mismatch_with_result_already_handed_in_follows_the_result() {
+    let (mut r, job, was) = lent_job("r29");
+    r.swap_proc(
+        job,
+        1,
+        ProcId {
+            pid: was.pid + 1,
+            started: was.started + 1,
+        },
+    );
+    r.finish(job, 1, passed());
+    r.restart();
+    r.tick();
+    assert_eq!(r.status(job), Status::Done, "結果交了就照結果走");
+    assert_eq!(r.w().mismatched, 0);
+    assert_eq!(r.count(job, "worker_lost"), 0);
+    assert_eq!(r.starts().len(), 1, "沒有重派");
+}
+
+#[test]
+fn row_30_restart_with_procs_unreachable_waits_and_checks_next_round() {
+    let (mut r, job, was) = lent_job("r30");
+    r.swap_proc(
+        job,
+        1,
+        ProcId {
+            pid: was.pid + 1,
+            started: was.started + 1,
+        },
+    );
+    r.restart();
+    r.sys.w().procs_fail = true;
+    r.tick();
+    assert!(r.w().unreachable);
+    assert!(r.has_error("問不到主程序"), "{:?}", r.w().errors);
+    assert_eq!(r.stops_of(job, 1), 0, "問不到時收了工人");
+    assert_eq!(r.w().mismatched, 0);
+    r.tick();
+    assert_eq!(r.stops_of(job, 1), 0, "還問不到");
+    r.sys.w().procs_fail = false;
+    r.tick();
+    assert_eq!(r.w().mismatched, 1, "問得到的那一輪照樣核對");
+    assert_eq!(r.stops_of(job, 1), 1);
+    r.tick();
+    let asked = r.sys.w().procs_asked;
+    r.ticks(3);
+    assert_eq!(
+        r.sys.w().procs_asked,
+        asked,
+        "核對完之後平常那一輪不再問主程序"
+    );
+}
+
+#[test]
+fn row_31_unlent_same_name_worker_with_someone_elses_order_is_stopped_not_lent() {
+    let mut r = rig("r31");
+    let job = r.open(AI1);
+    r.sys.w().start_fails = 1;
+    r.tick();
+    // 資料夾裡的派工單不是這次執行的（開始時間對不上）。
+    let dir = r.dir(job, 1);
+    let mut order = read_order(&dir).unwrap().unwrap();
+    order.opened_at = order.opened_at.map(|t| t - 99);
+    write_order(&dir, &order).unwrap();
+    r.alive(job, 1);
+    r.tick();
+    assert_eq!(r.run_row(job, 1).worker, None, "別人的工人被記成借出");
+    assert_eq!(r.stops_of(job, 1), 1, "別人的工人沒被請收");
+    assert!(r.starts().is_empty());
+    r.tick();
+    assert_eq!(r.run_row(job, 1).worker, None);
+    r.die(job, 1);
+    r.tick();
+    assert_eq!(r.starts(), vec![r.unit(job, 1)], "不在之後重新派");
+    let order = read_order(&dir).unwrap().unwrap();
+    assert_eq!(order.opened_at, Some(r.run_row(job, 1).started_at));
+    let moved = std::fs::read_dir(&r.runs)
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("j{job}-r1.old-"))
+        })
+        .count();
+    assert_eq!(moved, 1, "舊資料夾搬到旁邊");
+}
+
+#[test]
+fn row_32_procs_unreachable_right_after_start_lends_next_round() {
+    let mut r = rig("r32");
+    let job = r.open(AI1);
+    r.sys.w().procs_fail = true;
+    r.tick();
+    assert_eq!(r.starts().len(), 1);
+    assert_eq!(r.run_row(job, 1).worker, None, "問不到主程序就記了借出");
+    assert_eq!(r.w().not_yet, 1);
+    r.sys.w().procs_fail = false;
+    r.tick();
+    assert_eq!(r.starts().len(), 1, "不起第二個");
+    let row = r.run_row(job, 1);
+    assert!(row.worker.is_some());
+    assert!(row.proc.is_some());
+    assert_eq!(row.proc, r.proc_now(job, 1));
+}
+
+#[test]
+fn row_33_main_process_already_gone_lends_without_numbers() {
+    let mut r = rig("r33");
+    let job = r.open(AI1);
+    let sys = r.sys.clone();
+    r.sys.w().on_start = Some(Box::new(move || sys.w().procs.clear()));
+    r.tick();
+    let row = r.run_row(job, 1);
+    assert!(row.worker.is_some());
+    assert_eq!(row.proc, None);
+}
+
+#[test]
+fn row_34_draining_unit_is_not_judged_until_it_leaves_the_list() {
+    let (mut r, job, _) = lent_job("r34");
+    r.draining(job, 1);
+    r.restart();
+    r.tick();
+    assert_eq!(r.stops_of(job, 1), 0, "正在收的被請收了");
+    assert_eq!(r.w().adopted, 0);
+    assert_eq!(r.w().mismatched, 0);
+    assert_eq!(r.w().lost, 0);
+    assert_eq!(r.count(job, "worker_lost"), 0, "正在收的算活著");
+    r.ticks(2);
+    assert_eq!(r.count(job, "worker_lost"), 0);
+    r.die(job, 1);
+    r.tick();
+    assert_eq!(r.w().lost, 1, "從名單上消失那一輪判不見了");
+}
+
+/// 第 35 列：記了借出（兩欄是甲）、叫 AI 做那筆還沒標做完就重開，同名的單位現在是乙。
+fn relent_case(name: &str, same_pid: bool, want: &str) {
+    let (mut r, job, was) = lent_job(name);
+    r.unmark_run(job, 1);
+    let pid = if same_pid { was.pid } else { was.pid + 3 };
+    r.swap_proc(
+        job,
+        1,
+        ProcId {
+            pid,
+            started: was.started + 9,
+        },
+    );
+    r.restart();
+    r.tick();
+    assert_eq!(
+        r.run_row(job, 1).proc,
+        Some(was),
+        "{name}：第 3 步拿現在那一支蓋掉了記的"
+    );
+    assert_eq!(r.w().mismatched, 1, "{name}：同一輪沒判對不上");
+    assert!(r.has_error(want), "{name}：{:?}", r.w().errors);
+    assert_eq!(r.starts().len(), 1);
+}
+
+#[test]
+fn row_35_restart_before_marking_done_does_not_overwrite_the_recorded_worker() {
+    relent_case("r35a", false, "記的是程序");
+    relent_case("r35b", true, "程序編號都是");
+}
+
+#[test]
+fn row_36_restart_before_marking_done_with_result_handed_in_follows_the_result() {
+    let (mut r, job, was) = lent_job("r36");
+    r.unmark_run(job, 1);
+    r.finish(job, 1, passed());
+    r.die(job, 1);
+    r.restart();
+    r.tick();
+    assert_eq!(r.starts().len(), 1, "交完結果的又被重起");
+    assert!(
+        r.dir(job, 1).join(RESULT_FILE).exists(),
+        "執行資料夾被搬開了"
+    );
+    assert_eq!(r.run_row(job, 1).proc, Some(was), "兩欄被改了");
+    assert_eq!(r.status(job), Status::Done);
+    assert_eq!(r.count(job, "worker_lost"), 0);
+}
+
+#[test]
+fn row_37_worker_started_in_the_restart_round_is_not_counted_as_adopted() {
+    let (mut r, old, _) = lent_job("r37");
+    let new = r.open(AI1);
+    r.restart();
+    r.tick();
+    assert_eq!(r.w().started, 1, "新工作那一輪起了工人");
+    assert_eq!(r.w().adopted, 1, "只算原本借出的那一個");
+    assert_eq!(r.w().mismatched, 0);
+    assert_eq!(r.stops_of(old, 1) + r.stops_of(new, 1), 0);
+}
+
+#[test]
+fn row_38_unreadable_job_is_not_checked_and_its_worker_is_left_alone() {
+    let mut r = rig("r38");
+    let mut broken = started(AI1, "壞的");
+    broken.snapshot = snapshot_of(AI1, "壞的那件");
+    let job = r.open_new(broken);
+    r.tick();
+    let was = r.proc_now(job, 1).unwrap();
+    r.swap_proc(
+        job,
+        1,
+        ProcId {
+            pid: was.pid + 1,
+            started: was.started + 1,
+        },
+    );
+    Connection::open(&r.db)
+        .unwrap()
+        .execute(
+            "UPDATE snapshots SET body = x'00' WHERE fingerprint = \
+             (SELECT fingerprint FROM jobs WHERE id = ?1)",
+            [job],
+        )
+        .unwrap();
+    r.restart();
+    r.tick();
+    assert_eq!(r.stops_of(job, 1), 0, "讀不回來的工作的工人被收了");
+    assert_eq!(r.w().mismatched, 0);
+    assert_eq!(r.w().unreadable, vec![job]);
 }
