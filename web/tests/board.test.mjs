@@ -125,13 +125,20 @@ test('不認得的狀態、類別，與在等你卻沒有 you：都不丟例外'
 
 test('依主線：組名照 stream ?? project，同一個 repo 有兩條主線時加 repo 名', () => {
   const labels = (n) => byStream(classify(fixtures[n].snapshot, { flat: true })).map((g) => g.label).sort();
-  assert.deepEqual(labels('review'), ['foreman・工具與流程', '找書'].sort());
+  assert.deepEqual(labels('review'), ['foreman・工具與流程', '商品辨識', '找書'].sort());
   assert.deepEqual(labels('trouble'), ['findmybook', '工具與流程', '找書'].sort());
   const many = byStream(classify(fixtures.many.snapshot, { flat: true }));
   const where = (id) => many.find((g) => g.items.some((it) => it.job?.id === id))?.label;
-  assert.equal(where(3), '部署', '子工作進自己主線那組，不跟著指揮線');
-  assert.equal(where(1), '工具與流程');
-  assert.equal(where(4), undefined, '晚點提醒照樣在最後那行');
+  // many 是程式造的、編號跟著造法變：從原文挑主線跟指揮線不同的子工作、一件晚點提醒。
+  const mj = fixtures.many.snapshot.jobs;
+  const byId = new Map(mj.map((j) => [j.id, j]));
+  const kid = mj.find((j) => j.parent && j.state !== 'snoozed' && j.stream !== byId.get(j.parent.id)?.stream);
+  assert.ok(kid, 'many 裡找不到主線跟指揮線不同的子工作');
+  assert.equal(where(kid.id), kid.stream, '子工作進自己主線那組，不跟著指揮線');
+  assert.equal(where(kid.parent.id), byId.get(kid.parent.id).stream);
+  const snoozed = mj.find((j) => j.state === 'snoozed');
+  assert.ok(snoozed, 'many 裡找不到晚點提醒的工作');
+  assert.equal(where(snoozed.id), undefined, '晚點提醒照樣在最後那行');
   const normal = byStream(classify(fixtures.normal.snapshot, { flat: true }));
   assert.equal(normal[0].label, '步驟表改版');
   assert.deepEqual(normal[0].items.map((it) => it.rev.id), [3]);

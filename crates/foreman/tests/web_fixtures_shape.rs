@@ -72,6 +72,11 @@ struct Spec {
     job: Vec<Field>,
     you: Vec<Field>,
     revision: Vec<Field>,
+    /// 「每週功能」那節的四張表：週與目標、早會稿、記下的事每則、檢討與試行每筆。
+    week: Vec<Field>,
+    standup: Vec<Field>,
+    note: Vec<Field>,
+    check: Vec<Field>,
     /// 每種代號有哪些值，鍵見 `CODE_KEYS`。
     codes: BTreeMap<String, BTreeSet<String>>,
     /// 等你類別表的順序（`you.more` 要照它排）。
@@ -150,7 +155,34 @@ const CODES_IN_SENTENCES: &[(&str, &str, &str, &str)] = &[
         "| `transport` |",
         "| `transport` |",
     ),
+    (
+        "job.review_pick",
+        "### 欄位",
+        "| `review_pick` |",
+        "選了哪個：",
+    ),
+    ("week.nudge", "### 週與目標", "| `nudge` |", "入口："),
+    ("standup.part", "### 早會稿", "| `lines` |", "是哪一段："),
+    ("note.source", "### 記下的事", "| `source` |", "從哪來："),
+    ("check.kind", "### 檢討與試行", "| `kind` |", "哪種："),
 ];
+
+/// 「每週功能」那節的四張表：（欄位路徑的開頭、小節標題）。表頭都是「| 欄位 | 型別 | 意思 |」。
+const WEEKLY_TABLES: &[(&str, &str)] = &[
+    ("week", "### 週與目標"),
+    ("standup", "### 早會稿"),
+    ("note", "### 記下的事"),
+    ("check", "### 檢討與試行"),
+];
+
+fn weekly_table(doc: &str, owner: &str) -> web_common::Table {
+    let heading = WEEKLY_TABLES
+        .iter()
+        .find(|(o, _)| *o == owner)
+        .unwrap_or_else(|| panic!("WEEKLY_TABLES 沒有 {owner}"))
+        .1;
+    table(&section(doc, heading), "| 欄位 | 型別 | 意思 |")
+}
 
 /// 寫成表的代號：（代號的鍵、在哪一節、表頭）；取表的第一欄。
 const CODES_IN_TABLES: &[(&str, &str, &str)] = &[
@@ -169,6 +201,10 @@ const CODE_OF: &[(&str, &str)] = &[
     ("you.kind", "you.kind"),
     ("you.other", "you.other"),
     ("you.more", "you.kind"),
+    ("job.review_pick", "job.review_pick"),
+    ("week.nudge", "week.nudge"),
+    ("note.source", "note.source"),
+    ("check.kind", "check.kind"),
 ];
 
 fn line_with<'a>(text: &'a str, has: &str) -> &'a str {
@@ -259,6 +295,20 @@ impl Spec {
         }
         codes.insert("reply.error".to_string(), errors);
 
+        // 動作名（`check.actions` 的值要是其中之一）：動作表第二欄。
+        let actions = table(
+            &section(doc, "## 每顆按鈕的動作"),
+            "| 按鈕 | 動作 | 退 | 兩次 | 還原與備註 | 版本號 | check | input | 範例 |",
+        );
+        codes.insert(
+            "button.action".to_string(),
+            actions
+                .rows
+                .iter()
+                .map(|r| r[1].trim_matches('`').to_string())
+                .collect(),
+        );
+
         let sent_json = send_sec
             .split("```json")
             .nth(1)
@@ -332,6 +382,10 @@ impl Spec {
                 &table(page_revisions, "| 欄位 | 型別 | 意思 |"),
                 None,
             ),
+            week: fields("week", &weekly_table(doc, "week"), None),
+            standup: fields("standup", &weekly_table(doc, "standup"), None),
+            note: fields("note", &weekly_table(doc, "note"), None),
+            check: fields("check", &weekly_table(doc, "check"), None),
             codes,
             category_order,
             buttons: (1, hi.parse().expect("按鈕編號範圍的上限不是數字")),
@@ -386,6 +440,11 @@ enum T {
     You,
     Revision,
     Reply,
+    /// 照「每週功能」那節的四張表查。
+    Week,
+    Standup,
+    Note,
+    Check,
     /// 照「按鈕」那節查。
     Buttons,
     /// 物件或 null，形狀看 `you.kind`，由 `check_job` 照 `DETAILS` 查。
@@ -453,6 +512,21 @@ const NESTED: &[(&str, T)] = &[
         "snapshot.health",
         Arr(&Obj(&[("raw", Str), ("since", Time)])),
     ),
+    ("week.goals", Arr(&Obj(&[("id", Int), ("text", Str)]))),
+    ("week.done_before", Arr(&Int)),
+    ("week.leftover", Arr(&Int)),
+    (
+        "standup.lines",
+        Arr(&Obj(&[
+            ("n", Int),
+            ("stream", Str),
+            ("part", Code("standup.part")),
+            ("job", Opt(&Int)),
+            ("text", Str),
+            ("dropped", Bool),
+        ])),
+    ),
+    ("note.guess", ID_TITLE),
 ];
 
 /// `you.detail` 依類別的形狀。不在這裡的類別 `detail` 一律是 null（說明「`detail` 依類別」那張表）。
@@ -564,6 +638,20 @@ const OWN_CHECK: &[(&str, T, &str)] = &[
     ("job.buttons", T::Buttons, "照「按鈕」那節查"),
     ("job.you", T::You, "照「`you`」那張表查"),
     ("you.detail", T::Detail, "依類別照 DETAILS 查"),
+    ("snapshot.week", T::Week, "照「週與目標」那張表查"),
+    ("snapshot.standup", T::Standup, "照「早會稿」那張表查"),
+    (
+        "snapshot.notes",
+        Arr(&T::Note),
+        "逐則照「記下的事」那張表查",
+    ),
+    (
+        "snapshot.checks",
+        Arr(&T::Check),
+        "逐筆照「檢討與試行」那張表查",
+    ),
+    ("note.buttons", T::Buttons, "照「按鈕」那節查"),
+    ("check.buttons", T::Buttons, "照「按鈕」那節查"),
 ];
 
 /// 物件或陣列、刻意不查內層的欄位與理由。現在沒有：說明新加一個這種欄位、又決定不查時加在這裡。
@@ -581,7 +669,10 @@ fn type_of(f: &Field) -> Option<T> {
             .find(|(p, _)| *p == f.path)
             .map(|(_, k)| Code(k)),
         Word::CodeArr => {
-            const CODE_ARRAYS: &[(&str, T)] = &[("you.more", Arr(&Code("you.kind")))];
+            const CODE_ARRAYS: &[(&str, T)] = &[
+                ("you.more", Arr(&Code("you.kind"))),
+                ("check.actions", Arr(&Code("button.action"))),
+            ];
             CODE_ARRAYS
                 .iter()
                 .find(|(p, _)| *p == f.path)
@@ -676,6 +767,16 @@ problem_kinds![
     OutOfRange,
     // 組是 `ai_gone`，`ai.running` 卻不是 false
     AiGoneRunning,
+    // 工作的 `goal` 不是這份 `week.goals` 裡的編號（`week` 是 null 時一律要是 null）
+    GoalUnknown,
+    // `week.leftover` 的編號不是同一份裡本週的工作
+    LeftoverBad,
+    // 不在本週的工作有 `review_pick`
+    PickOutsideWeek,
+    // 該選去處的工作沒有 B44：回顧中本週沒做完的每件、規劃中 `week.leftover` 的每件
+    PickButtonMissing,
+    // 檢討與試行那筆有 B47，`actions` 卻是空的
+    RuleNoActions,
 ];
 
 #[derive(Debug)]
@@ -769,6 +870,34 @@ impl Checker<'_> {
                 self.fields(at, v, &spec.revision);
             }
             T::Reply => self.reply(at, v),
+            T::Week => {
+                let spec = self.spec;
+                self.fields(at, v, &spec.week);
+            }
+            T::Standup => {
+                let spec = self.spec;
+                self.fields(at, v, &spec.standup);
+            }
+            T::Note => {
+                let spec = self.spec;
+                self.fields(at, v, &spec.note);
+            }
+            T::Check => {
+                let spec = self.spec;
+                self.fields(at, v, &spec.check);
+                let has_b47 = v.pointer("/buttons/B47").is_some();
+                let no_actions = v
+                    .get("actions")
+                    .and_then(Value::as_array)
+                    .is_none_or(Vec::is_empty);
+                if has_b47 && no_actions {
+                    self.push(
+                        at,
+                        ProblemKind::RuleNoActions,
+                        "有 B47 時 actions 不能是空的",
+                    );
+                }
+            }
             T::Buttons => self.buttons(at, v),
             _ => {}
         }
@@ -873,6 +1002,74 @@ impl Checker<'_> {
                     &format!("{at}.jobs[{i}]"),
                     ProblemKind::DuplicateId,
                     format!("編號 {id} 重複"),
+                );
+            }
+        }
+        self.weekly_links(at, v);
+    }
+
+    /// 每週功能的連帶規則：工作掛的目標要在這週的目標裡、上週沒選去處的要是本週的工作、
+    /// 該選去處的工作都有 B44（回顧中本週沒做完的每件、規劃中上週沒選去處的每件）。
+    fn weekly_links(&mut self, at: &str, v: &Value) {
+        let jobs: Vec<&Value> = v
+            .get("jobs")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .collect();
+        let week = v.get("week").filter(|w| w.is_object());
+        let goal_ids: BTreeSet<i64> = week
+            .and_then(|w| w.get("goals"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|g| g.get("id").and_then(Value::as_i64))
+            .collect();
+        for j in &jobs {
+            if let Some(g) = j.get("goal").filter(|g| !g.is_null())
+                && !g.as_i64().is_some_and(|g| goal_ids.contains(&g))
+            {
+                self.push(
+                    &format!("{at}.jobs（id {}）.goal", j["id"]),
+                    ProblemKind::GoalUnknown,
+                    format!("掛到目標 {g}，這週的目標只有 {goal_ids:?}"),
+                );
+            }
+        }
+        let this_week = |id: &Value| {
+            jobs.iter()
+                .find(|j| j.get("id") == Some(id))
+                .is_some_and(|j| j.get("place").and_then(Value::as_str) == Some("this_week"))
+        };
+        let leftover: Vec<&Value> = week
+            .and_then(|w| w.get("leftover"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .collect();
+        for id in &leftover {
+            if !this_week(id) {
+                self.push(
+                    &format!("{at}.week.leftover"),
+                    ProblemKind::LeftoverBad,
+                    format!("{id} 不是這份裡本週的工作"),
+                );
+            }
+        }
+        let mode = v.get("mode").and_then(Value::as_str);
+        let has_b44 = |j: &Value| j.pointer("/buttons/B44").is_some();
+        for j in &jobs {
+            let s = |k: &str| j.get(k).and_then(Value::as_str);
+            let must = match mode {
+                Some("review") => s("place") == Some("this_week") && s("state") != Some("finished"),
+                Some("planning") => j.get("id").is_some_and(|id| leftover.contains(&id)),
+                _ => false,
+            };
+            if must && !has_b44(j) {
+                self.push(
+                    &format!("{at}.jobs（id {}）.buttons", j["id"]),
+                    ProblemKind::PickButtonMissing,
+                    format!("{mode:?} 模式裡這件要選去處，buttons 卻沒有 B44"),
                 );
             }
         }
@@ -986,6 +1183,13 @@ impl Checker<'_> {
                     in_you("other"),
                     in_you("blocks_ai")
                 ),
+            );
+        }
+        if !null("review_pick") && place != Some("this_week") {
+            self.push(
+                &format!("{at}.review_pick"),
+                ProblemKind::PickOutsideWeek,
+                format!("去處是 {place:?}，回顧選的去處只有本週的工作有"),
             );
         }
         if place == Some("this_week") && state.is_none() {
@@ -1362,6 +1566,18 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
                     .unwrap()
                     .remove("recommended");
             }),
+            b("planning", None, |f| {
+                f["snapshot"].as_object_mut().unwrap().remove("week");
+            }),
+            b("review", Some(418), |j| {
+                j.as_object_mut().unwrap().remove("goal");
+            }),
+            b("normal", None, |f| {
+                f["snapshot"]["standup"]["lines"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("part");
+            }),
         ],
         Extra => vec![
             b("normal", Some(412), |j| j["color"] = json!("red")),
@@ -1384,6 +1600,13 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
                 j["you"]["kind"] = json!("revision")
             }),
             b("trouble", Some(453), |j| j["pr"]["state"] = json!("open")),
+            b("review", Some(418), |j| j["review_pick"] = json!("someday")),
+            b("normal", None, |f| {
+                f["snapshot"]["checks"][1]["actions"] = json!(["rule_fly"]);
+            }),
+            b("normal", None, |f| {
+                f["snapshot"]["notes"][0]["source"] = json!("email");
+            }),
         ],
         OutsideWeek => vec![
             b("normal", Some(440), |j| j["state"] = json!("working")),
@@ -1551,6 +1774,36 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
         AiGoneRunning => vec![b("trouble", Some(457), |j| {
             j["ai"]["running"] = json!(true);
         })],
+        GoalUnknown => vec![
+            b("normal", Some(412), |j| j["goal"] = json!(99)),
+            // week 是 null：任何目標都不認得
+            b("act-replies", Some(412), |j| j["goal"] = json!(1)),
+        ],
+        LeftoverBad => vec![
+            b("planning", None, |f| {
+                f["snapshot"]["week"]["leftover"] = json!([999]);
+            }),
+            // 440 在還沒決定，不在本週
+            b("planning", None, |f| {
+                f["snapshot"]["week"]["leftover"] = json!([440]);
+            }),
+        ],
+        PickOutsideWeek => vec![b("planning", Some(440), |j| {
+            j["review_pick"] = json!("keep");
+        })],
+        PickButtonMissing => vec![
+            // 回顧中一件沒做完的子工作
+            b("review", Some(481), |j| {
+                j["buttons"].as_object_mut().unwrap().remove("B44");
+            }),
+            // 規劃中上週沒選去處的那件
+            b("planning", Some(471), |j| {
+                j["buttons"].as_object_mut().unwrap().remove("B44");
+            }),
+        ],
+        RuleNoActions => vec![b("normal", None, |f| {
+            f["snapshot"]["checks"][1]["actions"] = json!([]);
+        })],
         DuplicateId => vec![b("normal", None, |f| {
             let first = f["snapshot"]["jobs"][0].clone();
             f["snapshot"]["jobs"].as_array_mut().unwrap().push(first);
@@ -1632,6 +1885,21 @@ fn doc_edits_flow_into_spec() {
         "去處拿掉 paused 之後，normal.json 那件暫停的工作沒有報不認得的代號：\n{}",
         report(&problems)
     );
+
+    // 整包表拿掉 week 那列：假資料多出來的 week 報說明沒有這個欄位。
+    let week_row = original
+        .lines()
+        .find(|l| l.starts_with("| `week` |"))
+        .expect("整包表找不到 week 那列，這支測試要跟著改");
+    let no_week = original.replace(&format!("{week_row}\n"), "");
+    let problems = check_fixture("normal", &normal, &Spec::from_doc(&no_week));
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.kind == ProblemKind::Extra && p.at.ends_with(".week")),
+        "整包表拿掉 week 之後，normal.json 沒有報多出 week：\n{}",
+        report(&problems)
+    );
 }
 
 /// 一個形狀寫成說明裡的樣子：`{a, b: [{c, d}], e}`（陣列裡是物件的寫在冒號後面）。
@@ -1688,12 +1956,23 @@ fn nested_shapes_match_doc() {
         "| 欄位 | 型別 | 意思 |",
     );
     for (path, t) in NESTED {
+        let weekly = WEEKLY_TABLES
+            .iter()
+            .find_map(|(o, _)| path.strip_prefix(&format!("{o}.")).map(|n| (*o, n)));
         let (name, text) = if let Some(n) = path.strip_prefix("job.") {
             (n, cell(&job_table, n))
+        } else if let Some((owner, n)) = weekly {
+            let t = weekly_table(&doc, owner);
+            let row = t
+                .rows
+                .iter()
+                .find(|r| r[0] == format!("`{n}`"))
+                .unwrap_or_else(|| panic!("{owner} 那張表找不到 `{n}` 那列"));
+            (n, row[2].clone())
         } else {
             let n = path
                 .strip_prefix("snapshot.")
-                .expect("NESTED 只放工作與整包的欄位");
+                .expect("NESTED 只放工作、整包與每週功能四張表的欄位");
             let row = page_table
                 .rows
                 .iter()
@@ -1775,6 +2054,10 @@ fn every_compound_field_is_covered() {
         .chain(&spec.job)
         .chain(&spec.you)
         .chain(&spec.revision)
+        .chain(&spec.week)
+        .chain(&spec.standup)
+        .chain(&spec.note)
+        .chain(&spec.check)
     {
         if matches!(f.word, Word::Obj | Word::Arr | Word::Code | Word::CodeArr)
             && type_of(f).is_none()
@@ -1792,6 +2075,10 @@ fn every_compound_field_is_covered() {
         .iter()
         .chain(&spec.job)
         .chain(&spec.you)
+        .chain(&spec.week)
+        .chain(&spec.standup)
+        .chain(&spec.note)
+        .chain(&spec.check)
         .map(|f| f.path.as_str())
         .collect();
     let listed = NESTED
