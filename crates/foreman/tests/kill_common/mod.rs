@@ -1,0 +1,428 @@
+//! 真的砍控制程式與工人的那幾支（`run_and_worker_kill`、`swap_kill`）共用的砍法：現場（資料夾、資料檔、
+//! 在跑的那一支 `foreman run`、被砍後什麼時候重起）、數到的事、問系統的重試、砍控制程式、挑工人砍、
+//! 「砍控制程式再趁它停著砍工人」、同一件工作同時兩個工人的檢查。砍的規則只有這一份，兩支一起用。
+//! 每支自己的件數、表、動作串與查法留在各自的檔裡。
+#![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
+
+use crate::worker_common::{Rng, Running, signal_unit, temp_dir, wait_until};
+use foreman::cmd_job;
+use foreman::cmd_run::runs_dir;
+use foreman::store::read::Reader;
+use foreman::store::writer::Writer;
+use foreman::store::{JobId, ProcId, Read};
+use foreman::worker::name::Names;
+use foreman::worker::service::{ServiceError, Services, Systemd};
+use foreman_core::decide::Status;
+use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::process::ExitStatusExt;
+use std::path::PathBuf;
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+/// 所有等待切成多長一小段：每段先看到了該重起控制程式的時間沒。
+pub const SLICE: Duration = Duration::from_millis(100);
+/// 挑不到可砍的工人時最多等多久（超過代表工作太早做完，要調參數不是放寬）。
+pub const PICK_LIMIT: Duration = Duration::from_secs(30);
+/// 測試自己問系統時，暫時連不上（`Transport endpoint is not connected`，10 次連跑遇過 1 次）最多重試多久。
+/// 控制程式那邊問不到是下一輪再問；測試這邊問不到就停，會把測試弄紅、跟要查的事無關。
+pub const ASK_LIMIT: Duration = Duration::from_secs(5);
+/// 客氣地請控制程式停（SIGTERM）之後最多等多久。`--every` 上限 10 秒，巡一輪最長量到 10 秒內都要停得下來，
+/// 所以比 `Running::stop` 的 5 秒長；換新版那一步用這個，量不到就停在這裡、印出它最後的輸出。
+pub const STOP_LIMIT: Duration = Duration::from_secs(15);
+
+/// 現場：自己的資料夾、資料檔、起落紀錄檔、工人名字的開頭、在跑的那一支 `foreman run`。
+pub struct Stage {
+    pub dir: PathBuf,
+    pub db: PathBuf,
+    pub record: PathBuf,
+    pub names: Names,
+    pub sys: Systemd,
+    pub reader: Reader,
+    /// 起控制程式用哪個執行檔；預設是測試編的這一版，換新版的測試會改成資料夾裡換得掉的那一個。
+    pub bin: PathBuf,
+    /// 現在在跑的那一支；`None` 是被砍了、還沒到重起時間。
+    pub current: Option<Running>,
+    /// 起過幾支（第 n 支的輸出寫 `run-<n>.out`）。
+    pub started: usize,
+    /// 被砍之後什麼時候該重起。
+    pub restart_at: Option<Instant>,
+    /// 在跑的那一支是什麼時候起好的。
+    pub up_since: Instant,
+}
+
+impl Stage {
+    /// `name` 是暫存資料夾的名字（每支測試不同）。
+    pub fn new(name: &str) -> Stage {
+        let dir = temp_dir(name);
+        let db = dir.join("foreman.db");
+        let runs = runs_dir(&db);
+        std::fs::create_dir_all(&runs).unwrap();
+        std::fs::create_dir_all(dir.join("tables")).unwrap();
+        // 名字的組法跟 `foreman run` 一樣從執行資料夾算，不自己拼。
+        let names = Names::new(&runs).unwrap();
+        println!("  這支測試的工人名字開頭 {}", names.all_prefix());
+        // 讀的一方要資料檔已經在；開一次寫入權建好就放掉。
+        drop(Writer::open(&db, cmd_job::clock()).unwrap());
+        let reader = Reader::open(&db).unwrap();
+        Stage {
+            record: dir.join("ai.record"),
+            dir,
+            db,
+            names,
+            sys: Systemd::default(),
+            reader,
+            bin: PathBuf::from(env!("CARGO_BIN_EXE_foreman")),
+            current: None,
+            started: 0,
+            restart_at: None,
+            up_since: Instant::now(),
+        }
+    }
+
+    /// 起下一支 `foreman run`，等它印出開場兩行（訊號接好了、真的在巡）。
+    pub fn start_run(&mut self) {
+        assert!(self.current.is_none());
+        self.started += 1;
+        let n = self.started;
+        let out = std::fs::File::create(self.out_path(n)).unwrap();
+        let err = std::fs::File::create(self.err_path(n)).unwrap();
+        let child = Command::new(&self.bin)
+            .args(["run", "--every", "100", "--ledger"])
+            .arg(self.ledger())
+            .arg("--tables")
+            .arg(self.dir.join("tables"))
+            .arg("--db")
+            .arg(&self.db)
+            .stdout(Stdio::from(out))
+            .stderr(Stdio::from(err))
+            .spawn()
+            .unwrap();
+        self.current = Some(Running(child));
+        self.restart_at = None;
+        self.up_since = Instant::now();
+        wait_until(
+            Duration::from_secs(10),
+            "foreman run 印出開場兩行",
+            || self.output(n).contains("AI 格子交給工人做"),
+        );
+    }
+
+    /// 假的對外動作記在哪（流水帳）。
+    pub fn ledger(&self) -> PathBuf {
+        self.dir.join("outside.log")
+    }
+
+    pub fn out_path(&self, n: usize) -> PathBuf {
+        self.dir.join(format!("run-{n}.out"))
+    }
+
+    pub fn err_path(&self, n: usize) -> PathBuf {
+        self.dir.join(format!("run-{n}.err"))
+    }
+
+    /// 第 n 支 `foreman run` 印的全部（含錯誤輸出）。
+    pub fn output(&self, n: usize) -> String {
+        let out = std::fs::read_to_string(self.out_path(n)).unwrap_or_default();
+        let err = std::fs::read_to_string(self.err_path(n)).unwrap_or_default();
+        format!("{out}{err}")
+    }
+
+    /// 到了重起時間、控制程式又停著，就起下一支。
+    pub fn restart_if_due(&mut self) {
+        if self.current.is_none() && self.restart_at.is_some_and(|t| Instant::now() >= t) {
+            self.start_run();
+        }
+    }
+
+    /// 睡 `d`，切成 `SLICE` 一小段，每段先看該不該重起控制程式。
+    pub fn nap(&mut self, d: Duration) {
+        let end = Instant::now() + d;
+        loop {
+            self.restart_if_due();
+            let now = Instant::now();
+            if now >= end {
+                return;
+            }
+            std::thread::sleep(SLICE.min(end - now));
+        }
+    }
+
+    /// 這支測試還活著的單位（含正在收的）。
+    pub fn alive(&self) -> BTreeSet<String> {
+        ask_system("列出工人", || self.sys.alive(&self.names.all_prefix()))
+            .into_iter()
+            .collect()
+    }
+
+    /// 這支測試還有主程序的單位（正在收的不列）。
+    pub fn procs(&self) -> BTreeMap<String, ProcId> {
+        ask_system("問工人的主程序", || {
+            self.sys.procs(&self.names.all_prefix())
+        })
+    }
+
+    /// 借出了、單位在系統名單上的執行（工作, 執行編號, 單位）。
+    pub fn lent_alive(&self, alive: &BTreeSet<String>) -> Vec<(JobId, u64, String)> {
+        self.reader
+            .open_runs()
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.worker.is_some())
+            .map(|r| (r.job, r.run, self.names.unit(r.job, r.run)))
+            .filter(|(_, _, u)| alive.contains(u))
+            .collect()
+    }
+
+    pub fn status_line(&self, job: JobId) -> String {
+        match self.reader.job(job).unwrap() {
+            Some(Read::Ok(r)) => format!("工作 {job}：{:?}", r.row.job.status),
+            other => format!("工作 {job} 讀不出來：{other:?}"),
+        }
+    }
+
+    pub fn ended(&self, job: JobId) -> bool {
+        match self.reader.job(job).unwrap() {
+            Some(Read::Ok(r)) => matches!(
+                r.row.job.status,
+                Status::Done | Status::Cancelled | Status::WaitingYou { .. }
+            ),
+            _ => false,
+        }
+    }
+
+    /// 客氣地請在跑的那一支停（SIGTERM，做完這一輪就停），最多等 `STOP_LIMIT`，回它怎麼結束的。
+    /// 停之後不排重起。
+    pub fn stop_run(&mut self) -> ExitStatus {
+        let mut running = self.current.take().expect("控制程式停著，沒東西可停");
+        let ok = Command::new("kill")
+            .args(["-TERM", &running.0.id().to_string()])
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "送不出 SIGTERM");
+        let began = Instant::now();
+        loop {
+            if let Some(status) = running.0.try_wait().unwrap() {
+                self.restart_at = None;
+                return status;
+            }
+            assert!(
+                began.elapsed() < STOP_LIMIT,
+                "第 {} 支 foreman run 收到 SIGTERM {STOP_LIMIT:?} 還沒停：\n{}",
+                self.started,
+                self.output(self.started)
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        // 先收控制程式，免得它又起工人。
+        drop(self.current.take());
+        if let Ok(units) = self.sys.alive(&self.names.all_prefix()) {
+            for unit in units {
+                let _ = self.sys.kill(&unit);
+            }
+        }
+    }
+}
+
+/// 砍的過程數到的事。
+#[derive(Default)]
+pub struct Tally {
+    pub run_kills: u32,
+    /// 砍控制程式的當下有「借出了、單位在名單上」的執行。
+    pub run_kills_with_worker: u32,
+    pub worker_kills: u32,
+    /// 控制程式停著時砍到的工人。
+    pub worker_kills_while_down: u32,
+    /// 挑中時單位已經不在、不算的。
+    pub skipped: u32,
+    /// 砍過的（工作, 執行編號）。
+    pub touched: BTreeSet<(JobId, u64)>,
+    /// 同一時間系統名單上同一件工作有兩個以上工人（每次看到記一筆）。
+    pub doubled: Vec<String>,
+}
+
+/// 測試自己問系統：問不到就隔 200 毫秒再問，`ASK_LIMIT` 內都問不到才讓測試失敗（訊息寫最後一次的錯）。
+pub fn ask_system<T>(what: &str, mut ask: impl FnMut() -> Result<T, ServiceError>) -> T {
+    let began = Instant::now();
+    loop {
+        match ask() {
+            Ok(v) => return v,
+            Err(e) if began.elapsed() < ASK_LIMIT => {
+                println!("  （{what}暫時問不到，重試：{e}）");
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            Err(e) => panic!("{what}：{ASK_LIMIT:?} 內都問不到系統：{e}"),
+        }
+    }
+}
+
+/// 看一次系統名單：同一件工作有兩個以上工人就記下來。
+pub fn check_doubled(stage: &Stage, jobs: &[JobId], tally: &mut Tally) {
+    let alive = stage.alive();
+    for job in jobs {
+        let prefix = stage.names.job_prefix(*job);
+        let units: Vec<&String> = alive.iter().filter(|u| u.starts_with(&prefix)).collect();
+        if units.len() > 1 {
+            tally.doubled.push(format!("工作 {job}：{units:?}"));
+        }
+    }
+}
+
+/// 砍控制程式：停著的話先等到重起時間、起好再砍，所以每次砍的都是活的。
+/// 每支起好之後至少跑 `wait` 才砍：不然剛起來還沒巡完第一輪就被砍，那一支來不及接回工人
+/// （寫的時候實測：不等的話 20 支裡常有 5～9 支只活了幾十毫秒）。
+pub fn kill_run(stage: &mut Stage, tally: &mut Tally, wait: Duration, down: Duration) {
+    while stage.current.is_none() {
+        stage.nap(SLICE);
+    }
+    let up = stage.up_since.elapsed();
+    if up < wait {
+        stage.nap(wait - up);
+    }
+    let with_worker = !stage.lent_alive(&stage.alive()).is_empty();
+    let mut running = stage.current.take().unwrap();
+    assert!(
+        running.0.try_wait().unwrap().is_none(),
+        "第 {} 支 foreman run 砍之前就自己結束了：\n{}",
+        stage.started,
+        stage.output(stage.started)
+    );
+    let status = running.kill();
+    assert_eq!(
+        status.signal(),
+        Some(9),
+        "第 {} 支不是被 SIGKILL 收掉的：{status:?}",
+        stage.started
+    );
+    tally.run_kills += 1;
+    tally.run_kills_with_worker += u32::from(with_worker);
+    stage.restart_at = Some(Instant::now() + down);
+}
+
+/// 可砍的工人：借出了、在名單上、問得到主程序（正在收的不算）。
+pub fn candidates(stage: &Stage) -> Vec<(JobId, u64, String)> {
+    let alive = stage.alive();
+    let procs = stage.procs();
+    stage
+        .lent_alive(&alive)
+        .into_iter()
+        .filter(|(_, _, u)| procs.contains_key(u))
+        .collect()
+}
+
+/// 砍一個指定的工人（整組強制砍）。成功記進 `tally`、回 `true`；單位已經不在回 `false`（記一筆不算）。
+/// 問不到系統不能被當成「已經結束」蓋掉：單位還在就讓測試失敗。
+pub fn kill_unit(
+    stage: &Stage,
+    tally: &mut Tally,
+    (job, run, unit): &(JobId, u64, String),
+) -> bool {
+    match signal_unit("SIGKILL", unit) {
+        Ok(()) => {
+            tally.worker_kills += 1;
+            tally.worker_kills_while_down += u32::from(stage.current.is_none());
+            tally.touched.insert((*job, *run));
+            true
+        }
+        Err(why) => {
+            assert!(
+                !stage.alive().contains(unit),
+                "砍不了還在名單上的工人 {unit}：{why}"
+            );
+            tally.skipped += 1;
+            false
+        }
+    }
+}
+
+/// 砍工人：從可砍的（再經 `allow` 篩過）挑一個整組強制砍。挑中時已經不在就另挑。
+/// 控制程式被刻意留在停著（沒排重起）時一個都挑不到：那時不會有新工人起來，排重起、改等它起好再挑。
+pub fn kill_worker_where(
+    stage: &mut Stage,
+    jobs: &[JobId],
+    tally: &mut Tally,
+    rng: &mut Rng,
+    allow: impl Fn(JobId) -> bool,
+) {
+    let began = Instant::now();
+    loop {
+        let lent: Vec<_> = candidates(stage)
+            .into_iter()
+            .filter(|(j, _, _)| allow(*j))
+            .collect();
+        if lent.is_empty() && stage.current.is_none() && stage.restart_at.is_none() {
+            stage.restart_at = Some(Instant::now());
+        }
+        if !lent.is_empty() {
+            let pick = &lent[rng.below(lent.len() as u64) as usize];
+            if kill_unit(stage, tally, pick) {
+                return;
+            }
+            continue;
+        }
+        if began.elapsed() > PICK_LIMIT {
+            let states: Vec<String> = jobs.iter().map(|j| stage.status_line(*j)).collect();
+            panic!(
+                "{PICK_LIMIT:?} 都沒有工人可砍（參數讓工作太早做完）：\n{}",
+                states.join("\n")
+            );
+        }
+        stage.nap(SLICE);
+    }
+}
+
+/// 砍工人：從可砍的挑一個整組強制砍（不篩）。
+pub fn kill_worker(stage: &mut Stage, jobs: &[JobId], tally: &mut Tally, rng: &mut Rng) {
+    kill_worker_where(stage, jobs, tally, rng, |_| true);
+}
+
+/// 砍控制程式、趁它停著砍一個工人，之後才排重起。先等到有可砍的工人才砍控制程式。
+pub fn kill_run_then_worker(
+    stage: &mut Stage,
+    jobs: &[JobId],
+    tally: &mut Tally,
+    pick: &mut Rng,
+    (wait, down): (Duration, Duration),
+) {
+    kill_run_then_worker_where(stage, jobs, tally, pick, (wait, down), |_| true);
+}
+
+/// 同 `kill_run_then_worker`，只挑 `allow` 放行的工作的工人。
+pub fn kill_run_then_worker_where(
+    stage: &mut Stage,
+    jobs: &[JobId],
+    tally: &mut Tally,
+    pick: &mut Rng,
+    (wait, down): (Duration, Duration),
+    allow: impl Fn(JobId) -> bool,
+) {
+    // 先讓控制程式跑滿 `wait`，再確認有可砍的工人，確認完馬上砍：
+    // 順序反過來的話，等那 0.2～0.9 秒裡唯一可砍的工人可能剛好做完，這一組就砍不到停著那段。
+    while stage.current.is_none() {
+        stage.nap(SLICE);
+    }
+    let up = stage.up_since.elapsed();
+    if up < wait {
+        stage.nap(wait - up);
+    }
+    let began = Instant::now();
+    while !candidates(stage).iter().any(|(j, _, _)| allow(*j)) {
+        assert!(
+            began.elapsed() < PICK_LIMIT,
+            "{PICK_LIMIT:?} 都沒有工人可砍（參數讓工作太早做完）"
+        );
+        stage.nap(SLICE);
+    }
+    kill_run(stage, tally, Duration::ZERO, down);
+    // 不排重起：停著的這段只有砍工人。
+    stage.restart_at = None;
+    kill_worker_where(stage, jobs, tally, pick, &allow);
+    if stage.current.is_none() && stage.restart_at.is_none() {
+        stage.restart_at = Some(Instant::now() + down);
+    }
+}
