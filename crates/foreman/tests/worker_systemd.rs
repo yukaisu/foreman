@@ -6,7 +6,9 @@
 //! 邊界：系統、工人程式、檔、訊號、時間都是真的；AI 是假 AI（`foreman fake-ai`）。
 //! 每支測試自己一個暫存根目錄、自己的名字開頭，彼此不撞名；結束時（失敗也一樣）把這個開頭底下的全部強制砍掉。
 //! 要能用 `systemctl --user`：本機登入就有；GitHub 上由 CI 的「打開使用者層 systemd」那步打開。
-//! 保護不到：AI 自己用 `systemd-run --user` 另開、跑到工人外面的程序（不在工人的服務裡，收不到）。
+//! 派工單照控制程式的預設拿掉那兩個設定時，AI 照平常習慣用 `systemd-run --user` 另開一個單位會失敗、系統裡列不到；
+//! 同一支測試的對照組（不拿掉）開得出去，證明這台機器上這一列驗得到東西。
+//! 保護不到：AI 自己把那兩個設定加回去再另開（擋不住，等之後把 AI 關起來那一步）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod worker_common;
@@ -15,6 +17,7 @@ use foreman::worker::fake_ai::{RecordEvent, read_record};
 use foreman::worker::message::RESULT_FILE;
 use foreman::worker::name::Names;
 use foreman::worker::service::{STOP_GRACE, Services, Started, Systemd, WorkerCommand};
+use foreman::worker::watch::Config;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use worker_common::{fake_ai, order, prepared, temp_dir, wait_until};
@@ -274,4 +277,91 @@ fn procs_leaves_out_a_unit_whose_main_process_is_gone_but_still_listed() {
         !procs.contains_key(&scene.unit()),
         "主程序已經不在、正在收的工人卻問得到主程序：{procs:?}"
     );
+}
+
+/// 這支測試另開的單位：結束時（失敗也一樣）只收這幾個帶程序編號的名字。
+struct Escaped(Vec<String>);
+
+impl Drop for Escaped {
+    fn drop(&mut self) {
+        for unit in &self.0 {
+            let _ = std::process::Command::new("systemctl")
+                .args(["--user", "kill", "--signal=KILL", unit])
+                .output();
+            let _ = std::process::Command::new("systemctl")
+                .args(["--user", "stop", unit])
+                .output();
+        }
+    }
+}
+
+/// 系統裡列不列得到這個單位。
+fn unit_listed(unit: &str) -> bool {
+    let out = std::process::Command::new("systemctl")
+        .args([
+            "--user",
+            "list-units",
+            "--all",
+            "--plain",
+            "--no-legend",
+            unit,
+        ])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).contains(unit)
+}
+
+/// 經系統起一個工人，假 AI 照平常習慣叫系統另開一個單位 `unit`；派工單要拿掉的設定是 `env_remove`。
+/// 回那行指令的結束碼與它的輸出。
+fn try_escape(name: &str, unit: &str, env_remove: Vec<String>) -> (String, String) {
+    let prompt = format!(
+        "fake: sh systemd-run --user --collect --unit={unit} sleep 60 > escape.out 2>&1; echo $? > escape.code"
+    );
+    let mut o = order(&prompt, fake_ai());
+    o.ai.env_remove = env_remove;
+    let run_dir = prepared(&format!("systemd-{name}"), &o);
+    let names = Names::new(run_dir.parent().unwrap()).unwrap();
+    let scene = Scene {
+        names,
+        sys: Systemd::default(),
+        run_dir,
+        record: PathBuf::new(),
+    };
+    assert_eq!(scene.start(), Started::Started);
+    let result = scene.run_dir.join(RESULT_FILE);
+    wait_until(Duration::from_secs(10), "結果檔出現", || {
+        result.exists()
+    });
+    let code = std::fs::read_to_string(scene.run_dir.join("escape.code")).unwrap_or_default();
+    let out = std::fs::read_to_string(scene.run_dir.join("escape.out")).unwrap_or_default();
+    (code.trim().to_string(), out)
+}
+
+/// 派工單照控制程式的預設（正式那一份，不另外抄）拿掉兩個設定：AI 另開不出去。
+/// 對照組不拿掉：開得出去。對照組開不出去時這支失敗，不略過。
+/// 控制程式的預設清空、或工人不套 `env_remove`，這支會紅。
+#[test]
+fn ai_cannot_start_its_own_unit_outside_the_worker() {
+    let pid = std::process::id();
+    let (blocked, open) = (
+        format!("foremantest-escape-{pid}-a.service"),
+        format!("foremantest-escape-{pid}-b.service"),
+    );
+    let _cleanup = Escaped(vec![blocked.clone(), open.clone()]);
+    let defaults =
+        Config::new(PathBuf::new(), PathBuf::new(), Vec::new(), Vec::new()).ai_env_remove;
+
+    let (code, out) = try_escape("escape-open", &open, Vec::new());
+    assert_eq!(
+        code, "0",
+        "這台機器的服務環境開不出去，這一列驗不到東西：{out}"
+    );
+    assert!(unit_listed(&open), "對照組另開的單位該列得到");
+
+    let (code, out) = try_escape("escape-blocked", &blocked, defaults);
+    assert!(
+        !code.is_empty() && code != "0",
+        "拿掉兩個設定後另開該失敗（結束碼 {code:?}）：{out}"
+    );
+    assert!(!unit_listed(&blocked), "{blocked} 不該列得到");
 }
