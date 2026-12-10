@@ -4,7 +4,7 @@
 //!   兩個都先刪；綁在 `.sock.new`、權限設成只給本人（0600）、再改名成正式名：正式名出現時權限已經設好。
 //!   暫存名剛綁好到設權限之間那一瞬間權限照 umask；指令只連正式名，不會連到它。
 //! - 收：一條執行緒（`foreman-inbox`）不擋住地等連線、每 100 毫秒看一次要不要停；每個連線另起一條執行緒，
-//!   讀寫各等最多 5 秒。寫照舊排進寫入的執行緒，一件一件寫，跟巡查同一隊。
+//!   讀一行要求總共最多等 5 秒、回一行最多等 5 秒。寫照舊排進寫入的執行緒，一件一件寫，跟巡查同一隊。
 //! - 每處理完一個要求印一行（`指令：核准 工作 1 → 照做了（第 4 版）`）：拿到結束碼 4 的人回來查得到那次寫了沒。
 //!   連上卻一個字都沒送就斷的連線不回、不印（指令那一側不會這樣做）。
 //! - 停：設停止旗標、等收件的執行緒與還在處理的連線都結束（每個連線最多等讀寫各 5 秒）、刪連接口：
@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// 連接口路徑最長幾個位元組（系統的上限 108 含結尾的 0）。
 pub const MAX_PATH: usize = 107;
@@ -38,8 +38,9 @@ pub const MAX_PATH: usize = 107;
 /// 沒有連線時多久看一次要不要停：按 Ctrl-C 到停下多等這麼久，人感覺不到；再短只是多醒幾次。
 const NAP: Duration = Duration::from_millis(100);
 
-/// 每個連線讀、寫各自最多等多久（每次讀寫的上限，不是整個要求的總時限）。指令那一側送完一整行才等回覆，
+/// 每個連線讀完一整行要求的總時限，回覆那一行另外最多等這麼久。指令那一側送完一整行才等回覆，
 /// 正常幾毫秒就送完；什麼時候放開：要求大到本機送一行要超過幾秒（現在的表只有幾 KB）。
+/// 用總時限、不是每次讀的上限：不然一直慢慢送字的連線會讓控制程式停不下來（停的時候要等連線結束）。
 const IO_WAIT: Duration = Duration::from_secs(5);
 
 /// 通道的路徑：資料檔真正的位置後面加 `.sock`（跟鎖檔同一套找法）。
@@ -90,7 +91,7 @@ impl<'w> Inbox<'w> {
         let (flag, handle) = (Arc::clone(&stop), writer.handle());
         let thread = std::thread::Builder::new()
             .name("foreman-inbox".to_string())
-            .spawn(move || accept(&listener, &handle, &flag))
+            .spawn(move || accept(listener, &handle, &flag))
             .map_err(|e| {
                 let _ = fs::remove_file(&path);
                 format!("起不了收指令的執行緒：{e}")
@@ -119,7 +120,7 @@ impl Drop for Inbox<'_> {
 }
 
 /// 收件的執行緒：等連線，每個連線交給一條新的執行緒；停的時候等還在處理的連線都結束才回。
-fn accept(listener: &UnixListener, handle: &Handle, stop: &AtomicBool) {
+fn accept(listener: UnixListener, handle: &Handle, stop: &AtomicBool) {
     let mut busy: Vec<JoinHandle<()>> = Vec::new();
     while !stop.load(Ordering::SeqCst) {
         busy.retain(|t| !t.is_finished());
@@ -137,6 +138,8 @@ fn accept(listener: &UnixListener, handle: &Handle, stop: &AtomicBool) {
             Err(_) => std::thread::sleep(NAP),
         }
     }
+    // 先關掉收件口再等：等的這段時間新連上來的指令馬上連不上（確定沒送，結束碼 3），不會白等到 4。
+    drop(listener);
     for t in busy {
         let _ = t.join();
     }
@@ -146,14 +149,14 @@ fn accept(listener: &UnixListener, handle: &Handle, stop: &AtomicBool) {
 fn serve_one(stream: UnixStream, h: &Handle) {
     let ready = stream
         .set_nonblocking(false)
-        .and_then(|()| stream.set_read_timeout(Some(IO_WAIT)))
         .and_then(|()| stream.set_write_timeout(Some(IO_WAIT)));
     if ready.is_err() {
         return;
     }
     let mut buf = Vec::new();
     let limit = u64::try_from(LIMIT).unwrap_or(u64::MAX) + 1;
-    let read = BufReader::new((&stream).take(limit)).read_until(b'\n', &mut buf);
+    let until = Instant::now() + IO_WAIT;
+    let read = BufReader::new(Deadline(&stream, until).take(limit)).read_until(b'\n', &mut buf);
     if read.is_err() {
         say("指令：讀到一半逾時，沒照做");
         return;
@@ -190,6 +193,20 @@ fn serve_one(stream: UnixStream, h: &Handle) {
     say(&format!("指令：{what} → {said}"));
     if let Some(line) = line {
         let _ = (&stream).write_all(&line);
+    }
+}
+
+/// 讀到 `.1` 那一刻為止：每次讀之前把等待上限設成剩下的時間，到了就回逾時。
+struct Deadline<'a>(&'a UnixStream, Instant);
+
+impl Read for Deadline<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.1.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        self.0.set_read_timeout(Some(left))?;
+        (&mut &*self.0).read(buf)
     }
 }
 

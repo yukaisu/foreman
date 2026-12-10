@@ -312,7 +312,7 @@ impl Daemon {
     }
 
     /// 客氣地請它停，等它結束，回結束碼。
-    fn stop(mut self) -> Option<i32> {
+    fn stop(self) -> Option<i32> {
         let ok = {
             let _guard = forking();
             Command::new("kill")
@@ -321,6 +321,11 @@ impl Daemon {
                 .unwrap()
         };
         assert!(ok.success());
+        self.wait()
+    }
+
+    /// 等它自己結束，回結束碼。
+    fn wait(mut self) -> Option<i32> {
         let until = Instant::now() + Duration::from_secs(10);
         while Instant::now() < until {
             if let Some(s) = self.child.try_wait().unwrap() {
@@ -790,4 +795,50 @@ fn half_a_line_is_not_written_and_is_reported() {
     assert_eq!(back, "", "逾時的不回");
     assert_eq!(s.read(1).row.version, 1);
     assert_eq!(d.stop(), Some(0));
+}
+
+/// 停下的當下還有連線在讀（送了半行、不關）：控制程式等它逾時、印出那一行才停；
+/// 等的這段時間新連上來的指令馬上連不上（確定沒送）。一直慢慢送字的連線也撐不過 5 秒的總時限。
+#[test]
+fn stopping_waits_for_connections_in_flight_but_not_forever() {
+    let s = site("stop");
+    s.new_job("gates", &["--given", "extra=false"]);
+    let d = s.daemon();
+    let mut slow = UnixStream::connect(s.sock()).unwrap();
+    slow.write_all(b"{").unwrap();
+    let sock = s.sock();
+    // 每 300 毫秒送一個字、不送換行：每次讀的上限碰不到，只有總時限擋得住。
+    let drip = std::thread::spawn(move || {
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(300));
+            if slow.write_all(b" ").is_err() {
+                break;
+            }
+        }
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    let began = Instant::now();
+    let ok = {
+        let _guard = forking();
+        Command::new("kill")
+            .args(["-TERM", &d.child.id().to_string()])
+            .status()
+            .unwrap()
+    };
+    assert!(ok.success());
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        UnixStream::connect(&sock).is_err(),
+        "停的時候收件口要先關，新連線不能白等"
+    );
+    let said = d.said();
+    assert_eq!(d.wait(), Some(0));
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(8), "停了 {took:?}：總時限沒擋住");
+    drip.join().unwrap();
+    let out = std::fs::read_to_string(s.dir.join("run.out")).unwrap();
+    assert!(
+        out.contains("指令：讀到一半逾時，沒照做"),
+        "停下前要等那個連線結束、印出那一行：{said:#?}\n{out}"
+    );
 }
