@@ -2,6 +2,7 @@
 //! 工人本體（`run.rs`）只認 `Launcher`；要換一種 AI：加一個實作、`AiKind` 加一個值、`pick` 加一臂。
 //! 不在這一塊的：AI 的資料夾與環境變數（派工單直接寫，哪一種都照做）、對話編號記在哪（`talks.rs`）。
 
+use super::claude::ClaudeCode;
 use super::line::{self, Line};
 use super::message::{AiKind, Order};
 use std::io::Read;
@@ -31,6 +32,7 @@ pub trait Launcher: Send + Sync {
 pub fn pick(kind: AiKind) -> Box<dyn Launcher> {
     match kind {
         AiKind::Fake => Box::new(FakeAi),
+        AiKind::ClaudeCode => Box::new(ClaudeCode),
     }
 }
 
