@@ -482,13 +482,12 @@ impl Systemctl {
         })
     }
 
-    /// 起（`restart`：在跑就停掉再起）。不再問，起了之後由呼叫的一方看 3 秒。
-    pub fn start(&self, unit: &str, restart: bool) -> Result<(), String> {
-        let verb = if restart { "restart" } else { "start" };
-        match self.call(&[verb, unit])? {
+    /// 起：沒在跑就起，在跑就停掉再起（換上新的服務檔）。不再問，起了之後由呼叫的一方看 3 秒。
+    pub fn restart(&self, unit: &str) -> Result<(), String> {
+        match self.call(&["restart", unit])? {
             out if out.status.success() => Ok(()),
             out => Err(format!(
-                "systemctl --user {verb} {unit} 失敗：{}",
+                "systemctl --user restart {unit} 失敗：{}",
                 describe(&out)
             )),
         }
@@ -633,7 +632,7 @@ pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Sy
         Ok(old) => match owned(&String::from_utf8_lossy(&old)) {
             Owned::Ours => true,
             other => {
-                say(&not_ours(other, name, &file));
+                say(&not_ours(other, name, runtime, &file));
                 return exit::NOT_DONE;
             }
         },
@@ -673,7 +672,8 @@ pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Sy
         eprintln!("{e}");
         return exit::SYSTEM_FAILED;
     }
-    let up = match sys.start(&file_name, replacing) {
+    // 一律 restart：檔被人刪過、單位卻還在跑時，start 什麼都不做，會跑著舊參數卻說起好了。
+    let up = match sys.restart(&file_name) {
         Ok(()) => watch(sys, &file_name),
         Err(e) => Err(format!("叫系統起它失敗：{e}")),
     };
@@ -716,54 +716,70 @@ fn write_unit(dir: &Path, file: &Path, text: &str) -> Result<(), String> {
 }
 
 /// 被手改過、或不是這裡寫的：不動它，印要你自己下的指令。
-fn not_ours(how: Owned, name: &str, file: &Path) -> String {
+fn not_ours(how: Owned, name: &str, runtime: bool, file: &Path) -> String {
     let why = match how {
         Owned::Edited => "被手改過（指紋對不上）",
         _ => "不是 foreman service install 寫的（第一行沒有標記）",
     };
     format!(
-        "沒有照做：{} {why}，不動它。要換掉或拿掉，自己下：\n  systemctl --user disable --now {name}\n  rm {}",
+        "沒有照做：{} {why}，不動它。要換掉或拿掉，自己下：\n  systemctl --user disable{} --now {name}\n  rm {}",
         file.display(),
+        if runtime { " --runtime" } else { "" },
         crate::cmd_job::shell_word(&file.to_string_lossy())
     )
 }
 
 /// 起了之後看 `WATCH_FOR`：每次都要是 `active/running`、也沒被系統重起過才算起好了。
-/// 沒起來回說明：看過不是 0 的結束碼就說最後一個是幾，沒看過就說系統回報的結果。
-fn watch(sys: &Systemctl, unit: &str) -> Result<(), String> {
+/// 沒起來回說明：看過控制程式結束（自己結束看結束碼，被訊號砍掉看訊號）就說最後一次是怎麼結束的，
+/// 被系統重起過另外說；都沒看過就說系統回報的結果。
+pub fn watch(sys: &Systemctl, unit: &str) -> Result<(), String> {
     let keys = [
         "ActiveState",
         "SubState",
         "Result",
+        "ExecMainCode",
         "ExecMainStatus",
         "NRestarts",
     ];
     let until = Instant::now() + WATCH_FOR;
-    let mut last_code: Option<i64> = None;
+    let mut ended: Option<String> = None;
     loop {
         let p = sys.show(unit, &keys)?;
-        if let Ok(code) = prop(&p, "ExecMainStatus").parse::<i64>()
-            && code != 0
-        {
-            last_code = Some(code);
+        if let Some(how) = ended_how(prop(&p, "ExecMainCode"), prop(&p, "ExecMainStatus")) {
+            ended = Some(how);
         }
         let restarted = prop(&p, "NRestarts").parse::<u64>().unwrap_or(0) > 0;
         let running = prop(&p, "ActiveState") == "active" && prop(&p, "SubState") == "running";
         if restarted || !running {
-            return Err(match last_code {
-                Some(code) => format!("控制程式起來後馬上結束了，結束碼 {code}{}", meaning(code)),
+            let mut why = match ended {
+                Some(how) => format!("控制程式起來後馬上{how}"),
                 None => format!(
                     "系統回報 {}（{}／{}）",
                     prop(&p, "Result"),
                     prop(&p, "ActiveState"),
                     prop(&p, "SubState")
                 ),
-            });
+            };
+            if restarted {
+                why.push_str("，已經被系統重起過");
+            }
+            return Err(why);
         }
         if Instant::now() >= until {
             return Ok(());
         }
         std::thread::sleep(WATCH_EVERY);
+    }
+}
+
+/// 主程序上一次怎麼結束的（`ExecMainCode`：1 自己結束、2 被訊號砍掉、3 被訊號砍掉並留下記憶體傾印）。
+/// 還沒結束過、或自己以 0 結束的回 `None`（以 0 結束不是原因，被重起這件事另外說）。
+fn ended_how(code: &str, status: &str) -> Option<String> {
+    let status: i64 = status.parse().ok()?;
+    match code {
+        "1" if status != 0 => Some(format!("結束了，結束碼 {status}{}", meaning(status))),
+        "2" | "3" => Some(format!("被訊號 {status} 砍掉了")),
+        _ => None,
     }
 }
 
@@ -799,7 +815,7 @@ pub fn remove(name: &str, runtime: bool, places: &Places, sys: &Systemctl) -> u8
         Ok(text) => match owned(&String::from_utf8_lossy(&text)) {
             Owned::Ours => {}
             other => {
-                say(&not_ours(other, name, &file));
+                say(&not_ours(other, name, runtime, &file));
                 return exit::NOT_DONE;
             }
         },

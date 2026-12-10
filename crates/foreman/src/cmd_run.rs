@@ -4,6 +4,8 @@
 //!   （服務檔照那份決定哪些不重起；這裡寫死數字 `tests/exit_codes_one_place.rs` 會紅）。
 //! - 巡查跑著時握著資料檔的寫入權不放（資料檔同時只有一支程式能寫）；`job` 的寫入指令從資料檔旁邊的
 //!   指令通道（`inbox`）把要求交進來，跟巡查排同一隊寫，每個要求印一行。通道開不了（路徑太長）結束碼 2。
+//!   路徑太長在開頭的檢查就擋（`service install` 也跑同一段）；其他開不了的（刪不掉舊的、綁不上，含開檔數滿、
+//!   磁碟滿這類暫時的）也是 2、裝成服務時不重起，要手動 `systemctl --user start`：分不出暫時與否，刻意不處理。
 //! - 第一次收到 Ctrl-C（SIGINT）或 SIGTERM：做完這一輪才停，結束碼 0。第二次：馬上停（130／143），
 //!   給「這一輪卡住了」時用；跟被強制砍一樣，資料檔與流水帳都不會壞（`tests/run_kill.rs` 真的砍過）。
 //! - 印的規則：這一輪有做事、出了上一輪沒有的錯、多了上一輪沒有的讀不回來的工作，才印；
@@ -194,7 +196,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     code
 }
 
-/// 開始巡之前查檔案：資料檔在不在、流水帳的資料夾在不在、`--tables` 是不是資料夾。全部錯一起回；
+/// 開始巡之前查檔案：資料檔在不在、指令通道的路徑放不放得下、流水帳的資料夾在不在、`--tables` 是不是資料夾。全部錯一起回；
 /// 沒錯回資料檔的位置（沒給 `--db` 時照預設算）。`foreman service install` 裝之前也跑這一段，錯的不寫服務檔。
 pub fn check(opts: &Opts) -> Result<PathBuf, Vec<String>> {
     let home = std::env::var_os("HOME");
@@ -208,7 +210,11 @@ pub fn check(opts: &Opts) -> Result<PathBuf, Vec<String>> {
             "資料檔還不在：{}；先用 foreman job new 開一件工作",
             p.display()
         )),
-        Some(_) => {}
+        Some(p) => {
+            if let Err(why) = crate::inbox::serve::fits(p) {
+                errors.push(why);
+            }
+        }
     }
     // 流水帳第一次記才建，但它在的資料夾要先在：不然要等有程式格子要做時才每輪報錯。
     let ledger_dir = match opts.ledger.parent() {

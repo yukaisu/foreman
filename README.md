@@ -582,7 +582,7 @@ cargo test --locked -p foreman --test run_kill -- --nocapture
 cargo install --locked --path crates/foreman
 ```
 
-應該看到最後一行 `Installed package` 開頭、提到 `foreman`，之後 `~/.cargo/bin/foreman --version` 印得出版號。
+應該看到 `Installed package` 開頭、提到 `foreman` 的那一行，之後 `~/.cargo/bin/foreman --version` 印得出版號。
 
 裝。在 repo 根目錄（範例用示範表資料夾，換成你自己的就改 `TABLES`）：
 

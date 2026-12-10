@@ -360,6 +360,13 @@ fn scene_3_reinstall_replaces_ours_and_leaves_anything_else_alone() {
         for (verb, (code, out)) in [("install", stage.install()), ("remove", stage.remove())] {
             assert_eq!(code, Some(1), "{what} {verb}：{out}");
             assert!(out.contains("不動它"), "{what} {verb}：{out}");
+            assert!(
+                out.contains(&format!(
+                    "systemctl --user disable --runtime --now {}",
+                    stage.name
+                )),
+                "{what} {verb}：印的指令要帶 --runtime：{out}"
+            );
             assert_eq!(
                 std::fs::read_to_string(stage.file()).unwrap(),
                 text,

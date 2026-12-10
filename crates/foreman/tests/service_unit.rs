@@ -4,7 +4,8 @@
 //! 2. 路徑跳脫：空白、`%`、`$`、`\`、`"`、中文照 systemd 的規則寫；換行、不是 UTF-8 的拒絕。
 //! 3. 參數、名字、裝之前的檢查（真的起編好的執行檔；`HOME`、`XDG_CONFIG_HOME`、`XDG_RUNTIME_DIR` 都指到暫存資料夾，
 //!    每列都有至少一個錯，不會真的裝），幾種錯同時出現時的結束碼。
-//! 4. 系統指令失敗後再問一次（`systemctl` 換成假扮的小腳本）。
+//! 4. 系統指令失敗後再問一次、install／remove 每一步失敗回幾號、起了之後看 3 秒的判斷（`systemctl` 換成假扮的小腳本，
+//!    裝到暫存資料夾，不碰系統）。
 //! 5. 碰系統的兩列：`systemd-analyze --user verify` 驗產出的檔；真的用 `--runtime` 那處起一個單位，
 //!    `ExecStart` 換成把收到的參數寫進檔的小腳本，比對跟原本的路徑一字不差。要能用 `systemctl --user`，不略過。
 //!
@@ -13,13 +14,14 @@
 
 mod worker_common;
 
+use foreman::cmd_run::{DEFAULT_EVERY, Opts};
 use foreman::cmd_service::{
-    Cmd, Owned, Systemctl, Unit, check_name, owned, parse, quote, quote_exe, unit_text,
+    Cmd, Owned, Places, Systemctl, Unit, check_name, install, owned, parse, quote, quote_exe,
+    remove, unit_text, watch,
 };
 use foreman::exit;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -391,24 +393,47 @@ fn remove_refuses_without_the_file_and_points_at_the_other_place() {
     assert_eq!(c, code(exit::NOT_DONE), "{out}");
     assert!(
         out.contains("不是 foreman service install 寫的")
-            && out.contains("systemctl --user disable --now fmsvc-none"),
+            && out.contains("systemctl --user disable --runtime --now fmsvc-none"),
         "{out}"
     );
     assert_eq!(std::fs::read_to_string(&other).unwrap(), "[Service]\n");
 }
 
-/// 假扮 `systemctl` 的小腳本：`show` 印 `shown`，其他一律失敗。
-fn fake_systemctl(dir: &Path, name: &str, shown: &str) -> PathBuf {
+/// 寫一支可以執行的小腳本。交給子行程寫：這支測試行程自己開著寫入的檔時，別的測試執行緒剛好起子行程，
+/// 子行程換成別的程式之前會短暫握著那個檔，這時去執行它會失敗（Text file busy）。
+fn write_script(path: &Path, text: &str) {
+    use std::io::Write;
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+    assert!(child.wait().unwrap().success(), "寫不了 {}", path.display());
+}
+
+/// 假扮 `systemctl` 的小腳本：`show` 印 `shown`（空白隔開的 `鍵=值`）；動詞符合 `fails`（`case` 的樣式，
+/// 例如 `enable|restart`，`*` 是全部）的回 1，其他回 0。
+fn fake(dir: &Path, name: &str, fails: &str, shown: &str) -> Systemctl {
     let path = dir.join(name);
-    std::fs::write(
+    write_script(
         &path,
-        format!(
-            "#!/bin/sh\nif [ \"$2\" = show ]; then printf '%s\\n' {shown}; exit 0; fi\necho 壞了 >&2\nexit 1\n"
+        &format!(
+            "#!/bin/sh\ncase \"$2\" in\n  show) printf '%s\\n' {shown}; exit 0;;\n  {fails}) echo 壞了 >&2; exit 1;;\nesac\nexit 0\n"
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    path
+    );
+    Systemctl::with_program(path)
+}
+
+fn fake_systemctl(dir: &Path, name: &str, shown: &str) -> PathBuf {
+    fake(dir, name, "*", shown);
+    dir.join(name)
 }
 
 #[test]
@@ -446,7 +471,7 @@ fn a_failed_step_counts_as_done_only_when_asking_again_says_so() {
     assert!(failed.reset_failed("x.service").is_err());
     // daemon-reload、start 不再問：失敗就回錯。
     assert!(enabled.daemon_reload().is_err());
-    assert!(enabled.start("x.service", false).is_err());
+    assert!(enabled.restart("x.service").is_err());
     // 叫不起來也走再問那段（再問一樣叫不起來，回錯、不回成功）。
     let nowhere = Systemctl::with_program(dir.join("no-such-systemctl"));
     let e = nowhere.enable("x.service", false).unwrap_err();
@@ -499,15 +524,13 @@ fn systemd_hands_the_program_every_path_unchanged() {
     std::fs::create_dir_all(&exe_dir).unwrap();
     let got = dir.join("got");
     let script = exe_dir.join("echo-args");
-    std::fs::write(
+    write_script(
         &script,
-        format!(
+        &format!(
             "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > '{}'\nexec sleep 60\n",
             got.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let u = unit_at(&dir, &script);
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").expect("要有 XDG_RUNTIME_DIR");
     let units = Path::new(&runtime).join("systemd/user");
@@ -555,4 +578,205 @@ fn systemd_hands_the_program_every_path_unchanged() {
         ]
     );
     drop(placed);
+}
+
+/// 裝到暫存資料夾的現場：資料檔、步驟表資料夾、兩處放服務檔的位置都在 `dir` 底下。
+struct Scratch {
+    dir: PathBuf,
+    places: Places,
+    opts: Opts,
+}
+
+impl Scratch {
+    fn new(name: &str) -> Scratch {
+        let (dir, db) = home(&format!("fake-{name}"));
+        let places = Places {
+            runtime: Some(dir.join("run/systemd/user")),
+            config: Some(dir.join("config/systemd/user")),
+        };
+        let opts = Opts {
+            ledger: dir.join("outside.log"),
+            tables: dir.join("tables"),
+            db: Some(db),
+            every: DEFAULT_EVERY,
+        };
+        Scratch { dir, places, opts }
+    }
+
+    fn file(&self) -> PathBuf {
+        self.dir.join("run/systemd/user/fmsvc-fake.service")
+    }
+
+    fn install(&self, sys: &Systemctl) -> u8 {
+        install(&self.opts, "fmsvc-fake", true, &self.places, sys)
+    }
+
+    fn remove(&self, sys: &Systemctl) -> u8 {
+        remove("fmsvc-fake", true, &self.places, sys)
+    }
+}
+
+#[test]
+fn each_install_step_that_fails_returns_its_code_and_keeps_the_file() {
+    for (label, fails, shown, want) in [
+        // reload 失敗不再問。
+        (
+            "reload",
+            "daemon-reload",
+            "ActiveState=inactive",
+            exit::SYSTEM_FAILED,
+        ),
+        // enable 失敗、再問還沒 enabled。
+        (
+            "enable",
+            "enable",
+            "UnitFileState=disabled ActiveState=inactive",
+            exit::SYSTEM_FAILED,
+        ),
+        // 次數歸零失敗、再問還是 failed。
+        (
+            "reset",
+            "reset-failed",
+            "UnitFileState=enabled-runtime ActiveState=failed",
+            exit::SYSTEM_FAILED,
+        ),
+        // 起不來：沒起來、回 1。
+        (
+            "restart",
+            "restart",
+            "UnitFileState=enabled-runtime ActiveState=failed",
+            exit::NOT_DONE,
+        ),
+        // 起了但馬上當掉、等著被系統重起：沒起來、回 1。
+        (
+            "crash",
+            "__none__",
+            "UnitFileState=enabled-runtime ActiveState=activating SubState=auto-restart NRestarts=1 ExecMainCode=1 ExecMainStatus=75",
+            exit::NOT_DONE,
+        ),
+    ] {
+        let s = Scratch::new(&format!("install-{label}"));
+        let sys = fake(&s.dir, "systemctl", fails, shown);
+        assert_eq!(s.install(&sys), want, "{label}");
+        assert_eq!(
+            owned(&std::fs::read_to_string(s.file()).unwrap()),
+            Owned::Ours,
+            "{label}：服務檔要寫好、留著"
+        );
+    }
+}
+
+#[test]
+fn each_remove_step_that_fails_returns_its_code() {
+    for (label, fails, shown, want, file_left) in [
+        // 停不掉、再問還開機會起又還在跑：回 2，檔不刪。
+        (
+            "disable",
+            "disable",
+            "UnitFileState=enabled-runtime ActiveState=active",
+            exit::SYSTEM_FAILED,
+            true,
+        ),
+        // 刪了檔、reload 失敗：回 2。
+        (
+            "reload",
+            "daemon-reload",
+            "LoadState=not-found ActiveState=inactive",
+            exit::SYSTEM_FAILED,
+            false,
+        ),
+        // 系統還認得它：回 2。
+        (
+            "loaded",
+            "__none__",
+            "LoadState=loaded ActiveState=active",
+            exit::SYSTEM_FAILED,
+            false,
+        ),
+        // 停在失敗、清不掉：回 2。
+        (
+            "failed",
+            "reset-failed",
+            "LoadState=not-found ActiveState=failed",
+            exit::SYSTEM_FAILED,
+            false,
+        ),
+        // 都照做：回 0。
+        (
+            "ok",
+            "__none__",
+            "LoadState=not-found ActiveState=inactive",
+            exit::OK,
+            false,
+        ),
+    ] {
+        let s = Scratch::new(&format!("remove-{label}"));
+        let u = Unit::new(
+            Path::new("/opt/bin/foreman"),
+            Path::new("/srv/l"),
+            Path::new("/srv/t"),
+            Path::new("/srv/d"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(s.file().parent().unwrap()).unwrap();
+        std::fs::write(s.file(), unit_text(&u)).unwrap();
+        let sys = fake(&s.dir, "systemctl", fails, shown);
+        assert_eq!(s.remove(&sys), want, "{label}");
+        assert_eq!(s.file().exists(), file_left, "{label}");
+    }
+}
+
+#[test]
+fn watching_three_seconds_tells_why_it_did_not_come_up() {
+    let dir = temp_dir("service-unit-watch");
+    for (label, shown, want) in [
+        (
+            "exit",
+            "ActiveState=failed SubState=failed Result=exit-code ExecMainCode=1 ExecMainStatus=3 NRestarts=0",
+            "控制程式起來後馬上結束了，結束碼 3（另一支程式正在寫同一個資料檔）",
+        ),
+        (
+            "signal",
+            "ActiveState=activating SubState=auto-restart Result=signal ExecMainCode=2 ExecMainStatus=9 NRestarts=1",
+            "控制程式起來後馬上被訊號 9 砍掉了，已經被系統重起過",
+        ),
+        // 以 0 結束、被重起過、現在又在跑：不能說起好了。
+        (
+            "zero",
+            "ActiveState=active SubState=running Result=success ExecMainCode=1 ExecMainStatus=0 NRestarts=1",
+            "系統回報 success（active／running），已經被系統重起過",
+        ),
+    ] {
+        let sys = fake(&dir, label, "*", shown);
+        assert_eq!(watch(&sys, "x.service"), Err(want.to_string()), "{label}");
+    }
+    // 3 秒都在跑、沒被重起：起好了。
+    let up = fake(
+        &dir,
+        "up",
+        "*",
+        "ActiveState=active SubState=running Result=success ExecMainCode=0 ExecMainStatus=0 NRestarts=0",
+    );
+    assert_eq!(watch(&up, "x.service"), Ok(()));
+}
+
+#[test]
+fn install_refuses_a_database_whose_command_channel_path_is_too_long() {
+    let s = Scratch::new("long-db");
+    // 指令通道是資料檔旁邊的連接口，路徑超過系統上限的話 `run` 起來就以 2 結束；裝之前就要擋。
+    let deep = s.dir.join("d".repeat(120));
+    std::fs::create_dir_all(&deep).unwrap();
+    let db = deep.join("foreman.db");
+    std::fs::write(&db, b"").unwrap();
+    let opts = Opts {
+        db: Some(db),
+        ..s.opts.clone()
+    };
+    // 系統指令一律失敗：真的走到裝那一步會回別的碼。
+    let sys = fake(&s.dir, "systemctl", "*", "ActiveState=inactive");
+    assert_eq!(
+        install(&opts, "fmsvc-fake", true, &s.places, &sys),
+        exit::BAD_INPUT
+    );
+    assert!(!s.file().exists(), "路徑太長也寫了服務檔");
 }
