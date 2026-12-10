@@ -688,10 +688,6 @@ pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Sy
                 },
                 WATCH_FOR.as_secs()
             ));
-            say(&format!(
-                "控制程式開著時，job new、job start 這類改資料的指令會被擋下（結束碼 {}）；要下這類指令先 systemctl --user stop {name}，下完再 systemctl --user start {name}。",
-                exit::BUSY
-            ));
             exit::OK
         }
         Err(why) => {

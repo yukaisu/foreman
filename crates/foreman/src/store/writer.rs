@@ -67,6 +67,11 @@ pub struct Handle {
 /// 也要對到同一個鎖檔，所以先找出檔真正在哪；檔還不在時找它所在資料夾真正在哪。
 /// 刻意不處理：資料檔本身是指向還不存在的檔的連結時，連結與目標各對到一把鎖（要先特地放這種連結才會碰到）。
 pub fn lock_path(db: &Path) -> PathBuf {
+    beside(db, ".lock")
+}
+
+/// 資料檔真正的位置後面加 `suffix`（找真正位置的規則見 `lock_path`）。指令通道的連接口也用這個。
+pub fn beside(db: &Path, suffix: &str) -> PathBuf {
     let real = db
         .canonicalize()
         .ok()
@@ -81,7 +86,7 @@ pub fn lock_path(db: &Path) -> PathBuf {
         })
         .unwrap_or_else(|| db.to_path_buf());
     let mut name = real.into_os_string();
-    name.push(".lock");
+    name.push(suffix);
     PathBuf::from(name)
 }
 

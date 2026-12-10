@@ -10,5 +10,6 @@ pub mod cmd_service;
 pub mod cmd_table;
 pub mod engine;
 pub mod exit;
+pub mod inbox;
 pub mod store;
 pub mod worker;

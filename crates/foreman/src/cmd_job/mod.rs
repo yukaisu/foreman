@@ -4,7 +4,10 @@
 //! 結束碼各是什麼見 README「用指令操作工作」那節的表（只寫在那裡）；哪種錯算哪一碼在 `code`。
 //!
 //! 讀的指令用只能讀的方式開資料檔，不搶鎖；寫的指令才開寫入的那一支（`store::writer`）。
-//! 刻意不處理：拿不到鎖不重試（結束碼 3 讓人或腳本自己決定何時再來）；寫入失敗不重試（同 `writer.rs`）。
+//! 寫的指令拿不到寫入權（控制程式開著）時，改從資料檔旁邊的通道交給控制程式寫（`inbox::door`），
+//! 印的字與結束碼由同一段程式決定。
+//! 刻意不處理：拿不到鎖、通道又連不上時不重試（結束碼 3 讓人或腳本自己決定何時再來）；送出後沒等到回覆
+//! 不重送（結束碼 4，重送 `job new` 會開出第二件）；寫入失敗不重試（同 `writer.rs`）。
 
 pub mod act;
 pub mod args;
@@ -107,14 +110,19 @@ pub fn db_path(
 }
 
 /// 開只能讀的連線。檔還不在回 `Ok(None)`（讀的指令不建檔）。
-/// 檔的結構是舊的時，開一次寫入的那一支替它升級、馬上放掉，再開一次；拿不到鎖照樣回 `Locked`。
+/// 檔的結構是舊的時，開一次寫入的那一支替它升級、馬上放掉，再開一次。拿不到鎖時不回 `Locked`：
+/// 拿著的多半是舊版控制程式，等多久都不會升級，所以再讀一次，還是舊的就回 `NotCurrent`（叫人用新版重啟它）。
 pub fn open_reader(db: &Path) -> Result<Option<Reader>, StoreError> {
     if !db.exists() {
         return Ok(None);
     }
     match Reader::open(db) {
         Err(StoreError::NotCurrent { .. }) => {
-            drop(Writer::open(db, clock())?);
+            match Writer::open(db, clock()) {
+                // 有人拿著寫入權：可能剛好升完（新版控制程式剛起），往下再讀一次；還是舊的就由下一行回 NotCurrent。
+                Err(StoreError::Locked { .. }) => {}
+                other => drop(other?),
+            }
             Reader::open(db).map(Some)
         }
         other => other.map(Some),
@@ -150,14 +158,17 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::Db(_)
         | StoreError::Io(_)
         | StoreError::Closed
+        | StoreError::Inbox(_)
         // 只有巡查標做完時會遇到（那一筆被繞過程式刪掉），指令碰不到；真的碰到算資料檔出錯。
         | StoreError::NoSuchEffect(_) => 2,
         // 服務檔不重起的結束碼從 `exit.rs` 組，這個 3 要跟它同一份。
         StoreError::Locked { .. } => crate::exit::BUSY,
+        // 送給控制程式了、沒等到回覆：不知道寫了沒有，跟「確定沒寫」分開。
+        StoreError::NoReply { .. } => 4,
     }
 }
 
-/// 印一句話說明這個錯、回結束碼。沒照做（1）印在標準輸出，出錯與有人在寫（2、3）印在錯誤輸出。
+/// 印一句話說明這個錯、回結束碼。沒照做（1）印在標準輸出，出錯、有人在寫、不知道寫了沒（2、3、4）印在錯誤輸出。
 pub fn report(ctx: &Ctx, e: &StoreError) -> u8 {
     let code = code(e);
     let line = match e {
@@ -170,6 +181,15 @@ pub fn report(ctx: &Ctx, e: &StoreError) -> u8 {
             "有人在寫這個資料檔，這次沒寫；等它結束再試（鎖檔 {}）",
             lock_file.display()
         ),
+        // 帶版本號的再送一次是安全的（寫過了會被擋成舊的）；開工作再送會開出第二件，所以叫人先找。
+        StoreError::NoReply { job: Some(job) } => {
+            format!("{e}；先 {} 看一次再決定", ctx.cmd(&format!("show {job}")))
+        }
+        StoreError::NoReply { job: None } => format!(
+            "{e}；先 {} 找同標題、剛剛開的那件，沒有再開",
+            ctx.cmd("list")
+        ),
+        StoreError::NotCurrent { .. } => format!("出錯：{e}；控制程式開著的話，先用新版重啟它"),
         other if code == 1 => format!("沒有照做：{other}"),
         other => format!("出錯：{other}"),
     };

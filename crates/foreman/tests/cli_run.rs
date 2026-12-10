@@ -198,6 +198,8 @@ fn demo_job_prints_only_busy_rounds_and_stops_after_the_round() {
         assert!(lines[0].contains("每 100 毫秒一輪"), "{lines:#?}");
         assert!(lines[1].starts_with("AI 格子交給工人做"), "{lines:#?}");
         assert!(lines[1].ends_with("demo.db-runs"), "{lines:#?}");
+        assert!(lines[2].starts_with("指令通道："), "{lines:#?}");
+        assert!(lines[2].contains("demo.db.sock（"), "{lines:#?}");
         let last = lines.last().unwrap();
         assert!(
             last.starts_with("停了：共巡 "),
@@ -363,7 +365,7 @@ fn a_stuck_round_stops_on_the_second_signal() {
                 t.to_str().unwrap(),
             ),
         );
-        run.wait_for("開場兩行", |ls| ls.len() >= 2);
+        run.wait_for("開場三行", |ls| ls.len() >= 3);
         std::thread::sleep(Duration::from_millis(300));
         run.signal(sig);
         std::thread::sleep(Duration::from_secs(1));

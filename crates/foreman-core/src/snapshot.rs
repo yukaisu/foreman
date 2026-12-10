@@ -33,7 +33,9 @@ pub const SNAPSHOT_FORMAT: i64 = 1;
 
 /// 凍結出來的一份：`body` 是內容，`fingerprint` 是 `body` 的 SHA-256（64 個小寫十六進位字）。
 /// 兩樣分開存：讀回時各當一個參數傳回來。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// JSON 長相是指令通道格式的一部分（`foreman` 的 `inbox/wire.rs`），改了那邊的格式號要加一。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Snapshot {
     pub fingerprint: String,
     pub body: String,
@@ -46,8 +48,9 @@ pub struct Frozen {
     pub files: BTreeMap<String, String>,
 }
 
-/// 讀不回來的五種原因，照 `thaw` 判斷的先後排。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 讀不回來的五種原因，照 `thaw` 判斷的先後排。JSON 長相是指令通道格式的一部分（同 `Snapshot`）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum ThawError {
     /// 內容讀到一半就沒了：存到一半、後面被截掉；極少數是中間壞掉、剛好壞成讀不完的樣子。
     Truncated,
