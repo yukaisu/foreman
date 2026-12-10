@@ -10,6 +10,8 @@
 //! 4. 同一個錯連著好幾輪只印一次，換了內容再印；印的規則另有直接餵 `Report` 的表格測試。
 //! 5. README「在前景跑」那段：指令用到的參數用法裡都有；照那段的順序實際走一遍。
 //! 6. 開場第二行印 AI 的資料夾、那個資料夾建好了；資料檔路徑不是 UTF-8 時啟動就擋、不留下建了一半的資料夾。
+//! 7. `--ai`：不帶是假 AI；亂寫、少值、`claude` 在 PATH 找不到都在第一輪之前以 2 結束；找得到時開場第二行印它的路徑
+//!    （PATH 裡放一支假的 `claude`，示範表沒有 AI 格子，不會真的叫它）。
 //!
 //! 保護不到：真的強制砍（`run_kill.rs`）；巡一輪裡做了什麼（`engine_*` 那幾支）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -197,7 +199,10 @@ fn demo_job_prints_only_busy_rounds_and_stops_after_the_round() {
         assert_eq!(status.code(), Some(0), "{sig}：{lines:#?}");
         assert!(lines[0].starts_with("巡查開始：資料檔 "), "{lines:#?}");
         assert!(lines[0].contains("每 100 毫秒一輪"), "{lines:#?}");
-        assert!(lines[1].starts_with("AI 格子交給工人做"), "{lines:#?}");
+        assert!(
+            lines[1].starts_with("AI 格子交給工人做（假 AI；要叫真的 Claude Code 加 --ai claude）"),
+            "{lines:#?}"
+        );
         assert!(
             lines[1].contains("demo.db-runs，AI 的資料夾在 "),
             "{lines:#?}"
@@ -246,6 +251,9 @@ fn argument_errors_are_printed_together_and_exit_2() {
         (vec!["--db", "a", "--db", "b"], "--db 給了兩次"),
         (vec!["--db"], "--db 後面要接一個值"),
         (vec!["--db", "--every", "100"], "--db 後面要接一個值"),
+        (vec!["--ai", "gpt"], "--ai 要是 fake 或 claude，給的是 gpt"),
+        (vec!["--ai"], "--ai 後面要接一個值"),
+        (vec!["--ai", "fake", "--ai", "claude"], "--ai 給了兩次"),
     ] {
         let mut all = vec!["run", "--ledger", "l", "--tables", "t"];
         all.extend(args.iter().copied());
@@ -640,4 +648,72 @@ fn non_utf8_data_file_path_stops_before_making_folders() {
         .filter(|n| n.ends_with("-runs") || n.ends_with("-work"))
         .collect();
     assert!(made.is_empty(), "{made:?}");
+}
+
+/// `foreman run --ai claude`，`PATH` 換成 `path`。
+fn run_claude(dir: &Path, db: &Path, path: &str) -> Command {
+    let ledger = dir.join("ledger.log");
+    let t = tables();
+    let mut args = run_args(
+        db.to_str().unwrap(),
+        ledger.to_str().unwrap(),
+        t.to_str().unwrap(),
+    );
+    args.extend(["--ai", "claude"]);
+    let mut c = cmd(dir, &args);
+    c.env("PATH", path);
+    c
+}
+
+/// 7：找不到 claude 時第一輪之前就以 2 結束；PATH 裡第一個能執行的 claude 才算（不能執行的跳過），開場印它的路徑。
+#[test]
+fn ai_claude_needs_claude_on_the_path() {
+    let dir = temp_dir("cli-run-ai");
+    let db = dir.join("demo.db");
+    new_job(&dir, &db);
+    let empty = dir.join("empty-bin");
+    std::fs::create_dir_all(&empty).unwrap();
+    let out = run_claude(&dir, &db, empty.to_str().unwrap())
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), bad_input(), "{err}");
+    assert!(
+        err.contains("找不到 claude：PATH 裡每個資料夾都沒有"),
+        "{err}"
+    );
+    assert!(
+        !db.with_file_name("demo.db-runs").exists(),
+        "擋下時不該建資料夾"
+    );
+
+    // 第一個資料夾裡的 claude 不能執行（跳過），第二個能。
+    let (off, on) = (dir.join("bin-off"), dir.join("bin-on"));
+    for (d, mode) in [(&off, "644"), (&on, "755")] {
+        std::fs::create_dir_all(d).unwrap();
+        std::fs::write(d.join("claude"), "#!/bin/sh\nexit 0\n").unwrap();
+        let ok = Command::new("chmod")
+            .arg(mode)
+            .arg(d.join("claude"))
+            .status()
+            .unwrap();
+        assert!(ok.success());
+    }
+    let path = format!("{}:{}:{}", empty.display(), off.display(), on.display());
+    let child = run_claude(&dir, &db, &path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut run = Running::from(child);
+    run.wait_for("開場第二行", |ls| ls.len() >= 2);
+    run.signal("TERM");
+    let status = run.wait();
+    let lines = run.lines();
+    assert_eq!(status.code(), Some(0), "{lines:#?}");
+    let want = format!(
+        "AI 格子交給工人做（真的 Claude Code：{}），",
+        on.join("claude").display()
+    );
+    assert!(lines[1].starts_with(&want), "{lines:#?}");
 }

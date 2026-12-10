@@ -22,7 +22,7 @@
 //! - 不加看狀態、看紀錄的子指令：系統的 `systemctl --user status`、`journalctl --user -u` 就有。
 //! - 只查服務檔放的兩處（設定資料夾、`--runtime` 那處），系統其他放服務檔的位置不查。
 
-use crate::cmd_run::{self, DEFAULT_EVERY, Opts};
+use crate::cmd_run::{self, Ai, DEFAULT_EVERY, Opts};
 use crate::cmd_table::say;
 use crate::exit;
 use foreman_core::snapshot::fingerprint;
@@ -527,6 +527,8 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                 tables,
                 db,
                 every: DEFAULT_EVERY,
+                // 服務檔不帶 --ai，起來的是假 AI；服務要叫真的 Claude Code 時 PATH 怎麼給另外定。
+                ai: Ai::Fake,
             };
             install(&opts, &name, runtime, &Places::process(), &sys)
         }
