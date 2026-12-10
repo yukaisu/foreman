@@ -26,7 +26,8 @@
 //!
 //! AI 的資料夾：每件工作一個 `<work_root>/j<工作>/`，每次執行都在同一個（對話照資料夾存，換了接不回；下一格也要看得到
 //! 上一格寫的檔）。旁邊放歸屬記號 `j<工作>.owner`（記這件工作在資料檔裡建立的時間）：重建資料檔後同號的新工作
-//! 記號對不上，舊資料夾與舊的對話編號紀錄檔改名搬開（`.old-<時間>`），不沿用別件工作的對話與檔（`prepare_work`）。
+//! 記號對不上，舊資料夾、舊的對話編號紀錄檔與舊的底（`j<工作>-base/`，工人取回改動時比對用，見 `collect.rs`）改名搬開
+//! （`.old-<時間>`），不沿用別件工作的對話、檔與底（`prepare_work`）。
 //!
 //! 單位名裡分辨資料檔的那 8 個字從放執行資料夾的位置算（`name.rs`）。那個資料夾搬家、改名時，
 //! 搬之前還活著的工人不在新名單裡，可能同一件工作多起一個：搬之前先停掉控制程式（裝成服務的話 `systemctl --user stop foreman`）、收掉所有 `foreman-` 開頭的工人。
@@ -48,9 +49,10 @@
 //! - 重開那一輪有一筆結果檔讀不到：核對留到下一輪，讀不到多久就每輪多問一次主程序，不設上限。
 //! - 已經記了借出、卻沒記過主程序的（這個功能上線前起的工人）一律算對不上，收掉重派一次。
 
+use super::collect::base_dir;
 use super::message::{
-    AiKind, Beat, FORMAT, Finish, Launch, Order, Outcome, RESULT_FILE, ReadError, read_beat,
-    read_finish, read_json, read_order, run_dir, write_json, write_order,
+    AiKind, Beat, CollectKind, FORMAT, Finish, Launch, Order, Outcome, RESULT_FILE, ReadError,
+    read_beat, read_finish, read_json, read_order, run_dir, write_json, write_order,
 };
 use super::name::Names;
 use super::service::{Services, Started, WorkerCommand};
@@ -95,6 +97,8 @@ pub struct Config {
     pub ai_argv: Vec<String>,
     pub ai_env: BTreeMap<String, String>,
     pub ai_env_remove: Vec<String>,
+    /// 派工單裡「怎麼取回 AI 的改動」。
+    pub collect: CollectKind,
     /// 工人多久回報一次。
     pub beat_every: Duration,
     /// 多久沒回報算過期。
@@ -130,6 +134,9 @@ impl Config {
                 "XDG_RUNTIME_DIR".to_string(),
                 "DBUS_SESSION_BUS_ADDRESS".to_string(),
             ],
+            // 每一格 AI 做完把改過的檔複製一份、列清單（`collect.rs`）。什麼時候換：改成用 git 取回、
+            // 或 AI 被隔離起來之後換零件時。改成不取回的話 tests/watch_tick.rs 第 41 列會紅。
+            collect: CollectKind::Copy,
             // 畫面上「多久沒動」跟著回報走，10 秒夠細；一次回報是換掉一個小檔。量到換檔拖慢機器再調大。
             beat_every: Duration::from_secs(10),
             // 等於連漏 6 次回報。被砍掉的工人靠每秒問系統 1～2 秒就發現，租約只管卡住沒死的，寬一點沒關係。
@@ -464,7 +471,7 @@ impl<V: Services> Watcher<V> {
     }
 
     /// 這件工作的 AI 資料夾，回它的路徑。歸屬記號 `j<工作>.owner` 記的建立時間跟資料檔的對得上，就是這件工作的，
-    /// 補建資料夾就好；其餘（沒有記號、對不上、讀不懂）舊資料夾（不是空的才搬）與舊的對話編號紀錄檔改名搬開，
+    /// 補建資料夾就好；其餘（沒有記號、對不上、讀不懂）舊資料夾（不是空的才搬）、舊的對話編號紀錄檔與舊的底改名搬開，
     /// 再寫記號、建資料夾。先寫記號再建資料夾：死在中間，下一輪記號對得上、補建就好。
     /// 不看「是不是這件工作第一次執行」：程式格也發執行編號，第一格不是 AI 格就認不出來。
     /// 拿掉搬開 tests/watch_tick.rs 第 45 列會紅。
@@ -491,13 +498,9 @@ impl<V: Services> Watcher<V> {
                 std::fs::rename(&work, &old)
                     .map_err(|e| format!("舊的 AI 資料夾 {} 搬不開：{e}", work.display()))?;
             }
-            let talks = talks_path(&self.config.run_root, job);
-            if talks.exists() {
-                let mut name = talks.file_name().unwrap_or_default().to_os_string();
-                name.push(format!(".old-{now}"));
-                std::fs::rename(&talks, talks.with_file_name(name))
-                    .map_err(|e| format!("舊的對話編號紀錄檔 {} 搬不開：{e}", talks.display()))?;
-            }
+            let run_root = &self.config.run_root;
+            move_aside(&talks_path(run_root, job), now, "舊的對話編號紀錄檔")?;
+            move_aside(&base_dir(run_root, job), now, "舊的底")?;
             std::fs::create_dir_all(root)
                 .map_err(|e| format!("建不了 AI 資料夾的上層 {}：{e}", root.display()))?;
             let owner = Owner {
@@ -652,6 +655,7 @@ impl<V: Services> Watcher<V> {
             opened_at,
             interrupted,
             wait_after_result_ms: None,
+            collect: self.config.collect,
         })
     }
 
@@ -789,7 +793,7 @@ impl<V: Services> Watcher<V> {
         }
         let dir = run_dir(&self.config.run_root, r.job, r.run);
         // 第 1 步：結果。
-        if let Some(flow) = self.collect(r.job, r.run, &dir) {
+        if let Some(flow) = self.take_result(r.job, r.run, &dir) {
             return flow;
         }
         let unit = self.names.unit(r.job, r.run);
@@ -876,7 +880,7 @@ impl<V: Services> Watcher<V> {
     }
 
     /// 結果檔在就照它送一件事；不在回 `None`。
-    fn collect(&mut self, job: JobId, run: u64, dir: &Path) -> Option<Flow> {
+    fn take_result(&mut self, job: JobId, run: u64, dir: &Path) -> Option<Flow> {
         let event = match read_finish(dir) {
             Ok(None) => return None,
             Ok(Some(finish)) => event_of(run, finish),
@@ -1129,4 +1133,15 @@ impl<V: Services> Hand for Watcher<V> {
             }
         }
     }
+}
+
+/// 把一個檔或資料夾改名成 `<原名>.old-<時間>` 搬到旁邊；本來就不在什麼都不做。`what` 是錯誤訊息裡怎麼稱呼它。
+fn move_aside(path: &Path, now: Millis, what: &str) -> Result<(), String> {
+    if std::fs::symlink_metadata(path).is_err() {
+        return Ok(());
+    }
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".old-{now}"));
+    std::fs::rename(path, path.with_file_name(name))
+        .map_err(|e| format!("{what} {} 搬不開：{e}", path.display()))
 }

@@ -318,13 +318,16 @@ python3 -c 'import sqlite3,sys; c=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro"
 | `beat.json` | 工人（每隔一段時間整檔換掉） | 控制程式 | 回報：第幾次、AI 還在不在、AI 最後一次有輸出是幾點 |
 | `result.json` | 工人（只寫一次） | 控制程式 | 結果：過、不過（帶原因）、沒做完（帶原因）；AI 報過對話編號就帶 `conversation_id` |
 | `ai-stderr.log` | AI 的錯誤輸出 | 人 | 查問題用，接在後面寫 |
+| `changes.json` | 工人（AI 結束後、寫結果之前） | 人 | 這一格 AI 新增、改過、刪掉了哪些檔；派工單有 `"collect":"copy"` 才有 |
+| `changes/` | 工人 | 人 | 新增與改過的檔各一份，照原本的路徑放 |
 
 過不過只看 AI 交的結果行，不看 AI 的結束碼。AI 被別人砍掉時（被訊號殺死；Claude Code 是自己用結束碼 143 結束）工人不寫結果、結束碼 3；`result.json` 已經在時工人不再叫 AI。欄位與規則的正本在 `crates/foreman/src/worker/` 各檔的檔頭。
 
-執行資料夾以外，還有兩樣是每件工作一份、每次執行共用的：
+執行資料夾以外，還有三樣是每件工作一份、每次執行共用的：
 
 - **AI 的資料夾**：派工單的 `ai.cwd`。`foreman run` 放在資料檔旁邊的 `<資料檔名>-work/j<工作>/`，同一件工作每次執行都在這裡做，所以工人被砍、重派之後，AI 看得到上一次寫到一半的檔。派工單沒寫 `ai.cwd` 時，AI 在執行資料夾做。
 - **對話編號紀錄檔**：執行資料夾旁邊的 `j<工作>-talks.json`，只記「對話名字 → 對話編號」，不存對話內容。步驟表每一格有一個對話名字，同名的格子接同一段對話。工人第一次起 AI 時給一個新的對話編號，AI 回報「對話開了」才記進這個檔；下一次執行看到記過，就叫 AI 接回那一段（假 AI 收到的參數是 `--resume <編號>`，第一次是 `--session-id <編號>`）。上一次是被砍掉或移出本週被停下的，題目最後多一段「這一格上一次做到一半被中斷了。先看哪些已經做完，只補還沒做完的。」
+- **底**：執行資料夾旁邊的 `j<工作>-base/s<格>-e<第幾次進格>.json`，這一格這次進格第一次開始做之前，AI 的資料夾裡每個檔的路徑與指紋（照內容算的一串字，內容差一個字就不一樣）。下一段「AI 改過的檔」拿它來比。
 
 AI 交了結果卻不結束（Claude Code 交完結果會等它自己開的背景程式結束，開著不關的伺服器就一直等不到）：工人最多再等 60 秒，就把 AI 那支程式強制砍掉、照它交的結果寫 `result.json`，AI 開的背景程式隨工人結束被系統一起收掉。工人結束那行摘要會寫 `AI 交了結果 60.0 秒還沒結束、工人把它砍了`。
 
@@ -336,17 +339,24 @@ AI 的環境裡拿掉 `XDG_RUNTIME_DIR`、`DBUS_SESSION_BUS_ADDRESS` 兩個設�
 cargo build --locked
 FOREMAN="$PWD/target/debug/foreman"
 RUN="$(mktemp -d)/j7-r2"
-mkdir -p "$RUN"
+WORK="$(dirname "$RUN")/work"
+mkdir -p "$RUN" "$WORK"
 cat > "$RUN/order.json" <<JSON
 {"format":1,"job":7,"run":2,"step":1,"step_name":"審查","entry":1,
- "prompt":"請審查\nfake: work 300\nfake: result failed 少了測試",
+ "prompt":"請審查\nfake: work 300\nfake: sh echo hi > notes.md\nfake: result failed 少了測試",
  "feedback":[],"model":null,"conversation":null,"beat_every_ms":100,
- "ai":{"argv":["$FOREMAN","fake-ai"]}}
+ "ai":{"argv":["$FOREMAN","fake-ai"],"cwd":"$WORK"},"collect":"copy"}
 JSON
 "$FOREMAN" worker "$RUN"; echo "結束碼 $?"
 ```
 
-應該看到 `工人結束：工作 7、執行編號 2、對話 <36 個字的編號>、結果 failed、AI 結束碼 0、花了 0.3 秒` 和 `結束碼 0`（編號與秒數每次不同）。接著：
+應該看到 `工人結束：工作 7、執行編號 2、對話 <36 個字的編號>、結果 failed、AI 結束碼 0、清單 1 筆（新增 1、改過 0、刪掉 0，掃了 1 個檔）、花了 0.3 秒` 和 `結束碼 0`（編號與秒數每次不同）。假 AI 在 `$WORK` 寫了一個 `notes.md`，工人把它收回來了：
+
+```
+cat "$RUN/changes.json"; echo; cat "$RUN/changes/notes.md"
+```
+
+應該印 `{"format":1,"job":7,"run":2,"step":1,"entry":1,"scanned":1,"files":[{"path":"notes.md","change":"added","kind":"file","size":3,"sha256":"98ea6e4f…","copied":true}],"skipped":[]}` 與 `hi`。接著：
 
 ```
 cat "$RUN/result.json"
@@ -355,6 +365,19 @@ cat "$RUN/result.json"
 應該印 `{"format":1,"run":2,"outcome":{"kind":"failed","reason":"少了測試"},"conversation_id":"…"}`，最後那個編號跟上一行摘要裡的一樣。這份派工單的 `conversation` 是空的，所以不記對話編號紀錄檔，每次都開新對話。同一個資料夾再跑一次 `"$FOREMAN" worker "$RUN"`，會印「結果本來就在、沒叫 AI」、結束碼 0，結果檔不變。
 
 假 AI 照題目裡 `fake:` 開頭的行演（做多久、印不印維持連線、交什麼結果、結束碼幾號）。指令表只寫在 `crates/foreman/src/worker/fake_ai.rs` 的檔頭，要演別的情況就改 `prompt`：一行一個指令，例如要它交「過」但結束碼是 1，`prompt` 寫 `"fake: result passed\nfake: exit 1"`。`fake: sh <一行指令>` 會真的在 AI 的資料夾跑那行指令，不要拿不信任的步驟表配假 AI 跑。
+
+### AI 改過的檔
+
+派工單寫了 `"collect":"copy"`（`foreman run` 寫的都有）時，工人在起 AI 之前記下底，AI 結束之後掃一次 AI 的資料夾跟底比，把改動收進執行資料夾：`changes.json` 是清單，`changes/` 放新增與改過的檔各一份。收的期間照常回報，收完才寫 `result.json`。
+
+- **跟誰比**：同一格同一次進格只記一次底。工人被砍、重派的那一次，清單會包含被砍那次已經寫好的檔，所以同一次進格有好幾次執行時，每一份清單都是從那次進格開始的累計，看最後一份就好、不要加總。被退回後再進同一格算新的一次進格，另記一份底。
+- **清單每一筆**：`path` 路徑、`change`（`added` 新增／`modified` 改過／`deleted` 刪掉）、`kind`（`file` 一般檔／`symlink` 捷徑／`other` 管道、裝置這類特殊檔）、`size` 位元組、`sha256` 指紋（就是複製出來那一份的）、`copied` 有沒有複製。檔名不是 UTF-8 的多一欄 `path_hex`（原始位元組），`path` 裡讀不出來的字換成「�」。最上層的 `scanned` 是做完時資料夾裡看到幾項，`skipped` 是沒往下走的資料夾。沒動過的檔不列；只改權限、內容沒變的不算改過；空資料夾不列。
+- **三種只記一筆、不複製**（`not_copied` 寫原因）：捷徑（`symlink`，只記 `target` 指到哪，不跟進去，指到資料夾的也一樣）；超過 50 MiB（52,428,800 位元組）的檔（`too_big`，照樣有大小與指紋）；管道、裝置這類特殊檔（`special`，不去讀）。
+- **`.git` 整個不收**：名字是 `.git` 的資料夾（任何一層）不往下走，裡面的檔一筆都不列，只在 `skipped` 記一行。
+- **收不回來**（磁碟滿、目的地寫不進去）：這一格算沒做完，原因寫「AI 說過了，但改動取不回來：…」（AI 說不過時兩個原因都寫），工作停下等你。
+- **開始前的底記不下來、或已經有的底讀不懂**：AI 不起，這一格算沒做完，原因寫底的完整路徑。看過內容後刪掉那個檔、再 `foreman job retry <工作>`；刪掉後，這一輪先前寫的檔不會出現在清單。
+- **只看 AI 的資料夾**：清單只比 AI 的資料夾前後。AI 改了資料夾以外的檔不會出現在清單；假 AI 只在自己的資料夾做事，但真的 Claude Code（見下一段）沒有被關起來，改得到你改得到的任何地方。
+- **不收的**：AI 被別人砍掉、沒寫結果的那一次（它改的檔由同一格下一次執行的清單涵蓋）；跑檢查腳本的格子。舊的清單、複製出來的檔與底不會自動清。
 
 ### 叫真的 Claude Code
 

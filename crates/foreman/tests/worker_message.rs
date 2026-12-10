@@ -13,8 +13,8 @@ use foreman::worker::line::{
     KEEP_ALIVE_LINE, Line, classify, parse_prompt_line, prompt_line, result_line, session_line,
 };
 use foreman::worker::message::{
-    AiKind, BEAT_FILE, Beat, Finish, Launch, ORDER_FILE, Order, Outcome, RESULT_FILE, ReadError,
-    read_beat, read_finish, read_order, run_dir, write_beat, write_finish, write_order,
+    AiKind, BEAT_FILE, Beat, CollectKind, Finish, Launch, ORDER_FILE, Order, Outcome, RESULT_FILE,
+    ReadError, read_beat, read_finish, read_order, run_dir, write_beat, write_finish, write_order,
 };
 use foreman::worker::talks::{read_talks, remember, talks_path};
 use foreman_core::decide::ChildSpec;
@@ -44,6 +44,7 @@ fn an_order() -> Order {
         opened_at: None,
         interrupted: false,
         wait_after_result_ms: None,
+        collect: CollectKind::Off,
     }
 }
 
