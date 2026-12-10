@@ -16,7 +16,7 @@
 //! - 記帳（`Handle::ledger`）只改每次執行那一列，成功也不發通知、不加版本號。它跟交結果、重派走同一條
 //!   寫入的執行緒，一件一件做，所以一列收尾之後才到的記帳改不到它（條件帶 `ended_at IS NULL`）。
 
-use super::schema::{self, MIGRATIONS};
+use super::schema;
 use super::{
     Act, Applied, By, Changed, EditAct, EffectId, JobId, Ledger, LedgerAct, Millis, MoveAct,
     NewJob, OpenChildren, Opened, Opening, StoreError, Words, apply,
@@ -126,7 +126,7 @@ impl Writer {
         if schema::foreign(&conn)? {
             return Err(schema::foreign_error(path));
         }
-        schema::refuse_newer(&conn, MIGRATIONS)?;
+        schema::refuse_newer(&conn, schema::steps())?;
         // WAL：寫的時候別人照樣讀得到。不支援的檔案系統上 SQLite 會悄悄留在別的模式，所以讀回來確認。
         conn.pragma_update(None, "journal_mode", "WAL")?;
         let mode: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
@@ -137,7 +137,7 @@ impl Writer {
         }
         // FULL：每筆寫完等磁碟確認。這支程式一秒寫不到幾筆，選最保守的；量到寫入變成瓶頸再放開。
         conn.pragma_update(None, "synchronous", "FULL")?;
-        schema::migrate(&mut conn, MIGRATIONS)?;
+        schema::migrate(&mut conn, schema::steps())?;
 
         let (tx, rx) = mpsc::channel();
         let thread = std::thread::Builder::new()
