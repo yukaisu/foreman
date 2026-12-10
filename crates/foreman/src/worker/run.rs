@@ -336,12 +336,14 @@ fn wrap_up(
 ) -> u8 {
     let (outcome, got) = match collector.map(|c| c.after(order, root, dir)) {
         None => (end.outcome, None),
-        Some(Ok(counts)) => (end.outcome, Some(counts)),
-        Some(Err(why)) => (not_collected(end.outcome, &why), None),
+        Some(Ok(counts)) => (end.outcome, Some(Ok(counts))),
+        Some(Err(why)) => (not_collected(end.outcome, &why), Some(Err(()))),
     };
     beats.stop();
+    // 收不回來時摘要也寫一句：從系統的紀錄查「為什麼這格沒做完」時看得出是收回失敗（原因全文在結果檔）。
     let ai = match got {
-        Some(c) => format!("{}、{}", end.ai, counts_text(c)),
+        Some(Ok(c)) => format!("{}、{}", end.ai, counts_text(c)),
+        Some(Err(())) => format!("{}、改動收不回來", end.ai),
         None => end.ai,
     };
     deliver(

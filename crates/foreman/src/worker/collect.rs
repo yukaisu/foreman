@@ -18,6 +18,8 @@
 //!   第一版 AI 沒被隔離，故意的本來就擋不住；開檔後比對 inode 也不採用：這個空檔寫不出穩定會紅的測試，
 //!   而背景程式用改名換檔（常見的存檔方式）會讓它誤判。
 //! - 捷徑的目標不是 UTF-8 時，比對與清單都用換成「�」之後的字，兩個只差在讀不出來那幾個位元組的目標分不出來。
+//! - 收回失敗時，執行資料夾裡上一個工人留下的 `changes.json`（同一個執行資料夾被重起才會有）不清，可能跟已經清掉重收一半的
+//!   `changes/` 對不上；那時結果已經改成沒做完，看結果就知道這份清單不算數。
 //! - 其他讀檔錯誤（沒權限、磁碟錯）整次回錯，不默默跳過：跳過的話清單少一筆卻看不出來。
 
 use super::message::{Order, read_json, write_json};
@@ -211,15 +213,15 @@ impl Collector for CopyChanged {
             rows.push((path, row));
         }
         for path in base.into_keys() {
-            let row = Row::new(&path, "deleted");
+            let row = Row::new(&path, Change::Deleted);
             rows.push((path, row));
         }
         rows.sort_by(|a, b| a.0.cmp(&b.0));
         for (_, row) in &rows {
             match row.change {
-                "added" => counts.added += 1,
-                "modified" => counts.modified += 1,
-                _ => counts.deleted += 1,
+                Change::Added => counts.added += 1,
+                Change::Modified => counts.modified += 1,
+                Change::Deleted => counts.deleted += 1,
             }
         }
         let list = Changes {
@@ -238,7 +240,7 @@ impl Collector for CopyChanged {
     }
 }
 
-/// AI 的資料夾（轉成絕對路徑）。沒寫、找不到、或包住放執行資料夾的上層（收進來的檔會落在要掃的資料夾裡、越收越多）都回錯。
+/// AI 的資料夾（轉成絕對路徑）。沒寫、找不到、或跟放執行資料夾的上層互相包住（收進來的檔會落在要掃的資料夾裡、越收越多）都回錯。
 fn ai_dir(order: &Order, root: &Path) -> Result<PathBuf, String> {
     let cwd = order
         .ai
@@ -251,9 +253,11 @@ fn ai_dir(order: &Order, root: &Path) -> Result<PathBuf, String> {
     let root = root
         .canonicalize()
         .map_err(|e| format!("放執行資料夾的上層 {} 找不到：{e}", root.display()))?;
-    if root.starts_with(&cwd) {
+    // 反過來（AI 的資料夾在放執行資料夾的上層裡面，例如就是執行資料夾）也擋：清單與複製出來的檔會寫進被掃的資料夾，
+    // 工人自己的結果檔、回報也會被當成 AI 的改動。
+    if root.starts_with(&cwd) || cwd.starts_with(&root) {
         return Err(format!(
-            "AI 的資料夾 {} 包住了放執行資料夾的 {}，收回的檔會落進要掃的資料夾",
+            "AI 的資料夾 {} 跟放執行資料夾的 {} 互相包住了，收回的檔會落進要掃的資料夾",
             cwd.display(),
             root.display()
         ));
@@ -389,7 +393,7 @@ fn file_change(src: &Path, dest: &Path, old: Option<&Item>) -> Result<FileChange
             return Ok(FileChange::Same);
         }
     }
-    match copy_hashing(src, dest)? {
+    match read_hashing(src, Some(dest))? {
         Some((size, sha256)) => Ok(FileChange::Changed {
             size,
             sha256,
@@ -401,61 +405,52 @@ fn file_change(src: &Path, dest: &Path, old: Option<&Item>) -> Result<FileChange
 
 /// 整檔讀一遍算大小與指紋；開檔時不見了回 `None`。
 fn fingerprint(src: &Path) -> Result<Option<(u64, String)>, String> {
-    let mut file = match std::fs::File::open(src) {
-        Ok(f) => f,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("讀不了 {}：{e}", src.display())),
-    };
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; CHUNK];
-    let mut size = 0u64;
-    loop {
-        let n = file
-            .read(&mut buf)
-            .map_err(|e| format!("讀不了 {}：{e}", src.display()))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-        size += n as u64;
-    }
-    Ok(Some((size, hex(&hasher.finalize()))))
+    read_hashing(src, None)
 }
 
-/// 邊複製邊算指紋（讀一塊、寫一塊、餵一塊），清單上的指紋一定等於複製出來那一份的。
-/// 上層資料夾沒有會建，權限照來源；寫完 `sync_all`：結果檔在就代表改動收好了，不能是只在記憶體裡的。
+/// 讀一塊、餵一塊進 SHA-256；給了 `dest` 就同時寫一塊過去（邊複製邊算，清單上的指紋一定等於複製出來那一份的）。
+/// 複製時上層資料夾沒有會建，權限照來源；寫完 `sync_all`：結果檔在就代表改動收好了，不能是只在記憶體裡的。
 /// 開檔時不見了回 `None`。
-fn copy_hashing(src: &Path, dest: &Path) -> Result<Option<(u64, String)>, String> {
+fn read_hashing(src: &Path, dest: Option<&Path>) -> Result<Option<(u64, String)>, String> {
     let mut file = match std::fs::File::open(src) {
         Ok(f) => f,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("讀不了 {}：{e}", src.display())),
     };
-    let perms = file
-        .metadata()
-        .map_err(|e| format!("讀不了 {}：{e}", src.display()))?
-        .permissions();
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("建不了 {}：{e}", parent.display()))?;
-    }
-    let wrote = |e: std::io::Error| format!("寫不進 {}：{e}", dest.display());
-    let mut out = std::fs::File::create(dest).map_err(wrote)?;
+    let unreadable = |e: std::io::Error| format!("讀不了 {}：{e}", src.display());
+    let mut out = match dest {
+        None => None,
+        Some(dest) => {
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("建不了 {}：{e}", parent.display()))?;
+            }
+            let file = std::fs::File::create(dest)
+                .map_err(|e| format!("寫不進 {}：{e}", dest.display()))?;
+            Some((file, dest))
+        }
+    };
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; CHUNK];
     let mut size = 0u64;
     loop {
-        let n = file
-            .read(&mut buf)
-            .map_err(|e| format!("讀不了 {}：{e}", src.display()))?;
+        let n = file.read(&mut buf).map_err(unreadable)?;
         if n == 0 {
             break;
         }
         hasher.update(&buf[..n]);
-        out.write_all(&buf[..n]).map_err(wrote)?;
+        if let Some((out, dest)) = &mut out {
+            out.write_all(&buf[..n])
+                .map_err(|e| format!("寫不進 {}：{e}", dest.display()))?;
+        }
         size += n as u64;
     }
-    out.set_permissions(perms).map_err(wrote)?;
-    out.sync_all().map_err(wrote)?;
+    if let Some((out, dest)) = out {
+        let wrote = |e: std::io::Error| format!("寫不進 {}：{e}", dest.display());
+        out.set_permissions(file.metadata().map_err(unreadable)?.permissions())
+            .map_err(wrote)?;
+        out.sync_all().map_err(wrote)?;
+    }
     Ok(Some((size, hex(&hasher.finalize()))))
 }
 
@@ -469,8 +464,21 @@ fn remove_any(path: &Path) -> std::io::Result<()> {
     }
 }
 
-fn change_of(old: Option<&Item>) -> &'static str {
-    if old.is_some() { "modified" } else { "added" }
+fn change_of(old: Option<&Item>) -> Change {
+    if old.is_some() {
+        Change::Modified
+    } else {
+        Change::Added
+    }
+}
+
+/// 清單一筆是哪一種改變。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Change {
+    Added,
+    Modified,
+    Deleted,
 }
 
 // ---- 底與清單的長相 ----
@@ -533,7 +541,7 @@ struct Row {
     path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     path_hex: Option<String>,
-    change: &'static str,
+    change: Change,
     #[serde(skip_serializing_if = "Option::is_none")]
     kind: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -549,7 +557,7 @@ struct Row {
 }
 
 impl Row {
-    fn new(path: &[u8], change: &'static str) -> Row {
+    fn new(path: &[u8], change: Change) -> Row {
         let (path, path_hex) = shown(path);
         Row {
             path,
@@ -606,7 +614,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn unhex(text: &str) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) {
+    if !text.len().is_multiple_of(2) || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     (0..text.len())

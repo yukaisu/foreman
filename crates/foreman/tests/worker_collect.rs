@@ -10,7 +10,7 @@
 
 mod worker_common;
 
-use foreman::worker::collect::{CHANGES_DIR, CHANGES_FILE, MAX_COPY_BYTES, base_dir};
+use foreman::worker::collect::{CHANGES_DIR, CHANGES_FILE, base_dir};
 use foreman::worker::message::{
     BEAT_FILE, CollectKind, Finish, Order, Outcome, RESULT_FILE, read_beat, read_finish,
     write_order,
@@ -27,6 +27,9 @@ use worker_common::{Ran, order, run_worker, sh, sigterm, start_worker, temp_dir,
 
 /// 資料夾外面那兩個檔的內容：複製出來的檔裡不該出現。
 const OUTSIDE: &str = "外面的內容-不該被收進來";
+
+/// 只複製多大以內的檔：這裡自己寫數字，不抄被測程式的常數（改上限時要同步改這裡，那是刻意的）。
+const LIMIT: u64 = 50 * 1024 * 1024;
 
 const PASSED: &str = r#"{"type":"result","outcome":{"kind":"passed"}}"#;
 
@@ -346,6 +349,16 @@ fn uncollectable_changes_turn_the_result_broken() {
     let reason = broken_reason(&dir);
     assert!(reason.contains("少了測試"), "{reason}");
     assert!(reason.contains("改動取不回來"), "{reason}");
+
+    // AI 沒交結果就結束、又收不回來：兩個原因都在，摘要也看得出是收回失敗。
+    std::fs::create_dir_all(c.dir(4)).unwrap();
+    block(&c.dir(4));
+    let (dir, _) = c.order(4, 1, "echo c > c.txt");
+    let ran = run_ok(&dir);
+    let reason = broken_reason(&dir);
+    assert!(reason.contains("AI 沒交結果就結束"), "{reason}");
+    assert!(reason.contains("改動也取不回來"), "{reason}");
+    assert!(ran.stderr.contains("改動收不回來"), "{}", ran.stderr);
 }
 
 /// 7：開始前的底記不下來（放底的位置被一般檔佔住）、或已經有的底讀不懂：AI 沒被起、結果是沒做完。
@@ -371,6 +384,20 @@ fn base_that_cannot_be_kept_stops_before_the_ai() {
         "{reason}"
     );
     assert!(!dir.join("started").exists());
+
+    // 底裡非 UTF-8 檔名的原始位元組（`path_hex`）讀不懂：一樣不起。
+    let c = case("base-bad-hex");
+    std::fs::create_dir_all(base_dir(&c.runs, 7)).unwrap();
+    std::fs::write(
+        c.base_file(1),
+        r#"{"format":1,"files":[{"path":"x","path_hex":"+f","kind":"other"}]}"#,
+    )
+    .unwrap();
+    let (dir, _) = c.order(2, 1, &pass("echo a > a.txt"));
+    run_ok(&dir);
+    let reason = broken_reason(&dir);
+    assert!(reason.contains("path_hex"), "{reason}");
+    assert!(!dir.join("started").exists());
 }
 
 /// 8：超過上限的檔有大小與指紋、沒被複製；剛好等於上限的照樣複製。
@@ -381,8 +408,8 @@ fn files_over_the_limit_are_fingerprinted_not_copied() {
         2,
         1,
         &pass(&format!(
-            "truncate -s {} big; truncate -s {MAX_COPY_BYTES} edge",
-            MAX_COPY_BYTES + 1
+            "truncate -s {} big; truncate -s {LIMIT} edge",
+            LIMIT + 1
         )),
     );
     run_ok(&dir);
@@ -390,7 +417,7 @@ fn files_over_the_limit_are_fingerprinted_not_copied() {
     let big = row(&list, "big");
     assert_eq!(big["copied"], false);
     assert_eq!(big["not_copied"], "too_big");
-    assert_eq!(big["size"], MAX_COPY_BYTES + 1);
+    assert_eq!(big["size"], LIMIT + 1);
     assert_eq!(big["sha256"], sha(&c.work.join("big")));
     assert!(!dir.join(CHANGES_DIR).join("big").exists());
     let edge = row(&list, "edge");
@@ -399,8 +426,10 @@ fn files_over_the_limit_are_fingerprinted_not_copied() {
         std::fs::metadata(dir.join(CHANGES_DIR).join("edge"))
             .unwrap()
             .len(),
-        MAX_COPY_BYTES
+        LIMIT
     );
+    // 複製出來的 `edge` 是真的 50 MiB（不是稀疏檔）：過了就刪，不在暫存資料夾越堆越多；沒過才留著查。
+    std::fs::remove_dir_all(&c.top).unwrap();
 }
 
 /// 9：`.git`（任何一層）不收、記在 `skipped`；`.gitignore`、`.claude` 照收。
@@ -477,7 +506,16 @@ fn collect_only_when_asked_and_with_a_safe_ai_dir() {
     o.ai.cwd = Some(c.top.clone());
     write_order(&dir, &o).unwrap();
     run_ok(&dir);
-    assert!(broken_reason(&dir).contains("包住了"));
+    assert!(broken_reason(&dir).contains("互相包住"));
+    assert!(!dir.join("started").exists());
+
+    // 反過來：AI 的資料夾就是執行資料夾（在放執行資料夾的上層裡面）。
+    let c = case("cwd-inside");
+    let (dir, mut o) = c.order(2, 1, &pass("echo a > a.txt"));
+    o.ai.cwd = Some(dir.clone());
+    write_order(&dir, &o).unwrap();
+    run_ok(&dir);
+    assert!(broken_reason(&dir).contains("互相包住"));
     assert!(!dir.join("started").exists());
 }
 
@@ -553,4 +591,49 @@ fn leftover_copies_are_cleared() {
     run_ok(&dir);
     assert!(!left.exists());
     assert!(dir.join(CHANGES_DIR).join("new.txt").exists());
+}
+
+/// 15：底裡本來就有的東西 AI 沒動，清單不列：大小一樣的檔、超過上限的檔、捷徑、管道、檔名不是 UTF-8 的檔。
+/// 種類或內容變了才列：大小不變只改內容、一般檔換成捷徑、捷徑改指別處，都是 `modified`。
+/// 「大小一樣就當沒動」「大檔不比指紋」「捷徑、特殊檔沒動也列」「讀底時不看 `path_hex`」各自改壞，這一列會紅。
+#[test]
+fn unchanged_things_are_not_listed_and_kind_changes_are_modified() {
+    let c = case("unchanged");
+    c.put("same-size.txt", "v1");
+    c.put("keep.txt", "不動");
+    c.put("to-link.txt", "會換成捷徑");
+    let setup = format!(
+        "truncate -s {} big; ln -s keep.txt keep-link; ln -s keep.txt retarget; mkfifo pipe; \
+         printf x > \"$(printf 'b\\377.txt')\"",
+        LIMIT + 1
+    );
+    let ok = std::process::Command::new("/bin/sh")
+        .args(["-c", &setup])
+        .current_dir(&c.work)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "放不好底");
+    let (dir, _) = c.order(
+        2,
+        1,
+        &pass("printf v2 > same-size.txt; rm to-link.txt; ln -s keep.txt to-link.txt; rm retarget; ln -s same-size.txt retarget"),
+    );
+    run_ok(&dir);
+    let list = changes(&dir);
+    assert_eq!(
+        listed(&list),
+        [
+            ("retarget".into(), "modified".into()),
+            ("same-size.txt".into(), "modified".into()),
+            ("to-link.txt".into(), "modified".into()),
+        ]
+    );
+    assert_eq!(row(&list, "retarget")["target"], "same-size.txt");
+    assert_eq!(row(&list, "to-link.txt")["kind"], "symlink");
+    assert_eq!(
+        std::fs::read(dir.join(CHANGES_DIR).join("same-size.txt")).unwrap(),
+        b"v2"
+    );
+    assert_eq!(list["scanned"], 8);
 }
