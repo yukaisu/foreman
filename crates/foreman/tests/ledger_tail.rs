@@ -7,7 +7,8 @@
 //! 3. 半行很長（超過 4096 byte）、整個檔只有半行：一樣切乾淨；檔尾是一段 0（斷電常見）也算半行。
 //! 4. 中間有一行壞掉：照舊回錯，不當成沒做過。
 //! 5. 經過巡查：程式格子的鑰匙停在半行，巡查照樣做一次，寫完那把鑰匙剛好一整行。
-//! 6. 看不出是我們寫的、沒換行結尾的檔（`--ledger` 打錯指到別人的檔）：回錯、一個 byte 都不動。
+//! 6. 看不出是我們寫的、沒換行結尾的檔（`--ledger` 打錯指到別人的檔，含剛好以 `{"at":` 開頭的）：回錯、一個 byte 都不動。
+//! 7. 真的寫一行再從每個位置切斷：寫到 `at` 第一個數字以後斷的都算半行；釘住一行的寫法。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod engine_common;
@@ -59,7 +60,7 @@ fn record_cuts_the_half_line_first() {
 
 #[test]
 fn long_half_line_alone_is_cut_to_empty() {
-    let half = format!("{{\"at\":3,\"key\":\"{}", "x".repeat(5000));
+    let half = format!("{{\"at\":3,\"key\":\"{}", "1:".repeat(2500));
     let path = ledger("long-half", &half);
     let mut log = AppendLog::new(path.clone());
     assert!(log.keys().unwrap().is_empty());
@@ -97,7 +98,17 @@ fn a_tail_of_zero_bytes_counts_as_half() {
 
 #[test]
 fn someone_elses_file_without_newline_is_left_alone() {
-    for text in ["{\"name\":\"cfg\"}", "port = 8080", "{\"at\" "] {
+    for text in [
+        "{\"name\":\"cfg\"}",
+        "port = 8080",
+        "{\"at\" ",
+        "{\"at\":1,\"name\":\"x\"}",
+        "{\"at\":1,\"key\":\"a\"}",
+        "{\"at\":1,\"key\":\"1:0:1\"}x",
+        "{\"at\":",
+        "{\"",
+        "{",
+    ] {
         let path = ledger("not-ours", text);
         let mut log = AppendLog::new(path.clone());
         let err = log.keys().unwrap_err();
@@ -108,6 +119,47 @@ fn someone_elses_file_without_newline_is_left_alone() {
             std::fs::read_to_string(&path).unwrap(),
             text,
             "別人的檔一個 byte 都不能動"
+        );
+    }
+}
+
+/// 多行檔最後一行是別人寫的：也不動。
+#[test]
+fn a_foreign_last_line_after_whole_lines_is_left_alone() {
+    let text = format!("{WHOLE}{{\"at\":2,\"x\":1}}");
+    let path = ledger("foreign-last-line", &text);
+    let mut log = AppendLog::new(path.clone());
+    assert!(log.keys().is_err());
+    assert!(log.record("1:1:1").is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+}
+
+/// 真的寫一行，把它從各個位置切斷：寫到 `at` 的第一個數字以後斷的都算半行、切掉後照常寫；
+/// 斷在那之前的回錯。釘住「我們寫的一行長什麼樣」：寫法變了（例如鍵的順序），這支紅。
+#[test]
+fn every_cut_of_a_real_line_after_the_first_digit_counts_as_half() {
+    let fresh = temp_dir("real-line").join("fresh.log");
+    AppendLog::new(fresh.clone()).record("12:3:4").unwrap();
+    let real = std::fs::read_to_string(&fresh).unwrap();
+    let line = real.trim_end_matches('\n');
+    assert!(line.starts_with("{\"at\":"), "寫出來的一行：{line}");
+    for cut in 1..=line.len() {
+        let path = ledger("real-line-cut", &format!("{WHOLE}{}", &line[..cut]));
+        let mut log = AppendLog::new(path.clone());
+        if cut < "{\"at\":1".len() {
+            assert!(log.keys().is_err(), "斷在第 {cut} 個字要回錯");
+            continue;
+        }
+        assert_eq!(
+            log.keys().unwrap(),
+            vec!["1:0:1".to_string()],
+            "斷在第 {cut} 個字"
+        );
+        log.record("12:3:4").unwrap();
+        assert_eq!(
+            log.keys().unwrap(),
+            vec!["1:0:1".to_string(), "12:3:4".to_string()],
+            "斷在第 {cut} 個字"
         );
     }
 }

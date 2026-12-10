@@ -88,13 +88,40 @@ impl Outside for AppendLog {
     }
 }
 
-/// 我們寫的一行的開頭：`json!` 的鍵照字母排，`at` 在 `key` 前面。
+/// 我們寫的一行：`{"at":<毫秒>,"key":"<工作:格子:第幾次>"}`。`json!` 的鍵照字母排，`at` 在 `key` 前面
+/// （`serde_json` 沒開 `preserve_order`；開了這裡會對不上，`ledger_tail` 的 `every_cut_of_a_real_line…` 會紅）。
 const LINE_HEAD: &[u8] = br#"{"at":"#;
+const KEY_HEAD: &[u8] = br#","key":""#;
+const LINE_END: &[u8] = br#""}"#;
 
-/// 沒換行結尾的最後一段是不是我們寫到一半的一行：空的、是 `LINE_HEAD` 的開頭一截、以它開頭，
-/// 或全是 0（斷電後檔尾常留下一段 0）。其他的不當成半行，免得把別人的檔當流水帳截掉。
+/// 沒換行結尾的最後一段是不是我們寫到一半的一行：空的、全是 0（斷電後檔尾常留下一段 0），
+/// 或整段照上面那一行的寫法走、在某一處斷掉（至少寫到 `at` 的第一個數字）。其他的不當成半行，
+/// 免得把別人的檔當流水帳截掉；斷在前 6 個字以內的真的半行因此會回錯、停下給人看（一行是一次寫進去的，
+/// 斷在那麼前面幾乎不會發生，寧可停下也不清別人的檔）。鑰匙只有數字與冒號（`program.rs` 組的）。
 fn is_half_line(tail: &[u8]) -> bool {
-    tail.starts_with(LINE_HEAD) || LINE_HEAD.starts_with(tail) || tail.iter().all(|b| *b == 0)
+    if tail.iter().all(|b| *b == 0) {
+        return true;
+    }
+    let Some(rest) = tail.strip_prefix(LINE_HEAD) else {
+        return false;
+    };
+    let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+    if digits == 0 {
+        return false;
+    }
+    let rest = &rest[digits..];
+    if rest.len() <= KEY_HEAD.len() {
+        return KEY_HEAD.starts_with(rest);
+    }
+    let Some(rest) = rest.strip_prefix(KEY_HEAD) else {
+        return false;
+    };
+    let key = rest
+        .iter()
+        .take_while(|b| b.is_ascii_digit() || **b == b':')
+        .count();
+    let rest = &rest[key..];
+    rest.is_empty() || (key > 0 && LINE_END.starts_with(rest))
 }
 
 fn not_ours(path: &Path) -> String {
