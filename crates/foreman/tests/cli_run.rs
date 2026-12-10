@@ -73,6 +73,8 @@ fn new_job(dir: &Path, db: &Path) {
 struct Running {
     child: Child,
     lines: Arc<Mutex<Vec<String>>>,
+    /// 收標準輸出的那一支：行程結束後等它讀完最後幾行。
+    reader: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Running {
@@ -114,8 +116,10 @@ impl Running {
         let until = Instant::now() + Duration::from_secs(5);
         while Instant::now() < until {
             if let Some(s) = self.child.try_wait().unwrap() {
-                // 讓收標準輸出那支讀完最後幾行。
-                std::thread::sleep(Duration::from_millis(50));
+                // 行程結束、標準輸出關了，收的那一支讀完最後幾行就會結束。
+                if let Some(r) = self.reader.take() {
+                    r.join().unwrap();
+                }
                 return s;
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -217,6 +221,7 @@ fn argument_errors_are_printed_together_and_exit_2() {
         (vec!["--what", "1"], "不認得的參數：--what"),
         (vec!["--db", "a", "--db", "b"], "--db 給了兩次"),
         (vec!["--db"], "--db 後面要接一個值"),
+        (vec!["--db", "--every", "100"], "--db 後面要接一個值"),
     ] {
         let mut all = vec!["run", "--ledger", "l", "--tables", "t"];
         all.extend(args.iter().copied());
@@ -241,6 +246,21 @@ fn argument_errors_are_printed_together_and_exit_2() {
     assert_eq!(code, Some(2), "{out}{err}");
     assert!(err.contains("資料檔還不在"), "{err}");
     assert!(err.contains("--tables 給的不是資料夾"), "{err}");
+    // 流水帳放的資料夾不在，一樣一開始就擋。
+    let (code, _, err) = once(
+        &dir,
+        &[
+            "run",
+            "--ledger",
+            dir.join("no-such-dir/l").to_str().unwrap(),
+            "--tables",
+            ".",
+            "--db",
+            db.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, Some(2));
+    assert!(err.contains("--ledger 放的資料夾不在"), "{err}");
     assert!(!db.exists(), "資料檔不在時不能悄悄建一個");
     // 不給 --db 用預設位置（HOME 底下），那裡也還沒有。
     let (code, _, err) = once(&dir, &["run", "--ledger", "l", "--tables", "."]);
@@ -318,8 +338,12 @@ fn the_same_error_is_printed_once_until_it_changes() {
     let dir = temp_dir("same-error");
     let (db, ledger) = (dir.join("demo.db"), dir.join("ledger"));
     new_job(&dir, &db);
-    // 流水帳是一個資料夾：每一輪都讀不了，同一個錯。
-    std::fs::create_dir(&ledger).unwrap();
+    // 流水帳是指到資料夾的連結：每一輪都讀不了，同一個錯。之後換連結用 rename，一次換好，
+    // 中間不會有一輪看到流水帳不在（不在會當成沒做過、當場做掉）。
+    let (folder, bad) = (dir.join("a-folder"), dir.join("bad.log"));
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(&bad, "壞掉的一行\n").unwrap();
+    std::os::unix::fs::symlink(&folder, &ledger).unwrap();
     let t = tables();
     let mut run = Running::start(
         &dir,
@@ -339,8 +363,9 @@ fn the_same_error_is_printed_once_until_it_changes() {
         run.lines()
     );
     // 換成中間一行壞掉的檔：另一個錯，要再印。
-    std::fs::remove_dir(&ledger).unwrap();
-    std::fs::write(&ledger, "壞掉的一行\n").unwrap();
+    let next = dir.join("ledger.next");
+    std::os::unix::fs::symlink(&bad, &next).unwrap();
+    std::fs::rename(&next, &ledger).unwrap();
     run.wait_for("換了的錯", |ls| errors(ls) == 2);
     std::thread::sleep(Duration::from_millis(600));
     run.signal("TERM");
@@ -501,7 +526,7 @@ impl From<Child> for Running {
         let out = child.stdout.take().unwrap();
         let lines = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&lines);
-        std::thread::spawn(move || {
+        let reader = std::thread::spawn(move || {
             for l in BufReader::new(out).lines() {
                 match l {
                     Ok(l) => sink.lock().unwrap().push(l),
@@ -509,6 +534,10 @@ impl From<Child> for Running {
                 }
             }
         });
-        Running { child, lines }
+        Running {
+            child,
+            lines,
+            reader: Some(reader),
+        }
     }
 }

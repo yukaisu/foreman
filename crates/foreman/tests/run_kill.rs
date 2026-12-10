@@ -263,7 +263,17 @@ fn done_outside_not_recorded(p: &Place) -> usize {
         .count()
 }
 
-fn spawn_run(p: &Place, n: usize) -> Child {
+/// 起好的 `foreman run`；測試中途丟例外時也一定收掉，不留每 200 毫秒巡一輪、握著寫入權的孤兒行程。
+struct Reaped(Child);
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn spawn_run(p: &Place, n: usize) -> Reaped {
     let out = std::fs::File::create(p.dir.join(format!("run-{n}.out"))).unwrap();
     let err = std::fs::File::create(p.dir.join(format!("run-{n}.err"))).unwrap();
     Command::new(env!("CARGO_BIN_EXE_foreman"))
@@ -278,6 +288,7 @@ fn spawn_run(p: &Place, n: usize) -> Child {
         .stdout(Stdio::from(out))
         .stderr(Stdio::from(err))
         .spawn()
+        .map(Reaped)
         .unwrap()
 }
 
@@ -317,7 +328,8 @@ fn killed_thirty_times_every_job_ends_and_nothing_is_done_twice() {
             reopened += 1;
         }
         let before = progress_mark(&p);
-        let mut child = spawn_run(&p, n);
+        let mut run = spawn_run(&p, n);
+        let child = &mut run.0;
         std::thread::sleep(Duration::from_millis(rng.below(MAX_WAIT_MS + 1)));
         child.kill().unwrap();
         let status = child.wait().unwrap();
@@ -337,12 +349,11 @@ fn killed_thirty_times_every_job_ends_and_nothing_is_done_twice() {
     );
 
     // 最後一次不砍：跑到全部結束，再等 3 輪，送 SIGTERM。
-    let mut child = spawn_run(&p, KILLS);
+    let mut run = spawn_run(&p, KILLS);
+    let child = &mut run.0;
     let began = Instant::now();
     while !all_ended(&p) {
         if began.elapsed() > Duration::from_secs(120) {
-            let _ = child.kill();
-            let _ = child.wait();
             let stuck: Vec<String> = jobs(&p)
                 .iter()
                 .filter(|(_, _, s, _)| !ended(s))
@@ -368,8 +379,6 @@ fn killed_thirty_times_every_job_ends_and_nothing_is_done_twice() {
             break s;
         }
         if Instant::now() > until {
-            let _ = child.kill();
-            let _ = child.wait();
             panic!("送 SIGTERM 5 秒還沒結束");
         }
         std::thread::sleep(Duration::from_millis(50));

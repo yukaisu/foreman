@@ -33,6 +33,14 @@ use std::time::{Duration, Instant};
 /// 把時限的起點挪到現在，時限就永遠算不滿；10 秒留了餘裕。
 pub const MAX_EVERY: u64 = 10_000;
 
+/// `--every` 沒給時每幾毫秒一輪：`engine/mod.rs` 檔頭與 `BACK_GAP` 都以「每秒一輪」為前提。
+/// 什麼時候改：巡一輪常常超過 1 秒（看總結行的一輪最長），或要等的事要比 1 秒更快反應。
+pub const DEFAULT_EVERY: u64 = 1_000;
+
+/// 睡的時候多久看一次有沒有收到 Ctrl-C：按下去到開始收尾最多等這麼久，人感覺不到；
+/// 再短只是多醒幾次。
+const NAP: Duration = Duration::from_millis(100);
+
 /// 讀好的參數。`db` 沒給是 `None`（用預設位置）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Opts {
@@ -47,7 +55,7 @@ pub struct Opts {
 pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
     let (mut ledger, mut tables, mut db, mut every) = (None, None, None, None);
     let mut errors = Vec::new();
-    let mut it = args.iter();
+    let mut it = args.iter().peekable();
     while let Some(flag) = it.next() {
         let name = flag.to_string_lossy();
         let slot = match name.as_ref() {
@@ -60,7 +68,11 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
                 continue;
             }
         };
-        match it.next() {
+        // 值是下一個旗標（`--ledger --tables x`）：算少給值，不把下一個旗標吞掉。
+        let next_is_flag = it
+            .peek()
+            .is_some_and(|v| v.to_string_lossy().starts_with("--"));
+        match if next_is_flag { None } else { it.next() } {
             None => errors.push(format!("{name} 後面要接一個值")),
             Some(_) if slot.is_some() => errors.push(format!("{name} 給了兩次")),
             Some(v) => *slot = Some(v.clone()),
@@ -73,7 +85,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
         errors.push("要給 --tables <步驟表資料夾>：開子工作時去哪裡找表".to_string());
     }
     let every = match every {
-        None => Some(1_000),
+        None => Some(DEFAULT_EVERY),
         Some(v) => match v.to_string_lossy().parse::<u64>() {
             Ok(n) if (1..=MAX_EVERY).contains(&n) => Some(n),
             _ => {
@@ -117,6 +129,14 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             p.display()
         )),
         Some(_) => {}
+    }
+    // 流水帳第一次記才建，但它在的資料夾要先在：不然要等有程式格子要做時才每輪報錯。
+    let ledger_dir = match opts.ledger.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    if !ledger_dir.is_dir() {
+        errors.push(format!("--ledger 放的資料夾不在：{}", ledger_dir.display()));
     }
     if !opts.tables.is_dir() {
         errors.push(format!(
@@ -203,7 +223,7 @@ pub fn patrol<S: Store, H: Hand, O: Outside>(
     0
 }
 
-/// 睡到 `deadline`，每 100 毫秒看一次 `stop`。已經過了就不睡。
+/// 睡到 `deadline`，每 `NAP` 看一次 `stop`。已經過了就不睡。
 fn nap_until(deadline: Instant, stop: &AtomicBool) {
     loop {
         if stop.load(Ordering::SeqCst) {
@@ -213,7 +233,7 @@ fn nap_until(deadline: Instant, stop: &AtomicBool) {
         if left.is_zero() {
             return;
         }
-        std::thread::sleep(left.min(Duration::from_millis(100)));
+        std::thread::sleep(left.min(NAP));
     }
 }
 
