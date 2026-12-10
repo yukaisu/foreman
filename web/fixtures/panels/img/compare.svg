@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200" viewBox="0 0 400 200">
+  <!-- 假資料：去背前後對照（左舊、右新） -->
+  <rect width="400" height="200" fill="#e9e6df"/>
+  <rect x="10" y="10" width="185" height="180" fill="#ffffff"/>
+  <rect x="205" y="10" width="185" height="180" fill="#ffffff"/>
+  <circle cx="102" cy="100" r="58" fill="#c9862f" stroke="#9a9a9a" stroke-width="9" stroke-dasharray="3 4"/>
+  <circle cx="297" cy="100" r="58" fill="#c9862f" stroke="#c9862f" stroke-width="2"/>
+</svg>

@@ -1,0 +1,200 @@
+{
+  "format": 3,
+  "scenario": "normal",
+  "jobs": {
+    "405": {
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": {"text":"# 書目頁圖片延遲載入\n\n書目頁的圖片捲到才載入。\n","sha":"40540540"},
+      "review": {"text":"審查第 1 輪：沒有問題。\n","sha":"40540541"},
+      "mockup": null,
+      "outputs": {"dir":"outputs/lines/圖片延遲載入/","files":[{"name":"載入時間.csv","kind":"table","size":640,"rows":12,"modified_at":1796775000000}]},
+      "chat": []
+    },
+    "412": {
+      "summary": {"want":"搜尋結果每本書旁邊看得到門市有沒有貨，點下去看各門市還剩幾本。","how":["每小時從門市系統抓一次庫存。","搜尋結果每本書標「門市有貨」或「可調貨」。","點下去列出各門市剩幾本，照距離排。"],"not_doing":"不做即時庫存，也不動搜尋結果的排序。","review_note":"另一個 AI 審過兩輪：2 個中度問題（更新頻率的寫法、舊資料留多久）都已改進計畫，沒有剩下的。","outcome":"搜尋「哈利波特」，每本旁邊寫「門市有貨」，點下去看到信義店剩 3 本。","changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": {"text":"# 搜尋結果加上庫存\n\n## 目的\n搜尋結果每本書旁邊看得到門市有沒有貨，點下去看各門市還剩幾本。\n\n## 怎麼做\n1. 每小時從門市系統抓一次庫存，存成一張「書號 × 門市」的表。\n2. 搜尋結果每本書標「門市有貨」或「可調貨」。\n3. 點下去列出各門市剩幾本，照距離排。\n\n## 不做\n- 不做即時庫存：門市系統一小時才更新一次。\n- 不動搜尋結果的排序。\n\n## 怎麼知道做對了\n- 抓下來的庫存跟門市系統對 20 本，數字一樣。\n- 搜尋結果頁的載入時間不多於現在 0.1 秒。\n","sha":"9f2c41d0"},
+      "review": {"text":"審查第 1 輪（另一個 AI）\n- 中度：門市系統一小時更新一次，計畫寫「即時」的地方要改。→ 已改。\n- 中度：庫存表沒寫舊資料留多久。→ 已補：只留最新一份。\n- 輕度：「可調貨」的意思要寫清楚。→ 已補。\n\n審查第 2 輪\n- 沒有剩下的問題。\n","sha":"a01b77e3"},
+      "mockup": null,
+      "outputs": null,
+      "chat": [{"who":"ai","at":1796779800000,"text":"計畫寫好了：庫存每小時抓一次，搜尋結果標有沒有貨。等你核准。"}]
+    },
+    "413": {
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":"比價頁現在只比書價。運費各家算法不同：有的滿額免運、有的看重量，要抓三家運費表才算得準。","take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": null,
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": [{"who":"ai","at":1796781900000,"text":"書價比對做好了。要不要把運費算進去？選了我就接著做。"}]
+    },
+    "414": {
+      "summary": {"want":"書單可以分享給朋友，對方不用登入也看得到。","how":null,"not_doing":null,"review_note":null,"outcome":"按〔分享〕拿到一個連結，朋友打開看到整份書單。","changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": null,
+      "review": null,
+      "mockup": {"n":2,"images":[{"name":"桌機","url":"fixtures/panels/img/share-desktop.svg","w":400,"h":260},{"name":"手機","url":"fixtures/panels/img/share-phone.svg","w":200,"h":340}]},
+      "outputs": null,
+      "chat": [{"who":"ai","at":1796786400000,"text":"示意圖第 2 版：桌機兩欄、手機一欄，分享按鈕放右上。"}]
+    },
+    "416": {
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":"改了 6 個檔，加了 14 個測試；去背模型換成新版，舊模型留著可切回。","checks":"測試全部通過；審查沒有剩下的問題；200 張商品照抽 20 張人工比過，毛邊少一半。","context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": {"text":"# 商品照去背換新模型\n\n換成新的去背模型，邊緣毛邊少一半；舊模型留一個開關可切回。\n","sha":"77ab01c3"},
+      "review": {"text":"審查第 1 輪：沒有問題。\n","sha":"0e9d2f11"},
+      "mockup": null,
+      "outputs": {"dir":"outputs/lines/去背換新模型/","files":[{"name":"README.md","kind":"text","size":1840,"rows":null,"modified_at":1796781480000},{"name":"抽查結果.csv","kind":"table","size":2210,"rows":20,"modified_at":1796781420000},{"name":"前後對照.svg","kind":"image","size":5120,"rows":null,"modified_at":1796781420000}]},
+      "chat": [{"who":"ai","at":1796781000000,"text":"改好了，檢查都通過，可以合併。"}]
+    },
+    "417": {
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":"搜尋紀錄保留天數量完了。\n\n- 過去 90 天的搜尋，有 94% 在 30 天內重複搜過。\n- 留 30 天，資料表大小是現在的三分之一。\n\n結論：30 天夠用，照計畫做。","cancelled":null,"others":null,"steps":null},
+      "plan": null,
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": []
+    },
+    "418": {
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": {"text":"# 書目頁的作者連結改成可點\n\n作者名字改成連結，點了到作者頁；兩個作者各自一個連結。\n","sha":"b81c2e04"},
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": [{"who":"ai","at":1796778300000,"text":"計畫核准了，開始改：書目頁的作者名字改成連結，點了到作者頁。"},{"who":"ai","at":1796780400000,"text":"改好了，送審查。審查說要補「作者名字有兩個人」的測試，正在補。"},{"who":"you","at":1796781120000,"text":"兩個作者的話各自連到自己的頁。"},{"who":"ai","at":1796781180000,"text":"好，兩個作者各自一個連結。正在補作者頁的測試，剩兩個案例。"}]
+    },
+    "420": {
+      "summary": {"want":"退貨時可以附照片，客服不用再來回問。","how":["退貨單加一格上傳照片，最多三張。","照片存七天，退貨結案就刪。"],"not_doing":"不做照片自動辨識。","review_note":"另一個 AI 審過一輪：沒有問題。","outcome":"退貨單看得到上傳照片那一格。","changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": {"text":"# 退貨流程加上照片\n\n退貨單加一格上傳照片，最多三張，存七天。\n","sha":"5e02aa19"},
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": null
+    },
+    "421": {
+      "summary": {"want":"量一次首頁從打開到看得到書卡要多久，當之後改版的基準。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": null,
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": []
+    },
+    "422": {
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": {"text":"# 搜尋頁加上庫存篩選\n\n搜尋頁多一個「只看門市有貨」的勾選框。\n","sha":"aa22cc01"},
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": []
+    },
+    "423": {
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": null,
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": []
+    },
+    "430": {
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": {"text":"# 新首頁分七件做完\n\n地基、總表、左欄、面板、按鈕、每週功能、收尾，各一件。\n","sha":"c0de4430"},
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": [{"who":"ai","at":1796776200000,"text":"第一件做完了，第二件在做。"}]
+    },
+    "431": {
+      "summary": {"want":"首頁的書卡改成深色底，跟新的整體顏色一致。","how":["書卡底色改成深灰，字改淺色。","字級、間距都不動。","桌機、手機各截一張圖給你對照。"],"not_doing":"不改書卡的排法與內容。","review_note":"另一個 AI 審過一輪：沒有問題。","outcome":"首頁書卡變深色，字一樣大。","changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": {"text":"# 首頁卡片換新樣式\n\n書卡底色改深灰、字改淺色；字級與間距不動。\n","sha":"1c7e55a0"},
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": []
+    },
+    "432": {
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": {"text":"# 書目頁加上同作者的其他書\n\n書目頁底下列出同作者的其他書，最多六本，照出版日期新到舊。\n","sha":"4320beef"},
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": []
+    },
+    "433": {
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":"回覆檢查多一條規則，加了 3 個測試。","checks":"測試全部通過；審查沒有剩下的問題。","context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": null,
+      "review": {"text":"審查第 1 輪：沒有問題。\n","sha":"3d1a77e0"},
+      "mockup": null,
+      "outputs": null,
+      "chat": []
+    },
+    "440": {
+      "summary": {"want":"會員登入不用密碼，改成寄一個登入連結到信箱。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": null,
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": []
+    },
+    "441": {
+      "summary": {"want":"書目頁底下列出相似的書。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": null,
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": []
+    },
+    "442": {
+      "summary": {"want":"影像辨識改用顯卡跑，一張照片從 2 秒降到 0.3 秒。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": null,
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": []
+    },
+    "443": {
+      "summary": {"want":"訂單可以匯出成 CSV 給會計。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": null,
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": [{"who":"ai","at":1796774400000,"text":"暫停前做到：匯出欄位定好了，還沒寫程式。"}]
+    },
+    "444": {
+      "summary": {"want":"首頁上方放輪播圖。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": null,
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": null
+    },
+    "448": {
+      "summary": {"want":"作者名字在手機上太小，點不到。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": null,
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": null
+    },
+    "449": {
+      "summary": {"want":"書目頁的作者名字加粗。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": null,
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": null
+    }
+  },
+  "revisions": {
+    "3": {
+      "items": [
+        {"job":418,"title":"書目頁的作者連結改成可點","state":"working","old_cell":"實作","new_cell":"實作","ai":"格子沒變，直接接著做。","verdict":"move_on","choices":[],"picked":null,"settled":false,"kept_old":false,"buttons":{"B61":{"can":true,"check":{"revision":3}}}},
+        {"job":430,"title":"新首頁分七件做完","state":"working","old_cell":"跑測試","new_cell":"審查","ai":"新版把跑測試併進審查，從審查接著做。","verdict":"move_back","choices":[],"picked":null,"settled":false,"kept_old":true,"buttons":{}},
+        {"job":412,"title":"搜尋結果加上庫存","state":"needs_you","old_cell":"核准計畫","new_cell":"核准計畫","ai":"還在等你核准，不受影響。","verdict":"move_on","choices":[],"picked":null,"settled":false,"kept_old":false,"buttons":{"B61":{"can":true,"check":{"revision":3}}}},
+        {"job":422,"title":"搜尋頁加上庫存篩選","state":"waiting","old_cell":"寫計畫","new_cell":"寫計畫","ai":"新版的計畫要審兩輪，這件只審過一輪：要補審一輪，還是照舊版走完？","verdict":"unsure","choices":[{"key":"again","text":"補審一輪再往下"},{"key":"old","text":"照舊版走完"}],"picked":null,"settled":false,"kept_old":false,"buttons":{"B67":{"can":true,"check":{"revision":3}}}}
+      ],
+      "cells": {"old":[{"name":"寫計畫","mark":null},{"name":"審查計畫","mark":"changed"},{"name":"核准計畫","mark":null},{"name":"實作","mark":null},{"name":"跑測試","mark":"removed"},{"name":"審查","mark":null},{"name":"合併","mark":null}],"new":[{"name":"寫計畫","mark":null},{"name":"審查計畫（兩輪）","mark":"changed"},{"name":"核准計畫","mark":null},{"name":"實作","mark":null},{"name":"審查","mark":null},{"name":"合併","mark":null}]},
+      "buttons": {"B62":{"can":true,"check":{"revision":3}}}
+    }
+  },
+  "files": {
+    "416/README.md": {"format":3,"ok":true,"kind":"text","text":"# 去背換新模型：抽查報告\n\n- 抽 20 張商品照，新模型毛邊平均少 52%。\n- 2 張透明包裝的邊緣還是有灰邊，跟舊模型差不多。\n- 速度：每張 0.8 秒，舊的 0.6 秒。\n","cut":false},
+    "416/抽查結果.csv": {"format":3,"ok":true,"kind":"text","text":"照片,舊毛邊,新毛邊\nA001.jpg,14,6\nA002.jpg,9,4\nA003.jpg,22,11\n","cut":false},
+    "416/前後對照.svg": {"format":3,"ok":true,"kind":"image","url":"fixtures/panels/img/compare.svg"},
+    "405/載入時間.csv": {"format":3,"ok":true,"kind":"text","text":"頁面,改前秒數,改後秒數\n首頁,2.8,1.9\n書目頁,3.1,2.0\n","cut":false}
+  }
+}

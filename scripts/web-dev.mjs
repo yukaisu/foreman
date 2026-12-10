@@ -10,6 +10,11 @@
 //   base-uri、form-action、frame-ancestors 'none'：不准改相對網址的基準、不准表單送到別處、不准被別的網頁嵌進去。
 //   nosniff：瀏覽器照標頭的類型讀檔，不自己猜；no-referrer：網址不外流；no-store：資料不留在快取。
 // 另給 /fixtures/index.json：web/fixtures/ 裡有哪些情境（檔名去掉 .json），畫面拿它判斷 ?f= 給的名字在不在。
+// 假後端：照格式說明的三個網址回答，資料取自 ?f= 那份情境（只在開發時用，不改任何真資料）：
+//   POST api/press  按鈕送出：先找假資料 replies 裡送出內容整筆一樣的，再找按鈕、工作、動作一樣的，
+//                   都沒有就回成功、那件原樣（頁面層 job 是 null）。回之前停 250 毫秒，「處理中…」才看得到。
+//   GET  api/panel  ?job= 或 ?revision=：從 web/fixtures/panels/<情境>.json 拿面板。
+//   GET  api/file   ?job=&name=：同一份的 files；檔名帶 / 或 .. 的一律找不到。
 import { createServer } from 'node:http';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
@@ -54,7 +59,96 @@ export function resolvePath(root, rawPath) {
   return full;
 }
 
-export async function start({ port = 7340, root = WEB_ROOT } = {}) {
+// 兩份 JSON 一不一樣：鍵的順序不算。
+export function sameJson(a, b) {
+  const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v);
+  return JSON.stringify(canon(a)) === JSON.stringify(canon(b));
+}
+
+// 照假資料回按鈕送出（純函式，web-dev.test.mjs 直接測）。
+export function pressReply(fx, sent) {
+  const replies = Array.isArray(fx.replies) ? fx.replies : [];
+  const same = replies.find((r) => sameJson(r.sent, sent));
+  if (same) return same.reply;
+  const like = replies.find((r) => r.sent.button === sent.button && r.sent.job === sent.job && r.sent.action === sent.action);
+  if (like) return like.reply;
+  const job = sent.job === null ? null : fx.snapshot?.jobs?.find((j) => j.id === sent.job) ?? null;
+  return { format: 3, ok: true, job };
+}
+
+const MAX_BODY = 64 * 1024;
+const notFoundReply = (raw) => ({ format: 3, ok: false, error: 'not_found', raw });
+
+// 讀請求內容：超過 64 KB 回 null。
+function readBody(req) {
+  return new Promise((ok, fail) => {
+    let size = 0;
+    const parts = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size <= MAX_BODY) parts.push(c);
+    });
+    req.on('end', () => ok(size > MAX_BODY ? null : Buffer.concat(parts).toString('utf8')));
+    req.on('error', fail);
+  });
+}
+
+async function readJson(file) {
+  return JSON.parse(await readFile(file, 'utf8'));
+}
+
+// 三個假網址。回 {code, body} 或 null（不是 api/ 的網址）。
+async function api(req, root, delay) {
+  const url = new URL(req.url ?? '/', 'http://x');
+  if (!url.pathname.startsWith('/api/')) return null;
+  const name = url.searchParams.get('f') || 'normal';
+  if (!(await fixtureNames(root)).includes(name)) return { code: 404, body: notFoundReply(`沒有「${name}」這份假資料`) };
+  if (url.pathname === '/api/press') {
+    if (req.method !== 'POST') return { code: 405, body: { format: 3, ok: false, error: 'server', raw: '只收 POST' } };
+    if (!String(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) return { code: 400, body: { format: 3, ok: false, error: 'server', raw: '只收 JSON' } };
+    const text = await readBody(req);
+    if (text === null) return { code: 400, body: { format: 3, ok: false, error: 'server', raw: '送出內容太大' } };
+    let sent;
+    try {
+      sent = JSON.parse(text);
+    } catch {
+      return { code: 400, body: { format: 3, ok: false, error: 'server', raw: '送出內容不是 JSON' } };
+    }
+    if (!sent || typeof sent !== 'object' || Array.isArray(sent)) return { code: 400, body: { format: 3, ok: false, error: 'server', raw: '送出內容不是物件' } };
+    const reply = pressReply(await readJson(join(root, 'fixtures', `${name}.json`)), sent);
+    if (delay) await new Promise((ok) => setTimeout(ok, delay));
+    return { code: 200, body: reply };
+  }
+  if (req.method !== 'GET') return { code: 405, body: { format: 3, ok: false, error: 'server', raw: '只收 GET' } };
+  let panels;
+  try {
+    panels = await readJson(join(root, 'fixtures', 'panels', `${name}.json`));
+  } catch {
+    return { code: 404, body: notFoundReply('這份情境沒有面板內容') };
+  }
+  const own = (o, k) => (o && Object.hasOwn(o, k) ? o[k] : undefined);
+  if (url.pathname === '/api/panel') {
+    const job = url.searchParams.get('job');
+    const rev = url.searchParams.get('revision');
+    if (job !== null) {
+      const panel = own(panels.jobs, job);
+      return panel ? { code: 200, body: { format: 3, ok: true, panel } } : { code: 404, body: notFoundReply(`找不到 #${job} 的面板`) };
+    }
+    if (rev === null) return { code: 404, body: notFoundReply('沒說要哪件工作或哪份改版報告') };
+    const revisionPanel = own(panels.revisions, rev);
+    return revisionPanel ? { code: 200, body: { format: 3, ok: true, revision_panel: revisionPanel } } : { code: 404, body: notFoundReply(`找不到改版報告 ${rev} 的面板`) };
+  }
+  if (url.pathname === '/api/file') {
+    const job = url.searchParams.get('job') ?? '';
+    const file = url.searchParams.get('name') ?? '';
+    if (!file || /[/\\\0]/.test(file) || file.includes('..')) return { code: 404, body: notFoundReply('檔名不對') };
+    const reply = own(panels.files, `${job}/${file}`);
+    return reply ? { code: 200, body: reply } : { code: 404, body: notFoundReply(`找不到 ${file}`) };
+  }
+  return { code: 404, body: notFoundReply('沒有這個網址') };
+}
+
+export async function start({ port = 7340, root = WEB_ROOT, delay = 250 } = {}) {
   const headers = await securityHeaders(root);
   const server = createServer(async (req, res) => {
     const send = (code, type, body) => {
@@ -62,6 +156,13 @@ export async function start({ port = 7340, root = WEB_ROOT } = {}) {
       res.end(body);
     };
     const notFound = () => send(404, 'text/plain; charset=utf-8', '找不到');
+    let answer;
+    try {
+      answer = await api(req, root, delay);
+    } catch (e) {
+      answer = { code: 500, body: { format: 3, ok: false, error: 'server', raw: String(e?.message ?? e) } };
+    }
+    if (answer) return send(answer.code, TYPES['.json'], JSON.stringify(answer.body));
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, 'text/plain; charset=utf-8', '只收 GET');
     const path = req.url ?? '/';
     if (path.split('?')[0] === '/fixtures/index.json') {

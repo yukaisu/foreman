@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { ago, childLine, clock, dayLabel, headline, idle, prText, snoozeText, sysLines, waited, waitsText, whyText } from '../js/text.js';
+import { ago, childLine, clock, dayLabel, headline, idle, prText, snoozeText, sysLines, waited, waitsText, whyText, resultText, snoozeChoices } from '../js/text.js';
 
 const TZ = 'Asia/Taipei';
 const MIN = 60000;
@@ -178,4 +178,41 @@ test('格式外的值：原型上的名字當不認得、等的工作缺標題�
   assert.equal(prText({ number: 1, state: 'constructor' }).text, '#1 constructor');
   assert.equal(whyText('constructor'), '現在不能按（constructor）');
   assert.equal(waitsText({ jobs: [null, { id: 3 }], until: null }, TZ), '等「#3」做完。');
+});
+
+// ---- 晚點提醒的選項、結果字 ----
+const TPE = 'Asia/Taipei';
+const at = (y, mo, d, h, mi = 0) => Date.UTC(y, mo - 1, d, h - 8, mi); // 台北時間
+
+test('晚點提醒：週三下午四點，四個選項照順序、時間換算對', () => {
+  const now = at(2026, 12, 9, 16, 0);
+  const c = snoozeChoices(now, TPE);
+  assert.deepEqual(c.map((x) => x.until), [now + 3600000, at(2026, 12, 9, 18), at(2026, 12, 10, 9), at(2026, 12, 14, 9)]);
+  assert.deepEqual(c.map((x) => x.label), ['1 小時後（12/9 17:00）', '今天 18:00（12/9 18:00）', '明天 09:00（12/10 09:00）', '下週一 09:00（12/14 09:00）']);
+  assert.ok(c.every((x) => x.on_news === false));
+});
+
+test('晚點提醒：過了 18:00 不列今天；跨年照進位；週日的下週一是隔天；週一的下週一是七天後', () => {
+  const late = snoozeChoices(at(2026, 12, 31, 20, 0), TPE);
+  assert.equal(late.length, 3);
+  assert.equal(late[1].until, at(2027, 1, 1, 9));
+  assert.equal(snoozeChoices(at(2026, 12, 13, 10), TPE).at(-1).until, at(2026, 12, 14, 9));
+  assert.equal(snoozeChoices(at(2026, 12, 14, 10), TPE).at(-1).until, at(2026, 12, 21, 9));
+  // 台北凌晨（UTC 還是前一天）也照台北的日子算。
+  assert.equal(snoozeChoices(at(2026, 12, 10, 2), TPE)[2].until, at(2026, 12, 11, 9));
+});
+
+test('晚點提醒：看回報、要你親手做多一個「有新動靜再說」', () => {
+  const c = snoozeChoices(at(2026, 12, 9, 10), TPE, true);
+  assert.deepEqual(c.at(-1), { label: '有新動靜再說', until: null, on_news: true });
+});
+
+test('結果字：不認得的拒絕原因寫代號與原文，不認得的錯誤寫代號', () => {
+  assert.deepEqual(resultText({ ok: false, error: 'refused', reason: 'weird', raw: '原文' }), { phase: 'bad', text: '沒成功：做不了（weird）：原文' });
+  assert.deepEqual(resultText({ ok: false, error: 'teapot', raw: '' }), { phase: 'bad', text: '沒成功：後端出錯：看不懂的回應（teapot）' });
+  assert.deepEqual(resultText({ ok: false, error: 'not_paired' }), { phase: 'unpaired', text: '' });
+  assert.deepEqual(resultText(null), { phase: 'bad', text: '沒成功：後端出錯：回應看不懂' });
+  assert.deepEqual(resultText({ ok: false, error: 'refused' }), { phase: 'bad', text: '沒成功：做不了' });
+  assert.deepEqual(resultText({ ok: false, error: 'refused', reason: 'failed', raw: '' }), { phase: 'bad', text: '沒成功：照步驟表算出來做不了' });
+  assert.deepEqual(resultText({ ok: false, error: 'server' }), { phase: 'bad', text: '沒成功：後端出錯' });
 });
