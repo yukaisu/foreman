@@ -381,12 +381,12 @@ fn row_02_next_step_waits_until_old_worker_is_gone() {
     assert_eq!(r.status(job), Status::Running { step: 1, run: 2 });
     for round in 1..=2 {
         r.tick();
-        assert_eq!(r.w().not_yet, 1, "第 {round} 輪舊的還活著，要回還不行");
         assert_eq!(
             r.starts().len(),
             1,
             "第 {round} 輪舊工人還活著的那一輪就起了下一格的工人"
         );
+        assert_eq!(r.w().not_yet, 1, "第 {round} 輪舊的還活著，要回還不行");
     }
     assert!(r.stops_of(job, 1) >= 2, "舊的每一輪都被請收");
     r.die(job, 1);
