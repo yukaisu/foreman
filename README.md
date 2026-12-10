@@ -846,7 +846,13 @@ cargo test --locked -p foreman --test engine_children -- --nocapture
 bash scripts/control-lines.sh
 ```
 
-印出一行 `控制程式行數：` 加數字，算的是兩個 crate 的 `src/`，不含測試。
+印出兩行：`控制程式行數：` 加數字（各 crate 的 `src/`，不含測試、不含網頁後端）與 `網頁後端行數：` 加數字（哪幾個位置算網頁後端見腳本開頭的註解，還沒有時是 `0（還沒有網頁後端）`）。加 `--detail` 再列控制程式每一塊各幾行：
+
+```
+bash scripts/control-lines.sh --detail
+```
+
+應該看到上面兩行，接著每一塊一行（像 `  crates/foreman/src/worker/：4062`，由大到小），最後一行 `各塊合計：` 加的數字跟第一行一樣。
 
 ## 新首頁
 
