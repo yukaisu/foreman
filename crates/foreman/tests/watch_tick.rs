@@ -1,0 +1,809 @@
+//! 控制程式看著工人（`worker::watch::Watcher`）：起工人、收結果與回報、工人不見了或卡住時確認停了才重派。
+//!
+//! 邊界：
+//! - 假的：系統（`Sys`，記下被叫了什麼，由測試決定哪些單位算活著、問不問得到、起不起得來）、時間（`FakeClock`，
+//!   寫入與巡查讀同一個值）、工人寫的檔（測試自己寫結果檔與回報檔扮演工人）。
+//! - 真的：資料檔（暫存資料夾裡開、起寫入的執行緒）、`decide`、巡查（`Engine`）、`Watcher` 本身。
+//! - 第 N 列對到計畫裡那張表的第 N 列（函式名開頭的 `row_N`）。
+//!
+//! 保護不到：真的經過系統起與砍（單位名跟系統列出來的一字不差、系統還在收的算活著，在 tests/worker_name.rs、
+//! tests/worker_service.rs；真的砍工人不會同時跑兩個 AI，是之後專門的一支）；真的工人與假 AI 怎麼寫檔（tests/worker_run.rs）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod engine_common;
+mod store_common;
+
+use engine_common::{AI1, FakeClock, at, log_path, started, tables_dir};
+use foreman::engine::outside::AppendLog;
+use foreman::engine::{self, Dispatch, Engine};
+use foreman::store::read::Reader;
+use foreman::store::writer::{Handle, Writer};
+use foreman::store::{Actor, JobId, Ledger, LedgerAct, Millis, NewJob, Read, RunRow};
+use foreman::worker::message::{
+    BEAT_FILE, Beat, FORMAT, Finish, Outcome, RESULT_FILE, read_order, run_dir, write_beat,
+    write_finish,
+};
+use foreman::worker::service::{STOP_GRACE, ServiceError, Services, Started, WorkerCommand};
+use foreman::worker::watch::{self, Config, Watcher};
+use foreman_core::decide::{Event, Status, Why};
+use rusqlite::Connection;
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use store_common::{bring_in_and_start, drop_job, dump, move_to, send, snapshot_of, temp_dir};
+
+const P: Actor = Actor::Program;
+const SEC: Millis = 1_000;
+
+/// 兩格 AI。
+const AI2: &str = r#"title = "兩格 AI"
+name = "ai2"
+format = 1
+
+[[step]]
+id = "x"
+kind = "ai"
+prompt = "p/a.md"
+
+[[step]]
+id = "y"
+kind = "ai"
+prompt = "p/a.md"
+"#;
+
+/// 假的系統。
+#[derive(Default)]
+struct World {
+    alive: BTreeSet<String>,
+    unreachable: bool,
+    /// 接下來幾次起不來。
+    start_fails: u32,
+    starts: Vec<String>,
+    commands: Vec<Vec<OsString>>,
+    stops: Vec<String>,
+    kills: Vec<String>,
+    /// 下一次起成功之後馬上做的事（擺「起了之後、記借出之前」的局面）。
+    on_start: Option<Box<dyn FnOnce()>>,
+}
+
+#[derive(Clone, Default)]
+struct Sys(Rc<RefCell<World>>);
+
+impl Sys {
+    fn w(&self) -> std::cell::RefMut<'_, World> {
+        self.0.borrow_mut()
+    }
+}
+
+impl Services for Sys {
+    fn start(&self, unit: &str, cmd: &WorkerCommand) -> Result<Started, ServiceError> {
+        let hook = {
+            let mut w = self.w();
+            if w.unreachable {
+                return Err(ServiceError("測試：問不到".to_string()));
+            }
+            if w.start_fails > 0 {
+                w.start_fails -= 1;
+                return Err(ServiceError("測試：起不來".to_string()));
+            }
+            if w.alive.contains(unit) {
+                return Ok(Started::AlreadyThere);
+            }
+            w.starts.push(unit.to_string());
+            w.commands.push(cmd.argv.clone());
+            w.alive.insert(unit.to_string());
+            w.on_start.take()
+        };
+        if let Some(hook) = hook {
+            hook();
+        }
+        Ok(Started::Started)
+    }
+
+    fn stop(&self, unit: &str) -> Result<(), ServiceError> {
+        let mut w = self.w();
+        if w.unreachable {
+            return Err(ServiceError("測試：問不到".to_string()));
+        }
+        w.stops.push(unit.to_string());
+        Ok(())
+    }
+
+    fn kill(&self, unit: &str) -> Result<(), ServiceError> {
+        let mut w = self.w();
+        if w.unreachable {
+            return Err(ServiceError("測試：問不到".to_string()));
+        }
+        w.kills.push(unit.to_string());
+        Ok(())
+    }
+
+    fn alive(&self, prefix: &str) -> Result<Vec<String>, ServiceError> {
+        let w = self.w();
+        if w.unreachable {
+            return Err(ServiceError("測試：問不到".to_string()));
+        }
+        Ok(w.alive
+            .iter()
+            .filter(|u| u.starts_with(prefix))
+            .cloned()
+            .collect())
+    }
+}
+
+/// 一份資料檔、假的系統、巡查（裡面的 hand 是 `Watcher`）。時間從 `at(0)` 起，`tick` 每次往後一秒。
+struct Rig {
+    db: PathBuf,
+    runs: PathBuf,
+    _writer: Writer,
+    h: Handle,
+    clock: FakeClock,
+    sys: Sys,
+    engine: Engine<Handle, Watcher<Sys>, AppendLog>,
+    t: Millis,
+}
+
+fn config(runs: &Path) -> Config {
+    Config::new(
+        runs.to_path_buf(),
+        vec!["/opt/foreman".into(), "worker".into()],
+        vec!["/opt/foreman".to_string(), "fake-ai".to_string()],
+    )
+}
+
+fn rig(name: &str) -> Rig {
+    let dir = temp_dir(&format!("watch-{name}"));
+    let (db, runs) = (dir.join("foreman.db"), dir.join("runs"));
+    std::fs::create_dir_all(&runs).unwrap();
+    let clock = FakeClock::new(at(0));
+    let writer = Writer::open(&db, clock.clock()).unwrap();
+    let h = writer.handle();
+    let sys = Sys::default();
+    let watcher = Watcher::new(
+        h.clone(),
+        Reader::open(&db).unwrap(),
+        sys.clone(),
+        config(&runs),
+    )
+    .unwrap();
+    let engine = Engine::new(
+        h.clone(),
+        Reader::open(&db).unwrap(),
+        watcher,
+        AppendLog::new(log_path(&db)),
+        tables_dir(&db),
+    );
+    Rig {
+        db,
+        runs,
+        _writer: writer,
+        h,
+        clock,
+        sys,
+        engine,
+        t: at(0),
+    }
+}
+
+impl Rig {
+    /// 另一個看著工人的（像控制程式重開了），跟巡查裡那個共用同一個假系統與資料檔。
+    fn fresh(&self) -> Watcher<Sys> {
+        let reader = Reader::open(&self.db).unwrap();
+        Watcher::new(self.h.clone(), reader, self.sys.clone(), config(&self.runs)).unwrap()
+    }
+
+    /// 開一件開出來就在本週並開始走的工作。
+    fn open(&self, table: &str) -> JobId {
+        self.open_new(started(table, "工作"))
+    }
+
+    fn open_new(&self, new: NewJob) -> JobId {
+        self.h.open_job(new).unwrap()
+    }
+
+    /// 時間往後一秒再巡一輪。
+    fn tick(&mut self) -> engine::Report {
+        self.tick_after(SEC)
+    }
+
+    fn tick_after(&mut self, gap: Millis) -> engine::Report {
+        self.t += gap;
+        self.clock.set(self.t);
+        self.engine.tick(self.t).unwrap()
+    }
+
+    /// 巡 `n` 輪（每輪一秒）。
+    fn ticks(&mut self, n: usize) {
+        for _ in 0..n {
+            self.tick();
+        }
+    }
+
+    /// 巡查裡那個看著工人的，上一輪的報告。
+    fn w(&self) -> watch::Report {
+        self.engine.hand().last().clone()
+    }
+
+    fn unit(&self, job: JobId, run: u64) -> String {
+        self.engine.hand().names().unit(job, run)
+    }
+
+    fn dir(&self, job: JobId, run: u64) -> PathBuf {
+        run_dir(&self.runs, job, run)
+    }
+
+    /// 扮演工人交結果。
+    fn finish(&self, job: JobId, run: u64, outcome: Outcome) {
+        let dir = self.dir(job, run);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = Finish {
+            format: FORMAT,
+            run: Some(run),
+            outcome,
+        };
+        write_finish(&dir, &f).unwrap();
+    }
+
+    /// 扮演工人回報。
+    fn beat(&self, job: JobId, run: u64, seq: u64, last_output_at: Option<Millis>) {
+        let dir = self.dir(job, run);
+        std::fs::create_dir_all(&dir).unwrap();
+        let b = Beat {
+            format: FORMAT,
+            seq,
+            at: self.t,
+            ai_alive: true,
+            last_output_at,
+        };
+        write_beat(&dir, &b).unwrap();
+    }
+
+    /// 這個單位不在了（被砍、自己結束）。
+    fn die(&self, job: JobId, run: u64) {
+        let u = self.unit(job, run);
+        self.sys.w().alive.remove(&u);
+    }
+
+    fn alive(&self, job: JobId, run: u64) {
+        let u = self.unit(job, run);
+        self.sys.w().alive.insert(u);
+    }
+
+    fn starts(&self) -> Vec<String> {
+        self.sys.w().starts.clone()
+    }
+
+    fn stops_of(&self, job: JobId, run: u64) -> usize {
+        let u = self.unit(job, run);
+        self.sys.w().stops.iter().filter(|s| **s == u).count()
+    }
+
+    fn kills_of(&self, job: JobId, run: u64) -> usize {
+        let u = self.unit(job, run);
+        self.sys.w().kills.iter().filter(|s| **s == u).count()
+    }
+
+    fn status(&self, job: JobId) -> Status {
+        engine_common::status(&self.db, job)
+    }
+
+    /// 歷史裡每一筆的種類。
+    fn kinds(&self, job: JobId) -> Vec<String> {
+        Reader::open(&self.db)
+            .unwrap()
+            .history(job)
+            .unwrap()
+            .into_iter()
+            .map(|r| {
+                let v = serde_json::to_value(&r.note).unwrap();
+                v["kind"].as_str().unwrap().to_string()
+            })
+            .collect()
+    }
+
+    fn count(&self, job: JobId, kind: &str) -> usize {
+        self.kinds(job).iter().filter(|k| *k == kind).count()
+    }
+
+    fn run_row(&self, job: JobId, run: u64) -> RunRow {
+        Reader::open(&self.db)
+            .unwrap()
+            .runs(job)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.run == run)
+            .unwrap_or_else(|| panic!("工作 {job} 沒有執行 {run} 那一列"))
+    }
+
+    /// 停下等你的原因。
+    fn why(&self, job: JobId) -> String {
+        match self.status(job) {
+            Status::WaitingYou {
+                why: Why::Broken { reason },
+                ..
+            } => reason,
+            other => panic!("工作 {job} 沒有因為沒做完停下等你：{other:?}"),
+        }
+    }
+
+    fn version(&self, job: JobId) -> (i64, Millis) {
+        match Reader::open(&self.db).unwrap().job(job).unwrap().unwrap() {
+            Read::Ok(r) => (r.row.version, r.row.updated_at),
+            Read::Unreadable(u) => (u.version, u.updated_at),
+        }
+    }
+}
+
+fn passed() -> Outcome {
+    Outcome::Passed { children: None }
+}
+
+#[test]
+fn row_01_start_writes_order_lends_and_does_not_start_twice() {
+    let mut r = rig("r01");
+    let job = r.open(AI1);
+    r.tick();
+    let order = read_order(&r.dir(job, 1)).unwrap().unwrap();
+    assert_eq!(order.prompt, "做一件事", "提示詞是凍結那份的原文");
+    assert_eq!(
+        (order.job, order.run, order.step, order.entry),
+        (job, 1, 0, 1)
+    );
+    assert_eq!(order.step_name, "x");
+    assert_eq!(order.ai.argv, vec!["/opt/foreman", "fake-ai"]);
+    assert_eq!(r.starts(), vec![r.unit(job, 1)]);
+    let cmd = r.sys.w().commands[0].clone();
+    assert_eq!(cmd[..2], [OsString::from("/opt/foreman"), "worker".into()]);
+    assert_eq!(cmd[2], r.dir(job, 1).into_os_string(), "執行資料夾接在最後");
+    let row = r.run_row(job, 1);
+    assert_eq!(row.worker.as_deref(), Some(r.unit(job, 1).as_str()));
+    assert_eq!(row.lease_until, Some(r.t + 60 * SEC));
+    assert_eq!(r.w().started, 1);
+    // 再交一次（像控制程式在標做完之前被砍）：活著的就是這次的，只補記、不起第二個。
+    let mut again = r.fresh();
+    assert_eq!(again.start_worker(r.t, job, 0, 1, 1), Dispatch::Done);
+    assert_eq!(r.starts().len(), 1);
+}
+
+#[test]
+fn row_02_next_step_waits_until_old_worker_is_gone() {
+    let mut r = rig("r02");
+    let job = r.open(AI2);
+    r.tick();
+    r.finish(job, 1, passed());
+    // 收結果、走到第 1 格（叫 AI 做第 1 格那筆下一輪才領）。舊單位還活著。
+    r.tick();
+    assert_eq!(r.status(job), Status::Running { step: 1, run: 2 });
+    for round in 1..=2 {
+        r.tick();
+        assert_eq!(r.w().not_yet, 1, "第 {round} 輪舊的還活著，要回還不行");
+        assert_eq!(
+            r.starts().len(),
+            1,
+            "第 {round} 輪舊工人還活著的那一輪就起了下一格的工人"
+        );
+    }
+    assert!(r.stops_of(job, 1) >= 2, "舊的每一輪都被請收");
+    r.die(job, 1);
+    r.tick();
+    assert_eq!(r.starts(), vec![r.unit(job, 1), r.unit(job, 2)]);
+}
+
+#[test]
+fn row_03_lost_three_times_redispatches_fourth_stops() {
+    let mut r = rig("r03");
+    let job = r.open(AI1);
+    r.tick();
+    for run in 1..=4 {
+        r.die(job, run);
+        r.tick(); // 判不見、送出去
+        r.tick(); // 領新的那筆、起新工人
+    }
+    assert_eq!(r.count(job, "worker_lost"), 4);
+    assert_eq!(r.count(job, "entered"), 4, "前三次各換一個執行編號重做");
+    assert_eq!(r.starts().len(), 4);
+    assert!(r.why(job).contains("連續不見 4 次"), "{}", r.why(job));
+}
+
+#[test]
+fn row_04_gone_with_result_is_finished_not_lost() {
+    let mut r = rig("r04");
+    let job = r.open(AI1);
+    r.tick();
+    r.finish(job, 1, passed());
+    r.die(job, 1);
+    r.tick();
+    assert_eq!(r.status(job), Status::Done);
+    assert_eq!(r.count(job, "worker_lost"), 0);
+}
+
+#[test]
+fn row_05_stuck_worker_is_asked_to_stop_after_lease_and_only_then_replaced() {
+    let mut r = rig("r05");
+    let job = r.open(AI1);
+    r.tick();
+    r.ticks(60);
+    assert_eq!(r.stops_of(job, 1), 0, "期限還沒過");
+    r.tick();
+    assert_eq!(r.stops_of(job, 1), 1, "過期那一輪請收");
+    assert_eq!(r.w().lease_expired_alive, 1);
+    r.ticks(10);
+    assert_eq!(r.starts().len(), 1, "還活著的每一輪都沒有起新的");
+    assert_eq!(r.count(job, "worker_lost"), 0);
+    r.die(job, 1);
+    r.tick();
+    r.tick();
+    assert_eq!(r.count(job, "worker_lost"), 1);
+    assert_eq!(r.starts().len(), 2);
+}
+
+/// 第 6 列：請收之後一直活著。
+fn stuck_and_retried(name: &str) -> (Rig, JobId) {
+    let mut r = rig(name);
+    let job = r.open(AI1);
+    r.tick();
+    r.ticks(61); // 過期，第一次請收
+    r.ticks(29);
+    assert_eq!(r.kills_of(job, 1), 0);
+    r.tick();
+    assert_eq!(r.kills_of(job, 1), 1, "請收滿 30 秒強制砍一次");
+    assert!(r.why(job).contains("工人收不掉"), "{}", r.why(job));
+    // 你按再試：發新編號與一筆叫 AI 做。
+    send(&r.h, job, Event::Retry { run: 2 }, P).unwrap();
+    (r, job)
+}
+
+#[test]
+fn row_06_unkillable_worker_halts_and_retry_does_not_start_a_second() {
+    let (mut r, job) = stuck_and_retried("r06");
+    // 第一次回還不行那一輪起算，滿 30 秒（第 31 輪）才強制砍。
+    for _ in 0..30 {
+        r.tick();
+        assert_eq!(
+            r.starts().len(),
+            1,
+            "收不掉後按再試，舊工人還活著卻起了新的"
+        );
+        assert_eq!(r.status(job), Status::Running { step: 0, run: 3 });
+    }
+    r.tick();
+    assert_eq!(r.starts().len(), 1);
+    assert!(r.why(job).contains("舊工人收不掉"), "{}", r.why(job));
+    // 分支：舊的在 30 秒內不在了，照常起。
+    let (mut r, job) = stuck_and_retried("r06b");
+    r.ticks(5);
+    r.die(job, 1);
+    r.tick();
+    assert_eq!(r.starts().len(), 2);
+    assert_eq!(r.status(job), Status::Running { step: 0, run: 3 });
+}
+
+#[test]
+fn row_07_late_result_of_old_run_changes_nothing() {
+    let mut r = rig("r07");
+    let job = r.open(AI1);
+    r.tick();
+    r.die(job, 1);
+    r.tick();
+    r.tick();
+    assert_eq!(r.status(job), Status::Running { step: 0, run: 2 });
+    r.finish(job, 1, passed());
+    let before = dump(&r.db);
+    r.tick();
+    assert_eq!(dump(&r.db), before);
+}
+
+#[test]
+fn row_08_cancel_stops_worker_and_ignores_later_result() {
+    let mut r = rig("r08");
+    let job = r.open(AI1);
+    r.tick();
+    drop_job(&r.h, job, "不做了", P).unwrap();
+    r.tick();
+    assert!(r.stops_of(job, 1) >= 1, "被請收");
+    r.finish(job, 1, passed());
+    let before = dump(&r.db);
+    r.tick();
+    assert_eq!(dump(&r.db), before);
+    assert_eq!(r.status(job), Status::Cancelled);
+}
+
+#[test]
+fn row_09_pause_stops_without_redispatch_and_resume_reruns_same_entry() {
+    let mut r = rig("r09");
+    let job = r.open(AI1);
+    r.tick();
+    move_to(
+        &r.h,
+        job,
+        foreman::store::Move::To(foreman::store::Shelf::Paused),
+        P,
+    )
+    .unwrap();
+    r.tick();
+    assert!(r.stops_of(job, 1) >= 1, "被請收");
+    r.die(job, 1);
+    r.ticks(3);
+    assert_eq!(r.count(job, "worker_lost"), 0);
+    assert_eq!(r.starts().len(), 1);
+    bring_in_and_start(&r.h, job);
+    r.tick();
+    assert_eq!(r.starts().len(), 2);
+    let order = read_order(&r.dir(job, 2)).unwrap().unwrap();
+    assert_eq!(order.entry, 1, "第幾次進這一格沒變");
+}
+
+#[test]
+fn row_10_controller_away_does_not_expire_live_workers() {
+    let mut r = rig("r10");
+    let job = r.open(AI1);
+    r.tick();
+    r.tick_after(10 * 60 * SEC);
+    assert_eq!(r.stops_of(job, 1), 0);
+    assert_eq!(r.w().beats, 1, "補課那一輪續期");
+    assert_eq!(r.run_row(job, 1).lease_until, Some(r.t + 60 * SEC));
+    r.ticks(5);
+    assert_eq!(r.stops_of(job, 1), 0);
+}
+
+#[test]
+fn row_11_unreachable_system_starts_stops_and_loses_nothing_but_collects_results() {
+    let mut r = rig("r11");
+    let (done, dead) = (r.open(AI1), r.open(AI1));
+    r.tick();
+    let fresh = r.open(AI1);
+    r.sys.w().unreachable = true;
+    r.finish(done, 1, passed());
+    r.die(dead, 1);
+    r.ticks(3);
+    assert!(r.w().unreachable);
+    assert_eq!(r.status(done), Status::Done, "結果檔照樣收");
+    assert_eq!(r.count(dead, "worker_lost"), 0);
+    assert_eq!(r.starts().len(), 2, "工作 {fresh} 沒起");
+    assert!(r.sys.w().stops.is_empty());
+    let mut w = r.fresh();
+    assert_eq!(w.start_worker(r.t, fresh, 0, 1, 1), Dispatch::NotYet);
+    assert_eq!(w.stop_worker(r.t, dead, 1), Dispatch::NotYet);
+}
+
+#[test]
+fn row_12_failed_start_records_nothing_and_retries() {
+    let mut r = rig("r12");
+    let job = r.open(AI1);
+    r.sys.w().start_fails = 1;
+    r.tick();
+    assert_eq!(r.w().not_yet, 1);
+    assert_eq!(r.run_row(job, 1).worker, None);
+    r.tick();
+    assert_eq!(r.starts().len(), 1);
+    assert_eq!(r.count(job, "worker_lost"), 0);
+}
+
+#[test]
+fn row_13_started_but_not_lent_is_picked_up_after_restart() {
+    // 還活著：補記，不起第二個。
+    let mut r = rig("r13a");
+    let job = r.open(AI1);
+    r.alive(job, 1);
+    r.tick();
+    assert!(r.starts().is_empty());
+    assert!(r.run_row(job, 1).worker.is_some());
+    // 不在了但結果檔在：補記，結果由同一輪收。
+    let mut r = rig("r13b");
+    let job = r.open(AI1);
+    r.finish(job, 1, passed());
+    r.tick();
+    assert!(r.starts().is_empty());
+    assert_eq!(r.status(job), Status::Done);
+    // 不在也沒結果：重起一次，不算不見。
+    let mut r = rig("r13c");
+    let job = r.open(AI1);
+    r.tick();
+    assert_eq!(r.starts().len(), 1);
+    assert_eq!(r.count(job, "worker_lost"), 0);
+}
+
+#[test]
+fn row_14_beats_do_not_bump_version_or_notify() {
+    let mut r = rig("r14");
+    let job = r.open(AI1);
+    r.tick();
+    let before = r.version(job);
+    let changes = r.h.subscribe().unwrap();
+    for seq in 1..=50 {
+        r.beat(job, 1, seq, Some(r.t));
+        r.tick();
+    }
+    assert_eq!(r.version(job), before);
+    assert!(changes.try_recv().is_err(), "回報不該發通知");
+}
+
+#[test]
+fn row_15_unreadable_result_halts_unreadable_beat_is_ignored() {
+    let mut r = rig("r15");
+    let (bad_result, bad_beat) = (r.open(AI1), r.open(AI1));
+    r.tick();
+    let lease = r.run_row(bad_beat, 1).lease_until;
+    std::fs::write(r.dir(bad_result, 1).join(RESULT_FILE), "{oops").unwrap();
+    std::fs::write(r.dir(bad_beat, 1).join(BEAT_FILE), "{oops").unwrap();
+    r.tick();
+    assert!(
+        r.why(bad_result).contains("結果讀不懂"),
+        "{}",
+        r.why(bad_result)
+    );
+    assert_eq!(r.run_row(bad_beat, 1).lease_until, lease, "期限沒延");
+    assert_eq!(r.status(bad_beat), Status::Running { step: 0, run: 1 });
+}
+
+#[test]
+fn row_16_marked_gone_but_not_sent_is_sent_once_after_restart() {
+    let mut r = rig("r16");
+    let job = r.open(AI1);
+    r.tick();
+    r.die(job, 1);
+    let gone = LedgerAct {
+        job,
+        run: 1,
+        write: Ledger::Gone,
+    };
+    assert!(r.h.ledger(gone).unwrap());
+    r.ticks(4);
+    assert_eq!(r.count(job, "worker_lost"), 1);
+}
+
+#[test]
+fn row_17_one_unreadable_job_does_not_stop_the_others() {
+    let mut r = rig("r17");
+    let a = r.open(AI1);
+    let mut broken = started(AI1, "壞的");
+    broken.snapshot = snapshot_of(AI1, "壞的那件");
+    let bad = r.open_new(broken);
+    let b = r.open(AI1);
+    r.tick();
+    Connection::open(&r.db)
+        .unwrap()
+        .execute(
+            "UPDATE snapshots SET body = x'00' WHERE fingerprint = \
+             (SELECT fingerprint FROM jobs WHERE id = ?1)",
+            [bad],
+        )
+        .unwrap();
+    for job in [a, bad, b] {
+        r.finish(job, 1, passed());
+    }
+    let before = r.version(bad);
+    r.ticks(3);
+    assert_eq!(r.status(a), Status::Done);
+    assert_eq!(r.status(b), Status::Done);
+    assert_eq!(r.version(bad), before);
+    assert_eq!(r.w().unreadable, vec![bad], "每一輪都被跳過");
+}
+
+#[test]
+fn row_18_cancelled_between_start_and_lend_stops_the_new_worker() {
+    let mut r = rig("r18");
+    let job = r.open(AI1);
+    let h = r.h.clone();
+    r.sys.w().on_start = Some(Box::new(move || {
+        drop_job(&h, job, "剛好取消", P).unwrap();
+    }));
+    r.tick();
+    assert_eq!(r.starts().len(), 1);
+    assert!(r.stops_of(job, 1) >= 1, "剛起的被請收");
+    assert_eq!(r.run_row(job, 1).worker, None, "沒有借出的紀錄");
+}
+
+#[test]
+fn row_19_stale_start_requests_do_nothing() {
+    let r = rig("r19");
+    let cancelled = r.open(AI1);
+    let moved = r.open(AI1);
+    drop_job(&r.h, cancelled, "不做了", P).unwrap();
+    send(&r.h, moved, Event::Lost { run: 1 }, P).unwrap();
+    let mut w = r.fresh();
+    assert_eq!(w.start_worker(r.t, cancelled, 0, 1, 1), Dispatch::Done);
+    assert_eq!(w.start_worker(r.t, moved, 0, 1, 1), Dispatch::Done);
+    assert!(r.starts().is_empty());
+    assert!(!r.dir(cancelled, 1).exists(), "沒寫派工單");
+    assert!(!r.dir(moved, 1).exists(), "沒寫派工單");
+}
+
+#[test]
+fn row_20_orphan_units_are_asked_each_round_and_killed_once_after_deadline() {
+    let mut r = rig("r20");
+    r.alive(99, 1);
+    let job = r.open(AI1);
+    r.tick();
+    assert_eq!(
+        r.stops_of(job, 1),
+        0,
+        "同一輪剛起、還沒記借出的單位沒被請收"
+    );
+    assert_eq!(r.stops_of(99, 1), 1);
+    r.ticks(29);
+    assert_eq!(r.stops_of(99, 1), 30, "每一輪都請收");
+    assert_eq!(r.kills_of(99, 1), 0);
+    r.tick();
+    assert_eq!(r.kills_of(99, 1), 1);
+    r.ticks(5);
+    assert_eq!(r.kills_of(99, 1), 1, "砍一次之後重新計時");
+    assert_eq!(r.stops_of(job, 1), 0);
+    assert_eq!(r.count(job, "worker_lost"), 0, "沒有送任何事");
+}
+
+#[test]
+fn row_21_default_numbers_keep_their_relations() {
+    let c = config(Path::new("/x"));
+    assert!(c.lease >= c.beat_every * 3, "租約至少是回報間隔的 3 倍");
+    assert!(
+        c.stop_deadline > STOP_GRACE,
+        "請收的期限要比系統自己強制砍的秒數長"
+    );
+    assert!(
+        c.away_grace < c.lease,
+        "補課的門檻比租約短，否則沒在看的時間會被算成過期"
+    );
+}
+
+#[test]
+fn row_22_rejected_result_with_row_still_open_is_sent_once() {
+    let mut r = rig("r22");
+    let job = r.open(AI1);
+    r.tick();
+    r.die(job, 1);
+    r.tick();
+    r.tick();
+    // 把舊編號那一列擺回「還開著」（資料對不上的情況），交一個「過」。
+    Connection::open(&r.db)
+        .unwrap()
+        .execute(
+            "UPDATE runs SET ended_at = NULL, result = NULL, present = 1 WHERE job_id = ?1 AND run = 1",
+            [job],
+        )
+        .unwrap();
+    r.finish(job, 1, passed());
+    r.tick();
+    assert_eq!(r.w().results, 0);
+    assert_eq!(r.w().rejected_open, 0, "第一次送了、被拒絕");
+    for _ in 0..3 {
+        r.tick();
+        assert_eq!(r.w().rejected_open, 1, "之後每一輪不再送，只記一筆");
+    }
+}
+
+#[test]
+fn row_23_regular_beats_keep_the_lease_and_last_output() {
+    let mut r = rig("r23");
+    let job = r.open(AI1);
+    r.tick();
+    let mut seq = 0;
+    for second in 1..=180 {
+        if second % 10 == 0 {
+            seq += 1;
+            r.beat(job, 1, seq, Some(r.t - 500));
+        }
+        r.tick();
+    }
+    assert_eq!(r.stops_of(job, 1), 0);
+    let row = r.run_row(job, 1);
+    assert_eq!(
+        row.lease_until,
+        Some(r.t + 60 * SEC),
+        "最後一次回報那一輪延的"
+    );
+    assert_eq!(row.last_output_at, Some(r.t - SEC - 500), "等於回報寫的");
+    // 分支：每秒一輪推到期限那一刻，之後才寫新回報、再跑那一輪。
+    let until = row.lease_until.unwrap();
+    while r.t < until {
+        r.tick();
+    }
+    assert_eq!(r.stops_of(job, 1), 0, "剛好到期限不算過");
+    seq += 1;
+    r.beat(job, 1, seq, None);
+    r.tick();
+    assert_eq!(r.stops_of(job, 1), 0, "新回報在判過期之前收");
+    assert!(r.run_row(job, 1).lease_until.unwrap() > until);
+}

@@ -87,6 +87,8 @@ pub trait Hand {
     fn stop(&mut self, now: Millis, job: JobId, run: u64) -> Dispatch;
     /// 每一輪最後叫一次（收結果、看工人活不活，是它自己的事）。它自己的報告由 `Engine::hand` 拿。
     fn tick(&mut self, now: Millis);
+    /// `tick` 之後叫：把自己這一輪要印的數字、錯、讀不回來的工作併進巡查的報告。沒有要併的不用寫。
+    fn report_into(&self, _report: &mut Report) {}
 }
 
 /// 交出去的結果。
@@ -134,6 +136,8 @@ pub struct Report {
     pub held: Vec<JobId>,
     /// 做超過時限、判成沒做完的（工作, 執行編號）。
     pub timed_out: Vec<(JobId, u64)>,
+    /// 做工人的那一塊這一輪的數字：（做了什麼, 幾, 單位），由 `Hand::report_into` 填。
+    pub hand: Vec<(&'static str, u32, &'static str)>,
 }
 
 /// 一筆處理完的去向。
@@ -257,6 +261,7 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             Err(e) => report.errors.push(format!("列不出等子工作的工作：{e}")),
         }
         self.hand.tick(now);
+        self.hand.report_into(&mut report);
         // 工人剛交回的先收，再判開始與逾時。
         self.push_starts(now, &mut report)?;
         self.check_timeouts(now, &mut report)?;

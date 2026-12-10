@@ -1,0 +1,772 @@
+//! 看著工人：巡查領到「叫 AI 做某一格」就起一個工人，每一輪收它交回的結果與回報，
+//! 工人沒交結果就不見了、或卡住不回報，確認它真的停了才重派。巡查把它當成 `engine::Hand` 用。
+//!
+//! 不變量：同一件工作任何時刻最多一個工人。擋在 `start_worker`：起之前先問系統這件工作還有哪些工人活著，
+//! 有別次執行的就不起（請它收、下一秒再看）；問不到一律當成還有活著的。整支程式只有這個函式會起工人
+//! （tests/only_one_place_starts_workers.rs 守）。單位名擋不住這件事：同名的才起不來，換了執行編號照樣起得來。
+//!
+//! 一輪巡查（`tick`）的順序是固定的，改之前先讀：
+//! 1. 先問系統這份資料檔的工人哪些還活著（一次問全部）。問不到：只收結果與回報，不判不見、不判過期、不收沒人管的。
+//! 2. 對每一筆還沒結束、借出去了的執行：先收結果檔，再收回報，最後才判不見了與過期。
+//!    先收結果：工人交完結果才結束，「單位不在＋有結果檔」一定是做完了，判不見之前再看一次結果檔。
+//!    先收回報：不然控制程式自己慢了一拍，會把剛回報的工人當成過期。
+//! 3. 名單裡活著、卻不屬於任何還沒結束的執行的單位（取消後沒收成的、編號換掉的舊工人）：每輪請收，滿時限強制砍。
+//!
+//! 兩輪隔超過 `Config::away_grace`（或程式剛起來的第一輪）算「補課」：那段時間是控制程式自己沒在看，
+//! 不是工人沒回報，所以那一輪把還活著的工人都續期、不判過期，請收的計時也重新算。
+//!
+//! 刻意不處理（各由之後的功能接）：
+//! - 起不來、問不到不設次數上限，回「還不行」由下一秒那一輪再來；連續問不到多久要亮出來，是控制程式常駐那一段的事。
+//! - 舊的執行資料夾不清；AI 自己用系統指令另開到別的單位的程序不管（叫真的 Claude Code 那一段處理）；
+//!   同時幾個工人不設上限。
+//! - 升上來的舊工作沒有「每次執行」那一列：借出記不上，起了的工人會被當成沒人管收掉。
+//! - 記憶體裡的東西（回報看到第幾次、第一次請收是幾點、送過被拒的）重啟就忘：第一輪是補課，全部續期；
+//!   請收再送一次無害；被拒的再送一次也一樣被拒。
+
+use super::message::{
+    Beat, FORMAT, Finish, Launch, Order, Outcome, RESULT_FILE, ReadError, read_beat, read_finish,
+    run_dir, write_order,
+};
+use super::name::Names;
+use super::service::{Services, Started, WorkerCommand};
+use crate::engine::{self, Dispatch, Hand};
+use crate::store::read::Reader;
+use crate::store::writer::Handle;
+use crate::store::{Act, Actor, JobId, Ledger, LedgerAct, Millis, Read, Readable, StoreError};
+use foreman_core::decide::{Event, Refusal, Status};
+use foreman_core::table::Body;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// 起工人、看著它要用的設定。四個數字只在 `Config::new` 給預設值，別處不抄。
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// 放每次執行資料夾的上層資料夾（一份資料檔一個），要已經存在。
+    pub run_root: PathBuf,
+    /// 起工人的指令（這支程式自己的絕對路徑加 `worker`）；執行資料夾接在最後。
+    pub worker_argv: Vec<OsString>,
+    /// 工人要帶的環境變數（系統起的工人拿不到呼叫者的環境，見 `service::WorkerCommand`）。
+    pub worker_env: Vec<(OsString, OsString)>,
+    /// 派工單裡「AI 要怎麼啟動」；這一版是假 AI。
+    pub ai_argv: Vec<String>,
+    /// 工人多久回報一次。
+    pub beat_every: Duration,
+    /// 多久沒回報算過期。
+    pub lease: Duration,
+    /// 請系統收掉之後，多久還活著就強制砍。
+    pub stop_deadline: Duration,
+    /// 兩輪隔超過這麼久，算控制程式自己沒在看（補課）。
+    pub away_grace: Duration,
+}
+
+impl Config {
+    pub fn new(run_root: PathBuf, worker_argv: Vec<OsString>, ai_argv: Vec<String>) -> Config {
+        Config {
+            run_root,
+            worker_argv,
+            worker_env: Vec::new(),
+            ai_argv,
+            // 畫面上「多久沒動」跟著回報走，10 秒夠細；一次回報是換掉一個小檔。量到換檔拖慢機器再調大。
+            beat_every: Duration::from_secs(10),
+            // 等於連漏 6 次回報。被砍掉的工人靠每秒問系統 1～2 秒就發現，租約只管卡住沒死的，寬一點沒關係。
+            // `Report::lease_expired_alive` 在沒有故意凍住工人時不是 0，代表健康的工人被誤收，要調大。
+            lease: Duration::from_secs(60),
+            // 系統「客氣地請它結束，`service::STOP_GRACE` 後強制砍」，正常 10 秒多收完；這裡給三倍。
+            stop_deadline: Duration::from_secs(30),
+            // 巡查正常每秒一輪，隔了 30 秒一定是控制程式自己停過（被砍重啟、機器睡眠）。跟巡查判時限用同一個門檻。
+            away_grace: Duration::from_millis(engine::BACK_GAP.unsigned_abs()),
+        }
+    }
+}
+
+/// 一輪做了什麼（含這一輪巡查交給 `start_worker`、`stop_worker` 的）。給測試、印的那一行與之後的紀錄用。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Report {
+    /// 收下的結果。
+    pub results: u32,
+    /// 續期（收到新回報，或補課那一輪）。
+    pub beats: u32,
+    /// 送了「工人不見了」。
+    pub lost: u32,
+    /// 真的請系統起了的工人。
+    pub started: u32,
+    /// `start_worker` 回「還不行」。
+    pub not_yet: u32,
+    /// 請系統收掉（不等）的次數。
+    pub stop_asked: u32,
+    /// 強制砍的次數。
+    pub killed: u32,
+    /// 送了「工人收不掉」「舊工人收不掉」。
+    pub stuck: u32,
+    /// 租約過期時單位還活著（每個單位算一次）。
+    pub lease_expired_alive: u32,
+    /// 結果送出去被拒絕、那一次執行卻還開著（資料對不上）。
+    pub rejected_open: u32,
+    /// 這一輪問不到系統。
+    pub unreachable: bool,
+    /// 讀不回來、這一輪跳過的工作。
+    pub unreadable: Vec<JobId>,
+    /// 這一輪遇到的錯，一筆一句。句子不帶時間，印的那一層才認得出「跟上一輪同一個錯」。
+    pub errors: Vec<String>,
+}
+
+/// 送一件事給資料檔的結果。
+enum Sent {
+    Took,
+    /// 照表不收（被取消、換了編號）或重送結果不會變：記成送過了。
+    Refused,
+    Unreadable,
+    /// 可能是暫時的錯，下一輪再來。
+    Retry,
+    Closed,
+}
+
+/// 一筆執行這一輪處理完之後。
+enum Flow {
+    Next,
+    /// 這件工作讀不回來，這一輪它的其他執行也跳過。
+    SkipJob,
+    /// 寫入的那一支停了，這一輪停。
+    Closed,
+}
+
+pub struct Watcher<V: Services> {
+    handle: Handle,
+    reader: Reader,
+    services: V,
+    names: Names,
+    config: Config,
+    last_tick: Option<Millis>,
+    /// （工作, 執行編號）→ 上次看到的回報第幾次。
+    beats_seen: BTreeMap<(JobId, u64), u64>,
+    /// 送過、被拒絕的（工作, 執行編號）：之後不再送。
+    sent: BTreeSet<(JobId, u64)>,
+    /// 單位 → 第一次請它收的時間（強制砍之後重新算）。
+    stop_asked: BTreeMap<String, Millis>,
+    /// （工作, 執行編號）→ `start_worker` 第一次因為舊工人還活著回「還不行」的時間。
+    blocked_since: BTreeMap<(JobId, u64), Millis>,
+    /// 這一輪累積中的、上一輪做完的。
+    current: Report,
+    last: Report,
+}
+
+impl<V: Services> Watcher<V> {
+    /// `config.run_root` 要已經存在（單位名從它的實際位置算）。
+    pub fn new(
+        handle: Handle,
+        reader: Reader,
+        services: V,
+        config: Config,
+    ) -> std::io::Result<Watcher<V>> {
+        let names = Names::new(&config.run_root)?;
+        Ok(Watcher {
+            handle,
+            reader,
+            services,
+            names,
+            config,
+            last_tick: None,
+            beats_seen: BTreeMap::new(),
+            sent: BTreeSet::new(),
+            stop_asked: BTreeMap::new(),
+            blocked_since: BTreeMap::new(),
+            current: Report::default(),
+            last: Report::default(),
+        })
+    }
+
+    /// 上一輪（上一次 `tick` 為止）做了什麼。
+    pub fn last(&self) -> &Report {
+        &self.last
+    }
+
+    /// 單位名的組法（測試拿來擺局面）。
+    pub fn names(&self) -> &Names {
+        &self.names
+    }
+
+    /// 巡查領到「叫 AI 做第 `step` 格」時叫它。回 `Done` 表示工人真的起了、或這筆已經不用做；
+    /// 排隊、舊工人還沒停、問不到都回 `NotYet`（時限從標做完那一刻算，排隊不能算進去）。
+    pub fn start_worker(
+        &mut self,
+        now: Millis,
+        job: JobId,
+        step: usize,
+        run: u64,
+        entry: u32,
+    ) -> Dispatch {
+        let answer = self.try_start(now, job, step, run, entry);
+        if answer == Dispatch::NotYet {
+            self.current.not_yet += 1;
+        }
+        answer
+    }
+
+    fn try_start(
+        &mut self,
+        now: Millis,
+        job: JobId,
+        step: usize,
+        run: u64,
+        entry: u32,
+    ) -> Dispatch {
+        // 第 0 步：過期的「叫 AI 做」（已取消、已做完、編號已經換掉）不起。巡查領之前也比過；
+        // 這裡再比，是讓「起」跟它的檢查在同一個函式。拿掉它 tests/watch_tick.rs 第 19 列會紅。
+        let readable = match self.reader.job(job) {
+            Ok(Some(Read::Ok(r))) => r,
+            Ok(None) => return Dispatch::Done,
+            Ok(Some(Read::Unreadable(u))) => {
+                self.unreadable(u.id);
+                return Dispatch::NotYet;
+            }
+            Err(e) => {
+                self.error(format!("工作 {job}：讀不到：{e}"));
+                return Dispatch::NotYet;
+            }
+        };
+        if readable.row.job.status != (Status::Running { step, run }) {
+            return Dispatch::Done;
+        }
+        // 不另外判「現在該不該動」：在跑的工作資料檔保證在本週、按過開始（003 的觸發器擋），
+        // 暫停會換掉執行編號（舊那一列收尾成 halted），上面比編號就擋掉。
+        // 第 2 步：問不到一律當成還有活著的，不起。
+        let alive = match self.services.alive(&self.names.job_prefix(job)) {
+            Ok(a) => a,
+            Err(e) => {
+                self.unreachable(&e.to_string());
+                return Dispatch::NotYet;
+            }
+        };
+        let mine = self.names.unit(job, run);
+        // 第 3 步：上一輪起了、還沒記借出就被砍。
+        if alive.contains(&mine) {
+            return self.lend(now, job, run, &mine, true);
+        }
+        // 第 4 步，不變量：同一件工作同時最多一個工人。這個檢查跟下面的「起」放同一個函式，
+        // 拿掉它 tests/watch_tick.rs 第 2、6 列會紅。
+        if !alive.is_empty() {
+            return self.wait_for_old(now, job, run, &alive);
+        }
+        self.blocked_since.remove(&(job, run));
+        // 第 5 步：上一輪起過而且做完了，結果由 tick 收。
+        let dir = run_dir(&self.config.run_root, job, run);
+        if dir.join(RESULT_FILE).exists() {
+            return self.lend(now, job, run, &mine, false);
+        }
+        // 第 6 步：派工單。
+        let order = match self.order(&readable, job, step, run, entry) {
+            Ok(o) => o,
+            Err(why) => {
+                self.error(format!("工作 {job} 第 {step} 格：派工單組不出來：{why}"));
+                return Dispatch::NotYet;
+            }
+        };
+        if let Err(e) = write_order(&dir, &order) {
+            self.error(format!("工作 {job}：派工單寫不進 {}：{e}", dir.display()));
+            return Dispatch::NotYet;
+        }
+        // 第 7 步：起。同名的已經在也算起了。起不來時什麼都沒記，tick 不會把它當成不見了。
+        let mut argv = self.config.worker_argv.clone();
+        argv.push(dir.into_os_string());
+        let cmd = WorkerCommand {
+            argv,
+            env: self.config.worker_env.clone(),
+        };
+        match self.services.start(&mine, &cmd) {
+            Ok(Started::Started) => self.current.started += 1,
+            Ok(Started::AlreadyThere) => {}
+            Err(e) => {
+                self.error(format!("工作 {job}：起不了工人：{e}"));
+                return Dispatch::NotYet;
+            }
+        }
+        // 第 8 步：記借出。先起後記：起不來時資料檔裡沒有「借出了」。
+        self.lend(now, job, run, &mine, true)
+    }
+
+    /// 舊工人還活著：每一個都請收、回「還不行」；這次執行等滿 `stop_deadline` 還這樣，就強制砍舊的，
+    /// 這次執行送「沒做完：舊工人收不掉」讓工作停下等你。
+    fn wait_for_old(&mut self, now: Millis, job: JobId, run: u64, alive: &[String]) -> Dispatch {
+        let first = *self.blocked_since.entry((job, run)).or_insert(now);
+        if now.saturating_sub(first) < ms(self.config.stop_deadline) {
+            for unit in alive {
+                self.ask_stop(now, unit);
+            }
+            return Dispatch::NotYet;
+        }
+        for unit in alive {
+            self.kill(now, unit);
+        }
+        let reason = format!(
+            "舊工人收不掉：請系統收掉 {} 秒後還活著，已強制砍（{}）",
+            self.config.stop_deadline.as_secs(),
+            alive.join("、")
+        );
+        match self.send(job, run, Event::Broken { run, reason }) {
+            Sent::Took | Sent::Refused => {
+                self.current.stuck += 1;
+                self.blocked_since.remove(&(job, run));
+                Dispatch::Done
+            }
+            Sent::Unreadable | Sent::Retry | Sent::Closed => Dispatch::NotYet,
+        }
+    }
+
+    /// 記借出。改到 0 列＝這次執行已經結束（剛被取消）：活著的那個請收，回 Done。
+    fn lend(&mut self, now: Millis, job: JobId, run: u64, unit: &str, alive: bool) -> Dispatch {
+        let act = LedgerAct {
+            job,
+            run,
+            write: Ledger::Lend {
+                worker: unit.to_string(),
+                lease_until: now.saturating_add(ms(self.config.lease)),
+            },
+        };
+        match self.handle.ledger(act) {
+            Ok(true) => Dispatch::Done,
+            Ok(false) => {
+                if alive {
+                    self.ask_stop(now, unit);
+                }
+                Dispatch::Done
+            }
+            Err(e) => {
+                self.error(format!("工作 {job}：記不了借出：{e}"));
+                Dispatch::NotYet
+            }
+        }
+    }
+
+    fn order(
+        &self,
+        r: &Readable,
+        job: JobId,
+        step: usize,
+        run: u64,
+        entry: u32,
+    ) -> Result<Order, String> {
+        let table = r.table.as_ref().ok_or("讀不到步驟表")?;
+        let s = table.steps.get(step).ok_or("步驟表沒有這一格")?;
+        let Body::Ai {
+            prompt,
+            conversation,
+            model,
+            ..
+        } = &s.body
+        else {
+            return Err("這一格不是 AI 格子".to_string());
+        };
+        let frozen = self
+            .reader
+            .frozen(&r.row.fingerprint)
+            .map_err(|e| e.to_string())?;
+        let text = frozen
+            .files
+            .get(prompt)
+            .ok_or_else(|| format!("凍結裡沒有提示詞 {prompt}"))?;
+        Ok(Order {
+            format: FORMAT,
+            job,
+            run,
+            step,
+            step_name: s.id.clone(),
+            entry,
+            prompt: text.clone(),
+            feedback: r
+                .row
+                .job
+                .feedback
+                .iter()
+                .map(|f| f.reason.clone())
+                .collect(),
+            model: model.clone(),
+            conversation: Some(conversation.clone()),
+            beat_every_ms: u64::try_from(self.config.beat_every.as_millis()).unwrap_or(u64::MAX),
+            ai: Launch {
+                argv: self.config.ai_argv.clone(),
+            },
+        })
+    }
+
+    /// 巡查領到「叫停」時叫它：請系統收掉那次執行的單位，不等。沒起過的也回 Done（系統回「本來就不在」）。
+    /// 停了沒由 tick 每輪再看：沒人管的單位每輪請收、滿時限強制砍；要起新的時 `start_worker` 會擋。
+    pub fn stop_worker(&mut self, now: Millis, job: JobId, run: u64) -> Dispatch {
+        let unit = self.names.unit(job, run);
+        match self.services.stop(&unit) {
+            Ok(()) => {
+                self.stop_asked.entry(unit).or_insert(now);
+                self.current.stop_asked += 1;
+                Dispatch::Done
+            }
+            Err(e) => {
+                self.unreachable(&e.to_string());
+                Dispatch::NotYet
+            }
+        }
+    }
+
+    /// 一輪巡查，順序見檔頭。
+    pub fn tick(&mut self, now: Millis) {
+        self.round(now);
+        self.last = std::mem::take(&mut self.current);
+    }
+
+    fn round(&mut self, now: Millis) {
+        let catch_up = self
+            .last_tick
+            .is_none_or(|last| now.saturating_sub(last) > ms(self.config.away_grace));
+        self.last_tick = Some(now);
+        if catch_up {
+            self.stop_asked.clear();
+            self.blocked_since.clear();
+        }
+        let alive: Option<BTreeSet<String>> = match self.services.alive(&self.names.all_prefix()) {
+            Ok(a) => Some(a.into_iter().collect()),
+            Err(e) => {
+                self.unreachable(&e.to_string());
+                None
+            }
+        };
+        let runs = match self.reader.open_runs() {
+            Ok(r) => r,
+            Err(e) => {
+                self.error(format!("列不出在跑的執行：{e}"));
+                return;
+            }
+        };
+        let mut skip = BTreeSet::new();
+        for r in &runs {
+            if r.worker.is_none() || skip.contains(&r.job) {
+                continue;
+            }
+            let lent = Lent {
+                job: r.job,
+                run: r.run,
+                lease_until: r.lease_until,
+                gone: r.present == Some(false),
+            };
+            match self.watch(now, &lent, alive.as_ref(), catch_up) {
+                Flow::Next => {}
+                Flow::SkipJob => {
+                    skip.insert(r.job);
+                }
+                Flow::Closed => return,
+            }
+        }
+        let open: BTreeSet<(JobId, u64)> = runs.iter().map(|r| (r.job, r.run)).collect();
+        if let Some(alive) = &alive {
+            // 第 4 步：沒人管的單位。比法是把每一筆還沒結束的執行組成單位名再比，不拆字串。
+            // 剛起、還沒記借出的單位不會被誤收：它的執行在它起之前就已經開了那一列。拿掉這段第 20 列會紅。
+            let units: BTreeSet<String> =
+                runs.iter().map(|r| self.names.unit(r.job, r.run)).collect();
+            for unit in alive {
+                if !units.contains(unit) {
+                    self.wind_down(now, unit);
+                }
+            }
+            self.stop_asked.retain(|u, _| alive.contains(u));
+        }
+        self.beats_seen.retain(|k, _| open.contains(k));
+        self.sent.retain(|k| open.contains(k));
+        self.blocked_since.retain(|k, _| open.contains(k));
+    }
+
+    /// 一筆借出去的執行：收結果 → 收回報 → 判不見了與過期。
+    fn watch(
+        &mut self,
+        now: Millis,
+        r: &Lent,
+        alive: Option<&BTreeSet<String>>,
+        catch_up: bool,
+    ) -> Flow {
+        let key = (r.job, r.run);
+        // 送過被拒絕、那一列卻還開著：不每秒重送。拿掉這段第 22 列會紅。
+        if self.sent.contains(&key) {
+            self.current.rejected_open += 1;
+            return Flow::Next;
+        }
+        let dir = run_dir(&self.config.run_root, r.job, r.run);
+        // 第 1 步：結果。
+        if let Some(flow) = self.collect(r.job, r.run, &dir) {
+            return flow;
+        }
+        // 第 2 步：回報。
+        let unit = self.names.unit(r.job, r.run);
+        let is_alive = alive.map(|a| a.contains(&unit));
+        let mut lease = r.lease_until;
+        let beat = match read_beat(&dir) {
+            Ok(b) => b,
+            // 整檔改名換掉的，讀到一半的情況不會有；真的壞了當成沒有新回報，租約會過期。
+            Err(ReadError::Bad { .. }) => None,
+            Err(ReadError::Io(e)) => {
+                self.error(format!("工作 {} 執行 {}：回報讀不到：{e}", r.job, r.run));
+                None
+            }
+        };
+        let fresh: Option<&Beat> = beat
+            .as_ref()
+            .filter(|b| self.beats_seen.get(&key).is_none_or(|seen| b.seq > *seen));
+        if fresh.is_some() || (catch_up && is_alive == Some(true)) {
+            let until = now.saturating_add(ms(self.config.lease));
+            let act = LedgerAct {
+                job: r.job,
+                run: r.run,
+                write: Ledger::Renew {
+                    lease_until: until,
+                    last_output_at: beat.as_ref().and_then(|b| b.last_output_at),
+                },
+            };
+            match self.handle.ledger(act) {
+                Ok(_) => {
+                    lease = Some(lease.map_or(until, |l| l.max(until)));
+                    if let Some(b) = fresh {
+                        self.beats_seen.insert(key, b.seq);
+                    }
+                    self.current.beats += 1;
+                }
+                Err(StoreError::Closed) => return Flow::Closed,
+                Err(e) => self.error(format!("工作 {} 執行 {}：續不了期：{e}", r.job, r.run)),
+            }
+        }
+        // 第 3 步：問不到系統就不判。
+        let Some(alive) = alive else {
+            return Flow::Next;
+        };
+        if !alive.contains(&unit) {
+            // 它可能在第 1 步之後才交完再結束。拿掉這次再看，第 4 列會紅。
+            if let Some(flow) = self.collect(r.job, r.run, &dir) {
+                return flow;
+            }
+            return self.lost(r);
+        }
+        if !catch_up && lease.is_some_and(|l| l < now) {
+            if !self.stop_asked.contains_key(&unit) {
+                self.current.lease_expired_alive += 1;
+            }
+            if self.wind_down(now, &unit) {
+                let reason = format!(
+                    "工人收不掉：{} 秒沒回報，請系統收掉 {} 秒後還活著，已強制砍",
+                    self.config.lease.as_secs(),
+                    self.config.stop_deadline.as_secs()
+                );
+                match self.send(r.job, r.run, Event::Broken { run: r.run, reason }) {
+                    Sent::Took => self.current.stuck += 1,
+                    Sent::Closed => return Flow::Closed,
+                    Sent::Unreadable => return Flow::SkipJob,
+                    Sent::Refused | Sent::Retry => {}
+                }
+            }
+        }
+        Flow::Next
+    }
+
+    /// 結果檔在就照它送一件事；不在回 `None`。
+    fn collect(&mut self, job: JobId, run: u64, dir: &Path) -> Option<Flow> {
+        let event = match read_finish(dir) {
+            Ok(None) => return None,
+            Ok(Some(finish)) => event_of(run, finish),
+            Err(e @ ReadError::Bad { .. }) => Event::Broken {
+                run,
+                reason: format!("結果讀不懂：{e}"),
+            },
+            Err(ReadError::Io(e)) => {
+                self.error(format!("工作 {job} 執行 {run}：結果讀不到：{e}"));
+                return Some(Flow::Next);
+            }
+        };
+        Some(match self.send(job, run, event) {
+            Sent::Took => {
+                self.current.results += 1;
+                Flow::Next
+            }
+            Sent::Refused | Sent::Retry => Flow::Next,
+            Sent::Unreadable => Flow::SkipJob,
+            Sent::Closed => Flow::Closed,
+        })
+    }
+
+    /// 工人沒交結果就不在了：記帳標成不在 → 送「工人不見了」。
+    /// 已經標成不在、還沒結束的，每輪照同一條規則再判（標完就被砍、沒送出去的補得回來）。
+    fn lost(&mut self, r: &Lent) -> Flow {
+        if !r.gone {
+            let act = LedgerAct {
+                job: r.job,
+                run: r.run,
+                write: Ledger::Gone,
+            };
+            match self.handle.ledger(act) {
+                Ok(_) => {}
+                Err(StoreError::Closed) => return Flow::Closed,
+                Err(e) => {
+                    self.error(format!("工作 {} 執行 {}：標不了不在：{e}", r.job, r.run));
+                    return Flow::Next;
+                }
+            }
+        }
+        // 不另外判「現在該不該動」：暫停會換編號、這一列已經收尾，不會列出來；列出來之後才暫停的，
+        // 送出去會被照表拒絕（編號已經換了），重派不會發生。
+        match self.send(r.job, r.run, Event::Lost { run: r.run }) {
+            Sent::Took => {
+                self.current.lost += 1;
+                Flow::Next
+            }
+            Sent::Refused | Sent::Retry => Flow::Next,
+            Sent::Unreadable => Flow::SkipJob,
+            Sent::Closed => Flow::Closed,
+        }
+    }
+
+    /// 請一個活著的單位收掉；離第一次請它收滿 `stop_deadline` 就強制砍（計時重新算）。強制砍了回 `true`。
+    fn wind_down(&mut self, now: Millis, unit: &str) -> bool {
+        let first = *self.stop_asked.entry(unit.to_string()).or_insert(now);
+        if now.saturating_sub(first) >= ms(self.config.stop_deadline) {
+            return self.kill(now, unit);
+        }
+        self.ask_stop(now, unit);
+        false
+    }
+
+    fn ask_stop(&mut self, now: Millis, unit: &str) {
+        self.stop_asked.entry(unit.to_string()).or_insert(now);
+        match self.services.stop(unit) {
+            Ok(()) => self.current.stop_asked += 1,
+            Err(e) => self.error(format!("請系統收 {unit} 沒成：{e}")),
+        }
+    }
+
+    fn kill(&mut self, now: Millis, unit: &str) -> bool {
+        match self.services.kill(unit) {
+            Ok(()) => {
+                self.current.killed += 1;
+                self.stop_asked.insert(unit.to_string(), now);
+                true
+            }
+            Err(e) => {
+                self.error(format!("強制砍 {unit} 沒成：{e}"));
+                false
+            }
+        }
+    }
+
+    /// 程式送一件事。被拒絕的記成送過了（重送結果一樣），之後不再送。
+    fn send(&mut self, job: JobId, run: u64, event: Event) -> Sent {
+        let act = Act {
+            job,
+            event,
+            actor: Actor::Program,
+        };
+        match self.handle.apply(act) {
+            Ok(_) => Sent::Took,
+            Err(StoreError::Closed) => Sent::Closed,
+            Err(
+                StoreError::BadState { .. }
+                | StoreError::BadSnapshot(_)
+                | StoreError::NoSuchSnapshot(_),
+            ) => {
+                self.unreadable(job);
+                Sent::Unreadable
+            }
+            Err(e @ (StoreError::Db(_) | StoreError::Io(_))) => {
+                self.error(format!("工作 {job} 執行 {run}：{e}"));
+                Sent::Retry
+            }
+            Err(e) => {
+                // 照表不收（被取消、換了編號）是正常的，不算錯；其他（表跟工作對不上）記一筆。
+                if !matches!(
+                    e,
+                    StoreError::Refused(
+                        Refusal::StaleRun { .. } | Refusal::Finished | Refusal::NotNow
+                    )
+                ) {
+                    self.error(format!("工作 {job} 執行 {run}：{e}"));
+                }
+                self.sent.insert((job, run));
+                Sent::Refused
+            }
+        }
+    }
+
+    fn unreachable(&mut self, why: &str) {
+        self.current.unreachable = true;
+        self.error(format!("問不到系統：{why}"));
+    }
+
+    fn unreadable(&mut self, job: JobId) {
+        if !self.current.unreadable.contains(&job) {
+            self.current.unreadable.push(job);
+        }
+    }
+
+    fn error(&mut self, e: String) {
+        if !self.current.errors.contains(&e) {
+            self.current.errors.push(e);
+        }
+    }
+}
+
+/// 一筆借出去、還沒結束的執行，這一輪要看的那幾欄。
+struct Lent {
+    job: JobId,
+    run: u64,
+    lease_until: Option<Millis>,
+    /// 已經標成不在。
+    gone: bool,
+}
+
+/// 結果檔換成送給資料檔的事。檔裡寫的執行編號跟資料夾對不上：算沒做完。
+fn event_of(run: u64, finish: Finish) -> Event {
+    if let Some(other) = finish.run.filter(|r| *r != run) {
+        return Event::Broken {
+            run,
+            reason: format!("結果檔寫的執行編號是 {other}，不是 {run}"),
+        };
+    }
+    match finish.outcome {
+        Outcome::Passed { children } => Event::Passed {
+            run,
+            facts: BTreeMap::new(),
+            children,
+        },
+        Outcome::Failed { reason } => Event::Failed { run, reason },
+        Outcome::Broken { reason } => Event::Broken { run, reason },
+    }
+}
+
+fn ms(d: Duration) -> Millis {
+    Millis::try_from(d.as_millis()).unwrap_or(Millis::MAX)
+}
+
+impl<V: Services> Hand for Watcher<V> {
+    fn start(&mut self, now: Millis, job: JobId, step: usize, run: u64, entry: u32) -> Dispatch {
+        self.start_worker(now, job, step, run, entry)
+    }
+
+    fn stop(&mut self, now: Millis, job: JobId, run: u64) -> Dispatch {
+        self.stop_worker(now, job, run)
+    }
+
+    fn tick(&mut self, now: Millis) {
+        Watcher::tick(self, now);
+    }
+
+    fn report_into(&self, report: &mut engine::Report) {
+        let r = &self.last;
+        report.hand = vec![
+            ("起了工人", r.started, "個"),
+            ("收了結果", r.results, "筆"),
+            ("工人不見", r.lost, "個"),
+            ("強制砍", r.killed, "個"),
+            ("收不掉停下", r.stuck, "件"),
+        ];
+        for e in &r.errors {
+            report.errors.push(e.clone());
+        }
+        for j in &r.unreadable {
+            if !report.unreadable.contains(j) {
+                report.unreadable.push(*j);
+            }
+        }
+    }
+}
