@@ -130,10 +130,16 @@ fn detail_blocks_add_up_to_the_total() {
     assert_eq!(number("控制程式行數："), 8);
 }
 
-/// 不認得的參數：結束碼 2、不印數字。
+/// 不認得的參數、多帶參數：結束碼 2、不印數字。
 #[test]
 fn unknown_argument_is_refused() {
     let files = [("crates/a/src/lib.rs", "1\n")];
     let (code, out) = run_in_scratch_repo("lines-bad-arg", &files, &["--nope"]);
     assert_eq!((code, out.as_str()), (Some(2), ""));
+    let (code, out) = run_in_scratch_repo("lines-extra-arg", &files, &["--detail", "--nope"]);
+    assert_eq!(
+        (code, out.as_str()),
+        (Some(2), ""),
+        "多出來的參數不能被靜默忽略"
+    );
 }

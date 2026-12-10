@@ -20,6 +20,10 @@ case "${1:-}" in
     exit 2
     ;;
 esac
+if [ $# -gt 1 ]; then
+  echo "參數太多：只收一個 --detail" >&2
+  exit 2
+fi
 # 先把結果收進變數：git 失敗時整支在這裡停，不會印出一個假的 0。
 files=$(git ls-files ':(glob)crates/*/src/**/*.rs')
 web_re='^crates/foreman-web/src/|^crates/foreman/src/web/|^crates/foreman/src/web\.rs$'
