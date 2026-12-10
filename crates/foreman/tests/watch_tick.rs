@@ -21,9 +21,10 @@ use foreman::engine::{self, Dispatch, Engine};
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{Actor, JobId, Ledger, LedgerAct, Millis, NewJob, ProcId, Read, RunRow};
+use foreman::worker::collect::base_dir;
 use foreman::worker::message::{
-    AiKind, BEAT_FILE, Beat, FORMAT, Finish, Order, Outcome, RESULT_FILE, read_order, run_dir,
-    write_beat, write_finish, write_order,
+    AiKind, BEAT_FILE, Beat, CollectKind, FORMAT, Finish, Order, Outcome, RESULT_FILE, read_order,
+    run_dir, write_beat, write_finish, write_order,
 };
 use foreman::worker::service::{STOP_GRACE, ServiceError, Services, Started, WorkerCommand};
 use foreman::worker::talks::talks_path;
@@ -1453,6 +1454,8 @@ fn row_41_order_carries_ai_folder_kind_and_env_to_remove() {
     assert!(r.work(job).is_dir());
     assert_eq!(order.ai.kind, AiKind::Fake);
     assert!(!order.interrupted, "第一次執行沒被中斷");
+    // 控制程式寫的派工單要工人取回 AI 的改動（tests/worker_collect.rs 守工人那一側）；改成不取回這列會紅。
+    assert_eq!(order.collect, CollectKind::Copy);
     // 名字由測試自己寫，不從被測的常數抄；清空預設值這列會紅。
     let defaults = config(&r.runs).ai_env_remove;
     assert_eq!(order.ai.env_remove, defaults);
@@ -1541,7 +1544,7 @@ fn row_44_next_step_or_new_entry_is_not_interrupted() {
     assert!(!order.interrupted);
 }
 
-/// 先放一份別件工作留下的：對不上的記號、對話編號紀錄檔、AI 資料夾裡的舊檔。
+/// 先放一份別件工作留下的：對不上的記號、對話編號紀錄檔、AI 資料夾裡的舊檔、取回改動用的舊的底。
 fn leftovers(r: &Rig, job: JobId) {
     let root = work_root(&r.runs);
     std::fs::create_dir_all(r.work(job)).unwrap();
@@ -1556,6 +1559,9 @@ fn leftovers(r: &Rig, job: JobId) {
         r#"{"format":1,"talks":{"x":"舊"}}"#,
     )
     .unwrap();
+    let base = base_dir(&r.runs, job);
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::write(base.join("s0-e1.json"), r#"{"format":1,"files":[]}"#).unwrap();
 }
 
 fn assert_moved_aside(r: &Rig, job: JobId) {
@@ -1569,6 +1575,11 @@ fn assert_moved_aside(r: &Rig, job: JobId) {
         "舊的對話編號紀錄檔搬開"
     );
     assert!(!talks_path(&r.runs, job).exists());
+    // 舊的底也搬開：不然同號的新工作第一格會拿別件工作的底來比。拿掉搬開這段會紅。
+    let old_base = named(&r.runs, &format!("j{job}-base.old-"));
+    assert_eq!(old_base.len(), 1, "舊的底搬開：{old_base:?}");
+    assert!(old_base[0].join("s0-e1.json").exists(), "搬開、沒有刪");
+    assert!(!base_dir(&r.runs, job).exists());
     assert_eq!(
         std::fs::read_dir(r.work(job)).unwrap().count(),
         0,

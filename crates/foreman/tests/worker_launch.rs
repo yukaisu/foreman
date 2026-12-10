@@ -5,7 +5,8 @@
 //! 邊界：AI 是一小段 `/bin/sh`（把收到的對話參數、`pwd`、環境、題目那一行寫進這次的執行資料夾，再照劇本印行）；
 //! 工人程式、檔、訊號、時間都是真的；派工單是測試手寫的（控制程式怎麼填見 tests/watch_tick.rs）。
 //! 保護不到：真的 Claude Code 的參數與輸出（tests/worker_claude.rs、tests/claude_real.rs）；經系統起時的環境（tests/worker_systemd.rs）；
-//! 預設的等待上限是 60 秒這個數字（這裡用派工單調短，不真等 60 秒）；還沒到上限前不砍（tests/worker_run.rs 第 8 列）。
+//! 預設的等待上限是 60 秒這個數字（這裡用派工單調短，不真等 60 秒）；還沒到上限前不砍（tests/worker_run.rs 第 8 列）；
+//! 收回 AI 的改動（tests/worker_collect.rs）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod worker_common;

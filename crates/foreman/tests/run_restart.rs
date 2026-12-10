@@ -7,6 +7,7 @@
 //! 每個劇本自己一個暫存資料夾（工人名字的開頭從它算，不撞名）；結束時（失敗也一樣）把自己開頭底下的單位全部強制砍掉。
 //! 要能用 `systemctl --user`：本機登入就有；GitHub 上由 CI 的「打開使用者層 systemd」那步打開。
 //! 把重開後的核對改成一律對不上（不接回），劇本一會紅；拿掉核對（一律對得上），劇本二會紅。
+//! 劇本三借這裡的現場，看控制程式起的工人每一格都取回了 AI 的改動（取回本身的各種情況在 tests/worker_collect.rs）。
 //!
 //! 保護不到：隨機砍很多次（tests/run_and_worker_kill.rs）；控制程式停著時工人剛好做完（劇本一留 6 秒給慢的機器，正常重開不到 1 秒）；
 //! 裝成常駐服務、被系統自己重起（`service_install.rs`）。
@@ -21,6 +22,8 @@ use foreman::cmd_run::runs_dir;
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
 use foreman::store::{JobId, ProcId, Read, RunRow};
+use foreman::worker::collect::CHANGES_FILE;
+use foreman::worker::message::run_dir;
 use foreman::worker::name::Names;
 use foreman::worker::service::{Services, Systemd};
 use foreman_core::decide::Status;
@@ -28,7 +31,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use store_common::snapshot_of;
-use worker_common::{Running, temp_dir, wait_until};
+use worker_common::{AI3, Running, temp_dir, wait_until};
 
 /// 一個劇本的現場：自己的資料夾、資料檔、工人名字的開頭。結束時把這個開頭底下的單位全部強制砍掉。
 struct Stage {
@@ -60,6 +63,14 @@ impl Stage {
         let writer = Writer::open(&self.db, foreman::cmd_job::clock()).unwrap();
         let mut new = engine_common::started(AI1, "重開");
         new.snapshot = snapshot_of(AI1, prompt);
+        writer.handle().open_job(new).unwrap()
+    }
+
+    /// 開一件三格 AI、馬上開始的工作，三格題目都是 `prompt`。
+    fn open_ai3(&self, prompt: &str) -> JobId {
+        let writer = Writer::open(&self.db, foreman::cmd_job::clock()).unwrap();
+        let prompts = [("p/a.md", prompt), ("p/b.md", prompt), ("p/c.md", prompt)];
+        let new = worker_common::job(AI3, &prompts, "三格取回", None);
         writer.handle().open_job(new).unwrap()
     }
 
@@ -245,4 +256,28 @@ fn scene_2_same_name_replaced_while_stopped_is_stopped_and_redone() {
     let rows = stage.rows(job);
     let results: Vec<_> = rows.iter().map(|r| r.result.as_deref()).collect();
     assert_eq!(results, [Some("lost"), Some("passed")], "{rows:?}");
+}
+
+#[test]
+fn scene_3_every_ai_step_collects_its_changes() {
+    let stage = Stage::new("collect");
+    let job = stage.open_ai3("fake: sh echo x >> made.txt");
+    let running = stage.run(1);
+    stage.wait_done(job);
+    let _ = running.stop();
+    let rows = stage.rows(job);
+    assert_eq!(rows.len(), 3, "{rows:?}\n{}", stage.output(1));
+    let mut changes = Vec::new();
+    for r in &rows {
+        let file = run_dir(&runs_dir(&stage.db), job, r.run).join(CHANGES_FILE);
+        let list: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(&file).unwrap_or_else(|e| panic!("{}：{e}", file.display())),
+        )
+        .unwrap();
+        let files = list["files"].as_array().unwrap();
+        assert_eq!(files.len(), 1, "{list}");
+        assert_eq!(files[0]["path"], "made.txt", "{list}");
+        changes.push(files[0]["change"].as_str().unwrap().to_string());
+    }
+    assert_eq!(changes, ["added", "modified", "modified"]);
 }
