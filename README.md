@@ -13,6 +13,7 @@
 | 看工人被砍掉、卡住時控制程式怎麼處理，試一次真的砍 | 工人（控制程式怎麼看著工人） |
 | 看控制程式現在幾行 | 控制程式行數 |
 | 在終端機跑巡查，讓工作自己往下走 | 巡查（在前景跑） |
+| 讓巡查開機自己起、被砍掉系統自己起回來 | 巡查（裝成常駐服務） |
 | 看控制程式怎麼領要做的事、被砍掉怎麼接著走 | 巡查 |
 | 在本機打開新首頁、檢查畫面 | 新首頁 |
 | 看畫面跟後端之間的資料長什麼樣 | `web/format/README.md`（另一份檔） |
@@ -251,7 +252,7 @@ cargo run -q --locked -p foreman -- job retry 2 --seen 2 --db "$D/demo.db"
 | 2 | 指令打錯、放棄原因、退回原因、主線或舊線代號是空白、表或資料檔讀不到、資料檔出錯、`--db` 指到的不是 foreman 的資料檔（這時不動那個檔）；說明印在錯誤輸出，打錯時接著印用法 |
 | 3 | 另一支程式正在寫同一個資料檔，這次沒寫；等它結束再跑一次 |
 
-結束碼 3 時讀的 `job show` 照樣能用；只有資料檔要先升級的那一次例外：升級要寫檔，`job show` 也會回 3，等寫的那支結束再跑一次。寫的那支程式結束或當掉，作業系統會自動放掉它的鎖，下一次就寫得進去。
+結束碼 3 時讀的 `job show` 照樣能用；只有資料檔要先升級的那一次例外：升級要寫檔，`job show` 也會回 3，等寫的那支結束再跑一次。寫的那支程式結束或當掉，作業系統會自動放掉它的鎖，下一次就寫得進去。寫的那支通常是巡查：在前景跑的按 Ctrl-C 停，裝成服務的用 `systemctl --user stop foreman` 停。
 
 ## 加外部套件
 
@@ -424,7 +425,7 @@ cargo test --locked -p foreman --test run_restart -- --nocapture
 
 應該看到兩段「重開後 foreman run 印的：」，一段裡有 `第 1 輪：接回工人 1 個`，另一段裡有 `第 1 輪：對不上收掉 1 個` 與上面那句錯，最後 `test result: ok. 2 passed`。
 
-每次執行的資料夾放在資料檔旁邊的 `<資料檔名>-runs/`。重建資料檔（刪掉再開）時舊的資料夾會留著，同名的資料夾不是這次執行寫的，起工人前會被搬到旁邊（`j1-r1.old-<時間>`），裡面舊的結果不算數。工人在系統裡的名字從這個資料夾的位置算，要搬它或改名，先停掉 `foreman run`、用下面「系統裡的工人」那段收掉所有 `foreman-` 開頭的工人。
+每次執行的資料夾放在資料檔旁邊的 `<資料檔名>-runs/`。重建資料檔（刪掉再開）時舊的資料夾會留著，同名的資料夾不是這次執行寫的，起工人前會被搬到旁邊（`j1-r1.old-<時間>`），裡面舊的結果不算數。工人在系統裡的名字從這個資料夾的位置算，要搬它或改名，先停掉 `foreman run`（裝成服務的話 `systemctl --user stop foreman`）、用下面「系統裡的工人」那段收掉所有 `foreman-` 開頭的工人。
 
 多久回報一次、多久沒回報算卡住、請收之後多久強制砍、隔多久算控制程式自己停過，四個數字都在 `watch.rs` 的 `Config::new`，每個數字旁邊寫了為什麼是這個值。
 
@@ -543,15 +544,16 @@ cargo run -q --locked -p foreman -- run --ledger "$LEDGER" --tables examples/tab
 
 出錯時錯誤原文接在那一輪下面，開頭是 `  錯：`；同一個錯連著好幾輪只印第一次，換了內容才再印。有工作存的狀態讀不回來時，那一輪寫 `；跳過讀不回來的 N 件（工作 a、b）`。
 
-巡查跑著的時候握著資料檔的寫入權（資料檔同時只有一支程式能寫），`job new`、`job start` 這類會改資料的指令會回「有人在寫這個資料檔」（結束碼 3）；先按 Ctrl-C 停掉巡查再下。`job show`、`job list` 照常能看。
+巡查跑著的時候握著資料檔的寫入權（資料檔同時只有一支程式能寫），`job new`、`job start` 這類會改資料的指令會回「有人在寫這個資料檔」（結束碼 3）；先按 Ctrl-C 停掉巡查（裝成服務的話 `systemctl --user stop foreman`）再下。`job show`、`job list` 照常能看。
 
 某一輪卡住、按一次 Ctrl-C 停不下來時，再按一次就馬上停，跟被強制砍一樣，資料檔與流水帳都不會壞，下次起來接著走。
 
 | 結束碼 | 什麼時候 |
 |---|---|
 | 0 | 按 Ctrl-C 或收到 SIGTERM，做完那一輪停下 |
-| 2 | 參數打錯、資料檔還不在、`--tables` 不是資料夾、`--ledger` 放的資料夾不在（幾個錯一起印）；跑到一半寫資料檔的那一支停了 |
+| 2 | 參數打錯、資料檔還不在、`--tables` 不是資料夾、`--ledger` 放的資料夾不在（幾個錯一起印） |
 | 3 | 另一支程式正在寫同一個資料檔 |
+| 75 | 跑到一半寫資料檔的那一支停了（暫時失敗，重起一次通常就好；裝成服務時系統會自己重起） |
 | 130、143 | 第二次按 Ctrl-C（130）或第二次 SIGTERM（143），馬上停 |
 
 被強制砍（`kill -9`）也不重做：`run_kill` 這支測試真的起 `foreman run`、隨機等一下就 `kill -9`，重複 30 次：
@@ -561,6 +563,81 @@ cargo test --locked -p foreman --test run_kill -- --nocapture
 ```
 
 應該看到 `30 次都是被 kill -9 收掉的；…`、`…0 件因為被砍而停下`、`流水帳 N 行、N 把鑰匙各一行；要做的事全部標做完`，接著 `test result: ok.`。種子印在第一行，`FOREMAN_KILL_SEED=<種子>` 重放同一組等待時間。
+
+### 裝成常駐服務
+
+不想開著一個終端機顧巡查時，把它裝成你帳號底下的系統服務（使用者層 systemd，不用管理員密碼）：開機自己起；被砍掉或當掉，系統 1 秒後把它起回來，起回來那一輪核對還在跑的工人，印 `第 1 輪：接回工人 N 個`，工作不重做。
+
+動手之前：
+
+1. 資料檔要已經在（先用 `job new` 開過一件工作），終端機裡沒有別支 `foreman run` 開著（同一個資料檔只能有一支在寫）。
+2. 裝一份不在建置資料夾的程式。服務檔記的是執行檔的完整路徑，`target/` 底下那份在你刪工作資料夾、`cargo clean` 之後就不在，服務會起不來（從 `target/` 裝也照裝，只多印一行提醒）。在 repo 根目錄：
+
+```
+cargo install --locked --path crates/foreman
+```
+
+應該看到最後一行 `Installed package` 開頭、提到 `foreman`，之後 `~/.cargo/bin/foreman --version` 印得出版號。
+
+裝。在 repo 根目錄（範例用示範表資料夾，換成你自己的就改 `TABLES`）：
+
+```
+LEDGER="$HOME/.local/share/foreman/outside.log"
+TABLES="$PWD/examples/tables"
+~/.cargo/bin/foreman service install --ledger "$LEDGER" --tables "$TABLES"
+```
+
+應該看到 `寫好服務檔：` 加上 `~/.config/systemd/user/foreman.service` 的完整路徑，接著執行檔、資料檔、步驟表、流水帳四行完整路徑，最後 `已設成開機自己起，也起好了（等了 3 秒還在跑）。…`，結束碼 0。裝的時候就把路徑都換成完整的寫進服務檔：系統起的服務拿不到你終端機目前在哪個資料夾、`XDG_DATA_HOME` 這類設定。裝之前跟 `run` 開頭查同樣的東西，有錯全部印出、不寫服務檔。
+
+- `--db`：不給用跟 `run` 一樣的預設位置（裝的當下算好寫進去）。
+- `--name <名字>`：換服務名字，預設 `foreman`；只准英數字、`-`、`_`。不准 `foreman-` 開頭：工人的名字都是 `foreman-` 開頭，〈系統裡的工人〉教的收掉所有工人會連它一起收。下面的指令把 `foreman` 換成你給的名字。
+- `--runtime`：只裝到這次開機，重開機就不見（服務檔放 `/run/user/<帳號編號>/systemd/user/`），想先試用時用；拿掉時也要帶 `--runtime`。
+
+日常要用的：
+
+| 要做的事 | 指令 | 應該看到 |
+|---|---|---|
+| 看它在做什麼 | `journalctl --user -u foreman -f` | 巡查每輪印的那幾行，按 Ctrl-C 離開（服務照跑） |
+| 看它還在不在 | `systemctl --user status foreman` | `Active: active (running)` |
+| 下 `job new`、`job start` 這類改資料的指令 | 先 `systemctl --user stop foreman`，下完再 `systemctl --user start foreman` | 服務開著時這類指令回結束碼 3 |
+| 換新版程式 | 再跑一次上面的 `cargo install`，接著 `systemctl --user restart foreman` | 不 restart 的話跑的還是舊的那支 |
+| 換流水帳、步驟表、資料檔的位置 | 換掉參數再跑一次 `service install` | 第一行變成 `換好服務檔：…`，控制程式換一支 |
+
+什麼時候系統會把它起回來：被砍掉、當掉、寫資料檔的那一支停了（結束碼 75）都會，1 秒後起。這幾種不起：你用 `systemctl --user stop` 停的；結束碼 2（參數或檔案錯了，重起也一樣錯）；結束碼 3（另一支程式在寫同一個資料檔，例如你在終端機手動跑的 `foreman run`，服務不搶）。60 秒內起了 5 次就停下不再起，而且**不會通知你**，要自己看 `systemctl --user status foreman`。
+
+拿掉：
+
+```
+~/.cargo/bin/foreman service remove
+```
+
+應該看到 `停了、取消開機自己起、刪掉服務檔：…` 與 `還在跑的工人不受影響，…`，結束碼 0。之後 `systemctl --user status foreman` 回 `Unit foreman.service could not be found.`。
+
+服務檔第一行是 `# 由 foreman service install 寫的（指紋 …）`，指紋是其餘內容算出來的，改一個字就對不上。被手改過、或不是這支程式寫的同名服務檔，`install` 與 `remove` 都不動它、不停服務（結束碼 1），印出要你自己下的兩行指令。`systemctl --user edit foreman` 產生的補充設定（`foreman.service.d/`）不算在指紋裡，裝的時候會一起套用，拿掉時留著。
+
+出錯時：
+
+| 你看到的 | 怎麼辦 |
+|---|---|
+| `沒起來：控制程式起來後馬上結束了，結束碼 3（另一支程式正在寫同一個資料檔）` | 停掉另一支（例如終端機裡的 `foreman run`），再 `systemctl --user start foreman`；服務檔已經寫好，不必重裝 |
+| `沒起來：…結束碼 2（參數或檔案錯了）` 或其他原因 | `journalctl --user -u foreman -n 20` 看原文，修好再跑一次 `service install` |
+| `systemctl --user status foreman` 有 `Start request repeated too quickly.` | 60 秒內連當 5 次被系統停下。先照上一列看原因，修好後 `systemctl --user reset-failed foreman && systemctl --user start foreman` |
+| `沒有照做：… 被手改過` 或 `不是 foreman service install 寫的` | 照它印的兩行（`systemctl --user disable --now …`、`rm …`）自己拿掉，再跑一次 `service install` |
+| `另一處已經有同名的服務檔：…` | 兩份會打架。照它印的 `service remove`（加或拿掉 `--runtime`）拿掉那一份再裝 |
+
+| `service` 的結束碼 | 什麼時候 |
+|---|---|
+| 0 | 照做了 |
+| 1 | 沒照做：服務檔被手改過或不是它寫的、另一處有同名的、裝了但沒起來（服務檔留著）、要拿掉的服務檔不在 |
+| 2 | 參數或檔案錯了（幾個錯一起印；同時有結束碼 1 的錯也回 2）；或叫系統的指令失敗、再問一次狀態也不對，印原文 |
+
+真的裝一次、砍兩次、拿掉的測試（用 `--runtime` 與測試自己的名字，不碰你裝的那個）：
+
+```
+cargo test --locked -p foreman --test service_install -- --nocapture
+```
+
+應該看到劇本一印兩次 `第 1 輪：接回工人 1 個`，接著 `test result: ok. 4 passed`。
 
 ### 開子工作
 
