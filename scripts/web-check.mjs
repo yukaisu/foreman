@@ -306,7 +306,8 @@ async function checkFresh(page, want, width, order) {
   if (got.youRows.length !== want.waitingRows) bad.push(`等你組有 ${got.youRows.length} 列，該是 ${want.waitingRows} 列`);
   for (const r of got.youRows) {
     const raw = r.job === null ? 'revision' : want.kindOf.get(Number(r.job));
-    const wantKind = order.includes(raw) ? raw : 'other';
+    // 工作的 you.kind 寫 revision（格式外）也算 other：revision 只給改版報告那列用。
+    const wantKind = r.job === null ? 'revision' : order.includes(raw) && raw !== 'revision' ? raw : 'other';
     if (r.kind !== wantKind) bad.push(`等你組 ${r.job === null ? '改版報告' : `#${r.job}`} 標成 ${r.kind}，原文是 ${wantKind}`);
   }
   const rank = got.kinds.map((k) => order.indexOf(k));
