@@ -204,3 +204,101 @@ export function snoozeText(snooze, timeZone) {
   if (isTime(snooze?.until)) return `已放到 ${clock(snooze.until, timeZone)}`;
   return '晚點提醒';
 }
+
+// ---- 每週功能用的句子 ----
+
+// 回顧選的去處：按鈕上的字（格式說明工作欄位 `review_pick` 那列的第二份，format-sync 測試比代號）。
+export const REVIEW_PICK = { keep: '下週繼續', later: '以後', paused: '暫停', dropped: '放棄' };
+
+// 選了之後按鈕後面寫的結果字；還沒選是「還沒選去處」。
+export function pickResult(to) {
+  if (to === null || to === undefined) return '還沒選去處';
+  const known = { keep: '留在本週', later: '移到「以後」', paused: '移到「暫停」', dropped: '放棄' };
+  return own(known, to) ?? `選了 ${to}`;
+}
+
+// 早會稿每段的三小段（`standup.lines` 的 `part`，順序就是畫的順序）。
+export const STANDUP_PART = { done: '昨天做完', doing: '現在在做', you: '今天等我處理' };
+
+// 記下的事從哪來（`notes` 的 `source`）。
+export const NOTE_SOURCE = { mine: '你記的', said: '你說過還沒說定的', stream: '主線底下記著的' };
+
+// 檢討與試行兩種（`checks` 的 `kind`）。
+export const CHECK_KIND = { suggestion: '檢討建議', rule: '新擋下試行' };
+
+// 試行規則的 B47 七個動作的按鈕字（格式說明動作表 B47 那幾列的第二份，format-sync 測試比）。
+export const RULE_LABEL = {
+  rule_enforce: '打開，開始擋',
+  rule_observe_more: '再記錄',
+  rule_retire: '停掉',
+  rule_ack: '知道了',
+  rule_keep: '留著',
+  rule_reenforce: '恢復，照擋',
+  rule_fix_line: '開一條線改判法',
+};
+
+// 「12/12」
+export function monthDay(ms, timeZone) {
+  const c = clock(ms, timeZone);
+  return c === '時間不明' ? c : c.split(' ')[0];
+}
+
+function hourMin(ms, timeZone) {
+  const c = clock(ms, timeZone);
+  return c === '時間不明' ? c : c.split(' ')[1];
+}
+
+// 「12/7～12/11」
+export function weekRange(start, end, timeZone) {
+  return `${monthDay(start, timeZone)}～${monthDay(end, timeZone)}`;
+}
+
+const COUNT_WORD = { 1: '一', 2: '兩', 3: '三' };
+
+// 規劃中那句，拆成 {lead, strong, tail}（strong 是要粗體的那段，可能是 null）。line 是 week.js planLine 的結果。
+// 「12/7～12/11 這週排了 6 件；過去三週平均做完 5 件，多了 1 件。」
+export function planSentence(line, timeZone) {
+  if (!line) return { lead: '這週的資料還沒有。', strong: null, tail: '' };
+  const head = `${weekRange(line.start, line.end, timeZone)} 這週排了 ${line.planned} 件`;
+  if (line.avg === null) return { lead: `${head}。`, strong: null, tail: '' };
+  const weeks = COUNT_WORD[line.weeks] ?? ` ${line.weeks} `;
+  const lead = `${head}；過去${weeks}週平均做完 ${line.avg} 件，`;
+  if (line.diff > 0) return { lead, strong: `多了 ${line.diff} 件`, tail: '。' };
+  if (line.diff < 0) return { lead, strong: `還排得下 ${-line.diff} 件`, tail: '。' };
+  return { lead, strong: '剛好', tail: '。' };
+}
+
+// 規劃中「上週沒選去處」沒選完時那行黃字；都選了回 null。
+export function unpickedNote(line) {
+  if (!line || !line.unpicked) return null;
+  const you = line.unpickedYou ? `（其中 ${line.unpickedYou} 件在等你組）` : '';
+  return `「上週沒選去處」還有 ${line.unpicked} 件沒選，選完才能全部開始。${you}`;
+}
+
+// 回顧中那句，拆成 {lead, strong, tail}。
+// 「12/7～12/11 這週做完 2 件、沒做完 5 件。還有 3 件沒選去處，選完才能收工。」
+export function reviewSentence(line, timeZone) {
+  if (!line) return { lead: '這週的資料還沒有。', strong: null, tail: '' };
+  const lead = `${weekRange(line.start, line.end, timeZone)} 這週做完 ${line.done} 件、沒做完 ${line.notDone} 件。`;
+  if (line.unpicked > 0) return { lead, strong: `還有 ${line.unpicked} 件沒選去處`, tail: '，選完才能收工。' };
+  return { lead: `${lead}都選了去處，可以收工。`, strong: null, tail: '' };
+}
+
+// 早會稿那行的小字：「9 句，08:00 自動寫好」；今天還沒寫好是「今天的還沒寫好」。句數不算拿掉的。
+export function standupHead(standup, timeZone) {
+  if (!standup || typeof standup !== 'object') return '今天的還沒寫好';
+  const n = (Array.isArray(standup.lines) ? standup.lines : []).filter((l) => l && l.dropped !== true).length;
+  return `${n} 句，${hourMin(standup.at, timeZone)} 自動寫好`;
+}
+
+// 目標底下那行：「做完 1／共 2」
+export function goalDone(c) {
+  return `做完 ${c?.done ?? 0}／共 ${c?.total ?? 0}`;
+}
+
+// 「上週沒選去處」組名後面：「（1 件已選、1 件還沒選）」。
+export function leftoverCounts(picked, notPicked) {
+  if (!notPicked) return '（都選了）';
+  if (!picked) return `（${notPicked} 件都還沒選）`;
+  return `（${picked} 件已選、${notPicked} 件還沒選）`;
+}

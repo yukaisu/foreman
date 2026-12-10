@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
-import { byStream, classify, KIND_ORDER, matches, placeCounts, tabCount } from '../js/board.js';
+import { byStream, classify, KIND_ORDER, matches, placeCounts, revealKeys, tabCount } from '../js/board.js';
 
 const dir = new URL('../fixtures/', import.meta.url);
 const names = (await readdir(dir)).filter((f) => f.endsWith('.json') && f !== 'index.json').map((f) => f.replace(/\.json$/, ''));
@@ -22,6 +22,7 @@ function expectedIds(snapshot) {
 function collected(c) {
   return [
     ...c.waiting.filter((w) => w.type === 'job').map((w) => w.job.id),
+    ...c.leftover.map((j) => j.id),
     ...Object.values(c.groups).flat().map((j) => j.id),
     ...Object.values(c.children).flat().map((j) => j.id),
     ...c.snoozed.map((j) => j.id),
@@ -225,4 +226,73 @@ test('格式外的值不丟例外：原型上的名字、指到自己或繞圈�
   assert.deepEqual(c.children, {});
   const counts = placeCounts([{ place: 'toString' }, { place: 'constructor' }, { place: 'later' }]);
   assert.deepEqual(counts, { undecided: 0, later: 1, this_week: 0, paused: 0, done: 0, dropped: 0 });
+});
+
+// ---- 規劃中「上週沒選去處」那組 ----
+
+const planning = (jobs, leftover, mode = 'planning') => ({ ...snap(jobs), mode, week: { leftover } });
+
+test('規劃中：上週沒選去處的從原本的組移進那組，等你的照留在等你組', () => {
+  const s = fixtures.planning.snapshot;
+  const c = classify(s);
+  assert.deepEqual(c.leftover.map((j) => j.id), [470, 471]);
+  assert.ok(c.waiting.some((w) => w.job?.id === 472), '停在等你的那件照留在等你組');
+  for (const g of Object.values(c.groups)) for (const j of g) assert.ok(![470, 471].includes(j.id), `#${j.id} 還在原本的組`);
+});
+
+test('上週沒選去處：依主線、搜尋、平常模式都不分這組，那幾件照留在各組', () => {
+  const jobs = [job({ id: 1 }), job({ id: 2, state: 'not_started' })];
+  assert.deepEqual(classify(planning(jobs, [1, 2]), { flat: true }).leftover, []);
+  assert.deepEqual(classify(planning(jobs, [1, 2]), { query: '工作' }).leftover, []);
+  assert.deepEqual(classify(planning(jobs, [1, 2]), { query: '工作' }).groups.working.map((j) => j.id), [1]);
+  assert.deepEqual(classify(planning(jobs, [1, 2], 'normal')).leftover, []);
+  assert.deepEqual(classify(planning(jobs, [1, 2], 'review')).groups.not_started.map((j) => j.id), [2]);
+});
+
+test('上週沒選去處：指到不在本週的編號、week 是 null 都不當掉', () => {
+  const jobs = [job({ id: 1 }), job({ id: 2, place: 'later', state: null })];
+  assert.deepEqual(classify(planning(jobs, [2, 99])).leftover, []);
+  assert.deepEqual(classify({ ...snap(jobs), mode: 'planning', week: null }).leftover, []);
+  assert.deepEqual(classify({ ...snap(jobs), mode: 'planning', week: { leftover: 'x' } }).leftover, []);
+});
+
+// ---- 點早會稿一句：要先攤開哪幾處 ----
+
+test('revealKeys：做完組、晚點提醒、新工作、等你組、指揮線底下各一例', () => {
+  const s = snap([
+    job({ id: 1, state: 'finished' }),
+    job({ id: 2, state: 'snoozed', you: you('approve_plan'), snooze: { until: 1, on_news: false } }),
+    job({ id: 3, place: 'undecided', state: null }),
+    job({ id: 4, state: 'needs_you', you: you('approve_plan') }),
+    job({ id: 5, kind: 'umbrella' }),
+    job({ id: 6, parent: { id: 5, title: '指揮線' } }),
+    job({ id: 7 }),
+  ]);
+  const c = classify(s);
+  assert.deepEqual(revealKeys(c, 1), ['finished']);
+  assert.deepEqual(revealKeys(c, 2), ['snoozed']);
+  assert.deepEqual(revealKeys(c, 3), ['new']);
+  assert.deepEqual(revealKeys(c, 4), []);
+  assert.deepEqual(revealKeys(c, 6), ['kids:5']);
+  assert.deepEqual(revealKeys(c, 7), []);
+  assert.equal(revealKeys(c, 99), null, '不在本週總表');
+});
+
+test('revealKeys：指揮線與子工作都做完、做完組收起時，要攤開做完組與指揮線兩處', () => {
+  const s = snap([
+    job({ id: 5, kind: 'umbrella', state: 'finished' }),
+    job({ id: 6, state: 'finished', parent: { id: 5, title: '指揮線' } }),
+    job({ id: 8, state: 'finished', parent: { id: 6, title: '子工作' } }),
+  ]);
+  const c = classify(s);
+  assert.deepEqual(revealKeys(c, 6), ['kids:5', 'finished']);
+  assert.deepEqual(revealKeys(c, 8), ['kids:5', 'finished'], '孫工作收在最上層指揮線');
+});
+
+test('revealKeys：每份假資料裡本週與還沒決定的每件都找得到位置', () => {
+  for (const n of names) {
+    const s = fixtures[n].snapshot;
+    const c = classify(s);
+    for (const id of expectedIds(s)) assert.notEqual(revealKeys(c, id), null, `${n} #${id}`);
+  }
 });
