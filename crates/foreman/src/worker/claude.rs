@@ -61,7 +61,7 @@ pub const FIXED: &[&str] = &[
 ];
 
 /// 要 AI 做完照填的表格（`--json-schema`）。只有這一份：判讀照它的欄位讀。
-pub const RESULT_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["outcome"],"properties":{"outcome":{"type":"string","enum":["passed","failed"],"description":"這一格要你做的事做完了填 passed；做不到或檢查沒過填 failed"},"reason":{"type":"string","description":"填 failed 時必填：哪裡沒過，寫給下一個接手的人看"},"children":{"type":"array","description":"只有這一格要你列子工作時才填","items":{"type":"object","additionalProperties":false,"required":["table","title"],"properties":{"table":{"type":"string"},"title":{"type":"string"},"facts":{"type":"object","description":"值只能是字串、整數或布林","additionalProperties":{"type":["string","integer","boolean"]}}}}}}}"#;
+pub const RESULT_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["outcome"],"properties":{"outcome":{"type":"string","enum":["passed","failed"],"description":"這一格要你做的事做完了填 passed；做不到或檢查沒過填 failed"},"reason":{"type":"string","description":"填 failed 時必填：哪裡沒過，寫給下一個接手的人看"},"children":{"type":"array","description":"只有這一格要你列子工作時才填","items":{"type":"object","additionalProperties":false,"required":["table","title"],"properties":{"table":{"type":"string"},"title":{"type":"string"},"facts":{"type":"object","description":"值只能是字串、整數或布林","additionalProperties":{"anyOf":[{"type":"string"},{"type":"integer"},{"type":"boolean"}]}}}}}}}"#;
 
 /// 接不回對話時 Claude Code 在結果行 `startup_failure_reason` 寫的值（實測）。
 const RESUME_MISSING: &str = "resume_target_not_found";
