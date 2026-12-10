@@ -240,7 +240,7 @@ fn selfcheck_cases() {
                 name: "未結束的工作凍結內容被改壞",
                 bin: Bin::Foreman,
                 code: 1,
-                says: &["讀不回來", "沒過："],
+                says: &["工作 #1 這一版讀不回來", "沒過："],
                 copy_left: true,
                 file_version_after: Some(current),
             },
@@ -270,7 +270,7 @@ fn selfcheck_cases() {
                 name: "還沒做完的要做的事那一筆被改壞",
                 bin: Bin::Foreman,
                 code: 1,
-                says: &["讀不懂", "沒過："],
+                says: &["（工作 #1）讀不懂", "沒過："],
                 copy_left: true,
                 file_version_after: Some(current),
             },
@@ -284,6 +284,50 @@ fn selfcheck_cases() {
                     )
                     .unwrap();
                 assert!(n > 0, "造情境時沒有還沒做完的要做的事可以改壞");
+                db_arg(db)
+            }),
+        ),
+        (
+            Case {
+                name: "還沒結束的工作的歷史有一筆讀不回",
+                bin: Bin::Foreman,
+                code: 1,
+                says: &["工作 #1 的歷史讀不完", "沒過："],
+                copy_left: true,
+                file_version_after: Some(current),
+            },
+            Box::new(move |_, db| {
+                let m = make(db);
+                let conn = Connection::open(db).unwrap();
+                let n = conn
+                    .execute(
+                        "UPDATE history SET note = '{\"壞掉\":1}' WHERE job_id = ?1",
+                        [m.running],
+                    )
+                    .unwrap();
+                assert!(n > 0, "造情境時那件工作沒有歷史可以改壞");
+                db_arg(db)
+            }),
+        ),
+        (
+            Case {
+                name: "還沒結束的執行有一列讀不回",
+                bin: Bin::Foreman,
+                code: 1,
+                says: &["執行紀錄讀不完", "沒過："],
+                copy_left: true,
+                file_version_after: Some(current),
+            },
+            Box::new(move |_, db| {
+                let m = make(db);
+                let conn = Connection::open(db).unwrap();
+                let n = conn
+                    .execute(
+                        "UPDATE runs SET step = -1 WHERE job_id = ?1 AND ended_at IS NULL",
+                        [m.running],
+                    )
+                    .unwrap();
+                assert!(n > 0, "造情境時那件工作沒有還沒結束的執行可以改壞");
                 db_arg(db)
             }),
         ),
@@ -339,6 +383,20 @@ fn selfcheck_cases() {
         ),
         (
             Case {
+                name: "空檔",
+                bin: Bin::Foreman,
+                code: 2,
+                says: &["是空的"],
+                copy_left: false,
+                file_version_after: None,
+            },
+            Box::new(move |_, db| {
+                std::fs::write(db, b"").unwrap();
+                db_arg(db)
+            }),
+        ),
+        (
+            Case {
                 name: "不是 foreman 的檔",
                 bin: Bin::Foreman,
                 code: 2,
@@ -384,6 +442,10 @@ fn selfcheck_cases() {
             && !out.last().starts_with(lead)
         {
             wrong.push(format!("最後一行要以「{lead}」開頭"));
+        }
+        // 參數或資料檔錯時不建試跑的資料夾，旁邊不留東西。
+        if case.code == 2 && copy_dir(&db).exists() {
+            wrong.push("參數或資料檔錯，卻在旁邊建了試跑的資料夾".to_string());
         }
         if copy_left(&db) != case.copy_left {
             wrong.push(format!("留副本要是 {}", case.copy_left));

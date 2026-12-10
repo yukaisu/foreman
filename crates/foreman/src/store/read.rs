@@ -64,10 +64,34 @@ pub struct WaitingParent {
 /// `copy_to` 沒複製成：分兩種，是因為下指令的人該做的事不同。
 #[derive(Debug)]
 pub enum CopyError {
-    /// 原檔有問題（不在、開不了、不是 foreman 的檔）：重跑一樣，要改參數。
+    /// 原檔有問題（不在、開不了、不是 foreman 的檔、空檔、路徑不是 UTF-8）：重跑一樣，要改參數。
     Source(StoreError),
     /// 副本寫不出來或讀不回（磁碟滿、權限）：等一下再跑可能就好。
     Copy(StoreError),
+}
+
+/// 試跑要的原檔查一遍：在、開得了、是 foreman 的檔、不是空檔。給 `copy_to` 用，
+/// 試跑也在建自己的資料夾之前先叫一次，原檔有問題時旁邊不留東西。
+pub fn check_source(src: &Path) -> Result<(), StoreError> {
+    open_source(src).map(drop)
+}
+
+fn open_source(src: &Path) -> Result<Connection, StoreError> {
+    if !src.exists() {
+        return Err(StoreError::Io(format!("資料檔不在：{}", src.display())));
+    }
+    let conn = Connection::open_with_flags(src, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    if schema::foreign(&conn)? {
+        return Err(schema::foreign_error(src));
+    }
+    // 空檔 `foreign` 放過（那是還沒建好的檔），但它沒有工作可以試。
+    if schema::version(&conn)? == 0 {
+        return Err(StoreError::Db(format!(
+            "{} 是空的，還不是 foreman 的資料檔（先用 foreman job new 開一件工作）",
+            src.display()
+        )));
+    }
+    Ok(conn)
 }
 
 /// 把資料檔複製一份到 `dest`（給換新版前的試跑）：唯讀開、不掛鎖，寫入的那一支開著也能跑。
@@ -76,24 +100,15 @@ pub enum CopyError {
 /// （SQLite 不准在交易裡跑 `VACUUM INTO`），在原檔數的話控制程式剛好在中間開一件就對不上。
 /// `dest` 要還不存在（`VACUUM INTO` 不蓋過已有的檔）。
 pub fn copy_to(src: &Path, dest: &Path) -> Result<(i64, i64), CopyError> {
-    if !src.exists() {
-        return Err(CopyError::Source(StoreError::Io(format!(
-            "資料檔不在：{}",
-            src.display()
-        ))));
-    }
-    let source = || -> Result<Connection, StoreError> {
-        let conn = Connection::open_with_flags(src, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        if schema::foreign(&conn)? {
-            return Err(schema::foreign_error(src));
-        }
-        Ok(conn)
-    };
-    let conn = source().map_err(CopyError::Source)?;
+    // 路徑不是 UTF-8（SQLite 收的是文字）重跑也一樣，算原檔這邊的問題。
+    let dest_text = dest.to_str().ok_or_else(|| {
+        CopyError::Source(StoreError::Io(format!(
+            "副本路徑不是 UTF-8：{}",
+            dest.display()
+        )))
+    })?;
+    let conn = open_source(src).map_err(CopyError::Source)?;
     let copy = || -> Result<(i64, i64), StoreError> {
-        let dest_text = dest
-            .to_str()
-            .ok_or_else(|| StoreError::Io(format!("副本路徑不是 UTF-8：{}", dest.display())))?;
         conn.execute("VACUUM INTO ?1", [dest_text])?;
         let copy = Connection::open_with_flags(dest, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let version = schema::version(&copy)?;

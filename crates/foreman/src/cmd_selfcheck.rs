@@ -2,7 +2,8 @@
 //!
 //! 照順序：拿試跑自己的鎖 → 複製（唯讀、不掛資料檔的鎖，控制程式開著也能跑）→ 對副本開一次寫入的那一支
 //! （跟真的換上去時對原檔做的一樣：認檔、比版本、升級）→ 唯讀讀回每件工作、凍結的表、還沒做的事、執行紀錄、
-//! 還沒結束的工作的歷史 → 判定。原本的資料檔從頭到尾只被唯讀開過。
+//! 還沒結束的工作的歷史 → 判定。每做完一步印一行。原本的資料檔從頭到尾只被唯讀開過；原檔不在、不是 foreman 的檔、
+//! 空檔時連試跑的資料夾都不建。
 //!
 //! 結束碼從 `exit.rs` 拿：0 過了、1 沒過（重跑一樣，要改程式或先處理那幾件）、2 參數或資料檔錯、
 //! 75 沒試成（副本寫不出來、另一個試跑正在跑；等一下再跑）。不重試：四種都直接回，由下指令的人決定。
@@ -42,6 +43,8 @@ pub struct Summary {
     /// 其中只有已結束的工作在用、這一版讀不回的幾份。
     pub done_unreadable: usize,
     pub effects: usize,
+    /// 過了之後副本刪不掉時的原因（判定不變，告訴人副本還在）。
+    pub left_copy: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,15 +57,8 @@ pub enum Verdict {
     },
     /// 沒試成，等一下再跑。
     NotTried(String),
-    /// 資料檔不在、不是 foreman 的檔。
+    /// 資料檔不在、不是 foreman 的檔、空檔。
     BadInput(String),
-}
-
-/// 試跑的經過（每步一行，給人看有在跑）與判定。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Checked {
-    pub said: Vec<String>,
-    pub verdict: Verdict,
 }
 
 pub fn main(args: &[OsString], usage: &str) -> u8 {
@@ -79,14 +75,14 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         eprintln!("找不到資料檔在哪：沒給 --db，也沒有 XDG_DATA_HOME 或 HOME");
         return exit::BAD_INPUT;
     };
-    let checked = check(&db);
-    for line in &checked.said {
-        say(line);
-    }
-    match checked.verdict {
+    match check(&db, &mut |line| say(line)) {
         Verdict::Passed(s) => {
+            let copy = match &s.left_copy {
+                None => "副本已刪掉。".to_string(),
+                Some(why) => format!("副本沒刪掉：{why}"),
+            };
             say(&format!(
-                "過了：可以換成這一版（讀了 {} 件工作、{} 份步驟表）。副本已刪掉。",
+                "過了：可以換成這一版（讀了 {} 件工作、{} 份步驟表）。{copy}",
                 s.jobs, s.tables
             ));
             exit::OK
@@ -133,20 +129,17 @@ fn parse(args: &[OsString]) -> Result<Option<PathBuf>, String> {
     Ok(db)
 }
 
-/// 試跑，不印字（測試直接叫）。
-pub fn check(db: &Path) -> Checked {
+/// 試跑。每做完一步把那一行交給 `say`（一千件時讀回要一陣子，先印的讓人看得出有在跑）；
+/// 判定與原因放在回傳值，由呼叫的決定怎麼印。
+pub fn check(db: &Path, say: &mut dyn FnMut(&str)) -> Verdict {
     let latest = schema::latest(schema::steps());
-    let mut said = vec![format!(
-        "試跑：用這一版（懂到第 {latest} 版）試資料檔的副本，原本的資料檔不動"
-    )];
-    let verdict = attempt(db, latest, &mut said);
-    Checked { said, verdict }
-}
-
-fn attempt(db: &Path, latest: i64, said: &mut Vec<String>) -> Verdict {
-    if !db.exists() {
-        return Verdict::BadInput(format!("資料檔不在：{}", db.display()));
+    if let Err(e) = read::check_source(db) {
+        // 原檔有問題就不建試跑的資料夾，旁邊不留東西。
+        return Verdict::BadInput(e.to_string());
     }
+    say(&format!(
+        "試跑：用這一版（懂到第 {latest} 版）試資料檔的副本，原本的資料檔不動"
+    ));
     let dir = writer::beside(db, ".selfcheck");
     // 鎖拿著到這個函式結束；鎖檔不刪（刪了別人可能正拿著，理由同 `Writer::open`）。
     let _lock = match take_lock(&dir) {
@@ -155,7 +148,7 @@ fn attempt(db: &Path, latest: i64, said: &mut Vec<String>) -> Verdict {
     };
     for name in COPY_FILES {
         if let Err(why) = remove(&dir.join(name)) {
-            return Verdict::NotTried(why);
+            return Verdict::NotTried(format!("上次留下的副本{why}"));
         }
     }
     let copy = dir.join("copy.db");
@@ -168,7 +161,7 @@ fn attempt(db: &Path, latest: i64, said: &mut Vec<String>) -> Verdict {
             return Verdict::NotTried(format!("副本寫不出來（{}）：{e}", copy.display()));
         }
     };
-    said.push(format!(
+    say(&format!(
         "  複製：{}（第 {from} 版、{count} 件工作）→ {}",
         db.display(),
         copy.display()
@@ -181,13 +174,17 @@ fn attempt(db: &Path, latest: i64, said: &mut Vec<String>) -> Verdict {
     // 2. 改版：跟真的換上去時對原檔做的一樣。開好就丟掉（寫入的執行緒結束、鎖放掉）。
     match Writer::open(&copy, cmd_job::clock()) {
         Ok(w) => drop(w),
+        // 讀寫檔案出錯（磁碟滿、權限）、副本的鎖被拿著：跟這一版好不好無關，等一下再跑。
+        Err(e @ (StoreError::Io(_) | StoreError::Locked { .. })) => {
+            return Verdict::NotTried(format!("改版時副本寫不進去：{e}"));
+        }
         Err(e) => {
             return not_passed(vec![format!(
                 "改版：第 {from} 版 → 第 {latest} 版失敗：{e}"
             )]);
         }
     }
-    said.push(if from == latest {
+    say(&if from == latest {
         format!("  改版：已經是第 {latest} 版，不用改")
     } else if from + 1 == latest {
         format!("  改版：第 {from} 版 → 第 {latest} 版，跑了第 {latest} 號改版檔")
@@ -203,19 +200,16 @@ fn attempt(db: &Path, latest: i64, said: &mut Vec<String>) -> Verdict {
         Ok((summary_line, mut summary)) => {
             summary.from = from;
             summary.to = latest;
-            said.push(summary_line);
+            say(&summary_line);
             if summary.done_unreadable > 0 {
-                said.push(format!(
+                say(&format!(
                     "  另有 {} 份已結束工作的步驟表這一版讀不回，不擋（它們不會再照表走）",
                     summary.done_unreadable
                 ));
             }
-            for name in COPY_FILES {
-                if let Err(why) = remove(&dir.join(name)) {
-                    // 過了只是副本刪不掉：判定不變，告訴人副本還在。
-                    said.push(format!("  {why}"));
-                }
-            }
+            summary.left_copy = COPY_FILES
+                .iter()
+                .find_map(|name| remove(&dir.join(name)).err());
             Verdict::Passed(summary)
         }
         Err(why) => not_passed(why),
@@ -248,7 +242,7 @@ fn remove(path: &Path) -> Result<(), String> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("刪不掉上次留下的 {}：{e}", path.display())),
+        Err(e) => Err(format!("刪不掉 {}：{e}", path.display())),
     }
 }
 
@@ -257,6 +251,11 @@ fn finished(status: &Status) -> bool {
 }
 
 /// 唯讀讀回副本。全部讀完才回，沒過的原因一項一行；過了回那一行經過與數字（`from`、`to` 由呼叫的填）。
+///
+/// 讀的是換上去之後巡查與指令一定會讀的幾樣：每件工作（連凍結的表）、還沒做的事、還沒結束的執行、
+/// 還沒結束的工作的歷史。巡查另外還有幾種查法（`start_candidates`、`handed_times`、`waiting_parents`），
+/// 讀的是同幾張表的欄位，這裡沒一一叫；之後加了新的表或讀法，要想一下這裡要不要跟著讀。
+/// 件數只比 `jobs`：改版悄悄刪掉還沒做的事、執行紀錄、歷史的列，試跑看不出來（要比就得逐表數，等真的有改版會動這幾張表時再加）。
 fn read_back(copy: &Path, count: i64) -> Result<(String, Summary), Vec<String>> {
     let fatal = |what: &str, e: StoreError| vec![format!("讀回：{what}：{e}")];
     let reader = Reader::open(copy).map_err(|e| fatal("開不了改版後的副本", e))?;
@@ -340,6 +339,7 @@ fn read_back(copy: &Path, count: i64) -> Result<(String, Summary), Vec<String>> 
         tables: users.len(),
         done_unreadable,
         effects: effects.len(),
+        left_copy: None,
     };
     let line = format!(
         "  讀回：{} 件工作都讀得回來（還沒結束的 {} 件）；凍結的步驟表 {} 份、還沒做的事 {} 筆、執行紀錄都讀得回來",
