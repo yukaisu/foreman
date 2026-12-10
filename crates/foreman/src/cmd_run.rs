@@ -292,7 +292,8 @@ pub fn work_dir(db: &Path) -> PathBuf {
     db.with_file_name(name)
 }
 
-/// `--ai` 解成要起的 AI。`claude` 照 `path`（`foreman run` 自己的 PATH）逐個資料夾找叫 `claude`、可以執行的一般檔，
+/// `--ai` 解成要起的 AI。`claude` 照 `path`（`foreman run` 自己的 PATH）逐個資料夾找叫 `claude`、可以執行的一般檔
+/// （相對路徑與空的那幾項跳過：系統起的工人在另一個資料夾，相對路徑對不上），
 /// 回第一個的絕對路徑；不解開捷徑：`~/.local/bin/claude` 是指到版本資料夾的捷徑，升版後捷徑會換，照捷徑起才跟得上。
 /// 派工單是 JSON：路徑或 PATH 不是 UTF-8 寫不進去，回錯。
 fn choose(ai: Ai, path: Option<OsString>) -> Result<Chosen, String> {

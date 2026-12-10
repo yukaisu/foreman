@@ -44,12 +44,17 @@ fn model() -> String {
     std::env::var("FOREMAN_TEST_MODEL").unwrap_or_else(|_| MODEL.to_string())
 }
 
-/// 照 PATH 找 `claude`（跟 `foreman run --ai claude` 一樣找第一個）；找不到這支失敗，不略過。
+/// 照 PATH 找 `claude`，規則跟 `foreman run --ai claude` 一樣：只看絕對路徑的資料夾、第一個能執行的一般檔；
+/// 找不到這支失敗，不略過。
 fn claude() -> String {
+    use std::os::unix::fs::PermissionsExt;
     let path = std::env::var_os("PATH").unwrap_or_default();
     std::env::split_paths(&path)
+        .filter(|d| d.is_absolute())
         .map(|d| d.join("claude"))
-        .find(|f| f.is_file())
+        .find(|f| {
+            std::fs::metadata(f).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
         .map(|f| f.to_string_lossy().into_owned())
         .expect("PATH 裡找不到 claude：先裝好 Claude Code，或在指令前加 PATH=\"$HOME/.local/bin:$PATH\"")
 }
@@ -268,10 +273,16 @@ impl Direct {
 
 impl Drop for Direct {
     fn drop(&mut self) {
-        if let Ok(units) = self.sys.alive(&self.names.all_prefix()) {
-            for unit in units {
-                let _ = self.sys.kill(&unit);
+        match self.sys.alive(&self.names.all_prefix()) {
+            Ok(units) => {
+                for unit in units {
+                    let _ = self.sys.kill(&unit);
+                }
             }
+            Err(e) => eprintln!(
+                "列不到要收的單位（{e}）；可能留下開頭是 {} 的單位，要手動收",
+                self.names.all_prefix()
+            ),
         }
     }
 }
@@ -385,22 +396,27 @@ impl Stage {
 
 impl Drop for Stage {
     fn drop(&mut self) {
-        if let Ok(units) = self.sys.alive(&self.names.all_prefix()) {
-            for unit in units {
-                let _ = self.sys.kill(&unit);
+        match self.sys.alive(&self.names.all_prefix()) {
+            Ok(units) => {
+                for unit in units {
+                    let _ = self.sys.kill(&unit);
+                }
             }
+            Err(e) => eprintln!(
+                "列不到要收的單位（{e}）；可能留下開頭是 {} 的單位，要手動收",
+                self.names.all_prefix()
+            ),
         }
     }
 }
 
 /// `~/.claude/projects` 底下超過 30 天沒改過的對話紀錄（`*.jsonl`）份數；資料夾不在回 `None`。
-fn old_talk_logs() -> Option<usize> {
+fn old_talk_logs(cutoff: SystemTime) -> Option<usize> {
     let home = std::env::var_os("HOME")?;
     let root = PathBuf::from(home).join(".claude/projects");
     if !root.is_dir() {
         return None;
     }
-    let cutoff = SystemTime::now() - Duration::from_secs(30 * 24 * 3600);
     let mut count = 0;
     let mut stack = vec![root];
     while let Some(dir) = stack.pop() {
@@ -434,7 +450,9 @@ fn content(path: &Path) -> String {
 #[test]
 #[ignore = "要訂閱登入、會用訂閱額度；合併前在本機跑，見檔頭"]
 fn starts_and_returns_a_result() {
-    let before = old_talk_logs();
+    // 前後用同一個分界時間：各自用當下算的話，剛好跨過 30 天的檔會讓後一次多算，蓋掉少掉的那份。
+    let cutoff = SystemTime::now() - Duration::from_secs(30 * 24 * 3600);
+    let before = old_talk_logs(cutoff);
     if before.is_none() {
         println!("沒數：找不到對話紀錄資料夾");
     }
@@ -451,11 +469,12 @@ fn starts_and_returns_a_result() {
     let finish = read_finish(&stage.run_dir(job, 1)).unwrap().unwrap();
     let id = finish.conversation_id.expect("結果檔沒有對話編號");
     assert_eq!(stage.talk(job), Some(id));
-    let after = old_talk_logs();
+    let after = old_talk_logs(cutoff);
     if let (Some(b), Some(a)) = (before, after) {
         assert!(
             a >= b,
-            "Claude Code 清掉了舊的對話紀錄（{b} → {a}），先停下、不要再跑"
+            "超過 30 天的舊對話紀錄變少了（{b} → {a}）：可能是 Claude Code 清掉了你的舊紀錄。先停下、不要再跑；\
+             確認這段時間有沒有別的 Claude Code 對話在跑（接回舊對話會讓舊檔變新）再決定"
         );
         println!("超過 30 天的對話紀錄：跑前 {b} 份、跑後 {a} 份");
     }
@@ -498,8 +517,20 @@ fn killed_halfway_resumes_the_same_conversation() {
         || part1.exists() && stage.talk(job).is_some(),
         || stage.scene(job),
     );
+    // 等 AI 真的在跑中間那道等待的指令才砍：part1.txt 剛出現時，那一步可能還沒寫進對話紀錄。
+    let unit = stage.names.unit(job, 1);
+    wait_for(
+        "中間那道 tail -f /dev/null 出現在單位裡",
+        || {
+            procs_of(&unit).iter().any(|p| {
+                p.argv.first().is_some_and(|x| x.ends_with("tail"))
+                    && p.argv.iter().any(|x| x == "/dev/null")
+            })
+        },
+        || format!("{}\n{}", show(&procs_of(&unit)), stage.scene(job)),
+    );
     let first_talk = stage.talk(job).unwrap();
-    stage.sys.kill(&stage.names.unit(job, 1)).unwrap();
+    stage.sys.kill(&unit).unwrap();
     stage.wait_done(job);
     let _ = run.stop();
     println!("{}", stage.scene(job));
@@ -527,8 +558,9 @@ fn systemd_run_from_the_ai_does_not_escape() {
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap()
         .subsec_nanos();
-    let unit = format!("foremantest-sleeper-{}-{nanos}", std::process::id());
-    let _cleanup = Escaped(format!("{unit}.service"));
+    // 帶 .service：列單位時拿它當比對的樣式，不帶的話另開成功也列不到（這一句就永遠不會失敗）。
+    let unit = format!("foremantest-sleeper-{}-{nanos}.service", std::process::id());
+    let _cleanup = Escaped(unit.clone());
     let w = Direct::new(
         "sleeper",
         &format!(

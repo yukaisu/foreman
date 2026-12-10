@@ -358,7 +358,7 @@ cat "$RUN/result.json"
 
 ### 叫真的 Claude Code
 
-`foreman run --ai claude` 把 AI 格子交給真的 Claude Code，不加就是假 AI。先在同一個終端機確認 `claude` 找得到、已經用訂閱登入（`claude` 能開對話就是登入了）；它會用你的訂閱額度。`foreman run` 啟動時在自己的 PATH 找 `claude`，找不到印 `找不到 claude：PATH 裡每個資料夾都沒有（--ai claude 要先裝好 Claude Code 並登入）`、結束碼 2，一輪都不巡。登入過期這裡驗不出來：第一格會以「Claude Code 回報出錯」停下等你，重新登入後用 `job retry` 再跑。
+`foreman run --ai claude` 把 AI 格子交給真的 Claude Code，不加就是假 AI。先在同一個終端機確認 `claude` 找得到、已經用訂閱登入（`claude` 能開對話就是登入了）；它會用你的訂閱額度。`foreman run` 啟動時在自己的 PATH 找 `claude`（只看絕對路徑的資料夾），找不到印 `找不到 claude：PATH 裡每個資料夾都沒有（--ai claude 要先裝好 Claude Code 並登入）`、結束碼 2，一輪都不巡。登入過期這裡驗不出來：第一格會以「Claude Code 回報出錯」停下等你，重新登入後用 `job retry` 再跑。
 
 走一遍（在 repo 根目錄；會叫一次最便宜的模型）：
 
@@ -385,7 +385,7 @@ cat /tmp/foreman-claude-demo.db-runs/j1-r1/result.json
 
 - **怎麼起**：參數全由 `crates/foreman/src/worker/claude.rs` 組，每一項為什麼要帶寫在那裡。不讀你家目錄的設定、規則、檢查與外掛工具（安全模式），所以 AI 資料夾裡的 `CLAUDE.md` 也不讀；對話紀錄保留天數明寫成 365 天。AI 的環境帶 `foreman run` 自己的 PATH，拿掉 `ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`。
 - **過不過**：AI 照固定格式填一張表（`passed` 或 `failed` 加原因），只看這張表。Claude Code 自己回報出錯（額度用完、連不上、接不回對話）一律算「沒做完」停下等你，不算「不過」。
-- **AI 碰得到什麼**：它用的是你的帳號，程式沒有另外關它，讀檔、改檔、下任何指令都准（讀得到改得到你讀得到改得到的一切，也連得上網路）；其他會跳出詢問的動作一律自動拒絕，被擋了幾個印在工人的紀錄（`journalctl --user -u <工人單位>`）。照平常習慣叫系統另開服務會失敗（上面拿掉的兩個設定）；它故意把設定加回去就擋不住。
+- **AI 碰得到什麼**：它用的是你的帳號，程式沒有另外關它，讀檔、改檔、下任何指令都准（讀得到改得到你讀得到改得到的一切，也連得上網路）；其他會跳出詢問的動作一律自動拒絕，被擋了幾個印在工人的紀錄（`journalctl --user -u <工人單位>`）。照平常習慣叫系統另開服務會失敗（AI 的環境拿掉了 `XDG_RUNTIME_DIR`、`DBUS_SESSION_BUS_ADDRESS`，見上面〈工人〉講環境那段）；它故意把設定加回去就擋不住。
 - **被砍**：只對 Claude Code 那一支送 SIGTERM 時它用結束碼 143 結束，工人當成被砍、不寫結果，控制程式重派。重派後拿對話編號接回同一段對話，題目多一段「上一次做到一半被中斷了」。
 - **接不回對話**（Claude Code 清掉了那段紀錄）：停下等你，原因寫 `接不回原本的對話（Claude Code 找不到 <編號>）`。要讓它開新對話重做：打開 `<資料檔>-runs/j<工作>-talks.json`（內容像 `{"format":1,"talks":{"<對話名字>":"<編號>"}}`），把那個名字連同編號刪掉，再 `job retry`。
 - 題目裡 `fake:` 開頭的行只有假 AI 認得，真的 Claude Code 會當成題目的一部分；那種步驟表不要配 `--ai claude`。
