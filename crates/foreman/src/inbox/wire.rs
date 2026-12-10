@@ -19,7 +19,7 @@
 //! 刻意不處理：版本不同時不試著轉換舊長相（叫人重啟控制程式就好，兩邊是同一支程式）；不壓縮、不分段
 //! （一行最多 16 MiB，本機送幾毫秒）。
 
-use crate::store::schema::MIGRATIONS;
+use crate::store::schema;
 use crate::store::{Edit, JobId, Millis, Move, NewJob, Opening, StoreError, Words};
 use foreman_core::snapshot::Snapshot;
 use foreman_core::table::Value;
@@ -38,7 +38,7 @@ pub const RESTART: &str = "控制程式的版本跟這支指令不一樣，先�
 
 /// 這支程式的資料檔結構版本：升級檔有幾號。
 pub fn schema() -> u32 {
-    u32::try_from(MIGRATIONS.len()).unwrap_or(u32::MAX)
+    u32::try_from(schema::steps().len()).unwrap_or(u32::MAX)
 }
 
 /// 一行要求。

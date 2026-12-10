@@ -4,7 +4,7 @@
 //! 其他件照常；每件順便算好要不要你出手（`foreman_core::needs_you`），網頁與指令都拿這份。
 //! 每件各讀回一次凍結的表、不快取：1,000 件同一份表量過不慢（`tests/store_read_each.rs` 的計時測試）。
 
-use super::schema::{self, MIGRATIONS};
+use super::schema;
 use super::{
     AiNow, EffectRow, HistoryRow, JobId, JobRow, Millis, ProcId, Read, Readable, RunRow,
     StoreError, Unreadable, You,
@@ -61,6 +61,48 @@ pub struct WaitingParent {
     pub cancelled: u32,
 }
 
+/// `copy_to` 沒複製成：分兩種，是因為下指令的人該做的事不同。
+#[derive(Debug)]
+pub enum CopyError {
+    /// 原檔有問題（不在、開不了、不是 foreman 的檔）：重跑一樣，要改參數。
+    Source(StoreError),
+    /// 副本寫不出來或讀不回（磁碟滿、權限）：等一下再跑可能就好。
+    Copy(StoreError),
+}
+
+/// 把資料檔複製一份到 `dest`（給換新版前的試跑）：唯讀開、不掛鎖，寫入的那一支開著也能跑。
+/// `VACUUM INTO` 寫的是另一個新檔，原檔不動；副本是那一刻已經寫完的內容（寫入方還沒交的交易不在裡面）。
+/// 回副本的（結構版本, 工作件數），兩個數字都從副本讀：數件數與複製包不進同一筆交易
+/// （SQLite 不准在交易裡跑 `VACUUM INTO`），在原檔數的話控制程式剛好在中間開一件就對不上。
+/// `dest` 要還不存在（`VACUUM INTO` 不蓋過已有的檔）。
+pub fn copy_to(src: &Path, dest: &Path) -> Result<(i64, i64), CopyError> {
+    if !src.exists() {
+        return Err(CopyError::Source(StoreError::Io(format!(
+            "資料檔不在：{}",
+            src.display()
+        ))));
+    }
+    let source = || -> Result<Connection, StoreError> {
+        let conn = Connection::open_with_flags(src, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        if schema::foreign(&conn)? {
+            return Err(schema::foreign_error(src));
+        }
+        Ok(conn)
+    };
+    let conn = source().map_err(CopyError::Source)?;
+    let copy = || -> Result<(i64, i64), StoreError> {
+        let dest_text = dest
+            .to_str()
+            .ok_or_else(|| StoreError::Io(format!("副本路徑不是 UTF-8：{}", dest.display())))?;
+        conn.execute("VACUUM INTO ?1", [dest_text])?;
+        let copy = Connection::open_with_flags(dest, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let version = schema::version(&copy)?;
+        let jobs: i64 = copy.query_row("SELECT count(*) FROM jobs", [], |r| r.get(0))?;
+        Ok((version, jobs))
+    };
+    copy().map_err(CopyError::Copy)
+}
+
 impl Reader {
     /// 用只能讀的方式開。檔不在回 Io（不會建檔）；不是 foreman 的檔回 Db（`schema::foreign`）；
     /// 結構不是這支程式的最新版回 NotCurrent（讀的這一邊不升級）。
@@ -72,7 +114,7 @@ impl Reader {
         if schema::foreign(&conn)? {
             return Err(schema::foreign_error(path));
         }
-        let (file, program) = (schema::version(&conn)?, schema::latest(MIGRATIONS));
+        let (file, program) = (schema::version(&conn)?, schema::latest(schema::steps()));
         if file != program {
             return Err(StoreError::NotCurrent { file, program });
         }

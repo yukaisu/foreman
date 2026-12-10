@@ -1,0 +1,499 @@
+//! `foreman selfcheck` 整支跑起來：換新版之前拿資料檔的副本試改版與讀回，過了回 0、沒過回 1、
+//! 參數或資料檔錯回 2、沒試成回 75；不管哪一種，原本的資料檔都沒被升級。
+//!
+//! 邊界：真的起編好的執行檔（正式版 `foreman` 與測試用的「下一版」`foreman-next`）、真的 SQLite；
+//! 資料檔由測試行程用 `Writer` 造（第 10 版的檔用 `foreman-next job new` 造，這支測試不換改版檔清單）。
+//! 一張情境表跑一個迴圈。只比結束碼、「過了／沒過／沒試成」開頭與關鍵字，不逐字比對整段輸出。
+//! 拿掉「件數比對」：「改版把工作弄丟」那列會紅；拿掉「還沒結束的讀不回就不過」：「未結束的工作凍結內容被改壞」那列會紅。
+//! 保護不到：試跑之後才進來的工作（`cmd_selfcheck.rs` 檔頭寫的刻意不處理）；剛好砍在改版寫到一半（靠資料庫交易整筆退回）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod store_common;
+
+use foreman::store::read::Reader;
+use foreman::store::schema::{MIGRATIONS, latest, version};
+use foreman::store::writer::{self, Handle, Writer};
+use foreman::store::{Actor, JobId};
+use foreman_core::decide::Event;
+use rusqlite::Connection;
+use std::fs::OpenOptions;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use store_common::{WALK, clock, passed, send, snapshot_of, started_walk_job, temp_dir, walk_job};
+
+/// 起子行程與「測試自己開寫入那一支、用完放掉」排開：子行程剛分出來的那一瞬間會跟著拿著當時開著的鎖檔
+/// （理由同 `cli_job.rs` 的 `FORK`）。
+static FORK: Mutex<()> = Mutex::new(());
+
+struct Out {
+    code: Option<i32>,
+    out: String,
+    err: String,
+}
+
+impl Out {
+    fn last(&self) -> &str {
+        self.out.lines().last().unwrap_or("")
+    }
+    fn show(&self) -> String {
+        format!(
+            "結束碼 {:?}\n--- stdout\n{}--- stderr\n{}",
+            self.code, self.out, self.err
+        )
+    }
+}
+
+/// 「下一版」執行檔：跟正式版放同一個 target 底下的 examples/。
+fn next_bin() -> PathBuf {
+    let bin = Path::new(env!("CARGO_BIN_EXE_foreman"))
+        .parent()
+        .unwrap()
+        .join("examples/foreman-next");
+    assert!(
+        bin.exists(),
+        "找不到 {}；先編：cargo build --locked -p foreman --example foreman-next",
+        bin.display()
+    );
+    bin
+}
+
+/// 用哪支執行檔、帶哪種「下一版」模式。
+#[derive(Clone, Copy)]
+enum Bin {
+    Foreman,
+    Next(&'static str),
+}
+
+fn run(bin: Bin, home: &Path, args: &[&str]) -> Out {
+    let mut cmd = match bin {
+        Bin::Foreman => Command::new(env!("CARGO_BIN_EXE_foreman")),
+        Bin::Next(mode) => {
+            let mut c = Command::new(next_bin());
+            c.env("FOREMAN_NEXT", mode);
+            c
+        }
+    };
+    cmd.args(args)
+        .env("HOME", home)
+        .env_remove("XDG_DATA_HOME")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = {
+        let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
+        cmd.spawn().unwrap()
+    };
+    let o = child.wait_with_output().unwrap();
+    Out {
+        code: o.status.code(),
+        out: String::from_utf8(o.stdout).unwrap(),
+        err: String::from_utf8(o.stderr).unwrap(),
+    }
+}
+
+fn with_writer<T>(db: &Path, f: impl FnOnce(&Handle) -> T) -> T {
+    let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
+    let w = Writer::open(db, clock()).unwrap();
+    f(&w.handle())
+}
+
+/// 造好的資料檔裡有哪幾件。
+struct Made {
+    running: JobId,
+    done: JobId,
+}
+
+/// 最新結構的資料檔：一件在跑（第 0 格）、一件停在關卡、一件做完（用另一份凍結的表，可以單獨改壞）、一件還沒按開始。
+fn make(db: &Path) -> Made {
+    with_writer(db, |h| {
+        let running = h.open_job(started_walk_job("在跑", false)).unwrap();
+        let gate = h.open_job(started_walk_job("停在關卡", false)).unwrap();
+        send(h, gate, passed(1, Some(vec![])), Actor::Program).unwrap();
+        let mut done_job = started_walk_job("做完", false);
+        done_job.snapshot = snapshot_of(WALK, "只有做完的那件用這一份");
+        let done = h.open_job(done_job).unwrap();
+        send(h, done, passed(1, Some(vec![])), Actor::Program).unwrap();
+        send(h, done, Event::Approve { run: 2 }, Actor::Program).unwrap();
+        send(h, done, passed(3, None), Actor::Program).unwrap();
+        h.open_job(walk_job("還沒按開始", false)).unwrap();
+        Made { running, done }
+    })
+}
+
+/// 每件工作的（編號, 版本號）；不是 foreman 的檔（沒有 jobs 表）回空的。
+fn versions(db: &Path) -> Vec<(i64, i64)> {
+    let conn = Connection::open(db).unwrap();
+    let Ok(mut stmt) = conn.prepare("SELECT id, version FROM jobs ORDER BY id") else {
+        return Vec::new();
+    };
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn file_version(db: &Path) -> i64 {
+    version(&Connection::open(db).unwrap()).unwrap()
+}
+
+/// 把某件工作用的凍結內容改壞（測試自己開可寫連線：`tests/` 不在只准一處寫的範圍）。
+fn break_snapshot_of(db: &Path, job: JobId) {
+    let conn = Connection::open(db).unwrap();
+    conn.execute(
+        "UPDATE snapshots SET body = X'00' WHERE fingerprint = (SELECT fingerprint FROM jobs WHERE id = ?1)",
+        [job],
+    )
+    .unwrap();
+}
+
+fn copy_dir(db: &Path) -> PathBuf {
+    writer::beside(db, ".selfcheck")
+}
+
+fn copy_left(db: &Path) -> bool {
+    copy_dir(db).join("copy.db").exists()
+}
+
+/// 一列情境：名字、怎麼備資料檔（回參數）、用哪支、期望。
+struct Case {
+    name: &'static str,
+    bin: Bin,
+    code: i32,
+    /// 輸出（stdout 加 stderr）要含的字。
+    says: &'static [&'static str],
+    /// 跑完有沒有留副本。
+    copy_left: bool,
+    /// 跑完原檔的結構版本（`None` 是不看，例如檔不在）。
+    file_version_after: Option<i64>,
+}
+
+#[test]
+fn selfcheck_cases() {
+    let current = latest(MIGRATIONS);
+    let next = current + 1;
+    let root = temp_dir("selfcheck-cases");
+    let mut failures = Vec::new();
+
+    // 每列自己一個資料夾；`prep` 造資料檔、回要帶的參數與造好之後的版本號（比「原檔沒被動」用）。
+    type Prep = Box<dyn Fn(&Path, &Path) -> Vec<String>>;
+    let db_arg = |db: &Path| vec!["--db".to_string(), db.display().to_string()];
+    let plain: Prep = Box::new(move |_, db| {
+        make(db);
+        db_arg(db)
+    });
+    let cases: Vec<(Case, Prep)> = vec![
+        (
+            Case {
+                name: "最新結構、在跑／停在關卡／做完／沒按開始",
+                bin: Bin::Foreman,
+                code: 0,
+                says: &["4 件工作都讀得回來", "還沒結束的 3 件", "過了："],
+                copy_left: false,
+                file_version_after: Some(current),
+            },
+            Box::new(move |_, db| {
+                make(db);
+                db_arg(db)
+            }),
+        ),
+        (
+            Case {
+                name: "少一號的結構，用下一版試",
+                bin: Bin::Next("table"),
+                code: 0,
+                says: &["第 9 版 → 第 10 版", "過了："],
+                copy_left: false,
+                file_version_after: Some(current),
+            },
+            plain,
+        ),
+        (
+            Case {
+                name: "改版檔壞掉",
+                bin: Bin::Next("broken"),
+                code: 1,
+                says: &["失敗", "no_such_table", "沒過："],
+                copy_left: true,
+                file_version_after: Some(current),
+            },
+            Box::new(move |_, db| {
+                make(db);
+                db_arg(db)
+            }),
+        ),
+        (
+            Case {
+                name: "改版把工作弄丟",
+                bin: Bin::Next("drops"),
+                code: 1,
+                says: &["少了 1 件", "沒過："],
+                copy_left: true,
+                file_version_after: Some(current),
+            },
+            Box::new(move |_, db| {
+                make(db);
+                db_arg(db)
+            }),
+        ),
+        (
+            Case {
+                name: "未結束的工作凍結內容被改壞",
+                bin: Bin::Foreman,
+                code: 1,
+                says: &["讀不回來", "沒過："],
+                copy_left: true,
+                file_version_after: Some(current),
+            },
+            Box::new(move |_, db| {
+                let m = make(db);
+                break_snapshot_of(db, m.running);
+                db_arg(db)
+            }),
+        ),
+        (
+            Case {
+                name: "只有做完的工作凍結內容被改壞",
+                bin: Bin::Foreman,
+                code: 0,
+                says: &["另有 1 份已結束工作的步驟表", "不擋", "過了："],
+                copy_left: false,
+                file_version_after: Some(current),
+            },
+            Box::new(move |_, db| {
+                let m = make(db);
+                break_snapshot_of(db, m.done);
+                db_arg(db)
+            }),
+        ),
+        (
+            Case {
+                name: "還沒做完的要做的事那一筆被改壞",
+                bin: Bin::Foreman,
+                code: 1,
+                says: &["讀不懂", "沒過："],
+                copy_left: true,
+                file_version_after: Some(current),
+            },
+            Box::new(move |_, db| {
+                let m = make(db);
+                let conn = Connection::open(db).unwrap();
+                let n = conn
+                    .execute(
+                        "UPDATE effects SET effect = '{\"kind\":\"壞掉\"}' WHERE job_id = ?1 AND done_at IS NULL",
+                        [m.running],
+                    )
+                    .unwrap();
+                assert!(n > 0, "造情境時沒有還沒做完的要做的事可以改壞");
+                db_arg(db)
+            }),
+        ),
+        (
+            Case {
+                name: "資料檔已經是第 10 版，用正式版試",
+                bin: Bin::Foreman,
+                code: 1,
+                says: &["只懂到第 9 版", "沒過："],
+                copy_left: true,
+                file_version_after: Some(next),
+            },
+            Box::new(move |home, db| {
+                next_job_new(home, db);
+                db_arg(db)
+            }),
+        ),
+        (
+            Case {
+                name: "資料檔已經是第 10 版，壞的是第 11 號",
+                bin: Bin::Next("broken"),
+                code: 1,
+                says: &["no_such_table", "沒過："],
+                copy_left: true,
+                file_version_after: Some(next),
+            },
+            Box::new(move |home, db| {
+                next_job_new(home, db);
+                db_arg(db)
+            }),
+        ),
+        (
+            Case {
+                name: "資料檔不在",
+                bin: Bin::Foreman,
+                code: 2,
+                says: &["資料檔不在"],
+                copy_left: false,
+                file_version_after: None,
+            },
+            Box::new(move |_, db| db_arg(db)),
+        ),
+        (
+            Case {
+                name: "參數打錯",
+                bin: Bin::Foreman,
+                code: 2,
+                says: &["不認得的參數：--bd"],
+                copy_left: false,
+                file_version_after: None,
+            },
+            Box::new(move |_, db| vec!["--bd".to_string(), db.display().to_string()]),
+        ),
+        (
+            Case {
+                name: "不是 foreman 的檔",
+                bin: Bin::Foreman,
+                code: 2,
+                says: &["不是 foreman 的資料檔"],
+                copy_left: false,
+                file_version_after: None,
+            },
+            Box::new(move |_, db| {
+                let conn = Connection::open(db).unwrap();
+                conn.execute_batch("CREATE TABLE other (x INTEGER);")
+                    .unwrap();
+                db_arg(db)
+            }),
+        ),
+    ];
+
+    for (i, (case, prep)) in cases.iter().enumerate() {
+        let dir = root.join(format!("c{i}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("data/foreman.db");
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let args = prep(&dir, &db);
+        let before = db.exists().then(|| versions(&db));
+        let mut all = vec!["selfcheck"];
+        all.extend(args.iter().map(String::as_str));
+        let out = run(case.bin, &dir, &all);
+        let text = format!("{}{}", out.out, out.err);
+        let mut wrong = Vec::new();
+        if out.code != Some(case.code) {
+            wrong.push(format!("結束碼要 {}", case.code));
+        }
+        for want in case.says {
+            if !text.contains(want) {
+                wrong.push(format!("輸出沒有「{want}」"));
+            }
+        }
+        let lead = match case.code {
+            0 => Some("過了："),
+            1 => Some("沒過："),
+            _ => None,
+        };
+        if let Some(lead) = lead
+            && !out.last().starts_with(lead)
+        {
+            wrong.push(format!("最後一行要以「{lead}」開頭"));
+        }
+        if copy_left(&db) != case.copy_left {
+            wrong.push(format!("留副本要是 {}", case.copy_left));
+        }
+        if let Some(v) = case.file_version_after
+            && file_version(&db) != v
+        {
+            wrong.push(format!(
+                "原檔結構版本要還是第 {v} 版，現在是 {}",
+                file_version(&db)
+            ));
+        }
+        if let Some(before) = before
+            && db.exists()
+            && versions(&db) != before
+        {
+            wrong.push("原檔有工作的版本號變了".to_string());
+        }
+        if !wrong.is_empty() {
+            failures.push(format!(
+                "【{}】{}\n{}",
+                case.name,
+                wrong.join("；"),
+                out.show()
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n\n"));
+
+    // 「少一號的結構」那列之後，正式版照樣唯讀開得了原檔：原檔沒被升級。
+    Reader::open(&root.join("c1/data/foreman.db")).unwrap();
+}
+
+/// 用「下一版」開一件工作，資料檔就是第 10 版。
+fn next_job_new(home: &Path, db: &Path) {
+    let table = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tables/demo-gates.toml");
+    let out = run(
+        Bin::Next("table"),
+        home,
+        &[
+            "job",
+            "new",
+            table.to_str().unwrap(),
+            "--db",
+            db.to_str().unwrap(),
+            "--project",
+            "p",
+            "--title",
+            "第 10 版開的",
+            "--given",
+            "extra=true",
+        ],
+    );
+    assert_eq!(out.code, Some(0), "下一版開不了工作：{}", out.show());
+}
+
+/// 控制程式（這裡由測試行程拿著寫入權）開著、而且有一筆寫入的交易還沒交時：試跑照樣過、用不到寫入權，
+/// 跑完寫入的那一支照樣寫得進去。也守住「唯讀連線的 `VACUUM INTO` 在寫入方開著交易時成功」，升級 SQLite 不退步。
+#[test]
+fn selfcheck_while_the_writer_is_open() {
+    let dir = temp_dir("selfcheck-writer-open");
+    let db = dir.join("foreman.db");
+    make(&db);
+    let w = {
+        let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
+        Writer::open(&db, clock()).unwrap()
+    };
+    let pending = Connection::open(&db).unwrap();
+    pending
+        .execute_batch(
+            "BEGIN IMMEDIATE; UPDATE jobs SET version = version + 1, title = '還沒交' WHERE id = 1;",
+        )
+        .unwrap();
+    let out = run(
+        Bin::Foreman,
+        &dir,
+        &["selfcheck", "--db", db.to_str().unwrap()],
+    );
+    assert_eq!(out.code, Some(0), "{}", out.show());
+    assert!(out.last().starts_with("過了："), "{}", out.show());
+    pending.execute_batch("ROLLBACK;").unwrap();
+    w.handle()
+        .open_job(walk_job("試跑之後開的", false))
+        .unwrap();
+    drop(w);
+}
+
+/// 另一個試跑拿著 `selfcheck.lock`：回 75、上次留下的副本沒被刪。
+#[test]
+fn selfcheck_lock_taken() {
+    let dir = temp_dir("selfcheck-lock");
+    let db = dir.join("foreman.db");
+    make(&db);
+    let copies = copy_dir(&db);
+    std::fs::create_dir_all(&copies).unwrap();
+    std::fs::write(copies.join("copy.db"), b"left over").unwrap();
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(copies.join("selfcheck.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    let out = run(
+        Bin::Foreman,
+        &dir,
+        &["selfcheck", "--db", db.to_str().unwrap()],
+    );
+    assert_eq!(out.code, Some(75), "{}", out.show());
+    assert!(out.last().starts_with("沒試成："), "{}", out.show());
+    assert_eq!(std::fs::read(copies.join("copy.db")).unwrap(), b"left over");
+    drop(lock);
+}

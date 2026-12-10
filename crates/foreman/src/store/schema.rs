@@ -10,6 +10,7 @@
 use super::StoreError;
 use rusqlite::Connection;
 use rusqlite_migration::{M, Migrations};
+use std::sync::{PoisonError, RwLock};
 
 /// 改版檔清單，照編號排。加一號：在 migrations/ 放 NNN_名字.sql，這裡加一列。
 pub const MIGRATIONS: &[(&str, &str)] = &[
@@ -45,6 +46,23 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
 /// 資料檔現在第幾版（SQLite 的 user_version；空檔是 0）。
 pub fn version(conn: &Connection) -> Result<i64, StoreError> {
     Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?)
+}
+
+/// 現在用的改版檔清單。`RwLock` 而不是只能設一次的格子：換新版的測試行程自己也讀資料檔，
+/// 帶改版的那次換版之後要跟著換清單再重開 `Reader`。
+static STEPS: RwLock<&'static [(&'static str, &'static str)]> = RwLock::new(MIGRATIONS);
+
+/// 這支程式現在用的改版檔清單；沒人換過就是 `MIGRATIONS`。寫入、讀、指令通道的版本號都照這份。
+pub fn steps() -> &'static [(&'static str, &'static str)] {
+    // 別的執行緒拿著寫鎖時 panic 了，清單本身還是完整的一份（換清單只是換一個指標），照樣用。
+    *STEPS.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// 換掉這支程式用的改版檔清單。只給測試用的「下一版」執行檔（tests/next_version）與測試行程叫：
+/// 正式執行檔叫了它，真的資料檔會被升到別人不認得的版本、正式版再也開不了。
+/// `tests/schema_steps_one_caller.rs` 掃 `src/`，這個名字只准出現在這裡的定義。
+pub fn set_steps(list: &'static [(&'static str, &'static str)]) {
+    *STEPS.write().unwrap_or_else(PoisonError::into_inner) = list;
 }
 
 /// 清單有幾號。
