@@ -176,8 +176,9 @@ export function file(job, name) {
   return call(`api/file?job=${encodeURIComponent(job)}&name=${encodeURIComponent(name)}`);
 }
 
+// 讀整包：跟送按鈕一樣等 15 秒沒回當連不上，〔重新整理〕不會卡在「處理中…」。
 async function getJson(path) {
-  const res = await fetch(path, { cache: 'no-store', headers: keyHeader(stored().key) });
+  const res = await fetch(path, { cache: 'no-store', headers: keyHeader(stored().key), signal: AbortSignal.timeout(PRESS_TIMEOUT_MS) });
   if (!res.ok) throw new Error(`${path}：${res.status}`);
   return res.json();
 }

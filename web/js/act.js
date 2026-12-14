@@ -3,8 +3,8 @@
 // 照格式說明「每顆按鈕的動作」與「送出與回應」：一顆按鈕按一下送一個動作，回應五種加斷線，各有自己的字。
 import { DOWN_TEXT, resultText } from './text.js';
 
-// 收到「沒配對」、重抓後卻是已配對（別的分頁剛配好，送出時帶的是舊鑰匙）：那顆旁邊寫這句。
-export const AGAIN_TEXT = '沒成功：這次沒送出，配對剛換過，再按一次';
+// 收到「沒配對」、重抓後卻是已配對（別的分頁剛配好，送出時帶的是舊鑰匙）：那顆旁邊寫這句。格式說明「沒配對」那列最後一個「」的第二份（format-sync 比）。
+export const REPAIRED_TEXT = '沒成功：這次沒送出，配對剛換過，再按一次';
 
 // 按鈕編號 → 它的動作名。格式說明「每顆按鈕的動作」表的第二份（format-sync 測試逐項比）。
 export const ACTIONS = {
@@ -218,7 +218,7 @@ export async function press(me) {
     } catch {}
     const v = deps.getView();
     if (v?.snapshot?.paired === true) {
-      results.set(key, { code: me.code, phase: 'bad', text: AGAIN_TEXT });
+      results.set(key, { code: me.code, phase: 'bad', text: REPAIRED_TEXT });
     } else {
       results.set(key, { code: me.code, phase: 'bad', text: said.text });
       if (v?.snapshot) v.snapshot.paired = false;

@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { CHECK_KIND, GLOBAL_WHY, KIND_LABEL, NOTE_SOURCE, PR_STATES, REVIEW_PICK, RULE_LABEL, STANDUP_PART, TRACKS, WHY } from '../js/text.js';
 import { KIND_ORDER, PLACES, STATE_GROUP } from '../js/board.js';
 import { LOCAL_ONLY } from '../js/rules.js';
-import { ACTIONS, TWICE } from '../js/act.js';
+import { ACTIONS, REPAIRED_TEXT, TWICE } from '../js/act.js';
 import { PAIR_FAIL, REFUSED, UNPAIRED_TEXT } from '../js/text.js';
 import { SUMMARY_KEYS } from '../js/views.js';
 
@@ -169,4 +169,6 @@ test('配對沒成功的三種代號與字跟「### 配對」表一樣；「沒�
   const main = doc.split('\n## 送出與回應\n')[1].split('\n### ')[0];
   const unpaired = main.split('\n').find((l) => l.startsWith('| 沒配對 |'))?.split('|')[3].match(/「(.+?)」/)?.[1];
   assert.equal(unpaired, UNPAIRED_TEXT);
+  const repaired = main.split('\n').find((l) => l.startsWith('| 沒配對 |'))?.split('|')[3].match(/「([^「」]+)」[^「」]*$/)?.[1];
+  assert.equal(repaired, REPAIRED_TEXT, '「沒配對」那列最後一句（重抓後已配對時寫的）');
 });
