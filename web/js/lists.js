@@ -73,6 +73,7 @@ export const LISTS = {
     name: '記下的事', ic: 'note', field: 'notes',
     tabs: null,
     rows: (s) => objs(s, 'notes').sort(newest('at')),
+    find: ['text'],
     draw: (env, items) => items.map((x) => noteCard(x, { row: 'notes', onOk: (a) => env.leftIfGone(`notes:${x.id}`, str(x.text) ?? `記下的事 ${x.id}`, DONE_WHERE[a]) })),
     hint: '每則選一個去處：變成工作、併進某件、放到以後或刪掉。',
   },
@@ -82,6 +83,7 @@ export const LISTS = {
     tabs: (s) => [{ key: 'new', label: `還沒看 ${unseenReports(s).length}` }, { key: 'seen', label: '看過的' }, ...('standups_past' in s ? [{ key: 'past', label: '每天的早會稿' }] : [])],
     rows: (s, tab) => (tab === 'past' ? objs(s, 'standups_past') : (tab === 'seen' ? objs(s, 'reports').filter((r) => r.seen === true) : unseenReports(s)).sort(newest('at'))),
     draw: (env, items, tab) => items.map((r) => (tab === 'past' ? pastRow(env, r) : reportRow(env, r))),
+    find: ['title', 'gist', 'date'],
   },
   // 每日整理：分頁是有整理的日期（點開那天才抓內文）；件數是整包給的最新那天的則數。
   digest: {
@@ -98,6 +100,7 @@ export const LISTS = {
     tabs: (s) => [{ key: 'open', label: `還沒答 ${objs(s, 'quizzes').filter(quizOpen).length}` }, { key: 'done', label: '答完的' }],
     rows: (s, tab) => objs(s, 'quizzes').filter((q) => (tab === 'done' ? !quizOpen(q) : quizOpen(q))).sort(newest('at')),
     draw: (env, items) => items.map((q) => quizRow(env, q)),
+    find: ['question', 'hint', 'answer'],
     hint: '工作收尾時附的題目，沒答完的留在這裡。用自己的話答，AI 判對錯。',
   },
   // 檢討與試行：一頁兩段（檢討建議、新擋下試行），件數是全部；每項照回顧中的畫法。
@@ -105,6 +108,7 @@ export const LISTS = {
     name: '檢討與試行', ic: 'check', field: 'checks',
     tabs: null,
     rows: (s) => objs(s, 'checks').sort(newest('since')),
+    find: ['title', 'text'],
     draw: (env, items) => checkSections(items).map(([label, list]) => [h('div', { class: 'lsec' }, label),
       list.map((c) => checkItem({ ctx: env.ctx, tz: env.ctx.tz }, c, { inList: true, onOk: (a) => env.leftIfGone(`checks:${c.id}`, str(c.title) ?? `#${c.id}`, DONE_WHERE[a]) }))]),
   },
@@ -113,6 +117,7 @@ export const LISTS = {
     tabs: null,
     rows: (s) => objs(s, 'courses'),
     draw: (env, items) => items.map((c) => courseRow(env, c)),
+    find: ['name'],
     foot: '上課指令貼到新的 Claude 分頁就開始上課；筆記位置是這門課的筆記放在哪。',
   },
 };

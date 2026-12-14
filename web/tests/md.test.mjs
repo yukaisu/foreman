@@ -65,3 +65,7 @@ test('奇怪的大輸入不卡住、不當掉：標題中間兩萬個空白、�
   assert.equal(parseMd(`| a |\n|---|\n${'| 1 |\n'.repeat(150000)}`)[0].rows.length, 150000);
   assert.ok(performance.now() - t0 < 3000, '超過 3 秒');
 });
+
+test('縮排的程式碼框（巢狀清單底下）照樣認得', () => {
+  assert.deepEqual(parseMd('- a\n    ```\n    x\n    ```'), [{ t: 'ul', items: ['a'] }, { t: 'code', text: '    x' }]);
+});

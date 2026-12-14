@@ -238,8 +238,11 @@ function applyFlash() {
   }
   el.style.animationDelay = `-${gone}ms`;
   el.classList.add('flash');
-  // 時間到拿掉：減少動畫的設定下亮框不淡出，不拿掉會一直亮著。
-  setTimeout(() => el.classList.remove('flash'), FLASH_MS - gone);
+  // 時間到拿掉：減少動畫的設定下亮框不淡出，不拿掉會一直亮著。3 秒內同一列又亮一次時，舊的計時器只認自己那一次，不提早熄掉新的。
+  const mine = flashing;
+  setTimeout(() => {
+    if (flashing === mine || !flashing) el.classList.remove('flash');
+  }, FLASH_MS - gone);
 }
 
 // 摘要行（早會稿、規劃中、回顧中）：內容在 summary.js；早會稿攤開收起、改一句時只重畫這裡與各組。
