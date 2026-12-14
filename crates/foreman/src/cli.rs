@@ -35,6 +35,11 @@ pub const USAGE: &str = "用法：
                                       停在缺資料時補上那一筆
   foreman job drop <編號> --seen <版本號> --reason <原因>
                                       放棄這件工作，一定要寫原因
+  foreman job switch <編號> --seen <版本號> --to <版號> [--back-to <格子名>] --why <原因>
+                                      把還沒結束的工作換到同一張表的另一版：照新版從同名的格子接著走，
+                                      或帶 --back-to 退回新版那格重做；做不到的換法不收並說原因
+  foreman job switch-back <編號> --seen <版本號> --why <原因>
+                                      換過去之後還沒動過時，原樣換回換之前那一版
   foreman job show <編號>             看工作放在哪、停在哪、每一步的經過
   foreman job list                    全部工作一件一行：去處、停在哪、專案、標題、版本號
   foreman run --ledger <流水帳> --tables <步驟表資料夾> [--db <資料檔>] [--every <毫秒>] [--ai fake|claude]

@@ -5,10 +5,11 @@ use super::{Ctx, no_db, open_reader, report};
 use crate::cmd_table::say;
 use crate::store::read::Reader;
 use crate::store::{HistoryRow, JobId, Millis, Read, StoreError, Unreadable};
-use foreman_core::decide::Status;
+use foreman_core::decide::{Note, Status};
 use foreman_core::place::Place;
 use foreman_core::start::Waited;
-use foreman_core::table::FactSource;
+use foreman_core::table::{FactSource, Table};
+use std::collections::BTreeMap;
 
 pub fn run(ctx: &Ctx, job: i64) -> u8 {
     let reader = match open_reader(&ctx.db) {
@@ -120,7 +121,11 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         say(&format!("之後算出來或補上的資料：{later}"));
     }
 
-    print_history(&history, &steps, now);
+    let tables = match switched_tables(&reader, &history) {
+        Ok(t) => t,
+        Err(e) => return report(ctx, &e),
+    };
+    print_history(&history, table, &tables, now);
     let finished = matches!(row.place, Place::Done | Place::Dropped);
     if !row.started && !finished {
         let start = ctx.cmd(&format!("start {job} --seen {}", row.version));
@@ -171,7 +176,7 @@ fn unreadable(ctx: &Ctx, reader: &Reader, u: &Unreadable) -> u8 {
         say(&text::moved_from(from));
     }
     match reader.history(u.id) {
-        Ok(history) => print_history(&history, &Steps::new(None), now),
+        Ok(history) => print_history(&history, None, &Switched::new(), now),
         Err(e) => return report(ctx, &e),
     }
     1
@@ -187,19 +192,57 @@ fn merged_line(reader: &Reader, into: JobId) -> Result<String, StoreError> {
     })
 }
 
-fn print_history(history: &[HistoryRow], steps: &Steps, now: Millis) {
+/// 換過版的工作，歷史裡每一份表：指紋 → （讀回的表，「demo-gates 表第 2 版」）。沒換過是空的。
+/// 讀不回來的那份不放表（格子只印序號），照樣有名字。
+type Switched = BTreeMap<String, (Option<Table>, String)>;
+
+fn switched_tables(reader: &Reader, history: &[HistoryRow]) -> Result<Switched, StoreError> {
+    let mut out = Switched::new();
+    for h in history {
+        let Note::TableSwitched { from, to, .. } = &h.note else {
+            continue;
+        };
+        for fp in [from, to] {
+            if out.contains_key(fp) {
+                continue;
+            }
+            let table = reader.frozen(fp).ok().map(|f| f.table);
+            let label = match reader.version_of(fp)? {
+                Some((name, v)) => format!("{name} 表第 {v} 版"),
+                None => "沒登記的版本".to_string(),
+            };
+            out.insert(fp.clone(), (table, label));
+        }
+    }
+    Ok(out)
+}
+
+/// 歷史從第一筆換版的 `from` 那份表開始印（沒換過就是工作現在那份），遇到換版換成 `to` 那份。
+fn print_history(history: &[HistoryRow], current: Option<&Table>, tables: &Switched, now: Millis) {
     if history.is_empty() {
         say("歷史：還沒有");
         return;
     }
+    let labels = tables
+        .iter()
+        .map(|(fp, (_, label))| (fp.clone(), label.clone()))
+        .collect();
+    let first = history.iter().find_map(|h| match &h.note {
+        Note::TableSwitched { from, .. } => Some(tables.get(from).and_then(|(t, _)| t.as_ref())),
+        _ => None,
+    });
+    let mut steps = Steps::with_labels(first.unwrap_or(current), labels);
     say("歷史（誰按的：指令／網頁／程式）：");
     for h in history {
+        if let Note::TableSwitched { to, .. } = &h.note {
+            steps.switch_to(tables.get(to).and_then(|(t, _)| t.as_ref()));
+        }
         say(&format!(
             "{:>4}  {}  {}  {}",
             h.seq,
             text::ago(now, h.at),
             text::actor(&h.actor),
-            text::note(&h.note, steps)
+            text::note(&h.note, &steps)
         ));
     }
 }

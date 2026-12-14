@@ -2,6 +2,8 @@
 //! `foreman job retry <編號> --seen <版本號>`：停在不過或沒做完時再試。
 //! `foreman job give <編號> --seen <版本號> 名字=值`：停在缺資料時補上那一筆。
 //! `foreman job drop <編號> --seen <版本號> --reason <原因>`：放棄一件工作。
+//! `foreman job switch <編號> --seen <版本號> --to <版號> [--back-to <格子名>] --why <原因>`：換到步驟表另一版；
+//! `foreman job switch-back <編號> --seen <版本號> --why <原因>`：把最後那次換版原樣換回（規則在資料檔那層）。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 人下的指令一定帶他看到的版本號（`--seen`，`job show` 印的「第幾版」）。送出用的版本號只來自
@@ -25,7 +27,8 @@ use super::{Ctx, new, no_db, open_reader, report, show};
 use crate::cmd_table::say;
 use crate::inbox::door::Door;
 use crate::store::{
-    Act, Actor, Applied, JobId, JobRow, Move, MoveAct, Read, Readable, Shelf, StoreError, Words,
+    Act, Actor, Applied, By, JobId, JobRow, Move, MoveAct, Read, Readable, Shelf, StoreError,
+    SwitchAct, SwitchBack, SwitchHow, Words,
 };
 use foreman_core::decide::{Event, Refusal, Status, Why};
 use foreman_core::place::{self, Place};
@@ -434,4 +437,106 @@ pub fn drop(ctx: &Ctx, job: JobId, seen: i64, reason: &str) -> u8 {
         }
         Err(e) => report(ctx, &e),
     }
+}
+
+/// 換到同一張表的第 `to` 版。不先讀：修改次數由資料檔那層比，換法做不做得到也只由它判斷。
+pub fn switch(
+    ctx: &Ctx,
+    job: JobId,
+    seen: i64,
+    to: i64,
+    back_to: Option<String>,
+    why: Words,
+) -> u8 {
+    let how = match back_to {
+        Some(to) => SwitchHow::MoveBack { to },
+        None => SwitchHow::MoveOn,
+    };
+    let door = match Door::open(&ctx.db, super::clock()) {
+        Ok(d) => d,
+        Err(e) => return report(ctx, &e),
+    };
+    let act = SwitchAct {
+        job,
+        to,
+        how: how.clone(),
+        why,
+        seen,
+        by: By::Cli,
+    };
+    match door.switch_table(act) {
+        Ok(applied) => {
+            let how = match how {
+                SwitchHow::MoveOn => "照新版接著走".to_string(),
+                SwitchHow::MoveBack { to } => format!("退回 {to} 重做"),
+            };
+            switched(
+                ctx,
+                job,
+                &applied,
+                &format!("換好了：工作 {job} 換到"),
+                &how,
+            );
+            let back = ctx.cmd(&format!(
+                "switch-back {job} --seen {} --why <原因>",
+                applied.version
+            ));
+            say(&format!("換錯了要換回：{back}"));
+            0
+        }
+        Err(e) => report(ctx, &e),
+    }
+}
+
+/// 換回最後那次換版。
+pub fn switch_back(ctx: &Ctx, job: JobId, seen: i64, why: Words) -> u8 {
+    let door = match Door::open(&ctx.db, super::clock()) {
+        Ok(d) => d,
+        Err(e) => return report(ctx, &e),
+    };
+    match door.switch_back(SwitchBack {
+        job,
+        why,
+        seen,
+        by: By::Cli,
+    }) {
+        Ok(applied) => {
+            switched(
+                ctx,
+                job,
+                &applied,
+                &format!("換回去了：工作 {job} 回到"),
+                "",
+            );
+            0
+        }
+        Err(e) => report(ctx, &e),
+    }
+}
+
+/// 換好之後印一行：「<head> demo-gates 表第 2 版，<how>，<現在的狀態>（第 N 版）」。表名與版號寫完後讀一次（只讀）。
+fn switched(ctx: &Ctx, job: JobId, applied: &Applied, head: &str, how: &str) {
+    let read = open_reader(&ctx.db).ok().flatten();
+    let found = read.as_ref().and_then(|r| match r.job(job) {
+        Ok(Some(Read::Ok(x))) => Some(*x),
+        _ => None,
+    });
+    let label = found
+        .as_ref()
+        .and_then(|x| {
+            let (name, v) = read.as_ref()?.version_of(&x.row.fingerprint).ok()??;
+            Some(format!("{name} 表第 {v} 版"))
+        })
+        .unwrap_or_else(|| "另一版".to_string());
+    let steps = Steps::new(found.as_ref().and_then(|x| x.table.as_ref()));
+    let how = if how.is_empty() {
+        String::new()
+    } else {
+        format!("，{how}")
+    };
+    say(&format!(
+        "{head} {label}{how}，{}（第 {} 版）",
+        text::status(&applied.job.status, &steps),
+        applied.version
+    ));
 }

@@ -266,6 +266,41 @@ pub enum TableRefusal {
 /// 資料檔 010 的 CHECK 收同一組字（`tests/store_open.rs` 從升級後的資料檔讀出來逐字比）。
 pub const PUBLISH_ROLES: [&str; 3] = ["current", "trial", "drop_trial"];
 
+/// 舊工作換到步驟表另一版的換法（規則在 `foreman_core::switch`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum SwitchHow {
+    /// 照新版、從同名的格子接著走。
+    MoveOn,
+    /// 換到新版、退回 `to` 那格重做。
+    MoveBack { to: String },
+}
+
+/// 一次「把這件工作換到同一張表的第 `to` 版」。`seen` 是判斷時看到的修改次數，程式送的也帶：
+/// 判斷時看到的跟換的那一刻不同就不收，免得照過期的判斷換。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwitchAct {
+    pub job: JobId,
+    pub to: i64,
+    pub how: SwitchHow,
+    pub why: Words,
+    pub seen: i64,
+    pub by: By,
+}
+
+/// 一次「把最後那次換版原樣換回」。只在換過去之後還沒動過時收。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwitchBack {
+    pub job: JobId,
+    pub why: Words,
+    pub seen: i64,
+    pub by: By,
+}
+
+/// `job_switches.how` 的三種寫法：照新版接著走、退回重做、換回。資料檔 011 的 CHECK 收同一組字
+/// （`tests/store_open.rs` 從升級後的資料檔讀出來逐字比）。
+pub const SWITCH_HOWS: [&str; 3] = ["move_on", "move_back", "undo"];
+
 /// 一個發布過的表名現在的樣子，給 `foreman table list`。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableRow {
@@ -622,6 +657,26 @@ pub enum StoreError {
         name: String,
         why: TableRefusal,
     },
+    /// 換版：這張表沒有登記第 `version` 版。
+    NoSuchVersion {
+        name: String,
+        version: i64,
+    },
+    /// 換版：這個換法做不到（每條一句，`foreman_core::switch::SwitchProblem` 印出來的）。這次確定沒寫。
+    SwitchRefused {
+        job: JobId,
+        problems: Vec<String>,
+    },
+    /// 換回：換過去之後已經動過（修改次數變了，或開始做過格子），不能原樣換回；`old` 是換之前那份的版號
+    /// （沒登記的版本是 `None`）。
+    SwitchMoved {
+        job: JobId,
+        old: Option<i64>,
+    },
+    /// 換回：這件工作最後一次的換版已經換回了，或從來沒換過。
+    NoSwitch {
+        job: JobId,
+    },
 }
 
 impl fmt::Display for StoreError {
@@ -693,6 +748,32 @@ impl fmt::Display for StoreError {
                 }
                 TableRefusal::NoTrial => write!(f, "{name} 沒有試用版"),
             },
+            StoreError::NoSuchVersion { name, version } => {
+                write!(f, "{name} 表沒有登記第 {version} 版")
+            }
+            StoreError::SwitchRefused { job, problems } => {
+                write!(
+                    f,
+                    "工作 {job} 換不了：{}；資料檔沒有改",
+                    problems.join("；")
+                )
+            }
+            StoreError::SwitchMoved { job, old } => {
+                write!(f, "工作 {job} 換過去之後已經動過，不能原樣換回")?;
+                match old {
+                    Some(v) => write!(
+                        f,
+                        "；要回舊版改用 job switch {job} --to {v}（照舊版接著走）"
+                    ),
+                    None => write!(f, "；換之前那份沒登記版號，回不去了"),
+                }
+            }
+            StoreError::NoSwitch { job } => {
+                write!(
+                    f,
+                    "工作 {job} 沒有可以換回的換版（最後一次已經換回，或沒換過）"
+                )
+            }
         }
     }
 }

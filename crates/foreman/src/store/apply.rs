@@ -35,6 +35,9 @@
 //!   收尾舊的那一列（`closing`）。凡是呼叫 `decide` 而且舊狀態可能是在跑、等子工作的地方都要算收尾：
 //!   現在是 `walk` 與 `plan_move` 移出本週那處；連走的 `walk_on` 只從該走下一格走，不會收尾。
 //!   收尾改到 0 列不算錯：升級補列之前就結束的舊工作、有人手改過資料檔都會這樣。
+//! - 換版（`switch_table`、`switch_back`）也走同一個 `write`：多改凍結內容的指紋，「從何時開始等你」照原樣留
+//!   （換回時寫回換之前的）。換法要過 `foreman_core::switch::plan` 才寫，檢查與寫入同一個函式同一筆交易，
+//!   拿掉檢查 `tests/job_switch.rs` 的「不收時資料檔不變」會紅。
 //! - 等子工作：`walk` 裡三個擋，跟寫入同一筆交易。(1) 這一批還有沒結束的子工作，不收「子工作都結束了」；
 //!   (2) 這一批已經開出子工作，不收「沒做完」（按再試會照同一份清單再開一批，跟還在跑的舊批同時跑）；
 //!   (3) 不能往下走（不在本週或沒按過開始）時不收「子工作都結束了」。所以不會兩批同時在跑。
@@ -42,14 +45,16 @@
 
 use super::{
     Act, Actor, Applied, BLANK, By, Edit, EditAct, EffectId, JobId, Millis, Move, MoveAct,
-    StoreError,
+    SWITCH_HOWS, StoreError, SwitchAct, SwitchBack, SwitchHow,
 };
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
 use foreman_core::place::{self, Place};
-use foreman_core::snapshot;
+use foreman_core::snapshot::{self, Frozen};
 use foreman_core::start::{self, Gate};
+use foreman_core::switch::{self, How};
 use foreman_core::table::Table;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use std::collections::BTreeMap;
 
 /// 從資料檔讀出來、還沒照表算的一件工作。
 struct Loaded {
@@ -62,6 +67,7 @@ struct Loaded {
     started: bool,
     title: String,
     stream: Option<String>,
+    waiting_since: Option<Millis>,
 }
 
 /// 這次要寫進工作那一列的東西。`state` 是 `None` 表示狀態沒變（只改去處、只記按過開始），
@@ -80,6 +86,10 @@ struct Change {
     effects: Vec<Effect>,
     /// 這次要收尾的那一次執行；沒有就是 `None`。
     close: Option<Close>,
+    /// 換版時改成的凍結內容指紋；`None` 不改。
+    fingerprint: Option<String>,
+    /// 換版時「從何時開始等你」照給的寫；`None` 照狀態算（停下等你寫現在，其他清掉）。
+    waiting_since: Option<Option<Millis>>,
 }
 
 /// 收尾一次執行要寫的東西。
@@ -148,6 +158,8 @@ fn change_of(row: &Loaded, (d, close): (Decision, Option<Close>)) -> Change {
         notes: d.notes,
         effects: d.effects,
         close,
+        fingerprint: None,
+        waiting_since: None,
     }
 }
 
@@ -232,6 +244,8 @@ fn plan_edit(row: &Loaded, edit: &Edit) -> Result<Change, StoreError> {
         notes: vec![note],
         effects: Vec::new(),
         close: None,
+        fingerprint: None,
+        waiting_since: None,
     })
 }
 
@@ -276,8 +290,8 @@ fn commit(
 fn load(tx: &Transaction, id: JobId) -> Result<Loaded, StoreError> {
     let row = tx
         .query_row(
-            "SELECT version, fingerprint, state, place, place_since, started, title, stream \
-             FROM jobs WHERE id = ?1",
+            "SELECT version, fingerprint, state, place, place_since, started, title, stream, \
+             waiting_since FROM jobs WHERE id = ?1",
             [id],
             |r| {
                 Ok((
@@ -291,13 +305,20 @@ fn load(tx: &Transaction, id: JobId) -> Result<Loaded, StoreError> {
                         r.get::<_, i64>(4)?,
                         r.get::<_, i64>(5)?,
                     ),
-                    (r.get::<_, String>(6)?, r.get::<_, Option<String>>(7)?),
+                    (
+                        r.get::<_, String>(6)?,
+                        r.get::<_, Option<String>>(7)?,
+                        r.get::<_, Option<Millis>>(8)?,
+                    ),
                 ))
             },
         )
         .optional()?;
-    let ((version, fingerprint, state), (place, place_since, started), (title, stream)) =
-        row.ok_or(StoreError::NoSuchJob(id))?;
+    let (
+        (version, fingerprint, state),
+        (place, place_since, started),
+        (title, stream, waiting_since),
+    ) = row.ok_or(StoreError::NoSuchJob(id))?;
     Ok(Loaded {
         id,
         version,
@@ -308,6 +329,7 @@ fn load(tx: &Transaction, id: JobId) -> Result<Loaded, StoreError> {
         started: started == 1,
         title,
         stream,
+        waiting_since,
     })
 }
 
@@ -325,18 +347,20 @@ fn parse_state(row: &Loaded) -> Result<Job, StoreError> {
 
 /// 讀回凍結的表與存的狀態。只讀。
 fn thaw(tx: &Transaction, row: &Loaded) -> Result<(Table, Job), StoreError> {
+    Ok((frozen(tx, &row.fingerprint)?.table, parse_state(row)?))
+}
+
+/// 讀回一份凍結內容。只讀。
+fn frozen(tx: &Transaction, fingerprint: &str) -> Result<Frozen, StoreError> {
     let body: Option<Vec<u8>> = tx
         .query_row(
             "SELECT body FROM snapshots WHERE fingerprint = ?1",
-            [&row.fingerprint],
+            [fingerprint],
             |r| r.get(0),
         )
         .optional()?;
-    let body = body.ok_or_else(|| StoreError::NoSuchSnapshot(row.fingerprint.clone()))?;
-    let table = snapshot::thaw(&row.fingerprint, &body)
-        .map_err(StoreError::BadSnapshot)?
-        .table;
-    Ok((table, parse_state(row)?))
+    let body = body.ok_or_else(|| StoreError::NoSuchSnapshot(fingerprint.to_string()))?;
+    snapshot::thaw(fingerprint, &body).map_err(StoreError::BadSnapshot)
 }
 
 /// 讀回凍結的表、照表算；能往下走就連走到要等外面。回算好的結果與要收尾的執行。只讀。
@@ -499,6 +523,8 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<C
                 notes: Vec::new(),
                 effects: Vec::new(),
                 close: None,
+                fingerprint: None,
+                waiting_since: None,
             };
             // 移出本週等於停下：在跑的 AI 叫停，狀態記成被停掉，那一次執行收尾成被移出本週。
             if row.place == Place::ThisWeek && matches!(job.status, Status::Running { .. }) {
@@ -529,6 +555,8 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<C
                 effects: Vec::new(),
                 // 開始只從等開始、被停掉、該走下一格走，都沒有還沒結束的執行。
                 close: None,
+                fingerprint: None,
+                waiting_since: None,
             };
             // 〔開始〕按在各種狀態上做什麼（web/format/README.md「〔開始〕（B33）按了各狀態會怎樣」）。
             let d = match job.status {
@@ -596,6 +624,8 @@ fn drop_change(
         notes,
         effects: d.effects,
         close,
+        fingerprint: None,
+        waiting_since: None,
     })
 }
 
@@ -650,17 +680,28 @@ fn write(
     // 狀態沒變（只改去處、只記按過開始）就不碰 state 與 waiting_since。
     // 原因、被併進哪件、標題、主線跟狀態同一句寫進去；沒給的原樣留著。
     // 主線可以改成沒有，所以不用 coalesce，另帶一個「要不要改」（bool 綁成 0／1）。
-    let waiting_since = c
-        .state
-        .as_ref()
-        .and_then(|j| matches!(j.status, Status::WaitingYou { .. }).then_some(now));
-    let changed = tx.execute(
-        "UPDATE jobs SET state = coalesce(?1, state), \
+    let waiting_since = c.waiting_since.unwrap_or_else(|| {
+        c.state
+            .as_ref()
+            .and_then(|j| matches!(j.status, Status::WaitingYou { .. }).then_some(now))
+    });
+    // 指紋只在換版時放進 SET：欄位一出現在 SET，SQLite 就查外鍵，凍結內容不見的工作會放不掉。
+    // 不換版時 ?14 是空的，放在條件裡只為了參數個數對得上。
+    let (set_fp, no_fp) = if c.fingerprint.is_some() {
+        ("fingerprint = ?14, ", "")
+    } else {
+        ("", " AND ?14 IS NULL")
+    };
+    let sql = format!(
+        "UPDATE jobs SET state = coalesce(?1, state), {set_fp}\
          waiting_since = CASE WHEN ?1 IS NULL THEN waiting_since ELSE ?2 END, \
          place = ?3, place_since = ?4, started = ?5, version = version + 1, updated_at = ?6, \
          dropped_reason = coalesce(?9, dropped_reason), merged_into = coalesce(?10, merged_into), \
          title = coalesce(?11, title), stream = CASE WHEN ?12 THEN ?13 ELSE stream END \
-         WHERE id = ?7 AND version = ?8",
+         WHERE id = ?7 AND version = ?8{no_fp}"
+    );
+    let changed = tx.execute(
+        &sql,
         params![
             state,
             waiting_since,
@@ -674,7 +715,8 @@ fn write(
             c.merged_into,
             c.title,
             c.stream.is_some(),
-            c.stream.flatten()
+            c.stream.flatten(),
+            c.fingerprint
         ],
     )?;
     if changed != 1 {
@@ -768,4 +810,382 @@ pub(super) fn mark_done(conn: &Connection, now: Millis, id: EffectId) -> Result<
 /// 轉 JSON 失敗只會是程式自己的型別寫錯，當資料檔的錯回出去。
 pub(super) fn json_error(e: serde_json::Error) -> StoreError {
     StoreError::Db(e.to_string())
+}
+
+/// 換版的一列 `job_switches` 要寫的東西（換過去與換回共用）。
+struct SwitchRow<'a> {
+    job: JobId,
+    to_fp: &'a str,
+    seen_after: i64,
+    rows: &'a str,
+    how: &'static str,
+    back_to: Option<&'a str>,
+    why: &'a str,
+    by: By,
+}
+
+/// 記一筆換版紀錄，回它的編號。`from_*`、`seen_before` 取換之前那一列。
+fn record_switch(
+    tx: &Transaction,
+    now: Millis,
+    row: &Loaded,
+    w: &SwitchRow,
+) -> Result<i64, StoreError> {
+    tx.execute(
+        "INSERT INTO job_switches (job_id, from_fp, to_fp, seen_before, seen_after, from_state, \
+         from_waiting_since, rows, how, back_to, why, actor, at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        params![
+            w.job,
+            row.fingerprint,
+            w.to_fp,
+            row.version,
+            w.seen_after,
+            row.state,
+            row.waiting_since,
+            w.rows,
+            w.how,
+            w.back_to,
+            w.why,
+            w.by.as_str(),
+            now
+        ],
+    )?;
+    Ok(tx.last_insert_rowid())
+}
+
+/// 寫入只看 `by`；人按的版本號已經在換版那一層比過。
+fn actor_of(by: By, seen: i64) -> Actor {
+    match by {
+        By::Web => Actor::Web { seen },
+        By::Cli => Actor::Cli { seen },
+        By::Program => Actor::Program,
+    }
+}
+
+/// 換到同一張表的另一版。照順序：讀出 → 比修改次數（程式送的也比）→ 讀兩份表 → 巡查還沒開完的子工作不收
+/// → `switch::plan`（做不到就不收，什麼都不寫）→ 退回的連走 → 改每次執行與子工作的格子序號 → 寫 → 記紀錄。
+pub(super) fn switch_table(
+    conn: &mut Connection,
+    now: Millis,
+    act: &SwitchAct,
+) -> Result<Applied, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let row = load(&tx, act.job)?;
+    let stale = StoreError::Stale {
+        job: act.job,
+        current: row.version,
+        seen: act.seen,
+    };
+    if act.seen != row.version {
+        return Err(stale);
+    }
+    let old = frozen(&tx, &row.fingerprint)?;
+    let job = parse_state(&row)?;
+    let name = old.table.name.clone();
+    let to_fp: Option<String> = tx
+        .query_row(
+            "SELECT fingerprint FROM table_versions WHERE name = ?1 AND version = ?2",
+            params![name, act.to],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let to_fp = to_fp.ok_or(StoreError::NoSuchVersion {
+        name,
+        version: act.to,
+    })?;
+    let new = frozen(&tx, &to_fp)?;
+    let refuse = |problems: Vec<String>| StoreError::SwitchRefused {
+        job: act.job,
+        problems,
+    };
+    // 巡查還沒開完的這一批子工作：那筆要做的事帶的是舊序號，換了就對不上、再也開不出來。
+    if let Status::WaitingChildren { run, .. } = job.status
+        && pending_children(&tx, act.job, run)?
+    {
+        return Err(refuse(vec![
+            "巡查還沒開完這一批子工作，等它開好再換".to_string(),
+        ]));
+    }
+    let (how, how_name, back_to) = match &act.how {
+        SwitchHow::MoveOn => (How::MoveOn, SWITCH_HOWS[0], None),
+        SwitchHow::MoveBack { to } => (
+            How::MoveBack {
+                to: to.clone(),
+                why: act.why.as_str().to_string(),
+            },
+            SWITCH_HOWS[1],
+            Some(to.as_str()),
+        ),
+    };
+    // 「換法要能執行才寫」靠這一段，跟寫入同一個函式、同一筆交易。
+    let plan = switch::plan(&job, &old, &new, &how)
+        .map_err(|p| refuse(p.iter().map(ToString::to_string).collect()))?;
+    let step = back_to.and_then(|t| new.table.steps.iter().position(|s| s.id == t));
+    let mut d = Decision {
+        job: plan.job,
+        notes: vec![Note::TableSwitched {
+            from: row.fingerprint.clone(),
+            to: to_fp.clone(),
+            how: how_name.to_string(),
+            step,
+            why: act.why.as_str().to_string(),
+        }],
+        effects: Vec::new(),
+    };
+    // 退回的跟關卡退回一樣，能往下走就連走（退回關卡停在那關，退回 AI 格開始跑）；照新版接著走狀態不動。
+    let keep_waiting = match act.how {
+        SwitchHow::MoveOn => Some(row.waiting_since),
+        SwitchHow::MoveBack { .. } => {
+            d = walk_on(&new.table, d, place::may_go(row.place, row.started))?;
+            None
+        }
+    };
+    let rows = renumber(&tx, now, act.job, &plan.steps)?;
+    let change = Change {
+        state: Some(d.job.clone()),
+        place: row.place,
+        place_since: row.place_since,
+        started: row.started,
+        dropped_reason: None,
+        merged_into: None,
+        title: None,
+        stream: None,
+        notes: d.notes,
+        effects: d.effects,
+        close: None,
+        fingerprint: Some(to_fp.clone()),
+        waiting_since: keep_waiting,
+    };
+    let actor = actor_of(act.by, act.seen);
+    let (version, place, started) =
+        write(&tx, now, act.job, row.version, actor, change)?.ok_or(stale)?;
+    let w = SwitchRow {
+        job: act.job,
+        to_fp: &to_fp,
+        seen_after: version,
+        rows: &rows,
+        how: how_name,
+        back_to,
+        why: act.why.as_str(),
+        by: act.by,
+    };
+    record_switch(&tx, now, &row, &w)?;
+    tx.commit()?;
+    Ok(Applied {
+        version,
+        job: d.job,
+        place,
+        started,
+    })
+}
+
+/// 這一次執行的「開子工作」那筆要做的事還沒做完。
+fn pending_children(tx: &Transaction, job: JobId, run: u64) -> Result<bool, StoreError> {
+    let mut stmt =
+        tx.prepare("SELECT effect FROM effects WHERE job_id = ?1 AND done_at IS NULL")?;
+    let open = stmt
+        .query_map([job], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(open.iter().any(
+        |e| matches!(serde_json::from_str(e), Ok(Effect::OpenChildren { run: r, .. }) if r == run),
+    ))
+}
+
+/// 照「舊序號→新序號」改這件的每次執行與它開過的子工作；新版沒有的格子不改。回改了哪些（`rows` 那一欄）。
+/// 子工作那一列改了就要加修改次數（資料檔擋）。
+fn renumber(
+    tx: &Transaction,
+    now: Millis,
+    job: JobId,
+    map: &BTreeMap<usize, usize>,
+) -> Result<String, StoreError> {
+    let moved = |step: i64| {
+        let old = usize::try_from(step).ok()?;
+        let new = *map.get(&old)?;
+        (new != old).then_some(sql_int(new)).transpose().ok()?
+    };
+    let mut runs = Vec::new();
+    let mut stmt = tx.prepare("SELECT run, step FROM runs WHERE job_id = ?1")?;
+    let all = stmt
+        .query_map([job], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (run, step) in all {
+        if let Some(new) = moved(step) {
+            tx.execute(
+                "UPDATE runs SET step = ?1 WHERE job_id = ?2 AND run = ?3",
+                params![new, job, run],
+            )?;
+            runs.push([run, step, new]);
+        }
+    }
+    let mut children = Vec::new();
+    let mut stmt = tx.prepare(
+        "SELECT id, parent_step FROM jobs WHERE parent_job = ?1 AND parent_step IS NOT NULL",
+    )?;
+    let all = stmt
+        .query_map([job], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (child, step) in all {
+        if let Some(new) = moved(step) {
+            set_parent_step(tx, now, child, new)?;
+            children.push([child, step, new]);
+        }
+    }
+    Ok(serde_json::json!({ "runs": runs, "children": children }).to_string())
+}
+
+fn set_parent_step(
+    tx: &Transaction,
+    now: Millis,
+    child: JobId,
+    step: i64,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE jobs SET parent_step = ?1, version = version + 1, updated_at = ?2 WHERE id = ?3",
+        params![step, now, child],
+    )?;
+    Ok(())
+}
+
+/// 換回最後那次換版。照順序：讀出 → 比修改次數 → 找最後一筆換版紀錄（已經換回、或它本身就是換回的不收）
+/// → 換過去之後沒動過（修改次數等於那筆的 `seen_after`，而且沒有編號比換之前大的執行與子工作）
+/// → 每次執行與子工作的格子序號改回 → 寫回換之前的指紋、狀態、從何時開始等你 → 記一筆換回並標原紀錄。
+pub(super) fn switch_back(
+    conn: &mut Connection,
+    now: Millis,
+    act: &SwitchBack,
+) -> Result<Applied, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let row = load(&tx, act.job)?;
+    let stale = StoreError::Stale {
+        job: act.job,
+        current: row.version,
+        seen: act.seen,
+    };
+    if act.seen != row.version {
+        return Err(stale);
+    }
+    type Last = (
+        i64,
+        String,
+        i64,
+        String,
+        Option<Millis>,
+        String,
+        String,
+        Option<i64>,
+    );
+    let last: Option<Last> = tx
+        .query_row(
+            "SELECT id, from_fp, seen_after, from_state, from_waiting_since, rows, how, undone_by \
+             FROM job_switches WHERE job_id = ?1 ORDER BY id DESC LIMIT 1",
+            [act.job],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                ))
+            },
+        )
+        .optional()?;
+    let no = StoreError::NoSwitch { job: act.job };
+    let (id, from_fp, seen_after, from_state, from_waiting, rows, how, undone) =
+        last.ok_or(no.clone())?;
+    if how == SWITCH_HOWS[2] || undone.is_some() {
+        return Err(no);
+    }
+    let bad = |detail: String| StoreError::BadState {
+        job: act.job,
+        detail,
+    };
+    let before: Job = serde_json::from_str(&from_state).map_err(|e| bad(e.to_string()))?;
+    // 換過去之後開始做過任何一格（叫 AI、跑程式、開子工作都會開一列執行）就不收：在新版做過的事抹不乾淨。
+    let last_run = sql_int(before.last_run)?;
+    let since: i64 = tx.query_row(
+        "SELECT (SELECT count(*) FROM runs WHERE job_id = ?1 AND run > ?2) + \
+         (SELECT count(*) FROM jobs WHERE parent_job = ?1 AND parent_run > ?2)",
+        params![act.job, last_run],
+        |r| r.get(0),
+    )?;
+    if row.version != seen_after || since > 0 {
+        let old: Option<i64> = tx
+            .query_row(
+                "SELECT version FROM table_versions WHERE fingerprint = ?1 LIMIT 1",
+                [&from_fp],
+                |r| r.get(0),
+            )
+            .optional()?;
+        return Err(StoreError::SwitchMoved { job: act.job, old });
+    }
+    let parsed: serde_json::Value = serde_json::from_str(&rows).map_err(|e| bad(e.to_string()))?;
+    let triples = |key: &str| -> Vec<(i64, i64, i64)> {
+        parsed[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| Some((t[0].as_i64()?, t[1].as_i64()?, t[2].as_i64()?)))
+            .collect()
+    };
+    for (run, old, new) in triples("runs") {
+        tx.execute(
+            "UPDATE runs SET step = ?1 WHERE job_id = ?2 AND run = ?3 AND step = ?4",
+            params![old, act.job, run, new],
+        )?;
+    }
+    for (child, old, _) in triples("children") {
+        set_parent_step(&tx, now, child, old)?;
+    }
+    let change = Change {
+        state: Some(before.clone()),
+        place: row.place,
+        place_since: row.place_since,
+        started: row.started,
+        dropped_reason: None,
+        merged_into: None,
+        title: None,
+        stream: None,
+        notes: vec![Note::TableSwitched {
+            from: row.fingerprint.clone(),
+            to: from_fp.clone(),
+            how: SWITCH_HOWS[2].to_string(),
+            step: None,
+            why: act.why.as_str().to_string(),
+        }],
+        effects: Vec::new(),
+        close: None,
+        fingerprint: Some(from_fp.clone()),
+        waiting_since: Some(from_waiting),
+    };
+    let actor = actor_of(act.by, act.seen);
+    let (version, place, started) =
+        write(&tx, now, act.job, row.version, actor, change)?.ok_or(stale)?;
+    let w = SwitchRow {
+        job: act.job,
+        to_fp: &from_fp,
+        seen_after: version,
+        rows: &rows,
+        how: SWITCH_HOWS[2],
+        back_to: None,
+        why: act.why.as_str(),
+        by: act.by,
+    };
+    let undo = record_switch(&tx, now, &row, &w)?;
+    tx.execute(
+        "UPDATE job_switches SET undone_by = ?1 WHERE id = ?2",
+        params![undo, id],
+    )?;
+    tx.commit()?;
+    Ok(Applied {
+        version,
+        job: before,
+        place,
+        started,
+    })
 }

@@ -49,6 +49,7 @@ fn note_kind(n: &Note) -> &'static str {
         Note::Dropped { .. } => "dropped",
         Note::Retitled { .. } => "retitled",
         Note::StreamChanged { .. } => "stream_changed",
+        Note::TableSwitched { .. } => "table_switched",
     }
 }
 
@@ -202,8 +203,18 @@ fn every_history_note_reads_as_a_chinese_line() {
             },
             "設了主線「找書」",
         ),
+        (
+            Note::TableSwitched {
+                from: "aa".into(),
+                to: "bb".into(),
+                how: "move_back".into(),
+                step: Some(0),
+                why: "補看".into(),
+            },
+            "換到 另一版（原本 另一版），退回第 1 格 look 重做：補看",
+        ),
     ];
-    covers(&samples, note_kind, 20);
+    covers(&samples, note_kind, 21);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(
