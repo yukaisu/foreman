@@ -15,7 +15,7 @@
 //!
 //! 保護不到：換法規則本身逐條（`foreman-core/tests/switch_rules.rs`）；控制程式開著時走通道
 //! （`cli_job_inbox.rs` 的「switch_commands」那支）；被停掉的 AI 格換版後再開始，派工單照樣說上次被中斷
-//! （`watch_tick.rs` 第 50 列）；40 件一起換的情境（`switch_forty.rs`）。
+//! （`watch_tick.rs` 第 51 列）；40 件一起換的情境（`switch_forty.rs`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod engine_common;

@@ -571,6 +571,114 @@ fn table_commands_go_through_the_inbox_and_print_the_same() {
     );
 }
 
+/// 控制程式開著時，`job switch`、`job switch-back` 從通道交給它寫，印的跟自己寫時一樣；不收的換法也一樣說原因。
+#[test]
+fn switch_commands_go_through_the_inbox_and_print_the_same() {
+    let plain = site("sw-a");
+    let inbox = site("sw-b");
+    let mut printed = Vec::new();
+    for s in [&plain, &inbox] {
+        // 下一版：look 後面插一關 mockup。
+        let next = s.dir.join("t/next/gates.toml");
+        std::fs::create_dir_all(next.parent().unwrap()).unwrap();
+        let v2 = GATES.replace(
+            "[[step]]\nid = \"extra-check\"",
+            "[[step]]\nid = \"mockup\"\nkind = \"gate\"\ntitle = \"看示意圖\"\n\n[[step]]\nid = \"extra-check\"",
+        );
+        assert_ne!(v2, GATES);
+        std::fs::write(&next, v2).unwrap();
+        let (gates, next) = (s.table("gates"), next.to_str().unwrap().to_string());
+        let mut outs = vec![s.run_plain(&["table", "publish", &gates, "--why", "第一版"])];
+        let daemon = std::ptr::eq(s, &inbox).then(|| s.daemon());
+        let steps: [&[&str]; 6] = [
+            &[
+                "job",
+                "new",
+                "gates",
+                "--project",
+                "p",
+                "--title",
+                "名",
+                "--given",
+                "extra=true",
+                "--now",
+            ],
+            &["table", "publish", &next, "--why", "加一關"],
+            &[
+                "job",
+                "switch",
+                "1",
+                "--seen",
+                "1",
+                "--to",
+                "2",
+                "--why",
+                "照新版",
+            ],
+            &["job", "switch-back", "1", "--seen", "2", "--why", "換錯了"],
+            // 退到後面：不收。
+            &[
+                "job",
+                "switch",
+                "1",
+                "--seen",
+                "3",
+                "--to",
+                "2",
+                "--back-to",
+                "mockup",
+                "--why",
+                "往後",
+            ],
+            &["job", "show", "1"],
+        ];
+        for step in steps {
+            outs.push(s.run_plain(step));
+        }
+        if let Some(d) = daemon {
+            // 開工作、發布、換版、換回、不收的換版五個要求都經過通道；show 只讀。
+            wait_until(
+                Duration::from_secs(5),
+                "控制程式印完每個要求",
+                || d.said().len() == 5,
+            );
+            let said = d.said();
+            for want in [
+                "指令：換版 工作 1 → 照做了（第 2 版）",
+                "指令：換回 工作 1 → 照做了（第 3 版）",
+                "指令：換版 工作 1 → 沒照做：工作 1 換不了：mockup 在它停的位置（新版的 look）後面，退回只能往前；資料檔沒有改",
+            ] {
+                assert!(said.iter().any(|l| l == want), "少了「{want}」：{said:#?}");
+            }
+            assert_eq!(d.stop(), Some(0));
+        }
+        printed.push(outs);
+    }
+    assert_eq!(printed[0], printed[1]);
+    let codes: Vec<Option<i32>> = printed[1].iter().map(|o| o.code).collect();
+    assert_eq!(codes, [0, 0, 0, 0, 0, 1, 0].map(Some), "{:#?}", printed[1]);
+    assert!(
+        printed[1][3]
+            .out
+            .starts_with("換好了：工作 1 換到 gates 表第 2 版"),
+        "{:#?}",
+        printed[1][3]
+    );
+    assert!(
+        printed[1][4]
+            .out
+            .starts_with("換回去了：工作 1 回到 gates 表第 1 版"),
+        "{:#?}",
+        printed[1][4]
+    );
+    assert!(
+        printed[1][5].out.contains("退回只能往前；資料檔沒有改")
+            || printed[1][5].err.contains("退回只能往前；資料檔沒有改"),
+        "{:#?}",
+        printed[1][5]
+    );
+}
+
 /// 有 AI 在做的工作被 `job drop`：工作放棄、那次執行收尾成取消、工人單位被收掉、之後沒有多出新的執行。
 #[test]
 fn dropping_a_job_while_its_ai_runs_stops_the_worker() {
