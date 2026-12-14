@@ -14,8 +14,6 @@ use toml::Value as Raw;
 /// 下一版的欄位這一版看不懂，硬讀只會照錯的意思走。
 /// 舊的號碼不拿掉：已經開工的工作凍結的是當時的格式，拿掉就讀不回來。
 pub const FORMATS: &[u32] = &[1, 2];
-/// 最新的格式號；新寫的表用它。
-pub const LATEST: u32 = 2;
 /// `on_fail.max` 的上限。擋手滑打成 300；真的要超過時改這個數，並在這裡寫為什麼。
 pub const MAX_BACK: i64 = 20;
 
@@ -350,6 +348,7 @@ pub(crate) fn check(
     let raw_facts = root.get("facts").and_then(Raw::as_table);
     let mut c = Checker {
         format,
+        progress: Vec::new(),
         read,
         files: BTreeMap::new(),
         outline: raw_steps.iter().map(Outline::of).collect(),
@@ -387,7 +386,7 @@ pub(crate) fn check(
         .enumerate()
         .map(|(i, v)| c.step(i, v))
         .collect();
-    c.progress_mixed(&steps);
+    c.progress_mixed();
     let steps: Option<Vec<Step>> = steps.into_iter().collect();
     // 讀不出來的欄位一定各記了一筆問題，所以沒有問題時這四樣都在。
     if let (true, Some(name), Some(title), Some(steps)) =
@@ -478,6 +477,8 @@ struct Decl {
 struct Checker<'a> {
     /// 表寫的格式號（已確認在 `FORMATS` 裡）；決定格式 2 的欄位准不准。
     format: u32,
+    /// 每一格讀得出來的進度段（格子 id 原文, 進度段），那一格別處有錯也記：混用要跟其他錯一起報。
+    progress: Vec<(String, String)>,
     read: ReadFile<'a>,
     /// 表裡每個提示詞、腳本的內容，鍵是表裡寫的路徑原文；同一個路徑被兩格用到只讀一次。
     files: BTreeMap<String, String>,
@@ -737,6 +738,14 @@ impl Checker<'_> {
         }
         let when = self.conds(i, t);
         let progress = self.word(t, "progress", &[PROGRESS_WORK, PROGRESS_TOPIC].concat());
+        if let Some(p) = &progress {
+            let label = self
+                .outline
+                .get(i)
+                .map(|o| o.label.clone())
+                .unwrap_or_default();
+            self.progress.push((label, p.clone()));
+        }
         let body = match known.map(|(name, _)| *name) {
             Some("ai") => self.ai(i, t, id.as_deref()),
             Some("program") => self.program(i, t, id.as_deref()),
@@ -769,20 +778,17 @@ impl Checker<'_> {
 
     /// 同一張表的進度段只能全用一般工作那組、或全用討論類那組：進度條只有一條。
     /// 報在表頭，寫出兩邊各舉一格。
-    fn progress_mixed(&mut self, steps: &[Option<Step>]) {
+    fn progress_mixed(&mut self) {
         let first_in = |group: &[&str]| {
-            steps
+            self.progress
                 .iter()
-                .flatten()
-                .find(|s| s.progress.as_deref().is_some_and(|p| group.contains(&p)))
+                .find(|(_, p)| group.contains(&p.as_str()))
+                .cloned()
         };
         if let (Some(work), Some(topic)) = (first_in(PROGRESS_WORK), first_in(PROGRESS_TOPIC)) {
             let detail = format!(
                 "progress 混用兩種：{} 寫 {}（一般工作），{} 寫 {}（討論類）；同一張表只能用一種",
-                work.id,
-                work.progress.as_deref().unwrap_or_default(),
-                topic.id,
-                topic.progress.as_deref().unwrap_or_default(),
+                work.0, work.1, topic.0, topic.1,
             );
             self.at = None;
             self.add(ProblemCode::BadValue, "progress", detail);

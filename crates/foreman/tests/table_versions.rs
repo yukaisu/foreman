@@ -8,7 +8,7 @@
 //! 2. 開工作：表名發布過之後，用的那份要等於現行版或試用版，不然整筆不寫（`NotPublished`）——
 //!    拿掉 `writer.rs` 的 `check_published` 這支紅；從沒發布過的表名照以前，同名不同內容也開得成。
 //! 3. 子工作：表名發布過用現行版（資料夾的檔改過也一樣）、沒發布過照讀資料夾的檔；寫入時剛好有人發布，
-//!    這一輪記一筆錯、下一輪照新的現行版開成。
+//!    這一輪記一筆錯、下一輪照新的現行版開成；現行版的凍結內容讀不回來，大工作停下等你、不一直重試。
 //! 4. 指令：`table publish／drop-trial／list`、`job new <表名> [--trial]` 印的字與結束碼。
 //!
 //! 保護不到：控制程式開著時走通道（`cli_job_inbox.rs` 的「table_commands」那支）；
@@ -479,6 +479,45 @@ fn a_publish_between_reading_and_writing_retries_next_round() {
     assert_eq!(fp, frozen(LEAF2).fingerprint);
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(errors[0].contains("不是現行版也不是試用版"), "{errors:?}");
+}
+
+#[test]
+fn a_published_child_table_that_does_not_read_back_stops_the_parent() {
+    // 登記的現行版凍結內容壞了：重試結果不會變，大工作停下等你、原因寫哪一件哪張表，不一直重試。
+    let db = temp_dir("tv-kid-broken").join("foreman.db");
+    std::fs::create_dir_all(tables_dir(&db)).unwrap();
+    std::fs::write(tables_dir(&db).join("leaf.toml"), LEAF1).unwrap();
+    let writer = Writer::open(&db, ticking_clock()).unwrap();
+    let h = writer.handle();
+    publish(&h, &frozen(LEAF1), false).unwrap();
+    Connection::open(&db)
+        .unwrap()
+        .execute(
+            "UPDATE snapshots SET body = CAST('壞掉了' AS BLOB) WHERE fingerprint = ?1",
+            [frozen(LEAF1).fingerprint],
+        )
+        .unwrap();
+    let job = h.open_job(big_job()).unwrap();
+    let mut engine = Engine::new(
+        h.clone(),
+        Reader::open(&db).unwrap(),
+        NoHand,
+        AppendLog::new(log_path(&db)),
+        tables_dir(&db),
+    );
+    for n in 0..10 {
+        engine.tick(at(n)).unwrap();
+    }
+    match status(&db, job) {
+        Status::WaitingYou {
+            why: foreman_core::decide::Why::Broken { reason },
+            ..
+        } => assert!(
+            reason.contains("第 1 件的表 leaf") && reason.contains("讀不回來"),
+            "{reason}"
+        ),
+        other => panic!("大工作應該停在沒做完，拿到 {other:?}"),
+    }
 }
 
 // ---- 指令 ----

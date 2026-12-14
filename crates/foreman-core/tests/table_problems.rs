@@ -316,6 +316,15 @@ fn a_broken_step_does_not_hide_unrelated_problems() {
             vec![(FactNotYetKnown, Some(1)), (BadName, Some(2))],
         ),
     ];
+    // 進度段混用：別格有錯（第 2 格少 title）也一起報，不用修完才冒出來。
+    let mixed = t2(&format!(
+        "{A}progress = \"plan\"\n[[step]]\nid = \"g\"\nkind = \"gate\"\nprogress = \"conclude\"\n"
+    ));
+    type Case = (String, Vec<(ProblemCode, Option<usize>)>);
+    let cases: Vec<Case> = cases
+        .into_iter()
+        .chain([(mixed, vec![(MissingField, Some(2)), (BadValue, None)])])
+        .collect();
     for (text, expected) in cases {
         let problems = check(&text).expect_err(&text);
         let found: Vec<_> = problems
