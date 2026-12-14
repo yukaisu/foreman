@@ -5,12 +5,24 @@
 // parseMd 是純函式（node 測得起來）；renderMd 用 h() 畫成元素。
 import { h } from './dom.js';
 
-const FENCE = /^\s*```/;
-const HEAD = /^(#{1,6})\s+(.*?)\s*#*\s*$/;
+// 程式碼框：三個以上的 ` 或 ~ 開頭；關的那行要同一種字、至少一樣多個。
+const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+const HEAD = /^(#{1,6})[ \t]/;
 const UL = /^\s*[-*]\s+(.*)$/;
-const OL = /^\s*\d+[.)]\s+(.*)$/;
+const OL = /^\s*(\d{1,9})[.)]\s+(.*)$/;
 const RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 const isRow = (line) => /^\s*\|/.test(line);
+
+// 標題的字：拿掉頭尾空白；行尾一串 #（前面要有空白，例如「## 目的 ##」）才當收尾拿掉，「用 C#」的 # 留著。
+// 用字串處理、不用會回溯的 regex：中間有一長串空白也不會卡住。
+function headText(rest) {
+  const t = rest.trim();
+  let i = t.length;
+  while (i > 0 && t[i - 1] === '#') i--;
+  if (i === t.length) return t;
+  if (i === 0) return '';
+  return t[i - 1] === ' ' || t[i - 1] === '\t' ? t.slice(0, i).trimEnd() : t;
+}
 
 // 表格一行切成格：頭尾的 | 拿掉，照 | 切；反引號裡的 |、前面有反斜線的 \| 不切。
 export function cells(line) {
@@ -37,8 +49,8 @@ export function cells(line) {
   return out;
 }
 
-// 一串區塊：{t:'h', level, text}、{t:'ul'|'ol', items}、{t:'table', head, rows}、{t:'code', text}、{t:'p', text}。
-// 表格每列補到一樣多格（少的補空格，多的表頭補空格），字不丟。沒有關起來的 ``` 從那行到最後都當程式碼。
+// 一串區塊：{t:'h', level, text}、{t:'ul', items}、{t:'ol', items, start}、{t:'table', head, rows}、{t:'code', text}、{t:'p', text}。
+// 表格每列補到一樣多格（少的補空格，多的表頭補空格），字不丟。沒有關起來的程式碼框從那行到最後都當程式碼。
 export function parseMd(text) {
   const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
   const out = [];
@@ -49,10 +61,16 @@ export function parseMd(text) {
   };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (FENCE.test(line)) {
+    const fence = FENCE.exec(line);
+    if (fence) {
       flush();
+      const mark = fence[1];
+      const closes = (l) => {
+        const m = FENCE.exec(l);
+        return !!m && m[1][0] === mark[0] && m[1].length >= mark.length && l.trim() === m[1];
+      };
       const body = [];
-      for (i++; i < lines.length && !FENCE.test(lines[i]); i++) body.push(lines[i]);
+      for (i++; i < lines.length && !closes(lines[i]); i++) body.push(lines[i]);
       out.push({ t: 'code', text: body.join('\n') });
       continue;
     }
@@ -63,7 +81,7 @@ export function parseMd(text) {
     const hd = HEAD.exec(line);
     if (hd) {
       flush();
-      out.push({ t: 'h', level: hd[1].length, text: hd[2] });
+      out.push({ t: 'h', level: hd[1].length, text: headText(line.slice(hd[1].length)) });
       continue;
     }
     if (isRow(line) && i + 1 < lines.length && RULE.test(lines[i + 1])) {
@@ -72,19 +90,35 @@ export function parseMd(text) {
       const rows = [];
       for (i += 2; i < lines.length && isRow(lines[i]); i++) rows.push(cells(lines[i]));
       i--;
-      const n = Math.max(head.length, ...rows.map((r) => r.length));
-      const pad = (r) => [...r, ...Array(n - r.length).fill('')];
+      // 不用 Math.max(...rows)：列很多時展開參數會超過呼叫堆疊。
+      const n = rows.reduce((m, r) => Math.max(m, r.length), head.length);
+      const pad = (r) => (r.length < n ? [...r, ...Array(n - r.length).fill('')] : r);
       out.push({ t: 'table', head: pad(head), rows: rows.map(pad) });
       continue;
     }
-    const list = UL.test(line) ? ['ul', UL] : OL.test(line) ? ['ol', OL] : null;
-    if (list) {
-      const [t, re] = list;
+    const kind = UL.test(line) ? 'ul' : OL.test(line) ? 'ol' : null;
+    if (kind) {
       flush();
+      const re = kind === 'ul' ? UL : OL;
       const items = [];
-      for (; i < lines.length && re.test(lines[i]); i++) items.push(re.exec(lines[i])[1]);
+      const start = kind === 'ol' ? Number(OL.exec(line)[1]) : null;
+      // 同一種條列中間隔了空行照樣算同一串（編號不從 1 重來）；巢狀的子項攤平成同一層。
+      for (; i < lines.length; i++) {
+        if (re.test(lines[i])) {
+          const m = re.exec(lines[i]);
+          items.push(kind === 'ol' ? m[2] : m[1]);
+          continue;
+        }
+        let j = i;
+        while (j < lines.length && !lines[j].trim()) j++;
+        if (j > i && j < lines.length && re.test(lines[j])) {
+          i = j - 1;
+          continue;
+        }
+        break;
+      }
       i--;
-      out.push({ t, items });
+      out.push(kind === 'ol' ? { t: 'ol', items, start } : { t: 'ul', items });
       continue;
     }
     para.push(line);
@@ -105,8 +139,8 @@ export function renderMd(text) {
   return h('div', { class: 'md' }, parseMd(text).map((b) => {
     switch (b.t) {
       case 'h': return h(HEADS[b.level - 1], {}, inline(b.text));
-      case 'ul':
-      case 'ol': return h(b.t, {}, b.items.map((it) => h('li', {}, inline(it))));
+      case 'ul': return h('ul', {}, b.items.map((it) => h('li', {}, inline(it))));
+      case 'ol': return h('ol', { start: b.start !== 1 ? b.start : null }, b.items.map((it) => h('li', {}, inline(it))));
       case 'code': return h('pre', {}, h('code', {}, b.text));
       case 'table': return h('div', { class: 'mdt' }, h('table', {},
         h('thead', {}, h('tr', {}, b.head.map((c) => h('th', {}, inline(c))))),

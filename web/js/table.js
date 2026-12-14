@@ -193,8 +193,8 @@ function draw() {
   if (ui.only && label === null) ui.only = null;
   const classed = () => classify(view.snapshot, { query: ui.query, flat: ui.by === 'stream', only: onlyTest(ui.only) });
   let c = classed();
-  // 只看還沒選去處：選完最後一件自動回到全部。
-  if (ui.only?.kind === 'unpicked' && c.count === 0) {
+  // 只看還沒選去處：選完最後一件自動回到全部。有搜尋字時 0 件是搜不到，不算選完。
+  if (ui.only?.kind === 'unpicked' && c.count === 0 && !searching()) {
     ui.only = null;
     label = null;
     c = classed();
@@ -238,6 +238,8 @@ function applyFlash() {
   }
   el.style.animationDelay = `-${gone}ms`;
   el.classList.add('flash');
+  // 時間到拿掉：減少動畫的設定下亮框不淡出，不拿掉會一直亮著。
+  setTimeout(() => el.classList.remove('flash'), FLASH_MS - gone);
 }
 
 // 摘要行（早會稿、規劃中、回顧中）：內容在 summary.js；早會稿攤開收起、改一句時只重畫這裡與各組。

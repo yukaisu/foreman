@@ -132,3 +132,8 @@ test('goalShorts：取前兩個字；重複的照順序加 1、2；一個字、�
   ]);
   assert.deepEqual([...got], [[1, '找書1'], [2, '找書2'], [3, '工'], [4, 'UI'], [5, '目標'], [6, '🙂表']]);
 });
+
+test('goalShorts：加了號碼還撞到別的短名就往後數；組合起來的表情符號不切壞', () => {
+  assert.deepEqual([...goalShorts([{ id: 1, text: 'A' }, { id: 2, text: 'A' }, { id: 3, text: 'A1' }]).values()], ['A2', 'A3', 'A1']);
+  assert.deepEqual([...goalShorts([{ id: 1, text: '👨‍👩‍👧家庭' }]).values()], ['👨‍👩‍👧家']);
+});

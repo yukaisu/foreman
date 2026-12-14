@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
-import { checkSections, countOf, doneLines, doneWeeks, droppedSay, firstRows, laterNote, listDot, LISTS, stoppedAt, UNDECIDED_WHERE } from '../js/lists.js';
+import { checkSections, countOf, listMatches, doneLines, doneWeeks, droppedSay, firstRows, laterNote, listDot, LISTS, stoppedAt, UNDECIDED_WHERE } from '../js/lists.js';
 import { courseText, dateLabel, quizStateText, reactionText, tryText } from '../js/text.js';
 import { placeCounts } from '../js/board.js';
 import { doneWeekLabel, weekStartOf } from '../js/text.js';
@@ -210,4 +210,11 @@ test('檢討與試行一頁兩段：檢討建議在前、試行在後，不認�
   assert.deepEqual(checkSections(items).map(([label, list]) => [label, list.map((c) => c.id)]), [['檢討建議', [3]], ['新擋下試行', [1, 4]], ['其他（odd）', [2]]]);
   assert.equal(countOf({ checks: items }, 'checks'), 4);
   assert.equal(countOf({ notes: [{ id: 1 }, { id: 2 }] }, 'notes'), 2);
+});
+
+test('清單搜尋：沒指定欄位的清單比那一筆所有的字（記下的事比 text、考題比 question），有指定的只比那幾欄', () => {
+  assert.equal(listMatches({ id: 1, text: '想到一個搜尋的點子' }, undefined, '點子'), true);
+  assert.equal(listMatches({ id: 2, question: '為什麼凌晨刪？' }, undefined, '凌晨'), true);
+  assert.equal(listMatches({ id: 3, title: '甲', dropped_reason: '不做了' }, ['title'], '不做'), false);
+  assert.equal(listMatches({ id: 4, title: '甲' }, ['title'], '  '), true);
 });

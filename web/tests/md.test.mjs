@@ -10,7 +10,7 @@ test('五種區塊各認得一例', () => {
     { t: 'h', level: 1, text: '大標' },
     { t: 'h', level: 3, text: '小標' },
     { t: 'ul', items: ['一', '二'] },
-    { t: 'ol', items: ['甲', '乙'] },
+    { t: 'ol', items: ['甲', '乙'], start: 1 },
     { t: 'table', head: ['a', 'b'], rows: [['1', '2']] },
     { t: 'code', text: 'x = 1' },
     { t: 'p', text: '普通一行\n接著一行' },
@@ -44,4 +44,24 @@ test('#後面沒空白不是標題；空字串、null 回空陣列', () => {
   assert.deepEqual(parseMd('#412 號'), [{ t: 'p', text: '#412 號' }]);
   assert.deepEqual(parseMd(''), []);
   assert.deepEqual(parseMd(null), []);
+});
+
+test('標題行尾的 # 前面有空白才當收尾拿掉：「用 C#」的 # 留著', () => {
+  assert.deepEqual(parseMd('## 用 C#\n## 目的 ##\n# #'), [{ t: 'h', level: 2, text: '用 C#' }, { t: 'h', level: 2, text: '目的' }, { t: 'h', level: 1, text: '' }]);
+});
+
+test('編號清單中間隔空行照樣是同一串，起始號碼照原文', () => {
+  assert.deepEqual(parseMd('1. a\n\n2. b\n\n- c'), [{ t: 'ol', items: ['a', 'b'], start: 1 }, { t: 'ul', items: ['c'] }]);
+  assert.deepEqual(parseMd('3. x\n4. y'), [{ t: 'ol', items: ['x', 'y'], start: 3 }]);
+});
+
+test('程式碼框認 ~~~ 與四個反引號；關的那行要同一種、至少一樣多', () => {
+  assert.deepEqual(parseMd('~~~\na\n~~~\n````\nb\n```\nc\n````'), [{ t: 'code', text: 'a' }, { t: 'code', text: 'b\n```\nc' }]);
+});
+
+test('奇怪的大輸入不卡住、不當掉：標題中間兩萬個空白、十五萬列的表格', () => {
+  const t0 = performance.now();
+  assert.equal(parseMd(`# a${' '.repeat(20000)}x`)[0].text, `a${' '.repeat(20000)}x`);
+  assert.equal(parseMd(`| a |\n|---|\n${'| 1 |\n'.repeat(150000)}`)[0].rows.length, 150000);
+  assert.ok(performance.now() - t0 < 3000, '超過 3 秒');
 });

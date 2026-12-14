@@ -124,9 +124,11 @@ function goalSection(s, inMenu) {
     goals.map((g) => {
       const c = counts.get(g.id);
       const on = only?.kind === 'goal' && only.id === g.id;
+      // 點了整欄重畫：焦點還給新畫的同一格（鍵盤使用者不掉到頁首）；手機選單裡點的，選單已經收起，焦點留給總表。
       const click = () => {
         if (inMenu) closePanel();
         goalFilter.toggle?.(g.id);
+        if (!inMenu) document.querySelector(`#side [data-goal="${g.id}"]`)?.focus();
       };
       return h('button', { class: 'ent goal', type: 'button', title: g.text ?? '', 'data-goal': g.id, 'aria-pressed': String(on), on: { click } },
         icon('goal'),

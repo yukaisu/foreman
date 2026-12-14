@@ -37,17 +37,27 @@ export function goalCounts(snapshot) {
 // 去掉頭尾空白；兩個以上目標取到同樣的字，照 week.goals 的順序在後面加 1、2…。沒寫字的目標寫「目標」。
 export function goalShorts(goals) {
   const list = objects(goals).filter((g) => Number.isFinite(g.id));
-  const base = list.map((g) => [...(typeof g.text === 'string' ? g.text.trim() : '')].slice(0, 2).join('') || '目標');
+  const base = list.map((g) => firstTwo(typeof g.text === 'string' ? g.text.trim() : '') || '目標');
   const total = new Map();
   for (const b of base) total.set(b, (total.get(b) ?? 0) + 1);
-  const seen = new Map();
+  // 加了號碼還撞到別的目標本來的短名（例：A、A、A1）就再往後數，每個目標的短名都不一樣。
+  const used = new Set(base.filter((b) => total.get(b) === 1));
+  const next = new Map();
   return new Map(list.map((g, i) => {
     const b = base[i];
     if (total.get(b) === 1) return [g.id, b];
-    const n = (seen.get(b) ?? 0) + 1;
-    seen.set(b, n);
+    let n = next.get(b) ?? 1;
+    while (used.has(`${b}${n}`)) n++;
+    next.set(b, n + 1);
+    used.add(`${b}${n}`);
     return [g.id, `${b}${n}`];
   }));
+}
+
+// 前兩個字：照使用者看到的一個個字切（表情符號、組合字不切壞），沒有 Intl.Segmenter 時照 Unicode 字元切。
+function firstTwo(text) {
+  if (typeof Intl?.Segmenter === 'function') return [...new Intl.Segmenter('zh-Hant', { granularity: 'grapheme' }).segment(text)].slice(0, 2).map((x) => x.segment).join('');
+  return [...text].slice(0, 2).join('');
 }
 
 // 本週沒掛目標（goal 是 null，或掛到不在 week.goals 的編號）的做完幾件、共幾件：{done, total}。做完組「不掛目標」那段用。
