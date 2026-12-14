@@ -118,17 +118,20 @@ function rootOf(job, board) {
 //   streams  project → 它底下不是 null 的主線（依主線的組名用；照沒有搜尋字的全部算，組名不跟著搜尋變）
 //   leftover 規劃中「上週沒選去處」那組（`week.leftover` 裡、原本落在在做／在等／還沒開始／做完的）；
 //            只在規劃中、依狀態分組而且沒在搜尋時有，其他時候是空陣列、那幾件照留在原本的組
-export function classify(snapshot, { query = '', flat = false } = {}) {
+//   only：只看某幾件（函式，收一件工作回真假；例：只看掛在某個目標底下的）。給了就跟搜尋一樣攤平子工作，
+//         新工作與改版報告不列（它們不掛目標、也沒有去處鈕）；跟搜尋字疊在一起時兩個都要符合。
+export function classify(snapshot, { query = '', flat = false, only = null } = {}) {
   const jobs = Array.isArray(snapshot?.jobs) ? snapshot.jobs.filter((j) => j && Number.isFinite(j.id)) : [];
   const board = new Map(jobs.filter(onBoard).map((j) => [j.id, j]));
   const searching = text(query).trim() !== '';
-  const nest = !flat && !searching;
+  const keep = typeof only === 'function' ? only : null;
+  const nest = !flat && !searching && !keep;
   const leftover = new Set(nest && snapshot?.mode === 'planning' && Array.isArray(snapshot?.week?.leftover) ? snapshot.week.leftover : []);
   const out = {
     waiting: [],
     leftover: [],
     groups: Object.fromEntries(GROUP_ORDER.map((g) => [g, []])),
-    newJobs: jobs.filter((j) => isNewJob(j) && matches(j, query)).sort(byId),
+    newJobs: keep ? [] : jobs.filter((j) => isNewJob(j) && matches(j, query)).sort(byId),
     snoozed: [],
     children: {},
     above: {},
@@ -142,7 +145,7 @@ export function classify(snapshot, { query = '', flat = false } = {}) {
     out.streams.get(j.project).add(j.stream);
   }
   for (const j of board.values()) {
-    if (!matches(j, query)) continue;
+    if (!matches(j, query) || (keep && !keep(j))) continue;
     out.count++;
     const slot = slotOf(j);
     const root = nest ? rootOf(j, board) : null;
@@ -157,7 +160,7 @@ export function classify(snapshot, { query = '', flat = false } = {}) {
     }
   }
   const revs = Array.isArray(snapshot?.revisions) ? snapshot.revisions : [];
-  for (const r of revs) if (r && revMatches(r, query)) out.waiting.push(revisionItem(r));
+  if (!keep) for (const r of revs) if (r && revMatches(r, query)) out.waiting.push(revisionItem(r));
   out.waiting = sortWaiting(out.waiting);
   for (const g of GROUP_ORDER) out.groups[g].sort(byId);
   out.leftover.sort(byId);
@@ -197,9 +200,11 @@ export function tabCount(classified) {
 
 // 依主線重分：組的鍵是 `stream ?? project`，組名就寫鍵；同一個 project 底下有兩條以上不是 null 的主線、
 // 而且那組全部來自那個 project 時，組名寫「project・stream」。改版報告自成第一組。
+// 組的順序照左欄本週目標（goals 是 week.goals）：每組看它的工作掛到的目標裡，在 goals 排最前面那個的位置；
+// 都沒掛目標的排在後面，照組名。目標本身沒記是哪條主線，所以從工作掛的目標反推。
 // 組內照依狀態的組序（等你、在做、在等、還沒開始、做完），同組照依狀態的排法。晚點提醒、新工作不在這裡（照樣放在最後那兩行）。
 // 傳進來的要是 flat 的分法（子工作不收進攤開處）。
-export function byStream(classified) {
+export function byStream(classified, goals = []) {
   const order = ['you', ...GROUP_ORDER];
   const items = [
     ...classified.waiting.filter((w) => w.type === 'job').map((w) => ({ job: w.job, slot: 'you', w })),
@@ -216,7 +221,10 @@ export function byStream(classified) {
   const out = [];
   const revs = classified.waiting.filter((w) => w.type === 'rev');
   if (revs.length) out.push({ key: 'revisions', label: '步驟表改版', items: revs.map((w) => ({ rev: w.rev, slot: 'you', w })) });
-  const sorted = [...groups.entries()].sort(([a], [b]) => a.localeCompare(b, 'zh-Hant'));
+  const goalAt = new Map((Array.isArray(goals) ? goals : []).filter((g) => g && Number.isFinite(g.id)).map((g, i) => [g.id, i]));
+  const rank = (list) => Math.min(Infinity, ...list.map((it) => goalAt.get(it.job.goal) ?? Infinity));
+  const sorted = [...groups.entries()].map(([k, list]) => [k, list, rank(list)])
+    .sort(([a, , ra], [b, , rb]) => (ra === rb ? a.localeCompare(b, 'zh-Hant') : ra - rb));
   for (const [key, list] of sorted) {
     const projects = new Set(list.map((it) => it.job.project));
     const only = projects.size === 1 ? [...projects][0] : null;

@@ -210,6 +210,15 @@ test('開發用重放：回報看過、考題答了與跳過、每日整理反�
   assert.equal(day.items[0].reaction, null);
 });
 
+test('開發用重放：看答案時沒有答案就補一句固定的參考答案，跳過的不補、已經有答案的不蓋掉', async () => {
+  const { applyLists, FAKE_ANSWER } = await fresh();
+  const snap = { quizzes: [{ id: 1, state: 'open', answer: null }, { id: 2, state: 'open', answer: null }, { id: 3, state: 'open', answer: '原本的' }] };
+  const { snapshot } = applyLists([
+    { action: 'quiz_reveal', check: { quiz: 1 } }, { action: 'quiz_skip', check: { quiz: 2 } }, { action: 'quiz_reveal', check: { quiz: 3 } },
+  ], { snapshot: snap });
+  assert.deepEqual(snapshot.quizzes.map((q) => [q.state, q.answer]), [['done', FAKE_ANSWER], ['done', null], ['done', '原本的']]);
+});
+
 // ---- 配對 ----
 // 假的 localStorage：node 沒有，測完拿掉。
 function fakeStorage(init = {}) {

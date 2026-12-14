@@ -2,10 +2,11 @@
 // 外框在 panel.js；面板內容打開時才向後端要（source.js 的 panel、file），按鈕跟列上同一套（rows.js 的 button），
 // 句子怎麼組在 text.js。拿不到內容時面板照樣打開，寫原因與〔再試一次〕。
 import { h, fill, icon, okSrc } from './dom.js';
-import { kindOf, slotOf } from './board.js';
+import { kindOf, onBoard, slotOf } from './board.js';
+import { renderMd } from './md.js';
 import { childLine, clock, headline, KIND_LABEL, prText, snoozeText, waitsText } from './text.js';
 import { draft, setDraft } from './act.js';
-import { openPanel, panelKey, redrawPanel, showTab } from './panel.js';
+import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, panel as getPanel } from './source.js';
 import {
   button, byHandList, checkbox, directionLabel, factInputs, firstQuestion, handItems, newJobActs, quizToggle, rowState, snoozeArea, stateIcon, whyLine, workButtons,
@@ -16,16 +17,17 @@ import { pickerBack } from './picker.js';
 // 面板摘要的十三個欄位：格式說明「面板的摘要」表的第二份（format-sync 測試比）。
 export const SUMMARY_KEYS = ['want', 'how', 'not_doing', 'review_note', 'outcome', 'changes', 'checks', 'context', 'take', 'report', 'cancelled', 'others', 'steps'];
 
-let deps = { getView: () => null, tz: 'Asia/Taipei', markMerged: () => {}, reload: async () => {} };
+// openList：打開左欄某一類清單（lists.js 的 openList；由 main.js 交進來，這支不 import lists.js，免得兩支互相 import）。
+// flashLine：總表某一行亮一下（table.js 的 flashLine；同上由 main.js 交進來）。
+let deps = { getView: () => null, tz: 'Asia/Taipei', markMerged: () => {}, reload: async () => {}, openList: null, flashLine: null };
 export function setupViews(d) {
   deps = { ...deps, ...d };
 }
 
 // 面板內容快取：鍵是 job:412、rev:3；值 {state: 'loading'|'ok'|'bad', data, why}。
 const cache = new Map();
-// 每個面板自己的小狀態：攤開了什麼（晚點提醒、清單）、示意圖放大哪張、產出打開哪個檔。
+// 每個面板自己的小狀態：攤開了什麼（晚點提醒、清單）、產出打開哪個檔。
 const opened = new Set();
-const zoom = new Map();
 const files = new Map();
 
 const PLACE_LABEL = { undecided: '還沒決定', later: '以後', paused: '暫停', done: '做完', dropped: '放棄' };
@@ -52,7 +54,7 @@ function kv(k, v, empty = null) {
   if (val === null || val === undefined || val === '') return null;
   return h('div', { class: 'kv' }, h('span', { class: 'k' }, k), h('div', { class: 'v' }, val));
 }
-// 長文（計畫、審查、回報、錯誤原文）：照原文換行，不排版。
+// 長文（回報、錯誤原文、不是 .md 的檔）：照原文換行，不排版。計畫、審查全文與 .md 檔排版，見 md.js。
 const doc = (text) => h('div', { class: 'doc' }, text);
 const hint = (text) => h('p', { class: 'hint' }, text);
 
@@ -128,9 +130,12 @@ export function openJobPanel(job, tab = null, from = null) {
   openPanel({ ...jobSpec(job.id, back), key, tab: tab ?? 'sum', back: pickerBack(), origin: from?.key ?? null, refresh: () => jobSpec(job.id, back) });
 }
 
+// 標題第一段：那件現在在哪（總表的組名，或左欄的去處名）。點了回到那裡：在總表上的關掉面板，在左欄清單的打開那份清單。
 function groupLabel(job) {
-  if (job.place !== 'this_week' && Object.hasOwn(PLACE_LABEL, job.place) && job.state !== 'failed') return PLACE_LABEL[job.place];
-  return SLOT_LABEL[slotOf(job)] ?? '在做';
+  const text = job.place !== 'this_week' && Object.hasOwn(PLACE_LABEL, job.place) && job.state !== 'failed' ? PLACE_LABEL[job.place] : SLOT_LABEL[slotOf(job)] ?? '在做';
+  if (onBoard(job)) return { text, onClick: closePanel };
+  if (Object.hasOwn(PLACE_LABEL, job.place) && deps.openList) return { text, onClick: () => deps.openList(job.place) };
+  return text;
 }
 
 function jobSpec(id, from = null) {
@@ -148,14 +153,14 @@ function jobSpec(id, from = null) {
   if (data?.outputs) tabs.push({ key: 'outputs', label: '產出' });
   if (data && data.chat !== null && data.chat !== undefined) tabs.push({ key: 'chat', label: '對話' });
   return {
-    crumbs: [from && job.place === from.place ? { text: from.label, onClick: from.onClick } : groupLabel(job), job.title ?? `#${job.id}`],
+    crumbs: [from && (from.has ? from.has(job.id) : job.place === from.place) ? { text: from.label, onClick: from.onClick } : groupLabel(job), job.title ?? `#${job.id}`],
     tabs,
     body: (tab) => {
       const top = entry.state === 'bad' ? failLine(entry, () => retry(key, { job: id })) : loadingNow(entry) ? h('p', { class: 'hint' }, '讀取中…') : null;
       switch (data ? tab : 'sum') {
-        case 'plan': return doc(data.plan.text);
-        case 'review': return doc(data.review.text);
-        case 'mockup': return mockupBody(key, data.mockup);
+        case 'plan': return renderMd(data.plan.text);
+        case 'review': return renderMd(data.review.text);
+        case 'mockup': return mockupBody(data.mockup);
         case 'outputs': return outputsBody(key, job, data.outputs);
         case 'chat': return chatBody(data.chat, ctx);
         default: return [top, summaryBody(job, data, ctx)];
@@ -307,7 +312,7 @@ function actionFoot(job, ctx) {
       line.push(b('B26', '退回去修', { reason: true }));
       break;
     case 'choose':
-      for (const o of objects(firstQuestion(job)?.options)) line.push(b('B12', o.recommended ? [o.text, h('em', {}, '建議')] : o.text, { cls: o.recommended ? 'rec' : 'line', key: o.key, input: { key: o.key }, attrs: { 'data-option': o.key } }));
+      for (const o of objects(firstQuestion(job)?.options)) line.push(b('B12', o.recommended ? [o.text, h('em', {}, '建議')] : o.text, { cls: o.recommended ? 'rec' : 'line', key: o.key, input: { key: o.key }, okText: () => `完成：你選了「${o.text}」`, attrs: { 'data-option': o.key } }));
       line.push(b('B13', '再討論', { input: { on: true }, onOk: () => showTab('chat') }));
       break;
     case 'mockup': {
@@ -360,7 +365,8 @@ function actionFoot(job, ctx) {
       break;
     case 'report':
       line.push(b('B27', '看完了', { cls: '', action: 'report_seen' }), quizToggle(ctx, rs, job));
-      if (job.buttons?.B28 && ctx.isOpen(`quiz:${job.id}`)) more.push(quizArea({ button, whyLine, ctx, job, rs: rowState(`quiz:${quizOf(ctx.snapshot, job)?.id}`) }));
+      // 看完答案後 B28 會拿掉，那題照樣展開答案與〔知道了〕（quizOf 照看過的那題找），按了才收起。
+      if (ctx.isOpen(`quiz:${job.id}`) && quizOf(ctx.snapshot, job)) more.push(quizArea({ button, whyLine, ctx, job, rs: rowState(`quiz:${quizOf(ctx.snapshot, job)?.id}`), close: () => ctx.toggle(`quiz:${job.id}`) }));
       break;
     case 'by_hand':
       if (handItems(job).length > 1) more.push(byHandList(job, ctx, rs));
@@ -370,14 +376,23 @@ function actionFoot(job, ctx) {
       line.push(...workButtons(job, slot, ctx, rs));
       if (job.buttons?.B25 && !isYou) more.push(checkbox(ctx, rs, job, 'B25', '檢查過了就自己合', job.grants?.merge));
       if (job.kind === 'umbrella' && slot !== 'finished') more.push(checkbox(ctx, rs, job, 'B16', '子線計畫審過就直接做', job.grants?.children_plan), checkbox(ctx, rs, job, 'B55', '子線審過就自己合', job.grants?.children_merge));
-      line.push(b('B38', '回本週', { cls: '' }), b('B39', '→ 本週', { cls: '' }), b('B66', '復原', { cls: 'line' }));
+      line.push(b('B38', '回本週', { cls: '', okText: () => '完成：移到本週' }), b('B39', '→ 本週', { cls: '', okText: () => '完成：移到本週' }), b('B66', '復原', { cls: 'line' }));
       if (job.place === 'undecided' && job.buttons?.B31) line.push(...newJobActs(job, ctx, rs));
   }
   if (isYou) {
     const sk = `snooze:${job.id}`;
-    const s = b('B11', '晚點提醒', { cls: 'line', attrs: { 'aria-expanded': String(ctx.isOpen(sk)) }, local: () => ctx.toggle(sk) });
-    if (s) line.push(h('span', { class: 'sp' }), s);
-    if (s && !s.disabled && ctx.isOpen(sk)) more.push(snoozeArea(job, { ...ctx, toggle: (k) => ctx.toggle(k) }, rs));
+    // 晚點提醒裡的那件：直接給〔拿回來〕〔改時間〕；其他等你的給〔晚點提醒〕攤開時間。
+    const snoozed = slot === 'snoozed';
+    const back = snoozed ? b('B11', '拿回來', { cls: '', action: 'snooze_clear', key: 'clear', okText: () => '完成：拿回來了' }) : null;
+    const s = b('B11', snoozed ? '改時間' : '晚點提醒', { cls: 'line', attrs: { 'aria-expanded': String(ctx.isOpen(sk)) }, local: () => ctx.toggle(sk) });
+    if (back || s) line.push(h('span', { class: 'sp' }), back, s);
+    // 選好時間：面板關掉、總表「晚點提醒 N 件」那行亮一下，看得到那件去了哪。
+    const onSet = () => {
+      opened.delete(sk);
+      closePanel();
+      deps.flashLine?.('snoozed');
+    };
+    if (s && !s.disabled && ctx.isOpen(sk)) more.push(snoozeArea(job, { ...ctx, toggle: (k) => ctx.toggle(k) }, rs, { fromChange: snoozed, onSet }));
   }
   const btns = line.filter(Boolean);
   const extra = more.filter(Boolean);
@@ -437,21 +452,54 @@ function img(url, alt, cls = null) {
   return okSrc(url) ? h('img', { class: cls, src: url, alt }) : h('p', { class: 'miss' }, '這張圖的網址不對');
 }
 
-function mockupBody(key, m) {
+function mockupBody(m) {
   const images = objects(m.images);
-  const big = zoom.get(key);
-  const shown = images.find((i) => i.name === big);
-  if (shown) {
-    return [
-      h('div', { class: 'r' }, h('b', {}, `第 ${m.n} 版：${shown.name}`), h('span', { class: 'sp' }), h('button', { class: 'btn ghost sm', type: 'button', on: { click: () => { zoom.delete(key); redrawPanel(); } } }, '回到縮圖')),
-      img(shown.url, `示意圖第 ${m.n} 版：${shown.name}`, 'big'),
-    ];
-  }
   return [
-    hint(`第 ${m.n} 版，${images.length} 張；點圖放大。`),
-    h('div', { class: 'thumbs' }, images.map((i) => h('button', { class: 'thumb', type: 'button', on: { click: () => { zoom.set(key, i.name); redrawPanel(); } } },
+    hint(`第 ${m.n} 版，${images.length} 張；點圖照原本大小看。`),
+    h('div', { class: 'thumbs' }, images.map((i, n) => h('button', { class: 'thumb', type: 'button', 'data-zoom': n, on: { click: (e) => openZoom(images, n, m.n, e.currentTarget) } },
       img(i.url, `示意圖：${i.name}`), h('span', {}, i.name)))),
   ];
+}
+
+// 示意圖放大：蓋滿整個視窗、後面變暗，圖照原本大小，比視窗大就能捲。頂端一條：圖名、第幾張、〔上一張〕〔下一張〕〔關閉〕。
+// 點圖外面、按〔關閉〕或 Esc 關掉，焦點還給點的那張縮圖。用原生 <dialog> 的 showModal：焦點自動進去，後面按不到。
+export function openZoom(images, index, version, thumb = null) {
+  document.querySelector('dialog.zoom')?.remove();
+  let at = index;
+  const name = h('b', { class: 'zt' });
+  const count = h('span', { class: 'n' });
+  const pic = h('div', { class: 'zp' });
+  const prev = h('button', { class: 'btn ghost sm', type: 'button', 'data-zoom-go': 'prev', on: { click: () => go(at - 1) } }, '上一張');
+  const next = h('button', { class: 'btn ghost sm', type: 'button', 'data-zoom-go': 'next', on: { click: () => go(at + 1) } }, '下一張');
+  const close = h('button', { class: 'btn sm', type: 'button', 'data-zoom-go': 'close', on: { click: () => box.close() } }, '關閉');
+  const scroller = h('div', { class: 'zs' }, pic);
+  const box = h('dialog', { class: 'zoom', 'aria-label': `示意圖第 ${version} 版` },
+    h('div', { class: 'zb' }, name, count, h('span', { class: 'sp' }), images.length > 1 ? [prev, next] : null, close),
+    scroller);
+  function go(i) {
+    if (i < 0 || i >= images.length) return;
+    at = i;
+    const it = images[at];
+    fill(name, `第 ${version} 版：${it.name}`);
+    fill(count, `${at + 1}／${images.length}`);
+    fill(pic, img(it.url, `示意圖第 ${version} 版：${it.name}`, 'full'));
+    scroller.scrollTo(0, 0);
+    prev.disabled = at === 0;
+    next.disabled = at === images.length - 1;
+  }
+  // 點在圖外面（暗底、捲動區的空白）就關；點到圖或頂端那條不關。
+  box.addEventListener('click', (e) => {
+    if (e.target === box || e.target === scroller || e.target === pic) box.close();
+  });
+  box.addEventListener('close', () => {
+    box.remove();
+    if (thumb?.isConnected) thumb.focus();
+  });
+  go(at);
+  document.body.append(box);
+  box.showModal();
+  close.focus();
+  return box;
 }
 
 // ---- 產出 ----
@@ -482,7 +530,7 @@ function outputsBody(key, job, out) {
     objects(out.files).map((f) => h('div', { class: 'card file' }, icon(KIND_ICON[f.kind] ?? 'note', 'plain'),
       h('div', {}, h('b', {}, f.name), h('div', { class: 'n' }, [KIND_TEXT[f.kind] ?? f.kind, f.rows !== null && Number.isFinite(f.rows) ? `${f.rows} 列` : sizeText(f.size), clock(f.modified_at, deps.tz)].filter(Boolean).join('，'))),
       f.kind === 'other' ? null : h('button', { class: 'btn ghost sm', type: 'button', 'data-button': 'B65', on: { click: () => openFile(key, job, f.name) } }, '打開'))),
-    hint('點〔打開〕在面板裡看：文字照原樣、圖片直接顯示。'),
+    hint('點〔打開〕在面板裡看：.md 說明檔排成標題、條列、表格，其他文字照原樣，圖片直接顯示。'),
   ];
 }
 
@@ -507,7 +555,7 @@ function fileBody(key, f) {
   if (f.state === 'bad') return [head, h('div', { class: 'miss' }, `打不開：${f.reply ? str(f.reply.raw) ?? '後端沒有這個檔' : '連不上'}`)];
   const r = f.reply;
   if (r.kind === 'image') return [head, img(r.url, f.name, 'big')];
-  return [head, r.cut ? hint('檔案太大，只顯示前 200 KB。') : null, doc(r.text ?? '')];
+  return [head, r.cut ? hint('檔案太大，只顯示前 200 KB。') : null, /\.md$/i.test(f.name) ? renderMd(r.text ?? '') : doc(r.text ?? '')];
 }
 
 // ---- 改版報告面板 ----
@@ -540,7 +588,7 @@ function revSpec(id) {
   const open = items.filter((it) => !it.settled && !it.kept_old && it.verdict !== 'keep_old');
   const undecided = items.filter((it) => it.verdict === 'unsure' && !it.picked && !it.kept_old && !it.settled);
   return {
-    crumbs: ['等你', '步驟表換新版'],
+    crumbs: [{ text: '等你', onClick: closePanel }, '步驟表換新版'],
     tabs: data ? [{ key: 'sum', label: '摘要' }, { key: 'cells', label: '新舊對照' }] : [{ key: 'sum', label: '摘要' }],
     body: (tab) => {
       if (tab === 'cells' && data) return cellsBody(data.cells);
@@ -595,6 +643,5 @@ function cellsBody(cells) {
 export function forgetPanels() {
   cache.clear();
   files.clear();
-  zoom.clear();
 }
 

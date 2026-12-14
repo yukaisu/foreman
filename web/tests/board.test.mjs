@@ -296,3 +296,27 @@ test('revealKeys：每份假資料裡本週與還沒決定的每件都找得到�
     for (const id of expectedIds(s)) assert.notEqual(revealKeys(c, id), null, `${n} #${id}`);
   }
 });
+
+test('只看某幾件：件數等於那個目標的「共 y」；子線掛了目標、指揮線沒掛時照樣看得到（攤平）', async () => {
+  const { goalCounts } = await import('../js/week.js');
+  const s = fixtures.normal.snapshot;
+  for (const g of s.week.goals) {
+    const c = classify(s, { only: (j) => j.goal === g.id && j.place === 'this_week' });
+    assert.equal(c.count, goalCounts(s).get(g.id).total, `目標 ${g.id}`);
+    assert.equal(c.flat, true);
+    assert.equal(c.newJobs.length, 0, '新工作不列');
+    assert.equal(c.waiting.filter((w) => w.type === 'rev').length, 0, '改版報告不列');
+  }
+  const kid = job({ id: 2, goal: 9, parent: { id: 1, title: '指揮線' } });
+  const c = classify(snap([job({ id: 1, kind: 'umbrella', goal: null }), kid]), { only: (j) => j.goal === 9 });
+  assert.deepEqual(c.groups.working.map((j) => j.id), [2]);
+});
+
+test('依主線：組照左欄本週目標的順序排，沒掛目標的排後面照名字', () => {
+  const jobs = [
+    job({ id: 1, stream: '甲', project: 'r', goal: null }), job({ id: 2, stream: '乙', project: 'r', goal: 2 }),
+    job({ id: 3, stream: '丙', project: 'r', goal: 1 }), job({ id: 4, stream: '乙', project: 'x', goal: 3 }),
+  ];
+  const goals = [{ id: 1 }, { id: 2 }, { id: 3 }];
+  assert.deepEqual(byStream(classify(snap(jobs), { flat: true }), goals).map((g) => g.key), ['丙', '乙', '甲']);
+});

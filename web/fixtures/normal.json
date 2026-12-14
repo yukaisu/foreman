@@ -979,6 +979,30 @@
     },
     {
       "button": "B28",
+      "job": 417,
+      "sent": {"format": 3, "button": "B28", "action": "quiz_reveal", "job": 417, "version": 6, "check": {"quiz": 31}, "input": null},
+      "reply": {
+        "format": 3,
+        "ok": true,
+        "job": {
+          "id": 417, "version": 7, "changed_at": 1796781602000,
+          "title": "搜尋紀錄保留 30 天", "project": "findmybook", "stream": "找書", "moved_from": null,
+          "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
+          "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
+          "you": {"kind": "report", "blocks_ai": false, "since": 1796709600000, "asks": "搜尋紀錄保留天數量完了：30 天夠用", "other": null, "more": [], "detail": null},
+          "waits_for": null, "ai": {"running": false, "last_output_at": 1796709600000, "run_started_at": null, "doing": null},
+          "snooze": null, "progress": null, "pr": null,
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "intended": null, "delivered": null,
+          "dropped_reason": null, "seen_at": 1796745600000,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": null, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B27": {"can": true, "check": {"report": 31}}, "B35": {"can": true}}
+        }
+      }
+    },
+    {
+      "button": "B28",
       "job": 450,
       "sent": {"format": 3, "button": "B28", "action": "quiz_reveal", "job": 450, "version": 14, "check": {"quiz": 30}, "input": null},
       "reply": {

@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
-import { checkSections, countOf, doneLines, doneWeeks, droppedSay, firstRows, laterNote, listDot, LISTS, stoppedAt, UNDECIDED_WHERE } from '../js/lists.js';
+import { checkSections, countOf, listMatches, doneLines, doneWeeks, droppedSay, firstRows, laterNote, listDot, LISTS, stoppedAt, UNDECIDED_WHERE } from '../js/lists.js';
 import { courseText, dateLabel, quizStateText, reactionText, tryText } from '../js/text.js';
 import { placeCounts } from '../js/board.js';
 import { doneWeekLabel, weekStartOf } from '../js/text.js';
@@ -44,20 +44,25 @@ test('去處五類：件數就是第一頁的列數，跟 placeCounts 一樣；�
   }
 });
 
-test('每份假資料：去處五類的件數跟 placeCounts 一樣', async () => {
+// 「做完」另算本週已做完、還沒收工的（清單最上面「本週（還沒收工）」那段），其他四類照 placeCounts。
+test('每份假資料：去處五類的件數跟 placeCounts 一樣（做完加本週做完的）', async () => {
   const dir = new URL('../fixtures/', import.meta.url);
   const names = (await readdir(dir)).filter((f) => f.endsWith('.json') && f !== 'index.json');
   let compared = 0;
+  let weekDone = 0;
   for (const f of names) {
     const fx = JSON.parse(await readFile(new URL(f, dir), 'utf8'));
     if (!fx.snapshot) continue;
     const want = placeCounts(fx.snapshot.jobs);
+    const thisWeek = fx.snapshot.jobs.filter((j) => j.place === 'this_week' && j.state === 'finished').length;
+    weekDone += thisWeek;
     for (const k of FIVE) {
-      assert.equal(countOf(fx.snapshot, k), want[k], `${f} ${k}`);
+      assert.equal(countOf(fx.snapshot, k), want[k] + (k === 'done' ? thisWeek : 0), `${f} ${k}`);
       compared++;
     }
   }
   assert.ok(compared >= 40, `只比了 ${compared} 項`);
+  assert.ok(weekDone > 0, '假資料裡沒有本週做完的，「做完」多算的那段沒驗到');
 });
 
 test('以後、暫停、放棄照放進去的時間新的在上；還沒決定照開的時間；同時間照編號', () => {
@@ -205,4 +210,13 @@ test('檢討與試行一頁兩段：檢討建議在前、試行在後，不認�
   assert.deepEqual(checkSections(items).map(([label, list]) => [label, list.map((c) => c.id)]), [['檢討建議', [3]], ['新擋下試行', [1, 4]], ['其他（odd）', [2]]]);
   assert.equal(countOf({ checks: items }, 'checks'), 4);
   assert.equal(countOf({ notes: [{ id: 1 }, { id: 2 }] }, 'notes'), 2);
+});
+
+test('清單搜尋：照各清單寫的欄位比（記下的事比 text、考題比 question）；沒寫只比標題，不比去處這類內部代號', () => {
+  assert.equal(listMatches({ id: 1, text: '想到一個搜尋的點子' }, LISTS.notes.find, '點子'), true);
+  assert.equal(listMatches({ id: 2, question: '為什麼凌晨刪？', state: 'open' }, LISTS.quiz.find, 'open'), false);
+  assert.equal(listMatches({ id: 2, question: '為什麼凌晨刪？' }, LISTS.quiz.find, '凌晨'), true);
+  assert.equal(listMatches({ id: 5, title: '甲', place: 'paused' }, LISTS.paused.find, 'paused'), false);
+  assert.equal(listMatches({ id: 3, title: '甲', dropped_reason: '不做了' }, ['title'], '不做'), false);
+  assert.equal(listMatches({ id: 4, title: '甲' }, ['title'], '  '), true);
 });
