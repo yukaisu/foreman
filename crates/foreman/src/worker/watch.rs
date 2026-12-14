@@ -863,8 +863,34 @@ impl<V: Services> Watcher<V> {
             }
             Err(StoreError::Closed) => Flow::Closed,
             Err(e) => {
-                self.error(format!("{} 個工人續不了期：{e}", renewals.len()));
+                self.error(format!("這一輪的續期整批沒寫進去，下一輪再寫：{e}"));
                 self.renew_retry = renewals;
+                Flow::Next
+            }
+        }
+    }
+
+    /// 一筆續期當場寫（這一輪就要標成不在的那一筆）。失敗記一筆錯、不留著重寫：這次執行接著就被判不見、結束。
+    fn renew_one(&mut self, key: (JobId, u64), p: Renewal) -> Flow {
+        let act = LedgerAct {
+            job: key.0,
+            run: key.1,
+            write: Ledger::Renew {
+                lease_until: p.lease_until,
+                last_output_at: p.last_output_at,
+            },
+        };
+        match self.handle.ledger(act) {
+            Ok(_) => {
+                if let Some(seq) = p.seq {
+                    self.beats_seen.insert(key, seq);
+                }
+                self.current.beats += 1;
+                Flow::Next
+            }
+            Err(StoreError::Closed) => Flow::Closed,
+            Err(e) => {
+                self.error(format!("工作 {} 執行 {}：續不了期：{e}", key.0, key.1));
                 Flow::Next
             }
         }
@@ -955,6 +981,13 @@ impl<V: Services> Watcher<V> {
         };
         if !alive.contains(&unit) {
             // 名單在第 1 步之前就問好了：不在名單上的工人在那之前就結束，結果檔有的話第 1 步已經收了。
+            // 這一筆的續期不等整輪結尾，先寫再標不在：跟改成整批寫之前一樣，最後一份回報的期限與輸出時間
+            // 記在結束的那一列上，「不在」的翻面時間算現在。只有「有新回報、名單上卻不在」這種少見情況多寫一次。
+            if let Some(p) = renewals.remove(&key)
+                && self.renew_one(key, p) == Flow::Closed
+            {
+                return Flow::Closed;
+            }
             return self.lost(r, false);
         }
         if !catch_up && lease.is_some_and(|l| l < now) {

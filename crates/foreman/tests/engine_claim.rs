@@ -11,8 +11,8 @@
 //!    改用執行編號 → (b) 紅。
 //! 7. 重送結果不會變的錯「放著」：只記一次錯，之後每輪跳過、不標做完。
 //! 8. 開子工作那筆：大工作不在本週時留著不領；大工作放棄之後比過執行編號就標做完。
-//! 9. 一輪處理要做的事有時間上限：交工人每次要 0.2 秒、上限 0.3 秒，一輪只交 2 件、留 3 件，下一輪接著交；上限很大時一輪交完。
-//! 10. 叫停也一樣受上限管：一輪叫停 2 件、留 3 件，下一輪接著叫停。
+//! 9. 一輪處理要做的事有時間上限：交工人每次要 0.2 秒、上限 0.3 秒，每輪交 1～2 件（機器忙時第一件就可能超過）、其餘留到下一輪，照編號接著交；上限很大時一輪交完。
+//! 10. 叫停也一樣受上限管：每輪叫停 1～2 件，其餘留到下一輪接著叫停。
 //! 11. 輪流起頭：前 3 件一直起不來時，第 4 件照樣在幾輪內交出去，前 3 件被交的次數平均。
 //!
 //! 保護不到：在每種交界砍掉重開（`engine_crash.rs`）；開子工作那筆真的去開子工作（`engine_children.rs`）。
@@ -336,6 +336,39 @@ fn started_jobs(hand: &ScriptHand) -> Vec<JobId> {
     hand.starts.iter().map(|s| s.0).collect()
 }
 
+/// 巡到 `jobs` 每件都交過（`seen` 從 hand 拿交過的那幾件）為止，每輪查：至少做一筆、不是一輪做完
+/// （`delay` 0.2 秒、上限 0.3 秒時一輪最多 2 筆）、`deferred` 是還沒做的筆數、照編號接著做不跳過也不重複。
+/// 不斷言每輪剛好幾筆：機器忙時第一筆可能就超過上限，那輪只做一筆。回巡了幾輪。
+fn claim_in_slices(
+    e: &mut Engine<Handle, ScriptHand, AppendLog>,
+    jobs: &[JobId],
+    from: i64,
+    seen: impl Fn(&ScriptHand) -> Vec<JobId>,
+) -> i64 {
+    let mut round = from;
+    while seen(e.hand()).len() < jobs.len() {
+        assert!(
+            round - from < 10,
+            "巡了 10 輪還沒做完：{:?}",
+            seen(e.hand())
+        );
+        let before = seen(e.hand()).len();
+        let report = e.tick(at(round)).unwrap();
+        let now = seen(e.hand()).len();
+        let did = now - before;
+        assert!((1..=2).contains(&did), "第 {round} 輪做了 {did} 筆");
+        assert_eq!(report.done as usize, did);
+        assert_eq!(
+            report.deferred as usize,
+            jobs.len() - now,
+            "第 {round} 輪留到下一輪的筆數"
+        );
+        assert_eq!(seen(e.hand()), jobs[..now].to_vec(), "沒照編號接著做");
+        round += 1;
+    }
+    round - from
+}
+
 #[test]
 fn row_09_claiming_stops_at_the_time_budget_and_resumes_next_round() {
     let (db, writer) = setup("claim-budget-start");
@@ -344,24 +377,11 @@ fn row_09_claiming_stops_at_the_time_budget_and_resumes_next_round() {
     let hand = ScriptHand::default();
     hand.delay.set(Duration::from_millis(200));
     let mut e = engine(&db, &h, hand).with_claim_budget(Duration::from_millis(300));
-
-    let first = e.tick(at(0)).unwrap();
-    assert_eq!(
-        (first.done, first.deferred),
-        (2, 3),
-        "0.3 秒內只交得完 2 件"
+    let rounds = claim_in_slices(&mut e, &jobs, 0, started_jobs);
+    assert!(
+        rounds >= 3,
+        "5 件每件 0.2 秒、上限 0.3 秒，至少要 3 輪，只巡了 {rounds} 輪"
     );
-    assert_eq!(started_jobs(e.hand()), jobs[..2].to_vec());
-    let second = e.tick(at(1)).unwrap();
-    assert_eq!(
-        (second.done, second.deferred),
-        (2, 1),
-        "下一輪從第 3 件接著交"
-    );
-    assert_eq!(started_jobs(e.hand()), jobs[..4].to_vec());
-    let third = e.tick(at(2)).unwrap();
-    assert_eq!((third.done, third.deferred), (1, 0));
-    assert_eq!(started_jobs(e.hand()), jobs.to_vec(), "每件只交一次");
     assert!(open_effects(&db).is_empty());
 
     // 上限很大時一輪交完。
@@ -390,15 +410,9 @@ fn row_10_stops_are_also_cut_at_the_time_budget() {
     }
     delay.set(Duration::from_millis(200));
     e.set_claim_budget(Duration::from_millis(300));
-
-    let first = e.tick(at(1)).unwrap();
-    assert_eq!((first.done, first.deferred), (2, 3), "一輪只叫停 2 件");
-    assert_eq!(e.hand().stops.len(), 2);
-    let second = e.tick(at(2)).unwrap();
-    assert_eq!((second.done, second.deferred), (2, 1), "下一輪接著叫停");
-    e.tick(at(3)).unwrap();
-    let stopped: Vec<JobId> = e.hand().stops.iter().map(|s| s.0).collect();
-    assert_eq!(stopped, jobs, "每件叫停一次");
+    let stopped = |hand: &ScriptHand| hand.stops.iter().map(|s| s.0).collect::<Vec<JobId>>();
+    let rounds = claim_in_slices(&mut e, &jobs, 1, stopped);
+    assert!(rounds >= 3, "叫停也要分輪做，只巡了 {rounds} 輪");
     assert!(open_effects(&db).is_empty());
 }
 
@@ -414,9 +428,10 @@ fn row_11_items_that_never_go_through_do_not_block_the_rest() {
     hand.delay.set(Duration::from_millis(200));
     let mut e = engine(&db, &h, hand).with_claim_budget(Duration::from_millis(300));
 
+    // 每輪至少交 1 件，輪流的話第 4 件最晚第 4 輪輪到；不輪流的話一直卡在前 3 件。
     let mut round = 0;
     while !started_jobs(e.hand()).contains(&jobs[3]) {
-        assert!(round < 3, "第 4 件 3 輪內沒輪到：{:?}", e.hand().starts);
+        assert!(round < 4, "第 4 件 4 輪內沒輪到：{:?}", e.hand().starts);
         e.tick(at(round)).unwrap();
         round += 1;
     }

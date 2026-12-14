@@ -1884,7 +1884,7 @@ fn row_55_failed_renewal_is_written_next_round_and_not_expired_meanwhile() {
     }
     fail_renewals(&r);
     r.tick();
-    assert!(r.has_error("續不了期"), "{:?}", r.w().errors);
+    assert!(r.has_error("續期整批沒寫進去"), "{:?}", r.w().errors);
     let renewed_at = r.t;
     heal_renewals(&r);
     r.tick();
@@ -1904,7 +1904,7 @@ fn row_55_failed_renewal_is_written_next_round_and_not_expired_meanwhile() {
     r.restart();
     fail_renewals(&r);
     r.tick_after(50 * SEC);
-    assert!(r.has_error("續不了期"), "{:?}", r.w().errors);
+    assert!(r.has_error("續期整批沒寫進去"), "{:?}", r.w().errors);
     let away_until = r.t + 60 * SEC;
     heal_renewals(&r);
     r.tick_after(15 * SEC);
@@ -1927,4 +1927,22 @@ fn row_56_round_report_counts_system_calls_including_starts() {
     r.open(AI1);
     assert_eq!(r.tick().sys.0, 3);
     assert_eq!(r.tick().sys.0, 1, "沒事做的一輪只問一次名單");
+}
+
+#[test]
+fn row_57_last_beat_of_a_worker_found_gone_is_kept_on_the_closed_run() {
+    // 同一輪有新回報、名單上卻已經不在：那份回報的最後輸出時間照樣記在結束的那一列上。
+    let mut r = rig("r57");
+    let job = r.open(AI1);
+    r.tick();
+    r.tick();
+    let out = r.t;
+    r.beat(job, 1, 1, Some(out));
+    r.die(job, 1);
+    r.tick();
+    assert_eq!(r.count(job, "worker_lost"), 1);
+    let row = r.run_row(job, 1);
+    assert!(row.ended_at.is_some());
+    assert_eq!(row.last_output_at, Some(out), "最後一份回報沒記到");
+    assert_eq!(row.present_changed_at, Some(r.t), "不在的翻面時間要是現在");
 }

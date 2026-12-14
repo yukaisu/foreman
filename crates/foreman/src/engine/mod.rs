@@ -274,12 +274,11 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             // 這一輪處理要做的事已經花滿上限：剩下的留在資料檔，下一輪從這裡接著做，一輪才有上限。
             // 每輪至少做一筆：列清單本身就很慢時也不會一筆都做不到。
             if last_done.is_some() && began.elapsed() >= self.claim_budget {
-                report.deferred = rows[i..]
-                    .iter()
-                    .filter(|r| !self.parked.contains(&r.id))
-                    .count()
-                    .try_into()
-                    .unwrap_or(u32::MAX);
+                let rest = &rows[i..];
+                let parked_rest = rest.iter().filter(|r| self.parked.contains(&r.id)).count();
+                // 放著不理的照樣數進 `parked`（跟沒被切斷的輪一樣），其餘才算留到下一輪。
+                report.parked += u32::try_from(parked_rest).unwrap_or(u32::MAX);
+                report.deferred = u32::try_from(rest.len() - parked_rest).unwrap_or(u32::MAX);
                 self.resume_after = last_done;
                 cut = true;
                 break;
