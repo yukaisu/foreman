@@ -1,6 +1,6 @@
 //! 工人那幾支測試共用的小工具：暫存資料夾、派工單、起工人（有時限）、等檔出現、等條件成立；
 //! 真的砍的那幾支（`run_kill`、`worker_kill`、`run_restart`、`run_and_worker_kill`、`swap_kill`；後兩支的砍法另在 `kill_common`）共用的亂數、
-//! 起好的 `foreman run`、對整個單位送訊號、三格 AI 表與照題目開工作。
+//! 起好的 `foreman run`、對整個單位送訊號、三格 AI 表與照題目開工作；測試自己問系統時的重試（`ask_system`）。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
 use foreman::store::{By, Millis, NewJob, Opening};
@@ -194,6 +194,33 @@ pub fn sigterm(pid: &str) {
         .unwrap()
         .success();
     assert!(ok, "送不出 SIGTERM 給 {pid}");
+}
+
+/// 測試自己問系統時，暫時連不上（`Transport endpoint is not connected`）最多重試多久。
+/// 控制程式那邊問不到是下一輪再問（不判不見、不判過期），測試這邊問不到就停，會把測試弄紅、跟要查的事無關。
+/// 只包查詢（列名單、問主程序）；起、收、砍不包：重做一次不保證沒事（例如同名單位多起一次）。
+pub const ASK_LIMIT: Duration = Duration::from_secs(5);
+
+/// 測試自己問系統：問不到就隔 200 毫秒再問，`ASK_LIMIT` 內都問不到才讓測試失敗（訊息寫最後一次的錯）。
+/// 每次重試印一行帶時間（1970 起算毫秒），對得上系統紀錄那一刻在做什麼。
+pub fn ask_system<T>(
+    what: &str,
+    mut ask: impl FnMut() -> Result<T, foreman::worker::service::ServiceError>,
+) -> T {
+    let began = Instant::now();
+    loop {
+        match ask() {
+            Ok(v) => return v,
+            Err(e) if began.elapsed() < ASK_LIMIT => {
+                println!(
+                    "  （{} {what}暫時問不到，重試：{e}）",
+                    foreman::cmd_job::now()
+                );
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            Err(e) => panic!("{what}：{ASK_LIMIT:?} 內都問不到系統：{e}"),
+        }
+    }
 }
 
 /// 每 50 毫秒看一次 `check`，成立就回來；`limit` 內都不成立就讓這列失敗，訊息寫等的是什麼。

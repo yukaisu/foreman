@@ -1,17 +1,17 @@
 //! 真的砍控制程式與工人的那幾支（`run_and_worker_kill`、`swap_kill`）共用的砍法：現場（資料夾、資料檔、
-//! 在跑的那一支 `foreman run`、被砍後什麼時候重起）、數到的事、問系統的重試、砍控制程式、挑工人砍、
+//! 在跑的那一支 `foreman run`、被砍後什麼時候重起）、數到的事、砍控制程式、挑工人砍、
 //! 「砍控制程式再趁它停著砍工人」、同一件工作同時兩個工人的檢查。砍的規則只有這一份，兩支一起用。
 //! 每支自己的件數、表、動作串與查法留在各自的檔裡。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
-use crate::worker_common::{Rng, Running, signal_unit, temp_dir, wait_until};
+use crate::worker_common::{Rng, Running, ask_system, signal_unit, temp_dir, wait_until};
 use foreman::cmd_job;
 use foreman::cmd_run::runs_dir;
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
 use foreman::store::{JobId, ProcId, Read};
 use foreman::worker::name::Names;
-use foreman::worker::service::{ServiceError, Services, Systemd};
+use foreman::worker::service::{Services, Systemd};
 use foreman_core::decide::Status;
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::process::ExitStatusExt;
@@ -23,9 +23,6 @@ use std::time::{Duration, Instant};
 pub const SLICE: Duration = Duration::from_millis(100);
 /// 挑不到可砍的工人時最多等多久（超過代表工作太早做完，要調參數不是放寬）。
 pub const PICK_LIMIT: Duration = Duration::from_secs(30);
-/// 測試自己問系統時，暫時連不上（`Transport endpoint is not connected`，10 次連跑遇過 1 次）最多重試多久。
-/// 控制程式那邊問不到是下一輪再問；測試這邊問不到就停，會把測試弄紅、跟要查的事無關。
-pub const ASK_LIMIT: Duration = Duration::from_secs(5);
 /// 客氣地請控制程式停（SIGTERM）之後最多等多久。`--every` 上限 10 秒，巡一輪最長量到 10 秒內都要停得下來，
 /// 所以比 `Running::stop` 的 5 秒長；換新版那一步用這個，量不到就停在這裡、印出它最後的輸出。
 pub const STOP_LIMIT: Duration = Duration::from_secs(15);
@@ -244,21 +241,6 @@ pub struct Tally {
     pub touched: BTreeSet<(JobId, u64)>,
     /// 同一時間系統名單上同一件工作有兩個以上工人（每次看到記一筆）。
     pub doubled: Vec<String>,
-}
-
-/// 測試自己問系統：問不到就隔 200 毫秒再問，`ASK_LIMIT` 內都問不到才讓測試失敗（訊息寫最後一次的錯）。
-pub fn ask_system<T>(what: &str, mut ask: impl FnMut() -> Result<T, ServiceError>) -> T {
-    let began = Instant::now();
-    loop {
-        match ask() {
-            Ok(v) => return v,
-            Err(e) if began.elapsed() < ASK_LIMIT => {
-                println!("  （{what}暫時問不到，重試：{e}）");
-                std::thread::sleep(Duration::from_millis(200));
-            }
-            Err(e) => panic!("{what}：{ASK_LIMIT:?} 內都問不到系統：{e}"),
-        }
-    }
 }
 
 /// 看一次系統名單：同一件工作有兩個以上工人就記下來。

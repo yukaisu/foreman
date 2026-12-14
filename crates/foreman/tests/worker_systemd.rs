@@ -20,7 +20,7 @@ use foreman::worker::service::{STOP_GRACE, Services, Started, Systemd, WorkerCom
 use foreman::worker::watch::Config;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use worker_common::{fake_ai, order, prepared, temp_dir, wait_until};
+use worker_common::{ask_system, fake_ai, order, prepared, temp_dir, wait_until};
 
 /// 一支測試的現場：自己的根目錄、名字、系統。結束時把自己開頭底下的全部強制砍掉。
 struct Scene {
@@ -71,10 +71,7 @@ impl Scene {
     }
 
     fn listed(&self) -> bool {
-        self.sys
-            .alive(&self.names.all_prefix())
-            .unwrap()
-            .contains(&self.unit())
+        ask_system("列出工人", || self.sys.alive(&self.names.all_prefix())).contains(&self.unit())
     }
 
     /// 等到列得到（剛起的服務要一下子才列得出來）。
@@ -118,11 +115,16 @@ fn started_unit_is_listed_by_exactly_its_name_and_not_started_twice() {
     assert_eq!(scene.start(), Started::Started);
     scene.wait_listed();
     // 跟組出來的名字一字不差（含 .service）：上面 contains 比的就是整個字串。
-    let mine = scene.sys.alive(&scene.names.job_prefix(7)).unwrap();
+    let mine = ask_system("列出工人", || {
+        scene.sys.alive(&scene.names.job_prefix(7))
+    });
     assert_eq!(mine, [scene.unit()]);
     // 同名起第二次：不起第二個。
     assert_eq!(scene.start(), Started::AlreadyThere);
-    assert_eq!(scene.sys.alive(&scene.names.all_prefix()).unwrap().len(), 1);
+    let all = ask_system("列出工人", || {
+        scene.sys.alive(&scene.names.all_prefix())
+    });
+    assert_eq!(all.len(), 1);
 }
 
 #[test]
@@ -243,7 +245,9 @@ fn procs_gives_the_main_process_right_after_start_and_it_does_not_change() {
     let scene = Scene::new("procs", "fake: work 60000");
     assert_eq!(scene.start(), Started::Started);
     // 起的指令一回來馬上問：就要有值（控制程式起了工人接著就記借出）。
-    let first = scene.sys.procs(&scene.names.all_prefix()).unwrap();
+    let first = ask_system("問主程序", || {
+        scene.sys.procs(&scene.names.all_prefix())
+    });
     let got = *first
         .get(&scene.unit())
         .unwrap_or_else(|| panic!("剛起的工人問不到主程序：{first:?}"));
@@ -251,13 +255,15 @@ fn procs_gives_the_main_process_right_after_start_and_it_does_not_change() {
     assert!(alive_pid(got.pid), "主程序 {} 不在", got.pid);
     assert!(got.started > 0);
     std::thread::sleep(Duration::from_millis(500));
-    let again = scene.sys.procs(&scene.unit()).unwrap();
+    let again = ask_system("問主程序", || scene.sys.procs(&scene.unit()));
     assert_eq!(again.get(&scene.unit()), Some(&got), "隔一下再問變了");
     scene.sys.kill(&scene.unit()).unwrap();
     wait_until(Duration::from_secs(2), "強制砍之後列不到", || {
         !scene.listed()
     });
-    let after = scene.sys.procs(&scene.names.all_prefix()).unwrap();
+    let after = ask_system("問主程序", || {
+        scene.sys.procs(&scene.names.all_prefix())
+    });
     assert!(after.is_empty(), "砍掉之後還問得到主程序：{after:?}");
 }
 
@@ -272,7 +278,9 @@ fn procs_leaves_out_a_unit_whose_main_process_is_gone_but_still_listed() {
         main_pid(&scene.unit()) == 0
     });
     assert!(scene.listed(), "正在收的工人要列得到（算活著）");
-    let procs = scene.sys.procs(&scene.names.all_prefix()).unwrap();
+    let procs = ask_system("問主程序", || {
+        scene.sys.procs(&scene.names.all_prefix())
+    });
     assert!(
         !procs.contains_key(&scene.unit()),
         "主程序已經不在、正在收的工人卻問得到主程序：{procs:?}"

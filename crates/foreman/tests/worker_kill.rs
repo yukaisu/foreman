@@ -43,7 +43,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use store_common::{send, temp_dir};
-use worker_common::{AI3, Rng, signal_unit};
+use worker_common::{AI3, Rng, ask_system, signal_unit};
 
 /// 巡查一輪最少隔多久。正式是每秒一輪；縮到 50 毫秒，回報 100 毫秒、租約 500 毫秒才看得出差別。
 /// 要比補課門檻（0.4 秒）短很多，不然每一輪都是補課、永遠不判過期。
@@ -170,7 +170,7 @@ impl Rig {
 
     /// 這支測試還活著的單位（含正在收的）。
     fn alive(&self) -> Vec<String> {
-        self.sys.alive(&self.names.all_prefix()).unwrap()
+        ask_system("列出工人", || self.sys.alive(&self.names.all_prefix()))
     }
 
     fn unit(&self, job: JobId, run: u64) -> String {
@@ -347,9 +347,7 @@ fn hit_man(
     while !stop.load(Ordering::SeqCst) && !tally.lock().unwrap().full() {
         let gap = GAP_MS.0 + rng.below(GAP_MS.1 - GAP_MS.0 + 1);
         std::thread::sleep(Duration::from_millis(gap));
-        let alive: BTreeSet<String> = sys
-            .alive(&names.all_prefix())
-            .unwrap()
+        let alive: BTreeSet<String> = ask_system("列出工人", || sys.alive(&names.all_prefix()))
             .into_iter()
             .collect();
         let lent: Vec<(JobId, u64, String)> = reader

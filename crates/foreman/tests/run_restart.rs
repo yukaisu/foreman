@@ -31,7 +31,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use store_common::snapshot_of;
-use worker_common::{AI3, Running, run_scene, temp_dir, wait_until, wait_until_or};
+use worker_common::{AI3, Running, ask_system, run_scene, temp_dir, wait_until, wait_until_or};
 
 /// 一個劇本的現場：自己的資料夾、資料檔、工人名字的開頭。結束時把這個開頭底下的單位全部強制砍掉。
 struct Stage {
@@ -172,13 +172,13 @@ impl Stage {
 
     /// 系統現在回報的主程序。
     fn proc_now(&self, unit: &str) -> Option<ProcId> {
-        self.sys.procs(unit).unwrap().get(unit).copied()
+        ask_system("問主程序", || self.sys.procs(unit))
+            .get(unit)
+            .copied()
     }
 
     fn listed(&self, unit: &str) -> bool {
-        self.sys
-            .alive(&self.names.all_prefix())
-            .unwrap()
+        ask_system("列出工人", || self.sys.alive(&self.names.all_prefix()))
             .iter()
             .any(|u| u == unit)
     }

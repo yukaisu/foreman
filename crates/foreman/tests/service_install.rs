@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 use store_common::snapshot_of;
-use worker_common::{run_scene, temp_dir, wait_until, wait_until_or};
+use worker_common::{ask_system, run_scene, temp_dir, wait_until, wait_until_or};
 
 /// 一個劇本的現場。
 struct Stage {
@@ -252,7 +252,9 @@ impl Stage {
 
     /// 系統現在回報的工人主程序。
     fn worker_now(&self, unit: &str) -> Option<ProcId> {
-        self.workers.procs(unit).unwrap().get(unit).copied()
+        ask_system("問主程序", || self.workers.procs(unit))
+            .get(unit)
+            .copied()
     }
 }
 
