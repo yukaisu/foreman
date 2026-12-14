@@ -137,22 +137,14 @@ impl Door {
         match self {
             Door::Own(w) => w.handle().switch_table(act),
             Door::Daemon { .. } => {
-                let SwitchAct {
-                    job,
-                    to,
-                    how,
-                    why,
-                    seen,
-                    ..
-                } = act;
                 let ask = Ask::SwitchTable {
-                    job,
-                    to,
-                    how,
-                    why,
-                    seen,
+                    job: act.job,
+                    to: act.to,
+                    how: act.how,
+                    why: act.why,
+                    seen: act.seen,
                 };
-                self.ask(Some(job), ask)
+                self.ask(Some(act.job), ask)
             }
         }
     }

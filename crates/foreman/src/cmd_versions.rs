@@ -376,43 +376,30 @@ fn diff(ctx: &Ctx, name: &str, old: i64, new: i64) -> u8 {
 
 /// 「mockup 新加，其他三格沒改」。
 fn summary(d: &switch::Diff) -> String {
-    let pick = |list: &[(String, Mark)], want: Mark| -> Vec<String> {
-        list.iter()
-            .filter(|(_, m)| *m == want)
-            .map(|(n, _)| n.clone())
-            .collect()
+    let names = |list: &[(String, Mark)], want: &[Mark]| -> Vec<String> {
+        let hit = list.iter().filter(|(_, m)| want.contains(m));
+        hit.map(|(n, _)| n.clone()).collect()
     };
     let mut parts = Vec::new();
-    for (names, word) in [
-        (pick(&d.old, Mark::Changed), "改了"),
-        (pick(&d.new, Mark::Added), "新加"),
-        (pick(&d.old, Mark::Removed), "拿掉"),
+    for (list, want, word) in [
+        (&d.old, Mark::Changed, "改了"),
+        (&d.new, Mark::Added, "新加"),
+        (&d.old, Mark::Removed, "拿掉"),
     ] {
-        if !names.is_empty() {
-            parts.push(format!("{} {word}", names.join("、")));
+        let hit = names(list, &[want]);
+        if !hit.is_empty() {
+            parts.push(format!("{} {word}", hit.join("、")));
         }
     }
-    let same = d.old.iter().filter(|(_, m)| *m == Mark::Same).count();
-    let order_same = {
-        let kept = |l: &[(String, Mark)]| -> Vec<String> {
-            l.iter()
-                .filter(|(_, m)| !matches!(m, Mark::Added | Mark::Removed))
-                .map(|(n, _)| n.clone())
-                .collect()
-        };
-        kept(&d.old) == kept(&d.new)
-    };
-    if parts.is_empty() {
-        return if order_same {
-            "每一格都沒改".to_string()
-        } else {
-            "每一格都沒改，只換了順序".to_string()
-        };
-    }
-    if same > 0 {
+    let same = names(&d.old, &[Mark::Same]).len();
+    if same > 0 && !parts.is_empty() {
         parts.push(format!("其他 {same} 格沒改"));
     }
-    if !order_same {
+    if parts.is_empty() {
+        parts.push("每一格都沒改".to_string());
+    }
+    let kept = [Mark::Same, Mark::Changed];
+    if names(&d.old, &kept) != names(&d.new, &kept) {
         parts.push("順序也換了".to_string());
     }
     parts.join("，")

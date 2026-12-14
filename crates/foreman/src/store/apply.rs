@@ -1081,18 +1081,7 @@ pub(super) fn switch_back(
             "SELECT id, from_fp, seen_after, from_state, from_waiting_since, rows, how, undone_by \
              FROM job_switches WHERE job_id = ?1 ORDER BY id DESC LIMIT 1",
             [act.job],
-            |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                    r.get(7)?,
-                ))
-            },
+            |r| Last::try_from(r),
         )
         .optional()?;
     let no = StoreError::NoSwitch { job: act.job };
