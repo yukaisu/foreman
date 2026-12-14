@@ -1825,3 +1825,80 @@ fn row_53_failed_stop_request_is_retried_next_round_then_not_again() {
     r.ticks(5);
     assert_eq!(r.stops_of(99, 1), 1, "請成功之後不再請");
 }
+
+/// 讓之後每次改 `runs` 的期限都失敗（續期寫不進去）。
+fn fail_renewals(r: &Rig) {
+    Connection::open(&r.db)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER test_fail BEFORE UPDATE OF lease_until ON runs \
+             BEGIN SELECT RAISE(ABORT, '測試故意讓續期失敗'); END;",
+        )
+        .unwrap();
+}
+
+fn heal_renewals(r: &Rig) {
+    Connection::open(&r.db)
+        .unwrap()
+        .execute_batch("DROP TRIGGER test_fail;")
+        .unwrap();
+}
+
+#[test]
+fn row_54_three_beats_in_one_round_are_written_once() {
+    let mut r = rig("r54");
+    let jobs = [r.open(AI1), r.open(AI1), r.open(AI1)];
+    r.tick();
+    r.tick();
+    for job in jobs {
+        r.beat(job, 1, 1, Some(r.t));
+    }
+    let (count, _) = r.h.spent();
+    r.tick();
+    assert_eq!(r.h.spent().0, count + 1, "三個工人的續期只寫了一次");
+    assert_eq!(r.w().beats, 3);
+    for job in jobs {
+        assert_eq!(r.run_row(job, 1).lease_until, Some(r.t + 60 * SEC));
+    }
+}
+
+#[test]
+fn row_55_failed_renewal_is_written_next_round_and_not_expired_meanwhile() {
+    // 平常那輪：三個工人回報，續期寫失敗，下一輪（沒有新回報）照樣寫進去。
+    let mut r = rig("r55");
+    let jobs = [r.open(AI1), r.open(AI1), r.open(AI1)];
+    r.tick();
+    for job in jobs {
+        r.beat(job, 1, 1, None);
+    }
+    fail_renewals(&r);
+    r.tick();
+    assert!(r.has_error("續不了期"), "{:?}", r.w().errors);
+    let renewed_at = r.t;
+    heal_renewals(&r);
+    r.tick();
+    for job in jobs {
+        assert!(
+            r.run_row(job, 1).lease_until >= Some(renewed_at + 60 * SEC),
+            "工作 {job} 寫失敗的續期下一輪沒補寫"
+        );
+    }
+
+    // 補課那輪：工人之後都沒有新回報。補課續期寫失敗，下一輪已經過了資料檔裡的舊期限，
+    // 要照留著重寫的期限算、不判過期，並把它寫進去。
+    let mut r = rig("r55-away");
+    let job = r.open(AI1);
+    r.tick();
+    let lent_until = r.run_row(job, 1).lease_until.unwrap();
+    r.restart();
+    fail_renewals(&r);
+    r.tick_after(50 * SEC);
+    assert!(r.has_error("續不了期"), "{:?}", r.w().errors);
+    let away_until = r.t + 60 * SEC;
+    heal_renewals(&r);
+    r.tick_after(15 * SEC);
+    assert!(r.t > lent_until, "時間沒推過資料檔裡的舊期限");
+    assert_eq!(r.stops_of(job, 1), 0, "補課續期還沒寫進去就被判過期");
+    assert_eq!(r.w().lease_expired_alive, 0);
+    assert_eq!(r.run_row(job, 1).lease_until, Some(away_until));
+}
