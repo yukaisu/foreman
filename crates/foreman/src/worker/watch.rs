@@ -194,6 +194,8 @@ pub struct Report {
     pub unreadable: Vec<JobId>,
     /// 這一輪遇到的錯，一筆一句。句子不帶時間，印的那一層才認得出「跟上一輪同一個錯」。
     pub errors: Vec<String>,
+    /// 這一輪（上一次 `tick` 結尾到這一次結尾，含巡查交工人時起工人的）叫了幾次系統指令、合計花多久。
+    pub sys: (u64, Duration),
 }
 
 /// 送一件事給資料檔的結果。
@@ -249,6 +251,8 @@ pub struct Watcher<V: Services> {
     /// 這一輪累積中的、上一輪做完的。
     current: Report,
     last: Report,
+    /// 上一次 `tick` 結尾時系統指令的累計（次數, 時間），這一輪的減它。
+    sys_mark: (u64, Duration),
 }
 
 impl<V: Services> Watcher<V> {
@@ -279,6 +283,7 @@ impl<V: Services> Watcher<V> {
             blocked_since: BTreeMap::new(),
             current: Report::default(),
             last: Report::default(),
+            sys_mark: (0, Duration::ZERO),
         })
     }
 
@@ -730,6 +735,12 @@ impl<V: Services> Watcher<V> {
         let catch_up = std::mem::take(&mut self.catch_up);
         self.round(now, catch_up);
         self.lent_now.clear();
+        let spent = self.services.spent();
+        self.current.sys = (
+            spent.0.saturating_sub(self.sys_mark.0),
+            spent.1.saturating_sub(self.sys_mark.1),
+        );
+        self.sys_mark = spent;
         self.last = std::mem::take(&mut self.current);
     }
 
@@ -1244,6 +1255,10 @@ impl<V: Services> Hand for Watcher<V> {
             ("強制砍", r.killed, "個"),
             ("收不掉停下", r.stuck, "件"),
         ];
+        report.sys = (
+            r.sys.0,
+            u64::try_from(r.sys.1.as_millis()).unwrap_or(u64::MAX),
+        );
         for e in &r.errors {
             report.errors.push(e.clone());
         }

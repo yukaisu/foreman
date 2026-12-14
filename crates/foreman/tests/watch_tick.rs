@@ -88,6 +88,8 @@ struct World {
     stop_fails: u32,
     /// 問過「哪些還活著」幾次。
     alive_asked: u32,
+    /// 五個動作合計被叫幾次（`spent` 回它）。
+    calls: u64,
     starts: Vec<String>,
     commands: Vec<Vec<OsString>>,
     stops: Vec<String>,
@@ -128,6 +130,7 @@ impl Services for Sys {
     fn start(&self, unit: &str, cmd: &WorkerCommand) -> Result<Started, ServiceError> {
         let hook = {
             let mut w = self.w();
+            w.calls += 1;
             if w.unreachable {
                 return Err(ServiceError("測試：問不到".to_string()));
             }
@@ -153,6 +156,7 @@ impl Services for Sys {
 
     fn stop(&self, unit: &str) -> Result<(), ServiceError> {
         let mut w = self.w();
+        w.calls += 1;
         if w.unreachable {
             return Err(ServiceError("測試：問不到".to_string()));
         }
@@ -166,6 +170,7 @@ impl Services for Sys {
 
     fn kill(&self, unit: &str) -> Result<(), ServiceError> {
         let mut w = self.w();
+        w.calls += 1;
         if w.unreachable {
             return Err(ServiceError("測試：問不到".to_string()));
         }
@@ -176,6 +181,7 @@ impl Services for Sys {
     fn alive(&self, prefix: &str) -> Result<Vec<String>, ServiceError> {
         let mut w = self.w();
         w.alive_asked += 1;
+        w.calls += 1;
         if w.unreachable || w.list_fails {
             return Err(ServiceError("測試：問不到".to_string()));
         }
@@ -189,6 +195,7 @@ impl Services for Sys {
     fn procs(&self, prefix: &str) -> Result<BTreeMap<String, ProcId>, ServiceError> {
         let mut w = self.w();
         w.procs_asked += 1;
+        w.calls += 1;
         if w.unreachable || w.procs_fail {
             return Err(ServiceError("測試：問不到主程序".to_string()));
         }
@@ -197,6 +204,10 @@ impl Services for Sys {
             .filter(|u| u.starts_with(prefix))
             .filter_map(|u| w.procs.get(u).map(|p| (u.clone(), *p)))
             .collect())
+    }
+
+    fn spent(&self) -> (u64, std::time::Duration) {
+        (self.w().calls, std::time::Duration::ZERO)
     }
 }
 
@@ -1901,4 +1912,19 @@ fn row_55_failed_renewal_is_written_next_round_and_not_expired_meanwhile() {
     assert_eq!(r.stops_of(job, 1), 0, "補課續期還沒寫進去就被判過期");
     assert_eq!(r.w().lease_expired_alive, 0);
     assert_eq!(r.run_row(job, 1).lease_until, Some(away_until));
+}
+
+#[test]
+fn row_56_round_report_counts_system_calls_including_starts() {
+    // 第一輪是補課：問名單 1、起 1、問程序編號 1、補課核對主程序 1。
+    let mut r = rig("r56");
+    r.open(AI1);
+    assert_eq!(r.tick().sys.0, 4);
+    assert_eq!(r.w().sys.0, 4);
+    // 先空巡一輪（補課那輪），再起 1 個：問名單 1、起 1、問程序編號 1。
+    let mut r = rig("r56-plain");
+    r.tick();
+    r.open(AI1);
+    assert_eq!(r.tick().sys.0, 3);
+    assert_eq!(r.tick().sys.0, 1, "沒事做的一輪只問一次名單");
 }

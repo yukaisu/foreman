@@ -76,6 +76,10 @@ pub trait Store {
     fn mark_done(&self, effect: EffectId) -> Result<(), StoreError>;
     fn open_children(&self, req: OpenChildren) -> Result<Opened, StoreError>;
     fn move_job(&self, act: MoveAct) -> Result<Applied, StoreError>;
+    /// 到現在為止等寫入回覆的次數與累計時間（給印「慢的那一輪時間花在哪」用）。沒有在記的回 0。
+    fn spent(&self) -> (u64, Duration) {
+        (0, Duration::ZERO)
+    }
 }
 
 impl Store for Handle {
@@ -90,6 +94,9 @@ impl Store for Handle {
     }
     fn move_job(&self, act: MoveAct) -> Result<Applied, StoreError> {
         Handle::move_job(self, act)
+    }
+    fn spent(&self) -> (u64, Duration) {
+        Handle::spent(self)
     }
 }
 
@@ -155,6 +162,10 @@ pub struct Report {
     pub timed_out: Vec<(JobId, u64)>,
     /// 做工人的那一塊這一輪的數字：（做了什麼, 幾, 單位），由 `Hand::report_into` 填。
     pub hand: Vec<(&'static str, u32, &'static str)>,
+    /// 這一輪叫系統指令的（次數, 毫秒），由 `Hand::report_into` 填；沒有工人的那一塊是 0。
+    pub sys: (u64, u64),
+    /// 這一輪等寫資料檔回覆的（次數, 毫秒）。所有寫入的複本合計，指令通道同時寫的也算進去。
+    pub writes: (u64, u64),
 }
 
 /// 一筆處理完的去向。
@@ -232,6 +243,7 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
     /// 一輪巡查。時間由叫它的一方傳（測試傳固定的）。只有寫入的執行緒已經結束（`Closed`）回 `Err`。
     pub fn tick(&mut self, now: Millis) -> Result<Report, StoreError> {
         let began = Instant::now();
+        let wrote = self.store.spent();
         let mut report = Report::default();
         if self
             .last_tick
@@ -324,6 +336,11 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         // 工人剛交回的先收，再判開始與逾時。
         self.push_starts(now, &mut report)?;
         self.check_timeouts(now, &mut report)?;
+        let wrote_now = self.store.spent();
+        report.writes = (
+            wrote_now.0.saturating_sub(wrote.0),
+            u64::try_from(wrote_now.1.saturating_sub(wrote.1).as_millis()).unwrap_or(u64::MAX),
+        );
         Ok(report)
     }
 
