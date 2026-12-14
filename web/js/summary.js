@@ -17,9 +17,11 @@ const modeActs = (rs, said) => {
   if (said) rs.whys.delete(whyText('needs_pick'));
   return h('div', { class: 'acts' }, whyLine(rs), rs.res);
 };
-const sentence = ({ lead, strong, tail }, cls) => h('span', { class: 'say' }, lead, strong ? h('b', { class: cls }, strong) : null, tail);
+// onStrong：粗字那段變成按得動的（回顧中「還有 N 件沒選去處」點了總表只看那幾件）。
+const sentence = ({ lead, strong, tail }, cls, onStrong = null) => h('span', { class: 'say' }, lead,
+  strong ? (onStrong ? h('button', { class: `lk ${cls}`, type: 'button', 'data-only-pick': 'unpicked', title: '總表只看這幾件', on: { click: onStrong } }, strong) : h('b', { class: cls }, strong)) : null, tail);
 
-// env：{view, tz, ctx, redraw, reveal}。reveal(jobId) 在總表找那件並捲過去，找不到回 false。
+// env：{view, tz, ctx, redraw, reveal, setOnly}。reveal(jobId) 在總表找那件並捲過去，找不到回 false；setOnly(條件) 總表只看某幾件。
 export function summaryRows(env) {
   const s = env.view.snapshot;
   const rows = [standupRow(env)];
@@ -203,7 +205,7 @@ function reviewRow(env) {
         h('div', { class: 'acts' }, button(ctx, r, null, 'B10', '看摘要', { always: true, onClick: () => openList('later', { fresh: true }) }), r.res))));
   }
   return h('div', { class: 'sumrow rv', 'data-sum': 'mode' },
-    h('div', { class: 'sh' }, h('b', {}, '回顧中'), sentence(reviewSentence(line, tz), 'hl'), h('span', { class: 'btns' }, close)),
+    h('div', { class: 'sh' }, h('b', {}, '回顧中'), sentence(reviewSentence(line, tz), 'hl', env.setOnly ? () => env.setOnly({ kind: 'unpicked' }) : null), h('span', { class: 'btns' }, close)),
     modeActs(rs, line?.unpicked > 0),
     items.length ? h('div', { class: 'exp' }, items) : null);
 }

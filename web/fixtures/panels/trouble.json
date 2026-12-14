@@ -89,6 +89,14 @@
       "mockup": null,
       "outputs": null,
       "chat": [{"who":"ai","at":1796785200000,"text":"開始前要等的「門市資料匯入」被取消了，這件先停下。"}]
+    },
+    "461": {
+      "summary": {"want":"書目頁的出版社名字點了列出同一家出版社的書。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"context":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null},
+      "plan": null,
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": []
     }
   },
   "revisions": {},

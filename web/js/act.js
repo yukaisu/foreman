@@ -154,9 +154,11 @@ function actionOf(code, action) {
   return action;
 }
 
-// 按下一顆會改東西的按鈕。me：{code, action, variant, key, job, check, input, reason, scope, draftKeys, onOk}
+// 按下一顆會改東西的按鈕。me：{code, action, variant, key, job, check, input, reason, scope, draftKeys, onOk, onBad, okText}
 //   job 是那件工作（頁面層是 null）；input 是函式或值，函式回 null＝不送；reason 為 true 先出原因框；
-//   draftKeys 是送出成功後要清掉的打字格鍵；onOk(reply) 成功後再做的事；onBad() 沒成功時、重畫前再做的事。
+//   draftKeys 是送出成功後要清掉的打字格鍵；onOk(reply) 成功後再做的事；onBad() 沒成功時、重畫前再做的事；
+//   okText(reply, input) 成功時取代「完成」那兩個字，把話說完（例：「完成：已放到 12/10 09:00」）。
+// 畫面上一次只留最近按的那顆的「完成」：按下一顆時，別顆成功的字清掉（「沒成功」留著，免得漏看）。
 // 回一個字說這次怎麼了：armed（第一下）、need_reason（原因空白）、busy（還在送）、no_input、ok、bad、unpaired。
 export async function press(me) {
   const action = actionOf(me.code, me.action);
@@ -197,6 +199,7 @@ export async function press(me) {
   const body = { format: 3, button: me.code, action, job: job ? job.id : null, version: job ? job.version : null, check: me.check ?? null, input };
   const key = scopeOf(me);
   pending.add(id);
+  for (const [k, r] of results) if (k !== key && r.phase === 'ok') results.delete(k);
   results.set(key, { code: me.code, phase: 'pending', text: '處理中…' });
   deps.redraw();
   let reply;
@@ -227,7 +230,13 @@ export async function press(me) {
     deps.redraw();
     return 'unpaired';
   }
-  results.set(key, { code: me.code, phase: said.phase, text: said.text });
+  let text = said.text;
+  if (said.phase === 'ok' && typeof me.okText === 'function') {
+    try {
+      text = me.okText(reply, input) || text;
+    } catch {}
+  }
+  results.set(key, { code: me.code, phase: said.phase, text });
   if (said.phase !== 'ok') {
     // 要原因的沒成功：原因框照樣開著（字也還在），改一改再按；處理中已經開了別顆的就不搶。
     if (me.reason && !armed) armed = { id, at: deps.now(), timed: false };

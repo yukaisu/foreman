@@ -8,7 +8,7 @@ import {
   idleOf,
   pairText,
   ago, childLine, clock, dayLabel, goalDone, headline, idle, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
-  reviewSentence, snoozeChoices, snoozeText, standupHead, sysLines, unpickedNote, waited, waitsText, weekRange, whyText,
+  reviewSentence, snoozeChoices, snoozeText, standupHead, sysLines, unpickedNote, waited, waitsText, weekRange, whyText, quizDoneText
 } from '../js/text.js';
 
 const TZ = 'Asia/Taipei';
@@ -139,13 +139,14 @@ test('第一行粗字：各類的例外', () => {
   const j = (kind, more = {}) => ({ id: 1, title: '標題', state: 'needs_you', you: { kind, asks: null, other: null, detail: null, ...more } });
   assert.equal(headline({ id: 1, title: '標題', state: 'working', you: null }), '標題');
   assert.equal(headline(j('approve_plan', { asks: '計畫寫好了' })), '計畫寫好了');
-  assert.equal(headline(j('approve_plan')), 'AI 在等你，按〔看摘要〕');
+  assert.equal(headline(j('approve_plan')), 'AI 停下來了，沒寫原因；打開摘要看它做到哪');
   assert.equal(headline(j('missing_fact', { detail: { fact: 'ui' } })), '要你補一項：ui');
   assert.equal(headline(j('missing_fact', { asks: '要改畫面嗎？', detail: { fact: 'ui' } })), '要你補一項：要改畫面嗎？');
   assert.equal(headline(j('child_cancelled', { detail: { count: 2 } })), '2 件子工作被取消了，剩下的要照樣做完嗎？');
   assert.equal(headline({ ...j('unreadable'), state: 'failed' }), '這條讀不出來');
   assert.equal(headline(j('by_hand', { detail: { items: [], local_update: { repo: 'findmybook', raw: 'x' } } })), '合併好了，但你電腦上的 findmybook repo 沒跟著更新');
-  assert.equal(headline(j('other', { other: 'gate_unknown' })), '等你處理（關卡沒標是哪一種）');
+  assert.equal(headline(j('other', { other: 'gate_unknown' })), 'AI 停在一個要你點頭的地方，但沒說是什麼事');
+  assert.equal(headline(j('other', { other: 'after_cancelled' })), '這件原本要等的那件被取消了，還要做嗎？');
   assert.equal(headline(j('other', { other: 'brand_new' })), '等你處理（brand_new）');
   assert.equal(headline(j('brand_new_kind', { asks: '問句' })), '等你處理（brand_new_kind）');
 });
@@ -294,4 +295,17 @@ test('沒動從哪算：最後一次輸出與這一輪開始取比較晚的；�
   assert.equal(idleOf({ last_output_at: null, run_started_at: now - 40 * 60000 }, now), '40 分鐘沒動');
   assert.equal(idleOf({ last_output_at: null, run_started_at: null }, now), null);
   assert.equal(idleOf(null, now), null);
+});
+
+test('答完的那頁：沒答過也沒有答案的是跳過，寫「跳過，沒答」；看了答案、答過的照狀態寫', () => {
+  assert.equal(quizDoneText({ state: 'done', tries: [], answer: null }), '跳過，沒答');
+  assert.equal(quizDoneText({ state: 'done', tries: [], answer: '答案' }), '答完了');
+  assert.equal(quizDoneText({ state: 'done', tries: [{ answer: 'x' }], answer: null }), '答完了');
+  assert.equal(quizDoneText({ state: 'retry', tries: [], answer: null }), '沒全對，再答一次');
+});
+
+test('連不上時頁頂那條補一句：會改東西的按鈕先不能按；提醒兩種帶 key 才收得起', () => {
+  const lines = sysLines(view({ transport: 'down', snapshot: snap({ upgrade_raw: '換不過去', health: [{ raw: '磁碟快滿', since: NOW }] }) }));
+  assert.ok(lines.find((l) => l.kind === 'stale').text.endsWith('會改東西的按鈕先不能按，看東西照常。'));
+  assert.deepEqual(lines.filter((l) => l.key).map((l) => l.key), ['upgrade:換不過去', 'health:磁碟快滿']);
 });
