@@ -75,7 +75,20 @@ fn run_script(dir: &Path, args: &[&str]) -> Ran {
 
 /// 照 `fakes` 寫出假測試檔與清單，帶 `--list`（再加 `extra`）跑腳本。
 fn run_fakes(test: &str, fakes: &[Fake], extra: &[&str]) -> Ran {
+    run_fakes_edited(test, fakes, extra, |script| script)
+}
+
+/// 同 `run_fakes`，但跑之前先用 `edit` 改複製過去的腳本。
+fn run_fakes_edited(
+    test: &str,
+    fakes: &[Fake],
+    extra: &[&str],
+    edit: impl Fn(String) -> String,
+) -> Ran {
     let dir = scratch(test);
+    let copied = dir.join("scripts/test-parallel.sh");
+    let script = std::fs::read_to_string(&copied).unwrap();
+    std::fs::write(&copied, edit(script)).unwrap();
     let crate_dir = dir.join("crates/fake");
     let mut list = String::new();
     for f in fakes {
@@ -278,4 +291,37 @@ fn alone_one_starts_after_all_others_end() {
         let ended = read_ns(&ran.marks().join(format!("{n}.end")));
         assert!(started > ended, "單獨跑的比 {n} 先起了");
     }
+}
+
+/// 名字同時在先起清單與單獨跑清單裡：只跑一次，而且照單獨跑。
+#[test]
+fn name_in_both_lists_runs_once_and_alone() {
+    let ran = run_fakes_edited(
+        "tp-both",
+        &[
+            fake("both", "date +%s%N >> \"$M/both.start\""),
+            fake("a", "sleep 0.3; date +%s%N > \"$M/$N.end\""),
+        ],
+        &[],
+        |script| {
+            let set = |s: String, key: &str| {
+                let old = s.lines().find(|l| l.starts_with(key)).unwrap().to_string();
+                s.replace(&old, &format!("{key}(both)"))
+            };
+            set(set(script, "first="), "alone=")
+        },
+    );
+    assert_eq!(ran.code, Some(0), "{}", ran.all);
+    let starts = std::fs::read_to_string(ran.marks().join("both.start")).unwrap();
+    assert_eq!(starts.lines().count(), 1, "跑了不只一次：{}", ran.all);
+    assert!(
+        ran.last_line().starts_with("2 個測試檔：2 過、0 不過"),
+        "{}",
+        ran.all
+    );
+    let started: u128 = starts.trim().parse().unwrap();
+    assert!(
+        started > read_ns(&ran.marks().join("a.end")),
+        "沒有照單獨跑"
+    );
 }
