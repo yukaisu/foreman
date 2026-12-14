@@ -102,7 +102,7 @@
 | `state` | 本週的哪一組，見下面「三個分類欄」；不在本週是 null | 代號 | 可 | 看原因，見「版本號」 | 一部分有，見對照表 |
 | `you` | 等你的事，見下面「`you`」；沒在等你是 null | 物件 | 可 | 會 | `kind`、`blocks_ai`、`other` 一部分有，見對照表；`since`、`unreadable` 的 `detail` 有；`asks` 第 2 關叫 AI 那層補；`choose` 的選項與後果第 2 關叫 AI 那層補 |
 | `waits_for` | 在等什麼：`{jobs: [{id, title}], until}`，`jobs` 只列還沒結束的（做完、取消都算結束），`until` 是還沒到的排定時間或 null；`jobs` 都結束了、而且沒有還沒到的排定時間，就整個是 null（不給空的 `jobs` 加已經過了的時間）。等的那件被取消時這件不在「在等」組，會停下等你（`you.other` 是 `after_cancelled`，見對照表），這裡照樣只列還沒結束的 | 物件 | 可 | 會 | 有 |
-| `ai` | 背景 AI：`{running, last_output_at, doing}`，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at` 資料檔有，組畫面資料那一關接；`doing` 第 2 關叫 AI 那層補 |
+| `ai` | 背景 AI：`{running, last_output_at, run_started_at, doing}`，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at` 資料檔有，組畫面資料那一關接；`run_started_at` 是每次執行那張表還沒結束那列的開始時間，同一關接；`doing` 第 2 關叫 AI 那層補 |
 | `snooze` | 晚點提醒：`{until, on_news}`；沒按過是 null | 物件 | 可 | 不會 | 第 4 關網頁後端補 |
 | `progress` | 進度格：`{track, at}`，見下面「`progress`」 | 物件 | 可 | 會 | 第 3 關步驟表格子標進度段後補 |
 | `pr` | PR：`{number, state}`，`state` 是 `checking` 等檢查或等審、`mergeable` 可以合、`merged` 已合併、`draft` 草稿、`closed` 已關 | 物件 | 可 | 會 | 第 4 關開 PR 那件補 |
@@ -125,7 +125,7 @@
 |---|---|
 | `changed_at` | 資料檔裡這件現在的更新時間 |
 | `grants` | 四個都給 null |
-| `ai` | `{running: null, last_output_at: null, doing: null}` |
+| `ai` | `{running: null, last_output_at: null, run_started_at: null, doing: null}` |
 | `buttons` | `{}`（一顆都不畫） |
 | `approved_waiting_start` | false |
 | `merged_in` | `[]` |
@@ -211,7 +211,7 @@
 
 ### `ai`
 
-`{running, last_output_at, doing}`：`running` 是 true＝做事的 AI 程式還在、false＝不在（停著等你、還沒開始、做完，或該在卻不在＝`ai_gone`）、null＝不知道（後端還沒查到，或這件讀不出來）。在跑的是程式格子時 `running` 是 true（控制程式自己在做，不看 AI）；AI 格子看工人：借出去、期限還沒到是 true，期限過了或確認不在是 false，還沒派出去是 null；`last_output_at` 是背景 AI 最後一次有輸出的時間，畫面算「40 分鐘沒動」；`doing` 是一句現在在做什麼（AI 寫），null 時畫面寫標題。
+`{running, last_output_at, run_started_at, doing}`：`running` 是 true＝做事的 AI 程式還在、false＝不在（停著等你、還沒開始、做完，或該在卻不在＝`ai_gone`）、null＝不知道（後端還沒查到，或這件讀不出來）。在跑的是程式格子時 `running` 是 true（控制程式自己在做，不看 AI）；AI 格子看工人：借出去、期限還沒到是 true，期限過了或確認不在是 false，還沒派出去是 null；`last_output_at` 是背景 AI 最後一次有輸出的時間（這件所有執行裡最晚的那次，重新開始後新一輪還沒輸出時是上一輪的）；`run_started_at` 是這一輪什麼時候開始（還沒結束那次執行的開始時間，沒有在跑的執行是 null）；畫面拿這兩個取比較晚的那個算「40 分鐘沒動」，剛按〔開始寫程式〕或〔重新開始〕時寫「0 分鐘沒動」，不會拿上一輪的時間寫成「8 小時沒動」；`doing` 是一句現在在做什麼（AI 寫），null 時畫面寫標題。
 
 ### `snooze`
 
@@ -232,7 +232,7 @@
            "asks": "計畫寫好了：庫存從門市系統每小時抓一次，要核准嗎？",
            "other": null, "more": [], "detail": null },
   "waits_for": null,
-  "ai": { "running": false, "last_output_at": 1796770700000, "doing": null },
+  "ai": { "running": false, "last_output_at": 1796770700000, "run_started_at": null, "doing": null },
   "snooze": null, "progress": { "track": "work", "at": 1 }, "pr": null,
   "grants": { "plan": false, "merge": false, "children_plan": null, "children_merge": null },
   "intended": null, "delivered": null, "dropped_reason": null, "seen_at": null,
@@ -402,6 +402,8 @@
 | `snooze` | 使用者自己的提醒，不影響工作 |
 | `seen_at` | 使用者看過哪些，不影響工作；整包的 `last_seen_all_at` 也一樣 |
 | `goal` | 掛到哪個目標不影響工作怎麼走 |
+
+`ai.run_started_at` 不在這張表：它只在新一輪開始時變，那時工作的狀態也跟著變，版本號本來就會加一。
 
 後端要把這六樣存在版本號管不到的地方，改它們不走加版本號的那條寫入。`state` 每次產資料時現算：AI 不在了 `state` 變成 `ai_gone`，但版本號不變。
 

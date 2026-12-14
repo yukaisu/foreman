@@ -8,9 +8,9 @@ import { draft, setDraft } from './act.js';
 import { openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, panel as getPanel } from './source.js';
 import {
-  button, byHandList, checkbox, directionLabel, factInputs, firstQuestion, handItems, newJobActs, rowState, snoozeArea, stateIcon, whyLine, workButtons,
+  button, byHandList, checkbox, directionLabel, factInputs, firstQuestion, handItems, newJobActs, quizToggle, rowState, snoozeArea, stateIcon, whyLine, workButtons,
 } from './rows.js';
-import { NOT_YET } from './topbar.js';
+import { quizArea, quizOf } from './quiz.js';
 import { pickerBack } from './picker.js';
 
 // 面板摘要的十三個欄位：格式說明「面板的摘要」表的第二份（format-sync 測試比）。
@@ -117,9 +117,11 @@ async function retry(key, q) {
 
 // from {label, onClick, key}：從左欄清單打開時，標題第一段換成它（點了回清單），關掉時焦點還給左欄那一項；總表打開是 null。
 // 打開後那件換了去處（例：在面板裡按〔本週做〕離開以後），標題第一段改回它現在的組名，不再指回已經沒有它的清單。
+// from.place 是打開它的那份清單的去處；那件本來就不在這份清單（例：放棄清單裡〔看那件〕打開的是它被併進去、還在做的那件），
+// 一打開就寫它現在的組名（「在做 › 那件」），不寫「放棄 › 那件」。
 export function openJobPanel(job, tab = null, from = null) {
   const key = `job:${job.id}`;
-  const back = from ? { ...from, place: job.place } : null;
+  const back = from ? { ...from, place: from.place ?? null } : null;
   if (!jobSpec(job.id, back)) return;
   // 每次打開都重抓一次（對話、示意圖會變），上次的內容先照樣畫；連不上時 loadEntry 當場記成拿不到，所以 spec 在它之後才組。
   loadEntry(key, { job: job.id });
@@ -357,7 +359,8 @@ function actionFoot(job, ctx) {
       if (job.buttons?.B23) notes.push('放棄整件要寫一句原因，按兩下才送出。');
       break;
     case 'report':
-      line.push(b('B27', '看完了', { cls: '', action: 'report_seen' }), b('B28', '附 1 題', { cls: 'line', local: () => fill(rs.res, NOT_YET) }));
+      line.push(b('B27', '看完了', { cls: '', action: 'report_seen' }), quizToggle(ctx, rs, job));
+      if (job.buttons?.B28 && ctx.isOpen(`quiz:${job.id}`)) more.push(quizArea({ button, whyLine, ctx, job, rs: rowState(`quiz:${quizOf(ctx.snapshot, job)?.id}`) }));
       break;
     case 'by_hand':
       if (handItems(job).length > 1) more.push(byHandList(job, ctx, rs));

@@ -508,6 +508,7 @@ const NESTED: &[(&str, T)] = &[
         Obj(&[
             ("running", Opt(&Bool)),
             ("last_output_at", Opt(&Time)),
+            ("run_started_at", Opt(&Time)),
             ("doing", Opt(&Str)),
         ]),
     ),

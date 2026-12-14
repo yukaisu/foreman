@@ -96,6 +96,13 @@ export function idle(at, now) {
   return s === null ? null : `${s}沒動`;
 }
 
+// 「沒動」從哪個時間算：最後一次有輸出、這一輪開始，取比較晚的那個。重新開始後新一輪還沒輸出時，
+// last_output_at 還是上一輪的，只看它會把剛開始的寫成「8 小時沒動」（格式說明「### `ai`」）。
+export function idleOf(ai, now) {
+  const times = [ai?.last_output_at, ai?.run_started_at].filter(isTime);
+  return times.length ? idle(Math.max(...times), now) : null;
+}
+
 // 「12/11 09:00」（24 小時制，照給的時區）
 export function clock(ms, timeZone) {
   if (!isTime(ms)) return '時間不明';

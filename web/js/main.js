@@ -2,7 +2,7 @@
 import { act, load, nowMs, pair, webVersionChanged } from './source.js';
 import { bindTop, openPair, renderBroken, renderTop } from './topbar.js';
 import { openMenu, renderSide, setPlanEntry } from './side.js';
-import { refreshTable, renderTable, markMerged } from './table.js';
+import { isMerged, refreshTable, renderTable, markMerged } from './table.js';
 import { setupAct } from './act.js';
 import { redrawPanel, setupPanel } from './panel.js';
 import { setupViews } from './views.js';
@@ -69,7 +69,7 @@ setupPanel(() => {
   refreshTable(view);
 });
 setupViews({ getView: () => view, tz: TIME_ZONE, markMerged, reload });
-setupLists({ getView: () => view, tz: TIME_ZONE, markMerged, reload, redraw, openMenu: () => openMenu(view) });
+setupLists({ getView: () => view, tz: TIME_ZONE, markMerged, isMerged, reload, redraw, openMenu: () => openMenu(view) });
 bindTop(() => view, {
   onMenu: () => openMenu(view),
   pair,
