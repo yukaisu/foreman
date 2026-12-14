@@ -1758,3 +1758,75 @@ fn row_50_owner_unreadable_from_disk_moves_nothing_and_retries() {
     assert!(r.work(job).join("做到一半.txt").exists(), "沒被搬開");
     assert!(named(&work_root(&r.runs), "j1.old-").is_empty());
 }
+
+/// `AI1` 的下一版：最前面插一個關卡，AI 那格從第 0 格變第 1 格。
+const AI1_PRE: &str = r#"title = "一格 AI"
+name = "ai1"
+format = 1
+
+[[step]]
+id = "pre"
+kind = "gate"
+title = "先看需求"
+
+[[step]]
+id = "x"
+kind = "ai"
+prompt = "p/a.md"
+"#;
+
+#[test]
+fn row_51_halted_ai_switched_to_another_position_is_still_interrupted() {
+    // 被停掉的 AI 格換到步驟表新版、位置從第 0 格變第 1 格，再開始：派工單照樣說上次被中斷
+    // （換版把每次執行的格子序號跟著改了），格子名與第幾次進格不變，所以改動清單沿用同一份底
+    // （底的檔名只看這兩個，見 worker/collect.rs 的 `base_name`）。
+    // 拿掉換版時改每次執行格子序號那段（store/apply.rs 的 `renumber`）這列會紅。
+    let mut r = rig("r51");
+    let h = r.h.clone();
+    let publish = |table: &str| {
+        let p = foreman::store::Publish {
+            snapshot: snapshot_of(table, "做一件事"),
+            trial: false,
+            why: foreman::store::Words::new("測試").unwrap(),
+        };
+        h.publish_table(p, foreman::store::By::Cli).unwrap().version
+    };
+    publish(AI1);
+    let job = r.open(AI1);
+    r.tick();
+    move_to(
+        &r.h,
+        job,
+        foreman::store::Move::To(foreman::store::Shelf::Paused),
+        P,
+    )
+    .unwrap();
+    r.tick();
+    r.die(job, 1);
+    r.tick();
+    assert_eq!(r.run_row(job, 1).result.as_deref(), Some("halted"));
+    assert_eq!(publish(AI1_PRE), 2);
+    let seen = match Reader::open(&r.db).unwrap().job(job).unwrap().unwrap() {
+        Read::Ok(x) => x.row.version,
+        Read::Unreadable(u) => panic!("{}", u.error),
+    };
+    r.h.switch_table(foreman::store::SwitchAct {
+        job,
+        to: 2,
+        how: foreman::store::SwitchHow::MoveOn,
+        why: foreman::store::Words::new("換版").unwrap(),
+        seen,
+        by: foreman::store::By::Cli,
+    })
+    .unwrap();
+    assert_eq!(r.run_row(job, 1).step, 1, "上次那列的格子序號換成新版的");
+    bring_in_and_start(&r.h, job);
+    r.tick();
+    let (first, again) = (r.order(job, 1), r.order(job, 2));
+    assert!(again.interrupted, "換版後再開始，仍是被中斷的那一次進格");
+    assert_eq!((first.step, again.step), (0, 1));
+    assert_eq!(
+        (&again.step_name, again.entry),
+        (&first.step_name, first.entry)
+    );
+}
