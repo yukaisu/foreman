@@ -10,7 +10,7 @@ mod store_common;
 use foreman::store::read::Reader;
 use foreman::store::schema::{self, MIGRATIONS, latest};
 use foreman::store::writer::Writer;
-use foreman::store::{By, Changed, NewJob, Opening, Read, StoreError, Words};
+use foreman::store::{By, Changed, NewJob, Opening, PUBLISH_ROLES, Read, StoreError, Words};
 use foreman_core::decide::{Note, Status};
 use foreman_core::snapshot::{Frozen, freeze};
 use foreman_core::table::FileError;
@@ -525,29 +525,49 @@ fn the_history_of_opening_starts_with_opened_by_whoever_opened_it() {
     }
 }
 
-/// 資料檔 `history.actor` 的限制收的那幾個字，跟程式的 `By::ALL` 一樣：任一邊多一個就紅。
-/// 讀的是升級到最新的資料檔裡那張表現在的定義，之後哪一號改了那張表也照樣比得到。
+/// 資料檔裡每個 `actor IN (…)` 限制收的那幾個字，跟程式的 `By::ALL` 一樣；`table_publishes.role` 的限制跟
+/// `PUBLISH_ROLES` 一樣：任一邊多一個就紅。讀的是升級到最新的資料檔裡各表現在的定義，
+/// 之後哪一號改了那張表、或新表也記「是誰」，照樣比得到。
 #[test]
 fn the_files_actor_check_matches_the_programs_list() {
     let dir = temp_dir("open-actor-check");
     drop(open_writer(&dir));
-    let sql: String = read_only(&dir.join("foreman.db"))
-        .query_row(
-            "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'history'",
-            [],
-            |r| r.get(0),
-        )
+    let conn = read_only(&dir.join("foreman.db"));
+    let tables: Vec<(String, String)> = conn
+        .prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'table' AND sql IS NOT NULL")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
         .unwrap();
-    let (_, rest) = sql
-        .split_once("actor IN (")
-        .expect("history 表要有 actor IN (…) 的限制");
-    let (list, _) = rest.split_once(')').unwrap();
-    let mut in_file: Vec<String> = list
-        .split(',')
-        .map(|w| w.trim().trim_matches('\'').to_string())
-        .collect();
+    // 「<欄位> IN (」後面那串字，排好。
+    let words = |sql: &str, column: &str| -> Option<Vec<String>> {
+        let (_, rest) = sql.split_once(&format!("{column} IN ("))?;
+        let (list, _) = rest.split_once(')').unwrap();
+        let mut out: Vec<String> = list
+            .split(',')
+            .map(|w| w.trim().trim_matches('\'').to_string())
+            .collect();
+        out.sort();
+        Some(out)
+    };
     let mut in_program: Vec<String> = By::ALL.iter().map(|b| b.as_str().to_string()).collect();
-    in_file.sort();
     in_program.sort();
-    assert_eq!(in_file, in_program);
+    let with_actor: Vec<&str> = tables
+        .iter()
+        .filter_map(|(name, sql)| {
+            let in_file = words(sql, "actor")?;
+            assert_eq!(in_file, in_program, "{name} 的 actor 限制");
+            Some(name.as_str())
+        })
+        .collect();
+    assert_eq!(with_actor, ["history", "table_publishes"]);
+    let roles_sql = &tables
+        .iter()
+        .find(|(n, _)| n == "table_publishes")
+        .unwrap()
+        .1;
+    let mut roles: Vec<String> = PUBLISH_ROLES.iter().map(|r| r.to_string()).collect();
+    roles.sort();
+    assert_eq!(words(roles_sql, "role").unwrap(), roles);
 }

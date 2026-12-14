@@ -1,5 +1,8 @@
-//! `foreman job new <步驟表> --project … --title … [--stream 主線] [--moved-from 舊線代號] [--now] [--given 名字=值]…
-//! [--after 編號]… [--not-before 時間]`：開一件工作。
+//! `foreman job new <步驟表檔或表名> [--trial] --project … --title … [--stream 主線] [--moved-from 舊線代號] [--now]
+//! [--given 名字=值]… [--after 編號]… [--not-before 時間]`：開一件工作。
+//!
+//! 給表名（只有小寫英文、數字、`-`）就拿登記的現行版，加 `--trial` 拿試用版；給檔案就現讀現凍結。
+//! 用的那份要不要等於登記的版本由寫入那一層把關（`writer.rs` 的 `check_published`），這裡不另判一次。
 //!
 //! 開出來停著：還沒決定哪週做、還沒開始，要 `job start` 才動；帶 `--now` 直接放本週並開始，
 //! 開工作與開始是同一次寫入，開始那步出錯就整件不開。
@@ -10,15 +13,17 @@ use super::args::{NewCmd, NotBefore};
 use super::{Ctx, open_reader, report, text};
 use crate::cmd_table::{print_problems, read_under, say};
 use crate::inbox::door::Door;
+use crate::store::read::Reader;
 use crate::store::{By, JobId, Millis, NewJob, Opening, Words};
-use foreman_core::snapshot;
-use foreman_core::table::{FactType, Table, Value};
+use foreman_core::snapshot::{self, Frozen, Snapshot};
+use foreman_core::table::{self, FactType, Table, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
 
 pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
     let NewCmd {
         table,
+        trial,
         project,
         title,
         given,
@@ -48,21 +53,22 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
     let Ok(moved_from) = words(moved_from.as_deref(), "舊線代號不能是空白") else {
         return 2;
     };
-    let text = match std::fs::read_to_string(table_path) {
-        Ok(text) => text,
-        Err(e) => {
-            eprintln!("讀不到 {}：{e}", table_path.display());
-            return 2;
-        }
-    };
-    // 提示詞與腳本的路徑相對於表所在的資料夾，跟查表同一套讀法。
-    let dir = table_path.parent().unwrap_or(Path::new(""));
-    let (snapshot, frozen) = match snapshot::freeze(&text, &|rel| read_under(dir, rel)) {
-        Ok(pair) => pair,
-        Err(problems) => {
-            print_problems(&problems);
-            return 1;
-        }
+    let name = table_name(table_path);
+    if trial && name.is_none() {
+        eprintln!(
+            "--trial 只配表名（例如 foreman job new demo-gates --trial …）：給檔案時，檔案本身已經指明是哪一份"
+        );
+        return 2;
+    }
+    let (snapshot, frozen) = match &name {
+        Some(name) => match from_registry(ctx, name, trial) {
+            Ok(pair) => pair,
+            Err(code) => return code,
+        },
+        None => match from_file(table_path) {
+            Ok(pair) => pair,
+            Err(code) => return code,
+        },
     };
     if let Some(parent) = ctx.db.parent().filter(|p| !p.as_os_str().is_empty())
         && let Err(e) = std::fs::create_dir_all(parent)
@@ -90,12 +96,14 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
         stream,
         by: By::Cli,
     };
+    let fingerprint = new.snapshot.fingerprint.clone();
     let opened = door.open_job(new);
     let wait = waits(&after, not_before, at);
+    // 先放掉寫入的那一支再讀回：讀的那一層開的是另一條只能讀的連線。
+    drop(door);
+    let used = || used_version(ctx, &fingerprint, name.is_some());
     match opened {
         Ok(id) if now => {
-            // 先放掉寫入的那一支再讀回：讀的那一層開的是另一條只能讀的連線。
-            drop(door);
             let back = open_reader(&ctx.db).and_then(|r| match r {
                 Some(r) => r.job(id),
                 None => Ok(None),
@@ -103,6 +111,7 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
             say(&text::opened_now(
                 id,
                 &title,
+                used().as_deref(),
                 back,
                 wait.as_deref(),
                 &ctx.cmd(&format!("show {id}")),
@@ -111,14 +120,82 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
         }
         Ok(id) => {
             let wait = wait.map(|w| format!("；開始前{w}")).unwrap_or_default();
+            let used = used().map(|u| format!("，{u}")).unwrap_or_default();
             say(&format!(
-                "開好了：工作 {id}「{title}」，還沒決定哪週做、還沒開始{wait}（第 1 版）。要它動：{}",
+                "開好了：工作 {id}「{title}」{used}，還沒決定哪週做、還沒開始{wait}（第 1 版）。要它動：{}",
                 ctx.cmd(&format!("start {id} --seen 1"))
             ));
             0
         }
         Err(e) => report(ctx, &e),
     }
+}
+
+/// 給的是表名（只有小寫英文、數字、`-`，例如 `demo-gates`）就回它；其他（有 `/`、`.toml`）當檔案。
+pub fn table_name(arg: &Path) -> Option<String> {
+    let s = arg.to_str()?;
+    (!s.is_empty() && table::is_name(s)).then(|| s.to_string())
+}
+
+/// 讀檔、凍結。讀不到回結束碼 2，表不合格印問題、回 1。
+fn from_file(path: &Path) -> Result<(Snapshot, Frozen), u8> {
+    let text = std::fs::read_to_string(path).map_err(|e| {
+        eprintln!("讀不到 {}：{e}", path.display());
+        2u8
+    })?;
+    // 提示詞與腳本的路徑相對於表所在的資料夾，跟查表同一套讀法。
+    let dir = path.parent().unwrap_or(Path::new(""));
+    snapshot::freeze(&text, &|rel| read_under(dir, rel)).map_err(|problems| {
+        print_problems(&problems);
+        1
+    })
+}
+
+/// 從登記拿表名的現行版（`trial` 時是試用版）。沒發布過、沒有試用版印說明回 1。
+fn from_registry(ctx: &Ctx, name: &str, trial: bool) -> Result<(Snapshot, Frozen), u8> {
+    let reader = match open_reader(&ctx.db) {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            say(&format!("沒有照做：{}", never_published(name)));
+            return Err(1);
+        }
+        Err(e) => return Err(report(ctx, &e)),
+    };
+    match reader.published(name, trial) {
+        Ok(Some((snap, frozen, _))) => Ok((snap, frozen)),
+        Ok(None) => {
+            let why = match reader.table_state(name) {
+                Ok(Some((current, _))) => format!(
+                    "{name} 沒有試用版（現行版是表第 {current} 版）；要用現行版就拿掉 --trial"
+                ),
+                Ok(None) => never_published(name),
+                Err(e) => return Err(report(ctx, &e)),
+            };
+            say(&format!("沒有照做：{why}"));
+            Err(1)
+        }
+        Err(e) => Err(report(ctx, &e)),
+    }
+}
+
+fn never_published(name: &str) -> String {
+    format!(
+        "{name} 這張表沒發布過，用表名開不了；給步驟表檔的路徑開，或先 foreman table publish <檔案> --why <原因>"
+    )
+}
+
+/// 開好的這件用的是哪一版，印在「開好了」那句：用表名開、或用到試用版時印「用 X 表第 N 版」，
+/// 試用版另加「（試用版）」。讀不到、沒登記、用檔案開到現行版不印。
+fn used_version(ctx: &Ctx, fingerprint: &str, by_name: bool) -> Option<String> {
+    let reader: Reader = open_reader(&ctx.db).ok()??;
+    let (name, version) = reader.version_of(fingerprint).ok()??;
+    let (_, trial) = reader.table_state(&name).ok()??;
+    let is_trial = trial == Some(version);
+    if !by_name && !is_trial {
+        return None;
+    }
+    let tag = if is_trial { "（試用版）" } else { "" };
+    Some(format!("用 {name} 表第 {version} 版{tag}"))
 }
 
 /// 「要等工作 1、3 做完、最早 2 小時後」；兩樣都沒有回 `None`。重複的編號只印一次。

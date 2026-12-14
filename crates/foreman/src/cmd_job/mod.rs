@@ -152,7 +152,9 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::BadSnapshot(_)
         | StoreError::NoSuchSnapshot(_)
         | StoreError::BadState { .. }
-        | StoreError::BadMergeTarget { .. } => 1,
+        | StoreError::BadMergeTarget { .. }
+        | StoreError::NotPublished { .. }
+        | StoreError::Table { .. } => 1,
         StoreError::TooNew { .. }
         | StoreError::NotCurrent { .. }
         | StoreError::Db(_)

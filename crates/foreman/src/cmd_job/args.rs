@@ -1,7 +1,7 @@
 //! 讀 `foreman job …` 的參數。不用現成的參數套件：它的錯誤訊息是英文、改不成中文。
 //!
-//! 規矩：旗標放在哪個位置都可以；除了 `--now`，每個旗標後面接一個值（`--seen 3`）；`--now` 不接值，
-//! 寫成 `--now=…` 算打錯；`--given`、`--after` 可以給好幾次，其他旗標給兩次算打錯。
+//! 規矩：旗標放在哪個位置都可以；除了 `--now`、`--trial`，每個旗標後面接一個值（`--seen 3`）；
+//! 這兩個不接值，寫成 `--now=…` 算打錯；`--given`、`--after` 可以給好幾次，其他旗標給兩次算打錯。
 //! 打錯回一句中文，由呼叫的一方印用法、結束碼 2。
 //! `--not-before` 只在這裡認格式；「+2h」從現在算幾點，由開工作那一段用它的時鐘算。
 
@@ -66,7 +66,10 @@ pub enum Cmd {
 /// `job new` 讀好的參數。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewCmd {
+    /// 步驟表檔的路徑，或發布過的表名（只有小寫英文、數字、`-` 的當表名，見 `new::table_name`）。
     pub table: PathBuf,
+    /// 有給 `--trial`：用表名的試用版開（只配表名）。
+    pub trial: bool,
     pub project: String,
     pub title: String,
     /// `--given 名字=值`，照給的順序；值還沒照表轉型別。
@@ -106,6 +109,8 @@ struct Raw {
     moved_from: Option<String>,
     /// `--now` 給了沒（不接值）。
     now: Option<()>,
+    /// `--trial` 給了沒（不接值）。
+    trial: Option<()>,
     not_before: Option<String>,
     given: Vec<String>,
     after: Vec<String>,
@@ -114,7 +119,7 @@ struct Raw {
 }
 
 /// 不接值的旗標。
-const SWITCHES: [&str; 1] = ["--now"];
+const SWITCHES: [&str; 2] = ["--now", "--trial"];
 
 /// 後面接一個值的旗標。
 const FLAGS: [&str; 11] = [
@@ -148,6 +153,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
             "--stream",
             "--moved-from",
             "--now",
+            "--trial",
             "--after",
             "--not-before",
         ],
@@ -162,7 +168,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
     }
     match sub.as_str() {
         "new" => {
-            let [table] = take(raw.positional, "job new 後面要接一份步驟表的路徑")?;
+            let [table] = take(raw.positional, "job new 後面要接一份步驟表的路徑或表名")?;
             let mut seen_names: Vec<&str> = Vec::new();
             let mut given = Vec::new();
             for item in &raw.given {
@@ -189,6 +195,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
             Ok(Cmd::New {
                 cmd: NewCmd {
                     table: PathBuf::from(table),
+                    trial: raw.trial.is_some(),
                     project: raw.project.ok_or("job new 要給 --project <專案>")?,
                     title: raw.title.ok_or("job new 要給 --title <標題>")?,
                     given,
@@ -305,7 +312,12 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
         // 不接值的旗標先認：它不在 FLAGS 裡，放後面會被說成不認得。
         if SWITCHES.contains(&flag.as_str()) {
             raw.flags.push(flag.clone());
-            once(&mut raw.now, ()).ok_or_else(|| format!("{flag} 給了兩次"))?;
+            let slot = if flag == "--now" {
+                &mut raw.now
+            } else {
+                &mut raw.trial
+            };
+            once(slot, ()).ok_or_else(|| format!("{flag} 給了兩次"))?;
             continue;
         }
         // 先認旗標名、再吃值：不然 `--help` 會被說成「後面要接一個值」，指錯方向。

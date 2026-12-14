@@ -160,6 +160,8 @@ fn store_error_name(e: &StoreError) -> &'static str {
         StoreError::Io(_) => "Io",
         StoreError::NoReply { .. } => "NoReply",
         StoreError::Inbox(_) => "Inbox",
+        StoreError::NotPublished { .. } => "NotPublished",
+        StoreError::Table { .. } => "Table",
     }
 }
 
@@ -202,9 +204,19 @@ fn store_section_names_every_store_error() {
         StoreError::Io(String::new()),
         StoreError::NoReply { job: None },
         StoreError::Inbox(String::new()),
+        StoreError::NotPublished {
+            name: String::new(),
+            this: None,
+            current: 1,
+            trial: None,
+        },
+        StoreError::Table {
+            name: String::new(),
+            why: foreman::store::TableRefusal::NoTrial,
+        },
     ];
     let names: BTreeSet<&str> = all.iter().map(store_error_name).collect();
-    assert_eq!(names.len(), 18, "資料檔每種錯要各一件");
+    assert_eq!(names.len(), 20, "資料檔每種錯要各一件");
     let store = section(&doc(), "### 資料檔出錯時");
     let missing: Vec<&&str> = names
         .iter()

@@ -10,6 +10,7 @@ pub mod cmd_run;
 pub mod cmd_selfcheck;
 pub mod cmd_service;
 pub mod cmd_table;
+pub mod cmd_versions;
 pub mod engine;
 pub mod exit;
 pub mod inbox;

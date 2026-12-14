@@ -1,6 +1,6 @@
 //! 指令那一側：拿得到寫入權就自己寫（跟以前一樣）；拿不到（控制程式開著）就把要求從通道交給控制程式寫。
 //!
-//! 對外四個方法跟 `Handle` 同名同回傳，呼叫的一方挑字的程式不用分兩份。順序：
+//! 對外幾個方法跟 `Handle` 同名同回傳，呼叫的一方挑字的程式不用分兩份。順序：
 //! - 開的時候不試連（試連會讓控制程式多收一條空連線），每次送要求才連。
 //! - 連不上（控制程式還沒開好通道、或只剩被砍掉時留下的舊連接口）：回當初拿不到寫入權的那個 `Locked`
 //!   （結束碼 3），這時確定沒送出。
@@ -13,7 +13,10 @@
 use super::serve::sock_path;
 use super::wire::{self, Ask, LIMIT, NewAsk, Reply, Request};
 use crate::store::writer::{Clock, Writer};
-use crate::store::{Act, Applied, EditAct, JobId, MoveAct, NewJob, StoreError};
+use crate::store::{
+    Act, Applied, By, DropTrial, Dropped, EditAct, JobId, MoveAct, NewJob, Publish, Published,
+    StoreError,
+};
 use foreman_core::decide::{Event, Refusal};
 use serde::de::DeserializeOwned;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -110,6 +113,22 @@ impl Door {
                 let (job, edit) = (act.job, act.edit);
                 self.ask(Some(job), Ask::Edit { job, edit, seen })
             }
+        }
+    }
+
+    /// 發布步驟表。走通道時一律記成指令（`serve::to_store`），`by` 只在自己寫時用。
+    pub fn publish_table(&self, p: Publish, by: By) -> Result<Published, StoreError> {
+        match self {
+            Door::Own(w) => w.handle().publish_table(p, by),
+            Door::Daemon { .. } => self.ask(None, Ask::PublishTable(p)),
+        }
+    }
+
+    /// 取消試用。走通道時一律記成指令。
+    pub fn drop_trial(&self, d: DropTrial, by: By) -> Result<Dropped, StoreError> {
+        match self {
+            Door::Own(w) => w.handle().drop_trial(d, by),
+            Door::Daemon { .. } => self.ask(None, Ask::DropTrial(d)),
         }
     }
 

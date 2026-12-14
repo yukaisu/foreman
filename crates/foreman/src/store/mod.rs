@@ -198,6 +198,91 @@ pub struct EditAct {
     pub actor: Actor,
 }
 
+/// 發布一份步驟表：成為現行版，或帶 `trial` 成為試用版。表名從凍結內容讀回的表拿，不另給。
+/// `snapshot` 由送要求的人先凍結好，寫入前會再驗一次。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Publish {
+    pub snapshot: Snapshot,
+    pub trial: bool,
+    pub why: Words,
+}
+
+/// 取消一張表的試用版。已經用試用版開的工作照它的版本走完。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DropTrial {
+    pub name: String,
+    pub why: Words,
+}
+
+/// 發布的結果。`version` 是這份內容的號碼（每個表名自己從 1 起編）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Published {
+    pub name: String,
+    pub version: i64,
+    pub outcome: PublishOutcome,
+}
+
+/// 發布之後變成怎樣。「跟現行版一樣」「跟試用版一樣」什麼都沒記。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum PublishOutcome {
+    /// 成為現行版；`replaced` 是原本的現行版（第一次發布是 `None`）。試用版還在就留著。
+    Current { replaced: Option<i64> },
+    /// 試用版轉正：現行換成它、試用清空。`replaced` 是原本的現行版。
+    Promoted { replaced: i64 },
+    /// 成為試用版；`current` 是現行版，`replaced` 是被蓋掉的前一個試用版。
+    Trial { current: i64, replaced: Option<i64> },
+    /// 跟現行版同一份，沒記。
+    SameAsCurrent,
+    /// 帶 `trial` 而跟試用版同一份，沒記。
+    SameAsTrial { current: i64 },
+}
+
+/// 取消試用的結果：取消的是第幾版、現行是第幾版。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Dropped {
+    pub name: String,
+    pub dropped: i64,
+    pub current: i64,
+}
+
+/// 發布、取消試用不收的原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TableRefusal {
+    /// 這個表名還沒有現行版，不能先發試用版。
+    NoCurrent,
+    /// 帶 `trial` 而內容跟現行版一樣。
+    TrialIsCurrent,
+    /// 取消試用，但沒有試用版。
+    NoTrial,
+}
+
+/// `table_publishes.role` 的三種寫法：成為現行版（含試用轉正）、成為試用版、取消試用。
+/// 資料檔 010 的 CHECK 收同一組字（`tests/store_open.rs` 從升級後的資料檔讀出來逐字比）。
+pub const PUBLISH_ROLES: [&str; 3] = ["current", "trial", "drop_trial"];
+
+/// 一個發布過的表名現在的樣子，給 `foreman table list`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableRow {
+    pub name: String,
+    pub current: TableVersion,
+    pub trial: Option<TableVersion>,
+}
+
+/// 登記的一版：第幾版、步驟表的格式號、用它開的還沒結束的工作件數。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableVersion {
+    pub version: i64,
+    /// 凍結內容讀不回來時是 `None`。
+    pub format: Option<u32>,
+    pub open_jobs: i64,
+}
+
 /// 讀回來的一件工作。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobRow {
@@ -523,6 +608,20 @@ pub enum StoreError {
     },
     /// 控制程式不收這個要求（版本不同、讀不懂、太大）；字串是它回的原因。這次確定沒寫。
     Inbox(String),
+    /// 開工作用的這份步驟表沒發布過：表名發布過之後，開工作用的那份要等於現行版或試用版
+    /// （子工作只准現行版）。讀到之後、寫進去之前剛好有人發布新版時也是這個，再開一次就好。
+    NotPublished {
+        name: String,
+        /// 這份內容登記過是第幾版（舊版、取消掉的試用版）；從沒發布過是 `None`。
+        this: Option<i64>,
+        current: i64,
+        trial: Option<i64>,
+    },
+    /// 發布、取消試用不收。
+    Table {
+        name: String,
+        why: TableRefusal,
+    },
 }
 
 impl fmt::Display for StoreError {
@@ -566,6 +665,34 @@ impl fmt::Display for StoreError {
                 "送給控制程式了，但它沒有回覆就斷了，不知道這次寫進去沒有"
             ),
             StoreError::Inbox(why) => write!(f, "控制程式不收這個要求：{why}"),
+            StoreError::NotPublished {
+                name,
+                this,
+                current,
+                trial,
+            } => {
+                match this {
+                    Some(v) => write!(f, "{name} 這份是表第 {v} 版，不是現行版也不是試用版")?,
+                    None => write!(f, "{name} 這份內容沒發布過")?,
+                }
+                write!(f, "；現行版是表第 {current} 版")?;
+                if let Some(t) = trial {
+                    write!(f, "、試用版是表第 {t} 版")?;
+                }
+                write!(
+                    f,
+                    "。要用就先 foreman table publish <檔案> --why <原因>，或用表名開"
+                )
+            }
+            StoreError::Table { name, why } => match why {
+                TableRefusal::NoCurrent => {
+                    write!(f, "{name} 還沒有現行版，先發一次不帶 --trial 的")
+                }
+                TableRefusal::TrialIsCurrent => {
+                    write!(f, "{name} 這份跟現行版一樣，試用版不能跟現行版一樣")
+                }
+                TableRefusal::NoTrial => write!(f, "{name} 沒有試用版"),
+            },
         }
     }
 }

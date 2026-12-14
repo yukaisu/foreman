@@ -17,7 +17,7 @@ const TITLES = { you: '等你', working: '在做', waiting: '在等', not_starte
 // 剛按〔併進…〕併掉的新工作（留一小列給〔復原〕）。
 const ui = { by: 'state', query: '', allOpen: false, open: new Set(), closed: new Set(), merged: new Set() };
 // 只跟著這一列的小攤開（〔⋯〕、〔晚點提醒〕）不跟〔全部攤開〕、搜尋一起攤。
-const SMALL = /^(more|snooze):/;
+const SMALL = /^(more|snooze|quiz):/;   // 只有自己點才攤開：〔全部攤開〕與搜尋不打開它們
 let view;
 let timeZone;
 let els;
@@ -36,6 +36,8 @@ const searched = () => searchHooks.forEach((fn) => fn());
 export function markMerged(id) {
   ui.merged.add(id);
 }
+// 這一件是不是這頁剛併掉的（左欄「還沒決定」清單拿來留「已併進…」那張卡）。
+export const isMerged = (id) => ui.merged.has(id);
 
 // 預設攤開：搜尋時全部攤開；回顧中做完組攤開。搜尋時做完組一律攤開（收起過也一樣，不然搜得到卻看不到）。
 function isOpen(key) {

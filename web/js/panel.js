@@ -115,12 +115,6 @@ function focusKey(el) {
   return `[data-button="${d.button}"]${d.option ? `[data-option="${d.option}"]` : ''}${d.item ? `[data-item="${d.item}"]` : ''}`;
 }
 
-// 面板黏在頁頂下面：頁頂高度跟著系統橫條變，量了設給 CSS。
-function stickTop() {
-  const top = document.querySelector('header.top')?.offsetHeight ?? 56;
-  document.documentElement.style.setProperty('--toph', `${top}px`);
-}
-
 // 按下的那顆送出中會停用，焦點掉到頁面最外層：記著是哪顆，送完重畫時那顆能按了再還回去。
 let lost = null;
 
@@ -129,7 +123,6 @@ function draw({ keepScroll = true } = {}) {
   const active = document.activeElement;
   const focus = focusKey(active) ?? (!active || active === document.body ? lost : null);
   const scroll = keepScroll ? el.querySelector('.pb')?.scrollTop ?? 0 : 0;
-  stickTop();
   $('lay').classList.add('open');
   el.hidden = false;
   const crumbs = cur.crumbs ?? [];
