@@ -21,10 +21,10 @@ use foreman::worker::message::AiError;
 use foreman::worker::name::Names;
 use foreman::worker::service::{Services, Systemd};
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
-use worker_common::temp_dir;
+use worker_common::{ready_script, temp_dir};
 
 // ---- 判斷的小函式 ----
 
@@ -233,27 +233,6 @@ fn version_is_retried_before_giving_up() {
     );
     assert!(ask_version_retrying(&never).is_err());
     assert_eq!(std::fs::read_to_string(&count).unwrap().lines().count(), 3);
-}
-
-/// 寫一支 sh 腳本（`body` 前面自動加開頭行與 `--warm` 就結束那行），先反覆用 `--warm` 執行到起得來才回。
-/// 剛寫好的檔，同一支測試程式裡別的測試開子程序那一瞬間會暫時帶著它的寫入端，這時執行回「檔案忙碌」、
-/// 腳本根本沒跑到；計數的測試要的是「被重試了幾次」，所以先把這種起不來排除在計數之外。
-/// 每 20 毫秒試一次、最多 2 秒：子程序換成別的程式只要幾毫秒，2 秒是留百倍餘裕；真的到 2 秒還起不來
-/// 就不是這種暫時的忙碌，直接讓測試紅，不要調大。
-fn ready_script(path: &Path, body: &str) {
-    std::fs::write(
-        path,
-        format!("#!/bin/sh\n[ \"$1\" = --warm ] && exit 0\n{body}"),
-    )
-    .unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    for _ in 0..100 {
-        if Command::new(path).arg("--warm").status().is_ok() {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    panic!("{} 2 秒內都起不來", path.display());
 }
 
 /// 一支測試的現場：資料檔位置、假 Claude Code、PATH 前面那道擋（放一支假的 uv）。結束時收掉自己開頭底下的單位。

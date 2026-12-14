@@ -4,8 +4,10 @@
 //! 保護不到：真的 Claude Code 的 `--version` 長什麼樣（tests/claude_real.rs 跑）；控制程式怎麼照判斷表做（tests/cli_run_claude.rs）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod claude_fake;
 mod worker_common;
 
+use claude_fake::take_lock_retrying;
 use foreman::claude_versions::{
     Action, Candidate, Detector, Failed, LockError, Passed, Paths, RETRY_HOURS, Record, Staged,
     Why, ask_version, decide, discard, looks_like_key, parse_version, promote, prune, read_record,
@@ -13,7 +15,7 @@ use foreman::claude_versions::{
 };
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use worker_common::temp_dir;
+use worker_common::{ready_script, temp_dir};
 
 const NOW: i64 = 1_800_000_000_000;
 const HOUR: i64 = 3_600_000;
@@ -438,7 +440,8 @@ fn second_lock_is_busy_even_in_the_same_program() {
         LockError::Busy(paths.lock())
     );
     drop(held);
-    assert!(take_lock(&paths).is_ok());
+    // 放掉之後拿得回來；別的測試開子程序那一瞬間會暫時帶著鎖，所以用短暫重試，不要求第一次就拿到。
+    let _again = take_lock_retrying(&paths);
 }
 
 // ---- 複製與保留 ----
@@ -446,8 +449,7 @@ fn second_lock_is_busy_even_in_the_same_program() {
 fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let file = dir.join(name);
-    std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    ready_script(&file, &format!("{body}\n"));
     file
 }
 
@@ -579,7 +581,7 @@ fn detect_skips_version_when_the_link_target_is_unchanged() {
     assert!(matches!(d.detect(&link), Candidate::Version { version, .. } if version == "2.1.345"));
     assert_eq!(d.asked, 1);
     // 同一個路徑被原地覆寫（大小變了）：要重讀。
-    std::fs::write(&a, "#!/bin/sh\necho '2.1.399 (Claude Code)'  \n").unwrap();
+    ready_script(&a, "echo '2.1.399 (Claude Code)'  \n");
     assert!(matches!(d.detect(&link), Candidate::Version { version, .. } if version == "2.1.399"));
     assert_eq!(d.asked, 2);
     // 升版：捷徑換目標，才跑。
