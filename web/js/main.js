@@ -1,13 +1,14 @@
 // 新首頁的進入點：讀資料、畫頁頂、左欄、本週總表，把送按鈕、重畫、重抓整包交給 act.js 與面板。
 import { act, load, nowMs, pair, webVersionChanged } from './source.js';
 import { bindTop, openPair, renderBroken, renderTop } from './topbar.js';
-import { openMenu, renderSide, setPlanEntry } from './side.js';
-import { isMerged, refreshTable, renderTable, markMerged } from './table.js';
+import { openMenu, renderSide, setGoalFilter, setPlanEntry } from './side.js';
+import { currentOnly, flashLine, isMerged, onOnly, refreshTable, renderTable, markMerged, setOnly } from './table.js';
 import { setupAct } from './act.js';
-import { redrawPanel, setupPanel } from './panel.js';
+import { panelKey, redrawPanel, setupPanel } from './panel.js';
+import { forgetRevealed } from './quiz.js';
 import { setupViews } from './views.js';
 import { openPicker, setupPicker } from './picker.js';
-import { setupLists } from './lists.js';
+import { openList, setupLists } from './lists.js';
 
 // 日期與「幾分鐘前」一律用台北時間算，不跟著瀏覽器的時區跑。
 const TIME_ZONE = 'Asia/Taipei';
@@ -65,10 +66,15 @@ setupAct({ send: act, redraw, reload, now: nowMs, getView: () => view, openPair 
 // 面板開關：總表選中那列的框、左欄打開的那類加框都跟著變。
 setupPanel(() => {
   if (!view.snapshot) return;
+  // 面板關掉：左欄考題清單裡看了答案、還沒按〔知道了〕的那幾題搬去「答完的」。
+  if (panelKey() === null) forgetRevealed();
   renderSide(view, TIME_ZONE);
   refreshTable(view);
 });
-setupViews({ getView: () => view, tz: TIME_ZONE, markMerged, reload });
+setupViews({ getView: () => view, tz: TIME_ZONE, markMerged, reload, openList, flashLine });
+// 點左欄本週目標：總表只看那個目標；只看的條件換了（含按 ×、自動回到全部）左欄跟著重畫，那格框不框才對得上。
+setGoalFilter({ current: currentOnly, toggle: (id) => setOnly({ kind: 'goal', id }) });
+onOnly(() => view.snapshot && renderSide(view, TIME_ZONE));
 setupLists({ getView: () => view, tz: TIME_ZONE, markMerged, isMerged, reload, redraw, openMenu: () => openMenu(view) });
 bindTop(() => view, {
   onMenu: () => openMenu(view),
