@@ -4,16 +4,22 @@
 //!   （規則只寫在 `writer.rs` 的 `publish_table`）。
 //! - `drop-trial <表名> --why <原因>`：取消試用版；已經用試用版開的工作照它的版本走完。
 //! - `list`：每個發布過的表名，現行版、試用版與各自還沒結束的件數。只讀，不搶鎖。
+//! - `diff <表名> <舊版號> <新版號>`：兩版逐格差在哪，與每件還沒結束、用舊版的工作照新版接著走會怎樣、
+//!   做不做得到（規則在 `foreman_core::switch`）。只讀，不搶鎖。
 //!
 //! 寫入一律經 `Door`：控制程式開著就走指令通道，沒開就自己開寫入那一支。
 //! 結束碼跟 `job` 那幾個指令同一份（`cmd_job::code`）：0 照做或沒變、1 沒照做（表不合格、規則不收）、
 //! 2 參數打錯或檔讀不到、3 有人在寫、4 送出後沒等到回覆。
 
+use crate::cmd_job::text::{self, Steps};
 use crate::cmd_job::{self, Ctx, open_reader, report};
 use crate::cmd_table::{print_problems, read_under, say};
 use crate::inbox::door::Door;
-use crate::store::{By, DropTrial, Publish, PublishOutcome, TableRow, TableVersion, Words};
-use foreman_core::snapshot;
+use crate::store::{
+    By, DropTrial, Publish, PublishOutcome, Read, StoreError, TableRow, TableVersion, Words,
+};
+use foreman_core::snapshot::{self, Frozen};
+use foreman_core::switch::{self, How, Mark};
 use foreman_core::table;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -44,6 +50,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         Sub::Publish { file, why, trial } => publish(&ctx, &file, why, trial),
         Sub::DropTrial { name, why } => drop_trial(&ctx, name, why),
         Sub::List => list(&ctx),
+        Sub::Diff { name, old, new } => diff(&ctx, &name, old, new),
     }
 }
 
@@ -58,6 +65,11 @@ enum Sub {
         why: Words,
     },
     List,
+    Diff {
+        name: String,
+        old: i64,
+        new: i64,
+    },
 }
 
 struct Parsed {
@@ -141,6 +153,29 @@ fn parse(args: &[OsString]) -> Result<Parsed, String> {
                 ));
             }
             Sub::List
+        }
+        "diff" => {
+            let words: Vec<String> = positional
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            let [name, old, new] = words.as_slice() else {
+                return Err(format!(
+                    "table diff 後面要接 <表名> <舊版號> <新版號>，收到 {} 個",
+                    words.len()
+                ));
+            };
+            let number = |w: &str| {
+                w.parse::<i64>()
+                    .ok()
+                    .filter(|n| *n >= 1)
+                    .ok_or(format!("版號要是 1 以上的整數，收到「{w}」"))
+            };
+            Sub::Diff {
+                name: name.clone(),
+                old: number(old)?,
+                new: number(new)?,
+            }
         }
         other => return Err(format!("table 底下沒有「{other}」這個指令")),
     };
@@ -283,4 +318,158 @@ fn list_line(row: &TableRow, width: usize) -> String {
     let mut parts = vec![one("現行版", &row.current)];
     parts.extend(row.trial.as_ref().map(|t| one("試用版", t)));
     format!("{:<width$}  {}", row.name, parts.join(" · "))
+}
+
+/// 兩版差在哪、影響哪幾件。只讀；照新版接著走只算不寫。
+fn diff(ctx: &Ctx, name: &str, old: i64, new: i64) -> u8 {
+    let reader = match open_reader(&ctx.db) {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            say(&format!("沒有 {name} 表（資料檔還沒建）"));
+            return 1;
+        }
+        Err(e) => return report(ctx, &e),
+    };
+    let load = |v: i64| -> Result<Option<(String, Frozen)>, StoreError> {
+        let Some(fp) = reader.fingerprint_of(name, v)? else {
+            return Ok(None);
+        };
+        let frozen = reader.frozen(&fp)?;
+        Ok(Some((fp, frozen)))
+    };
+    let (from, to) = match (load(old), load(new)) {
+        (Ok(Some(a)), Ok(Some(b))) => (a, b),
+        (Err(e), _) | (_, Err(e)) => return report(ctx, &e),
+        (Ok(a), Ok(_)) => {
+            let missing = if a.is_none() { old } else { new };
+            say(&format!(
+                "{name} 表沒有登記第 {missing} 版（table list 看有哪幾版）"
+            ));
+            return 1;
+        }
+    };
+    let d = switch::diff(&from.1, &to.1);
+    say(&format!(
+        "{name} 表第 {old} 版 → 第 {new} 版：{}",
+        summary(&d)
+    ));
+    let jobs = match reader.unfinished_on(&from.0) {
+        Ok(j) => j,
+        Err(e) => return report(ctx, &e),
+    };
+    say(&format!(
+        "還沒結束、用第 {old} 版的工作 {} 件：",
+        jobs.len()
+    ));
+    for read in &jobs {
+        say(&format!("  {}", job_line(read, &from.1, &to.1, &d)));
+    }
+    match reader.unregistered(name) {
+        Ok(0) => {}
+        Ok(n) => say(&format!(
+            "另有 {n} 件用的是發布之前的 {name} 表（沒有版號），也能用 job switch 換到登記的版本"
+        )),
+        Err(e) => return report(ctx, &e),
+    }
+    0
+}
+
+/// 「mockup 新加，其他三格沒改」。
+fn summary(d: &switch::Diff) -> String {
+    let pick = |list: &[(String, Mark)], want: Mark| -> Vec<String> {
+        list.iter()
+            .filter(|(_, m)| *m == want)
+            .map(|(n, _)| n.clone())
+            .collect()
+    };
+    let mut parts = Vec::new();
+    for (names, word) in [
+        (pick(&d.old, Mark::Changed), "改了"),
+        (pick(&d.new, Mark::Added), "新加"),
+        (pick(&d.old, Mark::Removed), "拿掉"),
+    ] {
+        if !names.is_empty() {
+            parts.push(format!("{} {word}", names.join("、")));
+        }
+    }
+    let same = d.old.iter().filter(|(_, m)| *m == Mark::Same).count();
+    let order_same = {
+        let kept = |l: &[(String, Mark)]| -> Vec<String> {
+            l.iter()
+                .filter(|(_, m)| !matches!(m, Mark::Added | Mark::Removed))
+                .map(|(n, _)| n.clone())
+                .collect()
+        };
+        kept(&d.old) == kept(&d.new)
+    };
+    if parts.is_empty() {
+        return if order_same {
+            "每一格都沒改".to_string()
+        } else {
+            "每一格都沒改，只換了順序".to_string()
+        };
+    }
+    if same > 0 {
+        parts.push(format!("其他 {same} 格沒改"));
+    }
+    if !order_same {
+        parts.push("順序也換了".to_string());
+    }
+    parts.join("，")
+}
+
+/// 一件舊工作：停在哪、跟改動的關係、照新版接著走可不可以。
+fn job_line(read: &Read, old: &Frozen, new: &Frozen, d: &switch::Diff) -> String {
+    let r = match read {
+        Read::Ok(r) => r,
+        Read::Unreadable(u) => return format!("工作 {} 讀不出來：{}", u.id, u.error),
+    };
+    let job = &r.row.job;
+    let steps = Steps::new(Some(&old.table));
+    let head = format!(
+        "工作 {}「{}」{}",
+        r.row.id,
+        r.row.title,
+        text::status(&job.status, &steps)
+    );
+    let p = switch::position(job, &old.table, &new.table, d);
+    let mut notes = Vec::new();
+    if let Some(at) = &p.at {
+        let gone = d.old.iter().any(|(n, m)| n == at && *m == Mark::Removed);
+        if gone {
+            notes.push("它停的那格新版拿掉了".to_string());
+        } else if p.at_changed {
+            notes.push("它停的那格改了".to_string());
+        }
+    }
+    if !p.changed_before.is_empty() {
+        notes.push(format!("走過的 {} 改了", p.changed_before.join("、")));
+    }
+    if !p.skipped.is_empty() {
+        notes.push(format!(
+            "照新版接著走會跳過 {}（排在它前面、它沒走過）",
+            p.skipped.join("、")
+        ));
+    }
+    if !p.repeated.is_empty() {
+        notes.push(format!(
+            "會再走一次 {}（走過了、新版排在它後面）",
+            p.repeated.join("、")
+        ));
+    }
+    if notes.is_empty() {
+        notes.push(if p.after.is_empty() {
+            "跟它有關的格子都沒改".to_string()
+        } else {
+            "改動都在它後面".to_string()
+        });
+    }
+    let verdict = match switch::plan(job, old, new, &How::MoveOn) {
+        Ok(_) => "可以".to_string(),
+        Err(problems) => {
+            let why: Vec<String> = problems.iter().map(ToString::to_string).collect();
+            format!("不行（{}）", why.join("；"))
+        }
+    };
+    format!("{head}；{}　照新版接著走：{verdict}", notes.join("；"))
 }

@@ -14,6 +14,8 @@ pub const USAGE: &str = "用法：
   foreman table drop-trial <表名> --why <原因>
                                       取消試用版；已經用它開的工作照它的版本走完
   foreman table list                  每張發布過的表：現行版、試用版與各自還沒結束的件數
+  foreman table diff <表名> <舊版號> <新版號>
+                                      兩版差在哪，與每件用舊版、還沒結束的工作照新版接著走會怎樣、可不可以
   foreman job new <步驟表.toml 或表名> [--trial] --project <專案> --title <標題> [--stream <主線>]
                   [--moved-from <舊線代號>] [--now] [--given 名字=值]…
                   [--after <編號>]… [--not-before <+30m、+2h、+1d 或 2026-12-10T09:00+08:00>]
@@ -46,7 +48,7 @@ pub const USAGE: &str = "用法：
   foreman worker <執行資料夾>          照資料夾裡的派工單叫 AI 做一格，結果寫回同一個資料夾
   foreman fake-ai [--record <檔>]      測試用的假 AI：照輸入裡 fake: 開頭的行演，可另記起落紀錄
   foreman --version
-job 底下的指令、table publish／drop-trial／list、run 與 selfcheck 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
+job 底下的指令、table publish／drop-trial／list／diff、run 與 selfcheck 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
 沒設 XDG_DATA_HOME 用 ~/.local/share/foreman/foreman.db";
 
 // 子指令還很少，參數自己讀，不為了它加一個套件；指令變多時再換。
@@ -65,7 +67,7 @@ pub fn main(raw: Vec<OsString>) -> u8 {
         }
         ["table", "check", _] => crate::cmd_table::run_check(raw[2].as_ref()),
         ["table", "walk", ..] => crate::cmd_walk::main(&raw[2..], USAGE),
-        ["table", "publish" | "drop-trial" | "list", ..] => {
+        ["table", "publish" | "drop-trial" | "list" | "diff", ..] => {
             crate::cmd_versions::main(&raw[1..], USAGE)
         }
         ["job", ..] => crate::cmd_job::run(&raw[1..], USAGE),
