@@ -5,14 +5,16 @@
 //! 東西放在資料檔旁邊的 `<資料檔名>-claude/`（跟 `-runs/`、`-work/` 同一套命名），路徑只在 `Paths` 拼：
 //! - `versions.json`：紀錄（`Record`）。改名寫入，讀不懂時當成空的、全部重驗（`read_record` 回一句提醒）。
 //! - `bin/<版本>/claude`：驗過的那一份（真的複製，不用硬連結：硬連結跟原檔是同一份，原檔被就地改寫時驗過的那份也跟著變）。
-//!   驗的時候先複製到 `bin/<版本>.tmp-<程序編號>/`，過了才改名成 `bin/<版本>/`（`stage`、`promote`）。
+//!   驗的時候先複製到 `bin/.staging-<程序編號>/`，過了才改名成 `bin/<版本>/`（`stage`、`promote`）。
+//!   暫存名以 `.` 開頭，版本號一定以數字開頭（`parse_version`），兩種名字不會撞。
 //! - `reports/<版本>-<時間>.txt`：每次驗的報告。`check/`：驗的時候用的暫存資料檔與資料夾（`cmd_claude_check.rs` 管）。
-//! - `lock`：檔案鎖。讀改寫紀錄、跑一次驗都要先拿（`take_lock`）。
+//! - `lock`：檔案鎖。讀改寫紀錄、跑一次驗都要先拿（`take_lock`）；會寫檔、刪檔的函式都要收它回的 `Held`，沒拿鎖編不過。
 //!
 //! 為什麼不放資料檔：資料檔只有控制程式能寫，手動跑的 `claude-check` 是另一支程序，拿不到寫入權；這份紀錄也不是工作狀態。
 //!
 //! 刻意不處理：
 //! - 紀錄檔讀不懂時不留舊檔：當成空的重驗一輪比猜它的意思安全，代價是多用一輪額度。
+//!   裡面任何一個版本號不合 `parse_version`（被手改、寫壞）也算讀不懂：版本號會拿去拼要刪的資料夾路徑。
 //! - 已經在跑的 AI 不受刪舊版影響（Linux 刪檔不影響已經起來的程序），所以刪舊版不等工人。
 
 use crate::store::Millis;
@@ -30,6 +32,9 @@ pub const FORMAT: u32 = 1;
 /// 沒驗成之後隔多久再試（小時），第 n 次沒驗成之後等第 n 個。四次重試都沒驗成就停、等人手動跑：
 /// 撞 5 小時額度時，隔 1+2+4 小時之後的那一次一定過了重置。什麼時候改：常常四次都沒驗成、而且人手動跑一次就過時拉長。
 pub const RETRY_HOURS: [i64; 4] = [1, 2, 4, 8];
+
+/// 暫存名資料夾的開頭（`Paths::staging`）。
+const STAGING: &str = ".staging-";
 
 /// 跑 `claude --version` 最多等多久：正常不到 1 秒，卡住的版本不該讓控制程式也卡住。
 pub const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
@@ -70,10 +75,14 @@ impl Paths {
         self.bin().join(version).join("claude")
     }
 
-    /// 驗的時候的暫存名：`bin/<版本>.tmp-<程序編號>/`。
-    pub fn staging(&self, version: &str) -> PathBuf {
-        self.bin()
-            .join(format!("{version}.tmp-{}", std::process::id()))
+    /// 驗的時候的暫存名：`bin/.staging-<程序編號>/`（以 `.` 開頭，不會跟版本號撞名）。
+    pub fn staging(&self) -> PathBuf {
+        self.bin().join(format!("{STAGING}{}", std::process::id()))
+    }
+
+    /// 這次驗的報告檔：`reports/<版本>-<時間到秒>.txt`。
+    pub fn report(&self, version: &str, now: Millis) -> PathBuf {
+        self.reports().join(format!("{version}-{}.txt", stamp(now)))
     }
 
     pub fn reports(&self) -> PathBuf {
@@ -146,7 +155,8 @@ impl Record {
         self.failed.push(entry);
     }
 
-    /// 記一次沒驗成。`manual`（人手動跑的）從第 1 次重算；控制程式自己驗的接著數。
+    /// 記一次沒驗成。`tries` 是沒驗成的總次數，從 1 算、含第一次驗；`manual`（人手動跑的）從第 1 次重算，
+    /// 控制程式自己驗的接著數。第 n 次之後隔 `RETRY_HOURS` 第 n 個再試，所以是第一次驗加四次重試；
     /// 下次幾點可以再試照 `RETRY_HOURS`；次數超過它的長度時 `next_at` 沒有意義（`decide` 判成停）。
     pub fn not_verified(&mut self, version: &str, now: Millis, manual: bool) {
         let before = if manual {
@@ -155,9 +165,9 @@ impl Record {
             self.unverified.get(version).map_or(0, |u| u.tries)
         };
         self.forget(version);
-        let tries = before + 1;
+        let tries = before.saturating_add(1);
         let gap = RETRY_HOURS
-            .get(tries as usize - 1)
+            .get((tries as usize).saturating_sub(1))
             .copied()
             .unwrap_or(RETRY_HOURS[RETRY_HOURS.len() - 1]);
         self.unverified.insert(
@@ -308,24 +318,49 @@ pub fn decide(
     }
 }
 
-/// 換版當下保留哪些：正在用的、上一個（`previous`）以外的驗過的版本，刪掉複製的那份、從清單拿掉。回刪掉的版本。
-/// 刪不掉的照樣從清單拿掉（之後不會再用），原因一起回。
+/// 換版當下保留哪些：正在用的、上一個（`previous`）以外的驗過的版本，刪掉複製的那份、從清單拿掉；
+/// `bin/` 底下不在驗過清單裡的版本資料夾（之前驗過、後來手動重驗沒過或沒驗成的）也一起刪。
+/// 只刪 `bin/` 底下一層、名字合 `parse_version` 的資料夾；暫存名（`.` 開頭）不碰，那是 `stage` 的事。
+/// 回刪掉的版本；刪不掉的照樣從清單拿掉（之後不會再用），原因一起回。
 pub fn prune(
+    _lock: &Held,
     paths: &Paths,
     record: &mut Record,
     current: &str,
     previous: Option<&str>,
 ) -> Vec<(String, Option<String>)> {
     let keep = |v: &str| v == current || Some(v) == previous;
+    let mut doomed: Vec<String> = record
+        .passed
+        .iter()
+        .filter(|p| !keep(&p.version))
+        .map(|p| p.version.clone())
+        .collect();
+    if let Ok(entries) = std::fs::read_dir(paths.bin()) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if parse_version(&name).as_deref() == Some(name.as_str())
+                && !keep(&name)
+                && !doomed.contains(&name)
+            {
+                doomed.push(name);
+            }
+        }
+    }
+    doomed.sort();
     let mut removed = Vec::new();
-    for p in record.passed.iter().filter(|p| !keep(&p.version)) {
-        let dir = paths.bin().join(&p.version);
+    for version in doomed {
+        // 版本號讀進來時驗過（`read_record`）；這裡再擋一次，刪的一定是 `bin/` 底下一層。
+        if parse_version(&version).as_deref() != Some(version.as_str()) {
+            continue;
+        }
+        let dir = paths.bin().join(&version);
         let err = match std::fs::remove_dir_all(&dir) {
             Ok(()) => None,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => Some(format!("刪不掉 {}：{e}", dir.display())),
         };
-        removed.push((p.version.clone(), err));
+        removed.push((version, err));
     }
     record.passed.retain(|p| keep(&p.version));
     removed
@@ -344,13 +379,33 @@ pub fn read_record(paths: &Paths) -> Result<(Record, Option<String>), String> {
         Err(e) => return Err(format!("讀不到 {}：{e}", file.display())),
     };
     match serde_json::from_str::<Record>(&text) {
-        Ok(r) if r.format == FORMAT => Ok((r, None)),
+        Ok(r) if r.format == FORMAT => match bad_version(&r) {
+            None => Ok((r, None)),
+            Some(v) => Ok((
+                Record::empty(),
+                Some(unreadable(&file, &format!("版本號 {v:?} 不合格"))),
+            )),
+        },
         Ok(r) => Ok((
             Record::empty(),
             Some(unreadable(&file, &format!("格式號 {} 不認得", r.format))),
         )),
         Err(e) => Ok((Record::empty(), Some(unreadable(&file, &e.to_string())))),
     }
+}
+
+/// 紀錄裡第一個不合 `parse_version` 的版本號（三種紀錄都看）。
+fn bad_version(r: &Record) -> Option<String> {
+    let versions = r
+        .passed
+        .iter()
+        .map(|p| &p.version)
+        .chain(r.failed.iter().map(|f| &f.version))
+        .chain(r.unverified.keys());
+    versions
+        .filter(|v| parse_version(v).as_deref() != Some(v.as_str()))
+        .map(|v| v.to_string())
+        .next()
 }
 
 fn unreadable(file: &Path, why: &str) -> String {
@@ -361,7 +416,7 @@ fn unreadable(file: &Path, why: &str) -> String {
 }
 
 /// 寫紀錄檔：先寫同資料夾的暫存檔、`sync_all`、再改名（死在哪一刻都不會留下半個檔）。資料夾不在會先建。
-pub fn write_record(paths: &Paths, record: &Record) -> Result<(), String> {
+pub fn write_record(_lock: &Held, paths: &Paths, record: &Record) -> Result<(), String> {
     let file = paths.record();
     let fail = |e: std::io::Error| format!("寫不進 {}：{e}", file.display());
     std::fs::create_dir_all(&paths.root).map_err(fail)?;
@@ -392,9 +447,13 @@ impl std::fmt::Display for LockError {
     }
 }
 
-/// 拿檔案鎖（跟 `store/writer.rs`、`cmd_selfcheck.rs` 同一種）：拿到的檔丟掉時放掉；程式被砍時系統放掉。
+/// 拿著的鎖：丟掉時放掉。寫紀錄、複製、刪資料夾的函式都收它，沒拿鎖就叫不了。
+#[derive(Debug)]
+pub struct Held(#[allow(dead_code)] File);
+
+/// 拿檔案鎖（跟 `store/writer.rs`、`cmd_selfcheck.rs` 同一種）：拿到的鎖丟掉時放掉；程式被砍時系統放掉。
 /// 同一支程式裡開兩次也互擋（各自開檔，鎖掛在開的那一個上）。資料夾不在會先建。
-pub fn take_lock(paths: &Paths) -> Result<File, LockError> {
+pub fn take_lock(paths: &Paths) -> Result<Held, LockError> {
     let path = paths.lock();
     std::fs::create_dir_all(&paths.root)
         .map_err(|e| LockError::Io(format!("建不了 {}：{e}", paths.root.display())))?;
@@ -405,7 +464,7 @@ pub fn take_lock(paths: &Paths) -> Result<File, LockError> {
         .open(&path)
         .map_err(|e| LockError::Io(format!("開不了 {}：{e}", path.display())))?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => Ok(Held(file)),
         Err(std::fs::TryLockError::WouldBlock) => Err(LockError::Busy(path)),
         Err(std::fs::TryLockError::Error(e)) => {
             Err(LockError::Io(format!("拿不到 {}：{e}", path.display())))
@@ -429,7 +488,8 @@ pub fn parse_version(stdout: &str) -> Option<String> {
 /// 不再跑 `--version`；不一樣才跑。讀不到不記（下次照樣再跑）。
 #[derive(Debug, Default)]
 pub struct Detector {
-    last: Option<(PathBuf, String)>,
+    /// 上次解開的實際檔、它的大小與修改時間、讀到的版本號：三樣都沒變才沿用（原地覆寫的安裝方式路徑不變）。
+    last: Option<(Seen, String)>,
     /// 跑過幾次 `--version`（給測試看「捷徑沒變不跑」）。
     pub asked: u32,
 }
@@ -442,8 +502,9 @@ impl Detector {
                 return Candidate::Unreadable(format!("{} 解不開：{e}", program.display()));
             }
         };
+        let seen = Seen::of(&real);
         if let Some((last, version)) = &self.last
-            && *last == real
+            && *last == seen
         {
             return Candidate::Version {
                 version: version.clone(),
@@ -453,7 +514,7 @@ impl Detector {
         self.asked += 1;
         match ask_version(&real) {
             Ok(version) => {
-                self.last = Some((real.clone(), version.clone()));
+                self.last = Some((seen, version.clone()));
                 Candidate::Version { version, real }
             }
             Err(why) => Candidate::Unreadable(why),
@@ -461,7 +522,27 @@ impl Detector {
     }
 }
 
+/// 認「同一個檔沒變」用的：路徑、大小、修改時間。讀不到大小或時間時是 `None`，那就只要路徑一樣、也照樣比得出變了沒。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Seen {
+    path: PathBuf,
+    meta: Option<(u64, std::time::SystemTime)>,
+}
+
+impl Seen {
+    fn of(path: &Path) -> Seen {
+        let meta = std::fs::metadata(path)
+            .ok()
+            .and_then(|m| Some((m.len(), m.modified().ok()?)));
+        Seen {
+            path: path.to_path_buf(),
+            meta,
+        }
+    }
+}
+
 /// 跑 `<程式> --version`（帶關自動更新），`VERSION_TIMEOUT` 內拿不到算讀不到；結束碼不是 0 也算讀不到。
+/// 讀輸出在另一條執行緒：程式結束了但它留下的程序還握著輸出時，等滿時限就不等了（那條執行緒留著，等握著的程序結束自己收）。
 pub fn ask_version(program: &Path) -> Result<String, String> {
     let mut child = Command::new(program)
         .arg("--version")
@@ -472,6 +553,14 @@ pub fn ask_version(program: &Path) -> Result<String, String> {
         .spawn()
         .map_err(|e| format!("{} --version 起不來：{e}", program.display()))?;
     let began = Instant::now();
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Some(mut s) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let mut out = String::new();
+            let _ = s.read_to_string(&mut out);
+            let _ = tx.send(out);
+        });
+    }
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
@@ -488,10 +577,14 @@ pub fn ask_version(program: &Path) -> Result<String, String> {
             Err(e) => return Err(format!("{} --version 等不到結束：{e}", program.display())),
         }
     };
-    let mut out = String::new();
-    if let Some(mut s) = child.stdout.take() {
-        let _ = s.read_to_string(&mut out);
-    }
+    let left = VERSION_TIMEOUT.saturating_sub(began.elapsed());
+    let out = rx.recv_timeout(left).map_err(|_| {
+        format!(
+            "{} --version 結束了，但 {} 秒內輸出沒收完（它留下的程序還握著）",
+            program.display(),
+            VERSION_TIMEOUT.as_secs()
+        )
+    })?;
     if !status.success() {
         return Err(format!(
             "{} --version 結束碼 {}",
@@ -526,8 +619,14 @@ impl Staged {
     }
 }
 
-/// 準備驗的那一份。要先拿鎖：會清掉 `bin/` 底下所有暫存名資料夾（上次驗到一半被砍留下的；拿著鎖就不會有別人正在複製）。
-pub fn stage(paths: &Paths, record: &Record, version: &str, real: &Path) -> Result<Staged, String> {
+/// 準備驗的那一份。會清掉 `bin/` 底下所有暫存名資料夾（上次驗到一半被砍留下的；拿著鎖就不會有別人正在複製）。
+pub fn stage(
+    _lock: &Held,
+    paths: &Paths,
+    record: &Record,
+    version: &str,
+    real: &Path,
+) -> Result<Staged, String> {
     if let Some(p) = record.passed(version)
         && p.path.is_file()
     {
@@ -537,12 +636,12 @@ pub fn stage(paths: &Paths, record: &Record, version: &str, real: &Path) -> Resu
     std::fs::create_dir_all(&bin).map_err(|e| format!("建不了 {}：{e}", bin.display()))?;
     if let Ok(entries) = std::fs::read_dir(&bin) {
         for e in entries.flatten() {
-            if e.file_name().to_string_lossy().contains(".tmp-") {
+            if e.file_name().to_string_lossy().starts_with(STAGING) {
                 let _ = std::fs::remove_dir_all(e.path());
             }
         }
     }
-    let dir = paths.staging(version);
+    let dir = paths.staging();
     std::fs::create_dir_all(&dir).map_err(|e| format!("建不了 {}：{e}", dir.display()))?;
     let file = dir.join("claude");
     // `fs::copy` 連權限一起抄。
@@ -554,7 +653,12 @@ pub fn stage(paths: &Paths, record: &Record, version: &str, real: &Path) -> Resu
 }
 
 /// 過了：暫存名資料夾改名成 `bin/<版本>/`，回驗過的那一份的路徑。那個名字已經有東西（不在驗過清單裡的舊殘留）先刪掉。
-pub fn promote(paths: &Paths, staged: &Staged, version: &str) -> Result<PathBuf, String> {
+pub fn promote(
+    _lock: &Held,
+    paths: &Paths,
+    staged: &Staged,
+    version: &str,
+) -> Result<PathBuf, String> {
     match staged {
         Staged::Existing(f) => Ok(f.clone()),
         Staged::Fresh { dir, .. } => {
@@ -587,7 +691,7 @@ pub fn looks_like_key(name: &str) -> bool {
         || upper.starts_with("ANTHROPIC_")
 }
 
-/// 報告檔名用的時間：世界標準時間 `20261214T0730Z`（不另外加套件算時區）。
+/// 報告檔名用的時間：世界標準時間到秒 `20261214T073000Z`（不另外加套件算時區；到秒是同一分鐘重跑不會蓋掉前一份）。
 pub fn stamp(ms: Millis) -> String {
     let secs = ms.div_euclid(1000);
     let days = secs.div_euclid(86_400);
@@ -603,8 +707,9 @@ pub fn stamp(ms: Millis) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     format!(
-        "{y:04}{m:02}{d:02}T{:02}{:02}Z",
+        "{y:04}{m:02}{d:02}T{:02}{:02}{:02}Z",
         rest / 3600,
-        (rest % 3600) / 60
+        (rest % 3600) / 60,
+        rest % 60
     )
 }

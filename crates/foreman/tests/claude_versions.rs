@@ -158,11 +158,13 @@ fn unverified_try_1_to_4_retries_when_due() {
             },
             "第 {tries} 次沒驗成、時間到了"
         );
+        r.passed.clear();
         assert_eq!(
-            decide(&Record::empty(), &cand("2.1.346"), NOW, None, &all),
+            decide(&r, &cand("2.1.346"), NOW, None, &all),
             Action::CheckNow {
                 version: "2.1.346".to_string()
-            }
+            },
+            "第 {tries} 次沒驗成、時間到了、沒有舊的"
         );
     }
 }
@@ -218,11 +220,30 @@ fn retry_gaps_follow_the_table() {
 }
 
 #[test]
+fn broken_try_counts_do_not_panic() {
+    let mut r = Record::empty();
+    r.unverified.insert(
+        "2.1.346".to_string(),
+        foreman::claude_versions::Unverified {
+            tries: u32::MAX,
+            next_at: 0,
+        },
+    );
+    r.not_verified("2.1.346", NOW, false);
+    assert_eq!(r.unverified["2.1.346"].tries, u32::MAX);
+    r.unverified.get_mut("2.1.346").unwrap().tries = 0;
+    r.not_verified("2.1.346", NOW, false);
+    assert_eq!(r.unverified["2.1.346"].tries, 1);
+}
+
+#[test]
 fn unverified_after_all_retries_gives_up() {
     let mut r = with_old();
+    // 最後一次記在現在：下次時間在未來，照樣判成停、不是等。
     for _ in 0..=RETRY_HOURS.len() {
-        r.not_verified("2.1.346", NOW - 100 * HOUR, false);
+        r.not_verified("2.1.346", NOW, false);
     }
+    assert!(r.unverified["2.1.346"].next_at > NOW);
     let gave_up = Why::GaveUp {
         version: "2.1.346".to_string(),
         tries: RETRY_HOURS.len() as u32 + 1,
@@ -295,6 +316,27 @@ fn in_use_copy_gone_falls_back_or_stops() {
             gone: "2.1.346".to_string()
         })
     );
+    // 候選驗過、那份在：直接用候選（不必先退回）。
+    let mut both = r.clone();
+    both.pass(passed("2.1.347", NOW));
+    assert_eq!(
+        decide(&both, &cand("2.1.347"), NOW, Some("2.1.346"), &present),
+        Action::Use(passed("2.1.347", NOW))
+    );
+    // 讀不到候選的版本、正在用的那份不見：一樣退回。
+    assert_eq!(
+        decide(
+            &r,
+            &Candidate::Unreadable("卡住".to_string()),
+            NOW,
+            Some("2.1.346"),
+            &present
+        ),
+        Action::Fallback {
+            gone: "2.1.346".to_string(),
+            to: passed("2.1.345", NOW - 10 * HOUR)
+        }
+    );
     // 正在用的那份在：照常。
     assert_eq!(
         decide(&r, &cand("2.1.347"), NOW, Some("2.1.346"), &all),
@@ -316,6 +358,9 @@ fn pass_and_fail_replace_earlier_entries_of_that_version() {
     r.pass(passed("2.1.346", NOW));
     assert!(r.failed.is_empty());
     assert_eq!(r.passed.len(), 1);
+    r.not_verified("2.1.346", NOW, false);
+    assert!(r.passed.is_empty(), "沒驗成時驗過那筆也要拿掉");
+    r.pass(passed("2.1.346", NOW));
     r.pass(passed("2.1.346", NOW + 1));
     assert_eq!(r.passed.len(), 1);
     r.fail(failed("2.1.346"));
@@ -333,14 +378,17 @@ fn record_round_trips_and_missing_is_empty() {
     let mut r = with_old();
     r.fail(failed("2.1.346"));
     r.not_verified("2.1.347", NOW, false);
-    write_record(&paths, &r).unwrap();
+    let held = take_lock(&paths).unwrap();
+    write_record(&held, &paths, &r).unwrap();
     assert_eq!(read_record(&paths).unwrap(), (r, None));
     // 改名寫入：資料夾裡沒有留下暫存檔。
     let names: Vec<String> = std::fs::read_dir(&paths.root)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
         .collect();
-    assert_eq!(names, vec!["versions.json".to_string()]);
+    assert_eq!(names, vec!["lock".to_string(), "versions.json".to_string()]);
 }
 
 #[test]
@@ -348,8 +396,20 @@ fn unreadable_record_counts_as_empty_with_a_note() {
     let dir = temp_dir("cv-bad");
     let paths = Paths::for_db(&dir.join("foreman.db"));
     std::fs::create_dir_all(&paths.root).unwrap();
-    for text in ["不是 JSON", r#"{"format":99,"passed":[]}"#] {
-        std::fs::write(paths.record(), text).unwrap();
+    let bad_passed = |v: &str| {
+        format!(
+            r#"{{"format":1,"passed":[{{"version":"{v}","source":"/x","path":"/y","checked_at":1,"report":"/z"}}]}}"#
+        )
+    };
+    for text in [
+        "不是 JSON".to_string(),
+        r#"{"format":99,"passed":[]}"#.to_string(),
+        bad_passed(".."),
+        bad_passed(""),
+        bad_passed("2.1/3"),
+        r#"{"format":1,"unverified":{"../x":{"tries":1,"next_at":1}}}"#.to_string(),
+    ] {
+        std::fs::write(paths.record(), &text).unwrap();
         let (r, note) = read_record(&paths).unwrap();
         assert_eq!(r, Record::empty());
         assert!(note.unwrap().contains("全部重驗"), "{text}");
@@ -385,14 +445,15 @@ fn stage_copies_promote_renames_discard_removes() {
     let paths = Paths::for_db(&dir.join("foreman.db"));
     let real = script(&dir.join("versions"), "2.1.346", "echo hi");
     // 上次驗到一半被砍留下的暫存名資料夾：開始驗時清掉。
-    let leftover = paths.bin().join("2.1.300.tmp-1");
+    let leftover = paths.bin().join(".staging-1");
     std::fs::create_dir_all(&leftover).unwrap();
-    let staged = stage(&paths, &Record::empty(), "2.1.346", &real).unwrap();
+    let held = take_lock(&paths).unwrap();
+    let staged = stage(&held, &paths, &Record::empty(), "2.1.346", &real).unwrap();
     assert!(!leftover.exists());
     let Staged::Fresh { dir: tmp, file } = &staged else {
         panic!("應該複製")
     };
-    assert_eq!(*tmp, paths.staging("2.1.346"));
+    assert_eq!(*tmp, paths.staging());
     assert_eq!(std::fs::read(file).unwrap(), std::fs::read(&real).unwrap());
     assert_eq!(
         std::fs::metadata(file).unwrap().permissions().mode() & 0o777,
@@ -401,7 +462,7 @@ fn stage_copies_promote_renames_discard_removes() {
     // 是真的複製：原檔被就地改寫，複製的那份不變。
     std::fs::write(&real, "#!/bin/sh\necho changed\n").unwrap();
     assert!(std::fs::read_to_string(file).unwrap().contains("echo hi"));
-    let copy = promote(&paths, &staged, "2.1.346").unwrap();
+    let copy = promote(&held, &paths, &staged, "2.1.346").unwrap();
     assert_eq!(copy, paths.copy("2.1.346"));
     assert!(copy.is_file() && !tmp.exists());
     // 驗過、那份在：下次直接拿那份驗，不複製；丟掉它不會刪驗過的那份。
@@ -410,15 +471,25 @@ fn stage_copies_promote_renames_discard_removes() {
         path: copy.clone(),
         ..passed("2.1.346", NOW)
     });
-    let again = stage(&paths, &r, "2.1.346", &real).unwrap();
+    let again = stage(&held, &paths, &r, "2.1.346", &real).unwrap();
     assert_eq!(again, Staged::Existing(copy.clone()));
     discard(&again);
     assert!(copy.is_file());
     // 新複製的沒過：丟掉自己的暫存名資料夾。
     let other = script(&dir.join("versions"), "2.1.347", "echo x");
-    let fresh = stage(&paths, &r, "2.1.347", &other).unwrap();
+    let fresh = stage(&held, &paths, &r, "2.1.347", &other).unwrap();
     discard(&fresh);
-    assert!(!paths.staging("2.1.347").exists());
+    assert!(!paths.staging().exists());
+    // 驗過、但那份檔不見：重新複製。
+    std::fs::remove_dir_all(paths.bin().join("2.1.346")).unwrap();
+    let recopied = stage(&held, &paths, &r, "2.1.346", &real).unwrap();
+    assert!(matches!(recopied, Staged::Fresh { .. }));
+    // 目標名字已經有殘留：先刪再改名。
+    std::fs::create_dir_all(paths.bin().join("2.1.346")).unwrap();
+    std::fs::write(paths.bin().join("2.1.346").join("junk"), "x").unwrap();
+    promote(&held, &paths, &recopied, "2.1.346").unwrap();
+    assert!(!paths.bin().join("2.1.346").join("junk").exists());
+    assert!(paths.copy("2.1.346").is_file());
 }
 
 #[test]
@@ -434,12 +505,27 @@ fn prune_keeps_current_and_previous() {
             ..passed(v, at)
         });
     }
-    let removed = prune(&paths, &mut r, "2.1.346", Some("2.1.345"));
-    assert_eq!(removed, vec![("2.1.340".to_string(), None)]);
+    // 之前驗過、後來手動重驗沒過的：已不在驗過清單裡，資料夾還在。暫存名資料夾不碰。
+    std::fs::create_dir_all(paths.bin().join("2.1.341")).unwrap();
+    std::fs::create_dir_all(paths.staging()).unwrap();
+    let outside = dir.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let held = take_lock(&paths).unwrap();
+    let removed = prune(&held, &paths, &mut r, "2.1.346", Some("2.1.345"));
+    assert_eq!(
+        removed,
+        vec![("2.1.340".to_string(), None), ("2.1.341".to_string(), None)]
+    );
     assert!(!paths.bin().join("2.1.340").exists());
+    assert!(!paths.bin().join("2.1.341").exists());
+    assert!(paths.staging().exists() && outside.exists());
     assert!(paths.copy("2.1.345").is_file() && paths.copy("2.1.346").is_file());
     let left: Vec<&str> = r.passed.iter().map(|p| p.version.as_str()).collect();
     assert_eq!(left, ["2.1.345", "2.1.346"]);
+    // 沒有上一個：只留正在用的。
+    let removed = prune(&held, &paths, &mut r, "2.1.346", None);
+    assert_eq!(removed, vec![("2.1.345".to_string(), None)]);
+    assert!(paths.copy("2.1.346").is_file());
 }
 
 // ---- 發現新版 ----
@@ -477,15 +563,18 @@ fn detect_skips_version_when_the_link_target_is_unchanged() {
         }
     );
     assert_eq!(d.asked, 1);
-    // 捷徑沒變：不跑 --version（把腳本改成會印別的也一樣讀到舊的）。
-    std::fs::write(&a, "#!/bin/sh\necho '9.9.9'\n").unwrap();
+    // 捷徑沒變、檔也沒變：不跑 --version。
     assert!(matches!(d.detect(&link), Candidate::Version { version, .. } if version == "2.1.345"));
     assert_eq!(d.asked, 1);
+    // 同一個路徑被原地覆寫（大小變了）：要重讀。
+    std::fs::write(&a, "#!/bin/sh\necho '2.1.399 (Claude Code)'  \n").unwrap();
+    assert!(matches!(d.detect(&link), Candidate::Version { version, .. } if version == "2.1.399"));
+    assert_eq!(d.asked, 2);
     // 升版：捷徑換目標，才跑。
     std::fs::remove_file(&link).unwrap();
     std::os::unix::fs::symlink(&b, &link).unwrap();
     assert!(matches!(d.detect(&link), Candidate::Version { version, .. } if version == "2.1.346"));
-    assert_eq!(d.asked, 2);
+    assert_eq!(d.asked, 3);
 }
 
 #[test]
@@ -500,11 +589,17 @@ fn ask_version_rejects_failures_garbage_and_hangs() {
     let code = script(&dir, "code", "echo '2.1.346'; exit 3");
     assert!(ask_version(&code).unwrap_err().contains("結束碼 3"));
     let garbage = script(&dir, "garbage", "echo 'hello'");
-    assert!(ask_version(&garbage).unwrap_err().contains("不是版本號"));
+    let e = ask_version(&garbage).unwrap_err();
+    assert!(e.contains("不是版本號"), "{e}");
     let hang = script(&dir, "hang", "exec sleep 30");
     let began = std::time::Instant::now();
     assert!(ask_version(&hang).unwrap_err().contains("沒結束"));
     assert!(began.elapsed() < std::time::Duration::from_secs(20));
+    // 印完版本就結束、但留下的程序還握著輸出：時限內收不完算讀不到，不跟著等。
+    let held = script(&dir, "held", "echo 2.1.9; sleep 25 &");
+    let began = std::time::Instant::now();
+    assert!(ask_version(&held).unwrap_err().contains("輸出沒收完"));
+    assert!(began.elapsed() < std::time::Duration::from_secs(15));
     // 讀不到不記：下次照樣再跑。
     let mut d = Detector::default();
     assert!(matches!(d.detect(&garbage), Candidate::Unreadable(_)));
@@ -536,7 +631,12 @@ fn key_names() {
 
 #[test]
 fn stamps_are_utc() {
-    assert_eq!(stamp(0), "19700101T0000Z");
-    // 2026-12-14 07:30:00 UTC
-    assert_eq!(stamp(1_797_233_400_000), "20261214T0730Z");
+    assert_eq!(stamp(0), "19700101T000000Z");
+    // 2026-12-14 07:30:05 UTC
+    assert_eq!(stamp(1_797_233_405_000), "20261214T073005Z");
+    let paths = Paths::for_db(Path::new("/d/foreman.db"));
+    assert_eq!(
+        paths.report("2.1.346", 1_797_233_405_000),
+        PathBuf::from("/d/foreman.db-claude/reports/2.1.346-20261214T073005Z.txt")
+    );
 }
