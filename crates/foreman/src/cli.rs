@@ -6,6 +6,8 @@ use std::ffi::OsString;
 
 pub const USAGE: &str = "用法：
   foreman table check <步驟表.toml>   查一份步驟表合不合格，合格就列出每一格
+  foreman table walk <步驟表.toml> [--given 名字=值]… [--set 名字=值]… [--fail 格子=次數]… [--reject 格子=次數]…
+                                      用一件假工作照表從頭走到尾，印出每一步；不碰資料檔
   foreman table publish <步驟表.toml> --why <原因> [--trial]
                                       把這份登記成表的現行版；帶 --trial 登記成試用版（只給點名的新工作用）。
                                       試用版的那份不帶 --trial 再發一次＝轉正
@@ -62,6 +64,7 @@ pub fn main(raw: Vec<OsString>) -> u8 {
             exit::OK
         }
         ["table", "check", _] => crate::cmd_table::run_check(raw[2].as_ref()),
+        ["table", "walk", ..] => crate::cmd_walk::main(&raw[2..], USAGE),
         ["table", "publish" | "drop-trial" | "list", ..] => {
             crate::cmd_versions::main(&raw[1..], USAGE)
         }
