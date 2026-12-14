@@ -14,7 +14,9 @@ mod worker_common;
 use foreman::worker::claude::{ClaudeCode, EXIT_SIGTERM};
 use foreman::worker::launch::{Launcher, Talk};
 use foreman::worker::line::Line;
-use foreman::worker::message::{AiKind, Order, Outcome, RESULT_FILE, read_finish, write_order};
+use foreman::worker::message::{
+    AiError, AiKind, Note, Order, Outcome, RESULT_FILE, read_finish, write_order,
+};
 use foreman_core::decide::ChildSpec;
 use foreman_core::table::Value as FactValue;
 use serde_json::Value;
@@ -85,6 +87,7 @@ fn every_recorded_line_is_classified() {
         ("init-api-key-handmade", Want::Session(SCHEMA_TALK)),
         ("keep-alive", Want::KeepAlive),
         ("rate-limit", Want::Output),
+        ("rate-limit-rejected-handmade", Want::Output),
         ("assistant-tool-use", Want::Output),
         ("permission-denied", Want::Output),
         ("result-passed", Want::Passed(None)),
@@ -128,6 +131,91 @@ fn every_recorded_line_is_classified() {
     check("空行", &ClaudeCode.classify("\n"), &Want::Output);
     let empty_id = fixture("init").replace(SCHEMA_TALK, "");
     check("編號是空的", &ClaudeCode.classify(&empty_id), &Want::Output);
+}
+
+/// 結果檔要照抄的原值：開場那行的登入方式、不是 allowed 的額度狀態、Claude Code 自己回報出錯的結果行。
+/// 出錯的判斷跟 `classify` 同一個：判成「Claude Code 回報出錯」的每一列都抄得到原值，其他結果行抄不到。
+#[test]
+fn notes_copy_raw_values() {
+    let err = |subtype: &str, status: Option<i64>, startup: Option<&str>| {
+        vec![Note::AiError(AiError {
+            subtype: Some(subtype.to_string()),
+            api_error_status: status,
+            startup_failure_reason: startup.map(str::to_string),
+            rate_limit: None,
+        })]
+    };
+    let rows: Vec<(&str, Vec<Note>)> = vec![
+        ("init", vec![Note::ApiKeySource("none".to_string())]),
+        (
+            "init-api-key-handmade",
+            vec![Note::ApiKeySource("ANTHROPIC_API_KEY".to_string())],
+        ),
+        ("rate-limit", vec![]),
+        (
+            "rate-limit-rejected-handmade",
+            vec![Note::RateLimited("rejected".to_string())],
+        ),
+        ("result-passed", vec![]),
+        ("result-failed-denied", vec![]),
+        (
+            "result-error-but-passed-handmade",
+            err("success", Some(529), None),
+        ),
+        (
+            "result-not-success-handmade",
+            err("error_max_turns", None, None),
+        ),
+        (
+            "result-resume-missing",
+            err(
+                "error_during_execution",
+                None,
+                Some("resume_target_not_found"),
+            ),
+        ),
+        ("keep-alive", vec![]),
+    ];
+    for (name, want) in rows {
+        assert_eq!(ClaudeCode.notes(&fixture(name)), want, "{name}");
+    }
+    assert!(ClaudeCode.notes("hello\n").is_empty());
+}
+
+/// 經過真的工人：三樣原值寫進結果檔（額度狀態併進出錯原值）；過的結果只有登入方式與收到結果的時間。
+/// 拿掉工人記這三樣的那段，這列會紅。
+#[test]
+fn notes_reach_the_result_file() {
+    let root = temp_dir("claude-said");
+    let body = "cat \"$F/init.jsonl\" \"$F/rate-limit-rejected-handmade.jsonl\" \"$F/result-error-but-passed-handmade.jsonl\"; cat > /dev/null";
+    let dir = prepare(&root, &fake_claude(&root, body), |_| {});
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let f = read_finish(&dir).unwrap().unwrap();
+    assert_eq!(
+        f.ai_error,
+        Some(AiError {
+            subtype: Some("success".to_string()),
+            api_error_status: Some(529),
+            startup_failure_reason: None,
+            rate_limit: Some("rejected".to_string()),
+        })
+    );
+    assert_eq!(f.api_key_source.as_deref(), Some("none"));
+    assert!(f.result_line_at.is_some_and(|t| t >= before), "{f:?}");
+
+    let root = temp_dir("claude-said-ok");
+    let body = "cat \"$F/init.jsonl\" \"$F/rate-limit-rejected-handmade.jsonl\" \"$F/result-passed.jsonl\"; cat > /dev/null";
+    let dir = prepare(&root, &fake_claude(&root, body), |_| {});
+    assert_eq!(run_worker(&dir).code, Some(0));
+    let f = read_finish(&dir).unwrap().unwrap();
+    assert_eq!(f.ai_error, None);
+    assert_eq!(f.api_key_source.as_deref(), Some("none"));
+    assert!(f.result_line_at.is_some());
 }
 
 /// 接不回對話的原因寫出是哪一段；表格外的字、子工作少標題都算讀不懂。

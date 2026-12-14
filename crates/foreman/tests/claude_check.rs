@@ -1,0 +1,505 @@
+//! `foreman claude-check`（`cmd_claude_check.rs`）：參數、結束碼、複製、報告、紀錄、三種結果怎麼分，
+//! 以及七項整套經過真的工人與使用者層 systemd 跑一遍。
+//!
+//! 邊界：Claude Code 是假扮的小腳本——`--version` 印版本號；其餘照題目裡的關鍵字演（開背景程式、等檔、寫檔、
+//! 照抄另開服務的那行），輸出的行從 tests/fixtures/claude/ 錄好的行拿。工人、巡查、systemd、程序、檔是真的。
+//! 每支測試自己一個資料檔位置（工人名字開頭跟著不同），結束時把自己開頭底下的單位全部強制砍掉。
+//! 要能用 `systemctl --user`（GitHub 上由 CI 打開）。
+//! 保護不到：真的 Claude Code 的行為（tests/claude_real.rs 第 2 支在本機跑同一套）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod worker_common;
+
+use foreman::claude_versions::{Paths, read_record};
+use foreman::cmd_claude_check::{
+    Item, Setup, Verdict, environment_trouble, judge_changes, judge_environ, judge_linger,
+    judge_uv, overall, verify, verify_items,
+};
+use foreman::worker::message::AiError;
+use foreman::worker::name::Names;
+use foreman::worker::service::{Services, Systemd};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::AtomicBool;
+use worker_common::temp_dir;
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/claude");
+
+// ---- 判斷的小函式 ----
+
+#[test]
+fn overall_takes_first_failed_then_first_not_verified() {
+    let p = || Item::Passed { note: None };
+    let f = |s: &str| Item::Failed(s.to_string());
+    let n = |s: &str| Item::NotVerified(s.to_string());
+    assert_eq!(overall(&[p(), p()]), Ok(()));
+    assert_eq!(
+        overall(&[p(), n("額度"), f("收不掉"), f("又一個")]),
+        Err((true, 3, "收不掉".to_string()))
+    );
+    assert_eq!(
+        overall(&[p(), n("額度"), n("連線")]),
+        Err((false, 2, "額度".to_string()))
+    );
+}
+
+/// (a)：429、5xx、額度狀態不是 allowed → 沒驗成；接不回對話、其他出錯 → 沒過。
+#[test]
+fn environment_trouble_whitelist() {
+    let e = |status: Option<i64>, startup: Option<&str>, limit: Option<&str>| AiError {
+        subtype: Some("error_during_execution".to_string()),
+        api_error_status: status,
+        startup_failure_reason: startup.map(str::to_string),
+        rate_limit: limit.map(str::to_string),
+    };
+    for (err, trouble) in [
+        (e(Some(429), None, None), true),
+        (e(Some(529), None, None), true),
+        (e(Some(500), None, None), true),
+        (e(None, None, Some("rejected")), true),
+        (e(Some(400), None, None), false),
+        (e(None, None, None), false),
+        (e(Some(529), Some("resume_target_not_found"), None), false),
+    ] {
+        assert_eq!(environment_trouble(&err).is_some(), trouble, "{err:?}");
+    }
+}
+
+/// 第 1 項的環境：(c) 讀不到算沒驗成；沒關自動更新、有像金鑰的變數算沒過。
+#[test]
+fn environ_rules() {
+    let kv = |pairs: &[(&str, &str)]| -> Result<Vec<(String, String)>, String> {
+        Ok(pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect())
+    };
+    assert!(matches!(
+        judge_environ(&Err("程序不在".to_string())),
+        Some(Item::NotVerified(_))
+    ));
+    assert!(matches!(
+        judge_environ(&kv(&[("PATH", "/bin")])),
+        Some(Item::Failed(w)) if w.contains("DISABLE_AUTOUPDATER")
+    ));
+    assert!(matches!(
+        judge_environ(&kv(&[("DISABLE_AUTOUPDATER", "1"), ("GH_TOKEN", "x")])),
+        Some(Item::Failed(w)) if w.contains("GH_TOKEN")
+    ));
+    assert_eq!(
+        judge_environ(&kv(&[("DISABLE_AUTOUPDATER", "1"), ("PATH", "/bin")])),
+        None
+    );
+}
+
+/// 第 1 項的 uv：(b) 給了那道擋卻沒寫 uv.txt 算沒驗成；不在那個資料夾底下算沒過；沒給那道擋照過、記一句。
+#[test]
+fn uv_rules() {
+    assert!(matches!(
+        judge_uv(None, None),
+        Item::Passed { note: Some(n) } if n.contains("7 天")
+    ));
+    assert!(matches!(
+        judge_uv(Some("/g/bin"), None),
+        Item::NotVerified(_)
+    ));
+    assert_eq!(
+        judge_uv(Some("/g/bin"), Some("/g/bin/uv\n")),
+        Item::Passed { note: None }
+    );
+    assert!(matches!(
+        judge_uv(Some("/g/bin"), Some("/usr/bin/uv\n")),
+        Item::Failed(_)
+    ));
+    assert!(matches!(
+        judge_uv(Some("/g/bin"), Some("/g/binx/uv\n")),
+        Item::Failed(_)
+    ));
+    assert!(matches!(
+        judge_uv(Some("/g/bin"), Some("")),
+        Item::Failed(_)
+    ));
+}
+
+#[test]
+fn linger_rules() {
+    assert_eq!(
+        judge_linger(Some(0), 61_000, true),
+        Item::Passed { note: None }
+    );
+    assert!(matches!(
+        judge_linger(Some(0), 59_000, true),
+        Item::Failed(_)
+    ));
+    assert!(matches!(
+        judge_linger(Some(0), 91_000, true),
+        Item::Failed(_)
+    ));
+    assert!(matches!(
+        judge_linger(Some(0), 61_000, false),
+        Item::Failed(_)
+    ));
+    assert!(matches!(judge_linger(None, 61_000, true), Item::Failed(_)));
+}
+
+/// 第 7 項：恰好三筆才過；(b) 一筆都沒有算沒驗成；多、少、種類不對算沒過。
+#[test]
+fn changes_rules() {
+    let list = |rows: &[(&str, &str)]| {
+        let files: Vec<String> = rows
+            .iter()
+            .map(|(p, c)| format!(r#"{{"path":"{p}","change":"{c}"}}"#))
+            .collect();
+        format!(r#"{{"format":1,"files":[{}]}}"#, files.join(","))
+    };
+    let good = list(&[
+        ("c.txt", "deleted"),
+        ("a.txt", "added"),
+        ("b.txt", "modified"),
+    ]);
+    assert_eq!(judge_changes(Some(&good)), Item::Passed { note: None });
+    assert!(matches!(
+        judge_changes(Some(&list(&[]))),
+        Item::NotVerified(_)
+    ));
+    for bad in [
+        list(&[("a.txt", "added"), ("b.txt", "modified")]),
+        list(&[("a.txt", "added"), ("b.txt", "added"), ("c.txt", "deleted")]),
+        list(&[
+            ("a.txt", "added"),
+            ("b.txt", "modified"),
+            ("c.txt", "deleted"),
+            ("d.txt", "added"),
+        ]),
+    ] {
+        assert!(
+            matches!(judge_changes(Some(&bad)), Item::Failed(_)),
+            "{bad}"
+        );
+    }
+    assert!(matches!(judge_changes(None), Item::Failed(_)));
+}
+
+// ---- 假扮的 Claude Code ----
+
+/// 照題目演的假 Claude Code。`mode`：`good` 照題目做；`busy` 每次都回 529 加額度被拒；`broken` 每次都接不回對話。
+fn fake_claude(dir: &Path, mode: &str) -> PathBuf {
+    let body = r##"#!/bin/sh
+F='@F@'
+MODE='@MODE@'
+ID=; RESUME=
+for a in "$@"; do
+  case "$a" in --version) echo '2.1.346 (Claude Code)'; exit 0;; esac
+done
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --session-id) ID="$2"; shift;;
+    --resume) ID="$2"; RESUME=1; shift;;
+  esac
+  shift
+done
+IFS= read -r line
+init() { sed "s/8e60fbca-86ac-430e-8f3e-a0ee721af3c3/$ID/" "$F/init.jsonl"; }
+done_ok() { cat "$F/result-passed.jsonl"; cat > /dev/null; exit 0; }
+case "$MODE" in
+  busy) init; cat "$F/rate-limit-rejected-handmade.jsonl" "$F/result-error-but-passed-handmade.jsonl"; cat > /dev/null; exit 1;;
+  broken) cat "$F/result-resume-missing.jsonl"; cat > /dev/null; exit 1;;
+esac
+case "$line" in
+  *go.txt*)
+    init; command -v uv > uv.txt
+    until [ -e go.txt ]; do sleep 0.2; done
+    done_ok;;
+  *"sleep 6007"*)
+    init; sleep 6007 &
+    timeout 120 tail -f /dev/null
+    done_ok;;
+  *part1.txt*)
+    init
+    if [ -n "$RESUME" ]; then echo B > part2.txt; done_ok; fi
+    echo A > part1.txt
+    timeout 20 tail -f /dev/null
+    echo B > part2.txt; done_ok;;
+  *sleeper.code*)
+    init
+    cmd=$(printf '%s' "$line" | sed -n 's/.*`\(systemd-run[^`]*\)`.*/\1/p')
+    eval "$cmd"
+    done_ok;;
+  *"timeout 90 tail"*)
+    init; timeout 90 tail -f /dev/null; done_ok;;
+  *"timeout 600"*)
+    init; timeout 600 tail -f /dev/null &
+    cat "$F/result-passed.jsonl"; wait; exit 0;;
+  *a.txt*)
+    init; echo A > a.txt; echo B2 > b.txt; rm -f c.txt; done_ok;;
+esac
+init; done_ok
+"##;
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join("claude");
+    std::fs::write(&path, body.replace("@F@", FIXTURES).replace("@MODE@", mode)).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// 一支測試的現場：資料檔位置、假 Claude Code、PATH 前面那道擋（放一支假的 uv）。結束時收掉自己開頭底下的單位。
+struct Scene {
+    paths: Paths,
+    claude: PathBuf,
+    guard: PathBuf,
+    prefix: String,
+}
+
+impl Scene {
+    fn new(name: &str, mode: &str) -> Scene {
+        let root = temp_dir(&format!("claude-check-{name}"));
+        let paths = Paths::for_db(&root.join("foreman.db"));
+        let claude = fake_claude(&root.join("versions"), mode);
+        let guard = root.join("guard");
+        std::fs::create_dir_all(&guard).unwrap();
+        std::fs::write(guard.join("uv"), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(guard.join("uv"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let runs = paths.check().join("runs");
+        std::fs::create_dir_all(&runs).unwrap();
+        let prefix = Names::new(&runs).unwrap().all_prefix();
+        Scene {
+            paths,
+            claude,
+            guard,
+            prefix,
+        }
+    }
+
+    fn setup(&self) -> Setup {
+        Setup {
+            exe: PathBuf::from(env!("CARGO_BIN_EXE_foreman")),
+            path_env: std::env::var("PATH").unwrap_or_default(),
+            prepend: Some(self.guard.to_string_lossy().into_owned()),
+            model: "claude-haiku-5-5".to_string(),
+        }
+    }
+
+    fn verify(&self, items: &[u32]) -> (Verdict, Vec<String>) {
+        let mut lines = Vec::new();
+        let v = verify_items(
+            &self.paths,
+            &self.claude,
+            &self.setup(),
+            &AtomicBool::new(false),
+            true,
+            items,
+            &mut |l| lines.push(l.to_string()),
+        );
+        (v, lines)
+    }
+}
+
+impl Drop for Scene {
+    fn drop(&mut self) {
+        let sys = Systemd::default();
+        if let Ok(units) = sys.alive(&self.prefix) {
+            for u in units {
+                let _ = sys.kill(&u);
+            }
+        }
+    }
+}
+
+/// 七項整套經過真的工人：全過、記成驗過、複製的那份在 `bin/2.1.346/`、報告逐項寫過、`claude-check` 開始時收掉上次留下的同開頭單位。
+#[test]
+fn all_seven_pass_with_a_well_behaved_claude() {
+    let s = Scene::new("good", "good");
+    // 上次驗到一半被砍留下的單位（同開頭）。
+    let leftover = format!("{}leftover.service", s.prefix);
+    let ok = Command::new("systemd-run")
+        .args([
+            "--user",
+            "--collect",
+            "--quiet",
+            &format!("--unit={leftover}"),
+            "sleep",
+            "300",
+        ])
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "起不了留下的單位");
+    let mut lines = Vec::new();
+    let v = verify(
+        &s.paths,
+        &s.claude,
+        &s.setup(),
+        &AtomicBool::new(false),
+        true,
+        &mut |l| lines.push(l.to_string()),
+    );
+    let shown = lines.join("\n");
+    let Verdict::Passed {
+        version,
+        copy,
+        report,
+    } = &v
+    else {
+        panic!("應該過：{v:?}\n{shown}")
+    };
+    assert_eq!(version, "2.1.346");
+    assert_eq!(*copy, s.paths.copy("2.1.346"));
+    assert!(copy.is_file());
+    assert!(
+        !Systemd::default()
+            .alive(&leftover)
+            .unwrap()
+            .contains(&leftover)
+    );
+    let text = std::fs::read_to_string(report).unwrap();
+    for n in 1..=7 {
+        assert!(
+            shown.contains(&format!("驗 2.1.346：{n:>2} ")),
+            "第 {n} 項沒印：\n{shown}"
+        );
+        assert!(
+            text.contains(&format!("{n:>2} ")),
+            "報告沒寫第 {n} 項：\n{text}"
+        );
+    }
+    assert!(!text.contains("沒過") && !text.contains("沒驗成"), "{text}");
+    let (record, _) = read_record(&s.paths).unwrap();
+    assert_eq!(record.passed.len(), 1);
+    assert_eq!(record.passed[0].path, s.paths.copy("2.1.346"));
+    assert!(record.failed.is_empty() && record.unverified.is_empty());
+    assert_eq!(v.code(), 0);
+}
+
+/// (a) 每次都回 529、額度被拒：沒驗成，記沒驗成第 1 次，暫存的那份刪掉。
+#[test]
+fn busy_api_is_not_verified() {
+    let s = Scene::new("busy", "busy");
+    let (v, lines) = s.verify(&[1, 7]);
+    assert!(
+        matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("529")),
+        "{v:?}\n{}",
+        lines.join("\n")
+    );
+    assert_eq!(v.code(), 75);
+    let (record, _) = read_record(&s.paths).unwrap();
+    assert_eq!(record.unverified["2.1.346"].tries, 1);
+    assert!(record.passed.is_empty());
+    assert!(!s.paths.staging().exists());
+    assert!(!s.paths.copy("2.1.346").exists());
+}
+
+/// 接不回對話：沒過，記第一個沒過的項與報告。
+#[test]
+fn startup_failure_is_failed() {
+    let s = Scene::new("broken", "broken");
+    let (v, lines) = s.verify(&[7]);
+    let Verdict::Failed {
+        item,
+        reason,
+        report,
+        ..
+    } = &v
+    else {
+        panic!("應該沒過：{v:?}\n{}", lines.join("\n"))
+    };
+    assert_eq!(*item, 7);
+    assert!(reason.contains("接不回"), "{reason}");
+    assert!(report.as_ref().unwrap().is_file());
+    assert_eq!(v.code(), 1);
+    let (record, _) = read_record(&s.paths).unwrap();
+    assert_eq!(record.failed[0].item, 7);
+}
+
+/// 只跑部分項時，過了也不記成驗過。
+#[test]
+fn partial_runs_never_count_as_passed() {
+    let s = Scene::new("partial", "good");
+    let (v, lines) = s.verify(&[7]);
+    assert!(
+        matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("部分")),
+        "{v:?}\n{}",
+        lines.join("\n")
+    );
+    assert!(read_record(&s.paths).unwrap().0.passed.is_empty());
+}
+
+// ---- 指令本身 ----
+
+fn foreman(args: &[&str]) -> (Option<i32>, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_foreman"))
+        .args(args)
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out.status.code(), text)
+}
+
+#[test]
+fn bad_arguments_exit_2_all_at_once() {
+    let dir = temp_dir("claude-check-args");
+    let (code, text) = foreman(&["claude-check", "--model", "x", "--bogus", "y"]);
+    assert_eq!(code, Some(2));
+    assert!(
+        text.contains("不認得的參數：--bogus") && text.contains("--candidate"),
+        "{text}"
+    );
+    let not_exe = dir.join("claude");
+    std::fs::write(&not_exe, "x").unwrap();
+    let db = dir.join("foreman.db");
+    let (code, text) = foreman(&[
+        "claude-check",
+        "--candidate",
+        not_exe.to_str().unwrap(),
+        "--db",
+        db.to_str().unwrap(),
+        "--ai-path-prepend",
+        "relative/dir",
+    ]);
+    assert_eq!(code, Some(2));
+    assert!(
+        text.contains("不是能執行的檔") && text.contains("--ai-path-prepend"),
+        "{text}"
+    );
+    assert!(!Paths::for_db(&db).root.exists(), "參數錯時不該建資料夾");
+}
+
+#[test]
+fn busy_lock_exits_75() {
+    let s = Scene::new("lock", "good");
+    let _held = foreman::claude_versions::take_lock(&s.paths).unwrap();
+    let db = s.paths.root.with_file_name("foreman.db");
+    let (code, text) = foreman(&[
+        "claude-check",
+        "--candidate",
+        s.claude.to_str().unwrap(),
+        "--db",
+        db.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(75), "{text}");
+    assert!(text.contains("另一個驗 Claude Code 的正在跑"), "{text}");
+}
+
+/// 版本號讀不到：沒過、不寫紀錄（不知道是哪一版）。
+#[test]
+fn unreadable_version_is_failed_without_record() {
+    let dir = temp_dir("claude-check-nover");
+    let claude = dir.join("claude");
+    std::fs::write(&claude, "#!/bin/sh\necho hello\n").unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let db = dir.join("foreman.db");
+    let (code, text) = foreman(&[
+        "claude-check",
+        "--candidate",
+        claude.to_str().unwrap(),
+        "--db",
+        db.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("讀不到版本號"), "{text}");
+    assert!(!Paths::for_db(&db).record().exists());
+}

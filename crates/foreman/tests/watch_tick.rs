@@ -386,6 +386,9 @@ impl Rig {
             run: Some(run),
             outcome,
             conversation_id: None,
+            ai_error: None,
+            api_key_source: None,
+            result_line_at: None,
         };
         write_finish(&dir, &f).unwrap();
     }

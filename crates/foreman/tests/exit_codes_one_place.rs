@@ -5,7 +5,7 @@
 //!
 //! `selfcheck` 與 `cli.rs` 不關服務檔，一起掃是讓「哪個數字是什麼意思」只有一份（`selfcheck` 的 1 與 75 要跟 README 的表對得上）。
 //!
-//! 邊界：只看字面，掃磁碟上真的 `cmd_run.rs`、`cmd_service.rs`、`cmd_selfcheck.rs`、`cli.rs`。每行去掉空白後，不准出現這三種寫死結束碼的寫法：
+//! 邊界：只看字面，掃磁碟上真的 `cmd_run.rs`、`cmd_service.rs`、`cmd_selfcheck.rs`、`cmd_claude_check.rs`、`cli.rs`。每行去掉空白後，不准出現這三種寫死結束碼的寫法：
 //! `return` 後面直接接數字、`return … .max(<數字>`、`ExitCode::from(<數字>`。違規時印檔名與行號。
 //! 保護不到：函式結尾直接寫數字、`match` 分支裡的數字、先放進變數再回——審查時看。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -55,7 +55,13 @@ fn the_scanner_catches_the_three_forms_and_nothing_else() {
 fn run_and_service_take_exit_codes_from_exit_rs() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut found = Vec::new();
-    for file in ["cmd_run.rs", "cmd_service.rs", "cmd_selfcheck.rs", "cli.rs"] {
+    for file in [
+        "cmd_run.rs",
+        "cmd_service.rs",
+        "cmd_selfcheck.rs",
+        "cmd_claude_check.rs",
+        "cli.rs",
+    ] {
         let text = std::fs::read_to_string(src.join(file)).unwrap();
         for (i, line) in text.lines().enumerate() {
             let squeezed: String = line.chars().filter(|c| !c.is_whitespace()).collect();

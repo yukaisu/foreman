@@ -374,23 +374,41 @@ fn watcher(
             Chosen::Claude { program, .. } => vec![program.clone()],
         },
     );
-    if let Chosen::Claude { path_env, .. } = ai {
-        config.ai_kind = AiKind::ClaudeCode;
-        // 系統起的工人拿不到終端機的 PATH，Claude Code 自己要找 git、node 這類程式，給它 foreman run 自己的。
-        config.ai_env.insert("PATH".to_string(), path_env.clone());
-        // 現在的 Claude Code 沒加 --bare 時會忽略金鑰、用訂閱登入；還是拿掉，行為哪天變了也不會改用金鑰。
-        config
-            .ai_env_remove
-            .extend(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].map(String::from));
+    if let Chosen::Claude { program, path_env } = ai {
+        // run 與 claude-check 共用這一份：驗的設定跟實際派工的設定不會分岔（tests/cli_run_claude.rs 比對兩邊）。
+        claude_config(&mut config, program, path_env, None);
     }
     let reader = Reader::open(db).map_err(|e| e.to_string())?;
     Watcher::new(writer.handle(), reader, Systemd::default(), config)
         .map_err(|e| format!("每次執行的資料夾 {} 讀不到：{e}", runs.display()))
 }
 
+/// 叫真的 Claude Code 時，派工單裡「AI 怎麼啟動」那段（種類、程式、要加與要拿掉的環境變數）。
+/// `foreman run --ai claude` 與 `foreman claude-check` 都叫這一個，驗的跟實際派工的是同一份設定。
+/// `program` 是驗過的那一份（或正在驗的那一份）；`path_env` 是呼叫的那一支自己的 PATH；`prepend` 排到 PATH 最前面。
+pub fn claude_config(config: &mut Config, program: &str, path_env: &str, prepend: Option<&str>) {
+    config.ai_kind = AiKind::ClaudeCode;
+    config.ai_argv = vec![program.to_string()];
+    // 系統起的工人拿不到終端機的 PATH，給它 foreman run 自己的；--ai-path-prepend 的資料夾排最前面
+    // （這台機器拿它放「新版套件滿 7 天才准裝」那道擋，不排最前面 AI 會直接找到真的安裝工具）。
+    let path = match prepend {
+        Some(dir) if path_env.is_empty() => dir.to_string(),
+        Some(dir) => format!("{dir}:{path_env}"),
+        None => path_env.to_string(),
+    };
+    config.ai_env.insert("PATH".to_string(), path);
+    // 控制程式叫起來的 AI 不准把這台機器上的 Claude Code 升版；升版由人或編輯器做，控制程式驗過才用。
+    let (name, value) = crate::claude_versions::NO_AUTOUPDATE;
+    config.ai_env.insert(name.to_string(), value.to_string());
+    // 現在的 Claude Code 沒加 --bare 時會忽略金鑰、用訂閱登入；還是拿掉，行為哪天變了也不會改用金鑰。
+    config
+        .ai_env_remove
+        .extend(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].map(String::from));
+}
+
 /// 第一次收到：只把 `stop` 設成真；第二次（`stop` 已經是真）：馬上以 130／143 結束。
 /// 先登記「已經是真就結束」，再登記「設成真」：同一次訊號照登記順序跑，第一次那個看到的還是假。
-fn listen(stop: &Arc<AtomicBool>) -> std::io::Result<()> {
+pub(crate) fn listen(stop: &Arc<AtomicBool>) -> std::io::Result<()> {
     for (sig, code) in [(SIGINT, 130), (SIGTERM, 143)] {
         signal_hook::flag::register_conditional_shutdown(sig, code, Arc::clone(stop))?;
         signal_hook::flag::register(sig, Arc::clone(stop))?;

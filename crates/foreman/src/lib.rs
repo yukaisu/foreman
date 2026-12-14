@@ -6,6 +6,7 @@
 
 pub mod claude_versions;
 pub mod cli;
+pub mod cmd_claude_check;
 pub mod cmd_job;
 pub mod cmd_run;
 pub mod cmd_selfcheck;

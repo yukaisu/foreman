@@ -4,7 +4,7 @@
 
 use super::claude::ClaudeCode;
 use super::line::{self, Line};
-use super::message::{AiKind, Order};
+use super::message::{AiKind, Note, Order};
 use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
@@ -26,6 +26,11 @@ pub trait Launcher: Send + Sync {
     fn classify(&self, line: &str) -> Line;
     /// AI 的結束方式算不算「被別人砍掉」（算的話工人不寫結果）。工人自己砍的不問這裡。
     fn killed(&self, status: ExitStatus) -> bool;
+    /// 這一行裡結果檔要照抄的原值（登入方式、額度狀態、出錯原值），沒有回空的。跟 `classify` 分開：
+    /// 那邊只回「這一行算哪一種」，工人照它判；這裡的只寫進結果檔給 `claude-check` 看，工人不判。
+    fn notes(&self, _line: &str) -> Vec<Note> {
+        Vec::new()
+    }
 }
 
 /// 照派工單寫的種類挑實作。不認得的種類走不到這裡：讀派工單時就整份拒讀了。

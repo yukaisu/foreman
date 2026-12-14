@@ -81,6 +81,21 @@ struct Owner {
     created_at: Millis,
 }
 
+/// 先替一件還沒起過工人的工作備好 AI 的資料夾、寫上歸屬記號：之後起工人時照記號沿用、不搬開（`prepare_work`）。
+/// 只給 `claude-check` 第 7 項在 AI 動手前先放檔用；正式派工由 `prepare_work` 自己建。
+pub fn claim_work(work_root: &Path, job: JobId, created_at: Millis) -> Result<PathBuf, String> {
+    let work = work_root.join(format!("j{job}"));
+    std::fs::create_dir_all(&work)
+        .map_err(|e| format!("建不了 AI 的資料夾 {}：{e}", work.display()))?;
+    let owner = Owner {
+        format: OWNER_FORMAT,
+        created_at,
+    };
+    write_json(work_root, &format!("j{job}.owner"), &owner)
+        .map_err(|e| format!("歸屬記號寫不進 {}：{e}", work_root.display()))?;
+    Ok(work)
+}
+
 /// 起工人、看著它要用的設定。四個數字只在 `Config::new` 給預設值，別處不抄。
 #[derive(Debug, Clone)]
 pub struct Config {
