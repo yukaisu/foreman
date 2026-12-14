@@ -91,8 +91,10 @@ pub fn base_dir(root: &Path, job: JobId) -> PathBuf {
     root.join(format!("j{job}-base"))
 }
 
+/// 底的檔名：格子名加第幾次進格（`n<格子名>-e<第幾次>.json`）。用名字不用序號：工作換到步驟表新版後
+/// 格子位置會動，同一次進格要找到同一份底。字首 `n` 免得名字剛好是數字的格子讀到別格的舊底。
 fn base_name(order: &Order) -> String {
-    format!("s{}-e{}.json", order.step, order.entry)
+    format!("n{}-e{}.json", order.step_name, order.entry)
 }
 
 /// 第一版：比對這一格開始前後，新增與改過的檔複製一份、列清單。

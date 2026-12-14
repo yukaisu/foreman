@@ -60,7 +60,7 @@ fn record_cuts_the_half_line_first() {
 
 #[test]
 fn long_half_line_alone_is_cut_to_empty() {
-    let half = format!("{{\"at\":3,\"key\":\"{}", "1:".repeat(2500));
+    let half = format!("{{\"at\":3,\"key\":\"1:{}", "a".repeat(5000));
     let path = ledger("long-half", &half);
     let mut log = AppendLog::new(path.clone());
     assert!(log.keys().unwrap().is_empty());
@@ -196,8 +196,8 @@ fn engine_redoes_a_half_written_action_once() {
     let db = dir.join("foreman.db");
     let writer = Writer::open(&db, ticking_clock()).unwrap();
     let job = writer.handle().open_job(started(PROG2, "半行")).unwrap();
-    // 第 0 格那次對外動作寫到一半就斷了。
-    let key = format!("{job}:0:1");
+    // 第一格 a 那次對外動作寫到一半就斷了。
+    let key = format!("{job}:a:1");
     std::fs::write(log_path(&db), format!("{{\"at\":1,\"key\":\"{key}")).unwrap();
     let mut engine = Engine::new(
         writer.handle(),
