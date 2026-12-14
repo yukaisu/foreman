@@ -739,11 +739,11 @@ impl Checker<'_> {
         let when = self.conds(i, t);
         let progress = self.word(t, "progress", &[PROGRESS_WORK, PROGRESS_TOPIC].concat());
         if let Some(p) = &progress {
-            let label = self
-                .outline
-                .get(i)
-                .map(|o| o.label.clone())
-                .unwrap_or_default();
+            // 一律寫「第 N 格」：id 沒寫或重複時，光寫 id 指不到是哪一格。
+            let label = match self.outline.get(i).map(|o| o.label.as_str()) {
+                Some(id) if !id.is_empty() => format!("第 {} 格 {id}", i + 1),
+                _ => format!("第 {} 格", i + 1),
+            };
             self.progress.push((label, p.clone()));
         }
         let body = match known.map(|(name, _)| *name) {

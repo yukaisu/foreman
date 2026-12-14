@@ -451,6 +451,26 @@ fn format_two_fields_are_read_into_the_table() {
 }
 
 #[test]
+fn mixed_progress_names_steps_by_number() {
+    // 第 1 格沒寫 id、兩格同名都要指得出是哪一格。
+    let no_id = t2(
+        "[[step]]\nkind = \"gate\"\ntitle = \"x\"\nprogress = \"plan\"\n[[step]]\nid = \"b\"\nkind = \"gate\"\ntitle = \"x\"\nprogress = \"research\"\n",
+    );
+    let same = t2(&format!(
+        "{G}progress = \"plan\"\n{G}progress = \"research\"\n"
+    ));
+    for (text, words) in [
+        (no_id, "第 1 格 寫 plan（一般工作），第 2 格 b 寫 research"),
+        (same, "第 1 格 g 寫 plan（一般工作），第 2 格 g 寫 research"),
+    ] {
+        let problems = check(&text).expect_err(&text);
+        let mixed: Vec<_> = problems.iter().filter(|p| p.field == "progress").collect();
+        assert_eq!(mixed.len(), 1, "{problems:#?}");
+        assert!(mixed[0].detail.contains(words), "{:#?}", mixed[0]);
+    }
+}
+
+#[test]
 fn unknown_format_says_which_formats_are_known() {
     let problems = check(&format!("format = 3\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
     assert!(
