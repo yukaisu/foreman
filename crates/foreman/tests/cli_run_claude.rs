@@ -433,6 +433,115 @@ fn in_use_copy_deleted_exits_78() {
     );
 }
 
+/// 換到一版時只留正在用的與上一個驗過的：驗過三版、PATH 上是最新那版，開場後最舊那版的複製和紀錄都刪掉。
+#[test]
+fn switching_keeps_only_two_copies() {
+    let s = Scene::new("keep-two");
+    for (n, v) in [(1, "2.1.344"), (2, "2.1.345")] {
+        let old = fake_claude_version(&s.dir.join(v), "good", v);
+        seed_passed(&s.paths, &old, v, n);
+    }
+    let fake = fake_claude(&s.bin, "good");
+    seed_passed(&s.paths, &fake, "2.1.346", 3);
+    let mut run = s.run();
+    run.wait_line("巡查開始", Duration::from_secs(10));
+    run.signal("TERM");
+    assert_eq!(
+        run.wait(Duration::from_secs(10)).code(),
+        Some(0),
+        "{}",
+        run.text()
+    );
+    let text = run.text();
+    assert!(text.contains("刪掉不再用的 Claude Code 2.1.344"), "{text}");
+    let left: std::collections::BTreeSet<String> = std::fs::read_dir(s.paths.bin())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        left,
+        ["2.1.345", "2.1.346"]
+            .map(String::from)
+            .into_iter()
+            .collect(),
+        "{text}"
+    );
+    let (record, _) = read_record(&s.paths).unwrap();
+    let kept: Vec<&str> = record.passed.iter().map(|p| p.version.as_str()).collect();
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    assert!(
+        kept.contains(&"2.1.345") && kept.contains(&"2.1.346"),
+        "{kept:?}"
+    );
+}
+
+/// 另一個驗正拿著鎖：開場印一句、結束碼 75，不派工。
+#[test]
+fn busy_lock_exits_75() {
+    let s = Scene::new("lock");
+    let fake = fake_claude(&s.bin, "good");
+    seed_passed(&s.paths, &fake, "2.1.346", 1);
+    let _held = foreman::claude_versions::take_lock(&s.paths).unwrap();
+    let mut run = s.run();
+    let status = run.wait(Duration::from_secs(10));
+    let text = run.text();
+    assert_eq!(status.code(), code(exit::TRY_AGAIN), "{text}");
+    assert!(text.contains("等它跑完再開"), "{text}");
+    assert!(!text.contains("巡查開始"), "{text}");
+}
+
+/// 一份驗過的都沒有、先驗沒驗成（API 一直回 529）：結束碼 78、記沒驗成第 1 次；
+/// 馬上再開：還沒到再試的時間，不重驗、直接 78。
+#[test]
+fn check_not_verified_exits_78_and_waits() {
+    let s = Scene::new("not-verified");
+    fake_claude(&s.bin, "busy");
+    let mut run = s.run();
+    let status = run.wait(Duration::from_secs(300));
+    let text = run.text();
+    assert_eq!(status.code(), code(exit::CLAUDE_UNTESTED), "{text}");
+    assert!(
+        text.contains("沒驗成") && text.contains("沒有驗過，不起 AI 格子"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("NotVerified"),
+        "不該把程式內部的結構印給人看：{text}"
+    );
+    let (record, _) = read_record(&s.paths).unwrap();
+    assert_eq!(record.unverified["2.1.346"].tries, 1);
+    let mut again = s.run();
+    let status = again.wait(Duration::from_secs(10));
+    let text = again.text();
+    assert_eq!(status.code(), code(exit::CLAUDE_UNTESTED), "{text}");
+    assert!(!text.contains("先驗"), "{text}");
+    assert_eq!(
+        read_record(&s.paths).unwrap().0.unverified["2.1.346"].tries,
+        1
+    );
+}
+
+/// 紀錄裡驗過、但複製的那份不見了：當成沒驗過、改紀錄，接著先驗（這裡用會沒過的假 Claude Code，結束碼 78）。
+#[test]
+fn missing_copy_is_forgotten_then_checked() {
+    let s = Scene::new("copy-gone");
+    let fake = fake_claude(&s.bin, "broken");
+    let copy = seed_passed(&s.paths, &fake, "2.1.346", 1);
+    std::fs::remove_dir_all(copy.parent().unwrap()).unwrap();
+    let mut run = s.run();
+    let status = run.wait(Duration::from_secs(300));
+    let text = run.text();
+    assert_eq!(status.code(), code(exit::CLAUDE_UNTESTED), "{text}");
+    assert!(
+        text.contains("驗過的 Claude Code 2.1.346 複製的那份不見了，當成沒驗過"),
+        "{text}"
+    );
+    assert!(text.contains("先驗 2.1.346"), "{text}");
+    let (record, _) = read_record(&s.paths).unwrap();
+    assert!(record.passed.is_empty(), "{record:?}");
+    assert_eq!(record.failed.len(), 1);
+}
+
 /// 沒給 --ai-path-prepend：開場印一行提醒。
 #[test]
 fn missing_prepend_is_mentioned() {

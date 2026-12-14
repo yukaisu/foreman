@@ -155,6 +155,10 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
             None
         }
     };
+    // 假 AI 不看 PATH：給了那道擋卻沒作用，人會以為擋住了。
+    if matches!(ai, Some(Ai::Fake)) && prepend.is_some() {
+        errors.push("--ai-path-prepend 只有 --ai claude 用得到（假 AI 不看 PATH）".to_string());
+    }
     match (ledger, tables, every, ai) {
         (Some(ledger), Some(tables), Some(every), Some(ai)) if errors.is_empty() => Ok(Opts {
             ledger: ledger.into(),
@@ -479,9 +483,13 @@ fn pin(
                     eprintln!("{why}；等它跑完再開");
                     Err(exit::TRY_AGAIN)
                 }
-                other => {
+                // 原因驗的時候已經印過（最後一行「驗 <版本>：沒過…」），這裡只講結論與報告在哪。
+                crate::cmd_claude_check::Verdict::Failed { report, .. }
+                | crate::cmd_claude_check::Verdict::NotVerified { report, .. } => {
+                    let tail =
+                        report.map_or_else(String::new, |r| format!("報告在 {}。", r.display()));
                     eprintln!(
-                        "Claude Code {version} 沒有驗過，不起 AI 格子（{other:?}）。修好之後手動跑 {cmd}，過了再開"
+                        "Claude Code {version} 沒有驗過，不起 AI 格子。{tail}修好之後手動跑 {cmd}，過了再開"
                     );
                     Err(exit::CLAUDE_UNTESTED)
                 }

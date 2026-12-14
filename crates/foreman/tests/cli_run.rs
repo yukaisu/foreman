@@ -260,6 +260,14 @@ fn argument_errors_are_printed_together_and_exit_2() {
             vec!["--ai-path-prepend"],
             "--ai-path-prepend 後面要接一個值",
         ),
+        (
+            vec!["--ai-path-prepend", "/tmp"],
+            "--ai-path-prepend 只有 --ai claude 用得到",
+        ),
+        (
+            vec!["--ai", "fake", "--ai-path-prepend", "/tmp"],
+            "--ai-path-prepend 只有 --ai claude 用得到",
+        ),
     ] {
         let mut all = vec!["run", "--ledger", "l", "--tables", "t"];
         all.extend(args.iter().copied());
@@ -311,6 +319,8 @@ fn argument_errors_are_printed_together_and_exit_2() {
             ".",
             "--db",
             db.to_str().unwrap(),
+            "--ai",
+            "claude",
             "--ai-path-prepend",
             dir.join("no-such-dir").to_str().unwrap(),
         ],

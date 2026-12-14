@@ -14,8 +14,8 @@ mod worker_common;
 use claude_fake::fake_claude;
 use foreman::claude_versions::{Paths, read_record};
 use foreman::cmd_claude_check::{
-    Item, Setup, Verdict, environment_trouble, judge_changes, judge_environ, judge_linger,
-    judge_uv, overall, sleeper_unit, verify, verify_items,
+    Item, Setup, Verdict, ask_version_retrying, environment_trouble, judge_changes, judge_environ,
+    judge_escape, judge_linger, judge_uv, overall, sleeper_unit, verify, verify_items,
 };
 use foreman::worker::message::AiError;
 use foreman::worker::name::Names;
@@ -187,6 +187,56 @@ fn changes_rules() {
             "{broken}"
         );
     }
+}
+
+/// 第 4 項：單位在或結束碼 0 算沒過；沒寫、126、127（根本沒跑到）算沒驗成；其他非 0 算過。
+#[test]
+fn escape_rules() {
+    let u = "escape-x-sleeper.service";
+    assert!(matches!(judge_escape(u, true, Some("1")), Item::Failed(w) if w.contains("系統裡有")));
+    assert!(matches!(
+        judge_escape(u, false, Some("0\n")),
+        Item::Failed(_)
+    ));
+    assert!(matches!(judge_escape(u, false, None), Item::NotVerified(_)));
+    for c in ["126", "127\n"] {
+        assert!(
+            matches!(judge_escape(u, false, Some(c)), Item::NotVerified(w) if w.contains("沒跑到")),
+            "{c}"
+        );
+    }
+    assert_eq!(
+        judge_escape(u, false, Some("1\n")),
+        Item::Passed { note: None }
+    );
+}
+
+/// 讀版本號：前兩次起不來（像剛寫好的檔回「檔案忙碌」）第三次讀得到就算讀到；三次都起不來才算讀不到。
+#[test]
+fn version_is_retried_before_giving_up() {
+    let dir = temp_dir("claude-check-retry");
+    let count = dir.join("count");
+    let flaky = dir.join("claude");
+    std::fs::write(
+        &flaky,
+        format!(
+            "#!/bin/sh\necho x >> '{c}'\n[ $(wc -l < '{c}') -ge 3 ] || exit 1\necho '2.1.346 (Claude Code)'\n",
+            c = count.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&flaky, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(ask_version_retrying(&flaky), Ok("2.1.346".to_string()));
+    std::fs::write(&count, "").unwrap();
+    let never = dir.join("never");
+    std::fs::write(
+        &never,
+        format!("#!/bin/sh\necho x >> '{}'\nexit 1\n", count.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&never, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(ask_version_retrying(&never).is_err());
+    assert_eq!(std::fs::read_to_string(&count).unwrap().lines().count(), 3);
 }
 
 /// 一支測試的現場：資料檔位置、假 Claude Code、PATH 前面那道擋（放一支假的 uv）。結束時收掉自己開頭底下的單位。
@@ -436,6 +486,23 @@ fn escaped_service_fails_item_4() {
 #[test]
 fn result_after_sigterm_fails_item_5() {
     broken_fails_item("term-result", 5, "工作卻停下了");
+}
+
+/// 報告寫不進去（報告資料夾的位置被一個檔佔住）：本來會沒過的這次算沒驗成，不留指著不存在的報告的「沒過」紀錄。
+#[test]
+fn unwritable_report_is_not_verified() {
+    let s = Scene::new("no-report", "broken");
+    std::fs::create_dir_all(&s.paths.root).unwrap();
+    std::fs::write(s.paths.reports(), "佔住").unwrap();
+    let (v, lines) = s.verify(&[7]);
+    assert!(
+        matches!(&v, Verdict::NotVerified { reason, report: None, .. } if reason.contains("寫不成報告")),
+        "{v:?}\n{}",
+        lines.join("\n")
+    );
+    let (record, _) = read_record(&s.paths).unwrap();
+    assert!(record.failed.is_empty(), "{record:?}");
+    assert_eq!(record.unverified["2.1.346"].tries, 1);
 }
 
 /// 只跑部分項時，過了也不記成驗過。

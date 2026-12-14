@@ -108,8 +108,19 @@ init; done_ok
 }
 
 /// 把 `program` 直接記成驗過 `version`（複製一份到 `bin/<版本>/`、寫進紀錄），回驗過的那一份。不跑七項。
+/// 拿鎖短暫重試：同一支測試程式裡別的測試開子程序時，子程序在換成別的程式之前會暫時帶著剛關掉的鎖檔，那一瞬間拿不到。
 pub fn seed_passed(paths: &Paths, program: &Path, version: &str, checked_at: i64) -> PathBuf {
-    let held = take_lock(paths).unwrap();
+    let mut tries = 0;
+    let held = loop {
+        match take_lock(paths) {
+            Ok(h) => break h,
+            Err(e) if tries >= 100 => panic!("拿不到鎖：{e:?}"),
+            Err(_) => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+    };
     let (mut record, _) = read_record(paths).unwrap();
     let staged = stage(&held, paths, &Record::empty(), version, program).unwrap();
     let copy = promote(&held, paths, &staged, version).unwrap();
