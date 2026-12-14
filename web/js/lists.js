@@ -5,9 +5,8 @@
 // 外框（表頭、分頁、關閉）在 panel.js；按鈕跟總表同一套（rows.js 的 button），句子怎麼組在 text.js。
 import { h, fill, icon } from './dom.js';
 import { openPanel, panelKey, panelOrigin, redrawPanel } from './panel.js';
-import { failLine, openJobPanel } from './views.js';
+import { AGAIN_TEXT, failLine, loadingNow, openJobPanel } from './views.js';
 import { button, newJobActs, rowState, tagOf, whyLine } from './rows.js';
-import { draft, setDraft } from './act.js';
 import { panel as getPanel } from './source.js';
 import {
   CHECK_KIND, clock, courseText, dateLabel, doneWeekLabel, monthDay, quizStateText, REACTIONS, reactionText, STANDUP_PART, TRACKS, tryText, weekStartOf,
@@ -15,6 +14,7 @@ import {
 import { isStaleLater, standupParts } from './week.js';
 import { noteCard, pickerBack } from './picker.js';
 import { checkItem } from './summary.js';
+import { quizActs } from './quiz.js';
 
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
 const str = (v) => (typeof v === 'string' && v.trim() ? v : null);
@@ -22,7 +22,7 @@ const jobsAt = (s, place) => objects(s?.jobs).filter((j) => Number.isFinite(j.id
 // 新的在上：照那個時間由晚到早，同時間照編號。
 const newest = (at) => (a, b) => (Number.isFinite(b[at]) ? b[at] : -Infinity) - (Number.isFinite(a[at]) ? a[at] : -Infinity) || a.id - b.id;
 
-let deps = { getView: () => null, tz: 'Asia/Taipei', reload: async () => {}, redraw: () => {}, markMerged: () => {}, openMenu: null };
+let deps = { getView: () => null, tz: 'Asia/Taipei', reload: async () => {}, redraw: () => {}, markMerged: () => {}, isMerged: () => false, openMenu: null };
 export function setupLists(d) {
   deps = { ...deps, ...d };
 }
@@ -41,13 +41,20 @@ const objs = (s, f) => objects(s?.[f]).filter((x) => Number.isFinite(x.id));
 // field：整包裡的哪一欄；整包沒有這一欄（例：後端還沒送）時左欄不寫數、按了寫「還沒接上」。
 // tabs(s)：[{key, label}] 或 null（沒有分頁）；rows(s, tab)：那個分頁要列的；draw(env, items, tab)：畫出來。
 const PLACE_LIST = (place, name, ic, sortAt) => ({
-  name, ic, field: 'jobs',
+  name, ic, field: 'jobs', place,
   tabs: null,
   rows: (s) => jobsAt(s, place).sort(newest(sortAt)),
 });
 
 export const LISTS = {
-  undecided: { ...PLACE_LIST('undecided', '還沒決定', 'q', 'created_at'), draw: (env, items) => items.map((j) => undecidedRow(env, j)), hint: '剛開、還沒選去處的工作。選好就離開這份清單。' },
+  undecided: {
+    ...PLACE_LIST('undecided', '還沒決定', 'q', 'created_at'),
+    // 這頁剛併掉、後端還給〔復原〕（併進後 10 秒內）的那幾件，留一張「已併進…」卡在最上面；件數不算它們。
+    // 放在 lead：併掉的是清單最後一件時，清單空了也照畫。
+    lead: (env) => justMerged(env).map((j) => mergedCard(env, j)),
+    draw: (env, items) => items.map((j) => undecidedRow(env, j)),
+    hint: '剛開、還沒選去處的工作。選好就離開這份清單。',
+  },
   later: { ...PLACE_LIST('later', '以後', 'later', 'place_since'), draw: (env, items) => items.map((j) => laterRow(env, j)) },
   paused: { ...PLACE_LIST('paused', '暫停', 'pause', 'place_since'), draw: (env, items) => items.map((j) => pausedRow(env, j)), foot: '按〔回本週〕放回本週「還沒開始」，再按〔開始〕從停下那一步接著做。' },
   done: { ...PLACE_LIST('done', '做完', 'done', 'place_since'), draw: (env, items) => doneBody(env, items) },
@@ -192,6 +199,7 @@ function listSpec(key) {
       return [
         resLine(key),
         def.hint ? h('p', { class: 'hint' }, def.hint) : null,
+        def.lead ? def.lead(env) : null,
         items.length ? def.draw(env, items, tab) : h('p', { class: 'hint', 'data-empty': key }, '這裡沒有東西。'),
         def.foot && items.length ? h('p', { class: 'hint' }, def.foot) : null,
       ];
@@ -214,7 +222,8 @@ function resLine(key) {
 }
 
 function envOf(view, key) {
-  const from = { label: LISTS[key].name, onClick: () => openList(key), key };
+  // place：這份清單自己的去處（去處清單才有），從清單打開一件時拿它判斷標題第一段寫清單名還是那件現在的組名。
+  const from = { label: LISTS[key].name, onClick: () => openList(key), key, place: LISTS[key].place ?? null };
   return {
     key, from,
     ctx: {
@@ -273,6 +282,20 @@ function moreOf(env, job, rs) {
 
 // 還沒決定那排按了之後，清單最上面那句的後半：照送出的動作寫移到哪。
 export const UNDECIDED_WHERE = { place_this_week: '移到本週', place_later: '移到以後', place_drop: '移到放棄', job_merge_into: '併進別件，移到放棄' };
+
+const justMerged = (env) => objs(env.ctx.snapshot, 'jobs').filter((j) => deps.isMerged(j.id) && j.merged_into && j.buttons?.B66);
+
+// 剛併進別件的那件：寫併到哪、已移到放棄，〔復原〕回到這份清單。
+function mergedCard(env, job) {
+  const rs = rowState(job.id);
+  const to = job.merged_into?.title ?? '別件';
+  // data-row 用 merged：它已經不在這份清單（件數不算），檢查數列時不把它當成還沒決定的一件。
+  return card(env, 'merged', job.id, 'drop', 'drop', {
+    title: nameOf(job), right: n('剛併進'), rs,
+    lines: [h('span', { class: 'tx' }, `已併進「${to}」，移到「放棄」。10 秒內按〔復原〕就回到這份清單。`)],
+    acts: [button(env.ctx, rs, job, 'B66', '復原', { cls: 'line', attrs: { 'data-item': `${job.id}-undo` } })],
+  });
+}
 
 function undecidedRow(env, job) {
   const rs = rowState(job.id);
@@ -378,11 +401,11 @@ function droppedRow(env, job) {
 async function fetchInto(ck, q, field, panelAt, { redraw = true } = {}) {
   const prev = cache.get(ck);
   if (deps.getView()?.transport !== 'up') {
-    cache.set(ck, { state: 'bad', why: '連不上，拿不到這件的內容', data: prev?.data ?? null });
+    cache.set(ck, { state: 'bad', why: '連不上，拿不到這件的內容', data: prev?.data ?? null, down: true });
     if (redraw && panelKey() === panelAt) redrawPanel();
     return;
   }
-  cache.set(ck, { state: 'loading', data: prev?.data ?? null });
+  cache.set(ck, { state: 'loading', data: prev?.data ?? null, busy: prev?.busy === true });
   if (redraw && panelKey() === panelAt) redrawPanel();
   let reply;
   try {
@@ -393,7 +416,7 @@ async function fetchInto(ck, q, field, panelAt, { redraw = true } = {}) {
   const data = reply?.ok === true ? reply[field] : null;
   cache.set(ck, data && typeof data === 'object'
     ? { state: 'ok', data }
-    : { state: 'bad', why: `拿不到這件的內容：${reply ? (reply.error === 'not_found' ? '後端沒有這份' : str(reply.raw) ?? '回應看不懂') : '連不上'}`, data: prev?.data ?? null });
+    : { state: 'bad', why: `拿不到這件的內容：${reply ? (reply.error === 'not_found' ? '後端沒有這份' : str(reply.raw) ?? '回應看不懂') : '連不上'}`, data: prev?.data ?? null, down: !reply });
   if (panelKey() === panelAt) redrawPanel();
 }
 
@@ -403,14 +426,22 @@ function ensure(ck, q, field, panelAt) {
   return cache.get(ck);
 }
 
-// 〔再試一次〕：連不上時先重抓整包，連得上了再要。
+// 〔再試一次〕：按下先寫「讀取中…」；連不上時先重抓整包，連得上了再要。還是連不上改寫另一句（同面板那支 retry）。
 async function retry(ck, q, field, panelAt) {
+  const prev = cache.get(ck);
+  cache.set(ck, { state: 'loading', data: prev?.data ?? null, busy: true });
+  if (panelKey() === panelAt) redrawPanel();
   if (deps.getView()?.transport !== 'up') await deps.reload();
-  return fetchInto(ck, q, field, panelAt);
+  await fetchInto(ck, q, field, panelAt);
+  const now = cache.get(ck);
+  if (now?.state === 'bad' && now.down) {
+    cache.set(ck, { ...now, why: AGAIN_TEXT });
+    if (panelKey() === panelAt) redrawPanel();
+  }
 }
 
 // 讀取中、拿不到那一行（拿不到時上次的內容照樣畫在下面）。
-const loadLine = (entry, again) => (entry?.state === 'bad' ? failLine(entry, again) : entry?.state === 'loading' && !entry.data ? h('p', { class: 'hint' }, '讀取中…') : null);
+const loadLine = (entry, again) => (entry?.state === 'bad' ? failLine(entry, again) : loadingNow(entry) ? h('p', { class: 'hint' }, '讀取中…') : null);
 
 // ---- 回報 ----
 
@@ -451,7 +482,7 @@ function reportSpec(id) {
     tabs: null,
     body: () => [
       loadLine(entry, () => retry(ck, { report: id }, 'report_panel', ck)),
-      h('div', { class: 'kv' }, h('span', { class: 'k' }, '誰寫的'), h('div', { class: 'v' }, `${r.job ? r.job.title ?? `#${r.job.id}` : '系統通知'}（${clock(r.at, env.ctx.tz)}）`)),
+      h('div', { class: 'kv' }, h('span', { class: 'k' }, '出自'), h('div', { class: 'v' }, `${r.job ? r.job.title ?? `#${r.job.id}` : '系統通知'}（${clock(r.at, env.ctx.tz)}）`)),
       str(entry?.data?.text) ? h('div', { class: 'doc' }, entry.data.text) : null,
     ],
     foot: () => {
@@ -514,27 +545,9 @@ function digestRow(env, it, date) {
 // ---- 考題 ----
 
 function quizRow(env, q) {
-  const scope = `quiz:${q.id}`;
-  const rs = rowState(scope);
+  const rs = rowState(`quiz:${q.id}`);
   const job = jobOf(env, q.job);
-  const list = q.buttons ?? {};
-  const dk = `quiz:${q.id}`;
-  const b = (label, action, extra = {}) => button(env.ctx, rs, job, 'B28', label, { list, scope, action, key: action, attrs: { 'data-item': `${q.id}-${action}` }, ...extra });
-  const send = b('送出', 'quiz_answer', {
-    cls: '', draftKeys: [dk],
-    input: () => {
-      const answer = draft(dk).trim();
-      if (!answer) fill(rs.res, '先寫一句再送');
-      return answer ? { answer } : null;
-    },
-  });
-  const done = (where) => () => env.left(q.question ?? `考題 ${q.id}`, where);
-  const reveal = b('不會，看答案', 'quiz_reveal', { onOk: done('移到答完的，答案在那頁') });
-  const skip = b('先不考', 'quiz_skip', { cls: 'line', onOk: done('移到答完的') });
-  const box = send ? h('textarea', {
-    class: 'fld qa', rows: 2, 'aria-label': '你的答案', placeholder: '用自己的話答', 'data-draft': dk, disabled: send.disabled,
-    on: { input: (e) => setDraft(dk, e.target.value) },
-  }, draft(dk)) : null;
+  const { box, acts } = quizActs({ button, ctx: env.ctx, q, job, rs, onDone: (where) => env.left(q.question ?? `考題 ${q.id}`, where) });
   const state = quizStateText(q.state);
   return card(env, 'quiz', q.id, 'quiz', 'plain', {
     title: q.question ?? `考題 ${q.id}`, right: n(monthDay(q.at, env.ctx.tz)), rs,
@@ -546,7 +559,7 @@ function quizRow(env, q) {
       str(q.answer) ? h('span', { class: 'tx' }, `參考答案：${q.answer}`) : null,
       box,
     ],
-    acts: [send, reveal, skip],
+    acts,
   });
 }
 

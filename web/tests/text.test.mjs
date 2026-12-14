@@ -5,6 +5,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import {
+  idleOf,
+  pairText,
   ago, childLine, clock, dayLabel, goalDone, headline, idle, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
   reviewSentence, snoozeChoices, snoozeText, standupHead, sysLines, unpickedNote, waited, waitsText, weekRange, whyText,
 } from '../js/text.js';
@@ -266,9 +268,30 @@ test('晚點提醒：看回報、要你親手做多一個「有新動靜再說�
 test('結果字：不認得的拒絕原因寫代號與原文，不認得的錯誤寫代號', () => {
   assert.deepEqual(resultText({ ok: false, error: 'refused', reason: 'weird', raw: '原文' }), { phase: 'bad', text: '沒成功：做不了（weird）：原文' });
   assert.deepEqual(resultText({ ok: false, error: 'teapot', raw: '' }), { phase: 'bad', text: '沒成功：後端出錯：看不懂的回應（teapot）' });
-  assert.deepEqual(resultText({ ok: false, error: 'not_paired' }), { phase: 'unpaired', text: '' });
+  assert.deepEqual(resultText({ ok: false, error: 'not_paired' }), { phase: 'unpaired', text: '沒成功：這個瀏覽器的配對失效了，在頁頂輸入配對碼後再按' });
   assert.deepEqual(resultText(null), { phase: 'bad', text: '沒成功：後端出錯：回應看不懂' });
   assert.deepEqual(resultText({ ok: false, error: 'refused' }), { phase: 'bad', text: '沒成功：做不了' });
   assert.deepEqual(resultText({ ok: false, error: 'refused', reason: 'failed', raw: '' }), { phase: 'bad', text: '沒成功：照步驟表算出來做不了' });
   assert.deepEqual(resultText({ ok: false, error: 'server' }), { phase: 'bad', text: '沒成功：後端出錯' });
+});
+
+test('配對結果字：成功空字串、三種失敗照表、沒給鑰匙與格式外的當後端出錯', () => {
+  assert.deepEqual(pairText({ ok: true, key: 'k', boot: 'b' }), { ok: true, text: '' });
+  assert.deepEqual(pairText({ ok: true }), { ok: false, text: '沒成功：後端出錯：沒給鑰匙' });
+  assert.deepEqual(pairText({ ok: false, error: 'bad_code' }), { ok: false, text: '沒成功：配對碼不對，看打開網頁那個終端機印的 8 位數' });
+  assert.deepEqual(pairText({ ok: false, error: 'code_used' }), { ok: false, text: '沒成功：這組配對碼已經配過別的瀏覽器，要再配就重開後端換一組' });
+  assert.deepEqual(pairText({ ok: false, error: 'locked' }), { ok: false, text: '沒成功：配對碼猜錯太多次，配對已關閉，重開後端會換一組' });
+  assert.deepEqual(pairText({ ok: false, error: 'toString' }), { ok: false, text: '沒成功：後端出錯：看不懂的回應（toString）' });
+  assert.deepEqual(pairText(undefined), { ok: false, text: '沒成功：後端出錯：回應看不懂' });
+});
+
+test('沒動從哪算：最後一次輸出與這一輪開始取比較晚的；剛開始寫 0 分鐘；兩個都沒有不寫', () => {
+  const now = 1796781600000;
+  const H8 = 8 * 3600 * 1000;
+  assert.equal(idleOf({ last_output_at: now - H8, run_started_at: now }, now), '0 分鐘沒動');
+  assert.equal(idleOf({ last_output_at: now - H8, run_started_at: null }, now), '8 小時沒動');
+  assert.equal(idleOf({ last_output_at: now - 60000, run_started_at: now - H8 }, now), '1 分鐘沒動');
+  assert.equal(idleOf({ last_output_at: null, run_started_at: now - 40 * 60000 }, now), '40 分鐘沒動');
+  assert.equal(idleOf({ last_output_at: null, run_started_at: null }, now), null);
+  assert.equal(idleOf(null, now), null);
 });

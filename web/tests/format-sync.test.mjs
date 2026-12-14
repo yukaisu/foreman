@@ -5,8 +5,8 @@ import { readFile } from 'node:fs/promises';
 import { CHECK_KIND, GLOBAL_WHY, KIND_LABEL, NOTE_SOURCE, PR_STATES, REVIEW_PICK, RULE_LABEL, STANDUP_PART, TRACKS, WHY } from '../js/text.js';
 import { KIND_ORDER, PLACES, STATE_GROUP } from '../js/board.js';
 import { LOCAL_ONLY } from '../js/rules.js';
-import { ACTIONS, TWICE } from '../js/act.js';
-import { REFUSED } from '../js/text.js';
+import { ACTIONS, REPAIRED_TEXT, TWICE } from '../js/act.js';
+import { PAIR_FAIL, REFUSED, UNPAIRED_TEXT } from '../js/text.js';
 import { SUMMARY_KEYS } from '../js/views.js';
 
 const doc = await readFile(new URL('../format/README.md', import.meta.url), 'utf8');
@@ -159,4 +159,16 @@ test('面板摘要的欄位名跟「面板的摘要」表一樣', () => {
   const sec = doc.split('### 面板的摘要')[1].split('\n### ')[0];
   const names = [...sec.matchAll(/^\| `([a-z_]+)` \|/gm)].map((m) => m[1]);
   assert.deepEqual(SUMMARY_KEYS, names);
+});
+
+test('配對沒成功的三種代號與字跟「### 配對」表一樣；「沒配對」那句跟「送出與回應」表一樣', () => {
+  const sec = doc.split('\n### 配對\n')[1].split('\n### ')[0];
+  const rows = [...sec.matchAll(/^\| [^|]+ \| `\{format, ok: false, error: "([a-z_]+)"\}` \| 「(.+?)」 \|$/gm)].map((m) => [m[1], m[2]]);
+  assert.equal(rows.length, 3, '表裡該讀到三種失敗');
+  assert.deepEqual(Object.fromEntries(rows), PAIR_FAIL);
+  const main = doc.split('\n## 送出與回應\n')[1].split('\n### ')[0];
+  const unpaired = main.split('\n').find((l) => l.startsWith('| 沒配對 |'))?.split('|')[3].match(/「(.+?)」/)?.[1];
+  assert.equal(unpaired, UNPAIRED_TEXT);
+  const repaired = main.split('\n').find((l) => l.startsWith('| 沒配對 |'))?.split('|')[3].match(/「([^「」]+)」[^「」]*$/)?.[1];
+  assert.equal(repaired, REPAIRED_TEXT, '「沒配對」那列最後一句（重抓後已配對時寫的）');
 });

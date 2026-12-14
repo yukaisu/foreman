@@ -2,7 +2,7 @@
 // 工作卡按〔→ 本週〕（B39）放進本週；也可以把卡拖進左邊的總表，放下等於按那張卡的〔→ 本週〕。
 // 記下的事每則照它自己的按鈕清單畫〔變成工作〕〔併進…〕〔以後〕〔刪掉〕（B48），「你說過還沒說定的」多〔就照現在這樣〕（B53）。
 // 搜尋框打字時跟總表一起濾。外框（表頭、分頁、關閉）在 panel.js。
-import { h, icon } from './dom.js';
+import { h, fill, icon } from './dom.js';
 import { matches } from './board.js';
 import { button, rowState, whyLine } from './rows.js';
 import { resultFor } from './act.js';
@@ -68,7 +68,12 @@ function mergeInto(note, ctx, rs, onOk) {
     targets.map((j) => h('option', { value: String(j.id), selected: guess === j.id }, `#${j.id} ${j.title ?? ''}`)));
   const go = button(ctx, rs, null, 'B48', '併進', {
     cls: 'line', list: note.buttons ?? {}, scope: `note:${note.id}`, action: 'note_merge_into', key: 'note_merge_into', attrs: { 'data-item': `${note.id}-note_merge_into` },
-    input: () => (sel.value === '' ? null : { note: note.id, into: Number(sel.value) }), onOk,
+    input: () => {
+      if (sel.value !== '') return { note: note.id, into: Number(sel.value) };
+      fill(rs.res, '先選要併進哪一件');
+      return null;
+    },
+    onOk,
   });
   if (!go) return null;
   sel.disabled = go.disabled;

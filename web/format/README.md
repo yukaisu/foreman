@@ -74,7 +74,7 @@
 
 **會改東西的按鈕什麼時候能按**：連得上後端、而且 `paired` 是 true、而且 `buttons_open` 是 true、而且那顆按鈕的 `can` 是 true，四樣都要。前三樣是全域的，後端不逐顆重寫；`buttons_open` 缺了或不是 true 都當關著。
 
-**只在畫面上動、不送後端的按鈕**：B02 重新整理、B03 輸入配對碼、B04 選單、B05 展開收起、B07 換分組、B09 全部攤開、B10 看摘要、B30 攤開收起、B36 選單、B50 關閉面板、B64 複製路徑。這幾顆不受連線、配對、按鈕開關影響；B10、B36 照樣列在工作的 `buttons` 裡（表示這件有這顆），`can` 一律是 true。其他按鈕都算會改東西的。B65 打開是讀檔、不改東西，網址與回應跟面板內容一起寫。B32（懂多少、要懂到多深）不單獨送，跟 B31 一起放在 `input` 的 `know`、`depth`。B06 的〔複製〕只在畫面上。B03 輸入配對碼走配對的網址，不走按鈕送出這條路。
+**只在畫面上動、不送後端的按鈕**：B02 重新整理、B03 輸入配對碼、B04 選單、B05 展開收起、B07 換分組、B09 全部攤開、B10 看摘要、B30 攤開收起、B36 選單、B50 關閉面板、B64 複製路徑。這幾顆不受連線、配對、按鈕開關影響；B10、B36 照樣列在工作的 `buttons` 裡（表示這件有這顆），`can` 一律是 true。其他按鈕都算會改東西的。B65 打開是讀檔、不改東西，網址與回應跟面板內容一起寫。B32（懂多少、要懂到多深）不單獨送，跟 B31 一起放在 `input` 的 `know`、`depth`。B06 的〔複製〕只在畫面上。B03 輸入配對碼只打開或收起頁頂的配對列，配對本身走「送出與回應」底下「配對」那節的網址，不走按鈕送出這條路。
 
 **連不上**：後端整個資料檔讀不了的時候，後端回不出整包，畫面照「連不上」處理，見「送出與回應」的斷線；哪幾種錯算這種見「資料檔出錯時」。
 
@@ -102,7 +102,7 @@
 | `state` | 本週的哪一組，見下面「三個分類欄」；不在本週是 null | 代號 | 可 | 看原因，見「版本號」 | 一部分有，見對照表 |
 | `you` | 等你的事，見下面「`you`」；沒在等你是 null | 物件 | 可 | 會 | `kind`、`blocks_ai`、`other` 一部分有，見對照表；`since`、`unreadable` 的 `detail` 有；`asks` 第 2 關叫 AI 那層補；`choose` 的選項與後果第 2 關叫 AI 那層補 |
 | `waits_for` | 在等什麼：`{jobs: [{id, title}], until}`，`jobs` 只列還沒結束的（做完、取消都算結束），`until` 是還沒到的排定時間或 null；`jobs` 都結束了、而且沒有還沒到的排定時間，就整個是 null（不給空的 `jobs` 加已經過了的時間）。等的那件被取消時這件不在「在等」組，會停下等你（`you.other` 是 `after_cancelled`，見對照表），這裡照樣只列還沒結束的 | 物件 | 可 | 會 | 有 |
-| `ai` | 背景 AI：`{running, last_output_at, doing}`，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at` 資料檔有，組畫面資料那一關接；`doing` 第 2 關叫 AI 那層補 |
+| `ai` | 背景 AI：`{running, last_output_at, run_started_at, doing}`，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at` 資料檔有，組畫面資料那一關接；`run_started_at` 是每次執行那張表還沒結束那列的開始時間，同一關接；`doing` 第 2 關叫 AI 那層補 |
 | `snooze` | 晚點提醒：`{until, on_news}`；沒按過是 null | 物件 | 可 | 不會 | 第 4 關網頁後端補 |
 | `progress` | 進度格：`{track, at}`，見下面「`progress`」 | 物件 | 可 | 會 | 第 3 關步驟表格子標進度段後補 |
 | `pr` | PR：`{number, state}`，`state` 是 `checking` 等檢查或等審、`mergeable` 可以合、`merged` 已合併、`draft` 草稿、`closed` 已關 | 物件 | 可 | 會 | 第 4 關開 PR 那件補 |
@@ -125,7 +125,7 @@
 |---|---|
 | `changed_at` | 資料檔裡這件現在的更新時間 |
 | `grants` | 四個都給 null |
-| `ai` | `{running: null, last_output_at: null, doing: null}` |
+| `ai` | `{running: null, last_output_at: null, run_started_at: null, doing: null}` |
 | `buttons` | `{}`（一顆都不畫） |
 | `approved_waiting_start` | false |
 | `merged_in` | `[]` |
@@ -211,7 +211,7 @@
 
 ### `ai`
 
-`{running, last_output_at, doing}`：`running` 是 true＝做事的 AI 程式還在、false＝不在（停著等你、還沒開始、做完，或該在卻不在＝`ai_gone`）、null＝不知道（後端還沒查到，或這件讀不出來）。在跑的是程式格子時 `running` 是 true（控制程式自己在做，不看 AI）；AI 格子看工人：借出去、期限還沒到是 true，期限過了或確認不在是 false，還沒派出去是 null；`last_output_at` 是背景 AI 最後一次有輸出的時間，畫面算「40 分鐘沒動」；`doing` 是一句現在在做什麼（AI 寫），null 時畫面寫標題。
+`{running, last_output_at, run_started_at, doing}`：`running` 是 true＝做事的 AI 程式還在、false＝不在（停著等你、還沒開始、做完，或該在卻不在＝`ai_gone`）、null＝不知道（後端還沒查到，或這件讀不出來）。在跑的是程式格子時 `running` 是 true（控制程式自己在做，不看 AI）；AI 格子看工人：借出去、期限還沒到是 true，期限過了或確認不在是 false，還沒派出去是 null；`last_output_at` 是背景 AI 最後一次有輸出的時間（這件所有執行裡最晚的那次，重新開始後新一輪還沒輸出時是上一輪的）；`run_started_at` 是這一輪什麼時候開始（還沒結束那次執行的開始時間，沒有在跑的執行是 null）；畫面拿這兩個取比較晚的那個算「40 分鐘沒動」，剛按〔開始寫程式〕或〔重新開始〕時寫「0 分鐘沒動」，不會拿上一輪的時間寫成「8 小時沒動」；`doing` 是一句現在在做什麼（AI 寫），null 時畫面寫標題。
 
 ### `snooze`
 
@@ -232,7 +232,7 @@
            "asks": "計畫寫好了：庫存從門市系統每小時抓一次，要核准嗎？",
            "other": null, "more": [], "detail": null },
   "waits_for": null,
-  "ai": { "running": false, "last_output_at": 1796770700000, "doing": null },
+  "ai": { "running": false, "last_output_at": 1796770700000, "run_started_at": null, "doing": null },
   "snooze": null, "progress": { "track": "work", "at": 1 }, "pr": null,
   "grants": { "plan": false, "merge": false, "children_plan": null, "children_merge": null },
   "intended": null, "delivered": null, "dropped_reason": null, "seen_at": null,
@@ -402,6 +402,8 @@
 | `snooze` | 使用者自己的提醒，不影響工作 |
 | `seen_at` | 使用者看過哪些，不影響工作；整包的 `last_seen_all_at` 也一樣 |
 | `goal` | 掛到哪個目標不影響工作怎麼走 |
+
+`ai.run_started_at` 不在這張表：它只在新一輪開始時變，那時工作的狀態也跟著變，版本號本來就會加一。
 
 後端要把這六樣存在版本號管不到的地方，改它們不走加版本號的那條寫入。`state` 每次產資料時現算：AI 不在了 `state` 變成 `ai_gone`，但版本號不變。
 
@@ -579,10 +581,34 @@ foreman 內部怎麼做，以控制程式那邊的定案為準；定案跟這張
 |---|---|---|
 | 成功 | `{format, ok: true, job}`；`job` 是這件工作的新樣子，頁面層按鈕是 null | 按鈕旁寫「完成」，用新的 `job` 換掉那一列；頁面層按鈕重抓整包 |
 | 畫面過期 | `{format, ok: false, error: "stale", current_version}` | 「沒成功：畫面過期，重新整理再按」。版本號或 `check` 對不上都是這個；`current_version` 是現在的版本號，頁面層按鈕是 null |
-| 沒配對 | `{format, ok: false, error: "not_paired"}` | 清掉存著的鑰匙，回到〔輸入配對碼〕 |
+| 沒配對 | `{format, ok: false, error: "not_paired"}` | 「沒成功：這個瀏覽器的配對失效了，在頁頂輸入配對碼後再按」。清掉這次送出時帶的那把鑰匙（存著的已經換成別把就不清），打開頁頂的配對列，會改東西的按鈕全停用；見「配對」那節。清完先重抓一次整包：存著的是別的分頁剛配好的新鑰匙、重抓回來已配對，就不開配對列，那顆改寫「沒成功：這次沒送出，配對剛換過，再按一次」 |
 | 做不了 | `{format, ok: false, error: "refused", reason, raw}` | 「沒成功：」加 `reason` 組的一句；`raw` 是原文，失敗了的時候一起顯示 |
 | 後端出錯 | `{format, ok: false, error: "server", raw}` | 「沒成功：後端出錯」加原文。寫入本身失敗時回這個 |
 | 斷線 | 沒有回應（連不上或逾時） | 「沒成功：連不上，這次可能沒送到」；不自動重送 |
+
+### 配對
+
+使用者在頁頂的配對列輸入後端起來時印在終端機的 8 位數字，換一把鑰匙存在這個瀏覽器；之後送按鈕、讀整包都帶著它，後端才收會改東西的按鈕。配對碼只給使用者自己的瀏覽器用（終端機印碼時寫「不要貼給 Claude」），擋的是 session 自己打開網頁替使用者按核准、合併。做法照 now：鑰匙存在瀏覽器、後端重開就要重配、一組碼只配一個瀏覽器、猜錯太多次關閉。
+
+送 `POST api/pair`，內容 `{ "code": "12345678" }`：
+
+| 結果 | 回應 | 畫面寫什麼 |
+|---|---|---|
+| 配好了 | `{format, ok: true, key, boot}`；`key` 是鑰匙，`boot` 是後端這次開機的編號 | 鑰匙與開機編號存進瀏覽器（localStorage），重抓整包；配對列收掉，頁頂右邊寫「已配對」 |
+| 碼不對 | `{format, ok: false, error: "bad_code"}` | 「沒成功：配對碼不對，看打開網頁那個終端機印的 8 位數」 |
+| 這組用過了 | `{format, ok: false, error: "code_used"}` | 「沒成功：這組配對碼已經配過別的瀏覽器，要再配就重開後端換一組」 |
+| 猜錯太多次 | `{format, ok: false, error: "locked"}` | 「沒成功：配對碼猜錯太多次，配對已關閉，重開後端會換一組」 |
+| 斷線 | 沒有回應 | 「沒成功：連不上，這次可能沒送到」 |
+
+```json
+{ "format": 3, "ok": true, "key": "k-3f9a…", "boot": "b-20261214-01" }
+```
+
+- 配好之後送按鈕（`api/press`）與讀整包都帶標頭 `X-Now-Key: <鑰匙>`。
+- 整包的 `boot` 跟瀏覽器存的開機編號不一樣，就把存的鑰匙丟掉（後端重開過，舊鑰匙沒用了），回到沒配對。
+- 送按鈕收到 `not_paired` 時，只清這次送出時帶的那把；存著的已經換成別把（另一個分頁剛配好）就不清。
+- `buttons_open` 是 false 時畫面不出輸入格，照舊寫「網頁按鈕沒開」：按鈕沒開，配了也按不動。
+- 配對列預設打開；頁頂的 B03 切換打開或收起（字跟著變〔輸入配對碼〕〔收起配對碼〕）。
 
 ### 做不了
 
