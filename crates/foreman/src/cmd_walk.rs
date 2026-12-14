@@ -376,9 +376,14 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
                 continue;
             }
         };
-        let Some(value) = it.next() else {
+        // 下一個是另一個旗標就不拿來當值，留給下一圈讀：不然它後面的「名字=值」會被當成第二份表。
+        let next_is_flag = it
+            .clone()
+            .next()
+            .is_some_and(|a| a.to_string_lossy().starts_with("--"));
+        let Some(value) = (!next_is_flag).then(|| it.next()).flatten() else {
             problems.push(format!("{flag} 後面要接 名字=值"));
-            break;
+            continue;
         };
         let value = value.to_string_lossy();
         match value.split_once('=') {

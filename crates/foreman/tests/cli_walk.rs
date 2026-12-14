@@ -497,3 +497,12 @@ fn wrong_flags_are_listed_together_with_the_usage() {
     );
     assert_eq!(err.lines().nth(4), Some("用法："), "{err}");
 }
+
+#[test]
+fn a_flag_without_its_value_does_not_swallow_the_next_flag() {
+    // --fail 後面直接接 --given：只報 --fail 缺值，--given risk=low 照常讀，不會被當成第二份表。
+    let (code, out, err) = foreman(&code_change(&["--fail", "--given", "risk=high"]));
+    assert_eq!(code, Some(2), "{out}{err}");
+    let head: Vec<&str> = err.lines().take_while(|l| *l != "用法：").collect();
+    assert_eq!(head, ["--fail 後面要接 名字=值"], "{err}");
+}
