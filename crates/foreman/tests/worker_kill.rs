@@ -29,13 +29,14 @@ use foreman::engine::Engine;
 use foreman::engine::outside::AppendLog;
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
-use foreman::store::{Actor, JobId, NewJob, Read};
+use foreman::store::{Actor, JobId, Millis, NewJob, Read, RunRow};
 use foreman::worker::fake_ai::{RecordEntry, RecordEvent, read_record};
+use foreman::worker::message::{STEPS_FILE, read_beat, run_dir};
 use foreman::worker::name::Names;
 use foreman::worker::service::{STOP_GRACE, Services, Systemd};
 use foreman::worker::watch::{self, Config, Watcher};
 use foreman_core::decide::{Event, MAX_LOST, Status, Why};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -67,6 +68,7 @@ fn job(table: &str, prompts: &[(&str, &str)]) -> NewJob {
 /// 結束時（失敗也一樣）把自己名字開頭底下的單位全部強制砍掉。
 struct Rig {
     db: PathBuf,
+    runs: PathBuf,
     record: PathBuf,
     names: Names,
     sys: Systemd,
@@ -77,6 +79,10 @@ struct Rig {
     total: watch::Report,
     /// 巡查遇到的錯（同一句只留一次）。
     errors: BTreeSet<String>,
+    /// 每一輪報告裡的借出、判過期、判不見，照順序接起來（誤收時印經過用）。
+    lent: Vec<watch::Mark>,
+    expired: Vec<watch::Mark>,
+    gone: Vec<watch::Mark>,
     rounds: u32,
     longest: Duration,
     spent: Duration,
@@ -90,7 +96,7 @@ impl Rig {
         let record = dir.join("record.txt");
         let exe = env!("CARGO_BIN_EXE_foreman");
         let mut config = Config::new(
-            runs,
+            runs.clone(),
             dir.join("work"),
             vec![exe.into(), "worker".into()],
             vec![
@@ -123,6 +129,7 @@ impl Rig {
         );
         Rig {
             db,
+            runs,
             record,
             names,
             sys,
@@ -131,6 +138,9 @@ impl Rig {
             engine,
             total: watch::Report::default(),
             errors: BTreeSet::new(),
+            lent: Vec::new(),
+            expired: Vec::new(),
+            gone: Vec::new(),
             rounds: 0,
             longest: Duration::ZERO,
             spent: Duration::ZERO,
@@ -148,6 +158,9 @@ impl Rig {
         let took = began.elapsed();
         let last = self.engine.hand().last().clone();
         add(&mut self.total, &last);
+        self.lent.extend(last.lent);
+        self.expired.extend(last.expired);
+        self.gone.extend(last.gone);
         self.errors.extend(last.errors);
         self.rounds += 1;
         self.spent += took;
@@ -295,6 +308,9 @@ struct Tally {
     skipped: u32,
     /// 送出去算數的（工作, 執行編號）。
     touched: BTreeSet<(JobId, u64)>,
+    /// 砍手對每一筆真的送出去過的（不管系統回成功還是失敗）：送了什麼、系統怎麼回、送之前與送完單位在不在名單上。
+    /// 挑中時已經不在名單上、沒送的不記。誤收時印出來，分得出「砍手其實砍到、卻沒記成碰過」。
+    tried: BTreeMap<(JobId, u64), Vec<String>>,
 }
 
 impl Tally {
@@ -358,24 +374,50 @@ fn hit_man(
         };
         let freeze = rng.below(u64::from(kills_left + freezes_left)) < u64::from(freezes_left);
         let how = rng.below(3) as usize;
-        // 回：送出去算數了沒、算哪一種（凍住是 None）。
-        let (sent, kind) = if freeze {
-            (signal_unit("SIGSTOP", unit).is_ok(), None)
+        let at = cmd_job::now();
+        // 回：送出去算數了沒、算哪一種（凍住是 None）、這次真的送出去時記一句（沒送是 None）。
+        let unit_signal = |sig: &str| match signal_unit(sig, unit) {
+            Ok(()) => (true, Some(format!("整組送 {sig}：成功"))),
+            Err(e) => (false, Some(format!("整組送 {sig}：系統回失敗（{e}）"))),
+        };
+        let pid_signal = |who: &str, pid: u32| {
+            if pid == 0 || !owns(pid, unit) {
+                return (false, None);
+            }
+            let ok = signal("-KILL", pid);
+            let said = if ok { "成功" } else { "kill 回失敗" };
+            (ok, Some(format!("對{who}（程序 {pid}）送 SIGKILL：{said}")))
+        };
+        let ((sent, note), kind) = if freeze {
+            (unit_signal("SIGSTOP"), None)
         } else {
             match how {
-                1 => {
-                    let pid = main_pid(unit);
-                    (pid != 0 && owns(pid, unit) && signal("-KILL", pid), Some(1))
-                }
+                1 => (pid_signal("工人", main_pid(unit)), Some(1)),
                 2 => match started_in(&read_record(record).unwrap(), *job, *run) {
-                    Some(e) => (owns(e.pid, unit) && signal("-KILL", e.pid), Some(2)),
+                    Some(e) => (pid_signal(" AI", e.pid), Some(2)),
                     // AI 還沒開始：改成整組砍。
-                    None => (signal_unit("SIGKILL", unit).is_ok(), Some(0)),
+                    None => (unit_signal("SIGKILL"), Some(0)),
                 },
-                _ => (signal_unit("SIGKILL", unit).is_ok(), Some(0)),
+                _ => (unit_signal("SIGKILL"), Some(0)),
             }
         };
+        let after = sys
+            .alive(&names.all_prefix())
+            .map(|a| {
+                if a.contains(unit) {
+                    "還在"
+                } else {
+                    "不在了"
+                }
+            })
+            .unwrap_or("問不到");
         let mut t = tally.lock().unwrap();
+        if let Some(note) = note {
+            t.tried
+                .entry((*job, *run))
+                .or_default()
+                .push(format!("{at} {note}；送完名單上{after}"));
+        }
         if !sent {
             t.skipped += 1;
             continue;
@@ -471,7 +513,7 @@ fn random_kills_never_run_two_ais() {
         }
         for run in reader.runs(*j).unwrap() {
             if run.result.as_deref() == Some("lost") && !t.touched.contains(&(*j, run.run)) {
-                untouched_lost.push(format!("工作 {j} 執行 {}", run.run));
+                untouched_lost.push(explain_lost(&rig, &t, *j, &run));
             }
         }
     }
@@ -543,8 +585,77 @@ fn random_kills_never_run_two_ais() {
     assert!(left.is_empty(), "結束時還有這支測試的工人活著：{left:?}");
     assert!(
         untouched_lost.is_empty(),
-        "沒被砍也沒被凍住的執行被當成不見了（健康的工人被誤收）：{untouched_lost:?}"
+        "沒被砍也沒被凍住的執行被當成不見了（健康的工人被誤收）：\n{}",
+        untouched_lost.join("\n")
     );
+}
+
+/// 一筆被誤收的執行的經過：借出、最後一次回報、租約期限、判過期與判不見的時間（都是巡查那一輪開始的時間）、
+/// 工人自己記的各階段時間（`worker-steps.log`）、砍手對它送過什麼。時間都是 1970 起算的毫秒，
+/// 另印跟借出那一輪差幾毫秒，一眼看得出是哪一段拖久了。
+fn explain_lost(rig: &Rig, t: &Tally, job: JobId, run: &RunRow) -> String {
+    let key = (job, run.run);
+    let marks = |list: &[watch::Mark]| -> Vec<watch::Mark> {
+        list.iter()
+            .filter(|m| (m.job, m.run) == key)
+            .cloned()
+            .collect()
+    };
+    let lent = marks(&rig.lent);
+    let base: Option<Millis> = lent.first().map(|m| m.at);
+    let rel = |at: Millis| match base {
+        Some(b) => format!("{at}（借出後 {:+} 毫秒）", at - b),
+        None => format!("{at}"),
+    };
+    let show = |what: &str, list: Vec<watch::Mark>| -> String {
+        if list.is_empty() {
+            return format!("{what}：沒有");
+        }
+        let each: Vec<String> = list
+            .iter()
+            .map(|m| {
+                let lease = m.lease_until.map_or("沒有".to_string(), &rel);
+                format!("{}，當時期限 {lease}", rel(m.at))
+            })
+            .collect();
+        format!("{what}：{}", each.join("；"))
+    };
+    let dir = run_dir(&rig.runs, job, run.run);
+    let beat = match read_beat(&dir) {
+        Ok(Some(b)) => format!("第 {} 次、{}", b.seq, rel(b.at)),
+        Ok(None) => "一次都沒有".to_string(),
+        Err(e) => format!("讀不懂：{e}"),
+    };
+    let steps = std::fs::read_to_string(dir.join(STEPS_FILE)).map_or_else(
+        |e| format!("讀不到：{e}"),
+        |text| {
+            text.lines()
+                .map(|l| match l.split_once(' ') {
+                    Some((at, what)) => match at.parse::<Millis>() {
+                        Ok(at) => format!("{what} {}", rel(at)),
+                        Err(_) => l.to_string(),
+                    },
+                    None => l.to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join("、")
+        },
+    );
+    let tried = t.tried.get(&key).map_or_else(
+        || "0 次".to_string(),
+        |v| format!("{} 次：{}", v.len(), v.join("；")),
+    );
+    format!(
+        "  工作 {job} 執行 {}：資料檔記的期限 {}、最後回報（資料檔）{}、結束於 {}\n    {}\n    {}\n    {}\n    \
+         回報檔：{beat}\n    工人各階段：{steps}\n    砍手試過 {tried}",
+        run.run,
+        run.lease_until.map_or("沒有".to_string(), &rel),
+        run.beat_at.map_or("沒有".to_string(), &rel),
+        run.ended_at.map_or("沒有".to_string(), &rel),
+        show("借出", lent),
+        show("判租約過期", marks(&rig.expired)),
+        show("判工人不見", marks(&rig.gone)),
+    )
 }
 
 /// 結束了：做完、取消、停下等你。

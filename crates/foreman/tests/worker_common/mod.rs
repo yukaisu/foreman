@@ -197,12 +197,43 @@ pub fn sigterm(pid: &str) {
 }
 
 /// 每 50 毫秒看一次 `check`，成立就回來；`limit` 內都不成立就讓這列失敗，訊息寫等的是什麼。
-pub fn wait_until(limit: Duration, what: &str, mut check: impl FnMut() -> bool) {
+pub fn wait_until(limit: Duration, what: &str, check: impl FnMut() -> bool) {
+    wait_until_or(limit, what, check, String::new);
+}
+
+/// 同 `wait_until`，等不到時訊息後面接上 `explain` 組的現場（控制程式印了什麼、資料檔記了什麼），
+/// 紅了看得出卡在哪一步，不用重跑一次猜。
+pub fn wait_until_or(
+    limit: Duration,
+    what: &str,
+    mut check: impl FnMut() -> bool,
+    explain: impl FnOnce() -> String,
+) {
     let started = Instant::now();
     while !check() {
-        assert!(started.elapsed() < limit, "等了 {limit:?} 還沒等到：{what}");
+        if started.elapsed() >= limit {
+            panic!("等了 {limit:?} 還沒等到：{what}\n{}", explain());
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// 等不到時印的現場裡「這次執行」那一段：資料檔那一列、執行資料夾裡工人記的各階段時間、系統名單上有哪些工人。
+pub fn run_scene(
+    rows: &[foreman::store::RunRow],
+    runs: &std::path::Path,
+    job: foreman::store::JobId,
+    run: u64,
+    alive: Result<Vec<String>, foreman::worker::service::ServiceError>,
+) -> String {
+    use foreman::worker::message::{STEPS_FILE, run_dir};
+    let row = rows.iter().find(|r| r.run == run);
+    let steps = std::fs::read_to_string(run_dir(runs, job, run).join(STEPS_FILE))
+        .unwrap_or_else(|e| format!("讀不到：{e}"));
+    format!(
+        "工作 {job} 執行 {run} 在資料檔：{row:?}\n工人各階段（1970 起算毫秒）：\n{steps}\n系統名單：{alive:?}（現在 {}）",
+        foreman::cmd_job::now()
+    )
 }
 
 /// 三格 AI。

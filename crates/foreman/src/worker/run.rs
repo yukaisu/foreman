@@ -32,8 +32,8 @@ use super::collect::{self, Collector, Counts};
 use super::launch::{Launcher, Talk, new_talk_id, pick};
 use super::line::Line;
 use super::message::{
-    Beat, FORMAT, Finish, ORDER_FILE, Order, Outcome, RESULT_FILE, STDERR_FILE, head, read_beat,
-    read_order, write_beat, write_finish,
+    Beat, FORMAT, Finish, ORDER_FILE, Order, Outcome, RESULT_FILE, STDERR_FILE, STEPS_FILE, head,
+    read_beat, read_order, write_beat, write_finish,
 };
 use super::talks::{read_talks, remember};
 use super::{EXIT_KILLED, EXIT_OK, EXIT_WRITE_FAILED};
@@ -99,13 +99,17 @@ struct StdinSlot {
 
 pub fn main(dir: &Path) -> u8 {
     let started = Instant::now();
+    step(dir, "起來");
     // 同一個資料夾不做第二次：結果已經在就不叫 AI。拿掉它 tests/worker_run.rs 第 9 列會紅。
     if dir.join(RESULT_FILE).exists() {
         summary(None, "結果本來就在、沒叫 AI", None, started);
         return EXIT_OK;
     }
     let order = match read_order(dir) {
-        Ok(Some(order)) => order,
+        Ok(Some(order)) => {
+            step(dir, "讀完派工單");
+            order
+        }
         Ok(None) => {
             let why = format!("派工單讀不懂：沒有 {ORDER_FILE}");
             return deliver(
@@ -163,8 +167,14 @@ pub fn main(dir: &Path) -> u8 {
             started,
         );
     }
+    if collector.is_some() {
+        step(dir, "記完底");
+    }
     let mut child = match spawn_ai(dir, &order, launcher.as_ref(), &talk) {
-        Ok(child) => child,
+        Ok(child) => {
+            step(dir, "AI 起好");
+            child
+        }
         Err(why) => {
             let why = format!("AI 起不來：{why}");
             return deliver(
@@ -265,6 +275,7 @@ pub fn main(dir: &Path) -> u8 {
     // 拿掉 `!gave_up` tests/worker_launch.rs 第 10 列會紅。
     if !gave_up && launcher.killed(status) {
         beats.stop();
+        step(dir, "沒寫結果（AI 被別人砍掉）");
         summary(
             Some(&order),
             &format!("沒寫結果：{}", killed_text(status)),
@@ -572,6 +583,7 @@ fn beat_loop(
     seen: &Mutex<Seen>,
     stop: &Receiver<()>,
 ) {
+    let mut wrote = false;
     loop {
         seq += 1;
         let beat = Beat {
@@ -582,7 +594,10 @@ fn beat_loop(
             last_output_at: lock(seen).last_output_at,
         };
         // 寫不進去：這一次跳過、下一次再寫。控制程式看的是回報有沒有在一段時間內變新，偶爾少一次不會誤判。
-        let _ = write_beat(dir, &beat);
+        if write_beat(dir, &beat).is_ok() && !wrote {
+            wrote = true;
+            step(dir, &format!("第一次回報（第 {seq} 次）"));
+        }
         match stop.recv_timeout(every) {
             Err(RecvTimeoutError::Timeout) => {}
             Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
@@ -609,6 +624,7 @@ fn deliver(
     };
     match write_finish(dir, &finish) {
         Ok(()) => {
+            step(dir, &format!("寫結果（{kind}）"));
             summary(order, &format!("結果 {kind}、{ai}"), talk, started);
             EXIT_OK
         }
@@ -621,6 +637,19 @@ fn deliver(
             );
             EXIT_WRITE_FAILED
         }
+    }
+}
+
+/// 在執行資料夾的 `worker-steps.log` 追加一行「時間 階段」：查「工人起來到第一次回報花在哪」用
+/// （機器忙時記底、起 AI 拖多久）。不印到錯誤輸出：那會進系統紀錄，CI 上不一定讀得到。
+/// 寫不進去不影響工人做事，忽略。同一次執行的工人被重起時接著追加。
+fn step(dir: &Path, what: &str) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(STEPS_FILE))
+    {
+        let _ = writeln!(f, "{} {what}", now_ms());
     }
 }
 

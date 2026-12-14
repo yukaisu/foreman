@@ -26,6 +26,8 @@ pub const ORDER_FILE: &str = "order.json";
 pub const BEAT_FILE: &str = "beat.json";
 pub const RESULT_FILE: &str = "result.json";
 pub const STDERR_FILE: &str = "ai-stderr.log";
+/// 工人每到一個階段追加一行時間（`run.rs` 的 `step`）。只給測試與人工查問題讀，控制程式不讀。
+pub const STEPS_FILE: &str = "worker-steps.log";
 
 /// 讀不懂時，錯誤裡帶原文的前幾個字。
 const HEAD_CHARS: usize = 200;

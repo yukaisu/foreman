@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 use store_common::snapshot_of;
-use worker_common::{temp_dir, wait_until};
+use worker_common::{run_scene, temp_dir, wait_until, wait_until_or};
 
 /// 一個劇本的現場。
 struct Stage {
@@ -216,7 +216,7 @@ impl Stage {
     /// 等到這次執行記了借出與工人的主程序，回那一支。
     fn wait_recorded(&self, job: JobId, run: u64) -> ProcId {
         let mut got = None;
-        wait_until(
+        wait_until_or(
             Duration::from_secs(15),
             "工人起來、記下主程序",
             || {
@@ -226,6 +226,25 @@ impl Stage {
                     .find(|r| r.run == run)
                     .and_then(|r| r.proc);
                 got.is_some()
+            },
+            || {
+                let alive = self.workers.alive(&self.names.all_prefix());
+                format!(
+                    "服務裡的控制程式印的：\n{}\n服務狀態：{:?}\n{}",
+                    self.printed(),
+                    self.ctl.show(
+                        &self.unit(),
+                        &[
+                            "ActiveState",
+                            "SubState",
+                            "Result",
+                            "ExecMainCode",
+                            "ExecMainStatus",
+                            "NRestarts"
+                        ]
+                    ),
+                    run_scene(&self.rows(job), &runs_dir(&self.db), job, run, alive)
+                )
             },
         );
         got.unwrap()

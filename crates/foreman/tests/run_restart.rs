@@ -31,7 +31,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use store_common::snapshot_of;
-use worker_common::{AI3, Running, temp_dir, wait_until};
+use worker_common::{AI3, Running, run_scene, temp_dir, wait_until, wait_until_or};
 
 /// 一個劇本的現場：自己的資料夾、資料檔、工人名字的開頭。結束時把這個開頭底下的單位全部強制砍掉。
 struct Stage {
@@ -131,15 +131,43 @@ impl Stage {
     /// 等到這次執行記了借出、兩個數字也有了，回那一支。
     fn wait_recorded(&self, job: JobId, run: u64) -> ProcId {
         let mut got = None;
-        wait_until(Duration::from_secs(10), "借出時記下主程序", || {
-            got = self
-                .rows(job)
-                .into_iter()
-                .find(|r| r.run == run)
-                .and_then(|r| r.proc);
-            got.is_some()
-        });
+        wait_until_or(
+            Duration::from_secs(10),
+            "借出時記下主程序",
+            || {
+                got = self
+                    .rows(job)
+                    .into_iter()
+                    .find(|r| r.run == run)
+                    .and_then(|r| r.proc);
+                got.is_some()
+            },
+            || self.scene(job, run),
+        );
         got.unwrap()
+    }
+
+    /// 等不到時印的現場：每一支 `foreman run` 印的全部、這次執行那一列、工人各階段時間、系統名單。
+    fn scene(&self, job: JobId, run: u64) -> String {
+        let mut text = String::new();
+        for n in 1.. {
+            if !self.out_path(n).exists() {
+                break;
+            }
+            text.push_str(&format!(
+                "第 {n} 支 foreman run 印的：\n{}\n",
+                self.output(n)
+            ));
+        }
+        let alive = self.sys.alive(&self.names.all_prefix());
+        text.push_str(&run_scene(
+            &self.rows(job),
+            &runs_dir(&self.db),
+            job,
+            run,
+            alive,
+        ));
+        text
     }
 
     /// 系統現在回報的主程序。
