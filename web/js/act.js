@@ -3,6 +3,9 @@
 // 照格式說明「每顆按鈕的動作」與「送出與回應」：一顆按鈕按一下送一個動作，回應五種加斷線，各有自己的字。
 import { DOWN_TEXT, resultText } from './text.js';
 
+// 收到「沒配對」、重抓後卻是已配對（別的分頁剛配好，送出時帶的是舊鑰匙）：那顆旁邊寫這句。格式說明「沒配對」那列最後一個「」的第二份（format-sync 比）。
+export const REPAIRED_TEXT = '沒成功：這次沒送出，配對剛換過，再按一次';
+
 // 按鈕編號 → 它的動作名。格式說明「每顆按鈕的動作」表的第二份（format-sync 測試逐項比）。
 export const ACTIONS = {
   B01: ['note_add'],
@@ -78,6 +81,8 @@ let deps = {
   reload: async () => {},
   now: () => 0,
   getView: () => null,
+  // 打開頁頂的配對列（收到「沒配對」時）。
+  openPair: () => {},
   later: (fn, ms) => setTimeout(fn, ms),
 };
 
@@ -166,7 +171,12 @@ export async function press(me) {
       return 'armed';
     }
     reason = draft(reasonKey(me)).trim();
-    if (!reason) return 'need_reason';
+    if (!reason) {
+      // 沒寫原因按確定：不送，寫一句說為什麼沒反應；原因框照樣開著。
+      results.set(scopeOf(me), { code: me.code, phase: 'bad', text: '先寫一句原因再送' });
+      deps.redraw();
+      return 'need_reason';
+    }
   } else if (twice && !isArmed(me)) {
     armed = { id, at: deps.now(), timed: true };
     deps.later(() => {
@@ -200,10 +210,20 @@ export async function press(me) {
   }
   pending.delete(id);
   if (said.phase === 'unpaired') {
-    // 沒配對：頁頂回到〔輸入配對碼〕、會改東西的按鈕全停用（停用原因寫在列上），不另寫結果字。
-    results.delete(key);
+    // 沒配對：鑰匙由 source.js 的 act() 收到回應時清（只清送出去那把）。先重抓一次整包：
+    // 存著的若是別的分頁剛配好的新鑰匙，重抓回來就是已配對，不叫使用者重配，只說這次沒送出、再按一次。
+    // 真的沒配對了：那顆旁邊寫配對失效、頁頂配對列打開，會改東西的按鈕全停用。
+    try {
+      await deps.reload();
+    } catch {}
     const v = deps.getView();
-    if (v?.snapshot) v.snapshot.paired = false;
+    if (v?.snapshot?.paired === true) {
+      results.set(key, { code: me.code, phase: 'bad', text: REPAIRED_TEXT });
+    } else {
+      results.set(key, { code: me.code, phase: 'bad', text: said.text });
+      if (v?.snapshot) v.snapshot.paired = false;
+      deps.openPair();
+    }
     deps.redraw();
     return 'unpaired';
   }

@@ -8,9 +8,9 @@ import { draft, setDraft } from './act.js';
 import { openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, panel as getPanel } from './source.js';
 import {
-  button, byHandList, checkbox, directionLabel, factInputs, firstQuestion, handItems, newJobActs, rowState, snoozeArea, stateIcon, whyLine, workButtons,
+  button, byHandList, checkbox, directionLabel, factInputs, firstQuestion, handItems, newJobActs, quizToggle, rowState, snoozeArea, stateIcon, whyLine, workButtons,
 } from './rows.js';
-import { NOT_YET } from './topbar.js';
+import { quizArea, quizOf } from './quiz.js';
 import { pickerBack } from './picker.js';
 
 // 面板摘要的十三個欄位：格式說明「面板的摘要」表的第二份（format-sync 測試比）。
@@ -56,6 +56,13 @@ function kv(k, v, empty = null) {
 const doc = (text) => h('div', { class: 'doc' }, text);
 const hint = (text) => h('p', { class: 'hint' }, text);
 
+// 按〔再試一次〕之後還是連不上：跟第一次那句不同，看得出剛才真的又試過。不寫時間：假資料的「現在」是固定的，
+// 印真時鐘會跟頁頂對不上。左欄清單（lists.js）也用。
+export const AGAIN_TEXT = '還是連不上，剛才又試了一次';
+
+// 「讀取中…」那行：第一次拿、還沒有內容時寫；按〔再試一次〕（busy）時就算手上有上次的內容也寫。
+export const loadingNow = (entry) => entry?.state === 'loading' && (!entry.data || entry.busy === true);
+
 // 拿不到內容那一行：原因＋〔再試一次〕。左欄清單（lists.js）也用。
 export function failLine(entry, retry) {
   return h('div', { class: 'miss', role: 'status' }, h('span', {}, entry.why), h('button', { class: 'btn ghost sm', type: 'button', on: { click: retry } }, '再試一次'));
@@ -66,18 +73,18 @@ export function failLine(entry, retry) {
 async function loadEntry(key, q) {
   const view = deps.getView();
   if (view?.transport !== 'up') {
-    cache.set(key, { state: 'bad', why: '連不上，拿不到這件的內容', data: cache.get(key)?.data ?? null });
+    cache.set(key, { state: 'bad', why: '連不上，拿不到這件的內容', data: cache.get(key)?.data ?? null, down: true });
     return redrawIf(key);
   }
   // 重抓時先留著上次的內容照樣畫，回來再換。
   const prev = cache.get(key);
-  cache.set(key, { state: 'loading', data: prev?.data ?? null });
+  cache.set(key, { state: 'loading', data: prev?.data ?? null, busy: prev?.busy === true });
   redrawIf(key);
   let reply;
   try {
     reply = await getPanel(q);
   } catch {
-    cache.set(key, { state: 'bad', why: '拿不到這件的內容：連不上', data: prev?.data ?? null });
+    cache.set(key, { state: 'bad', why: '拿不到這件的內容：連不上', data: prev?.data ?? null, down: true });
     return redrawIf(key);
   }
   const data = q.job !== undefined ? reply?.panel : reply?.revision_panel;
@@ -90,20 +97,31 @@ function redrawIf(key) {
   if (panelKey() === key) redrawPanel();
 }
 
-// 〔再試一次〕：連不上時先重抓整包，連得上了再要面板。
+// 〔再試一次〕：按下先寫「讀取中…」；連不上時先重抓整包，連得上了再要面板。
+// 還是連不上就改寫另一句（loadEntry 斷線時會把原因蓋回第一次那句，所以等它跑完再改）。
 async function retry(key, q) {
+  const prev = cache.get(key);
+  cache.set(key, { state: 'loading', data: prev?.data ?? null, busy: true });
+  redrawIf(key);
   const view = deps.getView();
   if (view?.transport !== 'up') await deps.reload();
-  return loadEntry(key, q);
+  await loadEntry(key, q);
+  const now = cache.get(key);
+  if (now?.state === 'bad' && now.down) {
+    cache.set(key, { ...now, why: AGAIN_TEXT });
+    redrawIf(key);
+  }
 }
 
 // ---- 一件工作的面板 ----
 
 // from {label, onClick, key}：從左欄清單打開時，標題第一段換成它（點了回清單），關掉時焦點還給左欄那一項；總表打開是 null。
 // 打開後那件換了去處（例：在面板裡按〔本週做〕離開以後），標題第一段改回它現在的組名，不再指回已經沒有它的清單。
+// from.place 是打開它的那份清單的去處；那件本來就不在這份清單（例：放棄清單裡〔看那件〕打開的是它被併進去、還在做的那件），
+// 一打開就寫它現在的組名（「在做 › 那件」），不寫「放棄 › 那件」。
 export function openJobPanel(job, tab = null, from = null) {
   const key = `job:${job.id}`;
-  const back = from ? { ...from, place: job.place } : null;
+  const back = from ? { ...from, place: from.place ?? null } : null;
   if (!jobSpec(job.id, back)) return;
   // 每次打開都重抓一次（對話、示意圖會變），上次的內容先照樣畫；連不上時 loadEntry 當場記成拿不到，所以 spec 在它之後才組。
   loadEntry(key, { job: job.id });
@@ -133,7 +151,7 @@ function jobSpec(id, from = null) {
     crumbs: [from && job.place === from.place ? { text: from.label, onClick: from.onClick } : groupLabel(job), job.title ?? `#${job.id}`],
     tabs,
     body: (tab) => {
-      const top = entry.state === 'bad' ? failLine(entry, () => retry(key, { job: id })) : entry.state === 'loading' && !data ? h('p', { class: 'hint' }, '讀取中…') : null;
+      const top = entry.state === 'bad' ? failLine(entry, () => retry(key, { job: id })) : loadingNow(entry) ? h('p', { class: 'hint' }, '讀取中…') : null;
       switch (data ? tab : 'sum') {
         case 'plan': return doc(data.plan.text);
         case 'review': return doc(data.review.text);
@@ -296,12 +314,26 @@ function actionFoot(job, ctx) {
       const k = `mockup:${job.id}`;
       line.push(b('B17', '示意圖可以，開始寫計畫', { cls: '' }));
       if (job.buttons?.B18) more.push(textBox(k, '對示意圖的意見', '哪裡要改？寫了按〔送意見〕，AI 照著改下一版'));
-      line.push(b('B18', '送意見', { input: textInput(k, rs), draftKeys: [k] }));
+      // 送出後切到對話分頁、最後接一則「你：…」，看得到自己送了什麼（下次打開面板重抓時以後端為準，同 chatFoot）。
+      let said = '';
+      line.push(b('B18', '送意見', {
+        input: () => {
+          const v = textInput(k, rs)();
+          said = v?.text ?? '';
+          return v;
+        },
+        draftKeys: [k],
+        onOk: () => {
+          const entry = cache.get(`job:${job.id}`);
+          if (said && entry?.state === 'ok' && Array.isArray(entry.data.chat)) entry.data.chat.push({ who: 'you', at: deps.getView()?.now ?? null, text: said });
+          showTab('chat');
+        },
+      }));
       break;
     }
     case 'first_take': {
       const k = `take:${job.id}`;
-      line.push(b('B19', '確定同意', { cls: '' }));
+      line.push(b('B19', '同意', { cls: '' }));
       if (job.buttons?.B20) more.push(textBox(k, '對初步看法的意見', '哪裡不同意？寫了按〔提意見〕'));
       line.push(b('B20', '提意見', { input: textInput(k, rs), draftKeys: [k] }));
       notes.push('按了會變成〔確定同意？〕，再按一次才送出；同意後收不回來。');
@@ -327,7 +359,8 @@ function actionFoot(job, ctx) {
       if (job.buttons?.B23) notes.push('放棄整件要寫一句原因，按兩下才送出。');
       break;
     case 'report':
-      line.push(b('B27', '看完了', { cls: '', action: 'report_seen' }), b('B28', '附 1 題', { cls: 'line', local: () => fill(rs.res, NOT_YET) }));
+      line.push(b('B27', '看完了', { cls: '', action: 'report_seen' }), quizToggle(ctx, rs, job));
+      if (job.buttons?.B28 && ctx.isOpen(`quiz:${job.id}`)) more.push(quizArea({ button, whyLine, ctx, job, rs: rowState(`quiz:${quizOf(ctx.snapshot, job)?.id}`) }));
       break;
     case 'by_hand':
       if (handItems(job).length > 1) more.push(byHandList(job, ctx, rs));
@@ -512,7 +545,7 @@ function revSpec(id) {
     body: (tab) => {
       if (tab === 'cells' && data) return cellsBody(data.cells);
       return [
-        entry.state === 'bad' ? failLine(entry, () => retry(key, { revision: id })) : entry.state === 'loading' && !data ? hint('讀取中…') : null,
+        entry.state === 'bad' ? failLine(entry, () => retry(key, { revision: id })) : loadingNow(entry) ? hint('讀取中…') : null,
         kv('換了什麼', `${str(rev.summary) ?? ''}（「${rev.table}」第 ${rev.from} 版 → 第 ${rev.to} 版）`),
         kv('為什麼給你看', '前三次改版都先給你看 AI 怎麼判；判錯的退回，那件留在舊版走完。'),
         items.map((it) => revCard(it, ctx, rs, key, refetch)),

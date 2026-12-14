@@ -1,8 +1,8 @@
 // 新首頁的進入點：讀資料、畫頁頂、左欄、本週總表，把送按鈕、重畫、重抓整包交給 act.js 與面板。
-import { act, load, nowMs, webVersionChanged } from './source.js';
-import { bindTop, renderBroken, renderTop } from './topbar.js';
+import { act, load, nowMs, pair, webVersionChanged } from './source.js';
+import { bindTop, openPair, renderBroken, renderTop } from './topbar.js';
 import { openMenu, renderSide, setPlanEntry } from './side.js';
-import { refreshTable, renderTable, markMerged } from './table.js';
+import { isMerged, refreshTable, renderTable, markMerged } from './table.js';
 import { setupAct } from './act.js';
 import { redrawPanel, setupPanel } from './panel.js';
 import { setupViews } from './views.js';
@@ -61,7 +61,7 @@ export function redraw() {
   restore(m);
 }
 
-setupAct({ send: act, redraw, reload, now: nowMs, getView: () => view });
+setupAct({ send: act, redraw, reload, now: nowMs, getView: () => view, openPair });
 // 面板開關：總表選中那列的框、左欄打開的那類加框都跟著變。
 setupPanel(() => {
   if (!view.snapshot) return;
@@ -69,8 +69,16 @@ setupPanel(() => {
   refreshTable(view);
 });
 setupViews({ getView: () => view, tz: TIME_ZONE, markMerged, reload });
-setupLists({ getView: () => view, tz: TIME_ZONE, markMerged, reload, redraw, openMenu: () => openMenu(view) });
-bindTop(() => view, { onMenu: () => openMenu(view) });
+setupLists({ getView: () => view, tz: TIME_ZONE, markMerged, isMerged, reload, redraw, openMenu: () => openMenu(view) });
+bindTop(() => view, {
+  onMenu: () => openMenu(view),
+  pair,
+  // 原地重抓整包再重畫：手上那包留著（抓不到時 reload 只標成連不上）。
+  refresh: async () => {
+    await reload();
+    redraw();
+  },
+});
 try {
   await reload();
   renderTop(view, TIME_ZONE);

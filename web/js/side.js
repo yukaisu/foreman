@@ -9,7 +9,7 @@ import { goalDone, whyText } from './text.js';
 import { press, resultFor } from './act.js';
 import { NOT_YET } from './topbar.js';
 import { countOf, listDot, openList, openListKey } from './lists.js';
-import { openPanel } from './panel.js';
+import { closePanel, openPanel } from './panel.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -131,6 +131,8 @@ function weekEntry(view, e, inMode, res, dot) {
       if (e.mode === 'planning' && onPlanEntry) onPlanEntry();
       return;
     }
+    // 先收起面板：面板打開時左欄收成窄條、結果字藏起來；進規劃、回顧整頁會換，面板開著也沒意義。
+    closePanel();
     press({ code: e.code, action: e.action, job: null, check: b?.check ?? null, input: null, scope: e.code });
   };
   // 按過的結果字（處理中、完成、沒成功）寫在左欄最下面那行。

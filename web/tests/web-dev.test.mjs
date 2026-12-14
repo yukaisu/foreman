@@ -5,6 +5,7 @@ import { request } from 'node:http';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { start, securityHeaders, sameJson, WEB_ROOT } from '../../scripts/web-dev.mjs';
+import { pairText, resultText } from '../js/text.js';
 
 let srv;
 let headers;
@@ -135,13 +136,28 @@ test('假後端：每筆 replies 的送出內容拿回第一筆送出一樣的�
   assert.deepEqual(dup, ['act-replies 第 9 筆', 'act-replies 第 11 筆']);
 });
 
-test('假後端：沒有例子的按法回成功、那件原樣；頁面層 job 是 null', async () => {
+test('假後端：沒有例子的按法回「後端出錯：假資料沒準備這顆的結果」，不假裝完成；頁面層一樣', async () => {
   const fx = await fixture('normal');
   const j431 = fx.snapshot.jobs.find((j) => j.id === 431);
+  const none = { format: 3, ok: false, error: 'server', raw: '假資料沒準備這顆的結果' };
   const sent = { format: 3, button: 'B14', action: 'plan_approve', job: 431, version: j431.version, check: j431.buttons.B14.check ?? null, input: null };
-  assert.deepEqual((await call('/api/press?f=normal', { method: 'POST', body: JSON.stringify(sent) })).json, { format: 3, ok: true, job: j431 });
+  assert.deepEqual((await call('/api/press?f=normal', { method: 'POST', body: JSON.stringify(sent) })).json, none);
   const page = { format: 3, button: 'B08', action: 'seen_all', job: null, version: null, check: null, input: null };
-  assert.deepEqual((await call('/api/press?f=normal', { method: 'POST', body: JSON.stringify(page) })).json, { format: 3, ok: true, job: null });
+  assert.deepEqual((await call('/api/press?f=normal', { method: 'POST', body: JSON.stringify(page) })).json, none);
+  assert.deepEqual(resultText(none), { phase: 'bad', text: '沒成功：後端出錯：假資料沒準備這顆的結果' });
+});
+
+test('假後端配對：碼 00000000 回鑰匙與那份的開機編號；錯碼、沒帶碼回 bad_code；只收 POST', async () => {
+  const fx = await fixture('unpaired');
+  const ok = await call('/api/pair?f=unpaired', { method: 'POST', body: JSON.stringify({ code: '00000000' }) });
+  assert.equal(ok.status, 200);
+  hasAllSecurityHeaders(ok);
+  assert.deepEqual(ok.json, { format: 3, ok: true, key: 'dev-key-not-secret', boot: fx.snapshot.boot });
+  for (const body of [{ code: '12345678' }, { code: '' }, {}]) {
+    assert.deepEqual((await call('/api/pair?f=unpaired', { method: 'POST', body: JSON.stringify(body) })).json, { format: 3, ok: false, error: 'bad_code' }, JSON.stringify(body));
+  }
+  assert.equal((await call('/api/pair?f=unpaired')).status, 405);
+  assert.deepEqual(pairText(ok.json), { ok: true, text: '' });
 });
 
 test('假後端：按鈕只收 POST 的 JSON，64 KB 以內；情境名不在清單回 404', async () => {

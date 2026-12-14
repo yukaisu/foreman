@@ -10,9 +10,13 @@
 //   base-uri、form-action、frame-ancestors 'none'：不准改相對網址的基準、不准表單送到別處、不准被別的網頁嵌進去。
 //   nosniff：瀏覽器照標頭的類型讀檔，不自己猜；no-referrer：網址不外流；no-store：資料不留在快取。
 // 另給 /fixtures/index.json：web/fixtures/ 裡有哪些情境（檔名去掉 .json），畫面拿它判斷 ?f= 給的名字在不在。
-// 假後端：照格式說明的三個網址回答，資料取自 ?f= 那份情境（只在開發時用，不改任何真資料）：
+// 假後端：照格式說明的四個網址回答，資料取自 ?f= 那份情境（只在開發時用，不改任何真資料）：
 //   POST api/press  按鈕送出：先找假資料 replies 裡送出內容整筆一樣的，再找按鈕、工作、動作一樣的，
-//                   都沒有就回成功、那件原樣（頁面層 job 是 null）。回之前停 250 毫秒，「處理中…」才看得到。
+//                   都沒有就回「後端出錯：假資料沒準備這顆的結果」（不假裝完成：試用的人會以為真的改了）。
+//                   回之前停 250 毫秒，「處理中…」才看得到。
+//   POST api/pair   配對：碼固定 00000000（起伺服器時印在終端機），對了回一把固定的鑰匙與那份情境的開機編號，錯了回 bad_code。
+//                   刻意不做的：不檢查之後送來的鑰匙、不模擬「這組用過了」與「猜錯太多次」——開發用，伺服器只聽本機，
+//                   真的擋由接上控制程式的後端做。假資料的開機編號固定，重開這支不用重配。
 //   GET  api/panel  ?job=、?revision=、?report=、?digest=<日期>、?standup=：從 web/fixtures/panels/<情境>.json 拿面板。
 //   GET  api/file   ?job=&name=：同一份的 files；檔名帶 / 或 .. 的一律找不到。
 import { createServer } from 'node:http';
@@ -72,8 +76,17 @@ export function pressReply(fx, sent) {
   if (same) return same.reply;
   const like = replies.find((r) => r.sent.button === sent.button && r.sent.job === sent.job && r.sent.action === sent.action);
   if (like) return like.reply;
-  const job = sent.job === null ? null : fx.snapshot?.jobs?.find((j) => j.id === sent.job) ?? null;
-  return { format: 3, ok: true, job };
+  return { format: 3, ok: false, error: 'server', raw: NO_REPLY };
+}
+
+export const NO_REPLY = '假資料沒準備這顆的結果';
+export const PAIR_CODE = '00000000';
+export const PAIR_KEY = 'dev-key-not-secret';
+
+// 照假資料回配對（純函式，web-dev.test.mjs 直接測）：碼對回鑰匙與那份的開機編號，錯回 bad_code。
+export function pairReply(fx, sent) {
+  if (sent?.code !== PAIR_CODE) return { format: 3, ok: false, error: 'bad_code' };
+  return { format: 3, ok: true, key: PAIR_KEY, boot: fx.snapshot?.boot ?? null };
 }
 
 const MAX_BODY = 64 * 1024;
@@ -103,7 +116,7 @@ async function api(req, root, delay) {
   if (!url.pathname.startsWith('/api/')) return null;
   const name = url.searchParams.get('f') || 'normal';
   if (!(await fixtureNames(root)).includes(name)) return { code: 404, body: notFoundReply(`沒有「${name}」這份假資料`) };
-  if (url.pathname === '/api/press') {
+  if (url.pathname === '/api/press' || url.pathname === '/api/pair') {
     if (req.method !== 'POST') return { code: 405, body: { format: 3, ok: false, error: 'server', raw: '只收 POST' } };
     if (!String(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) return { code: 400, body: { format: 3, ok: false, error: 'server', raw: '只收 JSON' } };
     const text = await readBody(req);
@@ -115,7 +128,8 @@ async function api(req, root, delay) {
       return { code: 400, body: { format: 3, ok: false, error: 'server', raw: '送出內容不是 JSON' } };
     }
     if (!sent || typeof sent !== 'object' || Array.isArray(sent)) return { code: 400, body: { format: 3, ok: false, error: 'server', raw: '送出內容不是物件' } };
-    const reply = pressReply(await readJson(join(root, 'fixtures', `${name}.json`)), sent);
+    const fx = await readJson(join(root, 'fixtures', `${name}.json`));
+    const reply = url.pathname === '/api/pair' ? pairReply(fx, sent) : pressReply(fx, sent);
     if (delay) await new Promise((ok) => setTimeout(ok, delay));
     return { code: 200, body: reply };
   }
@@ -202,4 +216,5 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const names = await fixtureNames();
   console.log(`新首頁：${url}            （預設平常那份；加 ?f=<情境名> 換一份）`);
   console.log(`情境：${names.join('、')}`);
+  console.log(`配對碼：${PAIR_CODE}            （頁頂的配對列填這組；只給你自己的瀏覽器用，不要貼給 Claude）`);
 }
