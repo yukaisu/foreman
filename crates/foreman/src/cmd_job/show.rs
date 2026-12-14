@@ -66,10 +66,14 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         say(&format!("（步驟表讀不回來，格子只印序號：{why}）"));
     }
     let name = table.map_or("讀不回來", |t| t.name.as_str());
+    let version = match table_version(&reader, name, &row.fingerprint) {
+        Ok(v) => v,
+        Err(e) => return report(ctx, &e),
+    };
     let mut head = vec![
         format!("專案 {}", row.project),
         text::stream(row.stream.as_deref()),
-        format!("步驟表 {name}"),
+        format!("步驟表 {name}{version}"),
         format!("開於 {}", text::ago(now, row.created_at)),
     ];
     head.extend(
@@ -198,4 +202,22 @@ fn print_history(history: &[HistoryRow], steps: &Steps, now: Millis) {
             text::note(&h.note, steps)
         ));
     }
+}
+
+/// 「步驟表 X」後面接的版本：表名發布過才印——現行版、試用版、舊版（附現行是第幾版）、沒登記的版本
+/// （發布之前就開的、或用沒發布的內容開的）。表名沒發布過印空字串，跟以前一樣。
+fn table_version(reader: &Reader, name: &str, fingerprint: &str) -> Result<String, StoreError> {
+    let Some((current, trial)) = reader.table_state(name)? else {
+        return Ok(String::new());
+    };
+    let version = reader
+        .version_of(fingerprint)?
+        .filter(|(n, _)| n == name)
+        .map(|(_, v)| v);
+    Ok(match version {
+        Some(v) if v == current => format!(" 表第 {v} 版（現行版）"),
+        Some(v) if Some(v) == trial => format!(" 表第 {v} 版（試用版）"),
+        Some(v) => format!(" 表第 {v} 版（現行是第 {current} 版）"),
+        None => format!("（沒登記的版本；現行是第 {current} 版）"),
+    })
 }

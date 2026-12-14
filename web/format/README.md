@@ -644,6 +644,8 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `BadSnapshot`、`NoSuchSnapshot`、`BadState` | 某一件工作讀不回來 | 產整包時：那一件的 `you.kind` 是 `unreadable`，其他工作照常（見對照表第一列）；按鈕寫入時遇到：`refused`，`reason` 是 `failed`，`raw` 寫原文 |
 | `BadGiven`、`NoSuchJob`、`EmptyProject` | 開新工作時給的東西不對（資料不合表、要等的工作不存在、專案空白），或按鈕指到的工作不存在（〔併進…〕選的那件不存在也是這一種，編號是那件的） | `refused`，`reason` 是 `failed`，`raw` 寫原文 |
 | `BadMergeTarget` | 〔併進…〕選的那件不能併：是自己，或那件已經放棄 | `refused`，`reason` 是 `failed`，`raw` 寫原文 |
+| `NotPublished` | 開新工作用的步驟表不是登記的現行版或試用版（表發布過之後，開工作用的那份要等於其中一版） | `refused`，`reason` 是 `failed`，`raw` 寫原文 |
+| `Table` | 發布步驟表、取消試用不收（還沒有現行版就發試用版、試用版跟現行版一樣、沒有試用版可取消） | 畫面收不到：發布步驟表現在只有指令，網頁要等接上控制程式那一關 |
 | `Stale` | 按鈕帶來的版本號跟現在的不一樣 | `stale`，`current_version` 用錯誤裡帶的現在版本號 |
 | `Refused` | foreman 照步驟表算，這個動作現在不收 | 依裡面的拒絕原因，照「做不了」那節的表回 |
 | `NoSuchEffect` | 巡查要把一筆要做的事標成做完，那一筆不在（只有繞過程式刪了資料才會） | 畫面收不到：只在巡查裡出現，巡查記下來、不再理那一筆 |

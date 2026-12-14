@@ -19,7 +19,9 @@
 use super::wire::{self, Ask, LIMIT, Reply};
 use crate::cmd_table::say;
 use crate::store::writer::{Handle, Writer, beside};
-use crate::store::{Act, Actor, Applied, By, EditAct, JobId, MoveAct, StoreError};
+use crate::store::{
+    Act, Actor, Applied, By, Dropped, EditAct, JobId, MoveAct, Published, StoreError,
+};
 use foreman_core::decide::Event;
 use std::fs::{self, Permissions};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
@@ -195,6 +197,14 @@ fn serve_one(stream: UnixStream, h: &Handle) {
             format!("照做了（第 {} 版）", a.version),
             wire::line(&Reply::Ok(*a)),
         ),
+        Ok(Answer::Published(p)) => (
+            format!("照做了（{} 表第 {} 版）", p.name, p.version),
+            wire::line(&Reply::Ok(p)),
+        ),
+        Ok(Answer::Dropped(d)) => (
+            format!("照做了（{} 取消試用表第 {} 版）", d.name, d.dropped),
+            wire::line(&Reply::Ok(d)),
+        ),
         Err(e) => (format!("沒照做：{e}"), wire::line(&Reply::<()>::Err(e))),
     };
     say(&format!("指令：{what} → {said}"));
@@ -225,10 +235,12 @@ fn refuse(stream: &UnixStream, why: String) {
     }
 }
 
-/// 寫完的結果：開工作回編號，其他回寫完後的樣子。
+/// 寫完的結果：開工作回編號，發布、取消試用回各自的結果，其他回寫完後的樣子。
 enum Answer {
     Opened(JobId),
     Applied(Box<Applied>),
+    Published(Published),
+    Dropped(Dropped),
 }
 
 /// 通道的要求轉成寫入的唯一一處。身分一律寫成指令：通道的格式裡沒有「是誰」，由這裡填。
@@ -241,6 +253,8 @@ fn to_store(ask: Ask, h: &Handle) -> Result<Answer, StoreError> {
     };
     let applied = match ask {
         Ask::OpenJob(new) => return h.open_job(new.by(By::Cli)).map(Answer::Opened),
+        Ask::PublishTable(p) => return h.publish_table(p, By::Cli).map(Answer::Published),
+        Ask::DropTrial(d) => return h.drop_trial(d, By::Cli).map(Answer::Dropped),
         Ask::Move { job, mv, seen } => h.move_job(MoveAct {
             job,
             mv,

@@ -2,8 +2,8 @@
 //!
 //! - 叫 AI 做某一格、叫停：交給 `Hand`（做工人的那一塊）；它回「做完了」才標做完，「還不行」留著下一輪再交。
 //! - 叫程式做某一格：巡查自己做（`program.rs`），先查外面做過沒才做，再把結果送給資料檔。
-//! - 開子工作：照清單讀表（啟動時給的放表資料夾裡的 `<表名>.toml`）、凍結，整批交給資料檔一次開好，
-//!   連這一筆標做完同一筆寫入。有一件開不成就一件都不開，送「沒做完」讓大工作停下等你，原因寫第幾件。
+//! - 開子工作：照清單取表——表名發布過就用登記的現行版，沒發布過才讀啟動時給的放表資料夾裡的
+//!   `<表名>.toml` 並凍結（不登記）——整批交給資料檔一次開好，連這一筆標做完同一筆寫入。有一件開不成就一件都不開，送「沒做完」讓大工作停下等你，原因寫第幾件。
 //! - 叫停：先放棄那一次執行開的、還沒結束的子工作（孫工作靠子工作自己那筆叫停，下一輪處理），都放完才交給 `Hand`。
 //! - 推大工作往下走：要做的事那一圈之後，在等子工作、而且那一批全結束的，送「子工作都結束了」。
 //! - 推完、`hand.tick` 之後再做兩件：按過開始、在等開始的工作，照 `foreman_core::start::gate` 送開始或
@@ -573,9 +573,11 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         })
     }
 
-    /// 開一批子工作。每件：表名只收小寫英文、數字、`-` → 讀放表資料夾裡的 `<表名>.toml`（指到資料夾外面的連結拒絕）
-    /// → 凍結（提示詞、腳本也從同一個資料夾讀）→ 表裡的 `name` 要等於表名。任何一件不過就一件都不開，
-    /// 送「沒做完」讓大工作停下等你。全過才整批交給資料檔。
+    /// 開一批子工作。每件：表名只收小寫英文、數字、`-` → 表名發布過就用登記的現行版，不讀資料夾
+    /// （檔案改了沒發布，子工作照舊用現行版；子工作不跟著父工作用試用版）→ 沒發布過才讀放表資料夾裡的
+    /// `<表名>.toml`（指到資料夾外面的連結拒絕）並凍結（提示詞、腳本也從同一個資料夾讀）→ 表裡的 `name`
+    /// 要等於表名。任何一件不過就一件都不開，送「沒做完」讓大工作停下等你。全過才整批交給資料檔。
+    /// 讀登記出錯（資料檔本身）、寫入時撞 `NotPublished`（讀到之後剛好有人發布）都下一輪重來。
     fn open_children(
         &mut self,
         row: &EffectRow,
@@ -584,7 +586,22 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
     ) -> Result<Outcome, StoreError> {
         let mut batch = Vec::with_capacity(children.len());
         for (i, spec) in children.iter().enumerate() {
-            match self.load_child(spec) {
+            // 有現行版就用它，不讀資料夾：檔案改了沒發布，子工作照舊用現行版。
+            // 表名不合格的先不問（load_child 會擋）；凍結內容讀不回來算這件開不成。
+            let published = if table::is_name(&spec.table) && !spec.table.is_empty() {
+                match self.reader.published(&spec.table, false) {
+                    Ok(p) => p.map(|(snap, frozen, _)| (snap, frozen)),
+                    Err(e @ StoreError::BadSnapshot(_)) => {
+                        let reason =
+                            format!("子工作開不成：第 {} 件的表 {}：{e}", i + 1, spec.table);
+                        return self.send(row.job, Event::Broken { run, reason });
+                    }
+                    Err(e) => return Ok(Outcome::Retry(e.to_string())),
+                }
+            } else {
+                None
+            };
+            match self.load_child(spec, published) {
                 Ok(child) => batch.push(child),
                 Err(why) => {
                     let reason = format!("子工作開不成：第 {} 件{why}", i + 1);
@@ -614,32 +631,32 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             // 列出之後大工作被取消、換了編號。
             Err(StoreError::Refused(_)) => Outcome::Stale,
             Err(StoreError::BadState { .. }) => Outcome::Unreadable(row.job),
-            Err(e @ (StoreError::Db(_) | StoreError::Io(_))) => Outcome::Retry(e.to_string()),
+            // 讀到登記之後、寫進去之前剛好有人發布新版：重打一次結果會不一樣，下一輪重讀就對了。
+            Err(e @ (StoreError::Db(_) | StoreError::Io(_) | StoreError::NotPublished { .. })) => {
+                Outcome::Retry(e.to_string())
+            }
             Err(StoreError::Closed) => return Err(StoreError::Closed),
             Err(e) => Outcome::Park(e.to_string()),
         })
     }
 
-    /// 照清單的一件讀表、凍結、驗給的資料。不過回接在「第 i 件」後面的一句。
-    fn load_child(&self, spec: &ChildSpec) -> Result<NewChild, String> {
+    /// 照清單的一件取表、驗給的資料。`published` 是登記的現行版（有就用它）；沒有才讀資料夾的檔、凍結。
+    /// 不過回接在「第 i 件」後面的一句。
+    fn load_child(
+        &self,
+        spec: &ChildSpec,
+        published: Option<(snapshot::Snapshot, snapshot::Frozen)>,
+    ) -> Result<NewChild, String> {
         let name = &spec.table;
         let title = Words::new(&spec.title).ok_or_else(|| "的標題是空白".to_string())?;
         // 清單可能是 AI 寫的：表名只收小寫英文、數字、`-`，不讓它指到資料夾外面。
         if name.is_empty() || !table::is_name(name) {
             return Err(format!("的表名 {name:?} 只能用小寫英文、數字、-"));
         }
-        let file = format!("{name}.toml");
-        let read = |rel: &str| read_under(&self.tables, rel);
-        let text = read(&file).map_err(|e| match e {
-            FileError::Missing => format!("的表 {name} 找不到"),
-            FileError::Outside => format!("的表 {name} 是指到放表資料夾外面的連結"),
-            FileError::NotText => format!("的表 {name} 不是 UTF-8 文字"),
-            FileError::Unreadable(why) => format!("的表 {name} 讀不了：{why}"),
-        })?;
-        let (snapshot, frozen) = snapshot::freeze(&text, &read).map_err(|problems| {
-            let all: Vec<String> = problems.iter().map(|p| p.to_string()).collect();
-            format!("的表 {name} 有錯：{}", all.join("；"))
-        })?;
+        let (snapshot, frozen) = match published {
+            Some(pair) => pair,
+            None => self.freeze_from_folder(name)?,
+        };
         if frozen.table.name != *name {
             return Err(format!(
                 "的表 {name} 裡寫的 name 是 {}，跟表名對不上",
@@ -656,6 +673,25 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             title,
             snapshot,
             given: spec.facts.clone(),
+        })
+    }
+
+    /// 讀放表資料夾裡的 `<表名>.toml`、凍結（表名沒發布過時才走這裡）。
+    fn freeze_from_folder(
+        &self,
+        name: &str,
+    ) -> Result<(snapshot::Snapshot, snapshot::Frozen), String> {
+        let file = format!("{name}.toml");
+        let read = |rel: &str| read_under(&self.tables, rel);
+        let text = read(&file).map_err(|e| match e {
+            FileError::Missing => format!("的表 {name} 找不到"),
+            FileError::Outside => format!("的表 {name} 是指到放表資料夾外面的連結"),
+            FileError::NotText => format!("的表 {name} 不是 UTF-8 文字"),
+            FileError::Unreadable(why) => format!("的表 {name} 讀不了：{why}"),
+        })?;
+        snapshot::freeze(&text, &read).map_err(|problems| {
+            let all: Vec<String> = problems.iter().map(|p| p.to_string()).collect();
+            format!("的表 {name} 有錯：{}", all.join("；"))
         })
     }
 

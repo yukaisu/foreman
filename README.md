@@ -7,6 +7,7 @@
 | 查一份步驟表寫得對不對 | 查一份步驟表 |
 | 寫一份新的步驟表 | 步驟表怎麼寫 |
 | 開一件工作、叫它開始、看它停在哪 | 用指令操作工作 |
+| 步驟表改了新版：新工作才用新版、先讓幾件試用、看每一版有幾件還沒結束 | 發布步驟表與試用版 |
 | 加一個外部套件 | 加外部套件 |
 | 替資料檔加欄位或加表 | 資料檔 |
 | 手動跑一次工人、看假 AI 會演什麼、列出或收掉系統裡的工人 | 工人 |
@@ -58,6 +59,8 @@ cargo run -q --locked -p foreman -- table check examples/tables/code-change.toml
 
 檔案讀不到或指令打錯，結束碼是 2，說明印在錯誤輸出。
 
+這支程式讀得懂格式 1、2（表頭的 `format`）。格式 2 多兩個選填欄位：關卡的 `ask`（這一關問你什麼）與每一格的 `progress`（算進度條的哪一段），合格時那一格會多印「問你 …」「進度段 …」。格式 1 的表寫了這兩個欄位會被指出要把 `format` 改成 2；寫成 3 之類不認得的號碼，回 `UnsupportedFormat`、說明只讀得懂格式 1、2。
+
 合格的表最後可能多一行 `提醒：`，列出表裡用到、但現在只有名字還沒有程式的動作；這不算錯。
 
 ## 步驟表怎麼寫
@@ -67,6 +70,7 @@ cargo run -q --locked -p foreman -- table check examples/tables/code-change.toml
 - `examples/tables/code-change.toml`：改一段程式的流程，每個欄位第一次出現的地方有說明。
 - `examples/tables/umbrella.toml`：一件工作開幾件子工作並等它們做完。
 - `examples/tables/demo-gates.toml`：三格都是停下等你的關卡，拿來試下一節的指令。
+- `examples/tables/next/demo-gates.toml`：同一張表的下一版（格式 2），格式 2 多的兩個欄位說明在它的註解，拿來試「發布步驟表與試用版」。
 - `examples/tables/demo-program.toml`：三格都是程式做的假對外動作，拿來試「巡查」一節的在前景跑。
 
 抄一份範例去改，改完照上一節查。表裡寫的提示詞檔與腳本檔，路徑是從表所在的資料夾算起，所以表要跟它用到的 `prompts/`、`checks/` 放在一起；只把表複製到別處，查表會說找不到那些檔。提示詞與腳本要是表的資料夾底下的文字檔；用連結指到資料夾外面會被擋（`FileOutside`）。
@@ -258,6 +262,52 @@ cargo run -q --locked -p foreman -- job retry 2 --seen 2 --db "$D/demo.db"
 
 結束碼 3 時讀的 `job show` 照樣能用。資料檔要先升級（換了新版程式後第一次用）時，讀的指令要寫檔替它升級；這時有別支程式拿著寫入權，連 `job show` 都回 2，說明叫你用新版重啟控制程式（拿著的多半是舊版的控制程式，等多久它都不會替新版升級）；拿著的不是控制程式的話，等它結束再跑一次。寫的那支程式結束或當掉，作業系統會自動放掉它的鎖，下一次就寫得進去。
 
+## 發布步驟表與試用版
+
+步驟表發布過之後，新工作用哪一版由資料檔裡的登記決定，不再是「檔案現在長怎樣就用怎樣」：每一版有編號、有原因，新工作預設用現行版，只有開工作時點名的幾件用試用版；已經開工的工作照開工那一版走完（開工時表已經凍結一份跟著工作走）。從沒發布過的表名照上一節的用法，檔案現讀現用，不用多一步。
+
+下面用 `demo-gates` 與它的下一版走一遍，資料檔放在 `/tmp`。在 repo 根目錄：
+
+```
+DB=/tmp/foreman-tables.db
+rm -f "$DB" "$DB".lock "$DB"-wal "$DB"-shm
+cargo run -q --locked -p foreman -- table publish examples/tables/demo-gates.toml --why "第一版" --db "$DB"
+```
+
+應該看到 `發布了：demo-gates 表第 1 版（格式 1，3 格），現在是現行版`。表不合格時跟查表一樣列出問題、結束碼 1，什麼都不登記。
+
+```
+cargo run -q --locked -p foreman -- table publish examples/tables/next/demo-gates.toml --why "關卡標上種類" --trial --db "$DB"
+cargo run -q --locked -p foreman -- job new demo-gates --project foreman --title "照舊" --given extra=false --db "$DB"
+cargo run -q --locked -p foreman -- job new demo-gates --trial --project foreman --title "試新版" --given extra=false --db "$DB"
+```
+
+第一行應該看到 `發布了：demo-gates 表第 2 版（格式 2，3 格），現在是試用版；新工作照舊用第 1 版，開工作加 --trial 才用第 2 版`。後兩行開的工作，`開好了` 那句分別寫 `用 demo-gates 表第 1 版`、`用 demo-gates 表第 2 版（試用版）`。`job new` 後面給的是表名（只有小寫英文、數字、`-`）時拿登記的版本；給檔案路徑時，那份檔的內容要剛好等於現行版或試用版，不然不開（結束碼 1），說明叫你先發布。`--trial` 只配表名。
+
+```
+cargo run -q --locked -p foreman -- table list --db "$DB"
+```
+
+應該看到 `demo-gates  現行版 表第 1 版（格式 1）還沒結束 1 件 · 試用版 表第 2 版（格式 2）還沒結束 1 件`。
+
+試用沒問題就轉正：把試用版那份不帶 `--trial` 再發一次。
+
+```
+cargo run -q --locked -p foreman -- table publish examples/tables/next/demo-gates.toml --why "試用沒問題" --db "$DB"
+cargo run -q --locked -p foreman -- job show 1 --db "$DB"
+```
+
+第一行應該看到 `發布了：demo-gates 表第 2 版，從試用版轉成現行版；還沒結束的舊工作照它們開工時的版本走`；`job show` 第二行寫 `步驟表 demo-gates 表第 1 版（現行是第 2 版）`。
+
+不試了就取消試用版：`table drop-trial demo-gates --why <原因>`，已經用試用版開的工作照它的版本走完。其他規則：
+
+- 同一份內容只有一個號碼：跟現行版一樣的再發一次回「沒有變」，不多記一版；把舊內容再發一次，拿回它原本的號碼。
+- 同一張表同時只有一個試用版，再發一個試用版會蓋掉前一個（紀錄留著）；試用版不能跟現行版一樣，還沒有現行版時也不能先發試用版。
+- 每次發布、轉正、取消試用都記一筆（誰、何時、原因、第幾版），不刪。
+- 子工作一律用現行版，不跟著大工作用試用版（見「開子工作」）。
+- 這次換上之前開的工作、從沒發布過的表開的工作不補登記，`job show` 照舊只寫表名；表名發布過之後，用沒登記的內容開的舊工作寫「沒登記的版本」。
+- 控制程式開著時，`table publish`、`table drop-trial` 跟 `job` 的寫入一樣從指令通道交給它寫。結束碼跟上一節那張表相同。
+
 ## 加外部套件
 
 先在 `deps-allowlist.toml` 補一項並寫理由，再改 `Cargo.toml`。不在清單上的套件建置會失敗，錯誤訊息會印出要補的那幾行；清單上有、卻沒有任何 `Cargo.toml` 在用的，建置也會失敗。
@@ -268,7 +318,7 @@ cargo run -q --locked -p foreman -- job retry 2 --seen 2 --db "$D/demo.db"
 
 所有工作的狀態存在一個 SQLite 檔。它的結構（有哪些表、哪些欄位）寫在 `crates/foreman/migrations/`，一個編號一個檔；程式開資料檔時會把還沒跑過的編號照順序跑完。已經合併的檔不能改，要改結構就加下一號：
 
-1. 在 `crates/foreman/migrations/` 加 `NNN_名字.sql`（NNN 接著現有的最大號，例如現在最大是 `009_worker_proc.sql`，下一個就是 `010_…`），並在 `crates/foreman/src/store/schema.rs` 的 `MIGRATIONS` 照順序加一列。
+1. 在 `crates/foreman/migrations/` 加 `NNN_名字.sql`（NNN 接著現有的最大號，例如現在最大是 `010_tables.sql`，下一個就是 `011_…`），並在 `crates/foreman/src/store/schema.rs` 的 `MIGRATIONS` 照順序加一列。
 2. 產一份這一版的樣本資料：
 
    ```
@@ -824,8 +874,9 @@ cargo test --locked -p foreman --test service_install -- --nocapture
 
 ### 開子工作
 
-大工作走到開子工作那一格時，巡查照前一格交回的清單開子工作。清單每件寫表名、標題、開工作時給的資料；表名 `code-change` 就讀放表資料夾裡的 `code-change.toml`（巡查啟動時給的資料夾），在開的那一刻凍結。
+大工作走到開子工作那一格時，巡查照前一格交回的清單開子工作。清單每件寫表名、標題、開工作時給的資料。表名發布過（見「發布步驟表與試用版」）就用登記的現行版，放表資料夾裡的檔改了沒發布也照舊用現行版；沒發布過才讀放表資料夾裡的 `<表名>.toml`（巡查啟動時給的資料夾），在開的那一刻凍結，不登記。
 
+- 讀到現行版之後、寫進去之前剛好有人發布新版：這一輪記一筆錯，下一輪照新的現行版開。
 - 表名只收小寫英文、數字、`-`，而且要跟表裡寫的 `name` 一樣；資料夾裡指到外面的連結不讀。清單可能是 AI 寫的，不讓它指到資料夾外面的檔。
 - 一批在同一筆寫入裡全部開好，連「開子工作」那筆標做完：在任何一刻被砍掉，子工作要嘛一件都沒有、要嘛全部都在。子工作跟大工作同一個專案、主線，放本週、算按過開始，開出來就走。
 - 有一件開不成（表找不到、表有錯、給的資料不對、標題空白），一件都不開，大工作停下等你，原因寫第幾件哪裡不對。修好表按再試會重新讀表再開；清單本身寫錯修不好，只能放棄重開。

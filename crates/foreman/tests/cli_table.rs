@@ -47,6 +47,21 @@ fn scratch(test: &str, text: &str) -> String {
 const HEAD: &str = "format = 1\nname = \"t\"\ntitle = \"示範\"\n";
 
 #[test]
+fn format_two_example_shows_what_each_gate_asks_and_its_progress() {
+    let path = examples().join("next/demo-gates.toml");
+    let (code, out, _) = foreman(&["table", "check", path.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(
+        lines[0].starts_with("合格：demo-gates（格式 2），共 3 格"),
+        "{out}"
+    );
+    assert!(lines[1].contains("問你 confirm_direction"), "{out}");
+    assert!(lines[1].contains("進度段 plan"), "{out}");
+    assert!(lines[3].contains("問你 merge"), "{out}");
+}
+
+#[test]
 fn valid_examples_list_every_step_in_order_and_exit_0() {
     for name in ["code-change.toml", "umbrella.toml"] {
         let path = examples().join(name);

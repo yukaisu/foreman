@@ -1,0 +1,40 @@
+# 步驟表範例：demo-gates 的下一版（格式 2），拿來試「發布新版、試用版、轉正」那幾個指令。
+# 跟上一層的 demo-gates.toml 同名，內容只差格式 2 多的兩個欄位：程式靠發布登記分辨是哪一版。
+# 試走的步驟見 README「發布步驟表與試用版」一節（資料檔放 /tmp，不碰你平常用的那一份）。
+# 其他欄位的說明在 ../code-change.toml，這裡只寫格式 2 多的。
+
+format = 2            # 格式 2 比格式 1 多兩個選填欄位：關卡的 ask、每一格的 progress
+name = "demo-gates"
+title = "示範：三個關卡，中間那個只在開工作時說要多看一次才停"
+
+[facts.extra]
+type = "bool"
+given = true
+
+[[step]]
+id = "look"
+kind = "gate"
+title = "先看一下"
+ask = "confirm_direction"   # 選填，只有 gate 能寫。這一關問你什麼，六選一：
+                            #   confirm_direction（方向確認）、approve_plan（核准計畫）、mockup（看示意圖）、
+                            #   first_take（看初步看法）、merge（合併）、start（等你按開始）
+progress = "plan"           # 選填，每一格都能寫。這一格算進度條的哪一段，兩組選一組用：
+                            #   一般工作 plan（計畫）、approve（核准）、implement（實作）、review（審查）、merge（合併）
+                            #   討論類 research（查資料）、first_take（初步看法）、conclude（定結論）
+                            # 同一張表只能用同一組
+
+[[step]]
+id = "extra-check"
+kind = "gate"
+title = "多看一次"
+when = [{ fact = "extra", op = "eq", value = true }]
+ask = "approve_plan"
+progress = "approve"
+
+[[step]]
+id = "final"
+kind = "gate"
+title = "最後確認"
+reject_to = "look"
+ask = "merge"
+progress = "merge"
