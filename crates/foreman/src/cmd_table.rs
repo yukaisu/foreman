@@ -141,13 +141,19 @@ fn describe(step: &Step) -> String {
             }
             back(&mut parts, timeout_min, on_fail);
         }
-        Body::Gate { title, reject_to } => {
+        Body::Gate {
+            title,
+            reject_to,
+            ask,
+        } => {
             parts.push(format!("「{title}」"));
+            parts.extend(ask.as_ref().map(|a| format!("問你 {a}")));
             let back = reject_to.as_deref().unwrap_or("取消這件工作");
             parts.push(format!("退回 → {back}"));
         }
         Body::Children { from } => parts.push(format!("子工作清單取自 {from}，等它們都做完")),
     }
+    parts.extend(step.progress.as_ref().map(|p| format!("進度段 {p}")));
     if !when.is_empty() {
         let verb = if matches!(step.body, Body::Gate { .. }) {
             "才停"

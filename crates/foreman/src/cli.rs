@@ -6,10 +6,20 @@ use std::ffi::OsString;
 
 pub const USAGE: &str = "用法：
   foreman table check <步驟表.toml>   查一份步驟表合不合格，合格就列出每一格
-  foreman job new <步驟表.toml> --project <專案> --title <標題> [--stream <主線>]
+  foreman table walk <步驟表.toml> [--given 名字=值]… [--set 名字=值]… [--fail 格子=次數]… [--reject 格子=次數]…
+                                      用一件假工作照表從頭走到尾，印出每一步；不碰資料檔
+  foreman table publish <步驟表.toml> --why <原因> [--trial]
+                                      把這份登記成表的現行版；帶 --trial 登記成試用版（只給點名的新工作用）。
+                                      試用版的那份不帶 --trial 再發一次＝轉正
+  foreman table drop-trial <表名> --why <原因>
+                                      取消試用版；已經用它開的工作照它的版本走完
+  foreman table list                  每張發布過的表：現行版、試用版與各自還沒結束的件數
+  foreman job new <步驟表.toml 或表名> [--trial] --project <專案> --title <標題> [--stream <主線>]
                   [--moved-from <舊線代號>] [--now] [--given 名字=值]…
                   [--after <編號>]… [--not-before <+30m、+2h、+1d 或 2026-12-10T09:00+08:00>]
                                       開一件工作；開出來停著，還沒決定哪週做；帶 --now 直接放本週並開始。
+                                      給表名用登記的現行版，加 --trial 用試用版；表發布過之後，給檔案時內容要跟
+                                      現行版或試用版一樣
                                       --after、--not-before 是開始前要等的：按過開始後等到了才真的開始
   foreman job start <編號> --seen <版本號>
                                       叫工作開始走（不在本週先移到本週）；版本號照 job show 印的抄
@@ -42,7 +52,7 @@ pub const USAGE: &str = "用法：
   foreman worker <執行資料夾>          照資料夾裡的派工單叫 AI 做一格，結果寫回同一個資料夾
   foreman fake-ai [--record <檔>]      測試用的假 AI：照輸入裡 fake: 開頭的行演，可另記起落紀錄
   foreman --version
-job 底下的指令、run 與 selfcheck 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
+job 底下的指令、table publish／drop-trial／list、run 與 selfcheck 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
 沒設 XDG_DATA_HOME 用 ~/.local/share/foreman/foreman.db";
 
 // 子指令還很少，參數自己讀，不為了它加一個套件；指令變多時再換。
@@ -60,6 +70,10 @@ pub fn main(raw: Vec<OsString>) -> u8 {
             exit::OK
         }
         ["table", "check", _] => crate::cmd_table::run_check(raw[2].as_ref()),
+        ["table", "walk", ..] => crate::cmd_walk::main(&raw[2..], USAGE),
+        ["table", "publish" | "drop-trial" | "list", ..] => {
+            crate::cmd_versions::main(&raw[1..], USAGE)
+        }
         ["job", ..] => crate::cmd_job::run(&raw[1..], USAGE),
         ["run", ..] => crate::cmd_run::main(&raw[1..], USAGE),
         ["service", ..] => crate::cmd_service::main(&raw[1..], USAGE),

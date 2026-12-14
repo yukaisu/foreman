@@ -5,10 +5,11 @@
 import { h, fill, icon } from './dom.js';
 import { kindOf, slotOf } from './board.js';
 import { isNew, LOCAL_ONLY, pressable } from './rules.js';
-import { childLine, clock, headline, idle, KIND_LABEL, pickResult, prText, REVIEW_PICK, snoozeChoices, snoozeText, TRACKS, waited, waitsText, whyText } from './text.js';
+import { childLine, clock, headline, idleOf, KIND_LABEL, pickResult, prText, REVIEW_PICK, snoozeChoices, snoozeText, TRACKS, waited, waitsText, whyText } from './text.js';
 import { canPick, unpicked } from './week.js';
 import { confirmLabel, disarm, draft, isArmed, isPending, needsConfirm, press, reasonKey, resultFor, setDraft } from './act.js';
 import { NOT_YET } from './topbar.js';
+import { quizArea, quizOf } from './quiz.js';
 
 // 格式外的值不讓整張總表畫不出來：陣列只留物件、查表只認自己的鍵。
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
@@ -172,6 +173,20 @@ function progress(job, slot) {
     label ? h('span', { class: 'pn' }, label) : null);
 }
 
+// 目標下拉＋進度格。有下拉但沒進度格時補一格空的（桌機寬進度格固定寬），各卡的下拉才對齊；沒下拉的卡不補。
+function goalAndProgress(ctx, rs, job, slot) {
+  const sel = goalSelect(ctx, rs, job);
+  const pg = progress(job, slot);
+  return [sel, pg ?? (sel ? h('span', { class: 'pg', 'aria-hidden': 'true' }) : null)];
+}
+
+// 〔附 1 題〕：打開或收起列下（面板裡是按鈕上面）那題；作答那塊見 quiz.js 的 quizArea。
+export function quizToggle(ctx, rs, job) {
+  const k = `quiz:${job.id}`;
+  const on = ctx.isOpen(k);
+  return button(ctx, rs, job, 'B28', on ? '收起題目' : '附 1 題', { cls: 'line', attrs: { 'aria-expanded': String(on) }, local: () => ctx.toggle(k) });
+}
+
 export function prBadge(job) {
   const p = prText(job.pr);
   return p ? h('span', { class: `pr ${p.cls}`, title: p.title }, p.text) : null;
@@ -218,7 +233,7 @@ function rightSide(job, slot, ctx, rs) {
   else if (job.state === 'ai_gone') bits.push(h('span', { class: 'red' }, 'AI 沒在跑'));
   else if (slot === 'working' || slot === 'not_started') {
     bits.push(...grantPills(job));
-    if (slot === 'working') bits.push(idle(job.ai?.last_output_at, ctx.now));
+    if (slot === 'working') bits.push(idleOf(job.ai, ctx.now));
     if (job.approved_waiting_start === true) bits.push('等你按開始');
   }
   const moreKey = `more:${job.id}`;
@@ -268,7 +283,7 @@ function youButtons(job, ctx, rs, open) {
     case 'missing_fact':
       return factInputs(job, ctx, rs);
     case 'report':
-      return [button(ctx, rs, job, 'B27', '看完了', { cls: '', action: 'report_seen' }), button(ctx, rs, job, 'B28', '附 1 題', { cls: 'line', local: () => fill(rs.res, NOT_YET) })];
+      return [button(ctx, rs, job, 'B27', '看完了', { cls: '', action: 'report_seen' }), quizToggle(ctx, rs, job)];
     case 'by_hand': {
       const items = handItems(job);
       if (items.length > 1) {
@@ -355,7 +370,7 @@ export function jobRow(job, slot, ctx) {
     rightSide(job, slot, ctx, rs));
   const l2 = h('div', { class: 'l2' },
     h('span', { class: 'tx' }, tagOf(job), crumbOf(job), sentence(job, slot, ctx)),
-    goalSelect(ctx, rs, job), progress(job, slot));
+    ...goalAndProgress(ctx, rs, job, slot));
   const extra = [];
   const q = kind === 'choose' ? firstQuestion(job) : null;
   if (q?.due && Number.isFinite(q.due.at)) {
@@ -391,6 +406,7 @@ export function jobRow(job, slot, ctx) {
   if (open(`more:${job.id}`)) below.push(moreArea(job, ctx, rs));
   if (kind === 'by_hand' && handItems(job).length > 1 && open(`list:${job.id}`)) below.push(byHandList(job, ctx, rs));
   if (hasKids(job, ctx) && open(kidsKey)) below.push(childArea(job, ctx));
+  if (kind === 'report' && open(`quiz:${job.id}`)) below.push(quizArea({ button, whyLine, ctx, job, rs: rowState(`quiz:${quizOf(ctx.snapshot, job)?.id}`) }));
 
   return h('div', {
     class: `row${isNew(job, ctx.snapshot) ? ' new' : ''}${ctx.sel === `job:${job.id}` ? ' sel' : ''}${unpicked(job) ? ' need' : ''}`,
@@ -404,7 +420,7 @@ function childRow(job, ctx, root) {
   const slot = slotOf(job);
   const right = [];
   if (job.state === 'ai_gone') right.push(h('span', { class: 'red' }, 'AI 沒在跑'));
-  else if (slot === 'working') right.push(idle(job.ai?.last_output_at, ctx.now));
+  else if (slot === 'working') right.push(idleOf(job.ai, ctx.now));
   const say = slot === 'finished'
     ? (job.delivered ? `做出了：${job.delivered}` : job.intended ? `原本想做：${job.intended}` : '')
     : sentence(job, slot, ctx);

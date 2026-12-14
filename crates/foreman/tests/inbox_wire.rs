@@ -10,7 +10,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman::inbox::wire::{self, Ask, FORMAT, NewAsk, RESTART, Reply, Request};
-use foreman::store::{Applied, Edit, Move, Opening, Shelf, StoreError, Words};
+use foreman::store::{
+    Applied, DropTrial, Dropped, Edit, Move, Opening, Publish, PublishOutcome, Published, Shelf,
+    StoreError, TableRefusal, Words,
+};
 use foreman_core::decide::{Job, Refusal, Status};
 use foreman_core::place::Place;
 use foreman_core::snapshot::{Snapshot, ThawError};
@@ -128,9 +131,21 @@ fn every_ask() -> Vec<Ask> {
             edit: Edit::Stream(None),
             seen: 2,
         },
+        Ask::PublishTable(Publish {
+            snapshot: Snapshot {
+                fingerprint: "cd".to_string(),
+                body: "{}".to_string(),
+            },
+            trial: true,
+            why: words("試新版"),
+        }),
+        Ask::DropTrial(DropTrial {
+            name: "demo".to_string(),
+            why: words("不試了"),
+        }),
     ];
     // 每種都要在上面：多一種這裡編不過。
-    let mut seen = [false; 11];
+    let mut seen = [false; 13];
     for a in &asks {
         let i = match a {
             Ask::OpenJob(_) => 0,
@@ -148,6 +163,8 @@ fn every_ask() -> Vec<Ask> {
                 Edit::Title(_) => 9,
                 Edit::Stream(_) => 10,
             },
+            Ask::PublishTable(_) => 11,
+            Ask::DropTrial(_) => 12,
         };
         seen[i] = true;
     }
@@ -248,11 +265,35 @@ fn every_error() -> Vec<StoreError> {
         StoreError::NoReply { job: Some(1) },
         StoreError::NoReply { job: None },
         StoreError::Inbox("不收".to_string()),
+        StoreError::NotPublished {
+            name: "demo".to_string(),
+            this: Some(1),
+            current: 2,
+            trial: Some(3),
+        },
+        StoreError::NotPublished {
+            name: "demo".to_string(),
+            this: None,
+            current: 2,
+            trial: None,
+        },
+        StoreError::Table {
+            name: "demo".to_string(),
+            why: TableRefusal::NoCurrent,
+        },
+        StoreError::Table {
+            name: "demo".to_string(),
+            why: TableRefusal::TrialIsCurrent,
+        },
+        StoreError::Table {
+            name: "demo".to_string(),
+            why: TableRefusal::NoTrial,
+        },
     ]
     .into_iter()
     .chain(every_refusal().into_iter().map(StoreError::Refused))
     .collect::<Vec<_>>();
-    let mut seen = [false; 22];
+    let mut seen = [false; 26];
     for e in &all {
         let i = match e {
             StoreError::Locked { .. } => 0,
@@ -279,6 +320,12 @@ fn every_error() -> Vec<StoreError> {
             StoreError::Io(_) => 19,
             StoreError::NoReply { .. } => 20,
             StoreError::Inbox(_) => 21,
+            StoreError::NotPublished { .. } => 22,
+            StoreError::Table { why, .. } => match why {
+                TableRefusal::NoCurrent => 23,
+                TableRefusal::TrialIsCurrent => 24,
+                TableRefusal::NoTrial => 25,
+            },
         };
         seen[i] = true;
     }
@@ -286,6 +333,34 @@ fn every_error() -> Vec<StoreError> {
         seen.iter().all(|s| *s),
         "資料檔的錯有一種沒放樣本：{seen:?}"
     );
+    all
+}
+
+/// 發布的每種結果各一份。
+fn every_outcome() -> Vec<PublishOutcome> {
+    let all = vec![
+        PublishOutcome::Current { replaced: None },
+        PublishOutcome::Current { replaced: Some(1) },
+        PublishOutcome::Promoted { replaced: 1 },
+        PublishOutcome::Trial {
+            current: 1,
+            replaced: Some(3),
+        },
+        PublishOutcome::SameAsCurrent,
+        PublishOutcome::SameAsTrial { current: 1 },
+    ];
+    let mut seen = [false; 5];
+    for o in &all {
+        let i = match o {
+            PublishOutcome::Current { .. } => 0,
+            PublishOutcome::Promoted { .. } => 1,
+            PublishOutcome::Trial { .. } => 2,
+            PublishOutcome::SameAsCurrent => 3,
+            PublishOutcome::SameAsTrial { .. } => 4,
+        };
+        seen[i] = true;
+    }
+    assert!(seen.iter().all(|s| *s), "發布結果有一種沒放樣本：{seen:?}");
     all
 }
 
@@ -317,13 +392,25 @@ fn all_lines() -> Vec<String> {
     let mut out = Vec::new();
     for a in every_ask() {
         out.push(text(&Request {
-            format: 1,
-            schema: 9,
+            format: 2,
+            schema: 10,
             ask: a,
         }));
     }
     out.push(text(&Reply::Ok(7_i64)));
     out.push(text(&Reply::Ok(applied())));
+    for outcome in every_outcome() {
+        out.push(text(&Reply::Ok(Published {
+            name: "demo".to_string(),
+            version: 2,
+            outcome,
+        })));
+    }
+    out.push(text(&Reply::Ok(Dropped {
+        name: "demo".to_string(),
+        dropped: 3,
+        current: 2,
+    })));
     out.push(text(&Reply::<()>::Refused(RESTART.to_string())));
     for e in every_error() {
         out.push(text(&Reply::<()>::Err(e)));
@@ -333,24 +420,33 @@ fn all_lines() -> Vec<String> {
 
 /// 寫死的原文。紅了先把 `wire::FORMAT` 加一，再換成紅的訊息裡印的那份。
 const SAMPLES: &str = r#"
-{"format":1,"schema":9,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{"n":3,"ok":true,"s":"x"},"after":[1,2],"not_before":5,"moved_from":"C1","opening":"start_now","stream":"找書"}}}
-{"format":1,"schema":9,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{},"after":[],"not_before":null,"moved_from":null,"opening":"undecided","stream":null}}}
-{"format":1,"schema":9,"ask":{"move":{"job":1,"mv":"start","seen":2}}}
-{"format":1,"schema":9,"ask":{"move":{"job":1,"mv":{"to":"undecided"},"seen":2}}}
-{"format":1,"schema":9,"ask":{"move":{"job":1,"mv":{"to":"later"},"seen":2}}}
-{"format":1,"schema":9,"ask":{"move":{"job":1,"mv":{"to":"this_week"},"seen":2}}}
-{"format":1,"schema":9,"ask":{"move":{"job":1,"mv":{"to":"paused"},"seen":2}}}
-{"format":1,"schema":9,"ask":{"move":{"job":1,"mv":{"drop":{"reason":"不要了"}},"seen":2}}}
-{"format":1,"schema":9,"ask":{"move":{"job":1,"mv":{"merge_into":{"into":3}},"seen":2}}}
-{"format":1,"schema":9,"ask":{"approve":{"job":1,"run":4,"seen":2}}}
-{"format":1,"schema":9,"ask":{"reject":{"job":1,"run":4,"note":"再看","seen":2}}}
-{"format":1,"schema":9,"ask":{"retry":{"job":1,"run":4,"seen":2}}}
-{"format":1,"schema":9,"ask":{"give":{"job":1,"run":4,"fact":"size","value":5,"seen":2}}}
-{"format":1,"schema":9,"ask":{"edit":{"job":1,"edit":{"title":"新標題"},"seen":2}}}
-{"format":1,"schema":9,"ask":{"edit":{"job":1,"edit":{"stream":"找書"},"seen":2}}}
-{"format":1,"schema":9,"ask":{"edit":{"job":1,"edit":{"stream":null},"seen":2}}}
+{"format":2,"schema":10,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{"n":3,"ok":true,"s":"x"},"after":[1,2],"not_before":5,"moved_from":"C1","opening":"start_now","stream":"找書"}}}
+{"format":2,"schema":10,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{},"after":[],"not_before":null,"moved_from":null,"opening":"undecided","stream":null}}}
+{"format":2,"schema":10,"ask":{"move":{"job":1,"mv":"start","seen":2}}}
+{"format":2,"schema":10,"ask":{"move":{"job":1,"mv":{"to":"undecided"},"seen":2}}}
+{"format":2,"schema":10,"ask":{"move":{"job":1,"mv":{"to":"later"},"seen":2}}}
+{"format":2,"schema":10,"ask":{"move":{"job":1,"mv":{"to":"this_week"},"seen":2}}}
+{"format":2,"schema":10,"ask":{"move":{"job":1,"mv":{"to":"paused"},"seen":2}}}
+{"format":2,"schema":10,"ask":{"move":{"job":1,"mv":{"drop":{"reason":"不要了"}},"seen":2}}}
+{"format":2,"schema":10,"ask":{"move":{"job":1,"mv":{"merge_into":{"into":3}},"seen":2}}}
+{"format":2,"schema":10,"ask":{"approve":{"job":1,"run":4,"seen":2}}}
+{"format":2,"schema":10,"ask":{"reject":{"job":1,"run":4,"note":"再看","seen":2}}}
+{"format":2,"schema":10,"ask":{"retry":{"job":1,"run":4,"seen":2}}}
+{"format":2,"schema":10,"ask":{"give":{"job":1,"run":4,"fact":"size","value":5,"seen":2}}}
+{"format":2,"schema":10,"ask":{"edit":{"job":1,"edit":{"title":"新標題"},"seen":2}}}
+{"format":2,"schema":10,"ask":{"edit":{"job":1,"edit":{"stream":"找書"},"seen":2}}}
+{"format":2,"schema":10,"ask":{"edit":{"job":1,"edit":{"stream":null},"seen":2}}}
+{"format":2,"schema":10,"ask":{"publish_table":{"snapshot":{"fingerprint":"cd","body":"{}"},"trial":true,"why":"試新版"}}}
+{"format":2,"schema":10,"ask":{"drop_trial":{"name":"demo","why":"不試了"}}}
 {"ok":7}
 {"ok":{"version":4,"job":{"status":{"kind":"done"},"facts":{"n":1},"lists":{},"entries":{"0":1},"backs":{},"feedback":[],"last_run":2},"place":"this_week","started":true}}
+{"ok":{"name":"demo","version":2,"outcome":{"current":{"replaced":null}}}}
+{"ok":{"name":"demo","version":2,"outcome":{"current":{"replaced":1}}}}
+{"ok":{"name":"demo","version":2,"outcome":{"promoted":{"replaced":1}}}}
+{"ok":{"name":"demo","version":2,"outcome":{"trial":{"current":1,"replaced":3}}}}
+{"ok":{"name":"demo","version":2,"outcome":"same_as_current"}}
+{"ok":{"name":"demo","version":2,"outcome":{"same_as_trial":{"current":1}}}}
+{"ok":{"name":"demo","dropped":3,"current":2}}
 {"refused":"控制程式的版本跟這支指令不一樣，先重啟控制程式"}
 {"err":{"locked":{"lock_file":"/x/foreman.db.lock"}}}
 {"err":{"too_new":{"file":10,"program":9}}}
@@ -374,6 +470,11 @@ const SAMPLES: &str = r#"
 {"err":{"no_reply":{"job":1}}}
 {"err":{"no_reply":{"job":null}}}
 {"err":{"inbox":"不收"}}
+{"err":{"not_published":{"name":"demo","this":1,"current":2,"trial":3}}}
+{"err":{"not_published":{"name":"demo","this":null,"current":2,"trial":null}}}
+{"err":{"table":{"name":"demo","why":"no_current"}}}
+{"err":{"table":{"name":"demo","why":"trial_is_current"}}}
+{"err":{"table":{"name":"demo","why":"no_trial"}}}
 {"err":{"refused":"finished"}}
 {"err":{"refused":"not_now"}}
 {"err":{"refused":{"stale_run":{"current":3,"got":2}}}}
@@ -390,8 +491,8 @@ fn every_line_matches_the_frozen_sample_word_for_word() {
         SAMPLES.trim(),
         "改了通道格式：FORMAT 加一，再更新樣本。現在印出來的是：\n{got}"
     );
-    // 樣本是照第 1 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
-    assert_eq!(FORMAT, 1, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
+    // 樣本是照第 2 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
+    assert_eq!(FORMAT, 2, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
 }
 
 #[test]
@@ -409,6 +510,16 @@ fn every_ask_and_error_round_trips() {
     let line = wire::line(&Reply::Ok(applied())).unwrap();
     let back: Reply<Applied> = serde_json::from_slice(&line).unwrap();
     assert_eq!(back, Reply::Ok(applied()));
+    for outcome in every_outcome() {
+        let p = Published {
+            name: "demo".to_string(),
+            version: 2,
+            outcome,
+        };
+        let line = wire::line(&Reply::Ok(p.clone())).unwrap();
+        let back: Reply<Published> = serde_json::from_slice(&line).unwrap();
+        assert_eq!(back, Reply::Ok(p));
+    }
 }
 
 /// 號碼不同就說「先重啟」，就算之後的版本改了 `ask` 的長相、頂層多了欄位、沒有 `ask`。
@@ -416,8 +527,14 @@ fn every_ask_and_error_round_trips() {
 fn a_different_format_or_schema_says_restart_even_when_the_rest_is_unknown() {
     let schema = wire::schema();
     let cases = [
-        format!(r#"{{"format":2,"schema":{schema},"ask":{{"teleport":{{"job":1}}}}}}"#),
-        format!(r#"{{"format":2,"schema":{schema},"pair":"abc"}}"#),
+        format!(
+            r#"{{"format":{},"schema":{schema},"ask":{{"teleport":{{"job":1}}}}}}"#,
+            FORMAT + 1
+        ),
+        format!(
+            r#"{{"format":{},"schema":{schema},"pair":"abc"}}"#,
+            FORMAT + 1
+        ),
         format!(
             r#"{{"format":{FORMAT},"schema":{},"ask":{{"retry":{{"job":1,"run":1,"seen":1}}}}}}"#,
             schema + 1

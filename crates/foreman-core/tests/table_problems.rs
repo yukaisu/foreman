@@ -9,7 +9,8 @@
 
 use foreman_core::actions::ACTIONS;
 use foreman_core::table::{
-    FileError, Problem, ProblemCode, ProblemCode::*, Table, parse_with_files,
+    ASKS, FileError, PROGRESS_TOPIC, PROGRESS_WORK, Problem, ProblemCode, ProblemCode::*, Table,
+    parse_with_files,
 };
 use std::collections::BTreeSet;
 
@@ -26,6 +27,11 @@ fn check(text: &str) -> Result<Table, Vec<Problem>> {
 /// 合格的表頭，後面接各列自己的 `[facts]` 與 `[[step]]`。
 fn t(rest: &str) -> String {
     format!("format = 1\nname = \"t\"\ntitle = \"示範\"\n{rest}")
+}
+
+/// 格式 2 的表頭。
+fn t2(rest: &str) -> String {
+    format!("format = 2\nname = \"t\"\ntitle = \"示範\"\n{rest}")
 }
 
 const A: &str = "[[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = \"a.md\"\n";
@@ -45,7 +51,9 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
     vec![
         (t("[[step]\n"), BadToml, None),
         (head("name = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
-        (head("format = 2\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
+        (head("format = 3\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
+        (head("format = 0\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
+        (head("format = -1\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = \"1\"\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (t(&format!("owner = \"me\"\n{A}")), UnknownField, None),
         (t(&format!("{A}on_fial = {{ back_to = \"a\", max = 1 }}\n")), UnknownField, Some(1)),
@@ -61,6 +69,16 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
         (t(&format!("{G}prompt = \"a.md\"\n")), FieldNotAllowed, Some(1)),
         (t(&format!("{A}{G}timeout_min = 5\n")), FieldNotAllowed, Some(2)),
         (t(&format!("{A}title = 3\n")), FieldNotAllowed, Some(1)),
+        // 格式 2 才有的欄位寫在格式 1 的表裡。
+        (t(&format!("{G}ask = \"merge\"\n")), FieldNotAllowed, Some(1)),
+        (t(&format!("{A}progress = \"plan\"\n")), FieldNotAllowed, Some(1)),
+        // ask 只有關卡能寫。
+        (t2(&format!("{A}ask = \"merge\"\n")), FieldNotAllowed, Some(1)),
+        (t2(&format!("{G}ask = \"looks-good\"\n")), BadValue, Some(1)),
+        (t2(&format!("{G}ask = 3\n")), BadValue, Some(1)),
+        (t2(&format!("{A}progress = \"testing\"\n")), BadValue, Some(1)),
+        // 一般工作與討論類的進度段混用：報在表頭。
+        (t2(&format!("{A}progress = \"plan\"\n{G}progress = \"conclude\"\n")), BadValue, None),
         (t("[[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = 3\n"), BadValue, Some(1)),
         (t(&format!("{A}when = \"always\"\n")), BadValue, Some(1)),
         (t(&format!("{GIVEN}{}", when("{ fact = \"s\", op = \"contains\", value = \"x\" }"))), BadValue, Some(1)),
@@ -298,6 +316,15 @@ fn a_broken_step_does_not_hide_unrelated_problems() {
             vec![(FactNotYetKnown, Some(1)), (BadName, Some(2))],
         ),
     ];
+    // 進度段混用：別格有錯（第 2 格少 title）也一起報，不用修完才冒出來。
+    let mixed = t2(&format!(
+        "{A}progress = \"plan\"\n[[step]]\nid = \"g\"\nkind = \"gate\"\nprogress = \"conclude\"\n"
+    ));
+    type Case = (String, Vec<(ProblemCode, Option<usize>)>);
+    let cases: Vec<Case> = cases
+        .into_iter()
+        .chain([(mixed, vec![(MissingField, Some(2)), (BadValue, None)])])
+        .collect();
     for (text, expected) in cases {
         let problems = check(&text).expect_err(&text);
         let found: Vec<_> = problems
@@ -372,7 +399,20 @@ fn edge_cases_that_are_allowed_are_not_reported() {
             t("[[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = \"prompts/a..b.md\"\n"),
         ),
     ];
-    for (what, text) in fine {
+    let fine2 = [
+        ("格式 2 不寫新欄位", t2(&format!("{A}{G}"))),
+        (
+            "格式 2 關卡標種類、每格標進度段",
+            t2(&format!(
+                "{A}progress = \"plan\"\n{G}ask = \"approve_plan\"\nprogress = \"approve\"\n"
+            )),
+        ),
+        (
+            "格式 2 只有幾格標進度段",
+            t2(&format!("{A}progress = \"research\"\n{G}")),
+        ),
+    ];
+    for (what, text) in fine.into_iter().chain(fine2) {
         let table = check(&text).unwrap_or_else(|problems| panic!("{what}：{problems:#?}"));
         assert!(!table.steps.is_empty(), "{what}");
     }
@@ -390,4 +430,122 @@ fn action_names_are_unique() {
     let names: BTreeSet<&str> = ACTIONS.iter().map(|a| a.name).collect();
     assert!(names.len() > 5, "動作名單只有 {} 個，不對勁", names.len());
     assert_eq!(names.len(), ACTIONS.len(), "內建動作名單有重複的名字");
+}
+
+#[test]
+fn format_two_fields_are_read_into_the_table() {
+    let text = t2(&format!(
+        "{A}progress = \"implement\"\n{G}ask = \"merge\"\nprogress = \"merge\"\n"
+    ));
+    let table = check(&text).expect("合格的格式 2 表");
+    assert_eq!(table.format, 2);
+    assert_eq!(table.steps[0].progress.as_deref(), Some("implement"));
+    let foreman_core::table::Body::Gate { ask, .. } = &table.steps[1].body else {
+        panic!("第 2 格應該是關卡");
+    };
+    assert_eq!(ask.as_deref(), Some("merge"));
+    // 格式 1 的表兩個欄位一律是空的。
+    let old = check(&t(&format!("{A}{G}"))).expect("合格的格式 1 表");
+    assert_eq!(old.format, 1);
+    assert!(old.steps.iter().all(|s| s.progress.is_none()));
+}
+
+#[test]
+fn mixed_progress_names_steps_by_number() {
+    // 第 1 格沒寫 id、兩格同名都要指得出是哪一格。
+    let no_id = t2(
+        "[[step]]\nkind = \"gate\"\ntitle = \"x\"\nprogress = \"plan\"\n[[step]]\nid = \"b\"\nkind = \"gate\"\ntitle = \"x\"\nprogress = \"research\"\n",
+    );
+    let same = t2(&format!(
+        "{G}progress = \"plan\"\n{G}progress = \"research\"\n"
+    ));
+    for (text, words) in [
+        (no_id, "第 1 格 寫 plan（一般工作），第 2 格 b 寫 research"),
+        (same, "第 1 格 g 寫 plan（一般工作），第 2 格 g 寫 research"),
+    ] {
+        let problems = check(&text).expect_err(&text);
+        let mixed: Vec<_> = problems.iter().filter(|p| p.field == "progress").collect();
+        assert_eq!(mixed.len(), 1, "{problems:#?}");
+        assert!(mixed[0].detail.contains(words), "{:#?}", mixed[0]);
+    }
+}
+
+#[test]
+fn unknown_format_says_which_formats_are_known() {
+    let problems = check(&format!("format = 3\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
+    assert!(
+        problems[0].detail.contains("只讀得懂格式 1、2"),
+        "{problems:#?}"
+    );
+}
+
+/// 網頁格式的說明檔：`ask` 與 `progress` 准寫的字跟它講好，那份是另一邊的正本。
+fn web_format() -> String {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/format/README.md");
+    std::fs::read_to_string(path).unwrap()
+}
+
+#[test]
+fn asks_match_the_gate_rows_of_the_web_format() {
+    // 「等你」對照表裡「關卡標…」那幾列，一列一種關卡；有 you.kind 的那幾列，字要跟 ASKS 的一樣。
+    let rows: Vec<String> = web_format()
+        .lines()
+        .filter(|l| l.starts_with("| `waiting_you`＋`gate`，關卡標"))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        rows.len(),
+        ASKS.len(),
+        "網頁格式的關卡種類有 {} 列，ASKS 有 {} 個：{rows:#?}",
+        rows.len(),
+        ASKS.len()
+    );
+    let mut kinds = 0;
+    for row in &rows {
+        let cells: Vec<&str> = row.split('|').map(str::trim).collect();
+        // 第 0 格是開頭的 |，往後依序是 內部、place、state、you.kind。
+        let kind = cells[4];
+        if kind == "—" {
+            continue;
+        }
+        kinds += 1;
+        assert!(
+            ASKS.contains(&kind),
+            "網頁格式的 you.kind {kind} 不在 ASKS：{row}"
+        );
+    }
+    // 只有「等你按開始」那一列沒有 you.kind。
+    assert_eq!(kinds, ASKS.len() - 1, "{rows:#?}");
+}
+
+#[test]
+fn progress_words_match_the_web_format_in_order() {
+    let text = web_format();
+    let line = text
+        .lines()
+        .find(|l| l.starts_with("`{track, at}`"))
+        .expect("網頁格式的 progress 那一節");
+    let between = |open: &str| -> Vec<String> {
+        let start = line.find(open).unwrap() + open.len();
+        let end = start + line[start..].find('）').unwrap();
+        line[start..end].split('・').map(str::to_string).collect()
+    };
+    // 網頁格式寫中文，這裡把中文對到表裡寫的字，再跟常數比個數與順序。
+    let words = |cn: Vec<String>| -> Vec<&'static str> {
+        cn.iter()
+            .map(|w| match w.as_str() {
+                "計畫" => "plan",
+                "核准" => "approve",
+                "實作" => "implement",
+                "審查" => "review",
+                "合併" => "merge",
+                "查資料" => "research",
+                "初步看法" => "first_take",
+                "定結論" => "conclude",
+                other => panic!("網頁格式多了一段 {other}，對照與常數要一起加"),
+            })
+            .collect()
+    };
+    assert_eq!(words(between("一般工作五格：")), PROGRESS_WORK);
+    assert_eq!(words(between("討論線三格：")), PROGRESS_TOPIC);
 }

@@ -290,22 +290,26 @@ pub fn later(now: Millis, at: Millis) -> String {
 pub fn opened_now(
     id: JobId,
     title: &str,
+    used: Option<&str>,
     back: Result<Option<Read>, StoreError>,
     wait: Option<&str>,
     show: &str,
 ) -> String {
+    // 「工作 7「試新版」，用 demo-gates 表第 2 版（試用版）」：用表名開、或用到試用版時多那一段。
+    let used = used.map(|u| format!("，{u}")).unwrap_or_default();
+    let named = format!("工作 {id}「{title}」{used}");
     let why = match back {
         Ok(Some(Read::Ok(r))) => {
             if r.row.job.status == Status::Pending {
                 let wait = wait.map(|w| format!("；開始前{w}")).unwrap_or_default();
                 return format!(
-                    "開好了：工作 {id}「{title}」，移到本週、按過開始，要等的還沒好，好了會自己開始{wait}（第 {} 版）",
+                    "開好了：{named}，移到本週、按過開始，要等的還沒好，好了會自己開始{wait}（第 {} 版）",
                     r.row.version
                 );
             }
             let steps = Steps::new(r.table.as_ref());
             return format!(
-                "開好了：工作 {id}「{title}」，在本週開始了，現在{}（第 {} 版）",
+                "開好了：{named}，在本週開始了，現在{}（第 {} 版）",
                 status(&r.row.job.status, &steps),
                 r.row.version
             );
@@ -316,8 +320,8 @@ pub fn opened_now(
     };
     // 讀不回來時不知道真的開始了沒：有要等的就只說按過開始。
     let head = match wait {
-        Some(_) => format!("開好了：工作 {id}「{title}」，在本週、按過開始"),
-        None => format!("開好了：工作 {id}「{title}」，在本週開始了"),
+        Some(_) => format!("開好了：{named}，在本週、按過開始"),
+        None => format!("開好了：{named}，在本週開始了"),
     };
     format!("{head}（讀不回現在停在哪：{why}；用 {show} 看）")
 }

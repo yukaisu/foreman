@@ -7,12 +7,12 @@
 use super::schema;
 use super::{
     AiNow, EffectRow, HistoryRow, JobId, JobRow, Millis, ProcId, Read, Readable, RunRow,
-    StoreError, Unreadable, You,
+    StoreError, TableRow, TableVersion, Unreadable, You,
 };
 use foreman_core::decide::{Job, Status};
 use foreman_core::needs_you::{OpenQuestion, Waiting, needs_you};
 use foreman_core::place::Place;
-use foreman_core::snapshot::{self, Frozen};
+use foreman_core::snapshot::{self, Frozen, Snapshot};
 use foreman_core::start::Waited;
 use foreman_core::table::Body;
 use rusqlite::types::Type;
@@ -388,6 +388,105 @@ impl Reader {
                 })
             })
             .collect())
+    }
+
+    /// 一個表名登記的現行版（`trial` 為 true 時是試用版）：凍結內容、讀回的表、第幾版。
+    /// 表名沒發布過、或要試用版而沒有，回 `None`。凍結內容讀不回來回 `BadSnapshot`。
+    pub fn published(
+        &self,
+        name: &str,
+        trial: bool,
+    ) -> Result<Option<(Snapshot, Frozen, i64)>, StoreError> {
+        let column = if trial { "trial" } else { "current" };
+        let sql = format!(
+            "SELECT v.version, v.fingerprint, s.body FROM tables t \
+             JOIN table_versions v ON v.name = t.name AND v.version = t.{column} \
+             JOIN snapshots s ON s.fingerprint = v.fingerprint WHERE t.name = ?1"
+        );
+        let row: Option<(i64, String, Vec<u8>)> = self
+            .conn
+            .query_row(&sql, [name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()?;
+        let Some((version, fingerprint, body)) = row else {
+            return Ok(None);
+        };
+        let frozen = snapshot::thaw(&fingerprint, &body).map_err(StoreError::BadSnapshot)?;
+        // thaw 過了就是 UTF-8：凍結內容是一行 JSON。
+        let body = String::from_utf8(body).map_err(|e| StoreError::Db(e.to_string()))?;
+        Ok(Some((Snapshot { fingerprint, body }, frozen, version)))
+    }
+
+    /// 這份凍結內容登記成哪個表名的第幾版；沒登記過（這一版之前開的、從沒發布過的表）回 `None`。
+    pub fn version_of(&self, fingerprint: &str) -> Result<Option<(String, i64)>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT name, version FROM table_versions WHERE fingerprint = ?1 \
+                 ORDER BY name LIMIT 1",
+                [fingerprint],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// 一個表名現在的（現行版, 試用版）；沒發布過是 `None`。
+    pub fn table_state(&self, name: &str) -> Result<Option<(i64, Option<i64>)>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT current, trial FROM tables WHERE name = ?1",
+                [name],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// 每個發布過的表名：現行版、試用版，各自的格式號與還沒結束的工作件數。照表名排。
+    pub fn tables(&self) -> Result<Vec<TableRow>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT name, current, trial FROM tables ORDER BY name")?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|(name, current, trial)| {
+                Ok(TableRow {
+                    current: self.table_version(&name, current)?,
+                    trial: trial.map(|t| self.table_version(&name, t)).transpose()?,
+                    name,
+                })
+            })
+            .collect()
+    }
+
+    fn table_version(&self, name: &str, version: i64) -> Result<TableVersion, StoreError> {
+        let sql = format!(
+            "SELECT v.fingerprint, s.body, \
+             (SELECT count(*) FROM jobs j WHERE j.fingerprint = v.fingerprint AND {}) \
+             FROM table_versions v JOIN snapshots s ON s.fingerprint = v.fingerprint \
+             WHERE v.name = ?1 AND v.version = ?2",
+            child_open("j.status")
+        );
+        let (fingerprint, body, open_jobs): (String, Vec<u8>, i64) =
+            self.conn
+                .query_row(&sql, rusqlite::params![name, version], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?;
+        let format = snapshot::thaw(&fingerprint, &body)
+            .ok()
+            .map(|f| f.table.format);
+        Ok(TableVersion {
+            version,
+            format,
+            open_jobs,
+        })
     }
 
     /// 讀出凍結的內容再驗一次、讀回成表與檔。
