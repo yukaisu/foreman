@@ -13,6 +13,8 @@
 //! 子工作哪一次執行開的、清單第幾件（第 8 版）：第 1～7 版的樣本升上來兩欄全是空的；第 8 版的樣本有一件
 //! 真的開過子工作的大工作，逐件比；整張重建 jobs 後兩欄的值與「同一批同一件只能一件」都還在。
 //! 借給的工人的主程序（第 9 版）：第 1～8 版的樣本升上來兩欄全是空的；第 9 版的樣本裡借出那一列有值，逐列比。
+//! 步驟表的登記（第 10 版，三張新表）：第 1～9 版的樣本升上來三張表都是空的（不補舊資料）；第 10 版的樣本
+//! 發布過一份現行版、一份試用版再取消試用，逐列比。
 //! 保護不到：改版檔語意對不對（除了去處那兩欄，只驗升得上去、讀得回來）；第 1 版升上來的工作沒有歷史（第 2 版只加結構）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -22,8 +24,8 @@ use foreman::store::read::Reader;
 use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
 use foreman::store::writer::Writer;
 use foreman::store::{
-    Actor, Ledger, LedgerAct, Move, NewChild, NewJob, OpenChildren, Opened, Opening, ProcId, Shelf,
-    StoreError, Words,
+    Actor, By, DropTrial, Ledger, LedgerAct, Move, NewChild, NewJob, OpenChildren, Opened, Opening,
+    ProcId, Publish, Shelf, StoreError, Words,
 };
 use foreman_core::decide::{Effect, Event, Status};
 use foreman_core::snapshot::fingerprint;
@@ -72,15 +74,55 @@ const PINNED: &[(&str, &str)] = &[
         "009_worker_proc",
         "ad3ea4895fa6afb7ffc0bdef6c9afbe185a25987498fb1272d5eb34d9e9e9692",
     ),
+    (
+        "010_tables",
+        "e14d431586710d8a7c9406affa22ff9f8098a153a03df8bc489e5302c096c666",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
 type Place = (i64, &'static str, bool);
 
+/// 步驟表登記的三張表攤成一串字，照順序：每一版（表名, 第幾版）、每個表名（現行, 試用）、每筆發布（第幾版, 做了什麼, 原因, 是誰）。
+fn publishes(conn: &Connection) -> Vec<String> {
+    let rows = |sql: &str| -> Vec<String> {
+        conn.prepare(sql)
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let mut out = rows(
+        "SELECT name || ' 第 ' || version || ' 版' FROM table_versions ORDER BY name, version",
+    );
+    out.extend(rows(
+        "SELECT name || ' 現行 ' || current || ' 試用 ' || coalesce(trial, '無') FROM tables ORDER BY name",
+    ));
+    out.extend(rows(
+        "SELECT name || ' ' || version || ' ' || role || ' ' || why || ' ' || actor FROM table_publishes ORDER BY id",
+    ));
+    out
+}
+
+/// 現在的 `build_sample` 發布的：walk 第 1 版成為現行、第 2 版成為試用再取消。
+fn want_publishes() -> Vec<String> {
+    [
+        "walk 第 1 版",
+        "walk 第 2 版",
+        "walk 現行 1 試用 無",
+        "walk 1 current 第一版 cli",
+        "walk 2 trial 試新提示詞 cli",
+        "walk 2 drop_trial 不試了 web",
+    ]
+    .map(str::to_string)
+    .to_vec()
+}
+
 /// 每份樣本升到最新後，每件工作的（編號, 去處, 按過開始）。第 1、2 版照 004 的規則手推：
 /// 取消的是放棄、等開始的是還沒決定、其他是本週；在跑、等你、等子工作、做完算按過開始。
 /// 第 3～6 版是當時的 `build_sample` 走出來的（九件），004、006 不該動它們；第 7 版是當時的（十一件）；
-/// 第 8、9 版是現在的（十三件）。
+/// 第 8～10 版是現在的（十三件）。
 const PLACES: &[(usize, &[Place])] = &[
     (
         1,
@@ -112,6 +154,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (7, BUILT_V7),
     (8, BUILT),
     (9, BUILT),
+    (10, BUILT),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -423,6 +466,13 @@ fn every_version_sample_upgrades_to_the_latest() {
             proc_columns(&conn),
             want,
             "第 {n} 版的樣本升級後工人主程序兩欄不對"
+        );
+        // 第 10 版以前沒有登記步驟表的三張表：升上來全是空的，不補。
+        let want = if n < 10 { Vec::new() } else { want_publishes() };
+        assert_eq!(
+            publishes(&conn),
+            want,
+            "第 {n} 版的樣本升級後步驟表的登記不對"
         );
         seen.push(format!("第 {n} 版 {count} 件"));
     }
@@ -853,6 +903,29 @@ fn build_sample(db: &Path) -> String {
             })
             .unwrap();
         assert_eq!(opened, Opened::Opened(vec![12, 13]), "樣本的子工作沒開好");
+
+        // 最後才發布：發布之後同名的表開工作要等於登記的版本，上面「取消」那件用的是另一份提示詞。
+        let publish = |prompt: &str, trial: bool, why: &str, by: By| {
+            h.publish_table(
+                Publish {
+                    snapshot: snapshot_of(WALK, prompt),
+                    trial,
+                    why: Words::new(why).unwrap(),
+                },
+                by,
+            )
+            .unwrap()
+        };
+        publish("做一件事", false, "第一版", By::Cli);
+        publish("試用的提示詞", true, "試新提示詞", By::Cli);
+        h.drop_trial(
+            DropTrial {
+                name: "walk".to_string(),
+                why: Words::new("不試了").unwrap(),
+            },
+            By::Web,
+        )
+        .unwrap();
     }
     let conn = Connection::open(db).unwrap();
     let statuses: Vec<String> = conn
@@ -908,8 +981,9 @@ fn build_sample(db: &Path) -> String {
         want_proc_columns(),
         "樣本借出那一列的主程序不對"
     );
+    assert_eq!(publishes(&conn), want_publishes(), "樣本的步驟表登記不對");
     let mut out = format!(
-        "-- 資料檔第 {} 版的樣本資料：七種狀態各一件加兩件不在本週的、放棄與併進各一件、等子工作那件開的兩件子工作，真的走出來的。由 store_migrations 的 write_sample_for_latest 產生，不要手改。\n",
+        "-- 資料檔第 {} 版的樣本資料：七種狀態各一件加兩件不在本週的、放棄與併進各一件、等子工作那件開的兩件子工作、發布過的步驟表，真的走出來的。由 store_migrations 的 write_sample_for_latest 產生，不要手改。\n",
         MIGRATIONS.len()
     );
     for table in [
@@ -920,6 +994,9 @@ fn build_sample(db: &Path) -> String {
         "history",
         "effects",
         "runs",
+        "table_versions",
+        "tables",
+        "table_publishes",
     ] {
         // pragma_table_info 不列算出來的欄位（那幾欄也寫不進去）。
         let columns: Vec<String> = conn

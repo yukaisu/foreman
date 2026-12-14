@@ -351,7 +351,7 @@ fn opened_now_says_it_opened_even_when_reading_back_fails() {
     let show = "foreman job show 1";
     let read = || Reader::open(&db).unwrap().job(id);
 
-    let line = text::opened_now(id, "t", read(), None, show);
+    let line = text::opened_now(id, "t", None, read(), None, show);
     assert!(
         line.starts_with("開好了：工作 1「t」，在本週開始了，現在"),
         "{line}"
@@ -369,17 +369,17 @@ fn opened_now_says_it_opened_even_when_reading_back_fails() {
     let why = u.error.to_string();
     assert!(why.starts_with("工作 1 存的狀態讀不回來"), "{why}");
     assert_eq!(
-        text::opened_now(id, "t", back, None, show),
+        text::opened_now(id, "t", None, back, None, show),
         format!(
             "開好了：工作 1「t」，在本週開始了（讀不回現在停在哪：{why}；用 foreman job show 1 看）"
         )
     );
     assert_eq!(
-        text::opened_now(id, "t", Ok(None), None, show),
+        text::opened_now(id, "t", None, Ok(None), None, show),
         "開好了：工作 1「t」，在本週開始了（讀不回現在停在哪：資料檔裡找不到這件；用 foreman job show 1 看）"
     );
     assert_eq!(
-        text::opened_now(id, "t", Err(StoreError::Closed), None, show),
+        text::opened_now(id, "t", None, Err(StoreError::Closed), None, show),
         format!(
             "開好了：工作 1「t」，在本週開始了（讀不回現在停在哪：{}；用 foreman job show 1 看）",
             StoreError::Closed

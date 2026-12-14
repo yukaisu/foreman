@@ -481,6 +481,96 @@ fn the_same_commands_print_the_same_with_the_control_program_running() {
     }
 }
 
+/// 控制程式開著時，發布步驟表、取消試用、用表名開工作都從通道交給它寫，印的跟自己寫時一樣。
+#[test]
+fn table_commands_go_through_the_inbox_and_print_the_same() {
+    let plain = site("tbl-a");
+    let inbox = site("tbl-b");
+    let mut printed = Vec::new();
+    for s in [&plain, &inbox] {
+        // 格式 2 的下一版：第一關標上「方向確認」。
+        let next = s.dir.join("t/next/gates.toml");
+        std::fs::create_dir_all(next.parent().unwrap()).unwrap();
+        let v2 = GATES.replace("format = 1", "format = 2").replace(
+            "title = \"先看一下\"",
+            "title = \"先看一下\"\nask = \"confirm_direction\"",
+        );
+        std::fs::write(&next, v2).unwrap();
+        let (gates, next) = (s.table("gates"), next.to_str().unwrap().to_string());
+        // 控制程式要資料檔已經在才起得來：第一版在起它之前發布。
+        let mut outs = vec![s.run_plain(&["table", "publish", &gates, "--why", "第一版"])];
+        let daemon = std::ptr::eq(s, &inbox).then(|| s.daemon());
+        let new_by_name = |extra: &'static str| -> Vec<String> {
+            let mut v: Vec<String> = ["job", "new", "gates", "--project", "p", "--title", "名"]
+                .map(str::to_string)
+                .to_vec();
+            v.extend(["--given".to_string(), "extra=false".to_string()]);
+            if !extra.is_empty() {
+                v.push(extra.to_string());
+            }
+            v
+        };
+        let steps: Vec<Vec<String>> = vec![
+            new_by_name(""),
+            ["table", "publish", &next, "--why", "標種類", "--trial"]
+                .map(str::to_string)
+                .to_vec(),
+            new_by_name("--trial"),
+            ["table", "list"].map(str::to_string).to_vec(),
+            ["table", "drop-trial", "gates", "--why", "不試了"]
+                .map(str::to_string)
+                .to_vec(),
+            // 沒有試用版可取消：規則不收。
+            ["table", "drop-trial", "gates", "--why", "再取消"]
+                .map(str::to_string)
+                .to_vec(),
+            ["job", "show", "2"].map(str::to_string).to_vec(),
+        ];
+        for step in &steps {
+            let args: Vec<&str> = step.iter().map(String::as_str).collect();
+            outs.push(s.run_plain(&args));
+        }
+        if let Some(d) = daemon {
+            // 起控制程式之後寫的五個要求（開兩件、發布試用版、取消試用兩次中一次不收）都經過通道；list、show 只讀。
+            wait_until(
+                Duration::from_secs(5),
+                "控制程式印完每個要求",
+                || d.said().len() == 5,
+            );
+            let said = d.said();
+            for want in [
+                "指令：發布步驟表 → 照做了（gates 表第 2 版）",
+                "指令：取消試用 → 照做了（gates 取消試用表第 2 版）",
+                "指令：取消試用 → 沒照做：gates 沒有試用版",
+            ] {
+                assert!(said.iter().any(|l| l == want), "少了「{want}」：{said:#?}");
+            }
+            assert_eq!(d.stop(), Some(0));
+        }
+        printed.push(outs);
+    }
+    assert_eq!(printed[0], printed[1]);
+    let codes: Vec<Option<i32>> = printed[1].iter().map(|o| o.code).collect();
+    assert_eq!(
+        codes,
+        [0, 0, 0, 0, 0, 0, 1, 0].map(Some),
+        "{:#?}",
+        printed[1]
+    );
+    assert!(
+        printed[1][3].out.contains("用 gates 表第 2 版（試用版）"),
+        "{:#?}",
+        printed[1][3]
+    );
+    assert!(
+        printed[1][7]
+            .out
+            .contains("步驟表 gates 表第 2 版（現行是第 1 版）"),
+        "{:#?}",
+        printed[1][7]
+    );
+}
+
 /// 有 AI 在做的工作被 `job drop`：工作放棄、那次執行收尾成取消、工人單位被收掉、之後沒有多出新的執行。
 #[test]
 fn dropping_a_job_while_its_ai_runs_stops_the_worker() {
@@ -597,7 +687,10 @@ fn fake_inbox(s: &Site, answer: Option<&'static str>, args: &[&str]) -> Out {
     });
     let o = s.run(args);
     let got = serve.join().unwrap();
-    assert!(got.starts_with(r#"{"format":1,"#), "{got}");
+    assert!(
+        got.starts_with(&format!(r#"{{"format":{},"#, wire::FORMAT)),
+        "{got}"
+    );
     release(w);
     let _ = std::fs::remove_file(s.sock());
     o
@@ -676,9 +769,13 @@ fn the_control_program_side_refuses_bad_lines_and_keeps_going() {
     assert_eq!(mode & 0o777, 0o600, "連接口只給本人");
     let schema = wire::schema();
     let restart = format!("{{\"refused\":\"{RESTART}\"}}\n");
-    let other_format = format!(r#"{{"format":2,"schema":{schema},"ask":{{"teleport":{{}}}}}}"#);
+    let other_format = format!(
+        r#"{{"format":{},"schema":{schema},"ask":{{"teleport":{{}}}}}}"#,
+        wire::FORMAT + 1
+    );
     let other_schema = format!(
-        r#"{{"format":1,"schema":{},"ask":{{"retry":{{"job":1,"run":1,"seen":1}}}}}}"#,
+        r#"{{"format":{},"schema":{},"ask":{{"retry":{{"job":1,"run":1,"seen":1}}}}}}"#,
+        wire::FORMAT,
         schema + 1
     );
     for line in [other_format, other_schema] {

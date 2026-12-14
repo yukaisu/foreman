@@ -1,6 +1,6 @@
 //! 通道上傳的一行字長什麼樣。要求一行 JSON、回覆一行 JSON，都以換行結尾。
 //!
-//! 要求：`{"format":1,"schema":<資料檔結構版本>,"ask":{…}}`。讀的一方分兩步：
+//! 要求：`{"format":2,"schema":<資料檔結構版本>,"ask":{…}}`。讀的一方分兩步：
 //! 1. 只讀 `format`、`schema` 兩欄（不擋多的欄位、不要求 `ask` 在）：號碼跟自己不同就回「先重啟控制程式」。
 //!    之後的版本可能改了 `ask` 的長相或在頂層加欄位，這一步要讀得過，舊的控制程式才說得出「版本不同」，
 //!    不是「讀不懂」。
@@ -10,7 +10,8 @@
 //! `refused` 的值是一句字串）永遠不改**：新版指令要讀得懂舊控制程式回的「不收」。
 //!
 //! `Ask` 與回覆用到的任何型別（`StoreError`、`Applied`、`Move`、`Edit`、`Shelf`、`Opening`、`Words`、
-//! `Job`、`Refusal`、`ThawError`、`Problem`、`ProblemCode`、`Snapshot`、`Value`、`Place`）JSON 長相一改，
+//! `Job`、`Refusal`、`ThawError`、`Problem`、`ProblemCode`、`Snapshot`、`Value`、`Place`、`Publish`、
+//! `Published`、`PublishOutcome`、`DropTrial`、`Dropped`、`TableRefusal`）JSON 長相一改，
 //! `FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
 //!
 //! `Ask` 只有人會做的事；「AI 交結果」「工人不見了」這類只有程式自己該送的事，格式裡根本沒有。
@@ -20,14 +21,17 @@
 //! （一行最多 16 MiB，本機送幾毫秒）。
 
 use crate::store::schema;
-use crate::store::{Edit, JobId, Millis, Move, NewJob, Opening, StoreError, Words};
+use crate::store::{
+    DropTrial, Edit, JobId, Millis, Move, NewJob, Opening, Publish, StoreError, Words,
+};
 use foreman_core::snapshot::Snapshot;
 use foreman_core::table::Value;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// 通道格式號。上面列的型別 JSON 長相一改就加一。
-pub const FORMAT: u32 = 1;
+/// 2：多了發布步驟表、取消試用兩種要求，`StoreError` 多 `NotPublished`、`Table` 兩種。
+pub const FORMAT: u32 = 2;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -115,13 +119,16 @@ pub enum Ask {
         edit: Edit,
         seen: i64,
     },
+    /// 發布步驟表、取消試用：不動工作，沒有版本號可比。
+    PublishTable(Publish),
+    DropTrial(DropTrial),
 }
 
 impl Ask {
-    /// 要動哪件；開工作是 `None`。
+    /// 要動哪件；開工作、發布步驟表、取消試用是 `None`。
     pub fn job(&self) -> Option<JobId> {
         match self {
-            Ask::OpenJob(_) => None,
+            Ask::OpenJob(_) | Ask::PublishTable(_) | Ask::DropTrial(_) => None,
             Ask::Move { job, .. }
             | Ask::Approve { job, .. }
             | Ask::Reject { job, .. }
@@ -149,6 +156,8 @@ impl Ask {
                 Edit::Title(_) => "改標題",
                 Edit::Stream(_) => "改主線",
             },
+            Ask::PublishTable(_) => "發布步驟表",
+            Ask::DropTrial(_) => "取消試用",
         }
     }
 }
@@ -213,7 +222,8 @@ impl NewAsk {
     }
 }
 
-/// 一行回覆。`T` 是開工作時的編號，或其他要求寫完後的 `Applied`。外殼永遠不改（見檔頭）。
+/// 一行回覆。`T` 是開工作時的編號、發布時的 `Published`、取消試用時的 `Dropped`，
+/// 或其他要求寫完後的 `Applied`。外殼永遠不改（見檔頭）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reply<T> {

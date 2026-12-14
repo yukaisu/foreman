@@ -18,8 +18,9 @@
 
 use super::schema;
 use super::{
-    Act, Applied, By, Changed, EditAct, EffectId, JobId, Ledger, LedgerAct, Millis, MoveAct,
-    NewJob, OpenChildren, Opened, Opening, StoreError, Words, apply,
+    Act, Applied, By, Changed, DropTrial, Dropped, EditAct, EffectId, JobId, Ledger, LedgerAct,
+    Millis, MoveAct, NewJob, OpenChildren, Opened, Opening, Publish, PublishOutcome, Published,
+    StoreError, TableRefusal, Words, apply,
 };
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
@@ -48,6 +49,15 @@ enum Request {
     Subscribe(Sender<Changed>),
     /// 記帳：只改每次執行那一列，成功也不發通知。
     Ledger(Box<LedgerAct>, SyncSender<Result<bool, StoreError>>),
+    /// 發布步驟表、取消試用：不動工作，不發通知。
+    Publish(
+        Box<(Publish, By)>,
+        SyncSender<Result<Published, StoreError>>,
+    ),
+    DropTrial(
+        Box<(DropTrial, By)>,
+        SyncSender<Result<Dropped, StoreError>>,
+    ),
     Shutdown,
 }
 
@@ -237,6 +247,24 @@ impl Handle {
         answer.recv().map_err(|_| StoreError::Closed)?
     }
 
+    /// 發布一份步驟表（規則見 `publish_table`）。不動任何工作，不發通知。
+    pub fn publish_table(&self, p: Publish, by: By) -> Result<Published, StoreError> {
+        let (reply, answer) = mpsc::sync_channel(1);
+        self.tx
+            .send(Request::Publish(Box::new((p, by)), reply))
+            .map_err(|_| StoreError::Closed)?;
+        answer.recv().map_err(|_| StoreError::Closed)?
+    }
+
+    /// 取消一張表的試用版；沒有試用版回 `Table { why: NoTrial }`。不動任何工作，不發通知。
+    pub fn drop_trial(&self, d: DropTrial, by: By) -> Result<Dropped, StoreError> {
+        let (reply, answer) = mpsc::sync_channel(1);
+        self.tx
+            .send(Request::DropTrial(Box::new((d, by)), reply))
+            .map_err(|_| StoreError::Closed)?;
+        answer.recv().map_err(|_| StoreError::Closed)?
+    }
+
     /// 之後每次寫成功都收到一則通知。
     pub fn subscribe(&self) -> Result<Receiver<Changed>, StoreError> {
         let (tx, rx) = mpsc::channel();
@@ -294,6 +322,14 @@ fn serve(mut conn: Connection, lock: File, clock: Clock, rx: Receiver<Request>) 
             }
             Request::Ledger(act, reply) => {
                 let _ = reply.send(ledger(&conn, clock(), &act));
+            }
+            Request::Publish(p, reply) => {
+                let (p, by) = *p;
+                let _ = reply.send(publish_table(&mut conn, clock(), &p, by));
+            }
+            Request::DropTrial(d, reply) => {
+                let (d, by) = *d;
+                let _ = reply.send(drop_trial(&mut conn, clock(), &d, by));
             }
             Request::Subscribe(tx) => subscribers.push(tx),
             Request::Shutdown => break,
@@ -417,6 +453,8 @@ fn insert_job(conn: &mut Connection, now: Millis, new: &NewJob) -> Result<JobId,
 
 /// 算好、還沒寫的一件新工作：狀態、去處、歷史、要做的事。
 struct Prepared {
+    /// 凍結內容讀回的表名：開工作要對登記的版本（`check_published`）。
+    table_name: String,
     state: String,
     waiting_since: Option<Millis>,
     place: Place,
@@ -463,6 +501,7 @@ fn prepare_job(
     let waiting_since = matches!(job.status, Status::WaitingYou { .. }).then_some(now);
     let state = serde_json::to_string(&job).map_err(apply::json_error)?;
     Ok(Prepared {
+        table_name: frozen.table.name.clone(),
         state,
         waiting_since,
         place,
@@ -494,12 +533,19 @@ struct Parent {
 }
 
 /// 把一件新工作寫進交易：凍結內容、工作那一列、歷史、要做的事、每次執行。回新工作的編號。
+/// 寫進 `jobs` 只有這一處（開工作、開子工作都經過這裡），所以「開工作用的那份要等於登記的版本」放在這裡。
 fn write_job(
     tx: &Transaction,
     now: Millis,
     f: &JobFields,
     p: &Prepared,
 ) -> Result<JobId, StoreError> {
+    check_published(
+        tx,
+        &p.table_name,
+        &f.snapshot.fingerprint,
+        f.parent.is_some(),
+    )?;
     tx.execute(
         "INSERT OR IGNORE INTO snapshots (fingerprint, body, created_at) VALUES (?1, ?2, ?3)",
         params![f.snapshot.fingerprint, f.snapshot.body.as_bytes(), now],
@@ -633,4 +679,210 @@ fn open_children(
     apply::mark_done(&tx, now, req.effect)?;
     tx.commit()?;
     Ok(Opened::Opened(ids))
+}
+
+/// 表名發布過時，開工作用的這份要等於現行版或試用版（子工作只准現行版）；不是就回 `NotPublished`，整筆不寫。
+/// 表名沒發布過照開、不登記（從沒發布過的表照以前的用法：現讀現凍結）。
+/// 拿掉這一步，`tests/table_versions.rs` 的「沒發布的內容不開」會紅。
+fn check_published(
+    tx: &Transaction,
+    name: &str,
+    fingerprint: &str,
+    child: bool,
+) -> Result<(), StoreError> {
+    let Some((current, trial)) = table_state(tx, name)? else {
+        return Ok(());
+    };
+    let version = version_of(tx, name, fingerprint)?;
+    let ok = version == Some(current) || (!child && version.is_some() && version == trial);
+    if ok {
+        return Ok(());
+    }
+    Err(StoreError::NotPublished {
+        name: name.to_string(),
+        this: version,
+        current,
+        trial,
+    })
+}
+
+/// 一個表名現在的（現行版, 試用版）；沒發布過是 `None`。
+fn table_state(tx: &Transaction, name: &str) -> Result<Option<(i64, Option<i64>)>, StoreError> {
+    Ok(tx
+        .query_row(
+            "SELECT current, trial FROM tables WHERE name = ?1",
+            [name],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
+}
+
+/// 這份內容在這個表名底下是第幾版；沒登記過是 `None`。
+fn version_of(tx: &Transaction, name: &str, fingerprint: &str) -> Result<Option<i64>, StoreError> {
+    Ok(tx
+        .query_row(
+            "SELECT version FROM table_versions WHERE name = ?1 AND fingerprint = ?2",
+            [name, fingerprint],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// 記一筆發布紀錄（不刪）。
+fn record_publish(
+    tx: &Transaction,
+    now: Millis,
+    (name, version): (&str, i64),
+    role: &str,
+    why: &Words,
+    by: By,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO table_publishes (name, version, role, why, actor, at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![name, version, role, why.as_str(), by.as_str(), now],
+    )?;
+    Ok(())
+}
+
+/// 發布一份步驟表，同一筆寫入：驗凍結 → 存凍結內容（有就不重存）→ 取或發這份內容的號碼 → 照下表改現行、試用並記一筆。
+///
+/// | 情況 | 結果 |
+/// |---|---|
+/// | 名字沒登記過 | 不帶 `trial`：成為現行版；帶：不收（`NoCurrent`） |
+/// | 跟現行版同一份 | 不帶：`SameAsCurrent`、不記；帶：不收（`TrialIsCurrent`） |
+/// | 跟試用版同一份、不帶 | 轉正：現行換成它、試用清空 |
+/// | 跟試用版同一份、帶 | `SameAsTrial`、不記 |
+/// | 其他、不帶 | 現行換成它；試用版還在就留著 |
+/// | 其他、帶 | 試用換成它（舊的試用版紀錄留著） |
+///
+/// 號碼只在真的要記的時候發：不收、沒記的不佔號。
+fn publish_table(
+    conn: &mut Connection,
+    now: Millis,
+    p: &Publish,
+    by: By,
+) -> Result<Published, StoreError> {
+    let snap = &p.snapshot;
+    let frozen =
+        snapshot::thaw(&snap.fingerprint, snap.body.as_bytes()).map_err(StoreError::BadSnapshot)?;
+    let name = frozen.table.name;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let existing = version_of(&tx, &name, &snap.fingerprint)?;
+    let state = table_state(&tx, &name)?;
+    let refuse = |why| StoreError::Table {
+        name: name.clone(),
+        why,
+    };
+    // 取這份內容的號碼，沒有就發下一號（同時存凍結內容）。
+    let ensure = |tx: &Transaction| -> Result<i64, StoreError> {
+        if let Some(v) = existing {
+            return Ok(v);
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO snapshots (fingerprint, body, created_at) VALUES (?1, ?2, ?3)",
+            params![snap.fingerprint, snap.body.as_bytes(), now],
+        )?;
+        let next: i64 = tx.query_row(
+            "SELECT coalesce(max(version), 0) + 1 FROM table_versions WHERE name = ?1",
+            [&name],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO table_versions (name, version, fingerprint, at) VALUES (?1, ?2, ?3, ?4)",
+            params![name, next, snap.fingerprint, now],
+        )?;
+        Ok(next)
+    };
+    let [role_current, role_trial, _] = super::PUBLISH_ROLES;
+    let (version, outcome) = match state {
+        None if p.trial => return Err(refuse(TableRefusal::NoCurrent)),
+        None => {
+            let v = ensure(&tx)?;
+            tx.execute(
+                "INSERT INTO tables (name, current, trial) VALUES (?1, ?2, NULL)",
+                params![name, v],
+            )?;
+            record_publish(&tx, now, (&name, v), role_current, &p.why, by)?;
+            (v, PublishOutcome::Current { replaced: None })
+        }
+        Some((current, _)) if existing == Some(current) => {
+            if p.trial {
+                return Err(refuse(TableRefusal::TrialIsCurrent));
+            }
+            (current, PublishOutcome::SameAsCurrent)
+        }
+        Some((current, Some(trial))) if existing == Some(trial) => {
+            if p.trial {
+                (trial, PublishOutcome::SameAsTrial { current })
+            } else {
+                tx.execute(
+                    "UPDATE tables SET current = ?2, trial = NULL WHERE name = ?1",
+                    params![name, trial],
+                )?;
+                record_publish(&tx, now, (&name, trial), role_current, &p.why, by)?;
+                (trial, PublishOutcome::Promoted { replaced: current })
+            }
+        }
+        Some((current, trial)) if p.trial => {
+            let v = ensure(&tx)?;
+            tx.execute(
+                "UPDATE tables SET trial = ?2 WHERE name = ?1",
+                params![name, v],
+            )?;
+            record_publish(&tx, now, (&name, v), role_trial, &p.why, by)?;
+            (
+                v,
+                PublishOutcome::Trial {
+                    current,
+                    replaced: trial,
+                },
+            )
+        }
+        Some((current, _)) => {
+            let v = ensure(&tx)?;
+            tx.execute(
+                "UPDATE tables SET current = ?2 WHERE name = ?1",
+                params![name, v],
+            )?;
+            record_publish(&tx, now, (&name, v), role_current, &p.why, by)?;
+            (
+                v,
+                PublishOutcome::Current {
+                    replaced: Some(current),
+                },
+            )
+        }
+    };
+    tx.commit()?;
+    Ok(Published {
+        name,
+        version,
+        outcome,
+    })
+}
+
+/// 取消試用：清掉試用並記一筆。沒有試用版（含表名沒發布過）回 `NoTrial`。
+fn drop_trial(
+    conn: &mut Connection,
+    now: Millis,
+    d: &DropTrial,
+    by: By,
+) -> Result<Dropped, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some((current, Some(trial))) = table_state(&tx, &d.name)? else {
+        return Err(StoreError::Table {
+            name: d.name.clone(),
+            why: TableRefusal::NoTrial,
+        });
+    };
+    tx.execute("UPDATE tables SET trial = NULL WHERE name = ?1", [&d.name])?;
+    let [_, _, role_drop] = super::PUBLISH_ROLES;
+    record_publish(&tx, now, (&d.name, trial), role_drop, &d.why, by)?;
+    tx.commit()?;
+    Ok(Dropped {
+        name: d.name.clone(),
+        dropped: trial,
+        current,
+    })
 }
