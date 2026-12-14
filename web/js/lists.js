@@ -50,7 +50,9 @@ export const LISTS = {
   undecided: {
     ...PLACE_LIST('undecided', '還沒決定', 'q', 'created_at'),
     // 這頁剛併掉、後端還給〔復原〕（併進後 10 秒內）的那幾件，留一張「已併進…」卡在最上面；件數不算它們。
-    draw: (env, items) => [...justMerged(env).map((j) => mergedCard(env, j)), ...items.map((j) => undecidedRow(env, j))],
+    // 放在 lead：併掉的是清單最後一件時，清單空了也照畫。
+    lead: (env) => justMerged(env).map((j) => mergedCard(env, j)),
+    draw: (env, items) => items.map((j) => undecidedRow(env, j)),
     hint: '剛開、還沒選去處的工作。選好就離開這份清單。',
   },
   later: { ...PLACE_LIST('later', '以後', 'later', 'place_since'), draw: (env, items) => items.map((j) => laterRow(env, j)) },
@@ -197,6 +199,7 @@ function listSpec(key) {
       return [
         resLine(key),
         def.hint ? h('p', { class: 'hint' }, def.hint) : null,
+        def.lead ? def.lead(env) : null,
         items.length ? def.draw(env, items, tab) : h('p', { class: 'hint', 'data-empty': key }, '這裡沒有東西。'),
         def.foot && items.length ? h('p', { class: 'hint' }, def.foot) : null,
       ];

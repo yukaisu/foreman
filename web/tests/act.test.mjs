@@ -199,14 +199,27 @@ test('頁面層：job 是 null、結果字照 scope 存；成功後重抓整包'
   assert.equal(resultFor('page'), null, '不同 scope 各寫各的');
 });
 
-test('沒配對：整包的 paired 改成 false，那顆旁邊寫配對失效、叫頁頂打開配對列', async () => {
+test('沒配對：先重抓整包；還是沒配對就寫配對失效、整包 paired 改 false、叫頁頂打開配對列', async () => {
+  let opened = 0;
+  setupAct({ openPair: () => opened++, reload: async () => { reloads++; view.snapshot.paired = false; } });
+  reply = { format: 3, ok: false, error: 'not_paired' };
+  assert.equal(await press({ code: 'B33', job: view.snapshot.jobs[1] }), 'unpaired');
+  assert.equal(reloads, 1);
+  assert.equal(view.snapshot.paired, false);
+  assert.deepEqual(resultFor(421), { code: 'B33', phase: 'bad', text: '沒成功：這個瀏覽器的配對失效了，在頁頂輸入配對碼後再按' });
+  assert.equal(opened, 1);
+  setupAct({ openPair: () => {}, reload: async () => reloads++ });
+});
+
+test('沒配對但重抓後已配對（別的分頁剛配好）：不開配對列、不改 paired，只說這次沒送出', async () => {
   let opened = 0;
   setupAct({ openPair: () => opened++ });
   reply = { format: 3, ok: false, error: 'not_paired' };
   assert.equal(await press({ code: 'B33', job: view.snapshot.jobs[1] }), 'unpaired');
-  assert.equal(view.snapshot.paired, false);
-  assert.deepEqual(resultFor(421), { code: 'B33', phase: 'bad', text: '沒成功：這個瀏覽器的配對失效了，在頁頂輸入配對碼後再按' });
-  assert.equal(opened, 1);
+  assert.equal(reloads, 1);
+  assert.equal(view.snapshot.paired, true);
+  assert.equal(opened, 0);
+  assert.deepEqual(resultFor(421), { code: 'B33', phase: 'bad', text: '沒成功：這次沒送出，配對剛換過，再按一次' });
   setupAct({ openPair: () => {} });
 });
 

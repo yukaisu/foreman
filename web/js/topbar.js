@@ -17,6 +17,7 @@ let last = { view: null, tz: null };
 // 按下後的字記在這裡：redraw() 會重建系統橫條，直接寫在按鈕旁會被洗掉。重抓成功（連上了）就清掉。
 let staleNote = '';
 async function refreshStale() {
+  if (staleNote === '處理中…') return; // 還在重抓：連按不再發一次
   staleNote = '處理中…';
   renderAgain();
   try {
@@ -24,6 +25,8 @@ async function refreshStale() {
   } catch {}
   staleNote = last.view?.transport === 'up' ? '' : '還是連不上';
   renderAgain();
+  // 重畫換掉了那顆：焦點還給新的那顆（連上了那行就不在，焦點留在原處）。
+  document.querySelector('[data-sys="stale"] [data-button="B02"]')?.focus();
 }
 function refreshButton(kind) {
   const inPlace = kind === 'stale' && deps.refresh;

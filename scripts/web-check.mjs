@@ -26,7 +26,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { start, fixtureNames, WEB_ROOT } from './web-dev.mjs';
+import { start, fixtureNames, PAIR_CODE, WEB_ROOT } from './web-dev.mjs';
 import { LOCAL_ONLY, pressable } from '../web/js/rules.js';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -1123,8 +1123,6 @@ async function checkReplies(browser, url, fx, doc) {
 }
 
 // ---- 試用時找到的畫面錯誤（只在寬 1000）：每件一條，把修法拿掉那條會紅 ----
-// 配對碼：開發用假資料伺服器固定這組（web-dev.mjs 的 PAIR_CODE）。
-const DEV_PAIR_CODE = '00000000';
 
 // 一條檢查開一頁：fn(page, ctx) 回對不上的字（陣列）。開頁、等畫完、關頁、主控台錯誤都在這裡收。
 async function onePage(browser, url, label, fn, { height = HEIGHT, expectNet = false } = {}) {
@@ -1204,7 +1202,7 @@ async function checkFixes(browser, srvUrl, doc) {
     const bad = [];
     if (!(await appear(page, '#pairbar [data-pair="code"]', 1000))) return ['沒配對時頁頂下面沒有配對列'];
     if (!(await page.isDisabled('#cap-btn'))) bad.push('配對前〔記下〕就能按');
-    await page.fill('#pairbar [data-pair="code"]', DEV_PAIR_CODE);
+    await page.fill('#pairbar [data-pair="code"]', PAIR_CODE);
     await page.click('#pairbar [data-pair="go"]');
     if (!(await appear(page, '#pair[data-paired="yes"]'))) return [...bad, '輸入對的碼後右上沒變「已配對」'];
     if (await page.$('#pairbar [data-pair="strip"]')) bad.push('配對成功後配對列還在');
@@ -1295,9 +1293,11 @@ async function checkFixes(browser, srvUrl, doc) {
     const ok = await page.waitForFunction((c) => document.querySelector(`${c} .res`)?.textContent === '先選要併進哪一件', card, { timeout: 2000 }).then(() => true, () => false);
     return ok ? [] : ['沒選就按〔併進〕沒寫「先選要併進哪一件」'];
   });
-  // 第 9 件：還沒決定清單併進別件後留「已併進…」卡加〔復原〕。
+  // 第 9 件：還沒決定清單併進別件後留「已併進…」卡加〔復原〕。先把 441 移到以後，440 是清單最後一件：清單空了卡也要在。
   await add(at('normal'), '併進後可復原', async (page) => {
     await page.click('#side [data-entry="undecided"]');
+    await page.click('#panel [data-row="undecided:441"] button[data-item="441"]:has-text("以後")');
+    if (!(await page.waitForFunction(() => !document.querySelector('#panel [data-row="undecided:441"]'), null, { timeout: 3000 }).then(() => true, () => false))) return ['441 按〔以後〕後還在還沒決定清單'];
     const sel = '#panel [data-row="undecided:440"] select[data-button="B31"]';
     if (!(await appear(page, sel, 2000))) return ['還沒決定清單裡 440 沒有〔併進…〕'];
     await page.selectOption(sel, '418');
@@ -1310,7 +1310,7 @@ async function checkFixes(browser, srvUrl, doc) {
     await page.click('#board [data-job="432"] button[data-button="B63"]');
     if (!(await appear(page, '#board [data-job="432"] .res[data-result="ok"]'))) return ['432 按〔開始寫程式〕沒出現成功的字'];
     const t = await page.textContent('#board [data-job="432"]');
-    return t.includes('0 分鐘沒動') ? [] : [`432 剛開始那列沒寫「0 分鐘沒動」：${t.replace(/\s+/g, ' ').slice(0, 120)}`];
+    return /(^|[^\d])0 分鐘沒動/.test(t) ? [] : [`432 剛開始那列沒寫「0 分鐘沒動」：${t.replace(/\s+/g, ' ').slice(0, 120)}`];
   });
   // 第 11 件：斷線時〔重新整理〕原地重抓，寫處理中、還是連不上，總表留著；面板與左欄清單的〔再試一次〕換一句。
   await add(at('offline'), '斷線時重新整理', async (page) => {
