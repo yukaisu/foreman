@@ -303,7 +303,7 @@ fn unreadable_file_and_wrong_usage_exit_2() {
         &["table", "check", ""],
         &["table", "check"],
         &["table"],
-        &["table", "walk", "x.toml"],
+        &["table", "nope", "x.toml"],
         &[],
     ];
     for args in cases {
