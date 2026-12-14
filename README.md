@@ -41,6 +41,8 @@ cargo test --workspace --locked
 
 `cargo build` 成功時最後一行是 `Finished`；`cargo test` 每一組最後一行是 `test result: ok.`。
 
+GitHub 上的自動檢查改跑 `bash scripts/test-parallel.sh`：跑的測試一樣，但好幾個測試檔同時跑（上限寫在腳本開頭），整套快很多；成功時最後一行是「N 個測試檔：N 過、0 不過；…」。本機想快也可以用它（要先裝 `jq`，只在 Linux 上跑過）。
+
 ## 查一份步驟表
 
 步驟表是一份 TOML 檔，寫一件工作依序要走哪幾格、每格誰做、不過退回哪裡。查 repo 附的範例：
