@@ -244,6 +244,9 @@ fn words(s: &str) -> Words {
 
 type TestEngine = Engine<Handle, NoHand, AppendLog>;
 
+/// 一筆換版紀錄：（how, back_to, why, actor, seen_before, seen_after, 被換回了沒）。
+type SwitchLine = (String, Option<String>, String, String, i64, i64, bool);
+
 struct Rig {
     db: PathBuf,
     _writer: Writer,
@@ -359,10 +362,7 @@ impl Rig {
     }
 
     /// 這件工作的每筆換版紀錄：（how, back_to, why, actor, seen_before, seen_after, undone_by 有沒有）。
-    fn switches(
-        &self,
-        job: JobId,
-    ) -> Vec<(String, Option<String>, String, String, i64, i64, bool)> {
+    fn switches(&self, job: JobId) -> Vec<SwitchLine> {
         Connection::open(&self.db)
             .unwrap()
             .prepare(
