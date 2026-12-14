@@ -2,8 +2,8 @@
 # 跑整套 Rust 測試，好幾個測試檔同時跑。CI 用這支；本機用 cargo test 結果一樣，只是比較慢。
 # 為什麼同時跑：測試大多在等（等服務起來、等被砍的程式被叫回來），一個一個跑整套要 3 分多鐘。
 # 為什麼最多 4 個：70 多個一起起時，systemd 會回「Transport endpoint is not connected」，
-# 真的起服務的那幾個測試檔就紅；最多 4 個在只給 2 顆核心時跑 24 次、約 52 秒，紅過 1 次（等工人起來逾時，
-# 原因還沒找到，那個測試檔改成單獨跑，見下面 alone），3 個要 68 秒。
+# 真的起服務的那幾個測試檔就紅；最多 4 個在只給 2 顆核心時約 52～60 秒，3 個要 68 秒。
+# 同時跑時紅過的測試檔改成最後單獨跑，見下面 alone。
 # 要調高：機器換成 4 核以上、或 systemd 那個問題消失時；調高前限 2 核連跑 20 次要全綠。
 # 每個測試檔裡面怎麼跑照 cargo test 原樣（工作資料夾是所屬 crate 的資料夾，帶 CARGO_MANIFEST_DIR 與 CARGO）。
 # 每個測試檔的輸出先寫進檔案，不過的最後整段印出來；開始時先印一行「起」，
@@ -46,9 +46,11 @@ fi
 cd "$(dirname "$0")/.."
 jobs=4
 # 最慢的幾個先起，整套比較快結束；跟 target 名完全相等才算。只影響快慢。
-first=(run_and_worker_kill swap_kill service_install worker_kill run_kill worker_systemd)
-# 同時跑時等工人起來逾時過（原因沒找到），等其他都跑完才單獨跑。單獨跑還是紅，是它本身的問題，另外查，不要調這支腳本。
-alone=(run_restart)
+first=(run_and_worker_kill swap_kill service_install worker_kill run_kill)
+# 等其他都跑完才一個一個單獨跑；名字也在 first 裡時以這裡為準。單獨跑還是紅，是它本身的問題，另外查，不要調這支腳本。
+# run_restart：同時跑時等工人起來逾時過 1 次（24 次裡），原因沒找到。
+# worker_systemd：同時跑時 systemctl --user 回 Transport endpoint is not connected 過 1 次（20 次裡），單獨跑 10 次都過。
+alone=(run_restart worker_systemd)
 
 run=$(mktemp -d)
 trap 'rm -rf "$run"' EXIT
@@ -94,6 +96,7 @@ pick() { printf '%s\n' "$list" | awk -F'\t' -v n="$1" '$4 == n'; }
 ordered=""
 solo=""
 for name in "${first[@]}"; do
+  case " ${alone[*]} " in *" $name "*) continue ;; esac
   m=$(pick "$name")
   if [ -n "$m" ]; then ordered+="$m"$'\n'; else echo "先起清單裡的 $name 找不到（只影響快慢）"; fi
 done
