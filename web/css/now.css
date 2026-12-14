@@ -81,7 +81,8 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .lay{display:grid;grid-template-columns:216px minmax(0,1fr);gap:22px;padding:14px 16px 32px;align-items:start}
 .lay.open{grid-template-columns:52px minmax(0,1fr) 336px;gap:14px}
 .main{min-width:0}
-.side{display:flex;flex-direction:column;gap:16px;position:sticky;top:64px}
+/* 左欄黏在頁頂（含系統橫條、配對列，高度由 topbar.js 量了設 --toph）下面，比視窗高時自己捲、捲到底不帶動整頁 */
+.side{display:flex;flex-direction:column;gap:16px;position:sticky;top:calc(var(--toph,56px) + 14px);max-height:calc(100vh - var(--toph,56px) - 28px);overflow:auto;overscroll-behavior:contain}
 
 /* ② 左欄入口：圖示、名稱、件數、黃點 */
 .sec{display:flex;flex-direction:column;gap:1px}
@@ -129,7 +130,8 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .sumrow>.acts:has(>.res:empty:only-child){display:none}   /* 沒有停用原因、也還沒按過：不佔一行 */
 /* 規劃中的目標：一行一個輸入框＋〔刪掉〕 */
 .goals{display:flex;flex-direction:column;gap:6px;padding-top:8px}
-.gl{display:grid;grid-template-columns:16px minmax(0,1fr) auto;align-items:center;column-gap:10px}
+.gl{display:grid;grid-template-columns:16px minmax(0,1fr) 3.2em auto;align-items:center;column-gap:10px}   /* 第三欄留給改字時冒出的〔存〕，〔刪掉〕固定第四欄不被擠下去 */
+.gl>.btn:last-of-type{grid-column:4}
 .gl .fld{width:100%}
 .gl .res{grid-column:2/-1}
 /* 回顧中：本週摘要、檢討建議、試行規則、以後放太久的，一項一小列 */
@@ -196,6 +198,7 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .auth{background:var(--done);color:var(--ink);border-radius:2em;padding:0 9px;font-weight:600}   /* 授權字膠囊 */
 .red{background:var(--stuck);color:var(--ink);border-radius:2em;padding:0 9px;font-weight:700}   /* AI 沒在跑：紅膠囊（紅字疊在新的列亮底上對比不到 4.5） */
 .pg{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+@media (min-width:641px){.l2 .pg{width:136px}}   /* 進度格固定寬：有沒有進度格，前面的目標下拉都對齊 */
 .p5{display:inline-flex;gap:2px}
 .p5 i{width:13px;height:6px;border-radius:2px;background:#3b414d}
 .p5.t i{width:22px}
@@ -241,7 +244,7 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .ptabs{display:flex;flex-wrap:wrap;gap:2px;padding:6px 8px 0;border-bottom:1px solid var(--line)}
 .ptabs button{background:transparent;border:0;border-bottom:2px solid transparent;padding:4px 8px 6px;color:var(--fg2);white-space:nowrap}
 .ptabs button.on{color:#fff;font-weight:700;border-bottom-color:var(--blue)}
-.pb{flex:1;min-height:0;overflow:auto;padding:10px 12px}
+.pb{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:10px 12px}   /* 捲到底不帶動後面的總表 */
 .pb ol{padding-left:18px}
 .pb .r,.pf .r{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .kv{display:grid;grid-template-columns:68px minmax(0,1fr);column-gap:10px;padding:5px 0;border-bottom:1px solid var(--line)}

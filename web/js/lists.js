@@ -5,7 +5,7 @@
 // 外框（表頭、分頁、關閉）在 panel.js；按鈕跟總表同一套（rows.js 的 button），句子怎麼組在 text.js。
 import { h, fill, icon } from './dom.js';
 import { openPanel, panelKey, panelOrigin, redrawPanel } from './panel.js';
-import { failLine, openJobPanel } from './views.js';
+import { AGAIN_TEXT, failLine, loadingNow, openJobPanel } from './views.js';
 import { button, newJobActs, rowState, tagOf, whyLine } from './rows.js';
 import { draft, setDraft } from './act.js';
 import { panel as getPanel } from './source.js';
@@ -378,11 +378,11 @@ function droppedRow(env, job) {
 async function fetchInto(ck, q, field, panelAt, { redraw = true } = {}) {
   const prev = cache.get(ck);
   if (deps.getView()?.transport !== 'up') {
-    cache.set(ck, { state: 'bad', why: '連不上，拿不到這件的內容', data: prev?.data ?? null });
+    cache.set(ck, { state: 'bad', why: '連不上，拿不到這件的內容', data: prev?.data ?? null, down: true });
     if (redraw && panelKey() === panelAt) redrawPanel();
     return;
   }
-  cache.set(ck, { state: 'loading', data: prev?.data ?? null });
+  cache.set(ck, { state: 'loading', data: prev?.data ?? null, busy: prev?.busy === true });
   if (redraw && panelKey() === panelAt) redrawPanel();
   let reply;
   try {
@@ -393,7 +393,7 @@ async function fetchInto(ck, q, field, panelAt, { redraw = true } = {}) {
   const data = reply?.ok === true ? reply[field] : null;
   cache.set(ck, data && typeof data === 'object'
     ? { state: 'ok', data }
-    : { state: 'bad', why: `拿不到這件的內容：${reply ? (reply.error === 'not_found' ? '後端沒有這份' : str(reply.raw) ?? '回應看不懂') : '連不上'}`, data: prev?.data ?? null });
+    : { state: 'bad', why: `拿不到這件的內容：${reply ? (reply.error === 'not_found' ? '後端沒有這份' : str(reply.raw) ?? '回應看不懂') : '連不上'}`, data: prev?.data ?? null, down: !reply });
   if (panelKey() === panelAt) redrawPanel();
 }
 
@@ -403,14 +403,22 @@ function ensure(ck, q, field, panelAt) {
   return cache.get(ck);
 }
 
-// 〔再試一次〕：連不上時先重抓整包，連得上了再要。
+// 〔再試一次〕：按下先寫「讀取中…」；連不上時先重抓整包，連得上了再要。還是連不上改寫另一句（同面板那支 retry）。
 async function retry(ck, q, field, panelAt) {
+  const prev = cache.get(ck);
+  cache.set(ck, { state: 'loading', data: prev?.data ?? null, busy: true });
+  if (panelKey() === panelAt) redrawPanel();
   if (deps.getView()?.transport !== 'up') await deps.reload();
-  return fetchInto(ck, q, field, panelAt);
+  await fetchInto(ck, q, field, panelAt);
+  const now = cache.get(ck);
+  if (now?.state === 'bad' && now.down) {
+    cache.set(ck, { ...now, why: AGAIN_TEXT });
+    if (panelKey() === panelAt) redrawPanel();
+  }
 }
 
 // 讀取中、拿不到那一行（拿不到時上次的內容照樣畫在下面）。
-const loadLine = (entry, again) => (entry?.state === 'bad' ? failLine(entry, again) : entry?.state === 'loading' && !entry.data ? h('p', { class: 'hint' }, '讀取中…') : null);
+const loadLine = (entry, again) => (entry?.state === 'bad' ? failLine(entry, again) : loadingNow(entry) ? h('p', { class: 'hint' }, '讀取中…') : null);
 
 // ---- 回報 ----
 

@@ -172,6 +172,13 @@ function progress(job, slot) {
     label ? h('span', { class: 'pn' }, label) : null);
 }
 
+// 目標下拉＋進度格。有下拉但沒進度格時補一格空的（桌機寬進度格固定寬），各卡的下拉才對齊；沒下拉的卡不補。
+function goalAndProgress(ctx, rs, job, slot) {
+  const sel = goalSelect(ctx, rs, job);
+  const pg = progress(job, slot);
+  return [sel, pg ?? (sel ? h('span', { class: 'pg', 'aria-hidden': 'true' }) : null)];
+}
+
 export function prBadge(job) {
   const p = prText(job.pr);
   return p ? h('span', { class: `pr ${p.cls}`, title: p.title }, p.text) : null;
@@ -355,7 +362,7 @@ export function jobRow(job, slot, ctx) {
     rightSide(job, slot, ctx, rs));
   const l2 = h('div', { class: 'l2' },
     h('span', { class: 'tx' }, tagOf(job), crumbOf(job), sentence(job, slot, ctx)),
-    goalSelect(ctx, rs, job), progress(job, slot));
+    ...goalAndProgress(ctx, rs, job, slot));
   const extra = [];
   const q = kind === 'choose' ? firstQuestion(job) : null;
   if (q?.due && Number.isFinite(q.due.at)) {

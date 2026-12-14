@@ -168,7 +168,12 @@ export async function press(me) {
       return 'armed';
     }
     reason = draft(reasonKey(me)).trim();
-    if (!reason) return 'need_reason';
+    if (!reason) {
+      // 沒寫原因按確定：不送，寫一句說為什麼沒反應；原因框照樣開著。
+      results.set(scopeOf(me), { code: me.code, phase: 'bad', text: '先寫一句原因再送' });
+      deps.redraw();
+      return 'need_reason';
+    }
   } else if (twice && !isArmed(me)) {
     armed = { id, at: deps.now(), timed: true };
     deps.later(() => {
