@@ -333,7 +333,7 @@ dialog.zoom::backdrop{background:rgba(14,16,20,.88)}
 .mk.added{color:var(--done)}
 .mk.removed{color:var(--fg3);text-decoration:line-through}
 /* 左欄清單：段標（做完的週）、清單最上面那行結果字 */
-.lsec{color:var(--fg2);font-weight:700;padding:10px 0 0}
+.lsec{color:var(--fg2);font-weight:700;padding:10px 0 4px;position:sticky;top:-10px;z-index:1;background:var(--bg)}   /* 週別小標：清單很長時捲動中黏在面板內容頂端，看得出現在捲到哪一週；top 抵掉 .pb 上方 10px 內距，捲過去的字不從小標上面露出來 */
 .lsec:first-child,.lres:empty+.lsec{padding-top:2px}
 .lres{display:block;margin-bottom:6px;white-space:normal}
 .lres:empty{display:none}
@@ -367,3 +367,6 @@ dialog.zoom::backdrop{background:rgba(14,16,20,.88)}
 /* 考題的作答格：佔滿那列 */
 .lc .qa{width:100%;min-height:56px;resize:vertical;margin-top:6px}
 .quizx .qa{width:100%;min-height:56px;resize:vertical;margin:6px 0}   /* 看回報〔附 1 題〕展開的那題（列下與面板裡） */
+/* 考題看了答案：答案原地展開在那題下面，淡藍底一塊，按〔知道了〕才搬走 */
+.ans{background:var(--selbg);border-radius:6px;padding:7px 10px;margin-top:6px;overflow-wrap:anywhere}
+.ans b{margin-right:4px}
