@@ -187,6 +187,8 @@ fn one_broken_job_does_not_spoil_the_rest() {
     }
 }
 
+/// 取消的表壞了照樣讀得出來、什麼都不帶。守不到「有沒有去讀表」：讀壞會被吞、取消的進度格本來就是空的，
+/// 讀了跟沒讀輸出一樣；不讀這件事由 `read.rs` 那段分狀態的註解負責。
 #[test]
 fn a_cancelled_job_does_not_read_back_its_table() {
     let dir = temp_dir("read-each-done");
