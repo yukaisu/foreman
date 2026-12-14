@@ -8,7 +8,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman::cmd_table::read_under;
-use foreman::cmd_walk::{Ended, Script, step_limit, walk};
+use foreman::cmd_walk::{Ended, Script, exit_code, step_limit, walk};
 use foreman_core::snapshot;
 use foreman_core::table::{Body, Table, Value};
 use std::path::{Path, PathBuf};
@@ -287,6 +287,7 @@ fn wrong_arguments_exit_2_and_say_which() {
         ),
         (code_change(&["--fail", "plan=101"]), "收到「101」"),
         (code_change(&["--reject", "confirm-ok=x"]), "收到「x」"),
+        (code_change(&["--fail", "plan=+3"]), "收到「+3」"),
         (
             code_change(&["--given", "risk=high"]),
             "--given risk 給了兩次",
@@ -457,4 +458,42 @@ fn the_worst_legal_arguments_stay_within_the_step_limit() {
         "{}",
         lines.join("\n")
     );
+}
+
+#[test]
+fn out_of_step_and_too_long_exit_3_never_0() {
+    // 兩道保險擋下時不能被當成走完：對到 3，只有正常停下是 0。
+    let why = "x".to_string();
+    assert_eq!(exit_code(&Ended::OutOfStep { why }), 3);
+    assert_eq!(exit_code(&Ended::TooLong { steps: 9 }), 3);
+    assert_eq!(exit_code(&Ended::Settled), 0);
+}
+
+#[test]
+fn a_hundred_times_is_accepted_and_used_up() {
+    // 次數上限 100 收、101 不收（101 在參數錯誤那支）。
+    let (code, out, err) = foreman(&code_change(&["--reject", "confirm-ok=100"]));
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.contains("假的退回（--reject 的第 100 次）"), "{out}");
+    assert!(!out.contains("提醒："), "{out}");
+}
+
+#[test]
+fn wrong_flags_are_listed_together_with_the_usage() {
+    // 旗標寫錯的幾種一次列完，不必改一個跑一次；接著印用法。
+    let (code, out, err) = foreman(&["table", "walk", "--bogus", "a=1", "--fail", "plan", "--set"]);
+    assert_eq!(code, Some(2), "{out}{err}");
+    assert!(out.is_empty(), "{out}");
+    let head: Vec<&str> = err.lines().take(4).collect();
+    assert_eq!(
+        head,
+        [
+            "沒給步驟表",
+            "不認得的旗標 --bogus",
+            "--fail 要寫成 名字=值，收到「plan」",
+            "--set 後面要接 名字=值",
+        ],
+        "{err}"
+    );
+    assert_eq!(err.lines().nth(4), Some("用法："), "{err}");
 }

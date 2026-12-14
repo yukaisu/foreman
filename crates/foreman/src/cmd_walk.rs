@@ -23,17 +23,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-/// 開子工作的格子一律當成開了幾件假的子工作。
+/// 開子工作的格子一律當成開了幾件假的子工作。兩件就看得出「開了好幾件、全部做完才往下」；
+/// 之後要模擬子工作被取消（一件取消、一件做完）時再看要不要改成可以指定。
 const FAKE_CHILDREN: usize = 2;
 
 /// `--fail`、`--reject` 的次數最多幾次：再多也看不出更多東西，又讓步數上限大到失去意義。
+/// 表裡的 `on_fail.max` 上限是 20、關卡退回沒有上限；真的有表要試超過 100 次的退回時再放寬。
 const MAX_TIMES: u32 = 100;
 
 pub fn main(args: &[OsString], usage: &str) -> u8 {
     let parsed = match parse(args) {
         Ok(p) => p,
-        Err(why) => {
-            eprintln!("{why}\n{usage}");
+        Err(problems) => {
+            eprintln!("{}\n{usage}", problems.join("\n"));
             return exit::BAD_INPUT;
         }
     };
@@ -78,18 +80,22 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         frozen.files.len()
     ));
     say(&format!("假工作帶的資料：{}", carried(&script)));
-    match walk(table, &script, step_limit(table, &script), &mut |line| {
+    let ended = walk(table, &script, step_limit(table, &script), &mut |line| {
         say(line)
-    }) {
+    });
+    match &ended {
+        Ended::Settled => {}
+        Ended::OutOfStep { why } => eprintln!("程式自己對不上：{why}"),
+        Ended::TooLong { steps } => eprintln!("走了 {steps} 步還沒停，可能是程式的錯"),
+    }
+    exit_code(&ended)
+}
+
+/// 走一遍的結果對到結束碼。對不上、走到上限都是 3：不能被當成走完（tests/cli_walk.rs 釘著）。
+pub fn exit_code(ended: &Ended) -> u8 {
+    match ended {
         Ended::Settled => exit::OK,
-        Ended::OutOfStep { why } => {
-            eprintln!("程式自己對不上：{why}");
-            exit::OUT_OF_STEP
-        }
-        Ended::TooLong { steps } => {
-            eprintln!("走了 {steps} 步還沒停，可能是程式的錯");
-            exit::OUT_OF_STEP
-        }
+        Ended::OutOfStep { .. } | Ended::TooLong { .. } => exit::OUT_OF_STEP,
     }
 }
 
@@ -335,8 +341,10 @@ struct Parsed {
     reject: Vec<(String, String)>,
 }
 
-/// 讀參數：表一個，四種旗標都接 `名字=值`、可以給好幾次，位置不限。打錯回一句中文，由呼叫的一方印用法。
-fn parse(args: &[OsString]) -> Result<Parsed, String> {
+/// 讀參數：表一個，四種旗標都接 `名字=值`、可以給好幾次，位置不限。打錯的全部列出來（一筆一句），
+/// 由呼叫的一方印用法。
+fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
+    let mut problems = Vec::new();
     let mut parsed = Parsed::default();
     let mut table: Option<PathBuf> = None;
     let mut it = args.iter();
@@ -347,30 +355,48 @@ fn parse(args: &[OsString]) -> Result<Parsed, String> {
             "--set" => &mut parsed.set,
             "--fail" => &mut parsed.fail,
             "--reject" => &mut parsed.reject,
-            f if f.starts_with("--") => return Err(format!("不認得的旗標 {f}")),
+            f if f.starts_with("--") => {
+                // 後面接的是「名字=值」就當成它的值一起跳過，免得再被當成第二份表；不像值的留給下一圈讀。
+                problems.push(format!("不認得的旗標 {f}"));
+                let next = it.clone().next().map(|a| a.to_string_lossy().into_owned());
+                if next.is_some_and(|v| v.contains('=') && !v.starts_with("--")) {
+                    it.next();
+                }
+                continue;
+            }
             _ => {
-                if let Some(first) = &table {
-                    return Err(format!(
+                match &table {
+                    Some(first) => problems.push(format!(
                         "只能給一份步驟表，收到 {} 和 {}",
                         first.display(),
                         Path::new(arg).display()
-                    ));
+                    )),
+                    None => table = Some(PathBuf::from(arg)),
                 }
-                table = Some(PathBuf::from(arg));
                 continue;
             }
         };
         let Some(value) = it.next() else {
-            return Err(format!("{flag} 後面要接 名字=值"));
+            problems.push(format!("{flag} 後面要接 名字=值"));
+            break;
         };
         let value = value.to_string_lossy();
         match value.split_once('=') {
             Some((name, v)) if !name.is_empty() => list.push((name.to_string(), v.to_string())),
-            _ => return Err(format!("{flag} 要寫成 名字=值，收到「{value}」")),
+            _ => problems.push(format!("{flag} 要寫成 名字=值，收到「{value}」")),
         }
     }
-    parsed.table = table.ok_or("沒給步驟表")?;
-    Ok(parsed)
+    match table {
+        Some(table) if problems.is_empty() => {
+            parsed.table = table;
+            Ok(parsed)
+        }
+        Some(_) => Err(problems),
+        None => {
+            problems.insert(0, "沒給步驟表".to_string());
+            Err(problems)
+        }
+    }
 }
 
 /// 照表驗參數，錯的全部列出來（一筆一行）。
@@ -443,10 +469,12 @@ fn check(table: &Table, parsed: &Parsed) -> Result<Script, Vec<String>> {
             } else {
                 &mut script.fail
             };
+            // 只收半形數字：`+3`、全形數字這類 `parse` 會收或看起來像數字的，一律算不對。
+            let digits = !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_digit());
             let times = raw
                 .parse::<u32>()
                 .ok()
-                .filter(|n| (1..=MAX_TIMES).contains(n));
+                .filter(|n| digits && (1..=MAX_TIMES).contains(n));
             let Some(step) = table.steps.iter().find(|s| s.id == *id) else {
                 problems.push(format!("{flag} {id}：表裡沒有這一格"));
                 continue;
