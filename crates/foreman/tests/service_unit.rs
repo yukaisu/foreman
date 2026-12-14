@@ -17,7 +17,7 @@ mod worker_common;
 use foreman::cmd_run::{Ai, DEFAULT_EVERY, Opts};
 use foreman::cmd_service::{
     Cmd, Owned, Places, Systemctl, Unit, check_name, install, owned, parse, quote, quote_exe,
-    remove, unit_text, watch,
+    remove, start_and_watch, unit_text, watch,
 };
 use foreman::exit;
 use std::ffi::OsString;
@@ -787,4 +787,65 @@ fn install_refuses_a_database_whose_command_channel_path_is_too_long() {
         exit::BAD_INPUT
     );
     assert!(!s.file().exists(), "路徑太長也寫了服務檔");
+}
+
+/// 假扮 `systemctl`：`restart` 一律回失敗（像系統先看到程式結束、回「起不了」），同時留一個記號檔；
+/// `show` 照記號檔在不在印起之前或起之後的 `InvocationID`，其餘照 `shown`。
+/// `before` 是 `None` 時，起之前的 `show` 本身就失敗（問不到）。
+fn fake_restart_fails(dir: &Path, name: &str, before: Option<&str>, after: &str) -> Systemctl {
+    let path = dir.join(name);
+    let shown = "ActiveState=failed SubState=failed Result=exit-code ExecMainCode=1 ExecMainStatus=3 NRestarts=0";
+    let before_show = match before {
+        Some(id) => format!("printf '%s\\n' {shown} 'InvocationID={id}'; exit 0"),
+        None => "echo 問不到 >&2; exit 1".to_string(),
+    };
+    write_script(
+        &path,
+        &format!(
+            "#!/bin/sh\nm=\"$0.restarted\"\ncase \"$2\" in\n  show) if [ -e \"$m\" ]; then printf '%s\\n' {shown} 'InvocationID={after}'; exit 0; else {before_show}; fi;;\n  restart) : > \"$m\"; echo 壞了 >&2; exit 1;;\nesac\nexit 0\n"
+        ),
+    );
+    Systemctl::with_program(path)
+}
+
+#[test]
+fn restart_refused_but_started_this_time_tells_the_exit_code() {
+    let dir = temp_dir("service-unit-restart-refused");
+    let busy = "控制程式起來後馬上結束了，結束碼 3（另一支程式正在寫同一個資料檔）";
+    let refused = "叫系統起它失敗：systemctl --user restart x.service 失敗：結束碼 1：壞了";
+    for (label, before, after, want) in [
+        // 系統回起不了，但這次真的起過（編號換了）：看它怎麼結束的。拿掉「起不了也看」這列紅。
+        ("changed", Some("aaa"), "bbb", busy),
+        // 第一次裝、或失敗狀態剛被 reset-failed 清掉：起之前是空字串，也算這次起過。
+        // 把空字串當成問不到，這列紅。
+        ("first", Some(""), "bbb", busy),
+        // 編號沒換：這次根本沒起，結束碼是上一次留下的，照舊說系統那句。拿掉「這次真的起過」這列紅。
+        ("same", Some("aaa"), "aaa", refused),
+        // 起之後還是空的：沒起過。
+        ("empty-after", Some(""), "", refused),
+        // 起之前問不到：分不出是不是這次，照舊說系統那句。
+        ("unknown", None, "bbb", refused),
+    ] {
+        let sys = fake_restart_fails(&dir, label, before, after);
+        assert_eq!(
+            start_and_watch(&sys, "x.service"),
+            Err(want.to_string()),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn exit_code_203_says_the_program_could_not_run() {
+    let dir = temp_dir("service-unit-exit-203");
+    let sys = fake(
+        &dir,
+        "exec",
+        "*",
+        "ActiveState=failed SubState=failed Result=exit-code ExecMainCode=1 ExecMainStatus=203 NRestarts=0",
+    );
+    assert_eq!(
+        watch(&sys, "x.service"),
+        Err("控制程式起來後馬上結束了，結束碼 203（執行檔不在或不能執行）".to_string())
+    );
 }

@@ -14,6 +14,7 @@
 //!   沒達成才印原文、回 2，不重試（是人下的指令，印原文讓他重下）。`daemon-reload` 例外：失敗直接回錯，
 //!   沒 reload 時問到的狀態判不準。
 //! - 起了之後看 3 秒：中途停了、等著被系統重起、或系統已經重起過，就照實說「沒起來」和結束碼、回 1，服務檔留著。
+//!   系統回「起不了」、但這次真的起過時也看（控制程式起來馬上結束時系統可能先回失敗，見 `start_and_watch`）。
 //!
 //! 刻意不處理：
 //! - 連續當掉撞到系統的上限（60 秒內起 5 次）停下時不通知，要自己 `systemctl --user status` 看；
@@ -482,6 +483,14 @@ impl Systemctl {
         })
     }
 
+    /// 這個單位這一次起的編號（`InvocationID`，系統每起一次換一個）。系統不認得、或還沒起過、
+    /// 或失敗狀態剛被 `reset-failed` 清掉時是空字串（2026-12-14 實測：`install` 起之前多半就是空的）；
+    /// 只有 `show` 指令本身失敗才回錯。
+    pub fn invocation(&self, unit: &str) -> Result<String, String> {
+        self.show(unit, &["InvocationID"])
+            .map(|p| prop(&p, "InvocationID").to_string())
+    }
+
     /// 起：沒在跑就起，在跑就停掉再起（換上新的服務檔）。不再問，起了之後由呼叫的一方看 3 秒。
     pub fn restart(&self, unit: &str) -> Result<(), String> {
         match self.call(&["restart", unit])? {
@@ -674,12 +683,7 @@ pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Sy
         eprintln!("{e}");
         return exit::SYSTEM_FAILED;
     }
-    // 一律 restart：檔被人刪過、單位卻還在跑時，start 什麼都不做，會跑著舊參數卻說起好了。
-    let up = match sys.restart(&file_name) {
-        Ok(()) => watch(sys, &file_name),
-        Err(e) => Err(format!("叫系統起它失敗：{e}")),
-    };
-    match up {
+    match start_and_watch(sys, &file_name) {
         Ok(()) => {
             say(&format!(
                 "{}，也起好了（等了 {} 秒還在跑）。看它在做什麼：journalctl --user -u {name} -f",
@@ -729,6 +733,34 @@ fn not_ours(how: Owned, name: &str, runtime: bool, file: &Path) -> String {
         if runtime { " --runtime" } else { "" },
         crate::cmd_job::shell_word(&file.to_string_lossy())
     )
+}
+
+/// 起服務、看 `WATCH_FOR`，回沒起來的原因（`install` 印這一句）。
+/// 一律 restart：檔被人刪過、單位卻還在跑時，start 什麼都不做，會跑著舊參數卻說起好了。
+/// 控制程式起來後幾十毫秒就結束時（例如另一支程式握著資料檔，結束碼 3），系統可能先看到它結束、
+/// 還沒算它起好，restart 就回失敗（2026-12-14 實測：機器忙時 300 次有 108 次）。所以起不了也照樣看它怎麼結束的，
+/// 只多一道：這次真的起過（起之後的 `InvocationID` 不是空的、跟起之前不同）才看，不然讀到的是上一次留下的結束碼。
+/// 起之前是空字串也算不同：`install` 先 `reset-failed`，那一步會把停在失敗的單位整個清掉、編號變空。
+/// 起之前或之後問不到（`show` 本身失敗）、之後是空的、前後相同：照舊說系統回的那句。
+/// 拿掉「起不了也看」tests/service_unit.rs 的「起不了」第一列會紅；拿掉「這次真的起過」第三列會紅；
+/// 把起之前的空字串當成問不到，第二列（第一次裝）會紅。
+pub fn start_and_watch(sys: &Systemctl, unit: &str) -> Result<(), String> {
+    let before = sys.invocation(unit);
+    match sys.restart(unit) {
+        Ok(()) => watch(sys, unit),
+        Err(e) => {
+            let after = sys.invocation(unit);
+            let this_time = match (&before, &after) {
+                (Ok(before), Ok(after)) => !after.is_empty() && after != before,
+                _ => false,
+            };
+            if this_time {
+                watch(sys, unit)
+            } else {
+                Err(format!("叫系統起它失敗：{e}"))
+            }
+        }
+    }
 }
 
 /// 起了之後看 `WATCH_FOR`：每次都要是 `active/running`、也沒被系統重起過才算起好了。
@@ -791,6 +823,8 @@ fn meaning(code: i64) -> &'static str {
         Ok(c) if c == exit::BAD_INPUT => "（參數或檔案錯了）",
         Ok(c) if c == exit::BUSY => "（另一支程式正在寫同一個資料檔）",
         Ok(c) if c == exit::TRY_AGAIN => "（寫資料檔的那一半停了，系統會再起）",
+        // systemd 執行不了程式時記的碼（EXIT_EXEC）：檢查之後、起之前執行檔被刪掉或改掉權限。
+        Ok(203) => "（執行檔不在或不能執行）",
         _ => "",
     }
 }
