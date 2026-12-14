@@ -490,6 +490,22 @@ fn busy_lock_exits_75() {
     assert!(!text.contains("巡查開始"), "{text}");
 }
 
+/// 紀錄檔讀不到（這裡放成資料夾，跟權限、磁碟壞掉同一條路）：結束碼 75、不先驗也不巡；
+/// 當成空的會把驗過的全部重驗一次，那是讀得懂但真的空時才該做的事。
+#[test]
+fn unreadable_record_exits_75() {
+    let s = Scene::new("unreadable");
+    fake_claude(&s.bin, "good");
+    std::fs::create_dir_all(s.paths.record()).unwrap();
+    let mut run = s.run();
+    let status = run.wait(Duration::from_secs(10));
+    let text = run.text();
+    assert_eq!(status.code(), code(exit::TRY_AGAIN), "{text}");
+    assert!(text.contains("讀不到"), "{text}");
+    assert!(!text.contains("先驗"), "{text}");
+    assert!(!text.contains("巡查開始"), "{text}");
+}
+
 /// 一份驗過的都沒有、先驗沒驗成（API 一直回 529）：結束碼 78、記沒驗成第 1 次；
 /// 馬上再開：還沒到再試的時間，不重驗、直接 78。
 #[test]
