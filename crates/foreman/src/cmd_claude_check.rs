@@ -305,6 +305,19 @@ pub struct Setup {
     pub model: String,
 }
 
+impl Setup {
+    /// `foreman run --ai claude` 開場驗用的設定：工人是這支程式自己、模型用預設。
+    pub fn for_run(path_env: String, prepend: Option<String>) -> Result<Setup, String> {
+        let exe = std::env::current_exe().map_err(|e| format!("找不到這支程式自己在哪：{e}"))?;
+        Ok(Setup {
+            exe,
+            path_env,
+            prepend,
+            model: DEFAULT_MODEL.to_string(),
+        })
+    }
+}
+
 /// 讀 `claude-check` 後面的參數。每個旗標接一個值、給兩次算打錯；全部錯一起回。
 pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
     let (mut candidate, mut db, mut model, mut prepend) = (None, None, None, None);

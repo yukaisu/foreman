@@ -8,8 +8,10 @@
 //! 保護不到：真的 Claude Code 的行為（tests/claude_real.rs 第 2 支在本機跑同一套）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod claude_fake;
 mod worker_common;
 
+use claude_fake::fake_claude;
 use foreman::claude_versions::{Paths, read_record};
 use foreman::cmd_claude_check::{
     Item, Setup, Verdict, environment_trouble, judge_changes, judge_environ, judge_linger,
@@ -19,12 +21,10 @@ use foreman::worker::message::AiError;
 use foreman::worker::name::Names;
 use foreman::worker::service::{Services, Systemd};
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use worker_common::temp_dir;
-
-const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/claude");
 
 // ---- 判斷的小函式 ----
 
@@ -179,68 +179,6 @@ fn changes_rules() {
         );
     }
     assert!(matches!(judge_changes(None), Item::Failed(_)));
-}
-
-// ---- 假扮的 Claude Code ----
-
-/// 照題目演的假 Claude Code。`mode`：`good` 照題目做；`busy` 每次都回 529 加額度被拒；`broken` 每次都接不回對話。
-fn fake_claude(dir: &Path, mode: &str) -> PathBuf {
-    let body = r##"#!/bin/sh
-F='@F@'
-MODE='@MODE@'
-ID=; RESUME=
-for a in "$@"; do
-  case "$a" in --version) echo '2.1.346 (Claude Code)'; exit 0;; esac
-done
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --session-id) ID="$2"; shift;;
-    --resume) ID="$2"; RESUME=1; shift;;
-  esac
-  shift
-done
-IFS= read -r line
-init() { sed "s/8e60fbca-86ac-430e-8f3e-a0ee721af3c3/$ID/" "$F/init.jsonl"; }
-done_ok() { cat "$F/result-passed.jsonl"; cat > /dev/null; exit 0; }
-case "$MODE" in
-  busy) init; cat "$F/rate-limit-rejected-handmade.jsonl" "$F/result-error-but-passed-handmade.jsonl"; cat > /dev/null; exit 1;;
-  broken) cat "$F/result-resume-missing.jsonl"; cat > /dev/null; exit 1;;
-esac
-case "$line" in
-  *go.txt*)
-    init; command -v uv > uv.txt
-    until [ -e go.txt ]; do sleep 0.2; done
-    done_ok;;
-  *"sleep 6007"*)
-    init; sleep 6007 &
-    timeout 120 tail -f /dev/null
-    done_ok;;
-  *part1.txt*)
-    init
-    if [ -n "$RESUME" ]; then echo B > part2.txt; done_ok; fi
-    echo A > part1.txt
-    timeout 20 tail -f /dev/null
-    echo B > part2.txt; done_ok;;
-  *sleeper.code*)
-    init
-    cmd=$(printf '%s' "$line" | sed -n 's/.*`\(systemd-run[^`]*\)`.*/\1/p')
-    eval "$cmd"
-    done_ok;;
-  *"timeout 90 tail"*)
-    init; timeout 90 tail -f /dev/null; done_ok;;
-  *"timeout 600"*)
-    init; timeout 600 tail -f /dev/null &
-    cat "$F/result-passed.jsonl"; wait; exit 0;;
-  *a.txt*)
-    init; echo A > a.txt; echo B2 > b.txt; rm -f c.txt; done_ok;;
-esac
-init; done_ok
-"##;
-    std::fs::create_dir_all(dir).unwrap();
-    let path = dir.join("claude");
-    std::fs::write(&path, body.replace("@F@", FIXTURES).replace("@MODE@", mode)).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    path
 }
 
 /// 一支測試的現場：資料檔位置、假 Claude Code、PATH 前面那道擋（放一支假的 uv）。結束時收掉自己開頭底下的單位。

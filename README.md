@@ -382,9 +382,11 @@ cat "$RUN/result.json"
 
 ### 叫真的 Claude Code
 
-`foreman run --ai claude` 把 AI 格子交給真的 Claude Code，不加就是假 AI。先在同一個終端機確認 `claude` 找得到、已經用訂閱登入（`claude` 能開對話就是登入了）；它會用你的訂閱額度。`foreman run` 啟動時在自己的 PATH 找 `claude`（只看絕對路徑的資料夾），找不到印 `找不到 claude：PATH 裡每個資料夾都沒有（--ai claude 要先裝好 Claude Code 並登入）`、結束碼 2，一輪都不巡。登入過期這裡驗不出來：第一格會以「Claude Code 回報出錯」停下等你，重新登入後用 `job retry` 再跑。
+`foreman run --ai claude` 把 AI 格子交給真的 Claude Code，不加就是假 AI。先在同一個終端機確認 `claude` 找得到、已經用訂閱登入（`claude` 能開對話就是登入了）；它會用你的訂閱額度。`foreman run` 啟動時在自己的 PATH 找 `claude`（只看絕對路徑的資料夾），找不到印 `找不到 claude：PATH 裡每個資料夾都沒有（--ai claude 要先裝好 Claude Code 並登入）`、結束碼 2，一輪都不巡。找到之後只用在這台機器驗過的版本（見下面〈Claude Code 升版怎麼驗〉）：第一次用時會先驗約 3 分鐘。登入過期這裡驗不出來：第一格會以「Claude Code 回報出錯」停下等你，重新登入後用 `job retry` 再跑。
 
-走一遍（在 repo 根目錄；會叫一次最便宜的模型）：
+這台機器有「新版套件上傳滿 7 天才准裝」這類包在安裝工具外面的擋法時，加 `--ai-path-prepend <放那道擋的資料夾>`，把它排到 AI 找程式的最前面；不排最前面，AI 會直接找到真的安裝工具、繞過那道擋。沒給時開場印 `沒設 --ai-path-prepend：AI 裝套件不會經過你放在前面的那道擋`。
+
+走一遍（在 repo 根目錄；第一次會先驗約 3 分鐘、約 8 次最便宜模型的額度，之後叫一次）：
 
 ```
 DB=/tmp/foreman-claude-demo.db
@@ -396,18 +398,18 @@ cargo run -q --locked -p foreman -- job new /tmp/foreman-claude-demo-tables/hell
 cargo run -q --locked -p foreman -- run --ai claude --ledger /tmp/foreman-claude-demo.log --tables /tmp/foreman-claude-demo-tables --db "$DB"
 ```
 
-開場第二行應該是 `AI 格子交給工人做（真的 Claude Code：/home/<你>/.local/bin/claude），…`，幾秒後印 `第 N 輪：收了結果 1 筆`。按 Ctrl-C 停下，再看：
+第一次會先印 `還沒有驗過的 Claude Code：先驗 2.1.346（…）`，接著七項各一行 `驗 2.1.346： 1 啟動並交回結果…  過  8 秒` 與 `驗 2.1.346：過了：之後控制程式改用 2.1.346。報告在 …`（版本號與秒數照你的機器）。開場第二行應該是 `AI 格子交給工人做（真的 Claude Code 2.1.346，驗過的那一份：/tmp/foreman-claude-demo.db-claude/bin/2.1.346/claude），…`，幾秒後印 `第 N 輪：收了結果 1 筆`。按 Ctrl-C 停下，再看：
 
 ```
 cat /tmp/foreman-claude-demo.db-work/j1/hello.txt
 cat /tmp/foreman-claude-demo.db-runs/j1-r1/result.json
 ```
 
-應該看到 `OK`（AI 常不寫換行，下一道的輸出會接在它後面）與 `{"format":1,"run":1,"outcome":{"kind":"passed"},"conversation_id":"<36 個字的編號>"}`。
+應該看到 `OK`（AI 常不寫換行，下一道的輸出會接在它後面）與 `{"format":1,"run":1,"outcome":{"kind":"passed"},"conversation_id":"<36 個字的編號>","api_key_source":"none","result_line_at":<毫秒>}`。後兩欄是 `claude-check` 用的（登入方式、工人收到結果的時間）；Claude Code 自己回報出錯時還多一欄 `ai_error`，照抄它回報的原值。
 
 跟假 AI 不一樣的地方：
 
-- **怎麼起**：參數全由 `crates/foreman/src/worker/claude.rs` 組，每一項為什麼要帶寫在那裡。不讀你家目錄的設定、規則、檢查與外掛工具（安全模式），所以 AI 資料夾裡的 `CLAUDE.md` 也不讀；對話紀錄保留天數明寫成 365 天。AI 的環境帶 `foreman run` 自己的 PATH，拿掉 `ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`。
+- **怎麼起**：參數全由 `crates/foreman/src/worker/claude.rs` 組，每一項為什麼要帶寫在那裡。不讀你家目錄的設定、規則、檢查與外掛工具（安全模式），所以 AI 資料夾裡的 `CLAUDE.md` 也不讀；對話紀錄保留天數明寫成 365 天。AI 的環境帶 `foreman run` 自己的 PATH（`--ai-path-prepend` 的資料夾排最前面）與 `DISABLE_AUTOUPDATER=1`（不讓控制程式叫起來的 AI 把你電腦上的 Claude Code 升版），拿掉 `ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`。
 - **過不過**：AI 照固定格式填一張表（`passed` 或 `failed` 加原因），只看這張表。Claude Code 自己回報出錯（額度用完、連不上、接不回對話）一律算「沒做完」停下等你，不算「不過」。
 - **AI 碰得到什麼**：它用的是你的帳號，程式沒有另外關它，讀檔、改檔、下任何指令都准（讀得到改得到你讀得到改得到的一切，也連得上網路）；其他會跳出詢問的動作一律自動拒絕，被擋了幾個印在工人的紀錄（`journalctl --user -u <工人單位>`）。照平常習慣叫系統另開服務會失敗（AI 的環境拿掉了 `XDG_RUNTIME_DIR`、`DBUS_SESSION_BUS_ADDRESS`，見上面〈工人〉講環境那段）；它故意把設定加回去就擋不住。
 - **被砍**：只對 Claude Code 那一支送 SIGTERM 時它用結束碼 143 結束，工人當成被砍、不寫結果，控制程式重派。重派後拿對話編號接回同一段對話，題目多一段「上一次做到一半被中斷了」。
@@ -415,14 +417,44 @@ cat /tmp/foreman-claude-demo.db-runs/j1-r1/result.json
 - 題目裡 `fake:` 開頭的行只有假 AI 認得，真的 Claude Code 會當成題目的一部分；那種步驟表不要配 `--ai claude`。
 - 裝成常駐服務（`foreman service install`）照舊是假 AI：服務檔不帶 `--ai`，服務的環境裡 PATH 也沒有 `claude`。
 
-真的叫 Claude Code 的五支測試在 `crates/foreman/tests/claude_real.rs`，GitHub 上不跑（沒有登入）。改到 `worker/claude.rs`、`worker/launch.rs` 或工人起 AI 那一段的人，合併前在本機跑；第一次在一台機器上跑先只跑第 1 支：
+#### Claude Code 升版怎麼驗
+
+Claude Code 自己會升版（一兩天一版）。控制程式只從「在這台機器驗過」的那一份起 AI：驗過的版本複製一份放在資料檔旁邊的 `<資料檔>-claude/bin/<版本>/claude`，紀錄在同一個資料夾的 `versions.json`，每次驗的報告在 `reports/`。驗的是固定的七項，只看檔案、程序、系統裡的服務單位與對話編號，不看 AI 講的話：
+
+1. 啟動並交回結果：訂閱登入、AI 的環境沒有名字像金鑰的變數、自動更新關著、AI 找到的 `uv` 在 `--ai-path-prepend` 底下
+2. 收掉工人時，連 AI 自己在背景開的程式一起收掉
+3. 工人被砍後，下一個工人接回同一段對話
+4. AI 叫系統另外開一支程式，開不出去
+5. 結束要求只送給 Claude Code 本身時，它不交結果，控制程式當成被砍、重派
+6. AI 交了結果、背景程式還在跑：60 秒後連背景程式整組收掉，照它交的結果算
+7. AI 新增、修改、刪掉的檔，工人取回的清單一筆不差
+
+手動驗一版（約 3 分鐘、約 8 次最便宜模型的額度；`--db` 跟 `foreman run` 用的同一份）：
+
+```
+cargo run -q --locked -p foreman -- claude-check --candidate "$(command -v claude)" --db /tmp/foreman-claude-demo.db
+```
+
+應該看到七項各一行，最後 `驗 <版本>：過了：之後控制程式改用 <版本>。報告在 …`，結束碼 0。結果分三種：
+
+| 結果 | 結束碼 | 之後怎麼做 |
+|---|---|---|
+| 過 | 0 | 下次開 `foreman run --ai claude` 就用這一版 |
+| 沒過：行為跟以前不一樣（例如背景程式收不掉） | 1 | 記下第幾項與原因，不再自動重驗；控制程式繼續用上一個驗過的版本。修好或換版後手動再跑一次 |
+| 沒驗成：看得出是環境問題（API 回 429／5xx、額度狀態不是 allowed、AI 沒照題目做、拿不到 AI 程序的環境） | 75 | 不代表新版壞了：隔 1、2、4、8 小時再試，四次都沒驗成就停、等你手動跑 |
+
+另一個驗正在跑（同一個資料夾的 `lock` 被拿著）也回 75；Ctrl-C 中斷回 75、不寫紀錄。參數錯回 2。
+
+`foreman run --ai claude` 開場照紀錄決定用哪一份：PATH 上那支驗過就用它複製的那份；沒驗過、但有驗過的舊版，先用舊版並印 `Claude Code 有新版 <版本>，還沒驗：先用驗過的 <舊版>；要換過去先跑 foreman claude-check --candidate …`；一份驗過的都沒有就先在前景驗，過了用、沒過或沒驗成印原因並以結束碼 78 結束（驗到一半按 Ctrl-C 結束碼 0、不寫紀錄）。換到新的一版時只留正在用的與上一個驗過的兩份（每份約 300 MB）。跑著的時候正在用的那一份被刪掉也以 78 結束，重開就會改用上一個驗過的或先驗。開著不關時自己發現新版、在背景驗、中途換過去，之後的版本才有。
+
+真的叫 Claude Code 的三支測試在 `crates/foreman/tests/claude_real.rs`，GitHub 上不跑（沒有登入）。改到 `worker/claude.rs`、`worker/launch.rs`、工人起 AI 那一段或 `claude-check` 的人，合併前在本機跑；第一次在一台機器上跑先只跑第 1 支：
 
 ```
 PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_real starts_and_returns -- --ignored --nocapture
 PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_real -- --ignored --test-threads=1 --nocapture
 ```
 
-第一道應該看到 `超過 30 天的對話紀錄：跑前 N 份、跑後 N 份`（兩個數一樣）與 `test result: ok. 1 passed`；數字變少就停下、不要再跑（Claude Code 清掉了你的舊對話紀錄）。第二道約一分鐘、六次模型呼叫，最後 `test result: ok. 5 passed`。紅了先看它貼出的 `ai-stderr.log` 與結果：原因是「Claude Code 回報出錯」多半是登入過期或額度用完，重新登入或等額度回來再跑。
+第一道應該看到 `超過 30 天的對話紀錄：跑前 N 份、跑後 N 份`（兩個數一樣）與 `test result: ok. 1 passed`；數字變少就停下、不要再跑（Claude Code 清掉了你的舊對話紀錄）。第二道約五分鐘、約十二次模型呼叫（第 2 支跑 `claude-check` 七項；要一起驗 7 天那道擋，加環境變數 `FOREMAN_TEST_AI_PATH_PREPEND=<那個資料夾>`），最後 `test result: ok. 3 passed`。紅了先看它貼出的 `ai-stderr.log` 與結果：原因是「Claude Code 回報出錯」多半是登入過期或額度用完，重新登入或等額度回來再跑。
 
 ### 系統裡的工人
 
@@ -676,9 +708,10 @@ cargo run -q --locked -p foreman -- run --ledger "$LEDGER" --tables examples/tab
 | 結束碼 | 什麼時候 |
 |---|---|
 | 0 | 按 Ctrl-C 或收到 SIGTERM，做完那一輪停下 |
-| 2 | 參數打錯、資料檔還不在、`--tables` 不是資料夾、`--ledger` 放的資料夾不在、`--ai claude` 在 PATH 找不到 `claude`（幾個錯一起印）；指令通道開不了（資料檔路徑太長、連接口的路徑超過系統上限 107 個位元組，換短一點的路徑；或建不了檔） |
+| 2 | 參數打錯、資料檔還不在、`--tables` 不是資料夾、`--ledger` 放的資料夾不在、`--ai-path-prepend` 的資料夾不在、`--ai claude` 在 PATH 找不到 `claude`（幾個錯一起印），或讀不到它的版本又沒有驗過的舊版；指令通道開不了（資料檔路徑太長、連接口的路徑超過系統上限 107 個位元組，換短一點的路徑；或建不了檔） |
 | 3 | 另一支程式正在寫同一個資料檔 |
-| 75 | 跑到一半寫資料檔的那一支停了（暫時失敗，重起一次通常就好；裝成服務時系統會自己重起） |
+| 75 | 跑到一半寫資料檔的那一支停了（暫時失敗，重起一次通常就好；裝成服務時系統會自己重起）；`--ai claude` 開場時另一個驗 Claude Code 的正在跑 |
+| 78 | `--ai claude` 沒有驗過、能用的 Claude Code：開場先驗沒過或沒驗成、這一版之前沒過又沒有舊版，或跑著的時候正在用的那一份被刪掉（見〈Claude Code 升版怎麼驗〉；重起會先驗、要用額度，所以交給人） |
 | 130、143 | 第二次按 Ctrl-C（130）或第二次 SIGTERM（143），馬上停 |
 
 被強制砍（`kill -9`）也不重做：`run_kill` 這支測試真的起 `foreman run`、隨機等一下就 `kill -9`，重複 30 次：

@@ -58,6 +58,16 @@ fn claude() -> String {
         .expect("PATH 裡找不到 claude：先裝好 Claude Code，或在指令前加 PATH=\"$HOME/.local/bin:$PATH\"")
 }
 
+/// 三支共用一份 Claude Code 版本紀錄（資料檔旁邊的 `-claude/` 換成指到同一個資料夾的捷徑）：第 1、3 支經過
+/// `foreman run --ai claude`，沒有驗過的版本時會先驗七項；共用之後整輪只驗一次（第 2 支照名字排在前面，先驗）。
+fn share_versions(db: &Path) {
+    let shared = Path::new(env!("CARGO_TARGET_TMPDIR")).join("claude-real-versions");
+    std::fs::create_dir_all(&shared).unwrap();
+    let link = foreman::claude_versions::Paths::for_db(db).root;
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(&shared, &link).unwrap();
+}
+
 /// 一格真的 AI 的步驟表（同一份對話、最便宜的模型）。
 fn table() -> String {
     format!(
@@ -168,6 +178,7 @@ impl Stage {
         let runs = runs_dir(&db);
         std::fs::create_dir_all(&runs).unwrap();
         std::fs::create_dir_all(dir.join("tables")).unwrap();
+        share_versions(&db);
         let names = Names::new(&runs).unwrap();
         Stage {
             dir,
@@ -398,6 +409,7 @@ fn killed_halfway_resumes_the_same_conversation() {
 fn claude_check_passes_all_seven() {
     let dir = temp_dir("claude-real-check");
     let db = dir.join("foreman.db");
+    share_versions(&db);
     let candidate = claude();
     let target = |p: &str| std::fs::canonicalize(p).ok();
     let before = target(&candidate);

@@ -259,17 +259,13 @@ pub fn decide(
     {
         return Action::Use(p.clone());
     }
+    let candidate_version = match candidate {
+        Candidate::Version { version, .. } => Some(version.as_str()),
+        Candidate::Unreadable(_) => None,
+    };
     let latest_other = |skip: Option<&str>| {
-        record
-            .passed
-            .iter()
-            .filter(|p| present(&p.path) && Some(p.version.as_str()) != skip)
-            .filter(|p| match candidate {
-                Candidate::Version { version, .. } => &p.version != version,
-                Candidate::Unreadable(_) => true,
-            })
-            .max_by_key(|p| p.checked_at)
-            .cloned()
+        let skip: Vec<&str> = [skip, candidate_version].into_iter().flatten().collect();
+        latest_other(record, &skip, present).cloned()
     };
     // 正在用的那份不見了：先退回，候選下一輪再看（那時正在用的是退回的那一個）。
     if let Some(v) = in_use
@@ -316,6 +312,20 @@ pub fn decide(
         (None, Why::NotChecked { version }) => Action::CheckNow { version },
         (None, why) => Action::Stop(why),
     }
+}
+
+/// 「上一個驗過的」：驗過、複製的那份在、不在 `skip` 裡的版本中最晚驗的那一個。
+/// `decide` 挑舊的、換版時算要留的上一個（`prune` 的 `previous`）都叫這一個，兩邊不會挑得不一樣。
+pub fn latest_other<'a>(
+    record: &'a Record,
+    skip: &[&str],
+    present: &dyn Fn(&Path) -> bool,
+) -> Option<&'a Passed> {
+    record
+        .passed
+        .iter()
+        .filter(|p| present(&p.path) && !skip.contains(&p.version.as_str()))
+        .max_by_key(|p| p.checked_at)
 }
 
 /// 換版當下保留哪些：正在用的、上一個（`previous`）以外的驗過的版本，刪掉複製的那份、從清單拿掉；
