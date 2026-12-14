@@ -1,0 +1,542 @@
+//! Claude Code 版本紀錄與判斷表（`claude_versions.rs`）：拿到一個候選版本時用哪一份、要不要驗、要不要停。
+//!
+//! 邊界：判斷表是純函式，「複製的那份在不在」由測試傳；紀錄檔、鎖、複製、`--version` 用真的檔與假的 `claude` 小腳本。
+//! 保護不到：真的 Claude Code 的 `--version` 長什麼樣（tests/claude_real.rs 跑）；控制程式怎麼照判斷表做（tests/cli_run_claude.rs）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod worker_common;
+
+use foreman::claude_versions::{
+    Action, Candidate, Detector, Failed, LockError, Passed, Paths, RETRY_HOURS, Record, Staged,
+    Why, ask_version, decide, discard, looks_like_key, parse_version, promote, prune, read_record,
+    stage, stamp, take_lock, write_record,
+};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use worker_common::temp_dir;
+
+const NOW: i64 = 1_800_000_000_000;
+const HOUR: i64 = 3_600_000;
+
+fn passed(version: &str, at: i64) -> Passed {
+    Passed {
+        version: version.to_string(),
+        source: PathBuf::from(format!("/v/{version}")),
+        path: PathBuf::from(format!("/copy/{version}/claude")),
+        checked_at: at,
+        report: PathBuf::from(format!("/r/{version}.txt")),
+    }
+}
+
+fn failed(version: &str) -> Failed {
+    Failed {
+        version: version.to_string(),
+        at: NOW - HOUR,
+        item: 6,
+        reason: "背景程式還在".to_string(),
+        report: PathBuf::from("/r/x.txt"),
+    }
+}
+
+fn cand(version: &str) -> Candidate {
+    Candidate::Version {
+        version: version.to_string(),
+        real: PathBuf::from(format!("/v/{version}")),
+    }
+}
+
+/// 全部複製的那份都在。
+fn all(_: &Path) -> bool {
+    true
+}
+
+/// 驗過一個舊版 2.1.345 的紀錄。
+fn with_old() -> Record {
+    let mut r = Record::empty();
+    r.pass(passed("2.1.345", NOW - 10 * HOUR));
+    r
+}
+
+// ---- 判斷表每一列 ----
+
+#[test]
+fn candidate_passed_and_present_is_used() {
+    let mut r = with_old();
+    r.pass(passed("2.1.346", NOW - HOUR));
+    assert_eq!(
+        decide(&r, &cand("2.1.346"), NOW, None, &all),
+        Action::Use(passed("2.1.346", NOW - HOUR))
+    );
+    // 巡查中（正在用舊的）、人手動驗過了新的：換過去。
+    assert_eq!(
+        decide(&r, &cand("2.1.346"), NOW, Some("2.1.345"), &all),
+        Action::Use(passed("2.1.346", NOW - HOUR))
+    );
+}
+
+#[test]
+fn candidate_passed_but_copy_missing_counts_as_not_checked() {
+    let mut r = with_old();
+    r.pass(passed("2.1.346", NOW - HOUR));
+    let present = |p: &Path| !p.to_string_lossy().contains("2.1.346");
+    assert_eq!(
+        decide(&r, &cand("2.1.346"), NOW, None, &present),
+        Action::Keep {
+            using: passed("2.1.345", NOW - 10 * HOUR),
+            why: Why::NotChecked {
+                version: "2.1.346".to_string()
+            }
+        }
+    );
+    // 紀錄檔那邊也拿掉。
+    assert_eq!(r.forget_missing(&present), vec!["2.1.346".to_string()]);
+    assert!(r.passed("2.1.346").is_none());
+    // 一個舊的都沒有：前景驗。
+    let mut lone = Record::empty();
+    lone.pass(passed("2.1.346", NOW - HOUR));
+    assert_eq!(
+        decide(&lone, &cand("2.1.346"), NOW, None, &|_| false),
+        Action::CheckNow {
+            version: "2.1.346".to_string()
+        }
+    );
+}
+
+#[test]
+fn not_checked_with_old_keeps_old_without_old_checks_now() {
+    assert_eq!(
+        decide(&with_old(), &cand("2.1.346"), NOW, None, &all),
+        Action::Keep {
+            using: passed("2.1.345", NOW - 10 * HOUR),
+            why: Why::NotChecked {
+                version: "2.1.346".to_string()
+            }
+        }
+    );
+    assert_eq!(
+        decide(&Record::empty(), &cand("2.1.346"), NOW, None, &all),
+        Action::CheckNow {
+            version: "2.1.346".to_string()
+        }
+    );
+}
+
+#[test]
+fn old_is_the_latest_checked_other_present_version() {
+    let mut r = Record::empty();
+    r.pass(passed("2.1.340", NOW - 30 * HOUR));
+    r.pass(passed("2.1.345", NOW - 10 * HOUR));
+    r.pass(passed("2.1.344", NOW - 20 * HOUR));
+    let Action::Keep { using, .. } = decide(&r, &cand("2.1.346"), NOW, None, &all) else {
+        panic!("應該用舊的")
+    };
+    assert_eq!(using.version, "2.1.345");
+    // 最晚驗的那份不在：挑次晚的。
+    let present = |p: &Path| !p.to_string_lossy().contains("2.1.345");
+    let Action::Keep { using, .. } = decide(&r, &cand("2.1.346"), NOW, None, &present) else {
+        panic!("應該用舊的")
+    };
+    assert_eq!(using.version, "2.1.344");
+}
+
+#[test]
+fn unverified_try_1_to_4_retries_when_due() {
+    for tries in 1..=4u32 {
+        let mut r = with_old();
+        for _ in 0..tries {
+            r.not_verified("2.1.346", NOW - 100 * HOUR, false);
+        }
+        assert_eq!(r.unverified["2.1.346"].tries, tries);
+        // 時間到了：再驗。
+        assert_eq!(
+            decide(&r, &cand("2.1.346"), NOW, None, &all),
+            Action::Keep {
+                using: passed("2.1.345", NOW - 10 * HOUR),
+                why: Why::NotChecked {
+                    version: "2.1.346".to_string()
+                }
+            },
+            "第 {tries} 次沒驗成、時間到了"
+        );
+        assert_eq!(
+            decide(&Record::empty(), &cand("2.1.346"), NOW, None, &all),
+            Action::CheckNow {
+                version: "2.1.346".to_string()
+            }
+        );
+    }
+}
+
+#[test]
+fn unverified_waits_for_its_next_time() {
+    let mut r = with_old();
+    r.not_verified("2.1.346", NOW, false);
+    let next = NOW + RETRY_HOURS[0] * HOUR;
+    assert_eq!(r.unverified["2.1.346"].next_at, next);
+    let waiting = Why::Waiting {
+        version: "2.1.346".to_string(),
+        next_at: next,
+    };
+    assert_eq!(
+        decide(&r, &cand("2.1.346"), next - 1, None, &all),
+        Action::Keep {
+            using: passed("2.1.345", NOW - 10 * HOUR),
+            why: waiting.clone()
+        }
+    );
+    // 沒有舊的：開場停（不前景驗）。
+    let mut lone = Record::empty();
+    lone.not_verified("2.1.346", NOW, false);
+    assert_eq!(
+        decide(&lone, &cand("2.1.346"), next - 1, None, &all),
+        Action::Stop(waiting)
+    );
+    // 剛好到時間：再驗。
+    assert_eq!(
+        decide(&lone, &cand("2.1.346"), next, None, &all),
+        Action::CheckNow {
+            version: "2.1.346".to_string()
+        }
+    );
+}
+
+#[test]
+fn retry_gaps_follow_the_table() {
+    let mut r = Record::empty();
+    for (i, gap) in RETRY_HOURS.iter().enumerate() {
+        r.not_verified("2.1.346", NOW, false);
+        assert_eq!(
+            r.unverified["2.1.346"].next_at,
+            NOW + gap * HOUR,
+            "第 {} 次",
+            i + 1
+        );
+    }
+    // 人手動跑的從第 1 次重算。
+    r.not_verified("2.1.346", NOW, true);
+    assert_eq!(r.unverified["2.1.346"].tries, 1);
+}
+
+#[test]
+fn unverified_after_all_retries_gives_up() {
+    let mut r = with_old();
+    for _ in 0..=RETRY_HOURS.len() {
+        r.not_verified("2.1.346", NOW - 100 * HOUR, false);
+    }
+    let gave_up = Why::GaveUp {
+        version: "2.1.346".to_string(),
+        tries: RETRY_HOURS.len() as u32 + 1,
+    };
+    assert_eq!(
+        decide(&r, &cand("2.1.346"), NOW, None, &all),
+        Action::Keep {
+            using: passed("2.1.345", NOW - 10 * HOUR),
+            why: gave_up.clone()
+        }
+    );
+    r.passed.clear();
+    assert_eq!(
+        decide(&r, &cand("2.1.346"), NOW, None, &all),
+        Action::Stop(gave_up)
+    );
+}
+
+#[test]
+fn failed_keeps_old_or_stops_and_never_rechecks() {
+    let mut r = with_old();
+    r.fail(failed("2.1.346"));
+    assert_eq!(
+        decide(&r, &cand("2.1.346"), NOW + 1000 * HOUR, None, &all),
+        Action::Keep {
+            using: passed("2.1.345", NOW - 10 * HOUR),
+            why: Why::Failed(failed("2.1.346"))
+        }
+    );
+    let mut lone = Record::empty();
+    lone.fail(failed("2.1.346"));
+    assert_eq!(
+        decide(&lone, &cand("2.1.346"), NOW, None, &all),
+        Action::Stop(Why::Failed(failed("2.1.346")))
+    );
+}
+
+#[test]
+fn unreadable_version_keeps_old_or_stops() {
+    let c = Candidate::Unreadable("--version 卡住".to_string());
+    assert_eq!(
+        decide(&with_old(), &c, NOW, None, &all),
+        Action::Keep {
+            using: passed("2.1.345", NOW - 10 * HOUR),
+            why: Why::Unreadable("--version 卡住".to_string())
+        }
+    );
+    assert_eq!(
+        decide(&Record::empty(), &c, NOW, None, &all),
+        Action::Stop(Why::Unreadable("--version 卡住".to_string()))
+    );
+}
+
+#[test]
+fn in_use_copy_gone_falls_back_or_stops() {
+    let mut r = with_old();
+    r.pass(passed("2.1.346", NOW - HOUR));
+    let present = |p: &Path| !p.to_string_lossy().contains("2.1.346");
+    // 候選是新的 2.1.347（還沒驗）、正在用的 2.1.346 那份不見：先退回 2.1.345。
+    assert_eq!(
+        decide(&r, &cand("2.1.347"), NOW, Some("2.1.346"), &present),
+        Action::Fallback {
+            gone: "2.1.346".to_string(),
+            to: passed("2.1.345", NOW - 10 * HOUR)
+        }
+    );
+    assert_eq!(
+        decide(&r, &cand("2.1.347"), NOW, Some("2.1.346"), &|_| false),
+        Action::Stop(Why::AllGone {
+            gone: "2.1.346".to_string()
+        })
+    );
+    // 正在用的那份在：照常。
+    assert_eq!(
+        decide(&r, &cand("2.1.347"), NOW, Some("2.1.346"), &all),
+        Action::Keep {
+            using: passed("2.1.346", NOW - HOUR),
+            why: Why::NotChecked {
+                version: "2.1.347".to_string()
+            }
+        }
+    );
+}
+
+#[test]
+fn pass_and_fail_replace_earlier_entries_of_that_version() {
+    let mut r = Record::empty();
+    r.not_verified("2.1.346", NOW, false);
+    r.fail(failed("2.1.346"));
+    assert!(r.unverified.is_empty());
+    r.pass(passed("2.1.346", NOW));
+    assert!(r.failed.is_empty());
+    assert_eq!(r.passed.len(), 1);
+    r.pass(passed("2.1.346", NOW + 1));
+    assert_eq!(r.passed.len(), 1);
+    r.fail(failed("2.1.346"));
+    assert!(r.passed.is_empty(), "沒過時驗過那筆也要拿掉");
+}
+
+// ---- 紀錄檔、鎖 ----
+
+#[test]
+fn record_round_trips_and_missing_is_empty() {
+    let dir = temp_dir("cv-record");
+    let paths = Paths::for_db(&dir.join("foreman.db"));
+    assert_eq!(paths.root, dir.join("foreman.db-claude"));
+    assert_eq!(read_record(&paths).unwrap(), (Record::empty(), None));
+    let mut r = with_old();
+    r.fail(failed("2.1.346"));
+    r.not_verified("2.1.347", NOW, false);
+    write_record(&paths, &r).unwrap();
+    assert_eq!(read_record(&paths).unwrap(), (r, None));
+    // 改名寫入：資料夾裡沒有留下暫存檔。
+    let names: Vec<String> = std::fs::read_dir(&paths.root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, vec!["versions.json".to_string()]);
+}
+
+#[test]
+fn unreadable_record_counts_as_empty_with_a_note() {
+    let dir = temp_dir("cv-bad");
+    let paths = Paths::for_db(&dir.join("foreman.db"));
+    std::fs::create_dir_all(&paths.root).unwrap();
+    for text in ["不是 JSON", r#"{"format":99,"passed":[]}"#] {
+        std::fs::write(paths.record(), text).unwrap();
+        let (r, note) = read_record(&paths).unwrap();
+        assert_eq!(r, Record::empty());
+        assert!(note.unwrap().contains("全部重驗"), "{text}");
+    }
+}
+
+#[test]
+fn second_lock_is_busy_even_in_the_same_program() {
+    let dir = temp_dir("cv-lock");
+    let paths = Paths::for_db(&dir.join("foreman.db"));
+    let held = take_lock(&paths).unwrap();
+    assert_eq!(
+        take_lock(&paths).unwrap_err(),
+        LockError::Busy(paths.lock())
+    );
+    drop(held);
+    assert!(take_lock(&paths).is_ok());
+}
+
+// ---- 複製與保留 ----
+
+fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let file = dir.join(name);
+    std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    file
+}
+
+#[test]
+fn stage_copies_promote_renames_discard_removes() {
+    let dir = temp_dir("cv-stage");
+    let paths = Paths::for_db(&dir.join("foreman.db"));
+    let real = script(&dir.join("versions"), "2.1.346", "echo hi");
+    // 上次驗到一半被砍留下的暫存名資料夾：開始驗時清掉。
+    let leftover = paths.bin().join("2.1.300.tmp-1");
+    std::fs::create_dir_all(&leftover).unwrap();
+    let staged = stage(&paths, &Record::empty(), "2.1.346", &real).unwrap();
+    assert!(!leftover.exists());
+    let Staged::Fresh { dir: tmp, file } = &staged else {
+        panic!("應該複製")
+    };
+    assert_eq!(*tmp, paths.staging("2.1.346"));
+    assert_eq!(std::fs::read(file).unwrap(), std::fs::read(&real).unwrap());
+    assert_eq!(
+        std::fs::metadata(file).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    // 是真的複製：原檔被就地改寫，複製的那份不變。
+    std::fs::write(&real, "#!/bin/sh\necho changed\n").unwrap();
+    assert!(std::fs::read_to_string(file).unwrap().contains("echo hi"));
+    let copy = promote(&paths, &staged, "2.1.346").unwrap();
+    assert_eq!(copy, paths.copy("2.1.346"));
+    assert!(copy.is_file() && !tmp.exists());
+    // 驗過、那份在：下次直接拿那份驗，不複製；丟掉它不會刪驗過的那份。
+    let mut r = Record::empty();
+    r.pass(Passed {
+        path: copy.clone(),
+        ..passed("2.1.346", NOW)
+    });
+    let again = stage(&paths, &r, "2.1.346", &real).unwrap();
+    assert_eq!(again, Staged::Existing(copy.clone()));
+    discard(&again);
+    assert!(copy.is_file());
+    // 新複製的沒過：丟掉自己的暫存名資料夾。
+    let other = script(&dir.join("versions"), "2.1.347", "echo x");
+    let fresh = stage(&paths, &r, "2.1.347", &other).unwrap();
+    discard(&fresh);
+    assert!(!paths.staging("2.1.347").exists());
+}
+
+#[test]
+fn prune_keeps_current_and_previous() {
+    let dir = temp_dir("cv-prune");
+    let paths = Paths::for_db(&dir.join("foreman.db"));
+    let mut r = Record::empty();
+    for (v, at) in [("2.1.340", 1), ("2.1.345", 2), ("2.1.346", 3)] {
+        std::fs::create_dir_all(paths.bin().join(v)).unwrap();
+        std::fs::write(paths.copy(v), "x").unwrap();
+        r.pass(Passed {
+            path: paths.copy(v),
+            ..passed(v, at)
+        });
+    }
+    let removed = prune(&paths, &mut r, "2.1.346", Some("2.1.345"));
+    assert_eq!(removed, vec![("2.1.340".to_string(), None)]);
+    assert!(!paths.bin().join("2.1.340").exists());
+    assert!(paths.copy("2.1.345").is_file() && paths.copy("2.1.346").is_file());
+    let left: Vec<&str> = r.passed.iter().map(|p| p.version.as_str()).collect();
+    assert_eq!(left, ["2.1.345", "2.1.346"]);
+}
+
+// ---- 發現新版 ----
+
+#[test]
+fn version_text_is_parsed_strictly() {
+    assert_eq!(
+        parse_version("2.1.346 (Claude Code)\n").as_deref(),
+        Some("2.1.346")
+    );
+    assert_eq!(
+        parse_version("2.2.0-beta.1").as_deref(),
+        Some("2.2.0-beta.1")
+    );
+    for bad in ["", "Claude Code 2.1.346", "../x", "1..2", "2.1/3", "  \n"] {
+        assert_eq!(parse_version(bad), None, "{bad:?}");
+    }
+}
+
+#[test]
+fn detect_skips_version_when_the_link_target_is_unchanged() {
+    let dir = temp_dir("cv-detect");
+    let versions = dir.join("versions");
+    let a = script(&versions, "2.1.345", "echo '2.1.345 (Claude Code)'");
+    let b = script(&versions, "2.1.346", "echo '2.1.346 (Claude Code)'");
+    let link = dir.join("bin").join("claude");
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&a, &link).unwrap();
+    let mut d = Detector::default();
+    assert_eq!(
+        d.detect(&link),
+        Candidate::Version {
+            version: "2.1.345".to_string(),
+            real: a.canonicalize().unwrap()
+        }
+    );
+    assert_eq!(d.asked, 1);
+    // 捷徑沒變：不跑 --version（把腳本改成會印別的也一樣讀到舊的）。
+    std::fs::write(&a, "#!/bin/sh\necho '9.9.9'\n").unwrap();
+    assert!(matches!(d.detect(&link), Candidate::Version { version, .. } if version == "2.1.345"));
+    assert_eq!(d.asked, 1);
+    // 升版：捷徑換目標，才跑。
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&b, &link).unwrap();
+    assert!(matches!(d.detect(&link), Candidate::Version { version, .. } if version == "2.1.346"));
+    assert_eq!(d.asked, 2);
+}
+
+#[test]
+fn ask_version_rejects_failures_garbage_and_hangs() {
+    let dir = temp_dir("cv-ask");
+    let ok = script(
+        &dir,
+        "ok",
+        r#"[ "$DISABLE_AUTOUPDATER" = 1 ] && echo '2.1.346 (Claude Code)'"#,
+    );
+    assert_eq!(ask_version(&ok).unwrap(), "2.1.346", "要帶關自動更新");
+    let code = script(&dir, "code", "echo '2.1.346'; exit 3");
+    assert!(ask_version(&code).unwrap_err().contains("結束碼 3"));
+    let garbage = script(&dir, "garbage", "echo 'hello'");
+    assert!(ask_version(&garbage).unwrap_err().contains("不是版本號"));
+    let hang = script(&dir, "hang", "exec sleep 30");
+    let began = std::time::Instant::now();
+    assert!(ask_version(&hang).unwrap_err().contains("沒結束"));
+    assert!(began.elapsed() < std::time::Duration::from_secs(20));
+    // 讀不到不記：下次照樣再跑。
+    let mut d = Detector::default();
+    assert!(matches!(d.detect(&garbage), Candidate::Unreadable(_)));
+    assert!(matches!(d.detect(&garbage), Candidate::Unreadable(_)));
+    assert_eq!(d.asked, 2);
+    assert!(matches!(
+        d.detect(&dir.join("nope")),
+        Candidate::Unreadable(_)
+    ));
+}
+
+// ---- 其他 ----
+
+#[test]
+fn key_names() {
+    for k in [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_BASE_URL",
+        "GH_TOKEN",
+        "my_secret",
+        "OPENAI_API_KEY",
+    ] {
+        assert!(looks_like_key(k), "{k}");
+    }
+    for k in ["PATH", "HOME", "DISABLE_AUTOUPDATER", "FOREMAN_JOB"] {
+        assert!(!looks_like_key(k), "{k}");
+    }
+}
+
+#[test]
+fn stamps_are_utc() {
+    assert_eq!(stamp(0), "19700101T0000Z");
+    // 2026-12-14 07:30:00 UTC
+    assert_eq!(stamp(1_797_233_400_000), "20261214T0730Z");
+}
