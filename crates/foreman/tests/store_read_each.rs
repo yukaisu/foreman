@@ -3,6 +3,8 @@
 //! 邊界：真的在暫存資料夾開資料檔、起寫入的執行緒；壞法是直接用 rusqlite 改資料檔（改 `jobs` 同一句加版本號）。
 //! 狀態欄有 `json_valid` 檢查，「不是合法 JSON」造不出來，改用合法 JSON 但轉不回工作。
 //! 壞的那件用自己的一份凍結（換一段提示詞），三件共用一份的話改一份三件一起壞，驗不到「其他件照常」。
+//! 另有一份格式 2 的表（關卡標了種類、格子標了進度段），驗讀出來帶著關卡種類、進度格、等不等你按開始；
+//! 做完的那件為進度格另讀一次表，表壞了只空進度格、那件照樣讀得出來。
 //! 保護不到：回的類別跟畫面格式說明對不對得上（`needs_you_format.rs`）；函式本身每種狀態的答案（core 的 `needs_you.rs`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -12,7 +14,8 @@ use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{Actor, JobId, NewJob, Opening, Read, StoreError, Unreadable};
 use foreman_core::decide::{Event, Status};
-use foreman_core::needs_you::{Can, Waiting};
+use foreman_core::needs_you::{Can, GateKind, Waiting};
+use foreman_core::progress::{Progress, Track};
 use foreman_core::table::Value;
 use rusqlite::Connection;
 use std::collections::BTreeSet;
@@ -20,7 +23,7 @@ use std::path::Path;
 use std::time::Instant;
 use store_common::{
     child, demo_snapshot, drop_job, needs_fact_job, new_job, open_writer, passed, readable, send,
-    temp_dir, tick, ticking_clock, walk_job,
+    snapshot_of, temp_dir, tick, ticking_clock, walk_job,
 };
 
 const P: Actor = Actor::Program;
@@ -185,7 +188,7 @@ fn one_broken_job_does_not_spoil_the_rest() {
 }
 
 #[test]
-fn a_finished_job_does_not_read_back_its_table() {
+fn a_cancelled_job_does_not_read_back_its_table() {
     let dir = temp_dir("read-each-done");
     let db = dir.join("foreman.db");
     let fp = three_jobs(&dir);
@@ -199,6 +202,7 @@ fn a_finished_job_does_not_read_back_its_table() {
     let r = readable(Reader::open(&db).unwrap().job(2).unwrap().unwrap());
     assert_eq!(r.row.job.status, Status::Cancelled);
     assert_eq!((r.table, r.you), (None, None));
+    assert_eq!((r.progress, r.waiting_start), (None, false));
     // 對照組：沒取消的那件同一種壞法要讀不出來，上面才算驗到東西。
     let dir = temp_dir("read-each-done-control");
     let db = dir.join("foreman.db");
@@ -207,6 +211,185 @@ fn a_finished_job_does_not_read_back_its_table() {
     let (_, sql, _) = breakages(&fp).remove(1);
     conn.execute(&sql, []).unwrap();
     unreadable(Reader::open(&db).unwrap().job(2).unwrap().unwrap());
+}
+
+/// 格式 2：計畫 → 核准計畫關卡 → 等你按開始關卡 → 寫程式；跑測試那格沒標進度段（跟著寫程式算）。
+const GATES2: &str = r#"title = "關卡分種類"
+name = "gates2"
+format = 2
+
+[[step]]
+id = "plan"
+kind = "ai"
+prompt = "p/a.md"
+progress = "plan"
+
+[[step]]
+id = "approve"
+kind = "gate"
+title = "核准計畫"
+ask = "approve_plan"
+progress = "approve"
+
+[[step]]
+id = "start"
+kind = "gate"
+title = "等你按開始"
+ask = "start"
+
+[[step]]
+id = "code"
+kind = "ai"
+prompt = "p/a.md"
+progress = "implement"
+
+[[step]]
+id = "test"
+kind = "ai"
+prompt = "p/a.md"
+"#;
+
+/// 照 `GATES2` 開、已經開始走的一件；`prompt` 讓每件有自己的一份凍結。回（編號, 指紋）。
+fn gates2_job(h: &Handle, title: &str, prompt: &str) -> (JobId, String) {
+    let snapshot = snapshot_of(GATES2, prompt);
+    let fp = snapshot.fingerprint.clone();
+    let job = h
+        .open_job(start_now(NewJob {
+            snapshot,
+            given: Default::default(),
+            ..new_job(title)
+        }))
+        .unwrap();
+    (job, fp)
+}
+
+/// 往下推一格：在跑的交回通過、停在關卡的核准。
+fn push(h: &Handle, reader: &Reader, job: JobId) {
+    let r = readable(reader.job(job).unwrap().unwrap());
+    let run = r.row.job.status.run().unwrap();
+    let e = match r.row.job.status {
+        Status::WaitingYou { .. } => Event::Approve { run },
+        _ => passed(run, None),
+    };
+    send(h, job, e, P).unwrap();
+}
+
+#[test]
+fn a_format_2_job_reads_its_gate_kind_and_progress() {
+    let dir = temp_dir("read-each-gates2");
+    let db = dir.join("foreman.db");
+    let writer = open_writer(&dir);
+    let h = writer.handle();
+    let reader = Reader::open(&db).unwrap();
+    let (job, _) = gates2_job(&h, "停在關卡", "做一件事");
+    let read = |job| readable(reader.job(job).unwrap().unwrap());
+
+    let r = read(job);
+    assert_eq!(
+        r.progress,
+        Some(Progress {
+            track: Track::Work,
+            at: 0
+        }),
+        "在跑計畫"
+    );
+    assert!(r.you.is_none() && !r.waiting_start);
+
+    push(&h, &reader, job);
+    let r = read(job);
+    let need = &r.you.as_ref().expect("停在核准計畫要等你").need;
+    assert_eq!(
+        need.waiting,
+        Waiting::Gate {
+            kind: GateKind::ApprovePlan
+        }
+    );
+    assert!(need.blocks_ai());
+    assert_eq!(
+        r.progress,
+        Some(Progress {
+            track: Track::Work,
+            at: 1
+        })
+    );
+    assert!(!r.waiting_start);
+    assert!(r.table.is_some(), "沒做完的照舊帶表");
+
+    push(&h, &reader, job);
+    let r = read(job);
+    assert!(r.you.is_none(), "等你按開始不算等你：{:?}", r.you);
+    assert!(r.waiting_start);
+    assert_eq!(
+        r.progress,
+        Some(Progress {
+            track: Track::Work,
+            at: 1
+        }),
+        "沒標的關卡跟著前一段"
+    );
+    // 讀全部也一樣帶著。
+    let all = reader.jobs().unwrap();
+    let r = readable(all.into_iter().next().unwrap());
+    assert!(r.waiting_start);
+
+    push(&h, &reader, job);
+    push(&h, &reader, job);
+    let r = read(job);
+    assert_eq!(
+        r.progress,
+        Some(Progress {
+            track: Track::Work,
+            at: 2
+        }),
+        "跑測試跟著寫程式算"
+    );
+    drop(writer);
+}
+
+/// 做完的另讀一次表只為進度格：全滿；表被改壞或不見，進度格空著、那件照樣讀得出來，也不帶表。
+#[test]
+fn a_finished_job_reads_full_progress_but_a_broken_table_does_not_spoil_it() {
+    for (name, broken) in [("改壞", true), ("不見", false)] {
+        let dir = temp_dir(&format!("read-each-done-progress-{broken}"));
+        let db = dir.join("foreman.db");
+        let writer = open_writer(&dir);
+        let h = writer.handle();
+        let reader = Reader::open(&db).unwrap();
+        let (job, fp) = gates2_job(&h, "做完", "做完那件自己的提示詞");
+        for _ in 0..5 {
+            push(&h, &reader, job);
+        }
+        drop(writer);
+        let r = readable(reader.job(job).unwrap().unwrap());
+        assert_eq!(r.row.job.status, Status::Done);
+        assert_eq!(
+            r.progress,
+            Some(Progress {
+                track: Track::Work,
+                at: 4
+            }),
+            "做完要全滿"
+        );
+        assert_eq!((r.table, r.you, r.waiting_start), (None, None, false));
+
+        let conn = Connection::open(&db).unwrap();
+        conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+        let sql = if broken {
+            format!(
+                "UPDATE snapshots SET body = CAST(replace(CAST(body AS TEXT), '做完那件', '改過的') AS BLOB) \
+                 WHERE fingerprint = '{fp}'"
+            )
+        } else {
+            format!("DELETE FROM snapshots WHERE fingerprint = '{fp}'")
+        };
+        assert_eq!(conn.execute(&sql, []).unwrap(), 1, "{name}");
+        let r = readable(reader.job(job).unwrap().unwrap());
+        assert_eq!(r.progress, None, "表{name}，進度格空著");
+        assert_eq!(r.row.job.status, Status::Done);
+        let all = reader.jobs().unwrap();
+        assert_eq!(all.len(), 1);
+        readable(all.into_iter().next().unwrap());
+    }
 }
 
 /// 一件缺資料的工作停住後，手改成缺一個表沒宣告的資料：讀單件、讀全部都讀不出來。
@@ -512,4 +695,36 @@ fn thousand_jobs_one_table() {
     assert_eq!(all.len(), 1_000);
     all.into_iter().for_each(|r| drop(readable(r)));
     println!("讀全部 1,000 件（同一份表、每件讀回凍結）：{ms:.1} 毫秒");
+}
+
+/// 量讀全部的時間：1,000 件全是做完的，每件為進度格各讀回一次凍結。跑法與規矩同上一支
+/// （`-- --ignored --nocapture thousand_finished_jobs`），超過 200 毫秒停下回報、另開線想快取。
+#[test]
+#[ignore]
+fn thousand_finished_jobs() {
+    let dir = temp_dir("read-each-thousand-done");
+    let db = dir.join("foreman.db");
+    let writer = open_writer(&dir);
+    let h = writer.handle();
+    let reader = Reader::open(&db).unwrap();
+    for i in 0..1_000 {
+        let (job, _) = gates2_job(&h, &format!("第 {i} 件"), "做一件事");
+        for _ in 0..5 {
+            push(&h, &reader, job);
+        }
+    }
+    let start = Instant::now();
+    let all = reader.jobs().unwrap();
+    let ms = start.elapsed().as_secs_f64() * 1_000.0;
+    assert_eq!(all.len(), 1_000);
+    for r in all {
+        assert_eq!(
+            readable(r).progress,
+            Some(Progress {
+                track: Track::Work,
+                at: 4
+            })
+        );
+    }
+    println!("讀全部 1,000 件（全是做完的、為進度格每件讀回凍結）：{ms:.1} 毫秒");
 }

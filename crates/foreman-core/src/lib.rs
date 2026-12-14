@@ -5,6 +5,7 @@
 //! 標準函式庫用到哪些由 `tests/no_outside_world.rs` 的短名單管。
 //! `table` 讀步驟表、查錯；`decide` 照表算一件工作下一步怎麼走；
 //! `needs_you` 算一件工作要不要你出手、是哪一類；
+//! `progress` 算一件工作在進度條上走到哪一段；
 //! `place` 是一件工作放在哪（本週、以後……）；
 //! `start` 算按過開始的工作能不能真的開始（要等的、最早時間）；
 //! `snapshot` 把一份表連同它用到的檔凍結成一份帶指紋的內容、讀回來驗。
@@ -13,6 +14,7 @@ pub mod actions;
 pub mod decide;
 pub mod needs_you;
 pub mod place;
+pub mod progress;
 pub mod snapshot;
 pub mod start;
 pub mod table;

@@ -10,10 +10,11 @@
 //!   只代表照步驟表收不收；去處、按過開始沒這類條件由組畫面那層再擋。
 //! - 停在缺資料、但步驟表沒宣告那項資料（只有手改過的工作會這樣）時照樣回補資料、型別給 `None`：
 //!   回 `None` 會讓停住的工作從等你清單消失。讀資料檔那層看到型別是 `None` 就把那件標成讀不出來。
+//! - 停在標 start 的關卡（等你按開始）刻意回 None：畫面格式對照表把它放在「還沒開始」組、寫「等你按開始」，不算等你；另由 waiting_start 給真假。
 //! - 一件現在最多一類在等你（選一個只在跑的時候、其他只在停下時），所以不做「同一件還有哪幾類」。
 
 use crate::decide::{Event, Job, Status, Why, decide};
-use crate::table::{FactType, Table, Value};
+use crate::table::{Body, FactType, Table, Value};
 
 /// 一題還沒答的題：題目編號，與哪一次執行問的。讀資料檔那層給。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,8 +36,94 @@ pub enum Waiting {
     AfterCancelled { count: u32 },
     /// 這一格不過（沒得退了）或沒做完；`raw` 是原文。
     Failed { how: FailedHow, raw: String },
-    /// 停在關卡。關卡分種類（核准計畫、看示意圖…）要等步驟表換版那關，之前一律是這個。
+    /// 停在關卡，步驟表標了這一關問你什麼（`table::ASKS` 扣掉 `start`）。
+    Gate { kind: GateKind },
+    /// 停在關卡，沒標種類：格式 1 的表，或格式 2 沒寫 `ask` 的關卡。
     GateUnknown,
+}
+
+/// 關卡標的種類。只收算「等你」的五種：等你按開始不算等你（見檔頭），失敗那類不是關卡。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateKind {
+    ConfirmDirection,
+    ApprovePlan,
+    Mockup,
+    FirstTake,
+    Merge,
+}
+
+impl GateKind {
+    /// 對到的等你類別：同名那類。
+    pub fn you_kind(self) -> YouKind {
+        match self {
+            GateKind::ConfirmDirection => YouKind::ConfirmDirection,
+            GateKind::ApprovePlan => YouKind::ApprovePlan,
+            GateKind::Mockup => YouKind::Mockup,
+            GateKind::FirstTake => YouKind::FirstTake,
+            GateKind::Merge => YouKind::Merge,
+        }
+    }
+
+    /// 照畫面格式 `you.kind` 那張表：合併時 AI 已經做完，不擋；其他四種 AI 停在這關等你。
+    pub fn blocks_ai(self) -> bool {
+        match self {
+            GateKind::Merge => false,
+            GateKind::ConfirmDirection
+            | GateKind::ApprovePlan
+            | GateKind::Mockup
+            | GateKind::FirstTake => true,
+        }
+    }
+}
+
+/// 關卡 `ask` 的字讀成什麼。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateAsk {
+    /// 沒標（或標了不認得的字，只有手改的表會這樣）。
+    Unknown,
+    /// 等你按開始。
+    Start,
+    Kind(GateKind),
+}
+
+/// 字對種類。字串比對避不開 `_`，所以 `tests/needs_you.rs` 另查 `table::ASKS` 每個字都不落到 `Unknown`。
+pub fn gate_ask(ask: Option<&str>) -> GateAsk {
+    match ask {
+        Some("confirm_direction") => GateAsk::Kind(GateKind::ConfirmDirection),
+        Some("approve_plan") => GateAsk::Kind(GateKind::ApprovePlan),
+        Some("mockup") => GateAsk::Kind(GateKind::Mockup),
+        Some("first_take") => GateAsk::Kind(GateKind::FirstTake),
+        Some("merge") => GateAsk::Kind(GateKind::Merge),
+        Some("start") => GateAsk::Start,
+        _ => GateAsk::Unknown,
+    }
+}
+
+/// 第 `step` 格關卡標的 `ask`；那格不是關卡、或序號超出表（手改的工作），回 `None`（照沒標處理）。
+pub fn ask_at(table: &Table, step: usize) -> Option<&str> {
+    match &table.steps.get(step)?.body {
+        Body::Gate { ask, .. } => ask.as_deref(),
+        Body::Ai { .. } | Body::Program { .. } | Body::Children { .. } => None,
+    }
+}
+
+/// 停在標「等你按開始」的關卡（畫面 `approved_waiting_start`）。跟 `needs_you` 用同一個判斷。
+pub fn waiting_start(table: &Table, job: &Job) -> bool {
+    match &job.status {
+        Status::WaitingYou {
+            step,
+            why: Why::Gate,
+            ..
+        } => gate_ask(ask_at(table, *step)) == GateAsk::Start,
+        Status::WaitingYou { .. }
+        | Status::Pending
+        | Status::Ready { .. }
+        | Status::Running { .. }
+        | Status::WaitingChildren { .. }
+        | Status::Halted { .. }
+        | Status::Done
+        | Status::Cancelled => false,
+    }
 }
 
 /// 失敗的兩種。
@@ -144,6 +231,7 @@ impl YouNeed {
             Waiting::MissingFact { .. } => YouKind::MissingFact,
             Waiting::ChildCancelled { .. } => YouKind::ChildCancelled,
             Waiting::Failed { .. } => YouKind::Failed,
+            Waiting::Gate { kind } => kind.you_kind(),
             Waiting::GateUnknown | Waiting::AfterCancelled { .. } => YouKind::Other,
         }
     }
@@ -156,12 +244,13 @@ impl YouNeed {
             Waiting::Choose { .. }
             | Waiting::MissingFact { .. }
             | Waiting::ChildCancelled { .. }
-            | Waiting::Failed { .. } => None,
+            | Waiting::Failed { .. }
+            | Waiting::Gate { .. } => None,
         }
     }
 
-    /// 這件事沒處理，AI 是不是做不下去。現在分得出的幾種都是：選一個時 AI 停在那題等，
-    /// 其他幾種是工作停在那一格（要等的被取消時是還沒開始）。
+    /// 這件事沒處理，AI 是不是做不下去。選一個時 AI 停在那題等，其他幾種是工作停在那一格
+    /// （要等的被取消時是還沒開始）；只有標了合併的關卡不擋（AI 已經做完）。
     pub fn blocks_ai(&self) -> bool {
         match self.waiting {
             Waiting::Choose { .. }
@@ -170,6 +259,7 @@ impl YouNeed {
             | Waiting::Failed { .. }
             | Waiting::GateUnknown
             | Waiting::AfterCancelled { .. } => true,
+            Waiting::Gate { kind } => kind.blocks_ai(),
         }
     }
 }
@@ -192,7 +282,11 @@ pub fn needs_you(table: &Table, job: &Job, open: &[OpenQuestion]) -> Option<YouN
         }
         Status::WaitingYou { step, run, why } => {
             let waiting = match why {
-                Why::Gate => Waiting::GateUnknown,
+                Why::Gate => match gate_ask(ask_at(table, *step)) {
+                    GateAsk::Unknown => Waiting::GateUnknown,
+                    GateAsk::Start => return None,
+                    GateAsk::Kind(kind) => Waiting::Gate { kind },
+                },
                 Why::Failed { reason } => Waiting::Failed {
                     how: FailedHow::NotPassed,
                     raw: reason.clone(),
