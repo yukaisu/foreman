@@ -133,12 +133,12 @@ const quizOpen = (q) => q.state !== 'done' || isRevealed(q.id);
 
 // 清單超過這麼多件時，最上面多一格搜尋。
 export const SEARCH_FROM = 20;
-// 清單的搜尋：比那幾欄（def.find）；沒寫就比那一筆最上層所有的字（記下的事的 text、考題的 question 這類各清單欄名不同），
+// 清單的搜尋：比那幾欄（def.find，各清單欄名不同所以各寫各的）；沒寫就只比標題（不比去處、專案代號這類看不到的內部代號），
 // 不分大小寫；空字串是全部。
 export function listMatches(x, fields, query) {
   const q = String(query ?? '').trim().toLowerCase();
   if (!q) return true;
-  const hay = fields ? fields.map((f) => x?.[f]) : Object.values(x ?? {});
+  const hay = (fields ?? ['title']).map((f) => x?.[f]);
   return hay.some((v) => typeof v === 'string' && v.toLowerCase().includes(q));
 }
 

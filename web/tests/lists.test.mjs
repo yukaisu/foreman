@@ -212,9 +212,11 @@ test('檢討與試行一頁兩段：檢討建議在前、試行在後，不認�
   assert.equal(countOf({ notes: [{ id: 1 }, { id: 2 }] }, 'notes'), 2);
 });
 
-test('清單搜尋：沒指定欄位的清單比那一筆所有的字（記下的事比 text、考題比 question），有指定的只比那幾欄', () => {
-  assert.equal(listMatches({ id: 1, text: '想到一個搜尋的點子' }, undefined, '點子'), true);
-  assert.equal(listMatches({ id: 2, question: '為什麼凌晨刪？' }, undefined, '凌晨'), true);
+test('清單搜尋：照各清單寫的欄位比（記下的事比 text、考題比 question）；沒寫只比標題，不比去處這類內部代號', () => {
+  assert.equal(listMatches({ id: 1, text: '想到一個搜尋的點子' }, LISTS.notes.find, '點子'), true);
+  assert.equal(listMatches({ id: 2, question: '為什麼凌晨刪？', state: 'open' }, LISTS.quiz.find, 'open'), false);
+  assert.equal(listMatches({ id: 2, question: '為什麼凌晨刪？' }, LISTS.quiz.find, '凌晨'), true);
+  assert.equal(listMatches({ id: 5, title: '甲', place: 'paused' }, LISTS.paused.find, 'paused'), false);
   assert.equal(listMatches({ id: 3, title: '甲', dropped_reason: '不做了' }, ['title'], '不做'), false);
   assert.equal(listMatches({ id: 4, title: '甲' }, ['title'], '  '), true);
 });
