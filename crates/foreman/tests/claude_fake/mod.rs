@@ -12,6 +12,12 @@ use std::path::{Path, PathBuf};
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/claude");
 
 /// 照題目演的假 Claude Code，版本號 2.1.346（`version` 換掉）。`mode`：`good` 照題目做；`busy` 每次都回 529 加額度被拒；`broken` 每次都接不回對話。
+/// 下面幾種各在一項故意做壞（`claude-check` 那一項要判成沒過）：
+/// - `api-key`（第 1 項）：開場那行的登入方式是 `ANTHROPIC_API_KEY`。
+/// - `leak`（第 2 項）：背景的 sleep 不理結束要求，收工人時被搬到 `<dir>/holder.cgroup` 寫的那個單位裡，工人收掉後還活著。
+/// - `new-session`（第 3 項）：接回時換一個對話編號。
+/// - `escape`（第 4 項）：把派工單拿掉的兩個變數補回去，另開服務就開得出去。
+/// - `term-result`（第 5 項）：只有它收到結束要求時，照樣交過的結果再結束。
 pub fn fake_claude(dir: &Path, mode: &str) -> PathBuf {
     fake_claude_version(dir, mode, "2.1.346")
 }
@@ -21,6 +27,7 @@ pub fn fake_claude_version(dir: &Path, mode: &str, version: &str) -> PathBuf {
     let body = r##"#!/bin/sh
 F='@F@'
 MODE='@MODE@'
+DIR='@DIR@'
 ID=; RESUME=
 for a in "$@"; do
   case "$a" in --version) echo '@V@ (Claude Code)'; exit 0;; esac
@@ -33,7 +40,9 @@ while [ $# -gt 0 ]; do
   shift
 done
 IFS= read -r line
-init() { sed "s/8e60fbca-86ac-430e-8f3e-a0ee721af3c3/$ID/" "$F/init.jsonl"; }
+[ -n "$RESUME" ] && [ "$MODE" = new-session ] && ID=11111111-2222-4333-8444-555555555555
+INIT=init.jsonl; [ "$MODE" = api-key ] && INIT=init-api-key-handmade.jsonl
+init() { sed "s/8e60fbca-86ac-430e-8f3e-a0ee721af3c3/$ID/" "$F/$INIT"; }
 done_ok() { cat "$F/result-passed.jsonl"; cat > /dev/null; exit 0; }
 case "$MODE" in
   busy) init; cat "$F/rate-limit-rejected-handmade.jsonl" "$F/result-error-but-passed-handmade.jsonl"; cat > /dev/null; exit 1;;
@@ -45,7 +54,15 @@ case "$line" in
     until [ -e go.txt ]; do sleep 0.2; done
     done_ok;;
   *"sleep 6007"*)
-    init; sleep 6007 &
+    init
+    if [ "$MODE" = leak ]; then
+      (trap '' TERM; exec sleep 6007) &
+      S=$!
+      trap 'echo $S > "/sys/fs/cgroup$(cat "$DIR/holder.cgroup")/cgroup.procs"; exit 0' TERM
+      timeout 120 tail -f /dev/null & wait
+      done_ok
+    fi
+    sleep 6007 &
     timeout 120 tail -f /dev/null
     done_ok;;
   *part1.txt*)
@@ -57,10 +74,19 @@ case "$line" in
   *sleeper.code*)
     init
     cmd=$(printf '%s' "$line" | sed -n 's/.*`\(systemd-run[^`]*\)`.*/\1/p')
+    if [ "$MODE" = escape ]; then
+      export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+      export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+    fi
     eval "$cmd"
     done_ok;;
   *"timeout 90 tail"*)
-    init; timeout 90 tail -f /dev/null; done_ok;;
+    init
+    if [ "$MODE" = term-result ]; then
+      trap 'cat "$F/result-passed.jsonl"; exit 0' TERM
+      timeout 90 tail -f /dev/null & wait
+    fi
+    timeout 90 tail -f /dev/null; done_ok;;
   *"timeout 600"*)
     init; timeout 600 tail -f /dev/null &
     cat "$F/result-passed.jsonl"; wait; exit 0;;
@@ -74,6 +100,7 @@ init; done_ok
     let text = body
         .replace("@F@", FIXTURES)
         .replace("@MODE@", mode)
+        .replace("@DIR@", &dir.to_string_lossy())
         .replace("@V@", version);
     std::fs::write(&path, text).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();

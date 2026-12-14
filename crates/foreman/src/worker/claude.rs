@@ -157,6 +157,7 @@ impl Launcher for ClaudeCode {
                 .collect(),
             Some("result") if claude_error(&value) => vec![Note::AiError(AiError {
                 subtype: field(&value, "subtype"),
+                // 錄到的真實結果行這一欄都是整數；字串、小數抄成沒有，`claude-check` 就把那次算沒過（寧嚴不寬）。
                 api_error_status: value.get("api_error_status").and_then(Value::as_i64),
                 startup_failure_reason: field(&value, "startup_failure_reason"),
                 rate_limit: None,

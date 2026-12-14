@@ -87,13 +87,18 @@ pub fn claim_work(work_root: &Path, job: JobId, created_at: Millis) -> Result<Pa
     let work = work_root.join(format!("j{job}"));
     std::fs::create_dir_all(&work)
         .map_err(|e| format!("建不了 AI 的資料夾 {}：{e}", work.display()))?;
+    write_owner(work_root, job, created_at)?;
+    Ok(work)
+}
+
+/// 寫 `j<工作>.owner`（這個 AI 資料夾屬於哪一件工作）。`claim_work` 與巡查派工前的 `prepare_work` 共用。
+fn write_owner(work_root: &Path, job: JobId, created_at: Millis) -> Result<(), String> {
     let owner = Owner {
         format: OWNER_FORMAT,
         created_at,
     };
     write_json(work_root, &format!("j{job}.owner"), &owner)
-        .map_err(|e| format!("歸屬記號寫不進 {}：{e}", work_root.display()))?;
-    Ok(work)
+        .map_err(|e| format!("歸屬記號寫不進 {}：{e}", work_root.display()))
 }
 
 /// 起工人、看著它要用的設定。四個數字只在 `Config::new` 給預設值，別處不抄。
@@ -518,12 +523,7 @@ impl<V: Services> Watcher<V> {
             move_aside(&base_dir(run_root, job), now, "舊的底")?;
             std::fs::create_dir_all(root)
                 .map_err(|e| format!("建不了 AI 資料夾的上層 {}：{e}", root.display()))?;
-            let owner = Owner {
-                format: OWNER_FORMAT,
-                created_at,
-            };
-            write_json(root, &owner_name, &owner)
-                .map_err(|e| format!("歸屬記號寫不進 {}：{e}", root.display()))?;
+            write_owner(root, job, created_at)?;
         }
         std::fs::create_dir_all(&work)
             .map_err(|e| format!("建不了 AI 的資料夾 {}：{e}", work.display()))?;

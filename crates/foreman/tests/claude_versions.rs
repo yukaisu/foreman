@@ -22,7 +22,7 @@ fn passed(version: &str, at: i64) -> Passed {
     Passed {
         version: version.to_string(),
         source: PathBuf::from(format!("/v/{version}")),
-        path: PathBuf::from(format!("/copy/{version}/claude")),
+        path: PathBuf::from(format!("/copy/bin/{version}/claude")),
         checked_at: at,
         report: PathBuf::from(format!("/r/{version}.txt")),
     }
@@ -408,12 +408,24 @@ fn unreadable_record_counts_as_empty_with_a_note() {
         bad_passed(""),
         bad_passed("2.1/3"),
         r#"{"format":1,"unverified":{"../x":{"tries":1,"next_at":1}}}"#.to_string(),
+        r#"{"format":1,"failed":[{"version":"../x","at":1,"item":2,"reason":"r","report":"/z"}]}"#
+            .to_string(),
+        // 版本號合格、但驗過的那一份指到別的檔：不信。
+        r#"{"format":1,"passed":[{"version":"2.1.346","source":"/x","path":"/usr/bin/claude","checked_at":1,"report":"/z"}]}"#
+            .to_string(),
+        r#"{"format":1,"passed":[{"version":"2.1.346","source":"/x","path":"/r/bin/2.1.347/claude","checked_at":1,"report":"/z"}]}"#
+            .to_string(),
     ] {
         std::fs::write(paths.record(), &text).unwrap();
         let (r, note) = read_record(&paths).unwrap();
         assert_eq!(r, Record::empty());
         assert!(note.unwrap().contains("全部重驗"), "{text}");
     }
+    // 路徑只比最後三層：資料檔用別的寫法（相對、絕對）叫時，同一份紀錄照樣讀得懂。
+    let moved = r#"{"format":1,"passed":[{"version":"2.1.346","source":"/x","path":"rel/foreman.db-claude/bin/2.1.346/claude","checked_at":1,"report":"/z"}]}"#;
+    std::fs::write(paths.record(), moved).unwrap();
+    let (r, note) = read_record(&paths).unwrap();
+    assert_eq!((r.passed.len(), note), (1, None));
 }
 
 #[test]

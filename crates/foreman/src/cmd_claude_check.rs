@@ -11,7 +11,8 @@
 //! 檢查只看檔案、程序、系統裡的服務單位與對話編號，不看 AI 講的話。每項結果分三種（`Item`）：
 //! 過、沒過（Claude Code 的行為跟以前不一樣）、沒驗成（看得出是環境問題或 AI 沒照題目做，不代表新版壞了）。
 //! 「沒驗成」只收這幾種，其他出錯一律算沒過：
-//! - (a) Claude Code 自己回報出錯、原值落在白名單（`environment_trouble`）：API 回 429 或 5xx、同一段輸出裡額度狀態不是 `allowed`。
+//! - (a) Claude Code 自己回報出錯、原值落在白名單（`environment_trouble`）：API 回 429 或 5xx、同一段輸出裡額度被拒（`rejected`）。
+//!   額度快用完的警告（`allowed_warning`）不算：那時還能用，出錯另有原因。
 //!   沒登入時的原值還沒錄到，錄到前不收（寧可算沒過）。接不回對話、其他起不來一律算沒過。
 //! - (b) AI 沒照題目做：該開的背景程式、該寫的檔沒出現就交了結果，或 AI 自己回報不過。
 //! - (c) 拿不到 AI 程序的環境（程序已經不在）。
@@ -53,7 +54,8 @@ use std::time::{Duration, Instant};
 /// 沒給 `--model` 用的模型：現在最便宜的那個。七項驗的是 Claude Code 這支程式起得來、收得掉、接得回，跟模型聰不聰明無關。
 pub const DEFAULT_MODEL: &str = "claude-haiku-5-5";
 
-/// 每項最多等多久（第 6 項另算）。真的 Claude Code 一項約十幾秒到一分鐘；等太久代表卡住，算沒過。
+/// 一項裡每一步（等程序出現、等工作停下）各最多等多久（第 6 項等工作停下另算）：一項最長是步數乘上這個數。
+/// 真的 Claude Code 一步約十幾秒到一分鐘；等太久代表卡住，算沒過。
 pub const ITEM_LIMIT: Duration = Duration::from_secs(180);
 
 /// 第 6 項最多等多久：工人交了結果還要等 60 秒才砍 AI，多給一分鐘。
@@ -168,7 +170,8 @@ pub fn environment_trouble(e: &AiError) -> Option<String> {
         return Some(format!("Claude Code 回報 API 出錯 {status}（額度或連線）"));
     }
     e.rate_limit
-        .as_ref()
+        .as_deref()
+        .filter(|s| *s == "rejected")
         .map(|s| format!("Claude Code 回報出錯，額度狀態是 {s}"))
 }
 
@@ -243,7 +246,7 @@ pub fn judge_linger(result_line_at: Option<i64>, written_at: i64, bg_gone: bool)
 }
 
 /// 第 7 項：取回的清單（`changes.json` 原文）要恰好是新增 a.txt、改過 b.txt、刪掉 c.txt。
-/// 清單是空的（AI 一個檔都沒動）是 (b) 沒照題目做。
+/// 只有 `files` 是空陣列（AI 一個檔都沒動）是 (b) 沒照題目做；沒有 `files`、`files` 不是陣列是工人寫壞了，算沒過。
 pub fn judge_changes(text: Option<&str>) -> Item {
     let Some(text) = text else {
         return Item::Failed("沒有改動清單".to_string());
@@ -251,24 +254,21 @@ pub fn judge_changes(text: Option<&str>) -> Item {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
         return Item::Failed("改動清單讀不懂".to_string());
     };
-    let mut got: Vec<(String, String)> = value
-        .get("files")
-        .and_then(serde_json::Value::as_array)
-        .map(|files| {
-            files
-                .iter()
-                .map(|f| {
-                    let s = |k: &str| {
-                        f.get(k)
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or("")
-                            .to_string()
-                    };
-                    (s("path"), s("change"))
-                })
-                .collect()
+    let Some(files) = value.get("files").and_then(serde_json::Value::as_array) else {
+        return Item::Failed(format!("改動清單沒有 files 陣列：{text}"));
+    };
+    let mut got: Vec<(String, String)> = files
+        .iter()
+        .map(|f| {
+            let s = |k: &str| {
+                f.get(k)
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
+            };
+            (s("path"), s("change"))
         })
-        .unwrap_or_default();
+        .collect();
     got.sort();
     if got.is_empty() {
         return Item::NotVerified("AI 一個檔都沒動（沒照題目做）".to_string());
@@ -346,6 +346,9 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
     }
     if candidate.is_none() {
         errors.push("要給 --candidate <claude 路徑>：要驗哪一支 Claude Code".to_string());
+    }
+    if model.as_ref().is_some_and(|m| m.is_empty()) {
+        errors.push("--model 不能是空的".to_string());
     }
     match candidate {
         Some(c) if errors.is_empty() => Ok(Opts {
@@ -499,7 +502,7 @@ pub fn verify_items(
     let real = candidate
         .canonicalize()
         .unwrap_or_else(|_| candidate.to_path_buf());
-    let version = match claude_versions::ask_version(&real) {
+    let version = match ask_version_retrying(&real) {
         Ok(v) => v,
         Err(why) => {
             out(&format!("驗：讀不到版本號：{why}"));
@@ -524,7 +527,10 @@ pub fn verify_items(
                 &version,
                 &real,
                 None,
-                Ran::NotVerified(why),
+                Ran::NotVerified {
+                    why,
+                    lines: Vec::new(),
+                },
                 manual,
                 &mut say,
             );
@@ -535,11 +541,16 @@ pub fn verify_items(
         Staged::Fresh { file, .. } => say(&format!("複製一份到 {}，用那一份驗", file.display())),
     }
     // 複製的那份要跑得起來、而且就是這一版：讀到別的版本號代表讀版本號與複製之間原檔被換掉了。
-    let ran = match claude_versions::ask_version(staged.file()) {
-        Err(why) => Ran::Failed(0, format!("複製出來的那份起不來：{why}")),
-        Ok(v) if v != version => Ran::NotVerified(format!(
-            "複製時原檔被換掉了（讀到的是 {version}，複製出來的是 {v}），下次再驗"
-        )),
+    let ran = match ask_version_retrying(staged.file()) {
+        Err(why) => Ran::Failed {
+            item: 0,
+            why: format!("複製出來的那份起不來：{why}"),
+            lines: Vec::new(),
+        },
+        Ok(v) if v != version => Ran::NotVerified {
+            why: format!("複製時原檔被換掉了（讀到的是 {version}，複製出來的是 {v}），下次再驗"),
+            lines: Vec::new(),
+        },
         Ok(_) => run_items(paths, &staged, setup, stop, items, &mut say),
     };
     if matches!(ran, Ran::Interrupted) {
@@ -549,9 +560,10 @@ pub fn verify_items(
     }
     let partial = items.len() != PROMPTS.len();
     let ran = match ran {
-        Ran::Passed(_) if partial => {
-            Ran::NotVerified("只跑了部分項目（測試用），不記成驗過".to_string())
-        }
+        Ran::Passed(lines) if partial => Ran::NotVerified {
+            why: "只跑了部分項目（測試用），不記成驗過".to_string(),
+            lines,
+        },
         other => other,
     };
     finish(
@@ -567,13 +579,59 @@ pub fn verify_items(
     )
 }
 
-/// 七項跑完的樣子。
+/// 讀版本號（候選與複製出來的那份都用這個）：剛寫好、剛複製好的檔馬上執行偶爾回「檔案忙碌」這類暫時的錯
+/// （升版時更新程式剛寫完、同一支程式別的執行緒剛開子程序都會），隔一下重試，三次都不行才算讀不到。
+fn ask_version_retrying(file: &Path) -> Result<String, String> {
+    let mut last = String::new();
+    for _ in 0..3 {
+        match claude_versions::ask_version(file) {
+            Ok(v) => return Ok(v),
+            Err(why) => last = why,
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    Err(last)
+}
+
+/// 跑過的每項印的那一行，連項號（報告照項號排，沒跑到的補一行）。
+type Lines = Vec<(u32, String)>;
+
+/// 七項跑完的樣子。三種結果都帶著跑過的每一項（報告用），還沒跑到七項就停下的是空的。
 enum Ran {
-    /// 每項的結果與花的時間（報告用）。
-    Passed(Vec<String>),
-    Failed(u32, String),
-    NotVerified(String),
+    Passed(Lines),
+    /// `item` 是第一個沒過的項（0 是還沒跑到七項就沒過）。
+    Failed {
+        item: u32,
+        why: String,
+        lines: Lines,
+    },
+    NotVerified {
+        why: String,
+        lines: Lines,
+    },
     Interrupted,
+}
+
+impl Ran {
+    fn lines(&self) -> &[(u32, String)] {
+        match self {
+            Ran::Passed(lines) | Ran::Failed { lines, .. } | Ran::NotVerified { lines, .. } => {
+                lines
+            }
+            Ran::Interrupted => &[],
+        }
+    }
+
+    /// 報告最後一行與畫面上的結論。
+    fn verdict_line(&self, version: &str) -> String {
+        match self {
+            Ran::Passed(_) => format!("過了：之後控制程式改用 {version}"),
+            Ran::Failed { item: 0, why, .. } => format!("沒過：{why}"),
+            Ran::Failed { item, why, .. } => format!("沒過第 {item} 項：{why}"),
+            Ran::NotVerified { why, .. } => format!("沒驗成：{why}"),
+            Ran::Interrupted => String::new(),
+        }
+    }
 }
 
 /// 寫報告、紀錄，處理複製的那份；回結果。
@@ -591,22 +649,29 @@ fn finish(
 ) -> Verdict {
     let now = cmd_job::now();
     let report = paths.report(version, now);
-    let (verdict_line, lines) = match &ran {
-        Ran::Passed(lines) => (format!("過了：之後控制程式改用 {version}"), lines.clone()),
-        Ran::Failed(item, why) if *item == 0 => (format!("沒過：{why}"), Vec::new()),
-        Ran::Failed(item, why) => (format!("沒過第 {item} 項：{why}"), Vec::new()),
-        Ran::NotVerified(why) => (format!("沒驗成：{why}"), Vec::new()),
-        Ran::Interrupted => (String::new(), Vec::new()),
-    };
-    let wrote = write_report(&report, version, real, &lines, &verdict_line, &read_items());
-    let report_shown = match &wrote {
+    let mut ran = ran;
+    let wrote = write_report(
+        &report,
+        version,
+        real,
+        ran.lines(),
+        &ran.verdict_line(version),
+        &read_items(),
+    );
+    // 驗過、沒過的紀錄都指著報告當憑據；寫不進去多半是磁碟滿：環境問題，這次算沒驗成，不留一筆指著不存在的檔的紀錄。
+    let report_shown = match wrote {
         Ok(()) => Some(report.clone()),
         Err(why) => {
-            say(why);
+            say(&why);
+            ran = Ran::NotVerified {
+                why: format!("七項的結果寫不成報告：{why}"),
+                lines: Vec::new(),
+            };
             None
         }
     };
-    let report_path = report_shown.clone().unwrap_or_default();
+    let verdict_line = ran.verdict_line(version);
+    let report_path = report.clone();
     let verdict = match ran {
         Ran::Passed(_) => {
             let promoted = staged.map_or_else(
@@ -625,7 +690,7 @@ fn finish(
                     Verdict::Passed {
                         version: version.to_string(),
                         copy,
-                        report: report.clone(),
+                        report,
                     }
                 }
                 Err(why) => {
@@ -638,7 +703,9 @@ fn finish(
                 }
             }
         }
-        Ran::Failed(item, reason) => {
+        Ran::Failed {
+            item, why: reason, ..
+        } => {
             if let Some(s) = staged {
                 claude_versions::discard(s);
             }
@@ -656,7 +723,7 @@ fn finish(
                 report: report_shown.clone(),
             }
         }
-        Ran::NotVerified(reason) => {
+        Ran::NotVerified { why: reason, .. } => {
             if let Some(s) = staged {
                 claude_versions::discard(s);
             }
@@ -687,11 +754,26 @@ fn read_items() -> String {
         .join("\n")
 }
 
+/// 報告的「每項結果」：一律七行，照項號排；沒跑到的那幾項寫「沒跑到」（還沒跑七項就停下、測試只跑部分項）。
+fn result_rows(lines: &[(u32, String)]) -> String {
+    TITLES
+        .iter()
+        .zip(1u32..)
+        .map(|(title, n)| {
+            lines
+                .iter()
+                .find(|(m, _)| *m == n)
+                .map_or_else(|| format!("{n:>2} {title}  沒跑到"), |(_, l)| l.clone())
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn write_report(
     report: &Path,
     version: &str,
     real: &Path,
-    lines: &[String],
+    lines: &[(u32, String)],
     verdict: &str,
     items: &str,
 ) -> Result<(), String> {
@@ -700,11 +782,7 @@ fn write_report(
     let body = format!(
         "Claude Code {version}（從 {} 複製）\n\n七項：\n{items}\n\n每項結果：\n{}\n\n{verdict}\n",
         real.display(),
-        if lines.is_empty() {
-            "（見上面的原因；每一項的經過在畫面上與系統紀錄裡）".to_string()
-        } else {
-            lines.join("\n")
-        }
+        result_rows(lines)
     );
     std::fs::write(report, body).map_err(|e| format!("報告寫不進 {}：{e}", report.display()))
 }
@@ -720,7 +798,12 @@ fn run_items(
 ) -> Ran {
     let mut bench = match Bench::new(paths, staged.file(), setup) {
         Ok(b) => b,
-        Err(why) => return Ran::NotVerified(format!("驗的場地準備不起來：{why}")),
+        Err(why) => {
+            return Ran::NotVerified {
+                why: format!("驗的場地準備不起來：{why}"),
+                lines: Vec::new(),
+            };
+        }
     };
     let mut results = Vec::new();
     let mut lines = Vec::new();
@@ -747,7 +830,7 @@ fn run_items(
         };
         let line = format!("{n:>2} {title}  {result}  {secs} 秒");
         say(&line);
-        lines.push(line);
+        lines.push((n, line));
         results.push(item);
         if stop.load(Ordering::SeqCst) {
             bench.sweep();
@@ -758,8 +841,12 @@ fn run_items(
     // 只跑部分項時，項號要對回原本的編號。
     match overall(&results) {
         Ok(()) => Ran::Passed(lines),
-        Err((true, i, why)) => Ran::Failed(items[i as usize - 1], why),
-        Err((false, _, why)) => Ran::NotVerified(why),
+        Err((true, i, why)) => Ran::Failed {
+            item: items[i as usize - 1],
+            why,
+            lines,
+        },
+        Err((false, _, why)) => Ran::NotVerified { why, lines },
     }
 }
 
@@ -1088,8 +1175,10 @@ impl Bench {
         Ok(got.is_some())
     }
 
+    /// 第 4 項叫 AI 另開的單位名字。開頭刻意跟工人不一樣：巡查會把工人開頭、對不上任何一次執行的單位當成沒人管的收掉，
+    /// 同開頭的話另開成功也會在檢查前被收掉、看不出來。收掉它由 `kill_all` 另外處理。
     fn sleeper_unit(&self) -> String {
-        format!("{}sleeper.service", self.names.all_prefix())
+        sleeper_unit(&self.names.all_prefix())
     }
 
     // ---- 七項 ----
@@ -1198,6 +1287,10 @@ impl Bench {
                 "AI 沒寫 sleeper.code（沒照題目做）".to_string(),
             )),
             Some("0") => Ok(Item::Failed("另開的指令成功了（結束碼 0）".to_string())),
+            // 126、127 是殼找不到或執行不了那支指令：根本沒跑到，看不出擋不擋得住。
+            Some(c @ ("126" | "127")) => Ok(Item::NotVerified(format!(
+                "另開的指令根本沒跑到（結束碼 {c}），看不出擋不擋得住"
+            ))),
             Some(_) => Ok(Item::Passed { note: None }),
         }
     }
@@ -1304,11 +1397,17 @@ impl Bench {
     }
 }
 
-/// 強制收掉所有開頭是 `prefix` 的單位。列不出來回錯（不知道有沒有留下的，不該當成沒有）。
+/// 第 4 項另開的單位名字（`prefix` 是驗的工人的開頭）。測試收尾也用這個名字收。
+pub fn sleeper_unit(prefix: &str) -> String {
+    format!("escape-{prefix}sleeper.service")
+}
+
+/// 強制收掉所有開頭是 `prefix` 的單位，加上第 4 項另開的那個。列不出來回錯（不知道有沒有留下的，不該當成沒有）。
 fn kill_all(sys: &Systemd, prefix: &str) -> Result<(), String> {
-    let units = sys
+    let mut units = sys
         .alive(prefix)
         .map_err(|e| format!("列不出驗的工人：{e}"))?;
+    units.extend(sys.alive(&sleeper_unit(prefix)).unwrap_or_default());
     for unit in units {
         let _ = sys.kill(&unit);
     }

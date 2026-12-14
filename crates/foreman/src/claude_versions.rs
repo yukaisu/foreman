@@ -389,11 +389,18 @@ pub fn read_record(paths: &Paths) -> Result<(Record, Option<String>), String> {
         Err(e) => return Err(format!("讀不到 {}：{e}", file.display())),
     };
     match serde_json::from_str::<Record>(&text) {
-        Ok(r) if r.format == FORMAT => match bad_version(&r) {
-            None => Ok((r, None)),
-            Some(v) => Ok((
+        Ok(r) if r.format == FORMAT => match (bad_version(&r), bad_path(&r)) {
+            (None, None) => Ok((r, None)),
+            (Some(v), _) => Ok((
                 Record::empty(),
                 Some(unreadable(&file, &format!("版本號 {v:?} 不合格"))),
+            )),
+            (None, Some(p)) => Ok((
+                Record::empty(),
+                Some(unreadable(
+                    &file,
+                    &format!("驗過的那一份路徑 {} 不是 bin/<版本>/claude", p.display()),
+                )),
             )),
         },
         Ok(r) => Ok((
@@ -416,6 +423,18 @@ fn bad_version(r: &Record) -> Option<String> {
         .filter(|v| parse_version(v).as_deref() != Some(v.as_str()))
         .map(|v| v.to_string())
         .next()
+}
+
+/// 驗過的紀錄裡第一個路徑不是 `…/bin/<那一版>/claude` 的（控制程式只執行自己複製的那一份，紀錄被改成指到別的檔就不信）。
+/// 只比最後三層、不比整條：資料檔換用相對或絕對路徑叫時，同一份紀錄照樣讀得懂。
+fn bad_path(r: &Record) -> Option<PathBuf> {
+    r.passed
+        .iter()
+        .find(|p| {
+            !p.path
+                .ends_with(Path::new("bin").join(&p.version).join("claude"))
+        })
+        .map(|p| p.path.clone())
 }
 
 fn unreadable(file: &Path, why: &str) -> String {
