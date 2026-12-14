@@ -10,7 +10,7 @@
 mod claude_fake;
 mod worker_common;
 
-use claude_fake::{fake_claude, fake_claude_version, seed_passed};
+use claude_fake::{fake_claude, fake_claude_version, seed_passed, take_lock_retrying};
 use foreman::claude_versions::{Paths, read_record};
 use foreman::cmd_claude_check::{Setup, verify_items};
 use foreman::cmd_run::runs_dir;
@@ -481,7 +481,7 @@ fn busy_lock_exits_75() {
     let s = Scene::new("lock");
     let fake = fake_claude(&s.bin, "good");
     seed_passed(&s.paths, &fake, "2.1.346", 1);
-    let _held = foreman::claude_versions::take_lock(&s.paths).unwrap();
+    let _held = take_lock_retrying(&s.paths);
     let mut run = s.run();
     let status = run.wait(Duration::from_secs(10));
     let text = run.text();

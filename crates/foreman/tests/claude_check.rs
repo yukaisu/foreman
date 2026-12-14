@@ -11,7 +11,7 @@
 mod claude_fake;
 mod worker_common;
 
-use claude_fake::fake_claude;
+use claude_fake::{fake_claude, take_lock_retrying};
 use foreman::claude_versions::{Paths, read_record};
 use foreman::cmd_claude_check::{
     Item, Setup, Verdict, ask_version_retrying, environment_trouble, judge_changes, judge_environ,
@@ -568,7 +568,7 @@ fn bad_arguments_exit_2_all_at_once() {
 #[test]
 fn busy_lock_exits_75() {
     let s = Scene::new("lock", "good");
-    let _held = foreman::claude_versions::take_lock(&s.paths).unwrap();
+    let _held = take_lock_retrying(&s.paths);
     let db = s.paths.root.with_file_name("foreman.db");
     let (code, text) = foreman(&[
         "claude-check",

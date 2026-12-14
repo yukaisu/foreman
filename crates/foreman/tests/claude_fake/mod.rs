@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
 use foreman::claude_versions::{
-    Passed, Paths, Record, promote, read_record, stage, take_lock, write_record,
+    Held, Passed, Paths, Record, promote, read_record, stage, take_lock, write_record,
 };
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -110,17 +110,7 @@ init; done_ok
 /// 把 `program` 直接記成驗過 `version`（複製一份到 `bin/<版本>/`、寫進紀錄），回驗過的那一份。不跑七項。
 /// 拿鎖短暫重試：同一支測試程式裡別的測試開子程序時，子程序在換成別的程式之前會暫時帶著剛關掉的鎖檔，那一瞬間拿不到。
 pub fn seed_passed(paths: &Paths, program: &Path, version: &str, checked_at: i64) -> PathBuf {
-    let mut tries = 0;
-    let held = loop {
-        match take_lock(paths) {
-            Ok(h) => break h,
-            Err(e) if tries >= 100 => panic!("拿不到鎖：{e:?}"),
-            Err(_) => {
-                tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-        }
-    };
+    let held = take_lock_retrying(paths);
     let (mut record, _) = read_record(paths).unwrap();
     let staged = stage(&held, paths, &Record::empty(), version, program).unwrap();
     let copy = promote(&held, paths, &staged, version).unwrap();
@@ -133,4 +123,20 @@ pub fn seed_passed(paths: &Paths, program: &Path, version: &str, checked_at: i64
     });
     write_record(&held, paths, &record).unwrap();
     copy
+}
+
+/// 拿紀錄檔的鎖，拿不到就每 20 毫秒再試、最多 2 秒。同一支測試程式裡別的測試開子程序那一瞬間，
+/// 子程序會暫時帶著剛關掉的鎖檔，直接拿偶爾會失敗；測試要的是「鎖在我手上」，不是「第一次就拿到」。
+pub fn take_lock_retrying(paths: &Paths) -> Held {
+    let mut tries = 0;
+    loop {
+        match take_lock(paths) {
+            Ok(h) => return h,
+            Err(e) if tries >= 100 => panic!("拿不到鎖：{e:?}"),
+            Err(_) => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+    }
 }
