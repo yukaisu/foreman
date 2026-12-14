@@ -84,6 +84,10 @@ struct World {
     list_fails: bool,
     /// 接下來幾次起不來。
     start_fails: u32,
+    /// 接下來幾次請收失敗。
+    stop_fails: u32,
+    /// 問過「哪些還活著」幾次。
+    alive_asked: u32,
     starts: Vec<String>,
     commands: Vec<Vec<OsString>>,
     stops: Vec<String>,
@@ -152,6 +156,10 @@ impl Services for Sys {
         if w.unreachable {
             return Err(ServiceError("測試：問不到".to_string()));
         }
+        if w.stop_fails > 0 {
+            w.stop_fails -= 1;
+            return Err(ServiceError("測試：請收失敗".to_string()));
+        }
         w.stops.push(unit.to_string());
         Ok(())
     }
@@ -166,7 +174,8 @@ impl Services for Sys {
     }
 
     fn alive(&self, prefix: &str) -> Result<Vec<String>, ServiceError> {
-        let w = self.w();
+        let mut w = self.w();
+        w.alive_asked += 1;
         if w.unreachable || w.list_fails {
             return Err(ServiceError("測試：問不到".to_string()));
         }
@@ -536,7 +545,7 @@ fn row_02_next_step_waits_until_old_worker_is_gone() {
         );
         assert_eq!(r.w().not_yet, 1, "第 {round} 輪舊的還活著，要回還不行");
     }
-    assert!(r.stops_of(job, 1) >= 2, "舊的每一輪都被請收");
+    assert_eq!(r.stops_of(job, 1), 1, "舊的只被請收一次");
     r.die(job, 1);
     r.tick();
     assert_eq!(r.starts(), vec![r.unit(job, 1), r.unit(job, 2)]);
@@ -717,12 +726,14 @@ fn row_11_unreachable_system_starts_stops_and_loses_nothing_but_collects_results
     let mut w = r.fresh();
     assert_eq!(w.start_worker(r.t, fresh, 0, 1, 1), Dispatch::NotYet);
     assert_eq!(w.stop_worker(r.t, dead, 1), Dispatch::NotYet);
-    // 只有列不出來、起得來：照樣當成還有活著的，不起。
+    // 只有列不出來、起得來：照樣當成還有活著的，不起。換一個新的看著工人的：同一刻問過的名單不重問，
+    // 用原本那個的話走的是「這一輪問不到」，測不到「列不出來」這條路。
     {
         let mut sys = r.sys.w();
         sys.unreachable = false;
         sys.list_fails = true;
     }
+    let mut w = r.fresh();
     assert_eq!(w.start_worker(r.t, fresh, 0, 1, 1), Dispatch::NotYet);
     assert_eq!(r.starts().len(), 2, "列不出活著的就起了工作 {fresh} 的工人");
 }
@@ -879,7 +890,7 @@ fn row_19_stale_start_requests_do_nothing() {
 }
 
 #[test]
-fn row_20_orphan_units_are_asked_each_round_and_killed_once_after_deadline() {
+fn row_20_orphan_units_are_asked_once_and_killed_once_after_deadline() {
     let mut r = rig("r20");
     r.alive(99, 1);
     let job = r.open(AI1);
@@ -891,12 +902,13 @@ fn row_20_orphan_units_are_asked_each_round_and_killed_once_after_deadline() {
     );
     assert_eq!(r.stops_of(99, 1), 1);
     r.ticks(29);
-    assert_eq!(r.stops_of(99, 1), 30, "每一輪都請收");
+    assert_eq!(r.stops_of(99, 1), 1, "請成功過就不再請");
     assert_eq!(r.kills_of(99, 1), 0);
     r.tick();
     assert_eq!(r.kills_of(99, 1), 1);
     r.ticks(5);
     assert_eq!(r.kills_of(99, 1), 1, "砍一次之後重新計時");
+    assert_eq!(r.stops_of(99, 1), 1, "砍完不再請");
     assert_eq!(r.stops_of(job, 1), 0);
     assert_eq!(r.count(job, "worker_lost"), 0, "沒有送任何事");
 }
@@ -1757,4 +1769,59 @@ fn row_50_owner_unreadable_from_disk_moves_nothing_and_retries() {
     assert!(r.has_error("歸屬記號"), "{:?}", r.w().errors);
     assert!(r.work(job).join("做到一半.txt").exists(), "沒被搬開");
     assert!(named(&work_root(&r.runs), "j1.old-").is_empty());
+}
+
+#[test]
+fn row_51_worker_started_this_round_counts_as_alive_for_the_next_run() {
+    // 同一刻（同一輪）先起了執行 1 的工人，執行 1 被判不見、換成執行 2，再交執行 2：
+    // 名單是這一輪一開始問的，執行 1 的工人要靠「自己起的加進名單」才看得到，不能起第二個。
+    let r = rig("r51");
+    let job = r.open(AI1);
+    let mut w = r.fresh();
+    assert_eq!(w.start_worker(r.t, job, 0, 1, 1), Dispatch::Done);
+    assert_eq!(r.starts(), vec![r.unit(job, 1)]);
+    send(&r.h, job, Event::Lost { run: 1 }, P).unwrap();
+    assert_eq!(r.status(job), Status::Running { step: 0, run: 2 });
+    assert_eq!(w.start_worker(r.t, job, 0, 2, 1), Dispatch::NotYet);
+    assert_eq!(
+        r.starts(),
+        vec![r.unit(job, 1)],
+        "同一件工作的舊工人還活著就起了新的"
+    );
+    assert_eq!(r.sys.w().alive_asked, 1, "同一刻只問系統一次");
+}
+
+#[test]
+fn row_52_one_round_starting_three_workers_asks_the_system_once() {
+    let mut r = rig("r52");
+    let jobs = [r.open(AI1), r.open(AI1), r.open(AI1)];
+    r.tick();
+    assert_eq!(r.starts().len(), 3);
+    assert_eq!(
+        r.sys.w().alive_asked,
+        1,
+        "起 3 個工人加巡一輪，只問一次活著的名單"
+    );
+    r.tick();
+    assert_eq!(r.sys.w().alive_asked, 2, "下一輪再問一次");
+    for job in jobs {
+        assert_eq!(
+            r.run_row(job, 1).worker.as_deref(),
+            Some(r.unit(job, 1).as_str())
+        );
+    }
+}
+
+#[test]
+fn row_53_failed_stop_request_is_retried_next_round_then_not_again() {
+    let mut r = rig("r53");
+    r.alive(99, 1);
+    r.sys.w().stop_fails = 1;
+    r.tick();
+    assert_eq!(r.stops_of(99, 1), 0);
+    assert!(r.has_error("請收失敗"), "{:?}", r.w().errors);
+    r.tick();
+    assert_eq!(r.stops_of(99, 1), 1, "請失敗的下一輪再請");
+    r.ticks(5);
+    assert_eq!(r.stops_of(99, 1), 1, "請成功之後不再請");
 }
