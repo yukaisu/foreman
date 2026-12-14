@@ -1234,12 +1234,24 @@ async function checkFixes(browser, srvUrl, doc) {
     if (r.pageAfter !== r.pageBefore) bad.push(`面板內容捲到底再滾，後面的總表從 ${r.pageBefore} 捲到 ${r.pageAfter}`);
     return bad;
   }, { height: 420 });
+  // 頁頂多了配對列或系統橫條時，整頁往下捲後左欄（黏在頁頂下面）頂端不被蓋住；面板打開時面板頂端也一樣。
   for (const f of ['unpaired', 'offline']) {
     await add(at(f), `左欄頂端（${f}）`, async (page) => {
       await page.waitForTimeout(150);
+      await page.evaluate(() => window.scrollTo(0, 300));
+      await page.waitForTimeout(150);
+      if ((await page.evaluate(() => window.scrollY)) < 100) return ['整頁捲不下去，這項沒驗到（調矮視窗）'];
+      const bad = [];
       const p = await sideBelowTop(page);
-      return p.side >= p.top ? [] : [`左欄頂端 ${p.side}px 被頁頂（底邊 ${p.top}px）蓋住`];
-    });
+      if (p.side < p.top) bad.push(`往下捲後左欄頂端 ${p.side}px 被頁頂（底邊 ${p.top}px）蓋住`);
+      await page.click('#board [data-job="412"] button[data-button="B10"]');
+      await appear(page, '#panel:not([hidden])', 2000);
+      await page.evaluate(() => window.scrollTo(0, 300));
+      await page.waitForTimeout(150);
+      const q = await page.evaluate(() => ({ top: Math.round(document.querySelector('header.top').getBoundingClientRect().bottom), panel: Math.round(document.getElementById('panel').getBoundingClientRect().top) }));
+      if (q.panel < q.top) bad.push(`往下捲後面板頂端 ${q.panel}px 被頁頂（底邊 ${q.top}px）蓋住`);
+      return bad;
+    }, { height: 420 });
   }
 
   // 第 5 件：開著面板按〔週規劃〕：面板收起、左欄寫得出結果。
@@ -1375,7 +1387,11 @@ async function checkFixes(browser, srvUrl, doc) {
   await add(at('planning'), '目標那行留存的位置', async (page) => {
     const row = '[data-sum="mode"] [data-goal="1"]';
     if (!(await appear(page, `${row} input`, 2000))) return ['規劃中找不到目標 1 的輸入框'];
+    const delX = () => page.evaluate((r) => [...document.querySelectorAll(`${r} button`)].find((b) => b.textContent.includes('刪掉'))?.getBoundingClientRect().left ?? null, row);
+    const before = await delX();
     await page.fill(`${row} input`, '找書：新版搜尋週五上正式站');
+    const after = await delX();
+    if (before === null || after === null || Math.abs(before - after) > 1) return [`改字冒出〔存〕後〔刪掉〕從 ${before} 跳到 ${after}`];
     const got = await page.evaluate((r) => {
       const el = document.querySelector(r);
       const box = el.querySelector('input').getBoundingClientRect();
@@ -1386,6 +1402,24 @@ async function checkFixes(browser, srvUrl, doc) {
     const del = got.btns.find((b) => b.t.includes('刪掉'));
     if (!save || !del) return [`改字後按鈕是 [${got.btns.map((b) => b.t)}]，該有〔存〕〔刪掉〕`];
     return Math.abs(del.top + del.h / 2 - got.inputMid) <= 4 ? [] : ['改字後〔刪掉〕不在輸入框那一行'];
+  });
+
+  // 第 18 件：面板裡最後一張卡（檢討與試行清單的試行規則）四邊框都在，按了〔打開，開始擋〕多一行字也一樣。
+  await add(at('normal'), '面板最後一張卡的底邊', async (page) => {
+    await page.click('#side [data-entry="checks"]');
+    if (!(await appear(page, '#panel [data-row="checks:62"]', 2000))) return ['檢討與試行清單裡沒有試行規則 62'];
+    await page.click('#panel [data-row="checks:62"] button:has-text("打開，開始擋")');
+    await appear(page, '#panel [data-row="checks:62"] .res.ok', 3000);
+    const got = await page.evaluate(() => {
+      const pb = document.querySelector('#panel .pb');
+      const last = [...pb.querySelectorAll('.card')].at(-1);
+      return { border: parseFloat(getComputedStyle(last).borderBottomWidth), inside: last.getBoundingClientRect().bottom <= pb.getBoundingClientRect().bottom, id: last.dataset.row };
+    });
+    const bad = [];
+    if (got.id !== 'checks:62') bad.push(`最後一張卡是 ${got.id}，該是 checks:62`);
+    if (!(got.border > 0)) bad.push('最後一張卡沒有下框線');
+    if (!got.inside) bad.push('最後一張卡的底邊超出面板內容區');
+    return bad;
   });
 
   return { bad: runs.flatMap((r) => r.bad), consoleErrors: runs.flatMap((r) => r.consoleErrors), n: runs.length };

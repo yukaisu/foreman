@@ -1,7 +1,7 @@
 // 考題的答法：用自己的話答＋〔送出〕〔不會，看答案〕〔先不考〕。左欄「考題」清單（lists.js）、總表看回報那列與
 // 它的面板裡的〔附 1 題〕（rows.js、views.js）共用這一份，不各寫一套。
 // 畫按鈕的 button、寫停用原因的 whyLine 由呼叫端傳進來（都在 rows.js）：這支不 import rows.js、lists.js，三支不會互相 import。
-import { h, fill } from './dom.js';
+import { h, fill, icon } from './dom.js';
 import { draft, setDraft } from './act.js';
 import { quizStateText, tryText } from './text.js';
 
@@ -44,9 +44,10 @@ export function quizArea({ button, whyLine, ctx, job, rs }) {
   const { box, acts } = quizActs({ button, ctx, q, job, rs });
   const shown = acts.filter(Boolean);
   return h('div', { class: 'exp quizx', 'data-quiz': q.id },
-    h('div', { class: 'tx' }, h('b', {}, q.question ?? `考題 ${q.id}`)),
-    objects(q.tries).map((t) => h('div', { class: 'tx' }, tryText(t))),
-    shown.length ? null : h('div', { class: 'tx' }, quizStateText(q.state)),
-    box,
-    h('div', { class: 'acts' }, shown, whyLine(rs), rs.res, shown.length ? h('span', { class: 'n' }, '不答也能直接按〔看完了〕') : null));
+    h('div', { class: 'xi' }, icon('quiz', 'q'), h('div', {},
+      h('div', { class: 'tx' }, h('b', {}, q.question ?? `考題 ${q.id}`)),
+      objects(q.tries).map((t) => h('div', { class: 'tx' }, tryText(t))),
+      shown.length ? null : h('div', { class: 'tx' }, quizStateText(q.state)),
+      box,
+      h('div', { class: 'acts' }, shown, whyLine(rs), rs.res, shown.length ? h('span', { class: 'n' }, '不答也能直接按〔看完了〕') : null))));
 }
