@@ -78,6 +78,8 @@ let deps = {
   reload: async () => {},
   now: () => 0,
   getView: () => null,
+  // 打開頁頂的配對列（收到「沒配對」時）。
+  openPair: () => {},
   later: (fn, ms) => setTimeout(fn, ms),
 };
 
@@ -200,10 +202,11 @@ export async function press(me) {
   }
   pending.delete(id);
   if (said.phase === 'unpaired') {
-    // 沒配對：頁頂回到〔輸入配對碼〕、會改東西的按鈕全停用（停用原因寫在列上），不另寫結果字。
-    results.delete(key);
+    // 沒配對：那顆旁邊寫沒送出、頁頂配對列打開；會改東西的按鈕全停用。鑰匙由 source.js 的 act() 收到回應時清（只清送出去那把）。
+    results.set(key, { code: me.code, phase: 'bad', text: said.text });
     const v = deps.getView();
     if (v?.snapshot) v.snapshot.paired = false;
+    deps.openPair();
     deps.redraw();
     return 'unpaired';
   }

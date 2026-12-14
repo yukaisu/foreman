@@ -1228,6 +1228,30 @@
       "job": null,
       "sent": {"format": 3, "button": "B53", "action": "said_confirm", "job": null, "version": null, "check": null, "input": {"said": 52}},
       "reply": {"format": 3, "ok": true, "job": null}
+    },
+    {
+      "button": "B33",
+      "job": 421,
+      "sent": {"format": 3, "button": "B33", "action": "job_start", "job": 421, "version": 2, "check": null, "input": null},
+      "reply": {
+        "format": 3,
+        "ok": true,
+        "job": {
+          "id": 421, "version": 3, "changed_at": 1796781602000,
+          "title": "首頁載入時間量一次", "project": "foreman", "stream": "工具與流程", "moved_from": null,
+          "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
+          "place": "this_week", "place_since": 1796709600000, "state": "working",
+          "you": null,
+          "waits_for": null, "ai": {"running": true, "last_output_at": null, "doing": null},
+          "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null,
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "intended": null, "delivered": null,
+          "dropped_reason": null, "seen_at": null,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": 3, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
+        }
+      }
     }
   ]
 }

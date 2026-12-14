@@ -1,7 +1,7 @@
 // 讀資料。現在讀 web/fixtures/ 的假資料，控制程式接上網頁後端那一關改成抓後端整包，回傳的形狀不變：
 //   {transport: 'up'|'down', now: 毫秒, snapshot: 一包首頁資料或 null, error: null | {kind: 'missing'|'unreachable', name}}
 // 網頁程式裡只有這支能讀真的時鐘；畫面算「等多久」一律用這裡回的 now，按鈕倒數用 nowMs()。
-// 另有向後端送按鈕（act）、拿面板內容（panel：一件工作、改版報告、回報全文、某天的每日整理、過去的早會稿）、拿產出的檔（file）三個：網址照格式說明，
+// 另有送配對碼（pair）、向後端送按鈕（act）、拿面板內容（panel：一件工作、改版報告、回報全文、某天的每日整理、過去的早會稿）、拿產出的檔（file）三個：網址照格式說明，
 // 開發時由 scripts/web-dev.mjs 的假後端照假資料回答；網址帶 ?f=<情境>，真的後端忽略它。
 
 const DEFAULT = 'normal';
@@ -33,6 +33,56 @@ async function call(path, init = {}, timeoutMs = PRESS_TIMEOUT_MS) {
   }
 }
 
+// ---- 配對 ----
+// 照格式說明「送出與回應」底下「配對」那節、照 now 的做法：鑰匙與後端開機編號存在瀏覽器，送按鈕、讀整包都帶 X-Now-Key；
+// 整包的 boot 跟存的不同就丟鑰匙；收到 not_paired 只清送出去那把（別的分頁剛配好的新鑰匙不動）。
+// node 單元測試也會載入這支，那裡沒有 localStorage：讀寫一律包 try，拿不到當沒鑰匙。
+const KEYK = 'foreman.key.v1';
+const BOOTK = 'foreman.boot.v1';
+const store = () => {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+};
+function stored() {
+  try {
+    const ls = store();
+    return { key: ls?.getItem(KEYK) ?? null, boot: ls?.getItem(BOOTK) ?? null };
+  } catch {
+    return { key: null, boot: null };
+  }
+}
+// 存的鑰匙仍是 key 才刪（鑰匙與開機編號一起）。
+function dropStored(key) {
+  try {
+    const ls = store();
+    if (key && ls?.getItem(KEYK) === key) {
+      ls.removeItem(KEYK);
+      ls.removeItem(BOOTK);
+    }
+  } catch {}
+}
+const keyHeader = (key) => (key ? { 'X-Now-Key': key } : {});
+// 開發用：這頁送按鈕被回過 not_paired、鑰匙清掉了。假資料檔的 paired 不會跟著變，load() 照這個疊成 false（見 load 末段）。
+let lostKey = false;
+
+// 送配對碼：成功就存鑰匙與開機編號（先鑰匙後編號：別的分頁在兩次寫入之間讀到「新鑰匙＋舊編號」不會接手）。
+// 回後端的回應原樣（字由 text.js 的 pairText 組）；連不上丟例外。
+export async function pair(code) {
+  const reply = await call('api/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) });
+  if (reply?.ok === true && typeof reply.key === 'string' && reply.key) {
+    try {
+      const ls = store();
+      ls?.setItem(KEYK, reply.key);
+      if (typeof reply.boot === 'string') ls?.setItem(BOOTK, reply.boot);
+    } catch {}
+    lostKey = false;
+  }
+  return reply;
+}
+
 // 假資料檔不會因為按了鈕就變，重抓整包會拿回原樣。送出成功回來的那件記在這裡（照情境分），
 // load() 讀完假資料再疊上去，規劃中、回顧中按完重抓才看得到結果。接上真後端時整段拿掉。
 const applied = new Map();
@@ -43,7 +93,13 @@ const listActs = new Map();
 
 // 按鈕送出：body 照格式說明「送出與回應」。
 export async function act(body) {
-  const reply = await call('api/press', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  // 送出去的是哪一把：回來之前別的分頁可能已經存了新的。
+  const sent = stored().key;
+  const reply = await call('api/press', { method: 'POST', headers: { 'Content-Type': 'application/json', ...keyHeader(sent) }, body: JSON.stringify(body) });
+  if (reply?.ok === false && reply.error === 'not_paired') {
+    dropStored(sent);
+    lostKey = true;
+  }
   const job = reply?.ok === true ? reply.job : null;
   if (job && typeof job === 'object' && Number.isFinite(job.id)) {
     if (!applied.has(scenario)) applied.set(scenario, new Map());
@@ -121,7 +177,7 @@ export function file(job, name) {
 }
 
 async function getJson(path) {
-  const res = await fetch(path, { cache: 'no-store' });
+  const res = await fetch(path, { cache: 'no-store', headers: keyHeader(stored().key) });
   if (!res.ok) throw new Error(`${path}：${res.status}`);
   return res.json();
 }
@@ -156,6 +212,16 @@ export async function load(search) {
   } catch {
     return down('unreachable');
   }
-  const snapshot = fx.snapshot ? applyLists(listActs.get(name), { snapshot: overlay(fx.snapshot, name) }).snapshot : null;
+  let snapshot = fx.snapshot ? applyLists(listActs.get(name), { snapshot: overlay(fx.snapshot, name) }).snapshot : null;
+  // 後端重開過（整包的開機編號跟存的不同）：存的鑰匙沒用了，丟掉。
+  const mine = stored();
+  if (mine.key && typeof snapshot?.boot === 'string' && mine.boot !== snapshot.boot) dropStored(mine.key);
+  // 開發用：假資料檔的 paired 是寫死的。手上有這次開機的鑰匙就當配過；這頁被回過 not_paired 就當沒配。
+  // 跟 applied 一樣，接上真後端整段拿掉（真的後端照帶來的鑰匙自己給 paired）。
+  if (snapshot) {
+    const now = stored();
+    if (now.key && now.boot === snapshot.boot) snapshot = { ...snapshot, paired: true };
+    else if (lostKey) snapshot = { ...snapshot, paired: false };
+  }
   return { transport: fx.transport === 'up' ? 'up' : 'down', now: fx.now, snapshot, error: null };
 }

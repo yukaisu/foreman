@@ -315,6 +315,25 @@ export const REFUSED = {
   failed: '照步驟表算出來做不了：',
 };
 export const DOWN_TEXT = '沒成功：連不上，這次可能沒送到';
+// 送按鈕收到「沒配對」時那顆旁邊的字。格式說明「送出與回應」表「沒配對」那列的第二份（web-check 從表讀來比）。
+export const UNPAIRED_TEXT = '沒成功：這個瀏覽器的配對失效了，在頁頂輸入配對碼後再按';
+
+// 配對沒成功的三種代號 → 配對列上那句。格式說明「### 配對」表的第二份（format-sync 測試比代號與原文）。
+export const PAIR_FAIL = {
+  bad_code: '沒成功：配對碼不對，看打開網頁那個終端機印的 8 位數',
+  code_used: '沒成功：這組配對碼已經配過別的瀏覽器，要再配就重開後端換一組',
+  locked: '沒成功：配對碼猜錯太多次，配對已關閉，重開後端會換一組',
+};
+
+// 配對的回應換成 {ok, text}：成功 text 是空字串；格式外的當後端出錯。
+export function pairText(reply) {
+  if (!reply || typeof reply !== 'object' || typeof reply.ok !== 'boolean') return { ok: false, text: '沒成功：後端出錯：回應看不懂' };
+  if (reply.ok) return typeof reply.key === 'string' && reply.key ? { ok: true, text: '' } : { ok: false, text: '沒成功：後端出錯：沒給鑰匙' };
+  const known = own(PAIR_FAIL, reply.error);
+  if (known) return { ok: false, text: known };
+  const raw = typeof reply.raw === 'string' ? reply.raw : '';
+  return { ok: false, text: `沒成功：後端出錯：${raw || `看不懂的回應（${reply.error}）`}` };
+}
 
 // 一個回應換成結果字：{phase: 'ok'|'bad'|'unpaired', text}。格式外的（不是物件、沒有 ok）當後端出錯。
 export function resultText(reply) {
@@ -325,7 +344,7 @@ export function resultText(reply) {
     case 'stale':
       return { phase: 'bad', text: '沒成功：畫面過期，重新整理再按' };
     case 'not_paired':
-      return { phase: 'unpaired', text: '' };
+      return { phase: 'unpaired', text: UNPAIRED_TEXT };
     case 'refused': {
       if (reply.reason === 'failed') return { phase: 'bad', text: raw ? `沒成功：${REFUSED.failed}${raw}` : `沒成功：${REFUSED.failed.replace(/：$/, '')}` };
       const why = own(REFUSED, reply.reason);
