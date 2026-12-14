@@ -1,4 +1,4 @@
-//! 步驟表（格式第 1 版）：型別、把文字讀進來、查錯。
+//! 步驟表（格式第 1、2 版）：型別、把文字讀進來、查錯。
 //!
 //! 只吃文字，回「一份合格的表」或「全部的問題」；不在第一個錯就停。
 //! 這裡不碰檔案：提示詞與腳本檔的內容，由呼叫的人傳一個讀檔的函式進來回答。
@@ -12,7 +12,10 @@ use toml::Value as Raw;
 
 /// 這支程式讀得懂的格式號。不認得的號碼一律拒絕，不試著當成最接近的版本讀（刻意的）：
 /// 下一版的欄位這一版看不懂，硬讀只會照錯的意思走。
-pub const FORMAT: u32 = 1;
+/// 舊的號碼不拿掉：已經開工的工作凍結的是當時的格式，拿掉就讀不回來。
+pub const FORMATS: &[u32] = &[1, 2];
+/// 最新的格式號；新寫的表用它。
+pub const LATEST: u32 = 2;
 /// `on_fail.max` 的上限。擋手滑打成 300；真的要超過時改這個數，並在這裡寫為什麼。
 pub const MAX_BACK: i64 = 20;
 
@@ -25,6 +28,24 @@ pub const AI_KEYS: &[&str] = &["prompt", "conversation", "model", "timeout_min",
 pub const PROGRAM_KEYS: &[&str] = &["action", "script", "sets", "timeout_min", "on_fail"];
 pub const GATE_KEYS: &[&str] = &["title", "reject_to"];
 pub const CHILDREN_KEYS: &[&str] = &["from"];
+/// 格式 2 起，關卡（`gate`）多准的欄位。
+pub const FORMAT2_GATE_KEYS: &[&str] = &["ask"];
+/// 格式 2 起，每一格都多准的欄位。
+pub const FORMAT2_STEP_KEYS: &[&str] = &["progress"];
+/// 關卡 `ask`（這一關問你什麼）准寫的字：方向確認、核准計畫、看示意圖、看初步看法、合併、等你按開始。
+/// 跟網頁格式「等你」對照表裡標「關卡標…」的那幾列一一對應（`table_problems.rs` 讀那份檔比對）。
+pub const ASKS: &[&str] = &[
+    "confirm_direction",
+    "approve_plan",
+    "mockup",
+    "first_take",
+    "merge",
+    "start",
+];
+/// 一般工作的進度段，照進度條由左到右：計畫・核准・實作・審查・合併。
+pub const PROGRESS_WORK: &[&str] = &["plan", "approve", "implement", "review", "merge"];
+/// 討論類的進度段：查資料・初步看法・定結論。
+pub const PROGRESS_TOPIC: &[&str] = &["research", "first_take", "conclude"];
 /// 四種格子，與各自能寫的欄位（另加 `COMMON_STEP_KEYS`）。
 pub const KINDS: &[(&str, &[&str])] = &[
     ("ai", AI_KEYS),
@@ -71,6 +92,8 @@ pub struct Step {
     pub id: String,
     /// 全部成立才做這一格；空的就是一定做。
     pub when: Vec<Cond>,
+    /// 這一格算進度條的哪一段（`PROGRESS_WORK` 或 `PROGRESS_TOPIC` 其中一個字）。格式 1 一律 `None`。
+    pub progress: Option<String>,
     pub body: Body,
 }
 
@@ -119,6 +142,8 @@ pub enum Body {
     Gate {
         title: String,
         reject_to: Option<String>,
+        /// 這一關問你什麼（`ASKS` 其中一個字）。格式 1 一律 `None`。
+        ask: Option<String>,
     },
     Children {
         from: String,
@@ -170,15 +195,16 @@ macro_rules! problem_codes {
 problem_codes! {
     /// TOML 語法錯。
     BadToml,
-    /// 沒寫 `format`，或不是這支程式讀得懂的號碼。
+    /// 沒寫 `format`，或不是這支程式讀得懂的號碼（`FORMATS`）。
     UnsupportedFormat,
     /// 出現格式裡沒有的欄位。
     UnknownField,
     /// 必填的欄位沒寫。
     MissingField,
-    /// 寫了這種格子不該有的欄位。
+    /// 寫了這種格子不該有的欄位，或寫了比表的 `format` 新的格式才有的欄位。
     FieldNotAllowed,
-    /// 欄位的值不是該有的型別，或不是准許的那幾個字（`op`、事實的 `type`）。
+    /// 欄位的值不是該有的型別，或不是准許的那幾個字（`op`、事實的 `type`、`ask`、`progress`），
+    /// 或同一張表的 `progress` 混用一般工作與討論類兩種。
     BadValue,
     /// `kind` 不是四種之一。
     UnknownKind,
@@ -299,13 +325,23 @@ pub(crate) fn check(
 ) -> Result<(Table, BTreeMap<String, String>), Vec<Problem>> {
     use ProblemCode::*;
     // 格式號不對就只回這一筆、不往下查：別的版本的欄位照這一版查，只會列出一串誤報。
-    if root.get("format").and_then(Raw::as_integer) != Some(i64::from(FORMAT)) {
+    let format = root
+        .get("format")
+        .and_then(Raw::as_integer)
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|n| FORMATS.contains(n));
+    let Some(format) = format else {
         let found = root
             .get("format")
             .map_or("沒寫".to_string(), |v| format!("寫 {v}"));
-        let detail = format!("format {found}，這支程式只讀得懂格式 {FORMAT}");
+        let known = FORMATS
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join("、");
+        let detail = format!("format {found}，這支程式只讀得懂格式 {known}");
         return Err(vec![head(UnsupportedFormat, "format", detail)]);
-    }
+    };
 
     let raw_steps = root
         .get("step")
@@ -313,6 +349,7 @@ pub(crate) fn check(
         .map_or(&[][..], Vec::as_slice);
     let raw_facts = root.get("facts").and_then(Raw::as_table);
     let mut c = Checker {
+        format,
         read,
         files: BTreeMap::new(),
         outline: raw_steps.iter().map(Outline::of).collect(),
@@ -350,6 +387,7 @@ pub(crate) fn check(
         .enumerate()
         .map(|(i, v)| c.step(i, v))
         .collect();
+    c.progress_mixed(&steps);
     let steps: Option<Vec<Step>> = steps.into_iter().collect();
     // 讀不出來的欄位一定各記了一筆問題，所以沒有問題時這四樣都在。
     if let (true, Some(name), Some(title), Some(steps)) =
@@ -366,7 +404,7 @@ pub(crate) fn check(
         };
         let facts = c.decls.into_iter().filter_map(fact).collect();
         let table = Table {
-            format: FORMAT,
+            format,
             name,
             title,
             facts,
@@ -438,6 +476,8 @@ struct Decl {
 }
 
 struct Checker<'a> {
+    /// 表寫的格式號（已確認在 `FORMATS` 裡）；決定格式 2 的欄位准不准。
+    format: u32,
     read: ReadFile<'a>,
     /// 表裡每個提示詞、腳本的內容，鍵是表裡寫的路徑原文；同一個路徑被兩格用到只讀一次。
     files: BTreeMap<String, String>,
@@ -670,12 +710,22 @@ impl Checker<'_> {
             let detail = format!("kind 寫 \"{kind}\"，只能是 ai、program、gate、children");
             self.add(UnknownKind, "kind", detail);
         }
+        let is_gate = known.is_some_and(|(name, _)| *name == "gate");
         for key in t.keys().map(String::as_str) {
             if COMMON_STEP_KEYS.contains(&key) || known.is_some_and(|(_, keys)| keys.contains(&key))
             {
                 continue;
             }
-            let elsewhere = KINDS.iter().any(|(_, keys)| keys.contains(&key));
+            let newer = FORMAT2_STEP_KEYS.contains(&key) || FORMAT2_GATE_KEYS.contains(&key);
+            if newer && self.format < 2 {
+                let detail = format!("{key} 是格式 2 才有的欄位，要用請把 format 改成 2");
+                self.add(FieldNotAllowed, key, detail);
+                continue;
+            }
+            if FORMAT2_STEP_KEYS.contains(&key) || (is_gate && FORMAT2_GATE_KEYS.contains(&key)) {
+                continue;
+            }
+            let elsewhere = newer || KINDS.iter().any(|(_, keys)| keys.contains(&key));
             match (elsewhere, known) {
                 (false, _) => self.add(UnknownField, key, format!("格式裡沒有 {key} 這個欄位")),
                 (true, Some((kind, _))) => {
@@ -686,6 +736,7 @@ impl Checker<'_> {
             }
         }
         let when = self.conds(i, t);
+        let progress = self.word(t, "progress", &[PROGRESS_WORK, PROGRESS_TOPIC].concat());
         let body = match known.map(|(name, _)| *name) {
             Some("ai") => self.ai(i, t, id.as_deref()),
             Some("program") => self.program(i, t, id.as_deref()),
@@ -696,8 +747,46 @@ impl Checker<'_> {
         Some(Step {
             id: id?,
             when,
+            progress,
             body: body?,
         })
+    }
+
+    /// 格式 2 才有、只能寫幾個固定字的欄位（`ask`、`progress`）。格式 1 一律 `None`：
+    /// 寫了的那一筆在查欄位時已經報過「是格式 2 才有的欄位」。
+    fn word(&mut self, t: &toml::Table, key: &str, allowed: &[&str]) -> Option<String> {
+        if self.format < 2 {
+            return None;
+        }
+        let w = self.string(t, "", key, false)?;
+        if allowed.contains(&w.as_str()) {
+            return Some(w);
+        }
+        let detail = format!("{key} 寫 \"{w}\"，只能是 {}", allowed.join("、"));
+        self.add(ProblemCode::BadValue, key, detail);
+        None
+    }
+
+    /// 同一張表的進度段只能全用一般工作那組、或全用討論類那組：進度條只有一條。
+    /// 報在表頭，寫出兩邊各舉一格。
+    fn progress_mixed(&mut self, steps: &[Option<Step>]) {
+        let first_in = |group: &[&str]| {
+            steps
+                .iter()
+                .flatten()
+                .find(|s| s.progress.as_deref().is_some_and(|p| group.contains(&p)))
+        };
+        if let (Some(work), Some(topic)) = (first_in(PROGRESS_WORK), first_in(PROGRESS_TOPIC)) {
+            let detail = format!(
+                "progress 混用兩種：{} 寫 {}（一般工作），{} 寫 {}（討論類）；同一張表只能用一種",
+                work.id,
+                work.progress.as_deref().unwrap_or_default(),
+                topic.id,
+                topic.progress.as_deref().unwrap_or_default(),
+            );
+            self.at = None;
+            self.add(ProblemCode::BadValue, "progress", detail);
+        }
     }
 
     fn conds(&mut self, i: usize, t: &toml::Table) -> Vec<Cond> {
@@ -922,6 +1011,7 @@ impl Checker<'_> {
         use ProblemCode::*;
         let title = self.string(t, "", "title", true);
         let reject_to = self.string(t, "", "reject_to", false);
+        let ask = self.word(t, "ask", ASKS);
         if let Some(target) = &reject_to {
             match self.find(target) {
                 None if !self.broken_id_before(i) => self.add(
@@ -940,6 +1030,7 @@ impl Checker<'_> {
         Some(Body::Gate {
             title: title?,
             reject_to,
+            ask,
         })
     }
 
