@@ -4,7 +4,7 @@
 // 每一項按了在右側面板打開那類清單（lists.js），件數跟清單第一個分頁同一串算；整包沒有那類的欄位時不寫數、按了寫「還沒接上」。
 import { h, fill, icon } from './dom.js';
 import { isNew, pressable } from './rules.js';
-import { goalCounts } from './week.js';
+import { goalCounts, goalShorts } from './week.js';
 import { goalDone, whyText } from './text.js';
 import { press, resultFor } from './act.js';
 import { NOT_YET } from './topbar.js';
@@ -15,19 +15,19 @@ const $ = (id) => document.getElementById(id);
 
 const SECTIONS = [
   ['去處', [
-    { place: 'undecided', name: '還沒決定', ic: 'q' },
-    { place: 'later', name: '以後', ic: 'later' },
-    { place: 'paused', name: '暫停', ic: 'pause' },
-    { place: 'done', name: '做完', ic: 'done' },
-    { place: 'dropped', name: '放棄', ic: 'drop' },
-    { key: 'notes', name: '記下的事', ic: 'note', list: 'notes', at: 'at' },
+    { place: 'undecided', name: '還沒決定', short: '未定', ic: 'q' },
+    { place: 'later', name: '以後', short: '以後', ic: 'later' },
+    { place: 'paused', name: '暫停', short: '暫停', ic: 'pause' },
+    { place: 'done', name: '做完', short: '做完', ic: 'done' },
+    { place: 'dropped', name: '放棄', short: '放棄', ic: 'drop' },
+    { key: 'notes', name: '記下的事', short: '記下', ic: 'note', list: 'notes', at: 'at' },
   ]],
-  ['看過的東西', [{ key: 'reports', name: '回報', ic: 'report' }, { key: 'digest', name: '每日整理', ic: 'digest' }]],
-  ['學的', [{ key: 'quiz', name: '考題', ic: 'quiz' }, { key: 'course', name: '可以上的課', ic: 'course' }]],
-  ['檢討與試行', [{ key: 'checks', name: '檢討與試行', ic: 'check', list: 'checks', at: 'since' }]],
+  ['看過的東西', [{ key: 'reports', name: '回報', short: '回報', ic: 'report' }, { key: 'digest', name: '每日整理', short: '整理', ic: 'digest' }]],
+  ['學的', [{ key: 'quiz', name: '考題', short: '考題', ic: 'quiz' }, { key: 'course', name: '可以上的課', short: '課程', ic: 'course' }]],
+  ['檢討與試行', [{ key: 'checks', name: '檢討與試行', short: '檢討', ic: 'check', list: 'checks', at: 'since' }]],
   ['每週', [
-    { key: 'plan', name: '週規劃', ic: 'plan', mode: 'planning', modeText: '規劃中', code: 'B68', action: 'week_plan_open', nudge: 'plan' },
-    { key: 'review', name: '週回顧', ic: 'retro', mode: 'review', modeText: '回顧中', code: 'B69', action: 'week_review_open', nudge: 'review' },
+    { key: 'plan', name: '週規劃', short: '規劃', ic: 'plan', mode: 'planning', modeText: '規劃中', code: 'B68', action: 'week_plan_open', nudge: 'plan' },
+    { key: 'review', name: '週回顧', short: '回顧', ic: 'retro', mode: 'review', modeText: '回顧中', code: 'B69', action: 'week_review_open', nudge: 'review' },
   ]],
 ];
 
@@ -53,6 +53,14 @@ export function setPlanEntry(fn) {
 }
 
 const dot = (label = '有新的') => h('span', { class: 'dot', role: 'img', 'aria-label': label });
+// 左欄收成窄條時取代圖示的兩個字（平常藏起來；讀螢幕的人照樣聽名稱，這格不念）。
+const short = (text) => h('span', { class: 'sh', 'aria-hidden': 'true' }, text);
+
+// 點本週目標：總表只看那個目標的工作（main.js 交進來；current() 是現在只看的條件，toggle(id) 切換）。
+let goalFilter = { current: () => null, toggle: null };
+export function setGoalFilter(f) {
+  goalFilter = { ...goalFilter, ...f };
+}
 
 // 左欄的內容（本週目標、各段各項、最下面那行結果字）：左欄與手機〔選單〕面板共用。
 // inMenu 為 true 時是選單面板裡那份：點一項打開的清單標題前面多一段「選單」，不標選中。
@@ -75,11 +83,12 @@ export function sideEntries(view, { inMenu = false } = {}) {
       on: { click: () => (c === null ? fill(res, `${e.name}：${NOT_YET}`) : openList(lk, { fresh: true, fromMenu: inMenu })) },
     },
     icon(e.ic),
+    short(e.short),
     h('span', { class: 'nm' }, e.name),
     h('span', { class: 'n' }, n),
     isNewHere ? dot() : h('span'));
   };
-  return [goalSection(s), SECTIONS.map(([title, items]) => h('div', { class: 'sec' }, h('span', { class: 'n' }, title), items.map(entry))), res];
+  return [goalSection(s, inMenu), SECTIONS.map(([title, items]) => h('div', { class: 'sec' }, h('span', { class: 'n' }, title), items.map(entry))), res];
 }
 
 // 左欄任何一項有黃點：寬 640 以下〔選單〕上加黃點。
@@ -103,16 +112,25 @@ export function openMenu(view) {
   openPanel({ ...spec(), key: 'menu', tab: null, back: null, refresh: spec });
 }
 
-// 本週目標：每個一行，名稱、下一行「做完 x／共 y」；左欄收成窄條時只剩圖示與「x／y」。
-function goalSection(s) {
+// 本週目標：每個一行，名稱、下一行「做完 x／共 y」；左欄收成窄條時只剩兩個字（目標字的前兩個字）與「x／y」。
+// 點一個目標：總表只看掛在它底下的工作，那格框起來；再點一次回到全部。手機〔選單〕裡點，先收起選單才看得到總表。
+function goalSection(s, inMenu) {
   const goals = list(s.week ?? {}, 'goals').filter((g) => Number.isFinite(g.id));
   if (!goals.length) return null;
   const counts = goalCounts(s);
+  const shorts = goalShorts(goals);
+  const only = goalFilter.current();
   return h('div', { class: 'sec', 'data-sec': 'goals' }, h('span', { class: 'n' }, '本週目標'),
     goals.map((g) => {
       const c = counts.get(g.id);
-      return h('div', { class: 'ent goal', title: g.text ?? '', 'data-goal': g.id },
+      const on = only?.kind === 'goal' && only.id === g.id;
+      const click = () => {
+        if (inMenu) closePanel();
+        goalFilter.toggle?.(g.id);
+      };
+      return h('button', { class: 'ent goal', type: 'button', title: g.text ?? '', 'data-goal': g.id, 'aria-pressed': String(on), on: { click } },
         icon('goal'),
+        short(shorts.get(g.id)),
         h('span', { class: 'nm' }, g.text ?? ''),
         h('span', { class: 'n' }, h('span', { class: 'lg' }, goalDone(c)), h('span', { class: 'st' }, `${c?.done ?? 0}／${c?.total ?? 0}`)));
     }));
@@ -144,6 +162,7 @@ function weekEntry(view, e, inMode, res, dot) {
     disabled, on: { click },
   },
   icon(e.ic),
+  short(e.short),
   h('span', { class: 'nm' }, e.name),
   h('span', { class: 'n' }, inMode ? e.modeText : ''),
   lit ? dot('今天該做') : h('span'));

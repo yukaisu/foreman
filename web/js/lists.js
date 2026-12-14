@@ -9,16 +9,19 @@ import { AGAIN_TEXT, failLine, loadingNow, openJobPanel } from './views.js';
 import { button, newJobActs, rowState, tagOf, whyLine } from './rows.js';
 import { panel as getPanel } from './source.js';
 import {
-  CHECK_KIND, clock, courseText, dateLabel, doneWeekLabel, monthDay, quizStateText, REACTIONS, reactionText, STANDUP_PART, TRACKS, tryText, weekStartOf,
+  CHECK_KIND, clock, courseText, dateLabel, doneWeekLabel, monthDay, quizDoneText, REACTIONS, reactionText, STANDUP_PART, TRACKS, tryText, UNDECIDED_WHERE, weekStartOf,
 } from './text.js';
 import { isStaleLater, standupParts } from './week.js';
 import { noteCard, pickerBack } from './picker.js';
 import { checkItem } from './summary.js';
-import { quizActs } from './quiz.js';
+import { forgetRevealed, isRevealed, quizActs } from './quiz.js';
+import { draft, setDraft } from './act.js';
 
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
 const str = (v) => (typeof v === 'string' && v.trim() ? v : null);
 const jobsAt = (s, place) => objects(s?.jobs).filter((j) => Number.isFinite(j.id) && j.place === place);
+// 本週已經做完、還沒收工（還沒移到「做完」去處）的：做完清單最上面那段，件數也算進去。照編號排。
+export const thisWeekDone = (s) => jobsAt(s, 'this_week').filter((j) => j.state === 'finished').sort((a, b) => a.id - b.id);
 // 新的在上：照那個時間由晚到早，同時間照編號。
 const newest = (at) => (a, b) => (Number.isFinite(b[at]) ? b[at] : -Infinity) - (Number.isFinite(a[at]) ? a[at] : -Infinity) || a.id - b.id;
 
@@ -55,10 +58,16 @@ export const LISTS = {
     draw: (env, items) => items.map((j) => undecidedRow(env, j)),
     hint: '剛開、還沒選去處的工作。選好就離開這份清單。',
   },
-  later: { ...PLACE_LIST('later', '以後', 'later', 'place_since'), draw: (env, items) => items.map((j) => laterRow(env, j)) },
+  later: { ...PLACE_LIST('later', '以後', 'later', 'place_since'), draw: (env, items) => items.map((j) => laterRow(env, j)), find: ['title', 'intended'] },
   paused: { ...PLACE_LIST('paused', '暫停', 'pause', 'place_since'), draw: (env, items) => items.map((j) => pausedRow(env, j)), foot: '按〔回本週〕放回本週「還沒開始」，再按〔開始〕從停下那一步接著做。' },
-  done: { ...PLACE_LIST('done', '做完', 'done', 'place_since'), draw: (env, items) => doneBody(env, items) },
-  dropped: { ...PLACE_LIST('dropped', '放棄', 'drop', 'place_since'), draw: (env, items) => items.map((j) => droppedRow(env, j)) },
+  // 做完：最上面「本週（還沒收工）」那段是本週已做完的，下面照週分段是去處「做完」的；件數兩段一起算。
+  done: {
+    ...PLACE_LIST('done', '做完', 'done', 'place_since'),
+    rows: (s) => [...thisWeekDone(s), ...jobsAt(s, 'done').sort(newest('place_since'))],
+    draw: (env, items) => doneBody(env, items),
+    find: ['title', 'intended', 'delivered'],
+  },
+  dropped: { ...PLACE_LIST('dropped', '放棄', 'drop', 'place_since'), draw: (env, items) => items.map((j) => droppedRow(env, j)), find: ['title', 'intended', 'dropped_reason'] },
   // 記下的事：一頁，新的在上；每則照挑選欄的畫法（變成工作、併進、以後、刪掉，你說過的多〔就照現在這樣〕）。
   notes: {
     name: '記下的事', ic: 'note', field: 'notes',
@@ -85,8 +94,9 @@ export const LISTS = {
   // 考題：還沒答完、答完的兩頁；狀態不認得的放第一頁、寫代號。
   quiz: {
     name: '考題', ic: 'quiz', field: 'quizzes',
-    tabs: (s) => [{ key: 'open', label: `還沒答 ${objs(s, 'quizzes').filter((q) => q.state !== 'done').length}` }, { key: 'done', label: '答完的' }],
-    rows: (s, tab) => objs(s, 'quizzes').filter((q) => (tab === 'done' ? q.state === 'done' : q.state !== 'done')).sort(newest('at')),
+    // 按了〔不會，看答案〕的那題：後端已經算答完，畫面留在「還沒答」原地展開答案，按〔知道了〕或關掉面板才搬走。
+    tabs: (s) => [{ key: 'open', label: `還沒答 ${objs(s, 'quizzes').filter(quizOpen).length}` }, { key: 'done', label: '答完的' }],
+    rows: (s, tab) => objs(s, 'quizzes').filter((q) => (tab === 'done' ? !quizOpen(q) : quizOpen(q))).sort(newest('at')),
     draw: (env, items) => items.map((q) => quizRow(env, q)),
     hint: '工作收尾時附的題目，沒答完的留在這裡。用自己的話答，AI 判對錯。',
   },
@@ -114,6 +124,16 @@ const DONE_WHERE = {
 };
 
 const unseenReports = (s) => objs(s, 'reports').filter((r) => r.seen !== true);
+const quizOpen = (q) => q.state !== 'done' || isRevealed(q.id);
+
+// 清單超過這麼多件時，最上面多一格搜尋。
+export const SEARCH_FROM = 20;
+// 清單的搜尋：比那幾欄（def.find，沒寫就比 title），不分大小寫；空字串是全部。
+export function listMatches(x, fields, query) {
+  const q = String(query ?? '').trim().toLowerCase();
+  if (!q) return true;
+  return (fields ?? ['title']).some((f) => typeof x?.[f] === 'string' && x[f].toLowerCase().includes(q));
+}
 
 // 檢討與試行分段：檢討建議在前、試行在後，不認得的種類照它的代號另成一段排最後。
 export function checkSections(items) {
@@ -162,6 +182,7 @@ export function openList(key, { fresh = false, fromMenu = false } = {}) {
   if (!Object.hasOwn(LISTS, key)) return;
   if (fresh) {
     listRes.delete(key);
+    if (key === 'quiz') forgetRevealed();
     viaMenu.set(key, fromMenu);
     // 每日整理從左欄打開就重抓最新那天（頁面開著時後端可能又補了幾則，上次拿不到的也再試一次）；
     // 抓回來前上次的內容與分頁照樣畫。從一件點回來的不重抓；沒抓過的由畫的時候抓。
@@ -193,14 +214,29 @@ function listSpec(key) {
       if (tab) lastTab.set(key, tab);
       if (!(def.field in s)) return h('p', { class: 'hint' }, '還沒接上');
       if (def.body) return [resLine(key), def.body(env, s, tab)];
-      const items = def.rows(s, tab);
+      const all = def.rows(s, tab);
       const r = listRes.get(key);
-      if (r?.unless && items.some((x) => `${key}:${x.id}` === r.unless)) listRes.delete(key);
+      if (r?.unless && all.some((x) => `${key}:${x.id}` === r.unless)) listRes.delete(key);
+      // 超過 20 件：最上面一格搜尋，打的字存在 act.js（重畫時照鍵填回、焦點與游標由 main.js 還）。
+      const qk = `list-q:${key}`;
+      const searching = all.length > SEARCH_FROM;
+      const items = searching ? all.filter((x) => listMatches(x, def.find, draft(qk))) : all;
+      const box = searching ? h('input', {
+        class: 'search lq', type: 'search', 'aria-label': `搜尋這份清單（${def.name}）`, placeholder: `搜尋這份清單（${all.length} 件）`, value: draft(qk), 'data-draft': qk,
+        on: {
+          input: (e) => {
+            setDraft(qk, e.target.value);
+            if (!e.isComposing) deps.redraw();
+          },
+          compositionend: () => deps.redraw(),
+        },
+      }) : null;
       return [
         resLine(key),
         def.hint ? h('p', { class: 'hint' }, def.hint) : null,
+        box,
         def.lead ? def.lead(env) : null,
-        items.length ? def.draw(env, items, tab) : h('p', { class: 'hint', 'data-empty': key }, '這裡沒有東西。'),
+        items.length ? def.draw(env, items, tab) : h('p', { class: 'hint', 'data-empty': key }, searching && draft(qk).trim() ? `沒有符合「${draft(qk).trim()}」的。` : '這裡沒有東西。'),
         def.foot && items.length ? h('p', { class: 'hint' }, def.foot) : null,
       ];
     },
@@ -223,7 +259,11 @@ function resLine(key) {
 
 function envOf(view, key) {
   // place：這份清單自己的去處（去處清單才有），從清單打開一件時拿它判斷標題第一段寫清單名還是那件現在的組名。
-  const from = { label: LISTS[key].name, onClick: () => openList(key), key, place: LISTS[key].place ?? null };
+  // has(id)：那件在不在這份清單（做完清單也列本週做完的，去處不是 done 也算在這份）。
+  const from = {
+    label: LISTS[key].name, onClick: () => openList(key), key, place: LISTS[key].place ?? null,
+    has: (id) => (LISTS[key].tabs ? false : LISTS[key].rows(deps.getView()?.snapshot ?? {}, null).some((x) => x.id === id)),
+  };
   return {
     key, from,
     ctx: {
@@ -280,8 +320,8 @@ function moreOf(env, job, rs) {
   return { btn: b, area };
 }
 
-// 還沒決定那排按了之後，清單最上面那句的後半：照送出的動作寫移到哪。
-export const UNDECIDED_WHERE = { place_this_week: '移到本週', place_later: '移到以後', place_drop: '移到放棄', job_merge_into: '併進別件，移到放棄' };
+// 還沒決定那排按了之後，清單最上面那句的後半：照送出的動作寫移到哪（定義在 text.js，總表那列的結果字也用）。
+export { UNDECIDED_WHERE };
 
 const justMerged = (env) => objs(env.ctx.snapshot, 'jobs').filter((j) => deps.isMerged(j.id) && j.merged_into && j.buttons?.B66);
 
@@ -316,7 +356,7 @@ function laterRow(env, job) {
   return card(env, 'later', job.id, 'later', 'plain', {
     title: job.title ?? `#${job.id}`, rs, more: m.btn, below: [m.area],
     lines: [h('span', { class: 'tx' }, tagOf(job), n(laterNote(job, env.ctx.now, env.ctx.tz)))],
-    acts: [button(env.ctx, rs, job, 'B39', '→ 本週', { cls: '', attrs: item(job), onOk: () => env.left(nameOf(job), '移到本週') }), summary(env, job, rs)],
+    acts: [button(env.ctx, rs, job, 'B39', '→ 本週', { cls: '', attrs: item(job), okText: () => '完成：移到本週', onOk: () => env.left(nameOf(job), '移到本週') }), summary(env, job, rs)],
   });
 }
 
@@ -333,7 +373,7 @@ function pausedRow(env, job) {
   return card(env, 'paused', job.id, 'pause', 'plain', {
     title: job.title ?? `#${job.id}`, rs, more: m.btn, below: [m.area],
     lines: [h('span', { class: 'tx' }, tagOf(job), n(`${monthDay(job.place_since, env.ctx.tz)} 暫停${stoppedAt(job)}`))],
-    acts: [button(env.ctx, rs, job, 'B38', '回本週', { cls: '', attrs: item(job), onOk: () => env.left(nameOf(job), '回到本週') }), summary(env, job, rs)],
+    acts: [button(env.ctx, rs, job, 'B38', '回本週', { cls: '', attrs: item(job), okText: () => '完成：移到本週', onOk: () => env.left(nameOf(job), '回到本週') }), summary(env, job, rs)],
   });
 }
 
@@ -349,10 +389,15 @@ export function doneWeeks(items, tz) {
 }
 
 function doneBody(env, items) {
-  return doneWeeks(items, env.ctx.tz).map((w) => [
-    h('div', { class: 'lsec', 'data-week': w.start ?? 'unknown' }, doneWeekLabel(w.start, env.ctx.now, env.ctx.tz)),
-    w.jobs.map((j) => doneRow(env, j)),
-  ]);
+  const week = items.filter((j) => j.place === 'this_week');
+  const rest = items.filter((j) => j.place !== 'this_week');
+  return [
+    week.length ? [h('div', { class: 'lsec', 'data-week': 'this' }, '本週（還沒收工）'), week.map((j) => doneRow(env, j))] : null,
+    doneWeeks(rest, env.ctx.tz).map((w) => [
+      h('div', { class: 'lsec', 'data-week': w.start ?? 'unknown' }, doneWeekLabel(w.start, env.ctx.now, env.ctx.tz)),
+      w.jobs.map((j) => doneRow(env, j)),
+    ]),
+  ];
 }
 
 // 原本想做、做出了：AI 還沒寫時的退路是原本想做寫標題、做出了寫 PR 號（沒有 PR 不寫那行）。
@@ -365,7 +410,8 @@ function doneRow(env, job) {
   const rs = rowState(job.id);
   const { was, got } = doneLines(job);
   return card(env, 'done', job.id, 'done', 'done', {
-    title: job.title ?? `#${job.id}`, right: n(clock(job.place_since, env.ctx.tz)), rs,
+    // 本週做完的那段不寫時間：place_since 是放進本週的時間，不是做完的時間。
+    title: job.title ?? `#${job.id}`, right: job.place === 'this_week' ? null : n(clock(job.place_since, env.ctx.tz)), rs,
     lines: [
       h('div', { class: 'was' }, h('span', { class: 'k' }, '原本想做'), h('span', {}, was)),
       got ? h('div', { class: 'got' }, h('span', { class: 'k' }, '做出了'), h('span', {}, got)) : null,
@@ -547,8 +593,9 @@ function digestRow(env, it, date) {
 function quizRow(env, q) {
   const rs = rowState(`quiz:${q.id}`);
   const job = jobOf(env, q.job);
-  const { box, acts } = quizActs({ button, ctx: env.ctx, q, job, rs, onDone: (where) => env.left(q.question ?? `考題 ${q.id}`, where) });
-  const state = quizStateText(q.state);
+  const { box, acts } = quizActs({ button, ctx: env.ctx, q, job, rs, onDone: (where) => env.left(q.question ?? `考題 ${q.id}`, where), redraw: deps.redraw });
+  const shown = isRevealed(q.id);
+  const state = shown ? null : quizDoneText(q);
   return card(env, 'quiz', q.id, 'quiz', 'plain', {
     title: q.question ?? `考題 ${q.id}`, right: n(monthDay(q.at, env.ctx.tz)), rs,
     lines: [
@@ -556,7 +603,7 @@ function quizRow(env, q) {
       state ? h('span', { class: 'tx' }, state) : null,
       objects(q.tries).map((t) => h('div', { class: 'tx' }, tryText(t))),
       str(q.hint) ? h('span', { class: 'tx' }, `提示：${q.hint}`) : null,
-      str(q.answer) ? h('span', { class: 'tx' }, `參考答案：${q.answer}`) : null,
+      str(q.answer) && !shown ? h('span', { class: 'tx' }, `參考答案：${q.answer}`) : null,
       box,
     ],
     acts,

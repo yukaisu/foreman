@@ -44,20 +44,25 @@ test('去處五類：件數就是第一頁的列數，跟 placeCounts 一樣；�
   }
 });
 
-test('每份假資料：去處五類的件數跟 placeCounts 一樣', async () => {
+// 「做完」另算本週已做完、還沒收工的（清單最上面「本週（還沒收工）」那段），其他四類照 placeCounts。
+test('每份假資料：去處五類的件數跟 placeCounts 一樣（做完加本週做完的）', async () => {
   const dir = new URL('../fixtures/', import.meta.url);
   const names = (await readdir(dir)).filter((f) => f.endsWith('.json') && f !== 'index.json');
   let compared = 0;
+  let weekDone = 0;
   for (const f of names) {
     const fx = JSON.parse(await readFile(new URL(f, dir), 'utf8'));
     if (!fx.snapshot) continue;
     const want = placeCounts(fx.snapshot.jobs);
+    const thisWeek = fx.snapshot.jobs.filter((j) => j.place === 'this_week' && j.state === 'finished').length;
+    weekDone += thisWeek;
     for (const k of FIVE) {
-      assert.equal(countOf(fx.snapshot, k), want[k], `${f} ${k}`);
+      assert.equal(countOf(fx.snapshot, k), want[k] + (k === 'done' ? thisWeek : 0), `${f} ${k}`);
       compared++;
     }
   }
   assert.ok(compared >= 40, `只比了 ${compared} 項`);
+  assert.ok(weekDone > 0, '假資料裡沒有本週做完的，「做完」多算的那段沒驗到');
 });
 
 test('以後、暫停、放棄照放進去的時間新的在上；還沒決定照開的時間；同時間照編號', () => {

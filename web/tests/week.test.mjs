@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { canPick, goalCounts, planLine, ungoaled, reviewLine, shownLines, staleLater, standupParts, standupText, unpicked } from '../js/week.js';
+import { canPick, goalCounts, goalShorts, planLine, ungoaled, reviewLine, shownLines, staleLater, standupParts, standupText, unpicked } from '../js/week.js';
 
 const fx = async (n) => JSON.parse(await readFile(new URL(`../fixtures/${n}.json`, import.meta.url), 'utf8'));
 const DAY = 86_400_000;
@@ -124,4 +124,11 @@ test('standupParts：主線缺、part 不認得、standup 是 null 都不當掉'
 test('standupText：主線一行、小段標一行、每句「・」開頭，段與段空一行，拿掉的不進去', () => {
   const s = { lines: [line(1, '找書', 'doing', '在補測試'), line(2, '找書', 'done', '合併了'), line(3, '影像', 'you', '等你看'), line(4, '影像', 'you', '拿掉的', true)] };
   assert.equal(standupText(s), '找書\n昨天做完\n・合併了\n現在在做\n・在補測試\n\n影像\n今天等我處理\n・等你看');
+});
+
+test('goalShorts：取前兩個字；重複的照順序加 1、2；一個字、英文開頭、沒寫字都有短名', () => {
+  const got = goalShorts([
+    { id: 1, text: '找書：新版搜尋' }, { id: 2, text: '找書：書單分享' }, { id: 3, text: '工' }, { id: 4, text: ' UI redesign' }, { id: 5, text: null }, { id: 6, text: '🙂表情' },
+  ]);
+  assert.deepEqual([...got], [[1, '找書1'], [2, '找書2'], [3, '工'], [4, 'UI'], [5, '目標'], [6, '🙂表']]);
 });

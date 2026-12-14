@@ -9,13 +9,15 @@ import { goalCounts, ungoaled, unpicked } from './week.js';
 import { summaryRows } from './summary.js';
 import { panelKey } from './panel.js';
 import { openJobPanel, openRevisionPanel } from './views.js';
+import { nowMs } from './source.js';
 
 const $ = (id) => document.getElementById(id);
 const TITLES = { you: '等你', working: '在做', waiting: '在等', not_started: '還沒開始', finished: '做完', leftover: '上週沒選去處' };
 
 // 畫面自己的狀態：分組方式、搜尋字、攤開了哪些（key 例：finished、new、snoozed、kids:430、list:419、more:418、snooze:412）、
-// 剛按〔併進…〕併掉的新工作（留一小列給〔復原〕）。
-const ui = { by: 'state', query: '', allOpen: false, open: new Set(), closed: new Set(), merged: new Set() };
+// 剛按〔併進…〕併掉的新工作（留一小列給〔復原〕）、只看某幾件（null、{kind: 'goal', id} 掛在某個本週目標底下的、
+// {kind: 'unpicked'} 回顧中還沒選去處的）。
+const ui = { by: 'state', query: '', allOpen: false, open: new Set(), closed: new Set(), merged: new Set(), only: null };
 // 只跟著這一列的小攤開（〔⋯〕、〔晚點提醒〕）不跟〔全部攤開〕、搜尋一起攤。
 const SMALL = /^(more|snooze|quiz):/;   // 只有自己點才攤開：〔全部攤開〕與搜尋不打開它們
 let view;
@@ -23,6 +25,28 @@ let timeZone;
 let els;
 
 const searching = () => ui.query.trim() !== '';
+// 有搜尋字或只看某幾件：子工作攤平、做完組與晚點提醒自動攤開（不然篩出來了卻看不到）。
+const filtering = () => searching() || ui.only !== null;
+
+// 只看某幾件：同一個條件再給一次是取消（左欄同一個目標再點一次）；給 null 回到全部。左欄跟著重畫（目標那格框不框）。
+const onlyHooks = [];
+export const currentOnly = () => ui.only;
+export function onOnly(fn) {
+  onlyHooks.push(fn);
+}
+const sameOnly = (a, b) => a?.kind === b?.kind && a?.id === b?.id;
+export function setOnly(f) {
+  ui.only = f && !sameOnly(f, ui.only) ? { ...f } : null;
+  draw();
+  onlyHooks.forEach((fn) => fn());
+}
+const goalsOf = (s) => (Array.isArray(s?.week?.goals) ? s.week.goals : []).filter((g) => g && Number.isFinite(g.id));
+// 只看的條件換成 classify 收的函式。掛目標的只算本週的（跟左欄「共 y」同一個範圍）。
+function onlyTest(o) {
+  if (o?.kind === 'goal') return (j) => j.goal === o.id && j.place === 'this_week';
+  if (o?.kind === 'unpicked') return unpicked;
+  return null;
+}
 
 // 搜尋字給挑選欄用：它跟總表一起濾。
 const searchHooks = [];
@@ -42,9 +66,9 @@ export const isMerged = (id) => ui.merged.has(id);
 // 預設攤開：搜尋時全部攤開；回顧中做完組攤開。搜尋時做完組一律攤開（收起過也一樣，不然搜得到卻看不到）。
 function isOpen(key) {
   if (SMALL.test(key)) return ui.open.has(key);
-  if (key === 'finished' && searching()) return true;
+  if (key === 'finished' && filtering()) return true;
   if (ui.closed.has(key)) return false;
-  return ui.allOpen || ui.open.has(key) || searching() || (key === 'finished' && view.snapshot.mode === 'review');
+  return ui.allOpen || ui.open.has(key) || filtering() || (key === 'finished' && view.snapshot.mode === 'review');
 }
 
 function toggle(key) {
@@ -61,7 +85,7 @@ function toggle(key) {
 function ctxFor(c) {
   return {
     up: view.transport === 'up', snapshot: view.snapshot, now: view.now, tz: timeZone, isOpen, toggle, children: c.children, above: c.above,
-    sel: panelKey(), openJob: (job, tab) => openJobPanel(job, tab), openRev: (rev) => openRevisionPanel(rev), markMerged,
+    sel: panelKey(), openJob: (job, tab) => openJobPanel(job, tab), openRev: (rev) => openRevisionPanel(rev), markMerged, reveal,
   };
 }
 
@@ -73,7 +97,7 @@ function toggleButton(key, label) {
 
 function section(key, title, n, rows, { you = false, tool = null, note = null } = {}) {
   return h('section', { class: `grp${you ? ' you' : ''}`, 'aria-label': title, 'data-group': key },
-    h('div', { class: 'gh' }, h('h3', {}, title), h('span', { class: 'n' }, `${n} 件`), note ? h('span', { class: 'n' }, note) : null, h('span', { class: 'sp' }), tool),
+    h('div', { class: 'gh' }, h('h3', {}, title), n === null ? null : h('span', { class: 'n' }, `${n} 件`), note ? h('span', { class: 'n' }, note) : null, h('span', { class: 'sp' }), tool),
     rows);
 }
 
@@ -144,35 +168,84 @@ function byStateGroups(c, cx) {
 }
 
 function byStreamGroups(c, cx) {
-  const out = byStream(c).map((g) =>
+  const out = byStream(c, goalsOf(view.snapshot)).map((g) =>
     section(g.key === 'revisions' ? 'revisions' : `stream:${g.key}`, g.label, g.items.length,
       g.items.map((it) => (it.rev ? revisionRow(it.rev, cx) : jobRow(it.job, it.slot, cx)))));
   const tail = bottomLines(c, cx);
-  if (tail.length) out.push(section('tail', '新工作與晚點提醒', c.newJobs.length + c.snoozed.length, tail, { you: true }));
+  // 這組裝的是兩行摘要（各自寫了件數），組頭不寫「N 件」：新工作不算總表件數，加起來對不上任何一處。
+  if (tail.length) out.push(section('tail', '新工作與晚點提醒', null, tail, { you: true }));
   return out;
+}
+
+// 只看的那格：「只看：找書：新版搜尋週四上正式站」加一顆 ×。目標已經不在本週目標裡就清掉條件。
+function onlyLabel() {
+  const o = ui.only;
+  if (o?.kind === 'goal') {
+    const g = goalsOf(view.snapshot).find((x) => x.id === o.id);
+    return g ? `只看：${g.text ?? `目標 ${g.id}`}` : null;
+  }
+  return o?.kind === 'unpicked' ? '只看：還沒選去處' : null;
 }
 
 function draw() {
   if (!els) return;
-  const c = classify(view.snapshot, { query: ui.query, flat: ui.by === 'stream' });
+  let label = onlyLabel();
+  if (ui.only && label === null) ui.only = null;
+  const classed = () => classify(view.snapshot, { query: ui.query, flat: ui.by === 'stream', only: onlyTest(ui.only) });
+  let c = classed();
+  // 只看還沒選去處：選完最後一件自動回到全部。
+  if (ui.only?.kind === 'unpicked' && c.count === 0) {
+    ui.only = null;
+    label = null;
+    c = classed();
+    queueMicrotask(() => onlyHooks.forEach((fn) => fn()));
+  }
   const cx = ctxFor(c);
   fill(els.count, `${c.count} 件`);
+  fill(els.only, label ? [h('span', { class: 'ot' }, label), h('button', { class: 'x', type: 'button', 'aria-label': '不再只看', title: '不再只看', on: { click: () => setOnly(null) } }, '×')] : null);
+  els.only.hidden = !label;
   for (const [b, by] of [[els.byState, 'state'], [els.byStream, 'stream']]) {
     b.classList.toggle('on', ui.by === by);
     b.setAttribute('aria-pressed', String(ui.by === by));
   }
   fill(els.openAll, ui.allOpen ? '全部收起' : '全部攤開');
   const groups = ui.by === 'stream' ? byStreamGroups(c, cx) : byStateGroups(c, cx);
-  if (!groups.length) groups.push(h('p', { class: 'empty' }, searching() ? `沒有符合「${ui.query.trim()}」的工作。` : '這週還沒有工作。'));
+  if (!groups.length) groups.push(h('p', { class: 'empty' }, searching() ? `沒有符合「${ui.query.trim()}」的工作。` : ui.only ? '只看的這幾件都不在了。' : '這週還沒有工作。'));
   fill(els.groups, groups);
+  applyFlash();
+}
+
+// 某一行亮一下（例：面板裡選好晚點提醒，總表「晚點提醒 N 件」那行）。亮的那 3 秒內整張總表重畫，新畫的那行接著同一段動畫亮，
+// 不會從頭再亮一次，也不會被重畫洗掉。
+let flashing = null; // {sel, at, scrolled}
+const FLASH_MS = 3000;
+export function flashLine(line) {
+  flashing = { sel: `[data-line="${line}"]`, at: nowMs(), scrolled: false };
+  draw();
+}
+function applyFlash() {
+  if (!flashing) return;
+  const gone = nowMs() - flashing.at;
+  if (gone >= FLASH_MS) {
+    flashing = null;
+    return;
+  }
+  const el = els.groups.querySelector(flashing.sel);
+  if (!el) return;
+  if (!flashing.scrolled) {
+    el.scrollIntoView({ block: 'center' });
+    flashing.scrolled = true;
+  }
+  el.style.animationDelay = `-${gone}ms`;
+  el.classList.add('flash');
 }
 
 // 摘要行（早會稿、規劃中、回顧中）：內容在 summary.js；早會稿攤開收起、改一句時只重畫這裡與各組。
 function sumRows() {
-  return summaryRows({ view, tz: timeZone, ctx: ctxFor({ children: {}, above: {} }), redraw: () => refreshTable(), reveal });
+  return summaryRows({ view, tz: timeZone, ctx: ctxFor({ children: {}, above: {} }), redraw: () => refreshTable(), reveal, setOnly });
 }
 
-// 標題列上的頁面層按鈕（〔全部看過〕）與它的停用原因、結果字（排在〔全部攤開〕後面）。
+// 標題列上的頁面層按鈕（〔全部看過〕）與它的停用原因、結果字（緊接在它後面，〔全部攤開〕前面）。
 function pageTools() {
   const rs = rowState('B08');
   const seenAll = button(ctxFor({ children: {}, above: {} }), rs, null, 'B08', '全部看過', { scope: 'B08' });
@@ -193,6 +266,7 @@ export function renderTable(v, tz) {
   tabTitle(s);
   els = {
     count: h('span', { class: 'n' }),
+    only: h('span', { class: 'only', 'data-only': 'yes', hidden: true }),
     sums: h('div', { id: 'sums' }),
     tools: h('span', { class: 'tools' }),
     toolRes: h('span', { class: 'tools' }),
@@ -206,9 +280,11 @@ export function renderTable(v, tz) {
   const search = h('input', { class: 'search', type: 'search', 'aria-label': '搜尋工作', placeholder: '搜尋工作', on: { input: (e) => { ui.query = e.target.value; draw(); searched(); } } });
   fill($('board'), els.sums,
     h('div', { class: 'bh' },
-      h('h2', {}, '本週總表'), els.count, search,
-      h('span', { class: 'seg', role: 'group', 'aria-label': '分組' }, els.byState, els.byStream),
-      els.tools, els.openAll, els.toolRes),
+      h('h2', {}, '本週總表'), els.count, els.only, search,
+      // 右邊四樣包成一組：放不下時整組一起換到下一行、靠左，不會只掉〔全部攤開〕一顆。
+      h('span', { class: 'bt' },
+        h('span', { class: 'seg', role: 'group', 'aria-label': '分組' }, els.byState, els.byStream),
+        els.tools, els.toolRes, els.openAll)),
     els.groups);
   draw();
 }
@@ -223,8 +299,8 @@ export function refreshTable(v = view) {
   draw();
 }
 
-// 點早會稿一句：在總表找那件、捲到眼前並亮一下。被收起的先攤開（做完組、晚點提醒、新工作、指揮線底下），
-// 被搜尋濾掉的先清掉搜尋字。不在本週總表回 false。
+// 點早會稿一句、點子線前面的指揮線名字：在總表找那件、捲到眼前並亮一下。被收起的先攤開（做完組、晚點提醒、新工作、指揮線底下），
+// 被搜尋濾掉的先清掉搜尋字，被「只看」濾掉的也回到全部。不在本週總表回 false。
 export function reveal(id) {
   const find = () => els.groups.querySelector(`[data-job="${Number(id)}"]`);
   let el = find();
@@ -234,6 +310,10 @@ export function reveal(id) {
       const box = document.querySelector('#board input.search');
       if (box) box.value = '';
       searched();
+    }
+    if (ui.only) {
+      ui.only = null;
+      onlyHooks.forEach((fn) => fn());
     }
     if (ui.by !== 'state') ui.by = 'state';
     const keys = revealKeys(classify(view.snapshot), Number(id));
@@ -247,10 +327,11 @@ export function reveal(id) {
   }
   if (!el) return false;
   el.scrollIntoView({ block: 'center' });
-  el.classList.remove('flash');
+  // 亮 3 秒（見 flashLine）：這段時間裡按鈕有了結果、整張重畫，新畫的那列接著亮。
+  els.groups.querySelectorAll('.flash').forEach((x) => x.classList.remove('flash'));
   void el.offsetWidth;
-  el.classList.add('flash');
-  setTimeout(() => el.classList.remove('flash'), 1200);
+  flashing = { sel: `[data-job="${Number(id)}"]`, at: nowMs(), scrolled: true };
+  applyFlash();
   return true;
 }
 

@@ -29,6 +29,11 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .today{color:var(--fg2);white-space:nowrap}
 .cap{flex:1;display:flex;align-items:center;gap:8px;min-width:0}
 .cap input{flex:1;min-width:0;background:var(--bg);border:1px solid var(--edge);border-radius:6px;padding:6px 10px}
+.cap input:disabled{background:var(--panel);cursor:not-allowed}
+/* 收起來的提醒：連線燈右邊「2 則提醒」，點了攤開 */
+.rem{background:var(--sysbg);border:1px solid var(--sysedge);border-radius:2em;padding:0 9px;color:var(--fg);white-space:nowrap}
+.rem:hover{background:#5a574e}
+#rems:empty{display:none}
 .conn{display:flex;align-items:center;gap:6px;white-space:nowrap}
 .lamp{width:9px;height:9px;border-radius:50%;background:var(--done);flex:none}
 .lamp.y{background:var(--wait)}
@@ -37,7 +42,9 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .sys{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:7px 16px;background:var(--sysbg);border-top:1px solid var(--sysedge);color:var(--fg)}
 .sys b{font-weight:700}
 .sys .tx{flex:1 1 240px;min-width:0}
-/* 配對列：跟系統橫條同底色，輸入框剛好放得下 8 位數 */
+/* 配對列：跟系統橫條同底色，輸入框剛好放得下 8 位數；展開的輸入格自成第二行 */
+.pairin{flex-basis:100%;display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap}
+.pairin .tx{flex:1 1 320px}
 .pairf{display:flex;align-items:center;gap:8px}
 .pairf .pc{width:8em;font-variant-numeric:tabular-nums;letter-spacing:.06em}
 
@@ -97,12 +104,14 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .ent[aria-current="true"] .n{color:var(--blue)}
 .side .res{padding:0 8px;white-space:normal}
 .ent[disabled]{color:var(--fg3);cursor:not-allowed;background:transparent}
-.ent.goal{grid-template-columns:16px minmax(0,1fr) 8px;align-items:start;cursor:default}
-.ent.goal:hover{background:transparent}
+.ent.goal{grid-template-columns:16px minmax(0,1fr) 8px;align-items:start}
+.ent.goal[aria-pressed="true"]{background:var(--raise);box-shadow:inset 0 0 0 1px var(--blue)}   /* 總表只看這個目標 */
+.ent.goal[aria-pressed="true"] .n{color:var(--blue)}
 .ent.goal .ic{margin-top:3px}
 .ent.goal .nm{font-weight:600;grid-column:2}
 .ent.goal .n{grid-column:2;grid-row:2}
 .ent .st{display:none}
+.ent .sh{display:none;font-weight:600;line-height:1.3;white-space:nowrap}   /* 窄條上取代圖示的兩個字 */
 .menu .dot{position:absolute;top:-3px;right:-3px;width:9px;height:9px;border:2px solid var(--panel)}
 /* 左欄收成窄條：只剩圖示與件數，黃點疊在右上（只管左欄本身；手機〔選單〕面板裡那份照原樣攤開） */
 .lay.open .side{gap:10px;overflow:visible;max-height:none}   /* 窄條只剩圖示與件數：不捲，「1／7」這類比窄條寬的字照舊露出來，不被裁掉 */
@@ -112,6 +121,9 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .lay.open .side .ent:not(.goal):not(:has(.dot))>span:last-child{display:none}
 .lay.open .side .ent .lg{display:none}
 .lay.open .side .ent .st{display:inline}
+.lay.open .side .ent>.ic{display:none}
+.lay.open .side .ent .sh{display:block}
+.lay.open .side .ent.goal .n{grid-column:auto;grid-row:auto}   /* 寬左欄的目標把件數放第 2 欄第 2 行；窄條只有一欄，不然兩個字會被擠成直排 */
 /* 手機〔選單〕面板：整個左欄照桌機的樣子攤開 */
 .mside{display:flex;flex-direction:column;gap:10px}
 .mside .res{padding:0 8px;white-space:normal}
@@ -125,7 +137,7 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .sumrow.mode .sh>b{color:var(--blue)}
 .sumrow.rv .sh>b{color:var(--done)}
 .sumrow .say b.hl{color:var(--fg);font-weight:700}
-.sumrow.rv .say b.hl{color:var(--wait)}                 /* 回顧中「還有 N 件沒選去處」 */
+.sumrow.rv .say .hl{color:var(--wait)}                 /* 回顧中「還有 N 件沒選去處」 */
 .sumrow .warn{color:var(--wait);font-weight:600;margin-top:6px}   /* 上週沒選去處沒選完 */
 .sumrow>.acts:has(>.res:empty:only-child){display:none}   /* 沒有停用原因、也還沒按過：不佔一行 */
 /* 規劃中的目標：一行一個輸入框＋〔刪掉〕 */
@@ -150,9 +162,10 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .sul .ln{display:flex;gap:8px;align-items:center;flex:1;flex-wrap:wrap}
 .sul .ln .fld{flex:1 1 240px}
 /* 點早會稿一句找到的那件：亮一下 */
-.flash{animation:flash 1.2s ease-out}
-@keyframes flash{from{background:var(--selbg);box-shadow:inset 0 0 0 1px var(--blue)}to{background:transparent;box-shadow:inset 0 0 0 1px transparent}}
-@media (prefers-reduced-motion:reduce){.flash{animation:none;box-shadow:inset 0 0 0 1px var(--blue)}}
+/* 亮 2 秒不變淡、框加粗，最後 1 秒才淡掉：眼睛移過去時還看得到是哪一件 */
+.flash{animation:flash 3s linear}
+@keyframes flash{0%,67%{background:var(--selbg);box-shadow:inset 0 0 0 2px var(--blue)}100%{background:transparent;box-shadow:inset 0 0 0 2px transparent}}
+@media (prefers-reduced-motion:reduce){.flash{animation:none;background:var(--selbg);box-shadow:inset 0 0 0 2px var(--blue)}}
 
 /* 總表標題列 */
 .bh{display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap;margin:14px 0 12px}
@@ -162,6 +175,14 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .seg{display:inline-flex;background:var(--raise);border-radius:8px;padding:3px;gap:2px}
 .seg button{background:transparent;border:0;border-radius:6px;padding:1px 10px;color:var(--fg2);white-space:nowrap}
 .seg button.on{background:var(--bg);color:#fff;font-weight:600}
+.bt{display:flex;align-items:center;flex-wrap:nowrap;gap:8px 10px}   /* 分組、全部看過與它的結果字、全部攤開：放不下時整組換行 */
+.only{display:inline-flex;align-items:center;gap:2px;background:var(--selbg);border:1px solid var(--blue);border-radius:6px;padding:0 2px 0 8px;min-width:0}
+.only[hidden]{display:none}
+.only .ot{overflow-wrap:anywhere}
+.only .x{background:transparent;border:0;border-radius:4px;color:var(--fg);width:24px;height:24px;font-size:16px;line-height:1}
+.only .x:hover{background:var(--raise)}
+.lk{background:transparent;border:0;padding:0;color:inherit;font-weight:700;text-decoration:underline;text-decoration-color:var(--sysedge);text-underline-offset:3px}   /* 句子裡點得動的那段 */
+.lk:hover{text-decoration-color:currentColor}
 
 /* 組：一組一個外框，組名在表頭，列之間一條細線；等你組是整頁唯一的暖色 */
 .grp{border:1px solid var(--edge);border-radius:6px;background:var(--bg);overflow:hidden;margin-bottom:16px}
@@ -194,6 +215,8 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .l2 .tx{flex:1 1 180px;min-width:0;overflow-wrap:anywhere}   /* 很長、不斷行的字（網址）自己折行，不被組框裁掉 */
 .tag{display:inline-block;color:var(--fg2);border:1px solid var(--edge);border-radius:10px;padding:0 8px;line-height:1.45;white-space:nowrap;margin-right:6px}   /* 主線標籤 */
 .crumb{color:var(--fg2)}
+button.crumb{background:transparent;border:0;padding:0;font:inherit;text-align:left;text-decoration:underline;text-decoration-color:var(--edge);text-underline-offset:3px}
+button.crumb:hover{color:#fff;text-decoration-color:var(--fg2)}
 .chev{width:14px;height:14px;display:inline-block;vertical-align:-2px;margin:0 3px;color:var(--fg)}
 .auth{background:var(--done);color:var(--ink);border-radius:2em;padding:0 9px;font-weight:600}   /* 授權字膠囊 */
 .red{background:var(--stuck);color:var(--ink);border-radius:2em;padding:0 9px;font-weight:700}   /* AI 沒在跑：紅膠囊（紅字疊在新的列亮底上對比不到 4.5） */
@@ -241,6 +264,7 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .ph .back{display:none}
 .ph .tl button.up{background:transparent;border:0;padding:0;color:var(--fg2);font-weight:400;text-decoration:underline;text-decoration-color:var(--edge);text-underline-offset:3px}   /* 麵包屑點得回上一層 */
 .ph .tl button.up:hover{color:#fff;text-decoration-color:var(--fg2)}
+.ph .tl button.up::before{content:"‹ " / "";display:inline-block;margin-right:2px;text-decoration:none}   /* 點得回去的那格前面加「‹」，看得出能點；讀螢幕的人不念 */
 .ptabs{display:flex;flex-wrap:wrap;gap:2px;padding:6px 8px 0;border-bottom:1px solid var(--line)}
 .ptabs button{background:transparent;border:0;border-bottom:2px solid transparent;padding:4px 8px 6px;color:var(--fg2);white-space:nowrap}
 .ptabs button.on{color:#fff;font-weight:700;border-bottom-color:var(--blue)}
@@ -274,6 +298,35 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .thumb:hover{border-color:var(--blue)}
 .thumb img,.big{display:block;max-width:100%;height:auto;border-radius:4px}
 .big{margin-top:8px}
+/* 示意圖放大：蓋滿整個視窗、後面變暗，圖照原本大小，比視窗大就能捲 */
+dialog.zoom{position:fixed;inset:0;width:100vw;height:100vh;max-width:none;max-height:none;margin:0;padding:0;border:0;background:transparent;color:var(--fg);display:flex;flex-direction:column}
+dialog.zoom:not([open]){display:none}
+dialog.zoom::backdrop{background:rgba(14,16,20,.88)}
+.zb{display:flex;align-items:center;gap:10px;padding:8px 16px;background:var(--panel);border-bottom:1px solid var(--edge);flex:none}
+.zb .zt{min-width:0;overflow-wrap:anywhere}
+.zs{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:16px}
+.zp{display:flex;justify-content:safe center;align-items:safe center;min-width:100%;min-height:100%;width:max-content}
+.zp img.full{display:block;max-width:none;width:auto;height:auto;flex:none;border-radius:4px;box-shadow:0 6px 24px rgba(0,0,0,.45)}
+/* 長文排版：計畫全文、審查全文、.md 說明檔。字一律當純文字，只排標題、條列、表格、程式碼 */
+.md{overflow-wrap:anywhere}
+.md>*+*{margin-top:8px}
+.md :is(h1,h2,h3,h4,h5,h6){font-weight:700;line-height:1.4;color:#fff}
+.md>:is(h1,h2,h3,h4,h5,h6):not(:first-child){margin-top:16px}
+.md h1{font-size:18px}.md h2{font-size:17px}.md h3{font-size:16px}.md :is(h4,h5,h6){font-size:15px}
+.md :is(ul,ol){padding-left:20px}
+.md li+li{margin-top:2px}
+.md p{white-space:pre-wrap}
+.md code{background:var(--raise);border-radius:4px;padding:0 4px;font-family:"Noto Sans Mono","DejaVu Sans Mono",monospace;font-size:14px}
+.md pre{background:var(--panel);border:1px solid var(--edge);border-radius:6px;padding:8px 10px;white-space:pre-wrap;overflow-wrap:anywhere}
+.md pre code{background:transparent;padding:0}
+/* 表格：整張擠進面板（格子裡的字自己換行），真的放不下才左右捲，右邊淡出陰影提示還有 */
+.mdt{overflow-x:auto;border-radius:6px;
+  background:linear-gradient(to right,var(--bg) 30%,transparent) left/24px 100% no-repeat local,linear-gradient(to left,var(--bg) 30%,transparent) right/24px 100% no-repeat local,
+  radial-gradient(farthest-side at 0 50%,rgba(0,0,0,.55),transparent) left/12px 100% no-repeat scroll,radial-gradient(farthest-side at 100% 50%,rgba(0,0,0,.55),transparent) right/12px 100% no-repeat scroll}
+.mdt table{width:100%;table-layout:auto;border-collapse:collapse}
+.mdt :is(th,td){border:1px solid var(--edge);padding:4px 6px;text-align:left;vertical-align:top;overflow-wrap:anywhere;min-width:3em}
+.mdt th{background:var(--panel);font-weight:700}
+.mdt code{overflow-wrap:anywhere;white-space:normal}
 .cells{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .cells ol{padding-left:18px}
 .mk.changed{color:var(--wait)}

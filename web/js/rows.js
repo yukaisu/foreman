@@ -5,7 +5,9 @@
 import { h, fill, icon } from './dom.js';
 import { kindOf, slotOf } from './board.js';
 import { isNew, LOCAL_ONLY, pressable } from './rules.js';
-import { childLine, clock, headline, idleOf, KIND_LABEL, pickResult, prText, REVIEW_PICK, snoozeChoices, snoozeText, TRACKS, waited, waitsText, whyText } from './text.js';
+import {
+  childLine, clock, GLOBAL_WHY, headline, idleOf, KIND_LABEL, pickResult, prText, REVIEW_PICK, snoozeChoices, snoozeText, TRACKS, UNDECIDED_WHERE, waited, waitsText, whyText,
+} from './text.js';
 import { canPick, unpicked } from './week.js';
 import { confirmLabel, disarm, draft, isArmed, isPending, needsConfirm, press, reasonKey, resultFor, setDraft } from './act.js';
 import { NOT_YET } from './topbar.js';
@@ -34,8 +36,20 @@ export function rowState(key = null) {
 function meOf(job, code, list, opts) {
   return {
     code, action: opts.action, variant: opts.variant, key: opts.key, job, check: list[code]?.check ?? null,
-    input: opts.input, reason: opts.reason, scope: opts.scope, draftKeys: opts.draftKeys, onOk: opts.onOk,
+    input: opts.input, reason: opts.reason, scope: opts.scope, draftKeys: opts.draftKeys, onOk: opts.onOk, onBad: opts.onBad, okText: opts.okText,
   };
+}
+
+// 停用原因是連不上、沒配對、按鈕沒開這三種時，頁頂已經寫過一次，各列不再寫：只掛在灰掉的那顆上，滑過看得到。
+// 回 true＝這次是全域原因（已經掛上 title）；其他原因照舊收進那列的停用原因。
+function noteWhy(rs, el, state) {
+  if (!state || state.can) return false;
+  if (Object.hasOwn(GLOBAL_WHY, state.why)) {
+    el.title = whyText(state.why);
+    return true;
+  }
+  rs?.whys.add(whyText(state.why));
+  return false;
 }
 
 // 寫原因的格子（放棄、退回去修）：打的字存在 act.js，重畫時照填回；按 Enter 等於再按一下那顆。〔取消〕收起。
@@ -54,7 +68,8 @@ function reasonBox(me, label) {
 //   只在畫面動的：onClick 自己的動作、always 沒列也畫；
 //   會改東西的：action 動作名（那顆有好幾個動作時必給）、variant 同一顆的哪個選擇（兩次確認照它分）、key 同一顆好幾個選項時分開、
 //   input 送出的 input（函式回 null 不送）、reason 先出原因框、scope 頁面層結果字的鍵、list 代替 job.buttons 查能不能按與 check、
-//   draftKeys 成功後清掉的打字格、onOk 成功後再做的事、local 不送出改做這件事（例如〔晚點提醒〕攤開選項）。
+//   draftKeys 成功後清掉的打字格、onOk 成功後再做的事、okText(reply, input) 成功時取代「完成」的那句、
+//   local 不送出改做這件事（例如〔晚點提醒〕攤開選項）。
 export function button(ctx, rs, job, code, label, opts = {}) {
   const list = opts.list ?? (job ? job.buttons ?? {} : ctx.snapshot.buttons ?? {});
   const attrs = { class: `btn sm ${opts.cls ?? 'ghost'}`, type: 'button', 'data-button': code, ...(opts.attrs ?? {}) };
@@ -64,16 +79,21 @@ export function button(ctx, rs, job, code, label, opts = {}) {
   }
   const state = pressable({ up: ctx.up, snapshot: ctx.snapshot, button: list[code] });
   if (state === null) return null;
-  if (!state.can) rs.whys.add(whyText(state.why));
-  if (opts.local) return h('button', { ...attrs, disabled: !state.can, on: { click: opts.local } }, label);
+  if (opts.local) {
+    const el = h('button', { ...attrs, disabled: !state.can, on: { click: opts.local } }, label);
+    noteWhy(rs, el, state);
+    return el;
+  }
   const me = meOf(job, code, list, opts);
   const armed = state.can && isArmed(me);
   if (armed && opts.reason) rs.below.push(reasonBox(me, typeof label === 'string' ? label : ''));
   const red = armed && needsConfirm(me);
-  return h('button', {
+  const el = h('button', {
     ...attrs, class: `${attrs.class}${red ? ' confirm' : ''}`, disabled: !state.can || isPending(me),
     on: { click: () => press(me) },
   }, red ? confirmLabel(me, label) : label);
+  noteWhy(rs, el, state);
+  return el;
 }
 
 // 停用原因：同一列好幾顆停用時只寫一次。
@@ -86,14 +106,15 @@ export function checkbox(ctx, rs, job, code, label, checked, opts = {}) {
   const list = opts.list ?? job.buttons ?? {};
   const state = pressable({ up: ctx.up, snapshot: ctx.snapshot, button: list[code] });
   if (state === null) return null;
-  if (!state.can) rs.whys.add(whyText(state.why));
   const me = meOf(job, code, list, { ...opts, input: { on: checked !== true } });
   const input = h('input', { type: 'checkbox', 'data-button': code, checked: checked === true, disabled: !state.can || isPending(me) });
   input.addEventListener('change', () => {
     input.checked = checked === true;
     press(me);
   });
-  return h('label', { class: 'chk' }, input, label);
+  const el = h('label', { class: 'chk' }, input, label);
+  if (noteWhy(rs, el, state)) input.title = el.title;
+  return el;
 }
 
 // 掛到哪個目標：本週目標加「不掛目標」，選中那件掛的；能不能按照 B35，改了送 {goal}（「不掛目標」送 null）。
@@ -105,12 +126,12 @@ function goalSelect(ctx, rs, job) {
   const attrs = { class: 'sel', 'aria-label': '掛到哪個目標', 'data-button': 'B35' };
   if (!goals.length) return h('select', { ...attrs, disabled: true }, h('option', { selected: true }, '還沒有本週目標'));
   const state = pressable({ up: ctx.up, snapshot: ctx.snapshot, button: b });
-  if (state && !state.can) rs.whys.add(whyText(state.why));
   const mine = goals.some((g) => g.id === job.goal) ? job.goal : null;
   const me = { code: 'B35', action: 'goal_assign', job, check: b?.check ?? null };
   const sel = h('select', { ...attrs, disabled: !state?.can || isPending(me) },
     goals.map((g) => h('option', { value: String(g.id), selected: mine === g.id }, g.text)),
     h('option', { value: '', selected: mine === null }, '不掛目標'));
+  noteWhy(rs, sel, state);
   sel.addEventListener('change', () => press({ ...me, input: () => ({ goal: sel.value === '' ? null : Number(sel.value) }) }));
   return sel;
 }
@@ -192,9 +213,17 @@ export function prBadge(job) {
   return p ? h('span', { class: `pr ${p.cls}`, title: p.title }, p.text) : null;
 }
 
+// 授權膠囊：滑過說它是你哪時勾的、會怎樣（勾選框名稱照畫面上的〔計畫審過就直接做〕〔檢查過了就自己合〕）。
+export const GRANT_TIP = {
+  plan: '你勾過「計畫審過就直接做」：這件的計畫審過就動手，不等你核准',
+  merge: '你勾過「檢查過了就自己合」：檢查都通過就自動合併，不再問你',
+};
 function grantPills(job) {
   const g = job.grants ?? {};
-  return [g.plan === true ? h('span', { class: 'auth' }, '已放行') : null, g.merge === true ? h('span', { class: 'auth' }, '已同意合併') : null];
+  return [
+    g.plan === true ? h('span', { class: 'auth', title: GRANT_TIP.plan, 'data-grant': 'plan' }, '已放行') : null,
+    g.merge === true ? h('span', { class: 'auth', title: GRANT_TIP.merge, 'data-grant': 'merge' }, '已同意合併') : null,
+  ];
 }
 
 // 麵包屑「上一層 › 這一件」的箭頭；讀螢幕的人聽到「底下的」。
@@ -202,9 +231,11 @@ export function chev() {
   return h('svg', { class: 'chev', role: 'img', 'aria-label': '底下的' }, h('use', { href: 'assets/icons.svg#i-chev' }));
 }
 
-function crumbOf(job) {
+// 子線前面的「指揮線 ›」：點了總表捲到那件指揮線並亮一下（ctx.reveal；沒給的地方照舊只是字）。
+function crumbOf(job, ctx) {
   if (!job.parent?.title) return null;
-  return h('span', { class: 'crumb' }, job.parent.title, chev());
+  if (!ctx?.reveal || !Number.isFinite(job.parent.id)) return h('span', { class: 'crumb' }, job.parent.title, chev());
+  return [h('button', { class: 'crumb', type: 'button', title: '在總表找這件指揮線', 'data-crumb-to': job.parent.id, on: { click: () => ctx.reveal(job.parent.id) } }, job.parent.title), chev()];
 }
 
 export function tagOf(job) {
@@ -212,8 +243,10 @@ export function tagOf(job) {
   return t ? h('span', { class: 'tag' }, t) : null;
 }
 
+export const JUST_STARTED = '剛開始，AI 還沒回報在做什麼';
+
 // 第二行那一句。
-function sentence(job, slot, ctx) {
+export function sentence(job, slot, ctx) {
   const title = job.title ?? '';
   if (slot === 'snoozed') return `${title ? `${title}，` : ''}等你（${snoozeText(job.snooze, ctx.tz)}）`;
   if (slot === 'you') return title;
@@ -222,7 +255,8 @@ function sentence(job, slot, ctx) {
   if (slot === 'not_started') return job.approved_waiting_start === true ? '計畫已經核准，要你按〔開始寫程式〕才動手。' : '';
   if (slot === 'finished') return '';
   const kids = childLine(job.children);
-  const doing = job.ai?.doing ?? (kids ? '' : title);
+  // 剛開始、AI 還沒回報在做什麼：不再把標題重寫一次（標題已經在第一行）。
+  const doing = job.ai?.doing ?? (kids ? '' : JUST_STARTED);
   return kids ? `${kids}。${doing}` : doing;
 }
 
@@ -277,7 +311,7 @@ function youButtons(job, ctx, rs, open) {
   switch (kindOf(job)) {
     case 'choose':
       return objects(firstQuestion(job)?.options).map((o) =>
-        button(ctx, rs, job, 'B12', o.recommended ? [o.text, h('em', {}, '建議')] : o.text, { cls: o.recommended ? 'rec' : 'line', key: o.key, input: { key: o.key }, attrs: { 'data-option': o.key } }));
+        button(ctx, rs, job, 'B12', o.recommended ? [o.text, h('em', {}, '建議')] : o.text, { cls: o.recommended ? 'rec' : 'line', key: o.key, input: { key: o.key }, okText: () => `完成：你選了「${o.text}」`, attrs: { 'data-option': o.key } }));
     case 'confirm_direction':
       return [button(ctx, rs, job, 'B57', directionLabel(job), { cls: '' })];
     case 'missing_fact':
@@ -311,12 +345,16 @@ export function byHandList(job, ctx, rs) {
 }
 
 // 〔晚點提醒〕攤開：幾個時間，晚點提醒中的多〔拿回來〕。看回報與要你親手做多「有新動靜再說」。
-export function snoozeArea(job, ctx, rs) {
+// fromChange：從晚點提醒那件的〔改時間〕打開（〔拿回來〕已經在旁邊，不重複放）；onSet：選好時間成功後再做的事。
+export function snoozeArea(job, ctx, rs, { fromChange = false, onSet = null } = {}) {
   const onNews = ['report', 'by_hand'].includes(kindOf(job));
   const close = () => ctx.isOpen(`snooze:${job.id}`) && ctx.toggle(`snooze:${job.id}`);
   const picks = snoozeChoices(ctx.now, ctx.tz, onNews).map((c, i) =>
-    button(ctx, rs, job, 'B11', c.label, { cls: 'line', action: 'snooze_set', key: `t${i}`, input: { until: c.until, on_news: c.on_news }, onOk: () => close() }));
-  const back = job.state === 'snoozed' ? button(ctx, rs, job, 'B11', '拿回來', { cls: '', action: 'snooze_clear', key: 'clear', onOk: close }) : null;
+    button(ctx, rs, job, 'B11', c.label, {
+      cls: 'line', action: 'snooze_set', key: `t${i}`, input: { until: c.until, on_news: c.on_news },
+      okText: () => `完成：${snoozeText({ until: c.until, on_news: c.on_news }, ctx.tz)}`, onOk: () => { close(); onSet?.(); },
+    }));
+  const back = job.state === 'snoozed' && !fromChange ? button(ctx, rs, job, 'B11', '拿回來', { cls: '', action: 'snooze_clear', key: 'clear', okText: () => '完成：拿回來了', onOk: close }) : null;
   return h('div', { class: 'exp pick' }, h('span', { class: 'n' }, '晚點提醒到：'), picks, back);
 }
 
@@ -358,6 +396,9 @@ export function workButtons(job, slot, ctx, rs) {
   return btns;
 }
 
+// 這四類要你拍板的，〔看摘要〕寫明點進去要做什麼、改成實心藍；其他照舊〔看摘要〕。只用在總表的列（含晚點提醒裡的）。
+export const OPEN_LABEL = { approve_plan: '看摘要再核准', merge: '看摘要再合併', mockup: '看示意圖', first_take: '看初步看法' };
+
 // 一件工作的列。slot 是它落在哪一組（board.slotOf；等你組裡是 'you'）。
 export function jobRow(job, slot, ctx) {
   const rs = rowState(job.id);
@@ -369,7 +410,7 @@ export function jobRow(job, slot, ctx) {
     h('span', { class: 'hd' }, isYou ? headline(job) : job.title),
     rightSide(job, slot, ctx, rs));
   const l2 = h('div', { class: 'l2' },
-    h('span', { class: 'tx' }, tagOf(job), crumbOf(job), sentence(job, slot, ctx)),
+    h('span', { class: 'tx' }, tagOf(job), crumbOf(job, ctx), sentence(job, slot, ctx)),
     ...goalAndProgress(ctx, rs, job, slot));
   const extra = [];
   const q = kind === 'choose' ? firstQuestion(job) : null;
@@ -391,22 +432,30 @@ export function jobRow(job, slot, ctx) {
   if (job.kind === 'umbrella' && slot !== 'finished') {
     btns.push(checkbox(ctx, rs, job, 'B16', '子線計畫審過就直接做', job.grants?.children_plan), checkbox(ctx, rs, job, 'B55', '子線審過就自己合', job.grants?.children_merge));
   }
-  btns.push(button(ctx, rs, job, 'B10', '看摘要', { onClick: () => ctx.openJob(job) }));
+  const openLabel = kind && Object.hasOwn(OPEN_LABEL, kind) ? OPEN_LABEL[kind] : null;
+  btns.push(button(ctx, rs, job, 'B10', openLabel ?? '看摘要', { cls: openLabel ? '' : 'ghost', onClick: () => ctx.openJob(job) }));
   const snoozeKey = `snooze:${job.id}`;
-  const tail = isYou ? button(ctx, rs, job, 'B11', '晚點提醒', { cls: 'line', attrs: { 'aria-expanded': String(open(snoozeKey)) }, local: () => ctx.toggle(snoozeKey) }) : null;
+  const expand = (label) => button(ctx, rs, job, 'B11', label, { cls: 'line', attrs: { 'aria-expanded': String(open(snoozeKey)) }, local: () => ctx.toggle(snoozeKey) });
+  // 晚點提醒裡的那件：直接給〔拿回來〕〔改時間〕，不用先攤開才找得到。
+  const snoozed = slot === 'snoozed';
+  const tail = snoozed
+    ? [button(ctx, rs, job, 'B11', '拿回來', { cls: '', action: 'snooze_clear', key: 'clear', okText: () => '完成：拿回來了' }), expand('改時間')]
+    : isYou ? [expand('晚點提醒')] : [];
+  const tails = tail.filter(Boolean);
   const shown = btns.filter(Boolean);
   const pick = pickRow(job, ctx, rs);
-  const acts = shown.length || tail || rs.whys.size
-    ? h('div', { class: 'acts' }, shown, whyLine(rs), rs.res, h('span', { class: 'sp' }), tail)
+  const acts = shown.length || tails.length || rs.whys.size
+    ? h('div', { class: 'acts' }, shown, whyLine(rs), rs.res, h('span', { class: 'sp' }), tails)
     : null;
   if (!acts) l1.querySelector('.right').prepend(rs.res);
 
   const below = [...rs.below];
-  if (tail && !tail.disabled && open(snoozeKey)) below.push(snoozeArea(job, ctx, rs));
+  const timeBtn = tails.at(-1);
+  if (timeBtn && timeBtn.dataset.button === 'B11' && !timeBtn.disabled && open(snoozeKey)) below.push(snoozeArea(job, ctx, rs, { fromChange: snoozed }));
   if (open(`more:${job.id}`)) below.push(moreArea(job, ctx, rs));
   if (kind === 'by_hand' && handItems(job).length > 1 && open(`list:${job.id}`)) below.push(byHandList(job, ctx, rs));
   if (hasKids(job, ctx) && open(kidsKey)) below.push(childArea(job, ctx));
-  if (kind === 'report' && open(`quiz:${job.id}`)) below.push(quizArea({ button, whyLine, ctx, job, rs: rowState(`quiz:${quizOf(ctx.snapshot, job)?.id}`) }));
+  if (kind === 'report' && open(`quiz:${job.id}`)) below.push(quizArea({ button, whyLine, ctx, job, rs: rowState(`quiz:${quizOf(ctx.snapshot, job)?.id}`), close: () => ctx.toggle(`quiz:${job.id}`) }));
 
   return h('div', {
     class: `row${isNew(job, ctx.snapshot) ? ' new' : ''}${ctx.sel === `job:${job.id}` ? ' sel' : ''}${unpicked(job) ? ' need' : ''}`,
@@ -466,30 +515,40 @@ function mergeTargets(job, ctx) {
   return (ctx.snapshot.jobs ?? []).filter((j) => j && j.id !== job.id && ['this_week', 'undecided', 'later', 'paused'].includes(j.place)).map((j) => [String(j.id), j.title]);
 }
 
-// 新工作那排：兩格標籤、〔本週做〕〔以後〕〔併進…〕下拉〔放棄〕（寫原因，不按兩下）。
-// opts.onOk(action)：成功後再做的事（左欄清單拿來寫「移到哪」），〔併進…〕先照舊記下剛併掉的那件。
+// 新工作那排：兩格標籤、〔本週做〕〔以後〕、選要併進哪件的下拉加〔併進〕、〔放棄〕（寫原因，不按兩下）。
+// opts.onOk(action)：成功後再做的事（左欄清單拿來寫「移到哪」），〔併進〕先照舊記下剛併掉的那件。
 export function newJobActs(job, ctx, rs, opts = {}) {
   const kKey = `know:${job.id}`;
   const dKey = `depth:${job.id}`;
   const intoKey = `into:${job.id}`;
   const tags = () => ({ know: draft(kKey) || KNOW_DEFAULT, depth: draft(dKey) || DEPTH_DEFAULT });
   const keys = [kKey, dKey, intoKey];
-  const b31 = (label, action, extra = {}) => button(ctx, rs, job, 'B31', label, { cls: label === '本週做' ? '' : 'line', action, key: action, input: tags, draftKeys: keys, onOk: () => opts.onOk?.(action), attrs: { 'data-item': String(job.id) }, ...extra });
+  const done = (action) => `完成：${UNDECIDED_WHERE[action]}`;
+  const b31 = (label, action, extra = {}) => button(ctx, rs, job, 'B31', label, { cls: label === '本週做' ? '' : 'line', action, key: action, input: tags, draftKeys: keys, okText: () => done(action), onOk: () => opts.onOk?.(action), attrs: { 'data-item': String(job.id) }, ...extra });
   const go = b31('本週做', 'place_this_week');
   const later = b31('以後', 'place_later');
   const drop = b31('放棄', 'place_drop', { variant: '放棄', reason: true });
   const any = go ?? later ?? drop;
   let into = null;
   if (any) {
-    // 沒成功就把下拉退回「併進…」，同一件才能再選一次。
-    const me = { code: 'B31', action: 'job_merge_into', key: 'job_merge_into', job, check: job.buttons?.B31?.check ?? null, draftKeys: keys, onOk: () => { ctx.markMerged?.(job.id); opts.onOk?.('job_merge_into'); }, onBad: () => setDraft(intoKey, '') };
-    into = draftSelect(intoKey, '併進哪一件', mergeTargets(job, ctx), {
-      first: '併進…', disabled: any.disabled,
-      onPick: (v) => v && press({ ...me, input: () => ({ into: Number(v), ...tags() }) }),
-    });
-    into.dataset.button = 'B31';
+    // 先在下拉選要併進哪件（只記下，不送），再按旁邊的〔併進〕才送；沒選時〔併進〕停用。
     // data-item：清單裡有好幾件新工作時，重畫後焦點找回同一件的鈕（面板只認 data-button 會跳到第一件）。
-    into.dataset.item = String(job.id);
+    const pickInto = draftSelect(intoKey, '併進哪一件', mergeTargets(job, ctx), {
+      first: '選要併進哪一件…', disabled: any.disabled,
+      onPick: () => {
+        if (send) send.disabled = any.disabled || !draft(intoKey);
+      },
+    });
+    pickInto.dataset.item = String(job.id);
+    pickInto.dataset.into = 'pick';
+    // 沒成功就把下拉退回沒選，同一件才能再選一次。
+    const send = b31('併進', 'job_merge_into', {
+      input: () => (draft(intoKey) ? { into: Number(draft(intoKey)), ...tags() } : null),
+      onOk: () => { ctx.markMerged?.(job.id); opts.onOk?.('job_merge_into'); },
+      onBad: () => setDraft(intoKey, ''),
+    });
+    if (send && !draft(intoKey)) send.disabled = true;
+    into = [pickInto, send];
   }
   return [
     h('span', { class: 'n' }, '你現在懂多少'), draftSelect(kKey, '你現在懂多少', KNOW.map((v) => [v, v]), { def: KNOW_DEFAULT, disabled: any?.disabled }),

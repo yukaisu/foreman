@@ -33,6 +33,23 @@ export function goalCounts(snapshot) {
   return out;
 }
 
+// 左欄收成窄條時每個目標寫的兩個字：Map(目標編號 → 短名)。取目標字的前兩個字（照 Unicode 字元切，不切壞字），
+// 去掉頭尾空白；兩個以上目標取到同樣的字，照 week.goals 的順序在後面加 1、2…。沒寫字的目標寫「目標」。
+export function goalShorts(goals) {
+  const list = objects(goals).filter((g) => Number.isFinite(g.id));
+  const base = list.map((g) => [...(typeof g.text === 'string' ? g.text.trim() : '')].slice(0, 2).join('') || '目標');
+  const total = new Map();
+  for (const b of base) total.set(b, (total.get(b) ?? 0) + 1);
+  const seen = new Map();
+  return new Map(list.map((g, i) => {
+    const b = base[i];
+    if (total.get(b) === 1) return [g.id, b];
+    const n = (seen.get(b) ?? 0) + 1;
+    seen.set(b, n);
+    return [g.id, `${b}${n}`];
+  }));
+}
+
 // 本週沒掛目標（goal 是 null，或掛到不在 week.goals 的編號）的做完幾件、共幾件：{done, total}。做完組「不掛目標」那段用。
 export function ungoaled(snapshot) {
   const known = new Set(objects(snapshot?.week?.goals).filter((g) => Number.isFinite(g.id)).map((g) => g.id));
