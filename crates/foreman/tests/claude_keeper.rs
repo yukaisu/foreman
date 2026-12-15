@@ -13,7 +13,7 @@ mod claude_fake;
 mod worker_common;
 
 use claude_fake::{fake_claude_version, seed_passed, take_lock_retrying};
-use foreman::claude_keeper::{Keeper, Pinned, Turn, Verify};
+use foreman::claude_keeper::{Keeper, Pinned, Turn, Verify, keep_two};
 use foreman::claude_versions::{
     Detector, Failed, Paths, Unverified, ask_version, read_record, write_record,
 };
@@ -40,6 +40,8 @@ enum Then {
     NotVerified,
     Busy,
     Panic,
+    /// 讀不到版本號那種：回沒過、不寫紀錄。
+    NoRecord,
 }
 
 #[derive(Debug)]
@@ -120,6 +122,12 @@ impl Verify for Fake {
             }
             Then::Busy => Verdict::Busy("另一個驗 Claude Code 的正在跑".to_string()),
             Then::Panic => panic!("假的驗當掉（測試故意的）"),
+            Then::NoRecord => Verdict::Failed {
+                version: None,
+                item: 0,
+                reason: "讀不到版本號".to_string(),
+                report: None,
+            },
         }
     }
 }
@@ -251,6 +259,15 @@ impl Rig {
         lines
     }
 
+    /// 等假的驗被叫到 `n` 次（它先跑一次 `--version` 才記，機器忙時要一點時間）。
+    fn wait_calls(&self, n: usize) {
+        let began = Instant::now();
+        while self.fake.calls().len() < n {
+            assert!(began.elapsed() < Duration::from_secs(5), "假的驗沒被叫到");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn on_path(&self, version: &str) {
         point(&self.link, &program(&self.dir, version));
     }
@@ -299,6 +316,8 @@ fn new_version_verified_in_background_then_switched_keeping_two() {
     for s in [1, 600, 1200] {
         assert!(r.at(s).lines.is_empty(), "第 {s} 秒不重印");
     }
+    r.wait_calls(1);
+    r.at(1201);
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(r.fake.calls(), vec!["2.1.346"], "同時只有一條背景驗");
     assert!(r.slot_is("2.1.345"), "驗完之前照舊用舊版");
@@ -443,6 +462,46 @@ fn crashed_verify_is_said_once_and_not_retried() {
     assert_eq!(r.keeper.verifying(), None, "這次開著不再驗同一版");
     assert_eq!(r.fake.calls().len(), 1);
     assert!(r.slot_is("2.1.345"));
+}
+
+#[test]
+fn finished_without_a_result_is_not_restarted_every_round() {
+    let mut r = rig("norecord", &["2.1.345"], "2.1.346", Then::NoRecord);
+    r.at(0);
+    let lines = r.settle(0);
+    assert_eq!(
+        has(
+            &lines,
+            "背景驗 Claude Code 2.1.346 結束了，紀錄裡卻沒有結果"
+        ),
+        1,
+        "{lines:?}"
+    );
+    for s in [0, 1, 600, 1200] {
+        assert!(r.at(s).lines.is_empty(), "第 {s} 秒不重印");
+    }
+    assert_eq!(r.keeper.verifying(), None, "不再起");
+    assert_eq!(r.fake.calls().len(), 1);
+    assert!(r.slot_is("2.1.345"));
+}
+
+#[test]
+fn keep_two_leaves_everything_when_the_record_is_unreadable() {
+    let r = rig(
+        "keeptwo-bad",
+        &["2.1.344", "2.1.345", "2.1.346"],
+        "2.1.346",
+        Then::Pass,
+    );
+    std::fs::write(r.paths.record(), "{ 寫壞了").unwrap();
+    assert!(keep_two(&r.paths, "2.1.346").is_empty());
+    for v in ["2.1.344", "2.1.345", "2.1.346"] {
+        assert!(r.copy(v).exists(), "{v} 被刪了");
+    }
+    assert_eq!(
+        std::fs::read_to_string(r.paths.record()).unwrap(),
+        "{ 寫壞了"
+    );
 }
 
 // ---- 正在用的那一份出狀況 ----

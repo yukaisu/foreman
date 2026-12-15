@@ -13,8 +13,8 @@
 //! - 開場在 PATH 找到的 `claude` 之後搬到別的位置（例如改用另一種安裝方式），開著時看不到，要重開控制程式。
 //! - 看版本要跑 `--version` 時最多卡 `VERSION_TIMEOUT`（10 秒），那一輪巡查跟著晚；比巡查當成自己停過的 30 秒短。
 //! - 驗到一半 PATH 又換版：驗完的那版不換，下一次看版本時驗最新的。
-//! - 背景驗當掉（foreman 自己的程式出錯，不是 Claude Code 的問題）：這次開著期間不再驗同一版，重開控制程式才會再驗；
-//!   同一版重驗多半一樣當掉，每 10 分鐘白用一次額度。
+//! - 背景驗當掉（foreman 自己的程式出錯，不是 Claude Code 的問題），或驗完紀錄裡卻沒有這一版的結果（讀不到複製那份的版本號、
+//!   過了卻寫不進紀錄）：這次開著期間不再驗同一版，重開控制程式才會再驗；同一版重驗多半一樣，每一輪再起一條會白用額度。
 
 use crate::claude_versions::{self, Action, Detector, Passed, Paths, UNREADABLE_TAIL, Why};
 use crate::cmd_claude_check::{Setup, Verdict, sweep_leftovers};
@@ -82,8 +82,10 @@ pub struct Keeper<V: Verify> {
     job: Option<(String, JoinHandle<Verdict>)>,
     /// 印過的「不換」原因（`said_key`）。
     said: BTreeSet<String>,
-    /// 背景驗當掉的版本：這次開著不再驗。
-    crashed: BTreeSet<String>,
+    /// 這次開著不再自動驗的版本：背景驗當掉的、驗完紀錄裡卻沒有它的結果的（見 `look`）。
+    skip: BTreeSet<String>,
+    /// 剛驗完（結果不是「另一個在跑」）的版本：只在收完後的下一次看版本用一次。
+    done: Option<String>,
     /// 叫背景驗停：不用主程式的 `stop`，巡查也會因為 78 或寫入停了而結束，那時 `stop` 不是真的；`finish` 統一設。
     bg_stop: Arc<AtomicBool>,
     verify: V,
@@ -109,7 +111,8 @@ impl<V: Verify> Keeper<V> {
             next_look: None,
             job: None,
             said: pinned.said,
-            crashed: BTreeSet::new(),
+            skip: BTreeSet::new(),
+            done: None,
             bg_stop: Arc::new(AtomicBool::new(false)),
             verify,
         }
@@ -144,7 +147,10 @@ impl<V: Verify> Keeper<V> {
                     self.next_look = Some(at + self.every);
                     look = gone;
                 }
-                Ok(_) => look = true,
+                Ok(_) => {
+                    self.done = Some(version);
+                    look = true;
+                }
                 Err(_) => {
                     self.crash(version, &mut turn);
                     look = true;
@@ -172,6 +178,7 @@ impl<V: Verify> Keeper<V> {
     /// 看一次版本，照判斷表做。
     fn look(&mut self, now: Millis, at: Instant, turn: &mut Turn) {
         self.next_look = Some(at + self.every);
+        let done = self.done.take();
         let candidate = self.detector.detect(&self.program);
         let here = self.using.path.is_file();
         let v = self.using.version.clone();
@@ -237,7 +244,16 @@ impl<V: Verify> Keeper<V> {
                 ..
             } => {
                 // 當掉的那一版：當掉時印過了，不再起也不再印。
-                if self.crashed.contains(&version) {
+                if self.skip.contains(&version) {
+                    return;
+                }
+                // 剛驗完、紀錄裡卻還是沒驗過（讀不到複製那份的版本號、過了卻寫不進紀錄）：再起只會一樣，
+                // 而且每一輪都會再起一條、白用額度。這次開著不再驗，交給人。
+                if done.as_deref() == Some(version.as_str()) {
+                    turn.lines.push(format!(
+                        "背景驗 Claude Code {version} 結束了，紀錄裡卻沒有結果（原因看上面「驗 …」那幾行）：先用驗過的 {v}，這次開著不再驗這一版；要驗手動跑 {cmd}"
+                    ));
+                    self.skip.insert(version);
                     return;
                 }
                 if self.job.is_none() {
@@ -305,7 +321,7 @@ impl<V: Verify> Keeper<V> {
         {
             turn.lines.push(why);
         }
-        self.crashed.insert(version);
+        self.skip.insert(version);
     }
 
     fn once(&mut self, key: String, line: String, turn: &mut Turn) {
@@ -362,9 +378,9 @@ pub fn why_text(why: &Why, cmd: &str, using: Option<&str>) -> String {
 }
 
 /// 只留正在用的與上一個驗過的（上一個照 `claude_versions::latest_other` 挑），回要印的行。
-/// 開場與換版都叫它。拿不到鎖（有人正在驗）就這次不刪。
+/// 開場與換版都叫它。拿不到鎖（有人正在驗）就這次不刪；紀錄讀不懂也不刪（當成空的會把上一個也刪掉）。
 pub fn keep_two(paths: &Paths, current: &str) -> Vec<String> {
-    let Ok(lock) = claude_versions::take_lock(paths) else {
+    let Some(lock) = lock_briefly(paths) else {
         return Vec::new();
     };
     let Ok((mut record, None)) = claude_versions::read_record(paths) else {
@@ -389,4 +405,19 @@ pub fn keep_two(paths: &Paths, current: &str) -> Vec<String> {
         lines.push(why);
     }
     lines
+}
+
+/// 拿紀錄的鎖，拿不到隔 20 毫秒再試、最多 5 次：同一支程式別的執行緒剛開子程序時，子程序換成別的程式之前
+/// 會暫時帶著剛關掉的鎖檔，那一瞬間拿不到。真的有人在驗就放棄（最多多等 0.1 秒）。
+fn lock_briefly(paths: &Paths) -> Option<claude_versions::Held> {
+    for _ in 0..5 {
+        match claude_versions::take_lock(paths) {
+            Ok(l) => return Some(l),
+            Err(claude_versions::LockError::Busy(_)) => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(claude_versions::LockError::Io(_)) => return None,
+        }
+    }
+    None
 }
