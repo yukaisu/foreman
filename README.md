@@ -552,7 +552,7 @@ python3 -c 'import sqlite3,sys; c=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro"
 |---|---|---|---|
 | `order.json` | 控制程式（起工人之前） | 工人 | 派工單：哪件工作、第幾格、題目、AI 怎麼啟動、多久報一次平安 |
 | `beat.json` | 工人（每隔一段時間整檔換掉） | 控制程式 | 回報：第幾次、AI 還在不在、AI 最後一次有輸出是幾點 |
-| `result.json` | 工人（只寫一次） | 控制程式 | 結果：過、不過（帶原因）、沒做完（帶原因）；AI 報過對話編號就帶 `conversation_id` |
+| `result.json` | 工人（只寫一次） | 控制程式 | 結果：過、不過（帶原因）、沒做完（帶原因）；AI 報過對話編號就帶 `conversation_id`；AI 交了「做了什麼、改了哪些檔」就帶 `files_said`，跟取回的清單對照的結果在 `files_check`（見「AI 交的改檔清單」） |
 | `ai-stderr.log` | AI 的錯誤輸出 | 人 | 查問題用，接在後面寫 |
 | `changes.json` | 工人（AI 結束後、寫結果之前） | 人 | 這一格 AI 新增、改過、刪掉了哪些檔；派工單有 `"collect":"copy"` 才有 |
 | `changes/` | 工人 | 人 | 新增與改過的檔各一份，照原本的路徑放 |
@@ -615,13 +615,23 @@ cat "$RUN/result.json"
 - **只看 AI 的資料夾**：清單只比 AI 的資料夾前後。AI 改了資料夾以外的檔不會出現在清單；假 AI 只在自己的資料夾做事，但真的 Claude Code（見下一段）沒有被關起來，改得到你改得到的任何地方。
 - **不收的**：AI 被別人砍掉、沒寫結果的那一次（它改的檔由同一格下一次執行的清單涵蓋）；跑檢查腳本的格子。舊的清單、複製出來的檔與底不會自動清。
 
+### AI 交的改檔清單
+
+AI 說「過」時不只聽它說：它交結果時要一起交「做了什麼」（`did`）與「改了哪些檔」（`files`，每筆路徑與 `added`／`modified`／`deleted`），工人收回改動之後拿它對上面那張取回的清單（`foreman run` 派的格子一律對）。跑指令順便產生一大批檔的資料夾可以寫進 `bulk_dirs`（例如 `build/`），底下的檔不必一個個列，但不能寫整個資料夾。
+
+- **對上**：照舊過，`result.json` 的 `files_check.verdict` 是 `matched`。
+- **對不上**（說改了卻沒變、改了卻沒列、種類寫錯、同一個檔列兩種）：工人接回同一段對話補正一輪，題目逐條寫差在哪；補正後對上算過（`files_check.rounds` 是 2，第一輪差在哪記在 `first_gaps`）。還是對不上、補正那輪說過卻沒交清單、或 AI 沒報對話編號沒法補正：這一格算沒做完，原因寫「AI 說這格過了，但它交的改檔清單跟實際改動對不上（N 處）：」接逐條，工作停下等你。不走步驟表的「不過」：那會退回表裡指定的格子，常常不是列錯的這一格。
+- **對不了的不算錯**：AI 列的路徑在它的資料夾外面、在任一層 `.git` 底下，或取回的清單上檔名不是 UTF-8 的，工人看不到實際有沒有改，記在 `files_check.unverifiable`。
+- **重來的那一次**：同一格同一次進格前面被砍或出錯重試過，題目最後一句請 AI 把前面幾次改的也列進來（跟取回的清單一樣是累計的）。
+- **只在 AI 說「過」時對**：說不過照步驟表走；假 AI 沒交清單（沒寫 `fake: files`）也不對。
+
 ### 叫真的 Claude Code
 
 `foreman run --ai claude` 把 AI 格子交給真的 Claude Code，不加就是假 AI。先在同一個終端機確認 `claude` 找得到、已經用訂閱登入（`claude` 能開對話就是登入了）；它會用你的訂閱額度。`foreman run` 啟動時在自己的 PATH 找 `claude`（只看絕對路徑的資料夾），找不到印 `找不到 claude：PATH 裡每個資料夾都沒有（--ai claude 要先裝好 Claude Code 並登入）`、結束碼 2，一輪都不巡。找到之後只用在這台機器驗過的版本（見下面〈Claude Code 升版怎麼驗〉）：第一次用時會先驗約 3 分鐘。登入過期這裡驗不出來：第一格會以「Claude Code 回報出錯」停下等你，重新登入後用 `job retry` 再跑。
 
 這台機器有「新版套件上傳滿 7 天才准裝」這類包在安裝工具外面的擋法時，加 `--ai-path-prepend <放那道擋的資料夾>`，把它排到 AI 找程式的最前面；不排最前面，AI 會直接找到真的安裝工具、繞過那道擋。沒給時開場印 `沒設 --ai-path-prepend：AI 裝套件不會經過你放在前面的那道擋`。
 
-走一遍（在 repo 根目錄；第一次會先驗約 3 分鐘、約 8 次最便宜模型的額度，之後叫一次）：
+走一遍（在 repo 根目錄；第一次會先驗約 3 分鐘、每項約一兩次最便宜模型的額度，之後叫一次）：
 
 ```
 DB=/tmp/foreman-claude-demo.db
@@ -633,7 +643,7 @@ cargo run -q --locked -p foreman -- job new /tmp/foreman-claude-demo-tables/hell
 cargo run -q --locked -p foreman -- run --ai claude --ledger /tmp/foreman-claude-demo.log --tables /tmp/foreman-claude-demo-tables --db "$DB"
 ```
 
-第一次會先印 `還沒有驗過的 Claude Code：先驗 2.1.346（…）`，接著七項各一行 `驗 2.1.346： 1 啟動並交回結果…  過  8 秒` 與 `驗 2.1.346：過了：之後控制程式改用 2.1.346。報告在 …`（版本號與秒數照你的機器）。開場第二行應該是 `AI 格子交給工人做（真的 Claude Code 2.1.346，驗過的那一份：/tmp/foreman-claude-demo.db-claude/bin/2.1.346/claude），…`，幾秒後印 `第 N 輪：收了結果 1 筆`。按 Ctrl-C 停下，再看：
+第一次會先印 `還沒有驗過的 Claude Code：先驗 2.1.346（…）`，接著每一項各一行 `驗 2.1.346： 1 啟動並交回結果…  過  8 秒` 與 `驗 2.1.346：過了：之後控制程式改用 2.1.346。報告在 …`（版本號與秒數照你的機器）。開場第二行應該是 `AI 格子交給工人做（真的 Claude Code 2.1.346，驗過的那一份：/tmp/foreman-claude-demo.db-claude/bin/2.1.346/claude），…`，幾秒後印 `第 N 輪：收了結果 1 筆`。按 Ctrl-C 停下，再看：
 
 ```
 cat /tmp/foreman-claude-demo.db-work/j1/hello.txt
@@ -654,7 +664,7 @@ cat /tmp/foreman-claude-demo.db-runs/j1-r1/result.json
 
 #### Claude Code 升版怎麼驗
 
-Claude Code 自己會升版（一兩天一版）。控制程式只從「在這台機器驗過」的那一份起 AI：驗過的版本複製一份放在資料檔旁邊的 `<資料檔>-claude/bin/<版本>/claude`，紀錄在同一個資料夾的 `versions.json`，每次驗的報告在 `reports/`。驗的是固定的七項，只看檔案、程序、系統裡的服務單位與對話編號，不看 AI 講的話：
+Claude Code 自己會升版（一兩天一版）。控制程式只從「在這台機器驗過」的那一份起 AI：驗過的版本複製一份放在資料檔旁邊的 `<資料檔>-claude/bin/<版本>/claude`，紀錄在同一個資料夾的 `versions.json`，每次驗的報告在 `reports/`。驗的是固定的幾項，只看檔案、程序、系統裡的服務單位與對話編號，不看 AI 講的話：
 
 1. 啟動並交回結果：訂閱登入、AI 的環境沒有名字像金鑰的變數、自動更新關著、AI 找到的 `uv` 在 `--ai-path-prepend` 底下
 2. 收掉工人時，連 AI 自己在背景開的程式一起收掉
@@ -663,14 +673,17 @@ Claude Code 自己會升版（一兩天一版）。控制程式只從「在這�
 5. 結束要求只送給 Claude Code 本身時，它不交結果，控制程式當成被砍、重派
 6. AI 交了結果、背景程式還在跑：60 秒後連背景程式整組收掉，照它交的結果算
 7. AI 新增、修改、刪掉的檔，工人取回的清單一筆不差
+8. AI 交的改檔清單照表格填了，跟工人取回的對得上（模型列錯、補正後還是對不上算沒驗成；Claude Code 沒把表格的新欄位交出來算沒過）
 
-手動驗一版（約 3 分鐘、約 8 次最便宜模型的額度；`--db` 跟 `foreman run` 用的同一份）：
+驗過的紀錄記著當時那套檢查的指紋（AI 要照填的表格、每一項的題目與名字）。之後這套檢查改了，用舊檢查驗過的版本當沒驗過：下一次開 `foreman run --ai claude` 先在前景重驗一輪，拿已經複製好的那一份驗。
+
+手動驗一版（約 3 分鐘、每項約一兩次最便宜模型的額度；`--db` 跟 `foreman run` 用的同一份）：
 
 ```
 cargo run -q --locked -p foreman -- claude-check --candidate "$(command -v claude)" --db /tmp/foreman-claude-demo.db
 ```
 
-應該看到七項各一行，最後 `驗 <版本>：過了：之後控制程式改用 <版本>。報告在 …`，結束碼 0。結果分三種：
+應該看到每一項各一行，最後 `驗 <版本>：過了：之後控制程式改用 <版本>。報告在 …`，結束碼 0。結果分三種：
 
 | 結果 | 結束碼 | 之後怎麼做 |
 |---|---|---|
@@ -684,7 +697,7 @@ cargo run -q --locked -p foreman -- claude-check --candidate "$(command -v claud
 
 開著不關時，每 10 分鐘看一次 PATH 上那支換版了沒（捷徑指到的檔沒變就不再跑 `--version`）：
 
-- 新版沒驗過：在背景驗（跟手動跑 `claude-check` 同一套七項，算控制程式自己驗的），巡查照常推其他工作。過了印 `換到 Claude Code <新版>：之後新派的工人用它；已經在跑的工人照舊用 <舊版> 做完`；已經在跑的工人不受影響。
+- 新版沒驗過：在背景驗（跟手動跑 `claude-check` 同一套每一項，算控制程式自己驗的），巡查照常推其他工作。過了印 `換到 Claude Code <新版>：之後新派的工人用它；已經在跑的工人照舊用 <舊版> 做完`；已經在跑的工人不受影響。
 - 沒過、沒驗成還沒到再試的時間、四次都沒驗成、讀不到版本：繼續用舊版，原因只印一次（開場印過的開著時不再印）。沒驗成到了再試的時間會再驗；你手動驗過的版本，下一次看版本時換過去。
 - 背景驗當掉（foreman 自己的程式出錯，印 `背景驗 Claude Code <版本> 當掉了…`），或驗完紀錄裡卻沒有那一版的結果（讀不到複製那份的版本號、過了卻寫不進紀錄，印 `背景驗 Claude Code <版本> 結束了，紀錄裡卻沒有結果…`，原因在它上面那幾行 `驗 …`）：這次開著不再驗那一版；當掉請回報。重開會再驗。
 - 正在用的那一份被刪掉、或你手動重驗它沒過：退回上一個驗過的、繼續跑，印 `正在用的 Claude Code <版本> 那一份不見了：退回上一個驗過的 <舊版>，之後新派的工人用它`；沒有上一個才以結束碼 78 停。複製被刪掉的那一版之後會被當成沒驗過、在背景重驗。
@@ -701,7 +714,7 @@ PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_real 
 PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_real -- --ignored --test-threads=1 --nocapture
 ```
 
-第一道應該看到 `超過 30 天的對話紀錄：跑前 N 份、跑後 N 份`（兩個數一樣）與 `test result: ok. 1 passed`；數字變少就停下、不要再跑（Claude Code 清掉了你的舊對話紀錄）。第二道約五分鐘、約十二次模型呼叫（第 2 支跑 `claude-check` 七項；要一起驗 7 天那道擋，加環境變數 `FOREMAN_TEST_AI_PATH_PREPEND=<那個資料夾>`），最後 `test result: ok. 3 passed`。紅了先看它貼出的 `ai-stderr.log` 與結果：原因是「Claude Code 回報出錯」多半是登入過期或額度用完，重新登入或等額度回來再跑。
+第一道應該看到 `超過 30 天的對話紀錄：跑前 N 份、跑後 N 份`（兩個數一樣）與 `test result: ok. 1 passed`；數字變少就停下、不要再跑（Claude Code 清掉了你的舊對話紀錄）。第二道約五分鐘、約十五次模型呼叫（第 2 支跑 `claude-check` 每一項；要一起驗 7 天那道擋，加環境變數 `FOREMAN_TEST_AI_PATH_PREPEND=<那個資料夾>`），最後 `test result: ok. 3 passed`。紅了先看它貼出的 `ai-stderr.log` 與結果：原因是「Claude Code 回報出錯」多半是登入過期或額度用完，重新登入或等額度回來再跑。
 
 ### 系統裡的工人
 

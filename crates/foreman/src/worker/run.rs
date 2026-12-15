@@ -9,6 +9,11 @@
 //! 取回改動：派工單寫了 `collect` 時，起 AI 之前記下 AI 資料夾的底、AI 結束後把改過的檔收進執行資料夾並列清單
 //! （怎麼做交給 `collect::Collector`）。收尾的順序是收回 → 停回報 → 寫結果（`wrap_up`）。
 //!
+//! 對改檔清單：派工單寫了 `check_files`、AI 說「過」又交了「做了什麼、改了哪些檔」時，收回之後拿它對取回的清單
+//! （`compare.rs`）。對不上：AI 報過對話編號就接回同一段對話補正一輪（同一份回報、同一個 `Collector`，題目是差在哪），
+//! 補正後對上算過；還是對不上、或沒法補正，結果改成沒做完、原因逐條寫差在哪。不走步驟表的「不過」：那會退回表裡指定的格子，
+//! 常常不是列錯的這一格。補正最多一輪。
+//!
 //! AI 交了結果卻不結束（多半是在等它自己開的背景程式）：最多再等 `WAIT_AFTER_RESULT`，工人把 AI 那一支強制砍掉、
 //! 照它交的結果寫；它開的背景程式隨工人結束被系統整組收掉。
 //!
@@ -29,11 +34,12 @@
 //!   現在設了反而要決定截斷後怎麼判讀。
 
 use super::collect::{self, Collector, Counts};
+use super::compare;
 use super::launch::{Launcher, Talk, new_talk_id, pick};
 use super::line::Line;
 use super::message::{
-    AiError, Beat, FORMAT, Finish, Note, ORDER_FILE, Order, Outcome, RESULT_FILE, STDERR_FILE,
-    head, read_beat, read_order, write_beat, write_finish,
+    AiError, Beat, FORMAT, FilesCheck, FilesSaid, Finish, Note, ORDER_FILE, Order, Outcome,
+    RESULT_FILE, STDERR_FILE, Verdict, head, read_beat, read_order, write_beat, write_finish,
 };
 use super::talks::{read_talks, remember};
 use super::{EXIT_KILLED, EXIT_OK, EXIT_WRITE_FAILED};
@@ -93,6 +99,9 @@ struct Said {
     rate_limit: Option<String>,
     /// 讀到第一筆結果行的時間（跟回報同一種時鐘）。
     result_line_at: Option<Millis>,
+    /// AI 交的改檔清單與對照結果：「讀輸出」不碰，收回對照完由 `main` 填。
+    files_said: Option<FilesSaid>,
+    files_check: Option<FilesCheck>,
 }
 
 impl Said {
@@ -114,6 +123,18 @@ impl Said {
             e.rate_limit = self.rate_limit.clone();
         }
         self
+    }
+}
+
+impl Seen {
+    /// 補正那一輪開始前：上一輪的結果行與它帶的原值清掉（不然等 AI 結束時會當成已經交了結果、照上一輪的時間砍它）；
+    /// 對話編號、最後有輸出的時間、登入方式留著（同一段對話、同一個工人）。
+    fn next_round(&mut self) {
+        self.result = None;
+        self.result_at = None;
+        self.said.ai_error = None;
+        self.said.rate_limit = None;
+        self.said.result_line_at = None;
     }
 }
 
@@ -204,8 +225,10 @@ pub fn main(dir: &Path) -> u8 {
             Said::default(),
         );
     }
-    let mut child = match spawn_ai(dir, &order, launcher.as_ref(), &talk) {
-        Ok(child) => child,
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let alive = Arc::new(AtomicBool::new(true));
+    let mut running = match start_ai(dir, &order, &launcher, &talk, &root, &seen) {
+        Ok(running) => running,
         Err(why) => {
             let why = format!("AI 起不來：{why}");
             return deliver(
@@ -219,26 +242,6 @@ pub fn main(dir: &Path) -> u8 {
             );
         }
     };
-
-    let seen = Arc::new(Mutex::new(Seen::default()));
-    let slot = Arc::new(Mutex::new(StdinSlot::default()));
-    let alive = Arc::new(AtomicBool::new(true));
-    // 先開兩條執行緒再送題目：題目很長時，AI 一邊讀題目一邊印東西也不會互等。
-    let (drained_tx, drained_rx) = mpsc::channel();
-    if let Some(stdout) = child.stdout.take() {
-        let (seen, slot, launcher) = (Arc::clone(&seen), Arc::clone(&slot), Arc::clone(&launcher));
-        let log = TalkLog {
-            root: root.clone(),
-            job: order.job,
-            name: order.conversation.clone(),
-            given: match &talk {
-                Talk::New(id) | Talk::Resume(id) => id.clone(),
-            },
-        };
-        thread::spawn(move || {
-            read_output(stdout, launcher.as_ref(), &log, &seen, &slot, &drained_tx)
-        });
-    }
     let (stop_tx, stop_rx) = mpsc::channel();
     let beats = {
         let (dir, seen, alive) = (dir.to_path_buf(), Arc::clone(&seen), Arc::clone(&alive));
@@ -262,87 +265,212 @@ pub fn main(dir: &Path) -> u8 {
             thread: thread::spawn(move || beat_loop(&dir, every, first, &alive, &seen, &stop_rx)),
         }
     };
-
-    // 題目在另一條執行緒寫：AI 不讀題目就交結果時，寫超過管道容量的題目會卡住，卡在這裡就到不了下面的等待上限
-    // （tests/worker_launch.rs 第 16 列守）。AI 結束後寫入會出錯、那條執行緒自己結束。
-    if let Some(stdin) = child.stdin.take() {
-        let (line, slot) = (
-            launcher.prompt_line(&prompt_text(&order)),
-            Arc::clone(&slot),
-        );
-        thread::spawn(move || send_prompt(stdin, &line, &slot));
-    }
+    running.send(launcher.as_ref(), &prompt_text(&order));
     let limit = order
         .wait_after_result_ms
         .map_or(WAIT_AFTER_RESULT, Duration::from_millis);
-    let (status, gave_up) = wait_ai(&mut child, &seen, limit);
-    alive.store(false, Ordering::SeqCst);
-    // AI 沒交結果就自己結束時，輸入還在這裡，跟著收掉。
-    drop(lock(&slot).stdin.take());
-    // 被訊號砍掉的也照樣等：交了結果之後才被砍的，要讀到那筆結果行才分得出「先看被砍」這條規則有沒有守住（第 12b 列）。
-    let _ = drained_rx.recv_timeout(DRAIN_GRACE);
-    // 回報還不停：走到最後的交給 `wrap_up`，收回改動之後才停。提早離開的兩條路各自在離開前停。
 
-    let session = lock(&seen).session.clone();
-    let status = match status {
-        Ok(status) => status,
-        Err(e) => {
+    // 第一輪對不上時的對照；有值代表現在是補正那一輪。補正最多一輪：第二輪還錯多半是 AI 真的沒做，再試浪費額度。
+    // 什麼時候放寬成兩輪以上：結果檔的 `files_check.first_gaps` 顯示第二輪常常只差一兩處、第三輪多半改得過來時。
+    let mut first: Option<FilesCheck> = None;
+    loop {
+        let (status, gave_up) = running.wait(&seen, &alive, limit);
+        // 回報還不停：收回改動、對照完才停（補正那一輪也照常回報）。提早離開的兩條路各自在離開前停。
+        let session = lock(&seen).session.clone();
+        let status = match status {
+            Ok(status) => status,
+            Err(e) => {
+                beats.stop();
+                let why = format!("等不到 AI 結束：{e}");
+                return deliver(
+                    dir,
+                    Some(&order),
+                    Outcome::Broken { reason: why },
+                    "AI 結束碼不明",
+                    session.as_deref(),
+                    started,
+                    lock(&seen).said.clone(),
+                );
+            }
+        };
+        // AI 是被別人砍掉的（多半是系統在收整個工人）：不交結果，讓控制程式當成「不見了」重派。補正那一輪被砍也一樣：
+        // 重派時 `interrupted` 是真、底沿用，補正的上下文還在同一段對話裡。
+        // 先看這個、再看有沒有結果：交了「過」之後才被砍的也不寫，寧可重做一次，
+        // 不收一個不確定 AI 有沒有做完收尾的結果。拿掉它 tests/worker_run.rs 第 12 列會紅；
+        // 跟下面對調順序第 12b 列會紅。
+        // 工人自己砍的（交了結果、等滿了）不問 `killed`：那是「AI 賴著不走」，照它已經交的結果寫。
+        // 拿掉 `!gave_up` tests/worker_launch.rs 第 10 列會紅。
+        if !gave_up && launcher.killed(status) {
             beats.stop();
-            let why = format!("等不到 AI 結束：{e}");
-            return deliver(
-                dir,
+            summary(
                 Some(&order),
-                Outcome::Broken { reason: why },
-                "AI 結束碼不明",
+                &format!("沒寫結果：{}", killed_text(status)),
                 session.as_deref(),
                 started,
-                lock(&seen).said.clone(),
             );
+            return EXIT_KILLED;
         }
-    };
-    // AI 是被別人砍掉的（多半是系統在收整個工人）：不交結果，讓控制程式當成「不見了」重派。
-    // 先看這個、再看有沒有結果：交了「過」之後才被砍的也不寫，寧可重做一次，
-    // 不收一個不確定 AI 有沒有做完收尾的結果。拿掉它 tests/worker_run.rs 第 12 列會紅；
-    // 跟下面對調順序第 12b 列會紅。
-    // 工人自己砍的（交了結果、等滿了）不問 `killed`：那是「AI 賴著不走」，照它已經交的結果寫。
-    // 拿掉 `!gave_up` tests/worker_launch.rs 第 10 列會紅。
-    if !gave_up && launcher.killed(status) {
+        let ai = if gave_up {
+            format!(
+                "AI 交了結果 {:.1} 秒還沒結束、工人把它砍了",
+                limit.as_secs_f64()
+            )
+        } else {
+            format!("AI 結束碼 {}", code_text(status))
+        };
+        // 過不過只看 AI 交的那一筆，不看結束碼（Claude Code 做完了也可能是 1）。第 5 列守。
+        let (outcome, files_said) = match lock(&seen).result.take() {
+            Some(Line::Result(outcome, said)) => (outcome, said),
+            Some(Line::BadResult(raw)) => (
+                Outcome::Broken {
+                    reason: format!("AI 交的結果讀不懂：{}", head(&raw)),
+                },
+                None,
+            ),
+            _ => (
+                Outcome::Broken {
+                    reason: format!("AI 沒交結果就結束（結束碼 {}）", code_text(status)),
+                },
+                None,
+            ),
+        };
+        // AI 沒交結果就自己結束、交了讀不懂的、交了結果賴著不走被工人砍：都照樣收（AI 跑過，可能改了檔）。
+        let (outcome, ai, check) = wrap_up(
+            dir,
+            &order,
+            &root,
+            collector.as_deref(),
+            outcome,
+            files_said.as_ref(),
+            ai,
+        );
+        // 第一輪對不上、AI 報過對話編號：接回同一段對話補正一輪（同一份回報、同一個 `Collector`、同一個起 AI 的函式）。
+        // 拿掉這段 tests/worker_compare.rs 補正那幾列會紅。
+        if first.is_none()
+            && check.verdict == Verdict::Gaps
+            && let Some(id) = &session
+        {
+            lock(&seen).next_round();
+            alive.store(true, Ordering::SeqCst);
+            running = match start_ai(
+                dir,
+                &order,
+                &launcher,
+                &Talk::Resume(id.clone()),
+                &root,
+                &seen,
+            ) {
+                Ok(running) => running,
+                Err(why) => {
+                    beats.stop();
+                    let why = format!("補正改檔清單時 AI 起不來：{why}");
+                    let mut said = lock(&seen).said.clone();
+                    said.files_said = files_said;
+                    said.files_check = Some(check);
+                    return deliver(
+                        dir,
+                        Some(&order),
+                        Outcome::Broken { reason: why },
+                        &ai,
+                        session.as_deref(),
+                        started,
+                        said,
+                    );
+                }
+            };
+            running.send(launcher.as_ref(), &fix_prompt(&check));
+            first = Some(check);
+            continue;
+        }
+        // 收回 → 停回報 → 寫結果，順序不能換（理由見 `wrap_up`）。
         beats.stop();
-        summary(
+        let (outcome, check) = settle(outcome, check, first);
+        // 沒取回的格子摘要跟改前一樣，不多一句（tests/worker_collect.rs 第 11 列守）。
+        let ai = match collector {
+            Some(_) => format!("{ai}、{}", check.why),
+            None => ai,
+        };
+        let mut said = lock(&seen).said.clone();
+        said.files_said = files_said;
+        said.files_check = Some(check);
+        return deliver(
+            dir,
             Some(&order),
-            &format!("沒寫結果：{}", killed_text(status)),
+            outcome,
+            &ai,
             session.as_deref(),
             started,
+            said,
         );
-        return EXIT_KILLED;
     }
-    let ai = if gave_up {
-        format!(
-            "AI 交了結果 {:.1} 秒還沒結束、工人把它砍了",
-            limit.as_secs_f64()
-        )
-    } else {
-        format!("AI 結束碼 {}", code_text(status))
-    };
-    // 過不過只看 AI 交的那一筆，不看結束碼（Claude Code 做完了也可能是 1）。第 5 列守。
-    let outcome = match lock(&seen).result.take() {
-        Some(Line::Result(outcome)) => outcome,
-        Some(Line::BadResult(raw)) => Outcome::Broken {
-            reason: format!("AI 交的結果讀不懂：{}", head(&raw)),
-        },
-        _ => Outcome::Broken {
-            reason: format!("AI 沒交結果就結束（結束碼 {}）", code_text(status)),
-        },
-    };
-    // AI 沒交結果就自己結束、交了讀不懂的、交了結果賴著不走被工人砍：都照樣收（AI 跑過，可能改了檔）。
-    let end = End {
-        outcome,
-        ai,
-        talk: session,
-        started,
-        said: lock(&seen).said.clone(),
-    };
-    wrap_up(dir, &order, &root, collector.as_deref(), beats, end)
+}
+
+/// 起好的一個 AI：送題目、等它結束。第一輪與補正那一輪都用這一套。
+struct Running {
+    child: Child,
+    slot: Arc<Mutex<StdinSlot>>,
+    drained: Receiver<()>,
+}
+
+/// 起 AI、開「讀輸出」那條執行緒（題目還沒送：第一輪要先開回報再送）。
+fn start_ai(
+    dir: &Path,
+    order: &Order,
+    launcher: &Arc<dyn Launcher>,
+    talk: &Talk,
+    root: &Path,
+    seen: &Arc<Mutex<Seen>>,
+) -> Result<Running, String> {
+    let mut child = spawn_ai(dir, order, launcher.as_ref(), talk)?;
+    let slot = Arc::new(Mutex::new(StdinSlot::default()));
+    // 先開讀輸出再送題目：題目很長時，AI 一邊讀題目一邊印東西也不會互等。
+    let (drained_tx, drained_rx) = mpsc::channel();
+    if let Some(stdout) = child.stdout.take() {
+        let (seen, slot, launcher) = (Arc::clone(seen), Arc::clone(&slot), Arc::clone(launcher));
+        let log = TalkLog {
+            root: root.to_path_buf(),
+            job: order.job,
+            name: order.conversation.clone(),
+            given: match talk {
+                Talk::New(id) | Talk::Resume(id) => id.clone(),
+            },
+        };
+        thread::spawn(move || {
+            read_output(stdout, launcher.as_ref(), &log, &seen, &slot, &drained_tx)
+        });
+    }
+    Ok(Running {
+        child,
+        slot,
+        drained: drained_rx,
+    })
+}
+
+impl Running {
+    /// 題目在另一條執行緒寫：AI 不讀題目就交結果時，寫超過管道容量的題目會卡住，卡在這裡就到不了等待上限
+    /// （tests/worker_launch.rs 第 16 列守）。AI 結束後寫入會出錯、那條執行緒自己結束。
+    fn send(&mut self, launcher: &dyn Launcher, text: &str) {
+        if let Some(stdin) = self.child.stdin.take() {
+            let (line, slot) = (launcher.prompt_line(text), Arc::clone(&self.slot));
+            thread::spawn(move || send_prompt(stdin, &line, &slot));
+        }
+    }
+
+    /// 等 AI 結束（`wait_ai`），把回報的「AI 在不在」設成不在，收掉輸入，等「讀輸出」讀完（最多 `DRAIN_GRACE`）。
+    fn wait(
+        mut self,
+        seen: &Mutex<Seen>,
+        alive: &AtomicBool,
+        limit: Duration,
+    ) -> (std::io::Result<ExitStatus>, bool) {
+        let waited = wait_ai(&mut self.child, seen, limit);
+        alive.store(false, Ordering::SeqCst);
+        // AI 沒交結果就自己結束時，輸入還在這裡，跟著收掉。
+        drop(lock(&self.slot).stdin.take());
+        // 被訊號砍掉的也照樣等：交了結果之後才被砍的，要讀到那筆結果行才分得出「先看被砍」這條規則有沒有守住（第 12b 列）。
+        let _ = self.drained.recv_timeout(DRAIN_GRACE);
+        waited
+    }
 }
 
 /// 「回報」那條執行緒與叫它停的線。
@@ -359,49 +487,100 @@ impl Beats {
     }
 }
 
-/// AI 跑完之後要寫進結果與摘要的。
-struct End {
-    outcome: Outcome,
-    /// 摘要裡 AI 那一段（結束碼或被工人砍）。
-    ai: String,
-    talk: Option<String>,
-    started: Instant,
-    said: Said,
-}
-
-/// AI 跑過之後的收尾，順序不能換：先收回改動（這段期間照常回報，不然收很久時控制程式會當工人卡住）、
-/// 停回報、才寫結果。收不回來：結果改成沒做完，AI 交的是過或不過都一樣。
+/// AI 跑過之後的收回與對照：先收回改動（這段期間照常回報，不然收很久時控制程式會當工人卡住），再拿 AI 交的清單對。
+/// 停回報、寫結果由呼叫的一方做（`main`），順序是收回 → 停回報 → 寫結果。收不回來：結果改成沒做完，AI 交的是過或不過都一樣。
 /// 所以派工單寫了要取回的格子，「有結果檔、而且不是沒做完」就代表改動已經收好。
 /// 先寫結果再收，tests/worker_collect.rs 第 6 列會紅；先停回報再收，第 12 列會紅。
+/// 回：結果、摘要裡 AI 那一段、對照。
 fn wrap_up(
     dir: &Path,
     order: &Order,
     root: &Path,
     collector: Option<&dyn Collector>,
-    beats: Beats,
-    end: End,
-) -> u8 {
-    let (outcome, got) = match collector.map(|c| c.after(order, root, dir)) {
-        None => (end.outcome, None),
-        Some(Ok(counts)) => (end.outcome, Some(Ok(counts))),
-        Some(Err(why)) => (not_collected(end.outcome, &why), Some(Err(()))),
+    outcome: Outcome,
+    said: Option<&FilesSaid>,
+    ai: String,
+) -> (Outcome, String, FilesCheck) {
+    match collector.map(|c| c.after(order, root, dir)) {
+        None => (
+            outcome,
+            ai,
+            FilesCheck::not_checked("這一格沒有取回改動，沒對改檔清單"),
+        ),
+        Some(Ok(got)) => {
+            let check = compare::judge(&outcome, said, order.check_files, &got);
+            (outcome, format!("{ai}、{}", counts_text(got.counts)), check)
+        }
+        // 收不回來時摘要也寫一句：從系統的紀錄查「為什麼這格沒做完」時看得出是收回失敗（原因全文在結果檔）。
+        Some(Err(why)) => (
+            not_collected(outcome, &why),
+            format!("{ai}、改動收不回來"),
+            FilesCheck::not_checked("改動收不回來，沒對改檔清單"),
+        ),
+    }
+}
+
+/// 最後一輪的結果與對照，換成要寫進結果檔的。`first` 是補正過時第一輪的對照。
+/// 對不上一律算沒做完、停下等人（不走步驟表的「不過」：那會退回表裡指定的格子，常常不是列錯的這一格）。
+fn settle(
+    outcome: Outcome,
+    mut check: FilesCheck,
+    first: Option<FilesCheck>,
+) -> (Outcome, FilesCheck) {
+    let Some(first) = first else {
+        if check.verdict == Verdict::Gaps {
+            // 第一輪對不上卻沒補正：只有 AI 沒報對話編號時會走到這裡（接不回對話）。
+            let reason = gaps_reason(&check, "，AI 沒報對話編號、沒法補正");
+            return (Outcome::Broken { reason }, check);
+        }
+        return (outcome, check);
     };
-    beats.stop();
-    // 收不回來時摘要也寫一句：從系統的紀錄查「為什麼這格沒做完」時看得出是收回失敗（原因全文在結果檔）。
-    let ai = match got {
-        Some(Ok(c)) => format!("{}、{}", end.ai, counts_text(c)),
-        Some(Err(())) => format!("{}、改動收不回來", end.ai),
-        None => end.ai,
-    };
-    deliver(
-        dir,
-        Some(order),
-        outcome,
-        &ai,
-        end.talk.as_deref(),
-        end.started,
-        end.said,
-    )
+    check.rounds = 2;
+    check.first_gaps = first.gaps;
+    if !matches!(outcome, Outcome::Passed { .. }) {
+        // 補正那一輪說不過、沒做完：照它說的走（不過照步驟表走），對照記成沒對。
+        return (outcome, check);
+    }
+    match check.verdict {
+        Verdict::Matched => {
+            check.why = "補正後改檔清單對上了".to_string();
+            (outcome, check)
+        }
+        Verdict::Gaps => {
+            let reason = gaps_reason(&check, "");
+            (Outcome::Broken { reason }, check)
+        }
+        Verdict::NotChecked => {
+            check.why = "補正那一輪 AI 說過了，但沒交改檔清單".to_string();
+            let reason = check.why.clone();
+            (Outcome::Broken { reason }, check)
+        }
+    }
+}
+
+/// 對不上時結果的原因：一句話接逐條。
+fn gaps_reason(check: &FilesCheck, extra: &str) -> String {
+    let mut text = format!(
+        "AI 說這格過了，但它交的改檔清單跟實際改動對不上（{} 處）{extra}：",
+        check.gap_count
+    );
+    for gap in &check.gaps {
+        text.push_str(&format!("\n- {gap}"));
+    }
+    text
+}
+
+/// 補正那一輪的題目：差在哪逐條，請 AI 補做或照實重交。
+fn fix_prompt(check: &FilesCheck) -> String {
+    let mut text = format!(
+        "你說這一格過了，但你交的改檔清單跟實際改動對不上（{} 處）：\n",
+        check.gap_count
+    );
+    for gap in &check.gaps {
+        text.push_str(&format!("- {gap}\n"));
+    }
+    text.push_str("沒做完的補做，列錯的照實際重交一次結果；files 要列這一格從開始到現在改過的所有檔，包含你上一輪改的。\n");
+    text
 }
 
 /// 改動收不回來時結果改成什麼：一律沒做完，原因留著 AI 原本說的。
@@ -478,7 +657,8 @@ fn spawn_ai(
 }
 
 /// 題目＝提示詞全文；有退回原因時後面接一段「上次被退回的原因：」逐條列；
-/// 上一次被中斷（`interrupted`）時最後再接一段請 AI 先看做到哪。
+/// 上一次被中斷（`interrupted`）時再接一段請 AI 先看做到哪；要對改檔清單（`check_files`）時最後講清楚 files 列哪一段
+/// （跟取回比的期間一樣：這一格這一次被派到、第一次開始之前）。
 fn prompt_text(order: &Order) -> String {
     let mut text = order.prompt.clone();
     if !order.feedback.is_empty() {
@@ -489,6 +669,13 @@ fn prompt_text(order: &Order) -> String {
     }
     if order.interrupted {
         text.push_str("\n\n這一格上一次做到一半被中斷了。先看哪些已經做完，只補還沒做完的。\n");
+    }
+    if order.check_files {
+        text.push_str(if order.retried {
+            "\n\n這一格前面被中斷或出錯重試過，交結果時 files 要包含前面那幾次改的檔。\n"
+        } else {
+            "\n\n交結果時 files 只列收到這段題目之後你改的檔。\n"
+        });
     }
     text
 }
@@ -542,7 +729,7 @@ fn read_output(
             }
             // 只記第一筆結果行，記最後一筆的話第 17 列會紅。
             let first =
-                matches!(line, Line::Result(_) | Line::BadResult(_)) && seen.result.is_none();
+                matches!(line, Line::Result(..) | Line::BadResult(_)) && seen.result.is_none();
             if first {
                 seen.result = Some(line);
                 seen.result_at = Some(Instant::now());
@@ -663,6 +850,8 @@ fn deliver(
         ai_error: said.ai_error,
         api_key_source: said.api_key_source,
         result_line_at: said.result_line_at,
+        files_said: said.files_said,
+        files_check: said.files_check,
     };
     match write_finish(dir, &finish) {
         Ok(()) => {
