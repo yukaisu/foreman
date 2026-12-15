@@ -394,6 +394,42 @@ fn fixed_list_passes_in_round_two() {
     assert!(fix.contains("包含你上一輪改的"), "{fix}");
 }
 
+/// 補正那一輪接在同一次執行裡：起 AI 前讀到的帳號不丟（結果檔與回報都還在）。假 AI 寫成
+/// `<腳本> fake-ai`，工人才會先跑一次 `<腳本> fake-ai account` 讀帳號。
+/// 補正前把整份 `said` 重設（例如 `Seen` 換新的）這列會紅。
+#[test]
+fn account_survives_the_fix_round() {
+    use std::os::unix::fs::PermissionsExt;
+    let c = case("account-fix");
+    let (dir, mut o) = c.order(
+        2,
+        &act("echo a > a.txt; echo b > b.txt", &passed_with(LIST_A)),
+        &act("true", &passed_with(LIST_AB)),
+    );
+    // 跟 `sh -c <腳本>` 的參數位置對齊：這裡多了 `fake-ai` 與 `--session-id`，移掉兩個後 `$1` 一樣是對話編號。
+    let script = dir.join("ai.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n[ \"$2\" = account ] && {{ echo you@example.com; exit 0; }}\nshift 2\n{}\n",
+            o.ai.argv[2]
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    o.ai.argv = vec![script.display().to_string(), "fake-ai".to_string()];
+    write_order(&dir, &o).unwrap();
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let f = finish(&dir);
+    assert_eq!(f.files_check.as_ref().map(|c| c.rounds), Some(2), "{f:?}");
+    assert_eq!(f.account.as_deref(), Some("you@example.com"), "{f:?}");
+    assert_eq!(
+        read_beat(&dir).unwrap().unwrap().account.as_deref(),
+        Some("you@example.com")
+    );
+}
+
 /// 兩輪都錯：停下（沒做完），原因逐條寫差在哪。
 #[test]
 fn wrong_twice_stops_with_reasons() {

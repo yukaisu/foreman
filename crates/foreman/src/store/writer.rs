@@ -254,7 +254,7 @@ impl Handle {
         self.ask(|reply| Request::MarkDone(effect, reply))
     }
 
-    /// 記帳：借出、續期、標成不在。回 `true` 是改到那一列；`false` 是這次執行已經結束或沒有這一列
+    /// 記帳：借出、續期、標成不在、記帳號。回 `true` 是改到那一列；`false` 是這次執行已經結束或沒有這一列
     /// （呼叫的一方靠它判斷「已經結束，不要起工人」，所以不當成錯）。不加版本號、不發通知。
     pub fn ledger(&self, act: LedgerAct) -> Result<bool, StoreError> {
         self.ask(|reply| Request::Ledger(Box::new(act), reply))
@@ -461,6 +461,13 @@ fn ledger(conn: &Connection, now: Millis, act: &LedgerAct) -> Result<bool, Store
              present = 0 \
              WHERE job_id = ?2 AND run = ?3 AND ended_at IS NULL",
             params![now, job, run],
+        )?,
+        // 已經有值就不改、只改還沒結束的那一列；回傳「有沒有這一列」，不是「有沒有改到值」
+        // （重複送同一個帳號是正常的：每次新回報都帶）。
+        Ledger::Account { account } => conn.execute(
+            "UPDATE runs SET account = coalesce(account, ?1) \
+             WHERE job_id = ?2 AND run = ?3 AND ended_at IS NULL",
+            params![account, job, run],
         )?,
     };
     Ok(changed == 1)

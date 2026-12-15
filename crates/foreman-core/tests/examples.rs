@@ -10,8 +10,9 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use toml::Value;
 
-const EXAMPLES: [&str; 6] = [
+const EXAMPLES: [&str; 7] = [
     "code-change.toml",
+    "criteria-demo.toml",
     "demo-gates.toml",
     "demo-program.toml",
     "next-mockup/demo-gates.toml",
@@ -107,6 +108,8 @@ fn examples_use_every_field_of_the_format() {
     }
     want("step", table::FORMAT2_STEP_KEYS);
     want("gate", table::FORMAT2_GATE_KEYS);
+    want("ai", table::FORMAT3_AI_KEYS);
+    want("gate", table::FORMAT3_GATE_KEYS);
     assert!(
         expected.len() > 20,
         "格式只有 {} 個欄位，不對勁",

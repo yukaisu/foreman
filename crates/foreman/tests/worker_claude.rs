@@ -17,6 +17,7 @@ use foreman::worker::line::Line;
 use foreman::worker::message::{
     AiError, AiKind, Change, Note, Order, Outcome, RESULT_FILE, SaidFile, read_finish, write_order,
 };
+use foreman_core::criteria::Verdict;
 use foreman_core::decide::ChildSpec;
 use foreman_core::table::Value as FactValue;
 use serde_json::Value;
@@ -52,11 +53,13 @@ fn check(name: &str, got: &Line, want: &Want) {
     let ok = match (want, got) {
         (Want::Output, Line::Output) | (Want::KeepAlive, Line::KeepAlive) => true,
         (Want::Session(id), Line::Session(got)) => got == id,
-        (Want::Passed(children), Line::Result(Outcome::Passed { children: got }, _)) => {
+        (Want::Passed(children), Line::Result(Outcome::Passed { children: got }, _, _)) => {
             got == children
         }
-        (Want::Failed(reason), Line::Result(Outcome::Failed { reason: got }, _)) => got == reason,
-        (Want::Broken(head), Line::Result(Outcome::Broken { reason }, _)) => {
+        (Want::Failed(reason), Line::Result(Outcome::Failed { reason: got }, _, _)) => {
+            got == reason
+        }
+        (Want::Broken(head), Line::Result(Outcome::Broken { reason }, _, _)) => {
             reason.starts_with(head)
         }
         (Want::BadResult, Line::BadResult(_)) => true,
@@ -121,15 +124,25 @@ fn every_recorded_line_is_classified() {
         ),
         ("result-outside-form-handmade", Want::BadResult),
         ("result-no-form-handmade", Want::BadResult),
+        // 2026-12-15 用 2.1.347 錄：設定資料夾是空的（沒登入）時的結果行，算 Claude Code 回報出錯。
+        (
+            "result-logged-out",
+            Want::Broken("Claude Code 回報出錯：subtype=success、api_error_status=（沒寫）"),
+        ),
+        // 同一天錄：對話快滿、Claude Code 自己整理過一次時印的那行。判讀當一般輸出（`notes` 另外數次數）。
+        ("compact-boundary", Want::Output),
     ];
     for (name, want) in &table {
         check(name, &ClaudeCode.classify(&fixture(name)), want);
     }
-    // 資料夾裡每個檔都要在表裡：多錄一種卻沒寫該判成什麼，這裡會紅。
+    // 資料夾裡每個 .jsonl 都要在表裡：多錄一種卻沒寫該判成什麼，這裡會紅。
+    // `auth-status*.json` 不是輸出的行（是 `claude auth status --json` 的整份輸出），由 `account_from` 那支測試讀。
     let listed: Vec<&str> = table.iter().map(|(n, _)| *n).collect();
     for entry in std::fs::read_dir(FIXTURES).unwrap() {
         let file = entry.unwrap().file_name().into_string().unwrap();
-        let name = file.trim_end_matches(".jsonl");
+        let Some(name) = file.strip_suffix(".jsonl") else {
+            continue;
+        };
         assert!(listed.contains(&name), "{file} 沒在判讀表裡");
     }
     // 不是 JSON、空行、對話編號是空的：當一般輸出。
@@ -180,6 +193,8 @@ fn notes_copy_raw_values() {
                 Some("resume_target_not_found"),
             ),
         ),
+        ("result-logged-out", err("success", None, None)),
+        ("compact-boundary", vec![Note::Compacted]),
         ("keep-alive", vec![]),
     ];
     for (name, want) in rows {
@@ -227,7 +242,7 @@ fn notes_reach_the_result_file() {
 /// 接不回對話的原因寫出是哪一段；表格外的字、子工作少標題都算讀不懂。
 #[test]
 fn odd_results_are_explained() {
-    let Line::Result(Outcome::Broken { reason }, _) =
+    let Line::Result(Outcome::Broken { reason }, _, _) =
         ClaudeCode.classify(&fixture("result-resume-missing"))
     else {
         panic!("接不回對話沒判成沒做完");
@@ -289,7 +304,7 @@ fn odd_results_are_explained() {
 /// 真錄的新表格結果行讀得出 Claude Code 交的改檔清單：新增 d.txt、改過 e.txt。
 #[test]
 fn recorded_line_carries_files_said() {
-    let Line::Result(Outcome::Passed { .. }, Some(said)) =
+    let Line::Result(Outcome::Passed { .. }, Some(said), _) =
         ClaudeCode.classify(&fixture("result-passed"))
     else {
         panic!("真錄的結果行應該讀出改檔清單");
@@ -319,7 +334,7 @@ fn files_said_is_read() {
         line["structured_output"] = serde_json::from_str(form).unwrap();
         ClaudeCode.classify(&line.to_string())
     };
-    let Line::Result(Outcome::Passed { .. }, Some(said)) = with(
+    let Line::Result(Outcome::Passed { .. }, Some(said), _) = with(
         r#"{"outcome":"passed","did":"寫了 a","files":[{"path":"a.txt","change":"added"},{"path":"b","change":"deleted"}],"bulk_dirs":["build/"]}"#,
     ) else {
         panic!("應該讀出說法");
@@ -340,7 +355,7 @@ fn files_said_is_read() {
     );
     assert_eq!(said.bulk_dirs, vec!["build/"]);
 
-    let Line::Result(Outcome::Failed { .. }, Some(said)) =
+    let Line::Result(Outcome::Failed { .. }, Some(said), _) =
         with(r#"{"outcome":"failed","reason":"r","did":"試了","files":[]}"#)
     else {
         panic!("說不過時有交就讀");
@@ -351,9 +366,59 @@ fn files_said_is_read() {
         r#"{"outcome":"failed","reason":"r","did":3,"files":[]}"#,
     ] {
         assert!(
-            matches!(with(form), Line::Result(Outcome::Failed { .. }, None)),
+            matches!(with(form), Line::Result(Outcome::Failed { .. }, None, _)),
             "{form}"
         );
+    }
+}
+
+/// 完成條件那兩欄：交得對時 `Line::Result` 第三欄讀得出來（抄的原文照原樣，全形標點不動）；
+/// 逐條結果的 verdict 不在 met／not_met／cant_tell 裡、形狀不對時整行讀不懂（不會被當成過）。
+#[test]
+fn criteria_fields_are_read() {
+    let passed: Value = serde_json::from_str(&fixture("result-passed-handmade")).unwrap();
+    let with = |extra: &str| {
+        let mut line = passed.clone();
+        let mut form: Value =
+            serde_json::from_str(r#"{"outcome":"passed","did":"判了","files":[]}"#).unwrap();
+        let extra: Value = serde_json::from_str(extra).unwrap();
+        for (k, v) in extra.as_object().unwrap() {
+            form[k] = v.clone();
+        }
+        line["structured_output"] = form;
+        ClaudeCode.classify(&line.to_string())
+    };
+    let Line::Result(Outcome::Passed { .. }, Some(_), crit) = with(
+        r#"{"criteria":["a.txt 的內容是 alpha"],"criteria_check":[
+            {"quote":"a.txt 的內容是 alpha","verdict":"met","evidence":"cat a.txt"},
+            {"quote":"讀這份檔的人看了會覺得滿意。","verdict":"cant_tell","evidence":"看不出來"}]}"#,
+    ) else {
+        panic!("完成條件與逐條結果應該讀得出來");
+    };
+    assert_eq!(
+        crit.criteria,
+        Some(vec!["a.txt 的內容是 alpha".to_string()])
+    );
+    let checks = crit.check.unwrap();
+    assert_eq!(checks.len(), 2);
+    assert_eq!(checks[0].verdict, Verdict::Met);
+    assert_eq!(checks[1].quote, "讀這份檔的人看了會覺得滿意。");
+    assert_eq!(checks[1].verdict, Verdict::CantTell);
+    assert_eq!(checks[1].evidence, "看不出來");
+    // 沒交那兩欄：第三欄是空的，照樣是過。
+    let Line::Result(Outcome::Passed { .. }, _, none) = with("{}") else {
+        panic!("沒交完成條件也是讀得懂的結果");
+    };
+    assert_eq!(none.criteria, None);
+    assert_eq!(none.check, None);
+    for bad in [
+        r#"{"criteria_check":[{"quote":"q","verdict":"maybe","evidence":"e"}]}"#,
+        r#"{"criteria_check":[{"quote":"q","verdict":"MET","evidence":"e"}]}"#,
+        r#"{"criteria_check":[{"quote":"q","verdict":"met"}]}"#,
+        r#"{"criteria_check":{"quote":"q","verdict":"met","evidence":"e"}}"#,
+        r#"{"criteria":"a.txt 的內容是 alpha"}"#,
+    ] {
+        assert!(matches!(with(bad), Line::BadResult(_)), "{bad}");
     }
 }
 
@@ -512,10 +577,14 @@ fn killed_means_signal_or_143() {
 
 /// 寫一支假扮 Claude Code 的腳本：從參數找出工人給的對話編號、讀一行題目、照 `body` 演。
 /// `body` 裡 `$ID` 是那個編號，`$F` 是固定樣本的資料夾。
+/// 假 Claude Code 的第一段：工人起 AI 前會用 `auth status --json` 讀帳號，照環境變數 `FAKE_AUTH` 印哪一份
+/// （沒設印登入的那份；`hang` 是卡住不印）。不攔的話腳本本體會被多跑一遍。
+const AUTH: &str = "if [ \"$1\" = auth ]; then case \"${FAKE_AUTH:-auth-status}\" in hang) exec sleep 30;; esac; cat \"$F/${FAKE_AUTH:-auth-status}.json\"; exit 0; fi\n";
+
 fn fake_claude(root: &Path, body: &str) -> PathBuf {
     let path = root.join("claude");
     let script = format!(
-        "#!/bin/sh\nF='{FIXTURES}'\nID=\nwhile [ $# -gt 0 ]; do case \"$1\" in --session-id|--resume) ID=\"$2\";; esac; shift; done\nIFS= read -r line\n{body}\n"
+        "#!/bin/sh\nF='{FIXTURES}'\n{AUTH}ID=\nwhile [ $# -gt 0 ]; do case \"$1\" in --session-id|--resume) ID=\"$2\";; esac; shift; done\nIFS= read -r line\n{body}\n"
     );
     std::fs::write(&path, script).unwrap();
     let ok = Command::new("chmod")
@@ -655,4 +724,108 @@ fn lingering_after_passing_is_cut_and_kept() {
         finish.outcome
     );
     assert!(ran.stderr.contains("工人把它砍了"), "{}", ran.stderr);
+}
+
+/// 讀帳號：`claude auth status --json` 的整份輸出。登入時取 email；沒登入、不是 JSON、email 空的、
+/// `loggedIn` 不是真的一律讀不到。指令是派工單那支程式接 `auth status --json`。
+#[test]
+fn account_from_auth_status() {
+    let read = |name: &str| std::fs::read_to_string(format!("{FIXTURES}/{name}.json")).unwrap();
+    assert_eq!(
+        ClaudeCode.account_from(&read("auth-status")).as_deref(),
+        Some("you@example.com")
+    );
+    assert_eq!(
+        ClaudeCode.account_from(&read("auth-status-logged-out")),
+        None
+    );
+    assert_eq!(ClaudeCode.account_from("not json"), None);
+    assert_eq!(ClaudeCode.account_from(""), None);
+    let mut v: Value = serde_json::from_str(&read("auth-status")).unwrap();
+    v["email"] = Value::String(" ".to_string());
+    assert_eq!(ClaudeCode.account_from(&v.to_string()), None, "email 空白");
+    let mut v: Value = serde_json::from_str(&read("auth-status")).unwrap();
+    v["loggedIn"] = Value::String("true".to_string());
+    assert_eq!(
+        ClaudeCode.account_from(&v.to_string()),
+        None,
+        "loggedIn 不是布林"
+    );
+    let o = claude_order(None);
+    assert_eq!(
+        ClaudeCode.account_argv(&o),
+        Some(vec![
+            "/opt/claude/bin/claude".to_string(),
+            "auth".to_string(),
+            "status".to_string(),
+            "--json".to_string()
+        ])
+    );
+}
+
+/// 經過真的工人：起 AI 前讀到的帳號寫進回報與結果檔；讀不到（沒登入、卡住超過時限）帳號空著、
+/// 錯誤輸出印一行原因、AI 照樣起來交結果。拿掉工人讀帳號那段，第一段會紅。
+#[test]
+fn account_reaches_beat_and_result() {
+    let body = "cat \"$F/init.jsonl\" \"$F/result-passed.jsonl\"; cat > /dev/null";
+    let root = temp_dir("claude-account");
+    let dir = prepare(&root, &fake_claude(&root, body), |_| {});
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let f = read_finish(&dir).unwrap().unwrap();
+    assert_eq!(
+        f.account.as_deref(),
+        Some("you@example.com"),
+        "{}",
+        ran.stderr
+    );
+    assert!(matches!(f.outcome, Outcome::Passed { .. }));
+    let beat = foreman::worker::message::read_beat(&dir).unwrap().unwrap();
+    assert_eq!(beat.account.as_deref(), Some("you@example.com"));
+    assert!(!ran.stderr.contains("讀不到這次用的帳號"), "{}", ran.stderr);
+
+    for (what, auth, why) in [
+        ("沒登入", "auth-status-logged-out", "印的讀不出帳號"),
+        ("卡住", "hang", "秒內沒印完"),
+    ] {
+        let root = temp_dir(&format!("claude-account-{auth}"));
+        let dir = prepare(&root, &fake_claude(&root, body), |o| {
+            o.ai.env.insert("FAKE_AUTH".to_string(), auth.to_string());
+            o.account_limit_ms = Some(500);
+        });
+        let ran = run_worker(&dir);
+        assert_eq!(ran.code, Some(0), "{what}：{}", ran.stderr);
+        let f = read_finish(&dir).unwrap().unwrap();
+        assert_eq!(f.account, None, "{what}");
+        assert!(
+            matches!(f.outcome, Outcome::Passed { .. }),
+            "{what}：AI 沒照樣起來"
+        );
+        assert!(
+            ran.stderr.contains("工人：讀不到這次用的帳號：") && ran.stderr.contains(why),
+            "{what}：{}",
+            ran.stderr
+        );
+    }
+}
+
+/// 經過真的工人：Claude Code 每整理一次對話印一行，結果檔記整理了幾次（`claude-check` 第 8 項看）；沒整理過不寫這欄。
+/// 拿掉工人數這個的那段，這列會紅。
+#[test]
+fn compactions_reach_the_result_file() {
+    let root = temp_dir("claude-compact");
+    let body = "cat \"$F/init.jsonl\" \"$F/compact-boundary.jsonl\" \"$F/compact-boundary.jsonl\" \"$F/result-passed.jsonl\"; cat > /dev/null";
+    let dir = prepare(&root, &fake_claude(&root, body), |_| {});
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert_eq!(read_finish(&dir).unwrap().unwrap().compactions, 2);
+    let text = std::fs::read_to_string(dir.join(RESULT_FILE)).unwrap();
+    assert!(text.contains("\"compactions\":2"), "{text}");
+
+    let root = temp_dir("claude-compact-none");
+    let body = "cat \"$F/init.jsonl\" \"$F/result-passed.jsonl\"; cat > /dev/null";
+    let dir = prepare(&root, &fake_claude(&root, body), |_| {});
+    assert_eq!(run_worker(&dir).code, Some(0));
+    let text = std::fs::read_to_string(dir.join(RESULT_FILE)).unwrap();
+    assert!(!text.contains("compactions"), "{text}");
 }

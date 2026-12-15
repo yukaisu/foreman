@@ -119,6 +119,8 @@ fn describe(step: &Step) -> String {
             model,
             timeout_min,
             on_fail,
+            gives_criteria,
+            checks_criteria,
             ..
         } => {
             if *conversation != step.id {
@@ -126,6 +128,12 @@ fn describe(step: &Step) -> String {
             }
             parts.extend(model.as_ref().map(|m| format!("模型 {m}")));
             back(&mut parts, timeout_min, on_fail);
+            if *gives_criteria {
+                parts.push("交完成條件".to_string());
+            }
+            if *checks_criteria {
+                parts.push("逐條判完成條件".to_string());
+            }
         }
         Body::Program {
             action,
@@ -145,11 +153,15 @@ fn describe(step: &Step) -> String {
             title,
             reject_to,
             ask,
+            locks_criteria,
         } => {
             parts.push(format!("「{title}」"));
             parts.extend(ask.as_ref().map(|a| format!("問你 {a}")));
             let back = reject_to.as_deref().unwrap_or("取消這件工作");
             parts.push(format!("退回 → {back}"));
+            if *locks_criteria {
+                parts.push("核准或跳過時鎖住完成條件".to_string());
+            }
         }
         Body::Children { from } => parts.push(format!("子工作清單取自 {from}，等它們都做完")),
     }

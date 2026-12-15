@@ -14,6 +14,7 @@
 
 mod web_common;
 
+use foreman_core::criteria::Report;
 use foreman_core::decide::{ChildSpec, Event, Job, Status, decide, new_job};
 use foreman_core::needs_you::{OpenQuestion, YouKind, needs_you, waiting_start};
 use foreman_core::table::{Table, Value, parse};
@@ -146,6 +147,7 @@ fn passed(run: u64, facts: &[(&str, Value)], kids: bool) -> Event {
             .map(|(k, v)| (k.to_string(), v.clone()))
             .collect(),
         children: kids.then(|| vec![kid]),
+        report: Report::default(),
     }
 }
 

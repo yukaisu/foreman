@@ -6,6 +6,7 @@
 //! 保護不到：每一條規則的細節對不對（`decide_scenarios.rs` 逐條驗）；這裡只驗不管怎麼亂送都成立的事。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use foreman_core::criteria::Report;
 use foreman_core::decide::{
     ChildSpec, Effect, Event, Job, Note, Refusal, Status, Why, decide, new_job,
 };
@@ -247,6 +248,7 @@ fn passed(t: &Table, step: usize, run: u64, rng: &mut Rng) -> Event {
         run,
         facts,
         children,
+        report: Report::default(),
     }
 }
 
@@ -324,6 +326,7 @@ fn off_run(job: &Job, rng: &mut Rng) -> Event {
             run,
             facts: BTreeMap::new(),
             children: None,
+            report: Report::default(),
         },
         1 => Event::Failed {
             run,
