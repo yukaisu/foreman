@@ -1,6 +1,6 @@
 // 頁頂、系統橫條與配對列。資料怎麼變句子在 text.js、按鈕能不能按在 rules.js，這裡只把結果放上畫面。
 import { h, fill } from './dom.js';
-import { dayLabel, DOWN_TEXT, pairText, sysLines, whyText } from './text.js';
+import { dayLabel, DOWN_TEXT, LOCKED_TEXT, pairText, sysLines, whyText } from './text.js';
 import { pressable } from './rules.js';
 import { isPending, press, resultFor } from './act.js';
 
@@ -33,20 +33,44 @@ function refreshButton(kind) {
   return h('button', { class: 'btn sm', type: 'button', 'data-button': 'B02', on: { click: inPlace ? refreshStale : () => location.reload() } }, '重新整理');
 }
 
+// ---- 提醒收起 ----
+// 換新版沒換成、系統提醒可以〔收起〕：收起的記在這個分頁（鍵是 sysLines 給的 key），重新整理會再攤開（後端不記）。
+// 收起後連線燈右邊剩「N 則提醒」，點了全部攤開。新進來的提醒鍵不在這裡，照樣攤開。
+const folded = new Set();
+
+function foldLine(key) {
+  folded.add(key);
+  renderAgain();
+  document.querySelector('#rems button')?.focus();
+}
+function unfoldAll() {
+  folded.clear();
+  renderAgain();
+  document.querySelector('#sys [data-fold]')?.focus();
+}
+
 function renderSys(view) {
-  const rows = sysLines(view).map((line) =>
+  const lines = sysLines(view);
+  // 已經不在的提醒不留著（同一則之後再出現時照樣攤開）。
+  const live = new Set(lines.map((l) => l.key).filter(Boolean));
+  for (const k of folded) if (!live.has(k)) folded.delete(k);
+  const rows = lines.filter((l) => !(l.key && folded.has(l.key))).map((line) =>
     h('div', { class: 'sys', role: 'status', 'data-sys': line.kind },
       h('span', { class: 'tx' }, h('b', {}, line.bold), line.text ? ` ${line.text}` : null),
       line.refresh ? refreshButton(line.kind) : null,
-      line.kind === 'stale' && staleNote ? h('span', { class: 'res', 'aria-live': 'polite', 'data-refresh': 'note' }, staleNote) : null));
+      line.kind === 'stale' && staleNote ? h('span', { class: 'res', 'aria-live': 'polite', 'data-refresh': 'note' }, staleNote) : null,
+      line.key ? h('button', { class: 'btn ghost sm', type: 'button', 'data-fold': line.kind, on: { click: () => foldLine(line.key) } }, '收起') : null));
   fill($('sys'), rows);
+  const n = lines.filter((l) => l.key && folded.has(l.key)).length;
+  fill($('rems'), n ? h('button', { class: 'rem', type: 'button', 'aria-label': `${n} 則提醒收起來了，點了攤開`, on: { click: unfoldAll } }, `${n} 則提醒`) : null);
 }
 
 // ---- 配對列 ----
-// 沒配對、後端的網頁按鈕開著、列是打開的（預設打開，B03 切換）才畫。放在頁頂裡獨立的 #pairbar，不在 #sys：
-// 系統橫條每次重畫都整個重建，輸入框放那裡打到一半的字會不見。照 now 的 pairSig：簽名沒變整列不重建，輸入框的字與焦點都留著；
-// 失敗那句只改列上那個 span 的字。
-let pairOpen = true;
+// 沒配對、後端的網頁按鈕開著就畫一條，只寫一次：「還沒配對。會改東西的按鈕先不能按，看東西照常。〔輸入配對碼〕」
+// （各列不再寫「還沒配對，先不能按」）。按〔輸入配對碼〕（B03）在同一條展開輸入格與〔配對〕，再按收起。
+// 放在頁頂裡獨立的 #pairbar，不在 #sys：系統橫條每次重畫都整個重建，輸入框放那裡打到一半的字會不見。
+// 照 now 的 pairSig：簽名沒變整列不重建，輸入框的字與焦點都留著；失敗那句只改列上那個 span 的字。
+let pairOpen = false;
 let pairSig = null;
 let pairMsg = { text: '', bad: false };
 let pairBusy = false;
@@ -92,27 +116,31 @@ async function submitPair(input, btn) {
 }
 
 function pairStrip() {
+  const toggle = h('button', { class: `btn sm${pairOpen ? ' ghost' : ''}`, type: 'button', 'data-button': 'B03', 'aria-expanded': String(pairOpen), on: { click: togglePair } }, pairOpen ? '收起配對碼' : '輸入配對碼');
+  const head = h('span', { class: 'tx' }, h('b', {}, '還沒配對。'), ` ${LOCKED_TEXT}`);
+  if (!pairOpen) return h('div', { class: 'sys pairs', 'data-pair': 'strip' }, head, toggle);
   const input = h('input', {
     class: 'fld pc', type: 'text', inputmode: 'numeric', maxlength: 8, autocomplete: 'off', 'aria-label': '配對碼', placeholder: '8 位數字', 'data-pair': 'code',
   });
   const btn = h('button', { class: 'btn sm', type: 'submit', 'data-pair': 'go' }, '配對');
   // 用 form：按 Enter 等於按〔配對〕；送出中按鈕停用時焦點留在輸入框。
   const form = h('form', { class: 'pairf', 'data-pair': 'form', on: { submit: (e) => { e.preventDefault(); submitPair(input, btn); } } }, input, btn);
-  return h('div', { class: 'sys pairs', 'data-pair': 'strip' },
-    h('span', { class: 'tx' }, h('b', {}, '輸入配對碼。'),
-      ' 打開網頁的那個終端機會印一組 8 位數字，填進來，這個瀏覽器的按鈕就按得動。這組數字只給你自己的瀏覽器用，不要貼給 Claude。'),
-    form,
-    h('span', { class: `res${pairMsg.bad ? ' bad' : ''}`, 'aria-live': 'polite', 'data-pair': 'msg' }, pairMsg.text));
+  return h('div', { class: 'sys pairs', 'data-pair': 'strip', 'data-open': 'yes' },
+    head, toggle,
+    h('div', { class: 'pairin' },
+      h('span', { class: 'tx' }, '打開網頁的那個終端機會印一組 8 位數字，填進來，這個瀏覽器的按鈕就按得動。這組數字只給你自己的瀏覽器用，不要貼給 Claude。'),
+      form,
+      h('span', { class: `res${pairMsg.bad ? ' bad' : ''}`, 'aria-live': 'polite', 'data-pair': 'msg' }, pairMsg.text)));
 }
 
 function renderPair(view) {
   const s = view.snapshot;
-  const show = !!s && s.paired !== true && s.buttons_open === true && pairOpen;
+  const show = !!s && s.paired !== true && s.buttons_open === true;
   const sig = `${!!s}|${s?.paired === true}|${s?.buttons_open === true}|${pairOpen}`;
   if (sig === pairSig) return;
   pairSig = sig;
-  // 配好了或收起來：下次打開時不留上一次的失敗字。
-  if (!show) pairMsg = { text: '', bad: false };
+  // 配好了或收起輸入格：下次打開時不留上一次的失敗字。
+  if (!show || !pairOpen) pairMsg = { text: '', bad: false };
   fill($('pairbar'), show ? pairStrip() : null);
 }
 
@@ -122,29 +150,19 @@ function renderConn(view) {
   conn.dataset.conn = up ? 'ok' : 'unstable';
   $('lamp').classList.toggle('y', !up);
   fill($('conn-text'), up ? '連線正常' : '連線不穩');
+  // 右上只寫狀態；沒配對時〔輸入配對碼〕在頁頂那條（按鈕沒開時系統橫條寫「網頁按鈕沒開」，也不出輸入格）。
   const pair = $('pair');
-  if (view.snapshot?.paired === true) {
-    pair.dataset.paired = 'yes';
-    fill(pair, h('span', { class: 'n' }, '已配對'));
-  } else {
-    pair.dataset.paired = 'no';
-    // 按鈕沒開時不出輸入格（系統橫條寫「網頁按鈕沒開」），B03 照舊畫但只寫原因。
-    const res = h('span', { class: 'res', 'aria-live': 'polite' });
-    const canPair = view.snapshot?.buttons_open === true;
-    fill(pair,
-      h('button', {
-        class: 'btn ghost sm', type: 'button', 'data-button': 'B03', 'aria-expanded': canPair ? String(pairOpen) : null,
-        on: { click: () => (canPair ? togglePair() : fill(res, '網頁按鈕沒開')) },
-      }, canPair && pairOpen ? '收起配對碼' : '輸入配對碼'),
-      res);
-  }
+  const paired = view.snapshot?.paired === true;
+  pair.dataset.paired = paired ? 'yes' : 'no';
+  fill(pair, h('span', { class: 'n' }, paired ? '已配對' : '沒配對'));
 }
 
-// B03：打開或收起配對列，整個頁頂（含這顆的字）重畫；焦點還給新畫的那顆 B03（鍵盤操作的人焦點不掉）。
+// B03：展開或收起配對那條的輸入格，整條重畫；焦點：展開時進輸入格，收起時還給新畫的那顆 B03（鍵盤操作的人焦點不掉）。
 function togglePair() {
   pairOpen = !pairOpen;
   renderAgain();
-  document.querySelector('#pair [data-button="B03"]')?.focus();
+  if (pairOpen) document.querySelector('#pairbar [data-pair="code"]')?.focus();
+  else document.querySelector('#pairbar [data-button="B03"]')?.focus();
 }
 
 function renderAgain() {
@@ -162,8 +180,16 @@ function renderCapture(view) {
   btn.disabled = state !== null && (!state.can || isPending(capture(view)));
   btn.dataset.button = 'B01';
   const r = resultFor('B01');
-  res.className = `res${state && !state.can ? '' : r?.phase === 'ok' ? ' ok' : r?.phase === 'bad' ? ' bad' : ''}`;
-  fill(res, state && !state.can ? whyText(state.why) : r?.text ?? '');
+  // 沒配對、連不上：輸入框一起停用，原因寫在框裡（頁頂那條已經說過一次，旁邊不再寫）；其他原因照舊寫在按鈕旁。
+  const input = $('cap-text');
+  const locked = state && !state.can && (state.why === 'unpaired' || state.why === 'offline') ? state.why : null;
+  input.disabled = !!locked;
+  input.placeholder = locked === 'unpaired' ? '還沒配對，先不能記' : locked === 'offline' ? '連不上，先不能記' : '記一句：想到什麼先記下，之後再整理';
+  if (locked) btn.title = whyText(locked);
+  else btn.removeAttribute('title');
+  const why = state && !state.can && !locked ? whyText(state.why) : null;
+  res.className = `res${why ? '' : r?.phase === 'ok' ? ' ok' : r?.phase === 'bad' ? ' bad' : ''}`;
+  fill(res, why ?? r?.text ?? '');
 }
 
 export function renderTop(view, timeZone) {

@@ -39,6 +39,12 @@ export const GLOBAL_WHY = {
   buttons_off: '網頁按鈕沒開，先不能按',
 };
 
+// 連不上、沒配對時頁頂那條補的一句：會改東西的按鈕全停用，只在這裡寫一次，各列不再寫。
+export const LOCKED_TEXT = '會改東西的按鈕先不能按，看東西照常。';
+
+// 新工作選好去處之後那句的後半（左欄清單最上面那行、總表那列的結果字都用）。
+export const UNDECIDED_WHERE = { place_this_week: '移到本週', place_later: '移到以後', place_drop: '移到放棄', job_merge_into: '併進別件，移到放棄' };
+
 export function whyText(code) {
   return own(WHY, code) ?? own(GLOBAL_WHY, code) ?? `現在不能按（${code}）`;
 }
@@ -53,18 +59,19 @@ export function sysLines(view) {
   }
   const lines = [];
   if (transport !== 'up') {
-    lines.push({ kind: 'stale', bold: `資料停在 ${ago(s.at, now)}。`, text: '剛才那段時間按的鈕可能沒送到。', refresh: true });
+    lines.push({ kind: 'stale', bold: `資料停在 ${ago(s.at, now)}。`, text: `剛才那段時間按的鈕可能沒送到。${LOCKED_TEXT}`, refresh: true });
   }
   if (s.buttons_open !== true) {
     lines.push({ kind: 'buttons_off', bold: '網頁按鈕沒開。', text: s.buttons_off_raw ?? '', refresh: false });
   }
+  // 換新版沒換成、系統提醒：這兩種可以〔收起〕，key 認得是哪一則（種類加原文），收起後新來的另一則照樣攤開。
   if (s.upgrade_raw !== null && s.upgrade_raw !== undefined) {
-    lines.push({ kind: 'upgrade', bold: '換新版沒換成。', text: s.upgrade_raw, refresh: false });
+    lines.push({ kind: 'upgrade', bold: '換新版沒換成。', text: s.upgrade_raw, refresh: false, key: `upgrade:${s.upgrade_raw}` });
   }
   // 格式外的那筆（不是物件、沒有 raw 原文）略過，不讓整排橫條畫不出來。
   const health = (Array.isArray(s.health) ? s.health : []).filter((x) => typeof x?.raw === 'string');
   for (const item of health) {
-    lines.push({ kind: 'health', bold: '系統提醒：', text: `${item.raw}（${ago(item.since, now).replace('前', '前開始')}）`, refresh: false });
+    lines.push({ kind: 'health', bold: '系統提醒：', text: `${item.raw}（${ago(item.since, now).replace('前', '前開始')}）`, refresh: false, key: `health:${item.raw}` });
   }
   if (versionChanged) {
     lines.push({ kind: 'web_version', bold: '網頁換新版了。', text: '重新整理才會用新的。', refresh: true });
@@ -134,11 +141,13 @@ export const KIND_LABEL = {
   other: '等你處理',
 };
 
-// `you.other` 認得的兩種；不認得的照代號寫。
-const OTHER_LABEL = {
-  gate_unknown: '關卡沒標是哪一種',
-  after_cancelled: '開始前要等的工作被取消了',
+// `you.other` 認得的兩種，直接寫白話句；不認得的寫「等你處理（代號）」。格式說明 `you.other` 那段的第二份（format-sync 測試比）。
+export const OTHER_LABEL = {
+  gate_unknown: 'AI 停在一個要你點頭的地方，但沒說是什麼事',
+  after_cancelled: '這件原本要等的那件被取消了，還要做嗎？',
 };
+// 等你、沒寫在問什麼（asks 是 null）時那句。格式說明 `asks` 那格的第二份（format-sync 測試比）。
+export const NO_ASKS = 'AI 停下來了，沒寫原因；打開摘要看它做到哪';
 
 // 一列第一行的粗字：等你的寫它在問什麼（各類有例外），其他寫標題。
 // 補資料寫「要你補一項：」接它問的那句（asks），沒有問句才接資料名（fact）：資料名是步驟表裡的代號（例如 ui），使用者看不懂。
@@ -158,11 +167,11 @@ export function headline(job) {
       if (d.local_update) return `合併好了，但你電腦上的 ${d.local_update.repo} repo 沒跟著更新`;
       break;
     case 'other':
-      return `等你處理（${own(OTHER_LABEL, y.other) ?? (typeof y.other === 'string' ? y.other : '沒寫種類')}）`;
+      return own(OTHER_LABEL, y.other) ?? `等你處理（${typeof y.other === 'string' ? y.other : '沒寫種類'}）`;
     default:
       if (!own(KIND_LABEL, y.kind)) return `等你處理（${y.kind}）`;
   }
-  return y.asks ?? 'AI 在等你，按〔看摘要〕';
+  return y.asks ?? NO_ASKS;
 }
 
 // 在等什麼：「等「A」做完，等到 12/11 09:00。」；null 是「馬上接著走。」
@@ -427,6 +436,14 @@ export function dateLabel(date) {
 const QUIZ_STATE = { open: null, judging: '答了，在等 AI 判', retry: '沒全對，再答一次', done: '答完了' };
 export function quizStateText(state) {
   return Object.hasOwn(QUIZ_STATE, state) ? QUIZ_STATE[state] : `狀態：${state}`;
+}
+
+// 答完的那頁每題寫什麼：答完、沒答過也沒有答案的是按了〔跳過這題〕，寫「跳過，沒答」；其他照 quizStateText。
+export function quizDoneText(q) {
+  const tried = Array.isArray(q?.tries) && q.tries.length > 0;
+  const answer = typeof q?.answer === 'string' && q.answer.trim() !== '';
+  if (q?.state === 'done' && !tried && !answer) return '跳過，沒答';
+  return quizStateText(q?.state);
 }
 
 // 答過的一次：「你答：…」後面接 AI 判的「→ 錯：…」；還沒判（剛送出）寫「→ 等 AI 判」。

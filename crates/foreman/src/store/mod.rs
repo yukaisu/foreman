@@ -15,6 +15,7 @@ pub mod writer;
 use foreman_core::decide::{Effect, Event, Job, Note, Refusal};
 use foreman_core::needs_you::YouNeed;
 use foreman_core::place::Place;
+use foreman_core::progress::Progress;
 use foreman_core::snapshot::{Snapshot, ThawError};
 use foreman_core::table::{Table, Value};
 use serde::{Deserialize, Serialize};
@@ -333,10 +334,15 @@ pub enum Read {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Readable {
     pub row: JobRow,
-    /// 讀回來的凍結步驟表；做完、取消的工作不讀回（它們不會再等你，也不收任何回應），是 `None`。
+    /// 讀回來的凍結步驟表；做完、取消的工作判等你不讀回（它們不會再等你，也不收任何回應），是 `None`。
+    /// 做完的只為進度格另讀一次，讀壞不連累，也不放進這一欄。
     pub table: Option<Table>,
     /// 要不要你出手；不要是 `None`。
     pub you: Option<You>,
+    /// 進度格；步驟表沒標進度段、取消的、或做完但表讀不回來，是 `None`。
+    pub progress: Option<Progress>,
+    /// 停在標「等你按開始」的關卡（畫面 `approved_waiting_start`）。不看去處：不在本週時給不給 true 由組畫面那層決定。
+    pub waiting_start: bool,
 }
 
 /// 要你出手的事，加上從何時開始等你。
