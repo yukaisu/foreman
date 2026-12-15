@@ -1,10 +1,12 @@
-//! `foreman run --ai claude` 開場只用驗過的 Claude Code：有驗過的就用複製的那一份、PATH 上是沒驗過的新版時先用舊版、
-//! 一份驗過的都沒有就先在前景驗（過了用、沒過結束碼 78）、驗到一半 Ctrl-C 或被強制砍、正在用的那份被刪掉；
+//! `foreman run --ai claude` 只用驗過的 Claude Code：有驗過的就用複製的那一份、PATH 上是沒驗過的新版時先用舊版並在背景驗、
+//! 一份驗過的都沒有就先在前景驗（過了用、沒過結束碼 78）、驗到一半 Ctrl-C 或被強制砍；開著時人手動驗過的新版換過去、
+//! 背景驗沒過不換也只印一次、正在用的那份被刪掉時退回上一個（沒有才 78）；
 //! 以及派工單裡「AI 怎麼啟動」跟 `claude-check` 驗的時候寫的一樣（`--ai-path-prepend`、關自動更新都在）。
 //!
 //! 邊界：真的起編好的執行檔、真的經過使用者層 systemd 起工人；Claude Code 是假扮的小腳本（tests/claude_fake/）。
 //! 每次起執行檔都把 `HOME` 指到這支測試自己的暫存資料夾。每支結束時把驗的工人與正式工人的開頭底下全部強制砍掉。
-//! 保護不到：真的 Claude Code（tests/claude_real.rs）；開著時發現新版、背景驗、中途換版（之後的功能）。
+//! 保護不到：真的 Claude Code（tests/claude_real.rs）；背景驗與正式工人並存時被強制砍再開（tests/check_alongside.rs）；
+//! 什麼時候看版本、只印一次、退回的每一種情況（tests/claude_keeper.rs，假的驗）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod claude_fake;
@@ -85,6 +87,11 @@ impl Scene {
     }
 
     fn run(&self) -> Running {
+        self.run_with(&[])
+    }
+
+    /// 同 `run`，後面多帶 `extra`。
+    fn run_with(&self, extra: &[&str]) -> Running {
         let child = self
             .cmd()
             .args(["run", "--ai", "claude", "--every", "100", "--ledger"])
@@ -95,6 +102,7 @@ impl Scene {
             .arg(&self.db)
             .arg("--ai-path-prepend")
             .arg(&self.guard)
+            .args(extra)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -111,6 +119,58 @@ impl Scene {
 
     fn alive_checkers(&self) -> Vec<String> {
         Systemd::default().alive(&self.check_prefix()).unwrap()
+    }
+
+    /// PATH 上的 `claude` 換成 `version`（另外寫好再改名蓋過去，像安裝程式升版；不就地改寫正在被執行的檔）。
+    fn put_on_path(&self, mode: &str, version: &str) -> PathBuf {
+        let staged = fake_claude_version(&self.dir.join(format!("new-{version}")), mode, version);
+        std::fs::create_dir_all(&self.bin).unwrap();
+        let dest = self.bin.join("claude");
+        std::fs::rename(&staged, &dest).unwrap();
+        dest
+    }
+
+    /// 控制程式開著時開一件新工作（經指令通道），回它的編號。
+    fn new_job(&self) -> i64 {
+        let out = self
+            .cmd()
+            .args(["job", "new"])
+            .arg(self.dir.join("tables").join("one-ai.toml"))
+            .args(["--project", "foreman", "--title", "再一格", "--now", "--db"])
+            .arg(&self.db)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let id = text
+            .split(|c: char| !c.is_ascii_digit())
+            .find(|w| !w.is_empty())
+            .unwrap_or_else(|| panic!("讀不到新工作的編號：{text}"));
+        id.parse().unwrap()
+    }
+
+    /// 等工作 `job` 第一次執行的派工單出現，回它的 AI 程式（`ai.argv[0]`）。
+    fn order_program(&self, job: i64, run: &Running) -> String {
+        let dir = run_dir(&runs_dir(&self.db), job, 1);
+        let until = Instant::now() + Duration::from_secs(20);
+        while !dir.join("order.json").exists() {
+            assert!(
+                Instant::now() < until,
+                "工作 {job} 沒派工：\n{}",
+                run.text()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        read_order(&dir).unwrap().unwrap().ai.argv[0].clone()
+    }
+
+    /// 等到有驗的工人活著。
+    fn wait_checkers(&self, run: &Running) {
+        let until = Instant::now() + Duration::from_secs(60);
+        while self.alive_checkers().is_empty() {
+            assert!(Instant::now() < until, "沒看到驗的工人：\n{}", run.text());
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 }
 
@@ -277,22 +337,36 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
     assert_eq!(from_check.env_remove, from_run.env_remove);
 }
 
-/// PATH 上是沒驗過的新版、有驗過的舊版：先用舊版、印一行提醒手動驗，不前景驗。
+/// PATH 上是沒驗過的新版、有驗過的舊版：先用舊版、印一行說新版在背景驗，不前景驗；
+/// 背景驗到一半按 Ctrl-C：照常收尾、結束碼 0、驗的工人都收掉、紀錄沒寫。
 #[test]
-fn unverified_new_version_keeps_the_old_one() {
+fn unverified_new_version_keeps_the_old_one_and_ctrl_c_stops_the_background_check() {
     let s = Scene::new("keep-old");
     let old = fake_claude_version(&s.dir.join("old"), "good", "2.1.345");
     let copy = seed_passed(&s.paths, &old, "2.1.345", 1);
     fake_claude_version(&s.bin, "good", "2.1.347");
+    let before = read_record(&s.paths).unwrap().0;
     let mut run = s.run();
     run.wait_line("驗過的那一份", Duration::from_secs(10));
-    run.signal("TERM");
-    assert_eq!(run.wait(Duration::from_secs(10)).code(), Some(0));
+    s.wait_checkers(&run);
+    run.signal("INT");
+    assert_eq!(
+        run.wait(Duration::from_secs(60)).code(),
+        Some(0),
+        "{}",
+        run.text()
+    );
     let text = run.text();
     assert!(
-        text.contains("Claude Code 有新版 2.1.347，還沒驗：先用驗過的 2.1.345；要換過去先跑 foreman claude-check"),
+        text.contains(
+            "Claude Code 有新版 2.1.347，還沒驗：先用驗過的 2.1.345，新版在背景驗（約 3 分鐘）"
+        ),
         "{text}"
     );
+    assert!(text.contains("等背景驗收掉驗的工人"), "{text}");
+    assert!(text.contains("停了：共巡"), "照常收尾：{text}");
+    assert!(s.alive_checkers().is_empty(), "驗的工人沒收掉");
+    assert_eq!(read_record(&s.paths).unwrap().0, before, "紀錄沒寫");
     assert!(
         text.contains(&format!(
             "真的 Claude Code 2.1.345，驗過的那一份：{}",
@@ -415,9 +489,9 @@ fn killed_during_the_check_leftovers_are_swept_next_time() {
     assert!(s.alive_checkers().is_empty(), "上次留下的驗的工人沒收掉");
 }
 
-/// 跑著的時候正在用的那一份被刪掉：印原因、結束碼 78。
+/// 只驗過一版、跑著的時候正在用的那一份被刪掉：印原因、結束碼 78。
 #[test]
-fn in_use_copy_deleted_exits_78() {
+fn only_copy_deleted_exits_78() {
     let s = Scene::new("deleted");
     let fake = fake_claude(&s.bin, "good");
     let copy = seed_passed(&s.paths, &fake, "2.1.346", 1);
@@ -427,7 +501,8 @@ fn in_use_copy_deleted_exits_78() {
     let status = run.wait(Duration::from_secs(10));
     assert_eq!(status.code(), code(exit::CLAUDE_UNTESTED), "{}", run.text());
     assert!(
-        run.text().contains("正在用的 Claude Code 那一份不見了"),
+        run.text()
+            .contains("正在用的 Claude Code 2.1.346 那一份不見了：沒有驗過的版本可以用"),
         "{}",
         run.text()
     );
@@ -580,4 +655,106 @@ fn missing_prepend_is_mentioned() {
     run.wait_line("沒設 --ai-path-prepend", Duration::from_secs(10));
     run.signal("TERM");
     assert_eq!(run.wait(Duration::from_secs(10)).code(), Some(0));
+}
+
+/// 開著時人手動驗過新版（直接記成驗過）、PATH 換成新版：一兩秒內換過去，之後開的工作用新版那一份，
+/// 之前派出去的照舊是舊版那一份。先記驗過再換 PATH：反過來的話背景驗可能先拿走鎖。
+#[test]
+fn manually_verified_new_version_is_switched_to_while_running() {
+    let s = Scene::new("hot-switch");
+    let old = fake_claude_version(&s.bin, "good", "2.1.345");
+    let old_copy = seed_passed(&s.paths, &old, "2.1.345", 1);
+    let mut run = s.run_with(&["--claude-every", "1000"]);
+    run.wait_line("驗過的那一份", Duration::from_secs(10));
+    assert_eq!(s.order_program(1, &run), old_copy.to_string_lossy());
+    let new = fake_claude_version(&s.dir.join("manual"), "good", "2.1.346");
+    let new_copy = seed_passed(&s.paths, &new, "2.1.346", 2);
+    s.put_on_path("good", "2.1.346");
+    run.wait_line("換到 Claude Code 2.1.346", Duration::from_secs(10));
+    let job = s.new_job();
+    assert_eq!(s.order_program(job, &run), new_copy.to_string_lossy());
+    assert_eq!(
+        s.order_program(1, &run),
+        old_copy.to_string_lossy(),
+        "之前的派工單不動"
+    );
+    run.signal("TERM");
+    assert_eq!(
+        run.wait(Duration::from_secs(10)).code(),
+        Some(0),
+        "{}",
+        run.text()
+    );
+    assert!(!run.text().contains("新版在背景驗"), "{}", run.text());
+}
+
+/// 開著時 PATH 換成會沒過的新版：背景驗跑完、原因只印一次、繼續用舊版，之後開的工作仍是舊版那一份。
+#[test]
+fn failing_new_version_is_said_once_and_not_used() {
+    let s = Scene::new("hot-broken");
+    let old = fake_claude_version(&s.bin, "good", "2.1.345");
+    let old_copy = seed_passed(&s.paths, &old, "2.1.345", 1);
+    let mut run = s.run_with(&["--claude-every", "1000"]);
+    run.wait_line("驗過的那一份", Duration::from_secs(10));
+    s.put_on_path("broken", "2.1.346");
+    run.wait_line("新版在背景驗", Duration::from_secs(10));
+    let said = "Claude Code 2.1.346 沒過第";
+    run.wait_line(said, Duration::from_secs(300));
+    // 多看幾次版本（每秒一次）：不再印、也不再驗。
+    std::thread::sleep(Duration::from_secs(3));
+    let job = s.new_job();
+    assert_eq!(s.order_program(job, &run), old_copy.to_string_lossy());
+    run.signal("TERM");
+    assert_eq!(
+        run.wait(Duration::from_secs(10)).code(),
+        Some(0),
+        "{}",
+        run.text()
+    );
+    let text = run.text();
+    assert_eq!(
+        text.lines()
+            .filter(|l| l.starts_with(said) && l.contains("：先用驗過的 2.1.345"))
+            .count(),
+        1,
+        "{text}"
+    );
+    assert_eq!(
+        text.matches("驗 2.1.346：複製一份").count(),
+        1,
+        "只驗一次：{text}"
+    );
+    assert_eq!(read_record(&s.paths).unwrap().0.failed.len(), 1);
+}
+
+/// 驗過兩版、刪掉正在用的那一份：退回上一個、程式不停，之後的派工單是上一個那一份。
+/// 退回後 PATH 上那版的複製不在了，當成沒驗過、在背景重驗（測試看到這行就 Ctrl-C 收掉）。
+#[test]
+fn in_use_copy_deleted_falls_back_to_the_previous_one() {
+    let s = Scene::new("fallback");
+    let old = fake_claude_version(&s.dir.join("old"), "good", "2.1.345");
+    let old_copy = seed_passed(&s.paths, &old, "2.1.345", 1);
+    let fake = fake_claude(&s.bin, "good");
+    let copy = seed_passed(&s.paths, &fake, "2.1.346", 2);
+    let mut run = s.run_with(&["--claude-every", "1000"]);
+    run.wait_line("驗過的那一份", Duration::from_secs(10));
+    std::fs::remove_dir_all(copy.parent().unwrap()).unwrap();
+    run.wait_line(
+        "正在用的 Claude Code 2.1.346 那一份不見了：退回上一個驗過的 2.1.345",
+        Duration::from_secs(10),
+    );
+    run.wait_line(
+        "Claude Code 有新版 2.1.346，還沒驗",
+        Duration::from_secs(10),
+    );
+    let job = s.new_job();
+    assert_eq!(s.order_program(job, &run), old_copy.to_string_lossy());
+    run.signal("INT");
+    assert_eq!(
+        run.wait(Duration::from_secs(60)).code(),
+        Some(0),
+        "{}",
+        run.text()
+    );
+    assert!(s.alive_checkers().is_empty(), "驗的工人沒收掉");
 }

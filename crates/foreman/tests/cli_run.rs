@@ -268,6 +268,22 @@ fn argument_errors_are_printed_together_and_exit_2() {
             vec!["--ai", "fake", "--ai-path-prepend", "/tmp"],
             "--ai-path-prepend 只有 --ai claude 用得到",
         ),
+        (
+            vec!["--ai", "claude", "--claude-every", "0"],
+            "--claude-every 要是 1～600000 的整數（毫秒），給的是 0",
+        ),
+        (
+            vec!["--ai", "claude", "--claude-every", "600001"],
+            "--claude-every 要是 1～600000",
+        ),
+        (
+            vec!["--claude-every", "1000"],
+            "--claude-every 只有 --ai claude 用得到",
+        ),
+        (
+            vec!["--ai", "fake", "--claude-every", "600000"],
+            "--claude-every 只有 --ai claude 用得到",
+        ),
     ] {
         let mut all = vec!["run", "--ledger", "l", "--tables", "t"];
         all.extend(args.iter().copied());
