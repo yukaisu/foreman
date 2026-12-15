@@ -10,12 +10,14 @@
 //! 4. 同一個錯連著好幾輪只印一次，換了內容再印；印的規則另有直接餵 `Report` 的表格測試。
 //! 5. README「在前景跑」那段：指令用到的參數用法裡都有；照那段的順序實際走一遍。
 //! 6. 開場第二行印 AI 的資料夾、那個資料夾建好了；資料檔路徑不是 UTF-8 時啟動就擋、不留下建了一半的資料夾。
-//! 7. `--ai`：不帶是假 AI；亂寫、少值、`claude` 在 PATH 找不到都在第一輪之前以 2 結束；找得到時開場第二行印它的路徑
-//!    （PATH 裡放一支假的 `claude`，示範表沒有 AI 格子，不會真的叫它）。
+//! 7. `--ai`：不帶是假 AI；亂寫、少值、`claude` 在 PATH 找不到、讀不到它的版本（又沒有驗過的舊版）都在第一輪之前以 2 結束；
+//!    找得到、這一版驗過時開場第二行印版本與驗過的那一份（PATH 裡放一支假的 `claude`，直接記成驗過，示範表沒有 AI 格子，不會真的叫它）。
+//!    開場要先驗、驗不過、正在用的那份被刪掉這幾種在 tests/cli_run_claude.rs。
 //!
 //! 保護不到：真的強制砍（`run_kill.rs`）；巡一輪裡做了什麼（`engine_*` 那幾支）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod claude_fake;
 mod engine_common;
 mod store_common;
 
@@ -254,6 +256,18 @@ fn argument_errors_are_printed_together_and_exit_2() {
         (vec!["--ai", "gpt"], "--ai 要是 fake 或 claude，給的是 gpt"),
         (vec!["--ai"], "--ai 後面要接一個值"),
         (vec!["--ai", "fake", "--ai", "claude"], "--ai 給了兩次"),
+        (
+            vec!["--ai-path-prepend"],
+            "--ai-path-prepend 後面要接一個值",
+        ),
+        (
+            vec!["--ai-path-prepend", "/tmp"],
+            "--ai-path-prepend 只有 --ai claude 用得到",
+        ),
+        (
+            vec!["--ai", "fake", "--ai-path-prepend", "/tmp"],
+            "--ai-path-prepend 只有 --ai claude 用得到",
+        ),
     ] {
         let mut all = vec!["run", "--ledger", "l", "--tables", "t"];
         all.extend(args.iter().copied());
@@ -294,6 +308,26 @@ fn argument_errors_are_printed_together_and_exit_2() {
     assert_eq!(code, bad_input());
     assert!(err.contains("--ledger 放的資料夾不在"), "{err}");
     assert!(!db.exists(), "資料檔不在時不能悄悄建一個");
+    // --ai-path-prepend 的資料夾不在：跟其他檔案錯一起擋。
+    let (code, _, err) = once(
+        &dir,
+        &[
+            "run",
+            "--ledger",
+            "l",
+            "--tables",
+            ".",
+            "--db",
+            db.to_str().unwrap(),
+            "--ai",
+            "claude",
+            "--ai-path-prepend",
+            dir.join("no-such-dir").to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, bad_input());
+    assert!(err.contains("--ai-path-prepend 要是存在的資料夾"), "{err}");
+    assert!(err.contains("資料檔還不在"), "{err}");
     // 不給 --db 用預設位置（HOME 底下），那裡也還沒有。
     let (code, _, err) = once(&dir, &["run", "--ledger", "l", "--tables", "."]);
     assert_eq!(code, bad_input());
@@ -357,7 +391,7 @@ fn writer_gone_stops_the_patrol_with_try_again() {
         std::thread::sleep(Duration::from_secs(10));
         later.store(true, Ordering::SeqCst);
     });
-    let code = patrol(&mut engine, Duration::from_millis(50), &stop);
+    let code = patrol(&mut engine, Duration::from_millis(50), &stop, &mut || None);
     assert_eq!(code, exit::TRY_AGAIN);
 }
 
@@ -699,7 +733,24 @@ fn ai_claude_needs_claude_on_the_path() {
             .unwrap();
         assert!(ok.success());
     }
+    // 能執行的那支 --version 印的不是版本號、也沒有驗過的舊版：讀不到版本，第一輪之前以 2 結束。
     let path = format!("{}:{}:{}", empty.display(), off.display(), on.display());
+    let out = run_claude(&dir, &db, &path).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), bad_input(), "{err}");
+    assert!(err.contains("讀不到 Claude Code 的版本"), "{err}");
+    // 改成印版本號、而且這一版驗過：開場第二行印版本與驗過的那一份（不是 PATH 上那支）。
+    std::fs::write(
+        on.join("claude"),
+        "#!/bin/sh\necho '2.1.346 (Claude Code)'\n",
+    )
+    .unwrap();
+    let copy = claude_fake::seed_passed(
+        &foreman::claude_versions::Paths::for_db(&db),
+        &on.join("claude"),
+        "2.1.346",
+        1,
+    );
     let child = run_claude(&dir, &db, &path)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -712,8 +763,8 @@ fn ai_claude_needs_claude_on_the_path() {
     let lines = run.lines();
     assert_eq!(status.code(), Some(0), "{lines:#?}");
     let want = format!(
-        "AI 格子交給工人做（真的 Claude Code：{}），",
-        on.join("claude").display()
+        "AI 格子交給工人做（真的 Claude Code 2.1.346，驗過的那一份：{}），",
+        copy.display()
     );
     assert!(lines[1].starts_with(&want), "{lines:#?}");
 }

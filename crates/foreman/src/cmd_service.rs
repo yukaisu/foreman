@@ -529,6 +529,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                 every: DEFAULT_EVERY,
                 // 服務檔不帶 --ai，起來的是假 AI；服務要叫真的 Claude Code 時 PATH 怎麼給另外定。
                 ai: Ai::Fake,
+                prepend: None,
             };
             install(&opts, &name, runtime, &Places::process(), &sys)
         }
