@@ -370,6 +370,8 @@ fn quote_and_file_list_fixes_share_one_round() {
         };
         assert_eq!(kind, want, "{name}：{reason}");
         assert!(reason.contains(words), "{name}：{reason}");
+        // 補正過了，原因不能說成「沒法補正」。
+        assert!(!reason.contains("沒報對話編號"), "{name}：{reason}");
         assert!(!prompt(&dir, 2).is_empty(), "{name}：沒有補正那一輪");
     }
     // 第一輪清單就對上、只為抄錯補正：清單對照照這一輪的說法、記兩輪。

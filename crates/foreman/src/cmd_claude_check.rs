@@ -368,7 +368,9 @@ pub fn judge_said(finish: Option<&Finish>, changes: Option<&str>) -> Item {
     }
     match &finish.files_check {
         Some(c) if c.verdict == Verdict2::Matched => Item::Passed {
-            note: (c.rounds > 1).then(|| "補正一輪後才對上".to_string()),
+            // 補正過、而且第一輪清單真的對不上才這樣說（只為抄錯補正時第一輪清單本來就對上）。
+            note: (c.rounds > 1 && !c.first_gaps.is_empty())
+                .then(|| "補正一輪後才對上".to_string()),
         },
         Some(c) if c.verdict == Verdict2::Gaps => Item::NotVerified(format!(
             "模型列的改檔清單對不上（{} 處，補正後還是）：{}",

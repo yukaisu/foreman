@@ -413,3 +413,17 @@ fn not_met_and_cant_tell_through_the_store() {
 fn criteria_blank_is_the_same_as_the_store_blank() {
     assert_eq!(foreman_core::criteria::BLANK, foreman::store::BLANK);
 }
+
+/// 有些編輯器存檔時開頭多一個看不見的 BOM：改條件時要拿掉，不然第一條會多一個字。
+#[test]
+fn a_bom_at_the_start_of_the_file_is_dropped() {
+    let p = site("bom");
+    let job = p.locked();
+    let file = p.file("bom.txt", "\u{feff}換成這一條\n");
+    let v = p.version(job);
+    p.ok(&[
+        "job", "criteria", "1", "--set", &file, "--why", "換", "--seen", &v,
+    ]);
+    let locked = p.read(job).row.job.criteria.locked.unwrap();
+    assert_eq!(locked.items, ["換成這一條"]);
+}
