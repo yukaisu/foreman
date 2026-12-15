@@ -6,8 +6,8 @@
 
 use super::schema;
 use super::{
-    AiNow, EffectRow, HistoryRow, JobId, JobRow, Millis, ProcId, Read, Readable, RunRow,
-    StoreError, TableRow, TableVersion, Unreadable, You,
+    AiNow, EffectRow, HistoryRow, ItemRow, JobId, JobRow, Millis, ProcId, Read, Readable, RunRow,
+    StoreError, TableRow, TableVersion, Unreadable, UpgradeRow, You,
 };
 use foreman_core::decide::{Job, Status};
 use foreman_core::needs_you::{OpenQuestion, Waiting, needs_you, waiting_start};
@@ -40,6 +40,19 @@ const RUN_COLUMNS: &str = "job_id, run, step, entry, started_at, ended_at, resul
 const JOB_COLUMNS: &str = "id, version, project, title, fingerprint, state, not_before, \
      waiting_since, parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, \
      started, stream, dropped_reason, merged_into, parent_run, parent_index";
+
+const UPGRADE_COLUMNS: &str = "job_id, table_name, to_version, preview, summary, at";
+
+fn upgrade_row(r: &Row) -> rusqlite::Result<UpgradeRow> {
+    Ok(UpgradeRow {
+        job: r.get(0)?,
+        table: r.get(1)?,
+        to: r.get(2)?,
+        preview: r.get::<_, Option<i64>>(3)?.map(|p| p == 1),
+        summary: r.get(4)?,
+        at: r.get(5)?,
+    })
+}
 
 /// 一件子工作「還沒結束」：狀態欄 `status` 不是做完、取消。狀態讀不出來（`status` 是 NULL）算沒結束。
 /// `children`、`waiting_parents` 與 `apply.rs` 的 `walk` 都用這一句。
@@ -537,6 +550,108 @@ impl Reader {
             }
         }
         Ok(total)
+    }
+
+    /// 用這張表登記過的舊版（版號不在 `keep` 裡）、還沒結束的工作，與它用的版號，照編號排（給改版工作列出）。
+    /// 一件讀不出來只標那一件。
+    pub fn old_unfinished(&self, name: &str, keep: &[i64]) -> Result<Vec<(i64, Read)>, StoreError> {
+        let sql = format!(
+            "SELECT {}, v.version FROM jobs j \
+             JOIN table_versions v ON v.fingerprint = j.fingerprint AND v.name = ?1 \
+             WHERE {} ORDER BY j.id",
+            JOB_COLUMNS
+                .split(", ")
+                .map(|c| format!("j.{c}"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            child_open("j.status")
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let raws = stmt
+            .query_map([name], |r| Ok((r.get::<_, i64>(21)?, raw_row(r)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        raws.into_iter()
+            .filter(|(v, _)| !keep.contains(v))
+            .map(|(v, raw)| Ok((v, self.read_one(raw)?)))
+            .collect()
+    }
+
+    /// 這張表每次發布的（第幾版, 做了什麼, 原因），照發布順序。
+    pub fn publishes(&self, name: &str) -> Result<Vec<(i64, String, String)>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT version, role, why FROM table_publishes WHERE name = ?1 ORDER BY id",
+        )?;
+        let rows = stmt
+            .query_map([name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// 一件改版工作；不是改版工作回 `None`。
+    pub fn upgrade(&self, job: JobId) -> Result<Option<UpgradeRow>, StoreError> {
+        let sql = format!("SELECT {UPGRADE_COLUMNS} FROM upgrades WHERE job_id = ?1");
+        Ok(self.conn.query_row(&sql, [job], upgrade_row).optional()?)
+    }
+
+    /// 全部改版工作，照編號排。
+    pub fn upgrades(&self) -> Result<Vec<UpgradeRow>, StoreError> {
+        let sql = format!("SELECT {UPGRADE_COLUMNS} FROM upgrades ORDER BY job_id");
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map([], upgrade_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// 走完、而且判到過至少一件的改版工作件數，不算 `except` 那件（算「前三次先給你看」）。
+    pub fn upgrades_seen(&self, except: JobId) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT count(*) FROM upgrades u JOIN jobs j ON j.id = u.job_id \
+             WHERE u.job_id <> ?1 AND j.status = 'done' AND EXISTS \
+             (SELECT 1 FROM upgrade_items i WHERE i.upgrade = u.job_id AND i.verdict IS NOT NULL)",
+            [except],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// 改版工作列出的每件，照工作編號排。`failed_at` 讀不懂回 `BadState`。
+    pub fn upgrade_items(&self, job: JobId) -> Result<Vec<ItemRow>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT target, from_version, from_fp, listed, cell, verdict, back_to, reason, choices, \
+             failed_at, problem, outcome, switch_id FROM upgrade_items WHERE upgrade = ?1 ORDER BY target",
+        )?;
+        let rows = stmt
+            .query_map([job], |r| {
+                Ok((
+                    ItemRow {
+                        target: r.get(0)?,
+                        from_version: r.get(1)?,
+                        from_fp: r.get(2)?,
+                        listed: r.get(3)?,
+                        cell: r.get(4)?,
+                        verdict: r.get(5)?,
+                        back_to: r.get(6)?,
+                        reason: r.get(7)?,
+                        choices: r.get(8)?,
+                        failed_at: Vec::new(),
+                        problem: r.get(10)?,
+                        outcome: r.get(11)?,
+                        switch_id: r.get(12)?,
+                    },
+                    r.get::<_, String>(9)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|(mut row, failed)| {
+                row.failed_at =
+                    serde_json::from_str(&failed).map_err(|e| StoreError::BadState {
+                        job,
+                        detail: format!("改版的工作 {} 的 failed_at：{e}", row.target),
+                    })?;
+                Ok(row)
+            })
+            .collect()
     }
 
     /// 讀出凍結的內容再驗一次、讀回成表與檔。

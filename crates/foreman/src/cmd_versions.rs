@@ -16,7 +16,8 @@ use crate::cmd_job::{self, Ctx, open_reader, report};
 use crate::cmd_table::{print_problems, read_under, say};
 use crate::inbox::door::Door;
 use crate::store::{
-    By, DropTrial, Publish, PublishOutcome, Read, StoreError, TableRow, TableVersion, Words,
+    By, DropTrial, NoUpgrade, Publish, PublishOutcome, Read, StoreError, TableRow, TableVersion,
+    UpgradeOpening, Words,
 };
 use foreman_core::snapshot::{self, Frozen};
 use foreman_core::switch::{self, How, Mark};
@@ -234,12 +235,10 @@ fn publish(ctx: &Ctx, file: &Path, why: Words, trial: bool) -> u8 {
         }
         PublishOutcome::Current {
             replaced: Some(old),
-        } => format!(
-            "發布了：{name} 表第 {v} 版{shape}，現在是現行版（原本是第 {old} 版）；還沒結束的舊工作照它們開工時的版本走"
-        ),
-        PublishOutcome::Promoted { .. } => format!(
-            "發布了：{name} 表第 {v} 版，從試用版轉成現行版；還沒結束的舊工作照它們開工時的版本走"
-        ),
+        } => format!("發布了：{name} 表第 {v} 版{shape}，現在是現行版（原本是第 {old} 版）"),
+        PublishOutcome::Promoted { .. } => {
+            format!("發布了：{name} 表第 {v} 版，從試用版轉成現行版")
+        }
         PublishOutcome::Trial { current, replaced } => {
             let over = replaced
                 .map(|r| format!("（蓋掉原本的試用版表第 {r} 版）"))
@@ -256,7 +255,46 @@ fn publish(ctx: &Ctx, file: &Path, why: Words, trial: bool) -> u8 {
         }
     };
     say(&line);
+    // 第一次發布沒有舊版，不提改版工作。
+    let first = matches!(p.outcome, PublishOutcome::Current { replaced: None });
+    if let Some(more) = upgrade_line(&p.upgrade).filter(|_| !first) {
+        say(&more);
+    }
     0
+}
+
+/// 發布後第二行：開了改版工作幾號、幾件、第幾次；或沒開的原因。沒換現行版、發的是改版用的表、沒有舊工作不印。
+fn upgrade_line(u: &UpgradeOpening) -> Option<String> {
+    let old_jobs = |old: i64| format!("用舊版、還沒結束的工作 {old} 件");
+    Some(match u {
+        UpgradeOpening::Opened {
+            job,
+            old,
+            done_before,
+        } => {
+            let look = if *done_before < 3 {
+                format!("（前三次改版先給你看，這是第 {} 次）", done_before + 1)
+            } else {
+                "（有拿不準的才停下給你看）".to_string()
+            };
+            format!(
+                "{}：開了改版工作 {job}，AI 會逐件判斷怎麼換{look}；看判斷：foreman upgrade show {job}",
+                old_jobs(*old)
+            )
+        }
+        UpgradeOpening::Skipped { why } => match why {
+            NoUpgrade::NotCurrent | NoUpgrade::IsUpgrade => return None,
+            NoUpgrade::NoOld => "沒有用舊版、還沒結束的工作，不用開改版工作".to_string(),
+            NoUpgrade::NoUpgradeTable { old } => format!(
+                "{}，照舊版走；沒開改版工作：改版用的表還沒發布過，先 foreman table publish tables/upgrade.toml --why <原因>，之後發布新版才會開",
+                old_jobs(*old)
+            ),
+            NoUpgrade::BadUpgradeTable { old, detail } => format!(
+                "{}，照舊版走；沒開改版工作：改版用的表開不成工作：{detail}",
+                old_jobs(*old)
+            ),
+        },
+    })
 }
 
 fn drop_trial(ctx: &Ctx, name: String, why: Words) -> u8 {

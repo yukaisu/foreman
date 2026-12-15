@@ -32,13 +32,14 @@
 
 pub mod outside;
 pub mod program;
+mod upgrade;
 
 use crate::cmd_table::read_under;
 use crate::store::read::{Reader, WaitingParent};
 use crate::store::writer::Handle;
 use crate::store::{
     Act, Actor, Applied, EffectId, EffectRow, JobId, Millis, Move, MoveAct, NewChild, OpenChildren,
-    Opened, Read, StoreError, Words,
+    Opened, Read, StoreError, UpgradeDone, UpgradeWrite, Words,
 };
 use foreman_core::decide::{self, ChildSpec, Effect, Event, Refusal, Status};
 use foreman_core::place;
@@ -61,6 +62,8 @@ pub trait Store {
     fn mark_done(&self, effect: EffectId) -> Result<(), StoreError>;
     fn open_children(&self, req: OpenChildren) -> Result<Opened, StoreError>;
     fn move_job(&self, act: MoveAct) -> Result<Applied, StoreError>;
+    /// 改版工作的一格程式動作（`engine/upgrade.rs`）。不給預設：測試包的那幾層都要想清楚怎麼轉。
+    fn upgrade(&self, w: UpgradeWrite) -> Result<UpgradeDone, StoreError>;
 }
 
 impl Store for Handle {
@@ -75,6 +78,9 @@ impl Store for Handle {
     }
     fn move_job(&self, act: MoveAct) -> Result<Applied, StoreError> {
         Handle::move_job(self, act)
+    }
+    fn upgrade(&self, w: UpgradeWrite) -> Result<UpgradeDone, StoreError> {
+        Handle::upgrade(self, w)
     }
 }
 
@@ -167,6 +173,8 @@ pub struct Engine<S: Store, H: Hand, O: Outside> {
     no_start: BTreeSet<JobId>,
     /// 送逾時被拒、表跟工作對不上的（工作, 執行編號）：同上，同一次執行不再送。
     no_timeout: BTreeSet<(JobId, u64)>,
+    /// AI 做事的資料夾（`<資料檔名>-work/`）：改版工作的題目檔、答案檔放這裡；沒設時改版那幾格停下等你。
+    work: Option<PathBuf>,
     /// 上一輪的時間；剛起來是 `None`。
     last_tick: Option<Millis>,
     /// 最近一次「隔很久才回來」的那一輪的時間：時限的起點最早算到這裡。
@@ -185,9 +193,16 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             no_push: BTreeSet::new(),
             no_start: BTreeSet::new(),
             no_timeout: BTreeSet::new(),
+            work: None,
             last_tick: None,
             back_at: Millis::MIN,
         }
+    }
+
+    /// 設 AI 做事的資料夾（改版工作的題目檔、答案檔放這裡）。
+    pub fn with_work(mut self, work: PathBuf) -> Self {
+        self.work = Some(work);
+        self
     }
 
     /// 拿 hand 本身（看它自己的報告）。
@@ -530,6 +545,10 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             },
             _ => None,
         };
+        if action.starts_with("upgrade-") {
+            // 改版的三格要讀寫資料檔與 AI 的資料夾，直接回巡查的去向。
+            return upgrade::run(self, &action, &readable, run, entry);
+        }
         let event = match program::run(&mut self.outside, &action, row.job, &id, run, entry, script)
         {
             Ok(e) => e,
@@ -545,24 +564,31 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             event,
             actor: Actor::Program,
         };
-        Ok(match self.store.apply(act) {
-            Ok(_) => Outcome::Done,
-            // 列出之後工作被取消、換了編號：這筆本來就不該做了。
-            Err(StoreError::Refused(
-                Refusal::StaleRun { .. } | Refusal::Finished | Refusal::NotNow,
-            )) => Outcome::Stale,
-            Err(
-                StoreError::BadState { .. }
-                | StoreError::BadSnapshot(_)
-                | StoreError::NoSuchSnapshot(_),
-            ) => Outcome::Unreadable(job),
-            Err(e @ (StoreError::Db(_) | StoreError::Io(_))) => Outcome::Retry(e.to_string()),
-            Err(StoreError::Closed) => return Err(StoreError::Closed),
-            // 重送結果不會變（表跟工作對不上、沒有這件），或照理不會出現的（程式送的事不比版本號）。
-            Err(e) => Outcome::Park(e.to_string()),
-        })
+        outcome_of(job, self.store.apply(act).map(|_| ()))
     }
+}
 
+/// 程式送給資料檔的寫入結果分去向（`send` 與改版那幾格共用）。
+fn outcome_of(job: JobId, result: Result<(), StoreError>) -> Result<Outcome, StoreError> {
+    Ok(match result {
+        Ok(()) => Outcome::Done,
+        // 列出之後工作被取消、換了編號：這筆本來就不該做了。
+        Err(StoreError::Refused(
+            Refusal::StaleRun { .. } | Refusal::Finished | Refusal::NotNow,
+        )) => Outcome::Stale,
+        Err(
+            StoreError::BadState { .. }
+            | StoreError::BadSnapshot(_)
+            | StoreError::NoSuchSnapshot(_),
+        ) => Outcome::Unreadable(job),
+        Err(e @ (StoreError::Db(_) | StoreError::Io(_))) => Outcome::Retry(e.to_string()),
+        Err(StoreError::Closed) => return Err(StoreError::Closed),
+        // 重送結果不會變（表跟工作對不上、沒有這件），或照理不會出現的（程式送的事不比版本號）。
+        Err(e) => Outcome::Park(e.to_string()),
+    })
+}
+
+impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
     /// 開一批子工作。每件：表名只收小寫英文、數字、`-` → 表名發布過就用登記的現行版，不讀資料夾
     /// （檔案改了沒發布，子工作照舊用現行版；子工作不跟著父工作用試用版）→ 沒發布過才讀放表資料夾裡的
     /// `<表名>.toml`（指到資料夾外面的連結拒絕）並凍結（提示詞、腳本也從同一個資料夾讀）→ 表裡的 `name`

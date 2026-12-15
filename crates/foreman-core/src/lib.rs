@@ -9,7 +9,8 @@
 //! `place` 是一件工作放在哪（本週、以後……）；
 //! `start` 算按過開始的工作能不能真的開始（要等的、最早時間）；
 //! `snapshot` 把一份表連同它用到的檔凍結成一份帶指紋的內容、讀回來驗；
-//! `switch` 檢查一件舊工作換到步驟表另一版做不做得到、算出換過去的狀態。
+//! `switch` 檢查一件舊工作換到步驟表另一版做不做得到、算出換過去的狀態；
+//! `upgrade` 是改版工作：給 AI 的題目檔、AI 交的判斷過不過。
 
 pub mod actions;
 pub mod decide;
@@ -20,3 +21,4 @@ pub mod snapshot;
 pub mod start;
 pub mod switch;
 pub mod table;
+pub mod upgrade;

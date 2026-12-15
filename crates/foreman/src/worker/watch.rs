@@ -83,7 +83,8 @@ struct Owner {
 }
 
 /// 先替一件還沒起過工人的工作備好 AI 的資料夾、寫上歸屬記號：之後起工人時照記號沿用、不搬開（`prepare_work`）。
-/// 只給 `claude-check` 第 7 項在 AI 動手前先放檔用；正式派工由 `prepare_work` 自己建。
+/// 給要在 AI 動手前先放檔的用：`claude-check` 第 7 項、改版工作寫題目檔（`engine/upgrade.rs`）；
+/// 正式派工由 `prepare_work` 自己建。
 pub fn claim_work(work_root: &Path, job: JobId, created_at: Millis) -> Result<PathBuf, String> {
     let work = work_root.join(format!("j{job}"));
     std::fs::create_dir_all(&work)

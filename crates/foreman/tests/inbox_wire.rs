@@ -11,8 +11,8 @@
 
 use foreman::inbox::wire::{self, Ask, FORMAT, NewAsk, RESTART, Reply, Request};
 use foreman::store::{
-    Applied, DropTrial, Dropped, Edit, Move, Opening, Publish, PublishOutcome, Published, Shelf,
-    StoreError, SwitchHow, TableRefusal, Words,
+    Applied, DropTrial, Dropped, Edit, Move, NoUpgrade, Opening, Publish, PublishOutcome,
+    Published, Shelf, StoreError, SwitchHow, TableRefusal, UpgradeOpening, Words,
 };
 use foreman_core::decide::{Job, Refusal, Status};
 use foreman_core::place::Place;
@@ -425,6 +425,51 @@ fn applied() -> Applied {
     }
 }
 
+/// 發布的回覆：每種結果配「沒換現行版」，再加每種開沒開改版工作配「成為現行版」。
+fn every_published() -> Vec<Published> {
+    let published = |outcome, upgrade| Published {
+        name: "demo".to_string(),
+        version: 2,
+        outcome,
+        upgrade,
+    };
+    let mut out: Vec<Published> = every_outcome()
+        .into_iter()
+        .map(|o| {
+            let skip = UpgradeOpening::Skipped {
+                why: NoUpgrade::NotCurrent,
+            };
+            published(o, skip)
+        })
+        .collect();
+    let upgrades = [
+        UpgradeOpening::Opened {
+            job: 12,
+            old: 3,
+            done_before: 1,
+        },
+        UpgradeOpening::Skipped {
+            why: NoUpgrade::IsUpgrade,
+        },
+        UpgradeOpening::Skipped {
+            why: NoUpgrade::NoOld,
+        },
+        UpgradeOpening::Skipped {
+            why: NoUpgrade::NoUpgradeTable { old: 2 },
+        },
+        UpgradeOpening::Skipped {
+            why: NoUpgrade::BadUpgradeTable {
+                old: 2,
+                detail: "少了 to".to_string(),
+            },
+        },
+    ];
+    for u in upgrades {
+        out.push(published(PublishOutcome::Current { replaced: Some(1) }, u));
+    }
+    out
+}
+
 fn text<T: serde::Serialize>(v: &T) -> String {
     let line = wire::line(v).unwrap();
     String::from_utf8(line).unwrap().trim_end().to_string()
@@ -435,19 +480,15 @@ fn all_lines() -> Vec<String> {
     let mut out = Vec::new();
     for a in every_ask() {
         out.push(text(&Request {
-            format: 3,
-            schema: 11,
+            format: 4,
+            schema: 12,
             ask: a,
         }));
     }
     out.push(text(&Reply::Ok(7_i64)));
     out.push(text(&Reply::Ok(applied())));
-    for outcome in every_outcome() {
-        out.push(text(&Reply::Ok(Published {
-            name: "demo".to_string(),
-            version: 2,
-            outcome,
-        })));
+    for p in every_published() {
+        out.push(text(&Reply::Ok(p)));
     }
     out.push(text(&Reply::Ok(Dropped {
         name: "demo".to_string(),
@@ -463,35 +504,40 @@ fn all_lines() -> Vec<String> {
 
 /// 寫死的原文。紅了先把 `wire::FORMAT` 加一，再換成紅的訊息裡印的那份。
 const SAMPLES: &str = r#"
-{"format":3,"schema":11,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{"n":3,"ok":true,"s":"x"},"after":[1,2],"not_before":5,"moved_from":"C1","opening":"start_now","stream":"找書"}}}
-{"format":3,"schema":11,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{},"after":[],"not_before":null,"moved_from":null,"opening":"undecided","stream":null}}}
-{"format":3,"schema":11,"ask":{"move":{"job":1,"mv":"start","seen":2}}}
-{"format":3,"schema":11,"ask":{"move":{"job":1,"mv":{"to":"undecided"},"seen":2}}}
-{"format":3,"schema":11,"ask":{"move":{"job":1,"mv":{"to":"later"},"seen":2}}}
-{"format":3,"schema":11,"ask":{"move":{"job":1,"mv":{"to":"this_week"},"seen":2}}}
-{"format":3,"schema":11,"ask":{"move":{"job":1,"mv":{"to":"paused"},"seen":2}}}
-{"format":3,"schema":11,"ask":{"move":{"job":1,"mv":{"drop":{"reason":"不要了"}},"seen":2}}}
-{"format":3,"schema":11,"ask":{"move":{"job":1,"mv":{"merge_into":{"into":3}},"seen":2}}}
-{"format":3,"schema":11,"ask":{"approve":{"job":1,"run":4,"seen":2}}}
-{"format":3,"schema":11,"ask":{"reject":{"job":1,"run":4,"note":"再看","seen":2}}}
-{"format":3,"schema":11,"ask":{"retry":{"job":1,"run":4,"seen":2}}}
-{"format":3,"schema":11,"ask":{"give":{"job":1,"run":4,"fact":"size","value":5,"seen":2}}}
-{"format":3,"schema":11,"ask":{"edit":{"job":1,"edit":{"title":"新標題"},"seen":2}}}
-{"format":3,"schema":11,"ask":{"edit":{"job":1,"edit":{"stream":"找書"},"seen":2}}}
-{"format":3,"schema":11,"ask":{"edit":{"job":1,"edit":{"stream":null},"seen":2}}}
-{"format":3,"schema":11,"ask":{"publish_table":{"snapshot":{"fingerprint":"cd","body":"{}"},"trial":true,"why":"試新版"}}}
-{"format":3,"schema":11,"ask":{"drop_trial":{"name":"demo","why":"不試了"}}}
-{"format":3,"schema":11,"ask":{"switch_table":{"job":1,"to":2,"how":"move_on","why":"照新版","seen":2}}}
-{"format":3,"schema":11,"ask":{"switch_table":{"job":1,"to":2,"how":{"move_back":{"to":"mockup"}},"why":"補看","seen":2}}}
-{"format":3,"schema":11,"ask":{"switch_back":{"job":1,"why":"判錯了","seen":3}}}
+{"format":4,"schema":12,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{"n":3,"ok":true,"s":"x"},"after":[1,2],"not_before":5,"moved_from":"C1","opening":"start_now","stream":"找書"}}}
+{"format":4,"schema":12,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{},"after":[],"not_before":null,"moved_from":null,"opening":"undecided","stream":null}}}
+{"format":4,"schema":12,"ask":{"move":{"job":1,"mv":"start","seen":2}}}
+{"format":4,"schema":12,"ask":{"move":{"job":1,"mv":{"to":"undecided"},"seen":2}}}
+{"format":4,"schema":12,"ask":{"move":{"job":1,"mv":{"to":"later"},"seen":2}}}
+{"format":4,"schema":12,"ask":{"move":{"job":1,"mv":{"to":"this_week"},"seen":2}}}
+{"format":4,"schema":12,"ask":{"move":{"job":1,"mv":{"to":"paused"},"seen":2}}}
+{"format":4,"schema":12,"ask":{"move":{"job":1,"mv":{"drop":{"reason":"不要了"}},"seen":2}}}
+{"format":4,"schema":12,"ask":{"move":{"job":1,"mv":{"merge_into":{"into":3}},"seen":2}}}
+{"format":4,"schema":12,"ask":{"approve":{"job":1,"run":4,"seen":2}}}
+{"format":4,"schema":12,"ask":{"reject":{"job":1,"run":4,"note":"再看","seen":2}}}
+{"format":4,"schema":12,"ask":{"retry":{"job":1,"run":4,"seen":2}}}
+{"format":4,"schema":12,"ask":{"give":{"job":1,"run":4,"fact":"size","value":5,"seen":2}}}
+{"format":4,"schema":12,"ask":{"edit":{"job":1,"edit":{"title":"新標題"},"seen":2}}}
+{"format":4,"schema":12,"ask":{"edit":{"job":1,"edit":{"stream":"找書"},"seen":2}}}
+{"format":4,"schema":12,"ask":{"edit":{"job":1,"edit":{"stream":null},"seen":2}}}
+{"format":4,"schema":12,"ask":{"publish_table":{"snapshot":{"fingerprint":"cd","body":"{}"},"trial":true,"why":"試新版"}}}
+{"format":4,"schema":12,"ask":{"drop_trial":{"name":"demo","why":"不試了"}}}
+{"format":4,"schema":12,"ask":{"switch_table":{"job":1,"to":2,"how":"move_on","why":"照新版","seen":2}}}
+{"format":4,"schema":12,"ask":{"switch_table":{"job":1,"to":2,"how":{"move_back":{"to":"mockup"}},"why":"補看","seen":2}}}
+{"format":4,"schema":12,"ask":{"switch_back":{"job":1,"why":"判錯了","seen":3}}}
 {"ok":7}
 {"ok":{"version":4,"job":{"status":{"kind":"done"},"facts":{"n":1},"lists":{},"entries":{"0":1},"backs":{},"feedback":[],"last_run":2},"place":"this_week","started":true}}
-{"ok":{"name":"demo","version":2,"outcome":{"current":{"replaced":null}}}}
-{"ok":{"name":"demo","version":2,"outcome":{"current":{"replaced":1}}}}
-{"ok":{"name":"demo","version":2,"outcome":{"promoted":{"replaced":1}}}}
-{"ok":{"name":"demo","version":2,"outcome":{"trial":{"current":1,"replaced":3}}}}
-{"ok":{"name":"demo","version":2,"outcome":"same_as_current"}}
-{"ok":{"name":"demo","version":2,"outcome":{"same_as_trial":{"current":1}}}}
+{"ok":{"name":"demo","version":2,"outcome":{"current":{"replaced":null}},"upgrade":{"skipped":{"why":"not_current"}}}}
+{"ok":{"name":"demo","version":2,"outcome":{"current":{"replaced":1}},"upgrade":{"skipped":{"why":"not_current"}}}}
+{"ok":{"name":"demo","version":2,"outcome":{"promoted":{"replaced":1}},"upgrade":{"skipped":{"why":"not_current"}}}}
+{"ok":{"name":"demo","version":2,"outcome":{"trial":{"current":1,"replaced":3}},"upgrade":{"skipped":{"why":"not_current"}}}}
+{"ok":{"name":"demo","version":2,"outcome":"same_as_current","upgrade":{"skipped":{"why":"not_current"}}}}
+{"ok":{"name":"demo","version":2,"outcome":{"same_as_trial":{"current":1}},"upgrade":{"skipped":{"why":"not_current"}}}}
+{"ok":{"name":"demo","version":2,"outcome":{"current":{"replaced":1}},"upgrade":{"opened":{"job":12,"old":3,"done_before":1}}}}
+{"ok":{"name":"demo","version":2,"outcome":{"current":{"replaced":1}},"upgrade":{"skipped":{"why":"is_upgrade"}}}}
+{"ok":{"name":"demo","version":2,"outcome":{"current":{"replaced":1}},"upgrade":{"skipped":{"why":"no_old"}}}}
+{"ok":{"name":"demo","version":2,"outcome":{"current":{"replaced":1}},"upgrade":{"skipped":{"why":{"no_upgrade_table":{"old":2}}}}}}
+{"ok":{"name":"demo","version":2,"outcome":{"current":{"replaced":1}},"upgrade":{"skipped":{"why":{"bad_upgrade_table":{"old":2,"detail":"少了 to"}}}}}}
 {"ok":{"name":"demo","dropped":3,"current":2}}
 {"refused":"控制程式的版本跟這支指令不一樣，先重啟控制程式"}
 {"err":{"locked":{"lock_file":"/x/foreman.db.lock"}}}
@@ -541,8 +587,8 @@ fn every_line_matches_the_frozen_sample_word_for_word() {
         SAMPLES.trim(),
         "改了通道格式：FORMAT 加一，再更新樣本。現在印出來的是：\n{got}"
     );
-    // 樣本是照第 3 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
-    assert_eq!(FORMAT, 3, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
+    // 樣本是照第 4 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
+    assert_eq!(FORMAT, 4, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
 }
 
 #[test]
@@ -560,12 +606,7 @@ fn every_ask_and_error_round_trips() {
     let line = wire::line(&Reply::Ok(applied())).unwrap();
     let back: Reply<Applied> = serde_json::from_slice(&line).unwrap();
     assert_eq!(back, Reply::Ok(applied()));
-    for outcome in every_outcome() {
-        let p = Published {
-            name: "demo".to_string(),
-            version: 2,
-            outcome,
-        };
+    for p in every_published() {
         let line = wire::line(&Reply::Ok(p.clone())).unwrap();
         let back: Reply<Published> = serde_json::from_slice(&line).unwrap();
         assert_eq!(back, Reply::Ok(p));

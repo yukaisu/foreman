@@ -27,6 +27,7 @@ use foreman::store::{
     Act, Applied, By, DropTrial, EffectId, MoveAct, NewJob, OpenChildren, Opened, Opening, Publish,
     PublishOutcome, Published, StoreError, TableRefusal, Words,
 };
+use foreman::store::{UpgradeDone, UpgradeWrite};
 use foreman_core::decide::Status;
 use foreman_core::snapshot::{Snapshot, freeze};
 use foreman_core::table::FileError;
@@ -408,6 +409,9 @@ impl Store for Racing {
     fn move_job(&self, act: MoveAct) -> Result<Applied, StoreError> {
         self.inner.move_job(act)
     }
+    fn upgrade(&self, _: UpgradeWrite) -> Result<UpgradeDone, StoreError> {
+        Err(StoreError::Db("這支測試不走改版工作".to_string()))
+    }
 }
 
 /// 起一份巡查跑到大工作做完，回（子工作的指紋, 巡查記下的錯）。資料夾裡的 `leaf.toml` 是 `folder`；
@@ -648,7 +652,9 @@ fn table_commands_print_what_happened() {
     assert_eq!(code, Some(0));
     assert_eq!(
         out.trim(),
-        "發布了：demo-gates 表第 2 版，從試用版轉成現行版；還沒結束的舊工作照它們開工時的版本走"
+        "發布了：demo-gates 表第 2 版，從試用版轉成現行版\n\
+         用舊版、還沒結束的工作 2 件，照舊版走；沒開改版工作：改版用的表還沒發布過，\
+         先 foreman table publish tables/upgrade.toml --why <原因>，之後發布新版才會開"
     );
     let (_, out, _) = c.run(&["job", "show", "1"]);
     assert!(

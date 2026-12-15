@@ -18,6 +18,7 @@ use foreman_core::place::Place;
 use foreman_core::progress::Progress;
 use foreman_core::snapshot::{Snapshot, ThawError};
 use foreman_core::table::{Table, Value};
+use foreman_core::upgrade::Verdict;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -224,7 +225,64 @@ pub struct Published {
     pub name: String,
     pub version: i64,
     pub outcome: PublishOutcome,
+    /// 有沒有開改版工作（規則見 `writer.rs` 的 `open_upgrade`）。
+    pub upgrade: UpgradeOpening,
 }
+
+/// 改版用的步驟表的表名：發布過它，發布別張表的現行版才會開改版工作；它自己發布新版不開。
+pub const UPGRADE_TABLE: &str = "upgrade";
+
+/// 發布之後有沒有開改版工作。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum UpgradeOpening {
+    /// 開了：改版工作的編號、用舊版還沒結束的件數（登記過版號的）、之前走完而且判到過的改版有幾件
+    /// （少於 3 件的話這次判完先停下給你看）。
+    Opened {
+        job: JobId,
+        old: i64,
+        done_before: i64,
+    },
+    /// 沒開，原因。
+    Skipped { why: NoUpgrade },
+}
+
+/// 沒開改版工作的原因。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum NoUpgrade {
+    /// 這次沒有換現行版（發試用版、跟現行版或試用版一樣）。
+    NotCurrent,
+    /// 發布的就是改版用的表。
+    IsUpgrade,
+    /// 沒有用舊版、還沒結束的工作（沒登記版號的不算）。
+    NoOld,
+    /// 改版用的表還沒發布過；`old` 是用舊版、還沒結束的件數。
+    NoUpgradeTable { old: i64 },
+    /// 改版用的表開不成工作（它宣告的開工作資料不是 `table`、`to` 兩個）；`detail` 是原因。
+    BadUpgradeTable { old: i64, detail: String },
+}
+
+/// 改版工作每件舊工作的判斷（AI 寫的代號，正本是 `foreman_core::upgrade::Verdict`）。資料檔 012 的 CHECK
+/// 收同一組字（`tests/store_open.rs` 比），網頁格式的改版報告面板也用這四個字（`tests/upgrade_table.rs` 比）。
+pub const VERDICTS: [&str; 4] = [
+    Verdict::KeepOld.as_str(),
+    Verdict::MoveOn.as_str(),
+    Verdict::MoveBack.as_str(),
+    Verdict::Unsure.as_str(),
+];
+
+/// 改版工作每件舊工作最後怎樣。資料檔 012 的 CHECK 收同一組字（`tests/store_open.rs` 比）。
+/// 照順序：列出還沒判、列出時 AI 正在跑、換了、照舊做完、拿不準照舊、判斷後動過或換不過去、判斷後被手動換過。
+pub const ITEM_OUTCOMES: [&str; 7] = [
+    "listed",
+    "running",
+    "applied",
+    "kept",
+    "unsure",
+    "moved",
+    "switched_by_hand",
+];
 
 /// 發布之後變成怎樣。「跟現行版一樣」「跟試用版一樣」什麼都沒記。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -266,6 +324,117 @@ pub enum TableRefusal {
 /// `table_publishes.role` 的三種寫法：成為現行版（含試用轉正）、成為試用版、取消試用。
 /// 資料檔 010 的 CHECK 收同一組字（`tests/store_open.rs` 從升級後的資料檔讀出來逐字比）。
 pub const PUBLISH_ROLES: [&str; 3] = ["current", "trial", "drop_trial"];
+
+/// 改版工作 list 那格列出的一件舊工作。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewItem {
+    pub target: JobId,
+    pub from_version: i64,
+    pub from_fp: String,
+    /// 列出那一刻那件的整份狀態（判斷的依據）。
+    pub listed: Job,
+    /// 那時停的格子名。
+    pub cell: Option<String>,
+    /// 列出那一刻 AI 正在跑：不給 AI 判。
+    pub running: bool,
+}
+
+/// 改版工作 check 那格記下的一件判斷。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemVerdict {
+    pub target: JobId,
+    /// `VERDICTS` 其中一個。
+    pub verdict: &'static str,
+    pub back_to: Option<String>,
+    pub reason: String,
+    /// 拿不準時的做法，JSON 陣列原文；沒有是 `None`。
+    pub choices: Option<String>,
+    /// 判了兩次都做不到、改成拿不準的原因；沒有是 `None`。
+    pub problem: Option<String>,
+}
+
+/// check 那格交回什麼：過（帶要不要停下給你看）或不過（帶退回給 AI 的原因）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckResult {
+    Pass { stop: bool },
+    Fail { reason: String },
+}
+
+/// 改版工作三格程式動作的寫入：每一種都把那一格的結果（交回的事）跟要記的東西寫進同一筆交易，
+/// 改版工作那一件換了執行編號、已經結束時整筆不收（`Refused`）。規則在 `apply.rs` 的 `upgrade`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpgradeWrite {
+    /// list：記列出的每件（已經記過的不重記）、記要不要先給你看（記過就不改）、AI 不用判時記一句話；交回 `judge`。
+    List {
+        job: JobId,
+        run: u64,
+        items: Vec<NewItem>,
+        preview: bool,
+        summary: Option<String>,
+        judge: i64,
+    },
+    /// check：不過的每件記下這次進格（`entry`，同一次進格只記一次）與原因；全部過時記每件判斷與一句話。
+    Check {
+        job: JobId,
+        run: u64,
+        entry: u32,
+        failed: Vec<(JobId, String)>,
+        verdicts: Vec<ItemVerdict>,
+        summary: Option<String>,
+        result: CheckResult,
+    },
+    /// apply：照判斷逐件換，換過的不再換。
+    Apply { job: JobId, run: u64 },
+}
+
+impl UpgradeWrite {
+    pub fn job(&self) -> JobId {
+        match self {
+            UpgradeWrite::List { job, .. }
+            | UpgradeWrite::Check { job, .. }
+            | UpgradeWrite::Apply { job, .. } => *job,
+        }
+    }
+}
+
+/// 改版寫入成功後：改版工作那一件的樣子，與這次被換的每件（工作, 換完的修改次數）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpgradeDone {
+    pub applied: Applied,
+    pub switched: Vec<Changed>,
+}
+
+/// 一件改版工作（`upgrades` 那一列）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpgradeRow {
+    pub job: JobId,
+    pub table: String,
+    pub to: i64,
+    /// 判完要不要先停下給你看；list 那格還沒算是 `None`。
+    pub preview: Option<bool>,
+    pub summary: Option<String>,
+    pub at: Millis,
+}
+
+/// 改版工作列出的一件（`upgrade_items` 那一列）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemRow {
+    pub target: JobId,
+    pub from_version: i64,
+    pub from_fp: String,
+    /// 列出那一刻的狀態，JSON 原文。
+    pub listed: String,
+    pub cell: Option<String>,
+    pub verdict: Option<String>,
+    pub back_to: Option<String>,
+    pub reason: Option<String>,
+    pub choices: Option<String>,
+    /// 哪幾次進 check 那格時這件不過。
+    pub failed_at: Vec<u32>,
+    pub problem: Option<String>,
+    pub outcome: String,
+    pub switch_id: Option<i64>,
+}
 
 /// 舊工作換到步驟表另一版的換法（規則在 `foreman_core::switch`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
