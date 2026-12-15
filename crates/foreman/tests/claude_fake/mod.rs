@@ -22,6 +22,8 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/clau
 /// - `no-compact`（第 8 項）：讀完大檔照樣抄對最後一行，但不印「整理過一次」那行。
 /// - `forget`（第 9 項）：代替你的那一支說了暗號，接回時 AI 沒聽到（照樣寫 none、回報不過）。
 ///
+/// `hang-you`（第 9 項）：代替你的那一支一直不結束（開始時在 `<dir>/you-started` 留記號），給測 Ctrl-C 用。
+///
 /// `lazy` 在第 8、9 項不照題目做（判成沒驗成）：第 8 項 done.txt 抄錯；第 9 項第一次就回報過、不寫 none。
 ///
 /// 不管哪一種都照真的 Claude Code 會有的樣子，守住 `claude-check` 自己該做的事（漏了這幾項就會沒過）：
@@ -73,6 +75,7 @@ case "$line" in
       case "$ARGS" in *"$want"*) ;; *) echo "代替你的那一支少了 $want" >&2; exit 3;; esac
     done
     [ -z "$CLAUDE_AUTOCOMPACT_PCT_OVERRIDE" ] || { echo "代替你的那一支帶著整理門檻" >&2; exit 3; }
+    [ "$MODE" = hang-you ] && { : > "$DIR/you-started"; exec sleep 300; }
     secret=$(printf '%s' "$line" | sed -n 's/.*暗號是 \([A-Z0-9]*\).*/\1/p')
     [ "$MODE" = forget ] || printf '%s\n' "$secret" > ".heard-$ID"
     cat "$F/result-passed.jsonl"; exit 0;;

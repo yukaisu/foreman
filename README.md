@@ -611,7 +611,7 @@ Claude Code 自己會升版（一兩天一版）。控制程式只從「在這�
 5. 結束要求只送給 Claude Code 本身時，它不交結果，控制程式當成被砍、重派
 6. AI 交了結果、背景程式還在跑：60 秒後連背景程式整組收掉，照它交的結果算
 7. AI 新增、修改、刪掉的檔，工人取回的清單一筆不差
-8. 對話長到快滿，Claude Code 自己把前面整理成摘要後接著做完：這一項的 AI 多帶 `CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000`（多長算快滿，允許的最小值）與 `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=20`（到兩成就整理），叫它分段讀一個大檔、把最後一行抄下來；Claude Code 至少要整理一次、抄得對、結果是過
+8. 對話長到快滿，Claude Code 自己把前面整理成摘要後接著做完：這一項的 AI 多帶 `CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000`（多長算快滿，允許的最小值）與 `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=50`（到五成就整理；再低的話 Claude Code 開場自帶的說明整理完還在門檻上，每讀一段就整理，連三次後它自己停下，見程式裡 `COMPACT_ENV` 的說明），叫它分段讀一個大檔、把最後一行抄下來；Claude Code 至少要整理一次、抄得對、結果是過
 9. 你在別處接過同一段對話說了一句，控制程式接回時 AI 聽得到：第一次執行 AI 沒聽過暗號、回報不過；檢查自己起一支 Claude Code 用 `--resume` 接同一段對話說暗號（代替你在 VSCode 打開它），再照 `foreman job retry` 同一條路再試；第二次要接回同一段對話、寫出那個暗號
 
 手動驗一版（約 3 分鐘、約 13 次最便宜模型的呼叫，其中第 8 項一次讀進約 9 萬 token；`--db` 跟 `foreman run` 用的同一份）：

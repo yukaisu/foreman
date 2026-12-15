@@ -25,7 +25,8 @@ use foreman::worker::service::{Services, Systemd};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 use worker_common::{ready_script, temp_dir};
 
 // ---- 判斷的小函式 ----
@@ -308,6 +309,41 @@ impl Scene {
         );
         (v, lines)
     }
+
+    /// 跑 `items`，假 Claude Code 在資料夾留下 `mark` 那個記號檔時按 Ctrl-C（設 stop）；回結果與按下後多久回來。
+    fn verify_stopping_at(&self, items: &[u32], mark: &str) -> (Verdict, Vec<String>, Duration) {
+        let mark = self.claude.parent().unwrap().join(mark);
+        let stop = AtomicBool::new(false);
+        let pressed = std::sync::Mutex::new(None);
+        let mut lines = Vec::new();
+        let v = std::thread::scope(|s| {
+            let watcher = s.spawn(|| {
+                let deadline = Instant::now() + Duration::from_secs(240);
+                while !mark.exists() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                *pressed.lock().unwrap() = Some(Instant::now());
+                stop.store(true, Ordering::SeqCst);
+            });
+            let v = verify_items(
+                &self.paths,
+                &self.claude,
+                &self.setup(),
+                &stop,
+                true,
+                items,
+                &mut |l| lines.push(l.to_string()),
+            );
+            stop.store(true, Ordering::SeqCst);
+            watcher.join().unwrap();
+            v
+        });
+        let took = pressed
+            .lock()
+            .unwrap()
+            .map_or(Duration::MAX, |t| t.elapsed());
+        (v, lines, took)
+    }
 }
 
 impl Drop for Scene {
@@ -479,6 +515,20 @@ fn forgotten_handback_fails_item_9() {
 #[test]
 fn new_conversation_on_handback_fails_item_9() {
     broken_fails_item("new-session", 9, "不一樣");
+}
+
+/// 第 9 項代替你的那一支一直不結束時按 Ctrl-C：幾秒內回中斷，不等滿它的 3 分鐘時限。
+/// 拿掉 `say_as_you` 等待時看 stop 那段，這支要等 3 分鐘、會紅。
+#[test]
+fn ctrl_c_while_saying_as_you_stops_within_seconds() {
+    let s = Scene::new("hang-you", "hang-you");
+    let (v, lines, took) = s.verify_stopping_at(&[9], "you-started");
+    assert!(
+        matches!(v, Verdict::Interrupted),
+        "{v:?}\n{}",
+        lines.join("\n")
+    );
+    assert!(took < Duration::from_secs(15), "按下後 {took:?} 才回來");
 }
 
 /// (b) 第 8、9 項 AI 沒照題目做（抄錯最後一行；還沒人說暗號就回報過）：沒驗成，不是沒過。
