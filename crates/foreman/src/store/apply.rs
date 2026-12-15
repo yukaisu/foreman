@@ -1336,7 +1336,8 @@ pub(super) fn upgrade(
 /// apply：逐件照判斷換。每件先看它現在用的還是不是列出那一刻的版本：不是（你在看判斷時手動換過）記
 /// `switched_by_hand`；判照舊、拿不準的記 `kept`、`unsure`；要換的，現在的狀態跟列出那一刻比
 /// （步驟狀態、進格次數、資料、退回原因；改標題、主線、去處不算動過）一樣才換，不一樣或換不過去記 `moved`。
-/// 已經有結果的跳過：被砍重來不換兩次。
+/// 已經有結果的跳過：被砍重來不換兩次。列出時 AI 正在跑的（`running`）刻意不碰、不再判，要換用 `job switch`。
+/// 換不過去（`switch_in` 被拒）只退回那件的存檔點、記 `moved`，同一批其他件照換。
 fn apply_items(tx: &Transaction, now: Millis, job: JobId) -> Result<Vec<Changed>, StoreError> {
     let to: i64 = tx.query_row(
         "SELECT to_version FROM upgrades WHERE job_id = ?1",

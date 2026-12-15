@@ -257,14 +257,17 @@ fn publish(ctx: &Ctx, file: &Path, why: Words, trial: bool) -> u8 {
     say(&line);
     // 第一次發布沒有舊版，不提改版工作。
     let first = matches!(p.outcome, PublishOutcome::Current { replaced: None });
-    if let Some(more) = upgrade_line(&p.upgrade).filter(|_| !first) {
+    if let Some(more) = upgrade_line(ctx, &p.upgrade).filter(|_| !first) {
         say(&more);
     }
     0
 }
 
 /// 發布後第二行：開了改版工作幾號、幾件、第幾次；或沒開的原因。沒換現行版、發的是改版用的表、沒有舊工作不印。
-fn upgrade_line(u: &UpgradeOpening) -> Option<String> {
+fn upgrade_line(ctx: &Ctx, u: &UpgradeOpening) -> Option<String> {
+    let db = ctx.db_flag.as_ref().map_or(String::new(), |p| {
+        format!(" --db {}", cmd_job::shell_word(&p.to_string_lossy()))
+    });
     let old_jobs = |old: i64| format!("用舊版、還沒結束的工作 {old} 件");
     Some(match u {
         UpgradeOpening::Opened {
@@ -278,7 +281,7 @@ fn upgrade_line(u: &UpgradeOpening) -> Option<String> {
                 "（有拿不準的才停下給你看）".to_string()
             };
             format!(
-                "{}：開了改版工作 {job}，AI 會逐件判斷怎麼換{look}；看判斷：foreman upgrade show {job}",
+                "{}：開了改版工作 {job}，AI 會逐件判斷怎麼換{look}；看判斷：foreman upgrade show {job}{db}",
                 old_jobs(*old)
             )
         }
@@ -286,7 +289,7 @@ fn upgrade_line(u: &UpgradeOpening) -> Option<String> {
             NoUpgrade::NotCurrent | NoUpgrade::IsUpgrade => return None,
             NoUpgrade::NoOld => "沒有用舊版、還沒結束的工作，不用開改版工作".to_string(),
             NoUpgrade::NoUpgradeTable { old } => format!(
-                "{}，照舊版走；沒開改版工作：改版用的表還沒發布過，先 foreman table publish tables/upgrade.toml --why <原因>，之後發布新版才會開",
+                "{}，照舊版走；沒開改版工作：改版用的表還沒發布過，在 repo 根目錄先 foreman table publish tables/upgrade.toml --why <原因>{db}，之後發布新版才會開",
                 old_jobs(*old)
             ),
             NoUpgrade::BadUpgradeTable { old, detail } => format!(

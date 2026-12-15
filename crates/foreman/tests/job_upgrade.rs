@@ -19,8 +19,9 @@ use foreman::engine::{Dispatch, Engine, Hand};
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
-    Actor, By, Edit, EditAct, ItemRow, JobId, JobRow, Millis, NewJob, NoUpgrade, Opening, Publish,
-    PublishOutcome, Published, Read, StoreError, SwitchAct, SwitchHow, UpgradeOpening, Words,
+    Actor, By, CheckResult, Edit, EditAct, ItemRow, ItemVerdict, JobId, JobRow, Millis, NewItem,
+    NewJob, NoUpgrade, Opening, Publish, PublishOutcome, Published, Read, StoreError, SwitchAct,
+    SwitchHow, UpgradeOpening, UpgradeWrite, Words,
 };
 use foreman_core::decide::{Event, Feedback, Status};
 use foreman_core::snapshot::{Snapshot, freeze};
@@ -630,9 +631,10 @@ fn an_upgrade_job_judges_rechecks_stops_for_you_and_switches_only_what_did_not_m
         ),
         "判了兩次都做不到，改成拿不準：move_back 做不到：新版沒有 nope 這一格".to_string(),
         "AI：在 look 後面加了一關看示意圖".to_string(),
-        format!("工作 {j2}「舊工作」停在 final → 換到新版、退回重做 mockup：工作 {j2} 的理由"),
+        format!("工作 {j2}「舊工作」停在 final → 換到新版、退回 mockup 重做：工作 {j2} 的理由"),
         format!("工作 {j7}「舊工作」停在 draft：列出時 AI 正在跑，照舊版走"),
-        "做法：a）退回看示意圖　b）照舊版做完".to_string(),
+        "a）退回看示意圖：foreman job switch".to_string(),
+        "b）照舊版做完：不用動".to_string(),
         format!("照這樣換：foreman job approve {up} --seen"),
     ] {
         assert!(shown.contains(&want), "報告沒有「{want}」：\n{shown}");
@@ -694,10 +696,17 @@ fn an_upgrade_job_judges_rechecks_stops_for_you_and_switches_only_what_did_not_m
     let shown = r.show(up);
     for want in [
         format!("工作 {j2}「舊工作」停在 final：已換到第 3 版，退回 mockup"),
-        format!("換錯了：foreman job switch-back {j2} --seen"),
+        format!(
+            "換錯了：foreman job switch-back {j2} --seen {} --why",
+            r.row(j2).version
+        ),
         format!("工作 {j1}「改過標題」停在 look：已換到第 3 版，接著走"),
         "：拿不準，照舊版做完".to_string(),
-        format!("a）foreman job switch {j4} --seen"),
+        format!(
+            "a）退回看示意圖：foreman job switch {j4} --seen {}",
+            r.row(j4).version
+        ),
+        "b）照舊版做完：不用動".to_string(),
         "--to 3 --back-to mockup --why <原因>".to_string(),
         format!("工作 {j8}「舊工作」停在 check：判斷後動過，沒換"),
         format!("工作 {j9}「舊工作」停在 look：你手動換過，現在用第 3 版"),
@@ -925,4 +934,218 @@ fn killing_the_control_program_at_any_upgrade_write_never_switches_twice_or_misc
         }
     }
     println!("砍了 {tried} 次");
+}
+
+/// 改版工作現在那一格的執行編號（在跑才有）。
+fn run_now(r: &Rig, up: JobId) -> u64 {
+    match status(&r.db, up) {
+        Status::Running { run, .. } => run,
+        other => panic!("改版工作 {up} 沒在跑：{other:?}"),
+    }
+}
+
+#[test]
+fn applying_skips_items_that_moved_in_any_way_and_keeps_going_past_a_refused_one() {
+    // 直接對寫入端送三格的結果（不經巡查與 AI 檢查），把「列出那一刻」的狀態逐欄改一項，
+    // 模擬判斷之後那件只動了那一欄：每一欄都要擋下；換不過去的那件不拖住同一批後面的。
+    let r = rig("apply-fields");
+    r.publish_snap(upgrade_snapshot(None), false);
+    r.publish(&d(1), false);
+    let jobs: Vec<JobId> = (0..6).map(|_| r.open(&d(1))).collect();
+    let (up, _, _) = opened(&r.publish(&d(3), false));
+    let fp = r.row(jobs[0]).fingerprint;
+    let mut items = Vec::new();
+    for (k, j) in jobs.iter().enumerate() {
+        let mut listed = r.row(*j).job;
+        match k {
+            1 => listed.status = Status::Pending,
+            2 => {
+                listed.facts.insert("extra".to_string(), Value::Bool(true));
+            }
+            3 => listed.feedback.push(Feedback {
+                from: 0,
+                reason: "之前的退回".to_string(),
+                by_you: true,
+            }),
+            4 => {
+                listed.entries.insert(0, 9);
+            }
+            _ => {}
+        }
+        items.push(NewItem {
+            target: *j,
+            from_version: 1,
+            from_fp: fp.clone(),
+            listed,
+            cell: Some("look".to_string()),
+            running: false,
+        });
+    }
+    let list = UpgradeWrite::List {
+        job: up,
+        run: run_now(&r, up),
+        items,
+        preview: false,
+        summary: None,
+        judge: 6,
+    };
+    r.h.upgrade(list).unwrap();
+    let event = Event::Passed {
+        run: run_now(&r, up),
+        facts: BTreeMap::new(),
+        children: None,
+    };
+    send(&r.h, up, event, Actor::Program).unwrap();
+    // 第 0 件（實際排第一）退回一格新版沒有的：檢查那層繞過了，換的時候才被擋。
+    let verdict = |k: usize, j: JobId| ItemVerdict {
+        target: j,
+        verdict: if k == 0 { "move_back" } else { "move_on" },
+        back_to: (k == 0).then(|| "zzz".to_string()),
+        reason: "理由".to_string(),
+        choices: None,
+        problem: None,
+    };
+    let check = UpgradeWrite::Check {
+        job: up,
+        run: run_now(&r, up),
+        entry: 1,
+        failed: Vec::new(),
+        verdicts: jobs
+            .iter()
+            .enumerate()
+            .map(|(k, j)| verdict(k, *j))
+            .collect(),
+        summary: None,
+        result: CheckResult::Pass { stop: false },
+    };
+    r.h.upgrade(check).unwrap();
+    r.h.upgrade(UpgradeWrite::Apply {
+        job: up,
+        run: run_now(&r, up),
+    })
+    .unwrap();
+    assert!(finished(&r, up));
+    let items = r.items(up);
+    let got: Vec<&str> = jobs.iter().map(|j| items[j].outcome.as_str()).collect();
+    assert_eq!(
+        got,
+        ["moved", "moved", "moved", "moved", "moved", "applied"]
+    );
+    assert!(
+        items[&jobs[0]]
+            .problem
+            .as_deref()
+            .unwrap()
+            .contains("換不過去"),
+        "{:?}",
+        items[&jobs[0]].problem
+    );
+    for j in &jobs[..5] {
+        assert_eq!(r.switched_by(*j), Vec::<String>::new());
+        assert_eq!(r.row(*j).fingerprint, fp);
+    }
+    assert_eq!(r.switched_by(jobs[5]), ["program"]);
+}
+
+#[test]
+fn a_work_folder_left_by_another_database_is_moved_aside_not_reused() {
+    let r = rig("stale-work");
+    let ai = r.ai();
+    r.publish(&d(1), false);
+    let [j] = old_jobs(&r, &ai, 1, &[0])[..] else {
+        unreachable!()
+    };
+    r.publish_snap(upgrade_snapshot(None), false);
+    let (up, _, _) = opened(&r.publish(&d(3), false));
+    // 資料檔重建、編號重來：AI 資料夾裡還留著別件的記號與用過的答案。
+    let dir = r.work().join(format!("j{up}")).join("upgrade").join("used");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        r.work().join(format!("j{up}.owner")),
+        r#"{"format":1,"created_at":1}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("answer-1.json"),
+        answer(vec![one(j, "keep_old", None)]).unwrap(),
+    )
+    .unwrap();
+    ai.borrow_mut()
+        .answers
+        .push_back(answer(vec![one(j, "move_on", None)]));
+    r.drive(&ai, Crash::armed(None), &|r| at_look(r, up));
+    assert_eq!(
+        r.items(up)[&j].verdict.as_deref(),
+        Some("move_on"),
+        "用的是這次交的答案"
+    );
+    let moved_aside = std::fs::read_dir(r.work())
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("j{up}.old-"))
+        })
+        .count();
+    assert_eq!(moved_aside, 1);
+}
+
+#[test]
+fn a_database_read_error_is_retried_next_round_not_parked() {
+    let r = rig("db-error");
+    let ai = r.ai();
+    r.publish(&d(1), false);
+    let [j] = old_jobs(&r, &ai, 1, &[0])[..] else {
+        unreachable!()
+    };
+    r.publish_snap(upgrade_snapshot(None), false);
+    let (up, _, _) = opened(&r.publish(&d(3), false));
+    ai.borrow_mut()
+        .answers
+        .push_back(answer(vec![one(j, "move_on", None)]));
+    // list 那格讀改版的件時資料檔出錯：巡查下一輪再來，不停下等人。
+    r.conn()
+        .execute_batch("ALTER TABLE upgrade_items RENAME TO hidden")
+        .unwrap();
+    let mut e = r.engine(&ai, Crash::armed(None));
+    for round in 0..3 {
+        e.tick(at(round)).unwrap();
+    }
+    assert!(
+        matches!(status(&r.db, up), Status::Running { step: 0, .. }),
+        "{:?}",
+        status(&r.db, up)
+    );
+    r.conn()
+        .execute_batch("ALTER TABLE hidden RENAME TO upgrade_items")
+        .unwrap();
+    drop(e);
+    r.drive(&ai, Crash::armed(None), &|r| at_look(r, up));
+}
+
+#[test]
+fn upgrade_show_says_what_is_wrong_with_its_arguments() {
+    let r = rig("show-args");
+    r.publish(&d(1), false);
+    let j = r.open(&d(1));
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_foreman"))
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    let db = r.db.to_string_lossy().into_owned();
+    assert_eq!(run(&["upgrade", "show"]).0, Some(2));
+    assert_eq!(run(&["upgrade", "list", "--db", &db]).0, Some(2));
+    assert_eq!(run(&["upgrade", "show", "0", "--db", &db]).0, Some(2));
+    assert_eq!(run(&["upgrade", "show", "1", "2", "--db", &db]).0, Some(2));
+    let (code, out) = run(&["upgrade", "show", "--db", &db, &j.to_string()]);
+    assert_eq!(code, Some(1));
+    assert!(out.contains(&format!("工作 {j} 不是改版工作")), "{out}");
 }

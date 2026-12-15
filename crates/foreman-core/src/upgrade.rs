@@ -117,7 +117,8 @@ pub const ANSWER_FORMAT: &str = r#"答案檔 upgrade/answer.json 是一份 JSON�
 
 - 每件列出的工作剛好一筆；verdict 只能是 keep_old、move_on、move_back、unsure。
 - move_back 一定要寫 back_to；move_on、move_back 只能用那件「做得到的換法」裡列的。
-- unsure 的 choices 寫 2 到 3 個，verdict 不能是 unsure。
+- unsure 的 choices 寫 2 到 3 個，key 不重複、text 不空，verdict 不能是 unsure。
+- back_to 只寫在 move_back（含做法裡的），choices 只寫在 unsure。
 - 多寫別的欄位、寫了沒列出的工作，整份退回重寫。"#;
 
 /// 一件要判的舊工作：編號、列出那一刻的狀態、它用的舊版與要換去的新版。
@@ -216,6 +217,12 @@ fn judge_one(l: &Listed, item: &AnswerItem) -> Result<Judged, String> {
     if item.reason.trim().is_empty() {
         return Err("沒寫理由".to_string());
     }
+    if item.verdict != Verdict::MoveBack && item.back_to.is_some() {
+        return Err("只有 move_back 寫 back_to".to_string());
+    }
+    if item.verdict != Verdict::Unsure && !item.choices.is_empty() {
+        return Err("只有 unsure 寫 choices".to_string());
+    }
     let back_to = match item.verdict {
         Verdict::MoveBack => match &item.back_to {
             Some(t) if !t.trim().is_empty() => Some(t.clone()),
@@ -230,6 +237,7 @@ fn judge_one(l: &Listed, item: &AnswerItem) -> Result<Judged, String> {
             way_ok(l, item.verdict, back_to.as_deref(), &item.reason)?;
         }
         Verdict::Unsure => {
+            choices_ok(&item.choices)?;
             let mut why_not = Vec::new();
             for c in &item.choices {
                 match way_ok(l, c.verdict, c.back_to.as_deref(), &c.text) {
@@ -255,11 +263,30 @@ fn judge_one(l: &Listed, item: &AnswerItem) -> Result<Judged, String> {
     })
 }
 
+/// 拿不準的做法清單本身：最多 3 個、每個的代號與說明不空、代號不重複（給你選時靠代號分）。
+fn choices_ok(choices: &[Choice]) -> Result<(), String> {
+    if choices.len() > 3 {
+        return Err(format!("拿不準的做法最多 3 個，寫了 {} 個", choices.len()));
+    }
+    for (i, c) in choices.iter().enumerate() {
+        if c.key.trim().is_empty() || c.text.trim().is_empty() {
+            return Err("拿不準的做法要寫 key 與 text".to_string());
+        }
+        if choices[..i].iter().any(|d| d.key == c.key) {
+            return Err(format!("拿不準的做法 key {} 重複", c.key));
+        }
+    }
+    Ok(())
+}
+
 /// 一個換法照列出那一刻的狀態做不做得到。
 fn way_ok(l: &Listed, verdict: Verdict, back_to: Option<&str>, why: &str) -> Result<(), String> {
     let how = match (verdict, back_to) {
-        (Verdict::KeepOld, _) => return Ok(()),
+        (Verdict::KeepOld, None) => return Ok(()),
         (Verdict::Unsure, _) => return Err("做法不能是 unsure".to_string()),
+        (Verdict::KeepOld | Verdict::MoveOn, Some(_)) => {
+            return Err("只有 move_back 寫 back_to".to_string());
+        }
         (Verdict::MoveOn, _) => How::MoveOn,
         (Verdict::MoveBack, Some(to)) => How::MoveBack {
             to: to.to_string(),

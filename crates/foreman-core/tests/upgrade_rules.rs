@@ -219,6 +219,44 @@ fn each_kind_of_bad_item_fails_only_that_item() {
             "拿不準的做法沒有一個做得到",
         ),
         (
+            "move_on 帶 back_to",
+            serde_json::json!([item(1, "move_on", Some("look")), good2.clone()]),
+            "只有 move_back 寫 back_to",
+        ),
+        (
+            "keep_old 帶 choices",
+            serde_json::json!([{"job": 1, "verdict": "keep_old", "reason": "r",
+                "choices": [{"key": "a", "verdict": "move_on", "text": "接著走"}]}, good2.clone()]),
+            "只有 unsure 寫 choices",
+        ),
+        (
+            "做法的 move_on 帶 back_to",
+            serde_json::json!([{"job": 1, "verdict": "unsure", "reason": "不確定",
+                "choices": [{"key": "a", "verdict": "move_on", "back_to": "look", "text": "接著走"}]},
+                good2.clone()]),
+            "只有 move_back 寫 back_to",
+        ),
+        (
+            "做法 key 重複",
+            serde_json::json!([{"job": 1, "verdict": "unsure", "reason": "不確定",
+                "choices": [{"key": "a", "verdict": "move_on", "text": "接著走"},
+                            {"key": "a", "verdict": "keep_old", "text": "照舊"}]}, good2.clone()]),
+            "key a 重複",
+        ),
+        (
+            "做法說明空",
+            serde_json::json!([{"job": 1, "verdict": "unsure", "reason": "不確定",
+                "choices": [{"key": "a", "verdict": "move_on", "text": " "}]}, good2.clone()]),
+            "要寫 key 與 text",
+        ),
+        (
+            "做法太多",
+            serde_json::json!([{"job": 1, "verdict": "unsure", "reason": "不確定",
+                "choices": (["a", "b", "c", "d"].map(|k| serde_json::json!({"key": k, "verdict": "keep_old", "text": "照舊"})))},
+                good2.clone()]),
+            "最多 3 個",
+        ),
+        (
             "拿不準沒列做法",
             serde_json::json!([{"job": 1, "verdict": "unsure", "reason": "不確定"}, good2.clone()]),
             "沒列做法",
@@ -230,6 +268,43 @@ fn each_kind_of_bad_item_fails_only_that_item() {
         assert!(w.contains(want), "{name}：原因是「{w}」");
         assert_eq!(results(&c)[1], Ok("keep_old"), "{name}：別件不受影響");
     }
+}
+
+#[test]
+fn moving_on_that_cannot_happen_is_refused_even_as_a_choice() {
+    // 第 2 件停在 final：新版把 final 換成關卡（種類變了），照新版接著走做不到。
+    let c = case();
+    let new = frozen(
+        &NEW.replace(
+            "kind = \"ai\"\nprompt = \"final.md\"",
+            "kind = \"gate\"\ntitle = \"最後\"",
+        ),
+        "",
+    );
+    let l = [Listed {
+        job: 2,
+        state: &c.at_final,
+        old: &c.old,
+        new: &new,
+    }];
+    let text = serde_json::json!({"items": [item(2, "move_on", None)]}).to_string();
+    let w = why(&check(&l, Some(&text)), 0);
+    assert!(w.contains("move_on 做不到"), "{w}");
+    let text = serde_json::json!({"items": [{"job": 2, "verdict": "unsure", "reason": "不確定", "choices": [
+        {"key": "a", "verdict": "move_on", "text": "接著走"},
+        {"key": "b", "verdict": "unsure", "text": "再想想"},
+        {"key": "c", "verdict": "keep_old", "text": "照舊"}]}]})
+    .to_string();
+    let checked = check(&l, Some(&text));
+    let keys: Vec<&str> = checked.items[0]
+        .1
+        .as_ref()
+        .unwrap()
+        .choices
+        .iter()
+        .map(|x| x.key.as_str())
+        .collect();
+    assert_eq!(keys, ["c"], "做不到的 move_on 與 unsure 做法都拿掉");
 }
 
 #[test]
@@ -398,7 +473,8 @@ fn the_question_file_has_reasons_full_changes_positions_ways_and_the_format() {
         "寫最後的說明，附上示意圖",
         "#### 工作 1「還在看」",
         "- 現在：停在 look 等人：關卡",
-        "- 做得到的換法：keep_old、move_on",
+        "- 做得到的換法：keep_old、move_on、move_back 到 look\n",
+        "- 做得到的換法：keep_old、move_on、move_back 到 final\n",
         "#### 工作 2「快做完的」",
         "- 現在：停在 final 等人：不過：說明不夠",
         "- 走過的格子：look（1 次）、send（1 次）、final（1 次）",

@@ -85,8 +85,22 @@ struct Owner {
 /// 先替一件還沒起過工人的工作備好 AI 的資料夾、寫上歸屬記號：之後起工人時照記號沿用、不搬開（`prepare_work`）。
 /// 給要在 AI 動手前先放檔的用：`claude-check` 第 7 項、改版工作寫題目檔（`engine/upgrade.rs`）；
 /// 正式派工由 `prepare_work` 自己建。
+/// 已經有資料夾、記號卻不是這件的（例如資料檔重建、編號重來）：跟 `prepare_work` 一樣先整個搬開，不沿用別人的檔。
 pub fn claim_work(work_root: &Path, job: JobId, created_at: Millis) -> Result<PathBuf, String> {
     let work = work_root.join(format!("j{job}"));
+    let owner = read_json::<Owner>(work_root, &format!("j{job}.owner"), OWNER_FORMAT);
+    if let Err(ReadError::Io(e)) = &owner {
+        return Err(format!(
+            "AI 資料夾 {} 的歸屬記號讀不到：{e}",
+            work.display()
+        ));
+    }
+    let ours = matches!(owner, Ok(Some(o)) if o.created_at == created_at);
+    if !ours && std::fs::read_dir(&work).is_ok_and(|mut d| d.next().is_some()) {
+        let old = work_root.join(format!("j{job}.old-{}", super::run::now_ms()));
+        std::fs::rename(&work, &old)
+            .map_err(|e| format!("舊的 AI 資料夾 {} 搬不開：{e}", work.display()))?;
+    }
     std::fs::create_dir_all(&work)
         .map_err(|e| format!("建不了 AI 的資料夾 {}：{e}", work.display()))?;
     write_owner(work_root, job, created_at)?;

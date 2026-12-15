@@ -1034,19 +1034,15 @@ fn open_upgrade(
         Err(StoreError::BadGiven(detail)) => {
             return skip(NoUpgrade::BadUpgradeTable { old, detail });
         }
+        // 其他錯（例如存的改版用的表凍結內容壞了）整筆退、這次發布也不算：刻意大聲失敗，
+        // 重發一次改版用的表（它自己發布不開改版工作）就恢復。
         Err(e) => return Err(e),
     };
     tx.execute(
         "INSERT INTO upgrades (job_id, table_name, to_version, at) VALUES (?1, ?2, ?3, ?4)",
         params![job, name, to, now],
     )?;
-    let done_before: i64 = tx.query_row(
-        "SELECT count(*) FROM upgrades u JOIN jobs j ON j.id = u.job_id \
-         WHERE j.status = 'done' AND EXISTS \
-         (SELECT 1 FROM upgrade_items i WHERE i.upgrade = u.job_id AND i.verdict IS NOT NULL)",
-        [],
-        |r| r.get(0),
-    )?;
+    let done_before = super::read::upgrades_seen(tx, job)?;
     Ok(UpgradeOpening::Opened {
         job,
         old,

@@ -10,7 +10,7 @@
 //! - apply：交給資料檔那邊逐件換（`store/apply.rs` 的 `apply_items`）。
 //!
 //! 做不下去的（沒設 AI 資料夾、讀不到凍結的表、寫不了題目檔）送「沒做完」，改版工作停下等你按再試；
-//! 資料檔本身讀不了回 `Err`，巡查下一輪再來。
+//! 資料檔暫時讀不了（`Db`、`Io`）照巡查的 Retry，下一輪再來。
 
 use super::outside::Outside;
 use super::{Engine, Hand, Outcome, Store, outcome_of};
@@ -25,13 +25,25 @@ use foreman_core::upgrade::{self, Group, Listed, Question, Settled, Verdict};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// 做不下去：原因寫給你看，改版工作停下等你。
-struct Stuck(String);
+/// `ITEM_OUTCOMES` 裡「列出還沒判」「列出時 AI 正在跑」那兩個。
+const LISTED: &str = crate::store::ITEM_OUTCOMES[0];
+const RUNNING: &str = crate::store::ITEM_OUTCOMES[1];
+
+/// 做不下去：原因寫給你看，改版工作停下等你。帶著資料檔暫時讀不了的錯（`Db`、`Io`）時不停，巡查下一輪再來。
+struct Stuck(String, Option<StoreError>);
 
 impl From<StoreError> for Stuck {
     fn from(e: StoreError) -> Stuck {
-        Stuck(e.to_string())
+        let why = e.to_string();
+        match e {
+            StoreError::Db(_) | StoreError::Io(_) | StoreError::Closed => Stuck(why, Some(e)),
+            _ => Stuck(why, None),
+        }
     }
+}
+
+fn stuck(why: String) -> Stuck {
+    Stuck(why, None)
 }
 
 /// 改版那一格的入口。`r` 是改版工作本身。
@@ -47,18 +59,17 @@ pub(super) fn run<S: Store, H: Hand, O: Outside>(
         "upgrade-list" => list(e, r, run),
         "upgrade-check" => check(e, r, run, entry),
         "upgrade-apply" => Ok(UpgradeWrite::Apply { job, run }),
-        other => Err(Stuck(format!("動作 {other} 還沒有程式"))),
+        other => Err(stuck(format!("動作 {other} 還沒有程式"))),
     };
     let write = match write {
         Ok(w) => w,
-        Err(Stuck(why)) => {
-            return e.send(job, Event::Broken { run, reason: why });
-        }
+        Err(Stuck(_, Some(err))) => return outcome_of(job, Err(err)),
+        Err(Stuck(why, None)) => return e.send(job, Event::Broken { run, reason: why }),
     };
     outcome_of(job, e.store.upgrade(write).map(|_| ()))
 }
 
-/// 資料檔本身讀不了的錯往外丟（巡查下一輪再來），其他的變成做不下去。
+/// 資料檔的錯包成做不下去；暫時讀不了的（`Db`、`Io`）帶著錯，`run` 照巡查的 Retry 下一輪再來。
 fn db<T>(r: Result<T, StoreError>) -> Result<T, Stuck> {
     r.map_err(Stuck::from)
 }
@@ -68,7 +79,7 @@ fn the_upgrade<S: Store, H: Hand, O: Outside>(
     job: JobId,
 ) -> Result<UpgradeRow, Stuck> {
     db(e.reader.upgrade(job))?
-        .ok_or_else(|| Stuck("這件不是改版工作（資料檔沒有它的改版紀錄）".to_string()))
+        .ok_or_else(|| stuck("這件不是改版工作（資料檔沒有它的改版紀錄）".to_string()))
 }
 
 /// 這張表第 `version` 版的凍結內容。
@@ -78,7 +89,7 @@ fn version<S: Store, H: Hand, O: Outside>(
     version: i64,
 ) -> Result<Frozen, Stuck> {
     let fp = db(e.reader.fingerprint_of(table, version))?
-        .ok_or_else(|| Stuck(format!("{table} 表沒有登記第 {version} 版")))?;
+        .ok_or_else(|| stuck(format!("{table} 表沒有登記第 {version} 版")))?;
     db(e.reader.frozen(&fp))
 }
 
@@ -90,8 +101,8 @@ fn upgrade_dir<S: Store, H: Hand, O: Outside>(
     let root = e
         .work
         .as_ref()
-        .ok_or_else(|| Stuck("巡查沒設 AI 的資料夾，題目檔、答案檔放不下去".to_string()))?;
-    let work = claim_work(root, r.row.id, r.row.created_at).map_err(Stuck)?;
+        .ok_or_else(|| stuck("巡查沒設 AI 的資料夾，題目檔、答案檔放不下去".to_string()))?;
+    let work = claim_work(root, r.row.id, r.row.created_at).map_err(stuck)?;
     Ok(work.join("upgrade"))
 }
 
@@ -103,7 +114,7 @@ fn list<S: Store, H: Hand, O: Outside>(
     let job = r.row.id;
     let up = the_upgrade(e, job)?;
     let (current, trial) = db(e.reader.table_state(&up.table))?
-        .ok_or_else(|| Stuck(format!("{} 表沒發布過", up.table)))?;
+        .ok_or_else(|| stuck(format!("{} 表沒發布過", up.table)))?;
     let existing = db(e.reader.upgrade_items(job))?;
     if current != up.to && existing.is_empty() {
         return Ok(UpgradeWrite::List {
@@ -146,7 +157,7 @@ fn list<S: Store, H: Hand, O: Outside>(
                     from_fp: i.from_fp.clone(),
                     listed: listed_job(i)?,
                     cell: i.cell.clone(),
-                    running: i.outcome == crate::store::ITEM_OUTCOMES[1],
+                    running: i.outcome == RUNNING,
                 })
             })
             .collect::<Result<_, Stuck>>()?
@@ -157,7 +168,7 @@ fn list<S: Store, H: Hand, O: Outside>(
         let dir = upgrade_dir(e, r)?;
         std::fs::create_dir_all(&dir)
             .and_then(|()| std::fs::write(dir.join("input.md"), text))
-            .map_err(|err| Stuck(format!("題目檔寫不進 {}：{err}", dir.display())))?;
+            .map_err(|err| stuck(format!("題目檔寫不進 {}：{err}", dir.display())))?;
     }
     let preview = db(e.reader.upgrades_seen(job))? < 3;
     Ok(UpgradeWrite::List {
@@ -185,7 +196,7 @@ fn cell_of(job: &Job, old: &Frozen) -> Option<String> {
 
 fn listed_job(i: &ItemRow) -> Result<Job, Stuck> {
     serde_json::from_str(&i.listed)
-        .map_err(|err| Stuck(format!("工作 {} 列出時的狀態讀不回來：{err}", i.target)))
+        .map_err(|err| stuck(format!("工作 {} 列出時的狀態讀不回來：{err}", i.target)))
 }
 
 /// 組題目檔：每組舊版附上它到新版之間每次發布的原因。
@@ -250,7 +261,7 @@ fn check<S: Store, H: Hand, O: Outside>(
     let up = the_upgrade(e, job)?;
     let items: Vec<ItemRow> = db(e.reader.upgrade_items(job))?
         .into_iter()
-        .filter(|i| i.outcome == crate::store::ITEM_OUTCOMES[0])
+        .filter(|i| i.outcome == LISTED)
         .collect();
     let pass = |stop| UpgradeWrite::Check {
         job,
@@ -293,6 +304,7 @@ fn check<S: Store, H: Hand, O: Outside>(
             let n = i
                 .failed_at
                 .iter()
+                // 不算這次進格：照理記進 failed_at 跟交回結果同一筆寫入，不會重做到記過的那次；保險。
                 .filter(|at| **at > since && **at != entry)
                 .count();
             (i.target, u32::try_from(n).unwrap_or(u32::MAX))
@@ -340,7 +352,7 @@ fn check<S: Store, H: Hand, O: Outside>(
 fn take_answer(dir: &Path, entry: u32) -> Result<Option<String>, Stuck> {
     let used = dir.join("used").join(format!("answer-{entry}.json"));
     let fresh = dir.join("answer.json");
-    let io = |what: &str, err: std::io::Error| Stuck(format!("答案檔{what}：{err}"));
+    let io = |what: &str, err: std::io::Error| stuck(format!("答案檔{what}：{err}"));
     if !used.exists() {
         if !fresh.exists() {
             return Ok(None);

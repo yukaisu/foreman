@@ -454,7 +454,7 @@ $F table publish "$T/fake/upgrade.toml" --why "改版用的表（假 AI）" --db
 $F table publish examples/tables/next-mockup/demo-gates.toml --why "加一關看示意圖" --db "$DB"
 ```
 
-最後一行應該看到兩行：`發布了：demo-gates 表第 2 版（格式 1，4 格），現在是現行版（原本是第 1 版）`，與 `用舊版、還沒結束的工作 2 件：開了改版工作 3，AI 會逐件判斷怎麼換（前三次改版先給你看，這是第 1 次）；看判斷：foreman upgrade show 3`。改版工作要巡查推著走，在前景跑十幾秒：
+最後一行應該看到兩行：`發布了：demo-gates 表第 2 版（格式 1，4 格），現在是現行版（原本是第 1 版）`，與 `用舊版、還沒結束的工作 2 件：開了改版工作 3，AI 會逐件判斷怎麼換（前三次改版先給你看，這是第 1 次）；看判斷：foreman upgrade show 3 --db /tmp/foreman-upgrade/foreman.db`。改版工作要巡查推著走，在前景跑十幾秒：
 
 ```
 timeout 20 $F run --ledger "$T/ledger" --tables "$T/fake" --db "$DB" --every 200

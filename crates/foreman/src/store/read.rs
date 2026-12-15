@@ -54,6 +54,18 @@ fn upgrade_row(r: &Row) -> rusqlite::Result<UpgradeRow> {
     })
 }
 
+/// 走完、而且判到過至少一件的改版工作件數，不算 `except` 那件。list 那格算「前三次先給你看」與發布時印
+/// 「這是第幾次」共用這一句，兩邊才不會說的跟做的不一樣。
+pub(super) fn upgrades_seen(conn: &Connection, except: JobId) -> Result<i64, StoreError> {
+    Ok(conn.query_row(
+        "SELECT count(*) FROM upgrades u JOIN jobs j ON j.id = u.job_id \
+         WHERE u.job_id <> ?1 AND j.status = 'done' AND EXISTS \
+         (SELECT 1 FROM upgrade_items i WHERE i.upgrade = u.job_id AND i.verdict IS NOT NULL)",
+        [except],
+        |r| r.get(0),
+    )?)
+}
+
 /// 一件子工作「還沒結束」：狀態欄 `status` 不是做完、取消。狀態讀不出來（`status` 是 NULL）算沒結束。
 /// `children`、`waiting_parents` 與 `apply.rs` 的 `walk` 都用這一句。
 pub(super) fn child_open(status: &str) -> String {
@@ -605,13 +617,7 @@ impl Reader {
 
     /// 走完、而且判到過至少一件的改版工作件數，不算 `except` 那件（算「前三次先給你看」）。
     pub fn upgrades_seen(&self, except: JobId) -> Result<i64, StoreError> {
-        Ok(self.conn.query_row(
-            "SELECT count(*) FROM upgrades u JOIN jobs j ON j.id = u.job_id \
-             WHERE u.job_id <> ?1 AND j.status = 'done' AND EXISTS \
-             (SELECT 1 FROM upgrade_items i WHERE i.upgrade = u.job_id AND i.verdict IS NOT NULL)",
-            [except],
-            |r| r.get(0),
-        )?)
+        upgrades_seen(&self.conn, except)
     }
 
     /// 改版工作列出的每件，照工作編號排。`failed_at` 讀不懂回 `BadState`。
