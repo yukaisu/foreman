@@ -49,7 +49,7 @@ pub const USAGE: &str = "用法：
                                       只用在這台機器驗過的版本，一個都沒有時先驗（約 3 分鐘）；驗不過結束碼 78。
                                       開著時每 10 分鐘看一次版本，新版在背景驗、過了才換
                                       --ai-path-prepend：把這個資料夾排到 AI 找程式的最前面
-                                      --claude-every：開著時每幾毫秒看一次版本（測試用，預設與上限 600000）
+                                      --claude-every：開著時每幾毫秒看一次版本（測試用，預設與上限都是 600000）
   foreman service install --ledger <流水帳> --tables <步驟表資料夾> [--db <資料檔>] [--name <名字>] [--runtime]
                                       把巡查裝成使用者層的常駐服務：開機自己起，被砍掉 1 秒後系統自己起回來
   foreman service remove [--name <名字>] [--runtime]

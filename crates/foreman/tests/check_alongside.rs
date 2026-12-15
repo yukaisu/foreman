@@ -4,7 +4,9 @@
 //!
 //! 邊界：真的起編好的執行檔、真的經過使用者層 systemd 起兩套工人；Claude Code 是假扮的小腳本（tests/claude_fake/），
 //! 新版驗的是完整七項（只跑部分項不會記成驗過，就測不到換版），約 2～3 分鐘。每次起執行檔都把 `HOME` 指到這支測試的暫存資料夾。
-//! 保護不到：真的 Claude Code（tests/claude_real.rs）；什麼時候看版本、只印一次、退回（tests/claude_keeper.rs）。
+//! 保護不到：真的 Claude Code（tests/claude_real.rs）；什麼時候看版本、只印一次、退回（tests/claude_keeper.rs）；
+//! 上次的驗的工人是開場那一步收的、還是背景重驗開始時收的，這裡分不出來（兩步都會收），守「開場先收」的是
+//! tests/cli_run_claude.rs 被砍那列（第二次開不用驗）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod claude_fake;
@@ -245,7 +247,7 @@ fn killed_while_both_kinds_of_workers_run_then_restart_cleans_up_and_switches() 
 
     let mut again = s.run();
     again.wait_line("巡查開始", Duration::from_secs(20));
-    // 上次的驗的工人（同一支程序）一個都不在：開場收掉了。之後背景重驗會起新的，名字可能一樣、程序不一樣。
+    // 上次的驗的工人（同一支程序）一個都不在。之後背景重驗會起新的，名字可能一樣、程序不一樣。
     let until = Instant::now() + Duration::from_secs(30);
     loop {
         let left: Vec<ProcId> = s

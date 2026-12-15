@@ -260,6 +260,7 @@ impl Rig {
     }
 
     /// 等假的驗被叫到 `n` 次（它先跑一次 `--version` 才記，機器忙時要一點時間）。
+    /// 5 秒：平常幾毫秒；到 5 秒還沒被叫是背景驗根本沒起，讓測試紅、不要調大。
     fn wait_calls(&self, n: usize) {
         let began = Instant::now();
         while self.fake.calls().len() < n {

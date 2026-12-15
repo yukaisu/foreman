@@ -476,11 +476,16 @@ fn killed_during_the_check_leftovers_are_swept_at_next_start() {
     seed_passed(&s.paths, &fake, "2.1.346", 1);
     let mut again = s.run();
     again.wait_line("巡查開始", Duration::from_secs(20));
-    assert!(
-        s.alive_checkers().is_empty(),
-        "上次留下的驗的工人沒收掉：\n{}",
-        again.text()
-    );
+    // 收是「送砍就回」、系統還在收的也算活著：等到不在，最多 5 秒（沒收的話會一直活著，不會等成假綠）。
+    let until = Instant::now() + Duration::from_secs(5);
+    while !s.alive_checkers().is_empty() {
+        assert!(
+            Instant::now() < until,
+            "上次留下的驗的工人沒收掉：\n{}",
+            again.text()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
     again.signal("TERM");
     assert_eq!(
         again.wait(Duration::from_secs(10)).code(),

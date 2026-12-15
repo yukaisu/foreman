@@ -408,7 +408,8 @@ pub fn keep_two(paths: &Paths, current: &str) -> Vec<String> {
 }
 
 /// 拿紀錄的鎖，拿不到隔 20 毫秒再試、最多 5 次：同一支程式別的執行緒剛開子程序時，子程序換成別的程式之前
-/// 會暫時帶著剛關掉的鎖檔，那一瞬間拿不到。真的有人在驗就放棄（最多多等 0.1 秒）。
+/// 會暫時帶著剛關掉的鎖檔，那一瞬間拿不到。換成別的程式只要幾毫秒，0.1 秒是留了餘裕；真的有人在驗就放棄，
+/// 換版那一輪巡查最多晚 0.1 秒。什麼時候改：換版時常印不出「刪掉不再用的」、下一次換版才刪時拉長。
 fn lock_briefly(paths: &Paths) -> Option<claude_versions::Held> {
     for _ in 0..5 {
         match claude_versions::take_lock(paths) {
