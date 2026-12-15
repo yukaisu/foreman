@@ -27,7 +27,8 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         Err(e) => return report(ctx, &e),
     };
     let row = &read.row;
-    // 做完、取消的工作讀的那一層不讀回步驟表；這裡要印格子名，自己補讀一次（只讀）。
+    // 做完、取消的工作讀的那一層判等你不讀回步驟表（做完的只為進度格讀，讀壞不連累，也不放進 `table`）；
+    // 這裡要印格子名，自己補讀一次（只讀）。
     // 讀不回來（凍結的內容壞了、不見了）照印其他欄、格子只印序號並寫原因；資料檔本身出錯照常回報。
     let (finished_table, table_error) = match &read.table {
         Some(_) => (None, None),
