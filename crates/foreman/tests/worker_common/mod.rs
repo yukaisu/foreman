@@ -19,6 +19,31 @@ pub const BEAT_MS: u64 = 50;
 /// 起工人時最多等多久；超過就砍掉工人、這列失敗（改壞時不會讓 CI 卡滿 15 分鐘）。
 pub const WORKER_LIMIT: Duration = Duration::from_secs(10);
 
+/// 寫一支 sh 腳本（`body` 前面自動加開頭行與 `--warm` 就結束那行），先反覆用 `--warm` 執行到起得來才回。
+/// 剛寫好的檔，同一支測試程式裡別的測試開子程序那一瞬間會暫時帶著它的寫入端，這時執行回「檔案忙碌」、
+/// 腳本根本沒跑到。讀版本號、數重試次數的測試要驗的是程式本身怎麼處理，所以先把這種起不來排除在外。
+/// 每 20 毫秒試一次、最多 2 秒：子程序換成別的程式只要幾毫秒，2 秒是留百倍餘裕；真的到 2 秒還起不來
+/// 就不是這種暫時的忙碌，直接讓測試紅，不要調大。
+pub fn ready_script(path: &Path, body: &str) {
+    std::fs::write(
+        path,
+        format!("#!/bin/sh\n[ \"$1\" = --warm ] && exit 0\n{body}"),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        path,
+        <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
+    )
+    .unwrap();
+    for _ in 0..100 {
+        if Command::new(path).arg("--warm").status().is_ok() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("{} 2 秒內都起不來", path.display());
+}
+
 /// 這支測試自己的空資料夾（帶程序編號與名字，跑之前先清空；跑完不刪，留著給失敗時查）。
 pub fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("foreman-worker-{}-{name}", std::process::id()));

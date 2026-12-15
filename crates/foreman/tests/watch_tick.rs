@@ -238,6 +238,11 @@ fn config(runs: &Path) -> Config {
 }
 
 fn rig(name: &str) -> Rig {
+    rig_program(name, None)
+}
+
+/// 同 `rig`，派工單的 AI 程式由換版那一格給（`program`）。
+fn rig_program(name: &str, program: Option<watch::AiProgram>) -> Rig {
     let dir = temp_dir(&format!("watch-{name}"));
     let (db, runs) = (dir.join("foreman.db"), dir.join("runs"));
     std::fs::create_dir_all(&runs).unwrap();
@@ -245,13 +250,9 @@ fn rig(name: &str) -> Rig {
     let writer = Writer::open(&db, clock.clock()).unwrap();
     let h = writer.handle();
     let sys = Sys::default();
-    let watcher = Watcher::new(
-        h.clone(),
-        Reader::open(&db).unwrap(),
-        sys.clone(),
-        config(&runs),
-    )
-    .unwrap();
+    let mut config = config(&runs);
+    config.ai_program = program;
+    let watcher = Watcher::new(h.clone(), Reader::open(&db).unwrap(), sys.clone(), config).unwrap();
     let engine = Engine::new(
         h.clone(),
         Reader::open(&db).unwrap(),
@@ -406,6 +407,9 @@ impl Rig {
             run: Some(run),
             outcome,
             conversation_id: None,
+            ai_error: None,
+            api_key_source: None,
+            result_line_at: None,
         };
         write_finish(&dir, &f).unwrap();
     }
@@ -1782,11 +1786,109 @@ fn row_50_owner_unreadable_from_disk_moves_nothing_and_retries() {
     assert!(named(&work_root(&r.runs), "j1.old-").is_empty());
 }
 
+/// `AI1` 的下一版：最前面插一個關卡，AI 那格從第 0 格變第 1 格。
+const AI1_PRE: &str = r#"title = "一格 AI"
+name = "ai1"
+format = 1
+
+[[step]]
+id = "pre"
+kind = "gate"
+title = "先看需求"
+
+[[step]]
+id = "x"
+kind = "ai"
+prompt = "p/a.md"
+"#;
+
 #[test]
-fn row_51_worker_started_this_round_counts_as_alive_for_the_next_run() {
+fn row_51_halted_ai_switched_to_another_position_is_still_interrupted() {
+    // 被停掉的 AI 格換到步驟表新版、位置從第 0 格變第 1 格，再開始：派工單照樣說上次被中斷
+    // （換版把每次執行的格子序號跟著改了），格子名與第幾次進格不變，所以改動清單沿用同一份底
+    // （底的檔名只看這兩個，見 worker/collect.rs 的 `base_name`）。
+    // 拿掉換版時改每次執行格子序號那段（store/apply.rs 的 `renumber`）這列會紅。
+    let mut r = rig("r51");
+    let h = r.h.clone();
+    let publish = |table: &str| {
+        let p = foreman::store::Publish {
+            snapshot: snapshot_of(table, "做一件事"),
+            trial: false,
+            why: foreman::store::Words::new("測試").unwrap(),
+        };
+        h.publish_table(p, foreman::store::By::Cli).unwrap().version
+    };
+    publish(AI1);
+    let job = r.open(AI1);
+    r.tick();
+    move_to(
+        &r.h,
+        job,
+        foreman::store::Move::To(foreman::store::Shelf::Paused),
+        P,
+    )
+    .unwrap();
+    r.tick();
+    r.die(job, 1);
+    r.tick();
+    assert_eq!(r.run_row(job, 1).result.as_deref(), Some("halted"));
+    assert_eq!(publish(AI1_PRE), 2);
+    let seen = match Reader::open(&r.db).unwrap().job(job).unwrap().unwrap() {
+        Read::Ok(x) => x.row.version,
+        Read::Unreadable(u) => panic!("{}", u.error),
+    };
+    r.h.switch_table(foreman::store::SwitchAct {
+        job,
+        to: 2,
+        how: foreman::store::SwitchHow::MoveOn,
+        why: foreman::store::Words::new("換版").unwrap(),
+        seen,
+        by: foreman::store::By::Cli,
+    })
+    .unwrap();
+    assert_eq!(r.run_row(job, 1).step, 1, "上次那列的格子序號換成新版的");
+    bring_in_and_start(&r.h, job);
+    r.tick();
+    let (first, again) = (r.order(job, 1), r.order(job, 2));
+    assert!(again.interrupted, "換版後再開始，仍是被中斷的那一次進格");
+    assert_eq!((first.step, again.step), (0, 1));
+    assert_eq!(
+        (&again.step_name, again.entry),
+        (&first.step_name, first.entry)
+    );
+}
+
+#[test]
+fn row_52_switching_the_ai_program_changes_only_orders_written_after() {
+    let slot = watch::AiProgram::new("/opt/claude-a".to_string());
+    let mut r = rig_program("r52", Some(slot.clone()));
+    let first = r.open(AI1);
+    r.tick();
+    assert_eq!(
+        r.order(first, 1).ai.argv,
+        vec!["/opt/claude-a", "fake-ai"],
+        "第一個換成那一格的值，其餘照 ai_argv"
+    );
+    slot.set("/opt/claude-b".to_string());
+    let second = r.open(AI1);
+    r.tick();
+    assert_eq!(
+        r.order(second, 1).ai.argv[0],
+        "/opt/claude-b",
+        "換版之後新派的用新的"
+    );
+    assert_eq!(
+        r.order(first, 1).ai.argv[0],
+        "/opt/claude-a",
+        "之前寫好的派工單不動"
+    );
+}
+
+#[test]
+fn row_53_worker_started_this_round_counts_as_alive_for_the_next_run() {
     // 同一刻（同一輪）先起了執行 1 的工人，執行 1 被判不見、換成執行 2，再交執行 2：
     // 名單是這一輪一開始問的，執行 1 的工人要靠「自己起的加進名單」才看得到，不能起第二個。
-    let r = rig("r51");
+    let r = rig("r53");
     let job = r.open(AI1);
     let mut w = r.fresh();
     assert_eq!(w.start_worker(r.t, job, 0, 1, 1), Dispatch::Done);
@@ -1803,8 +1905,8 @@ fn row_51_worker_started_this_round_counts_as_alive_for_the_next_run() {
 }
 
 #[test]
-fn row_52_one_round_starting_three_workers_asks_the_system_once() {
-    let mut r = rig("r52");
+fn row_54_one_round_starting_three_workers_asks_the_system_once() {
+    let mut r = rig("r54");
     let jobs = [r.open(AI1), r.open(AI1), r.open(AI1)];
     r.tick();
     assert_eq!(r.starts().len(), 3);
@@ -1824,8 +1926,8 @@ fn row_52_one_round_starting_three_workers_asks_the_system_once() {
 }
 
 #[test]
-fn row_53_failed_stop_request_is_retried_next_round_then_not_again() {
-    let mut r = rig("r53");
+fn row_55_failed_stop_request_is_retried_next_round_then_not_again() {
+    let mut r = rig("r55");
     r.alive(99, 1);
     r.sys.w().stop_fails = 1;
     r.tick();
@@ -1856,8 +1958,8 @@ fn heal_renewals(r: &Rig) {
 }
 
 #[test]
-fn row_54_three_beats_in_one_round_are_written_once() {
-    let mut r = rig("r54");
+fn row_56_three_beats_in_one_round_are_written_once() {
+    let mut r = rig("r56");
     let jobs = [r.open(AI1), r.open(AI1), r.open(AI1)];
     r.tick();
     r.tick();
@@ -1874,9 +1976,9 @@ fn row_54_three_beats_in_one_round_are_written_once() {
 }
 
 #[test]
-fn row_55_failed_renewal_is_written_next_round_and_not_expired_meanwhile() {
+fn row_57_failed_renewal_is_written_next_round_and_not_expired_meanwhile() {
     // 平常那輪：三個工人回報，續期寫失敗，下一輪（沒有新回報）照樣寫進去。
-    let mut r = rig("r55");
+    let mut r = rig("r57");
     let jobs = [r.open(AI1), r.open(AI1), r.open(AI1)];
     r.tick();
     for job in jobs {
@@ -1897,7 +1999,7 @@ fn row_55_failed_renewal_is_written_next_round_and_not_expired_meanwhile() {
 
     // 補課那輪：工人之後都沒有新回報。補課續期寫失敗，下一輪已經過了資料檔裡的舊期限，
     // 要照留著重寫的期限算、不判過期，並把它寫進去。
-    let mut r = rig("r55-away");
+    let mut r = rig("r57-away");
     let job = r.open(AI1);
     r.tick();
     let lent_until = r.run_row(job, 1).lease_until.unwrap();
@@ -1915,14 +2017,14 @@ fn row_55_failed_renewal_is_written_next_round_and_not_expired_meanwhile() {
 }
 
 #[test]
-fn row_56_round_report_counts_system_calls_including_starts() {
+fn row_58_round_report_counts_system_calls_including_starts() {
     // 第一輪是補課：問名單 1、起 1、問程序編號 1、補課核對主程序 1。
-    let mut r = rig("r56");
+    let mut r = rig("r58");
     r.open(AI1);
     assert_eq!(r.tick().sys.0, 4);
     assert_eq!(r.w().sys.0, 4);
     // 先空巡一輪（補課那輪），再起 1 個：問名單 1、起 1、問程序編號 1。
-    let mut r = rig("r56-plain");
+    let mut r = rig("r58-plain");
     r.tick();
     r.open(AI1);
     assert_eq!(r.tick().sys.0, 3);
@@ -1930,9 +2032,9 @@ fn row_56_round_report_counts_system_calls_including_starts() {
 }
 
 #[test]
-fn row_57_last_beat_of_a_worker_found_gone_is_kept_on_the_closed_run() {
+fn row_59_last_beat_of_a_worker_found_gone_is_kept_on_the_closed_run() {
     // 同一輪有新回報、名單上卻已經不在：那份回報的最後輸出時間照樣記在結束的那一列上。
-    let mut r = rig("r57");
+    let mut r = rig("r59");
     let job = r.open(AI1);
     r.tick();
     r.tick();

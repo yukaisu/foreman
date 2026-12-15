@@ -3,7 +3,7 @@
 //! 工人本體（`run.rs`）只認 `Collector` 的兩個動作：起 AI 之前記下底、AI 結束後收回並寫清單。
 //! 要換做法（用 git 取回、把 AI 隔離起來之後）：加一個實作、`CollectKind` 加一個值、`pick` 加一臂。
 //!
-//! 第一版 `CopyChanged`：跟「這一格這次進格、第一次開始做之前」的樣子比（底，`<root>/j<工作>-base/s<格>-e<進格>.json`），
+//! 第一版 `CopyChanged`：跟「這一格這次進格、第一次開始做之前」的樣子比（底，`<root>/j<工作>-base/n<格子名>-e<進格>.json`），
 //! 底記一次就沿用：工人被砍、重派的那一次，清單要包含被砍那次已經寫好的檔。所以同一次進格的每一份清單都是累計，看最後一份就好。
 //! AI 的改動當不可信資料：只讀檔，不跟捷徑、不讀特殊檔、不在 AI 的資料夾裡跑任何東西。
 //!
@@ -91,8 +91,10 @@ pub fn base_dir(root: &Path, job: JobId) -> PathBuf {
     root.join(format!("j{job}-base"))
 }
 
+/// 底的檔名：格子名加第幾次進格（`n<格子名>-e<第幾次>.json`）。用名字不用序號：工作換到步驟表新版後
+/// 格子位置會動，同一次進格要找到同一份底。字首 `n` 免得名字剛好是數字的格子讀到別格的舊底。
 fn base_name(order: &Order) -> String {
-    format!("s{}-e{}.json", order.step, order.entry)
+    format!("n{}-e{}.json", order.step_name, order.entry)
 }
 
 /// 第一版：比對這一格開始前後，新增與改過的檔複製一份、列清單。

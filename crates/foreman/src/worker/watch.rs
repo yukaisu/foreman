@@ -5,7 +5,7 @@
 //! 有別次執行的就不起（請它收、下一秒再看）；問不到一律當成還有活著的。整支程式只有這個函式會起工人
 //! （tests/only_one_place_starts_workers.rs 守）。單位名擋不住這件事：同名的才起不來，換了執行編號照樣起得來。
 //! 活著的名單一輪只問系統一次（`alive_now`，綁這一輪的時間），起工人與巡工人共用；這一輪自己起的當場加進名單
-//! （拿掉「加進名單」tests/watch_tick.rs 第 51 列會紅）。名單舊一點只會把剛死掉的當成還活著（會起工人的只有
+//! （拿掉「加進名單」tests/watch_tick.rs 第 53 列會紅）。名單舊一點只會把剛死掉的當成還活著（會起工人的只有
 //! 控制程式自己，同一份資料檔同時只有一支控制程式），結果是多等一輪才起，不會同一件工作起兩個。
 //!
 //! 一輪巡查（`tick`）的順序是固定的，改之前先讀：
@@ -19,7 +19,7 @@
 //!    先收回報：不然控制程式自己慢了一拍，會把剛回報的工人當成過期。
 //!    續期先在記憶體裡延後、這一輪判過期就照延後的算；整輪走完才把這一輪所有續期包成一次寫進資料檔（`ledger_many`），
 //!    只等一次磁碟確認。那次寫失敗：記一筆錯，整批留著（`renew_retry`）下一輪跟新的一起再寫，下一輪判過期時
-//!    期限取資料檔的與留著的較晚者（拿掉這條 tests/watch_tick.rs 第 55 列會紅）。重寫無害：續期只往後延。
+//!    期限取資料檔的與留著的較晚者（拿掉這條 tests/watch_tick.rs 第 57 列會紅）。重寫無害：續期只往後延。
 //! 3. 名單裡活著、卻不屬於任何還沒結束的執行的單位（取消後沒收成的、編號換掉的舊工人）：請收一次（系統回成功為準，
 //!    失敗下一輪再請），滿時限強制砍，砍完不再請、滿時限再砍。「請過了」只記在記憶體，重開後再請一次。
 //!    請過卻沒收掉的（系統把要求弄丟）由滿時限強制砍接住，不靠每輪再請（tests/watch_tick.rs 第 20 列守）。
@@ -77,6 +77,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// 歸屬記號的格式號。
@@ -87,6 +88,53 @@ const OWNER_FORMAT: u32 = 1;
 struct Owner {
     format: u32,
     created_at: Millis,
+}
+
+/// 先替一件還沒起過工人的工作備好 AI 的資料夾、寫上歸屬記號：之後起工人時照記號沿用、不搬開（`prepare_work`）。
+/// 只給 `claude-check` 第 7 項在 AI 動手前先放檔用；正式派工由 `prepare_work` 自己建。
+pub fn claim_work(work_root: &Path, job: JobId, created_at: Millis) -> Result<PathBuf, String> {
+    let work = work_root.join(format!("j{job}"));
+    std::fs::create_dir_all(&work)
+        .map_err(|e| format!("建不了 AI 的資料夾 {}：{e}", work.display()))?;
+    write_owner(work_root, job, created_at)?;
+    Ok(work)
+}
+
+/// 寫 `j<工作>.owner`（這個 AI 資料夾屬於哪一件工作）。`claim_work` 與巡查派工前的 `prepare_work` 共用。
+fn write_owner(work_root: &Path, job: JobId, created_at: Millis) -> Result<(), String> {
+    let owner = Owner {
+        format: OWNER_FORMAT,
+        created_at,
+    };
+    write_json(work_root, &format!("j{job}.owner"), &owner)
+        .map_err(|e| format!("歸屬記號寫不進 {}：{e}", work_root.display()))
+}
+
+/// 換版用的那一格：AI 程式的路徑（派工單 `ai.argv` 的第一個）。`foreman run --ai claude` 開著時換版只改這一格
+/// （`claude_keeper.rs`），之後新派的工人用新的；已經寫好的派工單不動。巡查與換版都在主執行緒，
+/// 鎖只是讓 `Config` 能跨執行緒傳；鎖被弄壞（拿著鎖的執行緒 panic）時照樣拿值，不跟著 panic。
+#[derive(Debug, Clone)]
+pub struct AiProgram(Arc<Mutex<String>>);
+
+impl AiProgram {
+    pub fn new(program: String) -> AiProgram {
+        AiProgram(Arc::new(Mutex::new(program)))
+    }
+
+    pub fn get(&self) -> String {
+        match self.0.lock() {
+            Ok(g) => g.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    pub fn set(&self, program: String) {
+        let mut g = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *g = program;
+    }
 }
 
 /// 起工人、看著它要用的設定。四個數字只在 `Config::new` 給預設值，別處不抄。
@@ -105,6 +153,8 @@ pub struct Config {
     pub ai_argv: Vec<String>,
     pub ai_env: BTreeMap<String, String>,
     pub ai_env_remove: Vec<String>,
+    /// 有值時派工單 `ai.argv` 的第一個換成它現在的值（開著時換版，見 `AiProgram`）。`Config::new` 給 `None`。
+    pub ai_program: Option<AiProgram>,
     /// 派工單裡「怎麼取回 AI 的改動」。
     pub collect: CollectKind,
     /// 工人多久回報一次。
@@ -142,6 +192,7 @@ impl Config {
                 "XDG_RUNTIME_DIR".to_string(),
                 "DBUS_SESSION_BUS_ADDRESS".to_string(),
             ],
+            ai_program: None,
             // 每一格 AI 做完把改過的檔複製一份、列清單（`collect.rs`）。什麼時候換：改成用 git 取回、
             // 或 AI 被隔離起來之後換零件時。改成不取回的話 tests/watch_tick.rs 第 41 列會紅。
             collect: CollectKind::Copy,
@@ -552,12 +603,7 @@ impl<V: Services> Watcher<V> {
             move_aside(&base_dir(run_root, job), now, "舊的底")?;
             std::fs::create_dir_all(root)
                 .map_err(|e| format!("建不了 AI 資料夾的上層 {}：{e}", root.display()))?;
-            let owner = Owner {
-                format: OWNER_FORMAT,
-                created_at,
-            };
-            write_json(root, &owner_name, &owner)
-                .map_err(|e| format!("歸屬記號寫不進 {}：{e}", root.display()))?;
+            write_owner(root, job, created_at)?;
         }
         std::fs::create_dir_all(&work)
             .map_err(|e| format!("建不了 AI 的資料夾 {}：{e}", work.display()))?;
@@ -643,6 +689,18 @@ impl<V: Services> Watcher<V> {
         }
     }
 
+    /// 派工單的 `ai.argv`：`ai_argv`，第一個換成換版那一格現在的值（有的話）。
+    fn ai_argv(&self) -> Vec<String> {
+        let mut argv = self.config.ai_argv.clone();
+        if let Some(p) = &self.config.ai_program {
+            match argv.first_mut() {
+                Some(first) => *first = p.get(),
+                None => argv.push(p.get()),
+            }
+        }
+        argv
+    }
+
     fn order(
         &self,
         r: &Readable,
@@ -696,7 +754,8 @@ impl<V: Services> Watcher<V> {
             beat_every_ms: u64::try_from(self.config.beat_every.as_millis()).unwrap_or(u64::MAX),
             ai: Launch {
                 kind: self.config.ai_kind,
-                argv: self.config.ai_argv.clone(),
+                // 換版只改那一格（`AiProgram`）：之後新派的工人用新版，已經寫好的派工單不動。
+                argv: self.ai_argv(),
                 env: self.config.ai_env.clone(),
                 env_remove: self.config.ai_env_remove.clone(),
                 cwd: Some(work),

@@ -577,12 +577,9 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             }
             return self.open_children(row, run, children);
         }
-        let body = readable
-            .table
-            .as_ref()
-            .and_then(|t| t.steps.get(step))
-            .map(|s| &s.body);
-        let (action, script) = match body {
+        let found = readable.table.as_ref().and_then(|t| t.steps.get(step));
+        let id = found.map_or(String::new(), |s| s.id.clone());
+        let (action, script) = match found.map(|s| &s.body) {
             Some(Body::Ai { .. }) => {
                 return Ok(match self.hand.start(now, row.job, step, run, entry) {
                     Dispatch::Done => Outcome::Done,
@@ -608,15 +605,8 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             },
             _ => None,
         };
-        let event = match program::run(
-            &mut self.outside,
-            &action,
-            row.job,
-            step,
-            run,
-            entry,
-            script,
-        ) {
+        let event = match program::run(&mut self.outside, &action, row.job, &id, run, entry, script)
+        {
             Ok(e) => e,
             Err(why) => return Ok(Outcome::Retry(format!("對外動作出錯：{why}"))),
         };

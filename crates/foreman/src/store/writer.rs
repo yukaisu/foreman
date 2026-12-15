@@ -23,7 +23,7 @@ use super::schema;
 use super::{
     Act, Applied, By, Changed, DropTrial, Dropped, EditAct, EffectId, JobId, Ledger, LedgerAct,
     Millis, MoveAct, NewJob, OpenChildren, Opened, Opening, Publish, PublishOutcome, Published,
-    StoreError, TableRefusal, Words, apply,
+    StoreError, SwitchAct, SwitchBack, TableRefusal, Words, apply,
 };
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
@@ -50,6 +50,9 @@ enum Request {
     Apply(Box<Act>, SyncSender<Result<Applied, StoreError>>),
     Move(Box<MoveAct>, SyncSender<Result<Applied, StoreError>>),
     Edit(Box<EditAct>, SyncSender<Result<Applied, StoreError>>),
+    /// 換到步驟表另一版、換回（規則在 `apply.rs` 的 `switch_table`、`switch_back`）。
+    Switch(Box<SwitchAct>, SyncSender<Result<Applied, StoreError>>),
+    SwitchBack(Box<SwitchBack>, SyncSender<Result<Applied, StoreError>>),
     /// 標一筆要做的事做完了。記帳類：只改 effects，不動 jobs、不發通知。
     MarkDone(EffectId, SyncSender<Result<(), StoreError>>),
     Subscribe(Sender<Changed>),
@@ -226,6 +229,25 @@ impl Handle {
         self.ask(|reply| Request::Edit(Box::new(act), reply))
     }
 
+    /// 把工作換到同一張表的另一版。修改次數對不上回 `Stale`；沒這一版回 `NoSuchVersion`；
+    /// 換法做不到回 `SwitchRefused`。被拒絕時什麼都沒寫、不發通知。
+    pub fn switch_table(&self, act: SwitchAct) -> Result<Applied, StoreError> {
+        let (reply, answer) = mpsc::sync_channel(1);
+        self.tx
+            .send(Request::Switch(Box::new(act), reply))
+            .map_err(|_| StoreError::Closed)?;
+        answer.recv().map_err(|_| StoreError::Closed)?
+    }
+
+    /// 換回最後那次換版；換過去之後動過回 `SwitchMoved`，沒有可換回的回 `NoSwitch`。
+    pub fn switch_back(&self, act: SwitchBack) -> Result<Applied, StoreError> {
+        let (reply, answer) = mpsc::sync_channel(1);
+        self.tx
+            .send(Request::SwitchBack(Box::new(act), reply))
+            .map_err(|_| StoreError::Closed)?;
+        answer.recv().map_err(|_| StoreError::Closed)?
+    }
+
     /// 標一筆要做的事做完了。只改 `effects`：工作的版本號不加、不發通知；已經標過的再標一次照樣回 Ok、
     /// 時間留第一次的。沒有這筆回 `NoSuchEffect`。
     pub fn mark_done(&self, effect: EffectId) -> Result<(), StoreError> {
@@ -332,6 +354,16 @@ fn serve(mut conn: Connection, lock: File, clock: Clock, rx: Receiver<Request>) 
             }
             Request::Edit(act, reply) => {
                 let result = apply::edit_job(&mut conn, clock(), &act);
+                notify(&mut subscribers, act.job, &result);
+                let _ = reply.send(result);
+            }
+            Request::Switch(act, reply) => {
+                let result = apply::switch_table(&mut conn, clock(), &act);
+                notify(&mut subscribers, act.job, &result);
+                let _ = reply.send(result);
+            }
+            Request::SwitchBack(act, reply) => {
+                let result = apply::switch_back(&mut conn, clock(), &act);
                 notify(&mut subscribers, act.job, &result);
                 let _ = reply.send(result);
             }

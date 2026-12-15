@@ -181,6 +181,27 @@ pub fn snapshot_of(table: &str, prompt: &str) -> Snapshot {
     freeze(table, &read).unwrap().0
 }
 
+/// 子工作用的表：一個關卡（測試自己按核准，子工作才會做完）。換版那幾支放進表的資料夾當 kid.toml。
+pub const KID: &str = r#"title = "子工作"
+name = "kid"
+format = 1
+
+[[step]]
+id = "ok"
+kind = "gate"
+title = "子工作核准"
+"#;
+
+/// 凍結一份表；p/a.md 是「做一件事」，開子工作那格讀的 kids.json 是 `kids_json`。
+pub fn snapshot_with_kids(table: &str, kids_json: &str) -> Snapshot {
+    let read = |path: &str| match path {
+        "p/a.md" => Ok("做一件事".to_string()),
+        "kids.json" => Ok(kids_json.to_string()),
+        _ => Err(FileError::Missing),
+    };
+    freeze(table, &read).unwrap().0
+}
+
 /// 照 `WALK` 走的一件工作。
 pub fn walk_job(title: &str, ui: bool) -> NewJob {
     NewJob {

@@ -78,6 +78,10 @@ const PINNED: &[(&str, &str)] = &[
         "010_tables",
         "e14d431586710d8a7c9406affa22ff9f8098a153a03df8bc489e5302c096c666",
     ),
+    (
+        "011_switches",
+        "858f7a91df34f9ce23e9922e360a126b1b3c1e78734a21b9511f3b46ec1c0178",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -155,6 +159,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (8, BUILT),
     (9, BUILT),
     (10, BUILT),
+    (11, BUILT),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。

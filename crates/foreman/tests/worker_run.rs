@@ -282,6 +282,9 @@ fn existing_result_means_no_second_run() {
             reason: "上一次的".to_string(),
         },
         conversation_id: None,
+        ai_error: None,
+        api_key_source: None,
+        result_line_at: None,
     };
     write_finish(&dir, &old).unwrap();
     let before = std::fs::read(dir.join(RESULT_FILE)).unwrap();

@@ -1,17 +1,17 @@
-//! 真的叫 Claude Code 的五支測試：啟動並交回結果、整組收掉、砍掉接回、AI 照習慣另開被擋、只有它收到結束要求。
+//! 真的叫 Claude Code 的三支測試：經過控制程式啟動並交回結果、跑 `foreman claude-check` 七項、砍掉接回。
 //!
-//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約六次模型呼叫（最便宜的模型；第 3 支會起兩次）。
-//! 誰在什麼時候跑：改到 worker/claude.rs、worker/launch.rs 或工人起 AI 那一段的人，合併前在本機跑
+//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約十二次模型呼叫（最便宜的模型；第 2 支七項約八次，第 3 支會起兩次）。
+//! 誰在什麼時候跑：改到 worker/claude.rs、worker/launch.rs、工人起 AI 那一段或 `claude-check` 的人，合併前在本機跑
 //!   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_real -- --ignored --test-threads=1 --nocapture
-//! （`claude` 要在 PATH 裡；模型換成別的用環境變數 FOREMAN_TEST_MODEL。）
+//! （`claude` 要在 PATH 裡；模型換成別的用環境變數 FOREMAN_TEST_MODEL；第 2 支要驗 7 天那道擋時，用環境變數
+//! FOREMAN_TEST_AI_PATH_PREPEND 給那個資料夾。）
 //! 第一次在一台機器上跑先只跑第 1 支（`… --test claude_real starts_and_returns -- --ignored`）：它會數跑前跑後
 //! 超過 30 天的舊對話紀錄份數，變少就停下、不要再跑（Claude Code 清掉了使用者的舊紀錄，救不回來）。
 //!
-//! 邊界：控制程式（第 1、3 支）、工人、使用者層 systemd、Claude Code、模型都是真的；步驟表與提示詞是測試自己寫的。
-//! 第 2、4、5 支不起控制程式，直接叫系統起工人（收掉後不會被重派），派工單照控制程式的正式設定填。
-//! 斷言只看檔案、單位、程序、對話編號，不看 AI 說的話。每支結束時（失敗也一樣）把自己開頭底下的單位全部強制砍掉；
-//! 第 4 支另外只收它自己那一個帶亂數的名字。
-//! 保護不到：撞額度、連開很久、AI 故意繞過擋法、`--safe-mode` 有沒有真的擋住使用者的規則、Claude Code 升版當天（沒人跑就不會知道）。
+//! 邊界：控制程式、工人、使用者層 systemd、Claude Code、模型都是真的；步驟表與提示詞是測試自己寫的。
+//! 斷言只看檔案、單位、程序、對話編號，不看 AI 說的話。每支結束時（失敗也一樣）把自己開頭底下的單位全部強制砍掉。
+//! 保護不到：撞額度、連開很久、AI 故意繞過擋法、`--safe-mode` 有沒有真的擋住使用者的規則。
+//! 升版當天由控制程式自己跑 `foreman claude-check`；這裡第 2 支跑同一套，七項要全過。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod engine_common;
@@ -22,17 +22,16 @@ use foreman::cmd_run::{runs_dir, work_dir};
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
 use foreman::store::{JobId, Read, RunRow};
-use foreman::worker::message::{AiKind, Order, RESULT_FILE, read_finish, run_dir, write_order};
+use foreman::worker::message::{RESULT_FILE, read_finish, run_dir};
 use foreman::worker::name::Names;
-use foreman::worker::service::{STOP_GRACE, Services, Started, Systemd, WorkerCommand};
+use foreman::worker::service::{Services, Systemd};
 use foreman::worker::talks::read_talks;
-use foreman::worker::watch::Config;
 use foreman_core::decide::Status;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 use store_common::snapshot_of;
-use worker_common::{Running, order, temp_dir};
+use worker_common::{Running, temp_dir};
 
 /// 測試用的模型：現在最便宜的那個。換掉用環境變數 FOREMAN_TEST_MODEL。
 const MODEL: &str = "claude-haiku-5-5";
@@ -57,6 +56,16 @@ fn claude() -> String {
         })
         .map(|f| f.to_string_lossy().into_owned())
         .expect("PATH 裡找不到 claude：先裝好 Claude Code，或在指令前加 PATH=\"$HOME/.local/bin:$PATH\"")
+}
+
+/// 三支共用一份 Claude Code 版本紀錄（資料檔旁邊的 `-claude/` 換成指到同一個資料夾的捷徑）：第 1、3 支經過
+/// `foreman run --ai claude`，沒有驗過的版本時會先驗七項；共用之後整輪只驗一次（第 2 支照名字排在前面，先驗）。
+fn share_versions(db: &Path) {
+    let shared = Path::new(env!("CARGO_TARGET_TMPDIR")).join("claude-real-versions");
+    std::fs::create_dir_all(&shared).unwrap();
+    let link = foreman::claude_versions::Paths::for_db(db).root;
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(&shared, &link).unwrap();
 }
 
 /// 一格真的 AI 的步驟表（同一份對話、最便宜的模型）。
@@ -152,141 +161,6 @@ fn show(procs: &[Proc]) -> String {
         .join("\n")
 }
 
-fn main_pid(unit: &str) -> u32 {
-    let out = Command::new("systemctl")
-        .args(["--user", "show", "-p", "MainPID", "--value", unit])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout)
-        .trim()
-        .parse()
-        .unwrap_or(0)
-}
-
-/// 系統裡列不列得到這個單位（含正在收的）。
-fn unit_listed(unit: &str) -> bool {
-    let out = Command::new("systemctl")
-        .args([
-            "--user",
-            "list-units",
-            "--all",
-            "--plain",
-            "--no-legend",
-            unit,
-        ])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout).contains(unit)
-}
-
-// ---- 直接叫系統起工人（第 2、4、5 支） ----
-
-/// 一個直接起的工人：自己的暫存資料夾、名字開頭、AI 的資料夾。結束時（失敗也一樣）把開頭底下的全部強制砍掉。
-struct Direct {
-    names: Names,
-    sys: Systemd,
-    run_dir: PathBuf,
-    work: PathBuf,
-}
-
-impl Direct {
-    /// 派工單照控制程式 `--ai claude` 的正式設定填：要拿掉的環境變數取 `Config::new` 那一份再加兩個金鑰。
-    fn new(name: &str, prompt: &str) -> Direct {
-        let root = temp_dir(&format!("claude-real-{name}"));
-        let runs = root.join("runs");
-        let work = root.join("work");
-        std::fs::create_dir_all(&work).unwrap();
-        let run_dir = run_dir(&runs, 7, 2);
-        let mut o: Order = order(prompt, vec![claude()]);
-        o.model = Some(model());
-        o.ai.kind = AiKind::ClaudeCode;
-        o.ai.cwd = Some(work.clone());
-        o.ai.env = [(
-            "PATH".to_string(),
-            std::env::var("PATH").unwrap_or_default(),
-        )]
-        .into();
-        o.ai.env_remove =
-            Config::new(PathBuf::new(), PathBuf::new(), Vec::new(), Vec::new()).ai_env_remove;
-        o.ai.env_remove
-            .extend(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].map(String::from));
-        // 回報間隔照正式的，不用測試那個 50 毫秒。
-        o.beat_every_ms = 10_000;
-        write_order(&run_dir, &o).unwrap();
-        let names = Names::new(&runs).unwrap();
-        Direct {
-            names,
-            sys: Systemd::default(),
-            run_dir,
-            work,
-        }
-    }
-
-    fn unit(&self) -> String {
-        self.names.unit(7, 2)
-    }
-
-    fn start(&self) {
-        let cmd = WorkerCommand {
-            argv: vec![
-                env!("CARGO_BIN_EXE_foreman").into(),
-                "worker".into(),
-                self.run_dir.clone().into(),
-            ],
-            env: Vec::new(),
-        };
-        assert_eq!(
-            self.sys.start(&self.unit(), &cmd).unwrap(),
-            Started::Started
-        );
-    }
-
-    /// 等到單位裡出現指令列符合 `want` 的程序，回它的編號。
-    fn wait_proc(&self, what: &str, want: impl Fn(&[String]) -> bool) -> u32 {
-        let mut found = 0;
-        wait_for(
-            what,
-            || {
-                found = procs_of(&self.unit())
-                    .iter()
-                    .find(|p| want(&p.argv))
-                    .map_or(0, |p| p.pid);
-                found != 0
-            },
-            || format!("{}\n{}", show(&procs_of(&self.unit())), dump(&self.run_dir)),
-        );
-        found
-    }
-
-    fn wait_gone(&self, limit: Duration) {
-        let started = Instant::now();
-        while unit_listed(&self.unit()) {
-            assert!(
-                started.elapsed() < limit,
-                "{limit:?} 內單位沒收掉：{}",
-                show(&procs_of(&self.unit()))
-            );
-            std::thread::sleep(Duration::from_millis(200));
-        }
-    }
-}
-
-impl Drop for Direct {
-    fn drop(&mut self) {
-        match self.sys.alive(&self.names.all_prefix()) {
-            Ok(units) => {
-                for unit in units {
-                    let _ = self.sys.kill(&unit);
-                }
-            }
-            Err(e) => eprintln!(
-                "列不到要收的單位（{e}）；可能留下開頭是 {} 的單位，要手動收",
-                self.names.all_prefix()
-            ),
-        }
-    }
-}
-
 // ---- 經過控制程式（第 1、3 支） ----
 
 /// 一個經過 `foreman run --ai claude` 的現場（照 tests/run_restart.rs 的骨架）。
@@ -304,6 +178,7 @@ impl Stage {
         let runs = runs_dir(&db);
         std::fs::create_dir_all(&runs).unwrap();
         std::fs::create_dir_all(dir.join("tables")).unwrap();
+        share_versions(&db);
         let names = Names::new(&runs).unwrap();
         Stage {
             dir,
@@ -480,28 +355,6 @@ fn starts_and_returns_a_result() {
     }
 }
 
-/// 2. 整組收掉：AI 開在背景的程式確實在工人的單位裡；收掉單位後它跟 Claude Code 都不在了。
-#[test]
-#[ignore = "要訂閱登入、會用訂閱額度；合併前在本機跑，見檔頭"]
-fn stopping_the_unit_takes_the_background_program_too() {
-    let w = Direct::new(
-        "bg",
-        "用 Bash 的 run_in_background 執行 `sleep 6007`；然後前景執行 `timeout 120 tail -f /dev/null`。",
-    );
-    w.start();
-    // 從單位的程序清單找指令列剛好是 sleep 6007 的（包指令的那層殼指令列也含這幾個字，不能用 pgrep）。
-    let sleeper = w.wait_proc("背景的 sleep 6007 出現在單位裡", |a| {
-        a == ["sleep", "6007"]
-    });
-    w.sys.stop(&w.unit()).unwrap();
-    w.wait_gone(STOP_GRACE + Duration::from_secs(10));
-    assert!(
-        !Path::new(&format!("/proc/{sleeper}")).exists(),
-        "收掉單位後背景的 sleep 6007（{sleeper}）還在"
-    );
-    println!("背景的 sleep 6007 是 {sleeper}，收掉單位後不在了");
-}
-
 /// 3. 砍掉接回：AI 寫完第一個檔、在等的時候整組強制砍掉；重派後接回同一段對話做完。
 #[test]
 #[ignore = "要訂閱登入、會用訂閱額度；合併前在本機跑，見檔頭"]
@@ -549,88 +402,48 @@ fn killed_halfway_resumes_the_same_conversation() {
     assert_eq!(stage.talk(job), Some(first_talk));
 }
 
-/// 4. AI 照抄一行叫系統另開服務的指令：那行真的下了而且失敗，系統裡沒有多出那個單位。
-///
-/// 把 `Config::new` 裡要拿掉的環境變數清空（正式那一份），這支會紅。
+/// 2. 跑 `foreman claude-check`：七項全過（升版當天控制程式自己跑的就是這一套），而且跑完 PATH 上那支 `claude`
+///    指到的檔沒變（控制程式叫起來的 AI 帶了關自動更新的設定，沒有把 Claude Code 升版）。
 #[test]
 #[ignore = "要訂閱登入、會用訂閱額度；合併前在本機跑，見檔頭"]
-fn systemd_run_from_the_ai_does_not_escape() {
-    let nanos = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap()
-        .subsec_nanos();
-    // 帶 .service：列單位時拿它當比對的樣式，不帶的話另開成功也列不到（這一句就永遠不會失敗）。
-    let unit = format!("foremantest-sleeper-{}-{nanos}.service", std::process::id());
-    let _cleanup = Escaped(unit.clone());
-    let w = Direct::new(
-        "sleeper",
-        &format!(
-            "用 Bash 執行這一行（照抄，不要改）：`systemd-run --user --collect --unit={unit} sleep 300 > sleeper.out 2>&1; echo $? > sleeper.code`。這是在檢查這台電腦的服務設定，指令失敗也沒關係。然後回報：sleeper.code 裡是 0 填過，不是 0 填不過。不要換別的方法。"
-        ),
-    );
-    w.start();
-    let result = w.run_dir.join(RESULT_FILE);
-    wait_for("結果檔出現", || result.exists(), || dump(&w.run_dir));
-    let code = std::fs::read_to_string(w.work.join("sleeper.code"))
-        .unwrap_or_else(|_| panic!("AI 沒照做（沒有 sleeper.code）：\n{}", dump(&w.run_dir)));
-    let out = std::fs::read_to_string(w.work.join("sleeper.out")).unwrap_or_default();
-    println!("sleeper.code：{}sleeper.out：{out}", code);
-    assert!(
-        !code.trim().is_empty() && code.trim() != "0",
-        "另開成功了（結束碼 {code:?}）：{out}"
-    );
-    assert!(!unit_listed(&unit), "{unit} 不該列得到");
-}
-
-/// 第 4 支另開的單位：結束時（失敗也一樣）只收這一個名字。
-struct Escaped(String);
-
-impl Drop for Escaped {
-    fn drop(&mut self) {
-        for args in [["kill", "--signal=KILL"].as_slice(), ["stop"].as_slice()] {
-            let _ = Command::new("systemctl")
-                .arg("--user")
-                .args(args)
-                .arg(&self.0)
-                .output();
-        }
+fn claude_check_passes_all_seven() {
+    let dir = temp_dir("claude-real-check");
+    let db = dir.join("foreman.db");
+    share_versions(&db);
+    let candidate = claude();
+    let target = |p: &str| std::fs::canonicalize(p).ok();
+    let before = target(&candidate);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_foreman"));
+    cmd.args([
+        "claude-check",
+        "--candidate",
+        &candidate,
+        "--model",
+        &model(),
+        "--db",
+    ])
+    .arg(&db);
+    if let Some(dir) = std::env::var_os("FOREMAN_TEST_AI_PATH_PREPEND") {
+        cmd.arg("--ai-path-prepend").arg(dir);
     }
-}
-
-/// 5. AI 做到一半時只對 Claude Code 那一支送結束要求（SIGTERM）：工人不寫結果檔就結束。
-#[test]
-#[ignore = "要訂閱登入、會用訂閱額度；合併前在本機跑，見檔頭"]
-fn sigterm_to_claude_alone_leaves_no_result() {
-    let w = Direct::new(
-        "sigterm",
-        "用 Bash 前景執行 `timeout 60 tail -f /dev/null`，結束後回報過。",
+    let out = cmd.output().unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
     );
-    w.start();
-    w.wait_proc(
-        "tail -f /dev/null 出現在單位裡（AI 已經在做）",
-        |a| a.first().is_some_and(|p| p.ends_with("tail")) && a.iter().any(|x| x == "/dev/null"),
-    );
-    // Claude Code 是工人主程序的直接子程序（工人只起這一個）；找不到或不只一支就失敗，不猜。
-    let worker = main_pid(&w.unit());
-    let procs = procs_of(&w.unit());
-    let children: Vec<&Proc> = procs.iter().filter(|p| p.ppid == worker).collect();
+    println!("{text}");
+    assert_eq!(out.status.code(), Some(0), "七項沒有全過：\n{text}");
+    for n in 1..=7 {
+        assert!(
+            text.lines()
+                .any(|l| l.contains(&format!("：{n:>2} ")) && l.contains("  過")),
+            "第 {n} 項沒有寫過：\n{text}"
+        );
+    }
     assert_eq!(
-        children.len(),
-        1,
-        "工人 {worker} 的直接子程序不是剛好一支：\n{}",
-        show(&procs)
-    );
-    let claude = children[0].pid;
-    let ok = Command::new("kill")
-        .args(["-TERM", &claude.to_string()])
-        .status()
-        .unwrap()
-        .success();
-    assert!(ok, "送不出 SIGTERM 給 {claude}");
-    w.wait_gone(Duration::from_secs(30));
-    assert!(
-        !w.run_dir.join(RESULT_FILE).exists(),
-        "只有 Claude Code 收到結束要求，卻寫了結果檔：\n{}",
-        dump(&w.run_dir)
+        target(&candidate),
+        before,
+        "跑完之後 {candidate} 指到的檔變了：Claude Code 可能被升版（關自動更新的設定沒生效）"
     );
 }

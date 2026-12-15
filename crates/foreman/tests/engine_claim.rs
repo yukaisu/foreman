@@ -79,7 +79,7 @@ fn program_only_job_walks_to_done() {
     assert_eq!(status(&db, job), Status::Done);
     assert_eq!(rounds, 2, "巡一輪做一格");
     assert!(open_effects(&db).is_empty(), "每筆都標了做完");
-    assert_eq!(log_keys(&db), vec!["1:0:1", "1:1:1"], "每把鑰匙一行");
+    assert_eq!(log_keys(&db), vec!["1:a:1", "1:b:1"], "每把鑰匙一行");
     println!("改後：工作 1 {:?}，巡了 {rounds} 輪", status(&db, job));
     println!("流水帳：{:?}", log_keys(&db));
 }
@@ -178,7 +178,7 @@ fn unreadable_jobs_are_skipped_and_left_alone() {
         before,
         "讀不回來的沒被改"
     );
-    assert_eq!(log_keys(&db), vec!["3:0:1", "3:1:1"]);
+    assert_eq!(log_keys(&db), vec!["3:a:1", "3:b:1"]);
 }
 
 #[test]
@@ -223,7 +223,7 @@ fn going_back_into_a_step_is_a_new_key() {
     .unwrap();
     settle(&mut e, &db, &[job], 10);
 
-    assert_eq!(log_keys(&db), vec!["1:0:1", "1:0:2"]);
+    assert_eq!(log_keys(&db), vec!["1:p:1", "1:p:2"]);
 }
 
 /// (b) 外面做了、資料檔還沒記，接著沒做完、按再試：執行編號換了、還是同一次進來，同一把鑰匙查得到。
@@ -234,7 +234,7 @@ fn retry_after_outside_done_keeps_the_key() {
     let h = writer.handle();
     let job = h.open_job(started(PROG2, "再試")).unwrap();
     // 外面已經做了第 0 格（被砍在寫流水帳之後、送結果之前）。
-    AppendLog::new(log_path(&db)).record("1:0:1").unwrap();
+    AppendLog::new(log_path(&db)).record("1:a:1").unwrap();
     send(
         &h,
         job,
@@ -264,11 +264,11 @@ fn retry_after_outside_done_keeps_the_key() {
     assert_eq!(status(&db, job), Status::Done);
     let counts = key_counts(&db);
     assert_eq!(
-        counts.get("1:0:1"),
+        counts.get("1:a:1"),
         Some(&1),
         "同一次進來不再做：{counts:?}"
     );
-    assert_eq!(log_keys(&db), vec!["1:0:1", "1:1:1"]);
+    assert_eq!(log_keys(&db), vec!["1:a:1", "1:b:1"]);
 }
 
 /// 重送結果不會變的錯「放著」：只記一次錯，之後每輪跳過、不標做完（留給人看）。
