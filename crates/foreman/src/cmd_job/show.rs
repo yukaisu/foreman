@@ -163,10 +163,14 @@ fn print_talks(ctx: &Ctx, reader: &Reader, job: JobId, status: &Status, version:
             return;
         }
     };
-    let account = match runs.last().map(|r: &RunRow| r.account.as_deref()) {
-        Some(Some(a)) => format!("最後一次執行用的帳號 {a}"),
-        Some(None) => "最後一次執行沒記到帳號".to_string(),
-        None => "還沒有執行紀錄".to_string(),
+    // 程式格的執行也開一列、不會有帳號：取最近一次記到帳號的那次。
+    let account = match runs
+        .iter()
+        .rev()
+        .find_map(|r: &RunRow| r.account.as_deref())
+    {
+        Some(a) => format!("最近一次記到的帳號 {a}"),
+        None => "還沒記到帳號".to_string(),
     };
     let open_run = runs.iter().any(|r| r.ended_at.is_none());
     let settled = matches!(
@@ -188,6 +192,7 @@ fn print_talks(ctx: &Ctx, reader: &Reader, job: JobId, status: &Status, version:
         _ => String::new(),
     };
     for (name, id) in &talks {
+        let id = shell_word(id);
         say(&format!("AI 對話 {name}：{id}，{account}"));
         if open_run || !settled {
             say("  工作還在跑，現在不要打開：兩邊會同時寫同一段對話");

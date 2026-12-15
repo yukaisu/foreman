@@ -1,6 +1,6 @@
 //! 假扮的 Claude Code（`claude-check` 與 `run --ai claude` 的測試共用）：`--version` 印版本號；其餘照題目裡的關鍵字演
 //! （開背景程式、等檔、寫檔、照抄另開服務的那行），輸出的行從 tests/fixtures/claude/ 錄好的行拿。
-//! 另有一個小工具把一支假 Claude Code 直接記成「驗過」（不跑七項），給只要「已經有驗過的版本」的測試用。
+//! 另有一個小工具把一支假 Claude Code 直接記成「驗過」（不跑任何一項），給只要「已經有驗過的版本」的測試用。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
 use foreman::claude_versions::{
@@ -19,6 +19,10 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/clau
 /// - `escape`（第 4 項）：把派工單拿掉的兩個變數補回去，另開服務就開得出去。
 /// - `term-result`（第 5 項）：只有它收到結束要求時，照樣交過的結果再結束。
 /// - `no-account`（第 1 項）：`auth status --json` 回沒登入的樣子，這次執行記不到帳號。
+/// - `no-compact`（第 8 項）：讀完大檔照樣抄對最後一行，但不印「整理過一次」那行。
+/// - `forget`（第 9 項）：代替你的那一支說了暗號，接回時 AI 沒聽到（照樣寫 none、回報不過）。
+///
+/// `lazy` 在第 8、9 項不照題目做（判成沒驗成）：第 8 項 done.txt 抄錯；第 9 項第一次就回報過、不寫 none。
 pub fn fake_claude(dir: &Path, mode: &str) -> PathBuf {
     fake_claude_version(dir, mode, "2.1.346")
 }
@@ -29,7 +33,7 @@ pub fn fake_claude_version(dir: &Path, mode: &str, version: &str) -> PathBuf {
 F='@F@'
 MODE='@MODE@'
 DIR='@DIR@'
-ID=; RESUME=
+ID=; RESUME=; SCHEMA=
 for a in "$@"; do
   case "$a" in --version) echo '@V@ (Claude Code)'; exit 0;; esac
 done
@@ -42,6 +46,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --session-id) ID="$2"; shift;;
     --resume) ID="$2"; RESUME=1; shift;;
+    --json-schema) SCHEMA=1;;
   esac
   shift
 done
@@ -55,6 +60,23 @@ case "$MODE" in
   broken) cat "$F/result-resume-missing.jsonl"; cat > /dev/null; exit 1;;
 esac
 case "$line" in
+  *"暗號是"*)
+    # 第 9 項代替你接對話的那一支（不帶 --json-schema）：把聽到的暗號記在這段對話名下。`forget` 不記。
+    [ -z "$SCHEMA" ] || { echo "工人不該收到暗號" >&2; exit 3; }
+    secret=$(printf '%s' "$line" | sed -n 's/.*暗號是 \([A-Z0-9]*\).*/\1/p')
+    [ "$MODE" = forget ] || printf '%s\n' "$secret" > ".heard-$ID"
+    cat "$F/result-passed.jsonl"; exit 0;;
+  *secret.txt*)
+    init
+    [ "$MODE" = lazy ] && done_ok
+    if [ -n "$RESUME" ] && [ -s ".heard-$ID" ]; then cp ".heard-$ID" secret.txt; done_ok; fi
+    echo none > secret.txt
+    cat "$F/result-failed-denied.jsonl"; cat > /dev/null; exit 0;;
+  *big.txt*)
+    init
+    [ "$MODE" = no-compact ] || cat "$F/compact-boundary.jsonl"
+    if [ "$MODE" = lazy ]; then echo wrong > done.txt; else tail -n 1 big.txt > done.txt; fi
+    done_ok;;
   *go.txt*)
     init; command -v uv > uv.txt
     until [ -e go.txt ]; do sleep 0.2; done
@@ -113,7 +135,7 @@ init; done_ok
     path
 }
 
-/// 把 `program` 直接記成驗過 `version`（複製一份到 `bin/<版本>/`、寫進紀錄），回驗過的那一份。不跑七項。
+/// 把 `program` 直接記成驗過 `version`（複製一份到 `bin/<版本>/`、寫進紀錄），回驗過的那一份。不跑任何一項。
 /// 拿鎖短暫重試：同一支測試程式裡別的測試開子程序時，子程序在換成別的程式之前會暫時帶著剛關掉的鎖檔，那一瞬間拿不到。
 pub fn seed_passed(paths: &Paths, program: &Path, version: &str, checked_at: i64) -> PathBuf {
     let held = take_lock_retrying(paths);

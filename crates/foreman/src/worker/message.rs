@@ -152,6 +152,13 @@ pub struct Finish {
     /// 只靠回報的話那一次的帳號記不上。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// 對話快滿、Claude Code 自己把前面整理成摘要的次數（`Note::Compacted`）。`claude-check` 第 8 項看；控制程式派工不看。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub compactions: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// Claude Code 自己回報出錯時結果行的原值（照抄，不翻譯），加上同一段輸出裡最後一次不是 `allowed` 的額度狀態。
@@ -176,6 +183,8 @@ pub enum Note {
     RateLimited(String),
     /// 結果行是 Claude Code 自己回報出錯。
     AiError(AiError),
+    /// 對話快滿，Claude Code 自己把前面整理成摘要了一次。
+    Compacted,
 }
 
 /// AI 交的結果。

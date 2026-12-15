@@ -1,4 +1,4 @@
-//! Claude Code 的版本紀錄：哪些版本在這台機器上驗過（`foreman claude-check` 的七項全過）、哪些沒過、哪些沒驗成，
+//! Claude Code 的版本紀錄：哪些版本在這台機器上驗過（`foreman claude-check` 的每一項都過）、哪些沒過、哪些沒驗成，
 //! 以及拿到一個候選版本時該怎麼做（`decide`）。控制程式只從「驗過的那一份」起 AI：
 //! Claude Code 自己會升版（一兩天一版），沒驗過的版本不給工人用。
 //!

@@ -185,6 +185,7 @@ fn notes_copy_raw_values() {
             ),
         ),
         ("result-logged-out", err("success", None, None)),
+        ("compact-boundary", vec![Note::Compacted]),
         ("keep-alive", vec![]),
     ];
     for (name, want) in rows {
@@ -653,4 +654,25 @@ fn account_reaches_beat_and_result() {
             ran.stderr
         );
     }
+}
+
+/// 經過真的工人：Claude Code 每整理一次對話印一行，結果檔記整理了幾次（`claude-check` 第 8 項看）；沒整理過不寫這欄。
+/// 拿掉工人數這個的那段，這列會紅。
+#[test]
+fn compactions_reach_the_result_file() {
+    let root = temp_dir("claude-compact");
+    let body = "cat \"$F/init.jsonl\" \"$F/compact-boundary.jsonl\" \"$F/compact-boundary.jsonl\" \"$F/result-passed.jsonl\"; cat > /dev/null";
+    let dir = prepare(&root, &fake_claude(&root, body), |_| {});
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert_eq!(read_finish(&dir).unwrap().unwrap().compactions, 2);
+    let text = std::fs::read_to_string(dir.join(RESULT_FILE)).unwrap();
+    assert!(text.contains("\"compactions\":2"), "{text}");
+
+    let root = temp_dir("claude-compact-none");
+    let body = "cat \"$F/init.jsonl\" \"$F/result-passed.jsonl\"; cat > /dev/null";
+    let dir = prepare(&root, &fake_claude(&root, body), |_| {});
+    assert_eq!(run_worker(&dir).code, Some(0));
+    let text = std::fs::read_to_string(dir.join(RESULT_FILE)).unwrap();
+    assert!(!text.contains("compactions"), "{text}");
 }

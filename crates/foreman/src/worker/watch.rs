@@ -286,6 +286,12 @@ impl<V: Services> Watcher<V> {
         })
     }
 
+    /// 換掉之後新派的派工單裡 AI 要加的環境變數，回換掉前的那一份（已經派出去的不動）。
+    /// 只有 `claude-check` 第 8 項用：那一項要多帶兩個讓對話早點整理的設定，做完換回原本的。
+    pub fn set_ai_env(&mut self, env: BTreeMap<String, String>) -> BTreeMap<String, String> {
+        std::mem::replace(&mut self.config.ai_env, env)
+    }
+
     /// 上一輪（上一次 `tick` 為止）做了什麼。
     pub fn last(&self) -> &Report {
         &self.last

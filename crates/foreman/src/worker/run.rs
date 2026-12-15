@@ -98,6 +98,8 @@ struct Said {
     result_line_at: Option<Millis>,
     /// 起 AI 前讀到的帳號（`read_account`），跟回報裡的同一個。
     account: Option<String>,
+    /// Claude Code 自己整理對話的次數。
+    compactions: u32,
 }
 
 impl Said {
@@ -110,6 +112,7 @@ impl Said {
             Note::RateLimited(s) => self.rate_limit = Some(s),
             Note::AiError(e) if first_result => self.ai_error = Some(e),
             Note::AiError(_) => {}
+            Note::Compacted => self.compactions = self.compactions.saturating_add(1),
         }
     }
 
@@ -553,9 +556,10 @@ fn run_account(dir: &Path, order: &Order, argv: &[String]) -> Result<String, Str
     let limit = order
         .account_limit_ms
         .map_or(ACCOUNT_LIMIT, Duration::from_millis);
-    let got = rx.recv_timeout(limit);
     let deadline = Instant::now() + limit;
-    // 讀到結尾後再等它結束（同一個時限內）；時限到了強制砍，不留下一支沒人收的程序。
+    let got = rx.recv_timeout(limit);
+    // 讀到結尾後再等它結束（同一個時限內）；時限到了強制砍它這一支。它自己開的孫程序這裡不收：
+    // 工人交給系統起時，工人結束時系統整組收掉。
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
@@ -762,6 +766,7 @@ fn deliver(
         api_key_source: said.api_key_source,
         result_line_at: said.result_line_at,
         account: said.account,
+        compactions: said.compactions,
     };
     match write_finish(dir, &finish) {
         Ok(()) => {

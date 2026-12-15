@@ -1767,7 +1767,7 @@ fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     assert!(
         o.out.contains(&format!(
-            "AI 對話 main：{id}，最後一次執行用的帳號 you@example.com"
+            "AI 對話 main：{id}，最近一次記到的帳號 you@example.com"
         )),
         "{}",
         o.out
@@ -1815,6 +1815,50 @@ fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
         "{}",
         o.out
     );
+
+    // 只靠「還有沒結束的執行」擋：狀態是等你，執行那一列卻還開著。
+    let db = rusqlite::Connection::open(&p.db).unwrap();
+    db.execute(
+        "UPDATE runs SET ended_at = NULL WHERE job_id = 1 AND run = 1",
+        [],
+    )
+    .unwrap();
+    let o = p.run(&["job", "show", "1"]);
+    assert!(
+        o.out.contains("工作還在跑，現在不要打開"),
+        "還開著的執行：{}",
+        o.out
+    );
+    // 只靠狀態擋：沒有開著的執行，狀態卻是正在做（工作停下之外的狀態）。
+    let o = p.run(&[
+        "job",
+        "new",
+        table.to_str().unwrap(),
+        "--project",
+        "foreman",
+        "--title",
+        "跑著",
+        "--given",
+        "touches_ui=false",
+        "--given",
+        "risk=low",
+        "--now",
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    std::fs::write(
+        runs.join("j2-talks.json"),
+        format!(r#"{{"format":1,"talks":{{"main":"{id}"}}}}"#),
+    )
+    .unwrap();
+    db.execute("UPDATE runs SET ended_at = 1 WHERE job_id = 2", [])
+        .unwrap();
+    let o = p.run(&["job", "show", "2"]);
+    assert!(
+        o.out.contains("工作還在跑，現在不要打開"),
+        "正在做的狀態：{}",
+        o.out
+    );
+    assert!(o.out.contains("還沒記到帳號"), "{}", o.out);
 
     std::fs::write(runs.join("j1-talks.json"), "不是 JSON").unwrap();
     let o = p.run(&["job", "show", "1"]);

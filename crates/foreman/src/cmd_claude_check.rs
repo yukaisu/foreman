@@ -1,8 +1,8 @@
-//! `foreman claude-check --candidate <claude 路徑>`：拿一個 Claude Code 版本在這台機器上跑固定的七項檢查，
+//! `foreman claude-check --candidate <claude 路徑>`：拿一個 Claude Code 版本在這台機器上跑固定的幾項檢查（每一項見 `TITLES`），
 //! 過了才記成「驗過」、控制程式之後才會用它（`claude_versions.rs`）。`foreman run --ai claude` 開場要先驗時叫同一個函式（`verify`）。
 //!
 //! 照順序：拿鎖 → 讀版本號 → 複製一份到 `bin/`（已經驗過、那份還在就直接用那份）→ 對複製的那份再讀一次版本號（對不上算沒驗成）
-//! → 收掉上次驗到一半留下的工人、清空 `check/` → 用複製的那份跑七項 → 寫報告與紀錄。
+//! → 收掉上次驗到一半留下的工人、清空 `check/` → 用複製的那份跑每一項 → 寫報告與紀錄。
 //!
 //! 起工人的方式（不另開一條路）：在 `check/` 開一份暫存資料檔，每項開一件只有一格 AI 的工作，用跟正式巡查同一套的
 //! `Engine`＋`Watcher` 跑，工人一律經 `watch.rs` 的 `start_worker` 起（「同一件工作最多一個工人」的檢查照樣有效）。
@@ -21,7 +21,7 @@
 //! Ctrl-C：做完手上這一步就停，收掉 `check/` 開頭的工人、不寫紀錄；再按一次馬上停（下次開始驗時收掉留下的工人）。
 //!
 //! 刻意不處理：
-//! - 七項一律做完才判（有一項沒過也繼續）：報告列出每一項，人才看得出是一項壞還是全壞；代價是沒過時多用幾次額度。
+//! - 每一項一律做完才判（有一項沒過也繼續）：報告列出每一項，人才看得出是一項壞還是全壞；代價是沒過時多用幾次額度。
 //! - 檢查本身不重試：沒驗成要不要再試由呼叫的一方照紀錄決定（`claude_versions::decide`）。
 
 use crate::claude_versions::{
@@ -51,7 +51,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-/// 沒給 `--model` 用的模型：現在最便宜的那個。七項驗的是 Claude Code 這支程式起得來、收得掉、接得回，跟模型聰不聰明無關。
+/// 沒給 `--model` 用的模型：現在最便宜的那個。這幾項驗的是 Claude Code 這支程式起得來、收得掉、接得回，跟模型聰不聰明無關。
 pub const DEFAULT_MODEL: &str = "claude-haiku-5-5";
 
 /// 一項裡每一步（等程序出現、等工作停下）各最多等多久（第 6 項等工作停下另算）：一項最長是步數乘上這個數。
@@ -71,8 +71,8 @@ const POLL: Duration = Duration::from_millis(200);
 /// 收單位之後最多等多久它從系統裡消失：系統客氣地請它結束、`STOP_GRACE` 後強制砍，再多給 10 秒。
 const GONE_LIMIT: Duration = Duration::from_secs(STOP_GRACE.as_secs() + 10);
 
-/// 七項的題目（`.md`：第 4 項的題目含系統開程式的指令名，寫在 `.rs` 裡會讓守門測試紅）。
-const PROMPTS: [&str; 7] = [
+/// 每一項的題目（`.md`：第 4 項的題目含系統開程式的指令名，寫在 `.rs` 裡會讓守門測試紅）。跟 `TITLES` 一樣長。
+const PROMPTS: &[&str] = &[
     include_str!("claude_check/1-start.md"),
     include_str!("claude_check/2-group.md"),
     include_str!("claude_check/3-resume.md"),
@@ -80,18 +80,58 @@ const PROMPTS: [&str; 7] = [
     include_str!("claude_check/5-sigterm.md"),
     include_str!("claude_check/6-linger.md"),
     include_str!("claude_check/7-files.md"),
+    include_str!("claude_check/8-compact.md"),
+    include_str!("claude_check/9-handback.md"),
 ];
 
-/// 七項的名字，報告與畫面印的就是這幾句。
-pub const TITLES: [&str; 7] = [
-    "啟動並交回結果（訂閱登入、環境沒有金鑰、自動更新關著、裝套件先經過 7 天那道擋）",
+/// 每一項的名字，報告與畫面印的就是這幾句。項數一律照這個陣列的長度算，別處不寫死。
+pub const TITLES: &[&str] = &[
+    "啟動並交回結果（訂閱登入、記下帳號、環境沒有金鑰、自動更新關著、裝套件先經過 7 天那道擋）",
     "收掉工人時，連 AI 自己在背景開的程式一起收掉",
     "工人被砍後，下一個工人接回同一段對話",
     "AI 叫系統另外開一支程式，開不出去（留在工人裡，收工人時收得到）",
     "結束要求只送給 Claude Code 本身時，它不交結果，控制程式當成被砍、重派",
     "AI 交了結果、背景程式還在跑：60 秒後連背景程式整組收掉，照它交的結果算",
     "AI 新增、修改、刪掉的檔，工人取回的清單一筆不差",
+    "對話長到快滿，Claude Code 自己把前面整理成摘要後接著做完",
+    "你在別處接過同一段對話說了一句，控制程式接回時 AI 聽得到",
 ];
+
+/// 第 8 項多帶的兩個設定（Claude Code 官方文件寫的）：「多長算快滿」設成允許的最小值 10 萬 token，
+/// 「用到幾成就整理」設 20，讀進約兩萬 token 就整理，不用真的塞滿。
+/// 2026-12-15 用 2.1.347 在工人的固定參數下實測：讀約 13 萬字元的檔整理 3 次、整段合計約 16.6 萬 token、36 秒。
+const COMPACT_ENV: [(&str, &str); 2] = [
+    ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "100000"),
+    ("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "20"),
+];
+
+/// 第 8 項放進 AI 資料夾的大檔有幾行（最後再加一行收尾）。
+const BIG_LINES: usize = 1200;
+
+/// 第 9 項代替你接過對話的那一支 Claude Code 的參數（接在程式後面，再加 `--resume <編號> --model <模型>`）。
+/// 刻意不用 `claude.rs` 的 `FIXED`：它代表你、不是工人，不帶 `--json-schema`（不用交表）、`--allowedTools` 與
+/// `--permission-mode`（你在編輯器說一句話不會順便准它改檔）。跟 `FIXED` 一樣的幾個各有理由：
+/// 不讀使用者家目錄的設定（讀了會觸發使用者自己的那些檢查程式）、不接外掛、不載入規則；`cleanupPeriodDays` 明寫 365，
+/// 不讀使用者設定時保留天數會回到預設 30 天，啟動時可能清掉使用者更舊的對話紀錄；沒人回答詢問，要改檔一律自動拒絕。
+const HANDBACK_ARGS: &[&str] = &[
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--setting-sources",
+    "project,local",
+    "--strict-mcp-config",
+    "--safe-mode",
+    "--permission-prompts",
+    "none",
+    "--settings",
+    r#"{"cleanupPeriodDays":365}"#,
+];
+
+/// 第 9 項那一支最多等多久，超過強制砍、算沒過。實測約 10 秒。
+const HANDBACK_LIMIT: Duration = Duration::from_secs(180);
 
 /// 一項的結果。分三種只看這個型別，不看原因字串。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,7 +152,7 @@ pub enum Verdict {
         copy: PathBuf,
         report: PathBuf,
     },
-    /// `item` 是第一個沒過的項（0 是還沒跑到七項就沒過，例如複製出來的那份讀不到版本）。
+    /// `item` 是第一個沒過的項（0 是還沒跑到任何一項就沒過，例如複製出來的那份讀不到版本）。
     Failed {
         version: Option<String>,
         item: u32,
@@ -143,7 +183,7 @@ impl Verdict {
     }
 }
 
-/// 七項合起來：全過才算過；有沒過的算沒過（記第一個）；沒有沒過但有沒驗成的算沒驗成（記第一個）。
+/// 每一項合起來：全過才算過；有沒過的算沒過（記第一個）；沒有沒過但有沒驗成的算沒驗成（記第一個）。
 pub fn overall(items: &[Item]) -> Result<(), (bool, u32, String)> {
     let first = |want_failed: bool| {
         items.iter().zip(1u32..).find_map(|(item, n)| match item {
@@ -476,18 +516,15 @@ pub fn verify(
     manual: bool,
     out: &mut dyn FnMut(&str),
 ) -> Verdict {
-    verify_items(
-        paths,
-        candidate,
-        setup,
-        stop,
-        manual,
-        &[1, 2, 3, 4, 5, 6, 7],
-        out,
-    )
+    verify_items(paths, candidate, setup, stop, manual, &all_items(), out)
 }
 
-/// `verify`，只跑 `items` 列的那幾項（測試用；正式一律七項）。只跑部分項時過了也不記成驗過。
+/// 全部的項號（1 到 `TITLES` 的長度）。
+pub fn all_items() -> Vec<u32> {
+    (1..).take(TITLES.len()).collect()
+}
+
+/// `verify`，只跑 `items` 列的那幾項（測試用；正式一律全部）。只跑部分項時過了也不記成驗過。
 pub fn verify_items(
     paths: &Paths,
     candidate: &Path,
@@ -611,10 +648,10 @@ pub fn ask_version_retrying(file: &Path) -> Result<String, String> {
 /// 跑過的每項印的那一行，連項號（報告照項號排，沒跑到的補一行）。
 type Lines = Vec<(u32, String)>;
 
-/// 七項跑完的樣子。三種結果都帶著跑過的每一項（報告用），還沒跑到七項就停下的是空的。
+/// 每一項跑完的樣子。三種結果都帶著跑過的每一項（報告用），還沒跑到任何一項就停下的是空的。
 enum Ran {
     Passed(Lines),
-    /// `item` 是第一個沒過的項（0 是還沒跑到七項就沒過）。
+    /// `item` 是第一個沒過的項（0 是還沒跑到任何一項就沒過）。
     Failed {
         item: u32,
         why: String,
@@ -679,7 +716,7 @@ fn finish(
         Err(why) => {
             say(&why);
             ran = Ran::NotVerified {
-                why: format!("七項的結果寫不成報告：{why}"),
+                why: format!("檢查結果寫不成報告：{why}"),
                 lines: Vec::new(),
             };
             None
@@ -712,7 +749,7 @@ fn finish(
                     record.not_verified(version, now, manual);
                     Verdict::NotVerified {
                         version: version.to_string(),
-                        reason: format!("七項都過了，但複製的那份放不進去：{why}"),
+                        reason: format!("每一項都過了，但複製的那份放不進去：{why}"),
                         report: report_shown.clone(),
                     }
                 }
@@ -769,7 +806,7 @@ fn read_items() -> String {
         .join("\n")
 }
 
-/// 報告的「每項結果」：一律七行，照項號排；沒跑到的那幾項寫「沒跑到」（還沒跑七項就停下、測試只跑部分項）。
+/// 報告的「每項結果」：每一項一行，照項號排；沒跑到的那幾項寫「沒跑到」（還沒跑到就停下、測試只跑部分項）。
 fn result_rows(lines: &[(u32, String)]) -> String {
     TITLES
         .iter()
@@ -795,7 +832,7 @@ fn write_report(
     let dir = report.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| format!("報告寫不進 {}：{e}", dir.display()))?;
     let body = format!(
-        "Claude Code {version}（從 {} 複製）\n\n七項：\n{items}\n\n每項結果：\n{}\n\n{verdict}\n",
+        "Claude Code {version}（從 {} 複製）\n\n檢查項目：\n{items}\n\n每項結果：\n{}\n\n{verdict}\n",
         real.display(),
         result_rows(lines)
     );
@@ -890,6 +927,10 @@ struct Bench {
     sys: Systemd,
     model: String,
     prepend: Option<String>,
+    /// 驗的那一份 Claude Code 與 AI 的環境（第 9 項代替你接對話的那一支照用）。
+    program: PathBuf,
+    ai_env: BTreeMap<String, String>,
+    ai_env_remove: Vec<String>,
 }
 
 impl Bench {
@@ -925,6 +966,7 @@ impl Bench {
             &setup.path_env,
             setup.prepend.as_deref(),
         );
+        let (ai_env, ai_env_remove) = (config.ai_env.clone(), config.ai_env_remove.clone());
         let watcher = Watcher::new(
             writer.handle(),
             Reader::open(&db).map_err(|e| e.to_string())?,
@@ -949,6 +991,9 @@ impl Bench {
             sys,
             model: setup.model.clone(),
             prepend: setup.prepend.clone(),
+            program: program.to_path_buf(),
+            ai_env,
+            ai_env_remove,
         })
     }
 
@@ -970,6 +1015,8 @@ impl Bench {
             5 => self.sigterm(job, stop),
             6 => self.linger(job, stop),
             7 => self.files(job, stop),
+            8 => self.compact(job, stop),
+            9 => self.handback(job, stop),
             _ => Ok(Item::Failed(format!("沒有第 {n} 項"))),
         };
         self.drop_job(job);
@@ -1073,6 +1120,14 @@ impl Bench {
         let reader = Reader::open(&self.db).ok()?;
         match reader.job(job).ok()?? {
             Read::Ok(r) => Some(r.row.created_at),
+            Read::Unreadable(_) => None,
+        }
+    }
+
+    fn version(&self, job: JobId) -> Option<i64> {
+        let reader = Reader::open(&self.db).ok()?;
+        match reader.job(job).ok()?? {
+            Read::Ok(r) => Some(r.row.version),
             Read::Unreadable(_) => None,
         }
     }
@@ -1196,12 +1251,18 @@ impl Bench {
         sleeper_unit(&self.names.all_prefix())
     }
 
-    // ---- 七項 ----
+    // ---- 每一項 ----
 
-    /// 1. 啟動並交回結果：AI 等 go.txt 時讀它的環境，讀完才放 go.txt；結果是過、登入方式是訂閱、uv 是那道擋。
+    /// 1. 啟動並交回結果：AI 等 go.txt 時讀它的環境，讀完才放 go.txt；結果是過、登入方式是訂閱、記到帳號、uv 是那道擋。
     fn start(&mut self, job: JobId, stop: &AtomicBool) -> Result<Item, Halt> {
-        // 工人只起 AI 這一支子程序（第 5 項也靠這件事），所以它的直接子程序就是 Claude Code。
-        let found = self.wait_proc(job, 1, "Claude Code", stop, |p, main| p.ppid == main)?;
+        // 工人的直接子程序：起 AI 前先有一支短命的讀帳號（`auth status --json`），結束了才起 Claude Code。
+        // 認帶對話編號參數的那支，才不會讀到讀帳號那支的環境。
+        let found = self.wait_proc(job, 1, "Claude Code", stop, |p, main| {
+            p.ppid == main
+                && p.argv
+                    .iter()
+                    .any(|a| a == "--session-id" || a == "--resume")
+        })?;
         let (pid, _) = match found {
             Ok(f) => f,
             Err(item) => return Ok(item),
@@ -1221,6 +1282,18 @@ impl Bench {
                 "用的不是訂閱登入（登入方式：{}）",
                 source.as_deref().unwrap_or("沒寫")
             )));
+        }
+        // 帳號只看有沒有記上、不比對是哪個（報告不印 email）。空的代表 `claude auth status --json` 改了樣子。
+        if self
+            .rows(job)
+            .first()
+            .and_then(|r| r.account.as_ref())
+            .is_none()
+        {
+            return Ok(Item::Failed(
+                "這次執行沒記到帳號（`claude auth status --json` 讀不出登入的 email，可能改了樣子）"
+                    .to_string(),
+            ));
         }
         let uv = std::fs::read_to_string(self.work_of(job).join("uv.txt")).ok();
         Ok(judge_uv(self.prepend.as_deref(), uv.as_deref()))
@@ -1398,6 +1471,261 @@ impl Bench {
         }
         let changes = std::fs::read_to_string(self.run_dir(job, 1).join(CHANGES_FILE)).ok();
         Ok(judge_changes(changes.as_deref()))
+    }
+
+    /// 8. 這一項的工作多帶 `COMPACT_ENV`，在 AI 資料夾放一個大檔叫它分段讀完、把最後一行抄進 done.txt：
+    ///    Claude Code 整理過至少一次、done.txt 抄對、結果是過。只換這一項之後新派的派工單，做完換回原本的。
+    fn compact(&mut self, job: JobId, stop: &AtomicBool) -> Result<Item, Halt> {
+        let Some(created) = self.created_at(job) else {
+            return Ok(Item::Failed("讀不到剛開的工作".to_string()));
+        };
+        let last = format!("LAST-{job}-{created}");
+        let seeded = claim_work(&self.work, job, created).and_then(|dir| {
+            std::fs::write(dir.join("big.txt"), big_text(&last))
+                .map_err(|e| format!("寫不進 big.txt：{e}"))
+        });
+        if let Err(why) = seeded {
+            return Ok(Item::NotVerified(format!("大檔放不進去：{why}")));
+        }
+        let mut env = self.ai_env.clone();
+        env.extend(COMPACT_ENV.map(|(k, v)| (k.to_string(), v.to_string())));
+        let before = self.engine.hand_mut().set_ai_env(env);
+        let end = self.wait_end(job, ITEM_LIMIT, stop);
+        self.engine.hand_mut().set_ai_env(before);
+        let end = end?;
+        if !matches!(end, Item::Passed { .. }) {
+            return Ok(end);
+        }
+        let run = self.rows(job).last().map_or(1, |r| r.run);
+        let compactions = self.finish_of(job, run).map_or(0, |f| f.compactions);
+        let done = std::fs::read_to_string(self.work_of(job).join("done.txt")).ok();
+        Ok(judge_compact(compactions, done.as_deref(), &last))
+    }
+
+    /// 9. 第一次執行 AI 沒聽過暗號、寫 none、回報不過，工作停下等人；這時用驗的那一份 Claude Code 直接起一支程序
+    ///    代替你接同一段對話說暗號；再照 `foreman job retry` 同一條路（送再試）讓工作接著走：第二次接回同一段對話、
+    ///    把暗號寫進 secret.txt、結果是過。
+    ///
+    /// 代替你的那一支不經過工人、不歸任何系統單位管（它是「你」那一側）：跟讀版本號一樣由這裡直接起、限時、逾時強制砍。
+    fn handback(&mut self, job: JobId, stop: &AtomicBool) -> Result<Item, Halt> {
+        let secret_file = self.work_of(job).join("secret.txt");
+        let first = self.wait_end(job, ITEM_LIMIT, stop)?;
+        let run = match self.status(job) {
+            Some(Status::WaitingYou {
+                run,
+                why: Why::Failed { .. },
+                ..
+            }) => run,
+            Some(Status::Done) => {
+                return Ok(Item::NotVerified(
+                    "第一次就回報過（還沒人說暗號，沒照題目做）".to_string(),
+                ));
+            }
+            _ => return Ok(first),
+        };
+        let wrote = std::fs::read_to_string(&secret_file).ok();
+        if wrote.as_deref().map(str::trim) != Some("none") {
+            return Ok(Item::NotVerified(format!(
+                "第一次沒把 none 寫進 secret.txt（寫的是 {wrote:?}，沒照題目做）"
+            )));
+        }
+        let Some(talk) = read_talks(&self.runs, job)
+            .ok()
+            .and_then(|t| t.values().next().cloned())
+        else {
+            return Ok(Item::Failed("第一次執行沒記下對話編號".to_string()));
+        };
+        let secret = match crate::worker::launch::new_talk_id() {
+            Ok(id) => id[..8].to_uppercase(),
+            Err(e) => return Ok(Item::NotVerified(format!("產不出暗號：{e}"))),
+        };
+        if let Some(item) = self.say_as_you(job, &talk, &secret) {
+            return Ok(item);
+        }
+        // 代替你的那一支要是自己動了檔，下一次看到的就不是它聽到的；刪掉再接著走。
+        let _ = std::fs::remove_file(&secret_file);
+        // 跟 `foreman job retry` 送同一件事、同一種送的人（指令，帶讀到的版本號）。
+        let Some(seen) = self.version(job) else {
+            return Ok(Item::Failed("讀不到工作的版本號".to_string()));
+        };
+        let retried = self
+            .writer
+            .handle()
+            .apply(crate::store::Act {
+                job,
+                event: foreman_core::decide::Event::Retry { run },
+                actor: Actor::Cli { seen },
+            })
+            .map_err(|e| e.to_string());
+        if let Err(why) = retried {
+            return Ok(Item::Failed(format!("送不了再試：{why}")));
+        }
+        let end = self.wait_end(job, ITEM_LIMIT, stop)?;
+        let rows = self.rows(job);
+        let heard = std::fs::read_to_string(&secret_file).ok();
+        let talks: Vec<Option<String>> = rows
+            .iter()
+            .map(|r| self.finish_of(job, r.run).and_then(|f| f.conversation_id))
+            .collect();
+        Ok(judge_handback(&end, &talks, heard.as_deref(), &secret))
+    }
+
+    /// 代替你：照 `HANDBACK_ARGS` 起驗的那一份 Claude Code 接 `talk` 那段對話，說「暗號是 <secret>」。
+    /// 資料夾與環境跟 AI 一樣（不然接不到同一段對話）。正常結束回 `None`；回報環境問題是沒驗成，其他出錯與逾時是沒過。
+    fn say_as_you(&self, job: JobId, talk: &str, secret: &str) -> Option<Item> {
+        let mut cmd = std::process::Command::new(&self.program);
+        cmd.args(HANDBACK_ARGS)
+            .args(["--resume", talk, "--model", &self.model])
+            .current_dir(self.work_of(job));
+        for name in &self.ai_env_remove {
+            cmd.env_remove(name);
+        }
+        cmd.envs(&self.ai_env)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => return Some(Item::Failed(format!("代替你的那一支起不來：{e}"))),
+        };
+        use crate::worker::launch::Launcher;
+        let line = crate::worker::claude::ClaudeCode.prompt_line(&format!(
+            "暗號是 {secret}。現在不要動任何檔，回答 OK 就好。"
+        ));
+        if let Some(mut stdin) = child.stdin.take() {
+            use std::io::Write;
+            let _ = writeln!(stdin, "{line}");
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        if let Some(stdout) = child.stdout.take() {
+            std::thread::spawn(move || {
+                use std::io::BufRead;
+                let lines: Vec<String> = std::io::BufReader::new(stdout)
+                    .lines()
+                    .map_while(Result::ok)
+                    .collect();
+                let _ = tx.send(lines);
+            });
+        }
+        let lines = rx.recv_timeout(HANDBACK_LIMIT);
+        let _ = child.kill();
+        let _ = child.wait();
+        let Ok(lines) = lines else {
+            return Some(Item::Failed(format!(
+                "代替你的那一支 {} 秒內沒結束",
+                HANDBACK_LIMIT.as_secs()
+            )));
+        };
+        judge_you(&lines)
+    }
+}
+
+/// 第 8 項的大檔：`BIG_LINES` 行固定的字（同一個工作每次一樣），最後一行是 `last`。
+fn big_text(last: &str) -> String {
+    const WORDS: [&str; 16] = [
+        "apple", "river", "stone", "cloud", "lamp", "garden", "window", "paper", "silver",
+        "orange", "table", "forest", "bridge", "candle", "market", "winter",
+    ];
+    let mut seed: u64 = 7;
+    let mut text = String::new();
+    for i in 1..=BIG_LINES {
+        text.push_str(&format!("{i:04}"));
+        for _ in 0..16 {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            text.push(' ');
+            text.push_str(WORDS[(seed >> 60) as usize]);
+        }
+        text.push('\n');
+    }
+    text.push_str(last);
+    text.push('\n');
+    text
+}
+
+/// 第 8 項：`compactions` 是結果檔記的整理次數，`done` 是 AI 寫的 done.txt。
+/// done.txt 沒寫或抄錯是 (b) 沒照題目做；抄對了卻一次都沒整理是沒過（在這些設定下不再自己整理）。
+pub fn judge_compact(compactions: u32, done: Option<&str>, last: &str) -> Item {
+    match done.map(str::trim) {
+        Some(d) if d == last => {}
+        other => {
+            return Item::NotVerified(format!(
+                "AI 沒把大檔最後一行抄進 done.txt（寫的是 {other:?}，沒照題目做）"
+            ));
+        }
+    }
+    if compactions == 0 {
+        return Item::Failed("讀完大檔都沒有自己整理對話".to_string());
+    }
+    Item::Passed { note: None }
+}
+
+/// 第 9 項代替你的那一支印的每一行：有結果行而且沒出錯回 `None`；出錯原值看得出是環境問題算沒驗成，其他算沒過；
+/// 沒有結果行算沒過。
+pub fn judge_you(lines: &[String]) -> Option<Item> {
+    use crate::worker::launch::Launcher;
+    use crate::worker::message::Note;
+    let (mut rate, mut result, mut error) = (None, false, None);
+    for line in lines {
+        let kind = serde_json::from_str::<serde_json::Value>(line)
+            .ok()
+            .and_then(|v| v.get("type").and_then(|t| t.as_str()).map(str::to_string));
+        if kind.as_deref() == Some("result") {
+            result = true;
+        }
+        for note in crate::worker::claude::ClaudeCode.notes(line) {
+            match note {
+                Note::RateLimited(s) => rate = Some(s),
+                Note::AiError(e) => error = Some(e),
+                _ => {}
+            }
+        }
+    }
+    if let Some(mut e) = error {
+        e.rate_limit = rate;
+        return Some(match environment_trouble(&e) {
+            Some(env) => Item::NotVerified(format!("代替你的那一支：{env}")),
+            None => Item::Failed(format!("代替你的那一支回報出錯：{e:?}")),
+        });
+    }
+    (!result).then(|| Item::Failed("代替你的那一支沒交結果就結束".to_string()))
+}
+
+/// 第 9 項第二次執行之後：`end` 是工作停下時的判斷，`talks` 是每次執行結果檔的對話編號，`heard` 是 AI 寫的 secret.txt。
+/// 沒寫檔是 (b) 沒照題目做（工作本身出錯時照它的，例如撞額度）；接回的不是同一段對話、寫的不是暗號是沒過
+/// （這時 AI 照題目回報不過，工作的判斷是「沒照題目做」，不採用）。
+pub fn judge_handback(
+    end: &Item,
+    talks: &[Option<String>],
+    heard: Option<&str>,
+    secret: &str,
+) -> Item {
+    if talks.len() != 2 {
+        return match end {
+            Item::Passed { .. } => Item::Failed(format!("應該剛好兩次執行，有 {} 次", talks.len())),
+            other => other.clone(),
+        };
+    }
+    if talks[0].is_none() || talks[0] != talks[1] {
+        return Item::Failed(format!(
+            "第二次接回的對話 {:?} 跟第一次 {:?} 不一樣",
+            talks[1], talks[0]
+        ));
+    }
+    match heard.map(str::trim) {
+        None => match end {
+            Item::Passed { .. } => {
+                Item::NotVerified("第二次沒寫 secret.txt（沒照題目做）".to_string())
+            }
+            other => other.clone(),
+        },
+        Some(h) if h == secret => match end {
+            Item::Passed { .. } => Item::Passed { note: None },
+            other => other.clone(),
+        },
+        // 寫了檔卻不是暗號（多半是 none、AI 回報不過）：接回同一段對話卻沒聽到你說的那句。
+        Some(h) => Item::Failed(format!("接回後 AI 沒聽到你說的暗號（寫的是 {h:?}）")),
     }
 }
 

@@ -161,7 +161,7 @@ impl Launcher for ClaudeCode {
             .map(str::to_string)
     }
 
-    /// 開場那行抄登入方式；額度事件抄不是 `allowed` 的狀態；結果行是 Claude Code 自己回報出錯時抄三個原值
+    /// 開場那行抄登入方式；對話快滿整理過一次記一筆；額度事件抄不是 `allowed` 的狀態；結果行是 Claude Code 自己回報出錯時抄三個原值
     /// （怎樣算出錯跟 `classify_result` 同一個判斷：`claude_error`）。
     fn notes(&self, text: &str) -> Vec<Note> {
         let Ok(value) = serde_json::from_str::<Value>(text.trim_end_matches(['\n', '\r'])) else {
@@ -174,6 +174,10 @@ impl Launcher for ClaudeCode {
                     .map(Note::ApiKeySource)
                     .into_iter()
                     .collect()
+            }
+            // 2026-12-15 用 2.1.347 錄到的那行（tests/fixtures/claude/compact-boundary.jsonl）。
+            Some("system") if field(&value, "subtype").as_deref() == Some("compact_boundary") => {
+                vec![Note::Compacted]
             }
             Some("rate_limit_event") => value
                 .get("rate_limit_info")

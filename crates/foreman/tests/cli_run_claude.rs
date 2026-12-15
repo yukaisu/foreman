@@ -303,7 +303,7 @@ fn unverified_new_version_keeps_the_old_one() {
     assert!(!text.contains("先驗"), "{text}");
 }
 
-/// 一份驗過的都沒有：先在前景驗，七項過了用新複製的那一份。
+/// 一份驗過的都沒有：先在前景驗，每一項都過了用新複製的那一份。
 #[test]
 fn nothing_verified_checks_first_then_uses_the_copy() {
     let s = Scene::new("check-first");

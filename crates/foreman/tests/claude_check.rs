@@ -1,5 +1,5 @@
 //! `foreman claude-check`（`cmd_claude_check.rs`）：參數、結束碼、複製、報告、紀錄、三種結果怎麼分，
-//! 以及七項整套經過真的工人與使用者層 systemd 跑一遍。
+//! 以及每一項整套經過真的工人與使用者層 systemd 跑一遍。
 //!
 //! 邊界：Claude Code 是假扮的小腳本——`--version` 印版本號；其餘照題目裡的關鍵字演（開背景程式、等檔、寫檔、
 //! 照抄另開服務的那行），輸出的行從 tests/fixtures/claude/ 錄好的行拿。工人、巡查、systemd、程序、檔是真的。
@@ -13,9 +13,11 @@ mod worker_common;
 
 use claude_fake::{fake_claude, take_lock_retrying};
 use foreman::claude_versions::{Paths, read_record};
+use foreman::cmd_claude_check::TITLES;
 use foreman::cmd_claude_check::{
-    Item, Setup, Verdict, ask_version_retrying, environment_trouble, judge_changes, judge_environ,
-    judge_escape, judge_linger, judge_uv, overall, sleeper_unit, verify, verify_items,
+    Item, Setup, Verdict, all_items, ask_version_retrying, environment_trouble, judge_changes,
+    judge_compact, judge_environ, judge_escape, judge_handback, judge_linger, judge_uv, judge_you,
+    overall, sleeper_unit, verify, verify_items,
 };
 use foreman::worker::message::AiError;
 use foreman::worker::name::Names;
@@ -323,9 +325,9 @@ impl Drop for Scene {
     }
 }
 
-/// 七項整套經過真的工人：全過、記成驗過、複製的那份在 `bin/2.1.346/`、報告逐項寫過、`claude-check` 開始時收掉上次留下的同開頭單位。
+/// 每一項整套經過真的工人：全過、記成驗過、複製的那份在 `bin/2.1.346/`、報告逐項寫過、`claude-check` 開始時收掉上次留下的同開頭單位。
 #[test]
-fn all_seven_pass_with_a_well_behaved_claude() {
+fn every_item_passes_with_a_well_behaved_claude() {
     let s = Scene::new("good", "good");
     // 上次驗到一半被砍留下的單位（同開頭）。
     let leftover = format!("{}leftover.service", s.prefix);
@@ -370,7 +372,7 @@ fn all_seven_pass_with_a_well_behaved_claude() {
             .contains(&leftover)
     );
     let text = std::fs::read_to_string(report).unwrap();
-    for n in 1..=7 {
+    for n in 1..=TITLES.len() {
         assert!(
             shown.contains(&format!("驗 2.1.346：{n:>2} ")),
             "第 {n} 項沒印：\n{shown}"
@@ -428,9 +430,9 @@ fn startup_failure_is_failed() {
     assert_eq!(record.failed[0].item, 7);
 }
 
-/// 假 Claude Code 在第 `item` 項故意做壞：那一項判成沒過、原因含 `why`，報告照樣列滿七行（沒跑的寫「沒跑到」）。
+/// 假 Claude Code 在第 `item` 項故意做壞：那一項判成沒過、原因含 `why`，報告照樣每一項一行（沒跑的寫「沒跑到」）。
 fn broken_fails_item(mode: &str, item: u32, why: &str) {
-    let s = Scene::new(mode, mode);
+    let s = Scene::new(&format!("{mode}-{item}"), mode);
     let (v, lines) = s.verify(&[item]);
     let shown = lines.join("\n");
     let Verdict::Failed {
@@ -450,13 +452,139 @@ fn broken_fails_item(mode: &str, item: u32, why: &str) {
         .nth(1)
         .unwrap()
         .lines()
-        .take(7)
+        .take(TITLES.len())
         .collect();
     for (n, row) in (1u32..).zip(&rows) {
         assert!(row.starts_with(&format!("{n:>2} ")), "第 {n} 行：{text}");
         assert_eq!(row.ends_with("沒跑到"), n != item, "第 {n} 行：{text}");
     }
     assert!(rows[item as usize - 1].contains("沒過"), "{text}");
+}
+
+#[test]
+fn no_account_fails_item_1() {
+    broken_fails_item("no-account", 1, "沒記到帳號");
+}
+
+#[test]
+fn no_compaction_fails_item_8() {
+    broken_fails_item("no-compact", 8, "沒有自己整理");
+}
+
+#[test]
+fn forgotten_handback_fails_item_9() {
+    broken_fails_item("forget", 9, "沒聽到");
+}
+
+#[test]
+fn new_conversation_on_handback_fails_item_9() {
+    broken_fails_item("new-session", 9, "不一樣");
+}
+
+/// (b) 第 8、9 項 AI 沒照題目做（抄錯最後一行；還沒人說暗號就回報過）：沒驗成，不是沒過。
+#[test]
+fn lazy_ai_is_not_verified_on_items_8_and_9() {
+    for (item, why) in [(8, "done.txt"), (9, "第一次就回報過")] {
+        let s = Scene::new(&format!("lazy{item}"), "lazy");
+        let (v, lines) = s.verify(&[item]);
+        let shown = lines.join("\n");
+        assert!(
+            matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains(why)),
+            "第 {item} 項：{v:?}\n{shown}"
+        );
+    }
+}
+
+/// 項號從 1 數到名字的個數，正式驗跑的就是這一串（漏改寫死的清單的話新加的項跑不到）。
+#[test]
+fn all_items_follow_the_titles() {
+    let want: Vec<u32> = (1..=u32::try_from(TITLES.len()).unwrap()).collect();
+    assert_eq!(all_items(), want);
+    assert!(TITLES.len() >= 9);
+}
+
+/// 第 8 項：抄對而且整理過 → 過；抄錯或沒寫 → 沒驗成（不管整理幾次）；抄對卻沒整理 → 沒過。
+#[test]
+fn compact_rules() {
+    assert_eq!(
+        judge_compact(1, Some("LAST\n"), "LAST"),
+        Item::Passed { note: None }
+    );
+    assert!(matches!(
+        judge_compact(3, Some("X"), "LAST"),
+        Item::NotVerified(_)
+    ));
+    assert!(matches!(
+        judge_compact(0, None, "LAST"),
+        Item::NotVerified(_)
+    ));
+    assert!(matches!(
+        judge_compact(0, Some("LAST"), "LAST"),
+        Item::Failed(_)
+    ));
+}
+
+/// 第 9 項第二次之後：同一段對話、寫的是暗號、結果過 → 過；沒寫檔 → 沒驗成；換了對話、寫的不是暗號 → 沒過；
+/// 不是剛好兩次執行 → 沒過；工作本身沒過或沒驗成照它的。
+#[test]
+fn handback_rules() {
+    let p = Item::Passed { note: None };
+    let t = |a: &str, b: &str| vec![Some(a.to_string()), Some(b.to_string())];
+    assert_eq!(judge_handback(&p, &t("a", "a"), Some("K7P2\n"), "K7P2"), p);
+    assert!(matches!(
+        judge_handback(&p, &t("a", "a"), None, "K7P2"),
+        Item::NotVerified(_)
+    ));
+    assert!(matches!(
+        judge_handback(&p, &t("a", "b"), Some("K7P2"), "K7P2"),
+        Item::Failed(w) if w.contains("不一樣")
+    ));
+    assert!(matches!(
+        judge_handback(&p, &t("a", "a"), Some("none"), "K7P2"),
+        Item::Failed(w) if w.contains("沒聽到")
+    ));
+    assert!(matches!(
+        judge_handback(&p, &[Some("a".to_string())], Some("K7P2"), "K7P2"),
+        Item::Failed(_)
+    ));
+    let busy = Item::NotVerified("額度".to_string());
+    assert_eq!(judge_handback(&busy, &t("a", "a"), None, "K7P2"), busy);
+    // AI 照題目寫 none、回報不過：工作那邊判成沒照題目做，這裡照樣算沒過。
+    let said_no = Item::NotVerified("AI 自己回報不過".to_string());
+    assert!(matches!(
+        judge_handback(&said_no, &t("a", "a"), Some("none"), "K7P2"),
+        Item::Failed(_)
+    ));
+}
+
+/// 第 9 項代替你的那一支印的：有結果行沒出錯 → 沒事；529 → 沒驗成；接不回 → 沒過；沒結果行 → 沒過。
+#[test]
+fn you_rules() {
+    let fixture = |name: &str| {
+        std::fs::read_to_string(format!(
+            "{}/tests/fixtures/claude/{name}.jsonl",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+        .trim_end()
+        .to_string()
+    };
+    assert_eq!(
+        judge_you(&[fixture("init"), fixture("result-passed")]),
+        None
+    );
+    assert!(matches!(
+        judge_you(&[fixture("result-error-but-passed-handmade")]),
+        Some(Item::NotVerified(_))
+    ));
+    assert!(matches!(
+        judge_you(&[fixture("result-resume-missing")]),
+        Some(Item::Failed(_))
+    ));
+    assert!(matches!(
+        judge_you(&[fixture("init")]),
+        Some(Item::Failed(_))
+    ));
 }
 
 #[test]

@@ -18,7 +18,7 @@
 //! - AI 格子交給工人（`worker::watch::Watcher`，經過使用者層 systemd 起），AI 預設是假 AI（`foreman fake-ai`）；
 //!   `--ai claude` 叫真的 Claude Code，而且只用在這台機器驗過的那一份（`claude_versions.rs`）：啟動時在 PATH 找到 `claude`
 //!   （找不到結束碼 2）、讀它的版本，照判斷表決定用哪一份。PATH 上那支沒驗過、有驗過的舊版就先用舊版並印一行；
-//!   一份驗過的都沒有就先在前景跑 `claude-check` 的七項（約 3 分鐘），驗不過結束碼 78（`exit::CLAUDE_UNTESTED`），
+//!   一份驗過的都沒有就先在前景跑 `claude-check` 的每一項（約 5 分鐘），驗不過結束碼 78（`exit::CLAUDE_UNTESTED`），
 //!   驗到一半按 Ctrl-C 結束碼 0、不寫紀錄。巡查中正在用的那一份被刪掉也以 78 結束
 //!   （退回上一個驗過的、開著時發現新版並換過去，由之後的功能接）。`--ai-path-prepend` 的資料夾排到 AI 的 PATH 最前面。
 //!   登入有沒有過期這裡驗不到，過期時第一格以「Claude Code 回報出錯」停下。每次執行的資料夾放在資料檔旁邊的 `<資料檔名>-runs/`（`runs_dir`），

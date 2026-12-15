@@ -1,6 +1,6 @@
-//! 真的叫 Claude Code 的三支測試：經過控制程式啟動並交回結果、跑 `foreman claude-check` 七項、砍掉接回。
+//! 真的叫 Claude Code 的三支測試：經過控制程式啟動並交回結果、跑 `foreman claude-check` 每一項、砍掉接回。
 //!
-//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約十二次模型呼叫（最便宜的模型；第 2 支七項約八次，第 3 支會起兩次）。
+//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約十六次模型呼叫（最便宜的模型；第 2 支跑 `claude-check` 每一項約十二次，第 3 支會起兩次）。
 //! 誰在什麼時候跑：改到 worker/claude.rs、worker/launch.rs、工人起 AI 那一段或 `claude-check` 的人，合併前在本機跑
 //!   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_real -- --ignored --test-threads=1 --nocapture
 //! （`claude` 要在 PATH 裡；模型換成別的用環境變數 FOREMAN_TEST_MODEL；第 2 支要驗 7 天那道擋時，用環境變數
@@ -10,8 +10,8 @@
 //!
 //! 邊界：控制程式、工人、使用者層 systemd、Claude Code、模型都是真的；步驟表與提示詞是測試自己寫的。
 //! 斷言只看檔案、單位、程序、對話編號，不看 AI 說的話。每支結束時（失敗也一樣）把自己開頭底下的單位全部強制砍掉。
-//! 保護不到：撞額度、連開很久、AI 故意繞過擋法、`--safe-mode` 有沒有真的擋住使用者的規則。
-//! 升版當天由控制程式自己跑 `foreman claude-check`；這裡第 2 支跑同一套，七項要全過。
+//! 保護不到：撞額度、連開很久（一格連跑兩小時另在 tests/claude_long.rs，不在這裡跑）、AI 故意繞過擋法、`--safe-mode` 有沒有真的擋住使用者的規則。
+//! 升版當天由控制程式自己跑 `foreman claude-check`；這裡第 2 支跑同一套，每一項都要過。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod claude_stage;
@@ -189,11 +189,11 @@ fn killed_halfway_resumes_the_same_conversation() {
     assert_eq!(stage.talk(job), Some(first_talk));
 }
 
-/// 2. 跑 `foreman claude-check`：七項全過（升版當天控制程式自己跑的就是這一套），而且跑完 PATH 上那支 `claude`
+/// 2. 跑 `foreman claude-check`：每一項都過（升版當天控制程式自己跑的就是這一套），而且跑完 PATH 上那支 `claude`
 ///    指到的檔沒變（控制程式叫起來的 AI 帶了關自動更新的設定，沒有把 Claude Code 升版）。
 #[test]
 #[ignore = "要訂閱登入、會用訂閱額度；合併前在本機跑，見檔頭"]
-fn claude_check_passes_all_seven() {
+fn claude_check_passes_every_item() {
     let dir = temp_dir("claude-real-check");
     let db = dir.join("foreman.db");
     share_versions(&db);
@@ -220,8 +220,8 @@ fn claude_check_passes_all_seven() {
         String::from_utf8_lossy(&out.stderr)
     );
     println!("{text}");
-    assert_eq!(out.status.code(), Some(0), "七項沒有全過：\n{text}");
-    for n in 1..=7 {
+    assert_eq!(out.status.code(), Some(0), "沒有每一項都過：\n{text}");
+    for n in 1..=foreman::cmd_claude_check::TITLES.len() {
         assert!(
             text.lines()
                 .any(|l| l.contains(&format!("：{n:>2} ")) && l.contains("  過")),

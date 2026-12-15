@@ -45,7 +45,7 @@ pub fn claude() -> String {
 }
 
 /// 三支共用一份 Claude Code 版本紀錄（資料檔旁邊的 `-claude/` 換成指到同一個資料夾的捷徑）：第 1、3 支經過
-/// `foreman run --ai claude`，沒有驗過的版本時會先驗七項；共用之後整輪只驗一次（第 2 支照名字排在前面，先驗）。
+/// `foreman run --ai claude`，沒有驗過的版本時會先跑一輪 `claude-check`；共用之後整輪只驗一次（第 2 支照名字排在前面，先驗）。
 pub fn share_versions(db: &Path) {
     let shared = Path::new(env!("CARGO_TARGET_TMPDIR")).join("claude-real-versions");
     std::fs::create_dir_all(&shared).unwrap();

@@ -80,6 +80,7 @@ fn a_finish() -> Finish {
         api_key_source: None,
         result_line_at: None,
         account: None,
+        compactions: 0,
     }
 }
 

@@ -395,6 +395,7 @@ impl Rig {
             api_key_source: None,
             result_line_at: None,
             account: account.map(str::to_string),
+            compactions: 0,
         };
         write_finish(&dir, &f).unwrap();
     }
@@ -1901,4 +1902,28 @@ fn row_53_account_from_result_when_ai_finishes_before_any_beat_is_read() {
         Some("you@example.com"),
         "只交了結果的那次沒記到帳號"
     );
+}
+
+/// 換 AI 的環境變數（`claude-check` 第 8 項用）：換掉之後新派的派工單帶新的，已經派出去的不動；回換掉前的那一份，換回後照舊。
+#[test]
+fn row_53_set_ai_env_only_changes_orders_written_after_it() {
+    let mut r = rig("r53");
+    let first = r.open(AI1);
+    r.tick();
+    let before = r.order(first, 1).ai.env.clone();
+    let mut env = before.clone();
+    env.insert(
+        "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE".to_string(),
+        "20".to_string(),
+    );
+    let old = r.engine.hand_mut().set_ai_env(env.clone());
+    assert_eq!(old, before, "回的不是換掉前的那一份");
+    let second = r.open(AI1);
+    r.tick();
+    assert_eq!(r.order(second, 1).ai.env, env, "換了之後新派的沒帶新的");
+    assert_eq!(r.order(first, 1).ai.env, before, "已經派出去的被改了");
+    r.engine.hand_mut().set_ai_env(old);
+    let third = r.open(AI1);
+    r.tick();
+    assert_eq!(r.order(third, 1).ai.env, before, "換回後沒照舊");
 }
