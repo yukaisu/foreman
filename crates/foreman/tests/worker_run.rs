@@ -224,35 +224,21 @@ fn real_output_moves_last_output_time() {
 }
 
 /// 8：交了結果之後，等輸入被關、AI 真的結束才寫結果；這段期間照常報平安、寫 AI 還在。
-/// AI 交了結果之後還留 0.4 秒、回報 50 毫秒一次，正常會有七、八份新回報；要求至少 3 份。
-/// AI 先等 0.2 秒才交結果，讓測試先讀到交結果之前的回報。只要求 1 份、或一開始就交的話，
-/// 「讀到結果行就停回報」改壞時，工人一起來就寫的那一份會讓它照樣過。
+/// AI 等回報檔出現才交結果（工人先起 AI、才開始回報，不等的話可能讀到空的），
+/// 在輸入被關（工人讀到結果行）之後記下當時的回報次數，等到回報檔再往上 3 次才結束，
+/// 並把那時的回報檔抄一份給測試看：「讀到結果行就停回報」改壞時次數不會再動，等滿 5 秒照樣結束、這列紅。
+/// 等的是「回報真的又寫了 3 次」這件事、不是固定秒數：寫回報偶爾會被同一顆磁碟上別的程式的大量寫入
+/// 拖住 1 秒以上（工人的 `worker-steps.log` 實測），原本固定留 0.4 秒、要讀到 3 份的寫法在機器忙時會紅。
 #[test]
 fn result_waits_for_ai_to_exit_and_beats_go_on() {
-    let script =
-        format!("read x; sleep 0.2; echo '{PASSED}'; touch A; cat >/dev/null; sleep 0.4; touch B");
+    let seq = r#"$(sed -n 's/.*"seq":\([0-9]*\).*/\1/p' beat.json)"#;
+    let script = format!(
+        "read x; while [ ! -f beat.json ]; do sleep 0.01; done; echo '{PASSED}'; touch A; cat >/dev/null; s={seq}; echo $s > seq-at-close; i=0; \
+         while [ {seq} -lt $((s + 3)) ] && [ $i -lt 500 ]; do sleep 0.01; i=$((i + 1)); done; \
+         cp beat.json beat-before-exit; touch B"
+    );
     let dir = prepared("linger", &order("x", sh(&script)));
-    let mut worker = start_worker(&dir);
-    let (mut before_a, mut after_a) = (0u64, Vec::<Beat>::new());
-    loop {
-        let done = worker.exited();
-        let seen_a = dir.join("A").exists();
-        if let Ok(Some(beat)) = read_beat(&dir) {
-            if !seen_a {
-                before_a = beat.seq;
-            } else if beat.seq > before_a
-                && beat.ai_alive
-                && after_a.last().is_none_or(|b| b.seq != beat.seq)
-            {
-                after_a.push(beat);
-            }
-        }
-        if done {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let ran = worker.wait();
+    let ran = run_worker(&dir);
     assert_eq!(ran.code, Some(0), "{}", ran.stderr);
     assert_eq!(finish(&dir).outcome, Outcome::Passed { children: None });
     assert!(dir.join("A").exists());
@@ -264,10 +250,22 @@ fn result_waits_for_ai_to_exit_and_beats_go_on() {
             .unwrap()
     };
     assert!(mtime(RESULT_FILE) >= mtime("B"), "結果檔比 AI 結束還早寫");
+    let at_close: u64 = std::fs::read_to_string(dir.join("seq-at-close"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let before_exit: Beat =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("beat-before-exit")).unwrap())
+            .unwrap();
     assert!(
-        after_a.len() >= 3,
-        "交了結果之後只讀到 {} 份新回報（A 之前最後是第 {before_a} 次）：{after_a:?}",
-        after_a.len()
+        before_exit.seq >= at_close + 3,
+        "輸入被關時是第 {at_close} 次，等了 5 秒 AI 結束前還是第 {} 次：讀到結果行之後回報停了",
+        before_exit.seq
+    );
+    assert!(
+        before_exit.ai_alive,
+        "AI 還沒結束，回報卻寫 AI 不在：{before_exit:?}"
     );
 }
 
