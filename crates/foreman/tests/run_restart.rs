@@ -19,6 +19,7 @@ mod worker_common;
 
 use engine_common::AI1;
 use foreman::cmd_run::runs_dir;
+use foreman::exit;
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
 use foreman::store::{JobId, ProcId, Read, RunRow};
@@ -29,9 +30,12 @@ use foreman::worker::service::{Services, Systemd};
 use foreman_core::decide::Status;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use store_common::snapshot_of;
 use worker_common::{AI3, Running, ask_system, run_scene, temp_dir, wait_until, wait_until_or};
+
+/// `foreman run` 一起來就說「有人在寫」時，最多重起多久（見 `Stage::run`）。
+const BUSY_RETRY: Duration = Duration::from_secs(5);
 
 /// 一個劇本的現場：自己的資料夾、資料檔、工人名字的開頭。結束時把這個開頭底下的單位全部強制砍掉。
 struct Stage {
@@ -74,8 +78,51 @@ impl Stage {
         writer.handle().open_job(new).unwrap()
     }
 
-    /// 起 `foreman run`，標準輸出寫進 `run-<n>.out`。
+    /// 起 `foreman run`（輸出寫進 `run-<n>.out`），等到它印「巡查開始」（已經拿到資料檔的寫入權）才回來。
+    ///
+    /// 它還沒開始巡查就以「有人在寫」（結束碼 3）結束時，隔 0.2 秒重起，從第一次起算 5 秒為限；
+    /// 別的結束碼、或 10 秒都沒印「巡查開始」，照舊讓這列紅，訊息貼它印的全部。
+    /// 為什麼會有人在寫：握著鎖的是這支測試程式自己。三幕在三條執行緒同時跑，別幕起子程式時，
+    /// 子程式在「剛複製出來、還沒換成要跑的程式」那一瞬間，手上有這支測試程式所有開著的檔的複本，含資料檔的鎖；
+    /// 這一幕剛好在那一瞬間開完工作、放掉鎖，鎖其實還被那個子程式握著，接著起的 `foreman run` 就拿不到。
+    /// 小程式對照實驗：沒有別的執行緒在起子程式時 6000 次全拿得到，有時 6000 次裡 12 次放掉後鎖還被握著
+    /// （寫這段時實測，限 2 核、旁邊一直寫大檔）。正式的控制程式只在主執行緒起子程式、同一條執行緒放鎖，碰不到。
+    /// 重起是安全的：拿不到鎖的那一支什麼都還沒寫。
     fn run(&self, n: usize) -> Running {
+        let first = Instant::now();
+        loop {
+            let mut running = self.spawn_run(n);
+            let began = Instant::now();
+            loop {
+                if self.output(n).contains("巡查開始") {
+                    return running;
+                }
+                if let Some(status) = running.0.try_wait().unwrap() {
+                    let out = self.output(n);
+                    if status.code() == Some(i32::from(exit::BUSY)) && first.elapsed() < BUSY_RETRY
+                    {
+                        println!(
+                            "  （{} 第 {n} 支 foreman run 說有人在寫，0.2 秒後重起：{}）",
+                            foreman::cmd_job::now(),
+                            out.trim()
+                        );
+                        std::thread::sleep(Duration::from_millis(200));
+                        break;
+                    }
+                    panic!("第 {n} 支 foreman run 還沒開始巡查就結束了（{status}）：\n{out}");
+                }
+                assert!(
+                    began.elapsed() < Duration::from_secs(10),
+                    "第 {n} 支 foreman run 10 秒都沒印「巡查開始」：\n{}",
+                    self.output(n)
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+
+    /// 起一支 `foreman run`，標準輸出寫進 `run-<n>.out`（重起時蓋掉上一支的）。
+    fn spawn_run(&self, n: usize) -> Running {
         let out = std::fs::File::create(self.out_path(n)).unwrap();
         let err = std::fs::File::create(self.dir.join(format!("run-{n}.err"))).unwrap();
         Command::new(env!("CARGO_BIN_EXE_foreman"))
