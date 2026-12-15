@@ -3,10 +3,11 @@
 //! 這裡寫死的字串一變，等於改了資料檔結構——已經存在資料檔裡的舊資料會讀不回來。
 //!
 //! 邊界：八種狀態、六種等你的原因各一件（一張表跑一個迴圈），外加一件各欄位都有值的工作；
-//! `Note` 20 種、`Skip` 2 種、`Effect` 3 種各一件（另一張表）。
+//! `Note` 26 種、`Skip` 2 種、`Effect` 3 種各一件（另一張表）。
 //! 轉成 JSON 要等於寫死的字串、轉回來要等於原本那件；多一個欄位、少一個欄位、不認得的種類都要拒絕。
-//! 例外：工作的 `lost`（每一格連續幾次工人不見）是後來加的，舊資料沒有，所以少了照樣讀得進來、空的時候不寫出來
-//! （`lost_may_be_missing_and_is_left_out_when_empty` 釘住）。
+//! 例外：工作的 `lost`（每一格連續幾次工人不見）與 `criteria`（完成條件）是後來加的，舊資料沒有，
+//! 所以少了照樣讀得進來、空的時候不寫出來（`lost_may_be_missing_and_is_left_out_when_empty`、
+//! `criteria_may_be_missing_and_is_left_out_when_empty` 釘住）。
 //! 保護不到：不帶欄位的那幾種（狀態的 `pending`、`done`、`cancelled`、原因的 `gate`，
 //! 歷史的 `opened`、`started`、`finished`、`cancelled`、`start_pressed`，跳過原因的 `no_children`）多了欄位照樣讀得進來——
 //! `serde` 的 `deny_unknown_fields` 對內部帶種類、又沒有欄位的那幾種不生效。
@@ -14,6 +15,7 @@
 //! `today_these_slip_through` 把這些缺口釘住：哪天 serde 修掉了會紅，到時把它們搬進拒絕的那張表。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use foreman_core::criteria::{Criteria, Locked};
 use foreman_core::decide::{ChildSpec, Effect, Feedback, Job, Note, Skip, Status, Why};
 use foreman_core::place::Place;
 use foreman_core::table::Value;
@@ -31,6 +33,7 @@ fn job(status: Status) -> Job {
         feedback: Vec::new(),
         last_run: 0,
         lost: BTreeMap::new(),
+        criteria: Default::default(),
     }
 }
 
@@ -167,6 +170,7 @@ fn a_job_with_every_field_filled() {
         }],
         last_run: 7,
         lost: BTreeMap::from([(2, 2)]),
+        criteria: Default::default(),
     };
     let want = concat!(
         r#"{"status":{"kind":"waiting_you","step":2,"run":7,"why":{"kind":"gate"}},"#,
@@ -188,6 +192,50 @@ fn lost_may_be_missing_and_is_left_out_when_empty() {
     assert_eq!(serde_json::to_string(&job).unwrap(), old, "{CHANGED}");
     // 有值的 lost 多一個不認得的寫法照樣拒絕。
     let bad = old.replace(r#""last_run":0}"#, r#""last_run":0,"lost":{"0":"x"}}"#);
+    assert!(serde_json::from_str::<Job>(&bad).is_err(), "{bad}");
+}
+
+#[test]
+fn criteria_may_be_missing_and_is_left_out_when_empty() {
+    // 舊資料沒有 criteria：讀得進來、讀成空的；空的寫出來也沒有這一欄（所以上面釘的字串都不用改）。
+    let old = format!(r#"{{"status":{{"kind":"ready","step":3}},{EMPTY_TAIL}"#);
+    let job: Job = serde_json::from_str(&old).unwrap();
+    assert!(job.criteria.is_empty());
+    assert_eq!(serde_json::to_string(&job).unwrap(), old, "{CHANGED}");
+    // 有值時的寫法：鎖住的與草稿各自沒有就不寫。
+    let mut full = job.clone();
+    full.criteria = Criteria {
+        locked: Some(Locked {
+            version: 2,
+            items: vec!["甲".into()],
+        }),
+        draft: Some(vec!["乙".into()]),
+    };
+    let want = old.replace(
+        r#""last_run":0}"#,
+        r#""last_run":0,"criteria":{"locked":{"version":2,"items":["甲"]},"draft":["乙"]}}"#,
+    );
+    assert_eq!(serde_json::to_string(&full).unwrap(), want, "{CHANGED}");
+    assert_eq!(
+        serde_json::from_str::<Job>(&want).unwrap(),
+        full,
+        "{CHANGED}"
+    );
+    let only_lock = old.replace(
+        r#""last_run":0}"#,
+        r#""last_run":0,"criteria":{"locked":{"version":1,"items":["甲"]}}}"#,
+    );
+    let back: Job = serde_json::from_str(&only_lock).unwrap();
+    assert_eq!(
+        serde_json::to_string(&back).unwrap(),
+        only_lock,
+        "{CHANGED}"
+    );
+    // 多一個不認得的欄位照樣拒絕。
+    let bad = old.replace(
+        r#""last_run":0}"#,
+        r#""last_run":0,"criteria":{"lock":null}}"#,
+    );
     assert!(serde_json::from_str::<Job>(&bad).is_err(), "{bad}");
 }
 
@@ -410,6 +458,47 @@ fn note_cases() -> Vec<(Note, &'static str)> {
             },
             r#"{"kind":"table_switched","from":"aa","to":"bb","how":"move_back","step":1,"why":"補看"}"#,
         ),
+        (
+            Note::CriteriaGiven {
+                step: 0,
+                run: 2,
+                count: 2,
+                after_lock: false,
+            },
+            r#"{"kind":"criteria_given","step":0,"run":2,"count":2,"after_lock":false}"#,
+        ),
+        (
+            Note::CriteriaLocked {
+                step: 1,
+                version: 1,
+                items: vec!["甲".into(), "乙".into()],
+                approved: true,
+            },
+            r#"{"kind":"criteria_locked","step":1,"version":1,"items":["甲","乙"],"approved":true}"#,
+        ),
+        (
+            Note::NoCriteria { step: 1 },
+            r#"{"kind":"no_criteria","step":1}"#,
+        ),
+        (
+            Note::CriteriaChanged {
+                version: 2,
+                items: vec!["甲".into()],
+                why: "乙不用了".into(),
+            },
+            r#"{"kind":"criteria_changed","version":2,"items":["甲"],"why":"乙不用了"}"#,
+        ),
+        (
+            Note::Judged {
+                step: 3,
+                run: 6,
+                version: 2,
+                met: 1,
+                not_met: 0,
+                cant_tell: 1,
+            },
+            r#"{"kind":"judged","step":3,"run":6,"version":2,"met":1,"not_met":0,"cant_tell":1}"#,
+        ),
     ]
 }
 
@@ -469,6 +558,11 @@ fn note_index(note: &Note) -> usize {
         Note::StreamChanged { .. } => 18,
         Note::Opened => 19,
         Note::TableSwitched { .. } => 20,
+        Note::CriteriaGiven { .. } => 21,
+        Note::CriteriaLocked { .. } => 22,
+        Note::NoCriteria { .. } => 23,
+        Note::CriteriaChanged { .. } => 24,
+        Note::Judged { .. } => 25,
     }
 }
 
@@ -519,7 +613,7 @@ fn every_note_and_effect_has_a_pinned_form() {
         .collect();
     let effect_kinds: std::collections::BTreeSet<usize> =
         effects.iter().map(|(e, _)| effect_index(e)).collect();
-    assert_eq!(kinds.len(), 21, "表裡缺了某種歷史");
+    assert_eq!(kinds.len(), 26, "表裡缺了某種歷史");
     assert_eq!(skips.len(), 2, "表裡缺了某種跳過原因");
     assert_eq!(effect_kinds.len(), 3, "表裡缺了某種要做的事");
     println!(

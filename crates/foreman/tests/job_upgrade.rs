@@ -375,6 +375,7 @@ impl Hand for Judge {
                 run,
                 facts: BTreeMap::new(),
                 children: None,
+                report: Default::default(),
             };
             match send(&self.h, job, event, Actor::Program) {
                 Ok(_) | Err(StoreError::Refused(_)) => {
@@ -1002,6 +1003,7 @@ fn applying_skips_items_that_moved_in_any_way_and_keeps_going_past_a_refused_one
         run: run_now(&r, up),
         facts: BTreeMap::new(),
         children: None,
+        report: Default::default(),
     };
     send(&r.h, up, event, Actor::Program).unwrap();
     // 第 0 件（實際排第一）退回一格新版沒有的：檢查那層繞過了，換的時候才被擋。

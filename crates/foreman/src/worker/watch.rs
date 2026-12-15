@@ -59,8 +59,8 @@
 
 use super::collect::base_dir;
 use super::message::{
-    AiKind, Beat, CollectKind, FORMAT, Finish, Launch, Order, Outcome, RESULT_FILE, ReadError,
-    read_beat, read_finish, read_json, read_order, run_dir, write_json, write_order,
+    AiKind, Beat, CollectKind, FORMAT, Finish, Launch, Order, OrderCriteria, Outcome, RESULT_FILE,
+    ReadError, read_beat, read_finish, read_json, read_order, run_dir, write_json, write_order,
 };
 use super::name::Names;
 use super::service::{Services, Started, WorkerCommand};
@@ -71,6 +71,7 @@ use crate::store::writer::Handle;
 use crate::store::{
     Act, Actor, JobId, Ledger, LedgerAct, Millis, ProcId, Read, Readable, StoreError,
 };
+use foreman_core::criteria::{Check, Judged, Report as AiReport};
 use foreman_core::decide::{Event, Refusal, Status};
 use foreman_core::table::Body;
 use serde::{Deserialize, Serialize};
@@ -369,6 +370,12 @@ impl<V: Services> Watcher<V> {
             last: Report::default(),
             sys_mark: (0, Duration::ZERO),
         })
+    }
+
+    /// 換掉之後新派的派工單裡 AI 要加的環境變數，回換掉前的那一份（已經派出去的不動）。
+    /// 只有 `claude-check` 第 8 項用：那一項要多帶兩個讓對話早點整理的設定，做完換回原本的。
+    pub fn set_ai_env(&mut self, env: BTreeMap<String, String>) -> BTreeMap<String, String> {
+        std::mem::replace(&mut self.config.ai_env, env)
     }
 
     /// 上一輪（上一次 `tick` 為止）做了什麼。
@@ -763,6 +770,8 @@ impl<V: Services> Watcher<V> {
             prompt,
             conversation,
             model,
+            gives_criteria,
+            checks_criteria,
             ..
         } = &s.body
         else {
@@ -805,9 +814,17 @@ impl<V: Services> Watcher<V> {
             opened_at,
             interrupted,
             wait_after_result_ms: None,
+            account_limit_ms: None,
             collect: self.config.collect,
             check_files: self.config.check_files,
             retried,
+            // 鎖住的條件每一格都帶（給 AI 當目標看）；要不要交、要不要判照表。
+            criteria: r.row.job.criteria.locked.as_ref().map(|l| OrderCriteria {
+                version: l.version,
+                items: l.items.clone(),
+            }),
+            gives_criteria: *gives_criteria,
+            checks_criteria: *checks_criteria,
         })
     }
 
@@ -1078,6 +1095,13 @@ impl<V: Services> Watcher<V> {
             );
             lease = Some(lease.map_or(until, |l| l.max(until)));
         }
+        // 新回報帶帳號就記：每次都送，已經記過的由寫入那句 SQL 擋成不改（`Ledger::Account`）。
+        // 拿掉這段 tests/watch_tick.rs「回報帶帳號」那列會紅。
+        if let Some(account) = fresh.and_then(|b| b.account.as_deref())
+            && self.record_account(r.job, r.run, account).is_err()
+        {
+            return Flow::Closed;
+        }
         // 第 3 步：問不到系統就不判。
         let Some(alive) = alive else {
             return Flow::Next;
@@ -1118,7 +1142,16 @@ impl<V: Services> Watcher<V> {
     fn take_result(&mut self, job: JobId, run: u64, dir: &Path) -> Option<Flow> {
         let event = match read_finish(dir) {
             Ok(None) => return None,
-            Ok(Some(finish)) => event_of(run, finish),
+            Ok(Some(finish)) => {
+                // 送結果之前先記帳號：結果一送那一列就結束、寫不進了。AI 在兩輪巡查之間就交結果時，
+                // 回報裡的帳號沒機會記，只剩這裡。拿掉這段 tests/watch_tick.rs「一起來就交結果」那列會紅。
+                if let Some(account) = finish.account.as_deref()
+                    && self.record_account(job, run, account).is_err()
+                {
+                    return Some(Flow::Closed);
+                }
+                event_of(run, finish, read_order(dir).ok().flatten().as_ref())
+            }
             Err(e @ ReadError::Bad { .. }) => Event::Broken {
                 run,
                 reason: format!("結果讀不懂：{e}"),
@@ -1138,6 +1171,25 @@ impl<V: Services> Watcher<V> {
             Sent::Unreadable => Flow::SkipJob,
             Sent::Closed => Flow::Closed,
         })
+    }
+
+    /// 記這次執行的帳號（`Ledger::Account`，只在還空著時寫）。寫入的那一支停了回 `Err`，其他錯記一句、照樣往下。
+    fn record_account(&mut self, job: JobId, run: u64, account: &str) -> Result<(), ()> {
+        let act = LedgerAct {
+            job,
+            run,
+            write: Ledger::Account {
+                account: account.to_string(),
+            },
+        };
+        match self.handle.ledger(act) {
+            Ok(_) => Ok(()),
+            Err(StoreError::Closed) => Err(()),
+            Err(e) => {
+                self.error(format!("工作 {job} 執行 {run}：帳號記不上：{e}"));
+                Ok(())
+            }
+        }
     }
 
     /// 系統裡同名的工人不是當初起的那一支：記一句錯、請系統收掉它，再照「工人不見了」走（這一格重派）。
@@ -1347,18 +1399,40 @@ struct Ticket {
 }
 
 /// 結果檔換成送給資料檔的事。檔裡寫的執行編號跟資料夾對不上：算沒做完。
-fn event_of(run: u64, finish: Finish) -> Event {
+/// 結果檔換成要送的事。`order` 是同一個資料夾裡的派工單（讀不到是 `None`）：完成條件與逐條結果只轉派工單要求的，
+/// 多交的只留在結果檔給人查（交條件的格子才轉條件；逐條判的格子、而且派工單帶了鎖住的條件才轉逐條結果）。
+pub fn event_of(run: u64, finish: Finish, order: Option<&Order>) -> Event {
     if let Some(other) = finish.run.filter(|r| *r != run) {
         return Event::Broken {
             run,
             reason: format!("結果檔寫的執行編號是 {other}，不是 {run}"),
         };
     }
+    let gives = order.is_some_and(|o| o.gives_criteria);
+    let checks = order.is_some_and(|o| o.checks_criteria && o.criteria.is_some());
+    let judged = match (checks, finish.criteria_version, finish.criteria_check) {
+        (true, Some(version), Some(said)) => Some(Judged {
+            version,
+            checks: said
+                .into_iter()
+                .map(|c| Check {
+                    verdict: c.verdict,
+                    evidence: c.evidence,
+                })
+                .collect(),
+        }),
+        _ => None,
+    };
+    let report = AiReport {
+        criteria: finish.criteria_said.filter(|_| gives),
+        judged,
+    };
     match finish.outcome {
         Outcome::Passed { children } => Event::Passed {
             run,
             facts: BTreeMap::new(),
             children,
+            report,
         },
         Outcome::Failed { reason } => Event::Failed { run, reason },
         Outcome::Broken { reason } => Event::Broken { run, reason },

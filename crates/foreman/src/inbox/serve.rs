@@ -276,6 +276,12 @@ fn to_store(ask: Ask, h: &Handle) -> Result<Answer, StoreError> {
             value,
             seen,
         } => h.apply(act(job, Event::GiveFact { run, fact, value }, seen)),
+        Ask::SetCriteria {
+            job,
+            items,
+            why,
+            seen,
+        } => h.apply(act(job, Event::SetCriteria { items, why }, seen)),
         Ask::Edit { job, edit, seen } => h.edit_job(EditAct {
             job,
             edit,

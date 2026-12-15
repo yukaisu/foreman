@@ -11,6 +11,7 @@
 //! `decide_random.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use foreman_core::criteria::Report;
 use foreman_core::decide::{
     ChildSpec, Decision, Effect, Event, Feedback, Job, MAX_LOST, Note, Refusal, Skip, Status, Why,
     cancel, decide, new_job,
@@ -98,6 +99,7 @@ names!(refusal_name, REFUSAL_NAMES, Refusal, {
     Refusal::WrongFact { .. } => "拒絕:補錯資料",
     Refusal::BadGiven { .. } => "拒絕:開工作的資料不對",
     Refusal::TableBroken { .. } => "拒絕:表跟工作對不上",
+    Refusal::BadCriteria { .. } => "拒絕:完成條件不收",
 });
 names!(skip_name, SKIP_NAMES, Skip, {
     Skip::CondFalse { .. } => "跳過:條件不成立",
@@ -222,6 +224,7 @@ impl W {
             run,
             facts: facts(f),
             children,
+            report: Report::default(),
         });
     }
     fn fail(&mut self, reason: &str) {
@@ -285,8 +288,8 @@ impl W {
 
 // ───────────── 「收／不收」表 ─────────────
 
-/// 十四種事的名字，順序同下面每列的 0/1。
-const EVENTS: [&str; 14] = [
+/// 十五種事的名字，順序同下面每列的 0/1。
+const EVENTS: [&str; 15] = [
     "Start",
     "Next",
     "Passed",
@@ -301,6 +304,7 @@ const EVENTS: [&str; 14] = [
     "Halt",
     "Lost",
     "AfterCancelled",
+    "SetCriteria",
 ];
 
 /// 帶著現在的編號（沒有就用 1）造一件事。`Passed` 交回的東西剛好對得上在跑的那一格；`GiveFact` 補的是缺的那個。
@@ -313,6 +317,7 @@ fn event(name: &str, w: &W) -> Event {
             run,
             facts: BTreeMap::new(),
             children: None,
+            report: Report::default(),
         },
         "Failed" => Event::Failed {
             run,
@@ -338,6 +343,10 @@ fn event(name: &str, w: &W) -> Event {
         "Halt" => Event::Halt,
         "Lost" => Event::Lost { run },
         "AfterCancelled" => Event::AfterCancelled { count: 1 },
+        "SetCriteria" => Event::SetCriteria {
+            items: vec!["x".into()],
+            why: "x".into(),
+        },
         other => panic!("{other}"),
     }
 }
@@ -430,25 +439,27 @@ fn reach(state: &str) -> W {
     }
 }
 
-/// 每一列：狀態、十四種事各收（1）不收（0），順序同 `EVENTS`。照計畫上半兩張表手寫。
+/// 每一列：狀態、十五種事各收（1）不收（0），順序同 `EVENTS`。照計畫上半兩張表手寫。
 /// 「停下」「工人不見」只有在跑的收：等子工作、等你、等開始的都沒有 AI 在這件工作上跑。
-/// 「要等的被取消」（最後一欄、最後一列）是後來加的：只有等開始收；停下後只收核准與取消。
+/// 「要等的被取消」（倒數第二欄、最後一列）是後來加的：只有等開始收；停下後只收核准與取消。
+/// 「改完成條件」（最後一欄）也是後來加的：這裡的表都沒有鎖住的條件，所以哪種狀態都不收；
+/// 鎖住之後每種沒結束的狀態都收，在 `criteria_rules.rs`。
 #[rustfmt::skip]
-const ACCEPTS: [(&str, [u8; 14]); 13] = [
-    //                    Start Next Pass Fail Brok Kids Appr Rej Retry Give Cancel Halt Lost AftC
-    ("等開始",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   1]),
-    ("該走下一格",         [0,   1,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   0]),
-    ("在跑",               [0,   0,   1,   1,   1,   0,   0,   0,  0,    0,   1,     1,   1,   0]),
-    ("等子工作",           [0,   0,   0,   0,   1,   1,   0,   0,  0,    0,   1,     0,   0,   0]),
-    ("被停掉",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   0]),
-    ("做完",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0,   0]),
-    ("取消",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0,   0]),
-    ("等你:關卡",          [0,   0,   0,   0,   0,   0,   1,   1,  0,    0,   1,     0,   0,   0]),
-    ("等你:不過",          [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0,   0,   0]),
-    ("等你:沒做完",        [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0,   0,   0]),
-    ("等你:缺資料",        [0,   0,   0,   0,   0,   0,   0,   0,  0,    1,   1,     0,   0,   0]),
-    ("等你:子工作被取消",  [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0,   0]),
-    ("等你:要等的被取消",  [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0,   0]),
+const ACCEPTS: [(&str, [u8; 15]); 13] = [
+    //                    Start Next Pass Fail Brok Kids Appr Rej Retry Give Cancel Halt Lost AftC SetC
+    ("等開始",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   1,   0]),
+    ("該走下一格",         [0,   1,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   0,   0]),
+    ("在跑",               [0,   0,   1,   1,   1,   0,   0,   0,  0,    0,   1,     1,   1,   0,   0]),
+    ("等子工作",           [0,   0,   0,   0,   1,   1,   0,   0,  0,    0,   1,     0,   0,   0,   0]),
+    ("被停掉",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   0,   0]),
+    ("做完",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0,   0,   0]),
+    ("取消",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0,   0,   0]),
+    ("等你:關卡",          [0,   0,   0,   0,   0,   0,   1,   1,  0,    0,   1,     0,   0,   0,   0]),
+    ("等你:不過",          [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0,   0,   0,   0]),
+    ("等你:沒做完",        [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0,   0,   0,   0]),
+    ("等你:缺資料",        [0,   0,   0,   0,   0,   0,   0,   0,  0,    1,   1,     0,   0,   0,   0]),
+    ("等你:子工作被取消",  [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0,   0,   0]),
+    ("等你:要等的被取消",  [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0,   0,   0]),
 ];
 
 #[test]
@@ -477,7 +488,7 @@ fn each_state_accepts_exactly_its_events() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 13 * 14);
+    assert_eq!(checked, 13 * 15);
 }
 
 /// 不吃表的 `cancel` 跟照表算的 `decide(Cancel)` 對每種狀態結果一樣（收的新狀態、歷史、要做的事；不收的原因）。
@@ -848,6 +859,7 @@ fn s_halt_then_start_reruns_same_entry() {
         run: old,
         facts: BTreeMap::new(),
         children: None,
+        report: Report::default(),
     };
     assert_eq!(w.no(late.clone()), Refusal::NotNow);
     w.start();
@@ -1296,6 +1308,7 @@ fn s_table_broken() {
         run: 1,
         facts: BTreeMap::new(),
         children: None,
+        report: Report::default(),
     });
     assert!(matches!(r, Refusal::TableBroken { .. }));
     // 編號用完（只有手改過的工作會這樣）：拒絕，不 panic、不繞回去重用舊號。
@@ -1306,6 +1319,34 @@ fn s_table_broken() {
     w.job.last_run = 1;
     w.job.entries.insert(0, u32::MAX);
     assert!(matches!(w.no(Event::Next), Refusal::TableBroken { .. }));
+}
+
+/// 改完成條件不收的那種拒絕（理由空白）；完成條件的其他規則在 `criteria_rules.rs`。
+fn s_bad_criteria() {
+    let text = "format = 3\nname = \"t\"\ntitle = \"示範\"\n\
+        [[step]]\nid = \"plan\"\nkind = \"ai\"\nprompt = \"plan.md\"\ngives_criteria = true\n\
+        [[step]]\nid = \"ok\"\nkind = \"gate\"\ntitle = \"核准\"\nlocks_criteria = true\n\
+        [[step]]\nid = \"do\"\nkind = \"ai\"\nprompt = \"do.md\"\n";
+    let mut w = W::new(parse(text).unwrap(), &[]);
+    w.start();
+    w.next();
+    let run = w.run();
+    w.ok(Event::Passed {
+        run,
+        facts: BTreeMap::new(),
+        children: None,
+        report: Report {
+            criteria: Some(vec!["做完".into()]),
+            judged: None,
+        },
+    });
+    w.go("ok");
+    w.approve();
+    let r = w.no(Event::SetCriteria {
+        items: vec!["改過".into()],
+        why: " ".into(),
+    });
+    assert!(matches!(r, Refusal::BadCriteria { .. }), "{r:?}");
 }
 
 fn s_not_now_and_finished() {
@@ -1326,6 +1367,7 @@ fn r_duplicate_report() {
         run: w.run(),
         facts: BTreeMap::new(),
         children: None,
+        report: Report::default(),
     };
     w.ok(first.clone());
     w.go("b"); // 下一格已經在跑，不比編號的話這筆會被當成 b 過了
@@ -1355,6 +1397,7 @@ fn r_future_run() {
         run,
         facts: BTreeMap::new(),
         children: None,
+        report: Report::default(),
     });
     assert!(matches!(r, Refusal::StaleRun { .. }), "還沒發過的編號");
 }
@@ -1368,6 +1411,7 @@ fn r_late_report_after_stop() {
         run: old,
         facts: BTreeMap::new(),
         children: None,
+        report: Report::default(),
     });
     assert!(matches!(r, Refusal::StaleRun { .. }));
 }
@@ -1433,6 +1477,7 @@ const SCENARIOS: &[(&str, fn())] = &[
     ("編號：還沒發過的", r_future_run),
     ("編號：停下後才到的回報", r_late_report_after_stop),
     ("編號：舊編號的核准", r_old_approve),
+    ("改完成條件不收", s_bad_criteria),
 ];
 
 #[test]

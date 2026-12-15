@@ -91,6 +91,12 @@ impl Door {
                 value,
                 seen,
             },
+            Event::SetCriteria { items, why } => Ask::SetCriteria {
+                job,
+                items,
+                why,
+                seen,
+            },
             Event::Start
             | Event::Next
             | Event::Passed { .. }

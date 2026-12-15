@@ -10,6 +10,7 @@
 //! 回的類別跟畫面格式說明對不對得上（`crates/foreman/tests/needs_you_format.rs`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use foreman_core::criteria::Report;
 use foreman_core::decide::{ChildSpec, Event, Job, Status, Why, decide, new_job};
 use foreman_core::needs_you::{
     Can, FailedHow, GateAsk, GateKind, OpenQuestion, Waiting, YouKind, YouNeed, gate_ask,
@@ -138,6 +139,7 @@ fn passed(run: u64, facts: &[(&str, Value)], children: Option<Vec<ChildSpec>>) -
             .map(|(k, v)| (k.to_string(), v.clone()))
             .collect(),
         children,
+        report: Report::default(),
     }
 }
 

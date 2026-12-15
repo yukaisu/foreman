@@ -42,12 +42,16 @@
 //!   (2) 這一批已經開出子工作，不收「沒做完」（按再試會照同一份清單再開一批，跟還在跑的舊批同時跑）；
 //!   (3) 不能往下走（不在本週或沒按過開始）時不收「子工作都結束了」。所以不會兩批同時在跑。
 //!   三個各有一支拿掉會紅的測試（`tests/store_place.rs`、`tests/engine_children.rs`）。
+//! - 改完成條件（`Event::SetCriteria`）只收人送的（網頁、指令）：程式送的一律拒絕，檢查在 `apply` 這個函式、
+//!   跟寫入同一筆交易。控制程式自己與 AI 交的結果都改不了條件；拿掉 `tests/job_criteria.rs` 程式送那列會紅。
+//!   改條件不動狀態，所以不收尾在跑的那一次執行。
 
 use super::{
     Act, Actor, Applied, BLANK, By, Changed, CheckResult, Edit, EditAct, EffectId, ITEM_OUTCOMES,
     JobId, Millis, Move, MoveAct, SWITCH_HOWS, StoreError, SwitchAct, SwitchBack, SwitchHow,
     UpgradeDone, UpgradeWrite, Words,
 };
+use foreman_core::criteria::Report;
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
 use foreman_core::place::{self, Place};
 use foreman_core::snapshot::{self, Frozen};
@@ -143,6 +147,12 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
         // 取消只走放棄、併進（一定帶原因）。
         Event::Start | Event::Next | Event::Halt | Event::Cancel | Event::AfterCancelled { .. } => {
             Err(StoreError::Refused(Refusal::NotNow))
+        }
+        // 完成條件只准人改：程式（巡查、工人回報）送的一律不收。
+        Event::SetCriteria { .. } if act.actor == Actor::Program => {
+            Err(StoreError::Refused(Refusal::BadCriteria {
+                detail: "完成條件只准人改，程式送的不收".to_string(),
+            }))
         }
         // 工人不見了只收巡查（程式）送的。
         Event::Lost { .. } if act.actor != Actor::Program => {
@@ -444,20 +454,50 @@ fn closing(old: &Status, event: &Event, d: &Decision) -> Result<Option<Close>, S
     // 不寫萬用分支：之後加新的事，這裡編譯不過，逼著想清楚它要不要收尾。
     let c = match event {
         Event::Passed {
-            facts, children, ..
+            facts,
+            children,
+            report,
+            ..
         } => {
             let took = d
                 .notes
                 .iter()
                 .any(|n| matches!(n, Note::Passed { run: r, .. } if *r == run));
-            if took {
-                // 交回的資料與子工作清單：`{"facts":…,"children":…}`。
-                let returned = format!(
-                    r#"{{"facts":{},"children":{}}}"#,
+            // 逐條結果沒全達到：照表退回或停下等你，算這一次不過，原因照 decide 寫的。
+            let not_met = d.notes.iter().find_map(|n| match n {
+                Note::WentBack { reason, .. }
+                | Note::Stopped {
+                    why: Why::Failed { reason },
+                    ..
+                } => Some(reason.as_str()),
+                _ => None,
+            });
+            if took || not_met.is_some() {
+                // 交回的資料與子工作清單：`{"facts":…,"children":…}`；有交完成條件或逐條結果時
+                // 後面多 `"criteria"`、`"judged"`，沒有時跟加這兩欄之前一字不差。
+                let mut returned = format!(
+                    r#"{{"facts":{},"children":{}"#,
                     serde_json::to_string(facts).map_err(json_error)?,
                     serde_json::to_string(children).map_err(json_error)?
                 );
-                close("passed", None, Some(returned))
+                if let Some(items) = &report.criteria {
+                    let items = serde_json::to_string(items).map_err(json_error)?;
+                    returned.push_str(&format!(r#","criteria":{items}"#));
+                }
+                if let Some(j) = &report.judged {
+                    let checks: Vec<_> = j
+                        .checks
+                        .iter()
+                        .map(|c| serde_json::json!({"verdict": c.verdict, "evidence": c.evidence}))
+                        .collect();
+                    let judged = serde_json::json!({"version": j.version, "checks": checks});
+                    returned.push_str(&format!(r#","judged":{judged}"#));
+                }
+                returned.push('}');
+                match not_met {
+                    Some(reason) if !took => close("failed", Some(reason), Some(returned)),
+                    _ => close("passed", None, Some(returned)),
+                }
             } else {
                 // 交回的東西跟表對不上，被判成沒做完：原因取停下那一筆的。
                 let reason = d.notes.iter().find_map(|n| match n {
@@ -485,7 +525,8 @@ fn closing(old: &Status, event: &Event, d: &Decision) -> Result<Option<Close>, S
         | Event::Reject { .. }
         | Event::Retry { .. }
         | Event::GiveFact { .. }
-        | Event::AfterCancelled { .. } => return Ok(None),
+        | Event::AfterCancelled { .. }
+        | Event::SetCriteria { .. } => return Ok(None),
     };
     Ok(Some(c))
 }
@@ -1263,6 +1304,7 @@ pub(super) fn upgrade(
                 run: *run,
                 facts,
                 children: None,
+                report: Report::default(),
             };
             (*job, event)
         }
@@ -1305,6 +1347,7 @@ pub(super) fn upgrade(
                     run: *run,
                     facts: BTreeMap::from([("stop".to_string(), Value::Bool(*stop))]),
                     children: None,
+                    report: Report::default(),
                 },
                 CheckResult::Fail { reason } => Event::Failed {
                     run: *run,
@@ -1319,6 +1362,7 @@ pub(super) fn upgrade(
                 run: *run,
                 facts: BTreeMap::new(),
                 children: None,
+                report: Report::default(),
             };
             (*job, event)
         }

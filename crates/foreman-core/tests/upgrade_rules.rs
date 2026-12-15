@@ -97,6 +97,7 @@ fn case() -> Case {
             run,
             facts: BTreeMap::new(),
             children: None,
+            report: Default::default(),
         },
     );
     let run = j.status.run().unwrap();

@@ -4,6 +4,7 @@
 //! 能用哪些外部套件由 `crates/foreman/tests/core_deps.rs` 的短名單管，
 //! 標準函式庫用到哪些由 `tests/no_outside_world.rs` 的短名單管。
 //! `table` 讀步驟表、查錯；`decide` 照表算一件工作下一步怎麼走；
+//! `criteria` 是完成條件（怎樣算做完）的型別與一條條件長怎樣才收；
 //! `needs_you` 算一件工作要不要你出手、是哪一類；
 //! `progress` 算一件工作在進度條上走到哪一段；
 //! `place` 是一件工作放在哪（本週、以後……）；
@@ -13,6 +14,7 @@
 //! `upgrade` 是改版工作：給 AI 的題目檔、AI 交的判斷過不過。
 
 pub mod actions;
+pub mod criteria;
 pub mod decide;
 pub mod needs_you;
 pub mod place;

@@ -32,8 +32,9 @@ use std::collections::BTreeMap;
 /// 通道格式號。上面列的型別 JSON 長相一改就加一。
 /// 2：多了發布步驟表、取消試用兩種要求，`StoreError` 多 `NotPublished`、`Table` 兩種。
 /// 3：多了換版、換回兩種要求，`StoreError` 多 `NoSuchVersion`、`SwitchRefused`、`SwitchMoved`、`NoSwitch`。
-/// 4：`Published` 多 `upgrade`（發布後開了改版工作沒有，`UpgradeOpening`、`NoUpgrade`）。
-pub const FORMAT: u32 = 4;
+/// 4：多了改完成條件的要求，`Job` 多 `criteria`、`Refusal` 多 `BadCriteria`、`ProblemCode` 多 `CriteriaStepsInvalid`。
+/// 5：`Published` 多 `upgrade`（發布後開了改版工作沒有，`UpgradeOpening`、`NoUpgrade`）。
+pub const FORMAT: u32 = 5;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -137,6 +138,13 @@ pub enum Ask {
         why: Words,
         seen: i64,
     },
+    /// 改完成條件（附理由）。
+    SetCriteria {
+        job: JobId,
+        items: Vec<String>,
+        why: String,
+        seen: i64,
+    },
 }
 
 impl Ask {
@@ -151,7 +159,8 @@ impl Ask {
             | Ask::Give { job, .. }
             | Ask::Edit { job, .. }
             | Ask::SwitchTable { job, .. }
-            | Ask::SwitchBack { job, .. } => Some(*job),
+            | Ask::SwitchBack { job, .. }
+            | Ask::SetCriteria { job, .. } => Some(*job),
         }
     }
 
@@ -177,6 +186,7 @@ impl Ask {
             Ask::DropTrial(_) => "取消試用",
             Ask::SwitchTable { .. } => "換版",
             Ask::SwitchBack { .. } => "換回",
+            Ask::SetCriteria { .. } => "改完成條件",
         }
     }
 }
