@@ -1528,7 +1528,7 @@ impl Bench {
         let Some(created) = self.created_at(job) else {
             return Ok(Item::Failed("讀不到剛開的工作".to_string()));
         };
-        let seeded = claim_work(&self.work, job, created).and_then(|dir| {
+        let seeded = claim_work(&self.work, &self.runs, job, created).and_then(|dir| {
             for (name, text) in [("b.txt", "b"), ("c.txt", "c")] {
                 std::fs::write(dir.join(name), text).map_err(|e| format!("寫不進 {name}：{e}"))?;
             }
@@ -1555,7 +1555,7 @@ impl Bench {
             return Ok(Item::Failed("讀不到剛開的工作".to_string()));
         };
         // 先佔住資料夾再放檔：自己先建資料夾的話，派工時會被當成別件工作留下的舊資料夾搬走。
-        let seeded = claim_work(&self.work, job, created).and_then(|dir| {
+        let seeded = claim_work(&self.work, &self.runs, job, created).and_then(|dir| {
             std::fs::write(dir.join("e.txt"), "morning").map_err(|e| format!("寫不進 e.txt：{e}"))
         });
         if let Err(why) = seeded {

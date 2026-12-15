@@ -289,7 +289,7 @@ fn moving_on_that_cannot_happen_is_refused_even_as_a_choice() {
     }];
     let text = serde_json::json!({"items": [item(2, "move_on", None)]}).to_string();
     let w = why(&check(&l, Some(&text)), 0);
-    assert!(w.contains("move_on 做不到"), "{w}");
+    assert!(w.contains("「換到新版接著走」做不到"), "{w}");
     let text = serde_json::json!({"items": [{"job": 2, "verdict": "unsure", "reason": "不確定", "choices": [
         {"key": "a", "verdict": "move_on", "text": "接著走"},
         {"key": "b", "verdict": "unsure", "text": "再想想"},
@@ -317,7 +317,7 @@ fn moving_back_over_a_done_outside_action_is_refused() {
         ]));
         let w = why(&c, 1);
         assert!(
-            w.contains("move_back 做不到") && w.contains("send"),
+            w.contains("「換到新版、退回重做」做不到") && w.contains("send"),
             "退回 {to}：{w}"
         );
     }

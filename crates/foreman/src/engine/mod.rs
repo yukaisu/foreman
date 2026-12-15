@@ -201,8 +201,9 @@ pub struct Engine<S: Store, H: Hand, O: Outside> {
     no_start: BTreeSet<JobId>,
     /// 送逾時被拒、表跟工作對不上的（工作, 執行編號）：同上，同一次執行不再送。
     no_timeout: BTreeSet<(JobId, u64)>,
-    /// AI 做事的資料夾（`<資料檔名>-work/`）：改版工作的題目檔、答案檔放這裡；沒設時改版那幾格停下等你。
-    work: Option<PathBuf>,
+    /// AI 做事的資料夾（`<資料檔名>-work/`）與工人的執行資料夾（跟巡查派工同一個）：改版工作的題目檔、答案檔
+    /// 放前者；後者只用來搬開別的資料檔留下的對話紀錄與底（`claim_work`）。沒設時改版那幾格停下等你。
+    work: Option<(PathBuf, PathBuf)>,
     /// 上一輪的時間；剛起來是 `None`。
     last_tick: Option<Millis>,
     /// 最近一次「隔很久才回來」的那一輪的時間：時限的起點最早算到這裡。
@@ -233,9 +234,9 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         }
     }
 
-    /// 設 AI 做事的資料夾（改版工作的題目檔、答案檔放這裡）。
-    pub fn with_work(mut self, work: PathBuf) -> Self {
-        self.work = Some(work);
+    /// 設 AI 做事的資料夾（改版工作的題目檔、答案檔放這裡）與工人的執行資料夾（要跟巡查派工用的同一個）。
+    pub fn with_work(mut self, work: PathBuf, runs: PathBuf) -> Self {
+        self.work = Some((work, runs));
         self
     }
 

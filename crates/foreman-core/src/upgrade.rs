@@ -298,7 +298,7 @@ fn way_ok(l: &Listed, verdict: Verdict, back_to: Option<&str>, why: &str) -> Res
         .map(|_| ())
         .map_err(|p| {
             let all: Vec<String> = p.iter().map(ToString::to_string).collect();
-            format!("{} 做不到：{}", verdict.as_str(), all.join("；"))
+            format!("「{}」做不到：{}", verdict.words(), all.join("；"))
         })
 }
 

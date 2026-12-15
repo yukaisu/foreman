@@ -23,6 +23,8 @@ use foreman::store::{
     NewJob, NoUpgrade, Opening, Publish, PublishOutcome, Published, Read, StoreError, SwitchAct,
     SwitchHow, UpgradeOpening, UpgradeWrite, Words,
 };
+use foreman::worker::collect::base_dir;
+use foreman::worker::talks::talks_path;
 use foreman_core::decide::{Event, Feedback, Status};
 use foreman_core::snapshot::{Snapshot, freeze};
 use foreman_core::table::{FileError, Value};
@@ -409,6 +411,11 @@ impl Rig {
         self.db.with_file_name("foreman.db-work")
     }
 
+    /// 工人的執行資料夾（對話編號紀錄檔與底放這裡）；這支測試的 AI 是假的，只用來看搬開。
+    fn runs(&self) -> PathBuf {
+        self.db.with_file_name("foreman.db-runs")
+    }
+
     /// 起一支巡查；`crash` 是「死了」的開關。
     fn engine(&self, ai: &Rc<RefCell<Ai>>, crash: Switch) -> TestEngine {
         let hand = Judge {
@@ -428,7 +435,7 @@ impl Rig {
             AppendLog::new(log_path(&self.db)),
             tables_dir(&self.db),
         )
-        .with_work(self.work())
+        .with_work(self.work(), self.runs())
     }
 
     /// 巡到 `done` 成立；巡查死了就換一支新的接著巡（`crash` 只裝在第一支）。回換過幾支。
@@ -629,7 +636,8 @@ fn an_upgrade_job_judges_rechecks_stops_for_you_and_switches_only_what_did_not_m
         format!(
             "改版工作 {up}：d 第 1、2 版 → 第 3 版「加一關」　停在第 4 格 look「先看 AI 怎麼判」等你"
         ),
-        "判了兩次都做不到，改成拿不準：move_back 做不到：新版沒有 nope 這一格".to_string(),
+        "判了兩次都做不到，改成拿不準：「換到新版、退回重做」做不到：新版沒有 nope 這一格"
+            .to_string(),
         "AI：在 look 後面加了一關看示意圖".to_string(),
         format!("工作 {j2}「舊工作」停在 final → 換到新版、退回 mockup 重做：工作 {j2} 的理由"),
         format!("工作 {j7}「舊工作」停在 draft：列出時 AI 正在跑，照舊版走"),
@@ -1070,6 +1078,11 @@ fn a_work_folder_left_by_another_database_is_moved_aside_not_reused() {
         answer(vec![one(j, "keep_old", None)]).unwrap(),
     )
     .unwrap();
+    // 執行資料夾那邊也留著別件的對話編號紀錄檔與底：正式派工認記號，這裡寫上記號後就不會再搬，要在這裡一起搬。
+    let talks = talks_path(&r.runs(), up);
+    let base = base_dir(&r.runs(), up);
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::write(&talks, "別件的對話").unwrap();
     ai.borrow_mut()
         .answers
         .push_back(answer(vec![one(j, "move_on", None)]));
@@ -1090,6 +1103,8 @@ fn a_work_folder_left_by_another_database_is_moved_aside_not_reused() {
         })
         .count();
     assert_eq!(moved_aside, 1);
+    assert!(!talks.exists(), "別件的對話編號紀錄檔搬開了");
+    assert!(!base.exists(), "別件的底搬開了");
 }
 
 #[test]

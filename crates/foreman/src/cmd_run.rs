@@ -309,7 +309,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         AppendLog::new(opts.ledger),
         opts.tables,
     )
-    .with_work(work.clone());
+    .with_work(work.clone(), runs.clone());
     say(&format!(
         "巡查開始：資料檔 {}，每 {}一輪。按 Ctrl-C 做完這一輪就停；再按一次馬上停。",
         db.display(),

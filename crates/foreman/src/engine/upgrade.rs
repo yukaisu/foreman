@@ -98,11 +98,11 @@ fn upgrade_dir<S: Store, H: Hand, O: Outside>(
     e: &Engine<S, H, O>,
     r: &Readable,
 ) -> Result<PathBuf, Stuck> {
-    let root = e
+    let (root, runs) = e
         .work
         .as_ref()
         .ok_or_else(|| stuck("巡查沒設 AI 的資料夾，題目檔、答案檔放不下去".to_string()))?;
-    let work = claim_work(root, r.row.id, r.row.created_at).map_err(stuck)?;
+    let work = claim_work(root, runs, r.row.id, r.row.created_at).map_err(stuck)?;
     Ok(work.join("upgrade"))
 }
 
