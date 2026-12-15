@@ -592,7 +592,7 @@ fn switch_commands_go_through_the_inbox_and_print_the_same() {
         let daemon = std::ptr::eq(s, &inbox).then(|| s.daemon());
         let steps = [
             "job new gates --project p --title 名 --given extra=true --now",
-            &format!("table publish {next} --why 加一關"),
+            "table publish <下一版> --why 加一關",
             "job switch 1 --seen 1 --to 2 --why 照新版",
             "job switch-back 1 --seen 2 --why 換錯了",
             // 退到後面：不收。
@@ -600,7 +600,12 @@ fn switch_commands_go_through_the_inbox_and_print_the_same() {
             "job show 1",
         ];
         for step in steps {
-            outs.push(s.run_plain(&step.split(' ').collect::<Vec<_>>()));
+            // 暫存資料夾的路徑可能有空白，所以先切再換成真的路徑。
+            let args: Vec<&str> = step
+                .split(' ')
+                .map(|a| if a == "<下一版>" { next.as_str() } else { a })
+                .collect();
+            outs.push(s.run_plain(&args));
         }
         if let Some(d) = daemon {
             // 開工作、發布、換版、換回、不收的換版五個要求都經過通道；show 只讀。

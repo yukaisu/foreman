@@ -769,7 +769,7 @@ fn a_parent_waiting_for_children_moves_on_under_the_new_version() {
     r.approve(big);
     r.approve(big);
     assert_eq!(status(&r.db, big), Status::Done);
-    // 歷史只換過一次版，資料檔每次執行的格子序號都是新版的。
+    // 換過去、換回、再換過去之後，資料檔每次執行的格子序號都是新版的。
     let runs = Reader::open(&r.db).unwrap().runs(big).unwrap();
     let steps: Vec<usize> = runs.iter().map(|x| x.step).collect();
     assert_eq!(steps, vec![1, 2], "交清單 1、開子工作 2（新版序號）");
