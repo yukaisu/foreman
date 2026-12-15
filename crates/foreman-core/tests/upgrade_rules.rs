@@ -209,7 +209,7 @@ fn each_kind_of_bad_item_fails_only_that_item() {
         (
             "move_back 沒寫格子",
             serde_json::json!([item(1, "move_back", None), good2.clone()]),
-            "沒寫 back_to",
+            "沒寫退回新版哪一格",
         ),
         (
             "拿不準的做法全做不到",
@@ -221,33 +221,33 @@ fn each_kind_of_bad_item_fails_only_that_item() {
         (
             "move_on 帶 back_to",
             serde_json::json!([item(1, "move_on", Some("look")), good2.clone()]),
-            "只有 move_back 寫 back_to",
+            "只有「換到新版、退回重做」要寫退回哪一格",
         ),
         (
             "keep_old 帶 choices",
             serde_json::json!([{"job": 1, "verdict": "keep_old", "reason": "r",
                 "choices": [{"key": "a", "verdict": "move_on", "text": "接著走"}]}, good2.clone()]),
-            "只有 unsure 寫 choices",
+            "只有「拿不準」要列可選的做法",
         ),
         (
             "做法的 move_on 帶 back_to",
             serde_json::json!([{"job": 1, "verdict": "unsure", "reason": "不確定",
                 "choices": [{"key": "a", "verdict": "move_on", "back_to": "look", "text": "接著走"}]},
                 good2.clone()]),
-            "只有 move_back 寫 back_to",
+            "只有「換到新版、退回重做」要寫退回哪一格",
         ),
         (
             "做法 key 重複",
             serde_json::json!([{"job": 1, "verdict": "unsure", "reason": "不確定",
                 "choices": [{"key": "a", "verdict": "move_on", "text": "接著走"},
                             {"key": "a", "verdict": "keep_old", "text": "照舊"}]}, good2.clone()]),
-            "key a 重複",
+            "代號 a 重複",
         ),
         (
             "做法說明空",
             serde_json::json!([{"job": 1, "verdict": "unsure", "reason": "不確定",
                 "choices": [{"key": "a", "verdict": "move_on", "text": " "}]}, good2.clone()]),
-            "要寫 key 與 text",
+            "要寫代號與說明",
         ),
         (
             "做法太多",

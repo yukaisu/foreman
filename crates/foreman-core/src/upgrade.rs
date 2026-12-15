@@ -119,7 +119,8 @@ pub const ANSWER_FORMAT: &str = r#"答案檔 upgrade/answer.json 是一份 JSON�
 - move_back 一定要寫 back_to；move_on、move_back 只能用那件「做得到的換法」裡列的。
 - unsure 的 choices 寫 2 到 3 個，key 不重複、text 不空，verdict 不能是 unsure。
 - back_to 只寫在 move_back（含做法裡的），choices 只寫在 unsure。
-- 多寫別的欄位、寫了沒列出的工作，整份退回重寫。"#;
+- 多寫別的欄位、寫了沒列出的工作，整份退回重寫。
+- 退回原因用給人看的說法：照舊做完＝keep_old、換到新版接著走＝move_on、換到新版、退回重做＝move_back、拿不準＝unsure；退回哪一格＝back_to，可選的做法＝choices，代號＝key，說明＝text。"#;
 
 /// 一件要判的舊工作：編號、列出那一刻的狀態、它用的舊版與要換去的新版。
 #[derive(Debug, Clone, Copy)]
@@ -218,15 +219,15 @@ fn judge_one(l: &Listed, item: &AnswerItem) -> Result<Judged, String> {
         return Err("沒寫理由".to_string());
     }
     if item.verdict != Verdict::MoveBack && item.back_to.is_some() {
-        return Err("只有 move_back 寫 back_to".to_string());
+        return Err("只有「換到新版、退回重做」要寫退回哪一格".to_string());
     }
     if item.verdict != Verdict::Unsure && !item.choices.is_empty() {
-        return Err("只有 unsure 寫 choices".to_string());
+        return Err("只有「拿不準」要列可選的做法".to_string());
     }
     let back_to = match item.verdict {
         Verdict::MoveBack => match &item.back_to {
             Some(t) if !t.trim().is_empty() => Some(t.clone()),
-            _ => return Err("move_back 沒寫 back_to（要退回新版哪一格）".to_string()),
+            _ => return Err("「換到新版、退回重做」沒寫退回新版哪一格".to_string()),
         },
         _ => None,
     };
@@ -270,10 +271,10 @@ fn choices_ok(choices: &[Choice]) -> Result<(), String> {
     }
     for (i, c) in choices.iter().enumerate() {
         if c.key.trim().is_empty() || c.text.trim().is_empty() {
-            return Err("拿不準的做法要寫 key 與 text".to_string());
+            return Err("拿不準的做法要寫代號與說明".to_string());
         }
         if choices[..i].iter().any(|d| d.key == c.key) {
-            return Err(format!("拿不準的做法 key {} 重複", c.key));
+            return Err(format!("拿不準的做法代號 {} 重複", c.key));
         }
     }
     Ok(())
@@ -283,16 +284,18 @@ fn choices_ok(choices: &[Choice]) -> Result<(), String> {
 fn way_ok(l: &Listed, verdict: Verdict, back_to: Option<&str>, why: &str) -> Result<(), String> {
     let how = match (verdict, back_to) {
         (Verdict::KeepOld, None) => return Ok(()),
-        (Verdict::Unsure, _) => return Err("做法不能是 unsure".to_string()),
+        (Verdict::Unsure, _) => return Err("做法不能又是「拿不準」".to_string()),
         (Verdict::KeepOld | Verdict::MoveOn, Some(_)) => {
-            return Err("只有 move_back 寫 back_to".to_string());
+            return Err("只有「換到新版、退回重做」要寫退回哪一格".to_string());
         }
         (Verdict::MoveOn, _) => How::MoveOn,
         (Verdict::MoveBack, Some(to)) => How::MoveBack {
             to: to.to_string(),
             why: why.to_string(),
         },
-        (Verdict::MoveBack, None) => return Err("move_back 沒寫 back_to".to_string()),
+        (Verdict::MoveBack, None) => {
+            return Err("「換到新版、退回重做」沒寫退回新版哪一格".to_string());
+        }
     };
     switch::plan(l.state, l.old, l.new, &how)
         .map(|_| ())

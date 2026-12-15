@@ -111,13 +111,13 @@ pub fn claim_work(
         ));
     }
     let ours = matches!(owner, Ok(Some(o)) if o.created_at == created_at);
+    if !ours && std::fs::read_dir(&work).is_ok_and(|mut d| d.next().is_some()) {
+        let old = work_root.join(format!("j{job}.old-{}", super::run::now_ms()));
+        std::fs::rename(&work, &old)
+            .map_err(|e| format!("舊的 AI 資料夾 {} 搬不開：{e}", work.display()))?;
+    }
     if !ours {
         let now = super::run::now_ms();
-        if std::fs::read_dir(&work).is_ok_and(|mut d| d.next().is_some()) {
-            let old = work_root.join(format!("j{job}.old-{now}"));
-            std::fs::rename(&work, &old)
-                .map_err(|e| format!("舊的 AI 資料夾 {} 搬不開：{e}", work.display()))?;
-        }
         move_aside(&talks_path(run_root, job), now, "舊的對話編號紀錄檔")?;
         move_aside(&base_dir(run_root, job), now, "舊的底")?;
     }
