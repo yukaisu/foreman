@@ -76,6 +76,22 @@ pub enum Cmd {
         raw: String,
         db: Option<PathBuf>,
     },
+    /// 看完成條件各版；`set` 有值是附理由改成檔裡那份。
+    Criteria {
+        job: JobId,
+        set: Option<SetCriteria>,
+        db: Option<PathBuf>,
+    },
+}
+
+/// `job criteria --set <檔> --why <理由> --seen <版本號>` 讀好的參數。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetCriteria {
+    /// 一行一條的檔；還沒讀。
+    pub file: PathBuf,
+    /// 還沒擋空白（交給照表那段，跟條目一起回不收的原因）。
+    pub why: String,
+    pub seen: i64,
 }
 
 /// `job new` 讀好的參數。
@@ -130,6 +146,8 @@ struct Raw {
     to: Option<String>,
     back_to: Option<String>,
     why: Option<String>,
+    /// `--set` 的檔路徑，原樣留著（不一定是 UTF-8）。
+    set: Option<OsString>,
     given: Vec<String>,
     after: Vec<String>,
     /// 給了哪些旗標，照順序；拿來查這個指令收不收。
@@ -140,7 +158,7 @@ struct Raw {
 const SWITCHES: [&str; 2] = ["--now", "--trial"];
 
 /// 後面接一個值的旗標。
-const FLAGS: [&str; 14] = [
+const FLAGS: [&str; 15] = [
     "--db",
     "--project",
     "--title",
@@ -155,6 +173,7 @@ const FLAGS: [&str; 14] = [
     "--to",
     "--back-to",
     "--why",
+    "--set",
 ];
 
 /// `args` 是 `job` 後面的參數（不含 `job` 本身）。
@@ -184,6 +203,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
         "show" | "list" => &["--db"],
         "switch" => &["--db", "--seen", "--to", "--back-to", "--why"],
         "switch-back" => &["--db", "--seen", "--why"],
+        "criteria" => &["--db", "--set", "--why", "--seen"],
         other => return Err(format!("job 底下沒有「{other}」這個指令")),
     };
     if let Some(extra) = raw.flags.iter().find(|f| !takes.contains(&f.as_str())) {
@@ -333,6 +353,29 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                 db,
             })
         }
+        "criteria" => {
+            let [job] = take(raw.positional, "job criteria 後面要接工作編號")?;
+            let set = match raw.set {
+                Some(file) => Some(SetCriteria {
+                    file: PathBuf::from(file),
+                    why: raw.why.ok_or("job criteria --set 要給 --why <為什麼改>")?,
+                    seen: seen(raw.seen, "job criteria --set")?,
+                }),
+                // 只看不改時多給 --why、--seen 當打錯：帶的人以為改了。
+                None if raw.why.is_some() || raw.seen.is_some() => {
+                    return Err(
+                        "job criteria 要改才給 --why、--seen，而且要跟 --set <檔> 一起給"
+                            .to_string(),
+                    );
+                }
+                None => None,
+            };
+            Ok(Cmd::Criteria {
+                job: job_id(&job)?,
+                set,
+                db: raw.db.map(PathBuf::from),
+            })
+        }
         "list" => {
             if let Some(extra) = raw.positional.first() {
                 let extra = extra.to_string_lossy();
@@ -415,6 +458,7 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             "--to" => once(&mut raw.to, lossy()).ok_or_else(twice)?,
             "--back-to" => once(&mut raw.back_to, lossy()).ok_or_else(twice)?,
             "--why" => once(&mut raw.why, lossy()).ok_or_else(twice)?,
+            "--set" => once(&mut raw.set, value.clone()).ok_or_else(twice)?,
             "--given" => raw.given.push(lossy()),
             "--after" => raw.after.push(lossy()),
             _ => return Err(format!("不認得 {flag}")),

@@ -14,6 +14,7 @@ use foreman::store::{
     Actor, AiNow, By, JobId, Ledger, LedgerAct, Millis, Move, NewJob, Opening, ProcId, RunRow,
     Shelf, StoreError,
 };
+use foreman_core::criteria::Report;
 use foreman_core::decide::{Event, Refusal, Status, Why};
 use foreman_core::table::Value;
 use rusqlite::Connection;
@@ -302,6 +303,7 @@ fn t2_every_way_out_closes_the_run() {
                     run: 3,
                     facts,
                     children: None,
+                    report: Report::default(),
                 };
                 b.send(job, ev);
                 (job, 3)
@@ -319,6 +321,7 @@ fn t2_every_way_out_closes_the_run() {
                     run: 1,
                     facts,
                     children: None,
+                    report: Report::default(),
                 };
                 b.send(job, ev);
                 (job, 1)
@@ -1009,4 +1012,111 @@ fn t13_ledger_many_rolls_back_everything_when_one_fails() {
         "失敗時前面那筆沒退回"
     );
     conn.execute_batch("DROP TRIGGER test_fail;").unwrap();
+}
+
+/// 交條件 → 核准時鎖住 → 審查逐條判（沒達到退回交條件那格）。
+const CRIT: &str = r#"title = "完成條件"
+name = "crit"
+format = 3
+
+[[step]]
+id = "plan"
+kind = "ai"
+prompt = "p/a.md"
+gives_criteria = true
+
+[[step]]
+id = "ok"
+kind = "gate"
+title = "核准計畫"
+locks_criteria = true
+
+[[step]]
+id = "review"
+kind = "ai"
+prompt = "p/a.md"
+checks_criteria = true
+on_fail = { back_to = "plan", max = 1 }
+"#;
+
+#[test]
+fn t14_criteria_and_judged_go_into_returned_and_not_met_closes_as_failed() {
+    use foreman_core::criteria::{Check, Judged, Verdict};
+    let b = bench("runs-criteria");
+    let job = b
+        .h()
+        .open_job(NewJob {
+            stream: None,
+            project: "foreman".to_string(),
+            title: "完成條件".to_string(),
+            snapshot: snapshot_of(CRIT, "做一件事"),
+            given: BTreeMap::new(),
+            after: Vec::new(),
+            not_before: None,
+            moved_from: None,
+            by: By::Program,
+            opening: Opening::StartNow,
+        })
+        .unwrap();
+    let pass = |run, report| Event::Passed {
+        run,
+        facts: BTreeMap::new(),
+        children: None,
+        report,
+    };
+    let items = vec!["甲".to_string(), "乙".to_string()];
+    b.send(
+        job,
+        pass(
+            1,
+            Report {
+                criteria: Some(items),
+                judged: None,
+            },
+        ),
+    );
+    let r = b.run(job, 1);
+    assert_eq!(r.result.as_deref(), Some("passed"));
+    assert_eq!(
+        r.returned.as_deref(),
+        Some(r#"{"facts":{},"children":null,"criteria":["甲","乙"]}"#)
+    );
+    b.send(job, Event::Approve { run: 2 });
+    let judged = Judged {
+        version: 1,
+        checks: vec![
+            Check {
+                verdict: Verdict::Met,
+                evidence: "看了".to_string(),
+            },
+            Check {
+                verdict: Verdict::NotMet,
+                evidence: "沒做".to_string(),
+            },
+        ],
+    };
+    b.send(
+        job,
+        pass(
+            3,
+            Report {
+                criteria: None,
+                judged: Some(judged),
+            },
+        ),
+    );
+    let r = b.run(job, 3);
+    assert_eq!(r.result.as_deref(), Some("failed"));
+    let reason = r.reason.unwrap_or_default();
+    assert!(
+        reason.starts_with("沒達到 1 條（完成條件第 1 版）"),
+        "{reason}"
+    );
+    assert!(reason.contains("第 2 條「乙」：沒做"), "{reason}");
+    assert_eq!(
+        r.returned.as_deref(),
+        Some(
+            r#"{"facts":{},"children":null,"judged":{"checks":[{"evidence":"看了","verdict":"met"},{"evidence":"沒做","verdict":"not_met"}],"version":1}}"#
+        )
+    );
 }

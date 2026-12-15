@@ -1,6 +1,6 @@
 //! 真的叫 Claude Code 的三支測試：經過控制程式啟動並交回結果、跑 `foreman claude-check` 每一項、砍掉接回。
 //!
-//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約十五次模型呼叫（最便宜的模型；第 2 支每一項約一兩次、共約十次，第 3 支會起兩次）。
+//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約十七次模型呼叫（最便宜的模型；第 2 支每一項約一兩次、共約十二次，第 3 支會起兩次）。
 //! 誰在什麼時候跑：改到 worker/claude.rs、worker/launch.rs、工人起 AI 那一段或 `claude-check` 的人，合併前在本機跑
 //!   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_real -- --ignored --test-threads=1 --nocapture
 //! （`claude` 要在 PATH 裡；模型換成別的用環境變數 FOREMAN_TEST_MODEL；第 2 支要驗 7 天那道擋時，用環境變數

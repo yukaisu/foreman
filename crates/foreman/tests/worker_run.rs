@@ -287,6 +287,10 @@ fn existing_result_means_no_second_run() {
         result_line_at: None,
         files_said: None,
         files_check: None,
+        criteria_said: None,
+        criteria_check: None,
+        criteria_version: None,
+        quote_first_gaps: Vec::new(),
     };
     write_finish(&dir, &old).unwrap();
     let before = std::fs::read(dir.join(RESULT_FILE)).unwrap();

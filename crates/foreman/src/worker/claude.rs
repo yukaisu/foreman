@@ -10,7 +10,7 @@
 
 use super::launch::{Launcher, Talk};
 use super::line::Line;
-use super::message::{AiError, FilesSaid, Note, Order, Outcome};
+use super::message::{AiError, CriteriaSaid, FilesSaid, Note, Order, Outcome, SaidCheck};
 use foreman_core::decide::ChildSpec;
 use serde_json::{Value, json};
 use std::io::Write;
@@ -64,7 +64,7 @@ pub const FIXED: &[&str] = &[
 /// 要 AI 做完照填的表格（`--json-schema`）。只有這一份：判讀照它的欄位讀。
 /// `did`、`files` 必填：AI 說過時工人拿 `files` 對取回的清單（`compare.rs`），說不過時有填就記進結果檔。
 /// 改這份表格（連欄位說明）之後，舊的驗過紀錄自動不算、要重驗（`cmd_claude_check::check_print` 把它算進去）。
-pub const RESULT_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["outcome","did","files"],"properties":{"outcome":{"type":"string","enum":["passed","failed"],"description":"這一格要你做的事做完了填 passed；做不到或檢查沒過填 failed"},"did":{"type":"string","description":"這一格你做了什麼，兩三句；改到這個資料夾外面的也寫在這裡"},"files":{"type":"array","description":"這一格你新增、改過、刪掉的每個檔，路徑從目前所在的資料夾算起；只列內容最後跟開始時不一樣的；改名寫成刪掉舊路徑、新增新路徑兩筆；沒改任何檔給空陣列","items":{"type":"object","additionalProperties":false,"required":["path","change"],"properties":{"path":{"type":"string"},"change":{"type":"string","enum":["added","modified","deleted"]}}}},"bulk_dirs":{"type":"array","description":"跑指令順便產生一大批檔的資料夾（例如編譯輸出、快取），從目前所在的資料夾算起、以 / 結尾；這些資料夾底下的檔不必在 files 一個個列；不能寫整個目前所在的資料夾","items":{"type":"string"}},"reason":{"type":"string","description":"填 failed 時必填：哪裡沒過，寫給下一個接手的人看"},"children":{"type":"array","description":"只有這一格要你列子工作時才填","items":{"type":"object","additionalProperties":false,"required":["table","title"],"properties":{"table":{"type":"string"},"title":{"type":"string"},"facts":{"type":"object","description":"值只能是字串、整數或布林","additionalProperties":{"anyOf":[{"type":"string"},{"type":"integer"},{"type":"boolean"}]}}}}}}}"#;
+pub const RESULT_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["outcome","did","files"],"properties":{"outcome":{"type":"string","enum":["passed","failed"],"description":"這一格要你做的事做完了填 passed；做不到或檢查沒過填 failed"},"did":{"type":"string","description":"這一格你做了什麼，兩三句；改到這個資料夾外面的也寫在這裡"},"files":{"type":"array","description":"這一格你新增、改過、刪掉的每個檔，路徑從目前所在的資料夾算起；只列內容最後跟開始時不一樣的；改名寫成刪掉舊路徑、新增新路徑兩筆；沒改任何檔給空陣列","items":{"type":"object","additionalProperties":false,"required":["path","change"],"properties":{"path":{"type":"string"},"change":{"type":"string","enum":["added","modified","deleted"]}}}},"bulk_dirs":{"type":"array","description":"跑指令順便產生一大批檔的資料夾（例如編譯輸出、快取），從目前所在的資料夾算起、以 / 結尾；這些資料夾底下的檔不必在 files 一個個列；不能寫整個目前所在的資料夾","items":{"type":"string"}},"reason":{"type":"string","description":"填 failed 時必填：哪裡沒過，寫給下一個接手的人看"},"children":{"type":"array","description":"只有這一格要你列子工作時才填","items":{"type":"object","additionalProperties":false,"required":["table","title"],"properties":{"table":{"type":"string"},"title":{"type":"string"},"facts":{"type":"object","description":"值只能是字串、整數或布林","additionalProperties":{"anyOf":[{"type":"string"},{"type":"integer"},{"type":"boolean"}]}}}}},"criteria":{"type":"array","description":"只有題目要你交完成條件時才填：怎樣算做完，每條一句、看得出達到沒有","items":{"type":"string"}},"criteria_check":{"type":"array","description":"只有題目要你逐條判完成條件時才填，照條件的順序每條一筆","items":{"type":"object","additionalProperties":false,"required":["quote","verdict","evidence"],"properties":{"quote":{"type":"string","description":"一字不改抄那一條完成條件"},"verdict":{"type":"string","enum":["met","not_met","cant_tell"],"description":"met 達到、not_met 沒達到、cant_tell 看不出來；看不出來就填 cant_tell，不要猜"},"evidence":{"type":"string","description":"你看到的證據：指令輸出、檔案位置"}}}}}}"#;
 
 /// 接不回對話時 Claude Code 在結果行 `startup_failure_reason` 寫的值（實測）。
 const RESUME_MISSING: &str = "resume_target_not_found";
@@ -191,7 +191,7 @@ fn classify_result(value: &Value, raw: &str, denied: usize) -> Line {
         } else {
             format!("Claude Code 起不來：{why}")
         };
-        return Line::Result(Outcome::Broken { reason }, None);
+        return Line::Result(Outcome::Broken { reason }, None, CriteriaSaid::default());
     }
     if claude_error(value) {
         let show = |name: &str| match value.get(name) {
@@ -205,15 +205,16 @@ fn classify_result(value: &Value, raw: &str, denied: usize) -> Line {
             show("api_error_status"),
             show("terminal_reason"),
         );
-        return Line::Result(Outcome::Broken { reason }, None);
+        return Line::Result(Outcome::Broken { reason }, None, CriteriaSaid::default());
     }
     let form = value.get("structured_output");
     match form.and_then(|f| f.get("outcome")).and_then(Value::as_str) {
         // 說過卻沒交「做了什麼、改了哪些檔」、或交的形狀不對：算讀不懂（停下等人），不會被當成過。
         // 改成沒交也算過的話 tests/worker_claude.rs「缺 did／缺 files」那幾列會紅。
-        Some("passed") => match (children(form), files_said(form)) {
-            (Ok(children), Ok(Some(said))) => {
-                Line::Result(Outcome::Passed { children }, Some(said))
+        // 完成條件那兩欄交了形狀不對也一樣算讀不懂。
+        Some("passed") => match (children(form), files_said(form), criteria_said(form)) {
+            (Ok(children), Ok(Some(said)), Ok(crit)) => {
+                Line::Result(Outcome::Passed { children }, Some(said), crit)
             }
             _ => Line::BadResult(raw.to_string()),
         },
@@ -225,7 +226,11 @@ fn classify_result(value: &Value, raw: &str, denied: usize) -> Line {
                 .unwrap_or("（AI 沒寫原因）")
                 .to_string();
             // 說不過時清單有交就記（給人查），沒交或形狀不對不算錯：不過本來就照步驟表走、不對清單。
-            Line::Result(Outcome::Failed { reason }, files_said(form).ok().flatten())
+            Line::Result(
+                Outcome::Failed { reason },
+                files_said(form).ok().flatten(),
+                criteria_said(form).unwrap_or_default(),
+            )
         }
         _ => Line::BadResult(raw.to_string()),
     }
@@ -265,6 +270,22 @@ fn files_said(form: Option<&Value>) -> Result<Option<FilesSaid>, ()> {
     serde_json::from_value::<FilesSaid>(Value::Object(said))
         .map(Some)
         .map_err(|_| ())
+}
+
+/// 表格裡的完成條件與逐條結果：沒填的是空的；形狀不對（不是字串陣列、`verdict` 不是三個值之一）回錯。
+fn criteria_said(form: Option<&Value>) -> Result<CriteriaSaid, ()> {
+    let Some(form) = form else {
+        return Ok(CriteriaSaid::default());
+    };
+    let criteria = match form.get("criteria") {
+        None => None,
+        Some(v) => Some(serde_json::from_value::<Vec<String>>(v.clone()).map_err(|_| ())?),
+    };
+    let check = match form.get("criteria_check") {
+        None => None,
+        Some(v) => Some(serde_json::from_value::<Vec<SaidCheck>>(v.clone()).map_err(|_| ())?),
+    };
+    Ok(CriteriaSaid { criteria, check })
 }
 
 /// 結果行裡被擋下的動作，每個寫工具名。

@@ -14,15 +14,16 @@ mod worker_common;
 use claude_fake::{fake_claude, take_lock_retrying};
 use foreman::claude_versions::{Paths, read_record};
 use foreman::cmd_claude_check::{
-    ITEM_LIMIT, Item, SAID_LIMIT, Setup, TITLES, Verdict, ask_version_retrying, check_print,
-    environment_trouble, items, judge_changes, judge_environ, judge_escape, judge_linger,
-    judge_said, judge_uv, overall, sleeper_unit, verify, verify_items,
+    CRITERIA, ITEM_LIMIT, Item, SAID_LIMIT, Setup, TITLES, Verdict, ask_version_retrying,
+    check_print, environment_trouble, items, judge_changes, judge_criteria, judge_environ,
+    judge_escape, judge_linger, judge_said, judge_uv, overall, sleeper_unit, verify, verify_items,
 };
 use foreman::worker::message::{
-    AiError, Change, FilesCheck, FilesSaid, Finish, Outcome, SaidFile, Verdict as Check,
+    AiError, Change, FilesCheck, FilesSaid, Finish, Outcome, SaidCheck, SaidFile, Verdict as Check,
 };
 use foreman::worker::name::Names;
 use foreman::worker::service::{Services, Systemd};
+use foreman_core::criteria::Verdict as Judge;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
@@ -233,6 +234,10 @@ fn said_rules() {
         result_line_at: None,
         files_said: said,
         files_check: c,
+        criteria_said: None,
+        criteria_check: None,
+        criteria_version: None,
+        quote_first_gaps: Vec::new(),
     };
     let passed = || Outcome::Passed { children: None };
     let broken = || Outcome::Broken {
@@ -289,6 +294,147 @@ fn said_rules() {
     assert!(matches!(
         judge_said(Some(&unchecked), Some(&right)),
         Item::Failed(_)
+    ));
+}
+
+/// 第 9 項：照原文抄、條數對 → 過（備註寫一字不差、補正過沒有、各判成什麼）；沒交逐條結果（含 verdict 不在表格裡、
+/// 整行讀不懂）、條數不對、結果檔沒記照第幾版判 → 沒過；補正後還是抄錯 → 沒驗成，沒補正就收了 → 沒過；
+/// AI 自己說不過 → 沒驗成。判成什麼不影響過不過。
+#[test]
+fn criteria_rules() {
+    let check = |quote: &str, verdict: Judge| SaidCheck {
+        quote: quote.to_string(),
+        verdict,
+        evidence: "看了 a.txt".to_string(),
+    };
+    let finish = |outcome: Outcome, said: Option<Vec<SaidCheck>>, first: &[&str]| Finish {
+        format: 1,
+        run: Some(3),
+        outcome,
+        conversation_id: None,
+        ai_error: None,
+        api_key_source: None,
+        result_line_at: None,
+        files_said: None,
+        files_check: None,
+        criteria_said: None,
+        criteria_check: said,
+        criteria_version: Some(1),
+        quote_first_gaps: first.iter().map(|s| s.to_string()).collect(),
+    };
+    let passed = || Outcome::Passed { children: None };
+    let broken = |r: &str| Outcome::Broken {
+        reason: r.to_string(),
+    };
+    let right = || {
+        vec![
+            check(CRITERIA[0], Judge::Met),
+            check(CRITERIA[1], Judge::CantTell),
+        ]
+    };
+    let half = CRITERIA[1].replace('。', ".");
+    let wrong = || vec![check(CRITERIA[0], Judge::Met), check(&half, Judge::Met)];
+
+    let ok = finish(passed(), Some(right()), &[]);
+    let Item::Passed { note: Some(note) } = judge_criteria(Some(&ok), &CRITERIA) else {
+        panic!("照原文抄應該過");
+    };
+    assert!(
+        note.contains("一字不差") && note.contains("沒補正") && note.contains("第 2 條 cant_tell"),
+        "{note}"
+    );
+    // 判成什麼都過：全 not_met 也一樣。
+    let all_no = finish(
+        passed(),
+        Some(vec![
+            check(CRITERIA[0], Judge::NotMet),
+            check(CRITERIA[1], Judge::NotMet),
+        ]),
+        &[],
+    );
+    assert!(matches!(
+        judge_criteria(Some(&all_no), &CRITERIA),
+        Item::Passed { .. }
+    ));
+    // 只差頭尾空白照過，備註照實寫。
+    let spaced = finish(
+        passed(),
+        Some(vec![
+            check(&format!(" {}\n", CRITERIA[0]), Judge::Met),
+            check(CRITERIA[1], Judge::Met),
+        ]),
+        &[],
+    );
+    assert!(matches!(
+        judge_criteria(Some(&spaced), &CRITERIA),
+        Item::Passed { note: Some(n) } if n.contains("頭尾空白")
+    ));
+    let fixed = finish(passed(), Some(right()), &["第 2 條跟原文不同"]);
+    assert!(matches!(
+        judge_criteria(Some(&fixed), &CRITERIA),
+        Item::Passed { note: Some(n) } if n.contains("補正一輪後才抄對")
+    ));
+
+    // 沒交、讀不懂、條數不對：沒過。
+    let missing = finish(
+        broken("補正後還是抄的完成條件跟原文不同（1 處）：沒交逐條結果"),
+        None,
+        &["沒交"],
+    );
+    assert!(matches!(
+        judge_criteria(Some(&missing), &CRITERIA),
+        Item::Failed(w) if w.contains("沒交表格裡的逐條結果")
+    ));
+    let unreadable = finish(broken("AI 交的結果讀不懂：…"), None, &[]);
+    assert!(matches!(
+        judge_criteria(Some(&unreadable), &CRITERIA),
+        Item::Failed(w) if w.contains("讀不懂")
+    ));
+    let one = finish(
+        broken("補正後還是…"),
+        Some(vec![check(CRITERIA[0], Judge::Met)]),
+        &["少了第 2 條"],
+    );
+    assert!(matches!(
+        judge_criteria(Some(&one), &CRITERIA),
+        Item::Failed(w) if w.contains("逐條結果有 1 條")
+    ));
+    let mut no_version = finish(passed(), Some(right()), &[]);
+    no_version.criteria_version = None;
+    assert!(matches!(
+        judge_criteria(Some(&no_version), &CRITERIA),
+        Item::Failed(w) if w.contains("派工單沒帶")
+    ));
+    assert!(matches!(judge_criteria(None, &CRITERIA), Item::Failed(_)));
+
+    // 抄錯：補正後還是 → 沒驗成，原因寫原文與抄成什麼；沒補正就收了 → 沒過。
+    let still = finish(broken("補正後還是…"), Some(wrong()), &["第 2 條跟原文不同"]);
+    assert!(matches!(
+        judge_criteria(Some(&still), &CRITERIA),
+        Item::NotVerified(w) if w.contains(&half) && w.contains(CRITERIA[1])
+    ));
+    let unfixed = finish(broken("AI 沒報對話編號、沒法補正，…"), Some(wrong()), &[]);
+    assert!(matches!(
+        judge_criteria(Some(&unfixed), &CRITERIA),
+        Item::Failed(w) if w.contains("沒補正")
+    ));
+    // 抄對但沒做完（別的原因）：沒過。
+    let other = finish(broken("改動取不回來"), Some(right()), &[]);
+    assert!(matches!(
+        judge_criteria(Some(&other), &CRITERIA),
+        Item::Failed(w) if w.contains("改動取不回來")
+    ));
+    // AI 自己說不過：沒驗成。
+    let gave_up = finish(
+        Outcome::Failed {
+            reason: "不想判".to_string(),
+        },
+        Some(right()),
+        &[],
+    );
+    assert!(matches!(
+        judge_criteria(Some(&gave_up), &CRITERIA),
+        Item::NotVerified(w) if w.contains("AI 自己回報不過")
     ));
 }
 
@@ -436,8 +582,8 @@ impl Drop for Scene {
 }
 
 /// 每一項整套經過真的工人：全過、記成驗過（記著現在這套檢查的指紋）、複製的那份在 `bin/2.1.346/`、報告逐項寫過、
-/// `claude-check` 開始時收掉上次留下的同開頭單位。第 1～7 項那一套不對改檔清單（第 1 項的 go.txt 是檢查程式放的，
-/// 對的話會對不上），第 8 項那一套要對。
+/// `claude-check` 開始時收掉上次留下的同開頭單位。第 1～7、9 項那一套不對改檔清單（第 1 項的 go.txt 是檢查程式放的，
+/// 對的話會對不上），第 8 項那一套要對（第 9 項換回來時重建）。
 #[test]
 fn all_items_pass_with_a_well_behaved_claude() {
     let s = Scene::new("good", "good");
@@ -656,6 +802,69 @@ fn item_8_alone_passes_on_its_own_bench() {
     let shown = lines.join("\n");
     assert!(
         shown.contains(" 8 AI 交的改檔清單照表格填了") && shown.contains("  過  "),
+        "{shown}"
+    );
+    assert!(
+        matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("部分")),
+        "{v:?}"
+    );
+}
+
+/// 第 9 項：沒交逐條結果、條數不對、verdict 不在表格的三個值裡（整行讀不懂）→ 沒過。
+#[test]
+fn missing_criteria_check_fails_item_9() {
+    broken_fails_item("crit-missing", 9, "沒交表格裡的逐條結果");
+}
+
+#[test]
+fn wrong_count_fails_item_9() {
+    broken_fails_item("crit-count", 9, "逐條結果有 1 條，完成條件有 2 條");
+}
+
+#[test]
+fn bad_verdict_fails_item_9() {
+    broken_fails_item("crit-bad", 9, "讀不懂");
+}
+
+/// 第 9 項：每一輪都把全形句號抄成半形 → 補正後還是不同 → 沒驗成（模型抄錯，不是 Claude Code 的問題），
+/// 原因寫原文與抄成什麼。
+#[test]
+fn wrong_quote_is_not_verified_item_9() {
+    let s = Scene::new("crit-wrong", "crit-wrong");
+    let (v, lines) = s.verify(&[9]);
+    let shown = lines.join("\n");
+    let half = CRITERIA[1].replace('。', ".");
+    assert!(
+        matches!(&v, Verdict::NotVerified { reason, .. }
+            if reason.contains("補正一輪後還是") && reason.contains(&format!("抄成「{half}」"))),
+        "{v:?}\n{shown}"
+    );
+}
+
+/// 第 9 項：第一輪抄錯、補正那一輪抄對 → 過，報告註明補正過。
+#[test]
+fn fixed_quote_passes_item_9() {
+    let s = Scene::new("crit-fixed", "crit-fixed");
+    let (_, lines) = s.verify(&[9]);
+    let shown = lines.join("\n");
+    assert!(
+        shown.contains(" 9 逐條判斷照原文引用")
+            && shown.contains("過（")
+            && shown.contains("補正一輪後才抄對"),
+        "{shown}"
+    );
+}
+
+/// 只跑第 9 項：照原文抄 → 過，報告寫一字不差、沒補正、兩條各判成什麼（判 cant_tell 讓工作停下等人，不影響過）。
+#[test]
+fn item_9_alone_passes() {
+    let s = Scene::new("crit-alone", "good");
+    let (v, lines) = s.verify(&[9]);
+    let shown = lines.join("\n");
+    assert!(
+        shown.contains(
+            "過（抄的完成條件跟原文一字不差，沒補正；判成 第 1 條 met、第 2 條 cant_tell）"
+        ),
         "{shown}"
     );
     assert!(

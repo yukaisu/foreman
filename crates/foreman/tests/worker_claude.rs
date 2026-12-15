@@ -17,6 +17,7 @@ use foreman::worker::line::Line;
 use foreman::worker::message::{
     AiError, AiKind, Change, Note, Order, Outcome, RESULT_FILE, SaidFile, read_finish, write_order,
 };
+use foreman_core::criteria::Verdict;
 use foreman_core::decide::ChildSpec;
 use foreman_core::table::Value as FactValue;
 use serde_json::Value;
@@ -52,11 +53,13 @@ fn check(name: &str, got: &Line, want: &Want) {
     let ok = match (want, got) {
         (Want::Output, Line::Output) | (Want::KeepAlive, Line::KeepAlive) => true,
         (Want::Session(id), Line::Session(got)) => got == id,
-        (Want::Passed(children), Line::Result(Outcome::Passed { children: got }, _)) => {
+        (Want::Passed(children), Line::Result(Outcome::Passed { children: got }, _, _)) => {
             got == children
         }
-        (Want::Failed(reason), Line::Result(Outcome::Failed { reason: got }, _)) => got == reason,
-        (Want::Broken(head), Line::Result(Outcome::Broken { reason }, _)) => {
+        (Want::Failed(reason), Line::Result(Outcome::Failed { reason: got }, _, _)) => {
+            got == reason
+        }
+        (Want::Broken(head), Line::Result(Outcome::Broken { reason }, _, _)) => {
             reason.starts_with(head)
         }
         (Want::BadResult, Line::BadResult(_)) => true,
@@ -227,7 +230,7 @@ fn notes_reach_the_result_file() {
 /// 接不回對話的原因寫出是哪一段；表格外的字、子工作少標題都算讀不懂。
 #[test]
 fn odd_results_are_explained() {
-    let Line::Result(Outcome::Broken { reason }, _) =
+    let Line::Result(Outcome::Broken { reason }, _, _) =
         ClaudeCode.classify(&fixture("result-resume-missing"))
     else {
         panic!("接不回對話沒判成沒做完");
@@ -289,7 +292,7 @@ fn odd_results_are_explained() {
 /// 真錄的新表格結果行讀得出 Claude Code 交的改檔清單：新增 d.txt、改過 e.txt。
 #[test]
 fn recorded_line_carries_files_said() {
-    let Line::Result(Outcome::Passed { .. }, Some(said)) =
+    let Line::Result(Outcome::Passed { .. }, Some(said), _) =
         ClaudeCode.classify(&fixture("result-passed"))
     else {
         panic!("真錄的結果行應該讀出改檔清單");
@@ -319,7 +322,7 @@ fn files_said_is_read() {
         line["structured_output"] = serde_json::from_str(form).unwrap();
         ClaudeCode.classify(&line.to_string())
     };
-    let Line::Result(Outcome::Passed { .. }, Some(said)) = with(
+    let Line::Result(Outcome::Passed { .. }, Some(said), _) = with(
         r#"{"outcome":"passed","did":"寫了 a","files":[{"path":"a.txt","change":"added"},{"path":"b","change":"deleted"}],"bulk_dirs":["build/"]}"#,
     ) else {
         panic!("應該讀出說法");
@@ -340,7 +343,7 @@ fn files_said_is_read() {
     );
     assert_eq!(said.bulk_dirs, vec!["build/"]);
 
-    let Line::Result(Outcome::Failed { .. }, Some(said)) =
+    let Line::Result(Outcome::Failed { .. }, Some(said), _) =
         with(r#"{"outcome":"failed","reason":"r","did":"試了","files":[]}"#)
     else {
         panic!("說不過時有交就讀");
@@ -351,9 +354,59 @@ fn files_said_is_read() {
         r#"{"outcome":"failed","reason":"r","did":3,"files":[]}"#,
     ] {
         assert!(
-            matches!(with(form), Line::Result(Outcome::Failed { .. }, None)),
+            matches!(with(form), Line::Result(Outcome::Failed { .. }, None, _)),
             "{form}"
         );
+    }
+}
+
+/// 完成條件那兩欄：交得對時 `Line::Result` 第三欄讀得出來（抄的原文照原樣，全形標點不動）；
+/// 逐條結果的 verdict 不在 met／not_met／cant_tell 裡、形狀不對時整行讀不懂（不會被當成過）。
+#[test]
+fn criteria_fields_are_read() {
+    let passed: Value = serde_json::from_str(&fixture("result-passed-handmade")).unwrap();
+    let with = |extra: &str| {
+        let mut line = passed.clone();
+        let mut form: Value =
+            serde_json::from_str(r#"{"outcome":"passed","did":"判了","files":[]}"#).unwrap();
+        let extra: Value = serde_json::from_str(extra).unwrap();
+        for (k, v) in extra.as_object().unwrap() {
+            form[k] = v.clone();
+        }
+        line["structured_output"] = form;
+        ClaudeCode.classify(&line.to_string())
+    };
+    let Line::Result(Outcome::Passed { .. }, Some(_), crit) = with(
+        r#"{"criteria":["a.txt 的內容是 alpha"],"criteria_check":[
+            {"quote":"a.txt 的內容是 alpha","verdict":"met","evidence":"cat a.txt"},
+            {"quote":"讀這份檔的人看了會覺得滿意。","verdict":"cant_tell","evidence":"看不出來"}]}"#,
+    ) else {
+        panic!("完成條件與逐條結果應該讀得出來");
+    };
+    assert_eq!(
+        crit.criteria,
+        Some(vec!["a.txt 的內容是 alpha".to_string()])
+    );
+    let checks = crit.check.unwrap();
+    assert_eq!(checks.len(), 2);
+    assert_eq!(checks[0].verdict, Verdict::Met);
+    assert_eq!(checks[1].quote, "讀這份檔的人看了會覺得滿意。");
+    assert_eq!(checks[1].verdict, Verdict::CantTell);
+    assert_eq!(checks[1].evidence, "看不出來");
+    // 沒交那兩欄：第三欄是空的，照樣是過。
+    let Line::Result(Outcome::Passed { .. }, _, none) = with("{}") else {
+        panic!("沒交完成條件也是讀得懂的結果");
+    };
+    assert_eq!(none.criteria, None);
+    assert_eq!(none.check, None);
+    for bad in [
+        r#"{"criteria_check":[{"quote":"q","verdict":"maybe","evidence":"e"}]}"#,
+        r#"{"criteria_check":[{"quote":"q","verdict":"MET","evidence":"e"}]}"#,
+        r#"{"criteria_check":[{"quote":"q","verdict":"met"}]}"#,
+        r#"{"criteria_check":{"quote":"q","verdict":"met","evidence":"e"}}"#,
+        r#"{"criteria":"a.txt 的內容是 alpha"}"#,
+    ] {
+        assert!(matches!(with(bad), Line::BadResult(_)), "{bad}");
     }
 }
 

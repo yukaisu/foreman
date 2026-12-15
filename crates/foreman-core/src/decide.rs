@@ -28,7 +28,12 @@
 //! - 要等的工作被取消（`AfterCancelled`）停在第 0 格等你，這時還沒進過任何一格；核准＝現在就從第 0 格開始，
 //!   其餘還在等的、最早時間沒到的一併不等（不走 `after`，不會跳過第 0 格）。這裡不知道要等誰：
 //!   能不能送由資料檔那層照 `start::gate` 判。
+//! - 完成條件（`Job.criteria`）：交條件的格子過了只記成草稿；鎖的關卡核准或被條件跳過時，還沒鎖才拿草稿鎖成第 1 版，
+//!   已經鎖了就不動（之後再交的只當建議）。改條件只收 `SetCriteria`，版本加一、狀態不動；誰能送由資料檔那層擋。
+//!   檢查格交的逐條結果決定怎麼走：有沒達到的照表的「不過」走；沒有沒達到、有看不出來的直接停下等你（不自動退回）；
+//!   全達到才算過。AI 自己說不過時不看逐條結果。跟 `lost` 一樣，舊資料沒有這一欄，空的時候不寫出來。
 
+use crate::criteria::{self, Criteria, Locked, Report, Verdict};
 use crate::place::Place;
 use crate::table::{Body, FactSource, Op, Step, Table, Value};
 use serde::{Deserialize, Serialize};
@@ -62,6 +67,9 @@ pub struct Job {
     /// 舊資料沒有這一欄；空的時候不寫出來，所以「少一個欄位就拒讀」對這一欄不成立。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub lost: BTreeMap<usize, u32>,
+    /// 完成條件：草稿與鎖住的那一版。舊資料沒有這一欄；空的時候不寫出來（同 `lost`）。
+    #[serde(default, skip_serializing_if = "Criteria::is_empty")]
+    pub criteria: Criteria,
 }
 
 /// 八種狀態。帶 `run` 的三種，回報與你的回答都要帶同一個編號才收。
@@ -135,6 +143,8 @@ pub enum Event {
         run: u64,
         facts: BTreeMap<String, Value>,
         children: Option<Vec<ChildSpec>>,
+        /// AI 交的完成條件與逐條結果；程式格子、沒被要求的格子一律空的。
+        report: Report,
     },
     /// 這一格做完、結果是不過。
     Failed {
@@ -176,6 +186,11 @@ pub enum Event {
     /// 開始前要等的工作有 `count` 件被取消（由巡查送；資料檔那層照 `start::gate` 再驗一次）。
     AfterCancelled {
         count: u32,
+    },
+    /// 人改完成條件（附理由）。不帶編號：條件跟哪一格在跑無關。程式、AI 送的由資料檔那層拒絕。
+    SetCriteria {
+        items: Vec<String>,
+        why: String,
     },
 }
 
@@ -294,6 +309,39 @@ pub enum Note {
         step: Option<usize>,
         why: String,
     },
+    /// 第 `step` 格（交條件的格子）交了 `count` 條完成條件；`after_lock` 是已經鎖了之後才交的（只當建議）。
+    CriteriaGiven {
+        step: usize,
+        run: u64,
+        count: usize,
+        after_lock: bool,
+    },
+    /// 第 `step` 格（鎖的關卡）把草稿鎖成第 `version` 版；`approved` 假的是被條件跳過、沒經過核准照表鎖住。
+    CriteriaLocked {
+        step: usize,
+        version: u32,
+        items: Vec<String>,
+        approved: bool,
+    },
+    /// 第 `step` 格（鎖的關卡）要鎖時還沒有人交過條件，照常往下走。
+    NoCriteria {
+        step: usize,
+    },
+    /// 人改了完成條件，換成第 `version` 版（全文在 `items`）。舊版全文在前面那筆鎖住或改的紀錄裡。
+    CriteriaChanged {
+        version: u32,
+        items: Vec<String>,
+        why: String,
+    },
+    /// 第 `step` 格照完成條件第 `version` 版逐條判完：幾條達到、沒達到、看不出來。
+    Judged {
+        step: usize,
+        run: u64,
+        version: u32,
+        met: u32,
+        not_met: u32,
+        cant_tell: u32,
+    },
 }
 
 /// 一格被跳過的原因。
@@ -324,6 +372,8 @@ pub enum Refusal {
     BadGiven { detail: String },
     /// 表跟工作對不上（查表合格的表走不到這裡）。
     TableBroken { detail: String },
+    /// 改的完成條件不收：理由空白、條目不合限制、跟現在一字不差。
+    BadCriteria { detail: String },
 }
 
 /// 給人看的一句話（資料檔的 `StoreError::Refused` 印這句）。
@@ -339,6 +389,7 @@ impl std::fmt::Display for Refusal {
             Refusal::WrongFact { detail } => write!(f, "補的資料不對：{detail}"),
             Refusal::BadGiven { detail } => write!(f, "開工作時給的資料不對：{detail}"),
             Refusal::TableBroken { detail } => write!(f, "步驟表跟工作對不上：{detail}"),
+            Refusal::BadCriteria { detail } => write!(f, "完成條件不收：{detail}"),
         }
     }
 }
@@ -383,7 +434,8 @@ impl Event {
             | Event::Next
             | Event::Cancel
             | Event::Halt
-            | Event::AfterCancelled { .. } => None,
+            | Event::AfterCancelled { .. }
+            | Event::SetCriteria { .. } => None,
         }
     }
 }
@@ -419,6 +471,7 @@ pub fn new_job(table: &Table, given: BTreeMap<String, Value>) -> Result<Job, Ref
         feedback: Vec::new(),
         last_run: 0,
         lost: BTreeMap::new(),
+        criteria: Criteria::default(),
     })
 }
 
@@ -501,11 +554,14 @@ impl<'a> Walk<'a> {
             (
                 S::Running { step, run },
                 Event::Passed {
-                    facts, children, ..
+                    facts,
+                    children,
+                    report,
+                    ..
                 },
             ) => {
                 self.job.lost.remove(&step);
-                self.passed(step, run, facts, children)?;
+                self.passed(step, run, facts, children, report)?;
             }
             (S::Running { step, .. }, Event::Failed { reason, .. }) => {
                 self.job.lost.remove(&step);
@@ -537,6 +593,7 @@ impl<'a> Walk<'a> {
                 Event::Approve { .. },
             ) => {
                 self.notes.push(Note::Approved { step });
+                self.lock(step, true)?;
                 self.after(step);
             }
             // 核准＝現在就從第 0 格開始，不走 `after`（第 0 格還沒做過）。
@@ -592,6 +649,7 @@ impl<'a> Walk<'a> {
                 self.notes.push(Note::Started);
                 self.rerun(step)?;
             }
+            (_, Event::SetCriteria { items, why }) => self.set_criteria(items, why)?,
             (_, Event::Cancel) => {
                 let d = cancel(&self.job)?;
                 self.notes.extend(d.notes);
@@ -678,6 +736,8 @@ impl<'a> Walk<'a> {
                 Some(v) if !holds(c.op, v, &c.value)? => {
                     let fact = c.fact.clone();
                     self.job.lists.remove(&s);
+                    // 鎖的關卡被跳過也照表鎖住：鎖防的是之後 AI 放寬，跟有沒有人看過無關。
+                    self.lock(s, false)?;
                     self.skip(s, Skip::CondFalse { fact });
                     return Ok(());
                 }
@@ -757,11 +817,26 @@ impl<'a> Walk<'a> {
         run: u64,
         facts: &BTreeMap<String, Value>,
         children: &Option<Vec<ChildSpec>>,
+        report: &Report,
     ) -> Result<(), Refusal> {
         // 交回的東西跟表對不上，一樣都不收、算沒做完（AI 說的話一律不當真）。
-        if let Some(reason) = self.mismatch(s, facts, children)? {
+        let wrong = match self.mismatch(s, facts, children)? {
+            Some(reason) => Some(reason),
+            None => self.report_mismatch(s, report)?,
+        };
+        if let Some(reason) = wrong {
             self.broken(s, run, reason)?;
             return Ok(());
+        }
+        // 逐條結果（只有檢查格、而且有鎖住的條件才看）：沒全達到就不算過，見 `judge`。
+        if let Some(fail) = self.judge(s, run, report)? {
+            return match fail {
+                Verdict::NotMet => self.failed(s, &fail_reason(self, report)),
+                Verdict::CantTell | Verdict::Met => {
+                    let reason = fail_reason(self, report);
+                    self.stop(s, Why::Failed { reason })
+                }
+            };
         }
         for (name, v) in facts {
             self.job.facts.insert(name.clone(), v.clone());
@@ -769,8 +844,156 @@ impl<'a> Walk<'a> {
         if let Some(list) = children {
             self.job.lists.insert(s, list.clone());
         }
+        if let Some(items) = &report.criteria {
+            let after_lock = self.job.criteria.locked.is_some();
+            self.notes.push(Note::CriteriaGiven {
+                step: s,
+                run,
+                count: items.len(),
+                after_lock,
+            });
+            self.job.criteria.draft = Some(trimmed(items));
+        }
         self.notes.push(Note::Passed { step: s, run });
         self.after(s);
+        Ok(())
+    }
+
+    /// 這一格的完成條件標記（交、判）；不是 AI 格子都是 false。
+    fn marks(&self, s: usize) -> Result<(bool, bool), Refusal> {
+        Ok(match &self.step(s)?.body {
+            Body::Ai {
+                gives_criteria,
+                checks_criteria,
+                ..
+            } => (*gives_criteria, *checks_criteria),
+            _ => (false, false),
+        })
+    }
+
+    /// 交的條件與逐條結果哪裡跟表、跟鎖住的條件對不上；對得上回 `None`。
+    fn report_mismatch(&self, s: usize, report: &Report) -> Result<Option<String>, Refusal> {
+        let (gives, checks) = self.marks(s)?;
+        match (&report.criteria, gives) {
+            (None, true) => return Ok(Some("該交完成條件卻沒交".to_string())),
+            (Some(_), false) => {
+                return Ok(Some("交了完成條件，表裡這一格不是交條件的格子".to_string()));
+            }
+            (Some(items), true) => {
+                if let Some(why) = criteria::problem(items) {
+                    return Ok(Some(why));
+                }
+            }
+            (None, false) => {}
+        }
+        let locked = self.job.criteria.locked.as_ref();
+        match (&report.judged, checks, locked) {
+            (Some(_), false, _) => Ok(Some("交了逐條結果，表裡這一格不是逐條判的格子".to_string())),
+            // 還沒鎖：沒有條件可判，不看逐條結果。
+            (_, true, None) | (None, false, _) => Ok(None),
+            (None, true, Some(l)) => Ok(Some(format!(
+                "該照完成條件第 {} 版逐條判，卻沒交逐條結果",
+                l.version
+            ))),
+            (Some(j), true, Some(l)) if j.version != l.version => Ok(Some(format!(
+                "逐條結果是照完成條件第 {} 版判的，現在是第 {} 版（判到一半條件被改了），按再試照新版重判",
+                j.version, l.version
+            ))),
+            (Some(j), true, Some(l)) if j.checks.len() != l.items.len() => Ok(Some(format!(
+                "逐條結果有 {} 條，完成條件第 {} 版有 {} 條",
+                j.checks.len(),
+                l.version,
+                l.items.len()
+            ))),
+            (Some(_), true, Some(_)) => Ok(None),
+        }
+    }
+
+    /// 檢查格的逐條結果：記一筆 `Judged`，回最嚴重的那種（有沒達到回 `NotMet`、只有看不出來回 `CantTell`）；
+    /// 全達到、或這一格不用判回 `None`。`report_mismatch` 已經確認版本與條數對得上。
+    fn judge(&mut self, s: usize, run: u64, report: &Report) -> Result<Option<Verdict>, Refusal> {
+        let (_, checks) = self.marks(s)?;
+        let (true, Some(j), Some(l)) = (checks, &report.judged, &self.job.criteria.locked) else {
+            return Ok(None);
+        };
+        let count = |v: Verdict| {
+            let n = j.checks.iter().filter(|c| c.verdict == v).count();
+            u32::try_from(n).unwrap_or(u32::MAX)
+        };
+        let (met, not_met, cant_tell) = (
+            count(Verdict::Met),
+            count(Verdict::NotMet),
+            count(Verdict::CantTell),
+        );
+        self.notes.push(Note::Judged {
+            step: s,
+            run,
+            version: l.version,
+            met,
+            not_met,
+            cant_tell,
+        });
+        Ok(if not_met > 0 {
+            Some(Verdict::NotMet)
+        } else if cant_tell > 0 {
+            Some(Verdict::CantTell)
+        } else {
+            None
+        })
+    }
+
+    /// 鎖的關卡核准或被跳過時鎖住完成條件。已經鎖了不動；沒有草稿記一筆 `NoCriteria`。不是鎖的關卡什麼都不做。
+    fn lock(&mut self, s: usize, approved: bool) -> Result<(), Refusal> {
+        let Body::Gate {
+            locks_criteria: true,
+            ..
+        } = &self.step(s)?.body
+        else {
+            return Ok(());
+        };
+        if self.job.criteria.locked.is_some() {
+            return Ok(());
+        }
+        let Some(items) = self.job.criteria.draft.take() else {
+            self.notes.push(Note::NoCriteria { step: s });
+            return Ok(());
+        };
+        self.notes.push(Note::CriteriaLocked {
+            step: s,
+            version: 1,
+            items: items.clone(),
+            approved,
+        });
+        self.job.criteria.locked = Some(Locked { version: 1, items });
+        Ok(())
+    }
+
+    /// 人改完成條件：要已經鎖了、有理由、條目合限制、跟現在不一樣；版本加一，狀態不動。
+    fn set_criteria(&mut self, items: &[String], why: &str) -> Result<(), Refusal> {
+        let bad = |detail: String| Err(Refusal::BadCriteria { detail });
+        let Some(old) = &self.job.criteria.locked else {
+            return Err(Refusal::NotNow);
+        };
+        if why.trim_matches(criteria::BLANK).is_empty() {
+            return bad("要附理由".to_string());
+        }
+        if let Some(detail) = criteria::problem(items) {
+            return bad(detail);
+        }
+        let items = trimmed(items);
+        if items == old.items {
+            return bad(format!("跟現在的第 {} 版一字不差", old.version));
+        }
+        let version = old
+            .version
+            .checked_add(1)
+            .ok_or_else(|| broken("完成條件版本用完了".to_string()))?;
+        self.notes.push(Note::CriteriaChanged {
+            version,
+            items: items.clone(),
+            why: why.trim_matches(criteria::BLANK).to_string(),
+        });
+        self.job.criteria.locked = Some(Locked { version, items });
         Ok(())
     }
 
@@ -999,6 +1222,41 @@ impl<'a> Walk<'a> {
         self.job.status = Status::Ready { step: s };
         Ok(())
     }
+}
+
+/// 每條拿掉頭尾空白再存：比對、顯示都不用再管頭尾。
+fn trimmed(items: &[String]) -> Vec<String> {
+    items
+        .iter()
+        .map(|i| i.trim_matches(criteria::BLANK).to_string())
+        .collect()
+}
+
+/// 逐條結果沒全達到時的原因：「沒達到 N 條（完成條件第 V 版）：」或「看不出來 N 條…」，接每條原文與證據。
+fn fail_reason(w: &Walk, report: &Report) -> String {
+    let (Some(j), Some(l)) = (&report.judged, &w.job.criteria.locked) else {
+        return String::new();
+    };
+    let mut parts = Vec::new();
+    for (want, head) in [(Verdict::NotMet, "沒達到"), (Verdict::CantTell, "看不出來")] {
+        let hits: Vec<String> = j
+            .checks
+            .iter()
+            .zip(&l.items)
+            .enumerate()
+            .filter(|(_, (c, _))| c.verdict == want)
+            .map(|(k, (c, item))| format!("- 第 {} 條「{item}」：{}", k + 1, c.evidence))
+            .collect();
+        if !hits.is_empty() {
+            parts.push(format!(
+                "{head} {} 條（完成條件第 {} 版）：\n{}",
+                hits.len(),
+                l.version,
+                hits.join("\n")
+            ));
+        }
+    }
+    parts.join("\n")
 }
 
 /// 條件成不成立。資料的型別在三個入口都驗過，比的時候型別一定對；真的對不上回 `TableBroken`，不 panic。

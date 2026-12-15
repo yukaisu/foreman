@@ -59,8 +59,8 @@
 
 use super::collect::base_dir;
 use super::message::{
-    AiKind, Beat, CollectKind, FORMAT, Finish, Launch, Order, Outcome, RESULT_FILE, ReadError,
-    read_beat, read_finish, read_json, read_order, run_dir, write_json, write_order,
+    AiKind, Beat, CollectKind, FORMAT, Finish, Launch, Order, OrderCriteria, Outcome, RESULT_FILE,
+    ReadError, read_beat, read_finish, read_json, read_order, run_dir, write_json, write_order,
 };
 use super::name::Names;
 use super::service::{Services, Started, WorkerCommand};
@@ -71,6 +71,7 @@ use crate::store::writer::Handle;
 use crate::store::{
     Act, Actor, JobId, Ledger, LedgerAct, Millis, ProcId, Read, Readable, StoreError,
 };
+use foreman_core::criteria::{Check, Judged, Report as AiReport};
 use foreman_core::decide::{Event, Refusal, Status};
 use foreman_core::table::Body;
 use serde::{Deserialize, Serialize};
@@ -736,6 +737,8 @@ impl<V: Services> Watcher<V> {
             prompt,
             conversation,
             model,
+            gives_criteria,
+            checks_criteria,
             ..
         } = &s.body
         else {
@@ -781,6 +784,13 @@ impl<V: Services> Watcher<V> {
             collect: self.config.collect,
             check_files: self.config.check_files,
             retried,
+            // 鎖住的條件每一格都帶（給 AI 當目標看）；要不要交、要不要判照表。
+            criteria: r.row.job.criteria.locked.as_ref().map(|l| OrderCriteria {
+                version: l.version,
+                items: l.items.clone(),
+            }),
+            gives_criteria: *gives_criteria,
+            checks_criteria: *checks_criteria,
         })
     }
 
@@ -1091,7 +1101,7 @@ impl<V: Services> Watcher<V> {
     fn take_result(&mut self, job: JobId, run: u64, dir: &Path) -> Option<Flow> {
         let event = match read_finish(dir) {
             Ok(None) => return None,
-            Ok(Some(finish)) => event_of(run, finish),
+            Ok(Some(finish)) => event_of(run, finish, read_order(dir).ok().flatten().as_ref()),
             Err(e @ ReadError::Bad { .. }) => Event::Broken {
                 run,
                 reason: format!("結果讀不懂：{e}"),
@@ -1320,18 +1330,40 @@ struct Ticket {
 }
 
 /// 結果檔換成送給資料檔的事。檔裡寫的執行編號跟資料夾對不上：算沒做完。
-fn event_of(run: u64, finish: Finish) -> Event {
+/// 結果檔換成要送的事。`order` 是同一個資料夾裡的派工單（讀不到是 `None`）：完成條件與逐條結果只轉派工單要求的，
+/// 多交的只留在結果檔給人查（交條件的格子才轉條件；逐條判的格子、而且派工單帶了鎖住的條件才轉逐條結果）。
+pub fn event_of(run: u64, finish: Finish, order: Option<&Order>) -> Event {
     if let Some(other) = finish.run.filter(|r| *r != run) {
         return Event::Broken {
             run,
             reason: format!("結果檔寫的執行編號是 {other}，不是 {run}"),
         };
     }
+    let gives = order.is_some_and(|o| o.gives_criteria);
+    let checks = order.is_some_and(|o| o.checks_criteria && o.criteria.is_some());
+    let judged = match (checks, finish.criteria_version, finish.criteria_check) {
+        (true, Some(version), Some(said)) => Some(Judged {
+            version,
+            checks: said
+                .into_iter()
+                .map(|c| Check {
+                    verdict: c.verdict,
+                    evidence: c.evidence,
+                })
+                .collect(),
+        }),
+        _ => None,
+    };
+    let report = AiReport {
+        criteria: finish.criteria_said.filter(|_| gives),
+        judged,
+    };
     match finish.outcome {
         Outcome::Passed { children } => Event::Passed {
             run,
             facts: BTreeMap::new(),
             children,
+            report,
         },
         Outcome::Failed { reason } => Event::Failed { run, reason },
         Outcome::Broken { reason } => Event::Broken { run, reason },

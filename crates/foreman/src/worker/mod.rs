@@ -40,6 +40,7 @@ pub mod launch;
 pub mod line;
 pub mod message;
 pub mod name;
+pub mod quote;
 pub mod run;
 pub mod service;
 pub mod talks;

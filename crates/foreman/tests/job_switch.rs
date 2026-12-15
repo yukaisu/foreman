@@ -32,6 +32,7 @@ use foreman::store::{
     Actor, Applied, By, JobId, JobRow, NewJob, Opening, Publish, Read, StoreError, SwitchAct,
     SwitchBack, SwitchHow, Words,
 };
+use foreman_core::criteria::Report;
 use foreman_core::decide::{Event, Feedback, Note, Status, Why};
 use foreman_core::snapshot::Snapshot;
 use foreman_core::switch::SwitchProblem;
@@ -677,6 +678,7 @@ fn switching_back_after_anything_happened_is_refused() {
             run: 1,
             facts: BTreeMap::new(),
             children: None,
+            report: Report::default(),
         },
         P,
     )

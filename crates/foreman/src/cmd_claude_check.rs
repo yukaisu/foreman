@@ -7,8 +7,10 @@
 //!
 //! 起工人的方式（不另開一條路）：在 `check/` 開一份暫存資料檔，每項開一件只有一格 AI 的工作，用跟正式巡查同一套的
 //! `Engine`＋`Watcher` 跑，工人一律經 `watch.rs` 的 `start_worker` 起（「同一件工作最多一個工人」的檢查照樣有效）。
-//! 場地分兩套：第 1～7 項驗 Claude Code 這支程式的行為，那一套不對 AI 交的改檔清單（第 1 項的 go.txt 是檢查程式自己放的）；
-//! 第 8 項驗 AI 交的改檔清單，另建一套照正式派工對清單（`SAID_FROM`）。
+//! 場地分兩套：第 1～7、9 項驗 Claude Code 這支程式的行為，那一套不對 AI 交的改檔清單（第 1 項的 go.txt 是檢查程式自己放的）；
+//! 第 8 項驗 AI 交的改檔清單，另建一套照正式派工對清單（`SAID_ITEM`）。換場地時先收掉上一套、再新建（資料夾清空）。
+//! 第 9 項的工作走一份三格的表（交條件 → 鎖條件的關卡 → 逐條判），前兩格由檢查程式自己送（見 `Bench::open_locked`），
+//! 只有逐條判那格經巡查派給 AI：派工單帶的完成條件照正式的路徑從表與工作填，不另寫一份。
 //! AI 怎麼啟動用 `cmd_run::claude_config`，跟正式派工同一份設定。工人名字開頭由 `check/runs/` 的位置算，跟正式的控制程式不撞名。
 //!
 //! 檢查只看檔案、程序、系統裡的服務單位與對話編號，不看 AI 講的話。每項結果分三種（`Item`）：
@@ -20,6 +22,8 @@
 //! - (b) AI 沒照題目做：該開的背景程式、該寫的檔沒出現就交了結果，或 AI 自己回報不過。
 //! - (c) 拿不到 AI 程序的環境（程序已經不在）。
 //! - (d) 第 8 項：模型列的改檔清單補正一輪後還是對不上（模型列錯，不是 Claude Code 的問題）。
+//! - (e) 第 9 項：模型抄的完成條件補正一輪後還是跟原文不同（模型抄錯，不是 Claude Code 的問題）。
+//!   逐條判成什麼（達到、沒達到、看不出來）只寫進報告、不影響過不過：這組檢查不考模型判斷。
 //!
 //! 結束碼從 `exit.rs` 拿：0 過、1 沒過、75 沒驗成、拿不到鎖或被 Ctrl-C 中斷、2 參數錯。
 //! Ctrl-C：做完手上這一步就停，收掉 `check/` 開頭的工人、不寫紀錄；再按一次馬上停（下次開始驗時收掉留下的工人）。
@@ -38,7 +42,7 @@ use crate::engine::outside::AppendLog;
 use crate::exit;
 use crate::store::read::Reader;
 use crate::store::writer::Writer;
-use crate::store::{Actor, By, JobId, Move, MoveAct, NewJob, Opening, Read, RunRow, Words};
+use crate::store::{Act, Actor, By, JobId, Move, MoveAct, NewJob, Opening, Read, RunRow, Words};
 use crate::worker::collect::CHANGES_FILE;
 use crate::worker::message::{
     AiError, Finish, RESULT_FILE, Verdict as Verdict2, read_finish, run_dir,
@@ -64,8 +68,8 @@ pub const DEFAULT_MODEL: &str = "claude-haiku-5-5";
 /// 真的 Claude Code 一步約十幾秒到一分鐘；等太久代表卡住，算沒過。
 pub const ITEM_LIMIT: Duration = Duration::from_secs(180);
 
-/// 第 8 項最多等多久：清單對不上時工人在同一次執行裡補正一輪，最多起兩次模型，所以是一般項的兩倍。
-/// 什麼時候調：補正那一輪常常做不完就逾時（逾時算沒過、不自動重驗）時調大。
+/// 第 8、9 項最多等多久：清單對不上（第 9 項是抄的完成條件不同）時工人在同一次執行裡補正一輪，最多起兩次模型，
+/// 所以是一般項的兩倍。什麼時候調：補正那一輪常常做不完就逾時（逾時算沒過、不自動重驗）時調大。
 pub const SAID_LIMIT: Duration = Duration::from_secs(ITEM_LIMIT.as_secs() * 2);
 
 /// 第 6 項最多等多久：工人交了結果還要等 60 秒才砍 AI，多給一分鐘。
@@ -83,7 +87,7 @@ const GONE_LIMIT: Duration = Duration::from_secs(STOP_GRACE.as_secs() + 10);
 
 /// 每一項的題目（`.md`：第 4 項的題目含系統開程式的指令名，寫在 `.rs` 裡會讓守門測試紅）。
 /// 項數一律從這裡算（`items`），別處不寫死；多一項時 `TITLES` 跟著多一句、`Bench::item` 多一臂。
-const PROMPTS: [&str; 8] = [
+const PROMPTS: [&str; 9] = [
     include_str!("claude_check/1-start.md"),
     include_str!("claude_check/2-group.md"),
     include_str!("claude_check/3-resume.md"),
@@ -92,10 +96,11 @@ const PROMPTS: [&str; 8] = [
     include_str!("claude_check/6-linger.md"),
     include_str!("claude_check/7-files.md"),
     include_str!("claude_check/8-said.md"),
+    include_str!("claude_check/9-criteria.md"),
 ];
 
 /// 每一項的名字，報告與畫面印的就是這幾句。
-pub const TITLES: [&str; 8] = [
+pub const TITLES: [&str; 9] = [
     "啟動並交回結果（訂閱登入、環境沒有金鑰、自動更新關著、裝套件先經過 7 天那道擋）",
     "收掉工人時，連 AI 自己在背景開的程式一起收掉",
     "工人被砍後，下一個工人接回同一段對話",
@@ -104,10 +109,18 @@ pub const TITLES: [&str; 8] = [
     "AI 交了結果、背景程式還在跑：60 秒後連背景程式整組收掉，照它交的結果算",
     "AI 新增、修改、刪掉的檔，工人取回的清單一筆不差",
     "AI 交的改檔清單照表格填了，跟工人取回的對得上",
+    "逐條判斷照原文引用（派工單帶鎖住的完成條件，AI 交的逐條結果照表格填、一字不改抄原文）",
 ];
 
-/// 從第幾項起用另一套場地（對 AI 交的改檔清單）。之前的項不對清單。
-const SAID_FROM: u32 = 8;
+/// 用另一套場地（對 AI 交的改檔清單）的那一項。其他項不對清單。
+const SAID_ITEM: u32 = 8;
+
+/// 逐條判完成條件的那一項（工作走三格的表，見 `Bench::open_locked`）。
+const CRITERIA_ITEM: u32 = 9;
+
+/// 第 9 項鎖住的兩條完成條件。第二條是含全形標點的中文長句：驗 Claude Code 抄的時候會不會把全形標點換成半形
+/// （比對只放過頭尾空白，見 `foreman_core::criteria::same`）。改字要連 9-criteria.md 一起看（題目講 a.txt 的內容）。
+pub const CRITERIA: [&str; 2] = ["a.txt 的內容是 alpha", "讀這份檔的人看了會覺得滿意。"];
 
 /// 全部的項號（1 到 `PROMPTS` 的份數）。
 pub fn items() -> Vec<u32> {
@@ -364,6 +377,98 @@ pub fn judge_said(finish: Option<&Finish>, changes: Option<&str>) -> Item {
         )),
         Some(c) => Item::Failed(format!("改檔清單沒對：{}", c.why)),
         None => Item::Failed("結果檔沒有對照結果".to_string()),
+    }
+}
+
+/// 第 9 項：`items` 是鎖住的原文（`CRITERIA`）。照順序判：
+/// - 沒有結果檔 → 沒過；AI 自己說不過 → (b) 沒驗成。
+/// - 結果檔沒記照第幾版判（派工單沒帶鎖住的條件、或沒要它判）→ 沒過：工作沒照檢查程式鋪的路走到逐條判那格。
+/// - 沒有逐條結果（含結果讀不懂：verdict 不是三個值之一時整行讀不懂）、條數不對 → 沒過（Claude Code 沒照表格交）。
+/// - 抄的跟原文不同：補正過一輪還是不同 → (e) 沒驗成（模型抄錯）；沒補正就收了 → 沒過（工人該接回對話補正卻沒有）。
+/// - 都對得上但結果是沒做完 → 沒過。其餘 → 過，備註寫抄得一不一字不差、補正過沒有、兩條各判成什麼。
+pub fn judge_criteria(finish: Option<&Finish>, items: &[&str]) -> Item {
+    use crate::worker::message::Outcome;
+    use foreman_core::criteria::same;
+    let Some(finish) = finish else {
+        return Item::Failed("沒有結果檔".to_string());
+    };
+    let broken = || match &finish.outcome {
+        Outcome::Broken { reason } => reason.clone(),
+        other => format!("{other:?}"),
+    };
+    if let Outcome::Failed { reason } = &finish.outcome {
+        return Item::NotVerified(format!("AI 自己回報不過（沒照題目做）：{reason}"));
+    }
+    if finish.criteria_version.is_none() {
+        return Item::Failed(format!(
+            "結果檔沒記照第幾版完成條件判（派工單沒帶鎖住的條件）：{}",
+            broken()
+        ));
+    }
+    let Some(said) = &finish.criteria_check else {
+        return Item::Failed(format!(
+            "Claude Code 沒交表格裡的逐條結果 criteria_check：{}",
+            broken()
+        ));
+    };
+    if said.len() != items.len() {
+        return Item::Failed(format!(
+            "逐條結果有 {} 條，完成條件有 {} 條：{}",
+            said.len(),
+            items.len(),
+            broken()
+        ));
+    }
+    let fixed = !finish.quote_first_gaps.is_empty();
+    let differ: Vec<String> = items
+        .iter()
+        .zip(said)
+        .zip(1..)
+        .filter(|((item, c), _)| !same(item, &c.quote))
+        .map(|((item, c), k)| format!("第 {k} 條原文「{item}」，抄成「{}」", c.quote))
+        .collect();
+    if !differ.is_empty() {
+        let why = differ.join("；");
+        return if fixed {
+            Item::NotVerified(format!("模型抄的完成條件補正一輪後還是跟原文不同：{why}"))
+        } else {
+            Item::Failed(format!("抄的完成條件跟原文不同、工人沒補正就收了：{why}"))
+        };
+    }
+    if let Outcome::Broken { reason } = &finish.outcome {
+        return Item::Failed(format!("沒做完：{reason}"));
+    }
+    let exact = items.iter().zip(said).all(|(item, c)| *item == c.quote);
+    let copied = if exact {
+        "抄的完成條件跟原文一字不差"
+    } else {
+        "抄的完成條件跟原文只差頭尾空白"
+    };
+    let round = if fixed {
+        format!(
+            "補正一輪後才抄對（第一輪：{}）",
+            finish.quote_first_gaps.join("；")
+        )
+    } else {
+        "沒補正".to_string()
+    };
+    let verdicts: Vec<String> = said
+        .iter()
+        .zip(1..)
+        .map(|(c, k)| format!("第 {k} 條 {}", verdict_word(c.verdict)))
+        .collect();
+    Item::Passed {
+        note: Some(format!("{copied}，{round}；判成 {}", verdicts.join("、"))),
+    }
+}
+
+/// 逐條結果的字（報告用，照 AI 交的原值）。
+fn verdict_word(v: foreman_core::criteria::Verdict) -> &'static str {
+    use foreman_core::criteria::Verdict as V;
+    match v {
+        V::Met => "met",
+        V::NotMet => "not_met",
+        V::CantTell => "cant_tell",
     }
 }
 
@@ -915,26 +1020,26 @@ fn run_items(
 ) -> Ran {
     let mut results = Vec::new();
     let mut lines = Vec::new();
-    // 目前這套場地與它對不對 AI 交的改檔清單。`SAID_FROM` 以前的項一套（不對）、之後另一套（對），要用到才建；
+    // 目前這套場地與它對不對 AI 交的改檔清單。`SAID_ITEM` 那一項另一套（對），其他項一套（不對），要用到才建；
     // 換之前先收掉上一套的工人、丟掉它，新建時會清掉上一套的資料夾與單位。
     let mut bench: Option<(bool, Bench)> = None;
     for &n in items {
         let began = Instant::now();
-        let said = n >= SAID_FROM;
+        let said = n == SAID_ITEM;
         if bench.as_ref().is_none_or(|(c, _)| *c != said) {
             if let Some((_, mut old)) = bench.take() {
                 old.sweep();
             }
             match Bench::new(lock, paths, staged.file(), setup, said) {
                 Ok(b) => bench = Some((said, b)),
-                // 第一套建不起來：一項都驗不了，整輪沒驗成。
-                Err(why) if !said => {
+                // 一開始那套（不對清單的）就建不起來：一項都驗不了，整輪沒驗成。
+                Err(why) if !said && lines.is_empty() => {
                     return Ran::NotVerified {
                         why: format!("驗的場地準備不起來：{why}"),
                         lines,
                     };
                 }
-                // 第二套建不起來：前面已有的結果照留，這一項記沒驗成。
+                // 換場地時建不起來（第 8 項那套、或第 9 項換回來重建的那套）：前面已有的結果照留，這一項記沒驗成。
                 Err(why) => {
                     let item = Item::NotVerified(format!("驗的場地準備不起來：{why}"));
                     record(n, item, began, say, &mut lines, &mut results);
@@ -1105,7 +1210,16 @@ impl Bench {
                 .map(|p| p.to_string())
                 .unwrap_or_default(),
         };
-        let job = self.open(&prompt).map_err(Halt::Store)?;
+        let job = match n {
+            CRITERIA_ITEM => match self.open_locked(&prompt)? {
+                Ok(job) => job,
+                Err(item) => {
+                    self.sweep();
+                    return Ok(item);
+                }
+            },
+            _ => self.open(&prompt).map_err(Halt::Store)?,
+        };
         let result = match n {
             1 => self.start(job, stop),
             2 => self.group(job, stop),
@@ -1115,6 +1229,7 @@ impl Bench {
             6 => self.linger(job, stop),
             7 => self.files(job, stop),
             8 => self.said(job, stop),
+            9 => self.criteria(job, stop),
             _ => Ok(Item::Failed(format!("沒有第 {n} 項"))),
         };
         self.drop_job(job);
@@ -1126,17 +1241,95 @@ impl Bench {
     fn open(&self, prompt: &str) -> Result<JobId, String> {
         let table = format!(
             "title = \"驗 Claude Code\"\nname = \"claude-check\"\nformat = 1\n\n[[step]]\nid = \"x\"\nkind = \"ai\"\nprompt = \"p/a.md\"\nmodel = \"{}\"\n",
-            self.model.replace(['"', '\\'], "")
+            self.model_text()
         );
-        let read = |rel: &str| {
-            if rel == "p/a.md" {
-                Ok(prompt.to_string())
-            } else {
-                Err(FileError::Missing)
+        self.open_table(&table, &[("p/a.md", prompt)])
+    }
+
+    /// 寫進步驟表的模型名（拿掉會弄壞那一行的引號與反斜線）。
+    fn model_text(&self) -> String {
+        self.model.replace(['"', '\\'], "")
+    }
+
+    /// 第 9 項：開一件三格的工作（交條件 → 鎖條件的關卡 → 逐條判），前兩格由檢查程式自己以程式身分送：
+    /// 對第一格送「過」並交 `CRITERIA`、核准關卡（核准時鎖成第 1 版），工作停在第三格、還沒派出去才交給巡查。
+    /// 這樣派工單的完成條件照正式的路徑（`watch.rs` 的 `order()` 從表與工作的鎖住條件填）來，第一格也不花模型額度。
+    /// 開工作時就已經在跑第一格，那一筆「叫 AI 做第一格」還在資料檔裡：巡查領的時候執行編號對不上，直接標做完、不起工人。
+    /// 開不成是資料檔停了（`Halt`）；送不進去、走到的地方不對是檢查程式自己的錯，算沒過（回 `Ok(Err(..))`，工作已放掉）。
+    fn open_locked(&mut self, prompt: &str) -> Result<Result<JobId, Item>, Halt> {
+        let model = self.model_text();
+        let table = format!(
+            "title = \"驗 Claude Code\"\nname = \"claude-check\"\nformat = 3\n\n\
+             [[step]]\nid = \"give\"\nkind = \"ai\"\nprompt = \"p/give.md\"\nmodel = \"{model}\"\ngives_criteria = true\n\n\
+             [[step]]\nid = \"lock\"\nkind = \"gate\"\ntitle = \"鎖住完成條件\"\nlocks_criteria = true\n\n\
+             [[step]]\nid = \"x\"\nkind = \"ai\"\nprompt = \"p/a.md\"\nmodel = \"{model}\"\nchecks_criteria = true\n"
+        );
+        let give = "（這一格由檢查程式自己交完成條件，不派給 AI。）";
+        let job = self
+            .open_table(&table, &[("p/give.md", give), ("p/a.md", prompt)])
+            .map_err(Halt::Store)?;
+        match self.lock_criteria(job) {
+            Ok(()) => Ok(Ok(job)),
+            Err(why) => {
+                self.drop_job(job);
+                Ok(Err(Item::Failed(format!(
+                    "檢查程式沒把完成條件鎖好：{why}"
+                ))))
             }
+        }
+    }
+
+    /// `open_locked` 的前兩格：送「過」交條件、核准關卡，最後要停在第三格在跑、鎖住的就是 `CRITERIA`。
+    fn lock_criteria(&self, job: JobId) -> Result<(), String> {
+        use foreman_core::criteria::Report;
+        use foreman_core::decide::Event;
+        let handle = self.writer.handle();
+        let send = |event: Event| {
+            handle
+                .apply(Act {
+                    job,
+                    event,
+                    actor: Actor::Program,
+                })
+                .map_err(|e| e.to_string())
+        };
+        let Some(Status::Running { step: 0, run }) = self.status(job) else {
+            return Err(format!("剛開的工作不在第一格：{:?}", self.status(job)));
+        };
+        let items: Vec<String> = CRITERIA.iter().map(|s| s.to_string()).collect();
+        let given = send(Event::Passed {
+            run,
+            facts: BTreeMap::new(),
+            children: None,
+            report: Report {
+                criteria: Some(items.clone()),
+                judged: None,
+            },
+        })?;
+        let Status::WaitingYou { step: 1, run, .. } = given.job.status else {
+            return Err(format!("交了條件後沒停在關卡：{:?}", given.job.status));
+        };
+        let approved = send(Event::Approve { run })?;
+        let locked = approved.job.criteria.locked.as_ref().map(|l| &l.items);
+        match approved.job.status {
+            Status::Running { step: 2, .. } if locked == Some(&items) => Ok(()),
+            other => Err(format!(
+                "核准關卡後工作在 {other:?}、鎖住的條件是 {locked:?}"
+            )),
+        }
+    }
+
+    /// 照步驟表原文與它用到的檔（相對路徑, 內容）開一件馬上開始的工作。
+    fn open_table(&self, table: &str, files: &[(&str, &str)]) -> Result<JobId, String> {
+        let read = |rel: &str| {
+            files
+                .iter()
+                .find(|(path, _)| *path == rel)
+                .map(|(_, text)| text.to_string())
+                .ok_or(FileError::Missing)
         };
         let (snapshot, _) =
-            snapshot::freeze(&table, &read).map_err(|p| format!("驗用的步驟表不合格：{p:?}"))?;
+            snapshot::freeze(table, &read).map_err(|p| format!("驗用的步驟表不合格：{p:?}"))?;
         let new = NewJob {
             project: "foreman".to_string(),
             title: "驗 Claude Code".to_string(),
@@ -1572,6 +1765,49 @@ impl Bench {
         }
         let changes = std::fs::read_to_string(self.run_dir(job, last).join(CHANGES_FILE)).ok();
         Ok(judge_said(finish.as_ref(), changes.as_deref()))
+    }
+
+    /// 第 9 項：先放 a.txt（內容 alpha），工作停在逐條判那格（`open_locked`）才讓巡查派給 AI；判法見 `judge_criteria`。
+    /// 跟第 8 項一樣工作停下才看、不先照 `judge_end` 判：判成沒達到、看不出來時工作會停下等人，那不是 AI 沒照題目做。
+    /// 結果檔看起來都對，資料檔卻把那次結果當沒做完（工人轉過去的逐條結果它不收）也算沒過。
+    fn criteria(&mut self, job: JobId, stop: &AtomicBool) -> Result<Item, Halt> {
+        let Some(created) = self.created_at(job) else {
+            return Ok(Item::Failed("讀不到剛開的工作".to_string()));
+        };
+        // 先佔住資料夾再放檔，理由同第 8 項。
+        let seeded = claim_work(&self.work, job, created).and_then(|dir| {
+            std::fs::write(dir.join("a.txt"), "alpha").map_err(|e| format!("寫不進 a.txt：{e}"))
+        });
+        if let Err(why) = seeded {
+            return Ok(Item::NotVerified(format!("先放的檔放不進去：{why}")));
+        }
+        let end = self.wait_end(job, SAID_LIMIT, stop)?;
+        // 逐條判那格（第三格）最後一次執行；前兩格是檢查程式自己送的，沒有結果檔。
+        let last = self
+            .rows(job)
+            .iter()
+            .rev()
+            .find(|r| r.step == 2)
+            .map(|r| r.run);
+        let finish = last.and_then(|run| self.finish_of(job, run));
+        // Claude Code 自己回報出錯（額度、連線、接不回對話）、時限內等不到停下：照 `judge_end` 的判法。
+        let claude_error = finish.as_ref().is_some_and(|f| f.ai_error.is_some());
+        if claude_error || !self.ended(job) {
+            return Ok(end);
+        }
+        let item = judge_criteria(finish.as_ref(), &CRITERIA);
+        match (&item, self.status(job)) {
+            (
+                Item::Passed { .. },
+                Some(Status::WaitingYou {
+                    why: Why::Broken { reason },
+                    ..
+                }),
+            ) => Ok(Item::Failed(format!(
+                "結果檔看起來對，資料檔卻當成沒做完：{reason}"
+            ))),
+            _ => Ok(item),
+        }
     }
 }
 

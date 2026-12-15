@@ -38,9 +38,11 @@ use super::compare;
 use super::launch::{Launcher, Talk, new_talk_id, pick};
 use super::line::Line;
 use super::message::{
-    AiError, Beat, FORMAT, FilesCheck, FilesSaid, Finish, Note, ORDER_FILE, Order, Outcome,
-    RESULT_FILE, STDERR_FILE, Verdict, head, read_beat, read_order, write_beat, write_finish,
+    AiError, Beat, CriteriaSaid, FORMAT, FilesCheck, FilesSaid, Finish, Note, ORDER_FILE, Order,
+    Outcome, RESULT_FILE, STDERR_FILE, Verdict, head, read_beat, read_order, write_beat,
+    write_finish,
 };
+use super::quote;
 use super::talks::{read_talks, remember};
 use super::{EXIT_KILLED, EXIT_OK, EXIT_WRITE_FAILED};
 use crate::store::{JobId, Millis};
@@ -102,6 +104,10 @@ struct Said {
     /// AI 交的改檔清單與對照結果：「讀輸出」不碰，收回對照完由 `main` 填。
     files_said: Option<FilesSaid>,
     files_check: Option<FilesCheck>,
+    /// AI 交的完成條件與逐條結果、照第幾版判、補正前抄錯的地方：同上，由 `main` 填。
+    criteria: CriteriaSaid,
+    criteria_version: Option<u32>,
+    quote_first_gaps: Vec<String>,
 }
 
 impl Said {
@@ -273,6 +279,9 @@ pub fn main(dir: &Path) -> u8 {
     // 第一輪對不上時的對照；有值代表現在是補正那一輪。補正最多一輪：第二輪還錯多半是 AI 真的沒做，再試浪費額度。
     // 什麼時候放寬成兩輪以上：結果檔的 `files_check.first_gaps` 顯示第二輪常常只差一兩處、第三輪多半改得過來時。
     let mut first: Option<FilesCheck> = None;
+    // 補正過了沒（改檔清單對不上、抄的完成條件跟原文不同，兩種合在同一輪）；補正前抄錯的地方。
+    let mut round2 = false;
+    let mut first_quote: Vec<String> = Vec::new();
     loop {
         let (status, gave_up) = running.wait(&seen, &alive, limit);
         // 回報還不停：收回改動、對照完才停（補正那一輪也照常回報）。提早離開的兩條路各自在離開前停。
@@ -319,19 +328,21 @@ pub fn main(dir: &Path) -> u8 {
             format!("AI 結束碼 {}", code_text(status))
         };
         // 過不過只看 AI 交的那一筆，不看結束碼（Claude Code 做完了也可能是 1）。第 5 列守。
-        let (outcome, files_said) = match lock(&seen).result.take() {
-            Some(Line::Result(outcome, said)) => (outcome, said),
+        let (outcome, files_said, crit) = match lock(&seen).result.take() {
+            Some(Line::Result(outcome, said, crit)) => (outcome, said, crit),
             Some(Line::BadResult(raw)) => (
                 Outcome::Broken {
                     reason: format!("AI 交的結果讀不懂：{}", head(&raw)),
                 },
                 None,
+                CriteriaSaid::default(),
             ),
             _ => (
                 Outcome::Broken {
                     reason: format!("AI 沒交結果就結束（結束碼 {}）", code_text(status)),
                 },
                 None,
+                CriteriaSaid::default(),
             ),
         };
         // AI 沒交結果就自己結束、交了讀不懂的、交了結果賴著不走被工人砍：都照樣收（AI 跑過，可能改了檔）。
@@ -344,10 +355,12 @@ pub fn main(dir: &Path) -> u8 {
             files_said.as_ref(),
             ai,
         );
-        // 第一輪對不上、AI 報過對話編號：接回同一段對話補正一輪（同一份回報、同一個 `Collector`、同一個起 AI 的函式）。
-        // 拿掉這段 tests/worker_compare.rs 補正那幾列會紅。
-        if first.is_none()
-            && check.verdict == Verdict::Gaps
+        // 逐條判的格子說過時，抄的完成條件要跟派工單帶的原文一樣（`quote.rs`）。
+        let quote = quote_gaps(&order, &outcome, &crit);
+        // 第一輪對不上（改檔清單或抄的原文）、AI 報過對話編號：接回同一段對話補正一輪（同一份回報、同一個 `Collector`、
+        // 同一個起 AI 的函式）。拿掉這段 tests/worker_compare.rs、tests/worker_criteria.rs 補正那幾列會紅。
+        if !round2
+            && (check.verdict == Verdict::Gaps || !quote.is_empty())
             && let Some(id) = &session
         {
             lock(&seen).next_round();
@@ -367,6 +380,7 @@ pub fn main(dir: &Path) -> u8 {
                     let mut said = lock(&seen).said.clone();
                     said.files_said = files_said;
                     said.files_check = Some(check);
+                    said.criteria = crit;
                     return deliver(
                         dir,
                         Some(&order),
@@ -378,13 +392,41 @@ pub fn main(dir: &Path) -> u8 {
                     );
                 }
             };
-            running.send(launcher.as_ref(), &fix_prompt(&check));
-            first = Some(check);
+            running.send(launcher.as_ref(), &fix_prompt(&check, &quote));
+            round2 = true;
+            if check.verdict == Verdict::Gaps {
+                first = Some(check);
+            }
+            first_quote = quote;
             continue;
         }
         // 收回 → 停回報 → 寫結果，順序不能換（理由見 `wrap_up`）。
         beats.stop();
-        let (outcome, check) = settle(outcome, check, first);
+        let (outcome, check) = match (&first, check.verdict) {
+            // 第一輪清單對上、只為抄錯補正，補正那一輪清單反而對不上：照對不上算。
+            (None, Verdict::Gaps) if round2 => {
+                let reason = gaps_reason(&check, "");
+                (Outcome::Broken { reason }, check)
+            }
+            _ => settle(outcome, check, first),
+        };
+        // 抄的原文還是不同（補正過、或接不回對話沒法補正）：算沒做完，原因逐條寫。
+        let outcome = match outcome {
+            Outcome::Passed { .. } if !quote.is_empty() => {
+                let how = if round2 {
+                    "補正後還是"
+                } else {
+                    "AI 沒報對話編號、沒法補正，"
+                };
+                let reason = format!(
+                    "{how}抄的完成條件跟原文不同（{} 處）：{}",
+                    quote.len(),
+                    quote.join("；")
+                );
+                Outcome::Broken { reason }
+            }
+            other => other,
+        };
         // 沒取回的格子摘要跟改前一樣，不多一句（tests/worker_collect.rs 第 11 列守）。
         let ai = match collector {
             Some(_) => format!("{ai}、{}", check.why),
@@ -393,6 +435,13 @@ pub fn main(dir: &Path) -> u8 {
         let mut said = lock(&seen).said.clone();
         said.files_said = files_said;
         said.files_check = Some(check);
+        said.criteria = crit;
+        said.criteria_version = order
+            .criteria
+            .as_ref()
+            .filter(|_| order.checks_criteria)
+            .map(|c| c.version);
+        said.quote_first_gaps = first_quote;
         return deliver(
             dir,
             Some(&order),
@@ -571,16 +620,39 @@ fn gaps_reason(check: &FilesCheck, extra: &str) -> String {
 }
 
 /// 補正那一輪的題目：差在哪逐條，請 AI 補做或照實重交。
-fn fix_prompt(check: &FilesCheck) -> String {
-    let mut text = format!(
-        "你說這一格過了，但你交的改檔清單跟實際改動對不上（{} 處）：\n",
-        check.gap_count
-    );
-    for gap in &check.gaps {
-        text.push_str(&format!("- {gap}\n"));
+fn fix_prompt(check: &FilesCheck, quote: &[String]) -> String {
+    let mut text = String::new();
+    if check.verdict == Verdict::Gaps {
+        text.push_str(&format!(
+            "你說這一格過了，但你交的改檔清單跟實際改動對不上（{} 處）：\n",
+            check.gap_count
+        ));
+        for gap in &check.gaps {
+            text.push_str(&format!("- {gap}\n"));
+        }
+    }
+    if !quote.is_empty() {
+        text.push_str(&format!(
+            "你交的逐條結果 criteria_check 抄的完成條件跟原文不同（{} 處）：\n",
+            quote.len()
+        ));
+        for gap in quote {
+            text.push_str(&format!("- {gap}\n"));
+        }
+        text.push_str("quote 要一字不改抄題目裡那一條，照順序每條一筆。\n");
     }
     text.push_str("沒做完的補做，列錯的照實際重交一次結果；files 要列這一格從開始到現在改過的所有檔，包含你上一輪改的。\n");
     text
+}
+
+/// 逐條判的格子說過時，抄的原文跟派工單帶的差在哪；不用判、沒說過回空的。
+fn quote_gaps(order: &Order, outcome: &Outcome, crit: &CriteriaSaid) -> Vec<String> {
+    match (&order.criteria, order.checks_criteria, outcome) {
+        (Some(c), true, Outcome::Passed { .. }) => {
+            quote::check_quotes(&c.items, crit.check.as_deref())
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// 改動收不回來時結果改成什麼：一律沒做完，原因留著 AI 原本說的。
@@ -666,6 +738,28 @@ fn prompt_text(order: &Order) -> String {
         for reason in &order.feedback {
             text.push_str(&format!("- {reason}\n"));
         }
+    }
+    if let Some(c) = &order.criteria {
+        text.push_str(&format!(
+            "\n\n這件工作怎樣算做完（核准時鎖住的第 {} 版，原文）：\n",
+            c.version
+        ));
+        for (k, item) in c.items.iter().enumerate() {
+            text.push_str(&format!("{}. {item}\n", k + 1));
+        }
+    }
+    if order.gives_criteria {
+        text.push_str(if order.criteria.is_some() {
+            "\n\n完成條件已經鎖住了；你覺得要改，寫進 criteria 當建議，算數的還是上面那版。\n"
+        } else {
+            "\n\n交結果時在 criteria 逐條寫怎樣算做完，每條一句、看得出達到沒有。\n"
+        });
+    }
+    if order.checks_criteria && order.criteria.is_some() {
+        text.push_str(
+            "\n\n交結果時 criteria_check 要照順序逐條寫：quote 一字不改抄上面那條、verdict 填 met（達到）／not_met（沒達到）／cant_tell（看不出來）、\
+             evidence 寫你看到的證據（指令輸出、檔案位置）。看不出來就填 cant_tell，不要猜。\n",
+        );
     }
     if order.interrupted {
         text.push_str("\n\n這一格上一次做到一半被中斷了。先看哪些已經做完，只補還沒做完的。\n");
@@ -852,6 +946,10 @@ fn deliver(
         result_line_at: said.result_line_at,
         files_said: said.files_said,
         files_check: said.files_check,
+        criteria_said: said.criteria.criteria,
+        criteria_check: said.criteria.check,
+        criteria_version: said.criteria_version,
+        quote_first_gaps: said.quote_first_gaps,
     };
     match write_finish(dir, &finish) {
         Ok(()) => {

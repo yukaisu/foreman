@@ -633,6 +633,7 @@ foreman 拒絕一個動作時的原因怎麼對（資料檔本身的錯見下一
 | `WrongFact`（補的資料不是缺的那個或型別不對） | `refused`，`reason` 是 `failed`，`raw` 寫原文 |
 | `BadGiven`（開工作時給的資料跟表不合） | `refused`，`reason` 是 `failed`，`raw` 寫原文 |
 | `TableBroken`（表跟工作對不上） | `refused`，`reason` 是 `failed`，`raw` 寫原文 |
+| `BadCriteria`（改的完成條件不收：沒附理由、條目不合限制、跟現在一樣） | `refused`，`reason` 是 `failed`，`raw` 寫原文 |
 
 ### 資料檔出錯時
 

@@ -16,7 +16,8 @@ use crate::cmd_job::new::typed_one;
 use crate::cmd_job::text::{self, Steps};
 use crate::cmd_table::{print_problems, read_under, say};
 use crate::exit;
-use foreman_core::decide::{self, ChildSpec, Event, Status, Why};
+use foreman_core::criteria::{Check, Judged, Report, Verdict};
+use foreman_core::decide::{self, ChildSpec, Event, Job, Status, Why};
 use foreman_core::snapshot;
 use foreman_core::table::{Body, FactSource, FactType, Table, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,6 +27,8 @@ use std::path::{Path, PathBuf};
 /// 開子工作的格子一律當成開了幾件假的子工作。兩件就看得出「開了好幾件、全部做完才往下」；
 /// 之後要模擬子工作被取消（一件取消、一件做完）時再看要不要改成可以指定。
 const FAKE_CHILDREN: usize = 2;
+/// 試走時交條件的格子交的那一條假條件。
+const FAKE_CRITERION: &str = "（試走）這件工作走完";
 
 /// `--fail`、`--reject` 的次數最多幾次：再多也看不出更多東西，又讓步數上限大到失去意義。
 /// 表裡的 `on_fail.max` 上限是 20、關卡退回沒有上限；真的有表要試超過 100 次的退回時再放寬。
@@ -183,7 +186,7 @@ pub fn walk(table: &Table, script: &Script, limit: usize, out: &mut dyn FnMut(&s
                     let reason = format!("假的不過（--fail 的第 {used} 次）");
                     Event::Failed { run: *run, reason }
                 } else {
-                    passed(table, script, *step, *run)
+                    passed(table, script, &job, *step, *run)
                 }
             }
             Status::WaitingChildren { run, .. } => Event::ChildrenDone {
@@ -251,13 +254,15 @@ fn doer(table: &Table, step: usize) -> String {
     }
 }
 
-/// 這一格做完、結果是過：程式格子交它 `sets` 列的那幾筆，被開子工作那一格指到的格子交兩件假的子工作。
-fn passed(table: &Table, script: &Script, step: usize, run: u64) -> Event {
+/// 這一格做完、結果是過：程式格子交它 `sets` 列的那幾筆，被開子工作那一格指到的格子交兩件假的子工作；
+/// 交條件的格子交一條假的完成條件，逐條判的格子照現在鎖住的那版每條都填達到。
+fn passed(table: &Table, script: &Script, job: &Job, step: usize, run: u64) -> Event {
     let Some(s) = table.steps.get(step) else {
         return Event::Passed {
             run,
             facts: BTreeMap::new(),
             children: None,
+            report: Report::default(),
         };
     };
     let facts = match &s.body {
@@ -280,10 +285,39 @@ fn passed(table: &Table, script: &Script, step: usize, run: u64) -> Event {
             })
             .collect()
     });
+    let (gives, checks) = match &s.body {
+        Body::Ai {
+            gives_criteria,
+            checks_criteria,
+            ..
+        } => (*gives_criteria, *checks_criteria),
+        _ => (false, false),
+    };
+    let judged = job
+        .criteria
+        .locked
+        .as_ref()
+        .filter(|_| checks)
+        .map(|l| Judged {
+            version: l.version,
+            checks: l
+                .items
+                .iter()
+                .map(|_| Check {
+                    verdict: Verdict::Met,
+                    evidence: "（試走）".to_string(),
+                })
+                .collect(),
+        });
+    let report = Report {
+        criteria: gives.then(|| vec![FAKE_CRITERION.to_string()]),
+        judged,
+    };
     Event::Passed {
         run,
         facts,
         children,
+        report,
     }
 }
 
