@@ -249,7 +249,15 @@ fn said_rules() {
         judge_said(Some(&ok), Some(&right)),
         Item::Passed { note: None }
     );
-    let fixed = finish(passed(), Some(said.clone()), Some(check(Check::Matched, 2)));
+    // 只為抄錯補正、清單第一輪就對上：記兩輪，但不說成「補正後才對上」。
+    let quote_only = finish(passed(), Some(said.clone()), Some(check(Check::Matched, 2)));
+    assert_eq!(
+        judge_said(Some(&quote_only), Some(&right)),
+        Item::Passed { note: None }
+    );
+    let mut fixed_check = check(Check::Matched, 2);
+    fixed_check.first_gaps = vec!["新增了 e.txt，沒列出來".to_string()];
+    let fixed = finish(passed(), Some(said.clone()), Some(fixed_check));
     assert!(matches!(
         judge_said(Some(&fixed), Some(&right)),
         Item::Passed { note: Some(n) } if n.contains("補正")
