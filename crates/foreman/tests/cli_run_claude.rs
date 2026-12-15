@@ -456,19 +456,15 @@ fn ctrl_c_during_the_check_stops_clean() {
     assert!(record.passed.is_empty() && record.failed.is_empty() && record.unverified.is_empty());
 }
 
-/// 前景驗到一半被強制砍：留下的驗的工人，下次開始驗時收掉；紀錄沒寫。
+/// 前景驗到一半被強制砍：留下的驗的工人，下次開 `foreman run --ai claude` 一開場就收掉（那次不用驗也收）；紀錄沒寫。
 #[test]
-fn killed_during_the_check_leftovers_are_swept_next_time() {
+fn killed_during_the_check_leftovers_are_swept_at_next_start() {
     let s = Scene::new("kill");
-    fake_claude(&s.bin, "good");
+    let fake = fake_claude(&s.bin, "good");
     let mut run = s.run();
     // 第 6 項交了結果還要等 60 秒才收：那段期間一定有驗的工人活著。
     run.wait_line("驗 2.1.346： 5 ", Duration::from_secs(300));
-    let until = Instant::now() + Duration::from_secs(30);
-    while s.alive_checkers().is_empty() {
-        assert!(Instant::now() < until, "沒看到驗的工人：\n{}", run.text());
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    s.wait_checkers(&run);
     run.signal("KILL");
     run.wait(Duration::from_secs(10));
     assert!(
@@ -476,17 +472,23 @@ fn killed_during_the_check_leftovers_are_swept_next_time() {
         "強制砍之後驗的工人應該還在（被砍的程式收不了）"
     );
     assert!(read_record(&s.paths).unwrap().0.passed.is_empty());
-    // 換成會沒過的假 Claude Code 再開：一開始驗就先收掉上次留下的。
-    fake_claude(&s.bin, "broken");
+    // 再開之前人手動驗過（直接記成驗過）：這次開場不用驗，留下的驗的工人只有開場那一步收得掉。
+    seed_passed(&s.paths, &fake, "2.1.346", 1);
     let mut again = s.run();
-    let status = again.wait(Duration::from_secs(300));
+    again.wait_line("巡查開始", Duration::from_secs(20));
+    assert!(
+        s.alive_checkers().is_empty(),
+        "上次留下的驗的工人沒收掉：\n{}",
+        again.text()
+    );
+    again.signal("TERM");
     assert_eq!(
-        status.code(),
-        code(exit::CLAUDE_UNTESTED),
+        again.wait(Duration::from_secs(10)).code(),
+        Some(0),
         "{}",
         again.text()
     );
-    assert!(s.alive_checkers().is_empty(), "上次留下的驗的工人沒收掉");
+    assert!(!again.text().contains("背景驗"), "{}", again.text());
 }
 
 /// 只驗過一版、跑著的時候正在用的那一份被刪掉：印原因、結束碼 78。
