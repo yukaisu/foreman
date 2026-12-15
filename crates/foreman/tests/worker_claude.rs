@@ -92,6 +92,8 @@ fn every_recorded_line_is_classified() {
         ("rate-limit-rejected-handmade", Want::Output),
         ("assistant-tool-use", Want::Output),
         ("permission-denied", Want::Output),
+        // 2026-12-15 用 Claude Code 2.1.347 照新表格真跑錄的（交了做了什麼、改了哪些檔）。
+        ("result-passed", Want::Passed(None)),
         ("result-passed-handmade", Want::Passed(None)),
         // 表格加了「做了什麼、改了哪些檔」之前錄的：說過卻沒交那兩欄，算讀不懂、不是過。
         ("result-passed-old-form", Want::BadResult),
@@ -281,6 +283,30 @@ fn odd_results_are_explained() {
         "其他起不來的原因",
         &ClaudeCode.classify(&line.to_string()),
         &Want::Broken("Claude Code 起不來：something_new"),
+    );
+}
+
+/// 真錄的新表格結果行讀得出 Claude Code 交的改檔清單：新增 d.txt、改過 e.txt。
+#[test]
+fn recorded_line_carries_files_said() {
+    let Line::Result(Outcome::Passed { .. }, Some(said)) =
+        ClaudeCode.classify(&fixture("result-passed"))
+    else {
+        panic!("真錄的結果行應該讀出改檔清單");
+    };
+    assert!(!said.did.is_empty());
+    assert_eq!(
+        said.files,
+        vec![
+            SaidFile {
+                path: "d.txt".to_string(),
+                change: Change::Added
+            },
+            SaidFile {
+                path: "e.txt".to_string(),
+                change: Change::Modified
+            },
+        ]
     );
 }
 
