@@ -183,7 +183,7 @@ pub fn check(listed: &[Listed], answer: Option<&str>) -> Checked {
     };
     let answer: Answer = match serde_json::from_str(text) {
         Ok(a) => a,
-        Err(e) => return all(format!("答案檔讀不懂：{e}")),
+        Err(e) => return all(format!("{UNREADABLE}：{e}")),
     };
     let extra: Vec<String> = answer
         .items
@@ -317,6 +317,8 @@ pub enum Settled {
     Fail { reason: String },
 }
 
+/// 整份讀不懂：後半是 JSON 程式庫的英文原話（給 AI 看），第二次不過時報告只寫這句、原話留在 problem。
+const UNREADABLE: &str = "答案檔讀不懂";
 /// 照「這件在這次之前已經不過幾次」（只數最後一次在 look 退回之後的）收尾：
 /// 有件是第一次不過就整批不過；第二次以上還不過的改成拿不準、照舊版，不讓整件改版卡住。
 pub fn settle(checked: Checked, failed_before: &BTreeMap<i64, u32>) -> Settled {
@@ -329,10 +331,15 @@ pub fn settle(checked: Checked, failed_before: &BTreeMap<i64, u32>) -> Settled {
                 first.push(format!("工作 {job}：{why}"));
             }
             Err(why) => {
+                let shown = if why.starts_with(UNREADABLE) {
+                    UNREADABLE
+                } else {
+                    &why
+                };
                 let unsure = Judged {
                     verdict: Verdict::Unsure,
                     back_to: None,
-                    reason: format!("判了兩次都做不到，改成拿不準：{why}"),
+                    reason: format!("判了兩次都做不到，改成拿不準：{shown}"),
                     choices: Vec::new(),
                 };
                 items.push((job, unsure, Some(why)));

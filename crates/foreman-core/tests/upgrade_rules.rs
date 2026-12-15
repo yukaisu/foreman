@@ -353,6 +353,9 @@ fn a_broken_or_missing_answer_fails_every_item() {
             assert!(w.contains(want), "{text:?}：第 {n} 件的原因是「{w}」");
         }
         assert_eq!(checked.summary, None);
+        if let Settled::Pass { items, .. } = settle(checked, &BTreeMap::from([(1, 1), (2, 1)])) {
+            assert!(!items[0].1.reason.contains("expected"), "{:?}", items[0].1);
+        }
     }
 }
 
