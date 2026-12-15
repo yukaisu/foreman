@@ -379,6 +379,11 @@ impl Rig {
 
     /// 扮演工人交結果。
     fn finish(&self, job: JobId, run: u64, outcome: Outcome) {
+        self.finish_as(job, run, outcome, None);
+    }
+
+    /// 扮演工人交結果，結果檔帶帳號。
+    fn finish_as(&self, job: JobId, run: u64, outcome: Outcome, account: Option<&str>) {
         let dir = self.dir(job, run);
         std::fs::create_dir_all(&dir).unwrap();
         let f = Finish {
@@ -389,12 +394,25 @@ impl Rig {
             ai_error: None,
             api_key_source: None,
             result_line_at: None,
+            account: account.map(str::to_string),
         };
         write_finish(&dir, &f).unwrap();
     }
 
     /// 扮演工人回報。
     fn beat(&self, job: JobId, run: u64, seq: u64, last_output_at: Option<Millis>) {
+        self.beat_as(job, run, seq, last_output_at, None);
+    }
+
+    /// 扮演工人回報，回報帶帳號。
+    fn beat_as(
+        &self,
+        job: JobId,
+        run: u64,
+        seq: u64,
+        last_output_at: Option<Millis>,
+        account: Option<&str>,
+    ) {
         let dir = self.dir(job, run);
         std::fs::create_dir_all(&dir).unwrap();
         let b = Beat {
@@ -403,6 +421,7 @@ impl Rig {
             at: self.t,
             ai_alive: true,
             last_output_at,
+            account: account.map(str::to_string),
         };
         write_beat(&dir, &b).unwrap();
     }
@@ -1831,5 +1850,55 @@ fn row_51_halted_ai_switched_to_another_position_is_still_interrupted() {
     assert_eq!(
         (&again.step_name, again.entry),
         (&first.step_name, first.entry)
+    );
+}
+
+/// 回報帶帳號：記進這次執行那一列；之後的回報帶別的帳號（中途被切帳號工具換掉）不改，記的是開始時的。
+/// 拿掉巡查收回報後送帳號那段，這列會紅。
+#[test]
+fn row_52_beat_account_is_recorded_once() {
+    let mut r = rig("r52");
+    let job = r.open(AI1);
+    r.tick();
+    assert_eq!(r.run_row(job, 1).account, None);
+    r.beat_as(job, 1, 1, None, Some("first@example.com"));
+    r.tick();
+    assert_eq!(
+        r.run_row(job, 1).account.as_deref(),
+        Some("first@example.com"),
+        "回報帶的帳號沒記上"
+    );
+    r.beat_as(job, 1, 2, None, Some("second@example.com"));
+    r.tick();
+    assert_eq!(
+        r.run_row(job, 1).account.as_deref(),
+        Some("first@example.com"),
+        "後來的回報把帳號換掉了"
+    );
+    // 讀不到帳號的回報（沒帶）不洗掉已經記的。
+    r.beat(job, 1, 3, None);
+    r.tick();
+    assert_eq!(
+        r.run_row(job, 1).account.as_deref(),
+        Some("first@example.com")
+    );
+}
+
+/// AI 一起來就交結果（兩輪巡查之間，回報還沒被讀過）：帳號從結果檔記上，那一列結束後也查得到。
+/// 拿掉收結果前送帳號那段，這列會紅。
+#[test]
+fn row_53_account_from_result_when_ai_finishes_before_any_beat_is_read() {
+    let mut r = rig("r53");
+    let job = r.open(AI1);
+    r.tick();
+    r.finish_as(job, 1, passed(), Some("you@example.com"));
+    r.tick();
+    assert_eq!(r.status(job), Status::Done);
+    let row = r.run_row(job, 1);
+    assert!(row.ended_at.is_some());
+    assert_eq!(
+        row.account.as_deref(),
+        Some("you@example.com"),
+        "只交了結果的那次沒記到帳號"
     );
 }

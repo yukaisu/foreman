@@ -1,5 +1,5 @@
-//! 每次執行那張表（`runs`）：AI 或程式每開始做一格開一列、離開在跑或等子工作時收尾；記帳三種寫入
-//! （借出、續期、標成不在）不動工作的版本號；「AI 在不在」照記帳算。
+//! 每次執行那張表（`runs`）：AI 或程式每開始做一格開一列、離開在跑或等子工作時收尾；記帳四種寫入
+//! （借出、續期、標成不在、記帳號）不動工作的版本號；「AI 在不在」照記帳算。
 //!
 //! 邊界：真的資料檔、真的寫入的執行緒、真的 `decide`；時間是假的（測試自己撥的時鐘）。
 //! 沒有真的工人與巡查：記帳與「工人不見了」都由測試直接送。
@@ -919,4 +919,50 @@ fn t10_lend_records_the_worker_process_and_none_keeps_it() {
         )
         .unwrap();
     assert_eq!(b.run(job, 1).proc, None, "只有一欄有值卻讀成記過");
+}
+
+// ───────────── 11. 帳號記上就不變 ─────────────
+
+fn account(email: &str) -> Ledger {
+    Ledger::Account {
+        account: email.to_string(),
+    }
+}
+
+/// 一次執行記的是開始時的帳號：第一次寫上之後，帶別的帳號再寫也不改（中途被切帳號工具換掉不算）。
+/// 已經結束的列寫不進；不動工作的版本號、不發通知。改成直接蓋掉（拿掉 `coalesce`）這列會紅。
+#[test]
+fn t11_account_is_written_once_and_kept() {
+    let b = bench("runs-account");
+    let job = b.open_runs_job("記帳號");
+    let before = job_mark(&b, job);
+    let rx = b.h().subscribe().unwrap();
+    assert_eq!(b.run(job, 1).account, None, "還沒記就有帳號");
+    assert!(b.ledger(job, 1, lend(sec(60))));
+    assert!(b.ledger(job, 1, account("first@example.com")));
+    assert_eq!(b.run(job, 1).account.as_deref(), Some("first@example.com"));
+    // 同一個再送（每次新回報都帶）：回改到那一列、值不變。
+    assert!(b.ledger(job, 1, account("first@example.com")));
+    // 續期兩次、各帶不同帳號：不改。
+    assert!(b.ledger(job, 1, renew(sec(70), None)));
+    assert!(b.ledger(job, 1, account("second@example.com")));
+    assert!(b.ledger(job, 1, renew(sec(80), None)));
+    assert!(b.ledger(job, 1, account("third@example.com")));
+    assert_eq!(
+        b.run(job, 1).account.as_deref(),
+        Some("first@example.com"),
+        "記上之後被別的帳號蓋掉了"
+    );
+    assert_eq!(
+        job_mark(&b, job),
+        before,
+        "記帳號動了工作的版本號、時間或歷史"
+    );
+    assert!(rx.try_recv().is_err(), "記帳號發了通知");
+    // 已經結束的列、沒有的編號：寫不進。
+    b.send(job, passed(1, None));
+    let ended = b.run(job, 1);
+    assert!(!b.ledger(job, 1, account("late@example.com")));
+    assert!(!b.ledger(job, 99, account("late@example.com")));
+    assert_eq!(b.run(job, 1), ended, "已經結束的列被改了帳號");
 }

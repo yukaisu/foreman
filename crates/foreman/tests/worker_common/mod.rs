@@ -87,6 +87,7 @@ pub fn order(prompt: &str, argv: Vec<String>) -> Order {
         opened_at: None,
         interrupted: false,
         wait_after_result_ms: None,
+        account_limit_ms: None,
         collect: CollectKind::Off,
     }
 }

@@ -18,6 +18,7 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/clau
 /// - `new-session`（第 3 項）：接回時換一個對話編號。
 /// - `escape`（第 4 項）：把派工單拿掉的兩個變數補回去，另開服務就開得出去。
 /// - `term-result`（第 5 項）：只有它收到結束要求時，照樣交過的結果再結束。
+/// - `no-account`（第 1 項）：`auth status --json` 回沒登入的樣子，這次執行記不到帳號。
 pub fn fake_claude(dir: &Path, mode: &str) -> PathBuf {
     fake_claude_version(dir, mode, "2.1.346")
 }
@@ -32,6 +33,11 @@ ID=; RESUME=
 for a in "$@"; do
   case "$a" in --version) echo '@V@ (Claude Code)'; exit 0;; esac
 done
+# 工人起 AI 前讀帳號（`auth status --json`）：`no-account` 照沒登入的樣子回（結束碼 1），其餘回登入的那份。
+if [ "$1" = auth ]; then
+  [ "$MODE" = no-account ] && { cat "$F/auth-status-logged-out.json"; exit 1; }
+  cat "$F/auth-status.json"; exit 0
+fi
 while [ $# -gt 0 ]; do
   case "$1" in
     --session-id) ID="$2"; shift;;

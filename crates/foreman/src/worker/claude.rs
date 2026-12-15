@@ -134,6 +134,33 @@ impl Launcher for ClaudeCode {
         status.signal().is_some() || status.code() == Some(EXIT_SIGTERM)
     }
 
+    /// 讀帳號用 Claude Code 公開的子指令（`claude auth status --help` 查得到），不讀它自己的設定檔（沒公開，升版可能改）。
+    /// 2026-12-15 用 2.1.347 實測 0.05 秒、不連網；沒登入時結束碼 1、照樣印 JSON（tests/fixtures/claude/auth-status*.json）。
+    fn account_argv(&self, order: &Order) -> Option<Vec<String>> {
+        let program = order.ai.argv.first()?;
+        Some(vec![
+            program.clone(),
+            "auth".to_string(),
+            "status".to_string(),
+            "--json".to_string(),
+        ])
+    }
+
+    /// `loggedIn` 是真、`email` 是不空的字串才算讀到；其餘（沒登入、不是 JSON、欄位改名）一律讀不到。
+    /// 不看結束碼：讀得懂的 JSON 本身就說了有沒有登入。
+    fn account_from(&self, stdout: &str) -> Option<String> {
+        let value: Value = serde_json::from_str(stdout.trim()).ok()?;
+        if value.get("loggedIn").and_then(Value::as_bool) != Some(true) {
+            return None;
+        }
+        value
+            .get("email")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .map(str::to_string)
+    }
+
     /// 開場那行抄登入方式；額度事件抄不是 `allowed` 的狀態；結果行是 Claude Code 自己回報出錯時抄三個原值
     /// （怎樣算出錯跟 `classify_result` 同一個判斷：`claude_error`）。
     fn notes(&self, text: &str) -> Vec<Note> {

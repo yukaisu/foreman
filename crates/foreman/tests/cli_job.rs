@@ -1715,3 +1715,109 @@ fn a_job_opened_before_the_upgrade_still_says_no_history() {
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     assert!(o.out.contains("歷史：還沒有"), "{}", o.out);
 }
+
+/// 工作細節最後印 AI 用過的對話與帳號：還在跑時只說不要打開；停下等你（沒做完）時給打開的做法與重試指令（帶目前的版本號）；
+/// 沒有對話不印；對話紀錄讀不懂印一行原因、結束碼照舊。
+#[test]
+fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
+    use foreman::store::{Ledger, LedgerAct};
+    use foreman_core::decide::Event;
+    let p = site("show-talks");
+    let table =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tables/code-change.toml");
+    let o = p.run(&[
+        "job",
+        "new",
+        table.to_str().unwrap(),
+        "--project",
+        "foreman",
+        "--title",
+        "有對話",
+        "--given",
+        "touches_ui=false",
+        "--given",
+        "risk=low",
+        "--now",
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    // 沒有對話紀錄：不印。
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(!o.out.contains("AI 對話"), "{}", o.out);
+
+    let id = "3f2a9c1e-0000-4000-8000-000000000001";
+    let runs = p.dir.join("data/foreman.db-runs");
+    std::fs::create_dir_all(&runs).unwrap();
+    std::fs::write(
+        runs.join("j1-talks.json"),
+        format!(r#"{{"format":1,"talks":{{"main":"{id}"}}}}"#),
+    )
+    .unwrap();
+    with_writer(&p.db, |h| {
+        h.ledger(LedgerAct {
+            job: 1,
+            run: 1,
+            write: Ledger::Account {
+                account: "you@example.com".to_string(),
+            },
+        })
+        .unwrap()
+    });
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(
+        o.out.contains(&format!(
+            "AI 對話 main：{id}，最後一次執行用的帳號 you@example.com"
+        )),
+        "{}",
+        o.out
+    );
+    assert!(o.out.contains("工作還在跑，現在不要打開"), "{}", o.out);
+    assert!(
+        !o.out.contains("--resume"),
+        "還在跑卻給了打開的指令：{}",
+        o.out
+    );
+
+    let version = with_writer(&p.db, |h| {
+        store_common::send(
+            h,
+            1,
+            Event::Broken {
+                run: 1,
+                reason: "做太久".to_string(),
+            },
+            Actor::Program,
+        )
+        .unwrap()
+        .version
+    });
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let folder = p.dir.join("data/foreman.db-work/j1");
+    assert!(
+        o.out.contains(&format!(
+            "cd {} && claude --resume {id}",
+            folder.to_str().unwrap()
+        )),
+        "{}",
+        o.out
+    );
+    assert!(!o.out.contains("工作還在跑"), "{}", o.out);
+    let retry = format!(
+        "foreman job retry 1 --seen {version} --db {}",
+        p.db.to_str().unwrap()
+    );
+    assert!(
+        o.out.contains(&format!(
+            "談完把那個分頁關掉（VSCode 重開時會自己接回還開著的分頁），再跑 {retry} 讓它接著做"
+        )),
+        "{}",
+        o.out
+    );
+
+    std::fs::write(runs.join("j1-talks.json"), "不是 JSON").unwrap();
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(o.out.contains("AI 對話紀錄讀不懂"), "{}", o.out);
+}

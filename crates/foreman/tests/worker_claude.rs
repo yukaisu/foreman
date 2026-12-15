@@ -423,10 +423,14 @@ fn killed_means_signal_or_143() {
 
 /// 寫一支假扮 Claude Code 的腳本：從參數找出工人給的對話編號、讀一行題目、照 `body` 演。
 /// `body` 裡 `$ID` 是那個編號，`$F` 是固定樣本的資料夾。
+/// 假 Claude Code 的第一段：工人起 AI 前會用 `auth status --json` 讀帳號，照環境變數 `FAKE_AUTH` 印哪一份
+/// （沒設印登入的那份；`hang` 是卡住不印）。不攔的話腳本本體會被多跑一遍。
+const AUTH: &str = "if [ \"$1\" = auth ]; then case \"${FAKE_AUTH:-auth-status}\" in hang) exec sleep 30;; esac; cat \"$F/${FAKE_AUTH:-auth-status}.json\"; exit 0; fi\n";
+
 fn fake_claude(root: &Path, body: &str) -> PathBuf {
     let path = root.join("claude");
     let script = format!(
-        "#!/bin/sh\nF='{FIXTURES}'\nID=\nwhile [ $# -gt 0 ]; do case \"$1\" in --session-id|--resume) ID=\"$2\";; esac; shift; done\nIFS= read -r line\n{body}\n"
+        "#!/bin/sh\nF='{FIXTURES}'\n{AUTH}ID=\nwhile [ $# -gt 0 ]; do case \"$1\" in --session-id|--resume) ID=\"$2\";; esac; shift; done\nIFS= read -r line\n{body}\n"
     );
     std::fs::write(&path, script).unwrap();
     let ok = Command::new("chmod")
@@ -566,4 +570,87 @@ fn lingering_after_passing_is_cut_and_kept() {
         finish.outcome
     );
     assert!(ran.stderr.contains("工人把它砍了"), "{}", ran.stderr);
+}
+
+/// 讀帳號：`claude auth status --json` 的整份輸出。登入時取 email；沒登入、不是 JSON、email 空的、
+/// `loggedIn` 不是真的一律讀不到。指令是派工單那支程式接 `auth status --json`。
+#[test]
+fn account_from_auth_status() {
+    let read = |name: &str| std::fs::read_to_string(format!("{FIXTURES}/{name}.json")).unwrap();
+    assert_eq!(
+        ClaudeCode.account_from(&read("auth-status")).as_deref(),
+        Some("you@example.com")
+    );
+    assert_eq!(
+        ClaudeCode.account_from(&read("auth-status-logged-out")),
+        None
+    );
+    assert_eq!(ClaudeCode.account_from("not json"), None);
+    assert_eq!(ClaudeCode.account_from(""), None);
+    let mut v: Value = serde_json::from_str(&read("auth-status")).unwrap();
+    v["email"] = Value::String(" ".to_string());
+    assert_eq!(ClaudeCode.account_from(&v.to_string()), None, "email 空白");
+    let mut v: Value = serde_json::from_str(&read("auth-status")).unwrap();
+    v["loggedIn"] = Value::String("true".to_string());
+    assert_eq!(
+        ClaudeCode.account_from(&v.to_string()),
+        None,
+        "loggedIn 不是布林"
+    );
+    let o = claude_order(None);
+    assert_eq!(
+        ClaudeCode.account_argv(&o),
+        Some(vec![
+            "/opt/claude/bin/claude".to_string(),
+            "auth".to_string(),
+            "status".to_string(),
+            "--json".to_string()
+        ])
+    );
+}
+
+/// 經過真的工人：起 AI 前讀到的帳號寫進回報與結果檔；讀不到（沒登入、卡住超過時限）帳號空著、
+/// 錯誤輸出印一行原因、AI 照樣起來交結果。拿掉工人讀帳號那段，第一段會紅。
+#[test]
+fn account_reaches_beat_and_result() {
+    let body = "cat \"$F/init.jsonl\" \"$F/result-passed.jsonl\"; cat > /dev/null";
+    let root = temp_dir("claude-account");
+    let dir = prepare(&root, &fake_claude(&root, body), |_| {});
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let f = read_finish(&dir).unwrap().unwrap();
+    assert_eq!(
+        f.account.as_deref(),
+        Some("you@example.com"),
+        "{}",
+        ran.stderr
+    );
+    assert!(matches!(f.outcome, Outcome::Passed { .. }));
+    let beat = foreman::worker::message::read_beat(&dir).unwrap().unwrap();
+    assert_eq!(beat.account.as_deref(), Some("you@example.com"));
+    assert!(!ran.stderr.contains("讀不到這次用的帳號"), "{}", ran.stderr);
+
+    for (what, auth, why) in [
+        ("沒登入", "auth-status-logged-out", "印的讀不出帳號"),
+        ("卡住", "hang", "秒內沒印完"),
+    ] {
+        let root = temp_dir(&format!("claude-account-{auth}"));
+        let dir = prepare(&root, &fake_claude(&root, body), |o| {
+            o.ai.env.insert("FAKE_AUTH".to_string(), auth.to_string());
+            o.account_limit_ms = Some(500);
+        });
+        let ran = run_worker(&dir);
+        assert_eq!(ran.code, Some(0), "{what}：{}", ran.stderr);
+        let f = read_finish(&dir).unwrap().unwrap();
+        assert_eq!(f.account, None, "{what}");
+        assert!(
+            matches!(f.outcome, Outcome::Passed { .. }),
+            "{what}：AI 沒照樣起來"
+        );
+        assert!(
+            ran.stderr.contains("工人：讀不到這次用的帳號：") && ran.stderr.contains(why),
+            "{what}：{}",
+            ran.stderr
+        );
+    }
 }
