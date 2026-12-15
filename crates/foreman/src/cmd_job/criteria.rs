@@ -84,7 +84,9 @@ pub fn set(ctx: &Ctx, job: JobId, cmd: &SetCriteria) -> u8 {
             return 2;
         }
     };
+    // 有些編輯器存檔時開頭多一個看不見的 BOM，第一條會多一個字，先拿掉。
     let items: Vec<String> = text
+        .trim_start_matches('\u{feff}')
         .lines()
         .map(|l| l.trim_matches(BLANK))
         .filter(|l| !l.is_empty())

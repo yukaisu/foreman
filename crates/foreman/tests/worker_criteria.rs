@@ -11,7 +11,8 @@
 mod worker_common;
 
 use foreman::worker::message::{
-    Finish, Order, OrderCriteria, Outcome, SaidCheck, read_finish, write_order,
+    CollectKind, Finish, Order, OrderCriteria, Outcome, SaidCheck, Verdict as FilesVerdict,
+    read_finish, write_order,
 };
 use foreman::worker::quote::check_quotes;
 use foreman::worker::watch::event_of;
@@ -46,6 +47,12 @@ fn passed_with(quotes: &[&str], verdict: &str) -> String {
 /// 每一輪收到的題目存成 `prompt-1`、`prompt-2`。
 fn case(name: &str, first: &str, fix: &str) -> (PathBuf, Order) {
     let dir = temp_dir(&format!("criteria-{name}"));
+    let o = case_in(&dir, &dir, first, fix);
+    (dir, o)
+}
+
+/// 在執行資料夾 `dir` 寫派工單，AI 的工作資料夾是 `work`。
+fn case_in(dir: &Path, work: &Path, first: &str, fix: &str) -> Order {
     let p = dir.display();
     let script = format!(
         r#"P='{p}'; printf '{{"type":"session","id":"%s"}}\n' "$1"; IFS= read -r line;
@@ -55,15 +62,51 @@ case "$line" in
 esac"#
     );
     let mut o = order("請審查", sh(&script));
-    o.ai.cwd = Some(dir.clone());
+    o.ai.cwd = Some(work.to_path_buf());
     o.criteria = Some(OrderCriteria {
         version: 3,
         items: items(),
     });
     o.checks_criteria = true;
+    write_order(dir, &o).unwrap();
+    o
+}
+
+/// 同 `case`，但要取回改動、對改檔清單：執行資料夾與 AI 的工作資料夾分開放（不能互相包住）。
+fn case_files(name: &str, first: &str, fix: &str) -> (PathBuf, Order) {
+    let top = temp_dir(&format!("criteria-{name}"));
+    let (dir, work) = (top.join("runs").join("j7-r2"), top.join("work"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    let mut o = case_in(&dir, &work, first, fix);
+    o.collect = CollectKind::Copy;
+    o.check_files = true;
     write_order(&dir, &o).unwrap();
     (dir, o)
 }
+
+/// 過、照 `quotes` 抄、改檔清單是 `files`（JSON 陣列原文）的結果行。
+fn passed_files(quotes: &[&str], files: &str) -> String {
+    let line = passed_with(quotes, "met");
+    line.replacen(
+        r#""outcome":{"kind":"passed"}"#,
+        &format!(
+            r#""outcome":{{"kind":"passed"}},"files_said":{{"did":"改了檔","files":{files}}}"#
+        ),
+        1,
+    )
+}
+
+const RIGHT: [&str; 2] = [
+    "a.txt 的內容是 alpha",
+    "讀這份檔的人看了會覺得滿意，不用再問。",
+];
+const WRONG: [&str; 2] = [
+    "a.txt 的內容是 alpha",
+    "讀這份檔的人看了會覺得滿意,不用再問。",
+];
+const LIST_A: &str = r#"[{"path":"a.txt","change":"added"}]"#;
+const LIST_AB: &str = r#"[{"path":"a.txt","change":"added"},{"path":"b.txt","change":"added"}]"#;
 
 /// 印 `result`，等輸入被關才結束。
 fn say(result: &str) -> String {
@@ -265,4 +308,100 @@ fn only_what_the_order_asked_for_is_passed_on() {
         event_of(2, f.clone(), None),
         Event::Passed { report, .. } if report == Report::default()
     ));
+}
+
+/// 抄錯與改檔清單合在同一輪補正：每一列是（第一輪、補正那一輪、預期結果的種類、原因要有的字）。
+#[test]
+fn quote_and_file_list_fixes_share_one_round() {
+    let a = "echo a > a.txt";
+    let b = "echo b > b.txt";
+    let act = |cmd: &str, line: &str| format!("{cmd}; {}", say(line));
+    let rows: Vec<(&str, String, String, &str, &str)> = vec![
+        // 只抄錯、補正後抄對但清單漏列新改的 b.txt：照清單對不上算沒做完（不是「沒法補正」）。
+        (
+            "quote-then-files",
+            act(a, &passed_files(&WRONG, LIST_A)),
+            act(b, &passed_files(&RIGHT, LIST_A)),
+            "broken",
+            "對不上",
+        ),
+        // 只抄錯、補正那輪沒交清單：算沒做完。
+        (
+            "quote-then-no-list",
+            act(a, &passed_files(&WRONG, LIST_A)),
+            say(&passed_with(&RIGHT, "met")),
+            "broken",
+            "沒交改檔清單",
+        ),
+        // 兩者都錯，補正都修好：過。
+        (
+            "both-fixed",
+            act(&format!("{a}; {b}"), &passed_files(&WRONG, LIST_A)),
+            say(&passed_files(&RIGHT, LIST_AB)),
+            "passed",
+            "",
+        ),
+        // 兩者都錯，補正只修好清單：照抄錯算。
+        (
+            "both-quote-left",
+            act(&format!("{a}; {b}"), &passed_files(&WRONG, LIST_A)),
+            say(&passed_files(&WRONG, LIST_AB)),
+            "broken",
+            "補正後還是抄的完成條件跟原文不同",
+        ),
+        // 補正那一輪說不過：照它說的走。
+        (
+            "fix-says-failed",
+            act(a, &passed_files(&WRONG, LIST_A)),
+            say(r#"{"type":"result","outcome":{"kind":"failed","reason":"其實沒做完"}}"#),
+            "failed",
+            "其實沒做完",
+        ),
+    ];
+    for (name, first, fix, want, words) in rows {
+        let (dir, _) = case_files(name, &first, &fix);
+        let ran = run_worker(&dir);
+        assert_eq!(ran.code, Some(0), "{name}：{}", ran.stderr);
+        let f = finish(&dir);
+        let (kind, reason) = match &f.outcome {
+            Outcome::Passed { .. } => ("passed", String::new()),
+            Outcome::Failed { reason } => ("failed", reason.clone()),
+            Outcome::Broken { reason } => ("broken", reason.clone()),
+        };
+        assert_eq!(kind, want, "{name}：{reason}");
+        assert!(reason.contains(words), "{name}：{reason}");
+        assert!(!prompt(&dir, 2).is_empty(), "{name}：沒有補正那一輪");
+    }
+    // 第一輪清單就對上、只為抄錯補正：清單對照照這一輪的說法、記兩輪。
+    let (dir, _) = case_files(
+        "quote-only",
+        &act(a, &passed_files(&WRONG, LIST_A)),
+        &say(&passed_files(&RIGHT, LIST_A)),
+    );
+    assert_eq!(run_worker(&dir).code, Some(0));
+    let ck = finish(&dir).files_check.unwrap();
+    assert_eq!((ck.verdict, ck.rounds), (FilesVerdict::Matched, 2));
+    assert_ne!(ck.why, "補正後改檔清單對上了");
+}
+
+/// AI 沒報對話編號：抄錯沒法補正，算沒做完、原因寫清楚。
+#[test]
+fn wrong_quote_without_a_conversation_cannot_be_fixed() {
+    let dir = temp_dir("criteria-no-session");
+    let mut o = order("請審查", sh(&say(&passed_with(&WRONG, "met"))));
+    o.ai.cwd = Some(dir.clone());
+    o.criteria = Some(OrderCriteria {
+        version: 1,
+        items: items(),
+    });
+    o.checks_criteria = true;
+    write_order(&dir, &o).unwrap();
+    assert_eq!(run_worker(&dir).code, Some(0));
+    let Outcome::Broken { reason } = finish(&dir).outcome else {
+        panic!("該是沒做完");
+    };
+    assert!(
+        reason.starts_with("AI 沒報對話編號、沒法補正，抄的完成條件跟原文不同"),
+        "{reason}"
+    );
 }

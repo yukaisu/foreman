@@ -394,7 +394,9 @@ pub fn main(dir: &Path) -> u8 {
             };
             running.send(launcher.as_ref(), &fix_prompt(&check, &quote));
             round2 = true;
-            if check.verdict == Verdict::Gaps {
+            // 第一輪有對清單（對上或對不上）就記著：補正那一輪的清單照同一套規矩判（`settle`），
+            // 只為抄錯補正、補正那輪清單反而對不上或沒交，一樣算沒做完。沒對清單的格子兩輪都不對。
+            if check.verdict != Verdict::NotChecked {
                 first = Some(check);
             }
             first_quote = quote;
@@ -402,14 +404,7 @@ pub fn main(dir: &Path) -> u8 {
         }
         // 收回 → 停回報 → 寫結果，順序不能換（理由見 `wrap_up`）。
         beats.stop();
-        let (outcome, check) = match (&first, check.verdict) {
-            // 第一輪清單對上、只為抄錯補正，補正那一輪清單反而對不上：照對不上算。
-            (None, Verdict::Gaps) if round2 => {
-                let reason = gaps_reason(&check, "");
-                (Outcome::Broken { reason }, check)
-            }
-            _ => settle(outcome, check, first),
-        };
+        let (outcome, check) = settle(outcome, check, first);
         // 抄的原文還是不同（補正過、或接不回對話沒法補正）：算沒做完，原因逐條寫。
         let outcome = match outcome {
             Outcome::Passed { .. } if !quote.is_empty() => {
@@ -591,6 +586,8 @@ fn settle(
         return (outcome, check);
     }
     match check.verdict {
+        // 第一輪就對上（只為抄錯補正）時照這一輪的說法，不說成「補正後才對上」。
+        Verdict::Matched if first.verdict == Verdict::Matched => (outcome, check),
         Verdict::Matched => {
             check.why = "補正後改檔清單對上了".to_string();
             (outcome, check)

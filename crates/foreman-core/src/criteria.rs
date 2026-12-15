@@ -14,8 +14,11 @@ use serde::{Deserialize, Serialize};
 /// 算「空白」的字：一般空白、跳格、換行、全形空白。資料檔那層「不是空白的一段字」用的也是這一份。
 pub const BLANK: &[char] = &[' ', '\t', '\n', '\u{b}', '\u{c}', '\r', '\u{3000}'];
 /// 一次最多幾條。條件是給人與 AI 對照的清單，超過 20 條通常是把做法也寫進來了。
+/// 什麼時候放開：常看到計畫那格交滿 20 條、而且每條都是該對照的結果（不是做法）時。
 pub const MAX_ITEMS: usize = 20;
-/// 每條最多幾個字（照字數算，不是位元組）。
+/// 每條最多幾個字（照字數算，不是位元組；頭尾空白不算）。一條條件是一句看得出達到沒有的話，
+/// 500 字已經是一整段；再長多半是把說明塞進條件，逐條判時 AI 抄原文也容易抄錯。
+/// 什麼時候放開：常看到正常的條件被這條擋下時。
 pub const MAX_CHARS: usize = 500;
 
 /// 一件工作的完成條件。舊資料沒有這一欄，讀時給空的、空的不寫出來。
@@ -95,7 +98,8 @@ impl Verdict {
     }
 }
 
-/// 一份條件收不收：至少一條、最多 `MAX_ITEMS` 條、每條不是只有空白、最多 `MAX_CHARS` 字。
+/// 一份條件收不收：至少一條、最多 `MAX_ITEMS` 條、每條不是只有空白、不含換行、最多 `MAX_CHARS` 字。
+/// 不准換行：人改條件的檔是一行一條，含換行的條件寫不回去、印出來也分不出是幾條。
 /// 不收時回給人看的原因。AI 交的、人改的都走這裡。
 pub fn problem(items: &[String]) -> Option<String> {
     if items.is_empty() {
@@ -108,8 +112,12 @@ pub fn problem(items: &[String]) -> Option<String> {
         ));
     }
     for (k, item) in items.iter().enumerate() {
-        if item.trim_matches(BLANK).is_empty() {
+        let item = item.trim_matches(BLANK);
+        if item.is_empty() {
             return Some(format!("完成條件第 {} 條只有空白", k + 1));
+        }
+        if item.contains(['\n', '\r']) {
+            return Some(format!("完成條件第 {} 條有換行，一條要寫成一行", k + 1));
         }
         let n = item.chars().count();
         if n > MAX_CHARS {

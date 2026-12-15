@@ -220,11 +220,24 @@ fn giving_step_must_give_a_proper_list() {
         assert!(reason.contains(words), "{what}：{reason}");
         assert!(w.job.criteria.draft.is_none(), "{what}：沒做完還記了草稿");
     }
-    // 剛好 20 條、每條 500 字：收。
+    let newline = Report {
+        criteria: Some(vec!["第一行\n第二行".into()]),
+        judged: None,
+    };
     let mut w = W::new(full());
     w.ok(Event::Start);
     w.go("plan");
-    w.give((0..20).map(|_| "字".repeat(500)).collect());
+    w.pass(newline);
+    assert!(w.broken_reason().contains("第 1 條有換行"));
+    // 剛好 20 條、每條 500 字（頭尾空白不算進字數）：收。
+    let mut w = W::new(full());
+    w.ok(Event::Start);
+    w.go("plan");
+    w.give(
+        (0..20)
+            .map(|_| format!("  {}  \n", "字".repeat(500)))
+            .collect(),
+    );
     assert_eq!(w.job.status, Status::Ready { step: 1 });
 }
 
