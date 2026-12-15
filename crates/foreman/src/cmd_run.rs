@@ -18,7 +18,7 @@
 //! - AI 格子交給工人（`worker::watch::Watcher`，經過使用者層 systemd 起），AI 預設是假 AI（`foreman fake-ai`）；
 //!   `--ai claude` 叫真的 Claude Code，而且只用在這台機器驗過的那一份（`claude_versions.rs`）：啟動時在 PATH 找到 `claude`
 //!   （找不到結束碼 2）、讀它的版本，照判斷表決定用哪一份。PATH 上那支沒驗過、有驗過的舊版就先用舊版並印一行；
-//!   一份驗過的都沒有就先在前景跑 `claude-check` 的七項（約 3 分鐘），驗不過結束碼 78（`exit::CLAUDE_UNTESTED`），
+//!   一份驗過的都沒有就先在前景跑 `claude-check` 的每一項（約 3 分鐘），驗不過結束碼 78（`exit::CLAUDE_UNTESTED`），
 //!   驗到一半按 Ctrl-C 結束碼 0、不寫紀錄。開著時每 10 分鐘（`--claude-every`）看一次版本：新版在背景驗、過了之後新派的工人
 //!   改用新版；正在用的那一份被刪掉或手動重驗沒過時退回上一個驗過的，沒有才以 78 結束（`claude_keeper.rs`）。
 //!   開場先收掉上次背景驗到一半被強制砍留下的驗的工人。`--ai-path-prepend` 的資料夾排到 AI 的 PATH 最前面。
@@ -487,7 +487,7 @@ fn pin(
     let present = |p: &Path| p.is_file();
     let mut detector = Detector::default();
     let mut said = std::collections::BTreeSet::new();
-    let action = {
+    let (action, old_check) = {
         let lock = claude_versions::take_lock(&paths).map_err(|e| {
             eprintln!("{e}；等它跑完再開");
             exit::TRY_AGAIN
@@ -514,7 +514,17 @@ fn pin(
             }
         }
         let candidate = detector.detect(program);
-        claude_versions::decide(&record, &candidate, cmd_job::now(), None, &present)
+        // 候選用舊的檢查驗過（檢查改了、指紋對不上）：開場那句說是重驗，不說「還沒驗過」。
+        let old_check = match &candidate {
+            claude_versions::Candidate::Version { version, .. } => {
+                record.passed_any(version).is_some()
+            }
+            claude_versions::Candidate::Unreadable(_) => false,
+        };
+        (
+            claude_versions::decide(&record, &candidate, cmd_job::now(), None, &present),
+            old_check,
+        )
     };
     let cmd = check_cmd(program);
     let using = match action {
@@ -532,8 +542,16 @@ fn pin(
             });
         }
         Action::CheckNow { version } => {
+            let head = if old_check {
+                "檢查改過了，用舊檢查驗過的不算：先重驗"
+            } else {
+                "還沒有驗過的 Claude Code：先驗"
+            };
             say(&format!(
-                "還沒有驗過的 Claude Code：先驗 {version}（約 3 分鐘、約 8 次最便宜模型的額度；Ctrl-C 可以中斷）"
+                "{head} {version}（{} 項，約 3 分鐘、約 {} 次最便宜模型的額度；Ctrl-C 可以中斷）",
+                crate::cmd_claude_check::items().len(),
+                // 第 3 項接回對話多一次、第 8 項對不上時補正多一次。
+                crate::cmd_claude_check::items().len() + 2
             ));
             let verdict =
                 crate::cmd_claude_check::verify(&paths, program, setup, stop, false, &mut |l| {
@@ -550,6 +568,7 @@ fn pin(
                     path: copy,
                     checked_at: cmd_job::now(),
                     report,
+                    check_print: crate::cmd_claude_check::check_print(),
                 },
                 crate::cmd_claude_check::Verdict::Interrupted => return Err(exit::OK),
                 crate::cmd_claude_check::Verdict::Busy(why) => {

@@ -157,6 +157,8 @@ pub struct Config {
     pub ai_program: Option<AiProgram>,
     /// 派工單裡「怎麼取回 AI 的改動」。
     pub collect: CollectKind,
+    /// 派工單裡「AI 說過時，要不要拿它交的改檔清單對取回的清單」（`compare.rs`）。
+    pub check_files: bool,
     /// 工人多久回報一次。
     pub beat_every: Duration,
     /// 多久沒回報算過期。
@@ -196,6 +198,10 @@ impl Config {
             // 每一格 AI 做完把改過的檔複製一份、列清單（`collect.rs`）。什麼時候換：改成用 git 取回、
             // 或 AI 被隔離起來之後換零件時。改成不取回的話 tests/watch_tick.rs 第 41 列會紅。
             collect: CollectKind::Copy,
+            // AI 說「過」時一律對它交的改檔清單（整體設計：AI 說的話不當真）。只有 `claude-check` 驗 Claude Code
+            // 程序行為的那幾項關掉（那幾項不驗列清單，第 1 項還有檢查程式自己放進 AI 資料夾的檔）。
+            // 改成 false 的話 tests/watch_tick.rs 第 41 列會紅。
+            check_files: true,
             // 畫面上「多久沒動」跟著回報走，10 秒夠細；一次回報是換掉一個小檔。量到換檔拖慢機器再調大。
             beat_every: Duration::from_secs(10),
             // 等於連漏 6 次回報。被砍掉的工人靠每秒問系統 1～2 秒就發現，租約只管卡住沒死的，寬一點沒關係。
@@ -473,6 +479,7 @@ impl<V: Services> Watcher<V> {
             opened,
             work,
             seen.interrupted,
+            seen.retried,
         ) {
             Ok(o) => o,
             Err(why) => {
@@ -558,6 +565,12 @@ impl<V: Services> Watcher<V> {
                     _ => false,
                 }
             });
+        // 同一格同一次進格有更早的執行（被砍後重派、出錯後按再試）：題目請 AI 把前面幾次改的也列進改檔清單
+        // （取回的底也是同一次進格沿用，清單是累計的）。被退回重做是新的一次進格，不算。
+        // 改成只看 `interrupted` 的話 tests/watch_tick.rs 第 48 列會紅；被退回重進算重來的話第 44 列會紅。
+        let retried = rows
+            .iter()
+            .any(|r| r.run < run && r.step == step && r.entry == entry);
         let row = rows.into_iter().find(|r| r.run == run);
         let opened = row.as_ref().map(|r| r.started_at);
         let dir = run_dir(&self.config.run_root, job, run);
@@ -567,6 +580,7 @@ impl<V: Services> Watcher<V> {
             order_matches,
             opened,
             interrupted,
+            retried,
         })
     }
 
@@ -708,6 +722,7 @@ impl<V: Services> Watcher<V> {
         opened_at: Option<Millis>,
         work: PathBuf,
         interrupted: bool,
+        retried: bool,
     ) -> Result<Order, String> {
         let Ticket {
             job,
@@ -764,6 +779,8 @@ impl<V: Services> Watcher<V> {
             interrupted,
             wait_after_result_ms: None,
             collect: self.config.collect,
+            check_files: self.config.check_files,
+            retried,
         })
     }
 
@@ -1289,6 +1306,8 @@ struct Seen {
     order_matches: bool,
     opened: Option<Millis>,
     interrupted: bool,
+    /// 同一格同一次進格有更早的執行。
+    retried: bool,
 }
 
 /// 要做的是哪件工作、哪一格、哪一次執行、第幾次進格。

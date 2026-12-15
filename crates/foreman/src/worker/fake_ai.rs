@@ -12,6 +12,7 @@
 //! | `fake: keep-alive-every <毫秒>` | 做的期間多久印一行維持連線 | 不印 |
 //! | `fake: result passed` ／ `failed <原因>` ／ `broken <原因>` ／ `none` | 最後交什麼；`none` 是不交 | `passed` |
 //! | `fake: children <JSON>` | 交「過」時一起交的子工作清單（`ChildSpec` 的陣列） | 不交 |
+//! | `fake: files <JSON>` | 結果行一起交的「做了什麼、改了哪些檔」（`FilesSaid` 的長相，例 `{"did":"…","files":[{"path":"a.txt","change":"added"}]}`） | 不交 |
 //! | `fake: exit <結束碼>` | 最後的結束碼 | 0 |
 //! | `fake: linger <毫秒>` | 輸入被關之後再留多久才結束 | 0 |
 //! | `fake: background <毫秒>` | 開始做事時另開一個活這麼久的背景程式（學 AI 自己開的背景工作），不等它、不收它 | 不開 |
@@ -40,7 +41,7 @@
 //! 所以「有 `start` 沒 `end`」不代表還在跑，要不要算活著看鎖或程序。格式只在這個檔：寫的是 `Record`，讀的是 `read_record`。
 
 use super::line::{KEEP_ALIVE_LINE, parse_prompt_line, result_line, session_line};
-use super::message::Outcome;
+use super::message::{FilesSaid, Outcome};
 use super::run::now_ms;
 use crate::store::{JobId, Millis};
 use foreman_core::decide::ChildSpec;
@@ -64,6 +65,7 @@ struct Script {
     /// `None` 是 `result none`。
     result: Option<Outcome>,
     children: Option<Vec<ChildSpec>>,
+    files: Option<FilesSaid>,
     exit: u8,
     linger: Duration,
     background: Option<Duration>,
@@ -139,7 +141,7 @@ pub fn main(args: &[OsString]) -> u8 {
         },
         (outcome, _) => outcome,
     };
-    say(&result_line(&outcome));
+    say(&result_line(&outcome, script.files.as_ref()));
     // 學 Claude Code：交了結果還不走，等輸入被關才結束。讀到結尾或讀錯都算關了。
     let _ = std::io::copy(&mut input, &mut std::io::sink());
     std::thread::sleep(script.linger);
@@ -272,6 +274,11 @@ fn parse_script(text: &str) -> Result<Script, String> {
                 let children = serde_json::from_str(arg)
                     .map_err(|e| format!("「{line}」的子工作清單讀不懂：{e}"))?;
                 script.children = Some(children);
+            }
+            "files" => {
+                let files = serde_json::from_str(arg)
+                    .map_err(|e| format!("「{line}」的改檔清單讀不懂：{e}"))?;
+                script.files = Some(files);
             }
             "result" => script.result = parse_result(arg).ok_or(format!("「{line}」不認得"))?,
             "background" => script.background = Some(ms()?),
