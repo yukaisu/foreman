@@ -1,6 +1,6 @@
 //! 真的叫 Claude Code 的三支測試：經過控制程式啟動並交回結果、跑 `foreman claude-check` 每一項、砍掉接回。
 //!
-//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約十六次模型呼叫（最便宜的模型；第 2 支跑 `claude-check` 每一項約十二次，第 3 支會起兩次）。
+//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約十六次模型呼叫（最便宜的模型；第 2 支跑 `claude-check` 每一項約十三次，第 3 支會起兩次）。
 //! 誰在什麼時候跑：改到 worker/claude.rs、worker/launch.rs、工人起 AI 那一段或 `claude-check` 的人，合併前在本機跑
 //!   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_real -- --ignored --test-threads=1 --nocapture
 //! （`claude` 要在 PATH 裡；模型換成別的用環境變數 FOREMAN_TEST_MODEL；第 2 支要驗 7 天那道擋時，用環境變數
@@ -131,6 +131,11 @@ fn starts_and_returns_a_result() {
     let finish = read_finish(&stage.run_dir(job, 1)).unwrap().unwrap();
     let id = finish.conversation_id.expect("結果檔沒有對話編號");
     assert_eq!(stage.talk(job), Some(id));
+    old_talk_logs_kept(cutoff, before);
+}
+
+/// 跑完再數一次超過 `cutoff` 的舊對話紀錄，比跑前（`before`）少就失敗。數不到（沒有紀錄資料夾）不比。
+fn old_talk_logs_kept(cutoff: SystemTime, before: Option<usize>) {
     let after = old_talk_logs(cutoff);
     if let (Some(b), Some(a)) = (before, after) {
         assert!(
@@ -194,6 +199,9 @@ fn killed_halfway_resumes_the_same_conversation() {
 #[test]
 #[ignore = "要訂閱登入、會用訂閱額度；合併前在本機跑，見檔頭"]
 fn claude_check_passes_every_item() {
+    // 第 9 項自己起一支 Claude Code 代替你（不經過工人），它的保留天數設定漏了也會清舊紀錄：跟第 1 支一樣前後數。
+    let cutoff = SystemTime::now() - Duration::from_secs(30 * 24 * 3600);
+    let before_logs = old_talk_logs(cutoff);
     let dir = temp_dir("claude-real-check");
     let db = dir.join("foreman.db");
     share_versions(&db);
@@ -233,4 +241,5 @@ fn claude_check_passes_every_item() {
         before,
         "跑完之後 {candidate} 指到的檔變了：Claude Code 可能被升版（關自動更新的設定沒生效）"
     );
+    old_talk_logs_kept(cutoff, before_logs);
 }

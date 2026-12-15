@@ -84,6 +84,9 @@ const PROMPTS: &[&str] = &[
     include_str!("claude_check/9-handback.md"),
 ];
 
+// 題目與名字一一對應：只加一邊時編譯就失敗，不會跑到一半才印「只跑了部分項目」。
+const _: () = assert!(PROMPTS.len() == TITLES.len());
+
 /// 每一項的名字，報告與畫面印的就是這幾句。項數一律照這個陣列的長度算，別處不寫死。
 pub const TITLES: &[&str] = &[
     "啟動並交回結果（訂閱登入、記下帳號、環境沒有金鑰、自動更新關著、裝套件先經過 7 天那道擋）",
@@ -98,11 +101,14 @@ pub const TITLES: &[&str] = &[
 ];
 
 /// 第 8 項多帶的兩個設定（Claude Code 官方文件寫的）：「多長算快滿」設成允許的最小值 10 萬 token，
-/// 「用到幾成就整理」設 20，讀進約兩萬 token 就整理，不用真的塞滿。
-/// 2026-12-15 用 2.1.347 在工人的固定參數下實測：讀約 13 萬字元的檔整理 3 次、整段合計約 16.6 萬 token、36 秒。
+/// 「用到幾成就整理」設 50，讀進約五萬 token 就整理，不用真的塞滿。
+/// 不能再低：Claude Code 開場自帶的說明就有兩萬多 token，整理完還剩這麼多；門檻貼著它的話每讀一段就整理一次，
+/// 連三次整理之後馬上又滿，Claude Code 判成一直在整理、自己停下（結果行 `terminal_reason` 是 `rapid_refill_breaker`）。
+/// 2026-12-15 用 2.1.347 在工人的固定參數下實測：設 20 兩次都這樣停下；設 50 兩次都整理 1 次後做完、約 20 秒、
+/// 整段約 9 萬 token。
 const COMPACT_ENV: [(&str, &str); 2] = [
     ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "100000"),
-    ("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "20"),
+    ("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "50"),
 ];
 
 /// 第 8 項放進 AI 資料夾的大檔有幾行（最後再加一行收尾）。
@@ -1539,7 +1545,7 @@ impl Bench {
             Ok(id) => id[..8].to_uppercase(),
             Err(e) => return Ok(Item::NotVerified(format!("產不出暗號：{e}"))),
         };
-        if let Some(item) = self.say_as_you(job, &talk, &secret) {
+        if let Some(item) = self.say_as_you(job, &talk, &secret, stop)? {
             return Ok(item);
         }
         // 代替你的那一支要是自己動了檔，下一次看到的就不是它聽到的；刪掉再接著走。
@@ -1572,7 +1578,14 @@ impl Bench {
 
     /// 代替你：照 `HANDBACK_ARGS` 起驗的那一份 Claude Code 接 `talk` 那段對話，說「暗號是 <secret>」。
     /// 資料夾與環境跟 AI 一樣（不然接不到同一段對話）。正常結束回 `None`；回報環境問題是沒驗成，其他出錯與逾時是沒過。
-    fn say_as_you(&self, job: JobId, talk: &str, secret: &str) -> Option<Item> {
+    /// 等的時候每秒看一次 `stop`：按了 Ctrl-C 就砍掉它、回中斷，不等滿 `HANDBACK_LIMIT`。
+    fn say_as_you(
+        &self,
+        job: JobId,
+        talk: &str,
+        secret: &str,
+        stop: &AtomicBool,
+    ) -> Result<Option<Item>, Halt> {
         let mut cmd = std::process::Command::new(&self.program);
         cmd.args(HANDBACK_ARGS)
             .args(["--resume", talk, "--model", &self.model])
@@ -1586,7 +1599,7 @@ impl Bench {
             .stderr(std::process::Stdio::null());
         let mut child = match cmd.spawn() {
             Ok(c) => c,
-            Err(e) => return Some(Item::Failed(format!("代替你的那一支起不來：{e}"))),
+            Err(e) => return Ok(Some(Item::Failed(format!("代替你的那一支起不來：{e}")))),
         };
         use crate::worker::launch::Launcher;
         let line = crate::worker::claude::ClaudeCode.prompt_line(&format!(
@@ -1607,16 +1620,29 @@ impl Bench {
                 let _ = tx.send(lines);
             });
         }
-        let lines = rx.recv_timeout(HANDBACK_LIMIT);
+        let deadline = Instant::now() + HANDBACK_LIMIT;
+        let lines = loop {
+            if stop.load(Ordering::SeqCst) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Halt::Interrupted);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(left.min(Duration::from_secs(1))) {
+                Ok(lines) => break Some(lines),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !left.is_zero() => {}
+                Err(_) => break None,
+            }
+        };
         let _ = child.kill();
         let _ = child.wait();
-        let Ok(lines) = lines else {
-            return Some(Item::Failed(format!(
+        let Some(lines) = lines else {
+            return Ok(Some(Item::Failed(format!(
                 "代替你的那一支 {} 秒內沒結束",
                 HANDBACK_LIMIT.as_secs()
-            )));
+            ))));
         };
-        judge_you(&lines)
+        Ok(judge_you(&lines))
     }
 }
 
@@ -1706,6 +1732,10 @@ pub fn judge_handback(
             Item::Passed { .. } => Item::Failed(format!("應該剛好兩次執行，有 {} 次", talks.len())),
             other => other.clone(),
         };
+    }
+    // 第二次在印出開場行之前就出錯（撞額度、連不上）時沒有對話編號：那是工作本身的結果，照它的，不算接錯對話。
+    if talks[1].is_none() && !matches!(end, Item::Passed { .. }) {
+        return end.clone();
     }
     if talks[0].is_none() || talks[0] != talks[1] {
         return Item::Failed(format!(

@@ -1906,8 +1906,8 @@ fn row_53_account_from_result_when_ai_finishes_before_any_beat_is_read() {
 
 /// 換 AI 的環境變數（`claude-check` 第 8 項用）：換掉之後新派的派工單帶新的，已經派出去的不動；回換掉前的那一份，換回後照舊。
 #[test]
-fn row_53_set_ai_env_only_changes_orders_written_after_it() {
-    let mut r = rig("r53");
+fn row_54_set_ai_env_only_changes_orders_written_after_it() {
+    let mut r = rig("r54");
     let first = r.open(AI1);
     r.tick();
     let before = r.order(first, 1).ai.env.clone();

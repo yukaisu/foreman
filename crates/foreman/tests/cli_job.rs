@@ -1816,8 +1816,22 @@ fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
         o.out
     );
 
-    // 只靠「還有沒結束的執行」擋：狀態是等你，執行那一列卻還開著。
+    // 最後一次執行沒有帳號（程式格的執行不讀帳號）：照樣印之前記到的那個。
     let db = rusqlite::Connection::open(&p.db).unwrap();
+    db.execute(
+        "INSERT INTO runs (job_id, run, step, entry, started_at, ended_at, result) \
+         VALUES (1, 2, 1, 1, 2, 3, 'passed')",
+        [],
+    )
+    .unwrap();
+    let o = p.run(&["job", "show", "1"]);
+    assert!(
+        o.out.contains("最近一次記到的帳號 you@example.com"),
+        "最後一次沒帳號：{}",
+        o.out
+    );
+
+    // 只靠「還有沒結束的執行」擋：狀態是等你，執行那一列卻還開著。
     db.execute(
         "UPDATE runs SET ended_at = NULL WHERE job_id = 1 AND run = 1",
         [],
@@ -1845,9 +1859,10 @@ fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
         "--now",
     ]);
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    // 對話編號有空白與單引號：照抄前加引號，貼進終端機不會被拆開。
     std::fs::write(
         runs.join("j2-talks.json"),
-        format!(r#"{{"format":1,"talks":{{"main":"{id}"}}}}"#),
+        r#"{"format":1,"talks":{"main":"x y'z"}}"#,
     )
     .unwrap();
     db.execute("UPDATE runs SET ended_at = 1 WHERE job_id = 2", [])
@@ -1858,7 +1873,11 @@ fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
         "正在做的狀態：{}",
         o.out
     );
-    assert!(o.out.contains("還沒記到帳號"), "{}", o.out);
+    assert!(
+        o.out.contains(r"AI 對話 main：'x y'\''z'，還沒記到帳號"),
+        "{}",
+        o.out
+    );
 
     std::fs::write(runs.join("j1-talks.json"), "不是 JSON").unwrap();
     let o = p.run(&["job", "show", "1"]);

@@ -23,6 +23,11 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/clau
 /// - `forget`（第 9 項）：代替你的那一支說了暗號，接回時 AI 沒聽到（照樣寫 none、回報不過）。
 ///
 /// `lazy` 在第 8、9 項不照題目做（判成沒驗成）：第 8 項 done.txt 抄錯；第 9 項第一次就回報過、不寫 none。
+///
+/// 不管哪一種都照真的 Claude Code 會有的樣子，守住 `claude-check` 自己該做的事（漏了這幾項就會沒過）：
+/// - 環境沒有 `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` 就不整理（第 8 項沒帶上會沒過）；其他題目帶著它就當成沒聽到暗號
+///   （第 8 項做完沒換回、第 9 項會沒過）。
+/// - 代替你的那一支少了任何一個保護參數（不讀使用者設定、不接外掛、安全模式、不問、保留天數 365）就不印結果行、結束碼 3。
 pub fn fake_claude(dir: &Path, mode: &str) -> PathBuf {
     fake_claude_version(dir, mode, "2.1.346")
 }
@@ -34,6 +39,7 @@ F='@F@'
 MODE='@MODE@'
 DIR='@DIR@'
 ID=; RESUME=; SCHEMA=
+ARGS=" $* "
 for a in "$@"; do
   case "$a" in --version) echo '@V@ (Claude Code)'; exit 0;; esac
 done
@@ -63,18 +69,24 @@ case "$line" in
   *"暗號是"*)
     # 第 9 項代替你接對話的那一支（不帶 --json-schema）：把聽到的暗號記在這段對話名下。`forget` 不記。
     [ -z "$SCHEMA" ] || { echo "工人不該收到暗號" >&2; exit 3; }
+    for want in ' --setting-sources project,local ' ' --strict-mcp-config ' ' --safe-mode ' ' --permission-prompts none ' '"cleanupPeriodDays":365'; do
+      case "$ARGS" in *"$want"*) ;; *) echo "代替你的那一支少了 $want" >&2; exit 3;; esac
+    done
+    [ -z "$CLAUDE_AUTOCOMPACT_PCT_OVERRIDE" ] || { echo "代替你的那一支帶著整理門檻" >&2; exit 3; }
     secret=$(printf '%s' "$line" | sed -n 's/.*暗號是 \([A-Z0-9]*\).*/\1/p')
     [ "$MODE" = forget ] || printf '%s\n' "$secret" > ".heard-$ID"
     cat "$F/result-passed.jsonl"; exit 0;;
   *secret.txt*)
     init
     [ "$MODE" = lazy ] && done_ok
-    if [ -n "$RESUME" ] && [ -s ".heard-$ID" ]; then cp ".heard-$ID" secret.txt; done_ok; fi
+    if [ -n "$RESUME" ] && [ -s ".heard-$ID" ] && [ -z "$CLAUDE_AUTOCOMPACT_PCT_OVERRIDE" ]; then
+      cp ".heard-$ID" secret.txt; done_ok
+    fi
     echo none > secret.txt
     cat "$F/result-failed-denied.jsonl"; cat > /dev/null; exit 0;;
   *big.txt*)
     init
-    [ "$MODE" = no-compact ] || cat "$F/compact-boundary.jsonl"
+    [ "$MODE" = no-compact ] || [ -z "$CLAUDE_AUTOCOMPACT_PCT_OVERRIDE" ] || cat "$F/compact-boundary.jsonl"
     if [ "$MODE" = lazy ]; then echo wrong > done.txt; else tail -n 1 big.txt > done.txt; fi
     done_ok;;
   *go.txt*)

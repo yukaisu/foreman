@@ -549,6 +549,13 @@ fn handback_rules() {
     ));
     let busy = Item::NotVerified("額度".to_string());
     assert_eq!(judge_handback(&busy, &t("a", "a"), None, "K7P2"), busy);
+    // 第二次在印出開場行之前就撞額度：沒有對話編號，照工作本身的結果，不算接錯對話。
+    let second = vec![Some("a".to_string()), None];
+    assert_eq!(judge_handback(&busy, &second, None, "K7P2"), busy);
+    assert!(matches!(
+        judge_handback(&p, &second, Some("K7P2"), "K7P2"),
+        Item::Failed(w) if w.contains("不一樣")
+    ));
     // AI 照題目寫 none、回報不過：工作那邊判成沒照題目做，這裡照樣算沒過。
     let said_no = Item::NotVerified("AI 自己回報不過".to_string());
     assert!(matches!(
