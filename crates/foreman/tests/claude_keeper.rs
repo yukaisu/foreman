@@ -5,7 +5,7 @@
 //! - 真的：版本紀錄檔、鎖、驗過的那一份（複製到 `bin/`）、PATH 上那支（捷徑指到假扮的 `claude` 小腳本，換版是把捷徑換掉）、
 //!   判斷表（`decide`）、背景驗的執行緒。
 //!
-//! 保護不到：真的跑七項（tests/claude_check.rs）；控制程式真的開著時換版、Ctrl-C 收掉背景驗（tests/cli_run_claude.rs）；
+//! 保護不到：真的跑每一項（tests/claude_check.rs）；控制程式真的開著時換版、Ctrl-C 收掉背景驗（tests/cli_run_claude.rs）；
 //! 背景驗的工人與正式工人並存、被砍重開（tests/check_alongside.rs）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
