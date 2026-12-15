@@ -130,6 +130,16 @@ impl Worker {
         false
     }
 
+    /// 對工人整組送訊號（例 `-STOP`、`-CONT`：學機器忙時整組搶不到 CPU），不等。
+    pub fn signal_group(&self, sig: &str) {
+        let ok = Command::new("kill")
+            .args([sig, "--", &format!("-{}", self.child.id())])
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "對工人整組送 {sig} 失敗");
+    }
+
     /// 工人連它起的 AI 整組強制砍掉（學系統收整個單位），回它跑完的樣子。
     pub fn kill_group(self) -> Ran {
         let _ = Command::new("kill")

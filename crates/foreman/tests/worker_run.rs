@@ -1,6 +1,7 @@
 //! 工人照派工單叫 AI 做一格：過不過只看 AI 交的第一筆結果行、不看結束碼；交了結果才關 AI 的輸入，
 //! 等 AI 結束才寫結果（還沒到等待上限前不砍它）、這段期間照常報平安；維持連線不算有輸出；AI 被訊號砍掉就不寫結果；
 //! 同一個資料夾不做第二次、回報次數不倒退；AI 開的孫程序握著輸出也不會讓工人卡住。
+//! 回報晚很多、寫不進去時在執行資料夾的 `worker-steps.log` 記一行（最多 20 行）。
 //!
 //! 邊界：AI 是假的（`foreman fake-ai` 或一小段 `/bin/sh`）；從工人程式開始都是真的：真的起程序、
 //! 真的檔、真的訊號、真的時間（回報 50 毫秒一次）。每一列起工人最多等 10 秒，超過就砍掉、這列失敗。
@@ -12,8 +13,8 @@
 mod worker_common;
 
 use foreman::worker::message::{
-    Beat, Finish, ORDER_FILE, Order, Outcome, RESULT_FILE, read_beat, read_finish, write_beat,
-    write_finish,
+    Beat, Finish, ORDER_FILE, Order, Outcome, RESULT_FILE, STEPS_FILE, read_beat, read_finish,
+    write_beat, write_finish,
 };
 use foreman_core::decide::ChildSpec;
 use foreman_core::table::Value;
@@ -325,6 +326,56 @@ fn unreadable_old_beat_is_logged() {
         ran.stderr
     );
     assert!(read_beat(&dir).unwrap().is_some(), "重數之後該寫出新的回報");
+}
+
+/// 工人自己記的各階段（`worker-steps.log`）裡，含 `what` 的那幾行。
+fn steps_with(dir: &Path, what: &str) -> Vec<String> {
+    std::fs::read_to_string(dir.join(STEPS_FILE))
+        .unwrap()
+        .lines()
+        .filter(|l| l.contains(what))
+        .map(str::to_string)
+        .collect()
+}
+
+/// 9e：回報晚很多時（整組被凍住 0.6 秒，回報 50 毫秒一次），工人在 `worker-steps.log` 記一行晚了多久、
+/// 晚在睡醒還是寫檔：控制程式收掉還活著的工人時，從這行分得出是工人卡住還是期限太短。
+#[test]
+fn late_beat_is_logged_in_steps() {
+    let dir = prepared("late-beat", &order("fake: work 2000", fake_ai()));
+    let mut worker = start_worker(&dir);
+    wait_file(&dir.join("beat.json"));
+    worker.signal_group("-STOP");
+    std::thread::sleep(Duration::from_millis(600));
+    worker.signal_group("-CONT");
+    while !worker.exited() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let ran = worker.wait();
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let late = steps_with(&dir, "回報晚了");
+    assert_eq!(late.len(), 1, "{late:?}");
+    let gap: u64 = late[0]
+        .split("離上一次寫完 ")
+        .nth(1)
+        .and_then(|s| s.split(' ').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("讀不出晚了多久：{}", late[0]));
+    assert!(gap >= 500, "凍住 600 毫秒，記的卻是 {gap}：{}", late[0]);
+    assert!(late[0].contains("睡醒晚"), "{}", late[0]);
+}
+
+/// 9f：回報寫不進去（暫存檔的位置被一個資料夾占住）時記下原因，最多 20 行，不會一直長大；工人照樣做完。
+#[test]
+fn unwritable_beat_is_logged_at_most_twenty_times() {
+    let dir = prepared("stuck-beat", &order("fake: work 2000", fake_ai()));
+    std::fs::create_dir(dir.join(".beat.json.tmp")).unwrap();
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert_eq!(finish(&dir).outcome, Outcome::Passed { children: None });
+    let failed = steps_with(&dir, "回報寫不進去");
+    assert_eq!(failed.len(), 20, "{failed:?}");
+    assert!(failed[0].contains("第 1 次回報寫不進去"), "{}", failed[0]);
 }
 
 /// 10：派工單讀不懂：交一筆沒做完，執行編號是空的。

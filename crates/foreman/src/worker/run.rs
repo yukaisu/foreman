@@ -55,6 +55,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// 拿掉這個上限、一直等讀到結尾的話，tests/worker_run.rs 第 13 列會紅。
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 
+/// 回報晚了、寫不進去時，在 `worker-steps.log` 最多記幾行（見 `beat_loop`）。
+const ODD_BEATS_LOGGED: u32 = 20;
+
 /// 回報間隔的下限：派工單寫 0 時不會整支忙著寫檔。
 const MIN_BEAT: Duration = Duration::from_millis(10);
 
@@ -584,8 +587,12 @@ fn beat_loop(
     stop: &Receiver<()>,
 ) {
     let mut wrote = false;
+    // 上一次寫完的時間與那之後該醒的時間：算這一次晚了多久、晚在哪一段。
+    let mut last: Option<(Instant, Instant)> = None;
+    let mut odd = 0u32;
     loop {
         seq += 1;
+        let woke = Instant::now();
         let beat = Beat {
             format: FORMAT,
             seq,
@@ -594,10 +601,37 @@ fn beat_loop(
             last_output_at: lock(seen).last_output_at,
         };
         // 寫不進去：這一次跳過、下一次再寫。控制程式看的是回報有沒有在一段時間內變新，偶爾少一次不會誤判。
-        if write_beat(dir, &beat).is_ok() && !wrote {
+        let written = write_beat(dir, &beat);
+        let done = Instant::now();
+        if written.is_ok() && !wrote {
             wrote = true;
             step(dir, &format!("第一次回報（第 {seq} 次）"));
         }
+        // 晚很多（離上一次寫完超過 3 個間隔）或寫不進去時記一行，分得出晚在「睡醒」還是「寫檔」：
+        // 控制程式判租約過期、收掉還活著的工人時，從這裡查是工人卡住還是期限太短。
+        // 最多記 `ODD_BEATS_LOGGED` 行，寫不進去一直重複時不會把檔撐大。
+        if odd < ODD_BEATS_LOGGED {
+            let ms = |d: Duration| d.as_millis();
+            let gap = last.map(|(prev, _)| done.saturating_duration_since(prev));
+            if let Err(e) = &written {
+                odd += 1;
+                step(dir, &format!("第 {seq} 次回報寫不進去：{e}"));
+            } else if let (Some(gap), Some((_, due))) = (gap, last)
+                && gap > every * 3
+            {
+                odd += 1;
+                step(
+                    dir,
+                    &format!(
+                        "第 {seq} 次回報晚了：離上一次寫完 {} 毫秒（睡醒晚 {}、寫檔 {}）",
+                        ms(gap),
+                        ms(woke.saturating_duration_since(due)),
+                        ms(done.saturating_duration_since(woke))
+                    ),
+                );
+            }
+        }
+        last = Some((done, done + every));
         match stop.recv_timeout(every) {
             Err(RecvTimeoutError::Timeout) => {}
             Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
