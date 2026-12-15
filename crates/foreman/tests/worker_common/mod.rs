@@ -91,6 +91,9 @@ pub fn order(prompt: &str, argv: Vec<String>) -> Order {
         collect: CollectKind::Off,
         check_files: false,
         retried: false,
+        criteria: None,
+        gives_criteria: false,
+        checks_criteria: false,
     }
 }
 

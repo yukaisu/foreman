@@ -11,6 +11,7 @@ mod store_common;
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{Actor, JobId, Move, Readable, Shelf};
+use foreman_core::criteria::Report;
 use foreman_core::decide::{Event, Status, Why};
 use foreman_core::place::Place;
 use foreman_core::table::Value;
@@ -277,6 +278,7 @@ fn retry_after_a_fail_with_back_to_restarts_from_that_step() {
         run,
         facts: Default::default(),
         children: None,
+        report: Report::default(),
     };
     let failed = |run| Event::Failed {
         run,
@@ -592,6 +594,7 @@ fn retry_and_give_where_they_do_not_apply_or_with_an_old_version_write_nothing()
             run: 1,
             facts: Default::default(),
             children: None,
+            report: Report::default(),
         },
     );
     let seen = p.version(4);

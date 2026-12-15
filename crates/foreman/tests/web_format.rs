@@ -136,6 +136,7 @@ fn refusal_name(r: &Refusal) -> &'static str {
         Refusal::WrongFact { .. } => "WrongFact",
         Refusal::BadGiven { .. } => "BadGiven",
         Refusal::TableBroken { .. } => "TableBroken",
+        Refusal::BadCriteria { .. } => "BadCriteria",
     }
 }
 
@@ -252,9 +253,10 @@ fn refused_section_names_every_refusal() {
         Refusal::WrongFact { detail: detail() },
         Refusal::BadGiven { detail: detail() },
         Refusal::TableBroken { detail: detail() },
+        Refusal::BadCriteria { detail: detail() },
     ];
     let names: BTreeSet<&str> = all.iter().map(refusal_name).collect();
-    assert_eq!(names.len(), 6, "每種拒絕原因要各一件");
+    assert_eq!(names.len(), 7, "每種拒絕原因要各一件");
     let refused = section(&doc(), "### 做不了");
     let missing: Vec<&&str> = names
         .iter()

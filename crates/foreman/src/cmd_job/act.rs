@@ -54,7 +54,7 @@ pub fn send_event(door: &Door, job: JobId, seen: i64, event: Event) -> Result<Ap
 }
 
 /// 讀出給人看的那一列；讀不出來、不存在、資料檔出錯時已經印好話，回結束碼。
-fn read_row(ctx: &Ctx, job: JobId) -> Result<Readable, u8> {
+pub(super) fn read_row(ctx: &Ctx, job: JobId) -> Result<Readable, u8> {
     let reader = match open_reader(&ctx.db) {
         Ok(Some(r)) => r,
         Ok(None) => return Err(no_db(job)),
@@ -223,7 +223,45 @@ fn gate(ctx: &Ctx, job: JobId, seen: i64, note: Option<&Words>) -> u8 {
         }
     };
     say(&line);
+    // 這次核准的是不是鎖條件的關卡（只拿來挑要不要多印一行）。
+    let at_lock = match row.job.status {
+        Status::WaitingYou { step, .. } => read
+            .table
+            .as_ref()
+            .and_then(|t| t.steps.get(step))
+            .is_some_and(|st| {
+                matches!(
+                    st.body,
+                    Body::Gate {
+                        locks_criteria: true,
+                        ..
+                    }
+                )
+            }),
+        _ => false,
+    };
+    if note.is_none() && at_lock {
+        criteria_lines(ctx, job, row, &applied);
+    }
     0
+}
+
+/// 核准鎖條件的關卡後多印的一行：這次鎖住了第幾版、怎麼改；或鎖之後交的沒換上。
+fn criteria_lines(ctx: &Ctx, job: JobId, before: &JobRow, applied: &Applied) {
+    let (old, new) = (&before.job.criteria, &applied.job.criteria);
+    let how = ctx.cmd(&format!("criteria {job} --set <檔> --why \"<理由>\""));
+    match (&old.locked, &new.locked) {
+        (None, Some(l)) => say(&format!(
+            "鎖住完成條件第 {} 版（{} 條）；之後要改用 {how}",
+            l.version,
+            l.items.len()
+        )),
+        // 已經鎖了、交條件那格又交了一份：只當建議，不換。
+        (Some(_), Some(_)) if old.draft.is_some() && new.draft.is_some() => say(&format!(
+            "交條件那格新交的完成條件沒換上（鎖住的照舊），要換用 {how}"
+        )),
+        _ => {}
+    }
 }
 
 /// 這件事在讀出來那一列的狀態下不收（做完了、停的地方不對、執行編號對不上）：印現在的狀態，結束碼 1。
@@ -237,7 +275,7 @@ fn refused_here(job: JobId, row: &JobRow, steps: &Steps, what: &str) -> u8 {
 }
 
 /// 讀出來那一列（比過版本號），與這次送的事要帶的執行編號。
-fn checked_row(ctx: &Ctx, job: JobId, seen: i64) -> Result<(Readable, u64), u8> {
+pub(super) fn checked_row(ctx: &Ctx, job: JobId, seen: i64) -> Result<(Readable, u64), u8> {
     let read = read_row(ctx, job)?;
     let row = &read.row;
     if seen != row.version {

@@ -7,6 +7,7 @@ use foreman::store::{
     Act, Actor, Applied, By, EffectId, JobId, Millis, Move, MoveAct, NewChild, NewJob, Opening,
     Read, Readable, Shelf, StoreError, Words,
 };
+use foreman_core::criteria::Report;
 use foreman_core::decide::{ChildSpec, Effect, Event, Status};
 use foreman_core::snapshot::{Snapshot, freeze};
 use foreman_core::table::{FileError, Value};
@@ -257,6 +258,7 @@ pub fn passed(run: u64, children: Option<Vec<ChildSpec>>) -> Event {
         run,
         facts: BTreeMap::new(),
         children,
+        report: Report::default(),
     }
 }
 

@@ -419,6 +419,10 @@ impl Rig {
             compactions: 0,
             files_said: None,
             files_check: None,
+            criteria_said: None,
+            criteria_check: None,
+            criteria_version: None,
+            quote_first_gaps: Vec::new(),
         };
         write_finish(&dir, &f).unwrap();
     }

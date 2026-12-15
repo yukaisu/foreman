@@ -117,6 +117,29 @@ fn umbrella_opens_two_fake_children_and_finishes() {
 }
 
 #[test]
+fn criteria_demo_locks_and_checks_then_finishes() {
+    // 核准計畫那關停下核准、或風險低被跳過，都鎖住；審查與交接照鎖住的那版逐條判，全達到走完。
+    for (risk, locked) in [
+        ("risk=high", "approve-plan 核准時鎖住完成條件第 1 版"),
+        (
+            "risk=low",
+            "approve-plan 沒經過核准，照表鎖住完成條件第 1 版",
+        ),
+    ] {
+        let path = "examples/tables/criteria-demo.toml";
+        let (code, out, err) = foreman(&["table", "walk", path, "--given", risk]);
+        assert_eq!(code, Some(0), "{err}");
+        assert!(out.contains("plan 交了完成條件 1 條"), "{out}");
+        assert!(out.contains(locked), "{out}");
+        for step in ["review", "handoff"] {
+            let judged = format!("{step} 照完成條件第 1 版逐條判：達到 1 條");
+            assert!(out.contains(&judged), "{out}");
+        }
+        assert_eq!(last_line(&out), "結束：走完了", "{out}");
+    }
+}
+
+#[test]
 fn demo_gates_skips_the_middle_gate_and_demo_program_finishes() {
     let (code, out, err) = foreman(&[
         "table",

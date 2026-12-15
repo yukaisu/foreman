@@ -7,7 +7,7 @@
 use foreman::claude_versions::{
     Held, Passed, Paths, Record, promote, read_record, stage, take_lock, write_record,
 };
-use foreman::cmd_claude_check::check_print;
+use foreman::cmd_claude_check::{CRITERIA, check_print};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -26,6 +26,10 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/clau
 /// - `said-missing`（第 10 項）：交的是表格加欄位之前的結果行（沒有做了什麼、改了哪些檔）。
 /// - `said-failed`（第 10 項）：做完卻交「不過」。
 /// - `said-wrong`（第 10 項）：改檔清單漏列 e.txt，補正那一輪（題目沒有 d.txt，走到最後的預設）交空清單，還是對不上。
+///
+/// 第 11 項（題目帶 `criteria_check` 那段要求，補正那一輪的題目也帶）：`good` 照原文（`CRITERIA`）抄兩條，判 met、cant_tell。
+/// - `crit-missing`：不交逐條結果。`crit-count`：只交第 1 條。`crit-bad`：第 2 條的 verdict 寫 maybe（表格外的值）。
+/// - `crit-wrong`：每一輪都把第 2 條的全形句號抄成半形。`crit-fixed`：第一輪抄成半形、補正那一輪抄對。
 ///
 /// `hang-you`（第 9 項）：代替你的那一支一直不結束（開始時在 `<dir>/you-started` 留記號），給測 Ctrl-C 用。
 ///
@@ -69,11 +73,27 @@ INIT=init.jsonl; [ "$MODE" = api-key ] && INIT=init-api-key-handmade.jsonl
 init() { sed "s/8e60fbca-86ac-430e-8f3e-a0ee721af3c3/$ID/" "$F/$INIT"; }
 passed() { sed "s|\"files\": \[\]|\"files\": ${1:-[]}|" "$F/result-passed-handmade.jsonl"; }
 done_ok() { passed "$1"; cat > /dev/null; exit 0; }
+done_crit() { sed "s|\"files\": \[\]|\"files\": [], \"criteria_check\": $1|" "$F/result-passed-handmade.jsonl"; cat > /dev/null; exit 0; }
 case "$MODE" in
   busy) init; cat "$F/rate-limit-rejected-handmade.jsonl" "$F/result-error-but-passed-handmade.jsonl"; cat > /dev/null; exit 1;;
   broken) cat "$F/result-resume-missing.jsonl"; cat > /dev/null; exit 1;;
 esac
 case "$line" in
+  *criteria_check*)
+    init
+    Q1='@Q1@'; Q2='@Q2@'; V2=cant_tell
+    case "$MODE" in
+      crit-wrong) Q2=$(printf '%s' "$Q2" | sed 's/。/./');;
+      crit-fixed) [ -z "$RESUME" ] && Q2=$(printf '%s' "$Q2" | sed 's/。/./');;
+      crit-bad) V2=maybe;;
+    esac
+    ONE="{\"quote\":\"$Q1\",\"verdict\":\"met\",\"evidence\":\"cat a.txt 印出 alpha\"}"
+    TWO="{\"quote\":\"$Q2\",\"verdict\":\"$V2\",\"evidence\":\"看不出讀的人滿不滿意\"}"
+    case "$MODE" in
+      crit-missing) done_ok;;
+      crit-count) done_crit "[$ONE]";;
+    esac
+    done_crit "[$ONE,$TWO]";;
   *"暗號是"*)
     # 第 9 項代替你接對話的那一支（不帶 --json-schema）：把聽到的暗號記在這段對話名下。`forget` 不記。
     [ -z "$SCHEMA" ] || { echo "工人不該收到暗號" >&2; exit 3; }
@@ -160,7 +180,9 @@ init; done_ok
         .replace("@F@", FIXTURES)
         .replace("@MODE@", mode)
         .replace("@DIR@", &dir.to_string_lossy())
-        .replace("@V@", version);
+        .replace("@V@", version)
+        .replace("@Q1@", CRITERIA[0])
+        .replace("@Q2@", CRITERIA[1]);
     std::fs::write(&path, text).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     path

@@ -124,6 +124,12 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     if !later.is_empty() {
         say(&format!("之後算出來或補上的資料：{later}"));
     }
+    if let Some(line) = text::criteria_line(&row.job.criteria) {
+        say(&format!(
+            "{line}；全文見 {}",
+            ctx.cmd(&format!("criteria {job}"))
+        ));
+    }
 
     let tables = match switched_tables(&reader, &history) {
         Ok(t) => t,

@@ -285,10 +285,14 @@ fn existing_result_means_no_second_run() {
         ai_error: None,
         api_key_source: None,
         result_line_at: None,
-        account: None,
-        compactions: 0,
         files_said: None,
         files_check: None,
+        criteria_said: None,
+        criteria_check: None,
+        criteria_version: None,
+        quote_first_gaps: Vec::new(),
+        account: None,
+        compactions: 0,
     };
     write_finish(&dir, &old).unwrap();
     let before = std::fs::read(dir.join(RESULT_FILE)).unwrap();

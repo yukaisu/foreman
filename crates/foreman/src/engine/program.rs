@@ -8,6 +8,7 @@
 
 use super::outside::Outside;
 use crate::store::JobId;
+use foreman_core::criteria::Report;
 use foreman_core::decide::{ChildSpec, Event};
 use foreman_core::table::Value;
 use serde::Deserialize;
@@ -42,6 +43,7 @@ pub fn run(
                 run,
                 facts: BTreeMap::new(),
                 children: None,
+                report: Report::default(),
             })
         }
         // 不碰外面，重做無妨，不查流水帳。
@@ -72,6 +74,7 @@ fn fake_facts(run: u64, script: Option<Script>) -> Event {
             run,
             facts: s.facts,
             children: s.children,
+            report: Report::default(),
         },
         Err(e) => Event::Broken {
             run,

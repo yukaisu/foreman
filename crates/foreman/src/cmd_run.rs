@@ -550,8 +550,8 @@ fn pin(
             say(&format!(
                 "{head} {version}（{} 項，約 3 分鐘、約 {} 次最便宜模型的額度；Ctrl-C 可以中斷）",
                 crate::cmd_claude_check::items().len(),
-                // 第 3 項接回對話多一次、第 9 項代替你說一句再接回多兩次、第 10 項對不上時補正多一次。
-                crate::cmd_claude_check::items().len() + 4
+                // 第 3 項接回對話多一次、第 9 項代替你說一句再接回多兩次、第 10 項清單對不上與第 11 項抄錯條件時各補正多一次。
+                crate::cmd_claude_check::items().len() + 5
             ));
             let verdict =
                 crate::cmd_claude_check::verify(&paths, program, setup, stop, false, &mut |l| {

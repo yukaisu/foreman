@@ -13,6 +13,8 @@
 //! | `fake: result passed` ／ `failed <原因>` ／ `broken <原因>` ／ `none` | 最後交什麼；`none` 是不交 | `passed` |
 //! | `fake: children <JSON>` | 交「過」時一起交的子工作清單（`ChildSpec` 的陣列） | 不交 |
 //! | `fake: files <JSON>` | 結果行一起交的「做了什麼、改了哪些檔」（`FilesSaid` 的長相，例 `{"did":"…","files":[{"path":"a.txt","change":"added"}]}`） | 不交 |
+//! | `fake: criteria <JSON>` | 結果行一起交的完成條件（字串陣列） | 不交 |
+//! | `fake: check <JSON>` | 結果行一起交的逐條結果（`SaidCheck` 的陣列，例 `[{"quote":"…","verdict":"met","evidence":"…"}]`） | 不交 |
 //! | `fake: exit <結束碼>` | 最後的結束碼 | 0 |
 //! | `fake: linger <毫秒>` | 輸入被關之後再留多久才結束 | 0 |
 //! | `fake: background <毫秒>` | 開始做事時另開一個活這麼久的背景程式（學 AI 自己開的背景工作），不等它、不收它 | 不開 |
@@ -44,7 +46,7 @@
 //! 所以「有 `start` 沒 `end`」不代表還在跑，要不要算活著看鎖或程序。格式只在這個檔：寫的是 `Record`，讀的是 `read_record`。
 
 use super::line::{KEEP_ALIVE_LINE, parse_prompt_line, result_line, session_line};
-use super::message::{FilesSaid, Outcome};
+use super::message::{CriteriaSaid, FilesSaid, Outcome, SaidCheck};
 use super::run::now_ms;
 use crate::store::{JobId, Millis};
 use foreman_core::decide::ChildSpec;
@@ -69,6 +71,7 @@ struct Script {
     result: Option<Outcome>,
     children: Option<Vec<ChildSpec>>,
     files: Option<FilesSaid>,
+    crit: CriteriaSaid,
     exit: u8,
     linger: Duration,
     background: Option<Duration>,
@@ -150,7 +153,7 @@ pub fn main(args: &[OsString]) -> u8 {
         },
         (outcome, _) => outcome,
     };
-    say(&result_line(&outcome, script.files.as_ref()));
+    say(&result_line(&outcome, script.files.as_ref(), &script.crit));
     // 學 Claude Code：交了結果還不走，等輸入被關才結束。讀到結尾或讀錯都算關了。
     let _ = std::io::copy(&mut input, &mut std::io::sink());
     std::thread::sleep(script.linger);
@@ -284,6 +287,16 @@ fn parse_script(text: &str) -> Result<Script, String> {
                 let children = serde_json::from_str(arg)
                     .map_err(|e| format!("「{line}」的子工作清單讀不懂：{e}"))?;
                 script.children = Some(children);
+            }
+            "criteria" => {
+                let items = serde_json::from_str(arg)
+                    .map_err(|e| format!("「{line}」的完成條件讀不懂：{e}"))?;
+                script.crit.criteria = Some(items);
+            }
+            "check" => {
+                let checks: Vec<SaidCheck> = serde_json::from_str(arg)
+                    .map_err(|e| format!("「{line}」的逐條結果讀不懂：{e}"))?;
+                script.crit.check = Some(checks);
             }
             "files" => {
                 let files = serde_json::from_str(arg)

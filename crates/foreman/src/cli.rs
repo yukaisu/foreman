@@ -41,6 +41,9 @@ pub const USAGE: &str = "用法：
   foreman job switch-back <編號> --seen <版本號> --why <原因>
                                       換過去之後還沒動過時，原樣換回換之前那一版
   foreman job show <編號>             看工作放在哪、停在哪、每一步的經過
+  foreman job criteria <編號> [--set <檔> --why <理由> --seen <版本號>]
+                                      看完成條件現在第幾版與每一版的全文；帶 --set 附理由改成檔裡那份
+                                      （一行一條）。工人起的 AI 的環境裡下這個指令不收
   foreman job list                    全部工作一件一行：去處、停在哪、專案、標題、版本號
   foreman run --ledger <流水帳> --tables <步驟表資料夾> [--db <資料檔>] [--every <毫秒>] [--ai fake|claude]
               [--ai-path-prepend <資料夾>] [--claude-every <毫秒>]
