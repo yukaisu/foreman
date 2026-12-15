@@ -797,13 +797,13 @@ fn unwritable_report_is_not_verified() {
 
 /// 第 10 項：Claude Code 交的是表格加欄位之前的結果行（沒有做了什麼、改了哪些檔）→ 沒過。
 #[test]
-fn missing_files_said_fails_item_8() {
+fn missing_files_said_fails_item_10() {
     broken_fails_item("said-missing", 10, "讀不懂");
 }
 
 /// 第 10 項：模型列的改檔清單補正後還是對不上 → 沒驗成（不是 Claude Code 的問題）；補正那一輪真的有跑。
 #[test]
-fn wrong_list_is_not_verified_item_8() {
+fn wrong_list_is_not_verified_item_10() {
     let s = Scene::new("said-wrong", "said-wrong");
     let (v, lines) = s.verify(&[10]);
     let shown = lines.join("\n");
@@ -815,7 +815,7 @@ fn wrong_list_is_not_verified_item_8() {
 
 /// 第 10 項：AI 自己回報不過 → 沒驗成（沒照題目做），不往下判清單。
 #[test]
-fn ai_failed_is_not_verified_item_8() {
+fn ai_failed_is_not_verified_item_10() {
     let s = Scene::new("said-failed", "said-failed");
     let (v, lines) = s.verify(&[10]);
     let shown = lines.join("\n");
@@ -828,7 +828,7 @@ fn ai_failed_is_not_verified_item_8() {
 /// 只跑第 10 項：第 1～9 項那一套不建，第 10 項在要對清單的那一套過了（只跑部分項，不記成驗過）。
 /// 第 1 項的 go.txt 放在第一套：第 10 項那一套是新建的、資料夾清空過。
 #[test]
-fn item_8_alone_passes_on_its_own_bench() {
+fn item_10_alone_passes_on_its_own_bench() {
     let s = Scene::new("said-alone", "good");
     let (v, lines) = s.verify(&[10]);
     let shown = lines.join("\n");
