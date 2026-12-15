@@ -12,9 +12,11 @@
 mod claude_fake;
 mod worker_common;
 
-use claude_fake::{fake_claude, fake_claude_version, seed_passed, take_lock_retrying};
+use claude_fake::{
+    fake_claude, fake_claude_version, seed_passed, seed_passed_with, take_lock_retrying,
+};
 use foreman::claude_versions::{Paths, read_record};
-use foreman::cmd_claude_check::{Setup, verify_items};
+use foreman::cmd_claude_check::{Setup, check_print, verify_items};
 use foreman::cmd_run::runs_dir;
 use foreman::exit;
 use foreman::worker::message::{Launch, read_order, run_dir};
@@ -406,6 +408,36 @@ fn nothing_verified_checks_first_then_uses_the_copy() {
     );
     let (record, _) = read_record(&s.paths).unwrap();
     assert_eq!(record.passed.len(), 1);
+}
+
+/// 只有用舊檢查驗過的紀錄（學舊程式寫的，沒有檢查指紋）：當成沒驗過，開場先在前景驗同一版，
+/// 拿已經複製好的那一份驗，過了記成用現在這套檢查驗過。拿掉 `Record::passed` 比指紋這列會紅（直接用舊紀錄、不先驗）。
+#[test]
+fn passes_from_an_old_check_are_checked_again() {
+    let s = Scene::new("old-print");
+    let fake = fake_claude(&s.bin, "good");
+    let copy = seed_passed_with(&s.paths, &fake, "2.1.346", 1, "");
+    let mut run = s.run();
+    run.wait_line(
+        "檢查改過了，用舊檢查驗過的不算：先重驗 2.1.346",
+        Duration::from_secs(10),
+    );
+    // 不能等「驗過的那一份」：重驗開頭那行「拿驗過的那一份再驗」也含這幾個字，會在驗到一半就停掉。
+    run.wait_line("驗 2.1.346：過了", Duration::from_secs(400));
+    run.wait_line("AI 格子交給工人做", Duration::from_secs(10));
+    run.signal("TERM");
+    assert_eq!(
+        run.wait(Duration::from_secs(10)).code(),
+        Some(0),
+        "{}",
+        run.text()
+    );
+    let text = run.text();
+    assert!(text.contains("已經驗過，拿驗過的那一份再驗"), "{text}");
+    let (record, _) = read_record(&s.paths).unwrap();
+    assert_eq!(record.passed.len(), 1);
+    assert_eq!(record.passed[0].path, copy);
+    assert_eq!(record.passed[0].check_print, check_print());
 }
 
 /// 一份驗過的都沒有、先驗沒過：印原因、結束碼 78，不起 AI 格子。

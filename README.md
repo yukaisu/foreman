@@ -483,7 +483,7 @@ python3 -c 'import sqlite3,sys; c=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro"
 |---|---|---|---|
 | `order.json` | 控制程式（起工人之前） | 工人 | 派工單：哪件工作、第幾格、題目、AI 怎麼啟動、多久報一次平安 |
 | `beat.json` | 工人（每隔一段時間整檔換掉） | 控制程式 | 回報：第幾次、AI 還在不在、AI 最後一次有輸出是幾點、起 AI 前讀到的訂閱帳號（讀不到就沒有這欄） |
-| `result.json` | 工人（只寫一次） | 控制程式 | 結果：過、不過（帶原因）、沒做完（帶原因）；AI 報過對話編號就帶 `conversation_id`，讀到帳號就帶 `account`（跟回報的同一個） |
+| `result.json` | 工人（只寫一次） | 控制程式 | 結果：過、不過（帶原因）、沒做完（帶原因）；AI 報過對話編號就帶 `conversation_id`，讀到帳號就帶 `account`（跟回報的同一個）；AI 交了「做了什麼、改了哪些檔」就帶 `files_said`，跟取回的清單對照的結果在 `files_check`（見「AI 交的改檔清單」） |
 | `ai-stderr.log` | AI 的錯誤輸出 | 人 | 查問題用，接在後面寫 |
 | `changes.json` | 工人（AI 結束後、寫結果之前） | 人 | 這一格 AI 新增、改過、刪掉了哪些檔；派工單有 `"collect":"copy"` 才有 |
 | `changes/` | 工人 | 人 | 新增與改過的檔各一份，照原本的路徑放 |
@@ -546,13 +546,23 @@ cat "$RUN/result.json"
 - **只看 AI 的資料夾**：清單只比 AI 的資料夾前後。AI 改了資料夾以外的檔不會出現在清單；假 AI 只在自己的資料夾做事，但真的 Claude Code（見下一段）沒有被關起來，改得到你改得到的任何地方。
 - **不收的**：AI 被別人砍掉、沒寫結果的那一次（它改的檔由同一格下一次執行的清單涵蓋）；跑檢查腳本的格子。舊的清單、複製出來的檔與底不會自動清。
 
+### AI 交的改檔清單
+
+AI 說「過」時不只聽它說：它交結果時要一起交「做了什麼」（`did`）與「改了哪些檔」（`files`，每筆路徑與 `added`／`modified`／`deleted`），工人收回改動之後拿它對上面那張取回的清單（`foreman run` 派的格子一律對）。跑指令順便產生一大批檔的資料夾可以寫進 `bulk_dirs`（例如 `build/`），底下的檔不必一個個列，但不能寫整個資料夾。
+
+- **對上**：照舊過，`result.json` 的 `files_check.verdict` 是 `matched`。
+- **對不上**（說改了卻沒變、改了卻沒列、種類寫錯、同一個檔列兩種）：工人接回同一段對話補正一輪，題目逐條寫差在哪；補正後對上算過（`files_check.rounds` 是 2，第一輪差在哪記在 `first_gaps`）。還是對不上、補正那輪說過卻沒交清單、或 AI 沒報對話編號沒法補正：這一格算沒做完，原因寫「AI 說這格過了，但它交的改檔清單跟實際改動對不上（N 處）：」接逐條，工作停下等你。不走步驟表的「不過」：那會退回表裡指定的格子，常常不是列錯的這一格。
+- **對不了的不算錯**：AI 列的路徑在它的資料夾外面、在任一層 `.git` 底下，或取回的清單上檔名不是 UTF-8 的，工人看不到實際有沒有改，記在 `files_check.unverifiable`。
+- **重來的那一次**：同一格同一次進格前面被砍或出錯重試過，題目最後一句請 AI 把前面幾次改的也列進來（跟取回的清單一樣是累計的）。
+- **只在 AI 說「過」時對**：說不過照步驟表走；假 AI 沒交清單（沒寫 `fake: files`）也不對。
+
 ### 叫真的 Claude Code
 
 `foreman run --ai claude` 把 AI 格子交給真的 Claude Code，不加就是假 AI。先在同一個終端機確認 `claude` 找得到、已經用訂閱登入（`claude` 能開對話就是登入了）；它會用你的訂閱額度。`foreman run` 啟動時在自己的 PATH 找 `claude`（只看絕對路徑的資料夾），找不到印 `找不到 claude：PATH 裡每個資料夾都沒有（--ai claude 要先裝好 Claude Code 並登入）`、結束碼 2，一輪都不巡。找到之後只用在這台機器驗過的版本（見下面〈Claude Code 升版怎麼驗〉）：第一次用時會先驗約 3 分鐘。登入過期這裡驗不出來：第一格會以「Claude Code 回報出錯」停下等你，重新登入後用 `job retry` 再跑。
 
 這台機器有「新版套件上傳滿 7 天才准裝」這類包在安裝工具外面的擋法時，加 `--ai-path-prepend <放那道擋的資料夾>`，把它排到 AI 找程式的最前面；不排最前面，AI 會直接找到真的安裝工具、繞過那道擋。沒給時開場印 `沒設 --ai-path-prepend：AI 裝套件不會經過你放在前面的那道擋`。
 
-走一遍（在 repo 根目錄；第一次會先驗約 3 分鐘、約 13 次最便宜模型的呼叫，之後叫一次）：
+走一遍（在 repo 根目錄；第一次會先驗約 3 分鐘、約 14 次最便宜模型的呼叫，之後叫一次）：
 
 ```
 DB=/tmp/foreman-claude-demo.db
@@ -613,8 +623,11 @@ Claude Code 自己會升版（一兩天一版）。控制程式只從「在這�
 7. AI 新增、修改、刪掉的檔，工人取回的清單一筆不差
 8. 對話長到快滿，Claude Code 自己把前面整理成摘要後接著做完：這一項的 AI 多帶 `CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000`（多長算快滿，允許的最小值）與 `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=50`（到五成就整理；再低的話 Claude Code 開場自帶的說明整理完還在門檻上，每讀一段就整理，連三次後它自己停下，見程式裡 `COMPACT_ENV` 的說明），叫它分段讀一個大檔、把最後一行抄下來；Claude Code 至少要整理一次、抄得對、結果是過
 9. 你在別處接過同一段對話說了一句，控制程式接回時 AI 聽得到：第一次執行 AI 沒聽過暗號、回報不過；檢查自己起一支 Claude Code 用 `--resume` 接同一段對話說暗號（代替你在 VSCode 打開它），再照 `foreman job retry` 同一條路再試；第二次要接回同一段對話、寫出那個暗號
+10. AI 交的改檔清單照表格填了，跟工人取回的對得上（模型列錯、補正後還是對不上算沒驗成；Claude Code 沒把表格的新欄位交出來算沒過）
 
-手動驗一版（約 3 分鐘、約 13 次最便宜模型的呼叫，其中第 8 項一次讀進約 9 萬 token；`--db` 跟 `foreman run` 用的同一份）：
+驗過的紀錄記著當時那套檢查的指紋（AI 要照填的表格、每一項的題目與名字）。之後這套檢查改了，用舊檢查驗過的版本當沒驗過：下一次開 `foreman run --ai claude` 先在前景重驗一輪，拿已經複製好的那一份驗。
+
+手動驗一版（約 3 分鐘、約 14 次最便宜模型的呼叫，其中第 8 項一次讀進約 9 萬 token；`--db` 跟 `foreman run` 用的同一份）：
 
 ```
 cargo run -q --locked -p foreman -- claude-check --candidate "$(command -v claude)" --db /tmp/foreman-claude-demo.db
@@ -634,7 +647,7 @@ cargo run -q --locked -p foreman -- claude-check --candidate "$(command -v claud
 
 開著不關時，每 10 分鐘看一次 PATH 上那支換版了沒（捷徑指到的檔沒變就不再跑 `--version`）：
 
-- 新版沒驗過：在背景驗（跟手動跑 `claude-check` 同一套檢查，算控制程式自己驗的），巡查照常推其他工作。過了印 `換到 Claude Code <新版>：之後新派的工人用它；已經在跑的工人照舊用 <舊版> 做完`；已經在跑的工人不受影響。
+- 新版沒驗過：在背景驗（跟手動跑 `claude-check` 同一套每一項，算控制程式自己驗的），巡查照常推其他工作。過了印 `換到 Claude Code <新版>：之後新派的工人用它；已經在跑的工人照舊用 <舊版> 做完`；已經在跑的工人不受影響。
 - 沒過、沒驗成還沒到再試的時間、四次都沒驗成、讀不到版本：繼續用舊版，原因只印一次（開場印過的開著時不再印）。沒驗成到了再試的時間會再驗；你手動驗過的版本，下一次看版本時換過去。
 - 背景驗當掉（foreman 自己的程式出錯，印 `背景驗 Claude Code <版本> 當掉了…`），或驗完紀錄裡卻沒有那一版的結果（讀不到複製那份的版本號、過了卻寫不進紀錄，印 `背景驗 Claude Code <版本> 結束了，紀錄裡卻沒有結果…`，原因在它上面那幾行 `驗 …`）：這次開著不再驗那一版；當掉請回報。重開會再驗。
 - 正在用的那一份被刪掉、或你手動重驗它沒過：退回上一個驗過的、繼續跑，印 `正在用的 Claude Code <版本> 那一份不見了：退回上一個驗過的 <舊版>，之後新派的工人用它`；沒有上一個才以結束碼 78 停。複製被刪掉的那一版之後會被當成沒驗過、在背景重驗。
@@ -651,7 +664,7 @@ PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_real 
 PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_real -- --ignored --test-threads=1 --nocapture
 ```
 
-第一道應該看到 `超過 30 天的對話紀錄：跑前 N 份、跑後 N 份`（兩個數一樣）與 `test result: ok. 1 passed`；數字變少就停下、不要再跑（Claude Code 清掉了你的舊對話紀錄）。第二道約五分鐘、約十六次模型呼叫（第 2 支跑 `claude-check` 每一項，跑完也數一次舊對話紀錄；要一起驗 7 天那道擋，加環境變數 `FOREMAN_TEST_AI_PATH_PREPEND=<那個資料夾>`），最後 `test result: ok. 3 passed`。紅了先看它貼出的 `ai-stderr.log` 與結果：原因是「Claude Code 回報出錯」多半是登入過期或額度用完，重新登入或等額度回來再跑。第 2 支沒過時，第 1、3 支會跟著等不到結果（版本沒驗過，控制程式不起 AI），先看第 2 支印的是哪一項。
+第一道應該看到 `超過 30 天的對話紀錄：跑前 N 份、跑後 N 份`（兩個數一樣）與 `test result: ok. 1 passed`；數字變少就停下、不要再跑（Claude Code 清掉了你的舊對話紀錄）。第二道約五分鐘、約十七次模型呼叫（第 2 支跑 `claude-check` 每一項，跑完也數一次舊對話紀錄；要一起驗 7 天那道擋，加環境變數 `FOREMAN_TEST_AI_PATH_PREPEND=<那個資料夾>`），最後 `test result: ok. 3 passed`。紅了先看它貼出的 `ai-stderr.log` 與結果：原因是「Claude Code 回報出錯」多半是登入過期或額度用完，重新登入或等額度回來再跑。第 2 支沒過時，第 1、3 支會跟著等不到結果（版本沒驗過，控制程式不起 AI），先看第 2 支印的是哪一項。
 
 一格 AI 連跑兩小時，控制程式不會把它當成卡住收掉或重派，另外一支 `crates/foreman/tests/claude_long.rs` 驗，不在上面那道裡（要兩個多小時）。改到工人回報、巡查續期與過期、步驟表時限的人，或想確認新版 Claude Code 撐得住長時間的人跑：
 
@@ -711,11 +724,11 @@ journalctl --user -u foreman-demo-j7-r3.service --no-pager
 
 `foreman run` 走到 AI 格子時，由 `crates/foreman/src/worker/watch.rs` 起工人、看著它。每秒一輪做這幾件事：
 
-- 起工人之前，先問系統這件工作還有沒有別的工人活著；有就請它收、這一輪不起，等它真的不在了才起。所以同一件工作同時最多一個工人。
+- 起工人之前，先看系統這件工作還有沒有別的工人活著；有就請它收、這一輪不起，等它真的不在了才起。所以同一件工作同時最多一個工人。「哪些工人活著」一輪只問系統一次，這一輪自己起的當場記進去。
 - 工人交了結果，照結果讓工作往下走。
 - 工人沒交結果就不在了（被砍、當掉）：記成「工人不見了」，同一格換一個執行編號重做；連續不見到第 4 次就停下等你。
 - 工人還在、卻太久沒回報（卡住）：請系統收掉它；請了還不走就強制砍，工作停下等你，原因寫「工人收不掉」。
-- 取消或暫停的工作，它的工人每一輪請收，不會重派；暫停的等你重新按開始才重做那一格。
+- 取消或暫停的工作，它的工人請系統收一次（系統回成功就不再請，失敗下一輪再請），30 秒後還在就強制砍，不會重派；暫停的等你重新按開始才重做那一格。
 
 控制程式自己停了一陣子才回來（重開、機器睡眠），回來那一輪不判卡住：那段時間是控制程式沒在看，不是工人沒回報。
 
@@ -781,6 +794,14 @@ cargo test --locked -p foreman --test swap_kill -- --ignored --nocapture thousan
 SEED=1796880967   # 換成你那次第一行印的種子
 FOREMAN_SWAP_KILL_SEED="$SEED" cargo test --locked -p foreman --test swap_kill -- --nocapture
 ```
+
+要看系統服務變慢時一輪還在不在 1 秒內（換掉巡查或工人的寫法之後），在千件版前面加兩個設定：每次系統指令多等 0.03 秒（PATH 前面放 `crates/foreman/tests/fixtures/slow-systemd`，等多久用 `FOREMAN_SLOW_SYSTEMD=<秒>` 改），而且有一輪到 1 秒就算失敗：
+
+```
+FOREMAN_SWAP_KILL_MAX_TICK_MS=1000 PATH="$PWD/crates/foreman/tests/fixtures/slow-systemd:$PATH" cargo test --locked -p foreman --test swap_kill -- --ignored --nocapture thousand
+```
+
+結果表「巡一輪最長」那行要小於 1000 毫秒，「超過 1 秒的 0 輪」。
 
 按 Ctrl-C 中斷過的話，照下面 `worker_kill` 那段最後的做法，用開場印的工人名字開頭收掉留下的工人。
 
@@ -895,7 +916,7 @@ cargo run -q --locked -p foreman -- job new examples/tables/demo-program.toml --
 cargo run -q --locked -p foreman -- run --ledger "$LEDGER" --tables examples/tables --db "$DB"
 ```
 
-應該看到開場三行 `巡查開始：資料檔 /tmp/foreman-run-demo.db，每 1 秒一輪。…`、`AI 格子交給工人做（假 AI；要叫真的 Claude Code 加 --ai claude），每次執行的資料夾在 /tmp/foreman-run-demo.db-runs，AI 的資料夾在 /tmp/foreman-run-demo.db-work` 與 `指令通道：/tmp/foreman-run-demo.db.sock（控制程式開著時，job 的寫入指令從這裡送進來）`，接著每秒一行 `第 1 輪：做了 1 筆`、`第 2 輪：做了 1 筆`、`第 3 輪：做了 1 筆`，之後沒事做的輪不印。按一次 Ctrl-C，做完那一輪就停，最後一行是 `停了：共巡 N 輪、做了 3 筆、跑了 N 秒；一輪最長 N 毫秒、平均 N 毫秒。`，結束碼 0。這時 `job show 1` 的第一行是 `工作 1「跑巡查」：本週，走完了（第 4 版）`，`cat "$LEDGER"` 是三行，每格一把鑰匙。
+應該看到開場三行 `巡查開始：資料檔 /tmp/foreman-run-demo.db，每 1 秒一輪。…`、`AI 格子交給工人做（假 AI；要叫真的 Claude Code 加 --ai claude），每次執行的資料夾在 /tmp/foreman-run-demo.db-runs，AI 的資料夾在 /tmp/foreman-run-demo.db-work` 與 `指令通道：/tmp/foreman-run-demo.db.sock（控制程式開著時，job 的寫入指令從這裡送進來）`，接著每秒一行 `第 1 輪：做了 1 筆`、`第 2 輪：做了 1 筆`、`第 3 輪：做了 1 筆`，之後沒事做的輪不印。按一次 Ctrl-C，做完那一輪就停，最後一行是 `停了：共巡 N 輪、做了 3 筆、跑了 N 秒；一輪最長 N 毫秒、平均 N 毫秒；最慢那輪：系統指令 N 次 N 毫秒、寫資料檔 N 次 N 毫秒。`，結束碼 0。哪一輪花了 1 秒以上會當場多印一行 `慢：第 N 輪花了 N 毫秒：系統指令 N 次 N 毫秒、寫資料檔 N 次 N 毫秒、留到下一輪的待辦 N 件`，平常不會出現；一輪處理要做的事最多花 0.3 秒，做不完的留到下一輪接著做。這時 `job show 1` 的第一行是 `工作 1「跑巡查」：本週，走完了（第 4 版）`，`cat "$LEDGER"` 是三行，每格一把鑰匙。
 
 - `--ledger`：假的對外動作（`fake-external`）寫在哪個檔，就是上面說的流水帳。現在程式格子能做的對外動作只有假的，所以一定要給；接上真的對外動作後拿掉。檔第一次記才建，放它的資料夾要先在。最後一行寫到一半（被砍、斷電）算那次沒寫，下次寫之前切掉；指到的檔最後一行看不出是流水帳寫的（例如打錯指到別的檔），每輪報錯、不動那個檔。
 - `--tables`：開子工作時去哪個資料夾找表。

@@ -287,6 +287,8 @@ fn existing_result_means_no_second_run() {
         result_line_at: None,
         account: None,
         compactions: 0,
+        files_said: None,
+        files_check: None,
     };
     write_finish(&dir, &old).unwrap();
     let before = std::fs::read(dir.join(RESULT_FILE)).unwrap();

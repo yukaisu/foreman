@@ -1,6 +1,6 @@
 //! 真的叫 Claude Code 的三支測試：經過控制程式啟動並交回結果、跑 `foreman claude-check` 每一項、砍掉接回。
 //!
-//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約十六次模型呼叫（最便宜的模型；第 2 支跑 `claude-check` 每一項約十三次，第 3 支會起兩次）。
+//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約十七次模型呼叫（最便宜的模型；第 2 支每一項約一兩次、共約十四次，第 3 支會起兩次）。
 //! 誰在什麼時候跑：改到 worker/claude.rs、worker/launch.rs、工人起 AI 那一段或 `claude-check` 的人，合併前在本機跑
 //!   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_real -- --ignored --test-threads=1 --nocapture
 //! （`claude` 要在 PATH 裡；模型換成別的用環境變數 FOREMAN_TEST_MODEL；第 2 支要驗 7 天那道擋時，用環境變數
@@ -194,7 +194,7 @@ fn killed_halfway_resumes_the_same_conversation() {
     assert_eq!(stage.talk(job), Some(first_talk));
 }
 
-/// 2. 跑 `foreman claude-check`：每一項都過（升版當天控制程式自己跑的就是這一套），而且跑完 PATH 上那支 `claude`
+/// 2. 跑 `foreman claude-check`：每一項全過（升版當天控制程式自己跑的就是這一套），而且跑完 PATH 上那支 `claude`
 ///    指到的檔沒變（控制程式叫起來的 AI 帶了關自動更新的設定，沒有把 Claude Code 升版）。
 #[test]
 #[ignore = "要訂閱登入、會用訂閱額度；合併前在本機跑，見檔頭"]
@@ -229,7 +229,7 @@ fn claude_check_passes_every_item() {
     );
     println!("{text}");
     assert_eq!(out.status.code(), Some(0), "沒有每一項都過：\n{text}");
-    for n in 1..=foreman::cmd_claude_check::TITLES.len() {
+    for n in foreman::cmd_claude_check::items() {
         assert!(
             text.lines()
                 .any(|l| l.contains(&format!("：{n:>2} ")) && l.contains("  過")),

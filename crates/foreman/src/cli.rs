@@ -57,7 +57,7 @@ pub const USAGE: &str = "用法：
   foreman selfcheck [--db <資料檔>]   換新版之前，用這一版拿資料檔的副本試一遍改版與讀回；原本的資料檔不動
   foreman claude-check --candidate <claude 路徑> [--db <資料檔>] [--model <模型>] [--ai-path-prepend <資料夾>]
                                       拿這一版 Claude Code 在這台機器跑固定的幾項檢查，過了控制程式才會用它
-                                      （約 3 分鐘、約 13 次最便宜模型的呼叫；0 過、1 沒過、75 沒驗成或另一個驗正在跑）
+                                      （每項約一兩次最便宜模型的額度；0 過、1 沒過、75 沒驗成或另一個驗正在跑）
   foreman worker <執行資料夾>          照資料夾裡的派工單叫 AI 做一格，結果寫回同一個資料夾
   foreman fake-ai [--record <檔>]      測試用的假 AI：照輸入裡 fake: 開頭的行演，可另記起落紀錄
   foreman --version

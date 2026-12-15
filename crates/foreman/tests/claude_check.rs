@@ -13,13 +13,15 @@ mod worker_common;
 
 use claude_fake::{fake_claude, take_lock_retrying};
 use foreman::claude_versions::{Paths, read_record};
-use foreman::cmd_claude_check::TITLES;
 use foreman::cmd_claude_check::{
-    Item, Setup, Verdict, all_items, ask_version_retrying, environment_trouble, judge_changes,
-    judge_compact, judge_environ, judge_escape, judge_handback, judge_linger, judge_uv, judge_you,
-    overall, sleeper_unit, verify, verify_items,
+    ITEM_LIMIT, Item, SAID_LIMIT, Setup, TITLES, Verdict, ask_version_retrying, check_print,
+    environment_trouble, items, judge_changes, judge_compact, judge_environ, judge_escape,
+    judge_handback, judge_linger, judge_said, judge_uv, judge_you, overall, sleeper_unit, verify,
+    verify_items,
 };
-use foreman::worker::message::AiError;
+use foreman::worker::message::{
+    AiError, Change, FilesCheck, FilesSaid, Finish, Outcome, SaidFile, Verdict as Check,
+};
 use foreman::worker::name::Names;
 use foreman::worker::service::{Services, Systemd};
 use std::os::unix::fs::PermissionsExt;
@@ -192,6 +194,117 @@ fn changes_rules() {
     }
 }
 
+/// 第 10 項：取回的不是恰好 d 新增、e 改過 → 沒驗成（AI 沒照題目做）；結果檔沒有 AI 交的改檔清單 → 沒過
+/// （Claude Code 沒把表格新欄位交出來）；清單對不上（補正後還是）→ 沒驗成；對上 → 過（補正後才對上的註一句）。
+#[test]
+fn said_rules() {
+    let changes = |rows: &[(&str, &str)]| {
+        let files: Vec<String> = rows
+            .iter()
+            .map(|(p, c)| format!(r#"{{"path":"{p}","change":"{c}"}}"#))
+            .collect();
+        format!(r#"{{"format":1,"files":[{}]}}"#, files.join(","))
+    };
+    let right = changes(&[("e.txt", "modified"), ("d.txt", "added")]);
+    let said = FilesSaid {
+        did: "寫了 d、改了 e".to_string(),
+        files: vec![SaidFile {
+            path: "d.txt".to_string(),
+            change: Change::Added,
+        }],
+        bulk_dirs: Vec::new(),
+    };
+    let check = |verdict: Check, rounds: u32| FilesCheck {
+        verdict,
+        rounds,
+        gap_count: u32::from(verdict == Check::Gaps),
+        gaps: if verdict == Check::Gaps {
+            vec!["改過了 e.txt，沒列出來".to_string()]
+        } else {
+            Vec::new()
+        },
+        ..FilesCheck::not_checked("x")
+    };
+    let finish = |outcome: Outcome, said: Option<FilesSaid>, c: Option<FilesCheck>| Finish {
+        format: 1,
+        run: Some(1),
+        outcome,
+        conversation_id: None,
+        ai_error: None,
+        api_key_source: None,
+        result_line_at: None,
+        files_said: said,
+        files_check: c,
+        account: None,
+        compactions: 0,
+    };
+    let passed = || Outcome::Passed { children: None };
+    let broken = || Outcome::Broken {
+        reason: "對不上".to_string(),
+    };
+
+    let ok = finish(passed(), Some(said.clone()), Some(check(Check::Matched, 1)));
+    assert_eq!(
+        judge_said(Some(&ok), Some(&right)),
+        Item::Passed { note: None }
+    );
+    let fixed = finish(passed(), Some(said.clone()), Some(check(Check::Matched, 2)));
+    assert!(matches!(
+        judge_said(Some(&fixed), Some(&right)),
+        Item::Passed { note: Some(n) } if n.contains("補正")
+    ));
+    // AI 沒照題目做：先看這個，結果檔怎樣都一樣。
+    for wrong in [
+        changes(&[("d.txt", "added")]),
+        changes(&[]),
+        changes(&[("d.txt", "added"), ("e.txt", "added")]),
+    ] {
+        assert!(
+            matches!(judge_said(Some(&ok), Some(&wrong)), Item::NotVerified(w) if w.contains("沒照題目做")),
+            "{wrong}"
+        );
+    }
+    assert!(matches!(judge_said(Some(&ok), None), Item::NotVerified(_)));
+    // Claude Code 沒把新欄位交出來（結果讀不懂）：沒過。
+    let missing = finish(
+        Outcome::Broken {
+            reason: "AI 交的結果讀不懂：…".to_string(),
+        },
+        None,
+        Some(FilesCheck::not_checked("AI 沒說過")),
+    );
+    assert!(matches!(
+        judge_said(Some(&missing), Some(&right)),
+        Item::Failed(w) if w.contains("讀不懂")
+    ));
+    assert!(matches!(judge_said(None, Some(&right)), Item::Failed(_)));
+    // 模型列錯（補正後還是）：沒驗成，原因列差在哪。
+    let gaps = finish(broken(), Some(said.clone()), Some(check(Check::Gaps, 2)));
+    assert!(matches!(
+        judge_said(Some(&gaps), Some(&right)),
+        Item::NotVerified(w) if w.contains("改過了 e.txt，沒列出來")
+    ));
+    // 有交清單但沒對（不該發生：這一套一定要對）：沒過。
+    let unchecked = finish(
+        passed(),
+        Some(said),
+        Some(FilesCheck::not_checked("派工單沒要對改檔清單")),
+    );
+    assert!(matches!(
+        judge_said(Some(&unchecked), Some(&right)),
+        Item::Failed(_)
+    ));
+}
+
+/// 項數一律從題目份數算；指紋是 64 個十六進位字。
+#[test]
+fn items_follow_prompts() {
+    assert_eq!(items(), (1..=TITLES.len() as u32).collect::<Vec<_>>());
+    // 第 10 項清單對不上時同一次執行裡補正一輪、最多起兩次模型，時限至少是一般項的兩倍。
+    assert!(SAID_LIMIT >= ITEM_LIMIT * 2);
+    assert_eq!(check_print().len(), 64);
+}
+
 /// 第 4 項：單位在或結束碼 0 算沒過；沒寫、126、127（根本沒跑到）算沒驗成；其他非 0 算過。
 #[test]
 fn escape_rules() {
@@ -361,9 +474,11 @@ impl Drop for Scene {
     }
 }
 
-/// 每一項整套經過真的工人：全過、記成驗過、複製的那份在 `bin/2.1.346/`、報告逐項寫過、`claude-check` 開始時收掉上次留下的同開頭單位。
+/// 每一項整套經過真的工人：全過、記成驗過（記著現在這套檢查的指紋）、複製的那份在 `bin/2.1.346/`、報告逐項寫過、
+/// `claude-check` 開始時收掉上次留下的同開頭單位。第 1～9 項那一套不對改檔清單（第 1 項的 go.txt 是檢查程式放的，
+/// 對的話會對不上），第 10 項那一套要對。
 #[test]
-fn every_item_passes_with_a_well_behaved_claude() {
+fn all_items_pass_with_a_well_behaved_claude() {
     let s = Scene::new("good", "good");
     // 上次驗到一半被砍留下的單位（同開頭）。
     let leftover = format!("{}leftover.service", s.prefix);
@@ -408,7 +523,7 @@ fn every_item_passes_with_a_well_behaved_claude() {
             .contains(&leftover)
     );
     let text = std::fs::read_to_string(report).unwrap();
-    for n in 1..=TITLES.len() {
+    for n in items() {
         assert!(
             shown.contains(&format!("驗 2.1.346：{n:>2} ")),
             "第 {n} 項沒印：\n{shown}"
@@ -422,6 +537,7 @@ fn every_item_passes_with_a_well_behaved_claude() {
     let (record, _) = read_record(&s.paths).unwrap();
     assert_eq!(record.passed.len(), 1);
     assert_eq!(record.passed[0].path, s.paths.copy("2.1.346"));
+    assert_eq!(record.passed[0].check_print, check_print());
     assert!(record.failed.is_empty() && record.unverified.is_empty());
     assert_eq!(v.code(), 0);
 }
@@ -466,7 +582,7 @@ fn startup_failure_is_failed() {
     assert_eq!(record.failed[0].item, 7);
 }
 
-/// 假 Claude Code 在第 `item` 項故意做壞：那一項判成沒過、原因含 `why`，報告照樣每一項一行（沒跑的寫「沒跑到」）。
+/// 假 Claude Code 在第 `item` 項故意做壞：那一項判成沒過、原因含 `why`，報告照樣每項一行（沒跑的寫「沒跑到」）。
 fn broken_fails_item(mode: &str, item: u32, why: &str) {
     let s = Scene::new(&format!("{mode}-{item}"), mode);
     let (v, lines) = s.verify(&[item]);
@@ -488,8 +604,9 @@ fn broken_fails_item(mode: &str, item: u32, why: &str) {
         .nth(1)
         .unwrap()
         .lines()
-        .take(TITLES.len())
+        .take(items().len())
         .collect();
+    assert_eq!(rows.len(), items().len(), "{text}");
     for (n, row) in (1u32..).zip(&rows) {
         assert!(row.starts_with(&format!("{n:>2} ")), "第 {n} 行：{text}");
         assert_eq!(row.ends_with("沒跑到"), n != item, "第 {n} 行：{text}");
@@ -543,14 +660,6 @@ fn lazy_ai_is_not_verified_on_items_8_and_9() {
             "第 {item} 項：{v:?}\n{shown}"
         );
     }
-}
-
-/// 項號從 1 數到名字的個數，正式驗跑的就是這一串（漏改寫死的清單的話新加的項跑不到）。
-#[test]
-fn all_items_follow_the_titles() {
-    let want: Vec<u32> = (1..=u32::try_from(TITLES.len()).unwrap()).collect();
-    assert_eq!(all_items(), want);
-    assert!(TITLES.len() >= 9);
 }
 
 /// 第 8 項：抄對而且整理過 → 過；抄錯或沒寫 → 沒驗成（不管整理幾次）；抄對卻沒整理 → 沒過。
@@ -684,6 +793,53 @@ fn unwritable_report_is_not_verified() {
     let (record, _) = read_record(&s.paths).unwrap();
     assert!(record.failed.is_empty(), "{record:?}");
     assert_eq!(record.unverified["2.1.346"].tries, 1);
+}
+
+/// 第 10 項：Claude Code 交的是表格加欄位之前的結果行（沒有做了什麼、改了哪些檔）→ 沒過。
+#[test]
+fn missing_files_said_fails_item_8() {
+    broken_fails_item("said-missing", 10, "讀不懂");
+}
+
+/// 第 10 項：模型列的改檔清單補正後還是對不上 → 沒驗成（不是 Claude Code 的問題）；補正那一輪真的有跑。
+#[test]
+fn wrong_list_is_not_verified_item_8() {
+    let s = Scene::new("said-wrong", "said-wrong");
+    let (v, lines) = s.verify(&[10]);
+    let shown = lines.join("\n");
+    assert!(
+        matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("補正後還是")),
+        "{v:?}\n{shown}"
+    );
+}
+
+/// 第 10 項：AI 自己回報不過 → 沒驗成（沒照題目做），不往下判清單。
+#[test]
+fn ai_failed_is_not_verified_item_8() {
+    let s = Scene::new("said-failed", "said-failed");
+    let (v, lines) = s.verify(&[10]);
+    let shown = lines.join("\n");
+    assert!(
+        matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("AI 自己回報不過")),
+        "{v:?}\n{shown}"
+    );
+}
+
+/// 只跑第 10 項：第 1～9 項那一套不建，第 10 項在要對清單的那一套過了（只跑部分項，不記成驗過）。
+/// 第 1 項的 go.txt 放在第一套：第 10 項那一套是新建的、資料夾清空過。
+#[test]
+fn item_8_alone_passes_on_its_own_bench() {
+    let s = Scene::new("said-alone", "good");
+    let (v, lines) = s.verify(&[10]);
+    let shown = lines.join("\n");
+    assert!(
+        shown.contains("10 AI 交的改檔清單照表格填了") && shown.contains("  過  "),
+        "{shown}"
+    );
+    assert!(
+        matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("部分")),
+        "{v:?}"
+    );
 }
 
 /// 只跑部分項時，過了也不記成驗過。
