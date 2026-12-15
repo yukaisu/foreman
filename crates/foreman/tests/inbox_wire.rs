@@ -12,7 +12,7 @@
 use foreman::inbox::wire::{self, Ask, FORMAT, NewAsk, RESTART, Reply, Request};
 use foreman::store::{
     Applied, DropTrial, Dropped, Edit, Move, Opening, Publish, PublishOutcome, Published, Shelf,
-    StoreError, TableRefusal, Words,
+    StoreError, SwitchHow, TableRefusal, Words,
 };
 use foreman_core::decide::{Job, Refusal, Status};
 use foreman_core::place::Place;
@@ -143,9 +143,30 @@ fn every_ask() -> Vec<Ask> {
             name: "demo".to_string(),
             why: words("不試了"),
         }),
+        Ask::SwitchTable {
+            job: 1,
+            to: 2,
+            how: SwitchHow::MoveOn,
+            why: words("照新版"),
+            seen: 2,
+        },
+        Ask::SwitchTable {
+            job: 1,
+            to: 2,
+            how: SwitchHow::MoveBack {
+                to: "mockup".to_string(),
+            },
+            why: words("補看"),
+            seen: 2,
+        },
+        Ask::SwitchBack {
+            job: 1,
+            why: words("判錯了"),
+            seen: 3,
+        },
     ];
     // 每種都要在上面：多一種這裡編不過。
-    let mut seen = [false; 13];
+    let mut seen = [false; 16];
     for a in &asks {
         let i = match a {
             Ask::OpenJob(_) => 0,
@@ -165,6 +186,11 @@ fn every_ask() -> Vec<Ask> {
             },
             Ask::PublishTable(_) => 11,
             Ask::DropTrial(_) => 12,
+            Ask::SwitchTable { how, .. } => match how {
+                SwitchHow::MoveOn => 13,
+                SwitchHow::MoveBack { .. } => 14,
+            },
+            Ask::SwitchBack { .. } => 15,
         };
         seen[i] = true;
     }
@@ -289,11 +315,24 @@ fn every_error() -> Vec<StoreError> {
             name: "demo".to_string(),
             why: TableRefusal::NoTrial,
         },
+        StoreError::NoSuchVersion {
+            name: "demo".to_string(),
+            version: 3,
+        },
+        StoreError::SwitchRefused {
+            job: 1,
+            problems: vec!["不行".to_string()],
+        },
+        StoreError::SwitchMoved {
+            job: 1,
+            old: Some(1),
+        },
+        StoreError::NoSwitch { job: 1 },
     ]
     .into_iter()
     .chain(every_refusal().into_iter().map(StoreError::Refused))
     .collect::<Vec<_>>();
-    let mut seen = [false; 26];
+    let mut seen = [false; 30];
     for e in &all {
         let i = match e {
             StoreError::Locked { .. } => 0,
@@ -326,6 +365,10 @@ fn every_error() -> Vec<StoreError> {
                 TableRefusal::TrialIsCurrent => 24,
                 TableRefusal::NoTrial => 25,
             },
+            StoreError::NoSuchVersion { .. } => 26,
+            StoreError::SwitchRefused { .. } => 27,
+            StoreError::SwitchMoved { .. } => 28,
+            StoreError::NoSwitch { .. } => 29,
         };
         seen[i] = true;
     }
@@ -392,8 +435,8 @@ fn all_lines() -> Vec<String> {
     let mut out = Vec::new();
     for a in every_ask() {
         out.push(text(&Request {
-            format: 2,
-            schema: 10,
+            format: 3,
+            schema: 11,
             ask: a,
         }));
     }
@@ -420,24 +463,27 @@ fn all_lines() -> Vec<String> {
 
 /// 寫死的原文。紅了先把 `wire::FORMAT` 加一，再換成紅的訊息裡印的那份。
 const SAMPLES: &str = r#"
-{"format":2,"schema":10,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{"n":3,"ok":true,"s":"x"},"after":[1,2],"not_before":5,"moved_from":"C1","opening":"start_now","stream":"找書"}}}
-{"format":2,"schema":10,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{},"after":[],"not_before":null,"moved_from":null,"opening":"undecided","stream":null}}}
-{"format":2,"schema":10,"ask":{"move":{"job":1,"mv":"start","seen":2}}}
-{"format":2,"schema":10,"ask":{"move":{"job":1,"mv":{"to":"undecided"},"seen":2}}}
-{"format":2,"schema":10,"ask":{"move":{"job":1,"mv":{"to":"later"},"seen":2}}}
-{"format":2,"schema":10,"ask":{"move":{"job":1,"mv":{"to":"this_week"},"seen":2}}}
-{"format":2,"schema":10,"ask":{"move":{"job":1,"mv":{"to":"paused"},"seen":2}}}
-{"format":2,"schema":10,"ask":{"move":{"job":1,"mv":{"drop":{"reason":"不要了"}},"seen":2}}}
-{"format":2,"schema":10,"ask":{"move":{"job":1,"mv":{"merge_into":{"into":3}},"seen":2}}}
-{"format":2,"schema":10,"ask":{"approve":{"job":1,"run":4,"seen":2}}}
-{"format":2,"schema":10,"ask":{"reject":{"job":1,"run":4,"note":"再看","seen":2}}}
-{"format":2,"schema":10,"ask":{"retry":{"job":1,"run":4,"seen":2}}}
-{"format":2,"schema":10,"ask":{"give":{"job":1,"run":4,"fact":"size","value":5,"seen":2}}}
-{"format":2,"schema":10,"ask":{"edit":{"job":1,"edit":{"title":"新標題"},"seen":2}}}
-{"format":2,"schema":10,"ask":{"edit":{"job":1,"edit":{"stream":"找書"},"seen":2}}}
-{"format":2,"schema":10,"ask":{"edit":{"job":1,"edit":{"stream":null},"seen":2}}}
-{"format":2,"schema":10,"ask":{"publish_table":{"snapshot":{"fingerprint":"cd","body":"{}"},"trial":true,"why":"試新版"}}}
-{"format":2,"schema":10,"ask":{"drop_trial":{"name":"demo","why":"不試了"}}}
+{"format":3,"schema":11,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{"n":3,"ok":true,"s":"x"},"after":[1,2],"not_before":5,"moved_from":"C1","opening":"start_now","stream":"找書"}}}
+{"format":3,"schema":11,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{},"after":[],"not_before":null,"moved_from":null,"opening":"undecided","stream":null}}}
+{"format":3,"schema":11,"ask":{"move":{"job":1,"mv":"start","seen":2}}}
+{"format":3,"schema":11,"ask":{"move":{"job":1,"mv":{"to":"undecided"},"seen":2}}}
+{"format":3,"schema":11,"ask":{"move":{"job":1,"mv":{"to":"later"},"seen":2}}}
+{"format":3,"schema":11,"ask":{"move":{"job":1,"mv":{"to":"this_week"},"seen":2}}}
+{"format":3,"schema":11,"ask":{"move":{"job":1,"mv":{"to":"paused"},"seen":2}}}
+{"format":3,"schema":11,"ask":{"move":{"job":1,"mv":{"drop":{"reason":"不要了"}},"seen":2}}}
+{"format":3,"schema":11,"ask":{"move":{"job":1,"mv":{"merge_into":{"into":3}},"seen":2}}}
+{"format":3,"schema":11,"ask":{"approve":{"job":1,"run":4,"seen":2}}}
+{"format":3,"schema":11,"ask":{"reject":{"job":1,"run":4,"note":"再看","seen":2}}}
+{"format":3,"schema":11,"ask":{"retry":{"job":1,"run":4,"seen":2}}}
+{"format":3,"schema":11,"ask":{"give":{"job":1,"run":4,"fact":"size","value":5,"seen":2}}}
+{"format":3,"schema":11,"ask":{"edit":{"job":1,"edit":{"title":"新標題"},"seen":2}}}
+{"format":3,"schema":11,"ask":{"edit":{"job":1,"edit":{"stream":"找書"},"seen":2}}}
+{"format":3,"schema":11,"ask":{"edit":{"job":1,"edit":{"stream":null},"seen":2}}}
+{"format":3,"schema":11,"ask":{"publish_table":{"snapshot":{"fingerprint":"cd","body":"{}"},"trial":true,"why":"試新版"}}}
+{"format":3,"schema":11,"ask":{"drop_trial":{"name":"demo","why":"不試了"}}}
+{"format":3,"schema":11,"ask":{"switch_table":{"job":1,"to":2,"how":"move_on","why":"照新版","seen":2}}}
+{"format":3,"schema":11,"ask":{"switch_table":{"job":1,"to":2,"how":{"move_back":{"to":"mockup"}},"why":"補看","seen":2}}}
+{"format":3,"schema":11,"ask":{"switch_back":{"job":1,"why":"判錯了","seen":3}}}
 {"ok":7}
 {"ok":{"version":4,"job":{"status":{"kind":"done"},"facts":{"n":1},"lists":{},"entries":{"0":1},"backs":{},"feedback":[],"last_run":2},"place":"this_week","started":true}}
 {"ok":{"name":"demo","version":2,"outcome":{"current":{"replaced":null}}}}
@@ -475,6 +521,10 @@ const SAMPLES: &str = r#"
 {"err":{"table":{"name":"demo","why":"no_current"}}}
 {"err":{"table":{"name":"demo","why":"trial_is_current"}}}
 {"err":{"table":{"name":"demo","why":"no_trial"}}}
+{"err":{"no_such_version":{"name":"demo","version":3}}}
+{"err":{"switch_refused":{"job":1,"problems":["不行"]}}}
+{"err":{"switch_moved":{"job":1,"old":1}}}
+{"err":{"no_switch":{"job":1}}}
 {"err":{"refused":"finished"}}
 {"err":{"refused":"not_now"}}
 {"err":{"refused":{"stale_run":{"current":3,"got":2}}}}
@@ -491,8 +541,8 @@ fn every_line_matches_the_frozen_sample_word_for_word() {
         SAMPLES.trim(),
         "改了通道格式：FORMAT 加一，再更新樣本。現在印出來的是：\n{got}"
     );
-    // 樣本是照第 2 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
-    assert_eq!(FORMAT, 2, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
+    // 樣本是照第 3 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
+    assert_eq!(FORMAT, 3, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
 }
 
 #[test]

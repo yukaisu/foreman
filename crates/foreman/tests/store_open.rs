@@ -10,7 +10,9 @@ mod store_common;
 use foreman::store::read::Reader;
 use foreman::store::schema::{self, MIGRATIONS, latest};
 use foreman::store::writer::Writer;
-use foreman::store::{By, Changed, NewJob, Opening, PUBLISH_ROLES, Read, StoreError, Words};
+use foreman::store::{
+    By, Changed, NewJob, Opening, PUBLISH_ROLES, Read, SWITCH_HOWS, StoreError, Words,
+};
 use foreman_core::decide::{Note, Status};
 use foreman_core::snapshot::{Frozen, freeze};
 use foreman_core::table::FileError;
@@ -526,7 +528,7 @@ fn the_history_of_opening_starts_with_opened_by_whoever_opened_it() {
 }
 
 /// 資料檔裡每個 `actor IN (…)` 限制收的那幾個字，跟程式的 `By::ALL` 一樣；`table_publishes.role` 的限制跟
-/// `PUBLISH_ROLES` 一樣：任一邊多一個就紅。讀的是升級到最新的資料檔裡各表現在的定義，
+/// `PUBLISH_ROLES` 一樣、`job_switches.how` 的限制跟 `SWITCH_HOWS` 一樣：任一邊多一個就紅。讀的是升級到最新的資料檔裡各表現在的定義，
 /// 之後哪一號改了那張表、或新表也記「是誰」，照樣比得到。
 #[test]
 fn the_files_actor_check_matches_the_programs_list() {
@@ -561,7 +563,7 @@ fn the_files_actor_check_matches_the_programs_list() {
             Some(name.as_str())
         })
         .collect();
-    assert_eq!(with_actor, ["history", "table_publishes"]);
+    assert_eq!(with_actor, ["history", "table_publishes", "job_switches"]);
     let roles_sql = &tables
         .iter()
         .find(|(n, _)| n == "table_publishes")
@@ -570,4 +572,8 @@ fn the_files_actor_check_matches_the_programs_list() {
     let mut roles: Vec<String> = PUBLISH_ROLES.iter().map(|r| r.to_string()).collect();
     roles.sort();
     assert_eq!(words(roles_sql, "role").unwrap(), roles);
+    let switches_sql = &tables.iter().find(|(n, _)| n == "job_switches").unwrap().1;
+    let mut hows: Vec<String> = SWITCH_HOWS.iter().map(|h| h.to_string()).collect();
+    hows.sort();
+    assert_eq!(words(switches_sql, "how").unwrap(), hows);
 }

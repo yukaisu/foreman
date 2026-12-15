@@ -14,6 +14,8 @@ pub const USAGE: &str = "用法：
   foreman table drop-trial <表名> --why <原因>
                                       取消試用版；已經用它開的工作照它的版本走完
   foreman table list                  每張發布過的表：現行版、試用版與各自還沒結束的件數
+  foreman table diff <表名> <舊版號> <新版號>
+                                      兩版差在哪，與每件用舊版、還沒結束的工作照新版接著走會怎樣、可不可以
   foreman job new <步驟表.toml 或表名> [--trial] --project <專案> --title <標題> [--stream <主線>]
                   [--moved-from <舊線代號>] [--now] [--given 名字=值]…
                   [--after <編號>]… [--not-before <+30m、+2h、+1d 或 2026-12-10T09:00+08:00>]
@@ -33,6 +35,11 @@ pub const USAGE: &str = "用法：
                                       停在缺資料時補上那一筆
   foreman job drop <編號> --seen <版本號> --reason <原因>
                                       放棄這件工作，一定要寫原因
+  foreman job switch <編號> --seen <版本號> --to <版號> [--back-to <格子名>] --why <原因>
+                                      把還沒結束的工作換到同一張表的另一版：照新版從同名的格子接著走，
+                                      或帶 --back-to 退回新版那格重做；做不到的換法不收並說原因
+  foreman job switch-back <編號> --seen <版本號> --why <原因>
+                                      換過去之後還沒動過時，原樣換回換之前那一版
   foreman job show <編號>             看工作放在哪、停在哪、每一步的經過
   foreman job list                    全部工作一件一行：去處、停在哪、專案、標題、版本號
   foreman run --ledger <流水帳> --tables <步驟表資料夾> [--db <資料檔>] [--every <毫秒>] [--ai fake|claude]
@@ -52,7 +59,7 @@ pub const USAGE: &str = "用法：
   foreman worker <執行資料夾>          照資料夾裡的派工單叫 AI 做一格，結果寫回同一個資料夾
   foreman fake-ai [--record <檔>]      測試用的假 AI：照輸入裡 fake: 開頭的行演，可另記起落紀錄
   foreman --version
-job 底下的指令、table publish／drop-trial／list、run 與 selfcheck 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
+job 底下的指令、table publish／drop-trial／list／diff、run 與 selfcheck 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
 沒設 XDG_DATA_HOME 用 ~/.local/share/foreman/foreman.db";
 
 // 子指令還很少，參數自己讀，不為了它加一個套件；指令變多時再換。
@@ -71,7 +78,7 @@ pub fn main(raw: Vec<OsString>) -> u8 {
         }
         ["table", "check", _] => crate::cmd_table::run_check(raw[2].as_ref()),
         ["table", "walk", ..] => crate::cmd_walk::main(&raw[2..], USAGE),
-        ["table", "publish" | "drop-trial" | "list", ..] => {
+        ["table", "publish" | "drop-trial" | "list" | "diff", ..] => {
             crate::cmd_versions::main(&raw[1..], USAGE)
         }
         ["job", ..] => crate::cmd_job::run(&raw[1..], USAGE),
