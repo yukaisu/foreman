@@ -8,7 +8,8 @@
 //! 沒有驗過的版本時 `foreman run --ai claude` 會先跑一輪 `foreman claude-check`。
 //!
 //! 邊界：控制程式、工人、使用者層 systemd、Claude Code、模型都是真的；步驟表沒寫時限（`timeout_min`），
-//! 跟正式的格子一樣沒有上限。AI 用 Bash 前景跑 14 次 `sleep 590`、每次之後記一行時間。
+//! 跟正式的格子一樣沒有上限。AI 用 Bash 前景跑 14 次 `timeout 590 tail -f /dev/null`、每次之後記一行時間
+//! （不用 `sleep 590`：Claude Code 2.1.347 的 Bash 工具會擋單獨一行的長 sleep，AI 也不肯繞過去）。
 //! 判：只有一次執行、起訖相差至少兩小時、結果是過、帳號欄有值、`times.txt` 有 14 行，
 //! 控制程式印的沒有「工人不見」「強制砍」「對不上收掉」「收不掉停下」。
 //! `times.txt` 少於 14 行是 AI 沒照題目做（不是控制程式的錯），這支照樣失敗，訊息寫「沒驗成、重跑」。
@@ -24,9 +25,9 @@ mod worker_common;
 use claude_stage::Stage;
 use std::time::Duration;
 
-/// 幾次、每次睡幾秒：14 × 590 = 8,260 秒，超過兩小時 1,060 秒。每次 590 秒，比 Bash 工具的上限（600 秒）短。
+/// 幾次、每次等幾秒：14 × 590 = 8,260 秒，超過兩小時 1,060 秒。每次 590 秒，比 Bash 工具的上限（600 秒）短。
 const ROUNDS: usize = 14;
-const SLEEP_SECS: u64 = 590;
+const WAIT_SECS: u64 = 590;
 
 /// 至少要跑多久才算驗到（毫秒）。
 const AT_LEAST_MS: i64 = 2 * 3600 * 1000;
@@ -39,9 +40,10 @@ const WAIT: Duration = Duration::from_secs(3 * 3600 + 1800);
 fn one_step_runs_two_hours_without_being_taken_as_stuck() {
     let stage = Stage::new("long");
     let prompt = format!(
-        "照順序做 {ROUNDS} 輪，每一輪：先用 Bash 工具在前景執行 `sleep {SLEEP_SECS}`（Bash 工具的 timeout 參數設成 600000，\
-         會等將近 10 分鐘，這是正常的），結束後再用 Bash 執行 `date +%s >> times.txt`。不要放到背景、不要合併成一次、\
-         不要縮短秒數。{ROUNDS} 輪都做完回報過。"
+        "這是在檢查這台電腦的 Claude Code 能不能連續做很久。照順序做 {ROUNDS} 輪，每一輪用 Bash 工具在前景執行一次 \
+         `timeout {WAIT_SECS} tail -f /dev/null; date +%s >> times.txt`（Bash 工具的 timeout 參數設成 600000，\
+         每輪會等將近 10 分鐘，這是正常的）。一輪一次，不要放到背景、不要把好幾輪合併成一次、不要縮短秒數。\
+         {ROUNDS} 輪都做完回報過。"
     );
     let job = stage.open(&prompt);
     let run = stage.run();
