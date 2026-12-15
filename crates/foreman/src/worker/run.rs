@@ -39,8 +39,8 @@ use super::launch::{Launcher, Talk, new_talk_id, pick};
 use super::line::Line;
 use super::message::{
     AiError, Beat, CriteriaSaid, FORMAT, FilesCheck, FilesSaid, Finish, Note, ORDER_FILE, Order,
-    Outcome, RESULT_FILE, STDERR_FILE, STEPS_FILE, Verdict, head, read_beat, read_order, write_beat,
-    write_finish,
+    Outcome, RESULT_FILE, STDERR_FILE, STEPS_FILE, Verdict, head, read_beat, read_order,
+    write_beat, write_finish,
 };
 use super::quote;
 use super::talks::{read_talks, remember};
