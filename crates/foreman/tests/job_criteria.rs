@@ -407,3 +407,9 @@ fn not_met_and_cant_tell_through_the_store() {
         o.out
     );
 }
+
+/// 完成條件算「空白」的字跟資料檔那層（`Words`、資料檔 CHECK）是同一組：兩份逐字一樣，哪邊多一個字都紅。
+#[test]
+fn criteria_blank_is_the_same_as_the_store_blank() {
+    assert_eq!(foreman_core::criteria::BLANK, foreman::store::BLANK);
+}
