@@ -218,6 +218,11 @@ fn config(runs: &Path) -> Config {
 }
 
 fn rig(name: &str) -> Rig {
+    rig_program(name, None)
+}
+
+/// 同 `rig`，派工單的 AI 程式由換版那一格給（`program`）。
+fn rig_program(name: &str, program: Option<watch::AiProgram>) -> Rig {
     let dir = temp_dir(&format!("watch-{name}"));
     let (db, runs) = (dir.join("foreman.db"), dir.join("runs"));
     std::fs::create_dir_all(&runs).unwrap();
@@ -225,13 +230,9 @@ fn rig(name: &str) -> Rig {
     let writer = Writer::open(&db, clock.clock()).unwrap();
     let h = writer.handle();
     let sys = Sys::default();
-    let watcher = Watcher::new(
-        h.clone(),
-        Reader::open(&db).unwrap(),
-        sys.clone(),
-        config(&runs),
-    )
-    .unwrap();
+    let mut config = config(&runs);
+    config.ai_program = program;
+    let watcher = Watcher::new(h.clone(), Reader::open(&db).unwrap(), sys.clone(), config).unwrap();
     let engine = Engine::new(
         h.clone(),
         Reader::open(&db).unwrap(),
@@ -1831,5 +1832,31 @@ fn row_51_halted_ai_switched_to_another_position_is_still_interrupted() {
     assert_eq!(
         (&again.step_name, again.entry),
         (&first.step_name, first.entry)
+    );
+}
+
+#[test]
+fn row_52_switching_the_ai_program_changes_only_orders_written_after() {
+    let slot = watch::AiProgram::new("/opt/claude-a".to_string());
+    let mut r = rig_program("r52", Some(slot.clone()));
+    let first = r.open(AI1);
+    r.tick();
+    assert_eq!(
+        r.order(first, 1).ai.argv,
+        vec!["/opt/claude-a", "fake-ai"],
+        "第一個換成那一格的值，其餘照 ai_argv"
+    );
+    slot.set("/opt/claude-b".to_string());
+    let second = r.open(AI1);
+    r.tick();
+    assert_eq!(
+        r.order(second, 1).ai.argv[0],
+        "/opt/claude-b",
+        "換版之後新派的用新的"
+    );
+    assert_eq!(
+        r.order(first, 1).ai.argv[0],
+        "/opt/claude-a",
+        "之前寫好的派工單不動"
     );
 }
