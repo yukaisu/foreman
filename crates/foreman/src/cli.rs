@@ -43,13 +43,19 @@ pub const USAGE: &str = "用法：
   foreman job show <編號>             看工作放在哪、停在哪、每一步的經過
   foreman job list                    全部工作一件一行：去處、停在哪、專案、標題、版本號
   foreman run --ledger <流水帳> --tables <步驟表資料夾> [--db <資料檔>] [--every <毫秒>] [--ai fake|claude]
+              [--ai-path-prepend <資料夾>]
                                       在前景每秒巡一輪，有做事才印一行；Ctrl-C 做完這一輪就停
-                                      --ai claude：AI 格子叫真的 Claude Code（要先登入；預設 fake 是測試用的假 AI）
+                                      --ai claude：AI 格子叫真的 Claude Code（要先登入；預設 fake 是測試用的假 AI），
+                                      只用在這台機器驗過的版本，一個都沒有時先驗（約 3 分鐘）；驗不過結束碼 78
+                                      --ai-path-prepend：把這個資料夾排到 AI 找程式的最前面
   foreman service install --ledger <流水帳> --tables <步驟表資料夾> [--db <資料檔>] [--name <名字>] [--runtime]
                                       把巡查裝成使用者層的常駐服務：開機自己起，被砍掉 1 秒後系統自己起回來
   foreman service remove [--name <名字>] [--runtime]
                                       停掉、取消開機自己起、刪掉服務檔；還在跑的工人不受影響
   foreman selfcheck [--db <資料檔>]   換新版之前，用這一版拿資料檔的副本試一遍改版與讀回；原本的資料檔不動
+  foreman claude-check --candidate <claude 路徑> [--db <資料檔>] [--model <模型>] [--ai-path-prepend <資料夾>]
+                                      拿這一版 Claude Code 在這台機器跑七項檢查，過了控制程式才會用它
+                                      （約 8 次最便宜模型的額度；0 過、1 沒過、75 沒驗成或另一個驗正在跑）
   foreman worker <執行資料夾>          照資料夾裡的派工單叫 AI 做一格，結果寫回同一個資料夾
   foreman fake-ai [--record <檔>]      測試用的假 AI：照輸入裡 fake: 開頭的行演，可另記起落紀錄
   foreman --version
@@ -79,6 +85,7 @@ pub fn main(raw: Vec<OsString>) -> u8 {
         ["run", ..] => crate::cmd_run::main(&raw[1..], USAGE),
         ["service", ..] => crate::cmd_service::main(&raw[1..], USAGE),
         ["selfcheck", ..] => crate::cmd_selfcheck::main(&raw[1..], USAGE),
+        ["claude-check", ..] => crate::cmd_claude_check::main(&raw[1..], USAGE),
         ["worker", _] => crate::worker::run::main(raw[1].as_ref()),
         ["fake-ai", ..] => crate::worker::fake_ai::main(&raw[1..]),
         _ => {

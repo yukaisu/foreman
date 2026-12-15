@@ -600,6 +600,7 @@ impl Scratch {
             db: Some(db),
             every: DEFAULT_EVERY,
             ai: Ai::Fake,
+            prepend: None,
         };
         Scratch { dir, places, opts }
     }

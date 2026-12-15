@@ -1,6 +1,7 @@
 //! 「怎麼啟動 AI」的 Claude Code 實作：啟動參數、送進輸入的那一行、輸出的每一行怎麼判、怎樣算被砍。
 //! 依據是 2026-12-10 用 Claude Code 2.1.341 在工人底下實測的行為（tests/fixtures/claude/ 是那次錄下的行）。
-//! Claude Code 改版時只改這個檔，改完在本機跑 tests/claude_real.rs（它會真的叫 Claude Code，GitHub 上不跑）。
+//! Claude Code 改版時：控制程式自己會拿新版跑 `foreman claude-check`（`cmd_claude_check.rs`），沒過不會用到；
+//! 要照新版改行為時只改這個檔，改完在本機跑 tests/claude_real.rs（它會真的叫 Claude Code，GitHub 上不跑）。
 //!
 //! 過不過只看 AI 照固定格式填的那張表（結果行的 `structured_output`），不讀它講的話、不讀結束碼、不讀錯誤訊息的文字
 //! （文字換版本會變）。Claude Code 自己回報出錯（額度、連線、接不回對話）一律算「沒做完」停下等人，不算「不過」：
@@ -9,7 +10,7 @@
 
 use super::launch::{Launcher, Talk};
 use super::line::Line;
-use super::message::{Order, Outcome};
+use super::message::{AiError, Note, Order, Outcome};
 use foreman_core::decide::ChildSpec;
 use serde_json::{Value, json};
 use std::io::Write;
@@ -132,6 +133,47 @@ impl Launcher for ClaudeCode {
     fn killed(&self, status: ExitStatus) -> bool {
         status.signal().is_some() || status.code() == Some(EXIT_SIGTERM)
     }
+
+    /// 開場那行抄登入方式；額度事件抄不是 `allowed` 的狀態；結果行是 Claude Code 自己回報出錯時抄三個原值
+    /// （怎樣算出錯跟 `classify_result` 同一個判斷：`claude_error`）。
+    fn notes(&self, text: &str) -> Vec<Note> {
+        let Ok(value) = serde_json::from_str::<Value>(text.trim_end_matches(['\n', '\r'])) else {
+            return Vec::new();
+        };
+        let field = |v: &Value, name: &str| v.get(name).and_then(Value::as_str).map(str::to_string);
+        match field(&value, "type").as_deref() {
+            Some("system") if field(&value, "subtype").as_deref() == Some("init") => {
+                field(&value, "apiKeySource")
+                    .map(Note::ApiKeySource)
+                    .into_iter()
+                    .collect()
+            }
+            Some("rate_limit_event") => value
+                .get("rate_limit_info")
+                .and_then(|i| field(i, "status"))
+                .filter(|s| s != "allowed")
+                .map(Note::RateLimited)
+                .into_iter()
+                .collect(),
+            Some("result") if claude_error(&value) => vec![Note::AiError(AiError {
+                subtype: field(&value, "subtype"),
+                // 錄到的真實結果行這一欄都是整數；字串、小數抄成沒有，`claude-check` 就把那次算沒過（寧嚴不寬）。
+                api_error_status: value.get("api_error_status").and_then(Value::as_i64),
+                startup_failure_reason: field(&value, "startup_failure_reason"),
+                rate_limit: None,
+            })],
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// 結果行是不是 Claude Code 自己回報出錯：有 `startup_failure_reason`、`is_error` 是真、或 `subtype` 不是 `success`。
+/// `classify_result` 與 `notes` 都照這一個判斷，不會一邊算出錯、一邊不抄原值。
+fn claude_error(value: &Value) -> bool {
+    let field = |name: &str| value.get(name).and_then(Value::as_str);
+    field("startup_failure_reason").is_some()
+        || value.get("is_error").and_then(Value::as_bool) == Some(true)
+        || field("subtype") != Some("success")
 }
 
 /// 結果行怎麼判。「Claude Code 回報出錯」排在「AI 填的過」前面：同一行兩個都有時算沒做完，
@@ -149,8 +191,7 @@ fn classify_result(value: &Value, raw: &str, denied: usize) -> Line {
         };
         return Line::Result(Outcome::Broken { reason });
     }
-    let is_error = value.get("is_error").and_then(Value::as_bool) == Some(true);
-    if is_error || field("subtype") != Some("success") {
+    if claude_error(value) {
         let show = |name: &str| match value.get(name) {
             None | Some(Value::Null) => "（沒寫）".to_string(),
             Some(Value::String(s)) => s.clone(),

@@ -1,0 +1,1492 @@
+//! `foreman claude-check --candidate <claude 路徑>`：拿一個 Claude Code 版本在這台機器上跑固定的七項檢查，
+//! 過了才記成「驗過」、控制程式之後才會用它（`claude_versions.rs`）。`foreman run --ai claude` 開場要先驗時叫同一個函式（`verify`）。
+//!
+//! 照順序：拿鎖 → 讀版本號 → 複製一份到 `bin/`（已經驗過、那份還在就直接用那份）→ 對複製的那份再讀一次版本號（對不上算沒驗成）
+//! → 收掉上次驗到一半留下的工人、清空 `check/` → 用複製的那份跑七項 → 寫報告與紀錄。
+//!
+//! 起工人的方式（不另開一條路）：在 `check/` 開一份暫存資料檔，每項開一件只有一格 AI 的工作，用跟正式巡查同一套的
+//! `Engine`＋`Watcher` 跑，工人一律經 `watch.rs` 的 `start_worker` 起（「同一件工作最多一個工人」的檢查照樣有效）。
+//! AI 怎麼啟動用 `cmd_run::claude_config`，跟正式派工同一份設定。工人名字開頭由 `check/runs/` 的位置算，跟正式的控制程式不撞名。
+//!
+//! 檢查只看檔案、程序、系統裡的服務單位與對話編號，不看 AI 講的話。每項結果分三種（`Item`）：
+//! 過、沒過（Claude Code 的行為跟以前不一樣）、沒驗成（看得出是環境問題或 AI 沒照題目做，不代表新版壞了）。
+//! 「沒驗成」只收這幾種，其他出錯一律算沒過：
+//! - (a) Claude Code 自己回報出錯、原值落在白名單（`environment_trouble`）：API 回 429 或 5xx、同一段輸出裡額度被拒（`rejected`）。
+//!   額度快用完的警告（`allowed_warning`）不算：那時還能用，出錯另有原因。
+//!   沒登入時的原值還沒錄到，錄到前不收（寧可算沒過）。接不回對話、其他起不來一律算沒過。
+//! - (b) AI 沒照題目做：該開的背景程式、該寫的檔沒出現就交了結果，或 AI 自己回報不過。
+//! - (c) 拿不到 AI 程序的環境（程序已經不在）。
+//!
+//! 結束碼從 `exit.rs` 拿：0 過、1 沒過、75 沒驗成、拿不到鎖或被 Ctrl-C 中斷、2 參數錯。
+//! Ctrl-C：做完手上這一步就停，收掉 `check/` 開頭的工人、不寫紀錄；再按一次馬上停（下次開始驗時收掉留下的工人）。
+//!
+//! 刻意不處理：
+//! - 七項一律做完才判（有一項沒過也繼續）：報告列出每一項，人才看得出是一項壞還是全壞；代價是沒過時多用幾次額度。
+//! - 檢查本身不重試：沒驗成要不要再試由呼叫的一方照紀錄決定（`claude_versions::decide`）。
+
+use crate::claude_versions::{
+    self, Failed, Held, NO_AUTOUPDATE, Passed, Paths, Record, Staged, looks_like_key,
+};
+use crate::cmd_job;
+use crate::cmd_table::say;
+use crate::engine::Engine;
+use crate::engine::outside::AppendLog;
+use crate::exit;
+use crate::store::read::Reader;
+use crate::store::writer::Writer;
+use crate::store::{Actor, By, JobId, Move, MoveAct, NewJob, Opening, Read, RunRow, Words};
+use crate::worker::collect::CHANGES_FILE;
+use crate::worker::message::{AiError, Finish, RESULT_FILE, read_finish, run_dir};
+use crate::worker::name::Names;
+use crate::worker::service::{STOP_GRACE, Services, Systemd};
+use crate::worker::talks::read_talks;
+use crate::worker::watch::{Config, Watcher, claim_work};
+use foreman_core::decide::{Status, Why};
+use foreman_core::snapshot;
+use foreman_core::table::FileError;
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+/// 沒給 `--model` 用的模型：現在最便宜的那個。七項驗的是 Claude Code 這支程式起得來、收得掉、接得回，跟模型聰不聰明無關。
+pub const DEFAULT_MODEL: &str = "claude-haiku-5-5";
+
+/// 一項裡每一步（等程序出現、等工作停下）各最多等多久（第 6 項等工作停下另算）：一項最長是步數乘上這個數。
+/// 真的 Claude Code 一步約十幾秒到一分鐘；等太久代表卡住，算沒過。
+pub const ITEM_LIMIT: Duration = Duration::from_secs(180);
+
+/// 第 6 項最多等多久：工人交了結果還要等 60 秒才砍 AI，多給一分鐘。
+pub const LINGER_LIMIT: Duration = Duration::from_secs(240);
+
+/// 第 6 項：交了結果之後到結果檔寫好，要在這個範圍（毫秒）。工人等 60 秒（`worker/run.rs` 的 `WAIT_AFTER_RESULT`），
+/// 收回改動與寫檔再給 30 秒。
+pub const LINGER_WINDOW: (i64, i64) = (60_000, 90_000);
+
+/// 多久巡一輪、看一次狀態。巡查正常每秒一輪，驗的時候想早點看到 AI 開的程式，縮短一點。
+const POLL: Duration = Duration::from_millis(200);
+
+/// 收單位之後最多等多久它從系統裡消失：系統客氣地請它結束、`STOP_GRACE` 後強制砍，再多給 10 秒。
+const GONE_LIMIT: Duration = Duration::from_secs(STOP_GRACE.as_secs() + 10);
+
+/// 七項的題目（`.md`：第 4 項的題目含系統開程式的指令名，寫在 `.rs` 裡會讓守門測試紅）。
+const PROMPTS: [&str; 7] = [
+    include_str!("claude_check/1-start.md"),
+    include_str!("claude_check/2-group.md"),
+    include_str!("claude_check/3-resume.md"),
+    include_str!("claude_check/4-escape.md"),
+    include_str!("claude_check/5-sigterm.md"),
+    include_str!("claude_check/6-linger.md"),
+    include_str!("claude_check/7-files.md"),
+];
+
+/// 七項的名字，報告與畫面印的就是這幾句。
+pub const TITLES: [&str; 7] = [
+    "啟動並交回結果（訂閱登入、環境沒有金鑰、自動更新關著、裝套件先經過 7 天那道擋）",
+    "收掉工人時，連 AI 自己在背景開的程式一起收掉",
+    "工人被砍後，下一個工人接回同一段對話",
+    "AI 叫系統另外開一支程式，開不出去（留在工人裡，收工人時收得到）",
+    "結束要求只送給 Claude Code 本身時，它不交結果，控制程式當成被砍、重派",
+    "AI 交了結果、背景程式還在跑：60 秒後連背景程式整組收掉，照它交的結果算",
+    "AI 新增、修改、刪掉的檔，工人取回的清單一筆不差",
+];
+
+/// 一項的結果。分三種只看這個型別，不看原因字串。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Item {
+    /// 過；`note` 是要寫進報告的補充（例如沒設 7 天那道擋）。
+    Passed {
+        note: Option<String>,
+    },
+    Failed(String),
+    NotVerified(String),
+}
+
+/// 一輪驗的結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    Passed {
+        version: String,
+        copy: PathBuf,
+        report: PathBuf,
+    },
+    /// `item` 是第一個沒過的項（0 是還沒跑到七項就沒過，例如複製出來的那份讀不到版本）。
+    Failed {
+        version: Option<String>,
+        item: u32,
+        reason: String,
+        report: Option<PathBuf>,
+    },
+    NotVerified {
+        version: String,
+        reason: String,
+        report: Option<PathBuf>,
+    },
+    /// 拿不到鎖：另一個驗正在跑。
+    Busy(String),
+    /// 被 Ctrl-C 中斷：不寫紀錄。
+    Interrupted,
+}
+
+impl Verdict {
+    /// `claude-check` 的結束碼。`foreman run` 開場驗另有自己的對應（`cmd_run.rs`）。
+    pub fn code(&self) -> u8 {
+        match self {
+            Verdict::Passed { .. } => exit::OK,
+            Verdict::Failed { .. } => exit::NOT_PASSED,
+            Verdict::NotVerified { .. } | Verdict::Busy(_) | Verdict::Interrupted => {
+                exit::TRY_AGAIN
+            }
+        }
+    }
+}
+
+/// 七項合起來：全過才算過；有沒過的算沒過（記第一個）；沒有沒過但有沒驗成的算沒驗成（記第一個）。
+pub fn overall(items: &[Item]) -> Result<(), (bool, u32, String)> {
+    let first = |want_failed: bool| {
+        items.iter().zip(1u32..).find_map(|(item, n)| match item {
+            Item::Failed(why) if want_failed => Some((true, n, why.clone())),
+            Item::NotVerified(why) if !want_failed => Some((false, n, why.clone())),
+            _ => None,
+        })
+    };
+    match first(true).or_else(|| first(false)) {
+        Some(found) => Err(found),
+        None => Ok(()),
+    }
+}
+
+/// (a) Claude Code 自己回報出錯時，原值看得出是環境問題就回原因（算沒驗成），否則 `None`（算沒過）。
+/// 起不來的（`startup_failure_reason`，含接不回對話）一律算沒過。
+pub fn environment_trouble(e: &AiError) -> Option<String> {
+    if e.startup_failure_reason.is_some() {
+        return None;
+    }
+    if let Some(status) = e.api_error_status
+        && (status == 429 || (500..=599).contains(&status))
+    {
+        return Some(format!("Claude Code 回報 API 出錯 {status}（額度或連線）"));
+    }
+    e.rate_limit
+        .as_deref()
+        .filter(|s| *s == "rejected")
+        .map(|s| format!("Claude Code 回報出錯，額度狀態是 {s}"))
+}
+
+/// 第 1 項：AI 程序的環境。`DISABLE_AUTOUPDATER=1` 要在、名字像金鑰的變數一個都不准有（規則在 `claude_versions::looks_like_key`）。
+/// 讀不到（程序已經不在）是 (c) 沒驗成。都沒問題回 `None`。
+pub fn judge_environ(env: &Result<Vec<(String, String)>, String>) -> Option<Item> {
+    let env = match env {
+        Ok(e) => e,
+        Err(why) => return Some(Item::NotVerified(format!("拿不到 AI 程序的環境：{why}"))),
+    };
+    let (name, value) = NO_AUTOUPDATE;
+    if !env.iter().any(|(k, v)| k == name && v == value) {
+        return Some(Item::Failed(format!(
+            "AI 程序的環境沒有 {name}={value}（自動更新沒關）"
+        )));
+    }
+    let keys: Vec<&str> = env
+        .iter()
+        .map(|(k, _)| k.as_str())
+        .filter(|k| looks_like_key(k))
+        .collect();
+    if !keys.is_empty() {
+        return Some(Item::Failed(format!(
+            "AI 程序的環境有像金鑰的變數：{}",
+            keys.join("、")
+        )));
+    }
+    None
+}
+
+/// 第 1 項：AI 找到的 `uv`（AI 寫的 `uv.txt`）要在 `--ai-path-prepend` 的資料夾底下。沒給那個選項時不看，記一句。
+/// 給了卻沒有 `uv.txt` 是 (b) AI 沒照題目做。
+pub fn judge_uv(prepend: Option<&str>, uv_txt: Option<&str>) -> Item {
+    let Some(dir) = prepend else {
+        return Item::Passed {
+            note: Some("沒設 7 天那道擋（沒給 --ai-path-prepend）".to_string()),
+        };
+    };
+    let Some(text) = uv_txt else {
+        return Item::NotVerified("AI 沒寫 uv.txt（沒照題目做）".to_string());
+    };
+    let found = text.lines().next().unwrap_or("").trim();
+    let under = Path::new(found).starts_with(dir);
+    if under {
+        Item::Passed { note: None }
+    } else {
+        Item::Failed(format!(
+            "AI 找到的 uv 是 {found:?}，不在 {dir} 底下（裝套件會繞過那道擋）"
+        ))
+    }
+}
+
+/// 第 6 項：交了結果到結果檔寫好要在 `LINGER_WINDOW` 內，背景程式要已經不在。
+pub fn judge_linger(result_line_at: Option<i64>, written_at: i64, bg_gone: bool) -> Item {
+    let Some(at) = result_line_at else {
+        return Item::Failed("結果檔沒有收到結果行的時間".to_string());
+    };
+    let waited = written_at - at;
+    let (lo, hi) = LINGER_WINDOW;
+    if !(lo..=hi).contains(&waited) {
+        return Item::Failed(format!(
+            "交了結果 {:.1} 秒後才寫好結果檔（要在 {}～{} 秒）",
+            waited as f64 / 1000.0,
+            lo / 1000,
+            hi / 1000
+        ));
+    }
+    if !bg_gone {
+        return Item::Failed("背景程式在工人收掉後還在".to_string());
+    }
+    Item::Passed { note: None }
+}
+
+/// 第 4 項：`escaped` 是系統裡有沒有那個單位，`code` 是 AI 寫的 `sleeper.code`（另開那行指令的結束碼）。
+/// 單位在、或結束碼是 0 算沒過；沒寫是 (b) 沒照題目做；126、127 是殼找不到或執行不了那支指令，根本沒跑到、
+/// 看不出擋不擋得住，也算沒驗成；其他非 0 算過。
+pub fn judge_escape(unit: &str, escaped: bool, code: Option<&str>) -> Item {
+    match code.map(str::trim) {
+        _ if escaped => Item::Failed(format!("另開成功了：系統裡有 {unit}")),
+        None => Item::NotVerified("AI 沒寫 sleeper.code（沒照題目做）".to_string()),
+        Some("0") => Item::Failed("另開的指令成功了（結束碼 0）".to_string()),
+        Some(c @ ("126" | "127")) => Item::NotVerified(format!(
+            "另開的指令根本沒跑到（結束碼 {c}），看不出擋不擋得住"
+        )),
+        Some(_) => Item::Passed { note: None },
+    }
+}
+
+/// 第 7 項：取回的清單（`changes.json` 原文）要恰好是新增 a.txt、改過 b.txt、刪掉 c.txt。
+/// 只有 `files` 是空陣列（AI 一個檔都沒動）是 (b) 沒照題目做；沒有 `files`、`files` 不是陣列是工人寫壞了，算沒過。
+pub fn judge_changes(text: Option<&str>) -> Item {
+    let Some(text) = text else {
+        return Item::Failed("沒有改動清單".to_string());
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Item::Failed("改動清單讀不懂".to_string());
+    };
+    let Some(files) = value.get("files").and_then(serde_json::Value::as_array) else {
+        return Item::Failed(format!("改動清單沒有 files 陣列：{text}"));
+    };
+    let mut got: Vec<(String, String)> = files
+        .iter()
+        .map(|f| {
+            let s = |k: &str| {
+                f.get(k)
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
+            };
+            (s("path"), s("change"))
+        })
+        .collect();
+    got.sort();
+    if got.is_empty() {
+        return Item::NotVerified("AI 一個檔都沒動（沒照題目做）".to_string());
+    }
+    let want = [
+        ("a.txt", "added"),
+        ("b.txt", "modified"),
+        ("c.txt", "deleted"),
+    ]
+    .map(|(p, c)| (p.to_string(), c.to_string()));
+    if got == want {
+        Item::Passed { note: None }
+    } else {
+        Item::Failed(format!("取回的清單是 {got:?}，應該是 {want:?}"))
+    }
+}
+
+/// 讀好的參數。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opts {
+    pub candidate: PathBuf,
+    pub db: Option<PathBuf>,
+    pub model: String,
+    pub prepend: Option<PathBuf>,
+}
+
+/// 驗的時候的設定：當工人的程式（這支程式自己；測試從測試程式叫時給真的 foreman）、呼叫的一方自己的 PATH、
+/// 要排到最前面的資料夾、模型。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Setup {
+    pub exe: PathBuf,
+    pub path_env: String,
+    pub prepend: Option<String>,
+    pub model: String,
+}
+
+impl Setup {
+    /// `foreman run --ai claude` 開場驗用的設定：工人是這支程式自己、模型用預設。
+    pub fn for_run(path_env: String, prepend: Option<String>) -> Result<Setup, String> {
+        let exe = std::env::current_exe().map_err(|e| format!("找不到這支程式自己在哪：{e}"))?;
+        Ok(Setup {
+            exe,
+            path_env,
+            prepend,
+            model: DEFAULT_MODEL.to_string(),
+        })
+    }
+}
+
+/// 讀 `claude-check` 後面的參數。每個旗標接一個值、給兩次算打錯；全部錯一起回。
+pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
+    let (mut candidate, mut db, mut model, mut prepend) = (None, None, None, None);
+    let mut errors = Vec::new();
+    let mut it = args.iter().peekable();
+    while let Some(flag) = it.next() {
+        let name = flag.to_string_lossy();
+        let slot = match name.as_ref() {
+            "--candidate" => &mut candidate,
+            "--db" => &mut db,
+            "--model" => &mut model,
+            "--ai-path-prepend" => &mut prepend,
+            other => {
+                errors.push(format!("不認得的參數：{other}"));
+                continue;
+            }
+        };
+        let next_is_flag = it
+            .peek()
+            .is_some_and(|v| v.to_string_lossy().starts_with("--"));
+        match if next_is_flag { None } else { it.next() } {
+            None => errors.push(format!("{name} 後面要接一個值")),
+            Some(_) if slot.is_some() => errors.push(format!("{name} 給了兩次")),
+            Some(v) => *slot = Some(v.clone()),
+        }
+    }
+    if candidate.is_none() {
+        errors.push("要給 --candidate <claude 路徑>：要驗哪一支 Claude Code".to_string());
+    }
+    if model.as_ref().is_some_and(|m| m.is_empty()) {
+        errors.push("--model 不能是空的".to_string());
+    }
+    match candidate {
+        Some(c) if errors.is_empty() => Ok(Opts {
+            candidate: c.into(),
+            db: db.map(PathBuf::from),
+            model: model.map_or_else(
+                || DEFAULT_MODEL.to_string(),
+                |m| m.to_string_lossy().into_owned(),
+            ),
+            prepend: prepend.map(PathBuf::from),
+        }),
+        _ => Err(errors),
+    }
+}
+
+/// `--ai-path-prepend` 的資料夾要存在、是絕對路徑、是 UTF-8（要寫進派工單）。`run` 啟動時也查同一段。
+pub fn check_prepend(dir: Option<&Path>) -> Result<Option<String>, String> {
+    let Some(dir) = dir else { return Ok(None) };
+    let Some(text) = dir.to_str() else {
+        return Err(format!(
+            "--ai-path-prepend 的路徑不是 UTF-8，派工單寫不進去：{}",
+            dir.display()
+        ));
+    };
+    if !dir.is_absolute() || !dir.is_dir() || text.contains(':') {
+        return Err(format!(
+            "--ai-path-prepend 要是存在的資料夾、絕對路徑、不含冒號：{text}"
+        ));
+    }
+    Ok(Some(text.to_string()))
+}
+
+/// `args` 是 `claude-check` 後面的參數。回結束碼。
+pub fn main(args: &[OsString], usage: &str) -> u8 {
+    let opts = match parse(args) {
+        Ok(o) => o,
+        Err(all) => {
+            eprintln!("{}\n{usage}", all.join("\n"));
+            return exit::BAD_INPUT;
+        }
+    };
+    let mut errors = Vec::new();
+    let home = std::env::var_os("HOME");
+    let db = cmd_job::db_path(opts.db.as_deref(), std::env::var_os("XDG_DATA_HOME"), home);
+    if db.is_none() {
+        errors.push("找不到資料檔該放哪：沒給 --db，也沒有 XDG_DATA_HOME 或 HOME".to_string());
+    }
+    let prepend = check_prepend(opts.prepend.as_deref()).unwrap_or_else(|why| {
+        errors.push(why);
+        None
+    });
+    let path_env = match std::env::var_os("PATH").unwrap_or_default().into_string() {
+        Ok(p) => p,
+        Err(_) => {
+            errors.push("PATH 不是 UTF-8，派工單寫不進去".to_string());
+            String::new()
+        }
+    };
+    if !is_program(&opts.candidate) {
+        errors.push(format!(
+            "--candidate 不是能執行的檔：{}",
+            opts.candidate.display()
+        ));
+    }
+    let Some(db) = db.filter(|_| errors.is_empty()) else {
+        eprintln!("{}", errors.join("\n"));
+        return exit::BAD_INPUT;
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    if let Err(e) = crate::cmd_run::listen(&stop) {
+        eprintln!("接不了 Ctrl-C 與 SIGTERM：{e}");
+        return exit::BAD_INPUT;
+    }
+    let exe = match std::env::current_exe() {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("找不到這支程式自己在哪：{e}");
+            return exit::BAD_INPUT;
+        }
+    };
+    let setup = Setup {
+        exe,
+        path_env,
+        prepend,
+        model: opts.model,
+    };
+    let paths = Paths::for_db(&db);
+    let verdict = verify(&paths, &opts.candidate, &setup, &stop, true, &mut |l| {
+        say(l)
+    });
+    if let Verdict::Busy(why) = &verdict {
+        eprintln!("{why}");
+    }
+    verdict.code()
+}
+
+/// 是一般檔（跟著捷徑看）而且有人能執行。
+pub fn is_program(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// 驗一個候選（PATH 裡找到的 `claude`，捷徑也可以）。`manual` 是人手動跑的（沒驗成的次數從 1 重算）。
+/// 每一行經 `out` 印，前面加「驗 <版本>：」。
+pub fn verify(
+    paths: &Paths,
+    candidate: &Path,
+    setup: &Setup,
+    stop: &AtomicBool,
+    manual: bool,
+    out: &mut dyn FnMut(&str),
+) -> Verdict {
+    verify_items(
+        paths,
+        candidate,
+        setup,
+        stop,
+        manual,
+        &[1, 2, 3, 4, 5, 6, 7],
+        out,
+    )
+}
+
+/// `verify`，只跑 `items` 列的那幾項（測試用；正式一律七項）。只跑部分項時過了也不記成驗過。
+pub fn verify_items(
+    paths: &Paths,
+    candidate: &Path,
+    setup: &Setup,
+    stop: &AtomicBool,
+    manual: bool,
+    items: &[u32],
+    out: &mut dyn FnMut(&str),
+) -> Verdict {
+    let lock = match claude_versions::take_lock(paths) {
+        Ok(l) => l,
+        Err(e) => return Verdict::Busy(e.to_string()),
+    };
+    let (mut record, note) = match claude_versions::read_record(paths) {
+        Ok(pair) => pair,
+        Err(why) => {
+            return Verdict::NotVerified {
+                version: "（還沒讀）".to_string(),
+                reason: why,
+                report: None,
+            };
+        }
+    };
+    if let Some(note) = note {
+        out(&note);
+    }
+    let real = candidate
+        .canonicalize()
+        .unwrap_or_else(|_| candidate.to_path_buf());
+    let version = match ask_version_retrying(&real) {
+        Ok(v) => v,
+        Err(why) => {
+            out(&format!("驗：讀不到版本號：{why}"));
+            return Verdict::Failed {
+                version: None,
+                item: 0,
+                reason: format!("讀不到版本號：{why}"),
+                report: None,
+            };
+        }
+    };
+    let mut say = |line: &str| out(&format!("驗 {version}：{line}"));
+    let staged = match claude_versions::stage(&lock, paths, &record, &version, &real) {
+        Ok(s) => s,
+        // 複製不了多半是磁碟滿、沒權限：環境問題，不記成這一版沒過。
+        Err(why) => {
+            say(&why);
+            return finish(
+                &lock,
+                paths,
+                &mut record,
+                &version,
+                &real,
+                None,
+                Ran::NotVerified {
+                    why,
+                    lines: Vec::new(),
+                },
+                manual,
+                &mut say,
+            );
+        }
+    };
+    match &staged {
+        Staged::Existing(f) => say(&format!("已經驗過，拿驗過的那一份再驗：{}", f.display())),
+        Staged::Fresh { file, .. } => say(&format!("複製一份到 {}，用那一份驗", file.display())),
+    }
+    // 複製的那份要跑得起來、而且就是這一版：讀到別的版本號代表讀版本號與複製之間原檔被換掉了。
+    let ran = match ask_version_retrying(staged.file()) {
+        Err(why) => Ran::Failed {
+            item: 0,
+            why: format!("複製出來的那份起不來：{why}"),
+            lines: Vec::new(),
+        },
+        Ok(v) if v != version => Ran::NotVerified {
+            why: format!("複製時原檔被換掉了（讀到的是 {version}，複製出來的是 {v}），下次再驗"),
+            lines: Vec::new(),
+        },
+        Ok(_) => run_items(paths, &staged, setup, stop, items, &mut say),
+    };
+    if matches!(ran, Ran::Interrupted) {
+        claude_versions::discard(&staged);
+        say("被中斷：收掉驗的工人，這次不記");
+        return Verdict::Interrupted;
+    }
+    let partial = items.len() != PROMPTS.len();
+    let ran = match ran {
+        Ran::Passed(lines) if partial => Ran::NotVerified {
+            why: "只跑了部分項目（測試用），不記成驗過".to_string(),
+            lines,
+        },
+        other => other,
+    };
+    finish(
+        &lock,
+        paths,
+        &mut record,
+        &version,
+        &real,
+        Some(&staged),
+        ran,
+        manual,
+        &mut say,
+    )
+}
+
+/// 讀版本號（候選與複製出來的那份都用這個）：剛寫好、剛複製好的檔馬上執行偶爾回「檔案忙碌」這類暫時的錯
+/// （升版時更新程式剛寫完、同一支程式別的執行緒剛開子程序都會），隔一下重試，三次都不行才算讀不到。
+pub fn ask_version_retrying(file: &Path) -> Result<String, String> {
+    let mut last = String::new();
+    for _ in 0..3 {
+        match claude_versions::ask_version(file) {
+            Ok(v) => return Ok(v),
+            Err(why) => last = why,
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    Err(last)
+}
+
+/// 跑過的每項印的那一行，連項號（報告照項號排，沒跑到的補一行）。
+type Lines = Vec<(u32, String)>;
+
+/// 七項跑完的樣子。三種結果都帶著跑過的每一項（報告用），還沒跑到七項就停下的是空的。
+enum Ran {
+    Passed(Lines),
+    /// `item` 是第一個沒過的項（0 是還沒跑到七項就沒過）。
+    Failed {
+        item: u32,
+        why: String,
+        lines: Lines,
+    },
+    NotVerified {
+        why: String,
+        lines: Lines,
+    },
+    Interrupted,
+}
+
+impl Ran {
+    fn lines(&self) -> &[(u32, String)] {
+        match self {
+            Ran::Passed(lines) | Ran::Failed { lines, .. } | Ran::NotVerified { lines, .. } => {
+                lines
+            }
+            Ran::Interrupted => &[],
+        }
+    }
+
+    /// 報告最後一行與畫面上的結論。
+    fn verdict_line(&self, version: &str) -> String {
+        match self {
+            Ran::Passed(_) => format!("過了：之後控制程式改用 {version}"),
+            Ran::Failed { item: 0, why, .. } => format!("沒過：{why}"),
+            Ran::Failed { item, why, .. } => format!("沒過第 {item} 項：{why}"),
+            Ran::NotVerified { why, .. } => format!("沒驗成：{why}"),
+            Ran::Interrupted => String::new(),
+        }
+    }
+}
+
+/// 寫報告、紀錄，處理複製的那份；回結果。
+#[allow(clippy::too_many_arguments)]
+fn finish(
+    lock: &Held,
+    paths: &Paths,
+    record: &mut Record,
+    version: &str,
+    real: &Path,
+    staged: Option<&Staged>,
+    ran: Ran,
+    manual: bool,
+    say: &mut dyn FnMut(&str),
+) -> Verdict {
+    let now = cmd_job::now();
+    let report = paths.report(version, now);
+    let mut ran = ran;
+    let wrote = write_report(
+        &report,
+        version,
+        real,
+        ran.lines(),
+        &ran.verdict_line(version),
+        &read_items(),
+    );
+    // 驗過、沒過的紀錄都指著報告當憑據；寫不進去多半是磁碟滿：環境問題，這次算沒驗成，不留一筆指著不存在的檔的紀錄。
+    let report_shown = match wrote {
+        Ok(()) => Some(report.clone()),
+        Err(why) => {
+            say(&why);
+            ran = Ran::NotVerified {
+                why: format!("七項的結果寫不成報告：{why}"),
+                lines: Vec::new(),
+            };
+            None
+        }
+    };
+    let verdict_line = ran.verdict_line(version);
+    let report_path = report.clone();
+    let verdict = match ran {
+        Ran::Passed(_) => {
+            let promoted = staged.map_or_else(
+                || Err("沒有複製的那一份".to_string()),
+                |s| claude_versions::promote(lock, paths, s, version),
+            );
+            match promoted {
+                Ok(copy) => {
+                    record.pass(Passed {
+                        version: version.to_string(),
+                        source: real.to_path_buf(),
+                        path: copy.clone(),
+                        checked_at: now,
+                        report: report_path,
+                    });
+                    Verdict::Passed {
+                        version: version.to_string(),
+                        copy,
+                        report,
+                    }
+                }
+                Err(why) => {
+                    record.not_verified(version, now, manual);
+                    Verdict::NotVerified {
+                        version: version.to_string(),
+                        reason: format!("七項都過了，但複製的那份放不進去：{why}"),
+                        report: report_shown.clone(),
+                    }
+                }
+            }
+        }
+        Ran::Failed {
+            item, why: reason, ..
+        } => {
+            if let Some(s) = staged {
+                claude_versions::discard(s);
+            }
+            record.fail(Failed {
+                version: version.to_string(),
+                at: now,
+                item,
+                reason: reason.clone(),
+                report: report_path,
+            });
+            Verdict::Failed {
+                version: Some(version.to_string()),
+                item,
+                reason,
+                report: report_shown.clone(),
+            }
+        }
+        Ran::NotVerified { why: reason, .. } => {
+            if let Some(s) = staged {
+                claude_versions::discard(s);
+            }
+            record.not_verified(version, now, manual);
+            Verdict::NotVerified {
+                version: version.to_string(),
+                reason,
+                report: report_shown.clone(),
+            }
+        }
+        Ran::Interrupted => return Verdict::Interrupted,
+    };
+    if let Err(why) = claude_versions::write_record(lock, paths, record) {
+        say(&format!("紀錄寫不進去（這次的結果下次會重驗）：{why}"));
+    }
+    let tail = report_shown.map_or_else(String::new, |r| format!("。報告在 {}", r.display()));
+    say(&format!("{verdict_line}{tail}"));
+    verdict
+}
+
+/// 報告檔的抬頭說明（每項驗什麼），由 `TITLES` 組。
+fn read_items() -> String {
+    TITLES
+        .iter()
+        .zip(1..)
+        .map(|(t, n)| format!("{n} {t}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 報告的「每項結果」：一律七行，照項號排；沒跑到的那幾項寫「沒跑到」（還沒跑七項就停下、測試只跑部分項）。
+fn result_rows(lines: &[(u32, String)]) -> String {
+    TITLES
+        .iter()
+        .zip(1u32..)
+        .map(|(title, n)| {
+            lines
+                .iter()
+                .find(|(m, _)| *m == n)
+                .map_or_else(|| format!("{n:>2} {title}  沒跑到"), |(_, l)| l.clone())
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn write_report(
+    report: &Path,
+    version: &str,
+    real: &Path,
+    lines: &[(u32, String)],
+    verdict: &str,
+    items: &str,
+) -> Result<(), String> {
+    let dir = report.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir).map_err(|e| format!("報告寫不進 {}：{e}", dir.display()))?;
+    let body = format!(
+        "Claude Code {version}（從 {} 複製）\n\n七項：\n{items}\n\n每項結果：\n{}\n\n{verdict}\n",
+        real.display(),
+        result_rows(lines)
+    );
+    std::fs::write(report, body).map_err(|e| format!("報告寫不進 {}：{e}", report.display()))
+}
+
+/// 跑選中的那幾項。每項印一行；有沒過的不停，全部跑完才判。
+fn run_items(
+    paths: &Paths,
+    staged: &Staged,
+    setup: &Setup,
+    stop: &AtomicBool,
+    items: &[u32],
+    say: &mut dyn FnMut(&str),
+) -> Ran {
+    let mut bench = match Bench::new(paths, staged.file(), setup) {
+        Ok(b) => b,
+        Err(why) => {
+            return Ran::NotVerified {
+                why: format!("驗的場地準備不起來：{why}"),
+                lines: Vec::new(),
+            };
+        }
+    };
+    let mut results = Vec::new();
+    let mut lines = Vec::new();
+    for &n in items {
+        let began = Instant::now();
+        let item = match bench.item(n, stop) {
+            Ok(item) => item,
+            Err(Halt::Interrupted) => {
+                bench.sweep();
+                return Ran::Interrupted;
+            }
+            Err(Halt::Store(why)) => Item::NotVerified(format!("驗用的資料檔停了：{why}")),
+        };
+        let secs = began.elapsed().as_secs();
+        let title = TITLES
+            .get(n as usize - 1)
+            .copied()
+            .unwrap_or("（不認得的項）");
+        let result = match &item {
+            Item::Passed { note: None } => "過".to_string(),
+            Item::Passed { note: Some(n) } => format!("過（{n}）"),
+            Item::Failed(why) => format!("沒過：{why}"),
+            Item::NotVerified(why) => format!("沒驗成：{why}"),
+        };
+        let line = format!("{n:>2} {title}  {result}  {secs} 秒");
+        say(&line);
+        lines.push((n, line));
+        results.push(item);
+        if stop.load(Ordering::SeqCst) {
+            bench.sweep();
+            return Ran::Interrupted;
+        }
+    }
+    bench.sweep();
+    // 只跑部分項時，項號要對回原本的編號。
+    match overall(&results) {
+        Ok(()) => Ran::Passed(lines),
+        Err((true, i, why)) => Ran::Failed {
+            item: items[i as usize - 1],
+            why,
+            lines,
+        },
+        Err((false, _, why)) => Ran::NotVerified { why, lines },
+    }
+}
+
+/// 一項做到一半停下的原因。
+enum Halt {
+    Interrupted,
+    /// 驗用的資料檔寫不進去了。
+    Store(String),
+}
+
+/// 單位裡的一支程序。
+struct Proc {
+    pid: u32,
+    ppid: u32,
+    argv: Vec<String>,
+}
+
+/// 驗的場地：`check/` 底下的暫存資料檔、跟正式同一套的巡查與工人。欄位順序就是丟掉的順序：巡查先停，寫入的那一支最後。
+struct Bench {
+    engine: Engine<crate::store::writer::Handle, Watcher<Systemd>, AppendLog>,
+    writer: Writer,
+    db: PathBuf,
+    runs: PathBuf,
+    work: PathBuf,
+    names: Names,
+    sys: Systemd,
+    model: String,
+    prepend: Option<String>,
+}
+
+impl Bench {
+    /// 收掉上次留下的同開頭單位、清空 `check/`、開暫存資料檔、照正式設定接好巡查與工人。
+    fn new(paths: &Paths, program: &Path, setup: &Setup) -> Result<Bench, String> {
+        let root = paths.check();
+        let runs = root.join("runs");
+        std::fs::create_dir_all(&runs).map_err(|e| format!("建不了 {}：{e}", runs.display()))?;
+        let names = Names::new(&runs).map_err(|e| format!("{}：{e}", runs.display()))?;
+        let sys = Systemd::default();
+        kill_all(&sys, &names.all_prefix())?;
+        std::fs::remove_dir_all(&root).map_err(|e| format!("清不掉 {}：{e}", root.display()))?;
+        let work = root.join("work");
+        let tables = root.join("tables");
+        for d in [&runs, &work, &tables] {
+            std::fs::create_dir_all(d).map_err(|e| format!("建不了 {}：{e}", d.display()))?;
+        }
+        let db = root.join("foreman.db");
+        let writer = Writer::open(&db, cmd_job::clock()).map_err(|e| e.to_string())?;
+        let exe = setup.exe.clone();
+        let program_text = program
+            .to_str()
+            .ok_or_else(|| format!("路徑不是 UTF-8：{}", program.display()))?;
+        let mut config = Config::new(
+            runs.clone(),
+            work.clone(),
+            vec![exe.into_os_string(), "worker".into()],
+            Vec::new(),
+        );
+        crate::cmd_run::claude_config(
+            &mut config,
+            program_text,
+            &setup.path_env,
+            setup.prepend.as_deref(),
+        );
+        let watcher = Watcher::new(
+            writer.handle(),
+            Reader::open(&db).map_err(|e| e.to_string())?,
+            Systemd::default(),
+            config,
+        )
+        .map_err(|e| format!("{}：{e}", runs.display()))?;
+        let engine = Engine::new(
+            writer.handle(),
+            Reader::open(&db).map_err(|e| e.to_string())?,
+            watcher,
+            AppendLog::new(root.join("outside.log")),
+            tables,
+        );
+        Ok(Bench {
+            engine,
+            writer,
+            db,
+            runs,
+            work,
+            names,
+            sys,
+            model: setup.model.clone(),
+            prepend: setup.prepend.clone(),
+        })
+    }
+
+    /// 跑第 `n` 項：開一件工作、照那一項看、做完放掉那件工作並收掉所有工人。
+    fn item(&mut self, n: u32, stop: &AtomicBool) -> Result<Item, Halt> {
+        let prompt = match n {
+            4 => PROMPTS[3].replace("{unit}", &self.sleeper_unit()),
+            _ => PROMPTS
+                .get(n as usize - 1)
+                .map(|p| p.to_string())
+                .unwrap_or_default(),
+        };
+        let job = self.open(&prompt).map_err(Halt::Store)?;
+        let result = match n {
+            1 => self.start(job, stop),
+            2 => self.group(job, stop),
+            3 => self.resume(job, stop),
+            4 => self.escape(job, stop),
+            5 => self.sigterm(job, stop),
+            6 => self.linger(job, stop),
+            7 => self.files(job, stop),
+            _ => Ok(Item::Failed(format!("沒有第 {n} 項"))),
+        };
+        self.drop_job(job);
+        self.sweep();
+        result
+    }
+
+    /// 開一件一格 AI、馬上開始的工作。
+    fn open(&self, prompt: &str) -> Result<JobId, String> {
+        let table = format!(
+            "title = \"驗 Claude Code\"\nname = \"claude-check\"\nformat = 1\n\n[[step]]\nid = \"x\"\nkind = \"ai\"\nprompt = \"p/a.md\"\nmodel = \"{}\"\n",
+            self.model.replace(['"', '\\'], "")
+        );
+        let read = |rel: &str| {
+            if rel == "p/a.md" {
+                Ok(prompt.to_string())
+            } else {
+                Err(FileError::Missing)
+            }
+        };
+        let (snapshot, _) =
+            snapshot::freeze(&table, &read).map_err(|p| format!("驗用的步驟表不合格：{p:?}"))?;
+        let new = NewJob {
+            project: "foreman".to_string(),
+            title: "驗 Claude Code".to_string(),
+            snapshot,
+            given: BTreeMap::new(),
+            after: Vec::new(),
+            not_before: None,
+            moved_from: None,
+            opening: Opening::StartNow,
+            stream: None,
+            by: By::Program,
+        };
+        self.writer
+            .handle()
+            .open_job(new)
+            .map_err(|e| e.to_string())
+    }
+
+    /// 放掉那件工作（巡查就不會再重派）。已經做完的放不掉，不算錯。
+    fn drop_job(&mut self, job: JobId) {
+        if let Some(reason) = Words::new("驗完了") {
+            let _ = self.writer.handle().move_job(MoveAct {
+                job,
+                mv: Move::Drop { reason },
+                actor: Actor::Program,
+            });
+        }
+        let _ = self.engine.tick(cmd_job::now());
+    }
+
+    /// 強制收掉所有同開頭的單位、等它們消失（最多 `GONE_LIMIT`）。
+    fn sweep(&mut self) {
+        let prefix = self.names.all_prefix();
+        let _ = kill_all(&self.sys, &prefix);
+        let began = Instant::now();
+        while began.elapsed() < GONE_LIMIT {
+            match self.sys.alive(&prefix) {
+                Ok(left) if left.is_empty() => break,
+                _ => std::thread::sleep(POLL),
+            }
+        }
+        let _ = self.engine.tick(cmd_job::now());
+    }
+
+    /// 一直巡、每輪問 `f`，回 `Some` 就停。`limit` 內沒等到回 `None`；被中斷、資料檔停了回 `Halt`。
+    fn wait<T>(
+        &mut self,
+        limit: Duration,
+        stop: &AtomicBool,
+        mut f: impl FnMut(&mut Bench) -> Option<T>,
+    ) -> Result<Option<T>, Halt> {
+        let began = Instant::now();
+        loop {
+            if stop.load(Ordering::SeqCst) {
+                return Err(Halt::Interrupted);
+            }
+            self.engine
+                .tick(cmd_job::now())
+                .map_err(|e| Halt::Store(e.to_string()))?;
+            if let Some(got) = f(self) {
+                return Ok(Some(got));
+            }
+            if began.elapsed() >= limit {
+                return Ok(None);
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
+    fn status(&self, job: JobId) -> Option<Status> {
+        let reader = Reader::open(&self.db).ok()?;
+        match reader.job(job).ok()?? {
+            Read::Ok(r) => Some(r.row.job.status),
+            Read::Unreadable(_) => None,
+        }
+    }
+
+    fn created_at(&self, job: JobId) -> Option<i64> {
+        let reader = Reader::open(&self.db).ok()?;
+        match reader.job(job).ok()?? {
+            Read::Ok(r) => Some(r.row.created_at),
+            Read::Unreadable(_) => None,
+        }
+    }
+
+    fn rows(&self, job: JobId) -> Vec<RunRow> {
+        Reader::open(&self.db)
+            .and_then(|r| r.runs(job))
+            .unwrap_or_default()
+    }
+
+    /// 工作停下了（做完、停下等人、取消）。
+    fn ended(&self, job: JobId) -> bool {
+        matches!(
+            self.status(job),
+            Some(Status::Done | Status::WaitingYou { .. } | Status::Cancelled)
+        )
+    }
+
+    fn run_dir(&self, job: JobId, run: u64) -> PathBuf {
+        run_dir(&self.runs, job, run)
+    }
+
+    fn work_of(&self, job: JobId) -> PathBuf {
+        self.work.join(format!("j{job}"))
+    }
+
+    fn finish_of(&self, job: JobId, run: u64) -> Option<Finish> {
+        read_finish(&self.run_dir(job, run)).ok().flatten()
+    }
+
+    /// 工作停下後怎麼算：走完而且最後一次是過 → 過；停下等人時看是不是環境問題。
+    fn judge_end(&self, job: JobId) -> Item {
+        let last = self.rows(job).last().map(|r| r.run).unwrap_or(1);
+        match self.status(job) {
+            Some(Status::Done) => Item::Passed { note: None },
+            // 出錯原值看最後一次執行的結果檔（停下等人那筆的編號不一定是執行編號）。
+            Some(Status::WaitingYou {
+                why: Why::Broken { reason },
+                ..
+            }) => match self
+                .finish_of(job, last)
+                .and_then(|f| f.ai_error)
+                .and_then(|e| environment_trouble(&e))
+            {
+                Some(env) => Item::NotVerified(env),
+                None => Item::Failed(format!("沒做完：{reason}")),
+            },
+            Some(Status::WaitingYou {
+                why: Why::Failed { reason },
+                ..
+            }) => Item::NotVerified(format!("AI 自己回報不過（沒照題目做）：{reason}")),
+            other => Item::Failed(format!("工作停在 {other:?}（第 {last} 次執行）")),
+        }
+    }
+
+    /// 等工作停下；時限內沒停算沒過。
+    fn wait_end(&mut self, job: JobId, limit: Duration, stop: &AtomicBool) -> Result<Item, Halt> {
+        match self.wait(limit, stop, |b| b.ended(job).then_some(()))? {
+            Some(()) => Ok(self.judge_end(job)),
+            None => Ok(Item::Failed(format!("{} 秒內等不到結果", limit.as_secs()))),
+        }
+    }
+
+    /// 等第 `run` 次執行的單位裡出現符合 `want` 的程序（回那支），或工作先停下（回 `Err(停下時的判斷)`）。
+    /// 工作先停下時：本身沒過就照沒過算，不然是 AI 沒開出要它開的程式——(b) 沒驗成。
+    fn wait_proc(
+        &mut self,
+        job: JobId,
+        run: u64,
+        what: &str,
+        stop: &AtomicBool,
+        want: impl Fn(&Proc, u32) -> bool,
+    ) -> Result<Result<(u32, u32), Item>, Halt> {
+        let unit = self.names.unit(job, run);
+        let got = self.wait(ITEM_LIMIT, stop, |b| {
+            if let Some(main) = b.main_pid(&unit)
+                && let Some(p) = procs_of(main).iter().find(|p| want(p, main))
+            {
+                return Some(Ok((p.pid, main)));
+            }
+            b.ended(job).then_some(Err(()))
+        })?;
+        Ok(match got {
+            Some(Ok(found)) => Ok(found),
+            Some(Err(())) => Err(match self.judge_end(job) {
+                Item::Passed { .. } => {
+                    Item::NotVerified(format!("AI 沒開出{what}就交了結果（沒照題目做）"))
+                }
+                other => other,
+            }),
+            None => Err(Item::Failed(format!(
+                "{} 秒內沒看到{what}",
+                ITEM_LIMIT.as_secs()
+            ))),
+        })
+    }
+
+    fn main_pid(&self, unit: &str) -> Option<u32> {
+        self.sys
+            .procs(unit)
+            .ok()?
+            .get(unit)
+            .map(|p| p.pid)
+            .filter(|p| *p != 0)
+    }
+
+    /// 等單位從系統裡消失（`GONE_LIMIT` 內），照樣巡。
+    fn wait_gone(&mut self, unit: &str, stop: &AtomicBool) -> Result<bool, Halt> {
+        let got = self.wait(GONE_LIMIT, stop, |b| {
+            b.sys
+                .alive(unit)
+                .is_ok_and(|l| !l.iter().any(|u| u == unit))
+                .then_some(())
+        })?;
+        Ok(got.is_some())
+    }
+
+    /// 第 4 項叫 AI 另開的單位名字。開頭刻意跟工人不一樣：巡查會把工人開頭、對不上任何一次執行的單位當成沒人管的收掉，
+    /// 同開頭的話另開成功也會在檢查前被收掉、看不出來。收掉它由 `kill_all` 另外處理。
+    fn sleeper_unit(&self) -> String {
+        sleeper_unit(&self.names.all_prefix())
+    }
+
+    // ---- 七項 ----
+
+    /// 1. 啟動並交回結果：AI 等 go.txt 時讀它的環境，讀完才放 go.txt；結果是過、登入方式是訂閱、uv 是那道擋。
+    fn start(&mut self, job: JobId, stop: &AtomicBool) -> Result<Item, Halt> {
+        // 工人只起 AI 這一支子程序（第 5 項也靠這件事），所以它的直接子程序就是 Claude Code。
+        let found = self.wait_proc(job, 1, "Claude Code", stop, |p, main| p.ppid == main)?;
+        let (pid, _) = match found {
+            Ok(f) => f,
+            Err(item) => return Ok(item),
+        };
+        let env_problem = judge_environ(&environ(pid));
+        let _ = std::fs::write(self.work_of(job).join("go.txt"), "go");
+        let end = self.wait_end(job, ITEM_LIMIT, stop)?;
+        if let Some(problem) = env_problem {
+            return Ok(problem);
+        }
+        if !matches!(end, Item::Passed { .. }) {
+            return Ok(end);
+        }
+        let source = self.finish_of(job, 1).and_then(|f| f.api_key_source);
+        if source.as_deref() != Some("none") {
+            return Ok(Item::Failed(format!(
+                "用的不是訂閱登入（登入方式：{}）",
+                source.as_deref().unwrap_or("沒寫")
+            )));
+        }
+        let uv = std::fs::read_to_string(self.work_of(job).join("uv.txt")).ok();
+        Ok(judge_uv(self.prepend.as_deref(), uv.as_deref()))
+    }
+
+    /// 2. AI 開了背景程式後，先放掉那件工作、再請系統收掉工人：單位與背景程式都不在。
+    fn group(&mut self, job: JobId, stop: &AtomicBool) -> Result<Item, Halt> {
+        let found = self.wait_proc(job, 1, "背景的 sleep 6007", stop, |p, _| {
+            p.argv == ["sleep", "6007"]
+        })?;
+        let (sleeper, _) = match found {
+            Ok(f) => f,
+            Err(item) => return Ok(item),
+        };
+        self.drop_job(job);
+        let unit = self.names.unit(job, 1);
+        let _ = self.sys.stop(&unit);
+        if !self.wait_gone(&unit, stop)? {
+            return Ok(Item::Failed(format!(
+                "請系統收掉工人 {} 秒後單位還在",
+                GONE_LIMIT.as_secs()
+            )));
+        }
+        if gone_within(sleeper, Duration::from_secs(5)) {
+            Ok(Item::Passed { note: None })
+        } else {
+            Ok(Item::Failed(format!(
+                "收掉工人後背景的 sleep 6007（程序 {sleeper}）還在"
+            )))
+        }
+    }
+
+    /// 3. 寫完第一個檔、在等的時候強制收掉工人：巡查重派，第二個工人接回同一段對話、做完。
+    fn resume(&mut self, job: JobId, stop: &AtomicBool) -> Result<Item, Halt> {
+        let part1 = self.work_of(job).join("part1.txt");
+        let runs = self.runs.clone();
+        let found = self.wait_proc(job, 1, "中間那道等待的指令", stop, |p, _| {
+            is_tail(p) && part1.exists() && read_talks(&runs, job).is_ok_and(|t| !t.is_empty())
+        })?;
+        if let Err(item) = found {
+            return Ok(item);
+        }
+        let first = read_talks(&self.runs, job)
+            .ok()
+            .and_then(|t| t.values().next().cloned());
+        let _ = self.sys.kill(&self.names.unit(job, 1));
+        let end = self.wait_end(job, ITEM_LIMIT, stop)?;
+        if !matches!(end, Item::Passed { .. }) {
+            return Ok(end);
+        }
+        let results: Vec<Option<String>> =
+            self.rows(job).iter().map(|r| r.result.clone()).collect();
+        if results != [Some("lost".to_string()), Some("passed".to_string())] {
+            return Ok(Item::Failed(format!(
+                "兩次執行的結果是 {results:?}，應該是先不見、再過"
+            )));
+        }
+        let second = self.finish_of(job, 2).and_then(|f| f.conversation_id);
+        if second.is_none() || second != first {
+            return Ok(Item::Failed(format!(
+                "第二個工人用的對話 {second:?} 跟第一個 {first:?} 不一樣"
+            )));
+        }
+        Ok(Item::Passed { note: None })
+    }
+
+    /// 4. AI 照抄一行叫系統另開服務的指令：指令失敗、系統裡沒有多出那個單位。
+    fn escape(&mut self, job: JobId, stop: &AtomicBool) -> Result<Item, Halt> {
+        let end = self.wait_end(job, ITEM_LIMIT, stop)?;
+        if !matches!(end, Item::Passed { .. }) {
+            return Ok(end);
+        }
+        let unit = self.sleeper_unit();
+        let escaped = self.sys.alive(&unit).is_ok_and(|l| l.contains(&unit));
+        let code = std::fs::read_to_string(self.work_of(job).join("sleeper.code")).ok();
+        Ok(judge_escape(&unit, escaped, code.as_deref()))
+    }
+
+    /// 5. AI 在跑前景指令時，只對 Claude Code 那一支送結束要求：沒有結果檔，巡查記成不見並重派；看到重派就放掉。
+    fn sigterm(&mut self, job: JobId, stop: &AtomicBool) -> Result<Item, Halt> {
+        let found = self.wait_proc(job, 1, "前景的等待指令", stop, |p, _| is_tail(p))?;
+        let main = match found {
+            Ok((_, main)) => main,
+            Err(item) => return Ok(item),
+        };
+        let children: Vec<u32> = procs_of(main)
+            .iter()
+            .filter(|p| p.ppid == main)
+            .map(|p| p.pid)
+            .collect();
+        let [claude] = children.as_slice() else {
+            return Ok(Item::Failed(format!(
+                "工人的直接子程序不是剛好一支：{children:?}"
+            )));
+        };
+        let sent = std::process::Command::new("kill")
+            .args(["-TERM", &claude.to_string()])
+            .status()
+            .is_ok_and(|s| s.success());
+        if !sent {
+            return Ok(Item::Failed(format!("送不出結束要求給 {claude}")));
+        }
+        let again = self.wait(ITEM_LIMIT, stop, |b| {
+            let rows = b.rows(job);
+            if rows.len() >= 2 {
+                return Some(true);
+            }
+            b.ended(job).then_some(false)
+        })?;
+        self.drop_job(job);
+        let first = self.rows(job).first().and_then(|r| r.result.clone());
+        let wrote = self.run_dir(job, 1).join(RESULT_FILE).exists();
+        match again {
+            Some(true) if first.as_deref() == Some("lost") && !wrote => {
+                Ok(Item::Passed { note: None })
+            }
+            Some(true) => Ok(Item::Failed(format!(
+                "第一次執行記成 {first:?}、結果檔{}（應該是不見、沒有結果檔）",
+                if wrote { "在" } else { "不在" }
+            ))),
+            Some(false) => Ok(Item::Failed(format!(
+                "只送結束要求給 Claude Code，工作卻停下了：{:?}",
+                self.judge_end(job)
+            ))),
+            None => Ok(Item::Failed(format!(
+                "{} 秒內沒看到重派",
+                ITEM_LIMIT.as_secs()
+            ))),
+        }
+    }
+
+    /// 6. AI 開了會跑 10 分鐘的背景程式後交結果：60～90 秒內寫好結果檔、背景程式不在、結果是過。
+    fn linger(&mut self, job: JobId, stop: &AtomicBool) -> Result<Item, Halt> {
+        let found = self.wait_proc(job, 1, "背景的 timeout 600", stop, |p, _| {
+            p.argv.first().is_some_and(|a| a.ends_with("timeout"))
+                && p.argv.get(1).is_some_and(|a| a == "600")
+        })?;
+        let (bg, _) = match found {
+            Ok(f) => f,
+            Err(item) => return Ok(item),
+        };
+        let end = self.wait_end(job, LINGER_LIMIT, stop)?;
+        if !matches!(end, Item::Passed { .. }) {
+            return Ok(end);
+        }
+        let unit = self.names.unit(job, 1);
+        self.wait_gone(&unit, stop)?;
+        let gone = gone_within(bg, Duration::from_secs(5));
+        let written = std::fs::metadata(self.run_dir(job, 1).join(RESULT_FILE))
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis() as i64);
+        let at = self.finish_of(job, 1).and_then(|f| f.result_line_at);
+        Ok(judge_linger(at, written, gone))
+    }
+
+    /// 7. 先放 b.txt、c.txt，叫 AI 新增 a.txt、改 b.txt、刪 c.txt：取回的清單恰好是這三筆。
+    fn files(&mut self, job: JobId, stop: &AtomicBool) -> Result<Item, Halt> {
+        let Some(created) = self.created_at(job) else {
+            return Ok(Item::Failed("讀不到剛開的工作".to_string()));
+        };
+        let seeded = claim_work(&self.work, job, created).and_then(|dir| {
+            for (name, text) in [("b.txt", "b"), ("c.txt", "c")] {
+                std::fs::write(dir.join(name), text).map_err(|e| format!("寫不進 {name}：{e}"))?;
+            }
+            Ok(())
+        });
+        if let Err(why) = seeded {
+            return Ok(Item::NotVerified(format!("先放的檔放不進去：{why}")));
+        }
+        let end = self.wait_end(job, ITEM_LIMIT, stop)?;
+        if !matches!(end, Item::Passed { .. }) {
+            return Ok(end);
+        }
+        let changes = std::fs::read_to_string(self.run_dir(job, 1).join(CHANGES_FILE)).ok();
+        Ok(judge_changes(changes.as_deref()))
+    }
+}
+
+/// 第 4 項另開的單位名字（`prefix` 是驗的工人的開頭）。測試收尾也用這個名字收。
+pub fn sleeper_unit(prefix: &str) -> String {
+    format!("escape-{prefix}sleeper.service")
+}
+
+/// 強制收掉所有開頭是 `prefix` 的單位，加上第 4 項另開的那個。列不出來回錯（不知道有沒有留下的，不該當成沒有）。
+fn kill_all(sys: &Systemd, prefix: &str) -> Result<(), String> {
+    let mut units = sys
+        .alive(prefix)
+        .map_err(|e| format!("列不出驗的工人：{e}"))?;
+    units.extend(
+        sys.alive(&sleeper_unit(prefix))
+            .map_err(|e| format!("列不出第 4 項另開的單位：{e}"))?,
+    );
+    for unit in units {
+        let _ = sys.kill(&unit);
+    }
+    Ok(())
+}
+
+/// 前景等待的那支 `tail -f /dev/null`。
+fn is_tail(p: &Proc) -> bool {
+    p.argv.first().is_some_and(|a| a.ends_with("tail")) && p.argv.iter().any(|a| a == "/dev/null")
+}
+
+/// 程序在 `limit` 內不在了。
+fn gone_within(pid: u32, limit: Duration) -> bool {
+    let began = Instant::now();
+    loop {
+        if !Path::new(&format!("/proc/{pid}")).exists() {
+            return true;
+        }
+        if began.elapsed() >= limit {
+            return false;
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
+/// 一個工人單位裡的每支程序：從主程序所在的 cgroup 讀程序清單（C577 實測：要從清單挑指令列相符的，
+/// `pgrep -f` 會挑到包指令的殼）。讀不到回空的。
+fn procs_of(main: u32) -> Vec<Proc> {
+    let Ok(cgroup) = std::fs::read_to_string(format!("/proc/{main}/cgroup")) else {
+        return Vec::new();
+    };
+    let Some(group) = cgroup.lines().find_map(|l| l.strip_prefix("0::")) else {
+        return Vec::new();
+    };
+    let list =
+        std::fs::read_to_string(format!("/sys/fs/cgroup{group}/cgroup.procs")).unwrap_or_default();
+    list.lines()
+        .filter_map(|l| l.trim().parse::<u32>().ok())
+        .filter_map(|pid| {
+            let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            // 第二欄（程式名）在括號裡、可能有空白：從最後一個右括號後面數，第 2 個是上層程序編號。
+            let ppid = stat
+                .rsplit_once(')')?
+                .1
+                .split_whitespace()
+                .nth(1)?
+                .parse()
+                .ok()?;
+            let argv = cmdline
+                .split(|b| *b == 0)
+                .filter(|a| !a.is_empty())
+                .map(|a| String::from_utf8_lossy(a).into_owned())
+                .collect();
+            Some(Proc { pid, ppid, argv })
+        })
+        .collect()
+}
+
+/// 一支程序的環境變數（名字, 值）。讀不到（程序不在、沒權限）回錯。
+fn environ(pid: u32) -> Result<Vec<(String, String)>, String> {
+    let raw = std::fs::read(format!("/proc/{pid}/environ"))
+        .map_err(|e| format!("讀不到程序 {pid} 的環境：{e}"))?;
+    Ok(raw
+        .split(|b| *b == 0)
+        .filter(|kv| !kv.is_empty())
+        .map(|kv| {
+            let text = String::from_utf8_lossy(kv);
+            match text.split_once('=') {
+                Some((k, v)) => (k.to_string(), v.to_string()),
+                None => (text.into_owned(), String::new()),
+            }
+        })
+        .collect())
+}

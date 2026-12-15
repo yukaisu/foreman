@@ -32,8 +32,8 @@ use super::collect::{self, Collector, Counts};
 use super::launch::{Launcher, Talk, new_talk_id, pick};
 use super::line::Line;
 use super::message::{
-    Beat, FORMAT, Finish, ORDER_FILE, Order, Outcome, RESULT_FILE, STDERR_FILE, head, read_beat,
-    read_order, write_beat, write_finish,
+    AiError, Beat, FORMAT, Finish, Note, ORDER_FILE, Order, Outcome, RESULT_FILE, STDERR_FILE,
+    head, read_beat, read_order, write_beat, write_finish,
 };
 use super::talks::{read_talks, remember};
 use super::{EXIT_KILLED, EXIT_OK, EXIT_WRITE_FAILED};
@@ -78,6 +78,43 @@ struct Seen {
     result_at: Option<Instant>,
     /// AI 第一次報的對話編號；之後再報的當一般輸出。
     session: Option<String>,
+    /// 結果檔照抄的原值（`Launcher::notes`）。
+    said: Said,
+}
+
+/// 結果檔照抄、工人自己不判的原值（給 `claude-check` 看，見 `message::Finish`）。
+#[derive(Debug, Clone, Default)]
+struct Said {
+    /// 開場那行的登入方式（第一次的）。
+    api_key_source: Option<String>,
+    /// 第一筆結果行是 Claude Code 自己回報出錯時的原值。
+    ai_error: Option<AiError>,
+    /// 最後一次不是 `allowed` 的額度狀態；結果行出錯時併進 `ai_error`。
+    rate_limit: Option<String>,
+    /// 讀到第一筆結果行的時間（跟回報同一種時鐘）。
+    result_line_at: Option<Millis>,
+}
+
+impl Said {
+    /// 記一筆。出錯原值只記第一筆結果行的：之後的結果行當一般輸出（跟 `Seen::result` 同一條規則），由呼叫的一方判。
+    fn note(&mut self, note: Note, first_result: bool) {
+        match note {
+            Note::ApiKeySource(s) => {
+                self.api_key_source.get_or_insert(s);
+            }
+            Note::RateLimited(s) => self.rate_limit = Some(s),
+            Note::AiError(e) if first_result => self.ai_error = Some(e),
+            Note::AiError(_) => {}
+        }
+    }
+
+    /// 寫進結果檔的那份：額度狀態只在出錯時帶上。
+    fn finish(mut self) -> Said {
+        if let Some(e) = &mut self.ai_error {
+            e.rate_limit = self.rate_limit.clone();
+        }
+        self
+    }
 }
 
 /// 「讀輸出」記對話編號要用的：記在哪、哪件工作、哪個對話名字（派工單沒寫就不記）、這次給 AI 的編號。
@@ -115,6 +152,7 @@ pub fn main(dir: &Path) -> u8 {
                 "AI 沒起",
                 None,
                 started,
+                Said::default(),
             );
         }
         Err(e) => {
@@ -126,6 +164,7 @@ pub fn main(dir: &Path) -> u8 {
                 "AI 沒起",
                 None,
                 started,
+                Said::default(),
             );
         }
     };
@@ -144,6 +183,7 @@ pub fn main(dir: &Path) -> u8 {
                 "AI 沒起",
                 None,
                 started,
+                Said::default(),
             );
         }
     };
@@ -161,6 +201,7 @@ pub fn main(dir: &Path) -> u8 {
             "AI 沒起",
             None,
             started,
+            Said::default(),
         );
     }
     let mut child = match spawn_ai(dir, &order, launcher.as_ref(), &talk) {
@@ -174,6 +215,7 @@ pub fn main(dir: &Path) -> u8 {
                 "AI 沒起",
                 None,
                 started,
+                Said::default(),
             );
         }
     };
@@ -254,6 +296,7 @@ pub fn main(dir: &Path) -> u8 {
                 "AI 結束碼不明",
                 session.as_deref(),
                 started,
+                lock(&seen).said.clone(),
             );
         }
     };
@@ -297,6 +340,7 @@ pub fn main(dir: &Path) -> u8 {
         ai,
         talk: session,
         started,
+        said: lock(&seen).said.clone(),
     };
     wrap_up(dir, &order, &root, collector.as_deref(), beats, end)
 }
@@ -322,6 +366,7 @@ struct End {
     ai: String,
     talk: Option<String>,
     started: Instant,
+    said: Said,
 }
 
 /// AI 跑過之後的收尾，順序不能換：先收回改動（這段期間照常回報，不然收很久時控制程式會當工人卡住）、
@@ -355,6 +400,7 @@ fn wrap_up(
         &ai,
         end.talk.as_deref(),
         end.started,
+        end.said,
     )
 }
 
@@ -479,7 +525,9 @@ fn read_output(
             Ok(0) | Err(_) => break,
             Ok(_) => {}
         }
-        let line = launcher.classify(&String::from_utf8_lossy(&buf));
+        let text = String::from_utf8_lossy(&buf);
+        let line = launcher.classify(&text);
+        let notes = launcher.notes(&text);
         // 對話開了：AI 印了才記。起 AI 之前就記的話，AI 還沒真的開對話就被砍時，下一次會去接一段不存在的對話
         // （tests/worker_launch.rs 第 3 列守）。只記第一次報的。
         if let Line::Session(id) = &line {
@@ -498,6 +546,10 @@ fn read_output(
             if first {
                 seen.result = Some(line);
                 seen.result_at = Some(Instant::now());
+                seen.said.result_line_at = Some(now_ms());
+            }
+            for note in notes {
+                seen.said.note(note, first);
             }
             first
         };
@@ -599,13 +651,18 @@ fn deliver(
     ai: &str,
     talk: Option<&str>,
     started: Instant,
+    said: Said,
 ) -> u8 {
     let kind = kind(&outcome);
+    let said = said.finish();
     let finish = Finish {
         format: FORMAT,
         run: order.map(|o| o.run),
         outcome,
         conversation_id: talk.map(str::to_string),
+        ai_error: said.ai_error,
+        api_key_source: said.api_key_source,
+        result_line_at: said.result_line_at,
     };
     match write_finish(dir, &finish) {
         Ok(()) => {
