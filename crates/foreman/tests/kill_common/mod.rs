@@ -4,7 +4,9 @@
 //! 每支自己的件數、表、動作串與查法留在各自的檔裡。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
-use crate::worker_common::{Rng, Running, ask_system, signal_unit, temp_dir, wait_until};
+use crate::worker_common::{
+    ASK_LIMIT, Rng, Running, ask_system, signal_unit, temp_dir, wait_until,
+};
 use foreman::cmd_job;
 use foreman::cmd_run::runs_dir;
 use foreman::store::read::Reader;
@@ -297,14 +299,84 @@ pub fn candidates(stage: &Stage) -> Vec<(JobId, u64, String)> {
         .collect()
 }
 
+/// 系統對一次「砍」的回覆歸哪一類（`signal_unit` 用英文環境叫 `systemctl`，認得的字不會被翻譯掉）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KillReply {
+    /// 送到了。
+    Sent,
+    /// 系統暫時連不上（`Transport endpoint is not connected`）：不知道這次送到了沒有。
+    Unreachable,
+    /// 系統說沒有這個單位（`Unit … not loaded.`）。
+    NotFound,
+    /// 其他錯。
+    Other,
+}
+
+/// 把 `signal_unit` 的結果分類。
+pub fn kill_reply(r: &Result<(), String>) -> KillReply {
+    match r {
+        Ok(()) => KillReply::Sent,
+        Err(e) if e.contains("Transport endpoint is not connected") => KillReply::Unreachable,
+        Err(e) if e.contains(" not loaded") => KillReply::NotFound,
+        Err(_) => KillReply::Other,
+    }
+}
+
+/// 砍一次；系統回「連不上」就隔 `pause` 重送，`limit` 內為限。回 `Ok(重送幾次)` 或最後一次的錯。
+///
+/// 為什麼「砍」可以重送（「起」不行）：回「連不上」時不知道上一次送到了沒有。沒送到，重送補上；
+/// 送到了，單位已經沒了，重送會回「沒有這個單位」——所以**只有前一次回「連不上」之後**，
+/// 「沒有這個單位」才算砍成功。第一次就回「沒有這個單位」不算（照舊交給呼叫的一方：名單上不在就另挑、
+/// 還在就讓測試紅），名字寫錯這類真的錯不會被蓋掉。
+/// 系統偶爾回「連不上」的原因沒查到（規劃時 48 支同時問、一邊重讀設定都沒重現），整套同時跑 40 次碰到 1 次。
+pub fn kill_resending(
+    mut send: impl FnMut() -> Result<(), String>,
+    limit: Duration,
+    pause: Duration,
+) -> Result<u32, String> {
+    let began = Instant::now();
+    let mut resent = 0;
+    loop {
+        let r = send();
+        match kill_reply(&r) {
+            KillReply::Sent => return Ok(resent),
+            // 只會在「連不上」之後重送，所以 `resent > 0` 就是「前一次回連不上」。
+            KillReply::NotFound if resent > 0 => return Ok(resent),
+            KillReply::Unreachable if began.elapsed() < limit => {
+                println!(
+                    "  （{} 砍單位時系統暫時連不上，重送：{}）",
+                    cmd_job::now(),
+                    r.unwrap_err()
+                );
+                std::thread::sleep(pause);
+                resent += 1;
+            }
+            _ => {
+                let e = r.unwrap_err();
+                return Err(if resent > 0 {
+                    format!("{e}（之前因為連不上重送了 {resent} 次）")
+                } else {
+                    e
+                });
+            }
+        }
+    }
+}
+
 /// 砍一個指定的工人（整組強制砍）。成功記進 `tally`、回 `true`；單位已經不在回 `false`（記一筆不算）。
-/// 問不到系統不能被當成「已經結束」蓋掉：單位還在就讓測試失敗。
+/// 系統回「連不上」時重送（見 `kill_resending`）；重送到 `ASK_LIMIT` 還是不行，不能被當成「已經結束」蓋掉：
+/// 單位還在就讓測試失敗。
 pub fn kill_unit(
     stage: &Stage,
     tally: &mut Tally,
     (job, run, unit): &(JobId, u64, String),
 ) -> bool {
-    match signal_unit("SIGKILL", unit) {
+    let sent = kill_resending(
+        || signal_unit("SIGKILL", unit),
+        ASK_LIMIT,
+        Duration::from_millis(200),
+    );
+    match sent.map(|_| ()) {
         Ok(()) => {
             tally.worker_kills += 1;
             tally.worker_kills_while_down += u32::from(stage.current.is_none());

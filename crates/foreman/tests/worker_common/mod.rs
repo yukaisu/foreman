@@ -339,9 +339,11 @@ impl Rng {
 
 /// 叫系統對整個單位送訊號。成功只代表單位還在系統裡（正在收的也算），不代表一定打到了程序；
 /// 失敗回 `systemctl` 的錯誤輸出（單位已經不在、或問不到系統，呼叫的一方自己分）。
+/// 用英文環境叫：錯誤訊息裡「連不上」那句是系統錯誤碼的說明，中文環境會被翻譯，呼叫的一方就認不出來。
 pub fn signal_unit(sig: &str, unit: &str) -> Result<(), String> {
     let out = Command::new("systemctl")
         .args(["--user", "kill", "-s", sig, unit])
+        .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("叫不起 systemctl：{e}"))?;

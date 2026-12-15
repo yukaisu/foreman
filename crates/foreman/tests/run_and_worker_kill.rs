@@ -39,11 +39,12 @@ use foreman::worker::fake_ai::{RecordEvent, read_record};
 use foreman::worker::service::STOP_GRACE;
 use foreman_core::decide::{MAX_LOST, Status, Why};
 use kill_common::{
-    SLICE, Stage, Tally, check_doubled, kill_run, kill_run_then_worker, kill_worker,
+    KillReply, SLICE, Stage, Tally, check_doubled, kill_reply, kill_resending, kill_run,
+    kill_run_then_worker, kill_worker,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
-use worker_common::{AI3, Rng};
+use worker_common::{AI3, ASK_LIMIT, Rng, signal_unit};
 
 /// 開幾件工作（一格 AI、三格 AI 交錯各半）。
 const JOBS: usize = 100;
@@ -337,4 +338,71 @@ fn run_and_workers_killed_twenty_times_each() {
         adopted_runs >= MIN_ADOPTED,
         "只有 {adopted_runs} 支重開的 foreman run 接回工人（至少要 {MIN_ADOPTED}），沒測到接回"
     );
+}
+
+/// 砍手的重送規則（`kill_resending`）：照劇本一句一句回，不碰系統。回（結果, 送了幾次）。
+/// 劇本最後一句一直重複。
+fn resend_with(replies: &[Result<(), &str>], limit: Duration) -> (Result<u32, String>, usize) {
+    let mut sent = 0;
+    let r = kill_resending(
+        || {
+            let reply = replies[sent.min(replies.len() - 1)];
+            sent += 1;
+            reply.map_err(str::to_string)
+        },
+        limit,
+        Duration::from_millis(10),
+    );
+    (r, sent)
+}
+
+const GONE: &str = "Failed to kill unit x.service: Unit x.service not loaded.";
+const UNREACHABLE: &str = "Failed to kill unit x.service: Transport endpoint is not connected";
+
+/// 第一次就回「沒有這個單位」不算砍成功、不重送；只有前一次回「連不上」之後才算。
+/// 把 `kill_resending` 改成「沒有這個單位」一律算成功，第一句會紅。
+#[test]
+fn kill_counts_missing_unit_only_after_unreachable() {
+    let long = Duration::from_secs(5);
+    let (r, sent) = resend_with(&[Err(GONE)], long);
+    assert_eq!(
+        (r.is_err(), sent),
+        (true, 1),
+        "第一次就回沒有這個單位卻算砍成功：{r:?}"
+    );
+    assert_eq!(
+        resend_with(&[Err(UNREACHABLE), Err(GONE)], long),
+        (Ok(1), 2)
+    );
+    assert_eq!(
+        resend_with(&[Err(UNREACHABLE), Err(UNREACHABLE), Ok(())], long),
+        (Ok(2), 3)
+    );
+    assert_eq!(resend_with(&[Ok(())], long), (Ok(0), 1));
+    // 其他錯不重送。
+    let (r, sent) = resend_with(&[Err("Failed to kill unit x.service: Access denied")], long);
+    assert_eq!((r.is_err(), sent), (true, 1));
+    // 一直連不上：時限到了就照錯回，訊息寫重送過幾次。
+    let (r, sent) = resend_with(&[Err(UNREACHABLE)], Duration::from_millis(50));
+    assert!(sent > 1, "連不上沒有重送");
+    let e = r.unwrap_err();
+    assert!(
+        e.contains("Transport endpoint") && e.contains("重送了"),
+        "{e}"
+    );
+}
+
+/// 真的系統：砍一個沒有的單位，回的那句要認得出是「沒有這個單位」，而且不算砍成功。
+/// 系統改了那句的寫法時這列紅（認不出就不會在連不上之後算成功，砍手又會偶爾紅）。
+#[test]
+fn real_system_missing_unit_is_recognized_and_not_a_kill() {
+    let unit = "foreman-no-such-unit-for-kill-test.service";
+    let r = signal_unit("SIGKILL", unit);
+    assert_eq!(kill_reply(&r), KillReply::NotFound, "系統回：{r:?}");
+    let sent = kill_resending(
+        || signal_unit("SIGKILL", unit),
+        ASK_LIMIT,
+        Duration::from_millis(200),
+    );
+    assert!(sent.is_err(), "砍沒有的單位被當成砍成功：{sent:?}");
 }
