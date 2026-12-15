@@ -14,9 +14,9 @@ mod worker_common;
 use claude_fake::{fake_claude, take_lock_retrying};
 use foreman::claude_versions::{Paths, read_record};
 use foreman::cmd_claude_check::{
-    Item, Setup, TITLES, Verdict, ask_version_retrying, check_print, environment_trouble, items,
-    judge_changes, judge_environ, judge_escape, judge_linger, judge_said, judge_uv, overall,
-    sleeper_unit, verify, verify_items,
+    ITEM_LIMIT, Item, SAID_LIMIT, Setup, TITLES, Verdict, ask_version_retrying, check_print,
+    environment_trouble, items, judge_changes, judge_environ, judge_escape, judge_linger,
+    judge_said, judge_uv, overall, sleeper_unit, verify, verify_items,
 };
 use foreman::worker::message::{
     AiError, Change, FilesCheck, FilesSaid, Finish, Outcome, SaidFile, Verdict as Check,
@@ -296,6 +296,8 @@ fn said_rules() {
 #[test]
 fn items_follow_prompts() {
     assert_eq!(items(), (1..=TITLES.len() as u32).collect::<Vec<_>>());
+    // 第 8 項清單對不上時同一次執行裡補正一輪、最多起兩次模型，時限至少是一般項的兩倍。
+    assert!(SAID_LIMIT >= ITEM_LIMIT * 2);
     assert_eq!(check_print().len(), 64);
 }
 
