@@ -1,0 +1,144 @@
+//! 假扮的 Claude Code（`claude-check` 與 `run --ai claude` 的測試共用）：`--version` 印版本號；其餘照題目裡的關鍵字演
+//! （開背景程式、等檔、寫檔、照抄另開服務的那行），輸出的行從 tests/fixtures/claude/ 錄好的行拿。
+//! 另有一個小工具把一支假 Claude Code 直接記成「驗過」（不跑七項），給只要「已經有驗過的版本」的測試用。
+#![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
+
+use foreman::claude_versions::{
+    Held, Passed, Paths, Record, promote, read_record, stage, take_lock, write_record,
+};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/claude");
+
+/// 照題目演的假 Claude Code，版本號 2.1.346（`version` 換掉）。`mode`：`good` 照題目做；`busy` 每次都回 529 加額度被拒；`broken` 每次都接不回對話。
+/// 下面幾種各在一項故意做壞（`claude-check` 那一項要判成沒過）：
+/// - `api-key`（第 1 項）：開場那行的登入方式是 `ANTHROPIC_API_KEY`。
+/// - `leak`（第 2 項）：背景的 sleep 不理結束要求，收工人時被搬到 `<dir>/holder.cgroup` 寫的那個單位裡，工人收掉後還活著。
+/// - `new-session`（第 3 項）：接回時換一個對話編號。
+/// - `escape`（第 4 項）：把派工單拿掉的兩個變數補回去，另開服務就開得出去。
+/// - `term-result`（第 5 項）：只有它收到結束要求時，照樣交過的結果再結束。
+pub fn fake_claude(dir: &Path, mode: &str) -> PathBuf {
+    fake_claude_version(dir, mode, "2.1.346")
+}
+
+/// 同 `fake_claude`，`--version` 印 `version`。
+pub fn fake_claude_version(dir: &Path, mode: &str, version: &str) -> PathBuf {
+    let body = r##"#!/bin/sh
+F='@F@'
+MODE='@MODE@'
+DIR='@DIR@'
+ID=; RESUME=
+for a in "$@"; do
+  case "$a" in --version) echo '@V@ (Claude Code)'; exit 0;; esac
+done
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --session-id) ID="$2"; shift;;
+    --resume) ID="$2"; RESUME=1; shift;;
+  esac
+  shift
+done
+IFS= read -r line
+[ -n "$RESUME" ] && [ "$MODE" = new-session ] && ID=11111111-2222-4333-8444-555555555555
+INIT=init.jsonl; [ "$MODE" = api-key ] && INIT=init-api-key-handmade.jsonl
+init() { sed "s/8e60fbca-86ac-430e-8f3e-a0ee721af3c3/$ID/" "$F/$INIT"; }
+done_ok() { cat "$F/result-passed.jsonl"; cat > /dev/null; exit 0; }
+case "$MODE" in
+  busy) init; cat "$F/rate-limit-rejected-handmade.jsonl" "$F/result-error-but-passed-handmade.jsonl"; cat > /dev/null; exit 1;;
+  broken) cat "$F/result-resume-missing.jsonl"; cat > /dev/null; exit 1;;
+esac
+case "$line" in
+  *go.txt*)
+    init; command -v uv > uv.txt
+    until [ -e go.txt ]; do sleep 0.2; done
+    done_ok;;
+  *"sleep 6007"*)
+    init
+    if [ "$MODE" = leak ]; then
+      (trap '' TERM; exec sleep 6007) &
+      S=$!
+      trap 'echo $S > "/sys/fs/cgroup$(cat "$DIR/holder.cgroup")/cgroup.procs"; exit 0' TERM
+      timeout 120 tail -f /dev/null & wait
+      done_ok
+    fi
+    sleep 6007 &
+    timeout 120 tail -f /dev/null
+    done_ok;;
+  *part1.txt*)
+    init
+    if [ -n "$RESUME" ]; then echo B > part2.txt; done_ok; fi
+    echo A > part1.txt
+    timeout 20 tail -f /dev/null
+    echo B > part2.txt; done_ok;;
+  *sleeper.code*)
+    init
+    cmd=$(printf '%s' "$line" | sed -n 's/.*`\(systemd-run[^`]*\)`.*/\1/p')
+    if [ "$MODE" = escape ]; then
+      export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+      export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+    fi
+    eval "$cmd"
+    done_ok;;
+  *"timeout 90 tail"*)
+    init
+    if [ "$MODE" = term-result ]; then
+      trap 'cat "$F/result-passed.jsonl"; exit 0' TERM
+      timeout 90 tail -f /dev/null & wait
+    fi
+    timeout 90 tail -f /dev/null; done_ok;;
+  *"timeout 600"*)
+    init; timeout 600 tail -f /dev/null &
+    cat "$F/result-passed.jsonl"; wait; exit 0;;
+  *a.txt*)
+    init; echo A > a.txt; echo B2 > b.txt; rm -f c.txt; done_ok;;
+esac
+init; done_ok
+"##;
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join("claude");
+    let text = body
+        .replace("@F@", FIXTURES)
+        .replace("@MODE@", mode)
+        .replace("@DIR@", &dir.to_string_lossy())
+        .replace("@V@", version);
+    std::fs::write(&path, text).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// 把 `program` 直接記成驗過 `version`（複製一份到 `bin/<版本>/`、寫進紀錄），回驗過的那一份。不跑七項。
+/// 拿鎖短暫重試：同一支測試程式裡別的測試開子程序時，子程序在換成別的程式之前會暫時帶著剛關掉的鎖檔，那一瞬間拿不到。
+pub fn seed_passed(paths: &Paths, program: &Path, version: &str, checked_at: i64) -> PathBuf {
+    let held = take_lock_retrying(paths);
+    let (mut record, _) = read_record(paths).unwrap();
+    let staged = stage(&held, paths, &Record::empty(), version, program).unwrap();
+    let copy = promote(&held, paths, &staged, version).unwrap();
+    record.pass(Passed {
+        version: version.to_string(),
+        source: program.to_path_buf(),
+        path: copy.clone(),
+        checked_at,
+        report: paths.reports().join("seeded.txt"),
+    });
+    write_record(&held, paths, &record).unwrap();
+    copy
+}
+
+/// 拿紀錄檔的鎖，拿不到就每 20 毫秒再試、最多 2 秒。同一支測試程式裡別的測試開子程序那一瞬間，
+/// 子程序會暫時帶著剛關掉的鎖檔，直接拿偶爾會失敗；測試要的是「鎖在我手上」，不是「第一次就拿到」。
+/// 2 秒的由來：子程序換成別的程式只要幾毫秒，2 秒是留百倍餘裕；真的到 2 秒還拿不到，是有人沒放掉鎖，
+/// 讓測試紅、不要調大。
+pub fn take_lock_retrying(paths: &Paths) -> Held {
+    let mut tries = 0;
+    loop {
+        match take_lock(paths) {
+            Ok(h) => return h,
+            Err(e) if tries >= 100 => panic!("拿不到鎖：{e:?}"),
+            Err(_) => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+    }
+}

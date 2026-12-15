@@ -74,6 +74,9 @@ fn a_finish() -> Finish {
             reason: "少了測試".to_string(),
         },
         conversation_id: None,
+        ai_error: None,
+        api_key_source: None,
+        result_line_at: None,
     }
 }
 

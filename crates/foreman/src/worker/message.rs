@@ -135,6 +135,39 @@ pub struct Finish {
     /// 這次 AI 用的對話編號（AI 報了才有）。給人從結果查是哪一段對話，控制程式不看。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_id: Option<String>,
+    /// Claude Code 自己回報出錯時的原值。`claude-check` 靠它分「沒驗成」與「沒過」，不讀原因字串；控制程式派工不看。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_error: Option<AiError>,
+    /// 開場那行寫的登入方式（訂閱是 `none`）。`claude-check` 第 1 項看。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_source: Option<String>,
+    /// 工人收到結果行的時間。`claude-check` 第 6 項拿它算交了結果之後等了多久。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_line_at: Option<Millis>,
+}
+
+/// Claude Code 自己回報出錯時結果行的原值（照抄，不翻譯），加上同一段輸出裡最後一次不是 `allowed` 的額度狀態。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AiError {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtype: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_error_status: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_failure_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit: Option<String>,
+}
+
+/// AI 的一行輸出裡，結果檔要照抄的原值（`Launcher::notes`）。工人只記、不判。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Note {
+    /// 開場那行的登入方式。
+    ApiKeySource(String),
+    /// 額度狀態不是 `allowed`（值照抄）。
+    RateLimited(String),
+    /// 結果行是 Claude Code 自己回報出錯。
+    AiError(AiError),
 }
 
 /// AI 交的結果。

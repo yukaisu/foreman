@@ -104,7 +104,7 @@
 | `waits_for` | 在等什麼：`{jobs: [{id, title}], until}`，`jobs` 只列還沒結束的（做完、取消都算結束），`until` 是還沒到的排定時間或 null；`jobs` 都結束了、而且沒有還沒到的排定時間，就整個是 null（不給空的 `jobs` 加已經過了的時間）。等的那件被取消時這件不在「在等」組，會停下等你（`you.other` 是 `after_cancelled`，見對照表），這裡照樣只列還沒結束的 | 物件 | 可 | 會 | 有 |
 | `ai` | 背景 AI：`{running, last_output_at, run_started_at, doing}`，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at` 資料檔有，組畫面資料那一關接；`run_started_at` 是每次執行那張表還沒結束那列的開始時間，同一關接；`doing` 第 2 關叫 AI 那層補 |
 | `snooze` | 晚點提醒：`{until, on_news}`；沒按過是 null | 物件 | 可 | 不會 | 第 4 關網頁後端補 |
-| `progress` | 進度格：`{track, at}`，見下面「`progress`」 | 物件 | 可 | 會 | 第 3 關步驟表格子標進度段後補 |
+| `progress` | 進度格：`{track, at}`，見下面「`progress`」 | 物件 | 可 | 會 | 有（格式 2 的步驟表有格子標了進度段才有；其他是 null） |
 | `pr` | PR：`{number, state}`，`state` 是 `checking` 等檢查或等審、`mergeable` 可以合、`merged` 已合併、`draft` 草稿、`closed` 已關 | 物件 | 可 | 會 | 第 4 關開 PR 那件補 |
 | `grants` | 授權：`{plan, merge, children_plan, children_merge}`，四個真假或 null（null＝還不知道）；後兩個只有指揮線有值，其他是 null | 物件 | 否 | 會 | 第 4 關網頁後端補；之前四個都給 null |
 | `intended` | 原本想做（AI 寫，核准計畫那一刻存下） | 字串 | 可 | 會 | 第 2 關叫 AI 那層補 |
@@ -112,7 +112,7 @@
 | `dropped_reason` | 放棄的原因（使用者寫的） | 字串 | 可 | 會 | 有 |
 | `seen_at` | 使用者上次看這件的時間 | 時間 | 可 | 不會 | 第 4 關網頁後端補 |
 | `touches_ui` | 要不要改畫面：true、false，null＝還不知道；畫面拿來挑〔方向對…〕（B57）的字。取這件工作的資料 `ui`（開工作時給，或停下來補資料時補上），格式用規格的詞當欄位名 | 真假 | 可 | 會 | 有（步驟表宣告了 `ui` 這項資料時；沒宣告或還沒值是 null） |
-| `approved_waiting_start` | 已核准、步驟表規定停一格等你按〔開始寫程式〕（B63）的工作是 true（目前是找書的工作）；這時 `state` 是 `not_started`，列右邊寫「等你按開始」。跟 foreman 的 `pending`（等前一件做完或等排定時間）不同 | 真假 | 否 | 會 | 第 3 關關卡加種類 |
+| `approved_waiting_start` | 已核准、步驟表規定停一格等你按〔開始寫程式〕（B63）的工作是 true（目前是找書的工作）；這時 `state` 是 `not_started`，列右邊寫「等你按開始」。跟 foreman 的 `pending`（等前一件做完或等排定時間）不同 | 真假 | 否 | 會 | 有（格式 2 的步驟表關卡標了 `start`、工作停在那關才是 true） |
 | `merged_into` | 被併進哪件：`{id, title, at}`，`at` 是併進的時間；沒被併是 null。畫在放棄清單那列：「併進 → 那件（時間）」 | 物件 | 可 | 會 | 有：`id` 是這件記的被併進哪件，`title` 取被併進那件現在的標題，`at` 取被併掉這件自己的 `place_since` |
 | `merged_in` | 併進來的：`[{id, title, at, original}]`，`original` 是被併那件建立時的標題與說明（原文）；沒有就是空陣列 | 陣列 | 否 | 會 | `id`、`title`、`at` 資料檔有、網頁後端組；`original` 的標題：沒改過就是現在的標題，改過取歷史第一筆 `retitled` 的 `from`；`original` 的說明資料檔沒存、還沒排 |
 | `goal` | 掛到哪個目標：整包 `week.goals` 裡那個目標的 `id`；不掛是 null | 整數 | 可 | 不會 | 還沒排（週與目標的資料後端另做） |
@@ -127,7 +127,6 @@
 | `grants` | 四個都給 null |
 | `ai` | `{running: null, last_output_at: null, run_started_at: null, doing: null}` |
 | `buttons` | `{}`（一顆都不畫） |
-| `approved_waiting_start` | false |
 | `merged_in` | `[]` |
 
 **「新的」怎麼判**（整列亮底）：由畫面判。`changed_at` 晚於「`seen_at` 與整包的 `last_seen_all_at` 較晚那個」就是新的；兩個都是 null 也算新的。
@@ -220,6 +219,8 @@
 ### `progress`
 
 `{track, at}`：`track` 是 `work`（一般工作五格：計畫・核准・實作・審查・合併）或 `topic`（討論線三格：查資料・初步看法・定結論）；`at` 是走到第幾格，從 0 算。目前那格的顏色由畫面依 `state` 上色。
+
+後端照工作現在停在步驟表的哪一格算（格式 2 每一格可以標算進度條哪一段）：那格沒標就往前找最近有標的一格，前面都沒有才往後找；還沒開始算第一格那段。做完的畫全滿（`work` 是 4、`topic` 是 2），取消的、用格式 1 步驟表開的、整張表都沒標的是 null。
 
 ### 例子
 
@@ -782,12 +783,12 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | 本週、這次進本週後沒按過開始（任何狀態；做到一半被移出本週的 `halted` 一定在這列或上一列） | this_week | not_started | — | — | — | 有 | normal |
 | 任一種等你＋晚點提醒 | this_week | snoozed | * | * | * | 第 4 關網頁後端 | normal |
 | `running`＋這次執行有沒答的題（題目記的執行編號等於狀態裡現在的編號） | this_week | needs_you | choose | — | 是 | 有題目；選項第 2 關叫 AI 那層補 | normal |
-| `waiting_you`＋`gate`，關卡標核准計畫 | this_week | needs_you | approve_plan | — | 是 | 第 3 關關卡加種類 | normal |
-| `waiting_you`＋`gate`，關卡標看示意圖 | this_week | needs_you | mockup | — | 是 | 第 3 關關卡加種類 | normal |
-| `waiting_you`＋`gate`，關卡標看初步看法 | this_week | needs_you | first_take | — | 是 | 第 3 關關卡加種類 | review |
-| `waiting_you`＋`gate`，關卡標合併 | this_week | needs_you | merge | — | 否 | 第 3 關關卡加種類 | normal |
-| `waiting_you`＋`gate`，關卡標等你按開始（`approved_waiting_start` 是 true） | this_week | not_started | — | — | — | 第 3 關關卡加種類 | normal |
-| `waiting_you`＋`gate`，關卡標方向確認 | this_week | needs_you | confirm_direction | — | 是 | 第 3 關關卡加種類 | trouble |
+| `waiting_you`＋`gate`，關卡標核准計畫 | this_week | needs_you | approve_plan | — | 是 | 有 | normal |
+| `waiting_you`＋`gate`，關卡標看示意圖 | this_week | needs_you | mockup | — | 是 | 有 | normal |
+| `waiting_you`＋`gate`，關卡標看初步看法 | this_week | needs_you | first_take | — | 是 | 有 | review |
+| `waiting_you`＋`gate`，關卡標合併 | this_week | needs_you | merge | — | 否 | 有 | normal |
+| `waiting_you`＋`gate`，關卡標等你按開始（`approved_waiting_start` 是 true） | this_week | not_started | — | — | — | 有 | normal |
+| `waiting_you`＋`gate`，關卡標方向確認 | this_week | needs_you | confirm_direction | — | 是 | 有 | trouble |
 | `waiting_you`＋`gate`，關卡沒標種類 | this_week | needs_you | other | gate_unknown | 是 | 有 | trouble |
 | `waiting_you`＋`failed` | this_week | failed | failed | — | 是 | 有 | trouble |
 | `waiting_you`＋`broken` | this_week | failed | failed | — | 是 | 有 | trouble |
@@ -805,7 +806,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 補充：
 
 - `failed` 的 `detail.how`：`failed` 那列是 `not_passed`，`broken` 那列是 `not_finished`。
-- 讀不回來是「`state` 只在本週有值」的唯一例外，一律 `failed`；這時後端只給直接存在資料檔表上的欄位（編號、版本號、標題、專案、去處這類），要從工作狀態算的（`progress`、`waits_for`、`ai` 裡的值）給 null。做完、取消的工作不讀回步驟表（它們不會再等你、也不收任何回應），所以凍結的步驟表壞了或不見時照樣讀得出來；只有存的狀態本身壞了才讀不回來。
+- 讀不回來是「`state` 只在本週有值」的唯一例外，一律 `failed`；這時後端只給直接存在資料檔表上的欄位（編號、版本號、標題、專案、去處這類），要從工作狀態算的（`progress`、`waits_for`、`ai` 裡的值）給 null。判等你時做完、取消的工作不讀回步驟表（它們不會再等你、也不收任何回應）；做完的另讀一次只為進度格，讀壞了 `progress` 是 null、那件照樣讀得出來。所以凍結的步驟表壞了或不見時做完、取消的照樣讀得出來；只有存的狀態本身壞了才讀不回來。
 - 「還沒有來源」那三列是規格有、foreman 還沒有對應情況的；先在假資料裡有，畫面照畫。合併後本機沒更新那列放在 `done` 兩列前面：那件可能已經做完，放在後面會先被 `done` 那列對走。
 - 改版報告不是工作，不在這張表；見「一包首頁資料」的 `revisions`。
 - 「合併後本機沒更新」的工作，由偵測到這件事的程式另做一筆專用寫入把去處改回本週（帶版本號比對、版本號加一；做完的工作也改，不走一般的換去處，那條不收做完的工作），所以讀的時候存的去處就是本週，畫面上的去處跟存的不會兩樣。加偵測來源的改動要補一支測試守這條。
