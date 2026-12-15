@@ -218,6 +218,11 @@ fn config(runs: &Path) -> Config {
 }
 
 fn rig(name: &str) -> Rig {
+    rig_program(name, None)
+}
+
+/// 同 `rig`，派工單的 AI 程式由換版那一格給（`program`）。
+fn rig_program(name: &str, program: Option<watch::AiProgram>) -> Rig {
     let dir = temp_dir(&format!("watch-{name}"));
     let (db, runs) = (dir.join("foreman.db"), dir.join("runs"));
     std::fs::create_dir_all(&runs).unwrap();
@@ -225,13 +230,9 @@ fn rig(name: &str) -> Rig {
     let writer = Writer::open(&db, clock.clock()).unwrap();
     let h = writer.handle();
     let sys = Sys::default();
-    let watcher = Watcher::new(
-        h.clone(),
-        Reader::open(&db).unwrap(),
-        sys.clone(),
-        config(&runs),
-    )
-    .unwrap();
+    let mut config = config(&runs);
+    config.ai_program = program;
+    let watcher = Watcher::new(h.clone(), Reader::open(&db).unwrap(), sys.clone(), config).unwrap();
     let engine = Engine::new(
         h.clone(),
         Reader::open(&db).unwrap(),
@@ -1854,11 +1855,37 @@ fn row_51_halted_ai_switched_to_another_position_is_still_interrupted() {
     );
 }
 
+#[test]
+fn row_52_switching_the_ai_program_changes_only_orders_written_after() {
+    let slot = watch::AiProgram::new("/opt/claude-a".to_string());
+    let mut r = rig_program("r52", Some(slot.clone()));
+    let first = r.open(AI1);
+    r.tick();
+    assert_eq!(
+        r.order(first, 1).ai.argv,
+        vec!["/opt/claude-a", "fake-ai"],
+        "第一個換成那一格的值，其餘照 ai_argv"
+    );
+    slot.set("/opt/claude-b".to_string());
+    let second = r.open(AI1);
+    r.tick();
+    assert_eq!(
+        r.order(second, 1).ai.argv[0],
+        "/opt/claude-b",
+        "換版之後新派的用新的"
+    );
+    assert_eq!(
+        r.order(first, 1).ai.argv[0],
+        "/opt/claude-a",
+        "之前寫好的派工單不動"
+    );
+}
+
 /// 回報帶帳號：記進這次執行那一列；之後的回報帶別的帳號（中途被切帳號工具換掉）不改，記的是開始時的。
 /// 拿掉巡查收回報後送帳號那段，這列會紅。
 #[test]
-fn row_52_beat_account_is_recorded_once() {
-    let mut r = rig("r52");
+fn row_53_beat_account_is_recorded_once() {
+    let mut r = rig("r53");
     let job = r.open(AI1);
     r.tick();
     assert_eq!(r.run_row(job, 1).account, None);
@@ -1888,8 +1915,8 @@ fn row_52_beat_account_is_recorded_once() {
 /// AI 一起來就交結果（兩輪巡查之間，回報還沒被讀過）：帳號從結果檔記上，那一列結束後也查得到。
 /// 拿掉收結果前送帳號那段，這列會紅。
 #[test]
-fn row_53_account_from_result_when_ai_finishes_before_any_beat_is_read() {
-    let mut r = rig("r53");
+fn row_54_account_from_result_when_ai_finishes_before_any_beat_is_read() {
+    let mut r = rig("r54");
     let job = r.open(AI1);
     r.tick();
     r.finish_as(job, 1, passed(), Some("you@example.com"));
@@ -1906,8 +1933,8 @@ fn row_53_account_from_result_when_ai_finishes_before_any_beat_is_read() {
 
 /// 換 AI 的環境變數（`claude-check` 第 8 項用）：換掉之後新派的派工單帶新的，已經派出去的不動；回換掉前的那一份，換回後照舊。
 #[test]
-fn row_54_set_ai_env_only_changes_orders_written_after_it() {
-    let mut r = rig("r54");
+fn row_55_set_ai_env_only_changes_orders_written_after_it() {
+    let mut r = rig("r55");
     let first = r.open(AI1);
     r.tick();
     let before = r.order(first, 1).ai.env.clone();

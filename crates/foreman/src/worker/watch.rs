@@ -69,6 +69,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// 歸屬記號的格式號。
@@ -101,6 +102,33 @@ fn write_owner(work_root: &Path, job: JobId, created_at: Millis) -> Result<(), S
         .map_err(|e| format!("歸屬記號寫不進 {}：{e}", work_root.display()))
 }
 
+/// 換版用的那一格：AI 程式的路徑（派工單 `ai.argv` 的第一個）。`foreman run --ai claude` 開著時換版只改這一格
+/// （`claude_keeper.rs`），之後新派的工人用新的；已經寫好的派工單不動。巡查與換版都在主執行緒，
+/// 鎖只是讓 `Config` 能跨執行緒傳；鎖被弄壞（拿著鎖的執行緒 panic）時照樣拿值，不跟著 panic。
+#[derive(Debug, Clone)]
+pub struct AiProgram(Arc<Mutex<String>>);
+
+impl AiProgram {
+    pub fn new(program: String) -> AiProgram {
+        AiProgram(Arc::new(Mutex::new(program)))
+    }
+
+    pub fn get(&self) -> String {
+        match self.0.lock() {
+            Ok(g) => g.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    pub fn set(&self, program: String) {
+        let mut g = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *g = program;
+    }
+}
+
 /// 起工人、看著它要用的設定。四個數字只在 `Config::new` 給預設值，別處不抄。
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -117,6 +145,8 @@ pub struct Config {
     pub ai_argv: Vec<String>,
     pub ai_env: BTreeMap<String, String>,
     pub ai_env_remove: Vec<String>,
+    /// 有值時派工單 `ai.argv` 的第一個換成它現在的值（開著時換版，見 `AiProgram`）。`Config::new` 給 `None`。
+    pub ai_program: Option<AiProgram>,
     /// 派工單裡「怎麼取回 AI 的改動」。
     pub collect: CollectKind,
     /// 工人多久回報一次。
@@ -154,6 +184,7 @@ impl Config {
                 "XDG_RUNTIME_DIR".to_string(),
                 "DBUS_SESSION_BUS_ADDRESS".to_string(),
             ],
+            ai_program: None,
             // 每一格 AI 做完把改過的檔複製一份、列清單（`collect.rs`）。什麼時候換：改成用 git 取回、
             // 或 AI 被隔離起來之後換零件時。改成不取回的話 tests/watch_tick.rs 第 41 列會紅。
             collect: CollectKind::Copy,
@@ -615,6 +646,18 @@ impl<V: Services> Watcher<V> {
         }
     }
 
+    /// 派工單的 `ai.argv`：`ai_argv`，第一個換成換版那一格現在的值（有的話）。
+    fn ai_argv(&self) -> Vec<String> {
+        let mut argv = self.config.ai_argv.clone();
+        if let Some(p) = &self.config.ai_program {
+            match argv.first_mut() {
+                Some(first) => *first = p.get(),
+                None => argv.push(p.get()),
+            }
+        }
+        argv
+    }
+
     fn order(
         &self,
         r: &Readable,
@@ -668,7 +711,8 @@ impl<V: Services> Watcher<V> {
             beat_every_ms: u64::try_from(self.config.beat_every.as_millis()).unwrap_or(u64::MAX),
             ai: Launch {
                 kind: self.config.ai_kind,
-                argv: self.config.ai_argv.clone(),
+                // 換版只改那一格（`AiProgram`）：之後新派的工人用新版，已經寫好的派工單不動。
+                argv: self.ai_argv(),
                 env: self.config.ai_env.clone(),
                 env_remove: self.config.ai_env_remove.clone(),
                 cwd: Some(work),
