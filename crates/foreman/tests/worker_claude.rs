@@ -115,15 +115,25 @@ fn every_recorded_line_is_classified() {
         ),
         ("result-outside-form-handmade", Want::BadResult),
         ("result-no-form-handmade", Want::BadResult),
+        // 2026-12-15 用 2.1.347 錄：設定資料夾是空的（沒登入）時的結果行，算 Claude Code 回報出錯。
+        (
+            "result-logged-out",
+            Want::Broken("Claude Code 回報出錯：subtype=success、api_error_status=（沒寫）"),
+        ),
+        // 同一天錄：對話快滿、Claude Code 自己整理過一次時印的那行。判讀當一般輸出（`notes` 另外數次數）。
+        ("compact-boundary", Want::Output),
     ];
     for (name, want) in &table {
         check(name, &ClaudeCode.classify(&fixture(name)), want);
     }
-    // 資料夾裡每個檔都要在表裡：多錄一種卻沒寫該判成什麼，這裡會紅。
+    // 資料夾裡每個 .jsonl 都要在表裡：多錄一種卻沒寫該判成什麼，這裡會紅。
+    // `auth-status*.json` 不是輸出的行（是 `claude auth status --json` 的整份輸出），由 `account_from` 那支測試讀。
     let listed: Vec<&str> = table.iter().map(|(n, _)| *n).collect();
     for entry in std::fs::read_dir(FIXTURES).unwrap() {
         let file = entry.unwrap().file_name().into_string().unwrap();
-        let name = file.trim_end_matches(".jsonl");
+        let Some(name) = file.strip_suffix(".jsonl") else {
+            continue;
+        };
         assert!(listed.contains(&name), "{file} 沒在判讀表裡");
     }
     // 不是 JSON、空行、對話編號是空的：當一般輸出。
@@ -174,6 +184,7 @@ fn notes_copy_raw_values() {
                 Some("resume_target_not_found"),
             ),
         ),
+        ("result-logged-out", err("success", None, None)),
         ("keep-alive", vec![]),
     ];
     for (name, want) in rows {
