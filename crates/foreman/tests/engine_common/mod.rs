@@ -11,6 +11,7 @@ use foreman::store::{
     Act, Actor, Applied, By, EffectId, JobId, Millis, MoveAct, NewJob, OpenChildren, Opened,
     Opening, Read, StoreError,
 };
+use foreman_core::criteria::Report as AiReport;
 use foreman_core::decide::{Event, Refusal, Status};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -495,6 +496,7 @@ impl Hand for FakeWorker {
                     run,
                     facts: BTreeMap::new(),
                     children: None,
+                    report: AiReport::default(),
                 },
                 actor: Actor::Program,
             };

@@ -38,10 +38,11 @@ use super::compare;
 use super::launch::{Launcher, Talk, new_talk_id, pick};
 use super::line::Line;
 use super::message::{
-    AiError, Beat, FORMAT, FilesCheck, FilesSaid, Finish, Note, ORDER_FILE, Order, Outcome,
-    RESULT_FILE, STDERR_FILE, STEPS_FILE, Verdict, head, read_beat, read_order, write_beat,
+    AiError, Beat, CriteriaSaid, FORMAT, FilesCheck, FilesSaid, Finish, Note, ORDER_FILE, Order,
+    Outcome, RESULT_FILE, STDERR_FILE, STEPS_FILE, Verdict, head, read_beat, read_order, write_beat,
     write_finish,
 };
+use super::quote;
 use super::talks::{read_talks, remember};
 use super::{EXIT_KILLED, EXIT_OK, EXIT_WRITE_FAILED};
 use crate::store::{JobId, Millis};
@@ -74,6 +75,9 @@ const MIN_BEAT: Duration = Duration::from_millis(10);
 /// 之後要改成「AI 開的背景工作都結束才算做完」時改這裡。測試用派工單的 `wait_after_result_ms` 調短。
 const WAIT_AFTER_RESULT: Duration = Duration::from_secs(60);
 
+/// 讀帳號最多等多久。實測 0.05 秒；10 秒還沒好多半是卡住了，不為它拖住 AI 起來。測試用派工單的 `account_limit_ms` 調短。
+const ACCOUNT_LIMIT: Duration = Duration::from_secs(10);
+
 /// 多久問一次 AI 結束沒：每個工人結束時最多多等這麼久，跟回報間隔的下限同一級，再短只是多醒幾次。
 /// 用輪詢是因為標準函式庫沒有「等到某個時間為止」的等法。
 const WAIT_POLL: Duration = Duration::from_millis(20);
@@ -103,9 +107,17 @@ struct Said {
     rate_limit: Option<String>,
     /// 讀到第一筆結果行的時間（跟回報同一種時鐘）。
     result_line_at: Option<Millis>,
+    /// 起 AI 前讀到的帳號（`read_account`），跟回報裡的同一個。
+    account: Option<String>,
+    /// Claude Code 自己整理對話的次數。
+    compactions: u32,
     /// AI 交的改檔清單與對照結果：「讀輸出」不碰，收回對照完由 `main` 填。
     files_said: Option<FilesSaid>,
     files_check: Option<FilesCheck>,
+    /// AI 交的完成條件與逐條結果、照第幾版判、補正前抄錯的地方：同上，由 `main` 填。
+    criteria: CriteriaSaid,
+    criteria_version: Option<u32>,
+    quote_first_gaps: Vec<String>,
 }
 
 impl Said {
@@ -118,6 +130,7 @@ impl Said {
             Note::RateLimited(s) => self.rate_limit = Some(s),
             Note::AiError(e) if first_result => self.ai_error = Some(e),
             Note::AiError(_) => {}
+            Note::Compacted => self.compactions = self.compactions.saturating_add(1),
         }
     }
 
@@ -236,7 +249,16 @@ pub fn main(dir: &Path) -> u8 {
     if collector.is_some() {
         step(dir, "記完底");
     }
-    let seen = Arc::new(Mutex::new(Seen::default()));
+    // 起 AI 之前讀這次用哪個帳號；讀不到照樣起（帳號欄空著），原因印在錯誤輸出。
+    let account = read_account(dir, &order, launcher.as_ref());
+    let said = Said {
+        account: account.clone(),
+        ..Said::default()
+    };
+    let seen = Arc::new(Mutex::new(Seen {
+        said: said.clone(),
+        ..Seen::default()
+    }));
     let alive = Arc::new(AtomicBool::new(true));
     let mut running = match start_ai(dir, &order, &launcher, &talk, &root, &seen) {
         Ok(running) => {
@@ -252,13 +274,14 @@ pub fn main(dir: &Path) -> u8 {
                 "AI 沒起",
                 None,
                 started,
-                Said::default(),
+                said,
             );
         }
     };
     let (stop_tx, stop_rx) = mpsc::channel();
     let beats = {
         let (dir, seen, alive) = (dir.to_path_buf(), Arc::clone(&seen), Arc::clone(&alive));
+        let account = account.clone();
         let every = Duration::from_millis(order.beat_every_ms).max(MIN_BEAT);
         // 次數接著資料夾裡舊的回報往下數：同一次執行的工人被重起時，次數不會倒退，
         // 控制程式那一側靠「次數變大」判斷有新回報。從 1 開始數的話 tests/worker_run.rs 第 9c 列會紅。
@@ -276,7 +299,14 @@ pub fn main(dir: &Path) -> u8 {
         };
         Beats {
             stop: stop_tx,
-            thread: thread::spawn(move || beat_loop(&dir, every, first, &alive, &seen, &stop_rx)),
+            thread: thread::spawn(move || {
+                let beat = BeatFrom {
+                    alive: &alive,
+                    seen: &seen,
+                    account: account.as_deref(),
+                };
+                beat_loop(&dir, every, first, &beat, &stop_rx)
+            }),
         }
     };
     running.send(launcher.as_ref(), &prompt_text(&order));
@@ -287,6 +317,9 @@ pub fn main(dir: &Path) -> u8 {
     // 第一輪對不上時的對照；有值代表現在是補正那一輪。補正最多一輪：第二輪還錯多半是 AI 真的沒做，再試浪費額度。
     // 什麼時候放寬成兩輪以上：結果檔的 `files_check.first_gaps` 顯示第二輪常常只差一兩處、第三輪多半改得過來時。
     let mut first: Option<FilesCheck> = None;
+    // 補正過了沒（改檔清單對不上、抄的完成條件跟原文不同，兩種合在同一輪）；補正前抄錯的地方。
+    let mut round2 = false;
+    let mut first_quote: Vec<String> = Vec::new();
     loop {
         let (status, gave_up) = running.wait(&seen, &alive, limit);
         // 回報還不停：收回改動、對照完才停（補正那一輪也照常回報）。提早離開的兩條路各自在離開前停。
@@ -334,19 +367,21 @@ pub fn main(dir: &Path) -> u8 {
             format!("AI 結束碼 {}", code_text(status))
         };
         // 過不過只看 AI 交的那一筆，不看結束碼（Claude Code 做完了也可能是 1）。第 5 列守。
-        let (outcome, files_said) = match lock(&seen).result.take() {
-            Some(Line::Result(outcome, said)) => (outcome, said),
+        let (outcome, files_said, crit) = match lock(&seen).result.take() {
+            Some(Line::Result(outcome, said, crit)) => (outcome, said, crit),
             Some(Line::BadResult(raw)) => (
                 Outcome::Broken {
                     reason: format!("AI 交的結果讀不懂：{}", head(&raw)),
                 },
                 None,
+                CriteriaSaid::default(),
             ),
             _ => (
                 Outcome::Broken {
                     reason: format!("AI 沒交結果就結束（結束碼 {}）", code_text(status)),
                 },
                 None,
+                CriteriaSaid::default(),
             ),
         };
         // AI 沒交結果就自己結束、交了讀不懂的、交了結果賴著不走被工人砍：都照樣收（AI 跑過，可能改了檔）。
@@ -359,10 +394,12 @@ pub fn main(dir: &Path) -> u8 {
             files_said.as_ref(),
             ai,
         );
-        // 第一輪對不上、AI 報過對話編號：接回同一段對話補正一輪（同一份回報、同一個 `Collector`、同一個起 AI 的函式）。
-        // 拿掉這段 tests/worker_compare.rs 補正那幾列會紅。
-        if first.is_none()
-            && check.verdict == Verdict::Gaps
+        // 逐條判的格子說過時，抄的完成條件要跟派工單帶的原文一樣（`quote.rs`）。
+        let quote = quote_gaps(&order, &outcome, &crit);
+        // 第一輪對不上（改檔清單或抄的原文）、AI 報過對話編號：接回同一段對話補正一輪（同一份回報、同一個 `Collector`、
+        // 同一個起 AI 的函式）。拿掉這段 tests/worker_compare.rs、tests/worker_criteria.rs 補正那幾列會紅。
+        if !round2
+            && (check.verdict == Verdict::Gaps || !quote.is_empty())
             && let Some(id) = &session
         {
             lock(&seen).next_round();
@@ -382,6 +419,7 @@ pub fn main(dir: &Path) -> u8 {
                     let mut said = lock(&seen).said.clone();
                     said.files_said = files_said;
                     said.files_check = Some(check);
+                    said.criteria = crit;
                     return deliver(
                         dir,
                         Some(&order),
@@ -393,13 +431,36 @@ pub fn main(dir: &Path) -> u8 {
                     );
                 }
             };
-            running.send(launcher.as_ref(), &fix_prompt(&check));
-            first = Some(check);
+            running.send(launcher.as_ref(), &fix_prompt(&check, &quote));
+            round2 = true;
+            // 第一輪有對清單（對上或對不上）就記著：補正那一輪的清單照同一套規矩判（`settle`），
+            // 只為抄錯補正、補正那輪清單反而對不上或沒交，一樣算沒做完。沒對清單的格子兩輪都不對。
+            if check.verdict != Verdict::NotChecked {
+                first = Some(check);
+            }
+            first_quote = quote;
             continue;
         }
         // 收回 → 停回報 → 寫結果，順序不能換（理由見 `wrap_up`）。
         beats.stop();
         let (outcome, check) = settle(outcome, check, first);
+        // 抄的原文還是不同（補正過、或接不回對話沒法補正）：算沒做完，原因逐條寫。
+        let outcome = match outcome {
+            Outcome::Passed { .. } if !quote.is_empty() => {
+                let how = if round2 {
+                    "補正後還是"
+                } else {
+                    "AI 沒報對話編號、沒法補正，"
+                };
+                let reason = format!(
+                    "{how}抄的完成條件跟原文不同（{} 處）：{}",
+                    quote.len(),
+                    quote.join("；")
+                );
+                Outcome::Broken { reason }
+            }
+            other => other,
+        };
         // 沒取回的格子摘要跟改前一樣，不多一句（tests/worker_collect.rs 第 11 列守）。
         let ai = match collector {
             Some(_) => format!("{ai}、{}", check.why),
@@ -408,6 +469,13 @@ pub fn main(dir: &Path) -> u8 {
         let mut said = lock(&seen).said.clone();
         said.files_said = files_said;
         said.files_check = Some(check);
+        said.criteria = crit;
+        said.criteria_version = order
+            .criteria
+            .as_ref()
+            .filter(|_| order.checks_criteria)
+            .map(|c| c.version);
+        said.quote_first_gaps = first_quote;
         return deliver(
             dir,
             Some(&order),
@@ -557,6 +625,8 @@ fn settle(
         return (outcome, check);
     }
     match check.verdict {
+        // 第一輪就對上（只為抄錯補正）時照這一輪的說法，不說成「補正後才對上」。
+        Verdict::Matched if first.verdict == Verdict::Matched => (outcome, check),
         Verdict::Matched => {
             check.why = "補正後改檔清單對上了".to_string();
             (outcome, check)
@@ -586,16 +656,39 @@ fn gaps_reason(check: &FilesCheck, extra: &str) -> String {
 }
 
 /// 補正那一輪的題目：差在哪逐條，請 AI 補做或照實重交。
-fn fix_prompt(check: &FilesCheck) -> String {
-    let mut text = format!(
-        "你說這一格過了，但你交的改檔清單跟實際改動對不上（{} 處）：\n",
-        check.gap_count
-    );
-    for gap in &check.gaps {
-        text.push_str(&format!("- {gap}\n"));
+fn fix_prompt(check: &FilesCheck, quote: &[String]) -> String {
+    let mut text = String::new();
+    if check.verdict == Verdict::Gaps {
+        text.push_str(&format!(
+            "你說這一格過了，但你交的改檔清單跟實際改動對不上（{} 處）：\n",
+            check.gap_count
+        ));
+        for gap in &check.gaps {
+            text.push_str(&format!("- {gap}\n"));
+        }
+    }
+    if !quote.is_empty() {
+        text.push_str(&format!(
+            "你交的逐條結果 criteria_check 抄的完成條件跟原文不同（{} 處）：\n",
+            quote.len()
+        ));
+        for gap in quote {
+            text.push_str(&format!("- {gap}\n"));
+        }
+        text.push_str("quote 要一字不改抄題目裡那一條，照順序每條一筆。\n");
     }
     text.push_str("沒做完的補做，列錯的照實際重交一次結果；files 要列這一格從開始到現在改過的所有檔，包含你上一輪改的。\n");
     text
+}
+
+/// 逐條判的格子說過時，抄的原文跟派工單帶的差在哪；不用判、沒說過回空的。
+fn quote_gaps(order: &Order, outcome: &Outcome, crit: &CriteriaSaid) -> Vec<String> {
+    match (&order.criteria, order.checks_criteria, outcome) {
+        (Some(c), true, Outcome::Passed { .. }) => {
+            quote::check_quotes(&c.items, crit.check.as_deref())
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// 改動收不回來時結果改成什麼：一律沒做完，原因留著 AI 原本說的。
@@ -653,22 +746,98 @@ fn spawn_ai(
         .append(true)
         .open(dir.join(STDERR_FILE))
         .map_err(|e| format!("開不了 {STDERR_FILE}：{e}"))?;
-    let mut cmd = Command::new(program);
+    let mut cmd = ai_command(dir, order, program);
     cmd.args(args)
-        .current_dir(order.ai.cwd.as_deref().unwrap_or(dir));
-    // 先拿掉、再加、最後才是工人自己設的兩個：同名時加的蓋過拿掉的，派工單蓋不掉工作與執行編號。
-    // 拿掉這個迴圈 tests/worker_launch.rs 第 8 列與 tests/worker_systemd.rs 另開那支會紅。
-    for name in &order.ai.env_remove {
-        cmd.env_remove(name);
-    }
-    cmd.envs(&order.ai.env)
-        .env("FOREMAN_JOB", order.job.to_string())
-        .env("FOREMAN_RUN", order.run.to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::from(stderr))
         .spawn()
         .map_err(|e| format!("{program}：{e}"))
+}
+
+/// AI 的資料夾與環境（起 AI 與讀帳號都用這一份，讀到的帳號才是 AI 會用的那個）。
+/// 先拿掉、再加、最後才是工人自己設的兩個：同名時加的蓋過拿掉的，派工單蓋不掉工作與執行編號。
+/// 拿掉這個迴圈 tests/worker_launch.rs 第 8 列與 tests/worker_systemd.rs 另開那支會紅。
+fn ai_command(dir: &Path, order: &Order, program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.current_dir(order.ai.cwd.as_deref().unwrap_or(dir));
+    for name in &order.ai.env_remove {
+        cmd.env_remove(name);
+    }
+    cmd.envs(&order.ai.env)
+        .env("FOREMAN_JOB", order.job.to_string())
+        .env("FOREMAN_RUN", order.run.to_string());
+    cmd
+}
+
+/// 讀這次用哪個帳號（`Launcher::account_argv`／`account_from`）。這一種 AI 不讀帳號回 `None`、不印；
+/// 讀不到（起不來、`ACCOUNT_LIMIT` 內沒結束、印的讀不出帳號）在錯誤輸出印一行原因、回 `None`，不擋 AI 起來。
+/// 不重試：下一次執行會再讀。
+fn read_account(dir: &Path, order: &Order, launcher: &dyn Launcher) -> Option<String> {
+    let argv = launcher.account_argv(order)?;
+    match run_account(dir, order, &argv) {
+        Ok(stdout) => match launcher.account_from(&stdout) {
+            Some(account) => Some(account),
+            None => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "工人：讀不到這次用的帳號：印的讀不出帳號（開頭：{}）",
+                    head(stdout.trim())
+                );
+                None
+            }
+        },
+        Err(why) => {
+            let _ = writeln!(std::io::stderr(), "工人：讀不到這次用的帳號：{why}");
+            None
+        }
+    }
+}
+
+/// 跑讀帳號那串指令、收它印的。輸入接空的、錯誤輸出丟掉；不看結束碼（沒登入時 Claude Code 結束碼 1，照樣印讀得懂的 JSON）。
+/// 讀輸出在另一條執行緒：指令留下的孫程序握著輸出時，這裡照樣在時限到時離開。
+fn run_account(dir: &Path, order: &Order, argv: &[String]) -> Result<String, String> {
+    let Some((program, args)) = argv.split_first() else {
+        return Err("指令是空的".to_string());
+    };
+    let mut child = ai_command(dir, order, program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("{program} 起不來：{e}"))?;
+    let (tx, rx) = mpsc::channel();
+    if let Some(mut stdout) = child.stdout.take() {
+        thread::spawn(move || {
+            let mut text = String::new();
+            let read = std::io::Read::read_to_string(&mut stdout, &mut text);
+            let _ = tx.send(read.map(|_| text));
+        });
+    }
+    let limit = order
+        .account_limit_ms
+        .map_or(ACCOUNT_LIMIT, Duration::from_millis);
+    let deadline = Instant::now() + limit;
+    let got = rx.recv_timeout(limit);
+    // 讀到結尾後再等它結束（同一個時限內）；時限到了強制砍它這一支。它自己開的孫程序這裡不收：
+    // 工人交給系統起時，工人結束時系統整組收掉。
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if got.is_ok() && Instant::now() < deadline => thread::sleep(WAIT_POLL),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+        }
+    }
+    match got {
+        Ok(Ok(text)) => Ok(text),
+        Ok(Err(e)) => Err(format!("讀不到它印的：{e}")),
+        Err(_) => Err(format!("{:.1} 秒內沒印完", limit.as_secs_f64())),
+    }
 }
 
 /// 題目＝提示詞全文；有退回原因時後面接一段「上次被退回的原因：」逐條列；
@@ -681,6 +850,28 @@ fn prompt_text(order: &Order) -> String {
         for reason in &order.feedback {
             text.push_str(&format!("- {reason}\n"));
         }
+    }
+    if let Some(c) = &order.criteria {
+        text.push_str(&format!(
+            "\n\n這件工作怎樣算做完（核准時鎖住的第 {} 版，原文）：\n",
+            c.version
+        ));
+        for (k, item) in c.items.iter().enumerate() {
+            text.push_str(&format!("{}. {item}\n", k + 1));
+        }
+    }
+    if order.gives_criteria {
+        text.push_str(if order.criteria.is_some() {
+            "\n\n完成條件已經鎖住了；你覺得要改，寫進 criteria 當建議，算數的還是上面那版。\n"
+        } else {
+            "\n\n交結果時在 criteria 逐條寫怎樣算做完，每條一句、看得出達到沒有。\n"
+        });
+    }
+    if order.checks_criteria && order.criteria.is_some() {
+        text.push_str(
+            "\n\n交結果時 criteria_check 要照順序逐條寫：quote 一字不改抄上面那條、verdict 填 met（達到）／not_met（沒達到）／cant_tell（看不出來）、\
+             evidence 寫你看到的證據（指令輸出、檔案位置）。看不出來就填 cant_tell，不要猜。\n",
+        );
     }
     if order.interrupted {
         text.push_str("\n\n這一格上一次做到一半被中斷了。先看哪些已經做完，只補還沒做完的。\n");
@@ -816,16 +1007,16 @@ fn wait_ai(
     }
 }
 
+/// 回報要讀的：AI 還活著嗎、「讀輸出」記下的事、這次的帳號（起 AI 前讀的，之後不變）。
+struct BeatFrom<'a> {
+    alive: &'a AtomicBool,
+    seen: &'a Mutex<Seen>,
+    account: Option<&'a str>,
+}
+
 /// 「回報」：立刻寫一次，之後每 `every` 寫一次，主執行緒說停才停。
 /// 交了結果之後照常寫，直到 AI 真的結束；讀到結果行就停的話 tests/worker_run.rs 第 8 列會紅。
-fn beat_loop(
-    dir: &Path,
-    every: Duration,
-    mut seq: u64,
-    alive: &AtomicBool,
-    seen: &Mutex<Seen>,
-    stop: &Receiver<()>,
-) {
+fn beat_loop(dir: &Path, every: Duration, mut seq: u64, from: &BeatFrom, stop: &Receiver<()>) {
     let mut wrote = false;
     // 上一次寫完的時間與那之後該醒的時間：算這一次晚了多久、晚在哪一段。
     let mut last: Option<(Instant, Instant)> = None;
@@ -837,8 +1028,9 @@ fn beat_loop(
             format: FORMAT,
             seq,
             at: now_ms(),
-            ai_alive: alive.load(Ordering::SeqCst),
-            last_output_at: lock(seen).last_output_at,
+            ai_alive: from.alive.load(Ordering::SeqCst),
+            last_output_at: lock(from.seen).last_output_at,
+            account: from.account.map(str::to_string),
         };
         // 寫不進去：這一次跳過、下一次再寫。控制程式看的是回報有沒有在一段時間內變新，偶爾少一次不會誤判。
         let written = write_beat(dir, &beat);
@@ -900,8 +1092,14 @@ fn deliver(
         ai_error: said.ai_error,
         api_key_source: said.api_key_source,
         result_line_at: said.result_line_at,
+        account: said.account,
+        compactions: said.compactions,
         files_said: said.files_said,
         files_check: said.files_check,
+        criteria_said: said.criteria.criteria,
+        criteria_check: said.criteria.check,
+        criteria_version: said.criteria_version,
+        quote_first_gaps: said.quote_first_gaps,
     };
     match write_finish(dir, &finish) {
         Ok(()) => {

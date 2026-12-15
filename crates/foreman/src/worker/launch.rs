@@ -31,6 +31,15 @@ pub trait Launcher: Send + Sync {
     fn notes(&self, _line: &str) -> Vec<Note> {
         Vec::new()
     }
+    /// 讀「這次用哪個訂閱帳號」的整串指令（第一個是程式）；`None` 是這一種 AI 不讀帳號。
+    /// 工人在起 AI 之前、用跟 AI 一樣的資料夾與環境跑一次（`run.rs` 的 `read_account`）。
+    fn account_argv(&self, _order: &Order) -> Option<Vec<String>> {
+        None
+    }
+    /// 上面那串指令印出來的東西裡的帳號；讀不出來回 `None`（工人照樣起 AI，帳號欄空著）。
+    fn account_from(&self, _stdout: &str) -> Option<String> {
+        None
+    }
 }
 
 /// 照派工單寫的種類挑實作。不認得的種類走不到這裡：讀派工單時就整份拒讀了。
@@ -68,6 +77,24 @@ impl Launcher for FakeAi {
 
     fn killed(&self, status: ExitStatus) -> bool {
         status.signal().is_some()
+    }
+
+    /// 假 AI 的 `account` 指令：印環境變數 `FOREMAN_FAKE_ACCOUNT`（見 `fake_ai.rs`）。
+    /// 只有指令是 `<程式> fake-ai …`（控制程式起假 AI 的寫法，`cmd_run.rs`）才讀：測試常拿 `/bin/sh -c <腳本>`
+    /// 當假 AI，對它多接一個 `account` 會把腳本多跑一遍。
+    fn account_argv(&self, order: &Order) -> Option<Vec<String>> {
+        if order.ai.argv.get(1).map(String::as_str) != Some("fake-ai") {
+            return None;
+        }
+        let mut argv = order.ai.argv.clone();
+        argv.push("account".to_string());
+        Some(argv)
+    }
+
+    /// 第一行去掉前後空白；空的算讀不到。
+    fn account_from(&self, stdout: &str) -> Option<String> {
+        let first = stdout.lines().next().unwrap_or("").trim();
+        (!first.is_empty()).then(|| first.to_string())
     }
 }
 

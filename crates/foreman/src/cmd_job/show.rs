@@ -1,11 +1,14 @@
-//! `foreman job show <編號>`：看一件工作放在哪、停在哪、每一步的經過。只讀，不搶鎖。
+//! `foreman job show <編號>`：看一件工作放在哪、停在哪、每一步的經過，最後是 AI 用過的對話與帳號。只讀，不搶鎖。
 
 use super::text::{self, Steps};
-use super::{Ctx, no_db, open_reader, report};
+use super::{Ctx, no_db, open_reader, report, shell_word};
+use crate::cmd_run::{runs_dir, work_dir};
 use crate::cmd_table::say;
+use crate::store::RunRow;
 use crate::store::read::Reader;
 use crate::store::{HistoryRow, JobId, Millis, Read, StoreError, Unreadable};
-use foreman_core::decide::{Note, Status};
+use crate::worker::talks::read_talks;
+use foreman_core::decide::{Note, Status, Why};
 use foreman_core::place::Place;
 use foreman_core::start::Waited;
 use foreman_core::table::{FactSource, Table};
@@ -121,18 +124,93 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     if !later.is_empty() {
         say(&format!("之後算出來或補上的資料：{later}"));
     }
+    if let Some(line) = text::criteria_line(&row.job.criteria) {
+        say(&format!(
+            "{line}；全文見 {}",
+            ctx.cmd(&format!("criteria {job}"))
+        ));
+    }
 
     let tables = match switched_tables(&reader, &history) {
         Ok(t) => t,
         Err(e) => return report(ctx, &e),
     };
     print_history(&history, table, &tables, now);
+    print_talks(ctx, &reader, job, &row.job.status, row.version);
     let finished = matches!(row.place, Place::Done | Place::Dropped);
     if !row.started && !finished {
         let start = ctx.cmd(&format!("start {job} --seen {}", row.version));
         say(&format!("還沒按開始。要它動：{start}"));
     }
     0
+}
+
+/// AI 用過的每段對話：名字、編號、這件工作最後一次執行的帳號，與使用者自己打開那段對話的做法。
+/// 沒有任何對話不印。對話紀錄或執行紀錄讀不懂只印一行原因，不影響前面的輸出與結束碼。
+///
+/// 只在沒有人會同時去接這段對話時給打開的做法：工作停下等你、做完、取消、被停掉，而且沒有還沒結束的執行。
+/// 其他時候（還在做、排著下一格、等子工作）控制程式隨時會接回同一段，兩邊同時寫同一段對話，只印一句不要打開。
+/// 「談完把分頁關掉」：VSCode 重開時會自己接回還開著的分頁，舊的那支沒關，下次控制程式接回時又變成兩邊同時寫。
+fn print_talks(ctx: &Ctx, reader: &Reader, job: JobId, status: &Status, version: i64) {
+    let talks = match read_talks(&runs_dir(&ctx.db), job) {
+        Ok(t) => t,
+        Err(e) => {
+            say(&format!("AI 對話紀錄讀不懂：{e}"));
+            return;
+        }
+    };
+    if talks.is_empty() {
+        return;
+    }
+    let runs = match reader.runs(job) {
+        Ok(r) => r,
+        Err(e) => {
+            say(&format!("執行紀錄讀不到，帳號與能不能打開都不知道：{e}"));
+            return;
+        }
+    };
+    // 程式格的執行也開一列、不會有帳號：取最近一次記到帳號的那次。
+    let account = match runs
+        .iter()
+        .rev()
+        .find_map(|r: &RunRow| r.account.as_deref())
+    {
+        Some(a) => format!("最近一次記到的帳號 {a}"),
+        None => "還沒記到帳號".to_string(),
+    };
+    let open_run = runs.iter().any(|r| r.ended_at.is_none());
+    let settled = matches!(
+        status,
+        Status::WaitingYou { .. } | Status::Done | Status::Cancelled | Status::Halted { .. }
+    );
+    let folder = work_dir(&ctx.db).join(format!("j{job}"));
+    let folder = folder.canonicalize().unwrap_or(folder);
+    let folder = shell_word(&folder.to_string_lossy());
+    let after = match status {
+        Status::WaitingYou {
+            why: Why::Failed { .. } | Why::Broken { .. },
+            ..
+        } => {
+            let retry = ctx.cmd(&format!("retry {job} --seen {version}"));
+            format!("，再跑 {retry} 讓它接著做")
+        }
+        Status::WaitingYou { .. } => "，再照上面停在的那一步操作".to_string(),
+        _ => String::new(),
+    };
+    for (name, id) in &talks {
+        let id = shell_word(id);
+        say(&format!("AI 對話 {name}：{id}，{account}"));
+        if open_run || !settled {
+            say("  工作還在跑，現在不要打開：兩邊會同時寫同一段對話");
+            continue;
+        }
+        say(&format!(
+            "  要接著談：在 VSCode 打開資料夾 {folder} 從過去的對話選它，或在終端機跑 cd {folder} && claude --resume {id}"
+        ));
+        say(&format!(
+            "  談完把那個分頁關掉（VSCode 重開時會自己接回還開著的分頁）{after}"
+        ));
+    }
 }
 
 /// 要等的每件現在怎樣（照給的順序）。那件讀不出來算還沒做完；不見了（只有繞過程式刪資料才會）也算還沒做完。

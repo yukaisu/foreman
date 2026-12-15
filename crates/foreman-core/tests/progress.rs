@@ -5,6 +5,7 @@
 //! 保護不到：讀資料檔時做完的工作讀回表算進度格、讀壞不連累（`crates/foreman/tests/store_read_each.rs`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use foreman_core::criteria::Report;
 use foreman_core::decide::{Event, Job, Status, decide, new_job};
 use foreman_core::progress::{Progress, Track, progress};
 use foreman_core::table::{PROGRESS_TOPIC, PROGRESS_WORK, Table, parse};
@@ -126,6 +127,7 @@ fn step(t: &Table, j: &Job) -> Job {
                 run: run(j),
                 facts: BTreeMap::new(),
                 children: None,
+                report: Report::default(),
             },
         ),
         Status::WaitingYou { .. } => send(t, j, Event::Approve { run: run(j) }),

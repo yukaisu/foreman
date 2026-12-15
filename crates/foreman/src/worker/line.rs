@@ -3,10 +3,11 @@
 //! 工人本體不動；`Line` 是各種 AI 共用的判讀結果。
 //!
 //! 一行一個 JSON：`{"type":"keep_alive"}` 是維持連線，`{"type":"session","id":"<編號>"}` 是「對話開了」，
-//! `{"type":"result","outcome":{…跟 Outcome 一樣…}}` 是結果行（可以多一欄 `files_said`，跟 `FilesSaid` 一樣），
+//! `{"type":"result","outcome":{…跟 Outcome 一樣…}}` 是結果行（可以多一欄 `files_said`，跟 `FilesSaid` 一樣；
+//! 也可以多 `criteria`、`criteria_check` 兩欄，跟 `CriteriaSaid` 的兩欄一樣），
 //! 其他（不是 JSON、`type` 是別的、純文字）都算一般輸出。
 
-use super::message::{FilesSaid, Outcome};
+use super::message::{CriteriaSaid, FilesSaid, Outcome};
 use serde_json::{Value, json};
 
 /// AI 的一行輸出。
@@ -18,8 +19,8 @@ pub enum Line {
     KeepAlive,
     /// 對話開了，帶對話編號。工人記下來，下一次執行拿它接回同一段對話。
     Session(String),
-    /// 讀得懂的結果行，與 AI 一起交的「做了什麼、改了哪些檔」（沒交是 `None`）。
-    Result(Outcome, Option<FilesSaid>),
+    /// 讀得懂的結果行，與 AI 一起交的「做了什麼、改了哪些檔」（沒交是 `None`）、完成條件與逐條結果。
+    Result(Outcome, Option<FilesSaid>, CriteriaSaid),
     /// `type` 是 `result` 但內容讀不懂，帶原文。
     BadResult(String),
 }
@@ -45,8 +46,16 @@ pub fn classify(line: &str) -> Line {
                 None => Ok(None),
                 Some(v) => serde_json::from_value::<FilesSaid>(v.clone()).map(Some),
             };
-            match (outcome, said) {
-                (Some(Ok(outcome)), Ok(said)) => Line::Result(outcome, said),
+            // 完成條件那兩欄一樣：交了讀不懂，整行算讀不懂。
+            let mut crit = serde_json::Map::new();
+            for key in ["criteria", "criteria_check"] {
+                if let Some(v) = value.get(key) {
+                    crit.insert(key.replace("criteria_check", "check"), v.clone());
+                }
+            }
+            let crit = serde_json::from_value::<CriteriaSaid>(Value::Object(crit));
+            match (outcome, said, crit) {
+                (Some(Ok(outcome)), Ok(said), Ok(crit)) => Line::Result(outcome, said, crit),
                 _ => Line::BadResult(line.to_string()),
             }
         }
@@ -71,14 +80,20 @@ pub fn parse_prompt_line(line: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// 結果行（不含換行），假 AI 印的就是這個。`said` 是一起交的改檔清單，沒有就不寫這一欄。
-pub fn result_line(outcome: &Outcome, said: Option<&FilesSaid>) -> String {
-    match said {
-        None => json!({ "type": "result", "outcome": outcome }).to_string(),
-        Some(said) => {
-            json!({ "type": "result", "outcome": outcome, "files_said": said }).to_string()
-        }
+/// 結果行（不含換行），假 AI 印的就是這個。`said` 是一起交的改檔清單，沒有就不寫這一欄；
+/// `crit` 的兩欄沒有也不寫。
+pub fn result_line(outcome: &Outcome, said: Option<&FilesSaid>, crit: &CriteriaSaid) -> String {
+    let mut line = json!({ "type": "result", "outcome": outcome });
+    if let Some(said) = said {
+        line["files_said"] = json!(said);
     }
+    if let Some(c) = &crit.criteria {
+        line["criteria"] = json!(c);
+    }
+    if let Some(c) = &crit.check {
+        line["criteria_check"] = json!(c);
+    }
+    line.to_string()
 }
 
 /// 「對話開了」那一行（不含換行），假 AI 讀完題目後先印這個。

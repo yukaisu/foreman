@@ -63,7 +63,9 @@ cargo run -q --locked -p foreman -- table check examples/tables/code-change.toml
 
 檔案讀不到或指令打錯，結束碼是 2，說明印在錯誤輸出。
 
-這支程式讀得懂格式 1、2（表頭的 `format`）。格式 2 多兩個選填欄位：關卡的 `ask`（這一關問你什麼）與每一格的 `progress`（算進度條的哪一段），合格時那一格會多印「問你 …」「進度段 …」。格式 1 的表寫了這兩個欄位會被指出要把 `format` 改成 2；寫成 3 之類不認得的號碼，回 `UnsupportedFormat`、說明只讀得懂格式 1、2。
+這支程式讀得懂格式 1～3（表頭的 `format`）。格式 2 多兩個選填欄位：關卡的 `ask`（這一關問你什麼）與每一格的 `progress`（算進度條的哪一段），合格時那一格會多印「問你 …」「進度段 …」。格式 1 的表寫了這兩個欄位會被指出要把 `format` 改成 2；寫成 4 之類不認得的號碼，回 `UnsupportedFormat`、說明只讀得懂格式 1、2、3。
+
+格式 3 再多三個完成條件（這件工作怎樣算做完）的欄位：AI 格子的 `gives_criteria`（這一格交完成條件）、`checks_criteria`（這一格照鎖住的條件逐條判），關卡的 `locks_criteria`（核准或被條件跳過時把條件鎖住），合格時那一格會多印「交完成條件」「逐條判完成條件」「核准或跳過時鎖住完成條件」。格式 1、2 的表寫了會被指出要把 `format` 改成 3。擺的位置不對回 `CriteriaStepsInvalid`：同一格又交又判、鎖的關卡不只一個或前面沒有交條件的格、判的格子不在鎖的關卡後面、交了條件卻沒有關卡鎖它。
 
 合格的表最後可能多一行 `提醒：`，列出表裡用到、但現在只有名字還沒有程式的動作；這不算錯。
 
@@ -116,6 +118,7 @@ code-change：19 格，收進 8 個檔，指紋 792246f60463
 - `examples/tables/demo-gates.toml`：三格都是停下等你的關卡，拿來試下一節的指令。
 - `examples/tables/next/demo-gates.toml`：同一張表的下一版（格式 2），格式 2 多的兩個欄位說明在它的註解，拿來試「發布步驟表與試用版」。
 - `examples/tables/demo-program.toml`：三格都是程式做的假對外動作，拿來試「巡查」一節的在前景跑。
+- `examples/tables/criteria-demo.toml`（格式 3）：計畫交完成條件、核准計畫時鎖住、審查與交接逐條判，格式 3 多的三個欄位說明在它的註解。
 
 抄一份範例去改，改完照上一節查。表裡寫的提示詞檔與腳本檔，路徑是從表所在的資料夾算起，所以表要跟它用到的 `prompts/`、`checks/` 放在一起；只把表複製到別處，查表會說找不到那些檔。提示詞與腳本要是表的資料夾底下的文字檔；用連結指到資料夾外面會被擋（`FileOutside`）。
 
@@ -292,6 +295,40 @@ cargo run -q --locked -p foreman -- job retry 2 --seen 2 --db "$D/demo.db"
 
 平常用時不給 `--db`：資料檔放在 `$XDG_DATA_HOME/foreman/foreman.db`，沒設 `XDG_DATA_HOME` 就放 `~/.local/share/foreman/foreman.db`，第一次 `job new` 時自動建。程式更新後資料檔要升級時，`job show` 會先替它升級再讀。
 
+### 完成條件
+
+走格式 3 的表（例如 `examples/tables/criteria-demo.toml`）時，計畫那格交出「怎樣算做完」，你核准計畫（或那一關被條件跳過）時鎖成第 1 版，之後每一格 AI 的題目都接上這份原文。核准那次多印一行：
+
+```
+鎖住完成條件第 1 版（2 條）；之後要改用 foreman job criteria 7 --set <檔> --why "<理由>"
+```
+
+看現在是第幾版、每一版的全文、誰在什麼時候為什麼改：
+
+```
+$ foreman job criteria 7
+完成條件第 2 版（2 條），3 分鐘前由指令改，理由：第 2 條原本漏寫空白怎麼算
+  1. 工作停在關卡時按核准，完成條件被鎖成第 1 版
+  2. AI 引用的條件跟原文差一個字（頭尾空白不算），這一格不算過
+第 1 版（2 條），1 小時前核准第 2 格 approve-plan 時鎖住
+  1. 工作停在關卡時按核准，完成條件被鎖成第 1 版
+  2. AI 引用的條件跟原文差一個字，這一格不算過
+```
+
+改條件：寫一個一行一條的檔（空行不算、每行頭尾空白拿掉），附理由與你看到的版本號：
+
+```
+foreman job criteria 7 --set new.txt --why "第 2 條原本漏寫空白怎麼算" --seen 15
+```
+
+應該看到 `改了：工作 7 的完成條件換成第 2 版（2 條）；第 1 版留在歷史裡（工作現在是第 16 版）`；兩版全文都在 `job show` 的歷史裡。不收的情況（結束碼 1）：理由空白、改成跟現在一字不差、條目是空的或超過 20 條或一條超過 500 字、條件還沒鎖（要改就在鎖的關卡退回交條件那格重交）、工作已經結束。
+
+只有人能改：控制程式自己、AI 交的結果都改不了；工人起的 AI 在自己的資料夾下這個指令也會被擋（環境裡有 `FOREMAN_JOB` 或 `FOREMAN_RUN` 就回結束碼 2）。這一關擋得到不小心的，擋不到故意拿掉環境變數的；歷史記的是「指令」，事後查得到。
+
+鎖住之後計畫那格被退回重寫、交了新條件：只當建議記在歷史裡，鎖住的不變，核准時多印「交條件那格新交的完成條件沒換上（鎖住的照舊），要換用 …」。
+
+逐條判的格子（例如審查）交的結果決定怎麼走：全部達到才算過；有沒達到的照步驟表的「不過」退回；沒有沒達到、只有看不出來的停下等你，`job show` 寫哪幾條看不出來、為什麼，按 `job retry` 照步驟表退回重跑。判到一半條件被人改了，交回的結果是照舊版判的，算沒做完，按 `job retry` 照新版重判。
+
 結束碼：
 
 | 結束碼 | 什麼時候 |
@@ -447,6 +484,8 @@ $F job switch 1 --seen 1 --to 2 --back-to mockup --why "試試" --db "$DB"
 
 改結構和補舊資料分成兩號：加欄位、建表一號，把舊資料補進新欄位另一號。改版檔只寫升上去的方向；升級失敗時整筆退回，資料檔停在原本的版本。
 
+不是每種新欄位都走改版檔：工作狀態（`jobs.state` 那一格 JSON）裡後來加的欄位（工人連續不見幾次、完成條件），舊資料沒有時讀成空的，不用改版檔。代價是退回舊版程式時，有這些欄位的工作舊程式讀不懂（它拒讀多出來的欄位），要退回就用升級前的資料檔備份。
+
 整個 repo 只有 `crates/foreman/src/store/writer.rs` 會開可以寫的連線，寫入的指令只在它和 `store/apply.rs` 兩個檔，其他地方都用只能讀的方式開；`store_single_writer` 這支測試守著。
 
 版本號什麼時候加一：`jobs` 那一列每改一次加 1，一件事連走幾格只加一次。不該讓版本號動的資料（工人還活著、要做的事做完的時間、使用者看過沒）放別張表，不寫進 `jobs`。資料檔自己擋：改 `jobs` 卻沒把版本號剛好加 1 的指令會被拒絕。之後的改版檔要補舊資料、會改到 `jobs` 時，同一句加 `version = version + 1`；要整張重建 `jobs`，在同一個檔把 `jobs_write_bumps_version`、`jobs_place_rules_update`、`jobs_place_rules_insert`、`jobs_drop_rules_update`、`jobs_drop_rules_insert`、`jobs_child_rules_update`、`jobs_child_rules_insert` 七個觸發器與 `jobs_by_status`、`jobs_by_project`、`jobs_child_once` 三個索引建回來。漏了觸發器 `store_apply`、`store_place`、`store_drop`、`store_children_schema` 的測試會紅；這份清單跟資料檔裡真的有的對不上，`store_children_schema` 也會紅。
@@ -457,7 +496,7 @@ $F job switch 1 --seen 1 --to 2 --back-to mockup --why "試試" --db "$DB"
 
 改標題與主線：開工作時 `NewJob.stream` 給主線（可以不給）；之後改標題、改主線（含改成沒有主線）走 `Handle::edit_job`，跟放棄、移動同一個比版本號的寫入，歷史記一筆 `retitled` 或 `stream_changed`（改前改後都在）。改成跟現在一樣的不收、版本號不動，免得白白讓別人的畫面過期。不看狀態：做完、放棄了的也改得了，放棄原因與被併進哪件原樣留著；存的狀態壞了的改不了。
 
-每次執行：AI 或程式每開始做一格，`runs` 表記一列（工作、執行編號、第幾格、第幾次進這一格、開始時間），離開那一格時同一筆寫入填上結束時間與結果。結果有七種：`passed`（過）、`failed`（不過）、`broken`（沒做完）、`children_done`（子工作都結束）、`cancelled`（取消）、`lost`（工人不見了）、`halted`（被移出本週叫停），還沒結束的是空的。審查第幾輪看 `entry`，結論看 `result`。同一列的 `worker`（借給哪個工人）、`lease_until`（幾點前要回報）、`beat_at`、`last_output_at`（AI 最後一次有輸出）、`present`（工人在不在）、`present_changed_at`、`worker_pid` 與 `worker_started`（借給的工人的主程序編號與啟動時間，控制程式重開後拿來認是不是同一支）是記帳：走 `Handle::ledger`，只改還沒結束的那一列，不碰 `jobs`、版本號不加、不發通知。工人連續不見的那一格最多重派 3 次，第 4 次停下等你。
+每次執行：AI 或程式每開始做一格，`runs` 表記一列（工作、執行編號、第幾格、第幾次進這一格、開始時間），離開那一格時同一筆寫入填上結束時間與結果。結果有七種：`passed`（過）、`failed`（不過）、`broken`（沒做完）、`children_done`（子工作都結束）、`cancelled`（取消）、`lost`（工人不見了）、`halted`（被移出本週叫停），還沒結束的是空的。審查第幾輪看 `entry`，結論看 `result`。同一列的 `worker`（借給哪個工人）、`lease_until`（幾點前要回報）、`beat_at`、`last_output_at`（AI 最後一次有輸出）、`present`（工人在不在）、`present_changed_at`、`worker_pid` 與 `worker_started`（借給的工人的主程序編號與啟動時間，控制程式重開後拿來認是不是同一支）、`account`（這次 AI 用的訂閱帳號，回報或結果第一次帶來時寫上，之後不再改；兩條路走同一句寫入）是記帳：走 `Handle::ledger`，只改還沒結束的那一列，不碰 `jobs`、版本號不加、不發通知。工人連續不見的那一格最多重派 3 次，第 4 次停下等你。
 
 工作換到步驟表另一版時（見「步驟表換版」），它每次執行那幾列的「第幾格」照格子名改成新版的序號（換回時改回來），它開過的子工作那一列的 `parent_step` 也一樣（子工作的修改次數跟著加 1）。新版拿掉的格子那幾列不改，子工作的 `parent_step` 也不改，序號可能剛好等於新版同位置的另一格；執行那幾列只影響「AI 上次是不是做到一半被收掉」的判斷，子工作那列只影響畫面把它標在哪一格。換版只通知大工作，畫面上正開著子工作的人下次按按鈕會因修改次數過期被擋一次，重新整理就好。
 
@@ -484,8 +523,8 @@ python3 -c 'import sqlite3,sys; c=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro"
 | 檔 | 誰寫 | 誰讀 | 內容 |
 |---|---|---|---|
 | `order.json` | 控制程式（起工人之前） | 工人 | 派工單：哪件工作、第幾格、題目、AI 怎麼啟動、多久報一次平安 |
-| `beat.json` | 工人（每隔一段時間整檔換掉） | 控制程式 | 回報：第幾次、AI 還在不在、AI 最後一次有輸出是幾點 |
-| `result.json` | 工人（只寫一次） | 控制程式 | 結果：過、不過（帶原因）、沒做完（帶原因）；AI 報過對話編號就帶 `conversation_id`；AI 交了「做了什麼、改了哪些檔」就帶 `files_said`，跟取回的清單對照的結果在 `files_check`（見「AI 交的改檔清單」） |
+| `beat.json` | 工人（每隔一段時間整檔換掉） | 控制程式 | 回報：第幾次、AI 還在不在、AI 最後一次有輸出是幾點、起 AI 前讀到的訂閱帳號（讀不到就沒有這欄） |
+| `result.json` | 工人（只寫一次） | 控制程式 | 結果：過、不過（帶原因）、沒做完（帶原因）；AI 報過對話編號就帶 `conversation_id`，讀到帳號就帶 `account`（跟回報的同一個）；AI 交了「做了什麼、改了哪些檔」就帶 `files_said`，跟取回的清單對照的結果在 `files_check`（見「AI 交的改檔清單」） |
 | `ai-stderr.log` | AI 的錯誤輸出 | 人 | 查問題用，接在後面寫 |
 | `changes.json` | 工人（AI 結束後、寫結果之前） | 人 | 這一格 AI 新增、改過、刪掉了哪些檔；派工單有 `"collect":"copy"` 才有 |
 | `changes/` | 工人 | 人 | 新增與改過的檔各一份，照原本的路徑放 |
@@ -558,13 +597,21 @@ AI 說「過」時不只聽它說：它交結果時要一起交「做了什麼�
 - **重來的那一次**：同一格同一次進格前面被砍或出錯重試過，題目最後一句請 AI 把前面幾次改的也列進來（跟取回的清單一樣是累計的）。
 - **只在 AI 說「過」時對**：說不過照步驟表走；假 AI 沒交清單（沒寫 `fake: files`）也不對。
 
+### AI 逐條判完成條件
+
+步驟表標了 `checks_criteria` 的格子、而且工作的完成條件已經鎖住時，AI 交結果要多交 `criteria_check`：照條件的順序每條一筆，`quote` 一字不改抄那一條、`verdict` 填 `met`（達到）／`not_met`（沒達到）／`cant_tell`（看不出來）、`evidence` 寫證據。標了 `gives_criteria` 的格子要多交 `criteria`（字串陣列）。
+
+- **抄的原文要一字不差**：每條頭尾的空白不算，中間差一個字、一個標點（含全形換半形）都算不同。不同時工人接回同一段對話補正一輪（跟改檔清單對不上那種合在同一輪），補正後對上照它判的走，第一輪差在哪記在 `result.json` 的 `quote_first_gaps`；還是不同、或 AI 沒報對話編號沒法補正，這一格算沒做完，原因逐條寫。
+- **只轉派工單要求的**：寫程式那類格子多交了條件或逐條結果，只留在 `result.json` 給人查，照常過。
+- 假 AI 用 `fake: criteria <JSON>`、`fake: check <JSON>` 交這兩樣（`crates/foreman/src/worker/fake_ai.rs` 檔頭的表）。
+
 ### 叫真的 Claude Code
 
 `foreman run --ai claude` 把 AI 格子交給真的 Claude Code，不加就是假 AI。先在同一個終端機確認 `claude` 找得到、已經用訂閱登入（`claude` 能開對話就是登入了）；它會用你的訂閱額度。`foreman run` 啟動時在自己的 PATH 找 `claude`（只看絕對路徑的資料夾），找不到印 `找不到 claude：PATH 裡每個資料夾都沒有（--ai claude 要先裝好 Claude Code 並登入）`、結束碼 2，一輪都不巡。找到之後只用在這台機器驗過的版本（見下面〈Claude Code 升版怎麼驗〉）：第一次用時會先驗約 3 分鐘。登入過期這裡驗不出來：第一格會以「Claude Code 回報出錯」停下等你，重新登入後用 `job retry` 再跑。
 
 這台機器有「新版套件上傳滿 7 天才准裝」這類包在安裝工具外面的擋法時，加 `--ai-path-prepend <放那道擋的資料夾>`，把它排到 AI 找程式的最前面；不排最前面，AI 會直接找到真的安裝工具、繞過那道擋。沒給時開場印 `沒設 --ai-path-prepend：AI 裝套件不會經過你放在前面的那道擋`。
 
-走一遍（在 repo 根目錄；第一次會先驗約 3 分鐘、每項約一兩次最便宜模型的額度，之後叫一次）：
+走一遍（在 repo 根目錄；第一次會先驗約 3 分鐘、約 16 次最便宜模型的呼叫，之後叫一次）：
 
 ```
 DB=/tmp/foreman-claude-demo.db
@@ -583,13 +630,30 @@ cat /tmp/foreman-claude-demo.db-work/j1/hello.txt
 cat /tmp/foreman-claude-demo.db-runs/j1-r1/result.json
 ```
 
-應該看到 `OK`（AI 常不寫換行，下一道的輸出會接在它後面）與 `{"format":1,"run":1,"outcome":{"kind":"passed"},"conversation_id":"<36 個字的編號>","api_key_source":"none","result_line_at":<毫秒>}`。後兩欄是 `claude-check` 用的（登入方式、工人收到結果的時間）；Claude Code 自己回報出錯時還多一欄 `ai_error`，照抄它回報的原值。
+應該看到 `OK`（AI 常不寫換行，下一道的輸出會接在它後面）與 `{"format":1,"run":1,"outcome":{"kind":"passed"},"conversation_id":"<36 個字的編號>","api_key_source":"none","result_line_at":<毫秒>,"account":"<你登入的 email>"}`。`api_key_source`、`result_line_at` 是 `claude-check` 用的（登入方式、工人收到結果的時間）；`account` 是這次用的訂閱帳號（見下面「帳號」）。Claude Code 自己回報出錯時還多一欄 `ai_error`，照抄它回報的原值；對話快滿、Claude Code 自己整理過時多一欄 `compactions`（整理了幾次）。
+
+再看這件工作：
+
+```
+cargo run -q --locked -p foreman -- job show 1 --db "$DB"
+```
+
+歷史後面多幾行，AI 的每段對話一組：
+
+```
+AI 對話 x：<36 個字的編號>，最近一次記到的帳號 <你登入的 email>
+  要接著談：在 VSCode 打開資料夾 /tmp/foreman-claude-demo.db-work/j1 從過去的對話選它，或在終端機跑 cd /tmp/foreman-claude-demo.db-work/j1 && claude --resume <編號>
+  談完把那個分頁關掉（VSCode 重開時會自己接回還開著的分頁）
+```
+
+工作還在跑（有一次執行沒結束，或狀態是正在做）時，第二行改成 `工作還在跑，現在不要打開：兩邊會同時寫同一段對話`，不印怎麼打開。停在「不過」或「沒做完」等你時，第三行後面多 `，再跑 foreman job retry 1 --seen <版本> … 讓它接著做`：你在那段對話裡講的話，下一次執行接回時 AI 聽得到（升版檢查第 9 項每版都驗這件事）。還沒有對話的工作（沒有 AI 格子、或 AI 還沒報對話編號）不印這幾行。
 
 跟假 AI 不一樣的地方：
 
 - **怎麼起**：參數全由 `crates/foreman/src/worker/claude.rs` 組，每一項為什麼要帶寫在那裡。不讀你家目錄的設定、規則、檢查與外掛工具（安全模式），所以 AI 資料夾裡的 `CLAUDE.md` 也不讀；對話紀錄保留天數明寫成 365 天。AI 的環境帶 `foreman run` 自己的 PATH（`--ai-path-prepend` 的資料夾排最前面）與 `DISABLE_AUTOUPDATER=1`（不讓控制程式叫起來的 AI 把你電腦上的 Claude Code 升版），拿掉 `ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`。
 - **過不過**：AI 照固定格式填一張表（`passed` 或 `failed` 加原因），只看這張表。Claude Code 自己回報出錯（額度用完、連不上、接不回對話）一律算「沒做完」停下等你，不算「不過」。
 - **AI 碰得到什麼**：它用的是你的帳號，程式沒有另外關它，讀檔、改檔、下任何指令都准（讀得到改得到你讀得到改得到的一切，也連得上網路）；其他會跳出詢問的動作一律自動拒絕，被擋了幾個印在工人的紀錄（`journalctl --user -u <工人單位>`）。照平常習慣叫系統另開服務會失敗（AI 的環境拿掉了 `XDG_RUNTIME_DIR`、`DBUS_SESSION_BUS_ADDRESS`，見上面〈工人〉講環境那段）；它故意把設定加回去就擋不住。
+- **帳號**：工人起 AI 前先跑一次 `claude auth status --json`，讀當下登入的訂閱帳號（email），隨回報與結果送回控制程式，記在資料檔這次執行的 `account` 欄；第一次記到後就不再改，這次執行中途被切帳號工具換了帳號也照舊記開頭那個。沒登入、印的讀不懂、10 秒沒回都算讀不到：工人的錯誤輸出印一行 `工人：讀不到這次用的帳號：…`、帳號欄空著，照樣起 AI（沒登入的話 AI 自己會以「Claude Code 回報出錯」停下）。只記下、不指定：用哪個帳號照舊由你切帳號的方式決定。
 - **被砍**：只對 Claude Code 那一支送 SIGTERM 時它用結束碼 143 結束，工人當成被砍、不寫結果，控制程式重派。重派後拿對話編號接回同一段對話，題目多一段「上一次做到一半被中斷了」。
 - **接不回對話**（Claude Code 清掉了那段紀錄）：停下等你，原因寫 `接不回原本的對話（Claude Code 找不到 <編號>）`。要讓它開新對話重做：打開 `<資料檔>-runs/j<工作>-talks.json`（內容像 `{"format":1,"talks":{"<對話名字>":"<編號>"}}`），把那個名字連同編號刪掉，再 `job retry`。
 - 題目裡 `fake:` 開頭的行只有假 AI 認得，真的 Claude Code 會當成題目的一部分；那種步驟表不要配 `--ai claude`。
@@ -597,20 +661,23 @@ cat /tmp/foreman-claude-demo.db-runs/j1-r1/result.json
 
 #### Claude Code 升版怎麼驗
 
-Claude Code 自己會升版（一兩天一版）。控制程式只從「在這台機器驗過」的那一份起 AI：驗過的版本複製一份放在資料檔旁邊的 `<資料檔>-claude/bin/<版本>/claude`，紀錄在同一個資料夾的 `versions.json`，每次驗的報告在 `reports/`。驗的是固定的幾項，只看檔案、程序、系統裡的服務單位與對話編號，不看 AI 講的話：
+Claude Code 自己會升版（一兩天一版）。控制程式只從「在這台機器驗過」的那一份起 AI：驗過的版本複製一份放在資料檔旁邊的 `<資料檔>-claude/bin/<版本>/claude`，紀錄在同一個資料夾的 `versions.json`，每次驗的報告在 `reports/`。驗的是下面這幾項，只看檔案、程序、系統裡的服務單位、對話編號與 Claude Code 印的紀錄行，不看 AI 講的話：
 
-1. 啟動並交回結果：訂閱登入、AI 的環境沒有名字像金鑰的變數、自動更新關著、AI 找到的 `uv` 在 `--ai-path-prepend` 底下
+1. 啟動並交回結果：訂閱登入、資料檔記下這次用的帳號（只看有沒有，不比對是誰、報告不印 email）、AI 的環境沒有名字像金鑰的變數、自動更新關著、AI 找到的 `uv` 在 `--ai-path-prepend` 底下
 2. 收掉工人時，連 AI 自己在背景開的程式一起收掉
 3. 工人被砍後，下一個工人接回同一段對話
 4. AI 叫系統另外開一支程式，開不出去
 5. 結束要求只送給 Claude Code 本身時，它不交結果，控制程式當成被砍、重派
 6. AI 交了結果、背景程式還在跑：60 秒後連背景程式整組收掉，照它交的結果算
 7. AI 新增、修改、刪掉的檔，工人取回的清單一筆不差
-8. AI 交的改檔清單照表格填了，跟工人取回的對得上（模型列錯、補正後還是對不上算沒驗成；Claude Code 沒把表格的新欄位交出來算沒過）
+8. 對話長到快滿，Claude Code 自己把前面整理成摘要後接著做完：這一項的 AI 多帶 `CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000`（多長算快滿，允許的最小值）與 `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=50`（到五成就整理；再低的話 Claude Code 開場自帶的說明整理完還在門檻上，每讀一段就整理，連三次後它自己停下，見程式裡 `COMPACT_ENV` 的說明），叫它分段讀一個大檔、把最後一行抄下來；Claude Code 至少要整理一次、抄得對、結果是過
+9. 你在別處接過同一段對話說了一句，控制程式接回時 AI 聽得到：第一次執行 AI 沒聽過暗號、回報不過；檢查自己起一支 Claude Code 用 `--resume` 接同一段對話說暗號（代替你在 VSCode 打開它），再照 `foreman job retry` 同一條路再試；第二次要接回同一段對話、寫出那個暗號
+10. AI 交的改檔清單照表格填了，跟工人取回的對得上（模型列錯、補正後還是對不上算沒驗成；Claude Code 沒把表格的新欄位交出來算沒過）
+11. 逐條判斷照原文引用：派工單帶兩條鎖住的完成條件（第二條是含全形標點的中文句），AI 交的逐條結果照表格填、一字不改抄出每條原文（模型抄錯、補正後還是不同算沒驗成；沒交逐條結果、條數不對、判斷欄不是 met／not_met／cant_tell 算沒過；每條判成什麼寫進報告、不影響過不過）
 
 驗過的紀錄記著當時那套檢查的指紋（AI 要照填的表格、每一項的題目與名字）。之後這套檢查改了，用舊檢查驗過的版本當沒驗過：下一次開 `foreman run --ai claude` 先在前景重驗一輪，拿已經複製好的那一份驗。
 
-手動驗一版（約 3 分鐘、每項約一兩次最便宜模型的額度；`--db` 跟 `foreman run` 用的同一份）：
+手動驗一版（約 3 分鐘、約 16 次最便宜模型的呼叫，其中第 8 項一次讀進約 9 萬 token；`--db` 跟 `foreman run` 用的同一份）：
 
 ```
 cargo run -q --locked -p foreman -- claude-check --candidate "$(command -v claude)" --db /tmp/foreman-claude-demo.db
@@ -647,7 +714,15 @@ PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_real 
 PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_real -- --ignored --test-threads=1 --nocapture
 ```
 
-第一道應該看到 `超過 30 天的對話紀錄：跑前 N 份、跑後 N 份`（兩個數一樣）與 `test result: ok. 1 passed`；數字變少就停下、不要再跑（Claude Code 清掉了你的舊對話紀錄）。第二道約五分鐘、約十五次模型呼叫（第 2 支跑 `claude-check` 每一項；要一起驗 7 天那道擋，加環境變數 `FOREMAN_TEST_AI_PATH_PREPEND=<那個資料夾>`），最後 `test result: ok. 3 passed`。紅了先看它貼出的 `ai-stderr.log` 與結果：原因是「Claude Code 回報出錯」多半是登入過期或額度用完，重新登入或等額度回來再跑。
+第一道應該看到 `超過 30 天的對話紀錄：跑前 N 份、跑後 N 份`（兩個數一樣）與 `test result: ok. 1 passed`；數字變少就停下、不要再跑（Claude Code 清掉了你的舊對話紀錄）。第二道約五分鐘、約十九次模型呼叫（第 2 支跑 `claude-check` 每一項，跑完也數一次舊對話紀錄；要一起驗 7 天那道擋，加環境變數 `FOREMAN_TEST_AI_PATH_PREPEND=<那個資料夾>`），最後 `test result: ok. 3 passed`。紅了先看它貼出的 `ai-stderr.log` 與結果：原因是「Claude Code 回報出錯」多半是登入過期或額度用完，重新登入或等額度回來再跑。第 2 支沒過時，第 1、3 支會跟著等不到結果（版本沒驗過，控制程式不起 AI），先看第 2 支印的是哪一項。
+
+一格 AI 連跑兩小時，控制程式不會把它當成卡住收掉或重派，另外一支 `crates/foreman/tests/claude_long.rs` 驗，不在上面那道裡（要兩個多小時）。改到工人回報、巡查續期與過期、步驟表時限的人，或想確認新版 Claude Code 撐得住長時間的人跑：
+
+```
+PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_long -- --ignored --nocapture
+```
+
+約 2 小時 20 分、約 15 次最便宜模型的呼叫。AI 用前景的 `timeout 590 tail -f /dev/null` 等 14 次、每次記一行時間（Claude Code 會擋單獨一行的長 `sleep`）；最後應該看到 `一格連跑 2 小時 N 分：只有一次執行、沒有因為沒回報被收掉、沒有重派，結果是過` 與 `test result: ok. 1 passed`。這台機器還沒有驗過的版本時，它開場會先跑一輪 `claude-check`（同一份版本紀錄），沒過的話控制程式不起 AI、這支空等到 3 個半小時才失敗：開跑幾分鐘後看 `/tmp/foreman-worker-*-claude-real-long/run.out` 有沒有 `過了`，沒有就停掉、先照上面跑 `claude_real` 修好再跑。失敗訊息寫「沒驗成、重跑」是 AI 沒照題目做，不是控制程式的錯；中途撞額度會停下等你，等額度回來再跑。
 
 ### 系統裡的工人
 

@@ -60,6 +60,9 @@ pub struct Order {
     /// AI 交了結果後最多再等它多久（毫秒）；沒寫用工人的預設（`run.rs` 的 `WAIT_AFTER_RESULT`）。只有測試會寫。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_after_result_ms: Option<u64>,
+    /// 起 AI 前讀帳號最多等多久（毫秒）；沒寫用工人的預設（`run.rs` 的 `ACCOUNT_LIMIT`）。只有測試會寫。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_limit_ms: Option<u64>,
     /// 怎麼取回 AI 的改動；沒寫（舊版控制程式寫的、手寫的）是不取回。
     #[serde(default, skip_serializing_if = "CollectKind::is_off")]
     pub collect: CollectKind,
@@ -69,6 +72,41 @@ pub struct Order {
     /// 這次被派到之前，同一格同一次進格已經跑過（被砍後重派、出錯後按再試）：題目最後那句請 AI 把前面幾次改的也列進來。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub retried: bool,
+    /// 這件工作鎖住的完成條件（資料檔那份的副本，靠版本號對回去）；還沒鎖是空的。每一格 AI 都帶，給它當目標看。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criteria: Option<OrderCriteria>,
+    /// 這一格要交完成條件（步驟表 `gives_criteria`）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gives_criteria: bool,
+    /// 這一格要照 `criteria` 逐條判（步驟表 `checks_criteria`）；沒鎖住的條件時不用判。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checks_criteria: bool,
+}
+
+/// 派工單帶的完成條件：第幾版、每條原文。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderCriteria {
+    pub version: u32,
+    pub items: Vec<String>,
+}
+
+/// AI 交結果時一起交的完成條件與逐條結果（照它寫的原樣，比對在 `quote.rs`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CriteriaSaid {
+    /// 交條件的格子交的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criteria: Option<Vec<String>>,
+    /// 逐條判的格子交的，照條件的順序。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<Vec<SaidCheck>>,
+}
+
+/// AI 逐條判的一筆：一字不改抄的原文、達到沒有、證據。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaidCheck {
+    pub quote: String,
+    pub verdict: foreman_core::criteria::Verdict,
+    pub evidence: String,
 }
 
 /// 怎麼取回 AI 的改動。派工單寫了不認得的字，整份派工單算讀不懂（工人交「沒做完」）。
@@ -129,6 +167,9 @@ pub struct Beat {
     pub ai_alive: bool,
     /// AI 最後一次有輸出（不含「維持連線」）是幾點；還沒有過是空的。
     pub last_output_at: Option<Millis>,
+    /// 這次執行起 AI 前讀到的訂閱帳號（`Launcher::account_from`）；讀不到是空的。控制程式只記第一次讀到的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 /// 結果：只寫一次。
@@ -156,6 +197,29 @@ pub struct Finish {
     /// 拿 AI 交的改檔清單對取回的清單的結果（`compare.rs`）。給人查，控制程式只看 `outcome`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files_check: Option<FilesCheck>,
+    /// AI 交的完成條件（補正過的話是最後一輪交的）。控制程式只在派工單要它交時才讀（`watch.rs` 的 `event_of`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criteria_said: Option<Vec<String>>,
+    /// AI 逐條判的結果，抄的原文工人比過了。控制程式只在派工單要它判時才讀。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criteria_check: Option<Vec<SaidCheck>>,
+    /// 逐條判照的是第幾版完成條件（派工單帶的那版）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criteria_version: Option<u32>,
+    /// 補正過時，第一輪抄的完成條件跟原文差在哪（給人查）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quote_first_gaps: Vec<String>,
+    /// 跟回報裡的同一個帳號。結果檔也帶：AI 在兩輪巡查之間就交結果時，控制程式收到結果就不讀回報了，
+    /// 只靠回報的話那一次的帳號記不上。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// 對話快滿、Claude Code 自己把前面整理成摘要的次數（`Note::Compacted`）。`claude-check` 第 8 項看；控制程式派工不看。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub compactions: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// 一個檔是新增、改過還是刪掉。取回的清單（`collect.rs`）與 AI 交的清單用同一份。
@@ -275,6 +339,8 @@ pub enum Note {
     RateLimited(String),
     /// 結果行是 Claude Code 自己回報出錯。
     AiError(AiError),
+    /// 對話快滿，Claude Code 自己把前面整理成摘要了一次。
+    Compacted,
 }
 
 /// AI 交的結果。

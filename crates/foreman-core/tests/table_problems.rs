@@ -34,6 +34,24 @@ fn t2(rest: &str) -> String {
     format!("format = 2\nname = \"t\"\ntitle = \"示範\"\n{rest}")
 }
 
+/// 格式 3 的表頭。
+fn t3(rest: &str) -> String {
+    format!("format = 3\nname = \"t\"\ntitle = \"示範\"\n{rest}")
+}
+
+/// 格式 3 的 AI 格子，`extra` 接在後面（完成條件那幾個欄位）。
+fn ai3(id: &str, extra: &str) -> String {
+    format!("[[step]]\nid = \"{id}\"\nkind = \"ai\"\nprompt = \"a.md\"\n{extra}")
+}
+
+/// 鎖完成條件的關卡。
+fn lock3(id: &str) -> String {
+    format!("[[step]]\nid = \"{id}\"\nkind = \"gate\"\ntitle = \"核准\"\nlocks_criteria = true\n")
+}
+
+const GIVES: &str = "gives_criteria = true\n";
+const CHECKS: &str = "checks_criteria = true\n";
+
 const A: &str = "[[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = \"a.md\"\n";
 const G: &str = "[[step]]\nid = \"g\"\nkind = \"gate\"\ntitle = \"核准\"\n";
 /// 一格程式步驟，會算出事實 n。
@@ -51,7 +69,7 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
     vec![
         (t("[[step]\n"), BadToml, None),
         (head("name = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
-        (head("format = 3\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
+        (head("format = 4\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = 0\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = -1\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = \"1\"\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
@@ -79,6 +97,20 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
         (t2(&format!("{A}progress = \"testing\"\n")), BadValue, Some(1)),
         // 一般工作與討論類的進度段混用：報在表頭。
         (t2(&format!("{A}progress = \"plan\"\n{G}progress = \"conclude\"\n")), BadValue, None),
+        // 格式 3 才有的完成條件欄位寫在格式 1、2 的表裡；寫在不對的格子；值不是 true／false。
+        (t2(&ai3("a", GIVES)), FieldNotAllowed, Some(1)),
+        (t(&lock3("g")), FieldNotAllowed, Some(1)),
+        (t3(&format!("{G}{GIVES}")), FieldNotAllowed, Some(1)),
+        (t3(&ai3("a", "locks_criteria = true\n")), FieldNotAllowed, Some(1)),
+        (t3(&format!("[[step]]\nid = \"p\"\nkind = \"program\"\naction = \"fake-external\"\n{CHECKS}")), FieldNotAllowed, Some(1)),
+        (t3(&ai3("a", "gives_criteria = \"yes\"\n")), BadValue, Some(1)),
+        // 完成條件擺的位置：同一格又交又判、鎖的關卡兩個、鎖的關卡前面沒人交、判的格子在鎖之前、沒有鎖、交了沒人鎖。
+        (t3(&format!("{}{}", ai3("a", &format!("{GIVES}{CHECKS}")), lock3("g"))), CriteriaStepsInvalid, Some(1)),
+        (t3(&format!("{}{}{}", ai3("a", GIVES), lock3("g"), lock3("h"))), CriteriaStepsInvalid, Some(3)),
+        (t3(&format!("{}{}", lock3("g"), ai3("a", GIVES))), CriteriaStepsInvalid, Some(1)),
+        (t3(&format!("{}{}{}", ai3("a", GIVES), ai3("b", CHECKS), lock3("g"))), CriteriaStepsInvalid, Some(2)),
+        (t3(&ai3("b", CHECKS)), CriteriaStepsInvalid, Some(1)),
+        (t3(&ai3("a", GIVES)), CriteriaStepsInvalid, Some(1)),
         (t("[[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = 3\n"), BadValue, Some(1)),
         (t(&format!("{A}when = \"always\"\n")), BadValue, Some(1)),
         (t(&format!("{GIVEN}{}", when("{ fact = \"s\", op = \"contains\", value = \"x\" }"))), BadValue, Some(1)),
@@ -412,7 +444,30 @@ fn edge_cases_that_are_allowed_are_not_reported() {
             t2(&format!("{A}progress = \"research\"\n{G}")),
         ),
     ];
-    for (what, text) in fine.into_iter().chain(fine2) {
+    let fine3 = [
+        ("格式 3 不寫新欄位", t3(&format!("{A}{G}"))),
+        (
+            "交、鎖、判各一，鎖之後還能再交（只當建議）",
+            t3(&format!(
+                "{}{}{}{}{}",
+                ai3("a", GIVES),
+                lock3("g"),
+                ai3("b", "gives_criteria = false\n"),
+                ai3("c", CHECKS),
+                ai3("d", GIVES)
+            )),
+        ),
+        (
+            "鎖的關卡前面有兩格交",
+            t3(&format!(
+                "{}{}{}",
+                ai3("a", GIVES),
+                ai3("b", GIVES),
+                lock3("g")
+            )),
+        ),
+    ];
+    for (what, text) in fine.into_iter().chain(fine2).chain(fine3) {
         let table = check(&text).unwrap_or_else(|problems| panic!("{what}：{problems:#?}"));
         assert!(!table.steps.is_empty(), "{what}");
     }
@@ -471,10 +526,57 @@ fn mixed_progress_names_steps_by_number() {
 }
 
 #[test]
+fn newer_field_says_which_format_to_switch_to() {
+    // 格式 2 的欄位寫在格式 1 說改成 2；格式 3 的寫在格式 1、2 都說改成 3。
+    for (text, words) in [
+        (t(&format!("{G}ask = \"merge\"\n")), "format 改成 2"),
+        (t(&lock3("g")), "format 改成 3"),
+        (t2(&ai3("a", CHECKS)), "format 改成 3"),
+    ] {
+        let problems = check(&text).expect_err(&text);
+        assert!(problems[0].detail.contains(words), "{problems:#?}");
+    }
+}
+
+#[test]
+fn criteria_flags_are_read_into_the_table() {
+    let text = t3(&format!(
+        "{}{}{}",
+        ai3("a", GIVES),
+        lock3("g"),
+        ai3("c", CHECKS)
+    ));
+    let table = check(&text).unwrap();
+    let flags: Vec<(bool, bool, bool)> = table
+        .steps
+        .iter()
+        .map(|st| match &st.body {
+            foreman_core::table::Body::Ai {
+                gives_criteria,
+                checks_criteria,
+                ..
+            } => (*gives_criteria, *checks_criteria, false),
+            foreman_core::table::Body::Gate { locks_criteria, .. } => {
+                (false, false, *locks_criteria)
+            }
+            _ => (false, false, false),
+        })
+        .collect();
+    assert_eq!(
+        flags,
+        [
+            (true, false, false),
+            (false, false, true),
+            (false, true, false)
+        ]
+    );
+}
+
+#[test]
 fn unknown_format_says_which_formats_are_known() {
-    let problems = check(&format!("format = 3\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
+    let problems = check(&format!("format = 4\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
     assert!(
-        problems[0].detail.contains("只讀得懂格式 1、2"),
+        problems[0].detail.contains("只讀得懂格式 1、2、3"),
         "{problems:#?}"
     );
 }

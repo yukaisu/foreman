@@ -5,6 +5,7 @@
 //! 不能換的比完整的問題清單（種類＋格子名），不比句子；只有 `Display` 那支看句子裡有沒有格子名。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use foreman_core::criteria::{Criteria, Locked, Report};
 use foreman_core::decide::{
     ChildSpec, Event, Feedback, Job, Refusal, Status, Why, decide, new_job,
 };
@@ -64,6 +65,7 @@ fn passed(run: u64) -> Event {
         run,
         facts: BTreeMap::new(),
         children: None,
+        report: Report::default(),
     }
 }
 fn run_of(job: &Job) -> u64 {
@@ -336,6 +338,7 @@ fn move_on_waiting_for_a_fact_needs_the_fact_in_the_new_version() {
         feedback: vec![],
         last_run: 1,
         lost: BTreeMap::new(),
+        criteria: Default::default(),
     };
     let without = frozen(&gate("a"));
     assert_eq!(
@@ -490,6 +493,7 @@ fn waiting_for_children_can_move_on_but_not_back() {
             run: run_of(&job),
             facts: BTreeMap::new(),
             children: Some(vec![kid()]),
+            report: Report::default(),
         },
     );
     assert!(matches!(
@@ -632,6 +636,7 @@ fn stuck_after_switching_is_refused() {
             run: run_of(&job),
             facts: BTreeMap::new(),
             children: Some(vec![kid()]),
+            report: Report::default(),
         },
     );
     let job = send(
@@ -684,6 +689,7 @@ fn move_on_moves_every_step_keyed_record_by_name_and_drops_removed_steps() {
         ],
         last_run: 5,
         lost: BTreeMap::from([(0, 1)]),
+        criteria: Default::default(),
     };
     let p = plan(&job, &old, &new, &How::MoveOn).unwrap();
     assert_eq!(p.steps, BTreeMap::from([(0, 2), (1, 1)]));
@@ -765,4 +771,29 @@ fn problem_sentences_name_the_steps() {
         at: Some(s("look")),
     };
     assert!(p.to_string().contains("mockup") && p.to_string().contains("look"));
+}
+
+#[test]
+fn locked_criteria_and_version_stay_the_same_after_switching() {
+    // 完成條件沒有格子序號，換版（接著走或退回）都原樣帶過去，版號不變。
+    let old = frozen(&format!("{}{}{}", ai("a"), gate("g"), gate("z")));
+    let new = frozen(&format!(
+        "{}{}{}{}",
+        ai("a"),
+        gate("m"),
+        gate("g"),
+        gate("z")
+    ));
+    let mut job = drive_to(&old.table, started(&old.table), "g");
+    job.criteria = Criteria {
+        locked: Some(Locked {
+            version: 2,
+            items: vec![s("甲"), s("乙")],
+        }),
+        draft: Some(vec![s("建議")]),
+    };
+    for how in [How::MoveOn, back("m"), back("a")] {
+        let p = plan(&job, &old, &new, &how).unwrap();
+        assert_eq!(p.job.criteria, job.criteria, "{how:?}");
+    }
 }

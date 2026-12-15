@@ -240,6 +240,11 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         &self.hand
     }
 
+    /// 改 hand 本身的設定（`claude-check` 第 8 項換 AI 的環境變數）。
+    pub fn hand_mut(&mut self) -> &mut H {
+        &mut self.hand
+    }
+
     /// 一輪巡查。時間由叫它的一方傳（測試傳固定的）。只有寫入的執行緒已經結束（`Closed`）回 `Err`。
     pub fn tick(&mut self, now: Millis) -> Result<Report, StoreError> {
         let began = Instant::now();

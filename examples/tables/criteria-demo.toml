@@ -1,0 +1,55 @@
+# 步驟表範例：完成條件（格式 3）。計畫那格交「怎樣算做完」、核准計畫時鎖住、審查與交接逐條判。
+# 其他欄位的說明在 code-change.toml，格式 2 多的在 next/demo-gates.toml，這裡只寫格式 3 多的三個。
+# 試走：foreman table walk examples/tables/criteria-demo.toml --given risk=high（README「先用假工作走一遍」）。
+# 鎖住之後怎麼看、怎麼改：README「用指令操作工作」的完成條件那段。
+
+format = 3            # 格式 3 比格式 2 多三個選填欄位：AI 格子的 gives_criteria、checks_criteria，關卡的 locks_criteria
+name = "criteria-demo"
+title = "示範：計畫交完成條件、核准時鎖住、審查與交接逐條判"
+
+[facts.risk]
+type = "string"
+given = true
+
+[[step]]
+id = "plan"
+kind = "ai"
+prompt = "prompts/plan.md"
+gives_criteria = true    # 選填，只有 ai 能寫，true／false（沒寫是 false）。這一格交結果時要多交完成條件
+                         # （最多 20 條、每條 500 字內）；沒交、交空的算這一格沒做完
+
+[[step]]
+id = "approve-plan"
+kind = "gate"
+title = "核准計畫"
+reject_to = "plan"
+when = [{ fact = "risk", op = "ne", value = "low" }]   # 風險低的不停這一關，但跳過時照樣鎖
+locks_criteria = true    # 選填，只有 gate 能寫，true／false（沒寫是 false）。核准（或被 when 跳過）時，
+                         # 把前面交的完成條件鎖成第 1 版；之後只有人能用 foreman job criteria 附理由改。
+                         # 一張表最多一關，前面要有 gives_criteria 的格子
+
+[[step]]
+id = "implement"
+kind = "ai"
+prompt = "prompts/implement.md"
+
+[[step]]
+id = "review"
+kind = "ai"
+prompt = "prompts/code-review.md"
+conversation = "reviewer"
+checks_criteria = true   # 選填，只有 ai 能寫，true／false（沒寫是 false）。這一格要照鎖住的完成條件逐條答
+                         # 達到／沒達到／看不出來，並一字不改抄出每條原文；要在鎖的那一關後面。
+                         # 有沒達到的照 on_fail 退回；只有看不出來的停下等你；全達到才算過
+on_fail = { back_to = "implement", max = 3 }
+
+[[step]]
+id = "handoff"
+kind = "ai"
+prompt = "prompts/handoff.md"
+checks_criteria = true
+
+[[step]]
+id = "merge"
+kind = "gate"
+title = "合併"
