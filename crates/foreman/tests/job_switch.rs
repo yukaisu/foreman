@@ -330,6 +330,8 @@ impl Rig {
     }
 
     fn engine(&self) -> TestEngine {
+        // 一輪處理要做的事不設上限：這支測的是改版換法的寫入與指令、不是一輪上限；上限與輪流起頭由 engine_claim 第 9～11 列專門測。
+        // 設了上限的話機器忙時一輪做不完、留到下一輪，「巡固定幾輪就要全部到位」的列會偶爾紅（2026-12-15 switch_forty 實測）。
         Engine::new(
             self.h.clone(),
             Reader::open(&self.db).unwrap(),
@@ -337,6 +339,7 @@ impl Rig {
             AppendLog::new(log_path(&self.db)),
             tables_dir(&self.db),
         )
+        .with_claim_budget(std::time::Duration::MAX)
     }
 
     /// 巡 `n` 輪。
