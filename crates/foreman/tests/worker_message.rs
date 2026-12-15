@@ -45,6 +45,8 @@ fn an_order() -> Order {
         interrupted: false,
         wait_after_result_ms: None,
         collect: CollectKind::Off,
+        check_files: false,
+        retried: false,
     }
 }
 
@@ -77,6 +79,8 @@ fn a_finish() -> Finish {
         ai_error: None,
         api_key_source: None,
         result_line_at: None,
+        files_said: None,
+        files_check: None,
     }
 }
 
@@ -246,20 +250,23 @@ fn classify_tells_the_kinds_of_line_apart() {
         ),
         (
             "結果過",
-            result_line(&Outcome::Passed { children: None }),
-            Line::Result(Outcome::Passed { children: None }),
+            result_line(&Outcome::Passed { children: None }, None),
+            Line::Result(Outcome::Passed { children: None }, None),
         ),
         (
             "結果不過",
-            result_line(&failed),
-            Line::Result(failed.clone()),
+            result_line(&failed, None),
+            Line::Result(failed.clone(), None),
         ),
         (
             "結果沒做完",
             r#"{"type":"result","outcome":{"kind":"broken","reason":"乙"}}"#.to_string(),
-            Line::Result(Outcome::Broken {
-                reason: "乙".to_string(),
-            }),
+            Line::Result(
+                Outcome::Broken {
+                    reason: "乙".to_string(),
+                },
+                None,
+            ),
         ),
         ("不是 JSON", "{這不是".to_string(), Line::Output),
         (

@@ -284,6 +284,16 @@ pub enum Note {
         from: Option<String>,
         to: Option<String>,
     },
+    /// 換了步驟表的版本。`from`、`to` 是兩份凍結內容的指紋；`how` 是 `move_on`、`move_back`、`undo`
+    /// （資料檔 `job_switches.how` 那三個字）；`step` 是退回到的格子（新版的序號），其他是 `None`。
+    /// 這一筆之後的歷史，格子序號照 `to` 那份表。資料檔那層記的，`decide` 不發。
+    TableSwitched {
+        from: String,
+        to: String,
+        how: String,
+        step: Option<usize>,
+        why: String,
+    },
 }
 
 /// 一格被跳過的原因。

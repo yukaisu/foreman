@@ -17,7 +17,9 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
 use std::process::{Command, Output, Stdio};
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 /// 客氣地請工人結束後，等多久系統自己強制砍。10 秒：工人自己不處理訊號、馬上死；AI 收到後要收尾
 /// （寫完正在寫的檔），給它幾秒；再長，卡住的工人佔位更久。
@@ -70,6 +72,11 @@ pub trait Services {
     fn alive(&self, prefix: &str) -> Result<Vec<String>, ServiceError>;
     /// 開頭是 `prefix` 的單位各自的主程序。主程序已經不在的單位（正在收）不列。問不到回錯誤，不回空的。
     fn procs(&self, prefix: &str) -> Result<BTreeMap<String, ProcId>, ServiceError>;
+    /// 到現在為止叫了幾次系統指令、合計花多久（給印「慢的那一輪時間花在哪」用）。只加不減，讀的一方自己相減。
+    /// 沒有在記的（測試的假實作）回 0。
+    fn spent(&self) -> (u64, Duration) {
+        (0, Duration::ZERO)
+    }
 }
 
 /// 用 `systemctl --user`、`systemd-run --user` 的正式實作。
@@ -77,6 +84,8 @@ pub trait Services {
 pub struct Systemd {
     systemctl: OsString,
     systemd_run: OsString,
+    /// 叫系統指令的次數與累計奈秒（複本共用）。
+    spent: Arc<(AtomicU64, AtomicU64)>,
 }
 
 impl Default for Systemd {
@@ -91,7 +100,18 @@ impl Systemd {
         Systemd {
             systemctl: systemctl.into(),
             systemd_run: systemd_run.into(),
+            spent: Arc::default(),
         }
+    }
+
+    /// 叫一個系統指令、收它的輸出，順便記次數與時間。叫不起來回錯誤。
+    fn call(&self, program: &OsString, args: &[OsString]) -> Result<Output, ServiceError> {
+        let began = Instant::now();
+        let out = call(program, args);
+        let took = u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        self.spent.0.fetch_add(1, Ordering::Relaxed);
+        self.spent.1.fetch_add(took, Ordering::Relaxed);
+        out
     }
 
     /// 收或強制砍失敗之後：再列一次，已經不在就算成功。
@@ -134,7 +154,7 @@ impl Services for Systemd {
         }
         args.push("--".into());
         args.extend(cmd.argv.iter().cloned());
-        let failed = match call(&self.systemd_run, &args) {
+        let failed = match self.call(&self.systemd_run, &args) {
             Ok(out) if out.status.success() => return Ok(Started::Started),
             Ok(out) => describe(&out),
             Err(e) => e.0,
@@ -156,7 +176,7 @@ impl Services for Systemd {
             "--no-block".into(),
             unit.into(),
         ];
-        match call(&self.systemctl, &args) {
+        match self.call(&self.systemctl, &args) {
             Ok(out) if out.status.success() => Ok(()),
             Ok(out) => self.gone_or_error(unit, "收", describe(&out)),
             Err(e) => self.gone_or_error(unit, "收", e.0),
@@ -170,7 +190,7 @@ impl Services for Systemd {
             "--signal=SIGKILL".into(),
             unit.into(),
         ];
-        match call(&self.systemctl, &args) {
+        match self.call(&self.systemctl, &args) {
             Ok(out) if out.status.success() => Ok(()),
             Ok(out) => self.gone_or_error(unit, "強制砍", describe(&out)),
             Err(e) => self.gone_or_error(unit, "強制砍", e.0),
@@ -189,7 +209,7 @@ impl Services for Systemd {
             format!("{prefix}*").into(),
         ];
         // 叫不起來或回非 0 都回錯誤，不當成沒有活著的（改成回空名單的話 tests/worker_service.rs 列表回 1 那列會紅）。
-        let out = call(&self.systemctl, &args)?;
+        let out = self.call(&self.systemctl, &args)?;
         if !out.status.success() {
             return Err(ServiceError(format!("列不出工人：{}", describe(&out))));
         }
@@ -216,7 +236,7 @@ impl Services for Systemd {
             format!("{prefix}*").into(),
         ];
         // 叫不起來或回非 0 都回錯誤，不當成沒有主程序（改成回空表的話 tests/worker_service.rs 問主程序回非 0 那列會紅）。
-        let out = call(&self.systemctl, &args)?;
+        let out = self.call(&self.systemctl, &args)?;
         if !out.status.success() {
             return Err(ServiceError(format!(
                 "問不到工人的主程序：{}",
@@ -225,6 +245,13 @@ impl Services for Systemd {
         }
         parse_procs(&String::from_utf8_lossy(&out.stdout), prefix)
             .map_err(|why| ServiceError(format!("主程序的格式認不得：{why}")))
+    }
+
+    fn spent(&self) -> (u64, Duration) {
+        (
+            self.spent.0.load(Ordering::Relaxed),
+            Duration::from_nanos(self.spent.1.load(Ordering::Relaxed)),
+        )
     }
 }
 

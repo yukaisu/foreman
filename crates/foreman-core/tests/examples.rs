@@ -1,6 +1,6 @@
 //! 範例表都合格，而且合起來用到格式的每一個欄位——範例檔就是格式說明，漏寫一個欄位等於文件少一段。
 //!
-//! 邊界：讀的是 repo 裡真的 `examples/tables/*.toml` 與 `examples/tables/next/*.toml`（同名表的下一版），提示詞與腳本檔的內容也是從磁碟讀；
+//! 邊界：讀的是 repo 裡真的 `examples/tables/*.toml` 與 `next/`、`next-mockup/` 底下的 `*.toml`（同名表的下一版），提示詞與腳本檔的內容也是從磁碟讀；
 //! 「格式有哪些欄位」直接讀 `table` 模組的 `*_KEYS` 常數，這裡不另抄一份。
 //! 保護不到：範例的註解寫得對不對（只能靠讀）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -10,10 +10,11 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use toml::Value;
 
-const EXAMPLES: [&str; 5] = [
+const EXAMPLES: [&str; 6] = [
     "code-change.toml",
     "demo-gates.toml",
     "demo-program.toml",
+    "next-mockup/demo-gates.toml",
     "next/demo-gates.toml",
     "umbrella.toml",
 ];
@@ -34,7 +35,7 @@ fn examples_are_valid_and_their_files_exist() {
         };
         let table = parse_with_files(&read(name), &from_disk)
             .unwrap_or_else(|problems| panic!("{name} 不合格：{problems:#?}"));
-        // next/ 底下放的是同名表的下一版，所以比檔名本體，不比資料夾。
+        // next/、next-mockup/ 底下放的是同名表的下一版，所以比檔名本體，不比資料夾。
         let stem = std::path::Path::new(name).file_stem().unwrap();
         assert_eq!(table.name, stem.to_str().unwrap(), "表的 name 跟檔名對不上");
     }
@@ -43,7 +44,7 @@ fn examples_are_valid_and_their_files_exist() {
 #[test]
 fn examples_folder_has_no_table_this_test_skips() {
     let mut found: Vec<String> = Vec::new();
-    for sub in ["", "next/"] {
+    for sub in ["", "next/", "next-mockup/"] {
         found.extend(
             std::fs::read_dir(dir().join(sub))
                 .unwrap()

@@ -601,6 +601,7 @@ impl Scratch {
             every: DEFAULT_EVERY,
             ai: Ai::Fake,
             prepend: None,
+            claude_every: foreman::claude_keeper::EVERY_MS,
         };
         Scratch { dir, places, opts }
     }

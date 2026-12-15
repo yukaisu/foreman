@@ -63,6 +63,12 @@ pub struct Order {
     /// 怎麼取回 AI 的改動；沒寫（舊版控制程式寫的、手寫的）是不取回。
     #[serde(default, skip_serializing_if = "CollectKind::is_off")]
     pub collect: CollectKind,
+    /// AI 說「過」時，拿它交的改檔清單對取回的清單（`compare.rs`）。沒寫（舊版控制程式寫的、手寫的）是不對。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub check_files: bool,
+    /// 這次被派到之前，同一格同一次進格已經跑過（被砍後重派、出錯後按再試）：題目最後那句請 AI 把前面幾次改的也列進來。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retried: bool,
 }
 
 /// 怎麼取回 AI 的改動。派工單寫了不認得的字，整份派工單算讀不懂（工人交「沒做完」）。
@@ -144,6 +150,107 @@ pub struct Finish {
     /// 工人收到結果行的時間。`claude-check` 第 6 項拿它算交了結果之後等了多久。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_line_at: Option<Millis>,
+    /// AI 交的「做了什麼、改了哪些檔」（補正過的話是最後一輪交的）。給人查，控制程式不看。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_said: Option<FilesSaid>,
+    /// 拿 AI 交的改檔清單對取回的清單的結果（`compare.rs`）。給人查，控制程式只看 `outcome`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_check: Option<FilesCheck>,
+}
+
+/// 一個檔是新增、改過還是刪掉。取回的清單（`collect.rs`）與 AI 交的清單用同一份。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Change {
+    Added,
+    Modified,
+    Deleted,
+}
+
+impl Change {
+    /// 給人看的字。
+    pub fn word(self) -> &'static str {
+        match self {
+            Change::Added => "新增",
+            Change::Modified => "改過",
+            Change::Deleted => "刪掉",
+        }
+    }
+}
+
+/// AI 交結果時一起交的「做了什麼、改了哪些檔」。路徑照 AI 寫的原樣記，整理在 `compare.rs`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilesSaid {
+    pub did: String,
+    pub files: Vec<SaidFile>,
+    /// 底下有一大批跑指令順便產生的檔、不一個一個列的資料夾。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bulk_dirs: Vec<String>,
+}
+
+/// AI 說它改過的一個檔。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaidFile {
+    pub path: String,
+    pub change: Change,
+}
+
+/// 對照的結論。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    /// 對上了。
+    Matched,
+    /// 對不上，`gaps` 寫差在哪。
+    Gaps,
+    /// 沒對（為什麼寫在 `why`）。
+    NotChecked,
+}
+
+/// AI 交的改檔清單跟取回的清單對照的結果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilesCheck {
+    pub verdict: Verdict,
+    /// 一句話：對上了、對不上幾處、為什麼沒對。
+    pub why: String,
+    /// 對不上的一共幾處（`gaps` 最多列 20 條）。
+    #[serde(default)]
+    pub gap_count: u32,
+    /// 對不上的逐條，照路徑排序；超過 20 條時最後一條是「還有 N 處」。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gaps: Vec<String>,
+    /// 工人看不到實際有沒有改的路徑（資料夾外、`.git` 底下、取回的清單上路徑不是 UTF-8 的），不算對不上。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unverifiable: Vec<String>,
+    /// 靠 `bulk_dirs` 交代掉、沒一個一個列的檔。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bulk_covered: Vec<String>,
+    /// `bulk_dirs` 裡底下沒有任何改動的（只記，不算對不上）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bulk_unused: Vec<String>,
+    /// 對了幾輪（補正過是 2）。
+    #[serde(default)]
+    pub rounds: u32,
+    /// 補正過時，第一輪對不上的逐條。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub first_gaps: Vec<String>,
+}
+
+impl FilesCheck {
+    /// 沒對，原因 `why`。
+    pub fn not_checked(why: &str) -> FilesCheck {
+        FilesCheck {
+            verdict: Verdict::NotChecked,
+            why: why.to_string(),
+            gap_count: 0,
+            gaps: Vec::new(),
+            unverifiable: Vec::new(),
+            bulk_covered: Vec::new(),
+            bulk_unused: Vec::new(),
+            rounds: 0,
+            first_gaps: Vec::new(),
+        }
+    }
 }
 
 /// Claude Code 自己回報出錯時結果行的原值（照抄，不翻譯），加上同一段輸出裡最後一次不是 `allowed` 的額度狀態。

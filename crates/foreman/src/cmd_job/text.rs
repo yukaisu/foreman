@@ -8,15 +8,37 @@ use foreman_core::decide::{Note, Skip, Status, Why};
 use foreman_core::place::Place;
 use foreman_core::start::Waited;
 use foreman_core::table::{Body, Table, Value};
+use std::collections::BTreeMap;
 
 /// 格子怎麼稱呼。讀得回步驟表就印表裡的 id（關卡另有標題），讀不回來只印序號。
+/// 歷史裡換過版的工作，換版前後的格子要照各自那一版稱呼：遇到 `TableSwitched` 時呼叫 `switch_to` 換表。
+/// `labels` 是凍結內容的指紋 → 「demo-gates 表第 2 版」，印換版那一筆用；沒給的印「另一版」。
 pub struct Steps<'a> {
     table: Option<&'a Table>,
+    labels: BTreeMap<String, String>,
 }
 
 impl<'a> Steps<'a> {
     pub fn new(table: Option<&'a Table>) -> Steps<'a> {
-        Steps { table }
+        Steps {
+            table,
+            labels: BTreeMap::new(),
+        }
+    }
+
+    pub fn with_labels(table: Option<&'a Table>, labels: BTreeMap<String, String>) -> Steps<'a> {
+        Steps { table, labels }
+    }
+
+    pub fn switch_to(&mut self, table: Option<&'a Table>) {
+        self.table = table;
+    }
+
+    fn label(&self, fingerprint: &str) -> String {
+        self.labels
+            .get(fingerprint)
+            .cloned()
+            .unwrap_or_else(|| "另一版".to_string())
     }
 
     /// 「第 N 格 id」（N 從 1 算）。
@@ -204,6 +226,23 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             from: Some(from),
             to: Some(to),
         } => format!("主線從「{from}」改成「{to}」"),
+        Note::TableSwitched {
+            from,
+            to,
+            how,
+            step,
+            why,
+        } => {
+            let (from, to) = (steps.label(from), steps.label(to));
+            match (how.as_str(), step) {
+                ("undo", _) => format!("換回 {to}（原本 {from}）：{why}"),
+                (_, Some(step)) => format!(
+                    "換到 {to}（原本 {from}），退回{} 重做：{why}",
+                    steps.name(*step)
+                ),
+                _ => format!("換到 {to}（原本 {from}），照新版接著走：{why}"),
+            }
+        }
         // 資料檔那層改成一樣的不收，不會寫這種；寫滿不留 `_ =>`。
         Note::StreamChanged {
             from: None,
