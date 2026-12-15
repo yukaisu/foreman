@@ -92,62 +92,42 @@ struct Owner {
 
 /// 先替一件還沒起過工人的工作備好 AI 的資料夾、寫上歸屬記號：之後起工人時照記號沿用、不搬開（`prepare_work`）。
 /// 給要在 AI 動手前先放檔的用：`claude-check` 第 7 項、改版工作寫題目檔（`engine/upgrade.rs`）；
-/// 正式派工由 `prepare_work` 自己建。兩邊走同一個 `own_work`：記號不是這件的（例如資料檔重建、編號重來），
-/// 舊資料夾、舊的對話編號紀錄檔與舊的底都先搬開，不沿用別人的檔。`run_root` 要跟巡查派工用的同一個，
-/// 不然這裡寫上記號之後，派工時看記號對得上就不再搬，別人的對話紀錄與底會被沿用。
+/// 正式派工由 `prepare_work` 自己建。
+/// 記號不是這件的（例如資料檔重建、編號重來）：跟 `prepare_work` 一樣，舊資料夾、`run_root` 底下舊的對話編號紀錄檔與
+/// 舊的底都先搬開，不沿用別人的檔。`run_root` 要跟巡查派工用的同一個：這裡寫上記號之後，派工時看記號對得上就不再搬。
+/// 拿掉這裡搬那兩樣 tests/job_upgrade.rs 的 `a_work_folder_left_by_another_database_is_moved_aside_not_reused` 會紅。
 pub fn claim_work(
     work_root: &Path,
     run_root: &Path,
     job: JobId,
     created_at: Millis,
 ) -> Result<PathBuf, String> {
-    own_work(work_root, run_root, super::run::now_ms(), job, created_at)
-}
-
-/// 這件工作的 AI 資料夾，回它的路徑。歸屬記號 `j<工作>.owner` 記的建立時間跟資料檔的對得上，就是這件工作的，
-/// 補建資料夾就好；其餘（沒有記號、對不上、讀不懂）舊資料夾（不是空的才搬）、舊的對話編號紀錄檔與舊的底改名搬開，
-/// 再寫記號、建資料夾。先寫記號再建資料夾：死在中間，下一輪記號對得上、補建就好。
-/// 拿掉搬開 tests/watch_tick.rs 第 45 列與 tests/job_upgrade.rs 的 `a_work_folder_left_by_another_database_is_moved_aside_not_reused` 會紅。
-fn own_work(
-    root: &Path,
-    run_root: &Path,
-    now: Millis,
-    job: JobId,
-    created_at: Millis,
-) -> Result<PathBuf, String> {
-    let work = root.join(format!("j{job}"));
-    let owner_name = format!("j{job}.owner");
-    // 讀不到（磁碟的錯、權限）不算對不上：搬開的話這件工作的對話就接不回了，回錯、下一輪再試
-    // （tests/watch_tick.rs 第 50 列守）。只有不在、讀不懂、對不上才搬。
-    let ours = match read_json::<Owner>(root, &owner_name, OWNER_FORMAT) {
-        Ok(Some(o)) => o.created_at == created_at,
-        Ok(None) | Err(ReadError::Bad { .. }) => false,
-        Err(ReadError::Io(e)) => {
-            return Err(format!(
-                "歸屬記號 {} 讀不到：{e}",
-                root.join(&owner_name).display()
-            ));
-        }
-    };
+    let work = work_root.join(format!("j{job}"));
+    let owner = read_json::<Owner>(work_root, &format!("j{job}.owner"), OWNER_FORMAT);
+    if let Err(ReadError::Io(e)) = &owner {
+        return Err(format!(
+            "AI 資料夾 {} 的歸屬記號讀不到：{e}",
+            work.display()
+        ));
+    }
+    let ours = matches!(owner, Ok(Some(o)) if o.created_at == created_at);
     if !ours {
-        let non_empty = std::fs::read_dir(&work).is_ok_and(|mut d| d.next().is_some());
-        if non_empty {
-            let old = root.join(format!("j{job}.old-{now}"));
+        let now = super::run::now_ms();
+        if std::fs::read_dir(&work).is_ok_and(|mut d| d.next().is_some()) {
+            let old = work_root.join(format!("j{job}.old-{now}"));
             std::fs::rename(&work, &old)
                 .map_err(|e| format!("舊的 AI 資料夾 {} 搬不開：{e}", work.display()))?;
         }
         move_aside(&talks_path(run_root, job), now, "舊的對話編號紀錄檔")?;
         move_aside(&base_dir(run_root, job), now, "舊的底")?;
-        std::fs::create_dir_all(root)
-            .map_err(|e| format!("建不了 AI 資料夾的上層 {}：{e}", root.display()))?;
-        write_owner(root, job, created_at)?;
     }
     std::fs::create_dir_all(&work)
         .map_err(|e| format!("建不了 AI 的資料夾 {}：{e}", work.display()))?;
+    write_owner(work_root, job, created_at)?;
     Ok(work)
 }
 
-/// 寫 `j<工作>.owner`（這個 AI 資料夾屬於哪一件工作）。`own_work` 用。
+/// 寫 `j<工作>.owner`（這個 AI 資料夾屬於哪一件工作）。`claim_work` 與巡查派工前的 `prepare_work` 共用。
 fn write_owner(work_root: &Path, job: JobId, created_at: Millis) -> Result<(), String> {
     let owner = Owner {
         format: OWNER_FORMAT,
@@ -631,16 +611,44 @@ impl<V: Services> Watcher<V> {
         })
     }
 
-    /// 這件工作的 AI 資料夾，回它的路徑；搬不搬、怎麼搬見 `own_work`。
+    /// 這件工作的 AI 資料夾，回它的路徑。歸屬記號 `j<工作>.owner` 記的建立時間跟資料檔的對得上，就是這件工作的，
+    /// 補建資料夾就好；其餘（沒有記號、對不上、讀不懂）舊資料夾（不是空的才搬）、舊的對話編號紀錄檔與舊的底改名搬開，
+    /// 再寫記號、建資料夾。先寫記號再建資料夾：死在中間，下一輪記號對得上、補建就好。
     /// 不看「是不是這件工作第一次執行」：程式格也發執行編號，第一格不是 AI 格就認不出來。
+    /// 拿掉搬開 tests/watch_tick.rs 第 45 列會紅。
     fn prepare_work(&self, now: Millis, job: JobId, created_at: Millis) -> Result<PathBuf, String> {
-        own_work(
-            &self.config.work_root,
-            &self.config.run_root,
-            now,
-            job,
-            created_at,
-        )
+        let root = &self.config.work_root;
+        let work = root.join(format!("j{job}"));
+        let owner_name = format!("j{job}.owner");
+        // 讀不到（磁碟的錯、權限）不算對不上：搬開的話這件工作的對話就接不回了，回錯、下一輪再試
+        // （tests/watch_tick.rs 第 50 列守）。只有不在、讀不懂、對不上才搬。
+        let ours = match read_json::<Owner>(root, &owner_name, OWNER_FORMAT) {
+            Ok(Some(o)) => o.created_at == created_at,
+            Ok(None) | Err(ReadError::Bad { .. }) => false,
+            Err(ReadError::Io(e)) => {
+                return Err(format!(
+                    "歸屬記號 {} 讀不到：{e}",
+                    root.join(&owner_name).display()
+                ));
+            }
+        };
+        if !ours {
+            let non_empty = std::fs::read_dir(&work).is_ok_and(|mut d| d.next().is_some());
+            if non_empty {
+                let old = root.join(format!("j{job}.old-{now}"));
+                std::fs::rename(&work, &old)
+                    .map_err(|e| format!("舊的 AI 資料夾 {} 搬不開：{e}", work.display()))?;
+            }
+            let run_root = &self.config.run_root;
+            move_aside(&talks_path(run_root, job), now, "舊的對話編號紀錄檔")?;
+            move_aside(&base_dir(run_root, job), now, "舊的底")?;
+            std::fs::create_dir_all(root)
+                .map_err(|e| format!("建不了 AI 資料夾的上層 {}：{e}", root.display()))?;
+            write_owner(root, job, created_at)?;
+        }
+        std::fs::create_dir_all(&work)
+            .map_err(|e| format!("建不了 AI 的資料夾 {}：{e}", work.display()))?;
+        Ok(work)
     }
 
     /// 舊工人還活著：每一個都請收（請成功過的不再請）、回「還不行」；這次執行等滿 `stop_deadline` 還這樣，就強制砍舊的，
