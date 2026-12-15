@@ -47,6 +47,8 @@ fn setup(name: &str) -> (PathBuf, Writer) {
 }
 
 fn engine(db: &Path, h: &Handle, hand: ScriptHand) -> Engine<Handle, ScriptHand, AppendLog> {
+    // 一輪處理要做的事不設上限：這支測的是領要做的事的各種規則（第 9～11 列自己另設上限）、不是一輪上限；上限與輪流起頭由 engine_claim 第 9～11 列專門測。
+    // 設了上限的話機器忙時一輪做不完、留到下一輪，「巡固定幾輪就要全部到位」的列會偶爾紅（2026-12-15 switch_forty 實測）。
     Engine::new(
         h.clone(),
         Reader::open(db).unwrap(),
@@ -54,6 +56,7 @@ fn engine(db: &Path, h: &Handle, hand: ScriptHand) -> Engine<Handle, ScriptHand,
         AppendLog::new(log_path(db)),
         tables_dir(db),
     )
+    .with_claim_budget(Duration::MAX)
 }
 
 fn version(db: &Path, job: JobId) -> i64 {
