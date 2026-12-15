@@ -10,12 +10,14 @@
 //! 3. 換回：還沒動過的原樣還原（狀態、指紋、從何時開始等你、每次執行的格子序號、子工作的 `parent_step`），
 //!    連按兩次第二次不收；換過去之後按過核准、退回 AI 格後巡查還沒領、退回開子工作那格子工作開出來了，都不收、資料檔不變。
 //!    拿掉 `switch_back` 查每次執行（`runs`）那一句，「退回 AI 格後馬上換回」那段紅（進 AI 格那次寫入就開了一列執行）。
-//! 4. 等子工作的大工作照新版接著走：子工作的 `parent_step` 改成新序號，子工作做完後大工作照新版往下。
-//! 5. 指令：README 那串（`table diff`、`job switch`、`job show` 的歷史、`job switch-back`、不收時的說明與結束碼）。
+//! 4. 等子工作的大工作照新版接著走：子工作的 `parent_step` 改成新序號；換回後每次執行與子工作的序號原樣改回
+//!    （拿掉 `switch_back` 改回那兩段，這支紅），再換一次，子工作做完後大工作照新版往下。
+//! 5. `table diff` 每件工作那一行：停的那格改了或拿掉、走過的改了、會跳過、會再走一次、不行的原因，加上發布前開的那幾件。
+//! 6. 指令：README 那串（`table diff`、`job switch`、`job show` 的歷史、`job switch-back`、不收時的說明與結束碼）。
 //!
 //! 保護不到：換法規則本身逐條（`foreman-core/tests/switch_rules.rs`）；控制程式開著時走通道
-//! （`cli_job_inbox.rs` 的「switch_commands」那支）；被停掉的 AI 格換版後再開始，派工單照樣說上次被中斷
-//! （`watch_tick.rs` 第 51 列）；40 件一起換的情境（`switch_forty.rs`）。
+//! （`cli_job_inbox.rs` 的「switch_commands」那支）；被停掉的 AI 格換版後再開始，派工單照樣說上次被中斷、
+//! 同一次進格不加一（`watch_tick.rs` 第 51 列）；40 件一起換的情境（`switch_forty.rs`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod engine_common;
@@ -27,17 +29,17 @@ use foreman::engine::{Engine, NoHand};
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
-    Actor, Applied, By, JobId, JobRow, Move, NewJob, Opening, Publish, Read, Shelf, StoreError,
-    SwitchAct, SwitchBack, SwitchHow, Words,
+    Actor, Applied, By, JobId, JobRow, NewJob, Opening, Publish, Read, StoreError, SwitchAct,
+    SwitchBack, SwitchHow, Words,
 };
 use foreman_core::decide::{Event, Feedback, Note, Status, Why};
-use foreman_core::snapshot::{Snapshot, freeze};
-use foreman_core::table::FileError;
+use foreman_core::snapshot::Snapshot;
+use foreman_core::switch::SwitchProblem;
 use rusqlite::Connection;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use store_common::{clock, dump, move_to, send, temp_dir};
+use store_common::{clock, dump, send, temp_dir};
 
 const P: Actor = Actor::Program;
 
@@ -215,27 +217,10 @@ kind = "gate"
 title = "收尾"
 "#;
 
-/// 子工作：一個關卡（測試自己按核准，子工作才會做完）。
-const KID: &str = r#"title = "子工作"
-name = "kid"
-format = 1
-
-[[step]]
-id = "ok"
-kind = "gate"
-title = "子工作核准"
-"#;
-
 const KIDS_JSON: &str = r#"{"children":[{"table":"kid","title":"子一","facts":{}},{"table":"kid","title":"子二","facts":{}}]}"#;
 
-/// 凍結一份表；提示詞 p/a.md 與子工作清單 kids.json 的內容寫死。
 fn snap(table: &str) -> Snapshot {
-    let read = |path: &str| match path {
-        "p/a.md" => Ok("做一件事".to_string()),
-        "kids.json" => Ok(KIDS_JSON.to_string()),
-        _ => Err(FileError::Missing),
-    };
-    freeze(table, &read).unwrap().0
+    store_common::snapshot_with_kids(table, KIDS_JSON)
 }
 
 fn words(s: &str) -> Words {
@@ -257,7 +242,7 @@ fn rig(name: &str) -> Rig {
     let db = temp_dir(&format!("switch-{name}")).join("foreman.db");
     let dir = tables_dir(&db);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("kid.toml"), KID).unwrap();
+    std::fs::write(dir.join("kid.toml"), store_common::KID).unwrap();
     let writer = Writer::open(&db, clock()).unwrap();
     let h = writer.handle();
     Rig {
@@ -543,10 +528,22 @@ fn refused(r: &Rig, job: JobId, seen: Option<i64>, to: i64, how: SwitchHow) -> S
     e
 }
 
-fn problems(e: &StoreError) -> String {
+/// 不收的原因；比的是 `SwitchProblem` 自己印的句子，句子只在 `switch.rs` 寫一份。
+fn problems(e: &StoreError) -> Vec<String> {
     match e {
-        StoreError::SwitchRefused { problems, .. } => problems.join("；"),
+        StoreError::SwitchRefused { problems, .. } => problems.clone(),
         other => panic!("應該是換法做不到，拿到 {other:?}"),
+    }
+}
+
+fn says(p: SwitchProblem) -> Vec<String> {
+    vec![p.to_string()]
+}
+
+fn redo_ext() -> SwitchProblem {
+    SwitchProblem::RedoOutside {
+        step: "ext".to_string(),
+        action: "fake-external".to_string(),
     }
 }
 
@@ -572,15 +569,18 @@ fn switches_that_cannot_happen_write_nothing() {
     );
     // 就是現在這版。
     let e = refused(&r, at_look, None, 1, SwitchHow::MoveOn);
-    assert!(problems(&e).contains("就是工作現在用的那一版"), "{e}");
+    assert_eq!(problems(&e), says(SwitchProblem::SameVersion));
     // 退到後面、新版沒有的格子。
     let e = refused(&r, at_look, None, 2, back_to("mockup"));
-    assert!(problems(&e).contains("退回只能往前"), "{e}");
+    let (step, look) = ("mockup".to_string(), Some("look".to_string()));
+    let behind = SwitchProblem::NotBehind { step, at: look };
+    assert_eq!(problems(&e), says(behind));
     let e = refused(&r, at_look, None, 2, back_to("nope"));
-    assert!(problems(&e).contains("nope"), "{e}");
+    let step = "nope".to_string();
+    assert_eq!(problems(&e), says(SwitchProblem::NoSuchStep { step }));
     // 已經結束。
     let e = refused(&r, done, None, 2, SwitchHow::MoveOn);
-    assert!(problems(&e).contains("已經做完"), "{e}");
+    assert_eq!(problems(&e), says(SwitchProblem::Finished));
 
     // AI 在跑。
     r.publish(A1);
@@ -591,7 +591,8 @@ fn switches_that_cannot_happen_write_nothing() {
     ));
     r.publish(A2);
     let e = refused(&r, running, None, 2, SwitchHow::MoveOn);
-    assert!(problems(&e).contains("正在跑"), "{e}");
+    let step = "x".to_string();
+    assert_eq!(problems(&e), says(SwitchProblem::Running { step }));
 
     // 會再做一次做過的對外動作：舊版 ext 做過，新版排到停的關卡後面。
     r.publish(E1);
@@ -601,10 +602,7 @@ fn switches_that_cannot_happen_write_nothing() {
     assert!(gate_at(1)(&status(&r.db, ext)));
     r.publish(E2);
     let e = refused(&r, ext, None, 2, SwitchHow::MoveOn);
-    assert!(
-        problems(&e).contains("ext（fake-external）會再做一次"),
-        "{e}"
-    );
+    assert_eq!(problems(&e), says(redo_ext()));
 
     // 等子工作：巡查還沒開完這一批不收；開完之後要退回也不收。
     r.publish(K1);
@@ -614,10 +612,10 @@ fn switches_that_cannot_happen_write_nothing() {
     assert!(matches!(status(&r.db, big), Status::WaitingChildren { .. }));
     r.publish(K2);
     let e = refused(&r, big, None, 2, SwitchHow::MoveOn);
-    assert!(problems(&e).contains("開完"), "{e}");
+    assert_eq!(problems(&e), ["巡查還沒開完這一批子工作，等它開好再換"]);
     e2.tick(at(11)).unwrap();
     let e = refused(&r, big, None, 2, back_to("pre"));
-    assert!(problems(&e).contains("不能退回"), "{e}");
+    assert_eq!(problems(&e), says(SwitchProblem::ChildrenOpen));
 }
 
 #[test]
@@ -742,6 +740,7 @@ fn a_parent_waiting_for_children_moves_on_under_the_new_version() {
     assert_eq!(parent_steps(&r), vec![Some(1), Some(1)]);
     let kid_versions: Vec<i64> = kids.iter().map(|k| r.row(*k).version).collect();
     r.publish(K2);
+    let before = r.snapshot_of_job(big);
 
     let a = r.switch(big, 2, SwitchHow::MoveOn).unwrap();
     assert!(matches!(
@@ -756,6 +755,11 @@ fn a_parent_waiting_for_children_moves_on_under_the_new_version() {
             "改 parent_step 要加子工作的修改次數"
         );
     }
+    // 換回：每次執行的格子序號（交清單 1→0、開子工作 2→1）與子工作的 parent_step 都改回舊版的；
+    // 拿掉 `switch_back` 改回 runs 或 parent_step 那兩段，這裡紅。之後再換一次，照新版往下。
+    r.back(big).unwrap();
+    assert_eq!(r.snapshot_of_job(big), before, "換回沒有原樣還原");
+    r.switch(big, 2, SwitchHow::MoveOn).unwrap();
     // 子工作做完：大工作照新版走到 after-kids（新加的那關），再到 end。
     for k in &kids {
         r.approve(*k);
@@ -771,37 +775,16 @@ fn a_parent_waiting_for_children_moves_on_under_the_new_version() {
     assert_eq!(steps, vec![1, 2], "交清單 1、開子工作 2（新版序號）");
 }
 
-#[test]
-fn a_paused_job_moves_on_and_starts_again_on_the_new_version() {
-    let r = rig("halted");
-    r.publish(A1);
-    let job = r.open(A1);
-    move_to(&r.h, job, Move::To(Shelf::Paused), P).unwrap();
-    assert_eq!(status(&r.db, job), Status::Halted { step: 0 });
-    r.publish(A2);
-    let a = r.switch(job, 2, SwitchHow::MoveOn).unwrap();
-    assert_eq!(a.job.status, Status::Halted { step: 1 });
-    store_common::bring_in_and_start(&r.h, job);
-    assert!(matches!(
-        status(&r.db, job),
-        Status::Running { step: 1, .. }
-    ));
-    assert_eq!(
-        r.row(job).job.entries,
-        BTreeMap::from([(1, 1)]),
-        "同一次進格，不加一"
-    );
-}
-
 // ───────────── 指令 ─────────────
 
 fn examples() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tables")
 }
 
-fn foreman(db: &Path, args: &[&str]) -> (Option<i32>, String) {
+/// 跑一道指令；`line` 用空白切成參數（這裡的參數都沒有空白）。
+fn foreman(db: &Path, line: &str) -> (Option<i32>, String) {
     let o = Command::new(env!("CARGO_BIN_EXE_foreman"))
-        .args(args)
+        .args(line.split(' '))
         .arg("--db")
         .arg(db)
         .current_dir(examples())
@@ -812,41 +795,102 @@ fn foreman(db: &Path, args: &[&str]) -> (Option<i32>, String) {
     (o.status.code(), text)
 }
 
+/// `d` 表的一版，`order` 是空白隔開的格子名（都是關卡）；`titles` 給要改的標題，沒給的標題就是格子名。`table diff` 那支用。
+fn d_table(order: &str, titles: &[(&str, &str)]) -> String {
+    let mut t = "title = \"三格\"\nname = \"d\"\nformat = 1\n".to_string();
+    for id in order.split(' ') {
+        let title = titles.iter().find(|(i, _)| *i == id).map_or(id, |(_, x)| x);
+        t.push_str(&format!(
+            "\n[[step]]\nid = \"{id}\"\nkind = \"gate\"\ntitle = \"{title}\"\n"
+        ));
+    }
+    t
+}
+
+#[test]
+fn table_diff_says_how_each_job_relates_to_the_change() {
+    let r = rig("diff");
+    // 發布之前開的：同一張表、沒登記的那份。
+    r.open(&d_table("a b c", &[("c", "發布前的 c")]));
+    let d1 = d_table("a b c", &[]);
+    r.publish(&d1);
+    let job = r.open(&d1);
+    r.approve(job); // 停在 b
+    let retitled = [("a", "新 a"), ("b", "新 b")];
+    r.publish(&d_table("a b c", &retitled)); // 第 2 版：a、b 改標題
+    r.publish(&d_table("a c b", &[])); // 第 3 版：只換順序
+    r.publish(&d_table("a c", &[])); // 第 4 版：拿掉 b
+    r.publish(E1);
+    r.open(E1);
+    r.ticks(&mut r.engine(), 3); // ext 做過、停在 ok
+    r.publish(E2);
+
+    let gone = SwitchProblem::StepGone {
+        step: "b".to_string(),
+    };
+    let cases = [
+        (
+            "d",
+            "2",
+            "a、b 改了，其他 1 格沒改",
+            "它停的那格改了；走過的 a 改了　照新版接著走：可以".to_string(),
+        ),
+        (
+            "d",
+            "3",
+            "每一格都沒改，順序也換了",
+            "照新版接著走會跳過 c".to_string(),
+        ),
+        (
+            "d",
+            "4",
+            "b 拿掉，其他 2 格沒改",
+            format!("它停的那格新版拿掉了　照新版接著走：不行（{gone}）"),
+        ),
+        (
+            "e",
+            "2",
+            "每一格都沒改，順序也換了",
+            format!(
+                "會再走一次 ext（走過了、新版排在它後面）　照新版接著走：不行（{}）",
+                redo_ext()
+            ),
+        ),
+    ];
+    for (table, to, summary, line) in cases {
+        let (code, out) = foreman(&r.db, &format!("table diff {table} 1 {to}"));
+        assert_eq!(code, Some(0), "{out}");
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(lines[0].ends_with(&format!("：{summary}")), "{out}");
+        assert!(lines[2].contains(&line), "{out}");
+        let before_publish = lines
+            .last()
+            .unwrap()
+            .starts_with("另有 1 件用的是發布之前的 d 表");
+        assert_eq!(before_publish, table == "d", "{out}");
+    }
+}
+
 #[test]
 fn the_readme_commands_print_what_they_say() {
     let db = temp_dir("switch-cli").join("f.db");
-    let run = |args: &[&str]| foreman(&db, args);
-    let ok = |args: &[&str]| {
-        let (code, out) = run(args);
-        assert_eq!(code, Some(0), "{args:?}：{out}");
+    let run = |line: &str| foreman(&db, line);
+    let ok = |line: &str| {
+        let (code, out) = run(line);
+        assert_eq!(code, Some(0), "{line}：{out}");
         out
     };
-    ok(&["table", "publish", "demo-gates.toml", "--why", "第一版"]);
+    ok("table publish demo-gates.toml --why 第一版");
     for title in ["舊工作", "快做完的"] {
-        ok(&[
-            "job",
-            "new",
-            "demo-gates",
-            "--project",
-            "foreman",
-            "--title",
-            title,
-            "--given",
-            "extra=true",
-            "--now",
-        ]);
+        ok(&format!(
+            "job new demo-gates --project foreman --title {title} --given extra=true --now"
+        ));
     }
-    ok(&["job", "approve", "2", "--seen", "1"]);
-    ok(&["job", "approve", "2", "--seen", "2"]);
-    ok(&[
-        "table",
-        "publish",
-        "next-mockup/demo-gates.toml",
-        "--why",
-        "加一關看示意圖",
-    ]);
+    ok("job approve 2 --seen 1");
+    ok("job approve 2 --seen 2");
+    ok("table publish next-mockup/demo-gates.toml --why 加一關看示意圖");
 
-    let out = ok(&["table", "diff", "demo-gates", "1", "2"]);
+    let out = ok("table diff demo-gates 1 2");
     let want = [
         "demo-gates 表第 1 版 → 第 2 版：mockup 新加，其他 3 格沒改",
         "還沒結束、用第 1 版的工作 2 件：",
@@ -854,31 +898,19 @@ fn the_readme_commands_print_what_they_say() {
         "  工作 2「快做完的」停在第 3 格 final「最後確認」等你：關卡；照新版接著走會跳過 mockup（排在它前面、它沒走過）　照新版接著走：可以",
     ];
     assert_eq!(out.lines().collect::<Vec<_>>(), want, "{out}");
-    let (code, out) = run(&["table", "diff", "demo-gates", "1", "7"]);
+    let (code, out) = run("table diff demo-gates 1 7");
     assert_eq!(code, Some(1), "{out}");
     assert!(out.contains("沒有登記第 7 版"), "{out}");
     let before = dump(&db);
 
-    let out = ok(&[
-        "job",
-        "switch",
-        "2",
-        "--seen",
-        "3",
-        "--to",
-        "2",
-        "--back-to",
-        "mockup",
-        "--why",
-        "新加的示意圖關要補看",
-    ]);
+    let out = ok("job switch 2 --seen 3 --to 2 --back-to mockup --why 新加的示意圖關要補看");
     assert!(
         out.starts_with(
             "換好了：工作 2 換到 demo-gates 表第 2 版，退回 mockup 重做，停在第 2 格 mockup「看示意圖」等你：關卡（第 4 版）\n換錯了要換回：foreman job switch-back 2 --seen 4 --why <原因>"
         ),
         "{out}"
     );
-    let out = ok(&["job", "show", "2"]);
+    let out = ok("job show 2");
     // 換版之前那幾筆照舊版印（final 是第 3 格），之後照新版（mockup 是第 2 格）。
     assert!(out.contains("第 3 格 final 停下等你：關卡"), "{out}");
     assert!(
@@ -891,16 +923,16 @@ fn the_readme_commands_print_what_they_say() {
         "{out}"
     );
 
-    let out = ok(&["job", "switch-back", "2", "--seen", "4", "--why", "判錯了"]);
+    let out = ok("job switch-back 2 --seen 4 --why 判錯了");
     assert!(
         out.starts_with("換回去了：工作 2 回到 demo-gates 表第 1 版，停在第 3 格 final「最後確認」等你：關卡（第 5 版）"),
         "{out}"
     );
-    let (code, out) = run(&["job", "switch-back", "2", "--seen", "5", "--why", "再按"]);
+    let (code, out) = run("job switch-back 2 --seen 5 --why 再按");
     assert_eq!(code, Some(1), "{out}");
     assert!(out.contains("沒有可以換回的換版"), "{out}");
     // 換回之後，歷史裡換回那一筆之後的格子又照第 1 版印。
-    let after_back = ok(&["job", "show", "2"]);
+    let after_back = ok("job show 2");
     assert!(
         after_back.contains("步驟表 demo-gates 表第 1 版"),
         "{after_back}"
@@ -908,19 +940,7 @@ fn the_readme_commands_print_what_they_say() {
 
     // 退到後面：不收、說原因、資料檔不變。
     let mid = dump(&db);
-    let (code, out) = run(&[
-        "job",
-        "switch",
-        "1",
-        "--seen",
-        "1",
-        "--to",
-        "2",
-        "--back-to",
-        "mockup",
-        "--why",
-        "…",
-    ]);
+    let (code, out) = run("job switch 1 --seen 1 --to 2 --back-to mockup --why …");
     assert_eq!(code, Some(1), "{out}");
     assert!(
         out.contains("mockup 在它停的位置（新版的 look）後面，退回只能往前；資料檔沒有改"),
@@ -929,6 +949,6 @@ fn the_readme_commands_print_what_they_say() {
     assert_eq!(dump(&db), mid);
     assert_ne!(mid, before);
     // 參數打錯：結束碼 2。
-    let (code, out) = run(&["job", "switch", "1", "--seen", "1", "--why", "沒給版號"]);
+    let (code, out) = run("job switch 1 --seen 1 --why 沒給版號");
     assert_eq!(code, Some(2), "{out}");
 }

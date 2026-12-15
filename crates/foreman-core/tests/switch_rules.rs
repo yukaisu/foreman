@@ -83,7 +83,16 @@ fn send(t: &Table, job: &Job, event: Event) -> Job {
 fn started(t: &Table) -> Job {
     send(t, &new_job(t, BTreeMap::new()).unwrap(), Event::Start)
 }
-/// 一路送「過」、核准，直到停在名字是 `at` 的格子。
+/// 往下推一步：在跑的送「過」、等你的核准、等子工作的送子工作都結束。
+fn advance(t: &Table, job: &Job) -> Job {
+    let run = run_of(job);
+    match job.status {
+        Status::Running { .. } => send(t, job, passed(run)),
+        Status::WaitingYou { .. } => send(t, job, Event::Approve { run }),
+        _ => send(t, job, Event::ChildrenDone { run, cancelled: 0 }),
+    }
+}
+/// 一路往下推，直到停在名字是 `at` 的格子。
 fn drive_to(t: &Table, mut job: Job, at: &str) -> Job {
     for _ in 0..50 {
         let step = match job.status {
@@ -95,12 +104,7 @@ fn drive_to(t: &Table, mut job: Job, at: &str) -> Job {
         if t.steps[step].id == at {
             return job;
         }
-        let run = run_of(&job);
-        job = match job.status {
-            Status::Running { .. } => send(t, &job, passed(run)),
-            Status::WaitingYou { .. } => send(t, &job, Event::Approve { run }),
-            _ => send(t, &job, Event::ChildrenDone { run, cancelled: 0 }),
-        };
+        job = advance(t, &job);
     }
     panic!("走不到 {at}");
 }
@@ -130,18 +134,13 @@ fn refused(job: &Job, old: &Frozen, new: &Frozen, how: &How) -> Vec<SwitchProble
 fn s(x: &str) -> String {
     x.to_string()
 }
-/// 一路送「過」與核准到做完；走不完就失敗。
+/// 一路往下推到做完；走不完就失敗。
 fn finish(t: &Table, mut job: Job) -> Job {
     for _ in 0..50 {
-        let run = match job.status {
-            Status::Done => return job,
-            _ => run_of(&job),
-        };
-        job = match job.status {
-            Status::Running { .. } => send(t, &job, passed(run)),
-            Status::WaitingYou { .. } => send(t, &job, Event::Approve { run }),
-            _ => send(t, &job, Event::ChildrenDone { run, cancelled: 0 }),
-        };
+        if job.status == Status::Done {
+            return job;
+        }
+        job = advance(t, &job);
     }
     panic!("走不完：{:?}", job.status);
 }
@@ -412,6 +411,39 @@ fn move_back_only_goes_to_an_existing_step_at_or_before_where_it_stopped() {
     // 照新版接著走只換表、狀態不動。
     let p = plan(&pending, &old, &new, &How::MoveOn).unwrap();
     assert_eq!(p.job.status, Status::Pending);
+}
+
+#[test]
+fn waiting_after_cancelled_has_not_entered_any_step() {
+    // 要等的工作被取消、停在第 0 格等你：還沒進過任何一格，換版後照樣停在第 0 格，也沒有可退回的地方
+    // （當成停在舊第 0 格的話，會被搬到新第 1 格，或退回後直接開跑、繞過等你）。
+    let old = frozen(&format!("{}{}", gate("a"), gate("b")));
+    let new = frozen(&format!("{}{}{}", gate("n"), gate("a"), gate("b")));
+    let t = &old.table;
+    let pending = new_job(t, BTreeMap::new()).unwrap();
+    let job = decide(t, &pending, &Event::AfterCancelled { count: 1 })
+        .unwrap()
+        .job;
+    let waiting = Status::WaitingYou {
+        step: 0,
+        run: run_of(&job),
+        why: Why::AfterCancelled { count: 1 },
+    };
+    assert_eq!(job.status, waiting);
+    let p = plan(&job, &old, &new, &How::MoveOn).unwrap();
+    assert_eq!(p.job.status, waiting);
+    let run = run_of(&p.job);
+    let ok = decide(&new.table, &p.job, &Event::Approve { run })
+        .unwrap()
+        .job;
+    assert_eq!(ok.status, Status::Ready { step: 0 });
+    assert_eq!(
+        refused(&job, &old, &new, &back("n")),
+        vec![SwitchProblem::NotBehind {
+            step: s("n"),
+            at: None
+        }]
+    );
 }
 
 #[test]

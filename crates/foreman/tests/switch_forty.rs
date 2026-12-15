@@ -31,8 +31,7 @@ use foreman::store::{
     SwitchBack, SwitchHow, Words,
 };
 use foreman_core::decide::{Event, Status};
-use foreman_core::snapshot::{Snapshot, freeze};
-use foreman_core::table::FileError;
+use foreman_core::snapshot::Snapshot;
 use std::collections::BTreeMap;
 use std::time::Instant;
 use store_common::{bring_in_and_start, clock, dump, move_to, send, temp_dir};
@@ -111,24 +110,10 @@ fn v2() -> String {
     .concat()
 }
 
-const KID: &str = r#"title = "子工作"
-name = "kid"
-format = 1
-
-[[step]]
-id = "ok"
-kind = "gate"
-title = "子工作核准"
-"#;
-
 const KIDS_JSON: &str = r#"{"children":[{"table":"kid","title":"子","facts":{}}]}"#;
 
 fn snap(table: &str) -> Snapshot {
-    let read = |path: &str| match path {
-        "kids.json" => Ok(KIDS_JSON.to_string()),
-        _ => Err(FileError::Missing),
-    };
-    freeze(table, &read).unwrap().0
+    store_common::snapshot_with_kids(table, KIDS_JSON)
 }
 
 fn words(s: &str) -> Words {
@@ -298,7 +283,7 @@ fn forty_old_jobs_switch_as_planned_and_all_finish() {
     let db = temp_dir("switch-forty").join("foreman.db");
     let dir = tables_dir(&db);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("kid.toml"), KID).unwrap();
+    std::fs::write(dir.join("kid.toml"), store_common::KID).unwrap();
     let writer = Writer::open(&db, clock()).unwrap();
     let h = writer.handle();
     let publish = |text: &str| {

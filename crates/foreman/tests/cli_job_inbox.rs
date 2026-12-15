@@ -590,50 +590,17 @@ fn switch_commands_go_through_the_inbox_and_print_the_same() {
         let (gates, next) = (s.table("gates"), next.to_str().unwrap().to_string());
         let mut outs = vec![s.run_plain(&["table", "publish", &gates, "--why", "第一版"])];
         let daemon = std::ptr::eq(s, &inbox).then(|| s.daemon());
-        let steps: [&[&str]; 6] = [
-            &[
-                "job",
-                "new",
-                "gates",
-                "--project",
-                "p",
-                "--title",
-                "名",
-                "--given",
-                "extra=true",
-                "--now",
-            ],
-            &["table", "publish", &next, "--why", "加一關"],
-            &[
-                "job",
-                "switch",
-                "1",
-                "--seen",
-                "1",
-                "--to",
-                "2",
-                "--why",
-                "照新版",
-            ],
-            &["job", "switch-back", "1", "--seen", "2", "--why", "換錯了"],
+        let steps = [
+            "job new gates --project p --title 名 --given extra=true --now",
+            &format!("table publish {next} --why 加一關"),
+            "job switch 1 --seen 1 --to 2 --why 照新版",
+            "job switch-back 1 --seen 2 --why 換錯了",
             // 退到後面：不收。
-            &[
-                "job",
-                "switch",
-                "1",
-                "--seen",
-                "3",
-                "--to",
-                "2",
-                "--back-to",
-                "mockup",
-                "--why",
-                "往後",
-            ],
-            &["job", "show", "1"],
+            "job switch 1 --seen 3 --to 2 --back-to mockup --why 往後",
+            "job show 1",
         ];
         for step in steps {
-            outs.push(s.run_plain(step));
+            outs.push(s.run_plain(&step.split(' ').collect::<Vec<_>>()));
         }
         if let Some(d) = daemon {
             // 開工作、發布、換版、換回、不收的換版五個要求都經過通道；show 只讀。
