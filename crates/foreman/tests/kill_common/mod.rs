@@ -47,6 +47,13 @@ pub struct Stage {
     pub restart_at: Option<Instant>,
     /// 在跑的那一支是什麼時候起好的。
     pub up_since: Instant,
+    /// 砍控制程式前，雙數支（第 2、4…支）先等它印「接回工人」再算活多久（見 `settle`）。預設關，
+    /// 只有 run_and_worker_kill 打開。
+    pub adopt_wait: bool,
+    /// 在跑的那一支起之前，系統名單上正在跑的工人（`adopt_wait` 打開才記）。
+    pub running_at_start: Vec<String>,
+    /// 砍之前等到「接回工人」的是哪幾支（`kill_run_then_worker` 會對同一支叫兩次 `settle`，所以記號碼不記次數）。
+    pub waited_adopt: BTreeSet<usize>,
 }
 
 impl Stage {
@@ -75,6 +82,9 @@ impl Stage {
             started: 0,
             restart_at: None,
             up_since: Instant::now(),
+            adopt_wait: false,
+            running_at_start: Vec::new(),
+            waited_adopt: BTreeSet::new(),
         }
     }
 
@@ -83,6 +93,9 @@ impl Stage {
         assert!(self.current.is_none());
         self.started += 1;
         let n = self.started;
+        if self.adopt_wait {
+            self.running_at_start = candidates(self).into_iter().map(|(_, _, u)| u).collect();
+        }
         let out = std::fs::File::create(self.out_path(n)).unwrap();
         let err = std::fs::File::create(self.err_path(n)).unwrap();
         let child = Command::new(&self.bin)
@@ -257,17 +270,66 @@ pub fn check_doubled(stage: &Stage, jobs: &[JobId], tally: &mut Tally) {
     }
 }
 
-/// 砍控制程式：停著的話先等到重起時間、起好再砍，所以每次砍的都是活的。
-/// 每支起好之後至少跑 `wait` 才砍：不然剛起來還沒巡完第一輪就被砍，那一支來不及接回工人
-/// （寫的時候實測：不等的話 20 支裡常有 5～9 支只活了幾十毫秒）。
-pub fn kill_run(stage: &mut Stage, tally: &mut Tally, wait: Duration, down: Duration) {
+/// 重開後等「接回工人」最多多久：`--every 100` 時第一輪起來就核對，機器忙時一輪量過 1 秒多，10 秒留餘裕；
+/// 等不到就紅、印經過，不調大。
+pub const ADOPT_WAIT_LIMIT: Duration = Duration::from_secs(10);
+
+/// 等控制程式起好，再讓它活夠 `wait` 才回（砍控制程式之前叫）。
+///
+/// 一般從起它那一刻算 `wait`。`adopt_wait` 打開時，雙數支若起之前就有工人在跑，先等它印「接回工人」
+/// （最多 `ADOPT_WAIT_LIMIT`，等不到就紅並印經過），從印出那一刻才算 `wait`。
+/// 為什麼只有一半：從起它那一刻算，機器忙時第一輪核對幾十個工人就超過 1 秒，20 支裡量過 12 支
+/// 一輪沒巡完就被砍，「至少 10 支接回」湊不到；全部都先等接回，又不再測「第一輪核對到一半被砍」這個局面。
+/// 所以雙數支保證測到接回、單數支照舊可能砍在第一輪中間。
+pub fn settle(stage: &mut Stage, wait: Duration) {
     while stage.current.is_none() {
         stage.nap(SLICE);
     }
-    let up = stage.up_since.elapsed();
+    let n = stage.started;
+    let mut from = stage.up_since;
+    if stage.adopt_wait && n.is_multiple_of(2) && !stage.running_at_start.is_empty() {
+        let began = Instant::now();
+        loop {
+            let out = stage.output(n);
+            // 印「對不上收掉」就不等了：最後的檢查會指出來，訊息比逾時清楚。
+            if out.contains("接回工人") || out.contains("對不上收掉") {
+                break;
+            }
+            if began.elapsed() > ADOPT_WAIT_LIMIT {
+                let alive = stage.alive();
+                let still: Vec<&String> = stage
+                    .running_at_start
+                    .iter()
+                    .filter(|u| alive.contains(*u))
+                    .collect();
+                let exited = stage.current.as_mut().unwrap().0.try_wait().unwrap();
+                panic!(
+                    "第 {n} 支 foreman run 起了 {:?} 還沒印「接回工人」（等了 {ADOPT_WAIT_LIMIT:?}）；\
+                     它自己結束了沒：{exited:?}；起它之前在跑的工人 {} 個：{:?}，現在還在名單上的 {} 個：{still:?}\n\
+                     它印的全部：\n{out}",
+                    stage.up_since.elapsed(),
+                    stage.running_at_start.len(),
+                    stage.running_at_start,
+                    still.len(),
+                );
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if stage.waited_adopt.insert(n) {
+            from = Instant::now();
+        }
+    }
+    let up = from.elapsed();
     if up < wait {
         stage.nap(wait - up);
     }
+}
+
+/// 砍控制程式：停著的話先等到重起時間、起好再砍，所以每次砍的都是活的。
+/// 每支起好之後至少跑 `wait` 才砍（怎麼算見 `settle`）：不然剛起來還沒巡完第一輪就被砍，那一支來不及接回工人
+/// （寫的時候實測：不等的話 20 支裡常有 5～9 支只活了幾十毫秒）。
+pub fn kill_run(stage: &mut Stage, tally: &mut Tally, wait: Duration, down: Duration) {
+    settle(stage, wait);
     let with_worker = !stage.lent_alive(&stage.alive()).is_empty();
     let mut running = stage.current.take().unwrap();
     assert!(
@@ -457,13 +519,7 @@ pub fn kill_run_then_worker_where(
 ) {
     // 先讓控制程式跑滿 `wait`，再確認有可砍的工人，確認完馬上砍：
     // 順序反過來的話，等那 0.2～0.9 秒裡唯一可砍的工人可能剛好做完，這一組就砍不到停著那段。
-    while stage.current.is_none() {
-        stage.nap(SLICE);
-    }
-    let up = stage.up_since.elapsed();
-    if up < wait {
-        stage.nap(wait - up);
-    }
+    settle(stage, wait);
     let began = Instant::now();
     while !candidates(stage).iter().any(|(j, _, _)| allow(*j)) {
         assert!(
