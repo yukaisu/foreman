@@ -6,9 +6,9 @@
 //! 驗過的紀錄記著這套檢查的指紋（`check_print`：表格、每份題目、每項名字），之後檢查改了，舊的驗過紀錄自動不算。
 //!
 //! 起工人的方式（不另開一條路）：在 `check/` 開一份暫存資料檔，每項開一件只有一格 AI 的工作，用跟正式巡查同一套的
-//! （第 1～7 項驗 Claude Code 這支程式的行為，那一套不對 AI 交的改檔清單：第 1 項的 go.txt 是檢查程式自己放的；
-//! 第 8 項驗 AI 交的改檔清單，另建一套照正式派工對清單）
 //! `Engine`＋`Watcher` 跑，工人一律經 `watch.rs` 的 `start_worker` 起（「同一件工作最多一個工人」的檢查照樣有效）。
+//! 場地分兩套：第 1～7 項驗 Claude Code 這支程式的行為，那一套不對 AI 交的改檔清單（第 1 項的 go.txt 是檢查程式自己放的）；
+//! 第 8 項驗 AI 交的改檔清單，另建一套照正式派工對清單（`SAID_FROM`）。
 //! AI 怎麼啟動用 `cmd_run::claude_config`，跟正式派工同一份設定。工人名字開頭由 `check/runs/` 的位置算，跟正式的控制程式不撞名。
 //!
 //! 檢查只看檔案、程序、系統裡的服務單位與對話編號，不看 AI 講的話。每項結果分三種（`Item`）：
@@ -19,6 +19,7 @@
 //!   沒登入時的原值還沒錄到，錄到前不收（寧可算沒過）。接不回對話、其他起不來一律算沒過。
 //! - (b) AI 沒照題目做：該開的背景程式、該寫的檔沒出現就交了結果，或 AI 自己回報不過。
 //! - (c) 拿不到 AI 程序的環境（程序已經不在）。
+//! - (d) 第 8 項：模型列的改檔清單補正一輪後還是對不上（模型列錯，不是 Claude Code 的問題）。
 //!
 //! 結束碼從 `exit.rs` 拿：0 過、1 沒過、75 沒驗成、拿不到鎖或被 Ctrl-C 中斷、2 參數錯。
 //! Ctrl-C：做完手上這一步就停，收掉 `check/` 開頭的工人、不寫紀錄；再按一次馬上停（下次開始驗時收掉留下的工人）。
@@ -62,6 +63,10 @@ pub const DEFAULT_MODEL: &str = "claude-haiku-5-5";
 /// 一項裡每一步（等程序出現、等工作停下）各最多等多久（第 6 項等工作停下另算）：一項最長是步數乘上這個數。
 /// 真的 Claude Code 一步約十幾秒到一分鐘；等太久代表卡住，算沒過。
 pub const ITEM_LIMIT: Duration = Duration::from_secs(180);
+
+/// 第 8 項最多等多久：清單對不上時工人在同一次執行裡補正一輪，最多起兩次模型，所以是一般項的兩倍。
+/// 什麼時候調：補正那一輪常常做不完就逾時（逾時算沒過、不自動重驗）時調大。
+pub const SAID_LIMIT: Duration = Duration::from_secs(ITEM_LIMIT.as_secs() * 2);
 
 /// 第 6 項最多等多久：工人交了結果還要等 60 秒才砍 AI，多給一分鐘。
 pub const LINGER_LIMIT: Duration = Duration::from_secs(240);
@@ -1553,7 +1558,7 @@ impl Bench {
         if let Err(why) = seeded {
             return Ok(Item::NotVerified(format!("先放的檔放不進去：{why}")));
         }
-        let end = self.wait_end(job, ITEM_LIMIT, stop)?;
+        let end = self.wait_end(job, SAID_LIMIT, stop)?;
         let last = self.rows(job).last().map_or(1, |r| r.run);
         let finish = self.finish_of(job, last);
         // 這幾種照 `judge_end` 的判法、不往下判清單：Claude Code 自己回報出錯（額度、連線、接不回對話）、

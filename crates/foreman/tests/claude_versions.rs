@@ -10,8 +10,8 @@ mod worker_common;
 use claude_fake::take_lock_retrying;
 use foreman::claude_versions::{
     Action, Candidate, Detector, Failed, LockError, Passed, Paths, RETRY_HOURS, Record, Staged,
-    Why, ask_version, decide, discard, looks_like_key, parse_version, promote, prune, read_record,
-    stage, stamp, take_lock, write_record,
+    Why, ask_version, decide, discard, latest_other, looks_like_key, parse_version, promote, prune,
+    read_record, stage, stamp, take_lock, write_record,
 };
 use foreman::cmd_claude_check::{TITLES, check_parts, check_print, print_of};
 use foreman::worker::claude::RESULT_SCHEMA;
@@ -690,6 +690,21 @@ fn passes_from_another_check_do_not_count() {
             "{what}"
         );
     }
+    // 舊檢查驗過的 V0、沒驗過的候選 V1、開場：不留著 V0 用（不是 Keep），要先驗 V1；
+    // V0 也不算「上一個驗過的」。拿掉 `latest_other` 比指紋這段會紅。
+    let mut r = Record::empty();
+    r.pass(Passed {
+        check_print: String::new(),
+        ..passed("2.1.345", NOW - HOUR)
+    });
+    assert_eq!(
+        decide(&r, &cand("2.1.346"), NOW, None, &all),
+        Action::CheckNow {
+            version: "2.1.346".to_string()
+        }
+    );
+    assert!(latest_other(&r, &[], &all).is_none());
+
     let mut r = Record::empty();
     r.pass(passed("2.1.346", NOW - HOUR));
     assert!(r.passed("2.1.346").is_some());

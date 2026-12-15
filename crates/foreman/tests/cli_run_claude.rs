@@ -345,7 +345,7 @@ fn passes_from_an_old_check_are_checked_again() {
     let copy = seed_passed_with(&s.paths, &fake, "2.1.346", 1, "");
     let mut run = s.run();
     run.wait_line(
-        "還沒有驗過的 Claude Code：先驗 2.1.346",
+        "檢查改過了，用舊檢查驗過的不算：先重驗 2.1.346",
         Duration::from_secs(10),
     );
     // 不能等「驗過的那一份」：重驗開頭那行「拿驗過的那一份再驗」也含這幾個字，會在驗到一半就停掉。

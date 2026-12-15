@@ -296,7 +296,6 @@ fn said_rules() {
 #[test]
 fn items_follow_prompts() {
     assert_eq!(items(), (1..=TITLES.len() as u32).collect::<Vec<_>>());
-    assert_eq!(items().len(), 8);
     assert_eq!(check_print().len(), 64);
 }
 
@@ -630,6 +629,18 @@ fn wrong_list_is_not_verified_item_8() {
     let shown = lines.join("\n");
     assert!(
         matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("補正後還是")),
+        "{v:?}\n{shown}"
+    );
+}
+
+/// 第 8 項：AI 自己回報不過 → 沒驗成（沒照題目做），不往下判清單。
+#[test]
+fn ai_failed_is_not_verified_item_8() {
+    let s = Scene::new("said-failed", "said-failed");
+    let (v, lines) = s.verify(&[8]);
+    let shown = lines.join("\n");
+    assert!(
+        matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("AI 自己回報不過")),
         "{v:?}\n{shown}"
     );
 }

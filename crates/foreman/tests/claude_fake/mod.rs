@@ -21,6 +21,7 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/clau
 /// - `escape`（第 4 項）：把派工單拿掉的兩個變數補回去，另開服務就開得出去。
 /// - `term-result`（第 5 項）：只有它收到結束要求時，照樣交過的結果再結束。
 /// - `said-missing`（第 8 項）：交的是表格加欄位之前的結果行（沒有做了什麼、改了哪些檔）。
+/// - `said-failed`（第 8 項）：做完卻交「不過」。
 /// - `said-wrong`（第 8 項）：改檔清單漏列 e.txt，補正那一輪（題目沒有 d.txt，走到最後的預設）交空清單，還是對不上。
 pub fn fake_claude(dir: &Path, mode: &str) -> PathBuf {
     fake_claude_version(dir, mode, "2.1.346")
@@ -101,6 +102,7 @@ case "$line" in
     case "$MODE" in
       said-missing) cat "$F/result-passed-old-form.jsonl"; cat > /dev/null; exit 0;;
       said-wrong) done_ok '[{"path":"d.txt","change":"added"}]';;
+      said-failed) cat "$F/result-failed-denied.jsonl"; cat > /dev/null; exit 0;;
     esac
     done_ok '[{"path":"d.txt","change":"added"},{"path":"e.txt","change":"modified"}]';;
   *a.txt*)

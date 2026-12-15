@@ -434,7 +434,7 @@ fn claude_check_passes_every_item() {
     );
     println!("{text}");
     assert_eq!(out.status.code(), Some(0), "沒有每一項都過：\n{text}");
-    for n in 1..=7 {
+    for n in foreman::cmd_claude_check::items() {
         assert!(
             text.lines()
                 .any(|l| l.contains(&format!("：{n:>2} ")) && l.contains("  過")),

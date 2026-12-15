@@ -423,7 +423,7 @@ fn pin(
 ) -> Result<Passed, u8> {
     let paths = Paths::for_db(db);
     let present = |p: &Path| p.is_file();
-    let action = {
+    let (action, old_check) = {
         let lock = claude_versions::take_lock(&paths).map_err(|e| {
             eprintln!("{e}；等它跑完再開");
             exit::TRY_AGAIN
@@ -446,7 +446,17 @@ fn pin(
             }
         }
         let candidate = Detector::default().detect(program);
-        claude_versions::decide(&record, &candidate, cmd_job::now(), None, &present)
+        // 候選用舊的檢查驗過（檢查改了、指紋對不上）：開場那句說是重驗，不說「還沒驗過」。
+        let old_check = match &candidate {
+            claude_versions::Candidate::Version { version, .. } => {
+                record.passed_any(version).is_some()
+            }
+            claude_versions::Candidate::Unreadable(_) => false,
+        };
+        (
+            claude_versions::decide(&record, &candidate, cmd_job::now(), None, &present),
+            old_check,
+        )
     };
     let cmd = format!("foreman claude-check --candidate {}", program.display());
     match action {
@@ -463,8 +473,13 @@ fn pin(
             })
         }
         Action::CheckNow { version } => {
+            let head = if old_check {
+                "檢查改過了，用舊檢查驗過的不算：先重驗"
+            } else {
+                "還沒有驗過的 Claude Code：先驗"
+            };
             say(&format!(
-                "還沒有驗過的 Claude Code：先驗 {version}（{} 項，約 3 分鐘、約 {} 次最便宜模型的額度；Ctrl-C 可以中斷）",
+                "{head} {version}（{} 項，約 3 分鐘、約 {} 次最便宜模型的額度；Ctrl-C 可以中斷）",
                 crate::cmd_claude_check::items().len(),
                 // 第 3 項接回對話多一次、第 8 項對不上時補正多一次。
                 crate::cmd_claude_check::items().len() + 2
