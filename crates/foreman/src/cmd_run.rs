@@ -57,6 +57,9 @@ pub const MAX_EVERY: u64 = 10_000;
 /// 什麼時候改：巡一輪常常超過 1 秒（看總結行的一輪最長），或要等的事要比 1 秒更快反應。
 pub const DEFAULT_EVERY: u64 = 1_000;
 
+/// 一輪花了這麼久以上就當場印一行「慢：」：一輪花到間隔，下一輪就晚開始。直接由預設間隔算，改間隔門檻跟著變。
+pub const SLOW: Duration = Duration::from_millis(DEFAULT_EVERY);
+
 /// 睡的時候多久看一次有沒有收到 Ctrl-C：按下去到開始收尾最多等這麼久，人感覺不到；
 /// 再短只是多醒幾次。
 const NAP: Duration = Duration::from_millis(100);
@@ -715,8 +718,12 @@ pub fn patrol<S: Store, H: Hand, O: Outside>(
                 return exit::TRY_AGAIN;
             }
         };
-        total.add(&report, began.elapsed());
+        let took = began.elapsed();
+        total.add(&report, took);
         if let Some(l) = line(total.rounds, &report, &mut seen) {
+            say(&l);
+        }
+        if let Some(l) = slow_line(total.rounds, took, &report) {
             say(&l);
         }
         nap_until(began + every, stop);
@@ -810,42 +817,83 @@ pub fn line(round: u64, r: &Report, seen: &mut Seen) -> Option<String> {
     out
 }
 
+/// 第 `round` 輪花了 `took`：到 `SLOW`（1 秒）以上回「慢：」那一行，說時間花在系統指令、寫資料檔各多少，
+/// 還有幾件要做的事留到下一輪；沒那麼久回 `None`。
+pub fn slow_line(round: u64, took: Duration, r: &Report) -> Option<String> {
+    if took < SLOW {
+        return None;
+    }
+    Some(format!(
+        "慢：第 {round} 輪花了 {} 毫秒：{}、留到下一輪的待辦 {} 件",
+        took.as_millis(),
+        spent_words(r),
+        r.deferred
+    ))
+}
+
+/// 「系統指令 N 次 X 毫秒、寫資料檔 N 次 X 毫秒」。
+fn spent_words(r: &Report) -> String {
+    format!(
+        "系統指令 {} 次 {} 毫秒、寫資料檔 {} 次 {} 毫秒",
+        r.sys.0, r.sys.1, r.writes.0, r.writes.1
+    )
+}
+
 /// 從開始到現在的總數。
-struct Total {
+pub struct Total {
     began: Instant,
-    rounds: u64,
+    /// 巡了幾輪。
+    pub rounds: u64,
     done: u64,
     longest: Duration,
     busy: Duration,
+    /// 最慢那一輪的報告（只留系統指令與寫資料檔兩組數字要用的）。
+    slowest: Report,
 }
 
 impl Total {
-    fn new() -> Total {
+    pub fn new() -> Total {
         Total {
             began: Instant::now(),
             rounds: 0,
             done: 0,
             longest: Duration::ZERO,
             busy: Duration::ZERO,
+            slowest: Report::default(),
         }
     }
 
-    fn add(&mut self, r: &Report, took: Duration) {
+    pub fn add(&mut self, r: &Report, took: Duration) {
         self.rounds += 1;
         self.done += u64::from(r.done);
-        self.longest = self.longest.max(took);
+        if self.rounds == 1 || took > self.longest {
+            self.longest = took;
+            self.slowest = Report {
+                sys: r.sys,
+                writes: r.writes,
+                ..Report::default()
+            };
+        }
         self.busy += took;
     }
 
-    fn summary(&self) -> String {
+    /// 停下時印的最後一行。
+    pub fn summary(&self) -> String {
         let average = self.busy.as_millis() / u128::from(self.rounds.max(1));
         format!(
-            "停了：共巡 {} 輪、做了 {} 筆、跑了 {} 秒；一輪最長 {} 毫秒、平均 {} 毫秒。",
+            "停了：共巡 {} 輪、做了 {} 筆、跑了 {} 秒；一輪最長 {} 毫秒、平均 {} 毫秒；最慢那輪：{}。",
             self.rounds,
             self.done,
             self.began.elapsed().as_secs(),
             self.longest.as_millis(),
-            average
+            average,
+            spent_words(&self.slowest)
         )
+    }
+}
+
+impl Default for Total {
+    fn default() -> Self {
+        Total::new()
     }
 }

@@ -766,11 +766,11 @@ journalctl --user -u foreman-demo-j7-r3.service --no-pager
 
 `foreman run` 走到 AI 格子時，由 `crates/foreman/src/worker/watch.rs` 起工人、看著它。每秒一輪做這幾件事：
 
-- 起工人之前，先問系統這件工作還有沒有別的工人活著；有就請它收、這一輪不起，等它真的不在了才起。所以同一件工作同時最多一個工人。
+- 起工人之前，先看系統這件工作還有沒有別的工人活著；有就請它收、這一輪不起，等它真的不在了才起。所以同一件工作同時最多一個工人。「哪些工人活著」一輪只問系統一次，這一輪自己起的當場記進去。
 - 工人交了結果，照結果讓工作往下走。
 - 工人沒交結果就不在了（被砍、當掉）：記成「工人不見了」，同一格換一個執行編號重做；連續不見到第 4 次就停下等你。
 - 工人還在、卻太久沒回報（卡住）：請系統收掉它；請了還不走就強制砍，工作停下等你，原因寫「工人收不掉」。
-- 取消或暫停的工作，它的工人每一輪請收，不會重派；暫停的等你重新按開始才重做那一格。
+- 取消或暫停的工作，它的工人請系統收一次（系統回成功就不再請，失敗下一輪再請），30 秒後還在就強制砍，不會重派；暫停的等你重新按開始才重做那一格。
 
 控制程式自己停了一陣子才回來（重開、機器睡眠），回來那一輪不判卡住：那段時間是控制程式沒在看，不是工人沒回報。
 
@@ -836,6 +836,14 @@ cargo test --locked -p foreman --test swap_kill -- --ignored --nocapture thousan
 SEED=1796880967   # 換成你那次第一行印的種子
 FOREMAN_SWAP_KILL_SEED="$SEED" cargo test --locked -p foreman --test swap_kill -- --nocapture
 ```
+
+要看系統服務變慢時一輪還在不在 1 秒內（換掉巡查或工人的寫法之後），在千件版前面加兩個設定：每次系統指令多等 0.03 秒（PATH 前面放 `crates/foreman/tests/fixtures/slow-systemd`，等多久用 `FOREMAN_SLOW_SYSTEMD=<秒>` 改），而且有一輪到 1 秒就算失敗：
+
+```
+FOREMAN_SWAP_KILL_MAX_TICK_MS=1000 PATH="$PWD/crates/foreman/tests/fixtures/slow-systemd:$PATH" cargo test --locked -p foreman --test swap_kill -- --ignored --nocapture thousand
+```
+
+結果表「巡一輪最長」那行要小於 1000 毫秒，「超過 1 秒的 0 輪」。
 
 按 Ctrl-C 中斷過的話，照下面 `worker_kill` 那段最後的做法，用開場印的工人名字開頭收掉留下的工人。
 
@@ -953,7 +961,7 @@ cargo run -q --locked -p foreman -- job new examples/tables/demo-program.toml --
 cargo run -q --locked -p foreman -- run --ledger "$LEDGER" --tables examples/tables --db "$DB"
 ```
 
-應該看到開場三行 `巡查開始：資料檔 /tmp/foreman-run-demo.db，每 1 秒一輪。…`、`AI 格子交給工人做（假 AI；要叫真的 Claude Code 加 --ai claude），每次執行的資料夾在 /tmp/foreman-run-demo.db-runs，AI 的資料夾在 /tmp/foreman-run-demo.db-work` 與 `指令通道：/tmp/foreman-run-demo.db.sock（控制程式開著時，job 的寫入指令從這裡送進來）`，接著每秒一行 `第 1 輪：做了 1 筆`、`第 2 輪：做了 1 筆`、`第 3 輪：做了 1 筆`，之後沒事做的輪不印。按一次 Ctrl-C，做完那一輪就停，最後一行是 `停了：共巡 N 輪、做了 3 筆、跑了 N 秒；一輪最長 N 毫秒、平均 N 毫秒。`，結束碼 0。這時 `job show 1` 的第一行是 `工作 1「跑巡查」：本週，走完了（第 4 版）`，`cat "$LEDGER"` 是三行，每格一把鑰匙。
+應該看到開場三行 `巡查開始：資料檔 /tmp/foreman-run-demo.db，每 1 秒一輪。…`、`AI 格子交給工人做（假 AI；要叫真的 Claude Code 加 --ai claude），每次執行的資料夾在 /tmp/foreman-run-demo.db-runs，AI 的資料夾在 /tmp/foreman-run-demo.db-work` 與 `指令通道：/tmp/foreman-run-demo.db.sock（控制程式開著時，job 的寫入指令從這裡送進來）`，接著每秒一行 `第 1 輪：做了 1 筆`、`第 2 輪：做了 1 筆`、`第 3 輪：做了 1 筆`，之後沒事做的輪不印。按一次 Ctrl-C，做完那一輪就停，最後一行是 `停了：共巡 N 輪、做了 3 筆、跑了 N 秒；一輪最長 N 毫秒、平均 N 毫秒；最慢那輪：系統指令 N 次 N 毫秒、寫資料檔 N 次 N 毫秒。`，結束碼 0。哪一輪花了 1 秒以上會當場多印一行 `慢：第 N 輪花了 N 毫秒：系統指令 N 次 N 毫秒、寫資料檔 N 次 N 毫秒、留到下一輪的待辦 N 件`，平常不會出現；一輪處理要做的事最多花 0.3 秒，做不完的留到下一輪接著做。這時 `job show 1` 的第一行是 `工作 1「跑巡查」：本週，走完了（第 4 版）`，`cat "$LEDGER"` 是三行，每格一把鑰匙。
 
 - `--ledger`：假的對外動作（`fake-external`）寫在哪個檔，就是上面說的流水帳。現在程式格子能做的對外動作只有假的，所以一定要給；接上真的對外動作後拿掉。檔第一次記才建，放它的資料夾要先在。最後一行寫到一半（被砍、斷電）算那次沒寫，下次寫之前切掉；指到的檔最後一行看不出是流水帳寫的（例如打錯指到別的檔），每輪報錯、不動那個檔。
 - `--tables`：開子工作時去哪個資料夾找表。

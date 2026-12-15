@@ -1,9 +1,12 @@
 //! 看著工人：巡查領到「叫 AI 做某一格」就起一個工人，每一輪收它交回的結果與回報，
 //! 工人沒交結果就不見了、或卡住不回報，確認它真的停了才重派。巡查把它當成 `engine::Hand` 用。
 //!
-//! 不變量：同一件工作任何時刻最多一個工人。擋在 `start_worker`：起之前先問系統這件工作還有哪些工人活著，
+//! 不變量：同一件工作任何時刻最多一個工人。擋在 `start_worker`：起之前先看系統這件工作還有哪些工人活著，
 //! 有別次執行的就不起（請它收、下一秒再看）；問不到一律當成還有活著的。整支程式只有這個函式會起工人
 //! （tests/only_one_place_starts_workers.rs 守）。單位名擋不住這件事：同名的才起不來，換了執行編號照樣起得來。
+//! 活著的名單一輪只問系統一次（`alive_now`，綁這一輪的時間），起工人與巡工人共用；這一輪自己起的當場加進名單
+//! （拿掉「加進名單」tests/watch_tick.rs 第 53 列會紅）。名單舊一點只會把剛死掉的當成還活著（會起工人的只有
+//! 控制程式自己，同一份資料檔同時只有一支控制程式），結果是多等一輪才起，不會同一件工作起兩個。
 //!
 //! 一輪巡查（`tick`）的順序是固定的，改之前先讀：
 //! 1. 先問系統這份資料檔的工人哪些還活著（一次問全部）。問不到：只收結果與回報，不判不見、不判過期、不收沒人管的。
@@ -14,7 +17,12 @@
 //!    在活著的名單上、卻問不到主程序的，主程序在問之前就結束了：有交結果的話那時結果檔已經寫好、先收走；
 //!    沒交結果的（被砍、系統正在收它底下剩的程式）那一輪不判，等它從名單上消失再判不見了。
 //!    先收回報：不然控制程式自己慢了一拍，會把剛回報的工人當成過期。
-//! 3. 名單裡活著、卻不屬於任何還沒結束的執行的單位（取消後沒收成的、編號換掉的舊工人）：每輪請收，滿時限強制砍。
+//!    續期先在記憶體裡延後、這一輪判過期就照延後的算；整輪走完才把這一輪所有續期包成一次寫進資料檔（`ledger_many`），
+//!    只等一次磁碟確認。那次寫失敗：記一筆錯，整批留著（`renew_retry`）下一輪跟新的一起再寫，下一輪判過期時
+//!    期限取資料檔的與留著的較晚者（拿掉這條 tests/watch_tick.rs 第 57 列會紅）。重寫無害：續期只往後延。
+//! 3. 名單裡活著、卻不屬於任何還沒結束的執行的單位（取消後沒收成的、編號換掉的舊工人）：請收一次（系統回成功為準，
+//!    失敗下一輪再請），滿時限強制砍，砍完不再請、滿時限再砍。「請過了」只記在記憶體，重開後再請一次。
+//!    請過卻沒收掉的（系統把要求弄丟）由滿時限強制砍接住，不靠每輪再請（tests/watch_tick.rs 第 20 列守）。
 //!
 //! 兩次被叫隔超過 `Config::away_grace`（或程式剛起來）算「補課」：那段時間是控制程式自己沒在看，
 //! 不是工人沒回報，所以那一輪把還活著的工人都續期、不判過期，請收與等舊工人的計時也重新算。
@@ -39,7 +47,7 @@
 //!   AI 自己把設定加回去的擋不住。同時幾個工人不設上限。
 //! - 舊的 AI 資料夾與對話編號紀錄檔不清（工作做完、取消後留著）。
 //! - 升上來的舊工作沒有「每次執行」那一列：借出記不上，起了的工人會被當成沒人管收掉。
-//! - 記憶體裡的東西（回報看到第幾次、第一次請收是幾點、送過被拒的）重啟就忘：第一輪是補課，全部續期；
+//! - 記憶體裡的東西（回報看到第幾次、第一次請收是幾點、請收成功過沒、送過被拒的）重啟就忘：第一輪是補課，全部續期；
 //!   請收再送一次無害；被拒的再送一次也一樣被拒。
 //! - 平常每秒那一輪不核對主程序：工人活著時系統不准同名的起第二個，會起這個名字的只有控制程式，
 //!   同一份資料檔同時只有一支控制程式（開資料檔先拿鎖）。醒著時有人剛好在工人死掉那一秒手動起了同名的，
@@ -258,6 +266,8 @@ pub struct Report {
     pub unreadable: Vec<JobId>,
     /// 這一輪遇到的錯，一筆一句。句子不帶時間，印的那一層才認得出「跟上一輪同一個錯」。
     pub errors: Vec<String>,
+    /// 這一輪（上一次 `tick` 結尾到這一次結尾，含巡查交工人時起工人的）叫了幾次系統指令、合計花多久。
+    pub sys: (u64, Duration),
 }
 
 /// 送一件事給資料檔的結果。
@@ -272,6 +282,7 @@ enum Sent {
 }
 
 /// 一筆執行這一輪處理完之後。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Flow {
     Next,
     /// 這件工作讀不回來，這一輪它的其他執行也跳過。
@@ -300,13 +311,20 @@ pub struct Watcher<V: Services> {
     beats_seen: BTreeMap<(JobId, u64), u64>,
     /// 送過、被拒絕的（工作, 執行編號）：之後不再送。
     sent: BTreeSet<(JobId, u64)>,
-    /// 單位 → 第一次請它收的時間（強制砍之後重新算）。
-    stop_asked: BTreeMap<String, Millis>,
+    /// 上一輪寫失敗、要跟這一輪的一起再寫的續期：（工作, 執行編號）→（那筆續期, 新回報的第幾次）。
+    renew_retry: BTreeMap<(JobId, u64), Renewal>,
+    /// 單位 → 第一次請它收的時間（強制砍之後重新算）與請成功過沒。
+    stop_asked: BTreeMap<String, Asked>,
+    /// 這一輪問到的活著的名單（綁問的那一刻 `now`）：起工人與巡工人共用，這一輪自己起的加進去。
+    /// 問不到記錯誤說明，同一輪不重問。
+    alive_now: Option<(Millis, Result<BTreeSet<String>, String>)>,
     /// （工作, 執行編號）→ `start_worker` 第一次因為舊工人還活著回「還不行」的時間。
     blocked_since: BTreeMap<(JobId, u64), Millis>,
     /// 這一輪累積中的、上一輪做完的。
     current: Report,
     last: Report,
+    /// 上一次 `tick` 結尾時系統指令的累計（次數, 時間），這一輪的減它。
+    sys_mark: (u64, Duration),
 }
 
 impl<V: Services> Watcher<V> {
@@ -330,11 +348,14 @@ impl<V: Services> Watcher<V> {
             recheck_again: false,
             lent_now: BTreeSet::new(),
             beats_seen: BTreeMap::new(),
+            renew_retry: BTreeMap::new(),
             sent: BTreeSet::new(),
             stop_asked: BTreeMap::new(),
+            alive_now: None,
             blocked_since: BTreeMap::new(),
             current: Report::default(),
             last: Report::default(),
+            sys_mark: (0, Duration::ZERO),
         })
     }
 
@@ -393,14 +414,16 @@ impl<V: Services> Watcher<V> {
         }
         // 不另外判「現在該不該動」：在跑的工作資料檔保證在本週、按過開始（003 的觸發器擋），
         // 暫停會換掉執行編號（舊那一列收尾成 halted），上面比編號就擋掉。
-        // 第 2 步：問不到一律當成還有活著的，不起。
-        let alive = match self.services.alive(&self.names.job_prefix(job)) {
-            Ok(a) => a,
-            Err(e) => {
-                self.unreachable(&e.to_string());
-                return Dispatch::NotYet;
-            }
+        // 第 2 步：問不到一律當成還有活著的，不起。一輪只問一次系統，起工人與巡工人共用；這一輪自己起的在第 7 步加進去。
+        let prefix = self.names.job_prefix(job);
+        let Some(all) = self.alive_now(now) else {
+            return Dispatch::NotYet;
         };
+        let alive: Vec<String> = all
+            .iter()
+            .filter(|u| u.starts_with(&prefix))
+            .cloned()
+            .collect();
         let mine = self.names.unit(job, run);
         let Some(seen) = self.seen(job, run, step, entry) else {
             return Dispatch::NotYet;
@@ -498,8 +521,34 @@ impl<V: Services> Watcher<V> {
                 return Dispatch::NotYet;
             }
         }
+        // 自己起的加進這一輪的名單：同一輪再交到同一件工作（換了執行編號）時看得到它，不會起第二個。
+        if let Some((_, Ok(set))) = &mut self.alive_now {
+            set.insert(mine.clone());
+        }
         // 第 8 步：記借出。先起後記：起不來時資料檔裡沒有「借出了」。
         self.lend(now, job, run, &mine, true)
+    }
+
+    /// 這一輪的活著的名單：`now` 跟上次問的不同才問系統，相同就用記著的（名單綁時間，不靠 `tick` 結尾清）。
+    /// 問不到記 `unreachable`、回 `None`（同一輪不重問）。巡查一輪交工人與 `tick` 用同一個 `now`。
+    fn alive_now(&mut self, now: Millis) -> Option<&BTreeSet<String>> {
+        if self.alive_now.as_ref().is_none_or(|(at, _)| *at != now) {
+            let got = self
+                .services
+                .alive(&self.names.all_prefix())
+                .map(|a| a.into_iter().collect())
+                .map_err(|e| e.to_string());
+            self.alive_now = Some((now, got));
+        }
+        if let Some((_, Err(why))) = &self.alive_now {
+            let why = why.clone();
+            self.unreachable(&why);
+            return None;
+        }
+        match &self.alive_now {
+            Some((_, Ok(set))) => Some(set),
+            _ => None,
+        }
     }
 
     /// 這次執行在資料檔與執行資料夾裡的樣子。讀不到資料檔記一筆錯、回 `None`。
@@ -590,7 +639,7 @@ impl<V: Services> Watcher<V> {
         Ok(work)
     }
 
-    /// 舊工人還活著：每一個都請收、回「還不行」；這次執行等滿 `stop_deadline` 還這樣，就強制砍舊的，
+    /// 舊工人還活著：每一個都請收（請成功過的不再請）、回「還不行」；這次執行等滿 `stop_deadline` 還這樣，就強制砍舊的，
     /// 這次執行送「沒做完：舊工人收不掉」讓工作停下等你。
     fn wait_for_old(&mut self, now: Millis, job: JobId, run: u64, alive: &[String]) -> Dispatch {
         let first = *self.blocked_since.entry((job, run)).or_insert(now);
@@ -751,13 +800,16 @@ impl<V: Services> Watcher<V> {
     }
 
     /// 巡查領到「叫停」時叫它：請系統收掉那次執行的單位，不等。沒起過的也回 Done（系統回「本來就不在」）。
-    /// 停了沒由 tick 每輪再看：沒人管的單位每輪請收、滿時限強制砍；要起新的時 `start_worker` 會擋。
+    /// 停了沒由 tick 每輪再看：沒人管的單位滿時限強制砍（這裡請成功了，tick 不再請）；要起新的時 `start_worker` 會擋。
     pub fn stop_worker(&mut self, now: Millis, job: JobId, run: u64) -> Dispatch {
         self.notice(now);
         let unit = self.names.unit(job, run);
         match self.services.stop(&unit) {
             Ok(()) => {
-                self.stop_asked.entry(unit).or_insert(now);
+                self.stop_asked
+                    .entry(unit)
+                    .and_modify(|a| a.ok = true)
+                    .or_insert(Asked { at: now, ok: true });
                 self.current.stop_asked += 1;
                 Dispatch::Done
             }
@@ -774,6 +826,12 @@ impl<V: Services> Watcher<V> {
         let catch_up = std::mem::take(&mut self.catch_up);
         self.round(now, catch_up);
         self.lent_now.clear();
+        let spent = self.services.spent();
+        self.current.sys = (
+            spent.0.saturating_sub(self.sys_mark.0),
+            spent.1.saturating_sub(self.sys_mark.1),
+        );
+        self.sys_mark = spent;
         self.last = std::mem::take(&mut self.current);
     }
 
@@ -793,13 +851,8 @@ impl<V: Services> Watcher<V> {
     }
 
     fn round(&mut self, now: Millis, catch_up: bool) {
-        let alive: Option<BTreeSet<String>> = match self.services.alive(&self.names.all_prefix()) {
-            Ok(a) => Some(a.into_iter().collect()),
-            Err(e) => {
-                self.unreachable(&e.to_string());
-                None
-            }
-        };
+        // 這一輪交工人時問過就用同一份（只會更早問，「名單在看結果檔之前問好」照樣成立）。
+        let alive: Option<BTreeSet<String>> = self.alive_now(now).cloned();
         // 要核對的那一輪（剛起來、停過再回來，或上次問不到）：活著的名單問得到才接著問主程序，一次問全部。
         // 問不到記一筆、`recheck` 留著，下一輪再問；這一輪不收任何工人（照舊當成還活著）。
         let procs: Option<BTreeMap<String, ProcId>> = match (&alive, self.recheck) {
@@ -821,6 +874,8 @@ impl<V: Services> Watcher<V> {
         };
         let mut skip = BTreeSet::new();
         self.recheck_again = false;
+        // 這一輪的續期（上一輪寫失敗的先放進來），整輪走完一次寫。
+        let mut renewals = std::mem::take(&mut self.renew_retry);
         for r in &runs {
             if r.worker.is_none() || skip.contains(&r.job) {
                 continue;
@@ -832,13 +887,23 @@ impl<V: Services> Watcher<V> {
                 gone: r.present == Some(false),
                 proc: r.proc,
             };
-            match self.watch(now, &lent, alive.as_ref(), procs.as_ref(), catch_up) {
+            match self.watch(
+                now,
+                &lent,
+                alive.as_ref(),
+                procs.as_ref(),
+                catch_up,
+                &mut renewals,
+            ) {
                 Flow::Next => {}
                 Flow::SkipJob => {
                     skip.insert(r.job);
                 }
                 Flow::Closed => return,
             }
+        }
+        if self.renew_all(renewals) == Flow::Closed {
+            return;
         }
         // 走完一輪才算核對過；寫入的那一支停了提早離開、或有一筆結果檔讀不到沒走到核對時留著，下一輪再核對。
         // 拿掉「讀不到留著」tests/watch_tick.rs 第 39 列會紅。
@@ -863,7 +928,67 @@ impl<V: Services> Watcher<V> {
         self.blocked_since.retain(|k, _| open.contains(k));
     }
 
+    /// 這一輪的續期一次寫進去。成功才記下看過的回報第幾次；失敗記一筆錯、整批留到下一輪再寫
+    /// （看過的回報不記，下一輪同一份回報還算新的）。寫入的那一支停了回 `Closed`。
+    fn renew_all(&mut self, renewals: BTreeMap<(JobId, u64), Renewal>) -> Flow {
+        let acts: Vec<LedgerAct> = renewals
+            .iter()
+            .map(|(&(job, run), r)| LedgerAct {
+                job,
+                run,
+                write: Ledger::Renew {
+                    lease_until: r.lease_until,
+                    last_output_at: r.last_output_at,
+                },
+            })
+            .collect();
+        match self.handle.ledger_many(acts) {
+            Ok(_) => {
+                for (key, r) in renewals {
+                    if let Some(seq) = r.seq {
+                        self.beats_seen.insert(key, seq);
+                    }
+                    self.current.beats += 1;
+                }
+                Flow::Next
+            }
+            Err(StoreError::Closed) => Flow::Closed,
+            Err(e) => {
+                self.error(format!("這一輪的續期整批沒寫進去，下一輪再寫：{e}"));
+                self.renew_retry = renewals;
+                Flow::Next
+            }
+        }
+    }
+
+    /// 一筆續期當場寫（這一輪就要標成不在的那一筆）。失敗記一筆錯、不留著重寫：這次執行接著就被判不見、結束。
+    fn renew_one(&mut self, key: (JobId, u64), p: Renewal) -> Flow {
+        let act = LedgerAct {
+            job: key.0,
+            run: key.1,
+            write: Ledger::Renew {
+                lease_until: p.lease_until,
+                last_output_at: p.last_output_at,
+            },
+        };
+        match self.handle.ledger(act) {
+            Ok(_) => {
+                if let Some(seq) = p.seq {
+                    self.beats_seen.insert(key, seq);
+                }
+                self.current.beats += 1;
+                Flow::Next
+            }
+            Err(StoreError::Closed) => Flow::Closed,
+            Err(e) => {
+                self.error(format!("工作 {} 執行 {}：續不了期：{e}", key.0, key.1));
+                Flow::Next
+            }
+        }
+    }
+
     /// 一筆借出去的執行：收結果 →（要核對的那一輪）核對 → 收回報 → 判不見了與過期。
+    /// 續期放進 `renewals`，由 `round` 整輪走完一次寫。
     fn watch(
         &mut self,
         now: Millis,
@@ -871,6 +996,7 @@ impl<V: Services> Watcher<V> {
         alive: Option<&BTreeSet<String>>,
         procs: Option<&BTreeMap<String, ProcId>>,
         catch_up: bool,
+        renewals: &mut BTreeMap<(JobId, u64), Renewal>,
     ) -> Flow {
         let key = (r.job, r.run);
         // 送過被拒絕、那一列卻還開著：不每秒重送。拿掉這段第 22 列會紅。
@@ -905,8 +1031,12 @@ impl<V: Services> Watcher<V> {
                 Some(live) => return self.mismatch(now, r, &unit, live),
             }
         }
-        // 第 2 步：回報。
-        let mut lease = r.lease_until;
+        // 第 2 步：回報。上一輪寫失敗、留著重寫的續期也算：不然補課那輪只靠補課續期的工人，
+        // 下一輪資料檔裡還是舊期限，會在重寫之前就被判過期。
+        let mut lease = match (r.lease_until, renewals.get(&key)) {
+            (Some(l), Some(p)) => Some(l.max(p.lease_until)),
+            (l, p) => l.or(p.map(|p| p.lease_until)),
+        };
         let beat = match read_beat(&dir) {
             Ok(b) => b,
             // 整檔改名換掉的，讀到一半的情況不會有；真的壞了當成沒有新回報，租約會過期。
@@ -921,25 +1051,20 @@ impl<V: Services> Watcher<V> {
             .filter(|b| self.beats_seen.get(&key).is_none_or(|seen| b.seq > *seen));
         if fresh.is_some() || (catch_up && is_alive == Some(true)) {
             let until = now.saturating_add(ms(self.config.lease));
-            let act = LedgerAct {
-                job: r.job,
-                run: r.run,
-                write: Ledger::Renew {
+            // 不在這裡寫；round 走完一次寫進去。記憶體裡先延後，這一輪判過期照延後的算。
+            // 同一次執行留著重寫的那筆換成這筆（時間只會更晚）；這筆沒有新回報時沿用那筆記的回報第幾次。
+            let seq = fresh
+                .map(|b| b.seq)
+                .or_else(|| renewals.get(&key).and_then(|p| p.seq));
+            renewals.insert(
+                key,
+                Renewal {
                     lease_until: until,
                     last_output_at: beat.as_ref().and_then(|b| b.last_output_at),
+                    seq,
                 },
-            };
-            match self.handle.ledger(act) {
-                Ok(_) => {
-                    lease = Some(lease.map_or(until, |l| l.max(until)));
-                    if let Some(b) = fresh {
-                        self.beats_seen.insert(key, b.seq);
-                    }
-                    self.current.beats += 1;
-                }
-                Err(StoreError::Closed) => return Flow::Closed,
-                Err(e) => self.error(format!("工作 {} 執行 {}：續不了期：{e}", r.job, r.run)),
-            }
+            );
+            lease = Some(lease.map_or(until, |l| l.max(until)));
         }
         // 第 3 步：問不到系統就不判。
         let Some(alive) = alive else {
@@ -947,6 +1072,13 @@ impl<V: Services> Watcher<V> {
         };
         if !alive.contains(&unit) {
             // 名單在第 1 步之前就問好了：不在名單上的工人在那之前就結束，結果檔有的話第 1 步已經收了。
+            // 這一筆的續期不等整輪結尾，先寫再標不在：跟改成整批寫之前一樣，最後一份回報的期限與輸出時間
+            // 記在結束的那一列上，「不在」的翻面時間算現在。只有「有新回報、名單上卻不在」這種少見情況多寫一次。
+            if let Some(p) = renewals.remove(&key)
+                && self.renew_one(key, p) == Flow::Closed
+            {
+                return Flow::Closed;
+            }
             return self.lost(r, false);
         }
         if !catch_up && lease.is_some_and(|l| l < now) {
@@ -1052,9 +1184,13 @@ impl<V: Services> Watcher<V> {
         }
     }
 
-    /// 請一個活著的單位收掉；離第一次請它收滿 `stop_deadline` 就強制砍（計時重新算）。強制砍了回 `true`。
+    /// 請一個活著的單位收掉（請成功過的不再請）；離第一次請它收滿 `stop_deadline` 就強制砍（計時重新算）。強制砍了回 `true`。
     fn wind_down(&mut self, now: Millis, unit: &str) -> bool {
-        let first = *self.stop_asked.entry(unit.to_string()).or_insert(now);
+        let first = self
+            .stop_asked
+            .entry(unit.to_string())
+            .or_insert(Asked { at: now, ok: false })
+            .at;
         if now.saturating_sub(first) >= ms(self.config.stop_deadline) {
             return self.kill(now, unit);
         }
@@ -1062,19 +1198,32 @@ impl<V: Services> Watcher<V> {
         false
     }
 
+    /// 請系統收一次：請成功過就不再送（滿時限由 `wind_down`／`wait_for_old` 強制砍），失敗下一輪再請。
+    /// 拿掉「成功過就不再送」tests/watch_tick.rs 第 20 列會紅。
     fn ask_stop(&mut self, now: Millis, unit: &str) {
-        self.stop_asked.entry(unit.to_string()).or_insert(now);
+        let asked = self
+            .stop_asked
+            .entry(unit.to_string())
+            .or_insert(Asked { at: now, ok: false });
+        if asked.ok {
+            return;
+        }
         match self.services.stop(unit) {
-            Ok(()) => self.current.stop_asked += 1,
+            Ok(()) => {
+                asked.ok = true;
+                self.current.stop_asked += 1;
+            }
             Err(e) => self.error(format!("請系統收 {unit} 沒成：{e}")),
         }
     }
 
+    /// 強制砍；成功後計時重新算，而且算請過了（砍完不再請，滿時限再砍）。
     fn kill(&mut self, now: Millis, unit: &str) -> bool {
         match self.services.kill(unit) {
             Ok(()) => {
                 self.current.killed += 1;
-                self.stop_asked.insert(unit.to_string(), now);
+                self.stop_asked
+                    .insert(unit.to_string(), Asked { at: now, ok: true });
                 true
             }
             Err(e) => {
@@ -1138,6 +1287,21 @@ impl<V: Services> Watcher<V> {
             self.current.errors.push(e);
         }
     }
+}
+
+/// 請一個單位收掉的紀錄：第一次請的時間（強制砍後重新算）、系統回過成功沒。
+#[derive(Debug, Clone, Copy)]
+struct Asked {
+    at: Millis,
+    ok: bool,
+}
+
+/// 一筆還沒寫進資料檔的續期：延到幾點、最後有輸出的時間、新回報的第幾次（補課續期沒有新回報是 `None`）。
+#[derive(Debug, Clone, Copy)]
+struct Renewal {
+    lease_until: Millis,
+    last_output_at: Option<Millis>,
+    seq: Option<u64>,
 }
 
 /// 一筆借出去、還沒結束的執行，這一輪要看的那幾欄。
@@ -1217,6 +1381,10 @@ impl<V: Services> Hand for Watcher<V> {
             ("強制砍", r.killed, "個"),
             ("收不掉停下", r.stuck, "件"),
         ];
+        report.sys = (
+            r.sys.0,
+            u64::try_from(r.sys.1.as_millis()).unwrap_or(u64::MAX),
+        );
         for e in &r.errors {
             report.errors.push(e.clone());
         }
