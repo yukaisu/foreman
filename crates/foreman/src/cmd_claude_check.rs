@@ -1,11 +1,14 @@
-//! `foreman claude-check --candidate <claude 路徑>`：拿一個 Claude Code 版本在這台機器上跑固定的七項檢查，
+//! `foreman claude-check --candidate <claude 路徑>`：拿一個 Claude Code 版本在這台機器上跑固定的幾項檢查（`PROMPTS` 每份一項），
 //! 過了才記成「驗過」、控制程式之後才會用它（`claude_versions.rs`）。`foreman run --ai claude` 開場要先驗時叫同一個函式（`verify`）。
 //!
 //! 照順序：拿鎖 → 讀版本號 → 複製一份到 `bin/`（已經驗過、那份還在就直接用那份）→ 對複製的那份再讀一次版本號（對不上算沒驗成）
-//! → 收掉上次驗到一半留下的工人、清空 `check/` → 用複製的那份跑七項 → 寫報告與紀錄。
+//! → 收掉上次驗到一半留下的工人、清空 `check/` → 用複製的那份跑每一項 → 寫報告與紀錄。
+//! 驗過的紀錄記著這套檢查的指紋（`check_print`：表格、每份題目、每項名字），之後檢查改了，舊的驗過紀錄自動不算。
 //!
 //! 起工人的方式（不另開一條路）：在 `check/` 開一份暫存資料檔，每項開一件只有一格 AI 的工作，用跟正式巡查同一套的
 //! `Engine`＋`Watcher` 跑，工人一律經 `watch.rs` 的 `start_worker` 起（「同一件工作最多一個工人」的檢查照樣有效）。
+//! 場地分兩套：第 1～7 項驗 Claude Code 這支程式的行為，那一套不對 AI 交的改檔清單（第 1 項的 go.txt 是檢查程式自己放的）；
+//! 第 8 項驗 AI 交的改檔清單，另建一套照正式派工對清單（`SAID_FROM`）。
 //! AI 怎麼啟動用 `cmd_run::claude_config`，跟正式派工同一份設定。工人名字開頭由 `check/runs/` 的位置算，跟正式的控制程式不撞名。
 //!
 //! 檢查只看檔案、程序、系統裡的服務單位與對話編號，不看 AI 講的話。每項結果分三種（`Item`）：
@@ -16,12 +19,13 @@
 //!   沒登入時的原值還沒錄到，錄到前不收（寧可算沒過）。接不回對話、其他起不來一律算沒過。
 //! - (b) AI 沒照題目做：該開的背景程式、該寫的檔沒出現就交了結果，或 AI 自己回報不過。
 //! - (c) 拿不到 AI 程序的環境（程序已經不在）。
+//! - (d) 第 8 項：模型列的改檔清單補正一輪後還是對不上（模型列錯，不是 Claude Code 的問題）。
 //!
 //! 結束碼從 `exit.rs` 拿：0 過、1 沒過、75 沒驗成、拿不到鎖或被 Ctrl-C 中斷、2 參數錯。
 //! Ctrl-C：做完手上這一步就停，收掉 `check/` 開頭的工人、不寫紀錄；再按一次馬上停（下次開始驗時收掉留下的工人）。
 //!
 //! 刻意不處理：
-//! - 七項一律做完才判（有一項沒過也繼續）：報告列出每一項，人才看得出是一項壞還是全壞；代價是沒過時多用幾次額度。
+//! - 每一項一律做完才判（有一項沒過也繼續）：報告列出每一項，人才看得出是一項壞還是全壞；代價是沒過時多用幾次額度。
 //! - 檢查本身不重試：沒驗成要不要再試由呼叫的一方照紀錄決定（`claude_versions::decide`）。
 
 use crate::claude_versions::{
@@ -36,7 +40,9 @@ use crate::store::read::Reader;
 use crate::store::writer::Writer;
 use crate::store::{Actor, By, JobId, Move, MoveAct, NewJob, Opening, Read, RunRow, Words};
 use crate::worker::collect::CHANGES_FILE;
-use crate::worker::message::{AiError, Finish, RESULT_FILE, read_finish, run_dir};
+use crate::worker::message::{
+    AiError, Finish, RESULT_FILE, Verdict as Verdict2, read_finish, run_dir,
+};
 use crate::worker::name::Names;
 use crate::worker::service::{STOP_GRACE, Services, Systemd};
 use crate::worker::talks::read_talks;
@@ -51,12 +57,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-/// 沒給 `--model` 用的模型：現在最便宜的那個。七項驗的是 Claude Code 這支程式起得來、收得掉、接得回，跟模型聰不聰明無關。
+/// 沒給 `--model` 用的模型：現在最便宜的那個。這些項目驗的是 Claude Code 這支程式起得來、收得掉、接得回，跟模型聰不聰明無關。
 pub const DEFAULT_MODEL: &str = "claude-haiku-5-5";
 
 /// 一項裡每一步（等程序出現、等工作停下）各最多等多久（第 6 項等工作停下另算）：一項最長是步數乘上這個數。
 /// 真的 Claude Code 一步約十幾秒到一分鐘；等太久代表卡住，算沒過。
 pub const ITEM_LIMIT: Duration = Duration::from_secs(180);
+
+/// 第 8 項最多等多久：清單對不上時工人在同一次執行裡補正一輪，最多起兩次模型，所以是一般項的兩倍。
+/// 什麼時候調：補正那一輪常常做不完就逾時（逾時算沒過、不自動重驗）時調大。
+pub const SAID_LIMIT: Duration = Duration::from_secs(ITEM_LIMIT.as_secs() * 2);
 
 /// 第 6 項最多等多久：工人交了結果還要等 60 秒才砍 AI，多給一分鐘。
 pub const LINGER_LIMIT: Duration = Duration::from_secs(240);
@@ -71,8 +81,9 @@ const POLL: Duration = Duration::from_millis(200);
 /// 收單位之後最多等多久它從系統裡消失：系統客氣地請它結束、`STOP_GRACE` 後強制砍，再多給 10 秒。
 const GONE_LIMIT: Duration = Duration::from_secs(STOP_GRACE.as_secs() + 10);
 
-/// 七項的題目（`.md`：第 4 項的題目含系統開程式的指令名，寫在 `.rs` 裡會讓守門測試紅）。
-const PROMPTS: [&str; 7] = [
+/// 每一項的題目（`.md`：第 4 項的題目含系統開程式的指令名，寫在 `.rs` 裡會讓守門測試紅）。
+/// 項數一律從這裡算（`items`），別處不寫死；多一項時 `TITLES` 跟著多一句、`Bench::item` 多一臂。
+const PROMPTS: [&str; 8] = [
     include_str!("claude_check/1-start.md"),
     include_str!("claude_check/2-group.md"),
     include_str!("claude_check/3-resume.md"),
@@ -80,10 +91,11 @@ const PROMPTS: [&str; 7] = [
     include_str!("claude_check/5-sigterm.md"),
     include_str!("claude_check/6-linger.md"),
     include_str!("claude_check/7-files.md"),
+    include_str!("claude_check/8-said.md"),
 ];
 
-/// 七項的名字，報告與畫面印的就是這幾句。
-pub const TITLES: [&str; 7] = [
+/// 每一項的名字，報告與畫面印的就是這幾句。
+pub const TITLES: [&str; 8] = [
     "啟動並交回結果（訂閱登入、環境沒有金鑰、自動更新關著、裝套件先經過 7 天那道擋）",
     "收掉工人時，連 AI 自己在背景開的程式一起收掉",
     "工人被砍後，下一個工人接回同一段對話",
@@ -91,7 +103,46 @@ pub const TITLES: [&str; 7] = [
     "結束要求只送給 Claude Code 本身時，它不交結果，控制程式當成被砍、重派",
     "AI 交了結果、背景程式還在跑：60 秒後連背景程式整組收掉，照它交的結果算",
     "AI 新增、修改、刪掉的檔，工人取回的清單一筆不差",
+    "AI 交的改檔清單照表格填了，跟工人取回的對得上",
 ];
+
+/// 從第幾項起用另一套場地（對 AI 交的改檔清單）。之前的項不對清單。
+const SAID_FROM: u32 = 8;
+
+/// 全部的項號（1 到 `PROMPTS` 的份數）。
+pub fn items() -> Vec<u32> {
+    (1..=PROMPTS.len() as u32).collect()
+}
+
+/// 這套檢查的指紋：表格（`claude::RESULT_SCHEMA`）、每份題目全文、每項名字接起來的 SHA-256。驗過的紀錄記著它
+/// （`claude_versions::Passed::check_print`），只認跟現在一樣的：表格或題目改了，用舊檢查驗過的版本當沒驗過、要重驗。
+/// 不另存一份「哪幾版檢查算數」的清單：指紋從正本當場算，改了正本就自動跟著變。
+pub fn check_print() -> String {
+    print_of(&check_parts())
+}
+
+/// 指紋算進去的每一段：表格、每份題目全文、每項名字。
+pub fn check_parts() -> Vec<&'static str> {
+    let mut parts = vec![crate::worker::claude::RESULT_SCHEMA];
+    parts.extend(PROMPTS);
+    parts.extend(TITLES);
+    parts
+}
+
+/// 幾段字的 SHA-256（十六進位）。每段前面加長度：兩段字接起來一樣、切法不同時指紋不同。
+pub fn print_of(parts: &[&str]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for text in parts {
+        hasher.update((text.len() as u64).to_le_bytes());
+        hasher.update(text.as_bytes());
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
 
 /// 一項的結果。分三種只看這個型別，不看原因字串。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,7 +163,7 @@ pub enum Verdict {
         copy: PathBuf,
         report: PathBuf,
     },
-    /// `item` 是第一個沒過的項（0 是還沒跑到七項就沒過，例如複製出來的那份讀不到版本）。
+    /// `item` 是第一個沒過的項（0 是還沒跑到任何一項就沒過，例如複製出來的那份讀不到版本）。
     Failed {
         version: Option<String>,
         item: u32,
@@ -143,7 +194,7 @@ impl Verdict {
     }
 }
 
-/// 七項合起來：全過才算過；有沒過的算沒過（記第一個）；沒有沒過但有沒驗成的算沒驗成（記第一個）。
+/// 每一項合起來：全過才算過；有沒過的算沒過（記第一個）；沒有沒過但有沒驗成的算沒驗成（記第一個）。
 pub fn overall(items: &[Item]) -> Result<(), (bool, u32, String)> {
     let first = |want_failed: bool| {
         items.iter().zip(1u32..).find_map(|(item, n)| match item {
@@ -257,6 +308,62 @@ pub fn judge_escape(unit: &str, escaped: bool, code: Option<&str>) -> Item {
             "另開的指令根本沒跑到（結束碼 {c}），看不出擋不擋得住"
         )),
         Some(_) => Item::Passed { note: None },
+    }
+}
+
+/// 第 8 項：取回的清單不是恰好新增 d.txt、改過 e.txt → 沒驗成（AI 沒照題目做）；結果檔沒有 AI 交的改檔清單
+/// （Claude Code 沒把表格的新欄位交出來，含結果讀不懂）→ 沒過；改檔清單對不上（補正後還是）→ 沒驗成（模型列錯，
+/// 不是 Claude Code 的問題，照沒驗成排重試）；對上 → 過，補正後才對上的報告裡註一句。
+pub fn judge_said(finish: Option<&Finish>, changes: Option<&str>) -> Item {
+    let got = changes.and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok());
+    let mut rows: Vec<(String, String)> = got
+        .as_ref()
+        .and_then(|v| v.get("files"))
+        .and_then(serde_json::Value::as_array)
+        .map(|files| {
+            files
+                .iter()
+                .map(|f| {
+                    let s = |k: &str| {
+                        f.get(k)
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("")
+                            .to_string()
+                    };
+                    (s("path"), s("change"))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    rows.sort();
+    let want =
+        [("d.txt", "added"), ("e.txt", "modified")].map(|(p, c)| (p.to_string(), c.to_string()));
+    if rows != want {
+        return Item::NotVerified(format!(
+            "AI 沒照題目做：取回的清單是 {rows:?}，應該是 {want:?}"
+        ));
+    }
+    let Some(finish) = finish else {
+        return Item::Failed("沒有結果檔".to_string());
+    };
+    if finish.files_said.is_none() {
+        let why = match &finish.outcome {
+            crate::worker::message::Outcome::Broken { reason } => reason.clone(),
+            other => format!("{other:?}"),
+        };
+        return Item::Failed(format!("Claude Code 沒交表格裡的改檔清單：{why}"));
+    }
+    match &finish.files_check {
+        Some(c) if c.verdict == Verdict2::Matched => Item::Passed {
+            note: (c.rounds > 1).then(|| "補正一輪後才對上".to_string()),
+        },
+        Some(c) if c.verdict == Verdict2::Gaps => Item::NotVerified(format!(
+            "模型列的改檔清單對不上（{} 處，補正後還是）：{}",
+            c.gap_count,
+            c.gaps.join("；")
+        )),
+        Some(c) => Item::Failed(format!("改檔清單沒對：{}", c.why)),
+        None => Item::Failed("結果檔沒有對照結果".to_string()),
     }
 }
 
@@ -476,18 +583,10 @@ pub fn verify(
     manual: bool,
     out: &mut dyn FnMut(&str),
 ) -> Verdict {
-    verify_items(
-        paths,
-        candidate,
-        setup,
-        stop,
-        manual,
-        &[1, 2, 3, 4, 5, 6, 7],
-        out,
-    )
+    verify_items(paths, candidate, setup, stop, manual, &items(), out)
 }
 
-/// `verify`，只跑 `items` 列的那幾項（測試用；正式一律七項）。只跑部分項時過了也不記成驗過。
+/// `verify`，只跑 `items` 列的那幾項（測試用；正式一律全部項）。只跑部分項時過了也不記成驗過。
 pub fn verify_items(
     paths: &Paths,
     candidate: &Path,
@@ -566,7 +665,7 @@ pub fn verify_items(
             why: format!("複製時原檔被換掉了（讀到的是 {version}，複製出來的是 {v}），下次再驗"),
             lines: Vec::new(),
         },
-        Ok(_) => run_items(paths, &staged, setup, stop, items, &mut say),
+        Ok(_) => run_items(&lock, paths, &staged, setup, stop, items, &mut say),
     };
     if matches!(ran, Ran::Interrupted) {
         claude_versions::discard(&staged);
@@ -611,10 +710,10 @@ pub fn ask_version_retrying(file: &Path) -> Result<String, String> {
 /// 跑過的每項印的那一行，連項號（報告照項號排，沒跑到的補一行）。
 type Lines = Vec<(u32, String)>;
 
-/// 七項跑完的樣子。三種結果都帶著跑過的每一項（報告用），還沒跑到七項就停下的是空的。
+/// 每一項跑完的樣子。三種結果都帶著跑過的每一項（報告用），還沒跑到任何一項就停下的是空的。
 enum Ran {
     Passed(Lines),
-    /// `item` 是第一個沒過的項（0 是還沒跑到七項就沒過）。
+    /// `item` 是第一個沒過的項（0 是還沒跑到任何一項就沒過）。
     Failed {
         item: u32,
         why: String,
@@ -679,7 +778,7 @@ fn finish(
         Err(why) => {
             say(&why);
             ran = Ran::NotVerified {
-                why: format!("七項的結果寫不成報告：{why}"),
+                why: format!("檢查的結果寫不成報告：{why}"),
                 lines: Vec::new(),
             };
             None
@@ -701,6 +800,7 @@ fn finish(
                         path: copy.clone(),
                         checked_at: now,
                         report: report_path,
+                        check_print: check_print(),
                     });
                     Verdict::Passed {
                         version: version.to_string(),
@@ -712,7 +812,7 @@ fn finish(
                     record.not_verified(version, now, manual);
                     Verdict::NotVerified {
                         version: version.to_string(),
-                        reason: format!("七項都過了，但複製的那份放不進去：{why}"),
+                        reason: format!("每一項都過了，但複製的那份放不進去：{why}"),
                         report: report_shown.clone(),
                     }
                 }
@@ -769,7 +869,7 @@ fn read_items() -> String {
         .join("\n")
 }
 
-/// 報告的「每項結果」：一律七行，照項號排；沒跑到的那幾項寫「沒跑到」（還沒跑七項就停下、測試只跑部分項）。
+/// 報告的「每項結果」：一律每項一行，照項號排；沒跑到的那幾項寫「沒跑到」（還沒跑完就停下、測試只跑部分項）。
 fn result_rows(lines: &[(u32, String)]) -> String {
     TITLES
         .iter()
@@ -795,8 +895,9 @@ fn write_report(
     let dir = report.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| format!("報告寫不進 {}：{e}", dir.display()))?;
     let body = format!(
-        "Claude Code {version}（從 {} 複製）\n\n七項：\n{items}\n\n每項結果：\n{}\n\n{verdict}\n",
+        "Claude Code {version}（從 {} 複製）\n\n{} 項：\n{items}\n\n每項結果：\n{}\n\n{verdict}\n",
         real.display(),
+        PROMPTS.len(),
         result_rows(lines)
     );
     std::fs::write(report, body).map_err(|e| format!("報告寫不進 {}：{e}", report.display()))
@@ -804,6 +905,7 @@ fn write_report(
 
 /// 跑選中的那幾項。每項印一行；有沒過的不停，全部跑完才判。
 fn run_items(
+    lock: &Held,
     paths: &Paths,
     staged: &Staged,
     setup: &Setup,
@@ -811,48 +913,55 @@ fn run_items(
     items: &[u32],
     say: &mut dyn FnMut(&str),
 ) -> Ran {
-    let mut bench = match Bench::new(paths, staged.file(), setup) {
-        Ok(b) => b,
-        Err(why) => {
-            return Ran::NotVerified {
-                why: format!("驗的場地準備不起來：{why}"),
-                lines: Vec::new(),
-            };
-        }
-    };
     let mut results = Vec::new();
     let mut lines = Vec::new();
+    // 目前這套場地與它對不對 AI 交的改檔清單。`SAID_FROM` 以前的項一套（不對）、之後另一套（對），要用到才建；
+    // 換之前先收掉上一套的工人、丟掉它，新建時會清掉上一套的資料夾與單位。
+    let mut bench: Option<(bool, Bench)> = None;
     for &n in items {
         let began = Instant::now();
-        let item = match bench.item(n, stop) {
+        let said = n >= SAID_FROM;
+        if bench.as_ref().is_none_or(|(c, _)| *c != said) {
+            if let Some((_, mut old)) = bench.take() {
+                old.sweep();
+            }
+            match Bench::new(lock, paths, staged.file(), setup, said) {
+                Ok(b) => bench = Some((said, b)),
+                // 第一套建不起來：一項都驗不了，整輪沒驗成。
+                Err(why) if !said => {
+                    return Ran::NotVerified {
+                        why: format!("驗的場地準備不起來：{why}"),
+                        lines,
+                    };
+                }
+                // 第二套建不起來：前面已有的結果照留，這一項記沒驗成。
+                Err(why) => {
+                    let item = Item::NotVerified(format!("驗的場地準備不起來：{why}"));
+                    record(n, item, began, say, &mut lines, &mut results);
+                    continue;
+                }
+            }
+        }
+        let Some((_, b)) = bench.as_mut() else {
+            continue;
+        };
+        let item = match b.item(n, stop) {
             Ok(item) => item,
             Err(Halt::Interrupted) => {
-                bench.sweep();
+                b.sweep();
                 return Ran::Interrupted;
             }
             Err(Halt::Store(why)) => Item::NotVerified(format!("驗用的資料檔停了：{why}")),
         };
-        let secs = began.elapsed().as_secs();
-        let title = TITLES
-            .get(n as usize - 1)
-            .copied()
-            .unwrap_or("（不認得的項）");
-        let result = match &item {
-            Item::Passed { note: None } => "過".to_string(),
-            Item::Passed { note: Some(n) } => format!("過（{n}）"),
-            Item::Failed(why) => format!("沒過：{why}"),
-            Item::NotVerified(why) => format!("沒驗成：{why}"),
-        };
-        let line = format!("{n:>2} {title}  {result}  {secs} 秒");
-        say(&line);
-        lines.push((n, line));
-        results.push(item);
+        record(n, item, began, say, &mut lines, &mut results);
         if stop.load(Ordering::SeqCst) {
-            bench.sweep();
+            b.sweep();
             return Ran::Interrupted;
         }
     }
-    bench.sweep();
+    if let Some((_, b)) = bench.as_mut() {
+        b.sweep();
+    }
     // 只跑部分項時，項號要對回原本的編號。
     match overall(&results) {
         Ok(()) => Ran::Passed(lines),
@@ -863,6 +972,32 @@ fn run_items(
         },
         Err((false, _, why)) => Ran::NotVerified { why, lines },
     }
+}
+
+/// 一項的結果印一行、記進報告與結果清單。
+fn record(
+    n: u32,
+    item: Item,
+    began: Instant,
+    say: &mut dyn FnMut(&str),
+    lines: &mut Vec<(u32, String)>,
+    results: &mut Vec<Item>,
+) {
+    let secs = began.elapsed().as_secs();
+    let title = TITLES
+        .get(n as usize - 1)
+        .copied()
+        .unwrap_or("（不認得的項）");
+    let result = match &item {
+        Item::Passed { note: None } => "過".to_string(),
+        Item::Passed { note: Some(n) } => format!("過（{n}）"),
+        Item::Failed(why) => format!("沒過：{why}"),
+        Item::NotVerified(why) => format!("沒驗成：{why}"),
+    };
+    let line = format!("{n:>2} {title}  {result}  {secs} 秒");
+    say(&line);
+    lines.push((n, line));
+    results.push(item);
 }
 
 /// 一項做到一半停下的原因。
@@ -894,13 +1029,21 @@ struct Bench {
 
 impl Bench {
     /// 收掉上次留下的同開頭單位、清空 `check/`、開暫存資料檔、照正式設定接好巡查與工人。
-    fn new(paths: &Paths, program: &Path, setup: &Setup) -> Result<Bench, String> {
+    /// `check_files`：AI 說過時要不要對它交的改檔清單（只有第 8 項那一套要；理由見檔頭）。
+    fn new(
+        lock: &Held,
+        paths: &Paths,
+        program: &Path,
+        setup: &Setup,
+        check_files: bool,
+    ) -> Result<Bench, String> {
         let root = paths.check();
         let runs = root.join("runs");
+        // 上次驗到一半被砍留下的工人：這裡與 `foreman run --ai claude` 開場都叫同一個。
+        sweep_leftovers(lock, paths)?;
         std::fs::create_dir_all(&runs).map_err(|e| format!("建不了 {}：{e}", runs.display()))?;
         let names = Names::new(&runs).map_err(|e| format!("{}：{e}", runs.display()))?;
         let sys = Systemd::default();
-        kill_all(&sys, &names.all_prefix())?;
         std::fs::remove_dir_all(&root).map_err(|e| format!("清不掉 {}：{e}", root.display()))?;
         let work = root.join("work");
         let tables = root.join("tables");
@@ -925,6 +1068,7 @@ impl Bench {
             &setup.path_env,
             setup.prepend.as_deref(),
         );
+        config.check_files = check_files;
         let watcher = Watcher::new(
             writer.handle(),
             Reader::open(&db).map_err(|e| e.to_string())?,
@@ -970,6 +1114,7 @@ impl Bench {
             5 => self.sigterm(job, stop),
             6 => self.linger(job, stop),
             7 => self.files(job, stop),
+            8 => self.said(job, stop),
             _ => Ok(Item::Failed(format!("沒有第 {n} 項"))),
         };
         self.drop_job(job);
@@ -1196,7 +1341,7 @@ impl Bench {
         sleeper_unit(&self.names.all_prefix())
     }
 
-    // ---- 七項 ----
+    // ---- 每一項 ----
 
     /// 1. 啟動並交回結果：AI 等 go.txt 時讀它的環境，讀完才放 go.txt；結果是過、登入方式是訂閱、uv 是那道擋。
     fn start(&mut self, job: JobId, stop: &AtomicBool) -> Result<Item, Halt> {
@@ -1401,9 +1546,50 @@ impl Bench {
     }
 }
 
+impl Bench {
+    /// 第 8 項：先放 e.txt（內容 morning），叫 AI 新增 d.txt、把 e.txt 改成 evening、照實交改檔清單；
+    /// 這一套照正式派工對清單，判法見 `judge_said`。工作停下（不管過或沒做完）才看，不先照 `judge_end` 判：
+    /// 清單對不上時工作是「沒做完」，那要分成模型列錯（沒驗成）還是 Claude Code 沒交新欄位（沒過）。
+    fn said(&mut self, job: JobId, stop: &AtomicBool) -> Result<Item, Halt> {
+        let Some(created) = self.created_at(job) else {
+            return Ok(Item::Failed("讀不到剛開的工作".to_string()));
+        };
+        // 先佔住資料夾再放檔：自己先建資料夾的話，派工時會被當成別件工作留下的舊資料夾搬走。
+        let seeded = claim_work(&self.work, job, created).and_then(|dir| {
+            std::fs::write(dir.join("e.txt"), "morning").map_err(|e| format!("寫不進 e.txt：{e}"))
+        });
+        if let Err(why) = seeded {
+            return Ok(Item::NotVerified(format!("先放的檔放不進去：{why}")));
+        }
+        let end = self.wait_end(job, SAID_LIMIT, stop)?;
+        let last = self.rows(job).last().map_or(1, |r| r.run);
+        let finish = self.finish_of(job, last);
+        // 這幾種照 `judge_end` 的判法、不往下判清單：Claude Code 自己回報出錯（額度、連線、接不回對話）、
+        // AI 自己說不過（沒照題目做）、時限內等不到停下。
+        let claude_error = finish.as_ref().is_some_and(|f| f.ai_error.is_some());
+        if claude_error || matches!(end, Item::NotVerified(_)) || !self.ended(job) {
+            return Ok(end);
+        }
+        let changes = std::fs::read_to_string(self.run_dir(job, last).join(CHANGES_FILE)).ok();
+        Ok(judge_said(finish.as_ref(), changes.as_deref()))
+    }
+}
+
 /// 第 4 項另開的單位名字（`prefix` 是驗的工人的開頭）。測試收尾也用這個名字收。
 pub fn sleeper_unit(prefix: &str) -> String {
     format!("escape-{prefix}sleeper.service")
+}
+
+/// 收掉上次驗到一半被砍留下的驗的工人（名字開頭由 `check/runs/` 的位置算，跟正式的工人不撞）。
+/// `check/runs/` 不在代表沒驗過、不會有留下的，什麼都不做。收紀錄的鎖：沒拿鎖會收掉另一個正在驗的工人。
+/// 列不出來回錯。
+pub fn sweep_leftovers(_lock: &Held, paths: &Paths) -> Result<(), String> {
+    let runs = paths.check().join("runs");
+    if !runs.is_dir() {
+        return Ok(());
+    }
+    let names = Names::new(&runs).map_err(|e| format!("{}：{e}", runs.display()))?;
+    kill_all(&Systemd::default(), &names.all_prefix())
 }
 
 /// 強制收掉所有開頭是 `prefix` 的單位，加上第 4 項另開的那個。列不出來回錯（不知道有沒有留下的，不該當成沒有）。

@@ -22,7 +22,7 @@ mod engine_common;
 mod store_common;
 
 use engine_common::PROG2;
-use foreman::cmd_run::{Seen, line, patrol};
+use foreman::cmd_run::{SLOW, Seen, Total, line, patrol, slow_line};
 use foreman::engine::outside::AppendLog;
 use foreman::engine::{Engine, NoHand, Report};
 use foreman::exit;
@@ -219,6 +219,7 @@ fn demo_job_prints_only_busy_rounds_and_stops_after_the_round() {
             "最後一行要是總結：{lines:#?}"
         );
         assert!(last.contains("做了 3 筆"), "{last}");
+        assert!(last.contains("；最慢那輪：系統指令 "), "{last}");
         let printed = lines.iter().filter(|l| l.starts_with("第 ")).count();
         assert_eq!(printed, 3, "只有做事的三輪印一行：{lines:#?}");
         assert!(rounds(last) > printed, "沒事做的輪也要算進總數：{lines:#?}");
@@ -267,6 +268,22 @@ fn argument_errors_are_printed_together_and_exit_2() {
         (
             vec!["--ai", "fake", "--ai-path-prepend", "/tmp"],
             "--ai-path-prepend 只有 --ai claude 用得到",
+        ),
+        (
+            vec!["--ai", "claude", "--claude-every", "0"],
+            "--claude-every 要是 1～600000 的整數（毫秒），給的是 0",
+        ),
+        (
+            vec!["--ai", "claude", "--claude-every", "600001"],
+            "--claude-every 要是 1～600000",
+        ),
+        (
+            vec!["--claude-every", "1000"],
+            "--claude-every 只有 --ai claude 用得到",
+        ),
+        (
+            vec!["--ai", "fake", "--claude-every", "600000"],
+            "--claude-every 只有 --ai claude 用得到",
         ),
     ] {
         let mut all = vec!["run", "--ledger", "l", "--tables", "t"];
@@ -767,4 +784,57 @@ fn ai_claude_needs_claude_on_the_path() {
         copy.display()
     );
     assert!(lines[1].starts_with(&want), "{lines:#?}");
+}
+
+#[test]
+fn slow_round_prints_where_the_time_went() {
+    let r = Report {
+        sys: (18, 950),
+        writes: (70, 180),
+        deferred: 35,
+        ..Report::default()
+    };
+    assert_eq!(SLOW, Duration::from_secs(1));
+    assert_eq!(
+        slow_line(812, Duration::from_millis(999), &r),
+        None,
+        "不到 1 秒不印"
+    );
+    for ms in [1000, 1001] {
+        assert_eq!(
+            slow_line(812, Duration::from_millis(ms), &r).unwrap(),
+            format!(
+                "慢：第 812 輪花了 {ms} 毫秒：系統指令 18 次 950 毫秒、寫資料檔 70 次 180 毫秒、留到下一輪的待辦 35 件"
+            )
+        );
+    }
+}
+
+#[test]
+fn summary_names_what_the_slowest_round_spent() {
+    let mut t = Total::new();
+    let quick = Report {
+        done: 2,
+        sys: (1, 5),
+        writes: (2, 3),
+        ..Report::default()
+    };
+    let slow = Report {
+        done: 1,
+        sys: (3, 260),
+        writes: (9, 40),
+        ..Report::default()
+    };
+    t.add(&quick, Duration::from_millis(30));
+    t.add(&slow, Duration::from_millis(420));
+    t.add(&quick, Duration::from_millis(30));
+    let s = t.summary();
+    // 「跑了 N 秒」是真實時間，只比後面那段。
+    assert!(s.starts_with("停了：共巡 3 輪、做了 5 筆、跑了 "), "{s}");
+    assert!(
+        s.ends_with(
+            "；一輪最長 420 毫秒、平均 160 毫秒；最慢那輪：系統指令 3 次 260 毫秒、寫資料檔 9 次 40 毫秒。"
+        ),
+        "{s}"
+    );
 }

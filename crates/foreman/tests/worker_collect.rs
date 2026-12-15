@@ -81,7 +81,7 @@ impl Case {
     }
 
     fn base_file(&self, entry: u32) -> PathBuf {
-        base_dir(&self.runs, 7).join(format!("s1-e{entry}.json"))
+        base_dir(&self.runs, 7).join(format!("n審查-e{entry}.json"))
     }
 }
 

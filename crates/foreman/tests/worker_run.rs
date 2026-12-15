@@ -284,6 +284,8 @@ fn existing_result_means_no_second_run() {
         ai_error: None,
         api_key_source: None,
         result_line_at: None,
+        files_said: None,
+        files_check: None,
     };
     write_finish(&dir, &old).unwrap();
     let before = std::fs::read(dir.join(RESULT_FILE)).unwrap();

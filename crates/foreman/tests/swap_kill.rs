@@ -31,8 +31,14 @@
 //! （真的砍在哪一刻每次還是不同）。結束時（失敗也一樣）把自己名字開頭的單位全部強制砍掉；
 //! 被 Ctrl-C 中斷時不會跑到這一步，收法見 README〈控制程式怎麼看著工人〉。
 //!
+//! 一輪多久：結果表印客氣停下那幾支的「一輪最長」，另外數每支當場印的「慢：」那行（一輪 1 秒以上才印）。
+//! 客氣停下的那幾支一輪最長到 1 秒以上的，輸出裡一定要有「慢：」那行。設了 `FOREMAN_SWAP_KILL_MAX_TICK_MS=<毫秒>` 時，
+//! 「一輪最長」與每行「慢：」的毫秒數都要小於它，不然算失敗；沒設不擋（機器被別的工作佔滿時才不會誤報）。
+//! 模擬系統服務變慢：PATH 前面放 `tests/fixtures/slow-systemd`（每次系統指令多等 `FOREMAN_SLOW_SYSTEMD` 秒，預設 0.03）。
+//!
 //! 保護不到：控制程式裝成常駐服務時的換新版（這裡直接起 `foreman run`）；真的 Claude Code；
-//! 剛好砍在資料檔改版寫到一半（靠資料庫交易整筆退回）。
+//! 剛好砍在資料檔改版寫到一半（靠資料庫交易整筆退回）；控制程式被強制砍在一輪中間時，那一輪不會印「慢：」，
+//! 越長的輪越容易漏，靠客氣停下那幾支的最長值與系統服務變慢時的驗收補。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod kill_common;
@@ -924,13 +930,31 @@ fn drive(scale: &Scale) {
     // 先印表，失敗時看得到數字。
     let mut mismatched = Vec::new();
     let mut longest: Vec<u64> = Vec::new();
+    // 一輪最長到 1 秒以上、輸出裡卻沒有「慢：」那行的（第幾支, 最長）。
+    let mut slow_unprinted: Vec<(usize, u64)> = Vec::new();
+    // 每行「慢：」的（第幾支, 毫秒）。
+    let mut slow: Vec<(usize, u64)> = Vec::new();
     for n in 1..=last {
         let out = stage.output(n);
         if out.contains("對不上收掉") {
             mismatched.push(format!("第 {n} 支：\n{out}"));
         }
-        longest.extend(out.lines().filter_map(longest_ms));
+        let mine: Vec<u64> = out.lines().filter_map(longest_ms).collect();
+        let printed: Vec<u64> = out.lines().filter_map(slow_ms).collect();
+        if printed.is_empty()
+            && let Some(m) = mine.iter().copied().find(|m| *m >= 1_000)
+        {
+            slow_unprinted.push((n, m));
+        }
+        slow.extend(printed.into_iter().map(|ms| (n, ms)));
+        longest.extend(mine);
     }
+    let max_tick: Option<u64> = std::env::var("FOREMAN_SWAP_KILL_MAX_TICK_MS")
+        .ok()
+        .map(|v| {
+            v.parse()
+                .expect("FOREMAN_SWAP_KILL_MAX_TICK_MS 要是整數（毫秒）")
+        });
     let records = read_record(&stage.record).unwrap();
     let clashes: Vec<_> = records
         .iter()
@@ -1061,15 +1085,23 @@ fn drive(scale: &Scale) {
             untouched_lost.len()
         ),
         format!(
-            "  巡一輪最長 {} 毫秒（取自客氣停下的 {} 支控制程式）；動作串 {} 秒、共 {} 秒；起了 {last} 支 foreman run",
+            "  巡一輪最長 {} 毫秒（取自客氣停下的 {} 支控制程式）；超過 1 秒的 {} 輪（{last} 支都算）；動作串 {} 秒、共 {} 秒；起了 {last} 支 foreman run",
             longest.iter().max().copied().unwrap_or(0),
             longest.len(),
+            slow.len(),
             acted.as_secs(),
             began.elapsed().as_secs()
         ),
     ];
     if !stuck.is_empty() {
         lines.push(format!("  卡在中間的：\n{}", stuck.join("\n")));
+    }
+    if !slow.is_empty() {
+        let each: Vec<String> = slow
+            .iter()
+            .map(|(n, ms)| format!("第 {n} 支 {ms} 毫秒"))
+            .collect();
+        lines.push(format!("  超過 1 秒的輪：{}", each.join("、")));
     }
     for line in &lines {
         println!("{line}");
@@ -1159,11 +1191,33 @@ fn drive(scale: &Scale) {
         open_effects.is_empty(),
         "結束時還有沒標做完的要做的事：{open_effects:?}"
     );
+    assert!(
+        slow_unprinted.is_empty(),
+        "一輪最長到 1 秒以上、卻沒印「慢：」那行的（第幾支, 最長毫秒）：{slow_unprinted:?}"
+    );
+    if let Some(max) = max_tick {
+        let over: Vec<u64> = longest.iter().copied().filter(|m| *m >= max).collect();
+        assert!(
+            over.is_empty(),
+            "客氣停下的控制程式一輪最長 {over:?} 毫秒，不小於 {max}"
+        );
+        let over: Vec<&(usize, u64)> = slow.iter().filter(|(_, ms)| *ms >= max).collect();
+        assert!(
+            over.is_empty(),
+            "「慢：」那行（第幾支, 毫秒）{over:?} 不小於 {max}"
+        );
+    }
 }
 
 /// 總結行「…一輪最長 N 毫秒…」裡的 N。
 fn longest_ms(line: &str) -> Option<u64> {
     let rest = line.split("一輪最長 ").nth(1)?;
+    rest.split(' ').next()?.parse().ok()
+}
+
+/// 「慢：第 N 輪花了 X 毫秒：…」裡的 X。
+fn slow_ms(line: &str) -> Option<u64> {
+    let rest = line.strip_prefix("慢：")?.split("花了 ").nth(1)?;
     rest.split(' ').next()?.parse().ok()
 }
 
@@ -1176,4 +1230,20 @@ fn swap_and_kill_small() {
 #[ignore = "千件版要幾分鐘，GitHub 上不跑；手動跑法見檔頭"]
 fn swap_and_kill_thousand() {
     drive(&THOUSAND);
+}
+
+/// 模擬系統服務變慢的兩份小腳本內容一樣、都能執行（改一份忘了另一份時紅）。
+#[test]
+fn slow_systemd_copies_match() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/slow-systemd");
+    let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
+    assert_eq!(read("systemctl"), read("systemd-run"), "兩份腳本內容不一樣");
+    for name in ["systemctl", "systemd-run"] {
+        let mode = std::fs::metadata(dir.join(name))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o111, 0o111, "{name} 不能執行");
+    }
 }
