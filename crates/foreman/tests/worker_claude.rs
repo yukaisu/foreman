@@ -52,11 +52,13 @@ fn check(name: &str, got: &Line, want: &Want) {
     let ok = match (want, got) {
         (Want::Output, Line::Output) | (Want::KeepAlive, Line::KeepAlive) => true,
         (Want::Session(id), Line::Session(got)) => got == id,
-        (Want::Passed(children), Line::Result(Outcome::Passed { children: got })) => {
+        (Want::Passed(children), Line::Result(Outcome::Passed { children: got }, _)) => {
             got == children
         }
-        (Want::Failed(reason), Line::Result(Outcome::Failed { reason: got })) => got == reason,
-        (Want::Broken(head), Line::Result(Outcome::Broken { reason })) => reason.starts_with(head),
+        (Want::Failed(reason), Line::Result(Outcome::Failed { reason: got }, _)) => got == reason,
+        (Want::Broken(head), Line::Result(Outcome::Broken { reason }, _)) => {
+            reason.starts_with(head)
+        }
         (Want::BadResult, Line::BadResult(_)) => true,
         _ => false,
     };
@@ -221,7 +223,7 @@ fn notes_reach_the_result_file() {
 /// 接不回對話的原因寫出是哪一段；表格外的字、子工作少標題都算讀不懂。
 #[test]
 fn odd_results_are_explained() {
-    let Line::Result(Outcome::Broken { reason }) =
+    let Line::Result(Outcome::Broken { reason }, _) =
         ClaudeCode.classify(&fixture("result-resume-missing"))
     else {
         panic!("接不回對話沒判成沒做完");

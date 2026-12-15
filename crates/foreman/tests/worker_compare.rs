@@ -1,0 +1,587 @@
+//! AI 說「過」時，工人拿它交的改檔清單（「做了什麼、改了哪些檔」）對自己取回的清單：
+//! 上半是對照本身的每一條規則（`compare.rs` 檔頭 1～7），下半是工人整段流程：對上照舊過；
+//! 對不上接回同一段對話補正一輪，補正後對上算過，還是對不上、補正那輪說不過、沒交就結束各有一列；補正那輪被砍不寫結果，
+//! 重派後題目請 AI 把前面幾次改的也列進來。
+//!
+//! 邊界：上半直接叫 `compare`／`judge`，清單是手組的；下半 AI 是一小段 `/bin/sh`（照題目是不是補正那一句決定演哪一輪），
+//! 派工單是測試手寫的，工人程式、檔、訊號、時間都是真的。另有一列用真的假 AI（`foreman fake-ai`）走 `fake: files`。
+//! 保護不到：控制程式怎麼填 `check_files`、`retried`（tests/watch_tick.rs）；Claude Code 交的表格（tests/worker_claude.rs）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod worker_common;
+
+use foreman::worker::collect::{Collected, Counts, GotRow};
+use foreman::worker::compare::{MAX_GAPS, compare, judge};
+use foreman::worker::message::{
+    BEAT_FILE, Change, CollectKind, FilesCheck, FilesSaid, Finish, Order, Outcome, SaidFile,
+    Verdict, read_beat, read_finish, write_order,
+};
+use std::path::{Path, PathBuf};
+use worker_common::{fake_ai, order, run_worker, sh, temp_dir};
+
+// ---- 上半：對照的規則 ----
+
+const AI_DIR: &str = "/srv/work/j7";
+const GIVEN: &str = "/home/me/work/./j7";
+
+fn got(rows: &[(&str, Change)]) -> Collected {
+    Collected {
+        counts: Counts::default(),
+        rows: rows
+            .iter()
+            .map(|(p, c)| GotRow {
+                path: (*p).to_string(),
+                not_utf8: false,
+                change: *c,
+            })
+            .collect(),
+        ai_dir: PathBuf::from(AI_DIR),
+        ai_dir_given: PathBuf::from(GIVEN),
+    }
+}
+
+fn said(files: &[(&str, Change)], bulk: &[&str]) -> FilesSaid {
+    FilesSaid {
+        did: "改了幾個檔".to_string(),
+        files: files
+            .iter()
+            .map(|(p, c)| SaidFile {
+                path: (*p).to_string(),
+                change: *c,
+            })
+            .collect(),
+        bulk_dirs: bulk.iter().map(|b| (*b).to_string()).collect(),
+    }
+}
+
+use Change::{Added, Deleted, Modified};
+
+/// 全對：算對上。
+#[test]
+fn all_listed_matches() {
+    let c = compare(
+        &said(
+            &[
+                ("a.txt", Added),
+                ("src/b.rs", Modified),
+                ("old.txt", Deleted),
+            ],
+            &[],
+        ),
+        &got(&[
+            ("a.txt", Added),
+            ("old.txt", Deleted),
+            ("src/b.rs", Modified),
+        ]),
+    );
+    assert_eq!(c.verdict, Verdict::Matched, "{c:?}");
+    assert_eq!(c.gap_count, 0);
+    assert_eq!(c.rounds, 1);
+}
+
+/// 規則 3：說了、清單沒有（多報）。說新增或改過是「實際內容沒變」，說刪掉是「實際沒有這個改動」。
+#[test]
+fn said_but_not_changed_is_a_gap() {
+    let c = compare(
+        &said(
+            &[
+                ("README.md", Modified),
+                ("gone.txt", Deleted),
+                ("new.txt", Added),
+            ],
+            &[],
+        ),
+        &got(&[]),
+    );
+    assert_eq!(c.verdict, Verdict::Gaps);
+    assert_eq!(
+        c.gaps,
+        // 照路徑的位元組排序：大寫在小寫前面。
+        vec![
+            "說改過 README.md，實際內容沒變",
+            "說刪掉 gone.txt，實際沒有這個改動",
+            "說新增 new.txt，實際內容沒變",
+        ]
+    );
+}
+
+/// 規則 5：清單有、沒說（漏報）。
+#[test]
+fn changed_but_not_listed_is_a_gap() {
+    let c = compare(
+        &said(&[("a.txt", Added)], &[]),
+        &got(&[("a.txt", Added), ("notes.txt", Added), ("x.txt", Deleted)]),
+    );
+    assert_eq!(c.verdict, Verdict::Gaps);
+    assert_eq!(
+        c.gaps,
+        vec!["新增了 notes.txt，沒列出來", "刪掉了 x.txt，沒列出來"]
+    );
+}
+
+/// 規則 4：兩邊都有、種類不同。
+#[test]
+fn different_kind_is_a_gap() {
+    let c = compare(
+        &said(&[("a.txt", Added)], &[]),
+        &got(&[("a.txt", Modified)]),
+    );
+    assert_eq!(c.gaps, vec!["a.txt 說是新增，實際是改過"]);
+}
+
+/// 規則 5：`bulk_dirs` 底下的不必一個個列；照路徑段比，`build/` 不蓋 `build2/`。
+#[test]
+fn bulk_dirs_cover_by_whole_segments() {
+    let c = compare(
+        &said(&[("a.txt", Added)], &["build/", "./cache"]),
+        &got(&[
+            ("a.txt", Added),
+            ("build/out/x.o", Added),
+            ("build2/y.o", Added),
+            ("cache/z", Modified),
+        ]),
+    );
+    assert_eq!(c.gaps, vec!["新增了 build2/y.o，沒列出來"]);
+    assert_eq!(c.bulk_covered, vec!["build/out/x.o", "cache/z"]);
+    assert!(c.bulk_unused.is_empty());
+}
+
+/// 規則 6：`bulk_dirs` 底下沒有改動只記、不算對不上。
+#[test]
+fn unused_bulk_dir_is_only_noted() {
+    let c = compare(
+        &said(&[("a.txt", Added)], &["target/"]),
+        &got(&[("a.txt", Added)]),
+    );
+    assert_eq!(c.verdict, Verdict::Matched, "{c:?}");
+    assert_eq!(c.bulk_unused, vec!["target/"]);
+}
+
+/// 規則 1：`bulk_dirs` 寫整個資料夾（各種寫法）算對不上。
+#[test]
+fn whole_dir_as_bulk_is_a_gap() {
+    for whole in ["./", ".", "/srv/work/j7/", "/home/me/work/j7"] {
+        let c = compare(
+            &said(&[("a.txt", Added)], &[whole]),
+            &got(&[("a.txt", Added)]),
+        );
+        assert_eq!(c.verdict, Verdict::Gaps, "{whole}：{c:?}");
+        assert_eq!(
+            c.gaps,
+            vec![format!(
+                "不能把整個資料夾當成整批產生的（bulk_dirs 寫了「{whole}」）"
+            )],
+            "{whole}"
+        );
+        assert!(c.bulk_covered.is_empty(), "{whole}");
+    }
+}
+
+/// 規則 1：資料夾外、`..`、任一層 `.git` 底下的路徑看不到實際有沒有改，記「對不了」、不算對不上。
+#[test]
+fn outside_and_git_paths_are_unverifiable() {
+    let outside = [
+        "/etc/hosts",
+        "../other/x",
+        "a/../../b",
+        ".git/config",
+        "sub/.git/HEAD",
+    ];
+    let files: Vec<(&str, Change)> = outside.iter().map(|p| (*p, Modified)).collect();
+    let c = compare(&said(&files, &[]), &got(&[]));
+    assert_eq!(c.verdict, Verdict::Matched, "{c:?}");
+    assert_eq!(c.unverifiable, outside.to_vec());
+}
+
+/// 規則 1：`./` 開頭、連續的 `/`、AI 資料夾底下的絕對路徑（轉過的或派工單原寫法）都整理成同一個。
+#[test]
+fn paths_are_tidied_before_compare() {
+    let c = compare(
+        &said(
+            &[
+                ("./a.txt", Added),
+                ("src//b.rs", Modified),
+                ("/srv/work/j7/c.txt", Added),
+                ("/home/me/work/j7/d.txt", Deleted),
+            ],
+            &[],
+        ),
+        &got(&[
+            ("a.txt", Added),
+            ("c.txt", Added),
+            ("d.txt", Deleted),
+            ("src/b.rs", Modified),
+        ]),
+    );
+    assert_eq!(c.verdict, Verdict::Matched, "{c:?}");
+    assert!(c.unverifiable.is_empty());
+}
+
+/// 規則 2：同一路徑列兩次，種類一樣當一筆；不一樣算一處對不上。
+#[test]
+fn listed_twice() {
+    let c = compare(
+        &said(&[("a.txt", Added), ("./a.txt", Added)], &[]),
+        &got(&[("a.txt", Added)]),
+    );
+    assert_eq!(c.verdict, Verdict::Matched, "{c:?}");
+
+    let c = compare(
+        &said(&[("a.txt", Added), ("a.txt", Modified)], &[]),
+        &got(&[("a.txt", Added)]),
+    );
+    assert_eq!(c.gaps, vec!["同一個檔 a.txt 列了兩種（新增、改過）"]);
+}
+
+/// 規則 1：取回的清單上路徑不是 UTF-8 的，AI 寫不出一樣的路徑：沒被說到時記「對不了」、不算漏報。
+#[test]
+fn not_utf8_rows_are_unverifiable() {
+    let mut g = got(&[("a.txt", Added)]);
+    g.rows.push(GotRow {
+        path: "b\u{fffd}.txt".to_string(),
+        not_utf8: true,
+        change: Added,
+    });
+    let c = compare(&said(&[("a.txt", Added)], &[]), &g);
+    assert_eq!(c.verdict, Verdict::Matched, "{c:?}");
+    assert_eq!(c.unverifiable, vec!["b\u{fffd}.txt"]);
+}
+
+/// 規則 7：照路徑排序，最多列 20 條，多的寫「還有 N 處」；總數另記。
+#[test]
+fn many_gaps_are_capped() {
+    let names: Vec<String> = (0..25).rev().map(|i| format!("f{i:02}.txt")).collect();
+    let rows: Vec<(&str, Change)> = names.iter().map(|n| (n.as_str(), Added)).collect();
+    let c = compare(&said(&[], &[]), &got(&rows));
+    assert_eq!(c.gap_count, 25);
+    assert_eq!(c.gaps.len(), MAX_GAPS + 1);
+    assert_eq!(c.gaps[0], "新增了 f00.txt，沒列出來");
+    assert_eq!(c.gaps[MAX_GAPS - 1], "新增了 f19.txt，沒列出來");
+    assert_eq!(c.gaps[MAX_GAPS], "還有 5 處");
+    assert_eq!(c.why, "改檔清單對不上 25 處");
+}
+
+/// 只在派工單要對、AI 說過、有交清單時才對。
+#[test]
+fn judge_only_checks_passed_with_a_list() {
+    let s = said(&[], &[]);
+    let g = got(&[("a.txt", Added)]);
+    let passed = Outcome::Passed { children: None };
+    let failed = Outcome::Failed {
+        reason: "沒過".to_string(),
+    };
+    assert_eq!(judge(&passed, Some(&s), true, &g).verdict, Verdict::Gaps);
+    for (outcome, said, check) in [
+        (&passed, Some(&s), false),
+        (&failed, Some(&s), true),
+        (&passed, None, true),
+    ] {
+        assert_eq!(
+            judge(outcome, said, check, &g).verdict,
+            Verdict::NotChecked,
+            "{outcome:?} {check}"
+        );
+    }
+}
+
+// ---- 下半：工人整段流程 ----
+
+/// 補正那一輪的題目開頭（工人寫的），AI 照它分辨現在是哪一輪。
+const FIX_HEAD: &str = "你說這一格過了";
+
+struct Case {
+    work: PathBuf,
+    runs: PathBuf,
+}
+
+fn case(name: &str) -> Case {
+    let top = temp_dir(&format!("compare-{name}"));
+    let work = top.join("work").join("j7");
+    let runs = top.join("runs");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&runs).unwrap();
+    Case { work, runs }
+}
+
+/// 結果行：交「過」與一份改檔清單（`files` 是 JSON 陣列原文）。
+fn passed_with(files: &str) -> String {
+    format!(
+        r#"{{"type":"result","outcome":{{"kind":"passed"}},"files_said":{{"did":"照題目改了檔","files":{files}}}}}"#
+    )
+}
+
+impl Case {
+    /// 執行編號 `run` 的派工單（第 1 格第 1 次進格、要取回、要對清單）。AI 先報對話、讀題目，
+    /// 第一輪演 `first`、補正那一輪演 `fix`；每一輪收到的題目照輪次存進執行資料夾的 `prompt-1`、`prompt-2`。
+    fn order(&self, run: u64, first: &str, fix: &str) -> (PathBuf, Order) {
+        let dir = self.runs.join(format!("j7-r{run}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.display();
+        let script = format!(
+            r#"P='{p}'; printf '{{"type":"session","id":"%s"}}\n' "$1"; IFS= read -r line;
+case "$line" in
+  *{FIX_HEAD}*) printf '%s' "$line" > "$P/prompt-2"; {fix} ;;
+  *) printf '%s' "$line" > "$P/prompt-1"; {first} ;;
+esac"#
+        );
+        let mut o = order("請改檔", sh(&script));
+        o.run = run;
+        o.ai.cwd = Some(self.work.clone());
+        o.collect = CollectKind::Copy;
+        o.check_files = true;
+        write_order(&dir, &o).unwrap();
+        (dir, o)
+    }
+}
+
+/// AI 照 `body` 改完檔、印 `result`，等輸入被關才結束。
+fn act(body: &str, result: &str) -> String {
+    format!("{body}; echo '{result}'; cat > /dev/null")
+}
+
+fn finish(dir: &Path) -> Finish {
+    read_finish(dir).unwrap().unwrap()
+}
+
+fn check(dir: &Path) -> FilesCheck {
+    finish(dir).files_check.unwrap()
+}
+
+fn prompt(dir: &Path, round: u32) -> String {
+    std::fs::read_to_string(dir.join(format!("prompt-{round}"))).unwrap_or_default()
+}
+
+const LIST_A: &str = r#"[{"path":"a.txt","change":"added"}]"#;
+const LIST_AB: &str = r#"[{"path":"a.txt","change":"added"},{"path":"b.txt","change":"added"}]"#;
+
+/// 交對：照舊過，結果檔記 AI 的說法與「對上了」，沒有補正那一輪。題目最後那句請 AI 只列這次改的。
+#[test]
+fn correct_list_passes_in_one_round() {
+    let c = case("ok");
+    let (dir, _) = c.order(2, &act("echo a > a.txt", &passed_with(LIST_A)), "exit 9");
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let f = finish(&dir);
+    assert!(matches!(f.outcome, Outcome::Passed { .. }), "{f:?}");
+    assert_eq!(f.files_said.unwrap().files.len(), 1);
+    let ck = f.files_check.unwrap();
+    assert_eq!((ck.verdict, ck.rounds), (Verdict::Matched, 1), "{ck:?}");
+    assert!(prompt(&dir, 1).contains("files 只列收到這段題目之後你改的檔"));
+    assert_eq!(prompt(&dir, 2), "");
+    assert!(ran.stderr.contains("改檔清單對上了"), "{}", ran.stderr);
+}
+
+/// 交錯（漏列 b.txt），補正時交累計清單：過，`rounds = 2`，第一輪差在哪記著；補正的題目逐條寫差在哪。
+#[test]
+fn fixed_list_passes_in_round_two() {
+    let c = case("fixed");
+    let (dir, _) = c.order(
+        2,
+        &act("echo a > a.txt; echo b > b.txt", &passed_with(LIST_A)),
+        &act("true", &passed_with(LIST_AB)),
+    );
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let f = finish(&dir);
+    assert!(matches!(f.outcome, Outcome::Passed { .. }), "{f:?}");
+    let ck = f.files_check.unwrap();
+    assert_eq!((ck.verdict, ck.rounds), (Verdict::Matched, 2), "{ck:?}");
+    assert_eq!(ck.first_gaps, vec!["新增了 b.txt，沒列出來"]);
+    assert_eq!(ck.why, "補正後改檔清單對上了");
+    let fix = prompt(&dir, 2);
+    assert!(fix.contains("對不上（1 處）"), "{fix}");
+    assert!(fix.contains("- 新增了 b.txt，沒列出來"), "{fix}");
+    assert!(fix.contains("包含你上一輪改的"), "{fix}");
+}
+
+/// 兩輪都錯：停下（沒做完），原因逐條寫差在哪。
+#[test]
+fn wrong_twice_stops_with_reasons() {
+    let c = case("twice");
+    let wrong = passed_with(r#"[{"path":"README.md","change":"modified"}]"#);
+    let (dir, _) = c.order(2, &act("echo a > a.txt", &wrong), &act("true", &wrong));
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let f = finish(&dir);
+    let Outcome::Broken { reason } = &f.outcome else {
+        panic!("應該停下，卻是 {f:?}");
+    };
+    assert_eq!(
+        reason,
+        "AI 說這格過了，但它交的改檔清單跟實際改動對不上（2 處）：\n- 說改過 README.md，實際內容沒變\n- 新增了 a.txt，沒列出來"
+    );
+    let ck = f.files_check.unwrap();
+    assert_eq!(
+        (ck.verdict, ck.rounds, ck.first_gaps.len()),
+        (Verdict::Gaps, 2, 2)
+    );
+}
+
+/// 補正那一輪說不過：照它說的（不過，照步驟表走）。
+#[test]
+fn round_two_failed_is_failed() {
+    let c = case("failed");
+    let (dir, _) = c.order(
+        2,
+        &act("echo a > a.txt", &passed_with("[]")),
+        &act(
+            "true",
+            r#"{"type":"result","outcome":{"kind":"failed","reason":"其實沒做完"}}"#,
+        ),
+    );
+    run_worker(&dir);
+    let f = finish(&dir);
+    assert_eq!(
+        f.outcome,
+        Outcome::Failed {
+            reason: "其實沒做完".to_string()
+        }
+    );
+    let ck = f.files_check.unwrap();
+    assert_eq!((ck.verdict, ck.rounds), (Verdict::NotChecked, 2));
+}
+
+/// 補正那一輪沒交結果就結束、交了「過」卻沒交清單：都停下。
+#[test]
+fn round_two_without_result_or_list_stops() {
+    let c = case("none");
+    let (dir, _) = c.order(2, &act("echo a > a.txt", &passed_with("[]")), "exit 0");
+    run_worker(&dir);
+    let Outcome::Broken { reason } = finish(&dir).outcome else {
+        panic!("應該停下");
+    };
+    assert!(reason.starts_with("AI 沒交結果就結束"), "{reason}");
+
+    let c = case("no-list");
+    let (dir, _) = c.order(
+        2,
+        &act("echo a > a.txt", &passed_with("[]")),
+        &act("true", r#"{"type":"result","outcome":{"kind":"passed"}}"#),
+    );
+    run_worker(&dir);
+    let Outcome::Broken { reason } = finish(&dir).outcome else {
+        panic!("應該停下");
+    };
+    assert_eq!(reason, "補正那一輪 AI 說過了，但沒交改檔清單");
+}
+
+/// 補正那一輪拖過好幾個回報週期：回報照常往下數，AI 在。
+#[test]
+fn beats_go_on_during_round_two() {
+    let c = case("beats");
+    let (dir, _) = c.order(
+        2,
+        &act("echo a > a.txt", &passed_with("[]")),
+        &act(
+            r#"sleep 0.15; cp "$P/beat.json" "$P/beat-r2.json"; sleep 0.3"#,
+            &passed_with(LIST_A),
+        ),
+    );
+    run_worker(&dir);
+    assert!(matches!(finish(&dir).outcome, Outcome::Passed { .. }));
+    let mid: foreman::worker::message::Beat =
+        serde_json::from_slice(&std::fs::read(dir.join("beat-r2.json")).unwrap()).unwrap();
+    assert!(mid.ai_alive, "{mid:?}");
+    let last = read_beat(&dir).unwrap().unwrap();
+    assert!(
+        last.seq >= mid.seq + 3,
+        "補正那一輪回報沒往下數：{mid:?} → {last:?}"
+    );
+    assert!(dir.join(BEAT_FILE).exists());
+}
+
+/// AI 沒報對話編號：接不回對話、沒法補正，第一輪對不上就停下。
+#[test]
+fn no_session_cannot_fix() {
+    let c = case("no-session");
+    let dir = c.runs.join("j7-r2");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut o = order(
+        "請改檔",
+        sh(&format!(
+            "IFS= read -r line; {}",
+            act("echo a > a.txt", &passed_with("[]"))
+        )),
+    );
+    o.ai.cwd = Some(c.work.clone());
+    o.collect = CollectKind::Copy;
+    o.check_files = true;
+    write_order(&dir, &o).unwrap();
+    run_worker(&dir);
+    let Outcome::Broken { reason } = finish(&dir).outcome else {
+        panic!("應該停下");
+    };
+    assert!(reason.contains("AI 沒報對話編號、沒法補正"), "{reason}");
+    assert!(reason.ends_with("- 新增了 a.txt，沒列出來"), "{reason}");
+}
+
+/// 派工單沒要對：清單錯也照 AI 說的過，對照記成沒對。
+#[test]
+fn not_asked_is_not_checked() {
+    let c = case("off");
+    let (dir, mut o) = c.order(2, &act("echo a > a.txt", &passed_with("[]")), "exit 9");
+    o.check_files = false;
+    write_order(&dir, &o).unwrap();
+    run_worker(&dir);
+    let f = finish(&dir);
+    assert!(matches!(f.outcome, Outcome::Passed { .. }), "{f:?}");
+    assert_eq!(f.files_check.unwrap().verdict, Verdict::NotChecked);
+    assert!(!prompt(&dir, 1).contains("files"));
+}
+
+/// 補正那一輪被砍：不寫結果（控制程式重派）。重派的那一次（`retried`）題目請 AI 把前面幾次改的也列，
+/// 清單是累計的（a.txt 是被砍那次寫的），列齊就對上。
+#[test]
+fn killed_in_round_two_then_retried() {
+    let c = case("killed");
+    let (dir, _) = c.order(
+        2,
+        &act("echo a > a.txt", &passed_with("[]")),
+        "kill -KILL $$",
+    );
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(3), "{}", ran.stderr);
+    assert!(read_finish(&dir).unwrap().is_none());
+
+    let (dir, mut o) = c.order(3, &act("echo b > b.txt", &passed_with(LIST_AB)), "exit 9");
+    o.interrupted = true;
+    o.retried = true;
+    write_order(&dir, &o).unwrap();
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let ck = check(&dir);
+    assert_eq!((ck.verdict, ck.rounds), (Verdict::Matched, 1), "{ck:?}");
+    assert!(prompt(&dir, 1).contains("files 要包含前面那幾次改的檔"));
+}
+
+/// 真的假 AI：`fake: files` 交的清單照樣對；補正那一輪的題目沒有 `fake:` 指令，假 AI 交「過」但沒交清單 → 停下。
+#[test]
+fn fake_ai_files() {
+    let c = case("fake");
+    let dir = c.runs.join("j7-r2");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut o = order(
+        &format!("fake: sh echo a > a.txt\nfake: files {{\"did\":\"寫 a\",\"files\":{LIST_A}}}"),
+        fake_ai(),
+    );
+    o.ai.cwd = Some(c.work.clone());
+    o.collect = CollectKind::Copy;
+    o.check_files = true;
+    write_order(&dir, &o).unwrap();
+    run_worker(&dir);
+    let f = finish(&dir);
+    assert!(matches!(f.outcome, Outcome::Passed { .. }), "{f:?}");
+    assert_eq!(f.files_check.unwrap().verdict, Verdict::Matched);
+
+    let c = case("fake-wrong");
+    let dir = c.runs.join("j7-r2");
+    std::fs::create_dir_all(&dir).unwrap();
+    o.prompt = "fake: sh echo a > a.txt\nfake: files {\"did\":\"沒寫\",\"files\":[]}".to_string();
+    o.ai.cwd = Some(c.work.clone());
+    write_order(&dir, &o).unwrap();
+    run_worker(&dir);
+    let Outcome::Broken { reason } = finish(&dir).outcome else {
+        panic!("應該停下");
+    };
+    assert_eq!(reason, "補正那一輪 AI 說過了，但沒交改檔清單");
+}

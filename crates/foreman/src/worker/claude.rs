@@ -189,7 +189,7 @@ fn classify_result(value: &Value, raw: &str, denied: usize) -> Line {
         } else {
             format!("Claude Code 起不來：{why}")
         };
-        return Line::Result(Outcome::Broken { reason });
+        return Line::Result(Outcome::Broken { reason }, None);
     }
     if claude_error(value) {
         let show = |name: &str| match value.get(name) {
@@ -203,12 +203,12 @@ fn classify_result(value: &Value, raw: &str, denied: usize) -> Line {
             show("api_error_status"),
             show("terminal_reason"),
         );
-        return Line::Result(Outcome::Broken { reason });
+        return Line::Result(Outcome::Broken { reason }, None);
     }
     let form = value.get("structured_output");
     match form.and_then(|f| f.get("outcome")).and_then(Value::as_str) {
         Some("passed") => match children(form) {
-            Ok(children) => Line::Result(Outcome::Passed { children }),
+            Ok(children) => Line::Result(Outcome::Passed { children }, None),
             Err(()) => Line::BadResult(raw.to_string()),
         },
         Some("failed") => {
@@ -218,7 +218,7 @@ fn classify_result(value: &Value, raw: &str, denied: usize) -> Line {
                 .filter(|r| !r.trim().is_empty())
                 .unwrap_or("（AI 沒寫原因）")
                 .to_string();
-            Line::Result(Outcome::Failed { reason })
+            Line::Result(Outcome::Failed { reason }, None)
         }
         _ => Line::BadResult(raw.to_string()),
     }

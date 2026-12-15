@@ -389,6 +389,8 @@ impl Rig {
             ai_error: None,
             api_key_source: None,
             result_line_at: None,
+            files_said: None,
+            files_check: None,
         };
         write_finish(&dir, &f).unwrap();
     }
@@ -1457,6 +1459,9 @@ fn row_41_order_carries_ai_folder_kind_and_env_to_remove() {
     assert!(r.work(job).is_dir());
     assert_eq!(order.ai.kind, AiKind::Fake);
     assert!(!order.interrupted, "第一次執行沒被中斷");
+    assert!(!order.retried, "第一次執行不是重來");
+    // 控制程式派的格子一律要對 AI 交的改檔清單（tests/worker_compare.rs 守工人那一側）；改成不對這列會紅。
+    assert!(order.check_files);
     // 控制程式寫的派工單要工人取回 AI 的改動（tests/worker_collect.rs 守工人那一側）；改成不取回這列會紅。
     assert_eq!(order.collect, CollectKind::Copy);
     // 名字由測試自己寫，不從被測的常數抄；清空預設值這列會紅。
@@ -1482,6 +1487,7 @@ fn row_42_redispatch_after_lost_is_interrupted_in_the_same_folder() {
     r.tick();
     let order = r.order(job, 2);
     assert!(order.interrupted, "工人不見了重派");
+    assert!(order.retried, "工人不見了重派是重來");
     assert_eq!(order.ai.cwd, Some(r.work(job)));
 }
 
@@ -1521,6 +1527,7 @@ fn row_44_next_step_or_new_entry_is_not_interrupted() {
     let order = r.order(job, 2);
     assert_eq!(order.step, 1);
     assert!(!order.interrupted);
+    assert!(!order.retried, "換到下一格不是重來");
     assert_eq!(order.ai.cwd, Some(r.work(job)));
 
     // 被關卡退回、重進第一格（第幾次進格加一）：沒被中斷。
@@ -1545,6 +1552,7 @@ fn row_44_next_step_or_new_entry_is_not_interrupted() {
     let order = r.order(job, r.last_run(job));
     assert_eq!((order.step, order.entry), (0, 2));
     assert!(!order.interrupted);
+    assert!(!order.retried, "被退回重進是新的一次進格，不是重來");
 }
 
 /// 先放一份別件工作留下的：對不上的記號、對話編號紀錄檔、AI 資料夾裡的舊檔、取回改動用的舊的底。
@@ -1703,6 +1711,8 @@ fn row_48_only_the_run_right_before_counts_as_interrupted() {
     let run = r.last_run(job);
     assert_eq!(run, 4);
     assert!(!r.order(job, run).interrupted);
+    // 出錯後按再試不算被中斷，但算重來：AI 要把前面幾次改的也列進改檔清單。改成只看 `interrupted` 這行會紅。
+    assert!(r.order(job, run).retried);
 
     // 連續不見到上限停下 → 按再試：上一次是不見了，算被中斷。
     let mut r = rig("r48b");

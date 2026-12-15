@@ -401,12 +401,12 @@ fn session_flags_print_conversation_opened_first() {
             Line::Session("X-1".to_string()),
             "{flag}：{lines:?}"
         );
-        assert!(matches!(classify(&lines[1]), Line::Result(_)), "{lines:?}");
+        assert!(matches!(classify(&lines[1]), Line::Result(..)), "{lines:?}");
     }
     // 都沒給：不印對話開了，第一行就是結果。
     let (_, lines, _) = play(&cwd, &[], "fake: result passed");
     assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(matches!(classify(&lines[0]), Line::Result(_)), "{lines:?}");
+    assert!(matches!(classify(&lines[0]), Line::Result(..)), "{lines:?}");
     // 少值：結束碼 2。
     let (code, _, err) = play(&cwd, &["--session-id"], "fake: result passed");
     assert_eq!(code, Some(2), "{err}");
@@ -505,7 +505,7 @@ fn sh_runs_in_the_current_folder_before_the_result() {
     );
     let first = live.next(Duration::from_secs(5)).unwrap();
     assert!(
-        matches!(classify(&first), Line::Result(_)),
+        matches!(classify(&first), Line::Result(..)),
         "指令的輸出不該進 AI 的輸出：{first}"
     );
     assert_eq!(
