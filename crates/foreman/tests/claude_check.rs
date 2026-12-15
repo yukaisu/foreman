@@ -308,6 +308,25 @@ impl Scene {
     }
 }
 
+impl Scene {
+    /// `leak` 那列判錯時印的經過：假 Claude Code 自己記的每一步（`leak.log`），加上從 `since`（秒）起
+    /// 這支測試的工人單位在系統紀錄裡的每一行（最多 200 行）。GitHub 上約 8 次有 1 次背景程式沒被搬走、
+    /// 本機重現不出來，靠這段看出是沒收到結束要求、搬的那一步失敗，還是太晚。
+    fn leak_trace(&self, since: u64) -> String {
+        let dir = self.claude.parent().unwrap();
+        let log = std::fs::read_to_string(dir.join("leak.log"))
+            .unwrap_or_else(|e| format!("（讀不到 leak.log：{e}）"));
+        let journal = Command::new("journalctl")
+            .args(["--user", "-o", "short-precise", "--no-pager", "-n", "200"])
+            .arg(format!("--since=@{since}"))
+            .arg(format!("--user-unit={}*", self.prefix))
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_else(|e| format!("（叫不了 journalctl：{e}）"));
+        format!("\n假 Claude Code 記的：\n{log}\n工人單位的系統紀錄：\n{journal}")
+    }
+}
+
 impl Drop for Scene {
     fn drop(&mut self) {
         let sys = Systemd::default();
@@ -431,6 +450,10 @@ fn startup_failure_is_failed() {
 /// 假 Claude Code 在第 `item` 項故意做壞：那一項判成沒過、原因含 `why`，報告照樣列滿七行（沒跑的寫「沒跑到」）。
 fn broken_fails_item(mode: &str, item: u32, why: &str) {
     let s = Scene::new(mode, mode);
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
     let (v, lines) = s.verify(&[item]);
     let shown = lines.join("\n");
     let Verdict::Failed {
@@ -440,7 +463,12 @@ fn broken_fails_item(mode: &str, item: u32, why: &str) {
         ..
     } = &v
     else {
-        panic!("應該沒過：{v:?}\n{shown}")
+        let trace = if mode == "leak" {
+            s.leak_trace(since)
+        } else {
+            String::new()
+        };
+        panic!("應該沒過：{v:?}\n{shown}{trace}")
     };
     assert_eq!(*got, item, "{reason}\n{shown}");
     assert!(reason.contains(why), "{reason}\n{shown}");

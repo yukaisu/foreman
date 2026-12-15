@@ -59,12 +59,22 @@ case "$line" in
       # 順序不能反：驗的程式一看到 sleep 6007 就請工人收，所以要先設好「收到結束要求就把背景程式搬走」，
       # 背景那支才變成 sleep 6007（等 READY 檔出現才 exec）。先起 sleep 後設處理的話，機器忙時腳本還沒走到
       # trap 那行就被收掉（12-15 實測起來 60 毫秒就被請收），sleep 留在工人單位裡，這列要測的局面沒擺出來。
+      # 每一步記進 leak.log（毫秒時間），這列判錯時測試印出來：看得出有沒有收到結束要求、搬成了沒、系統回什麼。
       READY="$DIR/leak-ready.$$"
+      L="$DIR/leak.log"
       (trap '' TERM; until [ -e "$READY" ]; do sleep 0.05; done; exec sleep 6007) &
       S=$!
-      trap 'echo $S > "/sys/fs/cgroup$(cat "$DIR/holder.cgroup")/cgroup.procs"; exit 0' TERM
+      trap 'G=$(cat "$DIR/holder.cgroup"); echo "$(date +%s%3N) 收到結束要求，搬 $S 到 $G" >> "$L"
+        if { echo $S > "/sys/fs/cgroup$G/cgroup.procs"; } 2> "$DIR/leak-move.err"; then
+          echo "$(date +%s%3N) 搬好了：$(cat /proc/$S/cgroup 2>&1)" >> "$L"
+        else
+          echo "$(date +%s%3N) 搬不走：$(cat "$DIR/leak-move.err")" >> "$L"
+        fi
+        exit 0' TERM
+      echo "$(date +%s%3N) 處理設好，背景程式 $S 可以變成 sleep 6007" >> "$L"
       : > "$READY"
       timeout 120 tail -f /dev/null & wait
+      echo "$(date +%s%3N) 等完了，沒走到搬的那一步" >> "$L"
       done_ok
     fi
     sleep 6007 &
