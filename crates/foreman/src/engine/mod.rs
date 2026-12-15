@@ -15,6 +15,13 @@
 //!   對不上就不做、直接標做完；叫停例外，照做。這樣在任何兩個步驟中間被砍掉重開，都接得上。
 //! - 每一筆各自處理、出錯只跳過那一筆：一件工作壞了不會讓其他工作停住；讀不回來的工作不送任何事
 //!   （送了也會被拒，每秒失敗一次），交給「要不要你出手」顯示成讀不出來。
+//!   有下一條的時間上限也成立：靠輪流起頭，一直做不成的那幾筆最多佔一輪的上限一次，下一輪輪到後面的。
+//! - 一輪處理要做的事（起工人、叫停、程式格子、開子工作）最多花 `CLAIM_BUDGET`，從這一輪開頭算；
+//!   超過就停在下一筆之前（正在做的那一筆做完才停，每輪至少做一筆），剩下的留在資料檔、下一輪接著做。
+//!   下一輪從上次最後做的那一筆後面開始，輪完一圈再從頭（`resume_after`）。留下來的跟被砍掉重開一樣會接著做：
+//!   程式格子先查外面做過沒才做，交給工人的靠 `start_worker` 第 0 步比編號。
+//!   沒有上限時一輪慢了下一輪就堆更多，系統服務一忙就越堆越慢（一輪曾經要 20 秒）。
+//!   拿掉上限 tests/engine_claim.rs 第 9、10 列會紅，拿掉輪流起頭第 11 列會紅。
 //! - 領「叫 AI／程式做某一格」不另外判 `place::may_go`：能領到的都對得上現在的執行編號，在跑的工作
 //!   資料檔保證在本週、按過開始（觸發器擋）；移出本週會換掉執行編號，比編號那一步就擋掉。
 //!   開子工作、推大工作往下走要判：等子工作的大工作移出本週，狀態與執行編號都不變，比編號擋不到。
@@ -48,6 +55,7 @@ use foreman_core::table::{self, Body, FileError};
 use outside::Outside;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 /// 這一輪距離上一輪超過這麼久，算巡查自己停過（剛起來、機器睡眠）：時限的起點最早算到這一輪。
 /// 巡查正常每秒一輪；跟工人那一塊判「控制程式停很久才回來」用同一個門檻。
@@ -55,12 +63,23 @@ use std::path::PathBuf;
 /// 幾分鐘以下的——那時 30 秒的空檔已經不算「停過」，要改成跟巡查間隔一起算。
 pub const BACK_GAP: Millis = 30_000;
 
+/// 一輪處理要做的事最多花多久，剩下的留到下一輪（見檔頭）。
+/// 為什麼是 0.3 秒：巡查預設每秒一輪（`cmd_run::DEFAULT_EVERY`），一輪要在 1 秒內做完。上限以外那幾段
+/// （推大工作、`hand.tick` 收工人結果、`push_starts`、`check_timeouts`）在系統服務變慢的量測裡每輪合計最多約 0.45 秒；
+/// 處理要做的事那段最壞是上限加超過時正在做的那一件（變慢時起一個工人約 0.08 秒）；0.3＋0.08＋0.45 ≈ 0.83 秒。
+/// 什麼時候調：上限以外那幾段變慢、或巡查間隔改了；超過 1 秒的輪會印「慢：」那行，看它的分段再調。
+pub const CLAIM_BUDGET: Duration = Duration::from_millis(300);
+
 /// 資料檔的寫入（正式是 `store::writer::Handle`；測試包一層，讓它在某一刻「死掉」）。
 pub trait Store {
     fn apply(&self, act: Act) -> Result<Applied, StoreError>;
     fn mark_done(&self, effect: EffectId) -> Result<(), StoreError>;
     fn open_children(&self, req: OpenChildren) -> Result<Opened, StoreError>;
     fn move_job(&self, act: MoveAct) -> Result<Applied, StoreError>;
+    /// 到現在為止等寫入回覆的次數與累計時間（給印「慢的那一輪時間花在哪」用）。沒有在記的回 0。
+    fn spent(&self) -> (u64, Duration) {
+        (0, Duration::ZERO)
+    }
 }
 
 impl Store for Handle {
@@ -75,6 +94,9 @@ impl Store for Handle {
     }
     fn move_job(&self, act: MoveAct) -> Result<Applied, StoreError> {
         Handle::move_job(self, act)
+    }
+    fn spent(&self) -> (u64, Duration) {
+        Handle::spent(self)
     }
 }
 
@@ -124,6 +146,8 @@ pub struct Report {
     pub not_yet: u32,
     /// 放著不理的筆數（重送結果不會變的錯；重開程式後會再試一次）。
     pub parked: u32,
+    /// 這一輪處理要做的事花滿上限、留到下一輪的筆數（不含放著不理的）。
+    pub deferred: u32,
     /// 讀不回來、這一輪跳過的工作。
     pub unreadable: Vec<JobId>,
     /// 這一輪遇到的錯，一筆一句。
@@ -138,6 +162,10 @@ pub struct Report {
     pub timed_out: Vec<(JobId, u64)>,
     /// 做工人的那一塊這一輪的數字：（做了什麼, 幾, 單位），由 `Hand::report_into` 填。
     pub hand: Vec<(&'static str, u32, &'static str)>,
+    /// 這一輪叫系統指令的（次數, 毫秒），由 `Hand::report_into` 填；沒有工人的那一塊是 0。
+    pub sys: (u64, u64),
+    /// 這一輪等寫資料檔回覆的（次數, 毫秒）。所有寫入的複本合計，指令通道同時寫的也算進去。
+    pub writes: (u64, u64),
 }
 
 /// 一筆處理完的去向。
@@ -171,6 +199,10 @@ pub struct Engine<S: Store, H: Hand, O: Outside> {
     last_tick: Option<Millis>,
     /// 最近一次「隔很久才回來」的那一輪的時間：時限的起點最早算到這裡。
     back_at: Millis,
+    /// 一輪處理要做的事最多花多久（預設 `CLAIM_BUDGET`，測試可以改）。
+    claim_budget: Duration,
+    /// 上一輪因為上限停下時，最後做的那一筆：這一輪從它後面開始。整輪做完是 `None`。
+    resume_after: Option<EffectId>,
 }
 
 impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
@@ -187,7 +219,20 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             no_timeout: BTreeSet::new(),
             last_tick: None,
             back_at: Millis::MIN,
+            claim_budget: CLAIM_BUDGET,
+            resume_after: None,
         }
+    }
+
+    /// 換掉一輪處理要做的事的時間上限（測試用）。
+    pub fn with_claim_budget(mut self, budget: Duration) -> Self {
+        self.claim_budget = budget;
+        self
+    }
+
+    /// 兩輪之間換掉時間上限（測試用）。
+    pub fn set_claim_budget(&mut self, budget: Duration) {
+        self.claim_budget = budget;
     }
 
     /// 拿 hand 本身（看它自己的報告）。
@@ -197,6 +242,8 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
 
     /// 一輪巡查。時間由叫它的一方傳（測試傳固定的）。只有寫入的執行緒已經結束（`Closed`）回 `Err`。
     pub fn tick(&mut self, now: Millis) -> Result<Report, StoreError> {
+        let began = Instant::now();
+        let wrote = self.store.spent();
         let mut report = Report::default();
         if self
             .last_tick
@@ -205,19 +252,39 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             self.back_at = now;
         }
         self.last_tick = Some(now);
-        let rows = match self.reader.open_effects() {
+        let mut rows = match self.reader.open_effects() {
             Ok(rows) => rows,
             Err(e) => {
                 report.errors.push(format!("列不出要做的事：{e}"));
                 Vec::new()
             }
         };
-        for row in rows {
+        // 輪流起頭：上一輪停在哪一筆，這一輪從它後面開始，輪完一圈再從頭（列出來時已照編號排）。
+        if let Some(after) = self.resume_after {
+            let head = rows.partition_point(|r| r.id <= after);
+            rows.rotate_left(head);
+        }
+        let mut last_done: Option<EffectId> = None;
+        let mut cut = false;
+        for (i, row) in rows.iter().enumerate() {
             if self.parked.contains(&row.id) {
                 report.parked += 1;
                 continue;
             }
-            let outcome = match self.claim(now, &row) {
+            // 這一輪處理要做的事已經花滿上限：剩下的留在資料檔，下一輪從這裡接著做，一輪才有上限。
+            // 每輪至少做一筆：列清單本身就很慢時也不會一筆都做不到。
+            if last_done.is_some() && began.elapsed() >= self.claim_budget {
+                let rest = &rows[i..];
+                let parked_rest = rest.iter().filter(|r| self.parked.contains(&r.id)).count();
+                // 放著不理的照樣數進 `parked`（跟沒被切斷的輪一樣），其餘才算留到下一輪。
+                report.parked += u32::try_from(parked_rest).unwrap_or(u32::MAX);
+                report.deferred = u32::try_from(rest.len() - parked_rest).unwrap_or(u32::MAX);
+                self.resume_after = last_done;
+                cut = true;
+                break;
+            }
+            last_done = Some(row.id);
+            let outcome = match self.claim(now, row) {
                 Ok(o) => o,
                 Err(StoreError::Closed) => return Err(StoreError::Closed),
                 Err(e) => Outcome::Retry(e.to_string()),
@@ -252,6 +319,9 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
                 Outcome::Retry(why) => report.errors.push(say(&why)),
             }
         }
+        if !cut {
+            self.resume_after = None;
+        }
         match self.reader.waiting_parents() {
             Ok(parents) => {
                 for p in parents {
@@ -265,6 +335,11 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         // 工人剛交回的先收，再判開始與逾時。
         self.push_starts(now, &mut report)?;
         self.check_timeouts(now, &mut report)?;
+        let wrote_now = self.store.spent();
+        report.writes = (
+            wrote_now.0.saturating_sub(wrote.0),
+            u64::try_from(wrote_now.1.saturating_sub(wrote.1).as_millis()).unwrap_or(u64::MAX),
+        );
         Ok(report)
     }
 

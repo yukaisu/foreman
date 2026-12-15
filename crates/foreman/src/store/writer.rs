@@ -15,6 +15,9 @@
 //! - 寫入的執行緒刻意不印任何摘要行：它沒有自己的輸出，常駐那條線加。
 //! - 記帳（`Handle::ledger`）只改每次執行那一列，成功也不發通知、不加版本號。它跟交結果、重派走同一條
 //!   寫入的執行緒，一件一件做，所以一列收尾之後才到的記帳改不到它（條件帶 `ended_at IS NULL`）。
+//!   好幾筆記帳可以包成一次寫入（`Handle::ledger_many`）：同一個交易，只等一次磁碟確認；任一筆出錯整批退回。
+//! - 每個 `Handle` 的複本共用一組計數（`Handle::spent`）：送出要求到收到回覆的次數與累計時間，給印「慢的那一輪
+//!   時間花在哪」用。指令通道那條執行緒用的也是複本，它同時寫的也算進去（只會讓數字偏大，不影響任何判斷）。
 
 use super::schema;
 use super::{
@@ -32,8 +35,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 /// 現在幾點；測試傳固定的時間。
 pub type Clock = Box<dyn Fn() -> Millis + Send>;
@@ -52,6 +58,8 @@ enum Request {
     Subscribe(Sender<Changed>),
     /// 記帳：只改每次執行那一列，成功也不發通知。
     Ledger(Box<LedgerAct>, SyncSender<Result<bool, StoreError>>),
+    /// 好幾筆記帳包成一個交易。
+    LedgerMany(Vec<LedgerAct>, SyncSender<Result<Vec<bool>, StoreError>>),
     /// 發布步驟表、取消試用：不動工作，不發通知。
     Publish(
         Box<(Publish, By)>,
@@ -68,12 +76,21 @@ enum Request {
 pub struct Writer {
     tx: Sender<Request>,
     thread: Option<JoinHandle<()>>,
+    spent: Arc<Spent>,
 }
 
 /// 給別的執行緒送要求用。
 #[derive(Clone)]
 pub struct Handle {
     tx: Sender<Request>,
+    spent: Arc<Spent>,
+}
+
+/// 等寫入回覆的次數與累計奈秒，所有 `Handle` 複本共用。只加不減，讀的一方自己相減。
+#[derive(Debug, Default)]
+struct Spent {
+    count: AtomicU64,
+    nanos: AtomicU64,
 }
 
 /// 鎖檔的路徑：資料檔真正的位置後面加 `.lock`。同一個檔換一條路徑開（符號連結、相對路徑）
@@ -160,12 +177,14 @@ impl Writer {
         Ok(Writer {
             tx,
             thread: Some(thread),
+            spent: Arc::default(),
         })
     }
 
     pub fn handle(&self) -> Handle {
         Handle {
             tx: self.tx.clone(),
+            spent: Arc::clone(&self.spent),
         }
     }
 }
@@ -183,51 +202,31 @@ impl Handle {
     /// 開一件工作。`Opening::Undecided` 停在「等開始」、去處還沒決定；`Opening::StartNow` 去處本週、
     /// 算按過開始，同一筆寫入裡就開始走。回新工作的編號。
     pub fn open_job(&self, new: NewJob) -> Result<JobId, StoreError> {
-        let (reply, answer) = mpsc::sync_channel(1);
-        self.tx
-            .send(Request::OpenJob(Box::new(new), reply))
-            .map_err(|_| StoreError::Closed)?;
-        answer.recv().map_err(|_| StoreError::Closed)?
+        self.ask(|reply| Request::OpenJob(Box::new(new), reply))
     }
 
     /// 開一批子工作（大工作走到開子工作那一格時，巡查送）。見 `open_children` 的說明；
     /// 開好了每件發一則「資料變了」（版本 1），大工作沒變、不發。
     pub fn open_children(&self, req: OpenChildren) -> Result<Opened, StoreError> {
-        let (reply, answer) = mpsc::sync_channel(1);
-        self.tx
-            .send(Request::OpenChildren(Box::new(req), reply))
-            .map_err(|_| StoreError::Closed)?;
-        answer.recv().map_err(|_| StoreError::Closed)?
+        self.ask(|reply| Request::OpenChildren(Box::new(req), reply))
     }
 
     /// 這件工作發生了一件事：照凍結的表算、連走到要等外面、一次寫進去。人按的帶他看到的版本號，
     /// 對不上回 `Stale`；照表不收回 `Refused`。被拒絕時什麼都沒寫、不發通知。
     pub fn apply(&self, act: Act) -> Result<Applied, StoreError> {
-        let (reply, answer) = mpsc::sync_channel(1);
-        self.tx
-            .send(Request::Apply(Box::new(act), reply))
-            .map_err(|_| StoreError::Closed)?;
-        answer.recv().map_err(|_| StoreError::Closed)?
+        self.ask(|reply| Request::Apply(Box::new(act), reply))
     }
 
     /// 改去處或按〔開始〕。人按的帶他看到的版本號，對不上回 `Stale`；現在不能這樣動回 `Refused`。
     /// 被拒絕時什麼都沒寫、不發通知。
     pub fn move_job(&self, act: MoveAct) -> Result<Applied, StoreError> {
-        let (reply, answer) = mpsc::sync_channel(1);
-        self.tx
-            .send(Request::Move(Box::new(act), reply))
-            .map_err(|_| StoreError::Closed)?;
-        answer.recv().map_err(|_| StoreError::Closed)?
+        self.ask(|reply| Request::Move(Box::new(act), reply))
     }
 
     /// 改標題或主線。人按的帶他看到的版本號，對不上回 `Stale`；改成跟現在一樣回 `Refused(NotNow)`；
     /// 狀態讀不回來回 `BadState`。被拒絕時什麼都沒寫、不發通知。
     pub fn edit_job(&self, act: EditAct) -> Result<Applied, StoreError> {
-        let (reply, answer) = mpsc::sync_channel(1);
-        self.tx
-            .send(Request::Edit(Box::new(act), reply))
-            .map_err(|_| StoreError::Closed)?;
-        answer.recv().map_err(|_| StoreError::Closed)?
+        self.ask(|reply| Request::Edit(Box::new(act), reply))
     }
 
     /// 把工作換到同一張表的另一版。修改次數對不上回 `Stale`；沒這一版回 `NoSuchVersion`；
@@ -252,39 +251,59 @@ impl Handle {
     /// 標一筆要做的事做完了。只改 `effects`：工作的版本號不加、不發通知；已經標過的再標一次照樣回 Ok、
     /// 時間留第一次的。沒有這筆回 `NoSuchEffect`。
     pub fn mark_done(&self, effect: EffectId) -> Result<(), StoreError> {
-        let (reply, answer) = mpsc::sync_channel(1);
-        self.tx
-            .send(Request::MarkDone(effect, reply))
-            .map_err(|_| StoreError::Closed)?;
-        answer.recv().map_err(|_| StoreError::Closed)?
+        self.ask(|reply| Request::MarkDone(effect, reply))
     }
 
     /// 記帳：借出、續期、標成不在。回 `true` 是改到那一列；`false` 是這次執行已經結束或沒有這一列
     /// （呼叫的一方靠它判斷「已經結束，不要起工人」，所以不當成錯）。不加版本號、不發通知。
     pub fn ledger(&self, act: LedgerAct) -> Result<bool, StoreError> {
+        self.ask(|reply| Request::Ledger(Box::new(act), reply))
+    }
+
+    /// 好幾筆記帳包成一次寫入（一個交易、只等一次磁碟確認），每筆照 `ledger` 的規則寫，回每筆有沒有改到。
+    /// 任一筆出錯整批退回、回那個錯。空的不送、回空的。
+    pub fn ledger_many(&self, acts: Vec<LedgerAct>) -> Result<Vec<bool>, StoreError> {
+        if acts.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.ask(|reply| Request::LedgerMany(acts, reply))
+    }
+
+    /// 到現在為止（所有複本合計）等寫入回覆的次數與累計時間。
+    pub fn spent(&self) -> (u64, Duration) {
+        (
+            self.spent.count.load(Ordering::Relaxed),
+            Duration::from_nanos(self.spent.nanos.load(Ordering::Relaxed)),
+        )
+    }
+
+    /// 送一個要求、等回覆，順便記次數與時間。寫入的執行緒已經結束回 `Closed`。
+    fn ask<T>(
+        &self,
+        make: impl FnOnce(SyncSender<Result<T, StoreError>>) -> Request,
+    ) -> Result<T, StoreError> {
+        let began = Instant::now();
         let (reply, answer) = mpsc::sync_channel(1);
-        self.tx
-            .send(Request::Ledger(Box::new(act), reply))
-            .map_err(|_| StoreError::Closed)?;
-        answer.recv().map_err(|_| StoreError::Closed)?
+        let result = self
+            .tx
+            .send(make(reply))
+            .map_err(|_| StoreError::Closed)
+            .and_then(|()| answer.recv().map_err(|_| StoreError::Closed))
+            .and_then(|r| r);
+        let took = u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        self.spent.count.fetch_add(1, Ordering::Relaxed);
+        self.spent.nanos.fetch_add(took, Ordering::Relaxed);
+        result
     }
 
     /// 發布一份步驟表（規則見 `publish_table`）。不動任何工作，不發通知。
     pub fn publish_table(&self, p: Publish, by: By) -> Result<Published, StoreError> {
-        let (reply, answer) = mpsc::sync_channel(1);
-        self.tx
-            .send(Request::Publish(Box::new((p, by)), reply))
-            .map_err(|_| StoreError::Closed)?;
-        answer.recv().map_err(|_| StoreError::Closed)?
+        self.ask(|reply| Request::Publish(Box::new((p, by)), reply))
     }
 
     /// 取消一張表的試用版；沒有試用版回 `Table { why: NoTrial }`。不動任何工作，不發通知。
     pub fn drop_trial(&self, d: DropTrial, by: By) -> Result<Dropped, StoreError> {
-        let (reply, answer) = mpsc::sync_channel(1);
-        self.tx
-            .send(Request::DropTrial(Box::new((d, by)), reply))
-            .map_err(|_| StoreError::Closed)?;
-        answer.recv().map_err(|_| StoreError::Closed)?
+        self.ask(|reply| Request::DropTrial(Box::new((d, by)), reply))
     }
 
     /// 之後每次寫成功都收到一則通知。
@@ -354,6 +373,9 @@ fn serve(mut conn: Connection, lock: File, clock: Clock, rx: Receiver<Request>) 
             }
             Request::Ledger(act, reply) => {
                 let _ = reply.send(ledger(&conn, clock(), &act));
+            }
+            Request::LedgerMany(acts, reply) => {
+                let _ = reply.send(ledger_many(&mut conn, clock(), &acts));
             }
             Request::Publish(p, reply) => {
                 let (p, by) = *p;
@@ -442,6 +464,21 @@ fn ledger(conn: &Connection, now: Millis, act: &LedgerAct) -> Result<bool, Store
         )?,
     };
     Ok(changed == 1)
+}
+
+/// 好幾筆記帳在同一個交易裡逐筆照 `ledger` 寫，一次 commit；任一筆出錯整批退回。
+fn ledger_many(
+    conn: &mut Connection,
+    now: Millis,
+    acts: &[LedgerAct],
+) -> Result<Vec<bool>, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut changed = Vec::with_capacity(acts.len());
+    for act in acts {
+        changed.push(ledger(&tx, now, act)?);
+    }
+    tx.commit()?;
+    Ok(changed)
 }
 
 /// 開一件工作：檢查和寫入都在這裡。任何一項不過就什麼都沒寫。

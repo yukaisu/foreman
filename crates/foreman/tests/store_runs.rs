@@ -920,3 +920,93 @@ fn t10_lend_records_the_worker_process_and_none_keeps_it() {
         .unwrap();
     assert_eq!(b.run(job, 1).proc, None, "只有一欄有值卻讀成記過");
 }
+
+#[test]
+fn t11_ledger_many_writes_every_renewal_in_one_go() {
+    let b = bench("runs-ledger-many");
+    let jobs = [
+        b.open_runs_job("一"),
+        b.open_runs_job("二"),
+        b.open_runs_job("三"),
+    ];
+    for job in jobs {
+        assert!(b.ledger(job, 1, lend(sec(60))));
+    }
+    b.dial.set(sec(20));
+    let (count, _) = b.h().spent();
+    let acts = jobs
+        .iter()
+        .map(|&job| LedgerAct {
+            job,
+            run: 1,
+            write: renew(sec(80), Some(sec(19))),
+        })
+        .collect();
+    assert_eq!(b.h().ledger_many(acts).unwrap(), vec![true; 3]);
+    assert_eq!(b.h().spent().0, count + 1, "三筆續期只送了一次");
+    for job in jobs {
+        let r = b.run(job, 1);
+        assert_eq!(
+            (r.lease_until, r.last_output_at),
+            (Some(sec(80)), Some(sec(19)))
+        );
+    }
+    assert!(
+        b.h().ledger_many(Vec::new()).unwrap().is_empty(),
+        "空的回空的"
+    );
+    assert_eq!(b.h().spent().0, count + 1, "空的不送");
+}
+
+#[test]
+fn t12_ledger_many_skips_a_finished_run_and_writes_the_rest() {
+    let b = bench("runs-ledger-many-ended");
+    let (open, ended) = (b.open_runs_job("還開著"), b.open_runs_job("結束了"));
+    assert!(b.ledger(open, 1, lend(sec(60))));
+    assert!(b.ledger(ended, 1, lend(sec(60))));
+    b.send(ended, passed(1, None));
+    let before = b.run(ended, 1);
+    b.dial.set(sec(10));
+    let acts = [open, ended]
+        .iter()
+        .map(|&job| LedgerAct {
+            job,
+            run: 1,
+            write: renew(sec(90), None),
+        })
+        .collect();
+    assert_eq!(b.h().ledger_many(acts).unwrap(), vec![true, false]);
+    assert_eq!(b.run(open, 1).lease_until, Some(sec(90)));
+    assert_eq!(b.run(ended, 1), before, "已經結束的列被改了");
+}
+
+#[test]
+fn t13_ledger_many_rolls_back_everything_when_one_fails() {
+    let b = bench("runs-ledger-many-fail");
+    let (good, bad) = (b.open_runs_job("寫得進"), b.open_runs_job("寫不進"));
+    assert!(b.ledger(good, 1, lend(sec(60))));
+    assert!(b.ledger(bad, 1, lend(sec(60))));
+    let conn = Connection::open(&b.db).unwrap();
+    conn.execute_batch(&format!(
+        "CREATE TRIGGER test_fail BEFORE UPDATE ON runs WHEN NEW.job_id = {bad} \
+         BEGIN SELECT RAISE(ABORT, '測試故意讓這筆失敗'); END;"
+    ))
+    .unwrap();
+    b.dial.set(sec(10));
+    let acts = [good, bad]
+        .iter()
+        .map(|&job| LedgerAct {
+            job,
+            run: 1,
+            write: renew(sec(90), None),
+        })
+        .collect();
+    let got = b.h().ledger_many(acts);
+    assert!(matches!(got, Err(StoreError::Db(_))), "{got:?}");
+    assert_eq!(
+        b.run(good, 1).lease_until,
+        Some(sec(60)),
+        "失敗時前面那筆沒退回"
+    );
+    conn.execute_batch("DROP TRIGGER test_fail;").unwrap();
+}

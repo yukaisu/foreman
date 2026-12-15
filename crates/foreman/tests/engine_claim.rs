@@ -11,6 +11,9 @@
 //!    改用執行編號 → (b) 紅。
 //! 7. 重送結果不會變的錯「放著」：只記一次錯，之後每輪跳過、不標做完。
 //! 8. 開子工作那筆：大工作不在本週時留著不領；大工作放棄之後比過執行編號就標做完。
+//! 9. 一輪處理要做的事有時間上限：交工人每次要 0.2 秒、上限 0.3 秒，每輪交 1～2 件（機器忙時第一件就可能超過）、其餘留到下一輪，照編號接著交；上限很大時一輪交完。
+//! 10. 叫停也一樣受上限管：每輪叫停 1～2 件，其餘留到下一輪接著叫停。
+//! 11. 輪流起頭：前 3 件一直起不來時，第 4 件照樣在幾輪內交出去，前 3 件被交的次數平均。
 //!
 //! 保護不到：在每種交界砍掉重開（`engine_crash.rs`）；開子工作那筆真的去開子工作（`engine_children.rs`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -30,6 +33,7 @@ use foreman::store::{Actor, JobId, Move, Shelf};
 use foreman_core::decide::{Event, Status, Why};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use store_common::{
     child, drop_job, move_to, passed, send, started_walk_job, temp_dir, ticking_clock,
 };
@@ -318,4 +322,129 @@ fn open_children_of_a_dropped_job_is_cleared() {
     say(1, &r);
     assert_eq!(r.not_yet, 0);
     assert!(open_effects(&db).is_empty(), "放棄後開子工作那筆標做完");
+}
+
+/// 開 `n` 件只有一格 AI 的工作。
+fn open_ai(h: &Handle, n: usize) -> Vec<JobId> {
+    (0..n)
+        .map(|i| h.open_job(started(AI1, &format!("AI {i}"))).unwrap())
+        .collect()
+}
+
+/// 交過工人的工作（照交的先後，不重複算同一件的第二次）。
+fn started_jobs(hand: &ScriptHand) -> Vec<JobId> {
+    hand.starts.iter().map(|s| s.0).collect()
+}
+
+/// 巡到 `jobs` 每件都交過（`seen` 從 hand 拿交過的那幾件）為止，每輪查：至少做一筆、不是一輪做完
+/// （`delay` 0.2 秒、上限 0.3 秒時一輪最多 2 筆）、`deferred` 是還沒做的筆數、照編號接著做不跳過也不重複。
+/// 不斷言每輪剛好幾筆：機器忙時第一筆可能就超過上限，那輪只做一筆。回巡了幾輪。
+fn claim_in_slices(
+    e: &mut Engine<Handle, ScriptHand, AppendLog>,
+    jobs: &[JobId],
+    from: i64,
+    seen: impl Fn(&ScriptHand) -> Vec<JobId>,
+) -> i64 {
+    let mut round = from;
+    while seen(e.hand()).len() < jobs.len() {
+        assert!(
+            round - from < 10,
+            "巡了 10 輪還沒做完：{:?}",
+            seen(e.hand())
+        );
+        let before = seen(e.hand()).len();
+        let report = e.tick(at(round)).unwrap();
+        let now = seen(e.hand()).len();
+        let did = now - before;
+        assert!((1..=2).contains(&did), "第 {round} 輪做了 {did} 筆");
+        assert_eq!(report.done as usize, did);
+        assert_eq!(
+            report.deferred as usize,
+            jobs.len() - now,
+            "第 {round} 輪留到下一輪的筆數"
+        );
+        assert_eq!(seen(e.hand()), jobs[..now].to_vec(), "沒照編號接著做");
+        round += 1;
+    }
+    round - from
+}
+
+#[test]
+fn row_09_claiming_stops_at_the_time_budget_and_resumes_next_round() {
+    let (db, writer) = setup("claim-budget-start");
+    let h = writer.handle();
+    let jobs = open_ai(&h, 5);
+    let hand = ScriptHand::default();
+    hand.delay.set(Duration::from_millis(200));
+    let mut e = engine(&db, &h, hand).with_claim_budget(Duration::from_millis(300));
+    let rounds = claim_in_slices(&mut e, &jobs, 0, started_jobs);
+    assert!(
+        rounds >= 3,
+        "5 件每件 0.2 秒、上限 0.3 秒，至少要 3 輪，只巡了 {rounds} 輪"
+    );
+    assert!(open_effects(&db).is_empty());
+
+    // 上限很大時一輪交完。
+    let (db, writer) = setup("claim-budget-start-big");
+    let h = writer.handle();
+    let jobs = open_ai(&h, 5);
+    let hand = ScriptHand::default();
+    hand.delay.set(Duration::from_millis(200));
+    let mut e = engine(&db, &h, hand).with_claim_budget(Duration::from_secs(60));
+    let only = e.tick(at(0)).unwrap();
+    assert_eq!((only.done, only.deferred), (5, 0));
+    assert_eq!(started_jobs(e.hand()), jobs);
+}
+
+#[test]
+fn row_10_stops_are_also_cut_at_the_time_budget() {
+    let (db, writer) = setup("claim-budget-stop");
+    let h = writer.handle();
+    let jobs = open_ai(&h, 5);
+    let hand = ScriptHand::default();
+    let delay = hand.delay.clone();
+    let mut e = engine(&db, &h, hand).with_claim_budget(Duration::from_secs(60));
+    assert_eq!(e.tick(at(0)).unwrap().done, 5, "先把 5 件都交出去");
+    for job in &jobs {
+        drop_job(&h, *job, "不做了", P).unwrap();
+    }
+    delay.set(Duration::from_millis(200));
+    e.set_claim_budget(Duration::from_millis(300));
+    let stopped = |hand: &ScriptHand| hand.stops.iter().map(|s| s.0).collect::<Vec<JobId>>();
+    let rounds = claim_in_slices(&mut e, &jobs, 1, stopped);
+    assert!(rounds >= 3, "叫停也要分輪做，只巡了 {rounds} 輪");
+    assert!(open_effects(&db).is_empty());
+}
+
+#[test]
+fn row_11_items_that_never_go_through_do_not_block_the_rest() {
+    let (db, writer) = setup("claim-budget-rotate");
+    let h = writer.handle();
+    let jobs = open_ai(&h, 4);
+    let hand = ScriptHand {
+        never: jobs[..3].iter().copied().collect(),
+        ..ScriptHand::default()
+    };
+    hand.delay.set(Duration::from_millis(200));
+    let mut e = engine(&db, &h, hand).with_claim_budget(Duration::from_millis(300));
+
+    // 每輪至少交 1 件，輪流的話第 4 件最晚第 4 輪輪到；不輪流的話一直卡在前 3 件。
+    let mut round = 0;
+    while !started_jobs(e.hand()).contains(&jobs[3]) {
+        assert!(round < 4, "第 4 件 4 輪內沒輪到：{:?}", e.hand().starts);
+        e.tick(at(round)).unwrap();
+        round += 1;
+    }
+    for r in 0..5 {
+        e.tick(at(round + r)).unwrap();
+    }
+    let counts: Vec<usize> = jobs[..3]
+        .iter()
+        .map(|j| started_jobs(e.hand()).iter().filter(|s| *s == j).count())
+        .collect();
+    let (lo, hi) = (counts.iter().min().unwrap(), counts.iter().max().unwrap());
+    assert!(
+        hi - lo <= 1,
+        "一直起不來的那幾件被交的次數不平均：{counts:?}"
+    );
 }

@@ -1,0 +1,19 @@
+#!/bin/sh
+# 模擬系統服務變慢：每次先多等 FOREMAN_SLOW_SYSTEMD 秒（預設 0.03），再叫 PATH 裡真的同名程式。
+# 用法：PATH 前面放這個資料夾跑千件版，見 tests/swap_kill.rs 檔頭與 README〈換新版加上亂砍〉。
+# systemctl 與 systemd-run 兩份內容一樣（tests/swap_kill.rs 比對）；找到的還是自己就回 127，不會一直叫到自己。
+sleep "${FOREMAN_SLOW_SYSTEMD:-0.03}"
+me=${0##*/}
+here=$(cd "${0%/*}" && pwd -P)
+rest=
+IFS=:
+for d in $PATH; do
+    [ -n "$d" ] && [ "$(cd "$d" 2>/dev/null && pwd -P)" = "$here" ] && continue
+    rest=${rest:+$rest:}$d
+done
+unset IFS
+PATH=$rest
+real=$(command -v "$me") || { echo "slow-systemd：PATH 裡找不到真的 $me" >&2; exit 127; }
+case $real in /*) ;; *) echo "slow-systemd：PATH 裡找不到真的 $me" >&2; exit 127 ;; esac
+[ "$(cd "${real%/*}" && pwd -P)" = "$here" ] && { echo "slow-systemd：找到的 $me 還是自己" >&2; exit 127; }
+exec "$real" "$@"
