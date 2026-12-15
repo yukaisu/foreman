@@ -5,15 +5,17 @@
 //! 期望的格子序號照格子名字從表裡查，不抄數字。
 //! 新增一種狀態或停下原因時，`names!` 產生的 match 先編譯不過；補了一列，名字就在清單裡，
 //! 這裡沒有一件走到它就紅。
+//! 格式 2 的表另有一份假表，六種關卡標的字（`ask`）與一格沒標的各停一次，比分到的類別與等不等你按開始。
 //! 保護不到：讀資料檔、從何時開始等你、經資料檔真的送出收不收（`crates/foreman/tests/store_read_each.rs`）；
 //! 回的類別跟畫面格式說明對不對得上（`crates/foreman/tests/needs_you_format.rs`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman_core::decide::{ChildSpec, Event, Job, Status, Why, decide, new_job};
 use foreman_core::needs_you::{
-    Can, FailedHow, OpenQuestion, Waiting, YouKind, YouNeed, needs_you, touches_ui,
+    Can, FailedHow, GateAsk, GateKind, OpenQuestion, Waiting, YouKind, YouNeed, gate_ask,
+    needs_you, touches_ui, waiting_start,
 };
-use foreman_core::table::{FactType, Table, Value, parse};
+use foreman_core::table::{ASKS, FactType, Table, Value, parse};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// 寫計畫（交子工作清單）→ 有 flag 才算 m → 要 m 大於 0 才做 → 關卡 → 開子工作 → 收尾。
@@ -218,6 +220,7 @@ fn cases(t: &Table) -> Vec<Case> {
     case("在跑、只有舊執行的題", j, old, None);
 
     let g = at_gate(t);
+    assert!(!waiting_start(t, &g), "格式 1 的關卡不會是等你按開始");
     let want = YouNeed {
         step: at(t, "ok"),
         waiting: Waiting::GateUnknown,
@@ -471,6 +474,20 @@ fn kind_other_and_blocks_ai_follow_what_it_waits_for() {
         assert_eq!(n.other(), other, "{:?}", n.waiting);
         assert!(n.blocks_ai(), "{:?} 應該擋 AI", n.waiting);
     }
+    // 關卡標了種類：同名類別，只有合併不擋 AI。
+    let gates = [
+        (GateKind::ConfirmDirection, YouKind::ConfirmDirection, true),
+        (GateKind::ApprovePlan, YouKind::ApprovePlan, true),
+        (GateKind::Mockup, YouKind::Mockup, true),
+        (GateKind::FirstTake, YouKind::FirstTake, true),
+        (GateKind::Merge, YouKind::Merge, false),
+    ];
+    for (g, kind, blocks) in gates {
+        let n = need(Waiting::Gate { kind: g });
+        assert_eq!(n.kind(), kind, "{g:?}");
+        assert_eq!(n.other(), None, "{g:?}");
+        assert_eq!(n.blocks_ai(), blocks, "{g:?}");
+    }
     assert_eq!(FailedHow::NotPassed.code(), "not_passed");
     assert_eq!(FailedHow::NotFinished.code(), "not_finished");
 }
@@ -484,4 +501,141 @@ fn touches_ui_reads_the_ui_fact() {
     assert_eq!(touches_ui(&j), Some(false));
     j.facts.remove("ui");
     assert_eq!(touches_ui(&j), None, "表沒宣告 ui 時給 None");
+}
+
+/// 格式 2：每種 `ask` 一關，加一關沒寫 `ask` 的；進度段與這裡無關，只標一格讓表像真的。
+const TABLE2: &str = r#"format = 2
+name = "t2"
+title = "關卡分種類"
+
+[[step]]
+id = "dir"
+kind = "gate"
+title = "方向"
+ask = "confirm_direction"
+progress = "plan"
+
+[[step]]
+id = "plan"
+kind = "ai"
+prompt = "plan.md"
+
+[[step]]
+id = "approve"
+kind = "gate"
+title = "核准計畫"
+ask = "approve_plan"
+reject_to = "plan"
+
+[[step]]
+id = "mock"
+kind = "gate"
+title = "示意圖"
+ask = "mockup"
+
+[[step]]
+id = "start"
+kind = "gate"
+title = "等你按開始"
+ask = "start"
+
+[[step]]
+id = "first"
+kind = "gate"
+title = "初步看法"
+ask = "first_take"
+
+[[step]]
+id = "plain"
+kind = "gate"
+title = "沒標種類"
+
+[[step]]
+id = "merge"
+kind = "gate"
+title = "合併"
+ask = "merge"
+"#;
+
+/// 照格式 2 的表從頭走到底：跑的格子都過、關卡都核准，回每次停在關卡時的格子名與工作。
+fn gate_stops(t: &Table) -> Vec<(String, Job)> {
+    let mut j = send(t, &new_job(t, BTreeMap::new()).unwrap(), Event::Start);
+    let mut out = Vec::new();
+    loop {
+        match &j.status {
+            Status::WaitingYou {
+                step,
+                why: Why::Gate,
+                ..
+            } => {
+                out.push((t.steps[*step].id.clone(), j.clone()));
+                j = send(t, &j, Event::Approve { run: run(&j) });
+            }
+            Status::Running { .. } => j = send(t, &j, passed(run(&j), &[], None)),
+            Status::Done => return out,
+            other => panic!("走到意外的狀態 {other:?}"),
+        }
+    }
+}
+
+/// 一關期望的答案：格子名、等你類別與擋不擋 AI（`None` 是不等你）、等不等你按開始、`other`。
+type Want = (
+    &'static str,
+    Option<(YouKind, bool)>,
+    bool,
+    Option<&'static str>,
+);
+
+#[test]
+fn format_2_gates_split_by_what_they_ask() {
+    let t = parse(TABLE2).unwrap_or_else(|p| panic!("測試裡的表寫錯：{p:#?}"));
+    let want: [Want; 7] = [
+        ("dir", Some((YouKind::ConfirmDirection, true)), false, None),
+        ("approve", Some((YouKind::ApprovePlan, true)), false, None),
+        ("mock", Some((YouKind::Mockup, true)), false, None),
+        ("start", None, true, None),
+        ("first", Some((YouKind::FirstTake, true)), false, None),
+        (
+            "plain",
+            Some((YouKind::Other, true)),
+            false,
+            Some("gate_unknown"),
+        ),
+        ("merge", Some((YouKind::Merge, false)), false, None),
+    ];
+    let stops = gate_stops(&t);
+    assert_eq!(
+        stops.len(),
+        7,
+        "七關都該停一次：{:?}",
+        stops.iter().map(|s| &s.0).collect::<Vec<_>>()
+    );
+    for ((id, job), (want_id, you, start, other)) in stops.iter().zip(want) {
+        assert_eq!(id, want_id);
+        let got = needs_you(&t, job, &[]);
+        assert_eq!(
+            got.as_ref().map(|n| (n.kind(), n.blocks_ai())),
+            you,
+            "「{id}」分錯"
+        );
+        assert_eq!(got.as_ref().and_then(|n| n.other()), other, "「{id}」");
+        if let Some(n) = &got {
+            assert_eq!(
+                n.can,
+                vec![Can::Approve, Can::Reject],
+                "「{id}」收的回應不該變"
+            );
+        }
+        assert_eq!(waiting_start(&t, job), start, "「{id}」等不等你按開始");
+    }
+}
+
+/// `ask` 准寫的每個字都有對應；漏寫一個會落到「沒標」。
+#[test]
+fn every_ask_word_has_a_meaning() {
+    for w in ASKS {
+        assert_ne!(gate_ask(Some(w)), GateAsk::Unknown, "「{w}」沒有對應");
+    }
+    assert_eq!(gate_ask(None), GateAsk::Unknown);
+    assert_eq!(gate_ask(Some("start")), GateAsk::Start);
 }

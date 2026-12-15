@@ -10,8 +10,9 @@ use super::{
     StoreError, TableRow, TableVersion, Unreadable, You,
 };
 use foreman_core::decide::{Job, Status};
-use foreman_core::needs_you::{OpenQuestion, Waiting, needs_you};
+use foreman_core::needs_you::{OpenQuestion, Waiting, needs_you, waiting_start};
 use foreman_core::place::Place;
+use foreman_core::progress::progress;
 use foreman_core::snapshot::{self, Frozen, Snapshot};
 use foreman_core::start::Waited;
 use foreman_core::table::Body;
@@ -552,8 +553,8 @@ impl Reader {
         snapshot::thaw(fingerprint, &body).map_err(StoreError::BadSnapshot)
     }
 
-    /// 一件工作讀到底：驗父工作兩欄 → 轉狀態 → 讀要等的 →（做完、取消到此為止）→ 讀回凍結的表
-    /// → 讀沒答的題 → 算要不要你出手。
+    /// 一件工作讀到底：驗父工作兩欄 → 轉狀態 → 讀要等的 →（做完、取消到此為止；做完的另讀一次表
+    /// 只為進度格，讀壞不連累）→ 讀回凍結的表 → 讀沒答的題 → 算要不要你出手、進度格、等不等你按開始。
     /// 這件自己的錯（`BadState`、`BadSnapshot`、`NoSuchSnapshot`）放進 `Read::Unreadable`；
     /// 資料庫本身的錯往外回，那是後端壞了，不是這一件壞了。
     fn read_one(&self, raw: RawRow) -> Result<Read, StoreError> {
@@ -605,12 +606,31 @@ impl Reader {
             dropped_reason: raw.dropped_reason.clone(),
             merged_into: raw.merged_into,
         };
-        // 做完、取消的不讀回表：它們不會再等你，讀回只會在檢查變嚴時讓早就收掉的工作一起冒出讀不出來。
+        // 判等你不讀回表：做完、取消的不會再等你，讀回壞掉的表只會讓早就收掉的工作一起冒出讀不出來。
+        // 做完的只為進度格另讀一次，讀壞了進度格空著、那件照樣讀得出來；讀了也不放進 `table`
+        // （有表代表這件照表判等你、收回應，`show` 也靠它是 `None` 才自己補讀）。
         if done {
+            let progress = match row.job.status {
+                Status::Done => match self.frozen(&row.fingerprint) {
+                    Ok(f) => progress(&f.table, &row.job),
+                    Err(StoreError::BadSnapshot(_) | StoreError::NoSuchSnapshot(_)) => None,
+                    Err(e) => return Err(e),
+                },
+                Status::Cancelled => None,
+                // 其他狀態不會進這段（`done` 只含上面兩種）；不寫 `_`，狀態多一種時這裡編不過。
+                Status::Pending
+                | Status::Ready { .. }
+                | Status::Running { .. }
+                | Status::WaitingYou { .. }
+                | Status::WaitingChildren { .. }
+                | Status::Halted { .. } => None,
+            };
             return Ok(Readable {
                 row,
                 table: None,
                 you: None,
+                progress,
+                waiting_start: false,
             });
         }
         let table = self.frozen(&row.fingerprint)?.table;
@@ -643,10 +663,14 @@ impl Reader {
                 Some(You { need, since })
             }
         };
+        let progress = progress(&table, &row.job);
+        let waiting_start = waiting_start(&table, &row.job);
         Ok(Readable {
             row,
             table: Some(table),
             you,
+            progress,
+            waiting_start,
         })
     }
 
