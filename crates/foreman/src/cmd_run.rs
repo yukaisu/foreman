@@ -19,13 +19,15 @@
 //!   `--ai claude` 叫真的 Claude Code，而且只用在這台機器驗過的那一份（`claude_versions.rs`）：啟動時在 PATH 找到 `claude`
 //!   （找不到結束碼 2）、讀它的版本，照判斷表決定用哪一份。PATH 上那支沒驗過、有驗過的舊版就先用舊版並印一行；
 //!   一份驗過的都沒有就先在前景跑 `claude-check` 的每一項（約 3 分鐘），驗不過結束碼 78（`exit::CLAUDE_UNTESTED`），
-//!   驗到一半按 Ctrl-C 結束碼 0、不寫紀錄。巡查中正在用的那一份被刪掉也以 78 結束
-//!   （退回上一個驗過的、開著時發現新版並換過去，由之後的功能接）。`--ai-path-prepend` 的資料夾排到 AI 的 PATH 最前面。
+//!   驗到一半按 Ctrl-C 結束碼 0、不寫紀錄。開著時每 10 分鐘（`--claude-every`）看一次版本：新版在背景驗、過了之後新派的工人
+//!   改用新版；正在用的那一份被刪掉或手動重驗沒過時退回上一個驗過的，沒有才以 78 結束（`claude_keeper.rs`）。
+//!   開場先收掉上次背景驗到一半被強制砍留下的驗的工人。`--ai-path-prepend` 的資料夾排到 AI 的 PATH 最前面。
 //!   登入有沒有過期這裡驗不到，過期時第一格以「Claude Code 回報出錯」停下。每次執行的資料夾放在資料檔旁邊的 `<資料檔名>-runs/`（`runs_dir`），
 //!   AI 做事的資料夾放在 `<資料檔名>-work/`（`work_dir`，每件工作一個）。
 //! - 被砍掉或重開後，還在跑的工人照樣做；重開後第一輪核對它們是不是當初起的那一支，
 //!   印「接回工人 N 個」或「對不上收掉 N 個」（`worker::watch` 檔頭「重開後核對」）。
 
+use crate::claude_keeper::{self, Keeper, Pinned, Real, check_cmd, said_key, why_text};
 use crate::claude_versions::{self, Action, Detector, Passed, Paths, Why};
 use crate::cmd_job::{self, Ctx};
 use crate::cmd_table::say;
@@ -38,7 +40,7 @@ use crate::store::read::Reader;
 use crate::store::writer::Writer;
 use crate::worker::message::AiKind;
 use crate::worker::service::Systemd;
-use crate::worker::watch::{Config, Watcher};
+use crate::worker::watch::{AiProgram, Config, Watcher};
 use signal_hook::consts::{SIGINT, SIGTERM};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -71,6 +73,8 @@ pub struct Opts {
     pub ai: Ai,
     /// 排到 AI 的 PATH 最前面的資料夾（`--ai-path-prepend`，只有 `--ai claude` 用得到）。
     pub prepend: Option<PathBuf>,
+    /// 開著時每幾毫秒看一次 Claude Code 的版本（`--claude-every`，測試用；只有 `--ai claude` 用得到）。
+    pub claude_every: u64,
 }
 
 /// AI 格子交給誰做。預設是假 AI：現有測試與砍不壞的驗收都靠它；真的工作開始時再改預設。
@@ -88,20 +92,20 @@ enum Chosen {
     Claude { program: String, path_env: String },
 }
 
-/// 照判斷表決定之後實際怎麼起 AI：真的 Claude Code 一律用驗過的那一份（`pinned`）。
+/// 照判斷表決定之後實際怎麼起 AI：真的 Claude Code 一律用驗過的那一份（`pinned`）；`program` 是 PATH 上找到的那支。
 enum Launch {
     Fake,
     Claude {
-        // 放在堆上：驗過的紀錄多了檢查指紋之後，這一臂比另一臂大很多（clippy 的 large_enum_variant）。
-        pinned: Box<Passed>,
+        program: PathBuf,
+        pinned: Box<Pinned>,
         setup: crate::cmd_claude_check::Setup,
     },
 }
 
 /// 讀 `run` 後面的參數。每個旗標接一個值、給兩次算打錯；全部錯一起回。
 pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
-    let (mut ledger, mut tables, mut db, mut every, mut ai, mut prepend) =
-        (None, None, None, None, None, None);
+    let (mut ledger, mut tables, mut db, mut every, mut ai, mut prepend, mut claude_every) =
+        (None, None, None, None, None, None, None);
     let mut errors = Vec::new();
     let mut it = args.iter().peekable();
     while let Some(flag) = it.next() {
@@ -113,6 +117,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
             "--every" => &mut every,
             "--ai" => &mut ai,
             "--ai-path-prepend" => &mut prepend,
+            "--claude-every" => &mut claude_every,
             other => {
                 errors.push(format!("不認得的參數：{other}"));
                 continue;
@@ -160,15 +165,40 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
     if matches!(ai, Some(Ai::Fake)) && prepend.is_some() {
         errors.push("--ai-path-prepend 只有 --ai claude 用得到（假 AI 不看 PATH）".to_string());
     }
-    match (ledger, tables, every, ai) {
-        (Some(ledger), Some(tables), Some(every), Some(ai)) if errors.is_empty() => Ok(Opts {
-            ledger: ledger.into(),
-            tables: tables.into(),
-            db: db.map(PathBuf::from),
-            every,
-            ai,
-            prepend: prepend.map(PathBuf::from),
-        }),
+    let max = claude_keeper::EVERY_MS;
+    // 假 AI 不看版本：給了卻沒作用，人會以為開著時會看。
+    if matches!(ai, Some(Ai::Fake)) && claude_every.is_some() {
+        errors.push(
+            "--claude-every 只有 --ai claude 用得到（假 AI 不看 Claude Code 的版本）".to_string(),
+        );
+    }
+    let claude_every = match claude_every {
+        None => Some(max),
+        Some(v) => match v.to_string_lossy().parse::<u64>() {
+            Ok(n) if (1..=max).contains(&n) => Some(n),
+            _ => {
+                errors.push(format!(
+                    "--claude-every 要是 1～{max} 的整數（毫秒），給的是 {}",
+                    v.to_string_lossy()
+                ));
+                None
+            }
+        },
+    };
+    match (ledger, tables, every, ai, claude_every) {
+        (Some(ledger), Some(tables), Some(every), Some(ai), Some(claude_every))
+            if errors.is_empty() =>
+        {
+            Ok(Opts {
+                ledger: ledger.into(),
+                tables: tables.into(),
+                db: db.map(PathBuf::from),
+                every,
+                ai,
+                prepend: prepend.map(PathBuf::from),
+                claude_every,
+            })
+        }
         _ => Err(errors),
     }
 }
@@ -216,8 +246,10 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                     return exit::BAD_INPUT;
                 }
             };
-            match pin(&db, Path::new(&program), &setup, &stop) {
+            let program = PathBuf::from(program);
+            match pin(&db, &program, &setup, &stop) {
                 Ok(pinned) => Launch::Claude {
+                    program,
                     pinned: Box::new(pinned),
                     setup,
                 },
@@ -242,9 +274,18 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     let work = work_dir(&db);
     // 拿到寫入權（同一份資料檔只有這一支）之後才刪舊版：開場那一刻另一支控制程式可能正用著要刪的那份。
     if let Launch::Claude { pinned, .. } = &launch {
-        keep_two(&db, &pinned.version);
+        for l in claude_keeper::keep_two(&Paths::for_db(&db), &pinned.using.version) {
+            say(&l);
+        }
     }
-    let watcher = match watcher(&db, &runs, &work, &writer, &launch) {
+    // 換版用的那一格：看著工人的那一塊與 `Keeper` 共用（路徑不是 UTF-8 的話 `watcher` 會擋下）。
+    let slot = match &launch {
+        Launch::Claude { pinned, .. } => Some(AiProgram::new(
+            pinned.using.path.to_string_lossy().into_owned(),
+        )),
+        Launch::Fake => None,
+    };
+    let watcher = match watcher(&db, &runs, &work, &writer, &launch, slot.as_ref()) {
         Ok(w) => w,
         Err(why) => {
             eprintln!("{why}");
@@ -274,8 +315,8 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         Launch::Fake => "假 AI；要叫真的 Claude Code 加 --ai claude".to_string(),
         Launch::Claude { pinned, .. } => format!(
             "真的 Claude Code {}，驗過的那一份：{}",
-            pinned.version,
-            pinned.path.display()
+            pinned.using.version,
+            pinned.using.path.display()
         ),
     };
     say(&format!(
@@ -292,20 +333,34 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     {
         say("沒設 --ai-path-prepend：AI 裝套件不會經過你放在前面的那道擋");
     }
-    // 正在用的那一份每一輪看一次在不在（只是看一個檔）：被刪掉時新派的工人起不來，停下交給人。
-    let in_use = match &launch {
-        Launch::Claude { pinned, .. } => Some(pinned.path.clone()),
-        Launch::Fake => None,
-    };
-    let mut guard = || match &in_use {
-        Some(path) if !path.is_file() => {
-            eprintln!(
-                "正在用的 Claude Code 那一份不見了：{}。重開 foreman run 會改用上一個驗過的版本，或先驗",
-                path.display()
-            );
-            Some(exit::CLAUDE_UNTESTED)
-        }
+    let mut keeper = match (launch, slot) {
+        (
+            Launch::Claude {
+                program,
+                pinned,
+                setup,
+            },
+            Some(slot),
+        ) => Some(Keeper::new(
+            Paths::for_db(&db),
+            program,
+            slot,
+            *pinned,
+            Duration::from_millis(opts.claude_every),
+            Real { setup },
+        )),
         _ => None,
+    };
+    // 開著時看 Claude Code 版本、背景驗、換版、正在用的那份不見時退回（claude_keeper.rs）；假 AI 不看。
+    let mut guard = || {
+        let keeper = keeper.as_mut()?;
+        let turn = keeper.round(cmd_job::now(), Instant::now());
+        for l in &turn.lines {
+            say(l);
+        }
+        let (code, why) = turn.exit?;
+        eprintln!("{why}");
+        Some(code)
     };
     let code = patrol(
         &mut engine,
@@ -313,6 +368,10 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         &stop,
         &mut guard,
     );
+    // 背景驗在巡查之後、丟掉巡查之前收：它起的驗的工人要收掉，不留著用額度。
+    if let Some(k) = keeper {
+        k.finish(&mut |l| say(l));
+    }
     // 先刪通道再放鎖：反過來的話，新起的控制程式開好的通道會被這裡刪掉。`inbox` 借著 `writer`，寫反編譯不過。
     drop(inbox);
     drop(engine);
@@ -414,20 +473,26 @@ fn choose(ai: Ai, path: Option<OsString>) -> Result<Chosen, String> {
 
 /// 開場決定用哪一份驗過的 Claude Code（照 `claude_versions::decide`）。要先驗就在前景跑 `claude-check` 同一個函式。
 /// 回不了一份能用的時回結束碼：沒有驗過、能用的 78；讀不到版本而且沒有舊的 2；另一個驗正在跑、紀錄讀不到 75；
-/// 驗到一半被 Ctrl-C 0。
+/// 驗到一半被 Ctrl-C 0。回的 `Pinned` 帶讀過版本的偵測器與印過的原因，交給開著時看版本的 `Keeper`。
 fn pin(
     db: &Path,
     program: &Path,
     setup: &crate::cmd_claude_check::Setup,
     stop: &AtomicBool,
-) -> Result<Passed, u8> {
+) -> Result<Pinned, u8> {
     let paths = Paths::for_db(db);
     let present = |p: &Path| p.is_file();
+    let mut detector = Detector::default();
+    let mut said = std::collections::BTreeSet::new();
     let (action, old_check) = {
         let lock = claude_versions::take_lock(&paths).map_err(|e| {
             eprintln!("{e}；等它跑完再開");
             exit::TRY_AGAIN
         })?;
+        // 上次背景驗到一半被強制砍留下的驗的工人：開場先收，不然要等下一次開始驗才收，中間一直開著用額度。
+        if let Err(why) = crate::cmd_claude_check::sweep_leftovers(&lock, &paths) {
+            say(&why);
+        }
         let (mut record, note) = claude_versions::read_record(&paths).map_err(|why| {
             eprintln!("{why}");
             exit::TRY_AGAIN
@@ -445,7 +510,7 @@ fn pin(
                 say(&why);
             }
         }
-        let candidate = Detector::default().detect(program);
+        let candidate = detector.detect(program);
         // 候選用舊的檢查驗過（檢查改了、指紋對不上）：開場那句說是重驗，不說「還沒驗過」。
         let old_check = match &candidate {
             claude_versions::Candidate::Version { version, .. } => {
@@ -458,19 +523,20 @@ fn pin(
             old_check,
         )
     };
-    let cmd = format!("foreman claude-check --candidate {}", program.display());
-    match action {
-        Action::Use(p) | Action::Fallback { to: p, .. } => Ok(p),
+    let cmd = check_cmd(program);
+    let using = match action {
+        Action::Use(p) | Action::Fallback { to: p, .. } => p,
         Action::Keep { using, why } => {
             say(&why_text(&why, &cmd, Some(&using.version)));
-            Ok(using)
+            said.insert(said_key(&why));
+            using
         }
         Action::Stop(why) => {
             eprintln!("{}", why_text(&why, &cmd, None));
-            Err(match why {
+            return Err(match why {
                 Why::Unreadable(_) => exit::BAD_INPUT,
                 _ => exit::CLAUDE_UNTESTED,
-            })
+            });
         }
         Action::CheckNow { version } => {
             let head = if old_check {
@@ -493,18 +559,18 @@ fn pin(
                     version,
                     copy,
                     report,
-                } => Ok(Passed {
+                } => Passed {
                     version,
                     source: program.to_path_buf(),
                     path: copy,
                     checked_at: cmd_job::now(),
                     report,
                     check_print: crate::cmd_claude_check::check_print(),
-                }),
-                crate::cmd_claude_check::Verdict::Interrupted => Err(exit::OK),
+                },
+                crate::cmd_claude_check::Verdict::Interrupted => return Err(exit::OK),
                 crate::cmd_claude_check::Verdict::Busy(why) => {
                     eprintln!("{why}；等它跑完再開");
-                    Err(exit::TRY_AGAIN)
+                    return Err(exit::TRY_AGAIN);
                 }
                 // 原因驗的時候已經印過（最後一行「驗 <版本>：沒過…」），這裡只講結論與報告在哪。
                 crate::cmd_claude_check::Verdict::Failed { report, .. }
@@ -514,69 +580,16 @@ fn pin(
                     eprintln!(
                         "Claude Code {version} 沒有驗過，不起 AI 格子。{tail}修好之後手動跑 {cmd}，過了再開"
                     );
-                    Err(exit::CLAUDE_UNTESTED)
+                    return Err(exit::CLAUDE_UNTESTED);
                 }
             }
         }
-    }
-}
-
-/// 換版當下只留正在用的與上一個驗過的（上一個照 `claude_versions::latest_other` 挑）。拿不到鎖（有人正在手動驗）就這次不刪。
-fn keep_two(db: &Path, current: &str) {
-    let paths = Paths::for_db(db);
-    let Ok(lock) = claude_versions::take_lock(&paths) else {
-        return;
     };
-    let Ok((mut record, _)) = claude_versions::read_record(&paths) else {
-        return;
-    };
-    let present = |p: &Path| p.is_file();
-    let previous =
-        claude_versions::latest_other(&record, &[current], &present).map(|p| p.version.clone());
-    let removed = claude_versions::prune(&lock, &paths, &mut record, current, previous.as_deref());
-    if removed.is_empty() {
-        return;
-    }
-    for (version, err) in &removed {
-        match err {
-            None => say(&format!(
-                "刪掉不再用的 Claude Code {version}（只留正在用的與上一個驗過的）"
-            )),
-            Some(why) => say(why),
-        }
-    }
-    if let Err(why) = claude_versions::write_record(&lock, &paths, &record) {
-        say(&why);
-    }
-}
-
-/// 不用 PATH 上那支（或停下）的原因，一句話。`using` 是先用的舊版（停下時是 `None`）。
-fn why_text(why: &Why, cmd: &str, using: Option<&str>) -> String {
-    let then = match using {
-        Some(v) => format!("先用驗過的 {v}"),
-        None => "沒有驗過的版本可以用，不起 AI 格子".to_string(),
-    };
-    match why {
-        Why::NotChecked { version } => {
-            format!("Claude Code 有新版 {version}，還沒驗：{then}；要換過去先跑 {cmd}")
-        }
-        Why::Waiting { version, next_at } => format!(
-            "Claude Code {version} 上次沒驗成，約 {} 分鐘後才再試：{then}；要現在試跑 {cmd}",
-            (next_at - cmd_job::now()).max(0) / 60_000
-        ),
-        Why::Failed(f) => format!(
-            "Claude Code {} 沒過第 {} 項（{}）：{then}；報告在 {}",
-            f.version,
-            f.item,
-            f.reason,
-            f.report.display()
-        ),
-        Why::GaveUp { version, tries } => {
-            format!("Claude Code {version} 沒驗成 {tries} 次，不再自動試：{then}；要再試跑 {cmd}")
-        }
-        Why::Unreadable(w) => format!("讀不到 Claude Code 的版本（{w}）：{then}"),
-        Why::AllGone { gone } => format!("正在用的 Claude Code {gone} 那一份不見了：{then}"),
-    }
+    Ok(Pinned {
+        using,
+        detector,
+        said,
+    })
 }
 
 /// 是一般檔（跟著捷徑看）而且有人能執行。
@@ -593,6 +606,7 @@ fn watcher(
     work: &Path,
     writer: &Writer,
     ai: &Launch,
+    slot: Option<&AiProgram>,
 ) -> Result<Watcher<Systemd>, String> {
     // 先驗再建：驗不過時不留下建了一半的資料夾。拿掉這個檢查 tests/cli_run.rs 非 UTF-8 那列會紅。
     if work.to_str().is_none() {
@@ -621,11 +635,12 @@ fn watcher(
         vec![exe.into_os_string(), "worker".into()],
         vec![exe_text, "fake-ai".to_string()],
     );
-    if let Launch::Claude { pinned, setup } = ai {
-        let program = pinned.path.to_str().ok_or_else(|| {
+    if let Launch::Claude { pinned, setup, .. } = ai {
+        let path = &pinned.using.path;
+        let program = path.to_str().ok_or_else(|| {
             format!(
                 "驗過的那一份路徑不是 UTF-8，派工單寫不進去：{}",
-                pinned.path.display()
+                path.display()
             )
         })?;
         // run 與 claude-check 共用這一份：驗的設定跟實際派工的設定不會分岔（tests/cli_run_claude.rs 比對兩邊）。
@@ -635,6 +650,8 @@ fn watcher(
             &setup.path_env,
             setup.prepend.as_deref(),
         );
+        // 開著時換版只改這一格；換上去的一定在同一個 `bin/` 底下（路徑跟這一份一樣是 UTF-8）。
+        config.ai_program = slot.cloned();
     }
     let reader = Reader::open(db).map_err(|e| e.to_string())?;
     Watcher::new(writer.handle(), reader, Systemd::default(), config)

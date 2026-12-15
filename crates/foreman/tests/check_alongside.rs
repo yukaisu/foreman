@@ -1,0 +1,301 @@
+//! 背景驗與正式工作在同一支控制程式裡並存（`foreman run --ai claude` 開著時驗新版）：驗的工人與正式工人同時活著時
+//! 強制砍掉控制程式，再開：開場收掉上次驗的工人、正式工人被接回、兩件正式工作都做完、版本紀錄沒寫半套；
+//! 背景重驗跑完後換到新版。
+//!
+//! 邊界：真的起編好的執行檔、真的經過使用者層 systemd 起兩套工人；Claude Code 是假扮的小腳本（tests/claude_fake/），
+//! 新版驗的是完整七項（只跑部分項不會記成驗過，就測不到換版），約 2～3 分鐘。每次起執行檔都把 `HOME` 指到這支測試的暫存資料夾。
+//! 保護不到：真的 Claude Code（tests/claude_real.rs）；什麼時候看版本、只印一次、退回（tests/claude_keeper.rs）；
+//! 上次的驗的工人是開場那一步收的、還是背景重驗開始時收的，這裡分不出來（兩步都會收），守「開場先收」的是
+//! tests/cli_run_claude.rs 被砍那列（第二次開不用驗）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod claude_fake;
+mod worker_common;
+
+use claude_fake::{fake_claude_version, seed_passed};
+use foreman::claude_versions::{Paths, read_record};
+use foreman::cmd_run::{runs_dir, work_dir};
+use foreman::store::ProcId;
+use foreman::worker::message::run_dir;
+use foreman::worker::name::Names;
+use foreman::worker::service::{Services, Systemd};
+use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use worker_common::temp_dir;
+
+/// 正式工作的題目：假扮的 Claude Code 看到 `go.txt` 就一直等那個檔出現，兩邊工人才會同時活著一段時間。
+const WAIT_PROMPT: &str = "等 go.txt 出現再交";
+
+struct Scene {
+    dir: PathBuf,
+    db: PathBuf,
+    bin: PathBuf,
+    paths: Paths,
+}
+
+impl Scene {
+    fn new() -> Scene {
+        let dir = temp_dir("check-alongside");
+        let tables = dir.join("tables");
+        std::fs::create_dir_all(tables.join("p")).unwrap();
+        std::fs::write(
+            tables.join("wait.toml"),
+            "title = \"等檔\"\nname = \"wait\"\nformat = 1\n\n[[step]]\nid = \"x\"\nkind = \"ai\"\nprompt = \"p/a.md\"\n",
+        )
+        .unwrap();
+        std::fs::write(tables.join("p/a.md"), WAIT_PROMPT).unwrap();
+        let db = dir.join("foreman.db");
+        let s = Scene {
+            bin: dir.join("bin"),
+            paths: Paths::for_db(&db),
+            dir,
+            db,
+        };
+        for title in ["一", "二"] {
+            let out = s
+                .cmd()
+                .args(["job", "new"])
+                .arg(tables.join("wait.toml"))
+                .args(["--project", "foreman", "--title", title, "--now", "--db"])
+                .arg(&s.db)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
+        s
+    }
+
+    fn cmd(&self) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_foreman"));
+        c.env("HOME", &self.dir)
+            .env_remove("XDG_DATA_HOME")
+            .env("PATH", format!("{}:/usr/bin:/bin", self.bin.display()));
+        c
+    }
+
+    fn run(&self) -> Running {
+        let child = self
+            .cmd()
+            .args([
+                "run",
+                "--ai",
+                "claude",
+                "--every",
+                "100",
+                "--claude-every",
+                "1000",
+            ])
+            .arg("--ledger")
+            .arg(self.dir.join("ledger.log"))
+            .arg("--tables")
+            .arg(self.dir.join("tables"))
+            .arg("--db")
+            .arg(&self.db)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        Running::from(child)
+    }
+
+    fn check_prefix(&self) -> String {
+        let runs = self.paths.check().join("runs");
+        std::fs::create_dir_all(&runs).unwrap();
+        Names::new(&runs).unwrap().all_prefix()
+    }
+
+    fn work_prefix(&self) -> String {
+        let runs = runs_dir(&self.db);
+        std::fs::create_dir_all(&runs).unwrap();
+        Names::new(&runs).unwrap().all_prefix()
+    }
+
+    /// 開頭是 `prefix` 的工人與它們的主程序（程序編號＋啟動時間，認得出是不是同一支）。
+    fn procs(&self, prefix: &str) -> Vec<ProcId> {
+        let mut all: Vec<ProcId> = Systemd::default()
+            .procs(prefix)
+            .unwrap_or_default()
+            .into_values()
+            .collect();
+        all.sort_by_key(|p| (p.pid, p.started));
+        all
+    }
+}
+
+impl Drop for Scene {
+    fn drop(&mut self) {
+        let sys = Systemd::default();
+        for p in [self.check_prefix(), self.work_prefix()] {
+            for u in sys.alive(&p).unwrap_or_default() {
+                let _ = sys.kill(&u);
+            }
+        }
+    }
+}
+
+struct Running {
+    child: Child,
+    lines: Arc<Mutex<Vec<String>>>,
+}
+
+impl From<Child> for Running {
+    fn from(mut child: Child) -> Running {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let out = child.stdout.take().unwrap();
+        let err = child.stderr.take().unwrap();
+        for pipe in [
+            Box::new(out) as Box<dyn std::io::Read + Send>,
+            Box::new(err) as Box<dyn std::io::Read + Send>,
+        ] {
+            let sink = Arc::clone(&lines);
+            std::thread::spawn(move || {
+                for l in BufReader::new(pipe).lines().map_while(Result::ok) {
+                    sink.lock().unwrap().push(l);
+                }
+            });
+        }
+        Running { child, lines }
+    }
+}
+
+impl Running {
+    fn text(&self) -> String {
+        self.lines.lock().unwrap().join("\n")
+    }
+
+    fn wait_line(&mut self, what: &str, limit: Duration) {
+        let until = Instant::now() + limit;
+        while Instant::now() < until {
+            if self.text().contains(what) {
+                return;
+            }
+            if let Some(s) = self.child.try_wait().unwrap() {
+                panic!("結束了（{s}）還沒印「{what}」：\n{}", self.text());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("{limit:?} 內沒印「{what}」：\n{}", self.text());
+    }
+
+    fn signal(&self, sig: &str) {
+        let ok = Command::new("kill")
+            .args([format!("-{sig}"), self.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(ok.success());
+    }
+
+    fn wait(&mut self, limit: Duration) -> Option<i32> {
+        let until = Instant::now() + limit;
+        while Instant::now() < until {
+            if let Some(s) = self.child.try_wait().unwrap() {
+                std::thread::sleep(Duration::from_millis(200));
+                return s.code();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("{limit:?} 內沒結束：\n{}", self.text());
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn killed_while_both_kinds_of_workers_run_then_restart_cleans_up_and_switches() {
+    let s = Scene::new();
+    let old = fake_claude_version(&s.dir.join("old"), "good", "2.1.345");
+    seed_passed(&s.paths, &old, "2.1.345", 1);
+    fake_claude_version(&s.bin, "good", "2.1.346");
+    let before = read_record(&s.paths).unwrap().0;
+
+    let mut run = s.run();
+    run.wait_line("新版在背景驗", Duration::from_secs(20));
+    // 等到兩件正式工作的工人與驗的工人同時活著。
+    let until = Instant::now() + Duration::from_secs(120);
+    let (checkers, workers) = loop {
+        let (c, w) = (s.procs(&s.check_prefix()), s.procs(&s.work_prefix()));
+        if !c.is_empty() && w.len() == 2 {
+            break (c, w);
+        }
+        assert!(
+            Instant::now() < until,
+            "沒等到兩邊工人同時活著（驗的 {c:?}、正式 {w:?}）：\n{}",
+            run.text()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    run.signal("KILL");
+    run.wait(Duration::from_secs(10));
+    assert_eq!(
+        s.procs(&s.work_prefix()),
+        workers,
+        "強制砍之後正式工人照樣在跑"
+    );
+    assert_eq!(
+        read_record(&s.paths).unwrap(),
+        (before.clone(), None),
+        "紀錄沒寫半套"
+    );
+
+    let mut again = s.run();
+    again.wait_line("巡查開始", Duration::from_secs(20));
+    // 上次的驗的工人（同一支程序）一個都不在。之後背景重驗會起新的，名字可能一樣、程序不一樣。
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        let left: Vec<ProcId> = s
+            .procs(&s.check_prefix())
+            .into_iter()
+            .filter(|p| checkers.contains(p))
+            .collect();
+        if left.is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "上次的驗的工人沒收掉：{left:?}\n{}",
+            again.text()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    again.wait_line("接回工人 2 個", Duration::from_secs(20));
+    assert_eq!(
+        s.procs(&s.work_prefix()),
+        workers,
+        "正式工人是接回、不是重起"
+    );
+    for job in [1, 2] {
+        std::fs::write(work_dir(&s.db).join(format!("j{job}")).join("go.txt"), "go").unwrap();
+    }
+    let until = Instant::now() + Duration::from_secs(60);
+    for job in [1, 2] {
+        let result = run_dir(&runs_dir(&s.db), job, 1).join("result.json");
+        while !result.exists() {
+            assert!(
+                Instant::now() < until,
+                "工作 {job} 沒做完：\n{}",
+                again.text()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    again.wait_line("換到 Claude Code 2.1.346", Duration::from_secs(400));
+    again.signal("TERM");
+    assert_eq!(
+        again.wait(Duration::from_secs(60)),
+        Some(0),
+        "{}",
+        again.text()
+    );
+    let (record, note) = read_record(&s.paths).unwrap();
+    assert_eq!(note, None);
+    assert!(record.passed("2.1.346").is_some(), "{record:?}");
+    assert!(s.procs(&s.check_prefix()).is_empty(), "驗的工人沒收掉");
+}

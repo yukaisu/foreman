@@ -245,7 +245,7 @@ pub enum Action {
 /// 不用候選的原因。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Why {
-    /// 候選還沒驗、或沒驗成且到時間再試：要驗（開場只提醒手動驗；背景驗在下一條線）。
+    /// 候選還沒驗、或沒驗成且到時間再試：要驗（控制程式在背景驗，見 `claude_keeper.rs`）。
     NotChecked { version: String },
     /// 沒驗成、還沒到再試的時間。
     Waiting { version: String, next_at: Millis },
@@ -454,9 +454,13 @@ fn bad_path(r: &Record) -> Option<PathBuf> {
         .map(|p| p.path.clone())
 }
 
+/// `read_record` 讀不懂時那句的結尾：開場與 `claude-check` 照它做（當成空的）；控制程式開著時不照它做，
+/// 拿掉這段再印（`claude_keeper.rs`）。
+pub const UNREADABLE_TAIL: &str = "，當成空的：驗過的版本全部重驗";
+
 fn unreadable(file: &Path, why: &str) -> String {
     format!(
-        "Claude Code 版本紀錄 {} 讀不懂（{why}），當成空的：驗過的版本全部重驗",
+        "Claude Code 版本紀錄 {} 讀不懂（{why}）{UNREADABLE_TAIL}",
         file.display()
     )
 }

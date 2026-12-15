@@ -665,7 +665,7 @@ pub fn verify_items(
             why: format!("複製時原檔被換掉了（讀到的是 {version}，複製出來的是 {v}），下次再驗"),
             lines: Vec::new(),
         },
-        Ok(_) => run_items(paths, &staged, setup, stop, items, &mut say),
+        Ok(_) => run_items(&lock, paths, &staged, setup, stop, items, &mut say),
     };
     if matches!(ran, Ran::Interrupted) {
         claude_versions::discard(&staged);
@@ -905,6 +905,7 @@ fn write_report(
 
 /// 跑選中的那幾項。每項印一行；有沒過的不停，全部跑完才判。
 fn run_items(
+    lock: &Held,
     paths: &Paths,
     staged: &Staged,
     setup: &Setup,
@@ -924,7 +925,7 @@ fn run_items(
             if let Some((_, mut old)) = bench.take() {
                 old.sweep();
             }
-            match Bench::new(paths, staged.file(), setup, said) {
+            match Bench::new(lock, paths, staged.file(), setup, said) {
                 Ok(b) => bench = Some((said, b)),
                 // 第一套建不起來：一項都驗不了，整輪沒驗成。
                 Err(why) if !said => {
@@ -1030,6 +1031,7 @@ impl Bench {
     /// 收掉上次留下的同開頭單位、清空 `check/`、開暫存資料檔、照正式設定接好巡查與工人。
     /// `check_files`：AI 說過時要不要對它交的改檔清單（只有第 8 項那一套要；理由見檔頭）。
     fn new(
+        lock: &Held,
         paths: &Paths,
         program: &Path,
         setup: &Setup,
@@ -1037,10 +1039,11 @@ impl Bench {
     ) -> Result<Bench, String> {
         let root = paths.check();
         let runs = root.join("runs");
+        // 上次驗到一半被砍留下的工人：這裡與 `foreman run --ai claude` 開場都叫同一個。
+        sweep_leftovers(lock, paths)?;
         std::fs::create_dir_all(&runs).map_err(|e| format!("建不了 {}：{e}", runs.display()))?;
         let names = Names::new(&runs).map_err(|e| format!("{}：{e}", runs.display()))?;
         let sys = Systemd::default();
-        kill_all(&sys, &names.all_prefix())?;
         std::fs::remove_dir_all(&root).map_err(|e| format!("清不掉 {}：{e}", root.display()))?;
         let work = root.join("work");
         let tables = root.join("tables");
@@ -1575,6 +1578,18 @@ impl Bench {
 /// 第 4 項另開的單位名字（`prefix` 是驗的工人的開頭）。測試收尾也用這個名字收。
 pub fn sleeper_unit(prefix: &str) -> String {
     format!("escape-{prefix}sleeper.service")
+}
+
+/// 收掉上次驗到一半被砍留下的驗的工人（名字開頭由 `check/runs/` 的位置算，跟正式的工人不撞）。
+/// `check/runs/` 不在代表沒驗過、不會有留下的，什麼都不做。收紀錄的鎖：沒拿鎖會收掉另一個正在驗的工人。
+/// 列不出來回錯。
+pub fn sweep_leftovers(_lock: &Held, paths: &Paths) -> Result<(), String> {
+    let runs = paths.check().join("runs");
+    if !runs.is_dir() {
+        return Ok(());
+    }
+    let names = Names::new(&runs).map_err(|e| format!("{}：{e}", runs.display()))?;
+    kill_all(&Systemd::default(), &names.all_prefix())
 }
 
 /// 強制收掉所有開頭是 `prefix` 的單位，加上第 4 項另開的那個。列不出來回錯（不知道有沒有留下的，不該當成沒有）。
