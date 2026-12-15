@@ -279,6 +279,8 @@ fn only_what_the_order_asked_for_is_passed_on() {
         criteria_check: Some(checks),
         criteria_version: Some(1),
         quote_first_gaps: Vec::new(),
+        account: None,
+        compactions: 0,
     };
     let report = |o: &Order| match event_of(2, f.clone(), Some(o)) {
         Event::Passed { report, .. } => report,

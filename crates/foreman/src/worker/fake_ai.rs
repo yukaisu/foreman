@@ -22,6 +22,9 @@
 //! | `fake: record <檔>` | 起落紀錄寫進這個檔（絕對路徑），跟 `--record <檔>` 一樣；兩個都給算錯 | 不記 |
 //! | `fake: sh <一行指令>` | 學 AI 自己下一行指令：開始做事時用 `/bin/sh -c` 在前景跑完再往下，可以寫好幾行、照順序；輸入輸出接到空的，錯誤輸出照原樣，結束碼不管 | 不跑 |
 //!
+//! 參數 `account`：不讀輸入、不演，印環境變數 `FOREMAN_FAKE_ACCOUNT` 一行就結束（結束碼 0；沒設印空行，學「讀不到帳號」）。
+//! 工人起 AI 前用它讀「這次用哪個帳號」（`launch.rs` 的 `account_argv`），跟 Claude Code 的 `claude auth status --json` 對應。
+//!
 //! 參數 `--session-id <編號>`（開新對話）或 `--resume <編號>`（接回）：讀完題目後先印一行「對話開了」
 //! （`line::session_line`），學 Claude Code 收到第一句話才開對話；都沒給就不印。
 //!
@@ -89,6 +92,8 @@ struct Opts {
     term_ignored: Option<String>,
     /// `--session-id` 或 `--resume` 給的對話編號：讀完題目後印「對話開了」。
     session: Option<String>,
+    /// `account`：只印帳號。
+    account: bool,
 }
 
 pub fn main(args: &[OsString]) -> u8 {
@@ -96,6 +101,10 @@ pub fn main(args: &[OsString]) -> u8 {
         Ok(opts) => opts,
         Err(why) => return refuse(&why),
     };
+    if opts.account {
+        say(&std::env::var("FOREMAN_FAKE_ACCOUNT").unwrap_or_default());
+        return 0;
+    }
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
     // 換成「不理客氣結束」的那一份：第一行已經被前一份讀走，劇本從參數拿。
@@ -175,6 +184,7 @@ fn parse_args(args: &[OsString]) -> Result<Opts, String> {
                     .map_err(|_| format!("{flag} 的編號不是 UTF-8"))?;
                 opts.session = Some(id);
             }
+            Some("account") => opts.account = true,
             _ => return Err(format!("不認得的參數：{}", arg.to_string_lossy())),
         }
     }

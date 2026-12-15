@@ -400,6 +400,11 @@ impl Rig {
 
     /// 扮演工人交結果。
     fn finish(&self, job: JobId, run: u64, outcome: Outcome) {
+        self.finish_as(job, run, outcome, None);
+    }
+
+    /// 扮演工人交結果，結果檔帶帳號。
+    fn finish_as(&self, job: JobId, run: u64, outcome: Outcome, account: Option<&str>) {
         let dir = self.dir(job, run);
         std::fs::create_dir_all(&dir).unwrap();
         let f = Finish {
@@ -410,6 +415,8 @@ impl Rig {
             ai_error: None,
             api_key_source: None,
             result_line_at: None,
+            account: account.map(str::to_string),
+            compactions: 0,
             files_said: None,
             files_check: None,
             criteria_said: None,
@@ -422,6 +429,18 @@ impl Rig {
 
     /// 扮演工人回報。
     fn beat(&self, job: JobId, run: u64, seq: u64, last_output_at: Option<Millis>) {
+        self.beat_as(job, run, seq, last_output_at, None);
+    }
+
+    /// 扮演工人回報，回報帶帳號。
+    fn beat_as(
+        &self,
+        job: JobId,
+        run: u64,
+        seq: u64,
+        last_output_at: Option<Millis>,
+        account: Option<&str>,
+    ) {
         let dir = self.dir(job, run);
         std::fs::create_dir_all(&dir).unwrap();
         let b = Beat {
@@ -430,6 +449,7 @@ impl Rig {
             at: self.t,
             ai_alive: true,
             last_output_at,
+            account: account.map(str::to_string),
         };
         write_beat(&dir, &b).unwrap();
     }
@@ -2061,4 +2081,78 @@ fn row_59_last_beat_of_a_worker_found_gone_is_kept_on_the_closed_run() {
     assert!(row.ended_at.is_some());
     assert_eq!(row.last_output_at, Some(out), "最後一份回報沒記到");
     assert_eq!(row.present_changed_at, Some(r.t), "不在的翻面時間要是現在");
+}
+
+/// 回報帶帳號：記進這次執行那一列；之後的回報帶別的帳號（中途被切帳號工具換掉）不改，記的是開始時的。
+/// 拿掉巡查收回報後送帳號那段，這列會紅。
+#[test]
+fn row_60_beat_account_is_recorded_once() {
+    let mut r = rig("r60");
+    let job = r.open(AI1);
+    r.tick();
+    assert_eq!(r.run_row(job, 1).account, None);
+    r.beat_as(job, 1, 1, None, Some("first@example.com"));
+    r.tick();
+    assert_eq!(
+        r.run_row(job, 1).account.as_deref(),
+        Some("first@example.com"),
+        "回報帶的帳號沒記上"
+    );
+    r.beat_as(job, 1, 2, None, Some("second@example.com"));
+    r.tick();
+    assert_eq!(
+        r.run_row(job, 1).account.as_deref(),
+        Some("first@example.com"),
+        "後來的回報把帳號換掉了"
+    );
+    // 讀不到帳號的回報（沒帶）不洗掉已經記的。
+    r.beat(job, 1, 3, None);
+    r.tick();
+    assert_eq!(
+        r.run_row(job, 1).account.as_deref(),
+        Some("first@example.com")
+    );
+}
+
+/// AI 一起來就交結果（兩輪巡查之間，回報還沒被讀過）：帳號從結果檔記上，那一列結束後也查得到。
+/// 拿掉收結果前送帳號那段，這列會紅。
+#[test]
+fn row_61_account_from_result_when_ai_finishes_before_any_beat_is_read() {
+    let mut r = rig("r61");
+    let job = r.open(AI1);
+    r.tick();
+    r.finish_as(job, 1, passed(), Some("you@example.com"));
+    r.tick();
+    assert_eq!(r.status(job), Status::Done);
+    let row = r.run_row(job, 1);
+    assert!(row.ended_at.is_some());
+    assert_eq!(
+        row.account.as_deref(),
+        Some("you@example.com"),
+        "只交了結果的那次沒記到帳號"
+    );
+}
+
+/// 換 AI 的環境變數（`claude-check` 第 8 項用）：換掉之後新派的派工單帶新的，已經派出去的不動；回換掉前的那一份，換回後照舊。
+#[test]
+fn row_62_set_ai_env_only_changes_orders_written_after_it() {
+    let mut r = rig("r62");
+    let first = r.open(AI1);
+    r.tick();
+    let before = r.order(first, 1).ai.env.clone();
+    let mut env = before.clone();
+    env.insert(
+        "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE".to_string(),
+        "20".to_string(),
+    );
+    let old = r.engine.hand_mut().set_ai_env(env.clone());
+    assert_eq!(old, before, "回的不是換掉前的那一份");
+    let second = r.open(AI1);
+    r.tick();
+    assert_eq!(r.order(second, 1).ai.env, env, "換了之後新派的沒帶新的");
+    assert_eq!(r.order(first, 1).ai.env, before, "已經派出去的被改了");
+    r.engine.hand_mut().set_ai_env(old);
+    let third = r.open(AI1);
+    r.tick();
+    assert_eq!(r.order(third, 1).ai.env, before, "換回後沒照舊");
 }

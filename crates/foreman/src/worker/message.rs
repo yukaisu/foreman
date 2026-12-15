@@ -58,6 +58,9 @@ pub struct Order {
     /// AI 交了結果後最多再等它多久（毫秒）；沒寫用工人的預設（`run.rs` 的 `WAIT_AFTER_RESULT`）。只有測試會寫。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_after_result_ms: Option<u64>,
+    /// 起 AI 前讀帳號最多等多久（毫秒）；沒寫用工人的預設（`run.rs` 的 `ACCOUNT_LIMIT`）。只有測試會寫。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_limit_ms: Option<u64>,
     /// 怎麼取回 AI 的改動；沒寫（舊版控制程式寫的、手寫的）是不取回。
     #[serde(default, skip_serializing_if = "CollectKind::is_off")]
     pub collect: CollectKind,
@@ -162,6 +165,9 @@ pub struct Beat {
     pub ai_alive: bool,
     /// AI 最後一次有輸出（不含「維持連線」）是幾點；還沒有過是空的。
     pub last_output_at: Option<Millis>,
+    /// 這次執行起 AI 前讀到的訂閱帳號（`Launcher::account_from`）；讀不到是空的。控制程式只記第一次讀到的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 /// 結果：只寫一次。
@@ -201,6 +207,17 @@ pub struct Finish {
     /// 補正過時，第一輪抄的完成條件跟原文差在哪（給人查）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quote_first_gaps: Vec<String>,
+    /// 跟回報裡的同一個帳號。結果檔也帶：AI 在兩輪巡查之間就交結果時，控制程式收到結果就不讀回報了，
+    /// 只靠回報的話那一次的帳號記不上。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// 對話快滿、Claude Code 自己把前面整理成摘要的次數（`Note::Compacted`）。`claude-check` 第 8 項看；控制程式派工不看。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub compactions: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// 一個檔是新增、改過還是刪掉。取回的清單（`collect.rs`）與 AI 交的清單用同一份。
@@ -320,6 +337,8 @@ pub enum Note {
     RateLimited(String),
     /// 結果行是 Claude Code 自己回報出錯。
     AiError(AiError),
+    /// 對話快滿，Claude Code 自己把前面整理成摘要了一次。
+    Compacted,
 }
 
 /// AI 交的結果。
