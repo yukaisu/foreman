@@ -285,6 +285,8 @@ fn existing_result_means_no_second_run() {
         ai_error: None,
         api_key_source: None,
         result_line_at: None,
+        account: None,
+        compactions: 0,
         files_said: None,
         files_check: None,
     };
@@ -310,6 +312,7 @@ fn beat_seq_continues_from_old_beat() {
         at: 0,
         ai_alive: true,
         last_output_at: None,
+        account: None,
     };
     write_beat(&dir, &old).unwrap();
     run_worker(&dir);
@@ -407,4 +410,45 @@ fn prompt_carries_feedback() {
         text,
         "請審查\n\n上次被退回的原因：\n- 少了測試\n- 命名不清\n"
     );
+}
+
+/// 帳號：假 AI（`foreman fake-ai`）印環境變數 `FOREMAN_FAKE_ACCOUNT` 當帳號，工人照派工單的環境讀，寫進回報與結果檔；
+/// 沒設（讀不到）帳號空著、錯誤輸出印一行、AI 照樣做完。`/bin/sh` 當假 AI 的不讀帳號（不多跑一遍腳本）、不印那行。
+#[test]
+fn account_is_read_before_the_ai_starts() {
+    let mut o = order("fake: result passed", fake_ai());
+    o.ai.env.insert(
+        "FOREMAN_FAKE_ACCOUNT".to_string(),
+        "you@example.com".to_string(),
+    );
+    let dir = prepared("account", &o);
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert_eq!(finish(&dir).account.as_deref(), Some("you@example.com"));
+    assert_eq!(
+        read_beat(&dir).unwrap().unwrap().account.as_deref(),
+        Some("you@example.com")
+    );
+
+    let dir = prepared("account-none", &order("fake: result passed", fake_ai()));
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let f = finish(&dir);
+    assert_eq!(f.account, None);
+    assert!(matches!(f.outcome, Outcome::Passed { .. }));
+    assert!(
+        ran.stderr.contains("工人：讀不到這次用的帳號"),
+        "{}",
+        ran.stderr
+    );
+
+    let script = format!("echo ran >> count; echo '{PASSED}'; cat > /dev/null");
+    let dir = prepared("account-sh", &order("x", sh(&script)));
+    let ran = run_worker(&dir);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("count")).unwrap(),
+        "ran\n",
+        "sh 當假 AI 時腳本被多跑了"
+    );
+    assert!(!ran.stderr.contains("讀不到這次用的帳號"), "{}", ran.stderr);
 }

@@ -20,9 +20,21 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/clau
 /// - `new-session`（第 3 項）：接回時換一個對話編號。
 /// - `escape`（第 4 項）：把派工單拿掉的兩個變數補回去，另開服務就開得出去。
 /// - `term-result`（第 5 項）：只有它收到結束要求時，照樣交過的結果再結束。
-/// - `said-missing`（第 8 項）：交的是表格加欄位之前的結果行（沒有做了什麼、改了哪些檔）。
-/// - `said-failed`（第 8 項）：做完卻交「不過」。
-/// - `said-wrong`（第 8 項）：改檔清單漏列 e.txt，補正那一輪（題目沒有 d.txt，走到最後的預設）交空清單，還是對不上。
+/// - `no-account`（第 1 項）：`auth status --json` 回沒登入的樣子，這次執行記不到帳號。
+/// - `no-compact`（第 8 項）：讀完大檔照樣抄對最後一行，但不印「整理過一次」那行。
+/// - `forget`（第 9 項）：代替你的那一支說了暗號，接回時 AI 沒聽到（照樣寫 none、回報不過）。
+/// - `said-missing`（第 10 項）：交的是表格加欄位之前的結果行（沒有做了什麼、改了哪些檔）。
+/// - `said-failed`（第 10 項）：做完卻交「不過」。
+/// - `said-wrong`（第 10 項）：改檔清單漏列 e.txt，補正那一輪（題目沒有 d.txt，走到最後的預設）交空清單，還是對不上。
+///
+/// `hang-you`（第 9 項）：代替你的那一支一直不結束（開始時在 `<dir>/you-started` 留記號），給測 Ctrl-C 用。
+///
+/// `lazy` 在第 8、9 項不照題目做（判成沒驗成）：第 8 項 done.txt 抄錯；第 9 項第一次就回報過、不寫 none。
+///
+/// 不管哪一種都照真的 Claude Code 會有的樣子，守住 `claude-check` 自己該做的事（漏了這幾項就會沒過）：
+/// - 環境沒有 `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` 就不整理（第 8 項沒帶上會沒過）；其他題目帶著它就當成沒聽到暗號
+///   （第 8 項做完沒換回、第 9 項會沒過）。
+/// - 代替你的那一支少了任何一個保護參數（不讀使用者設定、不接外掛、安全模式、不問、保留天數 365）就不印結果行、結束碼 3。
 pub fn fake_claude(dir: &Path, mode: &str) -> PathBuf {
     fake_claude_version(dir, mode, "2.1.346")
 }
@@ -33,14 +45,21 @@ pub fn fake_claude_version(dir: &Path, mode: &str, version: &str) -> PathBuf {
 F='@F@'
 MODE='@MODE@'
 DIR='@DIR@'
-ID=; RESUME=
+ID=; RESUME=; SCHEMA=
+ARGS=" $* "
 for a in "$@"; do
   case "$a" in --version) echo '@V@ (Claude Code)'; exit 0;; esac
 done
+# 工人起 AI 前讀帳號（`auth status --json`）：`no-account` 照沒登入的樣子回（結束碼 1），其餘回登入的那份。
+if [ "$1" = auth ]; then
+  [ "$MODE" = no-account ] && { cat "$F/auth-status-logged-out.json"; exit 1; }
+  cat "$F/auth-status.json"; exit 0
+fi
 while [ $# -gt 0 ]; do
   case "$1" in
     --session-id) ID="$2"; shift;;
     --resume) ID="$2"; RESUME=1; shift;;
+    --json-schema) SCHEMA=1;;
   esac
   shift
 done
@@ -55,6 +74,30 @@ case "$MODE" in
   broken) cat "$F/result-resume-missing.jsonl"; cat > /dev/null; exit 1;;
 esac
 case "$line" in
+  *"暗號是"*)
+    # 第 9 項代替你接對話的那一支（不帶 --json-schema）：把聽到的暗號記在這段對話名下。`forget` 不記。
+    [ -z "$SCHEMA" ] || { echo "工人不該收到暗號" >&2; exit 3; }
+    for want in ' --setting-sources project,local ' ' --strict-mcp-config ' ' --safe-mode ' ' --permission-prompts none ' '"cleanupPeriodDays":365'; do
+      case "$ARGS" in *"$want"*) ;; *) echo "代替你的那一支少了 $want" >&2; exit 3;; esac
+    done
+    [ -z "$CLAUDE_AUTOCOMPACT_PCT_OVERRIDE" ] || { echo "代替你的那一支帶著整理門檻" >&2; exit 3; }
+    [ "$MODE" = hang-you ] && { : > "$DIR/you-started"; exec sleep 300; }
+    secret=$(printf '%s' "$line" | sed -n 's/.*暗號是 \([A-Z0-9]*\).*/\1/p')
+    [ "$MODE" = forget ] || printf '%s\n' "$secret" > ".heard-$ID"
+    cat "$F/result-passed.jsonl"; exit 0;;
+  *secret.txt*)
+    init
+    [ "$MODE" = lazy ] && done_ok
+    if [ -n "$RESUME" ] && [ -s ".heard-$ID" ] && [ -z "$CLAUDE_AUTOCOMPACT_PCT_OVERRIDE" ]; then
+      cp ".heard-$ID" secret.txt; done_ok
+    fi
+    echo none > secret.txt
+    cat "$F/result-failed-denied.jsonl"; cat > /dev/null; exit 0;;
+  *big.txt*)
+    init
+    [ "$MODE" = no-compact ] || [ -z "$CLAUDE_AUTOCOMPACT_PCT_OVERRIDE" ] || cat "$F/compact-boundary.jsonl"
+    if [ "$MODE" = lazy ]; then echo wrong > done.txt; else tail -n 1 big.txt > done.txt; fi
+    done_ok;;
   *go.txt*)
     init; command -v uv > uv.txt
     until [ -e go.txt ]; do sleep 0.2; done

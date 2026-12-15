@@ -44,6 +44,7 @@ fn an_order() -> Order {
         opened_at: None,
         interrupted: false,
         wait_after_result_ms: None,
+        account_limit_ms: None,
         collect: CollectKind::Off,
         check_files: false,
         retried: false,
@@ -62,6 +63,7 @@ fn a_beat() -> Beat {
         at: 1_796_774_400_000,
         ai_alive: true,
         last_output_at: Some(1_796_774_399_000),
+        account: None,
     }
 }
 
@@ -79,6 +81,8 @@ fn a_finish() -> Finish {
         ai_error: None,
         api_key_source: None,
         result_line_at: None,
+        account: None,
+        compactions: 0,
         files_said: None,
         files_check: None,
     }
