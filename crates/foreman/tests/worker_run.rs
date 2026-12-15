@@ -354,15 +354,23 @@ fn late_beat_is_logged_in_steps() {
     }
     let ran = worker.wait();
     assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    // 不要求剛好 1 行：機器忙時寫回報會被磁碟拖住，另外記幾行「晚在寫檔」是對的（2026-12-15 同時跑時
+    // 記到 3 行，凍住那行之外兩行晚在寫檔）。要守的是凍住那段記得下來、晚得夠多；記太多行由 9f 那列的上限守。
+    // 看「離上一次寫完」不看「睡醒晚」：凍住可能落在睡著時（算進睡醒晚），也可能落在寫檔中間（算進寫檔，
+    // 機器忙、寫檔被拖長時更常見），只有兩段加起來的這個數不管落在哪都至少 600。
     let late = steps_with(&dir, "回報晚了");
-    assert_eq!(late.len(), 1, "{late:?}");
-    let gap: u64 = late[0]
-        .split("離上一次寫完 ")
-        .nth(1)
-        .and_then(|s| s.split(' ').next())
-        .and_then(|n| n.parse().ok())
-        .unwrap_or_else(|| panic!("讀不出晚了多久：{}", late[0]));
-    assert!(gap >= 500, "凍住 600 毫秒，記的卻是 {gap}：{}", late[0]);
+    assert!(!late.is_empty(), "凍住 600 毫秒卻沒記「回報晚了」");
+    let gap = |line: &String| -> u64 {
+        line.split("離上一次寫完 ")
+            .nth(1)
+            .and_then(|s| s.split(' ').next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("讀不出晚了多久：{line}"))
+    };
+    assert!(
+        late.iter().any(|l| gap(l) >= 500),
+        "凍住 600 毫秒，卻沒有一行離上一次寫完超過 500 毫秒：{late:?}"
+    );
     assert!(late[0].contains("睡醒晚"), "{}", late[0]);
 }
 
