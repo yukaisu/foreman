@@ -413,7 +413,7 @@ fn diff(ctx: &Ctx, name: &str, old: i64, new: i64) -> u8 {
 }
 
 /// 「mockup 新加，其他三格沒改」。
-fn summary(d: &switch::Diff) -> String {
+pub(crate) fn summary(d: &switch::Diff) -> String {
     let names = |list: &[(String, Mark)], want: &[Mark]| -> Vec<String> {
         let hit = list.iter().filter(|(_, m)| want.contains(m));
         hit.map(|(n, _)| n.clone()).collect()

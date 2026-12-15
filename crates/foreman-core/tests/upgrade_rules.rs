@@ -1,0 +1,423 @@
+//! 改版工作的規則（`upgrade`）：AI 交的答案檔每件過不過、第二次還不過改成拿不準、給 AI 的題目檔寫了什麼。
+//!
+//! 邊界：表是寫在這裡的小表，用 `snapshot::freeze` 凍結；工作由測試送事件走到要的位置。沒有資料檔、
+//! 沒有巡查（照表走、被砍重來、在關卡退回後重算在 `foreman/tests/job_upgrade.rs`）。
+//! 1. 答案檔不合格的每一種各一支：漏判、多判、同一件兩筆、理由空、退到後面、新版沒有的格子、會再做一次的
+//!    對外動作、`move_back` 沒寫格子、拿不準的做法全做不到、不是 JSON、多了欄位、沒交。
+//! 2. 拿不準的做法只留做得到的。
+//! 3. 收尾：有件第一次不過就整批退回、原因逐件寫；之前不過過的再不過改成拿不準、記下原因，不卡住整批。
+//! 4. 題目檔：每組舊版的發布原因、逐格差異與改了的提示詞全文、每件停在哪與做得到的換法、答案檔格式。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use foreman_core::decide::{Event, Job, Status, decide, new_job};
+use foreman_core::snapshot::{Frozen, freeze};
+use foreman_core::table::{FileError, Table};
+use foreman_core::upgrade::{
+    ANSWER_FORMAT, Checked, Group, Listed, Question, Settled, Verdict, Way, check, input, settle,
+    ways,
+};
+use std::collections::BTreeMap;
+
+/// 舊版：look、send（對外動作，只能做一次）、final。新版在 look 後面加 mockup，final 的提示詞改了。
+const OLD: &str = r#"
+[[step]]
+id = "look"
+kind = "gate"
+title = "先看"
+
+[[step]]
+id = "send"
+kind = "program"
+action = "fake-external"
+
+[[step]]
+id = "final"
+kind = "ai"
+prompt = "final.md"
+"#;
+
+const NEW: &str = r#"
+[[step]]
+id = "look"
+kind = "gate"
+title = "先看"
+
+[[step]]
+id = "mockup"
+kind = "gate"
+title = "看示意圖"
+
+[[step]]
+id = "send"
+kind = "program"
+action = "fake-external"
+
+[[step]]
+id = "final"
+kind = "ai"
+prompt = "final.md"
+"#;
+
+fn frozen(body: &str, final_prompt: &str) -> Frozen {
+    let text = format!("format = 1\nname = \"t\"\ntitle = \"示範\"\n{body}");
+    let read = |_: &str| -> Result<String, FileError> { Ok(final_prompt.to_string()) };
+    freeze(&text, &read).unwrap().1
+}
+
+fn send(t: &Table, job: &Job, event: Event) -> Job {
+    let mut j = decide(t, job, &event).unwrap().job;
+    while matches!(j.status, Status::Ready { .. }) {
+        j = decide(t, &j, &Event::Next).unwrap().job;
+    }
+    j
+}
+
+struct Case {
+    old: Frozen,
+    new: Frozen,
+    /// 停在 look（還沒做過 send）。
+    at_look: Job,
+    /// send 做過了、停在 final（AI 格，交回不過等你）。
+    at_final: Job,
+}
+
+fn case() -> Case {
+    let old = frozen(OLD, "寫最後的說明");
+    let new = frozen(NEW, "寫最後的說明，附上示意圖");
+    let t = &old.table;
+    let at_look = send(t, &new_job(t, BTreeMap::new()).unwrap(), Event::Start);
+    let run = at_look.status.run().unwrap();
+    let mut j = send(t, &at_look, Event::Approve { run });
+    // send 是程式格子：交過，接著到 final（AI）；final 交不過，停下等你。
+    let run = j.status.run().unwrap();
+    j = send(
+        t,
+        &j,
+        Event::Passed {
+            run,
+            facts: BTreeMap::new(),
+            children: None,
+        },
+    );
+    let run = j.status.run().unwrap();
+    let at_final = send(
+        t,
+        &j,
+        Event::Failed {
+            run,
+            reason: "說明不夠".to_string(),
+        },
+    );
+    assert!(matches!(
+        at_final.status,
+        Status::WaitingYou { step: 2, .. }
+    ));
+    Case {
+        old,
+        new,
+        at_look,
+        at_final,
+    }
+}
+
+fn listed(c: &Case) -> Vec<Listed<'_>> {
+    vec![
+        Listed {
+            job: 1,
+            state: &c.at_look,
+            old: &c.old,
+            new: &c.new,
+        },
+        Listed {
+            job: 2,
+            state: &c.at_final,
+            old: &c.old,
+            new: &c.new,
+        },
+    ]
+}
+
+fn run_check(items: serde_json::Value) -> Checked {
+    let c = case();
+    let text = serde_json::json!({"summary": "加了一關", "items": items}).to_string();
+    check(&listed(&c), Some(&text))
+}
+
+/// 每件的結果：過了寫判斷代號，不過寫原因。
+fn results(c: &Checked) -> Vec<Result<&'static str, String>> {
+    c.items
+        .iter()
+        .map(|(_, r)| r.as_ref().map(|j| j.verdict.as_str()).map_err(Clone::clone))
+        .collect()
+}
+
+fn item(job: i64, verdict: &str, back_to: Option<&str>) -> serde_json::Value {
+    let mut v = serde_json::json!({"job": job, "verdict": verdict, "reason": "理由"});
+    if let Some(b) = back_to {
+        v["back_to"] = serde_json::json!(b);
+    }
+    v
+}
+
+/// 第 `n` 件的不過原因；過了就紅。
+fn why(c: &Checked, n: usize) -> String {
+    match &c.items[n].1 {
+        Err(w) => w.clone(),
+        Ok(j) => panic!("第 {n} 件該不過卻過了：{j:?}"),
+    }
+}
+
+#[test]
+fn a_good_answer_passes_every_item() {
+    let c = run_check(serde_json::json!([
+        item(1, "move_on", None),
+        item(2, "keep_old", None)
+    ]));
+    assert_eq!(results(&c), [Ok("move_on"), Ok("keep_old")]);
+    assert_eq!(c.summary.as_deref(), Some("加了一關"));
+}
+
+#[test]
+fn each_kind_of_bad_item_fails_only_that_item() {
+    let good2 = item(2, "keep_old", None);
+    let cases: Vec<(&str, serde_json::Value, &str)> = vec![
+        ("漏判", serde_json::json!([good2.clone()]), "漏判"),
+        (
+            "同一件兩筆",
+            serde_json::json!([
+                item(1, "move_on", None),
+                item(1, "keep_old", None),
+                good2.clone()
+            ]),
+            "判了 2 次",
+        ),
+        (
+            "理由空",
+            serde_json::json!([{"job": 1, "verdict": "move_on", "reason": "  "}, good2.clone()]),
+            "沒寫理由",
+        ),
+        (
+            "退到後面",
+            serde_json::json!([item(1, "move_back", Some("final")), good2.clone()]),
+            "final",
+        ),
+        (
+            "新版沒有的格子",
+            serde_json::json!([item(1, "move_back", Some("nope")), good2.clone()]),
+            "nope",
+        ),
+        (
+            "move_back 沒寫格子",
+            serde_json::json!([item(1, "move_back", None), good2.clone()]),
+            "沒寫 back_to",
+        ),
+        (
+            "拿不準的做法全做不到",
+            serde_json::json!([{"job": 1, "verdict": "unsure", "reason": "不確定",
+                "choices": [{"key": "a", "verdict": "move_back", "back_to": "nope", "text": "退回"}]},
+                good2.clone()]),
+            "拿不準的做法沒有一個做得到",
+        ),
+        (
+            "拿不準沒列做法",
+            serde_json::json!([{"job": 1, "verdict": "unsure", "reason": "不確定"}, good2.clone()]),
+            "沒列做法",
+        ),
+    ];
+    for (name, items, want) in cases {
+        let c = run_check(items);
+        let w = why(&c, 0);
+        assert!(w.contains(want), "{name}：原因是「{w}」");
+        assert_eq!(results(&c)[1], Ok("keep_old"), "{name}：別件不受影響");
+    }
+}
+
+#[test]
+fn moving_back_over_a_done_outside_action_is_refused() {
+    // 第 2 件做過 send：退回 look 或 mockup 都會再做一次 send。
+    for to in ["look", "mockup"] {
+        let c = run_check(serde_json::json!([
+            item(1, "move_on", None),
+            item(2, "move_back", Some(to))
+        ]));
+        let w = why(&c, 1);
+        assert!(
+            w.contains("move_back 做不到") && w.contains("send"),
+            "退回 {to}：{w}"
+        );
+    }
+}
+
+#[test]
+fn a_broken_or_missing_answer_fails_every_item() {
+    let c = case();
+    let l = listed(&c);
+    let cases = [
+        (None, "沒交答案檔"),
+        (Some("不是 JSON".to_string()), "讀不懂"),
+        (
+            Some(r#"{"items": [], "extra": 1}"#.to_string()),
+            "讀不懂",
+        ),
+        (
+            Some(r#"{"items": [{"job": 1, "verdict": "maybe", "reason": "x"}]}"#.to_string()),
+            "讀不懂",
+        ),
+        (
+            Some(
+                serde_json::json!({"items": [item(1, "move_on", None), item(2, "keep_old", None), item(9, "keep_old", None)]})
+                    .to_string(),
+            ),
+            "沒列出的工作 9",
+        ),
+    ];
+    for (text, want) in cases {
+        let checked = check(&l, text.as_deref());
+        for n in 0..2 {
+            let w = why(&checked, n);
+            assert!(w.contains(want), "{text:?}：第 {n} 件的原因是「{w}」");
+        }
+        assert_eq!(checked.summary, None);
+    }
+}
+
+#[test]
+fn unsure_keeps_only_the_choices_that_can_happen() {
+    let c = run_check(serde_json::json!([
+        {"job": 1, "verdict": "unsure", "reason": "不確定", "choices": [
+            {"key": "a", "verdict": "move_back", "back_to": "nope", "text": "退回不存在的格子"},
+            {"key": "b", "verdict": "move_on", "text": "接著走"},
+            {"key": "c", "verdict": "keep_old", "text": "照舊"}]},
+        item(2, "keep_old", None)
+    ]));
+    let judged = c.items[0].1.as_ref().unwrap();
+    assert_eq!(judged.verdict, Verdict::Unsure);
+    let keys: Vec<&str> = judged.choices.iter().map(|x| x.key.as_str()).collect();
+    assert_eq!(keys, ["b", "c"]);
+}
+
+#[test]
+fn settling_sends_first_mistakes_back_and_turns_second_ones_into_unsure() {
+    let bad = serde_json::json!([
+        item(1, "move_back", Some("nope")),
+        item(2, "move_back", Some("look"))
+    ]);
+    // 兩件都第一次不過：整批退回，原因逐件寫。
+    match settle(run_check(bad.clone()), &BTreeMap::new()) {
+        Settled::Fail { reason } => {
+            assert!(
+                reason.contains("工作 1：") && reason.contains("工作 2："),
+                "{reason}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    // 第 1 件之前不過過、第 2 件第一次：還是整批退回，原因只寫第 2 件。
+    match settle(run_check(bad.clone()), &BTreeMap::from([(1, 1)])) {
+        Settled::Fail { reason } => {
+            assert!(
+                !reason.contains("工作 1：") && reason.contains("工作 2："),
+                "{reason}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    // 兩件都不過過：都改成拿不準、記原因，整批過。
+    match settle(run_check(bad), &BTreeMap::from([(1, 1), (2, 3)])) {
+        Settled::Pass { items, summary } => {
+            assert_eq!(summary.as_deref(), Some("加了一關"));
+            for (job, judged, problem) in &items {
+                assert_eq!(judged.verdict, Verdict::Unsure, "工作 {job}");
+                assert!(judged.reason.contains("判了兩次都做不到"));
+                assert!(problem.is_some());
+            }
+        }
+        other => panic!("{other:?}"),
+    }
+    // 過了的不受之前不過的次數影響。
+    let good = serde_json::json!([item(1, "move_on", None), item(2, "keep_old", None)]);
+    match settle(run_check(good), &BTreeMap::from([(1, 5)])) {
+        Settled::Pass { items, .. } => {
+            assert_eq!(items[0].1.verdict, Verdict::MoveOn);
+            assert_eq!(items[0].2, None);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn ways_lists_moving_on_and_every_step_it_can_go_back_to() {
+    let c = case();
+    let look = ways(&c.at_look, &c.old, &c.new);
+    assert!(look.contains(&Way::MoveOn), "{look:?}");
+    assert!(
+        !look.contains(&Way::MoveBack("final".to_string())),
+        "{look:?}"
+    );
+    assert!(!look.contains(&Way::MoveBack("nope".to_string())));
+    let fin = ways(&c.at_final, &c.old, &c.new);
+    for to in ["look", "mockup", "send"] {
+        assert!(
+            !fin.contains(&Way::MoveBack(to.to_string())),
+            "退回 {to} 會再做 send：{fin:?}"
+        );
+    }
+}
+
+#[test]
+fn the_question_file_has_reasons_full_changes_positions_ways_and_the_format() {
+    let c = case();
+    let whys = [(2, "加一關看示意圖".to_string())];
+    let groups = [Group {
+        version: 1,
+        old: &c.old,
+        whys: &whys,
+    }];
+    let questions = [
+        Question {
+            job: 1,
+            title: "還在看",
+            version: 1,
+            state: &c.at_look,
+        },
+        Question {
+            job: 2,
+            title: "快做完的",
+            version: 1,
+            state: &c.at_final,
+        },
+    ];
+    let text = input("t", 2, &c.new, &groups, &questions);
+    for want in [
+        "# 改版：t 表換到第 2 版",
+        "## 第 1 版 → 第 2 版",
+        "- 第 2 版：加一關看示意圖",
+        "- look：沒改",
+        "- mockup：新加",
+        "- final：改了",
+        "寫最後的說明，附上示意圖",
+        "#### 工作 1「還在看」",
+        "- 現在：停在 look 等人：關卡",
+        "- 做得到的換法：keep_old、move_on",
+        "#### 工作 2「快做完的」",
+        "- 現在：停在 final 等人：不過：說明不夠",
+        "- 走過的格子：look（1 次）、send（1 次）、final（1 次）",
+        ANSWER_FORMAT,
+    ] {
+        assert!(text.contains(want), "題目檔沒有「{want}」：\n{text}");
+    }
+    // 舊版那份提示詞也印出來（改了的格子印舊、新全文）。
+    assert!(text.contains("寫最後的說明\n"), "{text}");
+}
+
+#[test]
+fn verdict_words_match_the_answer_file() {
+    for v in Verdict::ALL {
+        assert_eq!(Verdict::parse(v.as_str()), Some(v));
+        assert_eq!(
+            serde_json::to_value(v).unwrap(),
+            serde_json::json!(v.as_str())
+        );
+    }
+    assert_eq!(Verdict::parse("maybe"), None);
+}
