@@ -238,11 +238,17 @@ fn done_outside_not_recorded(p: &Place) -> usize {
     let keys: BTreeSet<String> = ledger_keys(p).into_iter().collect();
     let status: BTreeMap<JobId, Status> =
         jobs(p).into_iter().map(|(id, _, s, _)| (id, s)).collect();
+    let reader = Reader::open(&p.db).unwrap();
+    // 鑰匙用格子名：照這件工作凍結的表把序號換成名字。
+    let name = |job: JobId, step: usize| match reader.job(job).unwrap() {
+        Some(Read::Ok(r)) => r.table.map(|t| t.steps[step].id.clone()),
+        _ => None,
+    };
     open_effects(p)
         .iter()
         .filter(|(job, e)| match e {
             Effect::Run { step, run, entry } => {
-                keys.contains(&format!("{job}:{step}:{entry}"))
+                name(*job, *step).is_some_and(|id| keys.contains(&format!("{job}:{id}:{entry}")))
                     && status.get(job)
                         == Some(&Status::Running {
                             step: *step,

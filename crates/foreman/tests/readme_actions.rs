@@ -1,10 +1,11 @@
 //! README「巡查」那張對外動作表，跟程式的動作名單（`foreman_core::actions::ACTIONS`）對得上：
 //! 名單裡每個動作在表裡剛好出現一次，表裡的動作名都在名單裡。表是名單的第二份，名單加了動作、
-//! 表沒寫（沒說被砍重來怎麼辦），這裡紅。
+//! 表沒寫（沒說被砍重來怎麼辦），這裡紅。最後一欄「換版退回時擋不擋」寫「擋」的動作，要剛好是名單裡
+//! `repeat_unsafe` 為 true 的動作（正本在程式，表被對回去）。
 //!
 //! 邊界：讀 README 的表，第一欄每個反引號包住的名字都算（一格可以有好幾個）；「（還沒有）」開頭的列不算動作名。
 //! 第二支拿寫在這裡的樣本驗比對認得出少寫、多寫、寫兩次。
-//! 保護不到：表裡「被砍重來怎麼辦」寫得對不對（靠審查）。
+//! 保護不到：表裡「被砍重來怎麼辦」寫得對不對（靠審查）；「（還沒有）」那幾列的擋不擋。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod web_common;
@@ -12,18 +13,33 @@ mod web_common;
 use foreman_core::actions::ACTIONS;
 use web_common::{repo, section, table, ticked};
 
-const HEADER: &str = "| 動作 | 做什麼 | 被砍重來怎麼辦 |";
+const HEADER: &str = "| 動作 | 做什麼 | 被砍重來怎麼辦 | 換版退回時擋不擋 |";
 
-/// 對不上的地方，一處一句。
-fn problems(readme: &str, names: &[&str]) -> Vec<String> {
+/// 對不上的地方，一處一句。`unsafe_names` 是名單裡 `repeat_unsafe` 為 true 的動作。
+fn problems(readme: &str, names: &[&str], unsafe_names: &[&str]) -> Vec<String> {
     let t = table(&section(readme, "## 巡查"), HEADER);
-    let listed: Vec<String> = t
+    let rows: Vec<&Vec<String>> = t
         .rows
         .iter()
         .filter(|r| !r[0].starts_with("（還沒有）"))
-        .flat_map(|r| ticked(&r[0]))
         .collect();
+    let listed: Vec<String> = rows.iter().flat_map(|r| ticked(&r[0])).collect();
     let mut found = Vec::new();
+    for r in &rows {
+        let blocks = if r[3].starts_with("擋") {
+            true
+        } else if r[3].starts_with("不擋") {
+            false
+        } else {
+            found.push(format!("{} 的擋不擋要寫「擋」或「不擋」開頭", r[0]));
+            continue;
+        };
+        for n in ticked(&r[0]) {
+            if blocks != unsafe_names.contains(&n.as_str()) {
+                found.push(format!("動作 {n} 擋不擋跟程式的 repeat_unsafe 不一樣"));
+            }
+        }
+    }
     for n in names {
         let times = listed.iter().filter(|l| l == n).count();
         if times != 1 {
@@ -42,22 +58,29 @@ fn problems(readme: &str, names: &[&str]) -> Vec<String> {
 fn readme_table_matches_actions() {
     let readme = std::fs::read_to_string(repo().join("README.md")).unwrap();
     let names: Vec<&str> = ACTIONS.iter().map(|a| a.name).collect();
-    let found = problems(&readme, &names);
+    let unsafe_names: Vec<&str> = ACTIONS
+        .iter()
+        .filter(|a| a.repeat_unsafe)
+        .map(|a| a.name)
+        .collect();
+    let found = problems(&readme, &names, &unsafe_names);
     assert!(found.is_empty(), "README「巡查」的對外動作表：{found:?}");
 }
 
 #[test]
 fn checker_catches_missing_extra_and_twice() {
     let sample = "## 巡查\n\n\
-        | 動作 | 做什麼 | 被砍重來怎麼辦 |\n|---|---|---|\n\
-        | `a`、`b` | 兩個 | 查得到 |\n\
-        | `b` | 又一次 | 查得到 |\n\
-        | `x` | 名單沒有 | 查得到 |\n\
-        | （還沒有）`y` | 之後才有 | 查不到 |\n";
-    let found = problems(sample, &["a", "b", "c"]);
+        | 動作 | 做什麼 | 被砍重來怎麼辦 | 換版退回時擋不擋 |\n|---|---|---|---|\n\
+        | `a`、`b` | 兩個 | 查得到 | 不擋 |\n\
+        | `b` | 又一次 | 查得到 | 擋 |\n\
+        | `x` | 名單沒有 | 查得到 | 看情況 |\n\
+        | （還沒有）`y` | 之後才有 | 查不到 | 擋 |\n";
+    let found = problems(sample, &["a", "b", "c"], &["b"]);
     assert_eq!(
         found,
         vec![
+            "動作 b 擋不擋跟程式的 repeat_unsafe 不一樣",
+            "`x` 的擋不擋要寫「擋」或「不擋」開頭",
             "動作 b 在表裡出現 2 次，要剛好一次",
             "動作 c 在表裡出現 0 次，要剛好一次",
             "表裡的 x 不在程式的動作名單裡",

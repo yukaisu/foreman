@@ -52,6 +52,21 @@ pub enum Cmd {
         seen: i64,
         db: Option<PathBuf>,
     },
+    /// 換到同一張表的第 `to` 版；`back_to` 有值是退回新版那格重做。
+    Switch {
+        job: JobId,
+        seen: i64,
+        to: i64,
+        back_to: Option<String>,
+        why: Words,
+        db: Option<PathBuf>,
+    },
+    SwitchBack {
+        job: JobId,
+        seen: i64,
+        why: Words,
+        db: Option<PathBuf>,
+    },
     Give {
         job: JobId,
         seen: i64,
@@ -112,6 +127,9 @@ struct Raw {
     /// `--trial` 給了沒（不接值）。
     trial: Option<()>,
     not_before: Option<String>,
+    to: Option<String>,
+    back_to: Option<String>,
+    why: Option<String>,
     given: Vec<String>,
     after: Vec<String>,
     /// 給了哪些旗標，照順序；拿來查這個指令收不收。
@@ -122,7 +140,7 @@ struct Raw {
 const SWITCHES: [&str; 2] = ["--now", "--trial"];
 
 /// 後面接一個值的旗標。
-const FLAGS: [&str; 11] = [
+const FLAGS: [&str; 14] = [
     "--db",
     "--project",
     "--title",
@@ -134,6 +152,9 @@ const FLAGS: [&str; 11] = [
     "--moved-from",
     "--after",
     "--not-before",
+    "--to",
+    "--back-to",
+    "--why",
 ];
 
 /// `args` 是 `job` 後面的參數（不含 `job` 本身）。
@@ -161,6 +182,8 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
         "reject" => &["--db", "--seen", "--note"],
         "drop" => &["--db", "--seen", "--reason"],
         "show" | "list" => &["--db"],
+        "switch" => &["--db", "--seen", "--to", "--back-to", "--why"],
+        "switch-back" => &["--db", "--seen", "--why"],
         other => return Err(format!("job 底下沒有「{other}」這個指令")),
     };
     if let Some(extra) = raw.flags.iter().find(|f| !takes.contains(&f.as_str())) {
@@ -279,6 +302,37 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                 db: raw.db.map(PathBuf::from),
             })
         }
+        "switch" | "switch-back" => {
+            let what = format!("job {sub}");
+            let [job] = take(raw.positional, &format!("{what} 後面要接工作編號"))?;
+            let why = raw
+                .why
+                .as_deref()
+                .and_then(Words::new)
+                .ok_or(format!("{what} 要給 --why <原因>，不能是空白"))?;
+            let (job, seen, db) = (
+                job_id(&job)?,
+                seen(raw.seen, &what)?,
+                raw.db.map(PathBuf::from),
+            );
+            if sub == "switch-back" {
+                return Ok(Cmd::SwitchBack { job, seen, why, db });
+            }
+            let to = raw.to.ok_or("job switch 要給 --to <版號>")?;
+            let to = to
+                .parse::<i64>()
+                .ok()
+                .filter(|n| *n >= 1)
+                .ok_or(format!("--to 要接版號（1 以上的整數），收到「{to}」"))?;
+            Ok(Cmd::Switch {
+                job,
+                seen,
+                to,
+                back_to: raw.back_to,
+                why,
+                db,
+            })
+        }
         "list" => {
             if let Some(extra) = raw.positional.first() {
                 let extra = extra.to_string_lossy();
@@ -358,6 +412,9 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             "--note" => once(&mut raw.note, lossy()).ok_or_else(twice)?,
             "--moved-from" => once(&mut raw.moved_from, lossy()).ok_or_else(twice)?,
             "--not-before" => once(&mut raw.not_before, lossy()).ok_or_else(twice)?,
+            "--to" => once(&mut raw.to, lossy()).ok_or_else(twice)?,
+            "--back-to" => once(&mut raw.back_to, lossy()).ok_or_else(twice)?,
+            "--why" => once(&mut raw.why, lossy()).ok_or_else(twice)?,
             "--given" => raw.given.push(lossy()),
             "--after" => raw.after.push(lossy()),
             _ => return Err(format!("不認得 {flag}")),

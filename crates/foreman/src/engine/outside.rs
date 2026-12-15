@@ -1,7 +1,7 @@
 //! 對外動作的介面，與測試用的假外界「流水帳」。
 //!
 //! 對外動作會改到控制程式以外的東西（開 PR、合併）。被砍掉重開時，外面可能已經做了、資料檔還沒記，
-//! 所以做之前先查：鑰匙是「工作:格子:第幾次進這一格」，同一把鑰匙做過就不再做（`program.rs`）。
+//! 所以做之前先查：鑰匙是「工作:格子名:第幾次進這一格」，同一把鑰匙做過就不再做（`program.rs`）。
 
 use serde_json::{Value, json};
 use std::fs::{File, OpenOptions};
@@ -88,7 +88,7 @@ impl Outside for AppendLog {
     }
 }
 
-/// 我們寫的一行：`{"at":<毫秒>,"key":"<工作:格子:第幾次>"}`。`json!` 的鍵照字母排，`at` 在 `key` 前面
+/// 我們寫的一行：`{"at":<毫秒>,"key":"<工作:格子名:第幾次>"}`。`json!` 的鍵照字母排，`at` 在 `key` 前面
 /// （`serde_json` 沒開 `preserve_order`；開了這裡會對不上，`ledger_tail` 的 `every_cut_of_a_real_line…` 會紅）。
 const LINE_HEAD: &[u8] = br#"{"at":"#;
 const KEY_HEAD: &[u8] = br#","key":""#;
@@ -97,7 +97,7 @@ const LINE_END: &[u8] = br#""}"#;
 /// 沒換行結尾的最後一段是不是我們寫到一半的一行：尾端的 0 先去掉（斷電後檔尾常留下一段 0），剩下空的，
 /// 或整段照上面那一行的寫法走、在某一處斷掉（至少寫到 `at` 的第一個數字）。其他的不當成半行，
 /// 免得把別人的檔當流水帳截掉；斷在前 6 個字以內的真的半行因此會回錯、停下給人看（一行是一次寫進去的，
-/// 斷在那麼前面幾乎不會發生，寧可停下也不清別人的檔）。鑰匙只有數字與冒號（`program.rs` 組的）。
+/// 斷在那麼前面幾乎不會發生，寧可停下也不清別人的檔）。鑰匙只有小寫英文、數字、`-` 與冒號（`program.rs` 組的；格子名只准小寫英文、數字、`-`）。
 /// `after_line`：前面已經有完整的一行。整個檔只有一段 0 時不當半行（可能是別人預先配好空間的檔）。
 fn is_half_line(tail: &[u8], after_line: bool) -> bool {
     if tail.is_empty() {
@@ -123,12 +123,30 @@ fn is_half_line(tail: &[u8], after_line: bool) -> bool {
     let Some(rest) = rest.strip_prefix(KEY_HEAD) else {
         return false;
     };
-    let key = rest
-        .iter()
-        .take_while(|b| b.is_ascii_digit() || **b == b':')
-        .count();
+    let (key, whole) = key_prefix(rest);
     let rest = &rest[key..];
-    rest.is_empty() || (key > 0 && LINE_END.starts_with(rest))
+    rest.is_empty() || (whole && LINE_END.starts_with(rest))
+}
+
+/// 開頭照鑰匙「工作:格子名:第幾次」的樣子能讀幾個字，與讀到的是不是一把完整的鑰匙。
+/// 工作與第幾次是數字，格子名是小寫英文、數字、`-`，各至少一個字。
+fn key_prefix(bytes: &[u8]) -> (usize, bool) {
+    let (mut part, mut len, mut used) = (0, 0, 0);
+    for b in bytes {
+        let fits = match part {
+            1 => b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-',
+            _ => b.is_ascii_digit(),
+        };
+        if fits {
+            len += 1;
+        } else if *b == b':' && part < 2 && len > 0 {
+            (part, len) = (part + 1, 0);
+        } else {
+            break;
+        }
+        used += 1;
+    }
+    (used, part == 2 && len > 0)
 }
 
 fn not_ours(path: &Path) -> String {

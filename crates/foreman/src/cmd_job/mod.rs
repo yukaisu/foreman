@@ -61,7 +61,9 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
         | Cmd::Approve { db, .. }
         | Cmd::Reject { db, .. }
         | Cmd::Retry { db, .. }
-        | Cmd::Give { db, .. } => db.clone(),
+        | Cmd::Give { db, .. }
+        | Cmd::Switch { db, .. }
+        | Cmd::SwitchBack { db, .. } => db.clone(),
     };
     let home = std::env::var_os("HOME");
     let Some(db) = db_path(flag.as_deref(), std::env::var_os("XDG_DATA_HOME"), home) else {
@@ -89,6 +91,15 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
             raw,
             ..
         } => act::give(&ctx, job, seen, &fact, &raw),
+        Cmd::Switch {
+            job,
+            seen,
+            to,
+            back_to,
+            why,
+            ..
+        } => act::switch(&ctx, job, seen, to, back_to, why),
+        Cmd::SwitchBack { job, seen, why, .. } => act::switch_back(&ctx, job, seen, why),
     }
 }
 
@@ -154,7 +165,11 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::BadState { .. }
         | StoreError::BadMergeTarget { .. }
         | StoreError::NotPublished { .. }
-        | StoreError::Table { .. } => 1,
+        | StoreError::Table { .. }
+        | StoreError::NoSuchVersion { .. }
+        | StoreError::SwitchRefused { .. }
+        | StoreError::SwitchMoved { .. }
+        | StoreError::NoSwitch { .. } => 1,
         StoreError::TooNew { .. }
         | StoreError::NotCurrent { .. }
         | StoreError::Db(_)
