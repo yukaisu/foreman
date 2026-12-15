@@ -56,9 +56,14 @@ case "$line" in
   *"sleep 6007"*)
     init
     if [ "$MODE" = leak ]; then
-      (trap '' TERM; exec sleep 6007) &
+      # 順序不能反：驗的程式一看到 sleep 6007 就請工人收，所以要先設好「收到結束要求就把背景程式搬走」，
+      # 背景那支才變成 sleep 6007（等 READY 檔出現才 exec）。先起 sleep 後設處理的話，機器忙時腳本還沒走到
+      # trap 那行就被收掉（12-15 實測起來 60 毫秒就被請收），sleep 留在工人單位裡，這列要測的局面沒擺出來。
+      READY="$DIR/leak-ready.$$"
+      (trap '' TERM; until [ -e "$READY" ]; do sleep 0.05; done; exec sleep 6007) &
       S=$!
       trap 'echo $S > "/sys/fs/cgroup$(cat "$DIR/holder.cgroup")/cgroup.procs"; exit 0' TERM
+      : > "$READY"
       timeout 120 tail -f /dev/null & wait
       done_ok
     fi

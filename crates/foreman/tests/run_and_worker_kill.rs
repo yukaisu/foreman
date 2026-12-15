@@ -8,7 +8,9 @@
 //! 砍工人只用整組砍（只砍工人、只砍 AI、凍住在 tests/worker_kill.rs）；挑的是借出了、還在系統名單上、
 //! 問得到主程序的（正在收的不算）。控制程式停著時也可能輪到砍工人，測「控制程式停著時工人死掉」；
 //! 另外固定 3 次砍完控制程式就趁它停著砍一個工人（不靠亂數剛好撞上）。
-//! 每支 `foreman run` 起好之後至少跑 0.2～0.9 秒（同兩次動作的間隔）才砍，讓它來得及巡完重開後第一輪。
+//! 每支 `foreman run` 起好之後至少跑 0.2～0.9 秒（同兩次動作的間隔）才砍。雙數支若起之前就有工人在跑，
+//! 先等它印「接回工人」（最多 10 秒，等不到就紅）才開始算這 0.2～0.9 秒，保證測得到接回；單數支照舊從起它那一刻算，
+//! 機器忙時會被砍在重開後第一輪核對到一半，這個局面也留著測（為什麼分兩半見 kill_common 的 `settle`）。
 //! 最後一次不砍，跑到全部結束、系統名單清空後送 SIGTERM。
 //!
 //! 查：每次砍控制程式時它都活著、都是被 9 號訊號收掉；每件不是做完、就是工人連續不見 4 次而停下；
@@ -137,6 +139,7 @@ fn run_and_workers_killed_twenty_times_each() {
     );
     let began = Instant::now();
     let mut stage = Stage::new("both");
+    stage.adopt_wait = true;
     let mut rng = Rng(seed.max(1));
     // 挑哪個工人另一串亂數：名單長短每次不同，不讓它打亂工作長度、順序與間隔。
     let mut pick_rng = Rng((seed ^ 0x9e37_79b9_7f4a_7c15).max(1));
@@ -262,6 +265,11 @@ fn run_and_workers_killed_twenty_times_each() {
         tally.run_kills,
         tally.run_kills_with_worker,
         mismatched.len()
+    );
+    println!(
+        "  砍之前先等到「接回工人」的 {} 支：{:?}；其餘從起它那一刻算",
+        stage.waited_adopt.len(),
+        stage.waited_adopt
     );
     println!(
         "  砍工人 {} 次（控制程式停著時砍到 {} 次）；另有 {} 次挑中時已經結束，不算、另挑",
