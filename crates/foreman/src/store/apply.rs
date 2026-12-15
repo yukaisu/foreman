@@ -993,7 +993,7 @@ fn pending_children(tx: &Transaction, job: JobId, run: u64) -> Result<bool, Stor
 }
 
 /// 照「舊序號→新序號」改這件的每次執行與它開過的子工作；新版沒有的格子不改。回改了哪些（`rows` 那一欄）。
-/// 子工作那一列改了就要加修改次數（資料檔擋）。
+/// 子工作那一列改了就要加修改次數（資料檔擋）；刻意只通知大工作，不另通知子工作。
 fn renumber(
     tx: &Transaction,
     now: Millis,
@@ -1095,11 +1095,11 @@ pub(super) fn switch_back(
         detail,
     };
     let before: Job = serde_json::from_str(&from_state).map_err(|e| bad(e.to_string()))?;
-    // 換過去之後開始做過任何一格（叫 AI、跑程式、開子工作都會開一列執行）就不收：在新版做過的事抹不乾淨。
+    // 換過去之後開始做過任何一格就不收：在新版做過的事抹不乾淨。叫 AI、跑程式、開子工作
+    // 那格一進去就開一列執行，所以只查 runs，不另查子工作與對外動作紀錄。
     let last_run = sql_int(before.last_run)?;
     let since: i64 = tx.query_row(
-        "SELECT (SELECT count(*) FROM runs WHERE job_id = ?1 AND run > ?2) + \
-         (SELECT count(*) FROM jobs WHERE parent_job = ?1 AND parent_run > ?2)",
+        "SELECT count(*) FROM runs WHERE job_id = ?1 AND run > ?2",
         params![act.job, last_run],
         |r| r.get(0),
     )?;
