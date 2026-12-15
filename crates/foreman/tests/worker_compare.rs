@@ -490,6 +490,28 @@ fn beats_go_on_during_round_two() {
     assert!(dir.join(BEAT_FILE).exists());
 }
 
+/// 補正那一輪做得比「交了結果後最多再等多久」還久：不會被上一輪交結果的時間算成賴著不走、被工人砍掉。
+/// 補正前沒把上一輪交結果的時間清掉（`Seen::next_round`），這列會紅（補正那輪被砍、沒交結果）。
+#[test]
+fn round_two_is_not_cut_by_round_one_clock() {
+    let c = case("clock");
+    let (dir, mut o) = c.order(
+        2,
+        &act("echo a > a.txt", &passed_with("[]")),
+        &act("sleep 0.8", &passed_with(LIST_A)),
+    );
+    o.wait_after_result_ms = Some(300);
+    write_order(&dir, &o).unwrap();
+    let ran = run_worker(&dir);
+    let f = finish(&dir);
+    assert!(
+        matches!(f.outcome, Outcome::Passed { .. }),
+        "{f:?}\n{}",
+        ran.stderr
+    );
+    assert_eq!(f.files_check.unwrap().rounds, 2);
+}
+
 /// AI 沒報對話編號：接不回對話、沒法補正，第一輪對不上就停下。
 #[test]
 fn no_session_cannot_fix() {

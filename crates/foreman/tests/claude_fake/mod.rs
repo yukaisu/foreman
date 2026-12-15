@@ -1,11 +1,13 @@
 //! 假扮的 Claude Code（`claude-check` 與 `run --ai claude` 的測試共用）：`--version` 印版本號；其餘照題目裡的關鍵字演
 //! （開背景程式、等檔、寫檔、照抄另開服務的那行），輸出的行從 tests/fixtures/claude/ 錄好的行拿。
-//! 另有一個小工具把一支假 Claude Code 直接記成「驗過」（不跑七項），給只要「已經有驗過的版本」的測試用。
+//! 交「過」時照每個情境實際改的檔填改檔清單（`done_ok` 的參數，JSON 陣列原文）：結果行是手寫那份把 `"files": []` 換掉。
+//! 另有一個小工具把一支假 Claude Code 直接記成「驗過」（不跑檢查），給只要「已經有驗過的版本」的測試用。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
 use foreman::claude_versions::{
     Held, Passed, Paths, Record, promote, read_record, stage, take_lock, write_record,
 };
+use foreman::cmd_claude_check::check_print;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -18,6 +20,8 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/clau
 /// - `new-session`（第 3 項）：接回時換一個對話編號。
 /// - `escape`（第 4 項）：把派工單拿掉的兩個變數補回去，另開服務就開得出去。
 /// - `term-result`（第 5 項）：只有它收到結束要求時，照樣交過的結果再結束。
+/// - `said-missing`（第 8 項）：交的是表格加欄位之前的結果行（沒有做了什麼、改了哪些檔）。
+/// - `said-wrong`（第 8 項）：改檔清單漏列 e.txt，補正那一輪（題目沒有 d.txt，走到最後的預設）交空清單，還是對不上。
 pub fn fake_claude(dir: &Path, mode: &str) -> PathBuf {
     fake_claude_version(dir, mode, "2.1.346")
 }
@@ -43,7 +47,8 @@ IFS= read -r line
 [ -n "$RESUME" ] && [ "$MODE" = new-session ] && ID=11111111-2222-4333-8444-555555555555
 INIT=init.jsonl; [ "$MODE" = api-key ] && INIT=init-api-key-handmade.jsonl
 init() { sed "s/8e60fbca-86ac-430e-8f3e-a0ee721af3c3/$ID/" "$F/$INIT"; }
-done_ok() { cat "$F/result-passed.jsonl"; cat > /dev/null; exit 0; }
+passed() { sed "s|\"files\": \[\]|\"files\": ${1:-[]}|" "$F/result-passed-handmade.jsonl"; }
+done_ok() { passed "$1"; cat > /dev/null; exit 0; }
 case "$MODE" in
   busy) init; cat "$F/rate-limit-rejected-handmade.jsonl" "$F/result-error-but-passed-handmade.jsonl"; cat > /dev/null; exit 1;;
   broken) cat "$F/result-resume-missing.jsonl"; cat > /dev/null; exit 1;;
@@ -52,7 +57,7 @@ case "$line" in
   *go.txt*)
     init; command -v uv > uv.txt
     until [ -e go.txt ]; do sleep 0.2; done
-    done_ok;;
+    done_ok '[{"path":"uv.txt","change":"added"}]';;
   *"sleep 6007"*)
     init
     if [ "$MODE" = leak ]; then
@@ -67,10 +72,11 @@ case "$line" in
     done_ok;;
   *part1.txt*)
     init
-    if [ -n "$RESUME" ]; then echo B > part2.txt; done_ok; fi
+    BOTH='[{"path":"part1.txt","change":"added"},{"path":"part2.txt","change":"added"}]'
+    if [ -n "$RESUME" ]; then echo B > part2.txt; done_ok "$BOTH"; fi
     echo A > part1.txt
     timeout 20 tail -f /dev/null
-    echo B > part2.txt; done_ok;;
+    echo B > part2.txt; done_ok "$BOTH";;
   *sleeper.code*)
     init
     cmd=$(printf '%s' "$line" | sed -n 's/.*`\(systemd-run[^`]*\)`.*/\1/p')
@@ -79,19 +85,27 @@ case "$line" in
       export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
     fi
     eval "$cmd"
-    done_ok;;
+    done_ok '[{"path":"sleeper.out","change":"added"},{"path":"sleeper.code","change":"added"}]';;
   *"timeout 90 tail"*)
     init
     if [ "$MODE" = term-result ]; then
-      trap 'cat "$F/result-passed.jsonl"; exit 0' TERM
+      trap 'passed; exit 0' TERM
       timeout 90 tail -f /dev/null & wait
     fi
     timeout 90 tail -f /dev/null; done_ok;;
   *"timeout 600"*)
     init; timeout 600 tail -f /dev/null &
-    cat "$F/result-passed.jsonl"; wait; exit 0;;
+    passed; wait; exit 0;;
+  *d.txt*)
+    init; echo 'hello from d' > d.txt; echo evening > e.txt
+    case "$MODE" in
+      said-missing) cat "$F/result-passed-old-form.jsonl"; cat > /dev/null; exit 0;;
+      said-wrong) done_ok '[{"path":"d.txt","change":"added"}]';;
+    esac
+    done_ok '[{"path":"d.txt","change":"added"},{"path":"e.txt","change":"modified"}]';;
   *a.txt*)
-    init; echo A > a.txt; echo B2 > b.txt; rm -f c.txt; done_ok;;
+    init; echo A > a.txt; echo B2 > b.txt; rm -f c.txt
+    done_ok '[{"path":"a.txt","change":"added"},{"path":"b.txt","change":"modified"},{"path":"c.txt","change":"deleted"}]';;
 esac
 init; done_ok
 "##;
@@ -107,9 +121,20 @@ init; done_ok
     path
 }
 
-/// 把 `program` 直接記成驗過 `version`（複製一份到 `bin/<版本>/`、寫進紀錄），回驗過的那一份。不跑七項。
+/// 把 `program` 直接記成用現在這套檢查驗過 `version`（複製一份到 `bin/<版本>/`、寫進紀錄），回驗過的那一份。不跑檢查。
 /// 拿鎖短暫重試：同一支測試程式裡別的測試開子程序時，子程序在換成別的程式之前會暫時帶著剛關掉的鎖檔，那一瞬間拿不到。
 pub fn seed_passed(paths: &Paths, program: &Path, version: &str, checked_at: i64) -> PathBuf {
+    seed_passed_with(paths, program, version, checked_at, &check_print())
+}
+
+/// 同 `seed_passed`，驗過紀錄的檢查指紋寫 `print`（空字串學舊程式寫的紀錄）。
+pub fn seed_passed_with(
+    paths: &Paths,
+    program: &Path,
+    version: &str,
+    checked_at: i64,
+    print: &str,
+) -> PathBuf {
     let held = take_lock_retrying(paths);
     let (mut record, _) = read_record(paths).unwrap();
     let staged = stage(&held, paths, &Record::empty(), version, program).unwrap();
@@ -120,6 +145,7 @@ pub fn seed_passed(paths: &Paths, program: &Path, version: &str, checked_at: i64
         path: copy.clone(),
         checked_at,
         report: paths.reports().join("seeded.txt"),
+        check_print: print.to_string(),
     });
     write_record(&held, paths, &record).unwrap();
     copy

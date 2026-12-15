@@ -271,6 +271,7 @@ pub fn main(dir: &Path) -> u8 {
         .map_or(WAIT_AFTER_RESULT, Duration::from_millis);
 
     // 第一輪對不上時的對照；有值代表現在是補正那一輪。補正最多一輪：第二輪還錯多半是 AI 真的沒做，再試浪費額度。
+    // 什麼時候放寬成兩輪以上：結果檔的 `files_check.first_gaps` 顯示第二輪常常只差一兩處、第三輪多半改得過來時。
     let mut first: Option<FilesCheck> = None;
     loop {
         let (status, gave_up) = running.wait(&seen, &alive, limit);

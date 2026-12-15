@@ -13,6 +13,8 @@ use foreman::claude_versions::{
     Why, ask_version, decide, discard, looks_like_key, parse_version, promote, prune, read_record,
     stage, stamp, take_lock, write_record,
 };
+use foreman::cmd_claude_check::{TITLES, check_parts, check_print, print_of};
+use foreman::worker::claude::RESULT_SCHEMA;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use worker_common::{ready_script, temp_dir};
@@ -27,6 +29,7 @@ fn passed(version: &str, at: i64) -> Passed {
         path: PathBuf::from(format!("/copy/bin/{version}/claude")),
         checked_at: at,
         report: PathBuf::from(format!("/r/{version}.txt")),
+        check_print: check_print(),
     }
 }
 
@@ -653,4 +656,89 @@ fn stamps_are_utc() {
         paths.report("2.1.346", 1_797_233_405_000),
         PathBuf::from("/d/foreman.db-claude/reports/2.1.346-20261214T073005Z.txt")
     );
+}
+
+/// 用別套檢查驗過的紀錄（舊紀錄沒有指紋，讀成空字串；或指紋跟現在的不一樣）不算驗過：開場要先驗、
+/// 不拿它當「上一個驗過的」退回；指紋相同的照常用。舊紀錄讀得懂、不刪，重驗同一版時拿已經複製好的那一份驗。
+#[test]
+fn passes_from_another_check_do_not_count() {
+    let now = check_print();
+    for (what, print) in [
+        ("舊紀錄沒有指紋", String::new()),
+        ("指紋不同", format!("{now}x")),
+    ] {
+        let mut r = Record::empty();
+        r.pass(Passed {
+            check_print: print.clone(),
+            ..passed("2.1.346", NOW - HOUR)
+        });
+        assert!(r.passed("2.1.346").is_none(), "{what}");
+        assert!(r.passed_any("2.1.346").is_some(), "{what}");
+        assert_eq!(
+            decide(&r, &cand("2.1.346"), NOW, None, &all),
+            Action::CheckNow {
+                version: "2.1.346".to_string()
+            },
+            "{what}"
+        );
+        // 正在用的是舊檢查驗過的、候選是新的：不留著舊的用，也沒有別的可退。
+        assert!(
+            matches!(
+                decide(&r, &cand("2.1.347"), NOW, Some("2.1.346"), &all),
+                Action::Stop(Why::AllGone { .. })
+            ),
+            "{what}"
+        );
+    }
+    let mut r = Record::empty();
+    r.pass(passed("2.1.346", NOW - HOUR));
+    assert!(r.passed("2.1.346").is_some());
+    assert!(matches!(
+        decide(&r, &cand("2.1.346"), NOW, None, &all),
+        Action::Use(_)
+    ));
+}
+
+/// 舊程式寫的紀錄（`passed` 每筆沒有 `check_print`）讀得懂、讀成空指紋。
+#[test]
+fn old_record_without_print_is_readable() {
+    let dir = temp_dir("cv-old-print");
+    let paths = Paths::for_db(&dir.join("foreman.db"));
+    std::fs::create_dir_all(paths.record().parent().unwrap()).unwrap();
+    let copy = paths.copy("2.1.346");
+    std::fs::write(
+        paths.record(),
+        format!(
+            r#"{{"format":1,"passed":[{{"version":"2.1.346","source":"/v","path":"{}","checked_at":1,"report":"/r"}}]}}"#,
+            copy.display()
+        ),
+    )
+    .unwrap();
+    let (r, note) = read_record(&paths).unwrap();
+    assert_eq!(note, None);
+    assert_eq!(r.passed.len(), 1);
+    assert_eq!(r.passed[0].check_print, "");
+    assert!(r.passed("2.1.346").is_none());
+}
+
+/// 指紋從正本當場算：表格、每份題目、每項名字都算進去，任一段多一個字指紋就變。
+#[test]
+fn check_print_covers_schema_prompts_and_titles() {
+    let parts = check_parts();
+    assert_eq!(check_print(), print_of(&parts));
+    assert_eq!(parts[0], RESULT_SCHEMA);
+    assert_eq!(parts.len(), 1 + 2 * TITLES.len());
+    for t in TITLES {
+        assert!(parts.contains(&t), "{t}");
+    }
+    let a = check_print();
+    assert_eq!(a.len(), 64);
+    for i in 0..parts.len() {
+        let mut changed: Vec<String> = parts.iter().map(|p| (*p).to_string()).collect();
+        changed[i].push('。');
+        let changed: Vec<&str> = changed.iter().map(String::as_str).collect();
+        assert_ne!(print_of(&changed), a, "第 {i} 段改了指紋沒變");
+    }
+    // 切法不同、接起來一樣：指紋不同。
+    assert_ne!(print_of(&["ab", "c"]), print_of(&["a", "bc"]));
 }

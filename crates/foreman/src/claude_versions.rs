@@ -1,4 +1,4 @@
-//! Claude Code 的版本紀錄：哪些版本在這台機器上驗過（`foreman claude-check` 的七項全過）、哪些沒過、哪些沒驗成，
+//! Claude Code 的版本紀錄：哪些版本在這台機器上驗過（`foreman claude-check` 的每一項全過）、哪些沒過、哪些沒驗成，
 //! 以及拿到一個候選版本時該怎麼做（`decide`）。控制程式只從「驗過的那一份」起 AI：
 //! Claude Code 自己會升版（一兩天一版），沒驗過的版本不給工人用。
 //!
@@ -17,6 +17,7 @@
 //!   裡面任何一個版本號不合 `parse_version`（被手改、寫壞）也算讀不懂：版本號會拿去拼要刪的資料夾路徑。
 //! - 已經在跑的 AI 不受刪舊版影響（Linux 刪檔不影響已經起來的程序），所以刪舊版不等工人。
 
+use crate::cmd_claude_check::check_print;
 use crate::store::Millis;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -117,6 +118,11 @@ pub struct Passed {
     pub path: PathBuf,
     pub checked_at: Millis,
     pub report: PathBuf,
+    /// 驗的時候那套檢查的指紋（`cmd_claude_check::check_print`）。跟現在的不一樣（含舊紀錄沒有這欄、讀成空字串）
+    /// 就當沒驗過：檢查改了（例如 AI 要照填的表格多了欄位），用舊檢查驗過不代表這一版照現在的用法行。
+    /// 舊程式讀到多這一欄的紀錄照樣讀得懂（`Passed` 不拒讀多出的欄位）。
+    #[serde(default)]
+    pub check_print: String,
 }
 
 /// 沒過的版本：第幾項、原因。不自動重驗；人手動跑過了才換。
@@ -197,7 +203,17 @@ impl Record {
         gone
     }
 
+    /// 這一版用現在這套檢查驗過的那一筆。用別套檢查驗過的不算（改成不比指紋 tests/claude_versions.rs
+    /// 「舊檢查驗過的不算」那列會紅）。
     pub fn passed(&self, version: &str) -> Option<&Passed> {
+        let now = check_print();
+        self.passed
+            .iter()
+            .find(|p| p.version == version && p.check_print == now)
+    }
+
+    /// 這一版驗過的那一筆，不管是哪一套檢查驗的。只給 `stage` 找已經複製好的那一份用（重驗時拿它驗，不另複製）。
+    pub fn passed_any(&self, version: &str) -> Option<&Passed> {
         self.passed.iter().find(|p| p.version == version)
     }
 }
@@ -321,10 +337,11 @@ pub fn latest_other<'a>(
     skip: &[&str],
     present: &dyn Fn(&Path) -> bool,
 ) -> Option<&'a Passed> {
+    let now = check_print();
     record
         .passed
         .iter()
-        .filter(|p| present(&p.path) && !skip.contains(&p.version.as_str()))
+        .filter(|p| p.check_print == now && present(&p.path) && !skip.contains(&p.version.as_str()))
         .max_by_key(|p| p.checked_at)
 }
 
@@ -656,7 +673,8 @@ pub fn stage(
     version: &str,
     real: &Path,
 ) -> Result<Staged, String> {
-    if let Some(p) = record.passed(version)
+    // 不管是哪一套檢查驗過的：舊檢查驗過、現在要重驗的同一版，拿已經複製好的那一份驗。
+    if let Some(p) = record.passed_any(version)
         && p.path.is_file()
     {
         return Ok(Staged::Existing(p.path.clone()));
