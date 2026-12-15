@@ -54,6 +54,8 @@ pub struct Stage {
     pub running_at_start: Vec<String>,
     /// 砍之前等到「接回工人」的是哪幾支（`kill_run_then_worker` 會對同一支叫兩次 `settle`，所以記號碼不記次數）。
     pub waited_adopt: BTreeSet<usize>,
+    /// 該等接回、但起它之前在跑的工人在它接回之前就全部做完、從系統名單上消失的是哪幾支（不算等到，見 `settle`）。
+    pub nothing_to_adopt: BTreeSet<usize>,
 }
 
 impl Stage {
@@ -85,6 +87,7 @@ impl Stage {
             adopt_wait: false,
             running_at_start: Vec::new(),
             waited_adopt: BTreeSet::new(),
+            nothing_to_adopt: BTreeSet::new(),
         }
     }
 
@@ -281,19 +284,40 @@ pub const ADOPT_WAIT_LIMIT: Duration = Duration::from_secs(10);
 /// 為什麼只有一半：從起它那一刻算，機器忙時第一輪核對幾十個工人就超過 1 秒，20 支裡量過 12 支
 /// 一輪沒巡完就被砍，「至少 10 支接回」湊不到；全部都先等接回，又不再測「第一輪核對到一半被砍」這個局面。
 /// 所以雙數支保證測到接回、單數支照舊可能砍在第一輪中間。
+///
+/// 「起之前有工人在跑」是起它之前看的；機器忙時它第一輪可能很晚才跑，那些工人已經做完、結果照常收走，
+/// 沒有工人可接回（2026-12-15 實測：負載 12 時起之前在跑的 14 個在它起後 3 秒內全部交完結果）。
+/// 所以邊等邊看那幾個工人：全部從系統名單上消失還沒印「接回工人」，就不等了，這支記進 `nothing_to_adopt`、
+/// 不算等到；只有它們還在跑、`ADOPT_WAIT_LIMIT` 都沒接回才紅。「至少 10 支接回」由呼叫的一方照舊檢查。
 pub fn settle(stage: &mut Stage, wait: Duration) {
     while stage.current.is_none() {
         stage.nap(SLICE);
     }
     let n = stage.started;
     let mut from = stage.up_since;
-    if stage.adopt_wait && n.is_multiple_of(2) && !stage.running_at_start.is_empty() {
+    let settled = stage.waited_adopt.contains(&n) || stage.nothing_to_adopt.contains(&n);
+    if stage.adopt_wait && n.is_multiple_of(2) && !stage.running_at_start.is_empty() && !settled {
         let began = Instant::now();
+        let mut looked = Instant::now();
         loop {
             let out = stage.output(n);
             // 印「對不上收掉」就不等了：最後的檢查會指出來，訊息比逾時清楚。
             if out.contains("接回工人") || out.contains("對不上收掉") {
+                stage.waited_adopt.insert(n);
+                from = Instant::now();
                 break;
+            }
+            // 問系統不用每 50 毫秒問：每 250 毫秒看一次起之前那幾個工人還在不在名單上。
+            if looked.elapsed() >= Duration::from_millis(250) {
+                looked = Instant::now();
+                let alive = stage.alive();
+                if !stage.running_at_start.iter().any(|u| alive.contains(u))
+                    && !stage.output(n).contains("接回工人")
+                {
+                    stage.nothing_to_adopt.insert(n);
+                    from = Instant::now();
+                    break;
+                }
             }
             if began.elapsed() > ADOPT_WAIT_LIMIT {
                 let alive = stage.alive();
@@ -314,9 +338,6 @@ pub fn settle(stage: &mut Stage, wait: Duration) {
                 );
             }
             std::thread::sleep(Duration::from_millis(50));
-        }
-        if stage.waited_adopt.insert(n) {
-            from = Instant::now();
         }
     }
     let up = from.elapsed();
