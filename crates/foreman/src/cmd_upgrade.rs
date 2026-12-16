@@ -403,17 +403,24 @@ fn head(
     ))
 }
 
-/// 改版工作 `up` 記了要再判、而且真的會被補判判到（還在等，或補判已經判了它）的那幾件。
-/// 做完、被你手動換掉、補判不會判到的不算。`upgrade list` 的「等再判」數這個。
+/// 改版工作 `up` 記了要再判、而且真的會被補判判到（補判還沒結束而它還在等，或補判已經判了它）的那幾件。
+/// 沒開補判、補判沒判它就結束（被新改版取代、被放棄）、做完、被你手動換掉的不算。`upgrade list` 的「等再判」數這個。
 fn again_counted(
     reader: &Reader,
     up: crate::store::JobId,
     items: &[ItemRow],
 ) -> Result<std::collections::BTreeSet<crate::store::JobId>, StoreError> {
-    let mut out: std::collections::BTreeSet<crate::store::JobId> =
-        reader.again_targets(up)?.into_iter().collect();
-    if let Some(by) = reader.again_by(up)? {
-        out.extend(reader.upgrade_items(by)?.iter().map(|i| i.target));
+    let mut out = std::collections::BTreeSet::new();
+    let Some(by) = reader.again_by(up)? else {
+        return Ok(out);
+    };
+    out.extend(reader.upgrade_items(by)?.iter().map(|i| i.target));
+    let open = match reader.job(by)? {
+        Some(Read::Ok(x)) => !matches!(x.row.job.status, Status::Done | Status::Cancelled),
+        _ => false,
+    };
+    if open {
+        out.extend(reader.again_targets(up)?);
     }
     out.retain(|t| items.iter().any(|i| i.again && i.target == *t));
     Ok(out)
@@ -478,17 +485,18 @@ fn again_words(
         }
         return Ok((format!("等它停下由改版工作 {by} 再判一輪"), false));
     }
-    // 沒開補判：先看它本身（做完、手動換過的不用再判），再看有沒有新改版接手。
+    // 沒開補判：做完的不用再判（新改版也不會列它）；有新改版就交給它（它換掉的也算這種，不是你手動換）；
+    // 都不是才看是不是你手動換過。
     if finished(&r.job.status) {
         return Ok(("換完時它已經結束，不用再判".to_string(), false));
+    }
+    if let Some(words) = later()? {
+        return Ok((words, false));
     }
     if r.fingerprint != item.from_fp {
         return Ok(("換完時你已經手動換過，不用再判".to_string(), false));
     }
-    Ok(match later()? {
-        Some(words) => (words, false),
-        None => ("沒開補判（原因見上面），照舊版走".to_string(), false),
-    })
+    Ok(("沒開補判（原因見上面），照舊版走".to_string(), false))
 }
 
 /// 報告的每一行；不是改版工作、讀不出來回 `Err(原因)`。

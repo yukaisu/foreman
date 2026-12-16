@@ -267,7 +267,9 @@ fn earlier_words(of: JobId, i: &ItemRow) -> String {
         .as_deref()
         .map_or(String::new(), |b| format!("（退回 {b}）"));
     let reason = i.reason.as_deref().unwrap_or("");
-    format!("改版工作 {of} 判 {verdict}{back}：{reason}；之後它動過了（往前走或被退回），沒換")
+    format!(
+        "改版工作 {of} 判 {verdict}{back}：{reason}；之後它動過了（往前走、被退回或補了資料），沒換"
+    )
 }
 
 /// 停的格子名（照它用的那一版）。
