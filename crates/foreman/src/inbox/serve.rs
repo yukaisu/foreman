@@ -20,7 +20,8 @@ use super::wire::{self, Ask, LIMIT, Reply};
 use crate::cmd_table::say;
 use crate::store::writer::{Handle, Writer, beside};
 use crate::store::{
-    Act, Actor, Applied, By, Dropped, EditAct, JobId, MoveAct, Published, StoreError,
+    Act, Actor, Applied, By, Dropped, EditAct, JobId, MoveAct, Published, StoreError, SwitchAct,
+    SwitchBack,
 };
 use foreman_core::decide::Event;
 use std::fs::{self, Permissions};
@@ -275,10 +276,36 @@ fn to_store(ask: Ask, h: &Handle) -> Result<Answer, StoreError> {
             value,
             seen,
         } => h.apply(act(job, Event::GiveFact { run, fact, value }, seen)),
+        Ask::SetCriteria {
+            job,
+            items,
+            why,
+            seen,
+        } => h.apply(act(job, Event::SetCriteria { items, why }, seen)),
         Ask::Edit { job, edit, seen } => h.edit_job(EditAct {
             job,
             edit,
             actor: cli(seen),
+        }),
+        Ask::SwitchTable {
+            job,
+            to,
+            how,
+            why,
+            seen,
+        } => h.switch_table(SwitchAct {
+            job,
+            to,
+            how,
+            why,
+            seen,
+            by: By::Cli,
+        }),
+        Ask::SwitchBack { job, why, seen } => h.switch_back(SwitchBack {
+            job,
+            why,
+            seen,
+            by: By::Cli,
         }),
     };
     applied.map(|a| Answer::Applied(Box::new(a)))

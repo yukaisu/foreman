@@ -26,6 +26,8 @@ pub const ORDER_FILE: &str = "order.json";
 pub const BEAT_FILE: &str = "beat.json";
 pub const RESULT_FILE: &str = "result.json";
 pub const STDERR_FILE: &str = "ai-stderr.log";
+/// 工人每到一個階段追加一行時間（`run.rs` 的 `step`）。只給測試與人工查問題讀，控制程式不讀。
+pub const STEPS_FILE: &str = "worker-steps.log";
 
 /// 讀不懂時，錯誤裡帶原文的前幾個字。
 const HEAD_CHARS: usize = 200;
@@ -58,9 +60,53 @@ pub struct Order {
     /// AI 交了結果後最多再等它多久（毫秒）；沒寫用工人的預設（`run.rs` 的 `WAIT_AFTER_RESULT`）。只有測試會寫。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_after_result_ms: Option<u64>,
+    /// 起 AI 前讀帳號最多等多久（毫秒）；沒寫用工人的預設（`run.rs` 的 `ACCOUNT_LIMIT`）。只有測試會寫。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_limit_ms: Option<u64>,
     /// 怎麼取回 AI 的改動；沒寫（舊版控制程式寫的、手寫的）是不取回。
     #[serde(default, skip_serializing_if = "CollectKind::is_off")]
     pub collect: CollectKind,
+    /// AI 說「過」時，拿它交的改檔清單對取回的清單（`compare.rs`）。沒寫（舊版控制程式寫的、手寫的）是不對。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub check_files: bool,
+    /// 這次被派到之前，同一格同一次進格已經跑過（被砍後重派、出錯後按再試）：題目最後那句請 AI 把前面幾次改的也列進來。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retried: bool,
+    /// 這件工作鎖住的完成條件（資料檔那份的副本，靠版本號對回去）；還沒鎖是空的。每一格 AI 都帶，給它當目標看。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criteria: Option<OrderCriteria>,
+    /// 這一格要交完成條件（步驟表 `gives_criteria`）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gives_criteria: bool,
+    /// 這一格要照 `criteria` 逐條判（步驟表 `checks_criteria`）；沒鎖住的條件時不用判。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checks_criteria: bool,
+}
+
+/// 派工單帶的完成條件：第幾版、每條原文。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderCriteria {
+    pub version: u32,
+    pub items: Vec<String>,
+}
+
+/// AI 交結果時一起交的完成條件與逐條結果（照它寫的原樣，比對在 `quote.rs`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CriteriaSaid {
+    /// 交條件的格子交的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criteria: Option<Vec<String>>,
+    /// 逐條判的格子交的，照條件的順序。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<Vec<SaidCheck>>,
+}
+
+/// AI 逐條判的一筆：一字不改抄的原文、達到沒有、證據。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaidCheck {
+    pub quote: String,
+    pub verdict: foreman_core::criteria::Verdict,
+    pub evidence: String,
 }
 
 /// 怎麼取回 AI 的改動。派工單寫了不認得的字，整份派工單算讀不懂（工人交「沒做完」）。
@@ -121,6 +167,9 @@ pub struct Beat {
     pub ai_alive: bool,
     /// AI 最後一次有輸出（不含「維持連線」）是幾點；還沒有過是空的。
     pub last_output_at: Option<Millis>,
+    /// 這次執行起 AI 前讀到的訂閱帳號（`Launcher::account_from`）；讀不到是空的。控制程式只記第一次讀到的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 /// 結果：只寫一次。
@@ -133,6 +182,165 @@ pub struct Finish {
     /// 這次 AI 用的對話編號（AI 報了才有）。給人從結果查是哪一段對話，控制程式不看。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_id: Option<String>,
+    /// Claude Code 自己回報出錯時的原值。`claude-check` 靠它分「沒驗成」與「沒過」，不讀原因字串；控制程式派工不看。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_error: Option<AiError>,
+    /// 開場那行寫的登入方式（訂閱是 `none`）。`claude-check` 第 1 項看。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_source: Option<String>,
+    /// 工人收到結果行的時間。`claude-check` 第 6 項拿它算交了結果之後等了多久。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_line_at: Option<Millis>,
+    /// AI 交的「做了什麼、改了哪些檔」（補正過的話是最後一輪交的）。給人查，控制程式不看。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_said: Option<FilesSaid>,
+    /// 拿 AI 交的改檔清單對取回的清單的結果（`compare.rs`）。給人查，控制程式只看 `outcome`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_check: Option<FilesCheck>,
+    /// AI 交的完成條件（補正過的話是最後一輪交的）。控制程式只在派工單要它交時才讀（`watch.rs` 的 `event_of`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criteria_said: Option<Vec<String>>,
+    /// AI 逐條判的結果，抄的原文工人比過了。控制程式只在派工單要它判時才讀。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criteria_check: Option<Vec<SaidCheck>>,
+    /// 逐條判照的是第幾版完成條件（派工單帶的那版）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criteria_version: Option<u32>,
+    /// 補正過時，第一輪抄的完成條件跟原文差在哪（給人查）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quote_first_gaps: Vec<String>,
+    /// 跟回報裡的同一個帳號。結果檔也帶：AI 在兩輪巡查之間就交結果時，控制程式收到結果就不讀回報了，
+    /// 只靠回報的話那一次的帳號記不上。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// 對話快滿、Claude Code 自己把前面整理成摘要的次數（`Note::Compacted`）。`claude-check` 第 8 項看；控制程式派工不看。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub compactions: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// 一個檔是新增、改過還是刪掉。取回的清單（`collect.rs`）與 AI 交的清單用同一份。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Change {
+    Added,
+    Modified,
+    Deleted,
+}
+
+impl Change {
+    /// 給人看的字。
+    pub fn word(self) -> &'static str {
+        match self {
+            Change::Added => "新增",
+            Change::Modified => "改過",
+            Change::Deleted => "刪掉",
+        }
+    }
+}
+
+/// AI 交結果時一起交的「做了什麼、改了哪些檔」。路徑照 AI 寫的原樣記，整理在 `compare.rs`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilesSaid {
+    pub did: String,
+    pub files: Vec<SaidFile>,
+    /// 底下有一大批跑指令順便產生的檔、不一個一個列的資料夾。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bulk_dirs: Vec<String>,
+}
+
+/// AI 說它改過的一個檔。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaidFile {
+    pub path: String,
+    pub change: Change,
+}
+
+/// 對照的結論。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    /// 對上了。
+    Matched,
+    /// 對不上，`gaps` 寫差在哪。
+    Gaps,
+    /// 沒對（為什麼寫在 `why`）。
+    NotChecked,
+}
+
+/// AI 交的改檔清單跟取回的清單對照的結果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilesCheck {
+    pub verdict: Verdict,
+    /// 一句話：對上了、對不上幾處、為什麼沒對。
+    pub why: String,
+    /// 對不上的一共幾處（`gaps` 最多列 20 條）。
+    #[serde(default)]
+    pub gap_count: u32,
+    /// 對不上的逐條，照路徑排序；超過 20 條時最後一條是「還有 N 處」。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gaps: Vec<String>,
+    /// 工人看不到實際有沒有改的路徑（資料夾外、`.git` 底下、取回的清單上路徑不是 UTF-8 的），不算對不上。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unverifiable: Vec<String>,
+    /// 靠 `bulk_dirs` 交代掉、沒一個一個列的檔。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bulk_covered: Vec<String>,
+    /// `bulk_dirs` 裡底下沒有任何改動的（只記，不算對不上）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bulk_unused: Vec<String>,
+    /// 對了幾輪（補正過是 2）。
+    #[serde(default)]
+    pub rounds: u32,
+    /// 補正過時，第一輪對不上的逐條。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub first_gaps: Vec<String>,
+}
+
+impl FilesCheck {
+    /// 沒對，原因 `why`。
+    pub fn not_checked(why: &str) -> FilesCheck {
+        FilesCheck {
+            verdict: Verdict::NotChecked,
+            why: why.to_string(),
+            gap_count: 0,
+            gaps: Vec::new(),
+            unverifiable: Vec::new(),
+            bulk_covered: Vec::new(),
+            bulk_unused: Vec::new(),
+            rounds: 0,
+            first_gaps: Vec::new(),
+        }
+    }
+}
+
+/// Claude Code 自己回報出錯時結果行的原值（照抄，不翻譯），加上同一段輸出裡最後一次不是 `allowed` 的額度狀態。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AiError {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtype: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_error_status: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_failure_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit: Option<String>,
+}
+
+/// AI 的一行輸出裡，結果檔要照抄的原值（`Launcher::notes`）。工人只記、不判。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Note {
+    /// 開場那行的登入方式。
+    ApiKeySource(String),
+    /// 額度狀態不是 `allowed`（值照抄）。
+    RateLimited(String),
+    /// 結果行是 Claude Code 自己回報出錯。
+    AiError(AiError),
+    /// 對話快滿，Claude Code 自己把前面整理成摘要了一次。
+    Compacted,
 }
 
 /// AI 交的結果。

@@ -8,15 +8,37 @@ use foreman_core::decide::{Note, Skip, Status, Why};
 use foreman_core::place::Place;
 use foreman_core::start::Waited;
 use foreman_core::table::{Body, Table, Value};
+use std::collections::BTreeMap;
 
 /// 格子怎麼稱呼。讀得回步驟表就印表裡的 id（關卡另有標題），讀不回來只印序號。
+/// 歷史裡換過版的工作，換版前後的格子要照各自那一版稱呼：遇到 `TableSwitched` 時呼叫 `switch_to` 換表。
+/// `labels` 是凍結內容的指紋 → 「demo-gates 表第 2 版」，印換版那一筆用；沒給的印「另一版」。
 pub struct Steps<'a> {
     table: Option<&'a Table>,
+    labels: BTreeMap<String, String>,
 }
 
 impl<'a> Steps<'a> {
     pub fn new(table: Option<&'a Table>) -> Steps<'a> {
-        Steps { table }
+        Steps {
+            table,
+            labels: BTreeMap::new(),
+        }
+    }
+
+    pub fn with_labels(table: Option<&'a Table>, labels: BTreeMap<String, String>) -> Steps<'a> {
+        Steps { table, labels }
+    }
+
+    pub fn switch_to(&mut self, table: Option<&'a Table>) {
+        self.table = table;
+    }
+
+    fn label(&self, fingerprint: &str) -> String {
+        self.labels
+            .get(fingerprint)
+            .cloned()
+            .unwrap_or_else(|| "另一版".to_string())
     }
 
     /// 「第 N 格 id」（N 從 1 算）。
@@ -204,12 +226,114 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             from: Some(from),
             to: Some(to),
         } => format!("主線從「{from}」改成「{to}」"),
+        Note::TableSwitched {
+            from,
+            to,
+            how,
+            step,
+            why,
+        } => {
+            let (from, to) = (steps.label(from), steps.label(to));
+            match (how.as_str(), step) {
+                ("undo", _) => format!("換回 {to}（原本 {from}）：{why}"),
+                (_, Some(step)) => format!(
+                    "換到 {to}（原本 {from}），退回{} 重做：{why}",
+                    steps.name(*step)
+                ),
+                _ => format!("換到 {to}（原本 {from}），照新版接著走：{why}"),
+            }
+        }
+        Note::CriteriaGiven {
+            step,
+            count,
+            after_lock: false,
+            ..
+        } => format!(
+            "{} 交了完成條件 {count} 條（草稿，核准時鎖住）",
+            steps.name(*step)
+        ),
+        Note::CriteriaGiven {
+            step,
+            count,
+            after_lock: true,
+            ..
+        } => format!(
+            "{} 交了完成條件 {count} 條，條件已經鎖住，只當建議記下（要換用 foreman job criteria）",
+            steps.name(*step)
+        ),
+        Note::CriteriaLocked {
+            step,
+            version,
+            items,
+            approved,
+        } => {
+            let how = if *approved {
+                "核准時鎖住"
+            } else {
+                "沒經過核准，照表鎖住"
+            };
+            format!(
+                "{} {how}完成條件第 {version} 版（{} 條）：{}",
+                steps.name(*step),
+                items.len(),
+                numbered(items)
+            )
+        }
+        Note::NoCriteria { step } => {
+            format!(
+                "{} 要鎖完成條件，但沒有格子交過，照常往下",
+                steps.name(*step)
+            )
+        }
+        Note::CriteriaChanged {
+            version,
+            items,
+            why,
+        } => format!(
+            "完成條件改成第 {version} 版（{} 條），理由：{why}：{}",
+            items.len(),
+            numbered(items)
+        ),
+        Note::Judged {
+            step,
+            version,
+            met,
+            not_met,
+            cant_tell,
+            ..
+        } => format!(
+            "{} 照完成條件第 {version} 版逐條判：達到 {met} 條、沒達到 {not_met} 條、看不出來 {cant_tell} 條",
+            steps.name(*step)
+        ),
         // 資料檔那層改成一樣的不收，不會寫這種；寫滿不留 `_ =>`。
         Note::StreamChanged {
             from: None,
             to: None,
         } => "主線改成沒有".into(),
     }
+}
+
+/// `job show` 那行：「完成條件：第 V 版（N 條）」或「完成條件：還沒鎖（草稿 N 條）」；沒有就是 `None`。
+pub fn criteria_line(c: &foreman_core::criteria::Criteria) -> Option<String> {
+    match (&c.locked, &c.draft) {
+        (Some(l), _) => Some(format!(
+            "完成條件：第 {} 版（{} 條）",
+            l.version,
+            l.items.len()
+        )),
+        (None, Some(d)) => Some(format!("完成條件：還沒鎖（草稿 {} 條）", d.len())),
+        (None, None) => None,
+    }
+}
+
+/// 完成條件逐條編號接成一行：「1. 甲　2. 乙」。
+pub fn numbered(items: &[String]) -> String {
+    items
+        .iter()
+        .enumerate()
+        .map(|(k, i)| format!("{}. {i}", k + 1))
+        .collect::<Vec<_>>()
+        .join("　")
 }
 
 /// 從哪條舊線搬來（`job show` 那行）。

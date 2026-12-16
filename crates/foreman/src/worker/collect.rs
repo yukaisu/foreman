@@ -3,7 +3,7 @@
 //! 工人本體（`run.rs`）只認 `Collector` 的兩個動作：起 AI 之前記下底、AI 結束後收回並寫清單。
 //! 要換做法（用 git 取回、把 AI 隔離起來之後）：加一個實作、`CollectKind` 加一個值、`pick` 加一臂。
 //!
-//! 第一版 `CopyChanged`：跟「這一格這次進格、第一次開始做之前」的樣子比（底，`<root>/j<工作>-base/s<格>-e<進格>.json`），
+//! 第一版 `CopyChanged`：跟「這一格這次進格、第一次開始做之前」的樣子比（底，`<root>/j<工作>-base/n<格子名>-e<進格>.json`），
 //! 底記一次就沿用：工人被砍、重派的那一次，清單要包含被砍那次已經寫好的檔。所以同一次進格的每一份清單都是累計，看最後一份就好。
 //! AI 的改動當不可信資料：只讀檔，不跟捷徑、不讀特殊檔、不在 AI 的資料夾裡跑任何東西。
 //!
@@ -24,7 +24,7 @@
 //!   什麼時候改：要讓人只看清單、不看結果也能信時，改成收回失敗就把舊清單改名搬開，第 6 列換別的做法逼失敗。
 //! - 其他讀檔錯誤（沒權限、磁碟錯）整次回錯，不默默跳過：跳過的話清單少一筆卻看不出來。
 
-use super::message::{Order, read_json, write_json};
+use super::message::{Change, Order, read_json, write_json};
 use crate::store::JobId;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -64,8 +64,31 @@ const CHUNK: usize = 64 * 1024;
 pub trait Collector {
     /// 起 AI 之前：記下這一格這次進格開始時 AI 資料夾的樣子；已經記過就沿用。回錯就不起 AI。
     fn before(&self, order: &Order, root: &Path) -> Result<(), String>;
-    /// AI 結束之後、寫結果之前：把改動收進執行資料夾、寫清單。回錯時工人把結果改成沒做完。
-    fn after(&self, order: &Order, root: &Path, run_dir: &Path) -> Result<Counts, String>;
+    /// AI 結束之後、寫結果之前：把改動收進執行資料夾、寫清單，回清單內容（工人拿它對 AI 交的清單）。
+    /// 回錯時工人把結果改成沒做完。
+    fn after(&self, order: &Order, root: &Path, run_dir: &Path) -> Result<Collected, String>;
+}
+
+/// 收回之後交給工人的：筆數、清單每一筆、AI 的資料夾。對照（`compare.rs`）只看這一份，不重讀 `changes.json`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Collected {
+    pub counts: Counts,
+    /// 清單每一筆，照路徑排序，跟 `changes.json` 同一份。
+    pub rows: Vec<GotRow>,
+    /// AI 的資料夾（轉成絕對路徑之後的）。
+    pub ai_dir: PathBuf,
+    /// AI 的資料夾照派工單原本的寫法（AI 寫絕對路徑時可能照這個寫）。
+    pub ai_dir_given: PathBuf,
+}
+
+/// 取回的清單的一筆。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GotRow {
+    /// 從 AI 的資料夾算起的路徑，跟清單上的 `path` 一樣（不是 UTF-8 的位元組換成 �）。
+    pub path: String,
+    /// 路徑不是 UTF-8（清單上另給了 `path_hex`）：AI 寫不出一模一樣的路徑。
+    pub not_utf8: bool,
+    pub change: Change,
 }
 
 /// 照派工單寫的做法挑實作；不取回回 `None`。不認得的做法走不到這裡：讀派工單時就整份拒讀了。
@@ -91,8 +114,10 @@ pub fn base_dir(root: &Path, job: JobId) -> PathBuf {
     root.join(format!("j{job}-base"))
 }
 
+/// 底的檔名：格子名加第幾次進格（`n<格子名>-e<第幾次>.json`）。用名字不用序號：工作換到步驟表新版後
+/// 格子位置會動，同一次進格要找到同一份底。字首 `n` 免得名字剛好是數字的格子讀到別格的舊底。
 fn base_name(order: &Order) -> String {
-    format!("s{}-e{}.json", order.step, order.entry)
+    format!("n{}-e{}.json", order.step_name, order.entry)
 }
 
 /// 第一版：比對這一格開始前後，新增與改過的檔複製一份、列清單。
@@ -139,7 +164,7 @@ impl Collector for CopyChanged {
             .map_err(|e| format!("底寫不進 {}：{e}", dir.join(&name).display()))
     }
 
-    fn after(&self, order: &Order, root: &Path, run_dir: &Path) -> Result<Counts, String> {
+    fn after(&self, order: &Order, root: &Path, run_dir: &Path) -> Result<Collected, String> {
         let cwd = ai_dir(order, root)?;
         let dir = base_dir(root, order.job);
         let name = base_name(order);
@@ -238,7 +263,20 @@ impl Collector for CopyChanged {
         };
         write_json(run_dir, CHANGES_FILE, &list)
             .map_err(|e| format!("寫不進 {CHANGES_FILE}：{e}"))?;
-        Ok(counts)
+        Ok(Collected {
+            counts,
+            rows: list
+                .files
+                .iter()
+                .map(|r| GotRow {
+                    path: r.path.clone(),
+                    not_utf8: r.path_hex.is_some(),
+                    change: r.change,
+                })
+                .collect(),
+            ai_dir: cwd,
+            ai_dir_given: order.ai.cwd.clone().unwrap_or_default(),
+        })
     }
 }
 
@@ -472,15 +510,6 @@ fn change_of(old: Option<&Item>) -> Change {
     } else {
         Change::Added
     }
-}
-
-/// 清單一筆是哪一種改變。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Change {
-    Added,
-    Modified,
-    Deleted,
 }
 
 // ---- 底與清單的長相 ----

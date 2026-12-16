@@ -14,7 +14,10 @@ mod worker_common;
 use foreman::worker::claude::{ClaudeCode, EXIT_SIGTERM};
 use foreman::worker::launch::{Launcher, Talk};
 use foreman::worker::line::Line;
-use foreman::worker::message::{AiKind, Order, Outcome, RESULT_FILE, read_finish, write_order};
+use foreman::worker::message::{
+    AiError, AiKind, Change, Note, Order, Outcome, RESULT_FILE, SaidFile, read_finish, write_order,
+};
+use foreman_core::criteria::Verdict;
 use foreman_core::decide::ChildSpec;
 use foreman_core::table::Value as FactValue;
 use serde_json::Value;
@@ -50,11 +53,15 @@ fn check(name: &str, got: &Line, want: &Want) {
     let ok = match (want, got) {
         (Want::Output, Line::Output) | (Want::KeepAlive, Line::KeepAlive) => true,
         (Want::Session(id), Line::Session(got)) => got == id,
-        (Want::Passed(children), Line::Result(Outcome::Passed { children: got })) => {
+        (Want::Passed(children), Line::Result(Outcome::Passed { children: got }, _, _)) => {
             got == children
         }
-        (Want::Failed(reason), Line::Result(Outcome::Failed { reason: got })) => got == reason,
-        (Want::Broken(head), Line::Result(Outcome::Broken { reason })) => reason.starts_with(head),
+        (Want::Failed(reason), Line::Result(Outcome::Failed { reason: got }, _, _)) => {
+            got == reason
+        }
+        (Want::Broken(head), Line::Result(Outcome::Broken { reason }, _, _)) => {
+            reason.starts_with(head)
+        }
         (Want::BadResult, Line::BadResult(_)) => true,
         _ => false,
     };
@@ -85,9 +92,14 @@ fn every_recorded_line_is_classified() {
         ("init-api-key-handmade", Want::Session(SCHEMA_TALK)),
         ("keep-alive", Want::KeepAlive),
         ("rate-limit", Want::Output),
+        ("rate-limit-rejected-handmade", Want::Output),
         ("assistant-tool-use", Want::Output),
         ("permission-denied", Want::Output),
+        // 2026-12-15 用 Claude Code 2.1.347 照新表格真跑錄的（交了做了什麼、改了哪些檔）。
         ("result-passed", Want::Passed(None)),
+        ("result-passed-handmade", Want::Passed(None)),
+        // 表格加了「做了什麼、改了哪些檔」之前錄的：說過卻沒交那兩欄，算讀不懂、不是過。
+        ("result-passed-old-form", Want::BadResult),
         ("result-passed-denied-handmade", Want::Passed(None)),
         ("result-failed-denied", Want::Failed("（略）")),
         (
@@ -112,15 +124,25 @@ fn every_recorded_line_is_classified() {
         ),
         ("result-outside-form-handmade", Want::BadResult),
         ("result-no-form-handmade", Want::BadResult),
+        // 2026-12-15 用 2.1.347 錄：設定資料夾是空的（沒登入）時的結果行，算 Claude Code 回報出錯。
+        (
+            "result-logged-out",
+            Want::Broken("Claude Code 回報出錯：subtype=success、api_error_status=（沒寫）"),
+        ),
+        // 同一天錄：對話快滿、Claude Code 自己整理過一次時印的那行。判讀當一般輸出（`notes` 另外數次數）。
+        ("compact-boundary", Want::Output),
     ];
     for (name, want) in &table {
         check(name, &ClaudeCode.classify(&fixture(name)), want);
     }
-    // 資料夾裡每個檔都要在表裡：多錄一種卻沒寫該判成什麼，這裡會紅。
+    // 資料夾裡每個 .jsonl 都要在表裡：多錄一種卻沒寫該判成什麼，這裡會紅。
+    // `auth-status*.json` 不是輸出的行（是 `claude auth status --json` 的整份輸出），由 `account_from` 那支測試讀。
     let listed: Vec<&str> = table.iter().map(|(n, _)| *n).collect();
     for entry in std::fs::read_dir(FIXTURES).unwrap() {
         let file = entry.unwrap().file_name().into_string().unwrap();
-        let name = file.trim_end_matches(".jsonl");
+        let Some(name) = file.strip_suffix(".jsonl") else {
+            continue;
+        };
         assert!(listed.contains(&name), "{file} 沒在判讀表裡");
     }
     // 不是 JSON、空行、對話編號是空的：當一般輸出。
@@ -130,10 +152,97 @@ fn every_recorded_line_is_classified() {
     check("編號是空的", &ClaudeCode.classify(&empty_id), &Want::Output);
 }
 
+/// 結果檔要照抄的原值：開場那行的登入方式、不是 allowed 的額度狀態、Claude Code 自己回報出錯的結果行。
+/// 出錯的判斷跟 `classify` 同一個：判成「Claude Code 回報出錯」的每一列都抄得到原值，其他結果行抄不到。
+#[test]
+fn notes_copy_raw_values() {
+    let err = |subtype: &str, status: Option<i64>, startup: Option<&str>| {
+        vec![Note::AiError(AiError {
+            subtype: Some(subtype.to_string()),
+            api_error_status: status,
+            startup_failure_reason: startup.map(str::to_string),
+            rate_limit: None,
+        })]
+    };
+    let rows: Vec<(&str, Vec<Note>)> = vec![
+        ("init", vec![Note::ApiKeySource("none".to_string())]),
+        (
+            "init-api-key-handmade",
+            vec![Note::ApiKeySource("ANTHROPIC_API_KEY".to_string())],
+        ),
+        ("rate-limit", vec![]),
+        (
+            "rate-limit-rejected-handmade",
+            vec![Note::RateLimited("rejected".to_string())],
+        ),
+        ("result-passed-handmade", vec![]),
+        ("result-failed-denied", vec![]),
+        (
+            "result-error-but-passed-handmade",
+            err("success", Some(529), None),
+        ),
+        (
+            "result-not-success-handmade",
+            err("error_max_turns", None, None),
+        ),
+        (
+            "result-resume-missing",
+            err(
+                "error_during_execution",
+                None,
+                Some("resume_target_not_found"),
+            ),
+        ),
+        ("result-logged-out", err("success", None, None)),
+        ("compact-boundary", vec![Note::Compacted]),
+        ("keep-alive", vec![]),
+    ];
+    for (name, want) in rows {
+        assert_eq!(ClaudeCode.notes(&fixture(name)), want, "{name}");
+    }
+    assert!(ClaudeCode.notes("hello\n").is_empty());
+}
+
+/// 經過真的工人：三樣原值寫進結果檔（額度狀態併進出錯原值）；過的結果只有登入方式與收到結果的時間。
+/// 拿掉工人記這三樣的那段，這列會紅。
+#[test]
+fn notes_reach_the_result_file() {
+    let root = temp_dir("claude-said");
+    let body = "cat \"$F/init.jsonl\" \"$F/rate-limit-rejected-handmade.jsonl\" \"$F/result-error-but-passed-handmade.jsonl\"; cat > /dev/null";
+    let dir = prepare(&root, &fake_claude(&root, body), |_| {});
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let f = read_finish(&dir).unwrap().unwrap();
+    assert_eq!(
+        f.ai_error,
+        Some(AiError {
+            subtype: Some("success".to_string()),
+            api_error_status: Some(529),
+            startup_failure_reason: None,
+            rate_limit: Some("rejected".to_string()),
+        })
+    );
+    assert_eq!(f.api_key_source.as_deref(), Some("none"));
+    assert!(f.result_line_at.is_some_and(|t| t >= before), "{f:?}");
+
+    let root = temp_dir("claude-said-ok");
+    let body = "cat \"$F/init.jsonl\" \"$F/rate-limit-rejected-handmade.jsonl\" \"$F/result-passed-handmade.jsonl\"; cat > /dev/null";
+    let dir = prepare(&root, &fake_claude(&root, body), |_| {});
+    assert_eq!(run_worker(&dir).code, Some(0));
+    let f = read_finish(&dir).unwrap().unwrap();
+    assert_eq!(f.ai_error, None);
+    assert_eq!(f.api_key_source.as_deref(), Some("none"));
+    assert!(f.result_line_at.is_some());
+}
+
 /// 接不回對話的原因寫出是哪一段；表格外的字、子工作少標題都算讀不懂。
 #[test]
 fn odd_results_are_explained() {
-    let Line::Result(Outcome::Broken { reason }) =
+    let Line::Result(Outcome::Broken { reason }, _, _) =
         ClaudeCode.classify(&fixture("result-resume-missing"))
     else {
         panic!("接不回對話沒判成沒做完");
@@ -142,21 +251,38 @@ fn odd_results_are_explained() {
         reason,
         format!("接不回原本的對話（Claude Code 找不到 {MISSING_TALK}）")
     );
-    let passed: Value = serde_json::from_str(&fixture("result-passed")).unwrap();
+    let passed: Value = serde_json::from_str(&fixture("result-passed-handmade")).unwrap();
+    // 子工作那幾列都帶齊「做了什麼、改了哪些檔」，讀不懂只因為子工作的形狀。
     for (what, form) in [
         (
             "子工作少標題",
-            r#"{"outcome":"passed","children":[{"table":"t"}]}"#,
+            r#"{"outcome":"passed","did":"x","files":[],"children":[{"table":"t"}]}"#,
         ),
         (
             "子工作不是清單",
-            r#"{"outcome":"passed","children":{"table":"t"}}"#,
+            r#"{"outcome":"passed","did":"x","files":[],"children":{"table":"t"}}"#,
         ),
         (
             "facts 不是物件",
-            r#"{"outcome":"passed","children":[{"table":"t","title":"x","facts":3}]}"#,
+            r#"{"outcome":"passed","did":"x","files":[],"children":[{"table":"t","title":"x","facts":3}]}"#,
         ),
         ("表格不是物件", r#""passed""#),
+        // 說過卻沒交「做了什麼、改了哪些檔」、或交的形狀不對：讀不懂，不是過。
+        ("缺 did", r#"{"outcome":"passed","files":[]}"#),
+        ("缺 files", r#"{"outcome":"passed","did":"x"}"#),
+        ("did 不是字串", r#"{"outcome":"passed","did":3,"files":[]}"#),
+        (
+            "change 不在三種裡",
+            r#"{"outcome":"passed","did":"x","files":[{"path":"a","change":"renamed"}]}"#,
+        ),
+        (
+            "files 少 path",
+            r#"{"outcome":"passed","did":"x","files":[{"change":"added"}]}"#,
+        ),
+        (
+            "bulk_dirs 不是清單",
+            r#"{"outcome":"passed","did":"x","files":[],"bulk_dirs":"build/"}"#,
+        ),
     ] {
         let mut line = passed.clone();
         line["structured_output"] = serde_json::from_str(form).unwrap();
@@ -173,6 +299,127 @@ fn odd_results_are_explained() {
         &ClaudeCode.classify(&line.to_string()),
         &Want::Broken("Claude Code 起不來：something_new"),
     );
+}
+
+/// 真錄的新表格結果行讀得出 Claude Code 交的改檔清單：新增 d.txt、改過 e.txt。
+#[test]
+fn recorded_line_carries_files_said() {
+    let Line::Result(Outcome::Passed { .. }, Some(said), _) =
+        ClaudeCode.classify(&fixture("result-passed"))
+    else {
+        panic!("真錄的結果行應該讀出改檔清單");
+    };
+    assert!(!said.did.is_empty());
+    assert_eq!(
+        said.files,
+        vec![
+            SaidFile {
+                path: "d.txt".to_string(),
+                change: Change::Added
+            },
+            SaidFile {
+                path: "e.txt".to_string(),
+                change: Change::Modified
+            },
+        ]
+    );
+}
+
+/// 交了「做了什麼、改了哪些檔」讀得出來（`bulk_dirs` 選填）；說不過時有交就讀、沒交或形狀不對不算錯。
+#[test]
+fn files_said_is_read() {
+    let passed: Value = serde_json::from_str(&fixture("result-passed-handmade")).unwrap();
+    let with = |form: &str| {
+        let mut line = passed.clone();
+        line["structured_output"] = serde_json::from_str(form).unwrap();
+        ClaudeCode.classify(&line.to_string())
+    };
+    let Line::Result(Outcome::Passed { .. }, Some(said), _) = with(
+        r#"{"outcome":"passed","did":"寫了 a","files":[{"path":"a.txt","change":"added"},{"path":"b","change":"deleted"}],"bulk_dirs":["build/"]}"#,
+    ) else {
+        panic!("應該讀出說法");
+    };
+    assert_eq!(said.did, "寫了 a");
+    assert_eq!(
+        said.files,
+        vec![
+            SaidFile {
+                path: "a.txt".to_string(),
+                change: Change::Added
+            },
+            SaidFile {
+                path: "b".to_string(),
+                change: Change::Deleted
+            },
+        ]
+    );
+    assert_eq!(said.bulk_dirs, vec!["build/"]);
+
+    let Line::Result(Outcome::Failed { .. }, Some(said), _) =
+        with(r#"{"outcome":"failed","reason":"r","did":"試了","files":[]}"#)
+    else {
+        panic!("說不過時有交就讀");
+    };
+    assert_eq!(said.did, "試了");
+    for form in [
+        r#"{"outcome":"failed","reason":"r"}"#,
+        r#"{"outcome":"failed","reason":"r","did":3,"files":[]}"#,
+    ] {
+        assert!(
+            matches!(with(form), Line::Result(Outcome::Failed { .. }, None, _)),
+            "{form}"
+        );
+    }
+}
+
+/// 完成條件那兩欄：交得對時 `Line::Result` 第三欄讀得出來（抄的原文照原樣，全形標點不動）；
+/// 逐條結果的 verdict 不在 met／not_met／cant_tell 裡、形狀不對時整行讀不懂（不會被當成過）。
+#[test]
+fn criteria_fields_are_read() {
+    let passed: Value = serde_json::from_str(&fixture("result-passed-handmade")).unwrap();
+    let with = |extra: &str| {
+        let mut line = passed.clone();
+        let mut form: Value =
+            serde_json::from_str(r#"{"outcome":"passed","did":"判了","files":[]}"#).unwrap();
+        let extra: Value = serde_json::from_str(extra).unwrap();
+        for (k, v) in extra.as_object().unwrap() {
+            form[k] = v.clone();
+        }
+        line["structured_output"] = form;
+        ClaudeCode.classify(&line.to_string())
+    };
+    let Line::Result(Outcome::Passed { .. }, Some(_), crit) = with(
+        r#"{"criteria":["a.txt 的內容是 alpha"],"criteria_check":[
+            {"quote":"a.txt 的內容是 alpha","verdict":"met","evidence":"cat a.txt"},
+            {"quote":"讀這份檔的人看了會覺得滿意。","verdict":"cant_tell","evidence":"看不出來"}]}"#,
+    ) else {
+        panic!("完成條件與逐條結果應該讀得出來");
+    };
+    assert_eq!(
+        crit.criteria,
+        Some(vec!["a.txt 的內容是 alpha".to_string()])
+    );
+    let checks = crit.check.unwrap();
+    assert_eq!(checks.len(), 2);
+    assert_eq!(checks[0].verdict, Verdict::Met);
+    assert_eq!(checks[1].quote, "讀這份檔的人看了會覺得滿意。");
+    assert_eq!(checks[1].verdict, Verdict::CantTell);
+    assert_eq!(checks[1].evidence, "看不出來");
+    // 沒交那兩欄：第三欄是空的，照樣是過。
+    let Line::Result(Outcome::Passed { .. }, _, none) = with("{}") else {
+        panic!("沒交完成條件也是讀得懂的結果");
+    };
+    assert_eq!(none.criteria, None);
+    assert_eq!(none.check, None);
+    for bad in [
+        r#"{"criteria_check":[{"quote":"q","verdict":"maybe","evidence":"e"}]}"#,
+        r#"{"criteria_check":[{"quote":"q","verdict":"MET","evidence":"e"}]}"#,
+        r#"{"criteria_check":[{"quote":"q","verdict":"met"}]}"#,
+        r#"{"criteria_check":{"quote":"q","verdict":"met","evidence":"e"}}"#,
+        r#"{"criteria":"a.txt 的內容是 alpha"}"#,
+    ] {
+        assert!(matches!(with(bad), Line::BadResult(_)), "{bad}");
+    }
 }
 
 /// 固定樣本裡不能有本機路徑（放進 repo 前要換掉）。
@@ -248,16 +495,22 @@ fn launch_arguments_follow_the_rules() {
         // 對話紀錄保留天數明寫成 365。
         let settings: Value = serde_json::from_str(value_of(&argv, "--settings").unwrap()).unwrap();
         assert_eq!(settings["cleanupPeriodDays"], 365);
-        // 固定格式：合法 JSON，而且一定要填 outcome。
+        // 固定格式：合法 JSON，一定要填 outcome、做了什麼、改了哪些檔；改了哪些檔每筆的種類只准三種。
         let schema: Value =
             serde_json::from_str(value_of(&argv, "--json-schema").expect("沒有固定格式")).unwrap();
-        assert!(
-            schema["required"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|v| v == "outcome"),
-            "{schema}"
+        for field in ["outcome", "did", "files"] {
+            assert!(
+                schema["required"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|v| v == field),
+                "{field}：{schema}"
+            );
+        }
+        assert_eq!(
+            schema["properties"]["files"]["items"]["properties"]["change"]["enum"],
+            serde_json::json!(["added", "modified", "deleted"])
         );
         assert_eq!(value_of(&argv, "--model"), model);
         // 新對話帶新編號、接回帶舊編號，兩種不會同時出現。
@@ -324,10 +577,14 @@ fn killed_means_signal_or_143() {
 
 /// 寫一支假扮 Claude Code 的腳本：從參數找出工人給的對話編號、讀一行題目、照 `body` 演。
 /// `body` 裡 `$ID` 是那個編號，`$F` 是固定樣本的資料夾。
+/// 假 Claude Code 的第一段：工人起 AI 前會用 `auth status --json` 讀帳號，照環境變數 `FAKE_AUTH` 印哪一份
+/// （沒設印登入的那份；`hang` 是卡住不印）。不攔的話腳本本體會被多跑一遍。
+const AUTH: &str = "if [ \"$1\" = auth ]; then case \"${FAKE_AUTH:-auth-status}\" in hang) exec sleep 30;; esac; cat \"$F/${FAKE_AUTH:-auth-status}.json\"; exit 0; fi\n";
+
 fn fake_claude(root: &Path, body: &str) -> PathBuf {
     let path = root.join("claude");
     let script = format!(
-        "#!/bin/sh\nF='{FIXTURES}'\nID=\nwhile [ $# -gt 0 ]; do case \"$1\" in --session-id|--resume) ID=\"$2\";; esac; shift; done\nIFS= read -r line\n{body}\n"
+        "#!/bin/sh\nF='{FIXTURES}'\n{AUTH}ID=\nwhile [ $# -gt 0 ]; do case \"$1\" in --session-id|--resume) ID=\"$2\";; esac; shift; done\nIFS= read -r line\n{body}\n"
     );
     std::fs::write(&path, script).unwrap();
     let ok = Command::new("chmod")
@@ -361,7 +618,7 @@ fn fake_claude_through_the_worker() {
     let rows: [(&str, String, &str); 3] = [
         (
             "結束碼 1 但表格填過",
-            print_then_exit("result-passed", 1),
+            print_then_exit("result-passed-handmade", 1),
             "passed",
         ),
         (
@@ -406,7 +663,7 @@ fn exit_143_leaves_no_result() {
 #[test]
 fn init_line_feeds_the_talk_log() {
     let root = temp_dir("claude-session");
-    let body = "sed \"s/8e60fbca-86ac-430e-8f3e-a0ee721af3c3/$ID/\" \"$F/init.jsonl\"; cat \"$F/result-passed.jsonl\"; cat > /dev/null";
+    let body = "sed \"s/8e60fbca-86ac-430e-8f3e-a0ee721af3c3/$ID/\" \"$F/init.jsonl\"; cat \"$F/result-passed-handmade.jsonl\"; cat > /dev/null";
     let dir = prepare(&root, &fake_claude(&root, body), |o| {
         o.conversation = Some("寫程式".to_string());
     });
@@ -454,7 +711,7 @@ fn api_key_and_denials_are_logged() {
 #[test]
 fn lingering_after_passing_is_cut_and_kept() {
     let root = temp_dir("claude-linger");
-    let body = "cat \"$F/result-passed.jsonl\"; exec sleep 30";
+    let body = "cat \"$F/result-passed-handmade.jsonl\"; exec sleep 30";
     let dir = prepare(&root, &fake_claude(&root, body), |o| {
         o.wait_after_result_ms = Some(300);
     });
@@ -467,4 +724,108 @@ fn lingering_after_passing_is_cut_and_kept() {
         finish.outcome
     );
     assert!(ran.stderr.contains("工人把它砍了"), "{}", ran.stderr);
+}
+
+/// 讀帳號：`claude auth status --json` 的整份輸出。登入時取 email；沒登入、不是 JSON、email 空的、
+/// `loggedIn` 不是真的一律讀不到。指令是派工單那支程式接 `auth status --json`。
+#[test]
+fn account_from_auth_status() {
+    let read = |name: &str| std::fs::read_to_string(format!("{FIXTURES}/{name}.json")).unwrap();
+    assert_eq!(
+        ClaudeCode.account_from(&read("auth-status")).as_deref(),
+        Some("you@example.com")
+    );
+    assert_eq!(
+        ClaudeCode.account_from(&read("auth-status-logged-out")),
+        None
+    );
+    assert_eq!(ClaudeCode.account_from("not json"), None);
+    assert_eq!(ClaudeCode.account_from(""), None);
+    let mut v: Value = serde_json::from_str(&read("auth-status")).unwrap();
+    v["email"] = Value::String(" ".to_string());
+    assert_eq!(ClaudeCode.account_from(&v.to_string()), None, "email 空白");
+    let mut v: Value = serde_json::from_str(&read("auth-status")).unwrap();
+    v["loggedIn"] = Value::String("true".to_string());
+    assert_eq!(
+        ClaudeCode.account_from(&v.to_string()),
+        None,
+        "loggedIn 不是布林"
+    );
+    let o = claude_order(None);
+    assert_eq!(
+        ClaudeCode.account_argv(&o),
+        Some(vec![
+            "/opt/claude/bin/claude".to_string(),
+            "auth".to_string(),
+            "status".to_string(),
+            "--json".to_string()
+        ])
+    );
+}
+
+/// 經過真的工人：起 AI 前讀到的帳號寫進回報與結果檔；讀不到（沒登入、卡住超過時限）帳號空著、
+/// 錯誤輸出印一行原因、AI 照樣起來交結果。拿掉工人讀帳號那段，第一段會紅。
+#[test]
+fn account_reaches_beat_and_result() {
+    let body = "cat \"$F/init.jsonl\" \"$F/result-passed.jsonl\"; cat > /dev/null";
+    let root = temp_dir("claude-account");
+    let dir = prepare(&root, &fake_claude(&root, body), |_| {});
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let f = read_finish(&dir).unwrap().unwrap();
+    assert_eq!(
+        f.account.as_deref(),
+        Some("you@example.com"),
+        "{}",
+        ran.stderr
+    );
+    assert!(matches!(f.outcome, Outcome::Passed { .. }));
+    let beat = foreman::worker::message::read_beat(&dir).unwrap().unwrap();
+    assert_eq!(beat.account.as_deref(), Some("you@example.com"));
+    assert!(!ran.stderr.contains("讀不到這次用的帳號"), "{}", ran.stderr);
+
+    for (what, auth, why) in [
+        ("沒登入", "auth-status-logged-out", "印的讀不出帳號"),
+        ("卡住", "hang", "秒內沒印完"),
+    ] {
+        let root = temp_dir(&format!("claude-account-{auth}"));
+        let dir = prepare(&root, &fake_claude(&root, body), |o| {
+            o.ai.env.insert("FAKE_AUTH".to_string(), auth.to_string());
+            o.account_limit_ms = Some(500);
+        });
+        let ran = run_worker(&dir);
+        assert_eq!(ran.code, Some(0), "{what}：{}", ran.stderr);
+        let f = read_finish(&dir).unwrap().unwrap();
+        assert_eq!(f.account, None, "{what}");
+        assert!(
+            matches!(f.outcome, Outcome::Passed { .. }),
+            "{what}：AI 沒照樣起來"
+        );
+        assert!(
+            ran.stderr.contains("工人：讀不到這次用的帳號：") && ran.stderr.contains(why),
+            "{what}：{}",
+            ran.stderr
+        );
+    }
+}
+
+/// 經過真的工人：Claude Code 每整理一次對話印一行，結果檔記整理了幾次（`claude-check` 第 8 項看）；沒整理過不寫這欄。
+/// 拿掉工人數這個的那段，這列會紅。
+#[test]
+fn compactions_reach_the_result_file() {
+    let root = temp_dir("claude-compact");
+    let body = "cat \"$F/init.jsonl\" \"$F/compact-boundary.jsonl\" \"$F/compact-boundary.jsonl\" \"$F/result-passed.jsonl\"; cat > /dev/null";
+    let dir = prepare(&root, &fake_claude(&root, body), |_| {});
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert_eq!(read_finish(&dir).unwrap().unwrap().compactions, 2);
+    let text = std::fs::read_to_string(dir.join(RESULT_FILE)).unwrap();
+    assert!(text.contains("\"compactions\":2"), "{text}");
+
+    let root = temp_dir("claude-compact-none");
+    let body = "cat \"$F/init.jsonl\" \"$F/result-passed.jsonl\"; cat > /dev/null";
+    let dir = prepare(&root, &fake_claude(&root, body), |_| {});
+    assert_eq!(run_worker(&dir).code, Some(0));
+    let text = std::fs::read_to_string(dir.join(RESULT_FILE)).unwrap();
+    assert!(!text.contains("compactions"), "{text}");
 }

@@ -1,4 +1,4 @@
-//! `foreman run`、`foreman service`、`foreman selfcheck` 與指令入口（`cli.rs`）的結束碼，只在這裡寫數字。
+//! `foreman run`、`foreman service`、`foreman selfcheck`、`foreman table walk`、`foreman claude-check` 與指令入口（`cli.rs`）的結束碼，只在這裡寫數字。
 //!
 //! 為什麼集中：裝成服務時，服務檔寫著「哪些結束碼不要重起」（`cmd_service.rs` 從這裡組），
 //! 要跟 `run` 實際回的同一份；`run` 裡改回寫死的數字，`tests/exit_codes_one_place.rs` 會紅，
@@ -28,3 +28,15 @@ pub const BUSY: u8 = 3;
 /// `selfcheck` 沒試成（副本寫不出來、另一個試跑正在跑）也回這個：等一下再跑可能就好。
 /// 75 是 Linux 慣例的「暫時失敗，等一下再試」（`EX_TEMPFAIL`），系統紀錄裡顯示成 `75/TEMPFAIL`。
 pub const TRY_AGAIN: u8 = 75;
+
+/// `run --ai claude` 沒有驗過、能用的 Claude Code：一份驗過的都沒有、開場先驗沒過或沒驗成，或正在用的那一份不見了。
+/// 重起會先在前景驗、要用額度，交給人處理、不自動重起。78 是 Linux 慣例的「設定有問題」（`EX_CONFIG`）。
+/// 服務檔現在不帶 `--ai`，不加進不重起清單；服務改叫真的 Claude Code 時再加。
+pub const CLAUDE_UNTESTED: u8 = 78;
+
+/// `table walk`：表不合格（跟 `table check` 的 1 同義）。數字跟 `NOT_DONE` 一樣，名字分開是讓讀的人知道原因不同。
+pub const TABLE_BAD: u8 = 1;
+
+/// `table walk`：程式自己對不上（剛凍結的讀不回來、`decide` 拒絕了該收的事、走到上限）。
+/// 數字跟 `BUSY` 一樣，名字分開是讓讀的人知道原因不同；`table walk` 不碰資料檔，不會跟 `BUSY` 同時出現。
+pub const OUT_OF_STEP: u8 = 3;

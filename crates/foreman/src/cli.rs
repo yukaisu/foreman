@@ -6,12 +6,16 @@ use std::ffi::OsString;
 
 pub const USAGE: &str = "用法：
   foreman table check <步驟表.toml>   查一份步驟表合不合格，合格就列出每一格
+  foreman table walk <步驟表.toml> [--given 名字=值]… [--set 名字=值]… [--fail 格子=次數]… [--reject 格子=次數]…
+                                      用一件假工作照表從頭走到尾，印出每一步；不碰資料檔
   foreman table publish <步驟表.toml> --why <原因> [--trial]
                                       把這份登記成表的現行版；帶 --trial 登記成試用版（只給點名的新工作用）。
                                       試用版的那份不帶 --trial 再發一次＝轉正
   foreman table drop-trial <表名> --why <原因>
                                       取消試用版；已經用它開的工作照它的版本走完
   foreman table list                  每張發布過的表：現行版、試用版與各自還沒結束的件數
+  foreman table diff <表名> <舊版號> <新版號>
+                                      兩版差在哪，與每件用舊版、還沒結束的工作照新版接著走會怎樣、可不可以
   foreman job new <步驟表.toml 或表名> [--trial] --project <專案> --title <標題> [--stream <主線>]
                   [--moved-from <舊線代號>] [--now] [--given 名字=值]…
                   [--after <編號>]… [--not-before <+30m、+2h、+1d 或 2026-12-10T09:00+08:00>]
@@ -31,20 +35,36 @@ pub const USAGE: &str = "用法：
                                       停在缺資料時補上那一筆
   foreman job drop <編號> --seen <版本號> --reason <原因>
                                       放棄這件工作，一定要寫原因
+  foreman job switch <編號> --seen <版本號> --to <版號> [--back-to <格子名>] --why <原因>
+                                      把還沒結束的工作換到同一張表的另一版：照新版從同名的格子接著走，
+                                      或帶 --back-to 退回新版那格重做；做不到的換法不收並說原因
+  foreman job switch-back <編號> --seen <版本號> --why <原因>
+                                      換過去之後還沒動過時，原樣換回換之前那一版
   foreman job show <編號>             看工作放在哪、停在哪、每一步的經過
+  foreman job criteria <編號> [--set <檔> --why <理由> --seen <版本號>]
+                                      看完成條件現在第幾版與每一版的全文；帶 --set 附理由改成檔裡那份
+                                      （一行一條）。工人起的 AI 的環境裡下這個指令不收
   foreman job list                    全部工作一件一行：去處、停在哪、專案、標題、版本號
   foreman run --ledger <流水帳> --tables <步驟表資料夾> [--db <資料檔>] [--every <毫秒>] [--ai fake|claude]
+              [--ai-path-prepend <資料夾>] [--claude-every <毫秒>]
                                       在前景每秒巡一輪，有做事才印一行；Ctrl-C 做完這一輪就停
-                                      --ai claude：AI 格子叫真的 Claude Code（要先登入；預設 fake 是測試用的假 AI）
+                                      --ai claude：AI 格子叫真的 Claude Code（要先登入；預設 fake 是測試用的假 AI），
+                                      只用在這台機器驗過的版本，一個都沒有時先驗（約 3 分鐘）；驗不過結束碼 78。
+                                      開著時每 10 分鐘看一次版本，新版在背景驗、過了才換
+                                      --ai-path-prepend：把這個資料夾排到 AI 找程式的最前面
+                                      --claude-every：開著時每幾毫秒看一次版本（測試用，預設與上限都是 600000）
   foreman service install --ledger <流水帳> --tables <步驟表資料夾> [--db <資料檔>] [--name <名字>] [--runtime]
                                       把巡查裝成使用者層的常駐服務：開機自己起，被砍掉 1 秒後系統自己起回來
   foreman service remove [--name <名字>] [--runtime]
                                       停掉、取消開機自己起、刪掉服務檔；還在跑的工人不受影響
   foreman selfcheck [--db <資料檔>]   換新版之前，用這一版拿資料檔的副本試一遍改版與讀回；原本的資料檔不動
+  foreman claude-check --candidate <claude 路徑> [--db <資料檔>] [--model <模型>] [--ai-path-prepend <資料夾>]
+                                      拿這一版 Claude Code 在這台機器跑固定的幾項檢查，過了控制程式才會用它
+                                      （每項約一兩次最便宜模型的額度；0 過、1 沒過、75 沒驗成或另一個驗正在跑）
   foreman worker <執行資料夾>          照資料夾裡的派工單叫 AI 做一格，結果寫回同一個資料夾
   foreman fake-ai [--record <檔>]      測試用的假 AI：照輸入裡 fake: 開頭的行演，可另記起落紀錄
   foreman --version
-job 底下的指令、table publish／drop-trial／list、run 與 selfcheck 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
+job 底下的指令、table publish／drop-trial／list／diff、run 與 selfcheck 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
 沒設 XDG_DATA_HOME 用 ~/.local/share/foreman/foreman.db";
 
 // 子指令還很少，參數自己讀，不為了它加一個套件；指令變多時再換。
@@ -62,13 +82,15 @@ pub fn main(raw: Vec<OsString>) -> u8 {
             exit::OK
         }
         ["table", "check", _] => crate::cmd_table::run_check(raw[2].as_ref()),
-        ["table", "publish" | "drop-trial" | "list", ..] => {
+        ["table", "walk", ..] => crate::cmd_walk::main(&raw[2..], USAGE),
+        ["table", "publish" | "drop-trial" | "list" | "diff", ..] => {
             crate::cmd_versions::main(&raw[1..], USAGE)
         }
         ["job", ..] => crate::cmd_job::run(&raw[1..], USAGE),
         ["run", ..] => crate::cmd_run::main(&raw[1..], USAGE),
         ["service", ..] => crate::cmd_service::main(&raw[1..], USAGE),
         ["selfcheck", ..] => crate::cmd_selfcheck::main(&raw[1..], USAGE),
+        ["claude-check", ..] => crate::cmd_claude_check::main(&raw[1..], USAGE),
         ["worker", _] => crate::worker::run::main(raw[1].as_ref()),
         ["fake-ai", ..] => crate::worker::fake_ai::main(&raw[1..]),
         _ => {

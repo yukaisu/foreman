@@ -2,7 +2,9 @@
 //!
 //! 對照表「現在拿得出嗎」以「有」開頭的每一列，不是在這裡的造法表（`MADE`）裡，就是在附理由的
 //! 「不歸這支函式管」清單（`NOT_MINE`）裡，兩邊都沒有就紅：說明多一列寫「有」、程式沒跟上，這裡先知道。
-//! 造法表每一列照那列的條件走出一件（或幾件）工作，比 `you.kind`、`other`、擋 AI 三格。
+//! 造法表每一列照那列的條件走出一件（或幾件）工作，比 `you.kind`、`other`、擋 AI 三格；
+//! 每件帶自己走的表：關卡標種類那六列用格式 2 的假表，其他用格式 1 的。
+//! 另比等不等你按開始（畫面 `approved_waiting_start`）：只有「關卡標等你按開始」那列是 true。
 //! `YouKind::ALL` 的代號與順序要等於說明 `you.kind` 那張表扣掉只用來排位置的 `revision`。
 //!
 //! 邊界：工作用 `decide` 照一份假表真的走出來，不經資料檔；`you` 只組函式負責的三格。
@@ -12,8 +14,9 @@
 
 mod web_common;
 
+use foreman_core::criteria::Report;
 use foreman_core::decide::{ChildSpec, Event, Job, Status, decide, new_job};
-use foreman_core::needs_you::{OpenQuestion, YouKind, needs_you};
+use foreman_core::needs_you::{OpenQuestion, YouKind, needs_you, waiting_start};
 use foreman_core::table::{Table, Value, parse};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
@@ -76,6 +79,48 @@ kind = "children"
 from = "plan"
 "#;
 
+/// 格式 2：關卡標了六種 `ask`，一關一種；照順序全核准走得完。
+const TABLE2: &str = r#"format = 2
+name = "t2"
+title = "關卡分種類"
+
+[[step]]
+id = "confirm-direction"
+kind = "gate"
+title = "方向"
+ask = "confirm_direction"
+
+[[step]]
+id = "approve-plan"
+kind = "gate"
+title = "核准計畫"
+ask = "approve_plan"
+
+[[step]]
+id = "mockup"
+kind = "gate"
+title = "示意圖"
+ask = "mockup"
+
+[[step]]
+id = "start"
+kind = "gate"
+title = "等你按開始"
+ask = "start"
+
+[[step]]
+id = "first-take"
+kind = "gate"
+title = "初步看法"
+ask = "first_take"
+
+[[step]]
+id = "merge"
+kind = "gate"
+title = "合併"
+ask = "merge"
+"#;
+
 /// 送一件事，再像資料檔那樣連走到要等外面。
 fn send(t: &Table, job: &Job, e: Event) -> Job {
     let mut j = decide(t, job, &e).unwrap().job;
@@ -102,6 +147,7 @@ fn passed(run: u64, facts: &[(&str, Value)], kids: bool) -> Event {
             .map(|(k, v)| (k.to_string(), v.clone()))
             .collect(),
         children: kids.then(|| vec![kid]),
+        report: Report::default(),
     }
 }
 
@@ -122,10 +168,58 @@ fn waiting_children(t: &Table) -> Job {
     send(t, &g, Event::Approve { run: run(&g) })
 }
 
-type Made = (Job, Vec<OpenQuestion>);
+/// 一件工作、它走的表、還沒答的題。
+type Made<'a> = (&'a Table, Job, Vec<OpenQuestion>);
+
+/// 格式 2 的表停在格子名 `id` 那關的工作（前面的關卡都核准）。
+fn at_gate2(t2: &Table, id: &str) -> Job {
+    let mut j = send(t2, &new_job(t2, BTreeMap::new()).unwrap(), Event::Start);
+    loop {
+        let Status::WaitingYou { step, .. } = j.status else {
+            panic!("格式 2 的表走到不是關卡的地方：{:?}", j.status);
+        };
+        if t2.steps[step].id == id {
+            return j;
+        }
+        j = send(t2, &j, Event::Approve { run: run(&j) });
+    }
+}
 
 /// 對照表「foreman 內部」那格 → 照那個條件走出來的工作（可以好幾件，每件都要對得上那一列）。
-fn made(t: &Table) -> Vec<(&'static str, Vec<Made>)> {
+fn made<'a>(t: &'a Table, t2: &'a Table) -> Vec<(&'static str, Vec<Made<'a>>)> {
+    let gate = |id: &str| vec![(t2, at_gate2(t2, id), Vec::new())];
+    let mut out: Vec<(&'static str, Vec<Made<'a>>)> = made1(t)
+        .into_iter()
+        .map(|(name, jobs)| (name, jobs.into_iter().map(|(j, o)| (t, j, o)).collect()))
+        .collect();
+    out.extend([
+        (
+            "`waiting_you`＋`gate`，關卡標核准計畫",
+            gate("approve-plan"),
+        ),
+        ("`waiting_you`＋`gate`，關卡標看示意圖", gate("mockup")),
+        (
+            "`waiting_you`＋`gate`，關卡標看初步看法",
+            gate("first-take"),
+        ),
+        ("`waiting_you`＋`gate`，關卡標合併", gate("merge")),
+        (
+            "`waiting_you`＋`gate`，關卡標等你按開始（`approved_waiting_start` 是 true）",
+            gate("start"),
+        ),
+        (
+            "`waiting_you`＋`gate`，關卡標方向確認",
+            gate("confirm-direction"),
+        ),
+    ]);
+    out
+}
+
+/// 格式 1 的表走出來的一件工作與還沒答的題。
+type Made1 = (Job, Vec<OpenQuestion>);
+
+/// 只用格式 1 的表造得出的那幾列。
+fn made1(t: &Table) -> Vec<(&'static str, Vec<Made1>)> {
     let none = Vec::new;
     let choose = {
         let j = running(t, true);
@@ -237,7 +331,8 @@ fn you(t: &Table, job: &Job, open: &[OpenQuestion]) -> Json {
 #[test]
 fn every_available_mapping_row_is_answered_like_the_doc() {
     let t = parse(TABLE).unwrap_or_else(|p| panic!("測試裡的表寫錯：{p:#?}"));
-    let made = made(&t);
+    let t2 = parse(TABLE2).unwrap_or_else(|p| panic!("測試裡的表寫錯：{p:#?}"));
+    let made = made(&t, &t2);
     let rows: Vec<Vec<String>> = mapping_rows(&doc())
         .into_iter()
         .filter(|r| r[6].starts_with('有'))
@@ -253,8 +348,8 @@ fn every_available_mapping_row_is_answered_like_the_doc() {
                 "對照表「{name}」寫了現在拿得出，這裡沒有造法也不在 NOT_MINE：補一筆造法，或加進 NOT_MINE 寫理由"
             );
         };
-        for (job, open) in jobs {
-            let y = you(&t, job, open);
+        for (t, job, open) in jobs {
+            let y = you(t, job, open);
             let get = |k: &str| y.get(k);
             assert!(
                 cell_matches(&row[3], get("kind"))
@@ -264,6 +359,12 @@ fn every_available_mapping_row_is_answered_like_the_doc() {
                 row[3],
                 row[4],
                 row[5],
+                job.status
+            );
+            assert_eq!(
+                waiting_start(t, job),
+                name.contains("`approved_waiting_start` 是 true"),
+                "對照表「{name}」的等不等你按開始不對（狀態 {:?}）",
                 job.status
             );
             checked += 1;

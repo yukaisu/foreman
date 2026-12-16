@@ -11,6 +11,7 @@ use foreman::store::{
     Act, Actor, Applied, By, EffectId, JobId, Millis, MoveAct, NewJob, OpenChildren, Opened,
     Opening, Read, StoreError,
 };
+use foreman_core::criteria::Report as AiReport;
 use foreman_core::decide::{Event, Refusal, Status};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -253,20 +254,29 @@ pub fn settle<S: Store, H: Hand, O: Outside>(
 }
 
 /// 記下交了什麼的假 hand。`answers` 依序回給 `start`，用完之後一律回「做完了」。
+/// `delay`：`start`、`stop` 每次睡這麼久（扮演系統服務慢；測試留一份，兩輪之間改得到）。
+/// `never`：這幾件工作的 `start` 一律回「還不行」（一直起不來的工人）。
 #[derive(Default)]
 pub struct ScriptHand {
     pub answers: VecDeque<Dispatch>,
     pub starts: Vec<(JobId, usize, u64, u32)>,
     pub stops: Vec<(JobId, u64)>,
     pub ticks: u32,
+    pub delay: Rc<std::cell::Cell<std::time::Duration>>,
+    pub never: BTreeSet<JobId>,
 }
 
 impl Hand for ScriptHand {
     fn start(&mut self, _: Millis, job: JobId, step: usize, run: u64, entry: u32) -> Dispatch {
+        std::thread::sleep(self.delay.get());
         self.starts.push((job, step, run, entry));
+        if self.never.contains(&job) {
+            return Dispatch::NotYet;
+        }
         self.answers.pop_front().unwrap_or(Dispatch::Done)
     }
     fn stop(&mut self, _: Millis, job: JobId, run: u64) -> Dispatch {
+        std::thread::sleep(self.delay.get());
         self.stops.push((job, run));
         Dispatch::Done
     }
@@ -486,6 +496,7 @@ impl Hand for FakeWorker {
                     run,
                     facts: BTreeMap::new(),
                     children: None,
+                    report: AiReport::default(),
                 },
                 actor: Actor::Program,
             };

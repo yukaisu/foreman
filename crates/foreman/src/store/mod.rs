@@ -15,6 +15,7 @@ pub mod writer;
 use foreman_core::decide::{Effect, Event, Job, Note, Refusal};
 use foreman_core::needs_you::YouNeed;
 use foreman_core::place::Place;
+use foreman_core::progress::Progress;
 use foreman_core::snapshot::{Snapshot, ThawError};
 use foreman_core::table::{Table, Value};
 use serde::{Deserialize, Serialize};
@@ -266,6 +267,41 @@ pub enum TableRefusal {
 /// 資料檔 010 的 CHECK 收同一組字（`tests/store_open.rs` 從升級後的資料檔讀出來逐字比）。
 pub const PUBLISH_ROLES: [&str; 3] = ["current", "trial", "drop_trial"];
 
+/// 舊工作換到步驟表另一版的換法（規則在 `foreman_core::switch`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum SwitchHow {
+    /// 照新版、從同名的格子接著走。
+    MoveOn,
+    /// 換到新版、退回 `to` 那格重做。
+    MoveBack { to: String },
+}
+
+/// 一次「把這件工作換到同一張表的第 `to` 版」。`seen` 是判斷時看到的修改次數，程式送的也帶：
+/// 判斷時看到的跟換的那一刻不同就不收，免得照過期的判斷換。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwitchAct {
+    pub job: JobId,
+    pub to: i64,
+    pub how: SwitchHow,
+    pub why: Words,
+    pub seen: i64,
+    pub by: By,
+}
+
+/// 一次「把最後那次換版原樣換回」。只在換過去之後還沒動過時收。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwitchBack {
+    pub job: JobId,
+    pub why: Words,
+    pub seen: i64,
+    pub by: By,
+}
+
+/// `job_switches.how` 的三種寫法：照新版接著走、退回重做、換回。資料檔 011 的 CHECK 收同一組字
+/// （`tests/store_open.rs` 從升級後的資料檔讀出來逐字比）。
+pub const SWITCH_HOWS: [&str; 3] = ["move_on", "move_back", "undo"];
+
 /// 一個發布過的表名現在的樣子，給 `foreman table list`。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableRow {
@@ -333,10 +369,15 @@ pub enum Read {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Readable {
     pub row: JobRow,
-    /// 讀回來的凍結步驟表；做完、取消的工作不讀回（它們不會再等你，也不收任何回應），是 `None`。
+    /// 讀回來的凍結步驟表；做完、取消的工作判等你不讀回（它們不會再等你，也不收任何回應），是 `None`。
+    /// 做完的只為進度格另讀一次，讀壞不連累，也不放進這一欄。
     pub table: Option<Table>,
     /// 要不要你出手；不要是 `None`。
     pub you: Option<You>,
+    /// 進度格；步驟表沒標進度段、取消的、或做完但表讀不回來，是 `None`。
+    pub progress: Option<Progress>,
+    /// 停在標「等你按開始」的關卡（畫面 `approved_waiting_start`）。不看去處：不在本週時給不給 true 由組畫面那層決定。
+    pub waiting_start: bool,
 }
 
 /// 要你出手的事，加上從何時開始等你。
@@ -466,7 +507,7 @@ pub struct HistoryRow {
     pub note: Note,
 }
 
-/// 記帳的三種寫入。只改每次執行那一列裡還沒結束的，不碰 `jobs`、版本號不加、不發通知
+/// 記帳的四種寫入。只改每次執行那一列裡還沒結束的，不碰 `jobs`、版本號不加、不發通知
 /// （工人每幾秒回報一次，要是加版本號，使用者按什麼都會被擋成畫面過期）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ledger {
@@ -484,6 +525,10 @@ pub enum Ledger {
     },
     /// 確認工人不在了。
     Gone,
+    /// 這次執行起 AI 前讀到的訂閱帳號。只在帳號欄還空著時寫：一次執行記的是開始時的帳號，
+    /// 跑到一半被切帳號工具換掉也不改。不變量放在寫入那句 SQL（`coalesce`），不靠呼叫的一方先讀再判；
+    /// 改成直接蓋掉 tests/store_runs.rs「帳號記上就不變」那列會紅。
+    Account { account: String },
 }
 
 /// 系統裡的一支程序：程序編號加啟動時間。編號會被系統拿去給後來的程序用，兩個一起才認得出是不是同一支。
@@ -622,6 +667,26 @@ pub enum StoreError {
         name: String,
         why: TableRefusal,
     },
+    /// 換版：這張表沒有登記第 `version` 版。
+    NoSuchVersion {
+        name: String,
+        version: i64,
+    },
+    /// 換版：這個換法做不到（每條一句，`foreman_core::switch::SwitchProblem` 印出來的）。這次確定沒寫。
+    SwitchRefused {
+        job: JobId,
+        problems: Vec<String>,
+    },
+    /// 換回：換過去之後已經動過（修改次數變了，或開始做過格子），不能原樣換回；`old` 是換之前那份的版號
+    /// （沒登記的版本是 `None`）。
+    SwitchMoved {
+        job: JobId,
+        old: Option<i64>,
+    },
+    /// 換回：這件工作最後一次的換版已經換回了，或從來沒換過。
+    NoSwitch {
+        job: JobId,
+    },
 }
 
 impl fmt::Display for StoreError {
@@ -693,6 +758,32 @@ impl fmt::Display for StoreError {
                 }
                 TableRefusal::NoTrial => write!(f, "{name} 沒有試用版"),
             },
+            StoreError::NoSuchVersion { name, version } => {
+                write!(f, "{name} 表沒有登記第 {version} 版")
+            }
+            StoreError::SwitchRefused { job, problems } => {
+                write!(
+                    f,
+                    "工作 {job} 換不了：{}；資料檔沒有改",
+                    problems.join("；")
+                )
+            }
+            StoreError::SwitchMoved { job, old } => {
+                write!(f, "工作 {job} 換過去之後已經動過，不能原樣換回")?;
+                match old {
+                    Some(v) => write!(
+                        f,
+                        "；要回舊版改用 job switch {job} --to {v}（照舊版接著走）"
+                    ),
+                    None => write!(f, "；換之前那份沒登記版號，回不去了"),
+                }
+            }
+            StoreError::NoSwitch { job } => {
+                write!(
+                    f,
+                    "工作 {job} 沒有可以換回的換版（最後一次已經換回，或沒換過）"
+                )
+            }
         }
     }
 }

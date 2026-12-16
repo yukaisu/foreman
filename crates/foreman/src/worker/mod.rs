@@ -25,6 +25,7 @@
 //! - `claude`：真的 Claude Code 的啟動參數、行格式與被砍判定。
 //! - `talks`：對話編號紀錄檔。
 //! - `collect`：「怎麼取回 AI 的改動」那一塊，工人本體只認它；換一種取回的做法換這裡。
+//! - `compare`：AI 說「過」時，拿它交的改檔清單對取回的清單；對不上工人先補正一輪、再錯停下等人。
 //! - `run`：工人本體。
 //! - `fake_ai`：測試用的假 AI（`foreman fake-ai`），指令表寫在它的檔頭。
 //! - `name`：工人在系統裡的名字，只在這裡組。
@@ -33,11 +34,13 @@
 
 pub mod claude;
 pub mod collect;
+pub mod compare;
 pub mod fake_ai;
 pub mod launch;
 pub mod line;
 pub mod message;
 pub mod name;
+pub mod quote;
 pub mod run;
 pub mod service;
 pub mod talks;

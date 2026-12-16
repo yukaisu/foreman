@@ -104,7 +104,7 @@
 | `waits_for` | 在等什麼：`{jobs: [{id, title}], until}`，`jobs` 只列還沒結束的（做完、取消都算結束），`until` 是還沒到的排定時間或 null；`jobs` 都結束了、而且沒有還沒到的排定時間，就整個是 null（不給空的 `jobs` 加已經過了的時間）。等的那件被取消時這件不在「在等」組，會停下等你（`you.other` 是 `after_cancelled`，見對照表），這裡照樣只列還沒結束的 | 物件 | 可 | 會 | 有 |
 | `ai` | 背景 AI：`{running, last_output_at, run_started_at, doing}`，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at` 資料檔有，組畫面資料那一關接；`run_started_at` 是每次執行那張表還沒結束那列的開始時間，同一關接；`doing` 第 2 關叫 AI 那層補 |
 | `snooze` | 晚點提醒：`{until, on_news}`；沒按過是 null | 物件 | 可 | 不會 | 第 4 關網頁後端補 |
-| `progress` | 進度格：`{track, at}`，見下面「`progress`」 | 物件 | 可 | 會 | 第 3 關步驟表格子標進度段後補 |
+| `progress` | 進度格：`{track, at}`，見下面「`progress`」 | 物件 | 可 | 會 | 有（格式 2 的步驟表有格子標了進度段才有；其他是 null） |
 | `pr` | PR：`{number, state}`，`state` 是 `checking` 等檢查或等審、`mergeable` 可以合、`merged` 已合併、`draft` 草稿、`closed` 已關 | 物件 | 可 | 會 | 第 4 關開 PR 那件補 |
 | `grants` | 授權：`{plan, merge, children_plan, children_merge}`，四個真假或 null（null＝還不知道）；後兩個只有指揮線有值，其他是 null | 物件 | 否 | 會 | 第 4 關網頁後端補；之前四個都給 null |
 | `intended` | 原本想做（AI 寫，核准計畫那一刻存下） | 字串 | 可 | 會 | 第 2 關叫 AI 那層補 |
@@ -112,7 +112,7 @@
 | `dropped_reason` | 放棄的原因（使用者寫的） | 字串 | 可 | 會 | 有 |
 | `seen_at` | 使用者上次看這件的時間 | 時間 | 可 | 不會 | 第 4 關網頁後端補 |
 | `touches_ui` | 要不要改畫面：true、false，null＝還不知道；畫面拿來挑〔方向對…〕（B57）的字。取這件工作的資料 `ui`（開工作時給，或停下來補資料時補上），格式用規格的詞當欄位名 | 真假 | 可 | 會 | 有（步驟表宣告了 `ui` 這項資料時；沒宣告或還沒值是 null） |
-| `approved_waiting_start` | 已核准、步驟表規定停一格等你按〔開始寫程式〕（B63）的工作是 true（目前是找書的工作）；這時 `state` 是 `not_started`，列右邊寫「等你按開始」。跟 foreman 的 `pending`（等前一件做完或等排定時間）不同 | 真假 | 否 | 會 | 第 3 關關卡加種類 |
+| `approved_waiting_start` | 已核准、步驟表規定停一格等你按〔開始寫程式〕（B63）的工作是 true（目前是找書的工作）；這時 `state` 是 `not_started`，列右邊寫「等你按開始」。跟 foreman 的 `pending`（等前一件做完或等排定時間）不同 | 真假 | 否 | 會 | 有（格式 2 的步驟表關卡標了 `start`、工作停在那關才是 true） |
 | `merged_into` | 被併進哪件：`{id, title, at}`，`at` 是併進的時間；沒被併是 null。畫在放棄清單那列：「併進 → 那件（時間）」 | 物件 | 可 | 會 | 有：`id` 是這件記的被併進哪件，`title` 取被併進那件現在的標題，`at` 取被併掉這件自己的 `place_since` |
 | `merged_in` | 併進來的：`[{id, title, at, original}]`，`original` 是被併那件建立時的標題與說明（原文）；沒有就是空陣列 | 陣列 | 否 | 會 | `id`、`title`、`at` 資料檔有、網頁後端組；`original` 的標題：沒改過就是現在的標題，改過取歷史第一筆 `retitled` 的 `from`；`original` 的說明資料檔沒存、還沒排 |
 | `goal` | 掛到哪個目標：整包 `week.goals` 裡那個目標的 `id`；不掛是 null | 整數 | 可 | 不會 | 還沒排（週與目標的資料後端另做） |
@@ -127,7 +127,6 @@
 | `grants` | 四個都給 null |
 | `ai` | `{running: null, last_output_at: null, run_started_at: null, doing: null}` |
 | `buttons` | `{}`（一顆都不畫） |
-| `approved_waiting_start` | false |
 | `merged_in` | `[]` |
 
 **「新的」怎麼判**（整列亮底）：由畫面判。`changed_at` 晚於「`seen_at` 與整包的 `last_seen_all_at` 較晚那個」就是新的；兩個都是 null 也算新的。
@@ -178,7 +177,7 @@
 | `by_hand` | 要你親手做（合併後本機沒更新也歸這類） | 否 |
 | `other` | foreman 有、規格沒畫面位置的，種類寫在 `you.other` | 看情況 |
 
-`other` 現在有兩種：`gate_unknown`、`after_cancelled`。`gate_unknown` 是關卡沒標是哪一種；`after_cancelled` 是開始前要等的工作有被取消（放棄或併進別件），這件還沒開始就停下等你：核准（現在只有指令 `job approve`）＝現在就從第一格開始（其他還在等的、時間沒到的一併不等），不然就放棄它。之後 foreman 再多出規格沒畫的停下原因，也先放這裡。畫面沒有專屬畫法時，列上寫「等你處理」加種類，給〔看摘要〕。
+`other` 現在有兩種：`gate_unknown`、`after_cancelled`。`gate_unknown` 是關卡沒標是哪一種；`after_cancelled` 是開始前要等的工作有被取消（放棄或併進別件），這件還沒開始就停下等你：核准（現在只有指令 `job approve`）＝現在就從第一格開始（其他還在等的、時間沒到的一併不等），不然就放棄它。之後 foreman 再多出規格沒畫的停下原因，也先放這裡。認得的兩種，列上直接寫白話句：`gate_unknown` 寫「AI 停在一個要你點頭的地方，但沒說是什麼事」，`after_cancelled` 寫「這件原本要等的那件被取消了，還要做嗎？」；不認得的種類，列上寫「等你處理」加種類。都給〔看摘要〕。
 
 改版報告不是一件工作（沒有主線、進度格、〔晚點提醒〕）：畫面排等你組時，把整包 `revisions` 的每一筆插在讀不出來與合併之間。
 
@@ -189,7 +188,7 @@
 | `kind` | 代號 | 上表之一（`revision` 除外） |
 | `blocks_ai` | 真假或 null | 這件事沒處理，AI 是不是做不下去；null＝不知道（讀不出來）。選一個時 AI 程式可能還在、停在那題等，所以這時 `ai.running` 可能同時是 true |
 | `since` | 時間或 null | 從什麼時候開始等你；畫面算「等了多久」 |
-| `asks` | 字串或 null | 它在問什麼（AI 寫）；null 時畫面寫「AI 在等你，按〔看摘要〕」 |
+| `asks` | 字串或 null | 它在問什麼（AI 寫）；null 時畫面寫「AI 停下來了，沒寫原因；打開摘要看它做到哪」 |
 | `other` | 代號或 null | `kind` 是 `other` 時的種類，其他時候 null |
 | `more` | 代號陣列 | 同一件還有哪幾類也在等你，照上表順序；沒有就是空陣列。列上只畫 `kind` 那一類 |
 | `detail` | 物件或 null | 依類別不同，見下表 |
@@ -211,7 +210,7 @@
 
 ### `ai`
 
-`{running, last_output_at, run_started_at, doing}`：`running` 是 true＝做事的 AI 程式還在、false＝不在（停著等你、還沒開始、做完，或該在卻不在＝`ai_gone`）、null＝不知道（後端還沒查到，或這件讀不出來）。在跑的是程式格子時 `running` 是 true（控制程式自己在做，不看 AI）；AI 格子看工人：借出去、期限還沒到是 true，期限過了或確認不在是 false，還沒派出去是 null；`last_output_at` 是背景 AI 最後一次有輸出的時間（這件所有執行裡最晚的那次，重新開始後新一輪還沒輸出時是上一輪的）；`run_started_at` 是這一輪什麼時候開始（還沒結束那次執行的開始時間，沒有在跑的執行是 null）；畫面拿這兩個取比較晚的那個算「40 分鐘沒動」，剛按〔開始寫程式〕或〔重新開始〕時寫「0 分鐘沒動」，不會拿上一輪的時間寫成「8 小時沒動」；`doing` 是一句現在在做什麼（AI 寫），null 時畫面寫標題。
+`{running, last_output_at, run_started_at, doing}`：`running` 是 true＝做事的 AI 程式還在、false＝不在（停著等你、還沒開始、做完，或該在卻不在＝`ai_gone`）、null＝不知道（後端還沒查到，或這件讀不出來）。在跑的是程式格子時 `running` 是 true（控制程式自己在做，不看 AI）；AI 格子看工人：借出去、期限還沒到是 true，期限過了或確認不在是 false，還沒派出去是 null；`last_output_at` 是背景 AI 最後一次有輸出的時間（這件所有執行裡最晚的那次，重新開始後新一輪還沒輸出時是上一輪的）；`run_started_at` 是這一輪什麼時候開始（還沒結束那次執行的開始時間，沒有在跑的執行是 null）；畫面拿這兩個取比較晚的那個算「40 分鐘沒動」，剛按〔開始寫程式〕或〔重新開始〕時寫「0 分鐘沒動」，不會拿上一輪的時間寫成「8 小時沒動」；`doing` 是一句現在在做什麼（AI 寫），null 時畫面寫「剛開始，AI 還沒回報在做什麼」（AI 沒在跑的那列寫「上次在做：」接標題）。
 
 ### `snooze`
 
@@ -220,6 +219,8 @@
 ### `progress`
 
 `{track, at}`：`track` 是 `work`（一般工作五格：計畫・核准・實作・審查・合併）或 `topic`（討論線三格：查資料・初步看法・定結論）；`at` 是走到第幾格，從 0 算。目前那格的顏色由畫面依 `state` 上色。
+
+後端照工作現在停在步驟表的哪一格算（格式 2 每一格可以標算進度條哪一段）：那格沒標就往前找最近有標的一格，前面都沒有才往後找；還沒開始算第一格那段。做完的畫全滿（`work` 是 4、`topic` 是 2），取消的、用格式 1 步驟表開的、整張表都沒標的是 null。
 
 ### 例子
 
@@ -347,11 +348,11 @@
 | `job` | 物件 | 哪件工作附的 `{id, title}`；題目一定屬於某件工作 |
 | `question` | 字串 | 題目（AI 寫） |
 | `at` | 時間 | 出題的時候 |
-| `state` | 代號 | 到哪一步：`open` 還沒答、`judging` 答了在等 AI 判、`retry` 判了沒全對要再答、`done` 答完（答對、看了答案或先不考都算） |
+| `state` | 代號 | 到哪一步：`open` 還沒答、`judging` 答了在等 AI 判、`retry` 判了沒全對要再答、`done` 答完（答對、看了答案或跳過這題都算） |
 | `tries` | 陣列 | 答過的每一次，舊的在前，每次 `{answer, verdict, note}`：`answer` 是你寫的；`verdict` 是 `right` 對、`wrong` 錯、`partly` 對一半；`note` 是 AI 判的一句（字串或 null） |
 | `hint` | 字串或 null | 沒全對時 AI 給的提示 |
 | `answer` | 字串或 null | 參考答案：按過〔不會，看答案〕或答對之後才有 |
-| `buttons` | 物件 | 這題的〔送出〕〔不會，看答案〕〔先不考〕（B28）；答完的不列；寫法見「按鈕」 |
+| `buttons` | 物件 | 這題的〔送出〕〔不會，看答案〕〔跳過這題〕（B28）；答完的不列；寫法見「按鈕」 |
 
 清單分頁：「還沒答」是 `state` 不是 `done` 的，「答完的」是其餘的。工作身上的考題按鈕（那件的 `buttons.B28`）指到同一題：它的 `check.quiz` 要是這份 `quizzes` 裡某題的 `id`，那題的 `job.id` 是這件、`state` 不是 `done`。
 
@@ -486,7 +487,7 @@
 | B27 看完了（系統通知） | `notice_seen` | 難 | 否 | 回報沒有所屬工作的那種 | — | `{report}` | — | 有 |
 | B28 送出 | `quiz_answer` | 難 | 否 | — | 加一 | `{quiz}` | `{answer}` | 有 |
 | B28 不會，看答案 | `quiz_reveal` | 難 | 否 | — | 加一 | `{quiz}` | — | 有 |
-| B28 先不考 | `quiz_skip` | 難 | 否 | — | 加一 | `{quiz}` | — | 有 |
+| B28 跳過這題 | `quiz_skip` | 難 | 否 | — | 加一 | `{quiz}` | — | 有 |
 | B29 做好了 | `by_hand_done` | 難 | 否 | 單件、清單的一件（`n`）、合併後本機沒更新（`n` 是 null：後端重跑更新，失敗回做不了）都是它 | 加一 | — | `{n}` | 有 |
 | B31 本週做 | `place_this_week` | 可 | 否 | 規格沒寫 | 加一 | — | `{know, depth}` | 有 |
 | B31 以後 | `place_later` | 可 | 否 | 規格沒寫 | 加一 | — | `{know, depth}` | 有 |
@@ -632,6 +633,7 @@ foreman 拒絕一個動作時的原因怎麼對（資料檔本身的錯見下一
 | `WrongFact`（補的資料不是缺的那個或型別不對） | `refused`，`reason` 是 `failed`，`raw` 寫原文 |
 | `BadGiven`（開工作時給的資料跟表不合） | `refused`，`reason` 是 `failed`，`raw` 寫原文 |
 | `TableBroken`（表跟工作對不上） | `refused`，`reason` 是 `failed`，`raw` 寫原文 |
+| `BadCriteria`（改的完成條件不收：沒附理由、條目不合限制、跟現在一樣） | `refused`，`reason` 是 `failed`，`raw` 寫原文 |
 
 ### 資料檔出錯時
 
@@ -646,6 +648,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `BadMergeTarget` | 〔併進…〕選的那件不能併：是自己，或那件已經放棄 | `refused`，`reason` 是 `failed`，`raw` 寫原文 |
 | `NotPublished` | 開新工作用的步驟表不是登記的現行版或試用版（表發布過之後，開工作用的那份要等於其中一版） | `refused`，`reason` 是 `failed`，`raw` 寫原文 |
 | `Table` | 發布步驟表、取消試用不收（還沒有現行版就發試用版、試用版跟現行版一樣、沒有試用版可取消） | 畫面收不到：發布步驟表現在只有指令，網頁要等接上控制程式那一關 |
+| `NoSuchVersion`、`SwitchRefused`、`SwitchMoved`、`NoSwitch` | 舊工作換到步驟表另一版、換回不收（沒有那一版、換法做不到、換過去之後動過、沒有可換回的） | 畫面收不到：換版現在只有指令，改版報告的按鈕排在後面的線 |
 | `Stale` | 按鈕帶來的版本號跟現在的不一樣 | `stale`，`current_version` 用錯誤裡帶的現在版本號 |
 | `Refused` | foreman 照步驟表算，這個動作現在不收 | 依裡面的拒絕原因，照「做不了」那節的表回 |
 | `NoSuchEffect` | 巡查要把一筆要做的事標成做完，那一筆不在（只有繞過程式刪了資料才會） | 畫面收不到：只在巡查裡出現，巡查記下來、不再理那一筆 |
@@ -681,7 +684,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `outputs` | 物件或 null | 產出資料夾 `{dir, files}`：`dir` 資料夾路徑原文，`files` 每個檔 `{name, kind, size, rows, modified_at}`；`kind` 是 `text`、`table`、`image`、`other`，`size` 位元組數，`rows` 表格的列數（不是表格是 null），`modified_at` 時間 |
 | `chat` | 陣列或 null | 對話 `[{who, at, text}]`：`who` 是 `ai` 或 `you`，`at` 時間，舊的在上；這件沒有對話可看是 null |
 
-長文（計畫、審查、回報、檔案內容）都是原文，畫面照原樣顯示、不排版。
+長文（計畫、審查、回報、檔案內容）都是原文。計畫全文、審查全文、檔名結尾是 `.md` 的檔，畫面排五種寫法：`#` 標題、`-`／`*` 條列、`1.` 編號、`|` 表格、` ``` ` 程式碼（行內只認反引號）；字照樣只當字，連結、圖片、HTML 照原字顯示，網址不變成連結。回報與其他檔照原樣顯示、不排版。
 
 **圖的網址**（示意圖的 `url`、讀檔回的圖）：同站的相對網址，不帶開頭的 `/`、不帶 `..`，由後端自己在 `api/` 底下給圖（例如 `api/file?job=416&name=圖.png&raw=1`，網址怎麼排由後端定）。畫面只收 `api/` 開頭的網址，開發用的假資料另收 `fixtures/` 開頭；其他網址那張圖不畫，寫「這張圖的網址不對」。
 
@@ -782,12 +785,12 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | 本週、這次進本週後沒按過開始（任何狀態；做到一半被移出本週的 `halted` 一定在這列或上一列） | this_week | not_started | — | — | — | 有 | normal |
 | 任一種等你＋晚點提醒 | this_week | snoozed | * | * | * | 第 4 關網頁後端 | normal |
 | `running`＋這次執行有沒答的題（題目記的執行編號等於狀態裡現在的編號） | this_week | needs_you | choose | — | 是 | 有題目；選項第 2 關叫 AI 那層補 | normal |
-| `waiting_you`＋`gate`，關卡標核准計畫 | this_week | needs_you | approve_plan | — | 是 | 第 3 關關卡加種類 | normal |
-| `waiting_you`＋`gate`，關卡標看示意圖 | this_week | needs_you | mockup | — | 是 | 第 3 關關卡加種類 | normal |
-| `waiting_you`＋`gate`，關卡標看初步看法 | this_week | needs_you | first_take | — | 是 | 第 3 關關卡加種類 | review |
-| `waiting_you`＋`gate`，關卡標合併 | this_week | needs_you | merge | — | 否 | 第 3 關關卡加種類 | normal |
-| `waiting_you`＋`gate`，關卡標等你按開始（`approved_waiting_start` 是 true） | this_week | not_started | — | — | — | 第 3 關關卡加種類 | normal |
-| `waiting_you`＋`gate`，關卡標方向確認 | this_week | needs_you | confirm_direction | — | 是 | 第 3 關關卡加種類 | trouble |
+| `waiting_you`＋`gate`，關卡標核准計畫 | this_week | needs_you | approve_plan | — | 是 | 有 | normal |
+| `waiting_you`＋`gate`，關卡標看示意圖 | this_week | needs_you | mockup | — | 是 | 有 | normal |
+| `waiting_you`＋`gate`，關卡標看初步看法 | this_week | needs_you | first_take | — | 是 | 有 | review |
+| `waiting_you`＋`gate`，關卡標合併 | this_week | needs_you | merge | — | 否 | 有 | normal |
+| `waiting_you`＋`gate`，關卡標等你按開始（`approved_waiting_start` 是 true） | this_week | not_started | — | — | — | 有 | normal |
+| `waiting_you`＋`gate`，關卡標方向確認 | this_week | needs_you | confirm_direction | — | 是 | 有 | trouble |
 | `waiting_you`＋`gate`，關卡沒標種類 | this_week | needs_you | other | gate_unknown | 是 | 有 | trouble |
 | `waiting_you`＋`failed` | this_week | failed | failed | — | 是 | 有 | trouble |
 | `waiting_you`＋`broken` | this_week | failed | failed | — | 是 | 有 | trouble |
@@ -805,7 +808,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 補充：
 
 - `failed` 的 `detail.how`：`failed` 那列是 `not_passed`，`broken` 那列是 `not_finished`。
-- 讀不回來是「`state` 只在本週有值」的唯一例外，一律 `failed`；這時後端只給直接存在資料檔表上的欄位（編號、版本號、標題、專案、去處這類），要從工作狀態算的（`progress`、`waits_for`、`ai` 裡的值）給 null。做完、取消的工作不讀回步驟表（它們不會再等你、也不收任何回應），所以凍結的步驟表壞了或不見時照樣讀得出來；只有存的狀態本身壞了才讀不回來。
+- 讀不回來是「`state` 只在本週有值」的唯一例外，一律 `failed`；這時後端只給直接存在資料檔表上的欄位（編號、版本號、標題、專案、去處這類），要從工作狀態算的（`progress`、`waits_for`、`ai` 裡的值）給 null。判等你時做完、取消的工作不讀回步驟表（它們不會再等你、也不收任何回應）；做完的另讀一次只為進度格，讀壞了 `progress` 是 null、那件照樣讀得出來。所以凍結的步驟表壞了或不見時做完、取消的照樣讀得出來；只有存的狀態本身壞了才讀不回來。
 - 「還沒有來源」那三列是規格有、foreman 還沒有對應情況的；先在假資料裡有，畫面照畫。合併後本機沒更新那列放在 `done` 兩列前面：那件可能已經做完，放在後面會先被 `done` 那列對走。
 - 改版報告不是工作，不在這張表；見「一包首頁資料」的 `revisions`。
 - 「合併後本機沒更新」的工作，由偵測到這件事的程式另做一筆專用寫入把去處改回本週（帶版本號比對、版本號加一；做完的工作也改，不走一般的換去處，那條不收做完的工作），所以讀的時候存的去處就是本週，畫面上的去處跟存的不會兩樣。加偵測來源的改動要補一支測試守這條。

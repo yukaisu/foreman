@@ -2,6 +2,8 @@
 //! `foreman job retry <編號> --seen <版本號>`：停在不過或沒做完時再試。
 //! `foreman job give <編號> --seen <版本號> 名字=值`：停在缺資料時補上那一筆。
 //! `foreman job drop <編號> --seen <版本號> --reason <原因>`：放棄一件工作。
+//! `foreman job switch <編號> --seen <版本號> --to <版號> [--back-to <格子名>] --why <原因>`：換到步驟表另一版；
+//! `foreman job switch-back <編號> --seen <版本號> --why <原因>`：把最後那次換版原樣換回（規則在資料檔那層）。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 人下的指令一定帶他看到的版本號（`--seen`，`job show` 印的「第幾版」）。送出用的版本號只來自
@@ -25,7 +27,8 @@ use super::{Ctx, new, no_db, open_reader, report, show};
 use crate::cmd_table::say;
 use crate::inbox::door::Door;
 use crate::store::{
-    Act, Actor, Applied, JobId, JobRow, Move, MoveAct, Read, Readable, Shelf, StoreError, Words,
+    Act, Actor, Applied, By, JobId, JobRow, Move, MoveAct, Read, Readable, Shelf, StoreError,
+    SwitchAct, SwitchBack, SwitchHow, Words,
 };
 use foreman_core::decide::{Event, Refusal, Status, Why};
 use foreman_core::place::{self, Place};
@@ -51,7 +54,7 @@ pub fn send_event(door: &Door, job: JobId, seen: i64, event: Event) -> Result<Ap
 }
 
 /// 讀出給人看的那一列；讀不出來、不存在、資料檔出錯時已經印好話，回結束碼。
-fn read_row(ctx: &Ctx, job: JobId) -> Result<Readable, u8> {
+pub(super) fn read_row(ctx: &Ctx, job: JobId) -> Result<Readable, u8> {
     let reader = match open_reader(&ctx.db) {
         Ok(Some(r)) => r,
         Ok(None) => return Err(no_db(job)),
@@ -220,7 +223,45 @@ fn gate(ctx: &Ctx, job: JobId, seen: i64, note: Option<&Words>) -> u8 {
         }
     };
     say(&line);
+    // 這次核准的是不是鎖條件的關卡（只拿來挑要不要多印一行）。
+    let at_lock = match row.job.status {
+        Status::WaitingYou { step, .. } => read
+            .table
+            .as_ref()
+            .and_then(|t| t.steps.get(step))
+            .is_some_and(|st| {
+                matches!(
+                    st.body,
+                    Body::Gate {
+                        locks_criteria: true,
+                        ..
+                    }
+                )
+            }),
+        _ => false,
+    };
+    if note.is_none() && at_lock {
+        criteria_lines(ctx, job, row, &applied);
+    }
     0
+}
+
+/// 核准鎖條件的關卡後多印的一行：這次鎖住了第幾版、怎麼改；或鎖之後交的沒換上。
+fn criteria_lines(ctx: &Ctx, job: JobId, before: &JobRow, applied: &Applied) {
+    let (old, new) = (&before.job.criteria, &applied.job.criteria);
+    let how = ctx.cmd(&format!("criteria {job} --set <檔> --why \"<理由>\""));
+    match (&old.locked, &new.locked) {
+        (None, Some(l)) => say(&format!(
+            "鎖住完成條件第 {} 版（{} 條）；之後要改用 {how}",
+            l.version,
+            l.items.len()
+        )),
+        // 已經鎖了、交條件那格又交了一份：只當建議，不換。
+        (Some(_), Some(_)) if old.draft.is_some() && new.draft.is_some() => say(&format!(
+            "交條件那格新交的完成條件沒換上（鎖住的照舊），要換用 {how}"
+        )),
+        _ => {}
+    }
 }
 
 /// 這件事在讀出來那一列的狀態下不收（做完了、停的地方不對、執行編號對不上）：印現在的狀態，結束碼 1。
@@ -234,7 +275,7 @@ fn refused_here(job: JobId, row: &JobRow, steps: &Steps, what: &str) -> u8 {
 }
 
 /// 讀出來那一列（比過版本號），與這次送的事要帶的執行編號。
-fn checked_row(ctx: &Ctx, job: JobId, seen: i64) -> Result<(Readable, u64), u8> {
+pub(super) fn checked_row(ctx: &Ctx, job: JobId, seen: i64) -> Result<(Readable, u64), u8> {
     let read = read_row(ctx, job)?;
     let row = &read.row;
     if seen != row.version {
@@ -434,4 +475,106 @@ pub fn drop(ctx: &Ctx, job: JobId, seen: i64, reason: &str) -> u8 {
         }
         Err(e) => report(ctx, &e),
     }
+}
+
+/// 換到同一張表的第 `to` 版。不先讀：修改次數由資料檔那層比，換法做不做得到也只由它判斷。
+pub fn switch(
+    ctx: &Ctx,
+    job: JobId,
+    seen: i64,
+    to: i64,
+    back_to: Option<String>,
+    why: Words,
+) -> u8 {
+    let how = match back_to {
+        Some(to) => SwitchHow::MoveBack { to },
+        None => SwitchHow::MoveOn,
+    };
+    let door = match Door::open(&ctx.db, super::clock()) {
+        Ok(d) => d,
+        Err(e) => return report(ctx, &e),
+    };
+    let act = SwitchAct {
+        job,
+        to,
+        how: how.clone(),
+        why,
+        seen,
+        by: By::Cli,
+    };
+    match door.switch_table(act) {
+        Ok(applied) => {
+            let how = match how {
+                SwitchHow::MoveOn => "照新版接著走".to_string(),
+                SwitchHow::MoveBack { to } => format!("退回 {to} 重做"),
+            };
+            switched(
+                ctx,
+                job,
+                &applied,
+                &format!("換好了：工作 {job} 換到"),
+                &how,
+            );
+            let back = ctx.cmd(&format!(
+                "switch-back {job} --seen {} --why <原因>",
+                applied.version
+            ));
+            say(&format!("換錯了要換回：{back}"));
+            0
+        }
+        Err(e) => report(ctx, &e),
+    }
+}
+
+/// 換回最後那次換版。
+pub fn switch_back(ctx: &Ctx, job: JobId, seen: i64, why: Words) -> u8 {
+    let door = match Door::open(&ctx.db, super::clock()) {
+        Ok(d) => d,
+        Err(e) => return report(ctx, &e),
+    };
+    match door.switch_back(SwitchBack {
+        job,
+        why,
+        seen,
+        by: By::Cli,
+    }) {
+        Ok(applied) => {
+            switched(
+                ctx,
+                job,
+                &applied,
+                &format!("換回去了：工作 {job} 回到"),
+                "",
+            );
+            0
+        }
+        Err(e) => report(ctx, &e),
+    }
+}
+
+/// 換好之後印一行：「<head> demo-gates 表第 2 版，<how>，<現在的狀態>（第 N 版）」。表名與版號寫完後讀一次（只讀）。
+fn switched(ctx: &Ctx, job: JobId, applied: &Applied, head: &str, how: &str) {
+    let read = open_reader(&ctx.db).ok().flatten();
+    let found = read.as_ref().and_then(|r| match r.job(job) {
+        Ok(Some(Read::Ok(x))) => Some(*x),
+        _ => None,
+    });
+    let label = found
+        .as_ref()
+        .and_then(|x| {
+            let (name, v) = read.as_ref()?.version_of(&x.row.fingerprint).ok()??;
+            Some(format!("{name} 表第 {v} 版"))
+        })
+        .unwrap_or_else(|| "另一版".to_string());
+    let steps = Steps::new(found.as_ref().and_then(|x| x.table.as_ref()));
+    let how = if how.is_empty() {
+        String::new()
+    } else {
+        format!("，{how}")
+    };
+    say(&format!(
+        "{head} {label}{how}，{}（第 {} 版）",
+        text::status(&applied.job.status, &steps),
+        applied.version
+    ));
 }

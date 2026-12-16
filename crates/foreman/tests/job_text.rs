@@ -49,6 +49,12 @@ fn note_kind(n: &Note) -> &'static str {
         Note::Dropped { .. } => "dropped",
         Note::Retitled { .. } => "retitled",
         Note::StreamChanged { .. } => "stream_changed",
+        Note::TableSwitched { .. } => "table_switched",
+        Note::CriteriaGiven { .. } => "criteria_given",
+        Note::CriteriaLocked { .. } => "criteria_locked",
+        Note::NoCriteria { .. } => "no_criteria",
+        Note::CriteriaChanged { .. } => "criteria_changed",
+        Note::Judged { .. } => "judged",
     }
 }
 
@@ -202,8 +208,59 @@ fn every_history_note_reads_as_a_chinese_line() {
             },
             "設了主線「找書」",
         ),
+        (
+            Note::TableSwitched {
+                from: "aa".into(),
+                to: "bb".into(),
+                how: "move_back".into(),
+                step: Some(0),
+                why: "補看".into(),
+            },
+            "換到 另一版（原本 另一版），退回第 1 格 look 重做：補看",
+        ),
+        (
+            Note::CriteriaGiven {
+                step: 0,
+                run: 2,
+                count: 2,
+                after_lock: false,
+            },
+            "第 1 格 look 交了完成條件 2 條（草稿，核准時鎖住）",
+        ),
+        (
+            Note::CriteriaLocked {
+                step: 1,
+                version: 1,
+                items: vec!["甲".into(), "乙".into()],
+                approved: false,
+            },
+            "第 2 格 extra-check 沒經過核准，照表鎖住完成條件第 1 版（2 條）：1. 甲　2. 乙",
+        ),
+        (
+            Note::NoCriteria { step: 1 },
+            "第 2 格 extra-check 要鎖完成條件，但沒有格子交過",
+        ),
+        (
+            Note::CriteriaChanged {
+                version: 2,
+                items: vec!["甲".into()],
+                why: "乙不用了".into(),
+            },
+            "完成條件改成第 2 版（1 條），理由：乙不用了：1. 甲",
+        ),
+        (
+            Note::Judged {
+                step: 2,
+                run: 6,
+                version: 2,
+                met: 1,
+                not_met: 0,
+                cant_tell: 1,
+            },
+            "第 3 格 final 照完成條件第 2 版逐條判：達到 1 條、沒達到 0 條、看不出來 1 條",
+        ),
     ];
-    covers(&samples, note_kind, 20);
+    covers(&samples, note_kind, 26);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(
@@ -232,6 +289,23 @@ fn every_history_note_reads_as_a_chinese_line() {
         to: Place::Undecided,
     };
     assert_eq!(text::note(&back, &steps), "改回還沒決定哪週做");
+    // 鎖之後才交的、核准時鎖住的，各有自己的說法。
+    let late = Note::CriteriaGiven {
+        step: 0,
+        run: 3,
+        count: 1,
+        after_lock: true,
+    };
+    assert!(text::note(&late, &steps).contains("只當建議記下"));
+    let approved = Note::CriteriaLocked {
+        step: 1,
+        version: 1,
+        items: vec!["甲".into()],
+        approved: true,
+    };
+    assert!(
+        text::note(&approved, &steps).starts_with("第 2 格 extra-check 核准時鎖住完成條件第 1 版")
+    );
     // 主線改動四種組合各一句（資料檔那層不會寫「沒有改成沒有」，照樣印得出來）。
     let stream = |from: Option<&str>, to: Option<&str>| Note::StreamChanged {
         from: from.map(str::to_string),

@@ -1,6 +1,7 @@
 //! 「怎麼啟動 AI」的 Claude Code 實作：啟動參數、送進輸入的那一行、輸出的每一行怎麼判、怎樣算被砍。
 //! 依據是 2026-12-10 用 Claude Code 2.1.341 在工人底下實測的行為（tests/fixtures/claude/ 是那次錄下的行）。
-//! Claude Code 改版時只改這個檔，改完在本機跑 tests/claude_real.rs（它會真的叫 Claude Code，GitHub 上不跑）。
+//! Claude Code 改版時：控制程式自己會拿新版跑 `foreman claude-check`（`cmd_claude_check.rs`），沒過不會用到；
+//! 要照新版改行為時只改這個檔，改完在本機跑 tests/claude_real.rs（它會真的叫 Claude Code，GitHub 上不跑）。
 //!
 //! 過不過只看 AI 照固定格式填的那張表（結果行的 `structured_output`），不讀它講的話、不讀結束碼、不讀錯誤訊息的文字
 //! （文字換版本會變）。Claude Code 自己回報出錯（額度、連線、接不回對話）一律算「沒做完」停下等人，不算「不過」：
@@ -9,7 +10,7 @@
 
 use super::launch::{Launcher, Talk};
 use super::line::Line;
-use super::message::{Order, Outcome};
+use super::message::{AiError, CriteriaSaid, FilesSaid, Note, Order, Outcome, SaidCheck};
 use foreman_core::decide::ChildSpec;
 use serde_json::{Value, json};
 use std::io::Write;
@@ -61,7 +62,9 @@ pub const FIXED: &[&str] = &[
 ];
 
 /// 要 AI 做完照填的表格（`--json-schema`）。只有這一份：判讀照它的欄位讀。
-pub const RESULT_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["outcome"],"properties":{"outcome":{"type":"string","enum":["passed","failed"],"description":"這一格要你做的事做完了填 passed；做不到或檢查沒過填 failed"},"reason":{"type":"string","description":"填 failed 時必填：哪裡沒過，寫給下一個接手的人看"},"children":{"type":"array","description":"只有這一格要你列子工作時才填","items":{"type":"object","additionalProperties":false,"required":["table","title"],"properties":{"table":{"type":"string"},"title":{"type":"string"},"facts":{"type":"object","description":"值只能是字串、整數或布林","additionalProperties":{"anyOf":[{"type":"string"},{"type":"integer"},{"type":"boolean"}]}}}}}}}"#;
+/// `did`、`files` 必填：AI 說過時工人拿 `files` 對取回的清單（`compare.rs`），說不過時有填就記進結果檔。
+/// 改這份表格（連欄位說明）之後，舊的驗過紀錄自動不算、要重驗（`cmd_claude_check::check_print` 把它算進去）。
+pub const RESULT_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["outcome","did","files"],"properties":{"outcome":{"type":"string","enum":["passed","failed"],"description":"這一格要你做的事做完了填 passed；做不到或檢查沒過填 failed"},"did":{"type":"string","description":"這一格你做了什麼，兩三句；改到這個資料夾外面的也寫在這裡"},"files":{"type":"array","description":"這一格你新增、改過、刪掉的每個檔，路徑從目前所在的資料夾算起；只列內容最後跟開始時不一樣的；改名寫成刪掉舊路徑、新增新路徑兩筆；沒改任何檔給空陣列","items":{"type":"object","additionalProperties":false,"required":["path","change"],"properties":{"path":{"type":"string"},"change":{"type":"string","enum":["added","modified","deleted"]}}}},"bulk_dirs":{"type":"array","description":"跑指令順便產生一大批檔的資料夾（例如編譯輸出、快取），從目前所在的資料夾算起、以 / 結尾；這些資料夾底下的檔不必在 files 一個個列；不能寫整個目前所在的資料夾","items":{"type":"string"}},"reason":{"type":"string","description":"填 failed 時必填：哪裡沒過，寫給下一個接手的人看"},"children":{"type":"array","description":"只有這一格要你列子工作時才填","items":{"type":"object","additionalProperties":false,"required":["table","title"],"properties":{"table":{"type":"string"},"title":{"type":"string"},"facts":{"type":"object","description":"值只能是字串、整數或布林","additionalProperties":{"anyOf":[{"type":"string"},{"type":"integer"},{"type":"boolean"}]}}}}},"criteria":{"type":"array","description":"只有題目要你交完成條件時才填：怎樣算做完，每條一句、看得出達到沒有","items":{"type":"string"}},"criteria_check":{"type":"array","description":"只有題目要你逐條判完成條件時才填，照條件的順序每條一筆","items":{"type":"object","additionalProperties":false,"required":["quote","verdict","evidence"],"properties":{"quote":{"type":"string","description":"一字不改抄那一條完成條件"},"verdict":{"type":"string","enum":["met","not_met","cant_tell"],"description":"met 達到、not_met 沒達到、cant_tell 看不出來；看不出來就填 cant_tell，不要猜"},"evidence":{"type":"string","description":"你看到的證據：指令輸出、檔案位置"}}}}}}"#;
 
 /// 接不回對話時 Claude Code 在結果行 `startup_failure_reason` 寫的值（實測）。
 const RESUME_MISSING: &str = "resume_target_not_found";
@@ -132,6 +135,78 @@ impl Launcher for ClaudeCode {
     fn killed(&self, status: ExitStatus) -> bool {
         status.signal().is_some() || status.code() == Some(EXIT_SIGTERM)
     }
+
+    /// 讀帳號用 Claude Code 公開的子指令（`claude auth status --help` 查得到），不讀它自己的設定檔（沒公開，升版可能改）。
+    /// 2026-12-15 用 2.1.347 實測 0.05 秒、不連網；沒登入時結束碼 1、照樣印 JSON（tests/fixtures/claude/auth-status*.json）。
+    fn account_argv(&self, order: &Order) -> Option<Vec<String>> {
+        let program = order.ai.argv.first()?;
+        Some(vec![
+            program.clone(),
+            "auth".to_string(),
+            "status".to_string(),
+            "--json".to_string(),
+        ])
+    }
+
+    /// `loggedIn` 是真、`email` 是不空的字串才算讀到；其餘（沒登入、不是 JSON、欄位改名）一律讀不到。
+    /// 不看結束碼：讀得懂的 JSON 本身就說了有沒有登入。
+    fn account_from(&self, stdout: &str) -> Option<String> {
+        let value: Value = serde_json::from_str(stdout.trim()).ok()?;
+        if value.get("loggedIn").and_then(Value::as_bool) != Some(true) {
+            return None;
+        }
+        value
+            .get("email")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .map(str::to_string)
+    }
+
+    /// 開場那行抄登入方式；對話快滿整理過一次記一筆；額度事件抄不是 `allowed` 的狀態；結果行是 Claude Code 自己回報出錯時抄三個原值
+    /// （怎樣算出錯跟 `classify_result` 同一個判斷：`claude_error`）。
+    fn notes(&self, text: &str) -> Vec<Note> {
+        let Ok(value) = serde_json::from_str::<Value>(text.trim_end_matches(['\n', '\r'])) else {
+            return Vec::new();
+        };
+        let field = |v: &Value, name: &str| v.get(name).and_then(Value::as_str).map(str::to_string);
+        match field(&value, "type").as_deref() {
+            Some("system") if field(&value, "subtype").as_deref() == Some("init") => {
+                field(&value, "apiKeySource")
+                    .map(Note::ApiKeySource)
+                    .into_iter()
+                    .collect()
+            }
+            // 2026-12-15 用 2.1.347 錄到的那行（tests/fixtures/claude/compact-boundary.jsonl）。
+            Some("system") if field(&value, "subtype").as_deref() == Some("compact_boundary") => {
+                vec![Note::Compacted]
+            }
+            Some("rate_limit_event") => value
+                .get("rate_limit_info")
+                .and_then(|i| field(i, "status"))
+                .filter(|s| s != "allowed")
+                .map(Note::RateLimited)
+                .into_iter()
+                .collect(),
+            Some("result") if claude_error(&value) => vec![Note::AiError(AiError {
+                subtype: field(&value, "subtype"),
+                // 錄到的真實結果行這一欄都是整數；字串、小數抄成沒有，`claude-check` 就把那次算沒過（寧嚴不寬）。
+                api_error_status: value.get("api_error_status").and_then(Value::as_i64),
+                startup_failure_reason: field(&value, "startup_failure_reason"),
+                rate_limit: None,
+            })],
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// 結果行是不是 Claude Code 自己回報出錯：有 `startup_failure_reason`、`is_error` 是真、或 `subtype` 不是 `success`。
+/// `classify_result` 與 `notes` 都照這一個判斷，不會一邊算出錯、一邊不抄原值。
+fn claude_error(value: &Value) -> bool {
+    let field = |name: &str| value.get(name).and_then(Value::as_str);
+    field("startup_failure_reason").is_some()
+        || value.get("is_error").and_then(Value::as_bool) == Some(true)
+        || field("subtype") != Some("success")
 }
 
 /// 結果行怎麼判。「Claude Code 回報出錯」排在「AI 填的過」前面：同一行兩個都有時算沒做完，
@@ -147,10 +222,9 @@ fn classify_result(value: &Value, raw: &str, denied: usize) -> Line {
         } else {
             format!("Claude Code 起不來：{why}")
         };
-        return Line::Result(Outcome::Broken { reason });
+        return Line::Result(Outcome::Broken { reason }, None, CriteriaSaid::default());
     }
-    let is_error = value.get("is_error").and_then(Value::as_bool) == Some(true);
-    if is_error || field("subtype") != Some("success") {
+    if claude_error(value) {
         let show = |name: &str| match value.get(name) {
             None | Some(Value::Null) => "（沒寫）".to_string(),
             Some(Value::String(s)) => s.clone(),
@@ -162,13 +236,18 @@ fn classify_result(value: &Value, raw: &str, denied: usize) -> Line {
             show("api_error_status"),
             show("terminal_reason"),
         );
-        return Line::Result(Outcome::Broken { reason });
+        return Line::Result(Outcome::Broken { reason }, None, CriteriaSaid::default());
     }
     let form = value.get("structured_output");
     match form.and_then(|f| f.get("outcome")).and_then(Value::as_str) {
-        Some("passed") => match children(form) {
-            Ok(children) => Line::Result(Outcome::Passed { children }),
-            Err(()) => Line::BadResult(raw.to_string()),
+        // 說過卻沒交「做了什麼、改了哪些檔」、或交的形狀不對：算讀不懂（停下等人），不會被當成過。
+        // 改成沒交也算過的話 tests/worker_claude.rs「缺 did／缺 files」那幾列會紅。
+        // 完成條件那兩欄交了形狀不對也一樣算讀不懂。
+        Some("passed") => match (children(form), files_said(form), criteria_said(form)) {
+            (Ok(children), Ok(Some(said)), Ok(crit)) => {
+                Line::Result(Outcome::Passed { children }, Some(said), crit)
+            }
+            _ => Line::BadResult(raw.to_string()),
         },
         Some("failed") => {
             let reason = form
@@ -177,7 +256,12 @@ fn classify_result(value: &Value, raw: &str, denied: usize) -> Line {
                 .filter(|r| !r.trim().is_empty())
                 .unwrap_or("（AI 沒寫原因）")
                 .to_string();
-            Line::Result(Outcome::Failed { reason })
+            // 說不過時清單有交就記（給人查），沒交或形狀不對不算錯：不過本來就照步驟表走、不對清單。
+            Line::Result(
+                Outcome::Failed { reason },
+                files_said(form).ok().flatten(),
+                criteria_said(form).unwrap_or_default(),
+            )
         }
         _ => Line::BadResult(raw.to_string()),
     }
@@ -198,6 +282,41 @@ fn children(form: Option<&Value>) -> Result<Option<Vec<ChildSpec>>, ()> {
         })
         .collect::<Result<Vec<_>, ()>>()
         .map(Some)
+}
+
+/// 表格裡的「做了什麼、改了哪些檔」：`did` 與 `files` 都沒填是 `None`；只填一個、型別不對、`change` 不是三種之一回錯。
+fn files_said(form: Option<&Value>) -> Result<Option<FilesSaid>, ()> {
+    let Some(form) = form else {
+        return Ok(None);
+    };
+    if form.get("did").is_none() && form.get("files").is_none() {
+        return Ok(None);
+    }
+    let mut said = serde_json::Map::new();
+    for key in ["did", "files", "bulk_dirs"] {
+        if let Some(v) = form.get(key) {
+            said.insert(key.to_string(), v.clone());
+        }
+    }
+    serde_json::from_value::<FilesSaid>(Value::Object(said))
+        .map(Some)
+        .map_err(|_| ())
+}
+
+/// 表格裡的完成條件與逐條結果：沒填的是空的；形狀不對（不是字串陣列、`verdict` 不是三個值之一）回錯。
+fn criteria_said(form: Option<&Value>) -> Result<CriteriaSaid, ()> {
+    let Some(form) = form else {
+        return Ok(CriteriaSaid::default());
+    };
+    let criteria = match form.get("criteria") {
+        None => None,
+        Some(v) => Some(serde_json::from_value::<Vec<String>>(v.clone()).map_err(|_| ())?),
+    };
+    let check = match form.get("criteria_check") {
+        None => None,
+        Some(v) => Some(serde_json::from_value::<Vec<SaidCheck>>(v.clone()).map_err(|_| ())?),
+    };
+    Ok(CriteriaSaid { criteria, check })
 }
 
 /// 結果行裡被擋下的動作，每個寫工具名。

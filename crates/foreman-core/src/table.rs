@@ -1,4 +1,4 @@
-//! 步驟表（格式第 1、2 版）：型別、把文字讀進來、查錯。
+//! 步驟表（格式第 1～3 版）：型別、把文字讀進來、查錯。
 //!
 //! 只吃文字，回「一份合格的表」或「全部的問題」；不在第一個錯就停。
 //! 這裡不碰檔案：提示詞與腳本檔的內容，由呼叫的人傳一個讀檔的函式進來回答。
@@ -13,7 +13,7 @@ use toml::Value as Raw;
 /// 這支程式讀得懂的格式號。不認得的號碼一律拒絕，不試著當成最接近的版本讀（刻意的）：
 /// 下一版的欄位這一版看不懂，硬讀只會照錯的意思走。
 /// 舊的號碼不拿掉：已經開工的工作凍結的是當時的格式，拿掉就讀不回來。
-pub const FORMATS: &[u32] = &[1, 2];
+pub const FORMATS: &[u32] = &[1, 2, 3];
 /// `on_fail.max` 的上限。擋手滑打成 300；真的要超過時改這個數，並在這裡寫為什麼。
 pub const MAX_BACK: i64 = 20;
 
@@ -30,6 +30,10 @@ pub const CHILDREN_KEYS: &[&str] = &["from"];
 pub const FORMAT2_GATE_KEYS: &[&str] = &["ask"];
 /// 格式 2 起，每一格都多准的欄位。
 pub const FORMAT2_STEP_KEYS: &[&str] = &["progress"];
+/// 格式 3 起，AI 格子多准的欄位：這一格交完成條件、這一格要逐條判完成條件（都是 true／false，沒寫是 false）。
+pub const FORMAT3_AI_KEYS: &[&str] = &["gives_criteria", "checks_criteria"];
+/// 格式 3 起，關卡多准的欄位：核准（或被條件跳過）時把完成條件鎖住。
+pub const FORMAT3_GATE_KEYS: &[&str] = &["locks_criteria"];
 /// 關卡 `ask`（這一關問你什麼）准寫的字：方向確認、核准計畫、看示意圖、看初步看法、合併、等你按開始。
 /// 跟網頁格式「等你」對照表裡標「關卡標…」的那幾列一一對應（`table_problems.rs` 讀那份檔比對）。
 pub const ASKS: &[&str] = &[
@@ -129,6 +133,10 @@ pub enum Body {
         model: Option<String>,
         timeout_min: Option<u32>,
         on_fail: Option<BackTo>,
+        /// 這一格交完成條件（格式 3 起；之前一律 false）。
+        gives_criteria: bool,
+        /// 這一格要照鎖住的完成條件逐條判（格式 3 起；之前一律 false）。
+        checks_criteria: bool,
     },
     Program {
         action: String,
@@ -142,6 +150,8 @@ pub enum Body {
         reject_to: Option<String>,
         /// 這一關問你什麼（`ASKS` 其中一個字）。格式 1 一律 `None`。
         ask: Option<String>,
+        /// 核准或被條件跳過時鎖住完成條件（格式 3 起；之前一律 false）。
+        locks_criteria: bool,
     },
     Children {
         from: String,
@@ -248,6 +258,9 @@ problem_codes! {
     ChildrenFromInvalid,
     /// `action` 不在內建名單。
     UnknownAction,
+    /// 完成條件那三個欄位擺的位置不對：同一格又交又判、鎖的關卡不只一個或前面沒有交條件的格、
+    /// 判的格子不在鎖的關卡後面、交了條件卻沒有關卡鎖它。
+    CriteriaStepsInvalid,
 }
 
 /// JSON 長相是指令通道格式的一部分（`foreman` 的 `inbox/wire.rs`），改了那邊的格式號要加一。
@@ -348,6 +361,7 @@ pub(crate) fn check(
     let raw_facts = root.get("facts").and_then(Raw::as_table);
     let mut c = Checker {
         format,
+        criteria: Vec::new(),
         progress: Vec::new(),
         read,
         files: BTreeMap::new(),
@@ -387,6 +401,7 @@ pub(crate) fn check(
         .map(|(i, v)| c.step(i, v))
         .collect();
     c.progress_mixed();
+    c.criteria_order(&steps);
     let steps: Option<Vec<Step>> = steps.into_iter().collect();
     // 讀不出來的欄位一定各記了一筆問題，所以沒有問題時這四樣都在。
     if let (true, Some(name), Some(title), Some(steps)) =
@@ -475,8 +490,10 @@ struct Decl {
 }
 
 struct Checker<'a> {
-    /// 表寫的格式號（已確認在 `FORMATS` 裡）；決定格式 2 的欄位准不准。
+    /// 表寫的格式號（已確認在 `FORMATS` 裡）；決定格式 2、3 的欄位准不准。
     format: u32,
+    /// 每一格讀得出來的完成條件標記（第幾格, 交, 判, 鎖），最後一起查擺的位置。
+    criteria: Vec<(usize, bool, bool, bool)>,
     /// 每一格讀得出來的進度段（格子 id 原文, 進度段），那一格別處有錯也記：混用要跟其他錯一起報。
     progress: Vec<(String, String)>,
     read: ReadFile<'a>,
@@ -717,16 +734,27 @@ impl Checker<'_> {
             {
                 continue;
             }
-            let newer = FORMAT2_STEP_KEYS.contains(&key) || FORMAT2_GATE_KEYS.contains(&key);
-            if newer && self.format < 2 {
-                let detail = format!("{key} 是格式 2 才有的欄位，要用請把 format 改成 2");
+            let since = if FORMAT2_STEP_KEYS.contains(&key) || FORMAT2_GATE_KEYS.contains(&key) {
+                Some(2)
+            } else if FORMAT3_AI_KEYS.contains(&key) || FORMAT3_GATE_KEYS.contains(&key) {
+                Some(3)
+            } else {
+                None
+            };
+            if let Some(n) = since.filter(|n| self.format < *n) {
+                let detail = format!("{key} 是格式 {n} 才有的欄位，要用請把 format 改成 {n}");
                 self.add(FieldNotAllowed, key, detail);
                 continue;
             }
-            if FORMAT2_STEP_KEYS.contains(&key) || (is_gate && FORMAT2_GATE_KEYS.contains(&key)) {
+            let is_ai = known.is_some_and(|(name, _)| *name == "ai");
+            if FORMAT2_STEP_KEYS.contains(&key)
+                || (is_gate && FORMAT2_GATE_KEYS.contains(&key))
+                || (is_gate && FORMAT3_GATE_KEYS.contains(&key))
+                || (is_ai && FORMAT3_AI_KEYS.contains(&key))
+            {
                 continue;
             }
-            let elsewhere = newer || KINDS.iter().any(|(_, keys)| keys.contains(&key));
+            let elsewhere = since.is_some() || KINDS.iter().any(|(_, keys)| keys.contains(&key));
             match (elsewhere, known) {
                 (false, _) => self.add(UnknownField, key, format!("格式裡沒有 {key} 這個欄位")),
                 (true, Some((kind, _))) => {
@@ -774,6 +802,59 @@ impl Checker<'_> {
         let detail = format!("{key} 寫 \"{w}\"，只能是 {}", allowed.join("、"));
         self.add(ProblemCode::BadValue, key, detail);
         None
+    }
+
+    /// 格式 3 才有的 true／false 欄位；沒寫、格式比 3 舊（寫了已經報過）、型別不對（記一筆）都當 false。
+    fn flag(&mut self, t: &toml::Table, key: &str) -> bool {
+        if self.format < 3 {
+            return false;
+        }
+        let got = self.get((t, "", key), false, " true 或 false", Raw::as_bool);
+        got.unwrap_or(false)
+    }
+
+    /// 完成條件三個欄位擺的位置：條件要先有人交、才有關卡鎖、鎖了才有東西逐條判。
+    /// 每條規則報在出錯的那一格；讀不出來的格子（`None`）不參與。
+    fn criteria_order(&mut self, steps: &[Option<Step>]) {
+        use ProblemCode::CriteriaStepsInvalid as Bad;
+        let marks = self.criteria.clone();
+        let first_give = marks.iter().find(|m| m.1).map(|m| m.0);
+        let locks: Vec<usize> = marks.iter().filter(|m| m.3).map(|m| m.0).collect();
+        let here = |i: usize| {
+            let id = steps.get(i).and_then(Option::as_ref).map(|s| s.id.clone());
+            Some((i + 1, id.unwrap_or_default()))
+        };
+        for &(i, gives, checks, _) in &marks {
+            if gives && checks {
+                self.at = here(i);
+                let detail = "同一格不能又交完成條件又逐條判（gives_criteria 與 checks_criteria 只能寫一個）";
+                self.add(Bad, "checks_criteria", detail.to_string());
+            }
+        }
+        for (n, &i) in locks.iter().enumerate() {
+            self.at = here(i);
+            if n > 0 {
+                let detail = format!("鎖完成條件的關卡只能有一個，第 {} 格已經是", locks[0] + 1);
+                self.add(Bad, "locks_criteria", detail);
+            } else if first_give.is_none_or(|g| g > i) {
+                let detail = "鎖完成條件的關卡前面要有一格 gives_criteria = true（交條件的格子）";
+                self.add(Bad, "locks_criteria", detail.to_string());
+            }
+        }
+        for &(i, gives, checks, _) in &marks {
+            if checks && !gives && locks.first().is_none_or(|l| *l > i) {
+                self.at = here(i);
+                let detail = "逐條判的格子要在鎖完成條件的關卡（locks_criteria = true）後面";
+                self.add(Bad, "checks_criteria", detail.to_string());
+            }
+        }
+        if let (Some(g), None) = (first_give, locks.first()) {
+            self.at = here(g);
+            let detail =
+                "交了完成條件，表裡卻沒有關卡鎖它（要有一格 gate 寫 locks_criteria = true）";
+            self.add(Bad, "gives_criteria", detail.to_string());
+        }
+        self.at = None;
     }
 
     /// 同一張表的進度段只能全用一般工作那組、或全用討論類那組：進度條只有一條。
@@ -960,6 +1041,10 @@ impl Checker<'_> {
         let model = self.string(t, "", "model", false);
         let timeout_min = self.timeout(t);
         let on_fail = self.on_fail(i, t);
+        let gives_criteria = self.flag(t, "gives_criteria");
+        let checks_criteria = self.flag(t, "checks_criteria");
+        self.criteria
+            .push((i, gives_criteria, checks_criteria, false));
         let conversation = conversation.or(id.map(str::to_string))?;
         Some(Body::Ai {
             prompt: prompt?,
@@ -967,6 +1052,8 @@ impl Checker<'_> {
             model,
             timeout_min,
             on_fail,
+            gives_criteria,
+            checks_criteria,
         })
     }
 
@@ -1018,6 +1105,8 @@ impl Checker<'_> {
         let title = self.string(t, "", "title", true);
         let reject_to = self.string(t, "", "reject_to", false);
         let ask = self.word(t, "ask", ASKS);
+        let locks_criteria = self.flag(t, "locks_criteria");
+        self.criteria.push((i, false, false, locks_criteria));
         if let Some(target) = &reject_to {
             match self.find(target) {
                 None if !self.broken_id_before(i) => self.add(
@@ -1037,6 +1126,7 @@ impl Checker<'_> {
             title: title?,
             reject_to,
             ask,
+            locks_criteria,
         })
     }
 

@@ -1,5 +1,5 @@
-//! 每次執行那張表（`runs`）：AI 或程式每開始做一格開一列、離開在跑或等子工作時收尾；記帳三種寫入
-//! （借出、續期、標成不在）不動工作的版本號；「AI 在不在」照記帳算。
+//! 每次執行那張表（`runs`）：AI 或程式每開始做一格開一列、離開在跑或等子工作時收尾；記帳四種寫入
+//! （借出、續期、標成不在、記帳號）不動工作的版本號；「AI 在不在」照記帳算。
 //!
 //! 邊界：真的資料檔、真的寫入的執行緒、真的 `decide`；時間是假的（測試自己撥的時鐘）。
 //! 沒有真的工人與巡查：記帳與「工人不見了」都由測試直接送。
@@ -14,6 +14,7 @@ use foreman::store::{
     Actor, AiNow, By, JobId, Ledger, LedgerAct, Millis, Move, NewJob, Opening, ProcId, RunRow,
     Shelf, StoreError,
 };
+use foreman_core::criteria::Report;
 use foreman_core::decide::{Event, Refusal, Status, Why};
 use foreman_core::table::Value;
 use rusqlite::Connection;
@@ -302,6 +303,7 @@ fn t2_every_way_out_closes_the_run() {
                     run: 3,
                     facts,
                     children: None,
+                    report: Report::default(),
                 };
                 b.send(job, ev);
                 (job, 3)
@@ -319,6 +321,7 @@ fn t2_every_way_out_closes_the_run() {
                     run: 1,
                     facts,
                     children: None,
+                    report: Report::default(),
                 };
                 b.send(job, ev);
                 (job, 1)
@@ -919,4 +922,247 @@ fn t10_lend_records_the_worker_process_and_none_keeps_it() {
         )
         .unwrap();
     assert_eq!(b.run(job, 1).proc, None, "只有一欄有值卻讀成記過");
+}
+
+#[test]
+fn t11_ledger_many_writes_every_renewal_in_one_go() {
+    let b = bench("runs-ledger-many");
+    let jobs = [
+        b.open_runs_job("一"),
+        b.open_runs_job("二"),
+        b.open_runs_job("三"),
+    ];
+    for job in jobs {
+        assert!(b.ledger(job, 1, lend(sec(60))));
+    }
+    b.dial.set(sec(20));
+    let (count, _) = b.h().spent();
+    let acts = jobs
+        .iter()
+        .map(|&job| LedgerAct {
+            job,
+            run: 1,
+            write: renew(sec(80), Some(sec(19))),
+        })
+        .collect();
+    assert_eq!(b.h().ledger_many(acts).unwrap(), vec![true; 3]);
+    assert_eq!(b.h().spent().0, count + 1, "三筆續期只送了一次");
+    for job in jobs {
+        let r = b.run(job, 1);
+        assert_eq!(
+            (r.lease_until, r.last_output_at),
+            (Some(sec(80)), Some(sec(19)))
+        );
+    }
+    assert!(
+        b.h().ledger_many(Vec::new()).unwrap().is_empty(),
+        "空的回空的"
+    );
+    assert_eq!(b.h().spent().0, count + 1, "空的不送");
+}
+
+#[test]
+fn t12_ledger_many_skips_a_finished_run_and_writes_the_rest() {
+    let b = bench("runs-ledger-many-ended");
+    let (open, ended) = (b.open_runs_job("還開著"), b.open_runs_job("結束了"));
+    assert!(b.ledger(open, 1, lend(sec(60))));
+    assert!(b.ledger(ended, 1, lend(sec(60))));
+    b.send(ended, passed(1, None));
+    let before = b.run(ended, 1);
+    b.dial.set(sec(10));
+    let acts = [open, ended]
+        .iter()
+        .map(|&job| LedgerAct {
+            job,
+            run: 1,
+            write: renew(sec(90), None),
+        })
+        .collect();
+    assert_eq!(b.h().ledger_many(acts).unwrap(), vec![true, false]);
+    assert_eq!(b.run(open, 1).lease_until, Some(sec(90)));
+    assert_eq!(b.run(ended, 1), before, "已經結束的列被改了");
+}
+
+#[test]
+fn t13_ledger_many_rolls_back_everything_when_one_fails() {
+    let b = bench("runs-ledger-many-fail");
+    let (good, bad) = (b.open_runs_job("寫得進"), b.open_runs_job("寫不進"));
+    assert!(b.ledger(good, 1, lend(sec(60))));
+    assert!(b.ledger(bad, 1, lend(sec(60))));
+    let conn = Connection::open(&b.db).unwrap();
+    conn.execute_batch(&format!(
+        "CREATE TRIGGER test_fail BEFORE UPDATE ON runs WHEN NEW.job_id = {bad} \
+         BEGIN SELECT RAISE(ABORT, '測試故意讓這筆失敗'); END;"
+    ))
+    .unwrap();
+    b.dial.set(sec(10));
+    let acts = [good, bad]
+        .iter()
+        .map(|&job| LedgerAct {
+            job,
+            run: 1,
+            write: renew(sec(90), None),
+        })
+        .collect();
+    let got = b.h().ledger_many(acts);
+    assert!(matches!(got, Err(StoreError::Db(_))), "{got:?}");
+    assert_eq!(
+        b.run(good, 1).lease_until,
+        Some(sec(60)),
+        "失敗時前面那筆沒退回"
+    );
+    conn.execute_batch("DROP TRIGGER test_fail;").unwrap();
+}
+
+// ───────────── 11. 帳號記上就不變 ─────────────
+
+fn account(email: &str) -> Ledger {
+    Ledger::Account {
+        account: email.to_string(),
+    }
+}
+
+/// 一次執行記的是開始時的帳號：第一次寫上之後，帶別的帳號再寫也不改（中途被切帳號工具換掉不算）。
+/// 已經結束的列寫不進；不動工作的版本號、不發通知。改成直接蓋掉（拿掉 `coalesce`）這列會紅。
+#[test]
+fn t14_account_is_written_once_and_kept() {
+    let b = bench("runs-account");
+    let job = b.open_runs_job("記帳號");
+    let before = job_mark(&b, job);
+    let rx = b.h().subscribe().unwrap();
+    assert_eq!(b.run(job, 1).account, None, "還沒記就有帳號");
+    assert!(b.ledger(job, 1, lend(sec(60))));
+    assert!(b.ledger(job, 1, account("first@example.com")));
+    assert_eq!(b.run(job, 1).account.as_deref(), Some("first@example.com"));
+    // 同一個再送（每次新回報都帶）：回改到那一列、值不變。
+    assert!(b.ledger(job, 1, account("first@example.com")));
+    // 續期兩次、各帶不同帳號：不改。
+    assert!(b.ledger(job, 1, renew(sec(70), None)));
+    assert!(b.ledger(job, 1, account("second@example.com")));
+    assert!(b.ledger(job, 1, renew(sec(80), None)));
+    assert!(b.ledger(job, 1, account("third@example.com")));
+    assert_eq!(
+        b.run(job, 1).account.as_deref(),
+        Some("first@example.com"),
+        "記上之後被別的帳號蓋掉了"
+    );
+    assert_eq!(
+        job_mark(&b, job),
+        before,
+        "記帳號動了工作的版本號、時間或歷史"
+    );
+    assert!(rx.try_recv().is_err(), "記帳號發了通知");
+    // 已經結束的列、沒有的編號：寫不進。
+    b.send(job, passed(1, None));
+    let ended = b.run(job, 1);
+    assert!(!b.ledger(job, 1, account("late@example.com")));
+    assert!(!b.ledger(job, 99, account("late@example.com")));
+    assert_eq!(b.run(job, 1), ended, "已經結束的列被改了帳號");
+}
+
+/// 交條件 → 核准時鎖住 → 審查逐條判（沒達到退回交條件那格）。
+const CRIT: &str = r#"title = "完成條件"
+name = "crit"
+format = 3
+
+[[step]]
+id = "plan"
+kind = "ai"
+prompt = "p/a.md"
+gives_criteria = true
+
+[[step]]
+id = "ok"
+kind = "gate"
+title = "核准計畫"
+locks_criteria = true
+
+[[step]]
+id = "review"
+kind = "ai"
+prompt = "p/a.md"
+checks_criteria = true
+on_fail = { back_to = "plan", max = 1 }
+"#;
+
+#[test]
+fn t15_criteria_and_judged_go_into_returned_and_not_met_closes_as_failed() {
+    use foreman_core::criteria::{Check, Judged, Verdict};
+    let b = bench("runs-criteria");
+    let job = b
+        .h()
+        .open_job(NewJob {
+            stream: None,
+            project: "foreman".to_string(),
+            title: "完成條件".to_string(),
+            snapshot: snapshot_of(CRIT, "做一件事"),
+            given: BTreeMap::new(),
+            after: Vec::new(),
+            not_before: None,
+            moved_from: None,
+            by: By::Program,
+            opening: Opening::StartNow,
+        })
+        .unwrap();
+    let pass = |run, report| Event::Passed {
+        run,
+        facts: BTreeMap::new(),
+        children: None,
+        report,
+    };
+    let items = vec!["甲".to_string(), "乙".to_string()];
+    b.send(
+        job,
+        pass(
+            1,
+            Report {
+                criteria: Some(items),
+                judged: None,
+            },
+        ),
+    );
+    let r = b.run(job, 1);
+    assert_eq!(r.result.as_deref(), Some("passed"));
+    assert_eq!(
+        r.returned.as_deref(),
+        Some(r#"{"facts":{},"children":null,"criteria":["甲","乙"]}"#)
+    );
+    b.send(job, Event::Approve { run: 2 });
+    let judged = Judged {
+        version: 1,
+        checks: vec![
+            Check {
+                verdict: Verdict::Met,
+                evidence: "看了".to_string(),
+            },
+            Check {
+                verdict: Verdict::NotMet,
+                evidence: "沒做".to_string(),
+            },
+        ],
+    };
+    b.send(
+        job,
+        pass(
+            3,
+            Report {
+                criteria: None,
+                judged: Some(judged),
+            },
+        ),
+    );
+    let r = b.run(job, 3);
+    assert_eq!(r.result.as_deref(), Some("failed"));
+    let reason = r.reason.unwrap_or_default();
+    assert!(
+        reason.starts_with("沒達到 1 條（完成條件第 1 版）"),
+        "{reason}"
+    );
+    assert!(reason.contains("第 2 條「乙」：沒做"), "{reason}");
+    assert_eq!(
+        r.returned.as_deref(),
+        Some(
+            r#"{"facts":{},"children":null,"judged":{"checks":[{"evidence":"看了","verdict":"met"},{"evidence":"沒做","verdict":"not_met"}],"version":1}}"#
+        )
+    );
 }

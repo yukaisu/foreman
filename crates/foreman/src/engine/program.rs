@@ -1,12 +1,14 @@
 //! 程式格子：照動作名做，回一件要送給資料檔的事。
 //!
 //! 先查跟做寫在同一個函式：被砍掉重開時，外面可能已經做了、資料檔還沒記，
-//! 同一把鑰匙做過就不再做。鑰匙是「工作:格子:第幾次進這一格」，不用執行編號：
+//! 同一把鑰匙做過就不再做。鑰匙是「工作:格子名:第幾次進這一格」，不用執行編號：
 //! 沒做完再試時執行編號會換、第幾次進來不變，外面上一次可能其實做完了，用執行編號就查不到。
 //! 退回後再進這一格才是新的一次、新鑰匙（該再做一次）。
+//! 格子用名字不用序號：工作換到步驟表新版後格子位置會動，用序號同一個動作會被當成沒做過。
 
 use super::outside::Outside;
 use crate::store::JobId;
+use foreman_core::criteria::Report;
 use foreman_core::decide::{ChildSpec, Event};
 use foreman_core::table::Value;
 use serde::Deserialize;
@@ -19,20 +21,20 @@ pub struct Script<'a> {
     pub text: &'a str,
 }
 
-/// 做第 `step` 格的動作 `action`。回要送給資料檔的事；外面出錯回錯誤（這一輪不送事，下一輪再來）。
+/// 做名字是 `id` 那格的動作 `action`。回要送給資料檔的事；外面出錯回錯誤（這一輪不送事，下一輪再來）。
 /// 還沒有程式的動作回「沒做完」，工作停下等你（可以按再試）。
 pub fn run(
     outside: &mut impl Outside,
     action: &str,
     job: JobId,
-    step: usize,
+    id: &str,
     run: u64,
     entry: u32,
     script: Option<Script>,
 ) -> Result<Event, String> {
     match action {
         "fake-external" => {
-            let key = format!("{job}:{step}:{entry}");
+            let key = format!("{job}:{id}:{entry}");
             // 先查：被砍重來時同一把鑰匙已經做過就不再做。拿掉這一行 engine_crash 第 2 種交界與 run_kill 都紅。
             if !outside.done(&key)? {
                 outside.record(&key)?;
@@ -41,6 +43,7 @@ pub fn run(
                 run,
                 facts: BTreeMap::new(),
                 children: None,
+                report: Report::default(),
             })
         }
         // 不碰外面，重做無妨，不查流水帳。
@@ -71,6 +74,7 @@ fn fake_facts(run: u64, script: Option<Script>) -> Event {
             run,
             facts: s.facts,
             children: s.children,
+            report: Report::default(),
         },
         Err(e) => Event::Broken {
             run,

@@ -304,3 +304,24 @@ test('看完回報、答考題：回來的那件換進去之後還重抓整包�
   await press({ code: 'B21', job: view.snapshot.jobs[0] });
   assert.equal(reloads, 4, '重新開始這類單件動作不重抓');
 });
+
+test('只留最近按的那顆的「完成」：按下一顆時別顆成功的字清掉，沒成功的留著', async () => {
+  await press({ code: 'B33', job: view.snapshot.jobs[1] });
+  assert.equal(resultFor(421)?.phase, 'ok');
+  reply = { format: 3, ok: false, error: 'stale' };
+  await press({ code: 'B08', job: null, scope: 'B08' });
+  assert.equal(resultFor('B08')?.phase, 'bad');
+  assert.equal(resultFor(421), null, '別顆的「完成」清掉了');
+  reply = { format: 3, ok: true, job: { id: 412, version: 8 } };
+  await press({ code: 'B33', job: J412() });
+  assert.equal(resultFor('B08')?.phase, 'bad', '「沒成功」留著');
+  assert.equal(resultFor(412)?.phase, 'ok');
+});
+
+test('okText：成功時把話說完，取代「完成」；沒成功照舊', async () => {
+  await press({ code: 'B11', action: 'snooze_set', job: J412(), input: { until: 1 }, okText: (r, input) => `完成：已放到 ${input.until}` });
+  assert.equal(resultFor(412).text, '完成：已放到 1');
+  reply = { format: 3, ok: false, error: 'stale' };
+  await press({ code: 'B11', action: 'snooze_set', job: J412(), input: { until: 2 }, okText: () => '不該出現' });
+  assert.equal(resultFor(412).text, '沒成功：畫面過期，重新整理再按');
+});

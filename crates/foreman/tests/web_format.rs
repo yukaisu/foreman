@@ -136,6 +136,7 @@ fn refusal_name(r: &Refusal) -> &'static str {
         Refusal::WrongFact { .. } => "WrongFact",
         Refusal::BadGiven { .. } => "BadGiven",
         Refusal::TableBroken { .. } => "TableBroken",
+        Refusal::BadCriteria { .. } => "BadCriteria",
     }
 }
 
@@ -162,6 +163,10 @@ fn store_error_name(e: &StoreError) -> &'static str {
         StoreError::Inbox(_) => "Inbox",
         StoreError::NotPublished { .. } => "NotPublished",
         StoreError::Table { .. } => "Table",
+        StoreError::NoSuchVersion { .. } => "NoSuchVersion",
+        StoreError::SwitchRefused { .. } => "SwitchRefused",
+        StoreError::SwitchMoved { .. } => "SwitchMoved",
+        StoreError::NoSwitch { .. } => "NoSwitch",
     }
 }
 
@@ -214,9 +219,19 @@ fn store_section_names_every_store_error() {
             name: String::new(),
             why: foreman::store::TableRefusal::NoTrial,
         },
+        StoreError::NoSuchVersion {
+            name: String::new(),
+            version: 1,
+        },
+        StoreError::SwitchRefused {
+            job: 1,
+            problems: vec![],
+        },
+        StoreError::SwitchMoved { job: 1, old: None },
+        StoreError::NoSwitch { job: 1 },
     ];
     let names: BTreeSet<&str> = all.iter().map(store_error_name).collect();
-    assert_eq!(names.len(), 20, "資料檔每種錯要各一件");
+    assert_eq!(names.len(), 24, "資料檔每種錯要各一件");
     let store = section(&doc(), "### 資料檔出錯時");
     let missing: Vec<&&str> = names
         .iter()
@@ -238,9 +253,10 @@ fn refused_section_names_every_refusal() {
         Refusal::WrongFact { detail: detail() },
         Refusal::BadGiven { detail: detail() },
         Refusal::TableBroken { detail: detail() },
+        Refusal::BadCriteria { detail: detail() },
     ];
     let names: BTreeSet<&str> = all.iter().map(refusal_name).collect();
-    assert_eq!(names.len(), 6, "每種拒絕原因要各一件");
+    assert_eq!(names.len(), 7, "每種拒絕原因要各一件");
     let refused = section(&doc(), "### 做不了");
     let missing: Vec<&&str> = names
         .iter()

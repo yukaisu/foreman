@@ -13,8 +13,9 @@ use foreman::worker::line::{
     KEEP_ALIVE_LINE, Line, classify, parse_prompt_line, prompt_line, result_line, session_line,
 };
 use foreman::worker::message::{
-    AiKind, BEAT_FILE, Beat, CollectKind, Finish, Launch, ORDER_FILE, Order, Outcome, RESULT_FILE,
-    ReadError, read_beat, read_finish, read_order, run_dir, write_beat, write_finish, write_order,
+    AiKind, BEAT_FILE, Beat, CollectKind, CriteriaSaid, Finish, Launch, ORDER_FILE, Order, Outcome,
+    RESULT_FILE, ReadError, SaidCheck, read_beat, read_finish, read_order, run_dir, write_beat,
+    write_finish, write_order,
 };
 use foreman::worker::talks::{read_talks, remember, talks_path};
 use foreman_core::decide::ChildSpec;
@@ -44,7 +45,13 @@ fn an_order() -> Order {
         opened_at: None,
         interrupted: false,
         wait_after_result_ms: None,
+        account_limit_ms: None,
         collect: CollectKind::Off,
+        check_files: false,
+        retried: false,
+        criteria: None,
+        gives_criteria: false,
+        checks_criteria: false,
     }
 }
 
@@ -60,6 +67,7 @@ fn a_beat() -> Beat {
         at: 1_796_774_400_000,
         ai_alive: true,
         last_output_at: Some(1_796_774_399_000),
+        account: None,
     }
 }
 
@@ -74,10 +82,33 @@ fn a_finish() -> Finish {
             reason: "少了測試".to_string(),
         },
         conversation_id: None,
+        ai_error: None,
+        api_key_source: None,
+        result_line_at: None,
+        files_said: None,
+        files_check: None,
+        criteria_said: None,
+        criteria_check: None,
+        criteria_version: None,
+        quote_first_gaps: Vec::new(),
+        account: None,
+        compactions: 0,
     }
 }
 
 const FINISH_TEXT: &str = r#"{"format":1,"run":2,"outcome":{"kind":"failed","reason":"少了測試"}}"#;
+
+/// 交了完成條件與逐條結果的那兩欄。
+fn crit() -> CriteriaSaid {
+    CriteriaSaid {
+        criteria: Some(vec!["甲".to_string()]),
+        check: Some(vec![SaidCheck {
+            quote: "甲".to_string(),
+            verdict: foreman_core::criteria::Verdict::CantTell,
+            evidence: "沒跑測試".to_string(),
+        }]),
+    }
+}
 
 fn child(title: &str) -> ChildSpec {
     ChildSpec {
@@ -243,20 +274,34 @@ fn classify_tells_the_kinds_of_line_apart() {
         ),
         (
             "結果過",
-            result_line(&Outcome::Passed { children: None }),
-            Line::Result(Outcome::Passed { children: None }),
+            result_line(&Outcome::Passed { children: None }, None, &CriteriaSaid::default()),
+            Line::Result(Outcome::Passed { children: None }, None, CriteriaSaid::default()),
         ),
         (
             "結果不過",
-            result_line(&failed),
-            Line::Result(failed.clone()),
+            result_line(&failed, None, &CriteriaSaid::default()),
+            Line::Result(failed.clone(), None, CriteriaSaid::default()),
         ),
         (
             "結果沒做完",
             r#"{"type":"result","outcome":{"kind":"broken","reason":"乙"}}"#.to_string(),
-            Line::Result(Outcome::Broken {
-                reason: "乙".to_string(),
-            }),
+            Line::Result(
+                Outcome::Broken {
+                    reason: "乙".to_string(),
+                },
+                None,
+                CriteriaSaid::default(),
+            ),
+        ),
+        (
+            "結果過，帶完成條件與逐條結果",
+            result_line(&Outcome::Passed { children: None }, None, &crit()),
+            Line::Result(Outcome::Passed { children: None }, None, crit()),
+        ),
+        (
+            "逐條結果的 verdict 不認得",
+            r#"{"type":"result","outcome":{"kind":"passed"},"criteria_check":[{"quote":"甲","verdict":"maybe","evidence":""}]}"#.to_string(),
+            Line::BadResult(r#"{"type":"result","outcome":{"kind":"passed"},"criteria_check":[{"quote":"甲","verdict":"maybe","evidence":""}]}"#.to_string()),
         ),
         ("不是 JSON", "{這不是".to_string(), Line::Output),
         (

@@ -1,17 +1,19 @@
 //! 真的砍控制程式與工人的那幾支（`run_and_worker_kill`、`swap_kill`）共用的砍法：現場（資料夾、資料檔、
-//! 在跑的那一支 `foreman run`、被砍後什麼時候重起）、數到的事、問系統的重試、砍控制程式、挑工人砍、
+//! 在跑的那一支 `foreman run`、被砍後什麼時候重起）、數到的事、砍控制程式、挑工人砍、
 //! 「砍控制程式再趁它停著砍工人」、同一件工作同時兩個工人的檢查。砍的規則只有這一份，兩支一起用。
 //! 每支自己的件數、表、動作串與查法留在各自的檔裡。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
-use crate::worker_common::{Rng, Running, signal_unit, temp_dir, wait_until};
+use crate::worker_common::{
+    ASK_LIMIT, Rng, Running, ask_system, signal_unit, temp_dir, wait_until,
+};
 use foreman::cmd_job;
 use foreman::cmd_run::runs_dir;
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
 use foreman::store::{JobId, ProcId, Read};
 use foreman::worker::name::Names;
-use foreman::worker::service::{ServiceError, Services, Systemd};
+use foreman::worker::service::{Services, Systemd};
 use foreman_core::decide::Status;
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::process::ExitStatusExt;
@@ -23,9 +25,6 @@ use std::time::{Duration, Instant};
 pub const SLICE: Duration = Duration::from_millis(100);
 /// 挑不到可砍的工人時最多等多久（超過代表工作太早做完，要調參數不是放寬）。
 pub const PICK_LIMIT: Duration = Duration::from_secs(30);
-/// 測試自己問系統時，暫時連不上（`Transport endpoint is not connected`，10 次連跑遇過 1 次）最多重試多久。
-/// 控制程式那邊問不到是下一輪再問；測試這邊問不到就停，會把測試弄紅、跟要查的事無關。
-pub const ASK_LIMIT: Duration = Duration::from_secs(5);
 /// 客氣地請控制程式停（SIGTERM）之後最多等多久。`--every` 上限 10 秒，巡一輪最長量到 10 秒內都要停得下來，
 /// 所以比 `Running::stop` 的 5 秒長；換新版那一步用這個，量不到就停在這裡、印出它最後的輸出。
 pub const STOP_LIMIT: Duration = Duration::from_secs(15);
@@ -48,6 +47,15 @@ pub struct Stage {
     pub restart_at: Option<Instant>,
     /// 在跑的那一支是什麼時候起好的。
     pub up_since: Instant,
+    /// 砍控制程式前，雙數支（第 2、4…支）先等它印「接回工人」再算活多久（見 `settle`）。預設關，
+    /// 只有 run_and_worker_kill 打開。
+    pub adopt_wait: bool,
+    /// 在跑的那一支起之前，系統名單上正在跑的工人（`adopt_wait` 打開才記）。
+    pub running_at_start: Vec<String>,
+    /// 砍之前等到「接回工人」的是哪幾支（`kill_run_then_worker` 會對同一支叫兩次 `settle`，所以記號碼不記次數）。
+    pub waited_adopt: BTreeSet<usize>,
+    /// 該等接回、但起它之前在跑的工人在它接回之前就全部做完、從系統名單上消失的是哪幾支（不算等到，見 `settle`）。
+    pub nothing_to_adopt: BTreeSet<usize>,
 }
 
 impl Stage {
@@ -76,6 +84,10 @@ impl Stage {
             started: 0,
             restart_at: None,
             up_since: Instant::now(),
+            adopt_wait: false,
+            running_at_start: Vec::new(),
+            waited_adopt: BTreeSet::new(),
+            nothing_to_adopt: BTreeSet::new(),
         }
     }
 
@@ -84,6 +96,9 @@ impl Stage {
         assert!(self.current.is_none());
         self.started += 1;
         let n = self.started;
+        if self.adopt_wait {
+            self.running_at_start = candidates(self).into_iter().map(|(_, _, u)| u).collect();
+        }
         let out = std::fs::File::create(self.out_path(n)).unwrap();
         let err = std::fs::File::create(self.err_path(n)).unwrap();
         let child = Command::new(&self.bin)
@@ -246,21 +261,6 @@ pub struct Tally {
     pub doubled: Vec<String>,
 }
 
-/// 測試自己問系統：問不到就隔 200 毫秒再問，`ASK_LIMIT` 內都問不到才讓測試失敗（訊息寫最後一次的錯）。
-pub fn ask_system<T>(what: &str, mut ask: impl FnMut() -> Result<T, ServiceError>) -> T {
-    let began = Instant::now();
-    loop {
-        match ask() {
-            Ok(v) => return v,
-            Err(e) if began.elapsed() < ASK_LIMIT => {
-                println!("  （{what}暫時問不到，重試：{e}）");
-                std::thread::sleep(Duration::from_millis(200));
-            }
-            Err(e) => panic!("{what}：{ASK_LIMIT:?} 內都問不到系統：{e}"),
-        }
-    }
-}
-
 /// 看一次系統名單：同一件工作有兩個以上工人就記下來。
 pub fn check_doubled(stage: &Stage, jobs: &[JobId], tally: &mut Tally) {
     let alive = stage.alive();
@@ -273,17 +273,84 @@ pub fn check_doubled(stage: &Stage, jobs: &[JobId], tally: &mut Tally) {
     }
 }
 
-/// 砍控制程式：停著的話先等到重起時間、起好再砍，所以每次砍的都是活的。
-/// 每支起好之後至少跑 `wait` 才砍：不然剛起來還沒巡完第一輪就被砍，那一支來不及接回工人
-/// （寫的時候實測：不等的話 20 支裡常有 5～9 支只活了幾十毫秒）。
-pub fn kill_run(stage: &mut Stage, tally: &mut Tally, wait: Duration, down: Duration) {
+/// 重開後等「接回工人」最多多久：`--every 100` 時第一輪起來就核對，機器忙時一輪量過 1 秒多，10 秒留餘裕；
+/// 等不到就紅、印經過，不調大。
+pub const ADOPT_WAIT_LIMIT: Duration = Duration::from_secs(10);
+
+/// 等控制程式起好，再讓它活夠 `wait` 才回（砍控制程式之前叫）。
+///
+/// 一般從起它那一刻算 `wait`。`adopt_wait` 打開時，雙數支若起之前就有工人在跑，先等它印「接回工人」
+/// （最多 `ADOPT_WAIT_LIMIT`，等不到就紅並印經過），從印出那一刻才算 `wait`。
+/// 為什麼只有一半：從起它那一刻算，機器忙時第一輪核對幾十個工人就超過 1 秒，20 支裡量過 12 支
+/// 一輪沒巡完就被砍，「至少 10 支接回」湊不到；全部都先等接回，又不再測「第一輪核對到一半被砍」這個局面。
+/// 所以雙數支保證測到接回、單數支照舊可能砍在第一輪中間。
+///
+/// 「起之前有工人在跑」是起它之前看的；機器忙時它第一輪可能很晚才跑，那些工人已經做完、結果照常收走，
+/// 沒有工人可接回（2026-12-15 實測：負載 12 時起之前在跑的 14 個在它起後 3 秒內全部交完結果）。
+/// 所以邊等邊看那幾個工人：全部從系統名單上消失還沒印「接回工人」，就不等了，這支記進 `nothing_to_adopt`、
+/// 不算等到；只有它們還在跑、`ADOPT_WAIT_LIMIT` 都沒接回才紅。「至少 10 支接回」由呼叫的一方照舊檢查。
+pub fn settle(stage: &mut Stage, wait: Duration) {
     while stage.current.is_none() {
         stage.nap(SLICE);
     }
-    let up = stage.up_since.elapsed();
+    let n = stage.started;
+    let mut from = stage.up_since;
+    let settled = stage.waited_adopt.contains(&n) || stage.nothing_to_adopt.contains(&n);
+    if stage.adopt_wait && n.is_multiple_of(2) && !stage.running_at_start.is_empty() && !settled {
+        let began = Instant::now();
+        let mut looked = Instant::now();
+        loop {
+            let out = stage.output(n);
+            // 印「對不上收掉」就不等了：最後的檢查會指出來，訊息比逾時清楚。
+            if out.contains("接回工人") || out.contains("對不上收掉") {
+                stage.waited_adopt.insert(n);
+                from = Instant::now();
+                break;
+            }
+            // 問系統不用每 50 毫秒問：每 250 毫秒看一次起之前那幾個工人還在不在名單上。
+            if looked.elapsed() >= Duration::from_millis(250) {
+                looked = Instant::now();
+                let alive = stage.alive();
+                if !stage.running_at_start.iter().any(|u| alive.contains(u))
+                    && !stage.output(n).contains("接回工人")
+                {
+                    stage.nothing_to_adopt.insert(n);
+                    from = Instant::now();
+                    break;
+                }
+            }
+            if began.elapsed() > ADOPT_WAIT_LIMIT {
+                let alive = stage.alive();
+                let still: Vec<&String> = stage
+                    .running_at_start
+                    .iter()
+                    .filter(|u| alive.contains(*u))
+                    .collect();
+                let exited = stage.current.as_mut().unwrap().0.try_wait().unwrap();
+                panic!(
+                    "第 {n} 支 foreman run 起了 {:?} 還沒印「接回工人」（等了 {ADOPT_WAIT_LIMIT:?}）；\
+                     它自己結束了沒：{exited:?}；起它之前在跑的工人 {} 個：{:?}，現在還在名單上的 {} 個：{still:?}\n\
+                     它印的全部：\n{out}",
+                    stage.up_since.elapsed(),
+                    stage.running_at_start.len(),
+                    stage.running_at_start,
+                    still.len(),
+                );
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    let up = from.elapsed();
     if up < wait {
         stage.nap(wait - up);
     }
+}
+
+/// 砍控制程式：停著的話先等到重起時間、起好再砍，所以每次砍的都是活的。
+/// 每支起好之後至少跑 `wait` 才砍（怎麼算見 `settle`）：不然剛起來還沒巡完第一輪就被砍，那一支來不及接回工人
+/// （寫的時候實測：不等的話 20 支裡常有 5～9 支只活了幾十毫秒）。
+pub fn kill_run(stage: &mut Stage, tally: &mut Tally, wait: Duration, down: Duration) {
+    settle(stage, wait);
     let with_worker = !stage.lent_alive(&stage.alive()).is_empty();
     let mut running = stage.current.take().unwrap();
     assert!(
@@ -315,14 +382,84 @@ pub fn candidates(stage: &Stage) -> Vec<(JobId, u64, String)> {
         .collect()
 }
 
+/// 系統對一次「砍」的回覆歸哪一類（`signal_unit` 用英文環境叫 `systemctl`，認得的字不會被翻譯掉）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KillReply {
+    /// 送到了。
+    Sent,
+    /// 系統暫時連不上（`Transport endpoint is not connected`）：不知道這次送到了沒有。
+    Unreachable,
+    /// 系統說沒有這個單位（`Unit … not loaded.`）。
+    NotFound,
+    /// 其他錯。
+    Other,
+}
+
+/// 把 `signal_unit` 的結果分類。
+pub fn kill_reply(r: &Result<(), String>) -> KillReply {
+    match r {
+        Ok(()) => KillReply::Sent,
+        Err(e) if e.contains("Transport endpoint is not connected") => KillReply::Unreachable,
+        Err(e) if e.contains(" not loaded") => KillReply::NotFound,
+        Err(_) => KillReply::Other,
+    }
+}
+
+/// 砍一次；系統回「連不上」就隔 `pause` 重送，`limit` 內為限。回 `Ok(重送幾次)` 或最後一次的錯。
+///
+/// 為什麼「砍」可以重送（「起」不行）：回「連不上」時不知道上一次送到了沒有。沒送到，重送補上；
+/// 送到了，單位已經沒了，重送會回「沒有這個單位」——所以**只有前一次回「連不上」之後**，
+/// 「沒有這個單位」才算砍成功。第一次就回「沒有這個單位」不算（照舊交給呼叫的一方：名單上不在就另挑、
+/// 還在就讓測試紅），名字寫錯這類真的錯不會被蓋掉。
+/// 系統偶爾回「連不上」的原因沒查到（規劃時 48 支同時問、一邊重讀設定都沒重現），整套同時跑 40 次碰到 1 次。
+pub fn kill_resending(
+    mut send: impl FnMut() -> Result<(), String>,
+    limit: Duration,
+    pause: Duration,
+) -> Result<u32, String> {
+    let began = Instant::now();
+    let mut resent = 0;
+    loop {
+        let r = send();
+        match kill_reply(&r) {
+            KillReply::Sent => return Ok(resent),
+            // 只會在「連不上」之後重送，所以 `resent > 0` 就是「前一次回連不上」。
+            KillReply::NotFound if resent > 0 => return Ok(resent),
+            KillReply::Unreachable if began.elapsed() < limit => {
+                println!(
+                    "  （{} 砍單位時系統暫時連不上，重送：{}）",
+                    cmd_job::now(),
+                    r.unwrap_err()
+                );
+                std::thread::sleep(pause);
+                resent += 1;
+            }
+            _ => {
+                let e = r.unwrap_err();
+                return Err(if resent > 0 {
+                    format!("{e}（之前因為連不上重送了 {resent} 次）")
+                } else {
+                    e
+                });
+            }
+        }
+    }
+}
+
 /// 砍一個指定的工人（整組強制砍）。成功記進 `tally`、回 `true`；單位已經不在回 `false`（記一筆不算）。
-/// 問不到系統不能被當成「已經結束」蓋掉：單位還在就讓測試失敗。
+/// 系統回「連不上」時重送（見 `kill_resending`）；重送到 `ASK_LIMIT` 還是不行，不能被當成「已經結束」蓋掉：
+/// 單位還在就讓測試失敗。
 pub fn kill_unit(
     stage: &Stage,
     tally: &mut Tally,
     (job, run, unit): &(JobId, u64, String),
 ) -> bool {
-    match signal_unit("SIGKILL", unit) {
+    let sent = kill_resending(
+        || signal_unit("SIGKILL", unit),
+        ASK_LIMIT,
+        Duration::from_millis(200),
+    );
+    match sent.map(|_| ()) {
         Ok(()) => {
             tally.worker_kills += 1;
             tally.worker_kills_while_down += u32::from(stage.current.is_none());
@@ -403,13 +540,7 @@ pub fn kill_run_then_worker_where(
 ) {
     // 先讓控制程式跑滿 `wait`，再確認有可砍的工人，確認完馬上砍：
     // 順序反過來的話，等那 0.2～0.9 秒裡唯一可砍的工人可能剛好做完，這一組就砍不到停著那段。
-    while stage.current.is_none() {
-        stage.nap(SLICE);
-    }
-    let up = stage.up_since.elapsed();
-    if up < wait {
-        stage.nap(wait - up);
-    }
+    settle(stage, wait);
     let began = Instant::now();
     while !candidates(stage).iter().any(|(j, _, _)| allow(*j)) {
         assert!(

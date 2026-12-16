@@ -11,7 +11,7 @@
 //!
 //! `Ask` 與回覆用到的任何型別（`StoreError`、`Applied`、`Move`、`Edit`、`Shelf`、`Opening`、`Words`、
 //! `Job`、`Refusal`、`ThawError`、`Problem`、`ProblemCode`、`Snapshot`、`Value`、`Place`、`Publish`、
-//! `Published`、`PublishOutcome`、`DropTrial`、`Dropped`、`TableRefusal`）JSON 長相一改，
+//! `Published`、`PublishOutcome`、`DropTrial`、`Dropped`、`TableRefusal`、`SwitchHow`）JSON 長相一改，
 //! `FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
 //!
 //! `Ask` 只有人會做的事；「AI 交結果」「工人不見了」這類只有程式自己該送的事，格式裡根本沒有。
@@ -22,7 +22,7 @@
 
 use crate::store::schema;
 use crate::store::{
-    DropTrial, Edit, JobId, Millis, Move, NewJob, Opening, Publish, StoreError, Words,
+    DropTrial, Edit, JobId, Millis, Move, NewJob, Opening, Publish, StoreError, SwitchHow, Words,
 };
 use foreman_core::snapshot::Snapshot;
 use foreman_core::table::Value;
@@ -31,7 +31,9 @@ use std::collections::BTreeMap;
 
 /// 通道格式號。上面列的型別 JSON 長相一改就加一。
 /// 2：多了發布步驟表、取消試用兩種要求，`StoreError` 多 `NotPublished`、`Table` 兩種。
-pub const FORMAT: u32 = 2;
+/// 3：多了換版、換回兩種要求，`StoreError` 多 `NoSuchVersion`、`SwitchRefused`、`SwitchMoved`、`NoSwitch`。
+/// 4：多了改完成條件的要求，`Job` 多 `criteria`、`Refusal` 多 `BadCriteria`、`ProblemCode` 多 `CriteriaStepsInvalid`。
+pub const FORMAT: u32 = 4;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -122,6 +124,26 @@ pub enum Ask {
     /// 發布步驟表、取消試用：不動工作，沒有版本號可比。
     PublishTable(Publish),
     DropTrial(DropTrial),
+    /// 換到步驟表另一版、換回。
+    SwitchTable {
+        job: JobId,
+        to: i64,
+        how: SwitchHow,
+        why: Words,
+        seen: i64,
+    },
+    SwitchBack {
+        job: JobId,
+        why: Words,
+        seen: i64,
+    },
+    /// 改完成條件（附理由）。
+    SetCriteria {
+        job: JobId,
+        items: Vec<String>,
+        why: String,
+        seen: i64,
+    },
 }
 
 impl Ask {
@@ -134,7 +156,10 @@ impl Ask {
             | Ask::Reject { job, .. }
             | Ask::Retry { job, .. }
             | Ask::Give { job, .. }
-            | Ask::Edit { job, .. } => Some(*job),
+            | Ask::Edit { job, .. }
+            | Ask::SwitchTable { job, .. }
+            | Ask::SwitchBack { job, .. }
+            | Ask::SetCriteria { job, .. } => Some(*job),
         }
     }
 
@@ -158,6 +183,9 @@ impl Ask {
             },
             Ask::PublishTable(_) => "發布步驟表",
             Ask::DropTrial(_) => "取消試用",
+            Ask::SwitchTable { .. } => "換版",
+            Ask::SwitchBack { .. } => "換回",
+            Ask::SetCriteria { .. } => "改完成條件",
         }
     }
 }

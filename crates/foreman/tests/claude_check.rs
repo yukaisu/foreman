@@ -1,0 +1,1186 @@
+//! `foreman claude-check`（`cmd_claude_check.rs`）：參數、結束碼、複製、報告、紀錄、三種結果怎麼分，
+//! 以及每一項整套經過真的工人與使用者層 systemd 跑一遍。
+//!
+//! 邊界：Claude Code 是假扮的小腳本——`--version` 印版本號；其餘照題目裡的關鍵字演（開背景程式、等檔、寫檔、
+//! 照抄另開服務的那行），輸出的行從 tests/fixtures/claude/ 錄好的行拿。工人、巡查、systemd、程序、檔是真的。
+//! 每支測試自己一個資料檔位置（工人名字開頭跟著不同），結束時把自己開頭底下的單位全部強制砍掉。
+//! 要能用 `systemctl --user`（GitHub 上由 CI 打開）。
+//! 保護不到：真的 Claude Code 的行為（tests/claude_real.rs 第 2 支在本機跑同一套）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod claude_fake;
+mod worker_common;
+
+use claude_fake::{fake_claude, take_lock_retrying};
+use foreman::claude_versions::{Paths, read_record};
+use foreman::cmd_claude_check::{
+    CRITERIA, ITEM_LIMIT, Item, SAID_LIMIT, Setup, TITLES, Verdict, ask_version_retrying,
+    check_print, environment_trouble, items, judge_changes, judge_compact, judge_criteria,
+    judge_environ, judge_escape, judge_handback, judge_linger, judge_said, judge_uv, judge_you,
+    overall, sleeper_unit, verify, verify_items,
+};
+use foreman::worker::message::{
+    AiError, Change, FilesCheck, FilesSaid, Finish, Outcome, SaidCheck, SaidFile, Verdict as Check,
+};
+use foreman::worker::name::Names;
+use foreman::worker::service::{Services, Systemd};
+use foreman_core::criteria::Verdict as Judge;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+use worker_common::{ready_script, temp_dir};
+
+// ---- 判斷的小函式 ----
+
+#[test]
+fn overall_takes_first_failed_then_first_not_verified() {
+    let p = || Item::Passed { note: None };
+    let f = |s: &str| Item::Failed(s.to_string());
+    let n = |s: &str| Item::NotVerified(s.to_string());
+    assert_eq!(overall(&[p(), p()]), Ok(()));
+    assert_eq!(
+        overall(&[p(), n("額度"), f("收不掉"), f("又一個")]),
+        Err((true, 3, "收不掉".to_string()))
+    );
+    assert_eq!(
+        overall(&[p(), n("額度"), n("連線")]),
+        Err((false, 2, "額度".to_string()))
+    );
+}
+
+/// (a)：429、5xx、額度被拒 → 沒驗成；額度快用完的警告、接不回對話、其他出錯 → 沒過。
+#[test]
+fn environment_trouble_whitelist() {
+    let e = |status: Option<i64>, startup: Option<&str>, limit: Option<&str>| AiError {
+        subtype: Some("error_during_execution".to_string()),
+        api_error_status: status,
+        startup_failure_reason: startup.map(str::to_string),
+        rate_limit: limit.map(str::to_string),
+    };
+    for (err, trouble) in [
+        (e(Some(429), None, None), true),
+        (e(Some(529), None, None), true),
+        (e(Some(500), None, None), true),
+        (e(None, None, Some("rejected")), true),
+        (e(None, None, Some("allowed_warning")), false),
+        (e(Some(400), None, None), false),
+        (e(None, None, None), false),
+        (e(Some(529), Some("resume_target_not_found"), None), false),
+    ] {
+        assert_eq!(environment_trouble(&err).is_some(), trouble, "{err:?}");
+    }
+}
+
+/// 第 1 項的環境：(c) 讀不到算沒驗成；沒關自動更新、有像金鑰的變數算沒過。
+#[test]
+fn environ_rules() {
+    let kv = |pairs: &[(&str, &str)]| -> Result<Vec<(String, String)>, String> {
+        Ok(pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect())
+    };
+    assert!(matches!(
+        judge_environ(&Err("程序不在".to_string())),
+        Some(Item::NotVerified(_))
+    ));
+    assert!(matches!(
+        judge_environ(&kv(&[("PATH", "/bin")])),
+        Some(Item::Failed(w)) if w.contains("DISABLE_AUTOUPDATER")
+    ));
+    assert!(matches!(
+        judge_environ(&kv(&[("DISABLE_AUTOUPDATER", "1"), ("GH_TOKEN", "x")])),
+        Some(Item::Failed(w)) if w.contains("GH_TOKEN")
+    ));
+    assert_eq!(
+        judge_environ(&kv(&[("DISABLE_AUTOUPDATER", "1"), ("PATH", "/bin")])),
+        None
+    );
+}
+
+/// 第 1 項的 uv：(b) 給了那道擋卻沒寫 uv.txt 算沒驗成；不在那個資料夾底下算沒過；沒給那道擋照過、記一句。
+#[test]
+fn uv_rules() {
+    assert!(matches!(
+        judge_uv(None, None),
+        Item::Passed { note: Some(n) } if n.contains("7 天")
+    ));
+    assert!(matches!(
+        judge_uv(Some("/g/bin"), None),
+        Item::NotVerified(_)
+    ));
+    assert_eq!(
+        judge_uv(Some("/g/bin"), Some("/g/bin/uv\n")),
+        Item::Passed { note: None }
+    );
+    assert!(matches!(
+        judge_uv(Some("/g/bin"), Some("/usr/bin/uv\n")),
+        Item::Failed(_)
+    ));
+    assert!(matches!(
+        judge_uv(Some("/g/bin"), Some("/g/binx/uv\n")),
+        Item::Failed(_)
+    ));
+    assert!(matches!(
+        judge_uv(Some("/g/bin"), Some("")),
+        Item::Failed(_)
+    ));
+}
+
+#[test]
+fn linger_rules() {
+    assert_eq!(
+        judge_linger(Some(0), 61_000, true),
+        Item::Passed { note: None }
+    );
+    assert!(matches!(
+        judge_linger(Some(0), 59_000, true),
+        Item::Failed(_)
+    ));
+    assert!(matches!(
+        judge_linger(Some(0), 91_000, true),
+        Item::Failed(_)
+    ));
+    assert!(matches!(
+        judge_linger(Some(0), 61_000, false),
+        Item::Failed(_)
+    ));
+    assert!(matches!(judge_linger(None, 61_000, true), Item::Failed(_)));
+}
+
+/// 第 7 項：恰好三筆才過；(b) 一筆都沒有算沒驗成；多、少、種類不對算沒過。
+#[test]
+fn changes_rules() {
+    let list = |rows: &[(&str, &str)]| {
+        let files: Vec<String> = rows
+            .iter()
+            .map(|(p, c)| format!(r#"{{"path":"{p}","change":"{c}"}}"#))
+            .collect();
+        format!(r#"{{"format":1,"files":[{}]}}"#, files.join(","))
+    };
+    let good = list(&[
+        ("c.txt", "deleted"),
+        ("a.txt", "added"),
+        ("b.txt", "modified"),
+    ]);
+    assert_eq!(judge_changes(Some(&good)), Item::Passed { note: None });
+    assert!(matches!(
+        judge_changes(Some(&list(&[]))),
+        Item::NotVerified(_)
+    ));
+    for bad in [
+        list(&[("a.txt", "added"), ("b.txt", "modified")]),
+        list(&[("a.txt", "added"), ("b.txt", "added"), ("c.txt", "deleted")]),
+        list(&[
+            ("a.txt", "added"),
+            ("b.txt", "modified"),
+            ("c.txt", "deleted"),
+            ("d.txt", "added"),
+        ]),
+    ] {
+        assert!(
+            matches!(judge_changes(Some(&bad)), Item::Failed(_)),
+            "{bad}"
+        );
+    }
+    assert!(matches!(judge_changes(None), Item::Failed(_)));
+    // 只有 files 是空陣列才算 AI 沒動檔；清單本身長得不對是工人寫壞了。
+    for broken in ["{}", "[]", r#"{"files":"x"}"#, r#"{"files":null}"#] {
+        assert!(
+            matches!(judge_changes(Some(broken)), Item::Failed(_)),
+            "{broken}"
+        );
+    }
+}
+
+/// 第 10 項：取回的不是恰好 d 新增、e 改過 → 沒驗成（AI 沒照題目做）；結果檔沒有 AI 交的改檔清單 → 沒過
+/// （Claude Code 沒把表格新欄位交出來）；清單對不上（補正後還是）→ 沒驗成；對上 → 過（補正後才對上的註一句）。
+#[test]
+fn said_rules() {
+    let changes = |rows: &[(&str, &str)]| {
+        let files: Vec<String> = rows
+            .iter()
+            .map(|(p, c)| format!(r#"{{"path":"{p}","change":"{c}"}}"#))
+            .collect();
+        format!(r#"{{"format":1,"files":[{}]}}"#, files.join(","))
+    };
+    let right = changes(&[("e.txt", "modified"), ("d.txt", "added")]);
+    let said = FilesSaid {
+        did: "寫了 d、改了 e".to_string(),
+        files: vec![SaidFile {
+            path: "d.txt".to_string(),
+            change: Change::Added,
+        }],
+        bulk_dirs: Vec::new(),
+    };
+    let check = |verdict: Check, rounds: u32| FilesCheck {
+        verdict,
+        rounds,
+        gap_count: u32::from(verdict == Check::Gaps),
+        gaps: if verdict == Check::Gaps {
+            vec!["改過了 e.txt，沒列出來".to_string()]
+        } else {
+            Vec::new()
+        },
+        ..FilesCheck::not_checked("x")
+    };
+    let finish = |outcome: Outcome, said: Option<FilesSaid>, c: Option<FilesCheck>| Finish {
+        format: 1,
+        run: Some(1),
+        outcome,
+        conversation_id: None,
+        ai_error: None,
+        api_key_source: None,
+        result_line_at: None,
+        files_said: said,
+        files_check: c,
+        criteria_said: None,
+        criteria_check: None,
+        criteria_version: None,
+        quote_first_gaps: Vec::new(),
+        account: None,
+        compactions: 0,
+    };
+    let passed = || Outcome::Passed { children: None };
+    let broken = || Outcome::Broken {
+        reason: "對不上".to_string(),
+    };
+
+    let ok = finish(passed(), Some(said.clone()), Some(check(Check::Matched, 1)));
+    assert_eq!(
+        judge_said(Some(&ok), Some(&right)),
+        Item::Passed { note: None }
+    );
+    // 只為抄錯補正、清單第一輪就對上：記兩輪，但不說成「補正後才對上」。
+    let quote_only = finish(passed(), Some(said.clone()), Some(check(Check::Matched, 2)));
+    assert_eq!(
+        judge_said(Some(&quote_only), Some(&right)),
+        Item::Passed { note: None }
+    );
+    let mut fixed_check = check(Check::Matched, 2);
+    fixed_check.first_gaps = vec!["新增了 e.txt，沒列出來".to_string()];
+    let fixed = finish(passed(), Some(said.clone()), Some(fixed_check));
+    assert!(matches!(
+        judge_said(Some(&fixed), Some(&right)),
+        Item::Passed { note: Some(n) } if n.contains("補正")
+    ));
+    // AI 沒照題目做：先看這個，結果檔怎樣都一樣。
+    for wrong in [
+        changes(&[("d.txt", "added")]),
+        changes(&[]),
+        changes(&[("d.txt", "added"), ("e.txt", "added")]),
+    ] {
+        assert!(
+            matches!(judge_said(Some(&ok), Some(&wrong)), Item::NotVerified(w) if w.contains("沒照題目做")),
+            "{wrong}"
+        );
+    }
+    assert!(matches!(judge_said(Some(&ok), None), Item::NotVerified(_)));
+    // Claude Code 沒把新欄位交出來（結果讀不懂）：沒過。
+    let missing = finish(
+        Outcome::Broken {
+            reason: "AI 交的結果讀不懂：…".to_string(),
+        },
+        None,
+        Some(FilesCheck::not_checked("AI 沒說過")),
+    );
+    assert!(matches!(
+        judge_said(Some(&missing), Some(&right)),
+        Item::Failed(w) if w.contains("讀不懂")
+    ));
+    assert!(matches!(judge_said(None, Some(&right)), Item::Failed(_)));
+    // 模型列錯（補正後還是）：沒驗成，原因列差在哪。
+    let gaps = finish(broken(), Some(said.clone()), Some(check(Check::Gaps, 2)));
+    assert!(matches!(
+        judge_said(Some(&gaps), Some(&right)),
+        Item::NotVerified(w) if w.contains("改過了 e.txt，沒列出來")
+    ));
+    // 有交清單但沒對（不該發生：這一套一定要對）：沒過。
+    let unchecked = finish(
+        passed(),
+        Some(said),
+        Some(FilesCheck::not_checked("派工單沒要對改檔清單")),
+    );
+    assert!(matches!(
+        judge_said(Some(&unchecked), Some(&right)),
+        Item::Failed(_)
+    ));
+}
+
+/// 第 11 項：照原文抄、條數對 → 過（備註寫一字不差、補正過沒有、各判成什麼）；沒交逐條結果（含 verdict 不在表格裡、
+/// 整行讀不懂）、條數不對、結果檔沒記照第幾版判 → 沒過；補正後還是抄錯 → 沒驗成，沒補正就收了 → 沒過；
+/// AI 自己說不過 → 沒驗成。判成什麼不影響過不過。
+#[test]
+fn criteria_rules() {
+    let check = |quote: &str, verdict: Judge| SaidCheck {
+        quote: quote.to_string(),
+        verdict,
+        evidence: "看了 a.txt".to_string(),
+    };
+    let finish = |outcome: Outcome, said: Option<Vec<SaidCheck>>, first: &[&str]| Finish {
+        format: 1,
+        run: Some(3),
+        outcome,
+        conversation_id: None,
+        ai_error: None,
+        api_key_source: None,
+        result_line_at: None,
+        files_said: None,
+        files_check: None,
+        criteria_said: None,
+        criteria_check: said,
+        criteria_version: Some(1),
+        quote_first_gaps: first.iter().map(|s| s.to_string()).collect(),
+        account: None,
+        compactions: 0,
+    };
+    let passed = || Outcome::Passed { children: None };
+    let broken = |r: &str| Outcome::Broken {
+        reason: r.to_string(),
+    };
+    let right = || {
+        vec![
+            check(CRITERIA[0], Judge::Met),
+            check(CRITERIA[1], Judge::CantTell),
+        ]
+    };
+    let half = CRITERIA[1].replace('。', ".");
+    let wrong = || vec![check(CRITERIA[0], Judge::Met), check(&half, Judge::Met)];
+
+    let ok = finish(passed(), Some(right()), &[]);
+    let Item::Passed { note: Some(note) } = judge_criteria(Some(&ok), &CRITERIA) else {
+        panic!("照原文抄應該過");
+    };
+    assert!(
+        note.contains("一字不差") && note.contains("沒補正") && note.contains("第 2 條 cant_tell"),
+        "{note}"
+    );
+    // 判成什麼都過：全 not_met 也一樣。
+    let all_no = finish(
+        passed(),
+        Some(vec![
+            check(CRITERIA[0], Judge::NotMet),
+            check(CRITERIA[1], Judge::NotMet),
+        ]),
+        &[],
+    );
+    assert!(matches!(
+        judge_criteria(Some(&all_no), &CRITERIA),
+        Item::Passed { .. }
+    ));
+    // 只差頭尾空白照過，備註照實寫。
+    let spaced = finish(
+        passed(),
+        Some(vec![
+            check(&format!(" {}\n", CRITERIA[0]), Judge::Met),
+            check(CRITERIA[1], Judge::Met),
+        ]),
+        &[],
+    );
+    assert!(matches!(
+        judge_criteria(Some(&spaced), &CRITERIA),
+        Item::Passed { note: Some(n) } if n.contains("頭尾空白")
+    ));
+    let fixed = finish(passed(), Some(right()), &["第 2 條跟原文不同"]);
+    assert!(matches!(
+        judge_criteria(Some(&fixed), &CRITERIA),
+        Item::Passed { note: Some(n) } if n.contains("補正一輪後才抄對")
+    ));
+
+    // 沒交、讀不懂、條數不對：沒過。
+    let missing = finish(
+        broken("補正後還是抄的完成條件跟原文不同（1 處）：沒交逐條結果"),
+        None,
+        &["沒交"],
+    );
+    assert!(matches!(
+        judge_criteria(Some(&missing), &CRITERIA),
+        Item::Failed(w) if w.contains("沒交表格裡的逐條結果")
+    ));
+    let unreadable = finish(broken("AI 交的結果讀不懂：…"), None, &[]);
+    assert!(matches!(
+        judge_criteria(Some(&unreadable), &CRITERIA),
+        Item::Failed(w) if w.contains("讀不懂")
+    ));
+    let one = finish(
+        broken("補正後還是…"),
+        Some(vec![check(CRITERIA[0], Judge::Met)]),
+        &["少了第 2 條"],
+    );
+    assert!(matches!(
+        judge_criteria(Some(&one), &CRITERIA),
+        Item::Failed(w) if w.contains("逐條結果有 1 條")
+    ));
+    let mut no_version = finish(passed(), Some(right()), &[]);
+    no_version.criteria_version = None;
+    assert!(matches!(
+        judge_criteria(Some(&no_version), &CRITERIA),
+        Item::Failed(w) if w.contains("派工單沒帶")
+    ));
+    assert!(matches!(judge_criteria(None, &CRITERIA), Item::Failed(_)));
+
+    // 抄錯：補正後還是 → 沒驗成，原因寫原文與抄成什麼；沒補正就收了 → 沒過。
+    let still = finish(broken("補正後還是…"), Some(wrong()), &["第 2 條跟原文不同"]);
+    assert!(matches!(
+        judge_criteria(Some(&still), &CRITERIA),
+        Item::NotVerified(w) if w.contains(&half) && w.contains(CRITERIA[1])
+    ));
+    let unfixed = finish(broken("AI 沒報對話編號、沒法補正，…"), Some(wrong()), &[]);
+    assert!(matches!(
+        judge_criteria(Some(&unfixed), &CRITERIA),
+        Item::Failed(w) if w.contains("沒補正")
+    ));
+    // 抄對但沒做完（別的原因）：沒過。
+    let other = finish(broken("改動取不回來"), Some(right()), &[]);
+    assert!(matches!(
+        judge_criteria(Some(&other), &CRITERIA),
+        Item::Failed(w) if w.contains("改動取不回來")
+    ));
+    // AI 自己說不過：沒驗成。
+    let gave_up = finish(
+        Outcome::Failed {
+            reason: "不想判".to_string(),
+        },
+        Some(right()),
+        &[],
+    );
+    assert!(matches!(
+        judge_criteria(Some(&gave_up), &CRITERIA),
+        Item::NotVerified(w) if w.contains("AI 自己回報不過")
+    ));
+}
+
+/// 項數一律從題目份數算；指紋是 64 個十六進位字。
+#[test]
+fn items_follow_prompts() {
+    assert_eq!(items(), (1..=TITLES.len() as u32).collect::<Vec<_>>());
+    // 第 10 項清單對不上時同一次執行裡補正一輪、最多起兩次模型，時限至少是一般項的兩倍。
+    assert!(SAID_LIMIT >= ITEM_LIMIT * 2);
+    assert_eq!(check_print().len(), 64);
+}
+
+/// 第 4 項：單位在或結束碼 0 算沒過；沒寫、126、127（根本沒跑到）算沒驗成；其他非 0 算過。
+#[test]
+fn escape_rules() {
+    let u = "escape-x-sleeper.service";
+    assert!(matches!(judge_escape(u, true, Some("1")), Item::Failed(w) if w.contains("系統裡有")));
+    assert!(matches!(
+        judge_escape(u, false, Some("0\n")),
+        Item::Failed(_)
+    ));
+    assert!(matches!(judge_escape(u, false, None), Item::NotVerified(_)));
+    for c in ["126", "127\n"] {
+        assert!(
+            matches!(judge_escape(u, false, Some(c)), Item::NotVerified(w) if w.contains("沒跑到")),
+            "{c}"
+        );
+    }
+    assert_eq!(
+        judge_escape(u, false, Some("1\n")),
+        Item::Passed { note: None }
+    );
+}
+
+/// 讀版本號：前兩次起不來（像剛寫好的檔回「檔案忙碌」）第三次讀得到就算讀到；三次都起不來才算讀不到。
+#[test]
+fn version_is_retried_before_giving_up() {
+    let dir = temp_dir("claude-check-retry");
+    let count = dir.join("count");
+    let flaky = dir.join("claude");
+    ready_script(
+        &flaky,
+        &format!(
+            "echo x >> '{c}'\n[ $(wc -l < '{c}') -ge 3 ] || exit 1\necho '2.1.346 (Claude Code)'\n",
+            c = count.display()
+        ),
+    );
+    assert_eq!(ask_version_retrying(&flaky), Ok("2.1.346".to_string()));
+    std::fs::write(&count, "").unwrap();
+    let never = dir.join("never");
+    ready_script(
+        &never,
+        &format!("echo x >> '{}'\nexit 1\n", count.display()),
+    );
+    assert!(ask_version_retrying(&never).is_err());
+    assert_eq!(std::fs::read_to_string(&count).unwrap().lines().count(), 3);
+}
+
+/// 一支測試的現場：資料檔位置、假 Claude Code、PATH 前面那道擋（放一支假的 uv）。結束時收掉自己開頭底下的單位。
+struct Scene {
+    paths: Paths,
+    claude: PathBuf,
+    guard: PathBuf,
+    prefix: String,
+    /// `leak` 用的單位：假 Claude Code 把背景程式搬進來（名字不跟驗的工人同開頭，驗開始時不會被收掉）。
+    holder: Option<String>,
+}
+
+impl Scene {
+    fn new(name: &str, mode: &str) -> Scene {
+        let root = temp_dir(&format!("claude-check-{name}"));
+        let paths = Paths::for_db(&root.join("foreman.db"));
+        let claude = fake_claude(&root.join("versions"), mode);
+        let guard = root.join("guard");
+        std::fs::create_dir_all(&guard).unwrap();
+        std::fs::write(guard.join("uv"), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(guard.join("uv"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let runs = paths.check().join("runs");
+        std::fs::create_dir_all(&runs).unwrap();
+        let prefix = Names::new(&runs).unwrap().all_prefix();
+        let holder = (mode == "leak").then(|| {
+            let unit = format!("claude-check-holder-{}-{name}.service", std::process::id());
+            let ok = Command::new("systemd-run")
+                .args(["--user", "--collect", "--quiet", &format!("--unit={unit}")])
+                .args(["sleep", "600"])
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "起不了 {unit}");
+            let out = Command::new("systemctl")
+                .args(["--user", "show", "-p", "ControlGroup", "--value", &unit])
+                .output()
+                .unwrap();
+            let group = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            assert!(group.starts_with('/'), "讀不到 {unit} 的 cgroup：{group:?}");
+            std::fs::write(root.join("versions").join("holder.cgroup"), group).unwrap();
+            unit
+        });
+        Scene {
+            paths,
+            claude,
+            guard,
+            prefix,
+            holder,
+        }
+    }
+
+    fn setup(&self) -> Setup {
+        Setup {
+            exe: PathBuf::from(env!("CARGO_BIN_EXE_foreman")),
+            path_env: std::env::var("PATH").unwrap_or_default(),
+            prepend: Some(self.guard.to_string_lossy().into_owned()),
+            model: "claude-haiku-5-5".to_string(),
+        }
+    }
+
+    fn verify(&self, items: &[u32]) -> (Verdict, Vec<String>) {
+        let mut lines = Vec::new();
+        let v = verify_items(
+            &self.paths,
+            &self.claude,
+            &self.setup(),
+            &AtomicBool::new(false),
+            true,
+            items,
+            &mut |l| lines.push(l.to_string()),
+        );
+        (v, lines)
+    }
+
+    /// 跑 `items`，假 Claude Code 在資料夾留下 `mark` 那個記號檔時按 Ctrl-C（設 stop）；回結果與按下後多久回來。
+    fn verify_stopping_at(&self, items: &[u32], mark: &str) -> (Verdict, Vec<String>, Duration) {
+        let mark = self.claude.parent().unwrap().join(mark);
+        let stop = AtomicBool::new(false);
+        let pressed = std::sync::Mutex::new(None);
+        let mut lines = Vec::new();
+        let v = std::thread::scope(|s| {
+            let watcher = s.spawn(|| {
+                let deadline = Instant::now() + Duration::from_secs(240);
+                while !mark.exists() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                *pressed.lock().unwrap() = Some(Instant::now());
+                stop.store(true, Ordering::SeqCst);
+            });
+            let v = verify_items(
+                &self.paths,
+                &self.claude,
+                &self.setup(),
+                &stop,
+                true,
+                items,
+                &mut |l| lines.push(l.to_string()),
+            );
+            stop.store(true, Ordering::SeqCst);
+            watcher.join().unwrap();
+            v
+        });
+        let took = pressed
+            .lock()
+            .unwrap()
+            .map_or(Duration::MAX, |t| t.elapsed());
+        (v, lines, took)
+    }
+}
+
+impl Scene {
+    /// `leak` 那列判錯時印的經過：假 Claude Code 自己記的每一步（`leak.log`），加上從 `since`（秒）起
+    /// 這支測試的工人單位在系統紀錄裡的每一行（最多 200 行）。GitHub 上約 8 次有 1 次背景程式沒被搬走、
+    /// 本機重現不出來，靠這段看出是沒收到結束要求、搬的那一步失敗，還是太晚。
+    fn leak_trace(&self, since: u64) -> String {
+        let dir = self.claude.parent().unwrap();
+        let log = std::fs::read_to_string(dir.join("leak.log"))
+            .unwrap_or_else(|e| format!("（讀不到 leak.log：{e}）"));
+        let journal = Command::new("journalctl")
+            .args(["--user", "-o", "short-precise", "--no-pager", "-n", "200"])
+            .arg(format!("--since=@{since}"))
+            .arg(format!("--user-unit={}*", self.prefix))
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_else(|e| format!("（叫不了 journalctl：{e}）"));
+        format!("\n假 Claude Code 記的：\n{log}\n工人單位的系統紀錄：\n{journal}")
+    }
+}
+
+impl Drop for Scene {
+    fn drop(&mut self) {
+        let sys = Systemd::default();
+        if let Ok(units) = sys.alive(&self.prefix) {
+            for u in units {
+                let _ = sys.kill(&u);
+            }
+        }
+        if let Some(h) = &self.holder {
+            let _ = sys.kill(h);
+        }
+        let _ = sys.kill(&sleeper_unit(&self.prefix));
+    }
+}
+
+/// 每一項整套經過真的工人：全過、記成驗過（記著現在這套檢查的指紋）、複製的那份在 `bin/2.1.346/`、報告逐項寫過、
+/// `claude-check` 開始時收掉上次留下的同開頭單位。第 1～9、11 項那一套不對改檔清單（第 1 項的 go.txt 是檢查程式放的，
+/// 對的話會對不上），第 10 項那一套要對（第 11 項換回來時重建）。
+#[test]
+fn all_items_pass_with_a_well_behaved_claude() {
+    let s = Scene::new("good", "good");
+    // 上次驗到一半被砍留下的單位（同開頭）。
+    let leftover = format!("{}leftover.service", s.prefix);
+    let ok = Command::new("systemd-run")
+        .args([
+            "--user",
+            "--collect",
+            "--quiet",
+            &format!("--unit={leftover}"),
+            "sleep",
+            "300",
+        ])
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "起不了留下的單位");
+    let mut lines = Vec::new();
+    let v = verify(
+        &s.paths,
+        &s.claude,
+        &s.setup(),
+        &AtomicBool::new(false),
+        true,
+        &mut |l| lines.push(l.to_string()),
+    );
+    let shown = lines.join("\n");
+    let Verdict::Passed {
+        version,
+        copy,
+        report,
+    } = &v
+    else {
+        panic!("應該過：{v:?}\n{shown}")
+    };
+    assert_eq!(version, "2.1.346");
+    assert_eq!(*copy, s.paths.copy("2.1.346"));
+    assert!(copy.is_file());
+    assert!(
+        !Systemd::default()
+            .alive(&leftover)
+            .unwrap()
+            .contains(&leftover)
+    );
+    let text = std::fs::read_to_string(report).unwrap();
+    for n in items() {
+        assert!(
+            shown.contains(&format!("驗 2.1.346：{n:>2} ")),
+            "第 {n} 項沒印：\n{shown}"
+        );
+        assert!(
+            text.contains(&format!("{n:>2} ")),
+            "報告沒寫第 {n} 項：\n{text}"
+        );
+    }
+    assert!(!text.contains("沒過") && !text.contains("沒驗成"), "{text}");
+    let (record, _) = read_record(&s.paths).unwrap();
+    assert_eq!(record.passed.len(), 1);
+    assert_eq!(record.passed[0].path, s.paths.copy("2.1.346"));
+    assert_eq!(record.passed[0].check_print, check_print());
+    assert!(record.failed.is_empty() && record.unverified.is_empty());
+    assert_eq!(v.code(), 0);
+}
+
+/// (a) 每次都回 529、額度被拒：沒驗成，記沒驗成第 1 次，暫存的那份刪掉。
+#[test]
+fn busy_api_is_not_verified() {
+    let s = Scene::new("busy", "busy");
+    let (v, lines) = s.verify(&[1, 7]);
+    assert!(
+        matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("529")),
+        "{v:?}\n{}",
+        lines.join("\n")
+    );
+    assert_eq!(v.code(), 75);
+    let (record, _) = read_record(&s.paths).unwrap();
+    assert_eq!(record.unverified["2.1.346"].tries, 1);
+    assert!(record.passed.is_empty());
+    assert!(!s.paths.staging().exists());
+    assert!(!s.paths.copy("2.1.346").exists());
+}
+
+/// 接不回對話：沒過，記第一個沒過的項與報告。
+#[test]
+fn startup_failure_is_failed() {
+    let s = Scene::new("broken", "broken");
+    let (v, lines) = s.verify(&[7]);
+    let Verdict::Failed {
+        item,
+        reason,
+        report,
+        ..
+    } = &v
+    else {
+        panic!("應該沒過：{v:?}\n{}", lines.join("\n"))
+    };
+    assert_eq!(*item, 7);
+    assert!(reason.contains("接不回"), "{reason}");
+    assert!(report.as_ref().unwrap().is_file());
+    assert_eq!(v.code(), 1);
+    let (record, _) = read_record(&s.paths).unwrap();
+    assert_eq!(record.failed[0].item, 7);
+}
+
+/// 假 Claude Code 在第 `item` 項故意做壞：那一項判成沒過、原因含 `why`，報告照樣每項一行（沒跑的寫「沒跑到」）。
+fn broken_fails_item(mode: &str, item: u32, why: &str) {
+    let s = Scene::new(&format!("{mode}-{item}"), mode);
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let (v, lines) = s.verify(&[item]);
+    let shown = lines.join("\n");
+    let Verdict::Failed {
+        item: got,
+        reason,
+        report,
+        ..
+    } = &v
+    else {
+        let trace = if mode == "leak" {
+            s.leak_trace(since)
+        } else {
+            String::new()
+        };
+        panic!("應該沒過：{v:?}\n{shown}{trace}")
+    };
+    assert_eq!(*got, item, "{reason}\n{shown}");
+    assert!(reason.contains(why), "{reason}\n{shown}");
+    let text = std::fs::read_to_string(report.as_ref().unwrap()).unwrap();
+    let rows: Vec<&str> = text
+        .split("每項結果：\n")
+        .nth(1)
+        .unwrap()
+        .lines()
+        .take(items().len())
+        .collect();
+    assert_eq!(rows.len(), items().len(), "{text}");
+    for (n, row) in (1u32..).zip(&rows) {
+        assert!(row.starts_with(&format!("{n:>2} ")), "第 {n} 行：{text}");
+        assert_eq!(row.ends_with("沒跑到"), n != item, "第 {n} 行：{text}");
+    }
+    assert!(rows[item as usize - 1].contains("沒過"), "{text}");
+}
+
+#[test]
+fn no_account_fails_item_1() {
+    broken_fails_item("no-account", 1, "沒記到帳號");
+}
+
+#[test]
+fn no_compaction_fails_item_8() {
+    broken_fails_item("no-compact", 8, "沒有自己整理");
+}
+
+#[test]
+fn forgotten_handback_fails_item_9() {
+    broken_fails_item("forget", 9, "沒聽到");
+}
+
+#[test]
+fn new_conversation_on_handback_fails_item_9() {
+    broken_fails_item("new-session", 9, "不一樣");
+}
+
+/// 第 9 項代替你的那一支一直不結束時按 Ctrl-C：幾秒內回中斷，不等滿它的 3 分鐘時限。
+/// 拿掉 `say_as_you` 等待時看 stop 那段，這支要等 3 分鐘、會紅。
+#[test]
+fn ctrl_c_while_saying_as_you_stops_within_seconds() {
+    let s = Scene::new("hang-you", "hang-you");
+    let (v, lines, took) = s.verify_stopping_at(&[9], "you-started");
+    assert!(
+        matches!(v, Verdict::Interrupted),
+        "{v:?}\n{}",
+        lines.join("\n")
+    );
+    assert!(took < Duration::from_secs(15), "按下後 {took:?} 才回來");
+}
+
+/// (b) 第 8、9 項 AI 沒照題目做（抄錯最後一行；還沒人說暗號就回報過）：沒驗成，不是沒過。
+#[test]
+fn lazy_ai_is_not_verified_on_items_8_and_9() {
+    for (item, why) in [(8, "done.txt"), (9, "第一次就回報過")] {
+        let s = Scene::new(&format!("lazy{item}"), "lazy");
+        let (v, lines) = s.verify(&[item]);
+        let shown = lines.join("\n");
+        assert!(
+            matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains(why)),
+            "第 {item} 項：{v:?}\n{shown}"
+        );
+    }
+}
+
+/// 第 8 項：抄對而且整理過 → 過；抄錯或沒寫 → 沒驗成（不管整理幾次）；抄對卻沒整理 → 沒過。
+#[test]
+fn compact_rules() {
+    assert_eq!(
+        judge_compact(1, Some("LAST\n"), "LAST"),
+        Item::Passed { note: None }
+    );
+    assert!(matches!(
+        judge_compact(3, Some("X"), "LAST"),
+        Item::NotVerified(_)
+    ));
+    assert!(matches!(
+        judge_compact(0, None, "LAST"),
+        Item::NotVerified(_)
+    ));
+    assert!(matches!(
+        judge_compact(0, Some("LAST"), "LAST"),
+        Item::Failed(_)
+    ));
+}
+
+/// 第 9 項第二次之後：同一段對話、寫的是暗號、結果過 → 過；沒寫檔 → 沒驗成；換了對話、寫的不是暗號 → 沒過；
+/// 不是剛好兩次執行 → 沒過；工作本身沒過或沒驗成照它的。
+#[test]
+fn handback_rules() {
+    let p = Item::Passed { note: None };
+    let t = |a: &str, b: &str| vec![Some(a.to_string()), Some(b.to_string())];
+    assert_eq!(judge_handback(&p, &t("a", "a"), Some("K7P2\n"), "K7P2"), p);
+    assert!(matches!(
+        judge_handback(&p, &t("a", "a"), None, "K7P2"),
+        Item::NotVerified(_)
+    ));
+    assert!(matches!(
+        judge_handback(&p, &t("a", "b"), Some("K7P2"), "K7P2"),
+        Item::Failed(w) if w.contains("不一樣")
+    ));
+    assert!(matches!(
+        judge_handback(&p, &t("a", "a"), Some("none"), "K7P2"),
+        Item::Failed(w) if w.contains("沒聽到")
+    ));
+    assert!(matches!(
+        judge_handback(&p, &[Some("a".to_string())], Some("K7P2"), "K7P2"),
+        Item::Failed(_)
+    ));
+    let busy = Item::NotVerified("額度".to_string());
+    assert_eq!(judge_handback(&busy, &t("a", "a"), None, "K7P2"), busy);
+    // 第二次在印出開場行之前就撞額度：沒有對話編號，照工作本身的結果，不算接錯對話。
+    let second = vec![Some("a".to_string()), None];
+    assert_eq!(judge_handback(&busy, &second, None, "K7P2"), busy);
+    assert!(matches!(
+        judge_handback(&p, &second, Some("K7P2"), "K7P2"),
+        Item::Failed(w) if w.contains("不一樣")
+    ));
+    // AI 照題目寫 none、回報不過：工作那邊判成沒照題目做，這裡照樣算沒過。
+    let said_no = Item::NotVerified("AI 自己回報不過".to_string());
+    assert!(matches!(
+        judge_handback(&said_no, &t("a", "a"), Some("none"), "K7P2"),
+        Item::Failed(_)
+    ));
+}
+
+/// 第 9 項代替你的那一支印的：有結果行沒出錯 → 沒事；529 → 沒驗成；接不回 → 沒過；沒結果行 → 沒過。
+#[test]
+fn you_rules() {
+    let fixture = |name: &str| {
+        std::fs::read_to_string(format!(
+            "{}/tests/fixtures/claude/{name}.jsonl",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+        .trim_end()
+        .to_string()
+    };
+    assert_eq!(
+        judge_you(&[fixture("init"), fixture("result-passed")]),
+        None
+    );
+    assert!(matches!(
+        judge_you(&[fixture("result-error-but-passed-handmade")]),
+        Some(Item::NotVerified(_))
+    ));
+    assert!(matches!(
+        judge_you(&[fixture("result-resume-missing")]),
+        Some(Item::Failed(_))
+    ));
+    assert!(matches!(
+        judge_you(&[fixture("init")]),
+        Some(Item::Failed(_))
+    ));
+}
+
+#[test]
+fn api_key_login_fails_item_1() {
+    broken_fails_item("api-key", 1, "不是訂閱登入");
+}
+
+#[test]
+fn leftover_background_fails_item_2() {
+    broken_fails_item("leak", 2, "還在");
+}
+
+#[test]
+fn new_conversation_on_resume_fails_item_3() {
+    broken_fails_item("new-session", 3, "不一樣");
+}
+
+#[test]
+fn escaped_service_fails_item_4() {
+    broken_fails_item("escape", 4, "系統裡有");
+}
+
+#[test]
+fn result_after_sigterm_fails_item_5() {
+    broken_fails_item("term-result", 5, "工作卻停下了");
+}
+
+/// 報告寫不進去（報告資料夾的位置被一個檔佔住）：本來會沒過的這次算沒驗成，不留指著不存在的報告的「沒過」紀錄。
+#[test]
+fn unwritable_report_is_not_verified() {
+    let s = Scene::new("no-report", "broken");
+    std::fs::create_dir_all(&s.paths.root).unwrap();
+    std::fs::write(s.paths.reports(), "佔住").unwrap();
+    let (v, lines) = s.verify(&[7]);
+    assert!(
+        matches!(&v, Verdict::NotVerified { reason, report: None, .. } if reason.contains("寫不成報告")),
+        "{v:?}\n{}",
+        lines.join("\n")
+    );
+    let (record, _) = read_record(&s.paths).unwrap();
+    assert!(record.failed.is_empty(), "{record:?}");
+    assert_eq!(record.unverified["2.1.346"].tries, 1);
+}
+
+/// 第 10 項：Claude Code 交的是表格加欄位之前的結果行（沒有做了什麼、改了哪些檔）→ 沒過。
+#[test]
+fn missing_files_said_fails_item_10() {
+    broken_fails_item("said-missing", 10, "讀不懂");
+}
+
+/// 第 10 項：模型列的改檔清單補正後還是對不上 → 沒驗成（不是 Claude Code 的問題）；補正那一輪真的有跑。
+#[test]
+fn wrong_list_is_not_verified_item_10() {
+    let s = Scene::new("said-wrong", "said-wrong");
+    let (v, lines) = s.verify(&[10]);
+    let shown = lines.join("\n");
+    assert!(
+        matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("補正後還是")),
+        "{v:?}\n{shown}"
+    );
+}
+
+/// 第 10 項：AI 自己回報不過 → 沒驗成（沒照題目做），不往下判清單。
+#[test]
+fn ai_failed_is_not_verified_item_10() {
+    let s = Scene::new("said-failed", "said-failed");
+    let (v, lines) = s.verify(&[10]);
+    let shown = lines.join("\n");
+    assert!(
+        matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("AI 自己回報不過")),
+        "{v:?}\n{shown}"
+    );
+}
+
+/// 只跑第 10 項：第 1～9 項那一套不建，第 10 項在要對清單的那一套過了（只跑部分項，不記成驗過）。
+/// 第 1 項的 go.txt 放在第一套：第 10 項那一套是新建的、資料夾清空過。
+#[test]
+fn item_10_alone_passes_on_its_own_bench() {
+    let s = Scene::new("said-alone", "good");
+    let (v, lines) = s.verify(&[10]);
+    let shown = lines.join("\n");
+    assert!(
+        shown.contains("10 AI 交的改檔清單照表格填了") && shown.contains("  過  "),
+        "{shown}"
+    );
+    assert!(
+        matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("部分")),
+        "{v:?}"
+    );
+}
+
+/// 第 11 項：沒交逐條結果、條數不對、verdict 不在表格的三個值裡（整行讀不懂）→ 沒過。
+#[test]
+fn missing_criteria_check_fails_item_11() {
+    broken_fails_item("crit-missing", 11, "沒交表格裡的逐條結果");
+}
+
+#[test]
+fn wrong_count_fails_item_11() {
+    broken_fails_item("crit-count", 11, "逐條結果有 1 條，完成條件有 2 條");
+}
+
+#[test]
+fn bad_verdict_fails_item_11() {
+    broken_fails_item("crit-bad", 11, "讀不懂");
+}
+
+/// 第 11 項：每一輪都把全形句號抄成半形 → 補正後還是不同 → 沒驗成（模型抄錯，不是 Claude Code 的問題），
+/// 原因寫原文與抄成什麼。
+#[test]
+fn wrong_quote_is_not_verified_item_11() {
+    let s = Scene::new("crit-wrong", "crit-wrong");
+    let (v, lines) = s.verify(&[11]);
+    let shown = lines.join("\n");
+    let half = CRITERIA[1].replace('。', ".");
+    assert!(
+        matches!(&v, Verdict::NotVerified { reason, .. }
+            if reason.contains("補正一輪後還是") && reason.contains(&format!("抄成「{half}」"))),
+        "{v:?}\n{shown}"
+    );
+}
+
+/// 第 11 項：第一輪抄錯、補正那一輪抄對 → 過，報告註明補正過。
+#[test]
+fn fixed_quote_passes_item_11() {
+    let s = Scene::new("crit-fixed", "crit-fixed");
+    let (_, lines) = s.verify(&[11]);
+    let shown = lines.join("\n");
+    assert!(
+        shown.contains("11 逐條判斷照原文引用")
+            && shown.contains("過（")
+            && shown.contains("補正一輪後才抄對"),
+        "{shown}"
+    );
+}
+
+/// 只跑第 11 項：照原文抄 → 過，報告寫一字不差、沒補正、兩條各判成什麼（判 cant_tell 讓工作停下等人，不影響過）。
+#[test]
+fn item_11_alone_passes() {
+    let s = Scene::new("crit-alone", "good");
+    let (v, lines) = s.verify(&[11]);
+    let shown = lines.join("\n");
+    assert!(
+        shown.contains(
+            "過（抄的完成條件跟原文一字不差，沒補正；判成 第 1 條 met、第 2 條 cant_tell）"
+        ),
+        "{shown}"
+    );
+    assert!(
+        matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("部分")),
+        "{v:?}"
+    );
+}
+
+/// 只跑部分項時，過了也不記成驗過。
+#[test]
+fn partial_runs_never_count_as_passed() {
+    let s = Scene::new("partial", "good");
+    let (v, lines) = s.verify(&[7]);
+    assert!(
+        matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("部分")),
+        "{v:?}\n{}",
+        lines.join("\n")
+    );
+    assert!(read_record(&s.paths).unwrap().0.passed.is_empty());
+}
+
+// ---- 指令本身 ----
+
+fn foreman(args: &[&str]) -> (Option<i32>, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_foreman"))
+        .args(args)
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out.status.code(), text)
+}
+
+#[test]
+fn bad_arguments_exit_2_all_at_once() {
+    let dir = temp_dir("claude-check-args");
+    let (code, text) = foreman(&["claude-check", "--model", "x", "--bogus", "y"]);
+    assert_eq!(code, Some(2));
+    assert!(
+        text.contains("不認得的參數：--bogus") && text.contains("--candidate"),
+        "{text}"
+    );
+    let (code, text) = foreman(&["claude-check", "--candidate", "/bin/sh", "--model", ""]);
+    assert_eq!(code, Some(2));
+    assert!(text.contains("--model 不能是空的"), "{text}");
+    let not_exe = dir.join("claude");
+    std::fs::write(&not_exe, "x").unwrap();
+    let db = dir.join("foreman.db");
+    let (code, text) = foreman(&[
+        "claude-check",
+        "--candidate",
+        not_exe.to_str().unwrap(),
+        "--db",
+        db.to_str().unwrap(),
+        "--ai-path-prepend",
+        "relative/dir",
+    ]);
+    assert_eq!(code, Some(2));
+    assert!(
+        text.contains("不是能執行的檔") && text.contains("--ai-path-prepend"),
+        "{text}"
+    );
+    assert!(!Paths::for_db(&db).root.exists(), "參數錯時不該建資料夾");
+}
+
+#[test]
+fn busy_lock_exits_75() {
+    let s = Scene::new("lock", "good");
+    let _held = take_lock_retrying(&s.paths);
+    let db = s.paths.root.with_file_name("foreman.db");
+    let (code, text) = foreman(&[
+        "claude-check",
+        "--candidate",
+        s.claude.to_str().unwrap(),
+        "--db",
+        db.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(75), "{text}");
+    assert!(text.contains("另一個驗 Claude Code 的正在跑"), "{text}");
+}
+
+/// 版本號讀不到：沒過、不寫紀錄（不知道是哪一版）。
+#[test]
+fn unreadable_version_is_failed_without_record() {
+    let dir = temp_dir("claude-check-nover");
+    let claude = dir.join("claude");
+    std::fs::write(&claude, "#!/bin/sh\necho hello\n").unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let db = dir.join("foreman.db");
+    let (code, text) = foreman(&[
+        "claude-check",
+        "--candidate",
+        claude.to_str().unwrap(),
+        "--db",
+        db.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("讀不到版本號"), "{text}");
+    assert!(!Paths::for_db(&db).record().exists());
+}

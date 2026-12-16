@@ -1,0 +1,32 @@
+# 步驟表範例：demo-gates 的下一版，只在 look 後面插一關 mockup，其他三格一字不改。
+# 拿來試 foreman table diff、job switch 那幾個指令（README「步驟表換版：把舊工作換到新版」一節）。
+
+format = 1
+name = "demo-gates"
+title = "示範：三個關卡，中間那個只在開工作時說要多看一次才停"
+
+[facts.extra]
+type = "bool"
+given = true
+
+[[step]]
+id = "look"
+kind = "gate"
+title = "先看一下"
+
+[[step]]
+id = "mockup"
+kind = "gate"
+title = "看示意圖"
+
+[[step]]
+id = "extra-check"
+kind = "gate"
+title = "多看一次"
+when = [{ fact = "extra", op = "eq", value = true }]
+
+[[step]]
+id = "final"
+kind = "gate"
+title = "最後確認"
+reject_to = "look"

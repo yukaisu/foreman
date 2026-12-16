@@ -4,13 +4,17 @@
 //! `src/` 裡不寫測試（測試一律放 `tests/`），各 crate `src/` 的行數就是控制程式本身的行數（網頁後端那兩個位置另算，見腳本），
 //! 由 `scripts/control-lines.sh` 計算、`tests/src_has_no_inline_tests.rs` 守。
 
+pub mod claude_keeper;
+pub mod claude_versions;
 pub mod cli;
+pub mod cmd_claude_check;
 pub mod cmd_job;
 pub mod cmd_run;
 pub mod cmd_selfcheck;
 pub mod cmd_service;
 pub mod cmd_table;
 pub mod cmd_versions;
+pub mod cmd_walk;
 pub mod engine;
 pub mod exit;
 pub mod inbox;

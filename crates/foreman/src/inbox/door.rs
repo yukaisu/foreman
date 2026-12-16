@@ -15,7 +15,7 @@ use super::wire::{self, Ask, LIMIT, NewAsk, Reply, Request};
 use crate::store::writer::{Clock, Writer};
 use crate::store::{
     Act, Applied, By, DropTrial, Dropped, EditAct, JobId, MoveAct, NewJob, Publish, Published,
-    StoreError,
+    StoreError, SwitchAct, SwitchBack,
 };
 use foreman_core::decide::{Event, Refusal};
 use serde::de::DeserializeOwned;
@@ -91,6 +91,12 @@ impl Door {
                 value,
                 seen,
             },
+            Event::SetCriteria { items, why } => Ask::SetCriteria {
+                job,
+                items,
+                why,
+                seen,
+            },
             Event::Start
             | Event::Next
             | Event::Passed { .. }
@@ -129,6 +135,34 @@ impl Door {
         match self {
             Door::Own(w) => w.handle().drop_trial(d, by),
             Door::Daemon { .. } => self.ask(None, Ask::DropTrial(d)),
+        }
+    }
+
+    /// 換版。走通道時一律記成指令。
+    pub fn switch_table(&self, act: SwitchAct) -> Result<Applied, StoreError> {
+        match self {
+            Door::Own(w) => w.handle().switch_table(act),
+            Door::Daemon { .. } => {
+                let ask = Ask::SwitchTable {
+                    job: act.job,
+                    to: act.to,
+                    how: act.how,
+                    why: act.why,
+                    seen: act.seen,
+                };
+                self.ask(Some(act.job), ask)
+            }
+        }
+    }
+
+    /// 換回。走通道時一律記成指令。
+    pub fn switch_back(&self, act: SwitchBack) -> Result<Applied, StoreError> {
+        match self {
+            Door::Own(w) => w.handle().switch_back(act),
+            Door::Daemon { .. } => {
+                let SwitchBack { job, why, seen, .. } = act;
+                self.ask(Some(job), Ask::SwitchBack { job, why, seen })
+            }
         }
     }
 

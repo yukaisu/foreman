@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="520" viewBox="0 0 1400 520">
+  <!-- 假資料：書單分享頁示意圖第 2 版（桌機寬版四欄，寬 1400，比視窗寬，用來驗放大後能左右捲） -->
+  <rect width="1400" height="520" fill="#f4f1ea"/>
+  <rect x="0" y="0" width="1400" height="40" fill="#2f343e"/>
+  <rect x="1296" y="10" width="88" height="20" rx="4" fill="#74ade8"/>
+  <rect x="24" y="56" width="320" height="206" rx="8" fill="#ffffff" stroke="#d8d2c4"/>
+  <rect x="38" y="70" width="90" height="140" rx="4" fill="#b9b2a2"/>
+  <rect x="142" y="76" width="180" height="12" rx="3" fill="#8a8373"/>
+  <rect x="142" y="100" width="140" height="10" rx="3" fill="#cfc8b8"/>
+  <rect x="24" y="282" width="320" height="206" rx="8" fill="#ffffff" stroke="#d8d2c4"/>
+  <rect x="38" y="296" width="90" height="140" rx="4" fill="#b9b2a2"/>
+  <rect x="142" y="302" width="180" height="12" rx="3" fill="#8a8373"/>
+  <rect x="142" y="326" width="140" height="10" rx="3" fill="#cfc8b8"/>
+  <rect x="368" y="56" width="320" height="206" rx="8" fill="#ffffff" stroke="#d8d2c4"/>
+  <rect x="382" y="70" width="90" height="140" rx="4" fill="#b9b2a2"/>
+  <rect x="486" y="76" width="180" height="12" rx="3" fill="#8a8373"/>
+  <rect x="486" y="100" width="140" height="10" rx="3" fill="#cfc8b8"/>
+  <rect x="368" y="282" width="320" height="206" rx="8" fill="#ffffff" stroke="#d8d2c4"/>
+  <rect x="382" y="296" width="90" height="140" rx="4" fill="#b9b2a2"/>
+  <rect x="486" y="302" width="180" height="12" rx="3" fill="#8a8373"/>
+  <rect x="486" y="326" width="140" height="10" rx="3" fill="#cfc8b8"/>
+  <rect x="712" y="56" width="320" height="206" rx="8" fill="#ffffff" stroke="#d8d2c4"/>
+  <rect x="726" y="70" width="90" height="140" rx="4" fill="#b9b2a2"/>
+  <rect x="830" y="76" width="180" height="12" rx="3" fill="#8a8373"/>
+  <rect x="830" y="100" width="140" height="10" rx="3" fill="#cfc8b8"/>
+  <rect x="712" y="282" width="320" height="206" rx="8" fill="#ffffff" stroke="#d8d2c4"/>
+  <rect x="726" y="296" width="90" height="140" rx="4" fill="#b9b2a2"/>
+  <rect x="830" y="302" width="180" height="12" rx="3" fill="#8a8373"/>
+  <rect x="830" y="326" width="140" height="10" rx="3" fill="#cfc8b8"/>
+  <rect x="1056" y="56" width="320" height="206" rx="8" fill="#ffffff" stroke="#d8d2c4"/>
+  <rect x="1070" y="70" width="90" height="140" rx="4" fill="#b9b2a2"/>
+  <rect x="1174" y="76" width="180" height="12" rx="3" fill="#8a8373"/>
+  <rect x="1174" y="100" width="140" height="10" rx="3" fill="#cfc8b8"/>
+  <rect x="1056" y="282" width="320" height="206" rx="8" fill="#ffffff" stroke="#d8d2c4"/>
+  <rect x="1070" y="296" width="90" height="140" rx="4" fill="#b9b2a2"/>
+  <rect x="1174" y="302" width="180" height="12" rx="3" fill="#8a8373"/>
+  <rect x="1174" y="326" width="140" height="10" rx="3" fill="#cfc8b8"/>
+</svg>
