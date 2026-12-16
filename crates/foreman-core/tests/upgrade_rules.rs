@@ -7,14 +7,15 @@
 //! 2. 拿不準的做法只留做得到的。
 //! 3. 收尾：有件第一次不過就整批退回、原因逐件寫；之前不過過的再不過改成拿不準、記下原因，不卡住整批。
 //! 4. 題目檔：每組舊版的發布原因、逐格差異與改了的提示詞全文、每件停在哪與做得到的換法、答案檔格式。
+//! 5. 拿不準一定有「照舊做完」可選：AI 沒列就補（代號撞名換一個）；判了兩次都做不到的做法＝做得到的換法加照舊。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman_core::decide::{Event, Job, Status, decide, new_job};
 use foreman_core::snapshot::{Frozen, freeze};
 use foreman_core::table::{FileError, Table};
 use foreman_core::upgrade::{
-    ANSWER_FORMAT, Checked, Group, Listed, Question, Settled, Verdict, Way, check, input, settle,
-    ways,
+    ANSWER_FORMAT, Checked, Choice, Group, KEEP_OLD_TEXT, Listed, Question, Settled, Verdict, Way,
+    check, choice, input, settle, ways,
 };
 use std::collections::BTreeMap;
 
@@ -354,7 +355,8 @@ fn a_broken_or_missing_answer_fails_every_item() {
             assert!(w.contains(want), "{text:?}：第 {n} 件的原因是「{w}」");
         }
         assert_eq!(checked.summary, None);
-        if let Settled::Pass { items, .. } = settle(checked, &BTreeMap::from([(1, 1), (2, 1)])) {
+        if let Settled::Pass { items, .. } = settle(checked, &BTreeMap::from([(1, 1), (2, 1)]), &l)
+        {
             assert!(!items[0].1.reason.contains("expected"), "{:?}", items[0].1);
         }
     }
@@ -367,7 +369,7 @@ fn an_unreadable_answer_twice_is_reported_without_the_parser_wording() {
     let l = listed(&c);
     for text in ["不是 JSON", r#"{"items": [{"job": 1, "reason": "x"}]}"#] {
         let twice = BTreeMap::from([(1, 1), (2, 1)]);
-        let Settled::Pass { items, .. } = settle(check(&l, Some(text)), &twice) else {
+        let Settled::Pass { items, .. } = settle(check(&l, Some(text)), &twice, &l) else {
             panic!("{text}：第二次不過要改成拿不準，不是再退回");
         };
         assert_eq!(items.len(), 2, "{text}");
@@ -402,7 +404,7 @@ fn settling_sends_first_mistakes_back_and_turns_second_ones_into_unsure() {
         item(2, "move_back", Some("look"))
     ]);
     // 兩件都第一次不過：整批退回，原因逐件寫。
-    match settle(run_check(bad.clone()), &BTreeMap::new()) {
+    match settle(run_check(bad.clone()), &BTreeMap::new(), &[]) {
         Settled::Fail { reason } => {
             assert!(
                 reason.contains("工作 1：") && reason.contains("工作 2："),
@@ -412,7 +414,7 @@ fn settling_sends_first_mistakes_back_and_turns_second_ones_into_unsure() {
         other => panic!("{other:?}"),
     }
     // 第 1 件之前不過過、第 2 件第一次：還是整批退回，原因只寫第 2 件。
-    match settle(run_check(bad.clone()), &BTreeMap::from([(1, 1)])) {
+    match settle(run_check(bad.clone()), &BTreeMap::from([(1, 1)]), &[]) {
         Settled::Fail { reason } => {
             assert!(
                 !reason.contains("工作 1：") && reason.contains("工作 2："),
@@ -422,7 +424,7 @@ fn settling_sends_first_mistakes_back_and_turns_second_ones_into_unsure() {
         other => panic!("{other:?}"),
     }
     // 兩件都不過過：都改成拿不準、記原因，整批過。
-    match settle(run_check(bad), &BTreeMap::from([(1, 1), (2, 3)])) {
+    match settle(run_check(bad), &BTreeMap::from([(1, 1), (2, 3)]), &[]) {
         Settled::Pass { items, summary } => {
             assert_eq!(summary.as_deref(), Some("加了一關"));
             for (job, judged, problem) in &items {
@@ -435,7 +437,7 @@ fn settling_sends_first_mistakes_back_and_turns_second_ones_into_unsure() {
     }
     // 過了的不受之前不過的次數影響。
     let good = serde_json::json!([item(1, "move_on", None), item(2, "keep_old", None)]);
-    match settle(run_check(good), &BTreeMap::from([(1, 5)])) {
+    match settle(run_check(good), &BTreeMap::from([(1, 5)]), &[]) {
         Settled::Pass { items, .. } => {
             assert_eq!(items[0].1.verdict, Verdict::MoveOn);
             assert_eq!(items[0].2, None);
@@ -520,4 +522,78 @@ fn verdict_words_match_the_answer_file() {
         );
     }
     assert_eq!(Verdict::parse("maybe"), None);
+}
+
+/// 做法的（代號, 判斷, 退回哪格）。
+fn keys(choices: &[Choice]) -> Vec<(String, Verdict, Option<String>)> {
+    choices
+        .iter()
+        .map(|c| (c.key.clone(), c.verdict, c.back_to.clone()))
+        .collect()
+}
+
+#[test]
+fn unsure_always_offers_keeping_the_old_version() {
+    // AI 只列了換的做法：程式補 old；代號 old 已經被用掉就換 old2。
+    for (taken, want) in [("a", "old"), ("old", "old2")] {
+        let c = run_check(serde_json::json!([
+            {"job": 1, "verdict": "unsure", "reason": "不確定", "choices": [
+                {"key": taken, "verdict": "move_on", "text": "接著走"},
+                {"key": "z", "verdict": "move_back", "back_to": "look", "text": "退回看"}]},
+            item(2, "keep_old", None)
+        ]));
+        let judged = c.items[0].1.as_ref().unwrap();
+        let got = keys(&judged.choices);
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert_eq!(
+            got[2],
+            (want.to_string(), Verdict::KeepOld, None),
+            "代號 {taken} 被用掉時"
+        );
+        assert_eq!(judged.choices[2].text, KEEP_OLD_TEXT);
+    }
+    // 列了照舊就不補。
+    let c = run_check(serde_json::json!([
+        {"job": 1, "verdict": "unsure", "reason": "不確定", "choices": [
+            {"key": "a", "verdict": "move_on", "text": "接著走"},
+            {"key": "b", "verdict": "keep_old", "text": "照舊"}]},
+        item(2, "keep_old", None)
+    ]));
+    assert_eq!(c.items[0].1.as_ref().unwrap().choices.len(), 2);
+}
+
+#[test]
+fn an_item_turned_unsure_by_the_program_offers_every_way_plus_keeping_old() {
+    let c = case();
+    let l = listed(&c);
+    let bad = serde_json::json!({"items": [item(1, "move_back", Some("nope")), item(2, "move_back", Some("nope"))]})
+        .to_string();
+    let Settled::Pass { items, .. } =
+        settle(check(&l, Some(&bad)), &BTreeMap::from([(1, 1), (2, 1)]), &l)
+    else {
+        panic!("第二次不過要改成拿不準");
+    };
+    for (n, (job, judged, _)) in items.iter().enumerate() {
+        let state = if n == 0 { &c.at_look } else { &c.at_final };
+        let mut want: Vec<(String, Verdict, Option<String>)> = ways(state, &c.old, &c.new)
+            .into_iter()
+            .zip(1..)
+            .map(|(w, k): (Way, u32)| match w {
+                Way::MoveOn => (k.to_string(), Verdict::MoveOn, None),
+                Way::MoveBack(to) => (k.to_string(), Verdict::MoveBack, Some(to)),
+            })
+            .collect();
+        assert!(!want.is_empty(), "工作 {job} 至少有一個換法做得到");
+        want.push(("old".to_string(), Verdict::KeepOld, None));
+        assert_eq!(keys(&judged.choices), want, "工作 {job}");
+    }
+    // 存成 JSON 之後照代號找得回來；沒有這個代號、讀不懂都是沒有。
+    let text = serde_json::to_string(&items[0].1.choices).unwrap();
+    assert_eq!(
+        choice(Some(&text), "old").unwrap().verdict,
+        Verdict::KeepOld
+    );
+    assert_eq!(choice(Some(&text), "x"), None);
+    assert_eq!(choice(Some("不是 JSON"), "old"), None);
+    assert_eq!(choice(None, "old"), None);
 }

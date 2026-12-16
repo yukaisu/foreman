@@ -7,6 +7,8 @@ pub struct Action {
     pub stage: u8,
     /// 再進一次這格會在外面多做一份：只靠流水帳的鑰匙防重做、或根本查不到做過沒有。
     /// 換版時會讓它再做一次的換法不收（`switch::plan`）。README「巡查」表「換版退回時擋不擋」那欄由測試對回這裡。
+    /// 改版換回（`foreman upgrade undo`）只擋標了這個的：開 PR、合併這類先查外面做過沒的標 `false`，換回不會做出第二份，
+    /// 但做過的也收不回來（例如新版那段已經合併、工作卻回到舊版）。第 4 關真的做合併時，要決定換回擋不擋這類動作。
     pub repeat_unsafe: bool,
     pub about: &'static str,
 }

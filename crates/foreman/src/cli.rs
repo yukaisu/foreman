@@ -45,6 +45,11 @@ pub const USAGE: &str = "用法：
                                       看完成條件現在第幾版與每一版的全文；帶 --set 附理由改成檔裡那份
                                       （一行一條）。工人起的 AI 的環境裡下這個指令不收
   foreman upgrade show <改版工作編號> 看改版工作：AI 對每件舊工作的判斷與理由、換了沒、手動處理的現成指令
+  foreman upgrade list                每件改版工作一行：表、換到第幾版、停在哪、各種結果幾件
+  foreman upgrade pick <改版工作編號> <工作編號> <代號> --seen <改版工作的版本號>
+                                      停在先看 AI 怎麼判時，替拿不準的那件選做法；核准時才照它換，核准前可以改選
+  foreman upgrade undo <改版工作編號> <工作編號> --seen <那件的版本號> --why <原因>
+                                      把這次改版換過的那件換回舊版、回到換之前停的那格；AI 在跑就先叫停
   foreman job list                    全部工作一件一行：去處、停在哪、專案、標題、版本號
   foreman run --ledger <流水帳> --tables <步驟表資料夾> [--db <資料檔>] [--every <毫秒>] [--ai fake|claude]
               [--ai-path-prepend <資料夾>] [--claude-every <毫秒>]

@@ -7,7 +7,10 @@
 //! - 判斷的代號四個（`Verdict`），字就是資料檔 `upgrade_items.verdict` 與網頁改版報告面板的寫法。
 //! - 答案檔格式只在這裡（`Answer`、`ANSWER_FORMAT`），題目檔最後照印，提示詞不抄第二份。
 //! - 答案檔整份讀不懂、沒交、多了沒列出的工作：每件都算這一次不過（整份退回重寫）。
-//! - 拿不準的做法只留做得到的；一個都做不到才算這件不過。
+//! - 拿不準的做法只留做得到的；一個都做不到才算這件不過。過了之後沒有「照舊做完」就由程式補一個
+//!   （`with_keep_old`）：你核准前才改得回「不換」。補在檢查之後，AI 沒列做得到的做法照舊算不過。
+//! - 第二次還不過、程式改成拿不準的，做法由程式照 `ways` 列（`ways_as_choices`）再補照舊；
+//!   「最多 3 個」只管 AI 交的，不管程式補的。
 
 use crate::decide::{Job, Status, Why};
 use crate::snapshot::Frozen;
@@ -254,6 +257,7 @@ fn judge_one(l: &Listed, item: &AnswerItem) -> Result<Judged, String> {
                 };
                 return Err(format!("拿不準的做法沒有一個做得到（{detail}）"));
             }
+            choices = with_keep_old(choices);
         }
     }
     Ok(Judged {
@@ -262,6 +266,62 @@ fn judge_one(l: &Listed, item: &AnswerItem) -> Result<Judged, String> {
         reason: item.reason.trim().to_string(),
         choices,
     })
+}
+
+/// 程式補的「照舊做完」那個做法的說明。
+pub const KEEP_OLD_TEXT: &str = "照舊版做完（不換）";
+
+/// 做法裡沒有「照舊做完」就在最後補一個：代號用 `old`，被用掉就 `old2`、`old3`…。
+pub fn with_keep_old(mut choices: Vec<Choice>) -> Vec<Choice> {
+    if choices.iter().any(|c| c.verdict == Verdict::KeepOld) {
+        return choices;
+    }
+    let key = (1..)
+        .map(|n| match n {
+            1 => "old".to_string(),
+            n => format!("old{n}"),
+        })
+        .find(|k| !choices.iter().any(|c| c.key == *k))
+        .unwrap_or_default();
+    choices.push(Choice {
+        key,
+        verdict: Verdict::KeepOld,
+        back_to: None,
+        text: KEEP_OLD_TEXT.to_string(),
+    });
+    choices
+}
+
+/// 程式改成拿不準的那件：照列出那一刻做得到的換法列成做法，代號 `1`、`2`…（不含照舊，外面再補）。
+/// `listed` 裡沒有這件回空的。
+pub fn ways_as_choices(listed: &[Listed], job: i64) -> Vec<Choice> {
+    let Some(l) = listed.iter().find(|l| l.job == job) else {
+        return Vec::new();
+    };
+    ways(l.state, l.old, l.new)
+        .into_iter()
+        .zip(1..)
+        .map(|(w, n): (Way, u32)| match w {
+            Way::MoveOn => Choice {
+                key: n.to_string(),
+                verdict: Verdict::MoveOn,
+                back_to: None,
+                text: Verdict::MoveOn.words().to_string(),
+            },
+            Way::MoveBack(to) => Choice {
+                key: n.to_string(),
+                verdict: Verdict::MoveBack,
+                text: format!("換到新版、退回 {to} 重做"),
+                back_to: Some(to),
+            },
+        })
+        .collect()
+}
+
+/// 從存著的做法（資料檔 `choices` 那欄的 JSON 原文）找代號是 `key` 的那個；沒有、讀不懂回 `None`。
+pub fn choice(choices: Option<&str>, key: &str) -> Option<Choice> {
+    let all: Vec<Choice> = serde_json::from_str(choices?).ok()?;
+    all.into_iter().find(|c| c.key == key)
 }
 
 /// 拿不準的做法清單本身：最多 3 個、每個的代號與說明不空、代號不重複（給你選時靠代號分）。
@@ -320,8 +380,9 @@ pub enum Settled {
 /// 整份讀不懂：後面接 JSON 程式庫的英文原話，第一次不過退回時給 AI 看；第二次不過時報告只寫這句，原話只留在 problem。
 const UNREADABLE: &str = "答案檔讀不懂";
 /// 照「這件在這次之前已經不過幾次」（只數最後一次在 look 退回之後的）收尾：
-/// 有件是第一次不過就整批不過；第二次以上還不過的改成拿不準、照舊版，不讓整件改版卡住。
-pub fn settle(checked: Checked, failed_before: &BTreeMap<i64, u32>) -> Settled {
+/// 有件是第一次不過就整批不過；第二次以上還不過的改成拿不準、照舊版，不讓整件改版卡住，
+/// 做法照 `listed` 裡那件做得到的換法列、最後補照舊。
+pub fn settle(checked: Checked, failed_before: &BTreeMap<i64, u32>, listed: &[Listed]) -> Settled {
     let mut first = Vec::new();
     let mut items = Vec::new();
     for (job, judged) in checked.items {
@@ -340,7 +401,7 @@ pub fn settle(checked: Checked, failed_before: &BTreeMap<i64, u32>) -> Settled {
                     verdict: Verdict::Unsure,
                     back_to: None,
                     reason: format!("判了兩次都做不到，改成拿不準：{shown}"),
-                    choices: Vec::new(),
+                    choices: with_keep_old(ways_as_choices(listed, job)),
                 };
                 items.push((job, unsure, Some(why)));
             }

@@ -434,6 +434,30 @@ pub struct ItemRow {
     pub problem: Option<String>,
     pub outcome: String,
     pub switch_id: Option<i64>,
+    /// 拿不準時你選的做法代號（`choices` 裡的 `key`）；沒選是 `None`。
+    pub picked: Option<String>,
+}
+
+/// 改版工作停在「先看 AI 怎麼判」那關時，替一件拿不準的舊工作選做法（核准時才照它換）。
+/// `seen` 是改版工作的修改次數；選了不加修改次數（網頁格式 B67），同一個數字可以連選好幾件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickAct {
+    pub upgrade: JobId,
+    pub job: JobId,
+    pub choice: String,
+    pub seen: i64,
+    pub by: By,
+}
+
+/// 把改版工作換過的一件換回去：照那件改版紀錄的換版那一筆，回到換之前停的那一格。
+/// `seen` 是被換那件舊工作的修改次數。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndoAct {
+    pub upgrade: JobId,
+    pub job: JobId,
+    pub why: Words,
+    pub seen: i64,
+    pub by: By,
 }
 
 /// 舊工作換到步驟表另一版的換法（規則在 `foreman_core::switch`）。
@@ -856,6 +880,11 @@ pub enum StoreError {
     NoSwitch {
         job: JobId,
     },
+    /// 改版工作的選做法、換回不收；`job` 是那件舊工作，`why` 是給人看的原因。這次確定沒寫。
+    UpgradeRefused {
+        job: JobId,
+        why: String,
+    },
 }
 
 impl fmt::Display for StoreError {
@@ -952,6 +981,9 @@ impl fmt::Display for StoreError {
                     f,
                     "工作 {job} 沒有可以換回的換版（最後一次已經換回，或沒換過）"
                 )
+            }
+            StoreError::UpgradeRefused { job, why } => {
+                write!(f, "工作 {job} 這次不收：{why}；資料檔沒有改")
             }
         }
     }

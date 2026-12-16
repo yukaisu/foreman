@@ -603,6 +603,10 @@ impl<V: Services> Watcher<V> {
         // 不見了、被停下之後只會同一格同一次進格重做，換格一定隔著一次交結果；留著是防之後多了別的走法時，
         // 下一格的 AI 收到不屬於它的「被中斷了」。
         // `lost`、`halted` 兩個字的正本在 `store/apply.rs`，tests/watch_tick.rs 真的走過資料檔對回去。
+        // `step` 照工作現在用的那一版：換版時每一列改成新版序號；改版換回（`upgrade undo`）時新版才有的格子
+        // 改成 10000 加新版序號，跟舊版任何一格都不相等，所以下面的 `interrupted` 與 `retried` 都不會把新版那格
+        // 的執行當成舊版這格的上一次（tests/job_upgrade.rs 的插一格 AI 那支守）。另外換回時叫停的那次收尾成
+        // `cancelled` 不是 `halted`：新舊都有的同一格被叫停後，舊版的 AI 也不會收到「被中斷了」。
         let interrupted = rows
             .iter()
             .filter(|r| r.run < run && r.step == step && r.entry == entry)

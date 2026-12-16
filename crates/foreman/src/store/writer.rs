@@ -22,9 +22,9 @@
 use super::schema;
 use super::{
     Act, Applied, By, Changed, DropTrial, Dropped, EditAct, EffectId, JobId, Ledger, LedgerAct,
-    Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, Publish, PublishOutcome,
-    Published, StoreError, SwitchAct, SwitchBack, TableRefusal, UPGRADE_TABLE, UpgradeDone,
-    UpgradeOpening, UpgradeWrite, Words, apply,
+    Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, PickAct, Publish,
+    PublishOutcome, Published, StoreError, SwitchAct, SwitchBack, TableRefusal, UPGRADE_TABLE,
+    UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply,
 };
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
@@ -54,6 +54,10 @@ enum Request {
     /// 換到步驟表另一版、換回（規則在 `apply.rs` 的 `switch_table`、`switch_back`）。
     Switch(Box<SwitchAct>, SyncSender<Result<Applied, StoreError>>),
     SwitchBack(Box<SwitchBack>, SyncSender<Result<Applied, StoreError>>),
+    /// 改版工作拿不準的那件選做法（規則在 `apply.rs` 的 `pick_upgrade`）。
+    PickUpgrade(Box<PickAct>, SyncSender<Result<Applied, StoreError>>),
+    /// 改版工作換過的那件換回去（規則在 `apply.rs` 的 `undo_upgrade`）。
+    UndoUpgrade(Box<UndoAct>, SyncSender<Result<Applied, StoreError>>),
     /// 改版工作三格程式動作的寫入（規則在 `apply.rs` 的 `upgrade`）。
     Upgrade(
         Box<UpgradeWrite>,
@@ -254,6 +258,18 @@ impl Handle {
         answer.recv().map_err(|_| StoreError::Closed)?
     }
 
+    /// 改版工作停在「先看 AI 怎麼判」時，替一件拿不準的舊工作選做法；核准時才照它換。改版工作的修改次數
+    /// 對不上回 `Stale`；不能選回 `UpgradeRefused`。選了不加修改次數；成功發改版工作那件的通知。
+    pub fn pick_upgrade(&self, act: PickAct) -> Result<Applied, StoreError> {
+        self.ask(|reply| Request::PickUpgrade(Box::new(act), reply))
+    }
+
+    /// 把改版工作換過的那件換回去，AI 在跑就叫停。那件的修改次數對不上回 `Stale`；不能換回回 `UpgradeRefused`。
+    /// 成功發那件的通知。
+    pub fn undo_upgrade(&self, act: UndoAct) -> Result<Applied, StoreError> {
+        self.ask(|reply| Request::UndoUpgrade(Box::new(act), reply))
+    }
+
     /// 改版工作的一格程式動作做完：記那一格要記的、送結果給改版工作，同一筆寫入（見 `apply.rs` 的 `upgrade`）。
     /// 成功發改版工作與每件被換的工作的通知。
     pub fn upgrade(&self, w: UpgradeWrite) -> Result<UpgradeDone, StoreError> {
@@ -377,6 +393,16 @@ fn serve(mut conn: Connection, lock: File, clock: Clock, rx: Receiver<Request>) 
             }
             Request::SwitchBack(act, reply) => {
                 let result = apply::switch_back(&mut conn, clock(), &act);
+                notify(&mut subscribers, act.job, &result);
+                let _ = reply.send(result);
+            }
+            Request::PickUpgrade(act, reply) => {
+                let result = apply::pick_upgrade(&mut conn, &act);
+                notify(&mut subscribers, act.upgrade, &result);
+                let _ = reply.send(result);
+            }
+            Request::UndoUpgrade(act, reply) => {
+                let result = apply::undo_upgrade(&mut conn, clock(), &act);
                 notify(&mut subscribers, act.job, &result);
                 let _ = reply.send(result);
             }

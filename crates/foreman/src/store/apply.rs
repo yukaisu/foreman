@@ -48,8 +48,8 @@
 
 use super::{
     Act, Actor, Applied, BLANK, By, Changed, CheckResult, Edit, EditAct, EffectId, ITEM_OUTCOMES,
-    JobId, Millis, Move, MoveAct, SWITCH_HOWS, StoreError, SwitchAct, SwitchBack, SwitchHow,
-    UpgradeDone, UpgradeWrite, Words,
+    JobId, Millis, Move, MoveAct, PickAct, SWITCH_HOWS, StoreError, SwitchAct, SwitchBack,
+    SwitchHow, UndoAct, UpgradeDone, UpgradeWrite, Words,
 };
 use foreman_core::criteria::Report;
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
@@ -58,7 +58,7 @@ use foreman_core::snapshot::{self, Frozen};
 use foreman_core::start::{self, Gate};
 use foreman_core::switch::{self, How};
 use foreman_core::table::{Table, Value};
-use foreman_core::upgrade::Verdict;
+use foreman_core::upgrade::{self, Verdict};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::BTreeMap;
 
@@ -990,8 +990,16 @@ fn switch_in(tx: &Transaction, now: Millis, act: &SwitchAct) -> Result<(Applied,
         ),
     };
     // 「換法要能執行才寫」靠這一段，跟寫入同一個函式、同一筆交易。
-    let plan = switch::plan(&job, &old, &new, &how)
+    let mut plan = switch::plan(&job, &old, &new, &how)
         .map_err(|p| refuse(p.iter().map(ToString::to_string).collect()))?;
+    // 換回過的格子做過幾次接著算（換回紀錄 `rows` 的 `entries`）。一定在連走之前：退回那格時「第幾次進格」
+    // 是連走那一步加一並寫進「叫 AI 做」那筆要做的事，補在後面就沒用。
+    for (name, n) in undone_entries(tx, act.job)? {
+        if let Some(i) = new.table.steps.iter().position(|s| s.id == name) {
+            let e = plan.job.entries.entry(i).or_default();
+            *e = (*e).max(n);
+        }
+    }
     let step = back_to.and_then(|t| new.table.steps.iter().position(|s| s.id == t));
     let mut d = Decision {
         job: plan.job,
@@ -1012,7 +1020,7 @@ fn switch_in(tx: &Transaction, now: Millis, act: &SwitchAct) -> Result<(Applied,
             None
         }
     };
-    let rows = renumber(tx, now, act.job, &plan.steps)?;
+    let rows = renumber(tx, now, act.job, &plan.steps, None)?;
     let change = Change {
         state: Some(d.job.clone()),
         place: row.place,
@@ -1065,23 +1073,39 @@ fn pending_children(tx: &Transaction, job: JobId, run: u64) -> Result<bool, Stor
     ))
 }
 
-/// 照「舊序號→新序號」改這件的每次執行與它開過的子工作；新版沒有的格子不改。回改了哪些（`rows` 那一欄）。
+/// 換回時舊版沒有的格子，執行那一列的序號改成這個數加新版序號：不跟舊版同序號的另一格撞
+/// （`worker/watch.rs` 的 `seen` 用相等比，撞了舊版的 AI 會收到「上一次做到一半」的提醒）。
+/// `runs.step` 沒有上限檢查；讀它的地方超出範圍都照「第 N 格」印，不會壞。README「每次執行」寫明。
+pub(super) const GONE_STEP: usize = 10_000;
+
+/// 照「舊序號→新序號」改這件的每次執行與它開過的子工作。回改了哪些（`rows` 那一欄）。
+/// 換過去（`undo_after` 是 `None`）：改全部執行與子工作，新版沒有的格子不改。
+/// 換回（`Some(after)`）：只改編號大於 `after` 的執行（換過去之後新開的），子工作不碰（換過去之後開過子工作的不收），
+/// 對不到的改成 `GONE_STEP` 加原序號。
 /// 子工作那一列改了就要加修改次數（資料檔擋）；刻意只通知大工作，不另通知子工作。
 fn renumber(
     tx: &Transaction,
     now: Millis,
     job: JobId,
     map: &BTreeMap<usize, usize>,
+    undo_after: Option<u64>,
 ) -> Result<String, StoreError> {
     let moved = |step: i64| {
         let old = usize::try_from(step).ok()?;
-        let new = *map.get(&old)?;
+        let new = match (map.get(&old), undo_after) {
+            (Some(n), _) => *n,
+            (None, Some(_)) => GONE_STEP + old,
+            (None, None) => return None,
+        };
         (new != old).then_some(sql_int(new)).transpose().ok()?
     };
     let mut runs = Vec::new();
-    let mut stmt = tx.prepare("SELECT run, step FROM runs WHERE job_id = ?1")?;
+    let mut stmt = tx.prepare("SELECT run, step FROM runs WHERE job_id = ?1 AND run > ?2")?;
+    let after = sql_int(undo_after.unwrap_or(0))?;
     let all = stmt
-        .query_map([job], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
+        .query_map(params![job, after], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        })?
         .collect::<Result<Vec<_>, _>>()?;
     for (run, step) in all {
         if let Some(new) = moved(step) {
@@ -1093,6 +1117,9 @@ fn renumber(
         }
     }
     let mut children = Vec::new();
+    if undo_after.is_some() {
+        return Ok(serde_json::json!({ "runs": runs, "children": children }).to_string());
+    }
     let mut stmt = tx.prepare(
         "SELECT id, parent_step FROM jobs WHERE parent_job = ?1 AND parent_step IS NOT NULL",
     )?;
@@ -1186,7 +1213,60 @@ pub(super) fn switch_back(
             .optional()?;
         return Err(StoreError::SwitchMoved { job: act.job, old });
     }
-    let parsed: serde_json::Value = serde_json::from_str(&rows).map_err(|e| bad(e.to_string()))?;
+    let d = Decision {
+        job: before,
+        notes: Vec::new(),
+        effects: Vec::new(),
+    };
+    let p = PutBack {
+        id,
+        from_fp: &from_fp,
+        rows: &rows,
+        record_rows: &rows,
+        d,
+        close: None,
+        waiting_since: from_waiting,
+        why: act.why.as_str(),
+        by: act.by,
+        seen: act.seen,
+    };
+    let applied = put_back(&tx, now, &row, p)?;
+    tx.commit()?;
+    Ok(applied)
+}
+
+/// 換回要寫的東西（`switch_back` 與 `undo_upgrade` 共用 `put_back`）。
+struct PutBack<'a> {
+    /// 被換回的那筆換版紀錄。
+    id: i64,
+    /// 換之前那份凍結內容的指紋。
+    from_fp: &'a str,
+    /// 被換回那筆的 `rows`：換過去時改過序號的每次執行與子工作，照它改回。
+    rows: &'a str,
+    /// 這筆換回紀錄自己要記的 `rows`。
+    record_rows: &'a str,
+    /// 換回之後的狀態，與要記的歷史（`TableSwitched` 由 `put_back` 加在最前面）、要做的事。
+    d: Decision,
+    close: Option<Close>,
+    waiting_since: Option<Millis>,
+    why: &'a str,
+    by: By,
+    seen: i64,
+}
+
+/// 換回的寫入：換過去時改過序號的每次執行與子工作改回 → 寫回舊版指紋、狀態、從何時開始等你 → 記一筆換回、
+/// 原紀錄的 `undone_by` 指過去。檢查都在呼叫的那一邊做完；交易由呼叫的那一邊提交。
+fn put_back(
+    tx: &Transaction,
+    now: Millis,
+    row: &Loaded,
+    p: PutBack,
+) -> Result<Applied, StoreError> {
+    let bad = |detail: String| StoreError::BadState {
+        job: row.id,
+        detail,
+    };
+    let parsed: serde_json::Value = serde_json::from_str(p.rows).map_err(|e| bad(e.to_string()))?;
     let triples = |key: &str| -> Vec<(i64, i64, i64)> {
         parsed[key]
             .as_array()
@@ -1198,14 +1278,22 @@ pub(super) fn switch_back(
     for (run, old, new) in triples("runs") {
         tx.execute(
             "UPDATE runs SET step = ?1 WHERE job_id = ?2 AND run = ?3 AND step = ?4",
-            params![old, act.job, run, new],
+            params![old, row.id, run, new],
         )?;
     }
     for (child, old, _) in triples("children") {
-        set_parent_step(&tx, now, child, old)?;
+        set_parent_step(tx, now, child, old)?;
     }
+    let mut notes = vec![Note::TableSwitched {
+        from: row.fingerprint.clone(),
+        to: p.from_fp.to_string(),
+        how: SWITCH_HOWS[2].to_string(),
+        step: None,
+        why: p.why.to_string(),
+    }];
+    notes.extend(p.d.notes);
     let change = Change {
-        state: Some(before.clone()),
+        state: Some(p.d.job.clone()),
         place: row.place,
         place_since: row.place_since,
         started: row.started,
@@ -1213,43 +1301,63 @@ pub(super) fn switch_back(
         merged_into: None,
         title: None,
         stream: None,
-        notes: vec![Note::TableSwitched {
-            from: row.fingerprint.clone(),
-            to: from_fp.clone(),
-            how: SWITCH_HOWS[2].to_string(),
-            step: None,
-            why: act.why.as_str().to_string(),
-        }],
-        effects: Vec::new(),
-        close: None,
-        fingerprint: Some(from_fp.clone()),
-        waiting_since: Some(from_waiting),
+        notes,
+        effects: p.d.effects,
+        close: p.close,
+        fingerprint: Some(p.from_fp.to_string()),
+        waiting_since: Some(p.waiting_since),
     };
-    let actor = actor_of(act.by, act.seen);
+    let stale = StoreError::Stale {
+        job: row.id,
+        current: row.version,
+        seen: p.seen,
+    };
+    let actor = actor_of(p.by, p.seen);
     let (version, place, started) =
-        write(&tx, now, act.job, row.version, actor, change)?.ok_or(stale)?;
+        write(tx, now, row.id, row.version, actor, change)?.ok_or(stale)?;
     let w = SwitchRow {
-        job: act.job,
-        to_fp: &from_fp,
+        job: row.id,
+        to_fp: p.from_fp,
         seen_after: version,
-        rows: &rows,
+        rows: p.record_rows,
         how: SWITCH_HOWS[2],
         back_to: None,
-        why: act.why.as_str(),
-        by: act.by,
+        why: p.why,
+        by: p.by,
     };
-    let undo = record_switch(&tx, now, &row, &w)?;
+    let undo = record_switch(tx, now, row, &w)?;
     tx.execute(
         "UPDATE job_switches SET undone_by = ?1 WHERE id = ?2",
-        params![undo, id],
+        params![undo, p.id],
     )?;
-    tx.commit()?;
     Ok(Applied {
         version,
-        job: before,
+        job: p.d.job,
         place,
         started,
     })
+}
+
+/// 這件工作每筆換回紀錄記下的「新版才有的格子→做過幾次」，同名取大的。
+fn undone_entries(tx: &Transaction, job: JobId) -> Result<BTreeMap<String, u32>, StoreError> {
+    let mut stmt = tx.prepare("SELECT rows FROM job_switches WHERE job_id = ?1 AND how = ?2")?;
+    let all = stmt
+        .query_map(params![job, SWITCH_HOWS[2]], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut out: BTreeMap<String, u32> = BTreeMap::new();
+    for rows in all {
+        let parsed: serde_json::Value =
+            serde_json::from_str(&rows).map_err(|e| StoreError::BadState {
+                job,
+                detail: format!("換回紀錄的 rows：{e}"),
+            })?;
+        for (name, n) in parsed["entries"].as_object().into_iter().flatten() {
+            let n = n.as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+            let e = out.entry(name.clone()).or_default();
+            *e = (*e).max(n);
+        }
+    }
+    Ok(out)
 }
 
 /// 改版工作三格程式動作的寫入，同一筆交易：先記那一格要記的東西，再把格子的結果（過、不過）送給改版工作那件
@@ -1330,7 +1438,7 @@ pub(super) fn upgrade(
             for v in verdicts {
                 tx.execute(
                     "UPDATE upgrade_items SET verdict = ?3, back_to = ?4, reason = ?5, choices = ?6, \
-                     problem = ?7 WHERE upgrade = ?1 AND target = ?2",
+                     problem = ?7, picked = NULL WHERE upgrade = ?1 AND target = ?2",
                     params![
                         job, v.target, v.verdict, v.back_to, v.reason, v.choices, v.problem
                     ],
@@ -1395,9 +1503,11 @@ fn apply_items(tx: &Transaction, now: Millis, job: JobId) -> Result<Vec<Changed>
         Option<String>,
         Option<String>,
         Option<String>,
+        Option<String>,
+        Option<String>,
     );
     let mut stmt = tx.prepare(
-        "SELECT target, from_fp, listed, verdict, back_to, reason FROM upgrade_items \
+        "SELECT target, from_fp, listed, verdict, back_to, reason, picked, choices FROM upgrade_items \
          WHERE upgrade = ?1 AND outcome = ?2 ORDER BY target",
     )?;
     let pending = stmt
@@ -1405,7 +1515,7 @@ fn apply_items(tx: &Transaction, now: Millis, job: JobId) -> Result<Vec<Changed>
         .collect::<Result<Vec<_>, _>>()?;
     let [_, _, applied, kept, unsure, moved, by_hand] = ITEM_OUTCOMES;
     let mut switched = Vec::new();
-    for (target, from_fp, listed, verdict, back_to, reason) in pending {
+    for (target, from_fp, listed, verdict, back_to, reason, picked, choices) in pending {
         let mark = |outcome: &str, problem: Option<String>, switch_id: Option<i64>| {
             tx.execute(
                 "UPDATE upgrade_items SET outcome = ?3, problem = coalesce(?4, problem), switch_id = ?5 \
@@ -1418,7 +1528,27 @@ fn apply_items(tx: &Transaction, now: Millis, job: JobId) -> Result<Vec<Changed>
             mark(by_hand, None, None)?;
             continue;
         }
-        let how = match verdict.as_deref().and_then(Verdict::parse) {
+        // 拿不準：選過的照選的做法當判斷；選了卻對不回做法的記「動過」，不默默當成沒選；沒選的照舊版。
+        let parsed = verdict.as_deref().and_then(Verdict::parse);
+        let (verdict, back_to, reason) = match (parsed, picked.as_deref()) {
+            (Some(Verdict::Unsure), Some(key)) => match upgrade::choice(choices.as_deref(), key) {
+                Some(c) => (
+                    Some(c.verdict),
+                    c.back_to,
+                    format!("AI 拿不準，你選了「{}」", c.text),
+                ),
+                None => {
+                    mark(
+                        moved,
+                        Some("選的做法對不上 AI 的答案，沒換".to_string()),
+                        None,
+                    )?;
+                    continue;
+                }
+            },
+            (v, _) => (v, back_to, reason.unwrap_or_default()),
+        };
+        let how = match verdict {
             Some(Verdict::MoveOn) => SwitchHow::MoveOn,
             Some(Verdict::MoveBack) => match back_to {
                 Some(to) => SwitchHow::MoveBack { to },
@@ -1436,20 +1566,11 @@ fn apply_items(tx: &Transaction, now: Millis, job: JobId) -> Result<Vec<Changed>
                 continue;
             }
         };
-        let then: Job = serde_json::from_str(&listed).map_err(|e| StoreError::BadState {
-            job,
-            detail: format!("改版的工作 {target} 列出時的狀態：{e}"),
-        })?;
-        let now_job = parse_state(&row)?;
-        let same = now_job.status == then.status
-            && now_job.entries == then.entries
-            && now_job.facts == then.facts
-            && now_job.feedback == then.feedback;
-        if !same {
+        if !unmoved(&row, job, &from_fp, &listed)? {
             mark(moved, Some("判斷後動過，沒換".to_string()), None)?;
             continue;
         }
-        let why = format!("改版工作 {job}：{}", reason.unwrap_or_default());
+        let why = format!("改版工作 {job}：{reason}");
         let act = SwitchAct {
             job: target,
             to,
@@ -1476,4 +1597,309 @@ fn apply_items(tx: &Transaction, now: Millis, job: JobId) -> Result<Vec<Changed>
         }
     }
     Ok(switched)
+}
+
+/// 這件舊工作從列出那一刻到現在沒動過：還用列出時那份表（指紋），而且步驟狀態、進格次數、資料、退回原因都一樣
+/// （改標題、主線、去處不算動過）。換的那一步（`apply_items`）與選做法（`pick_upgrade`）共用這一段比法。
+fn unmoved(row: &Loaded, upgrade: JobId, from_fp: &str, listed: &str) -> Result<bool, StoreError> {
+    if row.fingerprint != from_fp {
+        return Ok(false);
+    }
+    let then: Job = serde_json::from_str(listed).map_err(|e| StoreError::BadState {
+        job: upgrade,
+        detail: format!("改版的工作 {} 列出時的狀態：{e}", row.id),
+    })?;
+    let now_job = parse_state(row)?;
+    Ok(now_job.status == then.status
+        && now_job.entries == then.entries
+        && now_job.facts == then.facts
+        && now_job.feedback == then.feedback)
+}
+
+/// 替改版工作裡一件拿不準的舊工作選做法。照順序：讀改版工作、比修改次數 → 是改版工作、停在「先看 AI 怎麼判」那關
+/// → 那件列出了、還沒結果、判成拿不準、有這個代號 → 選的不是「照舊做完」時，那件從列出到現在沒動過 → 記下代號。
+/// 檢查與寫入同一個函式、同一筆交易；任一不過回 `UpgradeRefused`（修改次數不同回 `Stale`），什麼都不寫。
+/// 不改 `jobs`、不加修改次數、不記歷史（網頁格式 B67）：選的是什麼記在 `picked`，核准後換版紀錄的原因也寫。
+pub(super) fn pick_upgrade(conn: &mut Connection, act: &PickAct) -> Result<Applied, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let me = load(&tx, act.upgrade)?;
+    if act.seen != me.version {
+        return Err(StoreError::Stale {
+            job: act.upgrade,
+            current: me.version,
+            seen: act.seen,
+        });
+    }
+    let refuse = |why: String| StoreError::UpgradeRefused { job: act.job, why };
+    let is_upgrade: Option<i64> = tx
+        .query_row(
+            "SELECT job_id FROM upgrades WHERE job_id = ?1",
+            [act.upgrade],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if is_upgrade.is_none() {
+        return Err(refuse(format!("工作 {} 不是改版工作", act.upgrade)));
+    }
+    let (table, state) = thaw(&tx, &me)?;
+    let at_look = match state.status {
+        Status::WaitingYou {
+            step,
+            why: Why::Gate,
+            ..
+        } => table.steps.get(step).is_some_and(|s| s.id == LOOK),
+        _ => false,
+    };
+    if !at_look {
+        return Err(refuse(format!(
+            "改版工作 {} 沒停在「先看 AI 怎麼判」那關，只有那時能選",
+            act.upgrade
+        )));
+    }
+    type Item = (String, String, String, Option<String>, Option<String>);
+    let item: Option<Item> = tx
+        .query_row(
+            "SELECT from_fp, listed, outcome, verdict, choices FROM upgrade_items \
+             WHERE upgrade = ?1 AND target = ?2",
+            params![act.upgrade, act.job],
+            |r| Item::try_from(r),
+        )
+        .optional()?;
+    let Some((from_fp, listed, outcome, verdict, choices)) = item else {
+        return Err(refuse(format!("改版工作 {} 沒有列出這件", act.upgrade)));
+    };
+    if outcome != ITEM_OUTCOMES[0] {
+        return Err(refuse(
+            "這件已經有結果（或列出時 AI 正在跑），不能選".to_string(),
+        ));
+    }
+    if verdict.as_deref() != Some(Verdict::Unsure.as_str()) {
+        return Err(refuse("這件不是拿不準，沒有做法可選".to_string()));
+    }
+    let Some(c) = upgrade::choice(choices.as_deref(), &act.choice) else {
+        return Err(refuse(format!("沒有代號 {} 這個做法", act.choice)));
+    };
+    if c.verdict != Verdict::KeepOld {
+        let row = load(&tx, act.job)?;
+        if !unmoved(&row, act.upgrade, &from_fp, &listed)? {
+            return Err(refuse(
+                "這件在判斷之後動過，換不了；要換用 job switch".to_string(),
+            ));
+        }
+    }
+    tx.execute(
+        "UPDATE upgrade_items SET picked = ?3 WHERE upgrade = ?1 AND target = ?2",
+        params![act.upgrade, act.job, act.choice],
+    )?;
+    tx.commit()?;
+    Ok(Applied {
+        version: me.version,
+        job: state,
+        place: me.place,
+        started: me.started,
+    })
+}
+
+/// 改版表裡「先看 AI 怎麼判」那關的格子名（`tables/upgrade.toml`）。
+const LOOK: &str = "look";
+
+/// 把改版工作換過的一件換回去：照那件改版紀錄記的換版那一筆（不是最後一次換版），回到換之前停的那一格、
+/// 照舊版接著走；AI 正在跑就叫停。照順序（檢查與寫入同一個函式、同一筆交易，任一不過回 `UpgradeRefused`、
+/// 修改次數不同回 `Stale`，什麼都不寫）：
+/// 1. 讀那件、比修改次數；這次改版換過它（`upgrade_items.switch_id`）。
+/// 2. 那筆還沒換回；這件「還沒被換回、也不是換回本身」的最後一筆換版就是它（之後又換過別版的不收）。
+/// 3. 還沒做完、沒取消。
+/// 4. 換過去之後新開的每次執行（編號大於換之前的 `last_run`），在新版不是開子工作的格子、不是只能做一次的對外動作
+///    （子工作不跟著換回；再走一次舊版會在外面做出第二份）。子工作與這類動作都一定先開一列執行，所以只查這一處。
+/// 5. AI 或程式在跑：送 `Effect::Stop`，那次執行收尾成 `cancelled`（不是 `halted`：舊版的 AI 不能收到「上一次做到一半」）。
+///    等子工作而且是換之前就開的那批，不叫停。
+/// 6. 狀態用 `switch::undo` 算；新版才有的格子做過幾次記進換回紀錄的 `rows`（`entries`）。
+/// 7. 照現在的去處接著走：該走下一格就連走；被停掉而現在在本週、按過開始，先送開始再連走（資料檔不准這兩種
+///    狀態跟「本週、按過開始」並存）；其他不動。
+/// 8. 換過去之後新開的執行改回舊版序號（舊版沒有的改成 `GONE_STEP` 加序號），之前的照原紀錄改回。
+/// 9. 寫（`put_back`）：有連走時「從何時開始等你」照新狀態算，沒有寫換之前的。
+pub(super) fn undo_upgrade(
+    conn: &mut Connection,
+    now: Millis,
+    act: &UndoAct,
+) -> Result<Applied, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let row = load(&tx, act.job)?;
+    if act.seen != row.version {
+        return Err(StoreError::Stale {
+            job: act.job,
+            current: row.version,
+            seen: act.seen,
+        });
+    }
+    let refuse = |why: String| StoreError::UpgradeRefused { job: act.job, why };
+    // 1.
+    let sid: Option<Option<i64>> = tx
+        .query_row(
+            "SELECT switch_id FROM upgrade_items WHERE upgrade = ?1 AND target = ?2",
+            params![act.upgrade, act.job],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(Some(id)) = sid else {
+        return Err(refuse(format!(
+            "改版工作 {} 沒換過這件，沒有可以換回的",
+            act.upgrade
+        )));
+    };
+    // 2.
+    type Sw = (String, String, String, Option<Millis>, String, Option<i64>);
+    let (from_fp, to_fp, from_state, from_waiting, rows, undone): Sw = tx.query_row(
+        "SELECT from_fp, to_fp, from_state, from_waiting_since, rows, undone_by \
+         FROM job_switches WHERE id = ?1",
+        [id],
+        |r| Sw::try_from(r),
+    )?;
+    if undone.is_some() {
+        return Err(refuse("這次改版換的那一筆已經換回了".to_string()));
+    }
+    let last: Option<i64> = tx
+        .query_row(
+            "SELECT id FROM job_switches WHERE job_id = ?1 AND how <> ?2 AND undone_by IS NULL \
+             ORDER BY id DESC LIMIT 1",
+            params![act.job, SWITCH_HOWS[2]],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if last != Some(id) || row.fingerprint != to_fp {
+        let old: Option<i64> = tx
+            .query_row(
+                "SELECT version FROM table_versions WHERE fingerprint = ?1 LIMIT 1",
+                [&from_fp],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let to = old.map_or("<舊版號>".to_string(), |v| v.to_string());
+        return Err(refuse(format!(
+            "這件在這次改版之後又換過別版；先換回後面那次（job switch-back），\
+             或用 job switch {} --to {to} 照舊版接著走",
+            act.job
+        )));
+    }
+    // 3.
+    let job = parse_state(&row)?;
+    if matches!(job.status, Status::Done | Status::Cancelled) {
+        return Err(refuse("工作已經做完或取消".to_string()));
+    }
+    let bad = |detail: String| StoreError::BadState {
+        job: act.job,
+        detail,
+    };
+    let before: Job = serde_json::from_str(&from_state).map_err(|e| bad(e.to_string()))?;
+    let old = frozen(&tx, &from_fp)?;
+    let new = frozen(&tx, &to_fp)?;
+    // 4.
+    let mut stmt =
+        tx.prepare("SELECT step FROM runs WHERE job_id = ?1 AND run > ?2 ORDER BY run")?;
+    let since = stmt
+        .query_map(params![act.job, sql_int(before.last_run)?], |r| {
+            r.get::<_, i64>(0)
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+    for step in since {
+        let Some(st) = usize::try_from(step)
+            .ok()
+            .and_then(|i| new.table.steps.get(i))
+        else {
+            continue;
+        };
+        if matches!(st.body, foreman_core::table::Body::Children { .. }) {
+            return Err(refuse(format!(
+                "換過去之後在新版的 {} 開過子工作，子工作不跟著換回",
+                st.id
+            )));
+        }
+        if let Some(action) = switch::unsafe_action(st) {
+            return Err(refuse(format!(
+                "換過去之後做過 {}（{action}），這個動作只能做一次，再走一次舊版會在外面多做一份",
+                st.id
+            )));
+        }
+    }
+    // 5.
+    let (effects, close) = match job.status {
+        Status::Running { .. } => {
+            let d = decide::cancel(&job).map_err(StoreError::Refused)?;
+            let close = closing(&job.status, &Event::Cancel, &d)?.map(|mut c| {
+                c.reason = Some("換回舊版".to_string());
+                c
+            });
+            let stop: Vec<Effect> = d
+                .effects
+                .into_iter()
+                .filter(|e| matches!(e, Effect::Stop { .. }))
+                .collect();
+            (stop, close)
+        }
+        _ => (Vec::new(), None),
+    };
+    // 6.
+    let (base, only_new) = switch::undo(&before, &job, &old.table, &new.table);
+    let mut d = Decision {
+        job: base,
+        notes: Vec::new(),
+        effects,
+    };
+    // 7.
+    let go = place::may_go(row.place, row.started);
+    let walked = match d.job.status {
+        Status::Ready { .. } => go,
+        Status::Halted { .. } if go => {
+            let started =
+                decide::decide(&old.table, &d.job, &Event::Start).map_err(StoreError::Refused)?;
+            d.job = started.job;
+            d.notes.extend(started.notes);
+            d.effects.extend(started.effects);
+            true
+        }
+        _ => false,
+    };
+    if walked {
+        d = walk_on(&old.table, d, go)?;
+    }
+    // 8.
+    let back: BTreeMap<usize, usize> = new
+        .table
+        .steps
+        .iter()
+        .enumerate()
+        .filter_map(|(j, s)| {
+            old.table
+                .steps
+                .iter()
+                .position(|o| o.id == s.id)
+                .map(|i| (j, i))
+        })
+        .collect();
+    let renumbered = renumber(&tx, now, act.job, &back, Some(before.last_run))?;
+    let mut record: serde_json::Value = serde_json::from_str(&renumbered).map_err(json_error)?;
+    record["entries"] = serde_json::json!(only_new);
+    let record = record.to_string();
+    // 9.
+    let waiting_since = if walked {
+        matches!(d.job.status, Status::WaitingYou { .. }).then_some(now)
+    } else {
+        from_waiting
+    };
+    let p = PutBack {
+        id,
+        from_fp: &from_fp,
+        rows: &rows,
+        record_rows: &record,
+        d,
+        close,
+        waiting_since,
+        why: act.why.as_str(),
+        by: act.by,
+        seen: act.seen,
+    };
+    let applied = put_back(&tx, now, &row, p)?;
+    tx.commit()?;
+    Ok(applied)
 }
