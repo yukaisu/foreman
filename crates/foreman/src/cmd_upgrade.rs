@@ -26,6 +26,7 @@ use crate::store::{
 use foreman_core::decide::{Status, Why};
 use foreman_core::snapshot::Frozen;
 use foreman_core::switch;
+use foreman_core::table::Body;
 use foreman_core::upgrade::{self, Choice, Verdict, Way};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -222,7 +223,15 @@ fn undo(ctx: &Ctx, upgrade: i64, job: i64, seen: i64, why: Words) -> u8 {
         .ok()
         .flatten()
         .and_then(|r| match r.job(job) {
-            Ok(Some(Read::Ok(x))) => Some(matches!(x.row.job.status, Status::Running { .. })),
+            // 只有 AI 格子在跑才印「AI 已經叫停」：程式格子在跑也是 Running。
+            Ok(Some(Read::Ok(x))) => match x.row.job.status {
+                Status::Running { step, .. } => Some(x.table.as_ref().is_some_and(|t| {
+                    t.steps
+                        .get(step)
+                        .is_some_and(|st| matches!(st.body, Body::Ai { .. }))
+                })),
+                _ => Some(false),
+            },
             _ => None,
         })
         .unwrap_or(false);

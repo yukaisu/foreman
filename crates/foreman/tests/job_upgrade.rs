@@ -1999,3 +1999,42 @@ fn undo_refuses_after_an_outside_action_or_children_in_the_new_version() {
     assert!(why.contains("kids 開過子工作"), "{why}");
     assert_eq!(dump(&r), snapshot);
 }
+
+/// 這件現在「從何時開始等你」。
+fn waiting_since(r: &Rig, job: JobId) -> Option<i64> {
+    r.conn()
+        .query_row("SELECT waiting_since FROM jobs WHERE id = ?1", [job], |x| {
+            x.get(0)
+        })
+        .unwrap()
+}
+
+#[test]
+fn undo_that_walks_on_into_a_gate_starts_waiting_from_now() {
+    let r = rig("undo-wait");
+    r.publish_snap(upgrade_snapshot(None), false);
+    r.publish(&d(1), false);
+    // 移出本週時核准 look：停在「該走下一格」，不往下走。
+    let j = walk_to(&r, &d(1), 0);
+    move_job(&r, j, Move::To(Shelf::Later));
+    r.approve(j);
+    assert!(
+        matches!(status(&r.db, j), Status::Ready { step: 1 }),
+        "{:?}",
+        status(&r.db, j)
+    );
+    assert_eq!(waiting_since(&r, j), None);
+    let (up, _, _) = opened(&r.publish(&d(3), false));
+    judged_now(&r, up, &[v(j, "move_on", None)], false);
+    apply_now(&r, up);
+    move_job(&r, j, Move::To(Shelf::ThisWeek));
+    move_job(&r, j, Move::Start);
+    // 換回：底是「該走下一格」、現在在本週按過開始，照舊版走到 check 關卡，從現在開始等你（換之前沒在等）。
+    undo(&r, up, j).unwrap();
+    assert!(
+        matches!(status(&r.db, j), Status::WaitingYou { step: 1, .. }),
+        "{:?}",
+        status(&r.db, j)
+    );
+    assert!(waiting_since(&r, j).is_some(), "走進關卡就從現在開始等你");
+}
