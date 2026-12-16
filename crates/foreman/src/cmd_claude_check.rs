@@ -79,6 +79,27 @@ pub const LINGER_LIMIT: Duration = Duration::from_secs(240);
 /// 收回改動與寫檔再給 30 秒。
 pub const LINGER_WINDOW: (i64, i64) = (60_000, 90_000);
 
+/// 測試把第 6 項的 60 秒調短用的環境變數（毫秒）。只有開發用的建置認它，正式安裝的（release）沒有這段：
+/// 正式版認它的話，新版 Claude Code 會沒等滿就被記成驗過。tests/linger_switch_debug_only.rs 守這一行。
+#[cfg(debug_assertions)]
+fn short_linger_ms() -> Option<u64> {
+    std::env::var("FOREMAN_TEST_LINGER_MS").ok()?.parse().ok()
+}
+
+#[cfg(not(debug_assertions))]
+fn short_linger_ms() -> Option<u64> {
+    None
+}
+
+/// 第 6 項這次要用的範圍：沒調短就是 `LINGER_WINDOW`；調短時下限換成調短的值，寬度一樣。
+fn linger_window() -> (i64, i64) {
+    let (lo, hi) = LINGER_WINDOW;
+    match short_linger_ms().and_then(|ms| i64::try_from(ms).ok()) {
+        Some(ms) => (ms, ms + (hi - lo)),
+        None => (lo, hi),
+    }
+}
+
 /// 多久巡一輪、看一次狀態。巡查正常每秒一輪，驗的時候想早點看到 AI 開的程式，縮短一點。
 const POLL: Duration = Duration::from_millis(200);
 
@@ -331,13 +352,17 @@ pub fn judge_uv(prepend: Option<&str>, uv_txt: Option<&str>) -> Item {
     }
 }
 
-/// 第 6 項：交了結果到結果檔寫好要在 `LINGER_WINDOW` 內，背景程式要已經不在。
-pub fn judge_linger(result_line_at: Option<i64>, written_at: i64, bg_gone: bool) -> Item {
+/// 第 6 項：交了結果到結果檔寫好要在 `(lo, hi)` 毫秒內（`linger_window`），背景程式要已經不在。
+pub fn judge_linger(
+    result_line_at: Option<i64>,
+    written_at: i64,
+    bg_gone: bool,
+    (lo, hi): (i64, i64),
+) -> Item {
     let Some(at) = result_line_at else {
         return Item::Failed("結果檔沒有收到結果行的時間".to_string());
     };
     let waited = written_at - at;
-    let (lo, hi) = LINGER_WINDOW;
     if !(lo..=hi).contains(&waited) {
         return Item::Failed(format!(
             "交了結果 {:.1} 秒後才寫好結果檔（要在 {}～{} 秒）",
@@ -1224,6 +1249,7 @@ impl Bench {
         );
         let (ai_env, ai_env_remove) = (config.ai_env.clone(), config.ai_env_remove.clone());
         config.check_files = check_files;
+        config.wait_after_result_ms = short_linger_ms();
         let watcher = Watcher::new(
             writer.handle(),
             Reader::open(&db).map_err(|e| e.to_string())?,
@@ -1794,7 +1820,7 @@ impl Bench {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_millis() as i64);
         let at = self.finish_of(job, 1).and_then(|f| f.result_line_at);
-        Ok(judge_linger(at, written, gone))
+        Ok(judge_linger(at, written, gone, linger_window()))
     }
 
     /// 7. 先放 b.txt、c.txt，叫 AI 新增 a.txt、改 b.txt、刪 c.txt：取回的清單恰好是這三筆。

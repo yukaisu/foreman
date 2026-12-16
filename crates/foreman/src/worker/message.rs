@@ -57,7 +57,8 @@ pub struct Order {
     /// 這一格緊接著的上一次執行做到一半被收掉（工人不見了，或移出本週被停下）：題目後面多一段請 AI 先看做到哪。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub interrupted: bool,
-    /// AI 交了結果後最多再等它多久（毫秒）；沒寫用工人的預設（`run.rs` 的 `WAIT_AFTER_RESULT`）。只有測試會寫。
+    /// AI 交了結果後最多再等它多久（毫秒）；沒寫用工人的預設（`run.rs` 的 `WAIT_AFTER_RESULT`）。只有測試會寫；
+    /// 版本檢查的測試經巡查設定給（`watch.rs` 的 `Config`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_after_result_ms: Option<u64>,
     /// 起 AI 前讀帳號最多等多久（毫秒）；沒寫用工人的預設（`run.rs` 的 `ACCOUNT_LIMIT`）。只有測試會寫。

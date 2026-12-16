@@ -1,0 +1,105 @@
+//! 測試用的縮短開關 `FOREMAN_TEST_LINGER_MS` 只在開發建置裡：正式安裝的（release）認它的話，新版 Claude Code
+//! 第 6 項會沒等滿 60 秒就被記成驗過。
+//! 守三件事：名字在兩個 crate 的 `src/` 裡只出現一次；那個函式上一行是 `#[cfg(debug_assertions)]`；
+//! 根目錄 `Cargo.toml` 沒有替 release 打開 `debug-assertions`。
+//! 邊界：只看字面、掃磁碟上真的 `src/`。保護不到：用巨集拼出名字、在別處另讀同一個環境變數再傳進來——審查時看。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::{Path, PathBuf};
+
+const NAME: &str = "FOREMAN_TEST_LINGER_MS";
+
+fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            rs_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// 回違規的地方。`files` 是（路徑, 內容）。
+fn problems(files: &[(String, String)], cargo_toml: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut hits = Vec::new();
+    for (path, text) in files {
+        let lines: Vec<&str> = text.lines().collect();
+        for (n, line) in lines.iter().enumerate() {
+            if line.contains(NAME) {
+                hits.push(format!("{path}:{}", n + 1));
+                // 往上找最近一個函式開頭，它的上一行要是 cfg(debug_assertions)。
+                let guarded = lines[..n]
+                    .iter()
+                    .rposition(|l| {
+                        l.trim_start().starts_with("fn ") || l.trim_start().starts_with("pub fn ")
+                    })
+                    .is_some_and(|f| f > 0 && lines[f - 1].trim() == "#[cfg(debug_assertions)]");
+                if !guarded {
+                    found.push(format!(
+                        "{path}:{} 讀 {NAME} 的函式上一行不是 #[cfg(debug_assertions)]",
+                        n + 1
+                    ));
+                }
+            }
+        }
+    }
+    if hits.len() != 1 {
+        found.push(format!(
+            "{NAME} 在 src/ 裡應該剛好出現一次，找到 {} 次：{}",
+            hits.len(),
+            hits.join("、")
+        ));
+    }
+    if cargo_toml.contains("debug-assertions") {
+        found.push("Cargo.toml 設了 debug-assertions，正式建置可能也認測試用的開關".to_string());
+    }
+    found
+}
+
+#[test]
+fn the_scanner_catches_each_mistake() {
+    let ok = "#[cfg(debug_assertions)]\nfn short() -> Option<u64> {\n    std::env::var(\"FOREMAN_TEST_LINGER_MS\").ok()?.parse().ok()\n}\n";
+    let file = |t: &str| vec![("a.rs".to_string(), t.to_string())];
+    assert!(problems(&file(ok), "").is_empty());
+    assert_eq!(
+        problems(&file(&ok.replace("#[cfg(debug_assertions)]\n", "")), "").len(),
+        1
+    );
+    assert_eq!(problems(&file(&format!("{ok}{ok}")), "").len(), 1);
+    assert_eq!(problems(&file(""), "").len(), 1);
+    assert_eq!(
+        problems(&file(ok), "[profile.release]\ndebug-assertions = true\n").len(),
+        1
+    );
+}
+
+#[test]
+fn the_switch_is_only_in_debug_builds() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut paths = Vec::new();
+    for krate in ["crates/foreman/src", "crates/foreman-core/src"] {
+        rs_files(&root.join(krate), &mut paths);
+    }
+    let files: Vec<(String, String)> = paths
+        .iter()
+        .map(|p| {
+            let rel = p
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            (rel, std::fs::read_to_string(p).unwrap())
+        })
+        .collect();
+    println!("掃了 {} 個檔", files.len());
+    assert!(
+        files.len() > 10,
+        "只掃到 {} 個檔，路徑可能錯了",
+        files.len()
+    );
+    let cargo = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let found = problems(&files, &cargo);
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}

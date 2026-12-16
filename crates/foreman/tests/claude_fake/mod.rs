@@ -133,7 +133,9 @@ case "$line" in
       L="$DIR/leak.log"
       (trap '' TERM; until [ -e "$READY" ]; do sleep 0.05; done; exec sleep 6007) &
       S=$!
-      trap 'G=$(cat "$DIR/holder.cgroup"); echo "$(date +%s%3N) 收到結束要求，搬 $S 到 $G" >> "$L"
+      # 單位名稱用 shell 自己的 read 讀，不叫 cat：系統收服務時會反覆對服務裡每支程式送結束要求，剛起的 cat 也會被收掉，
+      # 讀到空字串就搬錯地方（機器忙時偶爾紅）。檔尾沒有換行，read 會回非 0 但 G 有值，所以後面不接 &&。
+      trap 'read -r G < "$DIR/holder.cgroup"; echo "$(date +%s%3N) 收到結束要求，搬 $S 到 $G" >> "$L"
         if { echo $S > "/sys/fs/cgroup$G/cgroup.procs"; } 2> "$DIR/leak-move.err"; then
           echo "$(date +%s%3N) 搬好了：$(cat /proc/$S/cgroup 2>&1)" >> "$L"
         else

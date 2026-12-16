@@ -3,7 +3,8 @@
 //! 背景重驗跑完後換到新版。
 //!
 //! 邊界：真的起編好的執行檔、真的經過使用者層 systemd 起兩套工人；Claude Code 是假扮的小腳本（tests/claude_fake/），
-//! 新版驗的是完整的每一項（只跑部分項不會記成驗過，就測不到換版），約 2～3 分鐘。每次起執行檔都把 `HOME` 指到這支測試的暫存資料夾。
+//! 新版驗的是完整的每一項（只跑部分項不會記成驗過，就測不到換版），約 25 秒（第 6 項的等待縮短過，見 `cmd`）。
+//! 每次起執行檔都把 `HOME` 指到這支測試的暫存資料夾。
 //! 保護不到：真的 Claude Code（tests/claude_real.rs）；什麼時候看版本、只印一次、退回（tests/claude_keeper.rs）；
 //! 上次的驗的工人是開場那一步收的、還是背景重驗開始時收的，這裡分不出來（兩步都會收），守「開場先收」的是
 //! tests/cli_run_claude.rs 被砍那列（第二次開不用驗）。
@@ -16,6 +17,7 @@ use claude_fake::{fake_claude_version, seed_passed};
 use foreman::claude_versions::{Paths, read_record};
 use foreman::cmd_run::{runs_dir, work_dir};
 use foreman::store::ProcId;
+use foreman::store::read::Reader;
 use foreman::worker::message::run_dir;
 use foreman::worker::service::{Services, Systemd};
 use std::io::{BufRead, BufReader};
@@ -79,6 +81,9 @@ impl Scene {
 
     fn cmd(&self) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_foreman"));
+        // 第 6 項正式等 60 秒，這裡縮成 15 秒：驗的工人大半時間只在這段等待裡活著，要趁這時候砍控制程式，
+        // 再短的話慢機器上可能還沒砍、驗就跑完了。守真的 60 秒的是 tests/claude_check.rs。
+        c.env("FOREMAN_TEST_LINGER_MS", "15000");
         c.env("HOME", &self.dir)
             .env_remove("XDG_DATA_HOME")
             .env("PATH", format!("{}:/usr/bin:/bin", self.bin.display()));
@@ -108,6 +113,19 @@ impl Scene {
             .spawn()
             .unwrap();
         Running::from(child)
+    }
+
+    /// 資料檔記下的正式工人主程序，排法同 `procs`。系統裡看得到工人之後，控制程式還要再記一筆「是哪一支」才接得回；
+    /// 在那之前砍掉，重開會認不得。
+    fn recorded(&self) -> Vec<ProcId> {
+        let reader = Reader::open(&self.db).unwrap();
+        let mut all: Vec<ProcId> = [1, 2]
+            .into_iter()
+            .flat_map(|job| reader.runs(job).unwrap())
+            .filter_map(|r| r.proc)
+            .collect();
+        all.sort_by_key(|p| (p.pid, p.started));
+        all
     }
 
     /// 開頭是 `prefix` 的工人與它們的主程序（程序編號＋啟動時間，認得出是不是同一支）。
@@ -237,7 +255,7 @@ fn killed_while_both_kinds_of_workers_run_then_restart_cleans_up_and_switches() 
     let until = Instant::now() + Duration::from_secs(120);
     let (checkers, workers) = loop {
         let (c, w) = (s.procs(&s.check_prefix), s.procs(&s.work_prefix));
-        if !c.is_empty() && w.len() == 2 {
+        if !c.is_empty() && w.len() == 2 && s.recorded() == w {
             break (c, w);
         }
         assert!(
