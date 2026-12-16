@@ -5,12 +5,16 @@ on:
   push:
     branches: [main]
   pull_request:
+    # 寫了 types 就只認列出的；前三個是 GitHub 預設，ready_for_review 是「草稿標成可以審」那一刻。
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read # 只需要把程式碼抓下來
 
 jobs:
   test:
+    # 草稿 PR 整關跳過（不佔機器），AI 改到一半那幾次靠本機跑；標成可以審、合進 main 才跑。
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     # 正常約 4 分到 4 分 40 秒（測試檔同時跑；一個一個跑要約 10 分鐘），GitHub 的機器有快有慢，同樣內容會差 30 秒左右；
     # 設 15 是卡住時不要吃到預設的 6 小時。
