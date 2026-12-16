@@ -532,7 +532,7 @@ $F upgrade list --db "$DB"
 
 第一行應該看到 `換回去了：工作 2 回到 demo-gates 表第 1 版，停在第 3 格 final「最後確認」等你：關卡（第 5 版）`；`upgrade list` 每件改版工作一行，這裡是 `改版工作 3：demo-gates 第 1 版 → 第 2 版「加一關看示意圖」　走完了　2 件：換了 2，其中 1 件後來換回`。`upgrade show 3` 那件後面多一句 `你換回第 1 版了（原因：判錯了，它不用看示意圖）`，不再印換回的指令。
 
-拿不準時選做法：AI 判拿不準的那件，報告停在「先看」那關時每個做法印一行 `foreman upgrade pick <改版工作> <工作> <代號> --seen <改版工作的修改次數>`，例如：
+拿不準時選做法：上面那串的假 AI 沒判拿不準，這裡只示意。如果 AI 判工作 2 拿不準，報告停在「先看」那關時每個做法印一行 `foreman upgrade pick <改版工作> <工作> <代號> --seen <改版工作的修改次數>`（`--db` 後面印完整路徑，這裡省略）：
 
 ```
   工作 2「快做完的」停在 final → 拿不準：看不出它還需不需要看示意圖
@@ -553,7 +553,7 @@ $F upgrade list --db "$DB"
 - 同一張表上一件改版還沒做完，新的那件等它；輪到時要換去的那版已經被更新的版本取代，就直接結束、交給後面那件。不要這件改版了用 `job drop`，排在它後面的那件會停下問「原本要等的那件被取消了，還要做嗎」，`job approve` 就開始。
 - 控制程式在換到一半被砍掉，重開後不會把同一件換兩次、判錯次數不會多算。
 - 正式用時判斷那格叫真的 Claude Code：發布 repo 裡的 `tables/upgrade.toml`，巡查加 `--ai claude`（見「叫真的 Claude Code」）。
-- 改了 AI 看到的題目要重跑真 AI 測試：`tables/prompts/upgrade-judge.md`、`tables/upgrade.toml`（含判斷用的模型）、`foreman_core::upgrade::ANSWER_FORMAT` 任一樣改了，`tests/upgrade_judge_real.rs` 的指紋比對會紅；改到 `foreman_core::upgrade::input` 裡判斷用的段落（逐格差異、每件停在哪、做得到的換法）沒有程式守，一樣要跑。在本機跑（叫真的 Claude Code，約幾分鐘一輪、預設 3 輪），跑完會改寫 `crates/foreman/tests/fixtures/upgrade_judge_real.txt`，一起提交：
+- 改了 AI 看到的題目要重跑真 AI 測試：`tables/prompts/upgrade-judge.md`、`tables/upgrade.toml`（含判斷用的模型）、`foreman_core::upgrade::ANSWER_FORMAT` 任一樣改了，`tests/upgrade_judge_real.rs` 的指紋比對會紅；改到 `foreman_core::upgrade::input` 裡判斷用的段落（逐格差異、每件停在哪、做得到的換法）沒有程式守，一樣要跑。在本機跑（叫真的 Claude Code，預設 3 輪；2026-12-16 實測 3 輪共 48 秒，每輪上限 10 分鐘），跑完會改寫 `crates/foreman/tests/fixtures/upgrade_judge_real.txt`，一起提交：
 
 ```
 PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test upgrade_judge_real -- --ignored --nocapture
@@ -594,9 +594,9 @@ PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test upgrade_judg
 
 改標題與主線：開工作時 `NewJob.stream` 給主線（可以不給）；之後改標題、改主線（含改成沒有主線）走 `Handle::edit_job`，跟放棄、移動同一個比版本號的寫入，歷史記一筆 `retitled` 或 `stream_changed`（改前改後都在）。改成跟現在一樣的不收、版本號不動，免得白白讓別人的畫面過期。不看狀態：做完、放棄了的也改得了，放棄原因與被併進哪件原樣留著；存的狀態壞了的改不了。
 
-每次執行：AI 或程式每開始做一格，`runs` 表記一列（工作、執行編號、第幾格、第幾次進這一格、開始時間），離開那一格時同一筆寫入填上結束時間與結果。結果有七種：`passed`（過）、`failed`（不過）、`broken`（沒做完）、`children_done`（子工作都結束）、`cancelled`（取消；改版換回時叫停的那次也記這個，不記 `halted`，舊版的 AI 才不會收到「上一次做到一半」的提醒）、`lost`（工人不見了）、`halted`（被移出本週叫停），還沒結束的是空的。審查第幾輪看 `entry`，結論看 `result`。`step` 照工作現在用的那一版算；換版時程式把每一列改成新版的序號，改版換回時新版才有的格子對不到舊版，改成 10000 加新版序號（這是約定，資料檔不擋），免得跟舊版同序號的另一格撞在一起。同一列的 `worker`（借給哪個工人）、`lease_until`（幾點前要回報）、`beat_at`、`last_output_at`（AI 最後一次有輸出）、`present`（工人在不在）、`present_changed_at`、`worker_pid` 與 `worker_started`（借給的工人的主程序編號與啟動時間，控制程式重開後拿來認是不是同一支）、`account`（這次 AI 用的訂閱帳號，回報或結果第一次帶來時寫上，之後不再改；兩條路走同一句寫入）是記帳：走 `Handle::ledger`，只改還沒結束的那一列，不碰 `jobs`、版本號不加、不發通知。工人連續不見的那一格最多重派 3 次，第 4 次停下等你。
+每次執行：AI 或程式每開始做一格，`runs` 表記一列（工作、執行編號、第幾格、第幾次進這一格、開始時間），離開那一格時同一筆寫入填上結束時間與結果。結果有七種：`passed`（過）、`failed`（不過）、`broken`（沒做完）、`children_done`（子工作都結束）、`cancelled`（取消；改版換回時叫停的那次也記這個，不記 `halted`，舊版的 AI 才不會收到「上一次做到一半」的提醒）、`lost`（工人不見了）、`halted`（被移出本週叫停），還沒結束的是空的。審查第幾輪看 `entry`，結論看 `result`。`step` 換版時怎麼改見下面「工作換到步驟表另一版時」那段。同一列的 `worker`（借給哪個工人）、`lease_until`（幾點前要回報）、`beat_at`、`last_output_at`（AI 最後一次有輸出）、`present`（工人在不在）、`present_changed_at`、`worker_pid` 與 `worker_started`（借給的工人的主程序編號與啟動時間，控制程式重開後拿來認是不是同一支）、`account`（這次 AI 用的訂閱帳號，回報或結果第一次帶來時寫上，之後不再改；兩條路走同一句寫入）是記帳：走 `Handle::ledger`，只改還沒結束的那一列，不碰 `jobs`、版本號不加、不發通知。工人連續不見的那一格最多重派 3 次，第 4 次停下等你。
 
-工作換到步驟表另一版時（見「步驟表換版」），它每次執行那幾列的「第幾格」照格子名改成新版的序號（換回時改回來），它開過的子工作那一列的 `parent_step` 也一樣（子工作的修改次數跟著加 1）。新版拿掉的格子那幾列不改，子工作的 `parent_step` 也不改，序號可能剛好等於新版同位置的另一格；執行那幾列只影響「AI 上次是不是做到一半被收掉」的判斷，子工作那列只影響畫面把它標在哪一格。換版只通知大工作，畫面上正開著子工作的人下次按按鈕會因修改次數過期被擋一次，重新整理就好。
+工作換到步驟表另一版時（見「步驟表換版」），它每次執行那幾列的「第幾格」照格子名改成新版的序號（換回時改回來），它開過的子工作那一列的 `parent_step` 也一樣（子工作的修改次數跟著加 1）。新版拿掉的格子那幾列不改，子工作的 `parent_step` 也不改，序號可能剛好等於新版同位置的另一格。用 `upgrade undo` 換回改版換過的件時，新版才有的格子對不到舊版，那幾列改成 10000 加新版序號（這是約定，資料檔不擋），不會撞到舊版任何一格；執行那幾列只影響「AI 上次是不是做到一半被收掉」的判斷，子工作那列只影響畫面把它標在哪一格。換版只通知大工作，畫面上正開著子工作的人下次按按鈕會因修改次數過期被擋一次，重新整理就好。
 
 查一件工作的每次執行（這台機器沒有 `sqlite3` 指令，用 python3；唯讀開，不會改到檔）。在資料檔所在的資料夾跑，`DB`、`JOB` 換成你要查的檔名與工作編號：
 

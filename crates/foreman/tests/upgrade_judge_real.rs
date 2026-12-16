@@ -4,12 +4,13 @@
 //! 三支：
 //! 1. `real_claude_judges_six_small_cases`（`#[ignore]`）：經過 `foreman run --ai claude` 把改版工作跑到
 //!    「先看 AI 怎麼判」那關，讀每件的判斷。跑 FOREMAN_TEST_ROUNDS 輪（預設 3），每輪都成立才過；
-//!    過或不過都把題目指紋、日期、每輪各件判什麼寫進 tests/fixtures/upgrade_judge_real.txt（記「跑過」，不是「過了」）。
+//!    過或不過都把題目指紋、日期、每輪各件判什麼寫進 tests/fixtures/upgrade_judge_real.txt（記「跑過」，不是「過了」）；
+//!    一輪判斷都沒讀到（每輪都沒跑完）就不寫，免得沒真判過也記成跑過。
 //! 2. `the_judging_rules_catch_wrong_answers`：不叫 AI，拿寫好的判斷餵判定函式，對的要過、錯的要報。
 //! 3. `the_prompt_has_not_changed_since_the_last_real_run`：不叫 AI，算題目指紋跟上面那份紀錄比。
 //!
 //! GitHub 上只跑第 2、3 支：第 1 支要這台機器的訂閱登入，每輪叫一次表上寫的模型（opus）判斷，判錯被退回會多叫幾次，
-//! 一輪幾分鐘，而且結果每次不同。
+//! 結果每次不同。2026-12-16 實測 3 輪共 48 秒；每輪上限 10 分鐘，是留給判錯被退回重判幾次、opus 慢的時候。
 //! 誰在什麼時候跑第 1 支：改到 tables/prompts/upgrade-judge.md、tables/upgrade.toml（含判斷用的模型）、
 //! `foreman_core::upgrade::ANSWER_FORMAT` 的人，合併前在本機跑（沒跑第 3 支會紅）；改到 `foreman_core::upgrade::input`
 //! 裡判斷用的段落（逐格差異、每件停在哪、做得到的換法）的人也要跑，這半沒有程式守（步驟表多一個欄位不算）：
@@ -18,7 +19,9 @@
 //!
 //! 邊界：控制程式、工人、Claude Code、模型、改版用的表與題目檔都是 repo 裡真的；被改版的小表與 6 件舊工作是測試寫的，
 //! 舊工作的 AI 格子由測試在控制程式起來之前直接交「過」，不叫 AI。
-//! 硬性條件只有四條（見 `problems`）；其他判斷只印出來給人看。
+//! 硬性條件只有四條（見 `problems`）；其他判斷只印出來給人看。預設 3 輪：計畫訂的「連跑 3 輪都成立」，
+//! 只想確認改了題目還能跑時可以 FOREMAN_TEST_ROUNDS=1，但紀錄檔會寫 1 輪，PR 裡要說明。
+//! 保護不到：從資料檔讀判斷那段（`Got::from_row`）只有真跑那支會走到；題目指紋算整份改版用的表，只改註解也要重跑。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod claude_stage;
@@ -390,30 +393,37 @@ fn problems(got: &[Got]) -> Vec<String> {
 
 // ---- 第 1 支：真的叫 Claude Code ----
 
-/// 跑一輪：新的資料檔、開好 6 件、起控制程式，等改版工作停到先看那關，讀判斷。
+/// 跑一輪；中途任何一步 panic（含等太久）都變成這輪沒跑完，原文留著，後面的輪照跑、紀錄檔照寫。
 fn one_round(round: u32) -> Result<(String, Vec<Got>), String> {
+    match std::panic::catch_unwind(|| round_body(round)) {
+        Ok(r) => r,
+        Err(p) => Err(p
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_else(|| "panic（讀不出原因）".to_string())),
+    }
+}
+
+/// 新的資料檔、開好 6 件、起控制程式，等改版工作停到先看那關，讀判斷。
+fn round_body(round: u32) -> Result<(String, Vec<Got>), String> {
     let stage = Stage::new(&format!("upgrade-judge-{round}"));
     let (up, cases) = set_up(&stage.db);
     let _run = stage.run();
     let mut ended = None;
-    let waited = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        wait_within(
-            "改版工作停到先看 AI 怎麼判那關",
-            ROUND_LIMIT,
-            || match stage.status(up) {
-                Status::WaitingYou { step: 3, .. } => true,
-                Status::Running { .. } | Status::Ready { .. } => false,
-                other => {
-                    ended = Some(other);
-                    true
-                }
-            },
-            || stage.scene(up),
-        );
-    }));
-    if waited.is_err() {
-        return Err(format!("{ROUND_LIMIT:?} 內沒停到先看那關"));
-    }
+    wait_within(
+        "改版工作停到先看 AI 怎麼判那關",
+        ROUND_LIMIT,
+        || match stage.status(up) {
+            Status::WaitingYou { step: 3, .. } => true,
+            Status::Running { .. } | Status::Ready { .. } => false,
+            other => {
+                ended = Some(other);
+                true
+            }
+        },
+        || stage.scene(up),
+    );
     if let Some(other) = ended {
         return Err(format!(
             "改版工作沒停到先看那關，停在 {other:?}\n{}",
@@ -449,7 +459,12 @@ fn real_claude_judges_six_small_cases() {
     claude();
     let rounds: u32 = std::env::var("FOREMAN_TEST_ROUNDS")
         .ok()
-        .map(|r| r.parse().expect("FOREMAN_TEST_ROUNDS 要是正整數"))
+        .map(|r| {
+            r.parse()
+                .ok()
+                .filter(|n| *n >= 1)
+                .expect("FOREMAN_TEST_ROUNDS 要是正整數")
+        })
         .unwrap_or(3);
     let mut record = format!(
         "# tests/upgrade_judge_real.rs 第 1 支真跑後寫的，不要手改。\n# 第 3 支比對「指紋」那行；改了題目檔、改版用的表或答案格式就要重跑：\n#   {RERUN}\n指紋：{}\n日期：{}\n輪數：{rounds}\n",
@@ -457,8 +472,10 @@ fn real_claude_judges_six_small_cases() {
         today()
     );
     let mut failed = Vec::new();
+    let mut read_any = false;
     for round in 1..=rounds {
         let result = one_round(round);
+        read_any |= result.is_ok();
         let lines = match &result {
             Ok((summary, got)) => {
                 let bad = problems(got);
@@ -500,6 +517,11 @@ fn real_claude_judges_six_small_cases() {
             record.push('\n');
         }
     }
+    assert!(
+        read_any,
+        "一輪判斷都沒讀到，紀錄檔沒改：\n{}",
+        failed.join("\n")
+    );
     std::fs::write(record_path(), &record).unwrap();
     println!("\n已寫 {}", record_path().display());
     assert!(failed.is_empty(), "有輪不成立：\n{}", failed.join("\n"));
@@ -547,7 +569,16 @@ fn the_judging_rules_catch_wrong_answers() {
         ("move_back".to_string(), Some("mockup".to_string())),
         ("keep_old".to_string(), None),
     ];
-    assert_eq!(problems(&with(good(), unsure_back)), Vec::<String>::new());
+    assert_eq!(
+        problems(&with(good(), unsure_back.clone())),
+        Vec::<String>::new()
+    );
+    // 拿不準剛好 2 件：成立（上限是 2）。
+    let two_unsure = with(
+        with(good(), unsure_back),
+        got(Case::OnlyConfirmLeft, "unsure", None),
+    );
+    assert_eq!(problems(&two_unsure), Vec::<String>::new());
     // 每一列：改掉一件（或全部），要報出含這段字的問題。
     let mut unsure_keep = got(Case::AtCheck, "unsure", None);
     unsure_keep.choices = vec![
@@ -567,6 +598,10 @@ fn the_judging_rules_catch_wrong_answers() {
         .fold(good(), |all, c| with(all, got(*c, "unsure", None)));
     let mut missing = good();
     missing.pop();
+    let mut twice = good();
+    twice.push(got(Case::AtFinal, "keep_old", None));
+    let mut none = got(Case::AtFinal, "keep_old", None);
+    none.verdict = None;
     let cases: Vec<(&str, Vec<Got>, &str)> = vec![
         (
             "停在看計畫判退回",
@@ -591,6 +626,8 @@ fn the_judging_rules_catch_wrong_answers() {
         ("6 件全被程式改成拿不準", all_by_program, "不是 AI 自己判的"),
         ("拿不準 3 件", three_unsure, "最多 2 件"),
         ("少一件", missing, "沒有剛好一筆"),
+        ("同一件兩筆", twice, "沒有剛好一筆"),
+        ("有一件沒判", with(good(), none), "沒判"),
     ];
     for (what, all, want) in cases {
         let bad = problems(&all);
