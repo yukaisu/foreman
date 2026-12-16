@@ -509,7 +509,12 @@ fn beats_go_on_during_round_two() {
         2,
         &act("echo a > a.txt", &passed_with("[]")),
         &act(
-            r#"sleep 0.15; cp "$P/beat.json" "$P/beat-r2.json"; sleep 0.3"#,
+            // 先等回報再往上 2 次才抄：第 1 次可能是補正開始之前就在寫的，抄到它看不出補正那輪 AI 在不在。
+            // 抄完再等往上 3 次才交。等的是回報真的又寫了，不是固定秒數；每段最多試 500 次。
+            r#"n() { sed -n 's/.*"seq":\([0-9]*\).*/\1/p' "$P/beat.json"; }
+            more() { s=$(n); i=0; while [ "$(n)" -lt $((s + $1)) ] && [ $i -lt 500 ]; do sleep 0.01; i=$((i + 1)); done; }
+            i=0; while [ ! -f "$P/beat.json" ] && [ $i -lt 500 ]; do sleep 0.01; i=$((i + 1)); done
+            more 2; cp "$P/beat.json" "$P/beat-r2.json"; more 3"#,
             &passed_with(LIST_A),
         ),
     );

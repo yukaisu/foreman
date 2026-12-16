@@ -182,6 +182,23 @@ fn watch_beats(dir: &Path) -> Vec<Beat> {
     beats
 }
 
+/// 假 AI 做 1 秒、照 `rest` 演，回這段期間看到的回報。寫回報偶爾會被磁碟拖住一秒以上，1 秒裡看到的就不夠；
+/// 不到 `want` 份時改做 10 秒重來一次，第二次不管幾份都照回，由那一列自己判。只看份數、不看內容：內容錯了不重來。
+/// 代價：重來時時間放長、門檻不變，回報間隔整個變慢（例如不照派工單、每 0.6 秒才一次）這兩列就抓不到；
+/// 那個間隔由 9e、9f 兩列守。
+fn watch_work(name: &str, rest: &str, want: usize) -> Vec<Beat> {
+    let go = |ms: u32| {
+        let prompt = format!("fake: work {ms}\n{rest}");
+        watch_beats(&prepared(name, &order(&prompt, fake_ai())))
+    };
+    let beats = go(1000);
+    if beats.len() >= want {
+        beats
+    } else {
+        go(10_000)
+    }
+}
+
 fn assert_seq_rises(beats: &[Beat]) {
     assert!(beats.len() >= 3, "回報只有 {} 份", beats.len());
     assert!(
@@ -193,9 +210,11 @@ fn assert_seq_rises(beats: &[Beat]) {
 /// 7：維持連線不算有輸出。當成一般輸出的話「最後一次有輸出」會有值、這列紅。
 #[test]
 fn keep_alive_is_not_output() {
-    let prompt = "fake: work 1000\nfake: keep-alive-every 50\nfake: result none";
-    let dir = prepared("keep-alive", &order(prompt, fake_ai()));
-    let beats = watch_beats(&dir);
+    let beats = watch_work(
+        "keep-alive",
+        "fake: keep-alive-every 50\nfake: result none",
+        3,
+    );
     assert_seq_rises(&beats);
     assert!(
         beats.iter().all(|b| b.last_output_at.is_none()),
@@ -206,10 +225,12 @@ fn keep_alive_is_not_output() {
 /// 7b：有一般輸出時，「最後一次有輸出」跟著往後。
 #[test]
 fn real_output_moves_last_output_time() {
-    let prompt =
-        "fake: work 1000\nfake: keep-alive-every 50\nfake: output-every 100\nfake: result none";
-    let dir = prepared("output", &order(prompt, fake_ai()));
-    let beats = watch_beats(&dir);
+    let beats = watch_work(
+        "output",
+        "fake: keep-alive-every 50\nfake: output-every 100\nfake: result none",
+        // 每 0.05 秒一份、每 0.1 秒一行輸出：看到 10 份時一定已經有過輸出。
+        10,
+    );
     assert_seq_rises(&beats);
     assert!(
         beats.iter().any(|b| b.last_output_at.is_some()),

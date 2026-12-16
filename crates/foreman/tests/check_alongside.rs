@@ -22,8 +22,9 @@ use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use worker_common::{prefix_before_start, temp_dir};
+use worker_common::{prefix_before_start, temp_dir, wait_until};
 
 /// 正式工作的題目：假扮的 Claude Code 看到 `go.txt` 就一直等那個檔出現，兩邊工人才會同時活著一段時間。
 const WAIT_PROMPT: &str = "等 go.txt 出現再交";
@@ -135,11 +136,14 @@ impl Drop for Scene {
 struct Running {
     child: Child,
     lines: Arc<Mutex<Vec<String>>>,
+    /// 收標準輸出與錯誤輸出的那兩條執行緒：行程結束後等它們讀完最後幾行。
+    readers: Vec<JoinHandle<()>>,
 }
 
 impl From<Child> for Running {
     fn from(mut child: Child) -> Running {
         let lines = Arc::new(Mutex::new(Vec::new()));
+        let mut readers = Vec::new();
         let out = child.stdout.take().unwrap();
         let err = child.stderr.take().unwrap();
         for pipe in [
@@ -147,17 +151,32 @@ impl From<Child> for Running {
             Box::new(err) as Box<dyn std::io::Read + Send>,
         ] {
             let sink = Arc::clone(&lines);
-            std::thread::spawn(move || {
+            readers.push(std::thread::spawn(move || {
                 for l in BufReader::new(pipe).lines().map_while(Result::ok) {
                     sink.lock().unwrap().push(l);
                 }
-            });
+            }));
         }
-        Running { child, lines }
+        Running {
+            child,
+            lines,
+            readers,
+        }
     }
 }
 
 impl Running {
+    /// 行程已經結束：等兩條執行緒把管道裡剩下的讀完，之後 `text` 就是它印的全部。
+    /// 前提：行程結束後沒有別的程式還握著它的輸出（例如它起的子程序活得比它久），
+    /// 不然讀的一方等不到結尾，10 秒後在這裡紅；碰到時先查是誰握著，不要加長上限。
+    fn read_all(&self) {
+        wait_until(
+            Duration::from_secs(10),
+            "讀完結束前印的最後幾行",
+            || self.readers.iter().all(JoinHandle::is_finished),
+        );
+    }
+
     fn text(&self) -> String {
         self.lines.lock().unwrap().join("\n")
     }
@@ -188,7 +207,7 @@ impl Running {
         let until = Instant::now() + limit;
         while Instant::now() < until {
             if let Some(s) = self.child.try_wait().unwrap() {
-                std::thread::sleep(Duration::from_millis(200));
+                self.read_all();
                 return s.code();
             }
             std::thread::sleep(Duration::from_millis(50));

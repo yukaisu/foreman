@@ -179,6 +179,8 @@ fn ignore_term_survives_sigterm_and_dies_on_kill() {
         .unwrap()
         .success();
     assert!(ok);
+    // 固定等：證明「收到 SIGTERM 不會死」，等的是不該發生的事，沒有訊號可以等到。
+    // 500 毫秒遠大於一般程式收到 SIGTERM 到結束的時間（幾毫秒）。機器慢時只會看得比較鬆，不會冤枉變紅。
     std::thread::sleep(Duration::from_millis(500));
     assert!(
         fake.child.try_wait().unwrap().is_none(),
@@ -488,6 +490,8 @@ impl Drop for Live {
 fn conversation_opened_only_after_the_prompt_arrives() {
     let cwd = temp_dir("fake-ai-session-late");
     let mut live = Live::start(&cwd, &["--session-id", "X-3"]);
+    // 固定等：證明題目送進去前不印，等的是不該發生的事，沒有訊號可以等到。
+    // 300 毫秒夠假 AI 起來、寫錯時印出那一行。機器慢時只會看得比較鬆，不會冤枉變紅。
     assert_eq!(live.next(Duration::from_millis(300)), None);
     live.send_prompt("fake: result passed");
     let first = live.next(Duration::from_secs(5)).unwrap();

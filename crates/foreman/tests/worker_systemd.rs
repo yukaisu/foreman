@@ -254,6 +254,9 @@ fn procs_gives_the_main_process_right_after_start_and_it_does_not_change() {
     assert_eq!(got.pid, main_pid(&scene.unit()));
     assert!(alive_pid(got.pid), "主程序 {} 不在", got.pid);
     assert!(got.started > 0);
+    // 固定等：證明隔一段時間再問，主程序編號與起的時間都不變，等的是不該發生的變化，沒有訊號可以等到。
+    // 寫錯時（例如把「問的時間」當成起的時間）隔多久再問都會不同，500 毫秒只是讓兩次問明顯錯開。
+    // 機器慢時只會隔得更久，不會冤枉變紅。
     std::thread::sleep(Duration::from_millis(500));
     let again = ask_system("問主程序", || scene.sys.procs(&scene.unit()));
     assert_eq!(again.get(&scene.unit()), Some(&got), "隔一下再問變了");
