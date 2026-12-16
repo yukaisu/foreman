@@ -16,11 +16,16 @@ jobs:
     # 草稿 PR 整關跳過（不佔機器），AI 改到一半那幾次靠本機跑；標成可以審、合進 main 才跑。
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
-    # 正常約 4 分到 4 分 40 秒（測試檔同時跑；一個一個跑要約 10 分鐘），GitHub 的機器有快有慢，同樣內容會差 30 秒左右；
+    # 正常約 3 分半到 4 分 20 秒（測試檔同時跑），GitHub 的機器有快有慢，同樣內容會差 40 秒以上；
     # 設 15 是卡住時不要吃到預設的 6 小時。
-    # 測試那步約 3 分半：編譯約 1 分鐘，其餘是跑測試；最慢的三個測試檔是 cli_run_claude、check_alongside、claude_check，各 70～95 秒。
+    # 測試那步約 2 分 45 秒：編譯約 40 秒，其餘是跑測試；最慢的測試檔是 claude_check（約 70 秒，其中 60 秒是真的要等），
+    # 再來是 run_and_worker_kill、swap_kill、stuck_hundred，各約 50 秒。
     # 又超過 5 分鐘時，先看「測試」那步每行的秒數找出變慢的那個測試檔；加快取只省得到外部套件那十幾秒的編譯。
     timeout-minutes: 15
+    env:
+      # 測試執行檔只留行號：紅的時候照樣看得到哪個檔哪一行，每個測試執行檔連結時少寫很多東西，編譯少約三成。
+      # 要在 GitHub 的機器上用除錯器看變數時才拿掉。本機照這份跑時不必設，結果一樣。
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
