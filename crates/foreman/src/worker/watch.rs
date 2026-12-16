@@ -187,6 +187,9 @@ pub struct Config {
     pub collect: CollectKind,
     /// 派工單裡「AI 說過時，要不要拿它交的改檔清單對取回的清單」（`compare.rs`）。
     pub check_files: bool,
+    /// 派工單裡「AI 交了結果後最多再等它多久」（毫秒）；`None` 用工人的預設（`run.rs` 的 `WAIT_AFTER_RESULT`）。
+    /// 只有版本檢查的測試會給值（`cmd_claude_check::short_linger_ms`）。
+    pub wait_after_result_ms: Option<u64>,
     /// 工人多久回報一次。
     pub beat_every: Duration,
     /// 多久沒回報算過期。
@@ -230,6 +233,7 @@ impl Config {
             // 程序行為的那幾項關掉（那幾項不驗列清單，第 1 項還有檢查程式自己放進 AI 資料夾的檔）。
             // 改成 false 的話 tests/watch_tick.rs 第 41 列會紅。
             check_files: true,
+            wait_after_result_ms: None,
             // 畫面上「多久沒動」跟著回報走，10 秒夠細；一次回報是換掉一個小檔。量到換檔拖慢機器再調大。
             beat_every: Duration::from_secs(10),
             // 等於連漏 6 次回報。被砍掉的工人靠每秒問系統 1～2 秒就發現，租約只管卡住沒死的，寬一點沒關係。
@@ -842,7 +846,7 @@ impl<V: Services> Watcher<V> {
             },
             opened_at,
             interrupted,
-            wait_after_result_ms: None,
+            wait_after_result_ms: self.config.wait_after_result_ms,
             account_limit_ms: None,
             collect: self.config.collect,
             check_files: self.config.check_files,

@@ -88,6 +88,9 @@ impl Scene {
 
     fn cmd(&self) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_foreman"));
+        // 第 6 項（交了結果還留著背景程式，等滿才收）正式等 60 秒，這個檔只驗「驗過才用、換版、被砍後重來」，
+        // 等多久不影響，縮成 3 秒；守真的 60 秒的是 tests/claude_check.rs。開關沒生效時下面查第 6 項秒數的那支會紅。
+        c.env("FOREMAN_TEST_LINGER_MS", "3000");
         c.env("HOME", &self.dir)
             .env_remove("XDG_DATA_HOME")
             .env("PATH", self.path());
@@ -416,6 +419,21 @@ fn nothing_verified_checks_first_then_uses_the_copy() {
     );
     let text = run.text();
     assert!(text.contains("驗 2.1.346：過了"), "{text}");
+    // 測試帶了 FOREMAN_TEST_LINGER_MS=3000：第 6 項那行印的秒數要少於 60，不然開關沒生效、又回到真的等 60 秒。
+    let six = text
+        .lines()
+        .find(|l| l.starts_with("驗 2.1.346： 6 "))
+        .unwrap_or_else(|| panic!("沒印第 6 項：\n{text}"));
+    let secs: u64 = six
+        .trim_end()
+        .strip_suffix(" 秒")
+        .and_then(|l| l.rsplit(' ').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("第 6 項那行讀不到秒數：{six}"));
+    assert!(
+        secs < 60,
+        "FOREMAN_TEST_LINGER_MS 沒生效，第 6 項等了 {secs} 秒：{six}"
+    );
     assert!(
         text.contains(&format!(
             "驗過的那一份：{}",
@@ -511,7 +529,8 @@ fn killed_during_the_check_leftovers_are_swept_at_next_start() {
     let s = Scene::new("kill");
     let fake = fake_claude(&s.bin, "good");
     let mut run = s.run();
-    // 第 6 項交了結果還要等 60 秒才收：那段期間一定有驗的工人活著。
+    // 第 6 項交了結果還要再等 3 秒才收（`cmd` 帶的 FOREMAN_TEST_LINGER_MS；正式是 60 秒），緊接著第 5 項跑；
+    // 砍之前由 `wait_checkers` 等到真的有驗的工人活著，不靠那幾秒夠長。
     run.wait_line("驗 2.1.346： 5 ", Duration::from_secs(300));
     s.wait_checkers(&run);
     run.signal("KILL");

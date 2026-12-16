@@ -176,6 +176,26 @@ fn rounds(summary: &str) -> usize {
         .unwrap_or_else(|| panic!("總結行讀不出輪數：{summary}"))
 }
 
+/// 印出來的每一輪：「第 N 輪：…」那行與它底下的錯。沒做事、只因為「問不到系統」才印的輪不算：
+/// 機器忙時系統偶爾一輪回不過來，控制程式本來就該印出來，數「哪幾輪有印」的測試要驗的不是它。
+fn rounds_printed(lines: &[String]) -> Vec<Vec<&str>> {
+    let mut all: Vec<Vec<&str>> = Vec::new();
+    for l in lines {
+        if l.starts_with("第 ") {
+            all.push(vec![l]);
+        } else if let (Some(round), true) = (all.last_mut(), l.starts_with("  錯：")) {
+            round.push(l);
+        }
+    }
+    let system_only = |r: &Vec<&str>| {
+        r[0].contains("沒做事")
+            && r.len() > 1
+            && r[1..].iter().all(|e| e.starts_with("  錯：問不到系統"))
+    };
+    all.retain(|r| !system_only(r));
+    all
+}
+
 /// 示範表的工作跑完三格之後，再放控制程式空巡 `idle`，送 `sig` 停下。回資料夾與它印的每一行。
 fn demo_run(sig: &str, idle: Duration) -> (PathBuf, Vec<String>) {
     let dir = temp_dir(&format!("demo-{sig}"));
@@ -240,7 +260,7 @@ fn demo_job_prints_only_busy_rounds_and_stops_after_the_round() {
         );
         assert!(last.contains("做了 3 筆"), "{last}");
         assert!(last.contains("；最慢那輪：系統指令 "), "{last}");
-        let printed = lines.iter().filter(|l| l.starts_with("第 ")).count();
+        let printed = rounds_printed(&lines).len();
         assert_eq!(printed, 3, "只有做事的三輪印一行：{lines:#?}");
         assert!(rounds(last) > printed, "沒事做的輪也要算進總數：{lines:#?}");
         let keys = std::fs::read_to_string(&ledger).unwrap();
@@ -513,7 +533,12 @@ fn the_same_error_is_printed_once_until_it_changes() {
             t.to_str().unwrap(),
         ),
     );
-    let errors = |ls: &[String]| ls.iter().filter(|l| l.starts_with("  錯：")).count();
+    // 只數流水帳的錯：「問不到系統」那行為什麼不算，見 `rounds_printed`。
+    let errors = |ls: &[String]| {
+        ls.iter()
+            .filter(|l| l.starts_with("  錯：") && l.contains("流水帳"))
+            .count()
+    };
     run.wait_for("第一個錯", |ls| errors(ls) == 1);
     // 固定等：證明同一個錯不重印，等的是一件不該發生的事，沒有訊號可以等到。
     // 600 毫秒是巡查間隔（100 毫秒）的 6 倍，寫錯時（每輪都印）會多印好幾行。
@@ -537,12 +562,15 @@ fn the_same_error_is_printed_once_until_it_changes() {
     let lines = run.lines();
     assert_eq!(status.code(), Some(0));
     assert_eq!(errors(&lines), 2, "{lines:#?}");
-    let errs: Vec<&String> = lines.iter().filter(|l| l.starts_with("  錯：")).collect();
+    let errs: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.starts_with("  錯：") && l.contains("流水帳"))
+        .collect();
     assert!(errs[0].contains("讀不了流水帳"), "{errs:?}");
     assert!(errs[1].contains("流水帳第 1 行讀不懂"), "{errs:?}");
-    let rounds_printed: Vec<&String> = lines.iter().filter(|l| l.starts_with("第 ")).collect();
-    assert_eq!(rounds_printed.len(), 2, "只在錯換了的那兩輪印：{lines:#?}");
-    assert!(rounds_printed[0].contains("沒做事"), "{lines:#?}");
+    let printed = rounds_printed(&lines);
+    assert_eq!(printed.len(), 2, "只在錯換了的那兩輪印：{lines:#?}");
+    assert!(printed[0][0].contains("沒做事"), "{lines:#?}");
 }
 
 /// 印的規則，直接餵 `Report`。

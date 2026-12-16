@@ -14,10 +14,10 @@ mod worker_common;
 use claude_fake::{fake_claude, take_lock_retrying};
 use foreman::claude_versions::{Paths, read_record};
 use foreman::cmd_claude_check::{
-    CRITERIA, ITEM_LIMIT, Item, SAID_LIMIT, Setup, TITLES, Verdict, ask_version_retrying,
-    check_print, environment_trouble, items, judge_changes, judge_compact, judge_criteria,
-    judge_environ, judge_escape, judge_handback, judge_linger, judge_said, judge_uv, judge_you,
-    overall, sleeper_unit, verify, verify_items,
+    CRITERIA, ITEM_LIMIT, Item, LINGER_WINDOW, SAID_LIMIT, Setup, TITLES, Verdict,
+    ask_version_retrying, check_print, environment_trouble, items, judge_changes, judge_compact,
+    judge_criteria, judge_environ, judge_escape, judge_handback, judge_linger, judge_said,
+    judge_uv, judge_you, overall, sleeper_unit, verify, verify_items,
 };
 use foreman::worker::message::{
     AiError, Change, FilesCheck, FilesSaid, Finish, Outcome, SaidCheck, SaidFile, Verdict as Check,
@@ -132,22 +132,25 @@ fn uv_rules() {
 #[test]
 fn linger_rules() {
     assert_eq!(
-        judge_linger(Some(0), 61_000, true),
+        judge_linger(Some(0), 61_000, true, LINGER_WINDOW),
         Item::Passed { note: None }
     );
     assert!(matches!(
-        judge_linger(Some(0), 59_000, true),
+        judge_linger(Some(0), 59_000, true, LINGER_WINDOW),
         Item::Failed(_)
     ));
     assert!(matches!(
-        judge_linger(Some(0), 91_000, true),
+        judge_linger(Some(0), 91_000, true, LINGER_WINDOW),
         Item::Failed(_)
     ));
     assert!(matches!(
-        judge_linger(Some(0), 61_000, false),
+        judge_linger(Some(0), 61_000, false, LINGER_WINDOW),
         Item::Failed(_)
     ));
-    assert!(matches!(judge_linger(None, 61_000, true), Item::Failed(_)));
+    assert!(matches!(
+        judge_linger(None, 61_000, true, LINGER_WINDOW),
+        Item::Failed(_)
+    ));
 }
 
 /// 第 7 項：恰好三筆才過；(b) 一筆都沒有算沒驗成；多、少、種類不對算沒過。
