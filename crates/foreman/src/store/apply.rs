@@ -47,15 +47,18 @@
 //!   改條件不動狀態，所以不收尾在跑的那一次執行。
 
 use super::{
-    Act, Actor, Applied, BLANK, By, Edit, EditAct, EffectId, JobId, Millis, Move, MoveAct,
-    SWITCH_HOWS, StoreError, SwitchAct, SwitchBack, SwitchHow,
+    Act, Actor, Applied, BLANK, By, Changed, CheckResult, Edit, EditAct, EffectId, ITEM_OUTCOMES,
+    JobId, Millis, Move, MoveAct, SWITCH_HOWS, StoreError, SwitchAct, SwitchBack, SwitchHow,
+    UpgradeDone, UpgradeWrite, Words,
 };
+use foreman_core::criteria::Report;
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
 use foreman_core::place::{self, Place};
 use foreman_core::snapshot::{self, Frozen};
 use foreman_core::start::{self, Gate};
 use foreman_core::switch::{self, How};
-use foreman_core::table::Table;
+use foreman_core::table::{Table, Value};
+use foreman_core::upgrade::Verdict;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::BTreeMap;
 
@@ -115,20 +118,27 @@ pub(super) struct Trail<'a> {
 /// 任何一步不過，交易整筆丟掉，什麼都沒寫。
 pub(super) fn apply(conn: &mut Connection, now: Millis, act: &Act) -> Result<Applied, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let row = load(&tx, act.job)?;
+    let applied = apply_in(&tx, now, act)?;
+    tx.commit()?;
+    Ok(applied)
+}
+
+/// `apply` 寫進外面開好的交易、不提交：改版工作的寫入把格子的結果跟它要記的東西放同一筆。
+fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreError> {
+    let row = load(tx, act.job)?;
     let computed = match act.event {
         // 巡查送的開始：等開始、能往下走、要等的都好了才收；檢查跟寫入同一筆交易。
         Event::Start if act.actor == Actor::Program => {
-            program_gate(&tx, &row, now).and_then(|gate| match gate {
-                Gate::Go => walk(&tx, &row, &act.event).map(|w| change_of(&row, w)),
+            program_gate(tx, &row, now).and_then(|gate| match gate {
+                Gate::Go => walk(tx, &row, &act.event).map(|w| change_of(&row, w)),
                 Gate::Wait | Gate::Cancelled { .. } => Err(StoreError::Refused(Refusal::NotNow)),
             })
         }
         // 巡查送的「要等的被取消」：現在算出來的被取消件數要一樣才收。
         Event::AfterCancelled { count } if act.actor == Actor::Program => {
-            program_gate(&tx, &row, now).and_then(|gate| match gate {
+            program_gate(tx, &row, now).and_then(|gate| match gate {
                 Gate::Cancelled { count: n } if n == count => {
-                    walk(&tx, &row, &act.event).map(|w| change_of(&row, w))
+                    walk(tx, &row, &act.event).map(|w| change_of(&row, w))
                 }
                 _ => Err(StoreError::Refused(Refusal::NotNow)),
             })
@@ -148,9 +158,9 @@ pub(super) fn apply(conn: &mut Connection, now: Millis, act: &Act) -> Result<App
         Event::Lost { .. } if act.actor != Actor::Program => {
             Err(StoreError::Refused(Refusal::NotNow))
         }
-        _ => walk(&tx, &row, &act.event).map(|w| change_of(&row, w)),
+        _ => walk(tx, &row, &act.event).map(|w| change_of(&row, w)),
     };
-    commit(tx, now, act.job, act.actor, &row, computed)
+    checked(tx, now, act.job, act.actor, &row, computed)
 }
 
 /// `apply` 收下的事寫回原本的去處與按過開始（照表走不改去處）。
@@ -267,6 +277,20 @@ fn commit(
     row: &Loaded,
     computed: Result<Change, StoreError>,
 ) -> Result<Applied, StoreError> {
+    let applied = checked(&tx, now, job, actor, row, computed)?;
+    tx.commit()?;
+    Ok(applied)
+}
+
+/// `commit` 不提交的那一段：比版本號、寫入。
+fn checked(
+    tx: &Transaction,
+    now: Millis,
+    job: JobId,
+    actor: Actor,
+    row: &Loaded,
+    computed: Result<Change, StoreError>,
+) -> Result<Applied, StoreError> {
     let expected = actor.seen().unwrap_or(row.version);
     let stale = StoreError::Stale {
         job,
@@ -286,8 +310,7 @@ fn commit(
         None if expected != row.version => return Err(stale),
         None => parse_state(row)?,
     };
-    let (version, place, started) = write(&tx, now, job, expected, actor, change)?.ok_or(stale)?;
-    tx.commit()?;
+    let (version, place, started) = write(tx, now, job, expected, actor, change)?.ok_or(stale)?;
     Ok(Applied {
         version,
         job: job_now,
@@ -911,7 +934,15 @@ pub(super) fn switch_table(
     act: &SwitchAct,
 ) -> Result<Applied, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let row = load(&tx, act.job)?;
+    let (applied, _) = switch_in(&tx, now, act)?;
+    tx.commit()?;
+    Ok(applied)
+}
+
+/// `switch_table` 寫進外面開好的交易、不提交，另回這筆換版紀錄的編號（改版工作記在它換的那件上）。
+/// 回錯時不保證交易裡什麼都沒寫（改每次執行的序號在比修改次數之後）：外面要丟掉整筆或退回存檔點。
+fn switch_in(tx: &Transaction, now: Millis, act: &SwitchAct) -> Result<(Applied, i64), StoreError> {
+    let row = load(tx, act.job)?;
     let stale = StoreError::Stale {
         job: act.job,
         current: row.version,
@@ -920,7 +951,7 @@ pub(super) fn switch_table(
     if act.seen != row.version {
         return Err(stale);
     }
-    let old = frozen(&tx, &row.fingerprint)?;
+    let old = frozen(tx, &row.fingerprint)?;
     let job = parse_state(&row)?;
     let name = old.table.name.clone();
     let to_fp: Option<String> = tx
@@ -934,14 +965,14 @@ pub(super) fn switch_table(
         name,
         version: act.to,
     })?;
-    let new = frozen(&tx, &to_fp)?;
+    let new = frozen(tx, &to_fp)?;
     let refuse = |problems: Vec<String>| StoreError::SwitchRefused {
         job: act.job,
         problems,
     };
     // 巡查還沒開完的這一批子工作：那筆要做的事帶的是舊序號，換了就對不上、再也開不出來。
     if let Status::WaitingChildren { run, .. } = job.status
-        && pending_children(&tx, act.job, run)?
+        && pending_children(tx, act.job, run)?
     {
         return Err(refuse(vec![
             "巡查還沒開完這一批子工作，等它開好再換".to_string(),
@@ -981,7 +1012,7 @@ pub(super) fn switch_table(
             None
         }
     };
-    let rows = renumber(&tx, now, act.job, &plan.steps)?;
+    let rows = renumber(tx, now, act.job, &plan.steps)?;
     let change = Change {
         state: Some(d.job.clone()),
         place: row.place,
@@ -999,7 +1030,7 @@ pub(super) fn switch_table(
     };
     let actor = actor_of(act.by, act.seen);
     let (version, place, started) =
-        write(&tx, now, act.job, row.version, actor, change)?.ok_or(stale)?;
+        write(tx, now, act.job, row.version, actor, change)?.ok_or(stale)?;
     let w = SwitchRow {
         job: act.job,
         to_fp: &to_fp,
@@ -1010,14 +1041,16 @@ pub(super) fn switch_table(
         why: act.why.as_str(),
         by: act.by,
     };
-    record_switch(&tx, now, &row, &w)?;
-    tx.commit()?;
-    Ok(Applied {
-        version,
-        job: d.job,
-        place,
-        started,
-    })
+    let id = record_switch(tx, now, &row, &w)?;
+    Ok((
+        Applied {
+            version,
+            job: d.job,
+            place,
+            started,
+        },
+        id,
+    ))
 }
 
 /// 這一次執行的「開子工作」那筆要做的事還沒做完。
@@ -1217,4 +1250,230 @@ pub(super) fn switch_back(
         place,
         started,
     })
+}
+
+/// 改版工作三格程式動作的寫入，同一筆交易：先記那一格要記的東西，再把格子的結果（過、不過）送給改版工作那件
+/// （`apply_in`，比執行編號）；改版工作換了執行編號、已經結束、不在本週，整筆丟掉、回 `Refused`。
+/// 換別件（apply）走 `switch_in`，每件包在自己的存檔點裡：被拒絕就退回那件的存檔點、記成沒換，其他件照常；
+/// 資料檔本身的錯整筆丟掉。
+pub(super) fn upgrade(
+    conn: &mut Connection,
+    now: Millis,
+    w: &UpgradeWrite,
+) -> Result<UpgradeDone, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut switched = Vec::new();
+    let (job, event) = match w {
+        UpgradeWrite::List {
+            job,
+            run,
+            items,
+            preview,
+            summary,
+            judge,
+        } => {
+            for it in items {
+                let outcome = if it.running {
+                    ITEM_OUTCOMES[1]
+                } else {
+                    ITEM_OUTCOMES[0]
+                };
+                let listed = serde_json::to_string(&it.listed).map_err(json_error)?;
+                tx.execute(
+                    "INSERT OR IGNORE INTO upgrade_items \
+                     (upgrade, target, from_version, from_fp, listed, cell, outcome) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        job,
+                        it.target,
+                        it.from_version,
+                        it.from_fp,
+                        listed,
+                        it.cell,
+                        outcome
+                    ],
+                )?;
+            }
+            tx.execute(
+                "UPDATE upgrades SET preview = coalesce(preview, ?2), \
+                 summary = coalesce(?3, summary) WHERE job_id = ?1",
+                params![job, preview, summary],
+            )?;
+            let facts = BTreeMap::from([("judge".to_string(), Value::Int(*judge))]);
+            let event = Event::Passed {
+                run: *run,
+                facts,
+                children: None,
+                report: Report::default(),
+            };
+            (*job, event)
+        }
+        UpgradeWrite::Check {
+            job,
+            run,
+            entry,
+            failed,
+            verdicts,
+            summary,
+            result,
+        } => {
+            // 同一次進格被砍重做時，這次已經記過就不再記：判錯次數不多算。
+            for (target, problem) in failed {
+                tx.execute(
+                    "UPDATE upgrade_items SET problem = ?3, failed_at = CASE \
+                     WHEN EXISTS (SELECT 1 FROM json_each(failed_at) WHERE value = ?4) THEN failed_at \
+                     ELSE json_insert(failed_at, '$[#]', ?4) END \
+                     WHERE upgrade = ?1 AND target = ?2",
+                    params![job, target, problem, entry],
+                )?;
+            }
+            for v in verdicts {
+                tx.execute(
+                    "UPDATE upgrade_items SET verdict = ?3, back_to = ?4, reason = ?5, choices = ?6, \
+                     problem = ?7 WHERE upgrade = ?1 AND target = ?2",
+                    params![
+                        job, v.target, v.verdict, v.back_to, v.reason, v.choices, v.problem
+                    ],
+                )?;
+            }
+            if summary.is_some() {
+                tx.execute(
+                    "UPDATE upgrades SET summary = ?2 WHERE job_id = ?1",
+                    params![job, summary],
+                )?;
+            }
+            let event = match result {
+                CheckResult::Pass { stop } => Event::Passed {
+                    run: *run,
+                    facts: BTreeMap::from([("stop".to_string(), Value::Bool(*stop))]),
+                    children: None,
+                    report: Report::default(),
+                },
+                CheckResult::Fail { reason } => Event::Failed {
+                    run: *run,
+                    reason: reason.clone(),
+                },
+            };
+            (*job, event)
+        }
+        UpgradeWrite::Apply { job, run } => {
+            switched = apply_items(&tx, now, *job)?;
+            let event = Event::Passed {
+                run: *run,
+                facts: BTreeMap::new(),
+                children: None,
+                report: Report::default(),
+            };
+            (*job, event)
+        }
+    };
+    let act = Act {
+        job,
+        event,
+        actor: Actor::Program,
+    };
+    let applied = apply_in(&tx, now, &act)?;
+    tx.commit()?;
+    Ok(UpgradeDone { applied, switched })
+}
+
+/// apply：逐件照判斷換。每件先看它現在用的還是不是列出那一刻的版本：不是（你在看判斷時手動換過）記
+/// `switched_by_hand`；判照舊、拿不準的記 `kept`、`unsure`；要換的，現在的狀態跟列出那一刻比
+/// （步驟狀態、進格次數、資料、退回原因；改標題、主線、去處不算動過）一樣才換，不一樣或換不過去記 `moved`。
+/// 已經有結果的跳過：被砍重來不換兩次。列出時 AI 正在跑的（`running`）刻意不碰、不再判，要換用 `job switch`。
+/// 換不過去（`switch_in` 被拒）只退回那件的存檔點、記 `moved`，同一批其他件照換。
+fn apply_items(tx: &Transaction, now: Millis, job: JobId) -> Result<Vec<Changed>, StoreError> {
+    let to: i64 = tx.query_row(
+        "SELECT to_version FROM upgrades WHERE job_id = ?1",
+        [job],
+        |r| r.get(0),
+    )?;
+    type Pending = (
+        JobId,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let mut stmt = tx.prepare(
+        "SELECT target, from_fp, listed, verdict, back_to, reason FROM upgrade_items \
+         WHERE upgrade = ?1 AND outcome = ?2 ORDER BY target",
+    )?;
+    let pending = stmt
+        .query_map(params![job, ITEM_OUTCOMES[0]], |r| Pending::try_from(r))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let [_, _, applied, kept, unsure, moved, by_hand] = ITEM_OUTCOMES;
+    let mut switched = Vec::new();
+    for (target, from_fp, listed, verdict, back_to, reason) in pending {
+        let mark = |outcome: &str, problem: Option<String>, switch_id: Option<i64>| {
+            tx.execute(
+                "UPDATE upgrade_items SET outcome = ?3, problem = coalesce(?4, problem), switch_id = ?5 \
+                 WHERE upgrade = ?1 AND target = ?2",
+                params![job, target, outcome, problem, switch_id],
+            )
+        };
+        let row = load(tx, target)?;
+        if row.fingerprint != from_fp {
+            mark(by_hand, None, None)?;
+            continue;
+        }
+        let how = match verdict.as_deref().and_then(Verdict::parse) {
+            Some(Verdict::MoveOn) => SwitchHow::MoveOn,
+            Some(Verdict::MoveBack) => match back_to {
+                Some(to) => SwitchHow::MoveBack { to },
+                None => {
+                    mark(unsure, Some("判斷沒寫退回哪一格".to_string()), None)?;
+                    continue;
+                }
+            },
+            Some(Verdict::KeepOld) => {
+                mark(kept, None, None)?;
+                continue;
+            }
+            Some(Verdict::Unsure) | None => {
+                mark(unsure, None, None)?;
+                continue;
+            }
+        };
+        let then: Job = serde_json::from_str(&listed).map_err(|e| StoreError::BadState {
+            job,
+            detail: format!("改版的工作 {target} 列出時的狀態：{e}"),
+        })?;
+        let now_job = parse_state(&row)?;
+        let same = now_job.status == then.status
+            && now_job.entries == then.entries
+            && now_job.facts == then.facts
+            && now_job.feedback == then.feedback;
+        if !same {
+            mark(moved, Some("判斷後動過，沒換".to_string()), None)?;
+            continue;
+        }
+        let why = format!("改版工作 {job}：{}", reason.unwrap_or_default());
+        let act = SwitchAct {
+            job: target,
+            to,
+            how,
+            why: Words::new(&why).unwrap_or_else(|| Words(format!("改版工作 {job}"))),
+            seen: row.version,
+            by: By::Program,
+        };
+        tx.execute_batch("SAVEPOINT upgrade_one")?;
+        match switch_in(tx, now, &act) {
+            Ok((a, id)) => {
+                tx.execute_batch("RELEASE upgrade_one")?;
+                mark(applied, None, Some(id))?;
+                switched.push(Changed {
+                    job: target,
+                    version: a.version,
+                });
+            }
+            Err(e @ (StoreError::Db(_) | StoreError::Io(_))) => return Err(e),
+            Err(e) => {
+                tx.execute_batch("ROLLBACK TO upgrade_one; RELEASE upgrade_one")?;
+                mark(moved, Some(format!("換不過去：{e}")), None)?;
+            }
+        }
+    }
+    Ok(switched)
 }

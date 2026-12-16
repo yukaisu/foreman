@@ -31,6 +31,7 @@ use foreman::store::{
     Act, Actor, Applied, By, EffectId, JobId, Millis, MoveAct, NewJob, OpenChildren, Opened,
     Opening, Read, StoreError,
 };
+use foreman::store::{UpgradeDone, UpgradeWrite};
 use foreman_core::decide::{Event, Status, Why};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -358,6 +359,9 @@ impl Store for Counting {
     }
     fn move_job(&self, act: MoveAct) -> Result<Applied, StoreError> {
         self.inner.move_job(act)
+    }
+    fn upgrade(&self, _: UpgradeWrite) -> Result<UpgradeDone, StoreError> {
+        Err(StoreError::Db("這支測試不走改版工作".to_string()))
     }
 }
 

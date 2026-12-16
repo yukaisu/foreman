@@ -22,8 +22,9 @@
 use super::schema;
 use super::{
     Act, Applied, By, Changed, DropTrial, Dropped, EditAct, EffectId, JobId, Ledger, LedgerAct,
-    Millis, MoveAct, NewJob, OpenChildren, Opened, Opening, Publish, PublishOutcome, Published,
-    StoreError, SwitchAct, SwitchBack, TableRefusal, Words, apply,
+    Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, Publish, PublishOutcome,
+    Published, StoreError, SwitchAct, SwitchBack, TableRefusal, UPGRADE_TABLE, UpgradeDone,
+    UpgradeOpening, UpgradeWrite, Words, apply,
 };
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
@@ -53,6 +54,11 @@ enum Request {
     /// 換到步驟表另一版、換回（規則在 `apply.rs` 的 `switch_table`、`switch_back`）。
     Switch(Box<SwitchAct>, SyncSender<Result<Applied, StoreError>>),
     SwitchBack(Box<SwitchBack>, SyncSender<Result<Applied, StoreError>>),
+    /// 改版工作三格程式動作的寫入（規則在 `apply.rs` 的 `upgrade`）。
+    Upgrade(
+        Box<UpgradeWrite>,
+        SyncSender<Result<UpgradeDone, StoreError>>,
+    ),
     /// 標一筆要做的事做完了。記帳類：只改 effects，不動 jobs、不發通知。
     MarkDone(EffectId, SyncSender<Result<(), StoreError>>),
     Subscribe(Sender<Changed>),
@@ -60,7 +66,7 @@ enum Request {
     Ledger(Box<LedgerAct>, SyncSender<Result<bool, StoreError>>),
     /// 好幾筆記帳包成一個交易。
     LedgerMany(Vec<LedgerAct>, SyncSender<Result<Vec<bool>, StoreError>>),
-    /// 發布步驟表、取消試用：不動工作，不發通知。
+    /// 發布步驟表（現行版可能開一件改版工作，開了才發那件的通知）、取消試用（不動工作、不發通知）。
     Publish(
         Box<(Publish, By)>,
         SyncSender<Result<Published, StoreError>>,
@@ -248,6 +254,12 @@ impl Handle {
         answer.recv().map_err(|_| StoreError::Closed)?
     }
 
+    /// 改版工作的一格程式動作做完：記那一格要記的、送結果給改版工作，同一筆寫入（見 `apply.rs` 的 `upgrade`）。
+    /// 成功發改版工作與每件被換的工作的通知。
+    pub fn upgrade(&self, w: UpgradeWrite) -> Result<UpgradeDone, StoreError> {
+        self.ask(|reply| Request::Upgrade(Box::new(w), reply))
+    }
+
     /// 標一筆要做的事做完了。只改 `effects`：工作的版本號不加、不發通知；已經標過的再標一次照樣回 Ok、
     /// 時間留第一次的。沒有這筆回 `NoSuchEffect`。
     pub fn mark_done(&self, effect: EffectId) -> Result<(), StoreError> {
@@ -296,7 +308,8 @@ impl Handle {
         result
     }
 
-    /// 發布一份步驟表（規則見 `publish_table`）。不動任何工作，不發通知。
+    /// 發布一份步驟表（規則見 `publish_table`）。不動既有的工作；成為現行版時可能開一件改版工作
+    /// （規則見 `open_upgrade`），開了發那件的通知。
     pub fn publish_table(&self, p: Publish, by: By) -> Result<Published, StoreError> {
         self.ask(|reply| Request::Publish(Box::new((p, by)), reply))
     }
@@ -367,6 +380,19 @@ fn serve(mut conn: Connection, lock: File, clock: Clock, rx: Receiver<Request>) 
                 notify(&mut subscribers, act.job, &result);
                 let _ = reply.send(result);
             }
+            Request::Upgrade(w, reply) => {
+                let result = apply::upgrade(&mut conn, clock(), &w);
+                if let Ok(done) = &result {
+                    let changed = Changed {
+                        job: w.job(),
+                        version: done.applied.version,
+                    };
+                    for c in std::iter::once(changed).chain(done.switched.iter().copied()) {
+                        subscribers.retain(|s| s.send(c).is_ok());
+                    }
+                }
+                let _ = reply.send(result);
+            }
             // 記帳，不叫 notify：工作沒變。
             Request::MarkDone(id, reply) => {
                 let _ = reply.send(apply::mark_done(&conn, clock(), id));
@@ -377,9 +403,22 @@ fn serve(mut conn: Connection, lock: File, clock: Clock, rx: Receiver<Request>) 
             Request::LedgerMany(acts, reply) => {
                 let _ = reply.send(ledger_many(&mut conn, clock(), &acts));
             }
+            // 發布本身不動工作；開了改版工作才發那件的通知。
             Request::Publish(p, reply) => {
                 let (p, by) = *p;
-                let _ = reply.send(publish_table(&mut conn, clock(), &p, by));
+                let result = publish_table(&mut conn, clock(), &p, by);
+                if let Ok(Published {
+                    upgrade: UpgradeOpening::Opened { job, .. },
+                    ..
+                }) = &result
+                {
+                    let changed = Changed {
+                        job: *job,
+                        version: 1,
+                    };
+                    subscribers.retain(|s| s.send(changed).is_ok());
+                }
+                let _ = reply.send(result);
             }
             Request::DropTrial(d, reply) => {
                 let (d, by) = *d;
@@ -490,10 +529,18 @@ fn ledger_many(
 
 /// 開一件工作：檢查和寫入都在這裡。任何一項不過就什麼都沒寫。
 fn insert_job(conn: &mut Connection, now: Millis, new: &NewJob) -> Result<JobId, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let id = insert_job_in(&tx, now, new)?;
+    tx.commit()?;
+    Ok(id)
+}
+
+/// 開一件工作，寫進外面開好的交易（不提交）：`insert_job` 與發布時開改版工作共用。
+/// 任何一項不過就回錯；這時還沒寫任何東西的只有「算」那幾步，寫到一半出錯由外面丟掉整筆交易。
+fn insert_job_in(tx: &Transaction, now: Millis, new: &NewJob) -> Result<JobId, StoreError> {
     if new.project.trim().is_empty() {
         return Err(StoreError::EmptyProject);
     }
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let after: BTreeSet<JobId> = new.after.iter().copied().collect();
     // 要等的各自怎樣；先確認都存在。這時 job_waits 還沒寫，直接照編號查。
     let mut waits = Vec::new();
@@ -516,14 +563,13 @@ fn insert_job(conn: &mut Connection, now: Millis, new: &NewJob) -> Result<JobId,
         parent: None,
         by: new.by,
     };
-    let id = write_job(&tx, now, &fields, &prepared)?;
+    let id = write_job(tx, now, &fields, &prepared)?;
     for waits_for in &after {
         tx.execute(
             "INSERT INTO job_waits (job_id, waits_for) VALUES (?1, ?2)",
             [id, *waits_for],
         )?;
     }
-    tx.commit()?;
     Ok(id)
 }
 
@@ -930,11 +976,117 @@ fn publish_table(
             )
         }
     };
+    let upgrade = match outcome {
+        PublishOutcome::Current { .. } | PublishOutcome::Promoted { .. } => {
+            open_upgrade(&tx, now, &name, version, by)?
+        }
+        _ => UpgradeOpening::Skipped {
+            why: NoUpgrade::NotCurrent,
+        },
+    };
     tx.commit()?;
     Ok(Published {
         name,
         version,
         outcome,
+        upgrade,
+    })
+}
+
+/// 發布現行版（含試用版轉正）之後，在同一筆寫入裡開一件改版工作，照下面順序判斷開不開：
+/// 1. 發布的就是改版用的表（`UPGRADE_TABLE`）：不開（它自己的舊工作照舊版走完）。
+/// 2. 沒有「同表名、版號登記過、不是現行版也不是試用版、還沒結束」的工作：不開。沒登記版號的舊工作
+///    （發布之前開的）不給 AI 判，要換用 `job switch`。
+/// 3. 改版用的表沒發布過：不開，說原因（README 寫怎麼發布它）。
+/// 4. 開：專案 foreman、本週並開始；同一張表前一件改版還沒結束就等它（`after`），輪到時目標版已經不是
+///    現行版的由 list 那格直接結束。改版用的表開不成工作（開工作的資料對不上）不開、說原因，發布照樣算數。
+fn open_upgrade(
+    tx: &Transaction,
+    now: Millis,
+    name: &str,
+    to: i64,
+    by: By,
+) -> Result<UpgradeOpening, StoreError> {
+    let skip = |why| Ok(UpgradeOpening::Skipped { why });
+    if name == UPGRADE_TABLE {
+        return skip(NoUpgrade::IsUpgrade);
+    }
+    let Some((current, trial)) = table_state(tx, name)? else {
+        return skip(NoUpgrade::NotCurrent);
+    };
+    let mut stmt = tx.prepare(&format!(
+        "SELECT v.version, count(*) FROM jobs j \
+         JOIN table_versions v ON v.fingerprint = j.fingerprint AND v.name = ?1 \
+         WHERE {} AND v.version <> ?2 AND (?3 IS NULL OR v.version <> ?3) \
+         GROUP BY v.version ORDER BY v.version",
+        super::read::child_open("j.status")
+    ))?;
+    let groups = stmt
+        .query_map(params![name, current, trial], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let old: i64 = groups.iter().map(|(_, n)| n).sum();
+    if old == 0 {
+        return skip(NoUpgrade::NoOld);
+    }
+    let table: Option<(String, Vec<u8>)> = tx
+        .query_row(
+            "SELECT v.fingerprint, s.body FROM tables t \
+             JOIN table_versions v ON v.name = t.name AND v.version = t.current \
+             JOIN snapshots s ON s.fingerprint = v.fingerprint WHERE t.name = ?1",
+            [UPGRADE_TABLE],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((fingerprint, body)) = table else {
+        return skip(NoUpgrade::NoUpgradeTable { old });
+    };
+    let body = String::from_utf8(body).map_err(|e| StoreError::Db(e.to_string()))?;
+    let mut after = Vec::new();
+    let mut stmt = tx.prepare(&format!(
+        "SELECT u.job_id FROM upgrades u JOIN jobs j ON j.id = u.job_id \
+         WHERE u.table_name = ?1 AND {} ORDER BY u.job_id",
+        super::read::child_open("j.status")
+    ))?;
+    for id in stmt.query_map([name], |r| r.get::<_, JobId>(0))? {
+        after.push(id?);
+    }
+    let olds: Vec<String> = groups.iter().map(|(v, _)| v.to_string()).collect();
+    let new = NewJob {
+        project: "foreman".to_string(),
+        title: format!("改版：{name} 第 {} 版 → 第 {to} 版", olds.join("、")),
+        snapshot: Snapshot { fingerprint, body },
+        given: BTreeMap::from([
+            ("table".to_string(), Value::Str(name.to_string())),
+            ("to".to_string(), Value::Int(to)),
+        ]),
+        after,
+        not_before: None,
+        moved_from: None,
+        opening: Opening::StartNow,
+        stream: None,
+        by,
+    };
+    let job = match insert_job_in(tx, now, &new) {
+        Ok(job) => job,
+        // 給的資料對不上是在寫之前就驗出來的（`prepare_job`），交易裡還沒寫任何東西。
+        Err(StoreError::BadGiven(detail)) => {
+            return skip(NoUpgrade::BadUpgradeTable { old, detail });
+        }
+        // 其他錯（例如存的改版用的表凍結內容壞了）整筆退、這次發布也不算：刻意大聲失敗，
+        // 重發一次改版用的表（它自己發布不開改版工作）就恢復。
+        Err(e) => return Err(e),
+    };
+    tx.execute(
+        "INSERT INTO upgrades (job_id, table_name, to_version, at) VALUES (?1, ?2, ?3, ?4)",
+        params![job, name, to, now],
+    )?;
+    let done_before = super::read::upgrades_seen(tx, job)?;
+    Ok(UpgradeOpening::Opened {
+        job,
+        old,
+        done_before,
     })
 }
 

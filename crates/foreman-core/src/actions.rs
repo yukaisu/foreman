@@ -12,13 +12,16 @@ pub struct Action {
 }
 
 /// 現在做到第幾關。`stage` 比它大的動作只有名字、還沒有程式，查表時列成提醒，不算錯。
-pub const CURRENT_STAGE: u8 = 1;
+pub const CURRENT_STAGE: u8 = 3;
 
 // 一個動作一列，不讓排版工具拆成多行。
 #[rustfmt::skip]
 pub const ACTIONS: &[Action] = &[
     Action { name: "fake-external", stage: 1, repeat_unsafe: true, about: "假的對外動作，驗「同一個動作不做兩次」用" },
     Action { name: "fake-facts", stage: 1, repeat_unsafe: false, about: "交回腳本裡寫死的資料與子工作清單，測試用" },
+    Action { name: "upgrade-list", stage: 3, repeat_unsafe: false, about: "列出還沒做完的舊工作、各停在哪、哪些換法做得到，寫成給 AI 的題目檔" },
+    Action { name: "upgrade-check", stage: 3, repeat_unsafe: false, about: "檢查 AI 交的每個判斷做不做得到，做不到的退回 AI 重判一次" },
+    Action { name: "upgrade-apply", stage: 3, repeat_unsafe: false, about: "照 AI 的判斷把舊工作換到新版（換過的不再換、判斷後動過的不換）" },
     Action { name: "open-workspace", stage: 4, repeat_unsafe: false, about: "開這件工作的資料夾與分支" },
     Action { name: "run-checks", stage: 4, repeat_unsafe: false, about: "跑檢查腳本，結果是過或不過" },
     Action { name: "collect-changes", stage: 4, repeat_unsafe: false, about: "取回 AI 的改動，算出改了幾行" },

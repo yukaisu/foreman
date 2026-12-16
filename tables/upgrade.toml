@@ -1,0 +1,61 @@
+# 改版用的步驟表：別張表發布了新的現行版之後，控制程式自動照這份開一件「改版工作」，
+# 把還沒做完的舊工作逐件判斷怎麼換。給人讀的說明在旁邊的 upgrade.md（每一格一節，順序同這份）。
+# 欄位的意思見 examples/tables/code-change.toml。發布它：foreman table publish tables/upgrade.toml --why <原因>
+
+format = 2
+name = "upgrade"
+title = "改版：AI 逐件判斷舊工作怎麼換到新版，程式檢查後照判斷換"
+
+# 要換哪張表、換到第幾版：控制程式開改版工作時給。
+[facts.table]
+type = "string"
+given = true
+
+[facts.to]
+type = "int"
+given = true
+
+# 這次要給 AI 判幾件（list 算；0 就是沒東西可判）。
+[facts.judge]
+type = "int"
+set_by = "list"
+
+# 判完要不要先停下給你看（check 算：前三次改版，或有任何一件拿不準）。
+[facts.stop]
+type = "bool"
+set_by = "check"
+
+[[step]]
+id = "list"
+kind = "program"
+action = "upgrade-list"
+sets = ["judge"]
+
+[[step]]
+id = "judge"
+kind = "ai"
+prompt = "prompts/upgrade-judge.md"
+model = "opus"
+when = [{ fact = "judge", op = "gt", value = 0 }]
+
+# 不寫 when：沒東西可判時直接交回 stop = false，免得下一格的條件缺值。
+# 每件第一次判錯都會整批退一次，件數多時會超過 3 次，所以用表的上限 20。
+[[step]]
+id = "check"
+kind = "program"
+action = "upgrade-check"
+sets = ["stop"]
+on_fail = { back_to = "judge", max = 20 }
+
+[[step]]
+id = "look"
+kind = "gate"
+title = "先看 AI 怎麼判"
+when = [{ fact = "stop", op = "eq", value = true }]
+reject_to = "judge"
+
+[[step]]
+id = "apply"
+kind = "program"
+action = "upgrade-apply"
+when = [{ fact = "judge", op = "gt", value = 0 }]

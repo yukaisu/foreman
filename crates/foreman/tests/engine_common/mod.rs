@@ -11,6 +11,7 @@ use foreman::store::{
     Act, Actor, Applied, By, EffectId, JobId, Millis, MoveAct, NewJob, OpenChildren, Opened,
     Opening, Read, StoreError,
 };
+use foreman::store::{UpgradeDone, UpgradeWrite};
 use foreman_core::criteria::Report as AiReport;
 use foreman_core::decide::{Event, Refusal, Status};
 use std::cell::RefCell;
@@ -300,6 +301,10 @@ pub enum Point {
     AfterOpen,
     /// 放棄大工作時放掉一件子工作之後：`Store::move_job` 寫進去之後。
     AfterDrop,
+    /// 改版那幾格算好、還沒送給資料檔：`Store::upgrade` 被叫、還沒寫之前。
+    BeforeUpgrade,
+    /// 改版那幾格寫進去了，巡查還沒收到結果：`Store::upgrade` 寫進去之後。
+    AfterUpgrade,
 }
 
 pub const POINTS: [Point; 3] = [Point::BeforeCheck, Point::AfterRecord, Point::AfterApply];
@@ -372,6 +377,17 @@ impl Store for DyingStore {
         }
         let r = self.inner.open_children(req)?;
         if self.crash.borrow_mut().pass(Point::AfterOpen) {
+            return Err(died());
+        }
+        Ok(r)
+    }
+    fn upgrade(&self, w: UpgradeWrite) -> Result<UpgradeDone, StoreError> {
+        let dead = self.crash.borrow().dead;
+        if dead || self.crash.borrow_mut().pass(Point::BeforeUpgrade) {
+            return Err(died());
+        }
+        let r = self.inner.upgrade(w)?;
+        if self.crash.borrow_mut().pass(Point::AfterUpgrade) {
             return Err(died());
         }
         Ok(r)

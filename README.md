@@ -10,6 +10,7 @@
 | 開一件工作、叫它開始、看它停在哪 | 用指令操作工作 |
 | 步驟表改了新版：新工作才用新版、先讓幾件試用、看每一版有幾件還沒結束 | 發布步驟表與試用版 |
 | 步驟表改了新版：看兩版差在哪、把還沒結束的舊工作換到新版、換錯了換回 | 步驟表換版：把舊工作換到新版 |
+| 步驟表改了新版：讓 AI 逐件判斷舊工作怎麼換、看它的判斷與換完的報告 | 步驟表改版：讓 AI 逐件判斷舊工作 |
 | 加一個外部套件 | 加外部套件 |
 | 替資料檔加欄位或加表 | 資料檔 |
 | 手動跑一次工人、看假 AI 會演什麼、列出或收掉系統裡的工人 | 工人 |
@@ -378,7 +379,7 @@ cargo run -q --locked -p foreman -- table publish examples/tables/next/demo-gate
 cargo run -q --locked -p foreman -- job show 1 --db "$DB"
 ```
 
-第一行應該看到 `發布了：demo-gates 表第 2 版，從試用版轉成現行版；還沒結束的舊工作照它們開工時的版本走`；`job show` 第二行寫 `步驟表 demo-gates 表第 1 版（現行是第 2 版）`。
+第一行應該看到 `發布了：demo-gates 表第 2 版，從試用版轉成現行版`，第二行說還沒結束的舊工作有 1 件、照舊版走（改版用的表還沒發布，沒開改版工作，見「步驟表改版：讓 AI 逐件判斷舊工作」）；`job show` 第二行寫 `步驟表 demo-gates 表第 1 版（現行是第 2 版）`。
 
 不試了就取消試用版：`table drop-trial demo-gates --why <原因>`，已經用試用版開的工作照它的版本走完。其他規則：
 
@@ -391,7 +392,7 @@ cargo run -q --locked -p foreman -- job show 1 --db "$DB"
 
 ## 步驟表換版：把舊工作換到新版
 
-上一節發布新版之後，已經開工的舊工作照開工那一版走完。要讓某件舊工作改走新版，就用這一節的三個指令：先看兩版差在哪、影響哪幾件，再一件一件換過去，換錯了可以換回。程式只檢查這個換法做不做得到、真的換過去、留紀錄；每件該不該換、退到哪一格，由下指令的人判斷。
+上一節發布新版之後，已經開工的舊工作照開工那一版走完。改版用的表發布過的話，發布新的現行版時控制程式會自動開一件改版工作，讓 AI 逐件判斷、照判斷換（見下一節）；這一節是自己一件一件換。要讓某件舊工作改走新版，就用這一節的三個指令：先看兩版差在哪、影響哪幾件，再一件一件換過去，換錯了可以換回。程式只檢查這個換法做不做得到、真的換過去、留紀錄；每件該不該換、退到哪一格，由下指令的人判斷。
 
 兩種換法：
 - **照新版接著走**（不帶 `--back-to`）：從新版裡同名的那一格接著走，後面照新版的順序。
@@ -461,6 +462,74 @@ $F job switch 1 --seen 1 --to 2 --back-to mockup --why "試試" --db "$DB"
 - 每次換與換回都記一筆（誰、何時、原因、從哪一版到哪一版、怎麼換），不刪。
 - 控制程式開著時，`job switch`、`job switch-back` 跟其他寫入一樣從指令通道交給它寫。結束碼跟「用指令操作工作」那張表相同：0 照做、1 沒照做、2 參數打錯、3 有人在寫、4 送出後沒等到回覆。
 
+## 步驟表改版：讓 AI 逐件判斷舊工作
+
+發布一張表的新現行版（或把試用版轉正）時，有用舊版、還沒做完的工作，控制程式就在同一刻開一件「改版工作」：程式列出每件舊工作停在哪、哪些換法做得到，交給 AI 逐件判斷「照舊做完／換到新版接著走／換到新版退回某格重做／拿不準」並寫理由，程式檢查每個判斷做不做得到，做得到的才用上一節的 `job switch` 換。前三次改版（所有表合計）AI 判完先停下給你看，之後只有拿不準時才停。
+
+改版本身也照一份步驟表走：`tables/upgrade.toml`，每一格做什麼、拿不準與換錯時怎麼手動處理，寫在旁邊的 `tables/upgrade.md`。要先發布它一次，之後發布別張表的新版才會開改版工作：
+
+```
+foreman table publish tables/upgrade.toml --why "開始用改版工作"
+```
+
+沒發布過時，發布新版那行指令第二行會寫 `沒開改版工作：改版用的表還沒發布過`，舊工作照舊版走。發試用版、取消試用、沒有舊工作時也不開。
+
+下面用上一節的 `demo-gates` 走一遍，判斷那格換成假 AI（劇本照件號寫好答案），所以不用登入 Claude Code。資料檔放在 `/tmp`，在 repo 根目錄：
+
+```
+T=/tmp/foreman-upgrade; DB=$T/foreman.db
+rm -rf "$T"; mkdir -p "$T/fake/prompts"
+cp tables/upgrade.toml "$T/fake/"
+cat > "$T/fake/prompts/upgrade-judge.md" <<'END'
+fake: sh printf '%s' '{"summary":"在 look 後面加了一關看示意圖","items":[{"job":1,"verdict":"move_on","reason":"改動都在它後面"},{"job":2,"verdict":"move_back","back_to":"mockup","reason":"它沒看過示意圖就要最後確認"}]}' > upgrade/answer.json
+END
+F="cargo run -q --locked -p foreman --"
+$F table publish examples/tables/demo-gates.toml --why "第一版" --db "$DB"
+$F job new demo-gates --project foreman --title "舊工作" --given extra=true --now --db "$DB"
+$F job new demo-gates --project foreman --title "快做完的" --given extra=true --now --db "$DB"
+$F job approve 2 --seen 1 --db "$DB"
+$F job approve 2 --seen 2 --db "$DB"
+$F table publish "$T/fake/upgrade.toml" --why "改版用的表（假 AI）" --db "$DB"
+$F table publish examples/tables/next-mockup/demo-gates.toml --why "加一關看示意圖" --db "$DB"
+```
+
+最後一行應該看到兩行：`發布了：demo-gates 表第 2 版（格式 1，4 格），現在是現行版（原本是第 1 版）`，與 `用舊版、還沒結束的工作 2 件：開了改版工作 3，AI 會逐件判斷怎麼換（前三次改版先給你看，這是第 1 次）；看判斷：foreman upgrade show 3 --db /tmp/foreman-upgrade/foreman.db`。改版工作要巡查推著走，在前景跑十幾秒：
+
+```
+timeout 20 $F run --ledger "$T/ledger" --tables "$T/fake" --db "$DB" --every 200
+$F upgrade show 3 --db "$DB"
+```
+
+`upgrade show` 應該印：
+
+```
+改版工作 3：demo-gates 第 1 版 → 第 2 版「加一關看示意圖」　停在第 4 格 look「先看 AI 怎麼判」等你：關卡
+AI：在 look 後面加了一關看示意圖
+第 1 版 → 第 2 版：mockup 新加，其他 3 格沒改
+  工作 1「舊工作」停在 look → 換到新版接著走：改動都在它後面
+  工作 2「快做完的」停在 final → 換到新版、退回重做 mockup：它沒看過示意圖就要最後確認
+照這樣換：foreman job approve 3 --seen 4 --db /tmp/foreman-upgrade/foreman.db　要 AI 重判：foreman job reject 3 --seen 4 --note <你的意見> --db /tmp/foreman-upgrade/foreman.db
+```
+
+到這裡兩件舊工作都還沒換。照最後一行核准，再巡幾秒：
+
+```
+$F job approve 3 --seen 4 --db "$DB"
+timeout 5 $F run --ledger "$T/ledger" --tables "$T/fake" --db "$DB" --every 200
+$F upgrade show 3 --db "$DB"
+```
+
+第一行改成 `……　走完了`，每件那行寫 `已換到第 2 版，接著走`、`已換到第 2 版，退回 mockup`，下面各印一行換錯時用的 `foreman job switch-back`。`job list` 看得到工作 2 停在第 2 格 mockup。
+
+判斷與換的規則：
+- AI 只判斷，換一律由程式做。AI 判的換法做不到（退到它停的位置後面、新版沒有那格、會再做一次做過的對外動作、漏判、沒寫理由、沒交新的答案檔），整批退回給 AI 並寫原因；同一件第二次還做不到改成拿不準、照舊版。在「先看」那關退回時，你寫的意見交給 AI，判錯次數重新算。
+- 判斷之後那件又動過（換了版本、往前走、被退回、補了資料），不照舊的判斷換，報告寫「判斷後動過，沒換」；只改標題、主線、去處的照樣換。你在「先看」那關先手動換過的，報告寫「你手動換過」，核准後不再動它。
+- 列出時 AI 正在跑的那件不給判，照舊版走；發布之前開的工作（沒有版號）只在報告寫件數，要換用 `job switch`。
+- 拿不準的一定停在「先看」那關；報告每個做法印一行現成的 `job switch`，核准後沒換的照舊版做完。
+- 同一張表上一件改版還沒做完，新的那件等它；輪到時要換去的那版已經被更新的版本取代，就直接結束、交給後面那件。不要這件改版了用 `job drop`，排在它後面的那件會停下問「原本要等的那件被取消了，還要做嗎」，`job approve` 就開始。
+- 控制程式在換到一半被砍掉，重開後不會把同一件換兩次、判錯次數不會多算。
+- 正式用時判斷那格叫真的 Claude Code：發布 repo 裡的 `tables/upgrade.toml`，巡查加 `--ai claude`（見「叫真的 Claude Code」）。
+
 ## 加外部套件
 
 先在 `deps-allowlist.toml` 補一項並寫理由，再改 `Cargo.toml`。不在清單上的套件建置會失敗，錯誤訊息會印出要補的那幾行；清單上有、卻沒有任何 `Cargo.toml` 在用的，建置也會失敗。
@@ -471,7 +540,7 @@ $F job switch 1 --seen 1 --to 2 --back-to mockup --why "試試" --db "$DB"
 
 所有工作的狀態存在一個 SQLite 檔。它的結構（有哪些表、哪些欄位）寫在 `crates/foreman/migrations/`，一個編號一個檔；程式開資料檔時會把還沒跑過的編號照順序跑完。已經合併的檔不能改，要改結構就加下一號：
 
-1. 在 `crates/foreman/migrations/` 加 `NNN_名字.sql`（NNN 接著現有的最大號，例如現在最大是 `011_switches.sql`，下一個就是 `012_…`），並在 `crates/foreman/src/store/schema.rs` 的 `MIGRATIONS` 照順序加一列。
+1. 在 `crates/foreman/migrations/` 加 `NNN_名字.sql`（NNN 接著現有的最大號，例如現在最大是 `012_upgrades.sql`，下一個就是 `013_…`），並在 `crates/foreman/src/store/schema.rs` 的 `MIGRATIONS` 照順序加一列。
 2. 產一份這一版的樣本資料：
 
    ```
@@ -936,13 +1005,16 @@ cargo test --locked -p foreman --test engine_crash -- --nocapture
 
 最後兩行應該是 `砍在交界：3 種交界，各從第 1 次砍到最後一次（9、9、15 次），真的砍到 33 輪` 與 `每一輪：3 件工作都走到做完；…`，接著 `test result: ok.`。
 
-每個對外動作查不查得到做過沒，照下表。「查得到」的被砍重來先查，做過就不做；「重做無妨」的直接再做一次。除了 `fake-external`、`fake-facts`，其他動作還沒有程式，這張表是寫它們時的規格。
+每個對外動作查不查得到做過沒，照下表。「查得到」的被砍重來先查，做過就不做；「重做無妨」的直接再做一次。除了 `fake-external`、`fake-facts` 與三個 `upgrade-` 開頭的，其他動作還沒有程式，這張表是寫它們時的規格。
 最後一欄是舊工作換到步驟表新版時：換過去之後會讓這格再做一次（退回重做、或做過的這格被新版排到後面），擋不擋。只靠流水帳的鑰匙防重做的要擋：退回再進是新的一次、新鑰匙，會在外面多做一份（見「步驟表換版」）。
 
 | 動作 | 做什麼 | 被砍重來怎麼辦 | 換版退回時擋不擋 |
 |---|---|---|---|
 | `fake-external` | 假的對外動作，只在測試用，寫流水帳 | 查得到：流水帳有這把鑰匙就不做 | 擋：只靠鑰匙防重做 |
 | `fake-facts` | 假的，只在測試用，交回格子 `script` 指的 JSON 小檔裡寫的資料與子工作清單（`{"facts": {…}, "children": [{"table", "title", "facts"}]}`，兩個鍵都可以省略，沒寫 `script` 等於 `{}`） | 重做無妨：不碰外面 | 不擋 |
+| `upgrade-list` | 改版工作的第一格：列出還沒做完的舊工作、各停在哪、哪些換法做得到，寫成給 AI 的題目檔（見「步驟表改版：讓 AI 逐件判斷舊工作」） | 重做無妨：已列的那幾件不重列，題目檔重寫 | 不擋 |
+| `upgrade-check` | 檢查 AI 交的每個判斷做不做得到，做不到的退回 AI 重判一次 | 重做無妨：讀過的答案檔先搬到旁邊，重做讀同一份；同一次進格不重算判錯次數 | 不擋 |
+| `upgrade-apply` | 照 AI 的判斷把舊工作換到新版 | 重做無妨：換過的記在資料檔，不再換 | 不擋 |
 | `open-workspace` | 開工作資料夾與分支 | 查得到：在就沿用 | 不擋 |
 | `run-checks`、`wait-ci`、`collect-changes` | 跑檢查、等自動檢查、取回 AI 的改動 | 重做無妨：只讀，或只寫本機 | 不擋 |
 | `push-branch` | 推分支 | 查得到：遠端已經是這一版就不推 | 不擋 |
