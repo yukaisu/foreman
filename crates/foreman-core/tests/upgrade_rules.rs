@@ -360,6 +360,26 @@ fn a_broken_or_missing_answer_fails_every_item() {
     }
 }
 
+/// 整份讀不懂兩次：報告的原因一字不差是給人看的那句，JSON 程式庫的英文原話不論哪一種都不帶進去。
+#[test]
+fn an_unreadable_answer_twice_is_reported_without_the_parser_wording() {
+    let c = case();
+    let l = listed(&c);
+    for text in ["不是 JSON", r#"{"items": [{"job": 1, "reason": "x"}]}"#] {
+        let twice = BTreeMap::from([(1, 1), (2, 1)]);
+        let Settled::Pass { items, .. } = settle(check(&l, Some(text)), &twice) else {
+            panic!("{text}：第二次不過要改成拿不準，不是再退回");
+        };
+        assert_eq!(items.len(), 2, "{text}");
+        for (job, judged, _) in &items {
+            assert_eq!(
+                judged.reason, "判了兩次都做不到，改成拿不準：答案檔讀不懂",
+                "{text}：工作 {job}"
+            );
+        }
+    }
+}
+
 #[test]
 fn unsure_keeps_only_the_choices_that_can_happen() {
     let c = run_check(serde_json::json!([
