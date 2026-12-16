@@ -42,6 +42,17 @@ impl Ctx {
             None => format!("foreman job {rest}"),
         }
     }
+
+    /// 同 `cmd`，換成 `foreman upgrade …`。
+    pub fn upgrade_cmd(&self, rest: &str) -> String {
+        match &self.db_flag {
+            Some(p) => format!(
+                "foreman upgrade {rest} --db {}",
+                shell_word(&p.to_string_lossy())
+            ),
+            None => format!("foreman upgrade {rest}"),
+        }
+    }
 }
 
 /// `args` 是 `job` 後面的參數。
@@ -177,7 +188,8 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::NoSuchVersion { .. }
         | StoreError::SwitchRefused { .. }
         | StoreError::SwitchMoved { .. }
-        | StoreError::NoSwitch { .. } => 1,
+        | StoreError::NoSwitch { .. }
+        | StoreError::UpgradeRefused { .. } => 1,
         StoreError::TooNew { .. }
         | StoreError::NotCurrent { .. }
         | StoreError::Db(_)

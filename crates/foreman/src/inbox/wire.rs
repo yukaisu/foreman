@@ -34,7 +34,8 @@ use std::collections::BTreeMap;
 /// 3：多了換版、換回兩種要求，`StoreError` 多 `NoSuchVersion`、`SwitchRefused`、`SwitchMoved`、`NoSwitch`。
 /// 4：多了改完成條件的要求，`Job` 多 `criteria`、`Refusal` 多 `BadCriteria`、`ProblemCode` 多 `CriteriaStepsInvalid`。
 /// 5：`Published` 多 `upgrade`（發布後開了改版工作沒有，`UpgradeOpening`、`NoUpgrade`）。
-pub const FORMAT: u32 = 5;
+/// 6：多了改版工作選做法、換回兩種要求，`StoreError` 多 `UpgradeRefused`。
+pub const FORMAT: u32 = 6;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -138,6 +139,20 @@ pub enum Ask {
         why: Words,
         seen: i64,
     },
+    /// 改版工作拿不準的那件選做法；`seen` 是改版工作的修改次數。
+    PickUpgrade {
+        upgrade: JobId,
+        job: JobId,
+        choice: String,
+        seen: i64,
+    },
+    /// 改版工作換過的那件換回去；`seen` 是那件舊工作的修改次數。
+    UndoUpgrade {
+        upgrade: JobId,
+        job: JobId,
+        why: Words,
+        seen: i64,
+    },
     /// 改完成條件（附理由）。
     SetCriteria {
         job: JobId,
@@ -160,7 +175,9 @@ impl Ask {
             | Ask::Edit { job, .. }
             | Ask::SwitchTable { job, .. }
             | Ask::SwitchBack { job, .. }
+            | Ask::UndoUpgrade { job, .. }
             | Ask::SetCriteria { job, .. } => Some(*job),
+            Ask::PickUpgrade { upgrade, .. } => Some(*upgrade),
         }
     }
 
@@ -186,6 +203,8 @@ impl Ask {
             Ask::DropTrial(_) => "取消試用",
             Ask::SwitchTable { .. } => "換版",
             Ask::SwitchBack { .. } => "換回",
+            Ask::PickUpgrade { .. } => "改版選做法",
+            Ask::UndoUpgrade { .. } => "改版換回",
             Ask::SetCriteria { .. } => "改完成條件",
         }
     }

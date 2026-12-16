@@ -167,6 +167,7 @@ fn store_error_name(e: &StoreError) -> &'static str {
         StoreError::SwitchRefused { .. } => "SwitchRefused",
         StoreError::SwitchMoved { .. } => "SwitchMoved",
         StoreError::NoSwitch { .. } => "NoSwitch",
+        StoreError::UpgradeRefused { .. } => "UpgradeRefused",
     }
 }
 
@@ -229,9 +230,13 @@ fn store_section_names_every_store_error() {
         },
         StoreError::SwitchMoved { job: 1, old: None },
         StoreError::NoSwitch { job: 1 },
+        StoreError::UpgradeRefused {
+            job: 1,
+            why: String::new(),
+        },
     ];
     let names: BTreeSet<&str> = all.iter().map(store_error_name).collect();
-    assert_eq!(names.len(), 24, "資料檔每種錯要各一件");
+    assert_eq!(names.len(), 25, "資料檔每種錯要各一件");
     let store = section(&doc(), "### 資料檔出錯時");
     let missing: Vec<&&str> = names
         .iter()

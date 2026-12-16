@@ -14,8 +14,8 @@ use super::serve::sock_path;
 use super::wire::{self, Ask, LIMIT, NewAsk, Reply, Request};
 use crate::store::writer::{Clock, Writer};
 use crate::store::{
-    Act, Applied, By, DropTrial, Dropped, EditAct, JobId, MoveAct, NewJob, Publish, Published,
-    StoreError, SwitchAct, SwitchBack,
+    Act, Applied, By, DropTrial, Dropped, EditAct, JobId, MoveAct, NewJob, PickAct, Publish,
+    Published, StoreError, SwitchAct, SwitchBack, UndoAct,
 };
 use foreman_core::decide::{Event, Refusal};
 use serde::de::DeserializeOwned;
@@ -162,6 +162,52 @@ impl Door {
             Door::Daemon { .. } => {
                 let SwitchBack { job, why, seen, .. } = act;
                 self.ask(Some(job), Ask::SwitchBack { job, why, seen })
+            }
+        }
+    }
+
+    /// 改版工作拿不準的那件選做法。走通道時一律記成指令。
+    pub fn pick_upgrade(&self, act: PickAct) -> Result<Applied, StoreError> {
+        match self {
+            Door::Own(w) => w.handle().pick_upgrade(act),
+            Door::Daemon { .. } => {
+                let PickAct {
+                    upgrade,
+                    job,
+                    choice,
+                    seen,
+                    ..
+                } = act;
+                let ask = Ask::PickUpgrade {
+                    upgrade,
+                    job,
+                    choice,
+                    seen,
+                };
+                self.ask(Some(upgrade), ask)
+            }
+        }
+    }
+
+    /// 改版工作換過的那件換回去。走通道時一律記成指令。
+    pub fn undo_upgrade(&self, act: UndoAct) -> Result<Applied, StoreError> {
+        match self {
+            Door::Own(w) => w.handle().undo_upgrade(act),
+            Door::Daemon { .. } => {
+                let UndoAct {
+                    upgrade,
+                    job,
+                    why,
+                    seen,
+                    ..
+                } = act;
+                let ask = Ask::UndoUpgrade {
+                    upgrade,
+                    job,
+                    why,
+                    seen,
+                };
+                self.ask(Some(job), ask)
             }
         }
     }

@@ -624,7 +624,8 @@ impl Reader {
     pub fn upgrade_items(&self, job: JobId) -> Result<Vec<ItemRow>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT target, from_version, from_fp, listed, cell, verdict, back_to, reason, choices, \
-             failed_at, problem, outcome, switch_id FROM upgrade_items WHERE upgrade = ?1 ORDER BY target",
+             failed_at, problem, outcome, switch_id, picked FROM upgrade_items WHERE upgrade = ?1 \
+             ORDER BY target",
         )?;
         let rows = stmt
             .query_map([job], |r| {
@@ -643,6 +644,7 @@ impl Reader {
                         problem: r.get(10)?,
                         outcome: r.get(11)?,
                         switch_id: r.get(12)?,
+                        picked: r.get(13)?,
                     },
                     r.get::<_, String>(9)?,
                 ))
@@ -658,6 +660,19 @@ impl Reader {
                 Ok(row)
             })
             .collect()
+    }
+
+    /// 一筆換版紀錄被換回了沒：換回了回換回那筆寫的原因，沒有（或沒這筆）回 `None`。
+    pub fn undone(&self, switch_id: i64) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT u.why FROM job_switches s JOIN job_switches u ON u.id = s.undone_by \
+                 WHERE s.id = ?1",
+                [switch_id],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     /// 讀出凍結的內容再驗一次、讀回成表與檔。

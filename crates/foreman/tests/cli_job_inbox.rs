@@ -1036,3 +1036,166 @@ fn stopping_waits_for_connections_in_flight_but_not_forever() {
         "停下前要等那個連線結束、印出那一行：{said:#?}\n{out}"
     );
 }
+
+/// 凍結 repo 裡真的改版用的表。
+fn upgrade_snapshot() -> foreman_core::snapshot::Snapshot {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tables");
+    let text = std::fs::read_to_string(dir.join("upgrade.toml")).unwrap();
+    let read = |path: &str| {
+        std::fs::read_to_string(dir.join(path)).map_err(|_| foreman_core::table::FileError::Missing)
+    };
+    foreman_core::snapshot::freeze(&text, &read).unwrap().0
+}
+
+/// 控制程式開著時，`upgrade pick`、`upgrade undo` 從通道交給它寫：選了核准後照選的換，換錯的換得回去。
+/// 改版工作走到先看那關之前的幾格由測試自己拿寫入權直接送（不經 AI）。
+#[test]
+fn upgrade_pick_and_undo_go_through_the_inbox() {
+    use foreman::store::{
+        By, CheckResult, ItemVerdict, NewItem, NewJob, Opening, Publish, UpgradeOpening,
+        UpgradeWrite,
+    };
+    let s = site("up-pick");
+    let v2 = GATES.replace(
+        "[[step]]\nid = \"extra-check\"",
+        "[[step]]\nid = \"mockup\"\nkind = \"gate\"\ntitle = \"看示意圖\"\n\n[[step]]\nid = \"extra-check\"",
+    );
+    let snap = |text: &str| {
+        let read = |_: &str| Err(foreman_core::table::FileError::Missing);
+        foreman_core::snapshot::freeze(text, &read).unwrap().0
+    };
+    let (up, job) = s.with_writer(|h| {
+        let publish = |snapshot| {
+            h.publish_table(
+                Publish {
+                    snapshot,
+                    trial: false,
+                    why: Words::new("加一關").unwrap(),
+                },
+                By::Cli,
+            )
+            .unwrap()
+        };
+        publish(upgrade_snapshot());
+        publish(snap(GATES));
+        let job = h
+            .open_job(NewJob {
+                stream: None,
+                project: "p".to_string(),
+                title: "舊工作".to_string(),
+                snapshot: snap(GATES),
+                given: [("extra".to_string(), foreman_core::table::Value::Bool(false))].into(),
+                after: Vec::new(),
+                not_before: None,
+                moved_from: None,
+                by: By::Cli,
+                opening: Opening::StartNow,
+            })
+            .unwrap();
+        let run = |j: JobId| -> u64 {
+            readable(Reader::open(&s.db).unwrap().job(j).unwrap().unwrap())
+                .row
+                .job
+                .status
+                .run()
+                .unwrap()
+        };
+        send(h, job, Event::Approve { run: run(job) }, Actor::Program).unwrap();
+        let UpgradeOpening::Opened { job: up, .. } = publish(snap(&v2)).upgrade else {
+            panic!("沒開改版工作");
+        };
+        let row = readable(Reader::open(&s.db).unwrap().job(job).unwrap().unwrap()).row;
+        h.upgrade(UpgradeWrite::List {
+            job: up,
+            run: run(up),
+            items: vec![NewItem {
+                target: job,
+                from_version: 1,
+                from_fp: row.fingerprint,
+                listed: row.job,
+                cell: Some("final".to_string()),
+                running: false,
+            }],
+            preview: true,
+            summary: None,
+            judge: 1,
+        })
+        .unwrap();
+        let passed = Event::Passed {
+            run: run(up),
+            facts: Default::default(),
+            children: None,
+            report: Default::default(),
+        };
+        send(h, up, passed, Actor::Program).unwrap();
+        let choices = r#"[{"key":"a","verdict":"move_back","back_to":"mockup","text":"退回去補看示意圖"},{"key":"b","verdict":"keep_old","text":"照舊版做完"}]"#;
+        h.upgrade(UpgradeWrite::Check {
+            job: up,
+            run: run(up),
+            entry: 1,
+            failed: Vec::new(),
+            verdicts: vec![ItemVerdict {
+                target: job,
+                verdict: "unsure",
+                back_to: None,
+                reason: "不確定".to_string(),
+                choices: Some(choices.to_string()),
+                problem: None,
+            }],
+            summary: None,
+            result: CheckResult::Pass { stop: true },
+        })
+        .unwrap();
+        (up, job)
+    });
+    let d = s.daemon();
+    let seen = s.read(up).row.version.to_string();
+    let (up_s, job_s) = (up.to_string(), job.to_string());
+    let o = s.run(&["upgrade", "pick", &up_s, &job_s, "a", "--seen", &seen]);
+    assert_eq!(o.code, Some(0), "{o:?}");
+    assert!(
+        o.out
+            .starts_with(&format!("選好了：工作 {job} 選 a）退回去補看示意圖")),
+        "{o:?}"
+    );
+    let o = s.run(&["job", "approve", &up_s, "--seen", &seen]);
+    assert_eq!(o.code, Some(0), "{o:?}");
+    wait_until(Duration::from_secs(10), "改版工作照選的換", || {
+        matches!(
+            s.read(job).row.job.status,
+            Status::WaitingYou { step: 1, .. }
+        )
+    });
+    let seen = s.read(job).row.version.to_string();
+    let o = s.run(&[
+        "upgrade",
+        "undo",
+        &up_s,
+        &job_s,
+        "--seen",
+        &seen,
+        "--why",
+        "不用補看",
+    ]);
+    assert_eq!(o.code, Some(0), "{o:?}");
+    assert!(
+        o.out
+            .starts_with(&format!("換回去了：工作 {job} 回到 gates 表第 1 版")),
+        "{o:?}"
+    );
+    assert!(matches!(
+        s.read(job).row.job.status,
+        Status::WaitingYou { step: 2, .. }
+    ));
+    let said = d.said();
+    for want in [
+        format!("指令：改版選做法 工作 {up} → 照做了"),
+        format!("指令：改版換回 工作 {job} → 照做了"),
+    ] {
+        assert!(
+            said.iter().any(|l| l.starts_with(&want)),
+            "少了「{want}」：{said:#?}"
+        );
+    }
+    assert_eq!(d.stop(), Some(0));
+}
