@@ -20,8 +20,8 @@ use super::wire::{self, Ask, LIMIT, Reply};
 use crate::cmd_table::say;
 use crate::store::writer::{Handle, Writer, beside};
 use crate::store::{
-    Act, Actor, Applied, By, Dropped, EditAct, JobId, MoveAct, Published, StoreError, SwitchAct,
-    SwitchBack,
+    Act, Actor, Applied, By, Dropped, EditAct, JobId, MoveAct, PickAct, Published, StoreError,
+    SwitchAct, SwitchBack, UndoAct,
 };
 use foreman_core::decide::Event;
 use std::fs::{self, Permissions};
@@ -302,6 +302,30 @@ fn to_store(ask: Ask, h: &Handle) -> Result<Answer, StoreError> {
             by: By::Cli,
         }),
         Ask::SwitchBack { job, why, seen } => h.switch_back(SwitchBack {
+            job,
+            why,
+            seen,
+            by: By::Cli,
+        }),
+        Ask::PickUpgrade {
+            upgrade,
+            job,
+            choice,
+            seen,
+        } => h.pick_upgrade(PickAct {
+            upgrade,
+            job,
+            choice,
+            seen,
+            by: By::Cli,
+        }),
+        Ask::UndoUpgrade {
+            upgrade,
+            job,
+            why,
+            seen,
+        } => h.undo_upgrade(UndoAct {
+            upgrade,
             job,
             why,
             seen,

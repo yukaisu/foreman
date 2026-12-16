@@ -4,6 +4,7 @@
 //! - `position`：一件工作停在哪、它停的那格改了沒、照新版接著走會跳過哪些它沒走過的格子、會再走哪些走過的格子。
 //!   只列出來給判斷的一方看，不擋。
 //! - `plan`：照外面給的換法（照新版接著走、退回新版某一格重做）檢查做不做得到，做得到就算出換過去的狀態。
+//! - `undo`：換過去之後又換回時的狀態：回到換之前停的地方，但執行編號、進格次數不往回。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 格子靠名字對應：兩版同名的格子算同一格，`Job` 裡用序號記的（`entries`、`backs`、`lost`、`lists`、
@@ -407,8 +408,33 @@ pub fn plan(job: &Job, old: &Frozen, new: &Frozen, how: &How) -> Result<Plan, Ve
     })
 }
 
+/// 換回：回到換之前停的地方。編號與進格次數不往回（退小了，晚到的結果收得進來、對外動作的鑰匙會撞）；
+/// 完成條件留現在的（講的是工作本身，換版也不改它）。另回新版才有的格子做過幾次（照名字），記進換回紀錄，
+/// 之後再換到有同名格子的版本時接著算。`before` 是換之前的整份狀態（舊版序號），`now` 是現在的（新版序號）。
+pub fn undo(before: &Job, now: &Job, old: &Table, new: &Table) -> (Job, BTreeMap<String, u32>) {
+    let mut out = before.clone();
+    let mut only_new = BTreeMap::new();
+    out.last_run = now.last_run.max(before.last_run);
+    for (j, n) in &now.entries {
+        let Some(step) = new.steps.get(*j) else {
+            continue;
+        };
+        match index_of(old, &step.id) {
+            Some(i) => {
+                let e = out.entries.entry(i).or_default();
+                *e = (*e).max(*n);
+            }
+            None => {
+                only_new.insert(step.id.clone(), *n);
+            }
+        }
+    }
+    out.criteria = now.criteria.clone();
+    (out, only_new)
+}
+
 /// 格子是只靠紀錄防重做的對外動作就回動作名。
-fn unsafe_action(step: &Step) -> Option<&str> {
+pub fn unsafe_action(step: &Step) -> Option<&str> {
     match &step.body {
         Body::Program { action, .. } => actions::find(action)
             .filter(|a| a.repeat_unsafe)

@@ -1,27 +1,58 @@
-//! `foreman upgrade show <改版工作> [--db]`：一件改版工作的報告。只讀，不搶鎖。
+//! `foreman upgrade …`：改版工作的四個指令，都收 `--db`。
+//! - `show <改版工作>`：一件改版工作的報告。只讀，不搶鎖。
+//! - `list`：每件改版工作一行（表、要換到第幾版與發布原因、停在哪、各種結果幾件）。只讀。
+//! - `pick <改版工作> <工作> <代號> --seen <改版工作的修改次數>`：停在「先看 AI 怎麼判」時替拿不準的那件選做法，
+//!   核准時才照它換；選了不加修改次數，同一個數字可以連選好幾件。
+//! - `undo <改版工作> <工作> --seen <那件的修改次數> --why <原因>`：把這次改版換過的那件換回去，AI 在跑就叫停。
+//!   寫入走 `inbox::door::Door`（控制程式開著時送過去）。
 //!
-//! 印：第一行（哪張表從第幾版到第幾版、發布時寫的原因、改版工作停在哪），AI 寫的一句話、兩版逐格差在哪，
+//! `show` 印：第一行（哪張表從第幾版到第幾版、發布時寫的原因、改版工作停在哪），AI 寫的一句話、兩版逐格差在哪，
 //! 每件舊工作一行（判斷與理由，或換完的結果，照那件現在實際用哪一版），後面每個手動處理的做法一行
-//! （說明：指令）：換錯的 `job switch-back`；拿不準的每個做法；判斷後動過、列出時 AI 在跑、判了兩次都做不到的
-//! 每個做得到的換法。停在「先看 AI 怎麼判」那關印核准、退回的指令，停在不過、沒做完印再試。
-//! 結束碼：0 印出了、1 沒有這件改版工作或它讀不出來、2 參數打錯、其他照 `cmd_job::code`。
+//! （說明：指令）：換錯的 `upgrade undo`；停在先看那關時拿不準的每個做法印 `upgrade pick`（選過的標「你選了」，
+//! 其他做法留著好改選），結尾印還有幾件沒選；核准後沒選的、判斷後動過、列出時 AI 在跑的每個做得到的換法印 `job switch`。
+//! 停在「先看 AI 怎麼判」那關印核准、退回的指令，停在不過、沒做完印再試。
+//! 結束碼：0 印出了或照做了、1 沒有這件改版工作、它讀不出來或不收、2 參數打錯、其他照 `cmd_job::code`。
 
+use crate::cmd_job::act::switched;
 use crate::cmd_job::text::{self, Steps};
 use crate::cmd_job::{self, Ctx, open_reader, report, shell_word};
 use crate::cmd_table::say;
 use crate::cmd_versions;
+use crate::inbox::door::Door;
 use crate::store::read::Reader;
-use crate::store::{ITEM_OUTCOMES, ItemRow, Read, StoreError, UpgradeRow};
+use crate::store::{
+    By, ITEM_OUTCOMES, ItemRow, JobRow, PickAct, Read, StoreError, UndoAct, UpgradeRow, Words,
+};
 use foreman_core::decide::{Status, Why};
 use foreman_core::snapshot::Frozen;
 use foreman_core::switch;
 use foreman_core::upgrade::{self, Choice, Verdict, Way};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-/// `args` 是 `upgrade` 後面的參數（第一個是 show）。
+/// 四個子指令讀好的參數。
+#[derive(Debug, PartialEq, Eq)]
+enum Cmd {
+    Show(i64),
+    List,
+    Pick {
+        upgrade: i64,
+        job: i64,
+        choice: String,
+        seen: i64,
+    },
+    Undo {
+        upgrade: i64,
+        job: i64,
+        seen: i64,
+        why: Words,
+    },
+}
+
+/// `args` 是 `upgrade` 後面的參數（第一個是子指令）。
 pub fn main(args: &[OsString], usage: &str) -> u8 {
-    let (job, db) = match parse(args) {
+    let (cmd, db) = match parse(args) {
         Ok(p) => p,
         Err(why) => {
             eprintln!("{why}\n{usage}");
@@ -40,15 +71,37 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         db: path,
         db_flag: db,
     };
+    match cmd {
+        Cmd::Pick {
+            upgrade,
+            job,
+            choice,
+            seen,
+        } => return pick(&ctx, upgrade, job, choice, seen),
+        Cmd::Undo {
+            upgrade,
+            job,
+            seen,
+            why,
+        } => return undo(&ctx, upgrade, job, seen, why),
+        Cmd::Show(_) | Cmd::List => {}
+    }
     let reader = match open_reader(&ctx.db) {
         Ok(Some(r)) => r,
         Ok(None) => {
-            say(&format!("沒有改版工作 {job}（資料檔還沒建）"));
-            return 1;
+            say(&match cmd {
+                Cmd::Show(job) => format!("沒有改版工作 {job}（資料檔還沒建）"),
+                _ => "還沒有改版工作（資料檔還沒建）".to_string(),
+            });
+            return u8::from(matches!(cmd, Cmd::Show(_)));
         }
         Err(e) => return report(&ctx, &e),
     };
-    match show(&ctx, &reader, job) {
+    let lines = match cmd {
+        Cmd::Show(job) => show(&ctx, &reader, job),
+        _ => list(&reader).map(Ok),
+    };
+    match lines {
         Ok(Ok(lines)) => lines.iter().for_each(|l| say(l)),
         Ok(Err(why)) => {
             say(&why);
@@ -59,18 +112,68 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     0
 }
 
-fn parse(args: &[OsString]) -> Result<(i64, Option<PathBuf>), String> {
+fn parse(args: &[OsString]) -> Result<(Cmd, Option<PathBuf>), String> {
     let words: Vec<String> = args
         .iter()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    match words.as_slice() {
-        [show, n] if show == "show" => Ok((number(n)?, None)),
-        [show, n, flag, db] | [show, flag, db, n] if show == "show" && flag == "--db" => {
-            Ok((number(n)?, Some(PathBuf::from(db))))
+    let bad = || format!("看不懂這串參數：upgrade {}", words.join(" "));
+    let Some((sub, rest)) = words.split_first() else {
+        return Err(bad());
+    };
+    let allowed: &[&str] = match sub.as_str() {
+        "show" | "list" => &["--db"],
+        "pick" => &["--db", "--seen"],
+        "undo" => &["--db", "--seen", "--why"],
+        _ => return Err(bad()),
+    };
+    let mut flags: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut plain = Vec::new();
+    let mut it = rest.iter();
+    while let Some(w) = it.next() {
+        if !w.starts_with("--") {
+            plain.push(w.as_str());
+            continue;
         }
-        _ => Err(format!("看不懂這串參數：upgrade {}", words.join(" "))),
+        let Some(flag) = allowed.iter().find(|f| **f == w) else {
+            return Err(format!("upgrade {sub} 不收 {w}"));
+        };
+        let value = it.next().ok_or(format!("{w} 後面要接值"))?;
+        if flags.insert(flag, value).is_some() {
+            return Err(format!("{w} 給了兩次"));
+        }
     }
+    let db = flags.get("--db").map(PathBuf::from);
+    let seen = || -> Result<i64, String> {
+        let s = flags
+            .get("--seen")
+            .ok_or(format!("upgrade {sub} 要給 --seen <修改次數>"))?;
+        s.parse::<i64>()
+            .ok()
+            .filter(|n| *n >= 1)
+            .ok_or(format!("--seen 要是 1 以上的整數，收到「{s}」"))
+    };
+    let cmd = match (sub.as_str(), plain.as_slice()) {
+        ("show", [n]) => Cmd::Show(number(n)?),
+        ("list", []) => Cmd::List,
+        ("pick", [up, job, choice]) => Cmd::Pick {
+            upgrade: number(up)?,
+            job: number(job)?,
+            choice: (*choice).to_string(),
+            seen: seen()?,
+        },
+        ("undo", [up, job]) => Cmd::Undo {
+            upgrade: number(up)?,
+            job: number(job)?,
+            seen: seen()?,
+            why: flags
+                .get("--why")
+                .and_then(|w| Words::new(w))
+                .ok_or("upgrade undo 要給 --why <原因>，不能是空白")?,
+        },
+        _ => return Err(bad()),
+    };
+    Ok((cmd, db))
 }
 
 fn number(n: &str) -> Result<i64, String> {
@@ -78,6 +181,165 @@ fn number(n: &str) -> Result<i64, String> {
         .ok()
         .filter(|n| *n >= 1)
         .ok_or(format!("編號要是 1 以上的整數，收到「{n}」"))
+}
+
+/// 選做法：送出、照做了印選了哪個（選完讀一次那件的做法說明，讀不到只印代號）。
+fn pick(ctx: &Ctx, upgrade: i64, job: i64, choice: String, seen: i64) -> u8 {
+    let door = match Door::open(&ctx.db, cmd_job::clock()) {
+        Ok(d) => d,
+        Err(e) => return report(ctx, &e),
+    };
+    let act = PickAct {
+        upgrade,
+        job,
+        choice: choice.clone(),
+        seen,
+        by: By::Cli,
+    };
+    match door.pick_upgrade(act) {
+        Ok(_) => {
+            let text = open_reader(&ctx.db)
+                .ok()
+                .flatten()
+                .and_then(|r| r.upgrade_items(upgrade).ok())
+                .and_then(|items| {
+                    let item = items.into_iter().find(|i| i.target == job)?;
+                    upgrade::choice(item.choices.as_deref(), &choice)
+                })
+                .map_or(String::new(), |c| c.text);
+            say(&format!(
+                "選好了：工作 {job} 選 {choice}）{text}；核准之後才換，核准之前可以改選"
+            ));
+            0
+        }
+        Err(e) => report(ctx, &e),
+    }
+}
+
+/// 換回：送出前讀一次那件 AI 在不在跑（在跑的話照做後多印一行），照做了印回到哪。
+fn undo(ctx: &Ctx, upgrade: i64, job: i64, seen: i64, why: Words) -> u8 {
+    let running = open_reader(&ctx.db)
+        .ok()
+        .flatten()
+        .and_then(|r| match r.job(job) {
+            Ok(Some(Read::Ok(x))) => Some(matches!(x.row.job.status, Status::Running { .. })),
+            _ => None,
+        })
+        .unwrap_or(false);
+    let door = match Door::open(&ctx.db, cmd_job::clock()) {
+        Ok(d) => d,
+        Err(e) => return report(ctx, &e),
+    };
+    let act = UndoAct {
+        upgrade,
+        job,
+        why,
+        seen,
+        by: By::Cli,
+    };
+    match door.undo_upgrade(act) {
+        Ok(applied) => {
+            switched(
+                ctx,
+                job,
+                &applied,
+                &format!("換回去了：工作 {job} 回到"),
+                "",
+            );
+            if running {
+                say("AI 已經叫停；它在新版改過的檔還在工作資料夾，沒有還原");
+            }
+            0
+        }
+        Err(e) => report(ctx, &e),
+    }
+}
+
+/// 每件改版工作一行：第一行跟 `show` 同一句，後面接各種結果幾件。
+fn list(reader: &Reader) -> Result<Vec<String>, StoreError> {
+    let ups = reader.upgrades()?;
+    if ups.is_empty() {
+        return Ok(vec!["還沒有改版工作".to_string()]);
+    }
+    let mut out = Vec::new();
+    for up in &ups {
+        let items = reader.upgrade_items(up.job)?;
+        let me = match reader.job(up.job)? {
+            Some(Read::Ok(r)) => r.row,
+            Some(Read::Unreadable(u)) => {
+                out.push(format!("改版工作 {} 讀不出來：{}", up.job, u.error));
+                continue;
+            }
+            None => continue,
+        };
+        let mut line = head(reader, up, &me, &items)?;
+        line.push_str(&format!("　{} 件", items.len()));
+        let [listed, running, applied, kept, unsure, moved, by_hand] = ITEM_OUTCOMES;
+        let count = |o: &str| items.iter().filter(|i| i.outcome == o).count();
+        let mut undone = 0;
+        for i in items.iter().filter(|i| i.outcome == applied) {
+            if let Some(id) = i.switch_id
+                && reader.undone(id)?.is_some()
+            {
+                undone += 1;
+            }
+        }
+        let mut parts = Vec::new();
+        if count(applied) > 0 {
+            let mut p = format!("換了 {}", count(applied));
+            if undone > 0 {
+                p.push_str(&format!("，其中 {undone} 件後來換回"));
+            }
+            parts.push(p);
+        }
+        for (o, words) in [
+            (kept, "照舊做完"),
+            (unsure, "拿不準照舊"),
+            (moved, "判斷後動過"),
+            (running, "列出時在跑"),
+            (by_hand, "你手動換"),
+            (listed, "還沒判完"),
+        ] {
+            if count(o) > 0 {
+                parts.push(format!("{words} {}", count(o)));
+            }
+        }
+        if !parts.is_empty() {
+            line.push_str(&format!("：{}", parts.join("、")));
+        }
+        out.push(line);
+    }
+    Ok(out)
+}
+
+/// 報告第一行與 `list` 每行的開頭：哪張表從第幾版到第幾版、發布時寫的原因、改版工作停在哪。
+fn head(
+    reader: &Reader,
+    up: &UpgradeRow,
+    me: &JobRow,
+    items: &[ItemRow],
+) -> Result<String, StoreError> {
+    let own = reader.frozen(&me.fingerprint).ok();
+    let steps = Steps::new(own.as_ref().map(|f| &f.table));
+    let mut olds: Vec<i64> = items.iter().map(|i| i.from_version).collect();
+    olds.sort();
+    olds.dedup();
+    let from: Vec<String> = olds.iter().map(ToString::to_string).collect();
+    let from = match from.is_empty() {
+        true => "舊版".to_string(),
+        false => format!("第 {} 版", from.join("、")),
+    };
+    let why = reader
+        .publishes(&up.table)?
+        .into_iter()
+        .rfind(|(v, role, _)| *v == up.to && role != "drop_trial")
+        .map(|(_, _, why)| format!("「{why}」"))
+        .unwrap_or_default();
+    let status = text::status(&me.job.status, &steps);
+    Ok(format!(
+        "改版工作 {}：{} {from} → 第 {} 版{why}　{status}",
+        up.job, up.table, up.to
+    ))
 }
 
 /// 報告的每一行；不是改版工作、讀不出來回 `Err(原因)`。
@@ -96,30 +358,13 @@ fn show(ctx: &Ctx, reader: &Reader, job: i64) -> Result<Result<Vec<String>, Stri
     let items = reader.upgrade_items(job)?;
     let new_fp = reader.fingerprint_of(&up.table, up.to)?;
     let new = new_fp.as_deref().map(|fp| reader.frozen(fp)).transpose()?;
-    let own = reader.frozen(&me.fingerprint).ok();
-    let steps = Steps::new(own.as_ref().map(|f| &f.table));
     let mut olds: Vec<(i64, String)> = items
         .iter()
         .map(|i| (i.from_version, i.from_fp.clone()))
         .collect();
     olds.sort();
     olds.dedup();
-    let from: Vec<String> = olds.iter().map(|(v, _)| v.to_string()).collect();
-    let from = match from.is_empty() {
-        true => "舊版".to_string(),
-        false => format!("第 {} 版", from.join("、")),
-    };
-    let why = reader
-        .publishes(&up.table)?
-        .into_iter()
-        .rfind(|(v, role, _)| *v == up.to && role != "drop_trial")
-        .map(|(_, _, why)| format!("「{why}」"))
-        .unwrap_or_default();
-    let status = text::status(&me.job.status, &steps);
-    let mut out = vec![format!(
-        "改版工作 {job}：{} {from} → 第 {} 版{why}　{status}",
-        up.table, up.to
-    )];
+    let mut out = vec![head(reader, &up, &me, &items)?];
     // 有判到的才是 AI 寫的；沒判到時是程式寫的（例如被更新的版本取代）。
     let ai = items.iter().any(|i| i.verdict.is_some());
     out.extend(up.summary.as_ref().map(|s| match ai {
@@ -140,6 +385,9 @@ fn show(ctx: &Ctx, reader: &Reader, job: i64) -> Result<Result<Vec<String>, Stri
             None => "還沒列出舊工作".to_string(),
         });
     }
+    let seen = me.version;
+    let at_look = matches!(me.job.status, Status::WaitingYou { why: Why::Gate, .. });
+    let look = Look { at: at_look, seen };
     for item in &items {
         out.extend(item_lines(
             ctx,
@@ -148,7 +396,21 @@ fn show(ctx: &Ctx, reader: &Reader, job: i64) -> Result<Result<Vec<String>, Stri
             item,
             new.as_ref(),
             new_fp.as_deref(),
+            look,
         )?);
+    }
+    let open = items
+        .iter()
+        .filter(|i| {
+            i.outcome == ITEM_OUTCOMES[0]
+                && i.verdict.as_deref() == Some(Verdict::Unsure.as_str())
+                && i.picked.is_none()
+        })
+        .count();
+    if at_look && open > 0 {
+        out.push(format!(
+            "還有 {open} 件拿不準沒選：直接核准的話，沒選的照舊版做完"
+        ));
     }
     let unregistered = reader.unregistered(&up.table)?;
     if unregistered > 0 {
@@ -161,7 +423,6 @@ fn show(ctx: &Ctx, reader: &Reader, job: i64) -> Result<Result<Vec<String>, Stri
             ctx.cmd(&cmd)
         ));
     }
-    let seen = me.version;
     match me.job.status {
         Status::WaitingYou { why: Why::Gate, .. } => out.push(format!(
             "照這樣換：{}　要 AI 重判：{}",
@@ -180,6 +441,13 @@ fn show(ctx: &Ctx, reader: &Reader, job: i64) -> Result<Result<Vec<String>, Stri
     Ok(Ok(out))
 }
 
+/// 改版工作是不是停在「先看 AI 怎麼判」那關，與它現在的修改次數（印 `upgrade pick` 用）。
+#[derive(Debug, Clone, Copy)]
+struct Look {
+    at: bool,
+    seen: i64,
+}
+
 /// 一件舊工作：一行判斷或結果，後面每個手動處理的做法一行（說明：指令）。
 fn item_lines(
     ctx: &Ctx,
@@ -188,6 +456,7 @@ fn item_lines(
     item: &ItemRow,
     new: Option<&Frozen>,
     new_fp: Option<&str>,
+    look: Look,
 ) -> Result<Vec<String>, StoreError> {
     let r = match reader.job(item.target)? {
         Some(Read::Ok(x)) => x.row,
@@ -206,7 +475,17 @@ fn item_lines(
     let mut head = format!("  工作 {}「{}」{at}", item.target, r.title);
     let verdict = item.verdict.as_deref().and_then(Verdict::parse);
     let reason = item.reason.as_deref().unwrap_or("");
-    let back = item.back_to.as_deref().unwrap_or("");
+    let choices = choices(item);
+    let picked = item
+        .picked
+        .as_deref()
+        .and_then(|k| choices.iter().find(|c| c.key == k));
+    let picked_words = picked.map(|c| format!("拿不準，你選了 {}）{}", c.key, c.text));
+    // 選過的件「退回哪一格」從選的做法取（那件的 back_to 欄是空的）。
+    let back = picked
+        .and_then(|c| c.back_to.as_deref())
+        .or(item.back_to.as_deref())
+        .unwrap_or("");
     let judged = || match verdict {
         Some(Verdict::MoveBack) => format!("換到新版、退回 {back} 重做：{reason}"),
         Some(v) => format!("{}：{reason}", v.words()),
@@ -217,8 +496,16 @@ fn item_lines(
     let still_old = r.fingerprint == item.from_fp;
     let on_new = new_fp == Some(r.fingerprint.as_str());
     let mut cmds = Vec::new();
+    let finished = matches!(r.job.status, Status::Done | Status::Cancelled);
+    let undone = match item.switch_id {
+        Some(id) if o == applied => reader.undone(id)?,
+        _ => None,
+    };
     if o == listed {
         head.push_str(&format!(" → {}", judged()));
+        if let Some(p) = &picked_words {
+            head.push_str(&format!("；{p}"));
+        }
     } else if o == running {
         head.push_str("：列出時 AI 正在跑，照舊版走");
     } else if o == applied {
@@ -226,13 +513,21 @@ fn item_lines(
             "" => "接著走".to_string(),
             b => format!("退回 {b}"),
         };
-        head.push_str(&format!("：已換到第 {} 版，{how}（{reason}）", up.to));
-        if on_new {
+        match &picked_words {
+            Some(p) => head.push_str(&format!("：{p}；已換到第 {} 版，{how}", up.to)),
+            None => head.push_str(&format!("：已換到第 {} 版，{how}（{reason}）", up.to)),
+        }
+        if let Some(why) = &undone {
+            head.push_str(&format!(
+                "；你換回第 {} 版了（原因：{why}）",
+                item.from_version
+            ));
+        } else if on_new && !finished {
             let cmd = format!(
-                "switch-back {} --seen {} --why <原因>",
-                item.target, r.version
+                "undo {} {} --seen {} --why <原因>",
+                up.job, item.target, r.version
             );
-            cmds.push(format!("換錯了：{}", ctx.cmd(&cmd)));
+            cmds.push(format!("換錯了：{}", ctx.upgrade_cmd(&cmd)));
         }
     } else if o == kept {
         head.push_str(&format!("：照舊做完（{reason}）"));
@@ -243,14 +538,18 @@ fn item_lines(
         head.push_str(&format!("：{why}；AI 原本判 {}", judged()));
     }
     // 有結果之後那件又被換過（你在看判斷時手動換的、換過去後又換回的）：照它現在用的版本寫。
-    let changed = if o == applied { !on_new } else { !still_old };
+    // 用 upgrade undo 換回、而且現在用的就是換之前那份的，上面已經寫了「你換回」，不再算手動換過。
+    let changed = if o == applied {
+        !on_new && !(undone.is_some() && still_old)
+    } else {
+        !still_old
+    };
     if o == by_hand || (o != listed && changed) {
         let v = reader.version_of(&r.fingerprint)?.map(|(_, v)| v);
         let v = v.map_or("沒登記的版本".to_string(), |v| format!("第 {v} 版"));
         let lead = if o == by_hand { "：" } else { "；" };
         head.push_str(&format!("{lead}你手動換過，現在用{v}"));
     }
-    let finished = matches!(r.job.status, Status::Done | Status::Cancelled);
     if still_old && !finished {
         let switch_cmd = |back_to: Option<&str>| {
             let back = back_to.map_or(String::new(), |b| format!(" --back-to {}", shell_word(b)));
@@ -260,9 +559,24 @@ fn item_lines(
             );
             ctx.cmd(&cmd)
         };
-        let choices = choices(item);
         let is_unsure = o == unsure || (o == listed && verdict == Some(Verdict::Unsure));
-        if is_unsure && !choices.is_empty() {
+        if o == listed && is_unsure && look.at && !choices.is_empty() {
+            // 停在先看那關：每個做法印選它的指令；選過的那個標出來，其他留著好改選。
+            for c in &choices {
+                if Some(&c.key) == item.picked.as_ref() {
+                    cmds.push(format!("{}）{}：你選了這個", c.key, c.text));
+                    continue;
+                }
+                let cmd = format!(
+                    "pick {} {} {} --seen {}",
+                    up.job,
+                    item.target,
+                    shell_word(&c.key),
+                    look.seen
+                );
+                cmds.push(format!("{}）{}：{}", c.key, c.text, ctx.upgrade_cmd(&cmd)));
+            }
+        } else if is_unsure && !choices.is_empty() {
             for c in choices {
                 let line = match c.verdict {
                     Verdict::KeepOld => "不用動".to_string(),

@@ -553,7 +553,7 @@ pub fn switch_back(ctx: &Ctx, job: JobId, seen: i64, why: Words) -> u8 {
 }
 
 /// 換好之後印一行：「<head> demo-gates 表第 2 版，<how>，<現在的狀態>（第 N 版）」。表名與版號寫完後讀一次（只讀）。
-fn switched(ctx: &Ctx, job: JobId, applied: &Applied, head: &str, how: &str) {
+pub(crate) fn switched(ctx: &Ctx, job: JobId, applied: &Applied, head: &str, how: &str) {
     let read = open_reader(&ctx.db).ok().flatten();
     let found = read.as_ref().and_then(|r| match r.job(job) {
         Ok(Some(Read::Ok(x))) => Some(*x),

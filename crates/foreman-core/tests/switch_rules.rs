@@ -10,7 +10,7 @@ use foreman_core::decide::{
     ChildSpec, Event, Feedback, Job, Refusal, Status, Why, decide, new_job,
 };
 use foreman_core::snapshot::{Frozen, freeze};
-use foreman_core::switch::{How, Mark, Position, SwitchProblem, diff, plan, position};
+use foreman_core::switch::{How, Mark, Position, SwitchProblem, diff, plan, position, undo};
 use foreman_core::table::{FileError, Table, Value};
 use std::collections::BTreeMap;
 
@@ -795,5 +795,105 @@ fn locked_criteria_and_version_stay_the_same_after_switching() {
     for how in [How::MoveOn, back("m"), back("a")] {
         let p = plan(&job, &old, &new, &how).unwrap();
         assert_eq!(p.job.criteria, job.criteria, "{how:?}");
+    }
+}
+
+/// 換回（`undo`）照一張表：每列（舊版的工作、現在新版的工作）→ 換回後的進格次數、最後一個編號、
+/// 新版才有的格子做過幾次。狀態一律是換之前那份；完成條件留現在的。
+#[test]
+fn undo_goes_back_without_lowering_numbers_and_maps_steps_by_name() {
+    // 舊版 a、b、c；新版把 c 排到 b 前面、在最前面插 x。
+    let old = frozen(&format!("{}{}{}", gate("a"), gate("b"), gate("c")));
+    let new = frozen(&format!(
+        "{}{}{}{}",
+        ai("x"),
+        gate("a"),
+        gate("c"),
+        gate("b")
+    ));
+    let job = |status: Status, entries: &[(usize, u32)], last_run: u64| Job {
+        status,
+        facts: BTreeMap::new(),
+        lists: BTreeMap::new(),
+        entries: entries.iter().copied().collect(),
+        backs: BTreeMap::new(),
+        feedback: Vec::new(),
+        last_run,
+        lost: BTreeMap::new(),
+        criteria: Criteria::default(),
+    };
+    let at_b = Status::WaitingYou {
+        step: 1,
+        run: 2,
+        why: Why::Gate,
+    };
+    type Row = (
+        &'static str,
+        Vec<(usize, u32)>,
+        u64,
+        Vec<(usize, u32)>,
+        u64,
+        Vec<(usize, u32)>,
+        Vec<(&'static str, u32)>,
+    );
+    let rows: Vec<Row> = vec![
+        (
+            "還沒動過",
+            vec![(0, 1), (1, 1)],
+            2,
+            vec![(1, 1), (3, 1)],
+            2,
+            vec![(0, 1), (1, 1)],
+            vec![],
+        ),
+        (
+            "新版又走過 b、x：取大的，編號不往回",
+            vec![(0, 1), (1, 1)],
+            2,
+            vec![(0, 2), (1, 1), (3, 3)],
+            7,
+            vec![(0, 1), (1, 3)],
+            vec![("x", 2)],
+        ),
+        (
+            "換之前比較多：留換之前的",
+            vec![(0, 4), (1, 1)],
+            9,
+            vec![(1, 1), (3, 1)],
+            3,
+            vec![(0, 4), (1, 1)],
+            vec![],
+        ),
+        (
+            "順序換過的 c 照名字對回舊版第 2 格",
+            vec![(0, 1), (1, 1)],
+            2,
+            vec![(1, 1), (2, 5), (3, 1)],
+            8,
+            vec![(0, 1), (1, 1), (2, 5)],
+            vec![],
+        ),
+    ];
+    for (name, before, before_run, now, now_run, want, want_new) in rows {
+        let b = job(at_b.clone(), &before, before_run);
+        let mut n = job(Status::Done, &now, now_run);
+        n.criteria = Criteria {
+            draft: Some(vec!["新的條件".to_string()]),
+            locked: None,
+        };
+        let (got, only_new) = undo(&b, &n, &old.table, &new.table);
+        assert_eq!(got.status, at_b, "{name}：狀態回到換之前");
+        assert_eq!(
+            got.entries,
+            want.iter().copied().collect::<BTreeMap<_, _>>(),
+            "{name}"
+        );
+        assert_eq!(got.last_run, before_run.max(now_run), "{name}");
+        assert_eq!(got.criteria, n.criteria, "{name}：完成條件留現在的");
+        let want_new: BTreeMap<String, u32> = want_new
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), *v))
+            .collect();
+        assert_eq!(only_new, want_new, "{name}");
     }
 }

@@ -310,7 +310,7 @@ fn check<S: Store, H: Hand, O: Outside>(
             (i.target, u32::try_from(n).unwrap_or(u32::MAX))
         })
         .collect();
-    Ok(match upgrade::settle(checked, &before) {
+    Ok(match upgrade::settle(checked, &before, &listed) {
         Settled::Fail { reason } => UpgradeWrite::Check {
             job,
             run,
