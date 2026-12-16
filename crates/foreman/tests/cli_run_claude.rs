@@ -552,7 +552,8 @@ fn only_copy_deleted_exits_78() {
     let fake = fake_claude(&s.bin, "good");
     let copy = seed_passed(&s.paths, &fake, "2.1.346", 1);
     let mut run = s.run();
-    run.wait_line("驗過的那一份", Duration::from_secs(10));
+    // 等到就往下，上限只在等不到時才用；12-16 機器極忙時等滿過 10 秒一次。
+    run.wait_line("驗過的那一份", Duration::from_secs(30));
     std::fs::remove_dir_all(copy.parent().unwrap()).unwrap();
     let status = run.wait(Duration::from_secs(10));
     assert_eq!(status.code(), code(exit::CLAUDE_UNTESTED), "{}", run.text());
