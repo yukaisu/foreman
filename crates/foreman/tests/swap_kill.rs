@@ -35,6 +35,10 @@
 //! 客氣停下的那幾支一輪最長到 1 秒以上的，輸出裡一定要有「慢：」那行。設了 `FOREMAN_SWAP_KILL_MAX_TICK_MS=<毫秒>` 時，
 //! 「一輪最長」與每行「慢：」的毫秒數都要小於它，不然算失敗；沒設不擋（機器被別的工作佔滿時才不會誤報）。
 //! 模擬系統服務變慢：PATH 前面放 `tests/fixtures/slow-systemd`（每次系統指令多等 `FOREMAN_SLOW_SYSTEMD` 秒，預設 0.03）。
+//! 模擬別的程式塞磁碟：設 `FOREMAN_SWAP_KILL_SLOW_DISK=<最少>-<最多>`（毫秒），測試用 `cc` 把
+//! `tests/fixtures/slow-disk/slowsync.c` 編好、起 `foreman run` 時用 `LD_PRELOAD` 載入：控制程式每次等磁碟多睡這麼久，
+//! 只在每 `SLOW_DISK_PERIOD` 秒的前 `SLOW_DISK_BURST` 秒（工人不帶，同一台機器上別的程式也不受影響）。
+//! 跑完沒看到它留下的記號檔就算失敗（沒真的拖慢，量到的數字不算數）。結束時另印寫入日誌還有幾頁沒搬回主檔。
 //!
 //! 保護不到：控制程式裝成常駐服務時的換新版（這裡直接起 `foreman run`）；真的 Claude Code；
 //! 剛好砍在資料檔改版寫到一半（靠資料庫交易整筆退回）；控制程式被強制砍在一輪中間時，那一輪不會印「慢：」，
@@ -184,6 +188,9 @@ const RANDOM_KILL_CAP: u32 = 3;
 const MIN_WORKERS_AT_SWAP: usize = 5;
 /// 換新版幾次（依序：正式版的複本、帶改版的下一版、下一版的複本）。
 const SWAPS: usize = 3;
+/// 模擬磁碟慢時，每這麼多秒裡有 `SLOW_DISK_BURST` 秒慢。照 PR #94 實測別人塞磁碟是一陣 5～25 秒挑的。
+const SLOW_DISK_PERIOD: u32 = 30;
+const SLOW_DISK_BURST: u32 = 10;
 /// 中途暫停最多等多久等到它的第一個 AI 格在跑、送得進去。暫停的目標一開好就開始、第一個 AI 格做 10 分鐘，
 /// 正常幾秒內就送得進去；60 秒是給控制程式剛好被砍、換新版時多等幾輪的餘裕。機器慢到常常等超過才放開。
 const PAUSE_LIMIT: Duration = Duration::from_secs(60);
@@ -833,6 +840,7 @@ fn drive(scale: &Scale) {
     std::fs::create_dir_all(stage.dir.join("bin")).unwrap();
     stage.bin = stage.dir.join("bin/foreman");
     std::fs::copy(release_bin(), &stage.bin).unwrap();
+    let slow_mark = slow_disk(&mut stage);
     write_child_table(&stage);
     let mut rng = Rng(seed.max(1));
     // 挑哪個工人另一串亂數：名單長短每次不同，不讓它打亂工作長度、順序與間隔。
@@ -1092,6 +1100,10 @@ fn drive(scale: &Scale) {
             acted.as_secs(),
             began.elapsed().as_secs()
         ),
+        format!(
+            "  寫入日誌還沒搬回主檔的 {} 頁（超過 1,000 頁代表搬日誌那條搬不動）",
+            unmoved_pages(&stage.db)
+        ),
     ];
     if !stuck.is_empty() {
         lines.push(format!("  卡在中間的：\n{}", stuck.join("\n")));
@@ -1207,6 +1219,68 @@ fn drive(scale: &Scale) {
             "「慢：」那行（第幾支, 毫秒）{over:?} 不小於 {max}"
         );
     }
+    if let Some(mark) = slow_mark {
+        assert!(
+            mark.exists(),
+            "設了 FOREMAN_SWAP_KILL_SLOW_DISK，卻沒看到拖慢的小程式留下的記號：控制程式沒被拖慢，量到的不算數"
+        );
+    }
+}
+
+/// 設了 `FOREMAN_SWAP_KILL_SLOW_DISK=<最少>-<最多>` 就編好拖慢等磁碟的小程式、讓之後起的 `foreman run` 載入，
+/// 回它第一次真的拖慢時會建的記號檔。沒設回 `None`。
+fn slow_disk(stage: &mut Stage) -> Option<PathBuf> {
+    let range = std::env::var("FOREMAN_SWAP_KILL_SLOW_DISK").ok()?;
+    let (lo, hi) = range
+        .split_once('-')
+        .and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?)))
+        .filter(|(a, b)| a <= b)
+        .expect("FOREMAN_SWAP_KILL_SLOW_DISK 要寫成 <最少>-<最多>（毫秒），例如 100-300");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/slow-disk/slowsync.c");
+    let lib = stage.dir.join("slowsync.so");
+    let out = Command::new("cc")
+        .args(["-shared", "-fPIC", "-O2", "-o"])
+        .arg(&lib)
+        .arg(&source)
+        .arg("-ldl")
+        .output()
+        .expect("找不到 cc，編不了拖慢等磁碟的小程式");
+    assert!(
+        out.status.success(),
+        "編不了 {}：{}",
+        source.display(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mark = stage.dir.join("slowsync.mark");
+    stage.run_env = vec![
+        ("LD_PRELOAD".to_string(), lib.into_os_string()),
+        ("SLOWSYNC_MIN".to_string(), lo.to_string().into()),
+        ("SLOWSYNC_MAX".to_string(), hi.to_string().into()),
+        (
+            "SLOWSYNC_PERIOD".to_string(),
+            SLOW_DISK_PERIOD.to_string().into(),
+        ),
+        (
+            "SLOWSYNC_BURST".to_string(),
+            SLOW_DISK_BURST.to_string().into(),
+        ),
+        ("SLOWSYNC_MARK".to_string(), mark.clone().into_os_string()),
+    ];
+    println!(
+        "  磁碟慢：每 {SLOW_DISK_PERIOD} 秒裡有 {SLOW_DISK_BURST} 秒，控制程式每次等磁碟多等 {lo}～{hi} 毫秒"
+    );
+    Some(mark)
+}
+
+/// 寫入日誌裡還沒搬回主檔的頁數（讀不到回 -1）。
+fn unmoved_pages(db: &Path) -> i64 {
+    Connection::open(db)
+        .and_then(|c| {
+            c.query_row("PRAGMA wal_checkpoint(NOOP)", [], |r| {
+                Ok(r.get::<_, i64>(1)? - r.get::<_, i64>(2)?)
+            })
+        })
+        .unwrap_or(-1)
 }
 
 /// 總結行「…一輪最長 N 毫秒…」裡的 N。

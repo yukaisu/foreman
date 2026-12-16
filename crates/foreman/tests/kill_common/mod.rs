@@ -39,6 +39,8 @@ pub struct Stage {
     pub reader: Reader,
     /// 起控制程式用哪個執行檔；預設是測試編的這一版，換新版的測試會改成資料夾裡換得掉的那一個。
     pub bin: PathBuf,
+    /// 起 `foreman run` 時多帶的環境變數（swap_kill 模擬磁碟慢時用）；預設沒有。工人經系統服務起，不帶。
+    pub run_env: Vec<(String, std::ffi::OsString)>,
     /// 現在在跑的那一支；`None` 是被砍了、還沒到重起時間。
     pub current: Option<Running>,
     /// 起過幾支（第 n 支的輸出寫 `run-<n>.out`）。
@@ -80,6 +82,7 @@ impl Stage {
             sys: Systemd::default(),
             reader,
             bin: PathBuf::from(env!("CARGO_BIN_EXE_foreman")),
+            run_env: Vec::new(),
             current: None,
             started: 0,
             restart_at: None,
@@ -108,6 +111,7 @@ impl Stage {
             .arg(self.dir.join("tables"))
             .arg("--db")
             .arg(&self.db)
+            .envs(self.run_env.iter().map(|(k, v)| (k, v)))
             .stdout(Stdio::from(out))
             .stderr(Stdio::from(err))
             .spawn()
