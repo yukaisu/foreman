@@ -281,6 +281,23 @@ pub struct Report {
     pub errors: Vec<String>,
     /// 這一輪（上一次 `tick` 結尾到這一次結尾，含巡查交工人時起工人的）叫了幾次系統指令、合計花多久。
     pub sys: (u64, Duration),
+    /// 這一輪記了借出的執行（時間是這一輪開始的時間，期限是記進資料檔的那個）。
+    /// 這三份清單給測試查「某一次執行為什麼被收掉」：上面的數字只說幾次，說不出是哪一筆、什麼時候。
+    pub lent: Vec<Mark>,
+    /// 這一輪判租約過期、請收的執行（期限是判的時候看到的那個）。
+    pub expired: Vec<Mark>,
+    /// 這一輪判工人不見了的執行（不在系統名單上、也沒交結果；認出不是當初那一支的也算）。
+    pub gone: Vec<Mark>,
+}
+
+/// 一筆執行在某一輪發生的一件事：借出、判過期或判不見。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mark {
+    pub job: JobId,
+    pub run: u64,
+    /// 那一輪開始的時間（巡查交進來的 `now`）。
+    pub at: Millis,
+    pub lease_until: Option<Millis>,
 }
 
 /// 送一件事給資料檔的結果。
@@ -702,18 +719,25 @@ impl<V: Services> Watcher<V> {
         } else {
             None
         };
+        let lease_until = now.saturating_add(ms(self.config.lease));
         let act = LedgerAct {
             job,
             run,
             write: Ledger::Lend {
                 worker: unit.to_string(),
-                lease_until: now.saturating_add(ms(self.config.lease)),
+                lease_until,
                 proc,
             },
         };
         match self.handle.ledger(act) {
             Ok(true) => {
                 self.lent_now.insert((job, run));
+                self.current.lent.push(Mark {
+                    job,
+                    run,
+                    at: now,
+                    lease_until: Some(lease_until),
+                });
                 Dispatch::Done
             }
             Ok(false) => {
@@ -1115,11 +1139,17 @@ impl<V: Services> Watcher<V> {
             {
                 return Flow::Closed;
             }
-            return self.lost(r, false);
+            return self.lost(now, r, false);
         }
         if !catch_up && lease.is_some_and(|l| l < now) {
             if !self.stop_asked.contains_key(&unit) {
                 self.current.lease_expired_alive += 1;
+                self.current.expired.push(Mark {
+                    job: r.job,
+                    run: r.run,
+                    at: now,
+                    lease_until: lease,
+                });
             }
             if self.wind_down(now, &unit) {
                 let reason = format!(
@@ -1210,13 +1240,19 @@ impl<V: Services> Watcher<V> {
             r.job, r.run
         ));
         self.wind_down(now, unit);
-        self.lost(r, true)
+        self.lost(now, r, true)
     }
 
     /// 工人沒交結果就不在了（或認出不是當初那一支，`mismatched`）：記帳標成不在 → 送「工人不見了」。
     /// 已經標成不在、還沒結束的，每輪照同一條規則再判（標完就被砍、沒送出去的補得回來）。
-    fn lost(&mut self, r: &Lent, mismatched: bool) -> Flow {
+    fn lost(&mut self, now: Millis, r: &Lent, mismatched: bool) -> Flow {
         if !r.gone {
+            self.current.gone.push(Mark {
+                job: r.job,
+                run: r.run,
+                at: now,
+                lease_until: r.lease_until,
+            });
             let act = LedgerAct {
                 job: r.job,
                 run: r.run,

@@ -253,13 +253,16 @@ fn rig_program(name: &str, program: Option<watch::AiProgram>) -> Rig {
     let mut config = config(&runs);
     config.ai_program = program;
     let watcher = Watcher::new(h.clone(), Reader::open(&db).unwrap(), sys.clone(), config).unwrap();
+    // 一輪處理要做的事不設上限：這支測的是巡查交工人、收工人的每一列情況、不是一輪上限；上限與輪流起頭由 engine_claim 第 9～11 列專門測。
+    // 設了上限的話機器忙時一輪做不完、留到下一輪，「巡固定幾輪就要全部到位」的列會偶爾紅（2026-12-15 switch_forty 實測）。
     let engine = Engine::new(
         h.clone(),
         Reader::open(&db).unwrap(),
         watcher,
         AppendLog::new(log_path(&db)),
         tables_dir(&db),
-    );
+    )
+    .with_claim_budget(std::time::Duration::MAX);
     Rig {
         db,
         runs,
@@ -276,13 +279,15 @@ impl Rig {
     /// 控制程式重開：巡查與裡面看著工人的都換成新的（記憶體裡的全忘），資料檔、假系統、時間照舊。
     fn restart(&mut self) {
         let watcher = self.fresh();
+        // 同上：不設一輪上限。
         self.engine = Engine::new(
             self.h.clone(),
             Reader::open(&self.db).unwrap(),
             watcher,
             AppendLog::new(log_path(&self.db)),
             tables_dir(&self.db),
-        );
+        )
+        .with_claim_budget(std::time::Duration::MAX);
     }
 
     /// 「叫 AI 做執行 `run`」那筆擺回沒標做完（控制程式記了借出、還沒標做完就被砍）。

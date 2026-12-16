@@ -54,7 +54,7 @@ use foreman::store::read::Reader;
 use foreman::store::schema::{MIGRATIONS, set_steps, version};
 use foreman::store::writer::Writer;
 use foreman::store::{
-    Actor, JobId, JobRow, Move, MoveAct, NewJob, Opening, Read, Shelf, StoreError,
+    Actor, JobId, JobRow, Millis, Move, MoveAct, NewJob, Opening, Read, Shelf, StoreError,
 };
 use foreman::worker::fake_ai::{RecordEvent, read_record};
 use foreman::worker::service::STOP_GRACE;
@@ -502,8 +502,8 @@ fn file_version(db: &Path) -> i64 {
     version(&Connection::open(db).unwrap()).unwrap()
 }
 
-/// 換新版一次（設計見檔頭）。回新起的那一支有沒有印「接回工人」。
-fn swap(stage: &mut Stage, nth: usize) -> bool {
+/// 換新版一次（設計見檔頭）。新起的那一支印了「接回工人」回 `None`；沒印回 `Some(經過)`，最後斷言時印出來。
+fn swap(stage: &mut Stage, nth: usize) -> Option<String> {
     while stage.current.is_none() {
         stage.nap(SLICE);
     }
@@ -537,18 +537,62 @@ fn swap(stage: &mut Stage, nth: usize) -> bool {
     let new = stage.bin.with_extension("new");
     std::fs::copy(&candidate, &new).unwrap();
     std::fs::rename(&new, &stage.bin).unwrap();
+    let since = cmd_job::now();
     stage.start_run();
     let n = stage.started;
     let began = Instant::now();
     while !stage.output(n).contains("接回工人") && began.elapsed() < ADOPT_LIMIT {
         std::thread::sleep(Duration::from_millis(50));
     }
+    let missed = (!stage.output(n).contains("接回工人")).then(|| not_adopted(stage, nth, n, since));
     if nth == 1 {
         // 帶改版的新版開過資料檔就升級了：測試行程換成同一份清單再重開讀的一方，不然讀不了。
         set_steps(next_steps::steps_for(None).expect("下一版的改版檔清單"));
         stage.reader = Reader::open(&stage.db).unwrap();
     }
-    stage.output(n).contains("接回工人")
+    missed
+}
+
+/// 換新版沒接回時的經過：新那支起了多久、還活著沒、它印的全部，以及從起它那一刻起、這支測試的工人在系統紀錄裡的每一行。
+/// 分得出是「起來後卡住、一輪都沒巡」（控制程式停擺，要查）還是「第一輪跑太久」（只是晚幾秒）。
+fn not_adopted(stage: &mut Stage, nth: usize, n: usize, since: Millis) -> String {
+    let alive = match stage.current.as_mut().map(|r| r.0.try_wait()) {
+        Some(Ok(None)) => "還活著".to_string(),
+        Some(Ok(Some(status))) => format!("已經結束（{status}）"),
+        Some(Err(e)) => format!("問不到（{e}）"),
+        None => "不在測試手上".to_string(),
+    };
+    // 系統紀錄只取這支測試的工人（名字開頭相同）；從起新版前 1 秒算，最多留最後 200 行。
+    let journal = Command::new("journalctl")
+        .args(["--user", "--no-pager", "-o", "short-precise", "--since"])
+        .arg(format!("@{}", since / 1000 - 1))
+        .arg(format!("--user-unit={}*", stage.names.all_prefix()))
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .output()
+        .map_or_else(
+            |e| format!("叫不起 journalctl：{e}"),
+            |o| {
+                let text = String::from_utf8_lossy(&o.stdout);
+                let lines: Vec<&str> = text.lines().collect();
+                let tail = lines[lines.len().saturating_sub(200)..].join("\n");
+                format!(
+                    "（{} 行，印最後 {} 行；journalctl {}{}）\n{tail}",
+                    lines.len(),
+                    lines.len().min(200),
+                    o.status,
+                    String::from_utf8_lossy(&o.stderr).trim()
+                )
+            },
+        );
+    format!(
+        "第 {} 次換新版（第 {n} 支 foreman run）：起了 {:?} 還沒印「接回工人」，{alive}；系統名單上這支測試的工人 {} 個\n\
+         它印的全部：\n{}\n系統紀錄：{journal}",
+        nth + 1,
+        stage.up_since.elapsed(),
+        stage.alive().len(),
+        stage.output(n)
+    )
 }
 
 /// 試跑沒過的新版：`selfcheck` 回 1、資料檔版本沒變、舊的控制程式還活著（不換）。
@@ -1022,7 +1066,7 @@ fn drive(scale: &Scale) {
         format!(
             "  換新版 {} 次（1 次帶資料檔改版），重開後印「接回工人」{} 次、「對不上收掉」{} 次；另有 1 個試跑沒過的新版，沒換上去",
             adopted.len(),
-            adopted.iter().filter(|a| **a).count(),
+            adopted.iter().filter(|a| a.is_none()).count(),
             mismatched.len()
         ),
         format!(
@@ -1122,9 +1166,15 @@ fn drive(scale: &Scale) {
         scale.down_pairs
     );
     assert_eq!(adopted.len(), SWAPS);
+    let missed: Vec<&String> = adopted.iter().flatten().collect();
     assert!(
-        adopted.iter().all(|a| *a),
-        "有換新版沒接回工人：{adopted:?}"
+        missed.is_empty(),
+        "有換新版沒接回工人：\n{}",
+        missed
+            .iter()
+            .map(|m| m.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n")
     );
     assert!(
         mismatched.is_empty(),

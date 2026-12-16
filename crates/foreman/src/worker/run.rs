@@ -39,8 +39,8 @@ use super::launch::{Launcher, Talk, new_talk_id, pick};
 use super::line::Line;
 use super::message::{
     AiError, Beat, CriteriaSaid, FORMAT, FilesCheck, FilesSaid, Finish, Note, ORDER_FILE, Order,
-    Outcome, RESULT_FILE, STDERR_FILE, Verdict, head, read_beat, read_order, write_beat,
-    write_finish,
+    Outcome, RESULT_FILE, STDERR_FILE, STEPS_FILE, Verdict, head, read_beat, read_order,
+    write_beat, write_finish,
 };
 use super::quote;
 use super::talks::{read_talks, remember};
@@ -62,6 +62,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// AI 結束超過 2 秒後才印出來的結果行（AI 已經結束了，那行只可能是孫程序印的，不算 AI 交的）。
 /// 拿掉這個上限、一直等讀到結尾的話，tests/worker_run.rs 第 13 列會紅。
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
+
+/// 回報晚了、寫不進去時，在 `worker-steps.log` 最多記幾行（見 `beat_loop`）。
+const ODD_BEATS_LOGGED: u32 = 20;
 
 /// 回報間隔的下限：派工單寫 0 時不會整支忙著寫檔。
 const MIN_BEAT: Duration = Duration::from_millis(10);
@@ -171,13 +174,17 @@ struct StdinSlot {
 
 pub fn main(dir: &Path) -> u8 {
     let started = Instant::now();
+    step(dir, "起來");
     // 同一個資料夾不做第二次：結果已經在就不叫 AI。拿掉它 tests/worker_run.rs 第 9 列會紅。
     if dir.join(RESULT_FILE).exists() {
         summary(None, "結果本來就在、沒叫 AI", None, started);
         return EXIT_OK;
     }
     let order = match read_order(dir) {
-        Ok(Some(order)) => order,
+        Ok(Some(order)) => {
+            step(dir, "讀完派工單");
+            order
+        }
         Ok(None) => {
             let why = format!("派工單讀不懂：沒有 {ORDER_FILE}");
             return deliver(
@@ -239,6 +246,9 @@ pub fn main(dir: &Path) -> u8 {
             Said::default(),
         );
     }
+    if collector.is_some() {
+        step(dir, "記完底");
+    }
     // 起 AI 之前讀這次用哪個帳號；讀不到照樣起（帳號欄空著），原因印在錯誤輸出。
     let account = read_account(dir, &order, launcher.as_ref());
     let said = Said {
@@ -251,7 +261,10 @@ pub fn main(dir: &Path) -> u8 {
     }));
     let alive = Arc::new(AtomicBool::new(true));
     let mut running = match start_ai(dir, &order, &launcher, &talk, &root, &seen) {
-        Ok(running) => running,
+        Ok(running) => {
+            step(dir, "AI 起好");
+            running
+        }
         Err(why) => {
             let why = format!("AI 起不來：{why}");
             return deliver(
@@ -336,6 +349,7 @@ pub fn main(dir: &Path) -> u8 {
         // 拿掉 `!gave_up` tests/worker_launch.rs 第 10 列會紅。
         if !gave_up && launcher.killed(status) {
             beats.stop();
+            step(dir, "沒寫結果（AI 被別人砍掉）");
             summary(
                 Some(&order),
                 &format!("沒寫結果：{}", killed_text(status)),
@@ -1003,8 +1017,13 @@ struct BeatFrom<'a> {
 /// 「回報」：立刻寫一次，之後每 `every` 寫一次，主執行緒說停才停。
 /// 交了結果之後照常寫，直到 AI 真的結束；讀到結果行就停的話 tests/worker_run.rs 第 8 列會紅。
 fn beat_loop(dir: &Path, every: Duration, mut seq: u64, from: &BeatFrom, stop: &Receiver<()>) {
+    let mut wrote = false;
+    // 上一次寫完的時間與那之後該醒的時間：算這一次晚了多久、晚在哪一段。
+    let mut last: Option<(Instant, Instant)> = None;
+    let mut odd = 0u32;
     loop {
         seq += 1;
+        let woke = Instant::now();
         let beat = Beat {
             format: FORMAT,
             seq,
@@ -1014,7 +1033,37 @@ fn beat_loop(dir: &Path, every: Duration, mut seq: u64, from: &BeatFrom, stop: &
             account: from.account.map(str::to_string),
         };
         // 寫不進去：這一次跳過、下一次再寫。控制程式看的是回報有沒有在一段時間內變新，偶爾少一次不會誤判。
-        let _ = write_beat(dir, &beat);
+        let written = write_beat(dir, &beat);
+        let done = Instant::now();
+        if written.is_ok() && !wrote {
+            wrote = true;
+            step(dir, &format!("第一次回報（第 {seq} 次）"));
+        }
+        // 晚很多（離上一次寫完超過 3 個間隔）或寫不進去時記一行，分得出晚在「睡醒」還是「寫檔」：
+        // 控制程式判租約過期、收掉還活著的工人時，從這裡查是工人卡住還是期限太短。
+        // 最多記 `ODD_BEATS_LOGGED` 行，寫不進去一直重複時不會把檔撐大。
+        if odd < ODD_BEATS_LOGGED {
+            let ms = |d: Duration| d.as_millis();
+            let gap = last.map(|(prev, _)| done.saturating_duration_since(prev));
+            if let Err(e) = &written {
+                odd += 1;
+                step(dir, &format!("第 {seq} 次回報寫不進去：{e}"));
+            } else if let (Some(gap), Some((_, due))) = (gap, last)
+                && gap > every * 3
+            {
+                odd += 1;
+                step(
+                    dir,
+                    &format!(
+                        "第 {seq} 次回報晚了：離上一次寫完 {} 毫秒（睡醒晚 {}、寫檔 {}）",
+                        ms(gap),
+                        ms(woke.saturating_duration_since(due)),
+                        ms(done.saturating_duration_since(woke))
+                    ),
+                );
+            }
+        }
+        last = Some((done, done + every));
         match stop.recv_timeout(every) {
             Err(RecvTimeoutError::Timeout) => {}
             Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
@@ -1054,6 +1103,7 @@ fn deliver(
     };
     match write_finish(dir, &finish) {
         Ok(()) => {
+            step(dir, &format!("寫結果（{kind}）"));
             summary(order, &format!("結果 {kind}、{ai}"), talk, started);
             EXIT_OK
         }
@@ -1066,6 +1116,19 @@ fn deliver(
             );
             EXIT_WRITE_FAILED
         }
+    }
+}
+
+/// 在執行資料夾的 `worker-steps.log` 追加一行「時間 階段」：查「工人起來到第一次回報花在哪」用
+/// （機器忙時記底、起 AI 拖多久）。不印到錯誤輸出：那會進系統紀錄，CI 上不一定讀得到。
+/// 寫不進去不影響工人做事，忽略。同一次執行的工人被重起時接著追加。
+fn step(dir: &Path, what: &str) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(STEPS_FILE))
+    {
+        let _ = writeln!(f, "{} {what}", now_ms());
     }
 }
 
