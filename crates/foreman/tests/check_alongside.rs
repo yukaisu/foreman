@@ -34,6 +34,12 @@ struct Scene {
     db: PathBuf,
     bin: PathBuf,
     paths: Paths,
+    /// 驗的工人共同的開頭。開控制程式之前算一次存起來：名字只由 `check/runs` 的位置算，控制程式背景驗開始時
+    /// 把整個 `check/` 刪掉重建，位置不變、開頭也不變；測試若每次問都自己去建 `check/runs`，會跟刪掉重建撞到
+    /// （建到一半資料夾被刪，回「File exists」；或刪到一半被測試建回，控制程式清不掉 `check/`）。
+    check_prefix: String,
+    /// 正式工人共同的開頭，同樣開場算一次。
+    work_prefix: String,
 }
 
 impl Scene {
@@ -48,9 +54,12 @@ impl Scene {
         .unwrap();
         std::fs::write(tables.join("p/a.md"), WAIT_PROMPT).unwrap();
         let db = dir.join("foreman.db");
+        let paths = Paths::for_db(&db);
         let s = Scene {
             bin: dir.join("bin"),
-            paths: Paths::for_db(&db),
+            check_prefix: prefix_of(&paths.check().join("runs")),
+            work_prefix: prefix_of(&runs_dir(&db)),
+            paths,
             dir,
             db,
         };
@@ -101,18 +110,6 @@ impl Scene {
         Running::from(child)
     }
 
-    fn check_prefix(&self) -> String {
-        let runs = self.paths.check().join("runs");
-        std::fs::create_dir_all(&runs).unwrap();
-        Names::new(&runs).unwrap().all_prefix()
-    }
-
-    fn work_prefix(&self) -> String {
-        let runs = runs_dir(&self.db);
-        std::fs::create_dir_all(&runs).unwrap();
-        Names::new(&runs).unwrap().all_prefix()
-    }
-
     /// 開頭是 `prefix` 的工人與它們的主程序（程序編號＋啟動時間，認得出是不是同一支）。
     fn procs(&self, prefix: &str) -> Vec<ProcId> {
         let mut all: Vec<ProcId> = Systemd::default()
@@ -128,12 +125,18 @@ impl Scene {
 impl Drop for Scene {
     fn drop(&mut self) {
         let sys = Systemd::default();
-        for p in [self.check_prefix(), self.work_prefix()] {
-            for u in sys.alive(&p).unwrap_or_default() {
+        for p in [&self.check_prefix, &self.work_prefix] {
+            for u in sys.alive(p).unwrap_or_default() {
                 let _ = sys.kill(&u);
             }
         }
     }
+}
+
+/// 工人名字的開頭：資料夾先建好（名字由它真正的位置算），只在控制程式開起來之前叫。
+fn prefix_of(runs: &std::path::Path) -> String {
+    std::fs::create_dir_all(runs).unwrap();
+    Names::new(runs).unwrap().all_prefix()
 }
 
 struct Running {
@@ -221,7 +224,7 @@ fn killed_while_both_kinds_of_workers_run_then_restart_cleans_up_and_switches() 
     // 等到兩件正式工作的工人與驗的工人同時活著。
     let until = Instant::now() + Duration::from_secs(120);
     let (checkers, workers) = loop {
-        let (c, w) = (s.procs(&s.check_prefix()), s.procs(&s.work_prefix()));
+        let (c, w) = (s.procs(&s.check_prefix), s.procs(&s.work_prefix));
         if !c.is_empty() && w.len() == 2 {
             break (c, w);
         }
@@ -235,7 +238,7 @@ fn killed_while_both_kinds_of_workers_run_then_restart_cleans_up_and_switches() 
     run.signal("KILL");
     run.wait(Duration::from_secs(10));
     assert_eq!(
-        s.procs(&s.work_prefix()),
+        s.procs(&s.work_prefix),
         workers,
         "強制砍之後正式工人照樣在跑"
     );
@@ -251,7 +254,7 @@ fn killed_while_both_kinds_of_workers_run_then_restart_cleans_up_and_switches() 
     let until = Instant::now() + Duration::from_secs(30);
     loop {
         let left: Vec<ProcId> = s
-            .procs(&s.check_prefix())
+            .procs(&s.check_prefix)
             .into_iter()
             .filter(|p| checkers.contains(p))
             .collect();
@@ -266,11 +269,7 @@ fn killed_while_both_kinds_of_workers_run_then_restart_cleans_up_and_switches() 
         std::thread::sleep(Duration::from_millis(200));
     }
     again.wait_line("接回工人 2 個", Duration::from_secs(20));
-    assert_eq!(
-        s.procs(&s.work_prefix()),
-        workers,
-        "正式工人是接回、不是重起"
-    );
+    assert_eq!(s.procs(&s.work_prefix), workers, "正式工人是接回、不是重起");
     for job in [1, 2] {
         std::fs::write(work_dir(&s.db).join(format!("j{job}")).join("go.txt"), "go").unwrap();
     }
@@ -297,5 +296,5 @@ fn killed_while_both_kinds_of_workers_run_then_restart_cleans_up_and_switches() 
     let (record, note) = read_record(&s.paths).unwrap();
     assert_eq!(note, None);
     assert!(record.passed("2.1.346").is_some(), "{record:?}");
-    assert!(s.procs(&s.check_prefix()).is_empty(), "驗的工人沒收掉");
+    assert!(s.procs(&s.check_prefix).is_empty(), "驗的工人沒收掉");
 }
