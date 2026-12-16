@@ -445,6 +445,10 @@ impl Rig {
             tables_dir(&self.db),
         )
         .with_work(self.work(), self.runs())
+        // 一輪處理要做的事不設上限：這支測的是改版，不是一輪上限（上限由 engine_claim 第 9～11 列測）。
+        // 設了上限的話機器忙時一輪做不完、叫停或交回留到下一輪，「巡一輪就要看到」的斷言會偶爾紅
+        // （2026-12-16 整套平行跑時 `undoing_puts_…` 紅過一次，單獨跑都過；switch_forty 同一個原因）。
+        .with_claim_budget(std::time::Duration::MAX)
     }
 
     /// 巡到 `done` 成立；巡查死了就換一支新的接著巡（`crash` 只裝在第一支）。回換過幾支。
