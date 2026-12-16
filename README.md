@@ -558,7 +558,7 @@ $F upgrade list --db "$DB"
 - 同一張表上一件改版還沒做完，新的那件等它；輪到時要換去的那版已經被更新的版本取代，就直接結束、交給後面那件。不要這件改版了用 `job drop`，排在它後面的那件會停下問「原本要等的那件被取消了，還要做嗎」，`job approve` 就開始。
 - 控制程式在換到一半被砍掉，重開後不會把同一件換兩次、判錯次數不會多算。
 - 正式用時判斷那格叫真的 Claude Code：發布 repo 裡的 `tables/upgrade.toml`，巡查加 `--ai claude`（見「叫真的 Claude Code」）。
-- 改了 AI 看到的題目要重跑真 AI 測試：`tables/prompts/upgrade-judge.md`、`tables/upgrade.toml`（含判斷用的模型）、`foreman_core::upgrade::ANSWER_FORMAT` 任一樣改了，`tests/upgrade_judge_real.rs` 的指紋比對會紅；改到 `foreman_core::upgrade::input` 裡判斷用的段落（逐格差異、每件停在哪、做得到的換法）沒有程式守，一樣要跑。在本機跑（叫真的 Claude Code，預設 3 輪；2026-12-16 實測 3 輪共 48 秒，每輪上限 10 分鐘），跑完會改寫 `crates/foreman/tests/fixtures/upgrade_judge_real.txt`，一起提交：
+- 改了 AI 看到的題目要重跑真 AI 測試：`tables/prompts/upgrade-judge.md`、`tables/upgrade.toml`（含判斷用的模型）、`foreman_core::upgrade::ANSWER_FORMAT` 任一樣改了，`tests/upgrade_judge_real.rs` 的指紋比對會紅；改到 `foreman_core::upgrade::input` 裡判斷用的段落（逐格差異、每件停在哪、做得到的換法）沒有程式守，一樣要跑。在本機跑（叫真的 Claude Code，7 件舊工作、其中 1 件判完被按過去再由補判判一次，預設 3 輪；2026-12-16 實測 3 輪共 286 秒，每輪原本那件與補判各上限 10 分鐘），跑完會改寫 `crates/foreman/tests/fixtures/upgrade_judge_real.txt`，一起提交：
 
 ```
 PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test upgrade_judge_real -- --ignored --nocapture

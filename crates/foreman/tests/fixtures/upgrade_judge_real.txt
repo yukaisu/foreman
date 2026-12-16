@@ -1,7 +1,7 @@
 # tests/upgrade_judge_real.rs 第 1 支真跑後寫的，不要手改。
 # 第 3 支比對「指紋」那行；改了題目檔、改版用的表或答案格式就要重跑：
 #   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test upgrade_judge_real -- --ignored --nocapture
-指紋：a2a17e6338e20bb13dbb186ac1a7fc49bc78328b8d88fe3ddbe41d1e7499250f
+指紋：de7bb6cdda1791719bc8e7beffd5ef57ea4d02e9371e42d0071a01098e92e58e
 日期：2026-12-16
 輪數：3
 第 1 輪：成立
@@ -11,6 +11,8 @@
   計畫剛做完、移出本週：move_on
   做出來做到一半停下：move_back → mockup
   只剩按最後確認：unsure（做法：move_back → mockup、keep_old）
+  停在看計畫、判完被按過去：move_on
+  停在看計畫、判完被按過去（補判）：move_back → mockup
 第 2 輪：成立
   停在看計畫：move_on
   停在看做出來的東西：move_back → mockup
@@ -18,6 +20,8 @@
   計畫剛做完、移出本週：move_on
   做出來做到一半停下：move_back → mockup
   只剩按最後確認：unsure（做法：move_back → mockup、keep_old）
+  停在看計畫、判完被按過去：move_on
+  停在看計畫、判完被按過去（補判）：move_back → mockup
 第 3 輪：成立
   停在看計畫：move_on
   停在看做出來的東西：move_back → mockup
@@ -25,3 +29,5 @@
   計畫剛做完、移出本週：move_on
   做出來做到一半停下：move_back → mockup
   只剩按最後確認：unsure（做法：move_back → mockup、keep_old）
+  停在看計畫、判完被按過去：move_on
+  停在看計畫、判完被按過去（補判）：move_back → mockup
