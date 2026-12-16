@@ -2572,7 +2572,11 @@ fn a_newer_upgrade_ends_the_wait() {
     let shown = r.show(up);
     let want = format!("列出時 AI 正在跑，後面有第 3 版的改版（改版工作 {up3}），交給它");
     assert!(shown.contains(&want), "{shown}");
-    assert!(!shown.contains("換完時你已經手動換過"), "{shown}");
+    let line = shown
+        .lines()
+        .find(|l| l.contains(&format!("工作 {j6}「")))
+        .unwrap();
+    assert!(!line.contains("手動換過"), "新改版換的不是你手動換：{line}");
 }
 
 #[test]

@@ -439,12 +439,21 @@ fn again_words(
 ) -> Result<(String, bool), StoreError> {
     let finished = |s: &Status| matches!(s, Status::Done | Status::Cancelled);
     // 同一張表、比原本那件新的一般改版：補判沒判到、或沒開補判時，交給它當一般舊工作列。
-    let later = || -> Result<Option<String>, StoreError> {
-        Ok(reader
+    // 回（那句, 新改版已經把它換過去了：報告不再補「你手動換過」）。
+    let later = || -> Result<Option<(String, bool)>, StoreError> {
+        let Some(u) = reader
             .upgrades()?
             .into_iter()
             .find(|u| u.table == up.table && u.job > up.job && u.again_of.is_none())
-            .map(|u| format!("後面有第 {} 版的改版（改版工作 {}），交給它", u.to, u.job)))
+        else {
+            return Ok(None);
+        };
+        let switched = reader
+            .upgrade_items(u.job)?
+            .iter()
+            .any(|i| i.target == item.target && i.outcome == ITEM_OUTCOMES[2]);
+        let words = format!("後面有第 {} 版的改版（改版工作 {}），交給它", u.to, u.job);
+        Ok(Some((words, switched)))
     };
     if let Some(by) = reader.again_by(up.job)? {
         let theirs = reader
@@ -479,9 +488,8 @@ fn again_words(
             _ => false,
         };
         if theirs_done {
-            let words =
-                later()?.unwrap_or_else(|| format!("改版工作 {by} 沒判它就結束了，照舊版走"));
-            return Ok((words, false));
+            return Ok(later()?
+                .unwrap_or_else(|| (format!("改版工作 {by} 沒判它就結束了，照舊版走"), false)));
         }
         return Ok((format!("等它停下由改版工作 {by} 再判一輪"), false));
     }
@@ -490,8 +498,8 @@ fn again_words(
     if finished(&r.job.status) {
         return Ok(("換完時它已經結束，不用再判".to_string(), false));
     }
-    if let Some(words) = later()? {
-        return Ok((words, false));
+    if let Some(said) = later()? {
+        return Ok(said);
     }
     if r.fingerprint != item.from_fp {
         return Ok(("換完時你已經手動換過，不用再判".to_string(), false));
