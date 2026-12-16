@@ -12,9 +12,10 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    # 正常約 5 分鐘（加了換新版加亂砍的縮小版後，那次整套 5 分 9 秒，測試那步 4 分 16 秒，那支自己 48 秒、混著砍那支 49 秒）；
+    # 正常約 4 分到 4 分 40 秒（測試檔同時跑；一個一個跑要約 10 分鐘），GitHub 的機器有快有慢，同樣內容會差 30 秒左右；
     # 設 15 是卡住時不要吃到預設的 6 小時。
-    # 正常跑到超過 5 分鐘時先加快取（現在已經超過，加快取另開一項工作做），還是會碰到 15 再調高。
+    # 測試那步約 3 分半：編譯約 1 分鐘，其餘是跑測試；最慢的三個測試檔是 cli_run_claude、check_alongside、claude_check，各 70～95 秒。
+    # 又超過 5 分鐘時，先看「測試」那步每行的秒數找出變慢的那個測試檔；加快取只省得到外部套件那十幾秒的編譯。
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,9 +43,12 @@ jobs:
           # 等到真的問得到（systemctl --user 走 $XDG_RUNTIME_DIR/systemd/private，不靠 D-Bus 的連線檔）。
           for _ in $(seq 1 50); do systemctl --user list-units --no-legend >/dev/null 2>&1 && exit 0; sleep 0.2; done
           echo "等了 10 秒，systemctl --user 還是問不到" >&2; systemctl --user list-units --no-legend; exit 1
+      # 測試檔同時跑，最多幾個、為什麼寫在腳本開頭。
       - name: 測試
         if: ${{ !cancelled() }}
-        run: cargo test --workspace --locked
+        run: |
+          echo "這台機器有 $(nproc) 顆核心"
+          bash scripts/test-parallel.sh
       - name: 控制程式行數
         if: ${{ !cancelled() }}
         run: bash scripts/control-lines.sh
