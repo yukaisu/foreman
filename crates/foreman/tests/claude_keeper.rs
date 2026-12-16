@@ -319,11 +319,11 @@ fn new_version_verified_in_background_then_switched_keeping_two() {
     }
     r.wait_calls(1);
     r.at(1201);
-    std::thread::sleep(Duration::from_millis(50));
-    assert_eq!(r.fake.calls(), vec!["2.1.346"], "同時只有一條背景驗");
     assert!(r.slot_is("2.1.345"), "驗完之前照舊用舊版");
     r.fake.hold(false);
     let lines = r.settle(1201);
+    // 驗收完才數：收完之前多起的都數得到，不用先等一段時間。
+    assert_eq!(r.fake.calls(), vec!["2.1.346"], "同時只有一條背景驗");
     assert_eq!(
         has(
             &lines,

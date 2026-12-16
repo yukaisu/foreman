@@ -28,8 +28,9 @@ use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use worker_common::{prefix_before_start, temp_dir};
+use worker_common::{prefix_before_start, temp_dir, wait_until};
 
 /// 一支測試的現場：資料檔（含一件一格 AI、馬上開始的工作）、步驟表資料夾、放假 Claude Code 的資料夾、7 天那道擋。
 struct Scene {
@@ -194,11 +195,14 @@ impl Drop for Scene {
 struct Running {
     child: Child,
     lines: Arc<Mutex<Vec<String>>>,
+    /// 收標準輸出與錯誤輸出的那兩條執行緒：行程結束後等它們讀完最後幾行。
+    readers: Vec<JoinHandle<()>>,
 }
 
 impl From<Child> for Running {
     fn from(mut child: Child) -> Running {
         let lines = Arc::new(Mutex::new(Vec::new()));
+        let mut readers = Vec::new();
         let out = child.stdout.take().unwrap();
         let err = child.stderr.take().unwrap();
         for pipe in [
@@ -206,17 +210,30 @@ impl From<Child> for Running {
             Box::new(err) as Box<dyn std::io::Read + Send>,
         ] {
             let sink = Arc::clone(&lines);
-            std::thread::spawn(move || {
+            readers.push(std::thread::spawn(move || {
                 for l in BufReader::new(pipe).lines().map_while(Result::ok) {
                     sink.lock().unwrap().push(l);
                 }
-            });
+            }));
         }
-        Running { child, lines }
+        Running {
+            child,
+            lines,
+            readers,
+        }
     }
 }
 
 impl Running {
+    /// 行程已經結束：等兩條執行緒把管道裡剩下的讀完，之後 `text` 就是它印的全部。
+    fn read_all(&self) {
+        wait_until(
+            Duration::from_secs(10),
+            "讀完結束前印的最後幾行",
+            || self.readers.iter().all(JoinHandle::is_finished),
+        );
+    }
+
     fn text(&self) -> String {
         self.lines.lock().unwrap().join("\n")
     }
@@ -229,7 +246,7 @@ impl Running {
                 return;
             }
             if let Some(s) = self.child.try_wait().unwrap() {
-                std::thread::sleep(Duration::from_millis(200));
+                self.read_all();
                 assert!(
                     self.text().contains(what),
                     "結束了（{s}）還沒印「{what}」：\n{}",
@@ -255,7 +272,7 @@ impl Running {
         let until = Instant::now() + limit;
         while Instant::now() < until {
             if let Some(s) = self.child.try_wait().unwrap() {
-                std::thread::sleep(Duration::from_millis(200));
+                self.read_all();
                 return s;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -738,6 +755,8 @@ fn failing_new_version_is_said_once_and_not_used() {
     let said = "Claude Code 2.1.346 沒過第";
     run.wait_line(said, Duration::from_secs(300));
     // 多看幾次版本（每秒一次）：不再印、也不再驗。
+    // 固定等：證明不會再印、不會再驗，等的是不該發生的事，沒有訊號可以等到。
+    // 3 秒是看版本間隔（--claude-every 1000）的 3 倍。機器慢時看得次數少，只會比較鬆，不會冤枉變紅。
     std::thread::sleep(Duration::from_secs(3));
     let job = s.new_job();
     assert_eq!(s.order_program(job, &run), old_copy.to_string_lossy());

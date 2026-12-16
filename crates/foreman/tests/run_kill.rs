@@ -364,6 +364,8 @@ fn killed_thirty_times_every_job_ends_and_nothing_is_done_twice() {
         std::thread::sleep(Duration::from_millis(200));
     }
     let settle = began.elapsed();
+    // 固定等：全部結束之後再讓它巡幾輪，證明不會把做完的事重做，等的是不該發生的事，沒有訊號可以等到。
+    // 600 毫秒是巡查間隔（--every 200）的 3 倍。機器慢時巡得少，只會看得比較鬆，不會冤枉變紅。
     std::thread::sleep(Duration::from_millis(600));
     let sent = Command::new("kill")
         .args(["-TERM", &child.id().to_string()])

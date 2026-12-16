@@ -304,11 +304,16 @@ impl Daemon {
 
     /// 「指令：」開頭的行。
     fn said(&self) -> Vec<String> {
-        self.text()
-            .lines()
-            .filter(|l| l.starts_with("指令："))
-            .map(str::to_string)
-            .collect()
+        said_in(&self.text())
+    }
+
+    /// 客氣地請它停，回結束碼與它從頭到尾印的「指令：」那幾行。
+    /// 控制程式停之前會等每個連線都處理完，所以這時數到的就是最後的數目：
+    /// 多印一行一定看得到，不用先等一段時間再數。
+    fn stop_and_said(self) -> (Option<i32>, Vec<String>) {
+        let out = self.out.clone();
+        let code = self.stop();
+        (code, said_in(&std::fs::read_to_string(out).unwrap()))
     }
 
     /// 客氣地請它停，等它結束，回結束碼。
@@ -348,6 +353,13 @@ impl Drop for Daemon {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+fn said_in(text: &str) -> Vec<String> {
+    text.lines()
+        .filter(|l| l.starts_with("指令："))
+        .map(str::to_string)
+        .collect()
 }
 
 fn wait_until(limit: Duration, what: &str, mut check: impl FnMut() -> bool) {
@@ -436,21 +448,14 @@ fn the_same_commands_print_the_same_with_the_control_program_running() {
         }
         if let Some(d) = daemon {
             // 開始那件不在本週，一個指令送兩個要求；舊版本號那個沒送。
-            wait_until(
-                Duration::from_secs(5),
-                "控制程式印完每個要求",
-                || d.said().len() == 10,
-            );
-            std::thread::sleep(Duration::from_millis(300));
-            assert_eq!(d.said().len(), 10, "{:#?}", d.said());
+            let (code, said) = d.stop_and_said();
+            assert_eq!(code, Some(0));
+            assert_eq!(said.len(), 10, "{said:#?}");
             assert!(
-                d.said()
-                    .iter()
+                said.iter()
                     .any(|l| l.starts_with("指令：核准 工作 3 → 照做了")),
-                "{:#?}",
-                d.said()
+                "{said:#?}"
             );
-            assert_eq!(d.stop(), Some(0));
         }
         printed.push(outs);
     }
@@ -681,7 +686,13 @@ fn dropping_a_job_while_its_ai_runs_stops_the_worker() {
             ended && !alive.contains(&unit)
         },
     );
-    std::thread::sleep(Duration::from_millis(300));
+    // 拿另一件工作當計時：它走完代表放棄之後巡查又巡過好幾輪，要多派早就派了。
+    s.new_job("prog", &["--now"]);
+    wait_until(
+        Duration::from_secs(10),
+        "放棄之後開的那件走完",
+        || s.read(3).row.job.status == Status::Done,
+    );
     assert_eq!(runs(&s).len(), 1, "放棄之後不能再派：{:#?}", runs(&s));
     assert_eq!(d.stop(), Some(0));
 }
@@ -901,15 +912,14 @@ fn the_control_program_side_refuses_bad_lines_and_keeps_going() {
         !actors.is_empty() && actors.iter().all(|a| a == "cli"),
         "通道送的一律記成指令：{actors:?}"
     );
-    std::thread::sleep(Duration::from_millis(200));
-    let said = d.said();
+    let (code, said) = d.stop_and_said();
+    assert_eq!(code, Some(0), "壞的要求不能讓控制程式停");
     assert_eq!(said.len(), 7, "每個要求一行、空連線不印：{said:#?}");
     assert_eq!(
         said.iter().filter(|l| l.contains("→ 不收：")).count(),
         4,
         "{said:#?}"
     );
-    assert_eq!(d.stop(), Some(0), "壞的要求不能讓控制程式停");
     assert!(!sock.exists(), "停下後連接口不在");
 }
 
@@ -993,7 +1003,9 @@ fn stopping_waits_for_connections_in_flight_but_not_forever() {
             }
         }
     });
-    std::thread::sleep(Duration::from_millis(200));
+    // 收件口照連上的先後收：後面這個要求有了回覆，前面那個連線一定已經收下、在讀了。
+    let back = send_line(&sock, b"x\n");
+    assert!(back.starts_with(r#"{"refused":"#), "{back}");
     let began = Instant::now();
     let ok = {
         let _guard = forking();
@@ -1003,13 +1015,17 @@ fn stopping_waits_for_connections_in_flight_but_not_forever() {
             .unwrap()
     };
     assert!(ok.success());
-    // 收到 SIGTERM 到收件口關掉，正常約 0.2 秒（最多等一次 100 毫秒的小睡加這一輪巡完）；抓 0.5 秒。
-    std::thread::sleep(Duration::from_millis(500));
-    assert!(
-        UnixStream::connect(&sock).is_err(),
-        "停的時候收件口要先關，新連線不能白等"
+    // 等到連不上，再看前面那個連線是不是還在等：還沒印「逾時」，就是收件口先關、沒有等它。
+    wait_until(
+        Duration::from_secs(10),
+        "停的時候收件口關掉",
+        || UnixStream::connect(&sock).is_err(),
     );
     let said = d.said();
+    assert!(
+        !said.iter().any(|l| l.contains("逾時")),
+        "停的時候收件口要先關，新連線不能白等：{said:#?}"
+    );
     assert_eq!(d.wait(), Some(0));
     let took = began.elapsed();
     assert!(took < Duration::from_secs(8), "停了 {took:?}：總時限沒擋住");

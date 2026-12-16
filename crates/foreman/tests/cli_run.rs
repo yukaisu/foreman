@@ -29,6 +29,7 @@ use foreman::exit;
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
 use std::io::{BufRead, BufReader};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -175,30 +176,49 @@ fn rounds(summary: &str) -> usize {
         .unwrap_or_else(|| panic!("總結行讀不出輪數：{summary}"))
 }
 
+/// 示範表的工作跑完三格之後，再放控制程式空巡 `idle`，送 `sig` 停下。回資料夾與它印的每一行。
+fn demo_run(sig: &str, idle: Duration) -> (PathBuf, Vec<String>) {
+    let dir = temp_dir(&format!("demo-{sig}"));
+    let (db, ledger) = (dir.join("demo.db"), dir.join("ledger.log"));
+    new_job(&dir, &db);
+    let t = tables();
+    let mut run = Running::start(
+        &dir,
+        &run_args(
+            db.to_str().unwrap(),
+            ledger.to_str().unwrap(),
+            t.to_str().unwrap(),
+        ),
+    );
+    run.wait_for("三格都做完", |ls| {
+        ls.iter().filter(|l| l.contains("做了 1 筆")).count() == 3
+    });
+    std::thread::sleep(idle);
+    run.signal(sig);
+    let status = run.wait();
+    let lines = run.lines();
+    assert_eq!(status.code(), Some(0), "{sig}：{lines:#?}");
+    (dir, lines)
+}
+
 #[test]
 fn demo_job_prints_only_busy_rounds_and_stops_after_the_round() {
     for sig in ["TERM", "INT"] {
-        let dir = temp_dir(&format!("demo-{sig}"));
+        // 要看「沒事做的輪不印」，得真的空巡過。空巡不印字，開著時看不到；停下印的總輪數才看得出來。
+        // 所以這次空巡得不夠就放久一點重來。放越久要看到越多輪，門檻跟著放大：重來只容忍卡住一下，
+        // 巡查不照 --every 整個變慢的話照樣紅（這個間隔沒有別支測試守）。
+        let mut idles = [500u64, 2000, 8000].into_iter();
+        let (dir, lines) = loop {
+            let idle = idles.next().unwrap();
+            let (dir, lines) = demo_run(sig, Duration::from_millis(idle));
+            // 放越久要看到越多輪（至少是該有的五分之一）：重來只容忍卡住一下，不容忍巡查間隔整個變慢。
+            let enough = rounds(lines.last().unwrap()) >= 3 + usize::try_from(idle / 500).unwrap();
+            if enough || idles.len() == 0 {
+                assert!(enough, "空巡 {idle} 毫秒，巡的輪數太少：{lines:#?}");
+                break (dir, lines);
+            }
+        };
         let (db, ledger) = (dir.join("demo.db"), dir.join("ledger.log"));
-        new_job(&dir, &db);
-        let t = tables();
-        let mut run = Running::start(
-            &dir,
-            &run_args(
-                db.to_str().unwrap(),
-                ledger.to_str().unwrap(),
-                t.to_str().unwrap(),
-            ),
-        );
-        run.wait_for("三格都做完", |ls| {
-            ls.iter().filter(|l| l.contains("做了 1 筆")).count() == 3
-        });
-        // 再空跑幾輪：沒事做的輪不印。
-        std::thread::sleep(Duration::from_millis(500));
-        run.signal(sig);
-        let status = run.wait();
-        let lines = run.lines();
-        assert_eq!(status.code(), Some(0), "{sig}：{lines:#?}");
         assert!(lines[0].starts_with("巡查開始：資料檔 "), "{lines:#?}");
         assert!(lines[0].contains("每 100 毫秒一輪"), "{lines:#?}");
         assert!(
@@ -402,6 +422,8 @@ fn writer_gone_stops_the_patrol_with_try_again() {
         dir.join("tables"),
     );
     // 寫錯時巡查會一直巡下去：10 秒後叫停，拿到 0 而紅，不會卡住。
+    // 固定等：這是保險，不是在等什麼事發生——寫對時巡查第一輪（50 毫秒）就自己回 75，用不到它。
+    // 沒有別的東西可以等：要等的就是 patrol 自己回來。機器慢時只有巡查 10 秒內都沒跑到才會紅。
     let stop = Arc::new(AtomicBool::new(false));
     let later = Arc::clone(&stop);
     std::thread::spawn(move || {
@@ -410,6 +432,29 @@ fn writer_gone_stops_the_patrol_with_try_again() {
     });
     let code = patrol(&mut engine, Duration::from_millis(50), &stop, &mut || None);
     assert_eq!(code, exit::TRY_AGAIN);
+}
+
+/// 等到有人正在打開這個具名管道來讀，回寫的那一端。握著它、不寫字，讀的一方就一直卡著。
+/// 沒有人在讀時，用「不等」的方式開寫的那一端會失敗，所以開成功就是那一輪真的卡住了。
+fn hold_fifo(path: &Path) -> std::fs::File {
+    // Linux 的 O_NONBLOCK（x86_64、aarch64 都是這個數）；不為了一個數字加 libc 套件。
+    const NONBLOCK: i32 = 0o4000;
+    let began = Instant::now();
+    loop {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(NONBLOCK)
+            .open(path)
+        {
+            Ok(f) => return f,
+            Err(e) => assert!(
+                began.elapsed() < Duration::from_secs(10),
+                "10 秒都沒有人來讀 {}：{e}",
+                path.display()
+            ),
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
@@ -430,9 +475,11 @@ fn a_stuck_round_stops_on_the_second_signal() {
                 t.to_str().unwrap(),
             ),
         );
-        run.wait_for("開場三行", |ls| ls.len() >= 3);
-        std::thread::sleep(Duration::from_millis(300));
+        let _held = hold_fifo(&ledger);
         run.signal(sig);
+        // 固定等：證明「送一次不會停」，等的是一件不該發生的事，沒有訊號可以等到。
+        // 1 秒是巡查間隔（100 毫秒）的 10 倍，寫錯時（送一次就停）早就停了。
+        // 機器慢時只會看得比較鬆（還沒來得及停就檢查），不會冤枉變紅。
         std::thread::sleep(Duration::from_secs(1));
         assert!(run.alive(), "{sig}：卡住的那一輪沒做完，送一次不該停");
         run.signal(sig);
@@ -468,6 +515,9 @@ fn the_same_error_is_printed_once_until_it_changes() {
     );
     let errors = |ls: &[String]| ls.iter().filter(|l| l.starts_with("  錯：")).count();
     run.wait_for("第一個錯", |ls| errors(ls) == 1);
+    // 固定等：證明同一個錯不重印，等的是一件不該發生的事，沒有訊號可以等到。
+    // 600 毫秒是巡查間隔（100 毫秒）的 6 倍，寫錯時（每輪都印）會多印好幾行。
+    // 機器慢時巡得少，只會看得比較鬆，不會冤枉變紅。
     std::thread::sleep(Duration::from_millis(600));
     assert_eq!(
         errors(&run.lines()),
@@ -480,6 +530,7 @@ fn the_same_error_is_printed_once_until_it_changes() {
     std::os::unix::fs::symlink(&bad, &next).unwrap();
     std::fs::rename(&next, &ledger).unwrap();
     run.wait_for("換了的錯", |ls| errors(ls) == 2);
+    // 固定等：同上，換了的錯也只印一次；600 毫秒是 6 輪。機器慢時只會看得比較鬆。
     std::thread::sleep(Duration::from_millis(600));
     run.signal("TERM");
     let status = run.wait();
