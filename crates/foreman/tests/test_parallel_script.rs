@@ -275,15 +275,16 @@ fn killed_runner_counts_as_failed_and_the_rest_still_run() {
 /// 名字在單獨跑清單上的，要等其他全部結束才起。
 #[test]
 fn alone_one_starts_after_all_others_end() {
-    let ran = run_fakes(
+    let ran = run_fakes_edited(
         "tp-alone",
         &[
-            fake("run_restart", "date +%s%N > \"$M/alone.start\""),
+            fake("solo", "date +%s%N > \"$M/alone.start\""),
             fake("a", "sleep 0.3; date +%s%N > \"$M/$N.end\""),
             fake("b", "sleep 0.3; date +%s%N > \"$M/$N.end\""),
             fake("c", "sleep 0.3; date +%s%N > \"$M/$N.end\""),
         ],
         &[],
+        |script| set_list(script, "alone=", "(solo)"),
     );
     assert_eq!(ran.code, Some(0), "{}", ran.all);
     let started = read_ns(&ran.marks().join("alone.start"));
@@ -342,8 +343,10 @@ fn several_missing_are_listed_readably() {
 /// 單獨跑的測試檔讀標準輸入時讀到空的，不會吃掉排在它後面的那個。
 #[test]
 fn alone_one_reading_stdin_does_not_swallow_the_next() {
-    let fakes = [fake("run_restart", "cat"), fake("worker_systemd", "exit 0")];
-    let ran = run_fakes("tp-stdin", &fakes, &[]);
+    let fakes = [fake("reader", "cat"), fake("next", "exit 0")];
+    let ran = run_fakes_edited("tp-stdin", &fakes, &[], |s| {
+        set_list(s, "alone=", "(reader next)")
+    });
     assert_eq!(ran.code, Some(0), "{}", ran.all);
 }
 
