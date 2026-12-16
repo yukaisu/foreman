@@ -424,6 +424,24 @@ fn a_disk_error_stops_the_writer() {
 }
 
 #[test]
+fn a_disk_error_on_the_unanswered_flush_still_says_why() {
+    // 平常每輪結尾那次不等回覆的 `flush_soon` 才是真的等磁碟的那次，磁碟出錯最先碰到它：原因不能被吞掉。
+    let (hooks, disk) = fake_disk(Duration::ZERO, real_checkpoint());
+    let (_db, _writer, h) = open("soon-error", hooks);
+    h.flush().unwrap();
+    h.open_job(new_job("一件")).unwrap();
+    disk.fail.store(true, Ordering::SeqCst);
+    h.flush_soon();
+    within_30s("寫入那支停下", || h.stopped_because().is_some());
+    let why = h.stopped_because().unwrap();
+    assert!(
+        why.contains("測試：磁碟壞了"),
+        "停下的原因要帶磁碟回的錯：{why}"
+    );
+    assert_closed(&h);
+}
+
+#[test]
 fn a_person_write_whose_disk_wait_fails_is_not_answered_ok() {
     let (hooks, disk) = fake_disk(Duration::ZERO, real_checkpoint());
     let (_db, _writer, h) = open("person-error", hooks);
@@ -443,8 +461,11 @@ fn a_person_write_whose_disk_wait_fails_is_not_answered_ok() {
 /// 另開一條連線（自己不搬日誌）寫到沒搬的超過 `MOVE_AT_PAGES` 頁，回那條連線。
 fn fill_the_log(db: &Path) -> Connection {
     let c = Connection::open(db).unwrap();
-    c.execute_batch("PRAGMA wal_autocheckpoint = 0; CREATE TABLE test_junk(x BLOB);")
-        .unwrap();
+    // 只是造頁數：自己不搬日誌（不然搬日誌那條沒事做），也不等磁碟（磁碟忙時一千多次等磁碟會拖很久）。
+    c.execute_batch(
+        "PRAGMA wal_autocheckpoint = 0; PRAGMA synchronous = OFF; CREATE TABLE test_junk(x BLOB);",
+    )
+    .unwrap();
     while unmoved(&c) < MOVE_AT_PAGES + 200 {
         c.execute("INSERT INTO test_junk VALUES (zeroblob(3000))", [])
             .unwrap();
@@ -459,7 +480,8 @@ fn unmoved(c: &Connection) -> i64 {
     .unwrap()
 }
 
-/// 每 100 毫秒看一次，30 秒內等到 `done`；等不到就紅。
+/// 每 100 毫秒看一次，30 秒內等到 `done`；等不到就紅。30 秒：搬日誌那條每秒看一次，正常幾秒內就到，
+/// 留給機器很忙的時候；只是上限，到了就往下走，不會真的等滿。
 fn within_30s(what: &str, mut done: impl FnMut() -> bool) {
     let began = Instant::now();
     while !done() {
@@ -563,6 +585,7 @@ fn closing_stops_the_log_mover() {
     mover.stop();
     let took = began.elapsed();
     drop(keep);
+    // 500 毫秒：正確寫法量到 2～77 毫秒，「睡 1 秒」的寫法要約 0.8 秒；中間留給機器忙的時候。
     assert!(took < Duration::from_millis(500), "叫停花了 {took:?}");
     assert!(failed.lock().unwrap().is_none());
 

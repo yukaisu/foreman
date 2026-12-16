@@ -188,7 +188,8 @@ const RANDOM_KILL_CAP: u32 = 3;
 const MIN_WORKERS_AT_SWAP: usize = 5;
 /// 換新版幾次（依序：正式版的複本、帶改版的下一版、下一版的複本）。
 const SWAPS: usize = 3;
-/// 模擬磁碟慢時，每這麼多秒裡有 `SLOW_DISK_BURST` 秒慢。照 PR #94 實測別人塞磁碟是一陣 5～25 秒挑的。
+/// 模擬磁碟慢時，每這麼多秒裡有 `SLOW_DISK_BURST` 秒慢。照 PR #94 實測別人塞磁碟是一陣 5～25 秒挑的；
+/// 實際量到別人塞磁碟的樣子變了（例如一直慢、不是一陣一陣）再改。
 const SLOW_DISK_PERIOD: u32 = 30;
 const SLOW_DISK_BURST: u32 = 10;
 /// 中途暫停最多等多久等到它的第一個 AI 格在跑、送得進去。暫停的目標一開好就開始、第一個 AI 格做 10 分鐘，

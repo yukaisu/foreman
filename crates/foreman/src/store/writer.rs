@@ -61,11 +61,15 @@ pub type Checkpoint = Box<dyn FnMut(&Connection) -> rusqlite::Result<(i64, i64)>
 /// 搬寫入日誌那條出了不能再試的錯，寫在這裡給寫入的執行緒看（看到就停下）。
 pub type MoverError = Arc<Mutex<Option<String>>>;
 
-/// 寫入日誌沒搬回主檔的頁數到這麼多，搬日誌那條才搬一次（SQLite 自己的預設門檻）。
+/// 寫入日誌沒搬回主檔的頁數到這麼多，搬日誌那條才搬一次。照 SQLite 自己的預設門檻（約 4 MB）：搬得太勤
+/// 每次都要等磁碟，太少日誌變大、讀的人要多翻。什麼時候調：千件壓力測試結束印的「還沒搬回主檔」常常接近
+/// 這個數、或搬一次花的時間大到拖慢讀取時。
 pub const MOVE_AT_PAGES: i64 = 1_000;
-/// 寫入那條連線自己搬的門檻，只當保險：搬日誌那條壞了才會碰到（約 80 MB）。
+/// 寫入那條連線自己搬的門檻，只當保險：搬日誌那條壞了才會碰到（約 80 MB）。設成搬日誌那條的 20 倍，
+/// 平常一定先被那條搬掉；調 `MOVE_AT_PAGES` 時跟著維持遠大於它。
 const SELF_MOVE_AT_PAGES: i64 = 20_000;
-/// 搬日誌那條多久看一次頁數。
+/// 搬日誌那條多久看一次頁數。巡查每秒一輪、一輪寫不到 1,000 頁，一秒看一次不會讓日誌積過門檻太多；
+/// 看一次只是讀頁數、不等磁碟。叫停不受這個間隔影響（`recv_timeout` 一收到就走）。
 const MOVER_EVERY: Duration = Duration::from_secs(1);
 
 /// 等磁碟與搬日誌那兩步；正式的用 `DiskHooks::real()`，測試換掉來數次數、造錯。
@@ -129,6 +133,7 @@ pub struct Writer {
     tx: Sender<Request>,
     thread: Option<JoinHandle<()>>,
     spent: Arc<Spent>,
+    stopped: StopReason,
 }
 
 /// 給別的執行緒送要求用。
@@ -136,7 +141,12 @@ pub struct Writer {
 pub struct Handle {
     tx: Sender<Request>,
     spent: Arc<Spent>,
+    stopped: StopReason,
 }
+
+/// 寫入那支因為等磁碟或搬日誌出錯而停下時，停下的原因（所有 `Handle` 共用）。之後的要求只會拿到 `Closed`，
+/// 原因在這裡查（`Handle::stopped_because`），也會印一行到標準錯誤（裝成服務時進系統紀錄）。
+type StopReason = Arc<Mutex<Option<String>>>;
 
 /// 等寫入回覆的次數與累計奈秒，所有 `Handle` 複本共用。只加不減，讀的一方自己相減。
 #[derive(Debug, Default)]
@@ -236,12 +246,14 @@ impl Writer {
             .map_err(|e| StoreError::Io(format!("開不了寫入日誌 {}：{e}", wal_path.display())))?;
         let failed: MoverError = Arc::default();
         let mover = Mover::start(path, hooks.checkpoint, Arc::clone(&failed))?;
+        let stopped: StopReason = Arc::default();
         let disk = Disk {
             wal,
             sync: hooks.sync,
             dirty: true,
-            broken: false,
+            broken: None,
             mover: failed,
+            stopped: Arc::clone(&stopped),
         };
 
         let (tx, rx) = mpsc::channel();
@@ -253,6 +265,7 @@ impl Writer {
             tx,
             thread: Some(thread),
             spent: Arc::default(),
+            stopped,
         })
     }
 
@@ -260,6 +273,7 @@ impl Writer {
         Handle {
             tx: self.tx.clone(),
             spent: Arc::clone(&self.spent),
+            stopped: Arc::clone(&self.stopped),
         }
     }
 }
@@ -405,9 +419,14 @@ impl Handle {
         self.ask(Request::Flush)
     }
 
-    /// 同 `flush`，不等回覆：寫入的執行緒有空就等一次磁碟。
+    /// 同 `flush`，不等回覆：寫入的執行緒有空就等一次磁碟。出錯時寫入那支照樣停下，原因見 `stopped_because`。
     pub fn flush_soon(&self) {
         let _ = self.tx.send(Request::FlushSoon);
+    }
+
+    /// 寫入那支因為等磁碟或搬日誌出錯而停下的原因；還在跑、或是正常關掉的回 `None`。
+    pub fn stopped_because(&self) -> Option<String> {
+        self.stopped.lock().ok().and_then(|g| g.clone())
     }
 
     /// 之後每次寫成功都收到一則通知。
@@ -544,7 +563,7 @@ fn serve(
             }
             Request::Shutdown => break,
         }
-        if disk.stopped() {
+        if disk.stopped(&mover) {
             break;
         }
     }
@@ -565,39 +584,60 @@ struct Disk {
     /// 上次等過磁碟之後又寫過。開檔時是 `true`：上一支可能被砍，留下還沒進磁碟的寫入（拿掉
     /// `tests/store_flush.rs` 的 `opening_waits_once`、`tests/power_loss.rs` 的 `killed_then_power_loss` 會紅）。
     dirty: bool,
-    /// 等磁碟出過錯，或搬日誌那條報過錯：寫入的執行緒要停下，之後不再等（再等會回成功、資料卻可能沒進磁碟）。
-    broken: bool,
+    /// 等磁碟出過錯，或搬日誌那條報過錯（內容是原因）：寫入的執行緒要停下，之後不再等
+    /// （再等會回成功、資料卻可能沒進磁碟）。
+    broken: Option<String>,
     /// 搬日誌那條的錯（見 `MoverError`）。
     mover: MoverError,
+    /// 停下的原因交給 `Handle` 查（見 `StopReason`）。
+    stopped: StopReason,
 }
 
 impl Disk {
     /// 寫過才等。先看搬日誌那條有沒有報錯，有就當成等磁碟出錯。
     fn flush(&mut self) -> Result<(), StoreError> {
-        if self.broken {
-            return Err(StoreError::Io("先前等磁碟出過錯，寫入已經停下".to_string()));
+        if let Some(why) = &self.broken {
+            return Err(StoreError::Io(format!("寫入已經停下：{why}")));
         }
         if let Some(why) = self.mover_failed() {
-            self.broken = true;
-            return Err(StoreError::Io(format!("搬寫入日誌出錯：{why}")));
+            return Err(StoreError::Io(
+                self.break_with(format!("搬寫入日誌出錯：{why}")),
+            ));
         }
         if !self.dirty {
             return Ok(());
         }
         if let Err(e) = (self.sync)(&self.wal) {
-            self.broken = true;
-            return Err(StoreError::Io(format!("等不到磁碟確認：{e}")));
+            return Err(StoreError::Io(
+                self.break_with(format!("等不到磁碟確認：{e}")),
+            ));
         }
         self.dirty = false;
         Ok(())
     }
 
-    /// 寫入的執行緒該不該停下：等磁碟出過錯，或搬日誌那條報了錯。
-    fn stopped(&mut self) -> bool {
-        if !self.broken && self.mover_failed().is_some() {
-            self.broken = true;
+    /// 記下停下的原因：留給 `Handle::stopped_because`，並印一行到標準錯誤。不管是哪一次碰到的
+    /// （人按的、巡查叫的、每輪結尾不等回覆的那次、搬日誌那條報的），原因都看得到。回原因本身。
+    fn break_with(&mut self, why: String) -> String {
+        eprintln!("資料檔寫入停下：{why}");
+        if let Ok(mut slot) = self.stopped.lock() {
+            *slot = Some(why.clone());
         }
-        self.broken
+        self.broken = Some(why.clone());
+        why
+    }
+
+    /// 寫入的執行緒該不該停下：等磁碟出過錯、搬日誌那條報了錯，或搬日誌那條意外結束（例如當掉）。
+    /// 最後一種不停的話，日誌會一路長到 `SELF_MOVE_AT_PAGES` 才由寫入那條自己搬、卡住那一輪。
+    fn stopped(&mut self, mover: &Mover) -> bool {
+        if self.broken.is_none() {
+            if let Some(why) = self.mover_failed() {
+                self.break_with(format!("搬寫入日誌出錯：{why}"));
+            } else if mover.finished() {
+                self.break_with("搬寫入日誌那條執行緒意外結束".to_string());
+            }
+        }
+        self.broken.is_some()
     }
 
     fn mover_failed(&self) -> Option<String> {
@@ -609,6 +649,8 @@ impl Disk {
 
     /// 回覆送要求的人。人按的、寫成功的，等真的進磁碟才回；等不到就把回覆換成那個錯
     /// （寫進去了但不保證在磁碟上，對人說沒成功；他重按會被版本號擋或照表拒絕）。
+    /// 已知後果：開工作沒有版本號可擋，那一件可能已經在資料檔裡，人重下一次會多開一件
+    /// （跟 `inbox/door.rs` 檔頭「重送 job new 會開出第二件」同一類）。磁碟出錯時整支程式跟著停，很少碰到。
     fn answer<T>(
         &mut self,
         person: bool,
@@ -639,7 +681,9 @@ fn wal_checkpoint(conn: &Connection, mode: &str) -> rusqlite::Result<(i64, i64)>
 
 /// 搬寫入日誌那條執行緒：每秒看一次沒搬的頁數，滿 `MOVE_AT_PAGES` 才搬一次。只搬已經寫好的頁、不改資料，
 /// 所以跟寫入那條同時開著可寫連線不會互相蓋掉（`tests/store_single_writer.rs` 准 `writer.rs` 兩處就是這兩條）。
-/// 資料庫忙下一秒再試（重搬結果一樣）；其他錯（多半是 I/O）寫進 `MoverError` 後結束，寫入那條看到就停下。
+/// 資料庫忙下一秒再試（重搬結果一樣）；其他錯（多半是 I/O，磁碟滿也算）寫進 `MoverError` 後結束，
+/// 寫入那條看到就停下，控制程式結束、由系統服務重起。磁碟滿時重起後很快又停：刻意不在這裡忍著，
+/// 讓重起次數變多、人去清磁碟。
 /// 給 `Writer` 與測試用。
 pub struct Mover {
     stop: Option<Sender<()>>,
@@ -692,6 +736,11 @@ impl Mover {
     /// 叫它停、等它結束。
     pub fn stop(mut self) {
         self.halt();
+    }
+
+    /// 執行緒已經結束（還沒叫停就結束，是出錯或當掉）。
+    pub fn finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(|t| t.is_finished())
     }
 
     fn halt(&mut self) {
