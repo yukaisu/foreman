@@ -38,6 +38,9 @@ struct Scene {
     bin: PathBuf,
     guard: PathBuf,
     paths: Paths,
+    /// 驗的工人共同的開頭。開控制程式之前算一次存起來：名字只由 `check/runs` 的位置算，控制程式背景驗開始時
+    /// 把整個 `check/` 刪掉重建，位置不變、開頭也不變；每次問都自己去建 `check/runs` 的話，會跟刪掉重建撞到。
+    check_prefix: String,
 }
 
 impl Scene {
@@ -56,9 +59,13 @@ impl Scene {
         std::fs::create_dir_all(&guard).unwrap();
         std::fs::write(guard.join("uv"), "#!/bin/sh\n").unwrap();
         std::fs::set_permissions(guard.join("uv"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let paths = Paths::for_db(&db);
+        let runs = paths.check().join("runs");
+        std::fs::create_dir_all(&runs).unwrap();
         let s = Scene {
             bin: dir.join("bin"),
-            paths: Paths::for_db(&db),
+            check_prefix: Names::new(&runs).unwrap().all_prefix(),
+            paths,
             dir,
             db,
             guard,
@@ -112,15 +119,8 @@ impl Scene {
         Running::from(child)
     }
 
-    /// 驗的工人共同的開頭。
-    fn check_prefix(&self) -> String {
-        let runs = self.paths.check().join("runs");
-        std::fs::create_dir_all(&runs).unwrap();
-        Names::new(&runs).unwrap().all_prefix()
-    }
-
     fn alive_checkers(&self) -> Vec<String> {
-        Systemd::default().alive(&self.check_prefix()).unwrap()
+        Systemd::default().alive(&self.check_prefix).unwrap()
     }
 
     /// PATH 上的 `claude` 換成 `version`（另外寫好再改名蓋過去，像安裝程式升版；不就地改寫正在被執行的檔）。
@@ -179,7 +179,7 @@ impl Scene {
 impl Drop for Scene {
     fn drop(&mut self) {
         let sys = Systemd::default();
-        let mut prefixes = vec![self.check_prefix()];
+        let mut prefixes = vec![self.check_prefix.clone()];
         let runs = runs_dir(&self.db);
         if runs.is_dir() {
             prefixes.push(Names::new(&runs).unwrap().all_prefix());
