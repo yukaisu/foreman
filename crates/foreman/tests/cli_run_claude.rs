@@ -29,7 +29,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use worker_common::temp_dir;
+use worker_common::{prefix_before_start, temp_dir};
 
 /// 一支測試的現場：資料檔（含一件一格 AI、馬上開始的工作）、步驟表資料夾、放假 Claude Code 的資料夾、7 天那道擋。
 struct Scene {
@@ -60,11 +60,9 @@ impl Scene {
         std::fs::write(guard.join("uv"), "#!/bin/sh\n").unwrap();
         std::fs::set_permissions(guard.join("uv"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let paths = Paths::for_db(&db);
-        let runs = paths.check().join("runs");
-        std::fs::create_dir_all(&runs).unwrap();
         let s = Scene {
             bin: dir.join("bin"),
-            check_prefix: Names::new(&runs).unwrap().all_prefix(),
+            check_prefix: prefix_before_start(&paths.check().join("runs")),
             paths,
             dir,
             db,
