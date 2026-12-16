@@ -497,6 +497,17 @@ impl Rig {
             .unwrap()
     }
 
+    /// `upgrade list` 印的。
+    fn list(&self) -> String {
+        let out = Command::new(env!("CARGO_BIN_EXE_foreman"))
+            .args(["upgrade", "list", "--db"])
+            .arg(&self.db)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
     fn show(&self, job: JobId) -> String {
         let out = Command::new(env!("CARGO_BIN_EXE_foreman"))
             .args(["upgrade", "show", &job.to_string(), "--db"])
@@ -1486,7 +1497,7 @@ fn picking_a_way_waits_for_approval_can_be_changed_and_refuses_what_it_cannot_do
     let shown = r.show(up);
     for want in [
         format!(
-            "工作 {b}「舊工作」停在 final → 拿不準：工作 {b} 的理由；拿不準，你選了 a）退回去補看示意圖"
+            "工作 {b}「舊工作」停在 final → 拿不準：工作 {b} 的理由；你選了 a）退回去補看示意圖"
         ),
         "a）退回去補看示意圖：你選了這個".to_string(),
         format!("b）照舊版做完：foreman upgrade pick {up} {b} b --seen {seen}"),
@@ -1494,6 +1505,9 @@ fn picking_a_way_waits_for_approval_can_be_changed_and_refuses_what_it_cannot_do
         assert!(shown.contains(&want), "報告沒有「{want}」：\n{shown}");
     }
     assert!(!shown.contains("件拿不準沒選"), "{shown}");
+    // 停在先看那關：判過了、還沒換，不寫成「還沒判完」。
+    let listed = r.list();
+    assert!(listed.contains("　5 件：還沒換 5\n"), "{listed}");
 
     apply_now(&r, up);
     let items = r.items(up);
@@ -1818,14 +1832,8 @@ fn undoing_puts_a_job_back_where_it_was_stops_its_ai_and_refuses_what_it_cannot_
         !shown.contains(&format!("undo {up} {gate}")),
         "換回過的不再印換回：\n{shown}"
     );
-    let out = Command::new(env!("CARGO_BIN_EXE_foreman"))
-        .args(["upgrade", "list", "--db"])
-        .arg(&r.db)
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert_eq!(
-        String::from_utf8(out.stdout).unwrap(),
+        r.list(),
         format!(
             "改版工作 {up}：d 第 1 版 → 第 2 版「加一關」　走完了　7 件：換了 6，其中 4 件後來換回、照舊做完 1\n"
         )

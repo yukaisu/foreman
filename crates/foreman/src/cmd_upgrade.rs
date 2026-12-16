@@ -298,7 +298,7 @@ fn list(reader: &Reader) -> Result<Vec<String>, StoreError> {
             (moved, "判斷後動過"),
             (running, "列出時在跑"),
             (by_hand, "你手動換"),
-            (listed, "還沒判完"),
+            (listed, "還沒換"),
         ] {
             if count(o) > 0 {
                 parts.push(format!("{words} {}", count(o)));
@@ -503,8 +503,9 @@ fn item_lines(
     };
     if o == listed {
         head.push_str(&format!(" → {}", judged()));
-        if let Some(p) = &picked_words {
-            head.push_str(&format!("；{p}"));
+        // 前面已經寫了「拿不準：理由」，這裡只補選了哪個。
+        if let Some(c) = picked {
+            head.push_str(&format!("；你選了 {}）{}", c.key, c.text));
         }
     } else if o == running {
         head.push_str("：列出時 AI 正在跑，照舊版走");
