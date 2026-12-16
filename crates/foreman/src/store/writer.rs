@@ -15,9 +15,17 @@
 //! - 寫入的執行緒刻意不印任何摘要行：它沒有自己的輸出，常駐那條線加。
 //! - 記帳（`Handle::ledger`）只改每次執行那一列，成功也不發通知、不加版本號。它跟交結果、重派走同一條
 //!   寫入的執行緒，一件一件做，所以一列收尾之後才到的記帳改不到它（條件帶 `ended_at IS NULL`）。
-//!   好幾筆記帳可以包成一次寫入（`Handle::ledger_many`）：同一個交易，只等一次磁碟確認；任一筆出錯整批退回。
+//!   好幾筆記帳可以包成一次寫入（`Handle::ledger_many`）：同一個交易；任一筆出錯整批退回。
 //! - 每個 `Handle` 的複本共用一組計數（`Handle::spent`）：送出要求到收到回覆的次數與累計時間，給印「慢的那一輪
 //!   時間花在哪」用。指令通道那條執行緒用的也是複本，它同時寫的也算進去（只會讓數字偏大，不影響任何判斷）。
+//! - 等磁碟（叫作業系統把寫入日誌真的寫進磁碟、寫完才回來；停電後還在的只有等過的）：寫完一筆不等，
+//!   由 `Disk` 決定什麼時候等。人按的（網頁、指令）寫成功後先等磁碟才回「照做了」；控制程式自己寫的不等，
+//!   由巡查每一輪列完要做的事之後叫一次 `Handle::flush`（為什麼這樣就夠見 `engine/mod.rs` 檔頭「列完清單後等一次」）。
+//!   開檔時算「寫過還沒等」：上一支可能被砍，留下還沒進磁碟的寫入，所以每支開起來第一次等磁碟一定真的等。
+//!   等磁碟出錯不重試、寫入的執行緒直接停下（之後的要求都回 `Closed`）：出錯之後作業系統可能已經把那段標成
+//!   不必再寫，再等一次會回成功、資料卻沒進磁碟；停下讓巡查以「暫時失敗」結束，錯誤被看見。
+//! - 搬寫入日誌（WAL 檔裡的新頁抄回主檔）：交給旁邊的 `Mover`，滿 1,000 頁才搬，寫入的這條不自己搬
+//!   （搬的時候要等磁碟，在這條做會讓那一輪卡住）。`Mover` 另開一條可寫連線，但只搬頁、不寫資料。
 
 use super::schema;
 use super::{
@@ -36,14 +44,44 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// 現在幾點；測試傳固定的時間。
 pub type Clock = Box<dyn Fn() -> Millis + Send>;
+
+/// 讓寫入日誌真的進磁碟那一步，收的是開檔時就開好、一直拿著的 `-wal` 檔把手。正式的見 `sync_wal`；
+/// 測試換成自己的（數次數、造錯、把資料檔複製一份當成停電後磁碟上剩下的）。
+pub type SyncWal = Box<dyn FnMut(&File) -> std::io::Result<()> + Send>;
+/// 搬寫入日誌那條「搬一次」那一步，回 `(日誌裡的頁數, 搬了幾頁)`。正式的是 `PRAGMA wal_checkpoint(PASSIVE)`。
+pub type Checkpoint = Box<dyn FnMut(&Connection) -> rusqlite::Result<(i64, i64)> + Send>;
+/// 搬寫入日誌那條出了不能再試的錯，寫在這裡給寫入的執行緒看（看到就停下）。
+pub type MoverError = Arc<Mutex<Option<String>>>;
+
+/// 寫入日誌沒搬回主檔的頁數到這麼多，搬日誌那條才搬一次（SQLite 自己的預設門檻）。
+pub const MOVE_AT_PAGES: i64 = 1_000;
+/// 寫入那條連線自己搬的門檻，只當保險：搬日誌那條壞了才會碰到（約 80 MB）。
+const SELF_MOVE_AT_PAGES: i64 = 20_000;
+/// 搬日誌那條多久看一次頁數。
+const MOVER_EVERY: Duration = Duration::from_secs(1);
+
+/// 等磁碟與搬日誌那兩步；正式的用 `DiskHooks::real()`，測試換掉來數次數、造錯。
+pub struct DiskHooks {
+    pub sync: SyncWal,
+    pub checkpoint: Checkpoint,
+}
+
+impl DiskHooks {
+    pub fn real() -> DiskHooks {
+        DiskHooks {
+            sync: Box::new(sync_wal),
+            checkpoint: Box::new(|conn| wal_checkpoint(conn, "PASSIVE")),
+        }
+    }
+}
 
 enum Request {
     OpenJob(Box<NewJob>, SyncSender<Result<JobId, StoreError>>),
@@ -66,6 +104,10 @@ enum Request {
     /// 標一筆要做的事做完了。記帳類：只改 effects，不動 jobs、不發通知。
     MarkDone(EffectId, SyncSender<Result<(), StoreError>>),
     Subscribe(Sender<Changed>),
+    /// 等到這個要求之前寫的都真的進磁碟（巡查每輪列完要做的事之後送）。
+    Flush(SyncSender<Result<(), StoreError>>),
+    /// 同上，送的人不等回覆：巡查每輪結束時送，讓等待落在兩輪中間的空檔。出錯照樣讓寫入的執行緒停下。
+    FlushSoon,
     /// 記帳：只改每次執行那一列，成功也不發通知。
     Ledger(Box<LedgerAct>, SyncSender<Result<bool, StoreError>>),
     /// 好幾筆記帳包成一個交易。
@@ -136,6 +178,12 @@ impl Writer {
     /// 鎖檔在認檔之前就建（鎖要在開資料庫之前拿），所以被拒絕時旁邊會留一個空的 `.lock`：
     /// 它是這支程式自己的鎖檔、不是那個檔的一部分，刻意不刪（刪了別人可能正拿著它）。
     pub fn open(path: &Path, clock: Clock) -> Result<Writer, StoreError> {
+        Writer::open_with(path, clock, DiskHooks::real())
+    }
+
+    /// 同 `open`，等磁碟與搬日誌那兩步換成 `hooks` 的（測試用）。`-wal` 檔的把手或搬日誌那條的連線開不了
+    /// 就回錯、不起執行緒：不默默少一條。
+    pub fn open_with(path: &Path, clock: Clock, hooks: DiskHooks) -> Result<Writer, StoreError> {
         let lock_file = lock_path(path);
         let mut lock = OpenOptions::new()
             .create(true)
@@ -175,14 +223,31 @@ impl Writer {
                 "資料檔開不了 WAL 模式（現在是 {mode}），寫的時候別人會讀不到，不開"
             )));
         }
-        // FULL：每筆寫完等磁碟確認。這支程式一秒寫不到幾筆，選最保守的；量到寫入變成瓶頸再放開。
-        conn.pragma_update(None, "synchronous", "FULL")?;
+        // NORMAL：commit 不等磁碟，由 `Disk` 決定什麼時候等（人按的回覆前、巡查每輪列完清單後）。
+        // 改回 FULL 不會錯，只會慢；改成 OFF 連搬寫入日誌都不等，停電可能把檔弄壞。
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        // 搬日誌交給 `Mover`；這條連線自己的門檻只當保險。
+        conn.pragma_update(None, "wal_autocheckpoint", SELF_MOVE_AT_PAGES)?;
         schema::migrate(&mut conn, schema::steps())?;
+
+        // WAL 模式下連線開著時 `-wal` 檔一直在（搬完從頭重寫、不刪），所以把手開一次一直拿著。
+        let wal_path = beside(path, "-wal");
+        let wal = File::open(&wal_path)
+            .map_err(|e| StoreError::Io(format!("開不了寫入日誌 {}：{e}", wal_path.display())))?;
+        let failed: MoverError = Arc::default();
+        let mover = Mover::start(path, hooks.checkpoint, Arc::clone(&failed))?;
+        let disk = Disk {
+            wal,
+            sync: hooks.sync,
+            dirty: true,
+            broken: false,
+            mover: failed,
+        };
 
         let (tx, rx) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("foreman-store-writer".to_string())
-            .spawn(move || serve(conn, lock, clock, rx))
+            .spawn(move || serve(conn, lock, clock, rx, disk, mover))
             .map_err(|e| StoreError::Io(format!("起不了寫入的執行緒：{e}")))?;
         Ok(Writer {
             tx,
@@ -288,7 +353,7 @@ impl Handle {
         self.ask(|reply| Request::Ledger(Box::new(act), reply))
     }
 
-    /// 好幾筆記帳包成一次寫入（一個交易、只等一次磁碟確認），每筆照 `ledger` 的規則寫，回每筆有沒有改到。
+    /// 好幾筆記帳包成一次寫入（一個交易），每筆照 `ledger` 的規則寫，回每筆有沒有改到。
     /// 任一筆出錯整批退回、回那個錯。空的不送、回空的。
     pub fn ledger_many(&self, acts: Vec<LedgerAct>) -> Result<Vec<bool>, StoreError> {
         if acts.is_empty() {
@@ -335,6 +400,16 @@ impl Handle {
         self.ask(|reply| Request::DropTrial(Box::new((d, by)), reply))
     }
 
+    /// 等到這一刻之前寫的都真的進磁碟；上次等過之後沒寫過就不等。出錯回 `Io`，寫入的執行緒跟著停下。
+    pub fn flush(&self) -> Result<(), StoreError> {
+        self.ask(Request::Flush)
+    }
+
+    /// 同 `flush`，不等回覆：寫入的執行緒有空就等一次磁碟。
+    pub fn flush_soon(&self) {
+        let _ = self.tx.send(Request::FlushSoon);
+    }
+
     /// 之後每次寫成功都收到一則通知。
     pub fn subscribe(&self) -> Result<Receiver<Changed>, StoreError> {
         let (tx, rx) = mpsc::channel();
@@ -345,10 +420,20 @@ impl Handle {
     }
 }
 
-/// 寫入的執行緒。`lock` 拿在這裡，連線關掉之後才放。
-fn serve(mut conn: Connection, lock: File, clock: Clock, rx: Receiver<Request>) {
+/// 寫入的執行緒。`lock` 拿在這裡，連線關掉之後才放。人按的寫成功後等磁碟才回覆（`Disk::answer`）；
+/// 等磁碟出錯或搬日誌那條報錯就跳出迴圈，之後的要求都回 `Closed`。
+fn serve(
+    mut conn: Connection,
+    lock: File,
+    clock: Clock,
+    rx: Receiver<Request>,
+    mut disk: Disk,
+    mover: Mover,
+) {
     let mut subscribers: Vec<Sender<Changed>> = Vec::new();
     while let Ok(request) = rx.recv() {
+        let person = request.by_person();
+        disk.dirty |= request.writes();
         match request {
             Request::OpenJob(new, reply) => {
                 let result = insert_job(&mut conn, clock(), &new);
@@ -356,7 +441,7 @@ fn serve(mut conn: Connection, lock: File, clock: Clock, rx: Receiver<Request>) 
                     let changed = Changed { job, version: 1 };
                     subscribers.retain(|s| s.send(changed).is_ok());
                 }
-                let _ = reply.send(result);
+                disk.answer(person, reply, result);
             }
             Request::OpenChildren(req, reply) => {
                 let result = open_children(&mut conn, clock(), &req);
@@ -369,42 +454,42 @@ fn serve(mut conn: Connection, lock: File, clock: Clock, rx: Receiver<Request>) 
                         subscribers.retain(|s| s.send(changed).is_ok());
                     }
                 }
-                let _ = reply.send(result);
+                disk.answer(person, reply, result);
             }
             Request::Apply(act, reply) => {
                 let result = apply::apply(&mut conn, clock(), &act);
                 notify(&mut subscribers, act.job, &result);
-                let _ = reply.send(result);
+                disk.answer(person, reply, result);
             }
             Request::Move(act, reply) => {
                 let result = apply::move_job(&mut conn, clock(), &act);
                 notify(&mut subscribers, act.job, &result);
-                let _ = reply.send(result);
+                disk.answer(person, reply, result);
             }
             Request::Edit(act, reply) => {
                 let result = apply::edit_job(&mut conn, clock(), &act);
                 notify(&mut subscribers, act.job, &result);
-                let _ = reply.send(result);
+                disk.answer(person, reply, result);
             }
             Request::Switch(act, reply) => {
                 let result = apply::switch_table(&mut conn, clock(), &act);
                 notify(&mut subscribers, act.job, &result);
-                let _ = reply.send(result);
+                disk.answer(person, reply, result);
             }
             Request::SwitchBack(act, reply) => {
                 let result = apply::switch_back(&mut conn, clock(), &act);
                 notify(&mut subscribers, act.job, &result);
-                let _ = reply.send(result);
+                disk.answer(person, reply, result);
             }
             Request::PickUpgrade(act, reply) => {
                 let result = apply::pick_upgrade(&mut conn, &act);
                 notify(&mut subscribers, act.upgrade, &result);
-                let _ = reply.send(result);
+                disk.answer(person, reply, result);
             }
             Request::UndoUpgrade(act, reply) => {
                 let result = apply::undo_upgrade(&mut conn, clock(), &act);
                 notify(&mut subscribers, act.job, &result);
-                let _ = reply.send(result);
+                disk.answer(person, reply, result);
             }
             Request::Upgrade(w, reply) => {
                 let result = apply::upgrade(&mut conn, clock(), &w);
@@ -417,17 +502,17 @@ fn serve(mut conn: Connection, lock: File, clock: Clock, rx: Receiver<Request>) 
                         subscribers.retain(|s| s.send(c).is_ok());
                     }
                 }
-                let _ = reply.send(result);
+                disk.answer(person, reply, result);
             }
             // 記帳，不叫 notify：工作沒變。
             Request::MarkDone(id, reply) => {
-                let _ = reply.send(apply::mark_done(&conn, clock(), id));
+                disk.answer(person, reply, apply::mark_done(&conn, clock(), id));
             }
             Request::Ledger(act, reply) => {
-                let _ = reply.send(ledger(&conn, clock(), &act));
+                disk.answer(person, reply, ledger(&conn, clock(), &act));
             }
             Request::LedgerMany(acts, reply) => {
-                let _ = reply.send(ledger_many(&mut conn, clock(), &acts));
+                disk.answer(person, reply, ledger_many(&mut conn, clock(), &acts));
             }
             // 發布本身不動工作；開了改版工作才發那件的通知。
             Request::Publish(p, reply) => {
@@ -444,19 +529,247 @@ fn serve(mut conn: Connection, lock: File, clock: Clock, rx: Receiver<Request>) 
                     };
                     subscribers.retain(|s| s.send(changed).is_ok());
                 }
-                let _ = reply.send(result);
+                disk.answer(person, reply, result);
             }
             Request::DropTrial(d, reply) => {
                 let (d, by) = *d;
-                let _ = reply.send(drop_trial(&mut conn, clock(), &d, by));
+                disk.answer(person, reply, drop_trial(&mut conn, clock(), &d, by));
             }
             Request::Subscribe(tx) => subscribers.push(tx),
+            Request::Flush(reply) => {
+                let _ = reply.send(disk.flush());
+            }
+            Request::FlushSoon => {
+                let _ = disk.flush();
+            }
             Request::Shutdown => break,
         }
+        if disk.stopped() {
+            break;
+        }
     }
+    // 關掉前等一次：程式自己寫的還沒等過。壞了就不等（見 `Disk::flush`）。
+    let _ = disk.flush();
+    mover.stop();
     // 先關連線（最後一條連線關掉時 SQLite 還會寫檔）再放鎖；參數照宣告的反順序丟，不能靠它。
     drop(conn);
     drop(lock);
+}
+
+/// 什麼時候等磁碟。寫入的執行緒自己拿著，不跟別人共用。
+struct Disk {
+    /// 開檔時就開好的 `-wal` 檔把手，一直拿著：Linux 上寫回磁碟失敗只回報一次，先看到的把手拿走就沒了；
+    /// 新開的把手看不到開之前發生的錯，一直拿著的看得到開了之後的每一個。
+    wal: File,
+    sync: SyncWal,
+    /// 上次等過磁碟之後又寫過。開檔時是 `true`：上一支可能被砍，留下還沒進磁碟的寫入（拿掉
+    /// `tests/store_flush.rs` 的 `opening_waits_once`、`tests/power_loss.rs` 的 `killed_then_power_loss` 會紅）。
+    dirty: bool,
+    /// 等磁碟出過錯，或搬日誌那條報過錯：寫入的執行緒要停下，之後不再等（再等會回成功、資料卻可能沒進磁碟）。
+    broken: bool,
+    /// 搬日誌那條的錯（見 `MoverError`）。
+    mover: MoverError,
+}
+
+impl Disk {
+    /// 寫過才等。先看搬日誌那條有沒有報錯，有就當成等磁碟出錯。
+    fn flush(&mut self) -> Result<(), StoreError> {
+        if self.broken {
+            return Err(StoreError::Io("先前等磁碟出過錯，寫入已經停下".to_string()));
+        }
+        if let Some(why) = self.mover_failed() {
+            self.broken = true;
+            return Err(StoreError::Io(format!("搬寫入日誌出錯：{why}")));
+        }
+        if !self.dirty {
+            return Ok(());
+        }
+        if let Err(e) = (self.sync)(&self.wal) {
+            self.broken = true;
+            return Err(StoreError::Io(format!("等不到磁碟確認：{e}")));
+        }
+        self.dirty = false;
+        Ok(())
+    }
+
+    /// 寫入的執行緒該不該停下：等磁碟出過錯，或搬日誌那條報了錯。
+    fn stopped(&mut self) -> bool {
+        if !self.broken && self.mover_failed().is_some() {
+            self.broken = true;
+        }
+        self.broken
+    }
+
+    fn mover_failed(&self) -> Option<String> {
+        self.mover.lock().map_or_else(
+            |_| Some("搬寫入日誌那條執行緒當掉了".to_string()),
+            |g| g.clone(),
+        )
+    }
+
+    /// 回覆送要求的人。人按的、寫成功的，等真的進磁碟才回；等不到就把回覆換成那個錯
+    /// （寫進去了但不保證在磁碟上，對人說沒成功；他重按會被版本號擋或照表拒絕）。
+    fn answer<T>(
+        &mut self,
+        person: bool,
+        reply: SyncSender<Result<T, StoreError>>,
+        mut result: Result<T, StoreError>,
+    ) {
+        if person
+            && result.is_ok()
+            && let Err(e) = self.flush()
+        {
+            result = Err(e);
+        }
+        let _ = reply.send(result);
+    }
+}
+
+/// 正式的等磁碟：對一直拿著的 `-wal` 把手 `fdatasync`。Linux 上它管的是整個檔，跟 SQLite 自己等的效果一樣。
+fn sync_wal(wal: &File) -> std::io::Result<()> {
+    wal.sync_data()
+}
+
+/// `PRAGMA wal_checkpoint(mode)`，回 `(日誌裡的頁數, 已經搬回主檔的頁數)`。
+fn wal_checkpoint(conn: &Connection, mode: &str) -> rusqlite::Result<(i64, i64)> {
+    conn.query_row(&format!("PRAGMA wal_checkpoint({mode})"), [], |r| {
+        Ok((r.get(1)?, r.get(2)?))
+    })
+}
+
+/// 搬寫入日誌那條執行緒：每秒看一次沒搬的頁數，滿 `MOVE_AT_PAGES` 才搬一次。只搬已經寫好的頁、不改資料，
+/// 所以跟寫入那條同時開著可寫連線不會互相蓋掉（`tests/store_single_writer.rs` 准 `writer.rs` 兩處就是這兩條）。
+/// 資料庫忙下一秒再試（重搬結果一樣）；其他錯（多半是 I/O）寫進 `MoverError` 後結束，寫入那條看到就停下。
+/// 給 `Writer` 與測試用。
+pub struct Mover {
+    stop: Option<Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Mover {
+    /// 開一條連線、起執行緒。連線開不了回錯。
+    pub fn start(
+        db: &Path,
+        mut checkpoint: Checkpoint,
+        failed: MoverError,
+    ) -> Result<Mover, StoreError> {
+        let conn = Connection::open(db)?;
+        // 搬日誌時照樣等磁碟：設 OFF 的話搬到一半停電，主檔可能壞掉。
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        let (stop, wait) = mpsc::channel::<()>();
+        let thread = std::thread::Builder::new()
+            .name("foreman-store-mover".to_string())
+            .spawn(move || {
+                // 叫停或對方丟掉（`Disconnected`）都立刻結束，不等滿一秒。
+                while let Err(RecvTimeoutError::Timeout) = wait.recv_timeout(MOVER_EVERY) {
+                    let step = wal_checkpoint(&conn, "NOOP").and_then(|(all, moved)| {
+                        if all - moved >= MOVE_AT_PAGES {
+                            checkpoint(&conn).map(|_| ())
+                        } else {
+                            Ok(())
+                        }
+                    });
+                    match step {
+                        Ok(()) => {}
+                        Err(e) if busy(&e) => {}
+                        Err(e) => {
+                            if let Ok(mut slot) = failed.lock() {
+                                *slot = Some(e.to_string());
+                            }
+                            break;
+                        }
+                    }
+                }
+                drop(conn);
+            })
+            .map_err(|e| StoreError::Io(format!("起不了搬寫入日誌的執行緒：{e}")))?;
+        Ok(Mover {
+            stop: Some(stop),
+            thread: Some(thread),
+        })
+    }
+
+    /// 叫它停、等它結束。
+    pub fn stop(mut self) {
+        self.halt();
+    }
+
+    fn halt(&mut self) {
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for Mover {
+    fn drop(&mut self) {
+        self.halt();
+    }
+}
+
+/// 資料庫忙（別的連線正拿著鎖）：下一秒再試就好。
+fn busy(e: &rusqlite::Error) -> bool {
+    matches!(
+        e.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
+}
+
+impl Request {
+    /// 人按的（網頁、指令）：寫成功後要等磁碟才回覆。每一種要求逐一寫出來、不寫 `_`：
+    /// 新加一種要求時這裡編譯不過，逼加的人決定要不要等（`tests/store_flush.rs` 掃原始碼守沒人用 `_`、`matches!`）。
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn by_person(&self) -> bool {
+        let by = match self {
+            Request::OpenJob(new, _) => new.by,
+            Request::Apply(a, _) => a.actor.by(),
+            Request::Move(a, _) => a.actor.by(),
+            Request::Edit(a, _) => a.actor.by(),
+            Request::Switch(a, _) => a.by,
+            Request::SwitchBack(a, _) => a.by,
+            Request::PickUpgrade(a, _) => a.by,
+            Request::UndoUpgrade(a, _) => a.by,
+            Request::Publish(p, _) => p.1,
+            Request::DropTrial(d, _) => d.1,
+            Request::OpenChildren(..)
+            | Request::Upgrade(..)
+            | Request::MarkDone(..)
+            | Request::Ledger(..)
+            | Request::LedgerMany(..)
+            | Request::Subscribe(..)
+            | Request::Flush(..)
+            | Request::FlushSoon
+            | Request::Shutdown => By::Program,
+        };
+        by != By::Program
+    }
+
+    /// 會不會寫資料檔（寫了就要算進下一次等磁碟）。同 `by_person`，逐一寫出來。
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn writes(&self) -> bool {
+        match self {
+            Request::OpenJob(..)
+            | Request::OpenChildren(..)
+            | Request::Apply(..)
+            | Request::Move(..)
+            | Request::Edit(..)
+            | Request::Switch(..)
+            | Request::SwitchBack(..)
+            | Request::PickUpgrade(..)
+            | Request::UndoUpgrade(..)
+            | Request::Upgrade(..)
+            | Request::MarkDone(..)
+            | Request::Ledger(..)
+            | Request::LedgerMany(..)
+            | Request::Publish(..)
+            | Request::DropTrial(..) => true,
+            Request::Subscribe(..)
+            | Request::Flush(..)
+            | Request::FlushSoon
+            | Request::Shutdown => false,
+        }
+    }
 }
 
 /// 寫成功才發通知，失敗不發。

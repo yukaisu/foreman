@@ -34,8 +34,18 @@
 //!   寧可晚判，不把停著的時間算成做太久；代價是卡住的 AI 在重開後多給一次時限。
 //!   程式格子在巡查裡當場做，能被判逾時的只有對外動作一直出錯、每輪重試的；動作本身卡死會卡住整輪，判不到。
 //! - 這一輪自己寫進去的新要做的事，下一輪才領（清單在開頭列一次）。
+//! - 列完清單後等一次磁碟（`Store::flush`），才開始處理清單。資料檔寫完一筆不等磁碟（`store/writer.rs` 檔頭），
+//!   停電時最後沒等過的那段會掉；對外的事（開 PR、合併）做兩次會出事，所以做之前「決定要做它」那筆紀錄
+//!   一定要已經在磁碟上。為什麼一輪等一次就夠：清單上每一筆都是列清單之前寫進去的，等磁碟排在那些寫入後面，
+//!   等完全都進了磁碟；對外的事與起工人都只在處理清單時做；列清單之後才寫進來的（這一輪自己寫的、指令通道
+//!   同時送進來的）不在清單上，下一輪才做。所以停電後頂多掉最後不到一輪的紀錄（例如「做完了」），重開後照
+//!   磁碟上那份重算，對外的事做之前照舊先查流水帳，做過的不再做。等磁碟算在 `CLAIM_BUDGET` 裡。
+//!   每支控制程式開起來第一輪一定真的等（寫入那支開檔時算寫過）：上一支可能被砍、留下還沒進磁碟的紀錄。
+//!   拿掉這次等磁碟或搬到列清單之前，`tests/power_loss.rs` 會紅。之後加對外動作要守同一條：只能在處理清單時做，
+//!   不能同一輪寫進去、同一輪就做。每輪結尾另送一個不等回覆的 `flush_soon`，讓下一輪開頭那次多半不用等。
 //! - 重試不設上限：資料檔的 Db／Io 錯、外面出錯留著下一輪再來，重試只是再讀一次檔，不會做出東西；
-//!   一直失敗會一直出現在 `Report.errors`。只有寫入的執行緒已經結束（`Closed`）時整輪停下、回 `Err`。
+//!   一直失敗會一直出現在 `Report.errors`。只有寫入的執行緒停了（`Closed`，或列完清單後等磁碟出錯）
+//!   時整輪停下、回 `Err`。
 
 pub mod outside;
 pub mod program;
@@ -68,6 +78,7 @@ pub const BACK_GAP: Millis = 30_000;
 /// 為什麼是 0.3 秒：巡查預設每秒一輪（`cmd_run::DEFAULT_EVERY`），一輪要在 1 秒內做完。上限以外那幾段
 /// （推大工作、`hand.tick` 收工人結果、`push_starts`、`check_timeouts`）在系統服務變慢的量測裡每輪合計最多約 0.45 秒；
 /// 處理要做的事那段最壞是上限加超過時正在做的那一件（變慢時起一個工人約 0.08 秒）；0.3＋0.08＋0.45 ≈ 0.83 秒。
+/// 列完清單後等磁碟那一次也算在 0.3 秒裡；等磁碟本身就超過上限時，那一輪仍做一筆。
 /// 什麼時候調：上限以外那幾段變慢、或巡查間隔改了；超過 1 秒的輪會印「慢：」那行，看它的分段再調。
 pub const CLAIM_BUDGET: Duration = Duration::from_millis(300);
 
@@ -79,6 +90,11 @@ pub trait Store {
     fn move_job(&self, act: MoveAct) -> Result<Applied, StoreError>;
     /// 改版工作的一格程式動作（`engine/upgrade.rs`）。不給預設：測試包的那幾層都要想清楚怎麼轉。
     fn upgrade(&self, w: UpgradeWrite) -> Result<UpgradeDone, StoreError>;
+    /// 等到這一刻之前寫的都真的進磁碟（見檔頭「列完清單後等一次磁碟」）。出錯時寫入那支已經停了。
+    /// 不給預設：包一層的測試要想清楚轉不轉、死了回什麼。
+    fn flush(&self) -> Result<(), StoreError>;
+    /// 同 `flush`，不等回覆。不給預設，理由同上。
+    fn flush_soon(&self);
     /// 到現在為止等寫入回覆的次數與累計時間（給印「慢的那一輪時間花在哪」用）。沒有在記的回 0。
     fn spent(&self) -> (u64, Duration) {
         (0, Duration::ZERO)
@@ -100,6 +116,12 @@ impl Store for Handle {
     }
     fn upgrade(&self, w: UpgradeWrite) -> Result<UpgradeDone, StoreError> {
         Handle::upgrade(self, w)
+    }
+    fn flush(&self) -> Result<(), StoreError> {
+        Handle::flush(self)
+    }
+    fn flush_soon(&self) {
+        Handle::flush_soon(self);
     }
     fn spent(&self) -> (u64, Duration) {
         Handle::spent(self)
@@ -261,7 +283,8 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         &mut self.hand
     }
 
-    /// 一輪巡查。時間由叫它的一方傳（測試傳固定的）。只有寫入的執行緒已經結束（`Closed`）回 `Err`。
+    /// 一輪巡查。時間由叫它的一方傳（測試傳固定的）。只有寫入的執行緒停了（`Closed`，或列完清單後
+    /// 等磁碟出錯）回 `Err`。
     pub fn tick(&mut self, now: Millis) -> Result<Report, StoreError> {
         let began = Instant::now();
         let wrote = self.store.spent();
@@ -280,6 +303,9 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
                 Vec::new()
             }
         };
+        // 清單上的都在列清單之前寫進去：先確認它們真的在磁碟上，再去做對外的事（檔頭「列完清單後等一次磁碟」）。
+        // 拿掉這行或搬到列清單之前，tests/power_loss.rs 會紅。
+        self.store.flush()?;
         // 輪流起頭：上一輪停在哪一筆，這一輪從它後面開始，輪完一圈再從頭（列出來時已照編號排）。
         if let Some(after) = self.resume_after {
             let head = rows.partition_point(|r| r.id <= after);
@@ -361,6 +387,8 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             wrote_now.0.saturating_sub(wrote.0),
             u64::try_from(wrote_now.1.saturating_sub(wrote.1).as_millis()).unwrap_or(u64::MAX),
         );
+        // 不等回覆：讓這一輪寫的在兩輪中間的空檔進磁碟，下一輪開頭那次多半不用等。
+        self.store.flush_soon();
         Ok(report)
     }
 

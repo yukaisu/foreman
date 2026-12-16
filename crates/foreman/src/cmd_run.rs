@@ -712,8 +712,8 @@ pub fn patrol<S: Store, H: Hand, O: Outside>(
         let began = Instant::now();
         let report = match engine.tick(cmd_job::now()) {
             Ok(r) => r,
-            Err(_) => {
-                eprintln!("寫入的那一支已經停了，巡查跟著停");
+            Err(e) => {
+                eprintln!("寫入的那一支已經停了（{e}），巡查跟著停");
                 say(&total.summary());
                 return exit::TRY_AGAIN;
             }

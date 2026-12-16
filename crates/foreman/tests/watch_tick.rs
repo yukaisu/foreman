@@ -23,8 +23,8 @@ use foreman::store::writer::{Handle, Writer};
 use foreman::store::{Actor, JobId, Ledger, LedgerAct, Millis, NewJob, ProcId, Read, RunRow};
 use foreman::worker::collect::base_dir;
 use foreman::worker::message::{
-    AiKind, BEAT_FILE, Beat, CollectKind, FORMAT, Finish, Order, Outcome, RESULT_FILE, read_order,
-    run_dir, write_beat, write_finish, write_order,
+    AiKind, BEAT_FILE, Beat, CollectKind, FORMAT, Finish, ORDER_FILE, Order, Outcome, RESULT_FILE,
+    read_order, run_dir, write_beat, write_finish, write_order,
 };
 use foreman::worker::service::{STOP_GRACE, ServiceError, Services, Started, WorkerCommand};
 use foreman::worker::talks::talks_path;
@@ -2007,7 +2007,8 @@ fn row_56_three_beats_in_one_round_are_written_once() {
     }
     let (count, _) = r.h.spent();
     r.tick();
-    assert_eq!(r.h.spent().0, count + 1, "三個工人的續期只寫了一次");
+    // 一輪本來就有一次：列完清單後等磁碟（`Handle::flush`，算在寫資料檔裡）；續期另外只寫一次。
+    assert_eq!(r.h.spent().0, count + 2, "三個工人的續期只寫了一次");
     assert_eq!(r.w().beats, 3);
     for job in jobs {
         assert_eq!(r.run_row(job, 1).lease_until, Some(r.t + 60 * SEC));
@@ -2160,4 +2161,29 @@ fn row_62_set_ai_env_only_changes_orders_written_after_it() {
     let third = r.open(AI1);
     r.tick();
     assert_eq!(r.order(third, 1).ai.env, before, "換回後沒照舊");
+}
+
+#[test]
+fn row_63_empty_order_left_by_a_power_loss_is_moved_aside_and_rewritten() {
+    // 派工單不等磁碟（`write_order`）：起了工人、還沒記借出就停電，重開後資料夾在、派工單卻是空的。
+    let mut r = rig("r63");
+    let job = r.open(AI1);
+    std::fs::create_dir_all(r.dir(job, 1)).unwrap();
+    std::fs::write(r.dir(job, 1).join(ORDER_FILE), "").unwrap();
+    r.tick();
+    assert_eq!(r.starts().len(), 1, "空的派工單不算數，照樣起工人");
+    assert_eq!(r.status(job), Status::Running { step: 0, run: 1 });
+    let moved = std::fs::read_dir(&r.runs)
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("j{job}-r1.old-"))
+        })
+        .count();
+    assert_eq!(moved, 1, "空的那張搬到旁邊，沒有刪");
+    let order = read_order(&r.dir(job, 1)).unwrap().unwrap();
+    assert_eq!(order.opened_at, Some(r.run_row(job, 1).started_at));
 }

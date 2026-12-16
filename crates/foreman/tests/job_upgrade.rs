@@ -17,7 +17,7 @@ use engine_common::{
 use foreman::engine::outside::AppendLog;
 use foreman::engine::{Dispatch, Engine, Hand};
 use foreman::store::read::Reader;
-use foreman::store::writer::{Handle, Writer};
+use foreman::store::writer::{DiskHooks, Handle, Writer};
 use foreman::store::{
     Actor, Applied, By, CheckResult, Edit, EditAct, ItemRow, ItemVerdict, JobId, JobRow, Millis,
     Move, MoveAct, NewItem, NewJob, NoUpgrade, Opening, PickAct, Publish, PublishOutcome,
@@ -91,8 +91,13 @@ struct Rig {
 }
 
 fn rig(name: &str) -> Rig {
+    rig_with(name, DiskHooks::real())
+}
+
+/// 同 `rig`，等磁碟換成 `hooks` 的。
+fn rig_with(name: &str, hooks: DiskHooks) -> Rig {
     let db = temp_dir(&format!("upgrade-{name}")).join("foreman.db");
-    let writer = Writer::open(&db, clock()).unwrap();
+    let writer = Writer::open_with(&db, clock(), hooks).unwrap();
     let h = writer.handle();
     Rig {
         db,
@@ -1547,6 +1552,77 @@ fn picking_a_way_waits_for_approval_can_be_changed_and_refuses_what_it_cannot_do
     let seen = r.row(up).version;
     let why = refused_why(pick(&r, up, c, "a", seen));
     assert!(why.contains("沒停在"), "{why}");
+}
+
+/// 改版工作的兩種人按的要求（選做法、換回）：網頁、指令送的，回覆前等過磁碟；程式送的不等、但算寫過。
+/// 其他八種人按的要求在 `tests/store_flush.rs` 的 `a_person_is_answered_after_the_disk`。
+#[test]
+fn picking_and_undoing_answer_a_person_after_the_disk() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let waits = Arc::new(AtomicUsize::new(0));
+    let w = Arc::clone(&waits);
+    let hooks = DiskHooks {
+        // 先睡 50 毫秒才記次數：先回覆再等的寫法，收到回覆時次數還沒加。
+        sync: Box::new(move |_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            w.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }),
+        checkpoint: DiskHooks::real().checkpoint,
+    };
+    let r = rig_with("pick-undo-disk", hooks);
+    r.publish_snap(upgrade_snapshot(None), false);
+    r.publish(&d(1), false);
+    let picked = walk_to(&r, &d(1), 3);
+    let moved: Vec<JobId> = (0..3).map(|_| walk_to(&r, &d(1), 0)).collect();
+    let (up, _, _) = opened(&r.publish(&d(3), false));
+    let mut verdicts = vec![unsure(picked, back_or_keep())];
+    verdicts.extend(moved.iter().map(|&j| v(j, "move_on", None)));
+    judged_now(&r, up, &verdicts, true);
+    assert!(at_look(&r, up));
+    let check = |what: &str, by: By, before: usize| {
+        let waited = waits.load(Ordering::SeqCst) - before;
+        if by == By::Program {
+            assert_eq!(waited, 0, "{what}：程式送的不等磁碟");
+            r.h.flush().unwrap();
+            assert_eq!(
+                waits.load(Ordering::SeqCst) - before,
+                1,
+                "{what}：程式送的算寫過"
+            );
+        } else {
+            assert_eq!(waited, 1, "{what}（{by:?}）：回覆前要等過磁碟");
+        }
+    };
+    let seen = r.row(up).version;
+    for (by, key) in By::ALL.into_iter().zip(["a", "b", "a"]) {
+        r.h.flush().unwrap();
+        let before = waits.load(Ordering::SeqCst);
+        let got = r.h.pick_upgrade(PickAct {
+            upgrade: up,
+            job: picked,
+            choice: key.to_string(),
+            seen,
+            by,
+        });
+        assert!(got.is_ok(), "選做法（{by:?}）該成功：{got:?}");
+        check("選做法", by, before);
+    }
+    apply_now(&r, up);
+    for (by, job) in By::ALL.into_iter().zip(moved) {
+        r.h.flush().unwrap();
+        let before = waits.load(Ordering::SeqCst);
+        let got = r.h.undo_upgrade(UndoAct {
+            upgrade: up,
+            job,
+            why: words("判錯了"),
+            seen: r.row(job).version,
+            by,
+        });
+        assert!(got.is_ok(), "換回（{by:?}）該成功：{got:?}");
+        check("換回", by, before);
+    }
 }
 
 #[test]
