@@ -36,7 +36,11 @@ fn describe(p: Point) -> &'static str {
         Point::BeforeCheck => "第 1 種交界（要做的事記了、還沒做）",
         Point::AfterRecord => "第 2 種交界（外面做了、資料檔還沒記）",
         Point::AfterApply => "第 3 種交界（資料檔記了結果、還沒標做完）",
-        Point::BeforeOpen | Point::AfterOpen | Point::AfterDrop => {
+        Point::BeforeOpen
+        | Point::AfterOpen
+        | Point::AfterDrop
+        | Point::BeforeUpgrade
+        | Point::AfterUpgrade => {
             unreachable!("開子工作的交界在 engine_children")
         }
     }
