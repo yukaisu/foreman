@@ -293,6 +293,33 @@ fn alone_one_starts_after_all_others_end() {
     }
 }
 
+/// 把腳本裡 `key` 開頭那行清單換成 `value`。
+fn set_list(script: String, key: &str, value: &str) -> String {
+    let old = script.lines().find(|l| l.starts_with(key)).unwrap();
+    script.replace(old, &format!("{key}{value}"))
+}
+
+/// 先起清單寫了重複名字：多跑的那次不能把別人的不過抵銷掉。
+#[test]
+fn duplicate_in_first_list_does_not_hide_a_failure() {
+    let fakes = [fake("a", "exit 1"), fake("b", "exit 0")];
+    let ran = run_fakes_edited("tp-dup", &fakes, &[], |s| set_list(s, "first=", "(b b)"));
+    assert_eq!(ran.code, Some(1), "{}", ran.all);
+    assert!(
+        ran.last_line().starts_with("2 個測試檔：1 過、1 不過"),
+        "{}",
+        ran.all
+    );
+}
+
+/// 單獨跑的測試檔讀標準輸入時讀到空的，不會吃掉排在它後面的那個。
+#[test]
+fn alone_one_reading_stdin_does_not_swallow_the_next() {
+    let fakes = [fake("run_restart", "cat"), fake("worker_systemd", "exit 0")];
+    let ran = run_fakes("tp-stdin", &fakes, &[]);
+    assert_eq!(ran.code, Some(0), "{}", ran.all);
+}
+
 /// 名字同時在先起清單與單獨跑清單裡：只跑一次，而且照單獨跑。
 #[test]
 fn name_in_both_lists_runs_once_and_alone() {
@@ -303,13 +330,7 @@ fn name_in_both_lists_runs_once_and_alone() {
             fake("a", "sleep 0.3; date +%s%N > \"$M/$N.end\""),
         ],
         &[],
-        |script| {
-            let set = |s: String, key: &str| {
-                let old = s.lines().find(|l| l.starts_with(key)).unwrap().to_string();
-                s.replace(&old, &format!("{key}(both)"))
-            };
-            set(set(script, "first="), "alone=")
-        },
+        |script| set_list(set_list(script, "first=", "(both)"), "alone=", "(both)"),
     );
     assert_eq!(ran.code, Some(0), "{}", ran.all);
     let starts = std::fs::read_to_string(ran.marks().join("both.start")).unwrap();

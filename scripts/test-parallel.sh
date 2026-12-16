@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 跑整套 Rust 測試，好幾個測試檔同時跑。CI 用這支；本機用 cargo test 結果一樣，只是比較慢。
-# 為什麼同時跑：測試大多在等（等服務起來、等被砍的程式被叫回來），一個一個跑，GitHub 上整套要 8 分鐘左右。
-# 為什麼最多 4 個：70 多個一起起時，systemd 會回「Transport endpoint is not connected」，
+# 為什麼同時跑：測試大多在等（等服務起來、等被砍的程式被叫回來），一個一個跑，GitHub 上測試那步要 8 分鐘左右。
+# 為什麼最多 4 個：71 個一起起時，systemd 會回「Transport endpoint is not connected」，
 # 真的起服務的那幾個測試檔就紅；最多 4 個時沒有這個問題，再多也快不了多少（8 個跟 4 個差不多）。
 # 同時跑時紅過的測試檔改成最後單獨跑，見下面 alone。
 # 要調高：機器換成 4 核以上、或 systemd 那個問題消失時；調高前限 2 核連跑 20 次要全綠。
@@ -12,7 +12,7 @@
 # bash scripts/test-parallel.sh                         編好全部測試再跑，含文件裡的範例測試
 # bash scripts/test-parallel.sh --list 檔 [--expect M]   不編，照檔裡的清單跑（給它自己的測試用）
 #   清單每行四欄、用 tab 分開：執行檔、所屬 crate 資料夾、顯示名、target 名。帶 --expect 時拿 M 跟清單行數對。
-# 結束碼：全過 0；測試檔數對不上、有不過或沒回報 1；參數錯 2。
+# 結束碼：全過 0；測試檔數對不上、有不過、沒回報或跑了不只一次 1；參數錯 2；編譯不過照 cargo 的結束碼。
 set -euo pipefail
 
 usage() {
@@ -144,7 +144,7 @@ if [ -n "$ordered" ]; then
 fi
 if [ -n "$solo" ]; then
   while IFS= read -r line; do
-    bash -c "$one" _ "$line"
+    bash -c "$one" _ "$line" < /dev/null # 跟 xargs 那段一樣；不接的話，讀輸入的測試會吃掉後面的清單
   done <<< "${solo%$'\n'}"
 fi
 
@@ -162,16 +162,19 @@ if [ "$doc_ok" = no ]; then
   echo "==== 不過：文件裡的範例測試"
   cat "$logs/doc.log"
 fi
-got=$(wc -l < "$RESULTS")
-if [ "$got" -ne "$total" ]; then
-  missing=$(printf '%s\n' "$list" | cut -f3 | grep -vxF -f <(cut -f3 "$RESULTS") | paste -sd '、' || true)
-  echo "$((total - got)) 個測試檔沒有回報結果：$missing"
-  fail=$((fail + total - got))
+missing=$(printf '%s\n' "$list" | cut -f3 | grep -vxF -f <(cut -f3 "$RESULTS") || true)
+if [ -n "$missing" ]; then
+  n=$(printf '%s\n' "$missing" | wc -l)
+  echo "$n 個測試檔沒有回報結果：$(printf '%s\n' "$missing" | paste -sd '、')"
+  fail=$((fail + n))
 fi
+# 筆數另外對一次、直接判紅，不拿差額去加減「不過」：first 或 alone 寫了重複名字時差額是負的，會把真的不過抵銷掉。
+got=$(wc -l < "$RESULTS")
+if [ "$got" -ne "$total" ]; then echo "結果有 $got 筆、測試檔有 $total 個，對不上"; fi
 if [ "$xrc" -ne 0 ]; then
   echo "xargs 結束碼 $xrc（不該發生：每個測試檔都包成一律回 0）"
 fi
 summary="$total 個測試檔：$((total - fail)) 過、$fail 不過；"
 if [ -n "$doc" ]; then summary+="文件裡的範例測試：$doc；"; fi
 echo "${summary}跑了 $secs 秒（最多同時 $jobs 個）"
-if [ "$fail" -ne 0 ] || [ "$doc_ok" = no ] || [ "$xrc" -ne 0 ]; then exit 1; fi
+if [ "$fail" -ne 0 ] || [ "$got" -ne "$total" ] || [ "$doc_ok" = no ] || [ "$xrc" -ne 0 ]; then exit 1; fi
