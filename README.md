@@ -589,7 +589,16 @@ PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test upgrade_judg
 
 不是每種新欄位都走改版檔：工作狀態（`jobs.state` 那一格 JSON）裡後來加的欄位（工人連續不見幾次、完成條件），舊資料沒有時讀成空的，不用改版檔。代價是退回舊版程式時，有這些欄位的工作舊程式讀不懂（它拒讀多出來的欄位），要退回就用升級前的資料檔備份。
 
-整個 repo 只有 `crates/foreman/src/store/writer.rs` 會開可以寫的連線，寫入的指令只在它和 `store/apply.rs` 兩個檔，其他地方都用只能讀的方式開；`store_single_writer` 這支測試守著。
+整個 repo 只有 `crates/foreman/src/store/writer.rs` 會開可以寫的連線（兩條：寫入的那一條，和把寫入日誌搬回主檔的那一條，後者只搬已經寫好的、不改資料），寫入的指令只在它和 `store/apply.rs` 兩個檔，其他地方都用只能讀的方式開；`store_single_writer` 這支測試守著。
+
+停電與等磁碟：寫進資料檔的東西，作業系統會先放在記憶體、晚一點才真的寫進磁碟；「等磁碟」是叫它現在就寫、寫完才回來，停電後還在的只有等過的。程式被砍時作業系統還在，交給它的照樣會寫進磁碟；停電或整台當機才會掉還沒等過的那段。所以控制程式不是每寫一筆都等（別的程式塞磁碟時，一次要等 0.1 秒以上，一輪要寫幾十筆就會拖到好幾秒），而是：
+
+- 你按的（網頁、指令）：寫成功後等過磁碟才回「照做了」，你看到成功的事停電後一定還在。
+- 控制程式自己寫的：每一輪列完要做的事之後等一次，再去做對外的事（開 PR、合併）。清單上每件事「決定要做它」的那筆紀錄在列清單之前就寫了，等一次就都在磁碟上；停電頂多掉最後不到一輪的紀錄（例如「做完了」），重開後照資料檔重算，對外的事照舊先查流水帳，做過的不再做。AI 剛好在那不到一秒裡交回的那一格，可能要重跑一次。
+- 每支控制程式開起來第一輪一定真的等一次：上一支可能是被砍的，留下還沒等過的紀錄。
+- 等磁碟出錯不重試：寫入的那一支直接停下，控制程式以「暫時失敗」（結束碼 75）結束，由系統服務重起。出錯多半是磁碟或檔案系統壞了，紀錄裡會有一行「資料檔寫入停下：等不到磁碟確認：…」（把寫入日誌搬回主檔出錯是「資料檔寫入停下：搬寫入日誌出錯：…」，磁碟滿也算），接著一行「寫入的那一支已經停了…巡查跟著停」。
+
+守這幾條的測試：`power_loss`（模擬每做一次對外的事就停電，每件都剛好做一次）、`store_flush`（誰等、誰不等、出錯就停）。之後加新的對外動作，只能在巡查處理清單時做，不能同一輪寫進去、同一輪就做（`crates/foreman/src/engine/mod.rs` 檔頭有寫為什麼）。
 
 版本號什麼時候加一：`jobs` 那一列每改一次加 1，一件事連走幾格只加一次。不該讓版本號動的資料（工人還活著、要做的事做完的時間、使用者看過沒）放別張表，不寫進 `jobs`。資料檔自己擋：改 `jobs` 卻沒把版本號剛好加 1 的指令會被拒絕。之後的改版檔要補舊資料、會改到 `jobs` 時，同一句加 `version = version + 1`；要整張重建 `jobs`，在同一個檔把 `jobs_write_bumps_version`、`jobs_place_rules_update`、`jobs_place_rules_insert`、`jobs_drop_rules_update`、`jobs_drop_rules_insert`、`jobs_child_rules_update`、`jobs_child_rules_insert` 七個觸發器與 `jobs_by_status`、`jobs_by_project`、`jobs_child_once` 三個索引建回來。漏了觸發器 `store_apply`、`store_place`、`store_drop`、`store_children_schema` 的測試會紅；這份清單跟資料檔裡真的有的對不上，`store_children_schema` 也會紅。
 
@@ -955,6 +964,14 @@ FOREMAN_SWAP_KILL_MAX_TICK_MS=1000 PATH="$PWD/crates/foreman/tests/fixtures/slow
 ```
 
 結果表「巡一輪最長」那行要小於 1000 毫秒，「超過 1 秒的 0 輪」。
+
+要看別的程式塞磁碟時一輪還在不在 1.5 秒內（換掉資料檔什麼時候等磁碟之後），用 `FOREMAN_SWAP_KILL_SLOW_DISK=<最少>-<最多>`（毫秒）：測試用 `cc` 編一個小函式庫，只讓控制程式每次等磁碟多睡這麼久，每 30 秒裡有 10 秒這樣（工人與同一台機器上別的程式不受影響）。資料檔放在記憶體（`TMPDIR=/dev/shm`），結果才不會跟著當下別人寫不寫磁碟變：
+
+```
+TMPDIR=/dev/shm FOREMAN_SWAP_KILL_SLOW_DISK=100-300 FOREMAN_SWAP_KILL_MAX_TICK_MS=1500 cargo test --locked -p foreman --test swap_kill -- --ignored --nocapture thousand
+```
+
+開頭多印一行「磁碟慢：每 30 秒裡有 10 秒，控制程式每次等磁碟多等 100～300 毫秒」；結果表「巡一輪最長」要小於 1500 毫秒，最後一行 `test result: ok.`。結果表最後一行印寫入日誌還有幾頁沒搬回主檔，超過 1,000 頁代表搬日誌那條搬不動。沒真的拖慢到（例如機器上沒有 `cc`、小函式庫沒載入）時測試會紅，訊息寫「沒看到拖慢的小程式留下的記號」。
 
 按 Ctrl-C 中斷過的話，照下面 `worker_kill` 那段最後的做法，用開場印的工人名字開頭收掉留下的工人。
 

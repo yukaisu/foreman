@@ -1,4 +1,5 @@
-//! 只有一條寫入的路：`crates/foreman/src/` 裡開「可寫」連線的只有 `store/writer.rs` 一處，
+//! 只有一條寫入的路：`crates/foreman/src/` 裡開「可寫」連線的只有 `store/writer.rs` 兩處——寫入的執行緒那條、
+//! 搬寫入日誌那條（`Mover`：只把寫好的頁抄回主檔、不改資料，所以不會跟寫入那條互相蓋掉）——
 //! 其他地方都用只能讀的方式開；寫入的 SQL 只准出現在 `store/writer.rs` 與 `store/apply.rs`
 //! （後者只收前者開好的連線）。另驗只能讀的連線寫不進去。
 //! `store/read.rs` 的 `copy_to` 在唯讀連線上跑 `VACUUM INTO`：它寫的是另一個新檔（試跑用的副本），不算寫資料檔。
@@ -17,6 +18,8 @@ use std::path::{Path, PathBuf};
 use store_common::{new_job, open_writer, temp_dir};
 
 const WRITER: &str = "store/writer.rs";
+/// `WRITER` 裡開可寫連線的地方：寫入的執行緒一處、搬寫入日誌那條一處。
+const WRITER_OPENS: usize = 2;
 /// 一件事發生時的寫入；只收別人開好的連線，自己不開。
 const APPLY: &str = "store/apply.rs";
 const READER: &str = "store/read.rs";
@@ -72,9 +75,9 @@ fn violations(files: &[(String, String)]) -> Vec<String> {
             }
         }
     }
-    if writable_opens != 1 {
+    if writable_opens != WRITER_OPENS {
         found.push(format!(
-            "{WRITER} 開可寫連線的地方應該剛好一處，數到 {writable_opens} 處"
+            "{WRITER} 開可寫連線的地方應該剛好 {WRITER_OPENS} 處（寫入、搬寫入日誌），數到 {writable_opens} 處"
         ));
     }
     found
@@ -113,7 +116,7 @@ fn the_scan_recognises_violations() {
     let clean = vec![
         file(
             WRITER,
-            "let c = Connection::open(path)?;\nx.execute(\"INSERT INTO jobs\")",
+            "let c = Connection::open(path)?;\nlet m = Connection::open(db)?;\nx.execute(\"INSERT INTO jobs\")",
         ),
         file(
             READER,
@@ -150,8 +153,13 @@ fn the_scan_recognises_violations() {
         files.push(extra.clone());
         assert_eq!(violations(&files).len(), 1, "沒認出來：{extra:?}");
     }
-    let twice = vec![file(WRITER, "Connection::open(a)\nConnection::open(b)")];
-    assert_eq!(violations(&twice).len(), 1);
+    let thrice = vec![file(
+        WRITER,
+        "Connection::open(a)\nConnection::open(b)\nConnection::open(c)",
+    )];
+    assert_eq!(violations(&thrice).len(), 1, "多一處也要認出來");
+    let once = vec![file(WRITER, "Connection::open(a)")];
+    assert_eq!(violations(&once).len(), 1, "少一處也要認出來");
     assert_eq!(violations(&[]).len(), 1, "沒有寫入的地方也算違規");
 }
 

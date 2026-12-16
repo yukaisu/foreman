@@ -363,6 +363,12 @@ impl Store for Counting {
     fn upgrade(&self, _: UpgradeWrite) -> Result<UpgradeDone, StoreError> {
         Err(StoreError::Db("這支測試不走改版工作".to_string()))
     }
+    fn flush(&self) -> Result<(), StoreError> {
+        self.inner.flush()
+    }
+    fn flush_soon(&self) {
+        self.inner.flush_soon();
+    }
 }
 
 #[test]

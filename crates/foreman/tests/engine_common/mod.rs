@@ -402,6 +402,19 @@ impl Store for DyingStore {
         }
         Ok(r)
     }
+    /// 死了回錯（跟寫入那支停了一樣，巡查整輪停下）；活著轉給裡面那層。
+    fn flush(&self) -> Result<(), StoreError> {
+        if self.crash.borrow().dead {
+            return Err(died());
+        }
+        self.inner.flush()
+    }
+    /// 死了不做事。
+    fn flush_soon(&self) {
+        if !self.crash.borrow().dead {
+            self.inner.flush_soon();
+        }
+    }
 }
 
 /// 包了「死了」開關的流水帳。

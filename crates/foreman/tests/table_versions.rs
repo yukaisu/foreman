@@ -412,6 +412,12 @@ impl Store for Racing {
     fn upgrade(&self, _: UpgradeWrite) -> Result<UpgradeDone, StoreError> {
         Err(StoreError::Db("這支測試不走改版工作".to_string()))
     }
+    fn flush(&self) -> Result<(), StoreError> {
+        self.inner.flush()
+    }
+    fn flush_soon(&self) {
+        self.inner.flush_soon();
+    }
 }
 
 /// 起一份巡查跑到大工作做完，回（子工作的指紋, 巡查記下的錯）。資料夾裡的 `leaf.toml` 是 `folder`；

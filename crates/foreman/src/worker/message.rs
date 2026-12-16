@@ -392,7 +392,10 @@ pub fn run_dir(root: &Path, job: JobId, run: u64) -> PathBuf {
 /// 寫派工單（資料夾不在會先建）。
 pub fn write_order(dir: &Path, order: &Order) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    write_json(dir, ORDER_FILE, order)
+    // 不等磁碟：派工單只給工人讀，停電時工人也一起沒了；重開後派工單是空的、讀不懂或開始時間對不上，
+    // 起工人前會搬開重寫一張（watch.rs `try_start` 第 5 步，tests/watch_tick.rs 第 25、63 列守）。
+    // 等的話每起一個工人要等一次磁碟，別的程式塞磁碟時一輪會被拖慢。
+    write_json_unsynced(dir, ORDER_FILE, order)
 }
 
 pub fn write_beat(dir: &Path, beat: &Beat) -> std::io::Result<()> {
@@ -424,6 +427,15 @@ pub(super) fn write_json<T: Serialize>(dir: &Path, name: &str, value: &T) -> std
     let mut file = std::fs::File::create(&tmp)?;
     file.write_all(&bytes)?;
     file.sync_all()?;
+    std::fs::rename(&tmp, dir.join(name))
+}
+
+/// 同 `write_json`，但不 `sync_all`：改名之後讀的人照樣不會讀到寫一半的，只是停電時可能留下空的或不完整的檔。
+/// 只給停電後會整個重寫的檔用（派工單）。
+fn write_json_unsynced<T: Serialize>(dir: &Path, name: &str, value: &T) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec(value).map_err(std::io::Error::other)?;
+    let tmp = dir.join(format!(".{name}.tmp"));
+    std::fs::write(&tmp, &bytes)?;
     std::fs::rename(&tmp, dir.join(name))
 }
 
