@@ -167,6 +167,8 @@ impl From<Child> for Running {
 
 impl Running {
     /// 行程已經結束：等兩條執行緒把管道裡剩下的讀完，之後 `text` 就是它印的全部。
+    /// 前提：行程結束後沒有別的程式還握著它的輸出（例如它起的子程序活得比它久），
+    /// 不然讀的一方等不到結尾，10 秒後在這裡紅；碰到時先查是誰握著，不要加長上限。
     fn read_all(&self) {
         wait_until(
             Duration::from_secs(10),
