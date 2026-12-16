@@ -2320,7 +2320,9 @@ fn moved_items_are_judged_again_where_they_are_now() {
     let input = input_of(&ai, up2);
     for want in [
         "- 現在：停在 check 等人：關卡".to_string(),
-        format!("- 上一輪：改版工作 {up} 判 move_on：工作 {j7} 的理由；之後它往前走了，沒換"),
+        format!(
+            "- 上一輪：改版工作 {up} 判 move_on：工作 {j7} 的理由；之後它動過了（往前走或被退回），沒換"
+        ),
     ] {
         assert!(input.contains(&want), "題目檔沒有「{want}」：\n{input}");
     }
@@ -2492,12 +2494,17 @@ fn a_newer_upgrade_ends_the_wait() {
     let item = &r.items(up3)[&j6];
     assert_eq!((item.outcome.as_str(), item.from_version), ("running", 1));
     assert!(ai.borrow().judged.is_empty());
+    // 原本那件的報告：補判已經結束、沒判它，交給第 3 版那件，不再說「等它停下由補判再判」。
+    let shown = r.show(up);
+    let want = format!("列出時 AI 正在跑，後面有第 3 版的改版（改版工作 {up3}），交給它");
+    assert!(shown.contains(&want), "{shown}");
+    assert!(!shown.contains("再判一輪"), "{shown}");
 
     // 原本那件換之前已經發布新版：不開補判，報告寫交給後面那件。
     let r = rig("again-newer-before");
     let ai = r.ai();
     r.publish(&d(1), false);
-    let [a, j6] = old_jobs(&r, &ai, 1, &[0, 2])[..] else {
+    let [a, j6, f] = old_jobs(&r, &ai, 1, &[0, 2, 2])[..] else {
         unreachable!()
     };
     r.publish_snap(upgrade_snapshot(None), false);
@@ -2506,6 +2513,14 @@ fn a_newer_upgrade_ends_the_wait() {
         .answers
         .push_back(answer(vec![one(a, "move_on", None)]));
     r.drive(&ai, Crash::armed(None), &|r| at_look(r, up));
+    // f 在你核准之前做完。
+    ai.borrow_mut().hold.remove(&f);
+    r.drive(&ai, Crash::armed(None), &|r| {
+        if let Status::WaitingYou { .. } = status(&r.db, f) {
+            r.approve(f);
+        }
+        status(&r.db, f) == Status::Done
+    });
     let (up3, _, _) = opened(&r.publish(&d(3).replace("四格", "四格 4"), false));
     r.approve(up);
     r.drive(&ai, Crash::armed(None), &|r| finished(r, up));
@@ -2513,6 +2528,10 @@ fn a_newer_upgrade_ends_the_wait() {
     assert_eq!(again_by(&r, up), None, "有新改版在排：不開補判");
     let shown = r.show(up);
     let want = format!("列出時 AI 正在跑，後面有第 3 版的改版（改版工作 {up3}），交給它");
+    assert!(shown.contains(&want), "{shown}");
+    // 做完的那件不交給新改版（它不會列做完的），照「已經結束」寫。
+    let want =
+        format!("工作 {f}「舊工作」停在 draft：列出時 AI 正在跑，換完時它已經結束，不用再判");
     assert!(shown.contains(&want), "{shown}");
 }
 
@@ -2590,6 +2609,91 @@ fn items_switched_by_hand_are_not_waited_for() {
     assert_eq!(r.jobs(), jobs);
     let shown = r.show(up);
     assert!(shown.contains("換完時它已經結束，不用再判"), "{shown}");
+}
+
+#[test]
+fn follow_up_reports_count_and_word_what_really_happened() {
+    // 列出時 j、k 在跑；j 在你核准前做完：補判標題、報告第一行都是 1 件，upgrade list 的「等再判」只算 k，
+    // j 照原本的結果算進「列出時在跑」。拿掉 `again_counted` 或報告第一行改回數全部 again，這段紅。
+    let r = rig("again-count");
+    let ai = r.ai();
+    r.publish(&d(1), false);
+    let [a, j, k] = old_jobs(&r, &ai, 1, &[0, 2, 2])[..] else {
+        unreachable!()
+    };
+    r.publish_snap(upgrade_snapshot(None), false);
+    let (up, _, _) = opened(&r.publish(&d(3), false));
+    ai.borrow_mut()
+        .answers
+        .push_back(answer(vec![one(a, "move_on", None)]));
+    r.drive(&ai, Crash::armed(None), &|r| at_look(r, up));
+    ai.borrow_mut().hold.remove(&j);
+    r.drive(&ai, Crash::armed(None), &|r| {
+        if let Status::WaitingYou { .. } = status(&r.db, j) {
+            r.approve(j);
+        }
+        status(&r.db, j) == Status::Done
+    });
+    r.approve(up);
+    r.drive(&ai, Crash::armed(None), &|r| finished(r, up));
+    let up2 = follow_up(&r, up);
+    rounds(&r, &ai, 3);
+    assert!(at_wait(&r, up2));
+    assert_eq!(
+        r.row(up2).title,
+        format!("改版補判：d 第 2 版（改版工作 {up} 留下的 1 件）")
+    );
+    assert!(
+        r.show(up2)
+            .contains(&format!("補判改版工作 {up} 留下的 1 件")),
+        "{}",
+        r.show(up2)
+    );
+    let list = r.list();
+    assert!(list.contains("換了 1、列出時在跑 1、等再判 1"), "{list}");
+
+    // 補判在等時被你放棄：原本那件的報告不再說「等它停下由補判再判」。
+    move_job(
+        &r,
+        up2,
+        Move::Drop {
+            reason: words("不補判了"),
+        },
+    );
+    let shown = r.show(up);
+    let want = format!(
+        "工作 {k}「舊工作」停在 draft：列出時 AI 正在跑，改版工作 {up2} 沒判它就結束了，照舊版走"
+    );
+    assert!(shown.contains(&want), "{shown}");
+
+    // 補判換過去之後你又換回：原本那件的報告照現在寫，不只說換到新版。
+    let r = rig("again-undo");
+    let ai = r.ai();
+    r.publish(&d(1), false);
+    let [a, k] = old_jobs(&r, &ai, 1, &[0, 2])[..] else {
+        unreachable!()
+    };
+    r.publish_snap(upgrade_snapshot(None), false);
+    let (up, _, _) = opened(&r.publish(&d(3), false));
+    ai.borrow_mut()
+        .answers
+        .push_back(answer(vec![one(a, "move_on", None)]));
+    through(&r, &ai, up);
+    let up2 = follow_up(&r, up);
+    ai.borrow_mut().hold.remove(&k);
+    ai.borrow_mut()
+        .answers
+        .push_back(answer(vec![one(k, "move_on", None)]));
+    through(&r, &ai, up2);
+    assert_eq!(version_now(&r, k), 2);
+    undo(&r, up2, k).unwrap();
+    assert_eq!(version_now(&r, k), 1);
+    let shown = r.show(up);
+    let want = format!(
+        "工作 {k}「舊工作」停在 draft：列出時 AI 正在跑，改版工作 {up2} 再判後換到第 2 版，你又換回第 1 版了（原因：判錯了）"
+    );
+    assert!(shown.contains(&want), "{shown}");
+    assert!(!shown.contains("你手動換過"), "{shown}");
 }
 
 #[test]
