@@ -166,7 +166,7 @@ fi
 missing=$(printf '%s\n' "$list" | cut -f3 | grep -vxF -f <(cut -f3 "$RESULTS") || true)
 if [ -n "$missing" ]; then
   n=$(printf '%s\n' "$missing" | wc -l)
-  echo "$n 個測試檔沒有回報結果：$(printf '%s\n' "$missing" | paste -sd '、')"
+  echo "$n 個測試檔沒有回報結果：$(printf '%s\n' "$missing" | awk 'NR > 1 { printf "、" } { printf "%s", $0 }')"
   fail=$((fail + n))
 fi
 # 筆數另外對一次、直接判紅，不拿差額去加減「不過」：first 或 alone 寫了重複名字時差額是負的，會把真的不過抵銷掉。

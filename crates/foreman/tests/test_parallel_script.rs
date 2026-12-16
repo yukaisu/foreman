@@ -312,6 +312,33 @@ fn duplicate_in_first_list_does_not_hide_a_failure() {
     );
 }
 
+/// 清單寫了重複名字、全部都過：結果筆數比測試檔多，照樣算失敗。
+#[test]
+fn duplicate_in_first_list_fails_even_when_all_pass() {
+    let fakes = [fake("a", "exit 0"), fake("b", "exit 0")];
+    let ran = run_fakes_edited("tp-dup-pass", &fakes, &[], |s| {
+        set_list(s, "first=", "(b b)")
+    });
+    assert_eq!(ran.code, Some(1), "{}", ran.all);
+    assert!(ran.all.contains("對不上"), "{}", ran.all);
+}
+
+/// 兩個以上測試檔沒回報時，名字之間用「、」隔開，不印成亂碼。
+#[test]
+fn several_missing_are_listed_readably() {
+    let fakes = [
+        fake("k1", "kill -9 \"$TEST_PARALLEL_RUNNER_PID\""),
+        fake("k2", "kill -9 \"$TEST_PARALLEL_RUNNER_PID\""),
+    ];
+    let ran = run_fakes("tp-missing2", &fakes, &[]);
+    assert_eq!(ran.code, Some(1), "{}", ran.all);
+    assert!(
+        ran.all.contains("fake/k1、fake/k2") || ran.all.contains("fake/k2、fake/k1"),
+        "{}",
+        ran.all
+    );
+}
+
 /// 單獨跑的測試檔讀標準輸入時讀到空的，不會吃掉排在它後面的那個。
 #[test]
 fn alone_one_reading_stdin_does_not_swallow_the_next() {
