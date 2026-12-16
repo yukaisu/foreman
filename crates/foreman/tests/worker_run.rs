@@ -1,6 +1,7 @@
 //! 工人照派工單叫 AI 做一格：過不過只看 AI 交的第一筆結果行、不看結束碼；交了結果才關 AI 的輸入，
 //! 等 AI 結束才寫結果（還沒到等待上限前不砍它）、這段期間照常報平安；維持連線不算有輸出；AI 被訊號砍掉就不寫結果；
 //! 同一個資料夾不做第二次、回報次數不倒退；AI 開的孫程序握著輸出也不會讓工人卡住。
+//! 回報晚很多、寫不進去時在執行資料夾的 `worker-steps.log` 記一行（最多 20 行）。
 //!
 //! 邊界：AI 是假的（`foreman fake-ai` 或一小段 `/bin/sh`）；從工人程式開始都是真的：真的起程序、
 //! 真的檔、真的訊號、真的時間（回報 50 毫秒一次）。每一列起工人最多等 10 秒，超過就砍掉、這列失敗。
@@ -12,8 +13,8 @@
 mod worker_common;
 
 use foreman::worker::message::{
-    Beat, Finish, ORDER_FILE, Order, Outcome, RESULT_FILE, read_beat, read_finish, write_beat,
-    write_finish,
+    Beat, Finish, ORDER_FILE, Order, Outcome, RESULT_FILE, STEPS_FILE, read_beat, read_finish,
+    write_beat, write_finish,
 };
 use foreman_core::decide::ChildSpec;
 use foreman_core::table::Value;
@@ -223,35 +224,21 @@ fn real_output_moves_last_output_time() {
 }
 
 /// 8：交了結果之後，等輸入被關、AI 真的結束才寫結果；這段期間照常報平安、寫 AI 還在。
-/// AI 交了結果之後還留 0.4 秒、回報 50 毫秒一次，正常會有七、八份新回報；要求至少 3 份。
-/// AI 先等 0.2 秒才交結果，讓測試先讀到交結果之前的回報。只要求 1 份、或一開始就交的話，
-/// 「讀到結果行就停回報」改壞時，工人一起來就寫的那一份會讓它照樣過。
+/// AI 等回報檔出現才交結果（工人先起 AI、才開始回報，不等的話可能讀到空的），
+/// 在輸入被關（工人讀到結果行）之後記下當時的回報次數，等到回報檔再往上 3 次才結束，
+/// 並把那時的回報檔抄一份給測試看：「讀到結果行就停回報」改壞時次數不會再動，等滿 5 秒照樣結束、這列紅。
+/// 等的是「回報真的又寫了 3 次」這件事、不是固定秒數：寫回報偶爾會被同一顆磁碟上別的程式的大量寫入
+/// 拖住 1 秒以上（工人的 `worker-steps.log` 實測），原本固定留 0.4 秒、要讀到 3 份的寫法在機器忙時會紅。
 #[test]
 fn result_waits_for_ai_to_exit_and_beats_go_on() {
-    let script =
-        format!("read x; sleep 0.2; echo '{PASSED}'; touch A; cat >/dev/null; sleep 0.4; touch B");
+    let seq = r#"$(sed -n 's/.*"seq":\([0-9]*\).*/\1/p' beat.json)"#;
+    let script = format!(
+        "read x; while [ ! -f beat.json ]; do sleep 0.01; done; echo '{PASSED}'; touch A; cat >/dev/null; s={seq}; echo $s > seq-at-close; i=0; \
+         while [ {seq} -lt $((s + 3)) ] && [ $i -lt 500 ]; do sleep 0.01; i=$((i + 1)); done; \
+         cp beat.json beat-before-exit; touch B"
+    );
     let dir = prepared("linger", &order("x", sh(&script)));
-    let mut worker = start_worker(&dir);
-    let (mut before_a, mut after_a) = (0u64, Vec::<Beat>::new());
-    loop {
-        let done = worker.exited();
-        let seen_a = dir.join("A").exists();
-        if let Ok(Some(beat)) = read_beat(&dir) {
-            if !seen_a {
-                before_a = beat.seq;
-            } else if beat.seq > before_a
-                && beat.ai_alive
-                && after_a.last().is_none_or(|b| b.seq != beat.seq)
-            {
-                after_a.push(beat);
-            }
-        }
-        if done {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let ran = worker.wait();
+    let ran = run_worker(&dir);
     assert_eq!(ran.code, Some(0), "{}", ran.stderr);
     assert_eq!(finish(&dir).outcome, Outcome::Passed { children: None });
     assert!(dir.join("A").exists());
@@ -263,10 +250,22 @@ fn result_waits_for_ai_to_exit_and_beats_go_on() {
             .unwrap()
     };
     assert!(mtime(RESULT_FILE) >= mtime("B"), "結果檔比 AI 結束還早寫");
+    let at_close: u64 = std::fs::read_to_string(dir.join("seq-at-close"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let before_exit: Beat =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("beat-before-exit")).unwrap())
+            .unwrap();
     assert!(
-        after_a.len() >= 3,
-        "交了結果之後只讀到 {} 份新回報（A 之前最後是第 {before_a} 次）：{after_a:?}",
-        after_a.len()
+        before_exit.seq >= at_close + 3,
+        "輸入被關時是第 {at_close} 次，等了 5 秒 AI 結束前還是第 {} 次：讀到結果行之後回報停了",
+        before_exit.seq
+    );
+    assert!(
+        before_exit.ai_alive,
+        "AI 還沒結束，回報卻寫 AI 不在：{before_exit:?}"
     );
 }
 
@@ -337,6 +336,63 @@ fn unreadable_old_beat_is_logged() {
         ran.stderr
     );
     assert!(read_beat(&dir).unwrap().is_some(), "重數之後該寫出新的回報");
+}
+
+/// 工人自己記的各階段（`worker-steps.log`）裡，含 `what` 的那幾行。
+fn steps_with(dir: &Path, what: &str) -> Vec<String> {
+    std::fs::read_to_string(dir.join(STEPS_FILE))
+        .unwrap()
+        .lines()
+        .filter(|l| l.contains(what))
+        .map(str::to_string)
+        .collect()
+}
+
+/// 9e：回報晚很多時（整組被凍住 0.6 秒，回報 50 毫秒一次），工人在 `worker-steps.log` 記一行晚了多久、
+/// 晚在睡醒還是寫檔：控制程式收掉還活著的工人時，從這行分得出是工人卡住還是期限太短。
+#[test]
+fn late_beat_is_logged_in_steps() {
+    let dir = prepared("late-beat", &order("fake: work 2000", fake_ai()));
+    let mut worker = start_worker(&dir);
+    wait_file(&dir.join("beat.json"));
+    worker.signal_group("-STOP");
+    std::thread::sleep(Duration::from_millis(600));
+    worker.signal_group("-CONT");
+    while !worker.exited() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let ran = worker.wait();
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    // 不要求剛好 1 行：機器忙時寫回報會被磁碟拖住，另外記幾行「晚在寫檔」是對的（2026-12-15 同時跑時
+    // 記到 3 行，凍住那行之外兩行晚在寫檔）。要守的是凍住那段記得下來、晚得夠多；記太多行由 9f 那列的上限守。
+    // 看「離上一次寫完」不看「睡醒晚」：凍住可能落在睡著時（算進睡醒晚），也可能落在寫檔中間（算進寫檔，
+    // 機器忙、寫檔被拖長時更常見），只有兩段加起來的這個數不管落在哪都至少 600。
+    let late = steps_with(&dir, "回報晚了");
+    assert!(!late.is_empty(), "凍住 600 毫秒卻沒記「回報晚了」");
+    let gap = |line: &String| -> u64 {
+        line.split("離上一次寫完 ")
+            .nth(1)
+            .and_then(|s| s.split(' ').next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("讀不出晚了多久：{line}"))
+    };
+    assert!(
+        late.iter().any(|l| gap(l) >= 500),
+        "凍住 600 毫秒，卻沒有一行離上一次寫完超過 500 毫秒：{late:?}"
+    );
+}
+
+/// 9f：回報寫不進去（暫存檔的位置被一個資料夾占住）時記下原因，最多 20 行，不會一直長大；工人照樣做完。
+#[test]
+fn unwritable_beat_is_logged_at_most_twenty_times() {
+    let dir = prepared("stuck-beat", &order("fake: work 2000", fake_ai()));
+    std::fs::create_dir(dir.join(".beat.json.tmp")).unwrap();
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert_eq!(finish(&dir).outcome, Outcome::Passed { children: None });
+    let failed = steps_with(&dir, "回報寫不進去");
+    assert_eq!(failed.len(), 20, "{failed:?}");
+    assert!(failed[0].contains("第 1 次回報寫不進去"), "{}", failed[0]);
 }
 
 /// 10：派工單讀不懂：交一筆沒做完，執行編號是空的。

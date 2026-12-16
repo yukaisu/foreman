@@ -295,13 +295,16 @@ fn forty_old_jobs_switch_as_planned_and_all_finish() {
         h.publish_table(p, By::Cli).unwrap().version
     };
     publish(&v1());
+    // 一輪處理要做的事不設上限：這支測的是改版換法、不是一輪上限；上限與輪流起頭由 engine_claim 第 9～11 列專門測。
+    // 設了上限的話機器忙時一輪做不完、留到下一輪，「巡固定幾輪就要全部到位」的列會偶爾紅（2026-12-15 switch_forty 實測）。
     let engine = Engine::new(
         h.clone(),
         Reader::open(&db).unwrap(),
         NoHand,
         AppendLog::new(log_path(&db)),
         tables_dir(&db),
-    );
+    )
+    .with_claim_budget(std::time::Duration::MAX);
     let mut r = Rig {
         db: db.clone(),
         _writer: writer,

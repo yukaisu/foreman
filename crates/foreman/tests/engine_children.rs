@@ -154,6 +154,8 @@ fn engine(db: &Path, writer: &Writer, crash: &Switch) -> TestEngine {
         inner: AppendLog::new(log_path(db)),
         crash: crash.clone(),
     };
+    // 一輪處理要做的事不設上限：這支測的是開子工作與放棄子工作、不是一輪上限；上限與輪流起頭由 engine_claim 第 9～11 列專門測。
+    // 設了上限的話機器忙時一輪做不完、留到下一輪，「巡固定幾輪就要全部到位」的列會偶爾紅（2026-12-15 switch_forty 實測）。
     Engine::new(
         store,
         Reader::open(db).unwrap(),
@@ -161,6 +163,7 @@ fn engine(db: &Path, writer: &Writer, crash: &Switch) -> TestEngine {
         outside,
         tables_dir(db),
     )
+    .with_claim_budget(std::time::Duration::MAX)
 }
 
 fn live(db: &Path, writer: &Writer) -> TestEngine {
