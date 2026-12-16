@@ -1,13 +1,18 @@
-//! 改版工作的三格程式動作（步驟表 `tables/upgrade.toml`）：讀資料檔、寫 AI 資料夾裡的題目檔、讀答案檔，
+//! 改版工作的四格程式動作（步驟表 `tables/upgrade.toml`）：讀資料檔、寫 AI 資料夾裡的題目檔、讀答案檔，
 //! 算好之後整格的結果跟要記的東西用一筆 `Store::upgrade` 寫進去。判斷過不過的規則在 `foreman_core::upgrade`。
 //!
+//! - wait：一般改版直接過。補判（`upgrades.again_of` 有值）等要再判的那幾件（`again_targets`）都停下（`busy` 不成立）
+//!   才過；同一張表有編號比自己大、還沒結束的改版工作（新改版在排），或從開補判起滿 `AGAIN_WAIT`，也過。
+//!   等的時候回 `NotYet`、不寫資料檔，巡查下一輪再看；被砍重領照樣判，不會多做。
 //! - list：要換去的那版已經不是現行版（輪到時被更新的版本取代）就交回 judge＝0、記一句「被第 N 版取代」。
-//!   否則列出用舊版、還沒結束的工作（試用版的不算），AI 在跑的記成 running、不給判；寫 `upgrade/input.md`。
-//!   被砍重做時，已經記過的那幾件照原樣用（不重列），題目檔重寫。
+//!   否則列出用舊版、還沒結束的工作（試用版的不算；補判只列 `again_targets` 那幾件），AI 在跑的記成 running、
+//!   不給判（等它停下由補判再判一輪，見 `store/apply.rs` 的 `apply_items`；補判自己列到在跑的照舊版）；
+//!   寫 `upgrade/input.md`（補判的每件多一行上一輪判了什麼）。被砍重做時，已經記過的那幾件照原樣用（不重列），
+//!   題目檔重寫。
 //! - check：先找這次進格已經搬開的答案檔 `upgrade/used/answer-<第幾次進格>.json`，沒有才把 `upgrade/answer.json`
 //!   改名搬過去再讀：被砍重做讀同一份、不白退一次；重判時 AI 沒寫新檔就是沒交，不會讀到上一輪的。
 //!   「第二次不過」只數最後一次在關卡被退回之後的進格（從歷史讀）。
-//! - apply：交給資料檔那邊逐件換（`store/apply.rs` 的 `apply_items`）。
+//! - apply：交給資料檔那邊逐件換、記要再判的、開補判（`store/apply.rs` 的 `apply_items`）。
 //!
 //! 做不下去的（沒設 AI 資料夾、讀不到凍結的表、寫不了題目檔）送「沒做完」，改版工作停下等你按再試；
 //! 資料檔暫時讀不了（`Db`、`Io`）照巡查的 Retry，下一輪再來。
@@ -15,10 +20,11 @@
 use super::outside::Outside;
 use super::{Engine, Hand, Outcome, Store, outcome_of};
 use crate::store::{
-    CheckResult, ItemRow, ItemVerdict, JobId, NewItem, Read, Readable, StoreError, UpgradeRow,
-    UpgradeWrite,
+    AGAIN_WAIT, CheckResult, ItemRow, ItemVerdict, JobId, Millis, NewItem, Read, Readable,
+    StoreError, UpgradeRow, UpgradeWrite,
 };
 use crate::worker::watch::claim_work;
+use foreman_core::criteria::Report;
 use foreman_core::decide::{Event, Job, Note, Status};
 use foreman_core::snapshot::Frozen;
 use foreman_core::upgrade::{self, Group, Listed, Question, Settled, Verdict};
@@ -46,17 +52,35 @@ fn stuck(why: String) -> Stuck {
     Stuck(why, None)
 }
 
-/// 改版那一格的入口。`r` 是改版工作本身。
+/// 改版那一格的入口。`r` 是改版工作本身，`now` 是巡查這一輪的時間（wait 與 list 算補判等了多久）。
 pub(super) fn run<S: Store, H: Hand, O: Outside>(
     e: &mut Engine<S, H, O>,
     action: &str,
     r: &Readable,
     run: u64,
     entry: u32,
+    now: Millis,
 ) -> Result<Outcome, StoreError> {
     let job = r.row.id;
+    if action == "upgrade-wait" {
+        // 一般改版直接過；補判等要再判的那幾件停下，最多 24 小時，同表有新改版在排就不等。
+        return match wait(e, job, now) {
+            Ok(true) => e.send(
+                job,
+                Event::Passed {
+                    run,
+                    facts: BTreeMap::new(),
+                    children: None,
+                    report: Report::default(),
+                },
+            ),
+            Ok(false) => Ok(Outcome::NotYet),
+            Err(Stuck(_, Some(err))) => outcome_of(job, Err(err)),
+            Err(Stuck(why, None)) => e.send(job, Event::Broken { run, reason: why }),
+        };
+    }
     let write = match action {
-        "upgrade-list" => list(e, r, run),
+        "upgrade-list" => list(e, r, run, now),
         "upgrade-check" => check(e, r, run, entry),
         "upgrade-apply" => Ok(UpgradeWrite::Apply { job, run }),
         other => Err(stuck(format!("動作 {other} 還沒有程式"))),
@@ -106,10 +130,41 @@ fn upgrade_dir<S: Store, H: Hand, O: Outside>(
     Ok(work.join("upgrade"))
 }
 
+/// AI 或程式正在做它（不是停下）。停下＝停在關卡、等子工作、被停掉、該走下一格（不在本週或沒按過開始的
+/// 才會留在這裡，見 `store/apply.rs` 的 `walk_on`）、還沒開始。list 判「列出時在跑」、wait 判「停下了沒」、
+/// 報告數「還有幾件在跑」共用這一處。
+pub(crate) fn busy(status: &Status) -> bool {
+    matches!(status, Status::Running { .. })
+}
+
+/// wait 那格能不能過（規則見檔頭）。讀不回來的那件不等（不卡住補判）。
+fn wait<S: Store, H: Hand, O: Outside>(
+    e: &Engine<S, H, O>,
+    job: JobId,
+    now: Millis,
+) -> Result<bool, Stuck> {
+    let up = the_upgrade(e, job)?;
+    let Some(of) = up.again_of else {
+        return Ok(true);
+    };
+    if db(e.reader.newer_upgrade(job))?.is_some() || now - up.at >= AGAIN_WAIT {
+        return Ok(true);
+    }
+    for t in db(e.reader.again_targets(of))? {
+        if let Some(Read::Ok(x)) = db(e.reader.job(t))?
+            && busy(&x.row.job.status)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn list<S: Store, H: Hand, O: Outside>(
     e: &mut Engine<S, H, O>,
     r: &Readable,
     run: u64,
+    now: Millis,
 ) -> Result<UpgradeWrite, Stuck> {
     let job = r.row.id;
     let up = the_upgrade(e, job)?;
@@ -130,19 +185,34 @@ fn list<S: Store, H: Hand, O: Outside>(
         });
     }
     let new = version(e, &up.table, up.to)?;
+    // 補判只列原本那件留下、還要再判的；在跑的照舊版，原因分等滿了沒。
+    let only = match up.again_of {
+        Some(of) => Some(db(e.reader.again_targets(of))?),
+        None => None,
+    };
+    let still = if now - up.at >= AGAIN_WAIT {
+        "等滿 24 小時還在跑，照舊版"
+    } else {
+        "補判列出時又在跑，照舊版"
+    };
     let items = if existing.is_empty() {
         let keep: Vec<i64> = std::iter::once(up.to).chain(trial).collect();
         let mut items = Vec::new();
         for (v, read) in db(e.reader.old_unfinished(&up.table, &keep))? {
             // 讀不出來的不給 AI 判（報告列在讀不出來那邊）。
             let Read::Ok(x) = read else { continue };
+            if only.as_ref().is_some_and(|o| !o.contains(&x.row.id)) {
+                continue;
+            }
             let old = version(e, &up.table, v)?;
+            let running = busy(&x.row.job.status);
             items.push(NewItem {
                 target: x.row.id,
                 from_version: v,
                 from_fp: x.row.fingerprint.clone(),
                 cell: cell_of(&x.row.job, &old),
-                running: matches!(x.row.job.status, Status::Running { .. }),
+                running,
+                problem: (running && only.is_some()).then(|| still.to_string()),
                 listed: x.row.job,
             });
         }
@@ -158,6 +228,7 @@ fn list<S: Store, H: Hand, O: Outside>(
                     listed: listed_job(i)?,
                     cell: i.cell.clone(),
                     running: i.outcome == RUNNING,
+                    problem: i.problem.clone(),
                 })
             })
             .collect::<Result<_, Stuck>>()?
@@ -170,7 +241,11 @@ fn list<S: Store, H: Hand, O: Outside>(
             .and_then(|()| std::fs::write(dir.join("input.md"), text))
             .map_err(|err| stuck(format!("題目檔寫不進 {}：{err}", dir.display())))?;
     }
-    let preview = db(e.reader.upgrades_seen(job))? < 3;
+    // 補判照原本那件（開補判時抄進來）：原本是前三次之一才停；補判不算進前三次。
+    let preview = match up.again_of {
+        Some(_) => up.preview.unwrap_or(false),
+        None => db(e.reader.upgrades_seen(job))? < 3,
+    };
     Ok(UpgradeWrite::List {
         job,
         run,
@@ -179,6 +254,20 @@ fn list<S: Store, H: Hand, O: Outside>(
         summary: None,
         judge,
     })
+}
+
+/// 補判題目裡「上一輪」那行：原本那件改版工作怎麼處理這件。
+fn earlier_words(of: JobId, i: &ItemRow) -> String {
+    if i.outcome == RUNNING {
+        return format!("改版工作 {of} 列出時 AI 正在做它，沒判");
+    }
+    let verdict = i.verdict.as_deref().unwrap_or("（沒判）");
+    let back = i
+        .back_to
+        .as_deref()
+        .map_or(String::new(), |b| format!("（退回 {b}）"));
+    let reason = i.reason.as_deref().unwrap_or("");
+    format!("改版工作 {of} 判 {verdict}{back}：{reason}；之後它往前走了，沒換")
 }
 
 /// 停的格子名（照它用的那一版）。
@@ -230,6 +319,13 @@ fn input<S: Store, H: Hand, O: Outside>(
             whys,
         })
         .collect();
+    // 補判：每件上一輪判了什麼、為什麼沒換（原本那件的紀錄）。
+    let mut earlier = BTreeMap::new();
+    if let Some(of) = up.again_of {
+        for i in db(e.reader.upgrade_items(of))? {
+            earlier.insert(i.target, earlier_words(of, &i));
+        }
+    }
     let mut titles = BTreeMap::new();
     for it in items {
         let title = match db(e.reader.job(it.target))? {
@@ -246,6 +342,7 @@ fn input<S: Store, H: Hand, O: Outside>(
             title: titles.get(&i.target).map_or("", String::as_str),
             version: i.from_version,
             state: &i.listed,
+            earlier: earlier.get(&i.target).map(String::as_str),
         })
         .collect();
     Ok(upgrade::input(&up.table, up.to, new, &groups, &questions))

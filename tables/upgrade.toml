@@ -25,6 +25,12 @@ set_by = "list"
 type = "bool"
 set_by = "check"
 
+# 一般改版一進就過；補判在這格等要再判的那幾件停下（最多 24 小時，同表有新改版在排就不等）。
+[[step]]
+id = "wait"
+kind = "program"
+action = "upgrade-wait"
+
 [[step]]
 id = "list"
 kind = "program"
@@ -54,8 +60,8 @@ title = "先看 AI 怎麼判"
 when = [{ fact = "stop", op = "eq", value = true }]
 reject_to = "judge"
 
+# 不寫 when：沒東西可判（例如舊工作全在跑）也要走，才記得下要再判的、開得出補判。
 [[step]]
 id = "apply"
 kind = "program"
 action = "upgrade-apply"
-when = [{ fact = "judge", op = "gt", value = 0 }]

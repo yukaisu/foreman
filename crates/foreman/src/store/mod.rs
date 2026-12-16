@@ -337,6 +337,8 @@ pub struct NewItem {
     pub cell: Option<String>,
     /// 列出那一刻 AI 正在跑：不給 AI 判。
     pub running: bool,
+    /// 給你看的原因（補判列到又在跑的那件寫為什麼照舊版）；沒有是 `None`。
+    pub problem: Option<String>,
 }
 
 /// 改版工作 check 那格記下的一件判斷。
@@ -413,8 +415,15 @@ pub struct UpgradeRow {
     /// 判完要不要先停下給你看；list 那格還沒算是 `None`。
     pub preview: Option<bool>,
     pub summary: Option<String>,
+    /// 開這件的那一刻。補判從這一刻照時鐘算 `AGAIN_WAIT`。
     pub at: Millis,
+    /// 這件是補判，補的是哪一件改版工作；一般改版是 `None`。
+    pub again_of: Option<JobId>,
 }
+
+/// 補判最多等要再判的那幾件停下多久（從開補判那一刻照時鐘算，控制程式關著的時間也算）：24 小時。
+/// 到了不再等，還在跑的照舊版、報告附手動換的指令。README「步驟表改版」寫同一個數。
+pub const AGAIN_WAIT: Millis = 24 * 60 * 60 * 1000;
 
 /// 改版工作列出的一件（`upgrade_items` 那一列）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -436,6 +445,8 @@ pub struct ItemRow {
     pub switch_id: Option<i64>,
     /// 拿不準時你選的做法代號（`choices` 裡的 `key`）；沒選是 `None`。
     pub picked: Option<String>,
+    /// 這件要等它停下由補判再判一輪（列出時 AI 正在跑、判斷後動過沒換；apply 那格記）。
+    pub again: bool,
 }
 
 /// 改版工作停在「先看 AI 怎麼判」那關時，替一件拿不準的舊工作選做法（核准時才照它換）。
