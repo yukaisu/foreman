@@ -341,6 +341,9 @@ fn working_ai_without_result_is_not_killed() {
     write(&dir, &o);
     let mut worker = start_worker(&dir);
     let pid = wait_file(&dir.join("pid"));
+    // 固定等：證明沒交結果不會被砍，等的是不該發生的事，沒有訊號可以等到。
+    // 1 秒是交結果後等待上限（wait_after_result_ms 100）的 10 倍，寫錯時早就砍了。
+    // 機器慢時只會看得比較鬆，不會冤枉變紅。
     std::thread::sleep(Duration::from_secs(1));
     assert!(!worker.exited(), "沒交結果的 AI 被砍了");
     sigterm(&pid);

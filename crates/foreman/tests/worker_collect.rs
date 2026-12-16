@@ -521,10 +521,25 @@ fn collect_only_when_asked_and_with_a_safe_ai_dir() {
 
 /// 12：收回的期間工人照常回報：AI 結束後（`ai_alive` 是假的）還看得到好幾次不同的回報。
 /// 64 MiB 的稀疏檔超過上限、只算指紋（沒開最佳化的建置本機約 0.6 秒）。把「停回報」移到收回之前，這一列會紅。
+/// 寫回報偶爾會被磁碟拖住，0.6 秒裡看到的次數就不夠；不夠時換 8 倍大的檔（收得久一點）重來一次，還是不夠才紅。
+/// 代價：回報間隔整個變慢時這列抓不到，那個間隔由 tests/worker_run.rs 9e、9f 兩列守。
 #[test]
 fn beats_keep_coming_while_collecting() {
+    let mut after_ai = beats_after_ai("64M");
+    if after_ai.len() < 3 {
+        after_ai = beats_after_ai("512M");
+    }
+    assert!(
+        after_ai.len() >= 3,
+        "AI 結束後只看到 {} 次回報：{after_ai:?}",
+        after_ai.len()
+    );
+}
+
+/// AI 留下一個 `size` 大的稀疏檔就結束；回 AI 結束後看到的每一個不同的回報次數。
+fn beats_after_ai(size: &str) -> BTreeSet<u64> {
     let c = case("beats");
-    let (dir, mut o) = c.order(2, 1, &pass("truncate -s 64M huge"));
+    let (dir, mut o) = c.order(2, 1, &pass(&format!("truncate -s {size} huge")));
     o.beat_every_ms = 10;
     write_order(&dir, &o).unwrap();
     let mut worker = start_worker(&dir);
@@ -541,11 +556,7 @@ fn beats_keep_coming_while_collecting() {
     assert_eq!(ran.code, Some(0), "{}", ran.stderr);
     assert_eq!(row(&changes(&dir), "huge")["not_copied"], "too_big");
     assert!(dir.join(BEAT_FILE).exists());
-    assert!(
-        after_ai.len() >= 3,
-        "AI 結束後只看到 {} 次回報：{after_ai:?}",
-        after_ai.len()
-    );
+    after_ai
 }
 
 /// 13：AI 被別人砍掉（沒交結果）：沒有結果檔、也沒有清單。交了結果賴著不走被工人砍：照樣有清單。
