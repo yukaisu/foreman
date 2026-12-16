@@ -509,14 +509,14 @@ $F upgrade show 3 --db "$DB"
 AI：在 look 後面加了一關看示意圖
 第 1 版 → 第 2 版：mockup 新加，其他 3 格沒改
   工作 1「舊工作」停在 look → 換到新版接著走：改動都在它後面
-  工作 2「快做完的」停在 final → 換到新版、退回重做 mockup：它沒看過示意圖就要最後確認
-照這樣換：foreman job approve 3 --seen 4 --db /tmp/foreman-upgrade/foreman.db　要 AI 重判：foreman job reject 3 --seen 4 --note <你的意見> --db /tmp/foreman-upgrade/foreman.db
+  工作 2「快做完的」停在 final → 換到新版、退回 mockup 重做：它沒看過示意圖就要最後確認
+照這樣換：foreman job approve 3 --seen 5 --db /tmp/foreman-upgrade/foreman.db　要 AI 重判：foreman job reject 3 --seen 5 --note <你的意見> --db /tmp/foreman-upgrade/foreman.db
 ```
 
 到這裡兩件舊工作都還沒換。照最後一行核准，再巡幾秒：
 
 ```
-$F job approve 3 --seen 4 --db "$DB"
+$F job approve 3 --seen 5 --db "$DB"
 timeout 5 $F run --ledger "$T/ledger" --tables "$T/fake" --db "$DB" --every 200
 $F upgrade show 3 --db "$DB"
 ```
@@ -536,8 +536,8 @@ $F upgrade list --db "$DB"
 
 ```
   工作 2「快做完的」停在 final → 拿不準：看不出它還需不需要看示意圖
-    a）退回補看示意圖：foreman upgrade pick 3 2 a --seen 4 --db …
-    b）快做完了，照舊版做完：foreman upgrade pick 3 2 b --seen 4 --db …
+    a）退回補看示意圖：foreman upgrade pick 3 2 a --seen 5 --db …
+    b）快做完了，照舊版做完：foreman upgrade pick 3 2 b --seen 5 --db …
 還有 1 件拿不準沒選：直接核准的話，沒選的照舊版做完
 ```
 
@@ -558,7 +558,7 @@ $F upgrade list --db "$DB"
 - 同一張表上一件改版還沒做完，新的那件等它；輪到時要換去的那版已經被更新的版本取代，就直接結束、交給後面那件。不要這件改版了用 `job drop`，排在它後面的那件會停下問「原本要等的那件被取消了，還要做嗎」，`job approve` 就開始。
 - 控制程式在換到一半被砍掉，重開後不會把同一件換兩次、判錯次數不會多算。
 - 正式用時判斷那格叫真的 Claude Code：發布 repo 裡的 `tables/upgrade.toml`，巡查加 `--ai claude`（見「叫真的 Claude Code」）。
-- 改了 AI 看到的題目要重跑真 AI 測試：`tables/prompts/upgrade-judge.md`、`tables/upgrade.toml`（含判斷用的模型）、`foreman_core::upgrade::ANSWER_FORMAT` 任一樣改了，`tests/upgrade_judge_real.rs` 的指紋比對會紅；改到 `foreman_core::upgrade::input` 裡判斷用的段落（逐格差異、每件停在哪、做得到的換法）沒有程式守，一樣要跑。在本機跑（叫真的 Claude Code，7 件舊工作、其中 1 件判完被按過去再由補判判一次，預設 3 輪；2026-12-16 實測 3 輪共 286 秒，每輪原本那件與補判各上限 10 分鐘），跑完會改寫 `crates/foreman/tests/fixtures/upgrade_judge_real.txt`，一起提交：
+- 改了 AI 看到的題目要重跑真 AI 測試：`tables/prompts/upgrade-judge.md`、`tables/upgrade.toml`（含判斷用的模型）、`foreman_core::upgrade::ANSWER_FORMAT` 任一樣改了，`tests/upgrade_judge_real.rs` 的指紋比對會紅；改到 `foreman_core::upgrade::input` 裡判斷用的段落（逐格差異、每件停在哪、做得到的換法、補判那行「上一輪」判了什麼）沒有程式守，一樣要跑。在本機跑（叫真的 Claude Code，7 件舊工作、其中 1 件判完被按過去再由補判判一次，預設 3 輪；2026-12-16 實測 3 輪共 286 秒，每輪原本那件與補判各上限 10 分鐘），跑完會改寫 `crates/foreman/tests/fixtures/upgrade_judge_real.txt`，一起提交：
 
 ```
 PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test upgrade_judge_real -- --ignored --nocapture

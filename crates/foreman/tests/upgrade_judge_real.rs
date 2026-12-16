@@ -15,7 +15,8 @@
 //! 判錯被退回會多叫幾次，結果每次不同。每輪各段上限 10 分鐘，是留給判錯被退回重判幾次、opus 慢的時候。
 //! 誰在什麼時候跑第 1 支：改到 tables/prompts/upgrade-judge.md、tables/upgrade.toml（含判斷用的模型）、
 //! `foreman_core::upgrade::ANSWER_FORMAT` 的人，合併前在本機跑（沒跑第 3 支會紅）；改到 `foreman_core::upgrade::input`
-//! 裡判斷用的段落（逐格差異、每件停在哪、做得到的換法）的人也要跑，這半沒有程式守（步驟表多一個欄位不算）：
+//! 裡判斷用的段落（逐格差異、每件停在哪、做得到的換法、補判那行「上一輪」判了什麼）的人也要跑，
+//! 這半沒有程式守（步驟表多一個欄位不算）：
 //!   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test upgrade_judge_real -- --ignored --nocapture
 //! 第一次在一台機器上跑，先照 tests/claude_real.rs 檔頭只跑它的第 1 支，確認不會清掉舊對話紀錄。
 //!
