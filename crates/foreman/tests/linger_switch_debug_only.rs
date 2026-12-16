@@ -1,6 +1,6 @@
 //! 測試用的縮短開關 `FOREMAN_TEST_LINGER_MS` 只在開發建置裡：正式安裝的（release）認它的話，新版 Claude Code
 //! 第 6 項會沒等滿 60 秒就被記成驗過。
-//! 守三件事：名字在兩個 crate 的 `src/` 裡只出現一次；那個函式上一行是 `#[cfg(debug_assertions)]`；
+//! 守三件事：名字在兩個 crate 的 `src/` 裡只出現一次；往上兩行依序是 `#[cfg(debug_assertions)]` 與函式開頭；
 //! 根目錄 `Cargo.toml` 沒有替 release 打開 `debug-assertions`。
 //! 邊界：只看字面、掃磁碟上真的 `src/`。保護不到：用巨集拼出名字、在別處另讀同一個環境變數再傳進來——審查時看。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -29,16 +29,14 @@ fn problems(files: &[(String, String)], cargo_toml: &str) -> Vec<String> {
         for (n, line) in lines.iter().enumerate() {
             if line.contains(NAME) {
                 hits.push(format!("{path}:{}", n + 1));
-                // 往上找最近一個函式開頭，它的上一行要是 cfg(debug_assertions)。
-                let guarded = lines[..n]
-                    .iter()
-                    .rposition(|l| {
-                        l.trim_start().starts_with("fn ") || l.trim_start().starts_with("pub fn ")
-                    })
-                    .is_some_and(|f| f > 0 && lines[f - 1].trim() == "#[cfg(debug_assertions)]");
+                // 只認一種排法：名字的上一行是函式開頭、再上一行是 cfg(debug_assertions)。不往上找「最近的函式」：
+                // 那樣碰到沒認得的開頭（`pub(crate) fn`、`const`）會算到更上面有保護的那個函式，看成有保護。
+                let guarded = n >= 2
+                    && lines[n - 1].contains("fn ")
+                    && lines[n - 2].trim() == "#[cfg(debug_assertions)]";
                 if !guarded {
                     found.push(format!(
-                        "{path}:{} 讀 {NAME} 的函式上一行不是 #[cfg(debug_assertions)]",
+                        "{path}:{} 讀 {NAME} 的地方，往上兩行不是 #[cfg(debug_assertions)] 加函式開頭",
                         n + 1
                     ));
                 }
@@ -68,6 +66,17 @@ fn the_scanner_catches_each_mistake() {
         1
     );
     assert_eq!(problems(&file(&format!("{ok}{ok}")), "").len(), 1);
+    // 上面有別的受保護函式，讀開關的那個沒保護：各種開頭都要抓到。
+    for open in [
+        "pub(crate) fn read() -> Option<String> {",
+        "async fn read() {",
+        "const SWITCH: &str =",
+    ] {
+        let t = format!(
+            "#[cfg(debug_assertions)]\nfn other() {{\n}}\n{open}\n    \"FOREMAN_TEST_LINGER_MS\"\n"
+        );
+        assert_eq!(problems(&file(&t), "").len(), 1, "{open}");
+    }
     assert_eq!(problems(&file(""), "").len(), 1);
     assert_eq!(
         problems(&file(ok), "[profile.release]\ndebug-assertions = true\n").len(),
