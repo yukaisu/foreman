@@ -619,23 +619,26 @@ impl Disk {
     /// 記下停下的原因：留給 `Handle::stopped_because`，並印一行到標準錯誤。不管是哪一次碰到的
     /// （人按的、巡查叫的、每輪結尾不等回覆的那次、搬日誌那條報的），原因都看得到。回原因本身。
     fn break_with(&mut self, why: String) -> String {
-        eprintln!("資料檔寫入停下：{why}");
         if let Ok(mut slot) = self.stopped.lock() {
             *slot = Some(why.clone());
         }
         self.broken = Some(why.clone());
+        // 不用 `eprintln!`：標準錯誤被關掉時它會讓這條執行緒當掉。印不出來就算了，原因已經存好。
+        let _ = writeln!(std::io::stderr(), "資料檔寫入停下：{why}");
         why
     }
 
     /// 寫入的執行緒該不該停下：等磁碟出過錯、搬日誌那條報了錯，或搬日誌那條意外結束（例如當掉）。
     /// 最後一種不停的話，日誌會一路長到 `SELF_MOVE_AT_PAGES` 才由寫入那條自己搬、卡住那一輪。
     fn stopped(&mut self, mover: &Mover) -> bool {
-        if self.broken.is_none() {
-            if let Some(why) = self.mover_failed() {
-                self.break_with(format!("搬寫入日誌出錯：{why}"));
-            } else if mover.finished() {
-                self.break_with("搬寫入日誌那條執行緒意外結束".to_string());
-            }
+        // 先看結束了沒、再讀錯誤：那條是先寫錯誤才結束，所以看到結束時錯誤（有的話）一定已經寫好，
+        // 不會把真正的錯誤誤記成「意外結束」。
+        if self.broken.is_none() && (mover.finished() || self.mover_failed().is_some()) {
+            let why = match self.mover_failed() {
+                Some(why) => format!("搬寫入日誌出錯：{why}"),
+                None => "搬寫入日誌那條執行緒意外結束".to_string(),
+            };
+            self.break_with(why);
         }
         self.broken.is_some()
     }

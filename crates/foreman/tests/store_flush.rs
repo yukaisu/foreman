@@ -516,6 +516,22 @@ fn a_move_error_stops_the_writer() {
 }
 
 #[test]
+fn a_mover_that_dies_stops_the_writer() {
+    // 搬日誌那條當掉（沒寫錯誤就結束）：寫入那支也要停下，不然日誌一路長、最後卡住某一輪。
+    let checkpoint: Checkpoint = Box::new(|_| panic!("測試：搬日誌那條當掉"));
+    let (hooks, _disk) = fake_disk(Duration::ZERO, checkpoint);
+    let (db, _writer, h) = open("mover-dies", hooks);
+    let _filler = fill_the_log(&db);
+    within_30s("寫入那支發現搬日誌那條沒了", || {
+        let _ = h.flush();
+        h.stopped_because().is_some()
+    });
+    let why = h.stopped_because().unwrap();
+    assert!(why.contains("意外結束"), "{why}");
+    assert_closed(&h);
+}
+
+#[test]
 fn a_busy_move_is_tried_again() {
     let calls = Arc::new(AtomicUsize::new(0));
     let c = Arc::clone(&calls);
