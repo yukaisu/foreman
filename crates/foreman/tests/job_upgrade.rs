@@ -1814,6 +1814,11 @@ fn undoing_puts_a_job_back_where_it_was_stops_its_ai_and_refuses_what_it_cannot_
         panic!("{:?}", now.status);
     };
     assert!(run > halted_run);
+    assert_eq!(
+        waiting_since(&r, halted),
+        None,
+        "連走到 AI 在跑，不算在等你"
+    );
     assert!(stop_pending(&r, halted, halted_run));
     finish(&r, halted);
 
