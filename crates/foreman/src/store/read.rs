@@ -735,6 +735,19 @@ impl Reader {
             .optional()?)
     }
 
+    /// 這件最近一次換版是哪件改版工作換的；沒換過、最近一次是你手動換或換回的回 `None`。
+    pub fn last_switched_by(&self, job: JobId) -> Result<Option<JobId>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT upgrade FROM upgrade_items WHERE target = ?1 \
+                 AND switch_id = (SELECT max(id) FROM job_switches WHERE job_id = ?1)",
+                [job],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     /// 讀出凍結的內容再驗一次、讀回成表與檔。
     pub fn frozen(&self, fingerprint: &str) -> Result<Frozen, StoreError> {
         let body: Option<Vec<u8>> = self

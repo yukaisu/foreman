@@ -439,21 +439,12 @@ fn again_words(
 ) -> Result<(String, bool), StoreError> {
     let finished = |s: &Status| matches!(s, Status::Done | Status::Cancelled);
     // 同一張表、比原本那件新的一般改版：補判沒判到、或沒開補判時，交給它當一般舊工作列。
-    // 回（那句, 新改版已經把它換過去了：報告不再補「你手動換過」）。
-    let later = || -> Result<Option<(String, bool)>, StoreError> {
-        let Some(u) = reader
+    let later = || -> Result<Option<String>, StoreError> {
+        Ok(reader
             .upgrades()?
             .into_iter()
             .find(|u| u.table == up.table && u.job > up.job && u.again_of.is_none())
-        else {
-            return Ok(None);
-        };
-        let switched = reader
-            .upgrade_items(u.job)?
-            .iter()
-            .any(|i| i.target == item.target && i.outcome == ITEM_OUTCOMES[2]);
-        let words = format!("後面有第 {} 版的改版（改版工作 {}），交給它", u.to, u.job);
-        Ok(Some((words, switched)))
+            .map(|u| format!("後面有第 {} 版的改版（改版工作 {}），交給它", u.to, u.job)))
     };
     if let Some(by) = reader.again_by(up.job)? {
         let theirs = reader
@@ -488,8 +479,9 @@ fn again_words(
             _ => false,
         };
         if theirs_done {
-            return Ok(later()?
-                .unwrap_or_else(|| (format!("改版工作 {by} 沒判它就結束了，照舊版走"), false)));
+            let words =
+                later()?.unwrap_or_else(|| format!("改版工作 {by} 沒判它就結束了，照舊版走"));
+            return Ok((words, false));
         }
         return Ok((format!("等它停下由改版工作 {by} 再判一輪"), false));
     }
@@ -498,8 +490,8 @@ fn again_words(
     if finished(&r.job.status) {
         return Ok(("換完時它已經結束，不用再判".to_string(), false));
     }
-    if let Some(said) = later()? {
-        return Ok(said);
+    if let Some(words) = later()? {
+        return Ok((words, false));
     }
     if r.fingerprint != item.from_fp {
         return Ok(("換完時你已經手動換過，不用再判".to_string(), false));
@@ -723,7 +715,7 @@ fn item_lines(
             head.push_str(&format!("；{again_note}"));
         }
     }
-    // 有結果之後那件又被換過（你在看判斷時手動換的、換過去後又換回的）：照它現在用的版本寫。
+    // 有結果之後那件又被換過（你在看判斷時手動換的、換過去後又換回的、後來的改版換的）：照它現在用的版本寫。
     // 用 upgrade undo 換回、而且現在用的就是換之前那份的，上面已經寫了「你換回」，不再算手動換過。
     // 補判換過去的上面已經寫了，不算手動換過。
     let changed = if o == applied {
@@ -735,7 +727,12 @@ fn item_lines(
         let v = reader.version_of(&r.fingerprint)?.map(|(_, v)| v);
         let v = v.map_or("沒登記的版本".to_string(), |v| format!("第 {v} 版"));
         let lead = if o == by_hand { "：" } else { "；" };
-        head.push_str(&format!("{lead}你手動換過，現在用{v}"));
+        // 誰換的看最近一筆換版紀錄：後來的改版（或它的補判）換的不寫成你手動換。
+        let who = match reader.last_switched_by(item.target)? {
+            Some(by) => format!("改版工作 {by} 換過"),
+            None => "你手動換過".to_string(),
+        };
+        head.push_str(&format!("{lead}{who}，現在用{v}"));
     }
     if still_old && !finished {
         let switch_cmd = |back_to: Option<&str>| {

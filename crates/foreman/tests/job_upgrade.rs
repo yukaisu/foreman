@@ -2087,6 +2087,14 @@ fn at_wait(r: &Rig, up: JobId) -> bool {
     matches!(status(&r.db, up), Status::Running { step: 0, .. })
 }
 
+/// 報告裡那件工作的那一行。
+fn line_of(shown: &str, job: JobId) -> String {
+    let head = format!("工作 {job}「");
+    let line = shown.lines().find(|l| l.contains(&head));
+    line.unwrap_or_else(|| panic!("報告沒有工作 {job}：{shown}"))
+        .to_string()
+}
+
 /// 用同一支巡查巡 `n` 輪（時間照 `at`），不管巡到哪。
 fn rounds(r: &Rig, ai: &Rc<RefCell<Ai>>, n: i64) {
     let mut e = r.engine(ai, Crash::armed(None));
@@ -2503,6 +2511,17 @@ fn a_newer_upgrade_ends_the_wait() {
     let want = format!("列出時 AI 正在跑，後面有第 3 版的改版（改版工作 {up3}），交給它");
     assert!(shown.contains(&want), "{shown}");
     assert!(!shown.contains("再判一輪"), "{shown}");
+    // j6 停下後，第 3 版那件改版開的補判把它換過去：原本那件的報告寫是哪件改版換的，不寫你手動換過。
+    let up4 = follow_up(&r, up3);
+    ai.borrow_mut()
+        .answers
+        .push_back(answer(vec![one(j6, "move_on", None)]));
+    ai.borrow_mut().hold.remove(&j6);
+    through(&r, &ai, up4);
+    assert_eq!(r.items(up4)[&j6].outcome, "applied");
+    let line = line_of(&r.show(up), j6);
+    let want = format!("改版工作 {up4} 換過，現在用第 3 版");
+    assert!(line.contains(&want) && !line.contains("手動換過"), "{line}");
 
     // 原本那件換之前已經發布新版：不開補判，報告寫交給後面那件。
     let r = rig("again-newer-before");
@@ -2564,7 +2583,7 @@ fn a_newer_upgrade_ends_the_wait() {
     r.drive(&ai, Crash::armed(None), &|r| finished(r, up));
     assert_eq!(again_by(&r, up), None);
     ai.borrow_mut().answers.push_back(answer(vec![
-        one(a, "keep_old", None),
+        one(a, "move_on", None),
         one(j6, "move_on", None),
     ]));
     through(&r, &ai, up3);
@@ -2572,11 +2591,16 @@ fn a_newer_upgrade_ends_the_wait() {
     let shown = r.show(up);
     let want = format!("列出時 AI 正在跑，後面有第 3 版的改版（改版工作 {up3}），交給它");
     assert!(shown.contains(&want), "{shown}");
-    let line = shown
-        .lines()
-        .find(|l| l.contains(&format!("工作 {j6}「")))
-        .unwrap();
-    assert!(!line.contains("手動換過"), "新改版換的不是你手動換：{line}");
+    let want = format!("改版工作 {up3} 換過，現在用第 3 版");
+    let line = line_of(&shown, j6);
+    assert!(line.contains(&want) && !line.contains("手動換過"), "{line}");
+    // 這次改版換過去的，後來又被新改版換走：一樣寫是哪件改版換的。
+    let line = line_of(&shown, a);
+    assert!(
+        line.contains("已換到第 2 版") && line.contains(&want),
+        "{line}"
+    );
+    assert!(!line.contains("手動換過"), "{line}");
 }
 
 #[test]
