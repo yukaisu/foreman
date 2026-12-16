@@ -480,12 +480,16 @@ fn the_question_file_has_reasons_full_changes_positions_ways_and_the_format() {
             title: "還在看",
             version: 1,
             state: &c.at_look,
+            earlier: None,
         },
         Question {
             job: 2,
             title: "快做完的",
             version: 1,
             state: &c.at_final,
+            earlier: Some(
+                "改版工作 9 判 move_on：改動都在它後面；之後它動過了（往前走、被退回或補了資料），沒換",
+            ),
         },
     ];
     let text = input("t", 2, &c.new, &groups, &questions);
@@ -510,6 +514,15 @@ fn the_question_file_has_reasons_full_changes_positions_ways_and_the_format() {
     }
     // 舊版那份提示詞也印出來（改了的格子印舊、新全文）。
     assert!(text.contains("寫最後的說明\n"), "{text}");
+    // 補判的那件多一行上一輪，緊接在做得到的換法前面；沒有上一輪的那件不印。
+    assert!(
+        text.contains(
+            "- 上一輪：改版工作 9 判 move_on：改動都在它後面；之後它動過了（往前走、被退回或補了資料），沒換\
+             （只當參考，照它現在停的位置重判）\n- 做得到的換法：keep_old、move_on、move_back 到 final\n"
+        ),
+        "{text}"
+    );
+    assert_eq!(text.matches("- 上一輪：").count(), 1, "{text}");
 }
 
 #[test]

@@ -429,13 +429,15 @@ pub struct Group<'a> {
     pub whys: &'a [(i64, String)],
 }
 
-/// 題目檔裡的一件：編號、標題、用哪一組舊版（版號）、列出那一刻的狀態。
+/// 題目檔裡的一件：編號、標題、用哪一組舊版（版號）、列出那一刻的狀態，
+/// 與補判時上一輪的說明（上一輪判了什麼、為什麼沒換；一般改版是 `None`）。
 #[derive(Debug, Clone, Copy)]
 pub struct Question<'a> {
     pub job: i64,
     pub title: &'a str,
     pub version: i64,
     pub state: &'a Job,
+    pub earlier: Option<&'a str>,
 }
 
 /// 組給 AI 的題目檔（Markdown）。
@@ -565,6 +567,9 @@ fn write_question(s: &mut String, q: &Question, old: &Frozen, new: &Frozen, diff
         Way::MoveOn => "move_on".to_string(),
         Way::MoveBack(to) => format!("move_back 到 {to}"),
     }));
+    if let Some(earlier) = q.earlier {
+        let _ = writeln!(s, "- 上一輪：{earlier}（只當參考，照它現在停的位置重判）");
+    }
     let _ = writeln!(s, "- 做得到的換法：{}\n", ways_text.join("、"));
 }
 

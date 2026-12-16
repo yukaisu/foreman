@@ -48,13 +48,13 @@
 
 use super::{
     Act, Actor, Applied, BLANK, By, Changed, CheckResult, Edit, EditAct, EffectId, ITEM_OUTCOMES,
-    JobId, Millis, Move, MoveAct, PickAct, SWITCH_HOWS, StoreError, SwitchAct, SwitchBack,
-    SwitchHow, UndoAct, UpgradeDone, UpgradeWrite, Words,
+    JobId, Millis, Move, MoveAct, NewJob, Opening, PickAct, SWITCH_HOWS, StoreError, SwitchAct,
+    SwitchBack, SwitchHow, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeWrite, Words,
 };
 use foreman_core::criteria::Report;
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
 use foreman_core::place::{self, Place};
-use foreman_core::snapshot::{self, Frozen};
+use foreman_core::snapshot::{self, Frozen, Snapshot};
 use foreman_core::start::{self, Gate};
 use foreman_core::switch::{self, How};
 use foreman_core::table::{Table, Value};
@@ -1073,15 +1073,15 @@ fn pending_children(tx: &Transaction, job: JobId, run: u64) -> Result<bool, Stor
     ))
 }
 
-/// 換回時舊版沒有的格子，執行那一列的序號改成這個數加新版序號：不跟舊版同序號的另一格撞
-/// （`worker/watch.rs` 的 `seen` 用相等比，撞了舊版的 AI 會收到「上一次做到一半」的提醒）。
+/// 換版時另一版沒有的格子（換過去時舊版才有、換回時新版才有），執行那一列的序號改成這個數加原序號：
+/// 不跟另一版同序號的另一格撞（`worker/watch.rs` 的 `seen` 用相等比，撞了那格的 AI 會收到「上一次做到一半」的提醒）。
 /// `runs.step` 沒有上限檢查；讀它的地方超出範圍都照「第 N 格」印，不會壞。README「每次執行」寫明。
 pub(super) const GONE_STEP: usize = 10_000;
 
 /// 照「舊序號→新序號」改這件的每次執行與它開過的子工作。回改了哪些（`rows` 那一欄）。
-/// 換過去（`undo_after` 是 `None`）：改全部執行與子工作，新版沒有的格子不改。
-/// 換回（`Some(after)`）：只改編號大於 `after` 的執行（換過去之後新開的），子工作不碰（換過去之後開過子工作的不收），
-/// 對不到的改成 `GONE_STEP` 加原序號。
+/// 每次執行：對不到的格子改成 `GONE_STEP` 加原序號（已經讓開過的不再動），換過去、換回同一條規則。
+/// 換過去（`undo_after` 是 `None`）：改全部執行與子工作；子工作的 `parent_step` 對不到的不改（只影響畫面標在哪格）。
+/// 換回（`Some(after)`）：只改編號大於 `after` 的執行（換過去之後新開的），子工作不碰（換過去之後開過子工作的不收）。
 /// 子工作那一列改了就要加修改次數（資料檔擋）；刻意只通知大工作，不另通知子工作。
 fn renumber(
     tx: &Transaction,
@@ -1092,11 +1092,19 @@ fn renumber(
 ) -> Result<String, StoreError> {
     let moved = |step: i64| {
         let old = usize::try_from(step).ok()?;
-        let new = match (map.get(&old), undo_after) {
-            (Some(n), _) => *n,
-            (None, Some(_)) => GONE_STEP + old,
-            (None, None) => return None,
+        let new = match map.get(&old) {
+            Some(n) => *n,
+            // 已經讓開過的不再動。
+            None if old >= GONE_STEP => return None,
+            // 另一版沒有這格：讓開，不跟另一版同序號的格子撞。
+            None => GONE_STEP + old,
         };
+        (new != old).then_some(sql_int(new)).transpose().ok()?
+    };
+    // 子工作的 `parent_step` 對不到的照舊不改（README「每次執行」寫明）。
+    let moved_child = |step: i64| {
+        let old = usize::try_from(step).ok()?;
+        let new = *map.get(&old)?;
         (new != old).then_some(sql_int(new)).transpose().ok()?
     };
     let mut runs = Vec::new();
@@ -1127,7 +1135,7 @@ fn renumber(
         .query_map([job], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
         .collect::<Result<Vec<_>, _>>()?;
     for (child, step) in all {
-        if let Some(new) = moved(step) {
+        if let Some(new) = moved_child(step) {
             set_parent_step(tx, now, child, new)?;
             children.push([child, step, new]);
         }
@@ -1389,8 +1397,8 @@ pub(super) fn upgrade(
                 let listed = serde_json::to_string(&it.listed).map_err(json_error)?;
                 tx.execute(
                     "INSERT OR IGNORE INTO upgrade_items \
-                     (upgrade, target, from_version, from_fp, listed, cell, outcome) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                     (upgrade, target, from_version, from_fp, listed, cell, outcome, problem) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                     params![
                         job,
                         it.target,
@@ -1398,7 +1406,8 @@ pub(super) fn upgrade(
                         it.from_fp,
                         listed,
                         it.cell,
-                        outcome
+                        outcome,
+                        it.problem
                     ],
                 )?;
             }
@@ -1488,14 +1497,18 @@ pub(super) fn upgrade(
 /// apply：逐件照判斷換。每件先看它現在用的還是不是列出那一刻的版本：不是（你在看判斷時手動換過）記
 /// `switched_by_hand`；判照舊、拿不準的記 `kept`、`unsure`；要換的，現在的狀態跟列出那一刻比
 /// （步驟狀態、進格次數、資料、退回原因；改標題、主線、去處不算動過）一樣才換，不一樣或換不過去記 `moved`。
-/// 已經有結果的跳過：被砍重來不換兩次。列出時 AI 正在跑的（`running`）刻意不碰、不再判，要換用 `job switch`。
-/// 換不過去（`switch_in` 被拒）只退回那件的存檔點、記 `moved`，同一批其他件照換。
+/// 已經有結果的跳過：被砍重來不換兩次。換不過去（`switch_in` 被拒）只退回那件的存檔點、記 `moved`，同一批其他件照換。
+///
+/// 再判一輪（只一輪）：自己不是補判時，列出時 AI 正在跑的（`running`）與判斷後動過、沒換的記 `again = 1`，
+/// 同一筆寫入開一件補判（`open_again`）等它們停下再判；換不過去、選的做法對不上、被手動換過的不記。
+/// 補判自己留下的在跑、動過的不記、不再開，照舊版走，要換用 `job switch`。回被換的每件，最後附開出的補判。
 fn apply_items(tx: &Transaction, now: Millis, job: JobId) -> Result<Vec<Changed>, StoreError> {
-    let to: i64 = tx.query_row(
-        "SELECT to_version FROM upgrades WHERE job_id = ?1",
+    let (to, again_of): (i64, Option<JobId>) = tx.query_row(
+        "SELECT to_version, again_of FROM upgrades WHERE job_id = ?1",
         [job],
-        |r| r.get(0),
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
+    let is_again = again_of.is_some();
     type Pending = (
         JobId,
         String,
@@ -1568,6 +1581,13 @@ fn apply_items(tx: &Transaction, now: Millis, job: JobId) -> Result<Vec<Changed>
         };
         if !unmoved(&row, job, &from_fp, &listed)? {
             mark(moved, Some("判斷後動過，沒換".to_string()), None)?;
+            if !is_again {
+                // 等它停下由補判再判一輪（只一輪：補判自己的不記）。
+                tx.execute(
+                    "UPDATE upgrade_items SET again = 1 WHERE upgrade = ?1 AND target = ?2",
+                    params![job, target],
+                )?;
+            }
             continue;
         }
         let why = format!("改版工作 {job}：{reason}");
@@ -1596,7 +1616,95 @@ fn apply_items(tx: &Transaction, now: Millis, job: JobId) -> Result<Vec<Changed>
             }
         }
     }
+    if !is_again {
+        tx.execute(
+            "UPDATE upgrade_items SET again = 1 WHERE upgrade = ?1 AND outcome = ?2",
+            params![job, ITEM_OUTCOMES[1]],
+        )?;
+        if let Some(opened) = open_again(tx, now, job)? {
+            switched.push(Changed {
+                job: opened,
+                version: 1,
+            });
+        }
+    }
     Ok(switched)
+}
+
+/// apply 記完要再判的之後，在同一筆交易開補判，回它的編號。照順序判斷開不開：
+/// 1. 要再判的（`read::again_targets`）全都做完或被手動換掉：不開。
+/// 2. 同一張表有編號比自己大、還沒結束的改版工作（新改版在排）：不開，交給它（報告寫）。
+/// 3. 改版用的表沒發布過、開不成工作（`BadGiven`）：不開，`summary` 後面補一句原因，換照樣算數。
+/// 4. 開：照 `open_upgrade` 的樣子（專案 foreman、事實 `table`、`to`、本週並開始、程式開的、改版用的表用現行版），
+///    `upgrades` 寫 `again_of`、`preview` 抄這件（是不是前三次之一）。
+///
+/// 開工作那一步包在存檔點裡：`write_job` 先插 `jobs` 再寫歷史，只吞錯會留下半件。資料檔本身的錯（`Db`、`Io`）
+/// 與存的改版用的表壞掉（`BadSnapshot`）往外丟，整筆（含換）退回，巡查下一輪重做 apply（換過的不再換）。
+fn open_again(tx: &Transaction, now: Millis, job: JobId) -> Result<Option<JobId>, StoreError> {
+    let targets = super::read::again_targets(tx, job)?;
+    if targets.is_empty() || super::read::newer_upgrade(tx, job)?.is_some() {
+        return Ok(None);
+    }
+    let (name, to, preview): (String, i64, Option<i64>) = tx.query_row(
+        "SELECT table_name, to_version, preview FROM upgrades WHERE job_id = ?1",
+        [job],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let note = |why: String| {
+        tx.execute(
+            "UPDATE upgrades SET summary = coalesce(summary || '；' || ?2, ?2) WHERE job_id = ?1",
+            params![job, why],
+        )
+    };
+    let table: Option<(String, Vec<u8>)> = tx
+        .query_row(
+            "SELECT v.fingerprint, s.body FROM tables t \
+             JOIN table_versions v ON v.name = t.name AND v.version = t.current \
+             JOIN snapshots s ON s.fingerprint = v.fingerprint WHERE t.name = ?1",
+            [UPGRADE_TABLE],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((fingerprint, body)) = table else {
+        note("改版用的表沒發布過，沒開補判".to_string())?;
+        return Ok(None);
+    };
+    let body = String::from_utf8(body).map_err(|e| StoreError::Db(e.to_string()))?;
+    let new = NewJob {
+        project: "foreman".to_string(),
+        title: format!(
+            "改版補判：{name} 第 {to} 版（改版工作 {job} 留下的 {} 件）",
+            targets.len()
+        ),
+        snapshot: Snapshot { fingerprint, body },
+        given: BTreeMap::from([
+            ("table".to_string(), Value::Str(name.clone())),
+            ("to".to_string(), Value::Int(to)),
+        ]),
+        after: Vec::new(),
+        not_before: None,
+        moved_from: None,
+        opening: Opening::StartNow,
+        stream: None,
+        by: By::Program,
+    };
+    tx.execute_batch("SAVEPOINT open_again")?;
+    let again = match super::writer::insert_job_in(tx, now, &new) {
+        Ok(again) => again,
+        Err(StoreError::BadGiven(detail)) => {
+            tx.execute_batch("ROLLBACK TO open_again; RELEASE open_again")?;
+            note(format!("改版用的表開不成補判（{detail}），沒開補判"))?;
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
+    };
+    tx.execute_batch("RELEASE open_again")?;
+    tx.execute(
+        "INSERT INTO upgrades (job_id, table_name, to_version, preview, at, again_of) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![again, name, to, preview, now, job],
+    )?;
+    Ok(Some(again))
 }
 
 /// 這件舊工作從列出那一刻到現在沒動過：還用列出時那份表（指紋），而且步驟狀態、進格次數、資料、退回原因都一樣

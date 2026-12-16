@@ -561,9 +561,13 @@ fn insert_job(conn: &mut Connection, now: Millis, new: &NewJob) -> Result<JobId,
     Ok(id)
 }
 
-/// 開一件工作，寫進外面開好的交易（不提交）：`insert_job` 與發布時開改版工作共用。
-/// 任何一項不過就回錯；這時還沒寫任何東西的只有「算」那幾步，寫到一半出錯由外面丟掉整筆交易。
-fn insert_job_in(tx: &Transaction, now: Millis, new: &NewJob) -> Result<JobId, StoreError> {
+/// 開一件工作，寫進外面開好的交易（不提交）：`insert_job`、發布時開改版工作與 apply 開補判（`apply.rs`）共用。
+/// 任何一項不過就回錯；這時還沒寫任何東西的只有「算」那幾步，寫到一半出錯由外面丟掉整筆交易或退回存檔點。
+pub(super) fn insert_job_in(
+    tx: &Transaction,
+    now: Millis,
+    new: &NewJob,
+) -> Result<JobId, StoreError> {
     if new.project.trim().is_empty() {
         return Err(StoreError::EmptyProject);
     }

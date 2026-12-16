@@ -1105,6 +1105,14 @@ fn upgrade_pick_and_undo_go_through_the_inbox() {
             panic!("沒開改版工作");
         };
         let row = readable(Reader::open(&s.db).unwrap().job(job).unwrap().unwrap()).row;
+        // 改版表第一格 wait：一般改版一進就過。
+        let pass_wait = Event::Passed {
+            run: run(up),
+            facts: Default::default(),
+            children: None,
+            report: Default::default(),
+        };
+        send(h, up, pass_wait, Actor::Program).unwrap();
         h.upgrade(UpgradeWrite::List {
             job: up,
             run: run(up),
@@ -1115,6 +1123,7 @@ fn upgrade_pick_and_undo_go_through_the_inbox() {
                 listed: row.job,
                 cell: Some("final".to_string()),
                 running: false,
+                problem: None,
             }],
             preview: true,
             summary: None,
