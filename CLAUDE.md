@@ -5,10 +5,11 @@ GitHub 的自動檢查（`.github/workflows/ci.yml`）每跑一輪就扣帳號�
 1. **開 PR 一律帶 `--draft`**：`gh pr create --draft --title … --body-file …`。
 2. **草稿期間每次推之前，在本機把自動檢查跑一遍**：照 `.github/workflows/ci.yml` 裡 `test` 那關的各步執行（「裝編譯器」「打開使用者層 systemd」兩步是給 GitHub 機器的，跳過）。不要把指令抄在這裡，以 ci.yml 為準。
    背景 session 的 PATH 沒有 cargo 與 node，先跑：
-   `export PATH="$HOME/.cargo/bin:$(ls -d "$HOME"/.nvm/versions/node/*/bin 2>/dev/null | tail -1):$PATH"`
-   加完還找不到就停下回報。
+   `export PATH="$HOME/.cargo/bin:$(ls -d "$HOME"/.nvm/versions/node/*/bin 2>/dev/null | sort -V | tail -1):$PATH"`
+   `bash scripts/test-parallel.sh` 要 `jq`，也要找得到。加完還找不到就停下回報。
+   ci.yml 裡寫 `if: ${{ !cancelled() }}` 的步驟是「前面紅了後面照跑」，本機也一樣把各步都跑完再看全部問題，不要遇到第一個紅就停。
 3. **準備標可合併之前才標成可以審**（要審的線是審查沒剩問題時；免審的小改動是驗收跑完時），用下面的等法，結束碼 0 才算 CI 過。被權限擋下就停、不換寫法繞，請使用者在 PR 頁按〔Ready for review〕，按完照等法接著等。
-4. 標成可以審之後，每推一次照樣跑，不再是草稿。
+4. 標成可以審之後不再是草稿，GitHub 每推一次都會自動跑；推之前仍先在本機跑一遍，再用下面的等法等結果。
 
 ## 標可以審後的等法
 
