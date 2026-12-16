@@ -49,7 +49,7 @@
 
 pub mod outside;
 pub mod program;
-mod upgrade;
+pub(crate) mod upgrade;
 
 use crate::cmd_table::read_under;
 use crate::store::read::{Reader, WaitingParent};
@@ -655,8 +655,8 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             _ => None,
         };
         if action.starts_with("upgrade-") {
-            // 改版的三格要讀寫資料檔與 AI 的資料夾，直接回巡查的去向。
-            return upgrade::run(self, &action, &readable, run, entry);
+            // 改版的四格要讀寫資料檔與 AI 的資料夾，直接回巡查的去向。
+            return upgrade::run(self, &action, &readable, run, entry, now);
         }
         let event = match program::run(&mut self.outside, &action, row.job, &id, run, entry, script)
         {

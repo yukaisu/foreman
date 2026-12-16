@@ -41,7 +41,7 @@ const JOB_COLUMNS: &str = "id, version, project, title, fingerprint, state, not_
      waiting_since, parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, \
      started, stream, dropped_reason, merged_into, parent_run, parent_index";
 
-const UPGRADE_COLUMNS: &str = "job_id, table_name, to_version, preview, summary, at";
+const UPGRADE_COLUMNS: &str = "job_id, table_name, to_version, preview, summary, at, again_of";
 
 fn upgrade_row(r: &Row) -> rusqlite::Result<UpgradeRow> {
     Ok(UpgradeRow {
@@ -51,19 +51,56 @@ fn upgrade_row(r: &Row) -> rusqlite::Result<UpgradeRow> {
         preview: r.get::<_, Option<i64>>(3)?.map(|p| p == 1),
         summary: r.get(4)?,
         at: r.get(5)?,
+        again_of: r.get(6)?,
     })
 }
 
-/// 走完、而且判到過至少一件的改版工作件數，不算 `except` 那件。list 那格算「前三次先給你看」與發布時印
-/// 「這是第幾次」共用這一句，兩邊才不會說的跟做的不一樣。
+/// 走完、而且判到過至少一件的改版工作件數，不算 `except` 那件、也不算補判（補判不吃掉前三次）。
+/// list 那格算「前三次先給你看」與發布時印「這是第幾次」共用這一句，兩邊才不會說的跟做的不一樣。
 pub(super) fn upgrades_seen(conn: &Connection, except: JobId) -> Result<i64, StoreError> {
     Ok(conn.query_row(
         "SELECT count(*) FROM upgrades u JOIN jobs j ON j.id = u.job_id \
-         WHERE u.job_id <> ?1 AND j.status = 'done' AND EXISTS \
+         WHERE u.job_id <> ?1 AND u.again_of IS NULL AND j.status = 'done' AND EXISTS \
          (SELECT 1 FROM upgrade_items i WHERE i.upgrade = u.job_id AND i.verdict IS NOT NULL)",
         [except],
         |r| r.get(0),
     )?)
+}
+
+/// 改版工作 `upgrade` 留下要再判一輪的舊工作（`again = 1`），只留還沒結束、還用列出時那份表（指紋等於 `from_fp`）的：
+/// 做完的、被你手動換掉的不再等、不再判。補判的 wait 那格（等哪幾件）、list 那格（判哪幾件）與 apply 開不開補判
+/// 共用這一句；apply 在同一筆交易裡呼叫，才看得到剛記的 `again = 1`。照工作編號排。
+pub(super) fn again_targets(conn: &Connection, upgrade: JobId) -> Result<Vec<JobId>, StoreError> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT i.target FROM upgrade_items i JOIN jobs j ON j.id = i.target \
+         WHERE i.upgrade = ?1 AND i.again = 1 AND j.fingerprint = i.from_fp AND {} \
+         ORDER BY i.target",
+        child_open("j.status")
+    ))?;
+    let rows = stmt
+        .query_map([upgrade], |r| r.get(0))?
+        .collect::<Result<Vec<JobId>, _>>()?;
+    Ok(rows)
+}
+
+/// 同一張表、編號比 `upgrade` 大、還沒結束的改版工作（新改版在排）裡編號最小的；沒有是 `None`。
+/// 補判不等、apply 不開補判都看它。
+pub(super) fn newer_upgrade(
+    conn: &Connection,
+    upgrade: JobId,
+) -> Result<Option<JobId>, StoreError> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT n.job_id FROM upgrades u JOIN upgrades n ON n.table_name = u.table_name \
+                 JOIN jobs j ON j.id = n.job_id \
+                 WHERE u.job_id = ?1 AND n.job_id > ?1 AND {} ORDER BY n.job_id LIMIT 1",
+                child_open("j.status")
+            ),
+            [upgrade],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
 /// 一件子工作「還沒結束」：狀態欄 `status` 不是做完、取消。狀態讀不出來（`status` 是 NULL）算沒結束。
@@ -620,11 +657,33 @@ impl Reader {
         upgrades_seen(&self.conn, except)
     }
 
+    /// 改版工作 `upgrade` 留下、還要再判一輪的舊工作（規則見 `again_targets`）。
+    pub fn again_targets(&self, upgrade: JobId) -> Result<Vec<JobId>, StoreError> {
+        again_targets(&self.conn, upgrade)
+    }
+
+    /// 補改版工作 `upgrade` 的那件補判；沒開是 `None`。
+    pub fn again_by(&self, upgrade: JobId) -> Result<Option<JobId>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT job_id FROM upgrades WHERE again_of = ?1 ORDER BY job_id LIMIT 1",
+                [upgrade],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// 同一張表、編號比 `upgrade` 大、還沒結束的改版工作裡編號最小的（規則見 `newer_upgrade`）。
+    pub fn newer_upgrade(&self, upgrade: JobId) -> Result<Option<JobId>, StoreError> {
+        newer_upgrade(&self.conn, upgrade)
+    }
+
     /// 改版工作列出的每件，照工作編號排。`failed_at` 讀不懂回 `BadState`。
     pub fn upgrade_items(&self, job: JobId) -> Result<Vec<ItemRow>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT target, from_version, from_fp, listed, cell, verdict, back_to, reason, choices, \
-             failed_at, problem, outcome, switch_id, picked FROM upgrade_items WHERE upgrade = ?1 \
+             failed_at, problem, outcome, switch_id, picked, again FROM upgrade_items WHERE upgrade = ?1 \
              ORDER BY target",
         )?;
         let rows = stmt
@@ -645,6 +704,7 @@ impl Reader {
                         outcome: r.get(11)?,
                         switch_id: r.get(12)?,
                         picked: r.get(13)?,
+                        again: r.get::<_, i64>(14)? == 1,
                     },
                     r.get::<_, String>(9)?,
                 ))
@@ -670,6 +730,19 @@ impl Reader {
                 "SELECT u.why FROM job_switches s JOIN job_switches u ON u.id = s.undone_by \
                  WHERE s.id = ?1",
                 [switch_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// 這件最近一次換版是哪件改版工作換的；沒換過、最近一次是你手動換或換回的回 `None`。
+    pub fn last_switched_by(&self, job: JobId) -> Result<Option<JobId>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT upgrade FROM upgrade_items WHERE target = ?1 \
+                 AND switch_id = (SELECT max(id) FROM job_switches WHERE job_id = ?1)",
+                [job],
                 |r| r.get(0),
             )
             .optional()?)

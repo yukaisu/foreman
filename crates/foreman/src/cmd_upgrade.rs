@@ -18,10 +18,12 @@ use crate::cmd_job::text::{self, Steps};
 use crate::cmd_job::{self, Ctx, open_reader, report, shell_word};
 use crate::cmd_table::say;
 use crate::cmd_versions;
+use crate::engine::upgrade::busy;
 use crate::inbox::door::Door;
 use crate::store::read::Reader;
 use crate::store::{
-    By, ITEM_OUTCOMES, ItemRow, JobRow, PickAct, Read, StoreError, UndoAct, UpgradeRow, Words,
+    AGAIN_WAIT, By, ITEM_OUTCOMES, ItemRow, JobRow, PickAct, Read, StoreError, UndoAct, UpgradeRow,
+    Words,
 };
 use foreman_core::decide::{Status, Why};
 use foreman_core::snapshot::Frozen;
@@ -284,7 +286,16 @@ fn list(reader: &Reader) -> Result<Vec<String>, StoreError> {
         let mut line = head(reader, up, &me, &items)?;
         line.push_str(&format!("　{} 件", items.len()));
         let [listed, running, applied, kept, unsure, moved, by_hand] = ITEM_OUTCOMES;
-        let count = |o: &str| items.iter().filter(|i| i.outcome == o).count();
+        // 要再判的（在跑、動過）另算「等再判」，不重複算進列出時在跑、判斷後動過；
+        // 已經做完、被你手動換掉而補判不會判到的，照原本的結果算（`again_counted`）。
+        let rejudged = again_counted(reader, up.job, &items)?;
+        let count = |o: &str| {
+            items
+                .iter()
+                .filter(|i| i.outcome == o && !rejudged.contains(&i.target))
+                .count()
+        };
+        let again = rejudged.len();
         let mut undone = 0;
         for i in items.iter().filter(|i| i.outcome == applied) {
             if let Some(id) = i.switch_id
@@ -312,6 +323,9 @@ fn list(reader: &Reader) -> Result<Vec<String>, StoreError> {
             if count(o) > 0 {
                 parts.push(format!("{words} {}", count(o)));
             }
+        }
+        if again > 0 {
+            parts.push(format!("等再判 {again}"));
         }
         if !parts.is_empty() {
             line.push_str(&format!("：{}", parts.join("、")));
@@ -344,11 +358,145 @@ fn head(
         .rfind(|(v, role, _)| *v == up.to && role != "drop_trial")
         .map(|(_, _, why)| format!("「{why}」"))
         .unwrap_or_default();
-    let status = text::status(&me.job.status, &steps);
+    let mut status = text::status(&me.job.status, &steps);
+    let Some(of) = up.again_of else {
+        return Ok(format!(
+            "改版工作 {}：{} {from} → 第 {} 版{why}　{status}",
+            up.job, up.table, up.to
+        ));
+    };
+    // 補判：補哪件、幾件；停在等的那格時加還有幾件在跑、最多再等多久（跟 wait 那格同一個判斷）。
+    let targets = reader.again_targets(of)?;
+    let waiting = match me.job.status {
+        Status::Running { step, .. } => own
+            .as_ref()
+            .and_then(|f| f.table.steps.get(step))
+            .is_some_and(|st| st.id == WAIT),
+        _ => false,
+    };
+    if waiting {
+        let mut busy_now = 0;
+        for t in &targets {
+            if let Some(Read::Ok(x)) = reader.job(*t)?
+                && busy(&x.row.job.status)
+            {
+                busy_now += 1;
+            }
+        }
+        let left = up.at + AGAIN_WAIT - cmd_job::now();
+        if busy_now > 0 {
+            let hours = (left + 3_599_999) / 3_600_000;
+            status.push_str(&match left > 0 {
+                true => format!("：還有 {busy_now} 件在跑，最多再等 {hours} 小時"),
+                false => format!("：還有 {busy_now} 件在跑，已經等滿 24 小時，巡查下一輪就往下走"),
+            });
+        }
+    }
+    // 留下的件數：補判列出之後照它列的，之前照現在還要等的（開補判那一刻跟標題一樣，都是 `again_targets`）。
+    let k = match items.len() {
+        0 => targets.len(),
+        n => n,
+    };
     Ok(format!(
-        "改版工作 {}：{} {from} → 第 {} 版{why}　{status}",
+        "改版工作 {}：補判改版工作 {of} 留下的 {k} 件（{} → 第 {} 版）　{status}",
         up.job, up.table, up.to
     ))
+}
+
+/// 改版工作 `up` 記了要再判、而且真的會被補判判到（補判還沒結束而它還在等，或補判已經判了它）的那幾件。
+/// 沒開補判、補判沒判它就結束（被新改版取代、被放棄）、做完、被你手動換掉的不算。`upgrade list` 的「等再判」數這個。
+fn again_counted(
+    reader: &Reader,
+    up: crate::store::JobId,
+    items: &[ItemRow],
+) -> Result<std::collections::BTreeSet<crate::store::JobId>, StoreError> {
+    let mut out = std::collections::BTreeSet::new();
+    let Some(by) = reader.again_by(up)? else {
+        return Ok(out);
+    };
+    out.extend(reader.upgrade_items(by)?.iter().map(|i| i.target));
+    let open = match reader.job(by)? {
+        Some(Read::Ok(x)) => !matches!(x.row.job.status, Status::Done | Status::Cancelled),
+        _ => false,
+    };
+    if open {
+        out.extend(reader.again_targets(up)?);
+    }
+    out.retain(|t| items.iter().any(|i| i.again && i.target == *t));
+    Ok(out)
+}
+
+/// 改版表裡「等它們停下」那格的格子名（`tables/upgrade.toml`）。
+const WAIT: &str = "wait";
+
+/// 要再判的那件（`again`）後面接的一句：由哪件補判再判、判成怎樣；沒開補判時交給誰。
+/// 回（那句, 補判已經把它換過去了）。
+fn again_words(
+    reader: &Reader,
+    up: &UpgradeRow,
+    item: &ItemRow,
+    r: &JobRow,
+) -> Result<(String, bool), StoreError> {
+    let finished = |s: &Status| matches!(s, Status::Done | Status::Cancelled);
+    // 同一張表、比原本那件新的一般改版：補判沒判到、或沒開補判時，交給它當一般舊工作列。
+    let later = || -> Result<Option<String>, StoreError> {
+        Ok(reader
+            .upgrades()?
+            .into_iter()
+            .find(|u| u.table == up.table && u.job > up.job && u.again_of.is_none())
+            .map(|u| format!("後面有第 {} 版的改版（改版工作 {}），交給它", u.to, u.job)))
+    };
+    if let Some(by) = reader.again_by(up.job)? {
+        let theirs = reader
+            .upgrade_items(by)?
+            .into_iter()
+            .find(|i| i.target == item.target);
+        if let Some(i) = &theirs
+            && i.outcome == ITEM_OUTCOMES[2]
+        {
+            // 補判換過去之後又用 upgrade undo 換回的，照現在寫。
+            if let Some(id) = i.switch_id
+                && let Some(why) = reader.undone(id)?
+            {
+                let words = format!(
+                    "改版工作 {by} 再判後換到第 {} 版，你又換回第 {} 版了（原因：{why}）",
+                    up.to, item.from_version
+                );
+                return Ok((words, false));
+            }
+            return Ok((format!("改版工作 {by} 再判後換到第 {} 版", up.to), true));
+        }
+        if theirs.is_some() {
+            return Ok((format!("改版工作 {by} 再判過，結果見它的報告"), false));
+        }
+        // 補判只等、只判還用列出時那份表、還沒結束的（`again_targets`）。
+        if r.fingerprint != item.from_fp || finished(&r.job.status) {
+            return Ok((format!("改版工作 {by} 不再判它"), false));
+        }
+        // 補判已經結束卻沒判它：被新改版取代（交給它），或補判被放棄。
+        let theirs_done = match reader.job(by)? {
+            Some(Read::Ok(x)) => finished(&x.row.job.status),
+            _ => false,
+        };
+        if theirs_done {
+            let words =
+                later()?.unwrap_or_else(|| format!("改版工作 {by} 沒判它就結束了，照舊版走"));
+            return Ok((words, false));
+        }
+        return Ok((format!("等它停下由改版工作 {by} 再判一輪"), false));
+    }
+    // 沒開補判：做完的不用再判（新改版也不會列它）；有新改版就交給它（它換掉的也算這種，不是你手動換）；
+    // 都不是才看是不是你手動換過。
+    if finished(&r.job.status) {
+        return Ok(("換完時它已經結束，不用再判".to_string(), false));
+    }
+    if let Some(words) = later()? {
+        return Ok((words, false));
+    }
+    if r.fingerprint != item.from_fp {
+        return Ok(("換完時你已經手動換過，不用再判".to_string(), false));
+    }
+    Ok(("沒開補判（原因見上面），照舊版走".to_string(), false))
 }
 
 /// 報告的每一行；不是改版工作、讀不出來回 `Err(原因)`。
@@ -396,7 +544,11 @@ fn show(ctx: &Ctx, reader: &Reader, job: i64) -> Result<Result<Vec<String>, Stri
     }
     let seen = me.version;
     let at_look = matches!(me.job.status, Status::WaitingYou { why: Why::Gate, .. });
-    let look = Look { at: at_look, seen };
+    let look = Look {
+        at: at_look,
+        seen,
+        done: matches!(me.job.status, Status::Done | Status::Cancelled),
+    };
     for item in &items {
         out.extend(item_lines(
             ctx,
@@ -450,11 +602,12 @@ fn show(ctx: &Ctx, reader: &Reader, job: i64) -> Result<Result<Vec<String>, Stri
     Ok(Ok(out))
 }
 
-/// 改版工作是不是停在「先看 AI 怎麼判」那關，與它現在的修改次數（印 `upgrade pick` 用）。
+/// 改版工作是不是停在「先看 AI 怎麼判」那關、它現在的修改次數（印 `upgrade pick` 用）、走完了沒。
 #[derive(Debug, Clone, Copy)]
 struct Look {
     at: bool,
     seen: i64,
+    done: bool,
 }
 
 /// 一件舊工作：一行判斷或結果，後面每個手動處理的做法一行（說明：指令）。
@@ -502,6 +655,10 @@ fn item_lines(
     };
     let [listed, running, applied, kept, unsure, moved, by_hand] = ITEM_OUTCOMES;
     let o = item.outcome.as_str();
+    let (again_note, again_switched) = match item.again {
+        true => again_words(reader, up, item, &r)?,
+        false => (String::new(), false),
+    };
     let still_old = r.fingerprint == item.from_fp;
     let on_new = new_fp == Some(r.fingerprint.as_str());
     let mut cmds = Vec::new();
@@ -516,8 +673,16 @@ fn item_lines(
         if let Some(c) = picked {
             head.push_str(&format!("；你選了 {}）{}", c.key, c.text));
         }
+    } else if o == running && item.again {
+        head.push_str(&format!("：列出時 AI 正在跑，{again_note}"));
+    } else if o == running && up.again_of.is_none() && !look.done {
+        head.push_str("：列出時 AI 正在跑，照判斷換完之後等它停下再判一輪");
     } else if o == running {
-        head.push_str("：列出時 AI 正在跑，照舊版走");
+        let why = item
+            .problem
+            .as_deref()
+            .unwrap_or("列出時 AI 正在跑，照舊版走");
+        head.push_str(&format!("：{why}"));
     } else if o == applied {
         let how = match back {
             "" => "接著走".to_string(),
@@ -546,19 +711,28 @@ fn item_lines(
     } else if o == moved {
         let why = item.problem.as_deref().unwrap_or("判斷後動過，沒換");
         head.push_str(&format!("：{why}；AI 原本判 {}", judged()));
+        if item.again {
+            head.push_str(&format!("；{again_note}"));
+        }
     }
-    // 有結果之後那件又被換過（你在看判斷時手動換的、換過去後又換回的）：照它現在用的版本寫。
+    // 有結果之後那件又被換過（你在看判斷時手動換的、換過去後又換回的、後來的改版換的）：照它現在用的版本寫。
     // 用 upgrade undo 換回、而且現在用的就是換之前那份的，上面已經寫了「你換回」，不再算手動換過。
+    // 補判換過去的上面已經寫了，不算手動換過。
     let changed = if o == applied {
         !on_new && !(undone.is_some() && still_old)
     } else {
-        !still_old
+        !still_old && !again_switched
     };
     if o == by_hand || (o != listed && changed) {
         let v = reader.version_of(&r.fingerprint)?.map(|(_, v)| v);
         let v = v.map_or("沒登記的版本".to_string(), |v| format!("第 {v} 版"));
         let lead = if o == by_hand { "：" } else { "；" };
-        head.push_str(&format!("{lead}你手動換過，現在用{v}"));
+        // 誰換的看最近一筆換版紀錄：後來的改版（或它的補判）換的不寫成你手動換。
+        let who = match reader.last_switched_by(item.target)? {
+            Some(by) => format!("改版工作 {by} 換過"),
+            None => "你手動換過".to_string(),
+        };
+        head.push_str(&format!("{lead}{who}，現在用{v}"));
     }
     if still_old && !finished {
         let switch_cmd = |back_to: Option<&str>| {
