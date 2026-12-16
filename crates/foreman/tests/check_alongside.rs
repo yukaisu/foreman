@@ -17,14 +17,13 @@ use foreman::claude_versions::{Paths, read_record};
 use foreman::cmd_run::{runs_dir, work_dir};
 use foreman::store::ProcId;
 use foreman::worker::message::run_dir;
-use foreman::worker::name::Names;
 use foreman::worker::service::{Services, Systemd};
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use worker_common::temp_dir;
+use worker_common::{prefix_before_start, temp_dir};
 
 /// 正式工作的題目：假扮的 Claude Code 看到 `go.txt` 就一直等那個檔出現，兩邊工人才會同時活著一段時間。
 const WAIT_PROMPT: &str = "等 go.txt 出現再交";
@@ -57,8 +56,8 @@ impl Scene {
         let paths = Paths::for_db(&db);
         let s = Scene {
             bin: dir.join("bin"),
-            check_prefix: prefix_of(&paths.check().join("runs")),
-            work_prefix: prefix_of(&runs_dir(&db)),
+            check_prefix: prefix_before_start(&paths.check().join("runs")),
+            work_prefix: prefix_before_start(&runs_dir(&db)),
             paths,
             dir,
             db,
@@ -131,12 +130,6 @@ impl Drop for Scene {
             }
         }
     }
-}
-
-/// 工人名字的開頭：資料夾先建好（名字由它真正的位置算），只在控制程式開起來之前叫。
-fn prefix_of(runs: &std::path::Path) -> String {
-    std::fs::create_dir_all(runs).unwrap();
-    Names::new(runs).unwrap().all_prefix()
 }
 
 struct Running {

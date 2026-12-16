@@ -56,6 +56,30 @@ pub fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// 開控制程式之前，算執行資料夾 `runs` 底下工人共同的名字開頭，算完回到原狀。
+/// 名字只由 `runs` 的實際位置算（要先有這個資料夾才找得到實際位置），所以先建、算完把這次建的那層刪掉：
+/// 控制程式第一次開時照樣看到「還沒有這個資料夾」，走的路跟正式第一次開一樣（不會因為資料夾已經在而多問系統）。
+/// 刪掉重建後位置不變、開頭也不變，之後問系統都用回的這個值，不要在控制程式跑著時再建資料夾來算
+/// （控制程式背景驗開始時會刪掉重建 `check/`，兩邊撞到會回「File exists」或清不掉）。
+pub fn prefix_before_start(runs: &Path) -> String {
+    let mut created = runs;
+    while let Some(parent) = created.parent() {
+        if parent.exists() {
+            break;
+        }
+        created = parent;
+    }
+    let existed = created.exists();
+    std::fs::create_dir_all(runs).unwrap();
+    let prefix = foreman::worker::name::Names::new(runs)
+        .unwrap()
+        .all_prefix();
+    if !existed {
+        std::fs::remove_dir_all(created).unwrap();
+    }
+    prefix
+}
+
 /// 假 AI 的啟動指令。
 pub fn fake_ai() -> Vec<String> {
     vec![

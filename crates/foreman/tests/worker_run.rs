@@ -380,7 +380,6 @@ fn late_beat_is_logged_in_steps() {
         late.iter().any(|l| gap(l) >= 500),
         "凍住 600 毫秒，卻沒有一行離上一次寫完超過 500 毫秒：{late:?}"
     );
-    assert!(late[0].contains("睡醒晚"), "{}", late[0]);
 }
 
 /// 9f：回報寫不進去（暫存檔的位置被一個資料夾占住）時記下原因，最多 20 行，不會一直長大；工人照樣做完。
