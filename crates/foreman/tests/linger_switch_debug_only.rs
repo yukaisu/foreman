@@ -31,8 +31,12 @@ fn problems(files: &[(String, String)], cargo_toml: &str) -> Vec<String> {
                 hits.push(format!("{path}:{}", n + 1));
                 // 只認一種排法：名字的上一行是函式開頭、再上一行是 cfg(debug_assertions)。不往上找「最近的函式」：
                 // 那樣碰到沒認得的開頭（`pub(crate) fn`、`const`）會算到更上面有保護的那個函式，看成有保護。
+                // 要以 `{` 結尾：一行寫完的函式、註解裡的 fn 都不算開頭。
+                let open = if n >= 1 { lines[n - 1].trim() } else { "" };
                 let guarded = n >= 2
-                    && lines[n - 1].contains("fn ")
+                    && open.contains("fn ")
+                    && open.ends_with('{')
+                    && !open.starts_with("//")
                     && lines[n - 2].trim() == "#[cfg(debug_assertions)]";
                 if !guarded {
                     found.push(format!(
@@ -71,6 +75,8 @@ fn the_scanner_catches_each_mistake() {
         "pub(crate) fn read() -> Option<String> {",
         "async fn read() {",
         "const SWITCH: &str =",
+        "#[cfg(debug_assertions)]\nfn short() {}",
+        "#[cfg(debug_assertions)]\n// fn read() {",
     ] {
         let t = format!(
             "#[cfg(debug_assertions)]\nfn other() {{\n}}\n{open}\n    \"FOREMAN_TEST_LINGER_MS\"\n"

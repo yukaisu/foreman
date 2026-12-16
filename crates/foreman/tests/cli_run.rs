@@ -188,7 +188,9 @@ fn rounds_printed(lines: &[String]) -> Vec<Vec<&str>> {
         }
     }
     let system_only = |r: &Vec<&str>| {
-        r[0].contains("沒做事") && r.len() > 1 && r[1..].iter().all(|e| e.contains("問不到系統"))
+        r[0].contains("沒做事")
+            && r.len() > 1
+            && r[1..].iter().all(|e| e.starts_with("  錯：問不到系統"))
     };
     all.retain(|r| !system_only(r));
     all
