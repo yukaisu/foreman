@@ -45,7 +45,7 @@ cargo test --workspace --locked
 
 GitHub 上的自動檢查改跑 `bash scripts/test-parallel.sh`：跑的測試一樣，但好幾個測試檔同時跑（上限寫在腳本開頭），整套快很多；成功時最後一行是「N 個測試檔：N 過、0 不過；…」。本機想快也可以用它（要先裝 `jq`，只在 Linux 上跑過）。
 
-PR 在「草稿」狀態時，GitHub 上的自動檢查會整關跳過（PR 頁顯示 `test — Skipped`），標成「Ready for review」才跑；合進 main 那次照跑。所以開 PR 請先開成草稿（`gh pr create --draft`），草稿期間改在本機跑上面那兩行，改好要送審再標成可以審。標完幾秒內頁面上只有「跳過」，新一輪還沒出現，別當成通過。給 AI 的完整步驟與等法在 `CLAUDE.md`。
+PR 在「草稿」狀態時，GitHub 上的自動檢查會整關跳過（PR 頁顯示 `test — Skipped`），標成「Ready for review」才跑；合進 main 那次照跑。所以開 PR 請先開成草稿（`gh pr create --draft`），草稿期間改在本機跑上面那兩行，改好要送審再標成可以審（`gh pr ready <PR 編號>`，或在 PR 頁按〔Ready for review〕）。標完幾秒內頁面上只有「跳過」，新一輪還沒出現，別當成通過。給 AI 的完整步驟與等法在 `CLAUDE.md`。
 
 ## 查一份步驟表
 
