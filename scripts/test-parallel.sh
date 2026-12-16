@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # 跑整套 Rust 測試，好幾個測試檔同時跑。CI 用這支；本機用 cargo test 結果一樣，只是比較慢。
-# 為什麼同時跑：測試大多在等（等服務起來、等被砍的程式被叫回來），一個一個跑整套要 3 分多鐘。
+# 為什麼同時跑：測試大多在等（等服務起來、等被砍的程式被叫回來），一個一個跑，GitHub 上整套要 8 分鐘左右。
 # 為什麼最多 4 個：70 多個一起起時，systemd 會回「Transport endpoint is not connected」，
-# 真的起服務的那幾個測試檔就紅；最多 4 個在只給 2 顆核心時約 52～60 秒，3 個要 68 秒。
+# 真的起服務的那幾個測試檔就紅；最多 4 個時沒有這個問題，再多也快不了多少（8 個跟 4 個差不多）。
 # 同時跑時紅過的測試檔改成最後單獨跑，見下面 alone。
 # 要調高：機器換成 4 核以上、或 systemd 那個問題消失時；調高前限 2 核連跑 20 次要全綠。
 # 每個測試檔裡面怎麼跑照 cargo test 原樣（工作資料夾是所屬 crate 的資料夾，帶 CARGO_MANIFEST_DIR 與 CARGO）。
@@ -46,10 +46,10 @@ fi
 cd "$(dirname "$0")/.."
 jobs=4
 # 最慢的幾個先起，整套比較快結束；跟 target 名完全相等才算。只影響快慢。
-first=(run_and_worker_kill swap_kill service_install worker_kill run_kill)
+first=(cli_run_claude check_alongside claude_check run_and_worker_kill swap_kill service_install claude_versions worker_kill stuck_hundred run_kill)
 # 等其他都跑完才一個一個單獨跑；名字也在 first 裡時以這裡為準。單獨跑還是紅，是它本身的問題，另外查，不要調這支腳本。
-# run_restart：同時跑時等工人起來逾時過 1 次（24 次裡），原因沒找到。
-# worker_systemd：同時跑時 systemctl --user 回 Transport endpoint is not connected 過 1 次（20 次裡），單獨跑 10 次都過。
+# 這兩個同時跑時各紅過：run_restart 是測試放掉的鎖被剛起的子程式短暫帶走，worker_systemd 是問系統時偶爾回連不上。
+# 測試都改過了（#115），單獨放最後多花約 16 秒，先留著當保險；嫌慢時可以拿掉，拿掉前限 2 核連跑 20 次要全綠。
 alone=(run_restart worker_systemd)
 
 run=$(mktemp -d)
