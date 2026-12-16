@@ -10,6 +10,8 @@
 //! 3. 換回：還沒動過的原樣還原（狀態、指紋、從何時開始等你、每次執行的格子序號、子工作的 `parent_step`），
 //!    連按兩次第二次不收；換過去之後按過核准、退回 AI 格後巡查還沒領、退回開子工作那格子工作開出來了，都不收、資料檔不變。
 //!    拿掉 `switch_back` 查每次執行（`runs`）那一句，「退回 AI 格後馬上換回」那段紅（進 AI 格那次寫入就開了一列執行）。
+//! 3b. 舊版才有的格子讓開：舊版 draft 與新版 sketch 同序號，draft 做到一半被停掉後換過去，那一列改成 10000 加原序號，
+//!    換回改回；sketch 開的那次前面沒有同序號、同一次進格的上一筆（拿掉 `renumber` 換過去讓開那段，這支紅）。
 //! 4. 等子工作的大工作照新版接著走：子工作的 `parent_step` 改成新序號；換回後每次執行與子工作的序號原樣改回
 //!    （拿掉 `switch_back` 改回那兩段，這支紅），再換一次，子工作做完後大工作照新版往下。
 //! 5. `table diff` 每件工作那一行：停的那格改了或拿掉、走過的改了、會跳過、會再走一次、不行的原因，加上發布前開的那幾件。
@@ -29,8 +31,8 @@ use foreman::engine::{Engine, NoHand};
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
-    Actor, Applied, By, JobId, JobRow, NewJob, Opening, Publish, Read, StoreError, SwitchAct,
-    SwitchBack, SwitchHow, Words,
+    Actor, Applied, By, JobId, JobRow, Move, NewJob, Opening, Publish, Read, Shelf, StoreError,
+    SwitchAct, SwitchBack, SwitchHow, Words,
 };
 use foreman_core::criteria::Report;
 use foreman_core::decide::{Event, Feedback, Note, Status, Why};
@@ -40,7 +42,7 @@ use rusqlite::Connection;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use store_common::{clock, dump, send, temp_dir};
+use store_common::{bring_in_and_start, clock, dump, move_to, send, temp_dir};
 
 const P: Actor = Actor::Program;
 
@@ -130,6 +132,48 @@ id = "ok"
 kind = "gate"
 title = "核准"
 reject_to = "x"
+"#;
+
+/// AI 夾在兩個關卡中間：a（關卡）→ draft（AI）→ c（關卡）。
+const D1: &str = r#"title = "同位置換一格 AI"
+name = "d"
+format = 1
+
+[[step]]
+id = "a"
+kind = "gate"
+title = "先看需求"
+
+[[step]]
+id = "draft"
+kind = "ai"
+prompt = "p/a.md"
+
+[[step]]
+id = "c"
+kind = "gate"
+title = "核准"
+"#;
+
+/// D1 的下一版：draft 拿掉、同位置換成 sketch（程式裡都是序號 1）。
+const D2: &str = r#"title = "同位置換一格 AI"
+name = "d"
+format = 1
+
+[[step]]
+id = "a"
+kind = "gate"
+title = "先看需求"
+
+[[step]]
+id = "sketch"
+kind = "ai"
+prompt = "p/a.md"
+
+[[step]]
+id = "c"
+kind = "gate"
+title = "核准"
 "#;
 
 /// 假對外動作 → 關卡。
@@ -655,6 +699,72 @@ fn switching_back_restores_exactly_once() {
     // 換回後照舊版走完。
     r.approve(job);
     assert_eq!(status(&r.db, job), Status::Done);
+}
+
+/// 這件每次執行的（執行編號、第幾格、第幾次進格、結果）。
+fn runs_of(r: &Rig, job: JobId) -> Vec<(i64, i64, i64, Option<String>)> {
+    Connection::open(&r.db)
+        .unwrap()
+        .prepare("SELECT run, step, entry, result FROM runs WHERE job_id = ?1 ORDER BY run")
+        .unwrap()
+        .query_map([job], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// 同上，不帶執行編號（關卡也佔執行編號，這裡只看格子）。
+fn steps_of(r: &Rig, job: JobId) -> Vec<(i64, i64, Option<String>)> {
+    runs_of(r, job)
+        .into_iter()
+        .map(|(_, s, e, res)| (s, e, res))
+        .collect()
+}
+
+#[test]
+fn steps_only_the_old_version_has_get_out_of_the_way() {
+    // 舊版的 draft 與新版的 sketch 都是序號 1。draft 做到一半被停掉（`halted`）後換到新版：
+    // 那一列不能留在序號 1，不然新版 sketch 那格同一次進格的 AI 會被 `worker/watch.rs` 的 `seen`
+    // 當成「上一次做到一半」。拿掉 `renumber` 換過去也讓開那段，這支紅。
+    let r = rig("gone-step");
+    r.publish(D1);
+    let job = r.open(D1);
+    r.approve(job); // 進 draft：開一列執行
+    move_to(&r.h, job, Move::To(Shelf::Paused), P).unwrap();
+    assert_eq!(
+        steps_of(&r, job),
+        vec![(1, 1, Some("halted".to_string()))],
+        "draft 做到一半被停掉"
+    );
+    assert_eq!(r.publish(D2), 2);
+
+    r.switch(job, 2, back_to("sketch")).unwrap();
+    assert_eq!(
+        steps_of(&r, job),
+        vec![(10_001, 1, Some("halted".to_string()))],
+        "舊版才有的 draft 讓開成 10000 加原序號"
+    );
+
+    // 換回：照換版紀錄改回 draft 的序號。
+    r.back(job).unwrap();
+    assert_eq!(
+        steps_of(&r, job),
+        vec![(1, 1, Some("halted".to_string()))],
+        "換回後 draft 的紀錄回到第 2 格"
+    );
+
+    // 再換過去、放回本週開始：sketch 開的那次前面沒有「同一格、同一次進格」的紀錄。
+    r.switch(job, 2, back_to("sketch")).unwrap();
+    bring_in_and_start(&r.h, job);
+    let runs = runs_of(&r, job);
+    let (last, step, entry, _) = runs.last().cloned().unwrap();
+    assert_eq!((step, entry), (1, 1), "sketch 開了一次執行：{runs:?}");
+    assert!(
+        !runs
+            .iter()
+            .any(|(run, s, e, _)| *run < last && *s == step && *e == entry),
+        "sketch 前面不該有同序號、同一次進格的上一筆：{runs:?}"
+    );
 }
 
 #[test]

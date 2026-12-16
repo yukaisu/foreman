@@ -1073,15 +1073,15 @@ fn pending_children(tx: &Transaction, job: JobId, run: u64) -> Result<bool, Stor
     ))
 }
 
-/// 換回時舊版沒有的格子，執行那一列的序號改成這個數加新版序號：不跟舊版同序號的另一格撞
-/// （`worker/watch.rs` 的 `seen` 用相等比，撞了舊版的 AI 會收到「上一次做到一半」的提醒）。
+/// 換版時另一版沒有的格子（換過去時舊版才有、換回時新版才有），執行那一列的序號改成這個數加原序號：
+/// 不跟另一版同序號的另一格撞（`worker/watch.rs` 的 `seen` 用相等比，撞了那格的 AI 會收到「上一次做到一半」的提醒）。
 /// `runs.step` 沒有上限檢查；讀它的地方超出範圍都照「第 N 格」印，不會壞。README「每次執行」寫明。
 pub(super) const GONE_STEP: usize = 10_000;
 
 /// 照「舊序號→新序號」改這件的每次執行與它開過的子工作。回改了哪些（`rows` 那一欄）。
-/// 換過去（`undo_after` 是 `None`）：改全部執行與子工作，新版沒有的格子不改。
-/// 換回（`Some(after)`）：只改編號大於 `after` 的執行（換過去之後新開的），子工作不碰（換過去之後開過子工作的不收），
-/// 對不到的改成 `GONE_STEP` 加原序號。
+/// 每次執行：對不到的格子改成 `GONE_STEP` 加原序號（已經讓開過的不再動），換過去、換回同一條規則。
+/// 換過去（`undo_after` 是 `None`）：改全部執行與子工作；子工作的 `parent_step` 對不到的不改（只影響畫面標在哪格）。
+/// 換回（`Some(after)`）：只改編號大於 `after` 的執行（換過去之後新開的），子工作不碰（換過去之後開過子工作的不收）。
 /// 子工作那一列改了就要加修改次數（資料檔擋）；刻意只通知大工作，不另通知子工作。
 fn renumber(
     tx: &Transaction,
@@ -1092,11 +1092,19 @@ fn renumber(
 ) -> Result<String, StoreError> {
     let moved = |step: i64| {
         let old = usize::try_from(step).ok()?;
-        let new = match (map.get(&old), undo_after) {
-            (Some(n), _) => *n,
-            (None, Some(_)) => GONE_STEP + old,
-            (None, None) => return None,
+        let new = match map.get(&old) {
+            Some(n) => *n,
+            // 已經讓開過的不再動。
+            None if old >= GONE_STEP => return None,
+            // 另一版沒有這格：讓開，不跟另一版同序號的格子撞。
+            None => GONE_STEP + old,
         };
+        (new != old).then_some(sql_int(new)).transpose().ok()?
+    };
+    // 子工作的 `parent_step` 對不到的照舊不改（README「每次執行」寫明）。
+    let moved_child = |step: i64| {
+        let old = usize::try_from(step).ok()?;
+        let new = *map.get(&old)?;
         (new != old).then_some(sql_int(new)).transpose().ok()?
     };
     let mut runs = Vec::new();
@@ -1127,7 +1135,7 @@ fn renumber(
         .query_map([job], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
         .collect::<Result<Vec<_>, _>>()?;
     for (child, step) in all {
-        if let Some(new) = moved(step) {
+        if let Some(new) = moved_child(step) {
             set_parent_step(tx, now, child, new)?;
             children.push([child, step, new]);
         }
