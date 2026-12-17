@@ -472,7 +472,7 @@ fn a_clean_merge_in_after_an_earlier_conflict_forgets_the_old_one() {
 
 #[test]
 fn a_conflicted_file_whose_name_is_not_utf8_is_not_handed_to_the_ai() {
-    let out = b"0123456789abcdef0123456789abcdef01234567\0bad\xff.txt\0\01\0bad\xff.txt\0CONFLICT (contents)\0msg\0";
+    let out = b"0123456789abcdef0123456789abcdef01234567\0bad\xff.txt\0\0\x31\0bad\xff.txt\0CONFLICT (contents)\0msg\0";
     let m = parse(out, false).unwrap();
     assert!(m.text.is_empty(), "{m:?}");
     assert_eq!(m.other.len(), 1, "{m:?}");
