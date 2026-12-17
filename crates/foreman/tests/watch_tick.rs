@@ -25,9 +25,10 @@ use foreman::store::{
     Actor, By, JobId, Ledger, LedgerAct, Millis, NewJob, ProcId, Project, Read, RunRow,
 };
 use foreman::worker::collect::base_dir;
+use foreman::worker::gate as watch_gate;
 use foreman::worker::message::{
-    AiKind, BEAT_FILE, Beat, CollectKind, FORMAT, Finish, ORDER_FILE, Order, Outcome, RESULT_FILE,
-    read_order, run_dir, write_beat, write_finish, write_order,
+    AiKind, BEAT_FILE, Beat, CollectKind, FORMAT, Finish, ORDER_FILE, Order, Outcome, Quota,
+    QuotaWindow, RESULT_FILE, read_order, run_dir, write_beat, write_finish, write_order,
 };
 use foreman::worker::service::{STOP_GRACE, ServiceError, Services, Started, WorkerCommand};
 use foreman::worker::talks::talks_path;
@@ -227,6 +228,8 @@ struct Rig {
     sys: Sys,
     engine: Engine<Handle, Watcher<Sys>, AppendLog>,
     t: Millis,
+    /// 給了的話，假 AI 換成真的 foreman 程式、讀帳號時回這個（`fake-ai account` 印 `FOREMAN_FAKE_ACCOUNT`）。
+    account: Option<String>,
 }
 
 /// AI 的資料夾放在執行資料夾旁邊的 `work/`。
@@ -243,12 +246,35 @@ fn config(runs: &Path) -> Config {
     )
 }
 
+/// 同 `config`，`account` 給了的話讀現在登入誰時真的跑一次 `foreman fake-ai account`、回它（起 AI 前那幾關要讀）。
+fn config_as(runs: &Path, account: Option<&str>) -> Config {
+    let mut c = config(runs);
+    if let Some(a) = account {
+        c.ai_argv = vec![
+            env!("CARGO_BIN_EXE_foreman").to_string(),
+            "fake-ai".to_string(),
+        ];
+        c.ai_env
+            .insert("FOREMAN_FAKE_ACCOUNT".to_string(), a.to_string());
+    }
+    c
+}
+
 fn rig(name: &str) -> Rig {
     rig_program(name, None)
 }
 
 /// 同 `rig`，派工單的 AI 程式由換版那一格給（`program`）。
 fn rig_program(name: &str, program: Option<watch::AiProgram>) -> Rig {
+    rig_with(name, program, None)
+}
+
+/// 同 `rig`，讀現在登入誰時回 `account`（見 `config_as`）。
+fn rig_account(name: &str, account: &str) -> Rig {
+    rig_with(name, None, Some(account))
+}
+
+fn rig_with(name: &str, program: Option<watch::AiProgram>, account: Option<&str>) -> Rig {
     let dir = temp_dir(&format!("watch-{name}"));
     let (db, runs) = (dir.join("foreman.db"), dir.join("runs"));
     std::fs::create_dir_all(&runs).unwrap();
@@ -256,7 +282,7 @@ fn rig_program(name: &str, program: Option<watch::AiProgram>) -> Rig {
     let writer = Writer::open(&db, clock.clock()).unwrap();
     let h = writer.handle();
     let sys = Sys::default();
-    let mut config = config(&runs);
+    let mut config = config_as(&runs, account);
     config.ai_program = program;
     let watcher = Watcher::new(h.clone(), Reader::open(&db).unwrap(), sys.clone(), config).unwrap();
     // 一輪處理要做的事不設上限：這支測的是巡查交工人、收工人的每一列情況、不是一輪上限；上限與輪流起頭由 engine_claim 第 9～11 列專門測。
@@ -278,6 +304,7 @@ fn rig_program(name: &str, program: Option<watch::AiProgram>) -> Rig {
         sys,
         engine,
         t: at(0),
+        account: account.map(str::to_string),
     }
 }
 
@@ -335,7 +362,8 @@ impl Rig {
     /// 另一個看著工人的（像控制程式重開了），跟巡查裡那個共用同一個假系統與資料檔。
     fn fresh(&self) -> Watcher<Sys> {
         let reader = Reader::open(&self.db).unwrap();
-        Watcher::new(self.h.clone(), reader, self.sys.clone(), config(&self.runs)).unwrap()
+        let config = config_as(&self.runs, self.account.as_deref());
+        Watcher::new(self.h.clone(), reader, self.sys.clone(), config).unwrap()
     }
 
     /// 開一件開出來就在本週並開始走的工作。
@@ -416,6 +444,18 @@ impl Rig {
 
     /// 扮演工人交結果，結果檔帶帳號。
     fn finish_as(&self, job: JobId, run: u64, outcome: Outcome, account: Option<&str>) {
+        self.finish_quota(job, run, outcome, account, None);
+    }
+
+    /// 扮演工人交結果，結果檔帶帳號與額度。
+    fn finish_quota(
+        &self,
+        job: JobId,
+        run: u64,
+        outcome: Outcome,
+        account: Option<&str>,
+        quota: Option<Quota>,
+    ) {
         let dir = self.dir(job, run);
         std::fs::create_dir_all(&dir).unwrap();
         let f = Finish {
@@ -428,7 +468,7 @@ impl Rig {
             result_line_at: None,
             account: account.map(str::to_string),
             compactions: 0,
-            quota: None,
+            quota,
             files_said: None,
             files_check: None,
             criteria_said: None,
@@ -2371,4 +2411,121 @@ fn row_66_ai_order_collects_with_git_only_when_the_control_copy_exists() {
         (o.collect, o.control, o.restore),
         (CollectKind::Git, Some(control), false)
     );
+}
+
+/// 一份「5 小時那段被拒、`until` 重算」的額度（最上層被拒）。
+fn rejected(until: Millis) -> Quota {
+    Quota {
+        status: "rejected".to_string(),
+        resets_at: Some(until),
+        limit: Some("five_hour".to_string()),
+        windows: std::collections::BTreeMap::from([(
+            "five_hour".to_string(),
+            QuotaWindow {
+                used: 100,
+                resets_at: Some(until),
+                status: Some("rejected".to_string()),
+            },
+        )]),
+        raw: "{\"status\":\"rejected\"}".to_string(),
+    }
+}
+
+/// 資料檔裡每個帳號：（帳號, 開始停的時間, 停到幾點）。
+fn accounts(r: &Rig) -> Vec<(String, Option<Millis>, Option<Millis>)> {
+    let c = Connection::open(&r.db).unwrap();
+    let mut st = c
+        .prepare("SELECT account, stopped_at, stopped_until FROM accounts ORDER BY account")
+        .unwrap();
+    st.query_map([], |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// 撞額度：那次執行收成 limited、同一格換編號但不起工人（帳號停著），同一個帳號的另一件工作也不起；
+/// 等的期間沒有借出，時限不起算；停到的時間一過，下一輪兩件都起、帳號放開。
+/// 拿掉 `watch.rs` 的第 5.5 步，「停著時不起」那幾行會紅。
+#[test]
+fn row_67_quota_hit_stops_the_account_and_resumes_after_reset() {
+    let mut r = rig_account("r67", "a@x.com");
+    let job = r.open(AI1);
+    r.tick();
+    assert_eq!(r.starts().len(), 1);
+    let until = r.t + 3_600 * SEC;
+    r.finish_quota(
+        job,
+        1,
+        Outcome::QuotaHit,
+        Some("a@x.com"),
+        Some(rejected(until)),
+    );
+    r.tick();
+    assert_eq!(r.run_row(job, 1).result.as_deref(), Some("limited"));
+    assert_eq!(r.status(job), Status::Running { step: 0, run: 2 });
+    assert_eq!(accounts(&r)[0].2, Some(until), "{:?}", accounts(&r));
+    // 舊工人收掉了（不然下一次要等它，看不出是額度擋的）。
+    r.die(job, 1);
+    let other = r.open(AI1);
+    r.ticks(5);
+    assert_eq!(r.starts().len(), 1, "帳號停著還起了工人");
+    assert!(r.run_row(job, 2).worker.is_none(), "沒起就不該記借出");
+    let gate = &r.engine.hand().config().gate;
+    assert_eq!(
+        gate.blocked(job).map(|b| b.why),
+        Some(watch_gate::Why::Quota)
+    );
+    assert_eq!(
+        gate.blocked(other).map(|b| b.why),
+        Some(watch_gate::Why::Quota)
+    );
+    r.tick_after(3_600 * SEC);
+    r.ticks(2);
+    assert_eq!(r.starts().len(), 3, "重算之後兩件都該起");
+    assert_eq!(accounts(&r)[0].1, None, "到期的帳號要放開");
+    assert!(r.engine.hand().config().gate.blocked(job).is_none());
+}
+
+/// 撞額度那筆寫入的前後各砍一次：停帳號寫進去了、「撞額度」還沒送就被砍，重開後結果檔還在、再寫一次無害
+/// （開始停的時間不動），那一格只重派一次；送完之後再砍一次重開，也不會多派、帳號照樣停。
+#[test]
+fn row_68_killed_around_the_quota_write_reruns_once() {
+    let mut r = rig_account("r68", "a@x.com");
+    let job = r.open(AI1);
+    r.tick();
+    let until = r.t + 3_600 * SEC;
+    r.finish_quota(
+        job,
+        1,
+        Outcome::QuotaHit,
+        Some("a@x.com"),
+        Some(rejected(until)),
+    );
+    // 前一支控制程式已經停了帳號、還沒送事件就被砍。
+    let first = r.t;
+    r.h.account(foreman::store::AccountWrite::Seen {
+        account: "a@x.com".to_string(),
+        at: first,
+        usage: Vec::new(),
+        stop: Some(foreman::store::StopAccount {
+            until: Some(until),
+            raw: "x".to_string(),
+            alert: "帳號 a@x.com 停了".to_string(),
+        }),
+    })
+    .unwrap();
+    r.restart();
+    r.tick();
+    assert_eq!(r.run_row(job, 1).result.as_deref(), Some("limited"));
+    assert_eq!(r.last_run(job), 2);
+    assert_eq!(
+        accounts(&r),
+        vec![("a@x.com".to_string(), Some(first), Some(until))]
+    );
+    // 送完之後又被砍：重開巡幾輪，不多派、帳號照樣停。
+    r.restart();
+    r.ticks(3);
+    assert_eq!(r.last_run(job), 2);
+    assert_eq!(r.starts().len(), 1);
+    assert_eq!(accounts(&r)[0].2, Some(until));
 }

@@ -461,6 +461,11 @@ impl<V: Services> Watcher<V> {
     }
 
     /// 單位名的組法（測試拿來擺局面）。
+    /// 看工人的設定（測試看 `gate` 那一份）。
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
     pub fn names(&self) -> &Names {
         &self.names
     }
