@@ -18,8 +18,9 @@ use std::collections::BTreeMap;
 pub enum Said {
     /// 這次執行的 AI 交的。
     Gave(Gave),
-    /// 查詞那格的結論：這幾次執行交的文字與短句，改成查過了或沒過。
-    Words { runs: Vec<u64>, passed: bool },
+    /// 查詞那格的結論：每次執行交的文字與短句，各自改成查過了（`true`）或沒過。
+    /// 一格查好幾格時一份一份判：乾淨的那份不跟著有黑話的那份一起變成沒過、從網頁消失。
+    Words { runs: Vec<(u64, bool)> },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

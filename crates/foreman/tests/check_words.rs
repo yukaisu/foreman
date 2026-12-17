@@ -219,3 +219,32 @@ fn the_file_only_takes_the_three_known_marks() {
         }
     }
 }
+
+/// 一格查兩格：乾淨的方向確認照樣給網頁，原因只寫有黑話的計畫。
+#[test]
+fn one_check_over_two_steps_judges_each_on_its_own() {
+    let table = TABLE
+        .replace(
+            "[[step]]\nid = \"plan\"",
+            "[[step]]\nid = \"confirm\"\nkind = \"ai\"\nprompt = \"confirm.md\"\ngives = [\"direction\"]\n[[step]]\nid = \"plan\"",
+        )
+        .replace("reads = [\"plan\"]", "reads = [\"confirm\", \"plan\"]");
+    let mut f = flow("two", |o| {
+        let mut form = full(o);
+        if o.step_name == "plan" {
+            form["texts"][0]["body"] = "重跑也冪等".into();
+        }
+        Answer::passed(form)
+    });
+    let job = f.open(&table, &files, &[], brief("", "", ""));
+    let reason = f.stopped_because(job);
+    assert!(
+        reason.starts_with("計畫有 1 句用了") && reason.contains("「重跑也冪等」用了「冪等」"),
+        "{reason}"
+    );
+    assert_eq!(
+        f.sql("SELECT kind, words FROM texts WHERE run = 1"),
+        ["direction|passed"]
+    );
+    assert_eq!(shown(&f, job), ["confirm第 1 次寫的direction"]);
+}

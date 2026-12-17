@@ -878,7 +878,7 @@ fn write_said(
     }
     let gave = match said {
         Said::Gave(gave) => gave,
-        Said::Words { runs, passed } => return write_words(tx, job, runs, *passed),
+        Said::Words { runs } => return write_words(tx, job, runs),
     };
     let run = sql_int(run)?;
     let at: Option<(i64, i64)> = tx
@@ -935,10 +935,10 @@ fn write_said(
     Ok(())
 }
 
-/// 查詞的結論：那幾次執行交的文字與短句一起改，不用查的（空的）不動。
-fn write_words(tx: &Transaction, job: JobId, runs: &[u64], passed: bool) -> Result<(), StoreError> {
-    let words = if passed { "passed" } else { "failed" };
-    for run in runs {
+/// 查詞的結論：每次執行交的文字與短句各自改，不用查的（空的）不動。
+fn write_words(tx: &Transaction, job: JobId, runs: &[(u64, bool)]) -> Result<(), StoreError> {
+    for (run, passed) in runs {
+        let words = if *passed { "passed" } else { "failed" };
         let run = sql_int(*run)?;
         tx.execute(
             "UPDATE texts SET words = ?1 WHERE job_id = ?2 AND run = ?3 AND words IS NOT NULL",

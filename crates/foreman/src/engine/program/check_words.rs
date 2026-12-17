@@ -35,7 +35,11 @@ pub fn run(_outside: &mut dyn Outside, turn: &Turn) -> Result<Done, String> {
         Err(reason) => return Ok(Event::Broken { run, reason }.into()),
     };
     let mut hits = Vec::new();
+    // 每次執行各自過不過、有命中的是哪幾種文字（原因只寫這幾種）。
+    let mut runs = Vec::new();
+    let mut dirty: Vec<&str> = Vec::new();
     for gave in turn.gave {
+        let before = hits.len();
         for (_, body) in &gave.texts {
             let body = plain(body);
             hits.extend(find(&body, &words, turn.own).map(|(s, w)| said(None, &s, &w)));
@@ -47,20 +51,26 @@ pub fn run(_outside: &mut dyn Outside, turn: &Turn) -> Result<Done, String> {
                 hits.extend(found.map(|(s, w)| said(Some(label(name)), &s, &w)));
             }
         }
+        let clean = hits.len() == before;
+        if !clean {
+            // 短句跟著它那份文字交，命中短句也算那份要重寫。
+            for (kind, _) in &gave.texts {
+                if !dirty.contains(&label(kind)) {
+                    dirty.push(label(kind));
+                }
+            }
+        }
+        runs.push((gave.run, clean));
     }
-    let passed = hits.is_empty();
-    let event = if passed {
+    let event = if hits.is_empty() {
         turn.passed()
     } else {
-        let reason = reason(turn, &hits);
+        let reason = reason(&dirty, &hits);
         Event::Failed { run, reason }
     };
     Ok(Done {
         event,
-        said: Some(Said::Words {
-            runs: turn.gave.iter().map(|g| g.run).collect(),
-            passed,
-        }),
+        said: Some(Said::Words { runs }),
     })
 }
 
@@ -156,12 +166,8 @@ fn said(line: Option<&str>, sentence: &str, used: &[&str]) -> String {
     format!("{which}「{short}」用了{used}")
 }
 
-fn reason(turn: &Turn, hits: &[String]) -> String {
-    let mut kinds: Vec<&str> = (turn.gave.iter())
-        .flat_map(|g| &g.texts)
-        .map(|(kind, _)| label(kind))
-        .collect();
-    kinds.dedup();
+/// `kinds`：有命中的那幾次執行交的文字種類；只交短句、沒交全文時是空的。
+fn reason(kinds: &[&str], hits: &[String]) -> String {
     let what = if kinds.is_empty() {
         "交的短句".to_string()
     } else {
