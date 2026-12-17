@@ -16,6 +16,7 @@ use foreman::worker::message::{
     BEAT_FILE, Change, CollectKind, FilesCheck, FilesSaid, Finish, Order, Outcome, SaidFile,
     Verdict, read_beat, read_finish, write_order,
 };
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use worker_common::{fake_ai, order, ready_script, run_worker, sh, temp_dir};
 
@@ -37,6 +38,7 @@ fn got(rows: &[(&str, Change)]) -> Collected {
             .collect(),
         ai_dir: PathBuf::from(AI_DIR),
         ai_dir_given: PathBuf::from(GIVEN),
+        ignored: BTreeSet::new(),
     }
 }
 

@@ -171,6 +171,7 @@ fn store_error_name(e: &StoreError) -> &'static str {
         StoreError::NoSwitch { .. } => "NoSwitch",
         StoreError::UpgradeRefused { .. } => "UpgradeRefused",
         StoreError::NoRiskWhy { .. } => "NoRiskWhy",
+        StoreError::OldTable(_) => "OldTable",
     }
 }
 

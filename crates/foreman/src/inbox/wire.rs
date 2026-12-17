@@ -38,7 +38,7 @@ use std::collections::BTreeMap;
 /// 6：多了改版工作選做法、換回兩種要求，`StoreError` 多 `UpgradeRefused`。
 /// 7：`ProblemCode` 多 `ReadsInvalid`、`PickInvalid`（步驟表格式 4）。
 /// 8：開工作多 `brief`（目標、說明、風險的理由），`StoreError` 多 `NoRiskWhy`、`ProblemCode` 多 `CheckWordsInvalid`。
-/// 9：多了登記專案的要求（`Project`）。
+/// 9：多了登記專案的要求（`Project`），`StoreError` 多 `OldTable`、`ProblemCode` 多 `CollectFlowInvalid`。
 pub const FORMAT: u32 = 9;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
