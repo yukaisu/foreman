@@ -1,0 +1,227 @@
+//! 起 AI 工人前要過的關，與撞額度時停帳號的那幾句話。巡查（`watch.rs` 的 `try_start` 第 5.5 步）照這裡判，
+//! 網頁拿同一份結果現算每件工作的 `ai.blocked`（`web/data/job.rs`）、頁頂多一則沒設擋的提醒（`web/data/mod.rs`）。
+//!
+//! 三關：
+//! 1. 7 天那道擋（啟動時的 `--ai-path-prepend`，AI 要裝套件時新版上架不滿 7 天不准裝）有給：沒給一支 Claude Code 都不起。
+//!    只查有沒有給、資料夾在不在由 `cmd_run.rs` 開場查；驗過紀錄沒記當初用哪個資料夾，換資料夾擋不到（README 寫了）。
+//! 2. 這次會用的帳號沒停著：資料檔有帳號停著時，讀一次現在登入的是誰（跟工人同一支指令，上限 `ACCOUNT_LIMIT`），
+//!    是停著的那個、或讀不到，就不起（寧可晚跑，不冒險起 AI 撞牆）。`NO_ACCOUNT` 那一列停著時一律不起：
+//!    撞額度那次讀不到是哪個帳號，不知道換了沒。沒有帳號停著就不讀（平常一輪不多花時間）。
+//! 3. 這版 Claude Code 驗過：不在這裡加程式。開場沒驗過不起（`cmd_run.rs` 的 `pin`）、開著時只換驗過的（`claude_keeper.rs`）。
+//!
+//! 只擋要叫 AI 的格子、而且派工單開著撞額度開關（`Config::quota_pause`；升版檢查關著，它本來就在驗版本）。
+//! 程式格子不擋：它不叫 AI。
+
+use crate::store::read::Reader;
+use crate::store::{JobId, Millis, StopAccount, StoreError, Usage};
+use crate::taipei;
+use crate::worker::message::Quota;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+/// 撞額度那次讀不到是哪個帳號時，停的那一列叫這個名字（`accounts.account` 不能空）。
+pub const NO_ACCOUNT: &str = "（讀不到帳號）";
+
+/// 讀現在登入誰最多等多久。實測 0.04 秒；2 秒還沒好當成讀不到（有帳號停著時一律不起），下一輪再讀。
+pub const ACCOUNT_LIMIT: Duration = Duration::from_secs(2);
+
+/// 為什麼沒叫 AI（網頁格式 `ai.blocked.why` 的字）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// 現在登入的帳號停著。
+    Quota,
+    /// 有帳號停著、卻讀不到現在登入的是誰。
+    QuotaUnknown,
+    /// 少了 7 天那道擋。
+    NoAgeGate,
+}
+
+impl Why {
+    pub fn code(self) -> &'static str {
+        match self {
+            Why::Quota => "quota",
+            Why::QuotaUnknown => "quota_unknown",
+            Why::NoAgeGate => "no_age_gate",
+        }
+    }
+}
+
+/// 一件工作這一輪為什麼沒叫 AI：原因、最快幾點會再試（不知道是空的）、給人看的一句。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Blocked {
+    pub why: Why,
+    pub until: Option<Millis>,
+    pub raw: String,
+}
+
+/// 沒設擋時那一句（每件被擋的工作、頁頂提醒都用）。
+pub const NO_AGE_GATE_ROW: &str =
+    "少了「新版套件滿 7 天才准裝」那道保護，AI 一支都不起；設好那道擋、重開控制程式就接著做";
+pub const NO_AGE_GATE_HEALTH: &str = "少了「新版套件滿 7 天才准裝」那道保護，AI 一支都不起。補法：啟動時加 --ai-path-prepend <放那道擋的資料夾>";
+
+/// 巡查與網頁共用的那一份：7 天那道擋有沒有給、最近一輪每件被擋的工作。複本共用同一份（`Arc`）。
+/// 巡查每輪結尾換成這一輪的（`publish`），跟上一輪不一樣時 `version` 加一，網頁看到變了就重送首頁。
+#[derive(Debug, Clone)]
+pub struct Gate(Arc<Mutex<Shared>>);
+
+#[derive(Debug, Default)]
+struct Shared {
+    age_gate: bool,
+    blocked: BTreeMap<JobId, Blocked>,
+    version: u64,
+}
+
+impl Gate {
+    /// `age_gate`：啟動時給了 7 天那道擋。
+    pub fn new(age_gate: bool) -> Gate {
+        Gate(Arc::new(Mutex::new(Shared {
+            age_gate,
+            ..Shared::default()
+        })))
+    }
+
+    pub fn age_gate(&self) -> bool {
+        self.lock().age_gate
+    }
+
+    /// 這件工作最近一輪被擋的原因；沒被擋是空的。
+    pub fn blocked(&self, job: JobId) -> Option<Blocked> {
+        self.lock().blocked.get(&job).cloned()
+    }
+
+    /// 變過幾次（網頁拿來判斷要不要重送）。
+    pub fn version(&self) -> u64 {
+        self.lock().version
+    }
+
+    /// 換成這一輪的；跟上一輪不一樣才加 `version`。
+    pub fn publish(&self, blocked: BTreeMap<JobId, Blocked>) {
+        let mut g = self.lock();
+        if g.blocked != blocked {
+            g.blocked = blocked;
+            g.version = g.version.wrapping_add(1);
+        }
+    }
+
+    /// 鎖被弄壞（拿著鎖的執行緒 panic）照樣拿：裡面只是一份清單。
+    fn lock(&self) -> MutexGuard<'_, Shared> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// 停著的帳號，每個是（帳號, 停到幾點）；停到幾點不知道是空的。
+pub type Stopped = Vec<(String, Option<Millis>)>;
+
+/// 停著的帳號：（帳號, 停到幾點）。停到的時間已經過了的不算（到期放開那筆寫入要等這一輪結尾，這裡先當放開了）。
+pub fn stopped(reader: &Reader, now: Millis) -> Result<Vec<(String, Option<Millis>)>, StoreError> {
+    let all = reader.one_read(|s| s.accounts())?;
+    Ok(all
+        .into_iter()
+        .filter_map(|a| a.stopped.map(|(_, until, _)| (a.account, until)))
+        .filter(|(_, until)| until.is_none_or(|u| u > now))
+        .collect())
+}
+
+/// 帳號那一關：`stopped` 是停著的帳號，`current` 是現在登入的（讀不到是原因）。過了回空的。
+/// `NO_ACCOUNT` 停著時不管現在是誰一律不過；讀不到現在是誰而且有帳號停著也不過。
+pub fn judge(
+    now: Millis,
+    stopped: &[(String, Option<Millis>)],
+    current: &Result<String, String>,
+) -> Option<Blocked> {
+    if stopped.is_empty() {
+        return None;
+    }
+    let hit: Vec<&(String, Option<Millis>)> = match current {
+        Ok(me) => stopped
+            .iter()
+            .filter(|(a, _)| a == me || a == NO_ACCOUNT)
+            .collect(),
+        Err(_) => stopped.iter().collect(),
+    };
+    if hit.is_empty() {
+        return None;
+    }
+    let until = hit.iter().filter_map(|(_, u)| *u).min();
+    let mut lines: Vec<String> = hit.iter().map(|(a, u)| row_text(now, a, *u)).collect();
+    let why = match current {
+        Ok(_) => Why::Quota,
+        Err(e) => {
+            lines.insert(
+                0,
+                format!("讀不到現在登入的帳號（{e}），有帳號停著就先不起 AI"),
+            );
+            Why::QuotaUnknown
+        }
+    };
+    Some(Blocked {
+        why,
+        until,
+        raw: lines.join("；"),
+    })
+}
+
+/// 工作那一列的第二行：停到幾點就寫幾點自己接著做；不知道幾點的寫怎麼放開。
+fn row_text(now: Millis, account: &str, until: Option<Millis>) -> String {
+    match until {
+        Some(u) => format!(
+            "帳號 {account} 的額度用完了，{} 重算後自己接著做，不用你按",
+            taipei::clock(now, u)
+        ),
+        None => format!(
+            "帳號 {account} 停著、不知道幾點放開；看過後在終端機跑 foreman account release {account} 放開"
+        ),
+    }
+}
+
+/// 一份額度換成要存的用量（每一段一筆）。
+pub fn usage_of(q: &Quota) -> Vec<Usage> {
+    q.windows
+        .iter()
+        .map(|(span, w)| Usage {
+            span: span.clone(),
+            used: w.used,
+            resets_at: w.resets_at,
+        })
+        .collect()
+}
+
+/// 撞額度時停帳號那一筆：停到幾點（`Quota::stop_until`）、原文、頁頂那句。
+pub fn stop_of(now: Millis, account: &str, q: &Quota) -> StopAccount {
+    let until = q.stop_until();
+    let alert = match until {
+        Some(u) => format!(
+            "帳號 {account} 的{}額度用完，{} 重算後自己接著跑",
+            span_name(q),
+            taipei::clock(now, u)
+        ),
+        None if q.status == "rejected" => format!(
+            "帳號 {account} 的額度用完，但沒說幾點重算，先停下；看過後在終端機跑 foreman account release {account} 放開"
+        ),
+        None => format!(
+            "帳號 {account} 回了沒見過的額度狀態「{}」，先停下；看過後在終端機跑 foreman account release {account} 放開",
+            q.status
+        ),
+    };
+    StopAccount {
+        until,
+        raw: q.raw.clone(),
+        alert,
+    }
+}
+
+/// 頁頂那句裡是哪一段額度：「 5 小時」「 7 天」（前面帶一個空白接在「的」後面）；說不出來是空的。
+fn span_name(q: &Quota) -> String {
+    let rejected = q
+        .windows
+        .iter()
+        .find(|(_, w)| w.status.as_deref() == Some("rejected"))
+        .map(|(name, _)| name.as_str());
+    match q.limit.as_deref().or(rejected) {
+        Some("five_hour") => " 5 小時".to_string(),
+        Some("seven_day") => " 7 天".to_string(),
+        Some(other) => format!(" {other} "),
+        None => String::new(),
+    }
+}

@@ -282,6 +282,7 @@ fn only_what_the_order_asked_for_is_passed_on() {
         form: None,
         account: None,
         compactions: 0,
+        quota: None,
         mockup_files: Vec::new(),
     };
     let report = |o: &Order| match event_of(2, f.clone(), Some(o)).0 {
@@ -371,6 +372,7 @@ fn quote_and_file_list_fixes_share_one_round() {
             Outcome::Passed { .. } => ("passed", String::new()),
             Outcome::Failed { reason } => ("failed", reason.clone()),
             Outcome::Broken { reason } => ("broken", reason.clone()),
+            Outcome::QuotaHit => ("quota_hit", String::new()),
         };
         assert_eq!(kind, want, "{name}：{reason}");
         assert!(reason.contains(words), "{name}：{reason}");

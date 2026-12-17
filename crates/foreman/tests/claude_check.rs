@@ -247,6 +247,7 @@ fn said_rules() {
         form: None,
         account: None,
         compactions: 0,
+        quota: None,
     };
     let passed = || Outcome::Passed { children: None };
     let broken = || Outcome::Broken {
@@ -342,6 +343,7 @@ fn criteria_rules() {
         form: None,
         account: None,
         compactions: 0,
+        quota: None,
     };
     let passed = || Outcome::Passed { children: None };
     let broken = |r: &str| Outcome::Broken {

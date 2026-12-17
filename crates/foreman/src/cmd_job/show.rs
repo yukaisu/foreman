@@ -145,7 +145,7 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         Err(e) => return report(ctx, &e),
     };
     print_history(&history, table, &tables, now);
-    print_talks(ctx, &reader, job, &row.job.status, row.version);
+    print_talks(ctx, &reader, job, &row.job.status, row.version, now);
     let finished = matches!(row.place, Place::Done | Place::Dropped);
     if !row.started && !finished {
         let start = ctx.cmd(&format!("start {job} --seen {}", row.version));
@@ -160,7 +160,7 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
 /// 只在沒有人會同時去接這段對話時給打開的做法：工作停下等你、做完、取消、被停掉，而且沒有還沒結束的執行。
 /// 其他時候（還在做、排著下一格、等子工作）控制程式隨時會接回同一段，兩邊同時寫同一段對話，只印一句不要打開。
 /// 「談完把分頁關掉」：VSCode 重開時會自己接回還開著的分頁，舊的那支沒關，下次控制程式接回時又變成兩邊同時寫。
-fn print_talks(ctx: &Ctx, reader: &Reader, job: JobId, status: &Status, version: i64) {
+fn print_talks(ctx: &Ctx, reader: &Reader, job: JobId, status: &Status, version: i64, now: Millis) {
     let talks = match read_talks(&runs_dir(&ctx.db), job) {
         Ok(t) => t,
         Err(e) => {
@@ -184,7 +184,14 @@ fn print_talks(ctx: &Ctx, reader: &Reader, job: JobId, status: &Status, version:
         .rev()
         .find_map(|r: &RunRow| r.account.as_deref())
     {
-        Some(a) => format!("最近一次記到的帳號 {a}"),
+        // 那個帳號的用量與停用接在後面；讀不到帳號表只少那一段。
+        Some(a) => {
+            let row = reader
+                .one_read(|s| s.accounts())
+                .ok()
+                .and_then(|all| all.into_iter().find(|r| r.account == a));
+            text::account_line(a, row.as_ref(), now)
+        }
         None => "還沒記到帳號".to_string(),
     };
     let open_run = runs.iter().any(|r| r.ended_at.is_none());

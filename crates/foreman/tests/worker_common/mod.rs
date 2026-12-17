@@ -129,6 +129,7 @@ pub fn order(prompt: &str, argv: Vec<String>) -> Order {
         gives: Vec::new(),
         lines: Vec::new(),
         avoid: Vec::new(),
+        quota_pause: false,
     }
 }
 

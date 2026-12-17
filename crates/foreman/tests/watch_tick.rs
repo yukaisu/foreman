@@ -428,6 +428,7 @@ impl Rig {
             result_line_at: None,
             account: account.map(str::to_string),
             compactions: 0,
+            quota: None,
             files_said: None,
             files_check: None,
             criteria_said: None,
@@ -463,6 +464,7 @@ impl Rig {
             ai_alive: true,
             last_output_at,
             account: account.map(str::to_string),
+            quota: None,
         };
         write_beat(&dir, &b).unwrap();
     }

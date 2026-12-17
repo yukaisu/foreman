@@ -1,0 +1,46 @@
+//! 給人看的時刻（「13:00」「12/18 13:00」「12/12（六）」）一律照台北時間寫：使用者在台北，控制程式也在同一台機器上。
+//! 不讀本機時區設定（跟 `engine/program/workspace/branch.rs` 的分支名同一個做法）；搬到別的時區時改 `OFFSET`。
+
+use crate::store::Millis;
+
+/// 台北比世界標準時間快 8 小時（沒有日光節約）。
+const OFFSET: Millis = 8 * 3_600_000;
+const DAY: Millis = 86_400_000;
+
+/// 台北時間的（月, 日, 星期幾 0＝日, 時, 分）。
+fn parts(at: Millis) -> (i64, i64, i64, i64, i64) {
+    let local = at + OFFSET;
+    let days = local.div_euclid(DAY);
+    let in_day = local.rem_euclid(DAY) / 60_000;
+    // 從 1970-01-01 起的天數換成月日（Howard Hinnant 的 civil_from_days）；1970-01-01 是星期四。
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let weekday = (days + 4).rem_euclid(7);
+    (m, d, weekday, in_day / 60, in_day % 60)
+}
+
+/// `at` 是幾點：跟 `now` 同一天（台北時間）寫「13:00」，不同天寫「12/18 13:00」。
+pub fn clock(now: Millis, at: Millis) -> String {
+    let (m, d, _, h, min) = parts(at);
+    if (now + OFFSET).div_euclid(DAY) == (at + OFFSET).div_euclid(DAY) {
+        format!("{h:02}:{min:02}")
+    } else {
+        format!("{m}/{d} {h:02}:{min:02}")
+    }
+}
+
+/// `at` 那天：「12/12（六）」。
+pub fn day(at: Millis) -> String {
+    let (m, d, w, _, _) = parts(at);
+    let name = ["日", "一", "二", "三", "四", "五", "六"]
+        .get(usize::try_from(w).unwrap_or(0))
+        .copied()
+        .unwrap_or("日");
+    format!("{m}/{d}（{name}）")
+}

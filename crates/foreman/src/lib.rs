@@ -23,6 +23,7 @@ pub mod engine;
 pub mod exit;
 pub mod inbox;
 pub mod store;
+pub mod taipei;
 pub mod web;
 pub mod worker;
 pub mod workspace;
