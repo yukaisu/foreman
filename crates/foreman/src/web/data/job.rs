@@ -8,6 +8,7 @@ use crate::store::{JobId, Millis, Read, Readable, Unreadable};
 use foreman_core::decide::{Status, Why};
 use foreman_core::needs_you::{Waiting, YouNeed, touches_ui};
 use foreman_core::place::Place;
+use foreman_core::table::Body;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -250,7 +251,7 @@ fn readable(
                 "kind": y.need.kind().code(),
                 "blocks_ai": y.need.blocks_ai(),
                 "since": y.since,
-                "asks": asks(&y.need, side, extra),
+                "asks": asks(&y.need, r, side, extra),
                 "other": y.need.other(),
                 "more": [],
                 "detail": detail(&y.need, side, extra),
@@ -275,17 +276,28 @@ fn readable(
     }
 }
 
-/// 它在問什麼。資料檔留著每句最後一次交的，停在這裡時它可能是上一關問的、你已經回應過了：
-/// 失敗了、在問你題目只認那次執行交的；其他的要你上次回應之後交的，而且之後沒有別的 AI 交過東西
-/// （每次交件都有「做了什麼」那句；關卡被條件跳過時你沒回應過，靠這個認）。都不是就給空的。
-fn asks<'a>(need: &YouNeed, side: &Side, extra: &'a Extra) -> Option<&'a str> {
+/// 它在問什麼。資料檔留著每句最後一次交的，停在這裡時它可能是上一關問的、已經過了：
+/// 失敗了、在問你題目只認那次執行交的；其他的要你上次回應之後交的，而且之後沒有關卡被條件跳過
+/// （跳過的關卡沒問你就往下走了，前面那句問的是它）。都不是就給空的，畫面寫「沒寫原因」。
+fn asks<'a>(need: &YouNeed, r: &Readable, side: &Side, extra: &'a Extra) -> Option<&'a str> {
     let row = side.lines.iter().find(|l| l.name == "asks")?;
     let current = match need.waiting {
         // 問題目時那次執行還沒結束，跟失敗一樣是最後一次。
         Waiting::Failed { .. } | Waiting::Choose { .. } => Some(row.run) == side.last_run,
         _ => {
+            let gate = |step: usize| {
+                let body = r
+                    .table
+                    .as_ref()
+                    .and_then(|t| t.steps.get(step))
+                    .map(|s| &s.body);
+                matches!(body, Some(Body::Gate { .. }))
+            };
             side.answered_at.is_none_or(|at| row.at >= at)
-                && side.lines.iter().all(|l| l.run <= row.run)
+                && !side
+                    .skipped
+                    .iter()
+                    .any(|(step, at)| *at > row.at && gate(*step))
         }
     };
     extra.said("asks").filter(|_| current)

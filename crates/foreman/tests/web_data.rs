@@ -368,6 +368,8 @@ fn only_files_on_the_output_list_can_be_opened() {
     let w = World::full("web-data-files");
     let id = w.ids["merge"];
     let dir = w.output_dir(id);
+    w.file(id, "引號.csv", b"a,b\n\"x\"\"\ny\",1\n2;\"p\nq\"\n");
+    w.file(id, "頭.csv", "\u{feff}\"a\nb\",c\n1\t\"2\n\"\n".as_bytes());
     w.file(id, "大表.TSV", b"a\tb\n1\t27\"\n\n3\t\"4\n\"\"5\"\n6\t7");
     std::os::unix::fs::symlink(w.db.clone(), dir.join("link.txt")).unwrap();
     w.file(w.ids["mockup"], "other.txt", "別件的".as_bytes());
@@ -393,8 +395,10 @@ fn only_files_on_the_output_list_can_be_opened() {
             ("README.md", "text", null),
             ("before-after.png", "image", null),
             ("大表.TSV", "table", &json!(3)),
+            ("引號.csv", "table", &json!(2)),
             ("打包.zip", "other", null),
             ("載入時間.csv", "table", &json!(2)),
+            ("頭.csv", "table", &json!(1)),
         ],
         "資料夾（mockups）與符號連結不列"
     );
@@ -496,10 +500,31 @@ fn asks_from_an_earlier_stop_are_not_shown() {
     w.say(id, run, json!({"asks": "少一個權限，要給嗎？"}));
     assert_eq!(asks(), "少一個權限，要給嗎？");
 
-    // 關卡被條件跳過時你沒回應過；之後的 AI 交過件、沒再問，前面問的就不算。
+    // 停在核准計畫：計畫之後接一格 AI 審計畫、沒再問，問的還是計畫那句。
     let id = w.ids["bad_side"];
-    assert!(job(&home(&w), id)["you"]["asks"].is_string());
-    w.say(id, 2, json!({"did": "照計畫做完了"}));
+    let asks = |w: &World| job(&home(w), id)["you"]["asks"].clone();
+    w.say(id, 2, json!({"did": "審過計畫，沒有問題"}));
+    assert!(asks(&w).is_string());
+    // 跳過的是 AI 格照樣算；跳過的是關卡（沒問你就往下走了），前面問的就不算。
+    let skip = |step: usize| {
+        let note = json!({"kind": "skipped", "step": step, "why": {"kind": "no_children"}});
+        w.put("history", json!({"job_id": id, "seq": 90 + step, "at": ago(1), "version": 1, "actor": "program", "note": note.to_string()}));
+    };
+    skip(0);
+    assert!(asks(&w).is_string());
+    skip(1);
+    assert_eq!(asks(&w), Value::Null);
+    // 你回應過之後才停下、這次沒寫，前面問的也不算。
+    let id = w.ids["mockup"];
+    let approved = json!({"kind": "approved", "step": 1}).to_string();
+    w.put("history", json!({"job_id": id, "seq": 99, "at": ago(1), "version": 1, "actor": "web", "note": approved}));
+    assert_eq!(job(&home(&w), id)["you"]["asks"], Value::Null);
+    // 選一個：只認這次執行寫的。
+    let id = w.ids["choose"];
+    w.exec(
+        "UPDATE lines SET run = 0 WHERE job_id = ?1 AND name = 'asks'",
+        [id],
+    );
     assert_eq!(job(&home(&w), id)["you"]["asks"], Value::Null);
 
     // 四種回應都算回應過。
@@ -583,16 +608,22 @@ fn each_picking_rule_holds() {
         let sql = "SELECT max(run) FROM checks WHERE job_id = ?1";
         w.sql.query_row(sql, [id("merge")], |r| r.get(0)).unwrap()
     };
-    let check = |run: i64, place: &str, total: i64, skipped: &str| {
-        w.put("checks", json!({"job_id": id("merge"), "run": run, "place": place, "total": total, "red": "[]", "skipped": skipped, "flaky": "[]", "at": NOW}));
+    let check = |run: i64, place: &str, total: i64, skipped: &str, at: Millis| {
+        w.put("checks", json!({"job_id": id("merge"), "run": run, "place": place, "total": total, "red": "[]", "skipped": skipped, "flaky": "[]", "at": at}));
     };
-    check(last - 1, "ci", 99, r#"["a","b"]"#);
+    check(last - 1, "ci", 99, r#"["a","b"]"#, NOW);
     assert_eq!(
         at("merge", "/panel/tests/total"),
         214,
         "比較舊的執行晚寫進來，不蓋掉新的"
     );
-    check(last + 1, "ci", 300, "[]");
+    check(last + 1, "ci", 300, "[]", NOW);
+    check(last + 1, "local", 301, "[]", NOW - 1);
+    assert_eq!(
+        at("merge", "/panel/tests/total"),
+        300,
+        "同一次執行取比較晚寫的"
+    );
     assert_eq!(at("merge", "/panel/tests/total"), 300);
     assert_eq!(
         at("merge", "/panel/tests/skipped_before"),
@@ -618,6 +649,26 @@ fn each_picking_rule_holds() {
         [id("failed")],
     );
     assert_eq!(at("failed", "/panel/criteria/items/0/evidence"), "最後一次");
+
+    // 歷史裡退回原因、舊標題存成數字：照字給，不讓整包失敗。
+    w.exec(
+        "UPDATE history SET note = json_set(note, '$.from', 5) WHERE kind = 'retitled'",
+        [],
+    );
+    assert_eq!(
+        at("finished", "/job/merged_in/0/original"),
+        "5：每次回來都要重選分類"
+    );
+    w.exec(
+        "UPDATE jobs SET dropped_reason = NULL, version = version + 1 WHERE id = ?1",
+        [id("cancelled_child")],
+    );
+    let note = json!({"kind": "rejected", "step": 0, "to": null, "note": 7}).to_string();
+    w.put("history", json!({"job_id": id("cancelled_child"), "seq": 99, "at": NOW, "version": 1, "actor": "web", "note": note}));
+    assert_eq!(
+        at("child_cancelled", "/panel/summary/cancelled/0/reason"),
+        "7"
+    );
 
     // 子工作只算最近一批；程式停掉的寫 ai。
     w.exec(
@@ -677,13 +728,14 @@ fn each_picking_rule_holds() {
 
     w.put(
         "alerts",
+        json!({"kind": "upgrade", "subject": "空的", "raw": "", "since": NOW}),
+    );
+    w.put(
+        "alerts",
         json!({"kind": "upgrade", "subject": "另一版", "raw": "第二個也沒換成", "since": NOW}),
     );
     let raw = home(&w)["upgrade_raw"].as_str().unwrap().to_string();
-    assert!(
-        raw.contains("新版起不來") && raw.contains("第二個也沒換成"),
-        "{raw}"
-    );
+    assert!(raw.ends_with("少了一個資料夾；第二個也沒換成"), "{raw}");
 }
 
 /// 短句的名字照共用的那份清單；多一句、改名時這裡要跟上，不然畫面默默少一句。

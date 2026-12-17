@@ -64,10 +64,11 @@ pub fn home(reader: &Reader, now: Millis) -> Result<Value, StoreError> {
         for a in s.alerts()? {
             // 換新版沒換成只放 `upgrade_raw`，頁頂才不會同一件事寫兩行。
             if a.kind == "upgrade" {
-                upgrade_raw = Some(match upgrade_raw {
-                    Some(before) => format!("{before}；{}", a.raw),
-                    None => a.raw,
-                });
+                upgrade_raw = match upgrade_raw {
+                    _ if a.raw.is_empty() => upgrade_raw,
+                    Some(before) => Some(format!("{before}；{}", a.raw)),
+                    None => Some(a.raw),
+                };
             } else {
                 health.push(json!({"raw": a.raw, "since": a.since}));
             }
