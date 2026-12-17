@@ -149,6 +149,15 @@ export const OTHER_LABEL = {
 // 等你、沒寫在問什麼（asks 是 null）時那句。格式說明 `asks` 那格的第二份（format-sync 測試比）。
 export const NO_ASKS = 'AI 停下來了，沒寫原因；打開摘要看它做到哪';
 
+// 現在能選的是哪一題：第一題不在 held（選了、還在等 10 秒）的；全部都在等就取第一題，只拿來顯示，那時沒有 B12、B13。
+// 固定取第一題的話，會把這題的選項送給 check 指的另一題。見格式說明「held」。
+export function askedQuestion(job) {
+  const list = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
+  const qs = list(job?.you?.detail?.questions);
+  const held = new Set(list(job?.held).map((x) => x.question));
+  return qs.find((q) => !held.has(q.id)) ?? qs[0] ?? null;
+}
+
 // 一列第一行的粗字：等你的寫它在問什麼（各類有例外），其他寫標題。
 // 補資料寫「要你補一項：」接它問的那句（asks），沒有問句才接資料名（fact）：資料名是步驟表裡的代號（例如 ui），使用者看不懂。
 export function headline(job) {
@@ -166,6 +175,12 @@ export function headline(job) {
     case 'by_hand':
       if (d.local_update) return `合併好了，但你電腦上的 ${d.local_update.repo} repo 沒跟著更新`;
       break;
+    case 'choose': {
+      // asks 是第一題；第一題在等時換寫現在能選的那題，標題跟選項才對得上。
+      const q = askedQuestion(job);
+      if (q && q !== d.questions[0] && typeof q.text === 'string') return q.text;
+      break;
+    }
     case 'other':
       return own(OTHER_LABEL, y.other) ?? `等你處理（${typeof y.other === 'string' ? y.other : '沒寫種類'}）`;
     default:

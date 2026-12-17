@@ -6,7 +6,7 @@ import { h, fill, icon } from './dom.js';
 import { kindOf, slotOf } from './board.js';
 import { isNew, LOCAL_ONLY, pressable } from './rules.js';
 import {
-  childLine, clock, GLOBAL_WHY, headline, idleOf, KIND_LABEL, pickResult, prText, REVIEW_PICK, snoozeChoices, snoozeText, TRACKS, UNDECIDED_WHERE, waited, waitsText, whyText,
+  askedQuestion, childLine, clock, GLOBAL_WHY, headline, idleOf, KIND_LABEL, pickResult, prText, REVIEW_PICK, snoozeChoices, snoozeText, TRACKS, UNDECIDED_WHERE, waited, waitsText, whyText,
 } from './text.js';
 import { canPick, unpicked } from './week.js';
 import { confirmLabel, disarm, draft, isArmed, isPending, needsConfirm, press, reasonKey, resultFor, setDraft } from './act.js';
@@ -16,7 +16,6 @@ import { quizArea, quizOf } from './quiz.js';
 // 格式外的值不讓整張總表畫不出來：陣列只留物件、查表只認自己的鍵。
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
 export const handItems = (job) => objects(job.you?.detail?.items);
-export const firstQuestion = (job) => objects(job.you?.detail?.questions)[0] ?? null;
 
 // 按 Enter 等於按旁邊那顆；輸入法還在選字時的 Enter 不算。
 export const isEnter = (e) => e.key === 'Enter' && !e.isComposing && e.keyCode !== 229;
@@ -310,7 +309,7 @@ export function factInputs(job, ctx, rs) {
 function youButtons(job, ctx, rs, open) {
   switch (kindOf(job)) {
     case 'choose':
-      return objects(firstQuestion(job)?.options).map((o) =>
+      return objects(askedQuestion(job)?.options).map((o) =>
         button(ctx, rs, job, 'B12', o.recommended ? [o.text, h('em', {}, '建議')] : o.text, { cls: o.recommended ? 'rec' : 'line', key: o.key, input: { key: o.key }, okText: () => `完成：你選了「${o.text}」`, attrs: { 'data-option': o.key } }));
     case 'confirm_direction':
       return [button(ctx, rs, job, 'B57', directionLabel(job), { cls: '' })];
@@ -413,7 +412,7 @@ export function jobRow(job, slot, ctx) {
     h('span', { class: 'tx' }, tagOf(job), crumbOf(job, ctx), sentence(job, slot, ctx)),
     ...goalAndProgress(ctx, rs, job, slot));
   const extra = [];
-  const q = kind === 'choose' ? firstQuestion(job) : null;
+  const q = kind === 'choose' ? askedQuestion(job) : null;
   if (q?.due && Number.isFinite(q.due.at)) {
     const def = objects(q.options).find((o) => o.key === q.due.default)?.text;
     extra.push(h('div', { class: 'due' }, q.due.undoable === true && def ? `${clock(q.due.at, ctx.tz)} 前不回，就照「${def}」做。` : `${clock(q.due.at, ctx.tz)} 前沒回會再提醒，一直等你。`));
@@ -507,8 +506,8 @@ export function revisionRow(rev, ctx) {
 // 新工作的兩格標籤（B32，跟 B31 一起送）：[送出的代號, 畫面上的字]。格式說明「懂多少、要懂到多深」那段的第二份（format-sync 比）。
 export const KNOW = [['none', '不太懂'], ['some', '懂一些'], ['full', '懂']];
 export const DEPTH = [['skip', '不用管'], ['gist', '抓重點'], ['edit', '要能自己改'], ['deep', '懂透']];
-const KNOW_DEFAULT = 'some';
-const DEPTH_DEFAULT = 'gist';
+export const KNOW_DEFAULT = 'some';
+export const DEPTH_DEFAULT = 'gist';
 
 // 併進可以選哪幾件：本週、還沒決定、以後、暫停的工作，自己除外。
 function mergeTargets(job, ctx) {

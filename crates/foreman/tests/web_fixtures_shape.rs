@@ -273,6 +273,19 @@ fn line_with<'a>(text: &'a str, has: &str) -> &'a str {
     found[0]
 }
 
+/// 第 `q` 題有沒有 `key` 這個選項。
+fn option_of(job: &Value, q: &Value, key: Option<&Value>) -> bool {
+    let questions = job.pointer("/you/detail/questions");
+    questions
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|x| x.get("id") == Some(q))
+        .filter_map(|x| x.get("options").and_then(Value::as_array))
+        .flatten()
+        .any(|o| o.get("key").is_some() && o.get("key") == key)
+}
+
 impl Spec {
     fn from_doc(doc: &str) -> Spec {
         let page = section(doc, "## 一包首頁資料");
@@ -1597,6 +1610,8 @@ impl Checker<'_> {
                 "現在只有 B12 選項會先等 10 秒"
             } else if !asked.contains(&q) {
                 "question 不是這件還沒答的題"
+            } else if !option_of(job, q, h.pointer("/input/key")) {
+                "選的不是那題的選項"
             } else if waiting.contains(&q) {
                 "同一題最多一筆"
             } else if until.as_u64() <= self.now {
@@ -2194,6 +2209,9 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
                 j["held"][1]["question"] = json!(89)
             }),
             b("normal", Some(413), |j| j["held"][0]["until"] = json!(1)),
+            b("normal", Some(413), |j| {
+                j["held"][0]["input"]["key"] = json!("hide")
+            }),
             b("normal", Some(413), |j| {
                 j["held"][0]["button"] = json!("B13")
             }),

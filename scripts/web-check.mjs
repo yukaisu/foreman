@@ -1425,6 +1425,38 @@ async function checkFixes(browser, srvUrl, doc) {
     const ok = await page.waitForFunction(() => document.querySelector('#panel .miss span')?.textContent.startsWith('還是連不上'), null, { timeout: 3000 }).then(() => true, () => false);
     return ok ? [] : ['回報全文按〔再試一次〕後沒換成「還是連不上」開頭'];
   }, { expectNet: true });
+  // 第一題在等 10 秒、check 指到第二題：總表那列與面板都要畫第二題的選項，送出的題號與選項是同一題。
+  for (const where of ['總表', '面板']) {
+    await add(at('normal'), `第一題在等時畫第二題（${where}）`, async (page) => {
+      let want = null;
+      await page.route('**/fixtures/normal.json', async (route) => {
+        const fx = await (await route.fetch()).json();
+        const job = fx.snapshot.jobs.find((j) => j.id === 413);
+        const [first, second] = job.you.detail.questions;
+        want = { id: second.id, text: second.text, keys: second.options.map((o) => o.key) };
+        job.held = [{ ...job.held[0], question: first.id, input: { key: first.options[0].key } }];
+        job.buttons.B12.check = { question: second.id, text: second.text };
+        job.buttons.B13.check = { question: second.id };
+        await route.fulfill({ status: 200, contentType: 'application/json; charset=utf-8', body: JSON.stringify(fx) });
+      });
+      await page.reload({ waitUntil: 'load' });
+      const root = where === '總表' ? '#board [data-job="413"]' : '#panel';
+      if (where === '面板') {
+        await page.click('#board [data-job="413"] button[data-button="B10"]');
+        if (!(await panelLoaded(page, 'job:413'))) return ['413 的面板沒打開'];
+      }
+      if (!(await appear(page, `${root} button[data-button="B12"]`))) return [`${where}沒有選項按鈕`];
+      const bad = [];
+      const keys = await page.$$eval(`${root} button[data-button="B12"]`, (els) => els.map((e) => e.dataset.option));
+      if (keys.join() !== want.keys.join()) bad.push(`選項是 ${keys.join()}，第二題的是 ${want.keys.join()}`);
+      if (!(await page.textContent(root)).includes(want.text)) bad.push(`沒寫第二題的題目「${want.text}」`);
+      const sent = page.waitForRequest('**/api/press**', { timeout: 3000 }).then((r) => r.postDataJSON(), () => null);
+      await page.click(`${root} button[data-button="B12"] >> nth=0`);
+      const body = await sent;
+      if (body?.check?.question !== want.id || !want.keys.includes(body?.input?.key)) bad.push(`送出第 ${body?.check?.question} 題、選項 ${body?.input?.key}`);
+      return bad;
+    });
+  }
   // 第 12 件：初步看法確認鈕第一下的字是〔同意〕。
   await add(at('review'), '初步看法的字', async (page) => {
     await page.click('#board [data-job="460"] button[data-button="B10"]');

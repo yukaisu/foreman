@@ -15,6 +15,7 @@
 
 mod web_common;
 
+use foreman_core::said::{DEPTH, KNOW};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use web_common::{SCENARIOS, doc, fixture, repo, section};
@@ -600,6 +601,18 @@ fn every_reply_example_matches_the_table_and_its_fixture() {
             }
             if let Some(p) = held_problem(action, sent, jobs, &r["reply"]["job"]) {
                 wrong.push(format!("{at}：{p}"));
+            }
+            if action == "criteria_edit" {
+                let now = &panel["jobs"][sent["job"].to_string()]["criteria"]["version"];
+                if sent["check"]["criteria"] != *now {
+                    wrong.push(format!("{at}：check.criteria 要是面板上那一版（{now}）"));
+                }
+            }
+            for (key, codes) in [("know", KNOW), ("depth", DEPTH)] {
+                let v = &sent["input"][key];
+                if !v.is_null() && !v.as_str().is_some_and(|v| codes.contains(&v)) {
+                    wrong.push(format!("{at}：input.{key} 要送代號 {codes:?}，寫的是 {v}"));
+                }
             }
             let want_check = btn.get("check").cloned().unwrap_or(Value::Null);
             if sent["check"] != want_check {

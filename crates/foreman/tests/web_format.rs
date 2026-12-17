@@ -572,6 +572,21 @@ fn fixtures_show_every_new_row() {
             .any(|j| j["you"]["kind"] == "by_hand" && !j["you"]["detail"]["local_update"].is_null()),
         "trouble.json 要有一件合併後本機沒更新的工作（要你親手做、detail.local_update 有值）"
     );
+    // 被額度擋住那列跟「AI 在」那列結果五格一樣，拿掉哪一邊上面那支都看不出來。
+    let blocked = |name: &str| {
+        let f = fixture(name);
+        let jobs = f["snapshot"]["jobs"].as_array().unwrap();
+        jobs.iter().any(|j| !j["ai"]["blocked"].is_null())
+    };
+    let row = table_rows()
+        .into_iter()
+        .find(|r| r[0].contains("`ai.blocked`"))
+        .expect("對照表要有被額度或叫 AI 前的檢查擋住那列");
+    assert!(
+        blocked(&row[7]),
+        "{} 要有一件 ai.blocked 有值的工作",
+        row[7]
+    );
 }
 
 /// 說明裡寫的代號跟程式共用的那一份（`said.rs`、逐條結果的判定）一樣：多一個、少一個都紅。

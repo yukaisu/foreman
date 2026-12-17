@@ -9,7 +9,7 @@ import { ACTIONS, REPAIRED_TEXT, TWICE } from '../js/act.js';
 import { PAIR_FAIL, REFUSED, UNPAIRED_TEXT } from '../js/text.js';
 import { SUMMARY_KEYS } from '../js/views.js';
 import { headline, NO_ASKS, OTHER_LABEL } from '../js/text.js';
-import { DEPTH, JUST_STARTED, KNOW } from '../js/rows.js';
+import { DEPTH, DEPTH_DEFAULT, JUST_STARTED, KNOW, KNOW_DEFAULT } from '../js/rows.js';
 
 const doc = await readFile(new URL('../format/README.md', import.meta.url), 'utf8');
 
@@ -169,6 +169,9 @@ test('懂多少、要懂到多深：送出的代號與畫面上的字跟格式�
   const read = (lead) => [...line.split(lead)[1].split(/[；。]/)[0].matchAll(/`([a-z]+)` ([^、]+)/g)].map((m) => [m[1], m[2]]);
   assert.deepEqual(KNOW, read('你現在懂多少：'));
   assert.deepEqual(DEPTH, read('要懂到多深：'));
+  // 沒選就送預設：要是代號，不是畫面上的字。
+  assert.ok(KNOW.some(([code]) => code === KNOW_DEFAULT), KNOW_DEFAULT);
+  assert.ok(DEPTH.some(([code]) => code === DEPTH_DEFAULT), DEPTH_DEFAULT);
 });
 
 test('配對沒成功的三種代號與字跟「### 配對」表一樣；「沒配對」那句跟「送出與回應」表一樣', () => {
