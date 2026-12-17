@@ -149,6 +149,21 @@ export const OTHER_LABEL = {
 // 等你、沒寫在問什麼（asks 是 null）時那句。格式說明 `asks` 那格的第二份（format-sync 測試比）。
 export const NO_ASKS = 'AI 停下來了，沒寫原因；打開摘要看它做到哪';
 
+// 現在能選的是哪一題：第一題不在 held（選了、還在等 10 秒）的；全部都在等、或沒有題目是 null。
+// 固定取第一題的話，會把這題的選項送給 check 指的另一題。見格式說明「held」。
+const listOf = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
+export function askedQuestion(job) {
+  const held = new Set(listOf(job?.held).map((x) => x.question));
+  return listOf(job?.you?.detail?.questions).find((q) => !held.has(q.id)) ?? null;
+}
+
+// 對話輸入框裡的提示：有題目沒答時，打的一句先存著，不會叫醒 AI。
+export function chatHint(job) {
+  if (askedQuestion(job)) return '打字給這件的 AI；有題目還沒選，選了之後才會帶給它';
+  if (listOf(job?.you?.detail?.questions).length) return '打字給這件的 AI；等你選的送出後一起帶給它';
+  return '打字給這件的 AI；它停著也收得到，回一句就會重新開始';
+}
+
 // 一列第一行的粗字：等你的寫它在問什麼（各類有例外），其他寫標題。
 // 補資料寫「要你補一項：」接它問的那句（asks），沒有問句才接資料名（fact）：資料名是步驟表裡的代號（例如 ui），使用者看不懂。
 export function headline(job) {
@@ -166,6 +181,12 @@ export function headline(job) {
     case 'by_hand':
       if (d.local_update) return `合併好了，但你電腦上的 ${d.local_update.repo} repo 沒跟著更新`;
       break;
+    case 'choose': {
+      // 一定跟選項同一題；asks 是 AI 另外寫的一句，可能還停在前一題。
+      const q = askedQuestion(job);
+      if (typeof q?.text === 'string' && q.text.trim()) return q.text;
+      break;
+    }
     case 'other':
       return own(OTHER_LABEL, y.other) ?? `等你處理（${typeof y.other === 'string' ? y.other : '沒寫種類'}）`;
     default:
@@ -336,9 +357,9 @@ export const UNPAIRED_TEXT = '沒成功：這個瀏覽器的配對失效了，�
 
 // 配對沒成功的三種代號 → 配對列上那句。格式說明「### 配對」表的第二份（format-sync 測試比代號與原文）。
 export const PAIR_FAIL = {
-  bad_code: '沒成功：配對碼不對，看打開網頁那個終端機印的 8 位數',
-  code_used: '沒成功：這組配對碼已經配過別的瀏覽器，要再配就重開後端換一組',
-  locked: '沒成功：配對碼猜錯太多次，配對已關閉，重開後端會換一組',
+  bad_code: '沒成功：配對碼不對，看你剛才在終端機取的那 8 位數',
+  code_used: '沒成功：這組配對碼已經配過別的瀏覽器，要再配就在終端機再取一次碼',
+  locked: '沒成功：配對碼猜錯太多次，先不收新的配對；在終端機再取一次碼',
 };
 
 // 配對的回應換成 {ok, text}：成功 text 是空字串；格式外的當後端出錯。

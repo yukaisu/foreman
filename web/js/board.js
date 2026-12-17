@@ -2,6 +2,8 @@
 // 輸入一包首頁資料（格式說明「一包首頁資料」），輸出總表要畫的結構；畫成什麼樣子在 table.js、rows.js。
 // 同組怎麼排、依主線怎麼分，格式說明寫明是畫面的事；這裡的排法是計畫定的預設。
 
+import { askedQuestion } from './text.js';
+
 // 等你組由上到下的類別順序。格式說明 `you.kind` 表的第二份（format-sync 測試逐項比順序）。
 // `revision` 不是工作的類別，只用來排改版報告的位置。
 export const KIND_ORDER = [
@@ -84,7 +86,7 @@ const text = (v) => (typeof v === 'string' ? v : '');
 export function matches(job, query) {
   const q = text(query).trim().toLowerCase();
   if (!q) return true;
-  const hay = [job.title, job.you?.asks, job.stream, job.project, `#${job.id}`, job.moved_from].map(text);
+  const hay = [job.title, job.you?.asks, askedQuestion(job)?.text, job.stream, job.project, `#${job.id}`, job.moved_from].map(text);
   return hay.some((s) => s.toLowerCase().includes(q));
 }
 function revMatches(rev, query) {

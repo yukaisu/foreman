@@ -273,7 +273,7 @@ fn made1(t: &Table) -> Vec<(&'static str, Vec<Made1>)> {
     let pending = new_job(t, BTreeMap::from([("flag".to_string(), Value::Bool(true))])).unwrap();
     vec![
         (
-            "`running`＋這次執行有沒答的題（題目記的執行編號等於狀態裡現在的編號）",
+            "`running`＋這次執行有沒答的題（題目記的執行編號等於狀態裡現在的編號）；AI 已經結束也算這列，它是問完在等你",
             vec![choose],
         ),
         (

@@ -77,6 +77,10 @@ struct Spec {
     job: Vec<Field>,
     you: Vec<Field>,
     revision: Vec<Field>,
+    /// 「`accounts` 帳號」那張表。
+    account: Vec<Field>,
+    /// 整包可以整欄不給的那幾欄（「可以整欄不給的」那段第一句）；其他欄少了照樣報。
+    optional: BTreeSet<String>,
     /// 「每週功能」那節的四張表：週與目標、早會稿、記下的事每則、檢討與試行每筆。
     week: Vec<Field>,
     standup: Vec<Field>,
@@ -175,6 +179,18 @@ const CODES_IN_SENTENCES: &[(&str, &str, &str, &str)] = &[
     ("quiz.state", "### 考題", "| `state` |", "到哪一步："),
     ("quiz.verdict", "### 考題", "| `tries` |", "`verdict` 是"),
     ("course.state", "### 可以上的課", "| `state` |", "哪一種："),
+    (
+        "blocked.why",
+        "### `ai`",
+        "`blocked` 是為什麼現在沒去叫 AI",
+        "`why` 是",
+    ),
+    (
+        "usage.span",
+        "## 一包首頁資料",
+        "| `usage` |",
+        "`span` 是哪一段：",
+    ),
 ];
 
 /// 「每週功能」與「左欄清單」兩節的表：（欄位路徑的開頭、小節標題）。表頭都是「| 欄位 | 型別 | 意思 |」。
@@ -228,6 +244,25 @@ const CODE_OF: &[(&str, &str)] = &[
     ("course.state", "course.state"),
 ];
 
+/// 「一包首頁資料」那節有三張同表頭的表，照順序切開：整包的、帳號的、改版報告的。
+fn page_parts(page: &str) -> (&str, &str, &str) {
+    let (top, rest) = page
+        .split_once("**`accounts` 帳號**")
+        .expect("「一包首頁資料」那節找不到「`accounts` 帳號」那段");
+    let (accounts, revisions) = rest
+        .split_once("**`revisions` 改版報告**")
+        .expect("「一包首頁資料」那節找不到「`revisions` 改版報告」那段");
+    (top, accounts, revisions)
+}
+
+/// 「可以整欄不給的」那段第一句列的欄位。
+fn optional_columns(page: &str) -> BTreeSet<String> {
+    let line = line_with(page, "**可以整欄不給的**");
+    ticked(line.split('。').next().unwrap())
+        .into_iter()
+        .collect()
+}
+
 fn line_with<'a>(text: &'a str, has: &str) -> &'a str {
     let found: Vec<&str> = text.lines().filter(|l| l.contains(has)).collect();
     assert!(
@@ -238,13 +273,23 @@ fn line_with<'a>(text: &'a str, has: &str) -> &'a str {
     found[0]
 }
 
+/// 第 `q` 題有沒有 `key` 這個選項。
+fn option_of(job: &Value, q: &Value, key: Option<&Value>) -> bool {
+    let questions = job.pointer("/you/detail/questions");
+    questions
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|x| x.get("id") == Some(q))
+        .filter_map(|x| x.get("options").and_then(Value::as_array))
+        .flatten()
+        .any(|o| o.get("key").is_some() && o.get("key") == key)
+}
+
 impl Spec {
     fn from_doc(doc: &str) -> Spec {
         let page = section(doc, "## 一包首頁資料");
-        // 這一節有兩張同表頭的表：整包的在前，改版報告的接在「`revisions` 改版報告」那段後面。
-        let (page_top, page_revisions) = page
-            .split_once("**`revisions` 改版報告**")
-            .expect("「一包首頁資料」那節找不到「`revisions` 改版報告」那段");
+        let (page_top, page_accounts, page_revisions) = page_parts(&page);
         let job_sec = section(doc, "### 欄位");
         let you_sec = section(doc, "### `you`");
         let fixture_sec = section(doc, "## 假資料");
@@ -413,6 +458,12 @@ impl Spec {
                 &table(page_revisions, "| 欄位 | 型別 | 意思 |"),
                 None,
             ),
+            account: fields(
+                "account",
+                &table(page_accounts, "| 欄位 | 型別 | 意思 |"),
+                None,
+            ),
+            optional: optional_columns(&page),
             week: fields("week", &weekly_table(doc, "week"), None),
             standup: fields("standup", &weekly_table(doc, "standup"), None),
             note: fields("note", &weekly_table(doc, "note"), None),
@@ -474,6 +525,7 @@ enum T {
     Snapshot,
     You,
     Revision,
+    Account,
     Reply,
     /// 照「每週功能」那節的四張表查。
     Week,
@@ -510,6 +562,14 @@ const NESTED: &[(&str, T)] = &[
             ("last_output_at", Opt(&Time)),
             ("run_started_at", Opt(&Time)),
             ("doing", Opt(&Str)),
+            (
+                "blocked",
+                Opt(&Obj(&[
+                    ("why", Code("blocked.why")),
+                    ("until", Opt(&Time)),
+                    ("raw", Str),
+                ])),
+            ),
         ]),
     ),
     (
@@ -522,7 +582,30 @@ const NESTED: &[(&str, T)] = &[
     ),
     (
         "job.pr",
-        Obj(&[("number", Int), ("state", Code("pr.state"))]),
+        Obj(&[("number", Int), ("state", Code("pr.state")), ("url", Str)]),
+    ),
+    (
+        "job.held",
+        Arr(&Obj(&[
+            ("id", Int),
+            ("button", Str),
+            ("action", Code("button.action")),
+            ("question", Opt(&Int)),
+            ("input", Opt(&AnyObj)),
+            ("until", Time),
+        ])),
+    ),
+    (
+        "account.stopped",
+        Obj(&[("since", Time), ("until", Opt(&Time)), ("raw", Str)]),
+    ),
+    (
+        "account.usage",
+        Arr(&Obj(&[
+            ("span", Code("usage.span")),
+            ("used", Int),
+            ("resets_at", Opt(&Time)),
+        ])),
     ),
     (
         "job.grants",
@@ -587,6 +670,7 @@ const DETAILS: &[(&str, T)] = &[
             Arr(&Obj(&[
                 ("id", Int),
                 ("text", Str),
+                ("context", Opt(&Str)),
                 (
                     "options",
                     Arr(&Obj(&[
@@ -682,6 +766,11 @@ const OWN_CHECK: &[(&str, T, &str)] = &[
         "snapshot.revisions",
         Arr(&T::Revision),
         "照改版報告那張表查",
+    ),
+    (
+        "snapshot.accounts",
+        Arr(&T::Account),
+        "逐個照「`accounts` 帳號」那張表查",
     ),
     ("snapshot.buttons", T::Buttons, "照「按鈕」那節查"),
     ("job.buttons", T::Buttons, "照「按鈕」那節查"),
@@ -859,6 +948,15 @@ problem_kinds![
     ReportLink,
     // 工作身上的考題按鈕（B28）的 `check.quiz` 不是同一份 `quizzes` 裡這件、還沒答完的那題
     QuizLink,
+    // PR 的網址不是 GitHub 上同一號的 PR
+    PrUrl,
+    // `ai.blocked` 有值，這件卻不是在做、或 AI 其實在跑
+    BlockedBad,
+    // `held` 指到不在等的題目、同一題兩筆、按鈕沒有那個動作、已經過了時間、有在等的卻沒有 B74，
+    // 或 B12、B13 的 `check` 對到在等的那題
+    HeldBad,
+    // 讀不出來、或兩種「其他」（關卡沒標種類、要等的被取消），`buttons` 卻沒有 B23 放棄
+    NoDrop,
 ];
 
 #[derive(Debug)]
@@ -950,6 +1048,10 @@ impl Checker<'_> {
             T::Revision => {
                 let spec = self.spec;
                 self.fields(at, v, &spec.revision);
+            }
+            T::Account => {
+                let spec = self.spec;
+                self.fields(at, v, &spec.account);
             }
             T::Reply => self.reply(at, v),
             T::Week => {
@@ -1065,7 +1167,14 @@ impl Checker<'_> {
 
     fn snapshot(&mut self, at: &str, v: &Value) {
         let spec = self.spec;
-        self.fields(at, v, &spec.snapshot);
+        // 「可以整欄不給的」沒有那一欄＝還沒接上，不算少；有那一欄就照查。
+        let here: Vec<Field> = spec
+            .snapshot
+            .iter()
+            .filter(|f| !spec.optional.contains(&f.name) || v.get(&f.name).is_some())
+            .cloned()
+            .collect();
+        self.fields(at, v, &here);
         let open = v.get("buttons_open");
         let raw = v.get("buttons_off_raw");
         if let (Some(open), Some(raw)) = (open, raw)
@@ -1331,6 +1440,7 @@ impl Checker<'_> {
                 ),
             );
         }
+        self.pr_blocked_held(at, job);
         if !null("review_pick") && place != Some("this_week") {
             self.push(
                 &format!("{at}.review_pick"),
@@ -1451,6 +1561,92 @@ impl Checker<'_> {
                     &format!("{at}.waits_for.until"),
                     ProblemKind::WaitsFor,
                     "排定時間已經過了",
+                );
+            }
+        }
+    }
+
+    /// 第 4 版新加那三樣的連帶規則：PR 網址、被擋住的原因、等 10 秒的選擇。
+    fn pr_blocked_held(&mut self, at: &str, job: &Value) {
+        if let (Some(n), Some(url)) = (
+            job.pointer("/pr/number").and_then(Value::as_i64),
+            job.pointer("/pr/url").and_then(Value::as_str),
+        ) && !(url.starts_with("https://github.com/") && url.ends_with(&format!("/pull/{n}")))
+        {
+            self.push(
+                &format!("{at}.pr.url"),
+                ProblemKind::PrUrl,
+                format!("要是 GitHub 上 #{n} 的網址，寫的是 {url}"),
+            );
+        }
+        if job.pointer("/ai/blocked").is_some_and(|b| !b.is_null())
+            && (job.get("state").and_then(Value::as_str) != Some("working")
+                || job.pointer("/ai/running") == Some(&Value::Bool(true)))
+        {
+            self.push(
+                &format!("{at}.ai.blocked"),
+                ProblemKind::BlockedBad,
+                "被擋住的那件 state 是 working、running 不會是 true",
+            );
+        }
+        let code = |p: &str| job.pointer(p).and_then(Value::as_str);
+        if (code("/you/kind") == Some("unreadable")
+            || matches!(code("/you/other"), Some("gate_unknown" | "after_cancelled")))
+            && job.pointer("/buttons/B23").is_none()
+        {
+            self.push(
+                at,
+                ProblemKind::NoDrop,
+                "這一類的 buttons 一定要有 B23 放棄",
+            );
+        }
+        let held: Vec<&Value> = job
+            .get("held")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .collect();
+        let asked: Vec<&Value> = job
+            .pointer("/you/detail/questions")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|q| q.get("id"))
+            .collect();
+        let mut waiting: Vec<&Value> = Vec::new();
+        for h in &held {
+            let (Some(q), Some(until)) = (h.get("question"), h.get("until")) else {
+                continue; // 少欄位另外報
+            };
+            let why = if h.get("button").and_then(Value::as_str) != Some("B12")
+                || h.get("action").and_then(Value::as_str) != Some("question_answer")
+            {
+                "現在只有 B12 選項會先等 10 秒"
+            } else if !asked.contains(&q) {
+                "question 不是這件還沒答的題"
+            } else if !option_of(job, q, h.pointer("/input/key")) {
+                "選的不是那題的選項"
+            } else if waiting.contains(&q) {
+                "同一題最多一筆"
+            } else if until.as_u64() <= self.now {
+                "時間已經過了，該送出、不該還在"
+            } else {
+                waiting.push(q);
+                continue;
+            };
+            self.push(&format!("{at}.held"), ProblemKind::HeldBad, why);
+        }
+        if !held.is_empty() && job.pointer("/buttons/B74").is_none() {
+            self.push(at, ProblemKind::HeldBad, "有在等的，buttons 要有 B74 復原");
+        }
+        for button in ["B12", "B13"] {
+            if let Some(q) = job.pointer(&format!("/buttons/{button}/check/question"))
+                && asked.iter().find(|a| !waiting.contains(a)) != Some(&q)
+            {
+                self.push(
+                    &format!("{at}.buttons.{button}"),
+                    ProblemKind::HeldBad,
+                    format!("check.question 要是第一題還沒答、也沒在等的，寫的是 {q}"),
                 );
             }
         }
@@ -1713,7 +1909,7 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
                     .remove("recommended");
             }),
             b("planning", None, |f| {
-                f["snapshot"].as_object_mut().unwrap().remove("week");
+                f["snapshot"].as_object_mut().unwrap().remove("accounts");
             }),
             b("review", Some(418), |j| {
                 j.as_object_mut().unwrap().remove("goal");
@@ -1756,6 +1952,12 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
             }),
             b("normal", None, |f| {
                 f["snapshot"]["notes"][0]["source"] = json!("email");
+            }),
+            b("partial", Some(470), |j| {
+                j["ai"]["blocked"]["why"] = json!("tired")
+            }),
+            b("partial", None, |f| {
+                f["snapshot"]["accounts"][0]["usage"][0]["span"] = json!("month");
             }),
         ],
         OutsideWeek => vec![
@@ -1902,7 +2104,7 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
             }),
             b("act-replies", None, |f| {
                 f["replies"][1]["reply"] =
-                    json!({"format": 2, "ok": false, "error": "stale", "current_version": 5});
+                    json!({"format": 4, "ok": false, "error": "stale", "current_version": 5});
             }),
         ],
         NoTableRow => vec![
@@ -2001,6 +2203,50 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
                 }
             }),
         ],
+        PrUrl => vec![
+            b("normal", Some(416), |j| {
+                j["pr"]["url"] = json!("https://github.com/example/vfa/pull/1");
+            }),
+            b("normal", Some(416), |j| {
+                j["pr"]["url"] = json!("http://example.com/pull/233");
+            }),
+        ],
+        BlockedBad => vec![
+            b("partial", Some(470), |j| j["ai"]["running"] = json!(true)),
+            b("partial", Some(470), |j| j["state"] = json!("ai_gone")),
+        ],
+        NoDrop => vec![
+            b("trouble", Some(450), |j| {
+                j["buttons"].as_object_mut().unwrap().remove("B23");
+            }),
+            b("trouble", Some(452), |j| {
+                j["buttons"].as_object_mut().unwrap().remove("B23");
+            }),
+            b("trouble", Some(460), |j| {
+                j["buttons"].as_object_mut().unwrap().remove("B23");
+            }),
+        ],
+        HeldBad => vec![
+            b("normal", Some(413), |j| {
+                j["held"][0]["question"] = json!(999)
+            }),
+            b("normal", Some(413), |j| {
+                j["held"][1]["question"] = json!(89)
+            }),
+            b("normal", Some(413), |j| j["held"][0]["until"] = json!(1)),
+            b("normal", Some(413), |j| {
+                j["held"][0]["input"]["key"] = json!("hide")
+            }),
+            b("normal", Some(413), |j| {
+                j["held"][0]["button"] = json!("B13")
+            }),
+            b("normal", Some(413), |j| {
+                j["buttons"].as_object_mut().unwrap().remove("B74");
+            }),
+            b("normal", Some(413), |j| {
+                j["buttons"]["B12"]["check"]["question"] = json!(89);
+            }),
+        ],
     }
 }
 
@@ -2035,6 +2281,34 @@ fn broken_cases_are_caught() {
         }
     }
     assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
+/// 「可以整欄不給的」九欄：partial 那份剛好少這九欄；接上一半（有的給、有的不給）也合格；
+/// 其他欄少一欄就報。
+#[test]
+fn only_the_listed_columns_can_be_left_out() {
+    let spec = Spec::from_doc(&doc());
+    let all: BTreeSet<String> = spec.snapshot.iter().map(|f| f.name.clone()).collect();
+    assert_eq!(spec.optional.len(), 9, "{:?}", spec.optional);
+    assert!(spec.optional.is_subset(&all), "{:?}", spec.optional);
+    let partial = fixture("partial");
+    let given: BTreeSet<String> = partial["snapshot"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(&all - &given, spec.optional, "partial.json 少的欄");
+    // act-replies 那份九欄都給了空的：拿掉哪一欄都不影響別的規則，看得出是這一條放行的。
+    let full = fixture("act-replies");
+    for name in &all {
+        let mut f = full.clone();
+        f["snapshot"].as_object_mut().unwrap().remove(name);
+        let missing = check_fixture("act-replies", &f, &spec)
+            .iter()
+            .any(|p| p.kind == ProblemKind::Missing && p.at.ends_with(&format!(".{name}")));
+        assert_eq!(missing, !spec.optional.contains(name), "拿掉 {name}");
+    }
 }
 
 #[test]
@@ -2141,13 +2415,9 @@ fn nested_shapes_match_doc() {
     };
     let mut places: Vec<(String, String, T)> = Vec::new();
     let page_sec = section(&doc, "## 一包首頁資料");
-    let page_table = table(
-        page_sec
-            .split_once("**`revisions` 改版報告**")
-            .expect("「一包首頁資料」那節找不到改版報告的小標")
-            .0,
-        "| 欄位 | 型別 | 意思 |",
-    );
+    let (page_top, page_accounts, _) = page_parts(&page_sec);
+    let page_table = table(page_top, "| 欄位 | 型別 | 意思 |");
+    let account_table = table(page_accounts, "| 欄位 | 型別 | 意思 |");
     for (path, t) in NESTED {
         let weekly = WEEKLY_TABLES
             .iter()
@@ -2161,6 +2431,13 @@ fn nested_shapes_match_doc() {
                 .iter()
                 .find(|r| r[0] == format!("`{n}`"))
                 .unwrap_or_else(|| panic!("{owner} 那張表找不到 `{n}` 那列"));
+            (n, row[2].clone())
+        } else if let Some(n) = path.strip_prefix("account.") {
+            let row = account_table
+                .rows
+                .iter()
+                .find(|r| r[0] == format!("`{n}`"))
+                .unwrap_or_else(|| panic!("「`accounts` 帳號」表裡找不到 `{n}` 那列"));
             (n, row[2].clone())
         } else {
             let n = path
@@ -2247,6 +2524,7 @@ fn every_compound_field_is_covered() {
         .chain(&spec.job)
         .chain(&spec.you)
         .chain(&spec.revision)
+        .chain(&spec.account)
         .chain(&spec.week)
         .chain(&spec.standup)
         .chain(&spec.note)
@@ -2269,6 +2547,7 @@ fn every_compound_field_is_covered() {
         .iter()
         .chain(&spec.job)
         .chain(&spec.you)
+        .chain(&spec.account)
         .chain(&spec.week)
         .chain(&spec.standup)
         .chain(&spec.note)

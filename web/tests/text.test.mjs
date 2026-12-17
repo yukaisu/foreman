@@ -7,7 +7,7 @@ import { readFile } from 'node:fs/promises';
 import {
   idleOf,
   pairText,
-  ago, childLine, clock, dayLabel, goalDone, headline, idle, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
+  ago, askedQuestion, chatHint, childLine, clock, dayLabel, goalDone, headline, idle, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
   reviewSentence, snoozeChoices, snoozeText, standupHead, sysLines, unpickedNote, waited, waitsText, weekRange, whyText, quizDoneText
 } from '../js/text.js';
 
@@ -59,7 +59,7 @@ test('平常沒有系統橫條', () => {
 test('系統橫條五種條件各自出得來', () => {
   const stale = sysLines(view({ transport: 'down', snapshot: snap({ at: NOW - 3 * MIN }) }));
   assert.deepEqual(stale.map((l) => [l.kind, l.bold, l.refresh]), [['stale', '資料停在 3 分鐘前。', true]]);
-  assert.deepEqual(kinds(view({ snapshot: snap({ buttons_open: false, buttons_off_raw: '從終端機起後端時沒帶 --buttons' }) })), ['buttons_off']);
+  assert.deepEqual(kinds(view({ snapshot: snap({ buttons_open: false, buttons_off_raw: '還沒在終端機打開，或已經用指令關掉' }) })), ['buttons_off']);
   assert.deepEqual(kinds(view({ snapshot: snap({ upgrade_raw: '試跑沒過' }) })), ['upgrade']);
   const health = sysLines(view({ snapshot: snap({ health: [{ raw: '磁碟只剩 4%', since: NOW - 30 * MIN }] }) }));
   assert.equal(health[0].text, '磁碟只剩 4%（30 分鐘前開始）');
@@ -279,9 +279,9 @@ test('結果字：不認得的拒絕原因寫代號與原文，不認得的錯�
 test('配對結果字：成功空字串、三種失敗照表、沒給鑰匙與格式外的當後端出錯', () => {
   assert.deepEqual(pairText({ ok: true, key: 'k', boot: 'b' }), { ok: true, text: '' });
   assert.deepEqual(pairText({ ok: true }), { ok: false, text: '沒成功：後端出錯：沒給鑰匙' });
-  assert.deepEqual(pairText({ ok: false, error: 'bad_code' }), { ok: false, text: '沒成功：配對碼不對，看打開網頁那個終端機印的 8 位數' });
-  assert.deepEqual(pairText({ ok: false, error: 'code_used' }), { ok: false, text: '沒成功：這組配對碼已經配過別的瀏覽器，要再配就重開後端換一組' });
-  assert.deepEqual(pairText({ ok: false, error: 'locked' }), { ok: false, text: '沒成功：配對碼猜錯太多次，配對已關閉，重開後端會換一組' });
+  assert.deepEqual(pairText({ ok: false, error: 'bad_code' }), { ok: false, text: '沒成功：配對碼不對，看你剛才在終端機取的那 8 位數' });
+  assert.deepEqual(pairText({ ok: false, error: 'code_used' }), { ok: false, text: '沒成功：這組配對碼已經配過別的瀏覽器，要再配就在終端機再取一次碼' });
+  assert.deepEqual(pairText({ ok: false, error: 'locked' }), { ok: false, text: '沒成功：配對碼猜錯太多次，先不收新的配對；在終端機再取一次碼' });
   assert.deepEqual(pairText({ ok: false, error: 'toString' }), { ok: false, text: '沒成功：後端出錯：看不懂的回應（toString）' });
   assert.deepEqual(pairText(undefined), { ok: false, text: '沒成功：後端出錯：回應看不懂' });
 });
@@ -308,4 +308,24 @@ test('連不上時頁頂那條補一句：會改東西的按鈕先不能按；�
   const lines = sysLines(view({ transport: 'down', snapshot: snap({ upgrade_raw: '換不過去', health: [{ raw: '磁碟快滿', since: NOW }] }) }));
   assert.ok(lines.find((l) => l.kind === 'stale').text.endsWith('會改東西的按鈕先不能按，看東西照常。'));
   assert.deepEqual(lines.filter((l) => l.key).map((l) => l.key), ['upgrade:換不過去', 'health:磁碟快滿']);
+});
+
+test('現在能選哪一題：第一題在等 10 秒就輪到下一題，標題與對話提示跟著換；全部在等就沒有', () => {
+  const q = (id, text) => ({ id, text, options: [] });
+  const job = (held, questions = [q(88, '第一題'), q(89, '第二題')]) => ({ id: 1, title: '工作', state: 'needs_you', held: held.map((question) => ({ question })), you: { kind: 'choose', asks: 'AI 另外寫的一句', detail: { questions } } });
+  assert.equal(askedQuestion(job([])).id, 88);
+  assert.equal(headline(job([])), '第一題');
+  assert.equal(askedQuestion(job([88])).id, 89);
+  assert.equal(headline(job([88])), '第二題');
+  assert.equal(askedQuestion(job([89])).id, 88);
+  // 第一題已經答掉、asks 還沒換：標題要跟選項同一題。
+  assert.equal(headline(job([], [q(89, '第二題')])), '第二題');
+  assert.equal(askedQuestion(job([88, 89])), null);
+  // 題目字是空的：退回 AI 寫的那句，標題不留白。
+  assert.equal(headline(job([], [q(88, '  ')])), 'AI 另外寫的一句');
+  assert.equal(headline(job([88, 89])), 'AI 另外寫的一句');
+  assert.equal(askedQuestion({ you: { detail: null }, held: 'x' }), null);
+  assert.match(chatHint(job([88])), /還沒選/);
+  assert.match(chatHint(job([88, 89])), /送出後一起帶給它/);
+  assert.match(chatHint({ you: null }), /重新開始/);
 });

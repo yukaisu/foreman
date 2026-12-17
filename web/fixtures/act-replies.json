@@ -1,11 +1,11 @@
 {
-  "format": 3,
+  "format": 4,
   "scenario": "act-replies",
   "about": "按了按鈕會收到的每種回應：成功、畫面過期（版本號不對、比對值不對）、沒配對、做不了的五種原因、後端出錯",
   "now": 1796781600000,
   "transport": "up",
   "snapshot": {
-    "format": 3,
+    "format": 4,
     "at": 1796781600000,
     "boot": "b-20261209-0712",
     "paired": true,
@@ -18,6 +18,7 @@
     "web_version": "w-20261209-01",
     "upgrade_raw": null,
     "health": [],
+    "accounts": [],
     "week": null,
     "standup": null,
     "notes": [],
@@ -34,9 +35,9 @@
         "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
         "you": {"kind": "approve_plan", "blocks_ai": true, "since": 1796770800000, "asks": "計畫寫好了：庫存從門市系統每小時抓一次，要核准嗎？", "other": null, "more": [], "detail": null},
-        "waits_for": null, "ai": {"running": false, "last_output_at": 1796770680000, "run_started_at": null, "doing": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": 1796770680000, "run_started_at": null, "doing": null, "blocked": null},
         "snooze": null, "progress": {"track": "work", "at": 1}, "pr": null,
-        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -49,9 +50,9 @@
         "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
         "place": "this_week", "place_since": 1796709600000, "state": "not_started",
         "you": null,
-        "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null},
         "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null,
-        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -64,9 +65,9 @@
         "kind": "work", "parent": null, "children": null, "created_at": 1796004000000,
         "place": "this_week", "place_since": 1796349600000, "state": "finished",
         "you": null,
-        "waits_for": null, "ai": {"running": false, "last_output_at": 1796688000000, "run_started_at": null, "doing": null},
-        "snooze": null, "progress": {"track": "work", "at": 4}, "pr": {"number": 231, "state": "merged"},
-        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": 1796688000000, "run_started_at": null, "doing": null, "blocked": null},
+        "snooze": null, "progress": {"track": "work", "at": 4}, "pr": {"number": 231, "state": "merged", "url": "https://github.com/example/findmybook/pull/231"},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
         "intended": "書目頁的圖片捲到才載入，首頁開得比較快", "delivered": "書目頁圖片捲到才載入，首屏載入從 2.8 秒降到 1.9 秒",
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -79,9 +80,9 @@
     {
       "button": "B33",
       "job": 421,
-      "sent": {"format": 3, "button": "B33", "action": "job_start", "job": 421, "version": 2, "check": null, "input": null},
+      "sent": {"format": 4, "button": "B33", "action": "job_start", "job": 421, "version": 2, "check": null, "input": null},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 421, "version": 3, "changed_at": 1796781602000,
@@ -89,9 +90,9 @@
           "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
           "place": "this_week", "place_since": 1796709600000, "state": "working",
           "you": null,
-          "waits_for": null, "ai": {"running": true, "last_output_at": null, "run_started_at": 1796781600000, "doing": null},
+          "waits_for": null, "ai": {"running": true, "last_output_at": null, "run_started_at": 1796781600000, "doing": null, "blocked": null},
           "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null,
-          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -103,62 +104,62 @@
     {
       "button": "B08",
       "job": null,
-      "sent": {"format": 3, "button": "B08", "action": "seen_all", "job": null, "version": null, "check": null, "input": null},
-      "reply": {"format": 3, "ok": true, "job": null}
+      "sent": {"format": 4, "button": "B08", "action": "seen_all", "job": null, "version": null, "check": null, "input": null},
+      "reply": {"format": 4, "ok": true, "job": null}
     },
     {
       "button": "B14",
       "job": 412,
-      "sent": {"format": 3, "button": "B14", "action": "plan_approve", "job": 412, "version": 6, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}, "input": null},
-      "reply": {"format": 3, "ok": false, "error": "stale", "current_version": 7}
+      "sent": {"format": 4, "button": "B14", "action": "plan_approve", "job": 412, "version": 6, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}, "input": null},
+      "reply": {"format": 4, "ok": false, "error": "stale", "current_version": 7}
     },
     {
       "button": "B14",
       "job": 412,
-      "sent": {"format": 3, "button": "B14", "action": "plan_approve", "job": 412, "version": 7, "check": {"plan": "0000aaaa", "review": "a01b77e3"}, "input": null},
-      "reply": {"format": 3, "ok": false, "error": "stale", "current_version": 7}
+      "sent": {"format": 4, "button": "B14", "action": "plan_approve", "job": 412, "version": 7, "check": {"plan": "0000aaaa", "review": "a01b77e3"}, "input": null},
+      "reply": {"format": 4, "ok": false, "error": "stale", "current_version": 7}
     },
     {
       "button": "B14",
       "job": 412,
-      "sent": {"format": 3, "button": "B14", "action": "plan_approve", "job": 412, "version": 7, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}, "input": null},
-      "reply": {"format": 3, "ok": false, "error": "not_paired"}
+      "sent": {"format": 4, "button": "B14", "action": "plan_approve", "job": 412, "version": 7, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}, "input": null},
+      "reply": {"format": 4, "ok": false, "error": "not_paired"}
     },
     {
       "button": "B21",
       "job": 412,
-      "sent": {"format": 3, "button": "B21", "action": "job_retry", "job": 412, "version": 7, "check": null, "input": null},
-      "reply": {"format": 3, "ok": false, "error": "refused", "reason": "not_now", "raw": "現在的狀態不收這種事"}
+      "sent": {"format": 4, "button": "B21", "action": "job_retry", "job": 412, "version": 7, "check": null, "input": null},
+      "reply": {"format": 4, "ok": false, "error": "refused", "reason": "not_now", "raw": "現在的狀態不收這種事"}
     },
     {
       "button": "B33",
       "job": 405,
-      "sent": {"format": 3, "button": "B33", "action": "job_start", "job": 405, "version": 15, "check": null, "input": null},
-      "reply": {"format": 3, "ok": false, "error": "refused", "reason": "finished", "raw": "工作已經做完或取消"}
+      "sent": {"format": 4, "button": "B33", "action": "job_start", "job": 405, "version": 15, "check": null, "input": null},
+      "reply": {"format": 4, "ok": false, "error": "refused", "reason": "finished", "raw": "工作已經做完或取消"}
     },
     {
       "button": "B23",
       "job": 421,
-      "sent": {"format": 3, "button": "B23", "action": "place_drop", "job": 421, "version": 3, "check": null, "input": {"reason": "不做了"}},
-      "reply": {"format": 3, "ok": false, "error": "refused", "reason": "in_progress", "raw": "這件有別的動作還在做"}
+      "sent": {"format": 4, "button": "B23", "action": "place_drop", "job": 421, "version": 3, "check": null, "input": {"reason": "不做了"}},
+      "reply": {"format": 4, "ok": false, "error": "refused", "reason": "in_progress", "raw": "這件有別的動作還在做"}
     },
     {
       "button": "B14",
       "job": 412,
-      "sent": {"format": 3, "button": "B14", "action": "plan_approve", "job": 412, "version": 7, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}, "input": null},
-      "reply": {"format": 3, "ok": false, "error": "refused", "reason": "buttons_off", "raw": "網頁按鈕沒開：後端不是從終端機起的"}
+      "sent": {"format": 4, "button": "B14", "action": "plan_approve", "job": 412, "version": 7, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}, "input": null},
+      "reply": {"format": 4, "ok": false, "error": "refused", "reason": "buttons_off", "raw": "網頁按鈕沒開：還沒在終端機打開，或已經用指令關掉"}
     },
     {
       "button": "B12",
       "job": 412,
-      "sent": {"format": 3, "button": "B12", "action": "question_answer", "job": 412, "version": 7, "check": {"question": 88, "text": "價格比對要含運費嗎？"}, "input": {"key": "c"}},
-      "reply": {"format": 3, "ok": false, "error": "refused", "reason": "failed", "raw": "補的資料不對：選項 c 不在這題的選項裡"}
+      "sent": {"format": 4, "button": "B12", "action": "question_answer", "job": 412, "version": 7, "check": {"question": 88, "text": "價格比對要含運費嗎？"}, "input": {"key": "c"}},
+      "reply": {"format": 4, "ok": false, "error": "refused", "reason": "failed", "raw": "補的資料不對：選項 c 不在這題的選項裡"}
     },
     {
       "button": "B14",
       "job": 412,
-      "sent": {"format": 3, "button": "B14", "action": "plan_approve", "job": 412, "version": 7, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}, "input": null},
-      "reply": {"format": 3, "ok": false, "error": "server", "raw": "寫入資料檔的執行緒已經結束，這次沒有寫"}
+      "sent": {"format": 4, "button": "B14", "action": "plan_approve", "job": 412, "version": 7, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}, "input": null},
+      "reply": {"format": 4, "ok": false, "error": "server", "raw": "寫入資料檔的執行緒已經結束，這次沒有寫"}
     }
   ]
 }

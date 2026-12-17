@@ -91,10 +91,10 @@ function recordFetch(text, { down = false } = {}) {
 
 test('送按鈕：POST api/press，帶這頁的情境名與 JSON 內容；回應原樣解開', async () => {
   const { load, act } = await fresh();
-  const calls = recordFetch('{"format":3,"ok":true,"job":null}');
+  const calls = recordFetch('{"format":4,"ok":true,"job":null}');
   await load('?f=trouble');
-  const body = { format: 3, button: 'B08', action: 'seen_all', job: null, version: null, check: null, input: null };
-  assert.deepEqual(await act(body), { format: 3, ok: true, job: null });
+  const body = { format: 4, button: 'B08', action: 'seen_all', job: null, version: null, check: null, input: null };
+  assert.deepEqual(await act(body), { format: 4, ok: true, job: null });
   const last = calls.at(-1);
   assert.equal(last.path, 'api/press?f=trouble');
   assert.equal(last.init.method, 'POST');
@@ -149,9 +149,9 @@ test('假資料：送出成功回來的那件，重抓時疊回去；失敗的�
   const { load, act } = await fresh();
   const snap = { at: 1, web_version: 'w1', jobs: [{ id: 1, version: 1, title: '舊' }, { id: 2, version: 1 }] };
   const replies = [
-    { format: 3, ok: true, job: { id: 1, version: 2, title: '新' } },
-    { format: 3, ok: false, error: 'refused', job: { id: 2, version: 9 } },
-    { format: 3, ok: true, job: { id: 7, version: 1 } },
+    { format: 4, ok: true, job: { id: 1, version: 2, title: '新' } },
+    { format: 4, ok: false, error: 'refused', job: { id: 2, version: 9 } },
+    { format: 4, ok: true, job: { id: 7, version: 1 } },
   ];
   const files = { 'fixtures/index.json': ['planning', 'review'], 'fixtures/planning.json': { ...FX, snapshot: snap }, 'fixtures/review.json': { ...FX, snapshot: snap } };
   globalThis.fetch = async (path, init) => {
@@ -160,7 +160,7 @@ test('假資料：送出成功回來的那件，重抓時疊回去；失敗的�
     return { ok: true, status: 200, json: async () => structuredClone(files[path]) };
   };
   await load('?f=planning');
-  for (let i = 0; i < 3; i++) await act({ format: 3 });
+  for (let i = 0; i < 3; i++) await act({ format: 4 });
   const v = await load('?f=planning');
   assert.deepEqual(v.snapshot.jobs.map((j) => [j.id, j.version]), [[1, 2], [2, 1], [7, 1]]);
   assert.equal(v.snapshot.jobs[0].title, '新');
@@ -235,7 +235,7 @@ afterEach(() => {
 });
 
 // 照網址回：整包、配對、送按鈕各給一份。
-function pairFetch({ snapshot, pairReply = null, pressReply = { format: 3, ok: true, job: null } }) {
+function pairFetch({ snapshot, pairReply = null, pressReply = { format: 4, ok: true, job: null } }) {
   const calls = [];
   globalThis.fetch = async (path, init = {}) => {
     calls.push({ path, init });
@@ -248,17 +248,17 @@ function pairFetch({ snapshot, pairReply = null, pressReply = { format: 3, ok: t
 }
 const SNAP = { at: 1, boot: 'b1', paired: false, buttons_open: true, jobs: [] };
 
-test('配對：送 api/pair 帶碼；成功存鑰匙與開機編號，之後送按鈕與讀整包都帶 X-Now-Key，開發時整包疊成已配對', async () => {
+test('配對：送 api/pair 帶碼；成功存鑰匙，之後送按鈕與讀整包都帶 X-Now-Key，開發時整包疊成已配對', async () => {
   const ls = fakeStorage();
   const { load, pair, act } = await fresh();
-  const calls = pairFetch({ snapshot: SNAP, pairReply: { format: 3, ok: true, key: 'k1', boot: 'b1' } });
+  const calls = pairFetch({ snapshot: SNAP, pairReply: { format: 4, ok: true, key: 'k1', boot: 'b1' } });
   assert.equal((await load('?f=unpaired')).snapshot.paired, false);
-  assert.deepEqual(await pair('00000000'), { format: 3, ok: true, key: 'k1', boot: 'b1' });
+  assert.deepEqual(await pair('00000000'), { format: 4, ok: true, key: 'k1', boot: 'b1' });
   const sent = calls.at(-1);
   assert.equal(sent.path, 'api/pair?f=unpaired');
   assert.equal(sent.init.method, 'POST');
   assert.deepEqual(JSON.parse(sent.init.body), { code: '00000000' });
-  assert.deepEqual([ls.get('foreman.key.v1'), ls.get('foreman.boot.v1')], ['k1', 'b1']);
+  assert.deepEqual([...ls], [['foreman.key.v1', 'k1']]);
   assert.equal((await load('?f=unpaired')).snapshot.paired, true);
   assert.equal(calls.at(-1).init.headers['X-Now-Key'], 'k1');
   await act({});
@@ -268,37 +268,38 @@ test('配對：送 api/pair 帶碼；成功存鑰匙與開機編號，之後送�
 test('配對：碼不對不存任何東西，回應原樣', async () => {
   const ls = fakeStorage();
   const { pair } = await fresh();
-  pairFetch({ snapshot: SNAP, pairReply: { format: 3, ok: false, error: 'bad_code' } });
-  assert.deepEqual(await pair('1'), { format: 3, ok: false, error: 'bad_code' });
+  pairFetch({ snapshot: SNAP, pairReply: { format: 4, ok: false, error: 'bad_code' } });
+  assert.deepEqual(await pair('1'), { format: 4, ok: false, error: 'bad_code' });
   assert.equal(ls.size, 0);
 });
 
 test('送按鈕回 not_paired：只清送出去那把；另一個分頁剛換的新鑰匙不清；之後整包疊成沒配對', async () => {
-  const ls = fakeStorage({ 'foreman.key.v1': 'old', 'foreman.boot.v1': 'b1' });
+  const ls = fakeStorage({ 'foreman.key.v1': 'old' });
   const { act } = await fresh();
   pairFetch({ snapshot: { ...SNAP, paired: true }, pressReply: () => {
     // 送出之後、回來之前，別的分頁配好換了新鑰匙。
     ls.set('foreman.key.v1', 'new');
-    return { format: 3, ok: false, error: 'not_paired' };
+    return { format: 4, ok: false, error: 'not_paired' };
   } });
   await act({});
   assert.equal(ls.get('foreman.key.v1'), 'new', '別的分頁剛存的新鑰匙不能被清掉');
   const m2 = await fresh();
-  fakeStorage({ 'foreman.key.v1': 'old', 'foreman.boot.v1': 'b1' });
-  pairFetch({ snapshot: { ...SNAP, paired: true, boot: 'b1' }, pressReply: { format: 3, ok: false, error: 'not_paired' } });
+  fakeStorage({ 'foreman.key.v1': 'old' });
+  pairFetch({ snapshot: { ...SNAP, paired: true, boot: 'b1' }, pressReply: { format: 4, ok: false, error: 'not_paired' } });
   await m2.act({});
   assert.equal(globalThis.localStorage.getItem('foreman.key.v1'), null, '送出去那把要清');
-  assert.equal(globalThis.localStorage.getItem('foreman.boot.v1'), null);
   assert.equal((await m2.load('?f=unpaired')).snapshot.paired, false, '假資料寫 paired: true，被回過 not_paired 就當沒配');
 });
 
-test('整包的開機編號跟存的不同（後端重開過）：丟掉存的鑰匙，不當已配對', async () => {
-  const ls = fakeStorage({ 'foreman.key.v1': 'k1', 'foreman.boot.v1': 'b0' });
+test('後端重開過（整包的開機編號換了）：鑰匙留著、照樣算配過', async () => {
+  const ls = fakeStorage({ 'foreman.key.v1': 'k1' });
   const { load } = await fresh();
-  pairFetch({ snapshot: SNAP });
-  assert.equal((await load('?f=unpaired')).snapshot.paired, false);
-  assert.equal(ls.has('foreman.key.v1'), false);
-  assert.equal(ls.has('foreman.boot.v1'), false);
+  for (const boot of ['b1', 'b2']) {
+    const calls = pairFetch({ snapshot: { ...SNAP, boot } });
+    assert.equal((await load('?f=unpaired')).snapshot.paired, true, boot);
+    assert.equal(calls.at(-1).init.headers['X-Now-Key'], 'k1', boot);
+  }
+  assert.equal(ls.get('foreman.key.v1'), 'k1');
 });
 
 test('沒有 localStorage（node、或瀏覽器擋了）：當沒鑰匙，照常讀與送', async () => {

@@ -64,12 +64,21 @@ export const ACTIONS = {
   B67: ['upgrade_pick'],
   B68: ['week_plan_open'],
   B69: ['week_review_open'],
+  B70: ['plan_return'],
+  B71: ['criteria_edit'],
+  B72: ['start_anyway'],
+  B73: ['gate_pass'],
+  B74: ['press_undo'],
 };
 
 // 要按兩下的：表裡「兩次」是「是」的列。同一顆另有「否」的列時寫「編號 選項字」（B44 只有放棄那列要兩下）。
-export const TWICE = new Set(['B14', 'B19', 'B23', 'B24', 'B26', 'B51', 'B44 放棄']);
+export const TWICE = new Set(['B14', 'B19', 'B23', 'B24', 'B26', 'B51', 'B70', 'B44 放棄']);
 // 第一下之後等第二下多久；過了變回原字。照舊 now 看板。
 export const ARM_MS = 3000;
+// 選完一題，同一個位置馬上換成下一題的選項：成功之後這麼久內不收同一件的 B12，連按兩下的第二下才不會答到下一題。
+// 數字的由來與什麼時候改，見格式說明「held」。
+export const NEXT_QUESTION_MS = 600;
+let answered = null; // 上一次選成功的是哪一件、什麼時候
 
 const isTwice = (code, variant) => TWICE.has(code) || (variant != null && TWICE.has(`${code} ${variant}`));
 
@@ -164,6 +173,7 @@ export async function press(me) {
   const action = actionOf(me.code, me.action);
   const id = idOf(me);
   if (pending.has(id)) return 'busy';
+  if (me.code === 'B12' && answered && answered.job === me.job?.id && deps.now() - answered.at < NEXT_QUESTION_MS) return 'busy';
   const twice = isTwice(me.code, me.variant);
   let reason = null;
   if (me.reason) {
@@ -196,7 +206,7 @@ export async function press(me) {
   if (armed?.id === id) armed = null;
 
   const job = me.job ?? null;
-  const body = { format: 3, button: me.code, action, job: job ? job.id : null, version: job ? job.version : null, check: me.check ?? null, input };
+  const body = { format: 4, button: me.code, action, job: job ? job.id : null, version: job ? job.version : null, check: me.check ?? null, input };
   const key = scopeOf(me);
   pending.add(id);
   for (const [k, r] of results) if (k !== key && r.phase === 'ok') results.delete(k);
@@ -244,6 +254,7 @@ export async function press(me) {
     deps.redraw();
     return 'bad';
   }
+  if (me.code === 'B12') answered = { job: me.job?.id, at: deps.now() };
   drafts.delete(reasonKey(me));
   for (const k of me.draftKeys ?? []) drafts.delete(k);
   // 回來的那件先換進手上那包（重抓失敗時那件至少是新的）。平常模式到此為止（回報、考題那幾個動作例外，見 OUTER）；規劃中、回顧中再重抓整包：
@@ -274,4 +285,5 @@ export function resetAct() {
   results.clear();
   drafts.clear();
   armed = null;
+  answered = null;
 }

@@ -4,18 +4,18 @@
 import { h, fill, icon, okSrc } from './dom.js';
 import { kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { childLine, clock, headline, KIND_LABEL, prText, snoozeText, waitsText } from './text.js';
+import { askedQuestion, chatHint, childLine, clock, headline, KIND_LABEL, prText, snoozeText, waitsText } from './text.js';
 import { draft, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, panel as getPanel } from './source.js';
 import {
-  button, byHandList, checkbox, directionLabel, factInputs, firstQuestion, handItems, newJobActs, quizToggle, rowState, snoozeArea, stateIcon, whyLine, workButtons,
+  button, byHandList, checkbox, directionLabel, factInputs, handItems, newJobActs, quizToggle, rowState, snoozeArea, stateIcon, whyLine, workButtons,
 } from './rows.js';
 import { quizArea, quizOf } from './quiz.js';
 import { pickerBack } from './picker.js';
 
 // 面板摘要的十三個欄位：格式說明「面板的摘要」表的第二份（format-sync 測試比）。
-export const SUMMARY_KEYS = ['want', 'how', 'not_doing', 'review_note', 'outcome', 'changes', 'checks', 'context', 'take', 'report', 'cancelled', 'others', 'steps'];
+export const SUMMARY_KEYS = ['want', 'how', 'not_doing', 'review_note', 'outcome', 'changes', 'checks', 'take', 'report', 'cancelled', 'others', 'steps', 'did'];
 
 // openList：打開左欄某一類清單（lists.js 的 openList；由 main.js 交進來，這支不 import lists.js，免得兩支互相 import）。
 // flashLine：總表某一行亮一下（table.js 的 flashLine；同上由 main.js 交進來）。
@@ -193,8 +193,8 @@ function summaryBody(job, data, ctx) {
       rows.push(kv('原本想做', planned), kv('做出了', job.delivered), kv('改了什麼', S.changes), kv('檢查', S.checks), kv('PR', prLine(job)));
       break;
     case 'choose': {
-      const q = firstQuestion(job);
-      rows.push(kv('在問什麼', q?.text ?? asks), kv('背景', S.context));
+      const q = askedQuestion(job);
+      rows.push(kv('在問什麼', str(q?.text) ?? asks), kv('背景', q?.context));
       for (const o of objects(q?.options)) rows.push(kv(o.recommended ? `${o.text}（建議）` : o.text, o.outcome ?? '選了會怎樣，AI 沒寫'));
       if (q?.due && Number.isFinite(q.due.at)) {
         const def = objects(q.options).find((o) => o.key === q.due.default)?.text;
@@ -312,7 +312,7 @@ function actionFoot(job, ctx) {
       line.push(b('B26', '退回去修', { reason: true }));
       break;
     case 'choose':
-      for (const o of objects(firstQuestion(job)?.options)) line.push(b('B12', o.recommended ? [o.text, h('em', {}, '建議')] : o.text, { cls: o.recommended ? 'rec' : 'line', key: o.key, input: { key: o.key }, okText: () => `完成：你選了「${o.text}」`, attrs: { 'data-option': o.key } }));
+      for (const o of objects(askedQuestion(job)?.options)) line.push(b('B12', o.recommended ? [o.text, h('em', {}, '建議')] : o.text, { cls: o.recommended ? 'rec' : 'line', key: o.key, input: { key: o.key }, okText: () => `完成：你選了「${o.text}」`, attrs: { 'data-option': o.key } }));
       line.push(b('B13', '再討論', { input: { on: true }, onOk: () => showTab('chat') }));
       break;
     case 'mockup': {
@@ -330,7 +330,7 @@ function actionFoot(job, ctx) {
         draftKeys: [k],
         onOk: () => {
           const entry = cache.get(`job:${job.id}`);
-          if (said && entry?.state === 'ok' && Array.isArray(entry.data.chat)) entry.data.chat.push({ who: 'you', at: deps.getView()?.now ?? null, text: said });
+          if (said && entry?.state === 'ok' && Array.isArray(entry.data.chat)) entry.data.chat.push({ who: 'you', at: deps.getView()?.now ?? null, text: said, read: false });
           showTab('chat');
         },
       }));
@@ -434,12 +434,12 @@ function chatFoot(job, ctx, key) {
     onOk: () => {
       // 送出成功先接在最後；下次打開面板重抓時以後端為準。
       const entry = cache.get(key);
-      if (entry?.state === 'ok' && Array.isArray(entry.data.chat)) entry.data.chat.push({ who: 'you', at: deps.getView()?.now ?? null, text: sent });
+      if (entry?.state === 'ok' && Array.isArray(entry.data.chat)) entry.data.chat.push({ who: 'you', at: deps.getView()?.now ?? null, text: sent, read: false });
     },
   });
   if (!send) return rs.res.textContent ? h('div', { class: 'r' }, rs.res) : null;
   return [
-    textBox(k, '打字給這件的 AI', '打字給這件的 AI；它停著也收得到，回一句就會重新開始'),
+    textBox(k, '打字給這件的 AI', chatHint(job)),
     h('div', { class: 'r' }, whyLine(rs), rs.res, h('span', { class: 'sp' }), send),
     rs.below,
   ];

@@ -34,11 +34,10 @@ async function call(path, init = {}, timeoutMs = PRESS_TIMEOUT_MS) {
 }
 
 // ---- 配對 ----
-// 照格式說明「送出與回應」底下「配對」那節、照 now 的做法：鑰匙與後端開機編號存在瀏覽器，送按鈕、讀整包都帶 X-Now-Key；
-// 整包的 boot 跟存的不同就丟鑰匙；收到 not_paired 只清送出去那把（別的分頁剛配好的新鑰匙不動）。
+// 照格式說明「送出與回應」底下「配對」那節：鑰匙存在瀏覽器，送按鈕、讀整包都帶 X-Now-Key；後端重開過鑰匙照樣有效，
+// 帶著鑰匙讀回來的 paired 是 false 才丟（假資料的 paired 是寫死的，所以這支不做，見 load 末段）；收到 not_paired 只清送出去那把（別的分頁剛配好的新鑰匙不動）。
 // node 單元測試也會載入這支，那裡沒有 localStorage：讀寫一律包 try，拿不到當沒鑰匙。
 const KEYK = 'foreman.key.v1';
-const BOOTK = 'foreman.boot.v1';
 const store = () => {
   try {
     return globalThis.localStorage ?? null;
@@ -46,37 +45,31 @@ const store = () => {
     return null;
   }
 };
-function stored() {
+function storedKey() {
   try {
-    const ls = store();
-    return { key: ls?.getItem(KEYK) ?? null, boot: ls?.getItem(BOOTK) ?? null };
+    return store()?.getItem(KEYK) ?? null;
   } catch {
-    return { key: null, boot: null };
+    return null;
   }
 }
-// 存的鑰匙仍是 key 才刪（鑰匙與開機編號一起）。
+// 存的鑰匙仍是 key 才刪。
 function dropStored(key) {
   try {
     const ls = store();
-    if (key && ls?.getItem(KEYK) === key) {
-      ls.removeItem(KEYK);
-      ls.removeItem(BOOTK);
-    }
+    if (key && ls?.getItem(KEYK) === key) ls.removeItem(KEYK);
   } catch {}
 }
 const keyHeader = (key) => (key ? { 'X-Now-Key': key } : {});
 // 開發用：這頁送按鈕被回過 not_paired、鑰匙清掉了。假資料檔的 paired 不會跟著變，load() 照這個疊成 false（見 load 末段）。
 let lostKey = false;
 
-// 送配對碼：成功就存鑰匙與開機編號（先鑰匙後編號：別的分頁在兩次寫入之間讀到「新鑰匙＋舊編號」不會接手）。
+// 送配對碼：成功就存鑰匙。
 // 回後端的回應原樣（字由 text.js 的 pairText 組）；連不上丟例外。
 export async function pair(code) {
   const reply = await call('api/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) });
   if (reply?.ok === true && typeof reply.key === 'string' && reply.key) {
     try {
-      const ls = store();
-      ls?.setItem(KEYK, reply.key);
-      if (typeof reply.boot === 'string') ls?.setItem(BOOTK, reply.boot);
+      store()?.setItem(KEYK, reply.key);
     } catch {}
     lostKey = false;
   }
@@ -94,7 +87,7 @@ const listActs = new Map();
 // 按鈕送出：body 照格式說明「送出與回應」。
 export async function act(body) {
   // 送出去的是哪一把：回來之前別的分頁可能已經存了新的。
-  const sent = stored().key;
+  const sent = storedKey();
   const reply = await call('api/press', { method: 'POST', headers: { 'Content-Type': 'application/json', ...keyHeader(sent) }, body: JSON.stringify(body) });
   if (reply?.ok === false && reply.error === 'not_paired') {
     dropStored(sent);
@@ -181,7 +174,7 @@ export function file(job, name) {
 
 // 讀整包：跟送按鈕一樣等 15 秒沒回當連不上，〔重新整理〕不會卡在「處理中…」。
 async function getJson(path) {
-  const res = await fetch(path, { cache: 'no-store', headers: keyHeader(stored().key), signal: AbortSignal.timeout(PRESS_TIMEOUT_MS) });
+  const res = await fetch(path, { cache: 'no-store', headers: keyHeader(storedKey()), signal: AbortSignal.timeout(PRESS_TIMEOUT_MS) });
   if (!res.ok) throw new Error(`${path}：${res.status}`);
   return res.json();
 }
@@ -217,14 +210,10 @@ export async function load(search) {
     return down('unreachable');
   }
   let snapshot = fx.snapshot ? applyLists(listActs.get(name), { snapshot: overlay(fx.snapshot, name) }).snapshot : null;
-  // 後端重開過（整包的開機編號跟存的不同）：存的鑰匙沒用了，丟掉。
-  const mine = stored();
-  if (mine.key && typeof snapshot?.boot === 'string' && mine.boot !== snapshot.boot) dropStored(mine.key);
-  // 開發用：假資料檔的 paired 是寫死的。手上有這次開機的鑰匙就當配過；這頁被回過 not_paired 就當沒配。
-  // 跟 applied 一樣，接上真後端整段拿掉（真的後端照帶來的鑰匙自己給 paired）。
+  // 開發用：假資料檔的 paired 是寫死的。手上有鑰匙就當配過；這頁被回過 not_paired 就當沒配。
+  // 跟 applied 一樣，接上真後端整段拿掉，換成「帶著鑰匙讀回來 paired 是 false 就丟掉那把」（真的後端照帶來的鑰匙自己給 paired）。
   if (snapshot) {
-    const now = stored();
-    if (now.key && now.boot === snapshot.boot) snapshot = { ...snapshot, paired: true };
+    if (storedKey()) snapshot = { ...snapshot, paired: true };
     else if (lostKey) snapshot = { ...snapshot, paired: false };
   }
   return { transport: fx.transport === 'up' ? 'up' : 'down', now: fx.now, snapshot, error: null };

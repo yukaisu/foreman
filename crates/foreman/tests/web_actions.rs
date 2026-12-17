@@ -6,7 +6,7 @@
 //! `check` 跟假資料裡那件一樣（記下的事、檢討與試行的按鈕到那一則找；回報、考題先找工作、工作身上沒有就照
 //! `check.report`、`check.quiz` 到整包 `reports`、`quizzes` 找；每日整理照 `input.item` 到面板假資料的 `digests` 找）、
 //! 回來的版本號照表加一或不變；
-//! B41、B45 的件號清單跟同一份檔對得上；
+//! B41、B45 的件號清單跟同一份檔對得上；選項與復原的範例回來的 `held` 多一筆、少一筆；改版報告面板那幾顆的 `check`；
 //! 範例欄寫「有」的動作都有成功的例子；〔開始〕兩種結果都有例子。
 //! 保護不到：後端真的照表做事（後端還沒寫）；`input` 每欄值的型別；退與兩次抄得對不對——正本是
 //! 《版面規格》第 9 節，不在這個 repo，靠改表時逐列對照與審查；成功範例回來那件除了版本號以外改得合不合理；
@@ -15,6 +15,7 @@
 
 mod web_common;
 
+use foreman_core::said::{DEPTH, KNOW};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use web_common::{SCENARIOS, doc, fixture, repo, section};
@@ -376,6 +377,79 @@ fn page_item<'a>(
         .ok_or_else(|| format!("{action} 的 input.{key} 是 {id}，整包的 {list} 裡找不到那一則"))
 }
 
+/// 選了先等 10 秒、按〔復原〕收回：成功後回來那件的 `held` 要跟著多一筆、少一筆，`question` 與選的也要對。
+fn held_problem(action: &str, sent: &Value, jobs: &[Value], back: &Value) -> Option<String> {
+    let ids = |j: &Value| -> BTreeSet<i64> {
+        j["held"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|h| h["id"].as_i64())
+            .collect()
+    };
+    let before = ids(jobs.iter().find(|j| j["id"] == sent["job"])?);
+    let after = ids(back);
+    match action {
+        "question_answer" => {
+            let new: Vec<&Value> = back["held"]
+                .as_array()?
+                .iter()
+                .filter(|h| h["id"].as_i64().is_some_and(|i| !before.contains(&i)))
+                .collect();
+            let ok = new.len() == 1
+                && before.is_subset(&after)
+                && new[0]["question"] == sent["check"]["question"]
+                && new[0]["input"] == sent["input"];
+            (!ok).then(|| "選了之後 held 要剛好多一筆、是送出的那題與那個選項".to_string())
+        }
+        "press_undo" => {
+            let id = sent["input"]["held"].as_i64()?;
+            let want: BTreeSet<i64> = before.iter().copied().filter(|i| *i != id).collect();
+            (!before.contains(&id) || after != want)
+                .then(|| format!("復原的那筆 {id} 本來要在 held、回來只少它一筆"))
+        }
+        _ => None,
+    }
+}
+
+/// 改版報告面板那幾顆（B61、B62、B67）的 `check` 欄名跟動作表一樣，值指到自己那份報告與它的修改次數。
+#[test]
+fn revision_panel_buttons_match_the_table() {
+    let rows = action_rows();
+    let mut seen = BTreeSet::new();
+    let mut wrong = Vec::new();
+    for name in SCENARIOS {
+        let p = panels(name);
+        for (id, panel) in p["revisions"].as_object().into_iter().flatten() {
+            let items = panel["items"].as_array().unwrap();
+            for buttons in items
+                .iter()
+                .map(|i| &i["buttons"])
+                .chain([&panel["buttons"]])
+            {
+                for (b, v) in buttons.as_object().unwrap() {
+                    seen.insert(b.clone());
+                    let row = rows.iter().find(|r| r.button == *b);
+                    if !row.is_some_and(|r| fields_match(&r.check, &v["check"])) {
+                        wrong.push(format!("{name} 改版報告 {id} 的 {b}：check 欄名跟表不一樣"));
+                    }
+                    if v["check"]["revision"].as_i64() != id.parse().ok()
+                        || v["check"]["version"] != panel["version"]
+                    {
+                        wrong.push(format!("{name} 改版報告 {id} 的 {b}：{}", v["check"]));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_eq!(
+        seen.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["B61", "B62", "B67"],
+        "面板假資料要三顆都有"
+    );
+}
+
 #[test]
 fn every_reply_example_matches_the_table_and_its_fixture() {
     let rows = action_rows();
@@ -524,6 +598,21 @@ fn every_reply_example_matches_the_table_and_its_fixture() {
             };
             if btn["can"] != true {
                 wrong.push(format!("{at}：成功的例子，那顆按鈕在假資料裡要能按"));
+            }
+            if let Some(p) = held_problem(action, sent, jobs, &r["reply"]["job"]) {
+                wrong.push(format!("{at}：{p}"));
+            }
+            if action == "criteria_edit" {
+                let now = &panel["jobs"][sent["job"].to_string()]["criteria"]["version"];
+                if sent["check"]["criteria"] != *now {
+                    wrong.push(format!("{at}：check.criteria 要是面板上那一版（{now}）"));
+                }
+            }
+            for (key, codes) in [("know", KNOW), ("depth", DEPTH)] {
+                let v = &sent["input"][key];
+                if !v.is_null() && !v.as_str().is_some_and(|v| codes.contains(&v)) {
+                    wrong.push(format!("{at}：input.{key} 要送代號 {codes:?}，寫的是 {v}"));
+                }
             }
             let want_check = btn.get("check").cloned().unwrap_or(Value::Null);
             if sent["check"] != want_check {
