@@ -1,6 +1,5 @@
 # 步驟表範例：格式 4 比格式 3 多的選填欄位。一格交文字與圖、後面的格讀它；改了哪些檔就跑哪些檢查。
 # 其他欄位的說明在 code-change.toml，格式 2 多的在 next/demo-gates.toml，格式 3 多的在 criteria-demo.toml。
-# keeps_changes、pick 現在只讀進來、查寫得對不對，照著做的程式之後才接上；run-checks 這個動作也還沒有程式。
 
 format = 4
 name = "format4-demo"
