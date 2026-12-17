@@ -1,0 +1,649 @@
+//! 按鈕處理表：一列一個（按鈕, 動作），同一段判斷同時決定「整包裡這顆畫不畫、能不能按、比對值是什麼」
+//! 與「按下去寫什麼」，兩邊說法不會不一。後面幾條線接新按鈕時只往 `ROWS` 加列。
+//!
+//! 刻意這樣，改之前先讀：
+//! - 每列的 `judge` 第一步先問「這件現在落在哪種卡、這種卡會不會畫這顆」（`shows`），對不上回 `not_now`：
+//!   例如停在「其他」卡時照步驟表也收核准，直接送〔方向對〕（B57）不能被收下。
+//! - 退回類（〔改方向〕〔送意見〕〔退回重寫〕〔退回去修〕）只在那一步寫了「退回到哪一步」時能按：
+//!   沒寫的那一步照步驟表退回會取消整件，不是你要的「退回去改」。`YouNeed.can` 把會取消的退回也算能退，所以另外查。
+//! - 動作名、`check` 欄名、`input` 欄名、版本號加不加一抄自格式說明「每顆按鈕的動作」，
+//!   `tests/web_press_table.rs` 第二段逐列對回正本。
+//! - 畫面會畫、但歸後面幾條線的按鈕（`NOT_WIRED`）照樣列，標 `not_wired`；按了回「這顆按鈕還沒接上」。
+
+use crate::store::risk;
+use crate::store::snap::Side;
+use crate::store::{Read, Readable, Shelf, StoreError, You};
+use foreman_core::decide::Status;
+use foreman_core::needs_you::{Can, Waiting, YouKind};
+use foreman_core::place::Place;
+use foreman_core::table::{Body, FactType};
+use serde_json::{Value, json};
+
+/// 判斷時看的這件工作：讀到的樣子、附帶的資料、畫面上落在哪（跟組整包同一份算法，`web/data/job.rs` 的 `seen`）。
+pub struct Seen<'a> {
+    pub read: &'a Read,
+    pub side: &'a Side,
+    /// 畫面的 `state`；讀不出來的那件是 `failed`。
+    pub state: Option<&'static str>,
+    /// 畫面看得到的等你（`you` 那欄有值時）。
+    pub you: Option<&'a You>,
+}
+
+impl<'a> Seen<'a> {
+    fn ok(&self) -> Option<&'a Readable> {
+        match self.read {
+            Read::Ok(r) => Some(r),
+            Read::Unreadable(_) => None,
+        }
+    }
+
+    fn kind(&self) -> Option<YouKind> {
+        self.you.map(|y| y.need.kind())
+    }
+
+    fn other(&self) -> Option<&'static str> {
+        self.you.and_then(|y| y.need.other())
+    }
+
+    fn place(&self) -> Option<Place> {
+        self.ok().map(|r| r.row.place)
+    }
+
+    /// 做完或放棄了。
+    fn finished(&self) -> bool {
+        match self.read {
+            Read::Ok(r) => {
+                matches!(r.row.job.status, Status::Done | Status::Cancelled)
+                    || r.row.place == Place::Dropped
+            }
+            Read::Unreadable(u) => u.place == "dropped" || u.place == "done",
+        }
+    }
+
+    /// 停在標「等你按開始」的關卡、去處本週（畫面 `approved_waiting_start`）。
+    fn waiting_start(&self) -> bool {
+        self.ok()
+            .is_some_and(|r| r.waiting_start && r.row.place == Place::ThisWeek)
+    }
+
+    /// 照步驟表現在收不收這種回應。
+    fn can(&self, c: Can) -> bool {
+        self.you.is_some_and(|y| y.need.can.contains(&c))
+    }
+
+    /// 停的那一步寫了「退回到哪一步」。
+    fn rejects_back(&self) -> bool {
+        let (Some(r), Some(y)) = (self.ok(), self.you) else {
+            return false;
+        };
+        let step = r.table.as_ref().and_then(|t| t.steps.get(y.need.step));
+        matches!(
+            step.map(|s| &s.body),
+            Some(Body::Gate {
+                reject_to: Some(_),
+                ..
+            })
+        )
+    }
+
+    /// 現在的執行編號。
+    fn run(&self) -> Option<u64> {
+        self.ok().and_then(|r| r.row.job.status.run())
+    }
+
+    /// 這件現在給網頁看的那份文字的指紋；沒有是 `null`。
+    fn shown(&self, kind: &str) -> Value {
+        self.side.shown.get(kind).map_or(Value::Null, |s| json!(s))
+    }
+}
+
+/// 不能按的原因（格式說明「按鈕」那節的 `why`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    NotNow,
+    Finished,
+    ChecksRunning,
+    NotWired,
+}
+
+impl Why {
+    pub fn code(self) -> &'static str {
+        match self {
+            Why::NotNow => "not_now",
+            Why::Finished => "finished",
+            Why::ChecksRunning => "checks_running",
+            Why::NotWired => "not_wired",
+        }
+    }
+}
+
+/// 比對值放什麼（`check` 那格）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckOf {
+    None,
+    /// 給網頁看的方向確認全文指紋。
+    Direction,
+    /// 給網頁看的計畫、審查全文指紋（沒有審查是 null）。
+    Plan,
+    /// 最新一版示意圖：「第幾版:整版指紋」。
+    Mockup,
+    /// PR 號；`head` 為真時加 PR 現在那一版。
+    Pr {
+        head: bool,
+    },
+    /// 現在的風險值。
+    Risk,
+    /// 缺的那一項資料的名字。
+    Fact,
+}
+
+/// 按下去要寫什麼（還沒放畫面填的東西）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Go {
+    Approve {
+        run: u64,
+    },
+    /// 退回；`field` 是 `input` 裡打的那句的欄名。
+    Reject {
+        run: u64,
+        field: &'static str,
+    },
+    Retry {
+        run: u64,
+    },
+    GiveFact {
+        run: u64,
+        fact: String,
+        ty: FactType,
+    },
+    To(Shelf),
+    Start,
+    /// 放棄；`grasp` 為真時一起存懂多少、要懂到多深（新工作那排）。
+    Drop {
+        grasp: bool,
+    },
+    /// 移到本週，一起存懂多少、要懂到多深（新工作那排的〔本週做〕）。
+    ThisWeekGrasp,
+    Risk,
+    /// 〔重新開始〕：不寫，回這件現在的樣子。
+    Restart,
+    /// 這個選擇還沒接上：回做不了，`raw` 是這句。
+    NotWired(&'static str),
+}
+
+/// 一列。
+pub struct Row {
+    pub button: &'static str,
+    pub action: &'static str,
+    pub check: CheckOf,
+    /// 格式說明「check」那欄的欄名（第二段對正本用）。
+    pub check_fields: &'static [&'static str],
+    pub input: &'static [&'static str],
+    /// 成功後版本號加一（格式說明「版本號」那欄寫「加一」）。
+    pub bumps: bool,
+    /// 只在判斷說能按時才列（不能按就整顆不畫）：〔計畫寫好先停下給我看〕。
+    pub only_if_can: bool,
+    shows: Shows,
+    judge: fn(&Seen) -> Result<Go, Why>,
+}
+
+impl Row {
+    /// 這件的卡會不會畫這顆。
+    pub fn shows(&self, s: &Seen) -> bool {
+        (self.shows)(s)
+    }
+
+    /// 能不能按、按了寫什麼。卡不畫這顆的回 `not_now`；做完或放棄回 `finished`。
+    pub fn judge(&self, s: &Seen) -> Result<Go, Why> {
+        if s.finished() {
+            return Err(Why::Finished);
+        }
+        if !(self.shows)(s) {
+            return Err(Why::NotNow);
+        }
+        (self.judge)(s)
+    }
+
+    /// 這顆現在的比對值（整包 `buttons` 裡的 `check`）；沒有比對值是 `None`。
+    pub fn check_now(&self, s: &Seen) -> Option<Value> {
+        let pr = s.side.pr.as_ref();
+        Some(match self.check {
+            CheckOf::None => return None,
+            CheckOf::Direction => json!({"direction": s.shown("direction")}),
+            CheckOf::Plan => json!({"plan": s.shown("plan"), "review": s.shown("review")}),
+            CheckOf::Mockup => {
+                let m = s.side.mockup.as_ref();
+                json!({"mockup": m.map(|m| format!("{}:{}", m.n, m.sha))})
+            }
+            CheckOf::Pr { head: true } => {
+                json!({"pr": pr.map(|p| p.number), "head": pr.map(|p| &p.head)})
+            }
+            CheckOf::Pr { head: false } => json!({"pr": pr.map(|p| p.number)}),
+            CheckOf::Risk => {
+                json!({"risk": s.ok().and_then(|r| risk::value(&r.row.job))})
+            }
+            CheckOf::Fact => json!({"fact": missing_fact(s).map(|(f, _)| f)}),
+        })
+    }
+}
+
+fn kind_is(s: &Seen, k: YouKind) -> bool {
+    s.kind() == Some(k)
+}
+
+fn missing_fact(s: &Seen) -> Option<(String, FactType)> {
+    match &s.you?.need.waiting {
+        Waiting::MissingFact { fact, ty: Some(ty) } => Some((fact.clone(), *ty)),
+        _ => None,
+    }
+}
+
+/// 照步驟表收核准。
+fn approve(s: &Seen) -> Result<Go, Why> {
+    match s.run() {
+        Some(run) if s.can(Can::Approve) => Ok(Go::Approve { run }),
+        _ => Err(Why::NotNow),
+    }
+}
+
+/// 照步驟表收退回、而且那一步寫了退回到哪一步。
+fn reject(s: &Seen, field: &'static str) -> Result<Go, Why> {
+    match s.run() {
+        Some(run) if s.can(Can::Reject) && s.rejects_back() => Ok(Go::Reject { run, field }),
+        _ => Err(Why::NotNow),
+    }
+}
+
+fn pr_merge(s: &Seen) -> Result<Go, Why> {
+    match s.side.pr.as_ref().map(|p| p.state.as_str()) {
+        Some("checking") => Err(Why::ChecksRunning),
+        Some("mergeable") => approve(s),
+        _ => Err(Why::NotNow),
+    }
+}
+
+fn pr_return(s: &Seen) -> Result<Go, Why> {
+    if s.side.pr.is_none() {
+        return Err(Why::NotNow);
+    }
+    reject(s, "reason")
+}
+
+fn risk_raise(s: &Seen) -> Result<Go, Why> {
+    let Some(r) = s.ok() else {
+        return Err(Why::NotNow);
+    };
+    let Some(table) = r.table.as_ref() else {
+        return Err(Why::NotNow);
+    };
+    let last = s.side.risk_set.as_ref();
+    let by = crate::store::By::Web;
+    let up = risk::risk_may(table, &r.row.job, last, by, true).is_ok();
+    let down = risk::risk_may(table, &r.row.job, last, by, false).is_ok();
+    if up || down {
+        Ok(Go::Risk)
+    } else {
+        Err(Why::NotNow)
+    }
+}
+
+fn drop_any(s: &Seen) -> Result<Go, Why> {
+    match s.read {
+        // 存的狀態讀不回來的寫不出新狀態，放不掉（`store/apply.rs` 的 `plan_move`）。
+        Read::Unreadable(u) if matches!(u.error, StoreError::BadState { .. }) => Err(Why::NotNow),
+        _ => Ok(Go::Drop { grasp: false }),
+    }
+}
+
+fn not_started(s: &Seen) -> bool {
+    s.state == Some("not_started")
+}
+
+fn undecided(s: &Seen) -> bool {
+    s.place() == Some(Place::Undecided)
+}
+
+const NONE: &[&str] = &[];
+
+/// 這條接上的每一列。順序照格式說明動作表。
+pub static ROWS: &[Row] = &[
+    Row {
+        button: "B14",
+        action: "plan_approve",
+        check: CheckOf::Plan,
+        check_fields: &["plan", "review"],
+        input: NONE,
+        bumps: true,
+        only_if_can: false,
+        shows: |s| kind_is(s, YouKind::ApprovePlan),
+        judge: approve,
+    },
+    Row {
+        button: "B17",
+        action: "mockup_accept",
+        check: CheckOf::Mockup,
+        check_fields: &["mockup"],
+        input: NONE,
+        bumps: true,
+        only_if_can: false,
+        shows: |s| kind_is(s, YouKind::Mockup),
+        judge: approve,
+    },
+    Row {
+        button: "B18",
+        action: "mockup_comment",
+        check: CheckOf::Mockup,
+        check_fields: &["mockup"],
+        input: &["text"],
+        bumps: true,
+        only_if_can: false,
+        shows: |s| kind_is(s, YouKind::Mockup),
+        judge: |s| reject(s, "text"),
+    },
+    Row {
+        button: "B21",
+        action: "job_retry",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: NONE,
+        bumps: true,
+        only_if_can: false,
+        shows: |s| kind_is(s, YouKind::Failed),
+        judge: |s| match s.run() {
+            Some(run) if s.can(Can::Retry) => Ok(Go::Retry { run }),
+            _ => Err(Why::NotNow),
+        },
+    },
+    Row {
+        button: "B22",
+        action: "place_pause",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: NONE,
+        bumps: true,
+        only_if_can: false,
+        shows: |s| kind_is(s, YouKind::Failed),
+        judge: |s| match s.place() {
+            Some(Place::ThisWeek) => Ok(Go::To(Shelf::Paused)),
+            _ => Err(Why::NotNow),
+        },
+    },
+    Row {
+        button: "B23",
+        action: "place_drop",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: &["reason"],
+        bumps: true,
+        only_if_can: false,
+        shows: |s| {
+            matches!(
+                s.kind(),
+                Some(YouKind::Failed | YouKind::ChildCancelled | YouKind::Other)
+            ) || matches!(s.read, Read::Unreadable(_))
+        },
+        judge: drop_any,
+    },
+    Row {
+        button: "B24",
+        action: "pr_merge",
+        check: CheckOf::Pr { head: true },
+        check_fields: &["pr", "head"],
+        input: NONE,
+        bumps: true,
+        only_if_can: false,
+        shows: |s| kind_is(s, YouKind::Merge),
+        judge: pr_merge,
+    },
+    Row {
+        button: "B26",
+        action: "pr_return",
+        check: CheckOf::Pr { head: false },
+        check_fields: &["pr"],
+        input: &["reason"],
+        bumps: true,
+        only_if_can: false,
+        shows: |s| kind_is(s, YouKind::Merge),
+        judge: pr_return,
+    },
+    Row {
+        button: "B31",
+        action: "place_this_week",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: &["know", "depth"],
+        bumps: true,
+        only_if_can: false,
+        shows: undecided,
+        judge: |_| Ok(Go::ThisWeekGrasp),
+    },
+    Row {
+        button: "B31",
+        action: "place_later",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: &["know", "depth"],
+        bumps: true,
+        only_if_can: false,
+        shows: undecided,
+        judge: |_| Ok(Go::NotWired("〔以後〕還沒接上")),
+    },
+    Row {
+        button: "B31",
+        action: "job_merge_into",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: &["into", "know", "depth"],
+        bumps: true,
+        only_if_can: false,
+        shows: undecided,
+        judge: |_| Ok(Go::NotWired("〔併進〕還沒接上")),
+    },
+    Row {
+        button: "B31",
+        action: "place_drop",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: &["reason", "know", "depth"],
+        bumps: true,
+        only_if_can: false,
+        shows: undecided,
+        judge: |_| Ok(Go::Drop { grasp: true }),
+    },
+    Row {
+        button: "B33",
+        action: "job_start",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: NONE,
+        bumps: true,
+        only_if_can: false,
+        shows: |s| not_started(s) && !s.waiting_start(),
+        judge: |s| match s.ok() {
+            Some(r) if r.row.place == Place::ThisWeek && !r.row.started => Ok(Go::Start),
+            _ => Err(Why::NotNow),
+        },
+    },
+    Row {
+        button: "B34",
+        action: "job_restart",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: NONE,
+        bumps: false,
+        only_if_can: false,
+        shows: |s| s.state == Some("ai_gone"),
+        judge: |_| Ok(Go::Restart),
+    },
+    Row {
+        button: "B38",
+        action: "place_this_week",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: NONE,
+        bumps: true,
+        only_if_can: false,
+        shows: |s| s.place() == Some(Place::Paused),
+        judge: |_| Ok(Go::To(Shelf::ThisWeek)),
+    },
+    Row {
+        button: "B39",
+        action: "place_this_week",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: NONE,
+        bumps: true,
+        only_if_can: false,
+        shows: |s| s.place() == Some(Place::Later),
+        judge: |_| Ok(Go::To(Shelf::ThisWeek)),
+    },
+    Row {
+        button: "B57",
+        action: "direction_ok",
+        check: CheckOf::Direction,
+        check_fields: &["direction"],
+        input: NONE,
+        bumps: true,
+        only_if_can: false,
+        shows: |s| kind_is(s, YouKind::ConfirmDirection),
+        judge: approve,
+    },
+    Row {
+        button: "B58",
+        action: "direction_change",
+        check: CheckOf::Direction,
+        check_fields: &["direction"],
+        input: &["text"],
+        bumps: true,
+        only_if_can: false,
+        shows: |s| kind_is(s, YouKind::ConfirmDirection),
+        judge: |s| reject(s, "text"),
+    },
+    Row {
+        button: "B59",
+        action: "fact_give",
+        check: CheckOf::Fact,
+        check_fields: &["fact"],
+        input: &["value"],
+        bumps: true,
+        only_if_can: false,
+        shows: |s| kind_is(s, YouKind::MissingFact),
+        judge: |s| match (s.run(), missing_fact(s)) {
+            (Some(run), Some((fact, ty))) if s.can(Can::GiveFact) => {
+                Ok(Go::GiveFact { run, fact, ty })
+            }
+            _ => Err(Why::NotNow),
+        },
+    },
+    Row {
+        button: "B60",
+        action: "children_go_on",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: NONE,
+        bumps: true,
+        only_if_can: false,
+        shows: |s| kind_is(s, YouKind::ChildCancelled),
+        judge: approve,
+    },
+    Row {
+        button: "B63",
+        action: "job_start",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: NONE,
+        bumps: true,
+        only_if_can: false,
+        shows: |s| not_started(s) && s.waiting_start(),
+        judge: |s| match s.run() {
+            Some(run) => Ok(Go::Approve { run }),
+            None => Err(Why::NotNow),
+        },
+    },
+    Row {
+        button: "B70",
+        action: "plan_return",
+        check: CheckOf::Plan,
+        check_fields: &["plan", "review"],
+        input: &["reason"],
+        bumps: true,
+        only_if_can: false,
+        shows: |s| kind_is(s, YouKind::ApprovePlan),
+        judge: |s| reject(s, "reason"),
+    },
+    Row {
+        button: "B76",
+        action: "risk_raise",
+        check: CheckOf::Risk,
+        check_fields: &["risk"],
+        input: &["on"],
+        bumps: true,
+        only_if_can: true,
+        shows: |s| kind_is(s, YouKind::ConfirmDirection),
+        judge: risk_raise,
+    },
+];
+
+/// 畫面會畫、這一關還沒接上的按鈕：（編號, 哪種卡會畫）。整包照樣列、標 `not_wired`。
+type Shows = fn(&Seen) -> bool;
+
+static NOT_WIRED: &[(&str, Shows)] = &[
+    // 〔晚點提醒〕：每張等你的卡都有。
+    ("B11", |s| s.you.is_some()),
+    // 授權勾選框：核准計畫那頁與還沒開始那排。
+    ("B15", |s| {
+        kind_is(s, YouKind::ApprovePlan) || (not_started(s) && !s.waiting_start())
+    }),
+    ("B25", |s| kind_is(s, YouKind::Merge)),
+    ("B12", |s| kind_is(s, YouKind::Choose)),
+    ("B13", |s| kind_is(s, YouKind::Choose)),
+    ("B19", |s| kind_is(s, YouKind::FirstTake)),
+    ("B20", |s| kind_is(s, YouKind::FirstTake)),
+    ("B72", |s| s.other() == Some("after_cancelled")),
+    ("B73", |s| s.other() == Some("gate_unknown")),
+];
+
+/// 這顆、這個動作是哪一列；沒有回 `None`。
+pub fn find(button: &str, action: &str) -> Option<&'static Row> {
+    ROWS.iter()
+        .find(|r| r.button == button && r.action == action)
+}
+
+/// 這顆是不是畫面會畫、還沒接上的。
+pub fn not_wired(button: &str) -> bool {
+    NOT_WIRED.iter().any(|(b, _)| *b == button)
+}
+
+/// 整包裡這件的 `buttons`（不含〔看摘要〕B10）。同一顆有好幾列（B31）時，有一列能按就算能按。
+pub fn buttons(s: &Seen) -> Value {
+    let mut out = serde_json::Map::new();
+    for row in ROWS {
+        if !row.shows(s) {
+            continue;
+        }
+        let one = match row.judge(s) {
+            Ok(_) => match row.check_now(s) {
+                Some(check) => json!({"can": true, "check": check}),
+                None => json!({"can": true}),
+            },
+            Err(_) if row.only_if_can => continue,
+            Err(why) => json!({"can": false, "why": why.code()}),
+        };
+        let can = |v: &Value| v["can"] == json!(true);
+        match out.get(row.button) {
+            Some(before) if can(before) || !can(&one) => {}
+            _ => {
+                out.insert(row.button.to_string(), one);
+            }
+        }
+    }
+    for (button, shows) in NOT_WIRED {
+        if shows(s) {
+            out.insert(
+                button.to_string(),
+                json!({"can": false, "why": Why::NotWired.code()}),
+            );
+        }
+    }
+    Value::Object(out)
+}

@@ -8,7 +8,7 @@
 //! | `GET api/events` | 有變動就說一聲（`events.rs`） | 不用 |
 //! | `GET api/panel`、`GET api/file` | 一件工作的面板、產出的檔 | 不用 |
 //! | `POST api/pair` | 拿配對碼換鑰匙（`pair.rs`） | 用碼換 |
-//! | `POST api/press` | 按鈕送出。這裡只有門：過得了也一律回「還沒接上」，真的動作由後面的線接 | 要 |
+//! | `POST api/press` | 按鈕送出。這裡只有門，過得了交給 `press/`（按鈕處理表、防連按、回應） | 要 |
 //!
 //! 每個請求先過兩道（`guard`）：
 //! - 網址的主機名要是 `127.0.0.1` 或 `localhost`。只綁在本機還不夠：別的網站可以把自己的網域指到 127.0.0.1，
@@ -23,12 +23,13 @@ pub mod data;
 pub mod events;
 pub mod files;
 pub mod pair;
+pub mod press;
 pub mod source;
 
 use crate::cmd_table::say;
 use crate::store::read::Reader;
 use crate::store::writer::{Handle, Writer};
-use crate::store::{Millis, StoreError};
+use crate::store::{Changed, Millis, StoreError};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::{Query, Request, State};
@@ -99,6 +100,7 @@ struct App {
     boot: String,
     events: events::Sender,
     headers: Vec<(HeaderName, HeaderValue)>,
+    dedupe: Arc<press::dedupe::Dedupe>,
 }
 
 /// 跑著的網頁後端。丟掉時停下：先收掉通知線、不再收新的，做到一半的最多等 2 秒。
@@ -120,6 +122,20 @@ impl<'w> Web<'w> {
         let to = events::channel();
         let changes = handle.subscribe().map_err(|e| e.to_string())?;
         events::relay(changes, to.clone()).map_err(|e| format!("起不了通知的執行緒：{e}"))?;
+        // 防連按記下的成功：這件變成更新的版本就清掉（`press/dedupe.rs`）。寫入的執行緒停了，通知線收掉，這條跟著結束。
+        let dedupe = Arc::new(press::dedupe::Dedupe::new());
+        let clears = handle.subscribe().map_err(|e| e.to_string())?;
+        let d = Arc::clone(&dedupe);
+        std::thread::Builder::new()
+            .name("foreman-web-dedupe".to_string())
+            .spawn(move || {
+                for c in clears {
+                    if let Changed::Job { job, version } = c {
+                        d.changed(job, version);
+                    }
+                }
+            })
+            .map_err(|e| format!("起不了防連按的執行緒：{e}"))?;
         if let Some(more) = setup.source.changes() {
             events::relay(more, to.clone()).map_err(|e| format!("起不了通知的執行緒：{e}"))?;
         }
@@ -132,6 +148,7 @@ impl<'w> Web<'w> {
             boot: pair::boot_id((setup.clock)()).map_err(|e| e.to_string())?,
             events: to.clone(),
             headers: security_headers()?,
+            dedupe,
         });
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_io()
@@ -420,7 +437,7 @@ async fn redeem(State(app): State<Arc<App>>, body: Body) -> Response {
     reply(StatusCode::OK, body)
 }
 
-/// 按鈕送出。順序：（主機名、JSON 在 `guard`）→ 內容讀得懂 → 鑰匙有效 → 按鈕開著 → 還沒接上。
+/// 按鈕送出。順序：（主機名、JSON 在 `guard`）→ 內容讀得懂 → 鑰匙有效 → 按鈕開著 → 交給 `press::handle`。
 async fn press(State(app): State<Arc<App>>, headers: HeaderMap, body: Body) -> Response {
     let all = match sent(body).await {
         Ok(all) => all,
@@ -451,7 +468,7 @@ async fn press(State(app): State<Arc<App>>, headers: HeaderMap, body: Body) -> R
                 said("按鈕沒開");
                 refused("buttons_off", OFF_RAW)
             }
-            Ok((true, true)) => refused("failed", "這顆按鈕還沒接上"),
+            Ok((true, true)) => return press::handle(&app, all).await,
         }
     };
     reply(StatusCode::OK, body)

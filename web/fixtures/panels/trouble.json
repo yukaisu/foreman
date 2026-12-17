@@ -22,7 +22,7 @@
       "chat": [],
       "criteria": null,
       "tests": null,
-      "risk": null
+      "risk": {"value": "low", "why": "只改購物車頁的排法，不動結帳與付款。", "plan_shown": false, "will_stop": false, "by_you": false}
     },
     "452": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},

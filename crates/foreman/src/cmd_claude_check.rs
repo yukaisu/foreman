@@ -1438,6 +1438,7 @@ impl Bench {
                 job,
                 mv: Move::Drop { reason },
                 actor: Actor::Program,
+                grasp: None,
             });
         }
         let _ = self.engine.tick(cmd_job::now());

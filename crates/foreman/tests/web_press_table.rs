@@ -1,0 +1,483 @@
+//! 按鈕處理表：整包裡畫成能按的，按下去真的照做；畫成不能按的，按下去回的原因跟畫面寫的一樣。
+//!
+//! - 每件 × 每顆：`World::full` 造出的每一件，整包列出的每一顆歸按鈕處理表的按鈕，各在一份複製的資料檔上按一次
+//!   （直接叫 `press::once`，不起 HTTP）。
+//! - 期望表：寫死「哪一件哪幾顆一定要能按」，抓「判斷把該能按的判成不能按」——上一段只查說法一致，查不出這種。
+//! - 整包沒列的按鈕直接送，回不能按、資料檔不變。
+//! - 第二段：Rust 表每一列的動作名、`check`、`input`、版本號加不加一，跟格式說明動作表那一列一樣。
+//!
+//! 邊界：真的資料檔與寫入的執行緒；保護不到：防連按（`web_press_dedupe.rs`）、HTTP 那一層（`web_press_http.rs`）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod store_common;
+mod web_store;
+
+use foreman::store::JobId;
+use foreman::store::read::Reader;
+use foreman::store::writer::Writer;
+use foreman::web::data;
+use foreman::web::press::{self, table};
+use foreman::worker::gate::{Blocked, Gate, Why};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use store_common::{NOW, clock};
+use web_store::World;
+
+/// 這條接上的按鈕（D 節標 8 的，加 B70、B76）。
+const MINE: &[&str] = &[
+    "B14", "B17", "B18", "B21", "B22", "B23", "B24", "B26", "B31", "B33", "B34", "B38", "B39",
+    "B57", "B58", "B59", "B60", "B63", "B70", "B76",
+];
+
+/// 每件一定要能按的（件名 → 按鈕）。
+const MUST: &[(&str, &[&str])] = &[
+    ("approve_plan", &["B14", "B70"]),
+    ("mockup", &["B17", "B18"]),
+    ("confirm_direction", &["B57", "B58"]),
+    ("risk_low", &["B57", "B58", "B76"]),
+    ("merge", &["B24", "B26"]),
+    ("failed", &["B21", "B22", "B23"]),
+    ("broken", &["B21", "B22", "B23"]),
+    ("missing_fact", &["B59"]),
+    ("child_cancelled", &["B60", "B23"]),
+    ("not_started", &["B33"]),
+    ("start", &["B63"]),
+    ("later", &["B39"]),
+    ("paused", &["B38"]),
+    ("undecided", &["B31"]),
+    ("ai_gone", &["B34"]),
+    ("no_reject_to", &["B57"]),
+    ("gate_unknown", &["B23"]),
+    ("after_cancelled", &["B23"]),
+];
+
+/// 每件一定要畫成不能按、而且是這個原因的。
+const MUST_NOT: &[(&str, &str, &str)] = &[
+    ("merge_checking", "B24", "checks_running"),
+    // 那一步沒寫退回到哪一步：照表退回會取消整件。
+    ("no_reject_to", "B58", "not_now"),
+    // 還沒合的 PR 不是 `mergeable`。
+    ("failed", "B24", "absent"),
+    // 存的狀態讀不回來：寫不出放棄後的狀態，放不掉（`store/apply.rs` 的 `plan_move`），但照格式一定要列。
+    ("unreadable", "B23", "not_now"),
+];
+
+fn home(w: &World) -> Value {
+    data::home(&w.reader, NOW).unwrap()
+}
+
+/// 這一件在整包裡的樣子。
+fn job_of(home: &Value, id: JobId) -> &Value {
+    home["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|j| j["id"] == id)
+        .unwrap()
+}
+
+/// 把資料檔複製一份（同一刻、一致的），回新檔的路徑。
+fn copy(w: &World, name: &str) -> PathBuf {
+    let to = w.dir.join(format!("{name}.db"));
+    let _ = std::fs::remove_file(&to);
+    w.sql
+        .execute("VACUUM INTO ?1", [to.to_str().unwrap()])
+        .unwrap();
+    to
+}
+
+/// 一列要填的字：每種欄位一個看得懂的值。
+fn input(row: &table::Row, into: JobId) -> Value {
+    if row.input.is_empty() {
+        return Value::Null;
+    }
+    let mut out = serde_json::Map::new();
+    for f in row.input {
+        let v = match *f {
+            "text" | "reason" => json!("改一下：先別動結帳頁"),
+            "know" => json!("some"),
+            "depth" => json!("gist"),
+            "into" => json!(into),
+            "value" => json!(true),
+            "on" => json!(true),
+            other => panic!("測試沒準備 input 欄 {other}"),
+        };
+        out.insert(f.to_string(), v);
+    }
+    Value::Object(out)
+}
+
+fn body(row: &table::Row, job: &Value, check: &Value, into: JobId) -> Value {
+    json!({
+        "format": 4, "button": row.button, "action": row.action, "job": job["id"], "version": job["version"],
+        "check": check, "input": input(row, into),
+    })
+}
+
+/// 在 `db` 上按一次，回（回應, 按完這件的版本號, 歷史最後一筆是誰）。
+fn press_on(db: &Path, all: &Value) -> (Value, i64, String) {
+    let writer = Writer::open(db, clock()).unwrap();
+    let (reply, _) = press::once(db, &writer.handle(), all, NOW);
+    drop(writer);
+    let id = all["job"].as_i64().unwrap();
+    let r = Reader::open(db).unwrap();
+    let version = match r.job(id).unwrap().unwrap() {
+        foreman::store::Read::Ok(x) => x.row.version,
+        foreman::store::Read::Unreadable(u) => u.version,
+    };
+    let last = r.history(id).unwrap().last().unwrap().actor.clone();
+    (reply, version, last)
+}
+
+/// 〔以後〕〔併進〕：跟〔本週做〕同一顆，但這一關還沒接上。
+fn not_wired(row: &table::Row) -> bool {
+    matches!(row.action, "place_later" | "job_merge_into")
+}
+
+/// 比對值每個欄位各改一個字（一次只改一欄）：字串後面多一個字、數字加一、null 換成一串字。
+fn one_off(check: &Value) -> Vec<Value> {
+    let obj = check.as_object().unwrap();
+    obj.iter()
+        .map(|(k, v)| {
+            let mut out = check.clone();
+            out[k] = match v {
+                Value::String(s) => json!(format!("{s}x")),
+                Value::Number(n) => json!(n.as_i64().unwrap() + 1),
+                _ => json!("0".repeat(64)),
+            };
+            out
+        })
+        .collect()
+}
+
+/// 成功之後，跟著按鈕一起寫的那幾樣真的進了資料檔：〔合併〕記下按下時那一版、新工作那排記下懂多少。
+fn written(db: &Path, row: &table::Row, all: &Value, what: &str) {
+    let c = rusqlite::Connection::open(db).unwrap();
+    let id = all["job"].as_i64().unwrap();
+    if row.action == "pr_merge" {
+        let head: Option<String> = c
+            .query_row(
+                "SELECT approved_head FROM prs WHERE job_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            head.as_deref(),
+            all["check"]["head"].as_str(),
+            "{what} 要記下按下時那一版"
+        );
+    }
+    if row.button == "B31" {
+        let got: (Option<String>, Option<String>) = c
+            .query_row("SELECT know, depth FROM jobs WHERE id = ?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(
+            got,
+            (Some("some".into()), Some("gist".into())),
+            "{what} 要存懂多少、要懂到多深"
+        );
+    }
+}
+
+/// 件名 → 編號、反查。
+fn names(w: &World) -> BTreeMap<JobId, &'static str> {
+    w.ids.iter().map(|(k, v)| (*v, *k)).collect()
+}
+
+/// 每件 × 整包列出的每一顆：能按的照做、不能按的回一樣的原因。
+#[test]
+fn every_listed_button_does_what_it_shows() {
+    let w = World::full("web-press-each");
+    let home = home(&w);
+    let names = names(&w);
+    let into = w.ids["finished"];
+    let mut pressed_ok: BTreeSet<&str> = BTreeSet::new();
+    let mut stale_probed: BTreeSet<&str> = BTreeSet::new();
+    let probe = copy(&w, "odd");
+    let mut n = 0;
+    for job in home["jobs"].as_array().unwrap() {
+        let id = job["id"].as_i64().unwrap();
+        let name = names.get(&id).copied().unwrap_or("?");
+        let version = job["version"].as_i64().unwrap();
+        for row in table::ROWS {
+            let Some(b) = job["buttons"].get(row.button) else {
+                continue;
+            };
+            n += 1;
+            let what = format!("{name}（工作 {id}）的 {} {}", row.button, row.action);
+            let check = b.get("check").cloned().unwrap_or(Value::Null);
+            let all = body(row, job, &check, into);
+            let db = copy(&w, &format!("each-{id}-{}-{}", row.button, row.action));
+            // 帶的比對值差一個字：一律畫面過期、什麼都不寫（網頁這層真的把比對值交給寫入那一筆）。
+            if b["can"] == true && !not_wired(row) && check.is_object() {
+                for odd_check in one_off(&check) {
+                    let odd = body(row, job, &odd_check, into);
+                    // 被擋的不寫，所有帶錯的共用一份複本（下面查版本號沒動）。
+                    let (reply, after, _) = press_on(&probe, &odd);
+                    assert_eq!(
+                        reply["error"], "stale",
+                        "{what} 帶差一個字的比對值 {odd_check}：{reply}"
+                    );
+                    assert_eq!(after, version, "{what} 比對值不對不能寫");
+                }
+                stale_probed.insert(row.button);
+            }
+            let (reply, after, last) = press_on(&db, &all);
+            if b["can"] == true && !not_wired(row) {
+                assert_eq!(reply["ok"], true, "{what} 畫成能按，按了沒成功：{reply}");
+                let want = if row.bumps { version + 1 } else { version };
+                assert_eq!(after, want, "{what} 成功後的版本號");
+                assert_eq!(
+                    reply["job"]["version"], want,
+                    "{what} 回來的那件是寫完後的樣子"
+                );
+                if row.bumps {
+                    assert_eq!(last, "web", "{what} 的歷史要記成網頁按的");
+                }
+                written(&db, row, &all, &what);
+                pressed_ok.insert(row.button);
+            } else if b["can"] == true {
+                assert_eq!(reply["reason"], "failed", "{what}：{reply}");
+                assert!(
+                    reply["raw"].as_str().unwrap().contains("還沒接上"),
+                    "{what}：{reply}"
+                );
+                assert_eq!(after, version, "{what} 沒接上的不能寫");
+            } else {
+                let why = b["why"].as_str().unwrap();
+                let want = if why == "not_wired" { "failed" } else { why };
+                assert_eq!(reply["error"], "refused", "{what}：{reply}");
+                assert_eq!(reply["reason"], want, "{what} 畫面寫 {why}，按了回 {reply}");
+                assert_eq!(after, version, "{what} 不能按的不能寫");
+            }
+        }
+        // 畫面會畫、還沒接上的：按了回「還沒接上」。
+        for (button, b) in job["buttons"].as_object().unwrap() {
+            if b["why"] == "not_wired" && table::not_wired(button) {
+                let all = json!({"format": 4, "button": button, "action": "probe", "job": id, "version": version, "check": null, "input": null});
+                let db = copy(&w, &format!("wire-{id}-{button}"));
+                let (reply, after, _) = press_on(&db, &all);
+                assert_eq!(reply["reason"], "failed", "{name} 的 {button}：{reply}");
+                assert_eq!(reply["raw"], "這顆按鈕還沒接上", "{name} 的 {button}");
+                assert_eq!(after, version);
+            }
+        }
+    }
+    assert!(n >= 40, "按了 {n} 次，World::full 少了幾種情況？");
+    let missing: Vec<_> = MINE.iter().filter(|b| !pressed_ok.contains(*b)).collect();
+    let checked: Vec<_> = table::ROWS
+        .iter()
+        .filter(|r| !r.check_fields.is_empty())
+        .map(|r| r.button)
+        .collect();
+    let unprobed: Vec<_> = checked
+        .iter()
+        .filter(|b| !stale_probed.contains(*b))
+        .collect();
+    assert!(
+        unprobed.is_empty(),
+        "這幾顆有比對值，卻沒試過帶錯的：{unprobed:?}"
+    );
+    assert!(
+        missing.is_empty(),
+        "這幾顆沒有任何一件按得成功：{missing:?}"
+    );
+}
+
+/// 按鈕成功後回的那一件，`ai.blocked` 跟整包同一件寫的一樣（拿掉 `back` 讀回時帶的 gate 這支會紅）。
+/// 沒守到：網頁後端從 `Source::gate()` 取 gate 交給 `once_gated` 那一段（要起 HTTP 才碰得到）。
+#[test]
+fn press_reply_carries_the_same_blocked_as_the_home() {
+    let w = World::full("web-press-blocked");
+    let all_ids: Vec<JobId> = w.ids.values().copied().collect();
+    let gate = Gate::new(true);
+    gate.publish(
+        all_ids
+            .iter()
+            .map(|id| {
+                let b = Blocked {
+                    why: Why::Quota,
+                    until: Some(NOW + 1000),
+                    raw: "帳號 main 的額度用完了".to_string(),
+                };
+                (*id, b)
+            })
+            .collect(),
+    );
+    let home = data::home_gated(&w.reader, NOW, &gate).unwrap();
+    let mut pressed = 0;
+    for job in home["jobs"].as_array().unwrap() {
+        if job["ai"]["blocked"].is_null() {
+            continue;
+        }
+        let id = job["id"].as_i64().unwrap();
+        let Some(row) = table::ROWS.iter().find(|r| {
+            MINE.contains(&r.button) && !not_wired(r) && job["buttons"][r.button]["can"] == true
+        }) else {
+            continue;
+        };
+        let check = job["buttons"][row.button]
+            .get("check")
+            .cloned()
+            .unwrap_or(Value::Null);
+        let all = body(row, job, &check, w.ids["finished"]);
+        let db = copy(&w, &format!("blocked-{id}"));
+        let writer = Writer::open(&db, clock()).unwrap();
+        let (reply, _) = press::once_gated(&db, &writer.handle(), &gate, &all, NOW);
+        assert_eq!(reply["ok"], true, "工作 {id} 的 {}：{reply}", row.button);
+        assert_eq!(
+            reply["job"]["ai"]["blocked"], job["ai"]["blocked"],
+            "工作 {id} 按完回來的被擋資訊要跟整包一樣"
+        );
+        pressed += 1;
+    }
+    assert!(pressed >= 1, "World::full 裡沒有被擋又能按的工作");
+}
+
+/// 期望表：該能按的每一件都真的畫成能按（判斷寫錯成不能按時，上一支查不出來）。
+#[test]
+fn buttons_that_must_be_pressable_are() {
+    let w = World::full("web-press-must");
+    let home = home(&w);
+    for (name, buttons) in MUST {
+        let job = job_of(&home, w.ids[name]);
+        for b in *buttons {
+            assert_eq!(
+                job["buttons"][b]["can"], true,
+                "{name} 的 {b} 要能按：{}",
+                job["buttons"]
+            );
+        }
+    }
+    for (name, b, why) in MUST_NOT {
+        let job = job_of(&home, w.ids[name]);
+        if *why == "absent" {
+            assert!(job["buttons"].get(b).is_none(), "{name} 不畫 {b}");
+        } else {
+            assert_eq!(
+                job["buttons"][b],
+                json!({"can": false, "why": why}),
+                "{name} 的 {b}"
+            );
+        }
+    }
+    // 只有標低、步驟表改得動的那件才畫〔計畫寫好先停下給我看〕。
+    for job in home["jobs"].as_array().unwrap() {
+        let has = job["buttons"].get("B76").is_some();
+        assert_eq!(
+            has,
+            job["id"] == w.ids["risk_low"],
+            "B76 列在工作 {}",
+            job["id"]
+        );
+    }
+}
+
+/// 整包沒列的按鈕直接送：回不能按、資料檔不變。例：停在「其他」卡送〔方向對〕。
+#[test]
+fn buttons_not_listed_are_refused() {
+    let w = World::full("web-press-unlisted");
+    let home = home(&w);
+    let names = names(&w);
+    let db = copy(&w, "unlisted");
+    let mut n = 0;
+    for job in home["jobs"].as_array().unwrap() {
+        let id = job["id"].as_i64().unwrap();
+        let name = names.get(&id).copied().unwrap_or("?");
+        let version = job["version"].as_i64().unwrap();
+        for row in table::ROWS {
+            if job["buttons"].get(row.button).is_some() {
+                continue;
+            }
+            n += 1;
+            let all = body(row, job, &Value::Null, id);
+            let (reply, after, _) = press_on(&db, &all);
+            let reason = reply["reason"].as_str().unwrap_or("");
+            assert!(
+                matches!(reason, "not_now" | "finished"),
+                "{name} 沒列 {} 卻沒回不能按：{reply}",
+                row.button
+            );
+            assert_eq!(after, version, "{name} 的 {} 動了資料檔", row.button);
+        }
+    }
+    assert!(n > 100, "只試了 {n} 次");
+    let gate = job_of(&home, w.ids["gate_unknown"]);
+    let b57 = table::find("B57", "direction_ok").unwrap();
+    let (reply, _, _) = press_on(&db, &body(b57, gate, &Value::Null, 0));
+    assert_eq!(
+        reply["reason"], "not_now",
+        "「其他」卡送〔方向對〕：{reply}"
+    );
+}
+
+/// 格式說明動作表的一列抄出來的三欄：check 欄名、input 欄名、版本號加不加一。
+type DocRow = (Vec<String>, Vec<String>, bool);
+
+/// 格式說明動作表：（按鈕編號, 動作名）→ 那一列。
+fn readme_rows() -> BTreeMap<(String, String), DocRow> {
+    let text = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/format/README.md"),
+    )
+    .unwrap();
+    let start = text.find("## 每顆按鈕的動作").unwrap();
+    let fields = |cell: &str| -> Vec<String> {
+        let cell = cell.trim().trim_matches('`');
+        if cell == "—" {
+            return Vec::new();
+        }
+        cell.trim_start_matches('{')
+            .trim_end_matches('}')
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .collect()
+    };
+    let mut out = BTreeMap::new();
+    for line in text[start..].lines() {
+        let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+        // 開頭結尾各一格空的：| 按鈕 | 動作 | 退 | 兩次 | 備註 | 版本號 | check | input | 範例 |
+        if cells.len() != 11 || !cells[1].starts_with('B') {
+            continue;
+        }
+        let button = cells[1].split(' ').next().unwrap().to_string();
+        let action = cells[2].trim_matches('`').to_string();
+        let bumps = cells[6].starts_with("加一");
+        out.insert(
+            (button, action),
+            (fields(cells[7]), fields(cells[8]), bumps),
+        );
+    }
+    out
+}
+
+/// 第二段：Rust 表抄了格式說明的幾欄，靠這支對回正本。
+#[test]
+fn table_rows_match_the_format_doc() {
+    let doc = readme_rows();
+    for row in table::ROWS {
+        let key = (row.button.to_string(), row.action.to_string());
+        let Some((check, input, bumps)) = doc.get(&key) else {
+            panic!("格式說明動作表沒有 {} {}", row.button, row.action);
+        };
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            &s(row.check_fields),
+            check,
+            "{} {} 的 check",
+            row.button,
+            row.action
+        );
+        assert_eq!(
+            &s(row.input),
+            input,
+            "{} {} 的 input",
+            row.button,
+            row.action
+        );
+        assert_eq!(row.bumps, *bumps, "{} {} 的版本號", row.button, row.action);
+    }
+}

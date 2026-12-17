@@ -311,11 +311,21 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             "{} 照完成條件第 {version} 版逐條判：達到 {met} 條、沒達到 {not_met} 條、看不出來 {cant_tell} 條",
             steps.name(*step)
         ),
+        Note::RiskSet { from, to } => format!("風險從{}改成{}", risk(from), risk(to)),
         // 資料檔那層改成一樣的不收，不會寫這種；寫滿不留 `_ =>`。
         Note::StreamChanged {
             from: None,
             to: None,
         } => "主線改成沒有".into(),
+    }
+}
+
+/// 風險的字：`low`、`high` 寫成低、高，其他照原字（只有手改的資料會有）。
+fn risk(v: &str) -> &str {
+    match v {
+        "low" => "低",
+        "high" => "高",
+        other => other,
     }
 }
 

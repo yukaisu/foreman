@@ -9,6 +9,7 @@
 
 mod apply;
 pub mod read;
+pub mod risk;
 pub mod said;
 pub mod schema;
 pub mod snap;
@@ -198,6 +199,61 @@ pub struct MoveAct {
     pub job: JobId,
     pub mv: Move,
     pub actor: Actor,
+    /// 網頁新工作那排（〔本週做〕〔放棄〕）一起送的懂多少、要懂到多深：跟去處同一筆寫進 `jobs.know`、`jobs.depth`。
+    /// 只存、不影響流程；其他入口一律 `None`（不動已經存的）。不序列化，指令通道格式不動。
+    pub grasp: Option<Grasp>,
+}
+
+/// 使用者現在懂多少（`foreman_core::said::KNOW`）、要懂到多深（`DEPTH`）。只組得出清單裡的字。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Grasp {
+    know: &'static str,
+    depth: &'static str,
+}
+
+impl Grasp {
+    /// 兩個字都要在清單裡；不在回 `None`。
+    pub fn new(know: &str, depth: &str) -> Option<Grasp> {
+        let pick = |list: &[&'static str], s: &str| list.iter().copied().find(|w| *w == s);
+        Some(Grasp {
+            know: pick(foreman_core::said::KNOW, know)?,
+            depth: pick(foreman_core::said::DEPTH, depth)?,
+        })
+    }
+
+    pub fn know(&self) -> &'static str {
+        self.know
+    }
+
+    pub fn depth(&self) -> &'static str {
+        self.depth
+    }
+}
+
+/// 人在方向確認那一關改風險：`raise` 是改成高（計畫寫好先停下給你看），否則是改回低。
+/// 能不能改全看 `risk::risk_may`，寫入那一筆交易裡再問一次。不進指令通道（指令列不需要改風險）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RiskAct {
+    pub job: JobId,
+    pub raise: bool,
+    pub actor: Actor,
+}
+
+/// 人按的時候看到的是哪一份：寫入那一筆交易裡跟資料檔現在的比，對不上回 `Stale`、什麼都不寫。
+/// 版本號管不到的變動（AI 交了新版文字或示意圖、GitHub 上 PR 多推一版）靠它擋。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Check {
+    /// 給網頁看的那幾種文字各是哪一份：（種類, 指紋）；`None` 是畫面上那時還沒有這種文字。
+    Texts(Vec<(String, Option<String>)>),
+    /// 最新一版示意圖：第幾版、整版的指紋。
+    Mockup { n: i64, sha: String },
+    /// PR：號碼要一樣；`head` 有值時 PR 現在那一版也要一樣。`approve` 為真時，收下的同一筆寫入記下
+    /// 「你同意的是 `head` 那一版」（`prs.approved_head`、`approved_at`）。
+    Pr {
+        number: i64,
+        head: Option<String>,
+        approve: bool,
+    },
 }
 
 /// 改工作的標題或主線。不動狀態、去處；做完、放棄了的也改得了。改成跟現在一樣的不收。
@@ -757,6 +813,9 @@ pub struct Act {
     /// GitHub 那幾格看到的 PR：同一筆寫進 `prs`（沒有那列就新增，有就只改號碼、網址、這一版、狀態），事件被拒就不寫。
     /// 不動你同意過的那幾版（`approved_head`、`carried_head`）。只有程式送的才有。
     pub pr: Option<PrSaid>,
+    /// 人按的時候看到的是哪一份（計畫、示意圖、PR 那一版）：`apply.rs` 的 `apply_in` 在同一筆交易比，
+    /// 對不上回 `Stale`。程式送的一律 `None`。
+    pub check: Option<Check>,
 }
 
 impl Act {
@@ -768,6 +827,7 @@ impl Act {
             actor,
             said: None,
             pr: None,
+            check: None,
         }
     }
 }

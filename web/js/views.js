@@ -20,7 +20,7 @@ export const SUMMARY_KEYS = ['want', 'how', 'not_doing', 'review_note', 'outcome
 
 // openList：打開左欄某一類清單（lists.js 的 openList；由 main.js 交進來，這支不 import lists.js，免得兩支互相 import）。
 // flashLine：總表某一行亮一下（table.js 的 flashLine；同上由 main.js 交進來）。
-let deps = { getView: () => null, tz: 'Asia/Taipei', markMerged: () => {}, reload: async () => {}, openList: null, flashLine: null };
+let deps = { getView: () => null, tz: 'Asia/Taipei', markMerged: () => {}, reload: async () => {}, catchUp: async () => {}, openList: null, flashLine: null };
 export function setupViews(d) {
   deps = { ...deps, ...d };
 }
@@ -81,6 +81,7 @@ async function loadEntry(key, q) {
   }
   // 重抓時先留著上次的內容照樣畫，回來再換。
   const prev = cache.get(key);
+  const asked = q.job !== undefined ? view?.snapshot?.jobs?.find((j) => j?.id === q.job)?.version : undefined;
   cache.set(key, { state: 'loading', data: prev?.data ?? null, busy: prev?.busy === true });
   redrawIf(key);
   let reply;
@@ -91,7 +92,8 @@ async function loadEntry(key, q) {
     return redrawIf(key);
   }
   const data = q.job !== undefined ? reply?.panel : reply?.revision_panel;
-  if (reply?.ok === true && data && typeof data === 'object') cache.set(key, { state: 'ok', data });
+  // 記下抓的時候這件是第幾版：之後整包裡它變新了，jobSpec 會重抓（見那裡）。
+  if (reply?.ok === true && data && typeof data === 'object') cache.set(key, { state: 'ok', data, version: asked });
   else cache.set(key, { state: 'bad', why: `拿不到這件的內容：${reply?.error === 'not_found' ? '後端沒有這件的面板' : str(reply?.raw) ?? '回應看不懂'}`, data: prev?.data ?? null });
   redrawIf(key);
 }
@@ -107,7 +109,8 @@ async function retry(key, q) {
   cache.set(key, { state: 'loading', data: prev?.data ?? null, busy: true });
   redrawIf(key);
   const view = deps.getView();
-  if (view?.transport !== 'up') await deps.reload();
+  // 重新連上時內容有變就整頁重畫（頁頂的連線燈、配對列跟著換），不只重抓。
+  if (view?.transport !== 'up') await deps.catchUp();
   await loadEntry(key, q);
   const now = cache.get(key);
   if (now?.state === 'bad' && now.down) {
@@ -145,6 +148,12 @@ function jobSpec(id, from = null) {
   if (!job) return null;
   const key = `job:${id}`;
   const entry = cache.get(key) ?? { state: 'loading' };
+  // 工作往下走了（整包裡的版本號比抓面板時新）就重抓：不然面板上還是舊的計畫、風險，按鈕卻帶新的比對值送出。
+  // 先把記下的版本號改成現在的，重畫時不會再排一次；真的抓放到這次畫完之後，不在畫的途中再叫重畫。
+  if (entry.state === 'ok' && Number.isFinite(entry.version) && entry.version !== job.version) {
+    cache.set(key, { ...entry, version: job.version });
+    queueMicrotask(() => loadEntry(key, { job: id }));
+  }
   const data = entry.data ?? null;
   const ctx = ctxOf(view);
   const tabs = [{ key: 'sum', label: '摘要' }];
@@ -217,7 +226,7 @@ function summaryBody(job, data, ctx) {
       break;
     case 'confirm_direction': {
       const w = none;
-      rows.push(kv('在問什麼', asks), kv('你要的', S.want, w), kv('做完看到', S.outcome, w), kv('不做', S.not_doing, w), kv('打算怎麼做', S.how, w));
+      rows.push(kv('在問什麼', asks), kv('你要的', S.want, w), kv('做完看到', S.outcome, w), kv('不做', S.not_doing, w), kv('打算怎麼做', S.how, w), kv('風險', riskLine(data?.risk)));
       break;
     }
     case 'missing_fact':
@@ -242,6 +251,21 @@ function summaryBody(job, data, ctx) {
   }
   const shown = rows.filter(Boolean);
   return shown.length ? shown : hint(s ? '這件沒有別的可以看。' : '');
+}
+
+// 方向確認頁的「風險」：高低照 value，會不會停下給你看照 will_stop（後端照步驟表算，不看高低猜）。
+// AI 寫的理由當純文字放；你在這裡改高的不放 AI 那句（那句是它標低的理由）。沒標風險不寫這一行。
+function riskLine(risk) {
+  if (!risk || (risk.value !== 'low' && risk.value !== 'high')) return null;
+  const level = risk.value === 'low' ? '低' : '高';
+  const why = risk.by_you === true ? null : str(risk.why);
+  const first = risk.by_you === true
+    ? [h('b', {}, level), '（你在這裡改的）。']
+    : why ? [h('b', {}, level), `：${why.replace(/[。.]$/, '')}。`] : [h('b', {}, level), '。'];
+  const stop = risk.will_stop === true
+    ? ['計畫寫好會先停下給你看。']
+    : risk.will_stop === false ? ['所以計畫寫好', h('b', {}, '不會再停下給你看'), '，審查過了就直接開始寫程式。'] : null;
+  return h('div', { class: 'risk' }, h('div', {}, ...first), stop ? h('div', {}, ...stop) : null);
 }
 
 function prLine(job) {
@@ -272,6 +296,15 @@ function cancelledList(list, ctx) {
     h('div', {}, h('b', {}, c.title), h('div', {}, `${c.by === 'you' ? '你' : 'AI'} ${clock(c.at, ctx.tz)} 放棄：「${c.reason}」`))));
 }
 
+// 送出成功的那句先接在對話最後；下次重抓面板時以後端為準。這一版是自己剛送的，不為它重抓
+// （重抓會把剛接上的那則蓋掉），記下的版本號換成它；AI 交了下一版才重抓（見 jobSpec）。
+function pushMine(key, text, reply) {
+  const entry = cache.get(key);
+  if (entry?.state !== 'ok' || !Array.isArray(entry.data.chat)) return;
+  entry.data.chat.push({ who: 'you', at: deps.getView()?.now ?? null, text, read: false });
+  if (Number.isFinite(reply?.job?.version)) entry.version = reply.job.version;
+}
+
 // 寫一段話的格子（送意見、提意見、改方向、對話）：字存在 act.js，重畫照填回。
 function textBox(key, label, placeholder) {
   return h('textarea', {
@@ -298,11 +331,18 @@ function actionFoot(job, ctx) {
   const notes = [];
   const b = (code, label, opts) => button(ctx, rs, job, code, label, opts);
   switch (kind) {
-    case 'approve_plan':
+    case 'approve_plan': {
+      const k = `plan:${job.id}`;
       more.push(checkbox(ctx, rs, job, 'B15', '計畫審過就直接做', job.grants?.plan));
-      line.push(b('B14', '核准', { cls: '' }));
+      if (job.buttons?.B70) more.push(textBox(k, '計畫哪裡要改', '計畫哪裡要改？寫一句按〔退回重寫〕，AI 帶著這句重寫，寫好會再停在這裡給你看'));
+      const reason = () => {
+        const v = textInput(k, rs)();
+        return v && { reason: v.text };
+      };
+      line.push(b('B14', '核准', { cls: '' }), b('B70', '退回重寫', { input: reason, draftKeys: [k] }));
       notes.push('按了會變成〔確定核准？〕，再按一次才送出。');
       break;
+    }
     case 'merge':
       if (job.buttons?.B24) {
         line.push(b('B24', '合併', { cls: '' }));
@@ -329,9 +369,8 @@ function actionFoot(job, ctx) {
           return v;
         },
         draftKeys: [k],
-        onOk: () => {
-          const entry = cache.get(`job:${job.id}`);
-          if (said && entry?.state === 'ok' && Array.isArray(entry.data.chat)) entry.data.chat.push({ who: 'you', at: deps.getView()?.now ?? null, text: said, read: false });
+        onOk: (reply) => {
+          if (said) pushMine(`job:${job.id}`, said, reply);
           showTab('chat');
         },
       }));
@@ -353,6 +392,8 @@ function actionFoot(job, ctx) {
       const k = `direction:${job.id}`;
       line.push(b('B57', directionLabel(job), { cls: '' }));
       if (job.buttons?.B58) more.push(textBox(k, '方向要改哪裡', '寫哪裡要改，AI 照著重寫方向'));
+      // 勾或取消勾當下就送；畫不畫、能不能按全由後端算（改了不會讓計畫停或不停的就不列）。
+      more.push(checkbox(ctx, rs, job, 'B76', '計畫寫好先停下給我看（改成風險高）', job.buttons?.B76?.check?.risk === 'high'));
       line.push(b('B58', '改方向', { input: textInput(k, rs), draftKeys: [k] }));
       break;
     }
@@ -432,11 +473,7 @@ function chatFoot(job, ctx, key) {
       if (!sent) fill(rs.res, '先寫一句再送');
       return sent ? { text: sent } : null;
     },
-    onOk: () => {
-      // 送出成功先接在最後；下次打開面板重抓時以後端為準。
-      const entry = cache.get(key);
-      if (entry?.state === 'ok' && Array.isArray(entry.data.chat)) entry.data.chat.push({ who: 'you', at: deps.getView()?.now ?? null, text: sent, read: false });
-    },
+    onOk: (reply) => pushMine(key, sent, reply),
   });
   if (!send) return rs.res.textContent ? h('div', { class: 'r' }, rs.res) : null;
   return [

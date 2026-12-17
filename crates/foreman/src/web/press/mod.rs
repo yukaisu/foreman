@@ -1,0 +1,310 @@
+//! 按鈕送出過了門（主機名、JSON、鑰匙、按鈕開著，在 `web/mod.rs`）之後：
+//!
+//! ```text
+//! 防連按（dedupe.rs）一模一樣的還在做 → 等它；5 秒內成功過 → 回上次的結果
+//!   ↓ 第一次
+//! 讀這一件 → 版本號對不上回畫面過期 → 按鈕處理表那一列判斷（table.rs）→ 交給寫入的執行緒，
+//! 版本號與比對值在同一筆交易再比一次 → 回應（reply.rs）：成功回這件的新樣子
+//! ```
+//!
+//! 每次送出結束印一行：「網頁：B14 plan_approve 工作 12 第 7 版 → 成功（第 8 版）12ms」。
+//! 刻意不處理：寫入失敗不重送（格式寫「不自動重送」），直接回畫面。
+
+pub mod dedupe;
+pub mod reply;
+pub mod table;
+
+use super::App;
+use crate::cmd_table::say;
+use crate::store::read::Reader;
+use crate::store::writer::Handle;
+use crate::store::{
+    Act, Actor, Applied, Check, Grasp, JobId, Millis, Move, MoveAct, Read, RiskAct, Shelf,
+    StoreError, Words,
+};
+use crate::web::data;
+use crate::worker::gate::Gate;
+use axum::http::StatusCode;
+use axum::response::Response;
+use dedupe::{Enter, Key};
+use foreman_core::decide::Event;
+use foreman_core::table::{FactType, Value as Fact};
+use serde_json::Value;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+use table::{CheckOf, Go, Row, Why};
+
+/// 收一筆送出（已經過了門）。
+pub(super) async fn handle(app: &Arc<App>, all: Value) -> Response {
+    let started = Instant::now();
+    let now = (app.clock)();
+    app.dedupe.sweep(now);
+    let label = label(&all);
+    let (body, again) = match app.dedupe.enter(Key::of(&all), now) {
+        Enter::Again(reply) => (reply, true),
+        Enter::Wait(rx) => {
+            let reply = dedupe::wait(rx)
+                .await
+                .unwrap_or_else(|| reply::server("同一次送出的上一筆做到一半當掉了，重新整理再按"));
+            (reply, true)
+        }
+        Enter::Go(ticket) => {
+            let a = Arc::clone(app);
+            let sent = all.clone();
+            let (reply, ok) = tokio::task::spawn_blocking(move || {
+                let gate = a.source.gate().unwrap_or_else(|| Gate::new(true));
+                once_gated(&a.db, &a.handle, &gate, &sent, now)
+            })
+            .await
+            .unwrap_or_else(|e| (reply::server(format!("做到一半當掉了：{e}")), None));
+            app.dedupe.finish(ticket, &reply, ok, (app.clock)());
+            (reply, false)
+        }
+    };
+    let ms = started.elapsed().as_millis();
+    if again {
+        say(&format!("網頁：{label} → 同一次，回上次的結果 {ms}ms"));
+    } else {
+        say(&format!("網頁：{label} → {} {ms}ms", reply::gist(&body)));
+    }
+    let code = if body["error"] == "server" {
+        StatusCode::INTERNAL_SERVER_ERROR
+    } else {
+        StatusCode::OK
+    };
+    super::reply(code, body)
+}
+
+/// 摘要行開頭：「B14 plan_approve 工作 12 第 7 版」。
+fn label(all: &Value) -> String {
+    let s = |k: &str| all[k].as_str().unwrap_or("?").to_string();
+    let n = |k: &str| all[k].as_i64().map_or("?".to_string(), |v| v.to_string());
+    format!(
+        "{} {} 工作 {} 第 {} 版",
+        s("button"),
+        s("action"),
+        n("job"),
+        n("version")
+    )
+}
+
+/// 做一筆（已經過了門、不經防連按）：回回應，與成功後要記的版本號（成功才有）。
+/// 網頁後端與 `tests/web_press_table.rs` 都從這裡進，測試不起 HTTP。
+pub fn once(db: &Path, handle: &Handle, all: &Value, now: Millis) -> (Value, Option<Option<i64>>) {
+    once_gated(db, handle, &Gate::new(true), all, now)
+}
+
+/// `once`，讀回那一件時帶上看工人的那一塊算的起 AI 前那幾關（跟組整包同一份）。
+pub fn once_gated(
+    db: &Path,
+    handle: &Handle,
+    gate: &Gate,
+    all: &Value,
+    now: Millis,
+) -> (Value, Option<Option<i64>>) {
+    match press(db, handle, gate, all, now) {
+        Ok((reply, version)) => (reply, Some(Some(version))),
+        Err(reply) => (reply, None),
+    }
+}
+
+/// 照順序：找那一列 → 讀這一件 → 比版本號 → 判斷 → 比對值 → 寫入 → 讀回這一件。
+/// 成功回（回應, 寫完後的版本號）。
+fn press(
+    db: &Path,
+    h: &Handle,
+    gate: &Gate,
+    all: &Value,
+    now: Millis,
+) -> Result<(Value, i64), Value> {
+    let (button, action) = (
+        all["button"].as_str().unwrap_or_default(),
+        all["action"].as_str().unwrap_or_default(),
+    );
+    let row = match table::find(button, action) {
+        Some(row) => row,
+        None if table::ROWS.iter().any(|r| r.button == button) => {
+            return Err(reply::refused("failed", &format!("{button} 送了 {action}")));
+        }
+        None => return Err(reply::refused("failed", "這顆按鈕還沒接上")),
+    };
+    let Some(job) = all["job"].as_i64() else {
+        return Err(reply::refused("failed", "送出的內容沒寫是哪件工作"));
+    };
+    let Some(version) = all["version"].as_i64() else {
+        return Err(reply::refused("failed", "送出的內容沒帶版本號"));
+    };
+    let reader = Reader::open(db).map_err(reply::server)?;
+    let Some((read, side)) = data::for_press(&reader, job).map_err(|e| reply::server(&e))? else {
+        return Err(reply::of_store(&StoreError::NoSuchJob(job)));
+    };
+    let current = match &read {
+        Read::Ok(r) => r.row.version,
+        Read::Unreadable(u) => u.version,
+    };
+    // 舊畫面上的工作已經走到下一步：回畫面過期，不是「現在不能按」。
+    if version != current {
+        return Err(reply::stale(Some(current)));
+    }
+    let seen = data::seen(&read, &side, now);
+    let go = row.judge(&seen).map_err(refuse)?;
+    let check = checked(row, &seen, &all["check"]).ok_or_else(|| reply::stale(Some(current)))?;
+    let actor = Actor::Web { seen: version };
+    let input = &all["input"];
+    let written: Result<Applied, StoreError> = match go {
+        Go::Approve { run } => h.apply(act(job, Event::Approve { run }, actor, check)),
+        Go::Reject { run, field } => {
+            let note = words(input, field, "先寫一句再送")?;
+            let event = Event::Reject {
+                run,
+                note: note.as_str().to_string(),
+            };
+            h.apply(act(job, event, actor, check))
+        }
+        Go::Retry { run } => h.apply(act(job, Event::Retry { run }, actor, check)),
+        Go::GiveFact { run, fact, ty } => {
+            let value = fact_value(&input["value"], ty)?;
+            h.apply(act(job, Event::GiveFact { run, fact, value }, actor, check))
+        }
+        Go::To(shelf) => h.move_job(moved(job, Move::To(shelf), actor, None)),
+        Go::Start => h.move_job(moved(job, Move::Start, actor, None)),
+        Go::ThisWeekGrasp => {
+            let grasp = grasp(input)?;
+            h.move_job(moved(job, Move::To(Shelf::ThisWeek), actor, Some(grasp)))
+        }
+        Go::Drop { grasp: with } => {
+            let reason = words(input, "reason", "先寫一句原因再送")?;
+            let grasp = if with { Some(grasp(input)?) } else { None };
+            h.move_job(moved(job, Move::Drop { reason }, actor, grasp))
+        }
+        Go::Risk => {
+            let Some(raise) = input["on"].as_bool() else {
+                return Err(reply::refused("failed", "送出的內容沒寫要勾還是取消勾"));
+            };
+            h.set_risk(RiskAct { job, raise, actor })
+        }
+        // 畫面會出現它，表示控制程式那一刻已經在請 AI 收、收掉自動重派；按了只回現在的樣子。
+        Go::Restart => return back(&reader, job, current, now, gate),
+        Go::NotWired(raw) => return Err(reply::refused("failed", raw)),
+    };
+    let applied = written.map_err(|e| reply::of_store(&e))?;
+    back(&reader, job, applied.version, now, gate)
+}
+
+/// 成功：讀回這件現在的樣子。寫成功了、讀回失敗時照樣算成功（`job` 是 null，畫面重抓整包）。
+fn back(
+    reader: &Reader,
+    job: JobId,
+    version: i64,
+    now: Millis,
+    gate: &Gate,
+) -> Result<(Value, i64), Value> {
+    let one = data::one_job(reader, job, now, gate).unwrap_or_else(|e| {
+        say(&format!("網頁：工作 {job} 寫成功了，讀回來時出錯：{e}"));
+        None
+    });
+    Ok((reply::ok(one.unwrap_or(Value::Null)), version))
+}
+
+fn refuse(why: Why) -> Value {
+    match why {
+        Why::NotWired => reply::refused("failed", "這顆按鈕還沒接上"),
+        Why::NotNow => reply::refused("not_now", "這件現在的狀態不收這個動作"),
+        Why::Finished => reply::refused("finished", "這件已經做完或放棄"),
+        Why::ChecksRunning => reply::refused("checks_running", "檢查還沒跑完"),
+    }
+}
+
+fn act(job: JobId, event: Event, actor: Actor, check: Option<Check>) -> Act {
+    Act {
+        check,
+        ..Act::new(job, event, actor)
+    }
+}
+
+fn moved(job: JobId, mv: Move, actor: Actor, grasp: Option<Grasp>) -> MoveAct {
+    MoveAct {
+        job,
+        mv,
+        actor,
+        grasp,
+    }
+}
+
+/// 送來的 `check` 讀成交給寫入那一筆比的比對值。`Some(None)` 是這顆不用比；
+/// 讀不懂（少欄、型別不對）或當場就對不上（風險、缺的那項資料）回 `None`，照畫面過期回。
+fn checked(row: &Row, seen: &table::Seen, sent: &Value) -> Option<Option<Check>> {
+    let text = |k: &str| -> Option<(String, Option<String>)> {
+        match sent.get(k)? {
+            Value::Null => Some((k.to_string(), None)),
+            Value::String(s) => Some((k.to_string(), Some(s.clone()))),
+            _ => None,
+        }
+    };
+    Some(match row.check {
+        CheckOf::None => None,
+        CheckOf::Direction => Some(Check::Texts(vec![text("direction")?])),
+        CheckOf::Plan => Some(Check::Texts(vec![text("plan")?, text("review")?])),
+        CheckOf::Mockup => match sent.get("mockup")? {
+            // 畫面那時沒有示意圖：現在也要沒有（有了就是 AI 剛交，他沒看過）。
+            Value::Null => return seen.side.mockup.is_none().then_some(None),
+            Value::String(s) => {
+                let (n, sha) = s.split_once(':')?;
+                Some(Check::Mockup {
+                    n: n.parse().ok()?,
+                    sha: sha.to_string(),
+                })
+            }
+            _ => return None,
+        },
+        CheckOf::Pr { head } => Some(Check::Pr {
+            number: sent.get("pr")?.as_i64()?,
+            head: if head {
+                Some(sent.get("head")?.as_str()?.to_string())
+            } else {
+                None
+            },
+            approve: head,
+        }),
+        // 風險、缺哪一項一變版本號就加一，送出前比過版本號；這裡再比一次只為了讀得懂。
+        CheckOf::Risk | CheckOf::Fact => {
+            return (row.check_now(seen).as_ref() == Some(sent)).then_some(None);
+        }
+    })
+}
+
+/// `input` 裡打的那一句；空白回做不了。
+fn words(input: &Value, field: &str, empty: &str) -> Result<Words, Value> {
+    input[field]
+        .as_str()
+        .and_then(Words::new)
+        .ok_or_else(|| reply::refused("failed", empty))
+}
+
+fn grasp(input: &Value) -> Result<Grasp, Value> {
+    let (know, depth) = (input["know"].as_str(), input["depth"].as_str());
+    know.zip(depth)
+        .and_then(|(k, d)| Grasp::new(k, d))
+        .ok_or_else(|| reply::refused("failed", "懂多少、要懂到多深沒選，或不是清單裡的字"))
+}
+
+/// 補的資料照表宣告的型別轉；轉不了回做不了（數字格只收整數）。
+fn fact_value(v: &Value, ty: FactType) -> Result<Fact, Value> {
+    let got = match ty {
+        FactType::Bool => v.as_bool().map(Fact::Bool),
+        FactType::Int => v.as_i64().map(Fact::Int),
+        FactType::String => v
+            .as_str()
+            .and_then(Words::new)
+            .map(|w| Fact::Str(w.as_str().to_string())),
+    };
+    got.ok_or_else(|| {
+        let want = match ty {
+            FactType::Bool => "是或否",
+            FactType::Int => "整數",
+            FactType::String => "一個字或一句",
+        };
+        reply::refused("failed", &format!("補的資料不對：這一項只收{want}"))
+    })
+}

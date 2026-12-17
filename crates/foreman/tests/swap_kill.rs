@@ -684,6 +684,7 @@ fn pause(stage: &mut Stage, job: JobId) -> PausedAt {
             job,
             mv: Move::To(Shelf::Paused),
             actor: Actor::Cli { seen: r.version },
+            grasp: None,
         };
         match door.move_job(act) {
             Ok(applied) => {

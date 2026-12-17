@@ -88,7 +88,53 @@ kind = "gate"
 title = "合併"
 ask = "merge"
 progress = "merge"
+reject_to = "code"
 "#;
+
+/// 先確認方向、計畫寫好只在風險不是低時停下給你核准：方向確認那一關改得了風險（〔計畫寫好先停下給我看〕）。
+pub const DIR_RISK: &str = r#"format = 4
+name = "dir-risk"
+title = "先確認方向"
+
+[facts.risk]
+type = "string"
+given = true
+
+[[step]]
+id = "say"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["direction"]
+
+[[step]]
+id = "dir"
+kind = "gate"
+title = "方向確認"
+ask = "confirm_direction"
+reject_to = "say"
+
+[[step]]
+id = "plan"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["plan"]
+
+[[step]]
+id = "ok"
+kind = "gate"
+title = "核准計畫"
+ask = "approve_plan"
+reject_to = "plan"
+when = [{ fact = "risk", op = "ne", value = "low" }]
+
+[[step]]
+id = "code"
+kind = "ai"
+prompt = "p/a.md"
+"#;
+
+/// 第一步就是方向確認、而且沒寫退回到哪一步：照表退回會取消整件，〔改方向〕要畫成按不動。
+pub const NO_REJECT_TO: &str = include_str!("../../../../examples/tables/next/demo-gates.toml");
 
 /// 少一項資料的流程：改不改畫面由程式算，但那格這次被跳過（開工作時 `look` 給否），下一格要用就停下問你。
 const NEEDS_UI: &str = r#"format = 2
@@ -272,7 +318,14 @@ impl World {
             Read::Unreadable(u) => u.version,
         };
         let actor = Actor::Web { seen };
-        self.h.move_job(MoveAct { job, mv, actor }).unwrap();
+        self.h
+            .move_job(MoveAct {
+                job,
+                mv,
+                actor,
+                grasp: None,
+            })
+            .unwrap();
     }
 
     pub fn text(&self, job: JobId, run: i64, kind: &str, body: &str) {
@@ -422,6 +475,7 @@ impl World {
         w.stuck();
         w.going();
         w.resting();
+        w.pressing();
         w.page();
         w
     }
@@ -828,6 +882,58 @@ impl World {
             .unwrap();
         self.at(620);
         self.mv(id, Move::MergeInto { into });
+    }
+
+    /// 按鈕那幾支要的：方向確認那一關改得了風險、合併時檢查還在跑、停在沒寫退回到哪一步的關卡。
+    fn pressing(&mut self) {
+        self.at(600);
+        let id = self.open_with("risk_low", "購物車頁改排法", DIR_RISK, true, |j| {
+            j.given = BTreeMap::from([("risk".to_string(), Fact::Str("low".to_string()))]);
+            j.brief.risk_why = Words::new("只改購物車頁的排法，不動結帳與付款");
+        });
+        self.at(590);
+        self.pass(
+            id,
+            Report::default(),
+            json!({
+                "asks": "我讀成：購物車頁照加入的時間排，新的在上面，對嗎？",
+                "want": "剛加的東西不用往下捲就看得到",
+            }),
+        );
+        self.text(
+            id,
+            1,
+            "direction",
+            "# 方向\n\n購物車照加入時間排，新的在上面。\n",
+        );
+
+        self.at(580);
+        let id = self.open("merge_checking", "書目頁的書封放大", FLOW, true);
+        self.pass(
+            id,
+            criteria(&["書封點了會放大"]),
+            json!({"asks": "計畫寫好了：書封點了放大，要核准嗎？"}),
+        );
+        self.approve(id);
+        self.at(570);
+        self.pass(id, Report::default(), json!({}));
+        self.pass(
+            id,
+            judged(&[Verdict::Met]),
+            json!({"asks": "做到了，要合併嗎？"}),
+        );
+        self.pr(id, 64, "checking", 560);
+
+        self.at(550);
+        self.open_with(
+            "no_reject_to",
+            "先看一下就好",
+            NO_REJECT_TO,
+            true,
+            |j| {
+                j.given = BTreeMap::from([fact_bool("extra", false)]);
+            },
+        );
     }
 
     /// 頁面層的：帳號、系統提醒、上次按全部看過。

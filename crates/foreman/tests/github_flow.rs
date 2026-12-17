@@ -8,7 +8,7 @@
 //!
 //! 邊界：正式的巡查（`Engine` 裡的 `Watcher`）、資料檔、派工單與收結果都是真的；四個 GitHub 動作與碰程式碼的動作
 //! 照正式的程式在測試行程裡當場跑完寫結果（不起 systemd、不起 `foreman program`）；AI 格子由測試當場改 AI 那份的檔、寫結果。
-//! 〔合併〕按鈕還沒接上（新首頁那條線），測試直接往 `prs.approved_head` 寫你看到的那一版，再用指令核准關卡。
+//! 按〔合併〕照網頁送的寫法：核准關卡時帶「看到的是 PR 現在那一版」，收下的同一筆記成你同意的那一版（`prs.approved_head`）。
 //! 保護不到：背景程式在另一個行程被砍（tests/github_crash.rs 砍在每個小步驟）；真的 GitHub（練習 repo 那條線）；
 //! `upgrade undo` 走同一個寫入函式（`put_back`），這裡只走 `job switch-back` 那條入口。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -25,8 +25,8 @@ use foreman::engine::program::run_background;
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
-    Actor, Applied, By, JobId, NewJob, Opening, Publish, Read, StoreError, SwitchAct, SwitchBack,
-    SwitchHow, Words,
+    Act, Actor, Applied, By, Check, JobId, NewJob, Opening, Publish, Read, StoreError, SwitchAct,
+    SwitchBack, SwitchHow, Words,
 };
 use foreman::worker::message::{
     FORMAT, FilesSaid, Finish, FormSaid, Order, Outcome, read_order, write_finish,
@@ -351,14 +351,32 @@ impl Rig {
         send(&self.h, job, Event::Approve { run }, Actor::Cli { seen }).unwrap();
     }
 
-    /// 你在網頁按〔合併〕：記下你看到的那一版（現在 `prs.head`），再核准關卡。
+    /// 你在網頁按〔合併〕：照網頁送的寫法核准關卡，帶「看到的是 PR 現在那一版」，收下的同一筆記成你同意的那一版。
+    /// 回那一版。
     fn press_merge(&self, job: JobId) -> String {
-        let head = self.pr(job).2;
-        // 程式併主分支後推的那版（carried_head）由另一張 issue 寫；這裡一起填同一版，守「寫 PR 那列不動它」。
+        let (number, _, head, _) = self.pr(job);
+        // 程式併主分支後推的那版（carried_head）由另一張 issue 寫；這裡先填同一版，守「寫 PR 那列不動它」。
         self.sql(&format!(
-            "UPDATE prs SET approved_head = '{head}', approved_at = 1, carried_head = '{head}' WHERE job_id = {job}"
+            "UPDATE prs SET carried_head = '{head}' WHERE job_id = {job}"
         ));
-        self.approve(job);
+        let Status::WaitingYou { run, .. } = self.status(job) else {
+            panic!("沒在等你：{:?}", self.status(job));
+        };
+        let act = Act {
+            check: Some(Check::Pr {
+                number,
+                head: Some(head.clone()),
+                approve: true,
+            }),
+            ..Act::new(
+                job,
+                Event::Approve { run },
+                Actor::Web {
+                    seen: self.version(job),
+                },
+            )
+        };
+        self.h.apply(act).unwrap();
         head
     }
 
@@ -506,6 +524,14 @@ fn a_commit_after_you_pressed_merge_sends_it_back_until_you_press_again() {
     let job = r.open();
     r.until_gate(job, "approve-merge");
     let seen = r.press_merge(job);
+    let agreed = flow_common::query(
+        &r.db,
+        &format!("SELECT approved_head, approved_at, carried_head FROM prs WHERE job_id = {job}"),
+    );
+    assert!(
+        agreed[0].starts_with(&format!("{seen}|")),
+        "按下那一筆記下你同意的那一版：{agreed:?}"
+    );
     // 你按完、合併那格還沒跑之前，有人往 PR 推了一顆。
     let b = sh_git(&r.site.control(job), &["branch", "--show-current"]);
     let b = b.trim();
@@ -532,7 +558,7 @@ fn a_commit_after_you_pressed_merge_sends_it_back_until_you_press_again() {
                 "SELECT approved_head, approved_at, carried_head FROM prs WHERE job_id = {job}"
             )
         ),
-        [format!("{seen}|1|{seen}")]
+        agreed
     );
     assert_eq!(r.main_file("other.txt"), None);
 

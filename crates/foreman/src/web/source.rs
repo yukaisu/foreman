@@ -57,6 +57,10 @@ pub trait Source: Send + Sync + 'static {
     fn changes(&self) -> Option<Receiver<Changed>> {
         None
     }
+    /// 起 AI 前那幾關的結果；按鈕成功後讀回那一件要帶上。沒有是 `None`（當作都過）。
+    fn gate(&self) -> Option<Gate> {
+        None
+    }
 }
 
 /// 資料檔裡真的工作，加上看工人的那一塊每輪算的起 AI 前那幾關（`worker/gate.rs`，每件工作的 `ai.blocked`、
@@ -70,6 +74,10 @@ impl Source for Live {
 
     fn changes(&self) -> Option<Receiver<Changed>> {
         Some(self.0.subscribe())
+    }
+
+    fn gate(&self) -> Option<Gate> {
+        Some(self.0.clone())
     }
 
     fn panel(&self, reader: &Reader, ask: Ask, now: Millis) -> Result<Value, Miss> {
