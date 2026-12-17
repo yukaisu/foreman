@@ -52,6 +52,7 @@ fn job(title: &str, after: Vec<i64>, not_before: Option<i64>, opening: Opening) 
         moved_from: None,
         opening,
         by: By::Program,
+        brief: Default::default(),
     }
 }
 

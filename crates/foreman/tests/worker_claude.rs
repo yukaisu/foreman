@@ -9,6 +9,7 @@
 //! 保護不到：真的 Claude Code 改了輸出格式或參數的意思（由 tests/claude_real.rs 守，要有人在本機跑）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod web_common;
 mod worker_common;
 
 use foreman::worker::claude::{ClaudeCode, EXIT_SIGTERM, RESULT_SCHEMA};
@@ -20,7 +21,7 @@ use foreman::worker::message::{
 };
 use foreman_core::criteria::Verdict;
 use foreman_core::decide::ChildSpec;
-use foreman_core::said::{LINE_NAMES, TEXT_KINDS};
+use foreman_core::said::{LINE_NAMES, LINES_FOR, MOCKUP, TEXT_KINDS};
 use foreman_core::table::Value as FactValue;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1123,4 +1124,41 @@ fn compactions_reach_the_result_file() {
     assert_eq!(run_worker(&dir).code, Some(0));
     let text = std::fs::read_to_string(dir.join(RESULT_FILE)).unwrap();
     assert!(!text.contains("compactions"), "{text}");
+}
+
+/// 交哪種文字就一起交哪幾句：清單的字交件表格收得下（種類一種不漏），README 那張表跟清單一樣。
+#[test]
+fn lines_for_each_text_fit_the_form_and_the_readme() {
+    let kinds: BTreeSet<&str> = LINES_FOR.iter().map(|(k, _)| *k).collect();
+    let mut all: BTreeSet<&str> = TEXT_KINDS.iter().copied().collect();
+    all.insert(MOCKUP);
+    assert_eq!(kinds, all, "每種文字與示意圖各一列");
+    let schema: Value = serde_json::from_str(RESULT_SCHEMA).unwrap();
+    let summary = schema.pointer("/properties/summary/properties").unwrap();
+    for line in LINES_FOR.iter().flat_map(|(_, l)| l.iter()) {
+        assert!(
+            summary.get(line).is_some(),
+            "交件表格的 summary 沒有 {line}"
+        );
+    }
+    let readme = std::fs::read_to_string(web_common::repo().join("README.md")).unwrap();
+    let section = web_common::section(&readme, "### AI 交的文字與題目");
+    let header = "| 交的文字 | 一起交的短句（`summary` 的欄位） |";
+    let rows: Vec<(String, Vec<String>)> = (web_common::table(&section, header).rows.iter())
+        .map(|r| {
+            (
+                web_common::ticked(&r[0]).concat(),
+                web_common::ticked(&r[1]),
+            )
+        })
+        .collect();
+    let want: Vec<(String, Vec<String>)> = (LINES_FOR.iter())
+        .map(|(k, l)| {
+            (
+                (*k).to_string(),
+                l.iter().map(|x| (*x).to_string()).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(rows, want, "README 的表跟 said::LINES_FOR 不一樣");
 }

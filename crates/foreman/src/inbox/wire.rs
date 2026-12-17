@@ -9,7 +9,7 @@
 //! 回覆：`{"ok":…}`、`{"err":<StoreError>}` 或 `{"refused":"<為什麼不收>"}`。**這層外殼（三個鍵、
 //! `refused` 的值是一句字串）永遠不改**：新版指令要讀得懂舊控制程式回的「不收」。
 //!
-//! `Ask` 與回覆用到的任何型別（`StoreError`、`Applied`、`Move`、`Edit`、`Shelf`、`Opening`、`Words`、
+//! `Ask` 與回覆用到的任何型別（`StoreError`、`Applied`、`Move`、`Edit`、`Shelf`、`Opening`、`Words`、`Brief`、
 //! `Job`、`Refusal`、`ThawError`、`Problem`、`ProblemCode`、`Snapshot`、`Value`、`Place`、`Publish`、
 //! `Published`、`PublishOutcome`、`UpgradeOpening`、`NoUpgrade`、`DropTrial`、`Dropped`、`TableRefusal`、
 //! `SwitchHow`、`PairCode`）JSON 長相一改，`FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
@@ -22,7 +22,8 @@
 
 use crate::store::schema;
 use crate::store::{
-    DropTrial, Edit, JobId, Millis, Move, NewJob, Opening, Publish, StoreError, SwitchHow, Words,
+    Brief, DropTrial, Edit, JobId, Millis, Move, NewJob, Opening, Publish, StoreError, SwitchHow,
+    Words,
 };
 use foreman_core::snapshot::Snapshot;
 use foreman_core::table::Value;
@@ -36,8 +37,9 @@ use std::collections::BTreeMap;
 /// 5：`Published` 多 `upgrade`（發布後開了改版工作沒有，`UpgradeOpening`、`NoUpgrade`）。
 /// 6：多了改版工作選做法、換回兩種要求，`StoreError` 多 `UpgradeRefused`。
 /// 7：`ProblemCode` 多 `ReadsInvalid`、`PickInvalid`（步驟表格式 4）。
-/// 8：多了取配對碼、關網頁按鈕兩種要求（回 `PairCode`、作廢幾個）。
-pub const FORMAT: u32 = 8;
+/// 8：開工作多 `brief`（目標、說明、風險的理由），`StoreError` 多 `NoRiskWhy`、`ProblemCode` 多 `CheckWordsInvalid`。
+/// 9：多了取配對碼、關網頁按鈕兩種要求（回 `PairCode`、作廢幾個）。
+pub const FORMAT: u32 = 9;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -91,7 +93,7 @@ pub fn read_request(line: &[u8]) -> Result<Request, String> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Ask {
-    OpenJob(NewAsk),
+    OpenJob(Box<NewAsk>),
     Move {
         job: JobId,
         mv: Move,
@@ -234,6 +236,7 @@ pub struct NewAsk {
     pub moved_from: Option<Words>,
     pub opening: Opening,
     pub stream: Option<Words>,
+    pub brief: Brief,
 }
 
 impl NewAsk {
@@ -250,6 +253,7 @@ impl NewAsk {
             opening,
             stream,
             by: _,
+            brief,
         } = new;
         NewAsk {
             project,
@@ -261,6 +265,7 @@ impl NewAsk {
             moved_from,
             opening,
             stream,
+            brief,
         }
     }
 
@@ -277,6 +282,7 @@ impl NewAsk {
             opening: self.opening,
             stream: self.stream,
             by,
+            brief: self.brief,
         }
     }
 }

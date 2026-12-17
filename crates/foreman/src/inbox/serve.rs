@@ -257,11 +257,7 @@ enum Answer {
 /// 通道的要求轉成寫入的唯一一處。身分一律寫成指令：通道的格式裡沒有「是誰」，由這裡填。
 fn to_store(ask: Ask, h: &Handle, pairing: &Pairing) -> Result<Answer, StoreError> {
     let cli = |seen| Actor::Cli { seen };
-    let act = |job, event, seen| Act {
-        job,
-        event,
-        actor: cli(seen),
-    };
+    let act = |job, event, seen| Act::new(job, event, cli(seen));
     let applied = match ask {
         Ask::OpenJob(new) => return h.open_job(new.by(By::Cli)).map(Answer::Opened),
         Ask::PublishTable(p) => return h.publish_table(p, By::Cli).map(Answer::Published),

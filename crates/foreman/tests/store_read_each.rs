@@ -29,14 +29,11 @@ use store_common::{
 const P: Actor = Actor::Program;
 
 /// 讀不出來不帶的 `jobs` 欄位，各附理由。
-const LEFT_OUT: [(&str, &str); 9] = [
+const LEFT_OUT: [(&str, &str); 6] = [
     ("state", "壞的就是它，要從它算的都不給"),
     ("status", "資料檔從 state 算的"),
     ("step", "資料檔從 state 算的"),
     ("run", "資料檔從 state 算的"),
-    ("purpose", NOT_READ_YET),
-    ("about", NOT_READ_YET),
-    ("risk_why", NOT_READ_YET),
     ("know", NOT_READ_YET),
     ("depth", NOT_READ_YET),
 ];

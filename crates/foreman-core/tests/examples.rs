@@ -108,6 +108,7 @@ fn examples_use_every_field_of_the_format() {
         expected.extend(keys.iter().map(|k| format!("{group}.{k}")));
     };
     want("table", table::TABLE_KEYS);
+    want("table", table::FORMAT4_TABLE_KEYS);
     want("fact", table::FACT_KEYS);
     want("cond", table::COND_KEYS);
     want("on_fail", table::ON_FAIL_KEYS);

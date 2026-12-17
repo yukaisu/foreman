@@ -9,6 +9,7 @@
 
 mod apply;
 pub mod read;
+pub mod said;
 pub mod schema;
 pub mod writer;
 
@@ -61,6 +62,21 @@ pub struct NewJob {
     pub stream: Option<Words>,
     /// 誰開的；開工作那次寫入的歷史記成他。
     pub by: By,
+    /// 目標、說明、風險的理由；都選填。
+    pub brief: Brief,
+}
+
+/// 開工作時寫給 AI 看的三句，都選填。
+/// JSON 長相是指令通道格式的一部分（`inbox/wire.rs`），改了那邊的格式號要加一。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Brief {
+    /// 目標：做完要得到什麼。
+    pub purpose: Option<Words>,
+    /// 說明：背景、為什麼要做。
+    pub about: Option<Words>,
+    /// 風險為什麼標成這樣。會跳過核准計畫的工作一定要有（`writer.rs` 的 `prepare_job` 擋）。
+    pub risk_why: Option<Words>,
 }
 
 /// 開一批子工作：大工作第 `run` 次執行那一格照清單開出來的。子工作的表由送要求的一方讀好、凍結好。
@@ -560,6 +576,20 @@ pub struct JobRow {
     pub dropped_reason: Option<String>,
     /// 被併進哪件；只有併進的才有。
     pub merged_into: Option<JobId>,
+    /// 開工作時給的目標、說明、風險的理由；沒給的是 `None`。
+    pub purpose: Option<String>,
+    pub about: Option<String>,
+    pub risk_why: Option<String>,
+}
+
+impl JobRow {
+    /// 使用者自己寫過的字：標題、目標、說明。裡面出現過的詞不算黑話。
+    pub fn own_words(&self) -> String {
+        let more = [&self.purpose, &self.about];
+        let more = more.into_iter().flatten().map(String::as_str);
+        let all: Vec<&str> = std::iter::once(self.title.as_str()).chain(more).collect();
+        all.join("\n")
+    }
 }
 
 /// 讀一件工作的結果：讀得出來，或讀不出來（只壞這一件，其他件照常）。
@@ -620,6 +650,9 @@ pub struct Unreadable {
     pub stream: Option<String>,
     pub dropped_reason: Option<String>,
     pub merged_into: Option<JobId>,
+    pub purpose: Option<String>,
+    pub about: Option<String>,
+    pub risk_why: Option<String>,
     /// `BadState`、`BadSnapshot`、`NoSuchSnapshot` 三種之一；畫面的錯誤原文是它印出來的那句。
     #[serde(skip)]
     pub error: StoreError,
@@ -688,6 +721,20 @@ pub struct Act {
     pub job: JobId,
     pub event: Event,
     pub actor: Actor,
+    /// 跟這件事一起交的文字、短句、示意圖：同一筆寫入，事件被拒就不寫（`apply.rs` 的 `write_said`）。只有程式送的才有。
+    pub said: Option<said::Said>,
+}
+
+impl Act {
+    /// 只有一件事、沒有一起交的東西。
+    pub fn new(job: JobId, event: Event, actor: Actor) -> Act {
+        Act {
+            job,
+            event,
+            actor,
+            said: None,
+        }
+    }
 }
 
 /// 寫成功之後這件工作的樣子。
@@ -907,6 +954,13 @@ pub enum StoreError {
         job: JobId,
         why: String,
     },
+    /// 開工作時就算得出會跳過核准計畫，卻沒寫理由。`gate` 是那一關的標題，`because` 是哪個條件不成立；
+    /// `child` 有值是子工作清單的第幾件（從 1 算）：子工作沒有地方寫理由，會跳過的一律開不了。
+    NoRiskWhy {
+        gate: String,
+        because: String,
+        child: Option<usize>,
+    },
 }
 
 impl fmt::Display for StoreError {
@@ -1007,6 +1061,22 @@ impl fmt::Display for StoreError {
             StoreError::UpgradeRefused { job, why } => {
                 write!(f, "工作 {job} 這次不收：{why}；資料檔沒有改")
             }
+            StoreError::NoRiskWhy {
+                gate,
+                because,
+                child: None,
+            } => write!(
+                f,
+                "這件會跳過{gate}（{because}），要用 --risk-why 寫理由才開得了"
+            ),
+            StoreError::NoRiskWhy {
+                gate,
+                because,
+                child: Some(n),
+            } => write!(
+                f,
+                "第 {n} 件會跳過{gate}（{because}），子工作沒有地方寫理由；改成不會跳過的再開"
+            ),
         }
     }
 }

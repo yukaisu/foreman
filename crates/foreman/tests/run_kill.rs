@@ -154,6 +154,7 @@ fn new_job(snapshot: &Snapshot, title: String, after: Vec<JobId>) -> NewJob {
         moved_from: None,
         by: By::Program,
         opening: Opening::StartNow,
+        brief: Default::default(),
     }
 }
 

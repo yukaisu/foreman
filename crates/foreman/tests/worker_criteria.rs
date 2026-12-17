@@ -282,8 +282,9 @@ fn only_what_the_order_asked_for_is_passed_on() {
         form: None,
         account: None,
         compactions: 0,
+        mockup_files: Vec::new(),
     };
-    let report = |o: &Order| match event_of(2, f.clone(), Some(o)) {
+    let report = |o: &Order| match event_of(2, f.clone(), Some(o)).0 {
         Event::Passed { report, .. } => report,
         other => panic!("{other:?}"),
     };
@@ -308,7 +309,7 @@ fn only_what_the_order_asked_for_is_passed_on() {
     );
     // 讀不到派工單：當成沒要求。
     assert!(matches!(
-        event_of(2, f.clone(), None),
+        event_of(2, f.clone(), None).0,
         Event::Passed { report, .. } if report == Report::default()
     ));
 }

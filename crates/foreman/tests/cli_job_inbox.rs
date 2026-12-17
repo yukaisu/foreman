@@ -1090,6 +1090,7 @@ fn upgrade_pick_and_undo_go_through_the_inbox() {
                 moved_from: None,
                 by: By::Cli,
                 opening: Opening::StartNow,
+                brief: Default::default(),
             })
             .unwrap();
         let run = |j: JobId| -> u64 {

@@ -384,6 +384,7 @@ fn big_job() -> NewJob {
         moved_from: None,
         opening: Opening::StartNow,
         by: By::Program,
+        brief: Default::default(),
     }
 }
 

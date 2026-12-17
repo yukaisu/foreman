@@ -49,6 +49,12 @@ fn checks4(extra: &str) -> String {
     format!("[[step]]\nid = \"c\"\nkind = \"program\"\naction = \"run-checks\"\n{extra}")
 }
 
+/// 交計畫的一格，後面接一格查詞的（`extra` 是那一格的其他欄位）。
+fn words4(extra: &str) -> String {
+    let plan = ai3("a", "gives = [\"plan\"]\n");
+    format!("{plan}[[step]]\nid = \"w\"\nkind = \"program\"\naction = \"check-words\"\n{extra}")
+}
+
 /// 一條 `pick`，照原文放進去。
 fn pick4(item: &str) -> String {
     checks4(&format!("pick = [{item}]\n"))
@@ -148,6 +154,16 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
         (t4(&format!("{}{}", ai3("a", "gives = [\"plan\"]\n"), ai3("b", "reads = [\"a\", \"a\"]\n"))), ReadsInvalid, Some(2)),
         // 那一格的 gives 自己寫錯：只報那一格，讀它的不再多報。
         (t4(&format!("{}{}", ai3("a", "gives = \"plan\"\n"), ai3("b", "reads = [\"a\"]\n"))), BadValue, Some(1)),
+        // 查詞的格子：少詞表、少要查的格子、寫了條件；別的動作寫了 reads；要查的格子沒交文字。
+        (t4(&words4("reads = [\"a\"]\n")), CheckWordsInvalid, Some(2)),
+        (t4(&words4("script = \"w.txt\"\n")), CheckWordsInvalid, Some(2)),
+        (t4(&format!("{GIVEN}{}", words4("script = \"w.txt\"\nreads = [\"a\"]\nwhen = [{ fact = \"s\", op = \"eq\", value = \"x\" }]\n"))), CheckWordsInvalid, Some(2)),
+        (t4(&format!("{}{}", ai3("a", "gives = [\"plan\"]\n"), checks4("reads = [\"a\"]\n"))), CheckWordsInvalid, Some(2)),
+        (t4(&format!("{A}{}", words4("script = \"w.txt\"\nreads = [\"a\"]\n").split_once("gives = [\"plan\"]\n").unwrap().1)), ReadsInvalid, Some(2)),
+        (t3(&format!("{A}{}", words4("reads = [\"a\"]\n").split_once("gives = [\"plan\"]\n").unwrap().1)), FieldNotAllowed, Some(2)),
+        // 寫作風格檔：格式太舊、找不到。
+        (t3(&format!("style = \"s.md\"\n{A}")), FieldNotAllowed, None),
+        (t4(&format!("style = \"missing\"\n{A}")), MissingFile, None),
         // 挑檢查：動作不對、路徑與名字不合格、空的。
         (t4("[[step]]\nid = \"p\"\nkind = \"program\"\naction = \"merge\"\npick = []\n"), PickInvalid, Some(1)),
         (t4(&pick4("{ paths = [\"/web/\"], run = [\"web\"] }")), PickInvalid, Some(1)),
@@ -782,4 +798,22 @@ fn progress_words_match_the_web_format_in_order() {
     };
     assert_eq!(words(between("一般工作五格：")), PROGRESS_WORK);
     assert_eq!(words(between("討論線三格：")), PROGRESS_TOPIC);
+}
+
+/// 寫作風格檔跟提示詞、詞表一起收進凍結的檔；格子讀得出要查哪幾格。
+#[test]
+fn style_and_word_list_are_collected_with_the_table() {
+    let text = t4(&format!(
+        "style = \"s.md\"\n{}",
+        words4("script = \"w.txt\"\nreads = [\"a\"]\n")
+    ));
+    let read = |rel: &str| Ok(format!("{rel} 的內容"));
+    let (_, frozen) = foreman_core::snapshot::freeze(&text, &read).unwrap();
+    assert_eq!(frozen.table.style.as_deref(), Some("s.md"));
+    let files: Vec<&str> = frozen.files.keys().map(String::as_str).collect();
+    assert_eq!(files, ["a.md", "s.md", "w.txt"]);
+    let foreman_core::table::Body::Program { reads, .. } = &frozen.table.steps[1].body else {
+        panic!("第 2 格應該是程式");
+    };
+    assert_eq!(reads, &["a"]);
 }

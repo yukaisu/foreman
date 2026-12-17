@@ -1,0 +1,316 @@
+//! 照一份步驟表真的走：資料檔、凍結、巡查、派工單、題目、收結果都是真的，AI 換成測試給的一個函式
+//! （看派工單、回這一格交什麼）。起工人就是當場寫好結果檔，所以不等真時間。
+//!
+//! 保護不到：工人程式本身（少交補正、量示意圖在 tests/said_texts.rs 用真的工人走）。
+#![allow(dead_code)]
+
+use foreman::engine::Engine;
+use foreman::engine::outside::AppendLog;
+use foreman::store::read::Reader;
+use foreman::store::said::Image;
+use foreman::store::writer::{Handle, Writer};
+use foreman::store::{Actor, Brief, JobId, JobRow, NewJob, ProcId, Words};
+use foreman::worker::message::{
+    FORMAT, FilesSaid, Finish, FormSaid, Order, Outcome, read_order, write_finish,
+};
+use foreman::worker::run::prompt_text;
+use foreman::worker::service::{ServiceError, Services, Started, WorkerCommand};
+use foreman::worker::watch::{Config, Watcher};
+use foreman_core::decide::{Event, Status, Why};
+use foreman_core::snapshot::freeze;
+use foreman_core::table::{FileError, Value};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use crate::store_common::{self, NOW, clock, send, temp_dir};
+
+/// AI 這一格交的。
+#[derive(Debug, Clone)]
+pub struct Answer {
+    pub outcome: Outcome,
+    pub form: serde_json::Value,
+    pub did: &'static str,
+    pub mockups: Vec<Image>,
+}
+
+impl Answer {
+    /// 說「過」，交 `form`（`FormSaid` 的長相）。
+    pub fn passed(form: serde_json::Value) -> Answer {
+        Answer {
+            outcome: Outcome::Passed { children: None },
+            form,
+            did: "照題目做完了",
+            mockups: Vec::new(),
+        }
+    }
+
+    pub fn failed(reason: &str, form: serde_json::Value) -> Answer {
+        Answer {
+            outcome: Outcome::Failed {
+                reason: reason.to_string(),
+            },
+            ..Answer::passed(form)
+        }
+    }
+}
+
+/// 派工單要什麼就交什麼，內容是「<格子名>第 <幾> 次寫的<種類>」，都查得過。
+pub fn full(order: &Order) -> serde_json::Value {
+    let body = |what: &str| format!("{}第 {} 次寫的{what}", order.step_name, order.entry);
+    let texts: Vec<_> = (order.gives.iter())
+        .filter(|g| *g != "mockup")
+        .map(|g| serde_json::json!({"kind": g, "body": body(g)}))
+        .collect();
+    let summary: BTreeMap<&str, serde_json::Value> = (order.lines.iter())
+        .map(|l| match l.as_str() {
+            "how" => (l.as_str(), serde_json::json!([body("how")])),
+            l => (l, body(l).into()),
+        })
+        .collect();
+    serde_json::json!({"texts": texts, "summary": summary})
+}
+
+type Ai = Rc<RefCell<dyn FnMut(&Order) -> Answer>>;
+
+#[derive(Clone)]
+pub struct FakeSystem {
+    ai: Ai,
+    /// 每次起工人收到的（格子名, 第幾次進格, 題目）。
+    pub asked: Rc<RefCell<Vec<(String, u32, String)>>>,
+}
+
+impl Services for FakeSystem {
+    fn start(&self, _: &str, cmd: &WorkerCommand) -> Result<Started, ServiceError> {
+        let dir = PathBuf::from(cmd.argv.last().unwrap());
+        let order = read_order(&dir).unwrap().unwrap();
+        self.asked
+            .borrow_mut()
+            .push((order.step_name.clone(), order.entry, prompt_text(&order)));
+        let answer = (self.ai.borrow_mut())(&order);
+        let (form, bad) = FormSaid::read(Some(&answer.form));
+        assert!(bad.is_empty(), "測試給的表格不合格：{bad:?}");
+        let finish = Finish {
+            format: FORMAT,
+            run: Some(order.run),
+            outcome: answer.outcome,
+            conversation_id: None,
+            ai_error: None,
+            api_key_source: None,
+            result_line_at: None,
+            files_said: Some(FilesSaid {
+                did: answer.did.to_string(),
+                files: Vec::new(),
+                bulk_dirs: Vec::new(),
+            }),
+            files_check: None,
+            criteria_said: None,
+            criteria_check: None,
+            criteria_version: None,
+            quote_first_gaps: Vec::new(),
+            account: None,
+            form: Some(form),
+            mockup_files: answer.mockups,
+            compactions: 0,
+        };
+        write_finish(&dir, &finish).unwrap();
+        Ok(Started::Started)
+    }
+    fn stop(&self, _: &str) -> Result<(), ServiceError> {
+        Ok(())
+    }
+    fn kill(&self, _: &str) -> Result<(), ServiceError> {
+        Ok(())
+    }
+    fn alive(&self, _: &str) -> Result<Vec<String>, ServiceError> {
+        Ok(Vec::new())
+    }
+    fn procs(&self, _: &str) -> Result<BTreeMap<String, ProcId>, ServiceError> {
+        Ok(BTreeMap::new())
+    }
+}
+
+pub struct Flow {
+    pub root: PathBuf,
+    pub db: PathBuf,
+    pub h: Handle,
+    pub sys: FakeSystem,
+    engine: Engine<Handle, Watcher<FakeSystem>, AppendLog>,
+    now: i64,
+    _writer: Writer,
+}
+
+pub fn flow(name: &str, ai: impl FnMut(&Order) -> Answer + 'static) -> Flow {
+    let root = temp_dir(&format!("flow-{name}"));
+    let db = root.join("foreman.db");
+    std::fs::create_dir_all(root.join("runs")).unwrap();
+    let writer = Writer::open(&db, clock()).unwrap();
+    let h = writer.handle();
+    let sys = FakeSystem {
+        ai: Rc::new(RefCell::new(ai)),
+        asked: Rc::default(),
+    };
+    let config = Config::new(
+        root.join("runs"),
+        root.join("work"),
+        vec!["/opt/foreman".into(), "worker".into()],
+        vec!["/opt/foreman".to_string(), "fake-ai".to_string()],
+    );
+    let reader = || Reader::open(&db).unwrap();
+    let watcher = Watcher::new(h.clone(), reader(), sys.clone(), config).unwrap();
+    let engine = Engine::new(
+        h.clone(),
+        reader(),
+        watcher,
+        AppendLog::new(root.join("outside.log")),
+        root.join("tables"),
+    );
+    Flow {
+        root,
+        db,
+        h,
+        sys,
+        engine,
+        now: NOW,
+        _writer: writer,
+    }
+}
+
+pub fn brief(purpose: &str, about: &str, why: &str) -> Brief {
+    Brief {
+        purpose: Words::new(purpose),
+        about: Words::new(about),
+        risk_why: Words::new(why),
+    }
+}
+
+impl Flow {
+    /// 開一件、移到本週、按開始。`read` 讀表裡寫的檔。
+    pub fn open(
+        &self,
+        table: &str,
+        read: &dyn Fn(&str) -> Result<String, FileError>,
+        given: &[(&str, Value)],
+        brief: Brief,
+    ) -> JobId {
+        let (snapshot, _) = freeze(table, read).unwrap();
+        let job = NewJob {
+            snapshot,
+            given: (given.iter())
+                .map(|(k, v)| ((*k).to_string(), v.clone()))
+                .collect(),
+            brief,
+            ..store_common::new_job("匯出待辦")
+        };
+        let id = self.h.open_job(job).unwrap();
+        store_common::bring_in_and_start(&self.h, id);
+        id
+    }
+
+    pub fn reader(&self) -> Reader {
+        Reader::open(&self.db).unwrap()
+    }
+
+    pub fn row(&self, job: JobId) -> JobRow {
+        store_common::readable(self.reader().job(job).unwrap().unwrap()).row
+    }
+
+    pub fn status(&self, job: JobId) -> Status {
+        self.row(job).job.status
+    }
+
+    /// 一輪一輪巡查到停下等你或結束，回那時的狀態。
+    pub fn until_it_stops(&mut self, job: JobId) -> Status {
+        for _ in 0..80 {
+            let now = self.status(job);
+            if !matches!(now, Status::Running { .. }) {
+                return now;
+            }
+            self.now += 1_000;
+            let report = self.engine.tick(self.now).unwrap();
+            assert!(report.errors.is_empty(), "{:?}", report.errors);
+        }
+        panic!("走了 80 輪還沒停：{:?}", self.status(job));
+    }
+
+    /// 走到停在第 `gate` 這一關。
+    pub fn until_gate(&mut self, job: JobId, gate: &str) {
+        let status = self.until_it_stops(job);
+        let Status::WaitingYou {
+            step,
+            why: Why::Gate,
+            ..
+        } = status
+        else {
+            panic!("該停在關卡 {gate}：{status:?}");
+        };
+        assert_eq!(self.step_name(job, step), gate);
+    }
+
+    pub fn step_name(&self, job: JobId, step: usize) -> String {
+        let read = store_common::readable(self.reader().job(job).unwrap().unwrap());
+        read.table.unwrap().steps[step].id.clone()
+    }
+
+    pub fn approve(&self, job: JobId) {
+        let Status::WaitingYou { run, .. } = self.status(job) else {
+            panic!("沒在等你：{:?}", self.status(job));
+        };
+        let seen = self.row(job).version;
+        send(&self.h, job, Event::Approve { run }, Actor::Cli { seen }).unwrap();
+    }
+
+    /// 停在沒做完、不過時的原因。
+    pub fn stopped_because(&mut self, job: JobId) -> String {
+        match self.until_it_stops(job) {
+            Status::WaitingYou {
+                why: Why::Failed { reason } | Why::Broken { reason },
+                ..
+            } => reason,
+            other => panic!("該停在不過或沒做完：{other:?}"),
+        }
+    }
+
+    /// 某一格第 `entry` 次進格收到的題目。
+    pub fn asked(&self, step: &str, entry: u32) -> String {
+        (self.sys.asked.borrow().iter())
+            .find(|(s, e, _)| s == step && *e == entry)
+            .map(|(_, _, text)| text.clone())
+            .unwrap_or_else(|| panic!("沒叫過 {step} 第 {entry} 次"))
+    }
+
+    pub fn times(&self, step: &str) -> usize {
+        (self.sys.asked.borrow().iter())
+            .filter(|(s, _, _)| s == step)
+            .count()
+    }
+
+    /// 直接查資料檔，每列接成一行、欄用 `|` 隔開。
+    pub fn sql(&self, sql: &str) -> Vec<String> {
+        query(&self.db, sql)
+    }
+}
+
+pub fn query(db: &Path, sql: &str) -> Vec<String> {
+    use rusqlite::types::Value as V;
+    let conn = rusqlite::Connection::open(db).unwrap();
+    let mut stmt = conn.prepare(sql).unwrap();
+    let n = stmt.column_count();
+    stmt.query_map([], |r| {
+        (0..n)
+            .map(|i| {
+                Ok(match r.get::<_, V>(i)? {
+                    V::Null => "空".to_string(),
+                    V::Integer(n) => n.to_string(),
+                    V::Text(t) => t,
+                    other => format!("{other:?}"),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(|c| c.join("|"))
+    })
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}

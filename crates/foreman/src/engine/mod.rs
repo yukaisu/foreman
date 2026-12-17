@@ -62,7 +62,7 @@ use foreman_core::decide::{self, ChildSpec, Effect, Event, Refusal, Status};
 use foreman_core::place;
 use foreman_core::snapshot;
 use foreman_core::start::{Gate, gate};
-use foreman_core::table::{self, Body, FileError};
+use foreman_core::table::{self, Body, CHECK_WORDS, FileError};
 use outside::Outside;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -412,11 +412,7 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
                 Gate::Wait => continue,
             };
             let start = event == Event::Start;
-            let act = Act {
-                job: c.job,
-                event,
-                actor: Actor::Program,
-            };
+            let act = Act::new(c.job, event, Actor::Program);
             match self.store.apply(act) {
                 Ok(_) if start => report.started.push(c.job),
                 Ok(_) => report.held.push(c.job),
@@ -490,14 +486,14 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             if now.saturating_sub(since) < i64::from(limit).saturating_mul(60_000) {
                 continue;
             }
-            let act = Act {
-                job: r.job,
-                event: Event::Broken {
+            let act = Act::new(
+                r.job,
+                Event::Broken {
                     run: r.run,
                     reason: format!("做超過時限 {limit} 分鐘"),
                 },
-                actor: Actor::Program,
-            };
+                Actor::Program,
+            );
             match self.store.apply(act) {
                 Ok(_) => report.timed_out.push((r.job, r.run)),
                 Err(e) => {
@@ -548,14 +544,14 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         if self.no_push.contains(&(p.job, p.run)) {
             return Ok(());
         }
-        let act = Act {
-            job: p.job,
-            event: Event::ChildrenDone {
+        let act = Act::new(
+            p.job,
+            Event::ChildrenDone {
                 run: p.run,
                 cancelled: p.cancelled,
             },
-            actor: Actor::Program,
-        };
+            Actor::Program,
+        );
         let say = |why: &str| format!("推工作 {} 往下走：{why}", p.job);
         match self.store.apply(act) {
             Ok(_) => report.pushed += 1,
@@ -658,27 +654,40 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             // 改版的四格要讀寫資料檔與 AI 的資料夾，直接回巡查的去向。
             return upgrade::run(self, &action, &readable, run, entry, now);
         }
+        // 查詞的格子多讀它要查的；別的動作用不到。
+        let reads = match found.map(|s| &s.body) {
+            Some(Body::Program { reads, .. }) if action == CHECK_WORDS => reads.as_slice(),
+            _ => &[],
+        };
+        let gave = match self.reader.to_check(&readable.row, reads) {
+            Ok(gave) => gave,
+            Err(StoreError::BadState { .. }) => return Ok(Outcome::Unreadable(row.job)),
+            Err(e) => return Ok(Outcome::Retry(e.to_string())),
+        };
+        let own = readable.row.own_words();
         let turn = program::Turn {
             job: row.job,
             id: &id,
             run,
             entry,
             script,
+            gave: &gave,
+            own: &own,
         };
-        let event = match program::run(&mut self.outside, &action, &turn) {
-            Ok(e) => e,
+        let done = match program::run(&mut self.outside, &action, &turn) {
+            Ok(d) => d,
             Err(why) => return Ok(Outcome::Retry(format!("對外動作出錯：{why}"))),
         };
-        self.send(row.job, event)
+        let act = Act {
+            said: done.said,
+            ..Act::new(row.job, done.event, Actor::Program)
+        };
+        outcome_of(row.job, self.store.apply(act).map(|_| ()))
     }
 
     /// 程式送一件事給資料檔，照結果分去向。
     fn send(&self, job: JobId, event: Event) -> Result<Outcome, StoreError> {
-        let act = Act {
-            job,
-            event,
-            actor: Actor::Program,
-        };
+        let act = Act::new(job, event, Actor::Program);
         outcome_of(job, self.store.apply(act).map(|_| ()))
     }
 }
@@ -750,8 +759,12 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             // 已在開的那筆寫入裡標過做完，外層再標一次無害。
             Ok(Opened::Opened(_) | Opened::Already) => Outcome::Done,
             Ok(Opened::NotNow) => Outcome::NotYet,
-            // 子工作那一邊不對（給的資料、表連走時對不上）：重送結果不會變，大工作停下等你。
-            Err(e @ (StoreError::BadGiven(_) | StoreError::BadSnapshot(_))) => {
+            // 子工作那一邊不對（給的資料、表連走時對不上、會跳過核准計畫）：重送結果不會變，大工作停下等你。
+            Err(
+                e @ (StoreError::BadGiven(_)
+                | StoreError::BadSnapshot(_)
+                | StoreError::NoRiskWhy { .. }),
+            ) => {
                 let reason = format!("子工作開不成：{e}");
                 return self.send(row.job, Event::Broken { run, reason });
             }
