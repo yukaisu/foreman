@@ -227,8 +227,10 @@ fn a_long_background_step_does_not_hold_up_the_round_and_survives_a_restart() {
         let Status::Running { step, .. } = rig.status(*j) else {
             panic!("別件 {j} 該還在走：{:?}", rig.status(*j));
         };
+        // 被背景那格卡住的話一輪就要等 60 秒、上面的秒數先紅；這裡只看有沒有一直往下走。不要求每輪剛好一格：
+        // 巡查每輪處理有時間上限（`with_claim_budget`），機器忙時會把幾件挪到下一輪（12-17 整套測試同時跑時有一件 15 輪走 12 格）。
         assert!(
-            step >= ROUNDS - 2,
+            step >= ROUNDS / 2,
             "別件 {j} 只走到第 {step} 格：巡查被拖住了"
         );
     }
