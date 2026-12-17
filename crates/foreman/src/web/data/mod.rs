@@ -17,6 +17,7 @@ mod job;
 mod panel;
 mod sort;
 
+pub use extra::LABELS;
 pub use files::{FileKind, mockup_dir};
 
 use crate::store::read::Reader;
@@ -59,11 +60,14 @@ pub fn home(reader: &Reader, now: Millis) -> Result<Value, StoreError> {
     reader.one_read(|s| {
         let reads = s.jobs()?;
         let (jobs, bad) = jobs(s, &reads, now)?;
-        let (mut health, mut upgrade_raw) = (Vec::new(), None);
+        let (mut health, mut upgrade_raw) = (Vec::new(), None::<String>);
         for a in s.alerts()? {
             // 換新版沒換成只放 `upgrade_raw`，頁頂才不會同一件事寫兩行。
             if a.kind == "upgrade" {
-                upgrade_raw = Some(a.raw);
+                upgrade_raw = Some(match upgrade_raw {
+                    Some(before) => format!("{before}；{}", a.raw),
+                    None => a.raw,
+                });
             } else {
                 health.push(json!({"raw": a.raw, "since": a.since}));
             }

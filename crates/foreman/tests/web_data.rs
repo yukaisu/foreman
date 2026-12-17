@@ -191,6 +191,11 @@ fn every_kind_of_side_piece_can_break() {
         w.exec(sql, []);
         assert_eq!(count(&home(&w)), before + 1, "{what}：{sql}");
     }
+    for odd in ["null", "5"] {
+        w.exec("UPDATE runs SET returned = json_set(returned, '$.judged', json(?1)) WHERE json_type(returned, '$.judged') IS NOT NULL", [odd]);
+        home(&w);
+    }
+    w.exec("UPDATE runs SET returned = json_set(returned, '$.judged', json('{\"version\":1}')) WHERE json_type(returned, '$.judged') IS NOT NULL", []);
     let q = job(&home(&w), choose)["you"]["detail"]["questions"].clone();
     assert_eq!((&q[0]["options"], &q[0]["due"]), (&json!([]), &Value::Null));
     assert_eq!(q[0]["text"], "匯出成哪一種？", "題目照樣看得到");
@@ -363,7 +368,7 @@ fn only_files_on_the_output_list_can_be_opened() {
     let w = World::full("web-data-files");
     let id = w.ids["merge"];
     let dir = w.output_dir(id);
-    w.file(id, "大表.TSV", b"a\tb\n1\t2\n\n3\t\"4\n5\"\n6\t7");
+    w.file(id, "大表.TSV", b"a\tb\n1\t27\"\n\n3\t\"4\n\"\"5\"\n6\t7");
     std::os::unix::fs::symlink(w.db.clone(), dir.join("link.txt")).unwrap();
     w.file(w.ids["mockup"], "other.txt", "別件的".as_bytes());
     std::fs::write(dir.join("打包.zip"), b"PK").unwrap();
@@ -491,6 +496,22 @@ fn asks_from_an_earlier_stop_are_not_shown() {
     w.say(id, run, json!({"asks": "少一個權限，要給嗎？"}));
     assert_eq!(asks(), "少一個權限，要給嗎？");
 
+    // 關卡被條件跳過時你沒回應過；之後的 AI 交過件、沒再問，前面問的就不算。
+    let id = w.ids["bad_side"];
+    assert!(job(&home(&w), id)["you"]["asks"].is_string());
+    w.say(id, 2, json!({"did": "照計畫做完了"}));
+    assert_eq!(job(&home(&w), id)["you"]["asks"], Value::Null);
+
+    // 四種回應都算回應過。
+    let id = w.ids["merge"];
+    for kind in ["approved", "rejected", "retried", "fact_given"] {
+        w.exec("DELETE FROM history WHERE job_id = ?1 AND seq > 2", [id]);
+        w.put("history", json!({"job_id": id, "seq": 3, "at": ago(1), "version": 1, "actor": "web", "note": json!({"kind": kind}).to_string()}));
+        let side = w.reader.one_read(|s| s.sides(&[id])).unwrap();
+        assert_eq!(side[&id].answered_at, Some(ago(1)), "{kind}");
+    }
+    let w = World::full("web-data-asks-gate");
+
     // 走過一關、停在下一關，中間的 AI 沒寫：上一關問的不給。
     let id = w.ids["merge"];
     w.exec(
@@ -547,6 +568,133 @@ fn text_written_by_ai_is_passed_through_untouched() {
         rusqlite::params![json!(evil).to_string(), id],
     );
     assert_eq!(job(&home(&w), id)["delivered"], evil);
+}
+
+/// 「取哪一列、算不算數」的規則，一條弄出一種情況、看那一格變成什麼。
+#[test]
+fn each_picking_rule_holds() {
+    let w = World::full("web-data-rules");
+    let id = |key: &str| w.ids[key];
+    let at = |key: &str, p: &str| {
+        let (j, d) = (job(&home(&w), id(key)), panel(&w, id(key)));
+        json!({"job": j, "panel": d}).pointer(p).unwrap().clone()
+    };
+    let last: i64 = {
+        let sql = "SELECT max(run) FROM checks WHERE job_id = ?1";
+        w.sql.query_row(sql, [id("merge")], |r| r.get(0)).unwrap()
+    };
+    let check = |run: i64, place: &str, total: i64, skipped: &str| {
+        w.put("checks", json!({"job_id": id("merge"), "run": run, "place": place, "total": total, "red": "[]", "skipped": skipped, "flaky": "[]", "at": NOW}));
+    };
+    check(last - 1, "ci", 99, r#"["a","b"]"#);
+    assert_eq!(
+        at("merge", "/panel/tests/total"),
+        214,
+        "比較舊的執行晚寫進來，不蓋掉新的"
+    );
+    check(last + 1, "ci", 300, "[]");
+    assert_eq!(at("merge", "/panel/tests/total"), 300);
+    assert_eq!(
+        at("merge", "/panel/tests/skipped_before"),
+        2,
+        "上一次要跟同一個地方比"
+    );
+
+    // 之前執行留下沒答的題：不給畫面，壞了也不提醒。
+    let before = home(&w)["health"].clone();
+    w.put("questions", json!({"job_id": id("choose"), "run": 99, "question": "別次問的", "default_answer": "a", "undoable": 1, "asked_at": NOW}));
+    assert_eq!(
+        at("choose", "/job/you/detail/questions")
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(home(&w)["health"], before);
+
+    w.exec(
+        "UPDATE runs SET returned = json_set(returned, '$.judged.checks[0].evidence', '最後一次') WHERE (job_id, run) = \
+         (SELECT job_id, max(run) FROM runs WHERE job_id = ?1 AND json_type(returned, '$.judged') IS NOT NULL)",
+        [id("failed")],
+    );
+    assert_eq!(at("failed", "/panel/criteria/items/0/evidence"), "最後一次");
+
+    // 子工作只算最近一批；程式停掉的寫 ai。
+    w.exec(
+        "UPDATE history SET actor = 'program' WHERE job_id = ?1",
+        [id("cancelled_child")],
+    );
+    assert_eq!(at("child_cancelled", "/panel/summary/cancelled/0/by"), "ai");
+    w.exec(
+        "UPDATE jobs SET parent_run = 0, version = version + 1 WHERE id = ?1",
+        [id("cancelled_child")],
+    );
+    assert_eq!(
+        at("child_cancelled", "/job/children"),
+        json!({"done": 2, "cancelled": 0, "total": 2})
+    );
+
+    // 停下問你「還要做嗎」時照樣寫在等誰；按了照樣開始就不等了。
+    w.put(
+        "job_waits",
+        json!({"job_id": id("after_cancelled"), "waits_for": id("approve_plan")}),
+    );
+    assert_eq!(
+        at("after_cancelled", "/job/waits_for/jobs/0/id"),
+        id("approve_plan")
+    );
+    w.approve(id("after_cancelled"));
+    assert_eq!(at("after_cancelled", "/job/waits_for"), Value::Null);
+
+    // 工人那一列不是現在這次執行的：不知道 AI 在不在，不寫成在。
+    w.exec(
+        "UPDATE runs SET run = run + 50 WHERE ended_at IS NULL AND job_id = ?1",
+        [id("working")],
+    );
+    assert_eq!(at("working", "/job/ai/running"), Value::Null);
+
+    // 歷史記的是第幾格，要照停下那時的步驟表認：換到現在這版之後才停的算，停的那時還是別張表的不算。
+    let print = |key: &str| -> String {
+        let sql = "SELECT fingerprint FROM jobs WHERE id = ?1";
+        w.sql.query_row(sql, [id(key)], |r| r.get(0)).unwrap()
+    };
+    let (mine, other) = (print("approve_plan"), print("gate_unknown"));
+    for (from, to, shown) in [(&other, &mine, true), (&mine, &other, false)] {
+        let note = json!({"kind": "table_switched", "from": from, "to": to, "how": "move_on", "step": null, "why": "x"});
+        w.exec(
+            "UPDATE history SET note = ?2 WHERE job_id = ?1 AND seq = 1",
+            rusqlite::params![id("approve_plan"), note.to_string()],
+        );
+        assert_eq!(at("approve_plan", "/panel/risk/plan_shown"), shown);
+    }
+    // 歷史有一筆讀不懂：只空風險，面板照樣打得開。
+    w.exec(
+        "UPDATE history SET note = '{\"kind\":\"later\"}' WHERE job_id = ?1 AND seq = 1",
+        [id("approve_plan")],
+    );
+    assert_eq!(at("approve_plan", "/panel/risk"), Value::Null);
+    assert!(at("approve_plan", "/panel/plan/text").is_string());
+
+    w.put(
+        "alerts",
+        json!({"kind": "upgrade", "subject": "另一版", "raw": "第二個也沒換成", "since": NOW}),
+    );
+    let raw = home(&w)["upgrade_raw"].as_str().unwrap().to_string();
+    assert!(
+        raw.contains("新版起不來") && raw.contains("第二個也沒換成"),
+        "{raw}"
+    );
+}
+
+/// 短句的名字照共用的那份清單；多一句、改名時這裡要跟上，不然畫面默默少一句。
+#[test]
+fn line_labels_follow_the_shared_list() {
+    let mut names: Vec<&str> = data::LABELS.iter().map(|(n, _)| *n).collect();
+    names.push("deleted_tests"); // 畫面沒有要這一句
+    let mut want = foreman_core::said::LINE_NAMES.to_vec();
+    names.sort();
+    want.sort();
+    assert_eq!(names, want);
 }
 
 /// 1,000 件、每件有幾列附帶資料時，整包要在 1 秒內：首頁每次打開與每次有變都要組一包。

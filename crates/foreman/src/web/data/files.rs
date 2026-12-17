@@ -104,21 +104,30 @@ fn modified(meta: &Metadata) -> Option<Millis> {
     Millis::try_from(since.as_millis()).ok()
 }
 
-/// 表格有幾列資料：不算空行，也不算第一列（表頭）。引號包住的格子裡換行不算新的一列。
+/// 表格有幾列資料：不算空行，也不算第一列（表頭）。引號只有在格子開頭才算包住整格（裡面換行不算新的一列）；
+/// 格子中間的引號是字，例如尺寸寫 `27"`。
 fn count_rows(path: &Path) -> Option<usize> {
     let bytes = std::fs::read(path).ok()?;
-    let (mut lines, mut quoted, mut blank) = (0usize, false, true);
+    let comma = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("csv"));
+    let sep = if comma { b',' } else { b'\t' };
+    let (mut lines, mut blank) = (0usize, true);
+    // `closed`：上一個字是包住的格子收尾的引號；緊接著再一個引號是格子裡的引號字，格子還沒完。
+    let (mut start, mut quoted, mut closed) = (true, false, false);
     for b in bytes {
-        match b {
-            b'\n' if !quoted => {
-                lines += usize::from(!blank);
-                blank = true;
-                continue;
-            }
-            b'"' => quoted = !quoted,
-            _ => {}
+        if b == b'\n' && !quoted {
+            lines += usize::from(!blank);
+            (blank, start, closed) = (true, true, false);
+            continue;
         }
         blank &= b.is_ascii_whitespace();
+        if b == b'"' {
+            (quoted, closed) = (!quoted && (start || closed), quoted);
+        } else {
+            closed = false;
+        }
+        start = b == sep && !quoted;
     }
     lines += usize::from(!blank);
     Some(lines.saturating_sub(1))

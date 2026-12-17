@@ -118,11 +118,11 @@
 | `ai` | 背景 AI：`{running, last_output_at, run_started_at, doing, blocked}`，`blocked` 是 `{why, until, raw}` 或 null，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at`、`run_started_at`、`doing` 有；`blocked` 第 4 關查額度那件補 |
 | `snooze` | 晚點提醒：`{until, on_news}`；沒按過、時間到了、或選「有新動靜再說」之後這件變過（`changed_at` 晚於按下那一刻），都是 null | 物件 | 可 | 不會 | 有 |
 | `progress` | 進度格：`{track, at}`，見下面「`progress`」 | 物件 | 可 | 會 | 有（格式 2 的步驟表有格子標了進度段才有；其他是 null） |
-| `pr` | PR：`{number, state, url}`，`url` 是 PR 的網址（`https://github.com/` 開頭），`state` 是 `checking` 等檢查或等審、`mergeable` 可以合、`merged` 已合併、`draft` 草稿、`closed` 已關 | 物件 | 可 | 會 | 第 4 關開 PR 那件補 |
+| `pr` | PR：`{number, state, url}`，`url` 是 PR 的網址（`https://github.com/` 開頭），`state` 是 `checking` 等檢查或等審、`mergeable` 可以合、`merged` 已合併、`draft` 草稿、`closed` 已關 | 物件 | 可 | 會 | 有欄位可讀，開 PR 那件開始寫時就出現 |
 | `grants` | 授權：`{plan, merge, children_plan, children_merge}`，四個真假或 null（null＝還不知道）；後兩個只有指揮線有值，其他是 null | 物件 | 否 | 會 | 有（沒勾過的那格是 null） |
 | `held` | 選了、還在等 10 秒才真的送出的：`[{id, button, action, question, input, until}]`，見下面「`held`」；沒有就是空陣列 | 陣列 | 否 | 不會 | 第 4 關接題目那件補 |
-| `intended` | 原本想做（AI 寫，核准計畫那一刻存下） | 字串 | 可 | 會 | 第 2 關叫 AI 那層補 |
-| `delivered` | 做出了（AI 寫，收尾時寫） | 字串 | 可 | 會 | 第 2 關叫 AI 那層補 |
+| `intended` | 原本想做（AI 寫，核准計畫那一刻存下） | 字串 | 可 | 會 | 有欄位可讀，AI 開始交時就出現 |
+| `delivered` | 做出了（AI 寫，收尾時寫） | 字串 | 可 | 會 | 有欄位可讀，AI 開始交時就出現 |
 | `dropped_reason` | 放棄的原因（使用者寫的） | 字串 | 可 | 會 | 有 |
 | `seen_at` | 使用者上次看這件的時間 | 時間 | 可 | 不會 | 有 |
 | `touches_ui` | 要不要改畫面：true、false，null＝還不知道；畫面拿來挑〔方向對…〕（B57）的字。取這件工作的資料 `ui`（開工作時給，或停下來補資料時補上），格式用規格的詞當欄位名 | 真假 | 可 | 會 | 有（步驟表宣告了 `ui` 這項資料時；沒宣告或還沒值是 null） |
@@ -202,7 +202,7 @@
 | `kind` | 代號 | 上表之一（`revision` 除外） |
 | `blocks_ai` | 真假或 null | 這件事沒處理，AI 是不是做不下去；null＝不知道（讀不出來）。選一個時 AI 程式可能還在、停在那題等，所以這時 `ai.running` 可能同時是 true |
 | `since` | 時間或 null | 從什麼時候開始等你；畫面算「等了多久」 |
-| `asks` | 字串或 null | 它在問什麼（AI 寫）；只給這一次停下的：你上次回應之前問的、失敗時不是沒過那次執行寫的，都給 null。null 時畫面寫「AI 停下來了，沒寫原因；打開摘要看它做到哪」。`choose` 的標題不用這句，寫現在能選那題的 `text`（見「`held`」），全部都在等、沒有能選的題時才用這句 |
+| `asks` | 字串或 null | 它在問什麼（AI 寫）；只給這一次停下的：你上次回應之前問的、之後又有別的 AI 交過件的、失敗時不是沒過那次執行寫的，都給 null。null 時畫面寫「AI 停下來了，沒寫原因；打開摘要看它做到哪」。`choose` 的標題不用這句，寫現在能選那題的 `text`（見「`held`」），全部都在等、沒有能選的題時才用這句 |
 | `other` | 代號或 null | `kind` 是 `other` 時的種類，其他時候 null |
 | `more` | 代號陣列 | 同一件還有哪幾類也在等你，照上表順序；沒有就是空陣列。列上只畫 `kind` 那一類 |
 | `detail` | 物件或 null | 依類別不同，見下表 |

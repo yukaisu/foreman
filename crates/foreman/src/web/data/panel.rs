@@ -137,9 +137,13 @@ fn risk(s: &Snap, r: &Readable, side: &Side) -> Result<Value, StoreError> {
 }
 
 /// 計畫停下來給你看過沒：歷史裡有沒有停在標「核准計畫」的關卡。歷史只記第幾格，格子要照那時候的步驟表認，
-/// 所以換過版的從第一份表開始跟著換。哪一份表讀不回來時回 `None`（不知道）。
+/// 所以換過版的從第一份表開始跟著換。歷史或哪一份表讀不回來時回 `None`（不知道）。
 fn plan_shown(s: &Snap, r: &Readable) -> Result<Option<bool>, StoreError> {
-    let history = s.history(r.row.id)?;
+    let history = match s.history(r.row.id) {
+        Ok(h) => h,
+        Err(StoreError::BadState { .. }) => return Ok(None),
+        Err(e) => return Err(e),
+    };
     let first = history.iter().find_map(|h| match &h.note {
         Note::TableSwitched { from, .. } => Some(from),
         _ => None,

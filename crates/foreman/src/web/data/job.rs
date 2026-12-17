@@ -276,12 +276,17 @@ fn readable(
 }
 
 /// 它在問什麼。資料檔留著每句最後一次交的，停在這裡時它可能是上一關問的、你已經回應過了：
-/// 失敗了只認沒過的那次執行交的，其他的只認你上次回應之後交的；都不是就給空的，畫面寫「沒寫原因」。
+/// 失敗了、在問你題目只認那次執行交的；其他的要你上次回應之後交的，而且之後沒有別的 AI 交過東西
+/// （每次交件都有「做了什麼」那句；關卡被條件跳過時你沒回應過，靠這個認）。都不是就給空的。
 fn asks<'a>(need: &YouNeed, side: &Side, extra: &'a Extra) -> Option<&'a str> {
     let row = side.lines.iter().find(|l| l.name == "asks")?;
     let current = match need.waiting {
-        Waiting::Failed { .. } => Some(row.run) == side.last_run,
-        _ => side.answered_at.is_none_or(|at| row.at >= at),
+        // 問題目時那次執行還沒結束，跟失敗一樣是最後一次。
+        Waiting::Failed { .. } | Waiting::Choose { .. } => Some(row.run) == side.last_run,
+        _ => {
+            side.answered_at.is_none_or(|at| row.at >= at)
+                && side.lines.iter().all(|l| l.run <= row.run)
+        }
     };
     extra.said("asks").filter(|_| current)
 }

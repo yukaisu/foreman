@@ -62,8 +62,9 @@ pub struct Extra {
     pub tests: Option<Tests>,
 }
 
-/// 提醒裡怎麼叫那一句：頁頂是給人看的，不寫資料檔裡的英文名。
-const LABELS: &[(&str, &str)] = &[
+/// 畫面要的每一句，與提醒裡怎麼叫它：頁頂是給人看的，不寫資料檔裡的英文名。
+/// 刪掉的測試不在這裡，畫面沒有要；其他要跟 `said::LINE_NAMES` 一樣（`tests/web_data.rs` 比）。
+pub const LABELS: &[(&str, &str)] = &[
     ("asks", "在問什麼"),
     ("want", "你要的"),
     ("intended", "原本想做"),

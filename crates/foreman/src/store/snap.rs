@@ -56,7 +56,7 @@ pub struct SnoozeRow {
     pub pressed_at: Millis,
 }
 
-/// 還沒答的一題；`options` 是 JSON 原文。
+/// 這次執行問的、還沒答的一題（之前執行留下的畫面不給，也就不讀）；`options` 是 JSON 原文。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuestionRow {
     pub id: i64,
@@ -108,7 +108,6 @@ pub struct MergedRow {
 /// 一件工作附帶的東西，都是最新那份。沒有的空著。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Side {
-    pub about: Option<String>,
     pub risk_why: Option<String>,
     pub lines: Vec<LineRow>,
     pub mockup: Option<MockupRow>,
@@ -292,28 +291,27 @@ impl<'a> Snap<'a> {
         // 一件最多一列的那幾張表併成一句；接不到的每一欄都是空的，用一定有值的那欄認有沒有。
         put(
             &format!(
-                "SELECT j.id, j.about, j.risk_why, s.at, o.dir, p.number, p.url, p.state, \
+                "SELECT j.id, j.risk_why, s.at, o.dir, p.number, p.url, p.state, \
                  z.pressed_at, z.until, z.on_news FROM jobs j \
                  LEFT JOIN seen s ON s.job_id = j.id LEFT JOIN outputs o ON o.job_id = j.id \
                  LEFT JOIN prs p ON p.job_id = j.id LEFT JOIN snoozes z ON z.job_id = j.id \
                  WHERE j.id {THESE}"
             ),
             &|s, r| {
-                s.about = r.get(1)?;
-                s.risk_why = r.get(2)?;
-                s.seen_at = r.get(3)?;
-                s.output_dir = r.get(4)?;
-                if let Some(number) = r.get(5)? {
+                s.risk_why = r.get(1)?;
+                s.seen_at = r.get(2)?;
+                s.output_dir = r.get(3)?;
+                if let Some(number) = r.get(4)? {
                     s.pr = Some(PrRow {
                         number,
-                        url: r.get(6)?,
-                        state: r.get(7)?,
+                        url: r.get(5)?,
+                        state: r.get(6)?,
                     });
                 }
-                if let Some(pressed_at) = r.get(8)? {
+                if let Some(pressed_at) = r.get(7)? {
                     s.snooze = Some(SnoozeRow {
-                        until: r.get(9)?,
-                        on_news: r.get(10)?,
+                        until: r.get(8)?,
+                        on_news: r.get(9)?,
                         pressed_at,
                     });
                 }
@@ -338,8 +336,9 @@ impl<'a> Snap<'a> {
         )?;
         put(
             &format!(
-                "SELECT job_id, id, question, context, options, default_answer, undoable, due_at, asked_at \
-                 FROM questions WHERE answer IS NULL AND job_id {THESE} ORDER BY id"
+                "SELECT q.job_id, q.id, q.question, q.context, q.options, q.default_answer, q.undoable, q.due_at, q.asked_at \
+                 FROM questions q JOIN jobs j ON j.id = q.job_id AND j.run = q.run \
+                 WHERE q.answer IS NULL AND q.job_id {THESE} ORDER BY q.id"
             ),
             &|s, r| {
                 s.questions.push(QuestionRow {
@@ -402,7 +401,7 @@ impl<'a> Snap<'a> {
         )?;
         put(
             &format!(
-                "SELECT job_id, max(run), json_extract(returned, '$.judged'), coalesce(ended_at, started_at) \
+                "SELECT job_id, max(run), returned -> '$.judged', coalesce(ended_at, started_at) \
                  FROM runs WHERE json_type(returned, '$.judged') IS NOT NULL AND job_id {THESE} GROUP BY job_id"
             ),
             &|s, r| {
@@ -426,7 +425,7 @@ impl<'a> Snap<'a> {
                  coalesce(c.status = 'cancelled', 0), c.place_since, \
                  (SELECT h.actor FROM history h WHERE h.job_id = c.id AND h.kind = 'cancelled' \
                   ORDER BY h.seq DESC LIMIT 1), \
-                 coalesce(c.dropped_reason, (SELECT json_extract(h.note, '$.note') FROM history h \
+                 coalesce(c.dropped_reason, (SELECT CAST(json_extract(h.note, '$.note') AS TEXT) FROM history h \
                   WHERE h.job_id = c.id AND h.kind = 'rejected' ORDER BY h.seq DESC LIMIT 1)) \
                  FROM jobs c JOIN (SELECT parent_job, max(parent_run) AS run FROM jobs \
                   WHERE parent_job {THESE} GROUP BY parent_job) b \
@@ -448,7 +447,7 @@ impl<'a> Snap<'a> {
         put(
             &format!(
                 "SELECT m.merged_into, m.id, m.title, m.place_since, m.about, \
-                 (SELECT json_extract(h.note, '$.from') FROM history h WHERE h.job_id = m.id \
+                 (SELECT CAST(json_extract(h.note, '$.from') AS TEXT) FROM history h WHERE h.job_id = m.id \
                   AND h.kind = 'retitled' ORDER BY h.seq LIMIT 1) \
                  FROM jobs m WHERE m.merged_into {THESE} ORDER BY m.place_since, m.id"
             ),
