@@ -513,11 +513,13 @@ fn asks_from_an_earlier_stop_are_not_shown() {
     };
     skip(0);
     assert!(asks(&w).is_string());
-    // 手改成字串或負數的格子不當成哪一格：整包照常組得出來，問的照給。
+    // 手改成字串或負數的格子、執行編號，不當成哪一格、哪次執行：整包照常組得出來，問的照給。
     for (seq, step) in [(80, json!("x")), (81, json!(-1))] {
         let note = json!({"kind": "skipped", "step": step, "why": {"kind": "no_children"}});
         w.put("history", json!({"job_id": id, "seq": seq, "at": ago(1), "version": 1, "actor": "program", "note": note.to_string()}));
     }
+    let note = json!({"kind": "entered", "step": 0, "run": "x", "entry": 1});
+    w.put("history", json!({"job_id": id, "seq": 82, "at": ago(1), "version": 1, "actor": "program", "note": note.to_string()}));
     assert!(asks(&w).is_string());
     skip(1);
     assert_eq!(asks(&w), Value::Null);
