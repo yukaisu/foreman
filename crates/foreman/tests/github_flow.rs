@@ -130,12 +130,13 @@ impl Services for InPlace {
     fn start(&self, _: &str, cmd: &WorkerCommand) -> Result<Started, ServiceError> {
         let dir = PathBuf::from(cmd.argv.last().unwrap());
         if let Ok(Some(order)) = program_message::read_order(&dir) {
-            let outcome = run_background(&order, &mut |_| Ok(()));
+            let done = run_background(&order, &mut |_| Ok(()));
             let finish = program_message::ProgramFinish {
                 format: program_message::FORMAT,
                 run: order.run,
-                outcome,
-                report: None,
+                outcome: done.outcome,
+                report: done.report,
+                checks: done.checks,
             };
             program_message::write_finish(&dir, &finish).unwrap();
             return Ok(Started::Started);

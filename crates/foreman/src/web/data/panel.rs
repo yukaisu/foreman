@@ -119,11 +119,18 @@ fn criteria(r: &Readable, extra: &Extra) -> Value {
 fn tests(side: &Side, extra: &Extra) -> Value {
     match (&side.check, &extra.tests) {
         (Some(c), Some(t)) => json!({
-            "total": c.total, "red": t.red, "skipped": t.skipped, "flaky": t.flaky,
+            "total": c.total, "red": t.red, "skipped": t.skipped, "flaky": once_each(&t.flaky),
             "skipped_before": c.skipped_before, "at": c.at,
+            "full": c.full, "script_changed": c.script_changed, "outcome": c.outcome,
         }),
         _ => Value::Null,
     }
+}
+
+/// 同一個測試在挑一部分與全套兩輪都不穩時名單有兩個同名（那種會停下）；畫面數幾個、列幾行，只留一次，跟 `job show` 一樣。
+fn once_each(names: &[String]) -> Vec<&String> {
+    let mut seen = std::collections::BTreeSet::new();
+    names.iter().filter(|n| seen.insert(n.as_str())).collect()
 }
 
 fn risk(s: &Snap, r: &Readable, side: &Side) -> Result<Value, StoreError> {

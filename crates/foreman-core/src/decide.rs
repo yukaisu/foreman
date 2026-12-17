@@ -173,6 +173,12 @@ pub enum Event {
     Retry {
         run: u64,
     },
+    /// 停在程式格子「沒做完」時，帶一句話退回那一格表裡寫的退回那格（`on_fail.back_to`）重做，不加退回次數。
+    /// 歷史記成一般的退回（`Note::Rejected`）。那格沒寫退回到哪、或不是停在沒做完，不收（`NotNow`）。
+    SendBack {
+        run: u64,
+        note: String,
+    },
     GiveFact {
         run: u64,
         fact: String,
@@ -446,6 +452,7 @@ impl Event {
             | Event::Approve { run }
             | Event::Reject { run, .. }
             | Event::Retry { run }
+            | Event::SendBack { run, .. }
             | Event::GiveFact { run, .. }
             | Event::Lost { run }
             | Event::QuotaHit { run } => Some(*run),
@@ -656,6 +663,14 @@ impl<'a> Walk<'a> {
                 },
                 Event::Retry { .. },
             ) => self.retry_broken(step, reason)?,
+            (
+                S::WaitingYou {
+                    step,
+                    why: Why::Broken { .. },
+                    ..
+                },
+                Event::SendBack { note, .. },
+            ) => self.send_back(step, note)?,
             (
                 S::WaitingYou {
                     step,
@@ -1152,6 +1167,27 @@ impl<'a> Walk<'a> {
         self.job.lost.remove(&s);
         self.give_feedback(s, reason, false);
         self.notes.push(Note::Retried { step: s, to });
+        self.job.status = Status::Ready { step: to };
+        Ok(())
+    }
+
+    /// 沒做完的程式格子送回去修：照表退到 `on_fail.back_to`，那句話給退回那格（跟關卡退回一樣算你給的），
+    /// 不加退回次數（你看過才送的，不是這一格又不過一次）。
+    fn send_back(&mut self, s: usize, note: &str) -> Result<(), Refusal> {
+        let Body::Program {
+            on_fail: Some(b), ..
+        } = &self.step(s)?.body
+        else {
+            return Err(Refusal::NotNow);
+        };
+        let to = self.index(&b.back_to)?;
+        self.job.lost.remove(&s);
+        self.give_feedback(s, note.to_string(), true);
+        self.notes.push(Note::Rejected {
+            step: s,
+            to: Some(to),
+            note: note.to_string(),
+        });
         self.job.status = Status::Ready { step: to };
         Ok(())
     }

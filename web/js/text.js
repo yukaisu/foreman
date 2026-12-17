@@ -535,3 +535,31 @@ export function courseText(c) {
       return { right: `狀態：${c?.state}`, lines: [] };
   }
 }
+
+// ---- 檢查結果（面板 tests）的字：結論、摘要那行黃字。畫成什麼樣在 views.js 的 testsBody ----
+
+// 測試名的清單：不是陣列當沒有，不是字串的略過。
+export const testNames = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
+// 跳過比上一次全套多：上一次沒有（第一次跑）不算多。
+export const moreSkipped = (t) => Number.isInteger(t?.skipped_before) && testNames(t.skipped).length > t.skipped_before;
+
+// 結論與顏色 [字, 'ok'|'warn'|'bad']。不寫「全過」：有跳過時說全過會誤導。
+// 零個測試、全部跳過等於沒檢查到，黃字；停下等你（同一個測試第二次不穩）時沒有紅的也不亮綠。
+export function testsVerdict(t) {
+  const red = testNames(t?.red);
+  const total = Number.isInteger(t?.total) ? t.total : 0;
+  if (red.length) return [`有 ${red.length} 個沒過`, 'bad'];
+  if (total === 0) return ['一個測試都沒跑到', 'warn'];
+  if (testNames(t.skipped).length >= total) return [`${total} 個全部跳過`, 'warn'];
+  return ['沒有紅的', t.outcome === 'stopped' ? 'warn' : 'ok'];
+}
+
+// 摘要「檢查」那格多的一行：跳過變多、有不穩、有沒過才有，其他是 null。
+export function testsNote(t) {
+  if (!t || typeof t !== 'object') return null;
+  const parts = [];
+  if (moreSkipped(t)) parts.push(`跳過比上次多 ${testNames(t.skipped).length - t.skipped_before} 個`);
+  if (testNames(t.flaky).length) parts.push(`有 ${testNames(t.flaky).length} 個不穩`);
+  if (testNames(t.red).length) parts.push(`有 ${testNames(t.red).length} 個沒過`);
+  return parts.length ? `${parts.join('、')}：細節在「檢查結果」分頁` : null;
+}

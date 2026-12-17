@@ -136,6 +136,10 @@ pub struct OrderBrief {
     /// 題目多一句（`parts.rs`）。還沒有示意圖、或還沒放進產出資料夾的是空的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mockup: Option<OrderMockup>,
+    /// 最近一次檢查的一段字（共幾個、跳過幾個、比上次多、不穩、改了腳本）：只有交審查（`review`）的格子有，
+    /// 題目多一節「最近一次檢查」（`parts.rs`）。還沒跑過檢查是空的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<String>,
 }
 
 /// 派工單帶的最新一版示意圖：第幾版、圖在哪個資料夾（`<產出資料夾>/mockups/<n>/`）。

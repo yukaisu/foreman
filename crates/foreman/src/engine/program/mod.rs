@@ -18,11 +18,13 @@ mod fake_facts;
 mod fake_wait;
 pub mod github;
 pub mod message;
+pub mod run_checks;
 pub mod workspace;
 
 use super::outside::Outside;
 use crate::store::JobId;
 use crate::store::said::{Said, ToCheck};
+use foreman_core::check_report::CheckReport;
 use foreman_core::criteria::Report;
 use foreman_core::decide::Event;
 use std::collections::BTreeMap;
@@ -90,34 +92,65 @@ pub const PROGRAMS: &[(&str, Program)] = &[
 
 /// 背景做的一個動作：讀派工單、回結果。`mark` 每個小步驟之間叫一次：正式是空的，測試讓它在第 k 個回錯（模擬被砍在那裡）。
 /// 回 `Err` 是外面出錯或被叫停在中間：`foreman program` 把它寫成「沒做完」；測試把它當成被砍、換執行編號重來。
-pub type Background = fn(&message::ProgramOrder, Mark) -> Result<message::ProgramOutcome, String>;
+pub type Background = fn(&message::ProgramOrder, Mark) -> Result<BackgroundDone, String>;
+
+/// 背景動作做完交回的：結果，跑檢查的動作另帶檢查回報與其他結果（`foreman program` 照它寫結果檔）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackgroundDone {
+    pub outcome: message::ProgramOutcome,
+    pub report: Option<CheckReport>,
+    pub checks: Option<message::CheckFacts>,
+}
+
+impl From<message::ProgramOutcome> for BackgroundDone {
+    fn from(outcome: message::ProgramOutcome) -> BackgroundDone {
+        BackgroundDone {
+            outcome,
+            report: None,
+            checks: None,
+        }
+    }
+}
 
 /// 小步驟之間叫的那一個（見 `Background`）。
 pub type Mark<'a> = &'a mut dyn FnMut(&str) -> Result<(), String>;
 
 /// 背景做的動作。名單上標 `background` 而且 `ready` 的都要在這裡（`readme_actions` 對）。
+/// 只回結果、不交檢查回報的動作照舊回 `ProgramOutcome`，在這裡包一層（`|o, m| x::run(o, m).map(Into::into)`）。
 pub const BACKGROUND: &[(&str, Background)] = &[
-    ("fake-wait", fake_wait::run),
-    ("open-workspace", workspace::open::run),
-    ("open-branch", workspace::branch::run),
-    ("collect-changes", workspace::collect::run),
-    ("push-branch", github::push::run),
-    ("open-pr", github::open_pr::run),
-    ("wait-ci", github::wait_ci::run),
-    ("merge", github::merge::run),
-    ("cleanup", workspace::cleanup::run),
+    ("fake-wait", |o, m| fake_wait::run(o, m).map(Into::into)),
+    ("open-workspace", |o, m| {
+        workspace::open::run(o, m).map(Into::into)
+    }),
+    ("open-branch", |o, m| {
+        workspace::branch::run(o, m).map(Into::into)
+    }),
+    ("collect-changes", |o, m| {
+        workspace::collect::run(o, m).map(Into::into)
+    }),
+    ("push-branch", |o, m| {
+        github::push::run(o, m).map(Into::into)
+    }),
+    ("open-pr", |o, m| github::open_pr::run(o, m).map(Into::into)),
+    ("wait-ci", |o, m| github::wait_ci::run(o, m).map(Into::into)),
+    ("merge", |o, m| github::merge::run(o, m).map(Into::into)),
+    ("cleanup", |o, m| {
+        workspace::cleanup::run(o, m).map(Into::into)
+    }),
+    ("run-checks", run_checks::run),
 ];
 
 /// 在背景那支程式裡做 `order.action`。不在名單上回「沒做完」。
-pub fn run_background(order: &message::ProgramOrder, mark: Mark) -> message::ProgramOutcome {
+pub fn run_background(order: &message::ProgramOrder, mark: Mark) -> BackgroundDone {
     match BACKGROUND.iter().find(|(name, _)| *name == order.action) {
         Some((_, program)) => match program(order, mark) {
-            Ok(outcome) => outcome,
-            Err(reason) => message::ProgramOutcome::Broken { reason },
+            Ok(done) => done,
+            Err(reason) => message::ProgramOutcome::Broken { reason }.into(),
         },
         None => message::ProgramOutcome::Broken {
             reason: format!("動作 {} 不能在背景做", order.action),
-        },
+        }
+        .into(),
     }
 }
 

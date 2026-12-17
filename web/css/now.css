@@ -304,6 +304,25 @@ a.pr{text-decoration-thickness:1px;text-underline-offset:3px}a.pr:hover{text-dec
 .note .tx{overflow-wrap:anywhere}
 .main.drop{outline:2px dashed var(--blue);outline-offset:4px;border-radius:6px}   /* 挑選欄的卡拖到總表上方 */
 .ok-y{color:var(--wait)}
+/* 檢查結果分頁：一句結論與總數，底下跳過、不穩、沒過三段；黃＝要你看一下，紅＝沒過 */
+.tr-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;padding:4px 0 10px;border-bottom:1px solid var(--line)}
+.tr-big{white-space:nowrap;font-size:20px;font-weight:700;line-height:1.4}
+.tr-big.ok{color:var(--done)}
+.tr-big.warn{color:var(--wait)}
+.tr-big.bad{color:var(--stuck)}
+.tr-when{color:var(--fg2)}
+.tr-top{padding-top:8px}
+.tr-sec{padding:10px 0;border-bottom:1px solid var(--line)}
+.tr-sec:last-child{border-bottom:0}
+.tr-t{font-size:14px;font-weight:700;margin-bottom:4px}
+.tr-t .n{color:var(--fg2)}
+.tr-t.warn{color:var(--wait)}
+.tr-t.bad{color:var(--stuck)}
+.tr-sec ul{margin:2px 0 4px;padding-left:20px}
+.tr-sec code{font-family:"Noto Sans Mono",monospace;color:var(--fg);overflow-wrap:anywhere}
+.tr-why{color:var(--fg2)}
+.tr-flag{display:inline-block;background:var(--wait);color:var(--ink);border-radius:2em;padding:0 8px;margin-right:6px}
+.tr-note{color:var(--wait);font-weight:600;margin-top:4px}   /* 摘要「檢查」那格：跳過變多、不穩、沒過 */
 .msg{display:grid;grid-template-columns:16px minmax(0,1fr);column-gap:10px;background:var(--panel);border:1px solid var(--edge);border-radius:6px;padding:8px 10px;margin-bottom:6px}
 .msg.me{background:var(--selbg)}
 .msg>.ic{margin-top:3px}

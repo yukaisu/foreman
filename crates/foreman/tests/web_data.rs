@@ -212,6 +212,45 @@ fn every_kind_of_side_piece_can_break() {
     assert_eq!(p["criteria"]["version"], 1);
 }
 
+/// 面板的 `tests` 帶出全套沒有、改了腳本沒有、這一格的結論；停下而且有不穩的，結論是 stopped；不穩同名（挑一部分與全套兩輪都不穩）只列一次。
+/// 「上一次跳過幾個」只跟上一次全套的比：中間只挑一部分那次跳過再多也不算。
+#[test]
+fn panel_tests_carry_full_script_changed_and_outcome() {
+    let w = World::full("web-data-tests");
+    let merge = w.ids["merge"];
+    let t = panel(&w, merge)["tests"].clone();
+    assert_eq!(
+        (&t["full"], &t["script_changed"], &t["outcome"]),
+        (&json!(true), &json!(false), &json!("passed"))
+    );
+    let add = |skipped: &str, full: i64, outcome: &str| {
+        w.exec(
+            "INSERT INTO checks (job_id, run, place, total, red, skipped, flaky, at, head, full, script_changed, outcome)
+             SELECT ?1, max(run) + 1, 'local', 214, '[]', ?2, '[\"home::scroll_twice\",\"home::scroll_twice\"]', ?3, 'def456', ?4, 1, ?5
+             FROM checks WHERE job_id = ?1",
+            rusqlite::params![merge, skipped, ago(10), full, outcome],
+        );
+    };
+    add(r#"["a","b","c"]"#, 0, "stopped");
+    let t = panel(&w, merge)["tests"].clone();
+    assert_eq!(
+        (&t["full"], &t["script_changed"], &t["outcome"], &t["flaky"]),
+        (
+            &json!(false),
+            &json!(true),
+            &json!("stopped"),
+            &json!(["home::scroll_twice"])
+        )
+    );
+    assert_eq!(t["skipped_before"], 1, "上一次全套跳過 1 個");
+    add(r#"["a","b"]"#, 1, "passed");
+    let t = panel(&w, merge)["tests"].clone();
+    assert_eq!(
+        t["skipped_before"], 1,
+        "只挑一部分那次跳過 3 個不算，比的是再前一次全套的 1 個"
+    );
+}
+
 #[test]
 fn each_panel_has_the_sentences_it_needs() {
     let w = World::full("web-data-panels");

@@ -22,13 +22,14 @@ pub const NEEDS_WORKSPACE: &[&str] = &[
     "wait-ci",
     "merge",
     "cleanup",
+    "run-checks",
 ];
 
 /// 收尾那個動作的名字：巡查派它時不叫 `prepare_work`（見 `cleanup.rs` 檔頭）。
 pub const CLEANUP: &str = "cleanup";
 
 /// 派工單裡的專案與資料夾；沒有（組派工單時就該有，`watch.rs` 擋）回「沒做完」的原因。
-fn need(order: &ProgramOrder) -> Result<&OrderWorkspace, ProgramOutcome> {
+pub(super) fn need(order: &ProgramOrder) -> Result<&OrderWorkspace, ProgramOutcome> {
     order
         .workspace
         .as_ref()
@@ -38,7 +39,7 @@ fn need(order: &ProgramOrder) -> Result<&OrderWorkspace, ProgramOutcome> {
 }
 
 /// 停下等你的那種結果。
-fn broken(reason: impl Into<String>) -> ProgramOutcome {
+pub(super) fn broken(reason: impl Into<String>) -> ProgramOutcome {
     ProgramOutcome::Broken {
         reason: reason.into(),
     }

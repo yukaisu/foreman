@@ -9,7 +9,7 @@
 use crate::engine::program::message::{
     FORMAT, ProgramFinish, ProgramOutcome, RESULT_FILE, read_order, write_finish,
 };
-use crate::engine::program::run_background;
+use crate::engine::program::{BackgroundDone, run_background};
 use crate::worker::message::{Beat, FORMAT as BEAT_FORMAT, read_beat, write_beat};
 use crate::worker::run::now_ms;
 use crate::worker::{EXIT_OK, EXIT_WRITE_FAILED};
@@ -25,11 +25,12 @@ pub fn main(dir: &Path) -> u8 {
     if dir.join(RESULT_FILE).exists() {
         return EXIT_OK;
     }
-    let order = match read_order(dir) {
+    let mut order = match read_order(dir) {
         Ok(Some(o)) => o,
         Ok(None) => return finish(dir, 0, broken("派工單讀不懂：沒有 program-order.json")),
         Err(e) => return finish(dir, 0, broken(&format!("派工單讀不懂：{e}"))),
     };
+    order.dir = Some(dir.to_path_buf());
     let every = order
         .beat_every_ms
         .map_or(BEAT_EVERY, Duration::from_millis)
@@ -58,25 +59,27 @@ pub fn main(dir: &Path) -> u8 {
             }
         }
     });
-    let outcome = run_background(&order, &mut |_| Ok(()));
+    let done = run_background(&order, &mut |_| Ok(()));
     let _ = stop_tx.send(());
     let _ = beats.join();
-    finish(dir, order.run, outcome)
+    finish(dir, order.run, done)
 }
 
-fn broken(reason: &str) -> ProgramOutcome {
+fn broken(reason: &str) -> BackgroundDone {
     ProgramOutcome::Broken {
         reason: reason.to_string(),
     }
+    .into()
 }
 
 /// 寫結果。寫不進去回 1：控制程式看到的是「不在了、沒有結果」，會重派。
-fn finish(dir: &Path, run: u64, outcome: ProgramOutcome) -> u8 {
+fn finish(dir: &Path, run: u64, done: BackgroundDone) -> u8 {
     let result = ProgramFinish {
         format: FORMAT,
         run,
-        outcome,
-        report: None,
+        outcome: done.outcome,
+        report: done.report,
+        checks: done.checks,
     };
     match write_finish(dir, &result) {
         Ok(()) => EXIT_OK,
