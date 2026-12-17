@@ -653,7 +653,7 @@ PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test upgrade_judg
 | `alerts`、`reports` | 系統提醒、看回報 | 還沒：常駐服務、改版工作 |
 | `web_state`、`pair_keys` | 按鈕開了沒、配對過的瀏覽器（只存鑰匙的指紋） | 還沒：網頁後端 |
 
-既有的表也加了欄位，一樣還沒有程式寫：`jobs` 的 `purpose`（目標）、`about`（說明）、`risk_why`（風險的理由）、`know` 與 `depth`（你現在懂多少、要懂到多深，只存不影響流程）；`questions` 的選項、背景、再討論、是人選的還是照預設到期；`runs.doing`（現在在做什麼）；`upgrades.skipped`（讀不回來被跳過的）與 `upgrade_items.kept_by_you`（你單獨留在舊版的）。文字種類、短句、提醒從哪來、額度算哪一段，這幾種字會再長，資料檔不擋，寫之前先問 `foreman-core` 的 `said.rs`。
+既有的表也加了欄位。`jobs` 的 `purpose`（目標）、`about`（說明）、`risk_why`（風險的理由）由 `job new` 寫；其餘還沒有程式寫：`jobs` 的 `know` 與 `depth`（你現在懂多少、要懂到多深，只存不影響流程）；`questions` 的選項、背景、再討論、是人選的還是照預設到期；`runs.doing`（現在在做什麼）；`upgrades.skipped`（讀不回來被跳過的）與 `upgrade_items.kept_by_you`（你單獨留在舊版的）。文字種類、短句、提醒從哪來、額度算哪一段，這幾種字會再長，資料檔不擋，寫之前先問 `foreman-core` 的 `said.rs`。
 
 每次執行：AI 或程式每開始做一格，`runs` 表記一列（工作、執行編號、第幾格、第幾次進這一格、開始時間），離開那一格時同一筆寫入填上結束時間與結果。結果有七種：`passed`（過）、`failed`（不過）、`broken`（沒做完）、`children_done`（子工作都結束）、`cancelled`（取消；改版換回時叫停的那次也記這個，不記 `halted`，舊版的 AI 才不會收到「上一次做到一半」的提醒）、`lost`（工人不見了）、`halted`（被移出本週叫停），還沒結束的是空的。另外先留了兩種、還沒有程式寫：`asked`（AI 停下來問你。等你答的期間那次執行不結束，題目都答完那一刻才收尾、換新的執行編號接回同一段對話）、`limited`（額度用完，當場收尾、換新的執行編號，等帳號放開再叫 AI，不算工人不見）。審查第幾輪看 `entry`，結論看 `result`。`step` 換版時怎麼改見下面「工作換到步驟表另一版時」那段。同一列的 `worker`（借給哪個工人）、`lease_until`（幾點前要回報）、`beat_at`、`last_output_at`（AI 最後一次有輸出）、`present`（工人在不在）、`present_changed_at`、`worker_pid` 與 `worker_started`（借給的工人的主程序編號與啟動時間，控制程式重開後拿來認是不是同一支）、`account`（這次 AI 用的訂閱帳號，回報或結果第一次帶來時寫上，之後不再改；兩條路走同一句寫入）是記帳：走 `Handle::ledger`，只改還沒結束的那一列，不碰 `jobs`、版本號不加、不發通知。工人連續不見的那一格最多重派 3 次，第 4 次停下等你。
 
@@ -1169,7 +1169,7 @@ cargo test --locked -p foreman --test engine_crash -- --nocapture
 
 最後兩行應該是 `砍在交界：3 種交界，各從第 1 次砍到最後一次（9、9、15 次），真的砍到 33 輪` 與 `每一輪：3 件工作都走到做完；…`，接著 `test result: ok.`。
 
-每個對外動作查不查得到做過沒，照下表。「查得到」的被砍重來先查，做過就不做；「重做無妨」的直接再做一次。除了 `fake-external`、`fake-facts` 與四個 `upgrade-` 開頭的，其他動作還沒有程式，這張表是寫它們時的規格。一個動作一個檔，放在 `crates/foreman/src/engine/program/`；加動作＝加一個檔、在那裡的 `PROGRAMS` 加一列、`foreman-core` 的名單與這張表各加一列（`readme_actions` 對）。要放到背景做的動作，派工單與結果檔的長相在同一個資料夾的 `message.rs`，現在還沒有程式用。
+每個對外動作查不查得到做過沒，照下表。「查得到」的被砍重來先查，做過就不做；「重做無妨」的直接再做一次。除了 `fake-external`、`fake-facts`、`check-words` 與四個 `upgrade-` 開頭的，其他動作還沒有程式，這張表是寫它們時的規格。一個動作一個檔，放在 `crates/foreman/src/engine/program/`；加動作＝加一個檔、在那裡的 `PROGRAMS` 加一列、`foreman-core` 的名單與這張表各加一列（`readme_actions` 對）。要放到背景做的動作，派工單與結果檔的長相在同一個資料夾的 `message.rs`，現在還沒有程式用。
 最後一欄是舊工作換到步驟表新版時：換過去之後會讓這格再做一次（退回重做、或做過的這格被新版排到後面），擋不擋。只靠流水帳的鑰匙防重做的要擋：退回再進是新的一次、新鑰匙，會在外面多做一份（見「步驟表換版」）。
 
 | 動作 | 做什麼 | 被砍重來怎麼辦 | 換版退回時擋不擋 |
