@@ -688,8 +688,8 @@ fn every_line_matches_the_frozen_sample_word_for_word() {
         SAMPLES.trim(),
         "改了通道格式：FORMAT 加一，再更新樣本。現在印出來的是：\n{got}"
     );
-    // 樣本是照第 13 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
-    assert_eq!(FORMAT, 13, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
+    // 樣本是照第 14 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
+    assert_eq!(FORMAT, 14, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
 }
 
 #[test]
