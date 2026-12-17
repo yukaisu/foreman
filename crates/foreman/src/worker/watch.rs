@@ -978,7 +978,8 @@ impl<V: Services> Watcher<V> {
     /// （沒取回就還原會把改動丟掉；舊表的順序可能是這樣）。上一格在現在這版表裡找不到時不還原：寧可多留，不丟改動。
     /// 計畫階段不還原（`base` 還不在）：示意圖被退回時，AI 上一版的原始檔還在。
     /// 改成一律還原，tests/workspace_flow.rs「實作說不過再進一次」那段會紅；一律不還原，「審查退回實作」那段會紅；
-    /// 拿掉第二條，同一支逐格比的還原清單會紅。
+    /// 第三條（標了的都已取回）只擋得到 `table::check_new` 之前開的舊順序工作：新表開不出「實作後面不緊接取回」，
+    /// 測試造不出這種工作，沒有測試守，靠審查。
     fn restore_for(
         &self,
         job: JobId,
@@ -1072,7 +1073,7 @@ impl<V: Services> Watcher<V> {
                 Ok(Some(p)) => p,
                 Ok(None) => {
                     return Err(NoOrder::Stop(format!(
-                        "專案 {name} 還沒登記 repo 在哪：先跑 foreman project set {name} --path <repo 的資料夾>，再跑 foreman job retry {job}"
+                        "專案 {name} 還沒登記 repo 在哪：先跑 foreman project set {name} --path <repo 的資料夾>，再跑 foreman job retry {job} --seen <foreman job show {job} 印的版本號>"
                     )));
                 }
                 Err(e) => return Err(NoOrder::Later(e.to_string())),

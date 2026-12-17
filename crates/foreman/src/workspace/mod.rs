@@ -7,6 +7,7 @@
 //! ```
 //! 控制程式那份裡記的位置（git 的 ref，不進資料檔）：
 //! - `refs/foreman/base`：工作分支從主分支哪一顆開始；有它＝分支開好了。
+//! - `refs/foreman/branch-done`：開分支那格第一次做完（AI 那份也換新了）；之後再走回開分支，AI 那份有沒取回的改動就留舊的。
 //! - `refs/foreman/ai-head`、`refs/foreman/ai-tree`：AI 那份上次跟哪一顆提交、哪一份內容同步。
 //! - `refs/foreman/entry/<格子名>-<第幾次進格>`：那次進格開始時 AI 那份的內容（工人取回時比對用，`worker/collect.rs` 的 `GitChanged`）。
 //!
@@ -28,6 +29,8 @@ use std::path::{Path, PathBuf};
 pub const REF_BASE: &str = "refs/foreman/base";
 pub const REF_AI_HEAD: &str = "refs/foreman/ai-head";
 pub const REF_AI_TREE: &str = "refs/foreman/ai-tree";
+/// 開分支那格做完過（第一次開分支、AI 那份換新都做完才記）。沒有它而 `base` 在＝第一次開分支做到一半被砍。
+pub const REF_BRANCH_DONE: &str = "refs/foreman/branch-done";
 
 /// 超過這個大小（位元組）的檔不帶走，取回那格算不過。50 MiB：GitHub 從這個大小開始警告、100 MiB 直接擋；
 /// 再大的多半是下載的資料、模型、編譯產物。跟第一版取回（`collect.rs` 的 `MAX_COPY_BYTES`）同一個數字。
@@ -166,9 +169,10 @@ impl Stuck {
     pub fn say(&self) -> String {
         match self {
             // 照 1024 換算：限制寫成「50 MB」，人看到的數字才對得上。
+            // 無條件進位：只多 1 位元組也寫「51 MB」，不會出現「50 MB，超過 50 MB」。
             Stuck::TooBig { path, bytes } => format!(
                 "{path}（{} MB，超過 {} MB）",
-                bytes / MIB,
+                bytes.div_ceil(MIB),
                 MAX_FILE_BYTES / MIB
             ),
             Stuck::Special { path } => format!("{path}（管道、裝置這類特殊檔）"),
@@ -209,12 +213,18 @@ pub fn snapshot(control: &Path, ai: &Path, from: &str) -> Result<Snap, String> {
         .run()?
         .nul_split();
     let mut stuck = Vec::new();
-    let mut add: Vec<Vec<u8>> = Vec::new();
+    let mut add: BTreeSet<Vec<u8>> = BTreeSet::new();
     let mut nested: BTreeSet<Vec<u8>> = BTreeSet::new();
     for path in changed.into_iter().chain(new) {
         if let Some(dir) = path.strip_suffix(b"/") {
             nested.insert(dir.to_vec());
             stuck.push(Stuck::NestedRepo { path: lossy(dir) });
+            continue;
+        }
+        // 上層某一段現在不是資料夾（AI 把 `src/` 換成同名的檔或捷徑）：只送那一段，`add -A` 會把底下舊的記成刪除。
+        // 直接送 `src/lib.rs` 的話，換成檔時看不到它、換成捷徑時 git 拒收，兩種都會一直卡在同一個錯。
+        if let Some(top) = not_a_dir_above(ai, &path)? {
+            add.insert(top);
             continue;
         }
         let full = ai.join(os(&path));
@@ -231,17 +241,35 @@ pub fn snapshot(control: &Path, ai: &Path, from: &str) -> Result<Snap, String> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("看不到 {} 是什麼：{e}", full.display())),
         }
-        add.push(path);
+        add.insert(path);
     }
     for path in specials(control, ai, &nested)? {
         stuck.push(Stuck::Special { path: lossy(&path) });
     }
     if !add.is_empty() {
+        let add: Vec<Vec<u8>> = add.into_iter().collect();
         over(control, ai).args(["add", "-A"]).paths(&add).run()?;
     }
     let tree = over(control, ai).arg("write-tree").run()?.line();
     stuck.sort_by(|a, b| a.path().cmp(b.path()));
     Ok(Snap { tree, stuck })
+}
+
+/// `path` 的上層（不含它自己）從最上面往下，第一段現在存在、卻不是資料夾的（檔、捷徑）；都是資料夾或不在回 `None`。
+fn not_a_dir_above(ai: &Path, path: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    let mut at = 0;
+    while let Some(i) = path[at..].iter().position(|b| *b == b'/') {
+        let up = &path[..at + i];
+        let full = ai.join(os(up));
+        match std::fs::symlink_metadata(&full) {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => return Ok(Some(up.to_vec())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("看不到 {} 是什麼：{e}", full.display())),
+        }
+        at += i + 1;
+    }
+    Ok(None)
 }
 
 /// AI 那份裡沒被忽略的特殊檔（管道、socket、裝置）。跳過最上層的 `.git`、被忽略的資料夾、裡面另開的 repo。
@@ -372,6 +400,20 @@ pub fn in_tree(control: &Path, tree: &str, path: &[u8]) -> Result<bool, String> 
     Ok(!out.stdout.is_empty())
 }
 
+/// AI 那份有沒有還沒取回的改動：照上次同步的內容（`ai-tree`，沒有就控制程式那份現在的提交）比，內容不一樣、
+/// 或有帶不走的檔都算有。被 `.gitignore` 略過的（編譯結果）不算。AI 那份不在算沒有。
+pub fn ai_has_unsaved(control: &Path, ai: &Path) -> Result<bool, String> {
+    if std::fs::symlink_metadata(ai).is_err() {
+        return Ok(false);
+    }
+    let synced = match read_ref(control, REF_AI_TREE)? {
+        Some(t) => t,
+        None => tree_of(control, &head(control)?)?,
+    };
+    let snap = snapshot(control, ai, &synced)?;
+    Ok(snap.tree != synced || !snap.stuck.is_empty())
+}
+
 /// 把 AI 那份整個換新：從控制程式那份現在切的那條複製一份（不共用任何檔、不帶遠端），舊的搬開、新的換上去，
 /// 記 `ai-head`、`ai-tree`。`keep_old`：舊的改名留著（裡面可能有還沒取回的），不刪。
 /// 位置不變：對話照資料夾存，換了接不回。`tag` 分開同一件工作不同次的暫存名（用執行編號）。
@@ -442,6 +484,18 @@ pub fn renew_ai(
 /// 只動跟現在不一樣的檔：沒變的檔時間不動，不會整個重編。
 pub fn put_back(control: &Path, ai: &Path, tree: &str) -> Result<(), String> {
     let now = snapshot(control, ai, tree)?;
+    // 太大的檔沒進暫存清單（清單上還是 `tree` 的內容），下面的合併不會動它：先刪掉，合併完再照清單寫回 `tree` 有的。
+    let mut too_big: Vec<Vec<u8>> = Vec::new();
+    for s in &now.stuck {
+        if let Stuck::TooBig { path, .. } = s {
+            let full = ai.join(path);
+            std::fs::remove_file(&full)
+                .map_err(|e| format!("太大的檔 {} 刪不掉：{e}", full.display()))?;
+            if in_tree(control, tree, path.as_bytes())? {
+                too_big.push(path.as_bytes().to_vec());
+            }
+        }
+    }
     // 現在的內容存在暫存清單裡、跟資料夾一致；兩份內容的合併只改差的那些檔。
     over(control, ai)
         .args(["read-tree", "-m", "-u"])
@@ -455,6 +509,12 @@ pub fn put_back(control: &Path, ai: &Path, tree: &str) -> Result<(), String> {
         })?;
     // 沒被忽略、清單上沒有的（太大的、另開的 repo）清掉；被忽略的留著。
     over(control, ai).args(["clean", "-ffdq"]).run()?;
+    if !too_big.is_empty() {
+        over(control, ai)
+            .args(["checkout-index", "-f", "-q", "-z", "--stdin"])
+            .input(too_big.join(&b'\0'))
+            .run()?;
+    }
     for s in now.stuck {
         if let Stuck::Special { path } = s {
             let full = ai.join(&path);

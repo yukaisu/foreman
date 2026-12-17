@@ -51,6 +51,13 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                     return 2;
                 }
             };
+            // 新機器第一個指令常是登記專案：資料檔的資料夾還不在就先建（跟 `job new` 一樣）。
+            if let Some(parent) = ctx.db.parent().filter(|p| !p.as_os_str().is_empty())
+                && let Err(e) = std::fs::create_dir_all(parent)
+            {
+                eprintln!("建不了放資料檔的資料夾 {}：{e}", parent.display());
+                return 2;
+            }
             let door = match Door::open(&ctx.db, cmd_job::clock()) {
                 Ok(d) => d,
                 Err(e) => return report(&ctx, &e),
@@ -206,6 +213,12 @@ fn check(set: Set) -> Result<Project, Vec<String>> {
         Some(r) => r,
         None => origin.clone(),
     };
+    // 空的、`-` 開頭的網址之後開資料夾才會在 git 失敗（`-` 開頭的還會被 git 當成選項），登記時就擋。
+    if let Some(r) = &remote
+        && (r.trim().is_empty() || r.starts_with('-'))
+    {
+        errors.push(format!("遠端網址「{r}」不能是空的、也不能用 - 開頭"));
+    }
     let branch = match set.branch {
         Some(b) => Some(b),
         None => read(

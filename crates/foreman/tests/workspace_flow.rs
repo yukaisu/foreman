@@ -9,7 +9,8 @@
 //! 巡查由測試一輪一輪叫，用真的時間；使用者的 repo 與遠端是暫存資料夾裡造的（tests/workspace_common）。
 //! 要能用 `systemctl --user`：本機登入就有；GitHub 上由 CI 的「打開使用者層 systemd」那步打開。
 //! `watch.rs` 的還原（`restore_for`）改成一律還原，「實作說不過再進一次」那段會紅（第一段被還原掉）；一律不還原，
-//! 「審查退回實作」那段會紅（實作看得到審查的筆記）。每一格派工單帶不帶還原也逐格比，拿掉第二個條件那張比對會紅。
+//! 「審查退回實作」那段會紅（實作看得到審查的筆記）。每一格派工單帶不帶還原也逐格比。
+//! `restore_for` 第三條（標了的都已取回）只對新表開不出來的舊順序工作有差，這裡守不到（見它的註解）。
 //!
 //! 保護不到：三個動作被砍在中間（tests/workspace_crash.rs）；真的 Claude Code（之後走到合併那條線用練習 repo 驗）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]

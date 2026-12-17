@@ -610,7 +610,7 @@ foreman project set demo --path ~/workspace/foreman-playground
 應該印出 `登記好了：demo　repo /home/…/foreman-playground，主分支 main，遠端 https://github.com/…`。沒給的照 repo 讀：主分支看 `origin/HEAD`（讀不到就要你加 `--branch main`），遠端看 `origin` 的網址；只在本機、沒有遠端的 repo 加 `--local`。路徑要是 repo 最上層、主分支要在，有錯一次全部印出來、結束碼 2。再下一次同名的就是改登記。`foreman project list` 每個專案印一行。
 
 - **只有你能下**：工人起的 AI 環境裡有 `FOREMAN_JOB`、`FOREMAN_RUN`，看到就不收，免得 AI 把工作指到別的 repo。
-- **沒登記就走到開資料夾那格**：工作停下等你，原因寫「專案 demo 還沒登記 repo 在哪：先跑 foreman project set demo --path <repo 的資料夾>，再跑 foreman job retry 12」，照做就接著走。
+- **沒登記就走到開資料夾那格**：工作停下等你，原因寫「專案 demo 還沒登記 repo 在哪：先跑 foreman project set demo --path <repo 的資料夾>，再跑 foreman job retry 12 --seen <foreman job show 12 印的版本號>」，照做就接著走。
 - **控制程式開著也能下**：跟其他指令一樣走指令通道。
 
 ## 工作的資料夾

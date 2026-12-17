@@ -2311,7 +2311,7 @@ fn row_65_unregistered_project_stops_with_the_command_then_retry_goes_on() {
     assert_eq!(
         r.why(job),
         format!(
-            "專案 foreman 還沒登記 repo 在哪：先跑 foreman project set foreman --path <repo 的資料夾>，再跑 foreman job retry {job}"
+            "專案 foreman 還沒登記 repo 在哪：先跑 foreman project set foreman --path <repo 的資料夾>，再跑 foreman job retry {job} --seen <foreman job show {job} 印的版本號>"
         )
     );
     let project = Project {

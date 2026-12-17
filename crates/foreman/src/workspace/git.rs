@@ -25,6 +25,10 @@ use std::time::Duration;
 /// 本機 git 固定帶的設定（`-c`）。
 const LOCAL_CONFIG: &[&str] = &[
     "core.hooksPath=/dev/null",
+    // 不讀家目錄的 `~/.config/git/ignore`、`attributes`（不設的話 git 照預設路徑讀，`GIT_CONFIG_GLOBAL` 擋不到）：
+    // 開資料夾時已經抄進 `.git/info/exclude`，之後家目錄改了也不影響取回。
+    "core.excludesFile=/dev/null",
+    "core.attributesFile=/dev/null",
     "core.fsmonitor=false",
     "diff.ignoreSubmodules=all",
     "gc.auto=0",
@@ -191,6 +195,11 @@ impl Cmd {
             }
             if first == "config" && self.args.get(1).and_then(|a| a.to_str()) != Some("--get") {
                 return Err("讀使用者 repo 的設定只准 config --get".to_string());
+            }
+            // 帶兩個參數的 symbolic-ref 會改 ref：只准「-q --short <ref>」這種讀法。
+            let rest: Vec<&str> = self.args[1..].iter().filter_map(|a| a.to_str()).collect();
+            if first == "symbolic-ref" && (rest.len() != 3 || rest[..2] != ["-q", "--short"]) {
+                return Err("讀使用者 repo 的 symbolic-ref 只准 -q --short <ref>".to_string());
             }
         }
         let mut waits = RETRY_WAITS.iter();

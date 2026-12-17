@@ -480,3 +480,119 @@ fn a_repo_without_a_remote_uses_its_local_main() {
         "示範 repo\n"
     );
 }
+
+/// AI 把追蹤中的資料夾 `src/` 換成同名的檔、或換成指到資料夾的捷徑：取回照樣存成提交，底下舊的檔記成刪除
+/// （原本一個是「看不到 src/lib.rs 是什麼」、一個是 git 拒收「beyond a symbolic link」，再試永遠同一個錯）。
+#[test]
+fn a_folder_replaced_by_a_file_or_a_link_is_collected() {
+    for (name, replace) in [("file", true), ("link", false)] {
+        let s = site(&format!("dir-to-{name}"));
+        s.opened(1);
+        let ai = s.ai(1);
+        std::fs::remove_dir_all(ai.join("src")).unwrap();
+        if replace {
+            std::fs::write(ai.join("src"), "現在是檔\n").unwrap();
+        } else {
+            std::fs::create_dir_all(ai.join("elsewhere")).unwrap();
+            std::fs::write(ai.join("elsewhere/x.rs"), "x\n").unwrap();
+            symlink("elsewhere", ai.join("src")).unwrap();
+        }
+        assert_passed(s.act(1, 3, "collect-changes"));
+        let got = s.branch_files(1);
+        assert!(
+            !got.contains_key("src/lib.rs"),
+            "{name}：舊的檔該記成刪除：{got:?}"
+        );
+        let (mode, content) = &got["src"];
+        if replace {
+            assert_eq!(
+                (mode.as_str(), content.as_str()),
+                ("100644", "現在是檔\n"),
+                "{name}"
+            );
+        } else {
+            assert_eq!(
+                (mode.as_str(), content.as_str()),
+                ("120000", "elsewhere"),
+                "{name}"
+            );
+            assert!(got.contains_key("elsewhere/x.rs"), "{name}：{got:?}");
+        }
+        assert_eq!(s.commits(1), 1, "{name}");
+    }
+}
+
+/// 開分支做完過、實作改到一半還沒取回，工作又被退回開分支那格（改版、退回）：AI 那份換成分支現況，
+/// 沒取回的改動留在改名的舊份裡，不會不見。沒有改動時再走一次不多留一份。
+#[test]
+fn going_back_to_open_branch_keeps_changes_not_yet_collected() {
+    let s = site("branch-again");
+    s.opened(1);
+    let ai = s.ai(1);
+    let beside = |s: &workspace_common::Site| -> Vec<String> {
+        std::fs::read_dir(&s.places.work)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("j1.old-"))
+            .collect()
+    };
+    assert_passed(s.act(1, 3, "open-branch"));
+    assert!(beside(&s).is_empty(), "沒有改動不留舊份：{:?}", beside(&s));
+    std::fs::write(ai.join("src/lib.rs"), "pub fn a() { 寫到一半 }\n").unwrap();
+    assert_passed(s.act(1, 4, "open-branch"));
+    assert_eq!(
+        std::fs::read_to_string(ai.join("src/lib.rs")).unwrap(),
+        "pub fn a() {}\n",
+        "AI 那份換成分支現況"
+    );
+    let old = beside(&s);
+    assert_eq!(old.len(), 1, "{old:?}");
+    assert_eq!(
+        std::fs::read_to_string(s.places.work.join(&old[0]).join("src/lib.rs")).unwrap(),
+        "pub fn a() { 寫到一半 }\n",
+        "沒取回的改動留在舊份"
+    );
+}
+
+/// 讀使用者 repo 的指令只准讀：不在名單上的子指令、會寫的 config、帶兩個參數的 symbolic-ref 都不跑，repo 不變；
+/// 名單上的讀法照常讀得到。拿掉 `Git::user` 的擋下，這支會紅。
+#[test]
+fn reading_your_repo_cannot_write_it() {
+    use foreman::workspace::git::Git;
+    let s = site("user-reads");
+    let before = fingerprint(&s.user);
+    let refused: [&[&str]; 4] = [
+        &["commit", "--allow-empty", "-m", "x"],
+        &["config", "user.name", "改掉"],
+        &["symbolic-ref", "HEAD", "refs/heads/elsewhere"],
+        &["update-ref", "refs/heads/x", "HEAD"],
+    ];
+    for args in refused {
+        let got = Git::user(&s.user).args(args.iter().copied()).output();
+        assert!(got.is_err(), "{args:?} 該被擋：{got:?}");
+    }
+    assert_eq!(fingerprint(&s.user), before, "使用者的 repo 被動到了");
+    let head = Git::user(&s.user)
+        .args(["symbolic-ref", "-q", "--short", "HEAD"])
+        .run()
+        .unwrap();
+    assert_eq!(head.line(), "main");
+}
+
+/// 還原時碰到超過 50 MiB 的檔：追蹤中的照內容放回，新加的清掉（它們不進暫存清單，原本合併不會動到）。
+#[test]
+fn put_back_also_fixes_files_too_big_to_carry() {
+    let s = site("putback-big");
+    s.opened(1);
+    let (control, ai) = (s.control(1), s.ai(1));
+    let synced = read_ref(&control, workspace::REF_AI_TREE).unwrap().unwrap();
+    let big = vec![b'x'; 50 * 1024 * 1024 + 1];
+    std::fs::write(ai.join("README.md"), &big).unwrap();
+    std::fs::write(ai.join("huge.bin"), &big).unwrap();
+    put_back(&control, &ai, &synced).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(ai.join("README.md")).unwrap(),
+        "示範 repo\n"
+    );
+    assert!(!ai.join("huge.bin").exists());
+}

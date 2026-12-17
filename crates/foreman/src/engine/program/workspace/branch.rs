@@ -5,8 +5,12 @@
 //! 撞到遠端已有的（重建過資料檔、編號重來）就接 `-2`、`-3`。名字以控制程式那份現在切在哪條為準，不另外存：
 //! 切到分支之後、記 `base` 之前被砍，重來時沿用現在這條。
 //!
-//! 分支開過了（`base` 在）：工作分支上已經有提交（改版把工作退到前面才會）就只把 AI 那份換成分支現況、舊的改名留著；
-//! 還沒有提交（記完 `base`、換新 AI 那份之前被砍）就換新、不留舊的。
+//! 分支開過了（`base` 在）：
+//! - 第一次開分支還沒做完（`refs/foreman/branch-done` 不在：記完 `base`、換新 AI 那份之前被砍）：換新、不留舊的
+//!   （計畫階段的草稿本來就要丟）。
+//! - 做完過、又走回這一格（改版或退回把工作退到開分支之前）：只把 AI 那份換成分支現況；工作分支上已經有提交、
+//!   或 AI 那份有還沒取回的改動（實作做到一半被退回），舊的改名留著不刪。拿掉後一個條件，
+//!   tests/workspace_git.rs「再走回開分支，沒取回的改動留著」那列會紅。
 
 use super::super::Mark;
 use super::super::message::{ProgramOrder, ProgramOutcome};
@@ -14,7 +18,9 @@ use super::open::fetch_main;
 use super::{broken, need};
 use crate::store::Millis;
 use crate::workspace::git::{Git, clear_locks};
-use crate::workspace::{REF_BASE, branch, git_dir, head, read_ref, renew_ai, set_ref};
+use crate::workspace::{
+    REF_BASE, REF_BRANCH_DONE, ai_has_unsaved, branch, git_dir, head, read_ref, renew_ai, set_ref,
+};
 use std::collections::BTreeMap;
 
 /// 工作分支名的開頭。舊工具的分支是 `feat/`、`fix/` 這類，用不同開頭分得出是誰開的。
@@ -34,8 +40,12 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let tag = format!("r{}", order.run);
     clear_locks(&git_dir(control))?;
     if let Some(base) = read_ref(control, REF_BASE)? {
-        let moved = head(control)? != base;
-        renew_ai(control, ai, &tag, moved, mark)?;
+        let done = read_ref(control, REF_BRANCH_DONE)?.is_some();
+        let keep = head(control)? != base || (done && ai_has_unsaved(control, ai)?);
+        renew_ai(control, ai, &tag, keep, mark)?;
+        if !done {
+            set_ref(control, REF_BRANCH_DONE, &base)?;
+        }
         return Ok(passed());
     }
     fetch_main(control, &p.branch)?;
@@ -55,6 +65,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     set_ref(control, REF_BASE, &head(control)?)?;
     mark("branch:base")?;
     renew_ai(control, ai, &tag, false, mark)?;
+    set_ref(control, REF_BRANCH_DONE, &head(control)?)?;
     Ok(passed())
 }
 

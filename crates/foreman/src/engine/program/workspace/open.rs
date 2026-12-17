@@ -56,7 +56,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     mark("open:cloned")?;
     if let Some(remote) = &p.remote {
         Git::local(&tmp)
-            .args(["remote", "set-url", "origin", remote])
+            .args(["remote", "set-url", "--", "origin", remote])
             .run()?;
     }
     fetch_main(&tmp, &p.branch)?;

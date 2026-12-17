@@ -276,7 +276,43 @@ fn every_problem_is_printed_at_once_and_nothing_is_written() {
         "{}",
         o.err
     );
+    // 遠端網址空的、- 開頭的（之後會被 git 當成選項）登記時就擋。
+    for bad in ["", "-oProxyCommand=x"] {
+        let o = s.run(&[
+            "project",
+            "set",
+            "demo",
+            "--path",
+            s.repo.to_str().unwrap(),
+            "--remote",
+            bad,
+        ]);
+        assert_eq!(o.code, Some(2), "「{bad}」：{}", o.out);
+        assert!(o.err.contains("不能是空的、也不能用 - 開頭"), "{}", o.err);
+    }
     assert!(!s.db.exists() || s.rows().is_empty(), "不該寫進任何一筆");
+}
+
+/// 新機器第一個指令就是登記專案：資料檔的資料夾還不在，先建好再寫。
+#[test]
+fn set_creates_the_folder_of_a_new_data_file() {
+    let s = site("fresh");
+    let db = s.dir.join("not-yet").join("deeper").join("f.db");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_foreman"));
+    cmd.args(["project", "set", "demo", "--path"])
+        .arg(&s.repo)
+        .arg("--db")
+        .arg(&db)
+        .env("HOME", &s.dir)
+        .env("XDG_DATA_HOME", &s.dir)
+        .env_remove("FOREMAN_JOB")
+        .env_remove("FOREMAN_RUN")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let o = out(cmd);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(o.out.contains("登記好了：demo"), "{}", o.out);
+    assert!(db.exists());
 }
 
 #[test]

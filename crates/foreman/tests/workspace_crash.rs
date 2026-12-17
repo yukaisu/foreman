@@ -10,7 +10,7 @@
 
 mod workspace_common;
 
-use foreman::workspace::{REF_BASE, read_ref};
+use foreman::workspace::{REF_AI_HEAD, REF_AI_TREE, REF_BASE, read_ref, tree_of};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use workspace_common::{Site, act_with, assert_passed, files, sh_git, site};
@@ -26,6 +26,8 @@ struct End {
     ai: BTreeMap<String, String>,
     control: BTreeMap<String, String>,
     beside: Vec<String>,
+    /// `ai-tree` 是 `ai-head` 那顆的內容（下一格開始前的還原照 `ai-tree`，停在舊的會把取回的改動倒退）。
+    synced: bool,
 }
 
 fn end(s: &Site) -> End {
@@ -49,6 +51,13 @@ fn end(s: &Site) -> End {
         ai: files(&s.ai(1)),
         control: files(&control),
         beside,
+        synced: match (
+            read_ref(&control, REF_AI_HEAD).unwrap(),
+            read_ref(&control, REF_AI_TREE).unwrap(),
+        ) {
+            (Some(head), Some(tree)) => tree_of(&control, &head).unwrap() == tree,
+            _ => false,
+        },
     }
 }
 
@@ -118,6 +127,7 @@ fn crash_between_every_small_step_and_redo_gives_the_same_result() {
     let (counts, _) = walk(&clean_site, None);
     let clean = end(&clean_site);
     assert_eq!(clean.commits, 1);
+    assert!(clean.synced, "沒砍時 ai-tree 就該是 ai-head 的內容");
     assert!(clean.ai.contains_key("tool.sh") && !clean.ai.contains_key("draft.md"));
     assert!(
         counts.iter().all(|n| *n >= 3),

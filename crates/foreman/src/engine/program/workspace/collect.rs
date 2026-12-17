@@ -55,7 +55,9 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     };
     if ai_head != now {
         if parent_of(control, &ai_head)?.as_deref() == Some(now.as_str()) {
-            // 上次存好提交、記好 ai-head，推進分支之前被砍：接著推完。
+            // 上次存好提交、記好 ai-head，推進分支之前被砍：接著推完。ai-tree 可能還沒記（被砍在兩個 ref 中間），
+            // 照 ai-head 補上：下一格開始前的還原照它，停在舊內容會把實作倒退（tests/workspace_crash.rs 比兩個 ref）。
+            set_ref(control, REF_AI_TREE, &tree_of(control, &ai_head)?)?;
             advance(control, &now, &ai_head, mark)?;
         } else {
             return Ok(broken(
@@ -90,6 +92,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             .line();
         mark("collect:committed")?;
         set_ref(control, REF_AI_HEAD, &commit)?;
+        mark("collect:ai-head-only")?;
         set_ref(control, REF_AI_TREE, &snap.tree)?;
         mark("collect:ai-head")?;
         advance(control, &now, &commit, mark)?;
