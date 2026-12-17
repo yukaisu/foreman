@@ -1,0 +1,199 @@
+//! `wait-ci`：等 PR 上的自動檢查跑完。每隔一段時間（正式 15 秒）`gh pr view --json state,headRefOid,statusCheckRollup`。
+//!
+//! 先看 GitHub 上 PR 現在是哪一版（`headRefOid`），跟資料檔記的那一版（`head`，控制程式推的）比：
+//! | GitHub 那一版 | 怎麼辦 |
+//! |---|---|
+//! | 就是 `head` | 往下看檢查 |
+//! | 是 `head` 的祖先（GitHub 還沒換過來） | 繼續等：剛推完那幾秒，查到的是上一版的檢查，不能拿來算 |
+//! | `head` 是它的祖先（有人在我們之後往 PR 推了一顆） | 改等新那一顆，交回時記新的；合併前一定會停下讓你看到這一版 |
+//! | 兩邊不是祖先關係 | 停下：分支被改寫過 |
+//! PR 已經合併：合的就是 `head` → 過；不是 → 停下（之後的改動沒合進去）。PR 被關掉 → 停下。
+//!
+//! 檢查怎麼算（`judge`）：有紅 → 不過（照步驟表退回實作）；沒有在跑的、至少一個綠 → 過，PR 狀態記成可以合併；
+//! 還有在跑的 → 繼續等；全部跳過 → 停下（跳過不算過：草稿時那一輪全是跳過）；
+//! 從 `head` 記進資料檔那刻起（`prs.updated_at`）一段時間（正式 10 分鐘）一個檢查都沒出現 → 停下（沒有檢查不算過）。
+
+use super::super::Mark;
+use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};
+use super::{
+    CHECKING, MERGEABLE, MERGED, Step, broken, fetch_branch, gh_json, have, is_ancestor,
+    merged_elsewhere, need, passed, retrying, short,
+};
+use crate::worker::run::now_ms;
+use crate::workspace::git::clear_locks;
+use crate::workspace::git_dir;
+use serde_json::Value;
+use std::path::Path;
+
+pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
+    let ctx = match need(order) {
+        Ok(c) => c,
+        Err(o) => return Ok(o),
+    };
+    let control = &ctx.ws.control;
+    let Some(pr) = ctx.gh_order.pr.clone() else {
+        return Ok(broken(
+            "這件工作還沒有 PR：步驟表在等 CI 之前要有開 PR 那格（open-pr）",
+        ));
+    };
+    if git_dir(control).is_dir() {
+        clear_locks(&git_dir(control))?;
+    }
+    // 「多久沒出現檢查」從這一版記進資料檔那刻算；跟著換成更新的一版時從換的那刻重算（新一版的檢查要重新排隊）。
+    let mut since = pr.updated_at.unwrap_or(order.started_at);
+    let no_checks = i64::try_from(ctx.no_checks.as_millis()).unwrap_or(i64::MAX);
+    let mut want = pr.head.clone();
+    retrying(&ctx, "等 CI ", mark, |mark| {
+        let n = pr.number.to_string();
+        let v = match gh_json(ctx.gh.call(
+            &[
+                "pr",
+                "view",
+                &n,
+                "--json",
+                "state,headRefOid,statusCheckRollup",
+            ],
+            None,
+        )) {
+            Ok(v) => v,
+            Err(step) => return Ok(step),
+        };
+        mark("wait-ci:viewed")?;
+        let at = v["headRefOid"].as_str().unwrap_or("").to_string();
+        let said = |head: &str, state: &str| PrSaid {
+            head: head.to_string(),
+            state: state.to_string(),
+            updated_at: None,
+            ..pr.clone()
+        };
+        match v["state"].as_str() {
+            Some("MERGED") if at == want => {
+                return Ok(Step::done(passed(Some(said(&want, MERGED)))));
+            }
+            Some("MERGED") => return Ok(Step::done(merged_elsewhere(pr.number))),
+            Some("CLOSED") => {
+                return Ok(Step::done(broken(format!(
+                    "PR #{} 在 GitHub 上被關掉了；要接著做請在 GitHub 上重新打開再按重試",
+                    pr.number
+                ))));
+            }
+            Some("OPEN") => {}
+            other => return Ok(Step::Flaky(format!("gh pr view 回的狀態看不懂：{other:?}"))),
+        }
+        if at != want {
+            match follow(control, &want, &at, pr.number) {
+                Ok(Follow::Wait) => return Ok(Step::Wait),
+                Ok(Follow::Newer) => {
+                    want = at.clone();
+                    since = now_ms();
+                }
+                Ok(Follow::Stop(o)) => return Ok(Step::done(o)),
+                Err(step) => return Ok(step),
+            }
+        }
+        let checks = v["statusCheckRollup"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        Ok(match judge(&checks) {
+            Ci::Red(names) => Step::done(ProgramOutcome::Failed {
+                reason: format!("PR #{} 的檢查沒過：{}", pr.number, names.join("、")),
+                pr: Some(said(&want, CHECKING)),
+            }),
+            Ci::Green => Step::done(passed(Some(said(&want, MERGEABLE)))),
+            Ci::Running => Step::Wait,
+            Ci::AllSkipped => Step::done(broken(format!(
+                "PR #{} 的檢查全部跳過，不算過（草稿 PR 有些 repo 不跑檢查）；讓它真的跑一輪再按重試",
+                pr.number
+            ))),
+            Ci::Nothing if now_ms() - since >= no_checks => Step::done(broken(format!(
+                "PR #{} 一個檢查都沒有，不算過；確定這個 repo 有自動檢查再按重試",
+                pr.number
+            ))),
+            Ci::Nothing => Step::Wait,
+        })
+    })
+}
+
+/// GitHub 那一版跟資料檔那一版不一樣時怎麼辦（見檔頭的表）。
+enum Follow {
+    Wait,
+    Newer,
+    Stop(ProgramOutcome),
+}
+
+fn follow(control: &Path, want: &str, at: &str, number: i64) -> Result<Follow, Step> {
+    let flaky = |e: String| Step::Flaky(e);
+    if have(control, at).map_err(flaky)? && is_ancestor(control, at, want).map_err(flaky)? {
+        return Ok(Follow::Wait);
+    }
+    let b = crate::workspace::branch(control).map_err(flaky)?;
+    if let Some(b) = b {
+        fetch_branch(control, &b)?;
+    }
+    if !have(control, at).map_err(flaky)? {
+        // 抓了還沒有：GitHub 回的那一顆遠端分支上也沒有（GitHub 那邊落後或超前一點），下一輪再看。
+        return Ok(Follow::Wait);
+    }
+    if is_ancestor(control, want, at).map_err(flaky)? {
+        return Ok(Follow::Newer);
+    }
+    Ok(Follow::Stop(broken(format!(
+        "PR #{number} 的分支被改寫過（GitHub 上是 {}，控制程式推的是 {}），先不往下",
+        short(at),
+        short(want)
+    ))))
+}
+
+/// 一輪檢查的結論。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ci {
+    /// 有紅的：名字（沒見過的狀態字也算紅，原字附在名字後面）。
+    Red(Vec<String>),
+    Green,
+    Running,
+    AllSkipped,
+    Nothing,
+}
+
+/// `statusCheckRollup` 的每一列歸類。兩種列：CheckRun 看 `status`／`conclusion`，舊式狀態（StatusContext）看 `state`。
+/// 沒見過的值算紅並把原字寫進去：寧可退回，不放過。
+pub fn judge(rows: &[Value]) -> Ci {
+    let (mut red, mut green, mut running, mut skipped) = (Vec::new(), 0, 0, 0);
+    for r in rows {
+        let name = (r["name"].as_str())
+            .or_else(|| r["context"].as_str())
+            .unwrap_or("（沒有名字的檢查）")
+            .to_string();
+        let word = if r["__typename"] == "StatusContext" {
+            r["state"].as_str().unwrap_or("").to_string()
+        } else {
+            match r["status"].as_str() {
+                Some("COMPLETED") => r["conclusion"].as_str().unwrap_or("").to_string(),
+                Some(s) => s.to_string(),
+                None => r["conclusion"].as_str().unwrap_or("").to_string(),
+            }
+        };
+        match word.as_str() {
+            "SUCCESS" => green += 1,
+            "NEUTRAL" | "SKIPPED" => skipped += 1,
+            "FAILURE" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE"
+            | "STALE" | "ERROR" => red.push(name),
+            "QUEUED" | "IN_PROGRESS" | "PENDING" | "WAITING" | "REQUESTED" | "EXPECTED" => {
+                running += 1;
+            }
+            other => red.push(format!("{name}（狀態「{other}」沒見過）")),
+        }
+    }
+    if !red.is_empty() {
+        Ci::Red(red)
+    } else if running > 0 {
+        Ci::Running
+    } else if green > 0 {
+        Ci::Green
+    } else if skipped > 0 {
+        Ci::AllSkipped
+    } else {
+        Ci::Nothing
+    }
+}

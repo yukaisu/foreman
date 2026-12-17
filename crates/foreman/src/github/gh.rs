@@ -1,0 +1,128 @@
+//! 整支程式叫 `gh`（GitHub 官方的命令列工具）的唯一出口（`tests/only_one_place_runs_gh.rs` 守：`Command::new("gh")` 只准在這個檔）。
+//!
+//! - 真的：`gh <參數> --repo <owner/name>`，關掉會停下來問人的提示、更新通知、顏色與分頁（不然輸出會卡住或夾雜控制字元）。
+//!   登入沿用這台機器 `gh auth login` 的那一份。
+//! - 假的（`foreman run --github fake`、測試）：同一組參數交給 `fake::run`，在這支程式裡演，不起新的行程。
+//!
+//! 結束碼照 `gh help exit-codes`：0 成功、1 一般失敗、2 取消、4 沒登入；找不到 `gh` 這裡回 127（`NOT_INSTALLED`）。
+//! 這裡不判讀，交給呼叫的一方（`engine/program/github/`）。
+
+use super::fake;
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+/// `gh` 說「沒登入」的結束碼。
+pub const NOT_LOGGED_IN: i32 = 4;
+/// 這台機器找不到 `gh`（起不來、系統說沒這個檔）。不是 `gh` 自己回的，借殼層「找不到指令」的 127，
+/// 讓呼叫的一方跟沒登入一樣馬上停：每次重打都一樣，重試到時限只是白等。
+pub const NOT_INSTALLED: i32 = 127;
+
+/// 叫真的還是假的。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mode {
+    Gh,
+    /// 假 GitHub：狀態檔與它當成遠端的那個本機光禿 repo。
+    Fake {
+        state: PathBuf,
+        remote: PathBuf,
+    },
+}
+
+/// 一個 repo 的 `gh`。
+#[derive(Debug, Clone)]
+pub struct Gh {
+    mode: Mode,
+    repo: String,
+}
+
+/// 跑完的結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GhOut {
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl GhOut {
+    /// 錯誤訊息的第一行非空白的（`gh` 常在後面接一段教學）。
+    pub fn first_error(&self) -> String {
+        let line = self.stderr.lines().map(str::trim).find(|l| !l.is_empty());
+        format!(
+            "結束碼 {}：{}",
+            self.code,
+            line.unwrap_or("（沒有錯誤訊息）")
+        )
+    }
+}
+
+impl Gh {
+    pub fn new(mode: Mode, repo: &str) -> Gh {
+        Gh {
+            mode,
+            repo: repo.to_string(),
+        }
+    }
+
+    pub fn repo(&self) -> &str {
+        &self.repo
+    }
+
+    /// 跑一次。`input` 送進標準輸入（`--body-file -`）。起不來回錯；結束碼不是 0 照樣回 `Ok`。
+    pub fn call(&self, args: &[&str], input: Option<&str>) -> Result<GhOut, String> {
+        match &self.mode {
+            Mode::Fake { state, remote } => Ok(fake::run(
+                state,
+                remote,
+                &self.repo,
+                args,
+                input.unwrap_or(""),
+            )),
+            Mode::Gh => self.real(args, input),
+        }
+    }
+
+    fn real(&self, args: &[&str], input: Option<&str>) -> Result<GhOut, String> {
+        let shown = args.iter().take(2).copied().collect::<Vec<_>>().join(" ");
+        let child = Command::new("gh")
+            .args(args)
+            .args(["--repo", &self.repo])
+            .env("GH_PROMPT_DISABLED", "1")
+            .env("GH_NO_UPDATE_NOTIFIER", "1")
+            .env("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1")
+            .env("NO_COLOR", "1")
+            .env("GH_PAGER", "cat")
+            .env_remove("GH_REPO")
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let mut child = match child {
+            Ok(c) => c,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(GhOut {
+                    code: NOT_INSTALLED,
+                    stdout: String::new(),
+                    stderr: format!("找不到 gh（{shown}）：{e}"),
+                });
+            }
+            Err(e) => return Err(format!("叫不起 gh（{shown}）：{e}")),
+        };
+        if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
+            // 寫不進去（gh 提早結束）照樣等它結束，看它的結束碼。
+            let _ = stdin.write_all(text.as_bytes());
+        }
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("等不到 gh（{shown}）：{e}"))?;
+        Ok(GhOut {
+            code: out.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        })
+    }
+}

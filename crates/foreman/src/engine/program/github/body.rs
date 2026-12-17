@@ -1,0 +1,264 @@
+//! PR 內文：控制程式量的放前面，AI 寫的放後面、標明是 AI 寫的。巡查組派工單時組好（`watch.rs`），開 PR 那一格只送出去。
+//!
+//! 程式量的那段：改了幾行（取回那格算的 `changed_lines`）、本機檢查最近一次（沒有寫「還沒有紀錄」）、
+//! 跳過比這件工作上一次檢查多的、這件工作**每一次** AI 自己說刪掉的測試（照時間合併、同名只列一次，理由標明是 AI 寫的）。
+//! 分隔線之後是 AI 交的 PR 說明原文；AI 就算寫了一段長得像程式量那段的字，也在分隔線後、「AI 寫的說明」底下。
+//!
+//! AI 寫的字（說明與刪測試的理由、名字）裡，GitHub 會當成通知人（`@名字`）或關 issue（九種關鍵字接 `#數字`、
+//! `owner/repo#數字`、issue 網址）的寫法，包成程式碼字：AI 說的不當真，不讓它替你通知人、關 issue。
+
+/// GitHub 認的關 issue 關鍵字（不分大小寫）。一份，測試逐個用。
+pub const CLOSING_WORDS: &[&str] = &[
+    "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
+];
+
+/// 組內文要的東西（`store/read.rs` 讀資料檔填）。
+pub use crate::store::read::{PrBodyFacts as BodyFacts, PrCheckRow as CheckRow};
+
+pub fn compose(f: &BodyFacts) -> String {
+    let mut out = String::from("以下由 foreman 量的：\n");
+    match f.changed_lines {
+        Some(n) => out.push_str(&format!("- 改了 {n} 行\n")),
+        None => out.push_str("- 改了幾行：還沒有紀錄\n"),
+    }
+    match f.checks.last() {
+        None => out.push_str("- 本機檢查：還沒有紀錄\n"),
+        Some(c) => {
+            let red = i64::try_from(c.red.len()).unwrap_or(i64::MAX);
+            let skipped = i64::try_from(c.skipped.len()).unwrap_or(i64::MAX);
+            out.push_str(&format!(
+                "- 本機檢查：共 {} 個，過 {}、跳過 {skipped}、沒過 {red}\n",
+                c.total,
+                (c.total - red - skipped).max(0)
+            ));
+            if let Some(before) = f.checks.iter().rev().nth(1) {
+                let more: Vec<String> = (c.skipped.iter())
+                    .filter(|s| !before.skipped.contains(s))
+                    .map(|s| quote(s))
+                    .collect();
+                if !more.is_empty() {
+                    out.push_str(&format!(
+                        "- 跳過比這件工作上一次檢查多：{}（上一次 {} 個）\n",
+                        more.join("、"),
+                        before.skipped.len()
+                    ));
+                }
+            }
+        }
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    let mut deleted = Vec::new();
+    for (test, why) in &f.deleted {
+        if !seen.contains(&test.as_str()) {
+            seen.push(test);
+            deleted.push(format!("{}：{}", quote(test), quote(why)));
+        }
+    }
+    if !deleted.is_empty() {
+        out.push_str(&format!(
+            "- AI 自己說刪掉的測試（理由是 AI 寫的）：{}\n",
+            deleted.join("；")
+        ));
+    }
+    out.push_str("\n---\n\nAI 寫的說明：\n\n");
+    match f.ai_text.as_deref().map(str::trim) {
+        Some(t) if !t.is_empty() => out.push_str(&quote(t)),
+        _ => out.push_str("AI 沒交 PR 說明"),
+    }
+    out.push('\n');
+    out
+}
+
+/// AI 寫的字裡，會通知人與關 issue 的寫法包成程式碼字（見檔頭）。已經在程式碼字裡的不動。
+/// 程式碼字照 GitHub（CommonMark）的認法：一串 k 個反引號要等到後面另一串剛好 k 個才算開始，
+/// 前面有反斜線的那個反引號是普通的字；找不到成對的就是普通的字，後面照樣要包。
+/// 比 GitHub 嚴一點：只認同一行裡成對的。GitHub 的程式碼字可以跨行，但清單、標題、引用、空行又會把它切斷，
+/// 認錯成程式碼字的代價是關 issue 的字沒包到、真的會關掉，認錯成普通的字只是多包一層、畫面難看一點，所以寧可多包。
+/// 包的時候用比整段文字裡最長那串還多一個的反引號，才不會跟文字裡落單的反引號配成一對；
+/// 緊貼著文字裡的反引號時中間空一格，免得連成一串。
+pub fn quote(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let fence = "`".repeat(longest_ticks(&chars) + 1);
+    let mut out = String::new();
+    let mut i = 0;
+    // 在程式碼字裡時是開頭那串的反引號數。
+    let mut open: Option<usize> = None;
+    while i < chars.len() {
+        let c = chars[i];
+        // 反斜線跳脫下一個字：反斜線接反引號，那個反引號是普通的字；兩個反斜線是一個普通的反斜線，後面的反引號照常算。
+        if open.is_none() && c == '\\' && matches!(chars.get(i + 1), Some('`' | '\\')) {
+            out.push(c);
+            out.push(chars[i + 1]);
+            i += 2;
+            continue;
+        }
+        if c == '`' {
+            let k = ticks(&chars, i);
+            match open {
+                Some(n) if n == k => open = None,
+                Some(_) => {}
+                None if closes_later(&chars, i + k, k) => open = Some(k),
+                None => {}
+            }
+            out.extend(&chars[i..i + k]);
+            i += k;
+            continue;
+        }
+        if c == '\n' {
+            // 只認同一行裡成對的（`closes_later` 已經不讓它跨行開，這裡保險）。
+            open = None;
+        }
+        if open.is_none()
+            && starts_word(&chars, i)
+            && let Some(n) = mention(&chars, i).or_else(|| closing(&chars, i))
+        {
+            let piece: String = chars[i..i + n].iter().collect();
+            if out.ends_with('`') {
+                out.push(' ');
+            }
+            out.push_str(&fence);
+            out.push_str(&piece);
+            out.push_str(&fence);
+            if chars.get(i + n) == Some(&'`') {
+                out.push(' ');
+            }
+            i += n;
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+/// 從 `i` 起連著幾個反引號。
+fn ticks(chars: &[char], i: usize) -> usize {
+    chars[i..].iter().take_while(|c| **c == '`').count()
+}
+
+/// 整段文字裡最長那串反引號有幾個。
+fn longest_ticks(chars: &[char]) -> usize {
+    let mut most = 0;
+    let mut i = 0;
+    while i < chars.len() {
+        let k = ticks(chars, i);
+        most = most.max(k);
+        i += k.max(1);
+    }
+    most
+}
+
+/// `from` 之後、同一行裡有沒有剛好 `k` 個連著的反引號（多一個少一個都不算成對；碰到換行就停）。
+fn closes_later(chars: &[char], from: usize, k: usize) -> bool {
+    let mut j = from;
+    while j < chars.len() {
+        if chars[j] == '`' {
+            let n = ticks(chars, j);
+            if n == k {
+                return true;
+            }
+            j += n;
+        } else if chars[j] == '\n' {
+            return false;
+        } else {
+            j += 1;
+        }
+    }
+    false
+}
+
+/// `i` 是一個字的開頭（前面不是英數字、`_`）。
+fn starts_word(chars: &[char], i: usize) -> bool {
+    i == 0 || !(chars[i - 1].is_ascii_alphanumeric() || chars[i - 1] == '_')
+}
+
+/// `@名字`（GitHub 帳號：英數字與 `-`，也可帶 `/團隊`）有幾個字；不是回 `None`。
+fn mention(chars: &[char], i: usize) -> Option<usize> {
+    if chars[i] != '@' {
+        return None;
+    }
+    let name = |from: usize| {
+        chars[from..]
+            .iter()
+            .take_while(|c| c.is_ascii_alphanumeric() || **c == '-' || **c == '_')
+            .count()
+    };
+    let n = name(i + 1);
+    if n == 0 {
+        return None;
+    }
+    let mut end = i + 1 + n;
+    if chars.get(end) == Some(&'/') {
+        let m = name(end + 1);
+        if m > 0 {
+            end += 1 + m;
+        }
+    }
+    Some(end - i)
+}
+
+/// 關鍵字（可帶冒號）＋空白＋（`#數字`、`owner/repo#數字`、issue 網址）有幾個字；不是回 `None`。
+fn closing(chars: &[char], i: usize) -> Option<usize> {
+    let word: String = chars[i..]
+        .iter()
+        .take_while(|c| c.is_ascii_alphabetic())
+        .collect();
+    if !CLOSING_WORDS.contains(&word.to_ascii_lowercase().as_str()) {
+        return None;
+    }
+    let mut j = i + word.chars().count();
+    if chars.get(j) == Some(&':') {
+        j += 1;
+    }
+    let spaces = chars[j..]
+        .iter()
+        .take_while(|c| **c == ' ' || **c == '\t')
+        .count();
+    if spaces == 0 && chars.get(j) != Some(&'#') {
+        return None;
+    }
+    j += spaces;
+    target(&chars[j..]).map(|n| j + n - i)
+}
+
+/// 關鍵字後面接的目標有幾個字：`#數字`、`owner/repo#數字`、`https://github.com/o/r/issues/數字`（或 `/pull/`）。
+/// 只取到數字為止，後面接的標點（`.` `;` `!` `?` `:` 這類）不算進去，GitHub 也是這樣認的。不是回 `None`。
+fn target(rest: &[char]) -> Option<usize> {
+    let digits = |from: usize| {
+        rest[from.min(rest.len())..]
+            .iter()
+            .take_while(|c| c.is_ascii_digit())
+            .count()
+    };
+    if rest.first() == Some(&'#') {
+        let d = digits(1);
+        return (d > 0).then_some(1 + d);
+    }
+    let url = "https://github.com/";
+    if rest.iter().take(url.len()).copied().eq(url.chars()) {
+        let n = rest
+            .iter()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':'))
+            .count();
+        let mut k = n;
+        while k > 0 && !rest[k - 1].is_ascii_digit() {
+            k -= 1;
+        }
+        let t: String = rest[..k].iter().collect();
+        let last = t.rsplit('/').next().unwrap_or("");
+        let ok = !last.is_empty()
+            && last.chars().all(|c| c.is_ascii_digit())
+            && (t.contains("/issues/") || t.contains("/pull/"));
+        return ok.then_some(k);
+    }
+    let r = rest
+        .iter()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+        .count();
+    let repo: String = rest[..r].iter().collect();
+    if rest.get(r) != Some(&'#') || !repo.contains('/') {
+        return None;
+    }
+    let d = digits(r + 1);
+    (d > 0).then_some(r + 1 + d)
+}

@@ -17,9 +17,8 @@
 //! 保護不到：測試程式本身是 AI 寫的，跑的時候可以改寫回報檔、叫 repo 裡 AI 改得到的其他檔；HEAD 與已追蹤的檔有核對，
 //! 其餘等把 AI 關起來的那一關一起看。
 //!
-//! 刻意不設逾時：背景動作的派工單都沒有 `deadline`（`watch.rs` 組派工單時填 `None`），腳本卡住時這一格一直算在跑、
-//! 回報照送。測試要跑多久每個專案差很多，這裡猜一個上限只會把慢的專案誤判成不過。真的專案腳本接上後，
-//! 常卡住的話再讓步驟表寫這一格的上限、在這裡照它砍。
+//! 跑多久：這支自己不計時。巡查照步驟表這一格的 `timeout_min`（沒寫是 `DEFAULT_PROGRAM_MIN`，30 分鐘）判逾時、
+//! 停下這一格；測試慢的專案在步驟表把這一格的 `timeout_min` 寫長。
 
 use super::message::{CheckFacts, CheckPlace, OrderWorkspace, ProgramOrder, ProgramOutcome};
 use super::workspace::{broken, need};
@@ -124,6 +123,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
     let outcome = match verdict {
         Verdict::Pass => ProgramOutcome::Passed {
             facts: Default::default(),
+            pr: None,
         },
         Verdict::Fail(why) => failed(why, script_changed),
         Verdict::Stop(why) => ProgramOutcome::Broken {
@@ -154,6 +154,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
 fn failed(why: String, script_changed: bool) -> ProgramOutcome {
     ProgramOutcome::Failed {
         reason: with_note(why, script_changed),
+        pr: None,
     }
 }
 

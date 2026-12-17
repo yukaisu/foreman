@@ -16,6 +16,7 @@ pub mod check_words;
 mod fake_external;
 mod fake_facts;
 mod fake_wait;
+pub mod github;
 pub mod message;
 pub mod run_checks;
 pub mod workspace;
@@ -127,6 +128,12 @@ pub const BACKGROUND: &[(&str, Background)] = &[
     ("collect-changes", |o, m| {
         workspace::collect::run(o, m).map(Into::into)
     }),
+    ("push-branch", |o, m| {
+        github::push::run(o, m).map(Into::into)
+    }),
+    ("open-pr", |o, m| github::open_pr::run(o, m).map(Into::into)),
+    ("wait-ci", |o, m| github::wait_ci::run(o, m).map(Into::into)),
+    ("merge", |o, m| github::merge::run(o, m).map(Into::into)),
     ("cleanup", |o, m| {
         workspace::cleanup::run(o, m).map(Into::into)
     }),

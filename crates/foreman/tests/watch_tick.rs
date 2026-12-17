@@ -2348,6 +2348,7 @@ fn row_64_background_program_step_gets_its_own_order_and_program() {
             run: 1,
             outcome: ProgramOutcome::Passed {
                 facts: BTreeMap::new(),
+                pr: None,
             },
             report: None,
             checks: None,

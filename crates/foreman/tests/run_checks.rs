@@ -124,7 +124,7 @@ impl Rig {
 
 fn failed(d: &BackgroundDone) -> &str {
     match &d.outcome {
-        ProgramOutcome::Failed { reason } => reason,
+        ProgramOutcome::Failed { reason, .. } => reason,
         o => panic!("該退回給 AI：{o:?}"),
     }
 }

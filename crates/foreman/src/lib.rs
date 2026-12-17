@@ -22,6 +22,7 @@ pub mod cmd_walk;
 pub mod cmd_web;
 pub mod engine;
 pub mod exit;
+pub mod github;
 pub mod inbox;
 pub mod store;
 pub mod taipei;

@@ -1,0 +1,298 @@
+//! GitHub 那四個背景動作，一個動作一個檔：推分支（`push`）、開 PR（`open_pr`）、等 CI（`wait_ci`）、合併（`merge`）；
+//! PR 內文在 `body`（控制程式組好放進派工單）。叫 `gh` 走 `crate::github::gh`，叫 git 走 `workspace/git.rs`。
+//!
+//! 被砍掉重來：四個都不靠流水帳，每次從頭查外面（遠端分支在哪一版、PR 開過沒、合過沒）再決定做什麼，
+//! 所以做到一半被砍、換執行編號重來，PR 還是一張、合併還是一次（`tests/github_crash.rs`）。每個小步驟之間叫 `mark`。
+//!
+//! 回錯怎麼辦（`retrying`）：`gh` 回「沒登入」（結束碼 4）→ 馬上停下叫你登入，不重試。其他 `gh` 失敗、`git push` 失敗 →
+//! 整個動作從第一步重查再做，隔 15、30、60 秒（之後每 60 秒），到派工單時限前 1 分鐘還不行 → 停下附最後一次的錯。
+//! 重查會把「其實是被拒」的情況改判成停下或退回（例如合併時 PR 多了一版）。分不出斷線與沒權限，寧可晚停。
+//! `Git::remote` 自己還會試三次（隔 5、20 秒），疊在裡面，刻意不拆：外面看的是整格的時限。
+
+pub mod body;
+pub mod merge;
+pub mod open_pr;
+pub mod push;
+pub mod wait_ci;
+
+use super::Mark;
+use super::message::{OrderGithub, OrderWorkspace, PrSaid, ProgramOrder, ProgramOutcome};
+use crate::github::gh::{Gh, GhOut, Mode, NOT_INSTALLED, NOT_LOGGED_IN};
+use crate::worker::run::now_ms;
+use crate::workspace::git::Git;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::Duration;
+
+/// 四個動作的名字（動作名單正本在 `foreman_core::actions`）。
+pub const PUSH_BRANCH: &str = "push-branch";
+pub const OPEN_PR: &str = "open-pr";
+pub const WAIT_CI: &str = "wait-ci";
+pub const MERGE: &str = "merge";
+pub const ACTIONS: &[&str] = &[PUSH_BRANCH, OPEN_PR, WAIT_CI, MERGE];
+
+/// `prs.state` 的五個字（正本在 `migrations/015_stage_four.sql` 的 CHECK）裡這裡用到的。
+pub const CHECKING: &str = "checking";
+pub const MERGEABLE: &str = "mergeable";
+pub const MERGED: &str = "merged";
+
+/// 正式的查詢間隔（派工單沒寫時用）。15 秒：一件工作等 CI 一小時約 240 次，十件一起等約 2,400 次，是 GitHub 每個帳號
+/// 每小時 5,000 次上限的一半左右（約略值，合併那格另有 git fetch）；CI 一輪通常要幾分鐘，再密也不會早知道多少。同時等的工作多到撞上限（gh 回 rate limit）時再拉長。
+const POLL: Duration = Duration::from_secs(15);
+/// PR 這一版多久沒出現任何檢查就算沒有。10 分鐘：GitHub Actions 排隊平常一兩分鐘內會掛上檢查，忙的時候也很少超過幾分鐘；
+/// 要等自架機器、排隊常超過 10 分鐘的 repo 再放寬（派工單的 `no_checks_ms`）。
+const NO_CHECKS: Duration = Duration::from_secs(10 * 60);
+/// 派工單沒寫時限時用的（巡查判逾時的預設是同一個數，`engine::DEFAULT_PROGRAM_MIN`）。兩邊要一樣：
+/// 這裡比巡查長，巡查會先判逾時、這一格拿不到自己停下的原因。要放寬就在步驟表那格寫 `timeout_min`，兩邊一起變。
+const DEFAULT_DEADLINE: Duration = Duration::from_secs(30 * 60);
+/// 時限前留這麼久給停下回報：巡查判逾時從交出去那刻算，跟派工單的開始時間差不到一秒。
+const MARGIN: Duration = Duration::from_secs(60);
+
+/// 從專案登記的遠端網址解出 `owner/name`：`https://github.com/o/n(.git)`、`git@github.com:o/n(.git)`、`ssh://git@github.com/o/n(.git)`。
+/// 不是 GitHub 的回 `None`。
+pub fn repo_of(remote: &str) -> Option<String> {
+    let rest = [
+        "https://github.com/",
+        "git@github.com:",
+        "ssh://git@github.com/",
+    ]
+    .iter()
+    .find_map(|p| remote.strip_prefix(p))?;
+    let rest = rest.trim_end_matches('/');
+    let rest = rest.strip_suffix(".git").unwrap_or(rest);
+    let (owner, name) = rest.split_once('/')?;
+    let ok = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    (ok(owner) && ok(name)).then(|| format!("{owner}/{name}"))
+}
+
+/// 遠端是本機資料夾（不是網址）：絕對路徑或 `file://`。
+fn is_local(remote: &str) -> bool {
+    remote.starts_with('/') || remote.starts_with("file://")
+}
+
+/// 這一格要的：專案與兩份資料夾、GitHub 的設定、叫 gh 的那一個。缺了回「沒做完」。
+pub(crate) struct Ctx<'a> {
+    pub ws: &'a OrderWorkspace,
+    pub gh_order: &'a OrderGithub,
+    pub gh: Gh,
+    pub poll: Duration,
+    pub no_checks: Duration,
+    /// 派工單的時限（毫秒）。
+    pub deadline: i64,
+}
+
+pub(crate) fn need(order: &ProgramOrder) -> Result<Ctx<'_>, ProgramOutcome> {
+    let ws = order.workspace.as_ref().ok_or_else(|| {
+        broken(format!(
+            "動作 {} 要知道專案與資料夾，派工單裡沒有",
+            order.action
+        ))
+    })?;
+    let g = ws.github.as_ref().ok_or_else(|| {
+        broken(format!(
+            "動作 {} 要知道 GitHub 的 repo，派工單裡沒有",
+            order.action
+        ))
+    })?;
+    let mode = match (&g.fake, ws.project.remote.as_deref()) {
+        (_, None) => {
+            return Err(broken(format!(
+                "專案 {} 沒有遠端（登記時用了 --local），推不上 GitHub：先跑 foreman project set {} --path {} --remote <GitHub 網址>，再按重試",
+                ws.project.name, ws.project.name, ws.project.path
+            )));
+        }
+        (Some(state), Some(remote)) if is_local(remote) => Mode::Fake {
+            state: state.clone(),
+            remote: remote.strip_prefix("file://").unwrap_or(remote).into(),
+        },
+        (Some(_), Some(remote)) => {
+            return Err(broken(format!(
+                "用的是假 GitHub，專案 {} 的遠端卻在網路上（{remote}）：要真的推請用 --github gh 重開控制程式",
+                ws.project.name
+            )));
+        }
+        (None, Some(_)) => Mode::Gh,
+    };
+    let ms = |v: Option<u64>, d: Duration| v.map_or(d, Duration::from_millis);
+    let deadline = order.deadline.unwrap_or_else(|| {
+        order.started_at + i64::try_from(DEFAULT_DEADLINE.as_millis()).unwrap_or(i64::MAX)
+    });
+    Ok(Ctx {
+        ws,
+        gh_order: g,
+        gh: Gh::new(mode, &g.repo),
+        poll: ms(g.poll_ms, POLL),
+        no_checks: ms(g.no_checks_ms, NO_CHECKS),
+        deadline,
+    })
+}
+
+/// 停下等你的那種結果。
+pub(crate) fn broken(reason: impl Into<String>) -> ProgramOutcome {
+    ProgramOutcome::Broken {
+        reason: reason.into(),
+    }
+}
+
+/// 過，帶 PR。
+pub(crate) fn passed(pr: Option<PrSaid>) -> ProgramOutcome {
+    ProgramOutcome::Passed {
+        facts: BTreeMap::new(),
+        pr,
+    }
+}
+
+/// 一輪查做的結果：做完了（過、不過、停下）、還要等（GitHub 還在跑）、外面回錯（整格重來）。
+pub(crate) enum Step {
+    Done(Box<ProgramOutcome>),
+    Wait,
+    Flaky(String),
+    LoggedOut,
+    /// 這台機器找不到 `gh`：跟沒登入一樣馬上停。
+    NoGh,
+}
+
+impl Step {
+    pub(crate) fn done(o: ProgramOutcome) -> Step {
+        Step::Done(Box::new(o))
+    }
+}
+
+/// `gh` 跑完的結果分類：成功回輸出，沒登入、其他失敗各自一種 `Step`。
+pub(crate) fn gh_ok(out: Result<GhOut, String>) -> Result<GhOut, Step> {
+    match out {
+        Err(e) => Err(Step::Flaky(e)),
+        Ok(o) if o.code == 0 => Ok(o),
+        Ok(o) if o.code == NOT_LOGGED_IN => Err(Step::LoggedOut),
+        Ok(o) if o.code == NOT_INSTALLED => Err(Step::NoGh),
+        Ok(o) => Err(Step::Flaky(format!("gh {}", o.first_error()))),
+    }
+}
+
+/// `gh … --json` 的輸出讀成 JSON。讀不懂算外面回錯（重試）。
+pub(crate) fn gh_json(out: Result<GhOut, String>) -> Result<Value, Step> {
+    let o = gh_ok(out)?;
+    serde_json::from_str(&o.stdout)
+        .map_err(|e| Step::Flaky(format!("gh 的輸出讀不懂：{e}：{}", o.stdout.trim())))
+}
+
+/// 一輪一輪做 `once`，回錯照檔頭重試、還要等就隔 `poll` 再查。`what` 寫進停下的原因（「推分支」）。
+/// 下一次查會落在時限前 1 分鐘以內就先停下：回錯的附最後一次的錯，還在等的說還沒有結果。
+pub(crate) fn retrying(
+    ctx: &Ctx,
+    what: &str,
+    mark: Mark,
+    mut once: impl FnMut(Mark) -> Result<Step, String>,
+) -> Result<ProgramOutcome, String> {
+    let began = now_ms();
+    let mut failures = 0u32;
+    loop {
+        let (wait, why) = match once(mark)? {
+            Step::Done(o) => return Ok(*o),
+            Step::LoggedOut => {
+                return Ok(broken(
+                    "gh 沒登入：在這台機器的終端機跑 gh auth login，登入後按重試",
+                ));
+            }
+            Step::NoGh => {
+                return Ok(broken(
+                    "這台機器找不到 gh 指令：先裝 GitHub 的 gh（https://cli.github.com）並跑 gh auth login，再按重試",
+                ));
+            }
+            Step::Wait => {
+                failures = 0;
+                (ctx.poll, None)
+            }
+            Step::Flaky(why) => {
+                failures += 1;
+                // 回錯後隔 1、2、4 倍查詢間隔再試（正式是 15、30、60 秒），之後都 4 倍：短暫斷線一兩分鐘內接回，
+                // 一直壞（權限、GitHub 掛了）時一分鐘一次也不會把錯誤訊息洗滿；真的停是看時限，不看次數。
+                (ctx.poll * 2u32.pow(failures.min(3) - 1), Some(why))
+            }
+        };
+        if ctx.deadline - now_ms() - ms(wait) < ms(MARGIN) {
+            let minutes = (now_ms() - began).max(0) / 60_000;
+            return Ok(broken(match why {
+                Some(why) => format!(
+                    "{what}時 GitHub 一直回錯（{minutes} 分鐘、{failures} 次）：{why}；確定網路與權限沒問題再按重試"
+                ),
+                None => {
+                    format!("{what}等了 {minutes} 分鐘還沒有結果，快到這一格的時限；之後再按重試")
+                }
+            }));
+        }
+        std::thread::sleep(wait);
+        mark("github:again")?;
+    }
+}
+
+fn ms(d: Duration) -> i64 {
+    i64::try_from(d.as_millis()).unwrap_or(i64::MAX)
+}
+
+/// 控制程式那份裡有沒有這一顆提交。
+pub(crate) fn have(control: &Path, commit: &str) -> Result<bool, String> {
+    Ok(Git::local(control)
+        .args(["cat-file", "-e"])
+        .arg(format!("{commit}^{{commit}}"))
+        .output()?
+        .code
+        == 0)
+}
+
+/// `a` 是不是 `b` 的祖先（或同一顆）。兩顆都要在控制程式那份裡。
+pub(crate) fn is_ancestor(control: &Path, a: &str, b: &str) -> Result<bool, String> {
+    let out = Git::local(control)
+        .args(["merge-base", "--is-ancestor", a, b])
+        .output()?;
+    match out.code {
+        0 => Ok(true),
+        1 => Ok(false),
+        _ => Err(format!(
+            "git merge-base 失敗（結束碼 {}）：{}",
+            out.code,
+            out.stderr.trim()
+        )),
+    }
+}
+
+/// 遠端上同名分支抓進控制程式那份（`refs/foreman/pr-head`），回它現在那一顆；不在回 `None`。連不上回外面回錯。
+pub(crate) fn fetch_branch(control: &Path, b: &str) -> Result<Option<String>, Step> {
+    let out = Git::remote(control)
+        .args(["fetch", "-q", "--no-tags", "origin"])
+        .arg(format!("+refs/heads/{b}:{PR_HEAD_REF}"))
+        .output()
+        .map_err(Step::Flaky)?;
+    if out.code != 0 {
+        // 分支不在時 fetch 也回錯：分得出來就回 `None`。
+        if out.stderr.contains("couldn't find remote ref") {
+            return Ok(None);
+        }
+        return Err(Step::Flaky(format!(
+            "git fetch 失敗（結束碼 {}）：{}",
+            out.code,
+            out.stderr.trim()
+        )));
+    }
+    crate::workspace::read_ref(control, PR_HEAD_REF).map_err(Step::Flaky)
+}
+
+/// 抓下來的 PR 分支放的 ref（只在控制程式那份，不推）。
+pub(crate) const PR_HEAD_REF: &str = "refs/foreman/pr-head";
+
+/// 縮成 7 個字的提交編號（給人看）。
+pub(crate) fn short(sha: &str) -> &str {
+    &sha[..sha.len().min(7)]
+}
+
+/// 「PR 已經在 GitHub 上被合併，之後的改動沒合進去」。
+pub(crate) fn merged_elsewhere(number: i64) -> ProgramOutcome {
+    broken(format!(
+        "PR #{number} 已經在 GitHub 上被合併，之後的改動沒合進去；要再改請另開一件"
+    ))
+}

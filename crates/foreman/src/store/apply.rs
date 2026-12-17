@@ -184,6 +184,9 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     if let (Some(said), Some(closed)) = (&act.said, closed) {
         write_said(tx, now, (act.job, &row.fingerprint), closed, said)?;
     }
+    if let (Some(pr), Some(_)) = (&act.pr, closed) {
+        write_pr(tx, now, act.job, pr)?;
+    }
     // 按〔合併〕收下了：同一筆記下你同意的是哪一版，之後又推新的就不照這次的同意合
     // （拿掉 tests/store_press_check.rs「合併後記下的那一版」會紅）。
     if let Some(Check::Pr {
@@ -198,6 +201,23 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
         )?;
     }
     Ok(applied)
+}
+
+/// GitHub 那幾格交回的 PR 寫進 `prs`：沒有那列就新增，有就只改號碼、網址、這一版、狀態與時間，
+/// 不動你同意過的那幾版（`approved_head`、`approved_at`、`carried_head`）。跟收下事件同一筆，事件被拒就不寫。
+fn write_pr(
+    tx: &Transaction,
+    now: Millis,
+    job: JobId,
+    pr: &super::PrSaid,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO prs (job_id, number, url, head, state, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (job_id) DO UPDATE SET number = excluded.number, url = excluded.url,
+           head = excluded.head, state = excluded.state, updated_at = excluded.updated_at",
+        params![job, pr.number, pr.url, pr.head, pr.state, now],
+    )?;
+    Ok(())
 }
 
 /// 人看到的那一份跟資料檔現在的一樣嗎。文字照網頁看得到的那份比（`read::shown_shas`，跟面板同一句 SQL）。
@@ -1553,6 +1573,49 @@ struct PutBack<'a> {
     seen: i64,
 }
 
+/// 換回不准退到合併前：現在已經走過做了就回不去的格子（`switch::passed_one_way`），換回後的位置照舊版卻不在它後面，
+/// 不收；停在合併那格等你、但 GitHub 上其實合了（`prs.state` 是已合併）也算走過。跟寫入放同一個函式，
+/// `job switch-back` 與 `upgrade undo` 都經過（拿掉時 tests/github_flow.rs「用指令核准合併」那支在 `prs` 記著已合併時換回會紅）。
+/// 刻意不管的：合併那格跑到一半被停掉（`Halted`）或結果沒送回來就判逾時，GitHub 上其實已經合了、`prs` 還沒記到。
+/// 這時換回照收；之後重走到開 PR、等 CI、合併三格都會先查 GitHub，合的就是這一版照實記成已合併，
+/// 換回退到實作又改了東西的，開 PR 那格查到「已合併、合的不是這一版」就停下說要另開一件，不會再合一次。
+fn one_way_back(tx: &Transaction, row: &Loaded, p: &PutBack) -> Result<(), StoreError> {
+    let now_table = frozen(tx, &row.fingerprint)?.table;
+    let merged: bool = tx
+        .query_row(
+            "SELECT state = 'merged' FROM prs WHERE job_id = ?1",
+            [row.id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(false);
+    let job: Job = serde_json::from_str(&row.state).map_err(|e| StoreError::BadState {
+        job: row.id,
+        detail: e.to_string(),
+    })?;
+    let passed = switch::passed_one_way(&job, &now_table).map(str::to_string);
+    let waiting_merged = match (&job.status, merged) {
+        (&Status::WaitingYou { step, .. }, true) => (now_table.steps.get(step))
+            .filter(|s| {
+                matches!(&s.body, foreman_core::table::Body::Program { action, .. }
+                if foreman_core::actions::find(action.as_str()).is_some_and(|a| a.one_way))
+            })
+            .map(|s| s.id.clone()),
+        _ => None,
+    };
+    let Some(step) = passed.or(waiting_merged) else {
+        return Ok(());
+    };
+    let old_table = frozen(tx, p.from_fp)?.table;
+    if switch::passed_one_way(&p.d.job, &old_table).is_some() {
+        return Ok(());
+    }
+    Err(StoreError::SwitchRefused {
+        job: row.id,
+        problems: vec![switch::SwitchProblem::PastOneWay { step }.to_string()],
+    })
+}
+
 /// 換回的寫入：換過去時改過序號的每次執行與子工作改回 → 寫回舊版指紋、狀態、從何時開始等你 → 記一筆換回、
 /// 原紀錄的 `undone_by` 指過去。檢查都在呼叫的那一邊做完；交易由呼叫的那一邊提交。
 fn put_back(
@@ -1561,6 +1624,7 @@ fn put_back(
     row: &Loaded,
     p: PutBack,
 ) -> Result<Applied, StoreError> {
+    one_way_back(tx, row, &p)?;
     let bad = |detail: String| StoreError::BadState {
         job: row.id,
         detail,

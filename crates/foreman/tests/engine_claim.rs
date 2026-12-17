@@ -22,7 +22,7 @@ mod engine_common;
 mod store_common;
 
 use engine_common::{
-    AI1, MERGE1, PROG_GATE, PROG2, ScriptHand, at, key_counts, log_keys, log_path, open_effects,
+    AI1, NO_CODE1, PROG_GATE, PROG2, ScriptHand, at, key_counts, log_keys, log_path, open_effects,
     say, settle, started, status, tables_dir,
 };
 use foreman::engine::outside::{AppendLog, Outside};
@@ -150,7 +150,7 @@ fn unreadable_jobs_are_skipped_and_left_alone() {
     let h = writer.handle();
     let broken_state = h.open_job(started(PROG2, "狀態壞了")).unwrap();
     // 凍結的表照指紋只存一列，同一份會連累別件，所以這件用另一份表。
-    let lost_table = h.open_job(started(MERGE1, "表不見了")).unwrap();
+    let lost_table = h.open_job(started(NO_CODE1, "表不見了")).unwrap();
     let fine = h.open_job(started(PROG2, "好好的")).unwrap();
     let conn = Connection::open(&db).unwrap();
     conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
@@ -188,7 +188,7 @@ fn unreadable_jobs_are_skipped_and_left_alone() {
 fn action_without_code_stops_and_waits_for_you() {
     let (db, writer) = setup("claim-no-code");
     let h = writer.handle();
-    let job = h.open_job(started(MERGE1, "合併")).unwrap();
+    let job = h.open_job(started(NO_CODE1, "跑檢查")).unwrap();
     let mut e = engine(&db, &h, ScriptHand::default());
     settle(&mut e, &db, &[job], 0);
 
@@ -196,7 +196,7 @@ fn action_without_code_stops_and_waits_for_you() {
         Status::WaitingYou {
             why: Why::Broken { reason },
             ..
-        } => assert!(reason.contains("merge"), "原因寫動作名：{reason}"),
+        } => assert!(reason.contains("run-checks"), "原因寫動作名：{reason}"),
         other => panic!("應該停下等你（沒做完），拿到 {other:?}"),
     }
     assert!(log_keys(&db).is_empty());
