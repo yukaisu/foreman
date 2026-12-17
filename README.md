@@ -1039,7 +1039,7 @@ cargo test --locked -p foreman --test run_restart -- --nocapture
 cargo test --locked -p foreman --test run_and_worker_kill -- --nocapture
 ```
 
-應該看到第一行 `真的砍控制程式與工人各 20 次（亂數種子 <數字>；…）`、一張結果表（「同時兩個 AI」「同時兩個工人」「沒被砍工人卻重做的格子」都是 0，「一直在做的 12 件」那行是「做完 12」「是」），最後 `test result: ok. 3 passed`。不過時，用那個種子重放同一組工作長度、開始時間、動作順序與間隔（真的砍在哪一刻每次還是不同）：
+應該看到第一行 `真的砍控制程式與工人各 20 次（亂數種子 <數字>；…）`、一張結果表（「同時兩個 AI」「同時兩個工人」「沒被砍工人卻重做的格子」都是 0，「一直在做的 12 件」那行最後是「是」；做完的件數可能少於 12，因為可砍的 8 件被砍滿 4 次會照規則停下，算在「工人連續不見 4 次而停下」），最後 `test result: ok. 3 passed`。不過時，用那個種子重放同一組工作長度、開始時間、動作順序與間隔（真的砍在哪一刻每次還是不同）：
 
 ```
 SEED=1796880967   # 換成你那次第一行印的種子
@@ -1054,7 +1054,7 @@ FOREMAN_BOTH_KILL_SEED="$SEED" cargo test --locked -p foreman --test run_and_wor
 FOREMAN_BOTH_KILL_SLOW_MS=1000 cargo test --locked -p foreman --test run_and_worker_kill -- --nocapture
 ```
 
-第一行之後多印 `模擬機器忙：每個動作後多等 1000 毫秒`，整支約 145 秒，最後一樣 `test result: ok. 3 passed`。
+第一行之後多印 `模擬機器忙：每個動作後多等 1000 毫秒`，整支約 70～150 秒（看機器本來多忙），最後一樣 `test result: ok. 3 passed`。
 
 按 Ctrl-C 中斷過的話，照下面 `worker_kill` 那段最後的做法，用開場印的工人名字開頭收掉留下的工人。
 
