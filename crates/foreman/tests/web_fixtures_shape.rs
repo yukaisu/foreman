@@ -2317,7 +2317,7 @@ fn doc_edits_flow_into_spec() {
     let normal = fixture("normal");
 
     // 欄位表多一列：每件工作都報少了它。
-    let row = "| `buttons` | 這件的按鈕，見「按鈕」 | 物件 | 否 | 不會 | 第 4 關網頁後端補 |";
+    let row = "| `buttons` | 這件的按鈕，見「按鈕」 | 物件 | 否 | 不會 | 有（會改東西的按鈕各自接上時才列） |";
     assert!(
         original.contains(row),
         "欄位表的 buttons 那列改過了，這支測試要跟著改"

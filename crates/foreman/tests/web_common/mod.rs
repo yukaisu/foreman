@@ -4,8 +4,8 @@
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-/// `web/fixtures/` 每份情境的檔名（不含 `.json`）。`many` 是程式造的，見 `web_fixtures_many.rs`。
-pub const SCENARIOS: [&str; 10] = [
+/// `web/fixtures/` 每份情境的檔名（不含 `.json`）。`many`、`from-store` 是程式造的，見 `web_fixtures_many.rs`、`web_fixtures_store.rs`。
+pub const SCENARIOS: [&str; 11] = [
     "normal",
     "planning",
     "planning-ready",
@@ -16,6 +16,7 @@ pub const SCENARIOS: [&str; 10] = [
     "offline",
     "partial",
     "many",
+    "from-store",
 ];
 
 /// 對照表那一節的標題。

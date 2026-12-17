@@ -1,0 +1,145 @@
+//! 從資料檔組出新首頁要的資料：首頁一整包、點開一件的面板、產出資料夾裡哪些檔能給。只讀，不寫。
+//!
+//! 欄位、代號、什麼情況給什麼，一律照 `web/format/README.md`；組出來的由假資料那套檢查查
+//! （`tests/web_fixtures_store.rs` 把一個真的資料檔組成情境 `from-store`，整包與面板兩支檢查照查）。
+//!
+//! 刻意這樣，改之前先讀：
+//! - 讀資料檔只准經過 `Reader::one_read`：一包裡每個欄位要是同一刻的樣子。底下的函式只收 `Snap`，
+//!   入口裡繞過它直接用 `Reader` 的話 `tests/web_data.rs` 掃原始碼會紅。
+//! - 「要不要你出手」只用讀工作時算好的 `Readable.you`，這裡只換成網頁的寫法。
+//! - 一件工作附帶的資料壞了（例如摘要那句存成數字）只空那一格，工作照常顯示，整包的 `health` 多一則
+//!   寫哪一件哪一格；使用者選的，理由是一句摘要壞了不該讓整件停擺。
+//! - 還沒接上的那九欄整欄不放（見格式說明「可以整欄不給的」），不給空值：空值會被畫成「真的沒有」。
+
+mod extra;
+mod files;
+mod job;
+mod panel;
+mod sort;
+
+pub use extra::LABELS;
+pub use files::mockup_dir;
+
+use crate::store::read::Reader;
+use crate::store::snap::{Head, Snap};
+use crate::store::{JobId, Millis, Read, StoreError};
+use extra::{Bad, Extra};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use crate::web::source::{Ask, FORMAT, FileKind, Miss};
+
+impl From<StoreError> for Miss {
+    fn from(e: StoreError) -> Miss {
+        Miss::Server(e.to_string())
+    }
+}
+
+/// 首頁一整包。`boot`、`paired`、`buttons_open`、`buttons_off_raw`、`web_version` 五欄不在裡面：
+/// 那是「這個瀏覽器、這次開機」的事，由送出去的那一層補。
+pub fn home(reader: &Reader, now: Millis) -> Result<Value, StoreError> {
+    reader.one_read(|s| {
+        let reads = s.jobs()?;
+        let (jobs, bad) = jobs(s, &reads, now)?;
+        let (mut health, mut upgrade_raw) = (Vec::new(), None::<String>);
+        for a in s.alerts()? {
+            // 換新版沒換成只放 `upgrade_raw`，頁頂才不會同一件事寫兩行。
+            if a.kind == "upgrade" {
+                upgrade_raw = match upgrade_raw {
+                    _ if a.raw.is_empty() => upgrade_raw,
+                    Some(before) => Some(format!("{before}；{}", a.raw)),
+                    None => Some(a.raw),
+                };
+            } else {
+                health.push(json!({"raw": a.raw, "since": a.since}));
+            }
+        }
+        health.extend(
+            bad.iter()
+                .map(|b| json!({"raw": b.raw, "since": b.since})),
+        );
+        let accounts: Vec<Value> = s
+            .accounts()?
+            .into_iter()
+            .map(|a| {
+                let usage: Vec<Value> = a
+                    .usage
+                    .iter()
+                    .map(|(span, used, at)| json!({"span": span, "used": used, "resets_at": at}))
+                    .collect();
+                let stopped = a
+                    .stopped
+                    .map(|(since, until, raw)| json!({"since": since, "until": until, "raw": raw}));
+                json!({"account": a.account, "stopped": stopped, "usage": usage, "read_at": a.read_at})
+            })
+            .collect();
+        Ok(json!({
+            "format": FORMAT,
+            "at": now,
+            "mode": "normal",
+            "last_seen_all_at": s.seen_all_at()?,
+            "buttons": {},
+            "revisions": [],
+            "jobs": jobs,
+            "upgrade_raw": upgrade_raw,
+            "health": health,
+            "accounts": accounts,
+        }))
+    })
+}
+
+/// 這幾件工作各組成一筆，照給的順序；第二個是讀壞的那幾格。
+fn jobs(s: &Snap, reads: &[Read], now: Millis) -> Result<(Vec<Value>, Vec<Bad>), StoreError> {
+    let ids: Vec<JobId> = reads.iter().map(job::id_of).collect();
+    let mut sides = s.sides(&ids)?;
+    let heads: BTreeMap<JobId, Head> = s.heads(&job::mentioned(reads))?;
+    let mut bad = Vec::new();
+    let jobs = reads
+        .iter()
+        .map(|read| {
+            let id = job::id_of(read);
+            let side = sides.remove(&id).unwrap_or_default();
+            let extra = Extra::new(id, &side, &mut bad);
+            job::one(read, &side, &extra, &heads, now)
+        })
+        .collect();
+    Ok((jobs, bad))
+}
+
+/// 點開面板要的內容，回整個成功的回應。產出清單在讀完資料檔之後才去看資料夾，不佔著唯讀交易。
+pub fn panel(reader: &Reader, ask: Ask, now: Millis) -> Result<Value, Miss> {
+    let id = match ask {
+        Ask::Job(id) => id,
+        // 不寫 `_`：多一種面板時這裡編不過，逼著想清楚這一關給不給。
+        Ask::Revision(_) | Ask::Report(_) | Ask::Digest(_) | Ask::Standup(_) => {
+            return Err(Miss::NotFound("這一關還沒接上".to_string()));
+        }
+    };
+    let (mut panel, dir) = reader.one_read(|s| panel::read(s, id))??;
+    panel["outputs"] = match dir {
+        Some(dir) => files::outputs(&dir, now),
+        None => Value::Null,
+    };
+    Ok(json!({"format": FORMAT, "ok": true, "panel": panel}))
+}
+
+/// 產出資料夾裡的一個檔：路徑與種類。只給清單上列得出來的（`files::listed` 一條規則管清單與這裡）。
+pub fn output(reader: &Reader, job: JobId, name: &str) -> Result<(PathBuf, FileKind), Miss> {
+    let dir = reader.one_read(|s| s.output_dir(job))?;
+    let found = dir.and_then(|dir| files::listed(&dir, name));
+    found.ok_or_else(|| Miss::NotFound(format!("工作 {job} 的產出裡沒有「{name}」")))
+}
+
+/// 第 `n` 版示意圖的一張圖在哪；只收那一版列的檔名。
+pub fn mockup_image(reader: &Reader, job: JobId, n: i64, name: &str) -> Result<PathBuf, Miss> {
+    let (row, dir) = reader.one_read(|s| Ok((s.mockup(job, n)?, s.output_dir(job)?)))?;
+    let on_list = row
+        .and_then(|m| extra::images(&m.images).ok())
+        .is_some_and(|images| images.iter().any(|i| i.name == name));
+    let path = dir.filter(|_| on_list).and_then(|dir| {
+        let dir = mockup_dir(&dir, n);
+        files::listed(&dir.to_string_lossy(), name).map(|(path, _)| path)
+    });
+    path.ok_or_else(|| Miss::NotFound(format!("工作 {job} 第 {n} 版示意圖裡沒有「{name}」")))
+}

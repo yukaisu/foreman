@@ -1,0 +1,879 @@
+//! 組網頁資料那兩支測試共用：開一個真的暫存資料檔，把格式說明對照表標「有」的每一種情況各做出一件工作，
+//! 加上有 PR、有示意圖兩版、有產出檔、有完成條件、有子工作、併進來的、附帶資料壞掉的。
+//!
+//! 工作、狀態、歷史都由寫入端真的走出來；還沒有程式寫的那些表（短句、文字、示意圖、PR、提醒…）直接下 SQL 塞。
+//! 時鐘由測試撥：每件事發生在 `NOW` 前幾分鐘寫死，同樣的程式每次做出一模一樣的資料檔。
+#![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
+
+use super::store_common::{NOW, new_job, passed, readable, send, snapshot_of, temp_dir};
+use foreman::store::read::Reader;
+use foreman::store::writer::{Handle, Writer};
+use foreman::store::{
+    Actor, Edit, EditAct, JobId, Ledger, LedgerAct, Millis, Move, MoveAct, NewChild, NewJob,
+    OpenChildren, Opening, Read, Shelf, Words,
+};
+use foreman_core::criteria::{Check, Judged, Report, Verdict};
+use foreman_core::decide::{Effect, Event};
+use foreman_core::table::Value as Fact;
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::{Duration, UNIX_EPOCH};
+
+pub const PHONE: &[u8] = include_bytes!("phone.png");
+pub const DESKTOP: &[u8] = include_bytes!("desktop.png");
+
+const P: Actor = Actor::Program;
+
+/// 一般改程式的流程：計畫（交完成條件）→ 核准計畫 → 有標 `hold` 的停下等按開始 → 寫程式 → 逐條審 → 合併。
+const FLOW: &str = r#"format = 3
+name = "flow"
+title = "改程式"
+
+[facts.ui]
+type = "bool"
+given = true
+
+[facts.hold]
+type = "bool"
+given = true
+
+[facts.risk]
+type = "string"
+given = true
+
+[[step]]
+id = "plan"
+kind = "ai"
+prompt = "p/a.md"
+progress = "plan"
+gives_criteria = true
+
+[[step]]
+id = "ok"
+kind = "gate"
+title = "核准計畫"
+ask = "approve_plan"
+progress = "approve"
+reject_to = "plan"
+locks_criteria = true
+
+[[step]]
+id = "go"
+kind = "gate"
+title = "等你按開始"
+ask = "start"
+when = [{ fact = "hold", op = "eq", value = true }]
+
+[[step]]
+id = "code"
+kind = "ai"
+prompt = "p/a.md"
+progress = "implement"
+
+[[step]]
+id = "review"
+kind = "ai"
+prompt = "p/a.md"
+progress = "review"
+checks_criteria = true
+on_fail = { back_to = "code", max = 1 }
+
+[[step]]
+id = "merge"
+kind = "gate"
+title = "合併"
+ask = "merge"
+progress = "merge"
+"#;
+
+/// 少一項資料的流程：改不改畫面由程式算，但那格這次被跳過（開工作時 `look` 給否），下一格要用就停下問你。
+const NEEDS_UI: &str = r#"format = 2
+name = "needs-ui"
+title = "先問改不改畫面"
+
+[facts.look]
+type = "bool"
+given = true
+
+[facts.ui]
+type = "bool"
+set_by = "guess"
+
+[[step]]
+id = "a"
+kind = "ai"
+prompt = "p/a.md"
+
+[[step]]
+id = "guess"
+kind = "program"
+action = "fake-facts"
+sets = ["ui"]
+when = [{ fact = "look", op = "eq", value = true }]
+
+[[step]]
+id = "draw"
+kind = "ai"
+prompt = "p/a.md"
+when = [{ fact = "ui", op = "eq", value = true }]
+"#;
+
+/// 先做一格、停在一關、再做一格；`ask` 是那一關問什麼，空字串是沒標。
+fn one_gate(name: &str, ask: &str) -> String {
+    let ask = match ask {
+        "" => String::new(),
+        a => format!("ask = \"{a}\"\n"),
+    };
+    format!(
+        "format = 2\nname = \"{name}\"\ntitle = \"一關\"\n\n\
+         [[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = \"p/a.md\"\n\n\
+         [[step]]\nid = \"stop\"\nkind = \"gate\"\ntitle = \"停一下\"\nreject_to = \"a\"\n{ask}\n\
+         [[step]]\nid = \"b\"\nkind = \"ai\"\nprompt = \"p/a.md\"\n"
+    )
+}
+
+pub struct World {
+    pub dir: PathBuf,
+    pub db: PathBuf,
+    pub h: Handle,
+    pub reader: Reader,
+    /// 直接下 SQL 的連線。
+    pub sql: Connection,
+    /// 這件在演什麼 → 編號。
+    pub ids: BTreeMap<&'static str, JobId>,
+    clock: Arc<AtomicI64>,
+    _writer: Writer,
+}
+
+/// `NOW` 之前幾分鐘。
+pub fn ago(minutes: i64) -> Millis {
+    NOW - minutes * 60_000
+}
+
+fn fact_bool(k: &str, v: bool) -> (String, Fact) {
+    (k.to_string(), Fact::Bool(v))
+}
+
+impl World {
+    pub fn empty(test: &str) -> World {
+        let dir = temp_dir(test);
+        let db = dir.join("foreman.db");
+        let clock = Arc::new(AtomicI64::new(ago(3_000)));
+        let c = Arc::clone(&clock);
+        let writer = Writer::open(&db, Box::new(move || c.load(Ordering::SeqCst))).unwrap();
+        World {
+            h: writer.handle(),
+            reader: Reader::open(&db).unwrap(),
+            sql: Connection::open(&db).unwrap(),
+            ids: BTreeMap::new(),
+            clock,
+            _writer: writer,
+            dir,
+            db,
+        }
+    }
+
+    /// 之後發生的事都在 `NOW` 前 `minutes` 分鐘。
+    pub fn at(&self, minutes: i64) {
+        self.clock.store(ago(minutes), Ordering::SeqCst);
+    }
+
+    fn time(&self) -> Millis {
+        self.clock.load(Ordering::SeqCst)
+    }
+
+    pub fn open(&mut self, key: &'static str, title: &str, table: &str, start: bool) -> JobId {
+        self.open_with(key, title, table, start, |_| {})
+    }
+
+    pub fn open_with(
+        &mut self,
+        key: &'static str,
+        title: &str,
+        table: &str,
+        start: bool,
+        edit: impl FnOnce(&mut NewJob),
+    ) -> JobId {
+        let given = if table == FLOW {
+            BTreeMap::from([
+                fact_bool("ui", false),
+                fact_bool("hold", false),
+                ("risk".to_string(), Fact::Str("low".to_string())),
+            ])
+        } else if table == NEEDS_UI {
+            BTreeMap::from([fact_bool("look", false)])
+        } else {
+            BTreeMap::new()
+        };
+        let mut job = NewJob {
+            snapshot: snapshot_of(table, "做一件事"),
+            given,
+            stream: Words::new("工具與流程"),
+            opening: if start {
+                Opening::StartNow
+            } else {
+                Opening::Undecided
+            },
+            ..new_job(title)
+        };
+        edit(&mut job);
+        let id = self.h.open_job(job).unwrap();
+        assert!(self.ids.insert(key, id).is_none(), "{key} 開了兩次");
+        id
+    }
+
+    pub fn run(&self, job: JobId) -> u64 {
+        let r = readable(self.reader.job(job).unwrap().unwrap());
+        r.row.job.status.run().unwrap()
+    }
+
+    pub fn event(&self, job: JobId, event: Event, actor: Actor) {
+        send(&self.h, job, event, actor).unwrap();
+    }
+
+    /// 在跑的那一格交回「過」，同時交這幾句。
+    pub fn pass(&self, job: JobId, report: Report, says: Value) {
+        let run = self.run(job);
+        let event = Event::Passed {
+            run,
+            facts: BTreeMap::new(),
+            children: None,
+            report,
+        };
+        self.event(job, event, P);
+        self.say(job, run, says);
+    }
+
+    pub fn say(&self, job: JobId, run: u64, says: Value) {
+        for (name, value) in says.as_object().unwrap() {
+            self.put("lines", json!({"job_id": job, "run": run, "name": name, "value": value.to_string(), "at": self.time()}));
+        }
+    }
+
+    /// 你在網頁按核准。
+    pub fn approve(&self, job: JobId) {
+        let r = readable(self.reader.job(job).unwrap().unwrap());
+        let run = r.row.job.status.run().unwrap();
+        let seen = r.row.version;
+        self.event(job, Event::Approve { run }, Actor::Web { seen });
+    }
+
+    pub fn shelve(&self, job: JobId, to: Shelf) {
+        self.mv(job, Move::To(to));
+    }
+
+    pub fn mv(&self, job: JobId, mv: Move) {
+        let seen = match self.reader.job(job).unwrap().unwrap() {
+            Read::Ok(r) => r.row.version,
+            Read::Unreadable(u) => u.version,
+        };
+        let actor = Actor::Web { seen };
+        self.h.move_job(MoveAct { job, mv, actor }).unwrap();
+    }
+
+    pub fn text(&self, job: JobId, run: i64, kind: &str, body: &str) {
+        // 指紋只要長得像（64 字）、每份不一樣；真的由寫它的程式算。
+        let sha = format!("{:0>64}", format!("{job}{run}{}", body.len()));
+        self.put("texts", json!({
+            "job_id": job, "run": run, "kind": kind, "step": "plan", "entry": 1, "body": body, "sha": sha,
+            "at": self.time(),
+        }));
+    }
+
+    /// 直接塞一列：鍵是欄位名。已經有的不動（產出資料夾會登記好幾次）。
+    pub fn put(&self, table: &str, row: Value) {
+        let row = row.as_object().unwrap();
+        let names: Vec<&str> = row.keys().map(String::as_str).collect();
+        let values = row.values().map(|v| match v {
+            Value::String(s) => rusqlite::types::Value::Text(s.clone()),
+            Value::Null => rusqlite::types::Value::Null,
+            n => rusqlite::types::Value::Integer(n.as_i64().unwrap()),
+        });
+        let sql = format!(
+            "INSERT INTO {table} ({}) VALUES ({}) ON CONFLICT DO NOTHING",
+            names.join(", "),
+            vec!["?"; names.len()].join(", ")
+        );
+        self.sql
+            .execute(&sql, rusqlite::params_from_iter(values))
+            .unwrap();
+    }
+
+    fn pr(&self, job: JobId, n: i64, state: &str, minutes: i64) {
+        let url = format!("https://github.com/example/shop/pull/{n}");
+        self.put("prs", json!({"job_id": job, "number": n, "url": url, "head": "a1b2c3", "state": state, "updated_at": ago(minutes)}));
+    }
+
+    pub fn exec(&self, sql: &str, args: impl rusqlite::Params) {
+        assert!(
+            self.sql.execute(sql, args).unwrap() > 0,
+            "一列都沒動：{sql}"
+        );
+    }
+
+    /// 這件的產出資料夾（建好、登記好）。
+    pub fn output_dir(&self, job: JobId) -> PathBuf {
+        let dir = self.dir.join("outputs").join(job.to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        self.put(
+            "outputs",
+            json!({"job_id": job, "dir": dir.to_str().unwrap(), "at": self.time()}),
+        );
+        dir
+    }
+
+    /// 放一個檔，檔案時間也寫死。
+    pub fn file(&self, job: JobId, name: &str, body: &[u8]) {
+        let path = self.output_dir(job).join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, body).unwrap();
+        let at = UNIX_EPOCH + Duration::from_millis(self.time() as u64);
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(at).unwrap();
+    }
+
+    /// 第 `n` 版示意圖：手機、桌機各一張（圖檔也放好）。
+    pub fn mockup(&self, job: JobId, n: i64, names: [&str; 2]) {
+        let sha = "0".repeat(64);
+        let images = json!([
+            {"name": names[0], "sha": sha, "w": 240, "h": 400},
+            {"name": names[1], "sha": sha, "w": 640, "h": 400},
+        ]);
+        self.put("mockups", json!({"job_id": job, "n": n, "run": 1, "images": images.to_string(), "sha": sha, "at": self.time()}));
+        for (name, body) in names.into_iter().zip([PHONE, DESKTOP]) {
+            self.file(job, &format!("mockups/{n}/{name}"), body);
+        }
+    }
+
+    pub fn question(&self, job: JobId, run: u64, text: &str, options: Value, due: Option<Millis>) {
+        let default = options[0]["key"].as_str().unwrap_or("a").to_string();
+        self.put("questions", json!({
+            "job_id": job, "run": run, "question": text, "default_answer": default, "undoable": 1, "due_at": due,
+            "asked_at": self.time(), "options": options.to_string(), "context": "兩種都做得到，差在誰要用。",
+        }));
+    }
+
+    /// 借給一個工人；期限在 `NOW` 之後。
+    pub fn lend(&self, job: JobId) {
+        self.ledger(
+            job,
+            Ledger::Lend {
+                worker: format!("foreman-job-{job}.service"),
+                lease_until: NOW + 60_000,
+                proc: None,
+            },
+        );
+    }
+
+    pub fn ledger(&self, job: JobId, write: Ledger) {
+        let run = self.run(job);
+        assert!(self.h.ledger(LedgerAct { job, run, write }).unwrap());
+    }
+
+    /// 開一件大工作，走到開子工作那格、開出這幾件（每件一個關卡，核准就做完）。
+    fn parent(&mut self, key: &'static str, title: &str, kids: &[&str]) -> (JobId, Vec<JobId>) {
+        use super::store_common::{KID, WALK, child};
+        let job = self.open_with(key, title, WALK, true, |j| {
+            j.given = BTreeMap::from([fact_bool("ui", false)]);
+        });
+        let list = kids.iter().map(|k| child(k)).collect();
+        self.event(job, passed(self.run(job), Some(list)), P);
+        self.approve(job);
+        let effect = self
+            .reader
+            .open_effects()
+            .unwrap()
+            .into_iter()
+            .find(|e| e.job == job && matches!(e.effect, Ok(Effect::OpenChildren { .. })))
+            .unwrap()
+            .id;
+        let children = kids
+            .iter()
+            .map(|k| NewChild {
+                title: Words::new(k).unwrap(),
+                snapshot: snapshot_of(KID, "做一件事"),
+                given: BTreeMap::new(),
+            })
+            .collect();
+        let run = self.run(job);
+        let opened = self
+            .h
+            .open_children(OpenChildren {
+                effect,
+                parent: job,
+                run,
+                children,
+            })
+            .unwrap();
+        let foreman::store::Opened::Opened(ids) = opened else {
+            panic!("子工作沒開成：{opened:?}");
+        };
+        (job, ids)
+    }
+
+    /// 每一種情況各一件。
+    pub fn full(test: &str) -> World {
+        let mut w = World::empty(test);
+        w.gates();
+        w.stuck();
+        w.going();
+        w.resting();
+        w.page();
+        w
+    }
+
+    /// 停在各種關卡的。
+    fn gates(&mut self) {
+        self.at(2_000);
+        let id = self.open("approve_plan", "待辦清單加匯出指令", FLOW, true);
+        self.at(95);
+        self.pass(
+            id,
+            criteria(&[
+                "匯出的表格打得開",
+                "中文不會變亂碼",
+                "沒有待辦時也匯得出空表格",
+            ]),
+            json!({
+                "asks": "匯出指令的計畫寫好了：只加 CSV 一種，要核准嗎？",
+                "want": "待辦清單能帶走，給沒裝這個工具的人看",
+                "how": ["加一個匯出指令", "照畫面上的順序寫成 CSV", "補一支打開匯出檔的測試"],
+                "not_doing": "不做 Excel 格式，也不做排程寄信",
+                "review_note": "審了一輪，沒有剩下的問題",
+                "outcome": "打一行指令，資料夾裡多一個表格檔",
+                "did": "寫好計畫，列了三條完成條件",
+            }),
+        );
+        self.text(id, 1, "plan", "# 計畫\n\n- 加一個匯出指令\n- 只做 CSV\n\n| 欄 | 放什麼 |\n|---|---|\n| 標題 | 原字 |\n\n測試資料裡有一筆書名是 <script>alert(1)</script>，要照原字顯示。\n");
+        self.text(
+            id,
+            1,
+            "review",
+            "審了一輪。\n\n1. 檔名撞到時會不會蓋掉：計畫寫了加編號。\n",
+        );
+        self.exec("UPDATE jobs SET risk_why = '只加一個指令，不動既有的', version = version + 1 WHERE id = ?1", [id]);
+        self.put("seen", json!({"job_id": id, "at": ago(90)}));
+
+        self.at(1_900);
+        let id = self.open("snoozed", "匯入時先檢查重複的", FLOW, true);
+        self.at(300);
+        self.pass(
+            id,
+            criteria(&["重複的不會匯進兩次"]),
+            json!({"asks": "匯入前先比對標題，重複的先問你，要核准嗎？"}),
+        );
+        self.put("snoozes", json!({"job_id": id, "until": NOW + 5 * 3_600_000, "on_news": 0, "pressed_at": ago(60)}));
+
+        self.at(1_800);
+        let id = self.open("merge", "首頁的圖延後載入", FLOW, true);
+        self.pass(
+            id,
+            criteria(&["首頁第一屏在 2 秒內出現", "往下捲時圖會補上"]),
+            json!({
+                "asks": "計畫寫好了：第一屏以外的圖捲到才載，要核准嗎？",
+                "intended": "首頁一打開就看得到第一屏，不用等下面的圖",
+            }),
+        );
+        self.text(id, 1, "plan", "# 計畫\n\n第一屏以外的圖，捲到附近才載。\n");
+        self.at(1_700);
+        self.approve(id);
+        self.at(1_000);
+        self.pass(id, Report::default(), json!({}));
+        self.mockup(id, 1, ["phone.png", "desktop.png"]);
+        self.at(600);
+        self.mockup(id, 2, ["phone-v2.png", "desktop-v2.png"]);
+        self.at(50);
+        let run = self.run(id) as i64;
+        self.pass(
+            id,
+            judged(&[Verdict::Met, Verdict::Met]),
+            json!({
+                "asks": "兩條完成條件都做到了，檢查也過了，要合併嗎？",
+                "changes": "首頁的圖改成捲到才載，其他頁不動",
+                "checks": "本機 214 個測試都過，量了三次第一屏 1.6 秒",
+                "delivered": "第一屏從 2.8 秒變 1.6 秒，往下捲時圖會補上",
+                "did": "照兩條完成條件逐條看過，都做到了",
+            }),
+        );
+        self.text(id, run, "review", "審了一輪，沒有剩下的問題。\n");
+        self.pr(id, 58, "mergeable", 48);
+        self.put(
+            "grants",
+            json!({"job_id": id, "what": "plan", "given": 1, "actor": "web", "at": ago(1_700)}),
+        );
+        for (run, skipped, at) in [(run - 1, "[]", 400), (run, r#"["home::slow_network"]"#, 49)] {
+            self.put("checks", json!({
+                "job_id": id, "run": run, "place": "local", "total": 214, "red": "[]", "skipped": skipped,
+                "flaky": "[\"home::scroll_twice\"]", "at": ago(at),
+            }));
+        }
+        self.at(45);
+        self.file(
+            id,
+            "README.md",
+            "# 量到的\n\n- 改前 2.8 秒\n- 改後 1.6 秒\n".as_bytes(),
+        );
+        self.file(
+            id,
+            "載入時間.csv",
+            "頁面,改前秒數,改後秒數\n首頁,2.8,1.6\n書目頁,3.1,3.1\n".as_bytes(),
+        );
+        self.file(id, "before-after.png", DESKTOP);
+
+        self.at(1_600);
+        let id = self.open_with("start", "搜尋結果加上庫存", FLOW, true, |j| {
+            j.given
+                .extend([fact_bool("hold", true), fact_bool("ui", true)]);
+            j.stream = Words::new("找書");
+            j.project = "findmybook".to_string();
+        });
+        self.pass(
+            id,
+            criteria(&["每一列都看得到有沒有庫存"]),
+            json!({"intended": "找書時直接看得到哪家店有"}),
+        );
+        self.at(500);
+        self.approve(id);
+
+        for (key, title, ask, says) in [
+            (
+                "mockup",
+                "會員頁換新版面",
+                "mockup",
+                "示意圖畫好了：點數放最上面，這樣可以嗎？",
+            ),
+            (
+                "first_take",
+                "要不要換搜尋套件",
+                "first_take",
+                "先看初步看法：現在這套夠用，慢的是排序，同意往這個方向查下去嗎？",
+            ),
+            (
+                "confirm_direction",
+                "書評匯入改成每天一次",
+                "confirm_direction",
+                "我讀成：每天半夜匯入一次就好，不用即時，對嗎？",
+            ),
+            (
+                "gate_unknown",
+                "整理舊的設定檔",
+                "",
+                "設定檔整理好了，要接著刪掉舊的嗎？",
+            ),
+        ] {
+            self.at(1_500);
+            let id = self.open(
+                key,
+                title,
+                &one_gate(&format!("stop-{key}").replace('_', "-"), ask),
+                true,
+            );
+            self.at(240);
+            self.pass(
+                id,
+                Report::default(),
+                json!({
+                    "asks": says,
+                    "want": "照你說的那樣做",
+                    "outcome": "做完看得到新的樣子",
+                }),
+            );
+            if key == "mockup" {
+                self.mockup(id, 1, ["phone.png", "desktop.png"]);
+            }
+        }
+    }
+
+    /// 卡住的：失敗、缺資料、子工作被取消、等的被取消、AI 不見了、讀不出來、附帶資料壞了。
+    fn stuck(&mut self) {
+        self.at(1_400);
+        let id = self.open("failed", "價格欄位改成整數", FLOW, true);
+        self.pass(
+            id,
+            criteria(&["舊的價格都換得過來", "畫面上的金額不變"]),
+            json!({"asks": "價格改存整數，要核准嗎？"}),
+        );
+        self.at(1_300);
+        self.approve(id);
+        for at in [900, 200] {
+            self.at(at);
+            self.pass(id, Report::default(), json!({}));
+            self.pass(
+                id,
+                judged(&[Verdict::NotMet, Verdict::CantTell]),
+                json!({
+                    "asks": "有兩筆舊的價格是空的，換不過來，要怎麼算？",
+                    "did": "逐條看過，第一條沒做到",
+                }),
+            );
+        }
+        self.pr(id, 61, "draft", 210);
+
+        let id = self.open("broken", "每週報表改用新資料", FLOW, true);
+        self.at(150);
+        let run = self.run(id);
+        self.event(
+            id,
+            Event::Broken {
+                run,
+                reason: "逾時：這一格跑了 60 分鐘沒交回".to_string(),
+            },
+            P,
+        );
+
+        self.at(1_200);
+        let id = self.open("missing_fact", "結帳頁加發票欄", NEEDS_UI, true);
+        self.at(220);
+        self.pass(
+            id,
+            Report::default(),
+            json!({"asks": "要不要先畫示意圖，看這件改不改畫面：發票欄會出現在結帳頁嗎？"}),
+        );
+
+        self.at(1_100);
+        let (id, kids) = self.parent(
+            "child_cancelled",
+            "會員等級上線",
+            &["會員等級的頁面", "會員等級的通知信", "會員等級的徽章"],
+        );
+        self.ids.insert("cancelled_child", kids[2]);
+        self.at(700);
+        self.approve(kids[0]);
+        self.approve(kids[1]);
+        self.at(120);
+        self.mv(
+            kids[2],
+            Move::Drop {
+                reason: Words::new("先不要，等會員系統上線再說").unwrap(),
+            },
+        );
+        let run = self.run(id);
+        self.event(id, Event::ChildrenDone { run, cancelled: 1 }, P);
+
+        self.at(1_000);
+        let gone = self.open("dropped", "舊首頁補暗色", FLOW, false);
+        let id = self.open_with(
+            "after_cancelled",
+            "舊首頁的暗色圖示",
+            FLOW,
+            false,
+            |j| j.after = vec![gone],
+        );
+        self.mv(id, Move::To(Shelf::ThisWeek));
+        self.mv(id, Move::Start);
+        self.at(110);
+        self.mv(
+            gone,
+            Move::Drop {
+                reason: Words::new("舊首頁要拿掉了").unwrap(),
+            },
+        );
+        self.event(id, Event::AfterCancelled { count: 1 }, P);
+
+        self.at(800);
+        let id = self.open("ai_gone", "記錄檔自動清掉舊的", FLOW, true);
+        self.lend(id);
+        self.ledger(
+            id,
+            Ledger::Renew {
+                lease_until: NOW + 60_000,
+                last_output_at: Some(ago(70)),
+            },
+        );
+        self.at(40);
+        self.ledger(id, Ledger::Gone);
+
+        self.at(780);
+        let id = self.open("unreadable", "通知信改版", FLOW, true);
+        self.exec(
+            "UPDATE jobs SET state = json_set(state, '$.status.kind', 'paused_by_hand'), version = version + 1 WHERE id = ?1",
+            [id],
+        );
+
+        self.at(760);
+        let id = self.open("bad_side", "門市頁加上營業時間", FLOW, true);
+        self.at(130);
+        self.pass(
+            id,
+            criteria(&["每家店都看得到今天開到幾點"]),
+            json!({
+                "asks": "營業時間從門市系統抓，要核准嗎？",
+                "want": "出門前就知道那家店開到幾點",
+                "how": 3,
+            }),
+        );
+        self.put("mockups", json!({"job_id": id, "n": 1, "run": 1, "images": "{}", "sha": "0".repeat(64), "at": ago(130)}));
+    }
+
+    /// 在走的：在問你、在做、等子工作、等別件、做完。
+    fn going(&mut self) {
+        self.at(740);
+        let id = self.open("choose", "待辦清單能匯出給別人", FLOW, true);
+        self.lend(id);
+        self.at(30);
+        self.ledger(
+            id,
+            Ledger::Renew {
+                lease_until: NOW + 60_000,
+                last_output_at: Some(ago(30)),
+            },
+        );
+        let run = self.run(id);
+        let both = json!([
+            {"key": "csv", "text": "表格檔", "outcome": "Excel 打得開，對方不用裝東西", "recommended": true},
+            {"key": "json", "text": "程式讀的格式", "outcome": null, "recommended": false},
+        ]);
+        self.question(id, run, "匯出成哪一種？", both, Some(NOW + 20 * 3_600_000));
+        self.question(
+            id,
+            run,
+            "做完的要不要一起匯出？",
+            json!([
+                {"key": "no", "text": "只匯還沒做的", "outcome": null, "recommended": true},
+                {"key": "yes", "text": "全部匯出", "outcome": null, "recommended": false},
+            ]),
+            None,
+        );
+        self.say(id, run, json!({"asks": "有兩件事要你選"}));
+
+        self.at(720);
+        let id = self.open("working", "書單分享連結", FLOW, true);
+        self.lend(id);
+        self.ledger(
+            id,
+            Ledger::Renew {
+                lease_until: NOW + 60_000,
+                last_output_at: Some(ago(2)),
+            },
+        );
+        self.exec(
+            "UPDATE runs SET doing = '在看現在的分享頁怎麼組網址' WHERE job_id = ?1",
+            [id],
+        );
+        let first = id;
+
+        let (_, kids) = self.parent(
+            "waiting_children",
+            "門市庫存整批更新",
+            &["北區門市", "南區門市"],
+        );
+        self.ids.insert("child", kids[1]);
+        self.at(500);
+        self.approve(kids[0]);
+
+        self.at(700);
+        let id = self.open_with("waiting", "分享連結加上到期日", FLOW, false, |j| {
+            j.after = vec![first];
+            j.not_before = Some(NOW + 86_400_000);
+        });
+        self.mv(id, Move::To(Shelf::ThisWeek));
+        self.mv(id, Move::Start);
+
+        self.at(680);
+        let id = self.open(
+            "finished",
+            "搜尋記得上次的條件",
+            &one_gate("short", "approve_plan"),
+            true,
+        );
+        self.pass(
+            id,
+            Report::default(),
+            json!({"intended": "回來找書時不用重打一次條件"}),
+        );
+        self.approve(id);
+        self.at(350);
+        self.pass(
+            id,
+            Report::default(),
+            json!({"delivered": "關掉再開，上次選的分類和排序都還在"}),
+        );
+    }
+
+    /// 沒在走的：還沒按開始、還沒決定、以後、暫停、併進別件。
+    fn resting(&mut self) {
+        self.at(660);
+        let id = self.open(
+            "not_started",
+            "購物車顯示運費 <script>alert(1)</script>",
+            FLOW,
+            false,
+        );
+        self.mv(id, Move::To(Shelf::ThisWeek));
+        self.open("undecided", "推薦書單每天換", FLOW, false);
+        let id = self.open("later", "作者頁加上得獎紀錄", FLOW, false);
+        self.mv(id, Move::To(Shelf::Later));
+        let id = self.open("paused", "換掉舊的寄信服務", FLOW, true);
+        self.mv(id, Move::To(Shelf::Paused));
+        let into = self.ids["finished"];
+        let id = self.open_with("merged", "搜尋條件不見了", FLOW, false, |j| {
+            j.moved_from = Words::new("B-203");
+        });
+        self.exec(
+            "UPDATE jobs SET about = '每次回來都要重選分類', version = version + 1 WHERE id = ?1",
+            [id],
+        );
+        self.at(640);
+        let title = Edit::Title(Words::new("搜尋條件要留著").unwrap());
+        self.h
+            .edit_job(EditAct {
+                job: id,
+                edit: title,
+                actor: P,
+            })
+            .unwrap();
+        self.at(620);
+        self.mv(id, Move::MergeInto { into });
+    }
+
+    /// 頁面層的：帳號、系統提醒、上次按全部看過。
+    fn page(&self) {
+        self.sql
+            .execute_batch(&format!(
+                "INSERT INTO accounts VALUES ('main', NULL, NULL, NULL, {read});
+                 INSERT INTO accounts VALUES ('spare', {stop}, {until}, '5 小時的額度用完了', {read});
+                 INSERT INTO account_usage VALUES ('main', 'seven_day', 61, {week});
+                 INSERT INTO account_usage VALUES ('main', 'five_hour', 23, {until});
+                 INSERT INTO alerts (kind, subject, raw, since) VALUES ('account', 'spare', '帳號 spare 的 5 小時額度用完了，08:40 放開', {stop});
+                 INSERT INTO alerts (kind, raw, since) VALUES ('upgrade', '新版起不來，照舊版跑：少了一個資料夾', {stop});
+                 INSERT INTO alerts (kind, subject, raw, since, cleared_at) VALUES ('account', 'main', '已經放開的', 1, 2);
+                 INSERT INTO web_state VALUES (1, 1, {stop}, {seen});",
+                read = ago(5),
+                stop = ago(55),
+                until = NOW + 40 * 60_000,
+                week = NOW + 3 * 86_400_000,
+                seen = ago(400),
+            ))
+            .unwrap();
+    }
+}
+
+fn criteria(items: &[&str]) -> Report {
+    Report {
+        criteria: Some(items.iter().map(|s| s.to_string()).collect()),
+        judged: None,
+    }
+}
+
+/// 照第 1 版逐條判。
+fn judged(verdicts: &[Verdict]) -> Report {
+    let checks = verdicts
+        .iter()
+        .map(|v| Check {
+            verdict: *v,
+            evidence: match v {
+                Verdict::Met => "照著操作一次，看到了".to_string(),
+                Verdict::NotMet => "有兩筆是空的，換不過來".to_string(),
+                Verdict::CantTell => "前一條沒做到，這條還看不出來".to_string(),
+            },
+        })
+        .collect();
+    Report {
+        criteria: None,
+        judged: Some(Judged { version: 1, checks }),
+    }
+}

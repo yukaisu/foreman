@@ -1841,6 +1841,30 @@ async function checkTryout(browser, srvUrl) {
     return bad;
   });
 
+  // 真的資料（from-store，控制程式從資料檔組出來的）：標題、計畫全文裡的 <script> 照原字出現在總表與面板，總表與面板裡沒有 script。
+  await add(at('from-store'), '真資料照原字', async (page) => {
+    const raw = '<script>alert(1)</script>';
+    const fx = JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', 'from-store.json'), 'utf8')).snapshot;
+    const titled = fx.jobs.find((j) => typeof j.title === 'string' && j.title.includes(raw));
+    const planned = fx.jobs.find((j) => j.title === '待辦清單加匯出指令');
+    if (!titled || !planned) return ['from-store 找不到標題帶 <script> 的工作或「待辦清單加匯出指令」，重產情境了嗎'];
+    const row = await page.evaluate((id) => document.querySelector(`#board [data-job="${id}"]`)?.textContent ?? null, titled.id);
+    const bad = [];
+    if (row === null) bad.push(`總表找不到工作 ${titled.id}`);
+    else if (!row.includes(raw)) bad.push(`總表工作 ${titled.id} 沒照原字寫「${raw}」：${row.trim().slice(0, 80)}`);
+    if (!(await openJob(page, planned.id))) return [...bad, `${planned.id} 的面板沒打開`];
+    await page.click('#panel [data-tab="plan"]');
+    if (!(await appear(page, '#panel .pb .md', 1000))) return [...bad, '計畫全文沒有排版容器 .md'];
+    const got = await page.evaluate(() => ({
+      text: document.querySelector('#panel .pb .md').textContent,
+      script: document.querySelectorAll('#board script, #panel script').length,
+    }));
+    await shot(page, 'from-store-raw');
+    if (!got.text.includes(raw)) bad.push(`計畫全文沒照原字出現「${raw}」`);
+    if (got.script) bad.push(`總表與面板裡有 ${got.script} 個 script，該是 0`);
+    return bad;
+  });
+
   // 示意圖點縮圖：蓋滿視窗照原尺寸看（寬版那張能左右捲）、〔上一張〕換圖、點圖外面關掉、焦點回縮圖。
   await add(at('normal'), '示意圖照原尺寸', async (page) => {
     if (!(await openJob(page, 414))) return ['414 的面板沒打開'];

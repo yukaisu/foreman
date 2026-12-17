@@ -6,6 +6,7 @@
 
 use super::said::{LineRow, TextRow};
 use super::schema;
+use super::snap::Snap;
 use super::{
     AiNow, EffectRow, HistoryRow, ItemRow, JobId, JobRow, Millis, ProcId, Project, Read, Readable,
     RunRow, StoreError, TableRow, TableVersion, Unreadable, UpgradeRow, WebState, You,
@@ -34,7 +35,7 @@ pub struct Reader {
     pub(super) conn: Connection,
 }
 
-const RUN_COLUMNS: &str = "job_id, run, step, entry, started_at, ended_at, result, reason, \
+pub(super) const RUN_COLUMNS: &str = "job_id, run, step, entry, started_at, ended_at, result, reason, \
      returned, account, reported_by, worker, lease_until, beat_at, last_output_at, present, \
      present_changed_at, worker_pid, worker_started";
 
@@ -205,6 +206,18 @@ impl Reader {
             return Err(StoreError::NotCurrent { file, program });
         }
         Ok(Reader { conn })
+    }
+
+    /// 閉包裡讀的全部看同一個快照：控制程式剛好在寫，也不會讀到一半新一半舊。
+    /// 網頁資料只透過這裡讀：`Snap` 只在閉包裡拿得到，組資料的函式只收它。
+    pub fn one_read<T>(
+        &self,
+        f: impl FnOnce(&Snap) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let out = f(&Snap::new(self))?;
+        tx.commit()?;
+        Ok(out)
     }
 
     /// 網頁能顯示的整份文字：這幾件工作每種最後一份，照種類排。能不能給人看只在這一句的 `WHERE` 濾（沒查過黑話、
@@ -463,14 +476,7 @@ impl Reader {
             return Ok(Some((ai_now(status, None, None, now), last_output)));
         };
         // 在跑的工作一定讀回了表（只有做完、取消不讀）；格子對不上表就當不知道。
-        let is_ai = match read.table.as_ref().and_then(|t| t.steps.get(step)) {
-            Some(s) => match s.body {
-                Body::Ai { .. } => Some(true),
-                Body::Program { .. } => Some(false),
-                Body::Gate { .. } | Body::Children { .. } => None,
-            },
-            None => None,
-        };
+        let is_ai = is_ai(&read, step);
         let sql = format!("SELECT {RUN_COLUMNS} FROM runs WHERE job_id = ?1 AND run = ?2");
         let run = run_int(run)?;
         let current = self
@@ -1005,6 +1011,26 @@ pub(super) fn ids_json(ids: &[JobId]) -> String {
     serde_json::Value::from(ids).to_string()
 }
 
+/// 這件第 `step` 格是 AI 還是程式做的；格子對不上表、或不是這兩種，回 `None`（不知道）。
+fn is_ai(read: &Readable, step: usize) -> Option<bool> {
+    match read.table.as_ref()?.steps.get(step)?.body {
+        Body::Ai { .. } => Some(true),
+        Body::Program { .. } => Some(false),
+        Body::Gate { .. } | Body::Children { .. } => None,
+    }
+}
+
+/// 讀得出來的一件，AI 現在在不在（規則見 `ai_now`）。`open` 是它還沒結束的那次執行；
+/// 編號跟狀態裡的不一樣就當沒有。一次組很多件時用這支，不必每件再查。
+pub fn ai_of(read: &Readable, open: Option<&RunRow>, now: Millis) -> AiNow {
+    let status = &read.row.job.status;
+    let Status::Running { step, run } = *status else {
+        return ai_now(status, None, None, now);
+    };
+    let open = open.filter(|r| r.run == run);
+    ai_now(status, is_ai(read, step), open, now)
+}
+
 /// AI 現在在不在。照順序：
 /// 1. 工作不是在跑：不在；`since` 空（離開在跑那次寫入加了版本號，`updated_at` 已經記了時間）。
 /// 2. 在跑的是程式格子：在（控制程式自己在做，不看工人）；`since` 空（進格那次寫入記了時間）。
@@ -1037,7 +1063,7 @@ pub fn ai_now(status: &Status, is_ai: Option<bool>, run: Option<&RunRow>, now: M
 }
 
 /// 每次執行一列。編號、格子、進格次數是負的或太大只會是有人手改過資料檔，當讀錯回出去。
-fn run_row(r: &Row) -> rusqlite::Result<RunRow> {
+pub(super) fn run_row(r: &Row) -> rusqlite::Result<RunRow> {
     let int = |i: usize| -> rusqlite::Result<i64> { r.get(i) };
     let bad = |i: usize, e: std::num::TryFromIntError| {
         rusqlite::Error::FromSqlConversionFailure(i, Type::Integer, Box::new(e))
