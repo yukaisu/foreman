@@ -2634,3 +2634,31 @@ fn row_70_quota_stop_write_fails_keeps_the_result_for_next_round() {
     assert_eq!(r.run_row(job, 1).result, None);
     assert!(accounts(&r).is_empty(), "{:?}", accounts(&r));
 }
+
+/// 有帳號停著、卻讀不到現在登入的是誰（假 AI 印空行）：寧可晚跑，不起 AI、標成額度查不到；讀不到也記 15 秒才重讀，
+/// 不每輪多等上限。`gate_check` 讀不到時改成照起，或 `me()` 讀不到不記著，這列會紅。
+#[test]
+fn row_71_unknown_account_while_one_is_stopped_holds_and_rereads_every_15s() {
+    let mut r = rig_account("r71", "");
+    r.h.account(foreman::store::AccountWrite::Seen {
+        account: "a@x.com".to_string(),
+        at: r.t,
+        usage: Vec::new(),
+        stop: Some(foreman::store::StopAccount {
+            until: Some(r.t + 3_600 * SEC),
+            raw: "x".to_string(),
+            alert: "帳號 a@x.com 停了".to_string(),
+        }),
+    })
+    .unwrap();
+    let job = r.open(AI1);
+    r.ticks(5);
+    assert!(r.starts().is_empty(), "讀不到帳號還起了工人");
+    assert_eq!(
+        r.engine.hand().config().gate.blocked(job).map(|b| b.why),
+        Some(watch_gate::Why::QuotaUnknown)
+    );
+    assert_eq!(account_reads(&r), 1, "讀不到也該記 15 秒");
+    r.tick_after(watch_gate::ACCOUNT_KEEP);
+    assert_eq!(account_reads(&r), 2);
+}
