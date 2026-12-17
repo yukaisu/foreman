@@ -107,7 +107,7 @@ async function submitPair(input, btn) {
   btn.disabled = false;
   if (said.ok) {
     pairMsg = { text: '', bad: false };
-    // 重抓整包：開發時 source.js 看到手上有鑰匙就當配過；真後端照帶來的鑰匙給 paired。
+    // 重抓整包：這次帶著剛拿到的鑰匙，後端會回「配過了」。
     await deps.refresh?.();
     return;
   }
@@ -176,27 +176,34 @@ function renderCapture(view) {
   const btn = $('cap-btn');
   const res = $('cap-res');
   const state = pressable({ up: view.transport === 'up', snapshot: view.snapshot, button: view.snapshot?.buttons?.B01 });
-  btn.hidden = state === null;
-  btn.disabled = state !== null && (!state.can || isPending(capture(view)));
+  // 整包沒有 notes 那欄＝後端還沒接上：照樣畫、停用，旁邊寫「還沒接上」（比沒配對、連不上先寫：配了也還是記不了）。
+  const wired = !view.snapshot || 'notes' in view.snapshot;
+  btn.hidden = wired && state === null;
+  btn.disabled = !wired || (state !== null && (!state.can || isPending(capture(view))));
   btn.dataset.button = 'B01';
   const r = resultFor('B01');
   // 沒配對、連不上：輸入框一起停用，原因寫在框裡（頁頂那條已經說過一次，旁邊不再寫）；其他原因照舊寫在按鈕旁。
   const input = $('cap-text');
-  const locked = state && !state.can && (state.why === 'unpaired' || state.why === 'offline') ? state.why : null;
-  input.disabled = !!locked;
+  const locked = wired && state && !state.can && (state.why === 'unpaired' || state.why === 'offline') ? state.why : null;
+  input.disabled = !wired || !!locked;
   input.placeholder = locked === 'unpaired' ? '還沒配對，先不能記' : locked === 'offline' ? '連不上，先不能記' : '記一句：想到什麼先記下，之後再整理';
   if (locked) btn.title = whyText(locked);
   else btn.removeAttribute('title');
-  const why = state && !state.can && !locked ? whyText(state.why) : null;
+  const why = !wired ? NOT_YET : state && !state.can && !locked ? whyText(state.why) : null;
   res.className = `res${why ? '' : r?.phase === 'ok' ? ' ok' : r?.phase === 'bad' ? ' bad' : ''}`;
   fill(res, why ?? r?.text ?? '');
+}
+
+// 日期那格單獨換：開著過了半夜也對。
+export function renderToday(view, timeZone) {
+  fill($('today'), dayLabel(view.now, timeZone));
 }
 
 export function renderTop(view, timeZone) {
   last = { view, tz: timeZone };
   // 連上了就不留「還是連不上」。
   if (view.transport === 'up') staleNote = '';
-  fill($('today'), dayLabel(view.now, timeZone));
+  renderToday(view, timeZone);
   renderConn(view);
   renderCapture(view);
   renderPair(view);

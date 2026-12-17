@@ -11,8 +11,8 @@ mod store_common;
 use foreman::store::read::{Reader, ai_now};
 use foreman::store::writer::{Clock, Handle, Writer};
 use foreman::store::{
-    Actor, AiNow, By, JobId, Ledger, LedgerAct, Millis, Move, NewJob, Opening, ProcId, RunRow,
-    Shelf, StoreError,
+    Actor, AiNow, By, Changed, JobId, Ledger, LedgerAct, Millis, Move, NewJob, Opening, ProcId,
+    RunRow, Shelf, StoreError,
 };
 use foreman_core::criteria::Report;
 use foreman_core::decide::{Event, Refusal, Status, Why};
@@ -482,7 +482,12 @@ fn t3_ledger_writes_leave_the_job_alone() {
         before,
         "記帳動了工作的版本號、時間或歷史"
     );
-    assert!(rx.try_recv().is_err(), "記帳發了通知");
+    // 版本號不動，但「在不在」翻面兩次（變成在、變成不在）畫面要跟著變：各一則，續期那筆不發。
+    let flip = Changed::Job {
+        job,
+        version: before.0,
+    };
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), [flip, flip]);
     let r = b.run(job, 1);
     assert_eq!(
         (r.worker.is_some(), r.present, r.last_output_at),
@@ -1023,7 +1028,7 @@ fn account(email: &str) -> Ledger {
 }
 
 /// 一次執行記的是開始時的帳號：第一次寫上之後，帶別的帳號再寫也不改（中途被切帳號工具換掉不算）。
-/// 已經結束的列寫不進；不動工作的版本號、不發通知。改成直接蓋掉（拿掉 `coalesce`）這列會紅。
+/// 已經結束的列寫不進；不動工作的版本號、自己不發通知。改成直接蓋掉（拿掉 `coalesce`）這列會紅。
 #[test]
 fn t14_account_is_written_once_and_kept() {
     let b = bench("runs-account");
@@ -1051,7 +1056,8 @@ fn t14_account_is_written_once_and_kept() {
         before,
         "記帳號動了工作的版本號、時間或歷史"
     );
-    assert!(rx.try_recv().is_err(), "記帳號發了通知");
+    // 只有一開始借出（變成在）那一則；記帳號與續期都不發。
+    assert_eq!(rx.try_iter().count(), 1, "記帳號發了通知");
     // 已經結束的列、沒有的編號：寫不進。
     b.send(job, passed(1, None));
     let ended = b.run(job, 1);

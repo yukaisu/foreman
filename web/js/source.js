@@ -1,8 +1,10 @@
-// 讀資料。現在讀 web/fixtures/ 的假資料，控制程式接上網頁後端那一關改成抓後端整包，回傳的形狀不變：
+// 讀資料：向後端拿整包（api/home），回傳的形狀：
 //   {transport: 'up'|'down', now: 毫秒, snapshot: 一包首頁資料或 null, error: null | {kind: 'missing'|'unreachable', name}}
-// 網頁程式裡只有這支能讀真的時鐘；畫面算「等多久」一律用這裡回的 now，按鈕倒數用 nowMs()。
-// 另有送配對碼（pair）、向後端送按鈕（act）、拿面板內容（panel：一件工作、改版報告、回報全文、某天的每日整理、過去的早會稿）、拿產出的檔（file）三個：網址照格式說明，
+// 網頁程式裡只有這支能讀真的時鐘；畫面算「等多久」一律用 viewNow()（整包的時間加上拿到之後過了多久），按鈕倒數用 nowMs()。
+// 另有送配對碼（pair）、送按鈕（act）、拿面板內容（panel：一件工作、改版報告、回報全文、某天的每日整理、過去的早會稿）、
+// 拿產出的檔（file）、聽「有變了」（watch）：網址照格式說明。
 // 開發時由 scripts/web-dev.mjs 的假後端照假資料回答；網址帶 ?f=<情境>，真的後端忽略它。
+// 假資料不會因為按了鈕就變，所以按過的結果在這裡疊上去；只在回應帶 X-Fake-Backend: 1（只有假後端會送）時才疊。
 
 const DEFAULT = 'normal';
 // 送出等多久沒回當連不上。
@@ -14,6 +16,15 @@ export function nowMs() {
 
 // 這頁讀的是哪份情境，送按鈕、拿面板時一起帶。
 let scenario = DEFAULT;
+// 上一次拿到整包的是不是假後端。
+let fake = false;
+// 手上那包的時間，與拿到它時瀏覽器的時鐘。兩邊的時鐘可能差幾分鐘，所以只用瀏覽器的算「過了多久」。
+let base = null;
+
+// 畫面上的「現在」。還沒拿到過整包時用瀏覽器的。
+export function viewNow() {
+  return base ? base.now + Math.max(0, nowMs() - base.got) : nowMs();
+}
 const withScenario = (path) => `${path}${path.includes('?') ? '&' : '?'}f=${encodeURIComponent(scenario)}`;
 
 // 回 JSON 原文解出來的值（是不是物件由呼叫端判）；不是 JSON 回 undefined（畫面當「回應看不懂」）。連不上、逾時丟例外。
@@ -35,7 +46,7 @@ async function call(path, init = {}, timeoutMs = PRESS_TIMEOUT_MS) {
 
 // ---- 配對 ----
 // 照格式說明「送出與回應」底下「配對」那節：鑰匙存在瀏覽器，送按鈕、讀整包都帶 X-Now-Key；後端重開過鑰匙照樣有效，
-// 帶著鑰匙讀回來的 paired 是 false 才丟（假資料的 paired 是寫死的，所以這支不做，見 load 末段）；收到 not_paired 只清送出去那把（別的分頁剛配好的新鑰匙不動）。
+// 帶著鑰匙讀回來的 paired 是 false 才丟（假資料的 paired 是寫死的，所以假後端時不丟，見 load 末段）；收到 not_paired 只清送出去那把（別的分頁剛配好的新鑰匙不動）。
 // node 單元測試也會載入這支，那裡沒有 localStorage：讀寫一律包 try，拿不到當沒鑰匙。
 const KEYK = 'foreman.key.v1';
 const store = () => {
@@ -60,7 +71,7 @@ function dropStored(key) {
   } catch {}
 }
 const keyHeader = (key) => (key ? { 'X-Now-Key': key } : {});
-// 開發用：這頁送按鈕被回過 not_paired、鑰匙清掉了。假資料檔的 paired 不會跟著變，load() 照這個疊成 false（見 load 末段）。
+// 只在假後端用：這頁送按鈕被回過 not_paired、鑰匙清掉了。假資料檔的 paired 不會跟著變，load() 照這個疊成 false（見 devOverlay）。
 let lostKey = false;
 
 // 送配對碼：成功就存鑰匙。
@@ -77,11 +88,11 @@ export async function pair(code) {
 }
 
 // 假資料檔不會因為按了鈕就變，重抓整包會拿回原樣。送出成功回來的那件記在這裡（照情境分），
-// load() 讀完假資料再疊上去，規劃中、回顧中按完重抓才看得到結果。接上真後端時整段拿掉。
+// load() 讀完假資料再疊上去，規劃中、回顧中按完重抓才看得到結果。只在假後端疊。
 const applied = new Map();
 
 // 左欄清單那幾類（看過的回報、答過的考題、每日整理的反應）不在回來的那件裡：成功送出的動作照順序記著，
-// 每次讀假資料、拿每日整理時重放一次（applyLists），重抓才看得到結果。跟 applied 一樣，接上真後端時整段拿掉。
+// 每次讀假資料、拿每日整理時重放一次（applyLists），重抓才看得到結果。跟 applied 一樣只在假後端疊。
 const listActs = new Map();
 
 // 按鈕送出：body 照格式說明「送出與回應」。
@@ -93,6 +104,7 @@ export async function act(body) {
     dropStored(sent);
     lostKey = true;
   }
+  if (!fake) return reply;
   const job = reply?.ok === true ? reply.job : null;
   if (job && typeof job === 'object' && Number.isFinite(job.id)) {
     if (!applied.has(scenario)) applied.set(scenario, new Map());
@@ -105,7 +117,7 @@ export async function act(body) {
   return reply;
 }
 
-// 假資料看答案時補的參考答案（只在開發疊加這段用，接真後端整段拿掉）。
+// 假資料看答案時補的參考答案（只在假後端疊加時用）。
 export const FAKE_ANSWER = '（假資料的參考答案）';
 const LIST_ACTS = new Set(['report_seen', 'notice_seen', 'quiz_answer', 'quiz_reveal', 'quiz_skip', 'digest_react', 'digest_to_job']);
 const TIMING = new Set(['now', 'later', 'useless']);
@@ -161,7 +173,7 @@ export async function panel(q) {
   const k = ['job', 'revision', 'report', 'digest', 'standup'].find((x) => x in q);
   const reply = await call(`api/panel?${k}=${encodeURIComponent(q[k])}`);
   // 開發用：每日整理那天疊上按過的反應（見 applyLists）。
-  if (k === 'digest' && reply?.ok === true && reply.digest_panel && typeof reply.digest_panel === 'object') {
+  if (fake && k === 'digest' && reply?.ok === true && reply.digest_panel && typeof reply.digest_panel === 'object') {
     return { ...reply, digest_panel: applyLists(listActs.get(scenario), { digest: reply.digest_panel }).digest };
   }
   return reply;
@@ -173,10 +185,21 @@ export function file(job, name) {
 }
 
 // 讀整包：跟送按鈕一樣等 15 秒沒回當連不上，〔重新整理〕不會卡在「處理中…」。
-async function getJson(path) {
-  const res = await fetch(path, { cache: 'no-store', headers: keyHeader(storedKey()), signal: AbortSignal.timeout(PRESS_TIMEOUT_MS) });
-  if (!res.ok) throw new Error(`${path}：${res.status}`);
-  return res.json();
+// 回 {snapshot, dev}；dev 是假後端另外帶的：{on, transport, now}。後端說沒有這份情境時丟 {missing: true}，其他都是連不上。
+async function getHome(key) {
+  const res = await fetch(withScenario('api/home'), { cache: 'no-store', headers: keyHeader(key), signal: AbortSignal.timeout(PRESS_TIMEOUT_MS) });
+  const head = (name) => res.headers?.get(name) ?? null;
+  const body = await res.json();
+  if (!res.ok) throw Object.assign(new Error(`api/home：${res.status}`), { missing: body?.error === 'missing' });
+  return { snapshot: body, dev: { on: head('X-Fake-Backend') === '1', transport: head('X-Fake-Transport'), now: Number(head('X-Fake-Now')) } };
+}
+
+// 假資料上疊這頁做過的事：送出成功的那幾件、清單動作、配對。假資料檔的 paired 是寫死的：
+// 手上有鑰匙就當配過；這頁被回過 not_paired 就當沒配。
+function devOverlay(raw, name) {
+  const { snapshot } = applyLists(listActs.get(name), { snapshot: overlay(raw, name) });
+  if (storedKey()) return { ...snapshot, paired: true };
+  return lostKey ? { ...snapshot, paired: false } : snapshot;
 }
 
 export function scenarioOf(search) {
@@ -196,25 +219,29 @@ export async function load(search) {
   const name = scenarioOf(search);
   scenario = name;
   const down = (kind) => ({ transport: 'down', now: Date.now(), snapshot: null, error: { kind, name } });
-  let names;
+  const key = storedKey();
+  let got;
   try {
-    names = await getJson('fixtures/index.json');
-  } catch {
-    return down('unreachable');
+    got = await getHome(key);
+  } catch (e) {
+    return down(e?.missing ? 'missing' : 'unreachable');
   }
-  if (!Array.isArray(names) || !names.includes(name)) return down('missing');
-  let fx;
-  try {
-    fx = await getJson(`fixtures/${name}.json`);
-  } catch {
-    return down('unreachable');
-  }
-  let snapshot = fx.snapshot ? applyLists(listActs.get(name), { snapshot: overlay(fx.snapshot, name) }).snapshot : null;
-  // 開發用：假資料檔的 paired 是寫死的。手上有鑰匙就當配過；這頁被回過 not_paired 就當沒配。
-  // 跟 applied 一樣，接上真後端整段拿掉，換成「帶著鑰匙讀回來 paired 是 false 就丟掉那把」（真的後端照帶來的鑰匙自己給 paired）。
-  if (snapshot) {
-    if (storedKey()) snapshot = { ...snapshot, paired: true };
-    else if (lostKey) snapshot = { ...snapshot, paired: false };
-  }
-  return { transport: fx.transport === 'up' ? 'up' : 'down', now: fx.now, snapshot, error: null };
+  let { snapshot } = got;
+  const { dev } = got;
+  // 不是物件的不當成一包：畫面會整片畫壞。
+  if (!snapshot || typeof snapshot !== 'object') return down('unreachable');
+  fake = dev.on;
+  if (fake) snapshot = devOverlay(snapshot, name);
+  else if (key && snapshot.paired === false) dropStored(key);
+  const now = dev.on && dev.now ? dev.now : snapshot.at;
+  base = { now, got: nowMs() };
+  return { transport: dev.transport === 'down' ? 'down' : 'up', now, snapshot, error: null };
+}
+
+// 聽後端的「有變了」：收到、連上（含斷了又連上，補斷線期間漏的）、斷線時各叫一次 onChange，由它重拿整包。
+// 斷了瀏覽器自己會重連，這裡不重試。
+export function watch(onChange) {
+  const line = new EventSource(withScenario('api/events'));
+  for (const kind of ['changed', 'open', 'error']) line.addEventListener(kind, () => onChange());
+  return line;
 }

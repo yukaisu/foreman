@@ -1,6 +1,7 @@
 // 新首頁的進入點：讀資料、畫頁頂、左欄、本週總表，把送按鈕、重畫、重抓整包交給 act.js 與面板。
-import { act, load, nowMs, pair, webVersionChanged } from './source.js';
-import { bindTop, openPair, renderBroken, renderTop } from './topbar.js';
+import { act, load, nowMs, pair, viewNow, watch, webVersionChanged } from './source.js';
+import { AGO } from './text.js';
+import { bindTop, openPair, renderBroken, renderToday, renderTop } from './topbar.js';
 import { openMenu, renderSide, setGoalFilter, setPlanEntry } from './side.js';
 import { currentOnly, flashLine, isMerged, onOnly, refreshTable, renderTable, markMerged, setOnly } from './table.js';
 import { setupAct } from './act.js';
@@ -16,8 +17,13 @@ const TIME_ZONE = 'Asia/Taipei';
 // 整頁只有這一份；重抓整包時換裡面的欄位，各處拿到的都是同一份。
 const view = { transport: 'down', now: 0, snapshot: null, error: null, versionChanged: false };
 
+// 多久換一次「等了 3 小時」這類字；這些字最細到分鐘。
+const TICK_MS = 30_000;
+// 沒收到通知也補拿一次整包：時間到了才會變的事（AI 太久沒回報算不在、晚點提醒到期）沒有寫入，後端不會通知。
+const TOP_UP_MS = 120_000;
+
 // 重抓整包。抓不到時留著手上那包、標成連不上（系統橫條寫資料停在什麼時候），不讓畫面空掉。
-async function reload() {
+async function reloadOnce() {
   let v;
   try {
     v = await load(location.search);
@@ -29,6 +35,43 @@ async function reload() {
     return;
   }
   Object.assign(view, v, { versionChanged: webVersionChanged(v.snapshot) });
+}
+// 同一時間只抓一次：抓到一半又有人要，就記著、抓完再抓一次，舊的不會蓋掉新的，要的人也一定等到他要之後才抓的那包。
+let running = null;
+let again = false;
+function reload() {
+  again = true;
+  running ??= (async () => {
+    try {
+      while (again) {
+        again = false;
+        await reloadOnce();
+      }
+    } finally {
+      running = null;
+    }
+  })();
+  return running;
+}
+
+// 通知與補拿：內容真的變了才重畫。整頁重畫會關掉打開的下拉、洗掉反白的字，沒變就不要動它。
+const looks = () => JSON.stringify([view.transport, view.versionChanged, { ...view.snapshot, at: 0 }]);
+async function catchUp() {
+  const before = looks();
+  await reload();
+  if (looks() !== before) redraw();
+  else tick();
+}
+
+// 只換跟著時間走的字，其他都不動。
+function tick() {
+  if (!view.snapshot) return;
+  view.now = viewNow();
+  renderToday(view, TIME_ZONE);
+  for (const el of document.querySelectorAll('[data-ago]')) {
+    const text = AGO[el.dataset.agoKind]?.(Number(el.dataset.ago), view.now);
+    if (text && text !== el.textContent) el.textContent = text;
+  }
 }
 
 // 打到一半的字：重畫前記下焦點在哪一格（data-draft）與游標位置，重畫後照鍵找回那格還回去。
@@ -54,6 +97,7 @@ function restore(m) {
 // 按鈕有了結果、面板開關、整包換過：頁頂、左欄、總表、面板一起重畫。每週規劃回顧接上時也呼叫它。
 export function redraw() {
   if (!view.snapshot) return;
+  view.now = viewNow();
   const m = remember();
   renderTop(view, TIME_ZONE);
   renderSide(view, TIME_ZONE);
@@ -96,6 +140,9 @@ try {
     setupPicker(view, TIME_ZONE);
     setPlanEntry(() => openPicker());
     openPicker({ auto: true });
+    watch(catchUp);
+    setInterval(tick, TICK_MS);
+    setInterval(catchUp, TOP_UP_MS);
   }
 } catch (e) {
   renderBroken(String(e?.message ?? e));

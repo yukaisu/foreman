@@ -8,6 +8,7 @@ import {
 } from './text.js';
 import { draft, press, setDraft } from './act.js';
 import { openList } from './lists.js';
+import { NOT_YET } from './topbar.js';
 
 // 畫面自己的狀態：早會稿攤開沒、正在改哪一句。
 const ui = { open: false, editing: null };
@@ -39,7 +40,7 @@ function standupRow(env) {
     ? button(ctx, null, null, 'B05', ui.open ? '收起' : '展開', { always: true, attrs: { 'aria-expanded': String(ui.open) }, onClick: () => { ui.open = !ui.open; stopEditing(); env.redraw(); } })
     : null;
   return h('div', { class: 'sumrow', 'data-sum': 'standup' },
-    h('div', { class: 'sh' }, h('b', {}, '今天早會稿'), h('span', { class: 'n' }, standupHead(st, tz)), h('span', { class: 'btns' }, toggle)),
+    h('div', { class: 'sh' }, h('b', {}, '今天早會稿'), h('span', { class: 'n' }, 'standup' in ctx.snapshot ? standupHead(st, tz) : NOT_YET), h('span', { class: 'btns' }, toggle)),
     st && ui.open ? standupBody(env, st) : null);
 }
 
