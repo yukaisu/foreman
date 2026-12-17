@@ -277,8 +277,9 @@ fn readable(
 }
 
 /// 它在問什麼。資料檔留著每句最後一次交的，停在這裡時它可能是上一關問的、已經過了：
-/// 失敗了、在問你題目只認那次執行交的；其他的要你上次回應之後交的，而且之後沒有關卡被條件跳過
-/// （跳過的關卡沒問你就往下走了，前面那句問的是它）。都不是就給空的，畫面寫「沒寫原因」。
+/// 失敗了、在問你題目只認那次執行交的；其他的要你上次回應之後交的，而且寫它的那次執行開始之後
+/// 沒有關卡被條件跳過（問句問的是它後面第一個關卡；那關跳過了，就沒問你就往下走了）。
+/// 跳過和交件寫在同一次寫入、時間一樣，所以比歷史第幾筆。都不是就給空的，畫面寫「沒寫原因」。
 fn asks<'a>(need: &YouNeed, r: &Readable, side: &Side, extra: &'a Extra) -> Option<&'a str> {
     let row = side.lines.iter().find(|l| l.name == "asks")?;
     let current = match need.waiting {
@@ -293,11 +294,13 @@ fn asks<'a>(need: &YouNeed, r: &Readable, side: &Side, extra: &'a Extra) -> Opti
                     .map(|s| &s.body);
                 matches!(body, Some(Body::Gate { .. }))
             };
+            // 找不到那次執行開始那筆（只有手改的資料），當成最前面，之後跳過的關卡都算。
+            let from = side.entered.get(&row.run).copied().unwrap_or(0);
             side.answered_at.is_none_or(|at| row.at >= at)
                 && !side
                     .skipped
                     .iter()
-                    .any(|(step, at)| *at > row.at && gate(*step))
+                    .any(|(step, seq)| *seq > from && gate(*step))
         }
     };
     extra.said("asks").filter(|_| current)

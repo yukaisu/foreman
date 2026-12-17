@@ -129,8 +129,10 @@ pub struct Side {
     pub judged: Option<(String, Millis)>,
     /// 你最後一次回應它（核准、退回、再試、補資料）的時間。
     pub answered_at: Option<Millis>,
-    /// 被條件跳過的格子（第幾格, 時間）。
-    pub skipped: Vec<(usize, Millis)>,
+    /// 被條件跳過的格子（第幾格, 歷史第幾筆）。跟問句同一次寫入，時間一樣，所以比筆數不比時間。
+    pub skipped: Vec<(usize, i64)>,
+    /// 每次執行開始那筆歷史是第幾筆（執行編號 → 第幾筆）。
+    pub entered: BTreeMap<i64, i64>,
     /// 最近一次執行開的那批子工作，照編號排；沒開過是空的。
     pub children: Vec<ChildRow>,
     pub merged_in: Vec<MergedRow>,
@@ -423,7 +425,7 @@ impl<'a> Snap<'a> {
         )?;
         put(
             &format!(
-                "SELECT job_id, json_extract(note, '$.step'), at FROM history \
+                "SELECT job_id, json_extract(note, '$.step'), seq FROM history \
                  WHERE kind = 'skipped' AND json_type(note, '$.step') = 'integer' AND job_id {THESE}"
             ),
             &|s, r| {
@@ -431,6 +433,16 @@ impl<'a> Snap<'a> {
                 if let Ok(step) = usize::try_from(r.get::<_, i64>(1)?) {
                     s.skipped.push((step, r.get(2)?));
                 }
+                Ok(())
+            },
+        )?;
+        put(
+            &format!(
+                "SELECT job_id, json_extract(note, '$.run'), seq FROM history \
+                 WHERE kind = 'entered' AND json_type(note, '$.run') = 'integer' AND job_id {THESE}"
+            ),
+            &|s, r| {
+                s.entered.insert(r.get(1)?, r.get(2)?);
                 Ok(())
             },
         )?;

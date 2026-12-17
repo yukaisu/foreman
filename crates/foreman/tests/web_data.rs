@@ -506,14 +506,26 @@ fn asks_from_an_earlier_stop_are_not_shown() {
     w.say(id, 2, json!({"did": "審過計畫，沒有問題"}));
     assert!(asks(&w).is_string());
     // 跳過的是 AI 格照樣算；跳過的是關卡（沒問你就往下走了），前面問的就不算。
+    // 真的跳過跟交件寫在同一次寫入，時間跟問句一樣。
     let skip = |step: usize| {
         let note = json!({"kind": "skipped", "step": step, "why": {"kind": "no_children"}});
-        w.put("history", json!({"job_id": id, "seq": 90 + step, "at": ago(1), "version": 1, "actor": "program", "note": note.to_string()}));
+        w.put("history", json!({"job_id": id, "seq": 90 + step, "at": ago(130), "version": 1, "actor": "program", "note": note.to_string()}));
     };
     skip(0);
     assert!(asks(&w).is_string());
+    // 手改成字串或負數的格子不當成哪一格：整包照常組得出來，問的照給。
+    for (seq, step) in [(80, json!("x")), (81, json!(-1))] {
+        let note = json!({"kind": "skipped", "step": step, "why": {"kind": "no_children"}});
+        w.put("history", json!({"job_id": id, "seq": seq, "at": ago(1), "version": 1, "actor": "program", "note": note.to_string()}));
+    }
+    assert!(asks(&w).is_string());
     skip(1);
     assert_eq!(asks(&w), Value::Null);
+    // 跳過之後才開始的執行再問，問的是現在這關。
+    let entered = json!({"kind": "entered", "step": 0, "run": 5, "entry": 2}).to_string();
+    w.put("history", json!({"job_id": id, "seq": 95, "at": ago(130), "version": 1, "actor": "program", "note": entered}));
+    w.say(id, 5, json!({"asks": "改過了，要核准嗎？"}));
+    assert_eq!(asks(&w), "改過了，要核准嗎？");
     // 你回應過之後才停下、這次沒寫，前面問的也不算。
     let id = w.ids["mockup"];
     let approved = json!({"kind": "approved", "step": 1}).to_string();
