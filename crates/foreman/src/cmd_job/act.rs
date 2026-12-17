@@ -412,7 +412,9 @@ pub fn send_back(ctx: &Ctx, job: JobId, seen: i64, note: &Words) -> u8 {
         )) => return refused_here(job, row, &steps, "送回去修"),
         Err(e) => return report(ctx, &e),
     };
-    let to = send_back_to(&read, at).map(|t| steps.name(t)).unwrap_or_default();
+    let to = send_back_to(&read, at)
+        .map(|t| steps.name(t))
+        .unwrap_or_default();
     let version = applied.version;
     let line = match stays(ctx, job, &applied) {
         None => format!(

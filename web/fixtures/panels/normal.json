@@ -54,7 +54,7 @@
       "outputs": {"dir":"outputs/lines/去背換新模型/","files":[{"name":"README.md","kind":"text","size":1840,"rows":null,"modified_at":1796781480000},{"name":"抽查結果.csv","kind":"table","size":2210,"rows":20,"modified_at":1796781420000},{"name":"前後對照.svg","kind":"image","size":5120,"rows":null,"modified_at":1796781420000}]},
       "chat": [{"who":"ai","at":1796781000000,"text":"改好了，檢查都通過，可以合併。","read":true}],
       "criteria": {"version":1,"items":[{"text":"200 張商品照的毛邊比舊模型少","verdict":"met","evidence":"抽 20 張人工比過，平均少 52%"},{"text":"透明包裝沒有灰邊","verdict":"not_met","evidence":"2 張還有灰邊，跟舊模型差不多"},{"text":"速度不比舊的慢","verdict":"cant_tell","evidence":"兩次量的機器不一樣"}]},
-      "tests": {"total":214,"red":[],"skipped":["去背_大圖"],"flaky":["去背_同時十張"],"skipped_before":0,"at":1796781000000},
+      "tests": {"total":214,"red":[],"skipped":["去背_大圖"],"flaky":["去背_同時十張"],"skipped_before":0,"at":1796781000000,"full":true,"script_changed":false,"outcome":"passed"},
       "risk": {"value":"low","why":null,"plan_shown":false}
     },
     "417": {

@@ -14,11 +14,11 @@ mod store_common;
 mod workspace_common;
 
 use flow_common::{Answer, Flow, flow, full};
+use foreman::engine::program::BackgroundDone;
 use foreman::engine::program::message::{
     FlakyBefore, OrderPick, OrderScript, ProgramOrder, ProgramOutcome,
 };
 use foreman::engine::program::run_checks::{self, SCRIPT_CHANGED};
-use foreman::engine::program::BackgroundDone;
 use foreman::store::{Actor, By, JobId, Project};
 use foreman_core::decide::{Event, Status, Why};
 use foreman_core::table::FileError;
@@ -142,7 +142,10 @@ fn seven_cases_each_go_where_they_should() {
     // 第一次紅、單獨重跑就過：過，記不穩；重跑只帶紅的那個名字。
     r.plan(&[line(1, &rep(3, &["a"], &[])), line(0, &rep(1, &[], &[]))]);
     let done = r.go(&r.order(10));
-    assert!(matches!(done.outcome, ProgramOutcome::Passed { .. }), "{done:?}");
+    assert!(
+        matches!(done.outcome, ProgramOutcome::Passed { .. }),
+        "{done:?}"
+    );
     let facts = done.checks.clone().unwrap();
     assert_eq!(facts.flaky, names(&["a"]));
     assert_eq!((facts.outcome.as_str(), facts.full), ("passed", true));
@@ -152,10 +155,16 @@ fn seven_cases_each_go_where_they_should() {
     assert!(facts.first_red.unwrap().contains("第 1 次跑"));
 
     // 兩次都紅：退回，原因列還紅的；重跑過的那個記不穩。
-    r.plan(&[line(1, &rep(5, &["a", "b"], &[])), line(1, &rep(2, &["b"], &[]))]);
+    r.plan(&[
+        line(1, &rep(5, &["a", "b"], &[])),
+        line(1, &rep(2, &["b"], &[])),
+    ]);
     let done = r.go(&r.order(11));
     let why = failed(&done);
-    assert!(why.starts_with("檢查沒過：1 個紅（單獨重跑還是紅）：b"), "{why}");
+    assert!(
+        why.starts_with("檢查沒過：1 個紅（單獨重跑還是紅）：b"),
+        "{why}"
+    );
     assert_eq!(done.report.clone().unwrap().red, names(&["b"]));
     assert_eq!(done.checks.clone().unwrap().flaky, names(&["a"]));
 
@@ -182,7 +191,10 @@ fn seven_cases_each_go_where_they_should() {
     r.plan(&["2|NONE|echo 編譯失敗".to_string()]);
     let done = r.go(&r.order(15));
     let why = failed(&done);
-    assert!(why.contains("沒寫出看得懂的回報（結束碼 2）") && why.contains("編譯失敗"), "{why}");
+    assert!(
+        why.contains("沒寫出看得懂的回報（結束碼 2）") && why.contains("編譯失敗"),
+        "{why}"
+    );
     assert!(done.report.is_none() && done.checks.is_none());
 }
 
@@ -201,7 +213,10 @@ fn pick_chooses_some_then_the_full_set_and_unlisted_paths_run_everything() {
     let mut o = r.order(10);
     pick(&mut o);
     let done = r.go(&o);
-    assert!(matches!(done.outcome, ProgramOutcome::Passed { .. }), "{done:?}");
+    assert!(
+        matches!(done.outcome, ProgramOutcome::Passed { .. }),
+        "{done:?}"
+    );
     assert_eq!(r.file("checks-1").as_deref(), Some("web"));
     assert_eq!(r.file("checks-2").as_deref(), Some(""), "第二輪是全套");
     assert_eq!(done.report.unwrap().total, 214);
@@ -214,7 +229,11 @@ fn pick_chooses_some_then_the_full_set_and_unlisted_paths_run_everything() {
     let done = r.go(&o);
     failed(&done);
     assert!(!done.checks.unwrap().full);
-    assert_eq!(r.file("n").as_deref(), Some("2\n"), "第一次紅、重跑還紅，共跑兩次");
+    assert_eq!(
+        r.file("n").as_deref(),
+        Some("2\n"),
+        "第一次紅、重跑還紅，共跑兩次"
+    );
 
     // 改到沒列的路徑：一開始就全跑，只跑一輪。
     r.change(4, "src/lib.rs", "pub fn b() {}\n");
@@ -255,10 +274,16 @@ fn moving_head_or_touching_tracked_files_during_the_tests_is_not_a_pass() {
     sh_git(&r.site.control(JOB), &["reset", "-q", "--hard", "HEAD~1"]);
     r.plan(&[format!("0|{}|echo 改了 >> README.md", rep(1, &[], &[]))]);
     let why = failed(&r.go(&r.order(11))).to_string();
-    assert!(why.contains("改了已追蹤的檔") && why.contains("README.md"), "{why}");
+    assert!(
+        why.contains("改了已追蹤的檔") && why.contains("README.md"),
+        "{why}"
+    );
     r.plan(&[line(0, &rep(1, &[], &[]))]);
     let done = r.go(&r.order(12));
-    assert!(matches!(done.outcome, ProgramOutcome::Passed { .. }), "上次留下的改動先還原：{done:?}");
+    assert!(
+        matches!(done.outcome, ProgramOutcome::Passed { .. }),
+        "上次留下的改動先還原：{done:?}"
+    );
 }
 
 #[test]
@@ -273,18 +298,27 @@ fn a_registered_script_is_read_from_main_not_from_the_branch() {
     assert!(stopped(&r.go(&o)).contains("登記的檢查腳本 checks.sh 在主分支"));
     // 主分支那支一律回紅；AI 在工作分支把它改成一律過：照樣跑主分支那版、退回，並說改了腳本。
     let user = &r.site.user;
-    let red = format!("#!/bin/sh\nprintf '%s\\n' '{}' > \"$FOREMAN_REPORT\"\nexit 1\n", rep(2, &["t"], &[]));
+    let red = format!(
+        "#!/bin/sh\nprintf '%s\\n' '{}' > \"$FOREMAN_REPORT\"\nexit 1\n",
+        rep(2, &["t"], &[])
+    );
     write_exec(&user.join("checks.sh"), &red);
     sh_git(user, &["add", "checks.sh"]);
     sh_git(user, &["commit", "-q", "-m", "加檢查腳本"]);
     sh_git(user, &["push", "-q", "origin", "main"]);
-    let green = format!("#!/bin/sh\nprintf '%s\\n' '{}' > \"$FOREMAN_REPORT\"\n", rep(1, &[], &[]));
+    let green = format!(
+        "#!/bin/sh\nprintf '%s\\n' '{}' > \"$FOREMAN_REPORT\"\n",
+        rep(1, &[], &[])
+    );
     r.change(3, "checks.sh", &green);
     let mut o = r.order(11);
     with_checks(&mut o);
     let done = r.go(&o);
     let why = failed(&done);
-    assert!(why.contains("：t") && why.ends_with(SCRIPT_CHANGED), "{why}");
+    assert!(
+        why.contains("：t") && why.ends_with(SCRIPT_CHANGED),
+        "{why}"
+    );
     assert!(done.checks.unwrap().script_changed);
 }
 
@@ -318,7 +352,11 @@ fn killed_between_any_two_steps_the_redo_gives_the_same_result() {
         let mut seen: u32 = 0;
         let cut = run_checks::run(&order(100 + u64::from(k)), &mut |at| {
             seen += 1;
-            if seen == k { Err(format!("砍在 {at}")) } else { Ok(()) }
+            if seen == k {
+                Err(format!("砍在 {at}"))
+            } else {
+                Ok(())
+            }
         });
         assert!(cut.is_err(), "第 {k} 個 mark 該被砍");
         let again = r.go(&order(200 + u64::from(k)));
@@ -463,7 +501,10 @@ fn flaky_pass() -> Vec<String> {
 
 /// 一次不穩、這一格不過：第一次 a、b 紅，重跑 b 還紅（退回實作，a 記不穩）。
 fn flaky_fail() -> Vec<String> {
-    vec![line(1, &rep(3, &["a", "b"], &[])), line(1, &rep(2, &["b"], &[]))]
+    vec![
+        line(1, &rep(3, &["a", "b"], &[])),
+        line(1, &rep(2, &["b"], &[])),
+    ]
 }
 
 fn ai_passes() -> impl FnMut(&foreman::worker::message::Order) -> Answer {
@@ -482,12 +523,20 @@ fn walking_the_table_the_second_flaky_stops_and_is_visible_with_both_ways_on() {
     assert_eq!(tests["outcome"], "stopped", "{tests}");
     assert_eq!(tests["flaky"], serde_json::json!(["a"]));
     let show = w.show();
-    assert!(show.contains("不穩（同一個測試這件工作第二次時好時壞，已停下等你）：a"), "{show}");
+    assert!(
+        show.contains("不穩（同一個測試這件工作第二次時好時壞，已停下等你）：a"),
+        "{show}"
+    );
     let v = w.seen();
     let job = w.job;
-    assert!(show.contains(&format!("foreman job retry {job} --seen {v}\n")), "{show}");
+    // 指令照現在的版本號印（資料檔不在預設位置時多帶 --db）。
     assert!(
-        show.contains("退到第 3 格 implement") && show.contains(&format!("--seen {v} --send-back ")),
+        show.contains(&format!("：foreman job retry {job} --seen {v} --db ")),
+        "{show}"
+    );
+    assert!(
+        show.contains("退到第 3 格 implement")
+            && show.contains(&format!("--seen {v} --send-back ")),
         "{show}"
     );
     // 第一次那輪過不了、退回實作：歷史裡沒有「過了」；第一格實作被叫兩次。
@@ -510,9 +559,15 @@ fn walking_the_table_the_second_flaky_stops_and_is_visible_with_both_ways_on() {
     let status = w.f.until_it_stops(w.job);
     assert_eq!(status, Status::Done, "放行後第一次不穩照樣過");
     let asked = w.f.asked("review", 1);
-    assert!(asked.contains("## 最近一次檢查") && asked.contains("不穩（紅了單獨重跑就過）：a"), "{asked}");
+    assert!(
+        asked.contains("## 最近一次檢查") && asked.contains("不穩（紅了單獨重跑就過）：a"),
+        "{asked}"
+    );
     let show = w.show();
-    assert!(show.contains("checks 過了：共 3 個，過 3、跳過 0；不穩 1 個：a"), "{show}");
+    assert!(
+        show.contains("checks 過了：共 3 個，過 3、跳過 0；不穩 1 個：a"),
+        "{show}"
+    );
 }
 
 #[test]
@@ -521,10 +576,11 @@ fn after_a_release_flaky_counts_again_and_a_stop_without_results_is_not_a_releas
     let hide: std::rc::Rc<std::cell::RefCell<Option<PathBuf>>> = Default::default();
     let hide_in = hide.clone();
     let mut w = walk("release", move |o| {
-        if o.step_name == "implement" && o.entry == 3 {
-            if let Some(c) = hide_in.borrow().as_ref() {
-                std::fs::rename(c, c.with_extension("away")).unwrap();
-            }
+        if o.step_name == "implement"
+            && o.entry == 3
+            && let Some(c) = hide_in.borrow().as_ref()
+        {
+            std::fs::rename(c, c.with_extension("away")).unwrap();
         }
         Answer::passed(full(o))
     });
@@ -536,11 +592,17 @@ fn after_a_release_flaky_counts_again_and_a_stop_without_results_is_not_a_releas
     w.retry();
     let (step, why) = w.stopped();
     assert_eq!(step, "checks");
-    assert!(why.contains("還沒有控制程式那份"), "實作第 3 次把那份搬走了：{why}");
+    assert!(
+        why.contains("還沒有控制程式那份"),
+        "實作第 3 次把那份搬走了：{why}"
+    );
     // ……接著那次停下沒有檢查結果，再試不算放行：同一個再不穩就停。
     std::fs::rename(w.control.with_extension("away"), &w.control).unwrap();
     w.plan(&flaky_pass());
     w.retry();
     let (_, why) = w.stopped();
-    assert!(why.contains("第二次時好時壞"), "放行後第二次不穩要停：{why}");
+    assert!(
+        why.contains("第二次時好時壞"),
+        "放行後第二次不穩要停：{why}"
+    );
 }

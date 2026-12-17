@@ -509,6 +509,7 @@ impl World {
             self.put("checks", json!({
                 "job_id": id, "run": run, "place": "local", "total": 214, "red": "[]", "skipped": skipped,
                 "flaky": "[\"home::scroll_twice\"]", "at": ago(at),
+                "head": "abc123", "full": 1, "script_changed": 0, "outcome": "passed",
             }));
         }
         self.at(45);

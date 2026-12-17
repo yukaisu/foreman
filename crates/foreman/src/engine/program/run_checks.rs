@@ -203,7 +203,9 @@ fn script_of(
     if let Some(path) = ws.project.checks.as_deref() {
         // 待決定第 4 題：讀主分支最新那一版，不讀 AI 改得到的工作分支那支。抓不到主分支停下，不改用舊的那份。
         if let Err(e) = fetch_main(control, &ws.project.branch) {
-            return Ok(Err(format!("跑檢查前抓不到主分支，讀不到登記的檢查腳本：{e}")));
+            return Ok(Err(format!(
+                "跑檢查前抓不到主分支，讀不到登記的檢查腳本：{e}"
+            )));
         }
         let rev = format!("origin/{}", ws.project.branch);
         return Ok(match file_at(control, &rev, path)? {
@@ -215,9 +217,7 @@ fn script_of(
     }
     Ok(match &order.script {
         Some(s) => Ok((s.text.clone().into_bytes(), false)),
-        None => Err(
-            "沒有檢查腳本：步驟表這一格沒寫 script，專案也沒登記 --checks".to_string(),
-        ),
+        None => Err("沒有檢查腳本：步驟表這一格沒寫 script，專案也沒登記 --checks".to_string()),
     })
 }
 
@@ -302,8 +302,8 @@ impl Runner<'_> {
                 });
             }
         };
-        let output = String::from_utf8_lossy(&std::fs::read(&output_path).unwrap_or_default())
-            .into_owned();
+        let output =
+            String::from_utf8_lossy(&std::fs::read(&output_path).unwrap_or_default()).into_owned();
         let report = match std::fs::read_to_string(&report_path) {
             Ok(text) => check_report::parse(&text),
             Err(_) => Err(format!("沒寫回報檔（{REPORT_ENV}）")),

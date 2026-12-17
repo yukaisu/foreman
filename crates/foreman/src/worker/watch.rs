@@ -2298,7 +2298,8 @@ fn checks_brief(c: &crate::store::snap::CheckRow) -> String {
         *first = first.replacen("，剛剛", "", 1);
     }
     lines.push(
-        "跳過的測試沒有真的跑，等於沒檢查到；跳過比上一次多時，看是不是為了過關把測試標成跳過。".to_string(),
+        "跳過的測試沒有真的跑，等於沒檢查到；跳過比上一次多時，看是不是為了過關把測試標成跳過。"
+            .to_string(),
     );
     lines.join("\n")
 }

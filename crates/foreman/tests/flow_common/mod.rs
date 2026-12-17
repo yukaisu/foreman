@@ -86,7 +86,10 @@ impl Services for FakeSystem {
     fn start(&self, _: &str, cmd: &WorkerCommand) -> Result<Started, ServiceError> {
         let dir = PathBuf::from(cmd.argv.last().unwrap());
         // 背景做的程式格子：當場跑正式的 `foreman program`（同一支程式裡叫），結果檔寫好才回。
-        if dir.join(foreman::engine::program::message::ORDER_FILE).exists() {
+        if dir
+            .join(foreman::engine::program::message::ORDER_FILE)
+            .exists()
+        {
             foreman::cmd_program::main(&dir);
             return Ok(Started::Started);
         }

@@ -103,7 +103,8 @@ function checkPanel(p, where) {
     }
   }
   if (p.tests) {
-    keysAre(p.tests, ['total', 'red', 'skipped', 'flaky', 'skipped_before', 'at'], `${where}.tests`);
+    keysAre(p.tests, ['total', 'red', 'skipped', 'flaky', 'skipped_before', 'at', 'full', 'script_changed', 'outcome'], `${where}.tests`);
+    assert.ok([null, 'passed', 'failed', 'stopped'].includes(p.tests.outcome), `${where}.tests.outcome`);
     assert.ok(isInt(p.tests.total) && isInt(p.tests.at) && (p.tests.skipped_before === null || isInt(p.tests.skipped_before)), `${where}.tests`);
     for (const k of ['red', 'skipped', 'flaky']) assert.ok(Array.isArray(p.tests[k]) && p.tests[k].every(isStr), `${where}.tests.${k}`);
   }

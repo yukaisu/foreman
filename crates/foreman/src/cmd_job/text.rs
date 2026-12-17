@@ -332,7 +332,11 @@ pub fn checks_counts(total: i64, red: &[String], skipped: &[String], flaky: &[St
     out.push_str(&format!("、跳過 {}", skipped.len()));
     let unique = distinct(flaky);
     if !unique.is_empty() {
-        out.push_str(&format!("；不穩 {} 個：{}", unique.len(), unique.join("、")));
+        out.push_str(&format!(
+            "；不穩 {} 個：{}",
+            unique.len(),
+            unique.join("、")
+        ));
     }
     out
 }

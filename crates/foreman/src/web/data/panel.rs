@@ -120,6 +120,7 @@ fn tests(side: &Side, extra: &Extra) -> Value {
         (Some(c), Some(t)) => json!({
             "total": c.total, "red": t.red, "skipped": t.skipped, "flaky": t.flaky,
             "skipped_before": c.skipped_before, "at": c.at,
+            "full": c.full, "script_changed": c.script_changed, "outcome": c.outcome,
         }),
         _ => Value::Null,
     }

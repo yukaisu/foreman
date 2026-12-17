@@ -141,7 +141,12 @@ pub fn rerun(only: &[String], again: &Attempt) -> Result<Vec<String>, String> {
 }
 
 /// 一輪：第一次跑的回報、重跑後還紅的（沒重跑傳 `None`）、第一次的輸出。
-pub fn round(report: CheckReport, still_red: Option<Vec<String>>, output: &str, full: bool) -> Round {
+pub fn round(
+    report: CheckReport,
+    still_red: Option<Vec<String>>,
+    output: &str,
+    full: bool,
+) -> Round {
     let (red, flaky) = match still_red {
         None => (Vec::new(), Vec::new()),
         Some(still) => {

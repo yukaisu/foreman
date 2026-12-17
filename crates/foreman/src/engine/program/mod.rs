@@ -118,10 +118,18 @@ pub type Mark<'a> = &'a mut dyn FnMut(&str) -> Result<(), String>;
 /// 只回結果、不交檢查回報的動作照舊回 `ProgramOutcome`，在這裡包一層（`|o, m| x::run(o, m).map(Into::into)`）。
 pub const BACKGROUND: &[(&str, Background)] = &[
     ("fake-wait", |o, m| fake_wait::run(o, m).map(Into::into)),
-    ("open-workspace", |o, m| workspace::open::run(o, m).map(Into::into)),
-    ("open-branch", |o, m| workspace::branch::run(o, m).map(Into::into)),
-    ("collect-changes", |o, m| workspace::collect::run(o, m).map(Into::into)),
-    ("cleanup", |o, m| workspace::cleanup::run(o, m).map(Into::into)),
+    ("open-workspace", |o, m| {
+        workspace::open::run(o, m).map(Into::into)
+    }),
+    ("open-branch", |o, m| {
+        workspace::branch::run(o, m).map(Into::into)
+    }),
+    ("collect-changes", |o, m| {
+        workspace::collect::run(o, m).map(Into::into)
+    }),
+    ("cleanup", |o, m| {
+        workspace::cleanup::run(o, m).map(Into::into)
+    }),
     ("run-checks", run_checks::run),
 ];
 

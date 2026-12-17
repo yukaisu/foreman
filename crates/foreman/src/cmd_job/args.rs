@@ -315,7 +315,8 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
             let send_back = match raw.send_back.as_deref() {
                 None => None,
                 Some(text) => Some(
-                    Words::new(text).ok_or("job retry 的 --send-back 要接一句給 AI 的話，不能是空白")?,
+                    Words::new(text)
+                        .ok_or("job retry 的 --send-back 要接一句給 AI 的話，不能是空白")?,
                 ),
             };
             Ok(Cmd::Retry {

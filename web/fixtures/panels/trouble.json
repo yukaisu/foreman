@@ -43,7 +43,7 @@
       "outputs": null,
       "chat": [{"who":"ai","at":1796778600000,"text":"測試沒過：價格欄位有兩筆是空的，退回次數用完了。","read":true}],
       "criteria": null,
-      "tests": null,
+      "tests": {"total":48,"red":["price::empty_a","price::empty_b"],"skipped":[],"flaky":[],"skipped_before":0,"at":1796776000000,"full":true,"script_changed":false,"outcome":"failed"},
       "risk": null
     },
     "454": {

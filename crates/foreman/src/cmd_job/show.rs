@@ -369,7 +369,9 @@ fn print_checks_way_on(ctx: &Ctx, job: JobId, read: &crate::store::Readable, ste
         say(&format!(
             "送回去給 AI 修（退到{}，那句話帶給 AI）：{}",
             steps.name(to),
-            ctx.cmd(&format!("retry {job} --seen {v} --send-back \"<要 AI 做什麼>\""))
+            ctx.cmd(&format!(
+                "retry {job} --seen {v} --send-back \"<要 AI 做什麼>\""
+            ))
         ));
     }
 }

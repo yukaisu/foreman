@@ -23,6 +23,9 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+/// 某一次執行的檢查：共幾個、紅的、跳過的、不穩的。
+pub type RunChecks = (i64, Vec<String>, Vec<String>, Vec<String>);
+
 /// 按過開始、還在等開始的一件工作，給巡查判能不能開始。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartCandidate {
@@ -317,11 +320,7 @@ impl Reader {
     }
 
     /// 某一次執行在本機跑的檢查（`job show` 在歷史那行補數字）；沒有是 `None`。
-    pub fn checks_of_run(
-        &self,
-        job: JobId,
-        run: u64,
-    ) -> Result<Option<(i64, Vec<String>, Vec<String>, Vec<String>)>, StoreError> {
+    pub fn checks_of_run(&self, job: JobId, run: u64) -> Result<Option<RunChecks>, StoreError> {
         let run = i64::try_from(run).map_err(|_| StoreError::Db(format!("執行編號 {run} 太大")))?;
         let row: Option<(i64, String, String, String)> = self
             .conn
@@ -387,10 +386,10 @@ impl Reader {
                         last_stop.insert(*step, *run);
                     }
                 }
-                Note::Retried { step, to } if step == to => {
-                    if last_stop.get(step).is_some_and(|run| stopped_row(*run)) {
-                        cutoff = Some(h.seq);
-                    }
+                Note::Retried { step, to }
+                    if step == to && last_stop.get(step).is_some_and(|run| stopped_row(*run)) =>
+                {
+                    cutoff = Some(h.seq);
                 }
                 _ => {}
             }
@@ -410,10 +409,11 @@ impl Reader {
             if counted.as_ref().is_some_and(|c| !c.contains(&run)) {
                 continue;
             }
-            let names: Vec<String> = serde_json::from_str(&flaky).map_err(|e| StoreError::BadState {
-                job,
-                detail: format!("檢查結果的不穩清單讀不懂：{e}"),
-            })?;
+            let names: Vec<String> =
+                serde_json::from_str(&flaky).map_err(|e| StoreError::BadState {
+                    job,
+                    detail: format!("檢查結果的不穩清單讀不懂：{e}"),
+                })?;
             out.extend(names.into_iter().map(|n| (n, first_red.clone())));
         }
         Ok(out)
