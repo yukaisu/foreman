@@ -347,3 +347,15 @@ test('額度：幾點重算、停到幾點、標籤字', () => {
   assert.equal(spanLabel('seven_day'), '7 天');
   assert.equal(spanLabel('seven_day_opus'), 'seven_day_opus');
 });
+
+// 被額度或叫 AI 前的檢查擋住：在做那組第二行寫後端給的原因原文；沒被擋照舊寫 AI 在做什麼。拿掉 rows.js 那一句這支會紅。
+test('被擋住的在做那件，第二行寫擋住的原因', async () => {
+  const { sentence } = await import('../js/rows.js');
+  const raw = '帳號 a@x.com 的 5 小時額度用完，13:00 重算後自己接著跑';
+  const blocked = { id: 1, title: '工作', ai: { doing: '在改檔', blocked: { why: 'quota', until: null, raw } } };
+  assert.equal(sentence(blocked, 'working', { tz: TZ }), raw);
+  const free = { id: 2, title: '工作', ai: { doing: '在改檔', blocked: null } };
+  assert.equal(sentence(free, 'working', { tz: TZ }), '在改檔');
+  // 只管在做那組：在等的照舊寫在等什麼。
+  assert.notEqual(sentence(blocked, 'waiting', { tz: TZ }), raw);
+});

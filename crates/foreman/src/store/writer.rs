@@ -942,19 +942,40 @@ fn account_write(
                 )?;
             }
             if let Some(s) = stop {
+                // 已經停著時，停到幾點只延長不縮短：兩件工作先後撞額度，後處理的那份重算時間可能比較早（先撞 7 天那段、
+                // 後到的只寫 5 小時那段），蓋短了時間一到放開、再撞一次。要人放開的（空的）一直是空的，新的是空的也變空的。
+                // SET 裡的欄位讀的是改之前的值；原文跟開始停的時間一起寫（資料表規定兩個一起有或一起沒有）。
+                // tests/watch_tick.rs 第 69 列守。
                 tx.execute(
-                    "UPDATE accounts SET stopped_at = coalesce(stopped_at, ?2), stopped_until = ?3, stopped_raw = ?4                      WHERE account = ?1",
+                    "UPDATE accounts SET stopped_at = coalesce(stopped_at, ?2), \
+                     stopped_until = CASE WHEN stopped_at IS NULL THEN ?3 \
+                     WHEN stopped_until IS NULL OR ?3 IS NULL THEN NULL \
+                     ELSE max(stopped_until, ?3) END, \
+                     stopped_raw = coalesce(stopped_raw, ?4) \
+                     WHERE account = ?1",
                     params![account, at, s.until, s.raw],
                 )?;
-                let changed = tx.execute(
-                    "UPDATE alerts SET raw = ?2 WHERE kind = 'account' AND subject = ?1 AND cleared_at IS NULL",
-                    params![account, s.alert],
+                let kept: Option<Millis> = tx.query_row(
+                    "SELECT stopped_until FROM accounts WHERE account = ?1",
+                    [account],
+                    |r| r.get(0),
                 )?;
-                if changed == 0 {
+                // 原文與提醒跟著停到幾點走：這一份沒蓋掉原本的（原本的比較晚或要人放開），兩樣都留原本的。
+                if kept == s.until {
                     tx.execute(
-                        "INSERT INTO alerts (kind, subject, raw, since) VALUES ('account', ?1, ?2, ?3)",
-                        params![account, s.alert, at],
+                        "UPDATE accounts SET stopped_raw = ?2 WHERE account = ?1",
+                        params![account, s.raw],
                     )?;
+                    let changed = tx.execute(
+                        "UPDATE alerts SET raw = ?2 WHERE kind = 'account' AND subject = ?1 AND cleared_at IS NULL",
+                        params![account, s.alert],
+                    )?;
+                    if changed == 0 {
+                        tx.execute(
+                            "INSERT INTO alerts (kind, subject, raw, since) VALUES ('account', ?1, ?2, ?3)",
+                            params![account, s.alert, at],
+                        )?;
+                    }
                 }
             }
             vec![account.clone()]

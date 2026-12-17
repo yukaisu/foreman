@@ -63,7 +63,7 @@ pub struct Order {
     /// 版本檢查的測試經巡查設定給（`watch.rs` 的 `Config`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_after_result_ms: Option<u64>,
-    /// 起 AI 前讀帳號最多等多久（毫秒）；沒寫用工人的預設（`run.rs` 的 `ACCOUNT_LIMIT`）。只有測試會寫。
+    /// 起 AI 前讀帳號最多等多久（毫秒）；沒寫用工人的預設（`run.rs` 的 `WORKER_ACCOUNT_LIMIT`）。只有測試會寫。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_limit_ms: Option<u64>,
     /// 怎麼取回 AI 的改動；沒寫（舊版控制程式寫的、手寫的）是不取回。

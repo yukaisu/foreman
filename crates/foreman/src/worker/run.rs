@@ -81,8 +81,9 @@ const MIN_BEAT: Duration = Duration::from_millis(10);
 /// 之後要改成「AI 開的背景工作都結束才算做完」時改這裡。測試用派工單的 `wait_after_result_ms` 調短。
 const WAIT_AFTER_RESULT: Duration = Duration::from_secs(60);
 
-/// 讀帳號最多等多久。實測 0.05 秒；10 秒還沒好多半是卡住了，不為它拖住 AI 起來。測試用派工單的 `account_limit_ms` 調短。
-const ACCOUNT_LIMIT: Duration = Duration::from_secs(10);
+/// 工人起 AI 前讀帳號最多等多久。實測 0.05 秒；10 秒還沒好多半是卡住了，不為它拖住 AI 起來。測試用派工單的 `account_limit_ms` 調短。
+/// 巡查判帳號停了沒那次另有一份（`gate.rs` 的 `ACCOUNT_LIMIT`，2 秒）：那次在巡查每輪裡同步等，要短。
+const WORKER_ACCOUNT_LIMIT: Duration = Duration::from_secs(10);
 
 /// 多久問一次 AI 結束沒：每個工人結束時最多多等這麼久，跟回報間隔的下限同一級，再短只是多醒幾次。
 /// 用輪詢是因為標準函式庫沒有「等到某個時間為止」的等法。
@@ -381,7 +382,7 @@ pub fn main(dir: &Path) -> u8 {
         };
         // 撞額度（派工單要工人收掉時）：不管 AI 怎麼結束、交了什麼，結果一律寫撞額度，控制程式停帳號、到時間換編號接著做。
         // 不收回改動、不對清單：跟被砍一樣算沒做完，下一次是同一次進格，取回的底沿用、清單累計（`watch.rs` 的 `retried`）。
-        // 排在「被別人砍」前面：撞額度時是工人自己砍的。拿掉這段 tests/worker_claude.rs 撞額度那幾列會紅。
+        // 排在「被別人砍」前面：撞額度時是工人自己砍的。拿掉這段 tests/quota.rs 被拒那幾支會紅（等不到帳號停下）。
         let hit = lock(&seen).said.hit.clone().filter(|_| order.quota_pause);
         if hit.is_some() {
             beats.stop();
@@ -881,13 +882,13 @@ fn ai_command(dir: &Path, order: &Order, program: &str) -> Command {
 }
 
 /// 讀這次用哪個帳號（`Launcher::account_argv`／`account_from`）。這一種 AI 不讀帳號回 `None`、不印；
-/// 讀不到（起不來、`ACCOUNT_LIMIT` 內沒結束、印的讀不出帳號）在錯誤輸出印一行原因、回 `None`，不擋 AI 起來。
+/// 讀不到（起不來、`WORKER_ACCOUNT_LIMIT` 內沒結束、印的讀不出帳號）在錯誤輸出印一行原因、回 `None`，不擋 AI 起來。
 /// 不重試：下一次執行會再讀。
 fn read_account(dir: &Path, order: &Order, launcher: &dyn Launcher) -> Option<String> {
     let argv = launcher.account_argv(&order.ai)?;
     let limit = order
         .account_limit_ms
-        .map_or(ACCOUNT_LIMIT, Duration::from_millis);
+        .map_or(WORKER_ACCOUNT_LIMIT, Duration::from_millis);
     let got = match argv.split_first() {
         None => Err("指令是空的".to_string()),
         Some((program, args)) => {

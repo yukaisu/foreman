@@ -1,6 +1,7 @@
 //! 額度用完的整段：假的 Claude Code 印手寫的額度行，真的起 `foreman run --ai claude`、真的經過使用者層 systemd 起工人，
 //! 演五種劇本：被拒後時間到用同一段對話接著跑；被拒後換了帳號馬上接著跑；回了沒見過的額度狀態停住、
 //! 人跑 `foreman account release` 才放開；被拒卻沒說幾點重算也停住；沒有 5 小時那段照跑、不算出錯。
+//! 另演一種不是額度事件的被拒：助手訊息寫用量上限（結果行 429 那種只在 tests/worker_claude.rs 判讀那層測）。
 //!
 //! 邊界：假 Claude Code 是這支測試自己寫的小腳本——帳號讀 `<現場>/account`（沒有這個檔就回沒登入）、第 N 次被叫時
 //! `<現場>/limit-N.jsonl` 在就印它然後等著被收掉，不在就交「過」（`<現場>/before-N.jsonl` 在就先印它）；
@@ -295,7 +296,8 @@ fn limit_line(status: &str, resets_at: Option<i64>, windows: &str) -> String {
 #[test]
 fn rejected_then_resumes_when_the_time_comes() {
     let mut s = Scene::new("resume");
-    let at = now_secs() + 4;
+    // 10 秒：要在重算前走完「帳號停下、只叫過一次」那幾行，機器忙時 4 秒會來不及（先放開、先叫第二次就紅）。
+    let at = now_secs() + 10;
     s.limit_on(
         1,
         &limit_line(
@@ -356,6 +358,31 @@ fn rejected_then_another_account_goes_on_at_once() {
         "原本那個帳號照樣停著：{}",
         s.scene()
     );
+}
+
+/// 不是額度事件、是助手訊息寫了用量上限（附重算時間）：工人一樣收掉 AI，帳號停到那一行說的時間；換帳號後接著跑。
+/// 拿掉 `claude.rs` 的 `usage_limit` 或工人收掉 AI 那段，等不到帳號停下。
+#[test]
+fn usage_limit_message_stops_until_its_reset_time() {
+    let mut s = Scene::new("usage-limit");
+    let at = now_secs() + 3_600;
+    s.limit_on(
+        1,
+        &format!(
+            "{{\"type\": \"assistant\", \"error\": \"rate_limit\", \"apiError\": \"usage_limit_reached\", \"apiErrorParams\": {{\"rate_limit_info\": {{\"resetsAt\": {at}}}}}, \"session_id\": \"x\"}}"
+        ),
+    );
+    s.start();
+    s.wait_stopped();
+    assert_eq!(
+        s.accounts(),
+        vec![(ME.to_string(), true, Some(at * 1000))],
+        "{}",
+        s.scene()
+    );
+    std::fs::write(s.dir.join("account"), "other@example.com").unwrap();
+    s.wait_passed();
+    s.resumed_same_session();
 }
 
 /// 回了沒見過的額度狀態：帳號停著、不設放開時間，巡好幾輪都不再叫；人跑 `foreman account release` 才接著跑。

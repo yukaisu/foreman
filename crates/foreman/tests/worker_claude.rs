@@ -97,6 +97,9 @@ fn every_recorded_line_is_classified() {
         ("rate-limit", Want::Output),
         ("rate-limit-rejected-handmade", Want::Output),
         ("assistant-tool-use", Want::Output),
+        // 手寫：照 2026-10 一般對話紀錄錄到的撞用量上限助手訊息（兩種欄位名），判讀照一般輸出（`notes` 另記撞額度）。
+        ("assistant-usage-limit-handmade", Want::Output),
+        ("assistant-rate-limit-handmade", Want::Output),
         ("permission-denied", Want::Output),
         // 2026-12-15 用 Claude Code 2.1.347 照新表格真跑錄的（交了做了什麼、改了哪些檔）。
         ("result-passed", Want::Passed(None)),
@@ -120,6 +123,11 @@ fn every_recorded_line_is_classified() {
         (
             "result-error-but-passed-handmade",
             Want::Broken("Claude Code 回報出錯：subtype=success、api_error_status=529"),
+        ),
+        // 手寫：結果行出錯、狀態碼 429（撞額度最可能的樣子之一，真撞時再換錄到的）。
+        (
+            "result-429-handmade",
+            Want::Broken("Claude Code 回報出錯：subtype=success、api_error_status=429"),
         ),
         (
             "result-not-success-handmade",
@@ -219,6 +227,34 @@ fn notes_copy_raw_values() {
         (
             "result-error-but-passed-handmade",
             err("success", Some(529), None),
+        ),
+        // 撞額度的另外兩種判法（不是額度事件）：結果行 429、助手訊息寫用量上限。拿掉 `claude.rs` 的 429 那支或
+        // `usage_limit`，這三列會紅。
+        ("result-429-handmade", {
+            let mut v = err("success", Some(429), None);
+            v.push(Note::QuotaRefused {
+                raw: fixture("result-429-handmade").trim_end().to_string(),
+                resets_at: None,
+            });
+            v
+        }),
+        (
+            "assistant-usage-limit-handmade",
+            vec![Note::QuotaRefused {
+                raw: fixture("assistant-usage-limit-handmade")
+                    .trim_end()
+                    .to_string(),
+                resets_at: Some(1_797_000_000_000),
+            }],
+        ),
+        (
+            "assistant-rate-limit-handmade",
+            vec![Note::QuotaRefused {
+                raw: fixture("assistant-rate-limit-handmade")
+                    .trim_end()
+                    .to_string(),
+                resets_at: None,
+            }],
         ),
         (
             "result-not-success-handmade",

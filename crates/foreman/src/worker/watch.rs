@@ -405,7 +405,7 @@ pub struct Watcher<V: Services> {
     sys_mark: (u64, Duration),
     /// 這一輪讀到的停著的帳號（綁這一輪的 `now`，一輪只讀一次資料檔）；讀不到是原因。
     stopped_now: Option<(Millis, Result<gate::Stopped, String>)>,
-    /// 這一輪讀到的現在登入的帳號（綁 `now`，有帳號停著才讀、一輪最多一次）。
+    /// 最近讀到的現在登入的帳號與讀的時間（有帳號停著才讀；記 `gate::ACCOUNT_KEEP` 才重讀）。
     me_now: Option<(Millis, Result<String, String>)>,
     /// 還在等的工作為什麼沒叫 AI（每輪結尾去掉已經不在等的，交給 `config.gate`）。
     blocked: BTreeMap<JobId, Blocked>,
@@ -460,12 +460,12 @@ impl<V: Services> Watcher<V> {
         &self.last
     }
 
-    /// 單位名的組法（測試拿來擺局面）。
     /// 看工人的設定（測試看 `gate` 那一份）。
     pub fn config(&self) -> &Config {
         &self.config
     }
 
+    /// 單位名的組法（測試拿來擺局面）。
     pub fn names(&self) -> &Names {
         &self.names
     }
@@ -1180,13 +1180,23 @@ impl<V: Services> Watcher<V> {
         if stopped.is_empty() {
             return None;
         }
-        let me = self.me(now);
+        let me = self.me(now, false);
         gate::judge(now, &stopped, &me)
     }
 
-    /// 現在登入的帳號（一輪最多讀一次，上限 `gate::ACCOUNT_LIMIT`）。跟工人同一支指令、同一份環境（`run::account_now`）。
-    fn me(&mut self, now: Millis) -> Result<String, String> {
-        if self.me_now.as_ref().is_none_or(|(at, _)| *at != now) {
+    /// 現在登入的帳號（上限 `gate::ACCOUNT_LIMIT`）。跟工人同一支指令、同一份環境（`run::account_now`）。
+    /// 讀到的記 `gate::ACCOUNT_KEEP` 才重讀（帳號停著的期間不必每輪起一支 `claude auth status`）；讀不到的下一輪就重讀。
+    /// `fresh`：不管記著的，當場讀（撞額度當下要知道是哪個帳號撞的）。
+    /// 只讀、重讀沒有副作用，所以不走「先記決定要做、處理清單時才做」那條（`engine/mod.rs` 檔頭說的是會改外面的動作）。
+    fn me(&mut self, now: Millis, fresh: bool) -> Result<String, String> {
+        let stale = match &self.me_now {
+            None => true,
+            Some((_, Err(_))) => true,
+            Some((at, Ok(_))) => fresh || now < *at || now - *at >= gate::ACCOUNT_KEEP,
+        };
+        // 讀不到的一輪只讀一次：同一輪好幾件工作都要問時不重複等上限。
+        let tried_now = matches!(&self.me_now, Some((at, Err(_))) if *at == now);
+        if stale && !tried_now {
             let ai = Launch {
                 kind: self.config.ai_kind,
                 argv: self.ai_argv(),
@@ -1204,14 +1214,15 @@ impl<V: Services> Watcher<V> {
     }
 
     /// 記一份額度：用量換新；`stop` 時同一筆停帳號、開提醒。沒停、跟上次寫的一樣就不寫。
-    /// 寫入的那一支停了回 `Err`，其他錯記一句、照樣往下（下一份回報或結果再寫）。
+    /// 寫入的那一支停了回 `Err(true)`。其他錯記一句：只記用量的照樣往下（下一份回報或結果再寫）；
+    /// 要停帳號的回 `Err(false)`，這一輪不送「撞額度」（帳號沒停成就換編號重派，下一個工人起來又撞），結果檔留著下一輪再來。
     fn record_quota(
         &mut self,
         now: Millis,
         account: &str,
         quota: &Quota,
         stop: bool,
-    ) -> Result<(), ()> {
+    ) -> Result<(), bool> {
         if !stop && self.quota_written.get(account) == Some(quota) {
             return Ok(());
         }
@@ -1231,10 +1242,10 @@ impl<V: Services> Watcher<V> {
                 }
                 Ok(())
             }
-            Err(StoreError::Closed) => Err(()),
+            Err(StoreError::Closed) => Err(true),
             Err(e) => {
                 self.error(format!("帳號 {account} 的額度記不上：{e}"));
-                Ok(())
+                if stop { Err(false) } else { Ok(()) }
             }
         }
     }
@@ -1613,8 +1624,13 @@ impl<V: Services> Watcher<V> {
                 }
                 // 額度也在送結果之前記：撞額度的話先停帳號、開提醒，再送「撞額度」（那一格換編號，等帳號放開才起）。
                 // 停了之後才被砍：下一輪結果檔還在，再寫一次無害（開始停的時間不動）。
-                if self.take_quota(now, &finish).is_err() {
-                    return Some(Flow::Closed);
+                match self.take_quota(now, &finish) {
+                    Ok(()) => {}
+                    Err(true) => return Some(Flow::Closed),
+                    Err(false) => {
+                        self.recheck_again = true;
+                        return Some(Flow::Next);
+                    }
                 }
                 event_of(run, finish, read_order(dir).ok().flatten().as_ref())
             }
@@ -1646,11 +1662,13 @@ impl<V: Services> Watcher<V> {
     /// 結果檔帶的額度記進資料檔；結果是撞額度時同一筆停帳號。帳號用結果檔帶的；撞額度又沒帶時當場讀一次現在登入誰，
     /// 還讀不到就停 `NO_ACCOUNT` 那一列（它停著時所有 AI 格子都不起）。沒撞額度又不知道帳號：用量不記（不知道記給誰）。
     /// 撞額度卻沒附額度（舊版或壞掉的工人）：當成沒見過的狀態停著，要人放開。
-    fn take_quota(&mut self, now: Millis, finish: &Finish) -> Result<(), ()> {
+    fn take_quota(&mut self, now: Millis, finish: &Finish) -> Result<(), bool> {
         let hit = matches!(finish.outcome, Outcome::QuotaHit);
         let account = match &finish.account {
             Some(a) => a.clone(),
-            None if hit => self.me(now).unwrap_or_else(|_| NO_ACCOUNT.to_string()),
+            None if hit => self
+                .me(now, true)
+                .unwrap_or_else(|_| NO_ACCOUNT.to_string()),
             None => return Ok(()),
         };
         let quota = match (&finish.quota, hit) {

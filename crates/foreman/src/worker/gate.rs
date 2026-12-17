@@ -21,11 +21,23 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+/// 撞額度時說的重算時間已經過了，至少停多久（毫秒）。1 分鐘：時鐘差個幾秒不會讓它一直轉，真的已經重算了也只晚一分鐘。
+/// tests/watch_tick.rs 第 69 列守。
+pub const MIN_STOP: Millis = 60_000;
+
 /// 撞額度那次讀不到是哪個帳號時，停的那一列叫這個名字（`accounts.account` 不能空）。
 pub const NO_ACCOUNT: &str = "（讀不到帳號）";
 
-/// 讀現在登入誰最多等多久。實測 0.04 秒；2 秒還沒好當成讀不到（有帳號停著時一律不起），下一輪再讀。
+/// 巡查讀現在登入誰最多等多久。實測 0.04 秒；2 秒還沒好當成讀不到（有帳號停著時一律不起），下一輪再讀。
+/// 這一步在巡查那條執行緒上同步等，算在每輪的時間裡，所以比工人起 AI 前那次（`run.rs` 的 `WORKER_ACCOUNT_LIMIT`，10 秒）短。
+/// 實測機器忙時常超過 2 秒、帳號停著的期間一直讀不到，再放寬（同時把 `ACCOUNT_KEEP` 拉長，讓每輪平均不變）。
 pub const ACCOUNT_LIMIT: Duration = Duration::from_secs(2);
+
+/// 巡查讀到的「現在登入誰」記多久（毫秒）才重讀。帳號停著的期間每輪都要問這一句，每輪（約一秒）都起一支
+/// `claude auth status` 太貴（機器忙時一支要到上限 2 秒，整輪被拖住）；換帳號的工具本來就是每分鐘看一次，
+/// 記 15 秒不會比每輪讀晚發現多少。撞額度當下（`watch.rs` 的 `take_quota`）不用這份，一定重讀。
+/// tests/watch_tick.rs 第 67 列數讀了幾次。
+pub const ACCOUNT_KEEP: crate::store::Millis = 15_000;
 
 /// 為什麼沒叫 AI（網頁格式 `ai.blocked.why` 的字）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,7 +227,10 @@ pub fn usage_of(q: &Quota) -> Vec<Usage> {
 
 /// 撞額度時停帳號那一筆：停到幾點（`Quota::stop_until`）、原文、頁頂那句。
 pub fn stop_of(now: Millis, account: &str, q: &Quota) -> StopAccount {
-    let until = q.stop_until();
+    // 說的重算時間已經過了（或就是現在）：至少停 `MIN_STOP`。不然下一輪就放開重派，撞額度又不計次，可以一直轉。
+    let until = q
+        .stop_until()
+        .map(|u| if u <= now { now + MIN_STOP } else { u });
     let alert = match until {
         Some(u) => format!(
             "帳號 {account} 的{}額度用完，{} 重算後自己接著跑",

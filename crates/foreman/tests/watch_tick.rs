@@ -15,7 +15,7 @@
 mod engine_common;
 mod store_common;
 
-use engine_common::{AI1, CRASH5, FakeClock, at, log_path, started, tables_dir};
+use engine_common::{AI1, AI1_LIMIT, CRASH5, FakeClock, at, log_path, started, tables_dir};
 use foreman::engine::outside::AppendLog;
 use foreman::engine::program::message::{self as program_message, ProgramFinish, ProgramOutcome};
 use foreman::engine::{self, Dispatch, Engine};
@@ -256,8 +256,22 @@ fn config_as(runs: &Path, account: Option<&str>) -> Config {
         ];
         c.ai_env
             .insert("FOREMAN_FAKE_ACCOUNT".to_string(), a.to_string());
+        c.ai_env.insert(
+            "FOREMAN_FAKE_ACCOUNT_LOG".to_string(),
+            account_log(runs).to_string_lossy().into_owned(),
+        );
     }
     c
+}
+
+/// 假 AI 每被問一次「現在登入誰」就在這個檔加一行（`fake_ai.rs`）。
+fn account_log(runs: &Path) -> std::path::PathBuf {
+    runs.with_file_name("account-reads")
+}
+
+/// 到現在問過幾次「現在登入誰」。
+fn account_reads(r: &Rig) -> usize {
+    std::fs::read_to_string(account_log(&r.runs)).map_or(0, |t| t.lines().count())
 }
 
 fn rig(name: &str) -> Rig {
@@ -2444,12 +2458,14 @@ fn accounts(r: &Rig) -> Vec<(String, Option<Millis>, Option<Millis>)> {
 }
 
 /// 撞額度：那次執行收成 limited、同一格換編號但不起工人（帳號停著），同一個帳號的另一件工作也不起；
-/// 等的期間沒有借出，時限不起算；停到的時間一過，下一輪兩件都起、帳號放開。
-/// 拿掉 `watch.rs` 的第 5.5 步，「停著時不起」那幾行會紅。
+/// 等的期間沒有借出，時限不起算（那一格時限 1 分鐘，停了一小時沒被判做太久）；停著的期間問「現在登入誰」
+/// 記 15 秒才重問；停到的時間一過，下一輪兩件都起、帳號放開，接回的那次派工單寫「上一次做到一半」。
+/// 拿掉 `watch.rs` 的第 5.5 步，「停著時不起」那幾行會紅；`seen()` 拿掉 `limited`，`interrupted` 那行會紅；
+/// `me()` 不記著每輪重問，讀幾次那行會紅。
 #[test]
 fn row_67_quota_hit_stops_the_account_and_resumes_after_reset() {
     let mut r = rig_account("r67", "a@x.com");
-    let job = r.open(AI1);
+    let job = r.open(AI1_LIMIT);
     r.tick();
     assert_eq!(r.starts().len(), 1);
     let until = r.t + 3_600 * SEC;
@@ -2479,11 +2495,23 @@ fn row_67_quota_hit_stops_the_account_and_resumes_after_reset() {
         gate.blocked(other).map(|b| b.why),
         Some(watch_gate::Why::Quota)
     );
+    assert_eq!(account_reads(&r), 1, "停著的期間每輪都重問現在登入誰");
+    r.tick_after(watch_gate::ACCOUNT_KEEP);
+    assert_eq!(account_reads(&r), 2, "記滿 15 秒要重問");
     r.tick_after(3_600 * SEC);
+    assert_eq!(
+        r.status(job),
+        Status::Running { step: 0, run: 2 },
+        "停著的期間不該算進時限"
+    );
     r.ticks(2);
     assert_eq!(r.starts().len(), 3, "重算之後兩件都該起");
     assert_eq!(accounts(&r)[0].1, None, "到期的帳號要放開");
     assert!(r.engine.hand().config().gate.blocked(job).is_none());
+    assert!(
+        r.order(job, 2).interrupted,
+        "撞額度後接回，要說上一次做到一半"
+    );
 }
 
 /// 撞額度那筆寫入的前後各砍一次：停帳號寫進去了、「撞額度」還沒送就被砍，重開後結果檔還在、再寫一次無害
@@ -2528,4 +2556,61 @@ fn row_68_killed_around_the_quota_write_reruns_once() {
     assert_eq!(r.last_run(job), 2);
     assert_eq!(r.starts().len(), 1);
     assert_eq!(accounts(&r)[0].2, Some(until));
+}
+
+/// 停到幾點只延長不縮短、說的重算時間已經過了至少停一分鐘：同一個帳號兩件工作先後撞額度，後到的那份重算時間比較早，
+/// 帳號照樣停到比較晚的那個；之後又撞一次、說的重算時間已經過了，帳號停到現在加一分鐘，下一輪不會放開重派。
+/// 拿掉 `store/writer.rs` 的「只延長」那段或 `gate::stop_of` 的保底，這列會紅。
+#[test]
+fn row_69_stop_time_only_grows_and_has_a_floor() {
+    let mut r = rig_account("r69", "a@x.com");
+    let early = r.open(AI1);
+    let late = r.open(AI1);
+    r.tick();
+    assert_eq!(r.starts().len(), 2);
+    let long = r.t + 7 * 86_400 * SEC;
+    let short = r.t + 3_600 * SEC;
+    r.finish_quota(
+        early,
+        1,
+        Outcome::QuotaHit,
+        Some("a@x.com"),
+        Some(rejected(long)),
+    );
+    r.finish_quota(
+        late,
+        1,
+        Outcome::QuotaHit,
+        Some("a@x.com"),
+        Some(rejected(short)),
+    );
+    r.tick();
+    assert_eq!(r.run_row(early, 1).result.as_deref(), Some("limited"));
+    assert_eq!(r.run_row(late, 1).result.as_deref(), Some("limited"));
+    assert_eq!(accounts(&r)[0].2, Some(long), "後到的較早時間蓋短了停用");
+    // 放開後又撞一次，這次說的重算時間是一秒前。
+    r.h.account(foreman::store::AccountWrite::Release {
+        account: "a@x.com".to_string(),
+        by: foreman::store::By::Cli,
+    })
+    .unwrap();
+    r.die(early, 1);
+    r.die(late, 1);
+    r.tick();
+    let run = r.last_run(early);
+    assert!(r.run_row(early, run).worker.is_some(), "放開後要起");
+    r.finish_quota(
+        early,
+        run,
+        Outcome::QuotaHit,
+        Some("a@x.com"),
+        Some(rejected(r.t - SEC)),
+    );
+    r.tick();
+    let floor = r.t + watch_gate::MIN_STOP;
+    assert_eq!(accounts(&r)[0].2, Some(floor), "{:?}", accounts(&r));
+    let before = r.starts().len();
+    r.die(early, run);
+    r.ticks(5);
+    assert_eq!(r.starts().len(), before, "保底一分鐘內不該重派");
 }
