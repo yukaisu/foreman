@@ -9,7 +9,7 @@
 //! - 第一次開分支還沒做完（`refs/foreman/branch-done` 不在：記完 `base`、換新 AI 那份之前被砍）：換新、不留舊的
 //!   （計畫階段的草稿本來就要丟）。
 //! - 做完過、又走回這一格（改版或退回把工作退到開分支之前）：只把 AI 那份換成分支現況；工作分支上已經有提交、
-//!   或 AI 那份有還沒取回的改動（實作做到一半被退回），舊的改名留著不刪。拿掉後一個條件，
+//!   或 AI 那份有還沒取回的改動（實作做到一半被退回）、或取回存好提交還沒推進分支，舊的改名留著不刪。拿掉後一個條件，
 //!   tests/workspace_git.rs「再走回開分支，沒取回的改動留著」那列會紅。
 
 use super::super::Mark;
@@ -19,7 +19,8 @@ use super::{broken, need};
 use crate::store::Millis;
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::{
-    REF_BASE, REF_BRANCH_DONE, ai_has_unsaved, branch, git_dir, head, read_ref, renew_ai, set_ref,
+    REF_AI_HEAD, REF_BASE, REF_BRANCH_DONE, ai_has_unsaved, branch, git_dir, head, read_ref,
+    renew_ai, set_ref,
 };
 use std::collections::BTreeMap;
 
@@ -41,7 +42,10 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     clear_locks(&git_dir(control))?;
     if let Some(base) = read_ref(control, REF_BASE)? {
         let done = read_ref(control, REF_BRANCH_DONE)?.is_some();
-        let keep = head(control)? != base || (done && ai_has_unsaved(control, ai)?);
+        let now = head(control)?;
+        // 取回存好提交、分支還沒推進就被退回來（ai-head 跑在分支前面）：實作只在那顆提交與 AI 那份裡，也要留。
+        let ahead = read_ref(control, REF_AI_HEAD)?.is_some_and(|h| h != now);
+        let keep = now != base || (done && (ahead || ai_has_unsaved(control, ai)?));
         renew_ai(control, ai, &tag, keep, mark)?;
         if !done {
             set_ref(control, REF_BRANCH_DONE, &base)?;

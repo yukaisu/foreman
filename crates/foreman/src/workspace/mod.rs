@@ -223,8 +223,8 @@ pub fn snapshot(control: &Path, ai: &Path, from: &str) -> Result<Snap, String> {
         }
         // 上層某一段現在不是資料夾（AI 把 `src/` 換成同名的檔或捷徑）：只送那一段，`add -A` 會把底下舊的記成刪除。
         // 直接送 `src/lib.rs` 的話，換成檔時看不到它、換成捷徑時 git 拒收，兩種都會一直卡在同一個錯。
-        if let Some(top) = not_a_dir_above(ai, &path)? {
-            add.insert(top);
+        let path = not_a_dir_above(ai, &path)?.unwrap_or(path);
+        if add.contains(&path) || stuck.iter().any(|s| s.path().as_bytes() == path.as_slice()) {
             continue;
         }
         let full = ai.join(os(&path));
@@ -391,6 +391,15 @@ pub fn diff_trees(
     Ok(rows)
 }
 
+/// `tree` 裡這個路徑本身（是檔或捷徑）或底下（是資料夾）的每個檔；不在回空的。
+fn files_under(control: &Path, tree: &str, path: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+    Ok(Git::local(control)
+        .args(["ls-tree", "-r", "-z", "--name-only", tree, "--"])
+        .arg(os(path))
+        .run()?
+        .nul_split())
+}
+
 /// `tree` 裡有沒有這個路徑。
 pub fn in_tree(control: &Path, tree: &str, path: &[u8]) -> Result<bool, String> {
     let out = Git::local(control)
@@ -416,6 +425,7 @@ pub fn ai_has_unsaved(control: &Path, ai: &Path) -> Result<bool, String> {
 
 /// 把 AI 那份整個換新：從控制程式那份現在切的那條複製一份（不共用任何檔、不帶遠端），舊的搬開、新的換上去，
 /// 記 `ai-head`、`ai-tree`。`keep_old`：舊的改名留著（裡面可能有還沒取回的），不刪。
+/// 已知的浪費：`keep_old` 時被砍在新的換上去之後、記 ref 之前，重來會把剛換上的那份也改名留著，多占一份磁碟（不丟東西）。
 /// 位置不變：對話照資料夾存，換了接不回。`tag` 分開同一件工作不同次的暫存名（用執行編號）。
 /// 每個小步驟之間叫一次 `mark`（正式是空的；測試讓它在第 k 個回錯，模擬被砍）。
 pub fn renew_ai(
@@ -489,11 +499,14 @@ pub fn put_back(control: &Path, ai: &Path, tree: &str) -> Result<(), String> {
     for s in &now.stuck {
         if let Stuck::TooBig { path, .. } = s {
             let full = ai.join(path);
-            std::fs::remove_file(&full)
-                .map_err(|e| format!("太大的檔 {} 刪不掉：{e}", full.display()))?;
-            if in_tree(control, tree, path.as_bytes())? {
-                too_big.push(path.as_bytes().to_vec());
+            // 檔名不是 UTF-8 的找不到（`path` 是換過字的）：當成已刪，新加的由下面的 `clean` 收。
+            match std::fs::remove_file(&full) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(format!("太大的檔 {} 刪不掉：{e}", full.display())),
             }
+            // 目標內容裡這個路徑（是檔就那個檔，是資料夾就底下每個檔）照清單寫回：清單上沒變，合併不會補。
+            too_big.extend(files_under(control, tree, path.as_bytes())?);
         }
     }
     // 現在的內容存在暫存清單裡、跟資料夾一致；兩份內容的合併只改差的那些檔。

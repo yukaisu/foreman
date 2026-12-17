@@ -607,7 +607,7 @@ PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test upgrade_judg
 foreman project set demo --path ~/workspace/foreman-playground
 ```
 
-應該印出 `登記好了：demo　repo /home/…/foreman-playground，主分支 main，遠端 https://github.com/…`。沒給的照 repo 讀：主分支看 `origin/HEAD`（讀不到就要你加 `--branch main`），遠端看 `origin` 的網址；只在本機、沒有遠端的 repo 加 `--local`。路徑要是 repo 最上層、主分支要在，有錯一次全部印出來、結束碼 2。再下一次同名的就是改登記。`foreman project list` 每個專案印一行。
+應該印出 `登記好了：demo　repo /home/…/foreman-playground，主分支 main，遠端 https://github.com/…`。沒給的照 repo 讀：主分支看 `origin/HEAD`（讀不到就要你加 `--branch main`），遠端看 `origin` 的網址（沒有 `origin` 就只用本機）；有 `origin` 但不想用它時加 `--local`。路徑要是 repo 最上層、主分支要在，有錯一次全部印出來、結束碼 2。再下一次同名的就是改登記。`foreman project list` 每個專案印一行。
 
 - **只有你能下**：工人起的 AI 環境裡有 `FOREMAN_JOB`、`FOREMAN_RUN`，看到就不收，免得 AI 把工作指到別的 repo。
 - **沒登記就走到開資料夾那格**：工作停下等你，原因寫「專案 demo 還沒登記 repo 在哪：先跑 foreman project set demo --path <repo 的資料夾>，再跑 foreman job retry 12 --seen <foreman job show 12 印的版本號>」，照做就接著走。
@@ -643,10 +643,10 @@ foreman project set demo --path ~/workspace/foreman-playground
 ```
 DATA=~/.local/share/foreman JOB=12
 rm -rf "$DATA/foreman.db-work/j$JOB" "$DATA/foreman.db-repos/j$JOB" \
-       "$DATA"/foreman.db-work/j$JOB.old-* "$DATA"/foreman.db-repos/j$JOB.old-*
+       "$DATA"/foreman.db-work/j$JOB.* "$DATA"/foreman.db-repos/j$JOB.*
 ```
 
-刪完 `ls "$DATA/foreman.db-work" "$DATA/foreman.db-repos"` 應該看不到 `j12` 開頭的。旁邊 `.new-`、`.drop-` 結尾的是換新到一半的半份，下次換新會自己刪。
+`j12.*` 包含改名留著的舊份（`j12.old-<時間>`）、換新到一半的半份（`j12.new-r5`、`j12.drop-r5`，工作還在走時下次換新會自己刪），和歸屬記號 `j12.owner`。刪完 `ls "$DATA/foreman.db-work" "$DATA/foreman.db-repos"` 應該看不到 `j12` 開頭的。
 
 **示意圖的空窗**：AI 交的示意圖，資料檔只記檔名與指紋，圖檔本身在 AI 那份裡。開分支那一格把 AI 那份整份換新時，計畫階段畫的圖檔會跟著消失（記錄還在、圖看不到）。把圖搬到每件工作的產出資料夾是接著做的那條線；那之前要留的圖，在核准計畫之前自己從 AI 那份複製出來。
 

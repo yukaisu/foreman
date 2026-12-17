@@ -5,7 +5,9 @@
 //! 「AI」是測試自己改 AI 那份的檔。動作照正式的寫法跑 git（`workspace/git.rs`），中間不砍。
 //! 保護不到：被砍在中間再重來（tests/workspace_crash.rs）；工人那一側的取回與還原、照步驟表整條走
 //! （tests/workspace_flow.rs）；連 GitHub 要登入的那段（開工那天在 systemd 裡對私人 repo 手動驗過一次）；
-//! 使用者 repo 讀不到姓名信箱時停下（讀的是使用者的全域設定，測試行程裡改不了，靠審查）。
+//! 使用者 repo 讀不到姓名信箱時停下（讀的是使用者的全域設定，測試行程裡改不了，靠審查）；
+//! 連外的 git 失敗隔 5 秒、20 秒再試（`workspace/git.rs` 的 `RETRY_WAITS`）：要真的等 25 秒，超出自動檢查的時間，靠審查；
+//! 家目錄的全域略過檔在 tests/workspace_home.rs。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod workspace_common;
@@ -595,4 +597,52 @@ fn put_back_also_fixes_files_too_big_to_carry() {
         "示範 repo\n"
     );
     assert!(!ai.join("huge.bin").exists());
+}
+
+/// AI 把追蹤中的資料夾 `src/` 換成超過 50 MiB 的檔：取回算不過、寫出 `src`；還原把資料夾放回來，不會每次都報錯。
+#[test]
+fn a_folder_replaced_by_a_huge_file_fails_and_puts_back() {
+    let s = site("dir-to-huge");
+    s.opened(1);
+    let (control, ai) = (s.control(1), s.ai(1));
+    std::fs::remove_dir_all(ai.join("src")).unwrap();
+    std::fs::write(ai.join("src"), vec![b'x'; 50 * 1024 * 1024 + 1]).unwrap();
+    let reason = failed(s.act(1, 3, "collect-changes"));
+    assert!(reason.contains("src（51 MB，超過 50 MB）"), "{reason}");
+    let synced = read_ref(&control, workspace::REF_AI_TREE).unwrap().unwrap();
+    put_back(&control, &ai, &synced).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(ai.join("src/lib.rs")).unwrap(),
+        "pub fn a() {}\n"
+    );
+}
+
+/// 取回存好提交、記完 ai-head、分支還沒推進就被砍，接著工作被退回開分支那格：實作的改動留在改名的舊份，不會只剩一顆沒人指的提交。
+#[test]
+fn going_back_to_open_branch_after_a_half_done_collect_keeps_the_work() {
+    let s = site("branch-after-half-collect");
+    s.opened(1);
+    let ai = s.ai(1);
+    std::fs::write(ai.join("src/lib.rs"), "pub fn a() { 實作 }\n").unwrap();
+    let order = s.order(1, 3, "collect-changes");
+    let cut = workspace_common::act_with(&order, &mut |at| {
+        if at == "collect:ai-head" {
+            Err("被砍了".to_string())
+        } else {
+            Ok(())
+        }
+    });
+    assert!(cut.is_err(), "該停在 collect:ai-head：{cut:?}");
+    assert_eq!(s.commits(1), 0, "分支還沒推進");
+    assert_passed(s.act(1, 4, "open-branch"));
+    let old: Vec<String> = std::fs::read_dir(&s.places.work)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("j1.old-"))
+        .collect();
+    assert_eq!(old.len(), 1, "{old:?}");
+    assert_eq!(
+        std::fs::read_to_string(s.places.work.join(&old[0]).join("src/lib.rs")).unwrap(),
+        "pub fn a() { 實作 }\n"
+    );
 }
