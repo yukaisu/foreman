@@ -9,11 +9,16 @@
 //! 刪服務檔與補充設定、reload、清失敗狀態，並強制砍掉自己開頭底下的工人。
 //! 要能用 `systemctl --user`：本機登入就有；GitHub 上由 CI 的「打開使用者層 systemd」那步打開。
 //!
+//! 叫真的 Claude Code（`--ai claude`，這裡用假扮的 `claude`）：服務檔抄的 PATH 讓服務裡的工人起得到它；
+//! 重起、強制砍、換一支新程式重裝之後，開著的新首頁用同一把配對鑰匙照樣是「已配對、按鈕開著」。
+//!
 //! 保護不到：隨機砍很多次（tests/run_kill.rs、tests/run_and_worker_kill.rs、tests/swap_kill.rs）；開機自己起（要真的重開機，只驗 `enable` 之後系統記成開機會起）；
 //! 撞到 60 秒 5 次的上限（只驗服務檔寫了，`service_unit.rs`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod claude_fake;
 mod engine_common;
+mod http_common;
 mod store_common;
 mod worker_common;
 
@@ -641,4 +646,184 @@ fn only_stage_services_have_workers_to_kill() {
     assert_eq!(worker_prefix_of("fmsvc-test-37aeee7"), None, "7 個字");
     assert_eq!(worker_prefix_of("fmsvc-test-37aeee741"), None, "9 個字");
     assert_eq!(worker_prefix_of("foreman-37aeee74"), None, "不是測試服務");
+}
+
+/// 一個現在沒人用的本機埠（綁一下就放掉）：服務重起後網址要一樣，開著的網頁才接得回同一個地方。
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// 讀新首頁那一包；連不上（控制程式正在重起）回 `None`。
+fn try_home(at: std::net::SocketAddr, key: Option<&str>) -> Option<serde_json::Value> {
+    std::net::TcpStream::connect(at).ok()?;
+    let key = key.map(str::to_string);
+    std::panic::catch_unwind(move || http_common::home(at, key.as_deref())).ok()
+}
+
+/// 在終端機裡（系統的 `script`）下 `foreman web pair`，回 8 位數的配對碼。測試常在 Claude Code 裡跑：
+/// 拿掉那幾個環境變數、給假的 `/proc`（同 `web_pair.rs`）。
+fn pair_code(stage: &Stage) -> String {
+    let proc_dir = stage.dir.join("proc");
+    std::fs::create_dir_all(&proc_dir).unwrap();
+    let line = format!(
+        "'{}' web pair --db '{}'",
+        env!("CARGO_BIN_EXE_foreman"),
+        stage.db.display()
+    );
+    let mut c = Command::new("script");
+    c.args(["-qec", &line, "/dev/null"]);
+    for v in ["CLAUDECODE", "FOREMAN_JOB", "FOREMAN_RUN"] {
+        c.env_remove(v);
+    }
+    let out = c
+        .env("FOREMAN_TEST_PROC", &proc_dir)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).replace('\r', "");
+    let digits: String = said
+        .split("配對碼：")
+        .nth(1)
+        .unwrap_or_else(|| panic!("沒拿到配對碼：{said}"))
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    assert_eq!(digits.len(), 8, "{said}");
+    digits
+}
+
+#[test]
+fn scene_6_real_ai_service_reaches_claude_and_keeps_pairing_through_restart_kill_and_new_binary() {
+    use claude_fake::{fake_claude_version, seed_passed};
+    use foreman::claude_versions::Paths;
+    use foreman::worker::message::{read_order, run_dir};
+    let stage = Stage::new("real-ai");
+    stage.empty_db();
+    // 假扮的 claude 只在裝的當下的 PATH 裡（系統給服務的那串沒有它）；先記成驗過，不跑檢查。
+    let bin = stage.dir.join("bin");
+    let fake = fake_claude_version(&bin, "good", "2.1.352");
+    let copy = seed_passed(&Paths::for_db(&stage.db), &fake, "2.1.352", 1);
+    let gate = stage.dir.join("gate");
+    std::fs::create_dir_all(&gate).unwrap();
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let port = free_port();
+    let at: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    stage.log_to_file();
+    // 工作先開（開完放掉寫入權），服務裡的控制程式才拿得到。
+    let job = stage.open("做一件事");
+    let install = |exe: &Path| {
+        let out = Command::new(exe)
+            .args([
+                "service",
+                "install",
+                "--runtime",
+                "--name",
+                &stage.name,
+                "--tables",
+            ])
+            .arg(stage.dir.join("tables"))
+            .arg("--db")
+            .arg(&stage.db)
+            .args([
+                "--web-port",
+                &port.to_string(),
+                "--ai",
+                "claude",
+                "--ai-path-prepend",
+            ])
+            .arg(&gate)
+            .arg("--outputs")
+            .arg(stage.dir.join("outputs"))
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        println!(
+            "service install（{}）→ {:?}\n{text}",
+            exe.display(),
+            out.status.code()
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{text}\n服務印的：\n{}",
+            stage.printed()
+        );
+        assert!(
+            text.contains("AI：真的 Claude Code，驗過的 2.1.352"),
+            "{text}"
+        );
+    };
+    install(Path::new(env!("CARGO_BIN_EXE_foreman")));
+    let unit_text = std::fs::read_to_string(stage.file()).unwrap();
+    assert!(
+        unit_text
+            .lines()
+            .any(|l| l == format!("Environment=\"PATH={path}\"")),
+        "{unit_text}"
+    );
+    // 服務裡的工人照服務檔的 PATH 起到驗過的那份 claude。
+    let order = run_dir(&runs_dir(&stage.db), job, 1);
+    wait_until_or(
+        Duration::from_secs(20),
+        "服務派工給真的 AI",
+        || order.join("order.json").exists(),
+        || stage.printed(),
+    );
+    let ai = read_order(&order).unwrap().unwrap().ai;
+    assert_eq!(ai.argv, vec![copy.to_string_lossy().into_owned()]);
+    assert_eq!(ai.env["PATH"], format!("{}:{path}", gate.display()));
+
+    // 配對一個瀏覽器。
+    wait_until(Duration::from_secs(10), "網頁起來", || {
+        try_home(at, None).is_some()
+    });
+    let code = pair_code(&stage);
+    let got = http_common::post(at, "/api/pair", None, &serde_json::json!({"code": code})).json();
+    assert_eq!(got["ok"], true, "{got}");
+    let key = got["key"].as_str().unwrap().to_string();
+    let mut boot = http_common::home(at, Some(&key))["boot"].clone();
+    let mut check = |what: &str| {
+        let mut seen = None;
+        wait_until_or(
+            Duration::from_secs(20),
+            &format!("{what}之後網頁換了一次開機"),
+            || {
+                seen = try_home(at, Some(&key)).filter(|h| h["boot"] != boot);
+                seen.is_some()
+            },
+            || stage.printed(),
+        );
+        let h = seen.unwrap();
+        assert_eq!(
+            (&h["paired"], &h["buttons_open"]),
+            (&serde_json::json!(true), &serde_json::json!(true)),
+            "{what}之後配對或按鈕不見了"
+        );
+        boot = h["boot"].clone();
+    };
+    stage.systemctl(&["restart", &stage.unit()]);
+    check("重起");
+    stage.systemctl(&["kill", "--signal=SIGKILL", &stage.unit()]);
+    check("強制砍");
+    // 換一支新程式：複製到別處，用它重裝（服務檔的執行檔換掉、重起）。
+    let next = stage.dir.join("next").join("foreman");
+    std::fs::create_dir_all(next.parent().unwrap()).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_foreman"), &next).unwrap();
+    install(&next);
+    assert!(
+        std::fs::read_to_string(stage.file())
+            .unwrap()
+            .contains(&format!("ExecStart=\"{}\"", next.display())),
+        "服務檔沒換成新程式"
+    );
+    check("換新程式");
 }

@@ -63,6 +63,7 @@ pub fn of_store(e: &StoreError) -> Value {
         | StoreError::NoRiskWhy { .. }
         | StoreError::NoSuchEffect(_)
         | StoreError::NoReply { .. }
+        | StoreError::Missing(_)
         | StoreError::Inbox(_) => {
             say(&format!("網頁：按鈕寫入遇到畫面不該收到的錯：{e}"));
             server(e)

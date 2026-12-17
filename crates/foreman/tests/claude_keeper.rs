@@ -155,6 +155,10 @@ struct Rig {
     fake: Fake,
     keeper: Keeper<Fake>,
     t0: Instant,
+    /// 照每輪交出的 `Turn::alert` 演一份資料檔裡的提醒：`Some(原文)` 開著、`None` 沒開。
+    alert: Option<String>,
+    /// 交出過幾次提醒（開或收）：同一則不該每輪重寫。
+    alert_writes: usize,
 }
 
 /// `passed` 依序驗過（越後面越晚驗），正在用最後一個；PATH 上是 `on_path`。
@@ -191,6 +195,8 @@ fn rig_said(name: &str, passed: &[&str], on_path: &str, then: Then, said: BTreeS
             using: pinned_one,
             detector,
             said,
+            // 開場判斷是「用驗過的」那種：收掉（真的 `pin` 照判斷結果算，tests/cli_run_claude.rs 守）。
+            alert: Some(None),
         },
         EVERY,
         fake.clone(),
@@ -203,6 +209,8 @@ fn rig_said(name: &str, passed: &[&str], on_path: &str, then: Then, said: BTreeS
         fake,
         keeper,
         t0: Instant::now(),
+        alert: None,
+        alert_writes: 0,
     }
 }
 
@@ -242,7 +250,12 @@ impl Rig {
     }
 
     fn at_now(&mut self, secs: u64, now: i64) -> Turn {
-        self.keeper.round(now, self.t0 + Duration::from_secs(secs))
+        let turn = self.keeper.round(now, self.t0 + Duration::from_secs(secs));
+        if let Some(open) = &turn.alert {
+            self.alert.clone_from(open);
+            self.alert_writes += 1;
+        }
+        turn
     }
 
     /// 同一個時間一直巡到背景驗收完，回每一輪印的行（含收完那一輪）。
@@ -625,6 +638,150 @@ fn deleted_record_keeps_using_and_verifies_or_switches_to_manual_one() {
     seed_passed(&r.paths, &program(&r.dir, "2.1.347"), "2.1.347", NOW);
     assert_eq!(has(&r.at(600).lines, "換到 Claude Code 2.1.347"), 1);
     assert!(r.fake.calls().is_empty());
+}
+
+// ---- 頁頂提醒 ----
+
+/// 新版沒過：開一則，原文就是印的那行；之後每輪不重寫；換到驗過的新版就收。
+#[test]
+fn failed_version_opens_the_alert_once_and_a_verified_one_clears_it() {
+    let mut r = rig("alert-fail", &["2.1.345"], "2.1.346", Then::Fail);
+    r.at(0);
+    let lines = r.settle(0);
+    let raw = r.alert.clone().expect("沒過要開提醒");
+    assert!(
+        raw.starts_with("Claude Code 2.1.346 沒過第 6 項（背景程式還在）：先用驗過的 2.1.345"),
+        "{raw}"
+    );
+    assert_eq!(has(&lines, &raw), 1, "原文就是印的那行：{lines:?}");
+    let writes = r.alert_writes;
+    for s in [600, 1200] {
+        assert_eq!(r.at(s).alert, None, "第 {s} 秒同一則不重寫");
+    }
+    assert_eq!(r.alert_writes, writes);
+    r.on_path("2.1.347");
+    seed_passed(&r.paths, &program(&r.dir, "2.1.347"), "2.1.347", NOW);
+    let turn = r.at(1800);
+    assert_eq!(has(&turn.lines, "換到 Claude Code 2.1.347"), 1);
+    assert_eq!(turn.alert, Some(None), "換到驗過的就收");
+    assert_eq!(r.alert, None);
+}
+
+/// 提醒跟印不印分開算：同一個原因第二次出現時不再印，提醒照樣換回那個原因的原文。
+/// 拿掉 `want` 改成跟 `once` 一起（印了才開），這支在最後一段紅。
+#[test]
+fn alert_follows_the_reason_even_when_the_line_is_not_printed_again() {
+    let mut r = rig("alert-again", &["2.1.345"], "2.1.346", Then::Fail);
+    r.at(0);
+    r.settle(0);
+    let first = r.alert.clone().unwrap();
+    assert!(first.contains("2.1.346 沒過"), "{first}");
+    r.on_path("2.1.347");
+    r.at(600);
+    r.settle(600);
+    let second = r.alert.clone().unwrap();
+    assert!(second.contains("2.1.347 沒過"), "{second}");
+    r.on_path("2.1.346");
+    let turn = r.at(1200);
+    assert!(turn.lines.is_empty(), "印過了：{:?}", turn.lines);
+    assert_eq!(
+        r.alert.as_deref(),
+        Some(first.as_str()),
+        "提醒換回 2.1.346 那則"
+    );
+}
+
+/// 還沒驗、等再試的不動提醒（原文的分鐘數一直變，收起也收不住）；沒驗成 5 次與讀不到版本開。
+#[test]
+fn waiting_leaves_the_alert_alone_but_gave_up_and_unreadable_open_it() {
+    let mut r = rig("alert-wait", &["2.1.345"], "2.1.346", Then::NotVerified);
+    r.at(0);
+    r.settle(0);
+    r.at_now(600, NOW + HOUR / 2);
+    assert_eq!(
+        (r.alert.clone(), r.alert_writes),
+        (None, 0),
+        "還沒驗、等再試都不寫"
+    );
+    {
+        let held = take_lock_retrying(&r.paths);
+        let (mut rec, _) = read_record(&r.paths).unwrap();
+        rec.unverified.insert(
+            "2.1.346".to_string(),
+            Unverified {
+                tries: 5,
+                next_at: NOW - HOUR,
+            },
+        );
+        write_record(&held, &r.paths, &rec).unwrap();
+    }
+    r.at(1200);
+    assert!(
+        r.alert
+            .as_deref()
+            .unwrap()
+            .contains("沒驗成 5 次，不再自動試")
+    );
+    let bad = r.dir.join("v").join("bad");
+    std::fs::create_dir_all(&bad).unwrap();
+    worker_common::ready_script(&bad.join("claude"), "exit 3\n");
+    point(&r.link, &bad.join("claude"));
+    r.at(1800);
+    assert!(
+        r.alert
+            .as_deref()
+            .unwrap()
+            .contains("讀不到 Claude Code 的版本")
+    );
+}
+
+/// 背景驗當掉、驗完卻沒結果、紀錄讀不懂：各開一則。
+#[test]
+fn crash_no_result_and_unreadable_record_open_the_alert() {
+    let mut r = rig("alert-crash", &["2.1.345"], "2.1.346", Then::Panic);
+    r.at(0);
+    r.settle(0);
+    assert!(
+        r.alert
+            .as_deref()
+            .unwrap()
+            .contains("背景驗 Claude Code 2.1.346 當掉了")
+    );
+    let mut r = rig("alert-norec", &["2.1.345"], "2.1.346", Then::NoRecord);
+    r.at(0);
+    r.settle(0);
+    assert!(r.alert.as_deref().unwrap().contains("紀錄裡卻沒有結果"));
+    let mut r = rig("alert-badrec", &["2.1.345"], "2.1.346", Then::Pass);
+    std::fs::write(r.paths.record(), "{ 寫壞了").unwrap();
+    r.at(0);
+    assert!(
+        r.alert
+            .as_deref()
+            .unwrap()
+            .contains("先照舊用驗過的 2.1.345")
+    );
+}
+
+/// 退回上一個：開一則；之後看到「用正在用的」（就是退回的那份）不收，換到別版才收。
+#[test]
+fn fallback_opens_the_alert_until_another_version_is_used() {
+    let mut r = rig("alert-gone", &["2.1.344", "2.1.345"], "2.1.345", Then::Pass);
+    r.at(0);
+    std::fs::remove_dir_all(r.copy("2.1.345").parent().unwrap()).unwrap();
+    r.at(1);
+    let raw = r.alert.clone().unwrap();
+    assert!(raw.contains("退回上一個驗過的 2.1.344"), "{raw}");
+    r.on_path("2.1.344");
+    r.at(600);
+    assert_eq!(
+        r.alert.as_deref(),
+        Some(raw.as_str()),
+        "用的還是退回的那份：不收"
+    );
+    r.on_path("2.1.347");
+    seed_passed(&r.paths, &program(&r.dir, "2.1.347"), "2.1.347", NOW);
+    r.at(1200);
+    assert_eq!(r.alert, None, "換到別版才收");
 }
 
 // ---- 停 ----

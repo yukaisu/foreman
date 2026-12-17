@@ -188,7 +188,7 @@ fn number(n: &str) -> Result<i64, String> {
 
 /// 選做法：送出、照做了印選了哪個（選完讀一次那件的做法說明，讀不到只印代號）。
 fn pick(ctx: &Ctx, upgrade: i64, job: i64, choice: String, seen: i64) -> u8 {
-    let door = match Door::open(&ctx.db, cmd_job::clock()) {
+    let door = match Door::open_existing(&ctx.db, cmd_job::clock()) {
         Ok(d) => d,
         Err(e) => return report(ctx, &e),
     };
@@ -237,7 +237,7 @@ fn undo(ctx: &Ctx, upgrade: i64, job: i64, seen: i64, why: Words) -> u8 {
             _ => None,
         })
         .unwrap_or(false);
-    let door = match Door::open(&ctx.db, cmd_job::clock()) {
+    let door = match Door::open_existing(&ctx.db, cmd_job::clock()) {
         Ok(d) => d,
         Err(e) => return report(ctx, &e),
     };

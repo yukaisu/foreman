@@ -58,7 +58,7 @@ test('平常沒有系統橫條', () => {
 
 test('系統橫條五種條件各自出得來', () => {
   const stale = sysLines(view({ transport: 'down', snapshot: snap({ at: NOW - 3 * MIN }) }));
-  assert.deepEqual(stale.map((l) => [l.kind, l.bold, l.refresh]), [['stale', '資料停在 3 分鐘前。', true]]);
+  assert.deepEqual(stale.map((l) => [l.kind, l.bold, l.refresh]), [['stale', '連不上，資料停在 12/9 09:57（3 分鐘前）。', true]]);
   assert.deepEqual(kinds(view({ snapshot: snap({ buttons_open: false, buttons_off_raw: '還沒在終端機打開，或已經用指令關掉' }) })), ['buttons_off']);
   assert.deepEqual(kinds(view({ snapshot: snap({ upgrade_raw: '試跑沒過' }) })), ['upgrade']);
   const health = sysLines(view({ snapshot: snap({ health: [{ raw: '磁碟只剩 4%', since: NOW - 30 * MIN }] }) }));
@@ -82,7 +82,7 @@ test('按鈕沒開但沒給原因：只寫粗體那句', () => {
 
 test('後端的時間比現在晚：寫 0 分鐘，不寫負數', () => {
   const [line] = sysLines(view({ transport: 'down', snapshot: snap({ at: NOW + 2 * MIN }) }));
-  assert.equal(line.bold, '資料停在 0 分鐘前。');
+  assert.equal(line.bold, '連不上，資料停在 12/9 10:02（0 分鐘前）。');
 });
 
 test('一份資料都沒拿到：只出一行並寫原因', () => {
@@ -96,7 +96,7 @@ test('格式外的值不讓頁面當掉：提醒那筆不是物件就略過、�
   const lines = sysLines(view({ snapshot: snap({ health: [null, 'x', { raw: '磁碟只剩 4%', since: NOW }] }) }));
   assert.deepEqual(lines.map((l) => l.text), ['磁碟只剩 4%（0 分鐘前開始）']);
   const [stale] = sysLines(view({ transport: 'down', snapshot: snap({ at: '2026-12-09T07:00:00Z' }) }));
-  assert.equal(stale.bold, '資料停在 不知道多久前。');
+  assert.equal(stale.bold, '連不上，不知道資料停在幾點。');
 });
 
 test('每份假資料都畫得出系統橫條，trouble 有換版與提醒兩行、offline 寫 3 分鐘前', async () => {
@@ -105,7 +105,7 @@ test('每份假資料都畫得出系統橫條，trouble 有換版與提醒兩行
     const lines = sysLines({ transport: fx.transport, now: fx.now, snapshot: fx.snapshot, error: null, versionChanged: false });
     const want = { normal: [], unpaired: [], trouble: ['upgrade', 'health'], offline: ['stale'] }[name];
     assert.deepEqual(lines.map((l) => l.kind), want, name);
-    if (name === 'offline') assert.equal(lines[0].bold, '資料停在 3 分鐘前。');
+    if (name === 'offline') assert.match(lines[0].bold, /^連不上，資料停在 \d+\/\d+ \d\d:\d\d（3 分鐘前）。$/);
   }
 });
 
@@ -306,7 +306,7 @@ test('答完的那頁：沒答過也沒有答案的是跳過，寫「跳過，�
 
 test('連不上時頁頂那條補一句：會改東西的按鈕先不能按；提醒兩種帶 key 才收得起', () => {
   const lines = sysLines(view({ transport: 'down', snapshot: snap({ upgrade_raw: '換不過去', health: [{ raw: '磁碟快滿', since: NOW }] }) }));
-  assert.ok(lines.find((l) => l.kind === 'stale').text.endsWith('會改東西的按鈕先不能按，看東西照常。'));
+  assert.ok(lines.find((l) => l.kind === 'stale').text.includes('會改東西的按鈕先不能按，看東西照常。'));
   assert.deepEqual(lines.filter((l) => l.key).map((l) => l.key), ['upgrade:換不過去', 'health:磁碟快滿']);
 });
 
@@ -358,6 +358,14 @@ test('被擋住的在做那件，第二行寫擋住的原因', async () => {
   assert.equal(sentence(free, 'working', { tz: TZ }), '在改檔');
   // 只管在做那組：在等的照舊寫在等什麼。
   assert.notEqual(sentence(blocked, 'waiting', { tz: TZ }), raw);
+});
+
+test('連不上那行寫停在幾點（照給的時區）、幾分鐘前，與去哪看原因（控制程式停了或連線斷了兩種都寫）', () => {
+  const [line] = sysLines(view({ transport: 'down', snapshot: snap({ at: NOW - 5 * MIN }) }));
+  assert.equal(line.bold, '連不上，資料停在 12/9 09:55（5 分鐘前）。');
+  assert.equal(line.text, '剛才那段時間按的鈕可能沒送到。會改東西的按鈕先不能按，看東西照常。控制程式可能停了，看原因：在終端機下 systemctl --user status foreman；你從別台連進來的話，也可能是那條連線斷了。');
+  const [utc] = sysLines(view({ transport: 'down', snapshot: snap({ at: NOW - 5 * MIN }) }), 'UTC');
+  assert.equal(utc.bold, '連不上，資料停在 12/9 01:55（5 分鐘前）。');
 });
 
 // ---- 檢查結果的結論與摘要黃字 ----

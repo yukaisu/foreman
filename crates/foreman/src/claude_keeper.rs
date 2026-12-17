@@ -8,6 +8,10 @@
 //! - 背景驗同時最多一條；它拿著紀錄的鎖驗完整輪，跟人手動跑的 `claude-check` 互擋（後到的回「另一個在跑」）。
 //! - 不用候選的原因，同一種、同一版只印一次（`said`），開場 `pin` 印過的也算：不然每 10 分鐘重印一次。
 //! - 版本紀錄讀不懂、被刪掉、或有人手動重驗正在用的那版沒驗成時，正在用的那份檔還在就繼續用它（見 `look`）。
+//! - 頁頂提醒（`Turn::alert`，呼叫的一方寫進資料檔）每次看版本照判斷結果算，跟印不印那行分開：印的只印一次，
+//!   提醒要一直開著到原因解除（換到驗過的版本）。新版沒過、沒驗成、紀錄讀不懂、背景驗當掉或沒結果、退回上一個時開；
+//!   用的是驗過的最新版時收；還沒驗、等再試（原文有分鐘數，一直換，收起也收不住）與停下（整支停了，頁頂已經是連不上）不動。
+//!   沒給 7 天那道擋不驗的那種也不動：頁頂已經有起 AI 前那幾關的那則（`worker::gate`）。
 //!
 //! 刻意不處理：
 //! - 開場在 PATH 找到的 `claude` 之後搬到別的位置（例如改用另一種安裝方式），開著時看不到，要重開控制程式。
@@ -63,12 +67,14 @@ impl Verify for Real {
     }
 }
 
-/// 開場 `pin` 交給 `Keeper` 的：挑到的那一份、讀過版本的 `Detector`（捷徑沒變就不再跑 `--version`）、印過的原因（`said_key`）。
+/// 開場 `pin` 交給 `Keeper` 的：挑到的那一份、讀過版本的 `Detector`（捷徑沒變就不再跑 `--version`）、印過的原因（`said_key`）、
+/// 照開場的判斷算的頁頂提醒（意思同 `Turn::alert`；呼叫的一方拿到寫入權後寫）。
 #[derive(Debug)]
 pub struct Pinned {
     pub using: Passed,
     pub detector: Detector,
     pub said: BTreeSet<String>,
+    pub alert: Option<Option<String>>,
 }
 
 /// 一輪 `round` 的結果：要印的行（呼叫的一方印，測試拿得到），與要停時的結束碼和原因（原因印到錯誤輸出）。
@@ -76,6 +82,9 @@ pub struct Pinned {
 pub struct Turn {
     pub lines: Vec<String>,
     pub exit: Option<(u8, String)>,
+    /// 升版檢查那則提醒（`store::ALERT_CLAUDE_CHECK`）：`Some(Some(原文))` 開著、`Some(None)` 收掉、`None` 不動。
+    /// 跟上次交出去的一樣時是 `None`：同一則不每輪重寫。
+    pub alert: Option<Option<String>>,
 }
 
 /// 控制程式開著時管 Claude Code 版本的那一塊（見檔頭）。
@@ -98,6 +107,10 @@ pub struct Keeper<V: Verify> {
     skip: BTreeSet<String>,
     /// 剛驗完（結果不是「另一個在跑」）的版本：只在收完後的下一次看版本用一次。
     done: Option<String>,
+    /// 上次交出去的提醒（意思同 `Turn::alert`）；`None` 是還沒交過。
+    shown: Option<Option<String>>,
+    /// 退回上一個驗過的之後還沒換到別版：這段期間看到「用正在用的」不收退回那則提醒。
+    fell_back: bool,
     /// 叫背景驗停：不用主程式的 `stop`，巡查也會因為 78 或寫入停了而結束，那時 `stop` 不是真的；`finish` 統一設。
     bg_stop: Arc<AtomicBool>,
     verify: V,
@@ -123,6 +136,8 @@ impl<V: Verify> Keeper<V> {
             next_look: None,
             job: None,
             said: pinned.said,
+            shown: pinned.alert,
+            fell_back: false,
             skip: BTreeSet::new(),
             done: None,
             bg_stop: Arc::new(AtomicBool::new(false)),
@@ -203,13 +218,11 @@ impl<V: Verify> Keeper<V> {
                     .unwrap_or(&why)
                     .to_string();
                 if here {
-                    self.once(
-                        format!("record {why}"),
-                        format!(
-                            "{why}：先照舊用驗過的 {v}；修好或刪掉紀錄之前不換版、也不在背景驗"
-                        ),
-                        turn,
+                    let line = format!(
+                        "{why}：先照舊用驗過的 {v}；修好或刪掉紀錄之前不換版、也不在背景驗"
                     );
+                    self.once(format!("record {why}"), line.clone(), turn);
+                    self.want(Some(line), turn);
                 } else {
                     turn.exit = Some((
                         exit::CLAUDE_UNTESTED,
@@ -231,13 +244,20 @@ impl<V: Verify> Keeper<V> {
         let action = claude_versions::decide(&record, &candidate, now, Some(&v), &present);
         let cmd = check_cmd(&self.program);
         match action {
-            Action::Use(p) if p.version == v => self.using = p,
+            Action::Use(p) if p.version == v => {
+                self.using = p;
+                if !self.fell_back {
+                    self.want(None, turn);
+                }
+            }
             Action::Use(p) => {
                 let line = format!(
                     "換到 Claude Code {}：之後新派的工人用它；已經在跑的工人照舊用 {v} 做完",
                     p.version
                 );
                 self.switch(p, line, turn);
+                self.fell_back = false;
+                self.want(None, turn);
             }
             Action::Fallback { gone, to } => {
                 let what = if manual_failed {
@@ -249,7 +269,9 @@ impl<V: Verify> Keeper<V> {
                     "正在用的 Claude Code {gone} {what}：退回上一個驗過的 {}，之後新派的工人用它",
                     to.version
                 );
-                self.switch(to, line, turn);
+                self.switch(to, line.clone(), turn);
+                self.fell_back = true;
+                self.want(Some(line), turn);
             }
             Action::Keep {
                 why: Why::NotChecked { version },
@@ -262,9 +284,11 @@ impl<V: Verify> Keeper<V> {
                 // 剛驗完、紀錄裡卻還是沒驗過（讀不到複製那份的版本號、過了卻寫不進紀錄）：再起只會一樣，
                 // 而且每一輪都會再起一條、白用額度。這次開著不再驗，交給人。
                 if done.as_deref() == Some(version.as_str()) {
-                    turn.lines.push(format!(
+                    let line = format!(
                         "背景驗 Claude Code {version} 結束了，紀錄裡卻沒有結果（原因看上面「驗 …」那幾行）：先用驗過的 {v}，這次開著不再驗這一版；要驗手動跑 {cmd}"
-                    ));
+                    );
+                    turn.lines.push(line.clone());
+                    self.want(Some(line), turn);
                     self.skip.insert(version);
                     return;
                 }
@@ -285,7 +309,11 @@ impl<V: Verify> Keeper<V> {
                 self.once(said_key(&why), why_text(&why, &cmd, Some(&v)), turn);
             }
             Action::Keep { why, .. } => {
-                self.once(said_key(&why), why_text(&why, &cmd, Some(&v)), turn);
+                let line = why_text(&why, &cmd, Some(&v));
+                if let Some(open) = alert_for(&why, &line) {
+                    self.want(open, turn);
+                }
+                self.once(said_key(&why), line, turn);
             }
             Action::Stop(Why::AllGone { gone }) => {
                 let why = if manual_failed {
@@ -334,10 +362,12 @@ impl<V: Verify> Keeper<V> {
 
     /// 背景驗當掉了：記下這一版不再驗、印一次；拿得到鎖就收掉它留下的驗的工人（拿不到就留給下次開場）。
     fn crash(&mut self, version: String, turn: &mut Turn) {
-        turn.lines.push(format!(
+        let line = format!(
             "背景驗 Claude Code {version} 當掉了（foreman 自己的程式出錯，請回報）：這次開著不再驗這一版；要驗手動跑 {}",
             check_cmd(&self.program)
-        ));
+        );
+        turn.lines.push(line.clone());
+        self.want(Some(line), turn);
         if let Ok(lock) = claude_versions::take_lock(&self.paths)
             && let Err(why) = sweep_leftovers(&lock, &self.paths)
         {
@@ -346,10 +376,27 @@ impl<V: Verify> Keeper<V> {
         self.skip.insert(version);
     }
 
+    /// 提醒要變成 `open`（`Some(原文)` 開、`None` 收）：跟上次交出去的不一樣才放進這一輪。
+    fn want(&mut self, open: Option<String>, turn: &mut Turn) {
+        if self.shown.as_ref() != Some(&open) {
+            self.shown = Some(open.clone());
+            turn.alert = Some(open);
+        }
+    }
+
     fn once(&mut self, key: String, line: String, turn: &mut Turn) {
         if self.said.insert(key) {
             turn.lines.push(line);
         }
+    }
+}
+
+/// 「不換」或停下的原因對頁頂提醒的影響（意思同 `Turn::alert`）：沒過、沒驗成、讀不到版本開，原文就是印的那行；
+/// 還沒驗、等再試不動（分鐘數一直變）；停下不動（整支停了）。開場 `pin` 也用這張表。
+pub fn alert_for(why: &Why, line: &str) -> Option<Option<String>> {
+    match why {
+        Why::Failed(_) | Why::GaveUp { .. } | Why::Unreadable(_) => Some(Some(line.to_string())),
+        Why::NotChecked { .. } | Why::Waiting { .. } | Why::AllGone { .. } => None,
     }
 }
 
