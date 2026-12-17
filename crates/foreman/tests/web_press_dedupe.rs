@@ -1,0 +1,145 @@
+//! 防連按：同一份送出內容，上一筆還在做就等它的結果；成功後 5 秒內再送回同一個結果；失敗的不記；
+//! 同一件有別的寫入就作廢。時間全由測試傳，不睡。
+//!
+//! 邊界：只測 `press/dedupe.rs` 這一層；接到 HTTP、兩筆並行只寫一次見 `web_press_http.rs`。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use foreman::web::press::dedupe::{Dedupe, Enter, KEEP_MS, Key, wait};
+use serde_json::{Value, json};
+
+const T: i64 = 1_796_774_400_000;
+
+fn sent(button: &str, job: i64, version: i64) -> Value {
+    json!({"format": 4, "button": button, "action": "job_retry", "job": job, "version": version, "check": null, "input": null})
+}
+
+fn key(button: &str, job: i64, version: i64) -> Key {
+    Key::of(&sent(button, job, version))
+}
+
+/// 做一次、成功、記下寫完後的版本號；回那筆的回應。
+fn done(d: &Dedupe, k: Key, at: i64, version: Option<i64>) -> Value {
+    let Enter::Go(t) = d.enter(k, at) else {
+        panic!("第一次要照常做");
+    };
+    let reply = json!({"ok": true, "n": at});
+    d.finish(t, &reply, Some(version), at);
+    reply
+}
+
+fn goes(d: &Dedupe, k: Key, at: i64) -> bool {
+    matches!(d.enter(k, at), Enter::Go(_))
+}
+
+#[test]
+fn same_body_while_running_waits_for_the_same_reply() {
+    let d = Dedupe::new();
+    let Enter::Go(t) = d.enter(key("B21", 1, 3), T) else {
+        panic!()
+    };
+    let Enter::Wait(rx) = d.enter(key("B21", 1, 3), T + 10) else {
+        panic!("還在做的那筆，第二下要等它")
+    };
+    let reply = json!({"ok": true, "job": {"version": 4}});
+    d.finish(t, &reply, Some(Some(4)), T + 20);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    assert_eq!(rt.block_on(wait(rx)), Some(reply));
+}
+
+#[test]
+fn a_dropped_ticket_does_not_block_the_next_press() {
+    let d = Dedupe::new();
+    let Enter::Go(t) = d.enter(key("B21", 1, 3), T) else {
+        panic!()
+    };
+    let Enter::Wait(rx) = d.enter(key("B21", 1, 3), T) else {
+        panic!()
+    };
+    drop(t); // 做到一半當掉
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    assert_eq!(rt.block_on(wait(rx)), None);
+    assert!(goes(&d, key("B21", 1, 3), T + 1), "當掉的那筆不擋下一次");
+}
+
+/// 拿掉「記 5 秒」或改成別的長度，這支會紅。
+#[test]
+fn success_is_kept_for_five_seconds() {
+    let d = Dedupe::new();
+    let reply = done(&d, key("B21", 1, 3), T, Some(4));
+    assert_eq!(KEEP_MS, 5_000);
+    match d.enter(key("B21", 1, 3), T + 4_900) {
+        Enter::Again(r) => assert_eq!(r, reply, "回上次的結果"),
+        _ => panic!("4.9 秒內再送要回上次的結果"),
+    }
+    assert!(goes(&d, key("B21", 1, 3), T + 5_100), "5.1 秒後照常處理");
+}
+
+#[test]
+fn failures_are_not_kept() {
+    let d = Dedupe::new();
+    let Enter::Go(t) = d.enter(key("B21", 1, 3), T) else {
+        panic!()
+    };
+    d.finish(t, &json!({"ok": false, "error": "stale"}), None, T);
+    assert!(goes(&d, key("B21", 1, 3), T + 1), "失敗後馬上再送照常處理");
+}
+
+#[test]
+fn another_button_on_the_same_job_clears_it() {
+    let d = Dedupe::new();
+    done(&d, key("B21", 1, 3), T, Some(4));
+    done(&d, key("B21", 2, 3), T, Some(4));
+    // 〔重新開始〕這種版本號不變的成功也算。
+    done(&d, key("B34", 1, 3), T + 100, Some(3));
+    assert!(
+        goes(&d, key("B21", 1, 3), T + 200),
+        "同一件別的按鈕成功了，要重新判斷"
+    );
+    assert!(
+        matches!(d.enter(key("B21", 2, 3), T + 200), Enter::Again(_)),
+        "別件的不受影響"
+    );
+}
+
+#[test]
+fn newer_version_clears_but_bookkeeping_does_not() {
+    let d = Dedupe::new();
+    done(&d, key("B21", 1, 3), T, Some(4));
+    // 自己那次寫入發的通知（版本號等於記下的）、AI 在不在翻面（版本號不變）都不清。
+    d.changed(1, 4);
+    assert!(matches!(d.enter(key("B21", 1, 3), T + 1), Enter::Again(_)));
+    d.changed(2, 9);
+    assert!(matches!(d.enter(key("B21", 1, 3), T + 2), Enter::Again(_)));
+    d.changed(1, 5);
+    assert!(
+        goes(&d, key("B21", 1, 3), T + 3),
+        "這件變成更新的版本，要重新判斷"
+    );
+}
+
+#[test]
+fn key_ignores_field_order_and_other_fields() {
+    let a = json!({"button": "B18", "action": "mockup_comment", "job": 5, "version": 2, "check": {"mockup": "1:aa"}, "input": {"text": "字大一點"}});
+    let b: Value = serde_json::from_str(r#"{"input": {"text": "字大一點"}, "check": {"mockup": "1:aa"}, "version": 2, "job": 5, "action": "mockup_comment", "button": "B18", "format": 4}"#).unwrap();
+    assert_eq!(Key::of(&a), Key::of(&b));
+    let mut c = a.clone();
+    c["input"]["text"] = json!("字小一點");
+    assert_ne!(Key::of(&a), Key::of(&c), "填的字不同算不同次");
+}
+
+/// 寫完到交回結果中間，這件又被寫了一版：那次成功不記，5 秒內再送要重新判斷（不然拿到舊的成功）。
+#[test]
+fn a_write_that_was_overtaken_before_finishing_is_not_kept() {
+    let d = Dedupe::new();
+    let Enter::Go(t) = d.enter(key("B21", 1, 3), T) else {
+        panic!()
+    };
+    d.changed(1, 4); // 自己那次寫入
+    d.changed(1, 5); // 交回之前 AI 又推了一版
+    d.finish(t, &json!({"ok": true}), Some(Some(4)), T + 10);
+    assert!(goes(&d, key("B21", 1, 3), T + 20), "被超過的成功不記");
+}

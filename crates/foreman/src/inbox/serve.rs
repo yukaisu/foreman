@@ -294,6 +294,7 @@ fn to_store(ask: Ask, h: &Handle, pairing: &Pairing) -> Result<Answer, StoreErro
             job,
             mv,
             actor: cli(seen),
+            grasp: None,
         }),
         Ask::Approve { job, run, seen } => h.apply(act(job, Event::Approve { run }, seen)),
         Ask::Reject {

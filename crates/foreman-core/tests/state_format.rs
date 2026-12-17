@@ -3,7 +3,7 @@
 //! 這裡寫死的字串一變，等於改了資料檔結構——已經存在資料檔裡的舊資料會讀不回來。
 //!
 //! 邊界：八種狀態、六種等你的原因各一件（一張表跑一個迴圈），外加一件各欄位都有值的工作；
-//! `Note` 27 種、`Skip` 2 種、`Effect` 3 種各一件（另一張表）。
+//! `Note` 28 種、`Skip` 2 種、`Effect` 3 種各一件（另一張表）。
 //! 轉成 JSON 要等於寫死的字串、轉回來要等於原本那件；多一個欄位、少一個欄位、不認得的種類都要拒絕。
 //! 例外：工作的 `lost`（每一格連續幾次工人不見）與 `criteria`（完成條件）是後來加的，舊資料沒有，
 //! 所以少了照樣讀得進來、空的時候不寫出來（`lost_may_be_missing_and_is_left_out_when_empty`、
@@ -503,6 +503,13 @@ fn note_cases() -> Vec<(Note, &'static str)> {
             },
             r#"{"kind":"judged","step":3,"run":6,"version":2,"met":1,"not_met":0,"cant_tell":1}"#,
         ),
+        (
+            Note::RiskSet {
+                from: "low".into(),
+                to: "high".into(),
+            },
+            r#"{"kind":"risk_set","from":"low","to":"high"}"#,
+        ),
     ]
 }
 
@@ -568,6 +575,7 @@ fn note_index(note: &Note) -> usize {
         Note::CriteriaChanged { .. } => 24,
         Note::Judged { .. } => 25,
         Note::QuotaHit { .. } => 26,
+        Note::RiskSet { .. } => 27,
     }
 }
 
@@ -618,7 +626,7 @@ fn every_note_and_effect_has_a_pinned_form() {
         .collect();
     let effect_kinds: std::collections::BTreeSet<usize> =
         effects.iter().map(|(e, _)| effect_index(e)).collect();
-    assert_eq!(kinds.len(), 27, "表裡缺了某種歷史");
+    assert_eq!(kinds.len(), 28, "表裡缺了某種歷史");
     assert_eq!(skips.len(), 2, "表裡缺了某種跳過原因");
     assert_eq!(effect_kinds.len(), 3, "表裡缺了某種要做的事");
     println!(

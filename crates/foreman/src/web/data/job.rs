@@ -4,7 +4,8 @@ use super::extra::Extra;
 use super::sort;
 use crate::store::read::ai_of;
 use crate::store::snap::{Head, Side};
-use crate::store::{JobId, Millis, Read, Readable, Unreadable};
+use crate::store::{AiNow, JobId, Millis, Read, Readable, Unreadable, You};
+use crate::web::press::table::{self, Seen};
 use crate::worker::gate::Blocked;
 use foreman_core::decide::{Status, Why};
 use foreman_core::needs_you::{Waiting, YouNeed, touches_ui};
@@ -114,8 +115,8 @@ pub fn one(
 ) -> Value {
     let s = Stored::new(read);
     let live = match read {
-        Read::Ok(r) => readable(r, side, extra, heads, now, blocked),
-        Read::Unreadable(u) => unreadable(u, side, now),
+        Read::Ok(r) => readable(read, r, side, extra, heads, now, blocked),
+        Read::Unreadable(u) => unreadable(read, u, side, now),
     };
     let grant = |what: &str| side.grants.iter().find(|(w, _)| w == what).map(|g| g.1);
     let merged_in: Vec<Value> = side
@@ -200,7 +201,55 @@ fn snooze(side: &Side, changed_at: Millis, now: Millis) -> Value {
     }
 }
 
-fn unreadable(u: &Unreadable, side: &Side, now: Millis) -> Live {
+/// 按鈕判斷時看的這件：畫面落在哪一組、看得到的等你，跟組這一筆同一份算法（按鈕送出那邊也用它）。
+pub fn seen<'a>(read: &'a Read, side: &'a Side, now: Millis) -> Seen<'a> {
+    match read {
+        Read::Ok(r) => {
+            let v = view(r, side, now);
+            Seen {
+                read,
+                side,
+                state: v.state,
+                you: v.you,
+            }
+        }
+        Read::Unreadable(_) => Seen {
+            read,
+            side,
+            state: Some("failed"),
+            you: None,
+        },
+    }
+}
+
+/// 讀得出來的一件從狀態算的那幾樣。
+struct View<'a> {
+    ai: AiNow,
+    changed_at: Millis,
+    snooze: Value,
+    state: Option<&'static str>,
+    you: Option<&'a You>,
+}
+
+fn view<'a>(r: &'a Readable, side: &Side, now: Millis) -> View<'a> {
+    let ai = ai_of(r, side.open_run.as_ref(), now);
+    let changed_at = r.row.updated_at.max(ai.since.unwrap_or(0));
+    let snooze = snooze(side, changed_at, now);
+    let state = sort::state(r, ai.running, !snooze.is_null());
+    let you = r
+        .you
+        .as_ref()
+        .filter(|_| matches!(state, Some("needs_you" | "snoozed" | "failed")));
+    View {
+        ai,
+        changed_at,
+        snooze,
+        state,
+        you,
+    }
+}
+
+fn unreadable(read: &Read, u: &Unreadable, side: &Side, now: Millis) -> Live {
     Live {
         changed_at: u.updated_at,
         state: Some("failed"),
@@ -217,16 +266,13 @@ fn unreadable(u: &Unreadable, side: &Side, now: Millis) -> Live {
         progress: Value::Null,
         touches_ui: None,
         waiting_start: false,
-        buttons: json!({ "B23": drop_button() }),
+        // 能不能按照按鈕處理表算，跟按下去走同一個判斷。
+        buttons: table::buttons(&seen(read, side, now)),
     }
 }
 
-/// 〔放棄〕還沒接上：格式說明規定這幾種卡住的一定要畫它，先畫成停用。
-fn drop_button() -> Value {
-    json!({"can": false, "why": "not_wired"})
-}
-
 fn readable(
+    read: &Read,
     r: &Readable,
     side: &Side,
     extra: &Extra,
@@ -234,7 +280,13 @@ fn readable(
     now: Millis,
     blocked: Option<&Blocked>,
 ) -> Live {
-    let ai = ai_of(r, side.open_run.as_ref(), now);
+    let View {
+        ai,
+        changed_at,
+        snooze,
+        state,
+        you,
+    } = view(r, side, now);
     // 被擋只對「在跑、還沒交給工人」的成立（看工人的那一塊只留這種）；巡查一輪才換一次，這中間工人起了就不算。
     let blocked = blocked
         .filter(|_| ai.running != Some(true) && matches!(r.row.job.status, Status::Running { .. }))
@@ -242,17 +294,14 @@ fn readable(
             Value::Null,
             |b| json!({"why": b.why.code(), "until": b.until, "raw": b.raw}),
         );
-    let changed_at = r.row.updated_at.max(ai.since.unwrap_or(0));
-    let snooze = snooze(side, changed_at, now);
-    let state = sort::state(r, ai.running, !snooze.is_null());
-    let you = r
-        .you
-        .as_ref()
-        .filter(|_| matches!(state, Some("needs_you" | "snoozed" | "failed")));
-    let mut buttons = json!({"B10": {"can": true}});
-    if you.is_some_and(|y| y.need.other().is_some()) {
-        buttons["B23"] = drop_button();
-    }
+    // 能不能按照按鈕處理表算，跟按下去走同一個判斷。
+    let mut buttons = table::buttons(&Seen {
+        read,
+        side,
+        state,
+        you,
+    });
+    buttons["B10"] = json!({"can": true});
     Live {
         changed_at,
         state,

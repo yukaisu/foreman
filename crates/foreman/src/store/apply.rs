@@ -46,11 +46,13 @@
 //!   跟寫入同一筆交易。控制程式自己與 AI 交的結果都改不了條件；拿掉 `tests/job_criteria.rs` 程式送那列會紅。
 //!   改條件不動狀態，所以不收尾在跑的那一次執行。
 
+use super::risk::{self, RiskSet};
 use super::said::{Said, checks_words_of};
 use super::{
-    Act, Actor, Applied, BLANK, Brief, By, Changed, CheckResult, Edit, EditAct, EffectId,
-    ITEM_OUTCOMES, JobId, Millis, Move, MoveAct, NewJob, Opening, PickAct, SWITCH_HOWS, StoreError,
-    SwitchAct, SwitchBack, SwitchHow, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeWrite, Words,
+    Act, Actor, Applied, BLANK, Brief, By, Changed, Check, CheckResult, Edit, EditAct, EffectId,
+    Grasp, ITEM_OUTCOMES, JobId, Millis, Move, MoveAct, NewJob, Opening, PickAct, RiskAct,
+    SWITCH_HOWS, StoreError, SwitchAct, SwitchBack, SwitchHow, UPGRADE_TABLE, UndoAct, UpgradeDone,
+    UpgradeWrite, Words,
 };
 use foreman_core::criteria::Report;
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
@@ -98,6 +100,8 @@ struct Change {
     fingerprint: Option<String>,
     /// 換版時「從何時開始等你」照給的寫；`None` 照狀態算（停下等你寫現在，其他清掉）。
     waiting_since: Option<Option<Millis>>,
+    /// 懂多少、要懂到多深；`None` 不改。
+    grasp: Option<Grasp>,
 }
 
 /// 收尾一次執行要寫的東西。
@@ -128,6 +132,17 @@ pub(super) fn apply(conn: &mut Connection, now: Millis, act: &Act) -> Result<App
 /// `apply` 寫進外面開好的交易、不提交：改版工作的寫入把格子的結果跟它要記的東西放同一筆。
 fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreError> {
     let row = load(tx, act.job)?;
+    // 人看到的那一份（計畫、示意圖、PR 那一版）跟現在的不一樣：他同意的不是現在這份，什麼都不寫。
+    // 跟寫入同一筆交易比，中間那一瞬間 AI 交了新版也擋得到。拿掉 tests/store_press_check.rs「版本號一樣、指紋不同」會紅。
+    if let Some(check) = &act.check
+        && !seen_same(tx, act.job, check)?
+    {
+        return Err(StoreError::Stale {
+            job: act.job,
+            current: row.version,
+            seen: act.actor.seen().unwrap_or(row.version),
+        });
+    }
     let computed = match act.event {
         // 巡查送的開始：等開始、能往下走、要等的都好了才收；檢查跟寫入同一筆交易。
         Event::Start if act.actor == Actor::Program => {
@@ -169,7 +184,52 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     if let (Some(said), Some(closed)) = (&act.said, closed) {
         write_said(tx, now, (act.job, &row.fingerprint), closed, said)?;
     }
+    // 按〔合併〕收下了：同一筆記下你同意的是哪一版，之後又推新的就不照這次的同意合
+    // （拿掉 tests/store_press_check.rs「合併後記下的那一版」會紅）。
+    if let Some(Check::Pr {
+        head: Some(head),
+        approve: true,
+        ..
+    }) = &act.check
+    {
+        tx.execute(
+            "UPDATE prs SET approved_head = ?1, approved_at = ?2 WHERE job_id = ?3",
+            params![head, now, act.job],
+        )?;
+    }
     Ok(applied)
+}
+
+/// 人看到的那一份跟資料檔現在的一樣嗎。文字照網頁看得到的那份比（`read::shown_shas`，跟面板同一句 SQL）。
+fn seen_same(tx: &Transaction, job: JobId, check: &Check) -> Result<bool, StoreError> {
+    Ok(match check {
+        Check::Texts(seen) => {
+            let now = super::read::shown_shas(tx, &[job])?
+                .remove(&job)
+                .unwrap_or_default();
+            seen.iter().all(|(kind, sha)| now.get(kind) == sha.as_ref())
+        }
+        Check::Mockup { n, sha } => {
+            let last: Option<(i64, String)> = tx
+                .query_row(
+                    "SELECT n, sha FROM mockups WHERE job_id = ?1 ORDER BY n DESC LIMIT 1",
+                    [job],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            last.is_some_and(|(m, s)| m == *n && s == *sha)
+        }
+        Check::Pr { number, head, .. } => {
+            let pr: Option<(i64, String)> = tx
+                .query_row(
+                    "SELECT number, head FROM prs WHERE job_id = ?1",
+                    [job],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            pr.is_some_and(|(m, h)| m == *number && head.as_ref().is_none_or(|want| *want == h))
+        }
+    })
 }
 
 /// `apply` 收下的事寫回原本的去處與按過開始（照表走不改去處）。
@@ -188,6 +248,7 @@ fn change_of(row: &Loaded, (d, close): (Decision, Option<Close>)) -> Change {
         close,
         fingerprint: None,
         waiting_since: None,
+        grasp: None,
     }
 }
 
@@ -219,8 +280,73 @@ pub(super) fn move_job(
 ) -> Result<Applied, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let row = load(&tx, act.job)?;
-    let computed = plan_move(&tx, now, &row, &act.mv);
+    // 懂多少、要懂到多深跟去處同一筆寫（只存，不影響怎麼走）。
+    let computed = plan_move(&tx, now, &row, &act.mv).map(|c| Change {
+        grasp: act.grasp.clone(),
+        ..c
+    });
     commit(tx, now, act.job, act.actor, &row, computed)
+}
+
+/// 方向確認那一關改風險。跟 `move_job` 一樣：讀出 → 算 → 比版本號 → 寫，一筆交易。
+/// 准不准改只問 `risk::risk_may`，判斷跟寫入在同一個函式同一筆交易：從哪個入口送都擋
+/// （拿掉 tests/store_press_check.rs 從寫入那層直接送的幾列會紅）。
+pub(super) fn set_risk(
+    conn: &mut Connection,
+    now: Millis,
+    act: &RiskAct,
+) -> Result<Applied, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let row = load(&tx, act.job)?;
+    let computed = plan_risk(&tx, &row, act);
+    commit(tx, now, act.job, act.actor, &row, computed)
+}
+
+fn plan_risk(tx: &Transaction, row: &Loaded, act: &RiskAct) -> Result<Change, StoreError> {
+    let (table, mut job) = thaw(tx, row)?;
+    let last = last_risk_set(tx, row.id)?;
+    risk::risk_may(&table, &job, last.as_ref(), act.actor.by(), act.raise)
+        .map_err(StoreError::Refused)?;
+    let (from, to) = if act.raise {
+        (risk::LOW, risk::HIGH)
+    } else {
+        (risk::HIGH, risk::LOW)
+    };
+    job.facts
+        .insert(risk::RISK.to_string(), Value::Str(to.to_string()));
+    Ok(Change {
+        state: Some(job),
+        place: row.place,
+        place_since: row.place_since,
+        started: row.started,
+        dropped_reason: None,
+        merged_into: None,
+        title: None,
+        stream: None,
+        notes: vec![Note::RiskSet {
+            from: from.to_string(),
+            to: to.to_string(),
+        }],
+        effects: Vec::new(),
+        close: None,
+        fingerprint: None,
+        // 還停在同一關：「從何時開始等你」照原樣留。
+        waiting_since: Some(row.waiting_since),
+        grasp: None,
+    })
+}
+
+/// 歷史最後一筆改風險的紀錄；沒有回 `None`。讀不懂的那筆（只有手改的資料）當成沒有。
+pub(super) fn last_risk_set(conn: &Connection, job: JobId) -> Result<Option<RiskSet>, StoreError> {
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT actor, note FROM history WHERE job_id = ?1 AND kind = 'risk_set' \
+             ORDER BY seq DESC LIMIT 1",
+            [job],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(row.and_then(|(actor, note)| risk::from_history(&actor, &note)))
 }
 
 /// 改標題、主線。跟 `move_job` 一樣：讀出 → 算 → 比版本號 → 寫，一筆交易；狀態讀不回來的在 `commit` 回 `BadState`。
@@ -274,6 +400,7 @@ fn plan_edit(row: &Loaded, edit: &Edit) -> Result<Change, StoreError> {
         close: None,
         fingerprint: None,
         waiting_since: None,
+        grasp: None,
     })
 }
 
@@ -599,6 +726,7 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<C
                 close: None,
                 fingerprint: None,
                 waiting_since: None,
+                grasp: None,
             };
             // 移出本週等於停下：在跑的 AI 叫停，狀態記成被停掉，那一次執行收尾成被移出本週。
             if row.place == Place::ThisWeek && matches!(job.status, Status::Running { .. }) {
@@ -631,6 +759,7 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<C
                 close: None,
                 fingerprint: None,
                 waiting_since: None,
+                grasp: None,
             };
             // 〔開始〕按在各種狀態上做什麼（web/format/README.md「〔開始〕（B33）按了各狀態會怎樣」）。
             let d = match job.status {
@@ -700,6 +829,7 @@ fn drop_change(
         close,
         fingerprint: None,
         waiting_since: None,
+        grasp: None,
     })
 }
 
@@ -771,7 +901,8 @@ fn write(
          waiting_since = CASE WHEN ?1 IS NULL THEN waiting_since ELSE ?2 END, \
          place = ?3, place_since = ?4, started = ?5, version = version + 1, updated_at = ?6, \
          dropped_reason = coalesce(?9, dropped_reason), merged_into = coalesce(?10, merged_into), \
-         title = coalesce(?11, title), stream = CASE WHEN ?12 THEN ?13 ELSE stream END \
+         title = coalesce(?11, title), stream = CASE WHEN ?12 THEN ?13 ELSE stream END, \
+         know = coalesce(?15, know), depth = coalesce(?16, depth) \
          WHERE id = ?7 AND version = ?8{no_fp}"
     );
     let changed = tx.execute(
@@ -790,7 +921,9 @@ fn write(
             c.title,
             c.stream.is_some(),
             c.stream.flatten(),
-            c.fingerprint
+            c.fingerprint,
+            c.grasp.as_ref().map(Grasp::know),
+            c.grasp.as_ref().map(Grasp::depth)
         ],
     )?;
     if changed != 1 {
@@ -1153,6 +1286,7 @@ fn switch_in(tx: &Transaction, now: Millis, act: &SwitchAct) -> Result<(Applied,
         close: None,
         fingerprint: Some(to_fp.clone()),
         waiting_since: keep_waiting,
+        grasp: None,
     };
     let actor = actor_of(act.by, act.seen);
     let (version, place, started) =
@@ -1432,6 +1566,7 @@ fn put_back(
         close: p.close,
         fingerprint: Some(p.from_fp.to_string()),
         waiting_since: Some(p.waiting_since),
+        grasp: None,
     };
     let stale = StoreError::Stale {
         job: row.id,

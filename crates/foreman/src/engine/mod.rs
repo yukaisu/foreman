@@ -882,6 +882,7 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
                     reason: reason.clone(),
                 },
                 actor: Actor::Program,
+                grasp: None,
             };
             match self.store.move_job(act) {
                 // 列出之後自己結束了：算已經結束。

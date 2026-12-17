@@ -1,0 +1,471 @@
+//! 新首頁的按鈕對真的控制程式按：起 `foreman run --ai fake`，用走流程小表（`fixtures/web-flow/`）開工作，
+//! 從網頁後端送按鈕，看工作真的往下走。
+//!
+//! - 方向確認 → 示意圖（送意見重畫一版後，按舊版的〔可以〕回畫面過期）→ 核准計畫（〔退回重寫〕那句進了下一次的題目）
+//!   → 等你按開始 → 合併（測試塞假 PR，〔退回去修〕回到寫程式、沒被取消）。同一份內容同時送兩次只寫一次。
+//! - 兩件標低的對照：一件在方向確認頁勾〔計畫寫好先停下給我看〕，計畫寫好停在核准；另一件跳過核准。
+//! - 沒寫退回到哪一步的關卡：〔改方向〕畫成按不動，直接送也不會取消工作。
+//!
+//! 配對：`foreman web pair` 刻意不給 AI 取碼，這裡在測試自己開的暫存資料檔直接寫一把鑰匙、打開按鈕。
+//! 保護不到：瀏覽器畫面（`scripts/web-check.mjs --foreman`）；真的 GitHub PR（第 7 條）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod http_common;
+mod store_common;
+
+use foreman::worker::message::read_order;
+use foreman::worker::run::prompt_text;
+use http_common::{home, post};
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+use store_common::{open_writer, temp_dir};
+
+const BIN: &str = env!("CARGO_BIN_EXE_foreman");
+/// 網頁送出帶的鑰匙（64 個十六進位字）。資料檔只存它的指紋。
+const KEY: &str = "5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed";
+/// 等工作走到下一步最多多久（假 AI 每格幾十毫秒，巡查每 100 毫秒一輪；機器忙時放寬）。
+const WAIT: Duration = Duration::from_secs(60);
+
+/// 起子程式與在這支程式裡開資料檔輪流來（同 `web_pair.rs` 的 `forking`）。
+static FORKING: Mutex<()> = Mutex::new(());
+fn forking() -> MutexGuard<'static, ()> {
+    FORKING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct Site {
+    dir: PathBuf,
+    db: PathBuf,
+    table: PathBuf,
+    child: Child,
+    at: SocketAddr,
+}
+
+impl Drop for Site {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// 把走流程小表複製到 `to`，題目裡的 `{{DIR}}` 換成那個資料夾。
+fn copy_flow(to: &Path) {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/web-flow");
+    std::fs::create_dir_all(to.join("prompts")).unwrap();
+    for name in ["table.toml", "phone.png", "desktop.png"] {
+        std::fs::copy(from.join(name), to.join(name)).unwrap();
+    }
+    for e in std::fs::read_dir(from.join("prompts")).unwrap() {
+        let p = e.unwrap().path();
+        let text = std::fs::read_to_string(&p).unwrap();
+        let text = text.replace("{{DIR}}", to.to_str().unwrap());
+        std::fs::write(to.join("prompts").join(p.file_name().unwrap()), text).unwrap();
+    }
+}
+
+impl Site {
+    fn up(name: &str) -> Site {
+        let dir = temp_dir(name);
+        std::fs::create_dir_all(dir.join("t")).unwrap();
+        let table = dir.join("flow");
+        copy_flow(&table);
+        {
+            let _guard = forking();
+            drop(open_writer(&dir));
+        }
+        let db = dir.join("foreman.db");
+        let sha: String = Sha256::digest(KEY.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let c = Connection::open(&db).unwrap();
+        c.execute("INSERT INTO pair_keys (sha, at) VALUES (?1, 1)", [sha])
+            .unwrap();
+        c.execute("INSERT INTO web_state VALUES (1, 1, 1, NULL)", [])
+            .unwrap();
+        drop(c);
+        let out = dir.join("run.out");
+        let file = std::fs::File::create(&out).unwrap();
+        let guard = forking();
+        let child = Command::new(BIN)
+            .args([
+                "run",
+                "--web-port",
+                "0",
+                "--every",
+                "100",
+                "--ai",
+                "fake",
+                "--ledger",
+            ])
+            .arg(dir.join("ledger"))
+            .arg("--tables")
+            .arg(dir.join("t"))
+            .arg("--db")
+            .arg(&db)
+            .stdout(file.try_clone().unwrap())
+            .stderr(file)
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        drop(guard);
+        let mut site = Site {
+            dir,
+            db,
+            table,
+            child,
+            at: "127.0.0.1:1".parse().unwrap(),
+        };
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            let said = std::fs::read_to_string(&out).unwrap();
+            let url = said.lines().find_map(|l| {
+                l.strip_prefix("網頁：http://")
+                    .and_then(|l| l.strip_suffix('/'))
+            });
+            if let Some(url) = url.filter(|_| said.ends_with('\n')) {
+                site.at = url.parse().unwrap();
+                return site;
+            }
+            assert!(Instant::now() < until, "沒等到「網頁」那行：{said}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn said(&self) -> String {
+        std::fs::read_to_string(self.dir.join("run.out")).unwrap()
+    }
+
+    /// 用指令開一件、直接開始；回編號。
+    fn open(&self, title: &str, risk: &str) -> i64 {
+        let mut c = Command::new(BIN);
+        c.args(["job", "new"])
+            .arg(self.table.join("table.toml"))
+            .args(["--project", "shop", "--title", title, "--now"])
+            .args(["--given", &format!("risk={risk}")])
+            .args(["--risk-why", "只改購物車頁的排法，不動結帳與付款"])
+            .arg("--db")
+            .arg(&self.db);
+        let out = {
+            let _guard = forking();
+            c.output().unwrap()
+        };
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        assert!(
+            out.status.success(),
+            "{text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let at = text.find("工作 ").unwrap() + "工作 ".len();
+        text[at..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+            .parse()
+            .unwrap()
+    }
+
+    fn job(&self, id: i64) -> Value {
+        let h = home(self.at, Some(KEY));
+        let jobs = h["jobs"].as_array().unwrap();
+        jobs.iter().find(|j| j["id"] == id).unwrap().clone()
+    }
+
+    /// 等到這件符合 `ok`；回那時的樣子。
+    fn wait(&self, id: i64, what: &str, ok: impl Fn(&Value) -> bool) -> Value {
+        let until = Instant::now() + WAIT;
+        loop {
+            let job = self.job(id);
+            if ok(&job) {
+                return job;
+            }
+            // 失敗了就不會自己好：當場紅，不等到時間到。
+            assert!(
+                job["state"] != "failed",
+                "工作 {id} 等{what}時失敗了：{job}\n控制程式印的：{}",
+                self.said()
+            );
+            assert!(
+                Instant::now() < until,
+                "工作 {id} 等不到{what}：{job}\n控制程式印的：{}",
+                self.said()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn wait_kind(&self, id: i64, kind: &str) -> Value {
+        self.wait(id, &format!("停在 {kind}"), |j| j["you"]["kind"] == kind)
+    }
+
+    /// 照網頁現在畫的樣子送一顆：版本號、`check` 都抄整包裡的。
+    fn press(&self, id: i64, button: &str, action: &str, input: Value) -> Value {
+        let job = self.job(id);
+        let check = job["buttons"][button]["check"].clone();
+        self.send(&body(&job, button, action, check, input))
+    }
+
+    fn send(&self, body: &Value) -> Value {
+        let r = post(self.at, "/api/press", Some(KEY), body);
+        assert_eq!(r.code, 200, "{}", String::from_utf8_lossy(&r.body));
+        r.json()
+    }
+
+    fn sql(&self) -> Connection {
+        Connection::open(&self.db).unwrap()
+    }
+
+    /// 這件第 `run` 次執行交給 AI 的題目全文（讀派工單，照工人起 AI 時的組法組）；沒這一次是空的。
+    fn prompt(&self, id: i64, run: u64) -> String {
+        let dir = self
+            .dir
+            .join("foreman.db-runs")
+            .join(format!("j{id}-r{run}"));
+        match read_order(&dir) {
+            Ok(Some(order)) => prompt_text(&order),
+            _ => String::new(),
+        }
+    }
+}
+
+fn body(job: &Value, button: &str, action: &str, check: Value, input: Value) -> Value {
+    json!({
+        "format": 4, "button": button, "action": action, "job": job["id"], "version": job["version"],
+        "check": check, "input": input,
+    })
+}
+
+fn ok(reply: &Value, what: &str) {
+    assert_eq!(reply["ok"], true, "{what}：{reply}");
+}
+
+/// 一件標高的從方向確認走到合併，每一步都從網頁送。
+#[test]
+fn a_job_walks_from_direction_to_merge_by_web_buttons() {
+    let s = Site::up("web-press-http-walk");
+    let id = s.open("購物車改排法", "high");
+    let job = s.wait_kind(id, "confirm_direction");
+    assert_eq!(job["buttons"]["B57"]["can"], true, "{job}");
+    assert!(job["buttons"].get("B76").is_none(), "標高的不畫勾選");
+
+    // 同一份內容同時送兩次：只寫一次，兩次回一樣。
+    let b = body(
+        &job,
+        "B57",
+        "direction_ok",
+        job["buttons"]["B57"]["check"].clone(),
+        Value::Null,
+    );
+    let replies: Vec<Value> = std::thread::scope(|sc| {
+        let a = sc.spawn(|| s.send(&b));
+        let c = sc.spawn(|| s.send(&b));
+        vec![a.join().unwrap(), c.join().unwrap()]
+    });
+    ok(&replies[0], "方向對");
+    assert_eq!(replies[0], replies[1], "同一次按兩下回一樣");
+    let approves: i64 = s
+        .sql()
+        .query_row(
+            "SELECT count(DISTINCT version) FROM history WHERE job_id = ?1 AND actor = 'web'",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(approves, 1, "同一次按兩下只寫一次");
+    // 5 秒內同一件被寫過（AI 交了示意圖、版本號變新）：同一份內容再送要重新判斷，回畫面過期，不回上次的成功。
+    s.wait_kind(id, "mockup");
+    let again = s.send(&b);
+    assert_eq!(again["error"], "stale", "工作往下走了再送同一份：{again}");
+
+    // 示意圖：送意見 → AI 重畫第 2 版 → 照第 1 版按〔可以〕回畫面過期。
+    let v1 = s.wait_kind(id, "mockup");
+    let old = v1["buttons"]["B17"]["check"].clone();
+    assert_eq!(old["mockup"].as_str().unwrap().split(':').next(), Some("1"));
+    ok(
+        &s.press(id, "B18", "mockup_comment", json!({"text": "字再大一點"})),
+        "送意見",
+    );
+    let v2 = s.wait(id, "第 2 版示意圖", |j| {
+        j["you"]["kind"] == "mockup" && j["buttons"]["B17"]["check"] != old
+    });
+    let stale = s.send(&body(&v2, "B17", "mockup_accept", old, Value::Null));
+    assert_eq!(stale["error"], "stale", "照第 1 版按〔可以〕：{stale}");
+    assert_eq!(s.job(id)["version"], v2["version"], "被擋的不能寫");
+    ok(
+        &s.press(id, "B17", "mockup_accept", Value::Null),
+        "示意圖可以",
+    );
+
+    // 核准計畫：〔退回重寫〕帶一句，下一次寫計畫的題目接著那句。
+    let plan = s.wait_kind(id, "approve_plan");
+    assert_eq!(plan["buttons"]["B70"]["can"], true, "{plan}");
+    let empty = s.press(id, "B70", "plan_return", json!({"reason": "  "}));
+    assert_eq!(empty["reason"], "failed", "沒寫原因不送：{empty}");
+    ok(
+        &s.press(
+            id,
+            "B70",
+            "plan_return",
+            json!({"reason": "測試也要涵蓋空的購物車"}),
+        ),
+        "退回重寫",
+    );
+    let again = s.wait(id, "重寫完再停在核准", |j| {
+        j["you"]["kind"] == "approve_plan" && j["version"] != plan["version"]
+    });
+    let runs: Vec<u64> = (1..40).filter(|r| !s.prompt(id, *r).is_empty()).collect();
+    let back = runs
+        .iter()
+        .map(|r| s.prompt(id, *r))
+        .find(|o| o.starts_with("寫計畫。") && o.contains("上次被退回的原因"))
+        .unwrap_or_else(|| panic!("寫計畫的題目裡沒有退回的原因（看了第 {runs:?} 次）"));
+    assert!(
+        back.contains("上次被退回的原因：\n- 測試也要涵蓋空的購物車"),
+        "{back}"
+    );
+    ok(&s.press(id, "B14", "plan_approve", Value::Null), "核准");
+    assert_eq!(again["buttons"]["B14"]["can"], true);
+
+    // 等你按開始 → 寫程式 → 合併。
+    let start = s.wait(id, "等你按開始", |j| {
+        j["approved_waiting_start"] == true
+    });
+    assert_eq!(start["buttons"]["B63"]["can"], true, "{start}");
+    ok(&s.press(id, "B63", "job_start", Value::Null), "開始寫程式");
+    let merge = s.wait_kind(id, "merge");
+    assert!(merge["buttons"].get("B24").is_none() || merge["buttons"]["B24"]["can"] == false);
+    assert_eq!(
+        merge["buttons"]["B26"]["can"], false,
+        "沒有 PR 不能退回去修"
+    );
+    s.sql()
+        .execute(
+            "INSERT INTO prs (job_id, number, url, head, state, updated_at) VALUES (?1, 7, 'https://github.com/example/shop/pull/7', 'c0ffee', 'mergeable', 1)",
+            [id],
+        )
+        .unwrap();
+    let with_pr = s.wait(id, "有 PR", |j| j["buttons"]["B26"]["can"] == true);
+    assert_eq!(with_pr["buttons"]["B24"]["can"], true, "{with_pr}");
+    ok(
+        &s.press(
+            id,
+            "B26",
+            "pr_return",
+            json!({"reason": "空購物車時標題跑版"}),
+        ),
+        "退回去修",
+    );
+    let fixed = s.wait_kind(id, "merge");
+    assert_ne!(fixed["version"], with_pr["version"]);
+    let cancelled: i64 = s
+        .sql()
+        .query_row(
+            "SELECT count(*) FROM jobs WHERE id = ?1 AND json_extract(state, '$.status.kind') = 'cancelled'",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(cancelled, 0, "退回去修不能取消整件");
+}
+
+/// 兩件標低：勾了〔計畫寫好先停下給我看〕的停在核准計畫，沒勾的跳過、停在等你按開始。
+#[test]
+fn raising_risk_at_the_direction_gate_makes_the_plan_stop() {
+    let s = Site::up("web-press-http-risk");
+    let raised = s.open("購物車改排法（勾了）", "low");
+    let skipped = s.open("購物車改排法（沒勾）", "low");
+    for id in [raised, skipped] {
+        let job = s.wait_kind(id, "confirm_direction");
+        assert_eq!(
+            job["buttons"]["B76"],
+            json!({"can": true, "check": {"risk": "low"}})
+        );
+    }
+    ok(
+        &s.press(raised, "B76", "risk_raise", json!({"on": true})),
+        "勾",
+    );
+    let job = s.job(raised);
+    assert_eq!(
+        job["buttons"]["B76"]["check"],
+        json!({"risk": "high"}),
+        "勾了之後再按是取消勾"
+    );
+    let panel = http_common::get(s.at, &format!("/api/panel?job={raised}")).json();
+    assert_eq!(panel["panel"]["risk"]["will_stop"], true, "{panel}");
+    assert_eq!(panel["panel"]["risk"]["by_you"], true, "{panel}");
+    for id in [raised, skipped] {
+        ok(&s.press(id, "B57", "direction_ok", Value::Null), "方向對");
+        s.wait_kind(id, "mockup");
+        ok(
+            &s.press(id, "B17", "mockup_accept", Value::Null),
+            "示意圖可以",
+        );
+    }
+    let stopped = s.wait(raised, "停下或往下", |j| {
+        j["you"]["kind"] == "approve_plan" || j["approved_waiting_start"] == true
+    });
+    assert_eq!(
+        stopped["you"]["kind"], "approve_plan",
+        "勾了要停在核准計畫：{stopped}"
+    );
+    let went = s.wait(skipped, "停下或往下", |j| {
+        j["you"]["kind"] == "approve_plan" || j["approved_waiting_start"] == true
+    });
+    assert_eq!(
+        went["approved_waiting_start"], true,
+        "沒勾的跳過核准：{went}"
+    );
+}
+
+/// 停在沒寫退回到哪一步的關卡：〔改方向〕畫成按不動，直接送回不能按，工作不會被取消。
+#[test]
+fn reject_without_a_place_to_go_back_is_not_offered() {
+    let s = Site::up("web-press-http-no-back");
+    let demo =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tables/next/demo-gates.toml");
+    let mut c = Command::new(BIN);
+    c.args(["job", "new"])
+        .arg(&demo)
+        .args([
+            "--project",
+            "demo",
+            "--title",
+            "先看一下",
+            "--now",
+            "--given",
+            "extra=false",
+            "--db",
+        ])
+        .arg(&s.db);
+    let out = {
+        let _guard = forking();
+        c.output().unwrap()
+    };
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let id = 1;
+    let job = s.wait_kind(id, "confirm_direction");
+    assert_eq!(
+        job["buttons"]["B58"],
+        json!({"can": false, "why": "not_now"}),
+        "{job}"
+    );
+    let reply = s.send(&body(
+        &job,
+        "B58",
+        "direction_change",
+        json!({"direction": null}),
+        json!({"text": "換個方向"}),
+    ));
+    assert_eq!(reply["reason"], "not_now", "{reply}");
+    assert_eq!(s.job(id)["version"], job["version"], "沒被取消、沒寫");
+}

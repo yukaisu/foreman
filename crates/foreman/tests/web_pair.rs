@@ -222,7 +222,8 @@ fn a_code_pairs_one_browser_and_the_key_lives_until_buttons_are_turned_off() {
         (&passed["error"], &passed["reason"]),
         (&json!("refused"), &json!("failed"))
     );
-    assert_eq!(passed["raw"], "這顆按鈕還沒接上");
+    // 過了門交給按鈕處理那一層：這份資料檔沒有工作 1。
+    assert_eq!(passed["raw"], "工作 1 不存在");
     let long = first.repeat(50);
     for bad in [None, Some("x"), Some(long.as_str()), Some(&first[1..])] {
         assert_eq!(press(at, bad)["error"], "not_paired", "{bad:?}");

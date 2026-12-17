@@ -223,6 +223,7 @@ fn start_already_in_this_week_only_presses_start() {
             job: 1,
             mv,
             actor: Actor::Cli { seen: 1 },
+            grasp: None,
         };
         h.move_job(act).unwrap();
     });
@@ -244,6 +245,7 @@ fn start_with_an_old_version_is_stale_and_writes_nothing() {
             job: 1,
             mv: Move::To(Shelf::Later),
             actor: Actor::Program,
+            grasp: None,
         };
         assert_eq!(h.move_job(act).unwrap().version, 2);
     });
@@ -766,6 +768,7 @@ fn a_cancelled_job_still_shows_step_names() {
                 reason: Words::new("不做了").unwrap(),
             },
             actor: Actor::Cli { seen: 3 },
+            grasp: None,
         };
         h.move_job(act).unwrap();
     });
@@ -966,6 +969,7 @@ fn a_merged_job_points_at_the_job_it_went_into() {
             job: 1,
             mv: Move::MergeInto { into: 2 },
             actor: Actor::Cli { seen: 2 },
+            grasp: None,
         };
         h.move_job(act).unwrap();
     });

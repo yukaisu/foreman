@@ -186,6 +186,7 @@ fn a_person_is_answered_after_the_disk() {
                     job,
                     mv,
                     actor: actor(by, seen),
+                    grasp: None,
                 })
                 .map(drop)
             })

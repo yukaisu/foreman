@@ -1737,6 +1737,7 @@ fn move_job(r: &Rig, job: JobId, mv: Move) {
         job,
         mv,
         actor: Actor::Cli { seen },
+        grasp: None,
     })
     .unwrap();
 }

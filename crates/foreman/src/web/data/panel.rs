@@ -2,8 +2,9 @@
 
 use super::Miss;
 use super::extra::Extra;
+use crate::store::risk;
 use crate::store::snap::{Side, Snap};
-use crate::store::{JobId, Read, Readable, StoreError};
+use crate::store::{By, JobId, Read, Readable, StoreError};
 use crate::web::files::encode;
 use foreman_core::decide::{Note, Why};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
@@ -131,7 +132,18 @@ fn risk(s: &Snap, r: &Readable, side: &Side) -> Result<Value, StoreError> {
         _ => return Ok(Value::Null),
     };
     Ok(match plan_shown(s, r)? {
-        Some(shown) => json!({"value": value, "why": side.risk_why, "plan_shown": shown}),
+        Some(shown) => {
+            // 照步驟表真算會不會停（算不出來是 null），畫面照它寫，不看 `value` 猜。
+            let will_stop = r
+                .table
+                .as_ref()
+                .and_then(|t| risk::will_stop(t, &r.row.job));
+            let by_you = side.risk_set.as_ref().is_some_and(|l| l.by != By::Program);
+            json!({
+                "value": value, "why": side.risk_why, "plan_shown": shown,
+                "will_stop": will_stop, "by_you": by_you,
+            })
+        }
         None => Value::Null,
     })
 }

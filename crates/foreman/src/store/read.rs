@@ -223,13 +223,9 @@ impl Reader {
     /// 網頁能顯示的整份文字：這幾件工作每種最後一份，照種類排。能不能給人看只在這一句的 `WHERE` 濾（沒查過黑話、
     /// 沒過的不給），先濾再取執行編號最大的；倒過來的話，不能看的新版會讓能看的舊版一起消失。
     pub fn texts_shown(&self, ids: &[JobId]) -> Result<BTreeMap<JobId, Vec<TextRow>>, StoreError> {
-        // max() 那一列的其他欄位就是執行編號最大那列的（SQLite 對單一個 max 的保證）。
-        let mut stmt = self.conn.prepare(
-            "SELECT job_id, kind, max(run), body, sha, at FROM texts \
-             WHERE job_id IN (SELECT value FROM json_each(?1)) \
-             AND (words IS NULL OR words = 'passed') \
-             GROUP BY job_id, kind ORDER BY job_id, kind",
-        )?;
+        let mut stmt = self
+            .conn
+            .prepare(&format!("{TEXTS_SHOWN} ORDER BY job_id, kind"))?;
         let mut out: BTreeMap<JobId, Vec<TextRow>> = BTreeMap::new();
         let mut rows = stmt.query([ids_json(ids)])?;
         while let Some(r) = rows.next()? {
@@ -1300,4 +1296,29 @@ fn project_row(r: &Row) -> rusqlite::Result<Project> {
         branch: r.get(3)?,
         checks: r.get(4)?,
     })
+}
+
+/// 網頁看得到的文字：這幾件工作（`?1` 是編號的 JSON 陣列）每種最後一次交、查過黑話的那份。
+/// 欄位：工作, 種類, 執行編號, 全文, 指紋, 時間。面板給的（`texts_shown`）與按鈕送來比的（`shown_shas`）
+/// 都用這一句，畫面上看到的那份就是核准時比的那份。
+/// max() 那一列的其他欄位就是執行編號最大那列的（SQLite 對單一個 max 的保證）。
+const TEXTS_SHOWN: &str = "SELECT job_id, kind, max(run), body, sha, at FROM texts \
+     WHERE job_id IN (SELECT value FROM json_each(?1)) \
+     AND (words IS NULL OR words = 'passed') \
+     GROUP BY job_id, kind";
+
+/// 這幾件工作網頁看得到的每種文字的指紋（工作 → 種類 → 指紋）。寫入那一筆交易比對值時也用它。
+pub(super) fn shown_shas(
+    conn: &Connection,
+    ids: &[JobId],
+) -> Result<BTreeMap<JobId, BTreeMap<String, String>>, StoreError> {
+    let mut stmt = conn.prepare(&format!("SELECT job_id, kind, sha FROM ({TEXTS_SHOWN})"))?;
+    let mut out: BTreeMap<JobId, BTreeMap<String, String>> = BTreeMap::new();
+    let mut rows = stmt.query([ids_json(ids)])?;
+    while let Some(r) = rows.next()? {
+        out.entry(r.get(0)?)
+            .or_default()
+            .insert(r.get(1)?, r.get(2)?);
+    }
+    Ok(out)
 }
