@@ -90,6 +90,34 @@ test('改版報告插在讀不出來與合併之間；只有改版報告時也�
   assert.equal(tabCount(classify(snap([], revs))), 2);
 });
 
+test('沒看過的系統通知排進等你組「看回報」那類，跟工作寫的回報照時間排；看過的、有所屬工作的不排', () => {
+  const jobs = [
+    job({ id: 1, state: 'needs_you', you: you('report', 200) }),
+    job({ id: 2, state: 'needs_you', you: you('by_hand', 50) }),
+  ];
+  const reports = [
+    { id: 5, job: null, seen: false, at: 100, title: '步驟表「改一段程式」第 6 版換好了', gist: '審查前先跑測試' },
+    { id: 6, job: null, seen: true, at: 90, title: '看過的', gist: '' },
+    { id: 7, job: { id: 1, title: '工作 1' }, seen: false, at: 80, title: '工作寫的', gist: '' },
+    { id: 8, job: null, seen: false, at: 300, title: '第二則', gist: '' },
+  ];
+  const c = classify({ jobs, revisions: [], reports });
+  assert.deepEqual(c.waiting.map((w) => `${w.type}${w.id}`), ['note5', 'job1', 'note8', 'job2']);
+  assert.equal(c.count, 2, '通知不算工作件數');
+  assert.equal(tabCount(c), 4);
+  assert.deepEqual(classify({ jobs, revisions: [], reports }, { query: '改一段' }).waiting.map((w) => w.id), [5], '搜尋比通知標題');
+  assert.deepEqual(classify({ jobs, revisions: [], reports }, { only: () => true }).waiting.filter((w) => w.type === 'note'), [], '只看某幾件時不列');
+  const g = byStream(classify({ jobs, revisions: [], reports }, { flat: true })).find((x) => x.key === 'notices');
+  assert.deepEqual(g.items.map((it) => it.note.id), [5, 8], '依主線時自成一組');
+  // 沒有 reports 欄（還沒接上）：不丟例外。
+  assert.deepEqual(classify({ jobs: [], revisions: [] }).waiting, []);
+});
+
+test('改版報告搜尋也比步驟表中文名', () => {
+  const revs = [{ id: 3, since: 1, summary: 's', table: 'code-change', title: '改一段程式', count: 1 }];
+  assert.deepEqual(classify(snap([], revs), { query: '改一段' }).waiting.map((w) => w.id), [3]);
+});
+
 test('子工作：等你、晚點提醒在上面並記在指揮線；其他放進指揮線攤開處；孫工作放最上層', () => {
   const top = job({ id: 1, kind: 'umbrella' });
   const p = { id: 1, title: '指揮線' };
@@ -162,8 +190,8 @@ test('搜尋：比標題、問句、#編號、主線，不分大小寫；空字�
   assert.equal(c.flat, true);
 });
 
-test('分頁標題的件數：平常那份 9、沒有等你時 0', () => {
-  assert.equal(tabCount(classify(fixtures.normal.snapshot)), 9);
+test('分頁標題的件數：平常那份 10（9 件加一則沒看過的系統通知）、沒有等你時 0', () => {
+  assert.equal(tabCount(classify(fixtures.normal.snapshot)), 10);
   assert.equal(tabCount(classify(snap([job()]))), 0);
 });
 

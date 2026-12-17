@@ -3,12 +3,13 @@
 // 按鈕有了結果（refreshTable）再多重畫摘要行 #sums 與標題列那幾顆按鈕。
 import { h, fill, icon } from './dom.js';
 import { byStream, classify, GROUP_ORDER, revealKeys, slotOf, tabCount } from './board.js';
-import { button, jobRow, mergedRow, newJobRow, revisionRow, rowState, whyLine } from './rows.js';
+import { button, jobRow, mergedRow, newJobRow, noticeRow, revisionRow, rowState, whyLine } from './rows.js';
 import { goalDone, leftoverCounts, snoozeText } from './text.js';
 import { goalCounts, ungoaled, unpicked } from './week.js';
 import { summaryRows } from './summary.js';
 import { panelKey } from './panel.js';
 import { openJobPanel, openRevisionPanel } from './views.js';
+import { openReport } from './lists.js';
 import { nowMs } from './source.js';
 
 const $ = (id) => document.getElementById(id);
@@ -85,7 +86,7 @@ function toggle(key) {
 function ctxFor(c) {
   return {
     up: view.transport === 'up', snapshot: view.snapshot, now: view.now, tz: timeZone, isOpen, toggle, children: c.children, above: c.above,
-    sel: panelKey(), openJob: (job, tab) => openJobPanel(job, tab), openRev: (rev) => openRevisionPanel(rev), markMerged, reveal,
+    sel: panelKey(), openJob: (job, tab) => openJobPanel(job, tab), openRev: (rev) => openRevisionPanel(rev), openReport: (id) => openReport(id), markMerged, reveal,
   };
 }
 
@@ -127,7 +128,7 @@ function bottomLines(c, cx) {
 }
 
 function waitingRows(items, cx) {
-  return items.map((w) => (w.type === 'rev' ? revisionRow(w.rev, cx) : jobRow(w.job, 'you', cx)));
+  return items.map((w) => (w.type === 'rev' ? revisionRow(w.rev, cx) : w.type === 'note' ? noticeRow(w.note, cx) : jobRow(w.job, 'you', cx)));
 }
 
 // 做完組攤開時依本週目標分段：照 week.goals 的順序，段標「目標名 做完 x／共 y」，沒掛目標（或掛到不認得的）的放最後「不掛目標」。
@@ -169,8 +170,8 @@ function byStateGroups(c, cx) {
 
 function byStreamGroups(c, cx) {
   const out = byStream(c, goalsOf(view.snapshot)).map((g) =>
-    section(g.key === 'revisions' ? 'revisions' : `stream:${g.key}`, g.label, g.items.length,
-      g.items.map((it) => (it.rev ? revisionRow(it.rev, cx) : jobRow(it.job, it.slot, cx)))));
+    section(g.key === 'revisions' || g.key === 'notices' ? g.key : `stream:${g.key}`, g.label, g.items.length,
+      g.items.map((it) => (it.rev ? revisionRow(it.rev, cx) : it.note ? noticeRow(it.note, cx) : jobRow(it.job, it.slot, cx)))));
   const tail = bottomLines(c, cx);
   // 這組裝的是兩行摘要（各自寫了件數），組頭不寫「N 件」：新工作不算總表件數，加起來對不上任何一處。
   if (tail.length) out.push(section('tail', '新工作與晚點提醒', null, tail, { you: true }));

@@ -515,10 +515,28 @@ export function revisionRow(rev, ctx) {
     h('div', {},
       h('div', { class: 'l1' },
         h('span', { class: 'kind' }, KIND_LABEL.revision),
-        h('span', { class: 'hd' }, `步驟表換新版：${n} 件做到一半的工作要換過去`),
+        h('span', { class: 'hd' }, `步驟表「${typeof rev.title === 'string' && rev.title ? rev.title : rev.table}」換新版：${n} 件做到一半的工作要換過去`),
         h('span', { class: 'right' }, agoTag('waited', rev.since, ctx.now))),
       h('div', { class: 'l2' }, h('span', { class: 'tx' }, `${typeof rev.summary === 'string' && rev.summary.trim() ? `${rev.summary.trim().replace(/。$/, '')}。` : ''}你按之前，這 ${n} 件照舊版繼續走。`)),
       h('div', { class: 'acts' }, button(ctx, rs, null, 'B10', '看摘要', { always: true, onClick: () => ctx.openRev(rev) }), rs.res)));
+}
+
+// 沒有所屬工作的系統通知（改版第四次起換完寫的那種）：排在等你組「看回報」那類，〔看全文〕〔看完了〕。
+// 〔看完了〕跟左欄回報清單那顆同一個身分（scope report:編號），兩處的處理中與結果字一致。
+export function noticeRow(note, ctx) {
+  const scope = `report:${note.id}`;
+  const rs = rowState(scope);
+  const full = h('button', { class: 'btn ghost sm', type: 'button', 'data-item': `${note.id}-full`, on: { click: () => ctx.openReport(note.id) } }, '看全文');
+  const seen = button(ctx, rs, null, 'B27', '看完了', { cls: '', list: note.buttons ?? {}, scope, action: 'notice_seen', attrs: { 'data-item': `${note.id}-seen` } });
+  return h('div', { class: `row${ctx.sel === scope ? ' sel' : ''}`, 'data-report': note.id, 'data-kind': 'report' },
+    icon('wait', 'wait'),
+    h('div', {},
+      h('div', { class: 'l1' },
+        h('span', { class: 'kind' }, KIND_LABEL.report),
+        h('span', { class: 'hd' }, typeof note.title === 'string' && note.title ? note.title : `回報 ${note.id}`),
+        h('span', { class: 'right' }, agoTag('waited', note.at, ctx.now))),
+      typeof note.gist === 'string' && note.gist ? h('div', { class: 'l2' }, h('span', { class: 'tx' }, note.gist)) : null,
+      h('div', { class: 'acts' }, full, seen, whyLine(rs), rs.res)));
 }
 
 // 新工作的兩格標籤（B32，跟 B31 一起送）：[送出的代號, 畫面上的字]。格式說明「懂多少、要懂到多深」那段的第二份（format-sync 比）。
