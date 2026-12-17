@@ -187,6 +187,39 @@ fn diff_marks_each_step_by_name_and_counts_file_content_as_a_change() {
     );
 }
 
+/// 中文名只給人看：只改 `label`（補上、改字、拿掉）不算格子改了，不然補一次中文名每件舊工作都要重判。
+/// 同時改了別的欄位照樣算改了。
+#[test]
+fn diff_ignores_a_change_of_label_only() {
+    let t4 = |body: &str| {
+        let text = format!("format = 4\nname = \"t\"\ntitle = \"示範\"\n{body}");
+        freeze(&text, &|rel: &str| Ok(format!("{rel} 的內容")))
+            .unwrap_or_else(|p| panic!("測試裡的表寫錯：{p:#?}\n{text}"))
+            .1
+    };
+    let old = t4(&format!("{}{}{}", ai("a"), ai("b"), gate("g")));
+    let new = t4(&format!(
+        "{}label = \"寫計畫\"\n{}[[step]]\nid = \"g\"\nkind = \"gate\"\ntitle = \"看 g\"\nlabel = \"等你看\"\n",
+        ai("a"),
+        ai_back("b", "a", 2),
+    ));
+    let d = diff(&old, &new);
+    assert_eq!(
+        d.old,
+        vec![
+            (s("a"), Mark::Same),
+            (s("b"), Mark::Changed),
+            (s("g"), Mark::Same)
+        ],
+        "只改中文名的 a、g 該是沒變；b 多了退回規則該是改了"
+    );
+    assert_eq!(
+        diff(&new, &old).old[0],
+        (s("a"), Mark::Same),
+        "拿掉中文名也不算改了"
+    );
+}
+
 // ───────────── 位置 ─────────────
 
 #[test]

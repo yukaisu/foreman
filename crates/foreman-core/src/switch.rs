@@ -200,9 +200,15 @@ pub fn diff(old: &Frozen, new: &Frozen) -> Diff {
     }
 }
 
-/// 兩格一樣：欄位全同，指到的檔內容也同。
+/// 兩格一樣：中文名（`label`）以外的欄位全同，指到的檔內容也同。
+/// 中文名只給人看、不影響怎麼走，補上或改字不算改了：不然替表補一次中文名，每件舊工作都要重判一次。
 fn same_step(a: &Step, fa: &Frozen, b: &Step, fb: &Frozen) -> bool {
-    a == b && file_of(a).map(|p| fa.files.get(p)) == file_of(b).map(|p| fb.files.get(p))
+    let unnamed = |s: &Step| Step {
+        label: None,
+        ..s.clone()
+    };
+    unnamed(a) == unnamed(b)
+        && file_of(a).map(|p| fa.files.get(p)) == file_of(b).map(|p| fb.files.get(p))
 }
 
 /// 格子指到的提示詞或腳本檔路徑。
