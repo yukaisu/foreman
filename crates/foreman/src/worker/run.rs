@@ -42,6 +42,7 @@ use super::message::{
     Order, Outcome, RESULT_FILE, STDERR_FILE, STEPS_FILE, Verdict, head, read_beat, read_order,
     write_beat, write_finish,
 };
+use super::parts;
 use super::quote;
 use super::talks::{read_talks, remember};
 use super::{EXIT_KILLED, EXIT_OK, EXIT_WRITE_FAILED};
@@ -850,11 +851,12 @@ fn run_account(dir: &Path, order: &Order, argv: &[String]) -> Result<String, Str
     }
 }
 
-/// 題目＝提示詞全文；有退回原因時後面接一段「上次被退回的原因：」逐條列；
+/// 題目＝提示詞全文，接派工單帶的那幾段（`parts.rs`）；有退回原因時後面接一段「上次被退回的原因：」逐條列；
 /// 上一次被中斷（`interrupted`）時再接一段請 AI 先看做到哪；要對改檔清單（`check_files`）時最後講清楚 files 列哪一段
 /// （跟取回比的期間一樣：這一格這一次被派到、第一次開始之前）。
-fn prompt_text(order: &Order) -> String {
+pub fn prompt_text(order: &Order) -> String {
     let mut text = order.prompt.clone();
+    parts::push(&mut text, order);
     if !order.feedback.is_empty() {
         text.push_str("\n\n上次被退回的原因：\n");
         for reason in &order.feedback {

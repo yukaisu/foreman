@@ -28,6 +28,57 @@ pub const LINE_NAMES: &[&str] = &[
     "deleted_tests",
 ];
 
+/// 交哪種文字，就要一起交哪幾句短句；示意圖不用。「哪一格交哪幾句」只有這一份：題目照它寫、工人照它查有沒有少交、
+/// 核准與合併前照它列該有哪幾句。每個 AI 格另外都存 `did`，有刪測試才存 `deleted_tests`；
+/// `asks`（要問你的題）、`checks`（檢查跑了什麼）不是跟著文字交的，不在這裡。
+pub const LINES_FOR: &[(&str, &[&str])] = &[
+    ("direction", &["want", "how", "not_doing", "outcome"]),
+    ("plan", &["intended", "how", "not_doing", "outcome"]),
+    ("review", &["review_note"]),
+    ("pr", &["changes"]),
+    ("handoff", &["delivered"]),
+    (MOCKUP, &[]),
+];
+
+/// 交這幾種文字要一起交的短句，照第一次出現的順序、不重複。
+pub fn lines_for<'a>(gives: impl IntoIterator<Item = &'a str>) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    for kind in gives {
+        let lines = LINES_FOR.iter().find(|(k, _)| *k == kind);
+        for line in lines.into_iter().flat_map(|(_, l)| l.iter()) {
+            if !out.contains(line) {
+                out.push(*line);
+            }
+        }
+    }
+    out
+}
+
+/// 文字種類與短句的中文名（寫進題目與給人看的原因）；不認得的照原字。
+pub fn label(code: &str) -> &str {
+    match code {
+        "direction" => "方向確認",
+        "plan" => "計畫",
+        "review" => "審查",
+        "pr" => "PR 說明",
+        "handoff" => "交接",
+        MOCKUP => "示意圖",
+        "asks" => "要問你的",
+        "want" => "你要的",
+        "intended" => "原本想做",
+        "how" => "怎麼做",
+        "not_doing" => "不做",
+        "review_note" => "審查一句",
+        "outcome" => "做完會看到什麼",
+        "changes" => "改了什麼",
+        "checks" => "檢查跑了什麼",
+        "delivered" => "做出了什麼",
+        "did" => "做了什麼",
+        "deleted_tests" => "刪掉的測試",
+        other => other,
+    }
+}
+
 /// 系統提醒從哪來（`alerts.kind`）：Claude Code 升版檢查沒過、換新版沒換成、帳號停了、
 /// 等 10 秒的那個選擇最後送不出去（`alerts.subject` 填 `held.slot`；同一題下次送成功、或題目答掉時收掉）。
 pub const ALERT_KINDS: &[&str] = &["claude_check", "upgrade", "account", "held_refused"];

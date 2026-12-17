@@ -51,8 +51,8 @@ fn every_ask() -> Vec<Ask> {
         },
     };
     let asks = vec![
-        Ask::OpenJob(new.clone()),
-        Ask::OpenJob(NewAsk {
+        Ask::OpenJob(Box::new(new.clone())),
+        Ask::OpenJob(Box::new(NewAsk {
             not_before: None,
             moved_from: None,
             opening: Opening::Undecided,
@@ -61,7 +61,7 @@ fn every_ask() -> Vec<Ask> {
             given: BTreeMap::new(),
             brief: foreman::store::Brief::default(),
             ..new
-        }),
+        })),
         Ask::Move {
             job: 1,
             mv: Move::Start,

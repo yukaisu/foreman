@@ -92,7 +92,7 @@ pub fn read_request(line: &[u8]) -> Result<Request, String> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Ask {
-    OpenJob(NewAsk),
+    OpenJob(Box<NewAsk>),
     Move {
         job: JobId,
         mv: Move,

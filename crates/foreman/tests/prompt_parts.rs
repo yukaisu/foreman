@@ -1,0 +1,314 @@
+//! AI 收到的題目：提示詞後面接目標、前面的格子交的、repo 的 `CLAUDE.md`、寫作風格、風險、這一格要交的。
+//!
+//! 邊界：
+//! - 假的：系統（`Sys`，起工人一律成功、起了算活著，由測試決定何時結束）。
+//! - 真的：資料檔、凍結的步驟表、`Watcher` 組派工單、AI 的資料夾、派工單排成題目（`run::prompt_text`）。
+//!
+//! 保護不到：真的 Claude Code 讀不讀這幾段、照不照做。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod store_common;
+
+use foreman::engine::Dispatch;
+use foreman::store::read::Reader;
+use foreman::store::writer::{Handle, Writer};
+use foreman::store::{Actor, Brief, JobId, NewJob, ProcId, Words};
+use foreman::worker::message::{read_order, run_dir};
+use foreman::worker::run::prompt_text;
+use foreman::worker::service::{ServiceError, Services, Started, WorkerCommand};
+use foreman::worker::watch::{Config, Watcher};
+use foreman_core::decide::{Event, Status, Why};
+use foreman_core::snapshot::freeze;
+use foreman_core::table::Value;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::rc::Rc;
+use store_common::{NOW, clock, send, temp_dir};
+
+/// 交方向確認 → 等你 → 交計畫 → 核准（`risk` 是 low 就跳過）。寫了寫作風格。
+const TABLE: &str = r#"format = 4
+name = "t"
+title = "t"
+style = "style.md"
+[facts.risk]
+type = "string"
+given = true
+[facts.lines]
+type = "int"
+set_by = "count"
+[[step]]
+id = "confirm"
+kind = "ai"
+prompt = "confirm.md"
+gives = ["direction"]
+[[step]]
+id = "ok"
+kind = "gate"
+title = "方向對嗎"
+[[step]]
+id = "plan"
+kind = "ai"
+prompt = "plan.md"
+gives = ["plan"]
+[[step]]
+id = "count"
+kind = "program"
+action = "fake-facts"
+sets = ["lines"]
+[[step]]
+id = "approve"
+kind = "gate"
+title = "核准計畫"
+when = [{ fact = "risk", op = "ne", value = "low" }]
+"#;
+
+#[derive(Clone, Default)]
+struct Sys(Rc<RefCell<BTreeSet<String>>>);
+
+impl Services for Sys {
+    fn start(&self, unit: &str, _: &WorkerCommand) -> Result<Started, ServiceError> {
+        self.0.borrow_mut().insert(unit.to_string());
+        Ok(Started::Started)
+    }
+    fn stop(&self, _: &str) -> Result<(), ServiceError> {
+        Ok(())
+    }
+    fn kill(&self, _: &str) -> Result<(), ServiceError> {
+        Ok(())
+    }
+    fn alive(&self, _: &str) -> Result<Vec<String>, ServiceError> {
+        Ok(self.0.borrow().iter().cloned().collect())
+    }
+    fn procs(&self, _: &str) -> Result<BTreeMap<String, ProcId>, ServiceError> {
+        Ok(BTreeMap::new())
+    }
+}
+
+struct Rig {
+    db: PathBuf,
+    root: PathBuf,
+    h: Handle,
+    sys: Sys,
+    watcher: Watcher<Sys>,
+    _writer: Writer,
+    now: i64,
+}
+
+fn rig(name: &str) -> Rig {
+    let root = temp_dir(&format!("prompt-{name}"));
+    let db = root.join("foreman.db");
+    std::fs::create_dir_all(root.join("runs")).unwrap();
+    let writer = Writer::open(&db, clock()).unwrap();
+    let h = writer.handle();
+    let sys = Sys::default();
+    let config = Config::new(
+        root.join("runs"),
+        root.join("work"),
+        vec!["/opt/foreman".into(), "worker".into()],
+        vec!["/opt/foreman".to_string(), "fake-ai".to_string()],
+    );
+    let reader = Reader::open(&db).unwrap();
+    let watcher = Watcher::new(h.clone(), reader, sys.clone(), config).unwrap();
+    Rig {
+        db,
+        root,
+        h,
+        sys,
+        watcher,
+        _writer: writer,
+        now: NOW,
+    }
+}
+
+impl Rig {
+    fn open(&self, table: &str, risk: &str, brief: Brief) -> JobId {
+        let read = |rel: &str| Ok(format!("（{rel} 的內容）"));
+        let (snapshot, _) = freeze(table, &read).unwrap();
+        let job = NewJob {
+            snapshot,
+            given: BTreeMap::from([("risk".to_string(), Value::Str(risk.to_string()))]),
+            brief,
+            ..store_common::new_job("匯出待辦")
+        };
+        let id = self.h.open_job(job).unwrap();
+        store_common::bring_in_and_start(&self.h, id);
+        id
+    }
+
+    fn row(&self, job: JobId) -> foreman::store::JobRow {
+        let read = Reader::open(&self.db).unwrap().job(job).unwrap().unwrap();
+        store_common::readable(read).row
+    }
+
+    fn status(&self, job: JobId) -> Status {
+        self.row(job).job.status
+    }
+
+    fn work(&self, job: JobId) -> PathBuf {
+        let dir = self.root.join(format!("work/j{job}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// 起現在這一格的工人，回（起的結果, 題目）。前一個工人當成已經結束。
+    fn dispatch(&mut self, job: JobId) -> (Dispatch, Option<String>) {
+        let Status::Running { step, run } = self.status(job) else {
+            panic!("工作 {job} 沒在跑：{:?}", self.status(job));
+        };
+        self.sys.0.borrow_mut().clear();
+        self.now += 1_000;
+        let answer = self.watcher.start_worker(self.now, job, step, run, 1);
+        let dir = run_dir(&self.root.join("runs"), job, run);
+        let order = read_order(&dir).unwrap();
+        (answer, order.map(|o| prompt_text(&o)))
+    }
+
+    fn prompt(&mut self, job: JobId) -> String {
+        let (answer, text) = self.dispatch(job);
+        assert_eq!(answer, Dispatch::Done);
+        text.expect("有派工單")
+    }
+
+    fn pass(&self, job: JobId) {
+        let run = self.status(job).run().unwrap();
+        send(
+            &self.h,
+            job,
+            store_common::passed(run, None),
+            Actor::Program,
+        )
+        .unwrap();
+    }
+}
+
+fn brief(purpose: &str, about: &str, why: &str) -> Brief {
+    Brief {
+        purpose: Words::new(purpose),
+        about: Words::new(about),
+        risk_why: Words::new(why),
+    }
+}
+
+fn has(text: &str, wants: &[&str]) {
+    for w in wants {
+        assert!(text.contains(w), "題目少了「{w}」：\n{text}");
+    }
+}
+
+#[test]
+fn the_prompt_carries_goal_repo_notes_style_and_what_to_hand_in() {
+    let mut r = rig("parts");
+    let job = r.open(
+        TABLE,
+        "low",
+        brief("能匯出成表格檔", "每週要貼進週報", "只加一個新指令"),
+    );
+    let text = r.prompt(job);
+    assert!(
+        text.starts_with("（confirm.md 的內容）"),
+        "提示詞在最前面：\n{text}"
+    );
+    has(
+        &text,
+        &[
+            "目標：能匯出成表格檔\n",
+            "說明：每週要貼進週報\n",
+            "## 這個 repo 的 CLAUDE.md\n沒有：",
+            "## 寫作風格\n（style.md 的內容）",
+            "會跳過「核准計畫」（risk 是 low），計畫不會再給使用者看",
+            "風險為什麼這樣標：只加一個新指令\n",
+            "方向確認全文：放進 texts，kind 寫 direction\n",
+            "你要的（want）、怎麼做（how）、不做（not_doing）、做完會看到什麼（outcome）",
+        ],
+    );
+}
+
+#[test]
+fn repo_notes_are_read_again_every_time() {
+    let mut r = rig("notes");
+    let job = r.open(TABLE, "high", Brief::default());
+    let path = r.work(job).join("CLAUDE.md");
+    // 工作資料夾要先認得是這件的，不然起工人時會搬開。
+    let made = r.row(job).created_at;
+    foreman::worker::watch::claim_work(&r.root.join("work"), &r.root.join("runs"), job, made)
+        .unwrap();
+    std::fs::create_dir_all(r.work(job)).unwrap();
+    std::fs::write(&path, "測試一律用 make test 跑。\n").unwrap();
+    let text = r.prompt(job);
+    has(
+        &text,
+        &["測試一律用 make test 跑。", "目標：開工作時沒寫目標\n"],
+    );
+    has(
+        &text,
+        &["計畫寫好後會停在「核准計畫」給使用者看", "risk 是 high"],
+    );
+    r.pass(job);
+    let run = r.status(job).run().unwrap();
+    let seen = r.row(job).version;
+    send(&r.h, job, Event::Approve { run }, Actor::Cli { seen }).unwrap();
+    std::fs::write(&path, "測試一律用 just test 跑。\n").unwrap();
+    let text = r.prompt(job);
+    has(&text, &["測試一律用 just test 跑。", "（plan.md 的內容）"]);
+    assert!(!text.contains("make test"), "讀到舊的：\n{text}");
+    assert!(
+        !text.contains("## 風險"),
+        "只有交方向確認的格有風險那段：\n{text}"
+    );
+}
+
+/// 讀不到說明檔：這一格停在沒做完、原因寫哪個檔，不起工人、不留著每輪重試。
+#[test]
+fn unreadable_repo_notes_stop_the_step() {
+    for (name, broken) in [("binary", true), ("folder", false)] {
+        let mut r = rig(&format!("unreadable-{name}"));
+        let job = r.open(TABLE, "high", Brief::default());
+        let made = r.row(job).created_at;
+        foreman::worker::watch::claim_work(&r.root.join("work"), &r.root.join("runs"), job, made)
+            .unwrap();
+        let path = r.work(job).join("CLAUDE.md");
+        if broken {
+            std::fs::write(&path, [0xff, 0xfe, 0x00]).unwrap();
+        } else {
+            std::fs::create_dir_all(&path).unwrap();
+        }
+        let (answer, text) = r.dispatch(job);
+        assert_eq!(answer, Dispatch::Done, "{name}：不該留著下一輪再來");
+        assert_eq!(text, None, "{name}：不該有派工單");
+        assert!(r.sys.0.borrow().is_empty(), "{name}：不該起工人");
+        let Status::WaitingYou {
+            why: Why::Broken { reason },
+            ..
+        } = r.status(job)
+        else {
+            panic!("{name}：{:?}", r.status(job));
+        };
+        assert!(
+            reason.contains("CLAUDE.md") && reason.contains("讀不到"),
+            "{reason}"
+        );
+    }
+}
+
+/// 風險那句的另外兩種：條件要看之後算的資料；表裡沒有核准計畫那一關。
+#[test]
+fn the_risk_line_follows_the_table() {
+    let later = TABLE.replace(
+        r#"fact = "risk", op = "ne", value = "low""#,
+        r#"fact = "lines", op = "gt", value = 50"#,
+    );
+    let no_gate = TABLE
+        .split("[[step]]\nid = \"approve\"")
+        .next()
+        .unwrap()
+        .to_string();
+    for (name, table, want) in [
+        ("later", later, "要看之後算出的 lines"),
+        ("no-gate", no_gate, "沒有核准計畫那一關"),
+    ] {
+        let mut r = rig(&format!("risk-{name}"));
+        let job = r.open(&table, "low", Brief::default());
+        has(&r.prompt(job), &[want]);
+    }
+}
