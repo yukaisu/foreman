@@ -6,6 +6,7 @@ use super::apply::{json_error, sql_int};
 use super::read::Reader;
 use super::{JobId, JobRow, Millis, StoreError};
 use foreman_core::decide::{Note, Skip};
+use foreman_core::said::lines_for;
 use foreman_core::snapshot::Frozen;
 use foreman_core::table::{Body, CHECK_WORDS, Table};
 use rusqlite::{OptionalExtension, params};
@@ -83,6 +84,17 @@ pub struct ToCheck {
     pub texts: Vec<(String, String)>,
     /// （哪一句, 內容）。
     pub lines: Vec<(String, serde_json::Value)>,
+}
+
+/// 停在一個關卡時該有的一句短句。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateLine {
+    /// 哪一句（`said::LINE_NAMES` 其中一個）。
+    pub name: &'static str,
+    /// 該由哪一格交。
+    pub step: String,
+    /// 內容；沒有就是為什麼沒有，給人看的一句話。
+    pub value: Result<serde_json::Value, String>,
 }
 
 /// 網頁能顯示的一份文字。
@@ -214,6 +226,80 @@ impl Reader {
             }
         }
         Ok(out)
+    }
+
+    /// 停在第 `gate` 格（照現在這份表的序號）時該有的短句：它前面每個 AI 格照 `gives` 要一起交的。
+    ///
+    /// 同一句有好幾格會交時，只認關卡前面最後一個會交它的格。那格這次跳過就寫跳過的原因，不拿更早那格的頂：
+    /// 改 30 行沒審程式時，合併那頁的「審查一句」不能是審計畫那句。
+    pub fn gate_summary(&self, row: &JobRow, gate: usize) -> Result<Vec<GateLine>, StoreError> {
+        let table = self.frozen(&row.fingerprint)?.table;
+        let mut due: Vec<(&'static str, &str)> = Vec::new();
+        for step in table.steps.iter().take(gate) {
+            let Body::Ai { gives, .. } = &step.body else {
+                continue;
+            };
+            for name in lines_for(gives.iter().map(String::as_str)) {
+                match due.iter_mut().find(|(n, _)| *n == name) {
+                    Some((_, owner)) => *owner = &step.id,
+                    None => due.push((name, &step.id)),
+                }
+            }
+        }
+        let visits = self.visits(row)?;
+        due.into_iter()
+            .map(|(name, step)| {
+                let value = match visits.get(step) {
+                    None => Err(format!("還沒走到 {step} 那格")),
+                    Some(Visit {
+                        skipped: Some(why), ..
+                    }) => Err(format!("{step} 那格跳過：{why}")),
+                    Some(visit) => self.line_given(row.id, name, step, visit)?,
+                };
+                Ok(GateLine {
+                    name,
+                    step: step.to_string(),
+                    value,
+                })
+            })
+            .collect()
+    }
+
+    /// 這一格最後一次交的、能給人看的那句（跟 `lines_shown` 同一個條件）；沒有就說為什麼。
+    fn line_given(
+        &self,
+        job: JobId,
+        name: &str,
+        step: &str,
+        visit: &Visit,
+    ) -> Result<Result<serde_json::Value, String>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT value, words FROM lines WHERE job_id = ?1 AND run = ?2 AND name = ?3",
+        )?;
+        let mut why = None;
+        for (run, _) in visit.runs.iter().rev() {
+            let found: Option<(String, Option<String>)> = stmt
+                .query_row(params![job, sql_int(*run)?, name], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .optional()?;
+            match found {
+                None => {}
+                Some((value, words)) if matches!(words.as_deref(), None | Some("passed")) => {
+                    return Ok(Ok(serde_json::from_str(&value).map_err(json_error)?));
+                }
+                // 說最新那次的原因。
+                Some((_, words)) => {
+                    why.get_or_insert(match words.as_deref() {
+                        Some("waiting") => format!("{step} 那格交的還沒查過有沒有黑話"),
+                        _ => format!("{step} 那格交的用了黑話，沒過"),
+                    });
+                }
+            }
+        }
+        Ok(Err(why.unwrap_or_else(|| {
+            format!("{step} 那格做過，但沒有存下這句")
+        })))
     }
 
     fn lines_of(
