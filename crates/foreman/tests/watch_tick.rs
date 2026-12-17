@@ -2351,6 +2351,7 @@ fn row_64_background_program_step_gets_its_own_order_and_program() {
                 pr: None,
             },
             report: None,
+            checks: None,
         },
     )
     .unwrap();

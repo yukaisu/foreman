@@ -46,8 +46,9 @@ use std::collections::BTreeMap;
 /// 9：多了取配對碼、關網頁按鈕兩種要求（回 `PairCode`、作廢幾個）。
 /// 10：多了登記專案的要求（`Project`），`StoreError` 多 `OldTable`、`ProblemCode` 多 `CollectFlowInvalid`。
 /// 11：多了放開帳號的要求（回原本有沒有停著）。
-/// 12：`StoreError` 多 `Missing`（資料檔不在，只在指令那一側出現，不會從通道回）。
-pub const FORMAT: u32 = 12;
+/// 12：多了送回去修的要求（停在程式格子沒做完時，帶一句話退回那格表裡寫的退回那格）。
+/// 13：`StoreError` 多 `Missing`（資料檔不在，只在指令那一側出現，不會從通道回）。
+pub const FORMAT: u32 = 13;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -121,6 +122,13 @@ pub enum Ask {
     Retry {
         job: JobId,
         run: u64,
+        seen: i64,
+    },
+    /// 送回去修（`job retry --send-back`）。
+    SendBack {
+        job: JobId,
+        run: u64,
+        note: String,
         seen: i64,
     },
     Give {
@@ -198,6 +206,7 @@ impl Ask {
             | Ask::Approve { job, .. }
             | Ask::Reject { job, .. }
             | Ask::Retry { job, .. }
+            | Ask::SendBack { job, .. }
             | Ask::Give { job, .. }
             | Ask::Edit { job, .. }
             | Ask::SwitchTable { job, .. }
@@ -221,6 +230,7 @@ impl Ask {
             Ask::Approve { .. } => "核准",
             Ask::Reject { .. } => "退回",
             Ask::Retry { .. } => "再試",
+            Ask::SendBack { .. } => "送回去修",
             Ask::Give { .. } => "補資料",
             Ask::Edit { edit, .. } => match edit {
                 Edit::Title(_) => "改標題",

@@ -11,7 +11,7 @@ use super::{
     AiNow, EffectRow, HistoryRow, ItemRow, JobId, JobRow, Millis, ProcId, Project, Read, Readable,
     RunRow, StoreError, TableRow, TableVersion, Unreadable, UpgradeRow, WebState, You,
 };
-use foreman_core::decide::{Job, Status};
+use foreman_core::decide::{Job, Note, Status};
 use foreman_core::needs_you::{OpenQuestion, Waiting, needs_you, waiting_start};
 use foreman_core::place::Place;
 use foreman_core::progress::progress;
@@ -22,6 +22,9 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row};
 use std::collections::BTreeMap;
 use std::path::Path;
+
+/// 某一次執行的檢查：共幾個、紅的、跳過的、不穩的。
+pub type RunChecks = (i64, Vec<String>, Vec<String>, Vec<String>);
 
 /// 按過開始、還在等開始的一件工作，給巡查判能不能開始。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -301,6 +304,115 @@ impl Reader {
             .query_map([], raw_row)?
             .collect::<Result<Vec<_>, _>>()?;
         raws.into_iter().map(|raw| self.read_one(raw)).collect()
+    }
+
+    /// 這件工作最近一次檢查（本機與 GitHub 取比較晚的那次）；沒跑過是 `None`。`job show` 與網頁同一套（`snap::checks_sql`）。
+    pub fn latest_checks(&self, job: JobId) -> Result<Option<super::snap::CheckRow>, StoreError> {
+        let mut stmt = self.conn.prepare(&super::snap::checks_sql("= ?1"))?;
+        let rows = stmt
+            .query_map([job], super::snap::check_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows.into_iter().last())
+    }
+
+    /// 某一次執行在本機跑的檢查（`job show` 在歷史那行補數字）；沒有是 `None`。
+    pub fn checks_of_run(&self, job: JobId, run: u64) -> Result<Option<RunChecks>, StoreError> {
+        let run = i64::try_from(run).map_err(|_| StoreError::Db(format!("執行編號 {run} 太大")))?;
+        let row: Option<(i64, String, String, String)> = self
+            .conn
+            .query_row(
+                "SELECT total, red, skipped, flaky FROM checks WHERE job_id = ?1 AND run = ?2 AND place = 'local'",
+                rusqlite::params![job, run],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let Some((total, red, skipped, flaky)) = row else {
+            return Ok(None);
+        };
+        let list = |raw: &str| -> Result<Vec<String>, StoreError> {
+            serde_json::from_str(raw).map_err(|e| StoreError::BadState {
+                job,
+                detail: format!("檢查結果的清單讀不懂：{e}"),
+            })
+        };
+        Ok(Some((total, list(&red)?, list(&skipped)?, list(&flaky)?)))
+    }
+
+    /// 這件工作之前不穩過、還算數的測試（名字, 那次第一次紅的最後幾行），舊的在前；同一個名字不穩幾次就出現幾次。
+    /// 只看本機那幾列。你在檢查那格停下（`stopped`）後按的重試＝看過、放行：只算那筆重試之後進格的執行。
+    /// 斷線、找不到腳本、逾時、工人不見這類停下沒有檢查那一列，重試不算放行；退回次數用完停在「不過」的重試也不算；
+    /// `--send-back`（歷史記成退回）不算。被重試的那次＝那筆重試前面同一格最後一次停下時，那一格最後一次進格的執行編號
+    /// （停下那筆帶的是停下後新發的編號）。
+    /// 「之後」用歷史的先後（`seq`）比，不用時間：重試跟下一次執行開始是同一個時間。
+    pub fn flaky_seen(&self, job: JobId) -> Result<Vec<(String, String)>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT run, flaky, coalesce(first_red, ''), outcome FROM checks \
+             WHERE job_id = ?1 AND place = 'local' ORDER BY run",
+        )?;
+        let rows = stmt
+            .query_map([job], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        if rows.iter().all(|(_, flaky, _, _)| flaky == "[]") {
+            return Ok(Vec::new());
+        }
+        let stopped_row = |run: u64| {
+            rows.iter().any(|(r, _, _, outcome)| {
+                u64::try_from(*r).ok() == Some(run) && outcome.as_deref() == Some("stopped")
+            })
+        };
+        let history = self.history(job)?;
+        // 停下那筆帶的是停下後新發的編號（等你用的），不是做那一次的；做那一次是同一格停下前最後一筆進格。
+        let mut entered: BTreeMap<usize, u64> = BTreeMap::new();
+        let mut last_stop: BTreeMap<usize, u64> = BTreeMap::new();
+        let mut cutoff: Option<i64> = None;
+        for h in &history {
+            match &h.note {
+                Note::Entered { step, run, .. } => {
+                    entered.insert(*step, *run);
+                }
+                Note::Stopped { step, .. } => {
+                    if let Some(run) = entered.get(step) {
+                        last_stop.insert(*step, *run);
+                    }
+                }
+                Note::Retried { step, to }
+                    if step == to && last_stop.get(step).is_some_and(|run| stopped_row(*run)) =>
+                {
+                    cutoff = Some(h.seq);
+                }
+                _ => {}
+            }
+        }
+        let counted: Option<Vec<u64>> = cutoff.map(|c| {
+            (history.iter())
+                .filter(|h| h.seq > c)
+                .filter_map(|h| match h.note {
+                    Note::Entered { run, .. } => Some(run),
+                    _ => None,
+                })
+                .collect()
+        });
+        let mut out = Vec::new();
+        for (run, flaky, first_red, _) in rows {
+            let run = u64::try_from(run).unwrap_or(0);
+            if counted.as_ref().is_some_and(|c| !c.contains(&run)) {
+                continue;
+            }
+            let names: Vec<String> =
+                serde_json::from_str(&flaky).map_err(|e| StoreError::BadState {
+                    job,
+                    detail: format!("檢查結果的不穩清單讀不懂：{e}"),
+                })?;
+            out.extend(names.into_iter().map(|n| (n, first_red.clone())));
+        }
+        Ok(out)
     }
 
     /// 這件工作的歷史，照第幾筆排。沒有這件工作、或這版之前開、還沒走過的，回空的。

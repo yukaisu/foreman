@@ -21,7 +21,11 @@ pub fn push(text: &mut String, order: &Order) {
         text.push_str(
             (b.repo_notes.as_deref()).unwrap_or("沒有：目前所在的資料夾最上層沒有這個檔。\n"),
         );
-        for (title, body) in [("寫作風格", &b.style), ("風險", &b.risk)] {
+        for (title, body) in [
+            ("寫作風格", &b.style),
+            ("風險", &b.risk),
+            ("最近一次檢查", &b.checks),
+        ] {
             if let Some(body) = body {
                 text.push_str(&format!("\n\n## {title}\n{body}"));
             }

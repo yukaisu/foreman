@@ -34,12 +34,19 @@ pub struct ProgramOrder {
     pub action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script: Option<OrderScript>,
-    /// 跑哪幾種檢查（步驟表 `pick` 挑出來的）；空的是全跑。
+    /// 跑哪幾種檢查（步驟表 `pick` 挑出來的）；空的是全跑。跑檢查那格由背景程式照 `pick` 自己算（要看 git），控制程式不填。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<String>,
-    /// 只重跑這幾個測試；空的是不限。
+    /// 只重跑這幾個測試；空的是不限。跑檢查那格由背景程式自己算，控制程式不填。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub only: Vec<String>,
+    /// 步驟表這一格的 `pick`：改到哪些路徑跑哪幾種檢查。只有跑檢查那格有。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pick: Vec<OrderPick>,
+    /// 這件工作之前不穩過、還算數的測試（你放行之後的）：同一個再不穩就停下。只有跑檢查那格有。
+    /// 正本是資料檔 `checks` 表，每次組派工單現讀（`Reader::flaky_seen`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flaky_before: Vec<FlakyBefore>,
     pub started_at: Millis,
     /// 幾點前要做完；沒寫是不限。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -53,6 +60,24 @@ pub struct ProgramOrder {
     /// 碰程式碼的動作要的：專案、兩份資料夾、工作標題。別的動作沒有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<OrderWorkspace>,
+    /// 這次執行的資料夾：背景程式讀派工單之後自己填，不寫進檔（跑檢查把腳本、回報、輸出放這裡）。
+    #[serde(skip)]
+    pub dir: Option<std::path::PathBuf>,
+}
+
+/// 步驟表的一條 `pick`（`foreman_core::table::Pick`）：改到 `paths` 任何一個就跑 `run` 那幾種。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderPick {
+    pub paths: Vec<String>,
+    pub run: Vec<String>,
+}
+
+/// 之前不穩過的一個測試：名字與那次第一次紅的最後幾行（停下的原因要引它）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlakyBefore {
+    pub name: String,
+    #[serde(default)]
+    pub first_red: String,
 }
 
 /// 碰程式碼的動作要知道的（`engine/program/workspace/`）。
@@ -125,6 +150,50 @@ pub struct ProgramFinish {
     /// 檢查腳本的回報（跑檢查、等 GitHub 檢查的動作才有）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<CheckReport>,
+    /// 跟 `report` 一起交的其他檢查結果（不穩、測的是哪一顆、是不是全套……）；有 `report` 才看。
+    /// 舊的結果檔沒有這欄：當成本機、看不出其他的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<CheckFacts>,
+}
+
+/// 檢查在哪裡跑的：本機（控制程式那份）或 GitHub 上的自動檢查。資料檔 `checks.place` 的寫法。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckPlace {
+    #[default]
+    Local,
+    Ci,
+}
+
+impl CheckPlace {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CheckPlace::Local => "local",
+            CheckPlace::Ci => "ci",
+        }
+    }
+}
+
+/// 一格檢查交回的（`report` 以外）。存進資料檔 `checks` 那一列（`017_check_head.sql`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckFacts {
+    #[serde(default)]
+    pub place: CheckPlace,
+    /// 這一格的結論：`passed`、`failed`、`stopped`（`foreman_core::check_run::Verdict::code`）。
+    pub outcome: String,
+    /// 紅了單獨重跑就過的；同一格兩輪都不穩的名字出現兩次。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flaky: Vec<String>,
+    /// 不穩那輪第一次跑輸出的最後幾行。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_red: Option<String>,
+    /// 測的是哪一顆提交（跑前跑後核對過沒變）。
+    pub head: String,
+    /// 交的那份是不是全套（沒照 `pick` 挑）。
+    pub full: bool,
+    /// 這次的改動有動到專案登記的檢查腳本（跑的是主分支那版）。
+    #[serde(default)]
+    pub script_changed: bool,
 }
 
 /// 過（帶算出來的資料）、不過（照步驟表退回）、沒做完（停下等你）。

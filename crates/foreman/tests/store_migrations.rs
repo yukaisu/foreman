@@ -24,7 +24,7 @@
 mod store_common;
 
 use foreman::store::read::Reader;
-use foreman::store::said::{Gave, Image, Said};
+use foreman::store::said::{CheckSaid, Gave, Image, Said};
 use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
 use foreman::store::writer::Writer;
 use foreman::store::{
@@ -105,6 +105,10 @@ const PINNED: &[(&str, &str)] = &[
     (
         "016_words",
         "75f4eeddca915c3b0ab526d453add4321458cf70d1967c86f3a6de7a546bfe0d",
+    ),
+    (
+        "017_check_head",
+        "142755eeffd7cb3fe144c6b4ada4c6b11a535779820917ac25cda61ad41e6183",
     ),
 ];
 
@@ -189,6 +193,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (14, BUILT),
     (15, BUILT),
     (16, BUILT),
+    (17, BUILT_V17),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -234,6 +239,24 @@ const BUILT: &[Place] = &[
     (11, "dropped", false),  // 併進做完的那件
     (12, "this_week", true), // 第 4 件開的子工作
     (13, "this_week", true), // 第 4 件開的子工作
+];
+
+/// 第 17 版起的 `build_sample` 多一件：跑檢查那格停下的。
+const BUILT_V17: &[Place] = &[
+    (1, "undecided", false), // 等開始
+    (2, "this_week", true),  // 在跑
+    (3, "this_week", true),  // 等你
+    (4, "this_week", true),  // 等子工作
+    (5, "this_week", true),  // 做完
+    (6, "dropped", false),   // 取消
+    (7, "later", false),     // 被停掉
+    (8, "later", false),     // 存著的該走下一格
+    (9, "paused", false),    // 暫停的等開始
+    (10, "dropped", false),  // 還沒決定時放棄
+    (11, "dropped", false),  // 併進做完的那件
+    (12, "this_week", true), // 第 4 件開的子工作
+    (13, "this_week", true), // 第 4 件開的子工作
+    (14, "this_week", true), // 檢查停下
 ];
 
 /// 一件子工作的（編號, 父工作, 父工作第幾格, 哪一次執行開的, 清單第幾件）。
@@ -914,7 +937,6 @@ INSERT INTO grants VALUES (2, 'merge', 1, 'abc123', 'web', 2);
 INSERT INTO snoozes VALUES (3, 9, 0, 2);
 INSERT INTO seen VALUES (3, 2);
 INSERT INTO prs VALUES (2, 233, 'https://github.com/o/p/pull/233', 'abc123', 'mergeable', 'abc123', 3, 'def456', 4);
-INSERT INTO checks VALUES (2, 1, 'local', 12, '[\"t_red\"]', '[\"t_skip\"]', '[\"t_flaky\"]', 3);
 INSERT INTO accounts VALUES ('a@example.com', 2, 9, 'rejected', 2);
 INSERT INTO account_usage VALUES ('a@example.com', 'five_hour', 23, 9);
 INSERT INTO alerts (kind, subject, raw, since, cleared_at) VALUES ('account', 'a@example.com', 'rejected', 2, 9);
@@ -1055,6 +1077,27 @@ fn build_sample(db: &Path) -> String {
             .unwrap();
         assert_eq!(opened, Opened::Opened(vec![12, 13]), "樣本的子工作沒開好");
 
+        // 第 14 件：跑檢查那格停下（同一個測試第二次不穩），檢查結果跟停下同一筆寫進 checks（第 17 版起有程式寫）。
+        let job = open(started_walk_job("檢查停下", true));
+        let checks = Said::Checks(CheckSaid {
+            place: "local",
+            total: 12,
+            red: Vec::new(),
+            skipped: vec!["t_skip".to_string()],
+            flaky: vec!["t_flaky".to_string(), "t_flaky".to_string()],
+            first_red: Some("t_flaky 逾時".to_string()),
+            head: Some("abc123".to_string()),
+            full: Some(true),
+            script_changed: Some(false),
+            outcome: Some("stopped".to_string()),
+        });
+        let reason = "t_flaky 這件工作第二次時好時壞".to_string();
+        h.apply(Act {
+            said: Some(checks),
+            ..Act::new(job, Event::Broken { run: 1, reason }, p)
+        })
+        .unwrap();
+
         // 最後才發布：發布之後同名的表開工作要等於登記的版本，上面「取消」那件用的是另一份提示詞。
         let publish = |prompt: &str, trial: bool, why: &str, by: By| {
             h.publish_table(
@@ -1115,6 +1158,13 @@ fn build_sample(db: &Path) -> String {
         Status::Cancelled,
         Status::Running { step: 0, run: 1 },
         Status::Running { step: 0, run: 1 },
+        Status::WaitingYou {
+            step: 0,
+            run: 1,
+            why: foreman_core::decide::Why::Broken {
+                reason: String::new(),
+            },
+        },
     ]
     .map(|s| {
         serde_json::to_value(s).unwrap()["kind"]

@@ -98,7 +98,7 @@ fn passed() -> ProgramOutcome {
 }
 
 /// 抓主分支最新的那一顆到 `origin/<主分支>`。沒遠端時 origin 是你本機的 repo，抓的是你本機的主分支。
-pub(super) fn fetch_main(control: &Path, branch: &str) -> Result<(), String> {
+pub(crate) fn fetch_main(control: &Path, branch: &str) -> Result<(), String> {
     Git::remote(control)
         .args(["fetch", "-q", "--no-tags", "origin"])
         .arg(format!("+refs/heads/{branch}:refs/remotes/origin/{branch}"))

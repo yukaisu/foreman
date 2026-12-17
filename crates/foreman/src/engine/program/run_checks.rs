@@ -1,0 +1,333 @@
+//! `run-checks`：在控制程式那份（AI 改的檔取回之後）跑檢查腳本，紅的單獨重跑一次，交回過、不過或停下與檢查回報。
+//! 怎麼判在 `foreman_core::check_run`；這裡只跑腳本、讀回報、看 git。
+//!
+//! 順序：
+//! 1. 算改了哪些路徑（`git diff --name-only origin/<主分支>...HEAD`，跟 `changed_lines` 同一個起點）。
+//! 2. 照步驟表的 `pick` 挑檢查種類：每個路徑都對到 → 那幾種；有一個沒對到、表沒寫 `pick`、沒改任何檔 → 全跑。
+//! 3. 拿腳本：專案登記了 `checks` → 先抓一次主分支，讀主分支上那一版（AI 改得到工作分支上那支，不用它）；
+//!    主分支沒有就停下。沒登記 → 用表裡凍結的那支。腳本寫進這次執行的資料夾，在控制程式那份的最上層跑。
+//! 4. 已追蹤的檔還原成 HEAD（上一次被砍在測試途中留下的改動不算到這次；被忽略的編譯結果留著），記下 HEAD。
+//! 5. 第一次跑；有紅的就只重跑紅的（`FOREMAN_ONLY`）。挑了一部分而且過了，同一格接著跑全套。
+//! 6. 核對 HEAD 還是第 4 步那顆、已追蹤的檔沒被改；不符算腳本起不來。
+//! 7. 判（`check_run::judge`），交回結果與回報。
+//!
+//! 每兩步之間叫一次 `mark`。被砍掉重來無妨：不推、不提交，只在控制程式那份跑測試（會留編譯結果，照 `.gitignore`）
+//! 與寫執行資料夾；結果檔沒寫就不會寫進資料檔，不穩不會多記一次（`tests/run_checks.rs` 在每個 `mark` 砍一遍）。
+//!
+//! 保護不到：測試程式本身是 AI 寫的，跑的時候可以改寫回報檔、叫 repo 裡 AI 改得到的其他檔；HEAD 與已追蹤的檔有核對，
+//! 其餘等把 AI 關起來的那一關一起看。
+//!
+//! 跑多久：這支自己不計時。巡查照步驟表這一格的 `timeout_min`（沒寫是 `DEFAULT_PROGRAM_MIN`，30 分鐘）判逾時、
+//! 停下這一格；測試慢的專案在步驟表把這一格的 `timeout_min` 寫長。
+
+use super::message::{CheckFacts, CheckPlace, OrderWorkspace, ProgramOrder, ProgramOutcome};
+use super::workspace::{broken, need};
+use super::{BackgroundDone, Mark};
+use crate::engine::program::workspace::open::fetch_main;
+use crate::workspace::git::clear_locks;
+use crate::workspace::{changed_paths, file_at, git_dir, head, reset_tracked, tracked_changes};
+use foreman_core::check_report::{self, CHECKS_ENV, CheckReport, ONLY_ENV, REPORT_ENV};
+use foreman_core::check_run::{self, Attempt, Before, First, Round, Verdict};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// 腳本寫在執行資料夾裡的檔名。
+const SCRIPT_FILE: &str = "checks-script";
+
+/// 改了檢查腳本時，結論多寫的一句。
+pub const SCRIPT_CHANGED: &str = "這次改了檢查腳本，跑的是主分支那版；新版要合併後才生效";
+
+pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
+    let ws = match need(order) {
+        Ok(ws) => ws,
+        Err(o) => return Ok(o.into()),
+    };
+    let control = &ws.control;
+    let Some(dir) = order.dir.as_deref() else {
+        return Ok(broken("派工單沒有這次執行的資料夾").into());
+    };
+    if !git_dir(control).is_dir() {
+        return Ok(broken(
+            "還沒有控制程式那份：步驟表在跑檢查之前要有開資料夾那格（open-workspace）",
+        )
+        .into());
+    }
+    clear_locks(&git_dir(control))?;
+    let branch = &ws.project.branch;
+    let changed = changed_paths(control, branch)?;
+    let picked = pick(order, &changed);
+    mark("checks:picked")?;
+    let (script, script_changed) = match script_of(order, ws, &changed)? {
+        Ok(found) => found,
+        Err(stop) => return Ok(broken(stop).into()),
+    };
+    let script_path = dir.join(SCRIPT_FILE);
+    write_script(&script_path, &script)?;
+    mark("checks:script")?;
+    reset_tracked(control)?;
+    let tested = head(control)?;
+    mark("checks:reset")?;
+    let mut runner = Runner {
+        script: &script_path,
+        control,
+        dir,
+        n: 0,
+    };
+    let mut rounds: Vec<Round> = Vec::new();
+    let mut phases = vec![picked];
+    if phases[0].is_some() {
+        phases.push(None);
+    }
+    for picked in phases {
+        let full = picked.is_none();
+        let checks = picked.unwrap_or_default();
+        let first = runner.attempt(&checks, None)?;
+        mark("checks:first")?;
+        let still = match check_run::first(&first) {
+            Err(why) => return Ok(failed(why, script_changed).into()),
+            Ok(First::Clean) => None,
+            Ok(First::Rerun(names)) => {
+                let again = runner.attempt(&checks, Some(&names))?;
+                mark("checks:rerun")?;
+                match check_run::rerun(&names, &again) {
+                    Ok(still) => Some(still),
+                    Err(why) => return Ok(failed(why, script_changed).into()),
+                }
+            }
+        };
+        let Ok(report) = first.report else {
+            return Err("第一次跑的回報不見了".to_string());
+        };
+        let r = check_run::round(report, still, &first.output, full);
+        let red = !r.red.is_empty();
+        rounds.push(r);
+        if red {
+            break;
+        }
+    }
+    if let Some(why) = moved(control, &tested)? {
+        return Ok(failed(why, script_changed).into());
+    }
+    mark("checks:verified")?;
+    let before: Vec<Before> = (order.flaky_before.iter())
+        .map(|b| Before {
+            name: b.name.clone(),
+            first_red: b.first_red.clone(),
+        })
+        .collect();
+    let verdict = check_run::judge(&rounds, &before);
+    let Some(saved) = check_run::saved(&rounds) else {
+        return Err("一輪檢查都沒跑".to_string());
+    };
+    let code = verdict.code().to_string();
+    let outcome = match verdict {
+        Verdict::Pass => ProgramOutcome::Passed {
+            facts: Default::default(),
+            pr: None,
+        },
+        Verdict::Fail(why) => failed(why, script_changed),
+        Verdict::Stop(why) => ProgramOutcome::Broken {
+            reason: with_note(why, script_changed),
+        },
+    };
+    Ok(BackgroundDone {
+        outcome,
+        report: Some(CheckReport {
+            format: check_report::FORMAT,
+            total: saved.total,
+            red: saved.red,
+            skipped: saved.skipped,
+        }),
+        checks: Some(CheckFacts {
+            place: CheckPlace::Local,
+            outcome: code,
+            flaky: saved.flaky,
+            first_red: saved.first_red,
+            head: tested,
+            full: saved.full,
+            script_changed,
+        }),
+    })
+}
+
+/// 腳本起不來（待決定第 1 題：退回給 AI，它看得到輸出、多半是改到編譯不過）。
+fn failed(why: String, script_changed: bool) -> ProgramOutcome {
+    ProgramOutcome::Failed {
+        reason: with_note(why, script_changed),
+        pr: None,
+    }
+}
+
+/// 改了檢查腳本時原因多一句（見 `SCRIPT_CHANGED`）。
+fn with_note(why: String, script_changed: bool) -> String {
+    if script_changed {
+        format!("{why}\n{SCRIPT_CHANGED}")
+    } else {
+        why
+    }
+}
+
+/// 照 `pick` 挑：回要跑的檢查種類；全跑回 `None`。
+fn pick(order: &ProgramOrder, changed: &[String]) -> Option<Vec<String>> {
+    if order.pick.is_empty() || changed.is_empty() {
+        return None;
+    }
+    let mut out: Vec<String> = Vec::new();
+    for path in changed {
+        let hits: Vec<&String> = (order.pick.iter())
+            .filter(|p| p.paths.iter().any(|want| covers(want, path)))
+            .flat_map(|p| p.run.iter())
+            .collect();
+        if hits.is_empty() {
+            return None;
+        }
+        for h in hits {
+            if !out.contains(h) {
+                out.push(h.clone());
+            }
+        }
+    }
+    Some(out)
+}
+
+/// `pick` 的一個路徑對不對得到改動的路徑：`/` 結尾是那個資料夾底下全部，其他是剛好那個檔。
+fn covers(want: &str, path: &str) -> bool {
+    match want.strip_suffix('/') {
+        Some(_) => path.starts_with(want),
+        None => path == want,
+    }
+}
+
+/// 要跑的腳本內容與「這次改了登記的腳本」；找不到回停下的原因（裡層的 `Err`）。
+fn script_of(
+    order: &ProgramOrder,
+    ws: &OrderWorkspace,
+    changed: &[String],
+) -> Result<Result<(Vec<u8>, bool), String>, String> {
+    let control = &ws.control;
+    if let Some(registered) = ws.project.checks.as_deref() {
+        // 登記時收 `./scripts/x.sh` 這種寫法；git 印的改檔清單沒有 `./`，整理成同一種寫法才比得到。
+        let path = &git_path(registered);
+        // 待決定第 4 題：讀主分支最新那一版，不讀 AI 改得到的工作分支那支。抓不到主分支停下，不改用舊的那份。
+        if let Err(e) = fetch_main(control, &ws.project.branch) {
+            return Ok(Err(format!(
+                "跑檢查前抓不到主分支，讀不到登記的檢查腳本：{e}"
+            )));
+        }
+        let rev = format!("origin/{}", ws.project.branch);
+        return Ok(match file_at(control, &rev, path)? {
+            Some(text) => Ok((text, changed.iter().any(|c| c == path))),
+            None => Err(format!(
+                "登記的檢查腳本 {path} 在主分支（{rev}）找不到：先把它合進主分支，或用 foreman project set 改登記的路徑，再按再試"
+            )),
+        });
+    }
+    Ok(match &order.script {
+        Some(s) => Ok((s.text.clone().into_bytes(), false)),
+        None => Err("沒有檢查腳本：步驟表這一格沒寫 script，專案也沒登記 --checks".to_string()),
+    })
+}
+
+/// repo 裡的相對路徑寫成 git 印的樣子：拿掉 `.` 與空的段（`./a//b.sh` → `a/b.sh`）。
+fn git_path(rel: &str) -> String {
+    let parts: Vec<&str> = rel
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect();
+    parts.join("/")
+}
+
+fn write_script(path: &Path, text: &[u8]) -> Result<(), String> {
+    std::fs::write(path, text).map_err(|e| format!("寫不進 {}：{e}", path.display()))?;
+    set_executable(path)
+}
+
+#[cfg(unix)]
+fn set_executable(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("設不了 {} 可執行：{e}", path.display()))
+}
+
+#[cfg(not(unix))]
+fn set_executable(_: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+/// 檢查途中 HEAD 被換、已追蹤的檔被改：回原因。
+fn moved(control: &Path, tested: &str) -> Result<Option<String>, String> {
+    let now = head(control)?;
+    if now != tested {
+        return Ok(Some(format!(
+            "檢查途中控制程式那份換了一顆提交（跑之前 {tested}，跑完 {now}），這次結果不算"
+        )));
+    }
+    let touched = tracked_changes(control)?;
+    if !touched.is_empty() {
+        return Ok(Some(format!(
+            "檢查途中改了已追蹤的檔，這次結果不算：{}",
+            touched.join("、")
+        )));
+    }
+    Ok(None)
+}
+
+/// 跑腳本的一方：每跑一次編號加一，回報、輸出、名單各寫一個檔（`report-<n>.json`、`output-<n>.txt`、`only-<n>.txt`）。
+struct Runner<'a> {
+    script: &'a Path,
+    control: &'a Path,
+    dir: &'a Path,
+    n: u32,
+}
+
+impl Runner<'_> {
+    fn attempt(&mut self, checks: &[String], only: Option<&[String]>) -> Result<Attempt, String> {
+        self.n += 1;
+        let n = self.n;
+        let report_path = self.dir.join(format!("report-{n}.json"));
+        let output_path = self.dir.join(format!("output-{n}.txt"));
+        let _ = std::fs::remove_file(&report_path);
+        let out = std::fs::File::create(&output_path)
+            .map_err(|e| format!("建不了 {}：{e}", output_path.display()))?;
+        let err = out
+            .try_clone()
+            .map_err(|e| format!("建不了 {}：{e}", output_path.display()))?;
+        let mut cmd = Command::new(self.script);
+        cmd.current_dir(self.control)
+            .env(REPORT_ENV, &report_path)
+            .env(CHECKS_ENV, checks.join(" "))
+            .env_remove(ONLY_ENV)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(out))
+            .stderr(Stdio::from(err));
+        if let Some(names) = only {
+            let only_path: PathBuf = self.dir.join(format!("only-{n}.txt"));
+            let text: String = names.iter().map(|n| format!("{n}\n")).collect();
+            std::fs::write(&only_path, text)
+                .map_err(|e| format!("寫不進 {}：{e}", only_path.display()))?;
+            cmd.env(ONLY_ENV, &only_path);
+        }
+        let status = match cmd.status() {
+            Ok(s) => s,
+            // 起不來（沒有開頭那行 `#!`、沒有執行權限……）跟沒寫回報同一種：退回給 AI，原因附系統的錯誤。
+            Err(e) => {
+                return Ok(Attempt {
+                    code: None,
+                    report: Err(format!("檢查腳本起不來：{e}")),
+                    output: String::new(),
+                });
+            }
+        };
+        let output =
+            String::from_utf8_lossy(&std::fs::read(&output_path).unwrap_or_default()).into_owned();
+        let report = match std::fs::read_to_string(&report_path) {
+            Ok(text) => check_report::parse(&text),
+            Err(_) => Err(format!("沒寫回報檔（{REPORT_ENV}）")),
+        };
+        Ok(Attempt {
+            code: status.code(),
+            report,
+            output,
+        })
+    }
+}

@@ -5,6 +5,7 @@
 //! 標準函式庫用到哪些由 `tests/no_outside_world.rs` 的短名單管。
 //! `table` 讀步驟表、查錯；`decide` 照表算一件工作下一步怎麼走；
 //! `check_report` 讀檢查腳本的回報（共幾個、哪幾個紅）；
+//! `check_run` 判一輪檢查是過、退回給 AI 還是停下（紅了單獨重跑、不穩第二次就停、零個測試不算過）；
 //! `criteria` 是完成條件（怎樣算做完）的型別與一條條件長怎樣才收；
 //! `needs_you` 算一件工作要不要你出手、是哪一類；
 //! `plan_gate` 算計畫會不會停下來給使用者看；
@@ -18,6 +19,7 @@
 
 pub mod actions;
 pub mod check_report;
+pub mod check_run;
 pub mod criteria;
 pub mod decide;
 pub mod needs_you;

@@ -11,7 +11,7 @@ use crate::worker::talks::read_talks;
 use foreman_core::decide::{Note, Status, Why};
 use foreman_core::place::Place;
 use foreman_core::start::Waited;
-use foreman_core::table::{FactSource, Table};
+use foreman_core::table::{FactSource, RUN_CHECKS, Table};
 use std::collections::BTreeMap;
 
 pub fn run(ctx: &Ctx, job: i64) -> u8 {
@@ -144,12 +144,24 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
             ctx.cmd(&format!("criteria {job}"))
         ));
     }
+    let latest = match reader.latest_checks(job) {
+        Ok(c) => c,
+        Err(e) => return report(ctx, &e),
+    };
+    if let Some(c) = &latest {
+        text::checks_lines(c, now).iter().for_each(|l| say(l));
+    }
 
     let tables = match switched_tables(&reader, &history) {
         Ok(t) => t,
         Err(e) => return report(ctx, &e),
     };
-    print_history(&history, table, &tables, now);
+    let checked = match passed_checks(&reader, job, &history) {
+        Ok(c) => c,
+        Err(e) => return report(ctx, &e),
+    };
+    print_history(&history, table, &tables, &checked, now);
+    print_checks_way_on(ctx, job, &read, &steps, &history, latest.as_ref());
     print_talks(ctx, &reader, job, &row.job.status, row.version, now);
     let finished = matches!(row.place, Place::Done | Place::Dropped);
     if !row.started && !finished {
@@ -276,7 +288,7 @@ fn unreadable(ctx: &Ctx, reader: &Reader, u: &Unreadable) -> u8 {
         say(&text::moved_from(from));
     }
     match reader.history(u.id) {
-        Ok(history) => print_history(&history, None, &Switched::new(), now),
+        Ok(history) => print_history(&history, None, &Switched::new(), &BTreeMap::new(), now),
         Err(e) => return report(ctx, &e),
     }
     1
@@ -317,8 +329,88 @@ fn switched_tables(reader: &Reader, history: &[HistoryRow]) -> Result<Switched, 
     Ok(out)
 }
 
+/// 歷史裡「過了」那幾次執行在本機跑的檢查：執行編號 → 「共 N 個，過 x、跳過 y；不穩 k 個：…」。沒跑檢查的不放。
+fn passed_checks(
+    reader: &Reader,
+    job: JobId,
+    history: &[HistoryRow],
+) -> Result<BTreeMap<u64, String>, StoreError> {
+    let mut out = BTreeMap::new();
+    for h in history {
+        let Note::Passed { run, .. } = h.note else {
+            continue;
+        };
+        if let Some((total, red, skipped, flaky)) = reader.checks_of_run(job, run)? {
+            out.insert(run, text::checks_counts(total, &red, &skipped, &flaky));
+        }
+    }
+    Ok(out)
+}
+
+/// 停在跑檢查那格「沒做完」時，照現在的版本號印兩種往下走的指令：看過了、這次放行（再試）；
+/// 那格寫了退回到哪時多印送回去給 AI 修。退回次數用完停在「不過」的不印（它收不了送回去修）。
+fn print_checks_way_on(
+    ctx: &Ctx,
+    job: JobId,
+    read: &crate::store::Readable,
+    steps: &Steps,
+    history: &[HistoryRow],
+    latest: Option<&crate::store::snap::CheckRow>,
+) {
+    let row = &read.row;
+    let Status::WaitingYou {
+        step,
+        why: Why::Broken { .. },
+        ..
+    } = row.job.status
+    else {
+        return;
+    };
+    let is_checks = read.table.as_ref().is_some_and(|t| {
+        t.steps.get(step).is_some_and(|s| {
+            matches!(&s.body, foreman_core::table::Body::Program { action, .. } if action == RUN_CHECKS)
+        })
+    });
+    if !is_checks {
+        return;
+    }
+    let v = row.version;
+    // 只有檢查本身判停下（那一次的檢查結果是 stopped）的再試才是放行；斷線、找不到腳本、工人不見這類停下，
+    // 再試只是同一格重跑，不清之前的不穩（判法同 `Reader::flaky_seen`）。
+    let last_in = history.iter().rev().find_map(|h| match h.note {
+        Note::Entered { step: s, run, .. } if s == step => Some(run),
+        _ => None,
+    });
+    let judged_stop = latest.is_some_and(|c| {
+        c.place == "local"
+            && c.outcome.as_deref() == Some("stopped")
+            && u64::try_from(c.run).ok() == last_in
+    });
+    let retry = ctx.cmd(&format!("retry {job} --seen {v}"));
+    if judged_stop {
+        say(&format!("看過了、這次放行（之前的不穩從頭數）：{retry}"));
+    } else {
+        say(&format!("這一格再跑一次（之前的不穩照算）：{retry}"));
+    }
+    if let Some(to) = super::act::send_back_to(read, step) {
+        say(&format!(
+            "送回去給 AI 修（退到{}，那句話帶給 AI）：{}",
+            steps.name(to),
+            ctx.cmd(&format!(
+                "retry {job} --seen {v} --send-back \"<要 AI 做什麼>\""
+            ))
+        ));
+    }
+}
+
 /// 歷史從第一筆換版的 `from` 那份表開始印（沒換過就是工作現在那份），遇到換版換成 `to` 那份。
-fn print_history(history: &[HistoryRow], current: Option<&Table>, tables: &Switched, now: Millis) {
+fn print_history(
+    history: &[HistoryRow],
+    current: Option<&Table>,
+    tables: &Switched,
+    checked: &BTreeMap<u64, String>,
+    now: Millis,
+) {
     if history.is_empty() {
         say("歷史：還沒有");
         return;
@@ -337,12 +429,17 @@ fn print_history(history: &[HistoryRow], current: Option<&Table>, tables: &Switc
         if let Note::TableSwitched { to, .. } = &h.note {
             steps.switch_to(tables.get(to).and_then(|(t, _)| t.as_ref()));
         }
+        let mut line = text::note(&h.note, &steps);
+        if let Note::Passed { run, .. } = h.note
+            && let Some(counts) = checked.get(&run)
+        {
+            line.push_str(&format!("：{counts}"));
+        }
         say(&format!(
-            "{:>4}  {}  {}  {}",
+            "{:>4}  {}  {}  {line}",
             h.seq,
             text::ago(now, h.at),
             text::actor(&h.actor),
-            text::note(&h.note, &steps)
         ));
     }
 }

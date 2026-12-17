@@ -736,7 +736,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `outputs` | 物件或 null | 產出資料夾 `{dir, files}`：`dir` 資料夾路徑原文，`files` 每個檔 `{name, kind, size, rows, modified_at}`；`kind` 是 `text`、`table`、`image`、`other`，`size` 位元組數，`rows` 表格有幾列資料（不算第一列表頭；不是表格、或檔太大沒數是 null），`modified_at` 時間 |
 | `chat` | 陣列或 null | 對話 `[{who, at, text, read}]`：`who` 是 `ai` 或 `you`，`at` 時間，`read` 真假＝你說的這句 AI 讀到了沒（AI 說的一律 true），舊的在上；這件沒有對話可看是 null |
 | `criteria` | 物件或 null | 完成條件與逐條結果 `{version, items}`：`version` 第幾版（整數，B71 的 `check` 用它；0＝計畫還沒核准、還沒鎖住的草稿），`items` 每條 `{text, verdict, evidence}`：`verdict` 是 `met` 達到、`not_met` 沒達到、`cant_tell` 看不出來，或 null 還沒判；`evidence` 是憑什麼這樣判（字串或 null）；還沒有條件是 null |
-| `tests` | 物件或 null | 最近一次檢查 `{total, red, skipped, flaky, skipped_before, at}`：`total` 共幾個，`red` 沒過的、`skipped` 跳過的、`flaky` 不穩的（紅了重跑又過）都是測試名的陣列，`skipped_before` 上一次跳過幾個（整數或 null），`at` 時間；還沒跑過是 null |
+| `tests` | 物件或 null | 最近一次檢查 `{total, red, skipped, flaky, skipped_before, at, full, script_changed, outcome}`：`total` 共幾個，`red` 沒過的、`skipped` 跳過的、`flaky` 不穩的（紅了重跑又過）都是測試名的陣列，`skipped_before` 上一次全套跳過幾個（整數或 null＝第一次跑），`at` 時間；`full` 是不是全套（真假或 null＝舊資料看不出來），`script_changed` 這次改了檢查腳本、跑的是主分支那版（真假或 null），`outcome` 這一格的結論：`passed` 過、`failed` 退回給 AI、`stopped` 停下等你（或 null）；還沒跑過是 null |
 | `risk` | 物件或 null | 風險 `{value, why, plan_shown, will_stop, by_you}`：`value` 是 `low` 低、`high` 高，`why` 為什麼這樣標（字串或 null），`plan_shown` 真假＝計畫有沒有停下來給你看過，`will_stop` 真假或 null＝照步驟表算，計畫寫好會不會停下給你看（算不出來是 null；畫面照它寫會不會停，不看 `value` 猜），`by_you` 真假＝最後一次改風險是不是人改的（在方向確認頁勾〔計畫寫好先停下給我看〕）；還沒標是 null |
 
 有題目沒答時，你在對話打的一句不算答案：先存進 `chat`（`read` 是 false），題目答完、AI 重新開始時一起帶給它。畫面要寫明「選了之後才會帶給 AI」，不然按〔再討論〕的人會以為它會回。

@@ -513,7 +513,7 @@ const onBoardJob = (j) => j.place === 'this_week' || unreadable(j);
 // 落在等你組或晚點提醒（不會收進指揮線的攤開處）。
 const waitsYou = (j) => unreadable(j) || (YOU_STATES.includes(j.state) && typeof j.you?.kind === 'string');
 const catOf = (j) => (unreadable(j) ? 'unreadable' : waitsYou(j) ? j.you.kind : 'general');
-const PANEL_TABS = ['plan', 'review', 'mockup', 'outputs'];
+const PANEL_TABS = ['plan', 'review', 'mockup', 'tests', 'outputs'];
 
 // 每列〔看摘要〕打開的面板該長什麼樣：只讀假資料與面板假資料原文。
 // 列：本週（加讀不出來的）有 B10 的工作，收進指揮線攤開處的子工作沒有〔看摘要〕不算；改版報告每份一列。
@@ -1651,6 +1651,85 @@ async function checkFixes(browser, srvUrl, doc) {
     if (got.id !== 'checks:62') bad.push(`最後一張卡是 ${got.id}，該是 checks:62`);
     if (!(got.border > 0)) bad.push('最後一張卡沒有下框線');
     if (!got.inside) bad.push('最後一張卡的底邊超出面板內容區');
+    return bad;
+  });
+
+  // 第 19 件：檢查結果分頁。有沒過的那件結論紅字、底下沒有〔合併〕；零個測試停下的黃字、不寫「沒有紅的」；
+  // 第二次不穩停下的「不穩」說明寫已停下、不寫照樣算過；跳過變多的亮「比上次多」，摘要「檢查」那格多一行黃字。每件截一張。
+  const testsTab = async (page, f, id) => {
+    await page.click(`#board [data-job="${id}"] button[data-button="B10"]`);
+    if (!(await panelLoaded(page, `job:${id}`))) return `${f} ${id} 的面板沒打開`;
+    if (!(await page.$('#panel [data-tab="tests"]'))) return `${f} ${id} 的面板沒有「檢查結果」分頁`;
+    await page.click('#panel [data-tab="tests"]');
+    if (!(await appear(page, '#panel .pb .tr-head', 2000))) return `${f} ${id} 的檢查結果分頁沒畫出結論`;
+    return null;
+  };
+  const readTests = (page) => page.evaluate(() => {
+    const big = document.querySelector('#panel .pb .tr-big');
+    const sec = (k) => document.querySelector(`#panel .pb [data-tests="${k}"]`);
+    return {
+      big: big?.textContent ?? null, cls: big?.className ?? '', color: big ? getComputedStyle(big).color : null,
+      flaky: sec('flaky')?.textContent ?? '', skipped: sec('skipped')?.textContent ?? '',
+      flag: !!sec('skipped')?.querySelector('.tr-flag'),
+      foot: [...document.querySelectorAll('#panel .pf [data-button]')].map((b) => b.textContent),
+    };
+  });
+  const color = (page, v) => page.evaluate((name) => {
+    const el = document.createElement('span');
+    el.style.color = `var(${name})`;
+    document.body.append(el);
+    const c = getComputedStyle(el).color;
+    el.remove();
+    return c;
+  }, v);
+  await add(at('trouble'), '檢查結果：有沒過', async (page) => {
+    const miss = await testsTab(page, 'trouble', 453);
+    if (miss) return [miss];
+    const got = await readTests(page);
+    const bad = [];
+    if (got.big !== '有 2 個沒過') bad.push(`結論寫「${got.big}」，該是「有 2 個沒過」`);
+    if (got.color !== (await color(page, '--stuck'))) bad.push(`結論顏色 ${got.color}，該是紅字`);
+    if (got.foot.some((t) => t.includes('合併'))) bad.push(`有沒過的測試，底下卻有〔${got.foot.find((t) => t.includes('合併'))}〕`);
+    await shot(page, 'tests-red');
+    return bad;
+  });
+  await add(at('trouble'), '檢查結果：零個測試', async (page) => {
+    const miss = await testsTab(page, 'trouble', 462);
+    if (miss) return [miss];
+    const got = await readTests(page);
+    const bad = [];
+    if (got.big !== '一個測試都沒跑到') bad.push(`結論寫「${got.big}」，該是「一個測試都沒跑到」`);
+    if (got.color !== (await color(page, '--wait'))) bad.push(`結論顏色 ${got.color}，該是黃字`);
+    if (await page.evaluate(() => document.querySelector('#panel .pb').textContent.includes('沒有紅的'))) bad.push('零個測試卻寫了「沒有紅的」');
+    await shot(page, 'tests-zero');
+    return bad;
+  });
+  await add(at('trouble'), '檢查結果：第二次不穩', async (page) => {
+    const miss = await testsTab(page, 'trouble', 463);
+    if (miss) return [miss];
+    const got = await readTests(page);
+    const bad = [];
+    if (!got.flaky.includes('已停下等你')) bad.push(`「不穩」那段沒寫已停下：「${got.flaky}」`);
+    if (got.flaky.includes('照樣算過')) bad.push('停下了，「不穩」那段還寫照樣算過');
+    if (got.color === (await color(page, '--done'))) bad.push('停下等你，結論卻是綠字');
+    if (got.foot.some((t) => t.includes('合併'))) bad.push('停在檢查那格，底下卻有〔合併〕');
+    if (!(await page.evaluate(() => document.querySelector('#panel .pb').textContent.includes('這次改了檢查腳本')))) bad.push('改了檢查腳本那句沒出現');
+    await shot(page, 'tests-flaky-stop');
+    return bad;
+  });
+  await add(at('normal'), '檢查結果：跳過變多', async (page) => {
+    await page.click('#board [data-job="416"] button[data-button="B10"]');
+    if (!(await panelLoaded(page, 'job:416'))) return ['normal 416 的面板沒打開'];
+    const note = await page.evaluate(() => [...document.querySelectorAll('#panel .kv')].find((k) => k.querySelector('.k')?.textContent === '檢查')?.querySelector('.tr-note')?.textContent ?? null);
+    const bad = [];
+    if (!note?.startsWith('跳過比上次多 1 個、有 1 個不穩')) bad.push(`摘要「檢查」那格的黃字是「${note}」`);
+    await shot(page, 'tests-summary');
+    const miss = await testsTab(page, 'normal', 416);
+    if (miss) return [...bad, miss];
+    const got = await readTests(page);
+    if (got.big !== '沒有紅的') bad.push(`結論寫「${got.big}」，該是「沒有紅的」`);
+    if (!got.flag || !got.skipped.includes('比上次多')) bad.push('跳過變多沒亮「比上次多」');
+    await shot(page, 'tests-skipped');
     return bad;
   });
 

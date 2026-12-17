@@ -8,7 +8,7 @@ import {
   pairText,
   ago, askedQuestion, chatHint, childLine, clock, dayLabel, goalDone, headline, idle, idleFrom, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
   reviewSentence, snoozeChoices, snoozeText, standupHead, sysLines, unpickedNote, waited, waitsText, weekRange, whyText, quizDoneText,
-  blockedLabel, resetLabel, spanLabel, whenLabel
+  blockedLabel, resetLabel, spanLabel, whenLabel, testsNote, testsVerdict
 } from '../js/text.js';
 
 const TZ = 'Asia/Taipei';
@@ -367,3 +367,23 @@ test('連不上那行寫停在幾點（照給的時區）、幾分鐘前，與�
   const [utc] = sysLines(view({ transport: 'down', snapshot: snap({ at: NOW - 5 * MIN }) }), 'UTC');
   assert.equal(utc.bold, '連不上，資料停在 12/9 01:55（5 分鐘前）。');
 });
+
+// ---- 檢查結果的結論與摘要黃字 ----
+test('檢查結論：有紅寫沒過、零個與全部跳過黃字、停下時沒有紅的也不亮綠', () => {
+  const t = (o) => ({ total: 214, red: [], skipped: [], flaky: [], skipped_before: 0, outcome: 'passed', ...o });
+  assert.deepEqual(testsVerdict(t({ red: ['a', 'b'], outcome: 'failed' })), ['有 2 個沒過', 'bad']);
+  assert.deepEqual(testsVerdict(t({ total: 0, outcome: 'stopped' })), ['一個測試都沒跑到', 'warn']);
+  assert.deepEqual(testsVerdict(t({ total: 2, skipped: ['a', 'b'], outcome: 'stopped' })), ['2 個全部跳過', 'warn']);
+  assert.deepEqual(testsVerdict(t({ skipped: ['a'] })), ['沒有紅的', 'ok']);
+  assert.deepEqual(testsVerdict(t({ flaky: ['a'], outcome: 'stopped' })), ['沒有紅的', 'warn']);
+});
+
+test('摘要黃字：跳過比上一次全套多、有不穩、有沒過才寫；第一次跑不算跳過變多', () => {
+  const t = (o) => ({ total: 214, red: [], skipped: [], flaky: [], skipped_before: 0, ...o });
+  assert.equal(testsNote(t({ skipped: ['a'], flaky: ['b'] })), '跳過比上次多 1 個、有 1 個不穩：細節在「檢查結果」分頁');
+  assert.equal(testsNote(t({ red: ['a', 'b'] })), '有 2 個沒過：細節在「檢查結果」分頁');
+  assert.equal(testsNote(t({ skipped: ['a'], skipped_before: null })), null);
+  assert.equal(testsNote(t({ skipped: ['a'], skipped_before: 1 })), null);
+  assert.equal(testsNote(null), null);
+});
+

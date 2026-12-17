@@ -95,6 +95,12 @@ impl Door {
                 seen,
             },
             Event::Retry { run } => Ask::Retry { job, run, seen },
+            Event::SendBack { run, note } => Ask::SendBack {
+                job,
+                run,
+                note,
+                seen,
+            },
             Event::GiveFact { run, fact, value } => Ask::Give {
                 job,
                 run,

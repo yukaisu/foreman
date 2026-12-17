@@ -96,7 +96,18 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
         Cmd::Reject {
             job, seen, note, ..
         } => act::reject(&ctx, job, seen, &note),
-        Cmd::Retry { job, seen, .. } => act::retry(&ctx, job, seen),
+        Cmd::Retry {
+            job,
+            seen,
+            send_back: None,
+            ..
+        } => act::retry(&ctx, job, seen),
+        Cmd::Retry {
+            job,
+            seen,
+            send_back: Some(note),
+            ..
+        } => act::send_back(&ctx, job, seen, &note),
         Cmd::Give {
             job,
             seen,

@@ -1006,6 +1006,48 @@ fn drop_needs_a_reason_and_the_seen_version() {
     assert_eq!((o.code, o.first()), (Some(1), "沒有照做：工作 9 不存在"));
 }
 
+/// `job retry --send-back`：空白不開資料檔就擋（2）；不是停在程式格子沒做完的不收（1），什麼都沒寫。
+/// 收的那條（停在跑檢查那格、退回實作、AI 收到那句話）在 `run_checks.rs`。
+#[test]
+fn retry_send_back_needs_words_and_a_program_step_that_did_not_finish() {
+    let p = site("send-back");
+    p.new_demo("t", false);
+    let o = p.run(&["job", "start", "1", "--seen", "1"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let version = || {
+        readable(Reader::open(&p.db).unwrap().job(1).unwrap().unwrap())
+            .row
+            .version
+    };
+    let v = version().to_string();
+
+    let o = p.run(&[
+        "job",
+        "retry",
+        "1",
+        "--seen",
+        &v,
+        "--send-back",
+        " \u{3000}",
+    ]);
+    assert_eq!(o.code, Some(2), "{}{}", o.out, o.err);
+    assert_eq!(
+        o.first_err(),
+        "job retry 的 --send-back 要接一句給 AI 的話，不能是空白"
+    );
+
+    // 停在關卡等你：不是程式格子沒做完。
+    let o = p.run(&["job", "retry", "1", "--seen", &v, "--send-back", "修一下"]);
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    assert!(
+        o.first().starts_with("沒有照做：工作 1 現在")
+            && o.first().contains("不是停在程式格子沒做完，不收送回去修"),
+        "{}",
+        o.out
+    );
+    assert_eq!(version().to_string(), v, "不收的送回去修不能寫進去");
+}
+
 /// 步驟表存壞的工作：start 先擋下，drop 照樣放得掉，放完 show 讀得出來。
 #[test]
 fn a_job_whose_table_is_broken_can_still_be_dropped() {

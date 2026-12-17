@@ -1,5 +1,6 @@
 //! 照一份步驟表真的走：資料檔、凍結、巡查、派工單、題目、收結果都是真的，AI 換成測試給的一個函式
 //! （看派工單、回這一格交什麼）。起工人就是當場寫好結果檔，所以不等真時間。
+//! 背景做的程式格子（跑檢查這類）起的是正式的 `foreman program`，在同一支程式裡當場跑完。
 //!
 //! 保護不到：工人程式本身（少交補正、量示意圖在 tests/said_texts.rs 用真的工人走）。
 #![allow(dead_code)]
@@ -84,6 +85,14 @@ pub struct FakeSystem {
 impl Services for FakeSystem {
     fn start(&self, _: &str, cmd: &WorkerCommand) -> Result<Started, ServiceError> {
         let dir = PathBuf::from(cmd.argv.last().unwrap());
+        // 背景做的程式格子：當場跑正式的 `foreman program`（同一支程式裡叫），結果檔寫好才回。
+        if dir
+            .join(foreman::engine::program::message::ORDER_FILE)
+            .exists()
+        {
+            foreman::cmd_program::main(&dir);
+            return Ok(Started::Started);
+        }
         let order = read_order(&dir).unwrap().unwrap();
         self.asked
             .borrow_mut()
