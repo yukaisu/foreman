@@ -296,6 +296,15 @@ function cancelledList(list, ctx) {
     h('div', {}, h('b', {}, c.title), h('div', {}, `${c.by === 'you' ? '你' : 'AI'} ${clock(c.at, ctx.tz)} 放棄：「${c.reason}」`))));
 }
 
+// 送出成功的那句先接在對話最後；下次重抓面板時以後端為準。這一版是自己剛送的，不為它重抓
+// （重抓會把剛接上的那則蓋掉），記下的版本號換成它；AI 交了下一版才重抓（見 jobSpec）。
+function pushMine(key, text, reply) {
+  const entry = cache.get(key);
+  if (entry?.state !== 'ok' || !Array.isArray(entry.data.chat)) return;
+  entry.data.chat.push({ who: 'you', at: deps.getView()?.now ?? null, text, read: false });
+  if (Number.isFinite(reply?.job?.version)) entry.version = reply.job.version;
+}
+
 // 寫一段話的格子（送意見、提意見、改方向、對話）：字存在 act.js，重畫照填回。
 function textBox(key, label, placeholder) {
   return h('textarea', {
@@ -360,9 +369,8 @@ function actionFoot(job, ctx) {
           return v;
         },
         draftKeys: [k],
-        onOk: () => {
-          const entry = cache.get(`job:${job.id}`);
-          if (said && entry?.state === 'ok' && Array.isArray(entry.data.chat)) entry.data.chat.push({ who: 'you', at: deps.getView()?.now ?? null, text: said, read: false });
+        onOk: (reply) => {
+          if (said) pushMine(`job:${job.id}`, said, reply);
           showTab('chat');
         },
       }));
@@ -465,11 +473,7 @@ function chatFoot(job, ctx, key) {
       if (!sent) fill(rs.res, '先寫一句再送');
       return sent ? { text: sent } : null;
     },
-    onOk: () => {
-      // 送出成功先接在最後；下次打開面板重抓時以後端為準。
-      const entry = cache.get(key);
-      if (entry?.state === 'ok' && Array.isArray(entry.data.chat)) entry.data.chat.push({ who: 'you', at: deps.getView()?.now ?? null, text: sent, read: false });
-    },
+    onOk: (reply) => pushMine(key, sent, reply),
   });
   if (!send) return rs.res.textContent ? h('div', { class: 'r' }, rs.res) : null;
   return [

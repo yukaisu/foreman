@@ -134,16 +134,20 @@ fn not_wired(row: &table::Row) -> bool {
     matches!(row.action, "place_later" | "job_merge_into")
 }
 
-/// 比對值改一個字：字串後面多一個字、數字加一、null 換成一串字。
-fn one_off(check: &Value) -> Value {
-    let mut out = check.clone();
-    let (k, v) = check.as_object().unwrap().iter().next().unwrap();
-    out[k] = match v {
-        Value::String(s) => json!(format!("{s}x")),
-        Value::Number(n) => json!(n.as_i64().unwrap() + 1),
-        _ => json!("0".repeat(64)),
-    };
-    out
+/// 比對值每個欄位各改一個字（一次只改一欄）：字串後面多一個字、數字加一、null 換成一串字。
+fn one_off(check: &Value) -> Vec<Value> {
+    let obj = check.as_object().unwrap();
+    obj.iter()
+        .map(|(k, v)| {
+            let mut out = check.clone();
+            out[k] = match v {
+                Value::String(s) => json!(format!("{s}x")),
+                Value::Number(n) => json!(n.as_i64().unwrap() + 1),
+                _ => json!("0".repeat(64)),
+            };
+            out
+        })
+        .collect()
 }
 
 /// 成功之後，跟著按鈕一起寫的那幾樣真的進了資料檔：〔合併〕記下按下時那一版、新工作那排記下懂多少。
@@ -209,14 +213,16 @@ fn every_listed_button_does_what_it_shows() {
             let db = copy(&w, &format!("each-{id}-{}-{}", row.button, row.action));
             // 帶的比對值差一個字：一律畫面過期、什麼都不寫（網頁這層真的把比對值交給寫入那一筆）。
             if b["can"] == true && !not_wired(row) && check.is_object() {
-                let odd = body(row, job, &one_off(&check), into);
-                // 被擋的不寫，所有帶錯的共用一份複本（下面查版本號沒動）。
-                let (reply, after, _) = press_on(&probe, &odd);
-                assert_eq!(
-                    reply["error"], "stale",
-                    "{what} 帶差一個字的比對值：{reply}"
-                );
-                assert_eq!(after, version, "{what} 比對值不對不能寫");
+                for odd_check in one_off(&check) {
+                    let odd = body(row, job, &odd_check, into);
+                    // 被擋的不寫，所有帶錯的共用一份複本（下面查版本號沒動）。
+                    let (reply, after, _) = press_on(&probe, &odd);
+                    assert_eq!(
+                        reply["error"], "stale",
+                        "{what} 帶差一個字的比對值 {odd_check}：{reply}"
+                    );
+                    assert_eq!(after, version, "{what} 比對值不對不能寫");
+                }
                 stale_probed.insert(row.button);
             }
             let (reply, after, last) = press_on(&db, &all);
