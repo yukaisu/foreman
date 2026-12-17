@@ -94,6 +94,7 @@ fn a_hundred_old_jobs_go_through_the_revision_report_buttons() {
             .any(|j| j["id"] == up)
     );
 
+    let count_before = revs[0]["count"].as_i64().unwrap();
     // 還有拿不準的沒選：〔照這樣換〕畫成按不動，按了不收。
     let p = panel(&x.r, up);
     let v = p["version"].as_i64().unwrap();
@@ -186,6 +187,24 @@ fn a_hundred_old_jobs_go_through_the_revision_report_buttons() {
     }
     assert_eq!(item(kept)["kept_old"], true);
     assert_eq!(item(kept)["buttons"], json!({}), "留下的不再有按鈕");
+    // 列上「N 件要換過去」：選了照舊版那個做法的、你退回的那件都不算。
+    let picked_old = picks
+        .iter()
+        .filter(|(j, key)| {
+            item(*j)["choices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["key"] == json!(key) && c["verdict"] == "keep_old")
+        })
+        .count();
+    assert!(picked_old > 0, "要有選照舊版的件，才量得到這條");
+    let home = data::home(&Reader::open(&x.r.db).unwrap(), at(x.r.round)).unwrap();
+    assert_eq!(
+        home["revisions"][0]["count"].as_i64().unwrap(),
+        count_before - i64::try_from(picked_old).unwrap() - 1,
+        "要換過去的件數扣掉選照舊版的 {picked_old} 件與退回的 1 件"
+    );
     // 留下的那件再選做法、再留一次都不收。
     refused(
         &press(&x.r, "B61", "upgrade_keep_old", up, v, json!({"job": kept})),

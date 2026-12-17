@@ -18,7 +18,7 @@ use crate::web::source::Miss;
 use foreman_core::decide::{Job, Status, Why};
 use foreman_core::snapshot::Frozen;
 use foreman_core::switch::{self, How, Mark};
-use foreman_core::upgrade::{Choice, Verdict};
+use foreman_core::upgrade::{self, Choice, Verdict};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -104,14 +104,21 @@ fn newest_old(items: &[ItemRow]) -> Option<(i64, &str)> {
         .map(|i| (i.from_version, i.from_fp.as_str()))
 }
 
-/// 還要換的件數：列出了、還沒結果、AI 沒判照舊做完、你沒留在舊版。
+/// 還要換的件數：列出了、還沒結果、AI 沒判照舊做完、你沒留在舊版，拿不準的也沒選照舊版那個做法
+/// （選了的照選的做法算，跟核准後換的時候同一個判法；沒選的照樣算進來，核准前要選）。
 fn to_switch(items: &[ItemRow]) -> usize {
     items
         .iter()
         .filter(|i| {
+            let picked_old = i
+                .picked
+                .as_deref()
+                .and_then(|k| upgrade::choice(i.choices.as_deref(), k))
+                .is_some_and(|c| c.verdict == Verdict::KeepOld);
             i.outcome == ITEM_OUTCOMES[0]
                 && i.verdict.as_deref() != Some(Verdict::KeepOld.as_str())
                 && !i.kept_by_you
+                && !picked_old
         })
         .count()
 }
@@ -304,7 +311,7 @@ fn item(
         .and_then(|c| serde_json::from_str::<Vec<Choice>>(c).ok())
         .unwrap_or_default()
         .into_iter()
-        .map(|c| json!({"key": c.key, "text": c.text}))
+        .map(|c| json!({"key": c.key, "text": c.text, "verdict": c.verdict.as_str()}))
         .collect();
     let mut buttons = serde_json::Map::new();
     if looking {

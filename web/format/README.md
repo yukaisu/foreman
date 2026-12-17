@@ -781,7 +781,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `new_cell` | 字串 | 換到新版是哪一格；`move_back` 時是退到哪格 |
 | `ai` | 字串 | AI 怎麼判的一句 |
 | `verdict` | 代號 | `keep_old` 照舊做完、`move_on` 換新版接著走、`move_back` 換新版退回某格重做、`unsure` 拿不準 |
-| `choices` | 陣列 | 拿不準時 AI 列的做法 `[{key, text}]`；其他時候空陣列 |
+| `choices` | 陣列 | 拿不準時 AI 列的做法 `[{key, text, verdict}]`；`verdict` 是選了這個之後怎麼走（`move_on`、`move_back`、`keep_old`），畫面拿來算「沒退回的 N 件換到新版」；其他時候空陣列 |
 | `picked` | 字串或 null | 拿不準時你選了哪個 `key` |
 | `settled` | 真假 | 已在舊版走完或合併，不用換 |
 | `kept_old` | 真假 | 你已經按〔判錯了，退回〕，留在舊版走完 |

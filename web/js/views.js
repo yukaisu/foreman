@@ -675,7 +675,9 @@ function revSpec(id) {
   const rs = rowState(key);
   const refetch = () => loadEntry(key, { revision: id });
   const items = objects(data?.items);
-  const open = items.filter((it) => !it.settled && !it.kept_old && it.verdict !== 'keep_old');
+  // 選了照舊版那個做法的也不換（跟控制程式算列上「N 件要換過去」同一個判法）。
+  const pickedOld = (it) => objects(it.choices).some((c) => c.key === it.picked && c.verdict === 'keep_old');
+  const open = items.filter((it) => !it.settled && !it.kept_old && it.verdict !== 'keep_old' && !pickedOld(it));
   const undecided = items.filter((it) => it.verdict === 'unsure' && !it.picked && !it.kept_old && !it.settled);
   return {
     crumbs: [{ text: '等你', onClick: closePanel }, `步驟表「${revTitle(rev)}」換新版`],
