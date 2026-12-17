@@ -1402,7 +1402,7 @@ struct PutBack<'a> {
 
 /// 換回不准退到合併前：現在已經走過做了就回不去的格子（`switch::passed_one_way`），換回後的位置照舊版卻不在它後面，
 /// 不收；停在合併那格等你、但 GitHub 上其實合了（`prs.state` 是已合併）也算走過。跟寫入放同一個函式，
-/// `job switch-back` 與 `upgrade undo` 都經過（拿掉 tests/github_flow.rs 換回那兩列會紅）。
+/// `job switch-back` 與 `upgrade undo` 都經過（拿掉時 tests/github_flow.rs「用指令核准合併」那支在 `prs` 記著已合併時換回會紅）。
 fn one_way_back(tx: &Transaction, row: &Loaded, p: &PutBack) -> Result<(), StoreError> {
     let now_table = frozen(tx, &row.fingerprint)?.table;
     let merged: bool = tx
