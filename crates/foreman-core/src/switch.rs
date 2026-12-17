@@ -584,6 +584,7 @@ fn convert(job: &Job, new: &Table, map: &BTreeMap<usize, usize>, how: &How, edge
         lost: keys(&job.lost),
         // 完成條件原樣帶過去：裡面沒有格子序號，換版不改它（新版沒寫檢查格就用不到）。
         criteria: job.criteria.clone(),
+        conflicts: keys(&job.conflicts),
     };
     if let How::MoveBack { to, why } = how
         && let Some(t) = index_of(new, to)
@@ -597,6 +598,7 @@ fn convert(job: &Job, new: &Table, map: &BTreeMap<usize, usize>, how: &How, edge
             by_you: true,
         });
         out.backs.retain(|k, _| !(t..=from).contains(k));
+        out.conflicts.retain(|k, _| !(t..=from).contains(k));
         out.status = Status::Ready { step: t };
     }
     out

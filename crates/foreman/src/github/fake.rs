@@ -10,6 +10,7 @@
 //! 合併照真的行為查 `--match-head-commit`：PR 現在那一版不是它就回錯、不合。
 //!
 //! 可演的毛病（`Faults`，測試直接改狀態檔）：前 N 次回錯、沒登入（結束碼 4）、某顆提交的 CI 紅／沒有檢查／全部跳過／一直在跑、
+//! 接下來第一次被查的 N 個提交 CI 紅（事先不知道編號的提交用，例如合併那格自己併主分支做出的）、
 //! `headRefOid` 慢 N 次才換、查完到合併之間多一顆提交、合併要排隊、`mergeable` 先回 N 次 UNKNOWN。
 
 use crate::workspace::git::Git;
@@ -82,6 +83,9 @@ pub struct Faults {
     pub ci: BTreeMap<String, Ci>,
     #[serde(default)]
     pub ci_default: Ci,
+    /// 接下來第一次被查 CI、`ci` 裡還沒列的幾個提交記成紅（之後查它一直是紅）。
+    #[serde(default)]
+    pub red_next_new: u32,
     /// 分支換了一版之後，`headRefOid` 還回舊的幾次。
     #[serde(default)]
     pub lag: u32,
@@ -358,6 +362,10 @@ fn view(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
             "state" => json!(p.state),
             "headRefOid" => json!(head),
             "statusCheckRollup" => {
+                if s.faults.red_next_new > 0 && !s.faults.ci.contains_key(&head) {
+                    s.faults.red_next_new -= 1;
+                    s.faults.ci.insert(head.clone(), Ci::Red);
+                }
                 let ci = s.faults.ci.get(&head).copied();
                 rollup(ci.unwrap_or(s.faults.ci_default))
             }

@@ -4,6 +4,8 @@
 //! 邊界：三個動作每個小步驟之間叫一次 `mark`（正式是空的）。這裡讓第 k 個回錯——動作就停在那裡、不做後面的
 //! （跟被強制砍掉一樣，只是沒真的砍行程）——再用新的執行編號從頭叫一次。每個動作從第 1 個砍到最後一個。
 //! 另有一列：git 寫到一半被強制砍會留下的鎖檔（`index.lock`、工作分支與 `refs/foreman/` 的 `.lock`）先放好再重來，要照樣過。
+//! 另有一列：合併那格遇到文字衝突、AI 解好之後，取回（帶主分支那個提交當第二個上一個）每兩步中間各砍一次，
+//! 重來後取回的提交仍只有一個、兩個上一個是原本的與主分支那個、`refs/foreman/merging` 刪掉了。
 //! 保護不到：git 自己寫到一半的那一刻（靠它留下的鎖檔那一列）；工人與巡查那一側被砍（tests/workspace_flow.rs、
 //! run_and_worker_kill.rs）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -262,4 +264,119 @@ fn cleanup_crashed_between_any_two_steps_ends_the_same() {
         assert_passed(act_with(&order(&s, 11, &head), &mut |_| Ok(())).unwrap());
         assert_eq!(end(&s, &b), clean, "第 {k} 個之後砍掉重來");
     }
+}
+
+/// 衝突解好取回之後的樣子。
+#[derive(Debug)]
+struct Resolved {
+    /// 工作分支那一顆的上一個提交們。
+    parents: Vec<String>,
+    /// 你同意的那一版、主分支那個提交。
+    h: String,
+    m: String,
+    /// `refs/foreman/merging` 還在不在。
+    merging: bool,
+    /// 工作分支上 `src/lib.rs` 的內容。
+    text: String,
+}
+
+/// 合併那格交回衝突、AI 把衝突解好之後的取回：第 `crash` 個 mark 砍一次（`None` 不砍）再重來。
+/// 回經過幾個 mark、砍到了沒、（工作分支那一顆的上一個提交們, 你同意的那一版, 主分支那個, merging 還在不在, 內容）。
+fn resolved_collect(s: &Site, crash: Option<usize>) -> (usize, bool, Resolved) {
+    use foreman::engine::program::message::ProgramOutcome;
+    use foreman::workspace::REF_MERGING;
+    let h = s.coded(1, "pub fn a() { 1; }\n");
+    assert_passed(s.gh_act(&s.gh_order(1, 4, "push-branch", None, &[])));
+    let pr = workspace_common::pr_of(&s.gh_act(&s.gh_order(1, 5, "open-pr", None, &[])));
+    let m = s.on_main("same", &[("src/lib.rs", Some(b"pub fn a() { 9; }\n"))]);
+    let o = s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&h]));
+    assert!(matches!(o, ProgramOutcome::Conflict { .. }), "{o:?}");
+    std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 10; }\n").unwrap();
+    let mut hit = false;
+    let mut run = 7;
+    if let Some(k) = crash {
+        let seen = Cell::new(0);
+        let r = act_with(&s.order(1, run, "collect-changes"), &mut |_| {
+            seen.set(seen.get() + 1);
+            if seen.get() == k {
+                Err("被砍了".to_string())
+            } else {
+                Ok(())
+            }
+        });
+        if seen.get() >= k {
+            assert!(r.is_err(), "第 {k} 個 mark 回錯卻沒停：{r:?}");
+            hit = true;
+        }
+        run += 10;
+    }
+    let seen = Cell::new(0);
+    let o = act_with(&s.order(1, run, "collect-changes"), &mut |_| {
+        seen.set(seen.get() + 1);
+        Ok(())
+    })
+    .unwrap();
+    assert_passed(o);
+    let control = s.control(1);
+    let head = sh_git(&control, &["rev-parse", "HEAD"]).trim().to_string();
+    let parents: Vec<String> = sh_git(&control, &["rev-list", "--parents", "-n", "1", &head])
+        .split_whitespace()
+        .skip(1)
+        .map(str::to_string)
+        .collect();
+    let merging = read_ref(&control, REF_MERGING).unwrap().is_some();
+    let text = sh_git(&control, &["show", "HEAD:src/lib.rs"]);
+    (
+        seen.get(),
+        hit,
+        Resolved {
+            parents,
+            h,
+            m,
+            merging,
+            text,
+        },
+    )
+}
+
+#[test]
+fn collecting_a_resolved_conflict_crashed_anywhere_makes_one_commit_with_both_parents() {
+    let (
+        count,
+        _,
+        Resolved {
+            parents,
+            h,
+            m,
+            merging,
+            text,
+        },
+    ) = resolved_collect(&site("wsc-merging-clean"), None);
+    assert_eq!(parents, [h, m]);
+    assert!(!merging, "存好、推進之後刪掉 merging");
+    assert_eq!(text, "pub fn a() { 10; }\n");
+    let mut runs = 0;
+    for k in 1..=count {
+        let (
+            _,
+            hit,
+            Resolved {
+                parents,
+                h,
+                m,
+                merging,
+                text,
+            },
+        ) = resolved_collect(&site(&format!("wsc-merging-{k}")), Some(k));
+        assert!(hit, "第 {k} 個沒砍到");
+        runs += 1;
+        assert_eq!(
+            parents,
+            [h, m],
+            "第 {k} 個之後砍掉重來：上一個提交們不對（多做了一個或少帶主分支）"
+        );
+        assert!(!merging, "第 {k} 個之後砍掉重來：merging 沒刪");
+        assert_eq!(text, "pub fn a() { 10; }\n");
+    }
+    assert!(runs >= 6, "取回經過 {count} 個小步驟");
 }
