@@ -81,6 +81,7 @@ async function loadEntry(key, q) {
   }
   // 重抓時先留著上次的內容照樣畫，回來再換。
   const prev = cache.get(key);
+  const asked = q.job !== undefined ? view?.snapshot?.jobs?.find((j) => j?.id === q.job)?.version : undefined;
   cache.set(key, { state: 'loading', data: prev?.data ?? null, busy: prev?.busy === true });
   redrawIf(key);
   let reply;
@@ -91,7 +92,8 @@ async function loadEntry(key, q) {
     return redrawIf(key);
   }
   const data = q.job !== undefined ? reply?.panel : reply?.revision_panel;
-  if (reply?.ok === true && data && typeof data === 'object') cache.set(key, { state: 'ok', data });
+  // 記下抓的時候這件是第幾版：之後整包裡它變新了，jobSpec 會重抓（見那裡）。
+  if (reply?.ok === true && data && typeof data === 'object') cache.set(key, { state: 'ok', data, version: asked });
   else cache.set(key, { state: 'bad', why: `拿不到這件的內容：${reply?.error === 'not_found' ? '後端沒有這件的面板' : str(reply?.raw) ?? '回應看不懂'}`, data: prev?.data ?? null });
   redrawIf(key);
 }
@@ -146,6 +148,12 @@ function jobSpec(id, from = null) {
   if (!job) return null;
   const key = `job:${id}`;
   const entry = cache.get(key) ?? { state: 'loading' };
+  // 工作往下走了（整包裡的版本號比抓面板時新）就重抓：不然面板上還是舊的計畫、風險，按鈕卻帶新的比對值送出。
+  // 先把記下的版本號改成現在的，重畫時不會再排一次；真的抓放到這次畫完之後，不在畫的途中再叫重畫。
+  if (entry.state === 'ok' && Number.isFinite(entry.version) && entry.version !== job.version) {
+    cache.set(key, { ...entry, version: job.version });
+    queueMicrotask(() => loadEntry(key, { job: id }));
+  }
   const data = entry.data ?? null;
   const ctx = ctxOf(view);
   const tabs = [{ key: 'sum', label: '摘要' }];

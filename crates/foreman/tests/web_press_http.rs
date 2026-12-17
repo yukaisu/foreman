@@ -277,6 +277,10 @@ fn a_job_walks_from_direction_to_merge_by_web_buttons() {
         )
         .unwrap();
     assert_eq!(approves, 1, "同一次按兩下只寫一次");
+    // 5 秒內同一件被寫過（AI 交了示意圖、版本號變新）：同一份內容再送要重新判斷，回畫面過期，不回上次的成功。
+    s.wait_kind(id, "mockup");
+    let again = s.send(&b);
+    assert_eq!(again["error"], "stale", "工作往下走了再送同一份：{again}");
 
     // 示意圖：送意見 → AI 重畫第 2 版 → 照第 1 版按〔可以〕回畫面過期。
     let v1 = s.wait_kind(id, "mockup");

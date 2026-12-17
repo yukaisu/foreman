@@ -70,6 +70,8 @@ pub struct Ticket {
 #[derive(Default)]
 pub struct Dedupe {
     slots: Mutex<HashMap<Key, Slot>>,
+    /// 寫入的執行緒說過每件最新是第幾版：寫完到交回結果中間這件又被寫了一版，那次成功就不記（不然 5 秒內重送拿到舊的成功）。
+    newest: Mutex<HashMap<JobId, i64>>,
 }
 
 impl Dedupe {
@@ -101,6 +103,14 @@ impl Dedupe {
 
     /// 交回結果。`ok` 是成功後要記的版本號（成功才給；失敗給 `None`，不記）。
     pub fn finish(&self, ticket: Ticket, reply: &Value, ok: Option<Option<i64>>, now: Millis) {
+        // 寫完之後這件又被寫了一版（通知比交回結果早到）：這次成功不記，再送的照常判斷。
+        let superseded = match (ticket.key.job, ok.flatten()) {
+            (Some(job), Some(v)) => (self.newest.lock().unwrap_or_else(|e| e.into_inner()))
+                .get(&job)
+                .is_some_and(|n| *n > v),
+            _ => false,
+        };
+        let ok = if superseded { None } else { ok };
         let mut slots = self.slots();
         match ok {
             Some(version) => {
@@ -128,6 +138,10 @@ impl Dedupe {
 
     /// 寫入的執行緒說第 `job` 件變成第 `version` 版：比記下的新就清掉那幾筆。
     pub fn changed(&self, job: JobId, version: i64) {
+        let mut newest = self.newest.lock().unwrap_or_else(|e| e.into_inner());
+        let n = newest.entry(job).or_insert(version);
+        *n = (*n).max(version);
+        drop(newest);
         self.slots().retain(|k, s| match s {
             Slot::Done {
                 version: Some(v), ..

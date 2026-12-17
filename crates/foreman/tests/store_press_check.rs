@@ -131,6 +131,14 @@ fn accepting_an_older_mockup_is_stale() {
     };
     assert!(is_stale(&approve(&w, id, old)), "第 1 版要擋");
     assert_eq!(version(&w, id), before);
+    let same_n = Check::Mockup {
+        n: 2,
+        sha: "2".repeat(64),
+    };
+    assert!(
+        is_stale(&approve(&w, id, same_n)),
+        "第幾版對、整版指紋不同也要擋"
+    );
     let new = Check::Mockup {
         n: 2,
         sha: "1".repeat(64),

@@ -129,6 +129,55 @@ fn press_on(db: &Path, all: &Value) -> (Value, i64, String) {
     (reply, version, last)
 }
 
+/// 〔以後〕〔併進〕：跟〔本週做〕同一顆，但這一關還沒接上。
+fn not_wired(row: &table::Row) -> bool {
+    matches!(row.action, "place_later" | "job_merge_into")
+}
+
+/// 比對值改一個字：字串後面多一個字、數字加一、null 換成一串字。
+fn one_off(check: &Value) -> Value {
+    let mut out = check.clone();
+    let (k, v) = check.as_object().unwrap().iter().next().unwrap();
+    out[k] = match v {
+        Value::String(s) => json!(format!("{s}x")),
+        Value::Number(n) => json!(n.as_i64().unwrap() + 1),
+        _ => json!("0".repeat(64)),
+    };
+    out
+}
+
+/// 成功之後，跟著按鈕一起寫的那幾樣真的進了資料檔：〔合併〕記下按下時那一版、新工作那排記下懂多少。
+fn written(db: &Path, row: &table::Row, all: &Value, what: &str) {
+    let c = rusqlite::Connection::open(db).unwrap();
+    let id = all["job"].as_i64().unwrap();
+    if row.action == "pr_merge" {
+        let head: Option<String> = c
+            .query_row(
+                "SELECT approved_head FROM prs WHERE job_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            head.as_deref(),
+            all["check"]["head"].as_str(),
+            "{what} 要記下按下時那一版"
+        );
+    }
+    if row.button == "B31" {
+        let got: (Option<String>, Option<String>) = c
+            .query_row("SELECT know, depth FROM jobs WHERE id = ?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(
+            got,
+            (Some("some".into()), Some("gist".into())),
+            "{what} 要存懂多少、要懂到多深"
+        );
+    }
+}
+
 /// 件名 → 編號、反查。
 fn names(w: &World) -> BTreeMap<JobId, &'static str> {
     w.ids.iter().map(|(k, v)| (*v, *k)).collect()
@@ -142,6 +191,8 @@ fn every_listed_button_does_what_it_shows() {
     let names = names(&w);
     let into = w.ids["finished"];
     let mut pressed_ok: BTreeSet<&str> = BTreeSet::new();
+    let mut stale_probed: BTreeSet<&str> = BTreeSet::new();
+    let probe = copy(&w, "odd");
     let mut n = 0;
     for job in home["jobs"].as_array().unwrap() {
         let id = job["id"].as_i64().unwrap();
@@ -156,9 +207,20 @@ fn every_listed_button_does_what_it_shows() {
             let check = b.get("check").cloned().unwrap_or(Value::Null);
             let all = body(row, job, &check, into);
             let db = copy(&w, &format!("each-{id}-{}-{}", row.button, row.action));
+            // 帶的比對值差一個字：一律畫面過期、什麼都不寫（網頁這層真的把比對值交給寫入那一筆）。
+            if b["can"] == true && !not_wired(row) && check.is_object() {
+                let odd = body(row, job, &one_off(&check), into);
+                // 被擋的不寫，所有帶錯的共用一份複本（下面查版本號沒動）。
+                let (reply, after, _) = press_on(&probe, &odd);
+                assert_eq!(
+                    reply["error"], "stale",
+                    "{what} 帶差一個字的比對值：{reply}"
+                );
+                assert_eq!(after, version, "{what} 比對值不對不能寫");
+                stale_probed.insert(row.button);
+            }
             let (reply, after, last) = press_on(&db, &all);
-            let not_wired_choice = matches!(row.action, "place_later" | "job_merge_into");
-            if b["can"] == true && !not_wired_choice {
+            if b["can"] == true && !not_wired(row) {
                 assert_eq!(reply["ok"], true, "{what} 畫成能按，按了沒成功：{reply}");
                 let want = if row.bumps { version + 1 } else { version };
                 assert_eq!(after, want, "{what} 成功後的版本號");
@@ -169,6 +231,7 @@ fn every_listed_button_does_what_it_shows() {
                 if row.bumps {
                     assert_eq!(last, "web", "{what} 的歷史要記成網頁按的");
                 }
+                written(&db, row, &all, &what);
                 pressed_ok.insert(row.button);
             } else if b["can"] == true {
                 assert_eq!(reply["reason"], "failed", "{what}：{reply}");
@@ -199,6 +262,19 @@ fn every_listed_button_does_what_it_shows() {
     }
     assert!(n >= 40, "按了 {n} 次，World::full 少了幾種情況？");
     let missing: Vec<_> = MINE.iter().filter(|b| !pressed_ok.contains(*b)).collect();
+    let checked: Vec<_> = table::ROWS
+        .iter()
+        .filter(|r| !r.check_fields.is_empty())
+        .map(|r| r.button)
+        .collect();
+    let unprobed: Vec<_> = checked
+        .iter()
+        .filter(|b| !stale_probed.contains(*b))
+        .collect();
+    assert!(
+        unprobed.is_empty(),
+        "這幾顆有比對值，卻沒試過帶錯的：{unprobed:?}"
+    );
     assert!(
         missing.is_empty(),
         "這幾顆沒有任何一件按得成功：{missing:?}"

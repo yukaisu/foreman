@@ -130,3 +130,16 @@ fn key_ignores_field_order_and_other_fields() {
     c["input"]["text"] = json!("字小一點");
     assert_ne!(Key::of(&a), Key::of(&c), "填的字不同算不同次");
 }
+
+/// 寫完到交回結果中間，這件又被寫了一版：那次成功不記，5 秒內再送要重新判斷（不然拿到舊的成功）。
+#[test]
+fn a_write_that_was_overtaken_before_finishing_is_not_kept() {
+    let d = Dedupe::new();
+    let Enter::Go(t) = d.enter(key("B21", 1, 3), T) else {
+        panic!()
+    };
+    d.changed(1, 4); // 自己那次寫入
+    d.changed(1, 5); // 交回之前 AI 又推了一版
+    d.finish(t, &json!({"ok": true}), Some(Some(4)), T + 10);
+    assert!(goes(&d, key("B21", 1, 3), T + 20), "被超過的成功不記");
+}

@@ -21,6 +21,8 @@
 //   node scripts/web-check.mjs --url <網址或檔案>   只查那一頁的字級與對比（拿示意圖原稿校算法用）
 //   node scripts/web-check.mjs --foreman <執行檔>   改打真的控制程式：起一支（暫存資料檔、隨便挑的埠、假 AI），寬 1000 查橫向捲動、主控台錯誤、
 //                                                   安全設定攔截、字級、對比，另查通知與配對走得通；跟假資料比對的那些不跑
+//                                                   再走完整條流程：在那份暫存資料檔寫一把鑰匙、打開按鈕，用走流程小表
+//                                                   （crates/foreman/tests/fixtures/web-flow/）開一件，從方向確認按到合併頁，每步不重新整理
 //                                                   CI 不跑這一種（要先編出執行檔、起真的控制程式）：改到網頁後端的線標可合併前在本機跑
 //   node scripts/web-check.mjs --self-test         開 web/tests/pages/bad-contrast.html，四類壞示範都要報得出來
 //
@@ -3134,7 +3136,9 @@ async function walkFlow(browser, f, out, look) {
   const bad = [];
   const { DatabaseSync } = await import('node:sqlite');
   const { createHash } = await import('node:crypto');
+  // 控制程式開著同一個資料檔：撞到它在寫時等一下，不要直接丟錯。
   const db = new DatabaseSync(f.db);
+  db.exec('PRAGMA busy_timeout = 5000');
   db.prepare('INSERT INTO pair_keys (sha, at) VALUES (?, ?)').run(createHash('sha256').update(FLOW_KEY).digest('hex'), Date.now());
   db.prepare('INSERT INTO web_state (id, buttons_open, buttons_at, seen_all_at) VALUES (1, 1, ?, NULL) ON CONFLICT(id) DO UPDATE SET buttons_open = 1, buttons_at = excluded.buttons_at').run(Date.now());
   db.close();
@@ -3181,15 +3185,20 @@ async function walkFlow(browser, f, out, look) {
     if (!(await step('方向確認', 'flow-1-direction', '#panel button[data-button="B57"]', '〔方向對〕'))) return bad;
     if (!(await step('看示意圖', 'flow-2-mockup', '#panel button[data-button="B17"]', '〔示意圖可以〕'))) return bad;
     if (!(await kindIs('核准計畫'))) return [...bad, '走流程：面板等不到「核准計畫」'];
+    // 面板是在方向確認那步打開的：工作往下走了要自己換成新內容，看得到計畫全文才按得下去。
+    const planTab = () => page.waitForSelector('#panel [data-tab="plan"]', { timeout: 10_000 }).then(() => true, () => false);
+    if (!(await planTab())) return [...bad, '走流程：停在核准計畫時面板沒換成新內容（沒有〔計畫全文〕頁籤）'];
     const before = await version();
     await page.fill(`#panel textarea[data-draft="plan:${id}"]`, '測試也要涵蓋空的購物車');
     if (!(await step('核准計畫', 'flow-3-approve-plan', '#panel button[data-button="B70"]', '〔退回重寫〕', true))) return bad;
+    if (!(await page.waitForSelector('#panel .res[data-result="ok"]', { timeout: 30_000 }).then(() => true, () => false))) return [...bad, '走流程：〔退回重寫〕30 秒內沒寫「完成」'];
     // 退回後 AI 重寫計畫、再審一輪，又停在核准計畫；版本號比按之前大才算重寫完。
     const rewritten = await page.waitForFunction(async ([i, v]) => {
       const j = (await (await fetch('api/home', { cache: 'no-store' })).json()).jobs.find((x) => x.id === i);
       return j?.you?.kind === 'approve_plan' && j.version > v + 1;
     }, [id, before], { timeout: 30_000, polling: 200 }).then(() => true, () => false);
     if (!rewritten) return [...bad, '走流程：〔退回重寫〕後等不到重寫完再停在核准計畫'];
+    if (!(await planTab())) return [...bad, '走流程：重寫完面板沒有〔計畫全文〕頁籤'];
     if (!(await step('核准計畫', 'flow-4-approve-again', '#panel button[data-button="B14"]', '〔核准〕', true))) return bad;
     if (!(await click(`${row} button[data-button="B63"]`, '總表上的〔開始寫程式〕'))) return bad;
     if (!(await kindIs('合併'))) return [...bad, '走流程：面板等不到「合併」'];
