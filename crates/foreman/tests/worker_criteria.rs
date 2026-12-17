@@ -279,6 +279,7 @@ fn only_what_the_order_asked_for_is_passed_on() {
         criteria_check: Some(checks),
         criteria_version: Some(1),
         quote_first_gaps: Vec::new(),
+        form: None,
         account: None,
         compactions: 0,
     };

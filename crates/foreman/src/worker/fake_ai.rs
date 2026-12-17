@@ -15,6 +15,7 @@
 //! | `fake: files <JSON>` | 結果行一起交的「做了什麼、改了哪些檔」（`FilesSaid` 的長相，例 `{"did":"…","files":[{"path":"a.txt","change":"added"}]}`） | 不交 |
 //! | `fake: criteria <JSON>` | 結果行一起交的完成條件（字串陣列） | 不交 |
 //! | `fake: check <JSON>` | 結果行一起交的逐條結果（`SaidCheck` 的陣列，例 `[{"quote":"…","verdict":"met","evidence":"…"}]`） | 不交 |
+//! | `fake: form <JSON>` | 結果行一起交的文字、短句、示意圖、刪掉的測試、題目（`FormSaid` 的長相，例 `{"texts":[{"kind":"plan","body":"…"}]}`）；內容不合格照樣印，學 AI 交錯 | 不交 |
 //! | `fake: exit <結束碼>` | 最後的結束碼 | 0 |
 //! | `fake: linger <毫秒>` | 輸入被關之後再留多久才結束 | 0 |
 //! | `fake: background <毫秒>` | 開始做事時另開一個活這麼久的背景程式（學 AI 自己開的背景工作），不等它、不收它 | 不開 |
@@ -72,6 +73,7 @@ struct Script {
     children: Option<Vec<ChildSpec>>,
     files: Option<FilesSaid>,
     crit: CriteriaSaid,
+    form: Option<serde_json::Value>,
     exit: u8,
     linger: Duration,
     background: Option<Duration>,
@@ -153,7 +155,12 @@ pub fn main(args: &[OsString]) -> u8 {
         },
         (outcome, _) => outcome,
     };
-    say(&result_line(&outcome, script.files.as_ref(), &script.crit));
+    say(&result_line(
+        &outcome,
+        script.files.as_ref(),
+        &script.crit,
+        script.form.as_ref(),
+    ));
     // 學 Claude Code：交了結果還不走，等輸入被關才結束。讀到結尾或讀錯都算關了。
     let _ = std::io::copy(&mut input, &mut std::io::sink());
     std::thread::sleep(script.linger);
@@ -302,6 +309,11 @@ fn parse_script(text: &str) -> Result<Script, String> {
                 let files = serde_json::from_str(arg)
                     .map_err(|e| format!("「{line}」的改檔清單讀不懂：{e}"))?;
                 script.files = Some(files);
+            }
+            "form" => {
+                let form = serde_json::from_str(arg)
+                    .map_err(|e| format!("「{line}」的內容不是 JSON：{e}"))?;
+                script.form = Some(form);
             }
             "result" => script.result = parse_result(arg).ok_or(format!("「{line}」不認得"))?,
             "background" => script.background = Some(ms()?),

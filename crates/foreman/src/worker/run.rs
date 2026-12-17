@@ -38,8 +38,8 @@ use super::compare;
 use super::launch::{Launcher, Talk, new_talk_id, pick};
 use super::line::Line;
 use super::message::{
-    AiError, Beat, CriteriaSaid, FORMAT, FilesCheck, FilesSaid, Finish, Note, ORDER_FILE, Order,
-    Outcome, RESULT_FILE, STDERR_FILE, STEPS_FILE, Verdict, head, read_beat, read_order,
+    AiError, Beat, CriteriaSaid, FORMAT, FilesCheck, FilesSaid, Finish, FormSaid, Note, ORDER_FILE,
+    Order, Outcome, RESULT_FILE, STDERR_FILE, STEPS_FILE, Verdict, head, read_beat, read_order,
     write_beat, write_finish,
 };
 use super::quote;
@@ -116,6 +116,8 @@ struct Said {
     files_check: Option<FilesCheck>,
     /// AI 交的完成條件與逐條結果、照第幾版判、補正前抄錯的地方：同上，由 `main` 填。
     criteria: CriteriaSaid,
+    /// AI 交的文字與題目那五樣，兩輪合起來的：同上，由 `main` 填。
+    form: FormSaid,
     criteria_version: Option<u32>,
     quote_first_gaps: Vec<String>,
 }
@@ -320,6 +322,7 @@ pub fn main(dir: &Path) -> u8 {
     // 補正過了沒（改檔清單對不上、抄的完成條件跟原文不同，兩種合在同一輪）；補正前抄錯的地方。
     let mut round2 = false;
     let mut first_quote: Vec<String> = Vec::new();
+    let mut first_form = FormSaid::default();
     loop {
         let (status, gave_up) = running.wait(&seen, &alive, limit);
         // 回報還不停：收回改動、對照完才停（補正那一輪也照常回報）。提早離開的兩條路各自在離開前停。
@@ -367,14 +370,15 @@ pub fn main(dir: &Path) -> u8 {
             format!("AI 結束碼 {}", code_text(status))
         };
         // 過不過只看 AI 交的那一筆，不看結束碼（Claude Code 做完了也可能是 1）。第 5 列守。
-        let (outcome, files_said, crit) = match lock(&seen).result.take() {
-            Some(Line::Result(outcome, said, crit)) => (outcome, said, crit),
+        let (outcome, files_said, crit, mut form) = match lock(&seen).result.take() {
+            Some(Line::Result(outcome, said, crit, form)) => (outcome, said, crit, *form),
             Some(Line::BadResult(raw)) => (
                 Outcome::Broken {
                     reason: format!("AI 交的結果讀不懂：{}", head(&raw)),
                 },
                 None,
                 CriteriaSaid::default(),
+                FormSaid::default(),
             ),
             _ => (
                 Outcome::Broken {
@@ -382,8 +386,11 @@ pub fn main(dir: &Path) -> u8 {
                 },
                 None,
                 CriteriaSaid::default(),
+                FormSaid::default(),
             ),
         };
+        // 補正那一輪沒再交的文字與題目，沿用第一輪的。拿掉它 tests/worker_compare.rs 補正後文字還在那列會紅。
+        form.fill_from(std::mem::take(&mut first_form));
         // AI 沒交結果就自己結束、交了讀不懂的、交了結果賴著不走被工人砍：都照樣收（AI 跑過，可能改了檔）。
         let (outcome, ai, check) = wrap_up(
             dir,
@@ -420,6 +427,7 @@ pub fn main(dir: &Path) -> u8 {
                     said.files_said = files_said;
                     said.files_check = Some(check);
                     said.criteria = crit;
+                    said.form = form;
                     return deliver(
                         dir,
                         Some(&order),
@@ -439,6 +447,7 @@ pub fn main(dir: &Path) -> u8 {
                 first = Some(check);
             }
             first_quote = quote;
+            first_form = form;
             continue;
         }
         // 收回 → 停回報 → 寫結果，順序不能換（理由見 `wrap_up`）。
@@ -470,6 +479,7 @@ pub fn main(dir: &Path) -> u8 {
         said.files_said = files_said;
         said.files_check = Some(check);
         said.criteria = crit;
+        said.form = form;
         said.criteria_version = order
             .criteria
             .as_ref()
@@ -1096,6 +1106,7 @@ fn deliver(
         compactions: said.compactions,
         files_said: said.files_said,
         files_check: said.files_check,
+        form: Some(said.form).filter(|f| *f != FormSaid::default()),
         criteria_said: said.criteria.criteria,
         criteria_check: said.criteria.check,
         criteria_version: said.criteria_version,

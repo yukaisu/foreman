@@ -11,17 +11,19 @@
 
 mod worker_common;
 
-use foreman::worker::claude::{ClaudeCode, EXIT_SIGTERM};
+use foreman::worker::claude::{ClaudeCode, EXIT_SIGTERM, RESULT_SCHEMA};
 use foreman::worker::launch::{Launcher, Talk};
 use foreman::worker::line::Line;
 use foreman::worker::message::{
-    AiError, AiKind, Change, Note, Order, Outcome, RESULT_FILE, SaidFile, read_finish, write_order,
+    AiError, AiKind, Change, DeletedTest, FormSaid, Note, Order, Outcome, RESULT_FILE, SaidFile,
+    SaidOption, SaidQuestion, SaidText, Summary, read_finish, write_order,
 };
 use foreman_core::criteria::Verdict;
 use foreman_core::decide::ChildSpec;
+use foreman_core::said::{LINE_NAMES, TEXT_KINDS};
 use foreman_core::table::Value as FactValue;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use worker_common::{order, run_worker, temp_dir};
@@ -53,13 +55,13 @@ fn check(name: &str, got: &Line, want: &Want) {
     let ok = match (want, got) {
         (Want::Output, Line::Output) | (Want::KeepAlive, Line::KeepAlive) => true,
         (Want::Session(id), Line::Session(got)) => got == id,
-        (Want::Passed(children), Line::Result(Outcome::Passed { children: got }, _, _)) => {
+        (Want::Passed(children), Line::Result(Outcome::Passed { children: got }, _, _, _)) => {
             got == children
         }
-        (Want::Failed(reason), Line::Result(Outcome::Failed { reason: got }, _, _)) => {
+        (Want::Failed(reason), Line::Result(Outcome::Failed { reason: got }, _, _, _)) => {
             got == reason
         }
-        (Want::Broken(head), Line::Result(Outcome::Broken { reason }, _, _)) => {
+        (Want::Broken(head), Line::Result(Outcome::Broken { reason }, _, _, _)) => {
             reason.starts_with(head)
         }
         (Want::BadResult, Line::BadResult(_)) => true,
@@ -121,6 +123,17 @@ fn every_recorded_line_is_classified() {
         (
             "result-not-success-handmade",
             Want::Broken("Claude Code 回報出錯：subtype=error_max_turns"),
+        ),
+        // 表格每個欄位都填的一份（手改的）；下一列是 2026-12-17 用 2.1.351 照這份表格真跑錄的：停下來問兩題。
+        (
+            "result-form-full-handmade",
+            Want::Passed(Some(two_children())),
+        ),
+        (
+            "result-asking",
+            Want::Broken(
+                "AI 想問你 2 題，提問還沒接上：待辦清單要匯出成哪種格式？；已完成的項目要不要一起匯出？",
+            ),
         ),
         ("result-outside-form-handmade", Want::BadResult),
         ("result-no-form-handmade", Want::BadResult),
@@ -242,7 +255,7 @@ fn notes_reach_the_result_file() {
 /// 接不回對話的原因寫出是哪一段；表格外的字、子工作少標題都算讀不懂。
 #[test]
 fn odd_results_are_explained() {
-    let Line::Result(Outcome::Broken { reason }, _, _) =
+    let Line::Result(Outcome::Broken { reason }, _, _, _) =
         ClaudeCode.classify(&fixture("result-resume-missing"))
     else {
         panic!("接不回對話沒判成沒做完");
@@ -304,7 +317,7 @@ fn odd_results_are_explained() {
 /// 真錄的新表格結果行讀得出 Claude Code 交的改檔清單：新增 d.txt、改過 e.txt。
 #[test]
 fn recorded_line_carries_files_said() {
-    let Line::Result(Outcome::Passed { .. }, Some(said), _) =
+    let Line::Result(Outcome::Passed { .. }, Some(said), _, _) =
         ClaudeCode.classify(&fixture("result-passed"))
     else {
         panic!("真錄的結果行應該讀出改檔清單");
@@ -334,7 +347,7 @@ fn files_said_is_read() {
         line["structured_output"] = serde_json::from_str(form).unwrap();
         ClaudeCode.classify(&line.to_string())
     };
-    let Line::Result(Outcome::Passed { .. }, Some(said), _) = with(
+    let Line::Result(Outcome::Passed { .. }, Some(said), _, _) = with(
         r#"{"outcome":"passed","did":"寫了 a","files":[{"path":"a.txt","change":"added"},{"path":"b","change":"deleted"}],"bulk_dirs":["build/"]}"#,
     ) else {
         panic!("應該讀出說法");
@@ -355,7 +368,7 @@ fn files_said_is_read() {
     );
     assert_eq!(said.bulk_dirs, vec!["build/"]);
 
-    let Line::Result(Outcome::Failed { .. }, Some(said), _) =
+    let Line::Result(Outcome::Failed { .. }, Some(said), _, _) =
         with(r#"{"outcome":"failed","reason":"r","did":"試了","files":[]}"#)
     else {
         panic!("說不過時有交就讀");
@@ -366,7 +379,7 @@ fn files_said_is_read() {
         r#"{"outcome":"failed","reason":"r","did":3,"files":[]}"#,
     ] {
         assert!(
-            matches!(with(form), Line::Result(Outcome::Failed { .. }, None, _)),
+            matches!(with(form), Line::Result(Outcome::Failed { .. }, None, _, _)),
             "{form}"
         );
     }
@@ -388,7 +401,7 @@ fn criteria_fields_are_read() {
         line["structured_output"] = form;
         ClaudeCode.classify(&line.to_string())
     };
-    let Line::Result(Outcome::Passed { .. }, Some(_), crit) = with(
+    let Line::Result(Outcome::Passed { .. }, Some(_), crit, _) = with(
         r#"{"criteria":["a.txt 的內容是 alpha"],"criteria_check":[
             {"quote":"a.txt 的內容是 alpha","verdict":"met","evidence":"cat a.txt"},
             {"quote":"讀這份檔的人看了會覺得滿意。","verdict":"cant_tell","evidence":"看不出來"}]}"#,
@@ -406,7 +419,7 @@ fn criteria_fields_are_read() {
     assert_eq!(checks[1].verdict, Verdict::CantTell);
     assert_eq!(checks[1].evidence, "看不出來");
     // 沒交那兩欄：第三欄是空的，照樣是過。
-    let Line::Result(Outcome::Passed { .. }, _, none) = with("{}") else {
+    let Line::Result(Outcome::Passed { .. }, _, none, _) = with("{}") else {
         panic!("沒交完成條件也是讀得懂的結果");
     };
     assert_eq!(none.criteria, None);
@@ -420,6 +433,268 @@ fn criteria_fields_are_read() {
     ] {
         assert!(matches!(with(bad), Line::BadResult(_)), "{bad}");
     }
+}
+
+/// 表格裡出現的每個欄位（連巢狀的）：照 `properties`、`items` 往下走，寫成 `questions[].options[].key` 這種路徑。
+fn schema_paths(schema: &Value, at: &str, out: &mut BTreeSet<String>) {
+    for (name, inner) in schema["properties"].as_object().into_iter().flatten() {
+        let path = format!("{at}{name}");
+        schema_paths(inner, &format!("{path}."), out);
+        schema_paths(&inner["items"], &format!("{path}[]."), out);
+        out.insert(path);
+    }
+}
+
+/// 一份填好的表格裡出現的每個欄位，寫法同上。`facts` 底下是工作自己的資料名，不往下走。
+fn filled_paths(form: &Value, at: &str, out: &mut BTreeSet<String>) {
+    for (name, inner) in form.as_object().into_iter().flatten() {
+        let path = format!("{at}{name}");
+        if name != "facts" {
+            filled_paths(inner, &format!("{path}."), out);
+            for item in inner.as_array().into_iter().flatten() {
+                filled_paths(item, &format!("{path}[]."), out);
+            }
+        }
+        out.insert(path);
+    }
+}
+
+/// 交件表格跟代號清單、跟讀的程式對得上：文字種類、短句名字等於 `foreman_core::said` 那份；
+/// 樣本 `result-form-full-handmade` 每個欄位都填了（表格加一欄、樣本沒跟上就紅）。
+#[test]
+fn the_form_matches_the_shared_lists() {
+    let schema: Value = serde_json::from_str(RESULT_SCHEMA).unwrap();
+    let texts = &schema["properties"]["texts"]["items"]["properties"]["kind"]["enum"];
+    assert_eq!(texts, &serde_json::json!(TEXT_KINDS));
+    let summary: BTreeSet<&str> = schema["properties"]["summary"]["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    // 另外兩句在表格的別處：`did`、`deleted_tests` 是最上層的欄位。
+    let elsewhere = ["did", "deleted_tests"];
+    assert!(elsewhere.iter().all(|n| !schema["properties"][n].is_null()));
+    let want: BTreeSet<&str> = LINE_NAMES
+        .iter()
+        .copied()
+        .filter(|n| !elsewhere.contains(n))
+        .collect();
+    assert_eq!(summary, want, "summary 的欄位跟 LINE_NAMES 對不上");
+
+    let (mut all, mut filled) = (BTreeSet::new(), BTreeSet::new());
+    schema_paths(&schema, "", &mut all);
+    let full: Value = serde_json::from_str(&fixture("result-form-full-handmade")).unwrap();
+    filled_paths(&full["structured_output"], "", &mut filled);
+    assert_eq!(filled, all, "填滿的那份樣本跟表格的欄位對不上");
+    println!("交件表格 {} 個欄位，填滿的樣本都有", all.len());
+}
+
+/// 每個新欄位都填的那一份，逐欄讀得對；經過真的工人寫進結果檔、讀回來一樣。
+#[test]
+fn every_form_field_is_read_and_reaches_the_result_file() {
+    let text = |s: &str| Some(s.to_string());
+    let want = FormSaid {
+        texts: vec![
+            SaidText {
+                kind: "plan".to_string(),
+                body: "# 計畫\n1. 加匯出指令".to_string(),
+            },
+            SaidText {
+                kind: "handoff".to_string(),
+                body: "接著做測試".to_string(),
+            },
+        ],
+        summary: Summary {
+            asks: text("這樣做可以嗎"),
+            want: text("待辦清單帶得走"),
+            intended: text("加一個匯出指令"),
+            how: Some(vec!["加指令".to_string(), "加測試".to_string()]),
+            not_doing: text("不改儲存格式"),
+            review_note: text("審了一輪，沒有剩下的"),
+            outcome: text("多一個匯出指令"),
+            changes: text("新增 export"),
+            checks: text("12 個測試全過"),
+            delivered: text("匯出指令做好了"),
+        },
+        mockups: vec!["mock/home-1000.png".to_string()],
+        deleted_tests: vec![DeletedTest {
+            test: "test_old".to_string(),
+            why: "那個功能拿掉了".to_string(),
+        }],
+        questions: vec![SaidQuestion {
+            text: "匯出成哪種格式？".to_string(),
+            context: text("兩種都做得到"),
+            options: vec![
+                SaidOption {
+                    key: "csv".to_string(),
+                    text: "CSV".to_string(),
+                    outcome: "Excel 打得開".to_string(),
+                    recommended: true,
+                },
+                SaidOption {
+                    key: "json".to_string(),
+                    text: "JSON".to_string(),
+                    outcome: "程式好讀".to_string(),
+                    recommended: false,
+                },
+            ],
+            default: "csv".to_string(),
+            due_hours: 24,
+            undoable: true,
+        }],
+    };
+    let Line::Result(Outcome::Passed { .. }, Some(_), _, form) =
+        ClaudeCode.classify(&fixture("result-form-full-handmade"))
+    else {
+        panic!("填滿的那份應該算過");
+    };
+    assert_eq!(*form, want);
+
+    let root = temp_dir("claude-form");
+    let run = |name: &str| {
+        let root = root.join(name);
+        std::fs::create_dir_all(&root).unwrap();
+        let body = format!("cat \"$F/init.jsonl\" \"$F/{name}.jsonl\"; cat > /dev/null");
+        let dir = prepare(&root, &fake_claude(&root, &body), |_| {});
+        assert_eq!(run_worker(&dir).code, Some(0));
+        read_finish(&dir).unwrap().unwrap()
+    };
+    assert_eq!(run("result-form-full-handmade").form, Some(want));
+    // 五樣都沒交：結果檔沒有這一欄。
+    assert_eq!(run("result-passed").form, None);
+    // 停下來問的：沒做完、原因列出每一題，兩題都在結果檔。
+    let asked = run("result-asking");
+    let Outcome::Broken { reason } = &asked.outcome else {
+        panic!("提問還沒接上，應該停下：{asked:?}");
+    };
+    let questions = asked.form.unwrap().questions;
+    assert_eq!(questions.len(), 2);
+    for q in &questions {
+        assert!(reason.contains(&q.text), "{reason} 沒有「{}」", q.text);
+    }
+    assert!(asked.files_said.is_some(), "做到一半改了哪些檔也要記");
+}
+
+/// 交了但不合格的：說「過」與「要問你」整行算讀不懂；說「不過」照收，只有不合格的那一樣當沒交。
+#[test]
+fn malformed_form_fields_are_not_taken_silently() {
+    let line: Value = serde_json::from_str(&fixture("result-passed-handmade")).unwrap();
+    let with = |outcome: &str, extra: Value| {
+        let mut line = line.clone();
+        let mut form =
+            serde_json::json!({"outcome": outcome, "reason": "r", "did": "做了", "files": []});
+        for (k, v) in extra.as_object().unwrap() {
+            form[k] = v.clone();
+        }
+        line["structured_output"] = form;
+        ClaudeCode.classify(&line.to_string())
+    };
+    let option = |key: &str| serde_json::json!({"key": key, "text": "t", "outcome": "o", "recommended": false});
+    let question = |change: &dyn Fn(&mut Value)| {
+        let mut q = serde_json::json!({"text": "哪個？", "options": [option("a"), option("b")],
+            "default": "a", "due_hours": 24, "undoable": true});
+        change(&mut q);
+        serde_json::json!({ "questions": [q] })
+    };
+    let good = question(&|_| {});
+    let take = |key: &'static str| {
+        question(&move |q| {
+            q.as_object_mut().unwrap().remove(key);
+        })
+    };
+    let bad = [
+        (
+            "文字種類不認得",
+            serde_json::json!({"texts": [{"kind": "poem", "body": "x"}]}),
+        ),
+        (
+            "文字空白",
+            serde_json::json!({"texts": [{"kind": "plan", "body": " \n"}]}),
+        ),
+        (
+            "文字沒有全文",
+            serde_json::json!({"texts": [{"kind": "plan"}]}),
+        ),
+        (
+            "同一種文字交兩份",
+            serde_json::json!({"texts": [{"kind": "plan", "body": "一"}, {"kind": "plan", "body": "二"}]}),
+        ),
+        (
+            "怎麼做不是清單",
+            serde_json::json!({"summary": {"how": "一步"}}),
+        ),
+        ("示意圖不是清單", serde_json::json!({"mockups": "a.png"})),
+        (
+            "刪掉的測試沒寫為什麼",
+            serde_json::json!({"deleted_tests": [{"test": "t"}]}),
+        ),
+        ("題目沒有問題", take("text")),
+        ("題目沒有選項", take("options")),
+        ("題目沒有預設", take("default")),
+        ("題目沒有期限", take("due_hours")),
+        ("題目沒寫退不退得掉", take("undoable")),
+        ("問題空白", question(&|q| q["text"] = " ".into())),
+        (
+            "只有一個選項",
+            question(&|q| q["options"] = vec![option("a")].into()),
+        ),
+        (
+            "選項代號重複",
+            question(&|q| q["options"] = vec![option("a"), option("a")].into()),
+        ),
+        (
+            "選項代號空白",
+            question(&|q| q["options"] = vec![option("a"), option("")].into()),
+        ),
+        ("預設不在選項裡", question(&|q| q["default"] = "c".into())),
+        ("期限不到一小時", question(&|q| q["due_hours"] = 0.into())),
+    ];
+    for (what, extra) in bad {
+        for outcome in ["passed", "asking"] {
+            // 「要問你」那一支另外帶一題合格的，確定擋下的是不合格的那一樣。
+            let mut form = extra.clone();
+            if outcome == "asking" && form.get("questions").is_none() {
+                form["questions"] = good["questions"].clone();
+            }
+            let got = with(outcome, form);
+            assert!(
+                matches!(got, Line::BadResult(_)),
+                "{outcome}、{what}：{got:?}"
+            );
+        }
+        let mut form = extra.clone();
+        form["mockups"] = extra
+            .get("mockups")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!(["ok.png"]));
+        let Line::Result(Outcome::Failed { .. }, _, _, said) = with("failed", form) else {
+            panic!("說不過時要照收：{what}");
+        };
+        let mockups = if extra.get("mockups").is_some() {
+            Vec::new()
+        } else {
+            vec!["ok.png".to_string()]
+        };
+        let want = FormSaid {
+            mockups,
+            ..FormSaid::default()
+        };
+        assert_eq!(*said, want, "{what}");
+    }
+    // 說要問你卻沒有題目：讀不懂。
+    for none in [serde_json::json!({}), serde_json::json!({"questions": []})] {
+        assert!(matches!(with("asking", none), Line::BadResult(_)));
+    }
+    // 對照：同一題合格的，兩支都收。
+    assert!(matches!(
+        with("asking", good.clone()),
+        Line::Result(Outcome::Broken { .. }, _, _, _)
+    ));
+    assert!(matches!(
+        with("passed", good),
+        Line::Result(Outcome::Passed { .. }, _, _, _)
+    ));
 }
 
 /// 固定樣本裡不能有本機路徑（放進 repo 前要換掉）。

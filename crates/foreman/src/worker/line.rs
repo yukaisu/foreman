@@ -4,10 +4,10 @@
 //!
 //! 一行一個 JSON：`{"type":"keep_alive"}` 是維持連線，`{"type":"session","id":"<編號>"}` 是「對話開了」，
 //! `{"type":"result","outcome":{…跟 Outcome 一樣…}}` 是結果行（可以多一欄 `files_said`，跟 `FilesSaid` 一樣；
-//! 也可以多 `criteria`、`criteria_check` 兩欄，跟 `CriteriaSaid` 的兩欄一樣），
+//! 也可以多 `criteria`、`criteria_check` 兩欄，跟 `CriteriaSaid` 的兩欄一樣；多 `form` 一欄，跟 `FormSaid` 一樣），
 //! 其他（不是 JSON、`type` 是別的、純文字）都算一般輸出。
 
-use super::message::{CriteriaSaid, FilesSaid, Outcome};
+use super::message::{CriteriaSaid, FilesSaid, FormSaid, Outcome};
 use serde_json::{Value, json};
 
 /// AI 的一行輸出。
@@ -19,8 +19,9 @@ pub enum Line {
     KeepAlive,
     /// 對話開了，帶對話編號。工人記下來，下一次執行拿它接回同一段對話。
     Session(String),
-    /// 讀得懂的結果行，與 AI 一起交的「做了什麼、改了哪些檔」（沒交是 `None`）、完成條件與逐條結果。
-    Result(Outcome, Option<FilesSaid>, CriteriaSaid),
+    /// 讀得懂的結果行，與 AI 一起交的「做了什麼、改了哪些檔」（沒交是 `None`）、完成條件與逐條結果、
+    /// 文字與題目那五樣（沒交的是空的）。
+    Result(Outcome, Option<FilesSaid>, CriteriaSaid, Box<FormSaid>),
     /// `type` 是 `result` 但內容讀不懂，帶原文。
     BadResult(String),
 }
@@ -54,8 +55,12 @@ pub fn classify(line: &str) -> Line {
                 }
             }
             let crit = serde_json::from_value::<CriteriaSaid>(Value::Object(crit));
+            // 文字與題目那五樣一樣。
+            let (form, bad) = FormSaid::read(value.get("form"));
             match (outcome, said, crit) {
-                (Some(Ok(outcome)), Ok(said), Ok(crit)) => Line::Result(outcome, said, crit),
+                (Some(Ok(outcome)), Ok(said), Ok(crit)) if bad.is_empty() => {
+                    Line::Result(outcome, said, crit, Box::new(form))
+                }
                 _ => Line::BadResult(line.to_string()),
             }
         }
@@ -81,8 +86,13 @@ pub fn parse_prompt_line(line: &str) -> Option<String> {
 }
 
 /// 結果行（不含換行），假 AI 印的就是這個。`said` 是一起交的改檔清單，沒有就不寫這一欄；
-/// `crit` 的兩欄沒有也不寫。
-pub fn result_line(outcome: &Outcome, said: Option<&FilesSaid>, crit: &CriteriaSaid) -> String {
+/// `crit` 的兩欄、`form`（原樣寫進去的 JSON）沒有也不寫。
+pub fn result_line(
+    outcome: &Outcome,
+    said: Option<&FilesSaid>,
+    crit: &CriteriaSaid,
+    form: Option<&Value>,
+) -> String {
     let mut line = json!({ "type": "result", "outcome": outcome });
     if let Some(said) = said {
         line["files_said"] = json!(said);
@@ -92,6 +102,9 @@ pub fn result_line(outcome: &Outcome, said: Option<&FilesSaid>, crit: &CriteriaS
     }
     if let Some(c) = &crit.check {
         line["criteria_check"] = json!(c);
+    }
+    if let Some(form) = form {
+        line["form"] = form.clone();
     }
     line.to_string()
 }

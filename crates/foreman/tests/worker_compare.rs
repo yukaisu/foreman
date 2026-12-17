@@ -394,6 +394,33 @@ fn fixed_list_passes_in_round_two() {
     assert!(fix.contains("包含你上一輪改的"), "{fix}");
 }
 
+/// 補正那一輪多半只重交改檔清單：第一輪交的文字與短句沿用；補正那輪有再交的那一樣（那一句），以新的為準。
+#[test]
+fn texts_from_round_one_survive_the_fix_round() {
+    let c = case("form-kept");
+    let with_form = |list: &str, form: &str| {
+        let line = passed_with(list);
+        let line = line.strip_suffix('}').unwrap();
+        format!("{line},\"form\":{form}}}")
+    };
+    let first = r#"{"texts":[{"kind":"plan","body":"plan-1"}],"summary":{"want":"want-1","outcome":"outcome-1"},"mockups":["m1.png"]}"#;
+    let fix = r#"{"summary":{"outcome":"outcome-2"},"mockups":["m2.png"]}"#;
+    let (dir, _) = c.order(
+        2,
+        &act("echo a > a.txt; echo b > b.txt", &with_form(LIST_A, first)),
+        &act("true", &with_form(LIST_AB, fix)),
+    );
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let f = finish(&dir);
+    assert_eq!(f.files_check.as_ref().map(|c| c.rounds), Some(2), "{f:?}");
+    let form = f.form.expect("第一輪交的文字不見了");
+    assert_eq!(form.texts[0].body, "plan-1");
+    assert_eq!(form.summary.want.as_deref(), Some("want-1"));
+    assert_eq!(form.summary.outcome.as_deref(), Some("outcome-2"));
+    assert_eq!(form.mockups, vec!["m2.png"]);
+}
+
 /// 補正那一輪接在同一次執行裡：起 AI 前讀到的帳號不丟（結果檔與回報都還在）。假 AI 寫成
 /// `<腳本> fake-ai`，工人才會先跑一次 `<腳本> fake-ai account` 讀帳號。
 /// 補正前把整份 `said` 重設（例如 `Seen` 換新的）這列會紅。
