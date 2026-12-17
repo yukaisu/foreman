@@ -39,6 +39,21 @@ fn t3(rest: &str) -> String {
     format!("format = 3\nname = \"t\"\ntitle = \"示範\"\n{rest}")
 }
 
+/// 格式 4 的表頭。
+fn t4(rest: &str) -> String {
+    format!("format = 4\nname = \"t\"\ntitle = \"示範\"\n{rest}")
+}
+
+/// 一格跑檢查的程式步驟，`extra` 接在後面。
+fn checks4(extra: &str) -> String {
+    format!("[[step]]\nid = \"c\"\nkind = \"program\"\naction = \"run-checks\"\n{extra}")
+}
+
+/// 一條 `pick`，照原文放進去。
+fn pick4(item: &str) -> String {
+    checks4(&format!("pick = [{item}]\n"))
+}
+
 /// 格式 3 的 AI 格子，`extra` 接在後面（完成條件那幾個欄位）。
 fn ai3(id: &str, extra: &str) -> String {
     format!("[[step]]\nid = \"{id}\"\nkind = \"ai\"\nprompt = \"a.md\"\n{extra}")
@@ -69,7 +84,7 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
     vec![
         (t("[[step]\n"), BadToml, None),
         (head("name = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
-        (head("format = 4\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
+        (head("format = 5\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = 0\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = -1\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = \"1\"\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
@@ -111,6 +126,42 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
         (t3(&format!("{}{}{}", ai3("a", GIVES), ai3("b", CHECKS), lock3("g"))), CriteriaStepsInvalid, Some(2)),
         (t3(&ai3("b", CHECKS)), CriteriaStepsInvalid, Some(1)),
         (t3(&ai3("a", GIVES)), CriteriaStepsInvalid, Some(1)),
+        // 格式 4 才有的欄位寫在格式 3 的表裡；寫在不對的格子；值不對。
+        (t3(&ai3("a", "gives = [\"plan\"]\n")), FieldNotAllowed, Some(1)),
+        (t3(&format!("{}{}", ai3("a", ""), ai3("b", "reads = [\"a\"]\n"))), FieldNotAllowed, Some(2)),
+        (t3(&ai3("a", "keeps_changes = true\n")), FieldNotAllowed, Some(1)),
+        (t3(&pick4("{ paths = [\"web/\"], run = [\"web\"] }")), FieldNotAllowed, Some(1)),
+        (t4(&format!("{G}gives = [\"plan\"]\n")), FieldNotAllowed, Some(1)),
+        (t4(&checks4("keeps_changes = true\n")), FieldNotAllowed, Some(1)),
+        (t4(&ai3("a", "pick = []\n")), FieldNotAllowed, Some(1)),
+        (t4(&ai3("a", "gives = [\"poem\"]\n")), BadValue, Some(1)),
+        (t4(&ai3("a", "gives = [\"plan\", \"plan\"]\n")), BadValue, Some(1)),
+        (t4(&ai3("a", "gives = \"plan\"\n")), BadValue, Some(1)),
+        (t4(&ai3("a", "keeps_changes = \"yes\"\n")), BadValue, Some(1)),
+        (t4(&ai3("a", "reads = [3]\n")), BadValue, Some(1)),
+        // 要讀的那一格：沒有、是自己、在後面、沒寫 gives、寫了兩次。
+        (t4(&ai3("a", "reads = [\"nowhere\"]\n")), ReadsInvalid, Some(1)),
+        (t4(&ai3("a", "gives = [\"plan\"]\nreads = [\"a\"]\n")), ReadsInvalid, Some(1)),
+        (t4(&format!("{}{}", ai3("a", "reads = [\"b\"]\n"), ai3("b", "gives = [\"plan\"]\n"))), ReadsInvalid, Some(1)),
+        (t4(&format!("{A}{}", ai3("b", "reads = [\"a\"]\n"))), ReadsInvalid, Some(2)),
+        (t4(&format!("{G}{}", ai3("b", "reads = [\"g\"]\n"))), ReadsInvalid, Some(2)),
+        (t4(&format!("{}{}", ai3("a", "gives = [\"plan\"]\n"), ai3("b", "reads = [\"a\", \"a\"]\n"))), ReadsInvalid, Some(2)),
+        // 那一格的 gives 自己寫錯：只報那一格，讀它的不再多報。
+        (t4(&format!("{}{}", ai3("a", "gives = \"plan\"\n"), ai3("b", "reads = [\"a\"]\n"))), BadValue, Some(1)),
+        // 挑檢查：動作不對、路徑與名字不合格、空的。
+        (t4("[[step]]\nid = \"p\"\nkind = \"program\"\naction = \"merge\"\npick = []\n"), PickInvalid, Some(1)),
+        (t4(&pick4("{ paths = [\"/web/\"], run = [\"web\"] }")), PickInvalid, Some(1)),
+        (t4(&pick4("{ paths = [\"../web/\"], run = [\"web\"] }")), PickInvalid, Some(1)),
+        (t4(&pick4("{ paths = [\"./web/\"], run = [\"web\"] }")), PickInvalid, Some(1)),
+        (t4(&pick4("{ paths = [\"web/*.js\"], run = [\"web\"] }")), PickInvalid, Some(1)),
+        (t4(&pick4("{ paths = [\"/\"], run = [\"web\"] }")), PickInvalid, Some(1)),
+        (t4(&pick4("{ paths = [], run = [\"web\"] }")), PickInvalid, Some(1)),
+        (t4(&pick4("{ paths = [\"web/\"], run = [] }")), PickInvalid, Some(1)),
+        (t4(&pick4("{ paths = [\"web/\"], run = [\"Web Check\"] }")), PickInvalid, Some(1)),
+        (t4(&pick4("{ paths = [\"web/\"] }")), MissingField, Some(1)),
+        (t4(&pick4("{ paths = [\"web/\"], run = [\"web\"], always = true }")), UnknownField, Some(1)),
+        (t4(&pick4("{ paths = \"web/\", run = [\"web\"] }")), BadValue, Some(1)),
+        (t4(&pick4("\"web\"")), BadValue, Some(1)),
         (t("[[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = 3\n"), BadValue, Some(1)),
         (t(&format!("{A}when = \"always\"\n")), BadValue, Some(1)),
         (t(&format!("{GIVEN}{}", when("{ fact = \"s\", op = \"contains\", value = \"x\" }"))), BadValue, Some(1)),
@@ -467,7 +518,27 @@ fn edge_cases_that_are_allowed_are_not_reported() {
             )),
         ),
     ];
-    for (what, text) in fine.into_iter().chain(fine2).chain(fine3) {
+    let fine4 = [
+        ("格式 4 不寫新欄位", t4(&format!("{A}{G}"))),
+        (
+            "空的清單等於沒寫",
+            t4(&format!(
+                "{}{}",
+                ai3("a", "gives = []\nreads = []\nkeeps_changes = false\n"),
+                checks4("pick = []\n")
+            )),
+        ),
+        (
+            "格式 3 的欄位照樣能寫",
+            t4(&format!(
+                "{}{}{}",
+                ai3("a", GIVES),
+                lock3("g"),
+                ai3("c", CHECKS)
+            )),
+        ),
+    ];
+    for (what, text) in fine.into_iter().chain(fine2).chain(fine3).chain(fine4) {
         let table = check(&text).unwrap_or_else(|problems| panic!("{what}：{problems:#?}"));
         assert!(!table.steps.is_empty(), "{what}");
     }
@@ -532,6 +603,7 @@ fn newer_field_says_which_format_to_switch_to() {
         (t(&format!("{G}ask = \"merge\"\n")), "format 改成 2"),
         (t(&lock3("g")), "format 改成 3"),
         (t2(&ai3("a", CHECKS)), "format 改成 3"),
+        (t3(&ai3("a", "keeps_changes = true\n")), "format 改成 4"),
     ] {
         let problems = check(&text).expect_err(&text);
         assert!(problems[0].detail.contains(words), "{problems:#?}");
@@ -573,10 +645,51 @@ fn criteria_flags_are_read_into_the_table() {
 }
 
 #[test]
+fn format_four_fields_are_read_into_the_table() {
+    use foreman_core::table::{Body, Pick};
+    let text = t4(&format!(
+        "{}{}{}",
+        ai3("a", "gives = [\"plan\", \"mockup\"]\n"),
+        ai3("b", "reads = [\"a\"]\nkeeps_changes = true\n"),
+        pick4("{ paths = [\"web/\", \"Cargo.lock\"], run = [\"web\", \"rust\"] }"),
+    ));
+    let table = check(&text).unwrap();
+    let ai = |n: usize| match &table.steps[n].body {
+        Body::Ai {
+            gives,
+            reads,
+            keeps_changes,
+            ..
+        } => (gives.clone(), reads.clone(), *keeps_changes),
+        other => panic!("第 {} 格應該是 AI：{other:?}", n + 1),
+    };
+    let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    assert_eq!(ai(0), (words(&["plan", "mockup"]), Vec::new(), false));
+    assert_eq!(ai(1), (Vec::new(), words(&["a"]), true));
+    let Body::Program { pick, .. } = &table.steps[2].body else {
+        panic!("第 3 格應該是程式");
+    };
+    assert_eq!(
+        pick,
+        &[Pick {
+            paths: words(&["web/", "Cargo.lock"]),
+            run: words(&["web", "rust"])
+        }]
+    );
+    // 每一種文字與示意圖都收（字的正本在 `said`）。
+    for word in foreman_core::said::TEXT_KINDS
+        .iter()
+        .chain([&foreman_core::said::MOCKUP])
+    {
+        check(&t4(&ai3("a", &format!("gives = [\"{word}\"]\n")))).unwrap();
+    }
+}
+
+#[test]
 fn unknown_format_says_which_formats_are_known() {
-    let problems = check(&format!("format = 4\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
+    let problems = check(&format!("format = 5\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
     assert!(
-        problems[0].detail.contains("只讀得懂格式 1、2、3"),
+        problems[0].detail.contains("只讀得懂格式 1、2、3、4"),
         "{problems:#?}"
     );
 }

@@ -1,4 +1,4 @@
-//! 步驟表（格式第 1～3 版）：型別、把文字讀進來、查錯。
+//! 步驟表（格式第 1～4 版）：型別、把文字讀進來、查錯。
 //!
 //! 只吃文字，回「一份合格的表」或「全部的問題」；不在第一個錯就停。
 //! 這裡不碰檔案：提示詞與腳本檔的內容，由呼叫的人傳一個讀檔的函式進來回答。
@@ -6,6 +6,7 @@
 //! `examples/tables/code-change.toml` 的註解裡，不另寫一份格式文件。
 
 use crate::actions;
+use crate::said::{MOCKUP, TEXT_KINDS};
 use std::collections::BTreeMap;
 use std::fmt;
 use toml::Value as Raw;
@@ -13,7 +14,7 @@ use toml::Value as Raw;
 /// 這支程式讀得懂的格式號。不認得的號碼一律拒絕，不試著當成最接近的版本讀（刻意的）：
 /// 下一版的欄位這一版看不懂，硬讀只會照錯的意思走。
 /// 舊的號碼不拿掉：已經開工的工作凍結的是當時的格式，拿掉就讀不回來。
-pub const FORMATS: &[u32] = &[1, 2, 3];
+pub const FORMATS: &[u32] = &[1, 2, 3, 4];
 /// `on_fail.max` 的上限。擋手滑打成 300；真的要超過時改這個數，並在這裡寫為什麼。
 pub const MAX_BACK: i64 = 20;
 
@@ -34,6 +35,13 @@ pub const FORMAT2_STEP_KEYS: &[&str] = &["progress"];
 pub const FORMAT3_AI_KEYS: &[&str] = &["gives_criteria", "checks_criteria"];
 /// 格式 3 起，關卡多准的欄位：核准（或被條件跳過）時把完成條件鎖住。
 pub const FORMAT3_GATE_KEYS: &[&str] = &["locks_criteria"];
+/// 格式 4 起，AI 格子多准的欄位：交哪幾種文字、要讀前面哪幾格交的、改的檔要不要留。
+pub const FORMAT4_AI_KEYS: &[&str] = &["gives", "reads", "keeps_changes"];
+/// 格式 4 起，程式格子多准的欄位：改了哪些路徑就跑哪些檢查（只有動作是 `RUN_CHECKS` 的能寫）。
+pub const FORMAT4_PROGRAM_KEYS: &[&str] = &["pick"];
+pub const PICK_KEYS: &[&str] = &["paths", "run"];
+/// 能寫 `pick` 的那個動作。
+pub const RUN_CHECKS: &str = "run-checks";
 /// 關卡 `ask`（這一關問你什麼）准寫的字：方向確認、核准計畫、看示意圖、看初步看法、合併、等你按開始。
 /// 跟網頁格式「等你」對照表裡標「關卡標…」的那幾列一一對應（`table_problems.rs` 讀那份檔比對）。
 pub const ASKS: &[&str] = &[
@@ -137,6 +145,12 @@ pub enum Body {
         gives_criteria: bool,
         /// 這一格要照鎖住的完成條件逐條判（格式 3 起；之前一律 false）。
         checks_criteria: bool,
+        /// 這一格交哪幾種文字（`said::TEXT_KINDS`）或示意圖（`said::MOCKUP`）（格式 4 起；之前一律空的）。
+        gives: Vec<String>,
+        /// 要讀前面哪幾格交的，格子的 id（格式 4 起；之前一律空的）。
+        reads: Vec<String>,
+        /// 這一格改的檔要留下來（格式 4 起；之前一律 false）。
+        keeps_changes: bool,
     },
     Program {
         action: String,
@@ -144,6 +158,8 @@ pub enum Body {
         sets: Vec<String>,
         timeout_min: Option<u32>,
         on_fail: Option<BackTo>,
+        /// 改了哪些路徑就跑哪些檢查，照順序（格式 4 起；之前一律空的）。空的就是全跑。
+        pick: Vec<Pick>,
     },
     Gate {
         title: String,
@@ -156,6 +172,15 @@ pub enum Body {
     Children {
         from: String,
     },
+}
+
+/// 改到 `paths` 任何一個，就跑 `run` 那幾種檢查。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pick {
+    /// 相對於 repo：`/` 結尾是那個資料夾底下全部，其他是剛好那個檔。
+    pub paths: Vec<String>,
+    /// 檢查的名字，交給檢查腳本（`check_report::CHECKS_ENV`）。
+    pub run: Vec<String>,
 }
 
 /// 做完但結果是不過時退回哪一格、最多退幾次。「沒做完」（逾時、動作自己出錯）不走這裡。
@@ -261,6 +286,10 @@ problem_codes! {
     /// 完成條件那三個欄位擺的位置不對：同一格又交又判、鎖的關卡不只一個或前面沒有交條件的格、
     /// 判的格子不在鎖的關卡後面、交了條件卻沒有關卡鎖它。
     CriteriaStepsInvalid,
+    /// `reads` 指不到、指到自己或後面、指到沒寫 `gives` 的格子，或同一格寫了兩次。
+    ReadsInvalid,
+    /// `pick` 寫在動作不是 `run-checks` 的格子，或路徑、檢查的名字不合格。
+    PickInvalid,
 }
 
 /// JSON 長相是指令通道格式的一部分（`foreman` 的 `inbox/wire.rs`），改了那邊的格式號要加一。
@@ -437,6 +466,13 @@ pub fn is_name(s: &str) -> bool {
     s.bytes().all(ok)
 }
 
+/// `pick` 的路徑：相對於 repo，`/` 結尾是資料夾。每一段都要有字，不能是 `.`、`..`，不收 `*`（不做萬用字元）。
+fn is_repo_path(p: &str) -> bool {
+    let body = p.strip_suffix('/').unwrap_or(p);
+    let part_ok = |part: &str| !part.trim().is_empty() && part != "." && part != "..";
+    !p.contains(['*', '\\']) && body.split('/').all(part_ok)
+}
+
 fn join(prefix: &str, key: &str) -> String {
     if prefix.is_empty() {
         key.to_string()
@@ -456,6 +492,8 @@ struct Outline {
     kind: Option<String>,
     /// 沒寫是空清單；寫了但不是一串字串是 `None`。
     sets: Option<Vec<String>>,
+    /// 有沒有寫要交什麼文字或圖。寫了但不是一串字串是 `None`。
+    gives: Option<bool>,
 }
 
 impl Outline {
@@ -471,6 +509,7 @@ impl Outline {
             label,
             kind: text("kind").filter(|k| KINDS.iter().any(|(name, _)| name == k)),
             sets: step.get("sets").map_or(Some(Vec::new()), names),
+            gives: (step.get("gives").map_or(Some(Vec::new()), names)).map(|g| !g.is_empty()),
         }
     }
 
@@ -490,7 +529,7 @@ struct Decl {
 }
 
 struct Checker<'a> {
-    /// 表寫的格式號（已確認在 `FORMATS` 裡）；決定格式 2、3 的欄位准不准。
+    /// 表寫的格式號（已確認在 `FORMATS` 裡）；決定格式 2～4 的欄位准不准。
     format: u32,
     /// 每一格讀得出來的完成條件標記（第幾格, 交, 判, 鎖），最後一起查擺的位置。
     criteria: Vec<(usize, bool, bool, bool)>,
@@ -521,12 +560,12 @@ impl Checker<'_> {
 
     /// 前 `upto` 格裡有沒有 id 壞了的格子。
     ///
-    /// 指到別格的四個欄位（`back_to`、`reject_to`、`from`、`set_by`）照同一條規則查：
+    /// 指到別格的五個欄位（`back_to`、`reject_to`、`from`、`reads`、`set_by`）照同一條規則查：
     /// 1. 先用 `find` 照表裡寫的原文找。找得到（就算那一格的名字不合格）就照常查位置、種類、`sets`。
     /// 2. 找不到時，「可能被指到的範圍」裡有格子的 id 壞了，就不報「表裡沒有這一格」：
     ///    要找的可能就是那一格，它自己已經報了 id 的問題。範圍裡沒有壞的才報。
     ///
-    /// 範圍：`back_to` 看到自己為止，`reject_to` 與 `from` 看前面的格，`set_by` 看可能是程式格子的。
+    /// 範圍：`back_to` 看到自己為止，`reject_to`、`from`、`reads` 看前面的格，`set_by` 看可能是程式格子的。
     /// 範圍外的格子壞了不影響。
     fn broken_id_before(&self, upto: usize) -> bool {
         self.outline.iter().take(upto).any(Outline::id_broken)
@@ -738,6 +777,8 @@ impl Checker<'_> {
                 Some(2)
             } else if FORMAT3_AI_KEYS.contains(&key) || FORMAT3_GATE_KEYS.contains(&key) {
                 Some(3)
+            } else if FORMAT4_AI_KEYS.contains(&key) || FORMAT4_PROGRAM_KEYS.contains(&key) {
+                Some(4)
             } else {
                 None
             };
@@ -747,10 +788,13 @@ impl Checker<'_> {
                 continue;
             }
             let is_ai = known.is_some_and(|(name, _)| *name == "ai");
+            let is_program = known.is_some_and(|(name, _)| *name == "program");
             if FORMAT2_STEP_KEYS.contains(&key)
                 || (is_gate && FORMAT2_GATE_KEYS.contains(&key))
                 || (is_gate && FORMAT3_GATE_KEYS.contains(&key))
                 || (is_ai && FORMAT3_AI_KEYS.contains(&key))
+                || (is_ai && FORMAT4_AI_KEYS.contains(&key))
+                || (is_program && FORMAT4_PROGRAM_KEYS.contains(&key))
             {
                 continue;
             }
@@ -804,13 +848,130 @@ impl Checker<'_> {
         None
     }
 
-    /// 格式 3 才有的 true／false 欄位；沒寫、格式比 3 舊（寫了已經報過）、型別不對（記一筆）都當 false。
-    fn flag(&mut self, t: &toml::Table, key: &str) -> bool {
-        if self.format < 3 {
+    /// 格式 `since` 才有的 true／false 欄位；沒寫、格式比它舊（寫了已經報過）、型別不對（記一筆）都當 false。
+    fn flag(&mut self, t: &toml::Table, key: &str, since: u32) -> bool {
+        if self.format < since {
             return false;
         }
         let got = self.get((t, "", key), false, " true 或 false", Raw::as_bool);
         got.unwrap_or(false)
+    }
+
+    /// 一串不是空白的字串；`field` 是整條路徑（例如 `pick[0].run`）。型別不對的每個各記一筆，讀得出來的照回。
+    fn words(
+        &mut self,
+        (t, prefix, key): (&toml::Table, &str, &str),
+        required: bool,
+    ) -> Vec<String> {
+        let field = join(prefix, key);
+        let items = self.get((t, prefix, key), required, "清單", Raw::as_array);
+        let mut out = Vec::new();
+        for (n, v) in items.into_iter().flatten().enumerate() {
+            match v.as_str().filter(|s| !s.trim().is_empty()) {
+                Some(s) => out.push(s.to_string()),
+                None => {
+                    let field = format!("{field}[{n}]");
+                    let detail = format!("{field} 要寫成不是空白的字串，現在是 {v}");
+                    self.add(ProblemCode::BadValue, &field, detail);
+                }
+            }
+        }
+        out
+    }
+
+    /// 這一格交哪幾種文字：字要在 `TEXT_KINDS` 裡（示意圖寫 `MOCKUP`），不重複。
+    fn gives(&mut self, t: &toml::Table) -> Vec<String> {
+        if self.format < 4 {
+            return Vec::new();
+        }
+        let gives = self.words((t, "", "gives"), false);
+        for (n, g) in gives.iter().enumerate() {
+            let field = format!("gives[{n}]");
+            if !TEXT_KINDS.contains(&g.as_str()) && g != MOCKUP {
+                let known = TEXT_KINDS.join("、");
+                let detail = format!("{field} 寫 \"{g}\"，只能是 {known}、{MOCKUP}");
+                self.add(ProblemCode::BadValue, &field, detail);
+            } else if gives.iter().take(n).any(|before| before == g) {
+                self.add(
+                    ProblemCode::BadValue,
+                    &field,
+                    format!("gives 把 {g} 寫了兩次"),
+                );
+            }
+        }
+        gives
+    }
+
+    /// 要讀前面哪幾格交的：要是前面、寫了 `gives` 的 AI 格子，不重複。
+    fn reads(&mut self, i: usize, t: &toml::Table) -> Vec<String> {
+        if self.format < 4 {
+            return Vec::new();
+        }
+        let reads = self.words((t, "", "reads"), false);
+        for (n, target) in reads.iter().enumerate() {
+            let found = self.find(target);
+            let outline = found.and_then(|at| self.outline.get(at));
+            let why = match (found, outline) {
+                _ if reads.iter().take(n).any(|before| before == target) => "寫了兩次",
+                (None, _) if !self.broken_id_before(i) => "表裡沒有這一格",
+                (Some(at), _) if at >= i => "它不在這一格前面",
+                // `gives` 只有 AI 格子能寫；寫在別種格子上的那一格自己會報。
+                (_, Some(o)) if o.gives == Some(false) => "那一格沒寫 gives，沒有東西可以讀",
+                _ => continue,
+            };
+            let detail = format!("reads 寫 \"{target}\"，{why}");
+            self.add(ProblemCode::ReadsInvalid, &format!("reads[{n}]"), detail);
+        }
+        reads
+    }
+
+    /// 改了哪些路徑就跑哪些檢查。路徑只有兩種寫法（資料夾、剛好那個檔），不做萬用字元：
+    /// 現在想得到的都能用資料夾寫，需要時再加。
+    fn pick(&mut self, t: &toml::Table, action: Option<&str>) -> Vec<Pick> {
+        use ProblemCode::PickInvalid;
+        if self.format < 4 || !t.contains_key("pick") {
+            return Vec::new();
+        }
+        // 動作讀不出來時判不了，那一筆已經報了。
+        if let Some(a) = action.filter(|a| *a != RUN_CHECKS) {
+            let detail = format!("pick 只有動作是 {RUN_CHECKS} 的格子能寫，這一格是 {a}");
+            self.add(PickInvalid, "pick", detail);
+        }
+        let mut out = Vec::new();
+        for (n, item) in self.array(t, "pick").iter().enumerate() {
+            let prefix = format!("pick[{n}]");
+            let Some(p) = item.as_table() else {
+                let detail = format!("{prefix} 要寫成 {{ paths, run }}");
+                self.add(ProblemCode::BadValue, &prefix, detail);
+                continue;
+            };
+            self.unknown_keys(p, PICK_KEYS, &prefix);
+            let paths = self.words((p, &prefix, "paths"), true);
+            let run = self.words((p, &prefix, "run"), true);
+            for key in PICK_KEYS {
+                if p.get(*key)
+                    .and_then(Raw::as_array)
+                    .is_some_and(Vec::is_empty)
+                {
+                    let field = join(&prefix, key);
+                    self.add(PickInvalid, &field, format!("{field} 至少要寫一個"));
+                }
+            }
+            for path in paths.iter().filter(|p| !is_repo_path(p)) {
+                let field = join(&prefix, "paths");
+                let detail = format!(
+                    "{field} 寫 \"{path}\"，要是相對於 repo 的資料夾（/ 結尾）或檔，不能有 *、. 或 .. 這種段"
+                );
+                self.add(PickInvalid, &field, detail);
+            }
+            for name in run.iter().filter(|r| !is_name(r)) {
+                let field = join(&prefix, "run");
+                let detail = format!("{field} 寫 \"{name}\"，只能用小寫英文、數字與 -");
+                self.add(PickInvalid, &field, detail);
+            }
+            out.push(Pick { paths, run });
+        }
+        out
     }
 
     /// 完成條件三個欄位擺的位置：條件要先有人交、才有關卡鎖、鎖了才有東西逐條判。
@@ -1041,10 +1202,13 @@ impl Checker<'_> {
         let model = self.string(t, "", "model", false);
         let timeout_min = self.timeout(t);
         let on_fail = self.on_fail(i, t);
-        let gives_criteria = self.flag(t, "gives_criteria");
-        let checks_criteria = self.flag(t, "checks_criteria");
+        let gives_criteria = self.flag(t, "gives_criteria", 3);
+        let checks_criteria = self.flag(t, "checks_criteria", 3);
         self.criteria
             .push((i, gives_criteria, checks_criteria, false));
+        let gives = self.gives(t);
+        let reads = self.reads(i, t);
+        let keeps_changes = self.flag(t, "keeps_changes", 4);
         let conversation = conversation.or(id.map(str::to_string))?;
         Some(Body::Ai {
             prompt: prompt?,
@@ -1054,6 +1218,9 @@ impl Checker<'_> {
             on_fail,
             gives_criteria,
             checks_criteria,
+            gives,
+            reads,
+            keeps_changes,
         })
     }
 
@@ -1091,12 +1258,14 @@ impl Checker<'_> {
         }
         let timeout_min = self.timeout(t);
         let on_fail = self.on_fail(i, t);
+        let pick = self.pick(t, action.as_deref());
         Some(Body::Program {
             action: action?,
             script,
             sets,
             timeout_min,
             on_fail,
+            pick,
         })
     }
 
@@ -1105,7 +1274,7 @@ impl Checker<'_> {
         let title = self.string(t, "", "title", true);
         let reject_to = self.string(t, "", "reject_to", false);
         let ask = self.word(t, "ask", ASKS);
-        let locks_criteria = self.flag(t, "locks_criteria");
+        let locks_criteria = self.flag(t, "locks_criteria", 3);
         self.criteria.push((i, false, false, locks_criteria));
         if let Some(target) = &reject_to {
             match self.find(target) {

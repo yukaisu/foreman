@@ -1,0 +1,147 @@
+//! 程式格子放到背景做時的兩種訊息（派工單、結果）：寫進檔的長相固定、讀回來一樣；
+//! 多一個不認得的欄位照樣讀，格式號不認得、內容壞掉說得出原因；檔不在不算錯。
+//!
+//! 邊界：真的在暫存資料夾寫檔、讀檔。現在還沒有程式用這兩種訊息，長相先釘住。
+//! 保護不到：起背景程式、看期限、重開後接回（還沒做）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod store_common;
+
+use foreman::engine::program::message::{
+    ORDER_FILE, OrderScript, ProgramFinish, ProgramOrder, ProgramOutcome, RESULT_FILE, read_finish,
+    read_order, write_finish, write_order,
+};
+use foreman::worker::message::{
+    ORDER_FILE as WORKER_ORDER, RESULT_FILE as WORKER_RESULT, ReadError,
+};
+use foreman_core::check_report::CheckReport;
+use foreman_core::table::Value;
+use std::collections::BTreeMap;
+use store_common::temp_dir;
+
+/// 每個欄位都有值的派工單，與它寫進檔的樣子。
+const ORDER: &str = r##"{"format":1,"job":7,"run":3,"step_name":"checks","entry":2,"key":"7:checks:2","action":"run-checks","script":{"path":"checks/run.sh","text":"#!/bin/sh"},"checks":["web"],"only":["a b"],"started_at":1000,"deadline":2000}"##;
+/// 只有必填的。
+const ORDER_SHORT: &str = r#"{"format":1,"job":7,"run":3,"step_name":"pr","entry":1,"key":"7:pr:1","action":"open-pr","started_at":1000}"#;
+
+fn order() -> ProgramOrder {
+    ProgramOrder {
+        format: 1,
+        job: 7,
+        run: 3,
+        step_name: "checks".to_string(),
+        entry: 2,
+        key: "7:checks:2".to_string(),
+        action: "run-checks".to_string(),
+        script: Some(OrderScript {
+            path: "checks/run.sh".to_string(),
+            text: "#!/bin/sh".to_string(),
+        }),
+        checks: vec!["web".to_string()],
+        only: vec!["a b".to_string()],
+        started_at: 1000,
+        deadline: Some(2000),
+    }
+}
+
+fn short() -> ProgramOrder {
+    ProgramOrder {
+        step_name: "pr".to_string(),
+        entry: 1,
+        key: "7:pr:1".to_string(),
+        action: "open-pr".to_string(),
+        script: None,
+        checks: Vec::new(),
+        only: Vec::new(),
+        deadline: None,
+        ..order()
+    }
+}
+
+#[test]
+fn orders_have_fixed_text_and_read_back() {
+    let dir = temp_dir("program-order");
+    assert!(matches!(read_order(&dir), Ok(None)), "檔不在不算錯");
+    for (want, text) in [(order(), ORDER), (short(), ORDER_SHORT)] {
+        write_order(&dir, &want).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join(ORDER_FILE)).unwrap(), text);
+        assert_eq!(read_order(&dir).unwrap(), Some(want));
+    }
+}
+
+#[test]
+fn finishes_have_fixed_text_and_read_back() {
+    let dir = temp_dir("program-finish");
+    assert!(matches!(read_finish(&dir), Ok(None)), "檔不在不算錯");
+    let reason = || "少了權限".to_string();
+    let rows = [
+        (
+            ProgramOutcome::Passed {
+                facts: BTreeMap::from([("lines".to_string(), Value::Int(12))]),
+            },
+            None,
+            r#"{"format":1,"run":3,"outcome":{"kind":"passed","facts":{"lines":12}}}"#,
+        ),
+        (
+            ProgramOutcome::Failed { reason: reason() },
+            Some(CheckReport {
+                format: 1,
+                total: 2,
+                red: vec!["a".to_string()],
+                skipped: Vec::new(),
+            }),
+            r#"{"format":1,"run":3,"outcome":{"kind":"failed","reason":"少了權限"},"report":{"format":1,"total":2,"red":["a"],"skipped":[]}}"#,
+        ),
+        (
+            ProgramOutcome::Broken { reason: reason() },
+            None,
+            r#"{"format":1,"run":3,"outcome":{"kind":"broken","reason":"少了權限"}}"#,
+        ),
+    ];
+    for (outcome, report, text) in rows {
+        let want = ProgramFinish {
+            format: 1,
+            run: 3,
+            outcome,
+            report,
+        };
+        write_finish(&dir, &want).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join(RESULT_FILE)).unwrap(),
+            text
+        );
+        assert_eq!(read_finish(&dir).unwrap(), Some(want));
+    }
+}
+
+#[test]
+fn newer_fields_are_ignored_and_unknown_formats_are_refused() {
+    let dir = temp_dir("program-odd");
+    let with = |text: &str| {
+        std::fs::write(dir.join(ORDER_FILE), text).unwrap();
+        read_order(&dir)
+    };
+    let more = ORDER.replacen("{\"format\":1,", "{\"format\":1,\"later\":true,", 1);
+    assert_eq!(with(&more).unwrap(), Some(order()));
+    for (text, words) in [
+        (
+            ORDER.replacen("\"format\":1", "\"format\":2", 1),
+            "格式號 2 不認得",
+        ),
+        (ORDER.replacen("\"key\":\"7:checks:2\",", "", 1), "key"),
+        ("寫到一半".to_string(), "不是合法 JSON"),
+    ] {
+        let Err(ReadError::Bad { why, .. }) = with(&text) else {
+            panic!("應該讀不懂：{text}");
+        };
+        assert!(why.contains(words), "{why}");
+    }
+}
+
+/// 跟工人的檔放在同一個資料夾：名字不能一樣，不然會互相蓋掉。
+#[test]
+fn files_do_not_collide_with_the_workers() {
+    let names = [ORDER_FILE, RESULT_FILE, WORKER_ORDER, WORKER_RESULT];
+    let unique: std::collections::BTreeSet<_> = names.iter().collect();
+    assert_eq!(unique.len(), names.len(), "{names:?}");
+}

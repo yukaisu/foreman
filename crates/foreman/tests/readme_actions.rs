@@ -10,7 +10,8 @@
 
 mod web_common;
 
-use foreman_core::actions::ACTIONS;
+use foreman::engine::program::PROGRAMS;
+use foreman_core::actions::{ACTIONS, CURRENT_STAGE};
 use web_common::{repo, section, table, ticked};
 
 const HEADER: &str = "| 動作 | 做什麼 | 被砍重來怎麼辦 | 換版退回時擋不擋 |";
@@ -86,4 +87,26 @@ fn checker_catches_missing_extra_and_twice() {
             "表裡的 x 不在程式的動作名單裡",
         ]
     );
+}
+
+/// 分派表（`engine/program`）跟名單對得上：名單說做好了的動作都接上了（`upgrade-` 開頭的在巡查那邊先分走），
+/// 分派表裡的名單上都有、沒有重複。漏接的動作跑到那一格才會停下說「還沒有程式」，這裡先紅。
+#[test]
+fn programs_match_the_list() {
+    let wired: Vec<&str> = PROGRAMS.iter().map(|(name, _)| *name).collect();
+    let done: Vec<&str> = ACTIONS
+        .iter()
+        .filter(|a| a.stage <= CURRENT_STAGE && !a.name.starts_with("upgrade-"))
+        .map(|a| a.name)
+        .collect();
+    for name in &done {
+        assert!(wired.contains(name), "名單說 {name} 做好了，分派表沒有它");
+    }
+    for (i, name) in wired.iter().enumerate() {
+        assert!(
+            ACTIONS.iter().any(|a| a.name == *name),
+            "分派表的 {name} 不在名單上"
+        );
+        assert!(!wired[..i].contains(name), "分派表把 {name} 寫了兩次");
+    }
 }

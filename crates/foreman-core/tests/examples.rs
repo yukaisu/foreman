@@ -10,11 +10,12 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use toml::Value;
 
-const EXAMPLES: [&str; 7] = [
+const EXAMPLES: [&str; 8] = [
     "code-change.toml",
     "criteria-demo.toml",
     "demo-gates.toml",
     "demo-program.toml",
+    "format4-demo.toml",
     "next-mockup/demo-gates.toml",
     "next/demo-gates.toml",
     "umbrella.toml",
@@ -88,6 +89,14 @@ fn examples_use_every_field_of_the_format() {
             {
                 note("cond", cond.as_table().unwrap());
             }
+            for pick in step
+                .get("pick")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                note("pick", pick.as_table().unwrap());
+            }
             if let Some(on_fail) = step.get("on_fail") {
                 note("on_fail", on_fail.as_table().unwrap());
             }
@@ -110,6 +119,9 @@ fn examples_use_every_field_of_the_format() {
     want("gate", table::FORMAT2_GATE_KEYS);
     want("ai", table::FORMAT3_AI_KEYS);
     want("gate", table::FORMAT3_GATE_KEYS);
+    want("ai", table::FORMAT4_AI_KEYS);
+    want("program", table::FORMAT4_PROGRAM_KEYS);
+    want("pick", table::PICK_KEYS);
     assert!(
         expected.len() > 20,
         "格式只有 {} 個欄位，不對勁",

@@ -1,0 +1,40 @@
+# 步驟表範例：格式 4 比格式 3 多的四個選填欄位。一格交文字與圖、後面的格讀它；改了哪些檔就跑哪些檢查。
+# 其他欄位的說明在 code-change.toml，格式 2 多的在 next/demo-gates.toml，格式 3 多的在 criteria-demo.toml。
+# 四個欄位現在只讀進來、查寫得對不對，照著做的程式之後才接上；run-checks 這個動作也還沒有程式。
+
+format = 4
+name = "format4-demo"
+title = "示範：交計畫與示意圖、後面的格讀它、改了哪些檔就跑哪些檢查"
+
+[[step]]
+id = "plan"
+kind = "ai"
+prompt = "prompts/plan.md"
+gives = ["plan", "mockup"]   # 選填，只有 ai 能寫。這一格要交哪幾種：direction（方向確認）、plan（計畫）、
+                             # review（審查）、pr（PR 說明）、handoff（交接），或 mockup（示意圖，交的是圖檔）
+
+[[step]]
+id = "plan-review"
+kind = "ai"
+prompt = "prompts/plan-review.md"
+reads = ["plan"]             # 選填，只有 ai 能寫。要讀前面哪幾格交的，寫格子的 id；那一格要在前面、而且寫了 gives
+gives = ["review"]
+
+[[step]]
+id = "implement"
+kind = "ai"
+prompt = "prompts/implement.md"
+reads = ["plan", "plan-review"]
+keeps_changes = true         # 選填，只有 ai 能寫，true／false（沒寫是 false）。這一格改的檔要留下來、算進這件工作的改動；
+                             # 沒寫的格子（寫計畫、審查）改的檔不帶走
+
+[[step]]
+id = "checks"
+kind = "program"
+action = "run-checks"
+script = "checks/run.sh"
+on_fail = { back_to = "implement", max = 3 }
+pick = [                     # 選填，只有動作是 run-checks 的格子能寫。改到 paths 任何一個，就跑 run 那幾種檢查
+  { paths = ["web/"], run = ["web"] },                        # / 結尾：那個資料夾底下全部
+  { paths = ["crates/", "Cargo.lock"], run = ["rust"] },      # 其他：剛好那個檔。路徑相對於 repo，不能寫 *
+]                            # 改到這裡沒列的路徑就全跑；不管改了什麼，推上遠端之前也會全跑一次
