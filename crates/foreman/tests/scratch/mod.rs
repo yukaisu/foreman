@@ -100,6 +100,7 @@ fn install_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         // 執行緒收尾時清單可能已拆掉：用 try_with，用 with 會讓整支程式中止。
+        // （這條沒有測試守：要在 thread-local 拆掉之後才 panic，測試裡造不出來。）
         let _ = MADE.try_with(|m| {
             m.panicked.set(true);
             if let Ok(dirs) = m.dirs.try_borrow() {

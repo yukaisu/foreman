@@ -222,3 +222,36 @@ fn owner_pid_reads_only_known_prefixes() {
     assert_eq!(scratch::owner_pid("foreman-name-34x"), None);
     assert_eq!(scratch::owner_pid("foreman-other-56-a"), None);
 }
+
+#[test]
+fn make_refuses_threads_that_are_not_the_test_itself() {
+    let unnamed = std::thread::spawn(|| scratch::make("foreman-store", "unnamed")).join();
+    let named_main = std::thread::Builder::new()
+        .name("main".to_string())
+        .spawn(|| scratch::make("foreman-store", "main"))
+        .unwrap()
+        .join();
+    for (what, got) in [("沒有名字", unnamed), ("名字是 main", named_main)] {
+        let err = got.expect_err(what);
+        let text = err.downcast_ref::<String>().cloned().unwrap_or_default();
+        assert!(
+            text.contains("要在測試本身的執行緒建暫存資料夾"),
+            "{what}：{text}"
+        );
+    }
+}
+
+#[test]
+fn sweep_leaves_files_with_test_names() {
+    let root = scratch::make("foreman-store", "sweep-file");
+    let file = root.join(format!("foreman-store-{}-file", dead_pid()));
+    std::fs::write(&file, "不是資料夾").unwrap();
+    File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(SystemTime::now() - TWO_HOURS)
+        .unwrap();
+    scratch::sweep(&root, SystemTime::now());
+    assert!(file.exists(), "名字符合但不是資料夾的要留");
+}

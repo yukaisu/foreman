@@ -68,6 +68,15 @@ fn tear_down(unit_name: &str, units_dir: &Path, workers: &Systemd, worker_prefix
     }
 }
 
+/// 服務名字是 `Stage` 裝的 `fmsvc-test-<工人開頭那 8 個小寫十六進位字>` 時，回它的工人開頭 `foreman-<8 字>-`；
+/// 其他（例如 `service_unit.rs` 的 `fmsvc-test-args-<編號>`）沒有工人，回 `None`。
+fn worker_prefix_of(unit_name: &str) -> Option<String> {
+    unit_name
+        .strip_prefix(TEST_UNIT_PREFIX)
+        .filter(|h| h.len() == 8 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        .map(|h| format!("foreman-{h}-"))
+}
+
 /// 收掉「起它的測試程式已經不在」的測試服務。測試程式被整支砍掉時（指令逾時、Ctrl-C、kill）`Stage` 的收尾不會跑，
 /// 服務檔寫了「掛了自動重起」，沒人收就一直跑。從服務的啟動指令裡 `/foreman-worker-<編號>-`（場地資料夾的名字）
 /// 認出起它的測試程式；認不出編號、或那支程式還在的都不碰。
@@ -100,11 +109,7 @@ fn stop_orphans(units_dir: &Path) {
         if scratch::alive(owner) {
             continue;
         }
-        // `Stage` 裝的服務是 `fmsvc-test-<工人開頭那 8 個字>`，工人一併砍；其他（例如 `fmsvc-test-args-…`）沒有工人。
-        let workers = name
-            .strip_prefix(TEST_UNIT_PREFIX)
-            .filter(|h| h.len() == 8 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
-            .map(|h| format!("foreman-{h}-"));
+        let workers = worker_prefix_of(name);
         println!("收掉孤兒服務 {name}（起它的測試程式 {owner} 已不在）");
         tear_down(name, units_dir, &Systemd::default(), workers.as_deref());
     }
@@ -557,6 +562,8 @@ impl Drop for Fakes<'_> {
 #[test]
 fn scene_5_building_a_stage_stops_services_whose_test_program_is_gone() {
     let units = runtime_units();
+    // 這支測試程式自己先收過一次：之後同一支程式裡別的場景建場地不會再收，收掉假孤兒的一定是下面那支子程式。
+    STOP_ORPHANS.call_once(|| stop_orphans(&units));
     std::fs::create_dir_all(&units).unwrap();
     let mut gone_child = Command::new("true").spawn().unwrap();
     let gone_pid = gone_child.id();
@@ -620,4 +627,18 @@ fn scene_5_building_a_stage_stops_services_whose_test_program_is_gone() {
         "active",
         "起它的程式還在的服務不能碰：\n{text}"
     );
+}
+
+#[test]
+fn only_stage_services_have_workers_to_kill() {
+    assert_eq!(
+        worker_prefix_of("fmsvc-test-37aeee74").as_deref(),
+        Some("foreman-37aeee74-")
+    );
+    assert_eq!(worker_prefix_of("fmsvc-test-args-4143349"), None);
+    assert_eq!(worker_prefix_of("fmsvc-test-orphan-1-gone"), None);
+    assert_eq!(worker_prefix_of("fmsvc-test-37AEEE74"), None, "大寫");
+    assert_eq!(worker_prefix_of("fmsvc-test-37aeee7"), None, "7 個字");
+    assert_eq!(worker_prefix_of("fmsvc-test-37aeee741"), None, "9 個字");
+    assert_eq!(worker_prefix_of("foreman-37aeee74"), None, "不是測試服務");
 }
