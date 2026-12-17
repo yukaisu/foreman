@@ -75,6 +75,12 @@ pub struct Order {
     /// 這次被派到之前，同一格同一次進格已經跑過（被砍後重派、出錯後按再試）：題目最後那句請 AI 把前面幾次改的也列進來。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub retried: bool,
+    /// 控制程式那份（`collect` 是 `git` 時用它的 git 看 AI 那份）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<PathBuf>,
+    /// 這一格開始前，先把 AI 那份還原成上次取回的內容（前面不留改動的格子多留的檔丟掉）。只有 `collect` 是 `git` 時看。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restore: bool,
     /// 這件工作鎖住的完成條件（資料檔那份的副本，靠版本號對回去）；還沒鎖是空的。每一格 AI 都帶，給它當目標看。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub criteria: Option<OrderCriteria>,
@@ -415,6 +421,9 @@ pub enum CollectKind {
     Off,
     /// 比對這一格開始前後，新增與改過的檔複製進執行資料夾、列清單（`collect.rs`）。
     Copy,
+    /// 用控制程式那份的 git 比這一格開始前後的內容、列清單，不複製（內容已經在 git 裡；`collect.rs` 的 `GitChanged`）。
+    /// 派工單要帶 `control`。
+    Git,
 }
 
 impl CollectKind {

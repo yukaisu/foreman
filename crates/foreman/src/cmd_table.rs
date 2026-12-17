@@ -2,7 +2,7 @@
 //!
 //! 結束碼：0 合格、1 不合格、2 檔案讀不到（跟「不合格」分得開）。
 
-use foreman_core::actions::{self, CURRENT_STAGE};
+use foreman_core::actions;
 use foreman_core::snapshot;
 use foreman_core::table::{self, Body, Cond, FileError, Op, Problem, Step, Table, Value};
 use std::io::Write;
@@ -72,7 +72,7 @@ fn print_table(table: &Table, files: usize, fingerprint: &str) {
         let Body::Program { action, .. } = &step.body else {
             continue;
         };
-        let later = actions::find(action).filter(|a| a.stage > CURRENT_STAGE);
+        let later = actions::find(action).filter(|a| !a.ready);
         let Some(a) = later else { continue };
         let entry = format!("{}（第 {} 關）", a.name, a.stage);
         if !pending.contains(&entry) {

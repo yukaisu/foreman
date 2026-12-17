@@ -180,6 +180,7 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::BadGiven(_)
         | StoreError::EmptyProject
         | StoreError::BadSnapshot(_)
+        | StoreError::OldTable(_)
         | StoreError::NoSuchSnapshot(_)
         | StoreError::BadState { .. }
         | StoreError::BadMergeTarget { .. }

@@ -235,6 +235,23 @@ pub struct DropTrial {
     pub why: Words,
 }
 
+/// 登記的專案：工作的 `project` 那個字查到 repo 在哪（`projects` 表一列）。由 `foreman project set` 寫，
+/// 查不到 repo 在哪的工作走到開資料夾那一格會停下。路徑、腳本的對不對由指令那一側查（`cmd_project.rs`），
+/// 資料檔只擋空的與相對路徑（表的 CHECK）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Project {
+    pub name: String,
+    /// repo 最上層的絕對路徑。
+    pub path: String,
+    /// 遠端網址；只留本機的是空的。
+    pub remote: Option<String>,
+    /// 主分支。
+    pub branch: String,
+    /// 檢查腳本，相對於 repo；空的用步驟表那份。
+    pub checks: Option<String>,
+}
+
 /// 發布的結果。`version` 是這份內容的號碼（每個表名自己從 1 起編）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -877,6 +894,8 @@ pub enum StoreError {
     },
     /// 凍結的內容讀不回來（跟指紋對不上、不完整、表過不了查表）。
     BadSnapshot(ThawError),
+    /// 開工作用的這份表讀得回來，但過不了只查新表的規則（`table::check_new`，多半是這條規則之前發布的版本）。
+    OldTable(Vec<foreman_core::table::Problem>),
     /// 資料檔裡沒有這個指紋的凍結內容。
     NoSuchSnapshot(String),
     /// 開工作時給的資料跟表宣告的不合。
@@ -981,6 +1000,14 @@ impl fmt::Display for StoreError {
                 "這個資料檔的結構是第 {file} 版，這支程式要第 {program} 版；先讓會寫的那支程式開一次把它升上來"
             ),
             StoreError::BadSnapshot(e) => write!(f, "凍結的步驟表讀不回來：{e}"),
+            StoreError::OldTable(problems) => {
+                let all: Vec<String> = problems.iter().map(|p| p.to_string()).collect();
+                write!(
+                    f,
+                    "這份步驟表過不了現在開工作要過的查表：{}；先發布改好的那份再開",
+                    all.join("；")
+                )
+            }
             StoreError::NoSuchSnapshot(fp) => write!(f, "資料檔裡沒有指紋 {fp} 的凍結內容"),
             StoreError::BadGiven(detail) => write!(f, "開工作時給的資料不對：{detail}"),
             StoreError::NoSuchJob(id) => write!(f, "工作 {id} 不存在"),

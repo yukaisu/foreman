@@ -49,6 +49,8 @@ fn an_order() -> Order {
         collect: CollectKind::Off,
         check_files: false,
         retried: false,
+        control: None,
+        restore: false,
         criteria: None,
         gives_criteria: false,
         checks_criteria: false,
@@ -386,6 +388,9 @@ fn new_fields_are_written_when_set_and_read_back() {
     order.ai.cwd = Some(PathBuf::from("/w/j7"));
     order.interrupted = true;
     order.wait_after_result_ms = Some(300);
+    order.collect = CollectKind::Git;
+    order.control = Some(PathBuf::from("/d/foreman.db-repos/j7"));
+    order.restore = true;
     write_order(&dir, &order).unwrap();
     let text = std::fs::read_to_string(dir.join(ORDER_FILE)).unwrap();
     for part in [
@@ -394,6 +399,9 @@ fn new_fields_are_written_when_set_and_read_back() {
         r#""cwd":"/w/j7""#,
         r#""interrupted":true"#,
         r#""wait_after_result_ms":300"#,
+        r#""collect":"git""#,
+        r#""control":"/d/foreman.db-repos/j7""#,
+        r#""restore":true"#,
     ] {
         assert!(text.contains(part), "少了 {part}：{text}");
     }

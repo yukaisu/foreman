@@ -1,6 +1,10 @@
 //! 看著工人：巡查領到「叫 AI 做某一格」就起一個工人，每一輪收它交回的結果與回報，
 //! 工人沒交結果就不見了、或卡住不回報，確認它真的停了才重派。巡查把它當成 `engine::Hand` 用。
 //!
+//! 背景做的程式格子（動作名單標 `background`）走同一條路，只差第 6 步：派工單寫 `program-order.json`、
+//! 起的是 `foreman program`（`cmd_program.rs`），結果是 `program-result.json`。回報、借出、不見了、過期、重開後核對都一樣，
+//! 所以「同一件工作最多一個工人」也管到它；起 AI 前要查的事（之後的額度檢查）放在 AI 那一支，不要擋到程式格子。
+//!
 //! 不變量：同一件工作任何時刻最多一個工人。擋在 `start_worker`：起之前先看系統這件工作還有哪些工人活著，
 //! 有別次執行的就不起（請它收、下一秒再看）；問不到一律當成還有活著的。整支程式只有這個函式會起工人
 //! （tests/only_one_place_starts_workers.rs 守）。單位名擋不住這件事：同名的才起不來，換了執行編號照樣起得來。
@@ -67,6 +71,11 @@ use super::name::Names;
 use super::service::{Services, Started, WorkerCommand};
 use super::talks::talks_path;
 use crate::engine::program::check_words::words_in;
+use crate::engine::program::message::{
+    self as program_message, OrderScript, OrderWorkspace, ProgramFinish, ProgramOrder,
+    ProgramOutcome,
+};
+use crate::engine::program::workspace::NEEDS_WORKSPACE;
 use crate::engine::{self, Dispatch, Hand};
 use crate::store::read::Reader;
 use crate::store::said::{Gave, Handed, Said, checks_words_of};
@@ -74,6 +83,10 @@ use crate::store::writer::Handle;
 use crate::store::{
     Act, Actor, JobId, JobRow, Ledger, LedgerAct, Millis, ProcId, Read, Readable, StoreError,
 };
+use crate::workspace::{self, Places};
+
+/// 取回那個動作的名字（`restore_for` 認它）。
+const COLLECT_CHANGES: &str = "collect-changes";
 use foreman_core::criteria::{Check, Judged, Report as AiReport};
 use foreman_core::decide::{Event, Refusal, Status};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
@@ -126,6 +139,11 @@ pub fn claim_work(
         let now = super::run::now_ms();
         move_aside(&talks_path(run_root, job), now, "舊的對話編號紀錄檔")?;
         move_aside(&base_dir(run_root, job), now, "舊的底")?;
+        move_aside(
+            &Places::beside_work(work_root).control(job),
+            now,
+            "舊的控制程式那份",
+        )?;
     }
     std::fs::create_dir_all(&work)
         .map_err(|e| format!("建不了 AI 的資料夾 {}：{e}", work.display()))?;
@@ -179,6 +197,8 @@ pub struct Config {
     pub work_root: PathBuf,
     /// 起工人的指令（這支程式自己的絕對路徑加 `worker`）；執行資料夾接在最後。
     pub worker_argv: Vec<OsString>,
+    /// 起背景程式格子的指令（同一支程式加 `program`）；執行資料夾接在最後。`Config::new` 從 `worker_argv` 換最後一個字。
+    pub program_argv: Vec<OsString>,
     /// 工人要帶的環境變數（系統起的工人拿不到呼叫者的環境，見 `service::WorkerCommand`）。
     pub worker_env: Vec<(OsString, OsString)>,
     /// 派工單裡「AI 要怎麼啟動」：哪一種、指令、要加與要拿掉的環境變數。預設是假 AI；`foreman run --ai claude` 換成 Claude Code。
@@ -213,10 +233,18 @@ impl Config {
         worker_argv: Vec<OsString>,
         ai_argv: Vec<String>,
     ) -> Config {
+        // 起工人的指令最後一個字是 `worker` 時換成 `program`（正式與整合測試都是）；不是的（只用假系統的測試）照抄。
+        let mut program_argv = worker_argv.clone();
+        if let Some(last) = program_argv.last_mut()
+            && last == "worker"
+        {
+            *last = "program".into();
+        }
         Config {
             run_root,
             work_root,
             worker_argv,
+            program_argv,
             worker_env: Vec::new(),
             ai_kind: AiKind::Fake,
             ai_argv,
@@ -520,7 +548,7 @@ impl<V: Services> Watcher<V> {
                 }
             }
         }
-        // 第 6 步：AI 的資料夾、派工單。
+        // 第 6 步：AI 的資料夾、派工單。AI 格子與背景做的程式格子各一種派工單、各起一種程式。
         let work = match self.prepare_work(now, job, readable.row.created_at) {
             Ok(work) => work,
             Err(why) => {
@@ -528,20 +556,39 @@ impl<V: Services> Watcher<V> {
                 return Dispatch::NotYet;
             }
         };
-        let order = match self.order(
-            &readable,
-            Ticket {
-                job,
-                step,
-                run,
-                entry,
-            },
-            opened,
-            work,
-            seen.interrupted,
-            seen.retried,
-        ) {
-            Ok(o) => o,
+        let ticket = Ticket {
+            job,
+            step,
+            run,
+            entry,
+        };
+        let is_program = (readable.table.as_ref())
+            .and_then(|t| t.steps.get(step))
+            .is_some_and(|s| matches!(s.body, Body::Program { .. }));
+        let wrote = if is_program {
+            self.program_order(&readable, ticket, opened, now)
+                .and_then(|o| {
+                    program_message::write_order(&dir, &o)
+                        .map_err(|e| NoOrder::Later(format!("派工單寫不進 {}：{e}", dir.display())))
+                })
+                .map(|()| self.config.program_argv.clone())
+        } else {
+            self.order(
+                &readable,
+                ticket,
+                opened,
+                work,
+                seen.interrupted,
+                seen.retried,
+            )
+            .and_then(|o| {
+                write_order(&dir, &o)
+                    .map_err(|e| NoOrder::Later(format!("派工單寫不進 {}：{e}", dir.display())))
+            })
+            .map(|()| self.config.worker_argv.clone())
+        };
+        let mut argv = match wrote {
+            Ok(argv) => argv,
             Err(NoOrder::Later(why)) => {
                 self.error(format!("工作 {job} 第 {step} 格：派工單組不出來：{why}"));
                 return Dispatch::NotYet;
@@ -554,12 +601,7 @@ impl<V: Services> Watcher<V> {
                 };
             }
         };
-        if let Err(e) = write_order(&dir, &order) {
-            self.error(format!("工作 {job}：派工單寫不進 {}：{e}", dir.display()));
-            return Dispatch::NotYet;
-        }
         // 第 7 步：起。同名的已經在也算起了。起不來時什麼都沒記，tick 不會把它當成不見了。
-        let mut argv = self.config.worker_argv.clone();
         argv.push(dir.into_os_string());
         let cmd = WorkerCommand {
             argv,
@@ -646,7 +688,13 @@ impl<V: Services> Watcher<V> {
         let row = rows.into_iter().find(|r| r.run == run);
         let opened = row.as_ref().map(|r| r.started_at);
         let dir = run_dir(&self.config.run_root, job, run);
-        let order_matches = matches!(read_order(&dir), Ok(Some(o)) if o.opened_at.is_some() && o.opened_at == opened);
+        // 兩種派工單（AI、背景程式格子）都認：記的開始時間要跟資料檔的對得上。
+        let order_matches = match read_order(&dir) {
+            Ok(Some(o)) => o.opened_at.is_some() && o.opened_at == opened,
+            _ => {
+                matches!(program_message::read_order(&dir), Ok(Some(o)) if Some(o.started_at) == opened)
+            }
+        };
         Some(Seen {
             lent: row.is_some_and(|r| r.worker.is_some()),
             order_matches,
@@ -687,6 +735,8 @@ impl<V: Services> Watcher<V> {
             let run_root = &self.config.run_root;
             move_aside(&talks_path(run_root, job), now, "舊的對話編號紀錄檔")?;
             move_aside(&base_dir(run_root, job), now, "舊的底")?;
+            let control = Places::beside_work(root).control(job);
+            move_aside(&control, now, "舊的控制程式那份")?;
             std::fs::create_dir_all(root)
                 .map_err(|e| format!("建不了 AI 資料夾的上層 {}：{e}", root.display()))?;
             write_owner(root, job, created_at)?;
@@ -845,6 +895,16 @@ impl<V: Services> Watcher<V> {
         } else {
             None
         };
+        // 有控制程式那份（表裡有開資料夾那格）就用它的 git 取回；沒有的（改版工作、舊的表）照設定。
+        // `prepare_work` 已經把別件工作留下的那份搬開，這裡在的就是這件的。
+        let control = Places::beside_work(&self.config.work_root).control(job);
+        let use_git =
+            self.config.collect != CollectKind::Off && workspace::git_dir(&control).is_dir();
+        let restore = if use_git {
+            self.restore_for(job, run, table, &control)?
+        } else {
+            false
+        };
         let brief = OrderBrief {
             title: r.row.title.clone(),
             purpose: r.row.purpose.clone(),
@@ -883,9 +943,15 @@ impl<V: Services> Watcher<V> {
             interrupted,
             wait_after_result_ms: self.config.wait_after_result_ms,
             account_limit_ms: None,
-            collect: self.config.collect,
+            collect: if use_git {
+                CollectKind::Git
+            } else {
+                self.config.collect
+            },
             check_files: self.config.check_files,
             retried,
+            control: use_git.then_some(control),
+            restore,
             // 鎖住的條件每一格都帶（給 AI 當目標看）；要不要交、要不要判照表。
             criteria: r.row.job.criteria.locked.as_ref().map(|l| OrderCriteria {
                 version: l.version,
@@ -904,6 +970,142 @@ impl<V: Services> Watcher<V> {
                 .map(str::to_string)
                 .collect(),
             avoid: avoid_words(table, &s.id, &frozen.files, &r.row.own_words()),
+        })
+    }
+
+    /// 這一格開始前要不要把 AI 那份還原成上次取回的內容（`Order::restore`）。三個都成立才還原：分支開好了（`base` 在）；
+    /// 上一個在這個資料夾做事的 AI 格子沒標 `keeps_changes`；標了的格子做過的，都已經被後來過了的取回收走
+    /// （沒取回就還原會把改動丟掉；舊表的順序可能是這樣）。上一格在現在這版表裡找不到時不還原：寧可多留，不丟改動。
+    /// 計畫階段不還原（`base` 還不在）：示意圖被退回時，AI 上一版的原始檔還在。
+    /// 改成一律還原，tests/workspace_flow.rs「實作說不過再進一次」那段會紅；一律不還原，「審查退回實作」那段會紅；
+    /// 第三條（標了的都已取回）只擋得到 `table::check_new` 之前開的舊順序工作：新表開不出「實作後面不緊接取回」，
+    /// 測試造不出這種工作，沒有測試守，靠審查。
+    fn restore_for(
+        &self,
+        job: JobId,
+        run: u64,
+        table: &Table,
+        control: &Path,
+    ) -> Result<bool, NoOrder> {
+        if workspace::read_ref(control, workspace::REF_BASE)?.is_none() {
+            return Ok(false);
+        }
+        let rows = self.reader.runs(job).map_err(|e| e.to_string())?;
+        let body = |step: usize| table.steps.get(step).map(|s| &s.body);
+        let before: Vec<_> = rows.iter().filter(|r| r.run < run).collect();
+        let last_ai = before.iter().rev().find(|r| {
+            !matches!(
+                body(r.step),
+                Some(Body::Program { .. } | Body::Gate { .. } | Body::Children { .. })
+            )
+        });
+        match last_ai.map(|r| body(r.step)) {
+            Some(Some(Body::Ai {
+                keeps_changes: false,
+                ..
+            })) => {}
+            _ => return Ok(false),
+        }
+        let collected_after = |at: u64| {
+            before.iter().any(|c| {
+                c.run > at
+                    && c.result.as_deref() == Some("passed")
+                    && matches!(body(c.step), Some(Body::Program { action, .. }) if action == COLLECT_CHANGES)
+            })
+        };
+        Ok(before
+            .iter()
+            .filter(|r| {
+                matches!(
+                    body(r.step),
+                    Some(Body::Ai {
+                        keeps_changes: true,
+                        ..
+                    })
+                )
+            })
+            .all(|r| collected_after(r.run)))
+    }
+
+    /// 背景做的程式格子的派工單。碰程式碼的動作（`NEEDS_WORKSPACE`）要專案登記過：沒登記停下等你，原因寫要下的指令。
+    fn program_order(
+        &self,
+        r: &Readable,
+        t: Ticket,
+        opened_at: Option<Millis>,
+        now: Millis,
+    ) -> Result<ProgramOrder, NoOrder> {
+        let Ticket {
+            job,
+            step,
+            run,
+            entry,
+        } = t;
+        let table = r.table.as_ref().ok_or("讀不到步驟表")?;
+        let s = table.steps.get(step).ok_or("步驟表沒有這一格")?;
+        let Body::Program {
+            action,
+            script,
+            sets,
+            ..
+        } = &s.body
+        else {
+            return Err("這一格不是程式格子".to_string().into());
+        };
+        let script = match script {
+            None => None,
+            Some(path) => {
+                let frozen = self
+                    .reader
+                    .frozen(&r.row.fingerprint)
+                    .map_err(|e| e.to_string())?;
+                let text = (frozen.files.get(path))
+                    .ok_or_else(|| NoOrder::Stop(format!("凍結裡沒有腳本 {path}")))?;
+                Some(OrderScript {
+                    path: path.clone(),
+                    text: text.clone(),
+                })
+            }
+        };
+        let workspace = if NEEDS_WORKSPACE.contains(&action.as_str()) {
+            let name = &r.row.project;
+            let project = match self.reader.project(name) {
+                Ok(Some(p)) => p,
+                Ok(None) => {
+                    return Err(NoOrder::Stop(format!(
+                        "專案 {name} 還沒登記 repo 在哪：先跑 foreman project set {name} --path <repo 的資料夾>，再跑 foreman job retry {job} --seen <foreman job show {job} 印的版本號>"
+                    )));
+                }
+                Err(e) => return Err(NoOrder::Later(e.to_string())),
+            };
+            let places = Places::beside_work(&self.config.work_root);
+            Some(OrderWorkspace {
+                project,
+                ai: places.ai(job),
+                control: places.control(job),
+                title: r.row.title.clone(),
+            })
+        } else {
+            None
+        };
+        Ok(ProgramOrder {
+            format: program_message::FORMAT,
+            job,
+            run,
+            step_name: s.id.clone(),
+            entry,
+            key: format!("{job}:{}:{entry}", s.id),
+            action: action.clone(),
+            script,
+            checks: Vec::new(),
+            only: Vec::new(),
+            started_at: opened_at.unwrap_or(now),
+            deadline: None,
+            sets: sets.clone(),
+            beat_every_ms: Some(
+                u64::try_from(self.config.beat_every.as_millis()).unwrap_or(u64::MAX),
+            ),
+            workspace,
         })
     }
 
@@ -1226,7 +1428,20 @@ impl<V: Services> Watcher<V> {
     /// 結果檔在就照它送一件事；不在回 `None`。
     fn take_result(&mut self, job: JobId, run: u64, dir: &Path) -> Option<Flow> {
         let (event, said) = match read_finish(dir) {
-            Ok(None) => return None,
+            // 工人的結果不在：看是不是背景程式格子的結果。
+            Ok(None) => match program_message::read_finish(dir) {
+                Ok(None) => return None,
+                Ok(Some(finish)) => (program_event(run, finish), None),
+                Err(e @ ReadError::Bad { .. }) => {
+                    let reason = format!("結果讀不懂：{e}");
+                    (Event::Broken { run, reason }, None)
+                }
+                Err(ReadError::Io(e)) => {
+                    self.error(format!("工作 {job} 執行 {run}：結果讀不到：{e}"));
+                    self.recheck_again = true;
+                    return Some(Flow::Next);
+                }
+            },
             Ok(Some(finish)) => {
                 // 送結果之前先記帳號：結果一送那一列就結束、寫不進了。AI 在兩輪巡查之間就交結果時，
                 // 回報裡的帳號沒機會記，只剩這裡。拿掉這段 tests/watch_tick.rs「一起來就交結果」那列會紅。
@@ -1639,6 +1854,24 @@ pub fn event_of(run: u64, finish: Finish, order: Option<&Order>) -> (Event, Opti
         Outcome::Broken { reason } => Event::Broken { run, reason },
     };
     (event, said)
+}
+
+/// 背景程式格子的結果換成要送的事。檔裡寫的執行編號跟資料夾對不上：算沒做完。
+fn program_event(run: u64, finish: ProgramFinish) -> Event {
+    if finish.run != run {
+        let reason = format!("結果檔寫的執行編號是 {}，不是 {run}", finish.run);
+        return Event::Broken { run, reason };
+    }
+    match finish.outcome {
+        ProgramOutcome::Passed { facts } => Event::Passed {
+            run,
+            facts,
+            children: None,
+            report: AiReport::default(),
+        },
+        ProgramOutcome::Failed { reason } => Event::Failed { run, reason },
+        ProgramOutcome::Broken { reason } => Event::Broken { run, reason },
+    }
 }
 
 /// 要存的：派工單要的那幾種文字、那幾句短句、示意圖，另加每格都有的「做了什麼」與有刪才有的「刪掉的測試」。

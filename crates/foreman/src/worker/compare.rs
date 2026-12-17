@@ -8,7 +8,8 @@
 //!    取回的清單上路徑不是 UTF-8 的那幾筆，AI 寫不出一樣的路徑：沒被說到時也記「對不了」。
 //!    `bulk_dirs` 一樣整理，整理完是整個資料夾的算一處對不上。
 //! 2. 同一個路徑列兩次：種類一樣當一筆；不一樣算一處對不上。
-//! 3. 說了、清單沒有：說新增或改過的「實際內容沒變」；說刪掉的「實際沒有這個改動」。
+//! 3. 說了、清單沒有：說新增或改過的「實際內容沒變」；說刪掉的「實際沒有這個改動」；被 `.gitignore` 略過的
+//!    （`Collected::ignored`，用 git 取回時才有）寫帶不走、請它改 `.gitignore` 或別列。
 //! 4. 兩邊都有、種類不同：算一處對不上（使用者選了三種一起對，C652 待決定第 3 題）。
 //! 5. 清單有、沒說：在某個 `bulk_dirs` 底下（照路徑段比，`build/` 不蓋 `build2/`）記進 `bulk_covered`，
 //!    否則算一處對不上（使用者選了兩個方向都算、可以整批交代，C652 待決定第 2 題）。
@@ -105,6 +106,9 @@ pub fn compare(said: &FilesSaid, got: &Collected) -> FilesCheck {
         match actual.get(path.as_str()) {
             None => {
                 let text = match change {
+                    _ if got.ignored.contains(path) => format!(
+                        "{path} 被 .gitignore 略過、帶不走：要帶走就改 .gitignore，不用帶走就別列"
+                    ),
                     Change::Deleted => format!("說刪掉 {path}，實際沒有這個改動"),
                     _ => format!("說{} {path}，實際內容沒變", change.word()),
                 };
@@ -179,6 +183,15 @@ enum Tidy {
     Inside(String),
     /// 工人看不到實際有沒有改。
     Unverifiable,
+}
+
+/// 規則 1 的路徑整理，給取回那一塊先查哪些是被略過的（跟這裡用同一套整理，查到的才對得回來）。
+/// 整理不了、或是整個資料夾回 `None`。
+pub fn tidy_inside(text: &str, roots: &[&Path]) -> Option<String> {
+    match tidy(text, roots) {
+        Tidy::Inside(p) if !p.is_empty() => Some(p),
+        _ => None,
+    }
 }
 
 /// 規則 1 的路徑整理。絕對路徑在 `roots` 任一個底下的換成相對。

@@ -113,6 +113,42 @@ kind = "ai"
 prompt = "p/a.md"
 "#;
 
+/// 五格再多一格背景做的程式格子（`fake-wait`，動作名單標 `background`）：巡查把它交給 hand，跟 AI 格子同一條路。
+pub const CRASH6: &str = r#"title = "六格"
+name = "crash6"
+format = 1
+
+[[step]]
+id = "p1"
+kind = "program"
+action = "fake-external"
+
+[[step]]
+id = "a1"
+kind = "ai"
+prompt = "p/a.md"
+
+[[step]]
+id = "w"
+kind = "program"
+action = "fake-wait"
+
+[[step]]
+id = "p2"
+kind = "program"
+action = "fake-external"
+
+[[step]]
+id = "p3"
+kind = "program"
+action = "fake-external"
+
+[[step]]
+id = "a2"
+kind = "ai"
+prompt = "p/a.md"
+"#;
+
 /// 一格 AI，寫了時限 1 分鐘。
 pub const AI1_LIMIT: &str = r#"title = "一格 AI，有時限"
 name = "ai1-limit"

@@ -1415,9 +1415,10 @@ fn new_now_opens_in_this_week_already_started_by_the_cli() {
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
 }
 
-/// 第一格是 AI 格的表帶 `--now`：同一次寫入就開出第 1 次執行，開好那句印正在做。
+/// 第一格交出去做的表帶 `--now`：同一次寫入就開出第 1 次執行，開好那句印正在做。
+/// 範例表的第一格是在背景做的開資料夾（跟 AI 格子同一條路）。
 #[test]
-fn new_now_on_a_table_that_starts_with_ai_says_it_is_running() {
+fn new_now_on_a_table_that_starts_with_a_handed_out_step_says_it_is_running() {
     let p = site("new-now-ai");
     let table =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tables/code-change.toml");
@@ -1440,7 +1441,7 @@ fn new_now_on_a_table_that_starts_with_ai_says_it_is_running() {
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     assert_eq!(
         o.first(),
-        "開好了：工作 1「AI 先做」，在本週開始了，現在第 1 格 confirm 正在做（執行編號 1）（第 1 版）"
+        "開好了：工作 1「AI 先做」，在本週開始了，現在第 1 格 open-workspace 正在做（執行編號 1）（第 1 版）"
     );
 }
 

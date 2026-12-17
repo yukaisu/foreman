@@ -13,11 +13,14 @@ use foreman::store::said::Image;
 use foreman::worker::message::Order;
 use foreman_core::table::{FileError, Value};
 
-/// 範例表，還沒有程式的動作換成假的；`collect` 照 `facts.json` 交改了幾行。
+/// 範例表，碰程式碼與還沒有程式的動作換成假的；`collect` 照 `facts.json` 交改了幾行。
+/// 實作那格不標改的檔要留：這支看關卡摘要，不走真的取回（那條在 tests/workspace_flow.rs）。
 fn table() -> String {
     let mut t = include_str!("../../../examples/tables/code-change.toml").to_string();
     for (from, to) in [
-        ("\"open-workspace\"", "\"fake-external\""),
+        ("action = \"open-workspace\"", "action = \"fake-external\""),
+        ("action = \"open-branch\"", "action = \"fake-external\""),
+        ("keeps_changes = true", "keeps_changes = false"),
         ("\"run-checks\"", "\"fake-external\""),
         (
             "\"collect-changes\"",

@@ -32,16 +32,16 @@
 use super::schema;
 use super::{
     Act, Applied, Brief, By, Changed, DropTrial, Dropped, EditAct, EffectId, JobId, Ledger,
-    LedgerAct, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, PickAct, Publish,
-    PublishOutcome, Published, StoreError, SwitchAct, SwitchBack, TableRefusal, UPGRADE_TABLE,
-    UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply,
+    LedgerAct, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, PickAct, Project,
+    Publish, PublishOutcome, Published, StoreError, SwitchAct, SwitchBack, TableRefusal,
+    UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply,
 };
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
 use foreman_core::snapshot::{self, Snapshot};
 use foreman_core::start::{self, Gate, Waited};
-use foreman_core::table::Value;
+use foreman_core::table::{self, Value};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
@@ -128,6 +128,8 @@ enum Request {
         Box<(DropTrial, By)>,
         SyncSender<Result<Dropped, StoreError>>,
     ),
+    /// 登記專案（同名的整列換掉）。不動工作、不發通知。
+    SetProject(Box<(Project, By)>, SyncSender<Result<(), StoreError>>),
     /// 打開網頁按鈕；關掉並讓配過的全部作廢（回作廢幾個）；存一把新鑰匙的指紋（按鈕關著就不存、回 `false`）。
     WebOpen(SyncSender<Result<(), StoreError>>),
     WebOff(SyncSender<Result<usize, StoreError>>),
@@ -436,6 +438,11 @@ impl Handle {
         self.ask(|reply| Request::DropTrial(Box::new((d, by)), reply))
     }
 
+    /// 登記專案：同名的整列換掉。不動任何工作，不發通知。
+    pub fn set_project(&self, p: Project, by: By) -> Result<(), StoreError> {
+        self.ask(|reply| Request::SetProject(Box::new((p, by)), reply))
+    }
+
     /// 等到這一刻之前寫的都真的進磁碟；上次等過之後沒寫過就不等。出錯回 `Io`，寫入的執行緒跟著停下。
     pub fn flush(&self) -> Result<(), StoreError> {
         self.ask(Request::Flush)
@@ -576,6 +583,12 @@ fn serve(
                 out.answer(reply, result, |added| {
                     Vec::from_iter(added.then_some(Changed::Page))
                 });
+            }
+            Request::SetProject(p, reply) => {
+                let (p, _) = *p;
+                // 不動工作、不發通知：首頁的內容裡沒有專案登記。
+                let result = set_project(&conn, clock(), &p);
+                out.answer(reply, result, |()| Vec::new());
             }
             Request::Subscribe(tx) => subscribers.push(tx),
             Request::Flush(reply) => {
@@ -828,6 +841,7 @@ impl Request {
             Request::UndoUpgrade(a, _) => a.by,
             Request::Publish(p, _) => p.1,
             Request::DropTrial(d, _) => d.1,
+            Request::SetProject(p, _) => p.1,
             // 只有人會做：終端機的指令、網頁的配對列。
             Request::WebOpen(..) | Request::WebOff(..) | Request::AddKey(..) => By::Cli,
             Request::OpenChildren(..)
@@ -862,6 +876,7 @@ impl Request {
             | Request::LedgerMany(..)
             | Request::Publish(..)
             | Request::DropTrial(..)
+            | Request::SetProject(..)
             | Request::WebOpen(..)
             | Request::WebOff(..)
             | Request::AddKey(..) => true,
@@ -1098,6 +1113,12 @@ fn prepare_job(
     // 不信送要求的人凍結得對：內容跟指紋要對得上、表要過得了現在的查表。
     let frozen =
         snapshot::thaw(&snap.fingerprint, snap.body.as_bytes()).map_err(StoreError::BadSnapshot)?;
+    // 新開的工作另外要過只查新表的規則；讀回已經開的工作不查（`table::check_new` 檔頭）。
+    // 拿掉這段，tests/store_open.rs「過不了只查新表的規則」那列會紅。
+    let newer = table::check_new(&frozen.table);
+    if !newer.is_empty() {
+        return Err(StoreError::OldTable(newer));
+    }
     let job = decide::new_job(&frozen.table, given.clone()).map_err(|r| match r {
         Refusal::BadGiven { detail } => StoreError::BadGiven(detail),
         // new_job 現在只回 BadGiven；其他的是表跟工作對不上，不當成「給的資料不對」。
@@ -1636,4 +1657,15 @@ fn drop_trial(
         dropped: trial,
         current,
     })
+}
+
+/// 登記專案：同名的整列換掉，記下登記的時間。
+fn set_project(conn: &Connection, now: Millis, p: &Project) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO projects (name, path, remote, branch, checks, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(name) DO UPDATE SET path = excluded.path, remote = excluded.remote,
+           branch = excluded.branch, checks = excluded.checks, updated_at = excluded.updated_at",
+        rusqlite::params![p.name, p.path, p.remote, p.branch, p.checks, now],
+    )?;
+    Ok(())
 }
