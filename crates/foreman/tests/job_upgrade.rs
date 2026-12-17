@@ -895,11 +895,25 @@ fn the_first_three_upgrades_stop_for_you_later_ones_only_when_unsure() {
         "{}",
         note.body
     );
-    // 看過：記時間；再按一次、沒有這則都不收，資料檔不變。
-    r.h.notice_seen(note.id).unwrap();
+    // 看過：經網頁〔看完了〕（B27，跟 HTTP 收到後同一個函式）記時間；再按一次、沒有這則都不收，資料檔不變。
+    let seen = |id: i64| {
+        let all = serde_json::json!({
+            "format": 4, "button": "B27", "action": "notice_seen", "job": null, "version": null,
+            "check": {"report": id}, "input": null,
+        });
+        foreman::web::press::once(&r.db, &r.h, &all, at(0)).0
+    };
+    let reply = seen(note.id);
+    assert_eq!(reply["ok"], true, "{reply}");
     assert!(notices(&r)[0].seen_at.is_some());
     let before = dump(&r);
     for id in [note.id, note.id + 100] {
+        let reply = seen(id);
+        assert_eq!(
+            (&reply["error"], &reply["reason"]),
+            (&serde_json::json!("refused"), &serde_json::json!("not_now")),
+            "{reply}"
+        );
         assert!(matches!(
             r.h.notice_seen(id),
             Err(StoreError::ReportRefused { .. })
