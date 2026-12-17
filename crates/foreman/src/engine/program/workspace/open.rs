@@ -93,6 +93,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
 fn passed() -> ProgramOutcome {
     ProgramOutcome::Passed {
         facts: BTreeMap::new(),
+        pr: None,
     }
 }
 

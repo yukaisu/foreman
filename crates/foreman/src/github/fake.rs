@@ -1,0 +1,506 @@
+//! 假 GitHub（`foreman fake-gh`，`gh.rs` 的 `Mode::Fake` 直接叫 `run`）：測試與 `foreman run --github fake` 用，跟 `fake-ai` 一樣算正式程式。
+//! 只演控制程式用到的五種：`pr list`、`pr create`、`pr edit`、`pr view`、`pr merge`。
+//!
+//! 欄位名與旗標照這台機器的 gh 2.106（12-18 對過 `gh pr view --help` 的 JSON FIELDS、`gh pr list --help`、`gh pr create --help`）；
+//! 真的長相存在 `tests/fixtures/gh/`，`tests/github_actions.rs` 拿假的輸出跟它比欄位。對不上以真的為準。
+//!
+//! 狀態存一個 JSON 檔：旁邊一個 `.lock` 檔用 `File::lock` 鎖住再讀改寫（好幾件工作會同時叫），寫入先寫暫存檔再改名。
+//! PR 的分支內容看假遠端（本機的光禿 repo）：`headRefOid` 是那條分支現在那一顆，合併在假遠端上真的算
+//! （`merge-tree` → `commit-tree` → `update-ref`，git 走 `workspace/git.rs` 的 `Git::fake_remote`）。
+//! 合併照真的行為查 `--match-head-commit`：PR 現在那一版不是它就回錯、不合。
+//!
+//! 可演的毛病（`Faults`，測試直接改狀態檔）：前 N 次回錯、沒登入（結束碼 4）、某顆提交的 CI 紅／沒有檢查／全部跳過／一直在跑、
+//! `headRefOid` 慢 N 次才換、查完到合併之間多一顆提交、合併要排隊、`mergeable` 先回 N 次 UNKNOWN。
+
+use crate::workspace::git::Git;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use super::gh::{GhOut, NOT_LOGGED_IN};
+
+/// 整份狀態。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct State {
+    #[serde(default)]
+    pub prs: Vec<FakePr>,
+    #[serde(default)]
+    pub faults: Faults,
+    /// 每次會改東西的呼叫照順序記一筆：`opened <號>`、`edited <號>`、`merged <號>`。數「開了幾張、合了幾次」用（不寫成 create 這類開頭：store_single_writer 會當成 SQL）。
+    #[serde(default)]
+    pub calls: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FakePr {
+    pub repo: String,
+    pub number: i64,
+    pub head_ref: String,
+    pub base: String,
+    pub title: String,
+    pub body: String,
+    /// `OPEN`、`CLOSED`、`MERGED`（跟 gh 的 `state` 一樣大寫）。
+    pub state: String,
+    /// 合併時 PR 那一版（合併後 `headRefOid` 回它）。
+    #[serde(default)]
+    pub merged_head: Option<String>,
+    /// 上次回的 `headRefOid` 與已經慢了幾次（`Faults::lag`）。
+    #[serde(default)]
+    pub shown: Option<String>,
+    #[serde(default)]
+    pub lagged: u32,
+}
+
+/// 某顆提交上的 CI 長什麼樣。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ci {
+    #[default]
+    Green,
+    Red,
+    /// 一個檢查都沒有。
+    None,
+    /// 全部跳過（例如草稿時那一輪）。
+    Skipped,
+    /// 一直在跑。
+    Running,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Faults {
+    /// 接下來幾次呼叫回錯（結束碼 1，學斷線）。
+    #[serde(default)]
+    pub fail_next: u32,
+    /// 沒登入：每次都回結束碼 4。
+    #[serde(default)]
+    pub logged_out: bool,
+    /// 每顆提交的 CI；沒列的照 `ci_default`。
+    #[serde(default)]
+    pub ci: BTreeMap<String, Ci>,
+    #[serde(default)]
+    pub ci_default: Ci,
+    /// 分支換了一版之後，`headRefOid` 還回舊的幾次。
+    #[serde(default)]
+    pub lag: u32,
+    /// 下一次合併前一刻往 PR 分支多推一顆提交（只一次）。
+    #[serde(default)]
+    pub sneak_on_merge: bool,
+    /// 這個 repo 要排隊合併。
+    #[serde(default)]
+    pub merge_queue: bool,
+    /// 接下來幾次 `mergeable` 回 `UNKNOWN`（GitHub 還在算）。
+    #[serde(default)]
+    pub unknown_mergeable: u32,
+}
+
+/// 讀狀態檔；不在是空的。
+pub fn read(state: &Path) -> Result<State, String> {
+    match std::fs::read_to_string(state) {
+        Ok(t) => serde_json::from_str(&t)
+            .map_err(|e| format!("假 GitHub 的狀態檔讀不懂 {}：{e}", state.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
+        Err(e) => Err(format!("讀不了假 GitHub 的狀態檔 {}：{e}", state.display())),
+    }
+}
+
+/// 鎖住狀態檔、讀出來交給 `f` 改、寫回去。`f` 的回傳原樣交回。
+pub fn with_state<T>(state: &Path, f: impl FnOnce(&mut State) -> T) -> Result<T, String> {
+    let lock_path = lock_path(state);
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|e| format!("開不了假 GitHub 的鎖檔 {}：{e}", lock_path.display()))?;
+    lock.lock()
+        .map_err(|e| format!("鎖不住假 GitHub 的狀態檔：{e}"))?;
+    let mut s = read(state)?;
+    let out = f(&mut s);
+    write(state, &s)?;
+    drop(lock);
+    Ok(out)
+}
+
+fn lock_path(state: &Path) -> PathBuf {
+    let mut p = state.as_os_str().to_os_string();
+    p.push(".lock");
+    PathBuf::from(p)
+}
+
+fn write(state: &Path, s: &State) -> Result<(), String> {
+    let mut tmp = state.as_os_str().to_os_string();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let text = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
+    let fail = |e: std::io::Error| format!("寫不進假 GitHub 的狀態檔 {}：{e}", state.display());
+    let mut f = File::create(&tmp).map_err(fail)?;
+    f.write_all(text.as_bytes()).map_err(fail)?;
+    f.sync_data().map_err(fail)?;
+    std::fs::rename(&tmp, state).map_err(fail)
+}
+
+/// 演一次 `gh <args> --repo <repo>`。
+pub fn run(state: &Path, remote: &Path, repo: &str, args: &[&str], input: &str) -> GhOut {
+    match with_state(state, |s| act(s, remote, repo, args, input)) {
+        Ok(out) => out,
+        Err(e) => fail(1, &e),
+    }
+}
+
+fn ok(stdout: String) -> GhOut {
+    GhOut {
+        code: 0,
+        stdout,
+        stderr: String::new(),
+    }
+}
+
+fn fail(code: i32, why: &str) -> GhOut {
+    GhOut {
+        code,
+        stdout: String::new(),
+        stderr: format!("{why}\n"),
+    }
+}
+
+/// `--名字 值` 的值。
+fn flag<'a>(args: &[&'a str], name: &str) -> Option<&'a str> {
+    args.iter()
+        .position(|a| *a == name)
+        .and_then(|i| args.get(i + 1).copied())
+}
+
+fn act(s: &mut State, remote: &Path, repo: &str, args: &[&str], input: &str) -> GhOut {
+    if s.faults.logged_out {
+        return fail(
+            NOT_LOGGED_IN,
+            "To get started with GitHub CLI, please run:  gh auth login",
+        );
+    }
+    if s.faults.fail_next > 0 {
+        s.faults.fail_next -= 1;
+        return fail(
+            1,
+            "error connecting to api.github.com（假 GitHub 演的斷線）",
+        );
+    }
+    match args {
+        ["pr", "list", rest @ ..] => list(s, remote, repo, rest),
+        ["pr", "create", rest @ ..] => create(s, remote, repo, rest, input),
+        ["pr", "edit", n, rest @ ..] => match find(s, repo, n) {
+            Some(i) if flag(rest, "--body-file") == Some("-") => {
+                s.prs[i].body = input.to_string();
+                let number = s.prs[i].number;
+                s.calls.push(format!("edited {number}"));
+                ok(format!("{}\n", url(repo, number)))
+            }
+            Some(_) => fail(1, "假 GitHub 的 pr edit 只演 --body-file -"),
+            None => fail(1, &format!("no pull requests found for {n}")),
+        },
+        ["pr", "view", n, rest @ ..] => match find(s, repo, n) {
+            Some(i) => view(s, remote, i, rest),
+            None => fail(1, &format!("no pull requests found for {n}")),
+        },
+        ["pr", "merge", n, rest @ ..] => match find(s, repo, n) {
+            Some(i) => merge(s, remote, i, rest),
+            None => fail(1, &format!("no pull requests found for {n}")),
+        },
+        _ => fail(1, &format!("假 GitHub 不演這個指令：{}", args.join(" "))),
+    }
+}
+
+fn url(repo: &str, number: i64) -> String {
+    format!("https://github.com/{repo}/pull/{number}")
+}
+
+fn find(s: &State, repo: &str, n: &str) -> Option<usize> {
+    let n: i64 = n.parse().ok()?;
+    s.prs.iter().position(|p| p.repo == repo && p.number == n)
+}
+
+/// 假遠端上某條分支現在那一顆；不在是 `None`。
+fn branch_head(remote: &Path, b: &str) -> Option<String> {
+    Git::fake_remote(remote)
+        .args(["rev-parse", "--verify", "-q"])
+        .arg(format!("refs/heads/{b}"))
+        .output()
+        .ok()
+        .filter(|o| o.code == 0)
+        .map(|o| o.line())
+}
+
+/// PR 現在那一版：合併過的是合併時那一版，其他看分支。
+fn actual_head(remote: &Path, pr: &FakePr) -> String {
+    match &pr.merged_head {
+        Some(h) => h.clone(),
+        None => branch_head(remote, &pr.head_ref).unwrap_or_default(),
+    }
+}
+
+/// 回給呼叫的一方的 `headRefOid`：分支換了之後慢 `lag` 次才換（學 GitHub 剛推完那幾秒）。
+fn shown_head(s: &mut State, remote: &Path, i: usize) -> String {
+    let lag = s.faults.lag;
+    let actual = actual_head(remote, &s.prs[i]);
+    let pr = &mut s.prs[i];
+    match &pr.shown {
+        Some(old) if *old != actual && pr.lagged < lag => {
+            pr.lagged += 1;
+            old.clone()
+        }
+        _ => {
+            pr.shown = Some(actual.clone());
+            pr.lagged = 0;
+            actual
+        }
+    }
+}
+
+fn list(s: &mut State, remote: &Path, repo: &str, rest: &[&str]) -> GhOut {
+    let head = flag(rest, "--head");
+    let want = flag(rest, "--state").unwrap_or("open");
+    let idx: Vec<usize> = (0..s.prs.len())
+        .filter(|&i| s.prs[i].repo == repo && head.is_none_or(|h| s.prs[i].head_ref == h))
+        .filter(|&i| want == "all" || s.prs[i].state.eq_ignore_ascii_case(want))
+        .collect();
+    let rows: Vec<Value> = idx
+        .into_iter()
+        .rev()
+        .map(|i| {
+            let head = shown_head(s, remote, i);
+            let p = &s.prs[i];
+            json!({"headRefOid": head, "number": p.number, "state": p.state, "url": url(repo, p.number)})
+        })
+        .collect();
+    ok(format!("{}\n", Value::Array(rows)))
+}
+
+fn create(s: &mut State, remote: &Path, repo: &str, rest: &[&str], input: &str) -> GhOut {
+    let (Some(head), Some(base), Some(title)) = (
+        flag(rest, "--head"),
+        flag(rest, "--base"),
+        flag(rest, "--title"),
+    ) else {
+        return fail(1, "假 GitHub 的 pr create 要 --head、--base、--title");
+    };
+    if flag(rest, "--body-file") != Some("-") {
+        return fail(1, "假 GitHub 的 pr create 只演 --body-file -");
+    }
+    if branch_head(remote, head).is_none() {
+        return fail(
+            1,
+            &format!("Head sha can't be blank, Head ref must be a branch（分支 {head} 不在遠端）"),
+        );
+    }
+    if s.prs
+        .iter()
+        .any(|p| p.repo == repo && p.head_ref == head && p.state == "OPEN")
+    {
+        return fail(
+            1,
+            &format!("a pull request for branch \"{head}\" into branch \"{base}\" already exists"),
+        );
+    }
+    let number = s.prs.iter().map(|p| p.number).max().unwrap_or(0) + 1;
+    s.prs.push(FakePr {
+        repo: repo.to_string(),
+        number,
+        head_ref: head.to_string(),
+        base: base.to_string(),
+        title: title.to_string(),
+        body: input.to_string(),
+        state: "OPEN".to_string(),
+        merged_head: None,
+        shown: None,
+        lagged: 0,
+    });
+    s.calls.push(format!("opened {number}"));
+    ok(format!("{}\n", url(repo, number)))
+}
+
+/// 一顆提交上的檢查，照 gh `statusCheckRollup` 的長相（CheckRun 那種）。
+fn rollup(ci: Ci) -> Value {
+    let run = |status: &str, conclusion: &str| {
+        json!([{"__typename": "CheckRun", "name": "test", "workflowName": "ci",
+                "status": status, "conclusion": conclusion}])
+    };
+    match ci {
+        Ci::Green => run("COMPLETED", "SUCCESS"),
+        Ci::Red => run("COMPLETED", "FAILURE"),
+        Ci::Skipped => run("COMPLETED", "SKIPPED"),
+        Ci::Running => run("IN_PROGRESS", ""),
+        Ci::None => json!([]),
+    }
+}
+
+/// 主分支與 PR 分支合不合得起來（`merge-tree` 回 0 是合得起來）；回合起來的內容。
+fn merged_tree(remote: &Path, base: &str, head: &str) -> Result<Option<String>, String> {
+    let out = Git::fake_remote(remote)
+        .args(["merge-tree", "--write-tree", base, head])
+        .output()?;
+    Ok(match out.code {
+        0 => Some(out.line().lines().next().unwrap_or("").to_string()),
+        _ => None,
+    })
+}
+
+fn view(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
+    let fields = flag(rest, "--json").unwrap_or("");
+    let head = shown_head(s, remote, i);
+    let mut out = serde_json::Map::new();
+    for f in fields.split(',').filter(|f| !f.is_empty()) {
+        let p = &s.prs[i];
+        let v = match f {
+            "number" => json!(p.number),
+            "url" => json!(url(&p.repo, p.number)),
+            "state" => json!(p.state),
+            "headRefOid" => json!(head),
+            "statusCheckRollup" => {
+                let ci = s.faults.ci.get(&head).copied();
+                rollup(ci.unwrap_or(s.faults.ci_default))
+            }
+            "mergeable" => {
+                if p.state != "OPEN" {
+                    json!("UNKNOWN")
+                } else if s.faults.unknown_mergeable > 0 {
+                    s.faults.unknown_mergeable -= 1;
+                    json!("UNKNOWN")
+                } else {
+                    let base = branch_head(remote, &p.base).unwrap_or_default();
+                    match merged_tree(remote, &base, &actual_head(remote, p)) {
+                        Ok(Some(_)) => json!("MERGEABLE"),
+                        Ok(None) => json!("CONFLICTING"),
+                        Err(e) => return fail(1, &e),
+                    }
+                }
+            }
+            other => return fail(1, &format!("假 GitHub 不演這個欄位：{other}")),
+        };
+        out.insert(f.to_string(), v);
+    }
+    ok(format!("{}\n", Value::Object(out)))
+}
+
+/// 往分支多推一顆（內容不變、只多一顆提交），學「有人在查完到合併之間往 PR 推了東西」。
+fn sneak(remote: &Path, b: &str) -> Result<(), String> {
+    let head = branch_head(remote, b).ok_or("分支不在")?;
+    let commit = Git::fake_remote(remote)
+        .args([
+            "commit-tree",
+            &format!("{head}^{{tree}}"),
+            "-p",
+            &head,
+            "-m",
+            "別人推的",
+        ])
+        .run()?
+        .line();
+    Git::fake_remote(remote)
+        .args(["update-ref", &format!("refs/heads/{b}"), &commit, &head])
+        .run()?;
+    Ok(())
+}
+
+fn merge(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
+    if s.prs[i].state != "OPEN" {
+        let n = s.prs[i].number;
+        return fail(
+            1,
+            &format!("Pull request #{n} is not open（{}）", s.prs[i].state),
+        );
+    }
+    if s.faults.merge_queue {
+        return fail(
+            1,
+            "X Pull request is not mergeable: the base branch policy requires a merge queue",
+        );
+    }
+    if !rest.contains(&"--squash") {
+        return fail(1, "假 GitHub 的 pr merge 只演 --squash");
+    }
+    if std::mem::take(&mut s.faults.sneak_on_merge)
+        && let Err(e) = sneak(remote, &s.prs[i].head_ref)
+    {
+        return fail(1, &e);
+    }
+    let p = s.prs[i].clone();
+    let head = actual_head(remote, &p);
+    if let Some(want) = flag(rest, "--match-head-commit")
+        && want != head
+    {
+        return fail(
+            1,
+            "GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)",
+        );
+    }
+    let Some(base) = branch_head(remote, &p.base) else {
+        return fail(1, &format!("主分支 {} 不在遠端", p.base));
+    };
+    let tree = match merged_tree(remote, &base, &head) {
+        Ok(Some(t)) => t,
+        Ok(None) => return fail(1, "Pull request is not mergeable: merge conflict"),
+        Err(e) => return fail(1, &e),
+    };
+    let message = format!("{} (#{})", p.title, p.number);
+    let made = Git::fake_remote(remote)
+        .args(["commit-tree", &tree, "-p", &base, "-m", &message])
+        .run()
+        .and_then(|o| {
+            let commit = o.line();
+            Git::fake_remote(remote)
+                .args([
+                    "update-ref",
+                    &format!("refs/heads/{}", p.base),
+                    &commit,
+                    &base,
+                ])
+                .run()
+        });
+    if let Err(e) = made {
+        return fail(1, &e);
+    }
+    s.prs[i].state = "MERGED".to_string();
+    s.prs[i].merged_head = Some(head);
+    s.calls.push(format!("merged {}", p.number));
+    ok(String::new())
+}
+
+/// `foreman fake-gh --state <檔> --remote <光禿 repo> --repo <owner/name> <gh 的參數>…`：在終端機演一次，印輸出、回結束碼。
+pub fn main(args: &[std::ffi::OsString]) -> u8 {
+    let args: Vec<String> = args
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (Some(state), Some(remote), Some(repo)) = (
+        flag(&args, "--state"),
+        flag(&args, "--remote"),
+        flag(&args, "--repo"),
+    ) else {
+        eprintln!(
+            "用法：foreman fake-gh --state <檔> --remote <光禿 repo> --repo <owner/name> pr <list|create|edit|view|merge> …"
+        );
+        return crate::exit::BAD_INPUT;
+    };
+    let mut rest = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i] {
+            "--state" | "--remote" | "--repo" => i += 2,
+            a => {
+                rest.push(a);
+                i += 1;
+            }
+        }
+    }
+    let mut input = String::new();
+    if rest.contains(&"-") {
+        let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input);
+    }
+    let out = run(Path::new(state), Path::new(remote), repo, &rest, &input);
+    print!("{}", out.stdout);
+    eprint!("{}", out.stderr);
+    u8::try_from(out.code).unwrap_or(1)
+}

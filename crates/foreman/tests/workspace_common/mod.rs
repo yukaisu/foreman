@@ -9,7 +9,10 @@
 #[path = "../scratch/mod.rs"]
 pub mod scratch;
 
-use foreman::engine::program::message::{FORMAT, OrderWorkspace, ProgramOrder, ProgramOutcome};
+use foreman::engine::program::github::{merge, open_pr, push, wait_ci};
+use foreman::engine::program::message::{
+    FORMAT, OrderGithub, OrderWorkspace, PrSaid, ProgramOrder, ProgramOutcome,
+};
 use foreman::engine::program::workspace::{branch, cleanup, collect, open};
 use foreman::store::{JobId, Project};
 use foreman::workspace::Places;
@@ -145,6 +148,7 @@ impl Site {
                 title: format!("工作 {job} 的標題"),
                 pr: None,
                 staging: None,
+                github: None,
             }),
         }
     }
@@ -209,6 +213,99 @@ impl Site {
     }
 }
 
+impl Site {
+    /// 假 GitHub 的狀態檔（場地裡）。
+    pub fn hub(&self) -> PathBuf {
+        self.dir.join("fake-github.json")
+    }
+
+    /// GitHub 那四格的派工單：假 GitHub、每 10 毫秒查一次、2 秒沒有檢查算沒有、時限 2 分鐘後。
+    /// `pr` 是資料檔裡的那一列（沒開過是 `None`），`approved` 是你同意的那幾版（合併那格用）。
+    pub fn gh_order(
+        &self,
+        job: JobId,
+        run: u64,
+        action: &str,
+        pr: Option<PrSaid>,
+        approved: &[&str],
+    ) -> ProgramOrder {
+        let mut o = self.order(job, run, action);
+        o.sets = Vec::new();
+        o.deadline = Some(now_ms() + 120_000);
+        let ws = o.workspace.as_mut().unwrap();
+        ws.github = Some(OrderGithub {
+            repo: "fake/demo".to_string(),
+            fake: Some(self.hub()),
+            pr,
+            body: (action == "open-pr").then(|| format!("工作 {job} 的內文 r{run}")),
+            approved: approved.iter().map(|a| (*a).to_string()).collect(),
+            poll_ms: Some(10),
+            no_checks_ms: Some(2_000),
+        });
+        o
+    }
+
+    /// 直接叫一個 GitHub 那四格的動作做完（中間不砍）。
+    pub fn gh_act(&self, order: &ProgramOrder) -> ProgramOutcome {
+        act_with(order, &mut |_| Ok(())).unwrap_or_else(|e| panic!("{} 出錯：{e}", order.action))
+    }
+
+    /// 開資料夾、開分支、AI 改一個檔、取回：控制程式那份的工作分支上有一顆提交。回那一顆。
+    pub fn coded(&self, job: JobId, text: &str) -> String {
+        self.opened(job);
+        std::fs::write(self.ai(job).join("src/lib.rs"), text).unwrap();
+        assert_passed(self.act(job, 3, "collect-changes"));
+        sh_git(&self.control(job), &["rev-parse", "HEAD"])
+            .trim()
+            .to_string()
+    }
+
+    /// 改假 GitHub 的狀態（演毛病）。
+    pub fn hub_set(&self, f: impl FnOnce(&mut foreman::github::fake::State)) {
+        foreman::github::fake::with_state(&self.hub(), f).unwrap();
+    }
+
+    pub fn hub_state(&self) -> foreman::github::fake::State {
+        foreman::github::fake::read(&self.hub()).unwrap()
+    }
+
+    /// 在遠端的某條分支上直接多一顆提交（學別人推的）：內容加一個檔。回那一顆。
+    pub fn push_other(&self, b: &str, file: &str) -> String {
+        let tmp = self.dir.join(format!("other-{file}"));
+        let _ = std::fs::remove_dir_all(&tmp);
+        sh_git(
+            &self.dir,
+            &[
+                "clone",
+                "-q",
+                "-b",
+                b,
+                self.remote.to_str().unwrap(),
+                tmp.to_str().unwrap(),
+            ],
+        );
+        std::fs::write(tmp.join(file), "別人加的\n").unwrap();
+        sh_git(&tmp, &["add", "-A"]);
+        sh_git(&tmp, &["commit", "-q", "-m", "別人推的"]);
+        sh_git(&tmp, &["push", "-q", "origin", b]);
+        sh_git(&tmp, &["rev-parse", "HEAD"]).trim().to_string()
+    }
+}
+
+/// 現在幾點（毫秒）。
+pub fn now_ms() -> i64 {
+    foreman::worker::run::now_ms()
+}
+
+/// 過的時候交回的 PR；沒交或不是過就紅。
+pub fn pr_of(o: &ProgramOutcome) -> PrSaid {
+    match o {
+        ProgramOutcome::Passed { pr: Some(pr), .. }
+        | ProgramOutcome::Failed { pr: Some(pr), .. } => pr.clone(),
+        other => panic!("該交回 PR：{other:?}"),
+    }
+}
+
 pub fn act_with(
     order: &ProgramOrder,
     mark: &mut dyn FnMut(&str) -> Result<(), String>,
@@ -218,6 +315,10 @@ pub fn act_with(
         "open-branch" => branch::run(order, mark),
         "collect-changes" => collect::run(order, mark),
         "cleanup" => cleanup::run(order, mark),
+        "push-branch" => push::run(order, mark),
+        "open-pr" => open_pr::run(order, mark),
+        "wait-ci" => wait_ci::run(order, mark),
+        "merge" => merge::run(order, mark),
         other => panic!("不認得的動作 {other}"),
     }
 }
@@ -237,7 +338,7 @@ pub fn broken(o: ProgramOutcome) -> String {
 /// 「不過」的原因；不是不過就紅。
 pub fn failed(o: ProgramOutcome) -> String {
     match o {
-        ProgramOutcome::Failed { reason } => reason,
+        ProgramOutcome::Failed { reason, .. } => reason,
         other => panic!("該是不過：{other:?}"),
     }
 }
@@ -245,7 +346,7 @@ pub fn failed(o: ProgramOutcome) -> String {
 /// 取回交的改了幾行。
 pub fn lines_of(o: &ProgramOutcome) -> i64 {
     match o {
-        ProgramOutcome::Passed { facts } => match facts.get("changed_lines") {
+        ProgramOutcome::Passed { facts, .. } => match facts.get("changed_lines") {
             Some(foreman_core::table::Value::Int(n)) => *n,
             other => panic!("取回沒交改了幾行：{other:?}"),
         },

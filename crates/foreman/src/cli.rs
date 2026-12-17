@@ -60,8 +60,8 @@ pub const USAGE: &str = "用法：
   foreman account                     每個訂閱帳號一行：5 小時與 7 天各用了幾成、幾點重算、停到幾點
   foreman account release <帳號>      放開撞額度停著的帳號（沒說幾點重算、或額度狀態沒見過的要人放開）；
                                       工人起的 AI 下這個指令不收
-  foreman run --ledger <流水帳> --tables <步驟表資料夾> [--db <資料檔>] [--every <毫秒>] [--ai fake|claude]
-              [--ai-path-prepend <資料夾>] [--claude-every <毫秒>] [--web-port <埠>] [--outputs <資料夾>]
+  foreman run --tables <步驟表資料夾> [--ledger <流水帳>] [--db <資料檔>] [--every <毫秒>] [--ai fake|claude]
+              [--github fake|gh] [--ai-path-prepend <資料夾>] [--claude-every <毫秒>] [--web-port <埠>] [--outputs <資料夾>]
                                       在前景每秒巡一輪，有做事才印一行；Ctrl-C 做完這一輪就停
                                       --ai claude：AI 格子叫真的 Claude Code（要先登入；預設 fake 是測試用的假 AI），
                                       只用在這台機器驗過的版本，一個都沒有時先驗（約 3 分鐘）；驗不過結束碼 78。
@@ -71,8 +71,10 @@ pub const USAGE: &str = "用法：
                                       開著時新首頁在 http://127.0.0.1:7341/；--web-port 換一個埠，給 0 隨便挑空的
                                       --outputs：每件工作給你看的產出（截圖、報告、示意圖）放在這個資料夾底下，
                                       沒給放資料檔旁邊的 <資料檔名>-outputs/；起來時寫不進去就不啟動
-  foreman service install --ledger <流水帳> --tables <步驟表資料夾> [--db <資料檔>] [--name <名字>] [--runtime]
-                          [--web-port <埠>] [--outputs <資料夾>]
+                                      --github gh：推分支、開 PR、合併叫這台的 gh；預設 fake 是假 GitHub（遠端要是本機資料夾）
+                                      --ledger：假的對外動作（fake-external）記在哪；沒給時走到那一格停下說要給
+  foreman service install --tables <步驟表資料夾> [--db <資料檔>] [--name <名字>] [--runtime]
+                          [--web-port <埠>] [--outputs <資料夾>] [--github fake|gh] [--ledger <流水帳>]
                                       把巡查裝成使用者層的常駐服務：開機自己起，被砍掉 1 秒後系統自己起回來；
                                       --outputs 沒給時產出放 ~/workspace/foreman-outputs/
   foreman service remove [--name <名字>] [--runtime]
@@ -87,6 +89,8 @@ pub const USAGE: &str = "用法：
   foreman worker <執行資料夾>          照資料夾裡的派工單叫 AI 做一格，結果寫回同一個資料夾
   foreman program <執行資料夾>         照資料夾裡的派工單在背景做一格程式動作，結果寫回同一個資料夾
   foreman fake-ai [--record <檔>]      測試用的假 AI：照輸入裡 fake: 開頭的行演，可另記起落紀錄
+  foreman fake-gh --state <檔> --remote <光禿 repo> --repo <owner/name> pr <list|create|edit|view|merge> …
+                                      測試用的假 GitHub：照 gh 的參數演一次，狀態記在 --state 那個檔
   foreman --version
 job、upgrade、project、account 底下的指令、table publish／drop-trial／list／diff、run、web 與 selfcheck 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
 沒設 XDG_DATA_HOME 用 ~/.local/share/foreman/foreman.db";
@@ -122,6 +126,7 @@ pub fn main(raw: Vec<OsString>) -> u8 {
         ["worker", _] => crate::worker::run::main(raw[1].as_ref()),
         ["program", _] => crate::cmd_program::main(raw[1].as_ref()),
         ["fake-ai", ..] => crate::worker::fake_ai::main(&raw[1..]),
+        ["fake-gh", ..] => crate::github::fake::main(&raw[1..]),
         _ => {
             eprintln!("{USAGE}");
             exit::BAD_INPUT

@@ -12,11 +12,15 @@ pub mod open;
 
 use super::message::{OrderWorkspace, ProgramOrder, ProgramOutcome};
 
-/// 要知道專案與兩份資料夾的動作：派工單帶 `workspace`，專案沒登記時派不出去、停下等你（`watch.rs` 的 `program_order`）。
+/// 要知道專案與兩份資料夾的動作（GitHub 那四個也是：推的是控制程式那份，`engine/program/github/`）：派工單帶 `workspace`，專案沒登記時派不出去、停下等你（`watch.rs` 的 `program_order`）。
 pub const NEEDS_WORKSPACE: &[&str] = &[
     "open-workspace",
     "open-branch",
     "collect-changes",
+    "push-branch",
+    "open-pr",
+    "wait-ci",
+    "merge",
     "cleanup",
 ];
 

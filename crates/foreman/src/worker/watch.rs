@@ -73,18 +73,20 @@ use super::outputs;
 use super::service::{Services, Started, WorkerCommand};
 use super::talks::talks_path;
 use crate::engine::program::check_words::words_in;
+use crate::engine::program::github;
 use crate::engine::program::message::{
-    self as program_message, OrderPr, OrderScript, OrderWorkspace, ProgramFinish, ProgramOrder,
-    ProgramOutcome,
+    self as program_message, OrderGithub, OrderPr, OrderScript, OrderWorkspace, ProgramFinish,
+    ProgramOrder, ProgramOutcome,
 };
+use crate::engine::program::workspace::collect::CHANGED_LINES;
 use crate::engine::program::workspace::{CLEANUP, NEEDS_WORKSPACE};
 use crate::engine::{self, Dispatch, Hand};
 use crate::store::read::Reader;
 use crate::store::said::{Gave, Handed, Said, checks_words_of};
 use crate::store::writer::Handle;
 use crate::store::{
-    AccountWrite, Act, Actor, JobId, JobRow, Ledger, LedgerAct, Millis, ProcId, Read, Readable,
-    StoreError,
+    AccountWrite, Act, Actor, JobId, JobRow, Ledger, LedgerAct, Millis, PrSaid, ProcId, Project,
+    Read, Readable, StoreError,
 };
 use crate::workspace::{self, Places};
 
@@ -239,6 +241,21 @@ pub struct Config {
     pub outputs_root: Option<PathBuf>,
     /// 產出放不進去（磁碟滿、權限）時每輪再試，滿這麼久就讓那一格停下等你。
     pub outputs_give_up: Duration,
+    /// GitHub 那四格（推分支、開 PR、等 CI、合併）叫真的 `gh` 還是假 GitHub（`foreman run --github`）。
+    /// `Config::new` 給假的，狀態檔在 `<run_root>-fake-github.json`；`foreman run` 換成 `<資料檔>-github.json`。
+    pub github: GithubMode,
+    /// 派工單裡「多久查一次 GitHub」「多久沒有檢查算沒有」（毫秒）；空的用正式的 15 秒、10 分鐘。只有測試給。
+    pub github_poll_ms: Option<u64>,
+    pub github_no_checks_ms: Option<u64>,
+}
+
+/// GitHub 那四格叫誰。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GithubMode {
+    /// 假 GitHub（`github/fake.rs`）：狀態記在這個檔，專案的遠端要是本機資料夾。
+    Fake { state: PathBuf },
+    /// 真的 `gh`：repo 從專案登記的遠端網址解出來。
+    Gh,
 }
 
 impl Config {
@@ -256,6 +273,9 @@ impl Config {
         {
             *last = "program".into();
         }
+        let mut fake_github = run_root.as_os_str().to_os_string();
+        fake_github.push("-fake-github.json");
+        let fake_github = PathBuf::from(fake_github);
         Config {
             run_root,
             work_root,
@@ -298,6 +318,9 @@ impl Config {
             // 什麼時候調：巡查不再是每秒一輪、間隔可能超過幾秒時，要改成跟巡查間隔一起算；必須比 `lease` 短。
             away_grace: Duration::from_millis(engine::BACK_GAP.unsigned_abs()),
             outputs_root: None,
+            github: GithubMode::Fake { state: fake_github },
+            github_poll_ms: None,
+            github_no_checks_ms: None,
             // 磁碟滿、權限不對等不會自己好，一分鐘夠撐過暫時的狀況（例如別的程式剛好塞滿又清掉），之後停下讓人看，
             // 不讓那一格一直顯示「在跑」。測試調短。
             outputs_give_up: Duration::from_secs(60),
@@ -1157,6 +1180,7 @@ impl<V: Services> Watcher<V> {
             action,
             script,
             sets,
+            timeout_min,
             ..
         } = &s.body
         else {
@@ -1192,6 +1216,11 @@ impl<V: Services> Watcher<V> {
             let pr = (self.reader.pr_state(job))
                 .map_err(|e| NoOrder::Later(e.to_string()))?
                 .map(|(state, head)| OrderPr { state, head });
+            let github = if github::ACTIONS.contains(&action.as_str()) {
+                Some(self.github_order(r, action, &project)?)
+            } else {
+                None
+            };
             Some(OrderWorkspace {
                 project,
                 ai: places.ai(job),
@@ -1199,10 +1228,15 @@ impl<V: Services> Watcher<V> {
                 title: r.row.title.clone(),
                 pr,
                 staging: self.staging_root(job)?,
+                github,
             })
         } else {
             None
         };
+        let started_at = opened_at.unwrap_or(now);
+        // 時限跟巡查判逾時同一個數（步驟表 `timeout_min`，沒寫用 `DEFAULT_PROGRAM_MIN`）：背景程式自己看得到還剩多久，
+        // 回錯重試時趕在巡查判逾時之前停下回報。
+        let minutes = i64::from(timeout_min.unwrap_or(engine::DEFAULT_PROGRAM_MIN));
         Ok(ProgramOrder {
             format: program_message::FORMAT,
             job,
@@ -1214,13 +1248,67 @@ impl<V: Services> Watcher<V> {
             script,
             checks: Vec::new(),
             only: Vec::new(),
-            started_at: opened_at.unwrap_or(now),
-            deadline: None,
+            started_at,
+            deadline: Some(started_at + minutes * 60_000),
             sets: sets.clone(),
             beat_every_ms: Some(
                 u64::try_from(self.config.beat_every.as_millis()).unwrap_or(u64::MAX),
             ),
             workspace,
+        })
+    }
+
+    /// GitHub 那四格的派工單那一段：repo、叫真的還是假的、資料檔裡的 PR；開 PR 那格帶組好的內文，合併那格帶你同意的那幾版。
+    /// 叫真的 `gh` 時專案的遠端要是 GitHub 網址，不是就停下等你。
+    fn github_order(
+        &self,
+        r: &Readable,
+        action: &str,
+        project: &Project,
+    ) -> Result<OrderGithub, NoOrder> {
+        let job = r.row.id;
+        let later = |e: StoreError| NoOrder::Later(e.to_string());
+        let (repo, fake) = match &self.config.github {
+            GithubMode::Fake { state } => (format!("fake/{}", project.name), Some(state.clone())),
+            GithubMode::Gh => {
+                let Some(remote) = project.remote.as_deref() else {
+                    return Err(NoOrder::Stop(format!(
+                        "專案 {} 沒有遠端（登記時用了 --local），推不上 GitHub：先跑 foreman project set {} --path {} --remote <GitHub 網址>，再按重試",
+                        project.name, project.name, project.path
+                    )));
+                };
+                let Some(repo) = github::repo_of(remote) else {
+                    return Err(NoOrder::Stop(format!(
+                        "專案 {} 的遠端 {remote} 不是 GitHub 的網址（要像 https://github.com/<帳號>/<repo> 或 git@github.com:<帳號>/<repo>.git）",
+                        project.name
+                    )));
+                };
+                (repo, None)
+            }
+        };
+        let body = if action == github::OPEN_PR {
+            let mut facts = self.reader.pr_body_facts(job).map_err(later)?;
+            facts.changed_lines = match r.row.job.facts.get(CHANGED_LINES) {
+                Some(Value::Int(n)) => Some(*n),
+                _ => None,
+            };
+            Some(github::body::compose(&facts))
+        } else {
+            None
+        };
+        let approved = if action == github::MERGE {
+            self.reader.approved_heads(job).map_err(later)?
+        } else {
+            Vec::new()
+        };
+        Ok(OrderGithub {
+            repo,
+            fake,
+            pr: self.reader.pr_row(job).map_err(later)?,
+            body,
+            approved,
+            poll_ms: self.config.github_poll_ms,
+            no_checks_ms: self.config.github_no_checks_ms,
         })
     }
 
@@ -1673,11 +1761,16 @@ impl<V: Services> Watcher<V> {
     /// 結果檔在就照它送一件事；不在回 `None`。AI 說過、派工單有暫存處時，送之前先把產出放進產出資料夾（`place`）：
     /// 放不進去這一輪不送；送成功（或被拒）才刪暫存處。
     fn take_result(&mut self, now: Millis, job: JobId, run: u64, dir: &Path) -> Option<Flow> {
+        let mut pr = None;
         let (event, said, staging) = match read_finish(dir) {
             // 工人的結果不在：看是不是背景程式格子的結果。
             Ok(None) => match program_message::read_finish(dir) {
                 Ok(None) => return None,
-                Ok(Some(finish)) => (program_event(run, finish), None, None),
+                Ok(Some(finish)) => {
+                    let (event, said_pr) = program_event(run, finish);
+                    pr = said_pr;
+                    (event, None, None)
+                }
                 Err(e @ ReadError::Bad { .. }) => {
                     let reason = format!("結果讀不懂：{e}");
                     (Event::Broken { run, reason }, None, None)
@@ -1735,6 +1828,7 @@ impl<V: Services> Watcher<V> {
         };
         let act = Act {
             said,
+            pr,
             ..Act::new(job, event, Actor::Program)
         };
         let sent = self.send_act(run, act);
@@ -2258,21 +2352,24 @@ pub fn event_of(run: u64, finish: Finish, order: Option<&Order>) -> (Event, Opti
     (event, said)
 }
 
-/// 背景程式格子的結果換成要送的事。檔裡寫的執行編號跟資料夾對不上：算沒做完。
-fn program_event(run: u64, finish: ProgramFinish) -> Event {
+/// 背景程式格子的結果換成要送的事，與跟它同一筆寫的 PR（GitHub 那幾格才有）。檔裡寫的執行編號跟資料夾對不上：算沒做完。
+fn program_event(run: u64, finish: ProgramFinish) -> (Event, Option<PrSaid>) {
     if finish.run != run {
         let reason = format!("結果檔寫的執行編號是 {}，不是 {run}", finish.run);
-        return Event::Broken { run, reason };
+        return (Event::Broken { run, reason }, None);
     }
     match finish.outcome {
-        ProgramOutcome::Passed { facts } => Event::Passed {
-            run,
-            facts,
-            children: None,
-            report: AiReport::default(),
-        },
-        ProgramOutcome::Failed { reason } => Event::Failed { run, reason },
-        ProgramOutcome::Broken { reason } => Event::Broken { run, reason },
+        ProgramOutcome::Passed { facts, pr } => (
+            Event::Passed {
+                run,
+                facts,
+                children: None,
+                report: AiReport::default(),
+            },
+            pr,
+        ),
+        ProgramOutcome::Failed { reason, pr } => (Event::Failed { run, reason }, pr),
+        ProgramOutcome::Broken { reason } => (Event::Broken { run, reason }, None),
     }
 }
 

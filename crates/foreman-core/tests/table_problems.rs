@@ -100,6 +100,8 @@ const G: &str = "[[step]]\nid = \"g\"\nkind = \"gate\"\ntitle = \"核准\"\n";
 /// 一格程式步驟，會算出事實 n。
 const P: &str =
     "[[step]]\nid = \"p\"\nkind = \"program\"\naction = \"fake-facts\"\nsets = [\"n\"]\n";
+/// 一格合併（做了就回不去），自己不過退回 a 照收。
+const MERGE: &str = "[[step]]\nid = \"m\"\nkind = \"program\"\naction = \"merge\"\non_fail = { back_to = \"a\", max = 1 }\n";
 const N: &str = "[facts.n]\ntype = \"int\"\nset_by = \"p\"\n";
 const GIVEN: &str = "[facts.s]\ntype = \"string\"\ngiven = true\n";
 
@@ -257,6 +259,9 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
         (t(&format!("{A}{G}reject_to = \"nowhere\"\n")), RejectToUnknown, Some(2)),
         (t(&format!("{G}reject_to = \"g\"\n{A}")), RejectToNotEarlier, Some(1)),
         (t(&format!("{G}reject_to = \"a\"\n{A}")), RejectToNotEarlier, Some(1)),
+        // 合併後面的格子退回到合併那格或它前面：合併做了就退不回來。合併自己退回前面照收。
+        (t(&format!("{A}{MERGE}[[step]]\nid = \"h\"\nkind = \"ai\"\nprompt = \"a.md\"\non_fail = {{ back_to = \"a\", max = 1 }}\n")), BackPastOneWay, Some(3)),
+        (t(&format!("{A}{MERGE}{G}reject_to = \"m\"\n")), BackPastOneWay, Some(3)),
         (t(&format!("[facts.s]\ntype = \"string\"\n{A}")), FactSourceInvalid, None),
         (t(&format!("[facts.n]\ntype = \"int\"\ngiven = true\nset_by = \"p\"\n{P}")), FactSourceInvalid, None),
         (t(&format!("[facts.n]\ntype = \"int\"\nset_by = \"nowhere\"\n{A}")), FactSourceInvalid, None),

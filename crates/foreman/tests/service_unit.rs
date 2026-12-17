@@ -14,7 +14,7 @@
 
 mod worker_common;
 
-use foreman::cmd_run::{Ai, DEFAULT_EVERY, Opts};
+use foreman::cmd_run::{Ai, DEFAULT_EVERY, Github, Opts};
 use foreman::cmd_service::{
     Cmd, Owned, Places, Systemctl, Unit, check_name, install, owned, parse, quote, quote_exe,
     remove, start_and_watch, unit_text, watch,
@@ -42,6 +42,28 @@ fn unit_at(dir: &Path, exe: &Path) -> Unit {
         &odd.join("foreman.db"),
     )
     .unwrap()
+}
+
+/// 沒給 --ledger 的服務檔不帶它；叫真的 gh 的帶 --github gh，假的（預設）不帶。
+#[test]
+fn unit_text_leaves_out_a_missing_ledger_and_writes_github_gh() {
+    let u = Unit {
+        ledger: String::new(),
+        github: Some("gh".to_string()),
+        ..Unit::new(
+            Path::new("/opt/bin/foreman"),
+            Path::new("/srv/f/outside.log"),
+            Path::new("/srv/f/tables"),
+            Path::new("/srv/f/foreman.db"),
+        )
+        .unwrap()
+    };
+    let text = unit_text(&u);
+    assert!(
+        text.lines().any(|l| l
+            == r#"ExecStart="/opt/bin/foreman" run --tables "/srv/f/tables" --db "/srv/f/foreman.db" --github gh"#),
+        "{text}"
+    );
 }
 
 fn os(args: &[&str]) -> Vec<OsString> {
@@ -152,7 +174,8 @@ fn parse_reads_flags_and_reports_every_mistake() {
     assert_eq!(
         parse(&os(&["install", "--ledger", "l", "--tables", "t"])),
         Ok(Cmd::Install {
-            ledger: "l".into(),
+            ledger: Some("l".into()),
+            github: Github::Fake,
             tables: "t".into(),
             db: None,
             name: "foreman".to_string(),
@@ -187,7 +210,12 @@ fn parse_reads_flags_and_reports_every_mistake() {
     for (args, want) in [
         (vec![], vec!["service 後面要接 install 或 remove"]),
         (vec!["status"], vec!["給的是 status"]),
-        (vec!["install"], vec!["要給 --ledger", "要給 --tables"]),
+        // --ledger 可以不給（走到假的對外動作那一格才停下說要給）。
+        (vec!["install"], vec!["要給 --tables"]),
+        (
+            vec!["install", "--tables", "t", "--github", "real"],
+            vec!["--github 只收 fake 或 gh"],
+        ),
         (
             vec!["install", "--ledger", "l", "--tables", "t", "--every", "5"],
             // 跟 `run` 一樣：不認得的旗標後面那個值也當成不認得的參數。
@@ -206,11 +234,7 @@ fn parse_reads_flags_and_reports_every_mistake() {
                 "--runtime",
                 "--runtime",
             ],
-            vec![
-                "--ledger 後面要接一個值",
-                "--runtime 給了兩次",
-                "要給 --ledger",
-            ],
+            vec!["--ledger 後面要接一個值", "--runtime 給了兩次"],
         ),
         (
             vec!["remove", "--ledger", "l"],
@@ -620,7 +644,8 @@ impl Scratch {
             home: Some(dir.join("home")),
         };
         let opts = Opts {
-            ledger: dir.join("outside.log"),
+            ledger: Some(dir.join("outside.log")),
+            github: Github::Fake,
             tables: dir.join("tables"),
             db: Some(db),
             every: DEFAULT_EVERY,

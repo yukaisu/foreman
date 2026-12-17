@@ -533,3 +533,16 @@ pub fn value(v: &Value) -> String {
         Value::Str(s) => format!("{s:?}"),
     }
 }
+
+/// `job show` 的 PR 那一行：`PR #7 檢查中 <網址>`。狀態照 `prs.state` 換成中文；不認得的照原字印。
+pub fn pr_line(pr: &crate::store::PrSaid) -> String {
+    let state = match pr.state.as_str() {
+        "checking" => "檢查中",
+        "mergeable" => "可以合併",
+        "merged" => "已合併",
+        "draft" => "草稿",
+        "closed" => "已關掉",
+        other => other,
+    };
+    format!("PR #{} {state} {}", pr.number, pr.url)
+}

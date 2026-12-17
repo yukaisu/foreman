@@ -6,6 +6,7 @@
 //! 只加欄位不換格式號，新欄位給 `#[serde(default)]`。各動作自己要交回的東西（例如 PR 號、網址）由做那個動作的程式加選填欄位。
 //! 檔放在同一次執行的資料夾（`worker::message::run_dir`），名字跟工人的不同，不會互相蓋掉。
 
+pub use crate::store::PrSaid;
 use crate::store::{JobId, Millis, Project};
 use crate::worker::message::{ReadError, head, read_json, write_json};
 use foreman_core::check_report::CheckReport;
@@ -71,6 +72,34 @@ pub struct OrderWorkspace {
     /// 放這件工作暫存處的上層（`<產出資料夾的上層>/.foreman-staging/`）：收尾刪 `j<工作>-*`。沒設產出資料夾是空的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub staging: Option<std::path::PathBuf>,
+    /// GitHub 那四個動作（推分支、開 PR、等 CI、合併）要的；別的動作沒有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github: Option<OrderGithub>,
+}
+
+/// GitHub 那四個動作要知道的（`engine/program/github/`）。組派工單時從資料檔讀（`watch.rs` 的 `program_order`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderGithub {
+    /// `owner/name`：從專案登記的遠端網址解出來；用假 GitHub 時是 `fake/<專案名>`。
+    pub repo: String,
+    /// 用假 GitHub 時它的狀態檔；空的是叫真的 `gh`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fake: Option<std::path::PathBuf>,
+    /// 資料檔裡這件工作的 PR（`prs` 那一列）；還沒開過是空的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<PrSaid>,
+    /// 開 PR 那一格才有：控制程式組好的內文（`github/body.rs`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    /// 合併那一格才有：你同意合的那幾版（按〔合併〕時看到的、〔先同意合併〕勾著時的、程式併主分支後推的），沒有的不列。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approved: Vec<String>,
+    /// 多久查一次 GitHub、回錯後第一次隔多久再試（毫秒）；空的是 15 秒。只有測試給。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll_ms: Option<u64>,
+    /// PR 上一個檢查都沒出現多久算「沒有檢查」（毫秒，從 `pr.updated_at` 算）；空的是 10 分鐘。只有測試給。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_checks_ms: Option<u64>,
 }
 
 /// 派工單帶的 PR：狀態（`prs.state`）與那時的那一版（`prs.head`）。
@@ -105,9 +134,15 @@ pub enum ProgramOutcome {
     Passed {
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         facts: BTreeMap<String, Value>,
+        /// GitHub 那幾個動作看到的 PR：跟這件事同一筆寫進資料檔的 `prs`（事件被拒就不寫）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pr: Option<PrSaid>,
     },
     Failed {
         reason: String,
+        /// 同上（合併時發現 PR 多了你沒看過的一版，退回等 CI，同一筆記下新的那一版）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pr: Option<PrSaid>,
     },
     Broken {
         reason: String,

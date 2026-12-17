@@ -28,5 +28,6 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     mark("fake-wait:waited")?;
     Ok(ProgramOutcome::Passed {
         facts: BTreeMap::new(),
+        pr: None,
     })
 }

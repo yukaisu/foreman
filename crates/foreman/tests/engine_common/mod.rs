@@ -72,14 +72,15 @@ prompt = "p/a.md"
 "#;
 
 /// 一格還沒有程式的動作。
-pub const MERGE1: &str = r#"title = "還沒有程式的動作"
-name = "merge1"
+/// 一格還沒有程式的動作（`run-checks`，跑檢查那條線做好之後要換成另一個還沒做的；全都做好時這條路就沒有表走得到）。
+pub const NO_CODE1: &str = r#"title = "還沒有程式的動作"
+name = "no-code1"
 format = 1
 
 [[step]]
 id = "m"
 kind = "program"
-action = "merge"
+action = "run-checks"
 "#;
 
 /// 砍掉重開那支用的五格：程式、AI、程式、程式、AI。

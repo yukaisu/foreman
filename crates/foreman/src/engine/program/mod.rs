@@ -16,6 +16,7 @@ pub mod check_words;
 mod fake_external;
 mod fake_facts;
 mod fake_wait;
+pub mod github;
 pub mod message;
 pub mod workspace;
 
@@ -100,6 +101,10 @@ pub const BACKGROUND: &[(&str, Background)] = &[
     ("open-workspace", workspace::open::run),
     ("open-branch", workspace::branch::run),
     ("collect-changes", workspace::collect::run),
+    ("push-branch", github::push::run),
+    ("open-pr", github::open_pr::run),
+    ("wait-ci", github::wait_ci::run),
+    ("merge", github::merge::run),
     ("cleanup", workspace::cleanup::run),
 ];
 

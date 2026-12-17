@@ -71,6 +71,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     if !snap.stuck.is_empty() {
         let list: Vec<String> = snap.stuck.iter().map(|s| s.say()).collect();
         return Ok(ProgramOutcome::Failed {
+            pr: None,
             reason: format!(
                 "有 {} 個檔搬不了：{}。不用送出去就刪掉或寫進 .gitignore",
                 snap.stuck.len(),
@@ -108,7 +109,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             Value::Int(i64::try_from(lines).unwrap_or(i64::MAX)),
         );
     }
-    Ok(ProgramOutcome::Passed { facts })
+    Ok(ProgramOutcome::Passed { facts, pr: None })
 }
 
 /// 工作分支從 `from` 推進到 `to`，控制程式那份的檔跟著換（被忽略的留著）。

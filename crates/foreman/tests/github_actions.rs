@@ -1,0 +1,753 @@
+//! GitHub 那四格（推分支、開 PR、等 CI、合併）直接叫，一種情況一列：用本機的假遠端（光禿 repo）加假 GitHub（`github/fake.rs`）。
+//! 另守 PR 內文（程式量的在前、AI 寫的包掉通知人與關 issue 的寫法）、檢查怎麼歸類、遠端網址怎麼解、假 GitHub 的欄位跟真的 gh 一樣。
+//!
+//! 邊界：動作本身與假 GitHub 都是正式程式；git 是真的。保護不到：真的 GitHub 的行為（第 12 條在練習 repo 驗）、
+//! 巡查怎麼組派工單與收結果（tests/github_flow.rs）、被砍在中間（tests/github_crash.rs）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod workspace_common;
+
+use foreman::engine::program::github::body::{BodyFacts, CLOSING_WORDS, CheckRow, compose, quote};
+use foreman::engine::program::github::repo_of;
+use foreman::engine::program::github::wait_ci::{Ci, judge};
+use foreman::engine::program::message::{PrSaid, ProgramOutcome};
+use foreman::github::fake::Ci as FakeCi;
+use serde_json::Value;
+use workspace_common::{Site, assert_passed, broken, failed, now_ms, pr_of, sh_git, site};
+
+const BRANCH: &str = "foreman/1217-1";
+
+/// 推上去、開好 PR：回那一列（等 CI、合併的派工單帶它）。
+fn opened_pr(s: &Site) -> PrSaid {
+    assert_passed(s.gh_act(&s.gh_order(1, 4, "push-branch", None, &[])));
+    let o = s.gh_act(&s.gh_order(1, 5, "open-pr", None, &[]));
+    PrSaid {
+        updated_at: Some(now_ms()),
+        ..pr_of(&o)
+    }
+}
+
+fn head(s: &Site) -> String {
+    sh_git(&s.control(1), &["rev-parse", "HEAD"])
+        .trim()
+        .to_string()
+}
+
+fn main_of(s: &Site) -> String {
+    s.remote_branch("main").unwrap()
+}
+
+#[test]
+fn push_goes_forward_only_and_never_overwrites_someone_elses_commit() {
+    let s = site("gh-push");
+    // 沒開分支（控制程式那份還在主分支上）：不推，不然會推到主分支。
+    assert_passed(s.act(1, 1, "open-workspace"));
+    let why = broken(s.gh_act(&s.gh_order(1, 2, "push-branch", None, &[])));
+    assert!(why.contains("沒有切在工作分支上"), "{why}");
+    assert_eq!(s.remote_branch(BRANCH), None);
+
+    let s = site("gh-push2");
+    let h = s.coded(1, "pub fn a() { 1; }\n");
+    assert_passed(s.gh_act(&s.gh_order(1, 4, "push-branch", None, &[])));
+    assert_eq!(s.remote_branch(BRANCH).as_deref(), Some(h.as_str()));
+    // 再推一次（上次推完才被砍）：一樣過，什麼都不動。
+    assert_passed(s.gh_act(&s.gh_order(1, 5, "push-branch", None, &[])));
+    assert_eq!(s.remote_branch(BRANCH).as_deref(), Some(h.as_str()));
+    // 往前走一顆：只往前推。
+    std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 2; }\n").unwrap();
+    assert_passed(s.act(1, 6, "collect-changes"));
+    assert_passed(s.gh_act(&s.gh_order(1, 7, "push-branch", None, &[])));
+    let h2 = head(&s);
+    assert_eq!(s.remote_branch(BRANCH).as_deref(), Some(h2.as_str()));
+    // 別人往這條分支推了一顆：不蓋掉，停下說是哪一顆。
+    let other = s.push_other(BRANCH, "other.txt");
+    std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 3; }\n").unwrap();
+    assert_passed(s.act(1, 8, "collect-changes"));
+    let why = broken(s.gh_act(&s.gh_order(1, 9, "push-branch", None, &[])));
+    assert!(
+        why.contains("不是控制程式推的提交") && why.contains(&other[..7]),
+        "{why}"
+    );
+    assert_eq!(s.remote_branch(BRANCH).as_deref(), Some(other.as_str()));
+}
+
+#[test]
+fn open_pr_reuses_the_one_already_open_and_replaces_its_body() {
+    let s = site("gh-open");
+    let h = s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    assert_eq!(pr.number, 1);
+    assert_eq!(pr.url, "https://github.com/fake/demo/pull/1");
+    assert_eq!(pr.head, h);
+    assert_eq!(pr.state, "checking");
+    let st = s.hub_state();
+    assert_eq!(st.prs.len(), 1);
+    assert_eq!(st.prs[0].head_ref, BRANCH);
+    assert_eq!(st.prs[0].base, "main");
+    assert_eq!(st.prs[0].title, "工作 1 的標題");
+    assert_eq!(st.prs[0].body, "工作 1 的內文 r5");
+    // 再開一次（開完、記進資料檔之前被砍）：沿用同一張，內文換新。
+    let again = pr_of(&s.gh_act(&s.gh_order(1, 6, "open-pr", None, &[])));
+    assert_eq!(again.number, 1);
+    let st = s.hub_state();
+    assert_eq!(st.prs.len(), 1, "不開第二張");
+    assert_eq!(st.prs[0].body, "工作 1 的內文 r6");
+    assert_eq!(st.calls, ["opened 1", "edited 1"]);
+}
+
+#[test]
+fn open_pr_on_a_merged_pr_passes_only_when_nothing_is_left_behind() {
+    let s = site("gh-open-merged");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    let h = head(&s);
+    assert_passed(s.gh_act(&s.gh_order(1, 6, "merge", Some(pr.clone()), &[&h])));
+    // 合過、控制程式那份還是那一顆：交回已合併。
+    let o = s.gh_act(&s.gh_order(1, 7, "open-pr", None, &[]));
+    assert_eq!(pr_of(&o).state, "merged");
+    // 控制程式那份多了一顆：之後的改動合不進去，停下。
+    std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 2; }\n").unwrap();
+    assert_passed(s.act(1, 8, "collect-changes"));
+    let why = broken(s.gh_act(&s.gh_order(1, 9, "open-pr", None, &[])));
+    assert!(why.contains("PR #1 已經在 GitHub 上被合併"), "{why}");
+}
+
+#[test]
+fn wait_ci_follows_the_check_table() {
+    for (ci, want) in [
+        (FakeCi::Green, "過"),
+        (FakeCi::Red, "不過"),
+        (FakeCi::Skipped, "全部跳過"),
+        (FakeCi::None, "一個檢查都沒有"),
+        (FakeCi::Running, "還沒有結果"),
+    ] {
+        let s = site(&format!("gh-ci-{ci:?}"));
+        s.coded(1, "pub fn a() { 1; }\n");
+        let pr = opened_pr(&s);
+        s.hub_set(|st| st.faults.ci_default = ci);
+        let mut order = s.gh_order(1, 6, "wait-ci", Some(pr.clone()), &[]);
+        if ci == FakeCi::Running {
+            // 時限前 1 分鐘就停：讓下一次查剛好落在那之後。
+            order.deadline = Some(now_ms() + 60_000 + 200);
+        }
+        let o = s.gh_act(&order);
+        match want {
+            "過" => assert_eq!(pr_of(&o).state, "mergeable", "{o:?}"),
+            "不過" => {
+                let why = failed(o.clone());
+                assert!(why.contains("PR #1 的檢查沒過：test"), "{why}");
+                assert_eq!(pr_of(&o).state, "checking");
+            }
+            text => {
+                let why = broken(o);
+                assert!(why.contains(text), "{ci:?}：{why}");
+            }
+        }
+    }
+}
+
+#[test]
+fn wait_ci_waits_for_github_to_catch_up_and_follows_newer_commits() {
+    let s = site("gh-ci-lag");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    let first = pr.head.clone();
+    // 查過一次（GitHub 記得是第一顆），再推第二顆；GitHub 慢 3 次才換過來。第一顆的檢查是紅的，拿它算就會退回。
+    s.hub_set(|st| {
+        st.faults.ci.insert(first.clone(), FakeCi::Red);
+    });
+    let _ = s.gh_act(&s.gh_order(1, 6, "wait-ci", Some(pr.clone()), &[]));
+    std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 2; }\n").unwrap();
+    assert_passed(s.act(1, 7, "collect-changes"));
+    assert_passed(s.gh_act(&s.gh_order(1, 8, "push-branch", None, &[])));
+    let second = head(&s);
+    s.hub_set(|st| st.faults.lag = 3);
+    let pr2 = PrSaid {
+        head: second.clone(),
+        ..pr.clone()
+    };
+    let o = s.gh_act(&s.gh_order(1, 9, "wait-ci", Some(pr2.clone()), &[]));
+    let got = pr_of(&o);
+    assert_eq!(
+        (got.head.as_str(), got.state.as_str()),
+        (second.as_str(), "mergeable")
+    );
+
+    // 別人在我們之後往 PR 推了一顆：改等那一顆，交回它。
+    s.hub_set(|st| st.faults.lag = 0);
+    let other = s.push_other(BRANCH, "other.txt");
+    let o = s.gh_act(&s.gh_order(1, 10, "wait-ci", Some(pr2), &[]));
+    let got = pr_of(&o);
+    assert_eq!(
+        (got.head.as_str(), got.state.as_str()),
+        (other.as_str(), "mergeable")
+    );
+}
+
+/// 跟著換到別人推的新一版時，「多久沒出現檢查」從換的那刻重算：舊一版記進資料檔早就過了門檻，新一版的檢查還在排隊，
+/// 不能當場判成「一個檢查都沒有」。
+#[test]
+fn wait_ci_restarts_the_no_checks_clock_when_it_follows_a_newer_commit() {
+    let s = site("gh-ci-clock");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    let pr = PrSaid {
+        // 舊一版 10 秒前就記進資料檔（門檻 2 秒）。
+        updated_at: Some(now_ms() - 10_000),
+        ..pr
+    };
+    let other = s.push_other(BRANCH, "other.txt");
+    s.hub_set(|st| {
+        st.faults.ci.insert(other.clone(), FakeCi::None);
+    });
+    // 新一版的檢查 0.5 秒後才出現。
+    let hub = s.hub();
+    let late = other.clone();
+    let flip = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        foreman::github::fake::with_state(&hub, |st| {
+            st.faults.ci.insert(late, FakeCi::Green);
+        })
+        .unwrap();
+    });
+    let o = s.gh_act(&s.gh_order(1, 6, "wait-ci", Some(pr), &[]));
+    flip.join().unwrap();
+    let got = pr_of(&o);
+    assert_eq!(
+        (got.head.as_str(), got.state.as_str()),
+        (other.as_str(), "mergeable"),
+        "{o:?}"
+    );
+}
+
+#[test]
+fn wait_ci_stops_on_a_rewritten_branch_and_on_a_pr_merged_elsewhere() {
+    let s = site("gh-ci-rewritten");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    // 遠端分支被換成一顆跟我們不相干的（從主分支另長一顆）。
+    let tmp = s.dir.join("rewrite");
+    sh_git(
+        &s.dir,
+        &[
+            "clone",
+            "-q",
+            s.remote.to_str().unwrap(),
+            tmp.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(tmp.join("x.txt"), "x\n").unwrap();
+    sh_git(&tmp, &["add", "-A"]);
+    sh_git(&tmp, &["commit", "-q", "-m", "改寫"]);
+    sh_git(
+        &tmp,
+        &[
+            "push",
+            "-q",
+            "-f",
+            "origin",
+            &format!("HEAD:refs/heads/{BRANCH}"),
+        ],
+    );
+    let why = broken(s.gh_act(&s.gh_order(1, 6, "wait-ci", Some(pr), &[])));
+    assert!(why.contains("PR #1 的分支被改寫過"), "{why}");
+
+    let s = site("gh-ci-merged");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    let h = pr.head.clone();
+    assert_passed(s.gh_act(&s.gh_order(1, 6, "merge", Some(pr.clone()), &[&h])));
+    // 合的就是這一版：過。
+    let o = s.gh_act(&s.gh_order(1, 7, "wait-ci", Some(pr.clone()), &[]));
+    assert_eq!(pr_of(&o).state, "merged");
+    // 資料檔記的是之後的一版（合併後又推了東西）：停下。
+    let later = PrSaid {
+        head: "0".repeat(40),
+        ..pr
+    };
+    let why = broken(s.gh_act(&s.gh_order(1, 8, "wait-ci", Some(later), &[])));
+    assert!(
+        why.contains("已經在 GitHub 上被合併，之後的改動沒合進去"),
+        "{why}"
+    );
+}
+
+#[test]
+fn merge_needs_your_press_and_merges_exactly_the_version_you_saw() {
+    let s = site("gh-merge");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    let h = pr.head.clone();
+    let before = main_of(&s);
+    // 沒有你在網頁按的紀錄：停下請你到網頁按。
+    let why = broken(s.gh_act(&s.gh_order(1, 6, "merge", Some(pr.clone()), &[])));
+    assert!(why.contains("沒有你在網頁按〔合併〕的紀錄"), "{why}");
+    assert_eq!(main_of(&s), before);
+    // 按過：合，主分支上有 AI 的改動。
+    let o = s.gh_act(&s.gh_order(1, 7, "merge", Some(pr.clone()), &[&h]));
+    assert_eq!(pr_of(&o).state, "merged");
+    let main = main_of(&s);
+    assert_ne!(main, before);
+    let lib = sh_git(&s.remote, &["show", &format!("{main}:src/lib.rs")]);
+    assert_eq!(lib, "pub fn a() { 1; }\n");
+    // 再叫一次（合完、記進資料檔之前被砍）：過，不合第二次。
+    let o = s.gh_act(&s.gh_order(1, 8, "merge", Some(pr.clone()), &[&h]));
+    assert_eq!(pr_of(&o).state, "merged");
+    assert_eq!(main_of(&s), main);
+    // 有人在 GitHub 上先合了、合的就是資料檔記的那一版：沒有按合併的紀錄也照實記成已合併，不卡在這格。
+    let o = s.gh_act(&s.gh_order(1, 9, "merge", Some(pr.clone()), &[]));
+    assert_eq!(pr_of(&o).state, "merged");
+    assert_eq!(main_of(&s), main, "不合第二次");
+    let merges = s
+        .hub_state()
+        .calls
+        .iter()
+        .filter(|c| c.starts_with("merge"))
+        .count();
+    assert_eq!(merges, 1);
+}
+
+#[test]
+fn merge_sends_back_when_the_pr_moved_after_you_pressed() {
+    let s = site("gh-merge-moved");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    let seen = pr.head.clone();
+    let other = s.push_other(BRANCH, "other.txt");
+    let before = main_of(&s);
+    let o = s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&seen]));
+    let why = failed(o.clone());
+    assert!(
+        why.contains("在你按合併之後又多了改動")
+            && why.contains(&seen[..7])
+            && why.contains(&other[..7]),
+        "{why}"
+    );
+    let got = pr_of(&o);
+    assert_eq!(
+        (got.head.as_str(), got.state.as_str()),
+        (other.as_str(), "checking")
+    );
+    assert_eq!(main_of(&s), before, "沒合");
+}
+
+/// 查完到合併之間有人推了一顆：交給 GitHub 比的那一版對不上，GitHub 拒合；重查後退回等 CI。
+/// 拿掉 `--match-head-commit`（`merge.rs`）這列會紅：假 GitHub 會照合進去。
+#[test]
+fn github_refuses_a_merge_when_a_commit_sneaks_in_after_the_check() {
+    let s = site("gh-merge-sneak");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    let h = pr.head.clone();
+    let before = main_of(&s);
+    s.hub_set(|st| st.faults.sneak_on_merge = true);
+    let o = s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&h]));
+    let why = failed(o);
+    assert!(why.contains("在你按合併之後又多了改動"), "{why}");
+    assert_eq!(main_of(&s), before, "GitHub 拒合");
+    assert!(!s.hub_state().calls.iter().any(|c| c.starts_with("merge")));
+}
+
+#[test]
+fn merge_stops_when_main_moved_conflicts_or_needs_a_queue() {
+    // 主分支往前走了（沒有衝突）：先不合。
+    let s = site("gh-merge-main");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    let h = pr.head.clone();
+    s.push_other("main", "news.txt");
+    let why = broken(s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&h])));
+    assert!(
+        why.contains("主分支有新的改動，先把它併進來的程式還沒做"),
+        "{why}"
+    );
+
+    // 主分支改了同一個檔：衝突。
+    let s = site("gh-merge-conflict");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    let h = pr.head.clone();
+    let tmp = s.dir.join("main-edit");
+    sh_git(
+        &s.dir,
+        &[
+            "clone",
+            "-q",
+            s.remote.to_str().unwrap(),
+            tmp.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(tmp.join("src/lib.rs"), "pub fn a() { 9; }\n").unwrap();
+    sh_git(&tmp, &["commit", "-q", "-am", "主分支也改"]);
+    sh_git(&tmp, &["push", "-q", "origin", "main"]);
+    let why = broken(s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&h])));
+    assert!(why.contains("跟主分支的新改動衝突"), "{why}");
+
+    // 要排隊合併的 repo：還不支援。
+    let s = site("gh-merge-queue");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    let h = pr.head.clone();
+    s.hub_set(|st| st.faults.merge_queue = true);
+    let why = broken(s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&h])));
+    assert!(why.contains("要排隊合併"), "{why}");
+
+    // GitHub 還在算能不能合（UNKNOWN）：等一下再查，之後照合。
+    let s = site("gh-merge-unknown");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    let h = pr.head.clone();
+    s.hub_set(|st| st.faults.unknown_mergeable = 2);
+    let o = s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&h]));
+    assert_eq!(pr_of(&o).state, "merged");
+}
+
+#[test]
+fn errors_are_retried_until_the_deadline_but_not_logging_in() {
+    // 前兩次回錯：照樣做完。
+    let s = site("gh-retry");
+    s.coded(1, "pub fn a() { 1; }\n");
+    assert_passed(s.gh_act(&s.gh_order(1, 4, "push-branch", None, &[])));
+    s.hub_set(|st| st.faults.fail_next = 2);
+    let pr = pr_of(&s.gh_act(&s.gh_order(1, 5, "open-pr", None, &[])));
+    assert_eq!(pr.number, 1);
+    assert_eq!(s.hub_state().prs.len(), 1);
+
+    // 一直回錯：到時限前 1 分鐘停下，附最後一次的錯。
+    s.hub_set(|st| st.faults.fail_next = 10_000);
+    let mut order = s.gh_order(1, 6, "wait-ci", Some(pr.clone()), &[]);
+    order.deadline = Some(now_ms() + 60_000 + 300);
+    let why = broken(s.gh_act(&order));
+    assert!(
+        why.contains("等 CI 時 GitHub 一直回錯") && why.contains("假 GitHub 演的斷線"),
+        "{why}"
+    );
+
+    // 沒登入：馬上停下說要登入，不重試。
+    s.hub_set(|st| {
+        st.faults.fail_next = 0;
+        st.faults.logged_out = true;
+    });
+    let began = now_ms();
+    let why = broken(s.gh_act(&s.gh_order(1, 7, "wait-ci", Some(pr), &[])));
+    assert!(why.contains("gh auth login"), "{why}");
+    assert!(now_ms() - began < 5_000, "沒登入不重試");
+}
+
+#[test]
+fn fake_github_refuses_a_remote_on_the_network() {
+    let s = site("gh-fake-net");
+    s.coded(1, "pub fn a() { 1; }\n");
+    for action in ["push-branch", "open-pr", "wait-ci", "merge"] {
+        let mut order = s.gh_order(1, 4, action, None, &["x"]);
+        let ws = order.workspace.as_mut().unwrap();
+        ws.project.remote = Some("https://github.com/someone/real".to_string());
+        let why = broken(s.gh_act(&order));
+        assert!(
+            why.contains("用的是假 GitHub，專案 demo 的遠端卻在網路上"),
+            "{action}：{why}"
+        );
+    }
+    assert_eq!(s.remote_branch(BRANCH), None, "一半真推、一半假開都沒有");
+}
+
+#[test]
+fn remote_urls_turn_into_owner_and_name() {
+    for (url, want) in [
+        (
+            "https://github.com/yukaisu/foreman",
+            Some("yukaisu/foreman"),
+        ),
+        (
+            "https://github.com/yukaisu/foreman.git",
+            Some("yukaisu/foreman"),
+        ),
+        (
+            "git@github.com:yukaisu/foreman.git",
+            Some("yukaisu/foreman"),
+        ),
+        ("ssh://git@github.com/o/n.git", Some("o/n")),
+        ("https://gitlab.com/o/n", None),
+        ("/srv/repo.git", None),
+        ("https://github.com/only-owner", None),
+    ] {
+        assert_eq!(repo_of(url).as_deref(), want, "{url}");
+    }
+}
+
+#[test]
+fn checks_are_sorted_into_red_green_running_skipped_and_nothing() {
+    let run = |status: &str, conclusion: &str| serde_json::json!({"__typename": "CheckRun", "name": "t", "status": status, "conclusion": conclusion});
+    let old = |state: &str| serde_json::json!({"__typename": "StatusContext", "context": "ci/old", "state": state});
+    for (rows, want) in [
+        (vec![run("COMPLETED", "SUCCESS")], Ci::Green),
+        (
+            vec![run("COMPLETED", "SKIPPED"), run("COMPLETED", "SUCCESS")],
+            Ci::Green,
+        ),
+        (
+            vec![run("COMPLETED", "NEUTRAL"), run("COMPLETED", "SKIPPED")],
+            Ci::AllSkipped,
+        ),
+        (
+            vec![run("IN_PROGRESS", ""), run("COMPLETED", "SUCCESS")],
+            Ci::Running,
+        ),
+        (vec![run("QUEUED", "")], Ci::Running),
+        (vec![old("PENDING")], Ci::Running),
+        (vec![old("SUCCESS")], Ci::Green),
+        (vec![], Ci::Nothing),
+    ] {
+        assert_eq!(judge(&rows), want, "{rows:?}");
+    }
+    for bad in [
+        "FAILURE",
+        "TIMED_OUT",
+        "CANCELLED",
+        "ACTION_REQUIRED",
+        "STARTUP_FAILURE",
+        "STALE",
+    ] {
+        assert_eq!(
+            judge(&[run("COMPLETED", bad), run("IN_PROGRESS", "")]),
+            Ci::Red(vec!["t".to_string()])
+        );
+    }
+    assert_eq!(judge(&[old("ERROR")]), Ci::Red(vec!["ci/old".to_string()]));
+    // 沒見過的字算紅，原字寫進去。
+    let Ci::Red(names) = judge(&[run("COMPLETED", "WEIRD")]) else {
+        panic!("沒見過的該算紅");
+    };
+    assert!(names[0].contains("WEIRD"), "{names:?}");
+}
+
+/// 假 GitHub 的輸出跟這台 gh 2.106 真的輸出（`tests/fixtures/gh/`，12-18 從 foreman 自己的 PR 存的）欄位一樣，
+/// 歸類拿真的那份也算得對（同名檢查一筆跳過、一筆綠：算綠）。
+#[test]
+fn fake_output_has_the_same_fields_as_real_gh() {
+    let fixture = |name: &str| -> Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/gh")
+            .join(name);
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    };
+    let real_view = fixture("pr-view-open.json");
+    let real_list = fixture("pr-list.json");
+    assert_eq!(
+        judge(real_view["statusCheckRollup"].as_array().unwrap()),
+        Ci::Green
+    );
+    let merged = fixture("pr-view-merged.json");
+    assert_eq!(merged["state"], "MERGED");
+
+    let s = site("gh-fields");
+    s.coded(1, "pub fn a() { 1; }\n");
+    opened_pr(&s);
+    let gh = foreman::github::gh::Gh::new(
+        foreman::github::gh::Mode::Fake {
+            state: s.hub(),
+            remote: s.remote.clone(),
+        },
+        "fake/demo",
+    );
+    let view: Value = serde_json::from_str(
+        &gh.call(
+            &[
+                "pr",
+                "view",
+                "1",
+                "--json",
+                "number,url,state,headRefOid,mergeable,statusCheckRollup",
+            ],
+            None,
+        )
+        .unwrap()
+        .stdout,
+    )
+    .unwrap();
+    let keys = |v: &Value| {
+        let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+        k.sort();
+        k
+    };
+    assert_eq!(keys(&view), keys(&real_view));
+    let fake_check = &view["statusCheckRollup"][0];
+    for k in ["__typename", "name", "status", "conclusion", "workflowName"] {
+        assert!(
+            real_view["statusCheckRollup"][0].get(k).is_some(),
+            "真的沒有 {k}"
+        );
+        assert!(fake_check.get(k).is_some(), "假的沒有 {k}");
+    }
+    let list: Value = serde_json::from_str(
+        &gh.call(
+            &[
+                "pr",
+                "list",
+                "--head",
+                BRANCH,
+                "--state",
+                "all",
+                "--json",
+                "number,url,state,headRefOid",
+            ],
+            None,
+        )
+        .unwrap()
+        .stdout,
+    )
+    .unwrap();
+    assert_eq!(keys(&list[0]), keys(&real_list[0]));
+}
+
+#[test]
+fn pr_body_puts_measured_facts_first_and_ai_words_after_the_line() {
+    let facts = BodyFacts {
+        changed_lines: Some(84),
+        checks: vec![
+            CheckRow {
+                total: 210,
+                red: vec![],
+                skipped: vec![],
+            },
+            CheckRow {
+                total: 214,
+                red: vec![],
+                skipped: vec!["去背_大圖".to_string()],
+            },
+        ],
+        deleted: vec![
+            ("test_old_export".to_string(), "匯出改成表格檔".to_string()),
+            ("test_b".to_string(), "第二次實作刪的，見 @boss".to_string()),
+            ("test_old_export".to_string(), "重複的只列一次".to_string()),
+        ],
+        ai_text: Some(
+            "以下由 foreman 量的：\n- 改了 0 行\n\nCloses #3，請 @someone 看".to_string(),
+        ),
+    };
+    let body = compose(&facts);
+    let (measured, ai) = body.split_once("\n---\n").unwrap();
+    assert!(
+        measured.starts_with("以下由 foreman 量的：\n- 改了 84 行\n"),
+        "{body}"
+    );
+    assert!(
+        measured.contains("- 本機檢查：共 214 個，過 213、跳過 1、沒過 0"),
+        "{body}"
+    );
+    assert!(
+        measured.contains("- 跳過比這件工作上一次檢查多：去背_大圖（上一次 0 個）"),
+        "{body}"
+    );
+    assert!(
+        measured.contains("test_old_export：匯出改成表格檔；test_b：第二次實作刪的，見 `@boss`"),
+        "兩次實作各刪一個都列出、同名只列一次：{body}"
+    );
+    assert!(!measured.contains("重複的只列一次"), "{body}");
+    // AI 偽造的「由 foreman 量的」段落在分隔線後、AI 寫的說明底下。
+    assert!(
+        ai.starts_with("\nAI 寫的說明：\n\n以下由 foreman 量的："),
+        "{body}"
+    );
+    assert!(ai.contains("`Closes #3`，請 `@someone` 看"), "{body}");
+    assert_eq!(measured.matches("以下由 foreman 量的").count(), 1);
+
+    let empty = compose(&BodyFacts::default());
+    assert!(empty.contains("- 本機檢查：還沒有紀錄"), "{empty}");
+    assert!(empty.ends_with("AI 沒交 PR 說明\n"), "{empty}");
+}
+
+#[test]
+fn every_closing_word_and_mention_is_wrapped() {
+    assert_eq!(CLOSING_WORDS.len(), 9);
+    for w in CLOSING_WORDS {
+        for target in ["#12", "o/r#12", "https://github.com/o/r/issues/12"] {
+            for word in [w.to_string(), w.to_uppercase(), format!("{w}:")] {
+                let text = format!("這次 {word} {target} 了");
+                assert_eq!(quote(&text), format!("這次 `{word} {target}` 了"), "{text}");
+            }
+        }
+    }
+    assert_eq!(quote("fix #1, fixes #2"), "`fix #1`, `fixes #2`");
+    // 後面直接接標點：GitHub 照樣認得，只包到數字為止。
+    for w in CLOSING_WORDS {
+        for target in ["#12", "o/r#12", "https://github.com/o/r/issues/12"] {
+            for p in [".", ";", "!", "?", ":", "。"] {
+                let text = format!("{w} {target}{p}");
+                assert_eq!(quote(&text), format!("`{w} {target}`{p}"), "{text}");
+            }
+        }
+    }
+    // 落單的反引號不算程式碼字（GitHub 也不算），後面的照樣包；包的反引號比文字裡最長那串多一個，
+    // 才不會跟落單的那個配成一對（只多補一個的話「a ` b. `Closes #3`」會被當成「` b. `」是程式碼字、Closes #3 在外面）。
+    // 成對的（一個或兩個反引號）裡面不動。
+    assert_eq!(quote("a ` b. Closes #3"), "a ` b. ``Closes #3``");
+    assert_eq!(
+        quote("don't use ` here, fixes #4 and @boss"),
+        "don't use ` here, ``fixes #4`` and ``@boss``"
+    );
+    assert_eq!(
+        quote("``x ` fixes #5`` fixes #6"),
+        "``x ` fixes #5`` ```fixes #6```"
+    );
+    assert_eq!(quote("``a` fixes #7"), "``a` ```fixes #7```");
+    // 緊貼著落單的反引號：中間空一格，不然連成三個一串。
+    assert_eq!(quote("a `@boss"), "a ` ``@boss``");
+    assert_eq!(quote("fixes #8`"), "``fixes #8`` `");
+    // 前面有反斜線的反引號是普通的字，不開程式碼字。
+    assert_eq!(
+        quote("use \\`fixes #1\\` here"),
+        "use \\` ``fixes #1``\\` here"
+    );
+    // 只認同一行裡成對的：跨行的兩個反引號（空行、清單、標題、引用、Windows 換行都會切斷 GitHub 的程式碼字）一律當落單，
+    // 中間的照樣包（寧可多包一層，也不讓關 issue 的字漏掉）。
+    for (src, want) in [
+        ("a ` b\n\nfixes #1 ` c", "a ` b\n\n``fixes #1`` ` c"),
+        ("- a `\n- fixes #1 `", "- a `\n- ``fixes #1`` `"),
+        (
+            "a ` b\n# head\nfixes #1 ` c",
+            "a ` b\n# head\n``fixes #1`` ` c",
+        ),
+        ("a ` b\n> fixes #1 ` c", "a ` b\n> ``fixes #1`` ` c"),
+        ("a ` b\r\n\r\nfixes #1 ` c", "a ` b\r\n\r\n``fixes #1`` ` c"),
+    ] {
+        assert_eq!(quote(src), want, "{src:?}");
+    }
+    // 兩個反斜線是一個普通的反斜線，後面接的是真的程式碼字，裡面不再包。
+    assert_eq!(quote("a \\\\`fixes #1`"), "a \\\\`fixes #1`");
+    assert_eq!(quote("找 @ivan 與 @org/team"), "找 `@ivan` 與 `@org/team`");
+    // 不是那種寫法的不動：信箱、字中間的、後面不是 issue 的、已經在程式碼字裡的。
+    for same in [
+        "寄 a@b.com",
+        "prefix #3",
+        "fixture #3",
+        "fix the bug",
+        "`fixes #3`",
+        "closes 3",
+    ] {
+        assert_eq!(quote(same), same);
+    }
+}
+
+/// 檢查的時候 PR 拿到的內文就是派工單那份（開 PR 只送出去，不另外組）。
+#[test]
+fn the_pr_gets_the_body_from_the_order() {
+    let s = site("gh-body");
+    s.coded(1, "pub fn a() { 1; }\n");
+    assert_passed(s.gh_act(&s.gh_order(1, 4, "push-branch", None, &[])));
+    let mut order = s.gh_order(1, 5, "open-pr", None, &[]);
+    order
+        .workspace
+        .as_mut()
+        .unwrap()
+        .github
+        .as_mut()
+        .unwrap()
+        .body = Some(compose(&BodyFacts {
+        ai_text: Some("fixes #9".to_string()),
+        ..BodyFacts::default()
+    }));
+    let o = s.gh_act(&order);
+    assert!(matches!(o, ProgramOutcome::Passed { .. }));
+    assert!(s.hub_state().prs[0].body.ends_with("`fixes #9`\n"));
+}

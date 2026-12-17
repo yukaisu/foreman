@@ -101,6 +101,8 @@ pub enum SwitchProblem {
     ChildrenOpen,
     /// 換過去之後會再做一次只靠紀錄防重做的對外動作。
     RedoOutside { step: String, action: String },
+    /// 工作已經走過做了就回不去的格子（合併），換過去的位置不在它後面（或新版沒有這種格子）。
+    PastOneWay { step: String },
     /// 它有值的資料，新版宣告成別的型別。
     FactType { fact: String },
     /// 換完照新版走不動下一步。
@@ -140,6 +142,10 @@ impl fmt::Display for SwitchProblem {
             SwitchProblem::ChildrenOpen => write!(
                 f,
                 "它在等子工作，這一批還沒結束，不能退回；可以照新版接著走，或等子工作結束後再退"
+            ),
+            SwitchProblem::PastOneWay { step } => write!(
+                f,
+                "已經走到 {step}（合併，做了就退不回來），不能換回舊版、不能退回它前面；要再改請另開一件"
             ),
             SwitchProblem::RedoOutside { step, action } => write!(
                 f,
@@ -399,6 +405,14 @@ pub fn plan(job: &Job, old: &Frozen, new: &Frozen, how: &How) -> Result<Plan, Ve
             });
         }
     }
+    // 合併過的：換過去的位置要仍在新版合併那格後面（`passed_one_way` 照新版也成立），退回、接著走都一樣。
+    if let Some(step) = passed_one_way(job, ot)
+        && passed_one_way(&moved, nt).is_none()
+    {
+        problems.push(SwitchProblem::PastOneWay {
+            step: step.to_string(),
+        });
+    }
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -431,6 +445,28 @@ pub fn undo(before: &Job, now: &Job, old: &Table, new: &Table) -> (Job, BTreeMap
     }
     out.criteria = now.criteria.clone();
     (out, only_new)
+}
+
+/// 工作走過哪一格做了就回不去的格子（動作標了 `actions::Action::one_way`，現在只有合併）：回那格的名字。
+/// 算走過：那格進過（`entries`），而且工作停在它後面的格子（等開始、在跑、等你、等子工作、被停掉都算）、做完了，
+/// 或正在跑那一格（正在合）。停在那格等你不算：程式查過 GitHub 上沒合才會停在那裡；合併不過退回等 CI 後位置在它前面，也不算。
+pub fn passed_one_way<'a>(job: &Job, table: &'a Table) -> Option<&'a str> {
+    let (at, running) = match &job.status {
+        Status::Done => (usize::MAX, false),
+        Status::Running { step, .. } => (*step, true),
+        Status::Ready { step }
+        | Status::WaitingYou { step, .. }
+        | Status::WaitingChildren { step, .. }
+        | Status::Halted { step } => (*step, false),
+        Status::Pending | Status::Cancelled => return None,
+    };
+    table.steps.iter().enumerate().find_map(|(k, s)| {
+        let one_way = matches!(&s.body, Body::Program { action, .. }
+            if actions::find(action).is_some_and(|a| a.one_way));
+        let entered = job.entries.get(&k).copied().unwrap_or(0) > 0;
+        let past = at > k || (at == k && running);
+        (one_way && entered && past).then_some(s.id.as_str())
+    })
 }
 
 /// 格子是只靠紀錄防重做的對外動作就回動作名。

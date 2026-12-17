@@ -23,7 +23,7 @@
 //! - 不加看狀態、看紀錄的子指令：系統的 `systemctl --user status`、`journalctl --user -u` 就有。
 //! - 只查服務檔放的兩處（設定資料夾、`--runtime` 那處），系統其他放服務檔的位置不查。
 
-use crate::cmd_run::{self, Ai, DEFAULT_EVERY, Opts};
+use crate::cmd_run::{self, Ai, DEFAULT_EVERY, Github, Opts};
 use crate::cmd_table::say;
 use crate::exit;
 use foreman_core::snapshot::fingerprint;
@@ -57,7 +57,8 @@ const MARK_TAIL: &str = "）；手改過的話重裝與移除都不會動它";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cmd {
     Install {
-        ledger: PathBuf,
+        ledger: Option<PathBuf>,
+        github: Github,
         tables: PathBuf,
         db: Option<PathBuf>,
         name: String,
@@ -86,7 +87,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
         }
     };
     let (mut ledger, mut tables, mut db, mut name) = (None, None, None, None);
-    let (mut web_port, mut outputs) = (None, None);
+    let (mut web_port, mut outputs, mut github) = (None, None, None);
     let mut runtime = false;
     let mut errors = Vec::new();
     let mut it = rest.iter().peekable();
@@ -106,6 +107,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
             ("--db", true) => &mut db,
             ("--web-port", true) => &mut web_port,
             ("--outputs", true) => &mut outputs,
+            ("--github", true) => &mut github,
             (other, _) => {
                 errors.push(format!("不認得的參數：{other}"));
                 continue;
@@ -132,17 +134,24 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
             Err(errors)
         };
     }
-    if ledger.is_none() {
-        errors.push("要給 --ledger <流水帳>：假的對外動作寫在哪個檔".to_string());
-    }
     if tables.is_none() {
         errors.push("要給 --tables <步驟表資料夾>：開子工作時去哪裡找表".to_string());
     }
+    let github = match github.as_ref().map(|v| v.to_string_lossy()) {
+        None => Some(Github::Fake),
+        Some(v) if v == "fake" => Some(Github::Fake),
+        Some(v) if v == "gh" => Some(Github::Gh),
+        Some(v) => {
+            errors.push(format!("--github 只收 fake 或 gh，給的是 {v}"));
+            None
+        }
+    };
     let web_port =
         web_port.and_then(|v| cmd_run::parse_port(&v).map_err(|why| errors.push(why)).ok());
-    match (ledger, tables) {
-        (Some(ledger), Some(tables)) if errors.is_empty() => Ok(Cmd::Install {
-            ledger: ledger.into(),
+    match (tables, github) {
+        (Some(tables), Some(github)) if errors.is_empty() => Ok(Cmd::Install {
+            ledger: ledger.map(PathBuf::from),
+            github,
             tables: tables.into(),
             db: db.map(PathBuf::from),
             name,
@@ -242,6 +251,7 @@ impl Places {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unit {
     pub exe: String,
+    /// 流水帳；空字串是沒給（服務檔不帶 `--ledger`）。
     pub ledger: String,
     pub tables: String,
     pub db: String,
@@ -249,6 +259,8 @@ pub struct Unit {
     pub web_port: Option<u16>,
     /// 放產出資料夾的上層（`--outputs`，完整路徑），`new` 之後再填（`outputs_text` 驗過）；空的不寫進服務檔。
     pub outputs: Option<String>,
+    /// 叫真的 `gh` 時是 `Some("gh")`，`new` 之後再填；空的不寫進服務檔（預設假的）。
+    pub github: Option<String>,
 }
 
 /// `--outputs` 的完整路徑轉成寫進服務檔的文字：不是 UTF-8、有換行或控制字元的回錯（跟 `Unit::new` 同一套）。
@@ -293,6 +305,7 @@ impl Unit {
             db: text("資料檔", db),
             web_port: None,
             outputs: None,
+            github: None,
         };
         if unit.exe.contains(['\\', '"', '\'']) {
             errors.push(format!(
@@ -322,7 +335,7 @@ StartLimitIntervalSec={START_LIMIT_SEC}
 StartLimitBurst={START_LIMIT_BURST}
 [Service]
 Type=exec
-ExecStart={} run --ledger {} --tables {} --db {}{}{}
+ExecStart={} run{} --tables {} --db {}{}{}{}
 Restart=always
 RestartSec=1
 RestartPreventExitStatus={} {}
@@ -331,12 +344,17 @@ KillMode=mixed
 WantedBy=default.target
 ",
         quote_exe(&u.exe),
-        quote(&u.ledger),
+        if u.ledger.is_empty() {
+            String::new()
+        } else {
+            format!(" --ledger {}", quote(&u.ledger))
+        },
         quote(&u.tables),
         quote(&u.db),
         u.web_port
             .map_or_else(String::new, |p| format!(" --web-port {p}")),
         (u.outputs.as_deref()).map_or_else(String::new, |o| format!(" --outputs {}", quote(o))),
+        (u.github.as_deref()).map_or_else(String::new, |g| format!(" --github {g}")),
         exit::BAD_INPUT,
         exit::BUSY,
     );
@@ -565,6 +583,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     match cmd {
         Cmd::Install {
             ledger,
+            github,
             tables,
             db,
             name,
@@ -574,6 +593,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         } => {
             let opts = Opts {
                 ledger,
+                github,
                 tables,
                 db,
                 every: DEFAULT_EVERY,
@@ -664,7 +684,7 @@ pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Sy
     };
     let paths = (
         exe,
-        completed(&opts.ledger),
+        opts.ledger.as_deref().map_or(Ok(PathBuf::new()), completed),
         completed(&opts.tables),
         db.as_deref().map(completed),
     );
@@ -674,6 +694,7 @@ pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Sy
                 Ok(u) => Some(Unit {
                     web_port: opts.web_port,
                     outputs: outputs.clone(),
+                    github: (opts.github == Github::Gh).then(|| "gh".to_string()),
                     ..u
                 }),
                 Err(errors) => {
@@ -726,7 +747,11 @@ pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Sy
         unit.exe,
         unit.db,
         unit.tables,
-        unit.ledger,
+        if unit.ledger.is_empty() {
+            "沒給（走到假的對外動作那一格會停下說要給）"
+        } else {
+            &unit.ledger
+        },
         unit.outputs.as_deref().unwrap_or("資料檔旁邊")
     ));
     if unit.exe.contains("/target/debug/") || unit.exe.contains("/target/release/") {

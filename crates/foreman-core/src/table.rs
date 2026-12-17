@@ -298,6 +298,8 @@ problem_codes! {
     RejectToUnknown,
     /// `reject_to` 不是前面的格子。
     RejectToNotEarlier,
+    /// `on_fail.back_to` 或 `reject_to` 退回到做了就回不去的格子（動作標了 `one_way`，例如合併）或它前面。
+    BackPastOneWay,
     /// 事實的來源不對：沒寫、兩種都寫、`set_by` 指的不是列了它的程式格子，或別的格子的 `sets` 也列了它。
     FactSourceInvalid,
     /// `sets` 列了沒宣告的事實。
@@ -593,6 +595,8 @@ struct Outline {
     sets: Option<Vec<String>>,
     /// 有沒有寫要交什麼文字或圖。寫了但不是一串字串是 `None`。
     gives: Option<bool>,
+    /// `action` 寫的字（不管是不是程式格子、在不在名單）。
+    action: Option<String>,
 }
 
 impl Outline {
@@ -603,12 +607,14 @@ impl Outline {
             items.map(|s| s.as_str().map(str::to_string)).collect()
         };
         let label = text("id").unwrap_or_default();
+        let action = text("action");
         Outline {
             id: Some(label.clone()).filter(|id| !id.trim().is_empty()),
             label,
             kind: text("kind").filter(|k| KINDS.iter().any(|(name, _)| name == k)),
             sets: step.get("sets").map_or(Some(Vec::new()), names),
             gives: (step.get("gives").map_or(Some(Vec::new()), names)).map(|g| !g.is_empty()),
+            action,
         }
     }
 
@@ -671,6 +677,19 @@ impl Checker<'_> {
     }
 
     /// 第一個 id 原文是這個字的格子在第幾格（從 0 算）。
+    /// 第 `from` 格（含）到第 `upto` 格（不含）之間，做了就回不去的格子（動作標了 `one_way`）的 id。
+    fn one_way_between(&self, from: usize, upto: usize) -> Option<String> {
+        (self.outline.iter().enumerate())
+            .filter(|(k, _)| (from..upto).contains(k))
+            .find(|(_, o)| {
+                o.action
+                    .as_deref()
+                    .and_then(crate::actions::find)
+                    .is_some_and(|a| a.one_way)
+            })
+            .map(|(_, o)| o.label.clone())
+    }
+
     fn find(&self, id: &str) -> Option<usize> {
         self.outline
             .iter()
@@ -1282,7 +1301,15 @@ impl Checker<'_> {
                     );
                     self.add(BackToLater, field, detail);
                 }
-                _ => {}
+                Some(at) => {
+                    if let Some(w) = self.one_way_between(at, i) {
+                        let detail = format!(
+                            "{field} 寫 \"{target}\"，會退回到 {w} 之前（{w} 做了就退不回來，例如合併），只能退回它後面的格"
+                        );
+                        self.add(BackPastOneWay, field, detail);
+                    }
+                }
+                None => {}
             }
         }
         if let Some(n) = max.filter(|n| !(1..=MAX_BACK).contains(n)) {
@@ -1424,7 +1451,15 @@ impl Checker<'_> {
                         format!("reject_to 寫 \"{target}\"，它不在這一格前面，只能退回前面的格");
                     self.add(RejectToNotEarlier, "reject_to", detail);
                 }
-                _ => {}
+                Some(at) => {
+                    if let Some(w) = self.one_way_between(at, i) {
+                        let detail = format!(
+                            "reject_to 寫 \"{target}\"，會退回到 {w} 之前（{w} 做了就退不回來，例如合併），只能退回它後面的格"
+                        );
+                        self.add(BackPastOneWay, "reject_to", detail);
+                    }
+                }
+                None => {}
             }
         }
         Some(Body::Gate {
