@@ -646,3 +646,35 @@ fn going_back_to_open_branch_after_a_half_done_collect_keeps_the_work() {
         "pub fn a() { 實作 }\n"
     );
 }
+
+/// 取回時上層換成的大檔不寫進那份內容：AI 把 `src/` 換成超過 50 MiB 的檔，算出的內容裡 `src` 還是資料夾、不是那個大檔
+/// （直接把 `src` 送進 `add -A` 的話，51 MB 會寫進控制程式那份的 git）。
+#[test]
+fn a_huge_file_in_place_of_a_folder_is_not_stored() {
+    let s = site("dir-to-huge-snap");
+    s.opened(1);
+    let (control, ai) = (s.control(1), s.ai(1));
+    std::fs::remove_dir_all(ai.join("src")).unwrap();
+    std::fs::write(ai.join("src"), vec![b'x'; 50 * 1024 * 1024 + 1]).unwrap();
+    let synced = read_ref(&control, workspace::REF_AI_TREE).unwrap().unwrap();
+    let snap = workspace::snapshot(&control, &ai, &synced).unwrap();
+    assert_eq!(snap.stuck.len(), 1, "{:?}", snap.stuck);
+    let row = sh_git(&control, &["ls-tree", &snap.tree, "src"]);
+    assert!(row.contains(" tree "), "src 該還是資料夾：{row}");
+}
+
+/// 追蹤中、檔名不是 UTF-8 的檔被寫到超過 50 MiB：還原照內容放回，不會靜默略過。
+#[test]
+fn put_back_restores_a_huge_tracked_file_with_an_odd_name() {
+    use std::os::unix::ffi::OsStrExt;
+    let s = site("putback-odd-big");
+    s.opened(1);
+    let (control, ai) = (s.control(1), s.ai(1));
+    let name = std::ffi::OsStr::from_bytes(b"bad\xff.txt");
+    std::fs::write(ai.join(name), "small\n").unwrap();
+    assert_passed(s.act(1, 3, "collect-changes"));
+    let synced = read_ref(&control, workspace::REF_AI_TREE).unwrap().unwrap();
+    std::fs::write(ai.join(name), vec![b'x'; 50 * 1024 * 1024 + 1]).unwrap();
+    put_back(&control, &ai, &synced).unwrap();
+    assert_eq!(std::fs::read(ai.join(name)).unwrap(), b"small\n");
+}

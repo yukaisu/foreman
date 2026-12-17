@@ -391,15 +391,6 @@ pub fn diff_trees(
     Ok(rows)
 }
 
-/// `tree` 裡這個路徑本身（是檔或捷徑）或底下（是資料夾）的每個檔；不在回空的。
-fn files_under(control: &Path, tree: &str, path: &[u8]) -> Result<Vec<Vec<u8>>, String> {
-    Ok(Git::local(control)
-        .args(["ls-tree", "-r", "-z", "--name-only", tree, "--"])
-        .arg(os(path))
-        .run()?
-        .nul_split())
-}
-
 /// `tree` 裡有沒有這個路徑。
 pub fn in_tree(control: &Path, tree: &str, path: &[u8]) -> Result<bool, String> {
     let out = Git::local(control)
@@ -494,19 +485,18 @@ pub fn renew_ai(
 /// 只動跟現在不一樣的檔：沒變的檔時間不動，不會整個重編。
 pub fn put_back(control: &Path, ai: &Path, tree: &str) -> Result<(), String> {
     let now = snapshot(control, ai, tree)?;
-    // 太大的檔沒進暫存清單（清單上還是 `tree` 的內容），下面的合併不會動它：先刪掉，合併完再照清單寫回 `tree` 有的。
-    let mut too_big: Vec<Vec<u8>> = Vec::new();
+    // 太大的檔沒進暫存清單（清單上還是 `tree` 的內容），下面的合併不會動它：先刪掉（擋在資料夾位置上的檔也是），
+    // 合併完再把跟清單不一樣的檔照清單寫回。檔名不是 UTF-8 的刪不到（`path` 是換過字的），交給最後那一步寫回。
+    let mut too_big = false;
     for s in &now.stuck {
         if let Stuck::TooBig { path, .. } = s {
+            too_big = true;
             let full = ai.join(path);
-            // 檔名不是 UTF-8 的找不到（`path` 是換過字的）：當成已刪，新加的由下面的 `clean` 收。
-            match std::fs::remove_file(&full) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(format!("太大的檔 {} 刪不掉：{e}", full.display())),
+            if let Err(e) = std::fs::remove_file(&full)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(format!("太大的檔 {} 刪不掉：{e}", full.display()));
             }
-            // 目標內容裡這個路徑（是檔就那個檔，是資料夾就底下每個檔）照清單寫回：清單上沒變，合併不會補。
-            too_big.extend(files_under(control, tree, path.as_bytes())?);
         }
     }
     // 現在的內容存在暫存清單裡、跟資料夾一致；兩份內容的合併只改差的那些檔。
@@ -522,11 +512,27 @@ pub fn put_back(control: &Path, ai: &Path, tree: &str) -> Result<(), String> {
         })?;
     // 沒被忽略、清單上沒有的（太大的、另開的 repo）清掉；被忽略的留著。
     over(control, ai).args(["clean", "-ffdq"]).run()?;
-    if !too_big.is_empty() {
-        over(control, ai)
-            .args(["checkout-index", "-f", "-q", "-z", "--stdin"])
-            .input(too_big.join(&b'\0'))
-            .run()?;
+    if too_big {
+        // 合併之後清單就是 `tree`；資料夾裡跟清單不一樣的只剩上面那些（被刪掉的、刪不到的），照清單寫回。
+        let refreshed = over(control, ai)
+            .args(["update-index", "-q", "--refresh"])
+            .output()?;
+        if refreshed.code > 1 {
+            return Err(format!(
+                "git update-index 失敗：{}",
+                refreshed.stderr.trim()
+            ));
+        }
+        let differ = over(control, ai)
+            .args(["diff-files", "-z", "--name-only"])
+            .run()?
+            .nul_split();
+        if !differ.is_empty() {
+            over(control, ai)
+                .args(["checkout-index", "-f", "-q", "-z", "--stdin"])
+                .input(differ.join(&b'\0'))
+                .run()?;
+        }
     }
     for s in now.stuck {
         if let Stuck::Special { path } = s {
