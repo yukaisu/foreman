@@ -31,7 +31,9 @@ pub const REF_AI_TREE: &str = "refs/foreman/ai-tree";
 
 /// 超過這個大小（位元組）的檔不帶走，取回那格算不過。50 MiB：GitHub 從這個大小開始警告、100 MiB 直接擋；
 /// 再大的多半是下載的資料、模型、編譯產物。跟第一版取回（`collect.rs` 的 `MAX_COPY_BYTES`）同一個數字。
-pub const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
+pub const MAX_FILE_BYTES: u64 = 50 * MIB;
+
+const MIB: u64 = 1024 * 1024;
 
 /// 二進位檔（圖片、壓縮檔）git 算 0 行，一個算這麼多行：只換一張圖也會送審（使用者 12-17 選甲）。
 pub const BINARY_LINES: u64 = 100;
@@ -163,10 +165,11 @@ impl Stuck {
     /// 給人看的一句。
     pub fn say(&self) -> String {
         match self {
+            // 照 1024 換算：限制寫成「50 MB」，人看到的數字才對得上。
             Stuck::TooBig { path, bytes } => format!(
                 "{path}（{} MB，超過 {} MB）",
-                bytes / 1_000_000,
-                MAX_FILE_BYTES / 1_000_000
+                bytes / MIB,
+                MAX_FILE_BYTES / MIB
             ),
             Stuck::Special { path } => format!("{path}（管道、裝置這類特殊檔）"),
             Stuck::NestedRepo { path } => format!("{path}（裡面另開了一個 git repo）"),
@@ -319,6 +322,7 @@ pub fn ignored_of(control: &Path, ai: &Path, paths: &[Vec<u8>]) -> Result<Vec<Ve
     // 結束碼 1 是「一個都沒被略過」。
     let out = over(control, ai)
         .args(["check-ignore", "-z", "--stdin"])
+        .names()
         .input(input)
         .output()?;
     if out.code > 1 {
@@ -386,6 +390,9 @@ pub fn renew_ai(
         n.push(suffix);
         parent.join(n)
     };
+    // 平常巡查起程式前已經建好（`watch.rs` 的 `prepare_work`）；自己再建一次，不靠別人先做。
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("建不了放 AI 那份的 {}：{e}", parent.display()))?;
     // 先前被砍留下的半份：都是自己的，刪掉。
     remove_prefixed(parent, &with(".new-"))?;
     let fresh = with(&format!(".new-{tag}"));

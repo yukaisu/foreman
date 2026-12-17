@@ -1,0 +1,269 @@
+//! 碰程式碼那三個動作（開資料夾、開分支、取回）的測試共用：造一個使用者的 repo 與它的「遠端」（同一台機器上的一份空 repo，
+//! 用路徑當網址）、組派工單、直接叫動作、把資料夾整個記成指紋比前後。
+//!
+//! 造 repo、查結果用的 git 在測試裡直接叫（`sh_git`），環境跟使用者的全域設定隔開；被測的動作照正式的寫法走 `workspace/git.rs`。
+#![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
+
+use foreman::engine::program::message::{FORMAT, OrderWorkspace, ProgramOrder, ProgramOutcome};
+use foreman::engine::program::workspace::{branch, collect, open};
+use foreman::store::{JobId, Project};
+use foreman::workspace::Places;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// 測試裡直接叫的 git：不讀使用者的全域設定，固定作者。失敗就紅，回標準輸出。
+pub fn sh_git(dir: &Path, args: &[&str]) -> String {
+    let o = Command::new("git")
+        .args([
+            "-c",
+            "user.name=測試",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "init.defaultBranch=main",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "protocol.file.allow=always",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("LC_ALL", "C")
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "git {args:?} 在 {}：{}",
+        dir.display(),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    String::from_utf8(o.stdout).unwrap()
+}
+
+/// 一個場地：使用者的 repo（`user`，有提交與設好的姓名信箱）、它的遠端（`remote`，裸的 repo）、放兩份資料夾的上層。
+pub struct Site {
+    pub dir: PathBuf,
+    pub user: PathBuf,
+    pub remote: PathBuf,
+    pub places: Places,
+}
+
+/// 造場地。使用者的 repo 有 `README.md`、`src/lib.rs`、`.gitignore`（略過 `target/`）、可執行的 `run.sh`，
+/// 推上遠端的 `main`。
+pub fn site(name: &str) -> Site {
+    let dir = std::env::temp_dir().join(format!("foreman-ws-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let remote = dir.join("remote.git");
+    std::fs::create_dir_all(&remote).unwrap();
+    sh_git(&remote, &["init", "-q", "--bare"]);
+    let user = dir.join("user");
+    std::fs::create_dir_all(user.join("src")).unwrap();
+    std::fs::write(user.join("README.md"), "示範 repo\n").unwrap();
+    std::fs::write(user.join("src/lib.rs"), "pub fn a() {}\n").unwrap();
+    std::fs::write(user.join(".gitignore"), "target/\n").unwrap();
+    write_exec(&user.join("run.sh"), "#!/bin/sh\necho hi\n");
+    sh_git(&user, &["init", "-q"]);
+    sh_git(&user, &["config", "user.name", "使用者"]);
+    sh_git(&user, &["config", "user.email", "me@example.com"]);
+    sh_git(&user, &["add", "-A"]);
+    sh_git(&user, &["commit", "-q", "-m", "第一顆"]);
+    sh_git(&user, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    sh_git(&user, &["push", "-q", "origin", "main"]);
+    let places = Places::beside_work(&dir.join("db-work"));
+    Site {
+        dir,
+        user,
+        remote,
+        places,
+    }
+}
+
+pub fn write_exec(path: &Path, text: &str) {
+    std::fs::write(path, text).unwrap();
+    let mut p = std::fs::metadata(path).unwrap().permissions();
+    p.set_mode(0o755);
+    std::fs::set_permissions(path, p).unwrap();
+}
+
+impl Site {
+    pub fn project(&self) -> Project {
+        Project {
+            name: "demo".to_string(),
+            path: self.user.to_str().unwrap().to_string(),
+            remote: Some(self.remote.to_str().unwrap().to_string()),
+            branch: "main".to_string(),
+            checks: None,
+        }
+    }
+
+    pub fn ai(&self, job: JobId) -> PathBuf {
+        self.places.ai(job)
+    }
+
+    pub fn control(&self, job: JobId) -> PathBuf {
+        self.places.control(job)
+    }
+
+    /// 一張派工單：`action` 是三個動作之一，`run` 是執行編號（換編號＝被砍後重派）。
+    pub fn order(&self, job: JobId, run: u64, action: &str) -> ProgramOrder {
+        ProgramOrder {
+            format: FORMAT,
+            job,
+            run,
+            step_name: action.to_string(),
+            entry: 1,
+            key: format!("{job}:{action}:1"),
+            action: action.to_string(),
+            script: None,
+            checks: Vec::new(),
+            only: Vec::new(),
+            // 2026-12-17 中午（台北時間）：分支名是 foreman/1217-<工作>。
+            started_at: 1_797_480_000_000,
+            deadline: None,
+            sets: if action == "collect-changes" {
+                vec!["changed_lines".to_string()]
+            } else {
+                Vec::new()
+            },
+            beat_every_ms: None,
+            workspace: Some(OrderWorkspace {
+                project: self.project(),
+                ai: self.ai(job),
+                control: self.control(job),
+                title: format!("工作 {job} 的標題"),
+            }),
+        }
+    }
+
+    /// 直接叫一個動作做完（中間不砍）。
+    pub fn act(&self, job: JobId, run: u64, action: &str) -> ProgramOutcome {
+        let order = self.order(job, run, action);
+        act_with(&order, &mut |_| Ok(())).unwrap_or_else(|e| panic!("{action} 出錯：{e}"))
+    }
+
+    /// 開資料夾、開分支都做完。
+    pub fn opened(&self, job: JobId) {
+        assert_passed(self.act(job, 1, "open-workspace"));
+        assert_passed(self.act(job, 2, "open-branch"));
+    }
+
+    /// 控制程式那份工作分支上的提交數（從主分支分岔起算）。
+    pub fn commits(&self, job: JobId) -> usize {
+        let out = sh_git(
+            &self.control(job),
+            &["rev-list", "--count", "origin/main..HEAD"],
+        );
+        out.trim().parse().unwrap()
+    }
+
+    /// 控制程式那份工作分支上最新那顆的檔案清單：路徑 → (模式, 內容)。
+    pub fn branch_files(&self, job: JobId) -> BTreeMap<String, (String, String)> {
+        let control = self.control(job);
+        let list = sh_git(&control, &["ls-tree", "-r", "-z", "HEAD"]);
+        let mut out = BTreeMap::new();
+        for row in list.split('\0').filter(|r| !r.is_empty()) {
+            let (meta, path) = row.split_once('\t').unwrap();
+            let parts: Vec<&str> = meta.split(' ').collect();
+            let content = sh_git(&control, &["cat-file", "-p", parts[2]]);
+            out.insert(path.to_string(), (parts[0].to_string(), content));
+        }
+        out
+    }
+}
+
+pub fn act_with(
+    order: &ProgramOrder,
+    mark: &mut dyn FnMut(&str) -> Result<(), String>,
+) -> Result<ProgramOutcome, String> {
+    match order.action.as_str() {
+        "open-workspace" => open::run(order, mark),
+        "open-branch" => branch::run(order, mark),
+        "collect-changes" => collect::run(order, mark),
+        other => panic!("不認得的動作 {other}"),
+    }
+}
+
+pub fn assert_passed(o: ProgramOutcome) {
+    assert!(matches!(o, ProgramOutcome::Passed { .. }), "該過：{o:?}");
+}
+
+/// 「沒做完」的原因；不是沒做完就紅。
+pub fn broken(o: ProgramOutcome) -> String {
+    match o {
+        ProgramOutcome::Broken { reason } => reason,
+        other => panic!("該是沒做完：{other:?}"),
+    }
+}
+
+/// 「不過」的原因；不是不過就紅。
+pub fn failed(o: ProgramOutcome) -> String {
+    match o {
+        ProgramOutcome::Failed { reason } => reason,
+        other => panic!("該是不過：{other:?}"),
+    }
+}
+
+/// 取回交的改了幾行。
+pub fn lines_of(o: &ProgramOutcome) -> i64 {
+    match o {
+        ProgramOutcome::Passed { facts } => match facts.get("changed_lines") {
+            Some(foreman_core::table::Value::Int(n)) => *n,
+            other => panic!("取回沒交改了幾行：{other:?}"),
+        },
+        other => panic!("取回該過：{other:?}"),
+    }
+}
+
+/// 整個資料夾（含 `.git`）每一項的指紋：路徑 → 種類、權限、內容雜湊（捷徑記指到哪）。比前後就知道動過沒。
+pub fn fingerprint(root: &Path) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let mut todo = vec![root.to_path_buf()];
+    while let Some(dir) = todo.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let rel = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            let mode = meta.mode() & 0o7777;
+            let what = if meta.file_type().is_symlink() {
+                format!("捷徑→{}", std::fs::read_link(&path).unwrap().display())
+            } else if meta.is_dir() {
+                todo.push(path.clone());
+                format!("資料夾 {mode:o}")
+            } else {
+                let hash: String = Sha256::digest(std::fs::read(&path).unwrap())
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                format!("檔 {mode:o} {hash}")
+            };
+            out.insert(rel, what);
+        }
+    }
+    out
+}
+
+/// 資料夾裡（不含 `.git` 與 `target/`）的一般檔：路徑 → 內容。
+pub fn files(root: &Path) -> BTreeMap<String, String> {
+    fingerprint(root)
+        .into_iter()
+        .filter(|(p, what)| {
+            !(p == ".git" || p.starts_with(".git/") || p.starts_with("target")) && what.starts_with("檔")
+        })
+        .map(|(p, _)| {
+            let text = String::from_utf8_lossy(&std::fs::read(root.join(&p)).unwrap()).into_owned();
+            (p, text)
+        })
+        .collect()
+}

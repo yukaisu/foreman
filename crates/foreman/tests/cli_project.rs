@@ -1,0 +1,268 @@
+//! `foreman project set／list` 整支跑起來：印什麼、結束碼是幾、資料檔裡記了什麼；工人起的 AI 下這個指令不收；
+//! 控制程式開著時一樣登記得進去（走指令通道）。
+//!
+//! 邊界：真的起編好的執行檔，repo 是這支測試在暫存資料夾自己造的（`git init`、一個提交、一份「遠端」）。
+//! 每次起執行檔都把 `HOME`、`XDG_DATA_HOME` 指到暫存資料夾，碰不到使用者真的資料檔。
+//! 造 repo 用的 git 在測試裡直接叫（測的是 foreman 讀不讀得對，不是怎麼造 repo）。
+//! 保護不到：開資料夾那格照登記的內容找 repo（tests/workspace_git.rs、workspace_flow.rs）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod store_common;
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+use store_common::temp_dir;
+
+struct Out {
+    code: Option<i32>,
+    out: String,
+    err: String,
+}
+
+/// 在 `dir` 跑 git（造測試用的 repo），失敗就紅。
+fn git(dir: &Path, args: &[&str]) {
+    let o = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "git {args:?}：{}", String::from_utf8_lossy(&o.stderr));
+}
+
+struct Site {
+    dir: PathBuf,
+    db: PathBuf,
+    /// 使用者的 repo：從 `origin`（同一個暫存資料夾裡的一份空 repo）複製來，有 `origin/HEAD`。
+    repo: PathBuf,
+    /// 沒有遠端、只有本機主分支的 repo。
+    alone: PathBuf,
+}
+
+fn site(name: &str) -> Site {
+    let dir = temp_dir(&format!("cli-project-{name}"));
+    let origin = dir.join("origin.git");
+    std::fs::create_dir_all(&origin).unwrap();
+    git(&origin, &["init", "-q", "--bare"]);
+    let seed = dir.join("seed");
+    std::fs::create_dir_all(seed.join("scripts")).unwrap();
+    std::fs::write(seed.join("README.md"), "示範\n").unwrap();
+    std::fs::write(seed.join("scripts/check.sh"), "#!/bin/sh\n").unwrap();
+    git(&seed, &["init", "-q"]);
+    git(&seed, &["add", "-A"]);
+    git(&seed, &["commit", "-q", "-m", "第一顆"]);
+    git(&seed, &["push", "-q", origin.to_str().unwrap(), "main"]);
+    git(&dir, &["clone", "-q", origin.to_str().unwrap(), "repo"]);
+    let alone = dir.join("alone");
+    std::fs::create_dir_all(&alone).unwrap();
+    std::fs::write(alone.join("a.txt"), "a\n").unwrap();
+    git(&alone, &["init", "-q", "-b", "trunk"]);
+    git(&alone, &["add", "-A"]);
+    git(&alone, &["commit", "-q", "-m", "一"]);
+    Site {
+        db: dir.join("f.db"),
+        repo: dir.join("repo").canonicalize().unwrap(),
+        alone: alone.canonicalize().unwrap(),
+        dir,
+    }
+}
+
+impl Site {
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_foreman"));
+        cmd.args(args)
+            .arg("--db")
+            .arg(&self.db)
+            .env("HOME", &self.dir)
+            .env("XDG_DATA_HOME", &self.dir)
+            .env_remove("FOREMAN_JOB")
+            .env_remove("FOREMAN_RUN")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd
+    }
+
+    fn run(&self, args: &[&str]) -> Out {
+        out(self.command(args))
+    }
+
+    fn rows(&self) -> Vec<String> {
+        let conn = rusqlite::Connection::open(&self.db).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT name, path, IFNULL(remote, '空'), branch, IFNULL(checks, '空') FROM projects ORDER BY name")
+            .unwrap();
+        stmt.query_map([], |r| {
+            Ok((0..5)
+                .map(|i| r.get::<_, String>(i).unwrap())
+                .collect::<Vec<_>>()
+                .join("|"))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+    }
+}
+
+fn out(mut cmd: Command) -> Out {
+    let o = cmd.output().unwrap();
+    Out {
+        code: o.status.code(),
+        out: String::from_utf8(o.stdout).unwrap(),
+        err: String::from_utf8(o.stderr).unwrap(),
+    }
+}
+
+#[test]
+fn set_reads_branch_and_remote_from_the_repo_and_list_shows_it() {
+    let s = site("set");
+    let repo = s.repo.to_str().unwrap();
+    let o = s.run(&["project", "set", "demo", "--path", repo, "--checks", "scripts/check.sh"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let origin = s.dir.join("origin.git");
+    let origin = origin.to_str().unwrap();
+    assert_eq!(
+        o.out,
+        format!("登記好了：demo　repo {repo}，主分支 main，遠端 {origin}\n檢查腳本：scripts/check.sh\n")
+    );
+    assert_eq!(s.rows(), [format!("demo|{repo}|{origin}|main|scripts/check.sh")]);
+
+    // 同名的再登記一次是換掉：不用遠端、主分支自己給。
+    let alone = s.alone.to_str().unwrap();
+    let o = s.run(&["project", "set", "demo", "--path", alone, "--local", "--branch", "trunk"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert_eq!(o.out, format!("登記好了：demo　repo {alone}，主分支 trunk，遠端 沒有（只用本機）\n"));
+    let o = s.run(&["project", "set", "other", "--path", repo, "--remote", "https://example.com/o.git"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert_eq!(
+        s.rows(),
+        [
+            format!("demo|{alone}|空|trunk|空"),
+            format!("other|{repo}|https://example.com/o.git|main|空"),
+        ]
+    );
+    let o = s.run(&["project", "list"]);
+    assert_eq!(o.code, Some(0), "{}", o.err);
+    assert_eq!(
+        o.out,
+        format!(
+            "demo　repo {alone}，主分支 trunk，遠端 沒有（只用本機），檢查腳本 步驟表那份\n\
+             other　repo {repo}，主分支 main，遠端 https://example.com/o.git，檢查腳本 步驟表那份\n"
+        )
+    );
+}
+
+#[test]
+fn list_before_anything_is_registered_says_so() {
+    let s = site("empty");
+    let o = s.run(&["project", "list"]);
+    assert_eq!((o.code, o.out.as_str()), (Some(0), "還沒登記任何專案（資料檔還沒建）\n"), "{}", o.err);
+}
+
+#[test]
+fn every_problem_is_printed_at_once_and_nothing_is_written() {
+    let s = site("bad");
+    let sub = s.repo.join("scripts");
+    // 不是最上層、主分支不存在、檢查腳本跑出 repo 外：三處一起印。
+    let o = s.run(&[
+        "project",
+        "set",
+        "demo",
+        "--path",
+        sub.to_str().unwrap(),
+        "--branch",
+        "nope",
+        "--checks",
+        "../../f.db",
+    ]);
+    assert_eq!(o.code, Some(2), "{}", o.out);
+    let lines: Vec<&str> = o.err.lines().collect();
+    assert_eq!(lines.len(), 3, "{}", o.err);
+    assert!(lines[0].contains("不是 repo 的最上層"), "{}", o.err);
+    assert!(lines[1].contains("repo 裡沒有分支 nope"), "{}", o.err);
+    assert!(lines[2].contains("檢查腳本 ../../f.db 不在 repo 裡"), "{}", o.err);
+
+    // 沒有 origin/HEAD 又沒給 --branch：要求給。
+    let o = s.run(&["project", "set", "demo", "--path", s.alone.to_str().unwrap()]);
+    assert_eq!(o.code, Some(2));
+    assert!(o.err.contains("讀不到主分支（origin/HEAD 沒設）：加 --branch"), "{}", o.err);
+    // 不是 repo。
+    let plain = s.dir.join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    let o = s.run(&["project", "set", "demo", "--path", plain.to_str().unwrap(), "--branch", "main"]);
+    assert_eq!(o.code, Some(2));
+    assert!(o.err.contains("不是 git repo"), "{}", o.err);
+    // 參數本身不對：印用法。
+    let o = s.run(&["project", "set", "--path", s.repo.to_str().unwrap(), "--remote", "x", "--local"]);
+    assert_eq!(o.code, Some(2));
+    assert!(o.err.contains("project set 後面要接專案名"), "{}", o.err);
+    assert!(o.err.contains("--remote 與 --local 只能給一個"), "{}", o.err);
+    assert!(!s.db.exists() || s.rows().is_empty(), "不該寫進任何一筆");
+}
+
+#[test]
+fn ai_started_by_a_worker_cannot_register_a_project() {
+    let s = site("ai");
+    for var in ["FOREMAN_JOB", "FOREMAN_RUN"] {
+        let mut cmd = s.command(&["project", "set", "demo", "--path", s.repo.to_str().unwrap()]);
+        cmd.env(var, "3");
+        let o = out(cmd);
+        assert_eq!(o.code, Some(2), "{var}：{}", o.out);
+        assert!(o.err.contains(&format!("環境裡有 {var}")), "{}", o.err);
+    }
+    assert!(!s.db.exists() || s.rows().is_empty(), "AI 下的不該寫進去");
+    // 列出來看不受限制。
+    let mut cmd = s.command(&["project", "list"]);
+    cmd.env("FOREMAN_JOB", "3");
+    assert_eq!(out(cmd).code, Some(0));
+}
+
+/// 起好的控制程式；測試中途失敗也一定收掉。
+struct Daemon(Child);
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn set_goes_through_the_inbox_while_the_control_program_runs() {
+    let s = site("inbox");
+    std::fs::create_dir_all(s.dir.join("t")).unwrap();
+    // 控制程式要資料檔已經在：先在它沒開時登記一個。
+    let alone = s.alone.to_str().unwrap();
+    let o = s.run(&["project", "set", "first", "--path", alone, "--branch", "trunk"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let log = s.dir.join("run.out");
+    let ledger = s.dir.join("ledger");
+    let tables = s.dir.join("t");
+    let mut cmd = s.command(&[
+        "run",
+        "--every",
+        "100",
+        "--ledger",
+        ledger.to_str().unwrap(),
+        "--tables",
+        tables.to_str().unwrap(),
+    ]);
+    cmd.stdout(Stdio::from(std::fs::File::create(&log).unwrap()));
+    let _daemon = Daemon(cmd.spawn().unwrap());
+    let start = Instant::now();
+    while !std::fs::read_to_string(&log).unwrap_or_default().contains("指令通道：") {
+        assert!(start.elapsed() < Duration::from_secs(10), "控制程式 10 秒還沒開好通道");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let repo = s.repo.to_str().unwrap();
+    let o = s.run(&["project", "set", "demo", "--path", repo]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(o.out.starts_with("登記好了：demo"), "{}", o.out);
+    let o = s.run(&["project", "list"]);
+    let lines: Vec<&str> = o.out.lines().collect();
+    assert_eq!(lines.len(), 2, "{}{}", o.out, o.err);
+    assert!(lines[0].starts_with(&format!("demo　repo {repo}，主分支 main")), "{}", o.out);
+    assert!(lines[1].starts_with(&format!("first　repo {alone}，主分支 trunk")), "{}", o.out);
+}

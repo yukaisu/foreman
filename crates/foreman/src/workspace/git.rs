@@ -62,6 +62,8 @@ enum Kind {
 /// 一個還沒跑的 git 指令。
 pub struct Cmd {
     kind: Kind,
+    /// 帶 `--literal-pathspecs`（本機的預設帶）。`check-ignore` 收的是檔名不是路徑規則，帶了會整個失敗，用 `names` 拿掉。
+    literal: bool,
     cwd: PathBuf,
     args: Vec<OsString>,
     env: Vec<(OsString, OsString)>,
@@ -116,6 +118,7 @@ impl Cmd {
     fn new(kind: Kind, cwd: &Path) -> Cmd {
         Cmd {
             kind,
+            literal: kind == Kind::Local,
             cwd: cwd.to_path_buf(),
             args: Vec::new(),
             env: Vec::new(),
@@ -163,6 +166,13 @@ impl Cmd {
             input.push(0);
         }
         self.input = Some(input);
+        self
+    }
+
+    /// 這個指令收的是檔名、不是路徑規則（`check-ignore`）：不帶 `--literal-pathspecs`（帶了 git 會拒絕）。
+    /// 檔名本來就照字面讀，`[`、`*` 不會被當成萬用字元。
+    pub fn names(mut self) -> Cmd {
+        self.literal = false;
         self
     }
 
@@ -244,7 +254,7 @@ impl Cmd {
             cmd.arg("-c").arg(c);
         }
         // 本機的一律照字面讀路徑：檔名裡的 `[`、`*`、開頭的 `:` 都當普通字。
-        if matches!(self.kind, Kind::Local) {
+        if self.literal {
             cmd.arg("--literal-pathspecs");
         }
         cmd.args(&self.args);
