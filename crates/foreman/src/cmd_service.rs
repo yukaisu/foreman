@@ -13,6 +13,10 @@
 //! - 系統指令失敗時不讀錯誤文字（換語言、換版本會變），再問一次狀態判斷是不是其實已經達成；
 //!   沒達成才印原文、回 2，不重試（是人下的指令，印原文讓他重下）。`daemon-reload` 例外：失敗直接回錯，
 //!   沒 reload 時問到的狀態判不準。
+//! - `--ai claude`：服務叫真的 Claude Code。系統起的服務拿不到你終端機的 PATH（`systemctl --user show-environment`
+//!   沒有 `~/.local/bin`），所以裝的當下把終端機的 PATH（只留絕對路徑、去掉重複）寫進服務檔的 `Environment=`；
+//!   之後新裝的工具放在新資料夾，要重跑一次 `service install`。裝之前另查：有給 7 天那道擋（`--ai-path-prepend`）、
+//!   PATH 找得到 `claude`、這個資料檔有驗過能用的版本（沒有就印先驗的那行指令，不在裝的時候順便驗）。
 //! - 起了之後看 3 秒：中途停了、等著被系統重起、或系統已經重起過，就照實說「沒起來」和結束碼、回 1，服務檔留著。
 //!   系統回「起不了」、但這次真的起過時也看（控制程式起來馬上結束時系統可能先回失敗，見 `start_and_watch`）。
 //!
@@ -23,7 +27,8 @@
 //! - 不加看狀態、看紀錄的子指令：系統的 `systemctl --user status`、`journalctl --user -u` 就有。
 //! - 只查服務檔放的兩處（設定資料夾、`--runtime` 那處），系統其他放服務檔的位置不查。
 
-use crate::cmd_run::{self, Ai, DEFAULT_EVERY, Github, Opts};
+use crate::claude_versions::{self, Action, Detector, Paths};
+use crate::cmd_run::{self, Ai, Chosen, DEFAULT_EVERY, Github, Opts};
 use crate::cmd_table::say;
 use crate::exit;
 use foreman_core::snapshot::fingerprint;
@@ -65,6 +70,8 @@ pub enum Cmd {
         runtime: bool,
         web_port: Option<u16>,
         outputs: Option<PathBuf>,
+        ai: Ai,
+        prepend: Option<PathBuf>,
     },
     Remove {
         name: String,
@@ -88,6 +95,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
     };
     let (mut ledger, mut tables, mut db, mut name) = (None, None, None, None);
     let (mut web_port, mut outputs, mut github) = (None, None, None);
+    let (mut ai, mut prepend) = (None, None);
     let mut runtime = false;
     let mut errors = Vec::new();
     let mut it = rest.iter().peekable();
@@ -108,6 +116,8 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
             ("--web-port", true) => &mut web_port,
             ("--outputs", true) => &mut outputs,
             ("--github", true) => &mut github,
+            ("--ai", true) => &mut ai,
+            ("--ai-path-prepend", true) => &mut prepend,
             (other, _) => {
                 errors.push(format!("不認得的參數：{other}"));
                 continue;
@@ -146,10 +156,19 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
             None
         }
     };
+    let ai = match ai.as_ref().map(|v| v.to_string_lossy()) {
+        None => Some(Ai::Fake),
+        Some(v) if v == "fake" => Some(Ai::Fake),
+        Some(v) if v == "claude" => Some(Ai::Claude),
+        Some(v) => {
+            errors.push(format!("--ai 只收 fake 或 claude，給的是 {v}"));
+            None
+        }
+    };
     let web_port =
         web_port.and_then(|v| cmd_run::parse_port(&v).map_err(|why| errors.push(why)).ok());
-    match (tables, github) {
-        (Some(tables), Some(github)) if errors.is_empty() => Ok(Cmd::Install {
+    match (tables, github, ai) {
+        (Some(tables), Some(github), Some(ai)) if errors.is_empty() => Ok(Cmd::Install {
             ledger: ledger.map(PathBuf::from),
             github,
             tables: tables.into(),
@@ -158,6 +177,8 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
             runtime,
             web_port,
             outputs: outputs.map(PathBuf::from),
+            ai,
+            prepend: prepend.map(PathBuf::from),
         }),
         _ => Err(errors),
     }
@@ -198,6 +219,8 @@ pub struct Places {
     pub config: Option<PathBuf>,
     /// 家目錄（`HOME`）：`--outputs` 沒給時產出放 `<家目錄>/workspace/foreman-outputs`（`DEFAULT_OUTPUTS`）。
     pub home: Option<PathBuf>,
+    /// 裝的當下的 PATH：`--ai claude` 時照它找 `claude`、整串抄進服務檔。
+    pub path: Option<OsString>,
 }
 
 /// `service install` 沒給 `--outputs` 時，產出放家目錄底下這裡（使用者 12-17 待決定「給你看的產出放哪」預設甲：
@@ -219,15 +242,19 @@ impl Places {
             runtime: absolute(runtime_dir).map(|r| r.join("systemd/user")),
             config,
             home: absolute(home),
+            path: None,
         }
     }
 
     fn process() -> Places {
-        Places::from_env(
-            std::env::var_os("XDG_RUNTIME_DIR"),
-            std::env::var_os("XDG_CONFIG_HOME"),
-            std::env::var_os("HOME"),
-        )
+        Places {
+            path: std::env::var_os("PATH"),
+            ..Places::from_env(
+                std::env::var_os("XDG_RUNTIME_DIR"),
+                std::env::var_os("XDG_CONFIG_HOME"),
+                std::env::var_os("HOME"),
+            )
+        }
     }
 
     /// 這次要用的那處與另一處。要用的那處找不到回錯。
@@ -261,6 +288,38 @@ pub struct Unit {
     pub outputs: Option<String>,
     /// 叫真的 `gh` 時是 `Some("gh")`，`new` 之後再填；空的不寫進服務檔（預設假的）。
     pub github: Option<String>,
+    /// 叫真的 Claude Code 時的設定，`new` 之後再填；`None` 是假 AI（服務檔不帶 `--ai`、不寫 PATH）。
+    pub ai: Option<UnitAi>,
+}
+
+/// 服務叫真的 Claude Code：7 天那道擋的資料夾（`--ai-path-prepend`）與抄進服務檔的 PATH（`path_text` 驗過）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnitAi {
+    pub prepend: String,
+    pub path: String,
+}
+
+/// 裝的當下的 PATH 轉成寫進服務檔的那串：只留絕對路徑的那幾項（跟 `run` 找 `claude` 同一套：系統起的服務在另一個
+/// 資料夾，相對路徑對不上）、去掉重複（留第一次出現的）。不是 UTF-8、有換行或控制字元的整個回錯（服務檔一行一個設定）。
+/// 回（那串, 幾個資料夾）。
+pub fn path_text(path: Option<&std::ffi::OsStr>) -> Result<(String, usize), String> {
+    let path = path.unwrap_or_default();
+    let Some(text) = path.to_str() else {
+        return Err("PATH 不是 UTF-8，服務檔寫不進去".to_string());
+    };
+    if text.chars().any(char::is_control) {
+        return Err(format!("PATH 有換行或控制字元，服務檔寫不進去：{text:?}"));
+    }
+    let mut kept: Vec<&str> = Vec::new();
+    for dir in text.split(':') {
+        if dir.starts_with('/') && !kept.contains(&dir) {
+            kept.push(dir);
+        }
+    }
+    if kept.is_empty() {
+        return Err("PATH 裡沒有任何絕對路徑的資料夾，服務找不到 claude".to_string());
+    }
+    Ok((kept.join(":"), kept.len()))
 }
 
 /// `--outputs` 的完整路徑轉成寫進服務檔的文字：不是 UTF-8、有換行或控制字元的回錯（跟 `Unit::new` 同一套）。
@@ -306,6 +365,7 @@ impl Unit {
             web_port: None,
             outputs: None,
             github: None,
+            ai: None,
         };
         if unit.exe.contains(['\\', '"', '\'']) {
             errors.push(format!(
@@ -324,8 +384,9 @@ impl Unit {
 /// 服務檔的全文：標記行（含其餘內容的指紋）加上設定。
 ///
 /// - `Type=exec`：程式真的執行起來 `start` 才回成功，執行檔不在時 `start` 直接失敗。
+/// - `Environment="PATH=…"`：叫真的 Claude Code 才有（見檔頭）。
 /// - `Restart=always`＋`RestartPreventExitStatus`：用 `systemctl stop` 叫停的不起；參數或檔案錯了、
-///   另一支在寫的不起（重起結果一樣）；其他（被砍、當掉、寫資料檔的那一半停了、自己以 0 結束）1 秒後起。
+///   另一支在寫的不起（重起結果一樣）、沒有驗過能用的 Claude Code 不起（重起會先在前景驗、要用額度，交給人）；其他（被砍、當掉、寫資料檔的那一半停了、自己以 0 結束）1 秒後起。
 /// - `KillMode=mixed`：停服務時停止訊號只送給控制程式本身（做完這一輪再停），逾時才整組強制砍。
 pub fn unit_text(u: &Unit) -> String {
     let body = format!(
@@ -335,10 +396,10 @@ StartLimitIntervalSec={START_LIMIT_SEC}
 StartLimitBurst={START_LIMIT_BURST}
 [Service]
 Type=exec
-ExecStart={} run{} --tables {} --db {}{}{}{}
-Restart=always
+ExecStart={} run{} --tables {} --db {}{}{}{}{}
+{}Restart=always
 RestartSec=1
-RestartPreventExitStatus={} {}
+RestartPreventExitStatus={} {} {}
 KillMode=mixed
 [Install]
 WantedBy=default.target
@@ -355,8 +416,17 @@ WantedBy=default.target
             .map_or_else(String::new, |p| format!(" --web-port {p}")),
         (u.outputs.as_deref()).map_or_else(String::new, |o| format!(" --outputs {}", quote(o))),
         (u.github.as_deref()).map_or_else(String::new, |g| format!(" --github {g}")),
+        (u.ai.as_ref()).map_or_else(String::new, |a| format!(
+            " --ai claude --ai-path-prepend {}",
+            quote(&a.prepend)
+        )),
+        (u.ai.as_ref()).map_or_else(String::new, |a| format!(
+            "Environment={}\n",
+            quote_env(&format!("PATH={}", a.path))
+        )),
         exit::BAD_INPUT,
         exit::BUSY,
+        exit::CLAUDE_UNTESTED,
     );
     format!("{MARK_HEAD}{}{MARK_TAIL}\n{body}", mark_of(&body))
 }
@@ -370,6 +440,24 @@ fn mark_of(body: &str) -> String {
 /// （寫成 `$$` 會照字面找 `$$`），`\`、`"`、`'` 跳脫了也不收（`Unit::new` 先擋）。
 pub fn quote_exe(s: &str) -> String {
     format!("\"{}\"", s.replace('%', "%%"))
+}
+
+/// 一個 `名字=值` 寫進 `Environment=`：雙引號包起來，`\`、`"` 跳脫，`%` 寫成 `%%`，`$` 照原樣
+/// （`Environment=` 不展開環境變數，寫成 `$$` 會變成兩個字）。不用 `quote`：它把 `$` 寫成 `$$`。
+/// systemd 255 實測：`Environment="X=a$b%%c\"d"` 讀出 `a$b%c"d`。
+pub fn quote_env(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '%' => out.push_str("%%"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// 一個參數寫進 `ExecStart`：雙引號包起來，裡面 `\`、`"` 照 systemd 命令列的規則跳脫，
@@ -590,6 +678,8 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             runtime,
             web_port,
             outputs,
+            ai,
+            prepend,
         } => {
             let opts = Opts {
                 ledger,
@@ -597,9 +687,9 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                 tables,
                 db,
                 every: DEFAULT_EVERY,
-                // 服務檔不帶 --ai，起來的是假 AI；服務要叫真的 Claude Code 時 PATH 怎麼給另外定。
-                ai: Ai::Fake,
-                prepend: None,
+                // 沒給 --ai 是假 AI；--ai claude 時 PATH 在 install 抄進服務檔。
+                ai,
+                prepend,
                 claude_every: crate::claude_keeper::EVERY_MS,
                 web_port,
                 outputs,
@@ -682,6 +772,14 @@ pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Sy
             None
         }
     };
+    // 叫真的 Claude Code：擋、PATH、驗過的版本（見 `ai_setup`）。
+    let ai = match ai_setup(opts, places, db.as_deref()) {
+        Ok(ai) => ai,
+        Err(errors) => {
+            problems.extend(errors.into_iter().map(|e| (exit::BAD_INPUT, e)));
+            None
+        }
+    };
     let paths = (
         exe,
         opts.ledger.as_deref().map_or(Ok(PathBuf::new()), completed),
@@ -695,6 +793,7 @@ pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Sy
                     web_port: opts.web_port,
                     outputs: outputs.clone(),
                     github: (opts.github == Github::Gh).then(|| "gh".to_string()),
+                    ai: ai.as_ref().map(|a| a.unit.clone()),
                     ..u
                 }),
                 Err(errors) => {
@@ -754,6 +853,13 @@ pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Sy
         },
         unit.outputs.as_deref().unwrap_or("資料檔旁邊")
     ));
+    say(&match &ai {
+        None => "  AI：假的（測試用，不花額度）；要叫真的 Claude Code 加 --ai claude".to_string(),
+        Some(a) => format!(
+            "  AI：真的 Claude Code，驗過的 {}；PATH 照你現在的終端機（{} 個資料夾），之後新裝的工具放在新資料夾要重裝一次",
+            a.version, a.dirs
+        ),
+    });
     if unit.exe.contains("/target/debug/") || unit.exe.contains("/target/release/") {
         say(
             "提醒：這份程式在建置資料夾（target/）裡，資料夾刪掉服務就起不來；正式用先 cargo install 再裝",
@@ -790,6 +896,99 @@ pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Sy
             ));
             exit::NOT_DONE
         }
+    }
+}
+
+/// `--ai claude` 裝之前查到的：寫進服務檔的那份、驗過的版本、PATH 幾個資料夾。
+struct AiSetup {
+    unit: UnitAi,
+    version: String,
+    dirs: usize,
+}
+
+/// `--ai claude` 時查三件事，錯一起回（不寫服務檔）；假 AI 回 `None`。
+/// 1. 有給 7 天那道擋（`--ai-path-prepend`）：沒給的話控制程式照開、AI 一格都不起，裝了也白裝。
+/// 2. 裝的當下的 PATH 找得到 `claude`（跟 `run` 同一套找法），而且寫得進服務檔（`path_text`）。
+/// 3. 這個資料檔有驗過、能用的版本（`claude_versions::decide` 回用它、繼續用舊的、退回）：沒有的話服務一起來就要先在
+///    前景驗約 3 分鐘、驗不過以 78 結束，所以裝之前擋下、印先驗的那行。不在裝的時候順便驗：驗到一半沒過時服務檔要不要留下說不清。
+fn ai_setup(
+    opts: &Opts,
+    places: &Places,
+    db: Option<&Path>,
+) -> Result<Option<AiSetup>, Vec<String>> {
+    if opts.ai == Ai::Fake {
+        return Ok(None);
+    }
+    let mut errors = Vec::new();
+    let prepend = match crate::cmd_claude_check::check_prepend(opts.prepend.as_deref()) {
+        Ok(Some(p)) => Some(p),
+        Ok(None) => {
+            errors.push(format!(
+                "--ai claude 要給 --ai-path-prepend <資料夾>：{}",
+                crate::cmd_claude_check::NO_PREPEND
+            ));
+            None
+        }
+        Err(why) => {
+            errors.push(why);
+            None
+        }
+    };
+    let path = path_text(places.path.as_deref())
+        .map_err(|why| errors.push(why))
+        .ok();
+    let program = match cmd_run::choose(Ai::Claude, places.path.clone()) {
+        Ok(Chosen::Claude { program, .. }) => Some(program),
+        Ok(Chosen::Fake) => None,
+        Err(why) => {
+            errors.push(why);
+            None
+        }
+    };
+    let version = match (&program, db) {
+        (Some(program), Some(db)) => verified(Path::new(program), db, prepend.as_deref())
+            .map_err(|why| errors.push(why))
+            .ok(),
+        _ => None,
+    };
+    match (prepend, path, version) {
+        (Some(prepend), Some((path, dirs)), Some(version)) if errors.is_empty() => {
+            Ok(Some(AiSetup {
+                unit: UnitAi { prepend, path },
+                version,
+                dirs,
+            }))
+        }
+        _ => Err(errors),
+    }
+}
+
+/// 這個資料檔有沒有驗過、能用的 Claude Code（照開場同一張判斷表）；有回會用的那版，沒有回給人看的一句話。
+fn verified(program: &Path, db: &Path, prepend: Option<&str>) -> Result<String, String> {
+    let paths = Paths::for_db(db);
+    let (record, note) = claude_versions::read_record(&paths)?;
+    if let Some(note) = note {
+        return Err(note);
+    }
+    let candidate = Detector::default().detect(program);
+    let present = |p: &Path| p.is_file();
+    let check = format!(
+        "foreman claude-check --candidate {} --db {}{}",
+        program.display(),
+        db.display(),
+        prepend.map_or_else(String::new, |p| format!(" --ai-path-prepend {p}"))
+    );
+    match claude_versions::decide(&record, &candidate, crate::cmd_job::now(), None, &present) {
+        Action::Use(p) | Action::Fallback { to: p, .. } | Action::Keep { using: p, .. } => {
+            Ok(p.version)
+        }
+        Action::CheckNow { .. } => Err(format!(
+            "還沒有驗過的 Claude Code：先跑 {check}（約 3 分鐘），過了再裝"
+        )),
+        Action::Stop(why) => Err(format!(
+            "{}；修好之後先跑 {check}（約 3 分鐘），過了再裝",
+            crate::claude_keeper::why_text(&why, &check, None)
+        )),
     }
 }
 
@@ -911,6 +1110,7 @@ fn meaning(code: i64) -> &'static str {
         Ok(c) if c == exit::BAD_INPUT => "（參數或檔案錯了）",
         Ok(c) if c == exit::BUSY => "（另一支程式正在寫同一個資料檔）",
         Ok(c) if c == exit::TRY_AGAIN => "（寫資料檔的那一半停了，系統會再起）",
+        Ok(c) if c == exit::CLAUDE_UNTESTED => "（沒有驗過、能用的 Claude Code）",
         // systemd 執行不了程式時記的碼（EXIT_EXEC）：檢查之後、起之前執行檔被刪掉或改掉權限。
         Ok(203) => "（執行檔不在或不能執行）",
         _ => "",

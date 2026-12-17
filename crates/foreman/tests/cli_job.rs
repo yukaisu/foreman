@@ -313,6 +313,84 @@ fn missing_db_show_and_start_say_job_missing_and_create_nothing() {
     assert_eq!((o.code, o.first()), (Some(1), "沒有照做：工作 2 不存在"));
 }
 
+/// 改既有工作、不先讀的四個指令：`--db` 打錯路徑不建出空檔，說路徑可能打錯、結束碼 2。
+/// 會開新資料檔的三個（`job new`、`table publish`、`project set`）照舊建。拿掉 `Door::open_existing` 的檢查這支紅。
+#[test]
+fn mistyped_db_is_not_created_by_switch_and_upgrade_but_new_still_creates_it() {
+    let p = site("typo-db");
+    for args in [
+        &[
+            "job", "switch", "1", "--seen", "1", "--to", "2", "--why", "換",
+        ][..],
+        &["job", "switch-back", "1", "--seen", "1", "--why", "換回"],
+        &["upgrade", "pick", "1", "2", "a", "--seen", "1"],
+        &["upgrade", "undo", "1", "2", "--seen", "1", "--why", "換回"],
+    ] {
+        let o = p.run(args);
+        assert_eq!(o.code, Some(2), "{args:?}：{}{}", o.out, o.err);
+        assert_eq!(
+            o.first_err(),
+            format!(
+                "出錯：資料檔不在：{}；路徑打錯了嗎？第一次用先 foreman job new",
+                p.db.display()
+            ),
+            "{args:?}"
+        );
+        assert!(!p.db.exists(), "{args:?} 建出了空的資料檔");
+        assert!(!p.db.parent().unwrap().exists(), "{args:?} 建出了資料夾");
+    }
+    let o = p.run(&[
+        "table",
+        "publish",
+        demo().to_str().unwrap(),
+        "--why",
+        "第一版",
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(p.db.exists(), "table publish 要建資料檔");
+
+    let q = site("typo-db-new");
+    assert_eq!(q.new_demo("t", false).code, Some(0));
+    assert!(q.db.exists(), "job new 要建資料檔");
+
+    let r = site("typo-db-project");
+    let repo = r.dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "空",
+        ],
+    ] {
+        let git = Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        assert!(git.success(), "git {args:?}");
+    }
+    let o = r.run(&[
+        "project",
+        "set",
+        "demo",
+        "--path",
+        repo.to_str().unwrap(),
+        "--local",
+        "--branch",
+        "main",
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(r.db.exists(), "project set 要建資料檔");
+}
+
 #[test]
 fn show_upgrades_an_old_structure_db_then_reads_it() {
     let p = site("old");

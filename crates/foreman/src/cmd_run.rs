@@ -115,7 +115,7 @@ pub enum Ai {
 
 /// 啟動時把 `Ai` 解開的結果：叫真的 Claude Code 時帶 PATH 上找到的那支的絕對路徑與 `foreman run` 自己的 PATH。
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Chosen {
+pub(crate) enum Chosen {
     Fake,
     Claude { program: String, path_env: String },
 }
@@ -341,6 +341,9 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         for l in claude_keeper::keep_two(&Paths::for_db(&db), &pinned.using.version) {
             say(&l);
         }
+        if let Some(open) = &pinned.alert {
+            put_alert(&writer.handle(), open.clone());
+        }
     }
     // 換版用的那一格：看著工人的那一塊與 `Keeper` 共用（路徑不是 UTF-8 的話 `watcher` 會擋下）。
     let slot = match &launch {
@@ -469,11 +472,15 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         _ => None,
     };
     // 開著時看 Claude Code 版本、背景驗、換版、正在用的那份不見時退回（claude_keeper.rs）；假 AI 不看。
+    let alerts = writer.handle();
     let mut guard = || {
         let keeper = keeper.as_mut()?;
         let turn = keeper.round(cmd_job::now(), Instant::now());
         for l in &turn.lines {
             say(l);
+        }
+        if let Some(open) = turn.alert {
+            put_alert(&alerts, open);
         }
         let (code, why) = turn.exit?;
         eprintln!("{why}");
@@ -600,7 +607,7 @@ fn try_write(outputs: &Path) -> Result<(), String> {
 /// （相對路徑與空的那幾項跳過：系統起的工人在另一個資料夾，相對路徑對不上），
 /// 回第一個的絕對路徑；不解開捷徑：`~/.local/bin/claude` 是指到版本資料夾的捷徑，升版後捷徑會換，照捷徑起才跟得上。
 /// 派工單是 JSON：路徑或 PATH 不是 UTF-8 寫不進去，回錯。
-fn choose(ai: Ai, path: Option<OsString>) -> Result<Chosen, String> {
+pub(crate) fn choose(ai: Ai, path: Option<OsString>) -> Result<Chosen, String> {
     if ai == Ai::Fake {
         return Ok(Chosen::Fake);
     }
@@ -649,10 +656,7 @@ fn pin(
     let mut detector = Detector::default();
     let mut said = std::collections::BTreeSet::new();
     let (action, old_check) = {
-        let lock = claude_versions::take_lock(&paths).map_err(|e| {
-            eprintln!("{e}；等它跑完再開");
-            exit::TRY_AGAIN
-        })?;
+        let lock = wait_lock(&paths, stop, pin_wait())?;
         // 上次背景驗到一半被強制砍留下的驗的工人：開場先收，不然要等下一次開始驗才收，中間一直開著用額度。
         if let Err(why) = crate::cmd_claude_check::sweep_leftovers(&lock, &paths) {
             say(&why);
@@ -688,10 +692,14 @@ fn pin(
         )
     };
     let cmd = check_cmd(program);
+    // 頁頂提醒照開場的判斷算一次（`claude_keeper::alert_for`）：用的是最新驗過的就收掉上次開著留下的。
+    let mut alert = Some(None);
     let using = match action {
         Action::Use(p) | Action::Fallback { to: p, .. } => p,
         Action::Keep { using, why } => {
-            say(&why_text(&why, &cmd, Some(&using.version)));
+            let line = why_text(&why, &cmd, Some(&using.version));
+            alert = claude_keeper::alert_for(&why, &line);
+            say(&line);
             said.insert(said_key(&why));
             using
         }
@@ -760,7 +768,77 @@ fn pin(
         using,
         detector,
         said,
+        alert,
     }))
+}
+
+/// 升版檢查那則頁頂提醒寫進資料檔：`Some(原文)` 開、`None` 收。寫不進去印一行，照常巡（只影響網頁看不看得到）。
+fn put_alert(h: &crate::store::writer::Handle, open: Option<String>) {
+    let (kind, subject) = (crate::store::ALERT_CLAUDE_CHECK.to_string(), String::new());
+    let w = match open {
+        Some(raw) => crate::store::AlertWrite::Set { kind, subject, raw },
+        None => crate::store::AlertWrite::Clear { kind, subject },
+    };
+    if let Err(e) = h.alert(w) {
+        say(&format!("升版檢查的頁頂提醒寫不進資料檔：{e}"));
+    }
+}
+
+/// 開場拿驗 Claude Code 的鎖最多等多久。有人正在手動 `claude-check`（約 3 分鐘）時等它，不馬上結束：
+/// 裝成服務時馬上結束會被系統連續重起，5 秒內撞到「60 秒起 5 次」的上限整個停掉。
+/// 什麼時候改：`claude-check` 一輪要超過 10 分鐘時。
+const PIN_WAIT: Duration = Duration::from_secs(600);
+
+/// 拿不到鎖時隔多久再試。2 秒：手動驗一輪約 3 分鐘，晚 2 秒開始巡沒差，試一次只是開一個檔，不佔資源。
+/// 什麼時候改：要讓服務在手動驗一結束就馬上接手（例如之後改成驗完自動重起服務）時縮短。
+const PIN_RETRY: Duration = Duration::from_secs(2);
+
+/// `PIN_WAIT`；測試用 `FOREMAN_TEST_PIN_WAIT_MS` 縮短。
+fn pin_wait() -> Duration {
+    std::env::var("FOREMAN_TEST_PIN_WAIT_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map_or(PIN_WAIT, Duration::from_millis)
+}
+
+/// 拿驗 Claude Code 的鎖：被別人拿著就每 `PIN_RETRY` 再試，最多等 `wait`，等的時候印一次。
+/// 只有鎖被別人拿著（`Busy`）才等；鎖檔開不了（`Io`，權限、磁碟）再等也一樣，直接回 75。
+/// 超過回 75（等一下再開）；等的時候收到 Ctrl-C／SIGTERM 回 0（跟驗到一半被中斷一樣）。
+/// 守的測試都在 tests/cli_run_claude.rs：拿掉等待，放掉鎖那支紅（變成馬上 75）；拿掉看停止訊號那段，
+/// 等的時候送 TERM 那支紅；`Io` 也改成等，鎖檔開不了那支紅。
+fn wait_lock(
+    paths: &Paths,
+    stop: &AtomicBool,
+    wait: Duration,
+) -> Result<claude_versions::Held, u8> {
+    let until = Instant::now() + wait;
+    let mut told = false;
+    loop {
+        match claude_versions::take_lock(paths) {
+            Ok(held) => return Ok(held),
+            Err(e @ claude_versions::LockError::Io(_)) => {
+                eprintln!("{e}");
+                return Err(exit::TRY_AGAIN);
+            }
+            Err(e @ claude_versions::LockError::Busy(_)) => {
+                if Instant::now() >= until {
+                    eprintln!("{e}；等了 {} 秒還沒跑完，等它跑完再開", wait.as_secs());
+                    return Err(exit::TRY_AGAIN);
+                }
+                if !told {
+                    say(&format!(
+                        "另一個驗 Claude Code 正在跑，等它跑完（最多 {} 分鐘）",
+                        wait.as_secs().div_ceil(60)
+                    ));
+                    told = true;
+                }
+            }
+        }
+        nap_until((Instant::now() + PIN_RETRY).min(until), stop);
+        if stop.load(Ordering::SeqCst) {
+            return Err(exit::OK);
+        }
+    }
 }
 
 /// 是一般檔（跟著捷徑看）而且有人能執行。

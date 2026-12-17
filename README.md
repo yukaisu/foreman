@@ -750,7 +750,8 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 | `grants`、`snoozes`、`seen` | 授權、晚點提醒、上次看過 | 還沒：網頁按鈕 |
 | `held`、`press_days` | 按了先等 10 秒的、每天按了幾次與幾次畫面過期 | 還沒：網頁按鈕 |
 | `chat` | 你在網頁說的與 AI 說的 | 還沒：網頁送話時、工人印出 AI 的話時 |
-| `alerts`、`reports` | 系統提醒、看回報 | 還沒：常駐服務、改版工作 |
+| `alerts` | 系統提醒 | 控制程式看 Claude Code 版本時（`claude_check`：新版沒過、驗不成、退回上一個這類，換到驗過的版本收掉）；換新版前試跑的結果經指令通道交給開著的控制程式寫（`upgrade`，試跑過了收掉）；撞額度停帳號時（`account`） |
+| `reports` | 看回報 | 還沒：改版工作 |
 | `web_state`、`pair_keys` | 按鈕開了沒、配對過的瀏覽器（只存鑰匙的指紋） | 網頁後端（配對、`foreman web pair`／`off`）；`seen_all_at` 還沒：網頁按鈕 |
 
 既有的表也加了欄位。`jobs` 的 `purpose`（目標）、`about`（說明）、`risk_why`（風險的理由）由 `job new` 寫；其餘還沒有程式寫：`jobs` 的 `know` 與 `depth`（你現在懂多少、要懂到多深，只存不影響流程）；`questions` 的選項、背景、再討論、是人選的還是照預設到期；`runs.doing`（現在在做什麼）；`upgrades.skipped`（讀不回來被跳過的）與 `upgrade_items.kept_by_you`（你單獨留在舊版的）。文字種類、短句、提醒從哪來、額度算哪一段，這幾種字會再長，資料檔不擋，寫之前先問 `foreman-core` 的 `said.rs`。
@@ -1005,7 +1006,7 @@ AI 對話 x：<36 個字的編號>，最近一次記到的帳號 <你登入的 e
 - **被砍**：只對 Claude Code 那一支送 SIGTERM 時它用結束碼 143 結束，工人當成被砍、不寫結果，控制程式重派。重派後拿對話編號接回同一段對話，題目多一段「上一次做到一半被中斷了」。
 - **接不回對話**（Claude Code 清掉了那段紀錄）：停下等你，原因寫 `接不回原本的對話（Claude Code 找不到 <編號>）`。要讓它開新對話重做：打開 `<資料檔>-runs/j<工作>-talks.json`（內容像 `{"format":1,"talks":{"<對話名字>":"<編號>"}}`），把那個名字連同編號刪掉，再 `job retry`。
 - 題目裡 `fake:` 開頭的行只有假 AI 認得，真的 Claude Code 會當成題目的一部分；那種步驟表不要配 `--ai claude`。
-- 裝成常駐服務（`foreman service install`）照舊是假 AI：服務檔不帶 `--ai`，服務的環境裡 PATH 也沒有 `claude`。
+- 裝成常駐服務（`foreman service install`）預設是假 AI；要叫真的 Claude Code 加 `--ai claude --ai-path-prepend <資料夾>`，見〈裝成常駐服務〉。
 
 #### Claude Code 升版怎麼驗
 
@@ -1053,7 +1054,9 @@ cargo run -q --locked -p foreman -- claude-check --candidate "$(command -v claud
 
 按一次 Ctrl-C 時背景驗做完手上那一步就停、收掉驗的工人、不寫紀錄（印 `等背景驗收掉驗的工人（最多約半分鐘），再按一次 Ctrl-C 馬上停`）。換版之後，做到一半的工作下一格接回原本那段對話時用新版接；萬一接不回，那一格停下等你。
 
-裝成常駐服務（`foreman service install`）照舊是假 AI，所以只有你自己開 `foreman run --ai claude` 時才會在背景驗。
+裝成常駐服務時加了 `--ai claude`（見〈裝成常駐服務〉）也一樣在背景驗、換版。
+
+新首頁頁頂的「系統提醒」會亮一行（可以〔收起〕），原文跟控制程式印的那行一樣：新版沒過、沒驗成 5 次不再自動試、讀不到版本、版本紀錄讀不懂、背景驗當掉或驗完沒結果、正在用的那份不見或手動重驗沒過而退回上一個。換到驗過的版本就收掉；還沒驗、等再試的不亮（原文的分鐘數一直變）。控制程式重開不會讓「幾分鐘前開始」歸零。開場碰到你正在手動跑 `foreman claude-check`，控制程式印 `另一個驗 Claude Code 正在跑，等它跑完（最多 10 分鐘）` 等它，等不到才以 75 結束。
 
 真的叫 Claude Code 的三支測試在 `crates/foreman/tests/claude_real.rs`，GitHub 上不跑（沒有登入）。改到 `worker/claude.rs`、`worker/launch.rs`、工人起 AI 那一段或 `claude-check` 的人，合併前在本機跑；第一次在一台機器上跑先只跑第 1 支：
 
@@ -1259,7 +1262,7 @@ systemctl --user kill --signal=SIGKILL "$(systemctl --user list-units 'foreman-*
 cargo test --locked -p foreman --test worker_kill -- --nocapture
 ```
 
-應該看到第一行 `真的亂砍工人（亂數種子 <數字>；…）`、一張結果表，最後 `test result: ok. 3 passed`。不過時，用那個種子重放同一組挑誰、怎麼砍、隔多久（真的撞在哪一刻每次還是不同）：
+應該看到第一行 `真的亂砍工人（亂數種子 <數字>；…）`、一張結果表，最後 `test result: ok. 3 passed`。工人資料夾（回報檔放的地方）放在 `$XDG_RUNTIME_DIR` 底下的記憶體檔案系統，不碰磁碟，每支測試開場印的那行（`…：這支測試的工人名字開頭 …；工人資料夾 …`）寫了位置；過了就刪，不過時留著給你查，查完用下面「按 Ctrl-C 中斷過的話」那段的 `rm -rf` 刪。`$XDG_RUNTIME_DIR` 沒設或不在記憶體檔案系統上，這支直接紅並寫原因。不過時，用那個種子重放同一組挑誰、怎麼砍、隔多久（真的撞在哪一刻每次還是不同）：
 
 ```
 SEED=1796872925   # 換成你那次第一行印的種子
@@ -1275,7 +1278,11 @@ PREFIX=foreman-350ba5e4-   # 換成你那次開場印的開頭
 systemctl --user kill --signal=SIGKILL "${PREFIX}*"
 ```
 
-不印東西；再照〈系統裡的工人〉那段列一次，那個開頭的應該都不在了。
+不印東西；再照〈系統裡的工人〉那段列一次，那個開頭的應該都不在了。中斷時工人資料夾也會留在記憶體裡，確定沒有別的這支測試正在跑，再刪：
+
+```
+rm -rf "$XDG_RUNTIME_DIR"/foreman-*-worker-kill-*
+```
 
 ## 巡查
 
@@ -1385,7 +1392,7 @@ cargo run -q --locked -p foreman -- run --ledger "$LEDGER" --tables examples/tab
 | 0 | 按 Ctrl-C 或收到 SIGTERM，做完那一輪停下 |
 | 2 | 參數打錯、資料檔還不在、`--tables` 不是資料夾、`--ledger` 放的資料夾不在、`--ai-path-prepend` 的資料夾不在、`--ai claude` 在 PATH 找不到 `claude`、`--github` 不是 `fake` 或 `gh`（幾個錯一起印）；`--outputs` 的資料夾寫不進去，或讀不到它的版本又沒有驗過的舊版；指令通道開不了（資料檔路徑太長、連接口的路徑超過系統上限 107 個位元組，換短一點的路徑；或建不了檔） |
 | 3 | 另一支程式正在寫同一個資料檔 |
-| 75 | 跑到一半寫資料檔的那一支停了（暫時失敗，重起一次通常就好；裝成服務時系統會自己重起）；`--ai claude` 開場時另一個驗 Claude Code 的正在跑 |
+| 75 | 跑到一半寫資料檔的那一支停了（暫時失敗，重起一次通常就好；裝成服務時系統會自己重起）；`--ai claude` 開場時另一個驗 Claude Code 的正在跑，等了 10 分鐘還沒跑完 |
 | 78 | `--ai claude` 沒有驗過、能用的 Claude Code：開場先驗沒過或沒驗成、這一版之前沒過又沒有舊版，或跑著的時候正在用的那一份被刪掉、手動重驗沒過而且沒有上一個驗過的（見〈Claude Code 升版怎麼驗〉；重起會先驗、要用額度，所以交給人） |
 | 130、143 | 第二次按 Ctrl-C（130）或第二次 SIGTERM（143），馬上停 |
 
@@ -1426,6 +1433,7 @@ TABLES="$PWD/examples/tables"
 - `--ledger`、`--github`：跟 `run` 一樣，都選填；給了就寫進服務檔。
 - `--outputs <資料夾>`：給你看的產出放哪；不給放 `~/workspace/foreman-outputs/`（裝的當下展開成完整路徑寫進去，在 VSCode 好點開）。
 - `--name <名字>`：換服務名字，預設 `foreman`；只准英數字、`-`、`_`。不准 `foreman-` 開頭：工人的名字都是 `foreman-` 開頭，〈系統裡的工人〉教的收掉所有工人會連它一起收。下面的指令把 `foreman` 換成你給的名字。
+- `--ai claude`、`--ai-path-prepend <資料夾>`：服務叫真的 Claude Code（不給是測試用的假 AI）。兩個要一起給：`--ai-path-prepend` 放你「新版套件上傳滿 7 天才准裝」那道擋的資料夾，沒給的話裝之前就擋下（不然 AI 一格都不會起）。系統起的服務拿不到你終端機的 PATH，所以裝的當下把終端機那串 PATH（只留完整路徑、去掉重複）抄進服務檔；之後新裝的工具放在新的資料夾，要再跑一次 `service install`。這個資料檔還沒有驗過的 Claude Code 時不裝，印 `還沒有驗過的 Claude Code：先跑 foreman claude-check --candidate <claude 的路徑> --db <資料檔> --ai-path-prepend <資料夾>（約 3 分鐘），過了再裝`；PATH 找不到 `claude` 也擋下。裝好時多印一行 `AI：真的 Claude Code，驗過的 <版本>；PATH 照你現在的終端機（N 個資料夾）…`。
 - `--runtime`：只裝到這次開機，重開機就不見（服務檔放 `/run/user/<帳號編號>/systemd/user/`），想先試用時用；拿掉時也要帶 `--runtime`。
 
 日常要用的：
@@ -1438,7 +1446,7 @@ TABLES="$PWD/examples/tables"
 | 換新版程式 | 照〈換新版之前先試跑〉四步：先編、試跑、過了才 `cargo install` 與 `systemctl --user restart foreman` | 試跑印 `過了：可以換成這一版`；重啟後紀錄有 `第 1 輪：接回工人 N 個` |
 | 換流水帳、步驟表、資料檔的位置 | 換掉參數再跑一次 `service install` | 第一行變成 `換好服務檔：…`，控制程式換一支 |
 
-什麼時候系統會把它起回來：被砍掉、當掉、寫資料檔的那一支停了（結束碼 75）都會，1 秒後起。這幾種不起：你用 `systemctl --user stop` 停的；結束碼 2（參數或檔案錯了，重起也一樣錯）；結束碼 3（另一支程式在寫同一個資料檔，例如你在終端機手動跑的 `foreman run`，服務不搶）。60 秒內起了 5 次就停下不再起，而且**不會通知你**，要自己看 `systemctl --user status foreman`。
+什麼時候系統會把它起回來：被砍掉、當掉、寫資料檔的那一支停了（結束碼 75）都會，1 秒後起。這幾種不起：你用 `systemctl --user stop` 停的；結束碼 2（參數或檔案錯了，重起也一樣錯）；結束碼 3（另一支程式在寫同一個資料檔，例如你在終端機手動跑的 `foreman run`，服務不搶）；結束碼 78（沒有驗過、能用的 Claude Code，重起會先在前景驗、要用額度）。60 秒內起了 5 次就停下不再起，而且**不會通知你**，要自己看 `systemctl --user status foreman`。
 
 拿掉：
 
@@ -1456,6 +1464,8 @@ TABLES="$PWD/examples/tables"
 |---|---|
 | `沒起來：控制程式起來後馬上結束了，結束碼 3（另一支程式正在寫同一個資料檔）` | 停掉另一支（例如終端機裡的 `foreman run`），再 `systemctl --user start foreman`；服務檔已經寫好，不必重裝 |
 | `沒起來：…結束碼 2（參數或檔案錯了）` 或其他原因 | `journalctl --user -u foreman -n 20` 看原文，修好再跑一次 `service install` |
+| `沒起來：…結束碼 78（沒有驗過、能用的 Claude Code）`，或 `systemctl --user status foreman` 寫 `status=78` | 正在用的那份被刪掉、又沒有上一個驗過的。先手動驗一版：`foreman claude-check --candidate "$(command -v claude)" --db <資料檔> --ai-path-prepend <資料夾>`（約 3 分鐘），印過了再 `systemctl --user start foreman` |
+| 新首頁頁頂寫 `連不上，資料停在 <幾點>（N 分鐘前）` | 控制程式可能停了：`systemctl --user status foreman` 看原因（也可能只是你從別台連進來的那條連線斷了）。控制程式整支沒開時新首頁打不開，瀏覽器寫它自己的「無法連上」 |
 | `systemctl --user status foreman` 有 `Start request repeated too quickly.` | 60 秒內連當 5 次被系統停下。先照上一列看原因，修好後 `systemctl --user reset-failed foreman && systemctl --user start foreman` |
 | `沒有照做：… 被手改過` 或 `不是 foreman service install 寫的` | 照它印的兩行（`systemctl --user disable --now …`、`rm …`）自己拿掉，再跑一次 `service install` |
 | `另一處已經有同名的服務檔：…` | 兩份會打架。照它印的 `service remove`（加或拿掉 `--runtime`）拿掉那一份再裝 |
@@ -1472,7 +1482,7 @@ TABLES="$PWD/examples/tables"
 cargo test --locked -p foreman --test service_install -- --nocapture
 ```
 
-應該看到劇本一印兩次 `第 1 輪：接回工人 1 個`，接著 `test result: ok. 4 passed`。
+應該看到劇本一印兩次 `第 1 輪：接回工人 1 個`，接著 `test result: ok. 7 passed; 0 failed; 1 ignored`。其中劇本六裝的是叫真的 Claude Code 的服務（用假扮的 `claude`），重起、強制砍、換一支新程式重裝之後，同一把配對鑰匙讀新首頁都還是「已配對、按鈕開著」。
 
 ### 換新版之前先試跑
 
@@ -1505,6 +1515,8 @@ cargo test --locked -p foreman --test service_install -- --nocapture
    ```
 
    沒過的樣子（結束碼 1）：最後一行 `沒過：不要換成這一版。原本的資料檔沒動；副本留在 …/copy.db 給你查。`，上面幾行寫哪裡不過。**沒過就停在這一步**，舊的照跑，不要往下做。
+
+   控制程式開著時，試跑把結果交給它，新首頁頁頂看得到：沒過亮一行 `換新版沒換成。試跑沒過：<第一項原因>；舊版照跑`，之後再試跑過了就收掉。判定前多印一行 `已交給開著的控制程式：…`；控制程式沒開時印 `控制程式沒開，網頁不會顯示這次結果`（不碰原本的資料檔，新版程式一開它就會升級）。開著的是比這一版舊、還不認得試跑結果的控制程式時印 `交給開著的控制程式沒成（…），網頁不會顯示這次結果`，判定不變。
 
 3. 印 `過了` 才裝、重啟：
 

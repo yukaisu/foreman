@@ -886,6 +886,27 @@ pub enum Ledger {
     OutputDir { dir: String },
 }
 
+/// 頁頂提醒（`alerts` 表）的種類。新首頁 `upgrade` 那種放 `upgrade_raw`，其他放 `health`（`web/data`）。
+/// 帳號撞額度停下：`subject` 是帳號。
+pub const ALERT_ACCOUNT: &str = "account";
+/// Claude Code 新版沒過檢查、正在用的那份退回上一個這類（控制程式開著時看版本的那一塊寫）：`subject` 一律空字串，同時只開一則。
+pub const ALERT_CLAUDE_CHECK: &str = "claude_check";
+/// 換新版控制程式前的試跑沒過（`foreman selfcheck` 經通道交給開著的控制程式寫）：`subject` 一律空字串。
+pub const ALERT_UPGRADE: &str = "upgrade";
+
+/// 頁頂提醒的寫入（帳號那種跟著 `AccountWrite` 寫，不走這裡）。同種類加 `subject` 同時只開一則。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AlertWrite {
+    /// 開著就只換原文（開始的時間不動），沒有就新開一則。原文不能是空的（空的頁頂不會提醒，等於沒開）。
+    Set {
+        kind: String,
+        subject: String,
+        raw: String,
+    },
+    /// 收掉開著的那則；沒有開著的不動。
+    Clear { kind: String, subject: String },
+}
+
 /// 訂閱帳號那幾張表（`accounts`、`account_usage`、`alerts` 裡 `account` 那種）的寫入。控制程式自己寫，或人用
 /// `foreman account release` 放開；不動任何工作、不加版本號，有變才發 `Changed::Page`（網頁左欄的額度、頁頂提醒會變）。
 /// 每一種都在一個交易裡寫完：停帳號與開提醒、放開與收提醒不會只寫一半。
@@ -1094,6 +1115,8 @@ pub enum StoreError {
         job: JobId,
         why: String,
     },
+    /// 資料檔不在：只改既有工作的指令（`Door::open_existing`）不建新檔，多半是 `--db` 路徑打錯。
+    Missing(PathBuf),
     /// 開工作時就算得出會跳過核准計畫，卻沒寫理由。`gate` 是那一關的標題，`because` 是哪個條件不成立；
     /// `child` 有值是子工作清單的第幾件（從 1 算）：子工作沒有地方寫理由，會跳過的一律開不了。
     NoRiskWhy {
@@ -1209,6 +1232,11 @@ impl fmt::Display for StoreError {
             StoreError::UpgradeRefused { job, why } => {
                 write!(f, "工作 {job} 這次不收：{why}；資料檔沒有改")
             }
+            StoreError::Missing(path) => write!(
+                f,
+                "資料檔不在：{}；路徑打錯了嗎？第一次用先 foreman job new",
+                path.display()
+            ),
             StoreError::NoRiskWhy {
                 gate,
                 because,

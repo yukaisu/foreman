@@ -31,10 +31,11 @@
 
 use super::schema;
 use super::{
-    AccountWrite, Act, Applied, Brief, By, Changed, DropTrial, Dropped, EditAct, EffectId, JobId,
-    Ledger, LedgerAct, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, PickAct,
-    Project, Publish, PublishOutcome, Published, RiskAct, StoreError, SwitchAct, SwitchBack,
-    TableRefusal, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply,
+    ALERT_ACCOUNT, AccountWrite, Act, AlertWrite, Applied, Brief, By, Changed, DropTrial, Dropped,
+    EditAct, EffectId, JobId, Ledger, LedgerAct, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren,
+    Opened, Opening, PickAct, Project, Publish, PublishOutcome, Published, RiskAct, StoreError,
+    SwitchAct, SwitchBack, TableRefusal, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening,
+    UpgradeWrite, Words, apply,
 };
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
@@ -141,6 +142,8 @@ enum Request {
         Box<AccountWrite>,
         SyncSender<Result<Vec<String>, StoreError>>,
     ),
+    /// 頁頂提醒開、收（`AlertWrite`）；回有沒有變（新開、換了原文、收掉）。
+    Alert(Box<AlertWrite>, SyncSender<Result<bool, StoreError>>),
     Shutdown,
 }
 
@@ -418,6 +421,11 @@ impl Handle {
         self.ask(|reply| Request::Account(Box::new(w), reply))
     }
 
+    /// 頁頂提醒開、收（規則見 `AlertWrite`）；回有沒有變。
+    pub fn alert(&self, w: AlertWrite) -> Result<bool, StoreError> {
+        self.ask(|reply| Request::Alert(Box::new(w), reply))
+    }
+
     /// 到現在為止（所有複本合計）等寫入回覆的次數與累計時間。
     pub fn spent(&self) -> (u64, Duration) {
         (
@@ -611,6 +619,13 @@ fn serve(
                 let result = account_write(&mut conn, clock(), &w);
                 out.answer(reply, result, |hit| {
                     Vec::from_iter((!hit.is_empty()).then_some(Changed::Page))
+                });
+            }
+            // 頁頂提醒會變：有變才發，同一則每輪重寫一次不吵網頁。
+            Request::Alert(w, reply) => {
+                let result = alert_write(&mut conn, clock(), &w);
+                out.answer(reply, result, |changed| {
+                    Vec::from_iter(changed.then_some(Changed::Page))
                 });
             }
             Request::SetProject(p, reply) => {
@@ -881,6 +896,7 @@ impl Request {
             Request::OpenChildren(..)
             | Request::Upgrade(..)
             | Request::MarkDone(..)
+            | Request::Alert(..)
             | Request::Ledger(..)
             | Request::LedgerMany(..)
             | Request::Subscribe(..)
@@ -915,7 +931,8 @@ impl Request {
             | Request::WebOpen(..)
             | Request::WebOff(..)
             | Request::AddKey(..)
-            | Request::Account(..) => true,
+            | Request::Account(..)
+            | Request::Alert(..) => true,
             Request::Subscribe(..)
             | Request::Flush(..)
             | Request::FlushSoon
@@ -980,16 +997,7 @@ fn account_write(
                         "UPDATE accounts SET stopped_raw = ?2 WHERE account = ?1",
                         params![account, s.raw],
                     )?;
-                    let changed = tx.execute(
-                        "UPDATE alerts SET raw = ?2 WHERE kind = 'account' AND subject = ?1 AND cleared_at IS NULL",
-                        params![account, s.alert],
-                    )?;
-                    if changed == 0 {
-                        tx.execute(
-                            "INSERT INTO alerts (kind, subject, raw, since) VALUES ('account', ?1, ?2, ?3)",
-                            params![account, s.alert, at],
-                        )?;
-                    }
+                    set_alert(&tx, ALERT_ACCOUNT, account, &s.alert, *at)?;
                 }
             }
             vec![account.clone()]
@@ -1024,11 +1032,71 @@ fn release_one(tx: &Transaction, now: Millis, account: &str) -> Result<bool, Sto
         "UPDATE accounts SET stopped_at = NULL, stopped_until = NULL, stopped_raw = NULL          WHERE account = ?1 AND stopped_at IS NOT NULL",
         [account],
     )?;
-    tx.execute(
-        "UPDATE alerts SET cleared_at = ?2 WHERE kind = 'account' AND subject = ?1 AND cleared_at IS NULL",
-        params![account, now],
-    )?;
+    clear_alert(tx, ALERT_ACCOUNT, account, now)?;
     Ok(changed == 1)
+}
+
+/// 頁頂提醒那一筆寫入，一個交易（規則見 `AlertWrite`）。回有沒有變。
+fn alert_write(conn: &mut Connection, now: Millis, w: &AlertWrite) -> Result<bool, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let changed = match w {
+        AlertWrite::Set { kind, subject, raw } => set_alert(&tx, kind, subject, raw, now)?,
+        AlertWrite::Clear { kind, subject } => clear_alert(&tx, kind, subject, now)?,
+    };
+    tx.commit()?;
+    Ok(changed)
+}
+
+/// 開一則提醒：同種類加 `subject` 開著的那則只換原文（開始的時間不動），沒有就新開。回有沒有變。
+/// 原文空的不收（頁頂不會畫空的那則，等於沒開，卻擋住之後同一種的新開）。拿掉這個檢查 tests/store_stage_four.rs 那支紅。
+fn set_alert(
+    tx: &Transaction,
+    kind: &str,
+    subject: &str,
+    raw: &str,
+    at: Millis,
+) -> Result<bool, StoreError> {
+    if raw.trim().is_empty() {
+        return Err(StoreError::Db(format!("{kind} 提醒的原文是空的，不寫")));
+    }
+    let same: Option<String> = tx
+        .query_row(
+            "SELECT raw FROM alerts WHERE kind = ?1 AND subject = ?2 AND cleared_at IS NULL",
+            params![kind, subject],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match same {
+        Some(old) if old == raw => Ok(false),
+        Some(_) => {
+            tx.execute(
+                "UPDATE alerts SET raw = ?3 WHERE kind = ?1 AND subject = ?2 AND cleared_at IS NULL",
+                params![kind, subject, raw],
+            )?;
+            Ok(true)
+        }
+        None => {
+            tx.execute(
+                "INSERT INTO alerts (kind, subject, raw, since) VALUES (?1, ?2, ?3, ?4)",
+                params![kind, subject, raw, at],
+            )?;
+            Ok(true)
+        }
+    }
+}
+
+/// 收掉同種類加 `subject` 開著的那則。回有沒有收到。
+fn clear_alert(
+    tx: &Transaction,
+    kind: &str,
+    subject: &str,
+    now: Millis,
+) -> Result<bool, StoreError> {
+    let changed = tx.execute(
+        "UPDATE alerts SET cleared_at = ?3 WHERE kind = ?1 AND subject = ?2 AND cleared_at IS NULL",
+        params![kind, subject, now],
+    )?;
+    Ok(changed > 0)
 }
 
 /// 打開網頁按鈕。已經開著不動（連打開的時間也不改）。

@@ -560,7 +560,7 @@ pub fn switch(
         Some(to) => SwitchHow::MoveBack { to },
         None => SwitchHow::MoveOn,
     };
-    let door = match Door::open(&ctx.db, super::clock()) {
+    let door = match Door::open_existing(&ctx.db, super::clock()) {
         Ok(d) => d,
         Err(e) => return report(ctx, &e),
     };
@@ -598,7 +598,7 @@ pub fn switch(
 
 /// 換回最後那次換版。
 pub fn switch_back(ctx: &Ctx, job: JobId, seen: i64, why: Words) -> u8 {
-    let door = match Door::open(&ctx.db, super::clock()) {
+    let door = match Door::open_existing(&ctx.db, super::clock()) {
         Ok(d) => d,
         Err(e) => return report(ctx, &e),
     };
