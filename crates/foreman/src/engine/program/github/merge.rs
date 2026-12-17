@@ -1,29 +1,60 @@
-//! `merge`：你按〔合併〕之後合併 PR。合併退不回來，所以只合你看過的那一版，而且把那一版交給 GitHub 比。
+//! `merge`：你按〔合併〕之後合併 PR。合併退不回來，所以只合你同意的那一版，而且把那一版交給 GitHub 比。
 //!
-//! 每一輪（回錯時整輪重來，見 `mod.rs`）：
-//! 1. 抓主分支最新那一顆、`gh pr view --json state,headRefOid,mergeable`。
-//! 2. 已經合併：合的那一版在 `approved` 裡（上次合完才被砍）、或就是資料檔記的那一版（有人在 GitHub 上先合了同一版）→ 過；
+//! 每一輪（回錯時整輪重來，見 `mod.rs`；按重試、被砍重來也是從第 1 步重查）：
+//! 1. 抓主分支最新那一個提交（M）、`gh pr view --json state,headRefOid,mergeable,statusCheckRollup`（PR 現在那一版叫 `at`）。
+//! 2. 已經合併：合的那一版在你同意的清單裡、就是資料檔記的那一版、或是自己併主分支做出的那一版（合完、交回之前被砍）→ 過；
 //!    都不是 → 停下。被關掉 → 停下。
 //! 3. 還開著、派工單裡卻沒有你同意的版本（`approved`：按〔合併〕時看到的、〔先同意合併〕勾著時的、程式併主分支後推的）
 //!    → 停下請你到網頁按。用 `foreman job approve` 核准合併那一關不會記下你看到哪一版，所以走到這裡會停；不算退回次數。
-//! 4. `mergeable` 是 `CONFLICTING` → 停下（主分支有衝突的改動，先併進來的程式還沒做）；`UNKNOWN` → GitHub 還在算，等一下再查。
-//! 5. PR 現在那一版不在 `approved` 裡（你按完之後又有人推了）→ 不過，照步驟表退回等 CI，原因寫兩個版本號，
+//!    `mergeable` 是 `UNKNOWN` → GitHub 還在算，等一下再查。
+//! 4. `at` 不算你同意的（你按完之後又有人推了）→ 不過，照步驟表退回等 CI，原因寫兩個版本號，
 //!    同一筆把 PR 那一版記成新的、狀態改回檢查中：新那一版的 CI 綠了、你重按之後才合。
-//! 6. 主分支最新那一顆不是 PR 分支的祖先（主分支往前走了）→ 停下：兩件各自測過，合起來不一定對；把主分支併進來的程式還沒做。
-//! 7. `gh pr merge <號> --squash --match-head-commit <那一版>`：GitHub 那一側再比一次，查完到合併之間有人推了也會拒合。
+//!    「算你同意的」＝在 `approved` 裡，或是自己併主分支做出的那一版（`mine`）而且派工單的 `carried_allowed` 是真。
+//! 5. M 不是 `at` 的祖先（主分支往前走了）→ 併主分支（`catch_up`），做完回到第 1 步重查。GitHub 說 `CONFLICTING`
+//!    但 M 已經是祖先 → 等一輪（GitHub 還在算），衝突只看本機算的。
+//! 6. `at` 是自己併出來的（你沒親眼看過那一版）→ 看 CI：綠才往下；在跑就等；紅 → 不過、照步驟表退回等 CI；
+//!    全部跳過、從這次執行第一次看到 `at` 起一段時間（同等 CI 那格）沒有檢查 → 停下。跟第 7 步在同一個函式，
+//!    被砍重來、按重試、等一輪重查都會經過（`tests/github_catch_up.rs` 推完後再叫一次那列守）。
+//! 7. `gh pr merge <號> --squash --match-head-commit <at>`：GitHub 那一側再比一次，查完到合併之間有人推了也會拒合。
 //!    要排隊合併的 repo → 停下（還不支援）。合完再查一次確定已合併才交回。
+//!
+//! 併主分支（`catch_up`，從 `at` 併，不從控制程式那份現在那一版）：
+//! - 已經做過（`refs/foreman/carried` 指的提交兩個上一個就是 `at` 與 M）→ 沿用，不做第二個。
+//! - `git merge-tree` 算合起來的樣子（`workspace/merge_tree.rs`）。沒衝突 → 存成兩個上一個（`at`、M）的提交 X，
+//!   記 `carried` → 控制程式那份換成 X（舊的要是 `at` 的祖先、或是還沒推上去的上一個自己併的提交）→ AI 那份換成 X 的內容
+//!   並記 `ai-head`、`ai-tree`（取回才不會說 AI 那份沒跟上）→ 推上去（只往前推）→ 等一輪。
+//! - 文字衝突 → 控制程式那份對齊 `at`，記 `ai-head = at`、`merging = M`、`ai-tree = 帶記號的內容`，AI 那份換成帶記號的內容，
+//!   交回「衝突」（照步驟表 `on_conflict` 退回實作；取回時帶 M 當第二個上一個提交，見 `collect.rs`）。
+//! - 別種衝突（不是文字、沒有記號）→ 停下列檔名與種類，不交給 AI（AI 什麼都不改也會被當成解好）。
+//!
+//! 資料檔的 `carried_head` 經 `approved_heads` 進同意清單時不看 `carried_allowed`：現在沒有取消〔先同意合併〕的按鈕，
+//! 之後做按鈕的線照 015 在同一筆清掉它。等 CI 的那段時間 `job show` 的 PR 那行還是舊的一版（這一格做完才寫資料檔）。
 
 use super::super::Mark;
 use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};
+use super::push::remote_head;
+use super::wait_ci::{Ci, judge};
 use super::{
-    CHECKING, MERGED, Step, broken, fetch_branch, gh_json, gh_ok, have, is_ancestor,
+    CHECKING, Ctx, MERGED, Step, broken, fetch_branch, gh_json, gh_ok, have, is_ancestor,
     merged_elsewhere, need, passed, retrying, short,
 };
+use crate::worker::run::now_ms;
 use crate::workspace::git::{Git, clear_locks};
-use crate::workspace::git_dir;
+use crate::workspace::merge_tree::{MARKERS, merge_tree, say_other};
+use crate::workspace::{
+    REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_MERGING, git_dir, head, parents, put_back,
+    read_ref, set_ref, tree_of,
+};
+use std::path::Path;
 
-/// 合併方式：壓成一顆提交（12-17 照預設先做；改這一個常數就換，已合併的不受影響）。
+/// 合併方式：壓成一個提交（12-17 照預設先做；改這一個常數就換，已合併的不受影響）。
 pub const HOW: &str = "--squash";
+
+/// 沿著自己併的提交往回找你同意的那一版，最多找幾層。每一層是「等 CI 時主分支又動、再併一次」，20 層早就逾時了。
+const MAX_CHAIN: usize = 20;
+
+/// 給 AI 的衝突原因最多列幾個檔名。
+const MAX_LISTED: usize = 20;
 
 pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let ctx = match need(order) {
@@ -37,17 +68,23 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         ));
     };
     let approved = &ctx.gh_order.approved;
+    let allowed = ctx.gh_order.carried_allowed;
     if !git_dir(control).is_dir() {
         return Ok(broken("控制程式那份不在了，查不了主分支有沒有往前走"));
     }
     clear_locks(&git_dir(control))?;
     let main = ctx.ws.project.branch.clone();
+    let tip = format!("refs/remotes/origin/{main}");
     let seen = approved.first().cloned().unwrap_or_default();
+    let no_checks = i64::try_from(ctx.no_checks.as_millis()).unwrap_or(i64::MAX);
+    // 自己併的那一版在這次執行第一次被 GitHub 回成 PR 現在那一版的時刻：「多久沒出現檢查」從這裡算
+    // （那個提交可能早就做好、推送被拖延，不用提交時間）。
+    let mut first_seen: Option<(String, i64)> = None;
     retrying(&ctx, "合併", mark, |mark| {
         let n = pr.number.to_string();
         let fetched = Git::remote(control)
             .args(["fetch", "-q", "--no-tags", "origin"])
-            .arg(format!("+refs/heads/{main}:refs/remotes/origin/{main}"))
+            .arg(format!("+refs/heads/{main}:{tip}"))
             .output()?;
         if fetched.code != 0 {
             return Ok(Step::Flaky(format!(
@@ -57,7 +94,13 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             )));
         }
         let v = match gh_json(ctx.gh.call(
-            &["pr", "view", &n, "--json", "state,headRefOid,mergeable"],
+            &[
+                "pr",
+                "view",
+                &n,
+                "--json",
+                "state,headRefOid,mergeable,statusCheckRollup",
+            ],
             None,
         )) {
             Ok(v) => v,
@@ -65,19 +108,26 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         };
         mark("merge:viewed")?;
         let at = v["headRefOid"].as_str().unwrap_or("").to_string();
-        let said = |head: &str, state: &str| PrSaid {
+        // 交回的 PR 一律明寫 `carried`：不從資料檔那列帶過去，免得把之後被清掉的舊值寫回。
+        let said = |head: &str, state: &str, carried: bool| PrSaid {
+            number: pr.number,
+            url: pr.url.clone(),
             head: head.to_string(),
             state: state.to_string(),
             updated_at: None,
-            ..pr.clone()
+            carried: carried.then(|| head.to_string()),
         };
         match v["state"].as_str() {
-            // 已經合了：合的是你同意的那一版，或就是資料檔記的那一版（有人在 GitHub 上先合了，內容跟這件工作推的一樣），
-            // 照實記成已合併；沒按合併紀錄也一樣，合併已經發生，停下也收不回來，只會讓工作卡在這格。
-            Some("MERGED") if approved.contains(&at) || at == pr.head => {
-                return Ok(Step::done(passed(Some(said(&at, MERGED)))));
+            // 已經合了：合的是你同意的那一版、資料檔記的那一版（有人在 GitHub 上先合了，內容跟這件工作推的一樣），
+            // 或自己併主分支做出的那一版（合完、交回之前被砍）。照實記成已合併；沒按合併紀錄也一樣，合併已經發生，
+            // 停下也收不回來，只會讓工作卡在這格。
+            Some("MERGED") => {
+                let ours = have(control, &at)? && mine(control, approved, &tip, &at)?;
+                if approved.contains(&at) || at == pr.head || (allowed && ours) {
+                    return Ok(Step::done(passed(Some(said(&at, MERGED, ours)))));
+                }
+                return Ok(Step::done(merged_elsewhere(pr.number)));
             }
-            Some("MERGED") => return Ok(Step::done(merged_elsewhere(pr.number))),
             Some("CLOSED") => {
                 return Ok(Step::done(broken(format!(
                     "PR #{} 在 GitHub 上被關掉了，沒有合併；要接著做請在 GitHub 上重新打開再按重試",
@@ -93,27 +143,10 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                 pr.number
             ))));
         }
-        match v["mergeable"].as_str() {
-            Some("CONFLICTING") => {
-                return Ok(Step::done(broken(format!(
-                    "PR #{} 跟主分支的新改動衝突，把主分支併進來的程式還沒做；先別合，等那支程式做好再按重試",
-                    pr.number
-                ))));
-            }
+        let github_conflict = match v["mergeable"].as_str() {
             Some("UNKNOWN") | None => return Ok(Step::Wait),
-            Some(_) => {}
-        }
-        if !approved.contains(&at) {
-            return Ok(Step::done(ProgramOutcome::Failed {
-                reason: format!(
-                    "PR #{} 在你按合併之後又多了改動（你看的是 {}，現在是 {}），等新那一版的檢查跑完，重新看過再按",
-                    pr.number,
-                    short(&seen),
-                    short(&at)
-                ),
-                pr: Some(said(&at, CHECKING)),
-            }));
-        }
+            Some(m) => m == "CONFLICTING",
+        };
         let b = crate::workspace::branch(control)?;
         if !have(control, &at)?
             && let Some(b) = &b
@@ -124,12 +157,73 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         if !have(control, &at)? {
             return Ok(Step::Flaky(format!("抓不到 PR 那一版（{}）", short(&at))));
         }
-        let tip = format!("refs/remotes/origin/{main}");
+        let ours = mine(control, approved, &tip, &at)?;
+        if !approved.contains(&at) && !(allowed && ours) {
+            return Ok(Step::done(ProgramOutcome::Failed {
+                reason: format!(
+                    "PR #{} 在你按合併之後又多了改動（你看的是 {}，現在是 {}），等新那一版的檢查跑完，重新看過再按",
+                    pr.number,
+                    short(&seen),
+                    short(&at)
+                ),
+                pr: Some(said(&at, CHECKING, false)),
+            }));
+        }
         if !is_ancestor(control, &tip, &at)? {
-            return Ok(Step::done(broken(format!(
-                "主分支有新的改動，先把它併進來的程式還沒做；PR #{} 先不合，那支程式做好後按重試",
-                pr.number
-            ))));
+            // 主分支往前走了：從 PR 現在那一版（你同意的）把它併進來。沒衝突就推上去、回到開頭重查；
+            // 文字衝突把帶記號的內容放進 AI 那份、交回「衝突」（步驟表 on_conflict）；別種衝突停下。
+            return catch_up(&ctx, &at, &tip, mark);
+        }
+        if github_conflict {
+            // 本機算主分支已經併進來了，GitHub 還說衝突：它還沒算完新的那一版，下一輪再看。
+            return Ok(Step::Wait);
+        }
+        if ours {
+            // 你沒親眼看過的那一版（程式自己併主分支做出的）：合併前在這裡看 CI，綠了才往下。
+            let checks = v["statusCheckRollup"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            match judge(&checks) {
+                Ci::Green => {}
+                Ci::Running => return Ok(Step::Wait),
+                Ci::Red(names) => {
+                    return Ok(Step::done(ProgramOutcome::Failed {
+                        reason: format!(
+                            "PR #{} 把主分支併進來的那一版（{}）檢查沒過：{}",
+                            pr.number,
+                            short(&at),
+                            names.join("、")
+                        ),
+                        pr: Some(said(&at, CHECKING, true)),
+                    }));
+                }
+                Ci::AllSkipped => {
+                    return Ok(Step::done(broken(format!(
+                        "PR #{} 把主分支併進來的那一版（{}）檢查全部跳過，不算過；讓它真的跑一輪再按重試",
+                        pr.number,
+                        short(&at)
+                    ))));
+                }
+                Ci::Nothing => {
+                    let since = match &first_seen {
+                        Some((h, t)) if *h == at => *t,
+                        _ => {
+                            let t = now_ms();
+                            first_seen = Some((at.clone(), t));
+                            t
+                        }
+                    };
+                    if now_ms() - since >= no_checks {
+                        return Ok(Step::done(broken(format!(
+                            "PR #{} 把主分支併進來的那一版（{}）一個檢查都沒有，不算過；確定這個 repo 有自動檢查再按重試",
+                            pr.number,
+                            short(&at)
+                        ))));
+                    }
+                    return Ok(Step::Wait);
+                }
+            }
         }
         mark("merge:checked")?;
         let out = ctx
@@ -156,11 +250,180 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             Err(step) => return Ok(step),
         };
         if v["state"] == "MERGED" && v["headRefOid"] == at.as_str() {
-            return Ok(Step::done(passed(Some(said(&at, MERGED)))));
+            return Ok(Step::done(passed(Some(said(&at, MERGED, ours)))));
         }
         Ok(Step::Flaky(format!(
             "gh pr merge 說好了，PR #{} 卻還沒合併",
             pr.number
         )))
     })
+}
+
+/// `at` 是合併那格自己併主分支做出的那一版，而且一路往回是你同意的那一版：`refs/foreman/carried` 指著它，
+/// 它的兩個上一個提交是「你同意的那一版（或上一層自己併的）」與主分支上的一個提交，內容剛好是兩邊沒衝突合起來的樣子
+/// （AI 沒動手、沒夾帶別的改動）。往回最多 `MAX_CHAIN` 層。不看 `carried_allowed`（呼叫的一方看）。
+fn mine(control: &Path, approved: &[String], tip: &str, at: &str) -> Result<bool, String> {
+    if read_ref(control, REF_CARRIED)?.as_deref() != Some(at) {
+        return Ok(false);
+    }
+    let mut c = at.to_string();
+    for _ in 0..MAX_CHAIN {
+        let p = parents(control, &c)?;
+        let [first, from_main] = p.as_slice() else {
+            return Ok(false);
+        };
+        if !is_ancestor(control, from_main, tip)? {
+            return Ok(false);
+        }
+        let merged = merge_tree(control, first, from_main)?;
+        if !merged.clean() || merged.tree != tree_of(control, &c)? {
+            return Ok(false);
+        }
+        if approved.contains(first) {
+            return Ok(true);
+        }
+        c = first.clone();
+    }
+    Ok(false)
+}
+
+/// 把主分支（`tip`）併進 PR 現在那一版 `at`（見檔頭「併主分支」）。回這一輪的結果：推完是 `Wait`（下一輪從頭查）。
+fn catch_up(ctx: &Ctx, at: &str, tip: &str, mark: super::super::Mark) -> Result<Step, String> {
+    let control = &ctx.ws.control;
+    let m = Git::local(control)
+        .args(["rev-parse", "--verify"])
+        .arg(format!("{tip}^{{commit}}"))
+        .run()?
+        .line();
+    let made = match read_ref(control, REF_CARRIED)? {
+        // 做過、還沒推（或推了、GitHub 還沒換過來）：沿用，不做第二個。
+        Some(x) if parents(control, &x)? == [at.to_string(), m.clone()] => x,
+        _ => {
+            let merged = merge_tree(control, at, &m)?;
+            if !merged.other.is_empty() {
+                let said: Vec<String> = merged
+                    .other
+                    .iter()
+                    .map(|(p, k)| say_other(p, k))
+                    .collect();
+                return Ok(Step::done(broken(format!(
+                    "跟主分支的衝突 AI 解不了（{}），請自己處理後按重試",
+                    said.join("；")
+                ))));
+            }
+            if !merged.text.is_empty() {
+                return conflict(ctx, at, &m, &merged.tree, &merged.text, mark);
+            }
+            let message = format!(
+                "併進主分支 {}\n\n合併前 foreman 自動併進來，沒有衝突、AI 沒動手\n",
+                short(&m)
+            );
+            let x = Git::local(control)
+                .args(["commit-tree", &merged.tree, "-p", at, "-p", &m, "-F", "-"])
+                .input(message.into_bytes())
+                .run()?
+                .line();
+            set_ref(control, REF_CARRIED, &x)?;
+            mark("merge:carried")?;
+            x
+        }
+    };
+    if let Some(stop) = point_head(control, at, &made, mark)? {
+        return Ok(stop);
+    }
+    // AI 那份換成 X 的內容（AI 那份裡沒有要留的東西：取回過才走到合併），記好同步到哪：取回第 3 步才不會說沒跟上。
+    let tree = tree_of(control, &made)?;
+    if read_ref(control, REF_AI_HEAD)?.as_deref() != Some(made.as_str())
+        || read_ref(control, REF_AI_TREE)?.as_deref() != Some(tree.as_str())
+    {
+        put_back(control, &ctx.ws.ai, &tree)?;
+        set_ref(control, REF_AI_HEAD, &made)?;
+        set_ref(control, REF_AI_TREE, &tree)?;
+    }
+    mark("merge:synced")?;
+    let Some(b) = crate::workspace::branch(control)? else {
+        return Ok(Step::done(broken(
+            "控制程式那份沒有切在工作分支上，併好主分支也推不上去",
+        )));
+    };
+    match remote_head(control, &b) {
+        Err(e) => return Ok(Step::Flaky(e)),
+        Ok(Some(t)) if t == made => {}
+        Ok(_) => {
+            // 只往前推：遠端是 `at`（或更舊），X 是它的後代；有人剛推了別的，git 會拒，下一輪重查會退回等 CI。
+            let out = Git::remote(control)
+                .args(["push", "-q", "--no-verify", "origin"])
+                .arg(format!("{made}:refs/heads/{b}"))
+                .output()?;
+            if out.code != 0 {
+                return Ok(Step::Flaky(format!(
+                    "git push 失敗（結束碼 {}）：{}",
+                    out.code,
+                    out.stderr.trim()
+                )));
+            }
+        }
+    }
+    mark("merge:pushed")?;
+    Ok(Step::Wait)
+}
+
+/// 控制程式那份換到 `to`（比對舊值，重來不會換兩次），檔跟著換。舊的要是 `at` 的祖先或就是 `at`、
+/// 或第一個上一個提交是 `at`（還沒推上去的上一個自己併的提交：主分支在推之前又動了，丟掉它）；都不是回停下。
+fn point_head(control: &Path, at: &str, to: &str, mark: Mark) -> Result<Option<Step>, String> {
+    let old = head(control)?;
+    if old != to {
+        let first = parents(control, &old)?.into_iter().next();
+        if !(is_ancestor(control, &old, at)? || first.as_deref() == Some(at)) {
+            return Ok(Some(Step::done(broken(format!(
+                "控制程式那份（{}）跟 PR 現在那一版（{}）對不上，先不併主分支；看過 PR 上的提交再按重試",
+                short(&old),
+                short(at)
+            )))));
+        }
+        Git::local(control)
+            .args(["update-ref", "-m", "foreman merge", "HEAD", to, &old])
+            .run()?;
+        mark("merge:advanced")?;
+    }
+    Git::local(control).args(["reset", "-q", "--hard"]).run()?;
+    Git::local(control).args(["clean", "-ffdq"]).run()?;
+    Ok(None)
+}
+
+/// 文字衝突：控制程式那份對齊 `at`，記好 AI 那份從哪個提交開始、跟主分支哪個提交合到一半、放進去的內容，
+/// 再把帶記號的內容放進 AI 那份，交回「衝突」。被砍重來整段重算，結果一樣。
+fn conflict(
+    ctx: &Ctx,
+    at: &str,
+    m: &str,
+    tree: &str,
+    files: &[String],
+    mark: Mark,
+) -> Result<Step, String> {
+    let control = &ctx.ws.control;
+    if let Some(stop) = point_head(control, at, at, mark)? {
+        return Ok(stop);
+    }
+    set_ref(control, REF_AI_HEAD, at)?;
+    set_ref(control, REF_MERGING, m)?;
+    set_ref(control, REF_AI_TREE, tree)?;
+    put_back(control, &ctx.ws.ai, tree)?;
+    mark("merge:conflict")?;
+    let mut listed: Vec<&str> = files.iter().take(MAX_LISTED).map(String::as_str).collect();
+    let more = files.len().saturating_sub(MAX_LISTED);
+    let more = if more > 0 {
+        format!(" 等 {} 個", files.len())
+    } else {
+        String::new()
+    };
+    listed.sort_unstable();
+    Ok(Step::done(ProgramOutcome::Conflict {
+        reason: format!(
+            "跟主分支衝突的檔：{}{more}；檔裡有 {} 記號，讀懂兩邊後改成對的樣子（主分支那一版是 {}）",
+            listed.join("、"),
+            MARKERS[0].trim_end(),
+            short(m)
+        ),
+    }))
 }

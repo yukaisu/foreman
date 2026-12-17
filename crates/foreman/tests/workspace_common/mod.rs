@@ -242,6 +242,7 @@ impl Site {
             pr,
             body: (action == "open-pr").then(|| format!("工作 {job} 的內文 r{run}")),
             approved: approved.iter().map(|a| (*a).to_string()).collect(),
+            carried_allowed: action == "merge",
             poll_ms: Some(10),
             no_checks_ms: Some(2_000),
         });

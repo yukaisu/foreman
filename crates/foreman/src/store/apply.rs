@@ -217,6 +217,13 @@ fn write_pr(
            head = excluded.head, state = excluded.state, updated_at = excluded.updated_at",
         params![job, pr.number, pr.url, pr.head, pr.state, now],
     )?;
+    // 程式自己併主分支做出的那一版：合併那格交回時才有。照 015 的 `prs` 註解，只在併之前那一版是你同意的才寫（合併那格查過）。
+    if let Some(c) = &pr.carried {
+        tx.execute(
+            "UPDATE prs SET carried_head = ?2 WHERE job_id = ?1",
+            params![job, c],
+        )?;
+    }
     Ok(())
 }
 

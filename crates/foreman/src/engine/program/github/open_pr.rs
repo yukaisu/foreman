@@ -117,6 +117,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                 head: now.clone(),
                 state: CHECKING.to_string(),
                 updated_at: None,
+                carried: None,
             })))),
             // 開了但讀不出號碼：下一輪 list 查得到它，沿用。
             _ => Ok(Step::Flaky(format!(
@@ -135,5 +136,6 @@ fn pr_of(row: &Value, head: &str, state: &str) -> Option<PrSaid> {
         head: head.to_string(),
         state: state.to_string(),
         updated_at: None,
+        carried: None,
     })
 }

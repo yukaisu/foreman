@@ -1,0 +1,155 @@
+//! 不碰工作目錄算兩個提交合起來的樣子（`git merge-tree --write-tree -z --name-only`），把衝突分成「文字的」與「別種的」。
+//! 合併那格（`engine/program/github/merge.rs`）用它決定併主分支能不能自己做、要不要交給 AI；取回（`collect.rs`）用它重算哪些檔衝突過。
+//!
+//! 輸出長相（這台 git 2.43 實測，樣本在 `tests/fixtures/merge_tree/`）：結束碼 0 是沒衝突、1 是有衝突。
+//! 標準輸出用 NUL 分段：〈合起來的內容 tree〉〈衝突的路徑…〉〈空的一段〉，之後一筆一筆訊息：
+//! 〈這筆有幾個路徑 N〉〈N 個路徑〉〈種類〉〈說明〉。改名那類一筆帶好幾個路徑；`Auto-merging` 這類是說明，不是衝突。
+//!
+//! 怎麼分：只看種類以 `CONFLICT (` 開頭的筆。一個路徑收到的衝突種類全是 `CONFLICT (contents)` → 文字衝突（檔裡留了
+//! `<<<<<<<` 記號，AI 讀得懂）；收到任何別種（二進位檔兩邊都改會同時出 `binary` 與 `contents`、一邊刪一邊改、
+//! 兩邊改成不同名字、沒見過的）→ 別種：沒有記號，交給 AI 也只會默默選一邊。衝突清單上有、訊息裡卻沒說是哪種的也算別種。
+//! 讀不懂的輸出一律當別種（寧可多停下，不默默選邊）。
+
+use super::git::Git;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+/// 只有這個種類算文字衝突。
+pub const TEXT_KIND: &str = "CONFLICT (contents)";
+
+/// 衝突記號：AI 那份的衝突檔裡還有一行以這兩種開頭，就是還沒解完。不看 `=======`：Markdown 標題底線也長這樣。
+pub const MARKERS: [&str; 2] = ["<<<<<<< ", ">>>>>>> "];
+
+/// 合起來的結果。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Merged {
+    /// 合起來的內容（有衝突時檔裡帶著記號）。
+    pub tree: String,
+    /// 文字衝突的路徑，照字母排。
+    pub text: Vec<String>,
+    /// 別種衝突：路徑 → 收到的衝突種類（照出現順序）。
+    pub other: BTreeMap<String, Vec<String>>,
+}
+
+impl Merged {
+    pub fn clean(&self) -> bool {
+        self.text.is_empty() && self.other.is_empty()
+    }
+}
+
+/// 在控制程式那份算 `ours` 與 `theirs` 合起來的樣子（兩個提交都要在裡面）。
+pub fn merge_tree(control: &Path, ours: &str, theirs: &str) -> Result<Merged, String> {
+    let out = Git::local(control)
+        .args(["merge-tree", "--write-tree", "-z", "--name-only", ours, theirs])
+        .output()?;
+    match out.code {
+        0 | 1 => parse(&out.stdout, out.code == 0),
+        code => Err(format!(
+            "git merge-tree 失敗（結束碼 {code}）：{}",
+            out.stderr.trim()
+        )),
+    }
+}
+
+/// 讀 `merge-tree -z --name-only` 的輸出（見檔頭）。`clean` 是結束碼為 0。
+pub fn parse(out: &[u8], clean: bool) -> Result<Merged, String> {
+    let parts: Vec<String> = out
+        .split(|b| *b == 0)
+        .map(|p| String::from_utf8_lossy(p).into_owned())
+        .collect();
+    let tree = parts
+        .first()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_hexdigit()))
+        .ok_or_else(|| format!("git merge-tree 的輸出讀不懂：{}", head_of(out)))?;
+    if clean {
+        return Ok(Merged {
+            tree,
+            ..Merged::default()
+        });
+    }
+    let mut i = 1;
+    let mut listed = Vec::new();
+    while let Some(p) = parts.get(i) {
+        i += 1;
+        if p.is_empty() {
+            break;
+        }
+        listed.push(p.clone());
+    }
+    let mut kinds: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut unreadable = false;
+    while let Some(n) = parts.get(i) {
+        if n.is_empty() {
+            break;
+        }
+        let Ok(n) = n.parse::<usize>() else {
+            unreadable = true;
+            break;
+        };
+        let (Some(paths), Some(kind)) = (parts.get(i + 1..i + 1 + n), parts.get(i + 1 + n)) else {
+            unreadable = true;
+            break;
+        };
+        if kind.starts_with("CONFLICT (") {
+            for p in paths {
+                kinds.entry(p.clone()).or_default().push(kind.clone());
+            }
+        }
+        // 〈路徑數〉〈路徑…〉〈種類〉〈說明〉
+        i += n + 3;
+    }
+    for p in &listed {
+        kinds.entry(p.clone()).or_default();
+    }
+    let mut merged = Merged {
+        tree,
+        ..Merged::default()
+    };
+    for (path, k) in kinds {
+        if !unreadable && !k.is_empty() && k.iter().all(|k| k == TEXT_KIND) {
+            merged.text.push(path);
+        } else {
+            let mut k = k;
+            if k.is_empty() {
+                k.push("（沒說是哪種）".to_string());
+            }
+            merged.other.insert(path, k);
+        }
+    }
+    if merged.clean() {
+        // 結束碼說有衝突，卻分不出任何一個檔：當別種停下。
+        merged
+            .other
+            .insert("（讀不出是哪個檔）".to_string(), vec![head_of(out)]);
+    }
+    Ok(merged)
+}
+
+/// 別種衝突說給人聽的一句（`assets/logo.png 兩邊都改了、不是文字`）。
+pub fn say_other(path: &str, kinds: &[String]) -> String {
+    let said: Vec<&str> = kinds
+        .iter()
+        .filter(|k| k.as_str() != TEXT_KIND)
+        .map(|k| match k.as_str() {
+            "CONFLICT (binary)" => "兩邊都改了、不是文字",
+            "CONFLICT (modify/delete)" => "一邊刪掉、一邊改了",
+            "CONFLICT (rename/rename)" => "兩邊改成不同名字",
+            "CONFLICT (rename/delete)" => "一邊改名、一邊刪掉",
+            "CONFLICT (file/directory)" => "一邊是檔、一邊是資料夾",
+            "CONFLICT (add/add)" => "兩邊各自新增同名的檔",
+            other => other,
+        })
+        .collect();
+    let said = if said.is_empty() {
+        kinds.join("、")
+    } else {
+        said.join("、")
+    };
+    format!("{path} {said}")
+}
+
+fn head_of(out: &[u8]) -> String {
+    let text = String::from_utf8_lossy(out).replace('\0', "|");
+    text.chars().take(200).collect()
+}
