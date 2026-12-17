@@ -5,6 +5,8 @@
 //! 裡的 `Watcher<Systemd>`）、時鐘、訊號都是真的；巡查由測試每 50 毫秒叫一輪（不是另寫一份假的）。
 //! 時間縮短：回報 100 毫秒一次、3.2 秒沒回報算卡住、兩輪隔 2.56 秒算補課（為什麼是這兩個數見 `Rig::new`）；「請收之後多久還活著就強制砍」
 //! 留正式的 30 秒，要比系統自己的 `STOP_GRACE` 長，劇本二測的才是「正在收算活著」。
+//! 工人資料夾（回報檔放的地方）放在記憶體檔案系統（`$XDG_RUNTIME_DIR` 底下），回報不碰磁碟：機器上別的程式大量寫磁碟時，
+//! 寫一次回報可能卡十幾秒，3.2 秒期限一定撐不住；資料檔、AI 做事的資料夾照舊在磁碟。過了就刪，沒過留著，位置開場印。
 //! 每支測試自己一個暫存資料夾，工人名字開頭從它算，三支同時跑不撞名；亂砍與收尾都只碰自己開頭的，
 //! 結束時（失敗也一樣）把自己開頭底下的全部強制砍掉。按 Ctrl-C 中斷時收不到，見 README「工人」一節。
 //! 要能用 `systemctl --user`：本機登入就有；GitHub 上由 CI 的「打開使用者層 systemd」那步打開。
@@ -69,6 +71,8 @@ fn job(table: &str, prompts: &[(&str, &str)]) -> NewJob {
 struct Rig {
     db: PathBuf,
     runs: PathBuf,
+    /// 工人資料夾所在的記憶體資料夾；測試過了就刪，沒過留著（開場印了 `runs` 的位置）。
+    mem: PathBuf,
     record: PathBuf,
     names: Names,
     sys: Systemd,
@@ -90,8 +94,11 @@ struct Rig {
 
 impl Rig {
     fn new(name: &str) -> Rig {
+        // 工人資料夾放記憶體：回報檔不碰磁碟（原因見下面租約那段）。資料檔留在磁碟，控制程式被拖慢時的補課照樣考得到。
+        // 先建記憶體這份：環境不對在這裡就紅，不會先在磁碟留一個空資料夾。
+        let mem = mem_dir(&format!("worker-kill-{name}"));
         let dir = temp_dir(&format!("worker-kill-{name}"));
-        let (db, runs) = (dir.join("foreman.db"), dir.join("runs"));
+        let (db, runs) = (dir.join("foreman.db"), mem.join("runs"));
         std::fs::create_dir_all(&runs).unwrap();
         let record = dir.join("record.txt");
         let exe = env!("CARGO_BIN_EXE_foreman");
@@ -115,6 +122,10 @@ impl Rig {
         // 照「量到的最長 × 2」是 3.14 秒，取 3.2 秒。這超過寫這支測試時定的 2 秒上限，有人看過同意放寬；
         // 機器更忙還紅時不要再往上加，先看失敗訊息印的經過，是不是又一種原因。
         // 正式是 60 秒，3.2 秒照樣驗得到「工人卡住會被收掉」；代價是這支測試從約 10.7 秒變約 13.4 秒。
+        // 3.2 秒還是扛不住整台磁碟塞住：旁邊寫 4 GB 大檔時，工人寫一次回報（寫暫存檔、`sync_all`、改名）
+        // 最久卡 12.3 秒（不 `sync_all` 也卡 5.8 秒，所以只拿掉 `sync_all` 不夠）；寫在記憶體檔案系統最久 1 毫秒。
+        // 所以工人資料夾（回報檔放的地方）放記憶體、期限不再加；這支測試因此不考「工人遇到磁碟卡住撐不撐得過期限」，
+        // 那一段正式靠 60 秒期限扛。還紅時先看失敗訊息裡「寫到一半的暫存檔」那行：有，工人是卡在寫回報。
         config.lease = Duration::from_millis(3200);
         // 補課門檻跟著放到租約的 0.8 倍（原本 0.4 / 0.5）：某一輪拖慢時只續期、不判過期。
         config.away_grace = Duration::from_millis(2560);
@@ -128,7 +139,11 @@ impl Rig {
         let watcher =
             Watcher::new(h.clone(), Reader::open(&db).unwrap(), sys.clone(), config).unwrap();
         let names = watcher.names().clone();
-        println!("{name}：這支測試的工人名字開頭 {}", names.all_prefix());
+        println!(
+            "{name}：這支測試的工人名字開頭 {}；工人資料夾 {}（沒過時留著）",
+            names.all_prefix(),
+            runs.display()
+        );
         let engine = Engine::new(
             h.clone(),
             Reader::open(&db).unwrap(),
@@ -139,6 +154,7 @@ impl Rig {
         Rig {
             db,
             runs,
+            mem,
             record,
             names,
             sys,
@@ -234,7 +250,57 @@ impl Drop for Rig {
                 let _ = self.sys.kill(&unit);
             }
         }
+        // 過了就刪，不在記憶體裡越積越多；沒過留著查（開場那行印了位置）。
+        // 劇本結束時工人可能還在寫最後一筆，刪不乾淨就隔 0.2 秒再刪一次。
+        if !std::thread::panicking() && std::fs::remove_dir_all(&self.mem).is_err() {
+            std::thread::sleep(Duration::from_millis(200));
+            let _ = std::fs::remove_dir_all(&self.mem);
+        }
     }
+}
+
+/// 放工人資料夾的記憶體資料夾，在 `$XDG_RUNTIME_DIR` 底下（使用者層 systemd 本來就要它，CI 那步也設了）。
+/// 不在記憶體檔案系統上就直接紅：退回磁碟的話，回報又會被磁碟拖住、健康的工人被誤收。
+fn mem_dir(test: &str) -> PathBuf {
+    let root = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").expect(
+        "沒設 XDG_RUNTIME_DIR：找不到記憶體檔案系統放工人資料夾；本機要用登入的使用者跑（會有 /run/user/<編號>），\
+         GitHub 上由 CI 那步設好",
+    ));
+    let fs = fs_type(&root);
+    assert_eq!(
+        fs.as_deref(),
+        Some("tmpfs"),
+        "XDG_RUNTIME_DIR {} 不是記憶體檔案系統（是 {fs:?}）：工人資料夾放在磁碟上，磁碟被別的程式塞住時\
+         回報寫不出去、健康的工人會被誤收；請改指到 tmpfs（例如 /run/user/<編號>）",
+        root.display()
+    );
+    let dir = root.join(format!("foreman-{}-{test}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// `path` 所在檔案系統的種類（`/proc/self/mounts` 第三欄），找不到回 `None`。
+/// 先 `canonicalize`，再挑掛載點是它上層的、路徑最長的那個；用 `Path::starts_with` 一層層比，不照字串比
+/// （`/run/user/1000` 不算在 `/run/user/10` 底下）。掛載點裡的空白在這個檔裡寫成 `\040`；只解空白，tab、反斜線等其他轉義不解（會退到上層掛載的類型，結果是誤紅、不會誤過）。
+fn fs_type(path: &Path) -> Option<String> {
+    let path = path.canonicalize().ok()?;
+    let mounts = std::fs::read_to_string("/proc/self/mounts").ok()?;
+    let mut best: Option<(usize, String)> = None;
+    for line in mounts.lines() {
+        let mut cols = line.split_whitespace();
+        let (Some(_dev), Some(point), Some(kind)) = (cols.next(), cols.next(), cols.next()) else {
+            continue;
+        };
+        let point = PathBuf::from(point.replace("\\040", " "));
+        if path.starts_with(&point) {
+            let depth = point.components().count();
+            if best.as_ref().is_none_or(|(d, _)| depth >= *d) {
+                best = Some((depth, kind.to_string()));
+            }
+        }
+    }
+    best.map(|(_, kind)| kind)
 }
 
 /// 報告的數字欄位加起來。
@@ -633,6 +699,22 @@ fn explain_lost(rig: &Rig, t: &Tally, job: JobId, run: &RunRow) -> String {
         Ok(None) => "一次都沒有".to_string(),
         Err(e) => format!("讀不懂：{e}"),
     };
+    // 寫到一半的暫存檔（`.` 開頭，如 `.beat.json.tmp`）：內容寫好了還沒改名，代表工人卡在寫回報。
+    let pending = {
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with('.'))
+            .collect();
+        names.sort();
+        if names.is_empty() {
+            "沒有".to_string()
+        } else {
+            names.join("、")
+        }
+    };
     let steps = std::fs::read_to_string(dir.join(STEPS_FILE)).map_or_else(
         |e| format!("讀不到：{e}"),
         |text| {
@@ -654,7 +736,7 @@ fn explain_lost(rig: &Rig, t: &Tally, job: JobId, run: &RunRow) -> String {
     );
     format!(
         "  工作 {job} 執行 {}：資料檔記的期限 {}、最後回報（資料檔）{}、結束於 {}\n    {}\n    {}\n    {}\n    \
-         回報檔：{beat}\n    工人各階段：{steps}\n    砍手試過 {tried}",
+         回報檔：{beat}\n    寫到一半的暫存檔：{pending}\n    工人各階段：{steps}\n    砍手試過 {tried}",
         run.run,
         run.lease_until.map_or("沒有".to_string(), &rel),
         run.beat_at.map_or("沒有".to_string(), &rel),
