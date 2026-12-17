@@ -10,6 +10,7 @@
 mod apply;
 pub mod read;
 pub mod schema;
+pub mod snap;
 pub mod writer;
 
 use foreman_core::decide::{Effect, Event, Job, Note, Refusal};

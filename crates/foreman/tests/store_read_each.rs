@@ -35,11 +35,13 @@ const LEFT_OUT: [(&str, &str); 9] = [
     ("step", "資料檔從 state 算的"),
     ("run", "資料檔從 state 算的"),
     ("purpose", NOT_READ_YET),
-    ("about", NOT_READ_YET),
-    ("risk_why", NOT_READ_YET),
+    ("about", READ_APART),
+    ("risk_why", READ_APART),
     ("know", NOT_READ_YET),
     ("depth", NOT_READ_YET),
 ];
+
+const READ_APART: &str = "網頁資料另外整批讀（store/snap.rs），讀不讀得出來的都有";
 
 /// 第 15 版先留好位置的欄位：哪一版的程式開始寫它，就從 `LEFT_OUT` 移出、加進讀取的結構。
 const NOT_READ_YET: &str = "還沒有程式寫，也就還沒有程式讀";

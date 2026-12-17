@@ -1,0 +1,596 @@
+//! 從資料檔組出新首頁要的資料：一包裡看到的是同一刻、壞掉的只影響自己、每種面板該有的句子都在、
+//! 檔只給得出清單上的。欄位與代號合不合格式不在這裡查：組出來的整包與面板存成情境 `from-store`，
+//! 由查假資料的那兩支檢查照查（見 `web_fixtures_store.rs`）。
+//!
+//! 邊界：真的在暫存資料夾開資料檔（`web_store`），叫網頁後端那四支入口。
+//! 保護不到：送到瀏覽器那一段（配對、開機編號、讀檔內容）；`mod.rs` 的入口把 `reader` 換個名字再直接讀
+//! （掃原始碼只看字面），審查時看。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod store_common;
+mod web_store;
+
+use foreman::store::{Actor, Edit, EditAct, JobId, Millis, Words};
+use foreman::web::data::{self, Ask, FileKind, Miss, mockup_dir};
+use foreman_core::criteria::Report;
+use foreman_core::decide::Event;
+use serde_json::{Value, json};
+use std::path::Path;
+use std::time::Instant;
+use store_common::{NOW, new_job, walk_job};
+use web_store::{World, ago};
+
+fn home(w: &World) -> Value {
+    data::home(&w.reader, NOW).unwrap()
+}
+
+fn job(home: &Value, id: JobId) -> Value {
+    let jobs = home["jobs"].as_array().unwrap();
+    jobs.iter().find(|j| j["id"] == id).unwrap().clone()
+}
+
+fn panel(w: &World, id: JobId) -> Value {
+    let mut reply = data::panel(&w.reader, Ask::Job(id), NOW).unwrap();
+    assert_eq!(reply["ok"], true);
+    reply["panel"].take()
+}
+
+/// `paths` 每一格都有值（不是 null、不是空字串或空陣列）。
+fn filled(v: &Value, what: &str, paths: &[&str]) {
+    for p in paths {
+        let got = v.pointer(p).unwrap_or(&Value::Null);
+        let empty = got.is_null() || got == "" || got.as_array().is_some_and(Vec::is_empty);
+        assert!(!empty, "{what} 的 {p} 是空的");
+    }
+}
+
+/// 讀資料檔只准在一個快照裡：`web/data/` 底下 `reader` 後面只能接 `one_read(`。
+#[test]
+fn web_data_reads_only_inside_one_snapshot() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/web/data");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let text: String = std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .flat_map(str::chars)
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        for rest in text.split("reader.").skip(1) {
+            assert!(
+                rest.starts_with("one_read("),
+                "{} 直接用 Reader 讀：改成在 one_read 的閉包裡用 Snap 讀，不然一包裡會新舊混在一起（{}…）",
+                path.display(),
+                rest.chars().take(30).collect::<String>()
+            );
+            seen += 1;
+        }
+        assert!(!text.contains("Reader::"), "{}", path.display());
+    }
+    assert!(seen >= 4, "只掃到 {seen} 處 one_read，掃的地方可能錯了");
+}
+
+#[test]
+fn one_read_sees_one_moment_even_when_someone_writes() {
+    let w = World::empty("web-data-moment");
+    let id = w.h.open_job(walk_job("第一個標題", true)).unwrap();
+    let title =
+        |s: &foreman::store::snap::Snap| s.heads(&[id]).map(|mut h| h.remove(&id).unwrap().title);
+    let (before, after) = w
+        .reader
+        .one_read(|s| {
+            let before = title(s)?;
+            // 寫入的那一支真的寫完一筆才往下讀。
+            let edit = Edit::Title(Words::new("改過的標題").unwrap());
+            let actor = Actor::Program;
+            w.h.edit_job(EditAct {
+                job: id,
+                edit,
+                actor,
+            })
+            .unwrap();
+            w.say(id, 1, json!({"want": "寫到一半加的"}));
+            assert!(
+                s.sides(&[id])?[&id].lines.is_empty(),
+                "看到了後來才寫的那句"
+            );
+            Ok((before, title(s)?))
+        })
+        .unwrap();
+    assert_eq!(
+        (before.as_str(), after.as_str()),
+        ("第一個標題", "第一個標題")
+    );
+    let now = w.reader.one_read(title).unwrap();
+    assert_eq!(now, "改過的標題", "出了閉包要看得到新的");
+}
+
+#[test]
+fn a_broken_job_or_side_piece_does_not_spoil_the_rest() {
+    let w = World::full("web-data-broken");
+    let h = home(&w);
+    assert_eq!(
+        h["jobs"].as_array().unwrap().len(),
+        w.reader.jobs().unwrap().len()
+    );
+
+    let bad = job(&h, w.ids["unreadable"]);
+    let raw = bad
+        .pointer("/you/detail/raw")
+        .and_then(Value::as_str)
+        .unwrap();
+    assert!(raw.contains("讀不回來"), "{raw}");
+    assert_eq!(bad["title"], "通知信改版");
+
+    // 附帶資料壞了：壞的那格空著，同一件其他格與按鈕照常，頁頂寫哪一件的哪一格。
+    let id = w.ids["bad_side"];
+    let (j, p) = (job(&h, id), panel(&w, id));
+    assert_eq!(j["state"], "needs_you");
+    assert_eq!(j["buttons"]["B10"]["can"], true);
+    assert_eq!(
+        (&p["summary"]["how"], &p["mockup"]),
+        (&Value::Null, &Value::Null)
+    );
+    filled(&p, "附帶資料壞了那件", &["/summary/want"]);
+    let health: Vec<&str> = h["health"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["raw"].as_str().unwrap())
+        .collect();
+    for what in ["怎麼做", "示意圖"] {
+        let n = health
+            .iter()
+            .filter(|r| r.contains(&format!("工作 {id} 的「{what}」")))
+            .count();
+        assert_eq!(n, 1, "{what}：{health:?}");
+    }
+    assert_eq!(health.len(), 3, "多了別的提醒：{health:?}");
+}
+
+/// 其他幾種附帶資料各弄壞一次：都不讓整包失敗、都有提醒。
+#[test]
+fn every_kind_of_side_piece_can_break() {
+    let w = World::full("web-data-side");
+    let (choose, merge) = (w.ids["choose"], w.ids["merge"]);
+    for (id, what, sql) in [
+        (
+            choose,
+            "題目的選項",
+            "UPDATE questions SET options = '[{\"key\":1}]' WHERE id = 1",
+        ),
+        (
+            choose,
+            "題目的選項",
+            "UPDATE questions SET default_answer = 'none' WHERE id = 2",
+        ),
+        (merge, "檢查結果", "UPDATE checks SET flaky = '{}'"),
+        (
+            merge,
+            "完成條件逐條結果",
+            "UPDATE runs SET returned = json_set(returned, '$.judged.version', 'x') WHERE json_type(returned, '$.judged') IS NOT NULL",
+        ),
+        (
+            merge,
+            "改了什麼",
+            "UPDATE lines SET value = '[]' WHERE name = 'changes'",
+        ),
+    ] {
+        let count = |h: &Value| {
+            let key = format!("工作 {id} 的「{what}」");
+            h["health"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|x| x["raw"].as_str().unwrap().contains(&key))
+                .count()
+        };
+        let before = count(&home(&w));
+        w.exec(sql, []);
+        assert_eq!(count(&home(&w)), before + 1, "{what}：{sql}");
+    }
+    let q = job(&home(&w), choose)["you"]["detail"]["questions"].clone();
+    assert_eq!((&q[0]["options"], &q[0]["due"]), (&json!([]), &Value::Null));
+    assert_eq!(q[0]["text"], "匯出成哪一種？", "題目照樣看得到");
+    let p = panel(&w, merge);
+    assert_eq!(
+        (&p["tests"], &p["summary"]["changes"]),
+        (&Value::Null, &Value::Null)
+    );
+    assert_eq!(p["criteria"]["items"][0]["verdict"], Value::Null);
+    assert_eq!(p["criteria"]["version"], 1);
+}
+
+#[test]
+fn each_panel_has_the_sentences_it_needs() {
+    let w = World::full("web-data-panels");
+    let h = home(&w);
+    let both = |key: &str| {
+        let id = w.ids[key];
+        json!({"job": job(&h, id), "panel": panel(&w, id)})
+    };
+    // 各要哪幾句照 `web/js/views.js` 的 summaryBody 那幾類。
+    let plan = both("approve_plan");
+    filled(
+        &plan,
+        "核准計畫",
+        &[
+            "/job/you/asks",
+            "/panel/summary/want",
+            "/panel/summary/how",
+            "/panel/summary/not_doing",
+            "/panel/summary/review_note",
+            "/panel/summary/outcome",
+            "/panel/summary/did",
+            "/panel/plan/text",
+            "/panel/review/text",
+            "/panel/criteria/items",
+        ],
+    );
+    assert_eq!(
+        plan["panel"]["criteria"]["version"], 0,
+        "還沒核准的草稿是第 0 版"
+    );
+    assert_eq!(
+        plan["panel"]["risk"],
+        json!({"value": "low", "why": "只加一個指令，不動既有的", "plan_shown": true})
+    );
+    let merge = both("merge");
+    filled(
+        &merge,
+        "合併",
+        &[
+            "/job/you/asks",
+            "/job/intended",
+            "/job/delivered",
+            "/job/pr/url",
+            "/panel/summary/changes",
+            "/panel/summary/checks",
+            "/panel/criteria/items/1/evidence",
+            "/panel/tests/skipped",
+        ],
+    );
+    assert_eq!(merge["panel"]["tests"]["skipped_before"], 0);
+    assert_eq!(merge["panel"]["criteria"]["items"][0]["verdict"], "met");
+    assert_eq!(
+        merge["job"]["grants"],
+        json!({"plan": true, "merge": null, "children_plan": null, "children_merge": null})
+    );
+    filled(
+        &both("missing_fact"),
+        "補資料",
+        &[
+            "/job/you/asks",
+            "/job/you/detail/fact",
+            "/job/you/detail/type",
+        ],
+    );
+    let failed = both("failed");
+    filled(
+        &failed,
+        "失敗",
+        &[
+            "/job/you/asks",
+            "/job/you/detail/raw",
+            "/job/you/detail/pr_draft",
+        ],
+    );
+    assert_eq!(failed["job"]["you"]["detail"]["how"], "not_passed");
+    assert_eq!(
+        failed["panel"]["criteria"]["items"][0]["verdict"],
+        "not_met"
+    );
+    let kids = both("child_cancelled");
+    let gone = w.ids["cancelled_child"];
+    assert_eq!(
+        kids["panel"]["summary"]["cancelled"],
+        json!([{"id": gone, "title": "會員等級的徽章", "at": ago(120), "by": "you", "reason": "先不要，等會員系統上線再說"}])
+    );
+    assert_eq!(
+        kids["panel"]["summary"]["others"],
+        json!({"done": 2, "total": 2})
+    );
+    let merged = job(&h, w.ids["finished"])["merged_in"].clone();
+    assert_eq!(
+        merged[0]["original"],
+        "搜尋條件不見了：每次回來都要重選分類"
+    );
+}
+
+/// 條件改過之後，照舊版判的不能寫在新版的條件旁邊（條數一樣也不行）。
+#[test]
+fn verdicts_for_an_older_version_are_dropped() {
+    let w = World::full("web-data-criteria");
+    let id = w.ids["merge"];
+    let items = vec!["第一屏在 1 秒內出現".to_string(), "圖會補上".to_string()];
+    let why = "再快一點".to_string();
+    let seen = job(&home(&w), id)["version"].as_i64().unwrap();
+    w.event(id, Event::SetCriteria { items, why }, Actor::Web { seen });
+    let c = panel(&w, id)["criteria"].clone();
+    assert_eq!(c["version"], 2);
+    let first = json!({"text": "第一屏在 1 秒內出現", "verdict": null, "evidence": null});
+    assert_eq!(c["items"][0], first);
+}
+
+/// 示意圖給最新那版；網址照約定、檔名編碼過；圖只收那一版列的。
+#[test]
+fn mockups_show_the_latest_version_only() {
+    let w = World::full("web-data-mockups");
+    let id = w.ids["merge"];
+    let m = panel(&w, id)["mockup"].clone();
+    assert_eq!(m["n"], 2);
+    let names: Vec<&str> = m["images"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["phone-v2.png", "desktop-v2.png"]);
+
+    w.mockup(id, 3, ["手機 A&B#1.png", "desktop-v3.png"]);
+    let m = panel(&w, id)["mockup"].clone();
+    assert_eq!(
+        m["images"][0]["url"],
+        format!("api/file?job={id}&mockup=3&name=%E6%89%8B%E6%A9%9F%20A%26B%231.png&raw=1")
+    );
+    let image = |n, name: &str| data::mockup_image(&w.reader, id, n, name);
+    let path = image(3, "手機 A&B#1.png").unwrap();
+    assert_eq!(
+        path,
+        mockup_dir(w.dir.join(format!("outputs/{id}")).to_str().unwrap(), 3).join("手機 A&B#1.png")
+    );
+    assert!(path.is_file());
+    // 在資料夾裡、但那一版沒列的不給；別版的、沒有的版本也不給。
+    w.file(id, "mockups/3/extra.png", b"x");
+    for (n, name) in [
+        (3, "extra.png"),
+        (3, "phone-v2.png"),
+        (9, "phone-v2.png"),
+        (3, "../2/phone-v2.png"),
+        (3, ""),
+    ] {
+        assert!(
+            matches!(image(n, name), Err(Miss::NotFound(_))),
+            "第 {n} 版的「{name}」給出去了"
+        );
+    }
+}
+
+#[test]
+fn only_files_on_the_output_list_can_be_opened() {
+    let w = World::full("web-data-files");
+    let id = w.ids["merge"];
+    let dir = w.output_dir(id);
+    w.file(id, "大表.TSV", b"a\tb\n1\t2\n\n3\t\"4\n5\"\n6\t7");
+    std::os::unix::fs::symlink(w.db.clone(), dir.join("link.txt")).unwrap();
+    w.file(w.ids["mockup"], "other.txt", "別件的".as_bytes());
+    std::fs::write(dir.join("打包.zip"), b"PK").unwrap();
+
+    let files = panel(&w, id)["outputs"]["files"].clone();
+    let got: Vec<(&str, &str, &Value)> = files
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["name"].as_str().unwrap(),
+                f["kind"].as_str().unwrap(),
+                &f["rows"],
+            )
+        })
+        .collect();
+    let null = &Value::Null;
+    assert_eq!(
+        got,
+        [
+            ("README.md", "text", null),
+            ("before-after.png", "image", null),
+            ("大表.TSV", "table", &json!(3)),
+            ("打包.zip", "other", null),
+            ("載入時間.csv", "table", &json!(2)),
+        ],
+        "資料夾（mockups）與符號連結不列"
+    );
+    let open = |name: &str| data::output(&w.reader, id, name);
+    assert_eq!(
+        open("載入時間.csv"),
+        Ok((dir.join("載入時間.csv"), FileKind::Table))
+    );
+    for name in [
+        "a/b",
+        "..",
+        "../foreman.db",
+        "a\\b",
+        "",
+        ".",
+        "mockups",
+        "mockups/2/phone-v2.png",
+        "link.txt",
+        "other.txt",
+        "沒有這個.md",
+    ] {
+        assert!(
+            matches!(open(name), Err(Miss::NotFound(_))),
+            "「{name}」給出去了"
+        );
+    }
+    let none = w.ids["later"];
+    assert!(matches!(
+        data::output(&w.reader, none, "README.md"),
+        Err(Miss::NotFound(_))
+    ));
+}
+
+#[test]
+fn what_is_not_wired_yet_stays_out() {
+    let w = World::full("web-data-not-wired");
+    let h = home(&w);
+    for k in [
+        "week",
+        "standup",
+        "notes",
+        "checks",
+        "reports",
+        "digest",
+        "quizzes",
+        "courses",
+        "standups_past",
+    ] {
+        assert!(h.get(k).is_none(), "{k} 還沒接上，要整欄不給");
+    }
+    for j in h["jobs"].as_array().unwrap() {
+        let buttons = j["buttons"].as_object().unwrap();
+        let stuck = j["you"]["kind"] == "unreadable" || j["you"]["other"].is_string();
+        for (name, b) in buttons {
+            match name.as_str() {
+                "B10" => assert_eq!(b["can"], true),
+                "B23" => {
+                    assert!(stuck, "工作 {} 不該有〔放棄〕", j["id"]);
+                    assert_eq!(b, &json!({"can": false, "why": "not_wired"}));
+                }
+                other => panic!("工作 {} 多了 {other}", j["id"]),
+            }
+        }
+        assert_eq!(buttons.contains_key("B23"), stuck, "工作 {}", j["id"]);
+        assert_eq!(
+            buttons.contains_key("B10"),
+            j["you"]["kind"] != "unreadable"
+        );
+    }
+    for ask in [
+        Ask::Revision(1),
+        Ask::Report(1),
+        Ask::Digest("2026-12-09".to_string()),
+        Ask::Standup(1),
+        Ask::Job(9_999),
+    ] {
+        let got = data::panel(&w.reader, ask.clone(), NOW);
+        assert!(matches!(got, Err(Miss::NotFound(_))), "{ask:?}：{got:?}");
+    }
+    let bad = data::panel(&w.reader, Ask::Job(w.ids["unreadable"]), NOW);
+    assert!(matches!(bad, Err(Miss::Server(_))), "{bad:?}");
+}
+
+/// 「它在問什麼」只給這一次停下的：你回應過的、失敗時不是沒過那次寫的，都不給。
+#[test]
+fn asks_from_an_earlier_stop_are_not_shown() {
+    let w = World::full("web-data-asks");
+    let id = w.ids["approve_plan"];
+    let asks = || job(&home(&w), id)["you"]["asks"].clone();
+    assert!(asks().is_string());
+    w.at(20);
+    w.approve(id);
+    w.at(10);
+    let run = w.run(id);
+    let reason = "沒做完".to_string();
+    w.event(id, Event::Broken { run, reason }, Actor::Program);
+    assert_eq!(asks(), Value::Null, "計畫那時問的話出現在失敗上");
+    // 那次執行自己有寫就給。
+    w.say(id, run, json!({"asks": "少一個權限，要給嗎？"}));
+    assert_eq!(asks(), "少一個權限，要給嗎？");
+
+    // 走過一關、停在下一關，中間的 AI 沒寫：上一關問的不給。
+    let id = w.ids["merge"];
+    w.exec(
+        "DELETE FROM lines WHERE job_id = ?1 AND name = 'asks' AND run > 1",
+        [id],
+    );
+    let j = job(&home(&w), id);
+    assert_eq!(
+        (&j["you"]["kind"], &j["you"]["asks"]),
+        (&json!("merge"), &Value::Null)
+    );
+}
+
+#[test]
+fn a_snooze_ends_by_time_or_by_news() {
+    let w = World::full("web-data-snooze");
+    let id = w.ids["merge"];
+    let changed = job(&home(&w), id)["changed_at"].as_i64().unwrap();
+    let set = |until: Option<Millis>, pressed: Millis| {
+        w.sql
+            .execute(
+                "INSERT OR REPLACE INTO snoozes (job_id, until, on_news, pressed_at) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![id, until, until.is_none(), pressed],
+            )
+            .unwrap();
+        let j = job(&home(&w), id);
+        (j["state"].clone(), j["snooze"].is_null())
+    };
+    assert_eq!(set(Some(NOW + 1), changed), (json!("snoozed"), false));
+    assert_eq!(
+        set(Some(NOW), changed),
+        (json!("needs_you"), true),
+        "時間到了"
+    );
+    assert_eq!(
+        set(None, changed),
+        (json!("snoozed"), false),
+        "按了之後沒變過"
+    );
+    assert_eq!(
+        set(None, changed - 1),
+        (json!("needs_you"), true),
+        "按了之後有變"
+    );
+}
+
+#[test]
+fn text_written_by_ai_is_passed_through_untouched() {
+    let w = World::full("web-data-raw");
+    let id = w.ids["merge"];
+    let evil = "<script>alert(1)</script> & \"引號\"";
+    w.exec(
+        "UPDATE lines SET value = ?1 WHERE name = 'delivered' AND job_id = ?2",
+        rusqlite::params![json!(evil).to_string(), id],
+    );
+    assert_eq!(job(&home(&w), id)["delivered"], evil);
+}
+
+/// 1,000 件、每件有幾列附帶資料時，整包要在 1 秒內：首頁每次打開與每次有變都要組一包。
+/// CI 不跑（`#[ignore]`）：時間看機器，放進 CI 只會偶爾誤紅。改讀取或組資料的人發 PR 前手動跑：
+/// `cargo test --locked -p foreman --test web_data -- --ignored --nocapture thousand_jobs_home`，毫秒數寫進 PR。
+#[test]
+#[ignore]
+fn thousand_jobs_home() {
+    let w = World::empty("web-data-thousand");
+    for i in 0..1_000 {
+        let mut new = new_job(&format!("第 {i} 件"));
+        new.opening = foreman::store::Opening::StartNow;
+        let id = w.h.open_job(new).unwrap();
+        let run = w.run(id);
+        let reason = "沒過".to_string();
+        let end = match i % 3 {
+            0 => Event::Failed { run, reason },
+            _ => Event::Passed {
+                run,
+                facts: Default::default(),
+                children: None,
+                report: Report::default(),
+            },
+        };
+        w.event(id, end, Actor::Program);
+    }
+    w.sql
+        .execute_batch(
+            "BEGIN;
+             INSERT INTO lines SELECT j.id, 1, n.value, '\"一句話，大約這麼長，講這件做了什麼\"', 1 FROM jobs j,
+               json_each('[\"asks\",\"want\",\"intended\",\"outcome\",\"did\",\"delivered\"]') n;
+             INSERT INTO texts SELECT id, 1, 'plan', 'plan', 1, hex(zeroblob(4000)), hex(zeroblob(32)), 1 FROM jobs;
+             INSERT INTO checks SELECT id, 1, 'local', 200, '[]', '[\"a\"]', '[]', 1 FROM jobs;
+             INSERT INTO outputs SELECT id, '/srv/' || id, 1 FROM jobs;
+             INSERT INTO seen SELECT id, 1 FROM jobs;
+             INSERT INTO mockups SELECT id, 1, 1, '[{\"name\":\"a.png\",\"w\":1,\"h\":1}]', hex(zeroblob(32)), 1 FROM jobs;
+             COMMIT;",
+        )
+        .unwrap();
+    let start = Instant::now();
+    let h = home(&w);
+    let ms = start.elapsed().as_secs_f64() * 1_000.0;
+    assert_eq!(h["jobs"].as_array().unwrap().len(), 1_000);
+    assert_eq!(h["health"], json!([]));
+    println!("1,000 件組一整包：{ms:.0} 毫秒");
+    assert!(ms < 1_000.0, "超過 1 秒：{ms:.0} 毫秒");
+}

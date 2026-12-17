@@ -5,6 +5,7 @@
 //! 每件各讀回一次凍結的表、不快取：1,000 件同一份表量過不慢（`tests/store_read_each.rs` 的計時測試）。
 
 use super::schema;
+use super::snap::{LineRow, Snap, TextRow};
 use super::{
     AiNow, EffectRow, HistoryRow, ItemRow, JobId, JobRow, Millis, ProcId, Read, Readable, RunRow,
     StoreError, TableRow, TableVersion, Unreadable, UpgradeRow, You,
@@ -30,10 +31,10 @@ pub struct StartCandidate {
 }
 
 pub struct Reader {
-    conn: Connection,
+    pub(super) conn: Connection,
 }
 
-const RUN_COLUMNS: &str = "job_id, run, step, entry, started_at, ended_at, result, reason, \
+pub(super) const RUN_COLUMNS: &str = "job_id, run, step, entry, started_at, ended_at, result, reason, \
      returned, account, reported_by, worker, lease_until, beat_at, last_output_at, present, \
      present_changed_at, worker_pid, worker_started";
 
@@ -206,6 +207,61 @@ impl Reader {
         Ok(Reader { conn })
     }
 
+    /// 閉包裡讀的全部看同一個快照：控制程式剛好在寫，也不會讀到一半新一半舊。
+    /// 網頁資料只透過這裡讀：`Snap` 只在閉包裡拿得到，組資料的函式只收它。
+    pub fn one_read<T>(
+        &self,
+        f: impl FnOnce(&Snap) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let out = f(&Snap::new(self))?;
+        tx.commit()?;
+        Ok(out)
+    }
+
+    /// 網頁能顯示的整份文字：這幾件工作每種最後一份，照種類排。能不能給人看只在這一句的 `WHERE` 濾，
+    /// 先濾再取執行編號最大的；倒過來的話，不能看的新版會讓能看的舊版一起消失。
+    pub fn texts_shown(&self, ids: &[JobId]) -> Result<BTreeMap<JobId, Vec<TextRow>>, StoreError> {
+        // max() 那一列的其他欄位就是執行編號最大那列的（SQLite 對單一個 max 的保證）。
+        let mut stmt = self.conn.prepare(
+            "SELECT job_id, kind, max(run), body, sha, at FROM texts \
+             WHERE job_id IN (SELECT value FROM json_each(?1)) \
+             GROUP BY job_id, kind ORDER BY job_id, kind",
+        )?;
+        let mut out: BTreeMap<JobId, Vec<TextRow>> = BTreeMap::new();
+        let mut rows = stmt.query([ids_json(ids)])?;
+        while let Some(r) = rows.next()? {
+            out.entry(r.get(0)?).or_default().push(TextRow {
+                kind: r.get(1)?,
+                run: r.get(2)?,
+                body: r.get(3)?,
+                sha: r.get(4)?,
+                at: r.get(5)?,
+            });
+        }
+        Ok(out)
+    }
+
+    /// 網頁能顯示的短句：這幾件工作每句最後一次交的。濾與取最後一次的先後同 `texts_shown`。
+    pub fn lines_shown(&self, ids: &[JobId]) -> Result<BTreeMap<JobId, Vec<LineRow>>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT job_id, name, max(run), value, at FROM lines \
+             WHERE job_id IN (SELECT value FROM json_each(?1)) \
+             GROUP BY job_id, name ORDER BY job_id, name",
+        )?;
+        let mut out: BTreeMap<JobId, Vec<LineRow>> = BTreeMap::new();
+        let mut rows = stmt.query([ids_json(ids)])?;
+        while let Some(r) = rows.next()? {
+            out.entry(r.get(0)?).or_default().push(LineRow {
+                name: r.get(1)?,
+                run: r.get(2)?,
+                value: r.get(3)?,
+                at: r.get(4)?,
+            });
+        }
+        Ok(out)
+    }
+
     /// 一件工作；沒有這件回 `None`。讀不出來回 `Read::Unreadable`，外層的錯只有整個資料檔讀不了。
     pub fn job(&self, id: JobId) -> Result<Option<Read>, StoreError> {
         let sql = format!("SELECT {JOB_COLUMNS} FROM jobs WHERE id = ?1");
@@ -375,14 +431,7 @@ impl Reader {
             return Ok(Some((ai_now(status, None, None, now), last_output)));
         };
         // 在跑的工作一定讀回了表（只有做完、取消不讀）；格子對不上表就當不知道。
-        let is_ai = match read.table.as_ref().and_then(|t| t.steps.get(step)) {
-            Some(s) => match s.body {
-                Body::Ai { .. } => Some(true),
-                Body::Program { .. } => Some(false),
-                Body::Gate { .. } | Body::Children { .. } => None,
-            },
-            None => None,
-        };
+        let is_ai = is_ai(&read, step);
         let sql = format!("SELECT {RUN_COLUMNS} FROM runs WHERE job_id = ?1 AND run = ?2");
         let run = run_int(run)?;
         let current = self
@@ -909,6 +958,31 @@ impl Reader {
     }
 }
 
+/// 好幾件工作的編號，給 SQL 的 `json_each` 一次收。
+pub(super) fn ids_json(ids: &[JobId]) -> String {
+    serde_json::Value::from(ids).to_string()
+}
+
+/// 這件第 `step` 格是 AI 還是程式做的；格子對不上表、或不是這兩種，回 `None`（不知道）。
+fn is_ai(read: &Readable, step: usize) -> Option<bool> {
+    match read.table.as_ref()?.steps.get(step)?.body {
+        Body::Ai { .. } => Some(true),
+        Body::Program { .. } => Some(false),
+        Body::Gate { .. } | Body::Children { .. } => None,
+    }
+}
+
+/// 讀得出來的一件，AI 現在在不在（規則見 `ai_now`）。`open` 是它還沒結束的那次執行；
+/// 編號跟狀態裡的不一樣就當沒有。一次組很多件時用這支，不必每件再查。
+pub fn ai_of(read: &Readable, open: Option<&RunRow>, now: Millis) -> AiNow {
+    let status = &read.row.job.status;
+    let Status::Running { step, run } = *status else {
+        return ai_now(status, None, None, now);
+    };
+    let open = open.filter(|r| r.run == run);
+    ai_now(status, is_ai(read, step), open, now)
+}
+
 /// AI 現在在不在。照順序：
 /// 1. 工作不是在跑：不在；`since` 空（離開在跑那次寫入加了版本號，`updated_at` 已經記了時間）。
 /// 2. 在跑的是程式格子：在（控制程式自己在做，不看工人）；`since` 空（進格那次寫入記了時間）。
@@ -941,7 +1015,7 @@ pub fn ai_now(status: &Status, is_ai: Option<bool>, run: Option<&RunRow>, now: M
 }
 
 /// 每次執行一列。編號、格子、進格次數是負的或太大只會是有人手改過資料檔，當讀錯回出去。
-fn run_row(r: &Row) -> rusqlite::Result<RunRow> {
+pub(super) fn run_row(r: &Row) -> rusqlite::Result<RunRow> {
     let int = |i: usize| -> rusqlite::Result<i64> { r.get(i) };
     let bad = |i: usize, e: std::num::TryFromIntError| {
         rusqlite::Error::FromSqlConversionFailure(i, Type::Integer, Box::new(e))

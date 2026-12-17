@@ -1,0 +1,492 @@
+//! 同一個快照裡讀：`Reader::one_read` 開一個唯讀交易，把 `Snap` 交給閉包，裡面每一句看到的都是同一刻的資料檔。
+//! 組網頁資料要的「工作以外那些表」在這裡整批讀，一張表一句，不逐件查。
+//!
+//! 只搬不判：存成 JSON 的欄位照原文給，型別對不對由組畫面資料那層看（壞了只空那一格，不讓整包失敗）。
+//! 表的意思見 `migrations/015_stage_four.sql` 的註解。
+
+use super::read::{RUN_COLUMNS, Reader, ids_json, run_row};
+use super::{HistoryRow, JobId, Millis, Read, RunRow, StoreError};
+use foreman_core::snapshot::Frozen;
+use rusqlite::{OptionalExtension, Row};
+use std::collections::BTreeMap;
+
+/// 只在 `Reader::one_read` 的閉包裡拿得到；沒有公開的建構法。
+pub struct Snap<'a> {
+    reader: &'a Reader,
+}
+
+/// AI 交的一份整份文字。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextRow {
+    pub kind: String,
+    pub run: i64,
+    pub body: String,
+    pub sha: String,
+    pub at: Millis,
+}
+
+/// 給人看的一句；`value` 是 JSON 原文。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineRow {
+    pub name: String,
+    pub run: i64,
+    pub value: String,
+    pub at: Millis,
+}
+
+/// 一版示意圖；`images` 是 JSON 原文。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MockupRow {
+    pub n: i64,
+    pub images: String,
+    pub at: Millis,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrRow {
+    pub number: i64,
+    pub url: String,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnoozeRow {
+    pub until: Option<Millis>,
+    pub on_news: bool,
+    pub pressed_at: Millis,
+}
+
+/// 還沒答的一題；`options` 是 JSON 原文。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuestionRow {
+    pub id: i64,
+    pub question: String,
+    pub context: Option<String>,
+    pub options: Option<String>,
+    pub default_answer: String,
+    pub undoable: bool,
+    pub due_at: Option<Millis>,
+    pub asked_at: Millis,
+}
+
+/// 最近一次檢查；三個清單是 JSON 原文。`skipped_before` 是同一個地方（本機或 GitHub）再上一次跳過幾個。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckRow {
+    pub run: i64,
+    pub total: i64,
+    pub red: String,
+    pub skipped: String,
+    pub flaky: String,
+    pub skipped_before: Option<i64>,
+    pub at: Millis,
+}
+
+/// 最近一批子工作裡的一件。狀態讀不出來時 `done`、`cancelled` 都是 false（算還沒結束）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildRow {
+    pub id: JobId,
+    pub title: String,
+    pub done: bool,
+    pub cancelled: bool,
+    /// 取消的那件：什麼時候、誰取消的、原因（放棄寫的，沒有就取關卡退回寫的）。
+    pub place_since: Millis,
+    pub by: Option<String>,
+    pub reason: Option<String>,
+}
+
+/// 併進來的一件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergedRow {
+    pub id: JobId,
+    pub title: String,
+    pub at: Millis,
+    /// 第一次改標題之前叫什麼；沒改過是 `None`。
+    pub first_title: Option<String>,
+    pub about: Option<String>,
+}
+
+/// 一件工作附帶的東西，都是最新那份。沒有的空著。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Side {
+    pub about: Option<String>,
+    pub risk_why: Option<String>,
+    pub lines: Vec<LineRow>,
+    pub mockup: Option<MockupRow>,
+    pub pr: Option<PrRow>,
+    /// （哪一格授權, 給了沒）。
+    pub grants: Vec<(String, bool)>,
+    pub snooze: Option<SnoozeRow>,
+    pub seen_at: Option<Millis>,
+    pub output_dir: Option<String>,
+    pub questions: Vec<QuestionRow>,
+    pub check: Option<CheckRow>,
+    /// 還沒結束的那次執行，與它現在在做什麼。
+    pub open_run: Option<RunRow>,
+    pub doing: Option<String>,
+    /// 這件所有執行裡最晚的 AI 輸出時間；最後一次執行的編號。
+    pub last_output_at: Option<Millis>,
+    pub last_run: Option<i64>,
+    /// 最後一次逐條判完的結果（JSON 原文）與那次執行結束的時間。
+    pub judged: Option<(String, Millis)>,
+    /// 你最後一次回應它（核准、退回、再試、補資料）的時間。
+    pub answered_at: Option<Millis>,
+    /// 最近一次執行開的那批子工作，照編號排；沒開過是空的。
+    pub children: Vec<ChildRow>,
+    pub merged_in: Vec<MergedRow>,
+}
+
+/// 別件工作的標題，與它結束了沒（做完、取消都算；狀態讀不出來算沒有）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Head {
+    pub title: String,
+    pub open: bool,
+}
+
+/// 一則開著的系統提醒。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlertRow {
+    pub kind: String,
+    pub raw: String,
+    pub since: Millis,
+}
+
+/// 一個訂閱帳號；`stopped` 是（從什麼時候、到什麼時候、原文），`usage` 是（哪一段, 用了幾成, 幾點重算）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountRow {
+    pub account: String,
+    pub stopped: Option<(Millis, Option<Millis>, String)>,
+    pub read_at: Option<Millis>,
+    pub usage: Vec<(String, i64, Option<Millis>)>,
+}
+
+/// 這句 SQL 只看這幾件工作：`?1` 是編號的 JSON 陣列。
+const THESE: &str = "IN (SELECT value FROM json_each(?1))";
+
+impl<'a> Snap<'a> {
+    pub(super) fn new(reader: &'a Reader) -> Snap<'a> {
+        Snap { reader }
+    }
+
+    pub fn jobs(&self) -> Result<Vec<Read>, StoreError> {
+        self.reader.jobs()
+    }
+
+    pub fn job(&self, id: JobId) -> Result<Option<Read>, StoreError> {
+        self.reader.job(id)
+    }
+
+    pub fn history(&self, id: JobId) -> Result<Vec<HistoryRow>, StoreError> {
+        self.reader.history(id)
+    }
+
+    pub fn frozen(&self, fingerprint: &str) -> Result<Frozen, StoreError> {
+        self.reader.frozen(fingerprint)
+    }
+
+    /// 一件工作每種能給人看的文字最後一份。
+    pub fn texts(&self, id: JobId) -> Result<Vec<TextRow>, StoreError> {
+        Ok(self
+            .reader
+            .texts_shown(&[id])?
+            .remove(&id)
+            .unwrap_or_default())
+    }
+
+    /// 一件工作第 `n` 版示意圖。
+    pub fn mockup(&self, id: JobId, n: i64) -> Result<Option<MockupRow>, StoreError> {
+        let sql = "SELECT job_id, n, images, at FROM mockups WHERE job_id = ?1 AND n = ?2";
+        let conn = &self.reader.conn;
+        Ok(conn.query_row(sql, [id, n], mockup_row).optional()?)
+    }
+
+    pub fn output_dir(&self, id: JobId) -> Result<Option<String>, StoreError> {
+        let sql = "SELECT dir FROM outputs WHERE job_id = ?1";
+        let conn = &self.reader.conn;
+        Ok(conn.query_row(sql, [id], |r| r.get(0)).optional()?)
+    }
+
+    /// 這幾件工作的標題與結束了沒。
+    pub fn heads(&self, ids: &[JobId]) -> Result<BTreeMap<JobId, Head>, StoreError> {
+        let open = super::read::child_open("status");
+        let mut out = BTreeMap::new();
+        self.each(
+            &format!("SELECT id, title, {open} FROM jobs WHERE id {THESE}"),
+            ids,
+            |r| {
+                let head = Head {
+                    title: r.get(1)?,
+                    open: r.get(2)?,
+                };
+                out.insert(r.get(0)?, head);
+                Ok(())
+            },
+        )?;
+        Ok(out)
+    }
+
+    /// 開著的系統提醒，舊的在前。
+    pub fn alerts(&self) -> Result<Vec<AlertRow>, StoreError> {
+        let mut stmt = self.reader.conn.prepare(
+            "SELECT kind, raw, since FROM alerts WHERE cleared_at IS NULL ORDER BY since, id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(AlertRow {
+                kind: r.get(0)?,
+                raw: r.get(1)?,
+                since: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// 每個訂閱帳號，照名字排；用量照段名排（5 小時在 7 天前面）。
+    pub fn accounts(&self) -> Result<Vec<AccountRow>, StoreError> {
+        let conn = &self.reader.conn;
+        let mut stmt = conn.prepare(
+            "SELECT account, stopped_at, stopped_until, stopped_raw, read_at FROM accounts ORDER BY account",
+        )?;
+        let mut out = stmt
+            .query_map([], |r| {
+                let (at, raw): (Option<Millis>, Option<String>) = (r.get(1)?, r.get(3)?);
+                let until = r.get(2)?;
+                Ok(AccountRow {
+                    account: r.get(0)?,
+                    stopped: at.zip(raw).map(|(at, raw)| (at, until, raw)),
+                    read_at: r.get(4)?,
+                    usage: Vec::new(),
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut stmt = conn.prepare(
+            "SELECT span, used, resets_at FROM account_usage WHERE account = ?1 ORDER BY span",
+        )?;
+        for a in &mut out {
+            a.usage = stmt
+                .query_map([&a.account], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<_, _>>()?;
+        }
+        Ok(out)
+    }
+
+    /// 你上次按〔全部看過〕的時間。
+    pub fn seen_all_at(&self) -> Result<Option<Millis>, StoreError> {
+        let sql = "SELECT seen_all_at FROM web_state WHERE id = 1";
+        let at: Option<Option<Millis>> = self
+            .reader
+            .conn
+            .query_row(sql, [], |r| r.get(0))
+            .optional()?;
+        Ok(at.flatten())
+    }
+
+    /// 這幾件工作附帶的東西，每件一份（什麼都沒有的也有一份空的）。
+    pub fn sides(&self, ids: &[JobId]) -> Result<BTreeMap<JobId, Side>, StoreError> {
+        let mut all: BTreeMap<JobId, Side> = ids.iter().map(|id| (*id, Side::default())).collect();
+        for (id, lines) in self.reader.lines_shown(ids)? {
+            all.entry(id).or_default().lines = lines;
+        }
+        // 每句的第一欄都是工作編號。
+        let mut put = |sql: &str, f: &dyn Fn(&mut Side, &Row) -> rusqlite::Result<()>| {
+            self.each(sql, ids, |r| f(all.entry(r.get(0)?).or_default(), r))
+        };
+        // 一件最多一列的那幾張表併成一句；接不到的每一欄都是空的，用一定有值的那欄認有沒有。
+        put(
+            &format!(
+                "SELECT j.id, j.about, j.risk_why, s.at, o.dir, p.number, p.url, p.state, \
+                 z.pressed_at, z.until, z.on_news FROM jobs j \
+                 LEFT JOIN seen s ON s.job_id = j.id LEFT JOIN outputs o ON o.job_id = j.id \
+                 LEFT JOIN prs p ON p.job_id = j.id LEFT JOIN snoozes z ON z.job_id = j.id \
+                 WHERE j.id {THESE}"
+            ),
+            &|s, r| {
+                s.about = r.get(1)?;
+                s.risk_why = r.get(2)?;
+                s.seen_at = r.get(3)?;
+                s.output_dir = r.get(4)?;
+                if let Some(number) = r.get(5)? {
+                    s.pr = Some(PrRow {
+                        number,
+                        url: r.get(6)?,
+                        state: r.get(7)?,
+                    });
+                }
+                if let Some(pressed_at) = r.get(8)? {
+                    s.snooze = Some(SnoozeRow {
+                        until: r.get(9)?,
+                        on_news: r.get(10)?,
+                        pressed_at,
+                    });
+                }
+                Ok(())
+            },
+        )?;
+        put(
+            &format!(
+                "SELECT job_id, max(n), images, at FROM mockups WHERE job_id {THESE} GROUP BY job_id"
+            ),
+            &|s, r| {
+                s.mockup = Some(mockup_row(r)?);
+                Ok(())
+            },
+        )?;
+        put(
+            &format!("SELECT job_id, what, given FROM grants WHERE job_id {THESE}"),
+            &|s, r| {
+                s.grants.push((r.get(1)?, r.get(2)?));
+                Ok(())
+            },
+        )?;
+        put(
+            &format!(
+                "SELECT job_id, id, question, context, options, default_answer, undoable, due_at, asked_at \
+                 FROM questions WHERE answer IS NULL AND job_id {THESE} ORDER BY id"
+            ),
+            &|s, r| {
+                s.questions.push(QuestionRow {
+                    id: r.get(1)?,
+                    question: r.get(2)?,
+                    context: r.get(3)?,
+                    options: r.get(4)?,
+                    default_answer: r.get(5)?,
+                    undoable: r.get(6)?,
+                    due_at: r.get(7)?,
+                    asked_at: r.get(8)?,
+                });
+                Ok(())
+            },
+        )?;
+        // 本機與 GitHub 各取執行編號最大那列，兩邊都有時取比較晚的執行、同一次執行取比較晚寫的。
+        put(
+            &format!(
+                "SELECT c.job_id, c.run, c.total, c.red, c.skipped, c.flaky, c.at, \
+                 (SELECT json_array_length(p.skipped) FROM checks p WHERE p.job_id = c.job_id \
+                  AND p.place = c.place AND p.run < c.run ORDER BY p.run DESC LIMIT 1) \
+                 FROM (SELECT job_id, place, max(run) AS run, total, red, skipped, flaky, at \
+                       FROM checks WHERE job_id {THESE} GROUP BY job_id, place) c \
+                 ORDER BY c.job_id, c.run, c.at"
+            ),
+            &|s, r| {
+                s.check = Some(CheckRow {
+                    run: r.get(1)?,
+                    total: r.get(2)?,
+                    red: r.get(3)?,
+                    skipped: r.get(4)?,
+                    flaky: r.get(5)?,
+                    at: r.get(6)?,
+                    skipped_before: r.get(7)?,
+                });
+                Ok(())
+            },
+        )?;
+        put(
+            &format!(
+                "SELECT {RUN_COLUMNS} FROM runs WHERE ended_at IS NULL AND job_id {THESE} ORDER BY job_id, run"
+            ),
+            &|s, r| {
+                s.open_run = Some(run_row(r)?);
+                Ok(())
+            },
+        )?;
+        put(
+            &format!(
+                "SELECT job_id, max(last_output_at), max(run), \
+                 max(CASE WHEN ended_at IS NULL THEN doing END) \
+                 FROM runs WHERE job_id {THESE} GROUP BY job_id"
+            ),
+            &|s, r| {
+                s.last_output_at = r.get(1)?;
+                s.last_run = r.get(2)?;
+                s.doing = r.get(3)?;
+                Ok(())
+            },
+        )?;
+        put(
+            &format!(
+                "SELECT job_id, max(run), json_extract(returned, '$.judged'), coalesce(ended_at, started_at) \
+                 FROM runs WHERE json_type(returned, '$.judged') IS NOT NULL AND job_id {THESE} GROUP BY job_id"
+            ),
+            &|s, r| {
+                s.judged = Some((r.get(2)?, r.get(3)?));
+                Ok(())
+            },
+        )?;
+        put(
+            &format!(
+                "SELECT job_id, max(at) FROM history \
+                 WHERE kind IN ('approved', 'rejected', 'retried', 'fact_given') AND job_id {THESE} GROUP BY job_id"
+            ),
+            &|s, r| {
+                s.answered_at = r.get(1)?;
+                Ok(())
+            },
+        )?;
+        put(
+            &format!(
+                "SELECT c.parent_job, c.id, c.title, coalesce(c.status = 'done', 0), \
+                 coalesce(c.status = 'cancelled', 0), c.place_since, \
+                 (SELECT h.actor FROM history h WHERE h.job_id = c.id AND h.kind = 'cancelled' \
+                  ORDER BY h.seq DESC LIMIT 1), \
+                 coalesce(c.dropped_reason, (SELECT json_extract(h.note, '$.note') FROM history h \
+                  WHERE h.job_id = c.id AND h.kind = 'rejected' ORDER BY h.seq DESC LIMIT 1)) \
+                 FROM jobs c JOIN (SELECT parent_job, max(parent_run) AS run FROM jobs \
+                  WHERE parent_job {THESE} GROUP BY parent_job) b \
+                 ON c.parent_job = b.parent_job AND c.parent_run = b.run ORDER BY c.id"
+            ),
+            &|s, r| {
+                s.children.push(ChildRow {
+                    id: r.get(1)?,
+                    title: r.get(2)?,
+                    done: r.get(3)?,
+                    cancelled: r.get(4)?,
+                    place_since: r.get(5)?,
+                    by: r.get(6)?,
+                    reason: r.get(7)?,
+                });
+                Ok(())
+            },
+        )?;
+        put(
+            &format!(
+                "SELECT m.merged_into, m.id, m.title, m.place_since, m.about, \
+                 (SELECT json_extract(h.note, '$.from') FROM history h WHERE h.job_id = m.id \
+                  AND h.kind = 'retitled' ORDER BY h.seq LIMIT 1) \
+                 FROM jobs m WHERE m.merged_into {THESE} ORDER BY m.place_since, m.id"
+            ),
+            &|s, r| {
+                s.merged_in.push(MergedRow {
+                    id: r.get(1)?,
+                    title: r.get(2)?,
+                    at: r.get(3)?,
+                    about: r.get(4)?,
+                    first_title: r.get(5)?,
+                });
+                Ok(())
+            },
+        )?;
+        Ok(all)
+    }
+
+    /// 一句 SQL 收這幾件的編號（`?1`），每列叫一次 `f`。
+    fn each(
+        &self,
+        sql: &str,
+        ids: &[JobId],
+        mut f: impl FnMut(&Row) -> rusqlite::Result<()>,
+    ) -> Result<(), StoreError> {
+        let mut stmt = self.reader.conn.prepare(sql)?;
+        let mut rows = stmt.query([ids_json(ids)])?;
+        while let Some(r) = rows.next()? {
+            f(r)?;
+        }
+        Ok(())
+    }
+}
+
+/// 欄位順序：工作, 第幾版, 圖, 時間。
+fn mockup_row(r: &Row) -> rusqlite::Result<MockupRow> {
+    Ok(MockupRow {
+        n: r.get(1)?,
+        images: r.get(2)?,
+        at: r.get(3)?,
+    })
+}

@@ -1,0 +1,174 @@
+//! 點開一件工作的面板。欄位照格式說明「面板的欄位」「面板的摘要」兩張表。
+
+use super::Miss;
+use super::extra::Extra;
+use super::files::url_value;
+use crate::store::snap::{Side, Snap};
+use crate::store::{JobId, Read, Readable, StoreError};
+use foreman_core::decide::{Note, Why};
+use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
+use foreman_core::table::Value as Fact;
+use serde_json::{Value, json};
+
+/// 一件工作的面板（`outputs` 先空著），與它的產出資料夾。
+#[allow(clippy::type_complexity)]
+pub fn read(s: &Snap, id: JobId) -> Result<Result<(Value, Option<String>), Miss>, StoreError> {
+    let r = match s.job(id)? {
+        None => return Ok(Err(Miss::NotFound(format!("沒有工作 {id}")))),
+        Some(Read::Unreadable(u)) => return Ok(Err(Miss::Server(u.error.to_string()))),
+        Some(Read::Ok(r)) => r,
+    };
+    let side = s.sides(&[id])?.remove(&id).unwrap_or_default();
+    // 讀壞的那幾格頁頂已經有提醒（組整包時記的），這裡只空著。
+    let extra = Extra::new(id, &side, &mut Vec::new());
+    let texts = s.texts(id)?;
+    let text = |kind: &str| {
+        let t = texts.iter().find(|t| t.kind == kind)?;
+        Some(json!({"text": t.body, "sha": t.sha}))
+    };
+    let mockup = extra.mockup.as_ref().map(|(n, images)| {
+        let images: Vec<Value> = images
+            .iter()
+            .map(|i| {
+                let name = url_value(&i.name);
+                let url = format!("api/file?job={id}&mockup={n}&name={name}&raw=1");
+                json!({"name": i.name, "url": url, "w": i.w, "h": i.h})
+            })
+            .collect();
+        json!({"n": n, "images": images})
+    });
+    let panel = json!({
+        "summary": summary(&side, &extra),
+        "plan": text("plan"),
+        "review": text("review"),
+        "mockup": mockup,
+        "outputs": null,
+        // 對話還沒接上。
+        "chat": null,
+        "criteria": criteria(&r, &extra),
+        "tests": tests(&side, &extra),
+        "risk": risk(s, &r, &side)?,
+    });
+    Ok(Ok((panel, side.output_dir)))
+}
+
+fn summary(side: &Side, extra: &Extra) -> Value {
+    let cancelled: Vec<Value> = side
+        .children
+        .iter()
+        .filter(|c| c.cancelled)
+        .map(|c| {
+            let by = if c.by.as_deref() == Some("program") {
+                "ai"
+            } else {
+                "you"
+            };
+            let reason = c.reason.as_deref().unwrap_or("沒有寫原因");
+            json!({"id": c.id, "title": c.title, "at": c.place_since, "by": by, "reason": reason})
+        })
+        .collect();
+    let rest = side.children.iter().filter(|c| !c.cancelled);
+    let (done, total) = (rest.clone().filter(|c| c.done).count(), rest.count());
+    json!({
+        "want": extra.said("want"),
+        "how": extra.how,
+        "not_doing": extra.said("not_doing"),
+        "review_note": extra.said("review_note"),
+        "outcome": extra.said("outcome"),
+        "changes": extra.said("changes"),
+        "checks": extra.said("checks"),
+        // 初步看法、回報、合併後本機沒更新這三樣還沒有來源。
+        "take": null,
+        "report": null,
+        "steps": null,
+        "cancelled": (!cancelled.is_empty()).then_some(cancelled),
+        "others": (!side.children.is_empty()).then(|| json!({"done": done, "total": total})),
+        "did": extra.said("did"),
+    })
+}
+
+/// 完成條件：鎖住的照版號，還沒鎖的給草稿、標第 0 版（核准時看得到自己同意了哪幾條，使用者選的）。
+/// 逐條結果只認照這一版判的：條件改過之後，舊版判的不算數。
+fn criteria(r: &Readable, extra: &Extra) -> Value {
+    let c = &r.row.job.criteria;
+    let (version, items) = match (&c.locked, &c.draft) {
+        (Some(l), _) => (l.version, &l.items),
+        (None, Some(draft)) => (0, draft),
+        (None, None) => return Value::Null,
+    };
+    let judged = extra
+        .judged
+        .as_ref()
+        .filter(|j| j.version == version && j.checks.len() == items.len());
+    let items: Vec<Value> = items
+        .iter()
+        .enumerate()
+        .map(|(i, text)| {
+            let check = judged.and_then(|j| j.checks.get(i));
+            json!({
+                "text": text,
+                "verdict": check.map(|c| c.verdict),
+                "evidence": check.map(|c| &c.evidence),
+            })
+        })
+        .collect();
+    json!({"version": version, "items": items})
+}
+
+fn tests(side: &Side, extra: &Extra) -> Value {
+    match (&side.check, &extra.tests) {
+        (Some(c), Some(t)) => json!({
+            "total": c.total, "red": t.red, "skipped": t.skipped, "flaky": t.flaky,
+            "skipped_before": c.skipped_before, "at": c.at,
+        }),
+        _ => Value::Null,
+    }
+}
+
+fn risk(s: &Snap, r: &Readable, side: &Side) -> Result<Value, StoreError> {
+    let value = match r.row.job.facts.get("risk") {
+        Some(Fact::Str(v)) if v == "low" || v == "high" => v,
+        _ => return Ok(Value::Null),
+    };
+    Ok(match plan_shown(s, r)? {
+        Some(shown) => json!({"value": value, "why": side.risk_why, "plan_shown": shown}),
+        None => Value::Null,
+    })
+}
+
+/// 計畫停下來給你看過沒：歷史裡有沒有停在標「核准計畫」的關卡。歷史只記第幾格，格子要照那時候的步驟表認，
+/// 所以換過版的從第一份表開始跟著換。哪一份表讀不回來時回 `None`（不知道）。
+fn plan_shown(s: &Snap, r: &Readable) -> Result<Option<bool>, StoreError> {
+    let history = s.history(r.row.id)?;
+    let first = history.iter().find_map(|h| match &h.note {
+        Note::TableSwitched { from, .. } => Some(from),
+        _ => None,
+    });
+    let table = |fp: &str| match s.frozen(fp) {
+        Ok(f) => Ok(Some(f.table)),
+        Err(StoreError::BadSnapshot(_) | StoreError::NoSuchSnapshot(_)) => Ok(None),
+        Err(e) => Err(e),
+    };
+    let Some(mut now) = table(first.unwrap_or(&r.row.fingerprint))? else {
+        return Ok(None);
+    };
+    for h in &history {
+        match &h.note {
+            Note::TableSwitched { to, .. } => {
+                let Some(next) = table(to)? else {
+                    return Ok(None);
+                };
+                now = next;
+            }
+            Note::Stopped {
+                step,
+                why: Why::Gate,
+                ..
+            } if gate_ask(ask_at(&now, *step)) == GateAsk::Kind(GateKind::ApprovePlan) => {
+                return Ok(Some(true));
+            }
+            _ => {}
+        }
+    }
+    Ok(Some(false))
+}

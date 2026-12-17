@@ -32,6 +32,7 @@ export const WHY = {
   in_progress: '這件有別的動作還在做',
   needs_pick: '還有沒選去處的',
   checks_running: '檢查還沒跑完',
+  not_wired: '還沒接上',
 };
 export const GLOBAL_WHY = {
   offline: '連不上，先不能按',
