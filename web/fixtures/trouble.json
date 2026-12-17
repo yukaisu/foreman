@@ -357,6 +357,12 @@
       }
     },
     {
+      "button": "B76",
+      "job": 451,
+      "sent": {"format": 4, "button": "B76", "action": "risk_raise", "job": 451, "version": 4, "check": {"risk": "low"}, "input": {"on": true}},
+      "reply": {"format": 4, "ok": true, "job": {"id": 451, "version": 5, "changed_at": 1796781602000, "title": "購物車改版", "project": "findmybook", "stream": "找書", "moved_from": null, "kind": "work", "parent": null, "children": null, "created_at": 1796608800000, "place": "this_week", "place_since": 1796608800000, "state": "needs_you", "you": {"kind": "confirm_direction", "blocks_ai": true, "since": 1796760000000, "asks": "要做的是購物車改版：結帳按鈕移到最上面、運費提早顯示，對嗎？", "other": null, "more": [], "detail": null}, "waits_for": null, "ai": {"running": false, "last_output_at": 1796760000000, "run_started_at": null, "doing": null, "blocked": null}, "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null, "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [], "intended": null, "delivered": null, "dropped_reason": null, "seen_at": null, "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [], "goal": null, "review_pick": null, "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B57": {"can": true, "check": {"direction": "7a3f90c2"}}, "B58": {"can": true, "check": {"direction": "7a3f90c2"}}, "B76": {"can": true, "check": {"risk": "high"}}}}}
+    },
+    {
       "button": "B58",
       "job": 451,
       "sent": {"format": 4, "button": "B58", "action": "direction_change", "job": 451, "version": 4, "check": {"direction": "7a3f90c2"}, "input": {"text": "運費提早顯示先不做，只移結帳按鈕"}},
