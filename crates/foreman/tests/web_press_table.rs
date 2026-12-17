@@ -282,8 +282,11 @@ fn buttons_not_listed_are_refused() {
     );
 }
 
-/// 格式說明動作表的一列：（動作名, check 欄名, input 欄名, 版本號加一）。
-fn readme_rows() -> BTreeMap<(String, String), (Vec<String>, Vec<String>, bool)> {
+/// 格式說明動作表的一列抄出來的三欄：check 欄名、input 欄名、版本號加不加一。
+type DocRow = (Vec<String>, Vec<String>, bool);
+
+/// 格式說明動作表：（按鈕編號, 動作名）→ 那一列。
+fn readme_rows() -> BTreeMap<(String, String), DocRow> {
     let text = std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/format/README.md"),
     )
