@@ -649,10 +649,7 @@ fn pin(
     let mut detector = Detector::default();
     let mut said = std::collections::BTreeSet::new();
     let (action, old_check) = {
-        let lock = claude_versions::take_lock(&paths).map_err(|e| {
-            eprintln!("{e}；等它跑完再開");
-            exit::TRY_AGAIN
-        })?;
+        let lock = wait_lock(&paths, stop, pin_wait())?;
         // 上次背景驗到一半被強制砍留下的驗的工人：開場先收，不然要等下一次開始驗才收，中間一直開著用額度。
         if let Err(why) = crate::cmd_claude_check::sweep_leftovers(&lock, &paths) {
             say(&why);
@@ -761,6 +758,60 @@ fn pin(
         detector,
         said,
     }))
+}
+
+/// 開場拿驗 Claude Code 的鎖最多等多久。有人正在手動 `claude-check`（約 3 分鐘）時等它，不馬上結束：
+/// 裝成服務時馬上結束會被系統連續重起，5 秒內撞到「60 秒起 5 次」的上限整個停掉。
+/// 什麼時候改：`claude-check` 一輪要超過 10 分鐘時。
+const PIN_WAIT: Duration = Duration::from_secs(600);
+
+/// 拿不到鎖時隔多久再試。
+const PIN_RETRY: Duration = Duration::from_secs(2);
+
+/// `PIN_WAIT`；測試用 `FOREMAN_TEST_PIN_WAIT_MS` 縮短。
+fn pin_wait() -> Duration {
+    std::env::var("FOREMAN_TEST_PIN_WAIT_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map_or(PIN_WAIT, Duration::from_millis)
+}
+
+/// 拿驗 Claude Code 的鎖：被別人拿著就每 `PIN_RETRY` 再試，最多等 `wait`，等的時候印一次。
+/// 超過回 75（等一下再開）；等的時候收到 Ctrl-C／SIGTERM 回 0（跟驗到一半被中斷一樣）。
+/// 拿掉等待 tests/cli_run_claude.rs 放掉鎖那支會紅（變成馬上 75）。
+fn wait_lock(
+    paths: &Paths,
+    stop: &AtomicBool,
+    wait: Duration,
+) -> Result<claude_versions::Held, u8> {
+    let until = Instant::now() + wait;
+    let mut told = false;
+    loop {
+        match claude_versions::take_lock(paths) {
+            Ok(held) => return Ok(held),
+            Err(e @ claude_versions::LockError::Io(_)) => {
+                eprintln!("{e}");
+                return Err(exit::TRY_AGAIN);
+            }
+            Err(e @ claude_versions::LockError::Busy(_)) => {
+                if Instant::now() >= until {
+                    eprintln!("{e}；等了 {} 秒還沒跑完，等它跑完再開", wait.as_secs());
+                    return Err(exit::TRY_AGAIN);
+                }
+                if !told {
+                    say(&format!(
+                        "另一個驗 Claude Code 正在跑，等它跑完（最多 {} 分鐘）",
+                        wait.as_secs().div_ceil(60)
+                    ));
+                    told = true;
+                }
+            }
+        }
+        nap_until((Instant::now() + PIN_RETRY).min(until), stop);
+        if stop.load(Ordering::SeqCst) {
+            return Err(exit::OK);
+        }
+    }
 }
 
 /// 是一般檔（跟著捷徑看）而且有人能執行。

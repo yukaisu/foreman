@@ -1090,6 +1090,8 @@ pub enum StoreError {
         job: JobId,
         why: String,
     },
+    /// 資料檔不在：只改既有工作的指令（`Door::open_existing`）不建新檔，多半是 `--db` 路徑打錯。
+    Missing(PathBuf),
     /// 開工作時就算得出會跳過核准計畫，卻沒寫理由。`gate` 是那一關的標題，`because` 是哪個條件不成立；
     /// `child` 有值是子工作清單的第幾件（從 1 算）：子工作沒有地方寫理由，會跳過的一律開不了。
     NoRiskWhy {
@@ -1205,6 +1207,11 @@ impl fmt::Display for StoreError {
             StoreError::UpgradeRefused { job, why } => {
                 write!(f, "工作 {job} 這次不收：{why}；資料檔沒有改")
             }
+            StoreError::Missing(path) => write!(
+                f,
+                "資料檔不在：{}；路徑打錯了嗎？第一次用先 foreman job new",
+                path.display()
+            ),
             StoreError::NoRiskWhy {
                 gate,
                 because,

@@ -104,16 +104,22 @@ impl Scene {
 
     /// 同 `run`，後面多帶 `extra`。
     fn run_with(&self, extra: &[&str]) -> Running {
-        self.spawn(true, extra)
+        self.spawn(true, extra, &[])
+    }
+
+    /// 同 `run`，開場拿驗的鎖最多等 `ms` 毫秒（正式 10 分鐘）。
+    fn run_waiting(&self, ms: u64) -> Running {
+        self.spawn(true, &[], &[("FOREMAN_TEST_PIN_WAIT_MS", &ms.to_string())])
     }
 
     /// 同 `run`，但不給 7 天那道擋（`--ai-path-prepend`）。
     fn run_without_prepend(&self) -> Running {
-        self.spawn(false, &[])
+        self.spawn(false, &[], &[])
     }
 
-    fn spawn(&self, prepend: bool, extra: &[&str]) -> Running {
+    fn spawn(&self, prepend: bool, extra: &[&str], env: &[(&str, &str)]) -> Running {
         let mut cmd = self.cmd();
+        cmd.envs(env.iter().copied());
         cmd.args([
             "run",
             "--web-port",
@@ -646,19 +652,61 @@ fn switching_keeps_only_two_copies() {
     );
 }
 
-/// 另一個驗正拿著鎖：開場印一句、結束碼 75，不派工。
+/// 另一個驗一直拿著鎖：開場印一次在等，等滿（這裡縮成 1.5 秒，正式 10 分鐘）才以 75 結束，不派工。
 #[test]
-fn busy_lock_exits_75() {
+fn busy_lock_exits_75_after_waiting() {
     let s = Scene::new("lock");
     let fake = fake_claude(&s.bin, "good");
     seed_passed(&s.paths, &fake, "2.1.346", 1);
     let _held = take_lock_retrying(&s.paths);
-    let mut run = s.run();
-    let status = run.wait(Duration::from_secs(10));
+    let began = Instant::now();
+    let mut run = s.run_waiting(1500);
+    let status = run.wait(Duration::from_secs(20));
     let text = run.text();
     assert_eq!(status.code(), code(exit::TRY_AGAIN), "{text}");
+    assert!(
+        began.elapsed() >= Duration::from_millis(1500),
+        "沒等就結束了：{text}"
+    );
+    assert_eq!(
+        text.matches("另一個驗 Claude Code 正在跑，等它跑完")
+            .count(),
+        1,
+        "{text}"
+    );
     assert!(text.contains("等它跑完再開"), "{text}");
     assert!(!text.contains("巡查開始"), "{text}");
+}
+
+/// 開場時有人正在手動驗（拿著鎖）：等它放掉就照常開始巡，不以 75 結束。
+/// 裝成服務時馬上結束會被系統連續重起、撞到重起次數上限整個停掉。拿掉 `wait_lock` 的等待這支紅。
+#[test]
+fn busy_lock_released_while_waiting_starts_normally() {
+    let s = Scene::new("lock-wait");
+    let fake = fake_claude(&s.bin, "good");
+    seed_passed(&s.paths, &fake, "2.1.346", 1);
+    let held = take_lock_retrying(&s.paths);
+    let mut run = s.run_waiting(30_000);
+    run.wait_line(
+        "另一個驗 Claude Code 正在跑，等它跑完",
+        Duration::from_secs(10),
+    );
+    drop(held);
+    run.wait_line("巡查開始", Duration::from_secs(20));
+    run.signal("TERM");
+    assert_eq!(
+        run.wait(Duration::from_secs(10)).code(),
+        Some(0),
+        "{}",
+        run.text()
+    );
+    let text = run.text();
+    assert_eq!(
+        text.matches("另一個驗 Claude Code 正在跑，等它跑完")
+            .count(),
+        1,
+        "{text}"
+    );
 }
 
 /// 紀錄檔讀不到（這裡放成資料夾，跟權限、磁碟壞掉同一條路）：結束碼 75、不先驗也不巡；

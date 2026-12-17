@@ -50,6 +50,16 @@ impl Door {
         }
     }
 
+    /// 資料檔一定要已經在：路徑打錯不建出空檔。只有會開新資料檔的指令（`job new`、`project set`、
+    /// `table publish`）用 `open`；改既有工作、不先讀的指令（`job switch`、`job switch-back`、`upgrade pick`、
+    /// `upgrade undo`）用這支。拿掉這個檢查 `tests/cli_job.rs` 打錯路徑那支會紅。
+    pub fn open_existing(db: &Path, clock: Clock) -> Result<Door, StoreError> {
+        if !db.exists() {
+            return Err(StoreError::Missing(db.to_path_buf()));
+        }
+        Door::open(db, clock)
+    }
+
     pub fn open_job(&self, new: NewJob) -> Result<JobId, StoreError> {
         match self {
             Door::Own(w) => w.handle().open_job(new),

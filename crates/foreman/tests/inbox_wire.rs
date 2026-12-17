@@ -391,11 +391,12 @@ fn every_error() -> Vec<StoreError> {
             because: "risk 是 low".to_string(),
             child: Some(2),
         },
+        StoreError::Missing(PathBuf::from("/srv/f/foremna.db")),
     ]
     .into_iter()
     .chain(every_refusal().into_iter().map(StoreError::Refused))
     .collect::<Vec<_>>();
-    let mut seen = [false; 33];
+    let mut seen = [false; 34];
     for e in &all {
         let i = match e {
             StoreError::Locked { .. } => 0,
@@ -435,6 +436,7 @@ fn every_error() -> Vec<StoreError> {
             StoreError::UpgradeRefused { .. } => 30,
             StoreError::NoRiskWhy { .. } => 31,
             StoreError::OldTable(_) => 32,
+            StoreError::Missing(_) => 33,
         };
         seen[i] = true;
     }
@@ -654,6 +656,7 @@ const SAMPLES: &str = r#"
 {"err":{"upgrade_refused":{"job":3,"why":"不是拿不準"}}}
 {"err":{"no_risk_why":{"gate":"核准計畫","because":"risk 是 low","child":null}}}
 {"err":{"no_risk_why":{"gate":"核准計畫","because":"risk 是 low","child":2}}}
+{"err":{"missing":"/srv/f/foremna.db"}}
 {"err":{"refused":"finished"}}
 {"err":{"refused":"not_now"}}
 {"err":{"refused":{"stale_run":{"current":3,"got":2}}}}
@@ -671,8 +674,8 @@ fn every_line_matches_the_frozen_sample_word_for_word() {
         SAMPLES.trim(),
         "改了通道格式：FORMAT 加一，再更新樣本。現在印出來的是：\n{got}"
     );
-    // 樣本是照第 11 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
-    assert_eq!(FORMAT, 11, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
+    // 樣本是照第 12 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
+    assert_eq!(FORMAT, 12, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
 }
 
 #[test]
