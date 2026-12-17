@@ -29,6 +29,8 @@ pub const NEEDS_WORKSPACE: &[&str] = &[
 pub const CLEANUP: &str = "cleanup";
 
 /// 派工單裡的專案與資料夾；沒有（組派工單時就該有，`watch.rs` 擋）回「沒做完」的原因。
+// 「沒做完」的結果比 clippy 的門檻大一點（PR 那一列帶了好幾個字串）：每格只在開頭查一次，不在熱路徑上，不另外包一層。
+#[allow(clippy::result_large_err)]
 pub(super) fn need(order: &ProgramOrder) -> Result<&OrderWorkspace, ProgramOutcome> {
     order
         .workspace

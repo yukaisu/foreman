@@ -7,6 +7,7 @@
 //! 第二支拿寫在這裡的樣本驗比對認得出少寫、多寫、寫兩次。
 //! 第三支：名單說做好了（`ready`）的動作，一定接在巡查裡當場做的分派表（`PROGRAMS`）或背景做的那份（`BACKGROUND`），
 //! 而且接在哪一份跟名單的 `background` 一致；沒做好的兩份都不能有。
+//! 第四支：「做什麼」那欄寫了「回報衝突」的動作，要剛好是名單裡 `conflicts` 為 true 的（只有它們的格子能寫 `on_conflict`）。
 //! 保護不到：表裡「被砍重來怎麼辦」寫得對不對（靠審查）；「（還沒有）」那幾列的擋不擋。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -70,6 +71,49 @@ fn readme_table_matches_actions() {
         .collect();
     let found = problems(&readme, &names, &unsafe_names);
     assert!(found.is_empty(), "README「巡查」的對外動作表：{found:?}");
+}
+
+/// 「做什麼」那欄寫「回報衝突」的動作（`CONFLICT_WORD`），跟名單的 `conflicts` 對不上的，一個一句。
+const CONFLICT_WORD: &str = "回報衝突";
+
+fn conflict_problems(readme: &str, conflict_names: &[&str]) -> Vec<String> {
+    let t = table(&section(readme, "## 巡查"), HEADER);
+    let mut found = Vec::new();
+    for r in t.rows.iter().filter(|r| !r[0].starts_with("（還沒有）")) {
+        for n in ticked(&r[0]) {
+            if r[1].contains(CONFLICT_WORD) != conflict_names.contains(&n.as_str()) {
+                found.push(format!(
+                    "動作 {n} 的「做什麼」寫不寫「{CONFLICT_WORD}」跟程式的 conflicts 不一樣"
+                ));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn readme_says_which_actions_report_conflicts() {
+    let readme = std::fs::read_to_string(repo().join("README.md")).unwrap();
+    let names: Vec<&str> = ACTIONS
+        .iter()
+        .filter(|a| a.conflicts)
+        .map(|a| a.name)
+        .collect();
+    assert!(
+        !names.is_empty(),
+        "名單裡沒有會回報衝突的動作，這支比的是空的"
+    );
+    let found = conflict_problems(&readme, &names);
+    assert!(found.is_empty(), "README「巡查」的對外動作表：{found:?}");
+    let sample = "## 巡查\n\n| 動作 | 做什麼 | 被砍重來怎麼辦 | 換版退回時擋不擋 |\n|---|---|---|---|\n\
+        | `a` | 合併，有衝突時回報衝突 | 查得到 | 擋 |\n| `b` | 推 | 查得到 | 不擋 |\n";
+    assert_eq!(
+        conflict_problems(sample, &["b"]),
+        vec![
+            "動作 a 的「做什麼」寫不寫「回報衝突」跟程式的 conflicts 不一樣",
+            "動作 b 的「做什麼」寫不寫「回報衝突」跟程式的 conflicts 不一樣",
+        ]
+    );
 }
 
 #[test]

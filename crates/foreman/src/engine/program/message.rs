@@ -119,6 +119,10 @@ pub struct OrderGithub {
     /// 合併那一格才有：你同意合的那幾版（按〔合併〕時看到的、〔先同意合併〕勾著時的、程式併主分支後推的），沒有的不列。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approved: Vec<String>,
+    /// 合併那一格才有：程式自己把主分支併進來的那一版（上一個提交是你同意的）能不能算你同意的。
+    /// 你取消〔先同意合併〕之後沒再按過〔合併〕是 false（`Reader::carried_allowed`）。沒寫（舊的派工單）當 false：寧可停下等你。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carried_allowed: bool,
     /// 多久查一次 GitHub、回錯後第一次隔多久再試（毫秒）；空的是 15 秒。只有測試給。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll_ms: Option<u64>,
@@ -214,6 +218,11 @@ pub enum ProgramOutcome {
         pr: Option<PrSaid>,
     },
     Broken {
+        reason: String,
+    },
+    /// 跟主分支有文字衝突（只有合併那格會交）：帶衝突記號的內容已經放進 AI 那份，照步驟表的 `on_conflict` 退回。
+    /// `reason` 是給 AI 看的那句（衝突的檔與怎麼解）。
+    Conflict {
         reason: String,
     },
 }

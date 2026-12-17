@@ -495,6 +495,7 @@ fn applied() -> Applied {
             last_run: 2,
             lost: BTreeMap::new(),
             criteria: Default::default(),
+            conflicts: BTreeMap::from([(0, 1)]),
         },
         place: Place::ThisWeek,
         started: true,
@@ -614,7 +615,7 @@ const SAMPLES: &str = r#"
 {"format":13,"schema":13,"ask":"web_off"}
 {"format":13,"schema":13,"ask":{"release_account":{"account":"a@x.com"}}}
 {"ok":7}
-{"ok":{"version":4,"job":{"status":{"kind":"done"},"facts":{"n":1},"lists":{},"entries":{"0":1},"backs":{},"feedback":[],"last_run":2},"place":"this_week","started":true}}
+{"ok":{"version":4,"job":{"status":{"kind":"done"},"facts":{"n":1},"lists":{},"entries":{"0":1},"backs":{},"feedback":[],"last_run":2,"conflicts":{"0":1}},"place":"this_week","started":true}}
 {"ok":{"name":"demo","version":2,"outcome":{"current":{"replaced":null}},"upgrade":{"skipped":{"why":"not_current"}}}}
 {"ok":{"name":"demo","version":2,"outcome":{"current":{"replaced":1}},"upgrade":{"skipped":{"why":"not_current"}}}}
 {"ok":{"name":"demo","version":2,"outcome":{"promoted":{"replaced":1}},"upgrade":{"skipped":{"why":"not_current"}}}}
@@ -682,8 +683,8 @@ fn every_line_matches_the_frozen_sample_word_for_word() {
         SAMPLES.trim(),
         "改了通道格式：FORMAT 加一，再更新樣本。現在印出來的是：\n{got}"
     );
-    // 樣本是照第 13 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
-    assert_eq!(FORMAT, 13, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
+    // 樣本是照第 14 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
+    assert_eq!(FORMAT, 14, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
 }
 
 #[test]

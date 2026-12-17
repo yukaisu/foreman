@@ -523,6 +523,7 @@ impl Reader {
                     head: r.get(2)?,
                     state: r.get(3)?,
                     updated_at: Some(r.get(4)?),
+                    carried: false,
                 })
             })
             .optional()?)
@@ -557,6 +558,33 @@ impl Reader {
             }
         }
         Ok(out)
+    }
+
+    /// 合併那格能不能把「程式自己併主分支做出的那一版」當成你同意的（派工單的 `carried_allowed`）。
+    /// 你取消勾〔先同意合併〕（`grants` 的 merge 那格 `given = 0`）之後沒再按過〔合併〕（`prs.approved_at` 比取消早或沒有）→ 不能：
+    /// 照 015 的 `prs` 註解，收回同意要有用。其他時候能（之前同意的那一版合併那格會另外查）。
+    pub fn carried_allowed(&self, job: JobId) -> Result<bool, StoreError> {
+        let grant: Option<(i64, Millis)> = self
+            .conn
+            .query_row(
+                "SELECT given, at FROM grants WHERE job_id = ?1 AND what = 'merge'",
+                [job],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let pressed: Option<Millis> = self
+            .conn
+            .query_row(
+                "SELECT approved_at FROM prs WHERE job_id = ?1",
+                [job],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(match grant {
+            Some((0, at)) => pressed.is_some_and(|p| p > at),
+            _ => true,
+        })
     }
 
     /// PR 內文要的資料（`engine/program/github/body.rs`）：本機檢查（舊的在前）、

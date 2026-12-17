@@ -87,7 +87,7 @@ fn format_four_example_shows_what_each_step_gives_reads_and_picks() {
 
 #[test]
 fn valid_examples_list_every_step_in_order_and_exit_0() {
-    for (name, format) in [("code-change.toml", 4), ("umbrella.toml", 1)] {
+    for (name, format) in [("code-change.toml", 5), ("umbrella.toml", 1)] {
         let path = examples().join(name);
         let table = foreman_core::table::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
         let (code, out, _) = foreman(&["table", "check", path.to_str().unwrap()]);
@@ -106,6 +106,14 @@ fn valid_examples_list_every_step_in_order_and_exit_0() {
             "{name} 只有 {} 格，不對勁",
             table.steps.len()
         );
+        if name == "code-change.toml" {
+            // 格式 5 的 on_conflict 印在合併那格。
+            assert!(
+                out.lines().any(|l| l.contains(" merge ")
+                    && l.contains("跟主分支衝突 → 退回 implement，最多 2 次")),
+                "{out}"
+            );
+        }
         for (i, step) in table.steps.iter().enumerate() {
             let row: Vec<&str> = lines[i + 1].split_whitespace().collect();
             assert_eq!(

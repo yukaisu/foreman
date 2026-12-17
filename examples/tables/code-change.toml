@@ -1,11 +1,11 @@
 # 步驟表範例：改一段程式，從確認方向走到合併與交接。
 #
 # 這份檔同時是格式說明：每個欄位第一次出現的地方有註解，不另寫格式文件。
-# 開子工作那種格子（kind = "children"）的寫法在旁邊的 umbrella.toml；格式 3、4 多的欄位在 criteria-demo.toml、format4-demo.toml。
+# 開子工作那種格子（kind = "children"）的寫法在旁邊的 umbrella.toml；格式 3、4 多的欄位在 criteria-demo.toml、format4-demo.toml；格式 5 多的 on_conflict 在這份的合併那格。
 # 查這份表：cargo run -q -p foreman -- table check examples/tables/code-change.toml
 # 這是示範；裡面的程式動作現在只有名字，真的照它跑之前會再定稿。
 
-format = 4            # 必填。格式號，現在最新是 4；程式不認得的號碼一律拒絕
+format = 5            # 必填。格式號，現在最新是 5；程式不認得的號碼一律拒絕
 name = "code-change"  # 必填。表的名字，開工作時用它指定走哪份表；只能用小寫英文、數字與 -
 title = "改一段程式：確認方向、寫計畫、實作、審查、合併"  # 必填。給人看的一句說明
 style = "style/writing.md"  # 選填。寫作風格檔，放進每一格 AI 的題目
@@ -176,8 +176,12 @@ title = "合併"
 id = "merge"
 kind = "program"
 action = "merge"
+timeout_min = 60                # 主分支往前走時會在這格裡併進來、等一輪 CI 再合
 # 你按合併之後 PR 又多了改動：先等新那一版的 CI，再停下等你重按（合併不吃退回次數的情況見 README「合併」）。
 on_fail = { back_to = "wait-ci", max = 3 }
+# 跟主分支有文字衝突：帶衝突記號的內容放進 AI 那份，退回實作解；解完照常走到等你按合併（格式 5 才有）。
+# 寫法同 on_fail，次數另外算；只有會回報衝突的動作（現在只有 merge）能寫。沒寫或次數用完：停在這格等你，按重試重跑這格。
+on_conflict = { back_to = "implement", max = 2 }
 
 [[step]]
 id = "handoff"

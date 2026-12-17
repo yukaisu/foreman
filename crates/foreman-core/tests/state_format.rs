@@ -34,6 +34,7 @@ fn job(status: Status) -> Job {
         last_run: 0,
         lost: BTreeMap::new(),
         criteria: Default::default(),
+        conflicts: BTreeMap::new(),
     }
 }
 
@@ -171,13 +172,14 @@ fn a_job_with_every_field_filled() {
         last_run: 7,
         lost: BTreeMap::from([(2, 2)]),
         criteria: Default::default(),
+        conflicts: BTreeMap::from([(2, 1)]),
     };
     let want = concat!(
         r#"{"status":{"kind":"waiting_you","step":2,"run":7,"why":{"kind":"gate"}},"#,
         r#""facts":{"lines":120,"name":"x","ui":true},"#,
         r#""lists":{"1":[{"table":"code-change","title":"子","facts":{"lines":120,"name":"x","ui":true}}]},"#,
         r#""entries":{"0":1,"2":3},"backs":{"2":1},"#,
-        r#""feedback":[{"from":3,"reason":"再改","by_you":true}],"last_run":7,"lost":{"2":2}}"#
+        r#""feedback":[{"from":3,"reason":"再改","by_you":true}],"last_run":7,"lost":{"2":2},"conflicts":{"2":1}}"#
     );
     assert_eq!(serde_json::to_string(&job).unwrap(), want, "{CHANGED}");
     assert_eq!(serde_json::from_str::<Job>(want).unwrap(), job, "{CHANGED}");
@@ -192,6 +194,17 @@ fn lost_may_be_missing_and_is_left_out_when_empty() {
     assert_eq!(serde_json::to_string(&job).unwrap(), old, "{CHANGED}");
     // 有值的 lost 多一個不認得的寫法照樣拒絕。
     let bad = old.replace(r#""last_run":0}"#, r#""last_run":0,"lost":{"0":"x"}}"#);
+    assert!(serde_json::from_str::<Job>(&bad).is_err(), "{bad}");
+}
+
+#[test]
+fn conflicts_may_be_missing_and_is_left_out_when_empty() {
+    // 舊資料沒有 conflicts（衝突退回次數）：讀得進來、讀成空的；空的寫出來也沒有這一欄（上面釘的字串都不用改）。
+    let old = format!(r#"{{"status":{{"kind":"ready","step":3}},{EMPTY_TAIL}"#);
+    let job: Job = serde_json::from_str(&old).unwrap();
+    assert!(job.conflicts.is_empty());
+    assert_eq!(serde_json::to_string(&job).unwrap(), old, "{CHANGED}");
+    let bad = old.replace(r#""last_run":0}"#, r#""last_run":0,"conflicts":{"0":"x"}}"#);
     assert!(serde_json::from_str::<Job>(&bad).is_err(), "{bad}");
 }
 

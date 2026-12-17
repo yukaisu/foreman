@@ -1322,10 +1322,13 @@ impl<V: Services> Watcher<V> {
         } else {
             None
         };
-        let approved = if action == github::MERGE {
-            self.reader.approved_heads(job).map_err(later)?
+        let (approved, carried_allowed) = if action == github::MERGE {
+            (
+                self.reader.approved_heads(job).map_err(later)?,
+                self.reader.carried_allowed(job).map_err(later)?,
+            )
         } else {
-            Vec::new()
+            (Vec::new(), false)
         };
         Ok(OrderGithub {
             repo,
@@ -1333,6 +1336,7 @@ impl<V: Services> Watcher<V> {
             pr: self.reader.pr_row(job).map_err(later)?,
             body,
             approved,
+            carried_allowed,
             poll_ms: self.config.github_poll_ms,
             no_checks_ms: self.config.github_no_checks_ms,
         })
@@ -2432,6 +2436,7 @@ fn program_event(run: u64, finish: ProgramFinish) -> (Event, Option<PrSaid>) {
         ),
         ProgramOutcome::Failed { reason, pr } => (Event::Failed { run, reason }, pr),
         ProgramOutcome::Broken { reason } => (Event::Broken { run, reason }, None),
+        ProgramOutcome::Conflict { reason } => (Event::Conflicted { run, reason }, None),
     }
 }
 
