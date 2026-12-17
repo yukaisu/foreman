@@ -1114,7 +1114,7 @@ fn prepare_job(
     let frozen =
         snapshot::thaw(&snap.fingerprint, snap.body.as_bytes()).map_err(StoreError::BadSnapshot)?;
     // 新開的工作另外要過只查新表的規則；讀回已經開的工作不查（`table::check_new` 檔頭）。
-    // 拿掉這段，tests/workspace_flow.rs「舊的現行版開不了新工作」那列會紅。
+    // 拿掉這段，tests/store_open.rs「過不了只查新表的規則」那列會紅。
     let newer = table::check_new(&frozen.table);
     if !newer.is_empty() {
         return Err(StoreError::OldTable(newer));

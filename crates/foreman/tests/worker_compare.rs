@@ -5,10 +5,12 @@
 //!
 //! 邊界：上半直接叫 `compare`／`judge`，清單是手組的；下半 AI 是一小段 `/bin/sh`（照題目是不是補正那一句決定演哪一輪），
 //! 派工單是測試手寫的，工人程式、檔、訊號、時間都是真的。另有一列用真的假 AI（`foreman fake-ai`）走 `fake: files`。
+//! 用 git 取回時「AI 列了被 .gitignore 略過的檔」上下半各一列（下半的控制程式那份照 tests/workspace_common 造）。
 //! 保護不到：控制程式怎麼填 `check_files`、`retried`（tests/watch_tick.rs）；Claude Code 交的表格（tests/worker_claude.rs）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod worker_common;
+mod workspace_common;
 
 use foreman::worker::collect::{Collected, Counts, GotRow};
 use foreman::worker::compare::{MAX_GAPS, compare, judge};
@@ -104,6 +106,23 @@ fn said_but_not_changed_is_a_gap() {
             "說刪掉 gone.txt，實際沒有這個改動",
             "說新增 new.txt，實際內容沒變",
         ]
+    );
+}
+
+/// 規則 3：說了、清單沒有，而且是被 `.gitignore` 略過的（用 git 取回時工人先查好放進 `ignored`）：
+/// 寫帶不走、請它改 `.gitignore` 或別列，不寫「實際內容沒變」。
+#[test]
+fn listing_an_ignored_file_says_it_cannot_be_carried() {
+    let mut g = got(&[("a.txt", Added)]);
+    g.ignored.insert("target/out.bin".to_string());
+    let c = compare(
+        &said(&[("a.txt", Added), ("target/out.bin", Added)], &[]),
+        &g,
+    );
+    assert_eq!(c.verdict, Verdict::Gaps, "{c:?}");
+    assert_eq!(
+        c.gaps,
+        vec!["target/out.bin 被 .gitignore 略過、帶不走：要帶走就改 .gitignore，不用帶走就別列"]
     );
 }
 
@@ -716,4 +735,37 @@ fn fake_ai_files() {
         panic!("應該停下");
     };
     assert_eq!(reason, "補正那一輪 AI 說過了，但沒交改檔清單");
+}
+
+/// 用 git 取回（`CollectKind::Git`，派工單帶控制程式那份）：AI 列了被 `.gitignore` 略過的檔，工人查出來、
+/// 補正那一輪的題目寫帶不走；AI 從清單拿掉之後算對上。
+#[test]
+fn an_ignored_file_on_the_list_is_sent_back_when_collecting_with_git() {
+    let s = workspace_common::site("compare-ignored");
+    s.opened(1);
+    let c = case("ignored");
+    let listed =
+        r#"[{"path":"b.txt","change":"added"},{"path":"target/out.bin","change":"added"}]"#;
+    let fixed = r#"[{"path":"b.txt","change":"added"}]"#;
+    let (dir, mut o) = c.order(
+        2,
+        &act(
+            "mkdir -p target; echo x > target/out.bin; echo b > b.txt",
+            &passed_with(listed),
+        ),
+        &act("true", &passed_with(fixed)),
+    );
+    o.ai.cwd = Some(s.ai(1));
+    o.collect = CollectKind::Git;
+    o.control = Some(s.control(1));
+    write_order(&dir, &o).unwrap();
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let f = finish(&dir);
+    assert!(matches!(f.outcome, Outcome::Passed { .. }), "{f:?}");
+    let ck = f.files_check.unwrap();
+    assert_eq!((ck.verdict, ck.rounds), (Verdict::Matched, 2), "{ck:?}");
+    let text = "target/out.bin 被 .gitignore 略過、帶不走：要帶走就改 .gitignore，不用帶走就別列";
+    assert_eq!(ck.first_gaps, vec![text]);
+    assert!(prompt(&dir, 2).contains(text), "{}", prompt(&dir, 2));
 }

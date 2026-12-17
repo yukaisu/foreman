@@ -15,7 +15,7 @@ use foreman::store::{
     VERDICTS, Words,
 };
 use foreman_core::decide::{Note, Status};
-use foreman_core::snapshot::{Frozen, freeze};
+use foreman_core::snapshot::{Frozen, Snapshot, fingerprint, freeze};
 use foreman_core::table::FileError;
 use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
@@ -32,6 +32,38 @@ fn demo_frozen(prompt: &str) -> Frozen {
         }
     };
     freeze(store_common::DEMO, &read).unwrap().1
+}
+
+/// 取回排在開分支前面的表（只查新表的規則 `check_new` 加上去之前凍結的樣子）：先照合格的順序凍結，
+/// 再把凍結內容裡兩格對調、重算指紋，跟當時存進資料檔的一樣讀得回來（`thaw` 不查新規則）。
+fn frozen_before_the_collect_rule() -> Snapshot {
+    const TABLE: &str = r#"title = "先開分支再取回"
+name = "old-collect"
+format = 4
+
+[[step]]
+id = "branch"
+kind = "program"
+action = "open-branch"
+
+[[step]]
+id = "collect"
+kind = "program"
+action = "collect-changes"
+"#;
+    let (fresh, _) = freeze(TABLE, &|_: &str| Err(FileError::Missing)).unwrap();
+    let from = r#"{"action":"open-branch","id":"branch","kind":"program"},{"action":"collect-changes","id":"collect","kind":"program"}"#;
+    let to = r#"{"action":"collect-changes","id":"collect","kind":"program"},{"action":"open-branch","id":"branch","kind":"program"}"#;
+    assert!(
+        fresh.body.contains(from),
+        "凍結內容的長相變了：{}",
+        fresh.body
+    );
+    let body = fresh.body.replacen(from, to, 1);
+    Snapshot {
+        fingerprint: fingerprint(body.as_bytes()),
+        body,
+    }
 }
 
 /// （哪種情況, 那次的要求, 錯誤種類對不對）
@@ -157,6 +189,14 @@ fn a_refused_job_writes_nothing_and_notifies_nobody() {
                 ..new_job("x")
             },
             |e| matches!(e, StoreError::BadSnapshot(_)),
+        ),
+        (
+            "表讀得回來，但過不了只查新表的規則（取回在開分支前面）",
+            NewJob {
+                snapshot: frozen_before_the_collect_rule(),
+                ..new_job("x")
+            },
+            |e| matches!(e, StoreError::OldTable(p) if p.iter().any(|p| p.field == "action")),
         ),
         (
             "專案是空的",
