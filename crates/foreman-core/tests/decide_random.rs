@@ -83,11 +83,11 @@ fn why_index(w: &Why) -> usize {
     }
 }
 
-/// 四種格子、每種欄位都有的表。q 帶條件、會被跳過，又算 m 與 n；x 的條件用 m、y 的條件用 n，
+/// 四種格子、每種欄位都有的表（格式 5：最後一格是合併，寫了跟主分支衝突時退回哪裡）。q 帶條件、會被跳過，又算 m 與 n；x 的條件用 m、y 的條件用 n，
 /// 所以 q 被跳過時 x、y 停下等你補值。y 放在關卡後面：亂送的階段補過 m 之後，最後只送該來的事時
 /// 還走得到一次「缺資料」停下（兩份範例裡算資料的格子都沒帶條件，走不到這種停下）。
 const FULL: &str = r#"
-format = 1
+format = 5
 name = "full"
 title = "四種格子與每種欄位"
 [facts.flag]
@@ -165,7 +165,8 @@ title = "合併"
 [[step]]
 id = "z"
 kind = "program"
-action = "fake-external"
+action = "merge"
+on_conflict = { back_to = "l", max = 2 }
 "#;
 
 fn tables() -> Vec<Table> {
@@ -264,7 +265,12 @@ fn due(t: &Table, job: &Job, rng: &mut Rng, you: bool) -> Option<Event> {
         Status::Ready { .. } => Event::Next,
         Status::Running { step, run } => match rng.below(10) {
             0..=5 => passed(t, *step, *run, rng),
-            6 | 7 => Event::Failed {
+            6 => Event::Failed {
+                run: *run,
+                reason: reason(),
+            },
+            // 衝突只有合併那類格子會回報；送給別的格子也要守得住（照沒做完停下）。
+            7 => Event::Conflicted {
                 run: *run,
                 reason: reason(),
             },
@@ -321,7 +327,11 @@ fn off_run(job: &Job, rng: &mut Rng) -> Event {
         Some(r) => r + 1 + rng.below(2),
         None => job.last_run + 1 + rng.below(2),
     };
-    match rng.below(4) {
+    match rng.below(5) {
+        3 => Event::Conflicted {
+            run,
+            reason: "遲到".into(),
+        },
         0 => Event::Passed {
             run,
             facts: BTreeMap::new(),
@@ -456,6 +466,27 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
                     d.job.backs.get(&i),
                     b.max
                 ));
+            }
+            let conflicts = d.job.conflicts.get(&i).copied().unwrap_or(0);
+            match &s.body {
+                Body::Program {
+                    on_conflict: Some(b),
+                    ..
+                } if conflicts > b.max => bail(format!(
+                    "{} 衝突退回 {conflicts} 次，超過 max {}",
+                    s.id, b.max
+                )),
+                Body::Program {
+                    on_conflict: None, ..
+                }
+                | Body::Ai { .. }
+                | Body::Gate { .. }
+                | Body::Children { .. }
+                    if conflicts > 0 =>
+                {
+                    bail(format!("{} 沒寫 on_conflict 卻記了衝突退回", s.id));
+                }
+                _ => {}
             }
         }
         // 新狀態是在跑就剛好一件對得上的 Run，是等子工作就剛好一件 OpenChildren；

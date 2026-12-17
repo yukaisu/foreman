@@ -339,6 +339,7 @@ fn move_on_waiting_for_a_fact_needs_the_fact_in_the_new_version() {
         last_run: 1,
         lost: BTreeMap::new(),
         criteria: Default::default(),
+        conflicts: BTreeMap::new(),
     };
     let without = frozen(&gate("a"));
     assert_eq!(
@@ -690,6 +691,7 @@ fn move_on_moves_every_step_keyed_record_by_name_and_drops_removed_steps() {
         last_run: 5,
         lost: BTreeMap::from([(0, 1)]),
         criteria: Default::default(),
+        conflicts: BTreeMap::from([(0, 2)]),
     };
     let p = plan(&job, &old, &new, &How::MoveOn).unwrap();
     assert_eq!(p.steps, BTreeMap::from([(0, 2), (1, 1)]));
@@ -705,6 +707,7 @@ fn move_on_moves_every_step_keyed_record_by_name_and_drops_removed_steps() {
     assert_eq!(j.entries, BTreeMap::from([(2, 2), (1, 1)]));
     assert_eq!(j.backs, BTreeMap::from([(2, 1)]));
     assert_eq!(j.lost, BTreeMap::from([(2, 1)]));
+    assert_eq!(j.conflicts, BTreeMap::from([(2, 2)]), "衝突退回次數跟著格子走");
     assert_eq!(j.lists.keys().copied().collect::<Vec<_>>(), vec![2]);
     assert_eq!(
         j.feedback,
@@ -821,6 +824,7 @@ fn undo_goes_back_without_lowering_numbers_and_maps_steps_by_name() {
         last_run,
         lost: BTreeMap::new(),
         criteria: Criteria::default(),
+        conflicts: BTreeMap::new(),
     };
     let at_b = Status::WaitingYou {
         step: 1,

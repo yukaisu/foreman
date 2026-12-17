@@ -1,4 +1,4 @@
-//! 步驟表（格式第 1～4 版）：型別、把文字讀進來、查錯。
+//! 步驟表（格式第 1～5 版）：型別、把文字讀進來、查錯。
 //!
 //! 只吃文字，回「一份合格的表」或「全部的問題」；不在第一個錯就停。
 //! 這裡不碰檔案：提示詞與腳本檔的內容，由呼叫的人傳一個讀檔的函式進來回答。
@@ -14,7 +14,7 @@ use toml::Value as Raw;
 /// 這支程式讀得懂的格式號。不認得的號碼一律拒絕，不試著當成最接近的版本讀（刻意的）：
 /// 下一版的欄位這一版看不懂，硬讀只會照錯的意思走。
 /// 舊的號碼不拿掉：已經開工的工作凍結的是當時的格式，拿掉就讀不回來。
-pub const FORMATS: &[u32] = &[1, 2, 3, 4];
+pub const FORMATS: &[u32] = &[1, 2, 3, 4, 5];
 /// `on_fail.max` 的上限。擋手滑打成 300；真的要超過時改這個數，並在這裡寫為什麼。
 pub const MAX_BACK: i64 = 20;
 
@@ -40,6 +40,9 @@ pub const FORMAT4_AI_KEYS: &[&str] = &["gives", "reads", "keeps_changes"];
 /// 格式 4 起，程式格子多准的欄位：改了哪些路徑就跑哪些檢查（只有動作是 `RUN_CHECKS` 的能寫）、
 /// 要查前面哪幾格交的文字（只有動作是 `CHECK_WORDS` 的能寫）。
 pub const FORMAT4_PROGRAM_KEYS: &[&str] = &["pick", "reads"];
+/// 格式 5 起，程式格子多准的欄位：跟主分支有文字衝突時退回哪一格、最多幾次（寫法同 `on_fail`；
+/// 只有動作清單標了 `conflicts` 的動作能寫，現在只有合併）。
+pub const FORMAT5_PROGRAM_KEYS: &[&str] = &["on_conflict"];
 /// 格式 4 起，最上層多准的欄位：寫作風格檔，放進每一格 AI 的題目。
 pub const FORMAT4_TABLE_KEYS: &[&str] = &["style"];
 pub const PICK_KEYS: &[&str] = &["paths", "run"];
@@ -169,6 +172,8 @@ pub enum Body {
         pick: Vec<Pick>,
         /// 查前面哪幾格交的文字，格子的 id（只有 `CHECK_WORDS`；其他一律空的）。
         reads: Vec<String>,
+        /// 跟主分支有文字衝突時退回哪一格、最多幾次（格式 5 起；只有會回報衝突的動作能寫）。沒寫時衝突照沒做完停下。
+        on_conflict: Option<BackTo>,
     },
     Gate {
         title: String,
@@ -300,6 +305,8 @@ problem_codes! {
     RejectToNotEarlier,
     /// `on_fail.back_to` 或 `reject_to` 退回到做了就回不去的格子（動作標了 `one_way`，例如合併）或它前面。
     BackPastOneWay,
+    /// `on_conflict` 寫在不會回報衝突的動作上（動作清單的 `conflicts` 是 false）。
+    ConflictNotPossible,
     /// 事實的來源不對：沒寫、兩種都寫、`set_by` 指的不是列了它的程式格子，或別的格子的 `sets` 也列了它。
     FactSourceInvalid,
     /// `sets` 列了沒宣告的事實。
@@ -634,7 +641,7 @@ struct Decl {
 }
 
 struct Checker<'a> {
-    /// 表寫的格式號（已確認在 `FORMATS` 裡）；決定格式 2～4 的欄位准不准。
+    /// 表寫的格式號（已確認在 `FORMATS` 裡）；決定格式 2～5 的欄位准不准。
     format: u32,
     /// 每一格讀得出來的完成條件標記（第幾格, 交, 判, 鎖），最後一起查擺的位置。
     criteria: Vec<(usize, bool, bool, bool)>,
@@ -897,6 +904,8 @@ impl Checker<'_> {
                 Some(3)
             } else if FORMAT4_AI_KEYS.contains(&key) || FORMAT4_PROGRAM_KEYS.contains(&key) {
                 Some(4)
+            } else if FORMAT5_PROGRAM_KEYS.contains(&key) {
+                Some(5)
             } else {
                 None
             };
@@ -913,6 +922,7 @@ impl Checker<'_> {
                 || (is_ai && FORMAT3_AI_KEYS.contains(&key))
                 || (is_ai && FORMAT4_AI_KEYS.contains(&key))
                 || (is_program && FORMAT4_PROGRAM_KEYS.contains(&key))
+                || (is_program && FORMAT5_PROGRAM_KEYS.contains(&key))
             {
                 continue;
             }
@@ -1280,13 +1290,18 @@ impl Checker<'_> {
     }
 
     fn on_fail(&mut self, i: usize, t: &toml::Table) -> Option<BackTo> {
+        self.back_to(i, t, "on_fail")
+    }
+
+    /// `on_fail` 與 `on_conflict` 同一套寫法與指向檢查（`key` 是哪一個）。
+    fn back_to(&mut self, i: usize, t: &toml::Table, key: &str) -> Option<BackTo> {
         use ProblemCode::*;
-        let f = self.table(t, "", "on_fail", false)?;
-        self.unknown_keys(f, ON_FAIL_KEYS, "on_fail");
-        let back_to = self.string(f, "on_fail", "back_to", true);
-        let max = self.integer(f, "on_fail", "max", true);
+        let f = self.table(t, "", key, false)?;
+        self.unknown_keys(f, ON_FAIL_KEYS, key);
+        let back_to = self.string(f, key, "back_to", true);
+        let max = self.integer(f, key, "max", true);
         if let Some(target) = &back_to {
-            let field = "on_fail.back_to";
+            let field = &format!("{key}.back_to");
             match self.find(target) {
                 // 只能退回自己或前面的格，所以只看到這一格為止。
                 None if !self.broken_id_before(i + 1) => self.add(
@@ -1313,11 +1328,9 @@ impl Checker<'_> {
             }
         }
         if let Some(n) = max.filter(|n| !(1..=MAX_BACK).contains(n)) {
-            self.add(
-                BadMax,
-                "on_fail.max",
-                format!("on_fail.max 寫 {n}，只能是 1 到 {MAX_BACK}"),
-            );
+            let field = format!("{key}.max");
+            let detail = format!("{field} 寫 {n}，只能是 1 到 {MAX_BACK}");
+            self.add(BadMax, &field, detail);
         }
         Some(BackTo {
             back_to: back_to?,
@@ -1390,6 +1403,7 @@ impl Checker<'_> {
         let pick = self.pick(t, action.as_deref());
         let reads = self.reads(i, t);
         self.check_words(t, action.as_deref(), &reads);
+        let on_conflict = self.on_conflict(i, t, action.as_deref());
         Some(Body::Program {
             action: action?,
             script,
@@ -1398,7 +1412,26 @@ impl Checker<'_> {
             on_fail,
             pick,
             reads,
+            on_conflict,
         })
+    }
+
+    /// `on_conflict`（格式 5 起）：寫法同 `on_fail`，只准寫在會回報衝突的動作上（動作清單的 `conflicts`）。
+    /// 格式 5 以前寫了，前面已經報「格式 5 才有的欄位」，這裡不再讀。動作讀不出來時判不了，那一筆已經報了。
+    fn on_conflict(&mut self, i: usize, t: &toml::Table, action: Option<&str>) -> Option<BackTo> {
+        if self.format < 5 || !t.contains_key("on_conflict") {
+            return None;
+        }
+        if let Some(a) = action.and_then(actions::find).filter(|a| !a.conflicts) {
+            let label = self.outline.get(i).map_or("", |o| o.label.as_str());
+            let detail = format!(
+                "第 {} 格 {label} 的動作 {} 不會回報衝突，on_conflict 用不到",
+                i + 1,
+                a.name
+            );
+            self.add(ProblemCode::ConflictNotPossible, "on_conflict", detail);
+        }
+        self.back_to(i, t, "on_conflict")
     }
 
     /// 查詞的格子要有詞表與要查的格子，而且不能有條件：被跳過的話，它要查的文字會一直算「還沒查」、網頁看不到。

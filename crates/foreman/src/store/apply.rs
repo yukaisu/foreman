@@ -668,6 +668,8 @@ fn closing(old: &Status, event: &Event, d: &Decision) -> Result<Option<Close>, S
         }
         Event::Failed { reason, .. } => close("failed", Some(reason), None),
         Event::Broken { reason, .. } => close("broken", Some(reason), None),
+        // 跟主分支衝突：結果字照不過記（`runs.result` 的 CHECK 不另開一個字）；原因是給 AI 的那句（列衝突的檔）。
+        Event::Conflicted { reason, .. } => close("failed", Some(reason), None),
         Event::ChildrenDone { cancelled, .. } => {
             let returned = serde_json::json!({ "cancelled": cancelled }).to_string();
             close("children_done", None, Some(returned))

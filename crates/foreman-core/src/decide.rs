@@ -34,12 +34,22 @@
 //!   已經鎖了就不動（之後再交的只當建議）。改條件只收 `SetCriteria`，版本加一、狀態不動；誰能送由資料檔那層擋。
 //!   檢查格交的逐條結果決定怎麼走：有沒達到的照表的「不過」走；沒有沒達到、有看不出來的直接停下等你（不自動退回）；
 //!   全達到才算過。AI 自己說不過時不看逐條結果。跟 `lost` 一樣，舊資料沒有這一欄，空的時候不寫出來。
+//! - 跟主分支衝突（`Conflicted`，只有合併那類動作會送）照那一格的 `on_conflict` 退回，次數記在 `Job.conflicts`，
+//!   跟不過的退回次數（`backs`）分開算、規則一樣。沒寫 `on_conflict` 或次數用完 → 照沒做完停下：你按再試重跑同一格，
+//!   這一格的衝突次數歸零（還衝突就再退回）。`conflicts` 跟 `lost` 一樣，舊資料沒有、空的時候不寫出來。
 
 use crate::criteria::{self, Criteria, Locked, Report, Verdict};
 use crate::place::Place;
 use crate::table::{Body, FactSource, Op, Step, Table, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+/// 退回次數記在哪一份：不過（`on_fail`）或衝突（`on_conflict`）。
+#[derive(Clone, Copy)]
+enum Counter {
+    Backs,
+    Conflicts,
+}
 
 /// 同一格工人連續不見，最多重派幾次；再不見一次就停下等你。照 Machinist（現成的 AI 工作排程工具）的 3 次。
 /// 在健康的機器上也常用完三次的話再調，調之前先查工人為什麼一直死。
@@ -72,6 +82,10 @@ pub struct Job {
     /// 完成條件：草稿與鎖住的那一版。舊資料沒有這一欄；空的時候不寫出來（同 `lost`）。
     #[serde(default, skip_serializing_if = "Criteria::is_empty")]
     pub criteria: Criteria,
+    /// 每一格因為跟主分支衝突自動退回了幾次（`on_conflict`）；你出手後重新算。
+    /// 舊資料沒有這一欄；空的時候不寫出來（同 `lost`）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub conflicts: BTreeMap<usize, u32>,
 }
 
 /// 八種狀態。帶 `run` 的三種，回報與你的回答都要帶同一個編號才收。
@@ -155,6 +169,11 @@ pub enum Event {
     },
     /// 這一格沒做完：逾時、動作自己出錯、子工作開不成。
     Broken {
+        run: u64,
+        reason: String,
+    },
+    /// 這一格做完、結果是跟主分支有文字衝突（合併那類動作）：照表的 `on_conflict` 退回；沒寫或次數用完照沒做完停下。
+    Conflicted {
         run: u64,
         reason: String,
     },
@@ -448,6 +467,7 @@ impl Event {
             Event::Passed { run, .. }
             | Event::Failed { run, .. }
             | Event::Broken { run, .. }
+            | Event::Conflicted { run, .. }
             | Event::ChildrenDone { run, .. }
             | Event::Approve { run }
             | Event::Reject { run, .. }
@@ -498,6 +518,7 @@ pub fn new_job(table: &Table, given: BTreeMap<String, Value>) -> Result<Job, Ref
         last_run: 0,
         lost: BTreeMap::new(),
         criteria: Criteria::default(),
+        conflicts: BTreeMap::new(),
     })
 }
 
@@ -592,6 +613,10 @@ impl<'a> Walk<'a> {
             (S::Running { step, .. }, Event::Failed { reason, .. }) => {
                 self.job.lost.remove(&step);
                 self.failed(step, reason)?;
+            }
+            (S::Running { step, run }, Event::Conflicted { reason, .. }) => {
+                self.job.lost.remove(&step);
+                self.conflicted(step, run, reason)?;
             }
             (
                 S::Running { step, run } | S::WaitingChildren { step, run },
@@ -1094,31 +1119,65 @@ impl<'a> Walk<'a> {
                 return Err(broken(format!("第 {s} 格不是 AI 或程式格子，不會回報結果")));
             }
         };
-        let done = self.job.backs.get(&s).copied().unwrap_or(0);
-        match on_fail {
-            // 次數記在不過的這一格名下；超過 max 才停下等你。
-            Some(b) if done < b.max => {
-                let to = self.index(&b.back_to)?;
-                let nth = done + 1;
-                self.job.backs.insert(s, nth);
-                self.give_feedback(s, reason.to_string(), false);
-                self.notes.push(Note::WentBack {
-                    step: s,
-                    to,
-                    nth,
-                    max: b.max,
-                    reason: reason.to_string(),
-                });
-                self.job.status = Status::Ready { step: to };
-            }
-            _ => self.stop(
-                s,
-                Why::Failed {
-                    reason: reason.to_string(),
-                },
-            )?,
+        let on_fail = on_fail.cloned();
+        if !self.go_back(s, on_fail.as_ref(), reason, Counter::Backs)? {
+            let reason = reason.to_string();
+            self.stop(s, Why::Failed { reason })?;
         }
         Ok(())
+    }
+
+    /// 跟主分支衝突：照 `on_conflict` 退回；沒寫或次數用完照沒做完停下（你按再試重跑同一格，見 `retry_broken`）。
+    fn conflicted(&mut self, s: usize, run: u64, reason: &str) -> Result<(), Refusal> {
+        let on_conflict = match &self.step(s)?.body {
+            Body::Program { on_conflict, .. } => on_conflict.clone(),
+            _ => None,
+        };
+        if self.go_back(s, on_conflict.as_ref(), reason, Counter::Conflicts)? {
+            return Ok(());
+        }
+        let why = match &on_conflict {
+            Some(b) => format!(
+                "AI 解了 {n} 次還不行：按〔重試〕再交給 AI {n} 次，或自己在 GitHub 上解掉推上去後按重試",
+                n = b.max
+            ),
+            None => "步驟表沒寫衝突時退回哪裡：自己在 GitHub 上解掉推上去後按重試".to_string(),
+        };
+        self.broken(s, run, format!("跟主分支衝突，{why}。{reason}"))
+    }
+
+    /// 退回 `b` 指的那一格，次數記在這一格名下（`which` 那一份）；還沒到 `max` 才退，回 true。沒寫或用完回 false。
+    fn go_back(
+        &mut self,
+        s: usize,
+        b: Option<&crate::table::BackTo>,
+        reason: &str,
+        which: Counter,
+    ) -> Result<bool, Refusal> {
+        let counts = match which {
+            Counter::Backs => &self.job.backs,
+            Counter::Conflicts => &self.job.conflicts,
+        };
+        let done = counts.get(&s).copied().unwrap_or(0);
+        let Some(b) = b.filter(|b| done < b.max) else {
+            return Ok(false);
+        };
+        let to = self.index(&b.back_to)?;
+        let nth = done + 1;
+        match which {
+            Counter::Backs => self.job.backs.insert(s, nth),
+            Counter::Conflicts => self.job.conflicts.insert(s, nth),
+        };
+        self.give_feedback(s, reason.to_string(), false);
+        self.notes.push(Note::WentBack {
+            step: s,
+            to,
+            nth,
+            max: b.max,
+            reason: reason.to_string(),
+        });
+        self.job.status = Status::Ready { step: to };
+        Ok(true)
     }
 
     fn reject(&mut self, s: usize, note: &str) -> Result<(), Refusal> {
@@ -1129,8 +1188,9 @@ impl<'a> Walk<'a> {
             Some(name) => {
                 let t = self.index(name)?;
                 self.give_feedback(s, note.to_string(), true);
-                // 你出手後，從退回到的那一格到這個關卡之間，每一格的退回次數都重新算。
+                // 你出手後，從退回到的那一格到這個關卡之間，每一格的退回次數（含衝突的）都重新算。
                 self.job.backs.retain(|k, _| !(t..=s).contains(k));
+                self.job.conflicts.retain(|k, _| !(t..=s).contains(k));
                 self.notes.push(Note::Rejected {
                     step: s,
                     to: Some(t),
@@ -1162,8 +1222,9 @@ impl<'a> Walk<'a> {
                 return Err(broken(format!("第 {s} 格不是 AI 或程式格子，不會不過")));
             }
         };
-        // 你按再試，這一格的退回次數、工人不見次數重新算。
+        // 你按再試，這一格的退回次數（含衝突的）、工人不見次數重新算。
         self.job.backs.remove(&s);
+        self.job.conflicts.remove(&s);
         self.job.lost.remove(&s);
         self.give_feedback(s, reason, false);
         self.notes.push(Note::Retried { step: s, to });
@@ -1196,8 +1257,9 @@ impl<'a> Walk<'a> {
         if !self.job.entries.contains_key(&s) {
             return Err(broken(format!("第 {s} 格沒進過，卻停在沒做完")));
         }
-        // 你按再試，工人不見次數重新算。
+        // 你按再試，工人不見次數、衝突退回次數重新算（衝突次數用完停在這裡的，再試＝再交給 AI 那麼多次）。
         self.job.lost.remove(&s);
+        self.job.conflicts.remove(&s);
         self.give_feedback(s, reason, false);
         self.notes.push(Note::Retried { step: s, to: s });
         self.rerun(s)

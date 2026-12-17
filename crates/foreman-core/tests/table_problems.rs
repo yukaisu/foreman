@@ -66,6 +66,11 @@ fn t4(rest: &str) -> String {
     format!("format = 4\nname = \"t\"\ntitle = \"示範\"\n{rest}")
 }
 
+/// 格式 5 的表頭。
+fn t5(rest: &str) -> String {
+    format!("format = 5\nname = \"t\"\ntitle = \"示範\"\n{rest}")
+}
+
 /// 一格跑檢查的程式步驟，`extra` 接在後面。
 fn checks4(extra: &str) -> String {
     format!("[[step]]\nid = \"c\"\nkind = \"program\"\naction = \"run-checks\"\n{extra}")
@@ -114,7 +119,7 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
     vec![
         (t("[[step]\n"), BadToml, None),
         (head("name = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
-        (head("format = 5\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
+        (head("format = 6\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = 0\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = -1\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = \"1\"\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
@@ -205,6 +210,14 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
         (t4(&pick4("{ paths = [\"web/\"], run = [\"web\"], always = true }")), UnknownField, Some(1)),
         (t4(&pick4("{ paths = \"web/\", run = [\"web\"] }")), BadValue, Some(1)),
         (t4(&pick4("\"web\"")), BadValue, Some(1)),
+        // 跟主分支衝突退回哪裡（格式 5）：寫在格式 4 的表、寫在不會衝突的動作上；指向檢查同 on_fail。
+        (t4(&format!("{A}{}on_conflict = {{ back_to = \"a\", max = 1 }}\n", act4("m", "merge"))), FieldNotAllowed, Some(2)),
+        (t5(&format!("{A}{}on_conflict = {{ back_to = \"a\", max = 1 }}\n", act4("p", "push-branch"))), ConflictNotPossible, Some(2)),
+        (t5(&format!("{A}{}on_conflict = {{ back_to = \"z\", max = 1 }}\n", act4("m", "merge"))), BackToUnknown, Some(2)),
+        (t5(&format!("{}{A}", act4("m", "merge") + "on_conflict = { back_to = \"a\", max = 1 }\n")), BackToLater, Some(1)),
+        (t5(&format!("{A}{}on_conflict = {{ back_to = \"a\", max = 0 }}\n", act4("m", "merge"))), BadMax, Some(2)),
+        (t5(&format!("{A}{}on_conflict = {{ back_to = \"a\" }}\n", act4("m", "merge"))), MissingField, Some(2)),
+        (t5(&format!("{A}{}{}on_conflict = {{ back_to = \"x\", max = 1 }}\n", act4("m", "merge"), act4("x", "fake-external"))), ConflictNotPossible, Some(3)),
         (t("[[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = 3\n"), BadValue, Some(1)),
         (t(&format!("{A}when = \"always\"\n")), BadValue, Some(1)),
         (t(&format!("{GIVEN}{}", when("{ fact = \"s\", op = \"contains\", value = \"x\" }"))), BadValue, Some(1)),
@@ -771,9 +784,9 @@ fn list_problems_keep_their_place_in_the_list() {
 
 #[test]
 fn unknown_format_says_which_formats_are_known() {
-    let problems = check(&format!("format = 5\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
+    let problems = check(&format!("format = 6\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
     assert!(
-        problems[0].detail.contains("只讀得懂格式 1、2、3、4"),
+        problems[0].detail.contains("只讀得懂格式 1、2、3、4、5"),
         "{problems:#?}"
     );
 }
