@@ -46,7 +46,7 @@
 //!   跟寫入同一筆交易。控制程式自己與 AI 交的結果都改不了條件；拿掉 `tests/job_criteria.rs` 程式送那列會紅。
 //!   改條件不動狀態，所以不收尾在跑的那一次執行。
 
-use super::said::Said;
+use super::said::{Said, checks_words_of};
 use super::{
     Act, Actor, Applied, BLANK, Brief, By, Changed, CheckResult, Edit, EditAct, EffectId,
     ITEM_OUTCOMES, JobId, Millis, Move, MoveAct, NewJob, Opening, PickAct, SWITCH_HOWS, StoreError,
@@ -877,7 +877,10 @@ fn write_said(
     if !matches!(result, "passed" | "failed") {
         return Ok(());
     }
-    let Said::Gave(gave) = said;
+    let gave = match said {
+        Said::Gave(gave) => gave,
+        Said::Words { runs, passed } => return write_words(tx, job, runs, *passed),
+    };
     let run = sql_int(run)?;
     let at: Option<(i64, i64)> = tx
         .query_row(
@@ -903,19 +906,21 @@ fn write_said(
         }
         Err(StoreError::Db(format!("不認得的文字或短句代號 {word}")))
     };
+    // 後面有查詞的格子要查這一格：先記「還沒查」，查過才給網頁。
+    let words = checks_words_of(&table, id).next().map(|_| "waiting");
     for (kind, body) in &gave.texts {
         known(TEXT_KINDS, kind)?;
         tx.execute(
-            "INSERT INTO texts (job_id, run, kind, step, entry, body, sha, at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![job, run, kind, id, entry, body, sha256(body), now],
+            "INSERT INTO texts (job_id, run, kind, step, entry, body, sha, at, words) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![job, run, kind, id, entry, body, sha256(body), now, words],
         )?;
     }
     for (name, value) in &gave.lines {
         known(LINE_NAMES, name)?;
         tx.execute(
-            "INSERT INTO lines (job_id, run, name, value, at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![job, run, name, value.to_string(), now],
+            "INSERT INTO lines (job_id, run, name, value, at, words) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![job, run, name, value.to_string(), now, words],
         )?;
     }
     if result == "passed" && !gave.mockups.is_empty() {
@@ -926,6 +931,23 @@ fn write_said(
             "INSERT INTO mockups (job_id, n, run, images, sha, at) \
              VALUES (?1, (SELECT coalesce(max(n), 0) + 1 FROM mockups WHERE job_id = ?1), ?2, ?3, ?4, ?5)",
             params![job, run, images, sha256(&all), now],
+        )?;
+    }
+    Ok(())
+}
+
+/// 查詞的結論：那幾次執行交的文字與短句一起改，不用查的（空的）不動。
+fn write_words(tx: &Transaction, job: JobId, runs: &[u64], passed: bool) -> Result<(), StoreError> {
+    let words = if passed { "passed" } else { "failed" };
+    for run in runs {
+        let run = sql_int(*run)?;
+        tx.execute(
+            "UPDATE texts SET words = ?1 WHERE job_id = ?2 AND run = ?3 AND words IS NOT NULL",
+            params![words, job, run],
+        )?;
+        tx.execute(
+            "UPDATE lines SET words = ?1 WHERE job_id = ?2 AND run = ?3 AND words IS NOT NULL",
+            params![words, job, run],
         )?;
     }
     Ok(())

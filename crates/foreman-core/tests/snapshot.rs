@@ -263,6 +263,7 @@ fn both_examples_freeze_and_count_each_file_once() {
                 Body::Program { script, .. } => script.as_ref(),
                 _ => None,
             })
+            .chain(&frozen.table.style)
             .collect();
         assert_eq!(written, frozen.files.keys().collect(), "{name}");
         assert_eq!(

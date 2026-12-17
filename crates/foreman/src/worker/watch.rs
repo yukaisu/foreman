@@ -66,9 +66,10 @@ use super::message::{
 use super::name::Names;
 use super::service::{Services, Started, WorkerCommand};
 use super::talks::talks_path;
+use crate::engine::program::check_words::words_in;
 use crate::engine::{self, Dispatch, Hand};
 use crate::store::read::Reader;
-use crate::store::said::{Gave, Handed, Said};
+use crate::store::said::{Gave, Handed, Said, checks_words_of};
 use crate::store::writer::Handle;
 use crate::store::{
     Act, Actor, JobId, JobRow, Ledger, LedgerAct, Millis, ProcId, Read, Readable, StoreError,
@@ -902,7 +903,7 @@ impl<V: Services> Watcher<V> {
             lines: (lines_for(gives.iter().map(String::as_str)).into_iter())
                 .map(str::to_string)
                 .collect(),
-            avoid: Vec::new(),
+            avoid: avoid_words(table, &s.id, &frozen.files, &r.row.own_words()),
         })
     }
 
@@ -1483,6 +1484,26 @@ fn repo_notes(work: &Path) -> Result<Option<String>, String> {
     let bytes = std::fs::read(&path).map_err(|e| cannot(e.to_string()))?;
     let text = String::from_utf8(bytes).map_err(|_| cannot("不是 UTF-8 文字".to_string()))?;
     Ok(Some(text))
+}
+
+/// 這一格交的文字不能用的詞：後面查它的格子（`check-words`）詞表上的，去掉使用者自己寫過的。
+/// 詞表讀不懂時當沒有：由查詞那格停下、說哪裡讀不懂，不在這裡擋住寫計畫的 AI。
+fn avoid_words(
+    table: &Table,
+    step: &str,
+    files: &BTreeMap<String, String>,
+    own: &str,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for script in checks_words_of(table, step) {
+        let words = files.get(script).and_then(|t| words_in(t).ok());
+        for word in words.unwrap_or_default() {
+            if !own.contains(&word) && !out.contains(&word) {
+                out.push(word);
+            }
+        }
+    }
+    out
 }
 
 /// 前面一格交的換成派工單的長相。

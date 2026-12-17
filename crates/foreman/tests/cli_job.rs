@@ -1433,6 +1433,8 @@ fn new_now_on_a_table_that_starts_with_ai_says_it_is_running() {
         "touches_ui=false",
         "--given",
         "risk=low",
+        "--risk-why",
+        "只改一句話",
         "--now",
     ]);
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
@@ -1737,6 +1739,8 @@ fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
         "touches_ui=false",
         "--given",
         "risk=low",
+        "--risk-why",
+        "只改一句話",
         "--now",
     ]);
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
@@ -1856,6 +1860,8 @@ fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
         "touches_ui=false",
         "--given",
         "risk=low",
+        "--risk-why",
+        "只改一句話",
         "--now",
     ]);
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);

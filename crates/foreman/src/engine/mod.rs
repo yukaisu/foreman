@@ -62,7 +62,7 @@ use foreman_core::decide::{self, ChildSpec, Effect, Event, Refusal, Status};
 use foreman_core::place;
 use foreman_core::snapshot;
 use foreman_core::start::{Gate, gate};
-use foreman_core::table::{self, Body, FileError};
+use foreman_core::table::{self, Body, CHECK_WORDS, FileError};
 use outside::Outside;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -654,18 +654,35 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             // 改版的四格要讀寫資料檔與 AI 的資料夾，直接回巡查的去向。
             return upgrade::run(self, &action, &readable, run, entry, now);
         }
+        // 查詞的格子多讀它要查的；別的動作用不到。
+        let reads = match found.map(|s| &s.body) {
+            Some(Body::Program { reads, .. }) if action == CHECK_WORDS => reads.as_slice(),
+            _ => &[],
+        };
+        let gave = match self.reader.to_check(&readable.row, reads) {
+            Ok(gave) => gave,
+            Err(StoreError::BadState { .. }) => return Ok(Outcome::Unreadable(row.job)),
+            Err(e) => return Ok(Outcome::Retry(e.to_string())),
+        };
+        let own = readable.row.own_words();
         let turn = program::Turn {
             job: row.job,
             id: &id,
             run,
             entry,
             script,
+            gave: &gave,
+            own: &own,
         };
-        let event = match program::run(&mut self.outside, &action, &turn) {
-            Ok(e) => e,
+        let done = match program::run(&mut self.outside, &action, &turn) {
+            Ok(d) => d,
             Err(why) => return Ok(Outcome::Retry(format!("對外動作出錯：{why}"))),
         };
-        self.send(row.job, event)
+        let act = Act {
+            said: done.said,
+            ..Act::new(row.job, done.event, Actor::Program)
+        };
+        outcome_of(row.job, self.store.apply(act).map(|_| ()))
     }
 
     /// 程式送一件事給資料檔，照結果分去向。

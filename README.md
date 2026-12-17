@@ -55,13 +55,13 @@ PR 在「草稿」狀態時，GitHub 上的自動檢查會整關跳過（PR 頁�
 cargo run -q --locked -p foreman -- table check examples/tables/code-change.toml
 ```
 
-合格時第一行是 `合格：code-change（格式 1），共 19 格；收進 8 個檔，指紋 ` 加 12 個字，接著每格一行，結束碼 0。「收進幾個檔」是表裡用到的提示詞與腳本檔數。指紋是從表裡寫的欄位與這些檔的內容算出來的一串碼：內容改一個字它就變，只改註解、空行、欄位順序不變。
+合格時第一行是 `合格：code-change（格式 4），共 21 格；收進 10 個檔，指紋 ` 加 12 個字，接著每格一行，結束碼 0。「收進幾個檔」是表裡用到的提示詞、腳本、寫作風格與詞表檔數。指紋是從表裡寫的欄位與這些檔的內容算出來的一串碼：內容改一個字它就變，只改註解、空行、欄位順序不變。
 
 不合格時第一行是 `不合格，N 處：`，接著每處一行，寫第幾格、方括號裡的問題代號、哪裡不對，結束碼 1。一份表的全部問題一次列完，不必改一個跑一次。例如把 `on_fail` 的 `back_to` 打錯字：
 
 ```
 不合格，1 處：
-- 第 6 格 plan-review〔BackToUnknown〕：on_fail.back_to 寫 "plna"，表裡沒有這一格
+- 第 8 格 plan-review〔BackToUnknown〕：on_fail.back_to 寫 "plna"，表裡沒有這一格
 ```
 
 檔案讀不到或指令打錯，結束碼是 2，說明印在錯誤輸出。
@@ -88,11 +88,11 @@ cargo run -q --locked -p foreman -- table walk examples/tables/code-change.toml 
 應該看到頭兩行：
 
 ```
-code-change：19 格，收進 8 個檔，指紋 62237e4042e6
+code-change：21 格，收進 10 個檔，指紋 2219d942611b
 假工作帶的資料：開工作時給 risk="low"、touches_ui=false；程式格子算出 changed_lines=30
 ```
 
-第一行的格數、檔數、指紋跟 `table check` 印的同一組。接著每一步一行，最前面是序號，講法跟 `job show` 看真工作的經過一樣，例如 ` 25  第 14 格 code-review 跳過：條件不成立（changed_lines）`；「開始做」那行後面寫誰做（由 AI 做、由程式做加動作名、開子工作的格子寫開了 2 件假的子工作）。最後一行是 `結束：走完了`、`結束：取消了` 或 `結束：停在第 N 格 … 等你：…`。
+第一行的格數、檔數、指紋跟 `table check` 印的同一組。接著每一步一行，最前面是序號，講法跟 `job show` 看真工作的經過一樣，例如 ` 29  第 16 格 code-review 跳過：條件不成立（changed_lines）`；「開始做」那行後面寫誰做（由 AI 做、由程式做加動作名、開子工作的格子寫開了 2 件假的子工作）。最後一行是 `結束：走完了`、`結束：取消了` 或 `結束：停在第 N 格 … 等你：…`。
 
 四種參數，都寫成 `名字=值`、可以給好幾次：
 
@@ -603,7 +603,7 @@ PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test upgrade_judg
 
 所有工作的狀態存在一個 SQLite 檔。它的結構（有哪些表、哪些欄位）寫在 `crates/foreman/migrations/`，一個編號一個檔；程式開資料檔時會把還沒跑過的編號照順序跑完。已經合併的檔不能改，要改結構就加下一號：
 
-1. 在 `crates/foreman/migrations/` 加 `NNN_名字.sql`（NNN 接著現有的最大號，例如現在最大是 `015_stage_four.sql`，下一個就是 `016_…`），並在 `crates/foreman/src/store/schema.rs` 的 `MIGRATIONS` 照順序加一列。
+1. 在 `crates/foreman/migrations/` 加 `NNN_名字.sql`（NNN 接著現有的最大號，例如現在最大是 `016_words.sql`，下一個就是 `017_…`），並在 `crates/foreman/src/store/schema.rs` 的 `MIGRATIONS` 照順序加一列。
 2. 產一份這一版的樣本資料：
 
    ```
@@ -642,7 +642,7 @@ PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test upgrade_judg
 | 表 | 放什麼 | 誰寫 |
 |---|---|---|
 | `projects` | 專案在哪：路徑、遠端、主分支、檢查腳本 | 還沒：登記專案的指令 |
-| `texts`、`lines`、`mockups` | AI 交的整份文字、給你看的短句、示意圖 | 還沒：收工人的結果時 |
+| `texts`、`lines`、`mockups` | AI 交的整份文字、給你看的短句、示意圖 | 收工人的結果時（`store/apply.rs` 的 `write_said`） |
 | `outputs` | 這件工作的產出資料夾 | 還沒：開工作資料夾時 |
 | `checks` | 檢查跑了幾個、紅的、跳過的、不穩的 | 還沒：跑檢查、等 GitHub 檢查的那兩格 |
 | `prs` | PR 的號碼、網址、現在哪一版、你同意的是哪一版 | 還沒：開 PR 與合併的那幾格、你按〔合併〕時 |
@@ -740,10 +740,11 @@ cat "$RUN/result.json"
 | 段 | 放什麼 | 從哪來 |
 |---|---|---|
 | 這件工作 | 標題、目標（沒給寫「開工作時沒寫目標」）、說明 | `job new` 的 `--title`、`--purpose`、`--about` |
+| 前面的格子交的 | 步驟表 `reads` 指到的格子，各取最近一次交的全文與示意圖檔名；那格這次跳過了、還沒走到就寫明 | 資料檔的 `texts`、`mockups` |
 | 這個 repo 的 CLAUDE.md | 全文；沒有就寫沒有 | AI 資料夾最上層那一份，每次派工重讀。讀不到或不是文字，那一格停在沒做完、不重試 |
 | 寫作風格 | 步驟表 `style` 那個檔的全文 | 開工作時凍結的 |
 | 風險 | 計畫會不會停下來給你看、現在有的資料、風險的理由；只有交方向確認（`direction`）的格子有 | 照步驟表算，加 `--risk-why` |
-| 這一格要交的 | 哪幾種文字、跟著要交哪幾句短句（`foreman-core` 的 `said::LINES_FOR`） | 步驟表 `gives` |
+| 這一格要交的 | 哪幾種文字、跟著要交哪幾句短句（`foreman-core` 的 `said::LINES_FOR`）；後面有查詞的格子時，列出不能用的詞 | 步驟表 `gives`、查詞那格的詞表 |
 
 AI 不自己讀 `CLAUDE.md`：它開著 `--safe-mode`，關掉會連你家目錄的規則一起讀進來。放棄的是子資料夾裡的說明檔。
 
@@ -780,7 +781,7 @@ AI 說「過」時不只聽它說：它交結果時要一起交「做了什麼�
 
 ### AI 交的文字與題目
 
-交件表格（`crates/foreman/src/worker/claude.rs` 的 `RESULT_SCHEMA`）另外有五樣選填，題目要 AI 交它才交，記在 `result.json` 的 `form`。現在只記下來，存進資料檔、送到畫面是之後的事：
+交件表格（`crates/foreman/src/worker/claude.rs` 的 `RESULT_SCHEMA`）另外有五樣選填，題目要 AI 交它才交，記在 `result.json` 的 `form`：
 
 | 欄位 | 放什麼 |
 |---|---|
@@ -795,7 +796,31 @@ AI 說「過」時不只聽它說：它交結果時要一起交「做了什麼�
 - **補正過一輪的**：補正那輪沒再交的沿用第一輪的。文字一種一種看、短句一句一句看、刪掉的測試一個一個看；示意圖與題目有再交就整組換。空白的短句當沒交。
 - 假 AI 用 `fake: form <JSON>` 交這五樣。
 
+哪一格要交什麼寫在步驟表的 `gives`；跟著要交哪幾句短句由交的文字決定：
+
+| 交的文字 | 一起交的短句（`summary` 的欄位） |
+|---|---|
+| `direction` | `want`、`how`、`not_doing`、`outcome` |
+| `plan` | `intended`、`how`、`not_doing`、`outcome` |
+| `review` | `review_note` |
+| `pr` | `changes` |
+| `handoff` | `delivered` |
+| `mockup` | 不用 |
+
+- **少交**：AI 說「過」卻少了哪一樣，工人在同一段對話請它補一次（跟改檔清單對不上的補正合在同一輪）；補完還少算不過，原因寫「請 AI 補過一次還是少了：計畫全文、怎麼做」，照步驟表的 `on_fail` 走。
+- **示意圖**：只收 AI 資料夾裡的 PNG，同一版檔名不能重複；工人量每張的指紋與長寬記在 `mockup_files`。「過」的那次才佔一個版號。
+- **存進資料檔**：控制程式收下「過」或「不過」的同一筆寫入，把要交的全文、短句、示意圖存進 `texts`、`lines`、`mockups`，每格另外都存 `did` 與 `deleted_tests`。審查說不過時，全文也存；算沒做完、事件沒被收下的不存。沒被要求卻多交的只留在 `result.json`。
+
 改這份表格的任何一個字，這台機器驗過的 Claude Code 版本就要全部重驗一次（約 16 次最便宜模型的呼叫），所以幾塊要用的欄位一次加齊。
+
+### 查 AI 交的文字有沒有黑話
+
+步驟表放一格 `check-words`，查 `reads` 指到的格子最近一次交的全文與短句，用了詞表上的詞就算不過，原因點名每一句與用了哪個詞，照 `on_fail` 退回請 AI 重寫；範例表設退回兩次，第三份還不過就停下等你。
+
+- **怎麼比**：逐字比對，寫成「白話（詞）」也算用了。``` 區塊、反引號包住的、有一行剛好是「# 實作細節」時它下面的，都不查；工作的標題、目標、說明裡你自己用過的詞不算。
+- **給網頁的只有查過的**：查之前標 `waiting`，過了標 `passed`，沒過標 `failed`，沒有查詞格子的是空的（`texts`、`lines` 的 `words` 欄）。`Reader::texts_shown`、`lines_shown` 只給空的與 `passed`，所以沒過的新版不會讓前一份看得到的消失。
+- **詞表檔壞了**（少了開始或結束那一行、裡面沒有詞）：那一格停在沒做完、說哪裡不對，不重試。詞表跟步驟表一起凍結，改好要發布新版，再把工作換過去。
+- **換版後新版沒有查詞的格子**：先前標 `waiting` 的那份會一直不給網頁，這種情況還沒有處理。
 
 ### 叫真的 Claude Code
 

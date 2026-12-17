@@ -4,10 +4,10 @@
 
 use super::apply::{json_error, sql_int};
 use super::read::Reader;
-use super::{JobId, JobRow, StoreError};
+use super::{JobId, JobRow, Millis, StoreError};
 use foreman_core::decide::{Note, Skip};
 use foreman_core::snapshot::Frozen;
-use foreman_core::table::Table;
+use foreman_core::table::{Body, CHECK_WORDS, Table};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -17,6 +17,8 @@ use std::collections::BTreeMap;
 pub enum Said {
     /// 這次執行的 AI 交的。
     Gave(Gave),
+    /// 查詞那格的結論：這幾次執行交的文字與短句，改成查過了或沒過。
+    Words { runs: Vec<u64>, passed: bool },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -35,6 +37,19 @@ pub struct Image {
     pub sha: String,
     pub w: u32,
     pub h: u32,
+}
+
+/// 查 `step` 這一格交的文字的那些查詞格子，各自的詞表檔。
+pub fn checks_words_of<'a>(table: &'a Table, step: &'a str) -> impl Iterator<Item = &'a str> {
+    table.steps.iter().filter_map(move |s| match &s.body {
+        Body::Program {
+            action,
+            script: Some(script),
+            reads,
+            ..
+        } if action == CHECK_WORDS && reads.iter().any(|r| r == step) => Some(script.as_str()),
+        _ => None,
+    })
 }
 
 /// 一個格子走過的樣子。
@@ -58,6 +73,35 @@ pub struct Handed {
     pub mockups: Vec<String>,
     /// 沒有東西可以讀的原因。
     pub missing: Option<String>,
+}
+
+/// 查詞那格要查的：一次執行交的整份文字與短句。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToCheck {
+    pub run: u64,
+    /// （種類, 全文）。
+    pub texts: Vec<(String, String)>,
+    /// （哪一句, 內容）。
+    pub lines: Vec<(String, serde_json::Value)>,
+}
+
+/// 網頁能顯示的一份文字。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextRow {
+    pub kind: String,
+    pub run: i64,
+    pub body: String,
+    pub sha: String,
+    pub at: Millis,
+}
+
+/// 網頁能顯示的一句短句；`value` 是資料檔裡的 JSON 原文。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineRow {
+    pub name: String,
+    pub run: i64,
+    pub value: String,
+    pub at: Millis,
 }
 
 impl Reader {
@@ -145,6 +189,48 @@ impl Reader {
                 }
                 Ok(none("那格做過，但沒有存下它交的。".to_string()))
             })
+            .collect()
+    }
+
+    /// 查詞那格要查的：`steps` 每格最近一次交的。這次跳過的格子沒有東西要查。
+    pub fn to_check(&self, row: &JobRow, steps: &[String]) -> Result<Vec<ToCheck>, StoreError> {
+        if steps.is_empty() {
+            return Ok(Vec::new());
+        }
+        let visits = self.visits(row)?;
+        let mut out = Vec::new();
+        for visit in steps.iter().filter_map(|s| visits.get(s)) {
+            if visit.skipped.is_some() {
+                continue;
+            }
+            for (run, _) in visit.runs.iter().rev() {
+                let texts = self.texts_of(row.id, *run)?;
+                let lines = self.lines_of(row.id, *run)?;
+                if !texts.is_empty() || !lines.is_empty() {
+                    let run = *run;
+                    out.push(ToCheck { run, texts, lines });
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn lines_of(
+        &self,
+        job: JobId,
+        run: u64,
+    ) -> Result<Vec<(String, serde_json::Value)>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT name, value FROM lines WHERE job_id = ?1 AND run = ?2 ORDER BY name",
+        )?;
+        let rows = stmt
+            .query_map(params![job, sql_int(run)?], |r| {
+                Ok((r.get(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|(name, value)| Ok((name, serde_json::from_str(&value).map_err(json_error)?)))
             .collect()
     }
 

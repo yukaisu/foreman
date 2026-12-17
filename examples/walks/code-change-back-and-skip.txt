@@ -1,48 +1,56 @@
 # foreman table walk examples/tables/code-change.toml --given touches_ui=false --given risk=low --set changed_lines=30 --fail plan-review=1 --reject confirm-ok=1
-code-change：19 格，收進 8 個檔，指紋 62237e4042e6
+code-change：21 格，收進 10 個檔，指紋 2219d942611b
 假工作帶的資料：開工作時給 risk="low"、touches_ui=false；程式格子算出 changed_lines=30
   1  開始走
   2  第 1 格 confirm 開始做（第 1 次進這一格，執行編號 1），由 AI 做
   3  第 1 格 confirm 過了
-  4  第 2 格 confirm-ok 停下等你：關卡
-  5  第 2 格 confirm-ok 退回第 1 格 confirm：假的退回（--reject 的第 1 次）
-  6  第 1 格 confirm 開始做（第 2 次進這一格，執行編號 3），由 AI 做
-  7  第 1 格 confirm 過了
-  8  第 2 格 confirm-ok 停下等你：關卡
-  9  第 2 格 confirm-ok 核准了
- 10  第 3 格 mockup 跳過：條件不成立（touches_ui）
- 11  第 4 格 approve-mockup 跳過：條件不成立（touches_ui）
- 12  第 5 格 plan 開始做（第 1 次進這一格，執行編號 5），由 AI 做
- 13  第 5 格 plan 過了
- 14  第 6 格 plan-review 開始做（第 1 次進這一格，執行編號 6），由 AI 做
- 15  第 6 格 plan-review 不過，退回第 5 格 plan（第 1 次，最多 3 次）：假的不過（--fail 的第 1 次）
- 16  第 5 格 plan 開始做（第 2 次進這一格，執行編號 7），由 AI 做
- 17  第 5 格 plan 過了
- 18  第 6 格 plan-review 開始做（第 2 次進這一格，執行編號 8），由 AI 做
- 19  第 6 格 plan-review 過了
- 20  第 7 格 approve-plan 跳過：條件不成立（risk）
- 21  第 8 格 open-workspace 開始做（第 1 次進這一格，執行編號 9），由程式做（動作 open-workspace）
- 22  第 8 格 open-workspace 過了
- 23  第 9 格 implement 開始做（第 1 次進這一格，執行編號 10），由 AI 做
- 24  第 9 格 implement 過了
- 25  第 10 格 checks 開始做（第 1 次進這一格，執行編號 11），由程式做（動作 run-checks）
- 26  第 10 格 checks 過了
- 27  第 11 格 collect 開始做（第 1 次進這一格，執行編號 12），由程式做（動作 collect-changes）
- 28  第 11 格 collect 過了
- 29  第 12 格 push 開始做（第 1 次進這一格，執行編號 13），由程式做（動作 push-branch）
- 30  第 12 格 push 過了
- 31  第 13 格 open-pr 開始做（第 1 次進這一格，執行編號 14），由程式做（動作 open-pr）
- 32  第 13 格 open-pr 過了
- 33  第 14 格 code-review 跳過：條件不成立（changed_lines）
- 34  第 15 格 wait-ci 開始做（第 1 次進這一格，執行編號 15），由程式做（動作 wait-ci）
- 35  第 15 格 wait-ci 過了
- 36  第 16 格 approve-merge 停下等你：關卡
- 37  第 16 格 approve-merge 核准了
- 38  第 17 格 merge 開始做（第 1 次進這一格，執行編號 17），由程式做（動作 merge）
- 39  第 17 格 merge 過了
- 40  第 18 格 cleanup 開始做（第 1 次進這一格，執行編號 18），由程式做（動作 cleanup）
- 41  第 18 格 cleanup 過了
- 42  第 19 格 handoff 開始做（第 1 次進這一格，執行編號 19），由 AI 做
- 43  第 19 格 handoff 過了
- 44  走完了
+  4  第 2 格 check-direction-words 開始做（第 1 次進這一格，執行編號 2），由程式做（動作 check-words）
+  5  第 2 格 check-direction-words 過了
+  6  第 3 格 confirm-ok 停下等你：關卡
+  7  第 3 格 confirm-ok 退回第 1 格 confirm：假的退回（--reject 的第 1 次）
+  8  第 1 格 confirm 開始做（第 2 次進這一格，執行編號 4），由 AI 做
+  9  第 1 格 confirm 過了
+ 10  第 2 格 check-direction-words 開始做（第 2 次進這一格，執行編號 5），由程式做（動作 check-words）
+ 11  第 2 格 check-direction-words 過了
+ 12  第 3 格 confirm-ok 停下等你：關卡
+ 13  第 3 格 confirm-ok 核准了
+ 14  第 4 格 mockup 跳過：條件不成立（touches_ui）
+ 15  第 5 格 approve-mockup 跳過：條件不成立（touches_ui）
+ 16  第 6 格 plan 開始做（第 1 次進這一格，執行編號 7），由 AI 做
+ 17  第 6 格 plan 過了
+ 18  第 7 格 check-plan-words 開始做（第 1 次進這一格，執行編號 8），由程式做（動作 check-words）
+ 19  第 7 格 check-plan-words 過了
+ 20  第 8 格 plan-review 開始做（第 1 次進這一格，執行編號 9），由 AI 做
+ 21  第 8 格 plan-review 不過，退回第 6 格 plan（第 1 次，最多 3 次）：假的不過（--fail 的第 1 次）
+ 22  第 6 格 plan 開始做（第 2 次進這一格，執行編號 10），由 AI 做
+ 23  第 6 格 plan 過了
+ 24  第 7 格 check-plan-words 開始做（第 2 次進這一格，執行編號 11），由程式做（動作 check-words）
+ 25  第 7 格 check-plan-words 過了
+ 26  第 8 格 plan-review 開始做（第 2 次進這一格，執行編號 12），由 AI 做
+ 27  第 8 格 plan-review 過了
+ 28  第 9 格 approve-plan 跳過：條件不成立（risk）
+ 29  第 10 格 open-workspace 開始做（第 1 次進這一格，執行編號 13），由程式做（動作 open-workspace）
+ 30  第 10 格 open-workspace 過了
+ 31  第 11 格 implement 開始做（第 1 次進這一格，執行編號 14），由 AI 做
+ 32  第 11 格 implement 過了
+ 33  第 12 格 checks 開始做（第 1 次進這一格，執行編號 15），由程式做（動作 run-checks）
+ 34  第 12 格 checks 過了
+ 35  第 13 格 collect 開始做（第 1 次進這一格，執行編號 16），由程式做（動作 collect-changes）
+ 36  第 13 格 collect 過了
+ 37  第 14 格 push 開始做（第 1 次進這一格，執行編號 17），由程式做（動作 push-branch）
+ 38  第 14 格 push 過了
+ 39  第 15 格 open-pr 開始做（第 1 次進這一格，執行編號 18），由程式做（動作 open-pr）
+ 40  第 15 格 open-pr 過了
+ 41  第 16 格 code-review 跳過：條件不成立（changed_lines）
+ 42  第 17 格 wait-ci 開始做（第 1 次進這一格，執行編號 19），由程式做（動作 wait-ci）
+ 43  第 17 格 wait-ci 過了
+ 44  第 18 格 approve-merge 停下等你：關卡
+ 45  第 18 格 approve-merge 核准了
+ 46  第 19 格 merge 開始做（第 1 次進這一格，執行編號 21），由程式做（動作 merge）
+ 47  第 19 格 merge 過了
+ 48  第 20 格 cleanup 開始做（第 1 次進這一格，執行編號 22），由程式做（動作 cleanup）
+ 49  第 20 格 cleanup 過了
+ 50  第 21 格 handoff 開始做（第 1 次進這一格，執行編號 23），由 AI 做
+ 51  第 21 格 handoff 過了
+ 52  走完了
 結束：走完了

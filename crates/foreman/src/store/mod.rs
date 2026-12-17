@@ -582,6 +582,16 @@ pub struct JobRow {
     pub risk_why: Option<String>,
 }
 
+impl JobRow {
+    /// 使用者自己寫過的字：標題、目標、說明。裡面出現過的詞不算黑話。
+    pub fn own_words(&self) -> String {
+        let more = [&self.purpose, &self.about];
+        let more = more.into_iter().flatten().map(String::as_str);
+        let all: Vec<&str> = std::iter::once(self.title.as_str()).chain(more).collect();
+        all.join("\n")
+    }
+}
+
 /// 讀一件工作的結果：讀得出來，或讀不出來（只壞這一件，其他件照常）。
 /// 「讀不出來」不存進資料檔，每次讀的時候現算：程式換版後舊的凍結表可能過不了新版的檢查，
 /// 沒人碰的工作也要在讀的時候被發現。

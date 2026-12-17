@@ -83,7 +83,7 @@ fn format_four_example_shows_what_each_step_gives_reads_and_picks() {
 
 #[test]
 fn valid_examples_list_every_step_in_order_and_exit_0() {
-    for name in ["code-change.toml", "umbrella.toml"] {
+    for (name, format) in [("code-change.toml", 4), ("umbrella.toml", 1)] {
         let path = examples().join(name);
         let table = foreman_core::table::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
         let (code, out, _) = foreman(&["table", "check", path.to_str().unwrap()]);
@@ -91,7 +91,7 @@ fn valid_examples_list_every_step_in_order_and_exit_0() {
         let lines: Vec<&str> = out.lines().collect();
         assert!(
             lines[0].starts_with(&format!(
-                "合格：{}（格式 1），共 {} 格",
+                "合格：{}（格式 {format}），共 {} 格",
                 table.name,
                 table.steps.len()
             )),
