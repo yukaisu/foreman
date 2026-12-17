@@ -1138,7 +1138,7 @@ impl<'a> Walk<'a> {
         }
         let why = match &on_conflict {
             Some(b) => format!(
-                "AI 解了 {n} 次還不行：按〔重試〕再交給 AI {n} 次，或自己在 GitHub 上解掉推上去後按重試",
+                "這一格已經把衝突退回給 AI {n} 次（步驟表的上限）：按〔重試〕再交給 AI {n} 次，或自己在 GitHub 上解掉推上去後按重試",
                 n = b.max
             ),
             None => "步驟表沒寫衝突時退回哪裡：自己在 GitHub 上解掉推上去後按重試".to_string(),

@@ -8,7 +8,7 @@
 //! 怎麼分：只看種類以 `CONFLICT (` 開頭的筆。一個路徑收到的衝突種類全是 `CONFLICT (contents)` → 文字衝突（檔裡留了
 //! `<<<<<<<` 記號，AI 讀得懂）；收到任何別種（二進位檔兩邊都改會同時出 `binary` 與 `contents`、一邊刪一邊改、
 //! 兩邊改成不同名字、沒見過的）→ 別種：沒有記號，交給 AI 也只會默默選一邊。衝突清單上有、訊息裡卻沒說是哪種的也算別種。
-//! 讀不懂的輸出一律當別種（寧可多停下，不默默選邊）。
+//! 讀不懂的輸出、檔名不是 UTF-8 的檔（取回照名字找不到它、查不到記號）一律當別種（寧可多停下，不默默選邊）。
 
 use super::git::Git;
 use std::collections::BTreeMap;
@@ -16,6 +16,9 @@ use std::path::Path;
 
 /// 只有這個種類算文字衝突。
 pub const TEXT_KIND: &str = "CONFLICT (contents)";
+
+/// 檔名不是 UTF-8 的衝突檔記成這個種類（git 沒有這種，這裡自己加的）。
+pub const NOT_UTF8: &str = "檔名不是 UTF-8";
 
 /// 衝突記號：AI 那份的衝突檔裡還有一行以這兩種開頭，就是還沒解完。不看 `=======`：Markdown 標題底線也長這樣。
 pub const MARKERS: [&str; 2] = ["<<<<<<< ", ">>>>>>> "];
@@ -113,7 +116,11 @@ pub fn parse(out: &[u8], clean: bool) -> Result<Merged, String> {
         tree,
         ..Merged::default()
     };
-    for (path, k) in kinds {
+    for (path, mut k) in kinds {
+        // 檔名不是 UTF-8（讀成字串時換成了 U+FFFD）：取回照這個名字找不到檔、查不到記號，當別種停下。
+        if path.contains('\u{FFFD}') {
+            k.push(NOT_UTF8.to_string());
+        }
         if !unreadable && !k.is_empty() && k.iter().all(|k| k == TEXT_KIND) {
             merged.text.push(path);
         } else {
@@ -145,6 +152,7 @@ pub fn say_other(path: &str, kinds: &[String]) -> String {
             "CONFLICT (rename/delete)" => "一邊改名、一邊刪掉",
             "CONFLICT (file/directory)" => "一邊是檔、一邊是資料夾",
             "CONFLICT (add/add)" => "兩邊各自新增同名的檔",
+            NOT_UTF8 => "檔名不是 UTF-8、AI 那份對不到",
             other => other,
         })
         .collect();

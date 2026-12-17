@@ -42,18 +42,20 @@ use crate::worker::run::now_ms;
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::merge_tree::{MARKERS, merge_tree, say_other};
 use crate::workspace::{
-    REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_MERGING, git_dir, head, parents, put_back, read_ref,
-    set_ref, tree_of,
+    REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_MERGING, delete_ref, git_dir, head, parents,
+    put_back, read_ref, set_ref, tree_of,
 };
 use std::path::Path;
 
 /// 合併方式：壓成一個提交（12-17 照預設先做；改這一個常數就換，已合併的不受影響）。
 pub const HOW: &str = "--squash";
 
-/// 沿著自己併的提交往回找你同意的那一版，最多找幾層。每一層是「等 CI 時主分支又動、再併一次」，20 層早就逾時了。
+/// 沿著自己併的提交往回找你同意的那一版，最多找幾層。每一層是「等 CI 時主分支又動、再併一次」，20 層早就逾時了
+/// （一層至少一輪 CI，60 分鐘的時限裡走不到 20 層）。合併那格的時限放寬到好幾個小時、主分支又很忙時再加大。
 const MAX_CHAIN: usize = 20;
 
-/// 給 AI 的衝突原因最多列幾個檔名。
+/// 給 AI 的衝突原因最多列幾個檔名：原因會寫進題目與資料檔，幾百個檔全列太長；AI 自己在資料夾裡找得到全部帶記號的檔。
+/// 常常一次衝突超過 20 個檔、AI 只看前面幾個就漏解時再加大。
 const MAX_LISTED: usize = 20;
 
 pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
@@ -308,7 +310,7 @@ fn catch_up(ctx: &Ctx, at: &str, tip: &str, mark: super::super::Mark) -> Result<
                 ))));
             }
             if !merged.text.is_empty() {
-                return conflict(ctx, at, &m, &merged.tree, &merged.text, mark);
+                return conflict(ctx, at, tip, &m, &merged.tree, &merged.text, mark);
             }
             let message = format!(
                 "併進主分支 {}\n\n合併前 foreman 自動併進來，沒有衝突、AI 沒動手\n",
@@ -324,9 +326,11 @@ fn catch_up(ctx: &Ctx, at: &str, tip: &str, mark: super::super::Mark) -> Result<
             x
         }
     };
-    if let Some(stop) = point_head(control, at, &made, mark)? {
+    if let Some(stop) = point_head(control, at, tip, &made, mark)? {
         return Ok(stop);
     }
+    // 之前衝突過、主分支後來又改回去而這次沒衝突：上次記的合到一半已經用不到，留著取回會多帶一個上一個提交。
+    delete_ref(control, REF_MERGING)?;
     // AI 那份換成 X 的內容（AI 那份裡沒有要留的東西：取回過才走到合併），記好同步到哪：取回第 3 步才不會說沒跟上。
     let tree = tree_of(control, &made)?;
     if read_ref(control, REF_AI_HEAD)?.as_deref() != Some(made.as_str())
@@ -365,12 +369,21 @@ fn catch_up(ctx: &Ctx, at: &str, tip: &str, mark: super::super::Mark) -> Result<
 }
 
 /// 控制程式那份換到 `to`（比對舊值，重來不會換兩次），檔跟著換。舊的要是 `at` 的祖先或就是 `at`、
-/// 或第一個上一個提交是 `at`（還沒推上去的上一個自己併的提交：主分支在推之前又動了，丟掉它）；都不是回停下。
-fn point_head(control: &Path, at: &str, to: &str, mark: Mark) -> Result<Option<Step>, String> {
+/// 或還沒推上去的上一個自己併的提交（兩個上一個是 `at` 與主分支上的一個提交：主分支在推之前又動了，丟掉它）；
+/// 都不是回停下：控制程式那份有沒推上去的別的提交（例如取回存了、還沒推），換掉就丟了。
+fn point_head(
+    control: &Path,
+    at: &str,
+    tip: &str,
+    to: &str,
+    mark: Mark,
+) -> Result<Option<Step>, String> {
     let old = head(control)?;
     if old != to {
-        let first = parents(control, &old)?.into_iter().next();
-        if !(is_ancestor(control, &old, at)? || first.as_deref() == Some(at)) {
+        let p = parents(control, &old)?;
+        let merged_in = matches!(p.as_slice(), [first, from_main]
+            if first == at && is_ancestor(control, from_main, tip)?);
+        if !(is_ancestor(control, &old, at)? || merged_in) {
             return Ok(Some(Step::done(broken(format!(
                 "控制程式那份（{}）跟 PR 現在那一版（{}）對不上，先不併主分支；看過 PR 上的提交再按重試",
                 short(&old),
@@ -392,13 +405,14 @@ fn point_head(control: &Path, at: &str, to: &str, mark: Mark) -> Result<Option<S
 fn conflict(
     ctx: &Ctx,
     at: &str,
+    tip: &str,
     m: &str,
     tree: &str,
     files: &[String],
     mark: Mark,
 ) -> Result<Step, String> {
     let control = &ctx.ws.control;
-    if let Some(stop) = point_head(control, at, at, mark)? {
+    if let Some(stop) = point_head(control, at, tip, at, mark)? {
         return Ok(stop);
     }
     set_ref(control, REF_AI_HEAD, at)?;

@@ -195,7 +195,7 @@ fn the_third_conflict_stops_like_broken_and_retry_reruns_merge_with_a_fresh_coun
         panic!("第 3 次衝突要照沒做完停在合併那格：{:?}", job.status);
     };
     assert!(
-        reason.contains("AI 解了 2 次") && reason.contains("a.rs"),
+        reason.contains("退回給 AI 2 次") && reason.contains("a.rs"),
         "{reason}"
     );
     assert!(
@@ -297,4 +297,42 @@ fn rejecting_at_a_gate_before_merge_keeps_the_merge_conflict_count() {
     );
     assert_eq!(step_of(&job), IMPLEMENT);
     assert_eq!(job.conflicts, BTreeMap::from([(MERGE, 1)]));
+}
+
+#[test]
+fn retrying_a_failed_merge_also_clears_its_conflict_count() {
+    // 衝突退回一次之後，合併那格不過到 on_fail 用完、停在「不過」：你按重試照 on_fail 退回，這一格的衝突次數一起歸零。
+    let t = table();
+    let job = drive_to(&t, started(&t), MERGE);
+    let (mut job, _, _) = send(&t, &job, conflicted(&job, "x"));
+    assert_eq!(job.conflicts, BTreeMap::from([(MERGE, 1)]));
+    for _ in 0..4 {
+        job = drive_to(&t, job, MERGE);
+        job = send(
+            &t,
+            &job,
+            Event::Failed {
+                run: run_of(&job),
+                reason: "多了一版".to_string(),
+            },
+        )
+        .0;
+    }
+    assert!(
+        matches!(
+            job.status,
+            Status::WaitingYou {
+                step: MERGE,
+                why: Why::Failed { .. },
+                ..
+            }
+        ),
+        "{:?}",
+        job.status
+    );
+    assert_eq!(job.conflicts, BTreeMap::from([(MERGE, 1)]));
+    let (job, _, _) = send(&t, &job, Event::Retry { run: run_of(&job) });
+    assert_eq!(step_of(&job), WAIT_CI);
+    assert!(job.conflicts.is_empty(), "{:?}", job.conflicts);
+    assert!(job.backs.is_empty());
 }

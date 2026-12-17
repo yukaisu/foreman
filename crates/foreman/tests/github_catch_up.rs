@@ -3,7 +3,7 @@
 //! 另守 `git merge-tree` 輸出的分法（拿這台 git 實際的輸出，`tests/fixtures/merge_tree/`）。
 //!
 //! 邊界：動作與假 GitHub 是正式程式，git 是真的。保護不到：巡查怎麼組派工單、衝突退回實作後取回（`github_flow.rs`）、
-//! 每兩步中間被砍（`github_crash.rs`）、真的 GitHub（第 12 條在練習 repo 驗）。
+//! 每兩步中間被砍（`github_crash.rs`）、真的 GitHub（之後讓真的 AI 在練習用的 repo 走到合併時驗）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod workspace_common;
@@ -13,7 +13,9 @@ use foreman::github::fake::Ci as FakeCi;
 use foreman::workspace::merge_tree::parse;
 use foreman::workspace::{REF_AI_HEAD, REF_MERGING, read_ref};
 use std::path::Path;
-use workspace_common::{Site, assert_passed, broken, failed, now_ms, pr_of, sh_git, site};
+use workspace_common::{
+    Site, act_with, assert_passed, broken, failed, now_ms, pr_of, sh_git, site,
+};
 
 const BRANCH: &str = "foreman/1217-1";
 
@@ -371,4 +373,107 @@ fn merge_tree_output_is_sorted_into_text_and_other() {
         "{odd:?}"
     );
     assert!(parse(b"not a tree\0", false).is_err());
+}
+
+/// 推上去之後 GitHub 慢兩次才換成新的那一版，而且重查隔了超過一秒（提交的時間只記到秒，同一秒內重做出來的編號會一樣）：
+/// 重查時認得出已經做過的那個提交，不做第二個。拿掉 `catch_up` 開頭認出做過的那段，這支會紅（做出第二個推不上去）。
+#[test]
+fn a_slow_github_after_the_push_does_not_make_a_second_merged_in_commit() {
+    let s = site("cu-lag");
+    let h = coded_with(&s, &[("src/lib.rs", Some(b"pub fn a() { 1; }\n"))]);
+    let pr = opened_pr(&s);
+    s.on_main("news", &[("news.txt", Some(b"x\n"))]);
+    s.hub_set(|st| st.faults.lag = 2);
+    let order = s.gh_order(1, 6, "merge", Some(pr), &[&h]);
+    let o = act_with(&order, &mut |m| {
+        if m == "merge:pushed" || m == "github:again" {
+            std::thread::sleep(std::time::Duration::from_millis(1_100));
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(pr_of(&o).state, "merged", "{o:?}");
+    let made = sh_git(
+        &s.remote,
+        &["rev-list", "--merges", &format!("{h}..refs/heads/{BRANCH}")],
+    );
+    assert_eq!(made.lines().count(), 1, "{made}");
+}
+
+/// 控制程式那份有還沒推上去的別的提交（不是自己併主分支做的）：不丟掉它，停下說對不上。
+/// 拿掉 `point_head` 的判斷這支會紅（那個提交被默默換掉）。
+#[test]
+fn an_unpushed_commit_in_the_control_copy_is_not_thrown_away() {
+    let s = site("cu-unpushed");
+    let h = coded_with(&s, &[("src/lib.rs", Some(b"pub fn a() { 1; }\n"))]);
+    let pr = opened_pr(&s);
+    std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 2; }\n").unwrap();
+    assert_passed(s.act(1, 6, "collect-changes"));
+    let local = git(&s.control(1), &["rev-parse", "HEAD"]);
+    s.on_main("news", &[("news.txt", Some(b"x\n"))]);
+    let why = broken(s.gh_act(&s.gh_order(1, 7, "merge", Some(pr), &[&h])));
+    assert!(why.contains("對不上"), "{why}");
+    assert_eq!(
+        git(&s.control(1), &["rev-parse", "HEAD"]),
+        local,
+        "沒推的那個還在"
+    );
+    assert_eq!(merges(&s), 0);
+}
+
+/// 自己併的那一版在 GitHub 上已經合了（合完、交回之前被砍）：算合過；你取消〔先同意合併〕之後不算，停下。
+#[test]
+fn a_merged_in_version_already_merged_on_github_counts_only_while_allowed() {
+    let s = site("cu-merged");
+    let h = coded_with(&s, &[("src/lib.rs", Some(b"pub fn a() { 1; }\n"))]);
+    let pr = opened_pr(&s);
+    s.on_main("news", &[("news.txt", Some(b"x\n"))]);
+    s.hub_set(|st| st.faults.ci_default = FakeCi::Running);
+    broken(short_merge(&s, 6, &pr, &[&h]));
+    let x = s.remote_branch(BRANCH).unwrap();
+    s.hub_set(|st| {
+        st.prs[0].state = "MERGED".to_string();
+        st.prs[0].merged_head = Some(x.clone());
+    });
+    let mut order = s.gh_order(1, 7, "merge", Some(pr.clone()), &[&h]);
+    order
+        .workspace
+        .as_mut()
+        .unwrap()
+        .github
+        .as_mut()
+        .unwrap()
+        .carried_allowed = false;
+    let why = broken(s.gh_act(&order));
+    assert!(why.contains("已經在 GitHub 上被合併"), "{why}");
+    let o = s.gh_act(&s.gh_order(1, 8, "merge", Some(pr), &[&h]));
+    let got = pr_of(&o);
+    assert_eq!(
+        (got.head.as_str(), got.state.as_str(), got.carried),
+        (x.as_str(), "merged", true)
+    );
+}
+
+/// 衝突過一次、主分支後來又改成跟這件一樣：這次沒衝突就併完，上次記的合到一半刪掉（留著取回會多帶一個上一個提交）。
+#[test]
+fn a_clean_merge_in_after_an_earlier_conflict_forgets_the_old_one() {
+    let s = site("cu-stale");
+    let h = coded_with(&s, &[("src/lib.rs", Some(b"pub fn a() { 1; }\n"))]);
+    let pr = opened_pr(&s);
+    s.on_main("same", &[("src/lib.rs", Some(b"pub fn a() { 9; }\n"))]);
+    let o = s.gh_act(&s.gh_order(1, 6, "merge", Some(pr.clone()), &[&h]));
+    assert!(matches!(o, ProgramOutcome::Conflict { .. }), "{o:?}");
+    assert!(read_ref(&s.control(1), REF_MERGING).unwrap().is_some());
+    s.on_main("back", &[("src/lib.rs", Some(b"pub fn a() { 1; }\n"))]);
+    let o = s.gh_act(&s.gh_order(1, 7, "merge", Some(pr), &[&h]));
+    assert_eq!(pr_of(&o).state, "merged", "{o:?}");
+    assert_eq!(read_ref(&s.control(1), REF_MERGING).unwrap(), None);
+}
+
+#[test]
+fn a_conflicted_file_whose_name_is_not_utf8_is_not_handed_to_the_ai() {
+    let out = b"0123456789abcdef0123456789abcdef01234567\0bad\xff.txt\0\01\0bad\xff.txt\0CONFLICT (contents)\0msg\0";
+    let m = parse(out, false).unwrap();
+    assert!(m.text.is_empty(), "{m:?}");
+    assert_eq!(m.other.len(), 1, "{m:?}");
 }

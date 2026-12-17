@@ -23,7 +23,7 @@ use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::merge_tree::{MARKERS, merge_tree};
 use crate::workspace::{
     BINARY_LINES, REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_MERGING, delete_ref, git_dir, head,
-    parent_of, parents, read_ref, set_ref, snapshot, tree_of,
+    parent_of, read_ref, set_ref, snapshot, tree_of,
 };
 use foreman_core::table::Value;
 use std::collections::BTreeMap;
@@ -73,9 +73,10 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let now = head(control)?;
     let mut merging = read_ref(control, REF_MERGING)?;
     if let Some(m) = &merging
-        && parents(control, &now)?.get(1) == Some(m)
+        && crate::engine::program::github::is_ancestor(control, m, &now)?
     {
-        // 上次存好兩個上一個的提交、推進分支之後、刪 ref 之前被砍：主分支已經併進來了。
+        // 主分支那個提交已經在這件的歷史裡：上次存好兩個上一個的提交、推進分支之後、刪 ref 之前被砍，
+        // 或之後主分支改回去、合併那格沒衝突就併完了。用不到了。
         delete_ref(control, REF_MERGING)?;
         merging = None;
     }
