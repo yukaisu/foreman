@@ -92,7 +92,7 @@ fn open_pr_reuses_the_one_already_open_and_replaces_its_body() {
     let st = s.hub_state();
     assert_eq!(st.prs.len(), 1, "不開第二張");
     assert_eq!(st.prs[0].body, "工作 1 的內文 r6");
-    assert_eq!(st.calls, ["create 1", "edit 1"]);
+    assert_eq!(st.calls, ["opened 1", "edited 1"]);
 }
 
 #[test]

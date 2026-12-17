@@ -43,8 +43,8 @@ fn end(s: &Site, said: &PrSaid) -> End {
     };
     End {
         prs: st.prs.len(),
-        creates: count("create "),
-        merges: count("merge "),
+        creates: count("opened "),
+        merges: count("merged "),
         pr_state: st.prs.first().map(|p| p.state.clone()).unwrap_or_default(),
         branch_tree: tree(&format!("refs/heads/{BRANCH}")),
         main_tree: tree("refs/heads/main"),

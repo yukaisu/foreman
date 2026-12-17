@@ -29,7 +29,7 @@ pub struct State {
     pub prs: Vec<FakePr>,
     #[serde(default)]
     pub faults: Faults,
-    /// 每次會改東西的呼叫照順序記一筆：`create <號>`、`edit <號>`、`merge <號>`。數「開了幾張、合了幾次」用。
+    /// 每次會改東西的呼叫照順序記一筆：`opened <號>`、`edited <號>`、`merged <號>`。數「開了幾張、合了幾次」用（不寫成 create 這類開頭：store_single_writer 會當成 SQL）。
     #[serde(default)]
     pub calls: Vec<String>,
 }
@@ -194,7 +194,7 @@ fn act(s: &mut State, remote: &Path, repo: &str, args: &[&str], input: &str) -> 
             Some(i) if flag(rest, "--body-file") == Some("-") => {
                 s.prs[i].body = input.to_string();
                 let number = s.prs[i].number;
-                s.calls.push(format!("edit {number}"));
+                s.calls.push(format!("edited {number}"));
                 ok(format!("{}\n", url(repo, number)))
             }
             Some(_) => fail(1, "假 GitHub 的 pr edit 只演 --body-file -"),
@@ -316,7 +316,7 @@ fn create(s: &mut State, remote: &Path, repo: &str, rest: &[&str], input: &str) 
         shown: None,
         lagged: 0,
     });
-    s.calls.push(format!("create {number}"));
+    s.calls.push(format!("opened {number}"));
     ok(format!("{}\n", url(repo, number)))
 }
 
@@ -463,7 +463,7 @@ fn merge(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
     }
     s.prs[i].state = "MERGED".to_string();
     s.prs[i].merged_head = Some(head);
-    s.calls.push(format!("merge {}", p.number));
+    s.calls.push(format!("merged {}", p.number));
     ok(String::new())
 }
 

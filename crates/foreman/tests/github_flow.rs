@@ -489,7 +489,7 @@ fn a_job_walks_to_merge_with_one_pr_and_one_merge() {
         r.main_file("src/lib.rs").as_deref(),
         Some("pub fn a() { 1; }\n")
     );
-    assert_eq!((r.calls("create "), r.calls("merge ")), (1, 1));
+    assert_eq!((r.calls("opened "), r.calls("merged ")), (1, 1));
     let shown = job_show(&r.db, job);
     assert!(shown.contains(&format!("PR #1 已合併 {url}")), "{shown}");
     // 使用者的 repo 沒被動：還在第一顆。
@@ -522,7 +522,7 @@ fn a_commit_after_you_pressed_merge_sends_it_back_until_you_press_again() {
         (other.as_str(), "mergeable"),
         "等過新那一版的 CI，重新停下等你"
     );
-    assert_eq!(r.calls("merge "), 0, "沒合");
+    assert_eq!(r.calls("merged "), 0, "沒合");
     assert_eq!(r.main_file("other.txt"), None);
 
     // 重按（看到的是新那一版），但查完到合併之間又多一顆：GitHub 拒合，重查後退回等 CI。
@@ -530,14 +530,14 @@ fn a_commit_after_you_pressed_merge_sends_it_back_until_you_press_again() {
     r.press_merge(job);
     r.until_gate(job, "approve-merge");
     assert_eq!(r.reasons(job, "merge").len(), 2);
-    assert_eq!(r.calls("merge "), 0, "GitHub 那一側拒合");
+    assert_eq!(r.calls("merged "), 0, "GitHub 那一側拒合");
     let third = r.pr(job).2;
     assert_ne!(third, other);
 
     // 再按：合，主分支上有 AI 的改動與別人推的兩顆。
     r.press_merge(job);
     r.until_gate(job, "after");
-    assert_eq!(r.calls("merge "), 1);
+    assert_eq!(r.calls("merged "), 1);
     assert_eq!(r.pr(job).3, "merged");
     assert_eq!(
         r.main_file("src/lib.rs").as_deref(),
@@ -564,8 +564,8 @@ fn red_ci_goes_back_three_times_then_stops_and_every_try_stays_on_the_branch() {
     for n in 1..=4 {
         assert!(log.contains(&format!("collect 第 {n} 次")), "{log}");
     }
-    assert_eq!(r.calls("create "), 1, "同一張 PR 一直用");
-    assert_eq!(r.calls("merge "), 0);
+    assert_eq!(r.calls("opened "), 1, "同一張 PR 一直用");
+    assert_eq!(r.calls("merged "), 0);
 }
 
 #[test]
@@ -585,7 +585,7 @@ fn approving_merge_by_command_stops_at_merge_and_switching_back_there_follows_gi
             ..
         }
     ));
-    assert_eq!(r.calls("merge "), 0);
+    assert_eq!(r.calls("merged "), 0);
 
     // 停在合併那格、GitHub 上沒合：換過去再換回照收。
     r.publish("第二版");
@@ -636,5 +636,5 @@ fn a_merged_job_cannot_go_back_before_the_merge() {
     r.switch(job, 2, SwitchHow::MoveOn).unwrap();
     r.back(job).unwrap();
     r.until_gate(job, "after");
-    assert_eq!((r.calls("create "), r.calls("merge ")), (1, 1));
+    assert_eq!((r.calls("opened "), r.calls("merged ")), (1, 1));
 }
