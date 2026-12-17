@@ -43,6 +43,10 @@ export const GLOBAL_WHY = {
 // 連不上、沒配對時頁頂那條補的一句：會改東西的按鈕全停用，只在這裡寫一次，各列不再寫。
 export const LOCKED_TEXT = '會改東西的按鈕先不能按，看東西照常。';
 
+// 連不上時頁頂那條的最後一句：網頁是控制程式自己送的，分不出「控制程式停了」還是「你這邊的連線斷了」，兩種都寫。
+// 服務名字不是 foreman 時這句照樣寫 foreman（連不上時問不到服務叫什麼）。
+export const DOWN_HINT = '控制程式可能停了，看原因：在終端機下 systemctl --user status foreman；你從別台連進來的話，也可能是那條連線斷了。';
+
 // 新工作選好去處之後那句的後半（左欄清單最上面那行、總表那列的結果字都用）。
 export const UNDECIDED_WHERE = { place_this_week: '移到本週', place_later: '移到以後', place_drop: '移到放棄', job_merge_into: '併進別件，移到放棄' };
 
@@ -52,7 +56,8 @@ export function whyText(code) {
 
 // 系統橫條（頁頂下面，一則一行，由上往下）。每行 {kind, bold, text, refresh}：
 // refresh 是右邊要不要放〔重新整理〕。view 是 source.load() 回的東西加上 versionChanged。
-export function sysLines(view) {
+// timeZone 是「資料停在幾點」用的時區（跟畫面其他時刻同一個）。
+export function sysLines(view, timeZone = 'Asia/Taipei') {
   const { transport, now, snapshot: s, error, versionChanged } = view;
   if (!s) {
     const why = error?.kind === 'missing' ? `找不到「${error.name}」這份資料。` : '連不上。';
@@ -60,7 +65,8 @@ export function sysLines(view) {
   }
   const lines = [];
   if (transport !== 'up') {
-    lines.push({ kind: 'stale', bold: `資料停在 ${ago(s.at, now)}。`, text: `剛才那段時間按的鈕可能沒送到。${LOCKED_TEXT}`, refresh: true });
+    const bold = isTime(s.at) ? `連不上，資料停在 ${clock(s.at, timeZone)}（${ago(s.at, now)}）。` : '連不上，不知道資料停在幾點。';
+    lines.push({ kind: 'stale', bold, text: `剛才那段時間按的鈕可能沒送到。${LOCKED_TEXT}${DOWN_HINT}`, refresh: true });
   }
   if (s.buttons_open !== true) {
     lines.push({ kind: 'buttons_off', bold: '網頁按鈕沒開。', text: s.buttons_off_raw ?? '', refresh: false });
