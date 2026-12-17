@@ -207,7 +207,7 @@ fn each_situation_lands_where_it_should() {
     let want = [
         ("approve_plan", "this_week", "needs_you", "approve_plan", "-"),
         ("snoozed", "this_week", "snoozed", "approve_plan", "-"),
-        ("snoozed_news", "this_week", "snoozed", "approve_plan", "-"),
+        ("snoozed_news", "this_week", "snoozed", "merge", "-"),
         ("merge", "this_week", "needs_you", "merge", "-"),
         ("start", "this_week", "not_started", "-", "-"),
         ("mockup", "this_week", "needs_you", "mockup", "-"),

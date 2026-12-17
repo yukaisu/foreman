@@ -1,9 +1,9 @@
 // 新首頁的進入點：讀資料、畫頁頂、左欄、本週總表，把送按鈕、重畫、重抓整包交給 act.js 與面板。
 import { act, load, nowMs, pair, viewNow, watch, webVersionChanged } from './source.js';
-import { AGO } from './text.js';
+import { AGO, heldText, nextDue } from './text.js';
 import { bindTop, openPair, renderBroken, renderToday, renderTop, tickSys } from './topbar.js';
 import { openMenu, renderSide, setGoalFilter, setPlanEntry } from './side.js';
-import { currentOnly, flashLine, isMerged, onOnly, refreshTable, renderTable, markMerged, setOnly } from './table.js';
+import { currentOnly, flashLine, onOnly, refreshTable, renderTable, setOnly } from './table.js';
 import { setupAct } from './act.js';
 import { panelKey, redrawPanel, setupPanel } from './panel.js';
 import { forgetRevealed } from './quiz.js';
@@ -63,6 +63,38 @@ async function catchUp() {
   else tick();
 }
 
+// 到時才會變的事（〔併進〕等的 10 秒、晚點提醒選的時間）：在最早那個時間過後一下補抓一次整包。
+// 〔併進〕到時後端會發通知，這裡是保險；晚點提醒到期沒有寫入、不會通知，靠這裡才不會晚 2 分鐘才回到等你區。
+const DUE_SLACK_MS = 1_000;
+let dueTimer = null;
+function armDue() {
+  clearTimeout(dueTimer);
+  dueTimer = null;
+  const at = nextDue(view.snapshot, view.now);
+  if (at !== null) dueTimer = setTimeout(catchUp, at - view.now + DUE_SLACK_MS);
+  armCountdown();
+}
+
+// 「8 秒後併進「…」」那幾個字每秒換一次；畫面上沒有在等的就不開計時器。
+let countdown = null;
+function armCountdown() {
+  const any = document.querySelector('[data-until]');
+  if (any && countdown === null) countdown = setInterval(tickHeld, 1_000);
+  if (!any && countdown !== null) {
+    clearInterval(countdown);
+    countdown = null;
+  }
+}
+function tickHeld() {
+  const now = viewNow();
+  const els = document.querySelectorAll('[data-until]');
+  for (const el of els) {
+    const text = heldText(Number(el.dataset.until), now, el.dataset.into ?? '');
+    if (text !== el.textContent) el.textContent = text;
+  }
+  if (!els.length) armCountdown();
+}
+
 // 只換跟著時間走的字，其他都不動。
 function tick() {
   if (!view.snapshot) return;
@@ -105,6 +137,7 @@ export function redraw() {
   refreshTable(view);
   redrawPanel();
   restore(m);
+  armDue();
 }
 
 setupAct({ send: act, redraw, reload, now: nowMs, getView: () => view, openPair });
@@ -116,11 +149,11 @@ setupPanel(() => {
   renderSide(view, TIME_ZONE);
   refreshTable(view);
 });
-setupViews({ getView: () => view, tz: TIME_ZONE, markMerged, reload, catchUp, openList, flashLine });
+setupViews({ getView: () => view, tz: TIME_ZONE, reload, catchUp, openList, flashLine });
 // 點左欄本週目標：總表只看那個目標；只看的條件換了（含按 ×、自動回到全部）左欄跟著重畫，那格框不框才對得上。
 setGoalFilter({ current: currentOnly, toggle: (id) => setOnly({ kind: 'goal', id }) });
 onOnly(() => view.snapshot && renderSide(view, TIME_ZONE));
-setupLists({ getView: () => view, tz: TIME_ZONE, markMerged, isMerged, reload, catchUp, redraw, openMenu: () => openMenu(view) });
+setupLists({ getView: () => view, tz: TIME_ZONE, reload, catchUp, redraw, openMenu: () => openMenu(view) });
 bindTop(() => view, {
   onMenu: () => openMenu(view),
   pair,
@@ -141,6 +174,7 @@ try {
     setupPicker(view, TIME_ZONE);
     setPlanEntry(() => openPicker());
     openPicker({ auto: true });
+    armDue();
     watch(catchUp);
     setInterval(tick, TICK_MS);
     setInterval(catchUp, TOP_UP_MS);

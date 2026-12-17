@@ -539,14 +539,22 @@ impl World {
         );
         self.put("snoozes", json!({"job_id": id, "until": NOW + 5 * 3_600_000, "on_news": 0, "pressed_at": ago(60)}));
 
-        // 選「有新動靜再說」收著的：按下之後這件沒變過，照樣收著。
+        // 選「有新動靜再說」收著的：按下之後這件沒變過，照樣收著。只有不擋 AI 的類別能這樣收，所以停在合併。
         self.at(1_850);
         let id = self.open("snoozed_news", "匯入完寄一封通知信", FLOW, true);
-        self.at(310);
         self.pass(
             id,
             criteria(&["匯入完收得到信"]),
-            json!({"asks": "匯入完寄信給你，要核准嗎？"}),
+            json!({"asks": "計畫寫好了：匯入完寄一封信，要核准嗎？"}),
+        );
+        self.at(800);
+        self.approve(id);
+        self.pass(id, Report::default(), json!({}));
+        self.at(310);
+        self.pass(
+            id,
+            judged(&[Verdict::Met]),
+            json!({"asks": "完成條件做到了，要合併嗎？", "delivered": "匯入完會寄一封信"}),
         );
         self.put(
             "snoozes",

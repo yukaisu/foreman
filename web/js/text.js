@@ -48,7 +48,7 @@ export const LOCKED_TEXT = '會改東西的按鈕先不能按，看東西照常�
 export const DOWN_HINT = '控制程式可能停了，看原因：在終端機下 systemctl --user status foreman；你從別台連進來的話，也可能是那條連線斷了。';
 
 // 新工作選好去處之後那句的後半（左欄清單最上面那行、總表那列的結果字都用）。
-export const UNDECIDED_WHERE = { place_this_week: '移到本週', place_later: '移到以後', place_drop: '移到放棄', job_merge_into: '併進別件，移到放棄' };
+export const UNDECIDED_WHERE = { place_this_week: '移到本週', place_later: '移到以後', place_drop: '移到放棄', job_merge_into: '先等 10 秒，到時才併進' };
 
 export function whyText(code) {
   return own(WHY, code) ?? own(GLOBAL_WHY, code) ?? `現在不能按（${code}）`;
@@ -230,7 +230,37 @@ export function headline(job) {
     default:
       if (!own(KIND_LABEL, y.kind)) return `等你處理（${y.kind}）`;
   }
-  return y.asks ?? NO_ASKS;
+  return y.asks ?? stoppedBecause(job) ?? NO_ASKS;
+}
+
+// 失敗了、AI 沒寫在問什麼，但 detail.raw 有字：是控制程式自己停下的（檢查時好時壞、逾時這類），
+// 列上寫「停下了：」接原文第一行（最多 60 字），不說 AI 沒寫原因。見格式說明 `asks` 那格。
+export const STOPPED_MAX = 60;
+export function stoppedBecause(job) {
+  if (job?.you?.kind !== 'failed') return null;
+  const first = typeof job.you.detail?.raw === 'string' ? job.you.detail.raw.split('\n').map((l) => l.trim()).find(Boolean) : null;
+  if (!first) return null;
+  return `停下了：${first.length > STOPPED_MAX ? `${first.slice(0, STOPPED_MAX)}…` : first}`;
+}
+
+// 〔併進〕按了、還在等 10 秒的那一筆（見格式說明「held」）；沒有是 null。
+export const mergeHeld = (job) => listOf(job?.held).find((x) => x.action === 'job_merge_into' && Number.isFinite(x.until)) ?? null;
+
+// 那一筆的字：「8 秒後併進「門市頁加上營業時間」」；時間到了、後端還沒送出時寫「正在併進…」。
+export function heldText(until, now, into) {
+  const left = Math.ceil((until - now) / 1000);
+  return left > 0 ? `${left} 秒後併進「${into}」` : `正在併進「${into}」`;
+}
+
+// 畫面要在什麼時候自己補抓一次整包：最早那個還沒到的〔併進〕送出時間或晚點提醒時間；都沒有是 null。
+// 晚點提醒到期沒有寫入，後端不會通知；整包平常 2 分鐘才補抓，不補的話最晚晚 2 分鐘才回到等你區。
+export function nextDue(snapshot, now) {
+  let at = null;
+  for (const j of listOf(snapshot?.jobs)) {
+    const times = [...listOf(j.held).map((x) => x.until), j.snooze?.until];
+    for (const t of times) if (Number.isFinite(t) && t > now && (at === null || t < at)) at = t;
+  }
+  return at;
 }
 
 // 在等什麼：「等「A」做完，等到 12/11 09:00。」；null 是「馬上接著走。」
