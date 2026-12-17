@@ -7,8 +7,8 @@
 //!    不是＝控制程式那份往前走過（例如把主分支併進來）、AI 那份沒跟上 → 沒做完。不擋的話，取回會把別人的改動倒退回去。
 //! 4. 存 AI 那份的內容（`workspace::snapshot`）；有帶不走的檔（超過 50 MB、特殊檔、另開的 repo）→ 不過，逐個列出，
 //!    照步驟表退給 AI 或停下等你。
-//! 5. 內容跟現在一樣就不提交；不一樣：`commit-tree` → 先記 `ai-head` 再推進分支 → 控制程式那份 `reset --hard`、`clean`
-//!    （不清被忽略的，編譯結果留著）。先推進分支再記 `ai-head` 的話，被砍在中間下次會被第 3 步當成沒跟上。
+//! 5. 內容跟現在一樣就不提交，只把控制程式那份的檔對齊分支（上次可能被砍在推進分支之後、換檔之前）；不一樣：
+//!    `commit-tree` → 先記 `ai-head` 再推進分支 → 控制程式那份 `reset --hard`、`clean`（不清被忽略的，編譯結果留著）。先推進分支再記 `ai-head` 的話，被砍在中間下次會被第 3 步當成沒跟上。
 //! 6. 改了幾行（`changed_lines`）＝`diff --numstat origin/<主分支>...HEAD` 的加加刪：三個點從分岔那點算，之後把主分支併進來
 //!    也不會算到別人的。二進位一個算 `BINARY_LINES`，只改權限的一個算 1。
 
@@ -56,8 +56,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     if ai_head != now {
         if parent_of(control, &ai_head)?.as_deref() == Some(now.as_str()) {
             // 上次存好提交、記好 ai-head，推進分支之前被砍：接著推完。
-            advance(control, &now, &ai_head)?;
-            mark("collect:advanced")?;
+            advance(control, &now, &ai_head, mark)?;
         } else {
             return Ok(broken(
                 "控制程式那份往前走過，AI 那份沒跟上：先把 AI 那份換成控制程式那份的現況再取回，不然會把別人的改動倒退回去",
@@ -93,8 +92,10 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         set_ref(control, REF_AI_HEAD, &commit)?;
         set_ref(control, REF_AI_TREE, &snap.tree)?;
         mark("collect:ai-head")?;
-        advance(control, &now, &commit)?;
-        mark("collect:advanced")?;
+        advance(control, &now, &commit, mark)?;
+    } else {
+        // 內容沒變：上次可能在推進分支之後、換檔之前被砍，控制程式那份的檔還是舊的。一律對齊分支（沒變的檔不重寫）。
+        sync(control)?;
     }
     let mut facts = BTreeMap::new();
     if order.sets.iter().any(|s| s == CHANGED_LINES) {
@@ -108,10 +109,17 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
 }
 
 /// 工作分支從 `from` 推進到 `to`，控制程式那份的檔跟著換（被忽略的留著）。
-fn advance(control: &Path, from: &str, to: &str) -> Result<(), String> {
+fn advance(control: &Path, from: &str, to: &str, mark: Mark) -> Result<(), String> {
     Git::local(control)
         .args(["update-ref", "-m", "foreman collect", "HEAD", to, from])
         .run()?;
+    mark("collect:advanced")?;
+    sync(control)?;
+    mark("collect:synced")
+}
+
+/// 控制程式那份的檔對齊分支現在那顆：改過的換回、多的刪掉，被忽略的（編譯結果）留著。
+fn sync(control: &Path) -> Result<(), String> {
     Git::local(control).args(["reset", "-q", "--hard"]).run()?;
     Git::local(control).args(["clean", "-ffdq"]).run()?;
     Ok(())

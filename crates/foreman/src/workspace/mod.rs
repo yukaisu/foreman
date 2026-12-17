@@ -393,8 +393,9 @@ pub fn renew_ai(
     // 平常巡查起程式前已經建好（`watch.rs` 的 `prepare_work`）；自己再建一次，不靠別人先做。
     std::fs::create_dir_all(parent)
         .map_err(|e| format!("建不了放 AI 那份的 {}：{e}", parent.display()))?;
-    // 先前被砍留下的半份：都是自己的，刪掉。
+    // 先前被砍留下的半份與要丟的舊份：都是自己的，刪掉。要留的舊份叫 `.old-`，不在這裡刪。
     remove_prefixed(parent, &with(".new-"))?;
+    remove_prefixed(parent, &with(".drop-"))?;
     let fresh = with(&format!(".new-{tag}"));
     Git::local(parent)
         .args([
@@ -412,7 +413,12 @@ pub fn renew_ai(
         .args(["remote", "remove", "origin"])
         .run()?;
     mark("renew:remote")?;
-    let old = with(&format!(".old-{}", crate::worker::run::now_ms()));
+    // 要丟的舊份先改名成 `.drop-`：刪之前被砍，下一次換新開頭會刪掉，不會一直留著佔磁碟。
+    let old = if keep_old {
+        with(&format!(".old-{}", crate::worker::run::now_ms()))
+    } else {
+        with(&format!(".drop-{tag}"))
+    };
     if std::fs::symlink_metadata(ai).is_ok() {
         std::fs::rename(ai, &old)
             .map_err(|e| format!("舊的 AI 那份 {} 搬不開：{e}", ai.display()))?;

@@ -74,7 +74,10 @@ pub fn site(name: &str) -> Site {
     sh_git(&user, &["config", "user.email", "me@example.com"]);
     sh_git(&user, &["add", "-A"]);
     sh_git(&user, &["commit", "-q", "-m", "第一顆"]);
-    sh_git(&user, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    sh_git(
+        &user,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
     sh_git(&user, &["push", "-q", "origin", "main"]);
     let places = Places::beside_work(&dir.join("db-work"));
     Site {
@@ -259,7 +262,8 @@ pub fn files(root: &Path) -> BTreeMap<String, String> {
     fingerprint(root)
         .into_iter()
         .filter(|(p, what)| {
-            !(p == ".git" || p.starts_with(".git/") || p.starts_with("target")) && what.starts_with("檔")
+            !(p == ".git" || p.starts_with(".git/") || p.starts_with("target"))
+                && what.starts_with("檔")
         })
         .map(|(p, _)| {
             let text = String::from_utf8_lossy(&std::fs::read(root.join(&p)).unwrap()).into_owned();

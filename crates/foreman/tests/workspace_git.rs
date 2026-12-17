@@ -99,8 +99,14 @@ fn files_left_during_planning_are_gone_after_the_branch_is_opened() {
     // 位置不變（同一段對話接得下去），內容換成最新的主分支。
     assert_eq!(ai, s.ai(1));
     assert!(!ai.join("draft.md").exists());
-    assert!(!ai.join("target").exists(), "整個換新：連被忽略的也沒帶過去");
-    assert_eq!(std::fs::read_to_string(ai.join("README.md")).unwrap(), "示範 repo\n");
+    assert!(
+        !ai.join("target").exists(),
+        "整個換新：連被忽略的也沒帶過去"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ai.join("README.md")).unwrap(),
+        "示範 repo\n"
+    );
     assert_eq!(
         workspace::branch(&s.control(1)).unwrap().as_deref(),
         Some("foreman/1217-1")
@@ -118,7 +124,10 @@ fn the_branch_starts_from_the_latest_main_on_the_remote() {
     assert_passed(s.act(1, 1, "open-workspace"));
     // 計畫寫到一半，別人在遠端的主分支多了一顆。
     let other = s.dir.join("other");
-    sh_git(&s.dir, &["clone", "-q", s.remote.to_str().unwrap(), "other"]);
+    sh_git(
+        &s.dir,
+        &["clone", "-q", s.remote.to_str().unwrap(), "other"],
+    );
     std::fs::write(other.join("new.txt"), "別人加的\n").unwrap();
     sh_git(&other, &["add", "-A"]);
     sh_git(&other, &["commit", "-q", "-m", "別人的"]);
@@ -159,7 +168,12 @@ fn collect_keeps_modes_links_and_deletions_and_odd_names() {
     p.set_mode(0o644);
     std::fs::set_permissions(ai.join("run.sh"), p).unwrap();
     std::fs::create_dir_all(ai.join("data")).unwrap();
-    for name in ["data/[a].txt", "data/:colon.txt", "data/有 空白.txt", "data/*.txt"] {
+    for name in [
+        "data/[a].txt",
+        "data/:colon.txt",
+        "data/有 空白.txt",
+        "data/*.txt",
+    ] {
         std::fs::write(ai.join(name), "x\n").unwrap();
     }
     std::fs::create_dir_all(ai.join("target")).unwrap();
@@ -169,19 +183,33 @@ fn collect_keeps_modes_links_and_deletions_and_odd_names() {
     assert_eq!(lines_of(&outcome), 2 + 1 + 1 + 1 + 4);
     let got = s.branch_files(1);
     assert_eq!(got["tool.sh"].0, "100755");
-    assert_eq!(got["link"], ("120000".to_string(), "src/lib.rs".to_string()));
+    assert_eq!(
+        got["link"],
+        ("120000".to_string(), "src/lib.rs".to_string())
+    );
     assert_eq!(got["run.sh"].0, "100644");
     assert!(!got.contains_key("README.md"));
-    for name in ["data/[a].txt", "data/:colon.txt", "data/有 空白.txt", "data/*.txt"] {
+    for name in [
+        "data/[a].txt",
+        "data/:colon.txt",
+        "data/有 空白.txt",
+        "data/*.txt",
+    ] {
         assert!(got.contains_key(name), "{name} 被漏掉了：{:?}", got.keys());
     }
-    assert!(!got.keys().any(|k| k.starts_with("target")), "被忽略的不帶走");
+    assert!(
+        !got.keys().any(|k| k.starts_with("target")),
+        "被忽略的不帶走"
+    );
     assert_eq!(s.commits(1), 1);
     // 提交訊息第一行是工作標題，第二段寫哪一格第幾次。
     let msg = sh_git(&s.control(1), &["log", "-1", "--format=%B"]);
     assert_eq!(msg.trim_end(), "工作 1 的標題\n\ncollect-changes 第 1 次");
     // 搬過去還能執行：控制程式那份的檔也是可執行的。
-    let mode = std::fs::metadata(s.control(1).join("tool.sh")).unwrap().permissions().mode();
+    let mode = std::fs::metadata(s.control(1).join("tool.sh"))
+        .unwrap()
+        .permissions()
+        .mode();
     assert_eq!(mode & 0o111, 0o111);
     // 內容沒變再取回：不多一顆提交。
     assert_eq!(lines_of(&s.act(1, 4, "collect-changes")), 9);
@@ -200,7 +228,10 @@ fn files_that_cannot_be_carried_fail_and_name_each_one() {
     let big = std::fs::File::create(ai.join("data/[a].bin")).unwrap();
     big.set_len(60 * 1024 * 1024).unwrap();
     std::fs::write(ai.join("data/a.bin"), "小的\n").unwrap();
-    let fifo = Command::new("mkfifo").arg(ai.join("pipe")).status().unwrap();
+    let fifo = Command::new("mkfifo")
+        .arg(ai.join("pipe"))
+        .status()
+        .unwrap();
     assert!(fifo.success());
     let nested = ai.join("vendor/lib");
     std::fs::create_dir_all(&nested).unwrap();
@@ -208,10 +239,19 @@ fn files_that_cannot_be_carried_fail_and_name_each_one() {
     sh_git(&nested, &["init", "-q"]);
     let reason = failed(s.act(1, 3, "collect-changes"));
     assert!(reason.starts_with("有 3 個檔搬不了："), "{reason}");
-    assert!(reason.contains("data/[a].bin（60 MB，超過 50 MB）"), "{reason}");
+    assert!(
+        reason.contains("data/[a].bin（60 MB，超過 50 MB）"),
+        "{reason}"
+    );
     assert!(reason.contains("pipe（管道、裝置這類特殊檔）"), "{reason}");
-    assert!(reason.contains("vendor/lib（裡面另開了一個 git repo）"), "{reason}");
-    assert!(reason.ends_with("不用送出去就刪掉或寫進 .gitignore"), "{reason}");
+    assert!(
+        reason.contains("vendor/lib（裡面另開了一個 git repo）"),
+        "{reason}"
+    );
+    assert!(
+        reason.ends_with("不用送出去就刪掉或寫進 .gitignore"),
+        "{reason}"
+    );
     assert_eq!(s.commits(1), 0, "算不過就不提交");
     // AI 照原因處理掉之後再取回就過，旁邊的小檔照樣帶走。
     std::fs::remove_file(ai.join("data/[a].bin")).unwrap();
@@ -243,7 +283,11 @@ fn collect_without_a_branch_stops_instead_of_writing_main() {
     let head = workspace::head(&s.control(1)).unwrap();
     let reason = broken(s.act(1, 2, "collect-changes"));
     assert!(reason.contains("開分支那格（open-branch）"), "{reason}");
-    assert_eq!(workspace::head(&s.control(1)).unwrap(), head, "主分支不能被動");
+    assert_eq!(
+        workspace::head(&s.control(1)).unwrap(),
+        head,
+        "主分支不能被動"
+    );
 }
 
 #[test]
@@ -277,13 +321,19 @@ fn changed_lines_count_only_this_branch_even_after_main_is_merged_in() {
     assert_eq!(lines_of(&s.act(1, 3, "collect-changes")), 103);
     // 別人在主分支加了 50 行，控制程式那份把它併進來：還是只算自己的。
     let other = s.dir.join("other");
-    sh_git(&s.dir, &["clone", "-q", s.remote.to_str().unwrap(), "other"]);
+    sh_git(
+        &s.dir,
+        &["clone", "-q", s.remote.to_str().unwrap(), "other"],
+    );
     std::fs::write(other.join("theirs.txt"), "x\n".repeat(50)).unwrap();
     sh_git(&other, &["add", "-A"]);
     sh_git(&other, &["commit", "-q", "-m", "別人的"]);
     sh_git(&other, &["push", "-q", "origin", "main"]);
     let control = s.control(1);
-    sh_git(&control, &["fetch", "-q", "origin", "main:refs/remotes/origin/main"]);
+    sh_git(
+        &control,
+        &["fetch", "-q", "origin", "main:refs/remotes/origin/main"],
+    );
     sh_git(&control, &["merge", "-q", "--no-edit", "origin/main"]);
     assert_eq!(changed_lines(&control, "main").unwrap(), 103);
 }
@@ -325,39 +375,83 @@ fn put_back_restores_any_content_and_keeps_ignored_files() {
             .spawn()
             .unwrap();
         use std::io::Write;
-        child.stdin.take().unwrap().write_all(conflict.as_bytes()).unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(conflict.as_bytes())
+            .unwrap();
         String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
     };
     let head = workspace::head(&control).unwrap();
     sh_git(&control, &["read-tree", &head]);
     sh_git(
         &control,
-        &["update-index", "--add", "--cacheinfo", &format!("100644,{},src/lib.rs", blob.trim())],
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("100644,{},src/lib.rs", blob.trim()),
+        ],
     );
     let tree = sh_git(&control, &["write-tree"]).trim().to_string();
     sh_git(&control, &["read-tree", &head]);
     // AI 那份亂了：多一個檔、一個管道、改了 README；被忽略的編譯結果要留著。
     std::fs::write(ai.join("extra.txt"), "多的\n").unwrap();
     std::fs::write(ai.join("README.md"), "亂改\n").unwrap();
-    assert!(Command::new("mkfifo").arg(ai.join("pipe")).status().unwrap().success());
+    assert!(
+        Command::new("mkfifo")
+            .arg(ai.join("pipe"))
+            .status()
+            .unwrap()
+            .success()
+    );
     std::fs::create_dir_all(ai.join("target")).unwrap();
     std::fs::write(ai.join("target/build.o"), "編譯結果\n").unwrap();
-    let untouched = std::fs::metadata(ai.join("run.sh")).unwrap().modified().unwrap();
+    let untouched = std::fs::metadata(ai.join("run.sh"))
+        .unwrap()
+        .modified()
+        .unwrap();
     put_back(&control, &ai, &tree).unwrap();
-    assert_eq!(std::fs::read_to_string(ai.join("src/lib.rs")).unwrap(), conflict);
-    assert_eq!(std::fs::read_to_string(ai.join("README.md")).unwrap(), "示範 repo\n");
+    assert_eq!(
+        std::fs::read_to_string(ai.join("src/lib.rs")).unwrap(),
+        conflict
+    );
+    assert_eq!(
+        std::fs::read_to_string(ai.join("README.md")).unwrap(),
+        "示範 repo\n"
+    );
     assert!(!ai.join("extra.txt").exists());
     assert!(std::fs::symlink_metadata(ai.join("pipe")).is_err());
-    assert!(ai.join("target/build.o").exists(), "被忽略的要留著（編譯結果不用重編）");
+    assert!(
+        ai.join("target/build.o").exists(),
+        "被忽略的要留著（編譯結果不用重編）"
+    );
     // 沒變的檔不重寫（時間不動，編譯工具不會當成改過）。
-    assert_eq!(std::fs::metadata(ai.join("run.sh")).unwrap().modified().unwrap(), untouched);
+    assert_eq!(
+        std::fs::metadata(ai.join("run.sh"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        untouched
+    );
 }
 
 #[test]
 fn submodules_and_lfs_stop_with_a_reason() {
     for (name, file, text, want) in [
-        ("sub", ".gitmodules", "[submodule \"x\"]\n\tpath = x\n\turl = ../x\n", "子模組"),
-        ("lfs", ".gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\n", "Git LFS"),
+        (
+            "sub",
+            ".gitmodules",
+            "[submodule \"x\"]\n\tpath = x\n\turl = ../x\n",
+            "子模組",
+        ),
+        (
+            "lfs",
+            ".gitattributes",
+            "*.bin filter=lfs diff=lfs merge=lfs -text\n",
+            "Git LFS",
+        ),
     ] {
         let s = site(name);
         std::fs::write(s.user.join(file), text).unwrap();
@@ -365,7 +459,10 @@ fn submodules_and_lfs_stop_with_a_reason() {
         sh_git(&s.user, &["commit", "-q", "-m", "加設定"]);
         sh_git(&s.user, &["push", "-q", "origin", "main"]);
         let reason = broken(s.act(1, 1, "open-workspace"));
-        assert!(reason.contains(want) && reason.contains("還不支援"), "{reason}");
+        assert!(
+            reason.contains(want) && reason.contains("還不支援"),
+            "{reason}"
+        );
         assert!(!s.control(1).exists(), "停下時不留半份");
     }
 }
