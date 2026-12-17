@@ -7,8 +7,8 @@ use crate::store::Millis;
 const OFFSET: Millis = 8 * 3_600_000;
 const DAY: Millis = 86_400_000;
 
-/// 台北時間的（月, 日, 星期幾 0＝日, 時, 分）。
-fn parts(at: Millis) -> (i64, i64, i64, i64, i64) {
+/// 台北時間的（年, 月, 日, 星期幾 0＝日, 時, 分）。
+fn parts(at: Millis) -> (i64, i64, i64, i64, i64, i64) {
     let local = at + OFFSET;
     let days = local.div_euclid(DAY);
     let in_day = local.rem_euclid(DAY) / 60_000;
@@ -21,13 +21,14 @@ fn parts(at: Millis) -> (i64, i64, i64, i64, i64) {
     let mp = (5 * doy + 2) / 153;
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
     let weekday = (days + 4).rem_euclid(7);
-    (m, d, weekday, in_day / 60, in_day % 60)
+    (y, m, d, weekday, in_day / 60, in_day % 60)
 }
 
 /// `at` 是幾點：跟 `now` 同一天（台北時間）寫「13:00」，不同天寫「12/18 13:00」。
 pub fn clock(now: Millis, at: Millis) -> String {
-    let (m, d, _, h, min) = parts(at);
+    let (_, m, d, _, h, min) = parts(at);
     if (now + OFFSET).div_euclid(DAY) == (at + OFFSET).div_euclid(DAY) {
         format!("{h:02}:{min:02}")
     } else {
@@ -37,10 +38,16 @@ pub fn clock(now: Millis, at: Millis) -> String {
 
 /// `at` 那天：「12/12（六）」。
 pub fn day(at: Millis) -> String {
-    let (m, d, w, _, _) = parts(at);
+    let (_, m, d, w, _, _) = parts(at);
     let name = ["日", "一", "二", "三", "四", "五", "六"]
         .get(usize::try_from(w).unwrap_or(0))
         .copied()
         .unwrap_or("日");
     format!("{m}/{d}（{name}）")
+}
+
+/// `at` 那天的日期，給存檔、比先後用：「2026-12-17」（字串照字典序比就是照日期比）。
+pub fn date(at: Millis) -> String {
+    let (y, m, d, _, _, _) = parts(at);
+    format!("{y:04}-{m:02}-{d:02}")
 }

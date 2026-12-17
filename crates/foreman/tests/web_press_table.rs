@@ -24,15 +24,15 @@ use std::path::{Path, PathBuf};
 use store_common::{NOW, clock};
 use web_store::World;
 
-/// 接上的按鈕（D 節標 8 的，加 B70、B76；標 10 的 B66）。
+/// 接上的按鈕（D 節標 8 的，加 B70、B76；標 10 的 B11、B66、B72、B73，與新編的 B77）。
 const MINE: &[&str] = &[
     "B14", "B17", "B18", "B21", "B22", "B23", "B24", "B26", "B31", "B33", "B34", "B38", "B39",
-    "B57", "B58", "B59", "B60", "B63", "B66", "B70", "B76",
+    "B11", "B57", "B58", "B59", "B60", "B63", "B66", "B70", "B72", "B73", "B76", "B77",
 ];
 
 /// 每件一定要能按的（件名 → 按鈕）。
 const MUST: &[(&str, &[&str])] = &[
-    ("approve_plan", &["B14", "B70"]),
+    ("approve_plan", &["B14", "B70", "B11"]),
     ("mockup", &["B17", "B18"]),
     ("confirm_direction", &["B57", "B58"]),
     ("risk_low", &["B57", "B58", "B76"]),
@@ -49,8 +49,11 @@ const MUST: &[(&str, &[&str])] = &[
     ("merge_held", &["B31", "B66"]),
     ("ai_gone", &["B34"]),
     ("no_reject_to", &["B57"]),
-    ("gate_unknown", &["B23"]),
-    ("after_cancelled", &["B23"]),
+    ("gate_unknown", &["B73", "B23", "B11"]),
+    ("after_cancelled", &["B72", "B23", "B11"]),
+    ("send_back", &["B77", "B21", "B22", "B23", "B11"]),
+    ("snoozed", &["B11"]),
+    ("snoozed_news", &["B11"]),
 ];
 
 /// 每件一定要畫成不能按、而且是這個原因的。
@@ -60,6 +63,9 @@ const MUST_NOT: &[(&str, &str, &str)] = &[
     ("no_reject_to", "B58", "not_now"),
     // 還沒合的 PR 不是 `mergeable`。
     ("failed", "B24", "absent"),
+    // 〔送回去修〕只在控制程式自己停下、表裡寫了退回到哪時畫：AI 格子沒做完、這一格不過的都不畫。
+    ("failed", "B77", "absent"),
+    ("broken", "B77", "absent"),
     // 存的狀態讀不回來：寫不出放棄後的狀態，放不掉（`store/apply.rs` 的 `plan_move`），但照格式一定要列。
     ("unreadable", "B23", "not_now"),
 ];
@@ -100,6 +106,8 @@ fn input(row: &table::Row, into: JobId) -> Value {
             "know" => json!("some"),
             "depth" => json!("gist"),
             "into" => json!(into),
+            "until" => json!(NOW + 3_600_000),
+            "on_news" => json!(false),
             "value" => json!(true),
             "on" => json!(true),
             other => panic!("測試沒準備 input 欄 {other}"),
@@ -220,10 +228,16 @@ fn every_listed_button_does_what_it_shows() {
         let id = job["id"].as_i64().unwrap();
         let name = names.get(&id).copied().unwrap_or("?");
         let version = job["version"].as_i64().unwrap();
+        let (read, side) = data::for_press(&w.reader, id).unwrap().unwrap();
+        let seen = data::seen(&read, &side, NOW);
         for row in table::ROWS {
             let Some(b) = job["buttons"].get(row.button) else {
                 continue;
             };
+            // 同一顆有好幾列、這件的卡只畫其中幾列（例：〔晚點提醒〕收著時才有「拿回來」）：只按畫的那幾列。
+            if !row.shows(&seen) {
+                continue;
+            }
             n += 1;
             let what = format!("{name}（工作 {id}）的 {} {}", row.button, row.action);
             let check = b.get("check").cloned().unwrap_or(Value::Null);

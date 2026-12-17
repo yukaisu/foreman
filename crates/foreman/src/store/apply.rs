@@ -2446,7 +2446,7 @@ pub(super) fn held(
             match sent {
                 Ok(applied) => {
                     end_held(&tx, *held, "sent", now)?;
-                    HeldDone::Sent(applied)
+                    HeldDone::Sent(Box::new(applied))
                 }
                 Err(e @ (StoreError::Db(_) | StoreError::Io(_))) => return Err(e),
                 Err(e) => {

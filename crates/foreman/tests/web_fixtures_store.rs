@@ -207,6 +207,7 @@ fn each_situation_lands_where_it_should() {
     let want = [
         ("approve_plan", "this_week", "needs_you", "approve_plan", "-"),
         ("snoozed", "this_week", "snoozed", "approve_plan", "-"),
+        ("snoozed_news", "this_week", "snoozed", "approve_plan", "-"),
         ("merge", "this_week", "needs_you", "merge", "-"),
         ("start", "this_week", "not_started", "-", "-"),
         ("mockup", "this_week", "needs_you", "mockup", "-"),
@@ -215,6 +216,7 @@ fn each_situation_lands_where_it_should() {
         ("gate_unknown", "this_week", "needs_you", "other", "gate_unknown"),
         ("failed", "this_week", "failed", "failed", "-"),
         ("broken", "this_week", "failed", "failed", "-"),
+        ("send_back", "this_week", "failed", "failed", "-"),
         ("missing_fact", "this_week", "needs_you", "missing_fact", "-"),
         ("child_cancelled", "this_week", "needs_you", "child_cancelled", "-"),
         ("cancelled_child", "dropped", "-", "-", "-"),

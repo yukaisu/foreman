@@ -958,7 +958,7 @@ pub enum HeldDone {
     /// 按下或復原成功；那件現在的版本號（沒變）。
     Kept { version: i64 },
     /// 到時送出了。
-    Sent(Applied),
+    Sent(Box<Applied>),
     /// 到時送不出去，已標 `refused`、開了提醒：`version` 是那件現在的版本號（那件不見了是 `None`）。
     Refused { version: Option<i64>, why: String },
     /// 那筆已經結束（復原了、送過了），什麼都沒做。

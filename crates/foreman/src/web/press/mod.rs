@@ -20,8 +20,8 @@ use crate::cmd_table::say;
 use crate::store::read::Reader;
 use crate::store::writer::Handle;
 use crate::store::{
-    Act, Actor, Check, Grasp, HeldDone, HeldWrite, JobId, Millis, Move, MoveAct, Read, RiskAct,
-    StoreError, Words,
+    Act, Actor, Check, Grasp, HeldDone, HeldWrite, JobId, MarkAct, Millis, Move, MoveAct, Read,
+    RiskAct, StoreError, Words,
 };
 use crate::web::data;
 use crate::worker::gate::Gate;
@@ -55,7 +55,9 @@ pub(super) async fn handle(app: &Arc<App>, all: Value) -> Response {
             let sent = all.clone();
             let (reply, ok) = tokio::task::spawn_blocking(move || {
                 let gate = a.source.gate().unwrap_or_else(|| Gate::new(true));
-                once_gated(&a.db, &a.handle, &gate, &sent, now)
+                let (reply, ok) = once_gated(&a.db, &a.handle, &gate, &sent, now);
+                count(&a.handle, &sent, &reply, now);
+                (reply, ok)
             })
             .await
             .unwrap_or_else(|e| (reply::server(format!("做到一半當掉了：{e}")), None));
@@ -75,6 +77,21 @@ pub(super) async fn handle(app: &Arc<App>, all: Value) -> Response {
         StatusCode::OK
     };
     super::reply(code, body)
+}
+
+/// 記一次按鈕次數（畫面過期佔幾成，`web/data` 組整包時算）。防連按接住的不算（沒真的處理）、
+/// 打開面板自動送的〔看過這件〕不算（不是人按的，也不比版本號）。寫失敗只印一行，不影響這次送出。
+pub fn count(h: &Handle, all: &Value, reply: &Value, now: Millis) {
+    if all["button"] == "B78" {
+        return;
+    }
+    let act = MarkAct::CountPress {
+        day: crate::taipei::date(now),
+        stale: reply["error"] == "stale",
+    };
+    if let Err(e) = h.mark(act) {
+        say(&format!("網頁：按鈕次數沒記到：{e}"));
+    }
 }
 
 /// 摘要行開頭：「B14 plan_approve 工作 12 第 7 版」。
@@ -105,24 +122,48 @@ pub fn once_gated(
     now: Millis,
 ) -> (Value, Option<Option<i64>>) {
     match press(db, handle, gate, all, now) {
-        Ok((reply, version)) => (reply, Some(Some(version))),
+        Ok((reply, version)) => (reply, Some(version)),
         Err(reply) => (reply, None),
     }
 }
 
 /// 照順序：找那一列 → 讀這一件 → 比版本號 → 判斷 → 比對值 → 寫入 → 讀回這一件。
-/// 成功回（回應, 寫完後的版本號）。
+/// 成功回（回應, 寫完後的版本號；頁面層的是 `None`）。
 fn press(
     db: &Path,
     h: &Handle,
     gate: &Gate,
     all: &Value,
     now: Millis,
-) -> Result<(Value, i64), Value> {
+) -> Result<(Value, Option<i64>), Value> {
     let (button, action) = (
         all["button"].as_str().unwrap_or_default(),
         all["action"].as_str().unwrap_or_default(),
     );
+    // 只記帳、不走處理表的兩顆：〔全部看過〕是頁面層（沒有工作）；〔看過這件〕打開面板時自動送，
+    // 不比版本號、做完放棄的也記（面板開著時這件換了一版，照樣算看過）。
+    match (button, action) {
+        ("B08", "seen_all") => {
+            h.mark(MarkAct::SeenAll { now })
+                .map_err(|e| reply::of_store(&e))?;
+            return Ok((reply::ok(Value::Null), None));
+        }
+        ("B78", "job_seen") => {
+            let Some(job) = all["job"].as_i64() else {
+                return Err(reply::refused("failed", "送出的內容沒寫是哪件工作"));
+            };
+            let version = h
+                .mark(MarkAct::Seen { job, now })
+                .map_err(|e| reply::of_store(&e))?;
+            let reader = Reader::open(db).map_err(reply::server)?;
+            return back(&reader, job, version.unwrap_or_default(), now, gate)
+                .map(|(r, v)| (r, Some(v)));
+        }
+        ("B08" | "B78", _) => {
+            return Err(reply::refused("failed", &format!("{button} 送了 {action}")));
+        }
+        _ => {}
+    }
     let row = match table::find(button, action) {
         Some(row) => row,
         None if table::ROWS.iter().any(|r| r.button == button) => {
@@ -174,6 +215,14 @@ fn press(
         Go::Retry { run } => h
             .apply(act(job, Event::Retry { run }, actor, check))
             .map(ver),
+        Go::SendBack { run } => {
+            let note = words(input, "text", "先寫一句要 AI 修什麼再送")?;
+            let event = Event::SendBack {
+                run,
+                note: note.as_str().to_string(),
+            };
+            h.apply(act(job, event, actor, check)).map(ver)
+        }
         Go::GiveFact { run, fact, ty } => {
             let value = fact_value(&input["value"], ty)?;
             h.apply(act(job, Event::GiveFact { run, fact, value }, actor, check))
@@ -224,11 +273,19 @@ fn press(
             h.set_risk(RiskAct { job, raise, actor }).map(ver)
         }
         // 畫面會出現它，表示控制程式那一刻已經在請 AI 收、收掉自動重派；按了只回現在的樣子。
-        Go::Restart => return back(&reader, job, current, now, gate),
+        Go::Snooze => {
+            let until = snooze_until(input, &seen, now)?;
+            h.mark(MarkAct::Snooze { job, until, now })
+                .map(|v| v.unwrap_or(current))
+        }
+        Go::Unsnooze => h
+            .mark(MarkAct::Unsnooze { job })
+            .map(|v| v.unwrap_or(current)),
+        Go::Restart => return back(&reader, job, current, now, gate).map(some),
         Go::NotWired(raw) => return Err(reply::refused("failed", raw)),
     };
     let version = written.map_err(|e| reply::of_store(&e))?;
-    back(&reader, job, version, now, gate)
+    back(&reader, job, version, now, gate).map(some)
 }
 
 /// 成功：讀回這件現在的樣子。寫成功了、讀回失敗時照樣算成功（`job` 是 null，畫面重抓整包）。
@@ -244,6 +301,26 @@ fn back(
         None
     });
     Ok((reply::ok(one.unwrap_or(Value::Null)), version))
+}
+
+fn some((reply, v): (Value, i64)) -> (Value, Option<i64>) {
+    (reply, Some(v))
+}
+
+/// 〔晚點提醒〕送來的 `{until, on_news}`：選時間的回 `Some(到幾點)`，「有新動靜再說」回 `None`。
+/// 兩個都給、都沒給、時間不晚於現在，回做不了；AI 停著等你的不收「有新動靜再說」（它不會自己有動靜，
+/// 選了就永遠不回來），寫入那筆再驗一次（`store/apply.rs` 的 `may_snooze`）。
+fn snooze_until(input: &Value, seen: &table::Seen, now: Millis) -> Result<Option<Millis>, Value> {
+    match (input["until"].as_i64(), input["on_news"].as_bool()) {
+        (Some(until), Some(false) | None) if until > now => Ok(Some(until)),
+        (Some(_), Some(false) | None) => Err(reply::refused("failed", "提醒的時間要晚於現在")),
+        (None, Some(true)) if seen.you.is_some_and(|y| y.need.blocks_ai()) => Err(reply::refused(
+            "not_now",
+            "AI 停著等你，不會自己有動靜：選一個時間",
+        )),
+        (None, Some(true)) => Ok(None),
+        _ => Err(reply::refused("failed", "選一個時間，或選「有新動靜再說」")),
+    }
 }
 
 fn refuse(why: Why) -> Value {
