@@ -155,6 +155,9 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
         (t4(&pick4("{ paths = [\"./web/\"], run = [\"web\"] }")), PickInvalid, Some(1)),
         (t4(&pick4("{ paths = [\"web/*.js\"], run = [\"web\"] }")), PickInvalid, Some(1)),
         (t4(&pick4("{ paths = [\"/\"], run = [\"web\"] }")), PickInvalid, Some(1)),
+        (t4(&pick4("{ paths = [\" web/\"], run = [\"web\"] }")), PickInvalid, Some(1)),
+        (t4(&pick4("{ paths = [\"~/web/\"], run = [\"web\"] }")), PickInvalid, Some(1)),
+        (t4(&pick4("{ paths = [\"C:/web/\"], run = [\"web\"] }")), PickInvalid, Some(1)),
         (t4(&pick4("{ paths = [], run = [\"web\"] }")), PickInvalid, Some(1)),
         (t4(&pick4("{ paths = [\"web/\"], run = [] }")), PickInvalid, Some(1)),
         (t4(&pick4("{ paths = [\"web/\"], run = [\"Web Check\"] }")), PickInvalid, Some(1)),
@@ -683,6 +686,22 @@ fn format_four_fields_are_read_into_the_table() {
     {
         check(&t4(&ai3("a", &format!("gives = [\"{word}\"]\n")))).unwrap();
     }
+}
+
+/// 清單裡前面有一個型別就不對：後面的照樣用表裡的位置報，不重新編號。
+#[test]
+fn list_problems_keep_their_place_in_the_list() {
+    let text = t4(&format!(
+        "{}{}",
+        ai3("a", "gives = [3, \"poem\"]\n"),
+        ai3("b", "reads = [3, \"nowhere\"]\n")
+    ));
+    let fields: Vec<String> = check(&text)
+        .unwrap_err()
+        .into_iter()
+        .map(|p| p.field)
+        .collect();
+    assert_eq!(fields, ["gives[0]", "gives[1]", "reads[0]", "reads[1]"]);
 }
 
 #[test]

@@ -629,6 +629,18 @@ fn malformed_form_fields_are_not_taken_silently() {
             "刪掉的測試沒寫為什麼",
             serde_json::json!({"deleted_tests": [{"test": "t"}]}),
         ),
+        (
+            "示意圖的路徑空白",
+            serde_json::json!({"mockups": ["a.png", " "]}),
+        ),
+        (
+            "刪掉的測試理由空白",
+            serde_json::json!({"deleted_tests": [{"test": "t", "why": " "}]}),
+        ),
+        (
+            "刪掉的測試名空白",
+            serde_json::json!({"deleted_tests": [{"test": "", "why": "w"}]}),
+        ),
         ("題目沒有問題", take("text")),
         ("題目沒有選項", take("options")),
         ("題目沒有預設", take("default")),
@@ -646,6 +658,14 @@ fn malformed_form_fields_are_not_taken_silently() {
         (
             "選項代號空白",
             question(&|q| q["options"] = vec![option("a"), option("")].into()),
+        ),
+        (
+            "選項的字空白",
+            question(&|q| q["options"][0]["text"] = " ".into()),
+        ),
+        (
+            "選項沒寫選了會怎樣",
+            question(&|q| q["options"][1]["outcome"] = "".into()),
         ),
         ("預設不在選項裡", question(&|q| q["default"] = "c".into())),
         ("期限不到一小時", question(&|q| q["due_hours"] = 0.into())),

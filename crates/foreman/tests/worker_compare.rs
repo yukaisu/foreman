@@ -394,31 +394,73 @@ fn fixed_list_passes_in_round_two() {
     assert!(fix.contains("包含你上一輪改的"), "{fix}");
 }
 
-/// 補正那一輪多半只重交改檔清單：第一輪交的文字與短句沿用；補正那輪有再交的那一樣（那一句），以新的為準。
+/// 印一筆結果，帶 `form`。
+fn with_form(list: &str, form: &str) -> String {
+    let line = passed_with(list);
+    let line = line.strip_suffix('}').unwrap();
+    format!("{line},\"form\":{form}}}")
+}
+
+/// 補正那一輪多半只重交改檔清單：第一輪交的沿用。文字一種一種看、短句一句一句看、刪掉的測試一個一個看；
+/// 補正那輪有再交的以新的為準；交空的清單、空白的字當沒交。
 #[test]
-fn texts_from_round_one_survive_the_fix_round() {
+fn what_round_one_said_survives_the_fix_round() {
     let c = case("form-kept");
-    let with_form = |list: &str, form: &str| {
-        let line = passed_with(list);
-        let line = line.strip_suffix('}').unwrap();
-        format!("{line},\"form\":{form}}}")
-    };
-    let first = r#"{"texts":[{"kind":"plan","body":"plan-1"}],"summary":{"want":"want-1","outcome":"outcome-1"},"mockups":["m1.png"]}"#;
-    let fix = r#"{"summary":{"outcome":"outcome-2"},"mockups":["m2.png"]}"#;
+    let first = r#"{"texts":[{"kind":"plan","body":"plan-1"},{"kind":"review","body":"review-1"}],
+        "summary":{"asks":"s1","want":"s2","intended":"s3","how":["s4"],"not_doing":"s5","review_note":"s6","outcome":"s7","changes":"s8","checks":"s9","delivered":"s10"},
+        "mockups":["m1.png"],"deleted_tests":[{"test":"t1","why":"w1"},{"test":"t2","why":"w2"}]}"#
+        .replace('\n', "");
+    let fix = r#"{"texts":[{"kind":"review","body":"review-2"}],"summary":{"want":" ","how":[],"outcome":"new"},"mockups":[],"deleted_tests":[{"test":"t2","why":"new"}]}"#;
     let (dir, _) = c.order(
         2,
-        &act("echo a > a.txt; echo b > b.txt", &with_form(LIST_A, first)),
+        &act("echo a > a.txt; echo b > b.txt", &with_form(LIST_A, &first)),
         &act("true", &with_form(LIST_AB, fix)),
     );
     let ran = run_worker(&dir);
     assert_eq!(ran.code, Some(0), "{}", ran.stderr);
     let f = finish(&dir);
     assert_eq!(f.files_check.as_ref().map(|c| c.rounds), Some(2), "{f:?}");
-    let form = f.form.expect("第一輪交的文字不見了");
-    assert_eq!(form.texts[0].body, "plan-1");
-    assert_eq!(form.summary.want.as_deref(), Some("want-1"));
-    assert_eq!(form.summary.outcome.as_deref(), Some("outcome-2"));
-    assert_eq!(form.mockups, vec!["m2.png"]);
+    let got = serde_json::to_value(f.form.expect("第一輪交的不見了")).unwrap();
+    let want = serde_json::json!({
+        "texts": [{"kind": "plan", "body": "plan-1"}, {"kind": "review", "body": "review-2"}],
+        "summary": {"asks": "s1", "want": "s2", "intended": "s3", "how": ["s4"], "not_doing": "s5",
+            "review_note": "s6", "outcome": "new", "changes": "s8", "checks": "s9", "delivered": "s10"},
+        "mockups": ["m1.png"],
+        "deleted_tests": [{"test": "t1", "why": "w1"}, {"test": "t2", "why": "new"}],
+    });
+    assert_eq!(got, want);
+}
+
+/// 補正那一輪 AI 起不來（第一輪把自己刪了）：沒做完，第一輪交的文字還在結果檔。
+#[test]
+fn what_round_one_said_survives_when_the_fix_round_cannot_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let c = case("form-no-fix");
+    let form = r#"{"texts":[{"kind":"plan","body":"plan-1"}]}"#;
+    let (dir, mut o) = c.order(
+        2,
+        &act(
+            "rm -- \"$0\"; echo a > a.txt; echo b > b.txt",
+            &with_form(LIST_A, form),
+        ),
+        "exit 9",
+    );
+    // 整段腳本寫成一支檔當 AI，`$0` 就是那支檔；原本 `sh -c` 多占的位置用 `shift` 對齊。
+    let script = dir.join("ai.sh");
+    std::fs::write(&script, format!("#!/bin/sh\nshift\n{}\n", o.ai.argv[2])).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    o.ai.argv = vec![script.display().to_string()];
+    write_order(&dir, &o).unwrap();
+    let ran = run_worker(&dir);
+    let f = finish(&dir);
+    let Outcome::Broken { reason } = &f.outcome else {
+        panic!("應該停下：{f:?}（{}）", ran.stderr);
+    };
+    assert!(reason.contains("補正改檔清單時 AI 起不來"), "{reason}");
+    assert_eq!(
+        f.form.expect("第一輪交的文字不見了").texts[0].body,
+        "plan-1"
+    );
 }
 
 /// 補正那一輪接在同一次執行裡：起 AI 前讀到的帳號不丟（結果檔與回報都還在）。假 AI 寫成

@@ -61,6 +61,25 @@ fn format_two_example_shows_what_each_gate_asks_and_its_progress() {
     assert!(lines[3].contains("問你 merge"), "{out}");
 }
 
+/// 格式 4 的示範表：四個新欄位各印一句，看得出這一格交什麼、讀什麼、改的檔留不留、挑哪些檢查。
+#[test]
+fn format_four_example_shows_what_each_step_gives_reads_and_picks() {
+    let path = examples().join("format4-demo.toml");
+    let (code, out, _) = foreman(&["table", "check", path.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(lines[1].contains("交 plan、mockup"), "{out}");
+    assert!(lines[2].contains("讀 plan 交的"), "{out}");
+    assert!(
+        lines[3].contains("讀 plan、plan-review 交的；改的檔要留"),
+        "{out}"
+    );
+    assert!(
+        lines[4].contains("改到 web/ 就跑 web；改到 crates/、Cargo.lock 就跑 rust"),
+        "{out}"
+    );
+}
+
 #[test]
 fn valid_examples_list_every_step_in_order_and_exit_0() {
     for name in ["code-change.toml", "umbrella.toml"] {

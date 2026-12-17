@@ -138,6 +138,30 @@ fn newer_fields_are_ignored_and_unknown_formats_are_refused() {
     }
 }
 
+/// 結果檔裡帶的檢查回報照同一套規則查：說不通的整份讀不懂，不會被當成零個紅的。
+#[test]
+fn a_broken_check_report_inside_the_result_is_refused() {
+    let dir = temp_dir("program-bad-report");
+    for (report, words) in [
+        (
+            r#"{"format":9,"total":0,"red":[],"skipped":[]}"#,
+            "格式號 9",
+        ),
+        (
+            r#"{"format":1,"total":0,"red":["a"],"skipped":[]}"#,
+            "共 0 個",
+        ),
+    ] {
+        let text =
+            format!(r#"{{"format":1,"run":3,"outcome":{{"kind":"passed"}},"report":{report}}}"#);
+        std::fs::write(dir.join(RESULT_FILE), text).unwrap();
+        let Err(ReadError::Bad { why, .. }) = read_finish(&dir) else {
+            panic!("應該讀不懂：{report}");
+        };
+        assert!(why.contains(words), "{why}");
+    }
+}
+
 /// 跟工人的檔放在同一個資料夾：名字不能一樣，不然會互相蓋掉。
 #[test]
 fn files_do_not_collide_with_the_workers() {

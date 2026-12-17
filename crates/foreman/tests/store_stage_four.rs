@@ -12,7 +12,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman::store::schema::{MIGRATIONS, migrate};
-use foreman_core::said::{DEPTH, KNOW};
+use foreman_core::said::{ALERT_KINDS, DEPTH, KNOW, LINE_NAMES, SPANS, TEXT_KINDS};
 use rusqlite::Connection;
 use std::collections::BTreeSet;
 
@@ -318,6 +318,33 @@ fn fixed_words_match_the_program() {
             .collect();
         let want: BTreeSet<&str> = words.iter().copied().collect();
         assert_eq!(got, want, "{table}.{column} 收的字");
+    }
+}
+
+/// 會再長的字資料檔不擋：樣本裡用到的要在 `said.rs` 那份清單上。
+#[test]
+fn growing_words_in_the_sample_are_on_the_shared_lists() {
+    let conn = with_sample();
+    for (table, column, words) in [
+        ("texts", "kind", TEXT_KINDS),
+        ("lines", "name", LINE_NAMES),
+        ("alerts", "kind", ALERT_KINDS),
+        ("account_usage", "span", SPANS),
+    ] {
+        let used: Vec<String> = conn
+            .prepare(&format!("SELECT {column} FROM {table}"))
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(!used.is_empty(), "樣本裡 {table} 一列都沒有");
+        for word in used {
+            assert!(
+                words.contains(&word.as_str()),
+                "{table}.{column} 的 {word} 不在清單上"
+            );
+        }
     }
 }
 

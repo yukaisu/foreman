@@ -164,6 +164,56 @@ impl Summary {
     pub fn is_empty(&self) -> bool {
         *self == Summary::default()
     }
+
+    /// 空白的句子當沒交。
+    fn without_blanks(self) -> Summary {
+        let line = |s: Option<String>| s.filter(|s| !s.trim().is_empty());
+        let mut how = self.how.unwrap_or_default();
+        how.retain(|s| !s.trim().is_empty());
+        Summary {
+            asks: line(self.asks),
+            want: line(self.want),
+            intended: line(self.intended),
+            how: Some(how).filter(|h| !h.is_empty()),
+            not_doing: line(self.not_doing),
+            review_note: line(self.review_note),
+            outcome: line(self.outcome),
+            changes: line(self.changes),
+            checks: line(self.checks),
+            delivered: line(self.delivered),
+        }
+    }
+
+    /// 沒交的那幾句沿用 `before` 的。整個拆開寫：之後多一句，這裡漏了就編不過。
+    fn fill_from(&mut self, before: Summary) {
+        fn keep<T>(now: &mut Option<T>, old: Option<T>) {
+            if now.is_none() {
+                *now = old;
+            }
+        }
+        let Summary {
+            asks,
+            want,
+            intended,
+            how,
+            not_doing,
+            review_note,
+            outcome,
+            changes,
+            checks,
+            delivered,
+        } = before;
+        keep(&mut self.asks, asks);
+        keep(&mut self.want, want);
+        keep(&mut self.intended, intended);
+        keep(&mut self.how, how);
+        keep(&mut self.not_doing, not_doing);
+        keep(&mut self.review_note, review_note);
+        keep(&mut self.outcome, outcome);
+        keep(&mut self.changes, changes);
+        keep(&mut self.checks, checks);
+        keep(&mut self.delivered, delivered);
+    }
 }
 
 /// 刪掉或關掉的一個測試。
@@ -201,7 +251,7 @@ impl FormSaid {
     /// 從 AI 交的表格讀這五樣。每一樣各自讀：形狀不對、內容不合格的當沒交，名字列在第二個值；
     /// AI 說「過」時有任何一樣不合格，呼叫的一方要當整行讀不懂（不然漏掉的東西沒人知道）。
     /// 不合格的意思：文字的種類不認得、同一種交兩份、內容空白（資料檔每次執行每種只收一份、不收空的）；
-    /// 題目見 `SaidQuestion::answerable`。
+    /// 示意圖的路徑、刪掉的測試或理由是空白；題目見 `SaidQuestion::answerable`。短句空白的當沒交，不算不合格。
     pub fn read(form: Option<&serde_json::Value>) -> (FormSaid, Vec<&'static str>) {
         /// 沒交、或讀得懂而且合格，回那一樣；不合格回 `None`。
         fn one<T: Default + DeserializeOwned>(
@@ -222,9 +272,14 @@ impl FormSaid {
                     && list.iter().take(i).all(|before| before.kind != t.kind)
             })
         });
-        let summary = one(form, "summary", |_: &Summary| true);
-        let mockups = one(form, "mockups", |_: &Vec<String>| true);
-        let deleted_tests = one(form, "deleted_tests", |_: &Vec<DeletedTest>| true);
+        let summary = one(form, "summary", |_: &Summary| true).map(Summary::without_blanks);
+        let mockups = one(form, "mockups", |list: &Vec<String>| {
+            list.iter().all(|p| !p.trim().is_empty())
+        });
+        let deleted_tests = one(form, "deleted_tests", |list: &Vec<DeletedTest>| {
+            list.iter()
+                .all(|d| !d.test.trim().is_empty() && !d.why.trim().is_empty())
+        });
         let questions = one(form, "questions", |list: &Vec<SaidQuestion>| {
             list.iter().all(SaidQuestion::answerable)
         });
@@ -249,43 +304,41 @@ impl FormSaid {
         (said, bad)
     }
 
-    /// 補正過一輪時：這一輪沒交的沿用上一輪的（補正那輪多半只重交改檔清單）。空的清單當沒交；短句一句一句看。
+    /// 補正過一輪時：這一輪沒交的沿用上一輪的（補正那輪多半只重交改檔清單）。空的清單當沒交。
+    /// 文字一種一種看、短句一句一句看、刪掉的測試一個一個看（少記一個，之後 PR 說明就會漏報）；
+    /// 示意圖與題目是一整組，這一輪有交就整組換。
     pub fn fill_from(&mut self, before: FormSaid) {
-        fn list<T>(now: &mut Vec<T>, before: Vec<T>) {
-            if now.is_empty() {
-                *now = before;
-            }
+        /// 上一輪有、這一輪沒再交的排在前面，接這一輪交的；`same` 說哪兩筆是同一個。
+        fn add_missing<T>(now: &mut Vec<T>, before: Vec<T>, same: impl Fn(&T, &T) -> bool) {
+            let mut all: Vec<T> = before;
+            all.retain(|old| !now.iter().any(|new| same(old, new)));
+            all.append(now);
+            *now = all;
         }
-        list(&mut self.texts, before.texts);
-        list(&mut self.mockups, before.mockups);
-        list(&mut self.deleted_tests, before.deleted_tests);
-        list(&mut self.questions, before.questions);
-        let (now, old) = (&mut self.summary, before.summary);
-        now.how = now.how.take().or(old.how);
-        for (now, old) in [
-            (&mut now.asks, old.asks),
-            (&mut now.want, old.want),
-            (&mut now.intended, old.intended),
-            (&mut now.not_doing, old.not_doing),
-            (&mut now.review_note, old.review_note),
-            (&mut now.outcome, old.outcome),
-            (&mut now.changes, old.changes),
-            (&mut now.checks, old.checks),
-            (&mut now.delivered, old.delivered),
-        ] {
-            *now = now.take().or(old);
+        add_missing(&mut self.texts, before.texts, |a, b| a.kind == b.kind);
+        add_missing(&mut self.deleted_tests, before.deleted_tests, |a, b| {
+            a.test == b.test
+        });
+        if self.mockups.is_empty() {
+            self.mockups = before.mockups;
         }
+        if self.questions.is_empty() {
+            self.questions = before.questions;
+        }
+        self.summary.fill_from(before.summary);
     }
 }
 
 impl SaidQuestion {
-    /// 答得了的題目：有問題、至少兩個選項、代號不空也不重複、預設是其中一個、期限至少一小時。
+    /// 答得了的題目：有問題、至少兩個選項、選項的字與後果都有寫、代號不空也不重複、預設是其中一個、期限至少一小時。
     fn answerable(&self) -> bool {
         let keys: Vec<&str> = self.options.iter().map(|o| o.key.trim()).collect();
         let once = |k: &&str| !k.is_empty() && keys.iter().filter(|other| *other == k).count() == 1;
         !self.text.trim().is_empty()
             && keys.len() >= 2
             && keys.iter().all(once)
+            && (self.options.iter())
+                .all(|o| !o.text.trim().is_empty() && !o.outcome.trim().is_empty())
             && self.options.iter().any(|o| o.key == self.default)
             && self.due_hours >= 1
     }

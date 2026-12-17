@@ -6,7 +6,7 @@
 //! 檔放在同一次執行的資料夾（`worker::message::run_dir`），名字跟工人的不同，不會互相蓋掉。
 
 use crate::store::{JobId, Millis};
-use crate::worker::message::{ReadError, read_json, write_json};
+use crate::worker::message::{ReadError, head, read_json, write_json};
 use foreman_core::check_report::CheckReport;
 use foreman_core::table::Value;
 use serde::{Deserialize, Serialize};
@@ -93,6 +93,15 @@ pub fn read_order(dir: &Path) -> Result<Option<ProgramOrder>, ReadError> {
     read_json(dir, ORDER_FILE, FORMAT)
 }
 
+/// 裡面帶的檢查回報說不通時，整份算讀不懂（跟單獨讀回報同一套規則）。
 pub fn read_finish(dir: &Path) -> Result<Option<ProgramFinish>, ReadError> {
-    read_json(dir, RESULT_FILE, FORMAT)
+    let finish: Option<ProgramFinish> = read_json(dir, RESULT_FILE, FORMAT)?;
+    let report = finish.as_ref().and_then(|f| f.report.as_ref());
+    match report.and_then(|r| r.problem().map(|why| (r, why))) {
+        Some((report, why)) => Err(ReadError::Bad {
+            why,
+            head: head(&format!("{report:?}")),
+        }),
+        None => Ok(finish),
+    }
 }

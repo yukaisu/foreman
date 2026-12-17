@@ -72,6 +72,10 @@ fn bad_reports_say_what_is_wrong() {
             "把 a 寫了兩次",
         ),
         (r#"{"format":1,"total":5,"red":[" "],"skipped":[]}"#, "空白"),
+        (
+            r#"{"format":1,"total":5,"red":["a\nb"],"skipped":[]}"#,
+            "有換行",
+        ),
     ];
     for (text, words) in rows {
         let why = parse(text).expect_err(text);

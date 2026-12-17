@@ -43,23 +43,38 @@ pub fn parse(text: &str) -> Result<CheckReport, String> {
     }
     let report: CheckReport =
         serde_json::from_value(value).map_err(|e| format!("檢查回報的欄位不對：{e}"))?;
-    let mut seen = BTreeSet::new();
-    for name in report.red.iter().chain(&report.skipped) {
-        if name.trim().is_empty() {
-            return Err("檢查回報有一個測試名是空白".to_string());
-        }
-        if !seen.insert(name.as_str()) {
-            return Err(format!(
-                "檢查回報把 {name} 寫了兩次（red、skipped 合起來不能重複）"
-            ));
-        }
+    match report.problem() {
+        Some(why) => Err(why),
+        None => Ok(report),
     }
-    let total = usize::try_from(report.total).unwrap_or(usize::MAX);
-    if seen.len() > total {
-        return Err(format!(
-            "檢查回報說共 {total} 個，紅的加跳過的卻有 {} 個",
-            seen.len()
-        ));
+}
+
+impl CheckReport {
+    /// 這份回報哪裡說不通；說得通回 `None`。從別的檔裡一起讀進來的（背景程式的結果檔）也要問這個。
+    pub fn problem(&self) -> Option<String> {
+        if self.format != FORMAT {
+            let found = self.format;
+            return Some(format!("檢查回報的格式號 {found} 不認得（認得 {FORMAT}）"));
+        }
+        let mut seen = BTreeSet::new();
+        for name in self.red.iter().chain(&self.skipped) {
+            if name.trim().is_empty() {
+                return Some("檢查回報有一個測試名是空白".to_string());
+            }
+            // 單獨重跑時一行一個名字寫進檔（`ONLY_ENV`），名字裡有換行就對不回來。
+            if name.contains(['\n', '\r']) {
+                return Some(format!("檢查回報的測試名有換行：{name:?}"));
+            }
+            if !seen.insert(name.as_str()) {
+                return Some(format!(
+                    "檢查回報把 {name} 寫了兩次（red、skipped 合起來不能重複）"
+                ));
+            }
+        }
+        let total = usize::try_from(self.total).unwrap_or(usize::MAX);
+        (seen.len() > total).then(|| {
+            let listed = seen.len();
+            format!("檢查回報說共 {total} 個，紅的加跳過的卻有 {listed} 個")
+        })
     }
-    Ok(report)
 }

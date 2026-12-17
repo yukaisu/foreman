@@ -467,10 +467,14 @@ pub fn is_name(s: &str) -> bool {
 }
 
 /// `pick` 的路徑：相對於 repo，`/` 結尾是資料夾。每一段都要有字，不能是 `.`、`..`，不收 `*`（不做萬用字元）。
+/// 前後有空白、`~` 開頭、有 `:`（`C:/…`）的也不收：永遠對不到檔，寫錯了要說。
 fn is_repo_path(p: &str) -> bool {
     let body = p.strip_suffix('/').unwrap_or(p);
     let part_ok = |part: &str| !part.trim().is_empty() && part != "." && part != "..";
-    !p.contains(['*', '\\']) && body.split('/').all(part_ok)
+    p.trim() == p
+        && !p.starts_with('~')
+        && !p.contains(['*', '\\', ':'])
+        && body.split('/').all(part_ok)
 }
 
 fn join(prefix: &str, key: &str) -> String {
@@ -857,18 +861,19 @@ impl Checker<'_> {
         got.unwrap_or(false)
     }
 
-    /// 一串不是空白的字串；`field` 是整條路徑（例如 `pick[0].run`）。型別不對的每個各記一筆，讀得出來的照回。
+    /// 一串不是空白的字串；`field` 是整條路徑（例如 `pick[0].run`）。型別不對的每個各記一筆，讀得出來的照回，
+    /// 連它在清單裡是第幾個（從 0 算，報問題時指得到是哪一個）。
     fn words(
         &mut self,
         (t, prefix, key): (&toml::Table, &str, &str),
         required: bool,
-    ) -> Vec<String> {
+    ) -> Vec<(usize, String)> {
         let field = join(prefix, key);
         let items = self.get((t, prefix, key), required, "清單", Raw::as_array);
         let mut out = Vec::new();
         for (n, v) in items.into_iter().flatten().enumerate() {
             match v.as_str().filter(|s| !s.trim().is_empty()) {
-                Some(s) => out.push(s.to_string()),
+                Some(s) => out.push((n, s.to_string())),
                 None => {
                     let field = format!("{field}[{n}]");
                     let detail = format!("{field} 要寫成不是空白的字串，現在是 {v}");
@@ -885,13 +890,13 @@ impl Checker<'_> {
             return Vec::new();
         }
         let gives = self.words((t, "", "gives"), false);
-        for (n, g) in gives.iter().enumerate() {
+        for (at, (n, g)) in gives.iter().enumerate() {
             let field = format!("gives[{n}]");
             if !TEXT_KINDS.contains(&g.as_str()) && g != MOCKUP {
                 let known = TEXT_KINDS.join("、");
                 let detail = format!("{field} 寫 \"{g}\"，只能是 {known}、{MOCKUP}");
                 self.add(ProblemCode::BadValue, &field, detail);
-            } else if gives.iter().take(n).any(|before| before == g) {
+            } else if gives.iter().take(at).any(|(_, before)| before == g) {
                 self.add(
                     ProblemCode::BadValue,
                     &field,
@@ -899,7 +904,7 @@ impl Checker<'_> {
                 );
             }
         }
-        gives
+        gives.into_iter().map(|(_, g)| g).collect()
     }
 
     /// 要讀前面哪幾格交的：要是前面、寫了 `gives` 的 AI 格子，不重複。
@@ -908,11 +913,11 @@ impl Checker<'_> {
             return Vec::new();
         }
         let reads = self.words((t, "", "reads"), false);
-        for (n, target) in reads.iter().enumerate() {
+        for (nth, (n, target)) in reads.iter().enumerate() {
             let found = self.find(target);
             let outline = found.and_then(|at| self.outline.get(at));
             let why = match (found, outline) {
-                _ if reads.iter().take(n).any(|before| before == target) => "寫了兩次",
+                _ if reads.iter().take(nth).any(|(_, before)| before == target) => "寫了兩次",
                 (None, _) if !self.broken_id_before(i) => "表裡沒有這一格",
                 (Some(at), _) if at >= i => "它不在這一格前面",
                 // `gives` 只有 AI 格子能寫；寫在別種格子上的那一格自己會報。
@@ -922,7 +927,7 @@ impl Checker<'_> {
             let detail = format!("reads 寫 \"{target}\"，{why}");
             self.add(ProblemCode::ReadsInvalid, &format!("reads[{n}]"), detail);
         }
-        reads
+        reads.into_iter().map(|(_, r)| r).collect()
     }
 
     /// 改了哪些路徑就跑哪些檢查。路徑只有兩種寫法（資料夾、剛好那個檔），不做萬用字元：
@@ -946,8 +951,10 @@ impl Checker<'_> {
                 continue;
             };
             self.unknown_keys(p, PICK_KEYS, &prefix);
-            let paths = self.words((p, &prefix, "paths"), true);
-            let run = self.words((p, &prefix, "run"), true);
+            let plain =
+                |list: Vec<(usize, String)>| list.into_iter().map(|(_, s)| s).collect::<Vec<_>>();
+            let paths = plain(self.words((p, &prefix, "paths"), true));
+            let run = plain(self.words((p, &prefix, "run"), true));
             for key in PICK_KEYS {
                 if p.get(*key)
                     .and_then(Raw::as_array)
@@ -960,7 +967,7 @@ impl Checker<'_> {
             for path in paths.iter().filter(|p| !is_repo_path(p)) {
                 let field = join(&prefix, "paths");
                 let detail = format!(
-                    "{field} 寫 \"{path}\"，要是相對於 repo 的資料夾（/ 結尾）或檔，不能有 *、. 或 .. 這種段"
+                    "{field} 寫 \"{path}\"，要是相對於 repo 的資料夾（/ 結尾）或檔，不能有 *、. 或 .. 這種段，前後不能有空白"
                 );
                 self.add(PickInvalid, &field, detail);
             }

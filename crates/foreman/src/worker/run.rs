@@ -389,7 +389,7 @@ pub fn main(dir: &Path) -> u8 {
                 FormSaid::default(),
             ),
         };
-        // 補正那一輪沒再交的文字與題目，沿用第一輪的。拿掉它 tests/worker_compare.rs 補正後文字還在那列會紅。
+        // 補正那一輪沒再交的文字與題目，沿用第一輪的。拿掉它 tests/worker_compare.rs 「第一輪交的沿用」那列會紅。
         form.fill_from(std::mem::take(&mut first_form));
         // AI 沒交結果就自己結束、交了讀不懂的、交了結果賴著不走被工人砍：都照樣收（AI 跑過，可能改了檔）。
         let (outcome, ai, check) = wrap_up(
