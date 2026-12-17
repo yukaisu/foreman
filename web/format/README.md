@@ -693,6 +693,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `BadSnapshot`、`NoSuchSnapshot`、`BadState` | 某一件工作讀不回來 | 產整包時：那一件的 `you.kind` 是 `unreadable`，其他工作照常（見對照表第一列）；按鈕寫入時遇到：`refused`，`reason` 是 `failed`，`raw` 寫原文 |
 | `BadGiven`、`NoSuchJob`、`EmptyProject` | 開新工作時給的東西不對（資料不合表、要等的工作不存在、專案空白），或按鈕指到的工作不存在（〔併進…〕選的那件不存在也是這一種，編號是那件的） | `refused`，`reason` 是 `failed`，`raw` 寫原文 |
 | `BadMergeTarget` | 〔併進…〕選的那件不能併：是自己，或那件已經放棄 | `refused`，`reason` 是 `failed`，`raw` 寫原文 |
+| `OldTable` | 開新工作用的那一版步驟表讀得回來，但過不了現在開工作才查的規則（多半是規則加上去之前發布的版本，例如會取回 AI 改動卻沒有開分支那格） | `refused`，`reason` 是 `failed`，`raw` 寫原文（叫你先發布改好的那份） |
 | `NotPublished` | 開新工作用的步驟表不是登記的現行版或試用版（表發布過之後，開工作用的那份要等於其中一版） | `refused`，`reason` 是 `failed`，`raw` 寫原文 |
 | `Table` | 發布步驟表、取消試用不收（還沒有現行版就發試用版、試用版跟現行版一樣、沒有試用版可取消） | 畫面收不到：發布步驟表現在只有指令，網頁要等接上控制程式那一關 |
 | `NoSuchVersion`、`SwitchRefused`、`SwitchMoved`、`NoSwitch` | 舊工作換到步驟表另一版、換回不收（沒有那一版、換法做不到、換過去之後動過、沒有可換回的） | 畫面收不到：換版現在只有指令，改版報告的按鈕排在後面的線 |

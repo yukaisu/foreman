@@ -8,11 +8,16 @@
 //!
 //! `upgrade-` 開頭的四個不在這裡：它們共用同一組讀寫，回的是巡查接著往哪走、不是一件事（`engine/upgrade.rs`），
 //! 巡查領到時先分走。
+//!
+//! 動作名單標了 `background` 的不在巡查裡做：巡查交給看著工人的那一塊起另一支程式（`foreman program`），
+//! 那支照下面的 `BACKGROUND` 挑函式做。它們不靠流水帳防重做，靠自己查外面（git 的 ref、資料夾）做過沒。
 
 pub mod check_words;
 mod fake_external;
 mod fake_facts;
+mod fake_wait;
 pub mod message;
+pub mod workspace;
 
 use super::outside::Outside;
 use crate::store::JobId;
@@ -81,6 +86,34 @@ pub const PROGRAMS: &[(&str, Program)] = &[
     ("fake-facts", fake_facts::run),
     ("check-words", check_words::run),
 ];
+
+/// 背景做的一個動作：讀派工單、回結果。`mark` 每個小步驟之間叫一次：正式是空的，測試讓它在第 k 個回錯（模擬被砍在那裡）。
+/// 回 `Err` 是外面出錯或被叫停在中間：`foreman program` 把它寫成「沒做完」；測試把它當成被砍、換執行編號重來。
+pub type Background = fn(&message::ProgramOrder, Mark) -> Result<message::ProgramOutcome, String>;
+
+/// 小步驟之間叫的那一個（見 `Background`）。
+pub type Mark<'a> = &'a mut dyn FnMut(&str) -> Result<(), String>;
+
+/// 背景做的動作。名單上標 `background` 而且 `ready` 的都要在這裡（`readme_actions` 對）。
+pub const BACKGROUND: &[(&str, Background)] = &[
+    ("fake-wait", fake_wait::run),
+    ("open-workspace", workspace::open::run),
+    ("open-branch", workspace::branch::run),
+    ("collect-changes", workspace::collect::run),
+];
+
+/// 在背景那支程式裡做 `order.action`。不在名單上回「沒做完」。
+pub fn run_background(order: &message::ProgramOrder, mark: Mark) -> message::ProgramOutcome {
+    match BACKGROUND.iter().find(|(name, _)| *name == order.action) {
+        Some((_, program)) => match program(order, mark) {
+            Ok(outcome) => outcome,
+            Err(reason) => message::ProgramOutcome::Broken { reason },
+        },
+        None => message::ProgramOutcome::Broken {
+            reason: format!("動作 {} 不能在背景做", order.action),
+        },
+    }
+}
 
 /// 做動作 `action`。還沒有程式的動作回「沒做完」，工作停下等你（可以按再試）。
 pub fn run(outside: &mut dyn Outside, action: &str, turn: &Turn) -> Result<Done, String> {

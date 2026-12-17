@@ -481,3 +481,67 @@ fn freeze_then_thaw_gives_back_exactly_what_was_frozen() {
         assert_eq!(frozen.table, direct, "{what}");
     }
 }
+
+/// 只查新表的規則（`table::check_new`，取回的順序）加上去之前凍結的表：凍結新表會被擋，讀回照樣讀得回來
+/// （`thaw` 只用 `check` 重查）。拿掉這條保證、讓 `thaw` 也叫 `check_new`，這支會紅：之前開的工作會讀不回來。
+#[test]
+fn tables_frozen_before_a_newer_rule_still_read_back() {
+    const OLD: &str = r#"title = "舊順序：實作、測試、取回"
+name = "old-order"
+format = 4
+
+[[step]]
+id = "open-workspace"
+kind = "program"
+action = "open-workspace"
+
+[[step]]
+id = "open-branch"
+kind = "program"
+action = "open-branch"
+
+[[step]]
+id = "implement"
+kind = "ai"
+prompt = "p/a.md"
+keeps_changes = true
+
+[[step]]
+id = "collect"
+kind = "program"
+action = "collect-changes"
+
+[[step]]
+id = "checks"
+kind = "program"
+action = "fake-wait"
+"#;
+    let prompt = BTreeMap::from([("p/a.md".to_string(), PROMPT.to_string())]);
+    let (fresh, _) = freeze_with(OLD, &prompt);
+    // 改成這條規則之前的順序：實作後面先測試、再取回。凍結的內容照當時的樣子寫回去。
+    let (stored, body) = rewritten(
+        &fresh.body,
+        r#"{"action":"collect-changes","id":"collect","kind":"program"},{"action":"fake-wait","id":"checks","kind":"program"}"#,
+        r#"{"action":"fake-wait","id":"checks","kind":"program"},{"action":"collect-changes","id":"collect","kind":"program"}"#,
+    );
+    let frozen = thaw(&stored, body.as_bytes()).unwrap_or_else(|e| panic!("舊順序讀不回來：{e:?}"));
+    let ids: Vec<&str> = frozen.table.steps.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids[2..], ["implement", "checks", "collect"]);
+    // 同一份表現在拿來凍結（新開工作、發布）會被擋。
+    let text = swap(
+        OLD,
+        "id = \"collect\"\nkind = \"program\"\naction = \"collect-changes\"",
+        "id = \"checks0\"\nkind = \"program\"\naction = \"fake-wait\"",
+    );
+    let read = |rel: &str| prompt.get(rel).cloned().ok_or(FileError::Missing);
+    match freeze(&text, &read) {
+        Err(problems) => {
+            let codes: Vec<ProblemCode> = problems.iter().map(|p| p.code).collect();
+            assert!(
+                codes.contains(&ProblemCode::CollectFlowInvalid),
+                "{problems:#?}"
+            );
+        }
+        Ok(_) => panic!("實作後面沒緊接取回，新表該凍結不了"),
+    }
+}

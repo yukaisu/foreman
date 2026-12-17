@@ -32,6 +32,13 @@ set_by = "collect"    # collect 那一格的 sets 要列出 changed_lines，兩�
 #   when  選填。條件清單，全部成立才做這一格；不成立就跳過
 
 [[step]]
+id = "open-workspace"
+kind = "program"
+action = "open-workspace"       # program 必填。程式動作的名字，只能從程式內建的名單裡挑；
+                                # 名單在 crates/foreman-core/src/actions.rs。
+                                # 開這件工作的兩份資料夾（照最新的主分支），寫計畫、審計畫的 AI 才讀得到程式碼
+
+[[step]]
 id = "confirm"
 kind = "ai"
 prompt = "prompts/confirm.md"   # ai 必填。提示詞檔（文字檔），路徑相對於這份表所在的資料夾；不能是絕對路徑或含 ..，也不能是指到資料夾外面的連結
@@ -105,10 +112,9 @@ when = [{ fact = "risk", op = "ne", value = "low" }]   # 風險低的工作不�
 reject_to = "plan"
 
 [[step]]
-id = "open-workspace"
+id = "open-branch"
 kind = "program"
-action = "open-workspace"       # program 必填。程式動作的名字，只能從程式內建的名單裡挑；
-                                # 名單在 crates/foreman-core/src/actions.rs
+action = "open-branch"          # AI 那份換成最新的主分支、開工作分支：計畫階段留下的檔不會混進實作
 
 [[step]]
 id = "implement"
@@ -120,18 +126,19 @@ gives = ["pr"]
 keeps_changes = true            # 選填。這一格改的檔要留下來、算進這件工作的改動
 
 [[step]]
+id = "collect"
+kind = "program"
+action = "collect-changes"      # keeps_changes 的格子緊接著要取回（不帶 when）；前面要有開分支那格
+sets = ["changed_lines"]        # 選填。這一格會算出哪些事實；每個都要在上面宣告成 set_by 這一格
+on_fail = { back_to = "implement", max = 2 }   # 有搬不了的檔（太大、特殊檔）退給 AI 處理，兩次還不行停下等你
+
+[[step]]
 id = "checks"
 kind = "program"
 action = "run-checks"
 script = "checks/run.sh"        # 選填。這個動作要跑的檢查腳本檔，路徑規則同 prompt
 timeout_min = 30
 on_fail = { back_to = "implement", max = 5 }
-
-[[step]]
-id = "collect"
-kind = "program"
-action = "collect-changes"
-sets = ["changed_lines"]        # 選填。這一格會算出哪些事實；每個都要在上面宣告成 set_by 這一格
 
 [[step]]
 id = "push"
@@ -171,13 +178,13 @@ kind = "program"
 action = "merge"
 
 [[step]]
-id = "cleanup"
-kind = "program"
-action = "cleanup"
-
-[[step]]
 id = "handoff"
 kind = "ai"
 prompt = "prompts/handoff.md"
 reads = ["plan", "implement"]
 gives = ["handoff"]
+
+[[step]]
+id = "cleanup"
+kind = "program"
+action = "cleanup"

@@ -1,11 +1,12 @@
-//! 程式格子放到背景做時，控制程式與那支背景程式之間的兩種訊息：派工單與結果。
-//! 現在只定長相與讀寫，還沒有程式用：起背景程式、看期限、重開後接回是之後的事。
+//! 程式格子放到背景做時（動作名單標 `background` 的），控制程式與那支背景程式（`foreman program`，`cmd_program.rs`）
+//! 之間的兩種訊息：派工單與結果。回報跟工人共用 `beat.json`（`worker::message::Beat`）。
+//! 起、看期限、重開後接回跟 AI 格子同一套（`worker/watch.rs`）。
 //!
 //! 規則跟工人那三種訊息一樣（`worker/message.rs` 檔頭）：多一個不認得的欄位照樣讀、格式號不認得才拒讀；
 //! 只加欄位不換格式號，新欄位給 `#[serde(default)]`。各動作自己要交回的東西（例如 PR 號、網址）由做那個動作的程式加選填欄位。
 //! 檔放在同一次執行的資料夾（`worker::message::run_dir`），名字跟工人的不同，不會互相蓋掉。
 
-use crate::store::{JobId, Millis};
+use crate::store::{JobId, Millis, Project};
 use crate::worker::message::{ReadError, head, read_json, write_json};
 use foreman_core::check_report::CheckReport;
 use foreman_core::table::Value;
@@ -42,6 +43,28 @@ pub struct ProgramOrder {
     /// 幾點前要做完；沒寫是不限。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline: Option<Millis>,
+    /// 這一格會算出哪些資料（步驟表 `sets`）：只交這幾個，多交的會被當成跟表對不上。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sets: Vec<String>,
+    /// 多久寫一次回報（毫秒）；沒寫是 10 秒。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beat_every_ms: Option<u64>,
+    /// 碰程式碼的動作要的：專案、兩份資料夾、工作標題。別的動作沒有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<OrderWorkspace>,
+}
+
+/// 碰程式碼的動作要知道的（`engine/program/workspace/`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderWorkspace {
+    /// 登記的專案（repo 在哪、遠端、主分支）。
+    pub project: Project,
+    /// AI 那份。
+    pub ai: std::path::PathBuf,
+    /// 控制程式那份。
+    pub control: std::path::PathBuf,
+    /// 工作標題（提交訊息第一行）。
+    pub title: String,
 }
 
 /// 格子 `script` 指的檔：表裡寫的路徑與凍結的內容。

@@ -14,8 +14,8 @@ use super::serve::sock_path;
 use super::wire::{self, Ask, LIMIT, NewAsk, Reply, Request};
 use crate::store::writer::{Clock, Writer};
 use crate::store::{
-    Act, Applied, By, DropTrial, Dropped, EditAct, JobId, MoveAct, NewJob, PickAct, Publish,
-    Published, StoreError, SwitchAct, SwitchBack, UndoAct,
+    Act, Applied, By, DropTrial, Dropped, EditAct, JobId, MoveAct, NewJob, PickAct, Project,
+    Publish, Published, StoreError, SwitchAct, SwitchBack, UndoAct,
 };
 use crate::web::pair::PairCode;
 use foreman_core::decide::{Event, Refusal};
@@ -210,6 +210,14 @@ impl Door {
                 };
                 self.ask(Some(job), ask)
             }
+        }
+    }
+
+    /// 登記專案（同名的整列換掉）。
+    pub fn set_project(&self, p: Project) -> Result<(), StoreError> {
+        match self {
+            Door::Own(w) => w.handle().set_project(p, By::Cli),
+            Door::Daemon { .. } => self.ask(None, Ask::SetProject(p)),
         }
     }
 

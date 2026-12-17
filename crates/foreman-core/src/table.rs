@@ -321,6 +321,60 @@ problem_codes! {
     PickInvalid,
     /// 查詞的格子（`check-words`）少了 `script` 或 `reads`、寫了 `when`，或別的動作寫了 `reads`。
     CheckWordsInvalid,
+    /// 取回改動的順序不對（只在凍結新表時查，`check_new`）：標了 `keeps_changes` 的格子後面還有格子，緊接的卻不是
+    /// 不帶 `when` 的取回（`collect-changes`）；或取回前面沒有不帶 `when` 的開分支（`open-branch`）。
+    CollectFlowInvalid,
+}
+
+/// 取回改動那個動作的名字（`check_new` 認它）。
+pub const COLLECT_CHANGES: &str = "collect-changes";
+/// 開工作分支那個動作的名字。
+pub const OPEN_BRANCH: &str = "open-branch";
+
+/// 只查新的表的規則：凍結新表（查表、發布、拿檔開工作，`snapshot::freeze`）與開工作（`foreman` 的 `prepare_job`，
+/// 用已發布的版本開工作、開子工作也經過它）時叫；讀回已經開的工作（`snapshot::thaw`）不叫。
+/// 規則加在這裡、不加進 `check`：`thaw` 會用 `check` 重查一次，加進去的話這條規則之前開的工作會讀不回來。
+///
+/// 現在一條（`CollectFlowInvalid`）：AI 改的檔要先取回才能往下走，不然下一格開始前還原 AI 那份時會被丟掉、
+/// 或之後取回時混進別格留下的檔；取回要在開了工作分支之後，不然會存進主分支。
+pub fn check_new(table: &Table) -> Vec<Problem> {
+    let mut out = Vec::new();
+    let at = |i: usize| Some((i + 1, table.steps[i].id.clone()));
+    let is_action = |i: usize, name: &str| {
+        matches!(&table.steps[i].body, Body::Program { action, .. } if action == name)
+            && table.steps[i].when.is_empty()
+    };
+    for (i, step) in table.steps.iter().enumerate() {
+        if let Body::Ai {
+            keeps_changes: true,
+            ..
+        } = step.body
+            && i + 1 < table.steps.len()
+            && !is_action(i + 1, COLLECT_CHANGES)
+        {
+            out.push(Problem {
+                code: ProblemCode::CollectFlowInvalid,
+                step: at(i),
+                field: "keeps_changes".to_string(),
+                detail: format!(
+                    "這一格改的檔要留，緊接的下一格要是不帶 when 的取回（action = \"{COLLECT_CHANGES}\"）"
+                ),
+            });
+        }
+        if matches!(&step.body, Body::Program { action, .. } if action == COLLECT_CHANGES)
+            && !(0..i).any(|j| is_action(j, OPEN_BRANCH))
+        {
+            out.push(Problem {
+                code: ProblemCode::CollectFlowInvalid,
+                step: at(i),
+                field: "action".to_string(),
+                detail: format!(
+                    "取回前面要有不帶 when 的開分支（action = \"{OPEN_BRANCH}\"），不然改動會存進主分支"
+                ),
+            });
+        }
+    }
+    out
 }
 
 /// JSON 長相是指令通道格式的一部分（`foreman` 的 `inbox/wire.rs`），改了那邊的格式號要加一。

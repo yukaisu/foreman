@@ -1,7 +1,7 @@
 //! 在任何兩個步驟中間被砍掉再重開，工作都接著走，同一件對外的事最多做一次。
 //!
-//! 邊界：砍掉在程式裡模擬，不真的砍。三件工作各走同一份五格的表（程式、AI、程式、程式、AI；
-//! AI 由假工人做）。資料檔的寫入與外界各包一層，共用一個「死了」的開關：第 k 次經過交界時打開，
+//! 邊界：砍掉在程式裡模擬，不真的砍。三件工作各走同一份六格的表（程式、AI、背景程式、程式、程式、AI；
+//! AI 與背景做的程式格子由假工人做）。資料檔的寫入與外界各包一層，共用一個「死了」的開關：第 k 次經過交界時打開，
 //! 之後每個動作都失敗。那一輪跑完後丟掉巡查、寫入的執行緒與假工人，只留檔，重開一份一直巡到全部結束。
 //! 三種交界：
 //! 1. 要做的事記了、還沒做（`Outside::done` 被叫之前）；
@@ -18,7 +18,7 @@ mod engine_common;
 mod store_common;
 
 use engine_common::{
-    CRASH5, Crash, DyingOutside, DyingStore, FakeWorker, MAX_ROUNDS, POINTS, Point, at, key_counts,
+    CRASH6, Crash, DyingOutside, DyingStore, FakeWorker, MAX_ROUNDS, POINTS, Point, at, key_counts,
     log_path, open_effects, settle, settled, started, status,
 };
 use foreman::engine::Engine;
@@ -81,7 +81,7 @@ fn scenario(
     let h = writer.handle();
     let jobs: Vec<JobId> = ["一", "二", "三"]
         .iter()
-        .map(|t| h.open_job(started(CRASH5, t)).unwrap())
+        .map(|t| h.open_job(started(CRASH6, t)).unwrap())
         .collect();
 
     let crash = Crash::armed(at_point);
@@ -154,8 +154,8 @@ fn crash_at_every_boundary_and_resume() {
     let counts: Vec<usize> = POINTS.iter().map(|p| count(*p)).collect();
     assert_eq!(
         counts,
-        vec![9, 9, 15],
-        "乾淨跑一次經過三種交界的次數：三件各三格程式；每一格交回結果記一次（三件各五格）"
+        vec![9, 9, 18],
+        "乾淨跑一次經過三種交界的次數：三件各三格巡查裡當場做的程式；每一格交回結果記一次（三件各六格，背景那格也是交回）"
     );
     println!(
         "砍在交界：3 種交界，各從第 1 次砍到最後一次（{}、{}、{} 次），真的砍到 {runs} 輪",

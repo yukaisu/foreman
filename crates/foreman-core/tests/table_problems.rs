@@ -10,11 +10,23 @@
 use foreman_core::actions::ACTIONS;
 use foreman_core::table::{
     ASKS, FileError, PROGRESS_TOPIC, PROGRESS_WORK, Problem, ProblemCode, ProblemCode::*, Table,
-    parse_with_files,
+    check_new, parse_with_files,
 };
 use std::collections::BTreeSet;
 
+/// 照新開工作的查法：`parse_with_files` 過了再過只查新表的規則（`check_new`，凍結新表時才查）。
 fn check(text: &str) -> Result<Table, Vec<Problem>> {
+    let table = parse(text)?;
+    let newer = check_new(&table);
+    if newer.is_empty() {
+        Ok(table)
+    } else {
+        Err(newer)
+    }
+}
+
+/// 只照讀回舊工作的查法（`thaw` 用的那一套，不含 `check_new`）。
+fn parse(text: &str) -> Result<Table, Vec<Problem>> {
     parse_with_files(text, &|path| match path.split('.').next() {
         Some("missing") => Err(FileError::Missing),
         Some("outside") => Err(FileError::Outside),
@@ -22,6 +34,16 @@ fn check(text: &str) -> Result<Table, Vec<Problem>> {
         Some("locked") => Err(FileError::Unreadable("沒有權限".to_string())),
         _ => Ok(String::new()),
     })
+}
+
+/// 格式 4 的一格程式動作。
+fn act4(id: &str, action: &str) -> String {
+    format!("[[step]]\nid = \"{id}\"\nkind = \"program\"\naction = \"{action}\"\n")
+}
+
+/// 改的檔要留的那一格。
+fn keeps4(id: &str) -> String {
+    ai3(id, "keeps_changes = true\n")
 }
 
 /// 合格的表頭，後面接各列自己的 `[facts]` 與 `[[step]]`。
@@ -260,6 +282,13 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
         (t(&format!("{A}[[step]]\nid = \"c\"\nkind = \"children\"\nfrom = \"a\"\n[[step]]\nid = \"d\"\nkind = \"children\"\nfrom = \"c\"\n")), ChildrenFromInvalid, Some(3)),
         (t(&format!("{A}[[step]]\nid = \"c\"\nkind = \"children\"\nfrom = \"c\"\n")), ChildrenFromInvalid, Some(2)),
         (t("[[step]]\nid = \"p\"\nkind = \"program\"\naction = \"rm-rf\"\n"), UnknownAction, Some(1)),
+        // 取回的順序（只查新表）：改的檔要留的那格後面緊接取回；取回前面要有不帶 when 的開分支。
+        (t4(&format!("{}{}{G}", act4("b", "open-branch"), keeps4("i"))), CollectFlowInvalid, Some(2)),
+        (t4(&format!("{}{}{}", act4("b", "open-branch"), keeps4("i"), act4("x", "fake-wait"))), CollectFlowInvalid, Some(2)),
+        (t4(&format!("{}{}", keeps4("i"), act4("c", "collect-changes"))), CollectFlowInvalid, Some(2)),
+        (t4(&format!("{}{}{}", act4("c", "collect-changes"), act4("b", "open-branch"), A)), CollectFlowInvalid, Some(1)),
+        (t4(&format!("{GIVEN}{}when = [{{ fact = \"s\", op = \"eq\", value = \"x\" }}]\n{}{}", act4("b", "open-branch"), keeps4("i"), act4("c", "collect-changes"))), CollectFlowInvalid, Some(3)),
+        (t4(&format!("{GIVEN}{}{}{}when = [{{ fact = \"s\", op = \"eq\", value = \"x\" }}]\n", act4("b", "open-branch"), keeps4("i"), act4("c", "collect-changes"))), CollectFlowInvalid, Some(2)),
     ]
 }
 
@@ -473,6 +502,19 @@ fn edge_cases_that_are_allowed_are_not_reported() {
     let fine = [
         ("表只有一格 gate", t(G)),
         (
+            "改的檔要留的那格是最後一格（沒有下一格要還原）",
+            t4(&keeps4("i")),
+        ),
+        (
+            "開分支、改的檔要留、緊接取回、取回不過退回實作",
+            t4(&format!(
+                "{}{}{}on_fail = {{ back_to = \"i\", max = 2 }}\n{G}",
+                act4("b", "open-branch"),
+                keeps4("i"),
+                act4("c", "collect-changes")
+            )),
+        ),
+        (
             "back_to 指自己",
             t(&format!("{A}on_fail = {{ back_to = \"a\", max = 1 }}\n")),
         ),
@@ -672,7 +714,9 @@ fn format_four_fields_are_read_into_the_table() {
         ai3("b", "reads = [\"a\"]\nkeeps_changes = true\n"),
         pick4("{ paths = [\"web/\", \"Cargo.lock\"], run = [\"web\", \"rust\"] }"),
     ));
-    let table = check(&text).unwrap();
+    // 改的檔要留的那格後面沒緊接取回：新表開不了，舊工作照樣讀得回來（這支只看欄位讀進來沒）。
+    assert!(check(&text).is_err());
+    let table = parse(&text).unwrap();
     let ai = |n: usize| match &table.steps[n].body {
         Body::Ai {
             gives,

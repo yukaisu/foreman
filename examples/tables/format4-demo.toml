@@ -8,6 +8,11 @@ title = "示範：交計畫與示意圖、後面的格讀它、改了哪些檔�
 style = "style/writing.md"   # 選填。寫作風格檔，放進每一格 AI 的題目；路徑規則同 prompt，開工作時一起凍結
 
 [[step]]
+id = "open-workspace"
+kind = "program"
+action = "open-workspace"       # 開這件工作的兩份資料夾，寫計畫的 AI 才讀得到程式碼
+
+[[step]]
 id = "plan"
 kind = "ai"
 prompt = "prompts/plan.md"
@@ -30,12 +35,22 @@ reads = ["plan"]             # 選填，只有 ai 與動作是 check-words 的�
 gives = ["review"]
 
 [[step]]
+id = "open-branch"
+kind = "program"
+action = "open-branch"          # 核准計畫後開工作分支；取回那格前面一定要有它（不帶 when）
+
+[[step]]
 id = "implement"
 kind = "ai"
 prompt = "prompts/implement.md"
 reads = ["plan", "plan-review"]
 keeps_changes = true         # 選填，只有 ai 能寫，true／false（沒寫是 false）。這一格改的檔要留下來、算進這件工作的改動；
                              # 沒寫的格子（寫計畫、審查）改的檔不帶走
+
+[[step]]
+id = "collect"
+kind = "program"
+action = "collect-changes"      # keeps_changes 的格子緊接著要取回（不帶 when），不然下一格開始前多留的檔會被還原掉
 
 [[step]]
 id = "checks"

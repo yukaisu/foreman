@@ -630,7 +630,18 @@ fn wrap_up(
             ai,
             FilesCheck::not_checked("這一格沒有取回改動，沒對改檔清單"),
         ),
-        Some(Ok(got)) => {
+        Some(Ok(mut got)) => {
+            // AI 列了被 .gitignore 略過的檔：先查出來，對照時寫帶不走（只有用 git 取回時查得到）。
+            if let (Some(c), Some(said)) = (collector, said) {
+                let roots = [got.ai_dir.as_path(), got.ai_dir_given.as_path()];
+                let paths: Vec<String> = (said.files.iter())
+                    .filter_map(|f| compare::tidy_inside(&f.path, &roots))
+                    .collect();
+                match c.ignored(order, &paths) {
+                    Ok(found) => got.ignored = found.into_iter().collect(),
+                    Err(why) => eprintln!("查不到哪些檔被 .gitignore 略過：{why}"),
+                }
+            }
             let check = compare::judge(&outcome, said, order.check_files, &got);
             (outcome, format!("{ai}、{}", counts_text(got.counts)), check)
         }
@@ -1231,7 +1242,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// 現在幾點（從 1970 起算的毫秒，跟資料檔同一種）。系統時鐘早於 1970 時回 0。
-pub(super) fn now_ms() -> Millis {
+pub fn now_ms() -> Millis {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| {
         Millis::try_from(d.as_millis()).unwrap_or(Millis::MAX)
     })

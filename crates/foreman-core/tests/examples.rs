@@ -1,4 +1,4 @@
-//! 範例表都合格，而且合起來用到格式的每一個欄位——範例檔就是格式說明，漏寫一個欄位等於文件少一段。
+//! 範例表都合格（連只查新表的規則 `check_new` 也過，拿來開新工作不會被擋），而且合起來用到格式的每一個欄位——範例檔就是格式說明，漏寫一個欄位等於文件少一段。
 //!
 //! 邊界：讀的是 repo 裡真的 `examples/tables/*.toml` 與 `next/`、`next-mockup/` 底下的 `*.toml`（同名表的下一版），提示詞與腳本檔的內容也是從磁碟讀；
 //! 「格式有哪些欄位」直接讀 `table` 模組的 `*_KEYS` 常數，這裡不另抄一份。
@@ -37,6 +37,9 @@ fn examples_are_valid_and_their_files_exist() {
         };
         let table = parse_with_files(&read(name), &from_disk)
             .unwrap_or_else(|problems| panic!("{name} 不合格：{problems:#?}"));
+        // 範例表拿來開新工作也要過（只查新表的規則：改的檔要留的格子緊接取回、取回前有開分支）。
+        let newer = table::check_new(&table);
+        assert!(newer.is_empty(), "{name} 開不了新工作：{newer:#?}");
         // next/、next-mockup/ 底下放的是同名表的下一版，所以比檔名本體，不比資料夾。
         let stem = std::path::Path::new(name).file_stem().unwrap();
         assert_eq!(table.name, stem.to_str().unwrap(), "表的 name 跟檔名對不上");

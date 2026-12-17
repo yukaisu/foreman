@@ -104,9 +104,14 @@ pub fn fingerprint(body: &[u8]) -> String {
 
 /// 凍結一份表。`read` 給表裡寫的路徑回檔案內容。
 /// 失敗只有一種樣子：查表的那些問題（表不合格、檔拿不到），跟 `table::parse_with_files` 回的一樣。
+/// 新的表另外要過 `table::check_new`（讀回已經開的工作的 `thaw` 不查它）。
 pub fn freeze(text: &str, read: ReadFile) -> Result<(Snapshot, Frozen), Vec<Problem>> {
     let root = table::read_root(text)?;
     let (table, files) = table::check(&root, read)?;
+    let newer = table::check_new(&table);
+    if !newer.is_empty() {
+        return Err(newer);
+    }
     let mut top = toml::Table::new();
     let as_text =
         |(path, content): (&String, &String)| (path.clone(), Raw::String(content.clone()));

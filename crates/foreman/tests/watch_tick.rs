@@ -17,10 +17,13 @@ mod store_common;
 
 use engine_common::{AI1, CRASH5, FakeClock, at, log_path, started, tables_dir};
 use foreman::engine::outside::AppendLog;
+use foreman::engine::program::message::{self as program_message, ProgramFinish, ProgramOutcome};
 use foreman::engine::{self, Dispatch, Engine};
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
-use foreman::store::{Actor, JobId, Ledger, LedgerAct, Millis, NewJob, ProcId, Read, RunRow};
+use foreman::store::{
+    Actor, By, JobId, Ledger, LedgerAct, Millis, NewJob, ProcId, Project, Read, RunRow,
+};
 use foreman::worker::collect::base_dir;
 use foreman::worker::message::{
     AiKind, BEAT_FILE, Beat, CollectKind, FORMAT, Finish, ORDER_FILE, Order, Outcome, RESULT_FILE,
@@ -29,7 +32,10 @@ use foreman::worker::message::{
 use foreman::worker::service::{STOP_GRACE, ServiceError, Services, Started, WorkerCommand};
 use foreman::worker::talks::talks_path;
 use foreman::worker::watch::{self, Config, Watcher};
+use foreman::workspace::Places;
 use foreman_core::decide::{Event, Status, Why};
+use foreman_core::snapshot::freeze;
+use foreman_core::table::FileError;
 use rusqlite::Connection;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -2188,4 +2194,179 @@ fn row_63_empty_order_left_by_a_power_loss_is_moved_aside_and_rewritten() {
     assert_eq!(moved, 1, "空的那張搬到旁邊，沒有刪");
     let order = read_order(&r.dir(job, 1)).unwrap().unwrap();
     assert_eq!(order.opened_at, Some(r.run_row(job, 1).started_at));
+}
+
+/// 一格背景做的程式格子（`fake-wait`，腳本是 w.json）。
+const WAIT1: &str = r#"title = "背景等一下"
+name = "wait1"
+format = 1
+
+[[step]]
+id = "w"
+kind = "program"
+action = "fake-wait"
+script = "w.json"
+"#;
+
+/// 開資料夾那格（碰程式碼、要專案登記過），後面一格 AI。
+const OPEN_THEN_AI: &str = r#"title = "開資料夾再叫 AI"
+name = "open-ai"
+format = 1
+
+[[step]]
+id = "open"
+kind = "program"
+action = "open-workspace"
+
+[[step]]
+id = "x"
+kind = "ai"
+prompt = "p/a.md"
+"#;
+
+/// 凍結表時 w.json 給固定內容、p/a.md 是「做一件事」。
+fn with_files(table: &str, title: &str) -> NewJob {
+    let read = |path: &str| match path {
+        "w.json" => Ok(r#"{"ms": 60000}"#.to_string()),
+        "p/a.md" => Ok("做一件事".to_string()),
+        _ => Err(FileError::Missing),
+    };
+    NewJob {
+        stream: None,
+        project: "foreman".to_string(),
+        title: title.to_string(),
+        snapshot: freeze(table, &read).unwrap().0,
+        given: BTreeMap::new(),
+        after: Vec::new(),
+        not_before: None,
+        moved_from: None,
+        by: By::Program,
+        opening: foreman::store::Opening::StartNow,
+        brief: Default::default(),
+    }
+}
+
+fn program_order(r: &Rig, job: JobId, run: u64) -> foreman::engine::program::message::ProgramOrder {
+    program_message::read_order(&r.dir(job, run))
+        .unwrap()
+        .unwrap_or_else(|| panic!("工作 {job} 執行 {run} 沒有程式格子的派工單"))
+}
+
+/// 背景做的程式格子：派工單寫成 `program-order.json`（沒有 AI 那張）、起的是 `foreman program`，跟 AI 格子一樣記借出；
+/// 結果檔 `program-result.json` 交回後照它往下走。
+#[test]
+fn row_64_background_program_step_gets_its_own_order_and_program() {
+    let mut r = rig("r64");
+    let job = r.open_new(with_files(WAIT1, "背景"));
+    r.tick();
+    let dir = r.dir(job, 1);
+    assert!(!dir.join(ORDER_FILE).exists(), "程式格子不寫 AI 的派工單");
+    let o = program_order(&r, job, 1);
+    assert_eq!((o.job, o.run, o.entry), (job, 1, 1));
+    assert_eq!(
+        (o.step_name.as_str(), o.action.as_str()),
+        ("w", "fake-wait")
+    );
+    assert_eq!(o.key, format!("{job}:w:1"));
+    let script = o.script.unwrap();
+    assert_eq!(
+        (script.path.as_str(), script.text.as_str()),
+        ("w.json", r#"{"ms": 60000}"#)
+    );
+    assert_eq!(o.beat_every_ms, Some(10_000), "回報間隔照設定");
+    assert_eq!(o.workspace, None, "不碰程式碼的動作不帶專案與資料夾");
+    assert_eq!(Some(o.started_at), Some(r.run_row(job, 1).started_at));
+    let cmd = r.sys.w().commands[0].clone();
+    assert_eq!(cmd[..2], [OsString::from("/opt/foreman"), "program".into()]);
+    assert_eq!(cmd[2], dir.clone().into_os_string(), "執行資料夾接在最後");
+    assert_eq!(
+        r.run_row(job, 1).worker.as_deref(),
+        Some(r.unit(job, 1).as_str()),
+        "跟 AI 格子一樣記借出"
+    );
+    program_message::write_finish(
+        &dir,
+        &ProgramFinish {
+            format: program_message::FORMAT,
+            run: 1,
+            outcome: ProgramOutcome::Passed {
+                facts: BTreeMap::new(),
+            },
+            report: None,
+        },
+    )
+    .unwrap();
+    r.die(job, 1);
+    r.tick();
+    assert_eq!(r.status(job), Status::Done);
+}
+
+/// 碰程式碼的動作、專案沒登記：停下，原因寫要下的兩道指令，不起程式；登記之後按再試，派工單帶專案與兩份資料夾。
+#[test]
+fn row_65_unregistered_project_stops_with_the_command_then_retry_goes_on() {
+    let mut r = rig("r65");
+    let job = r.open_new(with_files(OPEN_THEN_AI, "開資料夾"));
+    r.tick();
+    assert!(r.starts().is_empty(), "沒登記不起程式");
+    assert_eq!(
+        r.why(job),
+        format!(
+            "專案 foreman 還沒登記 repo 在哪：先跑 foreman project set foreman --path <repo 的資料夾>，再跑 foreman job retry {job} --seen <foreman job show {job} 印的版本號>"
+        )
+    );
+    let project = Project {
+        name: "foreman".to_string(),
+        path: "/srv/repo".to_string(),
+        remote: Some("https://example.com/repo.git".to_string()),
+        branch: "main".to_string(),
+        checks: None,
+    };
+    r.h.set_project(project.clone(), By::Program).unwrap();
+    let Status::WaitingYou { run: stopped, .. } = r.status(job) else {
+        panic!("應該停下等你");
+    };
+    send(&r.h, job, Event::Retry { run: stopped }, P).unwrap();
+    r.tick();
+    let Status::Running { step: 0, run } = r.status(job) else {
+        panic!("再試後應該在跑開資料夾那格：{:?}", r.status(job));
+    };
+    let o = program_order(&r, job, run);
+    let ws = o.workspace.expect("碰程式碼的動作帶專案與資料夾");
+    let places = Places::beside_work(&work_root(&r.runs));
+    assert_eq!(ws.project, project);
+    assert_eq!((ws.ai, ws.control), (places.ai(job), places.control(job)));
+    assert_eq!(ws.title, "開資料夾");
+    assert_eq!(r.starts(), vec![r.unit(job, run)]);
+}
+
+/// AI 格子的派工單：這件工作有控制程式那份（開資料夾那格做過）就改用 git 取回、帶那份的位置；
+/// 分支還沒開（計畫階段）不還原。沒有那份的照設定（預設複製）取回、不帶位置。每次派工都重看一次。
+#[test]
+fn row_66_ai_order_collects_with_git_only_when_the_control_copy_exists() {
+    let mut r = rig("r66");
+    let job = r.open(AI1);
+    r.tick();
+    let o = r.order(job, 1);
+    assert_eq!(
+        (o.collect, o.control, o.restore),
+        (CollectKind::Copy, None, false)
+    );
+    // 控制程式那份出現了（歸屬記號已經是這件的，不會被搬開），工人不見後重派。
+    let control = Places::beside_work(&work_root(&r.runs)).control(job);
+    std::fs::create_dir_all(&control).unwrap();
+    let init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&control)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    r.die(job, 1);
+    r.ticks(2);
+    let run = r.last_run(job);
+    assert_eq!(run, 2);
+    let o = r.order(job, run);
+    assert_eq!(
+        (o.collect, o.control, o.restore),
+        (CollectKind::Git, Some(control), false)
+    );
 }

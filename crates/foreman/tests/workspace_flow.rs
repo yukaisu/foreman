@@ -1,0 +1,494 @@
+//! 照一份小表整條走：開資料夾 → 計畫 → 開分支 → 實作 → 取回 → 審查 → 關卡 → 交接。
+//! 寫計畫的 AI 讀得到程式碼；計畫階段、審查、交接多留的檔不進工作分支；實作說不過再進一次時前面改的還在；
+//! 審查退回實作時，審查留下的檔在實作開始前被還原掉；使用者的 repo 從頭到尾沒被動。
+//! 另一支：資料檔重建、編號從頭算時，新工作不會接到舊工作的程式碼、控制程式那份與對話。
+//!
+//! 邊界：正式的巡查（`Engine` 裡的 `Watcher<Systemd>`）、真的使用者層 systemd、真的工人（`foreman worker`）、
+//! 真的背景程式（`foreman program`）、真的假 AI（`foreman fake-ai`）。每一格 AI 做什麼由測試決定：起工人前把派工單裡的題目
+//! 換成這一格這一次的劇本（`fake: sh …` 改檔、`fake: result …`、`fake: files …`），其餘照正式的走。
+//! 巡查由測試一輪一輪叫，用真的時間；使用者的 repo 與遠端是暫存資料夾裡造的（tests/workspace_common）。
+//! 要能用 `systemctl --user`：本機登入就有；GitHub 上由 CI 的「打開使用者層 systemd」那步打開。
+//! `watch.rs` 的還原（`restore_for`）改成一律還原，「實作說不過再進一次」那段會紅（第一段被還原掉）；一律不還原，
+//! 「審查退回實作」那段會紅（實作看得到審查的筆記）。每一格派工單帶不帶還原也逐格比。
+//! `restore_for` 第三條（標了的都已取回）只對新表開不出來的舊順序工作有差，這裡守不到（見它的註解）。
+//!
+//! 保護不到：三個動作被砍在中間（tests/workspace_crash.rs）；真的 Claude Code（之後走到合併那條線用練習 repo 驗）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod store_common;
+mod workspace_common;
+
+use foreman::cmd_job;
+use foreman::engine::Engine;
+use foreman::engine::outside::AppendLog;
+use foreman::store::read::Reader;
+use foreman::store::writer::{Handle, Writer};
+use foreman::store::{Actor, By, JobId, NewJob, Opening, Read};
+use foreman::worker::message::{Order, read_order, run_dir, write_order};
+use foreman::worker::name::Names;
+use foreman::worker::service::{ServiceError, Services, Started, Systemd, WorkerCommand};
+use foreman::worker::watch::{Config, Watcher};
+use foreman_core::decide::{Event, Status, Why};
+use foreman_core::snapshot::freeze;
+use foreman_core::table::FileError;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+use store_common::send;
+use workspace_common::{Site, fingerprint, site};
+
+const TABLE: &str = r#"title = "小表"
+name = "ws-flow"
+format = 4
+
+[facts.changed_lines]
+type = "int"
+set_by = "collect"
+
+[[step]]
+id = "open-workspace"
+kind = "program"
+action = "open-workspace"
+
+[[step]]
+id = "plan"
+kind = "ai"
+prompt = "p/a.md"
+
+[[step]]
+id = "open-branch"
+kind = "program"
+action = "open-branch"
+
+[[step]]
+id = "implement"
+kind = "ai"
+prompt = "p/a.md"
+keeps_changes = true
+on_fail = { back_to = "implement", max = 1 }
+
+[[step]]
+id = "collect"
+kind = "program"
+action = "collect-changes"
+sets = ["changed_lines"]
+on_fail = { back_to = "implement", max = 2 }
+
+[[step]]
+id = "review"
+kind = "ai"
+prompt = "p/a.md"
+on_fail = { back_to = "implement", max = 1 }
+
+[[step]]
+id = "approve"
+kind = "gate"
+title = "核准合併"
+
+[[step]]
+id = "handoff"
+kind = "ai"
+prompt = "p/a.md"
+"#;
+
+/// （格子名, 第幾次進格）→ 那一次的劇本（`fake:` 開頭的幾行）。
+type Scripts = Rc<RefCell<BTreeMap<(String, u32), String>>>;
+
+/// 起工人前把派工單的題目換成這一格這一次的劇本，其餘交給真的 systemd。程式格子的派工單不動。
+#[derive(Clone)]
+struct Scripted {
+    inner: Systemd,
+    scripts: Scripts,
+    /// 每次起的 AI 格子：（格子名, 第幾次進格, 派工單）。
+    orders: Rc<RefCell<Vec<(String, u32, Order)>>>,
+}
+
+impl Services for Scripted {
+    fn start(&self, unit: &str, cmd: &WorkerCommand) -> Result<Started, ServiceError> {
+        let dir = PathBuf::from(cmd.argv.last().unwrap());
+        if let Ok(Some(mut order)) = read_order(&dir) {
+            let key = (order.step_name.clone(), order.entry);
+            let script = self.scripts.borrow().get(&key).cloned();
+            let script = script.unwrap_or_else(|| panic!("劇本沒寫 {key:?}"));
+            order.prompt = format!("{}\n{script}\n", order.prompt);
+            write_order(&dir, &order).unwrap();
+            self.orders.borrow_mut().push((key.0, key.1, order));
+        }
+        self.inner.start(unit, cmd)
+    }
+    fn stop(&self, unit: &str) -> Result<(), ServiceError> {
+        self.inner.stop(unit)
+    }
+    fn kill(&self, unit: &str) -> Result<(), ServiceError> {
+        self.inner.kill(unit)
+    }
+    fn alive(&self, prefix: &str) -> Result<Vec<String>, ServiceError> {
+        self.inner.alive(prefix)
+    }
+    fn procs(
+        &self,
+        prefix: &str,
+    ) -> Result<BTreeMap<String, foreman::store::ProcId>, ServiceError> {
+        self.inner.procs(prefix)
+    }
+}
+
+struct Rig {
+    site: Site,
+    db: PathBuf,
+    runs: PathBuf,
+    names: Names,
+    sys: Scripted,
+    h: Handle,
+    engine: Engine<Handle, Watcher<Scripted>, AppendLog>,
+    _writer: Writer,
+}
+
+impl Rig {
+    fn new(name: &str) -> Rig {
+        let site = site(name);
+        let db = site.dir.join("db");
+        let runs = foreman::cmd_run::runs_dir(&db);
+        std::fs::create_dir_all(&runs).unwrap();
+        std::fs::create_dir_all(site.dir.join("tables")).unwrap();
+        let names = Names::new(&runs).unwrap();
+        println!("{name}：這支測試的工人名字開頭 {}", names.all_prefix());
+        let exe = env!("CARGO_BIN_EXE_foreman");
+        // 放 AI 那份的上層跟場地算的同一個（`<資料檔名>-work`），兩份資料夾都在場地裡。
+        let mut config = Config::new(
+            runs.clone(),
+            site.places.work.clone(),
+            vec![exe.into(), "worker".into()],
+            vec![exe.to_string(), "fake-ai".to_string()],
+        );
+        config.beat_every = Duration::from_millis(200);
+        let writer = Writer::open(&db, cmd_job::clock()).unwrap();
+        let h = writer.handle();
+        h.set_project(site.project(), By::Program).unwrap();
+        let sys = Scripted {
+            inner: Systemd::default(),
+            scripts: Rc::default(),
+            orders: Rc::default(),
+        };
+        let watcher =
+            Watcher::new(h.clone(), Reader::open(&db).unwrap(), sys.clone(), config).unwrap();
+        let engine = Engine::new(
+            h.clone(),
+            Reader::open(&db).unwrap(),
+            watcher,
+            AppendLog::new(site.dir.join("outside.log")),
+            site.dir.join("tables"),
+        );
+        Rig {
+            site,
+            db,
+            runs,
+            names,
+            sys,
+            h,
+            engine,
+            _writer: writer,
+        }
+    }
+
+    fn script(&self, step: &str, entry: u32, lines: &[&str]) {
+        self.sys
+            .scripts
+            .borrow_mut()
+            .insert((step.to_string(), entry), lines.join("\n"));
+    }
+
+    fn open(&self) -> JobId {
+        let read = |path: &str| match path {
+            "p/a.md" => Ok("照下面做。\n".to_string()),
+            _ => Err(FileError::Missing),
+        };
+        let new = NewJob {
+            stream: None,
+            project: "demo".to_string(),
+            title: "示範工作".to_string(),
+            snapshot: freeze(TABLE, &read).unwrap().0,
+            given: BTreeMap::new(),
+            after: Vec::new(),
+            not_before: None,
+            moved_from: None,
+            by: By::Program,
+            opening: Opening::StartNow,
+            brief: Default::default(),
+        };
+        self.h.open_job(new).unwrap()
+    }
+
+    fn status(&self, job: JobId) -> Status {
+        match Reader::open(&self.db).unwrap().job(job).unwrap() {
+            Some(Read::Ok(r)) => r.row.job.status,
+            other => panic!("工作 {job} 讀不出來：{other:?}"),
+        }
+    }
+
+    /// 一輪一輪巡到停下等你或做完。
+    fn until_it_stops(&mut self, job: JobId) -> Status {
+        let began = Instant::now();
+        loop {
+            let s = self.status(job);
+            if !matches!(s, Status::Running { .. }) {
+                return s;
+            }
+            assert!(
+                began.elapsed() < Duration::from_secs(90),
+                "90 秒還沒停：{s:?}\n巡查最近的錯：{:?}",
+                self.engine.hand().last().errors
+            );
+            let report = self.engine.tick(cmd_job::now()).unwrap();
+            assert!(report.errors.is_empty(), "{:?}", report.errors);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn approve(&self, job: JobId) {
+        let Status::WaitingYou { run, .. } = self.status(job) else {
+            panic!("沒在等你：{:?}", self.status(job));
+        };
+        let seen = match Reader::open(&self.db).unwrap().job(job).unwrap() {
+            Some(Read::Ok(r)) => r.row.version,
+            other => panic!("{other:?}"),
+        };
+        send(&self.h, job, Event::Approve { run }, Actor::Cli { seen }).unwrap();
+    }
+
+    /// 每次起 AI 格子的（格子名, 第幾次進格），照順序。
+    fn asked(&self) -> Vec<(String, u32)> {
+        (self.sys.orders.borrow().iter())
+            .map(|(s, e, _)| (s.clone(), *e))
+            .collect()
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        if let Ok(units) = self.sys.inner.alive(&self.names.all_prefix()) {
+            for unit in units {
+                let _ = self.sys.inner.kill(&unit);
+            }
+        }
+    }
+}
+
+/// AI 交的改檔清單（`fake: files`）。
+fn files(list: &[(&str, &str)]) -> String {
+    let rows: Vec<String> = list
+        .iter()
+        .map(|(p, c)| format!(r#"{{"path":"{p}","change":"{c}"}}"#))
+        .collect();
+    format!(
+        r#"fake: files {{"did":"照題目做了","files":[{}]}}"#,
+        rows.join(",")
+    )
+}
+
+/// 在 AI 那份看某個檔在不在，結果記到測試看得到的地方（AI 那份之外的絕對路徑）。
+fn note_if(file: &str, record: &Path) -> String {
+    format!(
+        "fake: sh if [ -e {file} ]; then echo 有; else echo 沒有; fi >> {}",
+        record.display()
+    )
+}
+
+#[test]
+fn the_whole_small_table_keeps_only_the_implementation() {
+    let mut rig = Rig::new("flow");
+    let user_before = fingerprint(&rig.site.user);
+    let seen = rig.site.dir.join("seen.txt");
+    // 計畫：讀得到程式碼，留一份草稿。
+    rig.script(
+        "plan",
+        1,
+        &[
+            &note_if("src/lib.rs", &seen),
+            "fake: sh echo 草稿 > draft.md",
+            &files(&[("draft.md", "added")]),
+        ],
+    );
+    // 實作第 1 次：改到一半說不過（on_fail 退回自己，第 2 次進格）。計畫的草稿要已經不在。
+    rig.script(
+        "implement",
+        1,
+        &[
+            &note_if("draft.md", &seen),
+            "fake: sh echo 第一段 > code.txt",
+            "fake: result failed 測試沒過",
+        ],
+    );
+    // 實作第 2 次：前面改的還在，接著寫完。
+    rig.script(
+        "implement",
+        2,
+        &[
+            &note_if("code.txt", &seen),
+            "fake: sh echo 第二段 >> code.txt",
+            &files(&[("code.txt", "modified")]),
+        ],
+    );
+    // 審查第 1 次：留一個筆記檔、退回實作。
+    rig.script(
+        "review",
+        1,
+        &[
+            "fake: sh echo 筆記 > review-note.md",
+            &files(&[("review-note.md", "added")]),
+            "fake: result failed 要改一處",
+        ],
+    );
+    // 實作第 3 次：審查的筆記要已經被還原掉，取回過的還在。
+    rig.script(
+        "implement",
+        3,
+        &[
+            &note_if("review-note.md", &seen),
+            &note_if("code.txt", &seen),
+            "fake: sh echo 第三段 >> code.txt",
+            &files(&[("code.txt", "modified")]),
+        ],
+    );
+    rig.script(
+        "review",
+        2,
+        &[
+            "fake: sh echo 筆記二 > review-note.md",
+            &files(&[("review-note.md", "added")]),
+        ],
+    );
+    // 交接：審查的筆記被還原掉；自己多留一個檔，收尾照樣走完。
+    rig.script(
+        "handoff",
+        1,
+        &[
+            &note_if("review-note.md", &seen),
+            "fake: sh echo 交接 > handoff-extra.md",
+            &files(&[("handoff-extra.md", "added")]),
+        ],
+    );
+    let job = rig.open();
+    let stopped = rig.until_it_stops(job);
+    assert!(
+        matches!(stopped, Status::WaitingYou { why: Why::Gate, .. }),
+        "該停在核准合併：{stopped:?}"
+    );
+    rig.approve(job);
+    assert_eq!(rig.until_it_stops(job), Status::Done);
+
+    let to = |s: &str, e: u32| (s.to_string(), e);
+    assert_eq!(
+        rig.asked(),
+        [
+            to("plan", 1),
+            to("implement", 1),
+            to("implement", 2),
+            to("review", 1),
+            to("implement", 3),
+            to("review", 2),
+            to("handoff", 1),
+        ]
+    );
+    // 看到的依序是：計畫讀到程式碼、實作 1 沒看到草稿、實作 2 看到第一段、實作 3 沒看到筆記但看到程式、交接沒看到筆記。
+    let seen_text = std::fs::read_to_string(&seen).unwrap();
+    assert_eq!(
+        seen_text.lines().collect::<Vec<_>>(),
+        ["有", "沒有", "有", "沒有", "有", "沒有"],
+        "AI 每次看到的"
+    );
+    // 工作分支：只有實作的改動，兩次取回兩顆提交。
+    let branch = rig.site.branch_files(job);
+    assert_eq!(branch["code.txt"].1, "第一段\n第二段\n第三段\n");
+    for left in ["draft.md", "review-note.md", "handoff-extra.md"] {
+        assert!(!branch.contains_key(left), "{left} 不該進工作分支");
+    }
+    assert_eq!(rig.site.commits(job), 2);
+    assert_eq!(
+        fingerprint(&rig.site.user),
+        user_before,
+        "使用者的 repo 被動到了"
+    );
+    // 用 git 取回時不複製檔（內容已經在控制程式那份的 git 裡）。
+    let implement_runs: Vec<u64> = (rig.sys.orders.borrow().iter())
+        .filter(|(s, _, _)| s == "implement")
+        .map(|(_, _, o)| o.run)
+        .collect();
+    for run in implement_runs {
+        assert!(!run_dir(&rig.runs, job, run).join("changes").exists());
+    }
+    // 計畫那格開始時還沒開分支：不還原（示意圖被退回時上一版的原始檔還在）。上一格標了改的檔要留（實作再進、審查）不還原；
+    // 上一格是不留改動的、留改動的都取回過了（實作第 1、3 次、交接）才還原。
+    let restore: Vec<(String, u32, bool)> = (rig.sys.orders.borrow().iter())
+        .map(|(s, e, o)| (s.clone(), *e, o.restore))
+        .collect();
+    assert_eq!(
+        restore,
+        [
+            ("plan".to_string(), 1, false),
+            ("implement".to_string(), 1, true),
+            ("implement".to_string(), 2, false),
+            ("review".to_string(), 1, false),
+            ("implement".to_string(), 3, true),
+            ("review".to_string(), 2, false),
+            ("handoff".to_string(), 1, true),
+        ]
+    );
+}
+
+#[test]
+fn a_rebuilt_database_does_not_hand_old_code_or_talks_to_job_1() {
+    let mut rig = Rig::new("rebuilt");
+    // 重建資料檔前，工作 1 留下的：AI 那份（有一個舊檔）、歸屬記號（建立時間對不上）、控制程式那份、對話編號紀錄檔。
+    let ai = rig.site.ai(1);
+    std::fs::create_dir_all(&ai).unwrap();
+    std::fs::write(ai.join("old.txt"), "舊工作的\n").unwrap();
+    std::fs::write(
+        rig.site.places.work.join("j1.owner"),
+        r#"{"format":1,"created_at":1}"#,
+    )
+    .unwrap();
+    let control = rig.site.control(1);
+    std::fs::create_dir_all(control.join(".git")).unwrap();
+    std::fs::write(control.join("old-control.txt"), "舊的\n").unwrap();
+    std::fs::write(
+        rig.runs.join("j1-talks.json"),
+        r#"{"format":1,"talks":{"plan":"old-talk-id","plan-1":"old-talk-id"}}"#,
+    )
+    .unwrap();
+    rig.script(
+        "plan",
+        1,
+        &[
+            "fake: sh test -e old.txt && echo 看到舊檔 > ../leak.txt",
+            &files(&[]),
+            "fake: result failed 停在這裡就好",
+        ],
+    );
+    let job = rig.open();
+    assert_eq!(job, 1);
+    rig.until_it_stops(job);
+    assert_eq!(rig.asked(), [("plan".to_string(), 1)]);
+    let order = &rig.sys.orders.borrow()[0].2;
+    let text = serde_json::to_string(order).unwrap();
+    assert!(!text.contains("old-talk-id"), "新工作接到舊對話：{text}");
+    assert!(
+        !rig.site.places.work.join("leak.txt").exists(),
+        "新工作看到舊工作的檔"
+    );
+    assert!(!rig.site.ai(1).join("old.txt").exists());
+    assert!(
+        rig.site.ai(1).join("src/lib.rs").exists(),
+        "新工作要拿到使用者 repo 的程式碼"
+    );
+    assert!(!rig.site.control(1).join("old-control.txt").exists());
+    // 舊的搬到旁邊，不刪。
+    let moved: Vec<String> = std::fs::read_dir(&rig.site.places.repos)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("j1."))
+        .collect();
+    assert!(!moved.is_empty(), "舊的控制程式那份該搬到旁邊：{moved:?}");
+}

@@ -1,0 +1,87 @@
+//! `foreman program <執行資料夾>`：背景做一格程式動作的那支程式（動作名單標 `background` 的）。控制程式起它的方式、
+//! 看它的方式跟起工人一樣（`worker/watch.rs` 的 `start_worker`）：期限、回報、被砍掉重開接得回。
+//!
+//! 讀 `program-order.json` → 每隔一段時間（派工單沒寫是 10 秒）整檔換掉 `beat.json`（跟工人同一種回報）→
+//! 照 `engine::program::BACKGROUND` 挑函式做 → 寫 `program-result.json`。結果已經在就不做（同一次執行被重起）。
+//! 做到一半出錯寫「沒做完」，工作停下等你；被砍掉不寫結果，控制程式判「工人不見了」換執行編號重派，
+//! 那個動作自己認得做到哪（見各動作的檔頭）。
+
+use crate::engine::program::message::{
+    FORMAT, ProgramFinish, ProgramOutcome, RESULT_FILE, read_order, write_finish,
+};
+use crate::engine::program::run_background;
+use crate::worker::message::{Beat, FORMAT as BEAT_FORMAT, read_beat, write_beat};
+use crate::worker::run::now_ms;
+use crate::worker::{EXIT_OK, EXIT_WRITE_FAILED};
+use std::path::Path;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
+
+/// 回報間隔的預設與下限。
+const BEAT_EVERY: Duration = Duration::from_secs(10);
+const MIN_BEAT: Duration = Duration::from_millis(10);
+
+pub fn main(dir: &Path) -> u8 {
+    if dir.join(RESULT_FILE).exists() {
+        return EXIT_OK;
+    }
+    let order = match read_order(dir) {
+        Ok(Some(o)) => o,
+        Ok(None) => return finish(dir, 0, broken("派工單讀不懂：沒有 program-order.json")),
+        Err(e) => return finish(dir, 0, broken(&format!("派工單讀不懂：{e}"))),
+    };
+    let every = order
+        .beat_every_ms
+        .map_or(BEAT_EVERY, Duration::from_millis)
+        .max(MIN_BEAT);
+    let (stop_tx, stop_rx) = mpsc::channel::<()>();
+    let beat_dir = dir.to_path_buf();
+    let beats = std::thread::spawn(move || {
+        // 次數接著資料夾裡舊的回報往下數（同一次執行被重起時次數不倒退，控制程式靠「次數變大」判有新回報）。
+        let mut seq = read_beat(&beat_dir).ok().flatten().map_or(0, |b| b.seq);
+        loop {
+            seq += 1;
+            let beat = Beat {
+                format: BEAT_FORMAT,
+                seq,
+                at: now_ms(),
+                ai_alive: true,
+                last_output_at: None,
+                account: None,
+            };
+            // 寫不進去：這一次跳過，下一次再寫。
+            let _ = write_beat(&beat_dir, &beat);
+            match stop_rx.recv_timeout(every) {
+                Err(RecvTimeoutError::Timeout) => {}
+                Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    });
+    let outcome = run_background(&order, &mut |_| Ok(()));
+    let _ = stop_tx.send(());
+    let _ = beats.join();
+    finish(dir, order.run, outcome)
+}
+
+fn broken(reason: &str) -> ProgramOutcome {
+    ProgramOutcome::Broken {
+        reason: reason.to_string(),
+    }
+}
+
+/// 寫結果。寫不進去回 1：控制程式看到的是「不在了、沒有結果」，會重派。
+fn finish(dir: &Path, run: u64, outcome: ProgramOutcome) -> u8 {
+    let result = ProgramFinish {
+        format: FORMAT,
+        run,
+        outcome,
+        report: None,
+    };
+    match write_finish(dir, &result) {
+        Ok(()) => EXIT_OK,
+        Err(e) => {
+            eprintln!("結果寫不進 {}：{e}", dir.display());
+            EXIT_WRITE_FAILED
+        }
+    }
+}
