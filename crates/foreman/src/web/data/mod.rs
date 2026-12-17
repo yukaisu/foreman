@@ -22,6 +22,7 @@ mod upgrade;
 pub use extra::LABELS;
 pub use files::mockup_dir;
 pub use job::seen;
+pub use upgrade::RevisionNow;
 
 use crate::store::read::Reader;
 use crate::store::snap::{Head, Side, Snap};
@@ -143,6 +144,14 @@ pub fn for_press(reader: &Reader, id: JobId) -> Result<Option<(Read, Side)>, Sto
         let side = s.sides(&[id])?.remove(&id).unwrap_or_default();
         Ok(Some((read, side)))
     })
+}
+
+/// 按改版報告的按鈕前讀那份改版工作（同一次讀）：不是改版工作回 `None`，讀不出來回 `Some(Err(原文))`。
+pub fn revision_for_press(
+    reader: &Reader,
+    id: JobId,
+) -> Result<Option<Result<RevisionNow, String>>, StoreError> {
+    reader.one_read(|s| upgrade::revision_now(s, id))
 }
 
 /// 一件工作在整包裡那一筆（按鈕成功後回給畫面換掉那一列）；沒有這件回 `None`。

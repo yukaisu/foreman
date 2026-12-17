@@ -269,6 +269,11 @@ impl World {
         }
     }
 
+    /// 起網頁後端要的那支寫入的執行緒。
+    pub fn writer(&self) -> &Writer {
+        &self._writer
+    }
+
     /// 之後發生的事都在 `NOW` 前 `minutes` 分鐘。
     pub fn at(&self, minutes: i64) {
         self.clock.store(ago(minutes), Ordering::SeqCst);
@@ -995,7 +1000,7 @@ impl World {
 
     /// 改版：一張表發布第 2 版，改版工作停在先看那關（一件換新版接著走、一件退回重寫、一件拿不準、
     /// 一件存的狀態讀不出來被跳過）；另有一則沒看過、一則看過的系統通知。
-    fn upgrading(&mut self) {
+    pub fn upgrading(&mut self) {
         self.at(500);
         self.publish(snapshot_of(TWEAK, "做一件事"));
         let mut olds = Vec::new();

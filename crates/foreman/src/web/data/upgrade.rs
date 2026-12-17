@@ -41,6 +41,34 @@ fn at_look(r: &Readable) -> bool {
     }
 }
 
+/// 按改版報告的按鈕時讀到的那份：改版工作的修改次數、停不停在先看那關（停著時帶那次執行的編號）、
+/// 還有幾件拿不準沒選。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevisionNow {
+    pub version: i64,
+    pub look_run: Option<u64>,
+    pub undecided: i64,
+}
+
+/// 第 `id` 份改版報告現在的樣子；不是改版工作、沒有這件回 `None`，讀不出來回 `Some(Err(原文))`。
+pub fn revision_now(
+    s: &Snap,
+    id: JobId,
+) -> Result<Option<Result<RevisionNow, String>>, StoreError> {
+    if s.upgrade(id)?.is_none() {
+        return Ok(None);
+    }
+    Ok(match s.job(id)? {
+        None => None,
+        Some(Read::Unreadable(u)) => Some(Err(u.error.to_string())),
+        Some(Read::Ok(r)) => Some(Ok(RevisionNow {
+            version: r.row.version,
+            look_run: at_look(&r).then(|| r.row.job.status.run()).flatten(),
+            undecided: s.undecided(id)?,
+        })),
+    })
+}
+
 /// 整包裡停在先看那關的改版工作（讀到的樣子, 改版紀錄），照編號排。
 pub fn looking<'a>(
     s: &Snap,

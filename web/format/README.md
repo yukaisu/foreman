@@ -569,11 +569,11 @@
 | B58 改方向 | `direction_change` | 難 | 否 | — | 加一 | `{direction}` | `{text}` | 有 |
 | B59 補資料 | `fact_give` | 難 | 否 | 數字格只收整數，不合回做不了 | 加一 | `{fact}` | `{value}` | 有 |
 | B60 照樣做完剩下的 | `children_go_on` | 難 | 否 | — | 加一 | — | — | 有 |
-| B61 判錯了，退回 | `upgrade_keep_old` | 難 | 否 | 核准前單獨把一件留在舊版也是它 | — | `{revision, version}` | `{job}` | 等改版報告的按鈕接上 |
-| B62 照這樣換 | `upgrade_apply` | 難 | 否 | — | — | `{revision, version}` | — | 等改版報告的按鈕接上 |
+| B61 判錯了，退回 | `upgrade_keep_old` | 難 | 否 | 核准前單獨把一件留在舊版也是它 | — | `{revision, version}` | `{job}` | 有 |
+| B62 照這樣換 | `upgrade_apply` | 難 | 否 | 還有拿不準的沒選時不收（回 `not_now`），跟面板畫成按不動同一條 | — | `{revision, version}` | — | 有 |
 | B63 開始寫程式 | `job_start` | 難 | 否 | — | 加一 | — | — | 有 |
 | B66 復原（併進） | `job_merge_undo` | 可 | 否 | 規格沒寫；只在併進後 10 秒內有 | 加一 | — | — | 有 |
-| B67 拿不準時的做法 | `upgrade_pick` | 可 | 否 | 〔照這樣換〕之前同一排改選 | — | `{revision, version}` | `{job, choice}` | 等改版報告的按鈕接上；指令 `foreman upgrade pick` 已有（存的是做法的 `key`） |
+| B67 拿不準時的做法 | `upgrade_pick` | 可 | 否 | 〔照這樣換〕之前同一排改選 | — | `{revision, version}` | `{job, choice}` | 有；指令 `foreman upgrade pick` 也能選（存的是做法的 `key`） |
 | B68 週規劃（規格沒編號，格式先編） | `week_plan_open` | 可 | 否 | B40 先存著 | — | — | — | 有 |
 | B69 週回顧（規格沒編號，格式先編） | `week_review_open` | 規格沒定 | 否 | 回顧中只有〔收工〕離得開 | — | — | — | 有 |
 | B70 退回重寫（規格沒編號，格式先編） | `plan_return` | 難 | 是 | — | 加一 | `{plan, review}` | `{reason}` | 有 |

@@ -7,10 +7,14 @@
 //! 版本號與比對值在同一筆交易再比一次 → 回應（reply.rs）：成功回這件的新樣子
 //! ```
 //!
-//! 每次送出結束印一行：「網頁：B14 plan_approve 工作 12 第 7 版 → 成功（第 8 版）12ms」。
+//! 沒有所屬工作的那幾顆（改版報告、系統通知，送出時 `job` 是 null）在找處理表之前先分出去（`outer.rs`）。
+//!
+//! 每次送出結束印一行：「網頁：B14 plan_approve 工作 12 第 7 版 → 成功（第 8 版）12ms」；
+//! 沒有所屬工作的印「B62 upgrade_apply 改版報告 41 第 7 版」「B27 notice_seen 回報 5」。
 //! 刻意不處理：寫入失敗不重送（格式寫「不自動重送」），直接回畫面。
 
 pub mod dedupe;
+pub mod outer;
 pub mod reply;
 pub mod table;
 
@@ -76,10 +80,26 @@ pub(super) async fn handle(app: &Arc<App>, all: Value) -> Response {
     super::reply(code, body)
 }
 
-/// 摘要行開頭：「B14 plan_approve 工作 12 第 7 版」。
+/// 摘要行開頭：「B14 plan_approve 工作 12 第 7 版」；改版報告「B62 upgrade_apply 改版報告 41 第 7 版」、
+/// 系統通知「B27 notice_seen 回報 5」。
 fn label(all: &Value) -> String {
     let s = |k: &str| all[k].as_str().unwrap_or("?").to_string();
-    let n = |k: &str| all[k].as_i64().map_or("?".to_string(), |v| v.to_string());
+    let n = |v: &Value| v.as_i64().map_or("?".to_string(), |v| v.to_string());
+    let check = &all["check"];
+    if let Some(o) = outer::find(&s("button"), &s("action")) {
+        return if o.check_fields.contains(&"revision") {
+            format!(
+                "{} {} 改版報告 {} 第 {} 版",
+                o.button,
+                o.action,
+                n(&check["revision"]),
+                n(&check["version"])
+            )
+        } else {
+            format!("{} {} 回報 {}", o.button, o.action, n(&check["report"]))
+        };
+    }
+    let n = |k: &str| n(&all[k]);
     format!(
         "{} {} 工作 {} 第 {} 版",
         s("button"),
@@ -104,24 +124,28 @@ pub fn once_gated(
     now: Millis,
 ) -> (Value, Option<Option<i64>>) {
     match press(db, handle, gate, all, now) {
-        Ok((reply, version)) => (reply, Some(Some(version))),
+        Ok((reply, version)) => (reply, Some(version)),
         Err(reply) => (reply, None),
     }
 }
 
 /// 照順序：找那一列 → 讀這一件 → 比版本號 → 判斷 → 比對值 → 寫入 → 讀回這一件。
-/// 成功回（回應, 寫完後的版本號）。
+/// 成功回（回應, 寫完後的版本號；系統通知沒有）。
 fn press(
     db: &Path,
     h: &Handle,
     gate: &Gate,
     all: &Value,
     now: Millis,
-) -> Result<(Value, i64), Value> {
+) -> Result<(Value, Option<i64>), Value> {
     let (button, action) = (
         all["button"].as_str().unwrap_or_default(),
         all["action"].as_str().unwrap_or_default(),
     );
+    // 沒有所屬工作的四個動作先分出去，不碰工作那張處理表。
+    if let Some(o) = outer::find(button, action) {
+        return outer::press(db, h, o, all);
+    }
     let row = match table::find(button, action) {
         Some(row) => row,
         None if table::ROWS.iter().any(|r| r.button == button) => {
@@ -199,12 +223,12 @@ fn back(
     version: i64,
     now: Millis,
     gate: &Gate,
-) -> Result<(Value, i64), Value> {
+) -> Result<(Value, Option<i64>), Value> {
     let one = data::one_job(reader, job, now, gate).unwrap_or_else(|e| {
         say(&format!("網頁：工作 {job} 寫成功了，讀回來時出錯：{e}"));
         None
     });
-    Ok((reply::ok(one.unwrap_or(Value::Null)), version))
+    Ok((reply::ok(one.unwrap_or(Value::Null)), Some(version)))
 }
 
 fn refuse(why: Why) -> Value {
