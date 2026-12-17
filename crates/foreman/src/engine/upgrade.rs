@@ -8,7 +8,7 @@
 //!   否則列出用舊版、還沒結束的工作（試用版的不算；補判只列 `again_targets` 那幾件），AI 在跑的記成 running、
 //!   不給判（等它停下由補判再判一輪，見 `store/apply.rs` 的 `apply_items`；補判自己列到在跑的照舊版）；
 //!   寫 `upgrade/input.md`（補判的每件多一行上一輪判了什麼）。被砍重做時，已經記過的那幾件照原樣用（不重列），
-//!   題目檔重寫。
+//!   題目檔重寫。存的狀態讀不出來的不判、不換，記進 `upgrades.skipped`（報告、通知、指令三處列出）。
 //! - check：先找這次進格已經搬開的答案檔 `upgrade/used/answer-<第幾次進格>.json`，沒有才把 `upgrade/answer.json`
 //!   改名搬過去再讀：被砍重做讀同一份、不白退一次；重判時 AI 沒寫新檔就是沒交，不會讀到上一輪的。
 //!   「第二次不過」只數最後一次在關卡被退回之後的進格（從歷史讀）。
@@ -20,7 +20,7 @@
 use super::outside::Outside;
 use super::{Engine, Hand, Outcome, Store, outcome_of};
 use crate::store::{
-    AGAIN_WAIT, CheckResult, ItemRow, ItemVerdict, JobId, Millis, NewItem, Read, Readable,
+    AGAIN_WAIT, CheckResult, ItemRow, ItemVerdict, JobId, Millis, NewItem, Read, Readable, Skipped,
     StoreError, UpgradeRow, UpgradeWrite,
 };
 use crate::worker::watch::claim_work;
@@ -176,6 +176,7 @@ fn list<S: Store, H: Hand, O: Outside>(
             job,
             run,
             items: Vec::new(),
+            skipped: Vec::new(),
             preview: false,
             summary: Some(format!(
                 "第 {} 版已經被第 {current} 版取代，交給後面那件改版",
@@ -195,15 +196,31 @@ fn list<S: Store, H: Hand, O: Outside>(
     } else {
         "補判列出時又在跑，照舊版"
     };
+    // 讀不出來的不給 AI 判、不換，記進報告（`upgrades.skipped`）；修好後下次改版再判，不另開補判。
+    // 補判只記要再判的那幾件裡讀不出來的：別的讀不出來的件已經在原本那件的報告裡。
+    let mut skipped = Vec::new();
     let items = if existing.is_empty() {
         let keep: Vec<i64> = std::iter::once(up.to).chain(trial).collect();
         let mut items = Vec::new();
         for (v, read) in db(e.reader.old_unfinished(&up.table, &keep))? {
-            // 讀不出來的不給 AI 判（報告列在讀不出來那邊）。
-            let Read::Ok(x) = read else { continue };
-            if only.as_ref().is_some_and(|o| !o.contains(&x.row.id)) {
+            let id = match &read {
+                Read::Ok(x) => x.row.id,
+                Read::Unreadable(u) => u.id,
+            };
+            if only.as_ref().is_some_and(|o| !o.contains(&id)) {
                 continue;
             }
+            let x = match read {
+                Read::Ok(x) => x,
+                Read::Unreadable(u) => {
+                    skipped.push(Skipped {
+                        job: u.id,
+                        title: u.title,
+                        raw: u.error.to_string(),
+                    });
+                    continue;
+                }
+            };
             let old = version(e, &up.table, v)?;
             let running = busy(&x.row.job.status);
             items.push(NewItem {
@@ -246,10 +263,12 @@ fn list<S: Store, H: Hand, O: Outside>(
         Some(_) => up.preview.unwrap_or(false),
         None => db(e.reader.upgrades_seen(job))? < 3,
     };
+    // 被砍重做走「已經記過的照原樣用」那條路時 `skipped` 是空的：寫入那邊記過就不蓋。
     Ok(UpgradeWrite::List {
         job,
         run,
         items,
+        skipped,
         preview,
         summary: None,
         judge,

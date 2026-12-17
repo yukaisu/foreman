@@ -34,6 +34,8 @@ set_by = "collect"    # collect 那一格的 sets 要列出 changed_lines，兩�
 [[step]]
 id = "open-workspace"
 kind = "program"
+label = "開資料夾"              # 選填（格式 4 起）。給人看的格子名，改版報告寫「舊版在『開資料夾』」；
+                                # 沒寫的話關卡用 title、其他格用 id
 action = "open-workspace"       # program 必填。程式動作的名字，只能從程式內建的名單裡挑；
                                 # 名單在 crates/foreman-core/src/actions.rs。
                                 # 開這件工作的兩份資料夾（照最新的主分支），寫計畫、審計畫的 AI 才讀得到程式碼
@@ -41,12 +43,14 @@ action = "open-workspace"       # program 必填。程式動作的名字，只�
 [[step]]
 id = "confirm"
 kind = "ai"
+label = "確認方向"
 prompt = "prompts/confirm.md"   # ai 必填。提示詞檔（文字檔），路徑相對於這份表所在的資料夾；不能是絕對路徑或含 ..，也不能是指到資料夾外面的連結
 gives = ["direction"]           # 選填。這一格要交的文字，存進資料檔；方向確認。要一起交哪幾句短句由程式照種類定
 
 [[step]]
 id = "check-direction-words"
 kind = "program"
+label = "查方向的用詞"
 action = "check-words"          # 查上一格交的有沒有沒人看得懂的詞；沒過就退回請 AI 重寫，給網頁的只有查過的那一版
 script = "style/jargon.txt"     # 詞表
 reads = ["confirm"]             # 查哪一格交的
@@ -61,6 +65,7 @@ reject_to = "confirm"           # 選填。你退回並附意見時回到前面�
 [[step]]
 id = "mockup"
 kind = "ai"
+label = "畫示意圖"
 prompt = "prompts/mockup.md"
 gives = ["mockup"]              # 示意圖，交的是 PNG 圖檔
 # 每條條件是 { fact, op, value }：fact 是上面宣告過的事實；
@@ -78,6 +83,7 @@ reject_to = "mockup"
 [[step]]
 id = "plan"
 kind = "ai"
+label = "寫計畫"
 prompt = "prompts/plan.md"
 model = "opus"                  # 選填。用哪個模型，原樣交給啟動 AI 的那一塊；不寫用預設
 gives = ["plan"]
@@ -86,6 +92,7 @@ reads = ["confirm"]             # 選填。題目附上前面哪幾格最近交�
 [[step]]
 id = "check-plan-words"
 kind = "program"
+label = "查計畫的用詞"
 action = "check-words"
 script = "style/jargon.txt"
 reads = ["plan"]
@@ -94,6 +101,7 @@ on_fail = { back_to = "plan", max = 2 }
 [[step]]
 id = "plan-review"
 kind = "ai"
+label = "審計畫"
 prompt = "prompts/plan-review.md"
 conversation = "plan-reviewer"  # 選填。對話的名字：同名的格子接同一段對話，不寫就是這一格自己一段。
                                 # 審查的格子取一個別人沒用的名字，就是「另一個 AI、不帶寫計畫那位的脈絡」
@@ -114,11 +122,13 @@ reject_to = "plan"
 [[step]]
 id = "open-branch"
 kind = "program"
+label = "開分支"
 action = "open-branch"          # AI 那份換成最新的主分支、開工作分支：計畫階段留下的檔不會混進實作
 
 [[step]]
 id = "implement"
 kind = "ai"
+label = "實作"
 prompt = "prompts/implement.md"
 timeout_min = 120               # 選填（ai、program）。這一格最多跑幾分鐘（1 以上）；超過算沒做完，停下等你
 reads = ["plan", "plan-review"]
@@ -128,6 +138,7 @@ keeps_changes = true            # 選填。這一格改的檔要留下來、算�
 [[step]]
 id = "collect"
 kind = "program"
+label = "收回改動"
 action = "collect-changes"      # keeps_changes 的格子緊接著要取回（不帶 when）；前面要有開分支那格
 sets = ["changed_lines"]        # 選填。這一格會算出哪些事實；每個都要在上面宣告成 set_by 這一格
 on_fail = { back_to = "implement", max = 2 }   # 有搬不了的檔（太大、特殊檔）退給 AI 處理，兩次還不行停下等你
@@ -135,6 +146,7 @@ on_fail = { back_to = "implement", max = 2 }   # 有搬不了的檔（太大、�
 [[step]]
 id = "checks"
 kind = "program"
+label = "跑檢查"
 action = "run-checks"
 script = "checks/run.sh"        # 選填。這個動作要跑的檢查腳本檔，路徑規則同 prompt
 timeout_min = 30
@@ -143,16 +155,19 @@ on_fail = { back_to = "implement", max = 5 }
 [[step]]
 id = "push"
 kind = "program"
+label = "推上去"
 action = "push-branch"
 
 [[step]]
 id = "open-pr"
 kind = "program"
+label = "開 PR"
 action = "open-pr"
 
 [[step]]
 id = "code-review"
 kind = "ai"
+label = "審程式"
 prompt = "prompts/code-review.md"
 conversation = "code-reviewer"
 reads = ["implement"]
@@ -163,6 +178,7 @@ on_fail = { back_to = "implement", max = 3 }
 [[step]]
 id = "wait-ci"
 kind = "program"
+label = "等自動檢查"
 action = "wait-ci"
 timeout_min = 30
 on_fail = { back_to = "implement", max = 3 }
@@ -175,6 +191,7 @@ title = "合併"
 [[step]]
 id = "merge"
 kind = "program"
+label = "合併"
 action = "merge"
 # 你按合併之後 PR 又多了改動：先等新那一版的 CI，再停下等你重按（合併不吃退回次數的情況見 README「合併」）。
 on_fail = { back_to = "wait-ci", max = 3 }
@@ -182,6 +199,7 @@ on_fail = { back_to = "wait-ci", max = 3 }
 [[step]]
 id = "handoff"
 kind = "ai"
+label = "交接"
 prompt = "prompts/handoff.md"
 reads = ["plan", "implement"]
 gives = ["handoff"]
@@ -189,4 +207,5 @@ gives = ["handoff"]
 [[step]]
 id = "cleanup"
 kind = "program"
+label = "收尾"
 action = "cleanup"

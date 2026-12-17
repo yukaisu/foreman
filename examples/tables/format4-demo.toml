@@ -14,6 +14,8 @@ action = "open-workspace"       # 開這件工作的兩份資料夾，寫計畫�
 [[step]]
 id = "plan"
 kind = "ai"
+label = "寫計畫"              # 選填，每種格子都能寫。給人看的格子名，改版報告與通知用它；
+                             # 沒寫的話關卡用 title、其他格用 id
 prompt = "prompts/plan.md"
 gives = ["plan", "mockup"]   # 選填，只有 ai 能寫。這一格要交哪幾種：direction（方向確認）、plan（計畫）、
                              # review（審查）、pr（PR 說明）、handoff（交接），或 mockup（示意圖，交的是圖檔）

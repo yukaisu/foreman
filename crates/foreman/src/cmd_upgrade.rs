@@ -566,12 +566,17 @@ fn show(ctx: &Ctx, reader: &Reader, job: i64) -> Result<Result<Vec<String>, Stri
             i.outcome == ITEM_OUTCOMES[0]
                 && i.verdict.as_deref() == Some(Verdict::Unsure.as_str())
                 && i.picked.is_none()
+                && !i.kept_by_you
         })
         .count();
     if at_look && open > 0 {
         out.push(format!(
             "還有 {open} 件拿不準沒選：直接核准的話，沒選的照舊版做完"
         ));
+    }
+    // list 那格跳過的：存的狀態讀不出來，這次不判、不換，修好後下次改版再判。
+    for k in &up.skipped {
+        out.push(format!("  工作 {} 讀不出來，這次跳過：{}", k.job, k.raw));
     }
     let unregistered = reader.unregistered(&up.table)?;
     if unregistered > 0 {
@@ -667,12 +672,19 @@ fn item_lines(
         Some(id) if o == applied => reader.undone(id)?,
         _ => None,
     };
+    // 核准前你按〔判錯了，退回〕留在舊版的（網頁 B61）：核准時不換，換完記成照舊做完。
+    let kept_mine = item.kept_by_you;
     if o == listed {
         head.push_str(&format!(" → {}", judged()));
         // 前面已經寫了「拿不準：理由」，這裡只補選了哪個。
         if let Some(c) = picked {
             head.push_str(&format!("；你選了 {}）{}", c.key, c.text));
         }
+        if kept_mine {
+            head.push_str("；你留在舊版，核准時不換");
+        }
+    } else if o == kept && kept_mine {
+        head.push_str(&format!("：你在核准前留在舊版（AI 原本判 {}）", judged()));
     } else if o == running && item.again {
         head.push_str(&format!("：列出時 AI 正在跑，{again_note}"));
     } else if o == running && up.again_of.is_none() && !look.done {
@@ -744,7 +756,9 @@ fn item_lines(
             ctx.cmd(&cmd)
         };
         let is_unsure = o == unsure || (o == listed && verdict == Some(Verdict::Unsure));
-        if o == listed && is_unsure && look.at && !choices.is_empty() {
+        if o == listed && kept_mine {
+            // 留在舊版的不印選做法的指令：核准時一律不換。
+        } else if o == listed && is_unsure && look.at && !choices.is_empty() {
             // 停在先看那關：每個做法印選它的指令；選過的那個標出來，其他留著好改選。
             for c in &choices {
                 if Some(&c.key) == item.picked.as_ref() {
@@ -768,10 +782,11 @@ fn item_lines(
                 };
                 cmds.push(format!("{}）{}：{line}", c.key, c.text));
             }
-        } else if (is_unsure || o == moved || o == running)
+        } else if (is_unsure || o == moved || o == running || (o == kept && kept_mine))
             && let Some(new) = new
         {
             // 判了兩次都做不到的拿不準沒有做法：跟動過、在跑的一樣列每個做得到的換法。
+            // 你在核准前留在舊版的也列：要換過去照抄那一行（網頁沒有〔取消退回〕）。
             let old = reader.frozen(&item.from_fp)?;
             for w in upgrade::ways(&r.job, &old, new) {
                 cmds.push(match w {

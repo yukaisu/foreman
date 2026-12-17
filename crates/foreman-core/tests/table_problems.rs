@@ -169,6 +169,10 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
         (t4(&ai3("a", "gives = \"plan\"\n")), BadValue, Some(1)),
         (t4(&ai3("a", "keeps_changes = \"yes\"\n")), BadValue, Some(1)),
         (t4(&ai3("a", "reads = [3]\n")), BadValue, Some(1)),
+        // 給人看的格子名：格式 3 不能寫、空白不收、不是字串不收。
+        (t3(&ai3("a", "label = \"寫計畫\"\n")), FieldNotAllowed, Some(1)),
+        (t4(&ai3("a", "label = \"  \"\n")), BadValue, Some(1)),
+        (t4(&ai3("a", "label = 3\n")), BadValue, Some(1)),
         // 要讀的那一格：沒有、是自己、在後面、沒寫 gives、寫了兩次。
         (t4(&ai3("a", "reads = [\"nowhere\"]\n")), ReadsInvalid, Some(1)),
         (t4(&ai3("a", "gives = [\"plan\"]\nreads = [\"a\"]\n")), ReadsInvalid, Some(1)),
@@ -865,4 +869,20 @@ fn style_and_word_list_are_collected_with_the_table() {
         panic!("第 2 格應該是程式");
     };
     assert_eq!(reads, &["a"]);
+}
+
+#[test]
+fn shown_names_use_the_label_then_the_gate_title_then_the_id() {
+    let table = check(&t4(&format!(
+        "{}{}[[step]]\nid = \"g\"\nkind = \"gate\"\ntitle = \"核准計畫\"\n[[step]]\nid = \"h\"\nkind = \"gate\"\ntitle = \"合併\"\nlabel = \"等你同意合併\"\n",
+        ai3("a", "label = \"寫計畫\"\n"),
+        ai3("b", "")
+    )))
+    .unwrap();
+    let names: Vec<&str> = table.steps.iter().map(|s| s.shown_name()).collect();
+    assert_eq!(names, ["寫計畫", "b", "核准計畫", "等你同意合併"]);
+    assert_eq!(table.short_title(), "示範");
+    let mut long = table.clone();
+    long.title = "改一段程式：確認方向、寫計畫".to_string();
+    assert_eq!(long.short_title(), "改一段程式");
 }

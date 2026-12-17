@@ -46,7 +46,11 @@ pub fn of_store(e: &StoreError) -> Value {
         | StoreError::EmptyProject
         | StoreError::BadMergeTarget { .. }
         | StoreError::OldTable(_)
-        | StoreError::NotPublished { .. } => failed(),
+        | StoreError::NotPublished { .. }
+        // 改版報告的選做法、留在舊版不收（沒停在先看那關、判斷後動過這類），原文給人看。
+        | StoreError::UpgradeRefused { .. } => failed(),
+        // 系統通知已經看過、不是系統通知、沒有這則：這則現在不收〔看完了〕。
+        StoreError::ReportRefused { .. } => refused("not_now", &e.to_string()),
         StoreError::Closed | StoreError::Db(_) | StoreError::Io(_) => server(e),
         StoreError::Locked { .. }
         | StoreError::TooNew { .. }
@@ -56,7 +60,6 @@ pub fn of_store(e: &StoreError) -> Value {
         | StoreError::SwitchRefused { .. }
         | StoreError::SwitchMoved { .. }
         | StoreError::NoSwitch { .. }
-        | StoreError::UpgradeRefused { .. }
         | StoreError::NoRiskWhy { .. }
         | StoreError::NoSuchEffect(_)
         | StoreError::NoReply { .. }

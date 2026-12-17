@@ -202,6 +202,7 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::SwitchMoved { .. }
         | StoreError::NoSwitch { .. }
         | StoreError::UpgradeRefused { .. }
+        | StoreError::ReportRefused { .. }
         | StoreError::NoRiskWhy { .. } => 1,
         StoreError::TooNew { .. }
         | StoreError::NotCurrent { .. }
