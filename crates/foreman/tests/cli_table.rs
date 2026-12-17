@@ -69,20 +69,21 @@ fn format_four_example_shows_what_each_step_gives_reads_and_picks() {
     assert_eq!(code, Some(0), "{out}");
     let lines: Vec<&str> = out.lines().collect();
     assert!(lines[1].contains("交 plan、mockup"), "{out}");
-    assert!(lines[2].contains("讀 plan 交的"), "{out}");
+    assert!(lines[2].contains("查 plan 交的"), "{out}");
+    assert!(lines[3].contains("讀 plan 交的"), "{out}");
     assert!(
-        lines[3].contains("讀 plan、plan-review 交的；改的檔要留"),
+        lines[4].contains("讀 plan、plan-review 交的；改的檔要留"),
         "{out}"
     );
     assert!(
-        lines[4].contains("改到 web/ 就跑 web；改到 crates/、Cargo.lock 就跑 rust"),
+        lines[5].contains("改到 web/ 就跑 web；改到 crates/、Cargo.lock 就跑 rust"),
         "{out}"
     );
 }
 
 #[test]
 fn valid_examples_list_every_step_in_order_and_exit_0() {
-    for name in ["code-change.toml", "umbrella.toml"] {
+    for (name, format) in [("code-change.toml", 4), ("umbrella.toml", 1)] {
         let path = examples().join(name);
         let table = foreman_core::table::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
         let (code, out, _) = foreman(&["table", "check", path.to_str().unwrap()]);
@@ -90,7 +91,7 @@ fn valid_examples_list_every_step_in_order_and_exit_0() {
         let lines: Vec<&str> = out.lines().collect();
         assert!(
             lines[0].starts_with(&format!(
-                "合格：{}（格式 1），共 {} 格",
+                "合格：{}（格式 {format}），共 {} 格",
                 table.name,
                 table.steps.len()
             )),

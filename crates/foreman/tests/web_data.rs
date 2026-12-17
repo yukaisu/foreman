@@ -562,6 +562,34 @@ fn asks_from_an_earlier_stop_are_not_shown() {
     );
 }
 
+/// 還沒查過黑話、或查了沒過的那份（短句、整份文字都一樣），網頁資料裡查不到，照舊給上一份過的。
+#[test]
+fn words_not_checked_or_failed_are_not_shown() {
+    let w = World::full("web-data-words");
+    let id = w.ids["approve_plan"];
+    let now = |w: &World| {
+        let you = job(&home(w), id)["you"]["asks"].clone();
+        (you, panel(w, id)["plan"]["text"].clone())
+    };
+    let before = now(&w);
+    assert!(before.0.is_string() && before.1.is_string(), "{before:?}");
+    let put = |run: i64, words: &str, says: &str| {
+        let value = json!(says).to_string();
+        w.put("lines", json!({"job_id": id, "run": run, "name": "asks", "value": value, "at": ago(1), "words": words}));
+        let sha = format!("{:0>64}", format!("{id}{run}"));
+        w.put("texts", json!({
+            "job_id": id, "run": run, "kind": "plan", "step": "plan", "entry": 1, "body": says, "sha": sha,
+            "at": ago(1), "words": words,
+        }));
+    };
+    put(7, "waiting", "還沒查過的");
+    put(8, "failed", "查了沒過的");
+    assert_eq!(now(&w), before);
+    // 查過的那份就給：擋的是沒過，不是比較新。
+    put(9, "passed", "查過的");
+    assert_eq!(now(&w), (json!("查過的"), json!("查過的")));
+}
+
 #[test]
 fn a_snooze_ends_by_time_or_by_news() {
     let w = World::full("web-data-snooze");

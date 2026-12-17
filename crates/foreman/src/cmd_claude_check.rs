@@ -1367,11 +1367,7 @@ impl Bench {
         let handle = self.writer.handle();
         let send = |event: Event| {
             handle
-                .apply(Act {
-                    job,
-                    event,
-                    actor: Actor::Program,
-                })
+                .apply(Act::new(job, event, Actor::Program))
                 .map_err(|e| e.to_string())
         };
         let Some(Status::Running { step: 0, run }) = self.status(job) else {
@@ -1422,6 +1418,7 @@ impl Bench {
             opening: Opening::StartNow,
             stream: None,
             by: By::Program,
+            brief: Default::default(),
         };
         self.writer
             .handle()
@@ -1923,11 +1920,11 @@ impl Bench {
         let retried = self
             .writer
             .handle()
-            .apply(crate::store::Act {
+            .apply(crate::store::Act::new(
                 job,
-                event: foreman_core::decide::Event::Retry { run },
-                actor: Actor::Cli { seen },
-            })
+                foreman_core::decide::Event::Retry { run },
+                Actor::Cli { seen },
+            ))
             .map_err(|e| e.to_string());
         if let Err(why) = retried {
             return Ok(Item::Failed(format!("送不了再試：{why}")));

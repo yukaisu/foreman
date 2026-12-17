@@ -127,6 +127,7 @@ impl Bench {
                 moved_from: None,
                 by: By::Program,
                 opening: Opening::StartNow,
+                brief: Default::default(),
             })
             .unwrap()
     }
@@ -1102,6 +1103,7 @@ fn t15_criteria_and_judged_go_into_returned_and_not_met_closes_as_failed() {
             moved_from: None,
             by: By::Program,
             opening: Opening::StartNow,
+            brief: Default::default(),
         })
         .unwrap();
     let pass = |run, report| Event::Passed {

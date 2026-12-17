@@ -1,13 +1,14 @@
 # 步驟表範例：改一段程式，從確認方向走到合併與交接。
 #
 # 這份檔同時是格式說明：每個欄位第一次出現的地方有註解，不另寫格式文件。
-# 開子工作那種格子（kind = "children"）的寫法在旁邊的 umbrella.toml。
+# 開子工作那種格子（kind = "children"）的寫法在旁邊的 umbrella.toml；格式 3、4 多的欄位在 criteria-demo.toml、format4-demo.toml。
 # 查這份表：cargo run -q -p foreman -- table check examples/tables/code-change.toml
 # 這是示範；裡面的程式動作現在只有名字，真的照它跑之前會再定稿。
 
-format = 1            # 必填。格式號，這一版是 1；程式不認得的號碼一律拒絕
+format = 4            # 必填。格式號，現在最新是 4；程式不認得的號碼一律拒絕
 name = "code-change"  # 必填。表的名字，開工作時用它指定走哪份表；只能用小寫英文、數字與 -
 title = "改一段程式：確認方向、寫計畫、實作、審查、合併"  # 必填。給人看的一句說明
+style = "style/writing.md"  # 選填。寫作風格檔，放進每一格 AI 的題目
 
 # [facts.<名字>]：宣告條件會用到的資料（下面叫「事實」）。
 # type 必填：bool、int、string 三選一。
@@ -34,6 +35,15 @@ set_by = "collect"    # collect 那一格的 sets 要列出 changed_lines，兩�
 id = "confirm"
 kind = "ai"
 prompt = "prompts/confirm.md"   # ai 必填。提示詞檔（文字檔），路徑相對於這份表所在的資料夾；不能是絕對路徑或含 ..，也不能是指到資料夾外面的連結
+gives = ["direction"]           # 選填。這一格要交的文字，存進資料檔；方向確認。要一起交哪幾句短句由程式照種類定
+
+[[step]]
+id = "check-direction-words"
+kind = "program"
+action = "check-words"          # 查上一格交的有沒有沒人看得懂的詞；沒過就退回請 AI 重寫，給網頁的只有查過的那一版
+script = "style/jargon.txt"     # 詞表
+reads = ["confirm"]             # 查哪一格交的
+on_fail = { back_to = "confirm", max = 2 }   # 自動退回兩次，第三份還不過就停下等你
 
 [[step]]
 id = "confirm-ok"
@@ -45,6 +55,7 @@ reject_to = "confirm"           # 選填。你退回並附意見時回到前面�
 id = "mockup"
 kind = "ai"
 prompt = "prompts/mockup.md"
+gives = ["mockup"]              # 示意圖，交的是 PNG 圖檔
 # 每條條件是 { fact, op, value }：fact 是上面宣告過的事實；
 # op 是 eq（是）、ne（不是）、gt（大於）、ge（至少）、lt（小於）、le（至多），後四種只能用在 int；
 # value 的型別要跟事實宣告的一樣。
@@ -62,6 +73,16 @@ id = "plan"
 kind = "ai"
 prompt = "prompts/plan.md"
 model = "opus"                  # 選填。用哪個模型，原樣交給啟動 AI 的那一塊；不寫用預設
+gives = ["plan"]
+reads = ["confirm"]             # 選填。題目附上前面哪幾格最近交的全文
+
+[[step]]
+id = "check-plan-words"
+kind = "program"
+action = "check-words"
+script = "style/jargon.txt"
+reads = ["plan"]
+on_fail = { back_to = "plan", max = 2 }
 
 [[step]]
 id = "plan-review"
@@ -69,6 +90,8 @@ kind = "ai"
 prompt = "prompts/plan-review.md"
 conversation = "plan-reviewer"  # 選填。對話的名字：同名的格子接同一段對話，不寫就是這一格自己一段。
                                 # 審查的格子取一個別人沒用的名字，就是「另一個 AI、不帶寫計畫那位的脈絡」
+reads = ["plan"]
+gives = ["review"]
 # 選填（ai、program）。這一格做完了、結果是不過時：帶著不過的原因退回 back_to 那一格
 # （只能是自己或前面的格），最多退 max 次（1 到 20）；第 max+1 次還不過就停下等你。
 # 沒寫 on_fail：不過就直接停下等你。逾時、動作自己出錯這種「沒做完」不走這裡，一律停下等你。
@@ -92,6 +115,9 @@ id = "implement"
 kind = "ai"
 prompt = "prompts/implement.md"
 timeout_min = 120               # 選填（ai、program）。這一格最多跑幾分鐘（1 以上）；超過算沒做完，停下等你
+reads = ["plan", "plan-review"]
+gives = ["pr"]
+keeps_changes = true            # 選填。這一格改的檔要留下來、算進這件工作的改動
 
 [[step]]
 id = "checks"
@@ -122,6 +148,8 @@ id = "code-review"
 kind = "ai"
 prompt = "prompts/code-review.md"
 conversation = "code-reviewer"
+reads = ["implement"]
+gives = ["review"]
 when = [{ fact = "changed_lines", op = "gt", value = 50 }]   # 改 50 行以內免審
 on_fail = { back_to = "implement", max = 3 }
 
@@ -151,3 +179,5 @@ action = "cleanup"
 id = "handoff"
 kind = "ai"
 prompt = "prompts/handoff.md"
+reads = ["plan", "implement"]
+gives = ["handoff"]

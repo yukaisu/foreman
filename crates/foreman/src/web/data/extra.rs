@@ -1,7 +1,8 @@
 //! 一件工作附帶的、存成 JSON 的那些欄位轉成有型別的值。型別不對的只空那一格，並記一則提醒。
 //! 整包與面板都從這裡拿，所以面板才看得到的那幾格壞了，頁頂一樣有提醒。
 
-use crate::store::snap::{LineRow, QuestionRow, Side};
+use crate::store::said::LineRow;
+use crate::store::snap::{QuestionRow, Side};
 use crate::store::{JobId, Millis};
 use foreman_core::criteria::Verdict;
 use serde::Deserialize;

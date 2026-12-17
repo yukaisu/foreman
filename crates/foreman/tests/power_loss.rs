@@ -162,7 +162,7 @@ fn pass_running_ai(h: &Handle, db: &Path, jobs: &[JobId]) {
             report: AiReport::default(),
         };
         let actor = Actor::Program;
-        h.apply(Act { job, event, actor }).unwrap();
+        h.apply(Act::new(job, event, actor)).unwrap();
     }
 }
 

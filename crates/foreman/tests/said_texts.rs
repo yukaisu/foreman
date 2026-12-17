@@ -1,0 +1,313 @@
+//! AI 交的文字、短句、示意圖存不存得到：上半照一份步驟表真的走（`flow_common`），下半用真的工人看少交時怎麼補。
+//!
+//! 邊界：上半 AI 是測試的函式，資料檔、巡查、派工單、收結果是真的；下半 AI 是一小段 `/bin/sh`，工人、圖檔是真的。
+//! 保護不到：真的 Claude Code 交不交得齊；圖檔之後搬去哪（不是這裡的事）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod flow_common;
+mod store_common;
+mod worker_common;
+
+use flow_common::{Answer, flow, full};
+use foreman::store::said::{Gave, Image, Said};
+use foreman::store::{Act, Actor, Brief};
+use foreman::worker::message::{Finish, Outcome, read_finish, write_order};
+use foreman_core::decide::{Event, Status};
+use foreman_core::table::FileError;
+use std::path::{Path, PathBuf};
+use worker_common::{order, run_worker, sh};
+
+fn any_file(rel: &str) -> Result<String, FileError> {
+    Ok(format!("（{rel} 的內容）"))
+}
+
+/// 交計畫 → 審（不過退回）→ 等你 → 交示意圖 → 核准示意圖（退回重做）。
+const TABLE: &str = r#"format = 4
+name = "t"
+title = "t"
+[[step]]
+id = "plan"
+kind = "ai"
+prompt = "plan.md"
+gives = ["plan"]
+[[step]]
+id = "review"
+kind = "ai"
+prompt = "review.md"
+gives = ["review"]
+reads = ["plan"]
+on_fail = { back_to = "plan", max = 2 }
+[[step]]
+id = "ok"
+kind = "gate"
+title = "核准計畫"
+[[step]]
+id = "draw"
+kind = "ai"
+prompt = "draw.md"
+gives = ["mockup"]
+on_fail = { back_to = "draw", max = 2 }
+[[step]]
+id = "look"
+kind = "gate"
+title = "核准示意圖"
+reject_to = "draw"
+"#;
+
+#[test]
+fn texts_are_kept_whether_the_step_passed_or_not_and_the_next_step_reads_the_latest() {
+    let mut f = flow("said", |o| {
+        let mut form = full(o);
+        // 沒被要求的也交一份：只留在結果檔。
+        let extra = serde_json::json!({"kind": "pr", "body": "沒叫我交"});
+        form["texts"].as_array_mut().unwrap().push(extra);
+        form["summary"]["want"] = "沒叫我交".into();
+        if o.step_name == "review" && o.entry == 1 {
+            return Answer::failed("少了退法", form);
+        }
+        form["deleted_tests"] = serde_json::json!([{"test": "t1", "why": "重複"}]);
+        Answer::passed(form)
+    });
+    let job = f.open(TABLE, &any_file, &[], Brief::default());
+    f.until_gate(job, "ok");
+    assert_eq!(
+        f.sql("SELECT run, step, entry, kind, body, length(sha) FROM texts ORDER BY run"),
+        [
+            "1|plan|1|plan|plan第 1 次寫的plan|64",
+            "2|review|1|review|review第 1 次寫的review|64",
+            "3|plan|2|plan|plan第 2 次寫的plan|64",
+            "4|review|2|review|review第 2 次寫的review|64",
+        ],
+        "不過的那份審查也要留著，多交的 pr 不存"
+    );
+    assert_eq!(
+        f.sql("SELECT name, value FROM lines WHERE run = 3 ORDER BY name"),
+        [
+            r#"deleted_tests|[{"test":"t1","why":"重複"}]"#,
+            r#"did|"照題目做完了""#,
+            r#"how|["plan第 2 次寫的how"]"#,
+            r#"intended|"plan第 2 次寫的intended""#,
+            r#"not_doing|"plan第 2 次寫的not_doing""#,
+            r#"outcome|"plan第 2 次寫的outcome""#,
+        ]
+    );
+    // 後面的格讀得到前面那格最新的那一份，不是舊的。
+    let (first, second) = (f.asked("review", 1), f.asked("review", 2));
+    assert!(
+        first.contains("### plan 那格交的計畫（第 1 次寫的那份）\nplan第 1 次寫的plan\n"),
+        "{first}"
+    );
+    assert!(second.contains("plan第 2 次寫的plan"), "{second}");
+    assert!(!second.contains("plan第 1 次寫的plan"), "{second}");
+}
+
+fn said(body: &str) -> Option<Said> {
+    Some(Said::Gave(Gave {
+        texts: vec![("plan".to_string(), body.to_string())],
+        ..Gave::default()
+    }))
+}
+
+/// 執行編號換掉的、算沒做完的，一個字都不存；收下的才存。
+#[test]
+fn nothing_is_kept_when_the_event_is_refused_or_the_step_broke() {
+    let f = flow("refused", |_| panic!("這支不叫 AI"));
+    let job = f.open(TABLE, &any_file, &[], Brief::default());
+    let send = |event, body| {
+        f.h.apply(Act {
+            said: said(body),
+            ..Act::new(job, event, Actor::Program)
+        })
+    };
+    send(store_common::passed(99, None), "舊的那次").unwrap_err();
+    let reason = "逾時".to_string();
+    send(Event::Broken { run: 1, reason }, "沒做完的").unwrap();
+    assert_eq!(f.sql("SELECT body FROM texts"), [""; 0]);
+    let run = f.status(job).run().unwrap();
+    let seen = f.row(job).version;
+    let retry = Event::Retry { run };
+    store_common::send(&f.h, job, retry, Actor::Cli { seen }).unwrap();
+    let run = f.status(job).run().unwrap();
+    send(store_common::passed(run, None), "這次的").unwrap();
+    assert_eq!(f.sql("SELECT body FROM texts"), ["這次的"]);
+}
+
+/// 示意圖第幾版只算「過」的；整版的指紋是各張指紋照順序接起來再算一次。
+#[test]
+fn only_a_passed_drawing_takes_a_version_number() {
+    let image = |name: &str, c: char| Image {
+        name: name.to_string(),
+        sha: c.to_string().repeat(64),
+        w: 390,
+        h: 844,
+    };
+    let (a, b) = (image("phone.png", 'a'), image("desktop.png", 'b'));
+    let both = vec![a.clone(), b.clone()];
+    let mut f = flow("drawing", move |o| {
+        let form = serde_json::json!({"mockups": ["x.png"]});
+        let mut answer = match (o.step_name.as_str(), o.entry) {
+            ("draw", 2) => Answer::failed("畫錯頁", form),
+            ("draw", _) => Answer::passed(form),
+            _ => return Answer::passed(full(o)),
+        };
+        answer.mockups = both.clone();
+        answer
+    });
+    let job = f.open(TABLE, &any_file, &[], Brief::default());
+    f.until_gate(job, "ok");
+    f.approve(job);
+    f.until_gate(job, "look");
+    let Status::WaitingYou { run, .. } = f.status(job) else {
+        panic!()
+    };
+    let seen = f.row(job).version;
+    let reject = Event::Reject {
+        run,
+        note: "字太小".to_string(),
+    };
+    store_common::send(&f.h, job, reject, Actor::Cli { seen }).unwrap();
+    f.until_gate(job, "look");
+    assert_eq!(f.times("draw"), 3, "退回一次、自己說不過一次");
+    let runs = f.sql("SELECT n, run, sha FROM mockups ORDER BY n");
+    let sha = {
+        use sha2::{Digest, Sha256};
+        let all = format!("{}{}", a.sha, b.sha);
+        let hex: String = (Sha256::digest(all).iter())
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        hex
+    };
+    assert_eq!(runs, [format!("1|4|{sha}"), format!("2|7|{sha}")]);
+    let images = f.sql("SELECT images FROM mockups WHERE n = 1").remove(0);
+    let images: Vec<Image> = serde_json::from_str(&images).unwrap();
+    assert_eq!(images, [a, b]);
+}
+
+// ---- 下半：真的工人 ----
+
+/// 一張只有檔頭的 PNG（工人只看檔頭的長寬）。
+fn png(w: u32, h: u32) -> Vec<u8> {
+    let mut bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
+    bytes.extend(w.to_be_bytes());
+    bytes.extend(h.to_be_bytes());
+    bytes
+}
+
+/// 跑一次工人：第一輪交 `first`、補正那一輪交 `fix`。回結果與補正的題目（沒補正是空的）。
+fn worked(name: &str, gives: &[&str], first: &str, fix: &str, session: bool) -> (Finish, String) {
+    let top = worker_common::temp_dir(&format!("gave-{name}"));
+    let (dir, work) = (top.join("j7-r2"), top.join("work"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(work.join("shots")).unwrap();
+    std::fs::write(work.join("a.png"), png(1280, 800)).unwrap();
+    std::fs::write(work.join("shots/a.png"), png(390, 844)).unwrap();
+    std::fs::write(work.join("shots/b.png"), png(390, 900)).unwrap();
+    std::fs::write(work.join("fake.png"), "不是圖").unwrap();
+    std::fs::write(top.join("outside.png"), png(1, 1)).unwrap();
+    let say = |form: &str| {
+        format!(r#"echo '{{"type":"result","outcome":{{"kind":"passed"}},"form":{form}}}'"#)
+    };
+    let open = if session {
+        r#"printf '{"type":"session","id":"%s"}\n' "$1";"#
+    } else {
+        ""
+    };
+    let script = format!(
+        r#"{open} IFS= read -r line; case "$line" in
+*你說這一格過了*) printf '%s' "$line" > '{}'; {} ;;
+*) {} ;;
+esac; cat > /dev/null"#,
+        dir.join("fix").display(),
+        say(fix),
+        say(first)
+    );
+    let mut o = order("寫計畫", sh(&script));
+    o.ai.cwd = Some(work);
+    o.gives = gives.iter().map(|g| (*g).to_string()).collect();
+    o.lines = foreman_core::said::lines_for(gives.iter().copied())
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    write_order(&dir, &o).unwrap();
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    (finish(&dir), read_or_empty(&dir.join("fix")))
+}
+
+fn finish(dir: &Path) -> Finish {
+    read_finish(dir).unwrap().unwrap()
+}
+
+fn read_or_empty(path: &PathBuf) -> String {
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
+fn failed(f: &Finish) -> &str {
+    match &f.outcome {
+        Outcome::Failed { reason } => reason,
+        other => panic!("該算不過：{other:?}"),
+    }
+}
+
+const PLAN: &str = r#""texts":[{"kind":"plan","body":"計畫"}]"#;
+const REST: &str = r#""intended":"想","not_doing":"不","outcome":"看到""#;
+
+/// 少交：同一段對話補一次，題目只列少的；補齊就過，第一輪交過的沿用。
+#[test]
+fn missing_pieces_are_asked_for_once_and_the_rest_is_kept() {
+    let first = format!(r#"{{"summary":{{{REST}}}}}"#);
+    let fix = format!(r#"{{{PLAN},"summary":{{"how":["做"]}}}}"#);
+    let (f, asked) = worked("fixed", &["plan"], &first, &fix, true);
+    assert_eq!(f.outcome, Outcome::Passed { children: None });
+    assert!(asked.contains("- 計畫全文\\n- 怎麼做\\n"), "{asked}");
+    assert!(!asked.contains("- 不做"), "有交的不用列：{asked}");
+    let form = f.form.unwrap();
+    assert_eq!(form.texts[0].body, "計畫");
+    assert_eq!(form.summary.lines().len(), 4, "{form:?}");
+}
+
+/// 補一次還少：算不過、原因寫少了哪幾樣；接不回對話就不補、直接算不過。
+#[test]
+fn still_missing_after_one_try_fails_the_step() {
+    let first = format!(r#"{{"summary":{{{REST}}}}}"#);
+    let fix = format!("{{{PLAN}}}");
+    let (f, asked) = worked("short", &["plan"], &first, &fix, true);
+    assert!(!asked.is_empty());
+    assert_eq!(failed(&f), "請 AI 補過一次還是少了：怎麼做");
+    let (f, asked) = worked("no-talk", &["plan"], &first, &fix, false);
+    assert_eq!(asked, "", "沒有對話編號接不回去");
+    assert!(
+        failed(&f).ends_with("少了：計畫全文、怎麼做"),
+        "{}",
+        failed(&f)
+    );
+}
+
+/// 示意圖：量得到指紋與長寬；不是 PNG、在資料夾外、同一版檔名重複都不收。
+#[test]
+fn drawings_are_measured_and_bad_ones_are_refused() {
+    let good = r#"{"mockups":["a.png","shots/b.png"]}"#;
+    let (f, asked) = worked("drawn", &["mockup"], good, "{}", true);
+    assert_eq!(asked, "");
+    let sizes: Vec<_> = (f.mockup_files.iter())
+        .map(|m| (m.name.as_str(), m.w, m.h, m.sha.len()))
+        .collect();
+    assert_eq!(sizes, [("a.png", 1280, 800, 64), ("b.png", 390, 900, 64)]);
+
+    let bad =
+        r#"{"mockups":["a.png","shots/a.png","fake.png","../outside.png","none.png","shots"]}"#;
+    let (f, asked) = worked("bad", &["mockup"], bad, "{}", true);
+    for want in [
+        "示意圖 shots/a.png（檔名跟另一張重複）",
+        "示意圖 fake.png（不是 PNG 圖檔）",
+        "示意圖 ../outside.png（不在目前所在的資料夾裡）",
+        "示意圖 none.png（沒有這個檔）",
+        "示意圖 shots（不是檔案）",
+    ] {
+        assert!(asked.contains(want), "題目少了「{want}」：{asked}");
+        assert!(failed(&f).contains(want), "原因少了「{want}」");
+    }
+    assert!(f.mockup_files.is_empty(), "不能用的一版不能留下");
+    let (f, _) = worked("none", &["mockup"], "{}", good, true);
+    assert_eq!(f.mockup_files.len(), 2, "補了就算數");
+}

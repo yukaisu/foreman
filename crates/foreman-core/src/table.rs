@@ -37,11 +37,16 @@ pub const FORMAT3_AI_KEYS: &[&str] = &["gives_criteria", "checks_criteria"];
 pub const FORMAT3_GATE_KEYS: &[&str] = &["locks_criteria"];
 /// 格式 4 起，AI 格子多准的欄位：交哪幾種文字、要讀前面哪幾格交的、改的檔要不要留。
 pub const FORMAT4_AI_KEYS: &[&str] = &["gives", "reads", "keeps_changes"];
-/// 格式 4 起，程式格子多准的欄位：改了哪些路徑就跑哪些檢查（只有動作是 `RUN_CHECKS` 的能寫）。
-pub const FORMAT4_PROGRAM_KEYS: &[&str] = &["pick"];
+/// 格式 4 起，程式格子多准的欄位：改了哪些路徑就跑哪些檢查（只有動作是 `RUN_CHECKS` 的能寫）、
+/// 要查前面哪幾格交的文字（只有動作是 `CHECK_WORDS` 的能寫）。
+pub const FORMAT4_PROGRAM_KEYS: &[&str] = &["pick", "reads"];
+/// 格式 4 起，最上層多准的欄位：寫作風格檔，放進每一格 AI 的題目。
+pub const FORMAT4_TABLE_KEYS: &[&str] = &["style"];
 pub const PICK_KEYS: &[&str] = &["paths", "run"];
 /// 能寫 `pick` 的那個動作。
 pub const RUN_CHECKS: &str = "run-checks";
+/// 查 AI 交的文字有沒有用黑話的那個動作：`script` 是詞表檔，`reads` 是查哪幾格交的。
+pub const CHECK_WORDS: &str = "check-words";
 /// 關卡 `ask`（這一關問你什麼）准寫的字：方向確認、核准計畫、看示意圖、看初步看法、合併、等你按開始。
 /// 跟網頁格式「等你」對照表裡標「關卡標…」的那幾列一一對應（`table_problems.rs` 讀那份檔比對）。
 pub const ASKS: &[&str] = &[
@@ -71,6 +76,8 @@ pub struct Table {
     pub title: String,
     /// 用 `BTreeMap`：順序固定，之後算指紋時同一份內容才會得到同一串碼。
     pub facts: BTreeMap<String, Fact>,
+    /// 寫作風格檔的路徑（格式 4 起；之前一律 `None`）。比兩版差在哪（`switch::diff`）不看它：只影響之後派的題目。
+    pub style: Option<String>,
     pub steps: Vec<Step>,
 }
 
@@ -160,6 +167,8 @@ pub enum Body {
         on_fail: Option<BackTo>,
         /// 改了哪些路徑就跑哪些檢查，照順序（格式 4 起；之前一律空的）。空的就是全跑。
         pick: Vec<Pick>,
+        /// 查前面哪幾格交的文字，格子的 id（只有 `CHECK_WORDS`；其他一律空的）。
+        reads: Vec<String>,
     },
     Gate {
         title: String,
@@ -207,6 +216,26 @@ impl Value {
             Value::Int(_) => FactType::Int,
             Value::Str(_) => FactType::String,
         }
+    }
+}
+
+impl Cond {
+    /// 這條不成立時怎麼說：「risk 是 low」（條件寫的是「不是 low」）、「changed_lines 不大於 50」。
+    pub fn unmet(&self) -> String {
+        let not = match self.op {
+            Op::Eq => "不是",
+            Op::Ne => "是",
+            Op::Gt => "不大於",
+            Op::Ge => "小於",
+            Op::Lt => "不小於",
+            Op::Le => "大於",
+        };
+        let value = match &self.value {
+            Value::Bool(b) => b.to_string(),
+            Value::Int(n) => n.to_string(),
+            Value::Str(s) => s.clone(),
+        };
+        format!("{} {not} {value}", self.fact)
     }
 }
 
@@ -290,6 +319,8 @@ problem_codes! {
     ReadsInvalid,
     /// `pick` 寫在動作不是 `run-checks` 的格子，或路徑、檢查的名字不合格。
     PickInvalid,
+    /// 查詞的格子（`check-words`）少了 `script` 或 `reads`、寫了 `when`，或別的動作寫了 `reads`。
+    CheckWordsInvalid,
 }
 
 /// JSON 長相是指令通道格式的一部分（`foreman` 的 `inbox/wire.rs`），改了那邊的格式號要加一。
@@ -402,7 +433,13 @@ pub(crate) fn check(
         at: None,
         problems: Vec::new(),
     };
-    c.unknown_keys(root, TABLE_KEYS, "");
+    c.unknown_keys(root, &[TABLE_KEYS, FORMAT4_TABLE_KEYS].concat(), "");
+    if format < 4 {
+        for key in FORMAT4_TABLE_KEYS.iter().filter(|k| root.contains_key(**k)) {
+            let detail = format!("{key} 是格式 4 才有的欄位，要用請把 format 改成 4");
+            c.add(FieldNotAllowed, key, detail);
+        }
+    }
     let name = c.string(root, "", "name", true);
     if let Some(n) = name.as_deref().filter(|n| !is_name(n)) {
         c.add(
@@ -412,6 +449,9 @@ pub(crate) fn check(
         );
     }
     let title = c.string(root, "", "title", true);
+    let style = (format >= 4)
+        .then(|| c.path(root, "style", false))
+        .flatten();
     for (fact, v) in c.table(root, "", "facts", false).into_iter().flatten() {
         c.fact(fact, v);
     }
@@ -451,6 +491,7 @@ pub(crate) fn check(
             name,
             title,
             facts,
+            style,
             steps,
         };
         return Ok((table, c.files));
@@ -907,7 +948,7 @@ impl Checker<'_> {
         gives.into_iter().map(|(_, g)| g).collect()
     }
 
-    /// 要讀前面哪幾格交的：要是前面、寫了 `gives` 的 AI 格子，不重複。
+    /// 要讀（或要查）前面哪幾格交的：要是前面、寫了 `gives` 的 AI 格子，不重複。
     fn reads(&mut self, i: usize, t: &toml::Table) -> Vec<String> {
         if self.format < 4 {
             return Vec::new();
@@ -1266,6 +1307,8 @@ impl Checker<'_> {
         let timeout_min = self.timeout(t);
         let on_fail = self.on_fail(i, t);
         let pick = self.pick(t, action.as_deref());
+        let reads = self.reads(i, t);
+        self.check_words(t, action.as_deref(), &reads);
         Some(Body::Program {
             action: action?,
             script,
@@ -1273,7 +1316,39 @@ impl Checker<'_> {
             timeout_min,
             on_fail,
             pick,
+            reads,
         })
+    }
+
+    /// 查詞的格子要有詞表與要查的格子，而且不能有條件：被跳過的話，它要查的文字會一直算「還沒查」、網頁看不到。
+    /// 別的動作不能寫 `reads`（寫了也沒有程式照做）。動作讀不出來時判不了，那一筆已經報了。
+    fn check_words(&mut self, t: &toml::Table, action: Option<&str>, reads: &[String]) {
+        use ProblemCode::CheckWordsInvalid as Bad;
+        let Some(action) = action.filter(|_| self.format >= 4) else {
+            return;
+        };
+        if action != CHECK_WORDS {
+            if t.contains_key("reads") {
+                let detail =
+                    format!("reads 只有 AI 與動作是 {CHECK_WORDS} 的格子能寫，這一格是 {action}");
+                self.add(Bad, "reads", detail);
+            }
+            return;
+        }
+        if !t.contains_key("script") {
+            let detail = format!("動作 {CHECK_WORDS} 要有 script（詞表檔）");
+            self.add(Bad, "script", detail);
+        }
+        if reads.is_empty() {
+            let detail = format!("動作 {CHECK_WORDS} 要有 reads（查哪幾格交的文字）");
+            self.add(Bad, "reads", detail);
+        }
+        if t.contains_key("when") {
+            let detail = format!(
+                "動作 {CHECK_WORDS} 不能寫 when：被跳過的話，它要查的文字會一直算還沒查；要查的那格自己被跳過時，這一格會直接過"
+            );
+            self.add(Bad, "when", detail);
+        }
     }
 
     fn gate(&mut self, i: usize, t: &toml::Table) -> Option<Body> {

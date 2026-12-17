@@ -122,6 +122,11 @@ pub fn order(prompt: &str, argv: Vec<String>) -> Order {
         criteria: None,
         gives_criteria: false,
         checks_criteria: false,
+        brief: None,
+        reads: Vec::new(),
+        gives: Vec::new(),
+        lines: Vec::new(),
+        avoid: Vec::new(),
     }
 }
 
@@ -376,6 +381,7 @@ pub fn job(
         moved_from: None,
         by: By::Program,
         opening: Opening::StartNow,
+        brief: Default::default(),
     }
 }
 

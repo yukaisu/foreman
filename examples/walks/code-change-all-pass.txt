@@ -1,44 +1,48 @@
 # foreman table walk examples/tables/code-change.toml --given touches_ui=true --given risk=high --set changed_lines=100
-code-change：19 格，收進 8 個檔，指紋 62237e4042e6
+code-change：21 格，收進 10 個檔，指紋 13530290606e
 假工作帶的資料：開工作時給 risk="high"、touches_ui=true；程式格子算出 changed_lines=100
   1  開始走
   2  第 1 格 confirm 開始做（第 1 次進這一格，執行編號 1），由 AI 做
   3  第 1 格 confirm 過了
-  4  第 2 格 confirm-ok 停下等你：關卡
-  5  第 2 格 confirm-ok 核准了
-  6  第 3 格 mockup 開始做（第 1 次進這一格，執行編號 3），由 AI 做
-  7  第 3 格 mockup 過了
-  8  第 4 格 approve-mockup 停下等你：關卡
-  9  第 4 格 approve-mockup 核准了
- 10  第 5 格 plan 開始做（第 1 次進這一格，執行編號 5），由 AI 做
- 11  第 5 格 plan 過了
- 12  第 6 格 plan-review 開始做（第 1 次進這一格，執行編號 6），由 AI 做
- 13  第 6 格 plan-review 過了
- 14  第 7 格 approve-plan 停下等你：關卡
- 15  第 7 格 approve-plan 核准了
- 16  第 8 格 open-workspace 開始做（第 1 次進這一格，執行編號 8），由程式做（動作 open-workspace）
- 17  第 8 格 open-workspace 過了
- 18  第 9 格 implement 開始做（第 1 次進這一格，執行編號 9），由 AI 做
- 19  第 9 格 implement 過了
- 20  第 10 格 checks 開始做（第 1 次進這一格，執行編號 10），由程式做（動作 run-checks）
- 21  第 10 格 checks 過了
- 22  第 11 格 collect 開始做（第 1 次進這一格，執行編號 11），由程式做（動作 collect-changes）
- 23  第 11 格 collect 過了
- 24  第 12 格 push 開始做（第 1 次進這一格，執行編號 12），由程式做（動作 push-branch）
- 25  第 12 格 push 過了
- 26  第 13 格 open-pr 開始做（第 1 次進這一格，執行編號 13），由程式做（動作 open-pr）
- 27  第 13 格 open-pr 過了
- 28  第 14 格 code-review 開始做（第 1 次進這一格，執行編號 14），由 AI 做
- 29  第 14 格 code-review 過了
- 30  第 15 格 wait-ci 開始做（第 1 次進這一格，執行編號 15），由程式做（動作 wait-ci）
- 31  第 15 格 wait-ci 過了
- 32  第 16 格 approve-merge 停下等你：關卡
- 33  第 16 格 approve-merge 核准了
- 34  第 17 格 merge 開始做（第 1 次進這一格，執行編號 17），由程式做（動作 merge）
- 35  第 17 格 merge 過了
- 36  第 18 格 cleanup 開始做（第 1 次進這一格，執行編號 18），由程式做（動作 cleanup）
- 37  第 18 格 cleanup 過了
- 38  第 19 格 handoff 開始做（第 1 次進這一格，執行編號 19），由 AI 做
- 39  第 19 格 handoff 過了
- 40  走完了
+  4  第 2 格 check-direction-words 開始做（第 1 次進這一格，執行編號 2），由程式做（動作 check-words）
+  5  第 2 格 check-direction-words 過了
+  6  第 3 格 confirm-ok 停下等你：關卡
+  7  第 3 格 confirm-ok 核准了
+  8  第 4 格 mockup 開始做（第 1 次進這一格，執行編號 4），由 AI 做
+  9  第 4 格 mockup 過了
+ 10  第 5 格 approve-mockup 停下等你：關卡
+ 11  第 5 格 approve-mockup 核准了
+ 12  第 6 格 plan 開始做（第 1 次進這一格，執行編號 6），由 AI 做
+ 13  第 6 格 plan 過了
+ 14  第 7 格 check-plan-words 開始做（第 1 次進這一格，執行編號 7），由程式做（動作 check-words）
+ 15  第 7 格 check-plan-words 過了
+ 16  第 8 格 plan-review 開始做（第 1 次進這一格，執行編號 8），由 AI 做
+ 17  第 8 格 plan-review 過了
+ 18  第 9 格 approve-plan 停下等你：關卡
+ 19  第 9 格 approve-plan 核准了
+ 20  第 10 格 open-workspace 開始做（第 1 次進這一格，執行編號 10），由程式做（動作 open-workspace）
+ 21  第 10 格 open-workspace 過了
+ 22  第 11 格 implement 開始做（第 1 次進這一格，執行編號 11），由 AI 做
+ 23  第 11 格 implement 過了
+ 24  第 12 格 checks 開始做（第 1 次進這一格，執行編號 12），由程式做（動作 run-checks）
+ 25  第 12 格 checks 過了
+ 26  第 13 格 collect 開始做（第 1 次進這一格，執行編號 13），由程式做（動作 collect-changes）
+ 27  第 13 格 collect 過了
+ 28  第 14 格 push 開始做（第 1 次進這一格，執行編號 14），由程式做（動作 push-branch）
+ 29  第 14 格 push 過了
+ 30  第 15 格 open-pr 開始做（第 1 次進這一格，執行編號 15），由程式做（動作 open-pr）
+ 31  第 15 格 open-pr 過了
+ 32  第 16 格 code-review 開始做（第 1 次進這一格，執行編號 16），由 AI 做
+ 33  第 16 格 code-review 過了
+ 34  第 17 格 wait-ci 開始做（第 1 次進這一格，執行編號 17），由程式做（動作 wait-ci）
+ 35  第 17 格 wait-ci 過了
+ 36  第 18 格 approve-merge 停下等你：關卡
+ 37  第 18 格 approve-merge 核准了
+ 38  第 19 格 merge 開始做（第 1 次進這一格，執行編號 19），由程式做（動作 merge）
+ 39  第 19 格 merge 過了
+ 40  第 20 格 cleanup 開始做（第 1 次進這一格，執行編號 20），由程式做（動作 cleanup）
+ 41  第 20 格 cleanup 過了
+ 42  第 21 格 handoff 開始做（第 1 次進這一格，執行編號 21），由 AI 做
+ 43  第 21 格 handoff 過了
+ 44  走完了
 結束：走完了

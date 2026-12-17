@@ -1,0 +1,348 @@
+//! AI 交的文字、短句、示意圖：型別，與照格子名讀回來。寫在 `apply.rs` 的 `write_said`（跟收下事件同一筆交易）。
+//!
+//! 讀的時候一律照格子名，不照序號：換版後格子的位置會動。
+
+use super::apply::{json_error, sql_int};
+use super::read::Reader;
+use super::{JobId, JobRow, Millis, StoreError};
+use foreman_core::decide::{Note, Skip};
+use foreman_core::said::lines_for;
+use foreman_core::snapshot::Frozen;
+use foreman_core::table::{Body, CHECK_WORDS, Table};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// 跟一件事一起寫進資料檔的東西。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Said {
+    /// 這次執行的 AI 交的。
+    Gave(Gave),
+    /// 查詞那格的結論：每次執行交的文字與短句，各自改成查過了（`true`）或沒過。
+    /// 一格查好幾格時一份一份判：乾淨的那份不跟著有黑話的那份一起變成沒過、從網頁消失。
+    Words { runs: Vec<(u64, bool)> },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Gave {
+    /// （種類, 全文）。
+    pub texts: Vec<(String, String)>,
+    /// （哪一句, 內容）：一句是字串，怎麼做是字串陣列，刪掉的測試是 `[{test, why}]`。
+    pub lines: Vec<(String, serde_json::Value)>,
+    pub mockups: Vec<Image>,
+}
+
+/// 一張示意圖：檔名（不帶資料夾）、內容的 SHA-256、長寬。資料檔 `mockups.images` 與工人的結果檔用同一個長相。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Image {
+    pub name: String,
+    pub sha: String,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// 查 `step` 這一格交的文字的那些查詞格子，各自的詞表檔。
+pub fn checks_words_of<'a>(table: &'a Table, step: &'a str) -> impl Iterator<Item = &'a str> {
+    table.steps.iter().filter_map(move |s| match &s.body {
+        Body::Program {
+            action,
+            script: Some(script),
+            reads,
+            ..
+        } if action == CHECK_WORDS && reads.iter().any(|r| r == step) => Some(script.as_str()),
+        _ => None,
+    })
+}
+
+/// 一個格子走過的樣子。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Visit {
+    /// 進過的每次執行與那是第幾次進格，舊的在前。
+    pub runs: Vec<(u64, u32)>,
+    /// 最後一次走到它時跳過了：為什麼（「changed_lines 不大於 50」）。之後又進過就是空的。
+    pub skipped: Option<String>,
+}
+
+/// 前面一格交的，給後面那格的題目用。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Handed {
+    pub step: String,
+    /// 第幾次進那一格時交的。
+    pub entry: u32,
+    /// （種類, 全文）。
+    pub texts: Vec<(String, String)>,
+    /// 示意圖的檔名。
+    pub mockups: Vec<String>,
+    /// 沒有東西可以讀的原因。
+    pub missing: Option<String>,
+}
+
+/// 查詞那格要查的：一次執行交的整份文字與短句。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToCheck {
+    pub run: u64,
+    /// （種類, 全文）。
+    pub texts: Vec<(String, String)>,
+    /// （哪一句, 內容）。
+    pub lines: Vec<(String, serde_json::Value)>,
+}
+
+/// 停在一個關卡時該有的一句短句。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateLine {
+    /// 哪一句（`said::LINE_NAMES` 其中一個）。
+    pub name: &'static str,
+    /// 該由哪一格交。
+    pub step: String,
+    /// 內容；沒有就是為什麼沒有，給人看的一句話。
+    pub value: Result<serde_json::Value, String>,
+}
+
+/// 網頁能顯示的一份文字。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextRow {
+    pub kind: String,
+    pub run: i64,
+    pub body: String,
+    pub sha: String,
+    pub at: Millis,
+}
+
+/// 網頁能顯示的一句短句；`value` 是資料檔裡的 JSON 原文。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineRow {
+    pub name: String,
+    pub run: i64,
+    pub value: String,
+    pub at: Millis,
+}
+
+impl Reader {
+    /// 這件工作走過的每個格子，照名字。從歷史走一遍，遇到換版就換表；讀不回來的舊版那幾段認不出名字，略過。
+    pub fn visits(&self, row: &JobRow) -> Result<BTreeMap<String, Visit>, StoreError> {
+        let history = self.history(row.id)?;
+        let first = history.iter().find_map(|h| match &h.note {
+            Note::TableSwitched { from, .. } => Some(from.as_str()),
+            _ => None,
+        });
+        let mut table = self.table_or_none(first.unwrap_or(&row.fingerprint))?;
+        let mut out: BTreeMap<String, Visit> = BTreeMap::new();
+        for h in &history {
+            let step = match &h.note {
+                Note::TableSwitched { to, .. } => {
+                    table = self.table_or_none(to)?;
+                    continue;
+                }
+                Note::Entered { step, .. } | Note::Skipped { step, .. } => *step,
+                _ => continue,
+            };
+            let Some(s) = table.as_ref().and_then(|t| t.steps.get(step)) else {
+                continue;
+            };
+            let visit = out.entry(s.id.clone()).or_default();
+            match &h.note {
+                Note::Entered { run, entry, .. } => {
+                    visit.runs.push((*run, *entry));
+                    visit.skipped = None;
+                }
+                Note::Skipped { why, .. } => {
+                    visit.skipped = Some(match why {
+                        Skip::NoChildren => "沒有要開的子工作".to_string(),
+                        // 同一筆資料寫了兩條條件時分不出是哪一條，都列。
+                        Skip::CondFalse { fact } => (s.when.iter())
+                            .filter(|c| c.fact == *fact)
+                            .map(|c| c.unmet())
+                            .collect::<Vec<_>>()
+                            .join("，或 "),
+                    });
+                }
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+
+    fn table_or_none(&self, fingerprint: &str) -> Result<Option<Table>, StoreError> {
+        match self.frozen(fingerprint) {
+            Ok(Frozen { table, .. }) => Ok(Some(table)),
+            Err(StoreError::NoSuchSnapshot(_) | StoreError::BadSnapshot(_)) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `steps` 這幾格最近一次交的，照給的順序。最後一次走到時跳過的不拿更早那次的：那份講的已經不是現在這一輪。
+    pub fn handed(&self, row: &JobRow, steps: &[String]) -> Result<Vec<Handed>, StoreError> {
+        let visits = self.visits(row)?;
+        steps
+            .iter()
+            .map(|step| {
+                let none = |why: String| Handed {
+                    step: step.clone(),
+                    missing: Some(why),
+                    ..Handed::default()
+                };
+                let Some(visit) = visits.get(step) else {
+                    return Ok(none("還沒交：還沒走到那格。".to_string()));
+                };
+                if let Some(why) = &visit.skipped {
+                    return Ok(none(format!("跳過了：{why}。")));
+                }
+                for (run, entry) in visit.runs.iter().rev() {
+                    let texts = self.texts_of(row.id, *run)?;
+                    let mockups = self.mockups_of(row.id, *run)?;
+                    if !texts.is_empty() || !mockups.is_empty() {
+                        return Ok(Handed {
+                            step: step.clone(),
+                            entry: *entry,
+                            texts,
+                            mockups,
+                            missing: None,
+                        });
+                    }
+                }
+                Ok(none("那格做過，但沒有存下它交的。".to_string()))
+            })
+            .collect()
+    }
+
+    /// 查詞那格要查的：`steps` 每格最近一次交的。這次跳過的格子沒有東西要查。
+    pub fn to_check(&self, row: &JobRow, steps: &[String]) -> Result<Vec<ToCheck>, StoreError> {
+        if steps.is_empty() {
+            return Ok(Vec::new());
+        }
+        let visits = self.visits(row)?;
+        let mut out = Vec::new();
+        for visit in steps.iter().filter_map(|s| visits.get(s)) {
+            if visit.skipped.is_some() {
+                continue;
+            }
+            for (run, _) in visit.runs.iter().rev() {
+                let texts = self.texts_of(row.id, *run)?;
+                let lines = self.lines_of(row.id, *run)?;
+                if !texts.is_empty() || !lines.is_empty() {
+                    let run = *run;
+                    out.push(ToCheck { run, texts, lines });
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// 停在第 `gate` 格（照現在這份表的序號）時該有的短句：它前面每個 AI 格照 `gives` 要一起交的。
+    ///
+    /// 同一句有好幾格會交時，只認關卡前面最後一個會交它的格。那格這次跳過就寫跳過的原因，不拿更早那格的頂：
+    /// 改 30 行沒審程式時，合併那頁的「審查一句」不能是審計畫那句。
+    pub fn gate_summary(&self, row: &JobRow, gate: usize) -> Result<Vec<GateLine>, StoreError> {
+        let table = self.frozen(&row.fingerprint)?.table;
+        let mut due: Vec<(&'static str, &str)> = Vec::new();
+        for step in table.steps.iter().take(gate) {
+            let Body::Ai { gives, .. } = &step.body else {
+                continue;
+            };
+            for name in lines_for(gives.iter().map(String::as_str)) {
+                match due.iter_mut().find(|(n, _)| *n == name) {
+                    Some((_, owner)) => *owner = &step.id,
+                    None => due.push((name, &step.id)),
+                }
+            }
+        }
+        let visits = self.visits(row)?;
+        due.into_iter()
+            .map(|(name, step)| {
+                let value = match visits.get(step) {
+                    None => Err(format!("還沒走到 {step} 那格")),
+                    Some(Visit {
+                        skipped: Some(why), ..
+                    }) => Err(format!("{step} 那格跳過：{why}")),
+                    Some(visit) => self.line_given(row.id, name, step, visit)?,
+                };
+                Ok(GateLine {
+                    name,
+                    step: step.to_string(),
+                    value,
+                })
+            })
+            .collect()
+    }
+
+    /// 這一格最後一次交的、能給人看的那句（跟 `lines_shown` 同一個條件）；沒有就說為什麼。
+    fn line_given(
+        &self,
+        job: JobId,
+        name: &str,
+        step: &str,
+        visit: &Visit,
+    ) -> Result<Result<serde_json::Value, String>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT value, words FROM lines WHERE job_id = ?1 AND run = ?2 AND name = ?3",
+        )?;
+        let mut why = None;
+        for (run, _) in visit.runs.iter().rev() {
+            let found: Option<(String, Option<String>)> = stmt
+                .query_row(params![job, sql_int(*run)?, name], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .optional()?;
+            match found {
+                None => {}
+                Some((value, words)) if matches!(words.as_deref(), None | Some("passed")) => {
+                    return Ok(Ok(serde_json::from_str(&value).map_err(json_error)?));
+                }
+                // 說最新那次的原因。
+                Some((_, words)) => {
+                    why.get_or_insert(match words.as_deref() {
+                        Some("waiting") => format!("{step} 那格交的還沒查過有沒有黑話"),
+                        _ => format!("{step} 那格交的用了黑話，沒過"),
+                    });
+                }
+            }
+        }
+        Ok(Err(why.unwrap_or_else(|| {
+            format!("{step} 那格做過，但沒有存下這句")
+        })))
+    }
+
+    fn lines_of(
+        &self,
+        job: JobId,
+        run: u64,
+    ) -> Result<Vec<(String, serde_json::Value)>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT name, value FROM lines WHERE job_id = ?1 AND run = ?2 ORDER BY name",
+        )?;
+        let rows = stmt
+            .query_map(params![job, sql_int(run)?], |r| {
+                Ok((r.get(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|(name, value)| Ok((name, serde_json::from_str(&value).map_err(json_error)?)))
+            .collect()
+    }
+
+    fn texts_of(&self, job: JobId, run: u64) -> Result<Vec<(String, String)>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT kind, body FROM texts WHERE job_id = ?1 AND run = ?2 ORDER BY kind")?;
+        let rows = stmt
+            .query_map(params![job, sql_int(run)?], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    fn mockups_of(&self, job: JobId, run: u64) -> Result<Vec<String>, StoreError> {
+        let images: Option<String> = (self.conn)
+            .query_row(
+                "SELECT images FROM mockups WHERE job_id = ?1 AND run = ?2",
+                params![job, sql_int(run)?],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let images: Vec<Image> = match images {
+            None => return Ok(Vec::new()),
+            Some(text) => serde_json::from_str(&text).map_err(json_error)?,
+        };
+        Ok(images.into_iter().map(|i| i.name).collect())
+    }
+}

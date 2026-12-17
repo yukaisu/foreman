@@ -59,21 +59,26 @@
 
 use super::collect::base_dir;
 use super::message::{
-    AiKind, Beat, CollectKind, FORMAT, Finish, Launch, Order, OrderCriteria, Outcome, RESULT_FILE,
-    ReadError, read_beat, read_finish, read_json, read_order, run_dir, write_json, write_order,
+    AiKind, Beat, CollectKind, FORMAT, Finish, Launch, Order, OrderBrief, OrderCriteria, OrderRead,
+    Outcome, RESULT_FILE, ReadError, SaidText, read_beat, read_finish, read_json, read_order,
+    run_dir, write_json, write_order,
 };
 use super::name::Names;
 use super::service::{Services, Started, WorkerCommand};
 use super::talks::talks_path;
+use crate::engine::program::check_words::words_in;
 use crate::engine::{self, Dispatch, Hand};
 use crate::store::read::Reader;
+use crate::store::said::{Gave, Handed, Said, checks_words_of};
 use crate::store::writer::Handle;
 use crate::store::{
-    Act, Actor, JobId, Ledger, LedgerAct, Millis, ProcId, Read, Readable, StoreError,
+    Act, Actor, JobId, JobRow, Ledger, LedgerAct, Millis, ProcId, Read, Readable, StoreError,
 };
 use foreman_core::criteria::{Check, Judged, Report as AiReport};
 use foreman_core::decide::{Event, Refusal, Status};
-use foreman_core::table::Body;
+use foreman_core::plan_gate::{PlanGate, plan_gate};
+use foreman_core::said::{MOCKUP, lines_for};
+use foreman_core::table::{Body, Table, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -537,9 +542,16 @@ impl<V: Services> Watcher<V> {
             seen.retried,
         ) {
             Ok(o) => o,
-            Err(why) => {
+            Err(NoOrder::Later(why)) => {
                 self.error(format!("工作 {job} 第 {step} 格：派工單組不出來：{why}"));
                 return Dispatch::NotYet;
+            }
+            // 再來一次多半還是一樣：停下等你，不每輪重試。改成「下一輪再來」tests/prompt_parts.rs 讀不到說明檔那支會紅。
+            Err(NoOrder::Stop(reason)) => {
+                return match self.send(job, run, Event::Broken { run, reason }) {
+                    Sent::Took | Sent::Refused => Dispatch::Done,
+                    Sent::Unreadable | Sent::Retry | Sent::Closed => Dispatch::NotYet,
+                };
             }
         };
         if let Err(e) = write_order(&dir, &order) {
@@ -790,7 +802,7 @@ impl<V: Services> Watcher<V> {
         work: PathBuf,
         interrupted: bool,
         retried: bool,
-    ) -> Result<Order, String> {
+    ) -> Result<Order, NoOrder> {
         let Ticket {
             job,
             step,
@@ -805,10 +817,12 @@ impl<V: Services> Watcher<V> {
             model,
             gives_criteria,
             checks_criteria,
+            gives,
+            reads,
             ..
         } = &s.body
         else {
-            return Err("這一格不是 AI 格子".to_string());
+            return Err("這一格不是 AI 格子".to_string().into());
         };
         let frozen = self
             .reader
@@ -818,6 +832,27 @@ impl<V: Services> Watcher<V> {
             .files
             .get(prompt)
             .ok_or_else(|| format!("凍結裡沒有提示詞 {prompt}"))?;
+        let style = match &table.style {
+            None => None,
+            Some(path) => Some(
+                (frozen.files.get(path))
+                    .ok_or_else(|| format!("凍結裡沒有寫作風格 {path}"))?
+                    .clone(),
+            ),
+        };
+        let risk = if gives.iter().any(|g| g == DIRECTION) {
+            risk_text(table, &r.row)?
+        } else {
+            None
+        };
+        let brief = OrderBrief {
+            title: r.row.title.clone(),
+            purpose: r.row.purpose.clone(),
+            about: r.row.about.clone(),
+            repo_notes: repo_notes(&work).map_err(NoOrder::Stop)?,
+            style,
+            risk,
+        };
         Ok(Order {
             format: FORMAT,
             job,
@@ -858,6 +893,17 @@ impl<V: Services> Watcher<V> {
             }),
             gives_criteria: *gives_criteria,
             checks_criteria: *checks_criteria,
+            brief: Some(brief),
+            reads: (self.reader.handed(&r.row, reads))
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .map(order_read)
+                .collect(),
+            gives: gives.clone(),
+            lines: (lines_for(gives.iter().map(String::as_str)).into_iter())
+                .map(str::to_string)
+                .collect(),
+            avoid: avoid_words(table, &s.id, &frozen.files, &r.row.own_words()),
         })
     }
 
@@ -1179,7 +1225,7 @@ impl<V: Services> Watcher<V> {
 
     /// 結果檔在就照它送一件事；不在回 `None`。
     fn take_result(&mut self, job: JobId, run: u64, dir: &Path) -> Option<Flow> {
-        let event = match read_finish(dir) {
+        let (event, said) = match read_finish(dir) {
             Ok(None) => return None,
             Ok(Some(finish)) => {
                 // 送結果之前先記帳號：結果一送那一列就結束、寫不進了。AI 在兩輪巡查之間就交結果時，
@@ -1191,17 +1237,21 @@ impl<V: Services> Watcher<V> {
                 }
                 event_of(run, finish, read_order(dir).ok().flatten().as_ref())
             }
-            Err(e @ ReadError::Bad { .. }) => Event::Broken {
-                run,
-                reason: format!("結果讀不懂：{e}"),
-            },
+            Err(e @ ReadError::Bad { .. }) => {
+                let reason = format!("結果讀不懂：{e}");
+                (Event::Broken { run, reason }, None)
+            }
             Err(ReadError::Io(e)) => {
                 self.error(format!("工作 {job} 執行 {run}：結果讀不到：{e}"));
                 self.recheck_again = true;
                 return Some(Flow::Next);
             }
         };
-        Some(match self.send(job, run, event) {
+        let act = Act {
+            said,
+            ..Act::new(job, event, Actor::Program)
+        };
+        Some(match self.send_act(run, act) {
             Sent::Took => {
                 self.current.results += 1;
                 Flow::Next
@@ -1344,11 +1394,11 @@ impl<V: Services> Watcher<V> {
 
     /// 程式送一件事。被拒絕的記成送過了（重送結果一樣），之後不再送。
     fn send(&mut self, job: JobId, run: u64, event: Event) -> Sent {
-        let act = Act {
-            job,
-            event,
-            actor: Actor::Program,
-        };
+        self.send_act(run, Act::new(job, event, Actor::Program))
+    }
+
+    fn send_act(&mut self, run: u64, act: Act) -> Sent {
+        let job = act.job;
         match self.handle.apply(act) {
             Ok(_) => Sent::Took,
             Err(StoreError::Closed) => Sent::Closed,
@@ -1398,6 +1448,113 @@ impl<V: Services> Watcher<V> {
     }
 }
 
+/// 派工單組不出來：`Later` 下一輪再來，`Stop` 這一格算沒做完、停下等你（重試也一樣的那種）。
+enum NoOrder {
+    Later(String),
+    Stop(String),
+}
+
+impl From<String> for NoOrder {
+    fn from(why: String) -> NoOrder {
+        NoOrder::Later(why)
+    }
+}
+
+impl From<&str> for NoOrder {
+    fn from(why: &str) -> NoOrder {
+        NoOrder::Later(why.to_string())
+    }
+}
+
+/// `gives` 裡代表方向確認的那個字（`said::TEXT_KINDS` 其中一個）：交它的那一格，題目多寫風險那一段。
+const DIRECTION: &str = "direction";
+
+/// AI 資料夾最上層 `CLAUDE.md` 的全文；沒有這個檔是 `None`。讀的是 AI 資料夾裡那份，所以前一格 AI 改過它、下一格就讀到改過的
+/// （刻意的：審程式的要照改完的樣子看）。讀不到、不是文字回原因：默默略過的話，AI 少讀規則而沒人知道。
+/// 先看是不是一般的檔：讀具名管道會一直等，控制程式就整個停住。
+/// 不設大小上限：截掉一半的規則比整份放進去更難察覺；題目真的太大時，再依量到的長度決定怎麼處理。
+fn repo_notes(work: &Path) -> Result<Option<String>, String> {
+    let path = work.join("CLAUDE.md");
+    let cannot = |why: String| format!("repo 的說明檔 {} 讀不到：{why}", path.display());
+    match std::fs::metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(cannot(e.to_string())),
+        Ok(m) if !m.is_file() => return Err(cannot("不是一般的檔".to_string())),
+        Ok(_) => {}
+    }
+    let bytes = std::fs::read(&path).map_err(|e| cannot(e.to_string()))?;
+    let text = String::from_utf8(bytes).map_err(|_| cannot("不是 UTF-8 文字".to_string()))?;
+    Ok(Some(text))
+}
+
+/// 這一格交的文字不能用的詞：後面查它的格子（`check-words`）詞表上的，去掉使用者自己寫過的。
+/// 詞表讀不懂時當沒有：由查詞那格停下、說哪裡讀不懂，不在這裡擋住寫計畫的 AI。
+fn avoid_words(
+    table: &Table,
+    step: &str,
+    files: &BTreeMap<String, String>,
+    own: &str,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for script in checks_words_of(table, step) {
+        let words = files.get(script).and_then(|t| words_in(t).ok());
+        for word in words.unwrap_or_default() {
+            if !own.contains(&word) && !out.contains(&word) {
+                out.push(word);
+            }
+        }
+    }
+    out
+}
+
+/// 前面一格交的換成派工單的長相。
+fn order_read(h: Handed) -> OrderRead {
+    OrderRead {
+        step: h.step,
+        entry: h.entry,
+        texts: (h.texts.into_iter())
+            .map(|(kind, body)| SaidText { kind, body })
+            .collect(),
+        mockups: h.mockups,
+        missing: h.missing,
+    }
+}
+
+/// 方向確認那一格題目裡的「風險」：計畫會不會停下來給使用者看（照步驟表算，不認得資料的名字）、開工作時給的資料、理由。
+/// 表裡沒有要寫計畫就沒有這一段。
+fn risk_text(table: &Table, row: &JobRow) -> Result<Option<String>, String> {
+    let gate = plan_gate(table, &row.job.facts).map_err(|e| e.to_string())?;
+    let mut text = match gate {
+        PlanGate::NoPlan => return Ok(None),
+        PlanGate::NoGate => {
+            "這張步驟表沒有核准計畫那一關，計畫不會給使用者看；把這件事寫進方向確認。\n".to_string()
+        }
+        PlanGate::Stops { title } => {
+            format!("計畫寫好後會停在「{title}」給使用者看。\n")
+        }
+        PlanGate::Skips { title, because } => format!(
+            "這件會跳過「{title}」（{because}），計畫不會再給使用者看；把這件事與理由寫進方向確認。\n"
+        ),
+        PlanGate::Later { title, fact } => {
+            format!("計畫會不會停在「{title}」給使用者看，要看之後算出的 {fact}。\n")
+        }
+    };
+    let given: Vec<String> = (row.job.facts.iter())
+        .map(|(name, v)| match v {
+            Value::Bool(b) => format!("{name} 是 {b}"),
+            Value::Int(n) => format!("{name} 是 {n}"),
+            Value::Str(s) => format!("{name} 是 {s}"),
+        })
+        .collect();
+    if !given.is_empty() {
+        text.push_str(&format!("現在有的資料：{}\n", given.join("、")));
+    }
+    if let Some(why) = &row.risk_why {
+        text.push_str(&format!("風險為什麼這樣標：{why}\n"));
+    }
+    Ok(Some(text))
+}
+
 /// 請一個單位收掉的紀錄：第一次請的時間（強制砍後重新算）、系統回過成功沒。
 #[derive(Debug, Clone, Copy)]
 struct Asked {
@@ -1443,16 +1600,15 @@ struct Ticket {
     entry: u32,
 }
 
-/// 結果檔換成送給資料檔的事。檔裡寫的執行編號跟資料夾對不上：算沒做完。
-/// 結果檔換成要送的事。`order` 是同一個資料夾裡的派工單（讀不到是 `None`）：完成條件與逐條結果只轉派工單要求的，
+/// 結果檔換成要送的事，與一起存的文字、短句、示意圖。檔裡寫的執行編號跟資料夾對不上：算沒做完。
+/// `order` 是同一個資料夾裡的派工單（讀不到是 `None`）：完成條件與逐條結果只轉派工單要求的，
 /// 多交的只留在結果檔給人查（交條件的格子才轉條件；逐條判的格子、而且派工單帶了鎖住的條件才轉逐條結果）。
-pub fn event_of(run: u64, finish: Finish, order: Option<&Order>) -> Event {
+pub fn event_of(run: u64, finish: Finish, order: Option<&Order>) -> (Event, Option<Said>) {
     if let Some(other) = finish.run.filter(|r| *r != run) {
-        return Event::Broken {
-            run,
-            reason: format!("結果檔寫的執行編號是 {other}，不是 {run}"),
-        };
+        let reason = format!("結果檔寫的執行編號是 {other}，不是 {run}");
+        return (Event::Broken { run, reason }, None);
     }
+    let said = order.map(|o| Said::Gave(said_of(&finish, o)));
     let gives = order.is_some_and(|o| o.gives_criteria);
     let checks = order.is_some_and(|o| o.checks_criteria && o.criteria.is_some());
     let judged = match (checks, finish.criteria_version, finish.criteria_check) {
@@ -1472,7 +1628,7 @@ pub fn event_of(run: u64, finish: Finish, order: Option<&Order>) -> Event {
         criteria: finish.criteria_said.filter(|_| gives),
         judged,
     };
-    match finish.outcome {
+    let event = match finish.outcome {
         Outcome::Passed { children } => Event::Passed {
             run,
             facts: BTreeMap::new(),
@@ -1481,7 +1637,35 @@ pub fn event_of(run: u64, finish: Finish, order: Option<&Order>) -> Event {
         },
         Outcome::Failed { reason } => Event::Failed { run, reason },
         Outcome::Broken { reason } => Event::Broken { run, reason },
+    };
+    (event, said)
+}
+
+/// 要存的：派工單要的那幾種文字、那幾句短句、示意圖，另加每格都有的「做了什麼」與有刪才有的「刪掉的測試」。
+/// 沒被要求卻多交的只留在結果檔。過不過都照給，寫不寫由資料檔那邊看這次執行算什麼（`apply.rs` 的 `write_said`）。
+fn said_of(finish: &Finish, order: &Order) -> Gave {
+    let mut out = Gave::default();
+    if let Some(form) = &finish.form {
+        out.texts = (form.texts.iter())
+            .filter(|t| order.gives.contains(&t.kind))
+            .map(|t| (t.kind.clone(), t.body.clone()))
+            .collect();
+        out.lines = (form.summary.lines().into_iter())
+            .filter(|(name, _)| order.lines.contains(name))
+            .collect();
+        if !form.deleted_tests.is_empty() {
+            let deleted = serde_json::json!(form.deleted_tests);
+            out.lines.push(("deleted_tests".to_string(), deleted));
+        }
     }
+    let did = finish.files_said.as_ref().map(|f| f.did.trim());
+    if let Some(did) = did.filter(|d| !d.is_empty()) {
+        out.lines.push(("did".to_string(), did.into()));
+    }
+    if order.gives.iter().any(|g| g == MOCKUP) {
+        out.mockups = finish.mockup_files.clone();
+    }
+    out
 }
 
 fn ms(d: Duration) -> Millis {

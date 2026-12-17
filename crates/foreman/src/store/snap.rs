@@ -5,6 +5,7 @@
 //! 表的意思見 `migrations/015_stage_four.sql` 的註解。
 
 use super::read::{RUN_COLUMNS, Reader, ids_json, run_row};
+use super::said::{LineRow, TextRow};
 use super::{HistoryRow, JobId, Millis, Read, RunRow, StoreError};
 use foreman_core::snapshot::Frozen;
 use rusqlite::{OptionalExtension, Row};
@@ -13,25 +14,6 @@ use std::collections::BTreeMap;
 /// 只在 `Reader::one_read` 的閉包裡拿得到；沒有公開的建構法。
 pub struct Snap<'a> {
     reader: &'a Reader,
-}
-
-/// AI 交的一份整份文字。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TextRow {
-    pub kind: String,
-    pub run: i64,
-    pub body: String,
-    pub sha: String,
-    pub at: Millis,
-}
-
-/// 給人看的一句；`value` 是 JSON 原文。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LineRow {
-    pub name: String,
-    pub run: i64,
-    pub value: String,
-    pub at: Millis,
 }
 
 /// 一版示意圖；`images` 是 JSON 原文。
