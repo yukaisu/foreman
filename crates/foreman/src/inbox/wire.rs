@@ -42,7 +42,8 @@ use std::collections::BTreeMap;
 /// 10：多了登記專案的要求（`Project`），`StoreError` 多 `OldTable`、`ProblemCode` 多 `CollectFlowInvalid`。
 /// 11：多了放開帳號的要求（回原本有沒有停著）。
 /// 12：多了送回去修的要求（停在程式格子沒做完時，帶一句話退回那格表裡寫的退回那格）。
-pub const FORMAT: u32 = 12;
+/// 13：`Job` 多 `conflicts`（跟主分支衝突退回的次數）、`ProblemCode` 多 `ConflictNotPossible`（步驟表格式 5）。
+pub const FORMAT: u32 = 13;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。

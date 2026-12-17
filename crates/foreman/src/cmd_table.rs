@@ -171,7 +171,7 @@ fn describe(step: &Step) -> String {
             );
             back(&mut parts, timeout_min, on_fail);
             parts.extend(on_conflict.as_ref().map(|b| {
-                format!("跟主分支衝突退回 {}（最多 {} 次）", b.back_to, b.max)
+                format!("跟主分支衝突 → 退回 {}，最多 {} 次", b.back_to, b.max)
             }));
         }
         Body::Gate {
