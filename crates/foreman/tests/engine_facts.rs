@@ -82,6 +82,7 @@ fn job_of(snapshot: Snapshot) -> NewJob {
         moved_from: None,
         opening: Opening::StartNow,
         by: By::Program,
+        brief: Default::default(),
     }
 }
 

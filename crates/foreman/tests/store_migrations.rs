@@ -17,18 +17,19 @@
 //! 發布過一份現行版、一份試用版再取消試用，逐列比。
 //! 第 4 關要存的東西（第 15 版，一次加好、還沒有程式寫）：第 15 版的樣本最後用一條直接的 SQL 連線把每張新表、
 //! 每個新欄位各塞一列（`FILL_UNWRITTEN`；之後哪一張有程式寫了，就把那一句換成走程式）。第 15 版整張重建 `runs`：
-//! 第 1～14 版的樣本升上來，每一列每一欄都跟升之前一樣。
+//! 第 1～14 版的樣本升上來，每一列每一欄都跟升之前一樣。AI 交的文字、短句、示意圖從第 16 版的樣本起是走程式寫的。
 //! 保護不到：改版檔語意對不對（除了去處那兩欄，只驗升得上去、讀得回來）；第 1 版升上來的工作沒有歷史（第 2 版只加結構）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
 
 use foreman::store::read::Reader;
+use foreman::store::said::{Gave, Image, Said};
 use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
 use foreman::store::writer::Writer;
 use foreman::store::{
-    Actor, By, DropTrial, Ledger, LedgerAct, Move, NewChild, NewJob, OpenChildren, Opened, Opening,
-    ProcId, Publish, Shelf, StoreError, Words,
+    Act, Actor, By, DropTrial, Ledger, LedgerAct, Move, NewChild, NewJob, OpenChildren, Opened,
+    Opening, ProcId, Publish, Shelf, StoreError, Words,
 };
 use foreman_core::decide::{Effect, Event, Status};
 use foreman_core::snapshot::fingerprint;
@@ -101,6 +102,10 @@ const PINNED: &[(&str, &str)] = &[
         "015_stage_four",
         "afc5e49225fea72408eef4f69778796be69aba50bb2b58fd47474020e789b432",
     ),
+    (
+        "016_words",
+        "75f4eeddca915c3b0ab526d453add4321458cf70d1967c86f3a6de7a546bfe0d",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -145,7 +150,7 @@ fn want_publishes() -> Vec<String> {
 /// 每份樣本升到最新後，每件工作的（編號, 去處, 按過開始）。第 1、2 版照 004 的規則手推：
 /// 取消的是放棄、等開始的是還沒決定、其他是本週；在跑、等你、等子工作、做完算按過開始。
 /// 第 3～6 版是當時的 `build_sample` 走出來的（九件），004、006 不該動它們；第 7 版是當時的（十一件）；
-/// 第 8～15 版是現在的（十三件）。
+/// 第 8～16 版是現在的（十三件）。
 const PLACES: &[(usize, &[Place])] = &[
     (
         1,
@@ -183,6 +188,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (13, BUILT),
     (14, BUILT),
     (15, BUILT),
+    (16, BUILT),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -900,9 +906,6 @@ const FILL_UNWRITTEN: &str = "
 UPDATE jobs SET version = version + 1, purpose = '待辦清單能帶走', about = '加一個匯出指令',
   risk_why = '只加一個指令、不動既有的', know = 'none', depth = 'deep' WHERE id = 1;
 INSERT INTO projects VALUES ('p', '/work/p', 'https://github.com/o/p', 'main', 'scripts/check.sh', 1);
-INSERT INTO texts VALUES (2, 1, 'plan', 'plan', 1, '# 計畫', printf('%064d', 1), 2);
-INSERT INTO lines VALUES (2, 1, 'how', '[\"加指令\",\"加測試\"]', 2);
-INSERT INTO mockups VALUES (2, 1, 1, '[{\"name\":\"a.png\",\"sha\":\"1\",\"w\":1000,\"h\":800}]', printf('%064d', 2), 2);
 INSERT INTO questions (job_id, run, question, default_answer, undoable, due_at, asked_at, answer, answered_at,
   answered_by, options, context, rediscuss_at, answered_as) VALUES (2, 1, '匯出成哪種格式？', 'csv', 1, 9, 2,
   'json', 4, 'web', '[{\"key\":\"csv\",\"text\":\"CSV\",\"outcome\":\"Excel 打得開\",\"recommended\":true},
@@ -959,7 +962,22 @@ fn build_sample(db: &Path) -> String {
             moved_from: Words::new("C123"),
             ..started_walk_job("等你", true)
         });
-        go(job, passed(1, none()), p);
+        // 這件的第一格連文字、短句、示意圖一起交；查過黑話沒有那欄是空的（這份表沒有查詞的格子）。
+        let said = Said::Gave(Gave {
+            texts: vec![("plan".to_string(), "# 計畫".to_string())],
+            lines: vec![("how".to_string(), serde_json::json!(["加指令", "加測試"]))],
+            mockups: vec![Image {
+                name: "a.png".to_string(),
+                sha: "1".repeat(64),
+                w: 1000,
+                h: 800,
+            }],
+        });
+        h.apply(Act {
+            said: Some(said),
+            ..Act::new(job, passed(1, none()), p)
+        })
+        .unwrap();
 
         let job = open(started_walk_job("等子工作", true));
         go(job, passed(1, Some(vec![child("子一"), child("子二")])), p);

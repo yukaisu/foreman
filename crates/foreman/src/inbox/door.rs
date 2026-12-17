@@ -52,7 +52,7 @@ impl Door {
     pub fn open_job(&self, new: NewJob) -> Result<JobId, StoreError> {
         match self {
             Door::Own(w) => w.handle().open_job(new),
-            Door::Daemon { .. } => self.ask(None, Ask::OpenJob(NewAsk::from_job(new))),
+            Door::Daemon { .. } => self.ask(None, Ask::OpenJob(Box::new(NewAsk::from_job(new)))),
         }
     }
 

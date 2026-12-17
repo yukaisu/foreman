@@ -309,11 +309,7 @@ fn t4_cancel_from_outside_is_refused() {
     let rx = h.subscribe().unwrap();
     let before = dump(&db);
     for actor in [Actor::Web { seen: 1 }, Actor::Cli { seen: 1 }, P] {
-        let got = h.apply(Act {
-            job,
-            event: Event::Cancel,
-            actor,
-        });
+        let got = h.apply(Act::new(job, Event::Cancel, actor));
         assert_eq!(got, Err(StoreError::Refused(Refusal::NotNow)), "{actor:?}");
     }
     assert_eq!(dump(&db), before, "直接送取消卻寫了東西");

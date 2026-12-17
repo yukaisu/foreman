@@ -154,11 +154,15 @@ fn describe(step: &Step) -> String {
             timeout_min,
             on_fail,
             pick,
+            reads,
         } => {
             parts.push(format!("動作 {action}"));
             parts.extend(script.as_ref().map(|s| format!("腳本 {s}")));
             if !sets.is_empty() {
                 parts.push(format!("算出 {}", sets.join("、")));
+            }
+            if !reads.is_empty() {
+                parts.push(format!("查 {} 交的", reads.join("、")));
             }
             parts.extend(
                 pick.iter()

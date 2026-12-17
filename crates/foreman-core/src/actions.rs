@@ -26,6 +26,7 @@ pub const ACTIONS: &[Action] = &[
     Action { name: "upgrade-check", stage: 3, repeat_unsafe: false, about: "檢查 AI 交的每個判斷做不做得到，做不到的退回 AI 重判一次" },
     Action { name: "upgrade-apply", stage: 3, repeat_unsafe: false, about: "照 AI 的判斷把舊工作換到新版（換過的不再換、判斷後動過的不換），列出時在跑、判斷後動過的開補判" },
     Action { name: "open-workspace", stage: 4, repeat_unsafe: false, about: "開這件工作的資料夾與分支" },
+    Action { name: "check-words", stage: 4, repeat_unsafe: false, about: "查前面的格子交的文字有沒有用了沒人看得懂的詞，有就退回請 AI 重寫" },
     Action { name: "run-checks", stage: 4, repeat_unsafe: false, about: "跑檢查腳本，結果是過或不過" },
     Action { name: "collect-changes", stage: 4, repeat_unsafe: false, about: "取回 AI 的改動，算出改了幾行" },
     Action { name: "push-branch", stage: 4, repeat_unsafe: false, about: "把分支推上遠端" },

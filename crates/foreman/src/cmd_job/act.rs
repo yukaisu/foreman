@@ -46,11 +46,7 @@ pub fn send(door: &Door, job: JobId, seen: i64, mv: Move) -> Result<Applied, Sto
 
 /// 用指令送一件事（核准、退回）。`seen` 的規矩跟 `send` 一樣。
 pub fn send_event(door: &Door, job: JobId, seen: i64, event: Event) -> Result<Applied, StoreError> {
-    door.apply(Act {
-        job,
-        event,
-        actor: Actor::Cli { seen },
-    })
+    door.apply(Act::new(job, event, Actor::Cli { seen }))
 }
 
 /// 讀出給人看的那一列；讀不出來、不存在、資料檔出錯時已經印好話，回結束碼。

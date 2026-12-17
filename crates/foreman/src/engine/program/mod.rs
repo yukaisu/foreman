@@ -1,4 +1,4 @@
-//! 程式格子：照動作名做，回一件要送給資料檔的事。一個動作一個檔，分派是下面的 `PROGRAMS`。
+//! 程式格子：照動作名做，回一件要送給資料檔的事（與跟它一起存的東西）。一個動作一個檔，分派是下面的 `PROGRAMS`。
 //!
 //! 先查跟做寫在同一個函式（`once`）：被砍掉重開時，外面可能已經做了、資料檔還沒記，
 //! 同一把鑰匙做過就不再做。鑰匙是「工作:格子名:第幾次進這一格」，不用執行編號：
@@ -9,12 +9,14 @@
 //! `upgrade-` 開頭的四個不在這裡：它們共用同一組讀寫，回的是巡查接著往哪走、不是一件事（`engine/upgrade.rs`），
 //! 巡查領到時先分走。
 
+pub mod check_words;
 mod fake_external;
 mod fake_facts;
 pub mod message;
 
 use super::outside::Outside;
 use crate::store::JobId;
+use crate::store::said::{Said, ToCheck};
 use foreman_core::criteria::Report;
 use foreman_core::decide::Event;
 use std::collections::BTreeMap;
@@ -26,7 +28,8 @@ pub struct Script<'a> {
     pub text: &'a str,
 }
 
-/// 這一次要做的：哪件工作、格子名、執行編號、第幾次進這一格、腳本。
+/// 這一次要做的：哪件工作、格子名、執行編號、第幾次進這一格、腳本。`gave`、`own` 只有 `check-words` 有：
+/// 要查的、使用者自己寫過的字（標題、目標、說明）。
 #[derive(Debug, Clone, Copy)]
 pub struct Turn<'a> {
     pub job: JobId,
@@ -34,6 +37,8 @@ pub struct Turn<'a> {
     pub run: u64,
     pub entry: u32,
     pub script: Option<Script<'a>>,
+    pub gave: &'a [ToCheck],
+    pub own: &'a str,
 }
 
 impl Turn<'_> {
@@ -53,24 +58,42 @@ impl Turn<'_> {
     }
 }
 
+/// 一個動作做完：要送的事，與跟它同一筆寫入的東西（查詞的結論）。
+#[derive(Debug)]
+pub struct Done {
+    pub event: Event,
+    pub said: Option<Said>,
+}
+
+impl From<Event> for Done {
+    fn from(event: Event) -> Done {
+        Done { event, said: None }
+    }
+}
+
 /// 一個動作的程式：回要送給資料檔的事；外面出錯回錯誤（這一輪不送事，下一輪再來）。
-pub type Program = fn(&mut dyn Outside, &Turn) -> Result<Event, String>;
+pub type Program = fn(&mut dyn Outside, &Turn) -> Result<Done, String>;
 
 /// 加動作：在這個資料夾加一個檔，這裡加一列。名單正本是 `foreman_core::actions::ACTIONS`
 /// （`readme_actions` 對：這裡有的名單一定有，名單說做好了的這裡一定有）。
 pub const PROGRAMS: &[(&str, Program)] = &[
     ("fake-external", fake_external::run),
     ("fake-facts", fake_facts::run),
+    ("check-words", check_words::run),
 ];
 
 /// 做動作 `action`。還沒有程式的動作回「沒做完」，工作停下等你（可以按再試）。
-pub fn run(outside: &mut dyn Outside, action: &str, turn: &Turn) -> Result<Event, String> {
+pub fn run(outside: &mut dyn Outside, action: &str, turn: &Turn) -> Result<Done, String> {
     match PROGRAMS.iter().find(|(name, _)| *name == action) {
         Some((_, program)) => program(outside, turn),
-        None => Ok(Event::Broken {
-            run: turn.run,
-            reason: format!("動作 {action} 還沒有程式"),
-        }),
+        None => {
+            let reason = format!("動作 {action} 還沒有程式");
+            Ok(Event::Broken {
+                run: turn.run,
+                reason,
+            }
+            .into())
+        }
     }
 }
 

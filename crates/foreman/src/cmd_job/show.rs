@@ -86,6 +86,15 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
             .map(|at| format!("從 {} 開始等你", text::ago(now, at))),
     );
     say(&head.join(" · "));
+    if let Some(purpose) = &row.purpose {
+        say(&format!("目標：{purpose}"));
+    }
+    if let Some(about) = &row.about {
+        say(&format!("說明：{about}"));
+    }
+    if let Some(why) = &row.risk_why {
+        say(&format!("風險的理由：{why}"));
+    }
     if let Some(from) = &row.moved_from {
         say(&text::moved_from(from));
     }

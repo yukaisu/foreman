@@ -81,6 +81,7 @@ fn waiting(title: &str, after: Vec<JobId>, not_before: Option<Millis>) -> NewJob
         moved_from: None,
         by: By::Program,
         opening: Opening::Undecided,
+        brief: Default::default(),
     }
 }
 

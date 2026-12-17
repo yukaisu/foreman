@@ -14,6 +14,9 @@
 //! 補正後對上算過；還是對不上、或沒法補正，結果改成沒做完、原因逐條寫差在哪。不走步驟表的「不過」：那會退回表裡指定的格子，
 //! 常常不是列錯的這一格。補正最多一輪。
 //!
+//! 這一格要交的文字、短句、示意圖（派工單的 `gives`、`lines`，`gave.rs`）少了：併進同一輪補正；補完還少算不過，
+//! 照步驟表的 `on_fail` 走。
+//!
 //! AI 交了結果卻不結束（多半是在等它自己開的背景程式）：最多再等 `WAIT_AFTER_RESULT`，工人把 AI 那一支強制砍掉、
 //! 照它交的結果寫；它開的背景程式隨工人結束被系統整組收掉。
 //!
@@ -35,6 +38,7 @@
 
 use super::collect::{self, Collector, Counts};
 use super::compare;
+use super::gave::{self, Gave};
 use super::launch::{Launcher, Talk, new_talk_id, pick};
 use super::line::Line;
 use super::message::{
@@ -42,9 +46,11 @@ use super::message::{
     Order, Outcome, RESULT_FILE, STDERR_FILE, STEPS_FILE, Verdict, head, read_beat, read_order,
     write_beat, write_finish,
 };
+use super::parts;
 use super::quote;
 use super::talks::{read_talks, remember};
 use super::{EXIT_KILLED, EXIT_OK, EXIT_WRITE_FAILED};
+use crate::store::said::Image;
 use crate::store::{JobId, Millis};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::ExitStatusExt;
@@ -118,6 +124,8 @@ struct Said {
     criteria: CriteriaSaid,
     /// AI 交的文字與題目那五樣，兩輪合起來的：同上，由 `main` 填。
     form: FormSaid,
+    /// 示意圖的指紋與長寬：同上。
+    mockups: Vec<Image>,
     criteria_version: Option<u32>,
     quote_first_gaps: Vec<String>,
 }
@@ -403,10 +411,13 @@ pub fn main(dir: &Path) -> u8 {
         );
         // 逐條判的格子說過時，抄的完成條件要跟派工單帶的原文一樣（`quote.rs`）。
         let quote = quote_gaps(&order, &outcome, &crit);
-        // 第一輪對不上（改檔清單或抄的原文）、AI 報過對話編號：接回同一段對話補正一輪（同一份回報、同一個 `Collector`、
+        // 這一格要交的文字、短句、示意圖少了哪幾樣（`gave.rs`）。
+        let work = order.ai.cwd.as_deref().unwrap_or(dir);
+        let gave = gave::check(&order, &outcome, &form, work);
+        // 第一輪對不上（改檔清單或抄的原文）或少交、AI 報過對話編號：接回同一段對話補正一輪（同一份回報、同一個 `Collector`、
         // 同一個起 AI 的函式）。拿掉這段 tests/worker_compare.rs、tests/worker_criteria.rs 補正那幾列會紅。
         if !round2
-            && (check.verdict == Verdict::Gaps || !quote.is_empty())
+            && (check.verdict == Verdict::Gaps || !quote.is_empty() || !gave.short.is_empty())
             && let Some(id) = &session
         {
             lock(&seen).next_round();
@@ -422,7 +433,7 @@ pub fn main(dir: &Path) -> u8 {
                 Ok(running) => running,
                 Err(why) => {
                     beats.stop();
-                    let why = format!("補正改檔清單時 AI 起不來：{why}");
+                    let why = format!("補正時 AI 起不來：{why}");
                     let mut said = lock(&seen).said.clone();
                     said.files_said = files_said;
                     said.files_check = Some(check);
@@ -439,7 +450,7 @@ pub fn main(dir: &Path) -> u8 {
                     );
                 }
             };
-            running.send(launcher.as_ref(), &fix_prompt(&check, &quote));
+            running.send(launcher.as_ref(), &fix_prompt(&check, &quote, &gave));
             round2 = true;
             // 第一輪有對清單（對上或對不上）就記著：補正那一輪的清單照同一套規矩判（`settle`），
             // 只為抄錯補正、補正那輪清單反而對不上或沒交，一樣算沒做完。沒對清單的格子兩輪都不對。
@@ -452,7 +463,7 @@ pub fn main(dir: &Path) -> u8 {
         }
         // 收回 → 停回報 → 寫結果，順序不能換（理由見 `wrap_up`）。
         beats.stop();
-        let (outcome, check) = settle(outcome, check, first);
+        let (outcome, check) = settle(outcome, check, first, round2);
         // 抄的原文還是不同（補正過、或接不回對話沒法補正）：算沒做完，原因逐條寫。
         let outcome = match outcome {
             Outcome::Passed { .. } if !quote.is_empty() => {
@@ -470,6 +481,22 @@ pub fn main(dir: &Path) -> u8 {
             }
             other => other,
         };
+        // 還是少交：算不過（照步驟表的 `on_fail` 走；沒寫就停下等你），原因寫少了哪幾樣。排在前面兩種後面：
+        // 那兩種是「交的東西對不起來」，要人看，不該再叫 AI 重寫一次。
+        let outcome = match outcome {
+            Outcome::Passed { .. } if !gave.short.is_empty() => Outcome::Failed {
+                reason: format!(
+                    "{}少了：{}",
+                    if round2 {
+                        "請 AI 補過一次還是"
+                    } else {
+                        "AI 沒報對話編號、沒法請它補，"
+                    },
+                    gave.short_text()
+                ),
+            },
+            other => other,
+        };
         // 沒取回的格子摘要跟改前一樣，不多一句（tests/worker_collect.rs 第 11 列守）。
         let ai = match collector {
             Some(_) => format!("{ai}、{}", check.why),
@@ -480,6 +507,9 @@ pub fn main(dir: &Path) -> u8 {
         said.files_check = Some(check);
         said.criteria = crit;
         said.form = form;
+        if gave.short.is_empty() {
+            said.mockups = gave.mockups;
+        }
         said.criteria_version = order
             .criteria
             .as_ref()
@@ -619,11 +649,17 @@ fn settle(
     outcome: Outcome,
     mut check: FilesCheck,
     first: Option<FilesCheck>,
+    round2: bool,
 ) -> (Outcome, FilesCheck) {
     let Some(first) = first else {
         if check.verdict == Verdict::Gaps {
-            // 第一輪對不上卻沒補正：只有 AI 沒報對話編號時會走到這裡（接不回對話）。
-            let reason = gaps_reason(&check, "，AI 沒報對話編號、沒法補正");
+            // 沒補正過：AI 沒報對話編號（接不回對話）。補正過：第一輪沒交清單、為別的原因補正，這一輪交的才對不上。
+            let extra = if round2 {
+                ""
+            } else {
+                "，AI 沒報對話編號、沒法補正"
+            };
+            let reason = gaps_reason(&check, extra);
             return (Outcome::Broken { reason }, check);
         }
         return (outcome, check);
@@ -666,7 +702,7 @@ fn gaps_reason(check: &FilesCheck, extra: &str) -> String {
 }
 
 /// 補正那一輪的題目：差在哪逐條，請 AI 補做或照實重交。
-fn fix_prompt(check: &FilesCheck, quote: &[String]) -> String {
+fn fix_prompt(check: &FilesCheck, quote: &[String], gave: &Gave) -> String {
     let mut text = String::new();
     if check.verdict == Verdict::Gaps {
         text.push_str(&format!(
@@ -686,6 +722,13 @@ fn fix_prompt(check: &FilesCheck, quote: &[String]) -> String {
             text.push_str(&format!("- {gap}\n"));
         }
         text.push_str("quote 要一字不改抄題目裡那一條，照順序每條一筆。\n");
+    }
+    if !gave.short.is_empty() {
+        text.push_str("你說這一格過了，但這幾樣沒交或不能用：\n");
+        for what in &gave.short {
+            text.push_str(&format!("- {what}\n"));
+        }
+        text.push_str("照題目「這一格要交的」補上；已經交過、沒列在上面的不用再交。\n");
     }
     text.push_str("沒做完的補做，列錯的照實際重交一次結果；files 要列這一格從開始到現在改過的所有檔，包含你上一輪改的。\n");
     text
@@ -850,11 +893,12 @@ fn run_account(dir: &Path, order: &Order, argv: &[String]) -> Result<String, Str
     }
 }
 
-/// 題目＝提示詞全文；有退回原因時後面接一段「上次被退回的原因：」逐條列；
+/// 題目＝提示詞全文，接派工單帶的那幾段（`parts.rs`）；有退回原因時後面接一段「上次被退回的原因：」逐條列；
 /// 上一次被中斷（`interrupted`）時再接一段請 AI 先看做到哪；要對改檔清單（`check_files`）時最後講清楚 files 列哪一段
 /// （跟取回比的期間一樣：這一格這一次被派到、第一次開始之前）。
-fn prompt_text(order: &Order) -> String {
+pub fn prompt_text(order: &Order) -> String {
     let mut text = order.prompt.clone();
+    parts::push(&mut text, order);
     if !order.feedback.is_empty() {
         text.push_str("\n\n上次被退回的原因：\n");
         for reason in &order.feedback {
@@ -1107,6 +1151,7 @@ fn deliver(
         files_said: said.files_said,
         files_check: said.files_check,
         form: Some(said.form).filter(|f| *f != FormSaid::default()),
+        mockup_files: said.mockups,
         criteria_said: said.criteria.criteria,
         criteria_check: said.criteria.check,
         criteria_version: said.criteria_version,

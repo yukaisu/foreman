@@ -503,6 +503,7 @@ fn a_hundred_old_jobs_go_through_one_upgrade_as_written() {
                 moved_from: None,
                 by: By::Program,
                 opening: Opening::StartNow,
+                brief: Default::default(),
             })
             .unwrap()
         })

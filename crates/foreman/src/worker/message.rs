@@ -9,6 +9,7 @@
 //! 改了既有欄位的意思才把 `FORMAT` 加一。
 //! 結果裡的子工作清單直接用 core 的 `ChildSpec`，照舊拒讀多出的欄位：清單跟步驟表一起改，改時換格式號。
 
+use crate::store::said::Image;
 use crate::store::{JobId, Millis};
 use foreman_core::decide::ChildSpec;
 use foreman_core::said::TEXT_KINDS;
@@ -83,6 +84,58 @@ pub struct Order {
     /// 這一格要照 `criteria` 逐條判（步驟表 `checks_criteria`）；沒鎖住的條件時不用判。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub checks_criteria: bool,
+    /// 題目多的那幾段要用的；舊版控制程式寫的、手寫的沒有，那一段就不印（`parts.rs`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<OrderBrief>,
+    /// 前面的格子交的，照步驟表 `reads` 的順序。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<OrderRead>,
+    /// 這一格要交哪幾種文字（步驟表 `gives`）；AI 說「過」卻少交，工人請它補一輪。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gives: Vec<String>,
+    /// 跟著那幾種文字要交的短句（`said::LINES_FOR`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<String>,
+    /// 交的文字與短句裡不能用的詞；後面沒有查詞的格子是空的。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub avoid: Vec<String>,
+}
+
+/// 派工單帶的「這件工作」與每格都一樣的那幾段。派工單就是「當時給了 AI 什麼」的紀錄，所以放全文、不放路徑。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderBrief {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+    /// AI 資料夾最上層 `CLAUDE.md` 的全文；沒有那個檔是空的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_notes: Option<String>,
+    /// 凍結的寫作風格檔全文；步驟表沒寫 `style` 是空的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    /// 計畫會不會停下來給使用者看、風險的理由：只有交方向確認的格子有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<String>,
+}
+
+/// 前面一格交的：最近一次有交的那次執行。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderRead {
+    /// 格子名。
+    pub step: String,
+    /// 第幾次進那一格時寫的。
+    #[serde(default)]
+    pub entry: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub texts: Vec<SaidText>,
+    /// 示意圖的檔名。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mockups: Vec<String>,
+    /// 沒有東西可以讀的原因（「跳過了：…」「還沒交」）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing: Option<String>,
 }
 
 /// 派工單帶的完成條件：第幾版、每條原文。
@@ -163,6 +216,14 @@ pub struct Summary {
 impl Summary {
     pub fn is_empty(&self) -> bool {
         *self == Summary::default()
+    }
+
+    /// 有交的每一句：（代號, 內容）。代號就是欄位名，一句是字串、怎麼做是字串陣列。
+    pub fn lines(&self) -> BTreeMap<String, serde_json::Value> {
+        match serde_json::to_value(self) {
+            Ok(serde_json::Value::Object(map)) => map.into_iter().collect(),
+            _ => BTreeMap::new(),
+        }
     }
 
     /// 空白的句子當沒交。
@@ -451,6 +512,9 @@ pub struct Finish {
     /// AI 一起交的文字、短句、示意圖、刪掉的測試、題目；五樣都沒交就沒有這欄。補正過時每一樣取最後一次有交的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form: Option<FormSaid>,
+    /// 要交示意圖的格子：每張的檔名、指紋、長寬，工人量的（`gave.rs`）。沒交齊、不要交的格子是空的。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mockup_files: Vec<Image>,
     /// 對話快滿、Claude Code 自己把前面整理成摘要的次數（`Note::Compacted`）。`claude-check` 第 8 項看；控制程式派工不看。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub compactions: u32,

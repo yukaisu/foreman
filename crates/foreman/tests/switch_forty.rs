@@ -331,6 +331,7 @@ fn forty_old_jobs_switch_as_planned_and_all_finish() {
                 moved_from: None,
                 by: By::Program,
                 opening: Opening::StartNow,
+                brief: Default::default(),
             })
             .unwrap()
         })

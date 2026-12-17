@@ -174,12 +174,7 @@ fn a_person_is_answered_after_the_disk() {
             let (h, seen) = (h.clone(), version(db, job));
             Box::new(move |by| {
                 let event = Event::Approve { run };
-                h.apply(Act {
-                    job,
-                    event,
-                    actor: actor(by, seen),
-                })
-                .map(drop)
+                h.apply(Act::new(job, event, actor(by, seen))).map(drop)
             })
         }),
         ("改去處", |h, db, _| {
