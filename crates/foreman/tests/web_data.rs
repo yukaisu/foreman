@@ -115,8 +115,9 @@ fn one_read_sees_one_moment_even_when_someone_writes() {
 fn a_broken_job_or_side_piece_does_not_spoil_the_rest() {
     let w = World::full("web-data-broken");
     let h = home(&w);
+    // 停在先看那關的改版工作只出改版報告，其他每件都在總表。
     assert_eq!(
-        h["jobs"].as_array().unwrap().len(),
+        h["jobs"].as_array().unwrap().len() + h["revisions"].as_array().unwrap().len(),
         w.reader.jobs().unwrap().len()
     );
 
@@ -491,8 +492,15 @@ fn what_is_not_wired_yet_stays_out() {
     ] {
         assert!(h.get(k).is_none(), "{k} 還沒接上，要整欄不給");
     }
-    // 回報接上了（第 4 關只有改版做完的系統通知）：沒有就是空陣列，不是整欄不給。
-    assert_eq!(h["reports"], serde_json::json!([]));
+    // 回報接上了（第 4 關只有改版做完的系統通知）：沒有所屬工作，看過的不再有按鈕；沒有就是空陣列，不是整欄不給。
+    let reports = h["reports"].as_array().unwrap();
+    assert_eq!(reports.len(), 2);
+    for r in reports {
+        assert_eq!(r["job"], Value::Null);
+        assert_eq!(r["seen"] == true, r["buttons"].get("B27").is_none(), "{r}");
+    }
+    let e = World::empty("web-data-no-reports");
+    assert_eq!(home(&e)["reports"], serde_json::json!([]));
     // 每件的按鈕由按鈕處理表算（逐顆按的在 tests/web_press_table.rs）；這裡只守格式說明規定一定要畫的：
     // 兩種「其他」、讀不出來、失敗了都有〔放棄〕，讀不出來的沒有〔看摘要〕。
     for j in h["jobs"].as_array().unwrap() {
@@ -507,9 +515,14 @@ fn what_is_not_wired_yet_stays_out() {
             j["you"]["kind"] != "unreadable"
         );
     }
+    // 改版報告與回報點得開；不是改版工作的編號、沒有的回報找不到。
+    for ask in [Ask::Revision(w.ids["upgrade"]), Ask::Report(1)] {
+        let got = data::panel(&w.reader, ask.clone(), NOW);
+        assert!(got.is_ok(), "{ask:?}：{got:?}");
+    }
     for ask in [
-        Ask::Revision(1),
-        Ask::Report(1),
+        Ask::Revision(w.ids["approve_plan"]),
+        Ask::Report(9_999),
         Ask::Digest("2026-12-09".to_string()),
         Ask::Standup(1),
         Ask::Job(9_999),

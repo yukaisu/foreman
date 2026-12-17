@@ -429,6 +429,10 @@ fn revision_panel_buttons_match_the_table() {
             {
                 for (b, v) in buttons.as_object().unwrap() {
                     seen.insert(b.clone());
+                    // 按不動的只有 `why`（格式說明「按鈕」那張表），沒有要送的 `check`。
+                    if v["can"] == false {
+                        continue;
+                    }
                     let row = rows.iter().find(|r| r.button == *b);
                     if !row.is_some_and(|r| fields_match(&r.check, &v["check"])) {
                         wrong.push(format!("{name} 改版報告 {id} 的 {b}：check 欄名跟表不一樣"));
