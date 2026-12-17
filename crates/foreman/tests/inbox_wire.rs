@@ -770,3 +770,34 @@ fn a_refusal_is_read_whatever_answer_was_expected() {
     assert_eq!(a, Reply::Refused("先重啟".to_string()));
     assert_eq!(b, Reply::Refused("先重啟".to_string()));
 }
+
+/// 試跑結果（`UpgradeNote`）不帶格式號，長相永遠不改：新版程式試跑時送給開著的舊版控制程式，兩邊號碼多半不同。
+/// 這兩行是寫死的，**不准因為 FORMAT 加一而重抄**：改了它，舊版控制程式就收不到下一版的試跑結果。
+/// 一般要求不會被當成它讀（有 `format` 就不是），它也不會被當成一般要求讀。
+#[test]
+fn upgrade_note_shape_never_changes_and_never_looks_like_a_request() {
+    use foreman::inbox::wire::{UpgradeNote, read_note};
+    for (note, line) in [
+        (
+            Some("試跑沒過：甲；舊版照跑".to_string()),
+            r#"{"upgrade_note":"試跑沒過：甲；舊版照跑"}"#,
+        ),
+        (None, r#"{"upgrade_note":null}"#),
+    ] {
+        let n = UpgradeNote { upgrade_note: note };
+        assert_eq!(text(&n), line);
+        assert_eq!(read_note(line.as_bytes()), Some(n));
+        assert!(wire::read_request(line.as_bytes()).is_err(), "{line}");
+    }
+    for a in every_ask() {
+        let line = wire::line(&Request::new(a)).unwrap();
+        assert_eq!(read_note(&line[..line.len() - 1]), None);
+    }
+    for odd in [
+        r#"{"upgrade_note":"甲","job":1}"#,
+        r#"{"upgrade_note":3}"#,
+        r#"{}"#,
+    ] {
+        assert_eq!(read_note(odd.as_bytes()), None, "{odd}");
+    }
+}

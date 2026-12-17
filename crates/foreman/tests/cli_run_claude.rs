@@ -966,3 +966,79 @@ fn in_use_copy_deleted_falls_back_to_the_previous_one() {
     );
     assert!(s.alive_checkers().is_empty(), "驗的工人沒收掉");
 }
+
+/// 資料檔裡升版檢查那則提醒：（原文, 開始時間, 開著沒）照開的順序。
+fn check_alerts(db: &std::path::Path) -> Vec<(String, i64, bool)> {
+    let conn = rusqlite::Connection::open(db).unwrap();
+    conn.prepare(
+        "SELECT raw, since, cleared_at IS NULL FROM alerts WHERE kind = 'claude_check' ORDER BY id",
+    )
+    .unwrap()
+    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+/// 開場就看到 PATH 上的新版沒過：資料檔開一則升版檢查的提醒（新首頁頁頂）；重開控制程式還是同一則、開始的時間不變
+/// （頁頂「幾分鐘前開始」不歸零）；人手動驗過新版之後再開，開場就收掉。
+#[test]
+fn failed_new_version_alert_survives_restart_and_clears_once_verified() {
+    use foreman::claude_versions::{Failed, write_record};
+    let s = Scene::new("alert");
+    let old = fake_claude_version(&s.dir.join("old"), "good", "2.1.345");
+    seed_passed(&s.paths, &old, "2.1.345", 1);
+    let new = fake_claude_version(&s.bin, "good", "2.1.346");
+    {
+        let held = take_lock_retrying(&s.paths);
+        let (mut r, _) = read_record(&s.paths).unwrap();
+        r.fail(Failed {
+            version: "2.1.346".to_string(),
+            at: 2,
+            item: 6,
+            reason: "背景程式還在".to_string(),
+            report: s.paths.reports().join("failed.txt"),
+        });
+        write_record(&held, &s.paths, &r).unwrap();
+    }
+    let mut since = None;
+    for round in 0..2 {
+        let mut run = s.run();
+        run.wait_line("巡查開始", Duration::from_secs(20));
+        run.signal("TERM");
+        assert_eq!(
+            run.wait(Duration::from_secs(10)).code(),
+            Some(0),
+            "{}",
+            run.text()
+        );
+        let rows = check_alerts(&s.db);
+        assert_eq!(rows.len(), 1, "第 {round} 次開：{rows:?}");
+        let (raw, at, open) = &rows[0];
+        assert!(*open, "{rows:?}");
+        assert!(
+            raw.starts_with("Claude Code 2.1.346 沒過第 6 項（背景程式還在）：先用驗過的 2.1.345"),
+            "{raw}"
+        );
+        assert!(
+            run.text().contains(raw.as_str()),
+            "原文就是印的那行：{}",
+            run.text()
+        );
+        assert_eq!(*since.get_or_insert(*at), *at, "重開後開始的時間不變");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    seed_passed(&s.paths, &new, "2.1.346", 3);
+    let mut run = s.run();
+    run.wait_line("巡查開始", Duration::from_secs(20));
+    run.signal("TERM");
+    assert_eq!(
+        run.wait(Duration::from_secs(10)).code(),
+        Some(0),
+        "{}",
+        run.text()
+    );
+    let rows = check_alerts(&s.db);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(!rows[0].2, "驗過了就收掉：{rows:?}");
+}

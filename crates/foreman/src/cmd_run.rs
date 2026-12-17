@@ -341,6 +341,9 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         for l in claude_keeper::keep_two(&Paths::for_db(&db), &pinned.using.version) {
             say(&l);
         }
+        if let Some(open) = &pinned.alert {
+            put_alert(&writer.handle(), open.clone());
+        }
     }
     // 換版用的那一格：看著工人的那一塊與 `Keeper` 共用（路徑不是 UTF-8 的話 `watcher` 會擋下）。
     let slot = match &launch {
@@ -469,11 +472,15 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         _ => None,
     };
     // 開著時看 Claude Code 版本、背景驗、換版、正在用的那份不見時退回（claude_keeper.rs）；假 AI 不看。
+    let alerts = writer.handle();
     let mut guard = || {
         let keeper = keeper.as_mut()?;
         let turn = keeper.round(cmd_job::now(), Instant::now());
         for l in &turn.lines {
             say(l);
+        }
+        if let Some(open) = turn.alert {
+            put_alert(&alerts, open);
         }
         let (code, why) = turn.exit?;
         eprintln!("{why}");
@@ -685,10 +692,14 @@ fn pin(
         )
     };
     let cmd = check_cmd(program);
+    // 頁頂提醒照開場的判斷算一次（`claude_keeper::alert_for`）：用的是最新驗過的就收掉上次開著留下的。
+    let mut alert = Some(None);
     let using = match action {
         Action::Use(p) | Action::Fallback { to: p, .. } => p,
         Action::Keep { using, why } => {
-            say(&why_text(&why, &cmd, Some(&using.version)));
+            let line = why_text(&why, &cmd, Some(&using.version));
+            alert = claude_keeper::alert_for(&why, &line);
+            say(&line);
             said.insert(said_key(&why));
             using
         }
@@ -757,7 +768,20 @@ fn pin(
         using,
         detector,
         said,
+        alert,
     }))
+}
+
+/// 升版檢查那則頁頂提醒寫進資料檔：`Some(原文)` 開、`None` 收。寫不進去印一行，照常巡（只影響網頁看不看得到）。
+fn put_alert(h: &crate::store::writer::Handle, open: Option<String>) {
+    let (kind, subject) = (crate::store::ALERT_CLAUDE_CHECK.to_string(), String::new());
+    let w = match open {
+        Some(raw) => crate::store::AlertWrite::Set { kind, subject, raw },
+        None => crate::store::AlertWrite::Clear { kind, subject },
+    };
+    if let Err(e) = h.alert(w) {
+        say(&format!("升版檢查的頁頂提醒寫不進資料檔：{e}"));
+    }
 }
 
 /// 開場拿驗 Claude Code 的鎖最多等多久。有人正在手動 `claude-check`（約 3 分鐘）時等它，不馬上結束：

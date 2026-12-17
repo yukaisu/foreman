@@ -280,29 +280,80 @@ impl Door {
                 "要求超過 16 MiB（步驟表連提示詞太大），控制程式開著時送不進去".to_string(),
             ));
         }
-        let Ok(mut stream) = UnixStream::connect(sock) else {
-            return Err(locked.clone());
+        let buf = match exchange(sock, &line) {
+            Ok(buf) => buf,
+            Err(Exchange::NoConnect) => return Err(locked.clone()),
+            Err(Exchange::NoReply) => return Err(StoreError::NoReply { job }),
         };
         let no_reply = StoreError::NoReply { job };
-        let ready = stream
-            .set_read_timeout(Some(WAIT))
-            .and_then(|()| stream.set_write_timeout(Some(WAIT)))
-            .and_then(|()| stream.write_all(&line));
-        if ready.is_err() {
-            return Err(no_reply);
-        }
-        let mut buf = Vec::new();
-        let limit = u64::try_from(LIMIT).unwrap_or(u64::MAX) + 1;
-        let read = BufReader::new((&stream).take(limit)).read_until(b'\n', &mut buf);
-        if read.is_err() || buf.last() != Some(&b'\n') {
-            return Err(no_reply);
-        }
         match serde_json::from_slice::<Reply<T>>(&buf) {
             Ok(Reply::Ok(v)) => Ok(v),
             Ok(Reply::Err(e)) => Err(e),
             Ok(Reply::Refused(why)) => Err(StoreError::Inbox(why)),
             Err(_) => Err(no_reply),
         }
+    }
+}
+
+/// 送一行、讀一行時沒拿到回覆的兩種。
+enum Exchange {
+    /// 連不上：確定沒送出。
+    NoConnect,
+    /// 送了之後斷了、逾時：不知道收到沒有。
+    NoReply,
+}
+
+/// 連上通道、送一行、讀回一行（含換行）。
+fn exchange(sock: &Path, line: &[u8]) -> Result<Vec<u8>, Exchange> {
+    let Ok(mut stream) = UnixStream::connect(sock) else {
+        return Err(Exchange::NoConnect);
+    };
+    let ready = stream
+        .set_read_timeout(Some(WAIT))
+        .and_then(|()| stream.set_write_timeout(Some(WAIT)))
+        .and_then(|()| stream.write_all(line));
+    if ready.is_err() {
+        return Err(Exchange::NoReply);
+    }
+    let mut buf = Vec::new();
+    let limit = u64::try_from(LIMIT).unwrap_or(u64::MAX) + 1;
+    let read = BufReader::new((&stream).take(limit)).read_until(b'\n', &mut buf);
+    if read.is_err() || buf.last() != Some(&b'\n') {
+        return Err(Exchange::NoReply);
+    }
+    Ok(buf)
+}
+
+/// 試跑結果交給開著的控制程式之後怎樣了。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoteSent {
+    /// 寫進去了。
+    Written,
+    /// 控制程式沒開（連不上通道）：沒寫。
+    NoDaemon,
+    /// 送了、沒等到讀得懂的回覆，或控制程式回了不收、出錯（例如比這一版舊、還不認得試跑結果）：原因給人看。
+    NotWritten(String),
+}
+
+/// 試跑結果交給開著的控制程式寫（`wire::UpgradeNote`；`Some(原文)` 開、`None` 收「換新版沒換成」那則提醒）。
+/// **完全不開資料檔**：試跑用的是下一版程式，`Writer::open` 拿到鎖就會把原檔升級成新版格式，舊版就讀不了；
+/// 所以只找通道，連得上才送，連不上（控制程式沒開）就不寫。拿掉這個限制 tests/cli_selfcheck.rs 原檔不變那支紅。
+pub fn send_note(db: &Path, note: Option<String>) -> NoteSent {
+    let Some(line) = wire::line(&wire::UpgradeNote { upgrade_note: note }) else {
+        return NoteSent::NotWritten("試跑結果轉不成一行字".to_string());
+    };
+    let buf = match exchange(&sock_path(db), &line) {
+        Ok(buf) => buf,
+        Err(Exchange::NoConnect) => return NoteSent::NoDaemon,
+        Err(Exchange::NoReply) => {
+            return NoteSent::NotWritten("送出後控制程式沒有回覆".to_string());
+        }
+    };
+    match serde_json::from_slice::<Reply<()>>(&buf) {
+        Ok(Reply::Ok(())) => NoteSent::Written,
+        Ok(Reply::Err(e)) => NoteSent::NotWritten(e.to_string()),
+        Ok(Reply::Refused(why)) => NoteSent::NotWritten(why),
+        Err(_) => NoteSent::NotWritten("控制程式回了讀不懂的一行".to_string()),
     }
 }
 

@@ -17,6 +17,11 @@
 //! `Ask` 只有人會做的事；「AI 交結果」「工人不見了」這類只有程式自己該送的事，格式裡根本沒有。
 //! 也沒有「是誰」這一欄：收的一方一律記成指令（`serve::to_store`）。
 //!
+//! 另有一種要求不照上面那套：試跑結果（`UpgradeNote`，`{"upgrade_note":"<原文>"}` 或 `{"upgrade_note":null}`）。
+//! 它是換新版前用**新版**程式跑 `foreman selfcheck` 時，交給開著的**舊版**控制程式寫的：兩邊的格式號、資料檔結構版本
+//! 多半不同，照上面第 1 步一律回「先重啟」，頁頂就永遠看不到「換新版沒換成」。所以它不帶號碼、長相跟回覆外殼一樣永遠不改，
+//! 收的一方先試讀它、讀不成才走上面兩步。只能開、收 `upgrade` 那一種提醒，動不了工作。
+//!
 //! 刻意不處理：版本不同時不試著轉換舊長相（叫人重啟控制程式就好，兩邊是同一支程式）；不壓縮、不分段
 //! （一行最多 16 MiB，本機送幾毫秒）。
 
@@ -298,6 +303,23 @@ impl NewAsk {
             brief: self.brief,
         }
     }
+}
+
+/// 試跑結果那一則提醒（見檔頭）：`Some(原文)` 開、`None` 收。**長相永遠不改**：新版程式送、舊版控制程式收。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpgradeNote {
+    pub upgrade_note: Option<String>,
+}
+
+/// 收到的一行是不是試跑結果；不是（含讀不懂）回 `None`，照一般要求讀。
+/// 一定要有 `upgrade_note` 這個鍵（值可以是 null）：`{}` 不算，不然一行空物件就會收掉提醒。
+pub fn read_note(line: &[u8]) -> Option<UpgradeNote> {
+    let v: serde_json::Value = serde_json::from_slice(line).ok()?;
+    if !v.as_object()?.contains_key("upgrade_note") {
+        return None;
+    }
+    serde_json::from_value(v).ok()
 }
 
 /// 一行回覆。`T` 是開工作時的編號、發布時的 `Published`、取消試用時的 `Dropped`、

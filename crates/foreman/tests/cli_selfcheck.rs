@@ -5,6 +5,8 @@
 //! 資料檔由測試行程用 `Writer` 造（第 17 版的檔用 `foreman-next job new` 造，這支測試不換改版檔清單）。
 //! 一張情境表跑一個迴圈。只比結束碼、「過了／沒過／沒試成」開頭與關鍵字，不逐字比對整段輸出。
 //! 拿掉「件數比對」：「改版把工作弄丟」那列會紅；拿掉「還沒結束的讀不回就不過」：「未結束的工作凍結內容被改壞」那列會紅。
+//! 試跑結果交給開著的控制程式（新首頁頁頂「換新版沒換成」那行）：沒過開、過了收；控制程式沒開時用下一版試跑，
+//! 原檔一個位元組都沒變（不經寫入那一支，不然下一版會把原檔升級）。
 //! 保護不到：試跑之後才進來的工作（`cmd_selfcheck.rs` 檔頭寫的刻意不處理）；剛好砍在改版寫到一半（靠資料庫交易整筆退回）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -618,4 +620,92 @@ fn selfcheck_non_utf8_path() {
         !Path::new(&side).exists(),
         "路徑錯了卻在旁邊建了試跑的資料夾"
     );
+}
+
+/// 首頁那一包的 `upgrade_raw`（頁頂「換新版沒換成」那行的原文）。
+fn upgrade_raw(db: &Path) -> Option<String> {
+    let reader = Reader::open(db).unwrap();
+    let home = foreman::web::data::home(&reader, store_common::NOW).unwrap();
+    home["upgrade_raw"].as_str().map(str::to_string)
+}
+
+/// 控制程式開著（這裡由測試行程拿著寫入權、開著通道）：下一版試跑沒過 → 頁頂寫原因；正式版試跑過了 → 收掉。
+/// 下一版的格式號、資料檔結構版本跟開著的這支不同，照樣收得到（試跑結果不帶號碼）。
+#[test]
+fn selfcheck_result_shows_on_the_running_daemons_page() {
+    use foreman::inbox::serve::Inbox;
+    use foreman::web::pair::Pairing;
+    let dir = temp_dir("selfcheck-tells-daemon");
+    let db = dir.join("foreman.db");
+    make(&db);
+    let w = {
+        let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
+        Writer::open(&db, clock()).unwrap()
+    };
+    let inbox = Inbox::open(
+        &db,
+        &w,
+        std::sync::Arc::new(Pairing::new(Err("測試".to_string()))),
+    )
+    .unwrap();
+    assert_eq!(upgrade_raw(&db), None);
+    let out = run(
+        Bin::Next("broken"),
+        &dir,
+        &["selfcheck", "--db", db.to_str().unwrap()],
+    );
+    assert_eq!(out.code, Some(1), "{}", out.show());
+    assert!(
+        out.out
+            .contains("已交給開著的控制程式：新首頁頁頂會寫「換新版沒換成」"),
+        "{}",
+        out.show()
+    );
+    let raw = upgrade_raw(&db).expect("頁頂要有換新版沒換成那行");
+    assert!(
+        raw.starts_with("試跑沒過：") && raw.ends_with("；舊版照跑"),
+        "{raw}"
+    );
+    assert!(raw.contains("no_such_table"), "原因是第一項：{raw}");
+    let out = run(
+        Bin::Foreman,
+        &dir,
+        &["selfcheck", "--db", db.to_str().unwrap()],
+    );
+    assert_eq!(out.code, Some(0), "{}", out.show());
+    assert!(out.out.contains("那行收掉了"), "{}", out.show());
+    assert_eq!(upgrade_raw(&db), None, "過了就收掉");
+    drop(inbox);
+    drop(w);
+}
+
+/// 控制程式沒開：下一版（多一號改版檔）試跑沒過，只印一行說網頁不會顯示；原檔一個位元組都沒變、結構版本沒變。
+/// 把 `inbox::door::send_note` 換成先開寫入那一支（`Door::open`）的話，下一版會把原檔升級，這支紅。
+#[test]
+fn selfcheck_without_a_daemon_leaves_the_file_byte_for_byte() {
+    let dir = temp_dir("selfcheck-no-daemon");
+    let db = dir.join("foreman.db");
+    make(&db);
+    let before = std::fs::read(&db).unwrap();
+    let version_before = file_version(&db);
+    let out = run(
+        Bin::Next("broken"),
+        &dir,
+        &["selfcheck", "--db", db.to_str().unwrap()],
+    );
+    assert_eq!(out.code, Some(1), "{}", out.show());
+    assert!(
+        out.out.contains("控制程式沒開，網頁不會顯示這次結果"),
+        "{}",
+        out.show()
+    );
+    assert_eq!(std::fs::read(&db).unwrap(), before, "原檔被動過");
+    assert_eq!(file_version(&db), version_before);
+    let out = run(
+        Bin::Next("table"),
+        &dir,
+        &["selfcheck", "--db", db.to_str().unwrap()],
+    );
+    assert_eq!(out.code, Some(0), "{}", out.show());
+    assert_eq!(std::fs::read(&db).unwrap(), before, "過了也不動原檔");
 }
