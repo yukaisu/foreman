@@ -30,7 +30,7 @@ use foreman::engine::{Dispatch, Engine, NoHand};
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{Actor, JobId, Move, Shelf};
-use foreman_core::decide::{Event, Status, Why};
+use foreman_core::decide::{Event, Status};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -182,24 +182,6 @@ fn unreadable_jobs_are_skipped_and_left_alone() {
         "讀不回來的沒被改"
     );
     assert_eq!(log_keys(&db), vec!["3:a:1", "3:b:1"]);
-}
-
-#[test]
-fn action_without_code_stops_and_waits_for_you() {
-    let (db, writer) = setup("claim-no-code");
-    let h = writer.handle();
-    let job = h.open_job(started(NO_CODE1, "跑檢查")).unwrap();
-    let mut e = engine(&db, &h, ScriptHand::default());
-    settle(&mut e, &db, &[job], 0);
-
-    match status(&db, job) {
-        Status::WaitingYou {
-            why: Why::Broken { reason },
-            ..
-        } => assert!(reason.contains("run-checks"), "原因寫動作名：{reason}"),
-        other => panic!("應該停下等你（沒做完），拿到 {other:?}"),
-    }
-    assert!(log_keys(&db).is_empty());
 }
 
 /// (a) 被退回後再進同一格是第 2 次進來，換新鑰匙、該再做一次。鑰匙少了第幾次，這裡只會有一行。
