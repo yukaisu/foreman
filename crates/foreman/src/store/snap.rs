@@ -185,9 +185,7 @@ impl<'a> Snap<'a> {
     }
 
     pub fn output_dir(&self, id: JobId) -> Result<Option<String>, StoreError> {
-        let sql = "SELECT dir FROM outputs WHERE job_id = ?1";
-        let conn = &self.reader.conn;
-        Ok(conn.query_row(sql, [id], |r| r.get(0)).optional()?)
+        self.reader.output_dir(id)
     }
 
     /// 這幾件工作的標題與結束了沒。

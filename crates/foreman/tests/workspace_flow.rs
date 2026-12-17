@@ -1,10 +1,13 @@
-//! 照一份小表整條走：開資料夾 → 計畫 → 開分支 → 實作 → 取回 → 審查 → 關卡 → 交接。
+//! 照一份小表整條走：開資料夾 → 計畫 → 開分支 → 實作 → 取回 → 審查 → 關卡 → 交接 → 收尾。
 //! 寫計畫的 AI 讀得到程式碼；計畫階段、審查、交接多留的檔不進工作分支；實作說不過再進一次時前面改的還在；
 //! 審查退回實作時，審查留下的檔在實作開始前被還原掉；使用者的 repo 從頭到尾沒被動。
+//! 收尾在刪完 AI 那份、刪完控制程式那份之後各被砍一次，重派照樣刪乾淨，不會把這件工作的東西當成舊工作的搬到旁邊
+//! （巡查派收尾時不叫 `prepare_work`，拿掉那個判斷這支會紅：執行資料夾多出 `.old-`）。
 //! 另一支：資料檔重建、編號從頭算時，新工作不會接到舊工作的程式碼、控制程式那份與對話。
 //!
 //! 邊界：正式的巡查（`Engine` 裡的 `Watcher<Systemd>`）、真的使用者層 systemd、真的工人（`foreman worker`）、
-//! 真的背景程式（`foreman program`）、真的假 AI（`foreman fake-ai`）。每一格 AI 做什麼由測試決定：起工人前把派工單裡的題目
+//! 真的背景程式（`foreman program`）、真的假 AI（`foreman fake-ai`）。收尾頭兩次在測試行程裡跑到某個小步驟就停、
+//! 不真的起背景程式（學被砍），巡查看到它不在就重派；第三次照正式的起。每一格 AI 做什麼由測試決定：起工人前把派工單裡的題目
 //! 換成這一格這一次的劇本（`fake: sh …` 改檔、`fake: result …`、`fake: files …`），其餘照正式的走。
 //! 巡查由測試一輪一輪叫，用真的時間；使用者的 repo 與遠端是暫存資料夾裡造的（tests/workspace_common）。
 //! 要能用 `systemctl --user`：本機登入就有；GitHub 上由 CI 的「打開使用者層 systemd」那步打開。
@@ -21,6 +24,8 @@ mod workspace_common;
 use foreman::cmd_job;
 use foreman::engine::Engine;
 use foreman::engine::outside::AppendLog;
+use foreman::engine::program::message as program_message;
+use foreman::engine::program::workspace::cleanup;
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{Actor, By, JobId, NewJob, Opening, Read};
@@ -91,7 +96,15 @@ title = "核准合併"
 id = "handoff"
 kind = "ai"
 prompt = "p/a.md"
+
+[[step]]
+id = "cleanup"
+kind = "program"
+action = "cleanup"
 "#;
+
+/// 收尾頭兩次各停在哪個小步驟之後（學被砍）。
+const CLEANUP_CRASHES: [&str; 2] = ["cleanup:ai", "cleanup:control"];
 
 /// （格子名, 第幾次進格）→ 那一次的劇本（`fake:` 開頭的幾行）。
 type Scripts = Rc<RefCell<BTreeMap<(String, u32), String>>>;
@@ -103,6 +116,8 @@ struct Scripted {
     scripts: Scripts,
     /// 每次起的 AI 格子：（格子名, 第幾次進格, 派工單）。
     orders: Rc<RefCell<Vec<(String, u32, Order)>>>,
+    /// 收尾已經學被砍過幾次。
+    cleanup_crashed: Rc<RefCell<usize>>,
 }
 
 impl Services for Scripted {
@@ -115,6 +130,24 @@ impl Services for Scripted {
             order.prompt = format!("{}\n{script}\n", order.prompt);
             write_order(&dir, &order).unwrap();
             self.orders.borrow_mut().push((key.0, key.1, order));
+        }
+        // 收尾：頭兩次在這裡跑到 `CLEANUP_CRASHES` 那一步就停，不真的起（巡查問系統時它不在、也沒有結果，算被砍掉重派）。
+        if let Ok(Some(order)) = program_message::read_order(&dir)
+            && order.action == "cleanup"
+        {
+            let n = *self.cleanup_crashed.borrow();
+            if let Some(stop) = CLEANUP_CRASHES.get(n) {
+                let ran = cleanup::run(&order, &mut |m| {
+                    if m == *stop {
+                        Err(format!("學被砍在 {m}"))
+                    } else {
+                        Ok(())
+                    }
+                });
+                assert!(ran.is_err(), "收尾該停在 {stop}：{ran:?}");
+                *self.cleanup_crashed.borrow_mut() += 1;
+                return Ok(Started::Started);
+            }
         }
         self.inner.start(unit, cmd)
     }
@@ -171,6 +204,7 @@ impl Rig {
             inner: Systemd::default(),
             scripts: Rc::default(),
             orders: Rc::default(),
+            cleanup_crashed: Rc::default(),
         };
         let watcher =
             Watcher::new(h.clone(), Reader::open(&db).unwrap(), sys.clone(), config).unwrap();
@@ -276,6 +310,16 @@ impl Drop for Rig {
     }
 }
 
+/// 資料夾底下的名字；不在是空的。
+fn names_in(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .map(|d| {
+            d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// AI 交的改檔清單（`fake: files`）。
 fn files(list: &[(&str, &str)]) -> String {
     let rows: Vec<String> = list
@@ -376,8 +420,33 @@ fn the_whole_small_table_keeps_only_the_implementation() {
         matches!(stopped, Status::WaitingYou { why: Why::Gate, .. }),
         "該停在核准合併：{stopped:?}"
     );
+    // 工作分支（收尾後控制程式那份就不在了，先看）：只有實作的改動，兩次取回兩顆提交。
+    let branch = rig.site.branch_files(job);
+    assert_eq!(branch["code.txt"].1, "第一段\n第二段\n第三段\n");
+    for left in ["draft.md", "review-note.md", "handoff-extra.md"] {
+        assert!(!branch.contains_key(left), "{left} 不該進工作分支");
+    }
+    assert_eq!(rig.site.commits(job), 2);
+    // 推上去了，收尾才刪得掉（推分支那一步還沒有程式，這裡手推）。
+    rig.site.push(job);
+    let runs_before = names_in(&rig.runs);
     rig.approve(job);
     assert_eq!(rig.until_it_stops(job), Status::Done);
+    assert_eq!(*rig.sys.cleanup_crashed.borrow(), 2, "收尾兩次學被砍");
+    let prefix = format!("j{job}");
+    for dir in [&rig.site.places.work, &rig.site.places.repos] {
+        let left: Vec<String> = (names_in(dir).into_iter())
+            .filter(|n| n.starts_with(&prefix))
+            .collect();
+        assert!(left.is_empty(), "{} 還留著：{left:?}", dir.display());
+    }
+    let moved: Vec<String> = (names_in(&rig.runs).into_iter())
+        .filter(|n| n.contains(".old-") && !runs_before.contains(n))
+        .collect();
+    assert!(
+        moved.is_empty(),
+        "收尾重派時把這件工作的東西當舊的搬開：{moved:?}"
+    );
 
     let to = |s: &str, e: u32| (s.to_string(), e);
     assert_eq!(
@@ -399,13 +468,6 @@ fn the_whole_small_table_keeps_only_the_implementation() {
         ["有", "沒有", "有", "沒有", "有", "沒有"],
         "AI 每次看到的"
     );
-    // 工作分支：只有實作的改動，兩次取回兩顆提交。
-    let branch = rig.site.branch_files(job);
-    assert_eq!(branch["code.txt"].1, "第一段\n第二段\n第三段\n");
-    for left in ["draft.md", "review-note.md", "handoff-extra.md"] {
-        assert!(!branch.contains_key(left), "{left} 不該進工作分支");
-    }
-    assert_eq!(rig.site.commits(job), 2);
     assert_eq!(
         fingerprint(&rig.site.user),
         user_before,

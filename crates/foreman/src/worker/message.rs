@@ -105,6 +105,10 @@ pub struct Order {
     /// 交的文字與短句裡不能用的詞；後面沒有查詞的格子是空的。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub avoid: Vec<String>,
+    /// 這次執行的暫存處（`outputs.rs`）：AI 說做完時，示意圖與 `foreman-to-user/` 的檔複製到這裡，巡查再放進產出資料夾。
+    /// 沒設產出資料夾（舊版控制程式、測試）是空的：不複製、不收 `foreman-to-user/`，題目也不提它。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staging: Option<PathBuf>,
     /// 撞額度時工人當場收掉 AI、結果寫 `Outcome::QuotaHit`（控制程式停那個帳號、到時間接著做）。
     /// 沒寫（舊版控制程式寫的、升版檢查）照舊：撞額度算 Claude Code 回報出錯、沒做完。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -128,6 +132,17 @@ pub struct OrderBrief {
     /// 計畫會不會停下來給使用者看、風險的理由：只有交方向確認的格子有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub risk: Option<String>,
+    /// 這件工作最新一版示意圖在產出資料夾的哪裡：工人起 AI 前複製進 AI 那份的 `foreman-from-user/mockups/`，
+    /// 題目多一句（`parts.rs`）。還沒有示意圖、或還沒放進產出資料夾的是空的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mockup: Option<OrderMockup>,
+}
+
+/// 派工單帶的最新一版示意圖：第幾版、圖在哪個資料夾（`<產出資料夾>/mockups/<n>/`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderMockup {
+    pub n: i64,
+    pub dir: PathBuf,
 }
 
 /// 前面一格交的：最近一次有交的那次執行。
@@ -531,6 +546,9 @@ pub struct Finish {
     /// 要交示意圖的格子：每張的檔名、指紋、長寬，工人量的（`gave.rs`）。沒交齊、不要交的格子是空的。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mockup_files: Vec<Image>,
+    /// AI 放進 `foreman-to-user/`、工人已經複製到暫存處 `files/` 的檔名（`gave.rs`）。巡查放進產出資料夾。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub to_user: Vec<String>,
     /// 對話快滿、Claude Code 自己把前面整理成摘要的次數（`Note::Compacted`）。`claude-check` 第 8 項看；控制程式派工不看。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub compactions: u32,

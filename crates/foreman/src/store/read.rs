@@ -379,6 +379,30 @@ impl Reader {
         Ok(rows)
     }
 
+    /// 這件工作的產出資料夾（`outputs.dir`）；還沒記回 `None`。
+    pub fn output_dir(&self, job: JobId) -> Result<Option<String>, StoreError> {
+        let sql = "SELECT dir FROM outputs WHERE job_id = ?1";
+        Ok(self.conn.query_row(sql, [job], |r| r.get(0)).optional()?)
+    }
+
+    /// 這件工作最新一版示意圖：第幾版與那一版的圖（`mockups.images` 原文，`[{name, sha, w, h}]`）；沒有回 `None`。
+    pub fn latest_mockup(&self, job: JobId) -> Result<Option<(i64, String)>, StoreError> {
+        let sql = "SELECT n, images FROM mockups WHERE job_id = ?1 ORDER BY n DESC LIMIT 1";
+        Ok(self
+            .conn
+            .query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?)
+    }
+
+    /// 這件工作的 PR 狀態與 `head`（推分支與合併那一步寫的 `prs` 那一列）；沒有回 `None`。
+    pub fn pr_state(&self, job: JobId) -> Result<Option<(String, String)>, StoreError> {
+        let sql = "SELECT state, head FROM prs WHERE job_id = ?1";
+        Ok(self
+            .conn
+            .query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?)
+    }
+
     /// 一件工作每次執行的每一列，照編號排。沒有這件工作回空的。
     pub fn runs(&self, job: JobId) -> Result<Vec<RunRow>, StoreError> {
         let sql = format!("SELECT {RUN_COLUMNS} FROM runs WHERE job_id = ?1 ORDER BY run");

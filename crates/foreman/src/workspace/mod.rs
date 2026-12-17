@@ -193,6 +193,7 @@ pub struct Snap {
 /// 列出沒被忽略的新檔與改過、刪掉的檔；超過 50 MiB 的、裡面另有 git repo 的先排除並記下；自己走一遍資料夾找特殊檔
 /// （跳過 `.git` 與被忽略的資料夾）；其餘的路徑列成清單送 `add -A`，不用排除的寫法。
 pub fn snapshot(control: &Path, ai: &Path, from: &str) -> Result<Snap, String> {
+    ensure_excluded(&git_dir(control))?;
     over(control, ai).args(["read-tree", from]).run()?;
     // 結束碼 1 是「有檔要更新」，正常。
     let refreshed = over(control, ai)
@@ -436,7 +437,7 @@ pub fn renew_ai(
     // 平常巡查起程式前已經建好（`watch.rs` 的 `prepare_work`）；自己再建一次，不靠別人先做。
     std::fs::create_dir_all(parent)
         .map_err(|e| format!("建不了放 AI 那份的 {}：{e}", parent.display()))?;
-    // 先前被砍留下的半份與要丟的舊份：都是自己的，刪掉。要留的舊份叫 `.old-`，不在這裡刪。
+    // 先前被砍留下的半份與要丟的舊份：都是自己的，刪掉。要留的舊份叫 `.kept-`，不在這裡刪（收尾才刪）。
     remove_prefixed(parent, &with(".new-"))?;
     remove_prefixed(parent, &with(".drop-"))?;
     let fresh = with(&format!(".new-{tag}"));
@@ -457,8 +458,9 @@ pub fn renew_ai(
         .run()?;
     mark("renew:remote")?;
     // 要丟的舊份先改名成 `.drop-`：刪之前被砍，下一次換新開頭會刪掉，不會一直留著佔磁碟。
+    // 留著的舊份叫 `.kept-`，不叫 `.old-`：`.old-` 是資料檔重建時把別件工作的資料夾搬開用的，收尾分得出哪些是這件的。
     let old = if keep_old {
-        with(&format!(".old-{}", crate::worker::run::now_ms()))
+        with(&format!(".kept-{}", crate::worker::run::now_ms()))
     } else {
         with(&format!(".drop-{tag}"))
     };
@@ -469,6 +471,8 @@ pub fn renew_ai(
     mark("renew:moved")?;
     std::fs::rename(&fresh, ai).map_err(|e| format!("新的 AI 那份換不上去：{e}"))?;
     mark("renew:placed")?;
+    // AI 自己下 `git status` 也看不到給使用者與從使用者來的兩個資料夾。
+    ensure_excluded(&ai.join(".git"))?;
     let head = head(control)?;
     let tree = tree_of(control, &head)?;
     set_ref(control, REF_AI_HEAD, &head)?;
@@ -547,6 +551,158 @@ pub fn put_back(control: &Path, ai: &Path, tree: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `.git/info/exclude` 裡要有的兩行：AI 放給使用者的檔與控制程式放給 AI 看的檔都不進提交、不算改動。
+fn excluded_lines() -> [String; 2] {
+    [
+        format!("/{}/", crate::worker::TO_USER),
+        format!("/{}/", crate::worker::FROM_USER),
+    ]
+}
+
+/// 把 `excluded_lines` 補進一份 `.git` 的 `info/exclude`（已經有就不寫）。`.git` 不在（AI 把它刪了）不算錯。
+/// 寫在 `snapshot` 開頭：取回、還原、判斷有沒有沒取回的都經過它，這條之前開的工作也補得上。
+pub fn ensure_excluded(git: &Path) -> Result<(), String> {
+    if !git.is_dir() {
+        return Ok(());
+    }
+    let info = git.join("info");
+    let file = info.join("exclude");
+    let text = match std::fs::read_to_string(&file) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("讀不了 {}：{e}", file.display())),
+    };
+    let have: BTreeSet<&str> = text.lines().map(str::trim).collect();
+    let missing: Vec<String> = excluded_lines()
+        .into_iter()
+        .filter(|l| !have.contains(l.as_str()))
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let mut out = text.clone();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    for l in missing {
+        out.push_str(&l);
+        out.push('\n');
+    }
+    std::fs::create_dir_all(&info).map_err(|e| format!("建不了 {}：{e}", info.display()))?;
+    std::fs::write(&file, out).map_err(|e| format!("寫不進 {}：{e}", file.display()))
+}
+
+/// 資料檔重建時（巡查判定 AI 那份不是這件工作的），這個編號舊工作改名留著的舊份（`j<工作>.kept-*`）改名成
+/// `j<工作>.old-<時間>-kept-<原本的時間>`：不再以 `.kept-` 開頭，新的同號工作收尾時刪不到它（裡面可能有舊工作沒取回的）。
+pub fn retire_kept(work_root: &Path, job: JobId, now: crate::store::Millis) -> Result<(), String> {
+    let start = format!("j{job}.kept-");
+    let entries = match std::fs::read_dir(work_root) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("讀不了 {}：{e}", work_root.display())),
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(rest) = name.as_bytes().strip_prefix(start.as_bytes()) else {
+            continue;
+        };
+        let mut to = format!("j{job}.old-{now}-kept-").into_bytes();
+        to.extend_from_slice(rest);
+        let to = work_root.join(OsString::from_vec(to));
+        std::fs::rename(entry.path(), &to)
+            .map_err(|e| format!("舊工作留著的 {} 搬不開：{e}", entry.path().display()))?;
+    }
+    Ok(())
+}
+
+/// 刪掉一件工作的兩份資料夾與它們旁邊這件工作自己的東西（收尾 `cleanup` 的第 4～6 步；放棄的工作也叫它）：
+/// 1. AI 那份先改名成 `.drop-cleanup` 再刪（刪到一半被砍，下一次照名字開頭收掉）；
+/// 2. AI 那份旁邊的 `j<工作>.new-*`、`.kept-*`、`.drop-*`，控制程式那份（同樣先改名）與它旁邊的 `.new-*`、`.drop-*`，
+///    最後才刪歸屬記號 `j<工作>.owner`；
+/// 3. `staging`（放暫存處的上層，`.foreman-staging/`）底下 `j<工作>-*`；沒給就不刪。
+///
+/// 不碰 `j<工作>.old-*`：那是資料檔重建時把舊資料檔同號工作搬開的，不是這件的，裡面可能有沒推的提交。
+/// 每一步之後叫 `mark`（`cleanup:ai`、`cleanup:control`）。
+pub fn remove_copies(
+    places: &Places,
+    job: JobId,
+    staging: Option<&Path>,
+    mark: &mut dyn FnMut(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    let (ai, control) = (places.ai(job), places.control(job));
+    let beside = |dir: &Path, suffix: &str| {
+        let mut n = dir.file_name().unwrap_or_default().to_os_string();
+        n.push(suffix);
+        dir.with_file_name(n)
+    };
+    drop_dir(&ai, &beside(&ai, ".drop-cleanup"))?;
+    mark("cleanup:ai")?;
+    for suffix in [".new-", ".kept-", ".drop-"] {
+        remove_prefixed(&places.work, &beside(&ai, suffix))?;
+    }
+    drop_dir(&control, &beside(&control, ".drop-cleanup"))?;
+    for suffix in [".new-", ".drop-"] {
+        remove_prefixed(&places.repos, &beside(&control, suffix))?;
+    }
+    let owner = places.work.join(format!("j{job}.owner"));
+    match std::fs::remove_file(&owner) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("歸屬記號 {} 刪不掉：{e}", owner.display())),
+    }
+    mark("cleanup:control")?;
+    if let Some(staging) = staging {
+        remove_prefixed(staging, &staging.join(format!("j{job}-")))?;
+    }
+    Ok(())
+}
+
+/// 先改名成 `to` 再刪；本來就不在只刪 `to`（上次改名後被砍）。
+fn drop_dir(dir: &Path, to: &Path) -> Result<(), String> {
+    if std::fs::symlink_metadata(dir).is_ok() {
+        if std::fs::symlink_metadata(to).is_ok() {
+            remove_tree(to)?;
+        }
+        std::fs::rename(dir, to).map_err(|e| format!("{} 改名不了：{e}", dir.display()))?;
+    }
+    if std::fs::symlink_metadata(to).is_ok() {
+        remove_tree(to)?;
+    }
+    Ok(())
+}
+
+/// 整個刪掉。刪不掉時（唯讀的資料夾，例如 Go 的套件快取）把底下的資料夾都補上寫入權限再刪一次，還不行回錯、寫路徑。
+pub fn remove_tree(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("看不到 {} 是什麼：{e}", path.display())),
+    };
+    if !meta.is_dir() {
+        return std::fs::remove_file(path).map_err(|e| format!("{} 刪不掉：{e}", path.display()));
+    }
+    if std::fs::remove_dir_all(path).is_ok() {
+        return Ok(());
+    }
+    let mut todo = vec![path.to_path_buf()];
+    while let Some(dir) = todo.pop() {
+        if let Ok(m) = std::fs::symlink_metadata(&dir)
+            && m.is_dir()
+        {
+            let mut p = m.permissions();
+            p.set_mode(p.mode() | 0o700);
+            let _ = std::fs::set_permissions(&dir, p);
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    todo.push(entry.path());
+                }
+            }
+        }
+    }
+    std::fs::remove_dir_all(path).map_err(|e| format!("{} 刪不掉：{e}", path.display()))
+}
+
 /// 刪掉 `prefix` 開頭的同層資料夾（先前被砍留下的半份）。
 pub fn remove_prefixed(parent: &Path, prefix: &Path) -> Result<(), String> {
     let Some(start) = prefix.file_name().map(|n| n.as_bytes().to_vec()) else {
@@ -559,9 +715,7 @@ pub fn remove_prefixed(parent: &Path, prefix: &Path) -> Result<(), String> {
     };
     for entry in entries.flatten() {
         if entry.file_name().as_bytes().starts_with(&start) {
-            let path = entry.path();
-            std::fs::remove_dir_all(&path)
-                .map_err(|e| format!("先前留下的 {} 刪不掉：{e}", path.display()))?;
+            remove_tree(&entry.path()).map_err(|e| format!("先前留下的：{e}"))?;
         }
     }
     Ok(())

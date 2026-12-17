@@ -234,6 +234,7 @@ fn said_rules() {
     };
     let finish = |outcome: Outcome, said: Option<FilesSaid>, c: Option<FilesCheck>| Finish {
         mockup_files: Vec::new(),
+        to_user: Vec::new(),
         format: 1,
         run: Some(1),
         outcome,
@@ -330,6 +331,7 @@ fn criteria_rules() {
     };
     let finish = |outcome: Outcome, said: Option<Vec<SaidCheck>>, first: &[&str]| Finish {
         mockup_files: Vec::new(),
+        to_user: Vec::new(),
         format: 1,
         run: Some(3),
         outcome,

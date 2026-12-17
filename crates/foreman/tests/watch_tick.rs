@@ -491,6 +491,7 @@ impl Rig {
             quote_first_gaps: Vec::new(),
             form: None,
             mockup_files: Vec::new(),
+            to_user: Vec::new(),
         };
         write_finish(&dir, &f).unwrap();
     }

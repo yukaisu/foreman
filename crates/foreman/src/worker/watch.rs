@@ -64,19 +64,20 @@
 use super::collect::base_dir;
 use super::gate::{self, Blocked, Gate, NO_ACCOUNT, NO_AGE_GATE_ROW, Why};
 use super::message::{
-    AiKind, Beat, CollectKind, FORMAT, Finish, Launch, Order, OrderBrief, OrderCriteria, OrderRead,
-    Outcome, Quota, RESULT_FILE, ReadError, SaidText, read_beat, read_finish, read_json,
-    read_order, run_dir, write_json, write_order,
+    AiKind, Beat, CollectKind, FORMAT, Finish, Launch, Order, OrderBrief, OrderCriteria,
+    OrderMockup, OrderRead, Outcome, Quota, RESULT_FILE, ReadError, SaidText, read_beat,
+    read_finish, read_json, read_order, run_dir, write_json, write_order,
 };
 use super::name::Names;
+use super::outputs;
 use super::service::{Services, Started, WorkerCommand};
 use super::talks::talks_path;
 use crate::engine::program::check_words::words_in;
 use crate::engine::program::message::{
-    self as program_message, OrderScript, OrderWorkspace, ProgramFinish, ProgramOrder,
+    self as program_message, OrderPr, OrderScript, OrderWorkspace, ProgramFinish, ProgramOrder,
     ProgramOutcome,
 };
-use crate::engine::program::workspace::NEEDS_WORKSPACE;
+use crate::engine::program::workspace::{CLEANUP, NEEDS_WORKSPACE};
 use crate::engine::{self, Dispatch, Hand};
 use crate::store::read::Reader;
 use crate::store::said::{Gave, Handed, Said, checks_words_of};
@@ -139,6 +140,7 @@ pub fn claim_work(
     }
     if !ours {
         let now = super::run::now_ms();
+        workspace::retire_kept(work_root, job, now)?;
         move_aside(&talks_path(run_root, job), now, "舊的對話編號紀錄檔")?;
         move_aside(&base_dir(run_root, job), now, "舊的底")?;
         move_aside(
@@ -232,6 +234,11 @@ pub struct Config {
     pub stop_deadline: Duration,
     /// 兩輪隔超過這麼久，算控制程式自己沒在看（補課）。
     pub away_grace: Duration,
+    /// 放產出資料夾的上層（`foreman run --outputs`，`outputs.rs`）。空的（舊測試建的 `Config`）照改前：
+    /// 派工單不帶暫存處，工人不複製、巡查不放。
+    pub outputs_root: Option<PathBuf>,
+    /// 產出放不進去（磁碟滿、權限）時每輪再試，滿這麼久就讓那一格停下等你。
+    pub outputs_give_up: Duration,
 }
 
 impl Config {
@@ -290,6 +297,10 @@ impl Config {
             // 巡查正常每秒一輪，隔了 30 秒一定是控制程式自己停過（被砍重啟、機器睡眠）。跟巡查判時限用同一個門檻。
             // 什麼時候調：巡查不再是每秒一輪、間隔可能超過幾秒時，要改成跟巡查間隔一起算；必須比 `lease` 短。
             away_grace: Duration::from_millis(engine::BACK_GAP.unsigned_abs()),
+            outputs_root: None,
+            // 磁碟滿、權限不對等不會自己好，一分鐘夠撐過暫時的狀況（例如別的程式剛好塞滿又清掉），之後停下讓人看，
+            // 不讓那一格一直顯示「在跑」。測試調短。
+            outputs_give_up: Duration::from_secs(60),
         }
     }
 }
@@ -359,6 +370,16 @@ enum Sent {
     Closed,
 }
 
+/// 放產出的結果（`place`）。
+enum Placed {
+    /// 放好了（或沒有要放的）：照這份送。
+    Ready(Option<Said>),
+    /// 這一輪放不進去，下一輪再來。
+    NotYet,
+    /// 試滿時限還放不進去：改送「沒做完」，這是原因。
+    GiveUp(String),
+}
+
 /// 一筆執行這一輪處理完之後。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Flow {
@@ -403,6 +424,8 @@ pub struct Watcher<V: Services> {
     last: Report,
     /// 上一次 `tick` 結尾時系統指令的累計（次數, 時間），這一輪的減它。
     sys_mark: (u64, Duration),
+    /// （工作, 執行編號）→ 產出第一次放不進去的時間（`place`）。放好或放棄時清掉；重啟就忘，從頭算。
+    placing_since: BTreeMap<(JobId, u64), Millis>,
     /// 這一輪讀到的停著的帳號（綁這一輪的 `now`，一輪只讀一次資料檔）；讀不到是原因。
     stopped_now: Option<(Millis, Result<gate::Stopped, String>)>,
     /// 最近讀到的現在登入的帳號與讀的時間（有帳號停著才讀；記 `gate::ACCOUNT_KEEP` 才重讀）。
@@ -442,6 +465,7 @@ impl<V: Services> Watcher<V> {
             current: Report::default(),
             last: Report::default(),
             sys_mark: (0, Duration::ZERO),
+            placing_since: BTreeMap::new(),
             stopped_now: None,
             me_now: None,
             blocked: BTreeMap::new(),
@@ -590,11 +614,23 @@ impl<V: Services> Watcher<V> {
             self.blocked.remove(&job);
         }
         // 第 6 步：AI 的資料夾、派工單。AI 格子與背景做的程式格子各一種派工單、各起一種程式。
-        let work = match self.prepare_work(now, job, readable.row.created_at) {
-            Ok(work) => work,
-            Err(why) => {
-                self.error(format!("工作 {job}：{why}"));
-                return Dispatch::NotYet;
+        // 收尾不叫 `prepare_work`：它在歸屬記號不在時會把控制程式那份改名成 `.old-`、再建一個空的 AI 資料夾，
+        // 收尾刪到一半被砍、重派時就刪不到了（`cleanup.rs` 檔頭）。拿掉這個判斷 tests/workspace_flow.rs 收尾被砍那支會紅。
+        let program = (readable.table.as_ref())
+            .and_then(|t| t.steps.get(step))
+            .and_then(|s| match &s.body {
+                Body::Program { action, .. } => Some(action.as_str()),
+                _ => None,
+            });
+        let work = if program == Some(CLEANUP) {
+            Places::beside_work(&self.config.work_root).ai(job)
+        } else {
+            match self.prepare_work(now, job, readable.row.created_at) {
+                Ok(work) => work,
+                Err(why) => {
+                    self.error(format!("工作 {job}：{why}"));
+                    return Dispatch::NotYet;
+                }
             }
         };
         let ticket = Ticket {
@@ -771,6 +807,9 @@ impl<V: Services> Watcher<V> {
                 std::fs::rename(&work, &old)
                     .map_err(|e| format!("舊的 AI 資料夾 {} 搬不開：{e}", work.display()))?;
             }
+            // 舊工作改名留著的舊份也改名，新的同號工作收尾刪不到它（`workspace::retire_kept`）。
+            // 拿掉這行 tests/workspace_cleanup.rs「資料檔重建後舊工作的 .kept- 留著」那列會紅。
+            workspace::retire_kept(root, job, now)?;
             let run_root = &self.config.run_root;
             move_aside(&talks_path(run_root, job), now, "舊的對話編號紀錄檔")?;
             move_aside(&base_dir(run_root, job), now, "舊的底")?;
@@ -951,7 +990,9 @@ impl<V: Services> Watcher<V> {
             repo_notes: repo_notes(&work).map_err(NoOrder::Stop)?,
             style,
             risk,
+            mockup: self.latest_mockup(job)?,
         };
+        let staging = (self.staging_root(job)?).map(|root| outputs::staging_dir(&root, job, run));
         Ok(Order {
             format: FORMAT,
             job,
@@ -1009,7 +1050,36 @@ impl<V: Services> Watcher<V> {
                 .map(str::to_string)
                 .collect(),
             avoid: avoid_words(table, &s.id, &frozen.files, &r.row.own_words()),
+            staging,
             quota_pause: self.config.quota_pause,
+        })
+    }
+
+    /// 放這件工作暫存處的上層：記過產出資料夾就用它的上層（之後改了 `--outputs` 也跟著舊工作走，硬連結不會跨磁碟），
+    /// 沒記過用現在設的位置；都沒有回 `None`（不複製、不放）。
+    fn staging_root(&self, job: JobId) -> Result<Option<PathBuf>, String> {
+        let recorded = self.reader.output_dir(job).map_err(|e| e.to_string())?;
+        Ok(match recorded {
+            Some(dir) => Path::new(&dir).parent().map(outputs::staging_root),
+            None => self
+                .config
+                .outputs_root
+                .as_deref()
+                .map(outputs::staging_root),
+        })
+    }
+
+    /// 這件工作最新一版示意圖在產出資料夾的哪裡（派工單的 `brief.mockup`）；沒有示意圖、或沒記產出資料夾回 `None`。
+    /// 資料夾在不在不在這裡看：工人放不成時題目就不提它（`run.rs` 的 `before_ai`）。
+    fn latest_mockup(&self, job: JobId) -> Result<Option<OrderMockup>, String> {
+        let dir = self.reader.output_dir(job).map_err(|e| e.to_string())?;
+        let latest = self.reader.latest_mockup(job).map_err(|e| e.to_string())?;
+        Ok(match (dir, latest) {
+            (Some(dir), Some((n, _))) => Some(OrderMockup {
+                n,
+                dir: outputs::mockup_dir(Path::new(&dir), n),
+            }),
+            _ => None,
         })
     }
 
@@ -1119,11 +1189,16 @@ impl<V: Services> Watcher<V> {
                 Err(e) => return Err(NoOrder::Later(e.to_string())),
             };
             let places = Places::beside_work(&self.config.work_root);
+            let pr = (self.reader.pr_state(job))
+                .map_err(|e| NoOrder::Later(e.to_string()))?
+                .map(|(state, head)| OrderPr { state, head });
             Some(OrderWorkspace {
                 project,
                 ai: places.ai(job),
                 control: places.control(job),
                 title: r.row.title.clone(),
+                pr,
+                staging: self.staging_root(job)?,
             })
         } else {
             None
@@ -1595,16 +1670,17 @@ impl<V: Services> Watcher<V> {
         Flow::Next
     }
 
-    /// 結果檔在就照它送一件事；不在回 `None`。
+    /// 結果檔在就照它送一件事；不在回 `None`。AI 說過、派工單有暫存處時，送之前先把產出放進產出資料夾（`place`）：
+    /// 放不進去這一輪不送；送成功（或被拒）才刪暫存處。
     fn take_result(&mut self, now: Millis, job: JobId, run: u64, dir: &Path) -> Option<Flow> {
-        let (event, said) = match read_finish(dir) {
+        let (event, said, staging) = match read_finish(dir) {
             // 工人的結果不在：看是不是背景程式格子的結果。
             Ok(None) => match program_message::read_finish(dir) {
                 Ok(None) => return None,
-                Ok(Some(finish)) => (program_event(run, finish), None),
+                Ok(Some(finish)) => (program_event(run, finish), None, None),
                 Err(e @ ReadError::Bad { .. }) => {
                     let reason = format!("結果讀不懂：{e}");
-                    (Event::Broken { run, reason }, None)
+                    (Event::Broken { run, reason }, None, None)
                 }
                 Err(ReadError::Io(e)) => {
                     self.error(format!("工作 {job} 執行 {run}：結果讀不到：{e}"));
@@ -1630,11 +1706,26 @@ impl<V: Services> Watcher<V> {
                         return Some(Flow::Next);
                     }
                 }
-                event_of(run, finish, read_order(dir).ok().flatten().as_ref())
+                let order = read_order(dir).ok().flatten();
+                let to_user = finish.to_user.clone();
+                let (event, said) = event_of(run, finish, order.as_ref());
+                let staging = order.and_then(|o| o.staging);
+                match (&event, &staging) {
+                    (Event::Passed { .. }, Some(st)) => {
+                        match self.place(now, job, run, st, &to_user, said) {
+                            Placed::Ready(said) => (event, said, staging),
+                            Placed::NotYet => return Some(Flow::Next),
+                            Placed::GiveUp(reason) => {
+                                (Event::Broken { run, reason }, None, staging)
+                            }
+                        }
+                    }
+                    _ => (event, said, staging),
+                }
             }
             Err(e @ ReadError::Bad { .. }) => {
                 let reason = format!("結果讀不懂：{e}");
-                (Event::Broken { run, reason }, None)
+                (Event::Broken { run, reason }, None, None)
             }
             Err(ReadError::Io(e)) => {
                 self.error(format!("工作 {job} 執行 {run}：結果讀不到：{e}"));
@@ -1646,7 +1737,14 @@ impl<V: Services> Watcher<V> {
             said,
             ..Act::new(job, event, Actor::Program)
         };
-        Some(match self.send_act(run, act) {
+        let sent = self.send_act(run, act);
+        if matches!(sent, Sent::Took | Sent::Refused)
+            && let Some(st) = staging
+            && let Err(e) = workspace::remove_tree(&st)
+        {
+            self.error(format!("工作 {job} 執行 {run}：暫存處刪不掉：{e}"));
+        }
+        Some(match sent {
             Sent::Took => {
                 self.current.results += 1;
                 Flow::Next
@@ -1655,6 +1753,103 @@ impl<V: Services> Watcher<V> {
             Sent::Unreadable => Flow::SkipJob,
             Sent::Closed => Flow::Closed,
         })
+    }
+
+    /// 把工人複製到暫存處的產出放進產出資料夾，回要送的東西（帶示意圖放在第幾版）。
+    /// 放不進去：記一筆錯、這一輪不送；從第一次失敗滿 `outputs_give_up` 就放棄，改送「沒做完」（原因寫路徑與系統的錯誤）。
+    /// 放棄時示意圖不記、文字跟其他沒做完的一樣不存；你按再試是新的一次執行，AI 重交。
+    fn place(
+        &mut self,
+        now: Millis,
+        job: JobId,
+        run: u64,
+        staging: &Path,
+        to_user: &[String],
+        said: Option<Said>,
+    ) -> Placed {
+        let mut gave = match said {
+            Some(Said::Gave(g)) => g,
+            other => return Placed::Ready(other),
+        };
+        if to_user.is_empty() && gave.mockups.is_empty() {
+            return Placed::Ready(Some(Said::Gave(gave)));
+        }
+        match self.try_place(job, run, staging, to_user, &gave) {
+            Ok(n) => {
+                self.placing_since.remove(&(job, run));
+                gave.mockup_n = n;
+                Placed::Ready(Some(Said::Gave(gave)))
+            }
+            Err(why) => {
+                let first = *self.placing_since.entry((job, run)).or_insert(now);
+                self.error(format!("工作 {job} 執行 {run}：產出放不進去：{why}"));
+                let waited = now.saturating_sub(first);
+                if waited < ms(self.config.outputs_give_up) {
+                    return Placed::NotYet;
+                }
+                self.placing_since.remove(&(job, run));
+                Placed::GiveUp(format!(
+                    "AI 交的檔放不進產出資料夾，試了 {} 秒：{why}。處理好（騰出磁碟、改權限）之後按再試，AI 會重交一次",
+                    waited / 1000
+                ))
+            }
+        }
+    }
+
+    /// 放一次：產出資料夾（沒有就建、記帳）→ 一般檔 → 示意圖放進下一版的位置。回示意圖放在第幾版（沒有示意圖是 `None`）。
+    fn try_place(
+        &self,
+        job: JobId,
+        run: u64,
+        staging: &Path,
+        to_user: &[String],
+        gave: &Gave,
+    ) -> Result<Option<i64>, String> {
+        let out = self.output_dir(job, run)?;
+        outputs::place_files(staging, &out, to_user)?;
+        if gave.mockups.is_empty() {
+            return Ok(None);
+        }
+        // 同一件工作同時最多一個工人、示意圖只有這裡放，所以讀到放、送到記之間不會有別人插進來；
+        // 真的對不上（資料檔被手改）由記帳那邊整筆拒絕（`apply.rs` 的 `write_said`），下一輪重讀再放。
+        let latest = self.reader.latest_mockup(job).map_err(|e| e.to_string())?;
+        let n = latest.map_or(0, |(n, _)| n) + 1;
+        outputs::place_mockup(staging, &out, n, &gave.mockups)?;
+        Ok(Some(n))
+    }
+
+    /// 這件工作的產出資料夾：記過就用（被刪了照原路徑重建）；沒記過在 `outputs_root` 底下建一個再記帳，以資料檔記的為準。
+    fn output_dir(&self, job: JobId, run: u64) -> Result<PathBuf, String> {
+        let recorded = self.reader.output_dir(job).map_err(|e| e.to_string())?;
+        if let Some(dir) = recorded {
+            let dir = PathBuf::from(dir);
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| format!("產出資料夾 {} 建不了：{e}", dir.display()))?;
+            return Ok(dir);
+        }
+        let root = (self.config.outputs_root.as_deref())
+            .ok_or("沒設產出資料夾放哪（foreman run --outputs）")?;
+        let title = match self.reader.job(job) {
+            Ok(Some(Read::Ok(r))) => r.row.title.clone(),
+            _ => String::new(),
+        };
+        let made = outputs::make_dir(root, job, &title)?;
+        let text = made
+            .to_str()
+            .ok_or_else(|| format!("產出資料夾的路徑不是文字：{}", made.display()))?;
+        let act = LedgerAct {
+            job,
+            run,
+            write: Ledger::OutputDir {
+                dir: text.to_string(),
+            },
+        };
+        self.handle
+            .ledger(act)
+            .map_err(|e| format!("產出資料夾記不上：{e}"))?;
+        let dir = self.reader.output_dir(job).map_err(|e| e.to_string())?;
+        dir.map(PathBuf::from)
+            .ok_or_else(|| "產出資料夾記了卻讀不到".to_string())
     }
 
     /// 結果檔帶的額度記進資料檔；結果是撞額度時同一筆停帳號。帳號用結果檔帶的；撞額度又沒帶時當場讀一次現在登入誰，
