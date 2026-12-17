@@ -1,7 +1,7 @@
 // 新首頁的進入點：讀資料、畫頁頂、左欄、本週總表，把送按鈕、重畫、重抓整包交給 act.js 與面板。
 import { act, load, nowMs, pair, viewNow, watch, webVersionChanged } from './source.js';
 import { AGO } from './text.js';
-import { bindTop, openPair, renderBroken, renderToday, renderTop } from './topbar.js';
+import { bindTop, openPair, renderBroken, renderToday, renderTop, tickSys } from './topbar.js';
 import { openMenu, renderSide, setGoalFilter, setPlanEntry } from './side.js';
 import { currentOnly, flashLine, isMerged, onOnly, refreshTable, renderTable, markMerged, setOnly } from './table.js';
 import { setupAct } from './act.js';
@@ -68,6 +68,7 @@ function tick() {
   if (!view.snapshot) return;
   view.now = viewNow();
   renderToday(view, TIME_ZONE);
+  tickSys(view);
   for (const el of document.querySelectorAll('[data-ago]')) {
     const text = AGO[el.dataset.agoKind]?.(Number(el.dataset.ago), view.now);
     if (text && text !== el.textContent) el.textContent = text;

@@ -1461,6 +1461,28 @@ async function checkFixes(browser, srvUrl, doc) {
     if (!(await page.evaluate(() => window.__sel.isConnected && document.activeElement === window.__sel))) bad.push('打開著的下拉被重畫洗掉了');
     return bad;
   });
+  // 頁頂橫條裡跟時間有關的字也跟著走：資料沒變（連不上時一直連不上、系統提醒還是同一則）就不重畫，
+  // 只靠每 30 秒換字。撥 91 秒：「資料停在 3 分鐘前」→ 4 分鐘、「（30 分鐘前開始）」→ 31 分鐘，焦點在〔重新整理〕上不被搶走。
+  for (const [f, sel, from, to] of [['offline', '[data-sys="stale"]', '資料停在 3 分鐘前', '資料停在 4 分鐘前'], ['trouble', '[data-sys="health"]', '（30 分鐘前開始）', '（31 分鐘前開始）']]) {
+    await add(at(f), `橫條的時間字自己更新（${f}）`, async (page) => {
+      await page.clock.install();
+      await page.reload({ waitUntil: 'load' });
+      if (!(await waitReady(page))) return ['頁面沒畫完'];
+      const read = () => page.textContent(sel).catch(() => null);
+      const before = await read();
+      if (!before?.includes(from)) return [`剛打開該有「${from}」，畫面是「${before}」`];
+      await page.evaluate((s) => {
+        window.__btn = document.querySelector(`#sys ${s} button`);
+        window.__btn?.focus();
+      }, sel);
+      await page.clock.runFor(91_000);
+      const after = await read();
+      const bad = [];
+      if (!after?.includes(to)) bad.push(`過了 91 秒該有「${to}」，畫面是「${after}」`);
+      if (!(await page.evaluate(() => !window.__btn || (window.__btn.isConnected && document.activeElement === window.__btn)))) bad.push('焦點在橫條的按鈕上，換字時被洗掉了');
+      return bad;
+    }, f === 'offline' ? { expectNet: true } : undefined);
+  }
   // PR 號點了開新分頁到 GitHub；不是 GitHub 的網址照舊是純字。
   await add(at('normal'), 'PR 號是連結', async (page) => {
     await page.route('**/api/home*', async (route) => {

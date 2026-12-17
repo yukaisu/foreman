@@ -49,6 +49,8 @@ function unfoldAll() {
   document.querySelector('#sys [data-fold]')?.focus();
 }
 
+const sysText = (line) => [h('b', {}, line.bold), line.text ? ` ${line.text}` : null];
+
 function renderSys(view) {
   const lines = sysLines(view);
   // 已經不在的提醒不留著（同一則之後再出現時照樣攤開）。
@@ -56,7 +58,7 @@ function renderSys(view) {
   for (const k of folded) if (!live.has(k)) folded.delete(k);
   const rows = lines.filter((l) => !(l.key && folded.has(l.key))).map((line) =>
     h('div', { class: 'sys', role: 'status', 'data-sys': line.kind },
-      h('span', { class: 'tx' }, h('b', {}, line.bold), line.text ? ` ${line.text}` : null),
+      h('span', { class: 'tx' }, ...sysText(line)),
       line.refresh ? refreshButton(line.kind) : null,
       line.kind === 'stale' && staleNote ? h('span', { class: 'res', 'aria-live': 'polite', 'data-refresh': 'note' }, staleNote) : null,
       line.key ? h('button', { class: 'btn ghost sm', type: 'button', 'data-fold': line.kind, on: { click: () => foldLine(line.key) } }, '收起') : null));
@@ -192,6 +194,22 @@ function renderCapture(view) {
   const why = !wired ? NOT_YET : state && !state.can && !locked ? whyText(state.why) : null;
   res.className = `res${why ? '' : r?.phase === 'ok' ? ' ok' : r?.phase === 'bad' ? ' bad' : ''}`;
   fill(res, why ?? r?.text ?? '');
+}
+
+// 時間過了、資料沒變時只換橫條裡的字：「資料停在 N 分鐘前」「（N 分鐘前開始）」跟著時間走。
+// 只換字、不重建那幾行，焦點在〔重新整理〕〔收起〕上時不會被搶走；行數或種類跟畫面上的對不上（不該發生）才整條重畫。
+export function tickSys(view) {
+  const lines = sysLines(view).filter((l) => !(l.key && folded.has(l.key)));
+  const rows = [...document.querySelectorAll('#sys > .sys')];
+  if (rows.length !== lines.length || rows.some((row, i) => row.dataset.sys !== lines[i].kind)) {
+    renderSys(view);
+    return;
+  }
+  lines.forEach((line, i) => {
+    const tx = rows[i].querySelector('.tx');
+    const want = line.bold + (line.text ? ` ${line.text}` : '');
+    if (tx && tx.textContent !== want) fill(tx, sysText(line));
+  });
 }
 
 // 日期那格單獨換：開著過了半夜也對。
