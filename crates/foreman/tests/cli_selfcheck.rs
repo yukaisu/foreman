@@ -655,7 +655,8 @@ fn selfcheck_result_shows_on_the_running_daemons_page() {
     )
     .unwrap();
     assert_eq!(upgrade_raw(&db), None);
-    // 工人起的 AI 下的試跑不送：頁頂是給人看的系統狀態。拿掉 `tell_daemon` 開頭那道守門這裡紅。
+    // 工人起的 AI 下的試跑不送：頁頂是給人看的系統狀態。拿掉 `tell_daemon` 開頭那道守門這裡紅
+    // （跑的是下一版範例程式：單獨跑這支檔前先 `cargo build --locked -p foreman --example foreman-next`）。
     let out = run_env(
         Bin::Next("broken"),
         &dir,
