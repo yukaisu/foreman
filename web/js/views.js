@@ -1,4 +1,4 @@
-// 右側面板的內容：一件工作的面板（摘要、計畫全文、審查全文、示意圖、產出、對話）與改版報告面板。
+// 右側面板的內容：一件工作的面板（摘要、計畫全文、審查全文、示意圖、檢查結果、產出、對話）與改版報告面板。
 // 外框在 panel.js；面板內容打開時才向後端要（source.js 的 panel、file），按鈕跟列上同一套（rows.js 的 button），
 // 句子怎麼組在 text.js。拿不到內容時面板照樣打開，寫原因與〔再試一次〕。
 import { h, fill, icon, okSrc } from './dom.js';
@@ -151,6 +151,7 @@ function jobSpec(id, from = null) {
   if (data?.plan) tabs.push({ key: 'plan', label: '計畫全文' });
   if (data?.review) tabs.push({ key: 'review', label: '審查全文' });
   if (data?.mockup) tabs.push({ key: 'mockup', label: '示意圖' });
+  if (data?.tests) tabs.push({ key: 'tests', label: '檢查結果' });
   if (data?.outputs) tabs.push({ key: 'outputs', label: '產出' });
   if (data && data.chat !== null && data.chat !== undefined) tabs.push({ key: 'chat', label: '對話' });
   return {
@@ -162,6 +163,7 @@ function jobSpec(id, from = null) {
         case 'plan': return renderMd(data.plan.text);
         case 'review': return renderMd(data.review.text);
         case 'mockup': return mockupBody(data.mockup);
+        case 'tests': return testsBody(job, data.tests, ctx);
         case 'outputs': return outputsBody(key, job, data.outputs);
         case 'chat': return chatBody(data.chat, ctx);
         default: return [top, summaryBody(job, data, ctx)];
@@ -191,7 +193,7 @@ function summaryBody(job, data, ctx) {
       rows.push(kv('在問什麼', asks), kv('原本想做', planned), kv('怎麼做', S.how), kv('不做', S.not_doing), kv('審查', S.review_note), kv('做完看到', S.outcome));
       break;
     case 'merge':
-      rows.push(kv('原本想做', planned), kv('做出了', job.delivered), kv('改了什麼', S.changes), kv('檢查', S.checks), kv('PR', prLine(job)));
+      rows.push(kv('原本想做', planned), kv('做出了', job.delivered), kv('改了什麼', S.changes), kv('檢查', withNote(S.checks, data?.tests)), kv('PR', prLine(job)));
       break;
     case 'choose': {
       const q = askedQuestion(job);
@@ -240,8 +242,73 @@ function summaryBody(job, data, ctx) {
     default:
       rows.push(...generalRows(job, S, ctx));
   }
+  // 跳過變多、有不穩、有沒過的那行黃字：停在合併時接在「檢查」那格裡（上面），其他時候放在摘要最後。
+  if (kind !== 'merge') rows.push(kv('檢查', withNote(null, data?.tests)));
   const shown = rows.filter(Boolean);
   return shown.length ? shown : hint(s ? '這件沒有別的可以看。' : '');
+}
+
+// ---- 檢查結果（面板資料的 tests，格式說明「面板」那張表的 tests 列）----
+
+const names = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
+// 跳過比上一次全套多：上一次沒有（第一次跑）不算多。
+const moreSkipped = (t) => Number.isInteger(t.skipped_before) && names(t.skipped).length > t.skipped_before;
+
+// 摘要「檢查」那格：AI 寫的那段（可以沒有）＋要注意的那行黃字；兩樣都沒有就不畫那格。
+function withNote(text, t) {
+  const note = t && typeof t === 'object' ? testsNote(t) : null;
+  if (!note) return text ?? null;
+  return h('div', {}, text ? h('div', {}, text) : null, h('div', { class: 'tr-note' }, note));
+}
+
+function testsNote(t) {
+  const parts = [];
+  if (moreSkipped(t)) parts.push(`跳過比上次多 ${names(t.skipped).length - t.skipped_before} 個`);
+  if (names(t.flaky).length) parts.push(`有 ${names(t.flaky).length} 個不穩`);
+  if (names(t.red).length) parts.push(`有 ${names(t.red).length} 個沒過`);
+  return parts.length ? `${parts.join('、')}：細節在「檢查結果」分頁` : null;
+}
+
+// 「檢查結果」分頁：一句結論與總數、時間；底下跳過、不穩、沒過三段，有沒過時沒過那段排最前面。
+function testsBody(job, t, ctx) {
+  const red = names(t.red);
+  const skipped = names(t.skipped);
+  const flaky = names(t.flaky);
+  const total = Number.isInteger(t.total) ? t.total : 0;
+  const stopped = t.outcome === 'stopped';
+  // 不寫「全過」：有跳過時說全過會誤導。零個測試、全部跳過等於沒檢查到，黃字。
+  const [big, tone] = red.length ? [`有 ${red.length} 個沒過`, 'bad']
+    : total === 0 ? ['一個測試都沒跑到', 'warn']
+      : skipped.length >= total ? [`${total} 個全部跳過`, 'warn']
+        : ['沒有紅的', stopped ? 'warn' : 'ok'];   // 停下等你（同一個測試第二次不穩）時不亮綠
+  const count = [`過 ${Math.max(total - red.length - skipped.length, 0)}`, ...(skipped.length ? [`跳過 ${skipped.length}`] : []), ...(red.length ? [`沒過 ${red.length}`] : [])];
+  const head = h('div', { class: 'tr-head' },
+    h('span', { class: `tr-big ${tone}` }, big),
+    h('span', { class: 'tr-when' }, `共 ${total} 個${total ? `：${count.join('、')}` : ''}・${clock(t.at, ctx.tz)} 跑的${t.full === false ? '・只跑了挑出來的一部分' : ''}`));
+  const list = (xs) => (xs.length ? h('ul', {}, xs.map((x) => h('li', {}, h('code', {}, x)))) : null);
+  const why = (text) => (text ? h('p', { class: 'tr-why' }, text) : null);
+  const sec = (key, title, cls, xs, text, flag = null) => h('section', { class: 'tr-sec', 'data-tests': key },
+    h('h3', { class: `tr-t${xs.length || flag ? ` ${cls}` : ''}` }, flag ? h('span', { class: 'tr-flag' }, flag) : null, title),
+    list(xs), xs.length ? why(text) : null);
+
+  const before = Number.isInteger(t.skipped_before) ? `（上一次 ${t.skipped_before} 個）` : '（第一次跑，沒有上一次可比）';
+  const skipSec = sec('skipped', [`跳過 ${skipped.length} 個 `, h('span', { class: 'n' }, before)], 'warn', skipped,
+    '跳過的測試沒有真的跑，等於沒檢查到。合併前看一下是不是 AI 為了過關才跳掉的。', moreSkipped(t) ? '比上次多' : null);
+  const flakySec = sec('flaky', `不穩 ${flaky.length} 個`, 'warn', flaky, stopped
+    ? '同一個測試這件工作第二次時好時壞，已停下等你。'
+    : '第一次沒過，單獨重跑一次就過了，這一輪照樣算過。同一個測試下次再這樣，就停下來找你。');
+  // 工作現在停著（停在檢查那格，或退回次數用完）就寫停下的原因；還在修就寫已退回。不寫第幾次：面板資料沒有退回次數。
+  const halted = job.state === 'failed';
+  const stopWhy = halted ? str(job.you?.detail?.raw)?.split('\n')[0] ?? null : null;
+  const redSec = sec('red', `沒過 ${red.length} 個`, 'bad', red, halted
+    ? `單獨重跑一次也沒過，已停下等你${stopWhy ? `：${stopWhy}` : '。'}`
+    : t.outcome === 'failed' ? '單獨重跑一次也沒過，已退回給 AI 修。' : null);
+  const empty = !red.length && (total === 0 || skipped.length >= total);
+  const extra = [
+    empty && stopped ? h('p', { class: 'tr-why tr-top' }, '等於沒檢查到，這一輪不算過，已停下等你。') : null,
+    t.script_changed === true ? h('p', { class: 'tr-why tr-top' }, '這次改了檢查腳本，跑的是主分支那版；新版要合併後才生效。') : null,
+  ];
+  return [head, ...extra, ...(red.length ? [redSec, skipSec, flakySec] : [skipSec, flakySec, redSec])];
 }
 
 function prLine(job) {
