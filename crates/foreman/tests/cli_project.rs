@@ -321,6 +321,8 @@ fn set_goes_through_the_inbox_while_the_control_program_runs() {
     let tables = s.dir.join("t");
     let mut cmd = s.command(&[
         "run",
+        "--web-port",
+        "0",
         "--every",
         "100",
         "--ledger",
