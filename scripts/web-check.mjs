@@ -225,7 +225,7 @@ function expectedTop(fx) {
     sys,
     wired,
     b01: !wired ? 'off' : b01 === null ? 'none' : b01.can ? 'on' : 'off',
-    staleText: fx.transport !== 'up' && staleMin < 60 ? `資料停在 ${staleMin} 分鐘前` : null,
+    staleText: fx.transport !== 'up' && staleMin < 60 ? `（${staleMin} 分鐘前）` : null,
     capLocked: locked,
     // 頁頂那條只寫一次：連不上寫在 stale 橫條、沒配對（按鈕開著）寫在配對那條。
     lockedAt: fx.transport !== 'up' ? 'stale' : s.paired !== true && s.buttons_open === true ? 'pair' : null,
@@ -1484,8 +1484,8 @@ async function checkFixes(browser, srvUrl, doc) {
     return bad;
   });
   // 頁頂橫條裡跟時間有關的字也跟著走：資料沒變（連不上時一直連不上、系統提醒還是同一則）就不重畫，
-  // 只靠每 30 秒換字。撥 91 秒：「資料停在 3 分鐘前」→ 4 分鐘、「（30 分鐘前開始）」→ 31 分鐘，焦點在〔重新整理〕上不被搶走。
-  for (const [f, sel, from, to] of [['offline', '[data-sys="stale"]', '資料停在 3 分鐘前', '資料停在 4 分鐘前'], ['trouble', '[data-sys="health"]', '（30 分鐘前開始）', '（31 分鐘前開始）']]) {
+  // 只靠每 30 秒換字。撥 91 秒：「資料停在 12/9 09:57（3 分鐘前）」→ 4 分鐘、「（30 分鐘前開始）」→ 31 分鐘，焦點在〔重新整理〕上不被搶走。
+  for (const [f, sel, from, to] of [['offline', '[data-sys="stale"]', '（3 分鐘前）', '（4 分鐘前）'], ['trouble', '[data-sys="health"]', '（30 分鐘前開始）', '（31 分鐘前開始）']]) {
     await add(at(f), `橫條的時間字自己更新（${f}）`, async (page) => {
       await page.clock.install();
       await page.reload({ waitUntil: 'load' });
