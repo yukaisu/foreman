@@ -302,6 +302,8 @@ fn looks_first_round_then_only_every_ten_minutes() {
     assert_eq!(r.keeper.verifying(), Some("2.1.346"), "到了才看");
     assert_eq!(r.keeper.asked(), 2);
     assert_eq!(has(&turn.lines, "新版在背景驗"), 1);
+    // 等背景驗收完再結束：它還在往這支測試的資料夾寫，不等的話資料夾刪不乾淨。
+    r.settle(600);
 }
 
 // ---- 背景驗 ----

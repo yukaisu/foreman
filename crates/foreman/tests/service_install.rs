@@ -28,9 +28,92 @@ use foreman::worker::service::{Services, Systemd};
 use foreman_core::decide::Status;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Once;
 use std::time::Duration;
 use store_common::snapshot_of;
+use worker_common::scratch;
 use worker_common::{ask_system, run_scene, temp_dir, wait_until, wait_until_or};
+
+/// 這支測試裝的服務名字開頭（`Stage::new` 組名字、`stop_orphans` 列服務都用它）。
+/// `service_unit.rs` 裝的 `fmsvc-test-args-<編號>` 也是這個開頭，`stop_orphans` 一併收。
+const TEST_UNIT_PREFIX: &str = "fmsvc-test-";
+
+/// 每支測試程式第一次建場地時收一次孤兒服務。
+static STOP_ORPHANS: Once = Once::new();
+
+/// `--runtime` 那處（重開機就清掉的使用者層服務檔資料夾）。
+fn runtime_units() -> PathBuf {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").expect("要有 XDG_RUNTIME_DIR");
+    Path::new(&runtime).join("systemd/user")
+}
+
+/// 收掉一個測試服務：停掉、刪服務檔與補充設定、reload、清失敗狀態；有給工人開頭就強制砍掉那開頭底下的工人。
+/// 每一步失敗都不管（本來就可能沒裝、已經停了）。
+fn tear_down(unit_name: &str, units_dir: &Path, workers: &Systemd, worker_prefix: Option<&str>) {
+    let quiet = |args: &[&str]| {
+        let _ = Command::new("systemctl").arg("--user").args(args).output();
+    };
+    let unit = format!("{unit_name}.service");
+    quiet(&["disable", "--runtime", "--now", &unit]);
+    let _ = std::fs::remove_file(units_dir.join(&unit));
+    let _ = std::fs::remove_dir_all(units_dir.join(format!("{unit}.d")));
+    quiet(&["daemon-reload"]);
+    quiet(&["reset-failed", &unit]);
+    if let Some(prefix) = worker_prefix
+        && let Ok(units) = workers.alive(prefix)
+    {
+        for u in units {
+            let _ = workers.kill(&u);
+        }
+    }
+}
+
+/// 服務名字是 `Stage` 裝的 `fmsvc-test-<工人開頭那 8 個小寫十六進位字>` 時，回它的工人開頭 `foreman-<8 字>-`；
+/// 其他（例如 `service_unit.rs` 的 `fmsvc-test-args-<編號>`）沒有工人，回 `None`。
+fn worker_prefix_of(unit_name: &str) -> Option<String> {
+    unit_name
+        .strip_prefix(TEST_UNIT_PREFIX)
+        .filter(|h| h.len() == 8 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        .map(|h| format!("foreman-{h}-"))
+}
+
+/// 收掉「起它的測試程式已經不在」的測試服務。測試程式被整支砍掉時（指令逾時、Ctrl-C、kill）`Stage` 的收尾不會跑，
+/// 服務檔寫了「掛了自動重起」，沒人收就一直跑。從服務的啟動指令裡 `/foreman-worker-<編號>-`（場地資料夾的名字）
+/// 認出起它的測試程式；認不出編號、或那支程式還在的都不碰。
+fn stop_orphans(units_dir: &Path) {
+    let Ok(listed) = Command::new("systemctl")
+        .args(["--user", "list-units", "--all", "--plain", "--no-legend"])
+        .arg(format!("{TEST_UNIT_PREFIX}*"))
+        .output()
+    else {
+        return;
+    };
+    for line in String::from_utf8_lossy(&listed.stdout).lines() {
+        let Some(name) = line
+            .split_whitespace()
+            .next()
+            .and_then(|u| u.strip_suffix(".service"))
+        else {
+            continue;
+        };
+        let Ok(shown) = Command::new("systemctl")
+            .args(["--user", "show", "-p", "ExecStart", "--value"])
+            .arg(format!("{name}.service"))
+            .output()
+        else {
+            continue;
+        };
+        let Some(owner) = scratch::owner_in(&String::from_utf8_lossy(&shown.stdout)) else {
+            continue;
+        };
+        if scratch::alive(owner) {
+            continue;
+        }
+        let workers = worker_prefix_of(name);
+        println!("收掉孤兒服務 {name}（起它的測試程式 {owner} 已不在）");
+        tear_down(name, units_dir, &Systemd::default(), workers.as_deref());
+    }
+}
 
 /// 一個劇本的現場。
 struct Stage {
@@ -47,6 +130,8 @@ struct Stage {
 
 impl Stage {
     fn new(label: &str) -> Stage {
+        let units = runtime_units();
+        STOP_ORPHANS.call_once(|| stop_orphans(&units));
         let dir = temp_dir(&format!("service-install-{label}"));
         let db = dir.join("foreman.db");
         let runs = runs_dir(&db);
@@ -59,15 +144,14 @@ impl Stage {
             .trim_start_matches("foreman-")
             .trim_end_matches('-')
             .to_string();
-        let runtime = std::env::var_os("XDG_RUNTIME_DIR").expect("要有 XDG_RUNTIME_DIR");
         let stage = Stage {
             dir,
             db,
             names,
             workers: Systemd::default(),
             ctl: Systemctl::default(),
-            name: format!("fmsvc-test-{hash}"),
-            units: Path::new(&runtime).join("systemd/user"),
+            name: format!("{TEST_UNIT_PREFIX}{hash}"),
+            units,
         };
         println!(
             "{label}：服務名字 {}，資料夾 {}",
@@ -277,20 +361,12 @@ impl Stage {
 
 impl Drop for Stage {
     fn drop(&mut self) {
-        let quiet = |args: &[&str]| {
-            let _ = Command::new("systemctl").arg("--user").args(args).output();
-        };
-        let unit = self.unit();
-        quiet(&["disable", "--runtime", "--now", &unit]);
-        let _ = std::fs::remove_file(self.file());
-        let _ = std::fs::remove_dir_all(self.extra());
-        quiet(&["daemon-reload"]);
-        quiet(&["reset-failed", &unit]);
-        if let Ok(units) = self.workers.alive(&self.names.all_prefix()) {
-            for u in units {
-                let _ = self.workers.kill(&u);
-            }
-        }
+        tear_down(
+            &self.name,
+            &self.units,
+            &self.workers,
+            Some(&self.names.all_prefix()),
+        );
     }
 }
 
@@ -461,4 +537,108 @@ fn scene_4_remove_cleans_up_a_service_that_already_failed() {
         !listed.contains(&stage.unit()),
         "還列在失敗的單位裡：{listed}"
     );
+}
+
+#[test]
+#[ignore = "只給 scene_5 起子程式用：建一次場地就結束"]
+fn helper_build_a_stage() {
+    if std::env::var_os("ORPHAN_PROBE").is_none() {
+        return;
+    }
+    let _stage = Stage::new("orphan-probe");
+}
+
+/// 收尾時把兩個假服務都收掉（測試失敗也一樣）。
+struct Fakes<'a>(&'a Path, [&'a str; 2]);
+
+impl Drop for Fakes<'_> {
+    fn drop(&mut self) {
+        for name in self.1 {
+            tear_down(name, self.0, &Systemd::default(), None);
+        }
+    }
+}
+
+#[test]
+fn scene_5_building_a_stage_stops_services_whose_test_program_is_gone() {
+    let units = runtime_units();
+    // 這支測試程式自己先收過一次：之後同一支程式裡別的場景建場地不會再收，收掉假孤兒的一定是下面那支子程式。
+    STOP_ORPHANS.call_once(|| stop_orphans(&units));
+    std::fs::create_dir_all(&units).unwrap();
+    let mut gone_child = Command::new("true").spawn().unwrap();
+    let gone_pid = gone_child.id();
+    gone_child.wait().unwrap();
+    assert!(!scratch::alive(gone_pid));
+    let me = std::process::id();
+    let gone = format!("{TEST_UNIT_PREFIX}orphan-{me}-gone");
+    let live = format!("{TEST_UNIT_PREFIX}orphan-{me}-live");
+    let _fakes = Fakes(&units, [&gone, &live]);
+    for (name, owner) in [(&gone, gone_pid), (&live, me)] {
+        // 沒有 [Install] 段：`disable --runtime --now` 會印警告但照樣停掉。
+        std::fs::write(
+            units.join(format!("{name}.service")),
+            format!(
+                "[Unit]\nDescription=foreman 測試的假孤兒\n[Service]\nExecStart=/bin/sh -c \"exec sleep 600\" /tmp/foreman-worker-{owner}-x\n"
+            ),
+        )
+        .unwrap();
+    }
+    let ctl = |args: &[&str]| -> String {
+        let out = Command::new("systemctl")
+            .arg("--user")
+            .args(args)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    ctl(&["daemon-reload"]);
+    for name in [&gone, &live] {
+        ctl(&["start", &format!("{name}.service")]);
+        assert_eq!(ctl(&["is-active", &format!("{name}.service")]), "active");
+    }
+    // 走真的接線：另起一支測試程式，只建一次場地。
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "helper_build_a_stage",
+            "--nocapture",
+        ])
+        .env("ORPHAN_PROBE", "1")
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "建場地的子程式沒過：\n{text}");
+    assert_ne!(
+        ctl(&["is-active", &format!("{gone}.service")]),
+        "active",
+        "起它的程式已不在的服務要停掉：\n{text}"
+    );
+    assert!(
+        !units.join(format!("{gone}.service")).exists(),
+        "停掉的服務檔要刪掉"
+    );
+    assert_eq!(
+        ctl(&["is-active", &format!("{live}.service")]),
+        "active",
+        "起它的程式還在的服務不能碰：\n{text}"
+    );
+}
+
+#[test]
+fn only_stage_services_have_workers_to_kill() {
+    assert_eq!(
+        worker_prefix_of("fmsvc-test-37aeee74").as_deref(),
+        Some("foreman-37aeee74-")
+    );
+    assert_eq!(worker_prefix_of("fmsvc-test-args-4143349"), None);
+    assert_eq!(worker_prefix_of("fmsvc-test-orphan-1-gone"), None);
+    assert_eq!(worker_prefix_of("fmsvc-test-37AEEE74"), None, "大寫");
+    assert_eq!(worker_prefix_of("fmsvc-test-37aeee7"), None, "7 個字");
+    assert_eq!(worker_prefix_of("fmsvc-test-37aeee741"), None, "9 個字");
+    assert_eq!(worker_prefix_of("foreman-37aeee74"), None, "不是測試服務");
 }

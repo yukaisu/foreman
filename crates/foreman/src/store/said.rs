@@ -30,6 +30,9 @@ pub struct Gave {
     /// （哪一句, 內容）：一句是字串，怎麼做是字串陣列，刪掉的測試是 `[{test, why}]`。
     pub lines: Vec<(String, serde_json::Value)>,
     pub mockups: Vec<Image>,
+    /// 巡查已經把這一版的圖放進產出資料夾的 `mockups/<n>/`（先放檔再記帳）：記的時候 `n` 要等於現有最大版號加 1，
+    /// 不等就整筆拒絕，不記一版找不到圖的。沒設產出資料夾（圖沒放）是空的，版號照舊在資料檔裡算。
+    pub mockup_n: Option<i64>,
 }
 
 /// 一張示意圖：檔名（不帶資料夾）、內容的 SHA-256、長寬。資料檔 `mockups.images` 與工人的結果檔用同一個長相。

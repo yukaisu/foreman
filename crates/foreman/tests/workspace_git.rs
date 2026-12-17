@@ -354,7 +354,7 @@ fn reopening_after_the_branch_has_commits_keeps_the_old_ai_copy() {
     let kept: Vec<_> = std::fs::read_dir(s.places.work.clone())
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|n| n.starts_with("j1.old-"))
+        .filter(|n| n.starts_with("j1.kept-"))
         .collect();
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert!(s.places.work.join(&kept[0]).join("pending.txt").exists());
@@ -535,7 +535,7 @@ fn going_back_to_open_branch_keeps_changes_not_yet_collected() {
         std::fs::read_dir(&s.places.work)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|n| n.starts_with("j1.old-"))
+            .filter(|n| n.starts_with("j1.kept-"))
             .collect()
     };
     assert_passed(s.act(1, 3, "open-branch"));
@@ -638,7 +638,7 @@ fn going_back_to_open_branch_after_a_half_done_collect_keeps_the_work() {
     let old: Vec<String> = std::fs::read_dir(&s.places.work)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|n| n.starts_with("j1.old-"))
+        .filter(|n| n.starts_with("j1.kept-"))
         .collect();
     assert_eq!(old.len(), 1, "{old:?}");
     assert_eq!(

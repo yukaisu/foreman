@@ -100,6 +100,7 @@ pub const BACKGROUND: &[(&str, Background)] = &[
     ("open-workspace", workspace::open::run),
     ("open-branch", workspace::branch::run),
     ("collect-changes", workspace::collect::run),
+    ("cleanup", workspace::cleanup::run),
 ];
 
 /// 在背景那支程式裡做 `order.action`。不在名單上回「沒做完」。

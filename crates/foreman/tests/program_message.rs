@@ -8,7 +8,7 @@
 mod store_common;
 
 use foreman::engine::program::message::{
-    ORDER_FILE, OrderScript, OrderWorkspace, ProgramFinish, ProgramOrder, ProgramOutcome,
+    ORDER_FILE, OrderPr, OrderScript, OrderWorkspace, ProgramFinish, ProgramOrder, ProgramOutcome,
     RESULT_FILE, read_finish, read_order, write_finish, write_order,
 };
 use foreman::store::Project;
@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use store_common::temp_dir;
 
 /// 每個欄位都有值的派工單，與它寫進檔的樣子。
-const ORDER: &str = r##"{"format":1,"job":7,"run":3,"step_name":"checks","entry":2,"key":"7:checks:2","action":"run-checks","script":{"path":"checks/run.sh","text":"#!/bin/sh"},"checks":["web"],"only":["a b"],"started_at":1000,"deadline":2000,"sets":["changed_lines"],"beat_every_ms":10000,"workspace":{"project":{"name":"demo","path":"/work/demo","remote":"https://github.com/o/demo","branch":"main","checks":"scripts/check.sh"},"ai":"/d/foreman.db-work/j7","control":"/d/foreman.db-repos/j7","title":"改一段"}}"##;
+const ORDER: &str = r##"{"format":1,"job":7,"run":3,"step_name":"checks","entry":2,"key":"7:checks:2","action":"run-checks","script":{"path":"checks/run.sh","text":"#!/bin/sh"},"checks":["web"],"only":["a b"],"started_at":1000,"deadline":2000,"sets":["changed_lines"],"beat_every_ms":10000,"workspace":{"project":{"name":"demo","path":"/work/demo","remote":"https://github.com/o/demo","branch":"main","checks":"scripts/check.sh"},"ai":"/d/foreman.db-work/j7","control":"/d/foreman.db-repos/j7","title":"改一段","pr":{"state":"merged","head":"abc123"},"staging":"/out/.foreman-staging"}}"##;
 /// 只有必填的。
 const ORDER_SHORT: &str = r#"{"format":1,"job":7,"run":3,"step_name":"pr","entry":1,"key":"7:pr:1","action":"open-pr","started_at":1000}"#;
 
@@ -56,6 +56,11 @@ fn order() -> ProgramOrder {
             ai: PathBuf::from("/d/foreman.db-work/j7"),
             control: PathBuf::from("/d/foreman.db-repos/j7"),
             title: "改一段".to_string(),
+            pr: Some(OrderPr {
+                state: "merged".to_string(),
+                head: "abc123".to_string(),
+            }),
+            staging: Some(PathBuf::from("/out/.foreman-staging")),
         }),
     }
 }

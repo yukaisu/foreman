@@ -805,6 +805,53 @@ fn non_utf8_data_file_path_stops_before_making_folders() {
     assert!(made.is_empty(), "{made:?}");
 }
 
+#[test]
+fn an_outputs_folder_that_cannot_be_written_stops_before_the_first_round() {
+    use std::os::unix::fs::PermissionsExt;
+    // 設定錯了重起也一樣錯：起來先試寫，不行就以 2 結束（服務檔照它不重起），原因寫路徑。拿掉試寫這列會紅（照常起來）。
+    let dir = temp_dir("cli-run-outputs");
+    let db = dir.join("demo.db");
+    drop(Writer::open(&db, clock()).unwrap());
+    let locked = dir.join("locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let out = locked.join("out");
+    let mut args = run_args(
+        db.to_str().unwrap(),
+        dir.join("ledger.txt").to_str().unwrap(),
+        tables().to_str().unwrap(),
+    )
+    .into_iter()
+    .map(str::to_string)
+    .collect::<Vec<_>>();
+    args.extend(["--outputs".to_string(), out.to_str().unwrap().to_string()]);
+    let mut child = cmd(&dir, &[])
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed() > Duration::from_secs(10) {
+            let _ = child.kill();
+            let _ = child.wait();
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+            panic!("產出資料夾寫不進去沒被擋，控制程式照常起來了");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let output = child.wait_with_output().unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), bad_input(), "{err}");
+    assert!(
+        err.contains(&format!("產出資料夾 {} 寫不進去", out.display())),
+        "{err}"
+    );
+}
+
 /// `foreman run --ai claude`，`PATH` 換成 `path`。
 fn run_claude(dir: &Path, db: &Path, path: &str) -> Command {
     let ledger = dir.join("ledger.log");

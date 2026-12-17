@@ -25,6 +25,7 @@
 //! - `claude`：真的 Claude Code 的啟動參數、行格式與被砍判定。
 //! - `talks`：對話編號紀錄檔。
 //! - `collect`：「怎麼取回 AI 的改動」那一塊，工人本體只認它；換一種取回的做法換這裡。
+//! - `outputs`：產出資料夾：名字怎麼取、暫存處在哪、巡查怎麼把工人複製的檔放進去。
 //! - `compare`：AI 說「過」時，拿它交的改檔清單對取回的清單；對不上工人先補正一輪、再錯停下等人。
 //! - `run`：工人本體。
 //! - `fake_ai`：測試用的假 AI（`foreman fake-ai`），指令表寫在它的檔頭。
@@ -42,12 +43,19 @@ pub mod launch;
 pub mod line;
 pub mod message;
 pub mod name;
+pub mod outputs;
 pub mod parts;
 pub mod quote;
 pub mod run;
 pub mod service;
 pub mod talks;
 pub mod watch;
+
+/// AI 那份最上層放給使用者看的檔的資料夾（截圖、報告）：AI 說這格做完時工人複製出來、巡查放進產出資料夾（`outputs.rs`）。
+/// 跟 `FROM_USER` 都寫進兩份的 `.git/info/exclude`（`workspace::ensure_excluded`），不進提交、不用列進改檔清單。
+pub const TO_USER: &str = "foreman-to-user";
+/// AI 那份最上層放控制程式給 AI 看的檔的資料夾（最新一版示意圖在它底下的 `mockups/`）：工人起 AI 前放。
+pub const FROM_USER: &str = "foreman-from-user";
 
 /// 工人正常結束：結果寫好了（含「沒做完」），或結果本來就在。
 pub const EXIT_OK: u8 = 0;

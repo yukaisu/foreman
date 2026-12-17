@@ -65,6 +65,19 @@ pub struct OrderWorkspace {
     pub control: std::path::PathBuf,
     /// 工作標題（提交訊息第一行）。
     pub title: String,
+    /// 這件工作的 PR（推分支與合併那一步記的狀態與 `head`）：收尾判「推上去了沒」「要不要刪 GitHub 上的分支」用。沒有 PR 是空的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<OrderPr>,
+    /// 放這件工作暫存處的上層（`<產出資料夾的上層>/.foreman-staging/`）：收尾刪 `j<工作>-*`。沒設產出資料夾是空的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staging: Option<std::path::PathBuf>,
+}
+
+/// 派工單帶的 PR：狀態（`prs.state`）與那時的那一版（`prs.head`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderPr {
+    pub state: String,
+    pub head: String,
 }
 
 /// 格子 `script` 指的檔：表裡寫的路徑與凍結的內容。

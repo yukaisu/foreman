@@ -4,9 +4,10 @@
 //! - `Git::local`：會碰到 AI 那份的、只在本機動的都走它。不讀使用者與系統的 git 設定、先拿掉環境裡所有 `GIT_` 開頭的變數，
 //!   固定關掉 hooks、fsmonitor、自動整理、簽章：AI 在自己那份 `.git/config` 設的東西不會被執行（12-17 實測 fsmonitor、filter），
 //!   使用者全域設的提交、推送檢查也不會在控制程式那份跑。`core.fsync=committed`：提交的內容等磁碟，停電後不會只剩半份。
-//! - `Git::remote`：fetch、ls-remote 這類連外的。留使用者的全域設定（要用 gh 的登入小幫手），照樣關掉 hooks；
-//!   失敗隔 5 秒、20 秒再試，共三次（分不出斷線還是沒權限：git 都回 128，不讀錯誤文字；兩種都只是讀、重做無妨）。
-//!   它的工作資料夾一律是控制程式那份，不碰 AI 那份。
+//! - `Git::remote`：連外的。fetch、ls-remote 只是讀；收尾刪 GitHub 上的工作分支（`push --force-with-lease=<分支>:<那一版> origin :<分支>`）
+//!   靠 lease 才能重做：上面已經不是那一版（被刪過、別人推過新的）就不會刪。留使用者的全域設定（要用 gh 的登入小幫手），
+//!   照樣關掉 hooks；結束碼 128（git 的「做不下去」：斷線、沒權限都是它，不讀錯誤文字分）隔 5 秒、20 秒再試，共三次。
+//!   其他結束碼不再試：推送被拒（分支受保護、lease 對不上）是 1，再試也一樣。它的工作資料夾一律是控制程式那份，不碰 AI 那份。
 //! - `Git::user`：讀使用者 repo 的東西（設定、最上層在哪、有沒有某條分支、遠端的主分支）。只准讀：
 //!   開頭的子指令不在 `USER_READS` 裡就不跑。留全域設定，讀到的跟使用者自己下指令看到的一樣。
 //!
@@ -52,6 +53,9 @@ const REMOTE_CONFIG: &[&str] = &[
 
 /// `Git::user` 准跑的子指令（只讀）。
 const USER_READS: &[&str] = &["config", "rev-parse", "symbolic-ref", "ls-remote"];
+
+/// git 「做不下去」的結束碼（斷線、沒權限）。連外的只有這個再試（見檔頭）。
+const GIT_FATAL: i32 = 128;
 
 /// 連外失敗後隔多久再試（共試 `RETRY_WAITS.len() + 1` 次）。
 const RETRY_WAITS: &[Duration] = &[Duration::from_secs(5), Duration::from_secs(20)];
@@ -205,7 +209,7 @@ impl Cmd {
         let mut waits = RETRY_WAITS.iter();
         loop {
             let out = self.once()?;
-            if out.code == 0 || self.kind != Kind::Remote {
+            if out.code != GIT_FATAL || self.kind != Kind::Remote {
                 return Ok(out);
             }
             match waits.next() {

@@ -9,6 +9,7 @@
 
 mod flow_common;
 mod store_common;
+mod worker_common;
 
 use foreman::engine::Dispatch;
 use foreman::store::read::Reader;
@@ -358,4 +359,41 @@ fn the_risk_line_follows_the_table() {
         let job = r.open(&table, "low", Brief::default());
         has(&r.prompt(job), &[want]);
     }
+}
+
+/// 設了產出資料夾（派工單有暫存處）才講給使用者看的檔放哪；有示意圖時講它在哪：之後的格子「照它做」，
+/// 要交示意圖的格子（退回重畫）是「被退回了」。沒設、沒有示意圖時兩句都沒有，題目跟以前一樣。
+#[test]
+fn the_hand_over_folders_are_mentioned_only_when_they_are_set() {
+    let brief = |mockup: bool| {
+        let mut b = serde_json::json!({"title": "畫首頁"});
+        if mockup {
+            b["mockup"] = serde_json::json!({"n": 2, "dir": "/srv/out/1-畫首頁/mockups/2"});
+        }
+        serde_json::from_value(b).unwrap()
+    };
+    let to_user =
+        "放進目前所在資料夾最上層的 foreman-to-user/（只放檔，不放資料夾），不用列進改檔清單";
+    let follow = "示意圖最新一版（第 2 版）在 foreman-from-user/mockups/，畫面照它做";
+    let redraw = "上一版（第 2 版）在 foreman-from-user/mockups/，被退回了，照退回的意見改";
+    let mut o = worker_common::order("照下面做。", Vec::new());
+    o.brief = Some(brief(false));
+    let plain = prompt_text(&o);
+    for not in [to_user, "foreman-from-user", "foreman-to-user"] {
+        assert!(!plain.contains(not), "沒設不提：{plain}");
+    }
+    o.staging = Some(PathBuf::from("/srv/out/.foreman-staging/j7-r2"));
+    o.brief = Some(brief(true));
+    has(&prompt_text(&o), &[to_user, follow]);
+    assert!(!prompt_text(&o).contains("被退回了"));
+    o.gives = vec!["mockup".to_string()];
+    let text = prompt_text(&o);
+    has(
+        &text,
+        &[
+            redraw,
+            "PNG 檔，放在目前所在的資料夾裡（不要放進 foreman-to-user/）",
+        ],
+    );
+    assert!(!text.contains("畫面照它做"), "{text}");
 }

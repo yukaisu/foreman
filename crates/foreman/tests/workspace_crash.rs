@@ -186,3 +186,80 @@ fn leftover_git_lock_files_do_not_block_a_redo() {
     }
     assert!(read_ref(&s.control(1), REF_BASE).unwrap().is_some());
 }
+
+/// 收尾在每個小步驟中間被砍、換執行編號重來：結果跟沒被砍一樣（兩份資料夾與改名留著的舊份都不在、
+/// 重建資料檔留下的 `.old-` 還在、合併過的遠端分支刪掉）。
+#[test]
+fn cleanup_crashed_between_any_two_steps_ends_the_same() {
+    fn ready(name: &str) -> (workspace_common::Site, String) {
+        let s = site(name);
+        s.opened(1);
+        ai_codes(&s);
+        assert_passed(s.act(1, 3, "collect-changes"));
+        let head = s.push(1);
+        std::fs::create_dir_all(s.places.work.join("j1.kept-5")).unwrap();
+        std::fs::create_dir_all(s.places.repos.join("j1.old-1")).unwrap();
+        std::fs::write(s.places.work.join("j1.owner"), "{}").unwrap();
+        (s, head)
+    }
+    fn order(
+        s: &workspace_common::Site,
+        run: u64,
+        head: &str,
+    ) -> foreman::engine::program::message::ProgramOrder {
+        let mut o = s.order(1, run, "cleanup");
+        if let Some(ws) = &mut o.workspace {
+            ws.pr = Some(foreman::engine::program::message::OrderPr {
+                state: "merged".to_string(),
+                head: head.to_string(),
+            });
+        }
+        o
+    }
+    fn end(s: &workspace_common::Site, b: &str) -> (Vec<String>, Vec<String>, Option<String>) {
+        let list = |dir: &std::path::Path| {
+            let mut v: Vec<String> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            v.sort();
+            v
+        };
+        (
+            list(&s.places.work),
+            list(&s.places.repos),
+            s.remote_branch(b),
+        )
+    }
+    let (clean_site, head) = ready("cleanup-clean");
+    let b = foreman::workspace::branch(&clean_site.control(1))
+        .unwrap()
+        .unwrap();
+    let seen = Cell::new(0);
+    assert_passed(
+        act_with(&order(&clean_site, 10, &head), &mut |_| {
+            seen.set(seen.get() + 1);
+            Ok(())
+        })
+        .unwrap(),
+    );
+    let steps = seen.get();
+    assert!(steps >= 4, "收尾至少四個小步驟：{steps}");
+    let clean = end(&clean_site, &b);
+    assert_eq!(clean, (Vec::new(), vec!["j1.old-1".to_string()], None));
+    for k in 1..=steps {
+        let (s, head) = ready(&format!("cleanup-crash-{k}"));
+        let n = Cell::new(0);
+        let cut = act_with(&order(&s, 10, &head), &mut |_| {
+            n.set(n.get() + 1);
+            if n.get() == k {
+                Err("被砍了".to_string())
+            } else {
+                Ok(())
+            }
+        });
+        assert!(cut.is_err(), "第 {k} 個 mark 回錯，收尾卻沒停");
+        assert_passed(act_with(&order(&s, 11, &head), &mut |_| Ok(())).unwrap());
+        assert_eq!(end(&s, &b), clean, "第 {k} 個之後砍掉重來");
+    }
+}

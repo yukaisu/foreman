@@ -214,6 +214,26 @@ fn outside_and_git_paths_are_unverifiable() {
     assert_eq!(c.unverifiable, outside.to_vec());
 }
 
+/// 規則 1：最上層的 `foreman-to-user/`、`foreman-from-user/` 不取回（不進提交），列了記「對不了」；
+/// 不在最上層的同名資料夾照常對。
+#[test]
+fn the_two_hand_over_folders_are_unverifiable_only_at_the_top() {
+    let top = [
+        "foreman-to-user/report.md",
+        "foreman-from-user/mockups/a.png",
+    ];
+    let mut files: Vec<(&str, Change)> = top.iter().map(|p| (*p, Added)).collect();
+    files.push(("sub/foreman-to-user/x.md", Added));
+    let c = compare(&said(&files, &[]), &got(&[]));
+    assert_eq!(c.verdict, Verdict::Gaps, "不在最上層的照常對：{c:?}");
+    assert_eq!(c.unverifiable, top.to_vec());
+    let c = compare(
+        &said(&files, &[]),
+        &got(&[("sub/foreman-to-user/x.md", Added)]),
+    );
+    assert_eq!(c.verdict, Verdict::Matched, "{c:?}");
+}
+
 /// 規則 1：`./` 開頭、連續的 `/`、AI 資料夾底下的絕對路徑（轉過的或派工單原寫法）都整理成同一個。
 #[test]
 fn paths_are_tidied_before_compare() {

@@ -3,6 +3,11 @@
 //! 起好的 `foreman run`、對整個單位送訊號、三格 AI 表與照題目開工作；測試自己問系統時的重試（`ask_system`）。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
+// 同一支測試同時引兩個共用模組時 scratch 會編兩份：各自有清單與 panic hook（hook 串起來、各記各的），行為一樣。
+#[allow(clippy::duplicate_mod)]
+#[path = "../scratch/mod.rs"]
+pub mod scratch;
+
 use foreman::store::{By, Millis, NewJob, Opening};
 use foreman::worker::message::{CollectKind, Launch, Order, write_order};
 use foreman_core::snapshot::freeze;
@@ -48,12 +53,9 @@ pub fn ready_script(path: &Path, body: &str) {
     panic!("{} 2 秒內都起不來", path.display());
 }
 
-/// 這支測試自己的空資料夾（帶程序編號與名字，跑之前先清空；跑完不刪，留著給失敗時查）。
+/// 這支測試自己的空資料夾（帶程序編號與名字，跑之前先清空）。測試過了就刪，沒過留著給查（見 `scratch`）。
 pub fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("foreman-worker-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    scratch::make("foreman-worker", name)
 }
 
 /// 開控制程式之前，算執行資料夾 `runs` 底下工人共同的名字開頭，算完回到原狀。
@@ -129,6 +131,7 @@ pub fn order(prompt: &str, argv: Vec<String>) -> Order {
         gives: Vec::new(),
         lines: Vec::new(),
         avoid: Vec::new(),
+        staging: None,
         quota_pause: false,
     }
 }

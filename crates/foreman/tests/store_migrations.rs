@@ -915,7 +915,6 @@ INSERT INTO snoozes VALUES (3, 9, 0, 2);
 INSERT INTO seen VALUES (3, 2);
 INSERT INTO prs VALUES (2, 233, 'https://github.com/o/p/pull/233', 'abc123', 'mergeable', 'abc123', 3, 'def456', 4);
 INSERT INTO checks VALUES (2, 1, 'local', 12, '[\"t_red\"]', '[\"t_skip\"]', '[\"t_flaky\"]', 3);
-INSERT INTO outputs VALUES (2, '/work/out/2', 2);
 INSERT INTO accounts VALUES ('a@example.com', 2, 9, 'rejected', 2);
 INSERT INTO account_usage VALUES ('a@example.com', 'five_hour', 23, 9);
 INSERT INTO alerts (kind, subject, raw, since, cleared_at) VALUES ('account', 'a@example.com', 'rejected', 2, 9);
@@ -972,6 +971,7 @@ fn build_sample(db: &Path) -> String {
                 w: 1000,
                 h: 800,
             }],
+            mockup_n: None,
         });
         h.apply(Act {
             said: Some(said),
@@ -1076,6 +1076,16 @@ fn build_sample(db: &Path) -> String {
             },
             By::Web,
         )
+        .unwrap();
+        // 產出資料夾：巡查第一次放產出時記的那一筆。
+        let write = Ledger::OutputDir {
+            dir: "/work/out/2".to_string(),
+        };
+        h.ledger(LedgerAct {
+            job: 2,
+            run: 1,
+            write,
+        })
         .unwrap();
     }
     let conn = Connection::open(db).unwrap();
