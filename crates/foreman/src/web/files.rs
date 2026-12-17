@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
+use std::sync::OnceLock;
 
 include!(concat!(env!("OUT_DIR"), "/web_files.rs"));
 
@@ -29,8 +30,14 @@ pub fn find(path: &str) -> Option<(&'static str, &'static [u8])> {
         .map(|(_, kind, body)| (*kind, *body))
 }
 
-/// 網頁檔的版本碼：全部檔名與內容的 SHA-256 前 12 個字。
-pub fn version() -> String {
+/// 網頁檔的版本碼：全部檔名與內容的 SHA-256 前 12 個字。第一次有人要才算、算一次：
+/// 起來時就算的話，沒最佳化的建置（測試用的）會讓控制程式晚開始巡查。
+pub fn version() -> &'static str {
+    static VERSION: OnceLock<String> = OnceLock::new();
+    VERSION.get_or_init(compute_version)
+}
+
+fn compute_version() -> String {
     let mut all = Sha256::new();
     for (name, _, body) in FILES {
         all.update(name.as_bytes());

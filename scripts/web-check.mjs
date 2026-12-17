@@ -1435,7 +1435,7 @@ async function checkFixes(browser, srvUrl, doc) {
     const ok = await page.waitForFunction(() => document.querySelector('#panel .miss span')?.textContent.startsWith('還是連不上'), null, { timeout: 3000 }).then(() => true, () => false);
     return ok ? [] : ['回報全文按〔再試一次〕後沒換成「還是連不上」開頭'];
   }, { expectNet: true });
-  // 時鐘往後撥 61 秒：「等了多久」「多久沒動」的字照元素帶的時間換新；打開著的目標下拉還是同一個元素、焦點還在（沒有整片重畫）。
+  // 時鐘往後撥 91 秒（每 30 秒換一次字；只撥 61 秒時，剛好在打開後重拿過一次整包的話，第 60 秒那次還差幾毫秒才滿一分鐘）：「等了多久」「多久沒動」的字照元素帶的時間換新；打開著的目標下拉還是同一個元素、焦點還在（沒有整片重畫）。
   await add(at('normal'), '時間的字自己更新', async (page) => {
     await page.clock.install();
     await page.reload({ waitUntil: 'load' });
@@ -1446,14 +1446,14 @@ async function checkFixes(browser, srvUrl, doc) {
       window.__sel = document.querySelector('#board select[data-button="B35"]');
       window.__sel.focus();
     });
-    await page.clock.runFor(61_000);
+    await page.clock.runFor(91_000);
     const after = await read();
     const bad = [];
     if (!before.length) bad.push('沒有一個帶時間的字');
-    if (!after.some(([, , t], i) => t !== before[i]?.[2])) bad.push(`過了 61 秒字都沒變：${before.map((x) => x[2]).join('、')}`);
+    if (!after.some(([, , t], i) => t !== before[i]?.[2])) bad.push(`過了 91 秒字都沒變：${before.map((x) => x[2]).join('、')}`);
     const fx = JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', 'normal.json'), 'utf8'));
     for (const [kind, from, text] of after) {
-      const min = Math.floor((fx.now + 61_000 - from) / 60_000);
+      const min = Math.floor((fx.now + 91_000 - from) / 60_000);
       const span = min < 60 ? `${min} 分鐘` : min < 1440 ? `${Math.floor(min / 60)} 小時` : `${Math.floor(min / 1440)} 天`;
       const want = kind === 'waited' ? `等了 ${span}` : `${span}沒動`;
       if (text !== want) bad.push(`寫「${text}」，該是「${want}」`);
@@ -2923,8 +2923,8 @@ async function runFixtures(chromium) {
         total.week++;
       }
     }
-    // 不存在的情境：只查頁頂退路，不截圖、不算進情境數。
-    const { page, consoleErrors, presses } = await openPage(browser, WIDTHS[0], `${srv.url}?f=${MISSING}`);
+    // 不存在的情境（後端回 404，瀏覽器自己印的那行不算錯）：只查頁頂退路，不截圖、不算進情境數。
+    const { page, consoleErrors, presses } = await openPage(browser, WIDTHS[0], `${srv.url}?f=${MISSING}`, { expectNet: true });
     await waitReady(page);
     const got = await shownTop(page, presses);
     await page.close();

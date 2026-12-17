@@ -94,7 +94,6 @@ struct App {
     pairing: Arc<Pairing>,
     clock: fn() -> Millis,
     boot: String,
-    version: String,
     events: events::Sender,
     headers: Vec<(HeaderName, HeaderValue)>,
 }
@@ -125,7 +124,6 @@ impl<'w> Web<'w> {
             pairing: setup.pairing,
             clock: setup.clock,
             boot: pair::boot_id((setup.clock)()).map_err(|e| e.to_string())?,
-            version: files::version(),
             events: to.clone(),
             headers: security_headers()?,
         });
@@ -320,7 +318,7 @@ async fn home(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
         all["paired"] = json!(pair::valid(reader, key.as_deref())?);
         all["buttons_open"] = json!(open);
         all["buttons_off_raw"] = json!((!open).then_some(OFF_RAW));
-        all["web_version"] = json!(app.version);
+        all["web_version"] = json!(files::version());
         Ok(all)
     })
     .await;
