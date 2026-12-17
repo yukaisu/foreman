@@ -19,6 +19,7 @@ use foreman::store::{
 use foreman::web::pair::Pairing;
 use foreman::web::source::{Ask, FORMAT, FileKind, Live, Miss, Source};
 use foreman::web::{self, Setup, Web};
+use foreman::worker::gate::Gate;
 use http_common::{Line, get, home, post, send};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -34,7 +35,7 @@ struct Stage(PathBuf);
 
 impl Source for Stage {
     fn home(&self, reader: &Reader, now: Millis) -> Result<Value, StoreError> {
-        let mut all = Live.home(reader, now)?;
+        let mut all = Live(Gate::new(true)).home(reader, now)?;
         all["jobs"] = reader
             .jobs()?
             .iter()
@@ -289,7 +290,7 @@ fn real_data_reaches_the_page_word_for_word() {
     let (listener, at) = web::bind(0).unwrap();
     let setup = Setup {
         db,
-        source: Box::new(Live),
+        source: Box::new(Live(Gate::new(true))),
         pairing: Arc::new(Pairing::new(Ok(web::url(at)))),
         clock: || NOW,
     };

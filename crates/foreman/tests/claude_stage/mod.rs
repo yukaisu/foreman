@@ -141,6 +141,7 @@ impl Stage {
         writer.handle().open_job(new).unwrap()
     }
 
+    /// 控制程式要 7 天那道擋才肯起 AI，所以真的跑時一定要給。
     pub fn run(&self) -> Running {
         let out = std::fs::File::create(self.dir.join("run.out")).unwrap();
         let err = std::fs::File::create(self.dir.join("run.err")).unwrap();
@@ -160,6 +161,8 @@ impl Stage {
             .arg(self.dir.join("tables"))
             .arg("--db")
             .arg(&self.db)
+            .arg("--ai-path-prepend")
+            .arg(prepend())
             .stdin(Stdio::null())
             .stdout(Stdio::from(out))
             .stderr(Stdio::from(err))
@@ -249,4 +252,12 @@ pub fn content(path: &Path) -> String {
         .unwrap_or_else(|e| panic!("讀不到 {}：{e}", path.display()))
         .trim()
         .to_string()
+}
+
+/// 放 7 天那道擋的資料夾（環境變數 `FOREMAN_TEST_AI_PATH_PREPEND`）。沒給就停：控制程式少了它一支 AI 都不起，
+/// 開場驗版本時第 1 項也不會過，跑下去只會空等到逾時。
+pub fn prepend() -> std::ffi::OsString {
+    std::env::var_os("FOREMAN_TEST_AI_PATH_PREPEND").unwrap_or_else(|| {
+        panic!("要先給 FOREMAN_TEST_AI_PATH_PREPEND（放「新版套件滿 7 天才准裝」那道擋的資料夾）：控制程式少了它一支 AI 都不起")
+    })
 }

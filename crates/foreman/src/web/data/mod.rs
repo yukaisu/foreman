@@ -24,6 +24,7 @@ pub use job::seen;
 use crate::store::read::Reader;
 use crate::store::snap::{Head, Side, Snap};
 use crate::store::{JobId, Millis, Read, StoreError};
+use crate::worker::gate::Gate;
 use extra::{Bad, Extra};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -37,12 +38,18 @@ impl From<StoreError> for Miss {
     }
 }
 
+/// 首頁一整包，起 AI 前那幾關都過（沒有工作被擋、7 天那道擋有給）。測試與假資料用。
+pub fn home(reader: &Reader, now: Millis) -> Result<Value, StoreError> {
+    home_gated(reader, now, &Gate::new(true))
+}
+
 /// 首頁一整包。`boot`、`paired`、`buttons_open`、`buttons_off_raw`、`web_version` 五欄不在裡面：
 /// 那是「這個瀏覽器、這次開機」的事，由送出去的那一層補。
-pub fn home(reader: &Reader, now: Millis) -> Result<Value, StoreError> {
+/// `gate` 是看工人的那一塊最近一輪算的起 AI 前那幾關：每件的 `ai.blocked` 與沒設擋的那則 `health` 從它現算，不存。
+pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, StoreError> {
     reader.one_read(|s| {
         let reads = s.jobs()?;
-        let (jobs, bad) = jobs(s, &reads, now)?;
+        let (jobs, bad) = jobs(s, &reads, now, gate)?;
         let (mut health, mut upgrade_raw) = (Vec::new(), None::<String>);
         for a in s.alerts()? {
             // 換新版沒換成只放 `upgrade_raw`，頁頂才不會同一件事寫兩行。
@@ -60,6 +67,9 @@ pub fn home(reader: &Reader, now: Millis) -> Result<Value, StoreError> {
             bad.iter()
                 .map(|b| json!({"raw": b.raw, "since": b.since})),
         );
+        if let Some((raw, since)) = gate.health() {
+            health.push(json!({"raw": raw, "since": since.unwrap_or(now)}));
+        }
         let accounts: Vec<Value> = s
             .accounts()?
             .into_iter()
@@ -91,7 +101,12 @@ pub fn home(reader: &Reader, now: Millis) -> Result<Value, StoreError> {
 }
 
 /// 這幾件工作各組成一筆，照給的順序；第二個是讀壞的那幾格。
-fn jobs(s: &Snap, reads: &[Read], now: Millis) -> Result<(Vec<Value>, Vec<Bad>), StoreError> {
+fn jobs(
+    s: &Snap,
+    reads: &[Read],
+    now: Millis,
+    gate: &Gate,
+) -> Result<(Vec<Value>, Vec<Bad>), StoreError> {
     let ids: Vec<JobId> = reads.iter().map(job::id_of).collect();
     let mut sides = s.sides(&ids)?;
     let heads: BTreeMap<JobId, Head> = s.heads(&job::mentioned(reads))?;
@@ -102,7 +117,7 @@ fn jobs(s: &Snap, reads: &[Read], now: Millis) -> Result<(Vec<Value>, Vec<Bad>),
             let id = job::id_of(read);
             let side = sides.remove(&id).unwrap_or_default();
             let extra = Extra::new(id, &side, &mut bad);
-            job::one(read, &side, &extra, &heads, now)
+            job::one(read, &side, &extra, &heads, now, gate.blocked(id).as_ref())
         })
         .collect();
     Ok((jobs, bad))
@@ -121,12 +136,17 @@ pub fn for_press(reader: &Reader, id: JobId) -> Result<Option<(Read, Side)>, Sto
 
 /// 一件工作在整包裡那一筆（按鈕成功後回給畫面換掉那一列）；沒有這件回 `None`。
 /// 附帶資料讀壞的那幾格照組整包的規矩空著（頁頂的提醒等下次重抓整包時才有）。
-pub fn one_job(reader: &Reader, id: JobId, now: Millis) -> Result<Option<Value>, StoreError> {
+pub fn one_job(
+    reader: &Reader,
+    id: JobId,
+    now: Millis,
+    gate: &Gate,
+) -> Result<Option<Value>, StoreError> {
     reader.one_read(|s| {
         let Some(read) = s.job(id)? else {
             return Ok(None);
         };
-        let (mut jobs, _) = jobs(s, std::slice::from_ref(&read), now)?;
+        let (mut jobs, _) = jobs(s, std::slice::from_ref(&read), now, gate)?;
         Ok(jobs.pop())
     })
 }

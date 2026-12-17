@@ -73,7 +73,7 @@
 
 | 欄位 | 型別 | 意思 |
 |---|---|---|
-| `account` | 字串 | 帳號名（foreman 設定裡的名字，不是登入信箱） |
+| `account` | 字串 | 帳號名：Claude Code 登入的信箱（`claude auth status` 讀到的）；撞額度那次讀不到是哪個帳號時是「（讀不到帳號）」 |
 | `stopped` | 物件或 null | 停用：`{since, until, raw}`，`since` 從什麼時候停、`until` 幾點放開（時間或 null，null＝不知道）、`raw` 是 Claude Code 給的狀態原文；沒停是 null |
 | `usage` | 陣列 | 用量，每段一筆 `{span, used, resets_at}`：`span` 是哪一段：`five_hour` 5 小時、`seven_day` 7 天；`used` 是用了百分之幾（整數，用了 23% 寫 23）、`resets_at` 幾點重算（時間或 null）；還沒讀過是空陣列 |
 | `read_at` | 時間或 null | 用量最後一次讀到的時間；沒讀過是 null |
@@ -122,7 +122,7 @@
 | `state` | 本週的哪一組，見下面「三個分類欄」；不在本週是 null | 代號 | 可 | 看原因，見「版本號」 | 一部分有，見對照表 |
 | `you` | 等你的事，見下面「`you`」；沒在等你是 null | 物件 | 可 | 會 | `kind`、`blocks_ai`、`other` 一部分有，見對照表；`since`、`unreadable` 的 `detail` 有；`asks` 與 `choose` 的選項有欄位可讀，AI 開始交時就出現 |
 | `waits_for` | 在等什麼：`{jobs: [{id, title}], until}`，`jobs` 只列還沒結束的（做完、取消都算結束），`until` 是還沒到的排定時間或 null；`jobs` 都結束了、而且沒有還沒到的排定時間，就整個是 null（不給空的 `jobs` 加已經過了的時間）。等的那件被取消時這件不在「在等」組，會停下等你（`you.other` 是 `after_cancelled`，見對照表），這裡照樣只列還沒結束的 | 物件 | 可 | 會 | 有 |
-| `ai` | 背景 AI：`{running, last_output_at, run_started_at, doing, blocked}`，`blocked` 是 `{why, until, raw}` 或 null，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at`、`run_started_at`、`doing` 有；`blocked` 第 4 關查額度那件補 |
+| `ai` | 背景 AI：`{running, last_output_at, run_started_at, doing, blocked}`，`blocked` 是 `{why, until, raw}` 或 null，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at`、`run_started_at`、`doing`、`blocked` 有（`blocked` 的 `claude_unverified` 還沒有程式給） |
 | `snooze` | 晚點提醒：`{until, on_news}`；沒按過、時間到了、或選「有新動靜再說」之後這件變過（`changed_at` 晚於按下那一刻），都是 null | 物件 | 可 | 不會 | 有 |
 | `progress` | 進度格：`{track, at}`，見下面「`progress`」 | 物件 | 可 | 會 | 有（格式 2 的步驟表有格子標了進度段才有；其他是 null） |
 | `pr` | PR：`{number, state, url}`，`url` 是 PR 的網址（`https://github.com/` 開頭），`state` 是 `checking` 等檢查或等審、`mergeable` 可以合、`merged` 已合併、`draft` 草稿、`closed` 已關 | 物件 | 可 | 會 | 有欄位可讀，開 PR 那件開始寫時就出現 |
@@ -233,7 +233,7 @@
 
 `{running, last_output_at, run_started_at, doing, blocked}`：`running` 是 true＝做事的 AI 程式還在、false＝不在（停著等你、還沒開始、做完，或該在卻不在＝`ai_gone`）、null＝不知道（後端還沒查到，或這件讀不出來）。在跑的是程式格子時 `running` 是 true（控制程式自己在做，不看 AI）；AI 格子看工人：借出去、期限還沒到是 true，期限過了或確認不在是 false，還沒派出去是 null；`last_output_at` 是背景 AI 最後一次有輸出的時間（這件所有執行裡最晚的那次，重新開始後新一輪還沒輸出時是上一輪的）；`run_started_at` 是這一輪什麼時候開始（還沒結束那次執行的開始時間，沒有在跑的執行是 null）；畫面拿這兩個取比較晚的那個算「40 分鐘沒動」，剛按〔開始寫程式〕或〔重新開始〕時寫「0 分鐘沒動」，不會拿上一輪的時間寫成「8 小時沒動」；`doing` 是一句現在在做什麼（AI 寫），null 時畫面寫「剛開始，AI 還沒回報在做什麼」（AI 沒在跑的那列寫「上次在做：」接標題）。
 
-`blocked` 是為什麼現在沒去叫 AI：`{why, until, raw}`，沒被擋住是 null。`why` 是 `quota` 額度用完、帳號停著，`quota_unknown` 額度查不到，`no_age_gate` 這個版本的 Claude Code 少了安裝等待期的保護，`claude_unverified` 這個版本還沒驗過或沒驗過關；`until` 是最快幾點會再試（時間或 null，null＝不知道），`raw` 是原文。這時工作照樣是在做、`running` 是 null 或 false，畫面不要當成 AI 不見了（見對照表）。
+`blocked` 是為什麼現在沒去叫 AI：`{why, until, raw}`，沒被擋住是 null。`why` 是 `quota` 額度用完、帳號停著，`quota_unknown` 有帳號停著、但讀不到現在登入的是哪個帳號（寧可晚跑），`no_age_gate` 控制程式啟動時沒設「新版套件滿 7 天才准裝」那道保護（`--ai-path-prepend`），`claude_unverified` 這個版本還沒驗過或沒驗過關；`until` 是最快幾點會再試（時間或 null，null＝不知道），`raw` 是原文。這時工作照樣是在做、`running` 是 null 或 false，畫面不要當成 AI 不見了（見對照表）。
 
 ### `snooze`
 
@@ -853,7 +853,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `waiting_you`＋`missing_fact` | this_week | needs_you | missing_fact | — | 是 | 有 | trouble |
 | `waiting_you`＋`child_cancelled` | this_week | needs_you | child_cancelled | — | 是 | 有 | trouble |
 | `waiting_you`＋`after_cancelled`（開始前要等的工作被取消） | this_week | needs_you | other | after_cancelled | 是 | 有 | trouble |
-| `running`，被額度或叫 AI 前的檢查擋住（`ai.blocked` 有值） | this_week | working | — | — | — | 第 4 關查額度那件補 | partial |
+| `running`，被額度或叫 AI 前的檢查擋住（`ai.blocked` 有值） | this_week | working | — | — | — | 有 | partial |
 | `running`，做事的 AI 已經不在 | this_week | ai_gone | — | — | — | 有 | trouble |
 | `ready`、`running`（AI 在） | this_week | working | — | — | — | 有 | normal |
 | `waiting_children` | this_week | working | — | — | — | 有 | normal |

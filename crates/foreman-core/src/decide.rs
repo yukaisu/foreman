@@ -24,6 +24,8 @@
 //! - 工人不見了（`Lost`）重派時不發 `Effect::Stop`、到上限停下時也不發：送這件事的一方已經確認工人停了。
 //!   重派跟沒做完再試一樣，`entry` 不變、只換編號。連續不見的次數只有交回結果（過、不過、沒做完）或你按再試
 //!   才歸零；被停掉後按開始不歸零，不然一直移出本週再拉回就能無限重派。
+//! - 撞額度（`QuotaHit`）跟工人不見同一條路重做，但連續不見的次數不加也不歸零：額度用完不是這一格的錯，
+//!   算進去的話一天撞幾次就會停下等你；歸零的話撞額度會蓋掉「工人一直死」的訊號。
 //! - `Job.lost` 舊資料沒有，讀的時候給空的、空的時候不寫出來：「少一個欄位就拒讀」對這一欄不成立。
 //! - 要等的工作被取消（`AfterCancelled`）停在第 0 格等你，這時還沒進過任何一格；核准＝現在就從第 0 格開始，
 //!   其餘還在等的、最早時間沒到的一併不等（不走 `after`，不會跳過第 0 格）。這裡不知道要等誰：
@@ -183,6 +185,11 @@ pub enum Event {
     Lost {
         run: u64,
     },
+    /// 跑這一格的 AI 撞到額度、被收掉了（沒交結果）。由確認工人已經停了的那一方送。
+    /// 跟 `Lost` 一樣同一次進格換編號重做，但不算進連續不見的次數、不算退回次數：額度用完不是這一格的錯。
+    QuotaHit {
+        run: u64,
+    },
     /// 開始前要等的工作有 `count` 件被取消（由巡查送；資料檔那層照 `start::gate` 再驗一次）。
     AfterCancelled {
         count: u32,
@@ -280,6 +287,11 @@ pub enum Note {
         run: u64,
         nth: u32,
         max: u32,
+    },
+    /// 第 `step` 格帶編號 `run` 的 AI 撞到額度被收掉，同一次進格換編號重做（不計次）。
+    QuotaHit {
+        step: usize,
+        run: u64,
     },
     /// 使用者放棄了這件（`merged_into` 有值是併進那件）。`from`、`was` 是放棄前的去處與狀態，
     /// 留給之後的〔復原〕還原。資料檔那層記的，`decide` 不發；同一次寫入後面接 `Cancelled`。
@@ -435,7 +447,8 @@ impl Event {
             | Event::Reject { run, .. }
             | Event::Retry { run }
             | Event::GiveFact { run, .. }
-            | Event::Lost { run } => Some(*run),
+            | Event::Lost { run }
+            | Event::QuotaHit { run } => Some(*run),
             Event::Start
             | Event::Next
             | Event::Cancel
@@ -581,6 +594,11 @@ impl<'a> Walk<'a> {
                 self.broken(step, run, reason.clone())?;
             }
             (S::Running { step, run }, Event::Lost { .. }) => self.lost(step, run)?,
+            // 撞額度：換編號重做，不碰 `lost`（不歸零也不加）、不碰退回次數。等帳號放開才真的叫 AI，那是派工那層的事。
+            (S::Running { step, run }, Event::QuotaHit { .. }) => {
+                self.notes.push(Note::QuotaHit { step, run });
+                self.rerun(step)?;
+            }
             (S::WaitingChildren { step, run }, Event::ChildrenDone { cancelled, .. }) => {
                 if *cancelled == 0 {
                     self.notes.push(Note::Passed { step, run });

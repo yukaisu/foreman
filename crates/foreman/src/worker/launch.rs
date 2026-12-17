@@ -4,7 +4,7 @@
 
 use super::claude::ClaudeCode;
 use super::line::{self, Line};
-use super::message::{AiKind, Note, Order};
+use super::message::{AiKind, Launch, Note, Order};
 use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
@@ -32,8 +32,9 @@ pub trait Launcher: Send + Sync {
         Vec::new()
     }
     /// 讀「這次用哪個訂閱帳號」的整串指令（第一個是程式）；`None` 是這一種 AI 不讀帳號。
-    /// 工人在起 AI 之前、用跟 AI 一樣的資料夾與環境跑一次（`run.rs` 的 `read_account`）。
-    fn account_argv(&self, _order: &Order) -> Option<Vec<String>> {
+    /// 工人在起 AI 之前、用跟 AI 一樣的資料夾與環境跑一次（`run.rs` 的 `read_account`）；
+    /// 控制程式在有帳號停著時也跑一次（`gate.rs`），所以只看「AI 要怎麼啟動」那一段，不看整張派工單。
+    fn account_argv(&self, _ai: &Launch) -> Option<Vec<String>> {
         None
     }
     /// 上面那串指令印出來的東西裡的帳號；讀不出來回 `None`（工人照樣起 AI，帳號欄空著）。
@@ -82,11 +83,11 @@ impl Launcher for FakeAi {
     /// 假 AI 的 `account` 指令：印環境變數 `FOREMAN_FAKE_ACCOUNT`（見 `fake_ai.rs`）。
     /// 只有指令是 `<程式> fake-ai …`（控制程式起假 AI 的寫法，`cmd_run.rs`）才讀：測試常拿 `/bin/sh -c <腳本>`
     /// 當假 AI，對它多接一個 `account` 會把腳本多跑一遍。
-    fn account_argv(&self, order: &Order) -> Option<Vec<String>> {
-        if order.ai.argv.get(1).map(String::as_str) != Some("fake-ai") {
+    fn account_argv(&self, ai: &Launch) -> Option<Vec<String>> {
+        if ai.argv.get(1).map(String::as_str) != Some("fake-ai") {
             return None;
         }
-        let mut argv = order.ai.argv.clone();
+        let mut argv = ai.argv.clone();
         argv.push("account".to_string());
         Some(argv)
     }

@@ -3,7 +3,9 @@
 //! 正本是 `foreman-core` 的型別（`decide.rs`、`place.rs`）；這裡每一種各寫一句，`match` 寫滿、不寫 `_ =>`，
 //! 那邊多一種時這裡編譯不過，不會悄悄印不出來。
 
+use crate::store::snap::AccountRow;
 use crate::store::{By, JobId, Millis, Read, StoreError};
+use crate::taipei;
 use foreman_core::decide::{Note, Skip, Status, Why};
 use foreman_core::place::Place;
 use foreman_core::start::Waited;
@@ -211,6 +213,10 @@ pub fn note(n: &Note, steps: &Steps) -> String {
         } => format!("放棄了：{reason}"),
         Note::WorkerLost { step, nth, max, .. } => format!(
             "{} 的工人不見了（連續第 {nth} 次，最多重派 {max} 次）",
+            steps.name(*step)
+        ),
+        Note::QuotaHit { step, .. } => format!(
+            "{} 的 AI 撞到額度、先收掉，帳號放開後接著做（不算失敗）",
             steps.name(*step)
         ),
         Note::Retitled { from, to } => format!("標題從「{from}」改成「{to}」"),
@@ -458,6 +464,54 @@ pub fn opened_now(
         None => format!("開好了：{named}，在本週開始了"),
     };
     format!("{head}（讀不回現在停在哪：{why}；用 {show} 看）")
+}
+
+/// `job show` 帳號那段：「最近一次記到的帳號 a@x.com：5 小時用了 100%（13:00 重算）、7 天 41%；停到 13:00」。
+/// 沒讀過用量只寫帳號；停到幾點不知道寫「停著，要 foreman account release 放開」。
+pub fn account_line(account: &str, row: Option<&AccountRow>, now: Millis) -> String {
+    let mut text = format!("最近一次記到的帳號 {account}");
+    if let Some(row) = row {
+        text.push_str(&usage_text(row, now));
+    }
+    text
+}
+
+/// 帳號後面接的用量與停用：「：5 小時用了 100%（13:00 重算）、7 天用了 41%；停到 13:00」；什麼都沒有是空字串。
+/// `job show` 與 `foreman account` 共用。
+pub fn usage_text(row: &AccountRow, now: Millis) -> String {
+    let account = &row.account;
+    let mut text = String::new();
+    let spans: Vec<String> = (row.usage.iter())
+        .map(|(span, used, resets_at)| {
+            let name = span_name(span);
+            match resets_at {
+                Some(at) => format!("{name}用了 {used}%（{} 重算）", taipei::clock(now, *at)),
+                None => format!("{name}用了 {used}%"),
+            }
+        })
+        .collect();
+    if !spans.is_empty() {
+        text.push_str(&format!("：{}", spans.join("、")));
+    }
+    match &row.stopped {
+        Some((_, Some(until), _)) => {
+            text.push_str(&format!("；停到 {}", taipei::clock(now, *until)))
+        }
+        Some((_, None, _)) => text.push_str(&format!(
+            "；停著，看過後跑 foreman account release {account} 放開"
+        )),
+        None => {}
+    }
+    text
+}
+
+/// 用量那一段的名字：`five_hour`「5 小時」、`seven_day`「7 天」，其他照原值。
+pub fn span_name(span: &str) -> String {
+    match span {
+        "five_hour" => "5 小時".to_string(),
+        "seven_day" => "7 天".to_string(),
+        other => format!("{other} "),
+    }
 }
 
 /// `at` 離 `now` 多久：剛剛（不到一分鐘）、N 分鐘前、N 小時前、N 天前。`at` 在未來（時鐘被調過）也印剛剛。

@@ -63,7 +63,7 @@ pub struct Order {
     /// 版本檢查的測試經巡查設定給（`watch.rs` 的 `Config`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_after_result_ms: Option<u64>,
-    /// 起 AI 前讀帳號最多等多久（毫秒）；沒寫用工人的預設（`run.rs` 的 `ACCOUNT_LIMIT`）。只有測試會寫。
+    /// 起 AI 前讀帳號最多等多久（毫秒）；沒寫用工人的預設（`run.rs` 的 `WORKER_ACCOUNT_LIMIT`）。只有測試會寫。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_limit_ms: Option<u64>,
     /// 怎麼取回 AI 的改動；沒寫（舊版控制程式寫的、手寫的）是不取回。
@@ -105,6 +105,10 @@ pub struct Order {
     /// 交的文字與短句裡不能用的詞；後面沒有查詞的格子是空的。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub avoid: Vec<String>,
+    /// 撞額度時工人當場收掉 AI、結果寫 `Outcome::QuotaHit`（控制程式停那個帳號、到時間接著做）。
+    /// 沒寫（舊版控制程式寫的、升版檢查）照舊：撞額度算 Claude Code 回報出錯、沒做完。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quota_pause: bool,
 }
 
 /// 派工單帶的「這件工作」與每格都一樣的那幾段。派工單就是「當時給了 AI 什麼」的紀錄，所以放全文、不放路徑。
@@ -475,6 +479,9 @@ pub struct Beat {
     /// 這次執行起 AI 前讀到的訂閱帳號（`Launcher::account_from`）；讀不到是空的。控制程式只記第一次讀到的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// AI 最近一次報的額度（`Quota`）；還沒報過是空的。控制程式拿它更新帳號用量（有變才寫）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota: Option<Quota>,
 }
 
 /// 結果：只寫一次。
@@ -527,6 +534,63 @@ pub struct Finish {
     /// 對話快滿、Claude Code 自己把前面整理成摘要的次數（`Note::Compacted`）。`claude-check` 第 8 項看；控制程式派工不看。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub compactions: u32,
+    /// 撞額度的那一份（結果是 `QuotaHit` 時一定有），沒撞就是最後一次報的額度；都沒有是空的。
+    /// 控制程式拿它記帳號用量；結果是 `QuotaHit` 時再照它停帳號（`Quota::stop_until`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota: Option<Quota>,
+}
+
+/// AI 報的額度，照 Claude Code 的額度事件（`rate_limit_event` 的 `rate_limit_info`）抄：最上層的狀態與重算時間、每一段用了幾成。
+/// 撞額度但不是額度事件說的（結果行 429、助手訊息寫用量上限）時由工人補一份，`status` 寫 `rejected`、段落沿用上一份。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Quota {
+    /// 最上層的狀態原值：`allowed`、`allowed_warning`、`rejected`，或沒見過的字。
+    pub status: String,
+    /// 最上層寫的重算時間（毫秒）；沒寫是空的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<Millis>,
+    /// 最上層說的是哪一段（`rateLimitType` 原值，`five_hour`、`seven_day`…）；沒寫是空的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<String>,
+    /// 每一段（`five_hour`、`seven_day`，多給別段照收）；Claude Code 沒給的段就沒有。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub windows: BTreeMap<String, QuotaWindow>,
+    /// 判成撞額度的那一行原文前 200 字（給人看是怎麼判的）。
+    pub raw: String,
+}
+
+/// 額度的一段：用了百分之幾（Claude Code 給 0.23，存 23；可能超過 100）、幾點重算、這一段自己的狀態。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuotaWindow {
+    pub used: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<Millis>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+}
+
+/// 最上層狀態寫這兩個才算沒被拒（Claude Code 的說明：每一段自己的狀態不算，最上層說了算）。
+pub const QUOTA_OK: [&str; 2] = ["allowed", "allowed_warning"];
+
+impl Quota {
+    /// 被拒了：最上層狀態不是 `QUOTA_OK` 其中一個（沒見過的字也算，一律先停）。
+    pub fn refused(&self) -> bool {
+        !QUOTA_OK.contains(&self.status.as_str())
+    }
+
+    /// 帳號停到幾點：狀態是 `rejected` 時取最上層的重算時間，沒有就取狀態是 `rejected` 那一段的（多段取最晚的）；
+    /// 都沒有、或狀態是沒見過的字，回空的（要人看過、跑 `foreman account release` 才放開）。
+    pub fn stop_until(&self) -> Option<Millis> {
+        if self.status != "rejected" {
+            return None;
+        }
+        self.resets_at.or_else(|| {
+            (self.windows.values())
+                .filter(|w| w.status.as_deref() == Some("rejected"))
+                .filter_map(|w| w.resets_at)
+                .max()
+        })
+    }
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -652,6 +716,14 @@ pub enum Note {
     AiError(AiError),
     /// 對話快滿，Claude Code 自己把前面整理成摘要了一次。
     Compacted,
+    /// 額度事件（每一筆都抄；被拒的同一行另外還有 `RateLimited`）。
+    Quota(Quota),
+    /// 不是額度事件、但看得出撞了額度的一行（結果行出錯而且狀態碼 429、助手訊息寫用量上限）：
+    /// `raw` 是那一行原文前 200 字，`resets_at` 是那一行有寫的重算時間（毫秒）。
+    QuotaRefused {
+        raw: String,
+        resets_at: Option<Millis>,
+    },
 }
 
 /// AI 交的結果。
@@ -668,6 +740,8 @@ pub enum Outcome {
     Broken {
         reason: String,
     },
+    /// 撞到額度，工人當場把 AI 收掉、沒交結果（派工單 `quota_pause` 開著才有）。哪個額度、到幾點在 `Finish::quota`。
+    QuotaHit,
 }
 
 /// 讀一個訊息檔出錯。檔不在不算錯（回 `Ok(None)`）。

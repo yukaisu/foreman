@@ -171,8 +171,8 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
                 detail: "完成條件只准人改，程式送的不收".to_string(),
             }))
         }
-        // 工人不見了只收巡查（程式）送的。
-        Event::Lost { .. } if act.actor != Actor::Program => {
+        // 工人不見了、撞額度只收巡查（程式）送的。
+        Event::Lost { .. } | Event::QuotaHit { .. } if act.actor != Actor::Program => {
             Err(StoreError::Refused(Refusal::NotNow))
         }
         _ => walk(tx, &row, &act.event).map(|w| change_of(&row, w)),
@@ -654,6 +654,8 @@ fn closing(old: &Status, event: &Event, d: &Decision) -> Result<Option<Close>, S
         }
         Event::Cancel => close("cancelled", None, None),
         Event::Lost { .. } => close("lost", None, None),
+        // 撞額度：不算失敗、不算不見（`015_stage_four.sql` 的 `limited`）。
+        Event::QuotaHit { .. } => close("limited", None, None),
         Event::Halt => close("halted", None, None),
         Event::Start
         | Event::Next

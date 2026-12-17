@@ -62,10 +62,11 @@
 //! - 已經記了借出、卻沒記過主程序的（這個功能上線前起的工人）一律算對不上，收掉重派一次。
 
 use super::collect::base_dir;
+use super::gate::{self, Blocked, Gate, NO_ACCOUNT, NO_AGE_GATE_ROW, Why};
 use super::message::{
     AiKind, Beat, CollectKind, FORMAT, Finish, Launch, Order, OrderBrief, OrderCriteria, OrderRead,
-    Outcome, RESULT_FILE, ReadError, SaidText, read_beat, read_finish, read_json, read_order,
-    run_dir, write_json, write_order,
+    Outcome, Quota, RESULT_FILE, ReadError, SaidText, read_beat, read_finish, read_json,
+    read_order, run_dir, write_json, write_order,
 };
 use super::name::Names;
 use super::service::{Services, Started, WorkerCommand};
@@ -81,7 +82,8 @@ use crate::store::read::Reader;
 use crate::store::said::{Gave, Handed, Said, checks_words_of};
 use crate::store::writer::Handle;
 use crate::store::{
-    Act, Actor, JobId, JobRow, Ledger, LedgerAct, Millis, ProcId, Read, Readable, StoreError,
+    AccountWrite, Act, Actor, JobId, JobRow, Ledger, LedgerAct, Millis, ProcId, Read, Readable,
+    StoreError,
 };
 use crate::workspace::{self, Places};
 
@@ -212,6 +214,13 @@ pub struct Config {
     pub collect: CollectKind,
     /// 派工單裡「AI 說過時，要不要拿它交的改檔清單對取回的清單」（`compare.rs`）。
     pub check_files: bool,
+    /// 派工單裡「撞額度時工人當場收掉 AI、控制程式停帳號到時間接著做」（`Order::quota_pause`）。
+    /// 只有升版檢查關掉：它驗的是 Claude Code 本身，撞額度要算「沒驗成」，不是停下來等。
+    /// 開著時起 AI 工人前也要過 `gate.rs` 那幾關。
+    pub quota_pause: bool,
+    /// 起 AI 前那幾關的共用結果（網頁也讀同一份）與「7 天那道擋有沒有給」。`Config::new` 給「有給」：
+    /// 只有 `foreman run --ai claude` 照啟動參數換（`cmd_run.rs`），假 AI 不查這一關。
+    pub gate: Gate,
     /// 派工單裡「AI 交了結果後最多再等它多久」（毫秒）；`None` 用工人的預設（`run.rs` 的 `WAIT_AFTER_RESULT`）。
     /// 只有版本檢查的測試會給值（`cmd_claude_check::short_linger_ms`）。
     pub wait_after_result_ms: Option<u64>,
@@ -266,6 +275,8 @@ impl Config {
             // 程序行為的那幾項關掉（那幾項不驗列清單，第 1 項還有檢查程式自己放進 AI 資料夾的檔）。
             // 改成 false 的話 tests/watch_tick.rs 第 41 列會紅。
             check_files: true,
+            quota_pause: true,
+            gate: Gate::new(true),
             wait_after_result_ms: None,
             // 畫面上「多久沒動」跟著回報走，10 秒夠細；一次回報是換掉一個小檔。量到換檔拖慢機器再調大。
             beat_every: Duration::from_secs(10),
@@ -392,6 +403,14 @@ pub struct Watcher<V: Services> {
     last: Report,
     /// 上一次 `tick` 結尾時系統指令的累計（次數, 時間），這一輪的減它。
     sys_mark: (u64, Duration),
+    /// 這一輪讀到的停著的帳號（綁這一輪的 `now`，一輪只讀一次資料檔）；讀不到是原因。
+    stopped_now: Option<(Millis, Result<gate::Stopped, String>)>,
+    /// 最近讀到的現在登入的帳號與讀的時間（有帳號停著才讀；記 `gate::ACCOUNT_KEEP` 才重讀）。
+    me_now: Option<(Millis, Result<String, String>)>,
+    /// 還在等的工作為什麼沒叫 AI（每輪結尾去掉已經不在等的，交給 `config.gate`）。
+    blocked: BTreeMap<JobId, Blocked>,
+    /// 每個帳號上次寫進資料檔的那份額度：回報裡的一樣就不再寫。重開就忘，重寫一次無害。
+    quota_written: BTreeMap<String, Quota>,
 }
 
 impl<V: Services> Watcher<V> {
@@ -423,6 +442,10 @@ impl<V: Services> Watcher<V> {
             current: Report::default(),
             last: Report::default(),
             sys_mark: (0, Duration::ZERO),
+            stopped_now: None,
+            me_now: None,
+            blocked: BTreeMap::new(),
+            quota_written: BTreeMap::new(),
         })
     }
 
@@ -435,6 +458,11 @@ impl<V: Services> Watcher<V> {
     /// 上一輪（上一次 `tick` 為止）做了什麼。
     pub fn last(&self) -> &Report {
         &self.last
+    }
+
+    /// 看工人的設定（測試看 `gate` 那一份）。
+    pub fn config(&self) -> &Config {
+        &self.config
     }
 
     /// 單位名的組法（測試拿來擺局面）。
@@ -548,6 +576,19 @@ impl<V: Services> Watcher<V> {
                 }
             }
         }
+        let is_program = (readable.table.as_ref())
+            .and_then(|t| t.steps.get(step))
+            .is_some_and(|s| matches!(s.body, Body::Program { .. }));
+        // 第 5.5 步：要叫 AI 的格子起工人前先過 `gate.rs` 那幾關（帳號沒停、7 天那道擋有給）。沒過不起、不記借出，
+        // 時限從交給工人才算（`engine/mod.rs` 的 `check_timeouts`），所以等的時間不算進那一格的時限。
+        // 檢查跟「起」放同一個函式；拿掉這段 tests/watch_tick.rs 帳號停著那幾列會紅。
+        if !is_program && self.config.quota_pause {
+            if let Some(b) = self.gate_check(now) {
+                self.blocked.insert(job, b);
+                return Dispatch::NotYet;
+            }
+            self.blocked.remove(&job);
+        }
         // 第 6 步：AI 的資料夾、派工單。AI 格子與背景做的程式格子各一種派工單、各起一種程式。
         let work = match self.prepare_work(now, job, readable.row.created_at) {
             Ok(work) => work,
@@ -562,9 +603,6 @@ impl<V: Services> Watcher<V> {
             run,
             entry,
         };
-        let is_program = (readable.table.as_ref())
-            .and_then(|t| t.steps.get(step))
-            .is_some_and(|s| matches!(s.body, Body::Program { .. }));
         let wrote = if is_program {
             self.program_order(&readable, ticket, opened, now)
                 .and_then(|o| {
@@ -660,7 +698,8 @@ impl<V: Services> Watcher<V> {
         // 第 48 列會紅）。「同一格、同一次進格」現在不會改變結果：照 `decide.rs`，
         // 不見了、被停下之後只會同一格同一次進格重做，換格一定隔著一次交結果；留著是防之後多了別的走法時，
         // 下一格的 AI 收到不屬於它的「被中斷了」。
-        // `lost`、`halted` 兩個字的正本在 `store/apply.rs`，tests/watch_tick.rs 真的走過資料檔對回去。
+        // 撞額度被收掉（`limited`）也算：AI 做到一半被收，接回同一段對話時要先看做到哪。
+        // `lost`、`halted`、`limited` 三個字的正本在 `store/apply.rs`，tests/watch_tick.rs 真的走過資料檔對回去。
         // `step` 照工作現在用的那一版：換版時每一列改成新版序號；另一版沒有的格子（換過去時舊版才有、換回時
         // 新版才有）改成 10000 加原序號，跟另一版任何一格都不相等，所以下面的 `interrupted` 與 `retried` 都不會把
         // 別版那格的執行當成這格的上一次（換回由 tests/job_upgrade.rs 的插一格 AI 那支守，換過去由
@@ -674,7 +713,7 @@ impl<V: Services> Watcher<V> {
                 // 被停下的要真的借出過工人才算：還沒起工人就被移出本週，AI 根本沒跑過（tests/watch_tick.rs 第 49 列守）。
                 // `lost` 一定借出過（記了借出才會判不見）。
                 match r.result.as_deref() {
-                    Some("lost") => true,
+                    Some("lost" | "limited") => true,
                     Some("halted") => r.worker.is_some(),
                     _ => false,
                 }
@@ -970,6 +1009,7 @@ impl<V: Services> Watcher<V> {
                 .map(str::to_string)
                 .collect(),
             avoid: avoid_words(table, &s.id, &frozen.files, &r.row.own_words()),
+            quota_pause: self.config.quota_pause,
         })
     }
 
@@ -1109,6 +1149,105 @@ impl<V: Services> Watcher<V> {
         })
     }
 
+    /// 起 AI 前那幾關（`gate.rs` 檔頭）；過了回空的。7 天那道擋只有 Claude Code 查（假 AI 不裝套件）。
+    /// 停著的帳號一輪只讀一次資料檔；有帳號停著才讀現在登入誰，也是一輪一次。
+    fn gate_check(&mut self, now: Millis) -> Option<Blocked> {
+        if self.config.ai_kind == AiKind::ClaudeCode && !self.config.gate.age_gate() {
+            return Some(Blocked {
+                why: Why::NoAgeGate,
+                until: None,
+                raw: NO_AGE_GATE_ROW.to_string(),
+            });
+        }
+        if self.stopped_now.as_ref().is_none_or(|(at, _)| *at != now) {
+            let got = gate::stopped(&self.reader, now).map_err(|e| e.to_string());
+            self.stopped_now = Some((now, got));
+        }
+        let stopped = match &self.stopped_now {
+            Some((_, Ok(s))) => s.clone(),
+            Some((_, Err(e))) => {
+                // 讀不到資料檔：不知道有沒有帳號停著，這一輪先不起（下一輪再讀）。
+                let why = format!("讀不到帳號停了沒：{e}");
+                self.error(why.clone());
+                return Some(Blocked {
+                    why: Why::QuotaUnknown,
+                    until: None,
+                    raw: why,
+                });
+            }
+            None => Vec::new(),
+        };
+        if stopped.is_empty() {
+            return None;
+        }
+        let me = self.me(now, false);
+        gate::judge(now, &stopped, &me)
+    }
+
+    /// 現在登入的帳號（上限 `gate::ACCOUNT_LIMIT`）。跟工人同一支指令、同一份環境（`run::account_now`）。
+    /// 讀到的、讀不到的都記 `gate::ACCOUNT_KEEP` 才重讀（帳號停著的期間不必每輪起一支 `claude auth status`；
+    /// 機器忙到讀不到時也不每輪多等上限 2 秒）。讀不到的那段時間照「當成停著」不起 AI，最多晚 15 秒發現讀得到了。
+    /// `fresh`：不管記著的，當場讀（撞額度當下要知道是哪個帳號撞的）。
+    /// 只讀、重讀沒有副作用，所以不走「先記決定要做、處理清單時才做」那條（`engine/mod.rs` 檔頭說的是會改外面的動作）。
+    fn me(&mut self, now: Millis, fresh: bool) -> Result<String, String> {
+        let stale = match &self.me_now {
+            None => true,
+            Some((at, _)) => fresh || now < *at || now - *at >= gate::ACCOUNT_KEEP,
+        };
+        if stale {
+            let ai = Launch {
+                kind: self.config.ai_kind,
+                argv: self.ai_argv(),
+                env: self.config.ai_env.clone(),
+                env_remove: self.config.ai_env_remove.clone(),
+                cwd: None,
+            };
+            let got = super::run::account_now(&ai, &self.config.run_root, gate::ACCOUNT_LIMIT);
+            self.me_now = Some((now, got));
+        }
+        match &self.me_now {
+            Some((_, got)) => got.clone(),
+            None => Err("沒讀".to_string()),
+        }
+    }
+
+    /// 記一份額度：用量換新；`stop` 時同一筆停帳號、開提醒。沒停、跟上次寫的一樣就不寫。
+    /// 寫入的那一支停了回 `Err(true)`。其他錯記一句：只記用量的照樣往下（下一份回報或結果再寫）；
+    /// 要停帳號的回 `Err(false)`，這一輪不送「撞額度」（帳號沒停成就換編號重派，下一個工人起來又撞），結果檔留著下一輪再來。
+    fn record_quota(
+        &mut self,
+        now: Millis,
+        account: &str,
+        quota: &Quota,
+        stop: bool,
+    ) -> Result<(), bool> {
+        if !stop && self.quota_written.get(account) == Some(quota) {
+            return Ok(());
+        }
+        let w = AccountWrite::Seen {
+            account: account.to_string(),
+            at: now,
+            usage: gate::usage_of(quota),
+            stop: stop.then(|| gate::stop_of(now, account, quota)),
+        };
+        match self.handle.account(w) {
+            Ok(_) => {
+                self.quota_written
+                    .insert(account.to_string(), quota.clone());
+                // 停了帳號：這一輪記著的「停著的帳號」作廢，同一輪接著要起的工作重讀。
+                if stop {
+                    self.stopped_now = None;
+                }
+                Ok(())
+            }
+            Err(StoreError::Closed) => Err(true),
+            Err(e) => {
+                self.error(format!("帳號 {account} 的額度記不上：{e}"));
+                if stop { Err(false) } else { Ok(()) }
+            }
+        }
+    }
+
     /// 巡查領到「叫停」時叫它：請系統收掉那次執行的單位，不等。沒起過的也回 Done（系統回「本來就不在」）。
     /// 停了沒由 tick 每輪再看：沒人管的單位滿時限強制砍（這裡請成功了，tick 不再請）；要起新的時 `start_worker` 會擋。
     pub fn stop_worker(&mut self, now: Millis, job: JobId, run: u64) -> Dispatch {
@@ -1134,6 +1273,22 @@ impl<V: Services> Watcher<V> {
     pub fn tick(&mut self, now: Millis) {
         self.notice(now);
         let catch_up = std::mem::take(&mut self.catch_up);
+        // 停到的時間已經過了的帳號放開、提醒收掉（不等有工作要派）。起工人那一關本來就把過期的當放開了，這裡是讓資料檔跟上。
+        // 先讀、有到期的才寫：平常一輪不多一次寫入（tests/watch_tick.rs 第 56 列數寫入次數）。
+        if self.config.quota_pause {
+            let due = self.reader.one_read(|s| s.accounts()).map(|all| {
+                all.iter()
+                    .any(|a| matches!(a.stopped, Some((_, Some(until), _)) if until <= now))
+            });
+            match due {
+                Ok(false) => {}
+                Ok(true) => match self.handle.account(AccountWrite::Expire { now }) {
+                    Ok(_) | Err(StoreError::Closed) => {}
+                    Err(e) => self.error(format!("到期的帳號放不開：{e}")),
+                },
+                Err(e) => self.error(format!("讀不到帳號停到幾點：{e}")),
+            }
+        }
         self.round(now, catch_up);
         self.lent_now.clear();
         let spent = self.services.spent();
@@ -1236,6 +1391,14 @@ impl<V: Services> Watcher<V> {
         self.beats_seen.retain(|k, _| open.contains(k));
         self.sent.retain(|k| open.contains(k));
         self.blocked_since.retain(|k, _| open.contains(k));
+        // 被擋的只留還在等起工人的（有一次還沒結束、還沒借出的執行）；交給網頁那份。
+        let waiting: BTreeSet<JobId> = runs
+            .iter()
+            .filter(|r| r.worker.is_none())
+            .map(|r| r.job)
+            .collect();
+        self.blocked.retain(|job, _| waiting.contains(job));
+        self.config.gate.publish(self.blocked.clone());
     }
 
     /// 這一輪的續期一次寫進去。成功才記下看過的回報第幾次；失敗記一筆錯、整批留到下一輪再寫
@@ -1320,7 +1483,7 @@ impl<V: Services> Watcher<V> {
         }
         let dir = run_dir(&self.config.run_root, r.job, r.run);
         // 第 1 步：結果。
-        if let Some(flow) = self.take_result(r.job, r.run, &dir) {
+        if let Some(flow) = self.take_result(now, r.job, r.run, &dir) {
             return flow;
         }
         let unit = self.names.unit(r.job, r.run);
@@ -1383,6 +1546,13 @@ impl<V: Services> Watcher<V> {
         {
             return Flow::Closed;
         }
+        // 新回報帶額度、也知道帳號：用量有變才寫（`record_quota`）。只記用量，不停帳號：撞額度由工人收掉 AI、交結果時停。
+        if let Some(b) = fresh
+            && let (Some(account), Some(quota)) = (b.account.clone(), b.quota.clone())
+            && self.record_quota(now, &account, &quota, false).is_err()
+        {
+            return Flow::Closed;
+        }
         // 第 3 步：問不到系統就不判。
         let Some(alive) = alive else {
             return Flow::Next;
@@ -1426,7 +1596,7 @@ impl<V: Services> Watcher<V> {
     }
 
     /// 結果檔在就照它送一件事；不在回 `None`。
-    fn take_result(&mut self, job: JobId, run: u64, dir: &Path) -> Option<Flow> {
+    fn take_result(&mut self, now: Millis, job: JobId, run: u64, dir: &Path) -> Option<Flow> {
         let (event, said) = match read_finish(dir) {
             // 工人的結果不在：看是不是背景程式格子的結果。
             Ok(None) => match program_message::read_finish(dir) {
@@ -1449,6 +1619,16 @@ impl<V: Services> Watcher<V> {
                     && self.record_account(job, run, account).is_err()
                 {
                     return Some(Flow::Closed);
+                }
+                // 額度也在送結果之前記：撞額度的話先停帳號、開提醒，再送「撞額度」（那一格換編號，等帳號放開才起）。
+                // 停了之後才被砍：下一輪結果檔還在，再寫一次無害（開始停的時間不動）。
+                match self.take_quota(now, &finish) {
+                    Ok(()) => {}
+                    Err(true) => return Some(Flow::Closed),
+                    Err(false) => {
+                        self.recheck_again = true;
+                        return Some(Flow::Next);
+                    }
                 }
                 event_of(run, finish, read_order(dir).ok().flatten().as_ref())
             }
@@ -1475,6 +1655,32 @@ impl<V: Services> Watcher<V> {
             Sent::Unreadable => Flow::SkipJob,
             Sent::Closed => Flow::Closed,
         })
+    }
+
+    /// 結果檔帶的額度記進資料檔；結果是撞額度時同一筆停帳號。帳號用結果檔帶的；撞額度又沒帶時當場讀一次現在登入誰，
+    /// 還讀不到就停 `NO_ACCOUNT` 那一列（它停著時所有 AI 格子都不起）。沒撞額度又不知道帳號：用量不記（不知道記給誰）。
+    /// 撞額度卻沒附額度（舊版或壞掉的工人）：當成沒見過的狀態停著，要人放開。
+    fn take_quota(&mut self, now: Millis, finish: &Finish) -> Result<(), bool> {
+        let hit = matches!(finish.outcome, Outcome::QuotaHit);
+        let account = match &finish.account {
+            Some(a) => a.clone(),
+            None if hit => self
+                .me(now, true)
+                .unwrap_or_else(|_| NO_ACCOUNT.to_string()),
+            None => return Ok(()),
+        };
+        let quota = match (&finish.quota, hit) {
+            (Some(q), _) => q.clone(),
+            (None, true) => Quota {
+                status: "（工人說撞額度，卻沒附額度）".to_string(),
+                resets_at: None,
+                limit: None,
+                windows: BTreeMap::new(),
+                raw: String::new(),
+            },
+            (None, false) => return Ok(()),
+        };
+        self.record_quota(now, &account, &quota, hit)
     }
 
     /// 記這次執行的帳號（`Ledger::Account`，只在還空著時寫）。寫入的那一支停了回 `Err`，其他錯記一句、照樣往下。
@@ -1852,6 +2058,7 @@ pub fn event_of(run: u64, finish: Finish, order: Option<&Order>) -> (Event, Opti
         },
         Outcome::Failed { reason } => Event::Failed { run, reason },
         Outcome::Broken { reason } => Event::Broken { run, reason },
+        Outcome::QuotaHit => Event::QuotaHit { run },
     };
     (event, said)
 }

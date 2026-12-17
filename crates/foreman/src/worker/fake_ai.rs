@@ -24,6 +24,7 @@
 //! | `fake: sh <一行指令>` | 學 AI 自己下一行指令：開始做事時用 `/bin/sh -c` 在前景跑完再往下，可以寫好幾行、照順序；輸入輸出接到空的，錯誤輸出照原樣，結束碼不管 | 不跑 |
 //!
 //! 參數 `account`：不讀輸入、不演，印環境變數 `FOREMAN_FAKE_ACCOUNT` 一行就結束（結束碼 0；沒設印空行，學「讀不到帳號」）。
+//! 有設 `FOREMAN_FAKE_ACCOUNT_LOG`（檔名）就在那個檔多加一行，測試拿來數讀了幾次。
 //! 工人起 AI 前用它讀「這次用哪個帳號」（`launch.rs` 的 `account_argv`），跟 Claude Code 的 `claude auth status --json` 對應。
 //!
 //! 參數 `--session-id <編號>`（開新對話）或 `--resume <編號>`（接回）：讀完題目後先印一行「對話開了」
@@ -104,6 +105,13 @@ pub fn main(args: &[OsString]) -> u8 {
         Err(why) => return refuse(&why),
     };
     if opts.account {
+        if let Some(log) = std::env::var_os("FOREMAN_FAKE_ACCOUNT_LOG") {
+            let _ = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log)
+                .and_then(|mut f| std::io::Write::write_all(&mut f, b"account\n"));
+        }
         say(&std::env::var("FOREMAN_FAKE_ACCOUNT").unwrap_or_default());
         return 0;
     }

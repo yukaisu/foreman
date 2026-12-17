@@ -136,6 +136,9 @@ impl<'w> Web<'w> {
                 }
             })
             .map_err(|e| format!("起不了防連按的執行緒：{e}"))?;
+        if let Some(more) = setup.source.changes() {
+            events::relay(more, to.clone()).map_err(|e| format!("起不了通知的執行緒：{e}"))?;
+        }
         let app = Arc::new(App {
             db: setup.db,
             handle,

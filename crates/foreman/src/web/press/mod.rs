@@ -23,6 +23,7 @@ use crate::store::{
     StoreError, Words,
 };
 use crate::web::data;
+use crate::worker::gate::Gate;
 use axum::http::StatusCode;
 use axum::response::Response;
 use dedupe::{Enter, Key};
@@ -51,10 +52,12 @@ pub(super) async fn handle(app: &Arc<App>, all: Value) -> Response {
         Enter::Go(ticket) => {
             let a = Arc::clone(app);
             let sent = all.clone();
-            let (reply, ok) =
-                tokio::task::spawn_blocking(move || once(&a.db, &a.handle, &sent, now))
-                    .await
-                    .unwrap_or_else(|e| (reply::server(format!("做到一半當掉了：{e}")), None));
+            let (reply, ok) = tokio::task::spawn_blocking(move || {
+                let gate = a.source.gate().unwrap_or_else(|| Gate::new(true));
+                once_gated(&a.db, &a.handle, &gate, &sent, now)
+            })
+            .await
+            .unwrap_or_else(|e| (reply::server(format!("做到一半當掉了：{e}")), None));
             app.dedupe.finish(ticket, &reply, ok, (app.clock)());
             (reply, false)
         }
@@ -89,7 +92,18 @@ fn label(all: &Value) -> String {
 /// 做一筆（已經過了門、不經防連按）：回回應，與成功後要記的版本號（成功才有）。
 /// 網頁後端與 `tests/web_press_table.rs` 都從這裡進，測試不起 HTTP。
 pub fn once(db: &Path, handle: &Handle, all: &Value, now: Millis) -> (Value, Option<Option<i64>>) {
-    match press(db, handle, all, now) {
+    once_gated(db, handle, &Gate::new(true), all, now)
+}
+
+/// `once`，讀回那一件時帶上看工人的那一塊算的起 AI 前那幾關（跟組整包同一份）。
+fn once_gated(
+    db: &Path,
+    handle: &Handle,
+    gate: &Gate,
+    all: &Value,
+    now: Millis,
+) -> (Value, Option<Option<i64>>) {
+    match press(db, handle, gate, all, now) {
         Ok((reply, version)) => (reply, Some(Some(version))),
         Err(reply) => (reply, None),
     }
@@ -97,7 +111,13 @@ pub fn once(db: &Path, handle: &Handle, all: &Value, now: Millis) -> (Value, Opt
 
 /// 照順序：找那一列 → 讀這一件 → 比版本號 → 判斷 → 比對值 → 寫入 → 讀回這一件。
 /// 成功回（回應, 寫完後的版本號）。
-fn press(db: &Path, h: &Handle, all: &Value, now: Millis) -> Result<(Value, i64), Value> {
+fn press(
+    db: &Path,
+    h: &Handle,
+    gate: &Gate,
+    all: &Value,
+    now: Millis,
+) -> Result<(Value, i64), Value> {
     let (button, action) = (
         all["button"].as_str().unwrap_or_default(),
         all["action"].as_str().unwrap_or_default(),
@@ -165,16 +185,22 @@ fn press(db: &Path, h: &Handle, all: &Value, now: Millis) -> Result<(Value, i64)
             h.set_risk(RiskAct { job, raise, actor })
         }
         // 畫面會出現它，表示控制程式那一刻已經在請 AI 收、收掉自動重派；按了只回現在的樣子。
-        Go::Restart => return back(&reader, job, current, now),
+        Go::Restart => return back(&reader, job, current, now, gate),
         Go::NotWired(raw) => return Err(reply::refused("failed", raw)),
     };
     let applied = written.map_err(|e| reply::of_store(&e))?;
-    back(&reader, job, applied.version, now)
+    back(&reader, job, applied.version, now, gate)
 }
 
 /// 成功：讀回這件現在的樣子。寫成功了、讀回失敗時照樣算成功（`job` 是 null，畫面重抓整包）。
-fn back(reader: &Reader, job: JobId, version: i64, now: Millis) -> Result<(Value, i64), Value> {
-    let one = data::one_job(reader, job, now).unwrap_or_else(|e| {
+fn back(
+    reader: &Reader,
+    job: JobId,
+    version: i64,
+    now: Millis,
+    gate: &Gate,
+) -> Result<(Value, i64), Value> {
+    let one = data::one_job(reader, job, now, gate).unwrap_or_else(|e| {
         say(&format!("網頁：工作 {job} 寫成功了，讀回來時出錯：{e}"));
         None
     });

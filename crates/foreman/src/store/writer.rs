@@ -31,10 +31,10 @@
 
 use super::schema;
 use super::{
-    Act, Applied, Brief, By, Changed, DropTrial, Dropped, EditAct, EffectId, JobId, Ledger,
-    LedgerAct, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, PickAct, Project,
-    Publish, PublishOutcome, Published, RiskAct, StoreError, SwitchAct, SwitchBack, TableRefusal,
-    UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply,
+    AccountWrite, Act, Applied, Brief, By, Changed, DropTrial, Dropped, EditAct, EffectId, JobId,
+    Ledger, LedgerAct, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, PickAct,
+    Project, Publish, PublishOutcome, Published, RiskAct, StoreError, SwitchAct, SwitchBack,
+    TableRefusal, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply,
 };
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
@@ -136,6 +136,11 @@ enum Request {
     WebOpen(SyncSender<Result<(), StoreError>>),
     WebOff(SyncSender<Result<usize, StoreError>>),
     AddKey(String, SyncSender<Result<bool, StoreError>>),
+    /// 帳號用量、停用、放開（`AccountWrite`）；回這一筆動到哪幾個帳號（放開了誰、記了誰），沒動到是空的。
+    Account(
+        Box<AccountWrite>,
+        SyncSender<Result<Vec<String>, StoreError>>,
+    ),
     Shutdown,
 }
 
@@ -408,6 +413,11 @@ impl Handle {
         self.ask(|reply| Request::AddKey(sha, reply))
     }
 
+    /// 帳號用量、停用、放開（規則見 `AccountWrite`）；回動到哪幾個帳號。
+    pub fn account(&self, w: AccountWrite) -> Result<Vec<String>, StoreError> {
+        self.ask(|reply| Request::Account(Box::new(w), reply))
+    }
+
     /// 到現在為止（所有複本合計）等寫入回覆的次數與累計時間。
     pub fn spent(&self) -> (u64, Duration) {
         (
@@ -594,6 +604,13 @@ fn serve(
                 let result = add_key(&conn, clock(), &sha);
                 out.answer(reply, result, |added| {
                     Vec::from_iter(added.then_some(Changed::Page))
+                });
+            }
+            // 網頁左欄的額度與頁頂提醒會變：有動到帳號才發。
+            Request::Account(w, reply) => {
+                let result = account_write(&mut conn, clock(), &w);
+                out.answer(reply, result, |hit| {
+                    Vec::from_iter((!hit.is_empty()).then_some(Changed::Page))
                 });
             }
             Request::SetProject(p, reply) => {
@@ -855,6 +872,10 @@ impl Request {
             Request::Publish(p, _) => p.1,
             Request::DropTrial(d, _) => d.1,
             Request::SetProject(p, _) => p.1,
+            Request::Account(w, _) => match **w {
+                AccountWrite::Release { by, .. } => by,
+                AccountWrite::Seen { .. } | AccountWrite::Expire { .. } => By::Program,
+            },
             // 只有人會做：終端機的指令、網頁的配對列。
             Request::WebOpen(..) | Request::WebOff(..) | Request::AddKey(..) => By::Cli,
             Request::OpenChildren(..)
@@ -893,13 +914,121 @@ impl Request {
             | Request::SetProject(..)
             | Request::WebOpen(..)
             | Request::WebOff(..)
-            | Request::AddKey(..) => true,
+            | Request::AddKey(..)
+            | Request::Account(..) => true,
             Request::Subscribe(..)
             | Request::Flush(..)
             | Request::FlushSoon
             | Request::Shutdown => false,
         }
     }
+}
+
+/// 帳號那幾張表的寫入，一個交易（規則見 `AccountWrite`）。回動到的帳號：`Seen` 是那一個，放開的是放開的那幾個。
+fn account_write(
+    conn: &mut Connection,
+    now: Millis,
+    w: &AccountWrite,
+) -> Result<Vec<String>, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let hit = match w {
+        AccountWrite::Seen {
+            account,
+            at,
+            usage,
+            stop,
+        } => {
+            tx.execute(
+                "INSERT INTO accounts (account) VALUES (?1) ON CONFLICT (account) DO NOTHING",
+                [account],
+            )?;
+            if !usage.is_empty() {
+                tx.execute("DELETE FROM account_usage WHERE account = ?1", [account])?;
+                for u in usage {
+                    tx.execute(
+                        "INSERT INTO account_usage (account, span, used, resets_at) VALUES (?1, ?2, ?3, ?4)",
+                        params![account, u.span, u.used, u.resets_at],
+                    )?;
+                }
+                tx.execute(
+                    "UPDATE accounts SET read_at = ?2 WHERE account = ?1",
+                    params![account, at],
+                )?;
+            }
+            if let Some(s) = stop {
+                // 已經停著時，停到幾點只延長不縮短：兩件工作先後撞額度，後處理的那份重算時間可能比較早（先撞 7 天那段、
+                // 後到的只寫 5 小時那段），蓋短了時間一到放開、再撞一次。要人放開的（空的）一直是空的，新的是空的也變空的。
+                // SET 裡的欄位讀的是改之前的值；原文跟開始停的時間一起寫（資料表規定兩個一起有或一起沒有）。
+                // tests/watch_tick.rs 第 69 列守。
+                tx.execute(
+                    "UPDATE accounts SET stopped_at = coalesce(stopped_at, ?2), \
+                     stopped_until = CASE WHEN stopped_at IS NULL THEN ?3 \
+                     WHEN stopped_until IS NULL OR ?3 IS NULL THEN NULL \
+                     ELSE max(stopped_until, ?3) END, \
+                     stopped_raw = coalesce(stopped_raw, ?4) \
+                     WHERE account = ?1",
+                    params![account, at, s.until, s.raw],
+                )?;
+                let kept: Option<Millis> = tx.query_row(
+                    "SELECT stopped_until FROM accounts WHERE account = ?1",
+                    [account],
+                    |r| r.get(0),
+                )?;
+                // 原文與提醒跟著停到幾點走：這一份沒蓋掉原本的（原本的比較晚或要人放開），兩樣都留原本的。
+                if kept == s.until {
+                    tx.execute(
+                        "UPDATE accounts SET stopped_raw = ?2 WHERE account = ?1",
+                        params![account, s.raw],
+                    )?;
+                    let changed = tx.execute(
+                        "UPDATE alerts SET raw = ?2 WHERE kind = 'account' AND subject = ?1 AND cleared_at IS NULL",
+                        params![account, s.alert],
+                    )?;
+                    if changed == 0 {
+                        tx.execute(
+                            "INSERT INTO alerts (kind, subject, raw, since) VALUES ('account', ?1, ?2, ?3)",
+                            params![account, s.alert, at],
+                        )?;
+                    }
+                }
+            }
+            vec![account.clone()]
+        }
+        AccountWrite::Expire { now: at } => {
+            let due: Vec<String> = tx
+                .prepare(
+                    "SELECT account FROM accounts WHERE stopped_until IS NOT NULL AND stopped_until <= ?1 ORDER BY account",
+                )?
+                .query_map([at], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            for account in &due {
+                release_one(&tx, now, account)?;
+            }
+            due
+        }
+        AccountWrite::Release { account, .. } => {
+            if release_one(&tx, now, account)? {
+                vec![account.clone()]
+            } else {
+                Vec::new()
+            }
+        }
+    };
+    tx.commit()?;
+    Ok(hit)
+}
+
+/// 放開一個帳號、收掉它開著的提醒。回它原本有沒有停著。
+fn release_one(tx: &Transaction, now: Millis, account: &str) -> Result<bool, StoreError> {
+    let changed = tx.execute(
+        "UPDATE accounts SET stopped_at = NULL, stopped_until = NULL, stopped_raw = NULL          WHERE account = ?1 AND stopped_at IS NOT NULL",
+        [account],
+    )?;
+    tx.execute(
+        "UPDATE alerts SET cleared_at = ?2 WHERE kind = 'account' AND subject = ?1 AND cleared_at IS NULL",
+        params![account, now],
+    )?;
+    Ok(changed == 1)
 }
 
 /// 打開網頁按鈕。已經開著不動（連打開的時間也不改）。

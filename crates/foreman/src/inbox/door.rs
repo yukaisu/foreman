@@ -14,8 +14,8 @@ use super::serve::sock_path;
 use super::wire::{self, Ask, LIMIT, NewAsk, Reply, Request};
 use crate::store::writer::{Clock, Writer};
 use crate::store::{
-    Act, Applied, By, DropTrial, Dropped, EditAct, JobId, MoveAct, NewJob, PickAct, Project,
-    Publish, Published, StoreError, SwitchAct, SwitchBack, UndoAct,
+    AccountWrite, Act, Applied, By, DropTrial, Dropped, EditAct, JobId, MoveAct, NewJob, PickAct,
+    Project, Publish, Published, StoreError, SwitchAct, SwitchBack, UndoAct,
 };
 use crate::web::pair::PairCode;
 use foreman_core::decide::{Event, Refusal};
@@ -107,6 +107,7 @@ impl Door {
             | Event::Cancel
             | Event::Halt
             | Event::Lost { .. }
+            | Event::QuotaHit { .. }
             | Event::AfterCancelled { .. } => return Err(StoreError::Refused(Refusal::NotNow)),
         };
         self.ask(Some(job), ask)
@@ -234,6 +235,25 @@ impl Door {
         match self {
             Door::Own(w) => w.handle().web_off(),
             Door::Daemon { .. } => self.ask(None, Ask::WebOff),
+        }
+    }
+
+    /// 放開一個停著的帳號（撞額度停的）；回它原本有沒有停著。
+    pub fn release_account(&self, account: &str) -> Result<bool, StoreError> {
+        match self {
+            Door::Own(w) => w
+                .handle()
+                .account(AccountWrite::Release {
+                    account: account.to_string(),
+                    by: By::Cli,
+                })
+                .map(|hit| !hit.is_empty()),
+            Door::Daemon { .. } => self.ask(
+                None,
+                Ask::ReleaseAccount {
+                    account: account.to_string(),
+                },
+            ),
         }
     }
 

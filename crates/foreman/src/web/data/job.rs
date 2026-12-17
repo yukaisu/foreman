@@ -6,6 +6,7 @@ use crate::store::read::ai_of;
 use crate::store::snap::{Head, Side};
 use crate::store::{AiNow, JobId, Millis, Read, Readable, Unreadable, You};
 use crate::web::press::table::{self, Seen};
+use crate::worker::gate::Blocked;
 use foreman_core::decide::{Status, Why};
 use foreman_core::needs_you::{Waiting, YouNeed, touches_ui};
 use foreman_core::place::Place;
@@ -110,10 +111,11 @@ pub fn one(
     extra: &Extra,
     heads: &BTreeMap<JobId, Head>,
     now: Millis,
+    blocked: Option<&Blocked>,
 ) -> Value {
     let s = Stored::new(read);
     let live = match read {
-        Read::Ok(r) => readable(read, r, side, extra, heads, now),
+        Read::Ok(r) => readable(read, r, side, extra, heads, now, blocked),
         Read::Unreadable(u) => unreadable(read, u, side, now),
     };
     let grant = |what: &str| side.grants.iter().find(|(w, _)| w == what).map(|g| g.1);
@@ -276,6 +278,7 @@ fn readable(
     extra: &Extra,
     heads: &BTreeMap<JobId, Head>,
     now: Millis,
+    blocked: Option<&Blocked>,
 ) -> Live {
     let View {
         ai,
@@ -284,6 +287,13 @@ fn readable(
         state,
         you,
     } = view(r, side, now);
+    // 被擋只對「在跑、還沒交給工人」的成立（看工人的那一塊只留這種）；巡查一輪才換一次，這中間工人起了就不算。
+    let blocked = blocked
+        .filter(|_| ai.running != Some(true) && matches!(r.row.job.status, Status::Running { .. }))
+        .map_or(
+            Value::Null,
+            |b| json!({"why": b.why.code(), "until": b.until, "raw": b.raw}),
+        );
     // 能不能按照按鈕處理表算，跟按下去走同一個判斷。
     let mut buttons = table::buttons(&Seen {
         read,
@@ -312,7 +322,7 @@ fn readable(
             "last_output_at": side.last_output_at,
             "run_started_at": side.open_run.as_ref().map(|o| o.started_at),
             "doing": side.doing,
-            "blocked": null,
+            "blocked": blocked,
         }),
         snooze,
         progress: r.progress.as_ref().map_or(

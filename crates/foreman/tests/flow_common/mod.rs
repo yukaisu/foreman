@@ -113,6 +113,7 @@ impl Services for FakeSystem {
             form: Some(form),
             mockup_files: answer.mockups,
             compactions: 0,
+            quota: None,
         };
         write_finish(&dir, &finish).unwrap();
         Ok(Started::Started)
