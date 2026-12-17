@@ -97,11 +97,14 @@ pub fn read_order(dir: &Path) -> Result<Option<ProgramOrder>, ReadError> {
 pub fn read_finish(dir: &Path) -> Result<Option<ProgramFinish>, ReadError> {
     let finish: Option<ProgramFinish> = read_json(dir, RESULT_FILE, FORMAT)?;
     let report = finish.as_ref().and_then(|f| f.report.as_ref());
-    match report.and_then(|r| r.problem().map(|why| (r, why))) {
-        Some((report, why)) => Err(ReadError::Bad {
-            why,
-            head: head(&format!("{report:?}")),
-        }),
+    match report.and_then(|r| r.problem()) {
+        Some(why) => {
+            let text = std::fs::read_to_string(dir.join(RESULT_FILE)).map_err(ReadError::Io)?;
+            Err(ReadError::Bad {
+                why,
+                head: head(&text),
+            })
+        }
         None => Ok(finish),
     }
 }

@@ -17,7 +17,7 @@ use foreman::worker::message::{
     Verdict, read_beat, read_finish, write_order,
 };
 use std::path::{Path, PathBuf};
-use worker_common::{fake_ai, order, run_worker, sh, temp_dir};
+use worker_common::{fake_ai, order, ready_script, run_worker, sh, temp_dir};
 
 // ---- 上半：對照的規則 ----
 
@@ -434,7 +434,6 @@ fn what_round_one_said_survives_the_fix_round() {
 /// 補正那一輪 AI 起不來（第一輪把自己刪了）：沒做完，第一輪交的文字還在結果檔。
 #[test]
 fn what_round_one_said_survives_when_the_fix_round_cannot_start() {
-    use std::os::unix::fs::PermissionsExt;
     let c = case("form-no-fix");
     let form = r#"{"texts":[{"kind":"plan","body":"plan-1"}]}"#;
     let (dir, mut o) = c.order(
@@ -447,8 +446,7 @@ fn what_round_one_said_survives_when_the_fix_round_cannot_start() {
     );
     // 整段腳本寫成一支檔當 AI，`$0` 就是那支檔；原本 `sh -c` 多占的位置用 `shift` 對齊。
     let script = dir.join("ai.sh");
-    std::fs::write(&script, format!("#!/bin/sh\nshift\n{}\n", o.ai.argv[2])).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    ready_script(&script, &format!("shift\n{}\n", o.ai.argv[2]));
     o.ai.argv = vec![script.display().to_string()];
     write_order(&dir, &o).unwrap();
     let ran = run_worker(&dir);

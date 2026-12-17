@@ -155,9 +155,13 @@ fn a_broken_check_report_inside_the_result_is_refused() {
         let text =
             format!(r#"{{"format":1,"run":3,"outcome":{{"kind":"passed"}},"report":{report}}}"#);
         std::fs::write(dir.join(RESULT_FILE), text).unwrap();
-        let Err(ReadError::Bad { why, .. }) = read_finish(&dir) else {
+        let Err(ReadError::Bad { why, head }) = read_finish(&dir) else {
             panic!("應該讀不懂：{report}");
         };
+        assert!(
+            head.starts_with("{\"format\":1,\"run\":3"),
+            "要帶檔的原文：{head}"
+        );
         assert!(why.contains(words), "{why}");
     }
 }
