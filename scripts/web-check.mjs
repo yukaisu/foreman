@@ -1425,6 +1425,15 @@ async function checkFixes(browser, srvUrl, doc) {
     const ok = await page.waitForFunction(() => document.querySelector('#panel .miss span')?.textContent.startsWith('還是連不上'), null, { timeout: 3000 }).then(() => true, () => false);
     return ok ? [] : ['回報全文按〔再試一次〕後沒換成「還是連不上」開頭'];
   }, { expectNet: true });
+  // 沒有題目在等時，面板的背景是第一題自己的（每一題各帶背景，摘要不再有）。
+  await add(at('normal'), '選一個的背景跟著題目', async (page) => {
+    const fx = JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', 'normal.json'), 'utf8'));
+    const ctx = fx.snapshot.jobs.find((j) => j.id === 413).you.detail.questions[0].context;
+    if (typeof ctx !== 'string') return ['假資料 413 第一題沒有背景'];
+    await page.click('#board [data-job="413"] button[data-button="B10"]');
+    if (!(await panelLoaded(page, 'job:413'))) return ['413 的面板沒打開'];
+    return (await page.textContent('#panel')).includes(ctx) ? [] : ['413 面板沒寫第一題的背景'];
+  });
   // 第一題在等 10 秒、check 指到第二題：總表那列與面板都要畫第二題的題目與選項、不留第一題的背景，送出的題號與選項是同一題。
   for (const where of ['總表', '面板']) {
     await add(at('normal'), `第一題在等時畫第二題（${where}）`, async (page) => {
@@ -1450,6 +1459,7 @@ async function checkFixes(browser, srvUrl, doc) {
       const keys = await page.$$eval(`${root} button[data-button="B12"]`, (els) => els.map((e) => e.dataset.option));
       if (keys.join() !== want.keys.join()) bad.push(`選項是 ${keys.join()}，第二題的是 ${want.keys.join()}`);
       if (!(await page.textContent(root)).includes(want.text)) bad.push(`沒寫第二題的題目「${want.text}」`);
+      if (typeof want.notes !== 'string') return ['假資料 413 第一題沒有背景，這項比不出來'];
       if ((await page.textContent(root)).includes(want.notes)) bad.push('題目是第二題，背景還寫第一題的');
       const sent = page.waitForRequest('**/api/press**', { timeout: 3000 }).then((r) => r.postDataJSON(), () => null);
       await page.click(`${root} button[data-button="B12"] >> nth=0`);

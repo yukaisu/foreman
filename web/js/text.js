@@ -184,7 +184,7 @@ export function headline(job) {
     case 'choose': {
       // 一定跟選項同一題；asks 是 AI 另外寫的一句，可能還停在前一題。
       const q = askedQuestion(job);
-      if (typeof q?.text === 'string') return q.text;
+      if (typeof q?.text === 'string' && q.text.trim()) return q.text;
       break;
     }
     case 'other':

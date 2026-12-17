@@ -321,6 +321,8 @@ test('現在能選哪一題：第一題在等 10 秒就輪到下一題，標題�
   // 第一題已經答掉、asks 還沒換：標題要跟選項同一題。
   assert.equal(headline(job([], [q(89, '第二題')])), '第二題');
   assert.equal(askedQuestion(job([88, 89])), null);
+  // 題目字是空的：退回 AI 寫的那句，標題不留白。
+  assert.equal(headline(job([], [q(88, '  ')])), 'AI 另外寫的一句');
   assert.equal(headline(job([88, 89])), 'AI 另外寫的一句');
   assert.equal(askedQuestion({ you: { detail: null }, held: 'x' }), null);
   assert.match(chatHint(job([88])), /還沒選/);

@@ -194,7 +194,7 @@ function summaryBody(job, data, ctx) {
       break;
     case 'choose': {
       const q = askedQuestion(job);
-      rows.push(kv('在問什麼', q?.text ?? asks), kv('背景', q?.context));
+      rows.push(kv('在問什麼', str(q?.text) ?? asks), kv('背景', q?.context));
       for (const o of objects(q?.options)) rows.push(kv(o.recommended ? `${o.text}（建議）` : o.text, o.outcome ?? '選了會怎樣，AI 沒寫'));
       if (q?.due && Number.isFinite(q.due.at)) {
         const def = objects(q.options).find((o) => o.key === q.due.default)?.text;
