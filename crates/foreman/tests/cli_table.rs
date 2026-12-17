@@ -68,15 +68,19 @@ fn format_four_example_shows_what_each_step_gives_reads_and_picks() {
     let (code, out, _) = foreman(&["table", "check", path.to_str().unwrap()]);
     assert_eq!(code, Some(0), "{out}");
     let lines: Vec<&str> = out.lines().collect();
-    assert!(lines[1].contains("交 plan、mockup"), "{out}");
-    assert!(lines[2].contains("查 plan 交的"), "{out}");
-    assert!(lines[3].contains("讀 plan 交的"), "{out}");
+    // 第 1 格是開資料夾、第 5 格開分支、第 7 格取回（標了改的檔要留的那格後面要緊接取回）。
+    assert!(lines[1].contains("動作 open-workspace"), "{out}");
+    assert!(lines[2].contains("交 plan、mockup"), "{out}");
+    assert!(lines[3].contains("查 plan 交的"), "{out}");
+    assert!(lines[4].contains("讀 plan 交的"), "{out}");
+    assert!(lines[5].contains("動作 open-branch"), "{out}");
     assert!(
-        lines[4].contains("讀 plan、plan-review 交的；改的檔要留"),
+        lines[6].contains("讀 plan、plan-review 交的；改的檔要留"),
         "{out}"
     );
+    assert!(lines[7].contains("動作 collect-changes"), "{out}");
     assert!(
-        lines[5].contains("改到 web/ 就跑 web；改到 crates/、Cargo.lock 就跑 rust"),
+        lines[8].contains("改到 web/ 就跑 web；改到 crates/、Cargo.lock 就跑 rust"),
         "{out}"
     );
 }

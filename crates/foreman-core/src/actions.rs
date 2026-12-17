@@ -45,7 +45,8 @@ pub fn find(name: &str) -> Option<&'static Action> {
     ACTIONS.iter().find(|a| a.name == name)
 }
 
-/// 這個動作交給背景程式做（名單上沒有的算不是）。
+/// 這個動作交給背景程式做（名單上沒有的算不是）。還沒有程式的（`ready` 是 false）也不交出去：
+/// 巡查當場停下說「還沒有程式」，不起一支背景程式只為了回同一句。
 pub fn in_background(name: &str) -> bool {
-    find(name).is_some_and(|a| a.background)
+    find(name).is_some_and(|a| a.background && a.ready)
 }

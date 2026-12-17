@@ -173,11 +173,11 @@ fn failing_past_the_back_limit_stops_and_waits_for_you() {
     assert_eq!(code, Some(0), "{err}");
     assert_eq!(
         last_line(&out),
-        "結束：停在第 8 格 plan-review 等你：不過，沒得退了：假的不過（--fail 的第 4 次）",
+        "結束：停在第 9 格 plan-review 等你：不過，沒得退了：假的不過（--fail 的第 4 次）",
         "{out}"
     );
     assert!(
-        out.contains("第 8 格 plan-review 不過，退回第 6 格 plan（第 3 次，最多 3 次）"),
+        out.contains("第 9 格 plan-review 不過，退回第 7 格 plan（第 3 次，最多 3 次）"),
         "{out}"
     );
 }
@@ -187,7 +187,7 @@ fn rejecting_a_gate_without_reject_to_cancels_the_job() {
     let (code, out, err) = foreman(&code_change(&["--reject", "approve-merge=1"]));
     assert_eq!(code, Some(0), "{err}");
     assert!(
-        out.contains("第 18 格 approve-merge 退回，取消這件工作：假的退回（--reject 的第 1 次）"),
+        out.contains("第 19 格 approve-merge 退回，取消這件工作：假的退回（--reject 的第 1 次）"),
         "{out}"
     );
     assert_eq!(last_line(&out), "結束：取消了", "{out}");
@@ -477,7 +477,7 @@ fn the_worst_legal_arguments_stay_within_the_step_limit() {
     );
     assert!(
         lines.iter().any(|l| l
-            .contains("第 3 格 confirm-ok 退回第 1 格 confirm：假的退回（--reject 的第 100 次）")),
+            .contains("第 4 格 confirm-ok 退回第 2 格 confirm：假的退回（--reject 的第 100 次）")),
         "{}",
         lines.join("\n")
     );
