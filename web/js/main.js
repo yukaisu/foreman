@@ -116,11 +116,11 @@ setupPanel(() => {
   renderSide(view, TIME_ZONE);
   refreshTable(view);
 });
-setupViews({ getView: () => view, tz: TIME_ZONE, markMerged, reload, openList, flashLine });
+setupViews({ getView: () => view, tz: TIME_ZONE, markMerged, reload, catchUp, openList, flashLine });
 // 點左欄本週目標：總表只看那個目標；只看的條件換了（含按 ×、自動回到全部）左欄跟著重畫，那格框不框才對得上。
 setGoalFilter({ current: currentOnly, toggle: (id) => setOnly({ kind: 'goal', id }) });
 onOnly(() => view.snapshot && renderSide(view, TIME_ZONE));
-setupLists({ getView: () => view, tz: TIME_ZONE, markMerged, isMerged, reload, redraw, openMenu: () => openMenu(view) });
+setupLists({ getView: () => view, tz: TIME_ZONE, markMerged, isMerged, reload, catchUp, redraw, openMenu: () => openMenu(view) });
 bindTop(() => view, {
   onMenu: () => openMenu(view),
   pair,
