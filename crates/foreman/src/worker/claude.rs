@@ -10,7 +10,7 @@
 
 use super::launch::{Launcher, Talk};
 use super::line::Line;
-use super::message::{AiError, CriteriaSaid, FilesSaid, Note, Order, Outcome, SaidCheck};
+use super::message::{AiError, CriteriaSaid, FilesSaid, FormSaid, Note, Order, Outcome, SaidCheck};
 use foreman_core::decide::ChildSpec;
 use serde_json::{Value, json};
 use std::io::Write;
@@ -63,8 +63,11 @@ pub const FIXED: &[&str] = &[
 
 /// 要 AI 做完照填的表格（`--json-schema`）。只有這一份：判讀照它的欄位讀。
 /// `did`、`files` 必填：AI 說過時工人拿 `files` 對取回的清單（`compare.rs`），說不過時有填就記進結果檔。
+/// 後面五樣（`texts`、`summary`、`mockups`、`deleted_tests`、`questions`）選填，題目要它交才交，讀法在 `FormSaid`；
+/// `kind` 與 `summary` 收的字跟 `foreman_core::said` 一樣，由 tests/worker_claude.rs 對。摘要包在 `summary` 裡一層：
+/// 最上層的 `outcome` 已經是「過或不過」。
 /// 改這份表格（連欄位說明）之後，舊的驗過紀錄自動不算、要重驗（`cmd_claude_check::check_print` 把它算進去）。
-pub const RESULT_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["outcome","did","files"],"properties":{"outcome":{"type":"string","enum":["passed","failed"],"description":"這一格要你做的事做完了填 passed；做不到或檢查沒過填 failed"},"did":{"type":"string","description":"這一格你做了什麼，兩三句；改到這個資料夾外面的也寫在這裡"},"files":{"type":"array","description":"這一格你新增、改過、刪掉的每個檔，路徑從目前所在的資料夾算起；只列內容最後跟開始時不一樣的；改名寫成刪掉舊路徑、新增新路徑兩筆；沒改任何檔給空陣列","items":{"type":"object","additionalProperties":false,"required":["path","change"],"properties":{"path":{"type":"string"},"change":{"type":"string","enum":["added","modified","deleted"]}}}},"bulk_dirs":{"type":"array","description":"跑指令順便產生一大批檔的資料夾（例如編譯輸出、快取），從目前所在的資料夾算起、以 / 結尾；這些資料夾底下的檔不必在 files 一個個列；不能寫整個目前所在的資料夾","items":{"type":"string"}},"reason":{"type":"string","description":"填 failed 時必填：哪裡沒過，寫給下一個接手的人看"},"children":{"type":"array","description":"只有這一格要你列子工作時才填","items":{"type":"object","additionalProperties":false,"required":["table","title"],"properties":{"table":{"type":"string"},"title":{"type":"string"},"facts":{"type":"object","description":"值只能是字串、整數或布林","additionalProperties":{"anyOf":[{"type":"string"},{"type":"integer"},{"type":"boolean"}]}}}}},"criteria":{"type":"array","description":"只有題目要你交完成條件時才填：怎樣算做完，每條一句、看得出達到沒有","items":{"type":"string"}},"criteria_check":{"type":"array","description":"只有題目要你逐條判完成條件時才填，照條件的順序每條一筆","items":{"type":"object","additionalProperties":false,"required":["quote","verdict","evidence"],"properties":{"quote":{"type":"string","description":"一字不改抄那一條完成條件"},"verdict":{"type":"string","enum":["met","not_met","cant_tell"],"description":"met 達到、not_met 沒達到、cant_tell 看不出來；看不出來就填 cant_tell，不要猜"},"evidence":{"type":"string","description":"你看到的證據：指令輸出、檔案位置"}}}}}}"#;
+pub const RESULT_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["outcome","did","files"],"properties":{"outcome":{"type":"string","enum":["passed","failed","asking"],"description":"這一格要你做的事做完了填 passed；做不到或檢查沒過填 failed；題目准你問使用者、而且你拿不準到做不下去時填 asking，並填 questions"},"did":{"type":"string","description":"這一格你做了什麼，兩三句；改到這個資料夾外面的也寫在這裡"},"files":{"type":"array","description":"這一格你新增、改過、刪掉的每個檔，路徑從目前所在的資料夾算起；只列內容最後跟開始時不一樣的；改名寫成刪掉舊路徑、新增新路徑兩筆；沒改任何檔給空陣列","items":{"type":"object","additionalProperties":false,"required":["path","change"],"properties":{"path":{"type":"string"},"change":{"type":"string","enum":["added","modified","deleted"]}}}},"bulk_dirs":{"type":"array","description":"跑指令順便產生一大批檔的資料夾（例如編譯輸出、快取），從目前所在的資料夾算起、以 / 結尾；這些資料夾底下的檔不必在 files 一個個列；不能寫整個目前所在的資料夾","items":{"type":"string"}},"reason":{"type":"string","description":"填 failed 時必填：哪裡沒過，寫給下一個接手的人看"},"children":{"type":"array","description":"只有這一格要你列子工作時才填","items":{"type":"object","additionalProperties":false,"required":["table","title"],"properties":{"table":{"type":"string"},"title":{"type":"string"},"facts":{"type":"object","description":"值只能是字串、整數或布林","additionalProperties":{"anyOf":[{"type":"string"},{"type":"integer"},{"type":"boolean"}]}}}}},"criteria":{"type":"array","description":"只有題目要你交完成條件時才填：怎樣算做完，每條一句、看得出達到沒有","items":{"type":"string"}},"criteria_check":{"type":"array","description":"只有題目要你逐條判完成條件時才填，照條件的順序每條一筆","items":{"type":"object","additionalProperties":false,"required":["quote","verdict","evidence"],"properties":{"quote":{"type":"string","description":"一字不改抄那一條完成條件"},"verdict":{"type":"string","enum":["met","not_met","cant_tell"],"description":"met 達到、not_met 沒達到、cant_tell 看不出來；看不出來就填 cant_tell，不要猜"},"evidence":{"type":"string","description":"你看到的證據：指令輸出、檔案位置"}}}},"texts":{"type":"array","description":"只有題目要你交文字時才填：每份一筆，題目點名哪幾種就交哪幾種","items":{"type":"object","additionalProperties":false,"required":["kind","body"],"properties":{"kind":{"type":"string","enum":["direction","plan","review","pr","handoff"],"description":"direction 方向確認、plan 計畫、review 審查、pr PR 說明、handoff 交接"},"body":{"type":"string","description":"全文，Markdown"}}}},"summary":{"type":"object","description":"只有題目要你交摘要時才填：給使用者看的短句，題目點名哪幾句就交哪幾句，用白話寫","additionalProperties":false,"properties":{"asks":{"type":"string","description":"停下來要問使用者的那一句"},"want":{"type":"string","description":"使用者要的是什麼"},"intended":{"type":"string","description":"原本想做什麼"},"how":{"type":"array","description":"怎麼做，一步一句","items":{"type":"string"}},"not_doing":{"type":"string","description":"不做什麼"},"review_note":{"type":"string","description":"審查一句：審了什麼、還剩什麼"},"outcome":{"type":"string","description":"做完使用者會看到什麼"},"changes":{"type":"string","description":"改了什麼"},"checks":{"type":"string","description":"檢查跑了什麼、結果"},"delivered":{"type":"string","description":"做出了什麼"}}},"mockups":{"type":"array","description":"只有題目要你交示意圖時才填：圖檔路徑，從目前所在的資料夾算起","items":{"type":"string"}},"deleted_tests":{"type":"array","description":"這一格刪掉或關掉了測試時必填：哪個測試、為什麼","items":{"type":"object","additionalProperties":false,"required":["test","why"],"properties":{"test":{"type":"string"},"why":{"type":"string"}}}},"questions":{"type":"array","description":"outcome 填 asking 時必填：問使用者的題目，一題一筆；互不相干的分開問","items":{"type":"object","additionalProperties":false,"required":["text","options","default","due_hours","undoable"],"properties":{"text":{"type":"string","description":"問題，一句"},"context":{"type":"string","description":"背景：為什麼會有這個問題"},"options":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["key","text","outcome","recommended"],"properties":{"key":{"type":"string","description":"這個選項的代號，小寫英文"},"text":{"type":"string","description":"選項的字"},"outcome":{"type":"string","description":"選了會怎樣"},"recommended":{"type":"boolean","description":"你建議這個"}}}},"default":{"type":"string","description":"使用者不回時照哪個選項做，寫它的 key"},"due_hours":{"type":"integer","description":"幾小時內不回就照 default 做"},"undoable":{"type":"boolean","description":"做了之後退不退得掉；退不掉的會一直等使用者"}}}}}}"#;
 
 /// 接不回對話時 Claude Code 在結果行 `startup_failure_reason` 寫的值（實測）。
 const RESUME_MISSING: &str = "resume_target_not_found";
@@ -222,7 +225,7 @@ fn classify_result(value: &Value, raw: &str, denied: usize) -> Line {
         } else {
             format!("Claude Code 起不來：{why}")
         };
-        return Line::Result(Outcome::Broken { reason }, None, CriteriaSaid::default());
+        return broken(reason);
     }
     if claude_error(value) {
         let show = |name: &str| match value.get(name) {
@@ -236,17 +239,22 @@ fn classify_result(value: &Value, raw: &str, denied: usize) -> Line {
             show("api_error_status"),
             show("terminal_reason"),
         );
-        return Line::Result(Outcome::Broken { reason }, None, CriteriaSaid::default());
+        return broken(reason);
     }
     let form = value.get("structured_output");
+    // 文字、短句、示意圖、刪掉的測試、題目；`bad` 是交了但形狀不對的有哪幾樣（那幾樣當沒交）。
+    let (said, bad) = FormSaid::read(form);
     match form.and_then(|f| f.get("outcome")).and_then(Value::as_str) {
         // 說過卻沒交「做了什麼、改了哪些檔」、或交的形狀不對：算讀不懂（停下等人），不會被當成過。
         // 改成沒交也算過的話 tests/worker_claude.rs「缺 did／缺 files」那幾列會紅。
-        // 完成條件那兩欄交了形狀不對也一樣算讀不懂。
+        // 完成條件那兩欄、`FormSaid` 那五樣交了形狀不對也一樣算讀不懂。
         Some("passed") => match (children(form), files_said(form), criteria_said(form)) {
-            (Ok(children), Ok(Some(said)), Ok(crit)) => {
-                Line::Result(Outcome::Passed { children }, Some(said), crit)
-            }
+            (Ok(children), Ok(Some(files)), Ok(crit)) if bad.is_empty() => Line::Result(
+                Outcome::Passed { children },
+                Some(files),
+                crit,
+                Box::new(said),
+            ),
             _ => Line::BadResult(raw.to_string()),
         },
         Some("failed") => {
@@ -261,10 +269,37 @@ fn classify_result(value: &Value, raw: &str, denied: usize) -> Line {
                 Outcome::Failed { reason },
                 files_said(form).ok().flatten(),
                 criteria_said(form).unwrap_or_default(),
+                Box::new(said),
+            )
+        }
+        // AI 停下來問你。「把題目送到你面前、等你答」還沒接上：先算沒做完、停下等你，原因寫出每一題，題目照樣記進結果檔。
+        // 沒有題目、或題目缺東西（選項少於兩個、預設不在選項裡…）算讀不懂。接上時改這一段。
+        Some("asking") if bad.is_empty() && !said.questions.is_empty() => {
+            let asks: Vec<&str> = said.questions.iter().map(|q| q.text.trim()).collect();
+            let reason = format!(
+                "AI 想問你 {} 題，提問還沒接上：{}",
+                asks.len(),
+                asks.join("；")
+            );
+            Line::Result(
+                Outcome::Broken { reason },
+                files_said(form).ok().flatten(),
+                CriteriaSaid::default(),
+                Box::new(said),
             )
         }
         _ => Line::BadResult(raw.to_string()),
     }
+}
+
+/// Claude Code 自己回報出錯：沒做完，什麼都沒交。
+fn broken(reason: String) -> Line {
+    Line::Result(
+        Outcome::Broken { reason },
+        None,
+        CriteriaSaid::default(),
+        Box::default(),
+    )
 }
 
 /// 表格裡的子工作清單：沒填是 `None`；每筆缺 `facts` 當空的；形狀不對回錯（整行算讀不懂）。

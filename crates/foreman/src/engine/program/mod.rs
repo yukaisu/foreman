@@ -1,0 +1,85 @@
+//! 程式格子：照動作名做，回一件要送給資料檔的事。一個動作一個檔，分派是下面的 `PROGRAMS`。
+//!
+//! 先查跟做寫在同一個函式（`once`）：被砍掉重開時，外面可能已經做了、資料檔還沒記，
+//! 同一把鑰匙做過就不再做。鑰匙是「工作:格子名:第幾次進這一格」，不用執行編號：
+//! 沒做完再試時執行編號會換、第幾次進來不變，外面上一次可能其實做完了，用執行編號就查不到。
+//! 退回後再進這一格才是新的一次、新鑰匙（該再做一次）。
+//! 格子用名字不用序號：工作換到步驟表新版後格子位置會動，用序號同一個動作會被當成沒做過。
+//!
+//! `upgrade-` 開頭的四個不在這裡：它們共用同一組讀寫，回的是巡查接著往哪走、不是一件事（`engine/upgrade.rs`），
+//! 巡查領到時先分走。
+
+mod fake_external;
+mod fake_facts;
+pub mod message;
+
+use super::outside::Outside;
+use crate::store::JobId;
+use foreman_core::criteria::Report;
+use foreman_core::decide::Event;
+use std::collections::BTreeMap;
+
+/// 格子 `script` 指的檔：表裡寫的路徑與凍結的內容。
+#[derive(Debug, Clone, Copy)]
+pub struct Script<'a> {
+    pub path: &'a str,
+    pub text: &'a str,
+}
+
+/// 這一次要做的：哪件工作、格子名、執行編號、第幾次進這一格、腳本。
+#[derive(Debug, Clone, Copy)]
+pub struct Turn<'a> {
+    pub job: JobId,
+    pub id: &'a str,
+    pub run: u64,
+    pub entry: u32,
+    pub script: Option<Script<'a>>,
+}
+
+impl Turn<'_> {
+    /// 防重做的鑰匙（見檔頭）。
+    pub fn key(&self) -> String {
+        format!("{}:{}:{}", self.job, self.id, self.entry)
+    }
+
+    /// 過了，沒有要交回的資料。
+    fn passed(&self) -> Event {
+        Event::Passed {
+            run: self.run,
+            facts: BTreeMap::new(),
+            children: None,
+            report: Report::default(),
+        }
+    }
+}
+
+/// 一個動作的程式：回要送給資料檔的事；外面出錯回錯誤（這一輪不送事，下一輪再來）。
+pub type Program = fn(&mut dyn Outside, &Turn) -> Result<Event, String>;
+
+/// 加動作：在這個資料夾加一個檔，這裡加一列。名單正本是 `foreman_core::actions::ACTIONS`
+/// （`readme_actions` 對：這裡有的名單一定有，名單說做好了的這裡一定有）。
+pub const PROGRAMS: &[(&str, Program)] = &[
+    ("fake-external", fake_external::run),
+    ("fake-facts", fake_facts::run),
+];
+
+/// 做動作 `action`。還沒有程式的動作回「沒做完」，工作停下等你（可以按再試）。
+pub fn run(outside: &mut dyn Outside, action: &str, turn: &Turn) -> Result<Event, String> {
+    match PROGRAMS.iter().find(|(name, _)| *name == action) {
+        Some((_, program)) => program(outside, turn),
+        None => Ok(Event::Broken {
+            run: turn.run,
+            reason: format!("動作 {action} 還沒有程式"),
+        }),
+    }
+}
+
+/// 先查再做：同一把鑰匙做過就不再做。
+/// 拿掉先查那一行 engine_crash 第 2 種交界與 run_kill 都紅。
+fn once(outside: &mut dyn Outside, turn: &Turn) -> Result<(), String> {
+    let key = turn.key();
+    if !outside.done(&key)? {
+        outside.record(&key)?;
+    }
+    Ok(())
+}

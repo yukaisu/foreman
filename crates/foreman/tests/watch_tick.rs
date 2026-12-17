@@ -428,6 +428,7 @@ impl Rig {
             criteria_check: None,
             criteria_version: None,
             quote_first_gaps: Vec::new(),
+            form: None,
         };
         write_finish(&dir, &f).unwrap();
     }

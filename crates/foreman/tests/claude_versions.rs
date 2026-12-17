@@ -7,7 +7,6 @@
 mod claude_fake;
 mod worker_common;
 
-use claude_fake::take_lock_retrying;
 use foreman::claude_versions::{
     Action, Candidate, Detector, Failed, LockError, Passed, Paths, RETRY_HOURS, Record, Staged,
     Why, ask_version, decide, discard, latest_other, looks_like_key, parse_version, promote, prune,
@@ -443,8 +442,40 @@ fn second_lock_is_busy_even_in_the_same_program() {
         LockError::Busy(paths.lock())
     );
     drop(held);
-    // 放掉之後拿得回來；別的測試開子程序那一瞬間會暫時帶著鎖，所以用短暫重試，不要求第一次就拿到。
-    let _again = take_lock_retrying(&paths);
+    // 放掉之後馬上拿得回來。
+    let _again = take_lock(&paths).unwrap();
+}
+
+/// 放掉鎖的那一刻，同一支程式正在起別的子程序也不影響：下一個人馬上拿得到，不必重試。
+/// 四條執行緒一直起子程序，讓「剛分出來、手上還有鎖檔」的瞬間一直存在；放鎖改回只靠關檔，這支會紅。
+/// 等四條都起來才開始拿，拿滿 0.3 秒：只拿固定次數的話一眨眼就拿完，核數少的機器上執行緒還沒起子程序，壞了也不紅。
+#[test]
+fn released_lock_is_free_even_while_children_are_starting() {
+    let dir = temp_dir("cv-lock-fork");
+    let paths = Paths::for_db(&dir.join("foreman.db"));
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let ready = std::sync::Barrier::new(5);
+    let relaxed = std::sync::atomic::Ordering::Relaxed;
+    let (busy, all) = std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                ready.wait();
+                while !stop.load(relaxed) {
+                    std::process::Command::new("/bin/true").status().unwrap();
+                }
+            });
+        }
+        ready.wait();
+        let start = std::time::Instant::now();
+        let (mut busy, mut all) = (0, 0);
+        while start.elapsed().as_millis() < 300 {
+            busy += usize::from(take_lock(&paths).is_err());
+            all += 1;
+        }
+        stop.store(true, relaxed);
+        (busy, all)
+    });
+    assert_eq!(busy, 0, "{all} 次裡有 {busy} 次拿不到剛放掉的鎖");
 }
 
 // ---- 複製與保留 ----

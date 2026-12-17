@@ -522,3 +522,28 @@ fn sh_runs_in_the_current_folder_before_the_result() {
     let (code, _, err) = play(&cwd, &[], "fake: sh");
     assert_eq!(code, Some(2), "{err}");
 }
+
+/// `fake: form`：內容照樣印進結果行（合不合格由讀的一方判，學得了 AI 交錯）；不是 JSON 就結束碼 2。
+#[test]
+fn form_is_printed_as_given() {
+    let cwd = temp_dir("fake-ai-form");
+    let good = r#"{"texts":[{"kind":"plan","body":"甲"}]}"#;
+    let (code, lines, err) = play(&cwd, &[], &format!("fake: form {good}"));
+    assert_eq!(code, Some(0), "{err}");
+    let Line::Result(_, _, _, form) = classify(&lines[0]) else {
+        panic!("{lines:?}");
+    };
+    assert_eq!(form.texts[0].body, "甲");
+    let (code, lines, err) = play(
+        &cwd,
+        &[],
+        r#"fake: form {"texts":[{"kind":"poem","body":"甲"}]}"#,
+    );
+    assert_eq!(code, Some(0), "{err}");
+    assert!(
+        matches!(classify(&lines[0]), Line::BadResult(_)),
+        "{lines:?}"
+    );
+    let (code, _, err) = play(&cwd, &[], "fake: form 不是 JSON");
+    assert_eq!(code, Some(2), "{err}");
+}

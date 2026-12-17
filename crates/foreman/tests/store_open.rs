@@ -565,7 +565,10 @@ fn the_files_actor_check_matches_the_programs_list() {
             Some(name.as_str())
         })
         .collect();
-    assert_eq!(with_actor, ["history", "table_publishes", "job_switches"]);
+    assert_eq!(
+        with_actor,
+        ["history", "table_publishes", "job_switches", "grants"]
+    );
     let roles_sql = &tables
         .iter()
         .find(|(n, _)| n == "table_publishes")

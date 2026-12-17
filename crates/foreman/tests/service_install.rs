@@ -112,14 +112,29 @@ impl Stage {
         .unwrap();
     }
 
+    /// 測試自己拿寫入權。這支測試剛放掉的鎖，別的測試開子程序那一瞬間會跟著握住（理由同 `cli_job.rs` 的 `FORK`），
+    /// 這時再拿會說「有人在寫」：每 20 毫秒再試，最多 2 秒；到 2 秒還拿不到就是真的有人在寫，讓測試紅。
+    /// 2 秒的理由同 `ready_script`：子程序換成別的程式只要幾毫秒，這是留百倍餘裕，還不夠就不是這種情況，不要調大。
+    fn writer(&self) -> Writer {
+        let start = std::time::Instant::now();
+        loop {
+            match Writer::open(&self.db, foreman::cmd_job::clock()) {
+                Err(foreman::store::StoreError::Locked { .. }) if start.elapsed().as_secs() < 2 => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                other => return other.unwrap(),
+            }
+        }
+    }
+
     /// 只建資料檔，不開工作。
     fn empty_db(&self) {
-        drop(Writer::open(&self.db, foreman::cmd_job::clock()).unwrap());
+        drop(self.writer());
     }
 
     /// 開一件一格 AI、馬上開始的工作，題目是 `prompt`（假 AI 照它演）。
     fn open(&self, prompt: &str) -> JobId {
-        let writer = Writer::open(&self.db, foreman::cmd_job::clock()).unwrap();
+        let writer = self.writer();
         let mut new = engine_common::started(AI1, "裝成服務");
         new.snapshot = snapshot_of(AI1, prompt);
         writer.handle().open_job(new).unwrap()
@@ -410,7 +425,7 @@ fn scene_3_reinstall_replaces_ours_and_leaves_anything_else_alone() {
     stage.systemctl(&["disable", "--runtime", "--now", &stage.unit()]);
     std::fs::remove_file(stage.file()).unwrap();
     stage.systemctl(&["daemon-reload"]);
-    let writer = Writer::open(&stage.db, foreman::cmd_job::clock()).unwrap();
+    let writer = stage.writer();
     let (code, out) = stage.install();
     drop(writer);
     assert_eq!(code, Some(1), "{out}");
@@ -425,7 +440,7 @@ fn scene_3_reinstall_replaces_ours_and_leaves_anything_else_alone() {
 fn scene_4_remove_cleans_up_a_service_that_already_failed() {
     let stage = Stage::new("failed");
     stage.empty_db();
-    let writer = Writer::open(&stage.db, foreman::cmd_job::clock()).unwrap();
+    let writer = stage.writer();
     let (code, out) = stage.install();
     assert_eq!(code, Some(1), "{out}");
     assert_eq!(stage.state("ActiveState"), "failed");

@@ -206,7 +206,7 @@ init; done_ok
 }
 
 /// 把 `program` 直接記成用現在這套檢查驗過 `version`（複製一份到 `bin/<版本>/`、寫進紀錄），回驗過的那一份。不跑檢查。
-/// 拿鎖短暫重試：同一支測試程式裡別的測試開子程序時，子程序在換成別的程式之前會暫時帶著剛關掉的鎖檔，那一瞬間拿不到。
+/// 拿鎖短暫重試，理由見 `take_lock_retrying`。
 pub fn seed_passed(paths: &Paths, program: &Path, version: &str, checked_at: i64) -> PathBuf {
     seed_passed_with(paths, program, version, checked_at, &check_print())
 }
@@ -235,9 +235,9 @@ pub fn seed_passed_with(
     copy
 }
 
-/// 拿紀錄檔的鎖，拿不到就每 20 毫秒再試、最多 2 秒。同一支測試程式裡別的測試開子程序那一瞬間，
-/// 子程序會暫時帶著剛關掉的鎖檔，直接拿偶爾會失敗；測試要的是「鎖在我手上」，不是「第一次就拿到」。
-/// 2 秒的由來：子程序換成別的程式只要幾毫秒，2 秒是留百倍餘裕；真的到 2 秒還拿不到，是有人沒放掉鎖，
+/// 拿紀錄檔的鎖，拿不到就每 20 毫秒再試、最多 2 秒。測試起的 `foreman` 可能正短暫拿著（開場選版本、
+/// 清理），測試要的是「鎖在我手上」，不是「第一次就拿到」。
+/// 2 秒的由來：短暫拿著的都是讀寫一個小檔，幾毫秒就放，2 秒是留百倍餘裕；真的到 2 秒還拿不到，是有人沒放掉鎖，
 /// 讓測試紅、不要調大。
 pub fn take_lock_retrying(paths: &Paths) -> Held {
     let mut tries = 0;

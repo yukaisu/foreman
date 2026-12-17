@@ -121,7 +121,10 @@ fn describe(step: &Step) -> String {
             on_fail,
             gives_criteria,
             checks_criteria,
-            ..
+            gives,
+            reads,
+            keeps_changes,
+            prompt: _,
         } => {
             if *conversation != step.id {
                 parts.push(format!("對話 {conversation}"));
@@ -134,6 +137,15 @@ fn describe(step: &Step) -> String {
             if *checks_criteria {
                 parts.push("逐條判完成條件".to_string());
             }
+            if !gives.is_empty() {
+                parts.push(format!("交 {}", gives.join("、")));
+            }
+            if !reads.is_empty() {
+                parts.push(format!("讀 {} 交的", reads.join("、")));
+            }
+            if *keeps_changes {
+                parts.push("改的檔要留".to_string());
+            }
         }
         Body::Program {
             action,
@@ -141,12 +153,17 @@ fn describe(step: &Step) -> String {
             sets,
             timeout_min,
             on_fail,
+            pick,
         } => {
             parts.push(format!("動作 {action}"));
             parts.extend(script.as_ref().map(|s| format!("腳本 {s}")));
             if !sets.is_empty() {
                 parts.push(format!("算出 {}", sets.join("、")));
             }
+            parts.extend(
+                pick.iter()
+                    .map(|p| format!("改到 {} 就跑 {}", p.paths.join("、"), p.run.join("、"))),
+            );
             back(&mut parts, timeout_min, on_fail);
         }
         Body::Gate {

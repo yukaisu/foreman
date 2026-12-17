@@ -243,6 +243,7 @@ fn said_rules() {
         criteria_check: None,
         criteria_version: None,
         quote_first_gaps: Vec::new(),
+        form: None,
         account: None,
         compactions: 0,
     };
@@ -336,6 +337,7 @@ fn criteria_rules() {
         criteria_check: said,
         criteria_version: Some(1),
         quote_first_gaps: first.iter().map(|s| s.to_string()).collect(),
+        form: None,
         account: None,
         compactions: 0,
     };

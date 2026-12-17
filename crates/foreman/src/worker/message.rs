@@ -11,6 +11,7 @@
 
 use crate::store::{JobId, Millis};
 use foreman_core::decide::ChildSpec;
+use foreman_core::said::TEXT_KINDS;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -108,6 +109,239 @@ pub struct SaidCheck {
     pub quote: String,
     pub verdict: foreman_core::criteria::Verdict,
     pub evidence: String,
+}
+
+/// AI 交結果時一起交的另外五樣：整份文字、給你看的短句、示意圖、刪掉的測試、要問你的題目。
+/// 題目（提示詞）要它交才會有；沒被要求卻多交的只留在結果檔，不影響過不過。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FormSaid {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub texts: Vec<SaidText>,
+    #[serde(default, skip_serializing_if = "Summary::is_empty")]
+    pub summary: Summary,
+    /// 示意圖的檔，路徑照 AI 寫的原樣。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mockups: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deleted_tests: Vec<DeletedTest>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<SaidQuestion>,
+}
+
+/// 一份文字：哪一種（`said::TEXT_KINDS`）、全文。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaidText {
+    pub kind: String,
+    pub body: String,
+}
+
+/// 給你看的短句，沒交的是空的。欄位名就是 `said::LINE_NAMES` 裡的字（那份另外兩個 `did`、`deleted_tests` 在別的欄位）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Summary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub want: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intended: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub how: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_doing: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered: Option<String>,
+}
+
+impl Summary {
+    pub fn is_empty(&self) -> bool {
+        *self == Summary::default()
+    }
+
+    /// 空白的句子當沒交。
+    fn without_blanks(self) -> Summary {
+        let line = |s: Option<String>| s.filter(|s| !s.trim().is_empty());
+        let mut how = self.how.unwrap_or_default();
+        how.retain(|s| !s.trim().is_empty());
+        Summary {
+            asks: line(self.asks),
+            want: line(self.want),
+            intended: line(self.intended),
+            how: Some(how).filter(|h| !h.is_empty()),
+            not_doing: line(self.not_doing),
+            review_note: line(self.review_note),
+            outcome: line(self.outcome),
+            changes: line(self.changes),
+            checks: line(self.checks),
+            delivered: line(self.delivered),
+        }
+    }
+
+    /// 沒交的那幾句沿用 `before` 的。整個拆開寫：之後多一句，這裡漏了就編不過。
+    fn fill_from(&mut self, before: Summary) {
+        fn keep<T>(now: &mut Option<T>, old: Option<T>) {
+            if now.is_none() {
+                *now = old;
+            }
+        }
+        let Summary {
+            asks,
+            want,
+            intended,
+            how,
+            not_doing,
+            review_note,
+            outcome,
+            changes,
+            checks,
+            delivered,
+        } = before;
+        keep(&mut self.asks, asks);
+        keep(&mut self.want, want);
+        keep(&mut self.intended, intended);
+        keep(&mut self.how, how);
+        keep(&mut self.not_doing, not_doing);
+        keep(&mut self.review_note, review_note);
+        keep(&mut self.outcome, outcome);
+        keep(&mut self.changes, changes);
+        keep(&mut self.checks, checks);
+        keep(&mut self.delivered, delivered);
+    }
+}
+
+/// 刪掉或關掉的一個測試。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeletedTest {
+    pub test: String,
+    pub why: String,
+}
+
+/// 要問你的一題。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaidQuestion {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    pub options: Vec<SaidOption>,
+    /// 你不回時照哪個選項（它的 `key`）。
+    pub default: String,
+    pub due_hours: u32,
+    /// 做了之後退得掉：到期照 `default` 走；退不掉的一直等你。
+    pub undoable: bool,
+}
+
+/// 一題的一個選項。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaidOption {
+    pub key: String,
+    pub text: String,
+    /// 選了會怎樣。
+    pub outcome: String,
+    pub recommended: bool,
+}
+
+impl FormSaid {
+    /// 從 AI 交的表格讀這五樣。每一樣各自讀：形狀不對、內容不合格的當沒交，名字列在第二個值；
+    /// AI 說「過」時有任何一樣不合格，呼叫的一方要當整行讀不懂（不然漏掉的東西沒人知道）。
+    /// 不合格的意思：文字的種類不認得、同一種交兩份、內容空白（資料檔每次執行每種只收一份、不收空的）；
+    /// 示意圖的路徑、刪掉的測試或理由是空白；題目見 `SaidQuestion::answerable`。短句空白的當沒交，不算不合格。
+    pub fn read(form: Option<&serde_json::Value>) -> (FormSaid, Vec<&'static str>) {
+        /// 沒交、或讀得懂而且合格，回那一樣；不合格回 `None`。
+        fn one<T: Default + DeserializeOwned>(
+            form: Option<&serde_json::Value>,
+            key: &str,
+            ok: impl Fn(&T) -> bool,
+        ) -> Option<T> {
+            match form.and_then(|f| f.get(key)) {
+                None => Some(T::default()),
+                Some(v) => serde_json::from_value(v.clone()).ok().filter(ok),
+            }
+        }
+        let mut bad = Vec::new();
+        let texts = one(form, "texts", |list: &Vec<SaidText>| {
+            list.iter().enumerate().all(|(i, t)| {
+                TEXT_KINDS.contains(&t.kind.as_str())
+                    && !t.body.trim().is_empty()
+                    && list.iter().take(i).all(|before| before.kind != t.kind)
+            })
+        });
+        let summary = one(form, "summary", |_: &Summary| true).map(Summary::without_blanks);
+        let mockups = one(form, "mockups", |list: &Vec<String>| {
+            list.iter().all(|p| !p.trim().is_empty())
+        });
+        let deleted_tests = one(form, "deleted_tests", |list: &Vec<DeletedTest>| {
+            list.iter()
+                .all(|d| !d.test.trim().is_empty() && !d.why.trim().is_empty())
+        });
+        let questions = one(form, "questions", |list: &Vec<SaidQuestion>| {
+            list.iter().all(SaidQuestion::answerable)
+        });
+        for (name, fine) in [
+            ("texts", texts.is_some()),
+            ("summary", summary.is_some()),
+            ("mockups", mockups.is_some()),
+            ("deleted_tests", deleted_tests.is_some()),
+            ("questions", questions.is_some()),
+        ] {
+            if !fine {
+                bad.push(name);
+            }
+        }
+        let said = FormSaid {
+            texts: texts.unwrap_or_default(),
+            summary: summary.unwrap_or_default(),
+            mockups: mockups.unwrap_or_default(),
+            deleted_tests: deleted_tests.unwrap_or_default(),
+            questions: questions.unwrap_or_default(),
+        };
+        (said, bad)
+    }
+
+    /// 補正過一輪時：這一輪沒交的沿用上一輪的（補正那輪多半只重交改檔清單）。空的清單當沒交。
+    /// 文字一種一種看、短句一句一句看、刪掉的測試一個一個看（少記一個，之後 PR 說明就會漏報）；
+    /// 示意圖與題目是一整組，這一輪有交就整組換。
+    pub fn fill_from(&mut self, before: FormSaid) {
+        /// 上一輪有、這一輪沒再交的排在前面，接這一輪交的；`same` 說哪兩筆是同一個。
+        fn add_missing<T>(now: &mut Vec<T>, before: Vec<T>, same: impl Fn(&T, &T) -> bool) {
+            let mut all: Vec<T> = before;
+            all.retain(|old| !now.iter().any(|new| same(old, new)));
+            all.append(now);
+            *now = all;
+        }
+        add_missing(&mut self.texts, before.texts, |a, b| a.kind == b.kind);
+        add_missing(&mut self.deleted_tests, before.deleted_tests, |a, b| {
+            a.test == b.test
+        });
+        if self.mockups.is_empty() {
+            self.mockups = before.mockups;
+        }
+        if self.questions.is_empty() {
+            self.questions = before.questions;
+        }
+        self.summary.fill_from(before.summary);
+    }
+}
+
+impl SaidQuestion {
+    /// 答得了的題目：有問題、至少兩個選項、選項的字與後果都有寫、代號不空也不重複、預設是其中一個、期限至少一小時。
+    fn answerable(&self) -> bool {
+        let keys: Vec<&str> = self.options.iter().map(|o| o.key.trim()).collect();
+        let once = |k: &&str| !k.is_empty() && keys.iter().filter(|other| *other == k).count() == 1;
+        !self.text.trim().is_empty()
+            && keys.len() >= 2
+            && keys.iter().all(once)
+            && (self.options.iter())
+                .all(|o| !o.text.trim().is_empty() && !o.outcome.trim().is_empty())
+            && self.options.iter().any(|o| o.key == self.default)
+            && self.due_hours >= 1
+    }
 }
 
 /// 怎麼取回 AI 的改動。派工單寫了不認得的字，整份派工單算讀不懂（工人交「沒做完」）。
@@ -214,6 +448,9 @@ pub struct Finish {
     /// 只靠回報的話那一次的帳號記不上。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// AI 一起交的文字、短句、示意圖、刪掉的測試、題目；五樣都沒交就沒有這欄。補正過時每一樣取最後一次有交的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form: Option<FormSaid>,
     /// 對話快滿、Claude Code 自己把前面整理成摘要的次數（`Note::Compacted`）。`claude-check` 第 8 項看；控制程式派工不看。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub compactions: u32,
@@ -422,7 +659,7 @@ pub fn read_finish(dir: &Path) -> Result<Option<Finish>, ReadError> {
 
 /// 先寫同資料夾的 `.<名字>.tmp`、寫完 `sync_all`、再改名：讀的人不會讀到寫一半的，
 /// 寫的人死在哪一刻都不會留下半個檔。暫存檔名固定：同一個資料夾同時只有一個寫的人（見 `run.rs` 檔頭）。
-pub(super) fn write_json<T: Serialize>(dir: &Path, name: &str, value: &T) -> std::io::Result<()> {
+pub(crate) fn write_json<T: Serialize>(dir: &Path, name: &str, value: &T) -> std::io::Result<()> {
     let bytes = serde_json::to_vec(value).map_err(std::io::Error::other)?;
     let tmp = dir.join(format!(".{name}.tmp"));
     let mut file = std::fs::File::create(&tmp)?;
@@ -441,7 +678,7 @@ fn write_json_unsynced<T: Serialize>(dir: &Path, name: &str, value: &T) -> std::
 }
 
 /// 讀 `dir` 裡的 `name`，格式號要是 `format`。
-pub(super) fn read_json<T: DeserializeOwned>(
+pub(crate) fn read_json<T: DeserializeOwned>(
     dir: &Path,
     name: &str,
     format: u32,

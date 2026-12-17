@@ -13,9 +13,9 @@ use foreman::worker::line::{
     KEEP_ALIVE_LINE, Line, classify, parse_prompt_line, prompt_line, result_line, session_line,
 };
 use foreman::worker::message::{
-    AiKind, BEAT_FILE, Beat, CollectKind, CriteriaSaid, Finish, Launch, ORDER_FILE, Order, Outcome,
-    RESULT_FILE, ReadError, SaidCheck, read_beat, read_finish, read_order, run_dir, write_beat,
-    write_finish, write_order,
+    AiKind, BEAT_FILE, Beat, CollectKind, CriteriaSaid, Finish, FormSaid, Launch, ORDER_FILE,
+    Order, Outcome, RESULT_FILE, ReadError, SaidCheck, SaidText, read_beat, read_finish,
+    read_order, run_dir, write_beat, write_finish, write_order,
 };
 use foreman::worker::talks::{read_talks, remember, talks_path};
 use foreman_core::decide::ChildSpec;
@@ -91,6 +91,7 @@ fn a_finish() -> Finish {
         criteria_check: None,
         criteria_version: None,
         quote_first_gaps: Vec::new(),
+        form: None,
         account: None,
         compactions: 0,
     }
@@ -274,13 +275,13 @@ fn classify_tells_the_kinds_of_line_apart() {
         ),
         (
             "結果過",
-            result_line(&Outcome::Passed { children: None }, None, &CriteriaSaid::default()),
-            Line::Result(Outcome::Passed { children: None }, None, CriteriaSaid::default()),
+            result_line(&Outcome::Passed { children: None }, None, &CriteriaSaid::default(), None),
+            Line::Result(Outcome::Passed { children: None }, None, CriteriaSaid::default(), Box::default()),
         ),
         (
             "結果不過",
-            result_line(&failed, None, &CriteriaSaid::default()),
-            Line::Result(failed.clone(), None, CriteriaSaid::default()),
+            result_line(&failed, None, &CriteriaSaid::default(), None),
+            Line::Result(failed.clone(), None, CriteriaSaid::default(), Box::default()),
         ),
         (
             "結果沒做完",
@@ -291,12 +292,34 @@ fn classify_tells_the_kinds_of_line_apart() {
                 },
                 None,
                 CriteriaSaid::default(),
+                Box::default(),
             ),
         ),
         (
             "結果過，帶完成條件與逐條結果",
-            result_line(&Outcome::Passed { children: None }, None, &crit()),
-            Line::Result(Outcome::Passed { children: None }, None, crit()),
+            result_line(&Outcome::Passed { children: None }, None, &crit(), None),
+            Line::Result(Outcome::Passed { children: None }, None, crit(), Box::default()),
+        ),
+        (
+            "結果過，帶一份文字",
+            result_line(&Outcome::Passed { children: None }, None, &CriteriaSaid::default(), Some(&serde_json::json!({"texts": [{"kind": "plan", "body": "甲"}]}))),
+            Line::Result(
+                Outcome::Passed { children: None },
+                None,
+                CriteriaSaid::default(),
+                Box::new(FormSaid {
+                    texts: vec![SaidText {
+                        kind: "plan".to_string(),
+                        body: "甲".to_string(),
+                    }],
+                    ..FormSaid::default()
+                }),
+            ),
+        ),
+        (
+            "文字的種類不認得",
+            r#"{"type":"result","outcome":{"kind":"passed"},"form":{"texts":[{"kind":"poem","body":"甲"}]}}"#.to_string(),
+            Line::BadResult(r#"{"type":"result","outcome":{"kind":"passed"},"form":{"texts":[{"kind":"poem","body":"甲"}]}}"#.to_string()),
         ),
         (
             "逐條結果的 verdict 不認得",

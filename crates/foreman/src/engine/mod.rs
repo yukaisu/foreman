@@ -1,7 +1,7 @@
 //! 巡查：把資料檔裡還沒做完的要做的事一筆筆領出來，交給該做的人。
 //!
 //! - 叫 AI 做某一格、叫停：交給 `Hand`（做工人的那一塊）；它回「做完了」才標做完，「還不行」留著下一輪再交。
-//! - 叫程式做某一格：巡查自己做（`program.rs`），先查外面做過沒才做，再把結果送給資料檔。
+//! - 叫程式做某一格：巡查自己做（`program/`，一個動作一個檔），先查外面做過沒才做，再把結果送給資料檔。
 //! - 開子工作：照清單取表——表名發布過就用登記的現行版，沒發布過才讀啟動時給的放表資料夾裡的
 //!   `<表名>.toml` 並凍結（不登記）——整批交給資料檔一次開好，連這一筆標做完同一筆寫入。有一件開不成就一件都不開，送「沒做完」讓大工作停下等你，原因寫第幾件。
 //! - 叫停：先放棄那一次執行開的、還沒結束的子工作（孫工作靠子工作自己那筆叫停，下一輪處理），都放完才交給 `Hand`。
@@ -658,8 +658,14 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             // 改版的四格要讀寫資料檔與 AI 的資料夾，直接回巡查的去向。
             return upgrade::run(self, &action, &readable, run, entry, now);
         }
-        let event = match program::run(&mut self.outside, &action, row.job, &id, run, entry, script)
-        {
+        let turn = program::Turn {
+            job: row.job,
+            id: &id,
+            run,
+            entry,
+            script,
+        };
+        let event = match program::run(&mut self.outside, &action, &turn) {
             Ok(e) => e,
             Err(why) => return Ok(Outcome::Retry(format!("對外動作出錯：{why}"))),
         };

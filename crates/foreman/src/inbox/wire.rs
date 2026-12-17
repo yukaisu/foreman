@@ -1,6 +1,6 @@
 //! 通道上傳的一行字長什麼樣。要求一行 JSON、回覆一行 JSON，都以換行結尾。
 //!
-//! 要求：`{"format":2,"schema":<資料檔結構版本>,"ask":{…}}`。讀的一方分兩步：
+//! 要求：`{"format":<通道格式號>,"schema":<資料檔結構版本>,"ask":{…}}`。讀的一方分兩步：
 //! 1. 只讀 `format`、`schema` 兩欄（不擋多的欄位、不要求 `ask` 在）：號碼跟自己不同就回「先重啟控制程式」。
 //!    之後的版本可能改了 `ask` 的長相或在頂層加欄位，這一步要讀得過，舊的控制程式才說得出「版本不同」，
 //!    不是「讀不懂」。
@@ -35,7 +35,8 @@ use std::collections::BTreeMap;
 /// 4：多了改完成條件的要求，`Job` 多 `criteria`、`Refusal` 多 `BadCriteria`、`ProblemCode` 多 `CriteriaStepsInvalid`。
 /// 5：`Published` 多 `upgrade`（發布後開了改版工作沒有，`UpgradeOpening`、`NoUpgrade`）。
 /// 6：多了改版工作選做法、換回兩種要求，`StoreError` 多 `UpgradeRefused`。
-pub const FORMAT: u32 = 6;
+/// 7：`ProblemCode` 多 `ReadsInvalid`、`PickInvalid`（步驟表格式 4）。
+pub const FORMAT: u32 = 7;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。

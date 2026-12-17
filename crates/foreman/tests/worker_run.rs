@@ -311,6 +311,7 @@ fn existing_result_means_no_second_run() {
         criteria_check: None,
         criteria_version: None,
         quote_first_gaps: Vec::new(),
+        form: None,
         account: None,
         compactions: 0,
     };

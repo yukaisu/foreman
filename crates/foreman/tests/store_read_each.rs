@@ -29,12 +29,20 @@ use store_common::{
 const P: Actor = Actor::Program;
 
 /// 讀不出來不帶的 `jobs` 欄位，各附理由。
-const LEFT_OUT: [(&str, &str); 4] = [
+const LEFT_OUT: [(&str, &str); 9] = [
     ("state", "壞的就是它，要從它算的都不給"),
     ("status", "資料檔從 state 算的"),
     ("step", "資料檔從 state 算的"),
     ("run", "資料檔從 state 算的"),
+    ("purpose", NOT_READ_YET),
+    ("about", NOT_READ_YET),
+    ("risk_why", NOT_READ_YET),
+    ("know", NOT_READ_YET),
+    ("depth", NOT_READ_YET),
 ];
+
+/// 第 15 版先留好位置的欄位：哪一版的程式開始寫它，就從 `LEFT_OUT` 移出、加進讀取的結構。
+const NOT_READ_YET: &str = "還沒有程式寫，也就還沒有程式讀";
 
 /// 資料檔裡這件工作存的欄位（扣掉 `LEFT_OUT`），照原值轉成 JSON；`started` 存 0／1，轉成真假。
 /// 跟讀不出來轉成的 JSON 比，期望值從資料檔另查，不從讀的那一邊來。
