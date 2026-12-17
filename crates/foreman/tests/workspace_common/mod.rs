@@ -242,6 +242,7 @@ impl Site {
             pr,
             body: (action == "open-pr").then(|| format!("工作 {job} 的內文 r{run}")),
             approved: approved.iter().map(|a| (*a).to_string()).collect(),
+            carried_allowed: action == "merge",
             poll_ms: Some(10),
             no_checks_ms: Some(2_000),
         });
@@ -270,6 +271,40 @@ impl Site {
 
     pub fn hub_state(&self) -> foreman::github::fake::State {
         foreman::github::fake::read(&self.hub()).unwrap()
+    }
+
+    /// 在主分支上直接多一個提交（學別件工作先合進去）：照 `files` 改，內容是 `None` 的刪掉。回那一個提交。
+    pub fn on_main(&self, tag: &str, files: &[(&str, Option<&[u8]>)]) -> String {
+        let tmp = self.dir.join(format!("main-{tag}"));
+        let _ = std::fs::remove_dir_all(&tmp);
+        sh_git(
+            &self.dir,
+            &[
+                "clone",
+                "-q",
+                "-b",
+                "main",
+                self.remote.to_str().unwrap(),
+                tmp.to_str().unwrap(),
+            ],
+        );
+        for (p, body) in files {
+            let full = tmp.join(p);
+            match body {
+                Some(b) => {
+                    std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+                    std::fs::write(full, b).unwrap();
+                }
+                None => std::fs::remove_file(full).unwrap(),
+            }
+        }
+        sh_git(&tmp, &["add", "-A"]);
+        sh_git(
+            &tmp,
+            &["commit", "-q", "-m", &format!("別件先合進主分支 {tag}")],
+        );
+        sh_git(&tmp, &["push", "-q", "origin", "main"]);
+        sh_git(&tmp, &["rev-parse", "HEAD"]).trim().to_string()
     }
 
     /// 在遠端的某條分支上直接多一顆提交（學別人推的）：內容加一個檔。回那一顆。

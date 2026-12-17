@@ -349,20 +349,18 @@ fn github_refuses_a_merge_when_a_commit_sneaks_in_after_the_check() {
 }
 
 #[test]
-fn merge_stops_when_main_moved_conflicts_or_needs_a_queue() {
-    // 主分支往前走了（沒有衝突）：先不合。
+fn merge_merges_main_in_reports_conflicts_or_stops_for_a_queue() {
+    // 主分支往前走了（沒有衝突）：自己併進來、等 CI 綠了合（細節在 tests/github_catch_up.rs）。
     let s = site("gh-merge-main");
     s.coded(1, "pub fn a() { 1; }\n");
     let pr = opened_pr(&s);
     let h = pr.head.clone();
     s.push_other("main", "news.txt");
-    let why = broken(s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&h])));
-    assert!(
-        why.contains("主分支有新的改動，先把它併進來的程式還沒做"),
-        "{why}"
-    );
+    let o = s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&h]));
+    assert_eq!(pr_of(&o).state, "merged", "{o:?}");
+    assert_ne!(pr_of(&o).head, h, "合的是併好主分支的那一版");
 
-    // 主分支改了同一個檔：衝突。
+    // 主分支改了同一段：文字衝突，交回衝突（照步驟表退回實作）。
     let s = site("gh-merge-conflict");
     s.coded(1, "pub fn a() { 1; }\n");
     let pr = opened_pr(&s);
@@ -380,8 +378,11 @@ fn merge_stops_when_main_moved_conflicts_or_needs_a_queue() {
     std::fs::write(tmp.join("src/lib.rs"), "pub fn a() { 9; }\n").unwrap();
     sh_git(&tmp, &["commit", "-q", "-am", "主分支也改"]);
     sh_git(&tmp, &["push", "-q", "origin", "main"]);
-    let why = broken(s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&h])));
-    assert!(why.contains("跟主分支的新改動衝突"), "{why}");
+    let o = s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&h]));
+    assert!(
+        matches!(&o, ProgramOutcome::Conflict { reason } if reason.contains("src/lib.rs")),
+        "{o:?}"
+    );
 
     // 要排隊合併的 repo：還不支援。
     let s = site("gh-merge-queue");

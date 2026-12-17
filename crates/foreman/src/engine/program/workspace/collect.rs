@@ -2,13 +2,17 @@
 //!
 //! 順序（改之前先讀）：
 //! 1. `base` 不在（表裡沒有開分支那格）→ 沒做完：不擋的話會存進主分支。跟推進分支放同一個函式。
-//! 2. 有 `MERGE_HEAD`（合併到一半）→ 也先停：之後接衝突的線在這裡多帶第二個上一顆。
+//! 2. 有 `MERGE_HEAD`（合併到一半）→ 也先停：控制程式那份不留合到一半的狀態（合併那格的衝突記在 `refs/foreman/merging`）。
 //! 3. `ai-head`（AI 那份上次跟哪一顆同步）不是現在這顆：它的上一顆是現在這顆＝上次存好提交、推進分支之前被砍，接著推完；
 //!    不是＝控制程式那份往前走過（例如把主分支併進來）、AI 那份沒跟上 → 沒做完。不擋的話，取回會把別人的改動倒退回去。
+//!    有 `refs/foreman/merging`（合併那格遇到文字衝突、交給 AI 解）：HEAD 的第二個上一個提交已經是它＝上次存好、推進之後被砍，
+//!    刪掉它當沒有；不然重算當時衝突的檔（`merge_tree`），AI 那份這些檔裡還有一行以 `<<<<<<< `、`>>>>>>> ` 開頭 → 不過
+//!    （照取回那格的 `on_fail` 退回實作），列檔名與第幾行。
 //! 4. 存 AI 那份的內容（`workspace::snapshot`）；有帶不走的檔（超過 50 MB、特殊檔、另開的 repo）→ 不過，逐個列出，
 //!    照步驟表退給 AI 或停下等你。
-//! 5. 內容跟現在一樣就不提交，只把控制程式那份的檔對齊分支（上次可能被砍在推進分支之後、換檔之前）；不一樣：
+//! 5. 內容跟現在一樣（而且不是合到一半）就不提交，只把控制程式那份的檔對齊分支（上次可能被砍在推進分支之後、換檔之前）；不一樣：
 //!    `commit-tree` → 先記 `ai-head` 再推進分支 → 控制程式那份 `reset --hard`、`clean`（不清被忽略的，編譯結果留著）。先推進分支再記 `ai-head` 的話，被砍在中間下次會被第 3 步當成沒跟上。
+//!    合到一半時多帶 `merging` 當第二個上一個提交（內容跟現在一樣也照存：AI 全選這件的寫法也要記下主分支併進來了），推進之後才刪 `merging`。
 //! 6. 改了幾行（`changed_lines`）＝`diff --numstat origin/<主分支>...HEAD` 的加加刪：三個點從分岔那點算，之後把主分支併進來
 //!    也不會算到別人的。二進位一個算 `BINARY_LINES`，只改權限的一個算 1。
 
@@ -16,9 +20,10 @@ use super::super::Mark;
 use super::super::message::{ProgramOrder, ProgramOutcome};
 use super::{broken, need};
 use crate::workspace::git::{Git, clear_locks};
+use crate::workspace::merge_tree::{MARKERS, merge_tree};
 use crate::workspace::{
-    BINARY_LINES, REF_AI_HEAD, REF_AI_TREE, REF_BASE, git_dir, head, parent_of, read_ref, set_ref,
-    snapshot, tree_of,
+    BINARY_LINES, REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_MERGING, delete_ref, git_dir, head,
+    parent_of, read_ref, set_ref, snapshot, tree_of,
 };
 use foreman_core::table::Value;
 use std::collections::BTreeMap;
@@ -66,6 +71,27 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         }
     }
     let now = head(control)?;
+    let mut merging = read_ref(control, REF_MERGING)?;
+    if let Some(m) = &merging
+        && crate::engine::program::github::is_ancestor(control, m, &now)?
+    {
+        // 主分支那個提交已經在這件的歷史裡：上次存好兩個上一個的提交、推進分支之後、刪 ref 之前被砍，
+        // 或之後主分支改回去、合併那格沒衝突就併完了。用不到了。
+        delete_ref(control, REF_MERGING)?;
+        merging = None;
+    }
+    if let Some(m) = &merging {
+        let left = markers_left(control, ai, &now, m)?;
+        if !left.is_empty() {
+            return Ok(ProgramOutcome::Failed {
+                pr: None,
+                reason: format!(
+                    "跟主分支衝突的檔還留著衝突記號：{}。讀懂兩邊、改成對的樣子，把 <<<<<<< 到 >>>>>>> 那幾行整理掉再交",
+                    left.join("、")
+                ),
+            });
+        }
+    }
     let snap = snapshot(control, ai, &tree_of(control, &now)?)?;
     mark("collect:snapshot")?;
     if !snap.stuck.is_empty() {
@@ -79,15 +105,27 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             ),
         });
     }
-    if snap.tree != tree_of(control, &now)? {
-        let message = format!(
+    if snap.tree != tree_of(control, &now)? || merging.is_some() {
+        let mut message = format!(
             "{}\n\n{} 第 {} 次\n",
             ws.title.trim(),
             order.step_name,
             order.entry
         );
+        // 合到一半（合併那格遇到衝突時記的 refs/foreman/merging）：主分支那個提交當第二個上一個，這件之後就包含它。
+        let mut parent_args = vec!["-p".to_string(), now.clone()];
+        if let Some(m) = &merging {
+            parent_args.extend(["-p".to_string(), m.clone()]);
+            message.push_str(&format!(
+                "併進主分支 {}，衝突由 AI 解\n",
+                &m[..m.len().min(7)]
+            ));
+        }
         let commit = Git::local(control)
-            .args(["commit-tree", &snap.tree, "-p", &now, "-F", "-"])
+            .arg("commit-tree")
+            .arg(&snap.tree)
+            .args(&parent_args)
+            .args(["-F", "-"])
             .input(message.into_bytes())
             .run()?
             .line();
@@ -97,6 +135,10 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         set_ref(control, REF_AI_TREE, &snap.tree)?;
         mark("collect:ai-head")?;
         advance(control, &now, &commit, mark)?;
+        if merging.is_some() {
+            delete_ref(control, REF_MERGING)?;
+            mark("collect:merged-in")?;
+        }
     } else {
         // 內容沒變：上次可能在推進分支之後、換檔之前被砍，控制程式那份的檔還是舊的。一律對齊分支（沒變的檔不重寫）。
         sync(control)?;
@@ -110,6 +152,26 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         );
     }
     Ok(ProgramOutcome::Passed { facts, pr: None })
+}
+
+/// 合到一半時當初衝突的那幾個文字檔（`now` 跟主分支 `m` 重算一次），AI 那份裡還有衝突記號的：「路徑 第 N 行」。
+/// 只看檔頭的兩種開頭（`MARKERS`）；檔被刪掉、讀不到（二進位）的不算。
+fn markers_left(control: &Path, ai: &Path, now: &str, m: &str) -> Result<Vec<String>, String> {
+    let merged = merge_tree(control, now, m)?;
+    let mut left = Vec::new();
+    for path in &merged.text {
+        let Ok(bytes) = std::fs::read(ai.join(path)) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        if let Some(n) = text
+            .lines()
+            .position(|l| MARKERS.iter().any(|k| l.starts_with(k)))
+        {
+            left.push(format!("{path} 第 {} 行", n + 1));
+        }
+    }
+    Ok(left)
 }
 
 /// 工作分支從 `from` 推進到 `to`，控制程式那份的檔跟著換（被忽略的留著）。

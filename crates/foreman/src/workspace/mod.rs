@@ -9,6 +9,8 @@
 //! - `refs/foreman/base`：工作分支從主分支哪一顆開始；有它＝分支開好了。
 //! - `refs/foreman/branch-done`：開分支那格第一次做完（AI 那份也換新了）；之後再走回開分支，AI 那份有沒取回的改動就留舊的。
 //! - `refs/foreman/ai-head`、`refs/foreman/ai-tree`：AI 那份上次跟哪一顆提交、哪一份內容同步。
+//! - `refs/foreman/carried`：合併那格自己把主分支併進來做出的那個提交（沒衝突、AI 沒動手）；做過、還沒推被砍，重來認得出來。
+//! - `refs/foreman/merging`：合併那格遇到文字衝突時，主分支那個提交；取回（`collect.rs`）把它當第二個上一個提交，存好才刪。
 //! - `refs/foreman/entry/<格子名>-<第幾次進格>`：那次進格開始時 AI 那份的內容（工人取回時比對用，`worker/collect.rs` 的 `GitChanged`）。
 //!
 //! AI 那份是不可信的：只從控制程式那一側用 `--git-dir`、`--work-tree` 讀它（`Cmd::over`），不在它裡面下 git 指令，
@@ -17,6 +19,7 @@
 //! 刻意不處理：AI 跟使用者同一個帳號，故意的話改得到控制程式那份；這裡擋的是不小心的。
 
 pub mod git;
+pub mod merge_tree;
 
 use crate::store::JobId;
 use git::Git;
@@ -31,6 +34,10 @@ pub const REF_AI_HEAD: &str = "refs/foreman/ai-head";
 pub const REF_AI_TREE: &str = "refs/foreman/ai-tree";
 /// 開分支那格做完過（第一次開分支、AI 那份換新都做完才記）。沒有它而 `base` 在＝第一次開分支做到一半被砍。
 pub const REF_BRANCH_DONE: &str = "refs/foreman/branch-done";
+/// 合併那格自己併主分支做出的提交（見檔頭）。
+pub const REF_CARRIED: &str = "refs/foreman/carried";
+/// 跟主分支文字衝突、交給 AI 解時，主分支那個提交（見檔頭）。
+pub const REF_MERGING: &str = "refs/foreman/merging";
 
 /// 超過這個大小（位元組）的檔不帶走，取回那格算不過。50 MiB：GitHub 從這個大小開始警告、100 MiB 直接擋；
 /// 再大的多半是下載的資料、模型、編譯產物。跟第一版取回（`collect.rs` 的 `MAX_COPY_BYTES`）同一個數字。
@@ -135,6 +142,28 @@ pub fn parent_of(control: &Path, commit: &str) -> Result<Option<String>, String>
         .arg(format!("{commit}^1^{{commit}}"))
         .output()?;
     Ok((out.code == 0).then(|| out.line()))
+}
+
+/// 一個提交的上一個提交們，照順序（合併提交有兩個）。
+pub fn parents(control: &Path, commit: &str) -> Result<Vec<String>, String> {
+    let line = Git::local(control)
+        .args(["rev-list", "--parents", "-n", "1"])
+        .arg(format!("{commit}^{{commit}}"))
+        .run()?
+        .line();
+    Ok(line
+        .split_whitespace()
+        .skip(1)
+        .map(str::to_string)
+        .collect())
+}
+
+/// 刪一個 ref；本來就沒有也算好。
+pub fn delete_ref(control: &Path, name: &str) -> Result<(), String> {
+    Git::local(control)
+        .args(["update-ref", "-d", name])
+        .run()
+        .map(|_| ())
 }
 
 /// 工作分支從跟主分支分岔那點起改了哪些路徑（相對於 repo；跟 `changed_lines` 同一個起點，刪掉、改名的兩邊都算）。

@@ -1174,3 +1174,29 @@ fn t15_criteria_and_judged_go_into_returned_and_not_met_closes_as_failed() {
         )
     );
 }
+
+// ───────────── 16. 跟主分支衝突那次執行記成不過 ─────────────
+
+/// 合併那格回報跟主分支衝突（`Event::Conflicted`）：那次執行的結果字是 `failed`（`runs.result` 的 CHECK 不另開一個字），
+/// 原因是給 AI 的那句。這張表那一格沒寫 `on_conflict`，工作照沒做完停下；記哪個結果字跟怎麼走無關。
+#[test]
+fn t16_a_conflict_closes_its_run_as_failed_with_the_reason() {
+    let b = bench("runs-conflict");
+    b.dial.set(at(10, 0));
+    let job = b.open_runs_job("寫計畫");
+    b.dial.set(at(10, 4));
+    b.send(job, passed(1, None));
+    b.dial.set(at(10, 7));
+    b.send(
+        job,
+        Event::Conflicted {
+            run: 2,
+            reason: "跟主分支衝突的檔：src/lib.rs".to_string(),
+        },
+    );
+    let rows = b.runs(job);
+    let r = rows.iter().find(|r| r.run == 2).unwrap();
+    assert_eq!(r.result.as_deref(), Some("failed"));
+    assert_eq!(r.reason.as_deref(), Some("跟主分支衝突的檔：src/lib.rs"));
+    assert_eq!(r.ended_at, Some(at(10, 7)));
+}
