@@ -1,5 +1,6 @@
 //! 網頁後端：送得出網頁檔、每個回應都帶安全標頭、只收本機、整包由這裡蓋上五欄、有寫入就通知、產出的檔怎麼給。
-//! 配對與按鈕的門在 `web_pair.rs`（真的起 `foreman run`）。
+//! 配對與按鈕的門：從外面真的起 `foreman run`、取碼、配對、送按鈕的在 `web_pair.rs`；門裡平常走不到的那幾個條件
+//! （鑰匙有效但按鈕關著、關按鈕後的舊碼、通知線被擠掉、網頁起不來時取碼）在這支，直接改資料檔或直接叫函式做出來。
 //!
 //! 資料來源用測試自己的（`Stage`）：整包只列工作編號與版本號，產出的檔放暫存資料夾。
 //! 保護不到：瀏覽器實際照不照標頭做、畫面對不對（`scripts/web-check.mjs` 用真瀏覽器看）。
@@ -609,4 +610,23 @@ fn a_line_that_fell_behind_is_told_not_closed() {
     assert!(keeps_open(&Err(BroadcastStreamRecvError::Lagged(3))));
     assert!(keeps_open(&Ok(Msg::Changed)));
     assert!(!keeps_open(&Ok(Msg::Stop)));
+}
+
+/// 埠綁到了、網頁後端卻起不來：之後取碼照實說，不給一個沒人回的網址。
+#[test]
+fn a_web_that_never_came_up_gives_no_code() {
+    let dir = temp_dir("web-went-down");
+    let writer = open_writer(&dir);
+    let pairing = Pairing::new(Ok("http://127.0.0.1:1/".to_string()));
+    pairing.went_down("起不了網頁後端的執行緒".to_string());
+    match pairing.issue(&writer.handle()) {
+        Err(StoreError::Inbox(why)) => assert!(why.contains("起不了網頁後端的執行緒"), "{why}"),
+        Err(e) => panic!("{e}"),
+        Ok(_) => panic!("網頁沒起來還給了碼"),
+    }
+    let reader = Reader::open(&dir.join("foreman.db")).unwrap();
+    assert!(
+        !reader.web_state().unwrap().buttons_open,
+        "沒給碼卻打開了按鈕"
+    );
 }
