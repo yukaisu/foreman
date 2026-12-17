@@ -1236,7 +1236,7 @@ systemctl --user kill --signal=SIGKILL "$(systemctl --user list-units 'foreman-*
 cargo test --locked -p foreman --test worker_kill -- --nocapture
 ```
 
-應該看到第一行 `真的亂砍工人（亂數種子 <數字>；…）`、一張結果表，最後 `test result: ok. 3 passed`。工人資料夾（回報檔放的地方）放在 `$XDG_RUNTIME_DIR` 底下的記憶體檔案系統，不碰磁碟，開場那行印了位置；過了就刪，不過時留著給你查。`$XDG_RUNTIME_DIR` 沒設或不在記憶體檔案系統上，這支直接紅並寫原因。不過時，用那個種子重放同一組挑誰、怎麼砍、隔多久（真的撞在哪一刻每次還是不同）：
+應該看到第一行 `真的亂砍工人（亂數種子 <數字>；…）`、一張結果表，最後 `test result: ok. 3 passed`。工人資料夾（回報檔放的地方）放在 `$XDG_RUNTIME_DIR` 底下的記憶體檔案系統，不碰磁碟，每支測試開場印的那行（`…：這支測試的工人名字開頭 …；工人資料夾 …`）寫了位置；過了就刪，不過時留著給你查，查完用下面「按 Ctrl-C 中斷過的話」那段的 `rm -rf` 刪。`$XDG_RUNTIME_DIR` 沒設或不在記憶體檔案系統上，這支直接紅並寫原因。不過時，用那個種子重放同一組挑誰、怎麼砍、隔多久（真的撞在哪一刻每次還是不同）：
 
 ```
 SEED=1796872925   # 換成你那次第一行印的種子

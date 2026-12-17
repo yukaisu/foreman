@@ -94,9 +94,10 @@ struct Rig {
 
 impl Rig {
     fn new(name: &str) -> Rig {
-        let dir = temp_dir(&format!("worker-kill-{name}"));
         // 工人資料夾放記憶體：回報檔不碰磁碟（原因見下面租約那段）。資料檔留在磁碟，控制程式被拖慢時的補課照樣考得到。
+        // 先建記憶體這份：環境不對在這裡就紅，不會先在磁碟留一個空資料夾。
         let mem = mem_dir(&format!("worker-kill-{name}"));
+        let dir = temp_dir(&format!("worker-kill-{name}"));
         let (db, runs) = (dir.join("foreman.db"), mem.join("runs"));
         std::fs::create_dir_all(&runs).unwrap();
         let record = dir.join("record.txt");
@@ -281,7 +282,7 @@ fn mem_dir(test: &str) -> PathBuf {
 
 /// `path` 所在檔案系統的種類（`/proc/self/mounts` 第三欄），找不到回 `None`。
 /// 先 `canonicalize`，再挑掛載點是它上層的、路徑最長的那個；用 `Path::starts_with` 一層層比，不照字串比
-/// （`/run/user/1000` 不算在 `/run/user/10` 底下）。掛載點裡的空白在這個檔裡寫成 `\040`。
+/// （`/run/user/1000` 不算在 `/run/user/10` 底下）。掛載點裡的空白在這個檔裡寫成 `\040`；只解空白，tab、反斜線等其他轉義不解（會退到上層掛載的類型，結果是誤紅、不會誤過）。
 fn fs_type(path: &Path) -> Option<String> {
     let path = path.canonicalize().ok()?;
     let mounts = std::fs::read_to_string("/proc/self/mounts").ok()?;
