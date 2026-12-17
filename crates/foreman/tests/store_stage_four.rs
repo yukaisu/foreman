@@ -7,11 +7,16 @@
 //! 3. 只收固定幾個字的欄位，收的字跟 `WORDS` 一樣；懂多少、懂到多深對回 `foreman_core::said`。
 //! 4. 同一種、同一個對象的提醒同時只有一則開著；同一件在等的事同時只有一筆。
 //! 5. README「資料檔」那張「哪張表誰寫」列的表，跟第 15 版新加的表一樣。
+//! 6. 程式寫提醒那一支（`Handle::alert`）：原文空的不收；開著的同一則只換原文、開始的時間不動；收掉後再開是新的一則。
 //!
 //! 保護不到：欄位的意思；寫的程式有沒有先問 `said.rs`（文字種類、提醒從哪來這些會再長的字，資料檔刻意不擋）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod store_common;
+
 use foreman::store::schema::{MIGRATIONS, migrate};
+use foreman::store::writer::Writer;
+use foreman::store::{ALERT_ACCOUNT, ALERT_CLAUDE_CHECK, ALERT_UPGRADE, AlertWrite, StoreError};
 use foreman_core::said::{ALERT_KINDS, DEPTH, KNOW, LINE_NAMES, SPANS, TEXT_KINDS};
 use rusqlite::Connection;
 use std::collections::BTreeSet;
@@ -411,4 +416,60 @@ fn readme_says_who_writes_each_new_table() {
         })
         .collect();
     assert_eq!(listed, new, "README 那張表跟第 15 版新加的表對不上");
+}
+
+/// 程式寫提醒那一支：原文空的不收（頁頂不畫空的，開了等於擋住同一種之後的新開）；同一則開著只換原文、
+/// 開始的時間不動（頁頂「幾分鐘前開始」不歸零）；收掉後再開是新的一則。拿掉空原文的檢查這支紅。
+#[test]
+fn program_alerts_refuse_blank_keep_since_and_reopen_as_new() {
+    for kind in [ALERT_ACCOUNT, ALERT_CLAUDE_CHECK, ALERT_UPGRADE] {
+        assert!(ALERT_KINDS.contains(&kind), "{kind} 不在 said.rs 的清單上");
+    }
+    let dir = store_common::temp_dir("stage-four-alerts");
+    let db = dir.join("foreman.db");
+    let w = Writer::open(&db, store_common::ticking_clock()).unwrap();
+    let h = w.handle();
+    let set = |raw: &str| AlertWrite::Set {
+        kind: ALERT_UPGRADE.to_string(),
+        subject: String::new(),
+        raw: raw.to_string(),
+    };
+    let clear = AlertWrite::Clear {
+        kind: ALERT_UPGRADE.to_string(),
+        subject: String::new(),
+    };
+    for blank in ["", "  "] {
+        assert!(
+            matches!(h.alert(set(blank)), Err(StoreError::Db(_))),
+            "空原文「{blank}」要擋"
+        );
+    }
+    assert_eq!(h.alert(set("甲")), Ok(true));
+    assert_eq!(h.alert(set("甲")), Ok(false), "一樣的不算變");
+    assert_eq!(h.alert(set("乙")), Ok(true));
+    assert_eq!(h.alert(clear.clone()), Ok(true));
+    assert_eq!(h.alert(clear.clone()), Ok(false), "沒開著的收不到");
+    assert_eq!(h.alert(set("丙")), Ok(true));
+    drop(h);
+    drop(w);
+    let conn = Connection::open(&db).unwrap();
+    let rows: Vec<(String, i64, bool)> = conn
+        .prepare("SELECT raw, since, cleared_at IS NULL FROM alerts ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let first_since = rows[0].1;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[0].0, "乙", "開著時只換原文");
+    assert!(!rows[0].2, "收掉了");
+    assert_eq!(rows[1].0, "丙");
+    assert!(rows[1].2, "新開的那則開著");
+    assert!(rows[1].1 > first_since, "新開的那則從新的時間算：{rows:?}");
+    assert_eq!(
+        first_since,
+        store_common::tick(2),
+        "開始的時間是第一次開「甲」那次寫入，換成「乙」時沒動"
+    );
 }

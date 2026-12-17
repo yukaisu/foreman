@@ -172,6 +172,7 @@ fn store_error_name(e: &StoreError) -> &'static str {
         StoreError::UpgradeRefused { .. } => "UpgradeRefused",
         StoreError::NoRiskWhy { .. } => "NoRiskWhy",
         StoreError::OldTable(_) => "OldTable",
+        StoreError::Missing(_) => "Missing",
     }
 }
 
@@ -243,9 +244,10 @@ fn store_section_names_every_store_error() {
             because: String::new(),
             child: None,
         },
+        StoreError::Missing(PathBuf::new()),
     ];
     let names: BTreeSet<&str> = all.iter().map(store_error_name).collect();
-    assert_eq!(names.len(), 26, "資料檔每種錯要各一件");
+    assert_eq!(names.len(), 27, "資料檔每種錯要各一件");
     let store = section(&doc(), "### 資料檔出錯時");
     let missing: Vec<&&str> = names
         .iter()

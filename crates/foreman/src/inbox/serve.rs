@@ -20,8 +20,8 @@ use super::wire::{self, Ask, LIMIT, Reply};
 use crate::cmd_table::say;
 use crate::store::writer::{Handle, Writer, beside};
 use crate::store::{
-    AccountWrite, Act, Actor, Applied, By, Dropped, EditAct, JobId, MoveAct, PickAct, Published,
-    StoreError, SwitchAct, SwitchBack, UndoAct,
+    ALERT_UPGRADE, AccountWrite, Act, Actor, AlertWrite, Applied, By, Dropped, EditAct, JobId,
+    MoveAct, PickAct, Published, StoreError, SwitchAct, SwitchBack, UndoAct,
 };
 use crate::web::pair::{PairCode, Pairing};
 use foreman_core::decide::Event;
@@ -185,6 +185,9 @@ fn serve_one(stream: UnixStream, h: &Handle, pairing: &Pairing) {
         return;
     }
     buf.pop();
+    if let Some(note) = wire::read_note(&buf) {
+        return serve_note(&stream, h, note);
+    }
     let req = match wire::read_request(&buf) {
         Ok(req) => req,
         Err(why) => return refuse(&stream, why),
@@ -228,6 +231,28 @@ fn serve_one(stream: UnixStream, h: &Handle, pairing: &Pairing) {
     say(&format!("指令：{what} → {said}"));
     if let Some(line) = line {
         let _ = (&stream).write_all(&line);
+    }
+}
+
+/// 試跑結果（`wire::UpgradeNote`）：開或收 `upgrade` 那則頁頂提醒，印一行、回一行。原文空的不收。
+fn serve_note(stream: &UnixStream, h: &Handle, note: wire::UpgradeNote) {
+    let (kind, subject) = (ALERT_UPGRADE.to_string(), String::new());
+    let (what, w) = match note.upgrade_note {
+        Some(raw) if raw.trim().is_empty() => {
+            return refuse(stream, "試跑結果的原文是空的".to_string());
+        }
+        Some(raw) => ("開", AlertWrite::Set { kind, subject, raw }),
+        None => ("收", AlertWrite::Clear { kind, subject }),
+    };
+    let (said, line) = match h.alert(w) {
+        Ok(_) => ("照做了".to_string(), wire::line(&Reply::Ok(()))),
+        Err(e) => (format!("沒照做：{e}"), wire::line(&Reply::<()>::Err(e))),
+    };
+    say(&format!(
+        "指令：試跑結果（{what}「換新版沒換成」提醒） → {said}"
+    ));
+    if let Some(line) = line {
+        let _ = (&*stream).write_all(&line);
     }
 }
 

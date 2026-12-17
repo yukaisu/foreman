@@ -12,12 +12,13 @@
 //! 保護不到：真的裝、被砍後系統起回來、拿掉（`service_install.rs`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod claude_fake;
 mod worker_common;
 
 use foreman::cmd_run::{Ai, DEFAULT_EVERY, Github, Opts};
 use foreman::cmd_service::{
-    Cmd, Owned, Places, Systemctl, Unit, check_name, install, owned, parse, quote, quote_exe,
-    remove, start_and_watch, unit_text, watch,
+    Cmd, Owned, Places, Systemctl, Unit, UnitAi, check_name, install, owned, parse, path_text,
+    quote, quote_env, quote_exe, remove, start_and_watch, unit_text, watch,
 };
 use foreman::exit;
 use std::ffi::OsString;
@@ -89,7 +90,7 @@ fn unit_text_has_full_paths_restart_rules_and_the_mark() {
     for want in [
         r#"ExecStart="/opt/bin/foreman" run --ledger "/srv/f/outside.log" --tables "/srv/f/tables" --db "/srv/f/foreman.db""#,
         // 寫死比對：exit.rs 的數字被改，這列紅。
-        "RestartPreventExitStatus=2 3",
+        "RestartPreventExitStatus=2 3 78",
         "Restart=always",
         "RestartSec=1",
         "StartLimitIntervalSec=60",
@@ -102,12 +103,15 @@ fn unit_text_has_full_paths_restart_rules_and_the_mark() {
     }
     assert_eq!(
         format!(
-            "RestartPreventExitStatus={} {}",
+            "RestartPreventExitStatus={} {} {}",
             exit::BAD_INPUT,
-            exit::BUSY
+            exit::BUSY,
+            exit::CLAUDE_UNTESTED
         ),
-        "RestartPreventExitStatus=2 3"
+        "RestartPreventExitStatus=2 3 78"
     );
+    assert!(!text.contains("--ai"), "假 AI 不帶 --ai：{text}");
+    assert!(!text.contains("Environment="), "假 AI 不寫 PATH：{text}");
     assert!(
         !text.contains(&format!(" {}", exit::TRY_AGAIN)),
         "75 要重起"
@@ -182,7 +186,36 @@ fn parse_reads_flags_and_reports_every_mistake() {
             runtime: false,
             web_port: None,
             outputs: None,
+            ai: Ai::Fake,
+            prepend: None,
         })
+    );
+    assert_eq!(
+        parse(&os(&[
+            "install",
+            "--tables",
+            "t",
+            "--ai",
+            "claude",
+            "--ai-path-prepend",
+            "/g"
+        ])),
+        Ok(Cmd::Install {
+            ledger: None,
+            github: Github::Fake,
+            tables: "t".into(),
+            db: None,
+            name: "foreman".to_string(),
+            runtime: false,
+            web_port: None,
+            outputs: None,
+            ai: Ai::Claude,
+            prepend: Some("/g".into()),
+        })
+    );
+    assert_eq!(
+        parse(&os(&["install", "--tables", "t", "--ai", "real"])),
+        Err(vec!["--ai 只收 fake 或 claude，給的是 real".to_string()])
     );
     assert_eq!(
         parse(&os(&["remove", "--runtime", "--name", "x"])),
@@ -642,6 +675,7 @@ impl Scratch {
             runtime: Some(dir.join("run/systemd/user")),
             config: Some(dir.join("config/systemd/user")),
             home: Some(dir.join("home")),
+            path: None,
         };
         let opts = Opts {
             ledger: Some(dir.join("outside.log")),
@@ -946,4 +980,255 @@ fn the_outputs_folder_goes_into_the_unit_and_defaults_under_home() {
         "{text}"
     );
     assert!(!text.contains("foreman-outputs"), "{text}");
+}
+
+/// PATH 裡放進每一種 `Environment=` 要跳脫的字（`%`、`"`、`\`），加上照原樣的 `$` 與空白、中文。
+const ODD_PATH: &str = r#"/opt/a b:/srv/c%d$e"f\g 中文:/usr/bin:/bin"#;
+
+fn unit_with_ai(path: &str) -> Unit {
+    Unit {
+        ai: Some(UnitAi {
+            prepend: "/srv/擋 g".to_string(),
+            path: path.to_string(),
+        }),
+        ..Unit::new(
+            Path::new("/opt/bin/foreman"),
+            Path::new(""),
+            Path::new("/srv/f/tables"),
+            Path::new("/srv/f/foreman.db"),
+        )
+        .unwrap()
+    }
+}
+
+/// 叫真的 Claude Code：`ExecStart` 多 `--ai claude --ai-path-prepend`，另一行 `Environment="PATH=…"`；
+/// 跳脫照 `quote_env`（`$` 照原樣，`quote` 會寫成 `$$`）；不重起清單照樣 2 3 78；systemd 收得下。
+#[test]
+fn unit_text_with_real_ai_writes_the_flags_and_the_path() {
+    let text = unit_text(&unit_with_ai(ODD_PATH));
+    let lines: Vec<&str> = text.lines().collect();
+    for want in [
+        r#"ExecStart="/opt/bin/foreman" run --tables "/srv/f/tables" --db "/srv/f/foreman.db" --ai claude --ai-path-prepend "/srv/擋 g""#,
+        r#"Environment="PATH=/opt/a b:/srv/c%%d$e\"f\\g 中文:/usr/bin:/bin""#,
+        "RestartPreventExitStatus=2 3 78",
+    ] {
+        assert!(lines.contains(&want), "少了 {want}：\n{text}");
+    }
+    assert_eq!(quote_env("X=a$b%c\"d\\e"), r#""X=a$b%%c\"d\\e""#);
+    assert_eq!(quote("a$b"), r#""a$$b""#, "參數那支照舊把 $ 寫成 $$");
+    let dir = temp_dir("service-unit-verify-ai");
+    let file = dir.join("fmsvc-verify-ai.service");
+    let exe_text = unit_text(&Unit {
+        exe: env!("CARGO_BIN_EXE_foreman").to_string(),
+        ..unit_with_ai(ODD_PATH)
+    });
+    std::fs::write(&file, &exe_text).unwrap();
+    let out = Command::new("systemd-analyze")
+        .args(["--user", "verify"])
+        .arg(&file)
+        .output()
+        .expect("要有 systemd-analyze");
+    assert!(
+        out.status.success(),
+        "systemd-analyze verify 不收：{}\n{exe_text}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// 抄進服務檔的 PATH：只留絕對路徑、去掉重複（留第一次）、空項跳過；有換行、控制字元、不是 UTF-8、一個絕對路徑都沒有的整個擋。
+#[test]
+fn path_text_keeps_absolute_unique_dirs_and_refuses_what_cannot_be_written() {
+    use std::ffi::OsStr;
+    assert_eq!(
+        path_text(Some(OsStr::new("/a::rel:/b:/a:./x:/c d:"))),
+        Ok(("/a:/b:/c d".to_string(), 3))
+    );
+    for (bad, want) in [
+        (OsString::from("/a\n/b"), "換行或控制字元"),
+        (OsString::from("rel:./x"), "沒有任何絕對路徑"),
+        (OsString::from(""), "沒有任何絕對路徑"),
+        (OsString::from_vec(b"/a:/\xff".to_vec()), "不是 UTF-8"),
+    ] {
+        let got = path_text(Some(&bad));
+        assert!(
+            got.as_ref().is_err_and(|e| e.contains(want)),
+            "{bad:?}：{got:?}"
+        );
+    }
+    assert!(path_text(None).is_err(), "沒有 PATH");
+}
+
+/// 真的 systemd 起服務：`Environment=` 寫的 PATH 原封不動交到程式手上（每一種要跳脫的字都在）。
+#[test]
+fn systemd_hands_the_program_the_path_unchanged() {
+    let dir = temp_dir("service-unit-path");
+    let got = dir.join("got");
+    let script = dir.join("echo-path");
+    write_script(
+        &script,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$PATH\" > '{}'\nexec /bin/sleep 60\n",
+            got.display()
+        ),
+    );
+    let u = Unit {
+        exe: script.to_string_lossy().into_owned(),
+        ..unit_with_ai(ODD_PATH)
+    };
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").expect("要有 XDG_RUNTIME_DIR");
+    let units = Path::new(&runtime).join("systemd/user");
+    std::fs::create_dir_all(&units).unwrap();
+    let unit = format!("fmsvc-test-path-{}.service", std::process::id());
+    let placed = Placed {
+        file: units.join(&unit),
+        unit: unit.clone(),
+    };
+    std::fs::write(&placed.file, unit_text(&u)).unwrap();
+    for args in [&["daemon-reload"][..], &["start", &unit]] {
+        let out = Command::new("systemctl")
+            .arg("--user")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "systemctl --user {args:?}：{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    wait_until(Duration::from_secs(10), "小腳本寫出 PATH", || {
+        std::fs::read_to_string(&got).is_ok_and(|t| t.ends_with('\n'))
+    });
+    assert_eq!(
+        std::fs::read_to_string(&got).unwrap(),
+        format!("{ODD_PATH}\n")
+    );
+    drop(placed);
+}
+
+/// `service install --ai claude` 的三種擋下（沒給 7 天那道擋、PATH 找不到 claude、這個資料檔沒有驗過的版本）各自說原因、
+/// 回 2、不寫服務檔；都齊了才寫，服務檔帶 `--ai claude`、`--ai-path-prepend`、裝的當下的 PATH。
+#[test]
+fn install_with_real_ai_needs_the_gate_a_claude_and_a_verified_version() {
+    use claude_fake::{fake_claude_version, seed_passed};
+    use foreman::claude_versions::Paths;
+    let running = "UnitFileState=enabled-runtime ActiveState=active SubState=running ExecMainCode=0 ExecMainStatus=0 NRestarts=0";
+    let mut s = Scratch::new("real-ai");
+    let sys = fake(&s.dir, "systemctl", "__none__", running);
+    s.opts.ai = Ai::Claude;
+    // 什麼都沒給：擋與 claude 一起說。
+    assert_eq!(s.install(&sys), exit::BAD_INPUT);
+    assert!(!s.file().exists());
+    // 擋與 PATH 給了、claude 在 PATH 上，但還沒驗過。
+    let gate = s.dir.join("gate");
+    std::fs::create_dir_all(&gate).unwrap();
+    s.opts.prepend = Some(gate.clone());
+    let bin = s.dir.join("bin");
+    let claude = fake_claude_version(&bin, "good", "2.1.352");
+    s.places.path = Some(OsString::from(format!(
+        "{}:relative:/usr/bin:{}:/bin",
+        bin.display(),
+        bin.display()
+    )));
+    assert_eq!(s.install(&sys), exit::BAD_INPUT);
+    assert!(!s.file().exists(), "沒有驗過的版本也寫了服務檔");
+    // 驗過了：寫服務檔。
+    let db = s.opts.db.clone().unwrap();
+    seed_passed(&Paths::for_db(&db), &claude, "2.1.352", 1);
+    assert_eq!(s.install(&sys), exit::OK);
+    let text = std::fs::read_to_string(s.file()).unwrap();
+    assert!(
+        text.lines().any(|l| l.starts_with("ExecStart=")
+            && l.ends_with(&format!(
+                r#" --ai claude --ai-path-prepend "{}""#,
+                gate.display()
+            ))),
+        "{text}"
+    );
+    let want_path = format!("Environment=\"PATH={}:/usr/bin:/bin\"", bin.display());
+    assert!(
+        text.lines().any(|l| l == want_path),
+        "要有 {want_path}：\n{text}"
+    );
+}
+
+/// 同上，用編好的執行檔跑，看三種擋下各印什麼（印在錯誤輸出、一起印）。
+#[test]
+fn install_with_real_ai_says_each_refusal() {
+    let (dir, db) = home("real-ai-cli");
+    let run = dir.join("run");
+    let (c, _, err) = service_env(
+        &dir,
+        Some(&run),
+        "/nowhere",
+        &strs(&install_args(
+            &dir,
+            &db,
+            &["--name", "fmsvc-ai", "--runtime", "--ai", "claude"],
+        )),
+    );
+    assert_eq!(c, code(exit::BAD_INPUT), "{err}");
+    for want in [
+        "--ai claude 要給 --ai-path-prepend <資料夾>",
+        "找不到 claude",
+    ] {
+        assert!(err.contains(want), "少了「{want}」：{err}");
+    }
+    let bin = dir.join("bin");
+    claude_fake::fake_claude_version(&bin, "good", "2.1.352");
+    let gate = dir.join("gate");
+    std::fs::create_dir_all(&gate).unwrap();
+    let (c, _, err) = service_env(
+        &dir,
+        Some(&run),
+        &format!("{}:/usr/bin:/bin", bin.display()),
+        &strs(&install_args(
+            &dir,
+            &db,
+            &[
+                "--name",
+                "fmsvc-ai",
+                "--runtime",
+                "--ai",
+                "claude",
+                "--ai-path-prepend",
+                gate.to_str().unwrap(),
+            ],
+        )),
+    );
+    assert_eq!(c, code(exit::BAD_INPUT), "{err}");
+    let want = format!(
+        "還沒有驗過的 Claude Code：先跑 foreman claude-check --candidate {} --db {} --ai-path-prepend {}（約 3 分鐘），過了再裝",
+        bin.join("claude").display(),
+        db.display(),
+        gate.display()
+    );
+    assert!(err.contains(&want), "要有「{want}」：{err}");
+    assert!(!run.join("systemd/user/fmsvc-ai.service").exists());
+}
+
+/// 同 `service`，另給 PATH。
+fn service_env(
+    home: &Path,
+    runtime_dir: Option<&Path>,
+    path: &str,
+    args: &[&str],
+) -> (Option<i32>, String, String) {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_foreman"));
+    c.arg("service")
+        .args(args)
+        .env("HOME", home)
+        .env("PATH", path)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env_remove("XDG_DATA_HOME");
+    match runtime_dir {
+        Some(r) => c.env("XDG_RUNTIME_DIR", r),
+        None => c.env_remove("XDG_RUNTIME_DIR"),
+    };
+    let out = c.output().unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
 }
