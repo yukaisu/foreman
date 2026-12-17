@@ -109,7 +109,7 @@ INSERT INTO "snoozes" ("job_id", "until", "on_news", "pressed_at") VALUES (3, 9,
 INSERT INTO "seen" ("job_id", "at") VALUES (3, 2);
 INSERT INTO "prs" ("job_id", "number", "url", "head", "state", "approved_head", "approved_at", "carried_head", "updated_at") VALUES (2, 233, 'https://github.com/o/p/pull/233', 'abc123', 'mergeable', 'abc123', 3, 'def456', 4);
 INSERT INTO "checks" ("job_id", "run", "place", "total", "red", "skipped", "flaky", "at") VALUES (2, 1, 'local', 12, '["t_red"]', '["t_skip"]', '["t_flaky"]', 3);
-INSERT INTO "outputs" ("job_id", "dir", "at") VALUES (2, '/work/out/2', 2);
+INSERT INTO "outputs" ("job_id", "dir", "at") VALUES (2, '/work/out/2', 1796774400000);
 INSERT INTO "accounts" ("account", "stopped_at", "stopped_until", "stopped_raw", "read_at") VALUES ('a@example.com', 2, 9, 'rejected', 2);
 INSERT INTO "account_usage" ("account", "span", "used", "resets_at") VALUES ('a@example.com', 'five_hour', 23, 9);
 INSERT INTO "alerts" ("id", "kind", "subject", "raw", "since", "cleared_at") VALUES (1, 'account', 'a@example.com', 'rejected', 2, 9);

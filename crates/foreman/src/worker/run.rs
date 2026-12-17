@@ -133,6 +133,8 @@ struct Said {
     form: FormSaid,
     /// 示意圖的指紋與長寬：同上。
     mockups: Vec<Image>,
+    /// 複製進暫存處的 `foreman-to-user/` 檔名：同上。
+    to_user: Vec<String>,
     criteria_version: Option<u32>,
     quote_first_gaps: Vec<String>,
 }
@@ -287,6 +289,8 @@ pub fn main(dir: &Path) -> u8 {
     if collector.is_some() {
         step(dir, "記完底");
     }
+    // AI 那份最上層的兩個資料夾：清掉上一格留在 `foreman-to-user/` 的、放最新一版示意圖（放不成題目就不提它）。
+    let order = before_ai(dir, &root, order);
     // 起 AI 之前讀這次用哪個帳號；讀不到照樣起（帳號欄空著），原因印在錯誤輸出。
     let account = read_account(dir, &order, launcher.as_ref());
     let said = Said {
@@ -460,9 +464,11 @@ pub fn main(dir: &Path) -> u8 {
         // 這一格要交的文字、短句、示意圖少了哪幾樣（`gave.rs`）。
         let work = order.ai.cwd.as_deref().unwrap_or(dir);
         let gave = gave::check(&order, &outcome, &form, work);
+        // 寫不進暫存處（磁碟滿、權限）：不請 AI 補，直接算沒做完（下面換掉結果）。
         // 第一輪對不上（改檔清單或抄的原文）或少交、AI 報過對話編號：接回同一段對話補正一輪（同一份回報、同一個 `Collector`、
         // 同一個起 AI 的函式）。拿掉這段 tests/worker_compare.rs、tests/worker_criteria.rs 補正那幾列會紅。
         if !round2
+            && gave.broken.is_none()
             && (check.verdict == Verdict::Gaps || !quote.is_empty() || !gave.short.is_empty())
             && let Some(id) = &session
         {
@@ -527,6 +533,13 @@ pub fn main(dir: &Path) -> u8 {
             }
             other => other,
         };
+        // 給使用者看的檔與示意圖寫不進暫存處：停下等人（磁碟滿、權限不對，再叫 AI 也一樣）。
+        let outcome = match (outcome, &gave.broken) {
+            (Outcome::Passed { .. }, Some(why)) => Outcome::Broken {
+                reason: format!("AI 交的檔放不進暫存處：{why}"),
+            },
+            (other, _) => other,
+        };
         // 還是少交：算不過（照步驟表的 `on_fail` 走；沒寫就停下等你），原因寫少了哪幾樣。排在前面兩種後面：
         // 那兩種是「交的東西對不起來」，要人看，不該再叫 AI 重寫一次。
         let outcome = match outcome {
@@ -553,8 +566,9 @@ pub fn main(dir: &Path) -> u8 {
         said.files_check = Some(check);
         said.criteria = crit;
         said.form = form;
-        if gave.short.is_empty() {
+        if gave.short.is_empty() && gave.broken.is_none() {
             said.mockups = gave.mockups;
+            said.to_user = gave.to_user;
         }
         said.criteria_version = order
             .criteria
@@ -977,6 +991,87 @@ fn run_account(mut cmd: Command, program: &str, limit: Duration) -> Result<Strin
     }
 }
 
+/// `foreman-to-user/` 上次在哪一格哪一次進格清過（`j<工作>-base/to-user.json`，只有工人讀寫）。
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct Cleared {
+    format: u32,
+    step: String,
+    entry: u32,
+}
+
+const CLEARED_FILE: &str = "to-user.json";
+
+/// 起 AI 前：
+/// - 派工單有暫存處（設了產出資料夾）時，每一次進格的第一個工人清空 `foreman-to-user/`，免得上一格的舊報告又送一次；
+///   同一次進格被重派不清（AI 已經放的還在）。認法是 `CLEARED_FILE` 記的格子與第幾次進格。
+/// - 派工單帶了最新一版示意圖：複製進 `foreman-from-user/mockups/`（先清空再放；每個工人都做，開分支換新後也補得回）。
+///   來源不在就不放、題目也不提（把派工單的 `mockup` 拿掉再組題目），步驟紀錄記一行，不擋這一格。
+///
+/// 清不掉、記不下只記一行步驟紀錄：多送一次舊檔不壞事，不為它擋 AI。
+fn before_ai(dir: &Path, root: &Path, mut order: Order) -> Order {
+    let Some(work) = order.ai.cwd.clone() else {
+        return order;
+    };
+    if order.staging.is_some()
+        && let Err(why) = clear_to_user(root, &order, &work)
+    {
+        step(dir, &format!("{} 沒清：{why}", super::TO_USER));
+    }
+    let wanted = order.brief.as_ref().and_then(|b| b.mockup.clone());
+    if let Some(m) = wanted
+        && let Err(why) = put_from_user(&work, &m.dir)
+    {
+        step(dir, &format!("第 {} 版示意圖沒放進 AI 那份：{why}", m.n));
+        if let Some(b) = &mut order.brief {
+            b.mockup = None;
+        }
+    }
+    order
+}
+
+fn clear_to_user(root: &Path, order: &Order, work: &Path) -> Result<(), String> {
+    let base = super::collect::base_dir(root, order.job);
+    let now = Cleared {
+        format: 1,
+        step: order.step_name.clone(),
+        entry: order.entry,
+    };
+    if matches!(super::message::read_json::<Cleared>(&base, CLEARED_FILE, 1), Ok(Some(c)) if c == now)
+    {
+        return Ok(());
+    }
+    crate::workspace::remove_tree(&work.join(super::TO_USER))?;
+    std::fs::create_dir_all(&base).map_err(|e| format!("建不了 {}：{e}", base.display()))?;
+    super::message::write_json(&base, CLEARED_FILE, &now)
+        .map_err(|e| format!("寫不進 {}：{e}", base.join(CLEARED_FILE).display()))
+}
+
+/// 把 `from` 底下的圖複製進 AI 那份的 `foreman-from-user/mockups/`（先清空）。`from` 不在或沒有圖回錯。
+fn put_from_user(work: &Path, from: &Path) -> Result<(), String> {
+    let top = work.join(super::FROM_USER);
+    // 本身不是真的資料夾（AI 換成捷徑或檔）：先拿掉它本身，不跟著捷徑去刪、寫 AI 那份以外的地方。
+    // 拿掉這段 tests/job_outputs.rs「foreman-from-user 是捷徑」那列會紅。
+    if std::fs::symlink_metadata(&top).is_ok_and(|m| !m.is_dir()) {
+        crate::workspace::remove_tree(&top)?;
+    }
+    let to = top.join(super::outputs::MOCKUPS);
+    crate::workspace::remove_tree(&to)?;
+    let entries = std::fs::read_dir(from).map_err(|e| format!("{} 讀不到：{e}", from.display()))?;
+    let mut n = 0;
+    std::fs::create_dir_all(&to).map_err(|e| format!("建不了 {}：{e}", to.display()))?;
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_file()) {
+            std::fs::copy(entry.path(), to.join(entry.file_name()))
+                .map_err(|e| format!("{} 複製不進去：{e}", entry.path().display()))?;
+            n += 1;
+        }
+    }
+    if n == 0 {
+        return Err(format!("{} 裡沒有圖", from.display()));
+    }
+    Ok(())
+}
+
 /// 題目＝提示詞全文，接派工單帶的那幾段（`parts.rs`）；有退回原因時後面接一段「上次被退回的原因：」逐條列；
 /// 上一次被中斷（`interrupted`）時再接一段請 AI 先看做到哪；要對改檔清單（`check_files`）時最後講清楚 files 列哪一段
 /// （跟取回比的期間一樣：這一格這一次被派到、第一次開始之前）。
@@ -1248,6 +1343,7 @@ fn deliver(
         files_check: said.files_check,
         form: Some(said.form).filter(|f| *f != FormSaid::default()),
         mockup_files: said.mockups,
+        to_user: said.to_user,
         criteria_said: said.criteria.criteria,
         criteria_check: said.criteria.check,
         criteria_version: said.criteria_version,

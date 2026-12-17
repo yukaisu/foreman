@@ -928,10 +928,21 @@ fn write_said(
         // 整版的指紋：每張的指紋照順序接起來再算一次（015 改版檔寫的算法）。
         let all: String = gave.mockups.iter().map(|m| m.sha.as_str()).collect();
         let images = serde_json::to_string(&gave.mockups).map_err(json_error)?;
+        // 圖已經放在 mockups/<n>/（巡查先放檔再記帳）：版號對不上就整筆拒絕，不記一版找不到圖的。
+        // 拿掉這個比對 tests/store_apply.rs「示意圖版號不對整筆拒絕」那列會紅。
+        let next: i64 = tx.query_row(
+            "SELECT coalesce(max(n), 0) + 1 FROM mockups WHERE job_id = ?1",
+            [job],
+            |r| r.get(0),
+        )?;
+        if let Some(n) = gave.mockup_n.filter(|n| *n != next) {
+            return Err(StoreError::Db(format!(
+                "示意圖放在第 {n} 版的位置，資料檔的下一版是第 {next} 版：不記"
+            )));
+        }
         tx.execute(
-            "INSERT INTO mockups (job_id, n, run, images, sha, at) \
-             VALUES (?1, (SELECT coalesce(max(n), 0) + 1 FROM mockups WHERE job_id = ?1), ?2, ?3, ?4, ?5)",
-            params![job, run, images, sha256(&all), now],
+            "INSERT INTO mockups (job_id, n, run, images, sha, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![job, next, run, images, sha256(&all), now],
         )?;
     }
     Ok(())

@@ -12,7 +12,7 @@
 //! - 還沒接上的那九欄整欄不放（見格式說明「可以整欄不給的」），不給空值：空值會被畫成「真的沒有」。
 
 mod extra;
-mod files;
+pub(crate) mod files;
 mod job;
 mod panel;
 mod sort;

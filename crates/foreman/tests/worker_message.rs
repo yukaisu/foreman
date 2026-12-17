@@ -59,6 +59,7 @@ fn an_order() -> Order {
         gives: Vec::new(),
         lines: Vec::new(),
         avoid: Vec::new(),
+        staging: None,
         quota_pause: false,
     }
 }
@@ -105,6 +106,7 @@ fn a_finish() -> Finish {
         compactions: 0,
         quota: None,
         mockup_files: Vec::new(),
+        to_user: Vec::new(),
     }
 }
 

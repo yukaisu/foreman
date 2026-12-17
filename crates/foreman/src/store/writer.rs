@@ -1139,6 +1139,15 @@ fn book(conn: &Connection, now: Millis, act: &LedgerAct) -> Result<bool, StoreEr
         )?,
         // 已經有值就不改、只改還沒結束的那一列；回傳「有沒有這一列」，不是「有沒有改到值」
         // （重複送同一個帳號是正常的：每次新回報都帶）。
+        // 這一筆不看每次執行那一列（`run` 不用）：一件工作一個產出資料夾。拿掉 `ON CONFLICT DO NOTHING`、改成蓋掉，
+        // tests/job_outputs.rs「記過就不變」那列會紅。
+        Ledger::OutputDir { dir } => {
+            conn.execute(
+                "INSERT INTO outputs (job_id, dir, at) VALUES (?1, ?2, ?3) ON CONFLICT (job_id) DO NOTHING",
+                params![job, dir, now],
+            )?;
+            1
+        }
         Ledger::Account { account } => conn.execute(
             "UPDATE runs SET account = coalesce(account, ?1) \
              WHERE job_id = ?2 AND run = ?3 AND ended_at IS NULL",

@@ -1,18 +1,27 @@
-//! 碰程式碼的三個背景動作，一個動作一個檔：開資料夾（`open`）、開分支（`branch`）、取回改動（`collect`）。
+//! 碰程式碼的四個背景動作，一個動作一個檔：開資料夾（`open`）、開分支（`branch`）、取回改動（`collect`）、收尾（`cleanup`）。
 //! 共用的位置、git 指令、存內容與換新 AI 那份在 `crate::workspace`。
 //!
-//! 被砍掉重來：三個都不靠流水帳，靠控制程式那份裡的東西認做到哪（資料夾在不在、`refs/foreman/` 底下的 ref）。
+//! 被砍掉重來：四個都不靠流水帳，靠控制程式那份裡的東西認做到哪（資料夾在不在、`refs/foreman/` 底下的 ref）。
 //! 每個動作開頭先刪 `.git` 底下留下的鎖檔（`workspace::git::clear_locks`），每個小步驟之間叫一次 `mark`
 //! （`tests/workspace_crash.rs` 讓第 k 個回錯、換執行編號重來，比結果跟沒被砍一樣）。
 
 pub mod branch;
+pub mod cleanup;
 pub mod collect;
 pub mod open;
 
 use super::message::{OrderWorkspace, ProgramOrder, ProgramOutcome};
 
 /// 要知道專案與兩份資料夾的動作：派工單帶 `workspace`，專案沒登記時派不出去、停下等你（`watch.rs` 的 `program_order`）。
-pub const NEEDS_WORKSPACE: &[&str] = &["open-workspace", "open-branch", "collect-changes"];
+pub const NEEDS_WORKSPACE: &[&str] = &[
+    "open-workspace",
+    "open-branch",
+    "collect-changes",
+    "cleanup",
+];
+
+/// 收尾那個動作的名字：巡查派它時不叫 `prepare_work`（見 `cleanup.rs` 檔頭）。
+pub const CLEANUP: &str = "cleanup";
 
 /// 派工單裡的專案與資料夾；沒有（組派工單時就該有，`watch.rs` 擋）回「沒做完」的原因。
 fn need(order: &ProgramOrder) -> Result<&OrderWorkspace, ProgramOutcome> {

@@ -83,6 +83,8 @@ pub struct Opts {
     pub claude_every: u64,
     /// 新首頁的埠（`--web-port`）；沒給用 `web::DEFAULT_PORT`，0 是隨便挑一個空的。
     pub web_port: Option<u16>,
+    /// 放產出資料夾的上層（`--outputs`）；沒給放資料檔旁邊（`outputs_dir`）。
+    pub outputs: Option<PathBuf>,
 }
 
 /// AI 格子交給誰做。預設是假 AI：現有測試與砍不壞的驗收都靠它；真的工作開始時再改預設。
@@ -120,7 +122,7 @@ enum Launch {
 pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
     let (mut ledger, mut tables, mut db, mut every, mut ai, mut prepend, mut claude_every) =
         (None, None, None, None, None, None, None);
-    let mut web_port = None;
+    let (mut web_port, mut outputs) = (None, None);
     let mut errors = Vec::new();
     let mut it = args.iter().peekable();
     while let Some(flag) = it.next() {
@@ -134,6 +136,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
             "--ai-path-prepend" => &mut prepend,
             "--claude-every" => &mut claude_every,
             "--web-port" => &mut web_port,
+            "--outputs" => &mut outputs,
             other => {
                 errors.push(format!("不認得的參數：{other}"));
                 continue;
@@ -215,6 +218,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
                 prepend: prepend.map(PathBuf::from),
                 claude_every,
                 web_port,
+                outputs: outputs.map(PathBuf::from),
             })
         }
         _ => Err(errors),
@@ -298,6 +302,13 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     };
     let runs = runs_dir(&db);
     let work = work_dir(&db);
+    let outputs = match outputs_dir(&db, opts.outputs.as_deref()) {
+        Ok(o) => o,
+        Err(why) => {
+            eprintln!("{why}");
+            return exit::BAD_INPUT;
+        }
+    };
     // 拿到寫入權（同一份資料檔只有這一支）之後才刪舊版：開場那一刻另一支控制程式可能正用著要刪的那份。
     if let Launch::Claude { pinned, .. } = &launch {
         for l in claude_keeper::keep_two(&Paths::for_db(&db), &pinned.using.version) {
@@ -320,7 +331,12 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         }
         _ => Gate::new(true),
     };
-    let watcher = match watcher(&db, &runs, &work, &writer, &launch, slot.as_ref(), &gate) {
+    let dirs = Dirs {
+        runs: &runs,
+        work: &work,
+        outputs: &outputs,
+    };
+    let watcher = match watcher(&db, &dirs, &writer, &launch, slot.as_ref(), &gate) {
         Ok(w) => w,
         Err(why) => {
             eprintln!("{why}");
@@ -497,6 +513,47 @@ pub fn work_dir(db: &Path) -> PathBuf {
     db.with_file_name(name)
 }
 
+/// 放產出資料夾的上層：`--outputs` 給的（相對路徑照現在的資料夾轉成絕對路徑：資料檔裡只收絕對路徑），
+/// 沒給放資料檔旁邊的 `<資料檔名>-outputs/`（跟 `runs_dir` 同一個拼法；試跑與測試用，不寫到 `~/workspace/`）。
+pub fn outputs_dir(db: &Path, given: Option<&Path>) -> Result<PathBuf, String> {
+    match given {
+        Some(p) => std::path::absolute(p)
+            .map_err(|e| format!("算不出 --outputs {} 的完整路徑：{e}", p.display())),
+        None => {
+            let mut name = db.file_name().unwrap_or_default().to_os_string();
+            name.push("-outputs");
+            Ok(db.with_file_name(name))
+        }
+    }
+}
+
+/// 產出資料夾起來時先試寫一次：建資料夾、寫一個檔、給它建一個硬連結再都刪掉。設定錯了（權限、唯讀的磁碟）重起也一樣錯，
+/// 所以以「參數或檔案錯了」結束，裝成服務時系統不重起。拿掉這段 tests/cli_run.rs 產出資料夾寫不進去那列會紅。
+fn try_write(outputs: &Path) -> Result<(), String> {
+    let fail = |e: std::io::Error| format!("產出資料夾 {} 寫不進去：{e}", outputs.display());
+    if outputs.to_str().is_none() {
+        return Err(format!(
+            "產出資料夾的路徑不是 UTF-8，資料檔記不下：{}",
+            outputs.display()
+        ));
+    }
+    std::fs::create_dir_all(outputs).map_err(fail)?;
+    let probe = outputs.join(format!(".foreman-write-test-{}", std::process::id()));
+    std::fs::write(&probe, b"").map_err(fail)?;
+    // 產出靠硬連結放進去（`worker/outputs.rs`）：不支援硬連結的磁碟（exFAT、部分網路磁碟）起來就擋，
+    // 不要等到每一格放不進去才停。
+    let linked = outputs.join(format!(".foreman-link-test-{}", std::process::id()));
+    let link = std::fs::hard_link(&probe, &linked);
+    let _ = std::fs::remove_file(&linked);
+    std::fs::remove_file(&probe).map_err(fail)?;
+    link.map_err(|e| {
+        format!(
+            "產出資料夾 {} 不能建硬連結（產出靠它放進去）：{e}；換一個在本機一般磁碟上的位置",
+            outputs.display()
+        )
+    })
+}
+
 /// `--ai` 解成要起的 AI。`claude` 照 `path`（`foreman run` 自己的 PATH）逐個資料夾找叫 `claude`、可以執行的一般檔
 /// （相對路徑與空的那幾項跳過：系統起的工人在另一個資料夾，相對路徑對不上），
 /// 回第一個的絕對路徑；不解開捷徑：`~/.local/bin/claude` 是指到版本資料夾的捷徑，升版後捷徑會換，照捷徑起才跟得上。
@@ -670,17 +727,28 @@ fn is_program(file: &Path) -> bool {
     std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
+/// 資料檔旁邊那幾個資料夾：每次執行的、AI 的、放產出的上層。
+struct Dirs<'a> {
+    runs: &'a Path,
+    work: &'a Path,
+    outputs: &'a Path,
+}
+
 /// 看著工人的那一塊：工人與假 AI 都是這支程式自己（給絕對路徑，系統起的工人拿不到呼叫者的 PATH）。
 /// 派工單是 JSON，AI 的資料夾路徑不是 UTF-8 寫不進去：啟動時就驗。
 fn watcher(
     db: &Path,
-    runs: &Path,
-    work: &Path,
+    dirs: &Dirs,
     writer: &Writer,
     ai: &Launch,
     slot: Option<&AiProgram>,
     gate: &Gate,
 ) -> Result<Watcher<Systemd>, String> {
+    let Dirs {
+        runs,
+        work,
+        outputs,
+    } = *dirs;
     // 先驗再建：驗不過時不留下建了一半的資料夾。拿掉這個檢查 tests/cli_run.rs 非 UTF-8 那列會紅。
     if work.to_str().is_none() {
         return Err(format!(
@@ -692,6 +760,7 @@ fn watcher(
         .map_err(|e| format!("建不了每次執行的資料夾 {}：{e}", runs.display()))?;
     std::fs::create_dir_all(work)
         .map_err(|e| format!("建不了 AI 的資料夾 {}：{e}", work.display()))?;
+    try_write(outputs)?;
     let exe = std::env::current_exe().map_err(|e| format!("找不到這支程式自己在哪：{e}"))?;
     let exe_text = exe
         .to_str()
@@ -708,6 +777,7 @@ fn watcher(
         vec![exe.into_os_string(), "worker".into()],
         vec![exe_text, "fake-ai".to_string()],
     );
+    config.outputs_root = Some(outputs.to_path_buf());
     if let Launch::Claude { pinned, setup, .. } = ai {
         let path = &pinned.using.path;
         let program = path.to_str().ok_or_else(|| {

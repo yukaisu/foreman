@@ -158,6 +158,7 @@ fn parse_reads_flags_and_reports_every_mistake() {
             name: "foreman".to_string(),
             runtime: false,
             web_port: None,
+            outputs: None,
         })
     );
     assert_eq!(
@@ -616,6 +617,7 @@ impl Scratch {
         let places = Places {
             runtime: Some(dir.join("run/systemd/user")),
             config: Some(dir.join("config/systemd/user")),
+            home: Some(dir.join("home")),
         };
         let opts = Opts {
             ledger: dir.join("outside.log"),
@@ -626,6 +628,7 @@ impl Scratch {
             prepend: None,
             claude_every: foreman::claude_keeper::EVERY_MS,
             web_port: None,
+            outputs: None,
         };
         Scratch { dir, places, opts }
     }
@@ -874,4 +877,48 @@ fn exit_code_203_says_the_program_could_not_run() {
         watch(&sys, "x.service"),
         Err("控制程式起來後馬上結束了，結束碼 203（執行檔不在或不能執行）".to_string())
     );
+}
+
+/// 產出放哪寫進服務檔：給了 `--outputs` 照給的（轉成完整路徑），沒給放家目錄底下的 `workspace/foreman-outputs`。
+#[test]
+fn the_outputs_folder_goes_into_the_unit_and_defaults_under_home() {
+    let u = Unit {
+        outputs: Some("/srv/產出 夾".to_string()),
+        ..Unit::new(
+            Path::new("/opt/bin/foreman"),
+            Path::new("/srv/f/outside.log"),
+            Path::new("/srv/f/tables"),
+            Path::new("/srv/f/foreman.db"),
+        )
+        .unwrap()
+    };
+    let text = unit_text(&u);
+    assert!(
+        text.lines().any(|l| l.starts_with("ExecStart=")
+            && l.ends_with(r#" --db "/srv/f/foreman.db" --outputs "/srv/產出 夾""#)),
+        "{text}"
+    );
+    let running = "UnitFileState=enabled-runtime ActiveState=active SubState=running ExecMainCode=0 ExecMainStatus=0 NRestarts=0";
+    // 沒給：家目錄底下。
+    let s = Scratch::new("outputs-default");
+    let sys = fake(&s.dir, "systemctl", "__none__", running);
+    assert_eq!(s.install(&sys), exit::OK);
+    let want = s.dir.join("home/workspace/foreman-outputs");
+    let text = std::fs::read_to_string(s.file()).unwrap();
+    assert!(
+        text.contains(&format!(r#" --outputs "{}""#, want.display())),
+        "{text}"
+    );
+    // 給了：照給的。
+    let mut s = Scratch::new("outputs-given");
+    let given = s.dir.join("別處");
+    s.opts.outputs = Some(given.clone());
+    let sys = fake(&s.dir, "systemctl", "__none__", running);
+    assert_eq!(s.install(&sys), exit::OK);
+    let text = std::fs::read_to_string(s.file()).unwrap();
+    assert!(
+        text.contains(&format!(r#" --outputs "{}""#, given.display())),
+        "{text}"
+    );
+    assert!(!text.contains("foreman-outputs"), "{text}");
 }
