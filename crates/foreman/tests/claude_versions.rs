@@ -447,6 +447,29 @@ fn second_lock_is_busy_even_in_the_same_program() {
     let _again = take_lock_retrying(&paths);
 }
 
+/// 放掉鎖的那一刻，同一支程式正在起別的子程序也不影響：下一個人馬上拿得到，不必重試。
+/// 四條執行緒一直起子程序，讓「剛分出來、手上還有鎖檔」的瞬間一直存在；放鎖改回只靠關檔，這支會紅。
+#[test]
+fn released_lock_is_free_even_while_children_are_starting() {
+    let dir = temp_dir("cv-lock-fork");
+    let paths = Paths::for_db(&dir.join("foreman.db"));
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let relaxed = std::sync::atomic::Ordering::Relaxed;
+    let busy = std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                while !stop.load(relaxed) {
+                    std::process::Command::new("/bin/true").status().unwrap();
+                }
+            });
+        }
+        let busy = (0..500).filter(|_| take_lock(&paths).is_err()).count();
+        stop.store(true, relaxed);
+        busy
+    });
+    assert_eq!(busy, 0, "500 次裡有 {busy} 次拿不到剛放掉的鎖");
+}
+
 // ---- 複製與保留 ----
 
 fn script(dir: &Path, name: &str, body: &str) -> PathBuf {

@@ -499,7 +499,16 @@ impl std::fmt::Display for LockError {
 
 /// 拿著的鎖：丟掉時放掉。寫紀錄、複製、刪資料夾的函式都收它，沒拿鎖就叫不了。
 #[derive(Debug)]
-pub struct Held(#[allow(dead_code)] File);
+pub struct Held(File);
+
+/// 明確解鎖，不只靠關檔：同一支程式剛分出來、還沒換成別的程式的子程序手上也有這個檔，
+/// 只關自己這邊的話，那一瞬間鎖還在，緊接著來拿的會被說「另一個驗的正在跑」。解鎖是對同一次開檔的全部一起放。
+/// 解鎖失敗不理：接著關檔，跟以前一樣最晚等那個子程序換掉就放。
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
 
 /// 拿檔案鎖（跟 `store/writer.rs`、`cmd_selfcheck.rs` 同一種）：拿到的鎖丟掉時放掉；程式被砍時系統放掉。
 /// 同一支程式裡開兩次也互擋（各自開檔，鎖掛在開的那一個上）。資料夾不在會先建。
