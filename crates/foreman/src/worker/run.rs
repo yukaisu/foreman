@@ -1231,7 +1231,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// 現在幾點（從 1970 起算的毫秒，跟資料檔同一種）。系統時鐘早於 1970 時回 0。
-pub(super) fn now_ms() -> Millis {
+pub fn now_ms() -> Millis {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| {
         Millis::try_from(d.as_millis()).unwrap_or(Millis::MAX)
     })

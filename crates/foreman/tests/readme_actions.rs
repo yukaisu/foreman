@@ -5,13 +5,15 @@
 //!
 //! 邊界：讀 README 的表，第一欄每個反引號包住的名字都算（一格可以有好幾個）；「（還沒有）」開頭的列不算動作名。
 //! 第二支拿寫在這裡的樣本驗比對認得出少寫、多寫、寫兩次。
+//! 第三支：名單說做好了（`ready`）的動作，一定接在巡查裡當場做的分派表（`PROGRAMS`）或背景做的那份（`BACKGROUND`），
+//! 而且接在哪一份跟名單的 `background` 一致；沒做好的兩份都不能有。
 //! 保護不到：表裡「被砍重來怎麼辦」寫得對不對（靠審查）；「（還沒有）」那幾列的擋不擋。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod web_common;
 
-use foreman::engine::program::PROGRAMS;
-use foreman_core::actions::{ACTIONS, CURRENT_STAGE};
+use foreman::engine::program::{BACKGROUND, PROGRAMS};
+use foreman_core::actions::ACTIONS;
 use web_common::{repo, section, table, ticked};
 
 const HEADER: &str = "| 動作 | 做什麼 | 被砍重來怎麼辦 | 換版退回時擋不擋 |";
@@ -90,23 +92,38 @@ fn checker_catches_missing_extra_and_twice() {
 }
 
 /// 分派表（`engine/program`）跟名單對得上：名單說做好了的動作都接上了（`upgrade-` 開頭的在巡查那邊先分走），
-/// 分派表裡的名單上都有、沒有重複。漏接的動作跑到那一格才會停下說「還沒有程式」，這裡先紅。
+/// 接在巡查當場做的 `PROGRAMS` 還是背景做的 `BACKGROUND` 跟名單的 `background` 一致；
+/// 分派表裡的名單上都有、沒有重複、沒做好的不能接。漏接的動作跑到那一格才會停下說「還沒有程式」，這裡先紅。
 #[test]
 fn programs_match_the_list() {
-    let wired: Vec<&str> = PROGRAMS.iter().map(|(name, _)| *name).collect();
-    let done: Vec<&str> = ACTIONS
-        .iter()
-        .filter(|a| a.stage <= CURRENT_STAGE && !a.name.starts_with("upgrade-"))
-        .map(|a| a.name)
-        .collect();
-    for name in &done {
-        assert!(wired.contains(name), "名單說 {name} 做好了，分派表沒有它");
-    }
-    for (i, name) in wired.iter().enumerate() {
-        assert!(
-            ACTIONS.iter().any(|a| a.name == *name),
-            "分派表的 {name} 不在名單上"
+    let here: Vec<&str> = PROGRAMS.iter().map(|(name, _)| *name).collect();
+    let behind: Vec<&str> = BACKGROUND.iter().map(|(name, _)| *name).collect();
+    for a in ACTIONS {
+        if a.name.starts_with("upgrade-") {
+            continue;
+        }
+        let (want, other) = if a.background {
+            (&behind, &here)
+        } else {
+            (&here, &behind)
+        };
+        assert_eq!(
+            want.contains(&a.name),
+            a.ready,
+            "名單說 {} ready={}、background={}，分派表對不上",
+            a.name,
+            a.ready,
+            a.background
         );
-        assert!(!wired[..i].contains(name), "分派表把 {name} 寫了兩次");
+        assert!(!other.contains(&a.name), "{} 接錯了分派表", a.name);
+    }
+    for list in [&here, &behind] {
+        for (i, name) in list.iter().enumerate() {
+            assert!(
+                ACTIONS.iter().any(|a| a.name == *name),
+                "分派表的 {name} 不在名單上"
+            );
+            assert!(!list[..i].contains(name), "分派表把 {name} 寫了兩次");
+        }
     }
 }

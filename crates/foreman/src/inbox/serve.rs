@@ -206,6 +206,7 @@ fn serve_one(stream: UnixStream, h: &Handle) {
             format!("照做了（{} 取消試用表第 {} 版）", d.name, d.dropped),
             wire::line(&Reply::Ok(d)),
         ),
+        Ok(Answer::Project(name)) => (format!("照做了（專案 {name}）"), wire::line(&Reply::Ok(()))),
         Err(e) => (format!("沒照做：{e}"), wire::line(&Reply::<()>::Err(e))),
     };
     say(&format!("指令：{what} → {said}"));
@@ -242,6 +243,8 @@ enum Answer {
     Applied(Box<Applied>),
     Published(Published),
     Dropped(Dropped),
+    /// 登記好的專案名。
+    Project(String),
 }
 
 /// 通道的要求轉成寫入的唯一一處。身分一律寫成指令：通道的格式裡沒有「是誰」，由這裡填。
@@ -252,6 +255,10 @@ fn to_store(ask: Ask, h: &Handle) -> Result<Answer, StoreError> {
         Ask::OpenJob(new) => return h.open_job(new.by(By::Cli)).map(Answer::Opened),
         Ask::PublishTable(p) => return h.publish_table(p, By::Cli).map(Answer::Published),
         Ask::DropTrial(d) => return h.drop_trial(d, By::Cli).map(Answer::Dropped),
+        Ask::SetProject(p) => {
+            let name = p.name.clone();
+            return h.set_project(p, By::Cli).map(|()| Answer::Project(name));
+        }
         Ask::Move { job, mv, seen } => h.move_job(MoveAct {
             job,
             mv,

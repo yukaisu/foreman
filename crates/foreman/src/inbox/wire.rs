@@ -10,7 +10,7 @@
 //! `refused` 的值是一句字串）永遠不改**：新版指令要讀得懂舊控制程式回的「不收」。
 //!
 //! `Ask` 與回覆用到的任何型別（`StoreError`、`Applied`、`Move`、`Edit`、`Shelf`、`Opening`、`Words`、`Brief`、
-//! `Job`、`Refusal`、`ThawError`、`Problem`、`ProblemCode`、`Snapshot`、`Value`、`Place`、`Publish`、
+//! `Job`、`Refusal`、`ThawError`、`Problem`、`ProblemCode`、`Snapshot`、`Value`、`Place`、`Publish`、`Project`、
 //! `Published`、`PublishOutcome`、`UpgradeOpening`、`NoUpgrade`、`DropTrial`、`Dropped`、`TableRefusal`、
 //! `SwitchHow`）JSON 長相一改，`FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
 //!
@@ -22,8 +22,8 @@
 
 use crate::store::schema;
 use crate::store::{
-    Brief, DropTrial, Edit, JobId, Millis, Move, NewJob, Opening, Publish, StoreError, SwitchHow,
-    Words,
+    Brief, DropTrial, Edit, JobId, Millis, Move, NewJob, Opening, Project, Publish, StoreError,
+    SwitchHow, Words,
 };
 use foreman_core::snapshot::Snapshot;
 use foreman_core::table::Value;
@@ -38,7 +38,8 @@ use std::collections::BTreeMap;
 /// 6：多了改版工作選做法、換回兩種要求，`StoreError` 多 `UpgradeRefused`。
 /// 7：`ProblemCode` 多 `ReadsInvalid`、`PickInvalid`（步驟表格式 4）。
 /// 8：開工作多 `brief`（目標、說明、風險的理由），`StoreError` 多 `NoRiskWhy`、`ProblemCode` 多 `CheckWordsInvalid`。
-pub const FORMAT: u32 = 8;
+/// 9：多了登記專案的要求（`Project`）。
+pub const FORMAT: u32 = 9;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -163,13 +164,15 @@ pub enum Ask {
         why: String,
         seen: i64,
     },
+    /// 登記專案：不動工作，沒有版本號可比。
+    SetProject(Project),
 }
 
 impl Ask {
     /// 要動哪件；開工作、發布步驟表、取消試用是 `None`。
     pub fn job(&self) -> Option<JobId> {
         match self {
-            Ask::OpenJob(_) | Ask::PublishTable(_) | Ask::DropTrial(_) => None,
+            Ask::OpenJob(_) | Ask::PublishTable(_) | Ask::DropTrial(_) | Ask::SetProject(_) => None,
             Ask::Move { job, .. }
             | Ask::Approve { job, .. }
             | Ask::Reject { job, .. }
@@ -209,6 +212,7 @@ impl Ask {
             Ask::PickUpgrade { .. } => "改版選做法",
             Ask::UndoUpgrade { .. } => "改版換回",
             Ask::SetCriteria { .. } => "改完成條件",
+            Ask::SetProject(_) => "登記專案",
         }
     }
 }

@@ -188,9 +188,16 @@ fn every_ask() -> Vec<Ask> {
             why: words("不用補看"),
             seen: 5,
         },
+        Ask::SetProject(foreman::store::Project {
+            name: "demo".to_string(),
+            path: "/work/demo".to_string(),
+            remote: Some("https://github.com/o/demo".to_string()),
+            branch: "main".to_string(),
+            checks: None,
+        }),
     ];
     // 每種都要在上面：多一種這裡編不過。
-    let mut seen = [false; 19];
+    let mut seen = [false; 20];
     for a in &asks {
         let i = match a {
             Ask::OpenJob(_) => 0,
@@ -218,6 +225,7 @@ fn every_ask() -> Vec<Ask> {
             Ask::SetCriteria { .. } => 16,
             Ask::PickUpgrade { .. } => 17,
             Ask::UndoUpgrade { .. } => 18,
+            Ask::SetProject(_) => 19,
         };
         seen[i] = true;
     }

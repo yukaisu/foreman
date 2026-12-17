@@ -234,6 +234,23 @@ pub struct DropTrial {
     pub why: Words,
 }
 
+/// 登記的專案：工作的 `project` 那個字查到 repo 在哪（`projects` 表一列）。由 `foreman project set` 寫，
+/// 查不到 repo 在哪的工作走到開資料夾那一格會停下。路徑、腳本的對不對由指令那一側查（`cmd_project.rs`），
+/// 資料檔只擋空的與相對路徑（表的 CHECK）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Project {
+    pub name: String,
+    /// repo 最上層的絕對路徑。
+    pub path: String,
+    /// 遠端網址；只留本機的是空的。
+    pub remote: Option<String>,
+    /// 主分支。
+    pub branch: String,
+    /// 檢查腳本，相對於 repo；空的用步驟表那份。
+    pub checks: Option<String>,
+}
+
 /// 發布的結果。`version` 是這份內容的號碼（每個表名自己從 1 起編）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

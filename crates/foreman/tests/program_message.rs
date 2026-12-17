@@ -1,14 +1,14 @@
 //! 程式格子放到背景做時的兩種訊息（派工單、結果）：寫進檔的長相固定、讀回來一樣；
 //! 多一個不認得的欄位照樣讀，格式號不認得、內容壞掉說得出原因；檔不在不算錯。
 //!
-//! 邊界：真的在暫存資料夾寫檔、讀檔。現在還沒有程式用這兩種訊息，長相先釘住。
-//! 保護不到：起背景程式、看期限、重開後接回（還沒做）。
+//! 邊界：真的在暫存資料夾寫檔、讀檔。
+//! 保護不到：起背景程式、看期限、重開後接回（`program_background.rs`、`watch_tick.rs` 守）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
 
 use foreman::engine::program::message::{
-    ORDER_FILE, OrderScript, ProgramFinish, ProgramOrder, ProgramOutcome, RESULT_FILE, read_finish,
+    ORDER_FILE, OrderScript, OrderWorkspace, ProgramFinish, ProgramOrder, ProgramOutcome, RESULT_FILE, read_finish,
     read_order, write_finish, write_order,
 };
 use foreman::worker::message::{
@@ -16,11 +16,13 @@ use foreman::worker::message::{
 };
 use foreman_core::check_report::CheckReport;
 use foreman_core::table::Value;
+use foreman::store::Project;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use store_common::temp_dir;
 
 /// 每個欄位都有值的派工單，與它寫進檔的樣子。
-const ORDER: &str = r##"{"format":1,"job":7,"run":3,"step_name":"checks","entry":2,"key":"7:checks:2","action":"run-checks","script":{"path":"checks/run.sh","text":"#!/bin/sh"},"checks":["web"],"only":["a b"],"started_at":1000,"deadline":2000}"##;
+const ORDER: &str = r##"{"format":1,"job":7,"run":3,"step_name":"checks","entry":2,"key":"7:checks:2","action":"run-checks","script":{"path":"checks/run.sh","text":"#!/bin/sh"},"checks":["web"],"only":["a b"],"started_at":1000,"deadline":2000,"sets":["changed_lines"],"beat_every_ms":10000,"workspace":{"project":{"name":"demo","path":"/work/demo","remote":"https://github.com/o/demo","branch":"main","checks":"scripts/check.sh"},"ai":"/d/foreman.db-work/j7","control":"/d/foreman.db-repos/j7","title":"改一段"}}"##;
 /// 只有必填的。
 const ORDER_SHORT: &str = r#"{"format":1,"job":7,"run":3,"step_name":"pr","entry":1,"key":"7:pr:1","action":"open-pr","started_at":1000}"#;
 
@@ -41,6 +43,20 @@ fn order() -> ProgramOrder {
         only: vec!["a b".to_string()],
         started_at: 1000,
         deadline: Some(2000),
+        sets: vec!["changed_lines".to_string()],
+        beat_every_ms: Some(10_000),
+        workspace: Some(OrderWorkspace {
+            project: Project {
+                name: "demo".to_string(),
+                path: "/work/demo".to_string(),
+                remote: Some("https://github.com/o/demo".to_string()),
+                branch: "main".to_string(),
+                checks: Some("scripts/check.sh".to_string()),
+            },
+            ai: PathBuf::from("/d/foreman.db-work/j7"),
+            control: PathBuf::from("/d/foreman.db-repos/j7"),
+            title: "改一段".to_string(),
+        }),
     }
 }
 
@@ -54,6 +70,9 @@ fn short() -> ProgramOrder {
         checks: Vec::new(),
         only: Vec::new(),
         deadline: None,
+        sets: Vec::new(),
+        beat_every_ms: None,
+        workspace: None,
         ..order()
     }
 }

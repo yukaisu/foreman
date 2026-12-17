@@ -53,6 +53,10 @@ pub const USAGE: &str = "用法：
   foreman upgrade undo <改版工作編號> <工作編號> --seen <那件的版本號> --why <原因>
                                       把這次改版換過的那件換回舊版、回到換之前停的那格；AI 在跑就先叫停
   foreman job list                    全部工作一件一行：去處、停在哪、專案、標題、版本號
+  foreman project set <專案> --path <repo> [--branch <主分支>] [--remote <網址> | --local] [--checks <腳本>]
+                                      告訴控制程式這個專案的 repo 在哪（每個專案一次；同名的換掉）。沒給的從 repo 讀：
+                                      主分支看 origin/HEAD，遠端看 origin；--local 表示不用遠端。工人起的 AI 下這個指令不收
+  foreman project list                每個登記的專案一行：repo、主分支、遠端、檢查腳本
   foreman run --ledger <流水帳> --tables <步驟表資料夾> [--db <資料檔>] [--every <毫秒>] [--ai fake|claude]
               [--ai-path-prepend <資料夾>] [--claude-every <毫秒>]
                                       在前景每秒巡一輪，有做事才印一行；Ctrl-C 做完這一輪就停
@@ -70,9 +74,10 @@ pub const USAGE: &str = "用法：
                                       拿這一版 Claude Code 在這台機器跑固定的幾項檢查，過了控制程式才會用它
                                       （每項約一兩次最便宜模型的額度；0 過、1 沒過、75 沒驗成或另一個驗正在跑）
   foreman worker <執行資料夾>          照資料夾裡的派工單叫 AI 做一格，結果寫回同一個資料夾
+  foreman program <執行資料夾>         照資料夾裡的派工單在背景做一格程式動作，結果寫回同一個資料夾
   foreman fake-ai [--record <檔>]      測試用的假 AI：照輸入裡 fake: 開頭的行演，可另記起落紀錄
   foreman --version
-job 與 upgrade 底下的指令、table publish／drop-trial／list／diff、run 與 selfcheck 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
+job、upgrade、project 底下的指令、table publish／drop-trial／list／diff、run 與 selfcheck 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
 沒設 XDG_DATA_HOME 用 ~/.local/share/foreman/foreman.db";
 
 // 子指令還很少，參數自己讀，不為了它加一個套件；指令變多時再換。
@@ -100,7 +105,9 @@ pub fn main(raw: Vec<OsString>) -> u8 {
         ["service", ..] => crate::cmd_service::main(&raw[1..], USAGE),
         ["selfcheck", ..] => crate::cmd_selfcheck::main(&raw[1..], USAGE),
         ["claude-check", ..] => crate::cmd_claude_check::main(&raw[1..], USAGE),
+        ["project", ..] => crate::cmd_project::main(&raw[1..], USAGE),
         ["worker", _] => crate::worker::run::main(raw[1].as_ref()),
+        ["program", _] => crate::cmd_program::main(raw[1].as_ref()),
         ["fake-ai", ..] => crate::worker::fake_ai::main(&raw[1..]),
         _ => {
             eprintln!("{USAGE}");

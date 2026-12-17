@@ -1,0 +1,311 @@
+//! 整支程式叫 git 的唯一出口（`tests/only_one_place_runs_git.rs` 守：`Command::new("git")` 只准在這個檔）。
+//! 三個入口，各管一種要碰的東西：
+//!
+//! - `Git::local`：會碰到 AI 那份的、只在本機動的都走它。不讀使用者與系統的 git 設定、先拿掉環境裡所有 `GIT_` 開頭的變數，
+//!   固定關掉 hooks、fsmonitor、自動整理、簽章：AI 在自己那份 `.git/config` 設的東西不會被執行（12-17 實測 fsmonitor、filter），
+//!   使用者全域設的提交、推送檢查也不會在控制程式那份跑。`core.fsync=committed`：提交的內容等磁碟，停電後不會只剩半份。
+//! - `Git::remote`：fetch、ls-remote 這類連外的。留使用者的全域設定（要用 gh 的登入小幫手），照樣關掉 hooks；
+//!   失敗隔 5 秒、20 秒再試，共三次（分不出斷線還是沒權限：git 都回 128，不讀錯誤文字；兩種都只是讀、重做無妨）。
+//!   它的工作資料夾一律是控制程式那份，不碰 AI 那份。
+//! - `Git::user`：讀使用者 repo 的東西（設定、最上層在哪、有沒有某條分支、遠端的主分支）。只准讀：
+//!   開頭的子指令不在 `USER_READS` 裡就不跑。留全域設定，讀到的跟使用者自己下指令看到的一樣。
+//!
+//! 路徑一律用 `-z` 讀、用 `--literal-pathspecs` 加 `--pathspec-from-file=- --pathspec-file-nul` 送（`Cmd::paths`），
+//! 不經過 shell：檔名裡的 `[`、`*`、開頭的 `:` 都當普通字。
+//!
+//! 鎖檔：git 寫到一半被強制砍會在 `.git` 底下留 `*.lock`，之後每個 git 指令都回 128。`clear_locks` 只收控制程式那份的路徑，
+//! 每個動作開頭叫一次；安全是因為同一件工作同時最多一個工人（`watch.rs` 的 `start_worker` 守），沒有別的 git 在用這一份。
+
+use std::ffi::{OsStr, OsString};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+/// 本機 git 固定帶的設定（`-c`）。
+const LOCAL_CONFIG: &[&str] = &[
+    "core.hooksPath=/dev/null",
+    "core.fsmonitor=false",
+    "diff.ignoreSubmodules=all",
+    "gc.auto=0",
+    "maintenance.auto=false",
+    "commit.gpgsign=false",
+    "tag.gpgsign=false",
+    "core.fsync=committed",
+    "core.quotePath=false",
+    "advice.detachedHead=false",
+    "init.defaultBranch=main",
+];
+
+/// 連外的 git 固定帶的設定。`http.lowSpeed*`：一分鐘每秒不到 1 KB 就當斷了，不無限等。
+const REMOTE_CONFIG: &[&str] = &[
+    "core.hooksPath=/dev/null",
+    "gc.auto=0",
+    "maintenance.auto=false",
+    "http.lowSpeedLimit=1000",
+    "http.lowSpeedTime=60",
+];
+
+/// `Git::user` 准跑的子指令（只讀）。
+const USER_READS: &[&str] = &["config", "rev-parse", "symbolic-ref", "ls-remote"];
+
+/// 連外失敗後隔多久再試（共試 `RETRY_WAITS.len() + 1` 次）。
+const RETRY_WAITS: &[Duration] = &[Duration::from_secs(5), Duration::from_secs(20)];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Local,
+    Remote,
+    User,
+}
+
+/// 一個還沒跑的 git 指令。
+pub struct Cmd {
+    kind: Kind,
+    cwd: PathBuf,
+    args: Vec<OsString>,
+    env: Vec<(OsString, OsString)>,
+    input: Option<Vec<u8>>,
+}
+
+/// 跑完的結果：結束碼與標準輸出（標準錯誤併進錯誤訊息）。
+#[derive(Debug, Clone)]
+pub struct Out {
+    pub code: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+}
+
+impl Out {
+    /// 標準輸出去掉結尾換行，當成一行文字。
+    pub fn line(&self) -> String {
+        String::from_utf8_lossy(&self.stdout).trim_end().to_string()
+    }
+
+    /// 標準輸出用 NUL 分開的每一段（`-z` 的輸出），去掉空的。
+    pub fn nul_split(&self) -> Vec<Vec<u8>> {
+        self.stdout
+            .split(|b| *b == 0)
+            .filter(|s| !s.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect()
+    }
+}
+
+/// 入口（見檔頭）。
+pub struct Git;
+
+impl Git {
+    /// 本機、會碰到 AI 那份的指令；`cwd` 是要在哪個資料夾跑。
+    pub fn local(cwd: &Path) -> Cmd {
+        Cmd::new(Kind::Local, cwd)
+    }
+
+    /// 連外的指令；`control` 是控制程式那份。
+    pub fn remote(control: &Path) -> Cmd {
+        Cmd::new(Kind::Remote, control)
+    }
+
+    /// 讀使用者 repo 的指令（只准 `USER_READS` 裡的子指令）。
+    pub fn user(repo: &Path) -> Cmd {
+        Cmd::new(Kind::User, repo)
+    }
+}
+
+impl Cmd {
+    fn new(kind: Kind, cwd: &Path) -> Cmd {
+        Cmd {
+            kind,
+            cwd: cwd.to_path_buf(),
+            args: Vec::new(),
+            env: Vec::new(),
+            input: None,
+        }
+    }
+
+    pub fn arg(mut self, a: impl AsRef<OsStr>) -> Cmd {
+        self.args.push(a.as_ref().to_os_string());
+        self
+    }
+
+    pub fn args<I, S>(mut self, args: I) -> Cmd
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        for a in args {
+            self.args.push(a.as_ref().to_os_string());
+        }
+        self
+    }
+
+    /// 用控制程式那份的 git 資料、看另一個資料夾的檔（`--git-dir`、`--work-tree`），另用一份暫存的清單檔（`GIT_INDEX_FILE`），
+    /// 不動控制程式那份自己的清單。要放在子指令之前叫。
+    pub fn over(mut self, git_dir: &Path, work_tree: &Path, index: &Path) -> Cmd {
+        let mut g = OsString::from("--git-dir=");
+        g.push(git_dir);
+        let mut w = OsString::from("--work-tree=");
+        w.push(work_tree);
+        self.args.insert(0, w);
+        self.args.insert(0, g);
+        self.env
+            .push(("GIT_INDEX_FILE".into(), index.as_os_str().to_os_string()));
+        self
+    }
+
+    /// 路徑清單從標準輸入送（NUL 分開、照字面），加在指令最後。
+    pub fn paths(mut self, paths: &[Vec<u8>]) -> Cmd {
+        self.args.push("--pathspec-from-file=-".into());
+        self.args.push("--pathspec-file-nul".into());
+        let mut input = Vec::new();
+        for p in paths {
+            input.extend_from_slice(p);
+            input.push(0);
+        }
+        self.input = Some(input);
+        self
+    }
+
+    /// 送進標準輸入的內容。
+    pub fn input(mut self, bytes: Vec<u8>) -> Cmd {
+        self.input = Some(bytes);
+        self
+    }
+
+    /// 跑，結束碼不是 0 也回 `Ok`（呼叫的一方自己看）。起不來回錯。連外的失敗照檔頭重試。
+    pub fn output(self) -> Result<Out, String> {
+        if self.kind == Kind::User {
+            let first = self.args.first().and_then(|a| a.to_str()).unwrap_or("");
+            if !USER_READS.contains(&first) {
+                return Err(format!("讀使用者 repo 只准 {USER_READS:?}，這次是 {first}"));
+            }
+            if first == "config" && self.args.get(1).and_then(|a| a.to_str()) != Some("--get") {
+                return Err("讀使用者 repo 的設定只准 config --get".to_string());
+            }
+        }
+        let mut waits = RETRY_WAITS.iter();
+        loop {
+            let out = self.once()?;
+            if out.code == 0 || self.kind != Kind::Remote {
+                return Ok(out);
+            }
+            match waits.next() {
+                Some(w) => std::thread::sleep(*w),
+                None => return Ok(out),
+            }
+        }
+    }
+
+    /// 跑，結束碼不是 0 回錯（附 git 的原文）。
+    pub fn run(self) -> Result<Out, String> {
+        let what = self.describe();
+        let out = self.output()?;
+        if out.code == 0 {
+            Ok(out)
+        } else {
+            Err(format!(
+                "git {what} 失敗（結束碼 {}）：{}",
+                out.code,
+                out.stderr.trim()
+            ))
+        }
+    }
+
+    fn describe(&self) -> String {
+        let shown: Vec<String> = (self.args.iter())
+            .filter(|a| !a.to_string_lossy().starts_with("--git-dir="))
+            .filter(|a| !a.to_string_lossy().starts_with("--work-tree="))
+            .take(3)
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        shown.join(" ")
+    }
+
+    fn once(&self) -> Result<Out, String> {
+        let mut cmd = Command::new("git");
+        cmd.current_dir(&self.cwd);
+        // 先拿掉環境裡所有 GIT_ 開頭的（外面設的 GIT_DIR、GIT_INDEX_FILE 會讓指令跑到別的 repo），再加這一次要的。
+        for (k, _) in std::env::vars_os() {
+            if k.to_string_lossy().starts_with("GIT_") {
+                cmd.env_remove(&k);
+            }
+        }
+        cmd.env("LC_ALL", "C").env("GIT_TERMINAL_PROMPT", "0");
+        let config = match self.kind {
+            Kind::Local => {
+                cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .env("GIT_CONFIG_NOSYSTEM", "1");
+                LOCAL_CONFIG
+            }
+            Kind::Remote => REMOTE_CONFIG,
+            Kind::User => &["core.hooksPath=/dev/null", "core.fsmonitor=false"][..],
+        };
+        for c in config {
+            cmd.arg("-c").arg(c);
+        }
+        // 本機的一律照字面讀路徑：檔名裡的 `[`、`*`、開頭的 `:` 都當普通字。
+        if matches!(self.kind, Kind::Local) {
+            cmd.arg("--literal-pathspecs");
+        }
+        cmd.args(&self.args);
+        for (k, v) in &self.env {
+            cmd.env(k, v);
+        }
+        cmd.stdin(if self.input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("叫不起 git（{}）：{e}", self.describe()))?;
+        if let (Some(input), Some(mut stdin)) = (&self.input, child.stdin.take()) {
+            // 寫不進去（git 提早結束）照樣等它結束，看它的結束碼。
+            let _ = stdin.write_all(input);
+        }
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("等不到 git（{}）：{e}", self.describe()))?;
+        Ok(Out {
+            code: out.status.code().unwrap_or(-1),
+            stdout: out.stdout,
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        })
+    }
+}
+
+/// 刪控制程式那份 `.git` 底下留下的 `*.lock`（見檔頭）。`objects/` 不看：git 不在那裡放鎖檔，而且檔最多。
+/// 只收控制程式那份：路徑最後一段要是 `.git`，不會去刪使用者 repo 的。
+pub fn clear_locks(git_dir: &Path) -> Result<u32, String> {
+    if git_dir.file_name() != Some(OsStr::new(".git")) {
+        return Err(format!("只清控制程式那份的 .git：{}", git_dir.display()));
+    }
+    let mut removed = 0;
+    let mut todo = vec![git_dir.to_path_buf()];
+    while let Some(dir) = todo.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("讀不了 {}：{e}", dir.display())),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("讀不了 {}：{e}", dir.display()))?;
+            let path = entry.path();
+            let kind = entry
+                .file_type()
+                .map_err(|e| format!("看不到 {} 是什麼：{e}", path.display()))?;
+            if kind.is_dir() {
+                if entry.file_name() != "objects" {
+                    todo.push(path);
+                }
+            } else if path.extension() == Some(OsStr::new("lock")) {
+                std::fs::remove_file(&path)
+                    .map_err(|e| format!("鎖檔 {} 刪不掉：{e}", path.display()))?;
+                removed += 1;
+            }
+        }
+    }
+    Ok(removed)
+}

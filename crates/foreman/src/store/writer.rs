@@ -30,9 +30,9 @@
 use super::schema;
 use super::{
     Act, Applied, Brief, By, Changed, DropTrial, Dropped, EditAct, EffectId, JobId, Ledger,
-    LedgerAct, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, PickAct, Publish,
-    PublishOutcome, Published, StoreError, SwitchAct, SwitchBack, TableRefusal, UPGRADE_TABLE,
-    UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply,
+    LedgerAct, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, PickAct, Project,
+    Publish, PublishOutcome, Published, StoreError, SwitchAct, SwitchBack, TableRefusal,
+    UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply,
 };
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
@@ -126,6 +126,8 @@ enum Request {
         Box<(DropTrial, By)>,
         SyncSender<Result<Dropped, StoreError>>,
     ),
+    /// 登記專案（同名的整列換掉）。不動工作、不發通知。
+    SetProject(Box<(Project, By)>, SyncSender<Result<(), StoreError>>),
     Shutdown,
 }
 
@@ -415,6 +417,11 @@ impl Handle {
         self.ask(|reply| Request::DropTrial(Box::new((d, by)), reply))
     }
 
+    /// 登記專案：同名的整列換掉。不動任何工作，不發通知。
+    pub fn set_project(&self, p: Project, by: By) -> Result<(), StoreError> {
+        self.ask(|reply| Request::SetProject(Box::new((p, by)), reply))
+    }
+
     /// 等到這一刻之前寫的都真的進磁碟；上次等過之後沒寫過就不等。出錯回 `Io`，寫入的執行緒跟著停下。
     pub fn flush(&self) -> Result<(), StoreError> {
         self.ask(Request::Flush)
@@ -554,6 +561,10 @@ fn serve(
             Request::DropTrial(d, reply) => {
                 let (d, by) = *d;
                 disk.answer(person, reply, drop_trial(&mut conn, clock(), &d, by));
+            }
+            Request::SetProject(p, reply) => {
+                let (p, _) = *p;
+                disk.answer(person, reply, set_project(&conn, clock(), &p));
             }
             Request::Subscribe(tx) => subscribers.push(tx),
             Request::Flush(reply) => {
@@ -785,6 +796,7 @@ impl Request {
             Request::UndoUpgrade(a, _) => a.by,
             Request::Publish(p, _) => p.1,
             Request::DropTrial(d, _) => d.1,
+            Request::SetProject(p, _) => p.1,
             Request::OpenChildren(..)
             | Request::Upgrade(..)
             | Request::MarkDone(..)
@@ -816,7 +828,8 @@ impl Request {
             | Request::Ledger(..)
             | Request::LedgerMany(..)
             | Request::Publish(..)
-            | Request::DropTrial(..) => true,
+            | Request::DropTrial(..)
+            | Request::SetProject(..) => true,
             Request::Subscribe(..)
             | Request::Flush(..)
             | Request::FlushSoon
@@ -1536,4 +1549,15 @@ fn drop_trial(
         dropped: trial,
         current,
     })
+}
+
+/// 登記專案：同名的整列換掉，記下登記的時間。
+fn set_project(conn: &Connection, now: Millis, p: &Project) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO projects (name, path, remote, branch, checks, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(name) DO UPDATE SET path = excluded.path, remote = excluded.remote,
+           branch = excluded.branch, checks = excluded.checks, updated_at = excluded.updated_at",
+        rusqlite::params![p.name, p.path, p.remote, p.branch, p.checks, now],
+    )?;
+    Ok(())
 }

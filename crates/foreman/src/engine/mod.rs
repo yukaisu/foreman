@@ -1,7 +1,9 @@
 //! 巡查：把資料檔裡還沒做完的要做的事一筆筆領出來，交給該做的人。
 //!
 //! - 叫 AI 做某一格、叫停：交給 `Hand`（做工人的那一塊）；它回「做完了」才標做完，「還不行」留著下一輪再交。
-//! - 叫程式做某一格：巡查自己做（`program/`，一個動作一個檔），先查外面做過沒才做，再把結果送給資料檔。
+//! - 叫程式做某一格：動作名單標了 `background`（碰 git、跑檢查這類會跑幾秒以上的）也交給 `Hand`，跟 AI 格子同一條路：
+//!   另起一支程式做（`foreman program`），巡查不等它，「同一件工作最多一個工人」的檢查一起管到。
+//!   其餘巡查自己當場做（`program/`，一個動作一個檔），先查外面做過沒才做，再把結果送給資料檔。
 //! - 開子工作：照清單取表——表名發布過就用登記的現行版，沒發布過才讀啟動時給的放表資料夾裡的
 //!   `<表名>.toml` 並凍結（不登記）——整批交給資料檔一次開好，連這一筆標做完同一筆寫入。有一件開不成就一件都不開，送「沒做完」讓大工作停下等你，原因寫第幾件。
 //! - 叫停：先放棄那一次執行開的、還沒結束的子工作（孫工作靠子工作自己那筆叫停，下一輪處理），都放完才交給 `Hand`。
@@ -29,10 +31,12 @@
 //!   開始的候選由資料檔查詢只挑本週、按過開始的；寫入那邊用自己的時鐘再驗一次，被拒不算錯、下一輪再看。
 //!   例外：被拒的原因是表跟工作對不上（手改到執行編號用完這類），重送結果不會變，記一次錯、之後不再送
 //!   （開始記在 `no_start`、逾時記在 `no_timeout`，比照推往下走的 `no_push`），重開程式後再試一次。
-//! - 時限的起點：AI 格子從交給工人那筆標做完的時間算（還在排隊不算），程式格子從開始做那一刻算，都在資料檔。
+//! - 時限的起點：AI 格子與背景做的程式格子從交出去那筆標做完的時間算（還在排隊不算），巡查裡當場做的程式格子從開始做那一刻算，都在資料檔。
+//!   背景做的表沒寫 `timeout_min` 時用 `DEFAULT_PROGRAM_MIN`。
 //!   巡查隔了 30 秒以上才回來（剛起來、機器睡眠）的那一輪起，起點最早算到回來那一刻（`back_at`）：
 //!   寧可晚判，不把停著的時間算成做太久；代價是卡住的 AI 在重開後多給一次時限。
-//!   程式格子在巡查裡當場做，能被判逾時的只有對外動作一直出錯、每輪重試的；動作本身卡死會卡住整輪，判不到。
+//!   巡查裡當場做的程式格子，能被判逾時的只有對外動作一直出錯、每輪重試的；動作本身卡死會卡住整輪，判不到，
+//!   所以會跑久的動作一律標 `background`。
 //! - 這一輪自己寫進去的新要做的事，下一輪才領（清單在開頭列一次）。
 //! - 列完清單後等一次磁碟（`Store::flush`），才開始處理清單。資料檔寫完一筆不等磁碟（`store/writer.rs` 檔頭），
 //!   停電時最後沒等過的那段會掉；對外的事（開 PR、合併）做兩次會出事，所以做之前「決定要做它」那筆紀錄
@@ -58,6 +62,7 @@ use crate::store::{
     Act, Actor, Applied, EffectId, EffectRow, JobId, Millis, Move, MoveAct, NewChild, OpenChildren,
     Opened, Read, StoreError, UpgradeDone, UpgradeWrite, Words,
 };
+use foreman_core::actions;
 use foreman_core::decide::{self, ChildSpec, Effect, Event, Refusal, Status};
 use foreman_core::place;
 use foreman_core::snapshot;
@@ -81,6 +86,10 @@ pub const BACK_GAP: Millis = 30_000;
 /// 列完清單後等磁碟那一次也算在 0.3 秒裡；等磁碟本身就超過上限時，那一輪仍做一筆。
 /// 什麼時候調：上限以外那幾段變慢、或巡查間隔改了；超過 1 秒的輪會印「慢：」那行，看它的分段再調。
 pub const CLAIM_BUDGET: Duration = Duration::from_millis(300);
+
+/// 背景做的程式格子，步驟表沒寫 `timeout_min` 時最多做幾分鐘。30 分鐘：現有動作（開資料夾、開分支、取回）都在一分鐘內；
+/// 等 GitHub 檢查那種會等很久的由表自己寫。什麼時候調：有動作正常就要超過它、又不該每張表都寫時。
+pub const DEFAULT_PROGRAM_MIN: u32 = 30;
 
 /// 資料檔的寫入（正式是 `store::writer::Handle`；測試包一層，讓它在某一刻「死掉」）。
 pub trait Store {
@@ -128,10 +137,10 @@ impl Store for Handle {
     }
 }
 
-/// AI 格子與叫停交給誰。
+/// AI 格子、背景做的程式格子與叫停交給誰。
 pub trait Hand {
-    /// 叫 AI 做第 `step` 格。同一個執行編號可能交好幾次（回 `NotYet` 之後；回 `Done` 後還沒標做完就被砍），
-    /// 交第二次不能起第二個。
+    /// 交給另一支程式做第 `step` 格（AI 格子起工人、背景做的程式格子起 `foreman program`）。同一個執行編號可能交好幾次
+    /// （回 `NotYet` 之後；回 `Done` 後還沒標做完就被砍），交第二次不能起第二個。
     fn start(&mut self, now: Millis, job: JobId, step: usize, run: u64, entry: u32) -> Dispatch;
     /// 叫停帶這個編號的。會收到從沒交給它起過的編號（程式格子沒做完、取消時一律發叫停）：沒起過就回 `Done`。
     fn stop(&mut self, now: Millis, job: JobId, run: u64) -> Dispatch;
@@ -477,6 +486,15 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
                     None => continue,
                 },
                 Some(Body::Program {
+                    action,
+                    timeout_min,
+                    ..
+                }) if actions::in_background(action) => match handed.get(&(r.job, r.run)) {
+                    Some(at) => (timeout_min.unwrap_or(DEFAULT_PROGRAM_MIN), *at),
+                    // 還沒交出去：排隊的時間不算。
+                    None => continue,
+                },
+                Some(Body::Program {
                     timeout_min: Some(m),
                     ..
                 }) => (*m, r.started_at),
@@ -626,6 +644,13 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         let id = found.map_or(String::new(), |s| s.id.clone());
         let (action, script) = match found.map(|s| &s.body) {
             Some(Body::Ai { .. }) => {
+                return Ok(match self.hand.start(now, row.job, step, run, entry) {
+                    Dispatch::Done => Outcome::Done,
+                    Dispatch::NotYet => Outcome::NotYet,
+                });
+            }
+            // 要跑很久的動作交給另一支程式，跟 AI 格子同一條路：巡查不等它。
+            Some(Body::Program { action, .. }) if actions::in_background(action) => {
                 return Ok(match self.hand.start(now, row.job, step, run, entry) {
                     Dispatch::Done => Outcome::Done,
                     Dispatch::NotYet => Outcome::NotYet,

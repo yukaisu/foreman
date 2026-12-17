@@ -1,0 +1,101 @@
+//! `open-branch`：核准計畫後那一格。抓最新的主分支、從它開工作分支、記 `refs/foreman/base`，AI 那份整個換新
+//! （計畫階段 AI 留下的檔不會混進實作；位置不變，同一段對話接得下去）。
+//!
+//! 分支名 `foreman/<月日>-<工作編號>`（台北時間的開工作那一格開始那天，使用者 12-17 選甲），開頭跟舊工具的不同。
+//! 撞到遠端已有的（重建過資料檔、編號重來）就接 `-2`、`-3`。名字以控制程式那份現在切在哪條為準，不另外存：
+//! 切到分支之後、記 `base` 之前被砍，重來時沿用現在這條。
+//!
+//! 分支開過了（`base` 在）：工作分支上已經有提交（改版把工作退到前面才會）就只把 AI 那份換成分支現況、舊的改名留著；
+//! 還沒有提交（記完 `base`、換新 AI 那份之前被砍）就換新、不留舊的。
+
+use super::super::Mark;
+use super::super::message::{ProgramOrder, ProgramOutcome};
+use super::open::fetch_main;
+use super::{broken, need};
+use crate::store::Millis;
+use crate::workspace::git::{Git, clear_locks};
+use crate::workspace::{REF_BASE, branch, git_dir, head, read_ref, renew_ai, set_ref};
+use std::collections::BTreeMap;
+
+/// 工作分支名的開頭。舊工具的分支是 `feat/`、`fix/` 這類，用不同開頭分得出是誰開的。
+pub const PREFIX: &str = "foreman/";
+
+pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
+    let ws = match need(order) {
+        Ok(ws) => ws,
+        Err(o) => return Ok(o),
+    };
+    let (control, ai, p) = (&ws.control, &ws.ai, &ws.project);
+    if !git_dir(control).is_dir() {
+        return Ok(broken(
+            "還沒有控制程式那份：步驟表在開分支之前要有開資料夾那格（open-workspace）",
+        ));
+    }
+    let tag = format!("r{}", order.run);
+    clear_locks(&git_dir(control))?;
+    if let Some(base) = read_ref(control, REF_BASE)? {
+        let moved = head(control)? != base;
+        renew_ai(control, ai, &tag, moved, mark)?;
+        return Ok(passed());
+    }
+    fetch_main(control, &p.branch)?;
+    mark("branch:fetched")?;
+    let name = match branch(control)?.filter(|b| b.starts_with(PREFIX)) {
+        Some(b) => b,
+        None => free_name(
+            control,
+            &format!("{PREFIX}{}-{}", month_day(order.started_at), order.job),
+        )?,
+    };
+    Git::local(control)
+        .args(["checkout", "-q", "-f", "-B", &name])
+        .arg(format!("origin/{}", p.branch))
+        .run()?;
+    mark("branch:checked-out")?;
+    set_ref(control, REF_BASE, &head(control)?)?;
+    mark("branch:base")?;
+    renew_ai(control, ai, &tag, false, mark)?;
+    Ok(passed())
+}
+
+fn passed() -> ProgramOutcome {
+    ProgramOutcome::Passed {
+        facts: BTreeMap::new(),
+    }
+}
+
+/// `base` 沒被遠端（沒遠端時是你本機的 repo）用掉就用它，用掉了接 `-2`、`-3`…
+fn free_name(control: &std::path::Path, base: &str) -> Result<String, String> {
+    let out = Git::remote(control)
+        .args(["ls-remote", "--heads", "origin"])
+        .arg(format!("refs/heads/{base}*"))
+        .run()?;
+    let taken: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.split('\t').nth(1))
+        .filter_map(|r| r.strip_prefix("refs/heads/"))
+        .map(str::to_string)
+        .collect();
+    let mut name = base.to_string();
+    let mut n = 1;
+    while taken.contains(&name) {
+        n += 1;
+        name = format!("{base}-{n}");
+    }
+    Ok(name)
+}
+
+/// 台北時間的月日（`1217`）。
+fn month_day(at: Millis) -> String {
+    let days = (at + 8 * 3_600_000).div_euclid(86_400_000);
+    // 從 1970-01-01 起的天數換成年月日（Howard Hinnant 的 civil_from_days）。
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    format!("{m:02}{d:02}")
+}

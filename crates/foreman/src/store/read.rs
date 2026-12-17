@@ -7,8 +7,8 @@
 use super::said::{LineRow, TextRow};
 use super::schema;
 use super::{
-    AiNow, EffectRow, HistoryRow, ItemRow, JobId, JobRow, Millis, ProcId, Read, Readable, RunRow,
-    StoreError, TableRow, TableVersion, Unreadable, UpgradeRow, You,
+    AiNow, EffectRow, HistoryRow, ItemRow, JobId, JobRow, Millis, ProcId, Project, Read, Readable,
+    RunRow, StoreError, TableRow, TableVersion, Unreadable, UpgradeRow, You,
 };
 use foreman_core::decide::{Job, Status};
 use foreman_core::needs_you::{OpenQuestion, Waiting, needs_you, waiting_start};
@@ -321,6 +321,24 @@ impl Reader {
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// 登記的專案；沒登記回 `None`。
+    pub fn project(&self, name: &str) -> Result<Option<Project>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT name, path, remote, branch, checks FROM projects WHERE name = ?1")?;
+        let mut rows = stmt.query_map([name], project_row)?;
+        Ok(rows.next().transpose()?)
+    }
+
+    /// 全部登記的專案，照名字排。
+    pub fn projects(&self) -> Result<Vec<Project>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT name, path, remote, branch, checks FROM projects ORDER BY name")?;
+        let rows = stmt.query_map([], project_row)?.collect::<Result<_, _>>()?;
         Ok(rows)
     }
 
@@ -1198,4 +1216,14 @@ pub(super) fn waits_of(conn: &Connection, job: JobId) -> Result<Vec<Waited>, Sto
         .map(|k| k.map(|k| Waited::from_kind(k.as_deref())))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(waits)
+}
+
+fn project_row(r: &Row) -> rusqlite::Result<Project> {
+    Ok(Project {
+        name: r.get(0)?,
+        path: r.get(1)?,
+        remote: r.get(2)?,
+        branch: r.get(3)?,
+        checks: r.get(4)?,
+    })
 }
