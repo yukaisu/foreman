@@ -39,7 +39,7 @@ use foreman_core::place::{self, Place};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
 use foreman_core::snapshot::{self, Snapshot};
 use foreman_core::start::{self, Gate, Waited};
-use foreman_core::table::Value;
+use foreman_core::table::{self, Value};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
@@ -1011,6 +1011,12 @@ fn prepare_job(
     // 不信送要求的人凍結得對：內容跟指紋要對得上、表要過得了現在的查表。
     let frozen =
         snapshot::thaw(&snap.fingerprint, snap.body.as_bytes()).map_err(StoreError::BadSnapshot)?;
+    // 新開的工作另外要過只查新表的規則；讀回已經開的工作不查（`table::check_new` 檔頭）。
+    // 拿掉這段，tests/workspace_flow.rs「舊的現行版開不了新工作」那列會紅。
+    let newer = table::check_new(&frozen.table);
+    if !newer.is_empty() {
+        return Err(StoreError::OldTable(newer));
+    }
     let job = decide::new_job(&frozen.table, given.clone()).map_err(|r| match r {
         Refusal::BadGiven { detail } => StoreError::BadGiven(detail),
         // new_job 現在只回 BadGiven；其他的是表跟工作對不上，不當成「給的資料不對」。

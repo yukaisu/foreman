@@ -884,6 +884,8 @@ pub enum StoreError {
     },
     /// 凍結的內容讀不回來（跟指紋對不上、不完整、表過不了查表）。
     BadSnapshot(ThawError),
+    /// 開工作用的這份表讀得回來，但過不了只查新表的規則（`table::check_new`，多半是這條規則之前發布的版本）。
+    OldTable(Vec<foreman_core::table::Problem>),
     /// 資料檔裡沒有這個指紋的凍結內容。
     NoSuchSnapshot(String),
     /// 開工作時給的資料跟表宣告的不合。
@@ -988,6 +990,14 @@ impl fmt::Display for StoreError {
                 "這個資料檔的結構是第 {file} 版，這支程式要第 {program} 版；先讓會寫的那支程式開一次把它升上來"
             ),
             StoreError::BadSnapshot(e) => write!(f, "凍結的步驟表讀不回來：{e}"),
+            StoreError::OldTable(problems) => {
+                let all: Vec<String> = problems.iter().map(|p| p.to_string()).collect();
+                write!(
+                    f,
+                    "這份步驟表過不了現在開工作要過的查表：{}；先發布改好的那份再開",
+                    all.join("；")
+                )
+            }
             StoreError::NoSuchSnapshot(fp) => write!(f, "資料檔裡沒有指紋 {fp} 的凍結內容"),
             StoreError::BadGiven(detail) => write!(f, "開工作時給的資料不對：{detail}"),
             StoreError::NoSuchJob(id) => write!(f, "工作 {id} 不存在"),

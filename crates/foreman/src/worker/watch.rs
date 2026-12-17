@@ -83,7 +83,10 @@ use crate::store::writer::Handle;
 use crate::store::{
     Act, Actor, JobId, JobRow, Ledger, LedgerAct, Millis, ProcId, Read, Readable, StoreError,
 };
-use crate::workspace::Places;
+use crate::workspace::{self, Places};
+
+/// 取回那個動作的名字（`restore_for` 認它）。
+const COLLECT_CHANGES: &str = "collect-changes";
 use foreman_core::criteria::{Check, Judged, Report as AiReport};
 use foreman_core::decide::{Event, Refusal, Status};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
@@ -892,6 +895,16 @@ impl<V: Services> Watcher<V> {
         } else {
             None
         };
+        // 有控制程式那份（表裡有開資料夾那格）就用它的 git 取回；沒有的（改版工作、舊的表）照設定。
+        // `prepare_work` 已經把別件工作留下的那份搬開，這裡在的就是這件的。
+        let control = Places::beside_work(&self.config.work_root).control(job);
+        let use_git =
+            self.config.collect != CollectKind::Off && workspace::git_dir(&control).is_dir();
+        let restore = if use_git {
+            self.restore_for(job, run, table, &control)?
+        } else {
+            false
+        };
         let brief = OrderBrief {
             title: r.row.title.clone(),
             purpose: r.row.purpose.clone(),
@@ -930,9 +943,15 @@ impl<V: Services> Watcher<V> {
             interrupted,
             wait_after_result_ms: self.config.wait_after_result_ms,
             account_limit_ms: None,
-            collect: self.config.collect,
+            collect: if use_git {
+                CollectKind::Git
+            } else {
+                self.config.collect
+            },
             check_files: self.config.check_files,
             retried,
+            control: use_git.then_some(control),
+            restore,
             // 鎖住的條件每一格都帶（給 AI 當目標看）；要不要交、要不要判照表。
             criteria: r.row.job.criteria.locked.as_ref().map(|l| OrderCriteria {
                 version: l.version,
@@ -952,6 +971,58 @@ impl<V: Services> Watcher<V> {
                 .collect(),
             avoid: avoid_words(table, &s.id, &frozen.files, &r.row.own_words()),
         })
+    }
+
+    /// 這一格開始前要不要把 AI 那份還原成上次取回的內容（`Order::restore`）。三個都成立才還原：分支開好了（`base` 在）；
+    /// 上一個在這個資料夾做事的 AI 格子沒標 `keeps_changes`；標了的格子做過的，都已經被後來過了的取回收走
+    /// （沒取回就還原會把改動丟掉；舊表的順序可能是這樣）。上一格在現在這版表裡找不到時不還原：寧可多留，不丟改動。
+    /// 計畫階段不還原（`base` 還不在）：示意圖被退回時，AI 上一版的原始檔還在。
+    /// 拿掉第二條 tests/workspace_flow.rs「實作說不過再試」那列會紅；一律不還原「審查退回實作」那列會紅。
+    fn restore_for(
+        &self,
+        job: JobId,
+        run: u64,
+        table: &Table,
+        control: &Path,
+    ) -> Result<bool, NoOrder> {
+        if workspace::read_ref(control, workspace::REF_BASE)?.is_none() {
+            return Ok(false);
+        }
+        let rows = self.reader.runs(job).map_err(|e| e.to_string())?;
+        let body = |step: usize| table.steps.get(step).map(|s| &s.body);
+        let before: Vec<_> = rows.iter().filter(|r| r.run < run).collect();
+        let last_ai = before.iter().rev().find(|r| {
+            !matches!(
+                body(r.step),
+                Some(Body::Program { .. } | Body::Gate { .. } | Body::Children { .. })
+            )
+        });
+        match last_ai.map(|r| body(r.step)) {
+            Some(Some(Body::Ai {
+                keeps_changes: false,
+                ..
+            })) => {}
+            _ => return Ok(false),
+        }
+        let collected_after = |at: u64| {
+            before.iter().any(|c| {
+                c.run > at
+                    && c.result.as_deref() == Some("passed")
+                    && matches!(body(c.step), Some(Body::Program { action, .. }) if action == COLLECT_CHANGES)
+            })
+        };
+        Ok(before
+            .iter()
+            .filter(|r| {
+                matches!(
+                    body(r.step),
+                    Some(Body::Ai {
+                        keeps_changes: true,
+                        ..
+                    })
+                )
+            })
+            .all(|r| collected_after(r.run)))
     }
 
     /// 背景做的程式格子的派工單。碰程式碼的動作（`NEEDS_WORKSPACE`）要專案登記過：沒登記停下等你，原因寫要下的指令。

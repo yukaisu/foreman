@@ -359,6 +359,15 @@ pub fn diff_trees(
     Ok(rows)
 }
 
+/// `tree` 裡有沒有這個路徑。
+pub fn in_tree(control: &Path, tree: &str, path: &[u8]) -> Result<bool, String> {
+    let out = Git::local(control)
+        .args(["ls-tree", "-z", "--name-only", tree, "--"])
+        .arg(os(path))
+        .run()?;
+    Ok(!out.stdout.is_empty())
+}
+
 /// 把 AI 那份整個換新：從控制程式那份現在切的那條複製一份（不共用任何檔、不帶遠端），舊的搬開、新的換上去，
 /// 記 `ai-head`、`ai-tree`。`keep_old`：舊的改名留著（裡面可能有還沒取回的），不刪。
 /// 位置不變：對話照資料夾存，換了接不回。`tag` 分開同一件工作不同次的暫存名（用執行編號）。

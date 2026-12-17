@@ -1,5 +1,8 @@
 //! 「怎麼取回 AI 的改動」這一塊：AI 做完一格之後，它新增、改過、刪掉了哪些檔，在執行資料夾留一張清單
-//! （`changes.json`），新增與改過的檔各複製一份（`changes/`，照原本的路徑放）。
+//! （`changes.json`），第一版另把新增與改過的檔各複製一份（`changes/`，照原本的路徑放）。
+//!
+//! 兩種做法：工作有控制程式那份（表裡有開資料夾那格）時用 `GitChanged`，用那份的 git 比內容、不複製；
+//! 沒有的（改版工作、舊的表）照舊用第一版 `CopyChanged`。
 //! 工人本體（`run.rs`）只認 `Collector` 的兩個動作：起 AI 之前記下底、AI 結束後收回並寫清單。
 //! 要換做法（用 git 取回、把 AI 隔離起來之後）：加一個實作、`CollectKind` 加一個值、`pick` 加一臂。
 //!
@@ -26,9 +29,11 @@
 
 use super::message::{Change, Order, read_json, write_json};
 use crate::store::JobId;
+use crate::workspace::{self, REF_AI_TREE, Stuck, entry_ref, git::clear_locks};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::{ErrorKind, Read, Write};
@@ -67,6 +72,10 @@ pub trait Collector {
     /// AI 結束之後、寫結果之前：把改動收進執行資料夾、寫清單，回清單內容（工人拿它對 AI 交的清單）。
     /// 回錯時工人把結果改成沒做完。
     fn after(&self, order: &Order, root: &Path, run_dir: &Path) -> Result<Collected, String>;
+    /// AI 說改過的這些檔（從 AI 的資料夾算起的路徑）裡，被 `.gitignore` 略過、帶不走的。看不出來的做法回空的。
+    fn ignored(&self, _order: &Order, _paths: &[String]) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
 }
 
 /// 收回之後交給工人的：筆數、清單每一筆、AI 的資料夾。對照（`compare.rs`）只看這一份，不重讀 `changes.json`。
@@ -79,6 +88,8 @@ pub struct Collected {
     pub ai_dir: PathBuf,
     /// AI 的資料夾照派工單原本的寫法（AI 寫絕對路徑時可能照這個寫）。
     pub ai_dir_given: PathBuf,
+    /// AI 說改過、卻被 `.gitignore` 略過的檔（工人收回後查，`Collector::ignored`）；對照時寫帶不走。
+    pub ignored: BTreeSet<String>,
 }
 
 /// 取回的清單的一筆。
@@ -96,6 +107,7 @@ pub fn pick(kind: CollectKind) -> Option<Box<dyn Collector>> {
     match kind {
         CollectKind::Off => None,
         CollectKind::Copy => Some(Box::new(CopyChanged)),
+        CollectKind::Git => Some(Box::new(GitChanged)),
     }
 }
 
@@ -276,7 +288,131 @@ impl Collector for CopyChanged {
                 .collect(),
             ai_dir: cwd,
             ai_dir_given: order.ai.cwd.clone().unwrap_or_default(),
+            ignored: BTreeSet::new(),
         })
+    }
+}
+
+/// 用控制程式那份的 git 取回（派工單 `collect` 是 `git`）：比「這一格這次進格開始時」與現在 AI 那份的內容，列清單，不複製
+/// （內容已經存進控制程式那份的 git，取回那一格再存成提交）。
+///
+/// - `before`：這次進格的 ref（`refs/foreman/entry/<格子名>-<第幾次>`）在就沿用（被砍重派、出錯再試，清單一樣是累計的）；
+///   不在：派工單 `restore` 是真的先把 AI 那份還原成上次取回的內容（`workspace::put_back`），再記下現在的內容。
+/// - `after`：現在的內容跟開始時比，寫 `changes.json`；帶不走的檔（太大、特殊檔、另開的 repo）照樣列，標 `not_copied`，
+///   取回那一格會算不過、逐個寫出來。
+/// - 只從控制程式那一側讀 AI 的檔，不在 AI 的資料夾裡下 git 指令（它自己 `.git` 裡的設定不會被執行）。
+pub struct GitChanged;
+
+impl GitChanged {
+    fn places(order: &Order) -> Result<(PathBuf, PathBuf), String> {
+        let control = order
+            .control
+            .clone()
+            .ok_or("派工單用 git 取回，卻沒寫控制程式那份（control）")?;
+        let ai = order
+            .ai
+            .cwd
+            .clone()
+            .ok_or("派工單要取回改動，卻沒寫 AI 的資料夾（ai.cwd）")?;
+        Ok((control, ai))
+    }
+}
+
+impl Collector for GitChanged {
+    fn before(&self, order: &Order, root: &Path) -> Result<(), String> {
+        ai_dir(order, root)?;
+        let (control, ai) = Self::places(order)?;
+        clear_locks(&workspace::git_dir(&control))?;
+        let name = entry_ref(&order.step_name, order.entry);
+        if workspace::read_ref(&control, &name)?.is_some() {
+            return Ok(());
+        }
+        let synced = match workspace::read_ref(&control, REF_AI_TREE)? {
+            Some(t) => t,
+            None => workspace::tree_of(&control, &workspace::head(&control)?)?,
+        };
+        if order.restore {
+            workspace::put_back(&control, &ai, &synced)?;
+        }
+        let snap = workspace::snapshot(&control, &ai, &synced)?;
+        workspace::set_ref(&control, &name, &snap.tree)
+    }
+
+    fn after(&self, order: &Order, root: &Path, run_dir: &Path) -> Result<Collected, String> {
+        let cwd = ai_dir(order, root)?;
+        let (control, ai) = Self::places(order)?;
+        clear_locks(&workspace::git_dir(&control))?;
+        let name = entry_ref(&order.step_name, order.entry);
+        let start = workspace::read_ref(&control, &name)?
+            .ok_or_else(|| format!("這次進格開始時的內容（{name}）不見了"))?;
+        let snap = workspace::snapshot(&control, &ai, &start)?;
+        let mut rows: Vec<(String, Row)> = Vec::new();
+        for (path, change) in workspace::diff_trees(&control, &start, &snap.tree)? {
+            let row = Row::new(&path, change);
+            rows.push((row.path.clone(), row));
+        }
+        for stuck in &snap.stuck {
+            let path = stuck.path().to_string();
+            // 帶不走的不在新內容裡：開始時有它算改過，沒有算新增。
+            let was = workspace::in_tree(&control, &start, path.as_bytes())?;
+            let change = if was { Change::Modified } else { Change::Added };
+            let reason = match stuck {
+                Stuck::TooBig { .. } => "too_big",
+                Stuck::Special { .. } => "special",
+                Stuck::NestedRepo { .. } => "nested_repo",
+            };
+            rows.push((
+                path.clone(),
+                Row {
+                    copied: Some(false),
+                    not_copied: Some(reason),
+                    ..Row::new(path.as_bytes(), change)
+                },
+            ));
+        }
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut counts = Counts::default();
+        for (_, row) in &rows {
+            match row.change {
+                Change::Added => counts.added += 1,
+                Change::Modified => counts.modified += 1,
+                Change::Deleted => counts.deleted += 1,
+            }
+        }
+        let list = Changes {
+            format: CHANGES_FORMAT,
+            job: order.job,
+            run: order.run,
+            step: order.step,
+            entry: order.entry,
+            scanned: 0,
+            files: rows.into_iter().map(|(_, r)| r).collect(),
+            skipped: Vec::new(),
+        };
+        write_json(run_dir, CHANGES_FILE, &list)
+            .map_err(|e| format!("寫不進 {CHANGES_FILE}：{e}"))?;
+        Ok(Collected {
+            counts,
+            rows: (list.files.iter())
+                .map(|r| GotRow {
+                    path: r.path.clone(),
+                    not_utf8: r.path_hex.is_some(),
+                    change: r.change,
+                })
+                .collect(),
+            ai_dir: cwd,
+            ai_dir_given: order.ai.cwd.clone().unwrap_or_default(),
+            ignored: BTreeSet::new(),
+        })
+    }
+
+    fn ignored(&self, order: &Order, paths: &[String]) -> Result<Vec<String>, String> {
+        let (control, ai) = Self::places(order)?;
+        let bytes: Vec<Vec<u8>> = paths.iter().map(|p| p.as_bytes().to_vec()).collect();
+        Ok(workspace::ignored_of(&control, &ai, &bytes)?
+            .iter()
+            .map(|p| workspace::lossy(p))
+            .collect())
     }
 }
 
