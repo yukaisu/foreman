@@ -8,8 +8,9 @@
 mod store_common;
 
 use foreman::engine::program::message::{
-    ORDER_FILE, OrderPr, OrderScript, OrderWorkspace, ProgramFinish, ProgramOrder, ProgramOutcome,
-    RESULT_FILE, read_finish, read_order, write_finish, write_order,
+    CheckFacts, CheckPlace, FlakyBefore, ORDER_FILE, OrderPick, OrderPr, OrderScript,
+    OrderWorkspace, ProgramFinish, ProgramOrder, ProgramOutcome, RESULT_FILE, read_finish,
+    read_order, write_finish, write_order,
 };
 use foreman::store::Project;
 use foreman::worker::message::{
@@ -22,7 +23,7 @@ use std::path::PathBuf;
 use store_common::temp_dir;
 
 /// 每個欄位都有值的派工單，與它寫進檔的樣子。
-const ORDER: &str = r##"{"format":1,"job":7,"run":3,"step_name":"checks","entry":2,"key":"7:checks:2","action":"run-checks","script":{"path":"checks/run.sh","text":"#!/bin/sh"},"checks":["web"],"only":["a b"],"started_at":1000,"deadline":2000,"sets":["changed_lines"],"beat_every_ms":10000,"workspace":{"project":{"name":"demo","path":"/work/demo","remote":"https://github.com/o/demo","branch":"main","checks":"scripts/check.sh"},"ai":"/d/foreman.db-work/j7","control":"/d/foreman.db-repos/j7","title":"改一段","pr":{"state":"merged","head":"abc123"},"staging":"/out/.foreman-staging"}}"##;
+const ORDER: &str = r##"{"format":1,"job":7,"run":3,"step_name":"checks","entry":2,"key":"7:checks:2","action":"run-checks","script":{"path":"checks/run.sh","text":"#!/bin/sh"},"checks":["web"],"only":["a b"],"pick":[{"paths":["web/"],"run":["web"]}],"flaky_before":[{"name":"去背","first_red":"紅了"}],"started_at":1000,"deadline":2000,"sets":["changed_lines"],"beat_every_ms":10000,"workspace":{"project":{"name":"demo","path":"/work/demo","remote":"https://github.com/o/demo","branch":"main","checks":"scripts/check.sh"},"ai":"/d/foreman.db-work/j7","control":"/d/foreman.db-repos/j7","title":"改一段","pr":{"state":"merged","head":"abc123"},"staging":"/out/.foreman-staging"}}"##;
 /// 只有必填的。
 const ORDER_SHORT: &str = r#"{"format":1,"job":7,"run":3,"step_name":"pr","entry":1,"key":"7:pr:1","action":"open-pr","started_at":1000}"#;
 
@@ -41,6 +42,14 @@ fn order() -> ProgramOrder {
         }),
         checks: vec!["web".to_string()],
         only: vec!["a b".to_string()],
+        pick: vec![OrderPick {
+            paths: vec!["web/".to_string()],
+            run: vec!["web".to_string()],
+        }],
+        flaky_before: vec![FlakyBefore {
+            name: "去背".to_string(),
+            first_red: "紅了".to_string(),
+        }],
         started_at: 1000,
         deadline: Some(2000),
         sets: vec!["changed_lines".to_string()],
@@ -62,6 +71,7 @@ fn order() -> ProgramOrder {
             }),
             staging: Some(PathBuf::from("/out/.foreman-staging")),
         }),
+        dir: None,
     }
 }
 
@@ -74,6 +84,8 @@ fn short() -> ProgramOrder {
         script: None,
         checks: Vec::new(),
         only: Vec::new(),
+        pick: Vec::new(),
+        flaky_before: Vec::new(),
         deadline: None,
         sets: Vec::new(),
         beat_every_ms: None,
@@ -98,13 +110,34 @@ fn finishes_have_fixed_text_and_read_back() {
     let dir = temp_dir("program-finish");
     assert!(matches!(read_finish(&dir), Ok(None)), "檔不在不算錯");
     let reason = || "少了權限".to_string();
+    let facts = CheckFacts {
+        place: CheckPlace::Local,
+        outcome: "stopped".to_string(),
+        flaky: vec!["a".to_string(), "a".to_string()],
+        first_red: Some("a 紅了".to_string()),
+        head: "abc".to_string(),
+        full: true,
+        script_changed: true,
+    };
     let rows = [
         (
             ProgramOutcome::Passed {
                 facts: BTreeMap::from([("lines".to_string(), Value::Int(12))]),
             },
             None,
+            None,
             r#"{"format":1,"run":3,"outcome":{"kind":"passed","facts":{"lines":12}}}"#,
+        ),
+        (
+            ProgramOutcome::Broken { reason: reason() },
+            Some(CheckReport {
+                format: 1,
+                total: 2,
+                red: Vec::new(),
+                skipped: Vec::new(),
+            }),
+            Some(facts),
+            r#"{"format":1,"run":3,"outcome":{"kind":"broken","reason":"少了權限"},"report":{"format":1,"total":2,"red":[],"skipped":[]},"checks":{"place":"local","outcome":"stopped","flaky":["a","a"],"first_red":"a 紅了","head":"abc","full":true,"script_changed":true}}"#,
         ),
         (
             ProgramOutcome::Failed { reason: reason() },
@@ -114,20 +147,23 @@ fn finishes_have_fixed_text_and_read_back() {
                 red: vec!["a".to_string()],
                 skipped: Vec::new(),
             }),
+            None,
             r#"{"format":1,"run":3,"outcome":{"kind":"failed","reason":"少了權限"},"report":{"format":1,"total":2,"red":["a"],"skipped":[]}}"#,
         ),
         (
             ProgramOutcome::Broken { reason: reason() },
             None,
+            None,
             r#"{"format":1,"run":3,"outcome":{"kind":"broken","reason":"少了權限"}}"#,
         ),
     ];
-    for (outcome, report, text) in rows {
+    for (outcome, report, checks, text) in rows {
         let want = ProgramFinish {
             format: 1,
             run: 3,
             outcome,
             report,
+            checks,
         };
         write_finish(&dir, &want).unwrap();
         assert_eq!(

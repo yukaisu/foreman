@@ -31,8 +31,9 @@ pub const USAGE: &str = "用法：
                                       在工作停著的關卡上核准
   foreman job reject <編號> --seen <版本號> --note <原因>
                                       在關卡上退回：退到關卡寫的那一格，沒寫就取消整件
-  foreman job retry <編號> --seen <版本號>
-                                      停在不過或沒做完時再試
+  foreman job retry <編號> --seen <版本號> [--send-back <一句話>]
+                                      停在不過或沒做完時再試；停在檢查那格時再試＝你看過、這次放行
+                                      帶 --send-back：停在程式格子沒做完時，把這句話帶給 AI、退回那格寫的退回那格重做
   foreman job give <編號> --seen <版本號> 名字=值
                                       停在缺資料時補上那一筆
   foreman job drop <編號> --seen <版本號> --reason <原因>

@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 /// 原因裡附幾行輸出。
 pub const TAIL_LINES: usize = 20;
 
-/// 腳本跑一次的樣子：結束碼（被訊號砍掉是 `None`）、回報（沒寫或讀不懂是原因）、輸出（標準輸出與標準錯誤）。
+/// 腳本跑一次的樣子：結束碼（被訊號砍掉、起不來是 `None`）、回報（沒寫或讀不懂是原因）、輸出（標準輸出與標準錯誤）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attempt {
     pub code: Option<i32>,
@@ -103,7 +103,7 @@ pub fn tail(output: &str) -> String {
 fn unusable(a: &Attempt, why: &str) -> String {
     let code = match a.code {
         Some(c) => format!("結束碼 {c}"),
-        None => "被訊號中止".to_string(),
+        None => "沒有結束碼".to_string(),
     };
     format!(
         "檢查腳本沒寫出看得懂的回報（{code}）：{why}。最後 {TAIL_LINES} 行輸出：\n{}",

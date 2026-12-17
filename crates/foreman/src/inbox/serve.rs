@@ -303,6 +303,12 @@ fn to_store(ask: Ask, h: &Handle, pairing: &Pairing) -> Result<Answer, StoreErro
             seen,
         } => h.apply(act(job, Event::Reject { run, note }, seen)),
         Ask::Retry { job, run, seen } => h.apply(act(job, Event::Retry { run }, seen)),
+        Ask::SendBack {
+            job,
+            run,
+            note,
+            seen,
+        } => h.apply(act(job, Event::SendBack { run, note }, seen)),
         Ask::Give {
             job,
             run,

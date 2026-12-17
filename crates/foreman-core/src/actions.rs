@@ -32,7 +32,7 @@ pub const ACTIONS: &[Action] = &[
     Action { name: "open-workspace", stage: 4, ready: true, background: true, repeat_unsafe: false, about: "開這件工作的兩份資料夾（照最新的主分支）" },
     Action { name: "open-branch", stage: 4, ready: true, background: true, repeat_unsafe: false, about: "AI 那份換成最新的主分支、開工作分支" },
     Action { name: "check-words", stage: 4, ready: true, background: false, repeat_unsafe: false, about: "查前面的格子交的文字有沒有用了沒人看得懂的詞，有就退回請 AI 重寫" },
-    Action { name: "run-checks", stage: 4, ready: false, background: true, repeat_unsafe: false, about: "跑檢查腳本，結果是過或不過" },
+    Action { name: "run-checks", stage: 4, ready: true, background: true, repeat_unsafe: false, about: "在控制程式那份跑檢查腳本，紅的單獨重跑一次，結果是過、不過或停下" },
     Action { name: "collect-changes", stage: 4, ready: true, background: true, repeat_unsafe: false, about: "取回 AI 的改動存成一個提交，算出改了幾行" },
     Action { name: "push-branch", stage: 4, ready: false, background: true, repeat_unsafe: false, about: "把分支推上遠端" },
     Action { name: "open-pr", stage: 4, ready: false, background: true, repeat_unsafe: false, about: "開 PR（先查開過沒）" },

@@ -535,6 +535,7 @@ fn closing(old: &Status, event: &Event, d: &Decision) -> Result<Option<Close>, S
         | Event::Approve { .. }
         | Event::Reject { .. }
         | Event::Retry { .. }
+        | Event::SendBack { .. }
         | Event::GiveFact { .. }
         | Event::AfterCancelled { .. }
         | Event::SetCriteria { .. } => return Ok(None),
@@ -868,6 +869,38 @@ pub(super) fn record(
 /// - 那次執行算「過」或「不過」才寫（審查說不過時，全文也要留著給寫的那格看）；算「沒做完」不寫。
 ///   看收尾寫的結果、不看 AI 交的：交回的東西跟表對不上時，`decide` 會把「過」改判成沒做完。
 /// - 示意圖只有「過」才寫，不過的那次不佔版號。
+/// 一格檢查寫成 `checks` 一列；同一次執行、同一個地方再寫一次就覆蓋。
+fn write_checks(
+    tx: &Transaction,
+    now: Millis,
+    job: JobId,
+    run: u64,
+    c: &super::said::CheckSaid,
+) -> Result<(), StoreError> {
+    let list = |v: &Vec<String>| serde_json::to_string(v).map_err(json_error);
+    tx.execute(
+        "INSERT OR REPLACE INTO checks \
+         (job_id, run, place, total, red, skipped, flaky, at, head, full, script_changed, first_red, outcome) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        params![
+            job,
+            sql_int(run)?,
+            c.place,
+            c.total,
+            list(&c.red)?,
+            list(&c.skipped)?,
+            list(&c.flaky)?,
+            now,
+            c.head,
+            c.full,
+            c.script_changed,
+            c.first_red,
+            c.outcome,
+        ],
+    )?;
+    Ok(())
+}
+
 fn write_said(
     tx: &Transaction,
     now: Millis,
@@ -875,12 +908,18 @@ fn write_said(
     (run, result): (u64, &str),
     said: &Said,
 ) -> Result<(), StoreError> {
+    // 檢查結果排在「只存過與不過」那道之前：停下（broken）的兩種（第二次不穩、沒測到東西）最需要給人看那一列。
+    // 拿掉這個順序 tests/run_checks.rs「第二次不穩停下看得到不穩清單」那列會紅。
+    if let Said::Checks(c) = said {
+        return write_checks(tx, now, job, run, c);
+    }
     if !matches!(result, "passed" | "failed") {
         return Ok(());
     }
     let gave = match said {
         Said::Gave(gave) => gave,
         Said::Words { runs } => return write_words(tx, job, runs),
+        Said::Checks(_) => return Ok(()),
     };
     let run = sql_int(run)?;
     let at: Option<(i64, i64)> = tx

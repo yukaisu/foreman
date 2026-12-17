@@ -50,7 +50,7 @@ fn unreadable_report_goes_back_with_the_tail() {
         report: Err("沒有回報檔".to_string()),
         output: String::new(),
     };
-    assert!(first(&killed).unwrap_err().contains("被訊號中止"));
+    assert!(first(&killed).unwrap_err().contains("沒有結束碼"));
 }
 
 #[test]

@@ -21,6 +21,26 @@ pub enum Said {
     /// 查詞那格的結論：每次執行交的文字與短句，各自改成查過了（`true`）或沒過。
     /// 一格查好幾格時一份一份判：乾淨的那份不跟著有黑話的那份一起變成沒過、從網頁消失。
     Words { runs: Vec<(u64, bool)> },
+    /// 跑檢查那格的結果：寫 `checks` 一列（同一次執行同一個地方重寫覆蓋）。過、不過、停下都寫。
+    Checks(CheckSaid),
+}
+
+/// 一格檢查要存的（資料檔 `checks` 一列，`017_check_head.sql`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckSaid {
+    /// `local` 或 `ci`。
+    pub place: &'static str,
+    pub total: u32,
+    pub red: Vec<String>,
+    pub skipped: Vec<String>,
+    pub flaky: Vec<String>,
+    pub first_red: Option<String>,
+    /// 測的是哪一顆提交；舊的結果檔看不出來是空的。
+    pub head: Option<String>,
+    pub full: Option<bool>,
+    pub script_changed: Option<bool>,
+    /// `passed`、`failed`、`stopped`；看不出來是空的。
+    pub outcome: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

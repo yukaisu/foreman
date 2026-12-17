@@ -47,9 +47,11 @@ pub enum Cmd {
         note: Words,
         db: Option<PathBuf>,
     },
+    /// `send_back` 有值是送回去修（停在程式格子沒做完時，帶這句話退回那格表裡寫的退回那格）。
     Retry {
         job: JobId,
         seen: i64,
+        send_back: Option<Words>,
         db: Option<PathBuf>,
     },
     /// 換到同一張表的第 `to` 版；`back_to` 有值是退回新版那格重做。
@@ -153,6 +155,7 @@ struct Raw {
     purpose: Option<String>,
     about: Option<String>,
     risk_why: Option<String>,
+    send_back: Option<String>,
     /// `--set` 的檔路徑，原樣留著（不一定是 UTF-8）。
     set: Option<OsString>,
     given: Vec<String>,
@@ -165,7 +168,7 @@ struct Raw {
 const SWITCHES: [&str; 2] = ["--now", "--trial"];
 
 /// 後面接一個值的旗標。
-const FLAGS: [&str; 18] = [
+const FLAGS: [&str; 19] = [
     "--db",
     "--project",
     "--title",
@@ -184,6 +187,7 @@ const FLAGS: [&str; 18] = [
     "--purpose",
     "--about",
     "--risk-why",
+    "--send-back",
 ];
 
 /// `args` 是 `job` 後面的參數（不含 `job` 本身）。
@@ -210,7 +214,8 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
             "--about",
             "--risk-why",
         ],
-        "start" | "approve" | "retry" | "give" => &["--db", "--seen"],
+        "start" | "approve" | "give" => &["--db", "--seen"],
+        "retry" => &["--db", "--seen", "--send-back"],
         "reject" => &["--db", "--seen", "--note"],
         "drop" => &["--db", "--seen", "--reason"],
         "show" | "list" => &["--db"],
@@ -307,9 +312,16 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
         }
         "retry" => {
             let [job] = take(raw.positional, "job retry 後面要接工作編號")?;
+            let send_back = match raw.send_back.as_deref() {
+                None => None,
+                Some(text) => Some(
+                    Words::new(text).ok_or("job retry 的 --send-back 要接一句給 AI 的話，不能是空白")?,
+                ),
+            };
             Ok(Cmd::Retry {
                 job: job_id(&job)?,
                 seen: seen(raw.seen, "job retry")?,
+                send_back,
                 db: raw.db.map(PathBuf::from),
             })
         }
@@ -477,6 +489,7 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             "--purpose" => once(&mut raw.purpose, lossy()).ok_or_else(twice)?,
             "--about" => once(&mut raw.about, lossy()).ok_or_else(twice)?,
             "--risk-why" => once(&mut raw.risk_why, lossy()).ok_or_else(twice)?,
+            "--send-back" => once(&mut raw.send_back, lossy()).ok_or_else(twice)?,
             "--set" => once(&mut raw.set, value.clone()).ok_or_else(twice)?,
             "--given" => raw.given.push(lossy()),
             "--after" => raw.after.push(lossy()),

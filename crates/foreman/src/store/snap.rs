@@ -51,16 +51,59 @@ pub struct QuestionRow {
     pub asked_at: Millis,
 }
 
-/// 最近一次檢查；三個清單是 JSON 原文。`skipped_before` 是同一個地方（本機或 GitHub）再上一次跳過幾個。
+/// 最近一次檢查；三個清單是 JSON 原文。`skipped_before` 是同一個地方（本機或 GitHub）再上一次**全套**跳過幾個
+/// （挑一部分那次跳過的本來就少，跟它比會誤報）。後面五欄是第 17 版加的，之前寫的列是空的。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckRow {
     pub run: i64,
+    /// `local` 或 `ci`。
+    pub place: String,
     pub total: i64,
     pub red: String,
     pub skipped: String,
     pub flaky: String,
     pub skipped_before: Option<i64>,
     pub at: Millis,
+    pub head: Option<String>,
+    pub full: Option<bool>,
+    pub script_changed: Option<bool>,
+    pub first_red: Option<String>,
+    /// `passed`、`failed`、`stopped`。
+    pub outcome: Option<String>,
+}
+
+/// 讀最近一次檢查的查詢（`filter` 接在 `job_id` 後面）：本機與 GitHub 各取執行編號最大那列，
+/// 兩邊都有時照執行、寫入時間排，呼叫的一方留最後一列。`Snap` 一次讀好幾件、`Reader::latest_checks` 讀一件，共用這一份。
+pub(super) fn checks_sql(filter: &str) -> String {
+    format!(
+        "SELECT c.job_id, c.run, c.place, c.total, c.red, c.skipped, c.flaky, c.at, \
+         (SELECT json_array_length(p.skipped) FROM checks p WHERE p.job_id = c.job_id \
+          AND p.place = c.place AND p.run < c.run AND coalesce(p.full, 1) = 1 ORDER BY p.run DESC LIMIT 1), \
+         c.head, c.full, c.script_changed, c.first_red, c.outcome \
+         FROM (SELECT job_id, place, max(run) AS run, total, red, skipped, flaky, at, \
+               head, full, script_changed, first_red, outcome \
+               FROM checks WHERE job_id {filter} GROUP BY job_id, place) c \
+         ORDER BY c.job_id, c.run, c.at"
+    )
+}
+
+/// `checks_sql` 讀回的一列（第一欄是工作編號，不放進去）。
+pub(super) fn check_row(r: &rusqlite::Row) -> rusqlite::Result<CheckRow> {
+    Ok(CheckRow {
+        run: r.get(1)?,
+        place: r.get(2)?,
+        total: r.get(3)?,
+        red: r.get(4)?,
+        skipped: r.get(5)?,
+        flaky: r.get(6)?,
+        at: r.get(7)?,
+        skipped_before: r.get(8)?,
+        head: r.get(9)?,
+        full: r.get(10)?,
+        script_changed: r.get(11)?,
+        first_red: r.get(12)?,
+        outcome: r.get(13)?,
+    })
 }
 
 /// 最近一批子工作裡的一件。狀態讀不出來時 `done`、`cancelled` 都是 false（算還沒結束）。
@@ -339,28 +382,10 @@ impl<'a> Snap<'a> {
             },
         )?;
         // 本機與 GitHub 各取執行編號最大那列，兩邊都有時取比較晚的執行、同一次執行取比較晚寫的。
-        put(
-            &format!(
-                "SELECT c.job_id, c.run, c.total, c.red, c.skipped, c.flaky, c.at, \
-                 (SELECT json_array_length(p.skipped) FROM checks p WHERE p.job_id = c.job_id \
-                  AND p.place = c.place AND p.run < c.run ORDER BY p.run DESC LIMIT 1) \
-                 FROM (SELECT job_id, place, max(run) AS run, total, red, skipped, flaky, at \
-                       FROM checks WHERE job_id {THESE} GROUP BY job_id, place) c \
-                 ORDER BY c.job_id, c.run, c.at"
-            ),
-            &|s, r| {
-                s.check = Some(CheckRow {
-                    run: r.get(1)?,
-                    total: r.get(2)?,
-                    red: r.get(3)?,
-                    skipped: r.get(4)?,
-                    flaky: r.get(5)?,
-                    at: r.get(6)?,
-                    skipped_before: r.get(7)?,
-                });
-                Ok(())
-            },
-        )?;
+        put(&checks_sql(THESE), &|s, r| {
+            s.check = Some(check_row(r)?);
+            Ok(())
+        })?;
         put(
             &format!(
                 "SELECT {RUN_COLUMNS} FROM runs WHERE ended_at IS NULL AND job_id {THESE} ORDER BY job_id, run"

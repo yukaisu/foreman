@@ -366,6 +366,77 @@ pub fn retry(ctx: &Ctx, job: JobId, seen: i64) -> u8 {
     0
 }
 
+/// 停在程式格子沒做完時送回去修：帶一句話退回那格表裡寫的退回那格（`on_fail.back_to`）重做，不算退回次數。
+pub fn send_back(ctx: &Ctx, job: JobId, seen: i64, note: &Words) -> u8 {
+    let (read, run) = match checked_row(ctx, job, seen) {
+        Ok(pair) => pair,
+        Err(code) => return code,
+    };
+    let row = &read.row;
+    let steps = Steps::new(read.table.as_ref());
+    // 收不收由照表算下一步的那段判；先在這裡講清楚為什麼不收，免得只印「不收送回去修」。
+    let at = match &row.job.status {
+        Status::WaitingYou {
+            step,
+            why: Why::Broken { .. },
+            ..
+        } => *step,
+        _ => {
+            say(&format!(
+                "沒有照做：工作 {job} 現在{}，不是停在程式格子沒做完，不收送回去修（第 {} 版）",
+                text::status(&row.job.status, &steps),
+                row.version
+            ));
+            return 1;
+        }
+    };
+    if send_back_to(&read, at).is_none() {
+        say(&format!(
+            "沒有照做：{} 在步驟表裡沒寫退回到哪（on_fail.back_to），不收送回去修；不帶 --send-back 是再試這一格",
+            steps.name(at)
+        ));
+        return 1;
+    }
+    let door = match Door::open(&ctx.db, super::clock()) {
+        Ok(d) => d,
+        Err(e) => return report(ctx, &e),
+    };
+    let event = Event::SendBack {
+        run,
+        note: note.as_str().to_string(),
+    };
+    let applied = match send_event(&door, job, seen, event) {
+        Ok(applied) => applied,
+        Err(StoreError::Refused(
+            Refusal::Finished | Refusal::NotNow | Refusal::StaleRun { .. },
+        )) => return refused_here(job, row, &steps, "送回去修"),
+        Err(e) => return report(ctx, &e),
+    };
+    let to = send_back_to(&read, at).map(|t| steps.name(t)).unwrap_or_default();
+    let version = applied.version;
+    let line = match stays(ctx, job, &applied) {
+        None => format!(
+            "送回去修了：工作 {job} 退到{to}，那句話會帶給 AI，現在{}（第 {version} 版）",
+            text::status(&applied.job.status, &steps)
+        ),
+        Some(rest) => format!("送回去修了：工作 {job} 會從{to} 重做{rest}"),
+    };
+    say(&line);
+    0
+}
+
+/// 程式格子表裡寫的「不過時退回到哪一格」（從 0 算）；沒寫、讀不到、不是程式格子是 `None`。
+pub(super) fn send_back_to(read: &Readable, step: usize) -> Option<usize> {
+    let table = read.table.as_ref()?;
+    let Body::Program {
+        on_fail: Some(b), ..
+    } = &table.steps.get(step)?.body
+    else {
+        return None;
+    };
+    table.steps.iter().position(|s| s.id == b.back_to)
+}
+
 /// 不過的那格表裡寫的「退回到哪一格」（從 0 算）；沒寫、讀不到是原格。照 `decide` 的 `retry_failed`。
 fn fail_back_to(read: &Readable, step: usize) -> usize {
     let to = read.table.as_ref().and_then(|table| {

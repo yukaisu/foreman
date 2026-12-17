@@ -74,13 +74,13 @@ use super::service::{Services, Started, WorkerCommand};
 use super::talks::talks_path;
 use crate::engine::program::check_words::words_in;
 use crate::engine::program::message::{
-    self as program_message, OrderPr, OrderScript, OrderWorkspace, ProgramFinish, ProgramOrder,
-    ProgramOutcome,
+    self as program_message, CheckPlace, FlakyBefore, OrderPick, OrderPr, OrderScript,
+    OrderWorkspace, ProgramFinish, ProgramOrder, ProgramOutcome,
 };
 use crate::engine::program::workspace::{CLEANUP, NEEDS_WORKSPACE};
 use crate::engine::{self, Dispatch, Hand};
 use crate::store::read::Reader;
-use crate::store::said::{Gave, Handed, Said, checks_words_of};
+use crate::store::said::{CheckSaid, Gave, Handed, Said, checks_words_of};
 use crate::store::writer::Handle;
 use crate::store::{
     AccountWrite, Act, Actor, JobId, JobRow, Ledger, LedgerAct, Millis, ProcId, Read, Readable,
@@ -94,7 +94,7 @@ use foreman_core::criteria::{Check, Judged, Report as AiReport};
 use foreman_core::decide::{Event, Refusal, Status};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
 use foreman_core::said::{MOCKUP, lines_for};
-use foreman_core::table::{Body, Table, Value};
+use foreman_core::table::{Body, RUN_CHECKS, Table, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -1157,6 +1157,7 @@ impl<V: Services> Watcher<V> {
             action,
             script,
             sets,
+            pick,
             ..
         } = &s.body
         else {
@@ -1203,6 +1204,16 @@ impl<V: Services> Watcher<V> {
         } else {
             None
         };
+        // 之前不穩過的：每次現讀資料檔（正本是 checks 表），不另存一份。
+        let flaky_before = if action == RUN_CHECKS {
+            (self.reader.flaky_seen(job))
+                .map_err(|e| NoOrder::Later(e.to_string()))?
+                .into_iter()
+                .map(|(name, first_red)| FlakyBefore { name, first_red })
+                .collect()
+        } else {
+            Vec::new()
+        };
         Ok(ProgramOrder {
             format: program_message::FORMAT,
             job,
@@ -1212,8 +1223,15 @@ impl<V: Services> Watcher<V> {
             key: format!("{job}:{}:{entry}", s.id),
             action: action.clone(),
             script,
-            checks: Vec::new(),
+            checks: Vec::new(), // 跑哪幾種由背景程式照 pick 自己算（要看 git），控制程式不填
             only: Vec::new(),
+            pick: (pick.iter())
+                .map(|p| OrderPick {
+                    paths: p.paths.clone(),
+                    run: p.run.clone(),
+                })
+                .collect(),
+            flaky_before,
             started_at: opened_at.unwrap_or(now),
             deadline: None,
             sets: sets.clone(),
@@ -1221,6 +1239,7 @@ impl<V: Services> Watcher<V> {
                 u64::try_from(self.config.beat_every.as_millis()).unwrap_or(u64::MAX),
             ),
             workspace,
+            dir: None,
         })
     }
 
@@ -1677,7 +1696,14 @@ impl<V: Services> Watcher<V> {
             // 工人的結果不在：看是不是背景程式格子的結果。
             Ok(None) => match program_message::read_finish(dir) {
                 Ok(None) => return None,
-                Ok(Some(finish)) => (program_event(run, finish), None, None),
+                Ok(Some(finish)) => {
+                    // 檢查結果跟「過／不過／停下」同一筆寫進資料檔。執行編號對不上（program_event 判沒做完）不帶，不寫別次的結果。
+                    let said = (finish.run == run)
+                        .then(|| checks_said(&finish))
+                        .flatten()
+                        .map(Said::Checks);
+                    (program_event(run, finish), said, None)
+                }
                 Err(e @ ReadError::Bad { .. }) => {
                     let reason = format!("結果讀不懂：{e}");
                     (Event::Broken { run, reason }, None, None)
@@ -2256,6 +2282,24 @@ pub fn event_of(run: u64, finish: Finish, order: Option<&Order>) -> (Event, Opti
         Outcome::QuotaHit => Event::QuotaHit { run },
     };
     (event, said)
+}
+
+/// 背景程式格子的結果帶的檢查回報，換成要存的那一列；沒帶回報是 `None`。
+fn checks_said(finish: &ProgramFinish) -> Option<CheckSaid> {
+    let report = finish.report.as_ref()?;
+    let facts = finish.checks.as_ref();
+    Some(CheckSaid {
+        place: facts.map_or(CheckPlace::Local, |f| f.place).as_str(),
+        total: report.total,
+        red: report.red.clone(),
+        skipped: report.skipped.clone(),
+        flaky: facts.map(|f| f.flaky.clone()).unwrap_or_default(),
+        first_red: facts.and_then(|f| f.first_red.clone()),
+        head: facts.map(|f| f.head.clone()),
+        full: facts.map(|f| f.full),
+        script_changed: facts.map(|f| f.script_changed),
+        outcome: facts.map(|f| f.outcome.clone()),
+    })
 }
 
 /// 背景程式格子的結果換成要送的事。檔裡寫的執行編號跟資料夾對不上：算沒做完。

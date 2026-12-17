@@ -2350,6 +2350,7 @@ fn row_64_background_program_step_gets_its_own_order_and_program() {
                 facts: BTreeMap::new(),
             },
             report: None,
+            checks: None,
         },
     )
     .unwrap();
