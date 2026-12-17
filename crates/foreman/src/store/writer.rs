@@ -29,13 +29,14 @@
 
 use super::schema;
 use super::{
-    Act, Applied, By, Changed, DropTrial, Dropped, EditAct, EffectId, JobId, Ledger, LedgerAct,
-    Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, PickAct, Publish,
+    Act, Applied, Brief, By, Changed, DropTrial, Dropped, EditAct, EffectId, JobId, Ledger,
+    LedgerAct, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, PickAct, Publish,
     PublishOutcome, Published, StoreError, SwitchAct, SwitchBack, TableRefusal, UPGRADE_TABLE,
     UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply,
 };
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
+use foreman_core::plan_gate::{PlanGate, plan_gate};
 use foreman_core::snapshot::{self, Snapshot};
 use foreman_core::start::{self, Gate, Waited};
 use foreman_core::table::Value;
@@ -947,7 +948,8 @@ pub(super) fn insert_job_in(
         waits.push(Waited::from_kind(kind.as_deref()));
     }
     let hold = start::gate(&waits, new.not_before, now) != Gate::Go;
-    let prepared = prepare_job(now, &new.snapshot, &new.given, new.opening, hold)?;
+    let why = new.brief.risk_why.as_ref();
+    let prepared = prepare_job(now, &new.snapshot, &new.given, why, new.opening, hold)?;
     let fields = JobFields {
         project: &new.project,
         title: &new.title,
@@ -957,6 +959,7 @@ pub(super) fn insert_job_in(
         stream: new.stream.as_ref().map(Words::as_str),
         parent: None,
         by: new.by,
+        brief: &new.brief,
     };
     let id = write_job(tx, now, &fields, &prepared)?;
     for waits_for in &after {
@@ -982,10 +985,13 @@ struct Prepared {
 
 /// 開工作要算的：驗凍結、驗給的資料、明說要做的連走。只算不寫，開工作與開子工作共用。
 /// `hold`：開始前還要等（要等的沒做完、時間沒到、有被取消的），明說要做的也只記按過開始。
+/// `risk_why`：沒有它就不准開會跳過核准計畫的工作（使用者看不到計畫，至少要知道為什麼）。會寫進 `jobs` 的都先經過這裡，
+/// 拿掉這段 `tests/cli_job.rs` 與 `tests/engine_children.rs` 各有一支會紅。開了之後才算得出來的條件這裡不擋。
 fn prepare_job(
     now: Millis,
     snap: &Snapshot,
     given: &BTreeMap<String, Value>,
+    risk_why: Option<&Words>,
     opening: Opening,
     hold: bool,
 ) -> Result<Prepared, StoreError> {
@@ -997,6 +1003,16 @@ fn prepare_job(
         // new_job 現在只回 BadGiven；其他的是表跟工作對不上，不當成「給的資料不對」。
         other => StoreError::Db(format!("開工作時表跟工作對不上：{other:?}")),
     })?;
+    if risk_why.is_none()
+        && let PlanGate::Skips { title, because } =
+            plan_gate(&frozen.table, &job.facts).map_err(StoreError::Refused)?
+    {
+        return Err(StoreError::NoRiskWhy {
+            gate: title,
+            because,
+            child: None,
+        });
+    }
     // 明說要做的：要等的都好了，同一筆寫入裡送開始並連走（跟按〔開始〕同一段），歷史與要做的事一起寫；
     // 還要等（或要等的有被取消）只記按過開始，由巡查等到了再送開始或停下。
     let (job, notes, effects, place, started) = match opening {
@@ -1039,6 +1055,7 @@ struct JobFields<'a> {
     parent: Option<Parent>,
     /// 誰開的：開工作那次寫入的歷史記成他。
     by: By,
+    brief: &'a Brief,
 }
 
 /// 子工作記的父工作：哪件、第幾格、哪一次執行、清單第幾件。
@@ -1079,8 +1096,8 @@ fn write_job(
     tx.execute(
         "INSERT INTO jobs (version, project, title, fingerprint, state, not_before, moved_from, \
          waiting_since, place, place_since, started, created_at, updated_at, stream, \
-         parent_job, parent_step, parent_run, parent_index) \
-         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?9, ?9, ?11, ?12, ?13, ?14, ?15)",
+         parent_job, parent_step, parent_run, parent_index, purpose, about, risk_why) \
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?9, ?9, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
         params![
             f.project,
             f.title,
@@ -1096,7 +1113,10 @@ fn write_job(
             parent_job,
             parent_step,
             parent_run,
-            parent_index
+            parent_index,
+            f.brief.purpose.as_ref().map(Words::as_str),
+            f.brief.about.as_ref().map(Words::as_str),
+            f.brief.risk_why.as_ref().map(Words::as_str)
         ],
     )?;
     let id = tx.last_insert_rowid();
@@ -1121,7 +1141,7 @@ fn write_job(
 /// 2. 這一批已經開過（同一件、同一次執行已有子工作）：只標那筆做完、回 `Already`。
 ///    拿掉這一步，第二次開會撞唯一索引回 `Db`（`tests/engine_children.rs` 的「同一筆開兩次」紅）。
 /// 3. 每件照開工作同一套算（驗凍結、驗給的資料、開始並連走），去處本週、算按過開始，專案、主線取大工作的。
-///    第 i 件給的資料不對回 `BadGiven("第 i 件：…")`，整筆丟掉。
+///    第 i 件給的資料不對回 `BadGiven("第 i 件：…")`，會跳過核准計畫回 `NoRiskWhy`，整筆丟掉。
 fn open_children(
     conn: &mut Connection,
     now: Millis,
@@ -1171,10 +1191,16 @@ fn open_children(
     for (index, child) in req.children.iter().enumerate() {
         let nth = |e: StoreError| match e {
             StoreError::BadGiven(d) => StoreError::BadGiven(format!("第 {} 件：{d}", index + 1)),
+            StoreError::NoRiskWhy { gate, because, .. } => StoreError::NoRiskWhy {
+                gate,
+                because,
+                child: Some(index + 1),
+            },
             other => other,
         };
-        let prepared = prepare_job(now, &child.snapshot, &child.given, Opening::StartNow, false)
-            .map_err(nth)?;
+        let opening = Opening::StartNow;
+        let prepared =
+            prepare_job(now, &child.snapshot, &child.given, None, opening, false).map_err(nth)?;
         let fields = JobFields {
             project: &project,
             title: child.title.as_str(),
@@ -1190,6 +1216,7 @@ fn open_children(
             }),
             // 子工作是巡查開的。
             by: By::Program,
+            brief: &Brief::default(),
         };
         ids.push(write_job(&tx, now, &fields, &prepared)?);
     }
@@ -1462,6 +1489,7 @@ fn open_upgrade(
         opening: Opening::StartNow,
         stream: None,
         by,
+        brief: Brief::default(),
     };
     let job = match insert_job_in(tx, now, &new) {
         Ok(job) => job,

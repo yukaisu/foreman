@@ -210,6 +210,26 @@ impl Value {
     }
 }
 
+impl Cond {
+    /// 這條不成立時怎麼說：「risk 是 low」（條件寫的是「不是 low」）、「changed_lines 不大於 50」。
+    pub fn unmet(&self) -> String {
+        let not = match self.op {
+            Op::Eq => "不是",
+            Op::Ne => "是",
+            Op::Gt => "不大於",
+            Op::Ge => "小於",
+            Op::Lt => "不小於",
+            Op::Le => "大於",
+        };
+        let value = match &self.value {
+            Value::Bool(b) => b.to_string(),
+            Value::Int(n) => n.to_string(),
+            Value::Str(s) => s.clone(),
+        };
+        format!("{} {not} {value}", self.fact)
+    }
+}
+
 /// 代號的列舉與 `ALL` 由同一份清單產生，代號只寫一次。代號定了不改名：測試與之後的畫面靠它認問題。
 macro_rules! problem_codes {
     ($($(#[$doc:meta])* $name:ident,)+) => {

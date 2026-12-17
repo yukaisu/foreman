@@ -12,7 +12,7 @@
 //!    子工作放到一半被砍，換新巡查後剩下的照樣放完、放過的不再放。
 //! 4. 有一件子工作被取消：其他都結束後大工作停下等你，原因是子工作被取消；按核准往下走。
 //! 5. 大工作移出本週：子工作都結束了也不往下走；整批還沒開的不開；拉回本週按開始後接著走。
-//! 6. 子工作開不成（表找不到、表名帶 `../`、表檔是指到外面的連結、表名跟 `name` 不一樣、給的資料不對、標題空白）：
+//! 6. 子工作開不成（表找不到、表名帶 `../`、表檔是指到外面的連結、表名跟 `name` 不一樣、給的資料不對、標題空白、會跳過核准計畫）：
 //!    大工作停下等你、一件都沒開，原因寫第幾件、表名。表找不到時把表放進來按再試，開出整批。
 //! 7. 不會兩批同時在跑：這批還有沒結束的，直接送「子工作都結束了」被拒；整批開出來之後送「沒做完」被拒。
 //!    拿掉 `store/apply.rs` `walk` 的擋 1 或擋 2，這支紅。
@@ -86,6 +86,28 @@ kind = "children"
 from = "list"
 "#;
 
+/// 交計畫、風險低時跳過核准的表。
+const PLANNED: &str = r#"title = "有計畫"
+name = "planned"
+format = 4
+
+[facts.risk]
+type = "string"
+given = true
+
+[[step]]
+id = "plan"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["plan"]
+
+[[step]]
+id = "approve-plan"
+kind = "gate"
+title = "核准計畫"
+when = [{ fact = "risk", op = "ne", value = "low" }]
+"#;
+
 /// 子工作清單：每件（表名, 標題）。
 fn list(kids: &[(&str, &str)]) -> String {
     let items: Vec<serde_json::Value> = kids
@@ -116,6 +138,7 @@ fn big(title: &str, script: &str) -> NewJob {
         moved_from: None,
         opening: Opening::StartNow,
         by: By::Program,
+        brief: Default::default(),
     }
 }
 
@@ -662,7 +685,19 @@ fn children_that_cannot_open_stop_the_parent_and_open_none() {
         ),
         ("給的資料不對", bad_given, "第 2 件給表 prog2 的資料不對"),
         ("標題空白", list(&[("prog2", "　")]), "第 1 件的標題是空白"),
+        (
+            "會跳過核准計畫",
+            serde_json::json!({ "children": [
+                { "table": "planned", "title": "會停在核准", "facts": { "risk": "high" } },
+                { "table": "planned", "title": "會跳過", "facts": { "risk": "low" } },
+            ]})
+            .to_string(),
+            "第 2 件會跳過核准計畫（risk 是 low），子工作沒有地方寫理由",
+        ),
     ];
+    std::fs::write(dir.join("planned.toml"), PLANNED).unwrap();
+    std::fs::create_dir_all(dir.join("p")).unwrap();
+    std::fs::write(dir.join("p/a.md"), "做一件事").unwrap();
     let h = writer.handle();
     let jobs: Vec<JobId> = cases
         .iter()

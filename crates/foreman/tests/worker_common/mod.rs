@@ -376,6 +376,7 @@ pub fn job(
         moved_from: None,
         by: By::Program,
         opening: Opening::StartNow,
+        brief: Default::default(),
     }
 }
 

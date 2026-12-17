@@ -115,6 +115,10 @@ pub struct NewCmd {
     pub after: Vec<JobId>,
     /// `--not-before <時間>`。
     pub not_before: Option<NotBefore>,
+    /// `--purpose`、`--about`、`--risk-why`：目標、說明、風險的理由；還沒擋空白（同 `stream`）。
+    pub purpose: Option<String>,
+    pub about: Option<String>,
+    pub risk_why: Option<String>,
 }
 
 /// `--not-before` 的兩種寫法。
@@ -146,6 +150,9 @@ struct Raw {
     to: Option<String>,
     back_to: Option<String>,
     why: Option<String>,
+    purpose: Option<String>,
+    about: Option<String>,
+    risk_why: Option<String>,
     /// `--set` 的檔路徑，原樣留著（不一定是 UTF-8）。
     set: Option<OsString>,
     given: Vec<String>,
@@ -158,7 +165,7 @@ struct Raw {
 const SWITCHES: [&str; 2] = ["--now", "--trial"];
 
 /// 後面接一個值的旗標。
-const FLAGS: [&str; 15] = [
+const FLAGS: [&str; 18] = [
     "--db",
     "--project",
     "--title",
@@ -174,6 +181,9 @@ const FLAGS: [&str; 15] = [
     "--back-to",
     "--why",
     "--set",
+    "--purpose",
+    "--about",
+    "--risk-why",
 ];
 
 /// `args` 是 `job` 後面的參數（不含 `job` 本身）。
@@ -196,6 +206,9 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
             "--trial",
             "--after",
             "--not-before",
+            "--purpose",
+            "--about",
+            "--risk-why",
         ],
         "start" | "approve" | "retry" | "give" => &["--db", "--seen"],
         "reject" => &["--db", "--seen", "--note"],
@@ -247,6 +260,9 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                     now: raw.now.is_some(),
                     after,
                     not_before,
+                    purpose: raw.purpose,
+                    about: raw.about,
+                    risk_why: raw.risk_why,
                 },
                 db: raw.db.map(PathBuf::from),
             })
@@ -458,6 +474,9 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             "--to" => once(&mut raw.to, lossy()).ok_or_else(twice)?,
             "--back-to" => once(&mut raw.back_to, lossy()).ok_or_else(twice)?,
             "--why" => once(&mut raw.why, lossy()).ok_or_else(twice)?,
+            "--purpose" => once(&mut raw.purpose, lossy()).ok_or_else(twice)?,
+            "--about" => once(&mut raw.about, lossy()).ok_or_else(twice)?,
+            "--risk-why" => once(&mut raw.risk_why, lossy()).ok_or_else(twice)?,
             "--set" => once(&mut raw.set, value.clone()).ok_or_else(twice)?,
             "--given" => raw.given.push(lossy()),
             "--after" => raw.after.push(lossy()),

@@ -47,9 +47,9 @@
 //!   改條件不動狀態，所以不收尾在跑的那一次執行。
 
 use super::{
-    Act, Actor, Applied, BLANK, By, Changed, CheckResult, Edit, EditAct, EffectId, ITEM_OUTCOMES,
-    JobId, Millis, Move, MoveAct, NewJob, Opening, PickAct, SWITCH_HOWS, StoreError, SwitchAct,
-    SwitchBack, SwitchHow, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeWrite, Words,
+    Act, Actor, Applied, BLANK, Brief, By, Changed, CheckResult, Edit, EditAct, EffectId,
+    ITEM_OUTCOMES, JobId, Millis, Move, MoveAct, NewJob, Opening, PickAct, SWITCH_HOWS, StoreError,
+    SwitchAct, SwitchBack, SwitchHow, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeWrite, Words,
 };
 use foreman_core::criteria::Report;
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
@@ -1687,6 +1687,7 @@ fn open_again(tx: &Transaction, now: Millis, job: JobId) -> Result<Option<JobId>
         opening: Opening::StartNow,
         stream: None,
         by: By::Program,
+        brief: Brief::default(),
     };
     tx.execute_batch("SAVEPOINT open_again")?;
     let again = match super::writer::insert_job_in(tx, now, &new) {

@@ -1260,7 +1260,7 @@ fn fail_reason(w: &Walk, report: &Report) -> String {
 }
 
 /// 條件成不成立。資料的型別在三個入口都驗過，比的時候型別一定對；真的對不上回 `TableBroken`，不 panic。
-fn holds(op: Op, have: &Value, want: &Value) -> Result<bool, Refusal> {
+pub(crate) fn holds(op: Op, have: &Value, want: &Value) -> Result<bool, Refusal> {
     if have.ty() != want.ty() {
         let (h, w) = (have.ty().as_str(), want.ty().as_str());
         return Err(broken(format!("條件要比 {w}，資料是 {h}")));

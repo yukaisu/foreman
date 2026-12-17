@@ -7,6 +7,7 @@
 //! `check_report` 讀檢查腳本的回報（共幾個、哪幾個紅）；
 //! `criteria` 是完成條件（怎樣算做完）的型別與一條條件長怎樣才收；
 //! `needs_you` 算一件工作要不要你出手、是哪一類；
+//! `plan_gate` 算計畫會不會停下來給使用者看；
 //! `said` 是好幾個地方共用的代號清單（AI 交哪幾種文字、哪幾句短句、提醒從哪來……）；
 //! `progress` 算一件工作在進度條上走到哪一段；
 //! `place` 是一件工作放在哪（本週、以後……）；
@@ -21,6 +22,7 @@ pub mod criteria;
 pub mod decide;
 pub mod needs_you;
 pub mod place;
+pub mod plan_gate;
 pub mod progress;
 pub mod said;
 pub mod snapshot;

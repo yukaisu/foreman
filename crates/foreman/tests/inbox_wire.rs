@@ -44,6 +44,11 @@ fn every_ask() -> Vec<Ask> {
         moved_from: Some(words("C1")),
         opening: Opening::StartNow,
         stream: Some(words("找書")),
+        brief: foreman::store::Brief {
+            purpose: Words::new("目標"),
+            about: Words::new("說明"),
+            risk_why: Words::new("理由"),
+        },
     };
     let asks = vec![
         Ask::OpenJob(new.clone()),
@@ -54,6 +59,7 @@ fn every_ask() -> Vec<Ask> {
             stream: None,
             after: Vec::new(),
             given: BTreeMap::new(),
+            brief: foreman::store::Brief::default(),
             ..new
         }),
         Ask::Move {
@@ -357,11 +363,21 @@ fn every_error() -> Vec<StoreError> {
             job: 3,
             why: "不是拿不準".to_string(),
         },
+        StoreError::NoRiskWhy {
+            gate: "核准計畫".to_string(),
+            because: "risk 是 low".to_string(),
+            child: None,
+        },
+        StoreError::NoRiskWhy {
+            gate: "核准計畫".to_string(),
+            because: "risk 是 low".to_string(),
+            child: Some(2),
+        },
     ]
     .into_iter()
     .chain(every_refusal().into_iter().map(StoreError::Refused))
     .collect::<Vec<_>>();
-    let mut seen = [false; 31];
+    let mut seen = [false; 32];
     for e in &all {
         let i = match e {
             StoreError::Locked { .. } => 0,
@@ -399,6 +415,7 @@ fn every_error() -> Vec<StoreError> {
             StoreError::SwitchMoved { .. } => 28,
             StoreError::NoSwitch { .. } => 29,
             StoreError::UpgradeRefused { .. } => 30,
+            StoreError::NoRiskWhy { .. } => 31,
         };
         seen[i] = true;
     }
@@ -511,7 +528,7 @@ fn all_lines() -> Vec<String> {
     let mut out = Vec::new();
     for a in every_ask() {
         out.push(text(&Request {
-            format: 7,
+            format: 8,
             schema: 13,
             ask: a,
         }));
@@ -535,30 +552,30 @@ fn all_lines() -> Vec<String> {
 
 /// 寫死的原文。紅了先把 `wire::FORMAT` 加一，再換成紅的訊息裡印的那份。
 const SAMPLES: &str = r#"
-{"format":7,"schema":13,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{"n":3,"ok":true,"s":"x"},"after":[1,2],"not_before":5,"moved_from":"C1","opening":"start_now","stream":"找書"}}}
-{"format":7,"schema":13,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{},"after":[],"not_before":null,"moved_from":null,"opening":"undecided","stream":null}}}
-{"format":7,"schema":13,"ask":{"move":{"job":1,"mv":"start","seen":2}}}
-{"format":7,"schema":13,"ask":{"move":{"job":1,"mv":{"to":"undecided"},"seen":2}}}
-{"format":7,"schema":13,"ask":{"move":{"job":1,"mv":{"to":"later"},"seen":2}}}
-{"format":7,"schema":13,"ask":{"move":{"job":1,"mv":{"to":"this_week"},"seen":2}}}
-{"format":7,"schema":13,"ask":{"move":{"job":1,"mv":{"to":"paused"},"seen":2}}}
-{"format":7,"schema":13,"ask":{"move":{"job":1,"mv":{"drop":{"reason":"不要了"}},"seen":2}}}
-{"format":7,"schema":13,"ask":{"move":{"job":1,"mv":{"merge_into":{"into":3}},"seen":2}}}
-{"format":7,"schema":13,"ask":{"approve":{"job":1,"run":4,"seen":2}}}
-{"format":7,"schema":13,"ask":{"reject":{"job":1,"run":4,"note":"再看","seen":2}}}
-{"format":7,"schema":13,"ask":{"retry":{"job":1,"run":4,"seen":2}}}
-{"format":7,"schema":13,"ask":{"give":{"job":1,"run":4,"fact":"size","value":5,"seen":2}}}
-{"format":7,"schema":13,"ask":{"edit":{"job":1,"edit":{"title":"新標題"},"seen":2}}}
-{"format":7,"schema":13,"ask":{"edit":{"job":1,"edit":{"stream":"找書"},"seen":2}}}
-{"format":7,"schema":13,"ask":{"edit":{"job":1,"edit":{"stream":null},"seen":2}}}
-{"format":7,"schema":13,"ask":{"publish_table":{"snapshot":{"fingerprint":"cd","body":"{}"},"trial":true,"why":"試新版"}}}
-{"format":7,"schema":13,"ask":{"drop_trial":{"name":"demo","why":"不試了"}}}
-{"format":7,"schema":13,"ask":{"switch_table":{"job":1,"to":2,"how":"move_on","why":"照新版","seen":2}}}
-{"format":7,"schema":13,"ask":{"switch_table":{"job":1,"to":2,"how":{"move_back":{"to":"mockup"}},"why":"補看","seen":2}}}
-{"format":7,"schema":13,"ask":{"switch_back":{"job":1,"why":"判錯了","seen":3}}}
-{"format":7,"schema":13,"ask":{"set_criteria":{"job":1,"items":["甲","乙"],"why":"乙寫清楚","seen":4}}}
-{"format":7,"schema":13,"ask":{"pick_upgrade":{"upgrade":4,"job":3,"choice":"a","seen":4}}}
-{"format":7,"schema":13,"ask":{"undo_upgrade":{"upgrade":4,"job":2,"why":"不用補看","seen":5}}}
+{"format":8,"schema":13,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{"n":3,"ok":true,"s":"x"},"after":[1,2],"not_before":5,"moved_from":"C1","opening":"start_now","stream":"找書","brief":{"purpose":"目標","about":"說明","risk_why":"理由"}}}}
+{"format":8,"schema":13,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{},"after":[],"not_before":null,"moved_from":null,"opening":"undecided","stream":null,"brief":{"purpose":null,"about":null,"risk_why":null}}}}
+{"format":8,"schema":13,"ask":{"move":{"job":1,"mv":"start","seen":2}}}
+{"format":8,"schema":13,"ask":{"move":{"job":1,"mv":{"to":"undecided"},"seen":2}}}
+{"format":8,"schema":13,"ask":{"move":{"job":1,"mv":{"to":"later"},"seen":2}}}
+{"format":8,"schema":13,"ask":{"move":{"job":1,"mv":{"to":"this_week"},"seen":2}}}
+{"format":8,"schema":13,"ask":{"move":{"job":1,"mv":{"to":"paused"},"seen":2}}}
+{"format":8,"schema":13,"ask":{"move":{"job":1,"mv":{"drop":{"reason":"不要了"}},"seen":2}}}
+{"format":8,"schema":13,"ask":{"move":{"job":1,"mv":{"merge_into":{"into":3}},"seen":2}}}
+{"format":8,"schema":13,"ask":{"approve":{"job":1,"run":4,"seen":2}}}
+{"format":8,"schema":13,"ask":{"reject":{"job":1,"run":4,"note":"再看","seen":2}}}
+{"format":8,"schema":13,"ask":{"retry":{"job":1,"run":4,"seen":2}}}
+{"format":8,"schema":13,"ask":{"give":{"job":1,"run":4,"fact":"size","value":5,"seen":2}}}
+{"format":8,"schema":13,"ask":{"edit":{"job":1,"edit":{"title":"新標題"},"seen":2}}}
+{"format":8,"schema":13,"ask":{"edit":{"job":1,"edit":{"stream":"找書"},"seen":2}}}
+{"format":8,"schema":13,"ask":{"edit":{"job":1,"edit":{"stream":null},"seen":2}}}
+{"format":8,"schema":13,"ask":{"publish_table":{"snapshot":{"fingerprint":"cd","body":"{}"},"trial":true,"why":"試新版"}}}
+{"format":8,"schema":13,"ask":{"drop_trial":{"name":"demo","why":"不試了"}}}
+{"format":8,"schema":13,"ask":{"switch_table":{"job":1,"to":2,"how":"move_on","why":"照新版","seen":2}}}
+{"format":8,"schema":13,"ask":{"switch_table":{"job":1,"to":2,"how":{"move_back":{"to":"mockup"}},"why":"補看","seen":2}}}
+{"format":8,"schema":13,"ask":{"switch_back":{"job":1,"why":"判錯了","seen":3}}}
+{"format":8,"schema":13,"ask":{"set_criteria":{"job":1,"items":["甲","乙"],"why":"乙寫清楚","seen":4}}}
+{"format":8,"schema":13,"ask":{"pick_upgrade":{"upgrade":4,"job":3,"choice":"a","seen":4}}}
+{"format":8,"schema":13,"ask":{"undo_upgrade":{"upgrade":4,"job":2,"why":"不用補看","seen":5}}}
 {"ok":7}
 {"ok":{"version":4,"job":{"status":{"kind":"done"},"facts":{"n":1},"lists":{},"entries":{"0":1},"backs":{},"feedback":[],"last_run":2},"place":"this_week","started":true}}
 {"ok":{"name":"demo","version":2,"outcome":{"current":{"replaced":null}},"upgrade":{"skipped":{"why":"not_current"}}}}
@@ -606,6 +623,8 @@ const SAMPLES: &str = r#"
 {"err":{"switch_moved":{"job":1,"old":1}}}
 {"err":{"no_switch":{"job":1}}}
 {"err":{"upgrade_refused":{"job":3,"why":"不是拿不準"}}}
+{"err":{"no_risk_why":{"gate":"核准計畫","because":"risk 是 low","child":null}}}
+{"err":{"no_risk_why":{"gate":"核准計畫","because":"risk 是 low","child":2}}}
 {"err":{"refused":"finished"}}
 {"err":{"refused":"not_now"}}
 {"err":{"refused":{"stale_run":{"current":3,"got":2}}}}
@@ -623,8 +642,8 @@ fn every_line_matches_the_frozen_sample_word_for_word() {
         SAMPLES.trim(),
         "改了通道格式：FORMAT 加一，再更新樣本。現在印出來的是：\n{got}"
     );
-    // 樣本是照第 7 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
-    assert_eq!(FORMAT, 7, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
+    // 樣本是照第 8 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
+    assert_eq!(FORMAT, 8, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
 }
 
 #[test]

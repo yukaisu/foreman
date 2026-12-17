@@ -1422,6 +1422,7 @@ impl Bench {
             opening: Opening::StartNow,
             stream: None,
             by: By::Program,
+            brief: Default::default(),
         };
         self.writer
             .handle()

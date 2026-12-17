@@ -750,8 +750,12 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             // 已在開的那筆寫入裡標過做完，外層再標一次無害。
             Ok(Opened::Opened(_) | Opened::Already) => Outcome::Done,
             Ok(Opened::NotNow) => Outcome::NotYet,
-            // 子工作那一邊不對（給的資料、表連走時對不上）：重送結果不會變，大工作停下等你。
-            Err(e @ (StoreError::BadGiven(_) | StoreError::BadSnapshot(_))) => {
+            // 子工作那一邊不對（給的資料、表連走時對不上、會跳過核准計畫）：重送結果不會變，大工作停下等你。
+            Err(
+                e @ (StoreError::BadGiven(_)
+                | StoreError::BadSnapshot(_)
+                | StoreError::NoRiskWhy { .. }),
+            ) => {
                 let reason = format!("子工作開不成：{e}");
                 return self.send(row.job, Event::Broken { run, reason });
             }

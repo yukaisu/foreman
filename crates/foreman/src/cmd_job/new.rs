@@ -1,5 +1,6 @@
 //! `foreman job new <步驟表檔或表名> [--trial] --project … --title … [--stream 主線] [--moved-from 舊線代號] [--now]
-//! [--given 名字=值]… [--after 編號]… [--not-before 時間]`：開一件工作。
+//! [--given 名字=值]… [--after 編號]… [--not-before 時間] [--purpose 目標] [--about 說明] [--risk-why 理由]`：開一件工作。
+//! 目標、說明、理由是寫給後面的 AI 看的，都選填；會跳過核准計畫的工作沒寫理由開不了（`writer.rs` 的 `prepare_job` 擋）。
 //!
 //! 給表名（只有小寫英文、數字、`-`）就拿登記的現行版，加 `--trial` 拿試用版；給檔案就現讀現凍結。
 //! 用的那份要不要等於登記的版本由寫入那一層把關（`writer.rs` 的 `check_published`），這裡不另判一次。
@@ -14,7 +15,7 @@ use super::{Ctx, open_reader, report, text};
 use crate::cmd_table::{print_problems, read_under, say};
 use crate::inbox::door::Door;
 use crate::store::read::Reader;
-use crate::store::{By, JobId, Millis, NewJob, Opening, Words};
+use crate::store::{Brief, By, JobId, Millis, NewJob, Opening, Words};
 use foreman_core::snapshot::{self, Frozen, Snapshot};
 use foreman_core::table::{self, FactType, Table, Value};
 use std::collections::BTreeMap;
@@ -32,6 +33,9 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
         now,
         after,
         not_before,
+        purpose,
+        about,
+        risk_why,
     } = cmd;
     let table_path = table.as_path();
     let at = super::now();
@@ -51,6 +55,16 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
         return 2;
     };
     let Ok(moved_from) = words(moved_from.as_deref(), "舊線代號不能是空白") else {
+        return 2;
+    };
+    let Ok(purpose) = words(purpose.as_deref(), "目標（--purpose）不能是空白") else {
+        return 2;
+    };
+    let Ok(about) = words(about.as_deref(), "說明（--about）不能是空白") else {
+        return 2;
+    };
+    let Ok(risk_why) = words(risk_why.as_deref(), "風險的理由（--risk-why）不能是空白")
+    else {
         return 2;
     };
     let name = table_name(table_path);
@@ -95,6 +109,11 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
         },
         stream,
         by: By::Cli,
+        brief: Brief {
+            purpose,
+            about,
+            risk_why,
+        },
     };
     let fingerprint = new.snapshot.fingerprint.clone();
     let opened = door.open_job(new);

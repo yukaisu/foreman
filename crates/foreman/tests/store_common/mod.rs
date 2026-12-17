@@ -96,6 +96,7 @@ pub fn new_job(title: &str) -> NewJob {
         moved_from: None,
         by: By::Program,
         opening: Opening::Undecided,
+        brief: Default::default(),
     }
 }
 
@@ -216,6 +217,7 @@ pub fn walk_job(title: &str, ui: bool) -> NewJob {
         moved_from: None,
         by: By::Program,
         opening: Opening::Undecided,
+        brief: Default::default(),
     }
 }
 
@@ -240,6 +242,7 @@ pub fn needs_fact_job(title: &str) -> NewJob {
         moved_from: None,
         by: By::Program,
         opening: Opening::Undecided,
+        brief: Default::default(),
     }
 }
 

@@ -171,6 +171,7 @@ pub fn started(table: &str, title: &str) -> NewJob {
         moved_from: None,
         by: By::Program,
         opening: Opening::StartNow,
+        brief: Default::default(),
     }
 }
 

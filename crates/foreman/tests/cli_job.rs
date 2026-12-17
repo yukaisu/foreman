@@ -1884,3 +1884,106 @@ fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     assert!(o.out.contains("AI 對話紀錄讀不懂"), "{}", o.out);
 }
+
+/// 交計畫、風險低時跳過核准的表。
+const PLANNED: &str = r#"title = "有計畫"
+name = "planned"
+format = 4
+
+[facts.risk]
+type = "string"
+given = true
+
+[[step]]
+id = "plan"
+kind = "ai"
+prompt = "a.md"
+gives = ["plan"]
+
+[[step]]
+id = "approve-plan"
+kind = "gate"
+title = "核准計畫"
+when = [{ fact = "risk", op = "ne", value = "low" }]
+"#;
+
+/// 開工作時就算得出會跳過核准計畫的，沒寫理由開不了（一件都沒進資料檔）；寫了就開。不會跳過的不用寫。
+#[test]
+fn new_that_would_skip_plan_approval_needs_a_reason() {
+    let p = site("new-risk-why");
+    std::fs::write(p.dir.join("a.md"), "寫計畫").unwrap();
+    let table = p.dir.join("planned.toml");
+    std::fs::write(&table, PLANNED).unwrap();
+    let new = |risk: &str, extra: &[&str]| {
+        let given = format!("risk={risk}");
+        let mut args = vec!["job", "new", table.to_str().unwrap()];
+        args.extend([
+            "--project",
+            "demo",
+            "--title",
+            "匯出待辦",
+            "--given",
+            &given,
+        ]);
+        args.extend(extra);
+        p.run(&args)
+    };
+    let o = new("low", &[]);
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    assert_eq!(
+        o.first(),
+        "沒有照做：這件會跳過核准計畫（risk 是 low），要用 --risk-why 寫理由才開得了"
+    );
+    let o = p.run(&["job", "list"]);
+    assert!(!o.out.contains("匯出待辦"), "沒開成的不該在：{}", o.out);
+
+    let o = new("high", &[]);
+    assert_eq!(o.code, Some(0), "不會跳過的不用理由：{}{}", o.out, o.err);
+    let o = new("low", &["--risk-why", "只加一個新指令"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+}
+
+/// 目標、說明、理由存得住、`job show` 看得到；沒給的不印，給空白打錯、什麼都不建。
+#[test]
+fn new_keeps_purpose_about_and_risk_reason() {
+    let p = site("new-brief");
+    let demo = demo();
+    let base = [
+        "job",
+        "new",
+        demo.to_str().unwrap(),
+        "--project",
+        "demo",
+        "--title",
+        "匯出",
+    ];
+    let given = ["--given", "extra=false"];
+    for flag in ["--purpose", "--about", "--risk-why"] {
+        let o = p.run(&[&base[..], &given, &[flag, "　"]].concat());
+        assert_eq!(o.code, Some(2), "{flag} 給空白：{}{}", o.out, o.err);
+        assert!(o.err.contains(flag), "要說是哪個：{}", o.err);
+        assert!(!p.db.exists(), "{flag} 給空白時不該建資料檔");
+    }
+    let brief = [
+        "--purpose",
+        " 待辦清單能匯出成表格檔 ",
+        "--about",
+        "每週要貼進週報",
+        "--risk-why",
+        "只加一個新指令",
+    ];
+    let o = p.run(&[&base[..], &given, &brief].concat());
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let o = p.run(&["job", "show", "1"]);
+    for want in [
+        "目標：待辦清單能匯出成表格檔\n",
+        "說明：每週要貼進週報\n",
+        "風險的理由：只加一個新指令\n",
+    ] {
+        assert!(o.out.contains(want), "少了「{want}」：{}", o.out);
+    }
+    let o = p.run(&[&base[..], &given].concat());
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let o = p.run(&["job", "show", "2"]);
+    assert!(!o.out.contains("目標："), "沒給的不印：{}", o.out);
+}

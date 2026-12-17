@@ -39,7 +39,7 @@ const RUN_COLUMNS: &str = "job_id, run, step, entry, started_at, ended_at, resul
 
 const JOB_COLUMNS: &str = "id, version, project, title, fingerprint, state, not_before, \
      waiting_since, parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, \
-     started, stream, dropped_reason, merged_into, parent_run, parent_index";
+     started, stream, dropped_reason, merged_into, parent_run, parent_index, purpose, about, risk_why";
 
 const UPGRADE_COLUMNS: &str = "job_id, table_name, to_version, preview, summary, at, again_of";
 
@@ -617,7 +617,7 @@ impl Reader {
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let raws = stmt
-            .query_map([name], |r| Ok((r.get::<_, i64>(21)?, raw_row(r)?)))?
+            .query_map([name], |r| Ok((r.get::<_, i64>(24)?, raw_row(r)?)))?
             .collect::<Result<Vec<_>, _>>()?;
         raws.into_iter()
             .filter(|(v, _)| !keep.contains(v))
@@ -814,6 +814,9 @@ impl Reader {
             stream: raw.stream.clone(),
             dropped_reason: raw.dropped_reason.clone(),
             merged_into: raw.merged_into,
+            purpose: raw.purpose.clone(),
+            about: raw.about.clone(),
+            risk_why: raw.risk_why.clone(),
         };
         // 判等你不讀回表：做完、取消的不會再等你，讀回壞掉的表只會讓早就收掉的工作一起冒出讀不出來。
         // 做完的只為進度格另讀一次，讀壞了進度格空著、那件照樣讀得出來；讀了也不放進 `table`
@@ -1065,6 +1068,9 @@ struct RawRow {
     merged_into: Option<JobId>,
     parent_run: Option<i64>,
     parent_index: Option<i64>,
+    purpose: Option<String>,
+    about: Option<String>,
+    risk_why: Option<String>,
 }
 
 impl RawRow {
@@ -1090,6 +1096,9 @@ impl RawRow {
             stream: self.stream,
             dropped_reason: self.dropped_reason,
             merged_into: self.merged_into,
+            purpose: self.purpose,
+            about: self.about,
+            risk_why: self.risk_why,
             error,
         }
     }
@@ -1119,6 +1128,9 @@ fn raw_row(r: &Row) -> rusqlite::Result<RawRow> {
         merged_into: r.get(18)?,
         parent_run: r.get(19)?,
         parent_index: r.get(20)?,
+        purpose: r.get(21)?,
+        about: r.get(22)?,
+        risk_why: r.get(23)?,
     })
 }
 

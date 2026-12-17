@@ -185,6 +185,7 @@ fn open(h: &Handle, db: &Path, trial: bool) -> JobId {
         moved_from: None,
         opening: Opening::StartNow,
         by: By::Program,
+        brief: Default::default(),
     })
     .unwrap()
 }

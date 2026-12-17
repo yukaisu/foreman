@@ -233,6 +233,7 @@ fn walk(h: &Handle, db: &Path, snapshot: &Snapshot, case: Case) -> JobId {
             moved_from: None,
             by: By::Cli,
             opening: Opening::StartNow,
+            brief: Default::default(),
         })
         .unwrap();
     let (stop, out) = case.stop();
