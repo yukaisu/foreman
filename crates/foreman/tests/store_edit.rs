@@ -165,7 +165,9 @@ fn t2_retitle_and_restream_bump_version_and_leave_a_note() {
     );
     // 每次成功各一則通知。
     let got: Vec<Changed> = rx.try_iter().collect();
-    let want: Vec<Changed> = (2..=5).map(|version| Changed { job, version }).collect();
+    let want: Vec<Changed> = (2..=5)
+        .map(|version| Changed::Job { job, version })
+        .collect();
     assert_eq!(got, want);
 }
 

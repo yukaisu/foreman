@@ -232,6 +232,7 @@ button.crumb:hover{color:#fff;text-decoration-color:var(--fg2)}
 .p5.d i{background:var(--done)}   /* 做完全綠 */
 .pn{color:var(--fg2)}
 .pr{white-space:nowrap;font-weight:600}
+a.pr{text-decoration-thickness:1px;text-underline-offset:3px}a.pr:hover{text-decoration-thickness:2px}
 .pr.y{color:var(--wait)}.pr.g{color:var(--done)}.pr.m{color:var(--blue)}.pr.x{color:var(--fg3);font-weight:400}
 .acts{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:7px}
 .due{margin-top:5px}

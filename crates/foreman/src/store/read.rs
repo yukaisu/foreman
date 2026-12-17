@@ -9,7 +9,7 @@ use super::schema;
 use super::snap::Snap;
 use super::{
     AiNow, EffectRow, HistoryRow, ItemRow, JobId, JobRow, Millis, ProcId, Read, Readable, RunRow,
-    StoreError, TableRow, TableVersion, Unreadable, UpgradeRow, You,
+    StoreError, TableRow, TableVersion, Unreadable, UpgradeRow, WebState, You,
 };
 use foreman_core::decide::{Job, Status};
 use foreman_core::needs_you::{OpenQuestion, Waiting, needs_you, waiting_start};
@@ -270,6 +270,30 @@ impl Reader {
         let sql = format!("SELECT {JOB_COLUMNS} FROM jobs WHERE id = ?1");
         let raw = self.conn.query_row(&sql, [id], raw_row).optional()?;
         raw.map(|raw| self.read_one(raw)).transpose()
+    }
+
+    /// 網頁的開關；還沒開過（沒有那一列）回預設（關著）。
+    pub fn web_state(&self) -> Result<WebState, StoreError> {
+        let row = self.conn.query_row(
+            "SELECT buttons_open, seen_all_at FROM web_state WHERE id = 1",
+            [],
+            |r| {
+                Ok(WebState {
+                    buttons_open: r.get(0)?,
+                    seen_all_at: r.get(1)?,
+                })
+            },
+        );
+        Ok(row.optional()?.unwrap_or_default())
+    }
+
+    /// 這個指紋的鑰匙現在有沒有效：存過、而且沒被作廢。
+    pub fn key_valid(&self, sha: &str) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pair_keys WHERE sha = ?1 AND revoked_at IS NULL)",
+            [sha],
+            |r| r.get(0),
+        )?)
     }
 
     /// 全部的工作，照編號排。一件讀不出來不影響其他件：那件回 `Read::Unreadable`。

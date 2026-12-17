@@ -177,7 +177,7 @@ fn a_refused_job_writes_nothing_and_notifies_nobody() {
     let first = changes.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(
         first,
-        Changed {
+        Changed::Job {
             job: ok,
             version: 1
         },
@@ -198,7 +198,7 @@ fn one_snapshot_row_and_one_notice_per_success() {
         let notice = changes.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(
             notice,
-            Changed {
+            Changed::Job {
                 job: id,
                 version: 1
             }
@@ -317,8 +317,11 @@ fn a_notice_arrives_only_after_the_job_is_readable() {
     });
     for _ in 0..total {
         let notice = changes.recv_timeout(Duration::from_secs(5)).unwrap();
-        let read = reader.job(notice.job).unwrap();
-        readable(read.unwrap_or_else(|| panic!("收到通知時讀不到 {}", notice.job)));
+        let Changed::Job { job: id, .. } = notice else {
+            panic!("開工作發了別種通知：{notice:?}");
+        };
+        let read = reader.job(id).unwrap();
+        readable(read.unwrap_or_else(|| panic!("收到通知時讀不到 {id}")));
     }
     opener.join().unwrap();
 }

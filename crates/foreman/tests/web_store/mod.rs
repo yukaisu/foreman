@@ -448,7 +448,7 @@ impl World {
                 "did": "寫好計畫，列了三條完成條件",
             }),
         );
-        self.text(id, 1, "plan", "# 計畫\n\n- 加一個匯出指令\n- 只做 CSV\n\n| 欄 | 放什麼 |\n|---|---|\n| 標題 | 原字 |\n");
+        self.text(id, 1, "plan", "# 計畫\n\n- 加一個匯出指令\n- 只做 CSV\n\n| 欄 | 放什麼 |\n|---|---|\n| 標題 | 原字 |\n\n測試資料裡有一筆書名是 <script>alert(1)</script>，要照原字顯示。\n");
         self.text(
             id,
             1,
@@ -797,7 +797,12 @@ impl World {
     /// 沒在走的：還沒按開始、還沒決定、以後、暫停、併進別件。
     fn resting(&mut self) {
         self.at(660);
-        let id = self.open("not_started", "購物車顯示運費", FLOW, false);
+        let id = self.open(
+            "not_started",
+            "購物車顯示運費 <script>alert(1)</script>",
+            FLOW,
+            false,
+        );
         self.mv(id, Move::To(Shelf::ThisWeek));
         self.open("undecided", "推薦書單每天換", FLOW, false);
         let id = self.open("later", "作者頁加上得獎紀錄", FLOW, false);

@@ -11,6 +11,7 @@
 //! - 印的規則：這一輪有做事、出了上一輪沒有的錯、多了上一輪沒有的讀不回來的工作，才印；
 //!   錯誤只印這一輪新出現的。同一個錯每秒都會再遇到一次，每秒印會把畫面洗掉。
 //! - 重試：每一輪本身就是重試，哪些錯會停見 `engine/mod.rs` 檔頭（只有寫入的那一支停了才停）。
+//! - 新首頁跟著開（`web/`，預設 `http://127.0.0.1:7341/`，`--web-port` 換）。起不來（埠被佔）印一行「網頁開不了」，巡查照跑。
 //!
 //! 刻意不處理：
 //! - 被第二次訊號或強制砍收掉時不印總結（跟被砍一樣）。
@@ -38,12 +39,13 @@ use crate::inbox::serve::Inbox;
 use crate::store::JobId;
 use crate::store::read::Reader;
 use crate::store::writer::Writer;
+use crate::web::{self, pair::Pairing};
 use crate::worker::message::AiKind;
 use crate::worker::service::Systemd;
 use crate::worker::watch::{AiProgram, Config, Watcher};
 use signal_hook::consts::{SIGINT, SIGTERM};
 use std::collections::BTreeSet;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -78,6 +80,8 @@ pub struct Opts {
     pub prepend: Option<PathBuf>,
     /// 開著時每幾毫秒看一次 Claude Code 的版本（`--claude-every`，測試用；只有 `--ai claude` 用得到）。
     pub claude_every: u64,
+    /// 新首頁的埠（`--web-port`）；沒給用 `web::DEFAULT_PORT`，0 是隨便挑一個空的。
+    pub web_port: Option<u16>,
 }
 
 /// AI 格子交給誰做。預設是假 AI：現有測試與砍不壞的驗收都靠它；真的工作開始時再改預設。
@@ -109,6 +113,7 @@ enum Launch {
 pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
     let (mut ledger, mut tables, mut db, mut every, mut ai, mut prepend, mut claude_every) =
         (None, None, None, None, None, None, None);
+    let mut web_port = None;
     let mut errors = Vec::new();
     let mut it = args.iter().peekable();
     while let Some(flag) = it.next() {
@@ -121,6 +126,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
             "--ai" => &mut ai,
             "--ai-path-prepend" => &mut prepend,
             "--claude-every" => &mut claude_every,
+            "--web-port" => &mut web_port,
             other => {
                 errors.push(format!("不認得的參數：{other}"));
                 continue;
@@ -188,6 +194,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
             }
         },
     };
+    let web_port = web_port.and_then(|v| parse_port(&v).map_err(|why| errors.push(why)).ok());
     match (ledger, tables, every, ai, claude_every) {
         (Some(ledger), Some(tables), Some(every), Some(ai), Some(claude_every))
             if errors.is_empty() =>
@@ -200,10 +207,18 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
                 ai,
                 prepend: prepend.map(PathBuf::from),
                 claude_every,
+                web_port,
             })
         }
         _ => Err(errors),
     }
+}
+
+/// `--web-port` 的值；`service install` 也用。
+pub fn parse_port(v: &OsStr) -> Result<u16, String> {
+    let v = v.to_string_lossy();
+    v.parse()
+        .map_err(|_| format!("--web-port 要是 0～65535 的整數，給的是 {v}"))
 }
 
 /// `args` 是 `run` 後面的參數。回結束碼。
@@ -295,7 +310,13 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             return exit::BAD_INPUT;
         }
     };
-    let inbox = match Inbox::open(&db, &writer) {
+    // 先綁網頁的埠再開指令通道：通道一開就可能有人取配對碼，那時要答得出網頁起來了沒、在哪。
+    let (listener, up) = match web::bind(opts.web_port.unwrap_or(web::DEFAULT_PORT)) {
+        Ok((l, at)) => (Some(l), Ok(web::url(at))),
+        Err(why) => (None, Err(why)),
+    };
+    let pairing = Arc::new(Pairing::new(up.clone()));
+    let inbox = match Inbox::open(&db, &writer, Arc::clone(&pairing)) {
         Ok(i) => i,
         Err(why) => {
             eprintln!("{why}");
@@ -337,6 +358,26 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     {
         say("沒設 --ai-path-prepend：AI 裝套件不會經過你放在前面的那道擋");
     }
+    // 網頁起不來不讓控制程式停：少了網頁，巡查、指令都照常。
+    let page = listener.and_then(|l| {
+        let setup = web::Setup {
+            db: db.clone(),
+            source: Box::new(web::source::Live),
+            pairing: Arc::clone(&pairing),
+            clock: cmd_job::now,
+        };
+        web::Web::start(l, &writer, setup)
+            .map_err(|why| {
+                say(&format!("網頁開不了：{why}"));
+                pairing.went_down(why);
+            })
+            .ok()
+    });
+    match (&page, up) {
+        (Some(_), Ok(url)) => say(&format!("網頁：{url}")),
+        (_, Err(why)) => say(&format!("網頁開不了：{why}")),
+        (None, Ok(_)) => {}
+    }
     let mut keeper = match (launch, slot) {
         (
             Launch::Claude {
@@ -376,6 +417,8 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     if let Some(k) = keeper {
         k.finish(&mut |l| say(l));
     }
+    // 網頁先停：它做到一半的寫入（配對）還等得到回覆。
+    drop(page);
     // 先刪通道再放鎖：反過來的話，新起的控制程式開好的通道會被這裡刪掉。`inbox` 借著 `writer`，寫反編譯不過。
     drop(inbox);
     drop(engine);

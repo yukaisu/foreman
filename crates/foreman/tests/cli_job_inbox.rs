@@ -248,7 +248,7 @@ impl Site {
     fn daemon(&self) -> Daemon {
         let out = self.dir.join("run.out");
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_foreman"));
-        cmd.args(["run", "--every", "100", "--ledger"])
+        cmd.args(["run", "--web-port", "0", "--every", "100", "--ledger"])
             .arg(self.dir.join("ledger"))
             .arg("--tables")
             .arg(self.dir.join("t"))
@@ -935,7 +935,7 @@ fn a_path_too_long_for_the_socket_stops_the_control_program() {
     };
     long.new_job("gates", &["--given", "extra=false"]);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_foreman"));
-    cmd.args(["run", "--ledger"])
+    cmd.args(["run", "--web-port", "0", "--ledger"])
         .arg(s.dir.join("ledger"))
         .arg("--tables")
         .arg(s.dir.join("t"))

@@ -16,6 +16,7 @@ pub mod cmd_table;
 pub mod cmd_upgrade;
 pub mod cmd_versions;
 pub mod cmd_walk;
+pub mod cmd_web;
 pub mod engine;
 pub mod exit;
 pub mod inbox;

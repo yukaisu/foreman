@@ -2,6 +2,7 @@
 //! （表格數列數除外），讀檔與送圖由送出去的那一層做。
 
 use crate::store::Millis;
+use crate::web::source::FileKind;
 use serde_json::{Value, json};
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
@@ -11,15 +12,7 @@ use std::time::UNIX_EPOCH;
 /// 常看到該有列數的表格沒寫列數時才調大。
 const COUNT_ROWS_UP_TO: u64 = 5 * 1024 * 1024;
 
-/// 產出檔的種類（格式說明 `outputs.files` 的 `kind`）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FileKind {
-    Text,
-    Table,
-    Image,
-    Other,
-}
-
+/// 產出檔的種類照格式說明 `outputs.files` 的 `kind` 寫。
 impl FileKind {
     pub fn code(self) -> &'static str {
         match self {

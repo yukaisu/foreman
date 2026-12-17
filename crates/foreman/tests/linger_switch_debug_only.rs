@@ -1,6 +1,7 @@
 //! 測試用的縮短開關 `FOREMAN_TEST_LINGER_MS` 只在開發建置裡：正式安裝的（release）認它的話，新版 Claude Code
-//! 第 6 項會沒等滿 60 秒就被記成驗過。
-//! 守三件事：名字在兩個 crate 的 `src/` 裡只出現一次；往上兩行依序是 `#[cfg(debug_assertions)]` 與函式開頭；
+//! 第 6 項會沒等滿 60 秒就被記成驗過。`FOREMAN_TEST_PROC`（取配對碼時換一個假的 `/proc`）也一樣：正式的認它的話，
+//! AI 設一個環境變數就能騙過「是不是從 Claude Code 底下起的」。
+//! 每個名字各守三件事：名字在兩個 crate 的 `src/` 裡只出現一次；往上兩行依序是 `#[cfg(debug_assertions)]` 與函式開頭；
 //! 根目錄 `Cargo.toml` 沒有替 release 打開 `debug-assertions`。
 //! 邊界：只看字面、掃磁碟上真的 `src/`。保護不到：用巨集拼出名字、在別處另讀同一個環境變數再傳進來——審查時看。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -8,6 +9,7 @@
 use std::path::{Path, PathBuf};
 
 const NAME: &str = "FOREMAN_TEST_LINGER_MS";
+const NAMES: [&str; 2] = [NAME, "FOREMAN_TEST_PROC"];
 
 fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -22,12 +24,16 @@ fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// 回違規的地方。`files` 是（路徑, 內容）。
 fn problems(files: &[(String, String)], cargo_toml: &str) -> Vec<String> {
+    problems_of(NAME, files, cargo_toml)
+}
+
+fn problems_of(name: &str, files: &[(String, String)], cargo_toml: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut hits = Vec::new();
     for (path, text) in files {
         let lines: Vec<&str> = text.lines().collect();
         for (n, line) in lines.iter().enumerate() {
-            if line.contains(NAME) {
+            if line.contains(name) {
                 hits.push(format!("{path}:{}", n + 1));
                 // 只認一種排法：名字的上一行是函式開頭、再上一行是 cfg(debug_assertions)。不往上找「最近的函式」：
                 // 那樣碰到沒認得的開頭（`pub(crate) fn`、`const`）會算到更上面有保護的那個函式，看成有保護。
@@ -40,7 +46,7 @@ fn problems(files: &[(String, String)], cargo_toml: &str) -> Vec<String> {
                     && lines[n - 2].trim() == "#[cfg(debug_assertions)]";
                 if !guarded {
                     found.push(format!(
-                        "{path}:{} 讀 {NAME} 的地方，往上兩行不是 #[cfg(debug_assertions)] 加函式開頭",
+                        "{path}:{} 讀 {name} 的地方，往上兩行不是 #[cfg(debug_assertions)] 加函式開頭",
                         n + 1
                     ));
                 }
@@ -49,7 +55,7 @@ fn problems(files: &[(String, String)], cargo_toml: &str) -> Vec<String> {
     }
     if hits.len() != 1 {
         found.push(format!(
-            "{NAME} 在 src/ 裡應該剛好出現一次，找到 {} 次：{}",
+            "{name} 在 src/ 裡應該剛好出現一次，找到 {} 次：{}",
             hits.len(),
             hits.join("、")
         ));
@@ -91,7 +97,7 @@ fn the_scanner_catches_each_mistake() {
 }
 
 #[test]
-fn the_switch_is_only_in_debug_builds() {
+fn the_switches_are_only_in_debug_builds() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut paths = Vec::new();
     for krate in ["crates/foreman/src", "crates/foreman-core/src"] {
@@ -115,6 +121,9 @@ fn the_switch_is_only_in_debug_builds() {
         files.len()
     );
     let cargo = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
-    let found = problems(&files, &cargo);
+    let found: Vec<String> = NAMES
+        .iter()
+        .flat_map(|name| problems_of(name, &files, &cargo))
+        .collect();
     assert!(found.is_empty(), "{}", found.join("\n"));
 }

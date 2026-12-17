@@ -157,6 +157,7 @@ fn parse_reads_flags_and_reports_every_mistake() {
             db: None,
             name: "foreman".to_string(),
             runtime: false,
+            web_port: None,
         })
     );
     assert_eq!(
@@ -166,6 +167,22 @@ fn parse_reads_flags_and_reports_every_mistake() {
             runtime: true,
         })
     );
+    for (port, want) in [("0", Ok(Some(0))), ("65536", Err(())), ("x", Err(()))] {
+        let got = parse(&os(&[
+            "install",
+            "--ledger",
+            "l",
+            "--tables",
+            "t",
+            "--web-port",
+            port,
+        ]));
+        match (got, want) {
+            (Ok(Cmd::Install { web_port, .. }), Ok(p)) => assert_eq!(web_port, p),
+            (Err(all), Err(())) => assert!(all[0].contains("--web-port 要是 0～65535"), "{all:?}"),
+            (got, _) => panic!("{port}：{got:?}"),
+        }
+    }
     for (args, want) in [
         (vec![], vec!["service 後面要接 install 或 remove"]),
         (vec!["status"], vec!["給的是 status"]),
@@ -531,7 +548,11 @@ fn systemd_hands_the_program_every_path_unchanged() {
             got.display()
         ),
     );
-    let u = unit_at(&dir, &script);
+    // 順便看 `--web-port` 有給時真的排在最後、兩個字分開送到。
+    let u = Unit {
+        web_port: Some(0),
+        ..unit_at(&dir, &script)
+    };
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").expect("要有 XDG_RUNTIME_DIR");
     let units = Path::new(&runtime).join("systemd/user");
     std::fs::create_dir_all(&units).unwrap();
@@ -558,7 +579,7 @@ fn systemd_hands_the_program_every_path_unchanged() {
     wait_until(
         Duration::from_secs(10),
         "小腳本寫出收到的參數",
-        || std::fs::read_to_string(&got).is_ok_and(|t| t.lines().count() == 7),
+        || std::fs::read_to_string(&got).is_ok_and(|t| t.lines().count() == 9),
     );
     let lines: Vec<String> = std::fs::read_to_string(&got)
         .unwrap()
@@ -575,6 +596,8 @@ fn systemd_hands_the_program_every_path_unchanged() {
             u.tables.clone(),
             "--db".to_string(),
             u.db.clone(),
+            "--web-port".to_string(),
+            "0".to_string(),
         ]
     );
     drop(placed);
@@ -602,6 +625,7 @@ impl Scratch {
             ai: Ai::Fake,
             prepend: None,
             claude_every: foreman::claude_keeper::EVERY_MS,
+            web_port: None,
         };
         Scratch { dir, places, opts }
     }

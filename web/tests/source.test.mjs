@@ -13,14 +13,19 @@ afterEach(() => {
   globalThis.fetch = realFetch;
 });
 
-// 假的 fetch：files 是 路徑 → 內容；沒列的回 404；down 為 true 時一律丟錯（連不上）。
-function fakeFetch(files, { down = false } = {}) {
+// 後端回的整包：dev 給了就多帶假後端才有的標頭。
+function packed(snapshot, { now = 1, transport = 'up', dev = true, status = 200 } = {}) {
+  const head = dev ? { 'X-Fake-Backend': '1', 'X-Fake-Now': String(now), ...(transport === 'up' ? {} : { 'X-Fake-Transport': 'down' }) } : {};
+  return { ok: status === 200, status, headers: new Headers(head), json: async () => structuredClone(snapshot) };
+}
+// 假的 fetch：homes 是 情境名 → packed 的結果；沒列的回「沒有這份」；down 為 true 時一律丟錯（連不上）。
+function fakeFetch(homes, { down = false } = {}) {
   const asked = [];
   globalThis.fetch = async (path) => {
     asked.push(path);
     if (down) throw new TypeError('fetch failed');
-    if (!(path in files)) return { ok: false, status: 404, json: async () => ({}) };
-    return { ok: true, status: 200, json: async () => files[path] };
+    const name = new URL(path, 'http://x').searchParams.get('f');
+    return homes[name] ?? packed({ error: 'missing' }, { status: 404 });
   };
   return asked;
 }
@@ -34,31 +39,65 @@ test('沒帶 ?f= 就讀 normal，帶了讀那份', async () => {
   assert.equal(scenarioOf('?f=offline'), 'offline');
 });
 
-test('讀得到：回假資料的 transport、now、snapshot', async () => {
+test('假後端：回它標頭寫的連線與時間，整包照樣', async () => {
   const { load } = await fresh();
-  fakeFetch({ 'fixtures/index.json': ['normal', 'offline'], 'fixtures/offline.json': { ...FX, transport: 'down' } });
+  fakeFetch({ offline: packed(FX.snapshot, { now: FX.now, transport: 'down' }) });
   const v = await load('?f=offline');
   assert.deepEqual(v, { transport: 'down', now: FX.now, snapshot: FX.snapshot, error: null });
 });
 
-test('清單裡沒有的名字：不去抓那份檔，當連不上並寫哪份找不到', async () => {
+test('真的後端：連得上就是 up，現在幾點用整包的 at', async () => {
   const { load } = await fresh();
-  const asked = fakeFetch({ 'fixtures/index.json': ['normal'] });
+  fakeFetch({ normal: packed({ at: 42, paired: false }, { dev: false }) });
+  assert.deepEqual(await load(''), { transport: 'up', now: 42, snapshot: { at: 42, paired: false }, error: null });
+});
+
+test('沒有這份情境：寫哪份找不到；連不上、後端出錯（503）都是連不上', async () => {
+  const { load } = await fresh();
+  const asked = fakeFetch({ normal: packed({ error: 'server' }, { status: 503 }) });
   const v = await load('?f=../security-headers');
   assert.equal(v.snapshot, null);
   assert.equal(v.transport, 'down');
   assert.deepEqual(v.error, { kind: 'missing', name: '../security-headers' });
-  assert.deepEqual(asked, ['fixtures/index.json']);
-  assert.ok(Number.isFinite(v.now));
+  assert.deepEqual(asked, [`api/home?f=${encodeURIComponent('../security-headers')}`]);
+  assert.equal((await load('')).error.kind, 'unreachable');
+  fakeFetch({}, { down: true });
+  assert.equal((await load('')).error.kind, 'unreachable');
 });
 
-test('清單或那份檔抓不到：當連不上', async () => {
-  let m = await fresh();
+test('畫面的「現在」：拿到整包之後跟著瀏覽器的時鐘走；抓不到時照舊往前走，不歸零', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 5_000_000 });
+  const { load, viewNow } = await fresh();
+  // 後端的時鐘跟瀏覽器差很多也沒關係：只拿瀏覽器的算過了多久。
+  fakeFetch({ normal: packed({ at: 1000 }, { dev: false }) });
+  await load('');
+  assert.equal(viewNow(), 1000);
+  t.mock.timers.tick(61_000);
+  assert.equal(viewNow(), 62_000);
   fakeFetch({}, { down: true });
-  assert.equal((await m.load('')).error.kind, 'unreachable');
-  m = await fresh();
-  fakeFetch({ 'fixtures/index.json': ['normal'] });
-  assert.equal((await m.load('')).error.kind, 'unreachable');
+  await load('');
+  assert.equal(viewNow(), 62_000);
+});
+
+test('聽「有變了」：收到、連上、斷線各叫一次', async () => {
+  const { watch } = await fresh();
+  const lines = [];
+  globalThis.EventSource = class extends EventTarget {
+    constructor(url) {
+      super();
+      this.url = url;
+      lines.push(this);
+    }
+  };
+  try {
+    let n = 0;
+    watch(() => n++);
+    assert.equal(lines[0].url, 'api/events?f=normal');
+    for (const kind of ['open', 'changed', 'error', 'open', 'message']) lines[0].dispatchEvent(new Event(kind));
+    assert.equal(n, 4, '不認得的事件不算');
+  } finally {
+    delete globalThis.EventSource;
+  }
 });
 
 test('網頁版本碼：第一包記下，之後一樣不提示、不同才提示', async () => {
@@ -81,8 +120,7 @@ function recordFetch(text, { down = false } = {}) {
   const calls = [];
   globalThis.fetch = async (path, init = {}) => {
     calls.push({ path, init });
-    if (path === 'fixtures/index.json') return { ok: true, status: 200, json: async () => ['normal', 'trouble'] };
-    if (path.startsWith('fixtures/')) return { ok: true, status: 200, json: async () => FX };
+    if (path.startsWith('api/home')) return packed(FX.snapshot);
     if (down) throw new TypeError('fetch failed');
     return { ok: true, status: 200, text: async () => text };
   };
@@ -153,11 +191,9 @@ test('假資料：送出成功回來的那件，重抓時疊回去；失敗的�
     { format: 4, ok: false, error: 'refused', job: { id: 2, version: 9 } },
     { format: 4, ok: true, job: { id: 7, version: 1 } },
   ];
-  const files = { 'fixtures/index.json': ['planning', 'review'], 'fixtures/planning.json': { ...FX, snapshot: snap }, 'fixtures/review.json': { ...FX, snapshot: snap } };
   globalThis.fetch = async (path, init) => {
     if (init?.method === 'POST') return { text: async () => JSON.stringify(replies.shift()) };
-    if (!(path in files)) return { ok: false, status: 404, json: async () => ({}) };
-    return { ok: true, status: 200, json: async () => structuredClone(files[path]) };
+    return packed(snap);
   };
   await load('?f=planning');
   for (let i = 0; i < 3; i++) await act({ format: 4 });
@@ -235,12 +271,11 @@ afterEach(() => {
 });
 
 // 照網址回：整包、配對、送按鈕各給一份。
-function pairFetch({ snapshot, pairReply = null, pressReply = { format: 4, ok: true, job: null } }) {
+function pairFetch({ snapshot, dev = true, pairReply = null, pressReply = { format: 4, ok: true, job: null } }) {
   const calls = [];
   globalThis.fetch = async (path, init = {}) => {
     calls.push({ path, init });
-    if (path === 'fixtures/index.json') return { ok: true, status: 200, json: async () => ['unpaired'] };
-    if (path.startsWith('fixtures/')) return { ok: true, status: 200, json: async () => ({ transport: 'up', now: 1, snapshot }) };
+    if (path.startsWith('api/home')) return packed(snapshot, { dev });
     const reply = path.startsWith('api/pair') ? pairReply : pressReply;
     return { ok: true, status: 200, text: async () => JSON.stringify(typeof reply === 'function' ? reply() : reply) };
   };
@@ -308,4 +343,17 @@ test('沒有 localStorage（node、或瀏覽器擋了）：當沒鑰匙，照常
   assert.equal((await load('?f=unpaired')).snapshot.paired, false);
   await act({});
   assert.equal(calls.at(-1).init.headers['X-Now-Key'], undefined);
+});
+
+test('真的後端：帶著鑰匙讀回來說沒配過，就丟掉那把；說配過就留著；畫面照後端說的，不自己疊', async () => {
+  const ls = fakeStorage({ 'foreman.key.v1': 'k1' });
+  const { load, act } = await fresh();
+  pairFetch({ dev: false, snapshot: { ...SNAP, paired: true, jobs: [{ id: 1, version: 1 }] }, pressReply: { format: 4, ok: true, job: { id: 1, version: 2 } } });
+  assert.equal((await load('')).snapshot.paired, true);
+  assert.equal(ls.get('foreman.key.v1'), 'k1');
+  await act({});
+  assert.equal((await load('')).snapshot.jobs[0].version, 1, '假後端才把按過的結果疊上去');
+  pairFetch({ dev: false, snapshot: SNAP });
+  assert.equal((await load('')).snapshot.paired, false);
+  assert.equal(ls.size, 0, '作廢的鑰匙要丟');
 });

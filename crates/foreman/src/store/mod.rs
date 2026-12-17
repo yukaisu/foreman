@@ -839,11 +839,20 @@ pub struct AiNow {
     pub since: Option<Millis>,
 }
 
-/// 寫成功之後發給訂閱者的通知：哪件工作變了、變成第幾版。
+/// 寫成功之後發給訂閱者的通知：新首頁那一整包的哪裡變了。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Changed {
-    pub job: JobId,
-    pub version: i64,
+pub enum Changed {
+    /// 一件工作寫成功，變成第幾版；或它的 AI「在不在」翻面（那是記帳，版本號跟原本一樣）。
+    Job { job: JobId, version: i64 },
+    /// 網頁按鈕開關、配對的鑰匙變了。
+    Page,
+}
+
+/// 網頁的開關：按鈕開著沒、上次按「全部看過」的時間。還沒開過（資料檔沒有那一列）兩個都是空的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WebState {
+    pub buttons_open: bool,
+    pub seen_all_at: Option<Millis>,
 }
 
 /// 資料檔的錯。測試比種類，不比句子。

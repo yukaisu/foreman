@@ -18,7 +18,7 @@ mod panel;
 mod sort;
 
 pub use extra::LABELS;
-pub use files::{FileKind, mockup_dir};
+pub use files::mockup_dir;
 
 use crate::store::read::Reader;
 use crate::store::snap::{Head, Snap};
@@ -28,30 +28,12 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-/// 資料格式的版本（`web/format/README.md` 開頭那個數字）。
-pub const FORMAT: u32 = 4;
-
-/// 面板與讀檔拿不到：沒有這個東西（`not_found`），或後端出錯（`server`）。字串是給人看的原文。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Miss {
-    NotFound(String),
-    Server(String),
-}
+pub use crate::web::source::{Ask, FORMAT, FileKind, Miss};
 
 impl From<StoreError> for Miss {
     fn from(e: StoreError) -> Miss {
         Miss::Server(e.to_string())
     }
-}
-
-/// 面板要的是哪一個（`api/panel?` 後面那個）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Ask {
-    Job(JobId),
-    Revision(i64),
-    Report(i64),
-    Digest(String),
-    Standup(i64),
 }
 
 /// 首頁一整包。`boot`、`paired`、`buttons_open`、`buttons_off_raw`、`web_version` 五欄不在裡面：
