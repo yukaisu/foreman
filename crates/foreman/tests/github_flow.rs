@@ -5,6 +5,10 @@
 //! CI 紅三次第 4 次停下、每次實作在工作分支上各一顆提交；用指令核准合併馬上停下、不吃退回次數；
 //! 合併過的工作換回、換到新版退回合併前都不收，換回後仍在合併後面的照收；停在合併那格、GitHub 上沒合的照收，
 //! `prs` 記著已合併的不收（拿掉 `apply.rs` 的 `one_way_back`，「停在合併那格」那支紅）。
+//! 主分支往前走那幾列：兩件改同一檔不同段都合進去、第二件不再停下；自己併的那一版 CI 紅 → 實作 → 取回接得上 → 停下等你；
+//! 兩件改同一段 → 退回實作、留著記號交取回不過、解好後取回的提交兩個上一個、停下等你按；表上沒寫 on_conflict 停在合併那格、
+//! 按重試重跑那格；別人推的那一版跟主分支衝突、AI 全選這件的寫法也照樣記下主分支併進來了；取消〔先同意合併〕後自己併的不算、
+//! 再按一次〔合併〕又算。
 //!
 //! 邊界：正式的巡查（`Engine` 裡的 `Watcher`）、資料檔、派工單與收結果都是真的；四個 GitHub 動作與碰程式碼的動作
 //! 照正式的程式在測試行程裡當場跑完寫結果（不起 systemd、不起 `foreman program`）；AI 格子由測試當場改 AI 那份的檔、寫結果。
@@ -49,7 +53,7 @@ fn table(after_title: &str) -> String {
     format!(
         r#"title = "到合併的小表"
 name = "gh-flow"
-format = 4
+format = 5
 
 [facts.changed_lines]
 type = "int"
@@ -77,6 +81,7 @@ id = "collect"
 kind = "program"
 action = "collect-changes"
 sets = ["changed_lines"]
+on_fail = {{ back_to = "implement", max = 2 }}
 
 [[step]]
 id = "push"
@@ -104,6 +109,7 @@ id = "merge"
 kind = "program"
 action = "merge"
 on_fail = {{ back_to = "wait-ci", max = 3 }}
+on_conflict = {{ back_to = "implement", max = 2 }}
 
 [[step]]
 id = "after"
@@ -114,11 +120,25 @@ title = "{after_title}"
 }
 
 fn snap(after_title: &str) -> Snapshot {
+    snap_of(&table(after_title))
+}
+
+fn snap_of(text: &str) -> Snapshot {
     let read = |path: &str| match path {
         "p/a.md" => Ok("照下面做。\n".to_string()),
         _ => Err(FileError::Missing),
     };
-    freeze(&table(after_title), &read).unwrap().0
+    freeze(text, &read).unwrap().0
+}
+
+/// 合併那格沒寫 on_conflict 的表。
+fn without_on_conflict() -> Snapshot {
+    let text = table("合併後看一下").replace(
+        "on_conflict = { back_to = \"implement\", max = 2 }\n",
+        "",
+    );
+    assert!(!text.contains("on_conflict"));
+    snap_of(&text)
 }
 
 /// 起工人＝當場做完寫結果。AI 格子：在 AI 那份把 `src/lib.rs` 改成第幾次進格的內容、交 PR 說明；
@@ -187,17 +207,58 @@ impl Services for InPlace {
     }
 }
 
-/// 實作那格：每次進格把 `src/lib.rs` 改成不同的內容（取回才有改動可存）。
+/// 實作那格：每次進格把 `src/lib.rs` 改成不同的內容（取回才有改動可存）。單數號的工作改第一行
+/// （`pub fn a() { 第幾次; }`），雙數號的改最後一行（`pub fn b() { 第幾次; }`）：兩件改同一個檔的不同段。
+/// 檔裡有衝突記號時（合併那格交回衝突、退回實作）：場地資料夾有 `keep-markers` 就一次照原樣交（記號留著），
+/// 有 `take-mine` 就全選這件的寫法（`<<<<<<<` 到 `=======` 那段），都沒有就寫成解好的內容。
 fn ai_does(order: &Order) {
     if order.step_name != "implement" {
         return;
     }
     let ai = order.ai.cwd.as_ref().expect("實作那格該在 AI 那份裡做");
-    std::fs::write(
-        ai.join("src/lib.rs"),
-        format!("pub fn a() {{ {}; }}\n", order.entry),
-    )
-    .unwrap();
+    let path = ai.join("src/lib.rs");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let flag = |name: &str| ai.parent().unwrap().parent().unwrap().join(name);
+    if text.contains("<<<<<<< ") {
+        if std::fs::remove_file(flag("keep-markers")).is_ok() {
+            return;
+        }
+        if std::fs::remove_file(flag("take-mine")).is_ok() {
+            let mine: String = text
+                .lines()
+                .skip_while(|l| !l.starts_with("<<<<<<< "))
+                .skip(1)
+                .take_while(|l| !l.starts_with("======="))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            std::fs::write(&path, mine).unwrap();
+            return;
+        }
+        std::fs::write(&path, "pub fn a() { 解好; }\n").unwrap();
+        return;
+    }
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    if order.job % 2 == 0 {
+        let last = lines.len() - 1;
+        lines[last] = format!("pub fn b() {{ {}; }}", order.entry);
+    } else {
+        lines[0] = format!("pub fn a() {{ {}; }}", order.entry);
+    }
+    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+}
+
+/// 在主分支上直接多一個提交（學別件工作先合進去）：`path` 寫成 `text`。回那一個提交。
+fn on_main(s: &Site, tag: &str, path: &str, text: &str) -> String {
+    s.on_main(tag, &[(path, Some(text.as_bytes()))])
+}
+
+/// 一個提交的上一個提交們（在控制程式那份看）。
+fn parents_of(r: &Rig, job: JobId, commit: &str) -> Vec<String> {
+    sh_git(&r.site.control(job), &["rev-list", "--parents", "-n", "1", commit])
+        .split_whitespace()
+        .skip(1)
+        .map(str::to_string)
+        .collect()
 }
 
 struct Rig {
@@ -247,12 +308,17 @@ impl Rig {
     /// 發布第一版、開一件直接開始。
     fn open(&self) -> JobId {
         self.publish("合併後看一下");
+        self.open_with(snap("合併後看一下"))
+    }
+
+    /// 照指定的表開一件直接開始（表要先發布過同名的一版）。
+    fn open_with(&self, snapshot: Snapshot) -> JobId {
         self.h
             .open_job(NewJob {
                 stream: None,
                 project: "demo".to_string(),
                 title: "示範工作".to_string(),
-                snapshot: snap("合併後看一下"),
+                snapshot,
                 given: BTreeMap::new(),
                 after: Vec::new(),
                 not_before: None,
@@ -265,10 +331,14 @@ impl Rig {
     }
 
     fn publish(&self, after_title: &str) -> i64 {
+        self.publish_snap(snap(after_title))
+    }
+
+    fn publish_snap(&self, snapshot: Snapshot) -> i64 {
         self.h
             .publish_table(
                 Publish {
-                    snapshot: snap(after_title),
+                    snapshot,
                     trial: false,
                     why: Words::new("測試").unwrap(),
                 },
@@ -356,10 +426,6 @@ impl Rig {
     /// 回那一版。
     fn press_merge(&self, job: JobId) -> String {
         let (number, _, head, _) = self.pr(job);
-        // 程式併主分支後推的那版（carried_head）由另一張 issue 寫；這裡先填同一版，守「寫 PR 那列不動它」。
-        self.sql(&format!(
-            "UPDATE prs SET carried_head = '{head}' WHERE job_id = {job}"
-        ));
         let Status::WaitingYou { run, .. } = self.status(job) else {
             panic!("沒在等你：{:?}", self.status(job));
         };
@@ -675,4 +741,158 @@ fn a_merged_job_cannot_go_back_before_the_merge() {
     r.back(job).unwrap();
     r.until_gate(job, "after");
     assert_eq!((r.calls("opened "), r.calls("merged ")), (1, 1));
+}
+
+#[test]
+fn two_jobs_changing_different_parts_of_one_file_both_merge_without_a_second_press() {
+    let mut r = Rig::new("ghf-two");
+    // 主分支上的檔有好幾行：第一件改第一行、第二件改最後一行。
+    on_main(&r.site, "lines", "src/lib.rs", "pub fn a() {}\n\n// 中間\n// 中間\n\npub fn b() {}\n");
+    let one = r.open();
+    let two = r.open_with(snap("合併後看一下"));
+    r.until_gate(one, "approve-merge");
+    r.until_gate(two, "approve-merge");
+    r.press_merge(one);
+    r.until_gate(one, "after");
+    let pressed = r.press_merge(two);
+    r.until_gate(two, "after");
+    assert_eq!(r.calls("merged "), 2);
+    let main = r.main_file("src/lib.rs").unwrap();
+    assert!(main.contains("pub fn a() { 1; }") && main.contains("pub fn b() { 1; }"), "{main}");
+    let (_, _, head, state) = r.pr(two);
+    assert_eq!(state, "merged");
+    assert_eq!(parents_of(&r, two, &head)[0], pressed, "從你按的那一版併主分支");
+    let carried = flow_common::query(&r.db, &format!("SELECT carried_head FROM prs WHERE job_id = {two}"));
+    assert_eq!(carried, [head], "自己併的那一版寫進 carried_head");
+    assert!(r.reasons(two, "merge").is_empty(), "第二件沒有停下");
+}
+
+#[test]
+fn red_ci_on_the_merged_in_version_goes_back_to_implement_and_stops_for_your_press() {
+    let mut r = Rig::new("ghf-carried-red");
+    let job = r.open();
+    r.until_gate(job, "approve-merge");
+    let h = r.pr(job).2;
+    on_main(&r.site, "news", "news.txt", "別件的\n");
+    r.site.hub_set(|st| {
+        st.faults.ci.insert(h.clone(), foreman::github::fake::Ci::Green);
+        st.faults.red_next_new = 1;
+    });
+    r.press_merge(job);
+    r.until_gate(job, "approve-merge");
+    let why = r.reasons(job, "merge");
+    assert!(why.iter().any(|w| w.contains("把主分支併進來的那一版") && w.contains("檢查沒過")), "{why:?}");
+    assert_eq!(r.calls("merged "), 0);
+    // 等 CI 那格看到紅、退回實作；取回接在自己併的那一版後面（AI 那份跟上了，沒停在「沒跟上」）。
+    assert_eq!(r.reasons(job, "wait-ci").len(), 1);
+    let head = r.pr(job).2;
+    let carried = parents_of(&r, job, &head)[0].clone();
+    assert_eq!(parents_of(&r, job, &carried).len(), 2, "新的一版接在自己併的那一版後面");
+    // 你按了才合，主分支上兩邊的改動都在。
+    r.press_merge(job);
+    r.until_gate(job, "after");
+    assert_eq!(r.calls("merged "), 1);
+    assert_eq!(r.main_file("news.txt").as_deref(), Some("別件的\n"));
+    assert_eq!(r.main_file("src/lib.rs").as_deref(), Some("pub fn a() { 2; }\n"));
+}
+
+#[test]
+fn a_text_conflict_goes_to_the_ai_and_the_resolved_commit_has_two_parents() {
+    let mut r = Rig::new("ghf-conflict");
+    let job = r.open();
+    r.until_gate(job, "approve-merge");
+    let m = on_main(&r.site, "same", "src/lib.rs", "pub fn a() { 9; }\n");
+    std::fs::write(r.site.dir.join("keep-markers"), "").unwrap();
+    r.press_merge(job);
+    r.until_gate(job, "approve-merge");
+    assert_eq!(r.calls("merged "), 0, "解完要你重新按");
+    let merge_why = r.reasons(job, "merge");
+    assert!(merge_why.len() == 1 && merge_why[0].contains("src/lib.rs"), "{merge_why:?}");
+    let collect_why = r.reasons(job, "collect");
+    assert!(
+        collect_why.len() == 1 && collect_why[0].contains("還留著衝突記號") && collect_why[0].contains("src/lib.rs 第 1 行"),
+        "留著記號交，取回不過：{collect_why:?}"
+    );
+    let head = r.pr(job).2;
+    let p = parents_of(&r, job, &head);
+    assert_eq!(p.len(), 2, "取回的提交有兩個上一個");
+    assert_eq!(p[1], m);
+    assert!(
+        sh_git(&r.site.control(job), &["show", "-s", "--format=%B", &head]).contains("衝突由 AI 解"),
+    );
+    r.press_merge(job);
+    r.until_gate(job, "after");
+    assert_eq!(r.calls("merged "), 1);
+    assert_eq!(r.main_file("src/lib.rs").as_deref(), Some("pub fn a() { 解好; }\n"));
+}
+
+#[test]
+fn without_on_conflict_a_conflict_stops_at_merge_and_retry_runs_merge_again() {
+    let mut r = Rig::new("ghf-no-on-conflict");
+    r.publish_snap(without_on_conflict());
+    let job = r.open_with(without_on_conflict());
+    r.until_gate(job, "approve-merge");
+    on_main(&r.site, "same", "src/lib.rs", "pub fn a() { 9; }\n");
+    r.press_merge(job);
+    let (step, why) = r.stopped(job);
+    assert_eq!(step, "merge");
+    assert!(why.contains("步驟表沒寫衝突時退回哪裡") && why.contains("src/lib.rs"), "{why}");
+    assert!(matches!(r.status(job), Status::WaitingYou { why: Why::Broken { .. }, .. }));
+    let Status::WaitingYou { run, .. } = r.status(job) else { unreachable!() };
+    send(&r.h, job, Event::Retry { run }, Actor::Cli { seen: r.version(job) }).unwrap();
+    let (step, _) = r.stopped(job);
+    assert_eq!(step, "merge", "按重試重跑合併那格，不是去等 CI");
+    assert_eq!(r.reasons(job, "merge").len(), 2);
+    assert_eq!(r.reasons(job, "wait-ci").len(), 0);
+    assert_eq!(r.calls("merged "), 0);
+}
+
+#[test]
+fn someone_elses_version_conflicting_with_main_is_resolved_on_top_of_it() {
+    let mut r = Rig::new("ghf-other-conflict");
+    let job = r.open();
+    r.until_gate(job, "approve-merge");
+    let b = sh_git(&r.site.control(job), &["branch", "--show-current"]);
+    let other = r.site.push_other(b.trim(), "other.txt");
+    r.until_gate(job, "approve-merge");
+    let m = on_main(&r.site, "same", "src/lib.rs", "pub fn a() { 9; }\n");
+    // AI 全選這件的寫法：內容跟這件一樣，取回照樣存兩個上一個的提交。
+    std::fs::write(r.site.dir.join("take-mine"), "").unwrap();
+    assert_eq!(r.press_merge(job), other);
+    r.until_gate(job, "approve-merge");
+    let head = r.pr(job).2;
+    assert_eq!(parents_of(&r, job, &head), [other.clone(), m]);
+    let tree = |c: &str| sh_git(&r.site.control(job), &["rev-parse", &format!("{c}^{{tree}}")]);
+    assert_eq!(tree(&head), tree(&other), "內容跟這件一樣");
+    r.press_merge(job);
+    r.until_gate(job, "after");
+    assert_eq!(r.calls("merged "), 1);
+    assert_eq!(r.main_file("src/lib.rs").as_deref(), Some("pub fn a() { 1; }\n"));
+    assert!(r.main_file("other.txt").is_some());
+}
+
+#[test]
+fn taking_back_merge_ahead_makes_the_merged_in_version_need_your_press_until_you_press_again() {
+    let mut r = Rig::new("ghf-grant");
+    let job = r.open();
+    r.until_gate(job, "approve-merge");
+    r.press_merge(job);
+    // 你取消勾〔先同意合併〕（按鈕之後的線做，這裡直接寫資料檔），晚於按〔合併〕。
+    std::thread::sleep(Duration::from_millis(5));
+    r.sql(&format!(
+        "INSERT INTO grants (job_id, what, given, head, actor, at) VALUES ({job}, 'merge', 0, NULL, 'web', {})",
+        cmd_job::now()
+    ));
+    on_main(&r.site, "news", "news.txt", "x\n");
+    r.until_gate(job, "approve-merge");
+    let why = r.reasons(job, "merge");
+    assert!(why.iter().any(|w| w.contains("在你按合併之後又多了改動")), "{why:?}");
+    assert_eq!(r.calls("merged "), 0, "自己併的那一版不算你同意的");
+    // 再按一次〔合併〕：之後主分支再動，自己併的又算。
+    std::thread::sleep(Duration::from_millis(5));
+    r.press_merge(job);
+    on_main(&r.site, "more", "more.txt", "y\n");
+    r.until_gate(job, "after");
+    assert_eq!(r.calls("merged "), 1);
+    assert!(r.main_file("more.txt").is_some() && r.main_file("news.txt").is_some());
 }

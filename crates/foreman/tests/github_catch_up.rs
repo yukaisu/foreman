@@ -44,37 +44,6 @@ fn coded_with(s: &Site, files: &[(&str, Option<&[u8]>)]) -> String {
     git(&s.control(1), &["rev-parse", "HEAD"])
 }
 
-/// 在主分支上直接多一個提交（學別件工作先合進去）：照 `files` 改，內容是 `None` 的刪掉。回那一個提交。
-fn on_main(s: &Site, tag: &str, files: &[(&str, Option<&[u8]>)]) -> String {
-    let tmp = s.dir.join(format!("main-{tag}"));
-    let _ = std::fs::remove_dir_all(&tmp);
-    sh_git(
-        &s.dir,
-        &[
-            "clone",
-            "-q",
-            "-b",
-            "main",
-            s.remote.to_str().unwrap(),
-            tmp.to_str().unwrap(),
-        ],
-    );
-    for (p, body) in files {
-        let full = tmp.join(p);
-        match body {
-            Some(b) => {
-                std::fs::create_dir_all(full.parent().unwrap()).unwrap();
-                std::fs::write(full, b).unwrap();
-            }
-            None => std::fs::remove_file(full).unwrap(),
-        }
-    }
-    sh_git(&tmp, &["add", "-A"]);
-    sh_git(&tmp, &["commit", "-q", "-m", &format!("別件先合進主分支 {tag}")]);
-    sh_git(&tmp, &["push", "-q", "origin", "main"]);
-    git(&tmp, &["rev-parse", "HEAD"])
-}
-
 fn git(dir: &Path, args: &[&str]) -> String {
     sh_git(dir, args).trim().to_string()
 }
@@ -126,7 +95,7 @@ fn main_moved_without_conflict_is_merged_in_and_merged_after_ci_is_green() {
     let s = site("cu-clean");
     let h = coded_with(&s, &[("src/lib.rs", Some(b"pub fn a() { 1; }\n"))]);
     let pr = opened_pr(&s);
-    let m = on_main(&s, "news", &[("news.txt", Some("別件的\n".as_bytes()))]);
+    let m = s.on_main("news", &[("news.txt", Some("別件的\n".as_bytes()))]);
     let o = s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&h]));
     let got = pr_of(&o);
     assert_eq!(got.state, "merged", "{o:?}");
@@ -160,7 +129,7 @@ fn the_merged_in_version_is_not_merged_while_ci_runs_or_is_red_even_on_a_second_
     let s = site("cu-ci");
     let h = coded_with(&s, &[("src/lib.rs", Some(b"pub fn a() { 1; }\n"))]);
     let pr = opened_pr(&s);
-    let before = on_main(&s, "news", &[("news.txt", Some(b"x\n"))]);
+    let before = s.on_main("news", &[("news.txt", Some(b"x\n"))]);
     s.hub_set(|st| st.faults.ci_default = FakeCi::Running);
     let why = broken(short_merge(&s, 6, &pr, &[&h]));
     assert!(why.contains("還沒有結果"), "{why}");
@@ -202,7 +171,7 @@ fn a_push_to_the_pr_after_the_merge_in_sends_it_back_to_wait_for_ci() {
     let s = site("cu-sneak");
     let h = coded_with(&s, &[("src/lib.rs", Some(b"pub fn a() { 1; }\n"))]);
     let pr = opened_pr(&s);
-    on_main(&s, "news", &[("news.txt", Some(b"x\n"))]);
+    s.on_main("news", &[("news.txt", Some(b"x\n"))]);
     s.hub_set(|st| st.faults.ci_default = FakeCi::Running);
     broken(short_merge(&s, 6, &pr, &[&h]));
     let other = s.push_other(BRANCH, "other.txt");
@@ -220,11 +189,11 @@ fn main_moving_again_while_waiting_for_ci_is_merged_in_again() {
     let s = site("cu-again");
     let h = coded_with(&s, &[("src/lib.rs", Some(b"pub fn a() { 1; }\n"))]);
     let pr = opened_pr(&s);
-    on_main(&s, "one", &[("one.txt", Some(b"1\n"))]);
+    s.on_main("one", &[("one.txt", Some(b"1\n"))]);
     s.hub_set(|st| st.faults.ci_default = FakeCi::Running);
     broken(short_merge(&s, 6, &pr, &[&h]));
     let x1 = s.remote_branch(BRANCH).unwrap();
-    let m2 = on_main(&s, "two", &[("two.txt", Some(b"2\n"))]);
+    let m2 = s.on_main("two", &[("two.txt", Some(b"2\n"))]);
     s.hub_set(|st| st.faults.ci_default = FakeCi::Green);
     let o = s.gh_act(&s.gh_order(1, 7, "merge", Some(pr), &[&h]));
     let x2 = pr_of(&o).head;
@@ -242,7 +211,7 @@ fn after_you_take_back_merge_ahead_the_merged_in_version_does_not_count() {
     let s = site("cu-allowed");
     let h = coded_with(&s, &[("src/lib.rs", Some(b"pub fn a() { 1; }\n"))]);
     let pr = opened_pr(&s);
-    let before = on_main(&s, "news", &[("news.txt", Some(b"x\n"))]);
+    let before = s.on_main("news", &[("news.txt", Some(b"x\n"))]);
     let mut order = s.gh_order(1, 6, "merge", Some(pr), &[&h]);
     order
         .workspace
@@ -267,7 +236,7 @@ fn the_version_someone_else_pushed_and_you_pressed_is_merged_in_from() {
     coded_with(&s, &[("src/lib.rs", Some(b"pub fn a() { 1; }\n"))]);
     let pr = opened_pr(&s);
     let other = s.push_other(BRANCH, "other.txt");
-    let m = on_main(&s, "news", &[("news.txt", Some(b"x\n"))]);
+    let m = s.on_main("news", &[("news.txt", Some(b"x\n"))]);
     let o = s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&other]));
     let got = pr_of(&o);
     assert_eq!(got.state, "merged", "{o:?}");
@@ -282,7 +251,7 @@ fn a_text_conflict_puts_markers_in_the_ai_copy_and_reports_a_conflict() {
     let s = site("cu-text");
     let h = coded_with(&s, &[("src/lib.rs", Some(b"pub fn a() { 1; }\n"))]);
     let pr = opened_pr(&s);
-    let m = on_main(&s, "same", &[("src/lib.rs", Some(b"pub fn a() { 9; }\n"))]);
+    let m = s.on_main("same", &[("src/lib.rs", Some(b"pub fn a() { 9; }\n"))]);
     let o = s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&h]));
     let ProgramOutcome::Conflict { reason } = &o else {
         panic!("該回報衝突：{o:?}");
@@ -303,10 +272,10 @@ fn a_text_conflict_puts_markers_in_the_ai_copy_and_reports_a_conflict() {
 fn a_binary_or_modify_delete_conflict_stops_without_asking_the_ai() {
     // 二進位檔兩邊都改。
     let s = site("cu-bin");
-    on_main(&s, "logo", &[("logo.png", Some(b"\x00\x01png"))]);
+    s.on_main("logo", &[("logo.png", Some(b"\x00\x01png"))]);
     let h = coded_with(&s, &[("logo.png", Some(b"\x00\x02mine"))]);
     let pr = opened_pr(&s);
-    on_main(&s, "logo2", &[("logo.png", Some(b"\x00\x03main"))]);
+    s.on_main("logo2", &[("logo.png", Some(b"\x00\x03main"))]);
     let before = std::fs::read(s.ai(1).join("logo.png")).unwrap();
     let why = broken(s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&h])));
     assert!(
@@ -320,7 +289,7 @@ fn a_binary_or_modify_delete_conflict_stops_without_asking_the_ai() {
     let s = site("cu-del");
     let h = coded_with(&s, &[("README.md", Some("改過的說明\n".as_bytes()))]);
     let pr = opened_pr(&s);
-    on_main(&s, "del", &[("README.md", None)]);
+    s.on_main("del", &[("README.md", None)]);
     let why = broken(s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&h])));
     assert!(why.contains("README.md 一邊刪掉、一邊改了"), "{why}");
     assert_eq!(merges(&s), 0);
