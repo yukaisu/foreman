@@ -96,7 +96,7 @@ pub fn once(db: &Path, handle: &Handle, all: &Value, now: Millis) -> (Value, Opt
 }
 
 /// `once`，讀回那一件時帶上看工人的那一塊算的起 AI 前那幾關（跟組整包同一份）。
-fn once_gated(
+pub fn once_gated(
     db: &Path,
     handle: &Handle,
     gate: &Gate,

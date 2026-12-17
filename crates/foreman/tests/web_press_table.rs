@@ -17,6 +17,7 @@ use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
 use foreman::web::data;
 use foreman::web::press::{self, table};
+use foreman::worker::gate::{Blocked, Gate, Why};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -285,6 +286,55 @@ fn every_listed_button_does_what_it_shows() {
         missing.is_empty(),
         "這幾顆沒有任何一件按得成功：{missing:?}"
     );
+}
+
+/// 按鈕成功後回的那一件，`ai.blocked` 跟整包同一件寫的一樣（拿掉 `Source::gate` 的接線這支會紅）。
+#[test]
+fn press_reply_carries_the_same_blocked_as_the_home() {
+    let w = World::full("web-press-blocked");
+    let all_ids: Vec<JobId> = w.ids.values().copied().collect();
+    let gate = Gate::new(true);
+    gate.publish(
+        all_ids
+            .iter()
+            .map(|id| {
+                let b = Blocked {
+                    why: Why::Quota,
+                    until: Some(NOW + 1000),
+                    raw: "帳號 main 的額度用完了".to_string(),
+                };
+                (*id, b)
+            })
+            .collect(),
+    );
+    let home = data::home_gated(&w.reader, NOW, &gate).unwrap();
+    let mut pressed = 0;
+    for job in home["jobs"].as_array().unwrap() {
+        if job["ai"]["blocked"].is_null() {
+            continue;
+        }
+        let id = job["id"].as_i64().unwrap();
+        let Some(row) = table::ROWS.iter().find(|r| {
+            MINE.contains(&r.button) && !not_wired(r) && job["buttons"][r.button]["can"] == true
+        }) else {
+            continue;
+        };
+        let check = job["buttons"][row.button]
+            .get("check")
+            .cloned()
+            .unwrap_or(Value::Null);
+        let all = body(row, job, &check, w.ids["finished"]);
+        let db = copy(&w, &format!("blocked-{id}"));
+        let writer = Writer::open(&db, clock()).unwrap();
+        let (reply, _) = press::once_gated(&db, &writer.handle(), &gate, &all, NOW);
+        assert_eq!(reply["ok"], true, "工作 {id} 的 {}：{reply}", row.button);
+        assert_eq!(
+            reply["job"]["ai"]["blocked"], job["ai"]["blocked"],
+            "工作 {id} 按完回來的被擋資訊要跟整包一樣"
+        );
+        pressed += 1;
+    }
+    assert!(pressed >= 1, "World::full 裡沒有被擋又能按的工作");
 }
 
 /// 期望表：該能按的每一件都真的畫成能按（判斷寫錯成不能按時，上一支查不出來）。
