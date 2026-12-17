@@ -58,7 +58,7 @@ pub const USAGE: &str = "用法：
                                       主分支看 origin/HEAD，遠端看 origin；--local 表示不用遠端。工人起的 AI 下這個指令不收
   foreman project list                每個登記的專案一行：repo、主分支、遠端、檢查腳本
   foreman run --ledger <流水帳> --tables <步驟表資料夾> [--db <資料檔>] [--every <毫秒>] [--ai fake|claude]
-              [--ai-path-prepend <資料夾>] [--claude-every <毫秒>] [--web-port <埠>]
+              [--ai-path-prepend <資料夾>] [--claude-every <毫秒>] [--web-port <埠>] [--outputs <資料夾>]
                                       在前景每秒巡一輪，有做事才印一行；Ctrl-C 做完這一輪就停
                                       --ai claude：AI 格子叫真的 Claude Code（要先登入；預設 fake 是測試用的假 AI），
                                       只用在這台機器驗過的版本，一個都沒有時先驗（約 3 分鐘）；驗不過結束碼 78。
@@ -66,9 +66,12 @@ pub const USAGE: &str = "用法：
                                       --ai-path-prepend：把這個資料夾排到 AI 找程式的最前面
                                       --claude-every：開著時每幾毫秒看一次版本（測試用，預設與上限都是 600000）
                                       開著時新首頁在 http://127.0.0.1:7341/；--web-port 換一個埠，給 0 隨便挑空的
+                                      --outputs：每件工作給你看的產出（截圖、報告、示意圖）放在這個資料夾底下，
+                                      沒給放資料檔旁邊的 <資料檔名>-outputs/；起來時寫不進去就不啟動
   foreman service install --ledger <流水帳> --tables <步驟表資料夾> [--db <資料檔>] [--name <名字>] [--runtime]
-                          [--web-port <埠>]
-                                      把巡查裝成使用者層的常駐服務：開機自己起，被砍掉 1 秒後系統自己起回來
+                          [--web-port <埠>] [--outputs <資料夾>]
+                                      把巡查裝成使用者層的常駐服務：開機自己起，被砍掉 1 秒後系統自己起回來；
+                                      --outputs 沒給時產出放 ~/workspace/foreman-outputs/
   foreman service remove [--name <名字>] [--runtime]
                                       停掉、取消開機自己起、刪掉服務檔；還在跑的工人不受影響
   foreman web pair                    打開新首頁的按鈕、拿一組 8 位數的配對碼，在首頁頁頂輸入；碼用一次就作廢。

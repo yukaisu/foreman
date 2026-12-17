@@ -283,6 +283,7 @@ fn only_what_the_order_asked_for_is_passed_on() {
         account: None,
         compactions: 0,
         mockup_files: Vec::new(),
+        to_user: Vec::new(),
     };
     let report = |o: &Order| match event_of(2, f.clone(), Some(o)).0 {
         Event::Passed { report, .. } => report,

@@ -59,6 +59,7 @@ fn an_order() -> Order {
         gives: Vec::new(),
         lines: Vec::new(),
         avoid: Vec::new(),
+        staging: None,
     }
 }
 
@@ -102,6 +103,7 @@ fn a_finish() -> Finish {
         account: None,
         compactions: 0,
         mockup_files: Vec::new(),
+        to_user: Vec::new(),
     }
 }
 

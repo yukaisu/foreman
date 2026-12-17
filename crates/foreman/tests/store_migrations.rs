@@ -972,6 +972,7 @@ fn build_sample(db: &Path) -> String {
                 w: 1000,
                 h: 800,
             }],
+            mockup_n: None,
         });
         h.apply(Act {
             said: Some(said),

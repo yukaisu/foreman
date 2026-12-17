@@ -315,6 +315,7 @@ fn existing_result_means_no_second_run() {
         account: None,
         compactions: 0,
         mockup_files: Vec::new(),
+        to_user: Vec::new(),
     };
     write_finish(&dir, &old).unwrap();
     let before = std::fs::read(dir.join(RESULT_FILE)).unwrap();

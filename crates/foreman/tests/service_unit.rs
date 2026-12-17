@@ -158,6 +158,7 @@ fn parse_reads_flags_and_reports_every_mistake() {
             name: "foreman".to_string(),
             runtime: false,
             web_port: None,
+            outputs: None,
         })
     );
     assert_eq!(
@@ -616,6 +617,7 @@ impl Scratch {
         let places = Places {
             runtime: Some(dir.join("run/systemd/user")),
             config: Some(dir.join("config/systemd/user")),
+            home: Some(dir.join("home")),
         };
         let opts = Opts {
             ledger: dir.join("outside.log"),
@@ -626,6 +628,7 @@ impl Scratch {
             prepend: None,
             claude_every: foreman::claude_keeper::EVERY_MS,
             web_port: None,
+            outputs: None,
         };
         Scratch { dir, places, opts }
     }

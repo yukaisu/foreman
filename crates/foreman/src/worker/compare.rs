@@ -4,7 +4,8 @@
 //!
 //! 怎麼算對不上（tests/worker_compare.rs 每條一列）：
 //! 1. 路徑先整理：去掉 `./`、連續的 `/`；絕對路徑在 AI 的資料夾底下的換成相對；有 `..`、在資料夾外、
-//!    任一層是取回不往下走的資料夾（`collect::SKIP_DIRS`）的，工人看不到實際有沒有改，記「對不了」、不算對不上。
+//!    任一層是取回不往下走的資料夾（`collect::SKIP_DIRS`）的、最上層是 `foreman-to-user/`、`foreman-from-user/` 的（不進提交），
+//!    工人看不到實際有沒有改，記「對不了」、不算對不上。
 //!    取回的清單上路徑不是 UTF-8 的那幾筆，AI 寫不出一樣的路徑：沒被說到時也記「對不了」。
 //!    `bulk_dirs` 一樣整理，整理完是整個資料夾的算一處對不上。
 //! 2. 同一個路徑列兩次：種類一樣當一筆；不一樣算一處對不上。
@@ -20,6 +21,7 @@
 
 use super::collect::{Collected, GotRow, SKIP_DIRS};
 use super::message::{Change, FilesCheck, FilesSaid, Outcome, Verdict};
+use super::{FROM_USER, TO_USER};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -207,6 +209,13 @@ fn tidy(text: &str, roots: &[&Path]) -> Tidy {
         segs.drain(..n);
     }
     if segs.iter().any(|s| *s == ".." || SKIP_DIRS.contains(s)) {
+        return Tidy::Unverifiable;
+    }
+    // 最上層的 `foreman-to-user/`、`foreman-from-user/` 不取回（不進提交），列了也對不了。
+    if segs
+        .first()
+        .is_some_and(|s| [TO_USER, FROM_USER].contains(s))
+    {
         return Tidy::Unverifiable;
     }
     Tidy::Inside(segs.join("/"))

@@ -63,6 +63,7 @@ pub enum Cmd {
         name: String,
         runtime: bool,
         web_port: Option<u16>,
+        outputs: Option<PathBuf>,
     },
     Remove {
         name: String,
@@ -85,7 +86,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
         }
     };
     let (mut ledger, mut tables, mut db, mut name) = (None, None, None, None);
-    let mut web_port = None;
+    let (mut web_port, mut outputs) = (None, None);
     let mut runtime = false;
     let mut errors = Vec::new();
     let mut it = rest.iter().peekable();
@@ -104,6 +105,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
             ("--tables", true) => &mut tables,
             ("--db", true) => &mut db,
             ("--web-port", true) => &mut web_port,
+            ("--outputs", true) => &mut outputs,
             (other, _) => {
                 errors.push(format!("不認得的參數：{other}"));
                 continue;
@@ -146,6 +148,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
             name,
             runtime,
             web_port,
+            outputs: outputs.map(PathBuf::from),
         }),
         _ => Err(errors),
     }
@@ -184,7 +187,13 @@ pub struct Places {
     pub runtime: Option<PathBuf>,
     /// 設定資料夾那處：`$XDG_CONFIG_HOME/systemd/user`，沒設用 `~/.config/systemd/user`。
     pub config: Option<PathBuf>,
+    /// 家目錄（`HOME`）：`--outputs` 沒給時產出放 `<家目錄>/workspace/foreman-outputs`（`DEFAULT_OUTPUTS`）。
+    pub home: Option<PathBuf>,
 }
+
+/// `service install` 沒給 `--outputs` 時，產出放家目錄底下這裡（使用者 12-17 待決定「給你看的產出放哪」預設甲：
+/// 在 VSCode 好點開）。改選資料檔旁邊的話拿掉它，服務檔不帶 `--outputs`、照 `run` 的預設。
+pub const DEFAULT_OUTPUTS: &str = "workspace/foreman-outputs";
 
 impl Places {
     /// 照 XDG 的規定：空的或不是絕對路徑的當沒設。
@@ -195,11 +204,12 @@ impl Places {
     ) -> Places {
         let absolute = |v: Option<OsString>| v.map(PathBuf::from).filter(|p| p.is_absolute());
         let config = absolute(config_home)
-            .or_else(|| absolute(home).map(|h| h.join(".config")))
+            .or_else(|| absolute(home.clone()).map(|h| h.join(".config")))
             .map(|c| c.join("systemd/user"));
         Places {
             runtime: absolute(runtime_dir).map(|r| r.join("systemd/user")),
             config,
+            home: absolute(home),
         }
     }
 
@@ -237,6 +247,22 @@ pub struct Unit {
     pub db: String,
     /// 新首頁的埠（`--web-port`），`new` 之後再填；沒給就不寫進服務檔，用預設的。
     pub web_port: Option<u16>,
+    /// 放產出資料夾的上層（`--outputs`，完整路徑），`new` 之後再填（`outputs_text` 驗過）；空的不寫進服務檔。
+    pub outputs: Option<String>,
+}
+
+/// `--outputs` 的完整路徑轉成寫進服務檔的文字：不是 UTF-8、有換行或控制字元的回錯（跟 `Unit::new` 同一套）。
+pub fn outputs_text(p: &Path) -> Result<String, String> {
+    match p.to_str() {
+        None => Err(format!(
+            "產出資料夾的路徑不是 UTF-8，服務檔寫不進去：{}",
+            p.display()
+        )),
+        Some(s) if s.chars().any(char::is_control) => Err(format!(
+            "產出資料夾的路徑有換行或控制字元，服務檔寫不進去：{s:?}"
+        )),
+        Some(s) => Ok(s.to_string()),
+    }
 }
 
 impl Unit {
@@ -266,6 +292,7 @@ impl Unit {
             tables: text("步驟表資料夾", tables),
             db: text("資料檔", db),
             web_port: None,
+            outputs: None,
         };
         if unit.exe.contains(['\\', '"', '\'']) {
             errors.push(format!(
@@ -295,7 +322,7 @@ StartLimitIntervalSec={START_LIMIT_SEC}
 StartLimitBurst={START_LIMIT_BURST}
 [Service]
 Type=exec
-ExecStart={} run --ledger {} --tables {} --db {}{}
+ExecStart={} run --ledger {} --tables {} --db {}{}{}
 Restart=always
 RestartSec=1
 RestartPreventExitStatus={} {}
@@ -309,6 +336,7 @@ WantedBy=default.target
         quote(&u.db),
         u.web_port
             .map_or_else(String::new, |p| format!(" --web-port {p}")),
+        (u.outputs.as_deref()).map_or_else(String::new, |o| format!(" --outputs {}", quote(o))),
         exit::BAD_INPUT,
         exit::BUSY,
     );
@@ -542,6 +570,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             name,
             runtime,
             web_port,
+            outputs,
         } => {
             let opts = Opts {
                 ledger,
@@ -553,6 +582,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                 prepend: None,
                 claude_every: crate::claude_keeper::EVERY_MS,
                 web_port,
+                outputs,
             };
             install(&opts, &name, runtime, &Places::process(), &sys)
         }
@@ -619,6 +649,19 @@ pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Sy
         }
     };
     let exe = std::env::current_exe().map_err(|e| format!("找不到這支程式自己在哪：{e}"));
+    // 產出放哪：給了照給的，沒給放家目錄底下（安裝當下展開成完整路徑，服務的環境不必有 HOME）。
+    let outputs = match (&opts.outputs, &places.home) {
+        (Some(o), _) => completed(o).and_then(|o| outputs_text(&o)),
+        (None, Some(home)) => outputs_text(&home.join(DEFAULT_OUTPUTS)),
+        (None, None) => Err("找不到產出資料夾該放哪：沒給 --outputs，也沒有 HOME".to_string()),
+    };
+    let outputs = match outputs {
+        Ok(o) => Some(o),
+        Err(why) => {
+            problems.push((exit::BAD_INPUT, why));
+            None
+        }
+    };
     let paths = (
         exe,
         completed(&opts.ledger),
@@ -630,6 +673,7 @@ pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Sy
             match Unit::new(&exe, &ledger, &tables, &db) {
                 Ok(u) => Some(Unit {
                     web_port: opts.web_port,
+                    outputs: outputs.clone(),
                     ..u
                 }),
                 Err(errors) => {
@@ -676,13 +720,14 @@ pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Sy
         return exit::BAD_INPUT;
     }
     say(&format!(
-        "{}服務檔：{}\n  執行檔：{}\n  資料檔：{}\n  步驟表：{}\n  流水帳：{}",
+        "{}服務檔：{}\n  執行檔：{}\n  資料檔：{}\n  步驟表：{}\n  流水帳：{}\n  產出：{}",
         if replacing { "換好" } else { "寫好" },
         file.display(),
         unit.exe,
         unit.db,
         unit.tables,
-        unit.ledger
+        unit.ledger,
+        unit.outputs.as_deref().unwrap_or("資料檔旁邊")
     ));
     if unit.exe.contains("/target/debug/") || unit.exe.contains("/target/release/") {
         say(

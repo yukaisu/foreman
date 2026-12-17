@@ -778,7 +778,7 @@ pub struct HistoryRow {
     pub note: Note,
 }
 
-/// 記帳的四種寫入。只改每次執行那一列裡還沒結束的，不碰 `jobs`、版本號不加、不發通知
+/// 記帳的五種寫入。前四種只改每次執行那一列裡還沒結束的；都不碰 `jobs`、版本號不加、不發通知
 /// （工人每幾秒回報一次，要是加版本號，使用者按什麼都會被擋成畫面過期）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ledger {
@@ -800,6 +800,9 @@ pub enum Ledger {
     /// 跑到一半被切帳號工具換掉也不改。不變量放在寫入那句 SQL（`coalesce`），不靠呼叫的一方先讀再判；
     /// 改成直接蓋掉 tests/store_runs.rs「帳號記上就不變」那列會紅。
     Account { account: String },
+    /// 這件工作的產出資料夾（絕對路徑）：巡查第一次要放產出時建好資料夾才記。一件工作一記就不變（寫入那句 SQL
+    /// `ON CONFLICT DO NOTHING`，不靠呼叫的一方先讀）；記過了照樣回成功，呼叫的一方重讀一次、以資料檔的為準。
+    OutputDir { dir: String },
 }
 
 /// 系統裡的一支程序：程序編號加啟動時間。編號會被系統拿去給後來的程序用，兩個一起才認得出是不是同一支。

@@ -112,6 +112,7 @@ impl Services for FakeSystem {
             account: None,
             form: Some(form),
             mockup_files: answer.mockups,
+            to_user: Vec::new(),
             compactions: 0,
         };
         write_finish(&dir, &finish).unwrap();

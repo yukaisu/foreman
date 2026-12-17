@@ -28,6 +28,7 @@
 //! - 其他讀檔錯誤（沒權限、磁碟錯）整次回錯，不默默跳過：跳過的話清單少一筆卻看不出來。
 
 use super::message::{Change, Order, read_json, write_json};
+use super::{FROM_USER, TO_USER};
 use crate::store::JobId;
 use crate::workspace::{self, REF_AI_TREE, Stuck, entry_ref, git::clear_locks};
 use serde::{Deserialize, Serialize};
@@ -498,6 +499,14 @@ fn scan(cwd: &Path) -> Result<Scan, String> {
                 Err(e) => return Err(format!("看不到 {} 是什麼：{e}", full.display())),
             };
             let kind = meta.file_type();
+            // 最上層給使用者與從使用者來的兩個資料夾不取回（不進提交，`outputs.rs`）。
+            if rel.is_empty()
+                && [TO_USER, FROM_USER]
+                    .iter()
+                    .any(|n| name.as_bytes() == n.as_bytes())
+            {
+                continue;
+            }
             if kind.is_dir() {
                 if SKIP_DIRS.iter().any(|s| name.as_bytes() == s.as_bytes()) {
                     out.skipped.push(path);

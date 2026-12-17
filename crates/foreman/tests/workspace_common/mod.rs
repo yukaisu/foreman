@@ -1,11 +1,11 @@
-//! 碰程式碼那三個動作（開資料夾、開分支、取回）的測試共用：造一個使用者的 repo 與它的「遠端」（同一台機器上的一份空 repo，
+//! 碰程式碼那四個動作（開資料夾、開分支、取回、收尾）的測試共用：造一個使用者的 repo 與它的「遠端」（同一台機器上的一份空 repo，
 //! 用路徑當網址）、組派工單、直接叫動作、把資料夾整個記成指紋比前後。
 //!
 //! 造 repo、查結果用的 git 在測試裡直接叫（`sh_git`），環境跟使用者的全域設定隔開；被測的動作照正式的寫法走 `workspace/git.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
 use foreman::engine::program::message::{FORMAT, OrderWorkspace, ProgramOrder, ProgramOutcome};
-use foreman::engine::program::workspace::{branch, collect, open};
+use foreman::engine::program::workspace::{branch, cleanup, collect, open};
 use foreman::store::{JobId, Project};
 use foreman::workspace::Places;
 use sha2::{Digest, Sha256};
@@ -114,7 +114,7 @@ impl Site {
         self.places.control(job)
     }
 
-    /// 一張派工單：`action` 是三個動作之一，`run` 是執行編號（換編號＝被砍後重派）。
+    /// 一張派工單：`action` 是四個動作之一，`run` 是執行編號（換編號＝被砍後重派）。
     pub fn order(&self, job: JobId, run: u64, action: &str) -> ProgramOrder {
         ProgramOrder {
             format: FORMAT,
@@ -141,6 +141,8 @@ impl Site {
                 ai: self.ai(job),
                 control: self.control(job),
                 title: format!("工作 {job} 的標題"),
+                pr: None,
+                staging: None,
             }),
         }
     }
@@ -155,6 +157,30 @@ impl Site {
     pub fn opened(&self, job: JobId) {
         assert_passed(self.act(job, 1, "open-workspace"));
         assert_passed(self.act(job, 2, "open-branch"));
+    }
+
+    /// 把控制程式那份現在的工作分支推上遠端（同名），回推上去的那一版。
+    pub fn push(&self, job: JobId) -> String {
+        let control = self.control(job);
+        let b = foreman::workspace::branch(&control).unwrap().unwrap();
+        sh_git(
+            &control,
+            &["push", "-q", "origin", &format!("HEAD:refs/heads/{b}")],
+        );
+        sh_git(&control, &["rev-parse", "HEAD"]).trim().to_string()
+    }
+
+    /// 遠端上某條分支在哪一版；不在回 `None`。
+    pub fn remote_branch(&self, b: &str) -> Option<String> {
+        let o = Command::new("git")
+            .args(["rev-parse", "--verify", "-q", &format!("refs/heads/{b}")])
+            .current_dir(&self.remote)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        o.status
+            .success()
+            .then(|| String::from_utf8(o.stdout).unwrap().trim().to_string())
     }
 
     /// 控制程式那份工作分支上的提交數（從主分支分岔起算）。
@@ -189,6 +215,7 @@ pub fn act_with(
         "open-workspace" => open::run(order, mark),
         "open-branch" => branch::run(order, mark),
         "collect-changes" => collect::run(order, mark),
+        "cleanup" => cleanup::run(order, mark),
         other => panic!("不認得的動作 {other}"),
     }
 }

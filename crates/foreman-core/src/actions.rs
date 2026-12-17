@@ -38,7 +38,7 @@ pub const ACTIONS: &[Action] = &[
     Action { name: "open-pr", stage: 4, ready: false, background: true, repeat_unsafe: false, about: "開 PR（先查開過沒）" },
     Action { name: "wait-ci", stage: 4, ready: false, background: true, repeat_unsafe: false, about: "等自動檢查跑完，結果是過或不過" },
     Action { name: "merge", stage: 4, ready: false, background: true, repeat_unsafe: false, about: "合併 PR" },
-    Action { name: "cleanup", stage: 4, ready: false, background: true, repeat_unsafe: false, about: "刪掉工作資料夾與分支" },
+    Action { name: "cleanup", stage: 4, ready: true, background: true, repeat_unsafe: false, about: "刪掉工作資料夾與分支（還有沒推上去的就停下不刪）" },
 ];
 
 pub fn find(name: &str) -> Option<&'static Action> {
