@@ -55,6 +55,7 @@ fn note_kind(n: &Note) -> &'static str {
         Note::NoCriteria { .. } => "no_criteria",
         Note::CriteriaChanged { .. } => "criteria_changed",
         Note::Judged { .. } => "judged",
+        Note::QuotaHit { .. } => "quota_hit",
     }
 }
 
@@ -186,6 +187,10 @@ fn every_history_note_reads_as_a_chinese_line() {
             "第 1 格 look 的工人不見了（連續第 1 次，最多重派 3 次）",
         ),
         (
+            Note::QuotaHit { step: 0, run: 2 },
+            "第 1 格 look 的 AI 撞到額度、先收掉，帳號放開後接著做（不算失敗）",
+        ),
+        (
             Note::Dropped {
                 reason: "重複了".into(),
                 merged_into: Some(7),
@@ -260,7 +265,7 @@ fn every_history_note_reads_as_a_chinese_line() {
             "第 3 格 final 照完成條件第 2 版逐條判：達到 1 條、沒達到 0 條、看不出來 1 條",
         ),
     ];
-    covers(&samples, note_kind, 26);
+    covers(&samples, note_kind, 27);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(

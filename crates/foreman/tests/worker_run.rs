@@ -314,6 +314,7 @@ fn existing_result_means_no_second_run() {
         form: None,
         account: None,
         compactions: 0,
+        quota: None,
         mockup_files: Vec::new(),
         to_user: Vec::new(),
     };
@@ -340,6 +341,7 @@ fn beat_seq_continues_from_old_beat() {
         ai_alive: true,
         last_output_at: None,
         account: None,
+        quota: None,
     };
     write_beat(&dir, &old).unwrap();
     run_worker(&dir);

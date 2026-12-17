@@ -42,9 +42,9 @@ use super::gave::{self, Gave};
 use super::launch::{Launcher, Talk, new_talk_id, pick};
 use super::line::Line;
 use super::message::{
-    AiError, Beat, CriteriaSaid, FORMAT, FilesCheck, FilesSaid, Finish, FormSaid, Note, ORDER_FILE,
-    Order, Outcome, RESULT_FILE, STDERR_FILE, STEPS_FILE, Verdict, head, read_beat, read_order,
-    write_beat, write_finish,
+    AiError, Beat, CriteriaSaid, FORMAT, FilesCheck, FilesSaid, Finish, FormSaid, Launch, Note,
+    ORDER_FILE, Order, Outcome, Quota, RESULT_FILE, STDERR_FILE, STEPS_FILE, Verdict, head,
+    read_beat, read_order, write_beat, write_finish,
 };
 use super::parts;
 use super::quote;
@@ -81,8 +81,9 @@ const MIN_BEAT: Duration = Duration::from_millis(10);
 /// 之後要改成「AI 開的背景工作都結束才算做完」時改這裡。測試用派工單的 `wait_after_result_ms` 調短。
 const WAIT_AFTER_RESULT: Duration = Duration::from_secs(60);
 
-/// 讀帳號最多等多久。實測 0.05 秒；10 秒還沒好多半是卡住了，不為它拖住 AI 起來。測試用派工單的 `account_limit_ms` 調短。
-const ACCOUNT_LIMIT: Duration = Duration::from_secs(10);
+/// 工人起 AI 前讀帳號最多等多久。實測 0.05 秒；10 秒還沒好多半是卡住了，不為它拖住 AI 起來。測試用派工單的 `account_limit_ms` 調短。
+/// 巡查判帳號停了沒那次另有一份（`gate.rs` 的 `ACCOUNT_LIMIT`，2 秒）：那次在巡查每輪裡同步等，要短。
+const WORKER_ACCOUNT_LIMIT: Duration = Duration::from_secs(10);
 
 /// 多久問一次 AI 結束沒：每個工人結束時最多多等這麼久，跟回報間隔的下限同一級，再短只是多醒幾次。
 /// 用輪詢是因為標準函式庫沒有「等到某個時間為止」的等法。
@@ -100,6 +101,8 @@ struct Seen {
     session: Option<String>,
     /// 結果檔照抄的原值（`Launcher::notes`）。
     said: Said,
+    /// 派工單 `quota_pause` 開著：撞額度（`said.hit` 有值）就當場收掉 AI（`wait_ai`）。
+    pause: bool,
 }
 
 /// 結果檔照抄、工人自己不判的原值（給 `claude-check` 看，見 `message::Finish`）。
@@ -117,6 +120,10 @@ struct Said {
     account: Option<String>,
     /// Claude Code 自己整理對話的次數。
     compactions: u32,
+    /// 最近一次報的額度：回報帶它、結果檔沒撞額度時帶它。
+    quota: Option<Quota>,
+    /// 第一次看出撞額度的那一份（額度事件最上層被拒、結果行 429、助手訊息寫用量上限，三種都算）。
+    hit: Option<Quota>,
     /// AI 交的改檔清單與對照結果：「讀輸出」不碰，收回對照完由 `main` 填。
     files_said: Option<FilesSaid>,
     files_check: Option<FilesCheck>,
@@ -143,6 +150,27 @@ impl Said {
             Note::AiError(e) if first_result => self.ai_error = Some(e),
             Note::AiError(_) => {}
             Note::Compacted => self.compactions = self.compactions.saturating_add(1),
+            Note::Quota(q) => {
+                if q.refused() && self.hit.is_none() {
+                    self.hit = Some(q.clone());
+                }
+                self.quota = Some(q);
+            }
+            // 不是額度事件說的：狀態寫被拒，各段用量沿用上一份額度事件（沒有就空著），重算時間照那一行寫的。
+            Note::QuotaRefused { raw, resets_at } => {
+                if self.hit.is_none() {
+                    let windows = (self.quota.as_ref())
+                        .map(|q| q.windows.clone())
+                        .unwrap_or_default();
+                    self.hit = Some(Quota {
+                        status: "rejected".to_string(),
+                        resets_at,
+                        limit: None,
+                        windows,
+                        raw,
+                    });
+                }
+            }
         }
     }
 
@@ -271,6 +299,7 @@ pub fn main(dir: &Path) -> u8 {
     };
     let seen = Arc::new(Mutex::new(Seen {
         said: said.clone(),
+        pause: order.quota_pause,
         ..Seen::default()
     }));
     let alive = Arc::new(AtomicBool::new(true));
@@ -355,6 +384,23 @@ pub fn main(dir: &Path) -> u8 {
                 );
             }
         };
+        // 撞額度（派工單要工人收掉時）：不管 AI 怎麼結束、交了什麼，結果一律寫撞額度，控制程式停帳號、到時間換編號接著做。
+        // 不收回改動、不對清單：跟被砍一樣算沒做完，下一次是同一次進格，取回的底沿用、清單累計（`watch.rs` 的 `retried`）。
+        // 排在「被別人砍」前面：撞額度時是工人自己砍的。拿掉這段 tests/quota.rs 被拒那幾支會紅（等不到帳號停下）。
+        let hit = lock(&seen).said.hit.clone().filter(|_| order.quota_pause);
+        if hit.is_some() {
+            beats.stop();
+            step(dir, "撞額度、收掉 AI");
+            return deliver(
+                dir,
+                Some(&order),
+                Outcome::QuotaHit,
+                &format!("撞額度、工人把 AI 收了（AI 結束碼 {}）", code_text(status)),
+                session.as_deref(),
+                started,
+                lock(&seen).said.clone(),
+            );
+        }
         // AI 是被別人砍掉的（多半是系統在收整個工人）：不交結果，讓控制程式當成「不見了」重派。補正那一輪被砍也一樣：
         // 重派時 `interrupted` 是真、底沿用，補正的上下文還在同一段對話裡。
         // 先看這個、再看有沒有結果：交了「過」之後才被砍的也不寫，寧可重做一次，
@@ -775,6 +821,7 @@ fn not_collected(outcome: Outcome, why: &str) -> Outcome {
         Outcome::Passed { .. } => format!("AI 說過了，但改動取不回來：{why}"),
         Outcome::Failed { reason } => format!("AI 說不過（{reason}），但改動取不回來：{why}"),
         Outcome::Broken { reason } => format!("{reason}；改動也取不回來：{why}"),
+        Outcome::QuotaHit => format!("撞額度；改動也取不回來：{why}"),
     };
     Outcome::Broken { reason }
 }
@@ -849,11 +896,22 @@ fn ai_command(dir: &Path, order: &Order, program: &str) -> Command {
 }
 
 /// 讀這次用哪個帳號（`Launcher::account_argv`／`account_from`）。這一種 AI 不讀帳號回 `None`、不印；
-/// 讀不到（起不來、`ACCOUNT_LIMIT` 內沒結束、印的讀不出帳號）在錯誤輸出印一行原因、回 `None`，不擋 AI 起來。
+/// 讀不到（起不來、`WORKER_ACCOUNT_LIMIT` 內沒結束、印的讀不出帳號）在錯誤輸出印一行原因、回 `None`，不擋 AI 起來。
 /// 不重試：下一次執行會再讀。
 fn read_account(dir: &Path, order: &Order, launcher: &dyn Launcher) -> Option<String> {
-    let argv = launcher.account_argv(order)?;
-    match run_account(dir, order, &argv) {
+    let argv = launcher.account_argv(&order.ai)?;
+    let limit = order
+        .account_limit_ms
+        .map_or(WORKER_ACCOUNT_LIMIT, Duration::from_millis);
+    let got = match argv.split_first() {
+        None => Err("指令是空的".to_string()),
+        Some((program, args)) => {
+            let mut cmd = ai_command(dir, order, program);
+            cmd.args(args);
+            run_account(cmd, program, limit)
+        }
+    };
+    match got {
         Ok(stdout) => match launcher.account_from(&stdout) {
             Some(account) => Some(account),
             None => {
@@ -872,14 +930,32 @@ fn read_account(dir: &Path, order: &Order, launcher: &dyn Launcher) -> Option<St
     }
 }
 
-/// 跑讀帳號那串指令、收它印的。輸入接空的、錯誤輸出丟掉；不看結束碼（沒登入時 Claude Code 結束碼 1，照樣印讀得懂的 JSON）。
-/// 讀輸出在另一條執行緒：指令留下的孫程序握著輸出時，這裡照樣在時限到時離開。
-fn run_account(dir: &Path, order: &Order, argv: &[String]) -> Result<String, String> {
+/// 控制程式讀「現在登入的是哪個帳號」（`gate.rs`）：跟工人起 AI 前讀的同一支指令、同一份環境
+/// （`ai` 是派工單會寫的那一段；資料夾用 `cwd`，不帶工作與執行編號）。這一種 AI 不讀帳號、讀不到、印的讀不出帳號都回原因。
+pub fn account_now(ai: &Launch, cwd: &Path, limit: Duration) -> Result<String, String> {
+    let launcher = pick(ai.kind);
+    let argv = launcher
+        .account_argv(ai)
+        .ok_or_else(|| "這一種 AI 不讀帳號".to_string())?;
     let Some((program, args)) = argv.split_first() else {
         return Err("指令是空的".to_string());
     };
-    let mut child = ai_command(dir, order, program)
-        .args(args)
+    let mut cmd = Command::new(program);
+    cmd.current_dir(ai.cwd.as_deref().unwrap_or(cwd));
+    for name in &ai.env_remove {
+        cmd.env_remove(name);
+    }
+    cmd.envs(&ai.env).args(args);
+    let stdout = run_account(cmd, program, limit)?;
+    launcher
+        .account_from(&stdout)
+        .ok_or_else(|| format!("印的讀不出帳號（開頭：{}）", head(stdout.trim())))
+}
+
+/// 跑讀帳號那串指令、收它印的。輸入接空的、錯誤輸出丟掉；不看結束碼（沒登入時 Claude Code 結束碼 1，照樣印讀得懂的 JSON）。
+/// 讀輸出在另一條執行緒：指令留下的孫程序握著輸出時，這裡照樣在時限到時離開。
+fn run_account(mut cmd: Command, program: &str, limit: Duration) -> Result<String, String> {
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -893,9 +969,6 @@ fn run_account(dir: &Path, order: &Order, argv: &[String]) -> Result<String, Str
             let _ = tx.send(read.map(|_| text));
         });
     }
-    let limit = order
-        .account_limit_ms
-        .map_or(ACCOUNT_LIMIT, Duration::from_millis);
     let deadline = Instant::now() + limit;
     let got = rx.recv_timeout(limit);
     // 讀到結尾後再等它結束（同一個時限內）；時限到了強制砍它這一支。它自己開的孫程序這裡不收：
@@ -1146,6 +1219,7 @@ fn note_session(log: &TalkLog, seen: &Mutex<Seen>, id: &str) {
 
 /// 等 AI 結束。已經收到結果行、又過了 `limit` 還沒結束：工人自己強制砍，第二個值回 `true`。
 /// 「已經收到結果行」跟「砍」放同一個函式；拿掉這個條件 tests/worker_launch.rs 第 12 列會紅。
+/// 撞額度而且派工單要收（`Seen::pause`）：當場砍、不等（Claude Code 可能原地等重算，最多 6 小時，那段會算進格子的時限）。
 fn wait_ai(
     child: &mut Child,
     seen: &Mutex<Seen>,
@@ -1158,8 +1232,12 @@ fn wait_ai(
             Ok(None) => {}
             Err(e) => return (Err(e), gave_up),
         }
-        let overdue = lock(seen).result_at.is_some_and(|at| at.elapsed() >= limit);
-        if overdue && !gave_up {
+        let (overdue, hit) = {
+            let seen = lock(seen);
+            let overdue = seen.result_at.is_some_and(|at| at.elapsed() >= limit);
+            (overdue, seen.pause && seen.said.hit.is_some())
+        };
+        if (overdue || hit) && !gave_up {
             let _ = child.kill();
             gave_up = true;
         }
@@ -1184,13 +1262,19 @@ fn beat_loop(dir: &Path, every: Duration, mut seq: u64, from: &BeatFrom, stop: &
     loop {
         seq += 1;
         let woke = Instant::now();
+        // 一次鎖、一起讀：同一句裡鎖兩次，第一把要到整句結束才放，第二次會等自己（卡死）。
+        let (last_output_at, quota) = {
+            let seen = lock(from.seen);
+            (seen.last_output_at, seen.said.quota.clone())
+        };
         let beat = Beat {
             format: FORMAT,
             seq,
             at: now_ms(),
             ai_alive: from.alive.load(Ordering::SeqCst),
-            last_output_at: lock(from.seen).last_output_at,
+            last_output_at,
             account: from.account.map(str::to_string),
+            quota,
         };
         // 寫不進去：這一次跳過、下一次再寫。控制程式看的是回報有沒有在一段時間內變新，偶爾少一次不會誤判。
         let written = write_beat(dir, &beat);
@@ -1254,6 +1338,7 @@ fn deliver(
         result_line_at: said.result_line_at,
         account: said.account,
         compactions: said.compactions,
+        quota: said.hit.or(said.quota),
         files_said: said.files_said,
         files_check: said.files_check,
         form: Some(said.form).filter(|f| *f != FormSaid::default()),
@@ -1315,6 +1400,7 @@ fn kind(outcome: &Outcome) -> &'static str {
         Outcome::Passed { .. } => "passed",
         Outcome::Failed { .. } => "failed",
         Outcome::Broken { .. } => "broken",
+        Outcome::QuotaHit => "quota_hit",
     }
 }
 

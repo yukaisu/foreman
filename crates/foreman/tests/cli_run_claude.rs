@@ -1,7 +1,8 @@
 //! `foreman run --ai claude` 只用驗過的 Claude Code：有驗過的就用複製的那一份、PATH 上是沒驗過的新版時先用舊版並在背景驗、
 //! 一份驗過的都沒有就先在前景驗（過了用、沒過結束碼 78）、驗到一半 Ctrl-C 或被強制砍；開著時人手動驗過的新版換過去、
 //! 背景驗沒過不換也只印一次、正在用的那份被刪掉時退回上一個（沒有才 78）；
-//! 以及派工單裡「AI 怎麼啟動」跟 `claude-check` 驗的時候寫的一樣（`--ai-path-prepend`、關自動更新都在）。
+//! 以及派工單裡「AI 怎麼啟動」跟 `claude-check` 驗的時候寫的一樣（`--ai-path-prepend`、關自動更新都在）；
+//! 沒給 `--ai-path-prepend` 時照開、一支 AI 都不起，開場與背景都不驗。
 //!
 //! 邊界：真的起編好的執行檔、真的經過使用者層 systemd 起工人；Claude Code 是假扮的小腳本（tests/claude_fake/）。
 //! 每次起執行檔都把 `HOME` 指到這支測試自己的暫存資料夾。每支結束時把驗的工人與正式工人的開頭底下全部強制砍掉。
@@ -103,25 +104,35 @@ impl Scene {
 
     /// 同 `run`，後面多帶 `extra`。
     fn run_with(&self, extra: &[&str]) -> Running {
-        let child = self
-            .cmd()
-            .args([
-                "run",
-                "--web-port",
-                "0",
-                "--ai",
-                "claude",
-                "--every",
-                "100",
-                "--ledger",
-            ])
-            .arg(self.dir.join("ledger.log"))
-            .arg("--tables")
-            .arg(self.dir.join("tables"))
-            .arg("--db")
-            .arg(&self.db)
-            .arg("--ai-path-prepend")
-            .arg(&self.guard)
+        self.spawn(true, extra)
+    }
+
+    /// 同 `run`，但不給 7 天那道擋（`--ai-path-prepend`）。
+    fn run_without_prepend(&self) -> Running {
+        self.spawn(false, &[])
+    }
+
+    fn spawn(&self, prepend: bool, extra: &[&str]) -> Running {
+        let mut cmd = self.cmd();
+        cmd.args([
+            "run",
+            "--web-port",
+            "0",
+            "--ai",
+            "claude",
+            "--every",
+            "100",
+            "--ledger",
+        ])
+        .arg(self.dir.join("ledger.log"))
+        .arg("--tables")
+        .arg(self.dir.join("tables"))
+        .arg("--db")
+        .arg(&self.db);
+        if prepend {
+            cmd.arg("--ai-path-prepend").arg(&self.guard);
+        }
+        let child = cmd
             .args(extra)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -339,7 +350,7 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
             .contains(&"ANTHROPIC_API_KEY".to_string())
     );
     assert!(
-        !run.text().contains("沒設 --ai-path-prepend"),
+        !run.text().contains("少了「新版套件滿 7 天才准裝」那道保護"),
         "{}",
         run.text()
     );
@@ -718,37 +729,90 @@ fn missing_copy_is_forgotten_then_checked() {
     assert_eq!(record.failed.len(), 1);
 }
 
-/// 沒給 --ai-path-prepend：開場印一行提醒。
+/// 停下之後總結行裡的「共巡 N 輪」。
+fn rounds(text: &str) -> u64 {
+    let tail = text
+        .split("共巡 ")
+        .nth(1)
+        .unwrap_or_else(|| panic!("沒有總結行：\n{text}"));
+    tail.split(' ').next().unwrap().parse().unwrap()
+}
+
+/// 沒有事會發生要等一段時間才看得出來：讓控制程式巡幾輪（每 0.1 秒一輪）再停，總結行要巡過至少 5 輪才算數，
+/// 不然「沒派工」可能只是還沒輪到。有驗過、有給擋時第一輪就派工（`verified_copy_is_used…` 那支）。
+fn idle_then_stop(run: &mut Running) -> String {
+    std::thread::sleep(Duration::from_millis(1500));
+    run.signal("TERM");
+    assert_eq!(
+        run.wait(Duration::from_secs(10)).code(),
+        Some(0),
+        "{}",
+        run.text()
+    );
+    let text = run.text();
+    assert!(rounds(&text) >= 5, "巡太少輪，看不出有沒有派工：\n{text}");
+    text
+}
+
+/// 沒給 --ai-path-prepend、有驗過的：開場印少了哪道保護與補法，控制程式照跑，但一支 AI 都不起（沒有派工單）。
+/// 拿掉 `watch.rs` 第 5.5 步這支會紅。
 #[test]
-fn missing_prepend_is_mentioned() {
+fn missing_prepend_starts_no_ai() {
     let s = Scene::new("no-prepend");
     let fake = fake_claude(&s.bin, "good");
     seed_passed(&s.paths, &fake, "2.1.346", 1);
-    let child = s
-        .cmd()
-        .args([
-            "run",
-            "--web-port",
-            "0",
-            "--ai",
-            "claude",
-            "--every",
-            "100",
-            "--ledger",
-        ])
-        .arg(s.dir.join("ledger.log"))
-        .arg("--tables")
-        .arg(s.dir.join("tables"))
-        .arg("--db")
-        .arg(&s.db)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut run = Running::from(child);
-    run.wait_line("沒設 --ai-path-prepend", Duration::from_secs(10));
-    run.signal("TERM");
-    assert_eq!(run.wait(Duration::from_secs(10)).code(), Some(0));
+    let mut run = s.run_without_prepend();
+    run.wait_line(
+        "少了「新版套件滿 7 天才准裝」那道保護，AI 一支都不起。補法：啟動時加 --ai-path-prepend",
+        Duration::from_secs(10),
+    );
+    let text = idle_then_stop(&mut run);
+    assert!(
+        !run_dir(&runs_dir(&s.db), 1, 1).exists(),
+        "沒給擋還派了工：\n{text}"
+    );
+}
+
+/// 沒給 --ai-path-prepend、一份驗過的都沒有：開場不驗（驗了第 1 項一定不過、還會把這版記成沒過），
+/// 照開、一支 AI 都不起；紀錄不動、沒有驗的工人。拿掉 `cmd_run.rs` 的 `pin` 那段，這支會變成前景驗、結束碼 78。
+#[test]
+fn missing_prepend_and_nothing_verified_skips_the_check() {
+    let s = Scene::new("no-prepend-unverified");
+    fake_claude_version(&s.bin, "good", "2.1.346");
+    let mut run = s.run_without_prepend();
+    run.wait_line("PATH 上的 2.1.346 先不驗", Duration::from_secs(10));
+    assert!(s.alive_checkers().is_empty());
+    let text = idle_then_stop(&mut run);
+    assert!(!text.contains("先驗 2.1.346"), "{text}");
+    assert!(
+        !run_dir(&runs_dir(&s.db), 1, 1).exists(),
+        "沒給擋還派了工：\n{text}"
+    );
+    let (record, _) = read_record(&s.paths).unwrap();
+    assert!(
+        record.passed.is_empty() && record.failed.is_empty(),
+        "{record:?}"
+    );
+}
+
+/// 沒給 --ai-path-prepend、PATH 上是沒驗過的新版：不在背景驗（只印一次原因），紀錄裡不會多一筆沒過。
+#[test]
+fn missing_prepend_new_version_is_not_checked_in_background() {
+    let s = Scene::new("no-prepend-new");
+    let old = fake_claude_version(&s.bin, "good", "2.1.345");
+    seed_passed(&s.paths, &old, "2.1.345", 1);
+    s.put_on_path("good", "2.1.346");
+    let mut run = s.run_without_prepend();
+    run.wait_line(
+        "Claude Code 有新版 2.1.346，不在背景驗",
+        Duration::from_secs(10),
+    );
+    assert!(s.alive_checkers().is_empty());
+    let text = idle_then_stop(&mut run);
+    assert_eq!(text.matches("不在背景驗").count(), 1, "{text}");
+    let (record, _) = read_record(&s.paths).unwrap();
+    assert!(record.failed.is_empty(), "{record:?}");
+    assert!(record.passed("2.1.346").is_none());
 }
 
 /// 開著時人手動驗過新版（直接記成驗過）、PATH 換成新版：一兩秒內換過去，之後開的工作用新版那一份，

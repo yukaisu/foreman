@@ -48,6 +48,7 @@ pub fn main(dir: &Path) -> u8 {
                 ai_alive: true,
                 last_output_at: None,
                 account: None,
+                quota: None,
             };
             // 寫不進去：這一次跳過，下一次再寫。
             let _ = write_beat(&beat_dir, &beat);

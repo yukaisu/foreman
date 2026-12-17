@@ -114,6 +114,7 @@ impl Services for FakeSystem {
             mockup_files: answer.mockups,
             to_user: Vec::new(),
             compactions: 0,
+            quota: None,
         };
         write_finish(&dir, &finish).unwrap();
         Ok(Started::Started)

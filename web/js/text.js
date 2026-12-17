@@ -104,6 +104,34 @@ export function idle(at, now) {
   return s === null ? null : `${s}沒動`;
 }
 
+// 為什麼現在沒去叫 AI（`ai.blocked.why`）→ 列上的標籤字。格式說明「### `ai`」那段 `why` 的第二份（format-sync 測試比代號）。
+// 額度擋住的會自己接著做，寫〔等額度〕；其他是少了東西、要人補，寫〔沒起 AI〕。
+export const BLOCKED_LABEL = {
+  quota: '等額度',
+  quota_unknown: '等額度',
+  no_age_gate: '沒起 AI',
+  claude_unverified: '沒起 AI',
+};
+export const blockedLabel = (why) => own(BLOCKED_LABEL, why) ?? '沒起 AI';
+
+// 額度用量那段的名字：five_hour「5 小時」、seven_day「7 天」，其他照原值。
+export const SPAN_LABEL = { five_hour: '5 小時', seven_day: '7 天' };
+export const spanLabel = (span) => own(SPAN_LABEL, span) ?? String(span ?? '');
+
+// 幾點重算、停到幾點：跟 now 同一天寫「13:00」，其他天寫「12/12（六）13:00」。
+export function whenLabel(ms, now, timeZone) {
+  if (!isTime(ms)) return '時間不明';
+  const t = hourMin(ms, timeZone);
+  if (t === '時間不明') return t;
+  return isTime(now) && dayLabel(ms, timeZone) === dayLabel(now, timeZone) ? t : `${dayLabel(ms, timeZone)}${t}`;
+}
+
+// 左欄額度幾點重算：同一天寫「13:00」，別天只寫「12/12（六）」（左欄窄，7 天那段幾點重算差幾小時不影響判斷）。
+export function resetLabel(ms, now, timeZone) {
+  if (!isTime(ms)) return '時間不明';
+  return isTime(now) && dayLabel(ms, timeZone) === dayLabel(now, timeZone) ? hourMin(ms, timeZone) : dayLabel(ms, timeZone);
+}
+
 // 畫面上跟著時間走的字（元素帶 data-ago 與 data-ago-kind）→ 組句子的函式。main.js 每 30 秒照這張表只換這些字。
 export const AGO = { waited, idle };
 

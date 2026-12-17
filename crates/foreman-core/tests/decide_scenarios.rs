@@ -260,6 +260,10 @@ impl W {
         let run = self.run();
         self.ok(Event::Lost { run });
     }
+    fn quota(&mut self) {
+        let run = self.run();
+        self.ok(Event::QuotaHit { run });
+    }
     fn kids_done(&mut self, cancelled: u32) {
         let run = self.run();
         self.ok(Event::ChildrenDone { run, cancelled });
@@ -288,8 +292,8 @@ impl W {
 
 // ───────────── 「收／不收」表 ─────────────
 
-/// 十五種事的名字，順序同下面每列的 0/1。
-const EVENTS: [&str; 15] = [
+/// 十六種事的名字，順序同下面每列的 0/1。
+const EVENTS: [&str; 16] = [
     "Start",
     "Next",
     "Passed",
@@ -305,6 +309,7 @@ const EVENTS: [&str; 15] = [
     "Lost",
     "AfterCancelled",
     "SetCriteria",
+    "QuotaHit",
 ];
 
 /// 帶著現在的編號（沒有就用 1）造一件事。`Passed` 交回的東西剛好對得上在跑的那一格；`GiveFact` 補的是缺的那個。
@@ -342,6 +347,7 @@ fn event(name: &str, w: &W) -> Event {
         "Cancel" => Event::Cancel,
         "Halt" => Event::Halt,
         "Lost" => Event::Lost { run },
+        "QuotaHit" => Event::QuotaHit { run },
         "AfterCancelled" => Event::AfterCancelled { count: 1 },
         "SetCriteria" => Event::SetCriteria {
             items: vec!["x".into()],
@@ -439,27 +445,28 @@ fn reach(state: &str) -> W {
     }
 }
 
-/// 每一列：狀態、十五種事各收（1）不收（0），順序同 `EVENTS`。照計畫上半兩張表手寫。
+/// 每一列：狀態、十六種事各收（1）不收（0），順序同 `EVENTS`。照計畫上半兩張表手寫。
 /// 「停下」「工人不見」只有在跑的收：等子工作、等你、等開始的都沒有 AI 在這件工作上跑。
 /// 「要等的被取消」（倒數第二欄、最後一列）是後來加的：只有等開始收；停下後只收核准與取消。
-/// 「改完成條件」（最後一欄）也是後來加的：這裡的表都沒有鎖住的條件，所以哪種狀態都不收；
+/// 「撞額度」（最後一欄）跟「工人不見」一樣只有在跑的收。
+/// 「改完成條件」（倒數第二欄）也是後來加的：這裡的表都沒有鎖住的條件，所以哪種狀態都不收；
 /// 鎖住之後每種沒結束的狀態都收，在 `criteria_rules.rs`。
 #[rustfmt::skip]
-const ACCEPTS: [(&str, [u8; 15]); 13] = [
-    //                    Start Next Pass Fail Brok Kids Appr Rej Retry Give Cancel Halt Lost AftC SetC
-    ("等開始",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   1,   0]),
-    ("該走下一格",         [0,   1,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   0,   0]),
-    ("在跑",               [0,   0,   1,   1,   1,   0,   0,   0,  0,    0,   1,     1,   1,   0,   0]),
-    ("等子工作",           [0,   0,   0,   0,   1,   1,   0,   0,  0,    0,   1,     0,   0,   0,   0]),
-    ("被停掉",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   0,   0]),
-    ("做完",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0,   0,   0]),
-    ("取消",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0,   0,   0]),
-    ("等你:關卡",          [0,   0,   0,   0,   0,   0,   1,   1,  0,    0,   1,     0,   0,   0,   0]),
-    ("等你:不過",          [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0,   0,   0,   0]),
-    ("等你:沒做完",        [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0,   0,   0,   0]),
-    ("等你:缺資料",        [0,   0,   0,   0,   0,   0,   0,   0,  0,    1,   1,     0,   0,   0,   0]),
-    ("等你:子工作被取消",  [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0,   0,   0]),
-    ("等你:要等的被取消",  [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0,   0,   0]),
+const ACCEPTS: [(&str, [u8; 16]); 13] = [
+    //                    Start Next Pass Fail Brok Kids Appr Rej Retry Give Cancel Halt Lost AftC SetC Quota
+    ("等開始",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   1,   0,   0]),
+    ("該走下一格",         [0,   1,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   0,   0,   0]),
+    ("在跑",               [0,   0,   1,   1,   1,   0,   0,   0,  0,    0,   1,     1,   1,   0,   0,   1]),
+    ("等子工作",           [0,   0,   0,   0,   1,   1,   0,   0,  0,    0,   1,     0,   0,   0,   0,   0]),
+    ("被停掉",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   0,   0,   0]),
+    ("做完",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0,   0,   0,   0]),
+    ("取消",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0,   0,   0,   0]),
+    ("等你:關卡",          [0,   0,   0,   0,   0,   0,   1,   1,  0,    0,   1,     0,   0,   0,   0,   0]),
+    ("等你:不過",          [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0,   0,   0,   0,   0]),
+    ("等你:沒做完",        [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0,   0,   0,   0,   0]),
+    ("等你:缺資料",        [0,   0,   0,   0,   0,   0,   0,   0,  0,    1,   1,     0,   0,   0,   0,   0]),
+    ("等你:子工作被取消",  [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0,   0,   0,   0]),
+    ("等你:要等的被取消",  [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0,   0,   0,   0]),
 ];
 
 #[test]
@@ -488,7 +495,7 @@ fn each_state_accepts_exactly_its_events() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 13 * 15);
+    assert_eq!(checked, 13 * 16);
 }
 
 /// 不吃表的 `cancel` 跟照表算的 `decide(Cancel)` 對每種狀態結果一樣（收的新狀態、歷史、要做的事；不收的原因）。
@@ -959,6 +966,55 @@ fn lose_until_stop(w: &mut W, s: usize) {
             Note::Stopped { why: Why::Broken { .. }, .. }
         ] if *step == s && *run == old && *nth == MAX_LOST + 1
     ));
+}
+
+fn s_quota_hit() {
+    // 撞額度：換編號、entry 不變、只發 Run；連撞十次也不停下，不碰連續不見的次數與退回次數。
+    let mut w = W::of(&format!("{}{}", ai("a"), ai_back("b", "a", 5)));
+    w.start();
+    w.next();
+    w.lose();
+    let entry = w.job.entries[&0];
+    for _ in 0..10 {
+        let old = w.run();
+        w.quota();
+        let run = w.run();
+        assert_eq!(w.job.status, Status::Running { step: 0, run });
+        assert_eq!(run, old + 1, "換新編號");
+        assert_eq!(
+            w.effects,
+            vec![Effect::Run {
+                step: 0,
+                run,
+                entry
+            }],
+            "只發 Run、entry 不變，不叫停（AI 已經收掉了）"
+        );
+        assert_eq!(
+            &w.notes[w.notes.len() - 2..],
+            [
+                Note::QuotaHit { step: 0, run: old },
+                Note::Entered {
+                    step: 0,
+                    run,
+                    entry
+                }
+            ]
+        );
+    }
+    assert_eq!(
+        w.job.lost.get(&0),
+        Some(&1),
+        "撞額度不加也不歸零連續不見的次數"
+    );
+    assert!(w.job.backs.is_empty(), "撞額度不算退回");
+    // 撞額度之後照樣能交結果往下走。
+    w.pass();
+    assert!(w.job.lost.is_empty());
+    w.go("b");
+    w.quota();
+    assert_eq!(w.at(), "b");
+    assert!(w.job.backs.is_empty());
 }
 
 fn s_worker_lost() {
@@ -1460,6 +1516,7 @@ const SCENARIOS: &[(&str, fn())] = &[
         "工人不見：三次重派、第四次停下，交回結果或再試歸零",
         s_worker_lost,
     ),
+    ("撞額度：換編號重做、不計不見次數也不算退回", s_quota_hit),
     ("交清單的格子第二輪被跳過", s_list_step_skipped_second_round),
     ("交回的東西對不上", s_output_mismatch),
     ("子工作", s_children),

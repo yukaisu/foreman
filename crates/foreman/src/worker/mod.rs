@@ -37,6 +37,7 @@ pub mod claude;
 pub mod collect;
 pub mod compare;
 pub mod fake_ai;
+pub mod gate;
 pub mod gave;
 pub mod launch;
 pub mod line;

@@ -15,7 +15,7 @@
 mod engine_common;
 mod store_common;
 
-use engine_common::{AI1, CRASH5, FakeClock, at, log_path, started, tables_dir};
+use engine_common::{AI1, AI1_LIMIT, CRASH5, FakeClock, at, log_path, started, tables_dir};
 use foreman::engine::outside::AppendLog;
 use foreman::engine::program::message::{self as program_message, ProgramFinish, ProgramOutcome};
 use foreman::engine::{self, Dispatch, Engine};
@@ -25,9 +25,10 @@ use foreman::store::{
     Actor, By, JobId, Ledger, LedgerAct, Millis, NewJob, ProcId, Project, Read, RunRow,
 };
 use foreman::worker::collect::base_dir;
+use foreman::worker::gate as watch_gate;
 use foreman::worker::message::{
-    AiKind, BEAT_FILE, Beat, CollectKind, FORMAT, Finish, ORDER_FILE, Order, Outcome, RESULT_FILE,
-    read_order, run_dir, write_beat, write_finish, write_order,
+    AiKind, BEAT_FILE, Beat, CollectKind, FORMAT, Finish, ORDER_FILE, Order, Outcome, Quota,
+    QuotaWindow, RESULT_FILE, read_order, run_dir, write_beat, write_finish, write_order,
 };
 use foreman::worker::service::{STOP_GRACE, ServiceError, Services, Started, WorkerCommand};
 use foreman::worker::talks::talks_path;
@@ -227,6 +228,8 @@ struct Rig {
     sys: Sys,
     engine: Engine<Handle, Watcher<Sys>, AppendLog>,
     t: Millis,
+    /// 給了的話，假 AI 換成真的 foreman 程式、讀帳號時回這個（`fake-ai account` 印 `FOREMAN_FAKE_ACCOUNT`）。
+    account: Option<String>,
 }
 
 /// AI 的資料夾放在執行資料夾旁邊的 `work/`。
@@ -243,12 +246,49 @@ fn config(runs: &Path) -> Config {
     )
 }
 
+/// 同 `config`，`account` 給了的話讀現在登入誰時真的跑一次 `foreman fake-ai account`、回它（起 AI 前那幾關要讀）。
+fn config_as(runs: &Path, account: Option<&str>) -> Config {
+    let mut c = config(runs);
+    if let Some(a) = account {
+        c.ai_argv = vec![
+            env!("CARGO_BIN_EXE_foreman").to_string(),
+            "fake-ai".to_string(),
+        ];
+        c.ai_env
+            .insert("FOREMAN_FAKE_ACCOUNT".to_string(), a.to_string());
+        c.ai_env.insert(
+            "FOREMAN_FAKE_ACCOUNT_LOG".to_string(),
+            account_log(runs).to_string_lossy().into_owned(),
+        );
+    }
+    c
+}
+
+/// 假 AI 每被問一次「現在登入誰」就在這個檔加一行（`fake_ai.rs`）。
+fn account_log(runs: &Path) -> std::path::PathBuf {
+    runs.with_file_name("account-reads")
+}
+
+/// 到現在問過幾次「現在登入誰」。
+fn account_reads(r: &Rig) -> usize {
+    std::fs::read_to_string(account_log(&r.runs)).map_or(0, |t| t.lines().count())
+}
+
 fn rig(name: &str) -> Rig {
     rig_program(name, None)
 }
 
 /// 同 `rig`，派工單的 AI 程式由換版那一格給（`program`）。
 fn rig_program(name: &str, program: Option<watch::AiProgram>) -> Rig {
+    rig_with(name, program, None)
+}
+
+/// 同 `rig`，讀現在登入誰時回 `account`（見 `config_as`）。
+fn rig_account(name: &str, account: &str) -> Rig {
+    rig_with(name, None, Some(account))
+}
+
+fn rig_with(name: &str, program: Option<watch::AiProgram>, account: Option<&str>) -> Rig {
     let dir = temp_dir(&format!("watch-{name}"));
     let (db, runs) = (dir.join("foreman.db"), dir.join("runs"));
     std::fs::create_dir_all(&runs).unwrap();
@@ -256,7 +296,7 @@ fn rig_program(name: &str, program: Option<watch::AiProgram>) -> Rig {
     let writer = Writer::open(&db, clock.clock()).unwrap();
     let h = writer.handle();
     let sys = Sys::default();
-    let mut config = config(&runs);
+    let mut config = config_as(&runs, account);
     config.ai_program = program;
     let watcher = Watcher::new(h.clone(), Reader::open(&db).unwrap(), sys.clone(), config).unwrap();
     // 一輪處理要做的事不設上限：這支測的是巡查交工人、收工人的每一列情況、不是一輪上限；上限與輪流起頭由 engine_claim 第 9～11 列專門測。
@@ -278,6 +318,7 @@ fn rig_program(name: &str, program: Option<watch::AiProgram>) -> Rig {
         sys,
         engine,
         t: at(0),
+        account: account.map(str::to_string),
     }
 }
 
@@ -335,7 +376,8 @@ impl Rig {
     /// 另一個看著工人的（像控制程式重開了），跟巡查裡那個共用同一個假系統與資料檔。
     fn fresh(&self) -> Watcher<Sys> {
         let reader = Reader::open(&self.db).unwrap();
-        Watcher::new(self.h.clone(), reader, self.sys.clone(), config(&self.runs)).unwrap()
+        let config = config_as(&self.runs, self.account.as_deref());
+        Watcher::new(self.h.clone(), reader, self.sys.clone(), config).unwrap()
     }
 
     /// 開一件開出來就在本週並開始走的工作。
@@ -416,6 +458,18 @@ impl Rig {
 
     /// 扮演工人交結果，結果檔帶帳號。
     fn finish_as(&self, job: JobId, run: u64, outcome: Outcome, account: Option<&str>) {
+        self.finish_quota(job, run, outcome, account, None);
+    }
+
+    /// 扮演工人交結果，結果檔帶帳號與額度。
+    fn finish_quota(
+        &self,
+        job: JobId,
+        run: u64,
+        outcome: Outcome,
+        account: Option<&str>,
+        quota: Option<Quota>,
+    ) {
         let dir = self.dir(job, run);
         std::fs::create_dir_all(&dir).unwrap();
         let f = Finish {
@@ -428,6 +482,7 @@ impl Rig {
             result_line_at: None,
             account: account.map(str::to_string),
             compactions: 0,
+            quota,
             files_said: None,
             files_check: None,
             criteria_said: None,
@@ -464,6 +519,7 @@ impl Rig {
             ai_alive: true,
             last_output_at,
             account: account.map(str::to_string),
+            quota: None,
         };
         write_beat(&dir, &b).unwrap();
     }
@@ -2370,4 +2426,240 @@ fn row_66_ai_order_collects_with_git_only_when_the_control_copy_exists() {
         (o.collect, o.control, o.restore),
         (CollectKind::Git, Some(control), false)
     );
+}
+
+/// 一份「5 小時那段被拒、`until` 重算」的額度（最上層被拒）。
+fn rejected(until: Millis) -> Quota {
+    Quota {
+        status: "rejected".to_string(),
+        resets_at: Some(until),
+        limit: Some("five_hour".to_string()),
+        windows: std::collections::BTreeMap::from([(
+            "five_hour".to_string(),
+            QuotaWindow {
+                used: 100,
+                resets_at: Some(until),
+                status: Some("rejected".to_string()),
+            },
+        )]),
+        raw: "{\"status\":\"rejected\"}".to_string(),
+    }
+}
+
+/// 資料檔裡每個帳號：（帳號, 開始停的時間, 停到幾點）。
+fn accounts(r: &Rig) -> Vec<(String, Option<Millis>, Option<Millis>)> {
+    let c = Connection::open(&r.db).unwrap();
+    let mut st = c
+        .prepare("SELECT account, stopped_at, stopped_until FROM accounts ORDER BY account")
+        .unwrap();
+    st.query_map([], |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// 撞額度：那次執行收成 limited、同一格換編號但不起工人（帳號停著），同一個帳號的另一件工作也不起；
+/// 等的期間沒有借出，時限不起算（那一格時限 1 分鐘，停了一小時沒被判做太久）；停著的期間問「現在登入誰」
+/// 記 15 秒才重問；停到的時間一過，下一輪兩件都起、帳號放開，接回的那次派工單寫「上一次做到一半」。
+/// 拿掉 `watch.rs` 的第 5.5 步，「停著時不起」那幾行會紅；`seen()` 拿掉 `limited`，`interrupted` 那行會紅；
+/// `me()` 不記著每輪重問，讀幾次那行會紅。
+#[test]
+fn row_67_quota_hit_stops_the_account_and_resumes_after_reset() {
+    let mut r = rig_account("r67", "a@x.com");
+    let job = r.open(AI1_LIMIT);
+    r.tick();
+    assert_eq!(r.starts().len(), 1);
+    let until = r.t + 3_600 * SEC;
+    r.finish_quota(
+        job,
+        1,
+        Outcome::QuotaHit,
+        Some("a@x.com"),
+        Some(rejected(until)),
+    );
+    r.tick();
+    assert_eq!(r.run_row(job, 1).result.as_deref(), Some("limited"));
+    assert_eq!(r.status(job), Status::Running { step: 0, run: 2 });
+    assert_eq!(accounts(&r)[0].2, Some(until), "{:?}", accounts(&r));
+    // 舊工人收掉了（不然下一次要等它，看不出是額度擋的）。
+    r.die(job, 1);
+    let other = r.open(AI1);
+    r.ticks(5);
+    assert_eq!(r.starts().len(), 1, "帳號停著還起了工人");
+    assert!(r.run_row(job, 2).worker.is_none(), "沒起就不該記借出");
+    let gate = &r.engine.hand().config().gate;
+    assert_eq!(
+        gate.blocked(job).map(|b| b.why),
+        Some(watch_gate::Why::Quota)
+    );
+    assert_eq!(
+        gate.blocked(other).map(|b| b.why),
+        Some(watch_gate::Why::Quota)
+    );
+    assert_eq!(
+        account_reads(&r),
+        1,
+        "停著的期間 15 秒內只該問一次現在登入誰"
+    );
+    r.tick_after(watch_gate::ACCOUNT_KEEP);
+    assert_eq!(account_reads(&r), 2, "記滿 15 秒要重問");
+    r.tick_after(3_600 * SEC);
+    assert_eq!(
+        r.status(job),
+        Status::Running { step: 0, run: 2 },
+        "停著的期間不該算進時限"
+    );
+    r.ticks(2);
+    assert_eq!(r.starts().len(), 3, "重算之後兩件都該起");
+    assert_eq!(accounts(&r)[0].1, None, "到期的帳號要放開");
+    assert!(r.engine.hand().config().gate.blocked(job).is_none());
+    assert!(
+        r.order(job, 2).interrupted,
+        "撞額度後接回，要說上一次做到一半"
+    );
+}
+
+/// 撞額度那筆寫入的前後各砍一次：停帳號寫進去了、「撞額度」還沒送就被砍，重開後結果檔還在、再寫一次無害
+/// （開始停的時間不動），那一格只重派一次；送完之後再砍一次重開，也不會多派、帳號照樣停。
+#[test]
+fn row_68_killed_around_the_quota_write_reruns_once() {
+    let mut r = rig_account("r68", "a@x.com");
+    let job = r.open(AI1);
+    r.tick();
+    let until = r.t + 3_600 * SEC;
+    r.finish_quota(
+        job,
+        1,
+        Outcome::QuotaHit,
+        Some("a@x.com"),
+        Some(rejected(until)),
+    );
+    // 前一支控制程式已經停了帳號、還沒送事件就被砍。
+    let first = r.t;
+    r.h.account(foreman::store::AccountWrite::Seen {
+        account: "a@x.com".to_string(),
+        at: first,
+        usage: Vec::new(),
+        stop: Some(foreman::store::StopAccount {
+            until: Some(until),
+            raw: "x".to_string(),
+            alert: "帳號 a@x.com 停了".to_string(),
+        }),
+    })
+    .unwrap();
+    r.restart();
+    r.tick();
+    assert_eq!(r.run_row(job, 1).result.as_deref(), Some("limited"));
+    assert_eq!(r.last_run(job), 2);
+    assert_eq!(
+        accounts(&r),
+        vec![("a@x.com".to_string(), Some(first), Some(until))]
+    );
+    // 送完之後又被砍：重開巡幾輪，不多派、帳號照樣停。
+    r.restart();
+    r.ticks(3);
+    assert_eq!(r.last_run(job), 2);
+    assert_eq!(r.starts().len(), 1);
+    assert_eq!(accounts(&r)[0].2, Some(until));
+}
+
+/// 停到幾點只延長不縮短、說的重算時間已經過了至少停一分鐘：同一個帳號兩件工作先後撞額度，後到的那份重算時間比較早，
+/// 帳號照樣停到比較晚的那個；之後又撞一次、說的重算時間已經過了，帳號停到現在加一分鐘，下一輪不會放開重派。
+/// 拿掉 `store/writer.rs` 的「只延長」那段或 `gate::stop_of` 的保底，這列會紅。
+#[test]
+fn row_69_stop_time_only_grows_and_has_a_floor() {
+    let mut r = rig_account("r69", "a@x.com");
+    let early = r.open(AI1);
+    let late = r.open(AI1);
+    r.tick();
+    assert_eq!(r.starts().len(), 2);
+    let long = r.t + 7 * 86_400 * SEC;
+    let short = r.t + 3_600 * SEC;
+    r.finish_quota(
+        early,
+        1,
+        Outcome::QuotaHit,
+        Some("a@x.com"),
+        Some(rejected(long)),
+    );
+    r.finish_quota(
+        late,
+        1,
+        Outcome::QuotaHit,
+        Some("a@x.com"),
+        Some(rejected(short)),
+    );
+    r.tick();
+    assert_eq!(r.run_row(early, 1).result.as_deref(), Some("limited"));
+    assert_eq!(r.run_row(late, 1).result.as_deref(), Some("limited"));
+    assert_eq!(accounts(&r)[0].2, Some(long), "後到的較早時間蓋短了停用");
+    // 放開後又撞一次，這次說的重算時間是一秒前。
+    r.h.account(foreman::store::AccountWrite::Release {
+        account: "a@x.com".to_string(),
+        by: foreman::store::By::Cli,
+    })
+    .unwrap();
+    r.die(early, 1);
+    r.die(late, 1);
+    r.tick();
+    let run = r.last_run(early);
+    assert!(r.run_row(early, run).worker.is_some(), "放開後要起");
+    r.finish_quota(
+        early,
+        run,
+        Outcome::QuotaHit,
+        Some("a@x.com"),
+        Some(rejected(r.t - SEC)),
+    );
+    r.tick();
+    let floor = r.t + watch_gate::MIN_STOP;
+    assert_eq!(accounts(&r)[0].2, Some(floor), "{:?}", accounts(&r));
+    let before = r.starts().len();
+    r.die(early, run);
+    r.ticks(5);
+    assert_eq!(r.starts().len(), before, "保底一分鐘內不該重派");
+}
+
+/// 停帳號那筆寫不進去（不是資料檔關了）：這一輪不送「撞額度」，那次執行還沒結束、不換編號，結果檔留著下一輪再來。
+/// 帳號名是空字串時資料表拒收（`accounts.account` 不能空），拿來演寫入出錯。
+/// `record_quota` 要停帳號卻寫不進去時改回照樣往下，這列會紅。
+#[test]
+fn row_70_quota_stop_write_fails_keeps_the_result_for_next_round() {
+    let mut r = rig_account("r70", "a@x.com");
+    let job = r.open(AI1);
+    r.tick();
+    let until = r.t + 3_600 * SEC;
+    r.finish_quota(job, 1, Outcome::QuotaHit, Some(""), Some(rejected(until)));
+    r.ticks(3);
+    assert_eq!(r.last_run(job), 1, "帳號沒停成就不該換編號重派");
+    assert_eq!(r.run_row(job, 1).result, None);
+    assert!(accounts(&r).is_empty(), "{:?}", accounts(&r));
+}
+
+/// 有帳號停著、卻讀不到現在登入的是誰（假 AI 印空行）：寧可晚跑，不起 AI、標成額度查不到；讀不到也記 15 秒才重讀，
+/// 不每輪多等上限。`gate_check` 讀不到時改成照起，或 `me()` 讀不到不記著，這列會紅。
+#[test]
+fn row_71_unknown_account_while_one_is_stopped_holds_and_rereads_every_15s() {
+    let mut r = rig_account("r71", "");
+    r.h.account(foreman::store::AccountWrite::Seen {
+        account: "a@x.com".to_string(),
+        at: r.t,
+        usage: Vec::new(),
+        stop: Some(foreman::store::StopAccount {
+            until: Some(r.t + 3_600 * SEC),
+            raw: "x".to_string(),
+            alert: "帳號 a@x.com 停了".to_string(),
+        }),
+    })
+    .unwrap();
+    let job = r.open(AI1);
+    r.ticks(5);
+    assert!(r.starts().is_empty(), "讀不到帳號還起了工人");
+    assert_eq!(
+        r.engine.hand().config().gate.blocked(job).map(|b| b.why),
+        Some(watch_gate::Why::QuotaUnknown)
+    );
+    assert_eq!(account_reads(&r), 1, "讀不到也該記 15 秒");
+    r.tick_after(watch_gate::ACCOUNT_KEEP);
+    assert_eq!(account_reads(&r), 2);
 }

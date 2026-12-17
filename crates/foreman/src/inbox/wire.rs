@@ -40,7 +40,8 @@ use std::collections::BTreeMap;
 /// 8：開工作多 `brief`（目標、說明、風險的理由），`StoreError` 多 `NoRiskWhy`、`ProblemCode` 多 `CheckWordsInvalid`。
 /// 9：多了取配對碼、關網頁按鈕兩種要求（回 `PairCode`、作廢幾個）。
 /// 10：多了登記專案的要求（`Project`），`StoreError` 多 `OldTable`、`ProblemCode` 多 `CollectFlowInvalid`。
-pub const FORMAT: u32 = 10;
+/// 11：多了放開帳號的要求（回原本有沒有停著）。
+pub const FORMAT: u32 = 11;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -170,6 +171,10 @@ pub enum Ask {
     /// 打開網頁按鈕、取一組配對碼；關掉網頁按鈕。
     WebPair,
     WebOff,
+    /// 放開一個停著的帳號（撞額度停的，不管停到幾點）：不動工作，沒有版本號可比。
+    ReleaseAccount {
+        account: String,
+    },
 }
 
 impl Ask {
@@ -181,7 +186,8 @@ impl Ask {
             | Ask::DropTrial(_)
             | Ask::WebPair
             | Ask::WebOff
-            | Ask::SetProject(_) => None,
+            | Ask::SetProject(_)
+            | Ask::ReleaseAccount { .. } => None,
             Ask::Move { job, .. }
             | Ask::Approve { job, .. }
             | Ask::Reject { job, .. }
@@ -224,6 +230,7 @@ impl Ask {
             Ask::SetProject(_) => "登記專案",
             Ask::WebPair => "取配對碼",
             Ask::WebOff => "關網頁按鈕",
+            Ask::ReleaseAccount { .. } => "放開帳號",
         }
     }
 }
@@ -293,7 +300,7 @@ impl NewAsk {
 }
 
 /// 一行回覆。`T` 是開工作時的編號、發布時的 `Published`、取消試用時的 `Dropped`、
-/// 取配對碼時的 `PairCode`、關網頁按鈕時作廢的個數，
+/// 取配對碼時的 `PairCode`、關網頁按鈕時作廢的個數、放開帳號時原本有沒有停著，
 /// 或其他要求寫完後的 `Applied`。外殼永遠不改（見檔頭）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

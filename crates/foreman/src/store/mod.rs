@@ -805,6 +805,42 @@ pub enum Ledger {
     OutputDir { dir: String },
 }
 
+/// 訂閱帳號那幾張表（`accounts`、`account_usage`、`alerts` 裡 `account` 那種）的寫入。控制程式自己寫，或人用
+/// `foreman account release` 放開；不動任何工作、不加版本號，有變才發 `Changed::Page`（網頁左欄的額度、頁頂提醒會變）。
+/// 每一種都在一個交易裡寫完：停帳號與開提醒、放開與收提醒不會只寫一半。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccountWrite {
+    /// 讀到這個帳號的用量：`usage` 不是空的就整份換掉（沒給的段拿掉）、`read_at` 記 `at`；空的不動用量。
+    /// `stop` 有值時同一筆停帳號：沒停過記 `at` 為開始停的時間；停到幾點只延長不縮短（要人放開的維持要人放開），
+    /// 新的這份成了生效的那份才換原文與提醒（同一個帳號開著的提醒換成新原文，沒有就開一則），不然留原本的。
+    Seen {
+        account: String,
+        at: Millis,
+        usage: Vec<Usage>,
+        stop: Option<StopAccount>,
+    },
+    /// 停到的時間已經過了（`stopped_until <= now`）的帳號全部放開、提醒收掉。停到幾點不知道的不放。
+    Expire { now: Millis },
+    /// 人放開一個帳號（不管停到幾點），提醒收掉。
+    Release { account: String, by: By },
+}
+
+/// 一段用量：哪一段（`five_hour`、`seven_day`…）、用了百分之幾、幾點重算。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Usage {
+    pub span: String,
+    pub used: u32,
+    pub resets_at: Option<Millis>,
+}
+
+/// 停一個帳號：停到幾點（不知道是 `None`，要人放開）、Claude Code 給的原文、頁頂提醒的那句。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StopAccount {
+    pub until: Option<Millis>,
+    pub raw: String,
+    pub alert: String,
+}
+
 /// 系統裡的一支程序：程序編號加啟動時間。編號會被系統拿去給後來的程序用，兩個一起才認得出是不是同一支。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProcId {
@@ -832,7 +868,7 @@ pub struct RunRow {
     pub started_at: Millis,
     /// 還沒結束是 `None`。
     pub ended_at: Option<Millis>,
-    /// `passed`、`failed`、`broken`、`children_done`、`cancelled`、`lost`、`halted`；還沒結束是 `None`。
+    /// `passed`、`failed`、`broken`、`children_done`、`cancelled`、`lost`、`halted`、`limited`；還沒結束是 `None`。
     pub result: Option<String>,
     pub reason: Option<String>,
     /// 交回的東西，JSON 原文。

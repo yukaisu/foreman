@@ -60,6 +60,7 @@ fn an_order() -> Order {
         lines: Vec::new(),
         avoid: Vec::new(),
         staging: None,
+        quota_pause: false,
     }
 }
 
@@ -76,6 +77,7 @@ fn a_beat() -> Beat {
         ai_alive: true,
         last_output_at: Some(1_796_774_399_000),
         account: None,
+        quota: None,
     }
 }
 
@@ -102,6 +104,7 @@ fn a_finish() -> Finish {
         form: None,
         account: None,
         compactions: 0,
+        quota: None,
         mockup_files: Vec::new(),
         to_user: Vec::new(),
     }
