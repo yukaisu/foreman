@@ -37,6 +37,10 @@ pub const EVERY_MS: u64 = 600_000;
 /// 跑一輪驗。正式的是 `Real`；測試傳假的（直接寫紀錄），不起工人。
 pub trait Verify: Clone + Send + 'static {
     fn verify(&self, paths: &Paths, candidate: &Path, stop: &AtomicBool) -> Verdict;
+    /// 驗不了的原因（驗了一定不過）；有原因就不在背景驗。
+    fn cannot(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 /// 正式的驗：跟 `claude-check` 同一個函式，算控制程式自己驗的（沒驗成的次數接著數）；每一行直接印。
@@ -48,6 +52,14 @@ pub struct Real {
 impl Verify for Real {
     fn verify(&self, paths: &Paths, candidate: &Path, stop: &AtomicBool) -> Verdict {
         crate::cmd_claude_check::verify(paths, candidate, &self.setup, stop, false, &mut |l| say(l))
+    }
+
+    /// 沒給 7 天那道擋：第 1 項一定不過，驗了還會把新版記成沒過（之後設好擋也不會自動重驗），所以不驗。
+    fn cannot(&self) -> Option<&'static str> {
+        self.setup
+            .prepend
+            .is_none()
+            .then_some(crate::cmd_claude_check::NO_PREPEND)
     }
 }
 
@@ -254,6 +266,16 @@ impl<V: Verify> Keeper<V> {
                         "背景驗 Claude Code {version} 結束了，紀錄裡卻沒有結果（原因看上面「驗 …」那幾行）：先用驗過的 {v}，這次開著不再驗這一版；要驗手動跑 {cmd}"
                     ));
                     self.skip.insert(version);
+                    return;
+                }
+                if let Some(cannot) = self.verify.cannot() {
+                    self.once(
+                        format!("cannot {version}"),
+                        format!(
+                            "Claude Code 有新版 {version}，不在背景驗：{cannot}；設好那道擋、重開控制程式才會驗"
+                        ),
+                        turn,
+                    );
                     return;
                 }
                 if self.job.is_none() {

@@ -100,13 +100,16 @@ fn environ_rules() {
     );
 }
 
-/// 第 1 項的 uv：(b) 給了那道擋卻沒寫 uv.txt 算沒驗成；不在那個資料夾底下算沒過；沒給那道擋照過、記一句。
+/// 第 1 項的 uv：(b) 給了那道擋卻沒寫 uv.txt 算沒驗成；不在那個資料夾底下算沒過；沒給那道擋算沒過、原因寫少了哪道保護
+/// （AI 寫了 uv.txt 也一樣）。
 #[test]
 fn uv_rules() {
-    assert!(matches!(
-        judge_uv(None, None),
-        Item::Passed { note: Some(n) } if n.contains("7 天")
-    ));
+    for uv in [None, Some("/usr/bin/uv\n")] {
+        assert!(matches!(
+            judge_uv(None, uv),
+            Item::Failed(w) if w.contains("新版套件滿 7 天才准裝") && w.contains("--ai-path-prepend")
+        ));
+    }
     assert!(matches!(
         judge_uv(Some("/g/bin"), None),
         Item::NotVerified(_)

@@ -40,6 +40,7 @@ use crate::store::JobId;
 use crate::store::read::Reader;
 use crate::store::writer::Writer;
 use crate::web::{self, pair::Pairing};
+use crate::worker::gate::{self, Gate};
 use crate::worker::message::AiKind;
 use crate::worker::service::Systemd;
 use crate::worker::watch::{AiProgram, Config, Watcher};
@@ -105,6 +106,12 @@ enum Launch {
     Claude {
         program: PathBuf,
         pinned: Box<Pinned>,
+        setup: crate::cmd_claude_check::Setup,
+    },
+    /// 沒給 7 天那道擋、也沒有驗過的那一份：開場不驗（少了那道擋第 1 項一定不過），控制程式照開，
+    /// 一支 Claude Code 都不起（`worker/gate.rs` 第一關）。`program` 只拿來填派工設定，不會被起。
+    Unpinned {
+        program: String,
         setup: crate::cmd_claude_check::Setup,
     },
 }
@@ -264,13 +271,14 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                     return exit::BAD_INPUT;
                 }
             };
-            let program = PathBuf::from(program);
-            match pin(&db, &program, &setup, &stop) {
-                Ok(pinned) => Launch::Claude {
-                    program,
+            let path = PathBuf::from(&program);
+            match pin(&db, &path, &setup, &stop) {
+                Ok(Some(pinned)) => Launch::Claude {
+                    program: path,
                     pinned: Box::new(pinned),
                     setup,
                 },
+                Ok(None) => Launch::Unpinned { program, setup },
                 Err(code) => return code,
             }
         }
@@ -301,9 +309,14 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         Launch::Claude { pinned, .. } => Some(AiProgram::new(
             pinned.using.path.to_string_lossy().into_owned(),
         )),
-        Launch::Fake => None,
+        Launch::Fake | Launch::Unpinned { .. } => None,
     };
-    let watcher = match watcher(&db, &runs, &work, &writer, &launch, slot.as_ref()) {
+    // 起 AI 前那幾關的共用結果，看工人的那一塊寫、網頁讀。7 天那道擋只對真的 Claude Code 查。
+    let gate = Gate::new(match &launch {
+        Launch::Fake => true,
+        Launch::Claude { setup, .. } | Launch::Unpinned { setup, .. } => setup.prepend.is_some(),
+    });
+    let watcher = match watcher(&db, &runs, &work, &writer, &launch, slot.as_ref(), &gate) {
         Ok(w) => w,
         Err(why) => {
             eprintln!("{why}");
@@ -343,6 +356,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             pinned.using.version,
             pinned.using.path.display()
         ),
+        Launch::Unpinned { .. } => "真的 Claude Code，還沒有驗過的那一份".to_string(),
     };
     say(&format!(
         "AI 格子交給工人做（{who}），每次執行的資料夾在 {}，AI 的資料夾在 {}",
@@ -353,10 +367,8 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         "指令通道：{}（控制程式開著時，job 的寫入指令從這裡送進來）",
         inbox.path().display()
     ));
-    if let Launch::Claude { setup, .. } = &launch
-        && setup.prepend.is_none()
-    {
-        say("沒設 --ai-path-prepend：AI 裝套件不會經過你放在前面的那道擋");
+    if !gate.age_gate() {
+        say(gate::NO_AGE_GATE_HEALTH);
     }
     // 網頁起不來不讓控制程式停：少了網頁，巡查、指令都照常。
     let page = listener.and_then(|l| {
@@ -521,12 +533,14 @@ fn choose(ai: Ai, path: Option<OsString>) -> Result<Chosen, String> {
 /// 開場決定用哪一份驗過的 Claude Code（照 `claude_versions::decide`）。要先驗就在前景跑 `claude-check` 同一個函式。
 /// 回不了一份能用的時回結束碼：沒有驗過、能用的 78；讀不到版本而且沒有舊的 2；另一個驗正在跑、紀錄讀不到 75；
 /// 驗到一半被 Ctrl-C 0。回的 `Pinned` 帶讀過版本的偵測器與印過的原因，交給開著時看版本的 `Keeper`。
+/// 該驗、卻沒給 7 天那道擋：不驗（第 1 項一定不過，驗了還會把這一版記成沒過），回 `None`，控制程式照開、AI 一支都不起。
+/// 拿掉這段 tests/cli_run_claude.rs 沒給擋、一份驗過的都沒有那支會紅（變成前景驗、結束碼 78）。
 fn pin(
     db: &Path,
     program: &Path,
     setup: &crate::cmd_claude_check::Setup,
     stop: &AtomicBool,
-) -> Result<Pinned, u8> {
+) -> Result<Option<Pinned>, u8> {
     let paths = Paths::for_db(db);
     let present = |p: &Path| p.is_file();
     let mut detector = Detector::default();
@@ -585,6 +599,13 @@ fn pin(
                 _ => exit::CLAUDE_UNTESTED,
             });
         }
+        Action::CheckNow { version } if setup.prepend.is_none() => {
+            say(&format!(
+                "還沒有驗過的 Claude Code，PATH 上的 {version} 先不驗：{}",
+                crate::cmd_claude_check::NO_PREPEND
+            ));
+            return Ok(None);
+        }
         Action::CheckNow { version } => {
             let head = if old_check {
                 "檢查改過了，用舊檢查驗過的不算：先重驗"
@@ -632,11 +653,11 @@ fn pin(
             }
         }
     };
-    Ok(Pinned {
+    Ok(Some(Pinned {
         using,
         detector,
         said,
-    })
+    }))
 }
 
 /// 是一般檔（跟著捷徑看）而且有人能執行。
@@ -654,6 +675,7 @@ fn watcher(
     writer: &Writer,
     ai: &Launch,
     slot: Option<&AiProgram>,
+    gate: &Gate,
 ) -> Result<Watcher<Systemd>, String> {
     // 先驗再建：驗不過時不留下建了一半的資料夾。拿掉這個檢查 tests/cli_run.rs 非 UTF-8 那列會紅。
     if work.to_str().is_none() {
@@ -700,6 +722,11 @@ fn watcher(
         // 開著時換版只改這一格；換上去的一定在同一個 `bin/` 底下（路徑跟這一份一樣是 UTF-8）。
         config.ai_program = slot.cloned();
     }
+    // 沒有驗過的那一份：派工設定照填（讀現在登入誰也用得到），但 7 天那道擋沒給，`gate.rs` 第一關一支都不放行。
+    if let Launch::Unpinned { program, setup } = ai {
+        claude_config(&mut config, program, &setup.path_env, None);
+    }
+    config.gate = gate.clone();
     let reader = Reader::open(db).map_err(|e| e.to_string())?;
     Watcher::new(writer.handle(), reader, Systemd::default(), config)
         .map_err(|e| format!("每次執行的資料夾 {} 讀不到：{e}", runs.display()))

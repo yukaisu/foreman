@@ -460,9 +460,17 @@ pub fn opened_now(
 /// 沒讀過用量只寫帳號；停到幾點不知道寫「停著，要 foreman account release 放開」。
 pub fn account_line(account: &str, row: Option<&AccountRow>, now: Millis) -> String {
     let mut text = format!("最近一次記到的帳號 {account}");
-    let Some(row) = row else {
-        return text;
-    };
+    if let Some(row) = row {
+        text.push_str(&usage_text(row, now));
+    }
+    text
+}
+
+/// 帳號後面接的用量與停用：「：5 小時用了 100%（13:00 重算）、7 天用了 41%；停到 13:00」；什麼都沒有是空字串。
+/// `job show` 與 `foreman account` 共用。
+pub fn usage_text(row: &AccountRow, now: Millis) -> String {
+    let account = &row.account;
+    let mut text = String::new();
     let spans: Vec<String> = (row.usage.iter())
         .map(|(span, used, resets_at)| {
             let name = span_name(span);
