@@ -450,19 +450,14 @@ fn what_is_not_wired_yet_stays_out() {
     ] {
         assert!(h.get(k).is_none(), "{k} 還沒接上，要整欄不給");
     }
+    // 每件的按鈕由按鈕處理表算（逐顆按的在 tests/web_press_table.rs）；這裡只守格式說明規定一定要畫的：
+    // 兩種「其他」、讀不出來、失敗了都有〔放棄〕，讀不出來的沒有〔看摘要〕。
     for j in h["jobs"].as_array().unwrap() {
         let buttons = j["buttons"].as_object().unwrap();
-        let stuck = j["you"]["kind"] == "unreadable" || j["you"]["other"].is_string();
-        for (name, b) in buttons {
-            match name.as_str() {
-                "B10" => assert_eq!(b["can"], true),
-                "B23" => {
-                    assert!(stuck, "工作 {} 不該有〔放棄〕", j["id"]);
-                    assert_eq!(b, &json!({"can": false, "why": "not_wired"}));
-                }
-                other => panic!("工作 {} 多了 {other}", j["id"]),
-            }
-        }
+        let stuck = j["you"]["kind"] == "unreadable"
+            || j["you"]["other"].is_string()
+            || j["you"]["kind"] == "failed"
+            || j["you"]["kind"] == "child_cancelled";
         assert_eq!(buttons.contains_key("B23"), stuck, "工作 {}", j["id"]);
         assert_eq!(
             buttons.contains_key("B10"),

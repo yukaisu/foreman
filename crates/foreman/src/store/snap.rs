@@ -5,6 +5,7 @@
 //! 表的意思見 `migrations/015_stage_four.sql` 的註解。
 
 use super::read::{RUN_COLUMNS, Reader, ids_json, run_row};
+use super::risk::{self, RiskSet};
 use super::said::{LineRow, TextRow};
 use super::{HistoryRow, JobId, Millis, Read, RunRow, StoreError};
 use foreman_core::snapshot::Frozen;
@@ -22,6 +23,8 @@ pub struct MockupRow {
     pub n: i64,
     pub images: String,
     pub at: Millis,
+    /// 整版的指紋（〔示意圖可以〕比的就是它）。
+    pub sha: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +32,8 @@ pub struct PrRow {
     pub number: i64,
     pub url: String,
     pub state: String,
+    /// PR 現在那一版（〔合併〕比的就是它）。
+    pub head: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,6 +123,10 @@ pub struct Side {
     /// 最近一次執行開的那批子工作，照編號排；沒開過是空的。
     pub children: Vec<ChildRow>,
     pub merged_in: Vec<MergedRow>,
+    /// 網頁看得到的每種文字的指紋（種類 → 指紋）：核准、方向對這類按鈕的比對值。
+    pub shown: BTreeMap<String, String>,
+    /// 歷史最後一筆改風險的紀錄。
+    pub risk_set: Option<RiskSet>,
 }
 
 /// 別件工作的標題，與它結束了沒（做完、取消都算；狀態讀不出來算沒有）。
@@ -179,7 +188,7 @@ impl<'a> Snap<'a> {
 
     /// 一件工作第 `n` 版示意圖。
     pub fn mockup(&self, id: JobId, n: i64) -> Result<Option<MockupRow>, StoreError> {
-        let sql = "SELECT job_id, n, images, at FROM mockups WHERE job_id = ?1 AND n = ?2";
+        let sql = "SELECT job_id, n, images, at, sha FROM mockups WHERE job_id = ?1 AND n = ?2";
         let conn = &self.reader.conn;
         Ok(conn.query_row(sql, [id, n], mockup_row).optional()?)
     }
@@ -270,6 +279,9 @@ impl<'a> Snap<'a> {
         for (id, lines) in self.reader.lines_shown(ids)? {
             all.entry(id).or_default().lines = lines;
         }
+        for (id, shown) in super::read::shown_shas(&self.reader.conn, ids)? {
+            all.entry(id).or_default().shown = shown;
+        }
         // 每句的第一欄都是工作編號。
         let mut put = |sql: &str, f: &dyn Fn(&mut Side, &Row) -> rusqlite::Result<()>| {
             self.each(sql, ids, |r| f(all.entry(r.get(0)?).or_default(), r))
@@ -278,7 +290,7 @@ impl<'a> Snap<'a> {
         put(
             &format!(
                 "SELECT j.id, j.risk_why, s.at, o.dir, p.number, p.url, p.state, \
-                 z.pressed_at, z.until, z.on_news FROM jobs j \
+                 z.pressed_at, z.until, z.on_news, p.head FROM jobs j \
                  LEFT JOIN seen s ON s.job_id = j.id LEFT JOIN outputs o ON o.job_id = j.id \
                  LEFT JOIN prs p ON p.job_id = j.id LEFT JOIN snoozes z ON z.job_id = j.id \
                  WHERE j.id {THESE}"
@@ -292,6 +304,7 @@ impl<'a> Snap<'a> {
                         number,
                         url: r.get(5)?,
                         state: r.get(6)?,
+                        head: r.get(10)?,
                     });
                 }
                 if let Some(pressed_at) = r.get(7)? {
@@ -306,7 +319,7 @@ impl<'a> Snap<'a> {
         )?;
         put(
             &format!(
-                "SELECT job_id, max(n), images, at FROM mockups WHERE job_id {THESE} GROUP BY job_id"
+                "SELECT job_id, max(n), images, at, sha FROM mockups WHERE job_id {THESE} GROUP BY job_id"
             ),
             &|s, r| {
                 s.mockup = Some(mockup_row(r)?);
@@ -471,6 +484,18 @@ impl<'a> Snap<'a> {
                 Ok(())
             },
         )?;
+        // 每件只取最後一筆改風險的紀錄（〔計畫寫好先停下給我看〕能不能取消勾看它）。
+        put(
+            &format!(
+                "SELECT h.job_id, h.actor, h.note FROM history h WHERE h.kind = 'risk_set' AND h.job_id {THESE} \
+                 AND h.seq = (SELECT max(l.seq) FROM history l WHERE l.job_id = h.job_id AND l.kind = 'risk_set')"
+            ),
+            &|s, r| {
+                let (actor, note): (String, String) = (r.get(1)?, r.get(2)?);
+                s.risk_set = risk::from_history(&actor, &note);
+                Ok(())
+            },
+        )?;
         Ok(all)
     }
 
@@ -490,11 +515,12 @@ impl<'a> Snap<'a> {
     }
 }
 
-/// 欄位順序：工作, 第幾版, 圖, 時間。
+/// 欄位順序：工作, 第幾版, 圖, 時間, 指紋。
 fn mockup_row(r: &Row) -> rusqlite::Result<MockupRow> {
     Ok(MockupRow {
         n: r.get(1)?,
         images: r.get(2)?,
         at: r.get(3)?,
+        sha: r.get(4)?,
     })
 }

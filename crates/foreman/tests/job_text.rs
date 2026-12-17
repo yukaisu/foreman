@@ -55,6 +55,7 @@ fn note_kind(n: &Note) -> &'static str {
         Note::NoCriteria { .. } => "no_criteria",
         Note::CriteriaChanged { .. } => "criteria_changed",
         Note::Judged { .. } => "judged",
+        Note::RiskSet { .. } => "risk_set",
     }
 }
 
@@ -259,8 +260,15 @@ fn every_history_note_reads_as_a_chinese_line() {
             },
             "第 3 格 final 照完成條件第 2 版逐條判：達到 1 條、沒達到 0 條、看不出來 1 條",
         ),
+        (
+            Note::RiskSet {
+                from: "low".into(),
+                to: "high".into(),
+            },
+            "風險從低改成高",
+        ),
     ];
-    covers(&samples, note_kind, 26);
+    covers(&samples, note_kind, 27);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(
@@ -511,6 +519,7 @@ fn send_uses_the_version_from_the_row_shown_and_a_changed_job_is_stale() {
         job,
         mv: Move::To(Shelf::Later),
         actor: Actor::Program,
+        grasp: None,
     };
     h.move_job(act).unwrap();
 
@@ -566,6 +575,7 @@ fn send_event_uses_the_version_from_the_row_shown_and_a_changed_job_is_stale() {
         job,
         mv: Move::To(Shelf::Later),
         actor: Actor::Program,
+        grasp: None,
     };
     h.move_job(act).unwrap();
 

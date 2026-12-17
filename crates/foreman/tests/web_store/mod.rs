@@ -272,7 +272,14 @@ impl World {
             Read::Unreadable(u) => u.version,
         };
         let actor = Actor::Web { seen };
-        self.h.move_job(MoveAct { job, mv, actor }).unwrap();
+        self.h
+            .move_job(MoveAct {
+                job,
+                mv,
+                actor,
+                grasp: None,
+            })
+            .unwrap();
     }
 
     pub fn text(&self, job: JobId, run: i64, kind: &str, body: &str) {

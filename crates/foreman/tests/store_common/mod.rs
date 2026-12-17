@@ -315,7 +315,12 @@ pub fn send(h: &Handle, job: JobId, event: Event, actor: Actor) -> Result<Applie
 
 /// 改去處或按開始。
 pub fn move_to(h: &Handle, job: JobId, mv: Move, actor: Actor) -> Result<Applied, StoreError> {
-    h.move_job(MoveAct { job, mv, actor })
+    h.move_job(MoveAct {
+        job,
+        mv,
+        actor,
+        grasp: None,
+    })
 }
 
 /// 放棄一件工作；`reason` 要不是空白。

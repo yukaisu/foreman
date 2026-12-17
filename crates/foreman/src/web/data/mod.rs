@@ -19,9 +19,10 @@ mod sort;
 
 pub use extra::LABELS;
 pub use files::mockup_dir;
+pub use job::seen;
 
 use crate::store::read::Reader;
-use crate::store::snap::{Head, Snap};
+use crate::store::snap::{Head, Side, Snap};
 use crate::store::{JobId, Millis, Read, StoreError};
 use extra::{Bad, Extra};
 use serde_json::{Value, json};
@@ -105,6 +106,29 @@ fn jobs(s: &Snap, reads: &[Read], now: Millis) -> Result<(Vec<Value>, Vec<Bad>),
         })
         .collect();
     Ok((jobs, bad))
+}
+
+/// 按鈕送出時要看的這一件：讀到的樣子與附帶的資料（跟組整包同一份）；沒有這件回 `None`。
+pub fn for_press(reader: &Reader, id: JobId) -> Result<Option<(Read, Side)>, StoreError> {
+    reader.one_read(|s| {
+        let Some(read) = s.job(id)? else {
+            return Ok(None);
+        };
+        let side = s.sides(&[id])?.remove(&id).unwrap_or_default();
+        Ok(Some((read, side)))
+    })
+}
+
+/// 一件工作在整包裡那一筆（按鈕成功後回給畫面換掉那一列）；沒有這件回 `None`。
+/// 附帶資料讀壞的那幾格照組整包的規矩空著（頁頂的提醒等下次重抓整包時才有）。
+pub fn one_job(reader: &Reader, id: JobId, now: Millis) -> Result<Option<Value>, StoreError> {
+    reader.one_read(|s| {
+        let Some(read) = s.job(id)? else {
+            return Ok(None);
+        };
+        let (mut jobs, _) = jobs(s, std::slice::from_ref(&read), now)?;
+        Ok(jobs.pop())
+    })
 }
 
 /// 點開面板要的內容，回整個成功的回應。產出清單在讀完資料檔之後才去看資料夾，不佔著唯讀交易。

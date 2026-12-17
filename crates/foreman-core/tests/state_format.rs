@@ -499,6 +499,13 @@ fn note_cases() -> Vec<(Note, &'static str)> {
             },
             r#"{"kind":"judged","step":3,"run":6,"version":2,"met":1,"not_met":0,"cant_tell":1}"#,
         ),
+        (
+            Note::RiskSet {
+                from: "low".into(),
+                to: "high".into(),
+            },
+            r#"{"kind":"risk_set","from":"low","to":"high"}"#,
+        ),
     ]
 }
 
@@ -563,6 +570,7 @@ fn note_index(note: &Note) -> usize {
         Note::NoCriteria { .. } => 23,
         Note::CriteriaChanged { .. } => 24,
         Note::Judged { .. } => 25,
+        Note::RiskSet { .. } => 26,
     }
 }
 
@@ -613,7 +621,7 @@ fn every_note_and_effect_has_a_pinned_form() {
         .collect();
     let effect_kinds: std::collections::BTreeSet<usize> =
         effects.iter().map(|(e, _)| effect_index(e)).collect();
-    assert_eq!(kinds.len(), 26, "表裡缺了某種歷史");
+    assert_eq!(kinds.len(), 27, "表裡缺了某種歷史");
     assert_eq!(skips.len(), 2, "表裡缺了某種跳過原因");
     assert_eq!(effect_kinds.len(), 3, "表裡缺了某種要做的事");
     println!(
