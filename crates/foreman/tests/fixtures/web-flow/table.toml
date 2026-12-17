@@ -1,0 +1,82 @@
+# 新首頁按鈕走完整條流程用的小表（tests/web_press_http.rs 與 scripts/web-check.mjs --foreman 共用）。
+# 每一格 AI 都是假 AI：題目裡 `fake:` 開頭的行照演（見 crates/foreman/src/worker/fake_ai.rs 檔頭）。
+# 用之前先把整個資料夾複製到暫存資料夾，題目裡的 {{DIR}} 換成那個資料夾的絕對路徑（假 AI 從那裡複製示意圖）。
+# 核准計畫那一關只在風險不是低時停：方向確認那頁勾〔計畫寫好先停下給我看〕就會停。
+
+format = 4
+name = "web-flow"
+title = "網頁走一遍"
+
+[facts.risk]
+type = "string"
+given = true
+
+[[step]]
+id = "direction"
+kind = "ai"
+prompt = "prompts/direction.md"
+gives = ["direction"]
+
+[[step]]
+id = "confirm"
+kind = "gate"
+title = "方向確認"
+ask = "confirm_direction"
+reject_to = "direction"
+
+[[step]]
+id = "draw"
+kind = "ai"
+prompt = "prompts/draw.md"
+gives = ["mockup"]
+
+[[step]]
+id = "look"
+kind = "gate"
+title = "看示意圖"
+ask = "mockup"
+reject_to = "draw"
+
+[[step]]
+id = "plan"
+kind = "ai"
+prompt = "prompts/plan.md"
+gives = ["plan"]
+
+[[step]]
+id = "review"
+kind = "ai"
+prompt = "prompts/review.md"
+reads = ["plan"]
+gives = ["review"]
+
+[[step]]
+id = "approve"
+kind = "gate"
+title = "核准計畫"
+ask = "approve_plan"
+reject_to = "plan"
+when = [{ fact = "risk", op = "ne", value = "low" }]
+
+[[step]]
+id = "go"
+kind = "gate"
+title = "等你按開始"
+ask = "start"
+
+[[step]]
+id = "implement"
+kind = "ai"
+prompt = "prompts/implement.md"
+
+[[step]]
+id = "push"
+kind = "program"
+action = "fake-external"
+
+[[step]]
+id = "merge"
+kind = "gate"
+title = "合併"
+ask = "merge"
+reject_to = "implement"

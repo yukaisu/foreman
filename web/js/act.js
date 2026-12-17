@@ -69,6 +69,7 @@ export const ACTIONS = {
   B72: ['start_anyway'],
   B73: ['gate_pass'],
   B74: ['press_undo'],
+  B76: ['risk_raise'],
 };
 
 // 要按兩下的：表裡「兩次」是「是」的列。同一顆另有「否」的列時寫「編號 選項字」（B44 只有放棄那列要兩下）。

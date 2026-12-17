@@ -41,6 +41,7 @@ pub fn send(door: &Door, job: JobId, seen: i64, mv: Move) -> Result<Applied, Sto
         job,
         mv,
         actor: Actor::Cli { seen },
+        grasp: None,
     })
 }
 

@@ -19,7 +19,7 @@
 | 拿假資料畫畫面 | 假資料 |
 | 改這份格式 | 改這份格式時 |
 
-名詞照 now 新版規格（《版面規格》《資料欄位清單》）：**工作**、**去處**、**狀態**、**等你**、**指揮線**、**討論線**的意思都跟那兩份一樣。按鈕用規格第 9 節的編號 B01～B75 稱呼；B68〔週規劃〕、B69〔週回顧〕與 B70～B75 是格式先編的，規格第 9 節還沒有。
+名詞照 now 新版規格（《版面規格》《資料欄位清單》）：**工作**、**去處**、**狀態**、**等你**、**指揮線**、**討論線**的意思都跟那兩份一樣。按鈕用規格第 9 節的編號 B01～B76 稱呼；B68〔週規劃〕、B69〔週回顧〕與 B70～B76 是格式先編的，規格第 9 節還沒有。
 
 ## 共同寫法
 
@@ -531,7 +531,7 @@
 | B31 併進… | `job_merge_into` | 可 | 否 | 10 秒內用 B66 復原；之後難 | 加一 | — | `{into, know, depth}` | 有 |
 | B31 放棄 | `place_drop` | 難 | 否 | 規格這列寫否、B23 寫是，兩處寫的不一樣 | 加一 | — | `{reason, know, depth}` | 有 |
 | B33 開始 | `job_start` | 難 | 否 | 按了各狀態會怎樣見表下 | 加一 | — | — | 有 |
-| B34 重新開始 | `job_restart` | 難 | 否 | — | 不變（只有 `ai.running` 變了） | — | — | 有 |
+| B34 重新開始 | `job_restart` | 難 | 否 | 只回報：畫面會出現它，表示控制程式那一刻已經在請 AI 收、收掉自動重派，按了只回這件現在的樣子 | 不變（只有 `ai.running` 變了） | — | — | 有 |
 | B35 掛到哪個目標 | `goal_assign` | 可 | 否 | 再選一次 | 不變（`goal` 不讓版本號加一） | — | `{goal}` | 有 |
 | B37 送出 | `chat_send` | 難 | 否 | — | 看情況（AI 停著時送出會叫醒它、狀態變；在跑、或有題目沒答時不變：有題目沒答就先存著、不叫醒，見「面板的欄位」`chat` 下面那段） | — | `{text}` | 有 |
 | B38 回本週 | `place_this_week` | 可 | 否 | 規格沒寫（B22 暫停只在失敗了面板與回顧中） | 加一 | — | — | 有 |
@@ -581,6 +581,7 @@
 | B72 照樣開始（規格沒編號，格式先編） | `start_anyway` | 難 | 否 | 開始前要等的工作被取消（`after_cancelled`）時才有 | 加一 | — | — | 有 |
 | B73 讓它往下走（規格沒編號，格式先編） | `gate_pass` | 難 | 否 | 關卡沒標種類（`gate_unknown`）時才有 | 加一 | — | — | 有 |
 | B74 復原（規格沒編號，格式先編） | `press_undo` | 可 | 否 | 再選一次；只在還沒過 10 秒時有 | 不變（還沒真的送出） | — | `{held}` | 有 |
+| B76 計畫寫好先停下給我看（規格沒編號，格式先編） | `risk_raise` | 可 | 否 | 同一顆取消勾；只撤回得了你自己勾的，AI 一開始就標高的改不低。只在方向確認那一關、而且改了真的會讓計畫停或不停時列出 | 加一 | `{risk}` | `{on}` | 有 |
 
 「版本號」寫「加一」的，都是「版本號」那節會讓它加一的改動之一（狀態、去處、授權、問一題或答掉一題、完成條件、標題或主線、回顧選的去處）；「看情況」的，畫面照回來的 `job` 換掉那列就好，不要自己算。`check` 的值畫面不解讀；B61、B62、B67 的 `revision` 是整包 `revisions` 那份報告的 `id`、`version` 是那份報告面板裡的 `version`（改版那件工作的修改次數）。B71 的 `criteria` 是面板 `criteria.version`（完成條件第幾版），`items` 是改完的整份條件、一條一個字串。B74 用 `input.held` 指哪一筆，不放 `check`：一件工作每個按鈕編號只有一格，兩題同時在等時放不下兩筆。
 
@@ -735,7 +736,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `chat` | 陣列或 null | 對話 `[{who, at, text, read}]`：`who` 是 `ai` 或 `you`，`at` 時間，`read` 真假＝你說的這句 AI 讀到了沒（AI 說的一律 true），舊的在上；這件沒有對話可看是 null |
 | `criteria` | 物件或 null | 完成條件與逐條結果 `{version, items}`：`version` 第幾版（整數，B71 的 `check` 用它；0＝計畫還沒核准、還沒鎖住的草稿），`items` 每條 `{text, verdict, evidence}`：`verdict` 是 `met` 達到、`not_met` 沒達到、`cant_tell` 看不出來，或 null 還沒判；`evidence` 是憑什麼這樣判（字串或 null）；還沒有條件是 null |
 | `tests` | 物件或 null | 最近一次檢查 `{total, red, skipped, flaky, skipped_before, at, full, script_changed, outcome}`：`total` 共幾個，`red` 沒過的、`skipped` 跳過的、`flaky` 不穩的（紅了重跑又過）都是測試名的陣列，`skipped_before` 上一次全套跳過幾個（整數或 null＝第一次跑），`at` 時間；`full` 是不是全套（真假或 null＝舊資料看不出來），`script_changed` 這次改了檢查腳本、跑的是主分支那版（真假或 null），`outcome` 這一格的結論：`passed` 過、`failed` 退回給 AI、`stopped` 停下等你（或 null）；還沒跑過是 null |
-| `risk` | 物件或 null | 風險 `{value, why, plan_shown}`：`value` 是 `low` 低、`high` 高，`why` 為什麼這樣標（字串或 null），`plan_shown` 真假＝計畫有沒有停下來給你看過；還沒標是 null |
+| `risk` | 物件或 null | 風險 `{value, why, plan_shown, will_stop, by_you}`：`value` 是 `low` 低、`high` 高，`why` 為什麼這樣標（字串或 null），`plan_shown` 真假＝計畫有沒有停下來給你看過，`will_stop` 真假或 null＝照步驟表算，計畫寫好會不會停下給你看（算不出來是 null；畫面照它寫會不會停，不看 `value` 猜），`by_you` 真假＝最後一次改風險是不是人改的（在方向確認頁勾〔計畫寫好先停下給我看〕）；還沒標是 null |
 
 有題目沒答時，你在對話打的一句不算答案：先存進 `chat`（`read` 是 false），題目答完、AI 重新開始時一起帶給它。畫面要寫明「選了之後才會帶給 AI」，不然按〔再討論〕的人會以為它會回。
 
@@ -909,7 +910,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 - 版本紀錄：
   - 2：等你改成十三類（方向確認、補資料、子工作被取消從 `other` 改成自己的代號）；加改版報告 `revisions` 與 `touches_ui`、`approved_waiting_start`、`merged_into`、`merged_in` 四個工作欄位；防連按、`children`、`waits_for` 改了意思。
   - 3：送出多帶 `action`（見「每顆按鈕的動作」）；防連按多比動作；`revisions` 的 `id` 定成放在 `check`。
-  - 4：後端重開後配對與按鈕開關都留著（`boot`、`buttons_open`、配對改了意思）；B12 選了先等 10 秒（`held`、B74 復原）；B25、B61、B62、B67 的 `check` 多比一樣；還沒接上的欄位改成整欄不給；加 `accounts`、`ai.blocked`、`pr.url`、`revisions.title`、面板的完成條件與檢查結果與風險、摘要的 `did`、題目的背景從面板摘要搬到每一題（`questions` 的 `context`）、對話每句的 `read`、改版報告面板的 `version` 與 `skipped`、B70～B75；懂多少、要懂到多深改送代號。
+  - 4：後端重開後配對與按鈕開關都留著（`boot`、`buttons_open`、配對改了意思）；B12 選了先等 10 秒（`held`、B74 復原）；B25、B61、B62、B67 的 `check` 多比一樣；還沒接上的欄位改成整欄不給；加 `accounts`、`ai.blocked`、`pr.url`、`revisions.title`、面板的完成條件與檢查結果與風險、摘要的 `did`、題目的背景從面板摘要搬到每一題（`questions` 的 `context`）、對話每句的 `read`、改版報告面板的 `version` 與 `skipped`、B70～B76、面板 `risk` 的 `will_stop` 與 `by_you`；懂多少、要懂到多深改送代號。
 - foreman 多一種狀態、停下原因、拒絕原因或資料檔的錯：`crates/foreman/tests/web_format.rs` 會紅，回來補對照表與「做不了」那節。
 - 改了假資料或對照表：同一支測試會查對照表每一列在它寫的情境檔裡，至少有一件工作的 place、state、you.kind、other、擋 AI 五格對得上。第一欄的內部條件測試看不到，所以結果五格一樣的幾組（`failed` 與 `broken`、`ready` 與 `waiting_children`、收工後與不在本週、核准後等你按開始與本週沒按過開始、被額度擋住與在做、合併後本機沒更新與還沒有來源的要你親手做）測試分不出來，要靠審查；其中核准後等你按開始、併走與併進來、改版報告、被額度擋住、合併後本機沒更新這幾種另由 `fixtures_show_every_new_row` 查假資料裡有那種工作。
 - 加欄位、加代號、改句子的寫法：`crates/foreman/tests/web_fixtures_shape.rs` 從這份說明讀欄位表、代號與按鈕清單來查假資料，假資料沒跟上就紅；寫成句子的巢狀物件（`{a, b}` 那種）是測試裡抄的第二份，說明改了寫法那支測試也會紅，回來跟著改。

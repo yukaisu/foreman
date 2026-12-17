@@ -109,8 +109,9 @@ function checkPanel(p, where) {
     for (const k of ['red', 'skipped', 'flaky']) assert.ok(Array.isArray(p.tests[k]) && p.tests[k].every(isStr), `${where}.tests.${k}`);
   }
   if (p.risk) {
-    keysAre(p.risk, ['value', 'why', 'plan_shown'], `${where}.risk`);
+    keysAre(p.risk, ['value', 'why', 'plan_shown', 'will_stop', 'by_you'], `${where}.risk`);
     assert.ok(RISKS.includes(p.risk.value) && (p.risk.why === null || isStr(p.risk.why)) && typeof p.risk.plan_shown === 'boolean', `${where}.risk`);
+    assert.ok((p.risk.will_stop === null || typeof p.risk.will_stop === 'boolean') && typeof p.risk.by_you === 'boolean', `${where}.risk 的 will_stop、by_you`);
   }
 }
 

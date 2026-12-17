@@ -25,7 +25,7 @@ export const thisWeekDone = (s) => jobsAt(s, 'this_week').filter((j) => j.state 
 // 新的在上：照那個時間由晚到早，同時間照編號。
 const newest = (at) => (a, b) => (Number.isFinite(b[at]) ? b[at] : -Infinity) - (Number.isFinite(a[at]) ? a[at] : -Infinity) || a.id - b.id;
 
-let deps = { getView: () => null, tz: 'Asia/Taipei', reload: async () => {}, redraw: () => {}, markMerged: () => {}, isMerged: () => false, openMenu: null };
+let deps = { getView: () => null, tz: 'Asia/Taipei', reload: async () => {}, catchUp: async () => {}, redraw: () => {}, markMerged: () => {}, isMerged: () => false, openMenu: null };
 export function setupLists(d) {
   deps = { ...deps, ...d };
 }
@@ -484,7 +484,8 @@ async function retry(ck, q, field, panelAt) {
   const prev = cache.get(ck);
   cache.set(ck, { state: 'loading', data: prev?.data ?? null, busy: true });
   if (panelKey() === panelAt) redrawPanel();
-  if (deps.getView()?.transport !== 'up') await deps.reload();
+  // 重新連上時內容有變就整頁重畫（頁頂的連線燈跟著換），同面板那支。
+  if (deps.getView()?.transport !== 'up') await deps.catchUp();
   await fetchInto(ck, q, field, panelAt);
   const now = cache.get(ck);
   if (now?.state === 'bad' && now.down) {

@@ -624,7 +624,8 @@ fn a_valid_key_still_cannot_press_while_buttons_are_off() {
         let code = pairing.issue(&writer.handle()).unwrap().code;
         let got = post(at, "/api/pair", None, &json!({"code": code})).json();
         let key = got["key"].as_str().unwrap().to_string();
-        assert_eq!(press(at, Some(&key))["raw"], "這顆按鈕還沒接上");
+        // 過了門：交給按鈕處理那一層（這個資料檔沒有工作 1）。
+        assert_eq!(press(at, Some(&key))["raw"], "工作 1 不存在");
         rusqlite::Connection::open(dir.join("foreman.db"))
             .unwrap()
             .execute("UPDATE web_state SET buttons_open = 0", [])

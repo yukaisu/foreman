@@ -33,8 +33,8 @@ use super::schema;
 use super::{
     AccountWrite, Act, Applied, Brief, By, Changed, DropTrial, Dropped, EditAct, EffectId, JobId,
     Ledger, LedgerAct, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, PickAct,
-    Project, Publish, PublishOutcome, Published, StoreError, SwitchAct, SwitchBack, TableRefusal,
-    UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply,
+    Project, Publish, PublishOutcome, Published, RiskAct, StoreError, SwitchAct, SwitchBack,
+    TableRefusal, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply,
 };
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
@@ -96,6 +96,8 @@ enum Request {
     Apply(Box<Act>, SyncSender<Result<Applied, StoreError>>),
     Move(Box<MoveAct>, SyncSender<Result<Applied, StoreError>>),
     Edit(Box<EditAct>, SyncSender<Result<Applied, StoreError>>),
+    /// 方向確認那一關改風險（規則在 `store/risk.rs`，寫入在 `apply.rs` 的 `set_risk`）。
+    Risk(Box<RiskAct>, SyncSender<Result<Applied, StoreError>>),
     /// 換到步驟表另一版、換回（規則在 `apply.rs` 的 `switch_table`、`switch_back`）。
     Switch(Box<SwitchAct>, SyncSender<Result<Applied, StoreError>>),
     SwitchBack(Box<SwitchBack>, SyncSender<Result<Applied, StoreError>>),
@@ -332,6 +334,12 @@ impl Handle {
         self.ask(|reply| Request::Edit(Box::new(act), reply))
     }
 
+    /// 方向確認那一關改風險。人按的帶他看到的版本號，對不上回 `Stale`；不准改回 `Refused(NotNow)`。
+    /// 被拒絕時什麼都沒寫、不發通知。
+    pub fn set_risk(&self, act: RiskAct) -> Result<Applied, StoreError> {
+        self.ask(|reply| Request::Risk(Box::new(act), reply))
+    }
+
     /// 把工作換到同一張表的另一版。修改次數對不上回 `Stale`；沒這一版回 `NoSuchVersion`；
     /// 換法做不到回 `SwitchRefused`。被拒絕時什麼都沒寫、不發通知。
     pub fn switch_table(&self, act: SwitchAct) -> Result<Applied, StoreError> {
@@ -520,6 +528,10 @@ fn serve(
             }
             Request::Edit(act, reply) => {
                 let result = apply::edit_job(&mut conn, clock(), &act);
+                out.answer(reply, result, job_of(act.job));
+            }
+            Request::Risk(act, reply) => {
+                let result = apply::set_risk(&mut conn, clock(), &act);
                 out.answer(reply, result, job_of(act.job));
             }
             Request::Switch(act, reply) => {
@@ -852,6 +864,7 @@ impl Request {
             Request::Apply(a, _) => a.actor.by(),
             Request::Move(a, _) => a.actor.by(),
             Request::Edit(a, _) => a.actor.by(),
+            Request::Risk(a, _) => a.actor.by(),
             Request::Switch(a, _) => a.by,
             Request::SwitchBack(a, _) => a.by,
             Request::PickUpgrade(a, _) => a.by,
@@ -887,6 +900,7 @@ impl Request {
             | Request::Apply(..)
             | Request::Move(..)
             | Request::Edit(..)
+            | Request::Risk(..)
             | Request::Switch(..)
             | Request::SwitchBack(..)
             | Request::PickUpgrade(..)

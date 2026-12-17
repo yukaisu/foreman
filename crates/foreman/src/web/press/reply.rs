@@ -1,0 +1,91 @@
+//! 按鈕送出的五種回應，與每次送出印的一行摘要。資料檔的錯對到哪一種，照格式說明「做不了」「資料檔出錯時」兩張表。
+
+use crate::cmd_table::say;
+use crate::store::StoreError;
+use crate::web::source::FORMAT;
+use foreman_core::decide::Refusal;
+use serde_json::{Value, json};
+
+pub fn ok(job: Value) -> Value {
+    json!({"format": FORMAT, "ok": true, "job": job})
+}
+
+pub fn stale(current: Option<i64>) -> Value {
+    json!({"format": FORMAT, "ok": false, "error": "stale", "current_version": current})
+}
+
+pub fn refused(reason: &str, raw: &str) -> Value {
+    json!({"format": FORMAT, "ok": false, "error": "refused", "reason": reason, "raw": raw})
+}
+
+pub fn server(raw: impl std::fmt::Display) -> Value {
+    json!({"format": FORMAT, "ok": false, "error": "server", "raw": raw.to_string()})
+}
+
+/// 寫入回的錯換成回應。逐列寫、不寫 `_`：資料檔多一種錯時這裡編不過，逼著想清楚畫面收到什麼。
+/// 「畫面收不到」的那幾種（只有指令、巡查會遇到）照 `server` 回並印一行：真的遇到表示這裡接錯了。
+pub fn of_store(e: &StoreError) -> Value {
+    let failed = || refused("failed", &e.to_string());
+    match e {
+        StoreError::Stale { current, .. } => stale(Some(*current)),
+        StoreError::Refused(why) => match why {
+            Refusal::Finished => refused("finished", &e.to_string()),
+            Refusal::NotNow => refused("not_now", &e.to_string()),
+            // 網頁不帶執行編號，只會在這裡把讀到的編號帶進去之後才遇到：照畫面過期回。
+            Refusal::StaleRun { .. } => stale(None),
+            Refusal::WrongFact { .. }
+            | Refusal::BadGiven { .. }
+            | Refusal::TableBroken { .. }
+            | Refusal::BadCriteria { .. } => failed(),
+        },
+        StoreError::BadSnapshot(_)
+        | StoreError::NoSuchSnapshot(_)
+        | StoreError::BadState { .. }
+        | StoreError::BadGiven(_)
+        | StoreError::NoSuchJob(_)
+        | StoreError::EmptyProject
+        | StoreError::BadMergeTarget { .. }
+        | StoreError::OldTable(_)
+        | StoreError::NotPublished { .. } => failed(),
+        StoreError::Closed | StoreError::Db(_) | StoreError::Io(_) => server(e),
+        StoreError::Locked { .. }
+        | StoreError::TooNew { .. }
+        | StoreError::NotCurrent { .. }
+        | StoreError::Table { .. }
+        | StoreError::NoSuchVersion { .. }
+        | StoreError::SwitchRefused { .. }
+        | StoreError::SwitchMoved { .. }
+        | StoreError::NoSwitch { .. }
+        | StoreError::UpgradeRefused { .. }
+        | StoreError::NoRiskWhy { .. }
+        | StoreError::NoSuchEffect(_)
+        | StoreError::NoReply { .. }
+        | StoreError::Inbox(_) => {
+            say(&format!("網頁：按鈕寫入遇到畫面不該收到的錯：{e}"));
+            server(e)
+        }
+    }
+}
+
+/// 回應的一句話（摘要行用）：成功（第幾版）、畫面過期、做不了（原因）、後端出錯。
+pub fn gist(reply: &Value) -> String {
+    if reply["ok"] == json!(true) {
+        return match reply["job"]["version"].as_i64() {
+            Some(v) => format!("成功（第 {v} 版）"),
+            None => "成功".to_string(),
+        };
+    }
+    match reply["error"].as_str().unwrap_or("") {
+        "stale" => match reply["current_version"].as_i64() {
+            Some(v) => format!("畫面過期（現在第 {v} 版）"),
+            None => "畫面過期".to_string(),
+        },
+        "refused" => format!(
+            "做不了（{}：{}）",
+            reply["reason"].as_str().unwrap_or(""),
+            reply["raw"].as_str().unwrap_or("")
+        ),
+        "not_paired" => "沒配對".to_string(),
+        _ => format!("後端出錯（{}）", reply["raw"].as_str().unwrap_or("")),
+    }
+}

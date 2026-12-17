@@ -21,6 +21,8 @@
 //   node scripts/web-check.mjs --url <網址或檔案>   只查那一頁的字級與對比（拿示意圖原稿校算法用）
 //   node scripts/web-check.mjs --foreman <執行檔>   改打真的控制程式：起一支（暫存資料檔、隨便挑的埠、假 AI），寬 1000 查橫向捲動、主控台錯誤、
 //                                                   安全設定攔截、字級、對比，另查通知與配對走得通；跟假資料比對的那些不跑
+//                                                   再走完整條流程：在那份暫存資料檔寫一把鑰匙、打開按鈕，用走流程小表
+//                                                   （crates/foreman/tests/fixtures/web-flow/）開一件，從方向確認按到合併頁，每步不重新整理
 //                                                   CI 不跑這一種（要先編出執行檔、起真的控制程式）：改到網頁後端的線標可合併前在本機跑
 //   node scripts/web-check.mjs --self-test         開 web/tests/pages/bad-contrast.html，四類壞示範都要報得出來
 //
@@ -28,7 +30,7 @@
 // 再找家目錄 npm 快取（~/.npm/_npx/*/node_modules/playwright）裡最新一份。
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -1427,6 +1429,18 @@ async function checkFixes(browser, srvUrl, doc) {
     await page.click('#panel .miss button');
     const ok = await page.waitForFunction(() => document.querySelector('#panel .miss span')?.textContent.startsWith('還是連不上'), null, { timeout: 3000 }).then(() => true, () => false);
     return ok ? [] : [`按〔再試一次〕後寫「${await page.textContent('#panel .miss span').catch(() => '')}」，該是「還是連不上」開頭`];
+  }, { expectNet: true });
+  // 斷線時打開面板，後端回來了再按〔再試一次〕：整頁跟著重畫，頁頂的連線燈換回「連線正常」（只重抓不重畫時燈停在斷線）。
+  await add(at('offline'), '再試一次後頁頂跟著換', async (page) => {
+    await page.click('#board [data-job="412"] button[data-button="B10"]');
+    if (!(await appear(page, '#panel .miss button', 2000))) return ['斷線時 412 面板沒有〔再試一次〕'];
+    const before = await page.textContent('#conn-text');
+    if (before === '連線正常') return ['斷線情境一打開連線燈就寫「連線正常」，這條檢查空轉'];
+    // 從這一刻起後端回來了：整包改拿連得上的那份。
+    await page.route('**/api/home*', (route) => route.continue({ url: route.request().url().replace('f=offline', 'f=normal') }));
+    await page.click('#panel .miss button');
+    const ok = await page.waitForFunction(() => document.querySelector('#conn-text')?.textContent === '連線正常', null, { timeout: 3000 }).then(() => true, () => false);
+    return ok ? [] : [`按〔再試一次〕重新連上後，頁頂連線燈還寫「${await page.textContent('#conn-text')}」`];
   }, { expectNet: true });
   await add(at('offline'), '回報全文再試一次', async (page) => {
     await page.click('#side [data-entry="reports"]');
@@ -3163,9 +3177,9 @@ async function runForeman(chromium, bin) {
     const { page, consoleErrors } = await openPage(browser, WIDTHS[0], f.url);
     page.on('request', (r) => new URL(r.url()).pathname === '/api/home' && homes.push(r.url()));
     if (!(await waitReady(page))) bad.push('頁面沒畫完（body 沒有 data-ready）');
-    const look = async (name) => {
-      const m = await measure(page);
-      await page.screenshot({ path: join(out, `${name}.png`), fullPage: true });
+    const look = async (name, on = page) => {
+      const m = await measure(on);
+      await on.screenshot({ path: join(out, `${name}.png`), fullPage: true });
       if (m.hscroll) bad.push(`${name}：有橫向捲動`);
       if (!m.checked) bad.push(`${name}：一段字都沒量到`);
       bad.push(...m.csp.map((c) => `${name}：安全設定攔截：${c}`), ...m.findings.map((x) => `${name}：${x.type === 'small' ? '字太小' : '對比不夠'} ${x.detail}：${x.label}`));
@@ -3183,6 +3197,7 @@ async function runForeman(chromium, bin) {
     if (!got) bad.push('用指令開一件之後一秒內沒有自己重拿');
     bad.push(...consoleErrors.map((e) => `主控台錯誤：${e}`));
     await page.close();
+    bad.push(...(await walkFlow(browser, f, out, look)));
   } finally {
     await browser.close();
     await f.stop();
@@ -3190,6 +3205,94 @@ async function runForeman(chromium, bin) {
   report(bad);
   console.log(`真的控制程式（寬 ${WIDTHS[0]}）：${bad.length} 處；截圖在 ${out}`);
   return bad.length === 0;
+}
+
+// 走完整條流程：在暫存資料檔寫一把鑰匙、打開按鈕（`foreman web pair` 刻意不給 AI 取碼，只動這支自己開的暫存檔），
+// 用走流程小表（crates/foreman/tests/fixtures/web-flow/，每格都是假 AI）開一件標高的工作，在網頁依序按
+// 〔方向對〕〔示意圖可以〕〔退回重寫〕〔核准〕〔開始寫程式〕，每一步不重新整理、等通知換畫面；到合併頁查〔合併〕停用、寫原因。
+const FLOW_KEY = '5eed'.repeat(16);
+async function walkFlow(browser, f, out, look) {
+  const bad = [];
+  const { DatabaseSync } = await import('node:sqlite');
+  const { createHash } = await import('node:crypto');
+  // 控制程式開著同一個資料檔：撞到它在寫時等一下，不要直接丟錯。
+  const db = new DatabaseSync(f.db);
+  db.exec('PRAGMA busy_timeout = 5000');
+  db.prepare('INSERT INTO pair_keys (sha, at) VALUES (?, ?)').run(createHash('sha256').update(FLOW_KEY).digest('hex'), Date.now());
+  db.prepare('INSERT INTO web_state (id, buttons_open, buttons_at, seen_all_at) VALUES (1, 1, ?, NULL) ON CONFLICT(id) DO UPDATE SET buttons_open = 1, buttons_at = excluded.buttons_at').run(Date.now());
+  db.close();
+  const dir = join(dirname(f.db), 'flow');
+  await cp(join(REPO, 'crates', 'foreman', 'tests', 'fixtures', 'web-flow'), dir, { recursive: true });
+  for (const n of await readdir(join(dir, 'prompts'))) {
+    const p = join(dir, 'prompts', n);
+    await writeFile(p, (await readFile(p, 'utf8')).replaceAll('{{DIR}}', dir));
+  }
+  const run = promisify(execFile);
+  const { stdout } = await run(f.exe, ['job', 'new', join(dir, 'table.toml'), '--project', 'shop', '--title', '購物車改排法', '--now', '--given', 'risk=high', '--db', f.db]);
+  const id = Number(/工作 (\d+)/.exec(stdout)?.[1]);
+  if (!Number.isInteger(id)) return [`走流程：開工作沒印出編號：${stdout}`];
+  const { page, consoleErrors } = await openPage(browser, WIDTHS[0], f.url);
+  try {
+    await page.evaluate((k) => localStorage.setItem('foreman.key.v1', k), FLOW_KEY);
+    await page.reload({ waitUntil: 'load' });
+    if (!(await waitReady(page))) return ['走流程：頁面沒畫完'];
+    let navs = 0;
+    page.on('framenavigated', (fr) => fr === page.mainFrame() && navs++);
+    const row = `#board [data-job="${id}"]`;
+    const kindIs = (label) => page.waitForFunction((l) => document.querySelector('#panel .kindline')?.textContent === l, label, { timeout: 30_000 }).then(() => true, () => false);
+    const version = () => page.evaluate(async (i) => (await (await fetch('api/home', { cache: 'no-store' })).json()).jobs.find((j) => j.id === i)?.version, id);
+    const click = async (sel, what) => {
+      const ok = await page.waitForSelector(`${sel}:not([disabled])`, { timeout: 10_000 }).then(() => true, () => false);
+      if (!ok) {
+        bad.push(`走流程：${what}按不到`);
+        return false;
+      }
+      await page.click(sel);
+      return true;
+    };
+    const step = async (label, shot, sel, what, twice = false) => {
+      if (!(await kindIs(label))) {
+        bad.push(`走流程：面板等不到「${label}」，現在是「${await page.textContent('#panel .kindline').catch(() => '（沒有面板）')}」`);
+        return false;
+      }
+      await look(shot, page);
+      if (!(await click(sel, what))) return false;
+      if (twice && !(await click(sel, `${what}（第二下）`))) return false;
+      return true;
+    };
+    if (!(await click(`${row} button[data-button="B10"]`, '〔看摘要〕'))) return bad;
+    if (!(await step('方向確認', 'flow-1-direction', '#panel button[data-button="B57"]', '〔方向對〕'))) return bad;
+    if (!(await step('看示意圖', 'flow-2-mockup', '#panel button[data-button="B17"]', '〔示意圖可以〕'))) return bad;
+    if (!(await kindIs('核准計畫'))) return [...bad, '走流程：面板等不到「核准計畫」'];
+    // 面板是在方向確認那步打開的：工作往下走了要自己換成新內容，看得到計畫全文才按得下去。
+    const planTab = () => page.waitForSelector('#panel [data-tab="plan"]', { timeout: 10_000 }).then(() => true, () => false);
+    if (!(await planTab())) return [...bad, '走流程：停在核准計畫時面板沒換成新內容（沒有〔計畫全文〕頁籤）'];
+    const before = await version();
+    await page.fill(`#panel textarea[data-draft="plan:${id}"]`, '測試也要涵蓋空的購物車');
+    if (!(await step('核准計畫', 'flow-3-approve-plan', '#panel button[data-button="B70"]', '〔退回重寫〕', true))) return bad;
+    if (!(await page.waitForSelector('#panel .res[data-result="ok"]', { timeout: 30_000 }).then(() => true, () => false))) return [...bad, '走流程：〔退回重寫〕30 秒內沒寫「完成」'];
+    // 退回後 AI 重寫計畫、再審一輪，又停在核准計畫；版本號比按之前大才算重寫完。
+    const rewritten = await page.waitForFunction(async ([i, v]) => {
+      const j = (await (await fetch('api/home', { cache: 'no-store' })).json()).jobs.find((x) => x.id === i);
+      return j?.you?.kind === 'approve_plan' && j.version > v + 1;
+    }, [id, before], { timeout: 30_000, polling: 200 }).then(() => true, () => false);
+    if (!rewritten) return [...bad, '走流程：〔退回重寫〕後等不到重寫完再停在核准計畫'];
+    if (!(await planTab())) return [...bad, '走流程：重寫完面板沒有〔計畫全文〕頁籤'];
+    if (!(await step('核准計畫', 'flow-4-approve-again', '#panel button[data-button="B14"]', '〔核准〕', true))) return bad;
+    if (!(await click(`${row} button[data-button="B63"]`, '總表上的〔開始寫程式〕'))) return bad;
+    if (!(await kindIs('合併'))) return [...bad, '走流程：面板等不到「合併」'];
+    await look('flow-5-merge', page);
+    const merge = await page.evaluate(() => {
+      const b = document.querySelector('#panel button[data-button="B24"]');
+      return { has: !!b, disabled: b?.disabled ?? null, why: document.querySelector('#panel .res.why')?.textContent ?? '' };
+    });
+    if (!merge.has || merge.disabled !== true || !merge.why) bad.push(`走流程：合併頁〔合併〕該停用並寫原因：有 ${merge.has}、停用 ${merge.disabled}、原因「${merge.why}」`);
+    if (navs) bad.push(`走流程：中間重新載入了 ${navs} 次（該靠通知換畫面）`);
+    bad.push(...consoleErrors.map((e) => `走流程：主控台錯誤：${e}`));
+  } finally {
+    await page.close();
+  }
+  return bad;
 }
 
 function toUrl(target) {
