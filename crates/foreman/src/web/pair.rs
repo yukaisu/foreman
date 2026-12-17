@@ -48,17 +48,22 @@ struct Code {
 }
 
 pub struct Pairing {
-    /// 網頁起來了：網址；沒起來：為什麼。
-    up: Result<String, String>,
+    /// 網頁起來了：網址；沒起來：為什麼。埠綁到了、後端卻起不來時由 `went_down` 改掉。
+    up: Mutex<Result<String, String>>,
     now: Mutex<Code>,
 }
 
 impl Pairing {
     pub fn new(up: Result<String, String>) -> Pairing {
         Pairing {
-            up,
+            up: Mutex::new(up),
             now: Mutex::default(),
         }
+    }
+
+    /// 埠綁到了、網頁後端卻沒起來：之後取碼照實說，不叫人去一個沒人回的網址。
+    pub fn went_down(&self, why: String) {
+        *self.up.lock().unwrap_or_else(PoisonError::into_inner) = Err(why);
     }
 
     /// 拿著鎖的執行緒當掉過也照用：裡面只有三個值，最壞是那組碼要再取一次。
@@ -70,6 +75,8 @@ impl Pairing {
     pub fn issue(&self, h: &Handle) -> Result<PairCode, StoreError> {
         let url = self
             .up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
             .map_err(|why| StoreError::Inbox(format!("網頁沒起來：{why}，配了也用不到")))?;
         let mut now = self.lock();

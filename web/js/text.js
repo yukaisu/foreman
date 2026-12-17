@@ -112,7 +112,6 @@ export function idleFrom(ai) {
   const times = [ai?.last_output_at, ai?.run_started_at].filter(isTime);
   return times.length ? Math.max(...times) : null;
 }
-export const idleOf = (ai, now) => idle(idleFrom(ai), now);
 
 // 「12/11 09:00」（24 小時制，照給的時區）
 export function clock(ms, timeZone) {

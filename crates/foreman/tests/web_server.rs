@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use store_common::{NOW, clock, move_to, new_job, started_walk_job, temp_dir};
 
@@ -64,20 +64,37 @@ impl Source for Stage {
     }
 }
 
+/// 起子程式與在這支程式裡開資料檔輪流來：剛分出去、還沒換成別的程式的那一瞬間，子程式也握著這裡開著的鎖檔，
+/// 別的測試重開資料檔就會以為有人在寫。（同 `web_pair.rs` 的 `forking`。）
+static FORKING: Mutex<()> = Mutex::new(());
+fn forking() -> MutexGuard<'static, ()> {
+    FORKING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn open_writer(dir: &Path) -> Writer {
+    let _one = forking();
+    store_common::open_writer(dir)
+}
+
 /// 暫存資料檔加跑著的網頁後端，給閉包用；用完照順序停。
 fn with_web(name: &str, test: impl FnOnce(SocketAddr, &Writer, &Path)) {
+    with_pairing(name, |at, writer, dir, _| test(at, writer, dir));
+}
+
+/// 同 `with_web`，另外給網頁後端用的那份配對，測試能自己取碼、關按鈕。
+fn with_pairing(name: &str, test: impl FnOnce(SocketAddr, &Writer, &Path, &Pairing)) {
     let dir = temp_dir(name);
-    let writer = store_common::open_writer(&dir);
+    let writer = open_writer(&dir);
     let (listener, at) = web::bind(0).unwrap();
     let pairing = Arc::new(Pairing::new(Ok(web::url(at))));
     let setup = Setup {
         db: dir.join("foreman.db"),
         source: Box::new(Stage(dir.clone())),
-        pairing,
+        pairing: Arc::clone(&pairing),
         clock: || NOW,
     };
     let running = Web::start(listener, &writer, setup).unwrap();
-    test(at, &writer, &dir);
+    test(at, &writer, &dir, &pairing);
     drop(running);
 }
 
@@ -277,13 +294,16 @@ fn approving_from_the_terminal_reaches_the_open_page_within_a_second() {
         .unwrap();
         let before = home(at, None)["jobs"][0]["version"].as_i64().unwrap();
         let mut line = Line::open(at);
-        let out = Command::new(env!("CARGO_BIN_EXE_foreman"))
-            .args(["job", "approve", &job.to_string(), "--seen"])
-            .arg(before.to_string())
-            .arg("--db")
-            .arg(&db)
-            .output()
-            .unwrap();
+        let out = {
+            let _one = forking();
+            Command::new(env!("CARGO_BIN_EXE_foreman"))
+                .args(["job", "approve", &job.to_string(), "--seen"])
+                .arg(before.to_string())
+                .arg("--db")
+                .arg(&db)
+                .output()
+                .unwrap()
+        };
         assert!(out.status.success(), "{out:?}");
         assert!(
             line.changed(Duration::from_secs(1)).is_some(),
@@ -329,7 +349,7 @@ fn stopping_closes_open_lines_right_away() {
 #[test]
 fn every_write_that_changes_the_page_is_told() {
     let dir = temp_dir("web-told");
-    let writer = store_common::open_writer(&dir);
+    let writer = open_writer(&dir);
     let h = writer.handle();
     let rx = h.subscribe().unwrap();
     let told = |what: &str, want: &[Changed]| {
@@ -393,7 +413,7 @@ fn every_write_that_changes_the_page_is_told() {
 #[test]
 fn opening_and_closing_buttons_keeps_when_everything_was_seen() {
     let dir = temp_dir("web-seen-all");
-    let writer = store_common::open_writer(&dir);
+    let writer = open_writer(&dir);
     let h: Handle = writer.handle();
     h.web_open().unwrap();
     let db = dir.join("foreman.db");
@@ -402,7 +422,10 @@ fn opening_and_closing_buttons_keeps_when_everything_was_seen() {
         .unwrap()
         .execute("UPDATE web_state SET seen_all_at = 42", [])
         .unwrap();
-    let writer = Writer::open(&db, clock()).unwrap();
+    let writer = {
+        let _one = forking();
+        Writer::open(&db, clock()).unwrap()
+    };
     let reader = Reader::open(&db).unwrap();
     for open in [false, true] {
         if open {
@@ -536,4 +559,54 @@ fn tests_never_take_the_real_port() {
         total += all;
     }
     assert!(total > 12, "只認出 {total} 處，認法可能壞了");
+}
+
+fn press(at: SocketAddr, key: Option<&str>) -> Value {
+    let body = json!({"format": FORMAT, "button": "B14", "action": "plan_approve", "job": 1,
+        "version": 1, "check": null, "input": null});
+    post(at, "/api/press", key, &body).json()
+}
+
+/// 鑰匙有效但按鈕關著，送按鈕照樣不收。關按鈕時鑰匙一起作廢，所以這種狀態只有直接改資料檔做得出來；
+/// 守的是「鑰匙有效」不等於「按鈕開著」，不靠關按鈕那邊沒寫錯。
+#[test]
+fn a_valid_key_still_cannot_press_while_buttons_are_off() {
+    with_pairing("web-press-off", |at, writer, dir, pairing| {
+        let code = pairing.issue(&writer.handle()).unwrap().code;
+        let got = post(at, "/api/pair", None, &json!({"code": code})).json();
+        let key = got["key"].as_str().unwrap().to_string();
+        assert_eq!(press(at, Some(&key))["raw"], "這顆按鈕還沒接上");
+        rusqlite::Connection::open(dir.join("foreman.db"))
+            .unwrap()
+            .execute("UPDATE web_state SET buttons_open = 0", [])
+            .unwrap();
+        let got = press(at, Some(&key));
+        assert_eq!(
+            (&got["error"], &got["reason"]),
+            (&json!("refused"), &json!("buttons_off")),
+            "{got}"
+        );
+    });
+}
+
+/// 關掉按鈕時手上的碼一起作廢：之後別的路把按鈕打開，舊碼也配不了。
+#[test]
+fn turning_buttons_off_also_throws_away_the_code_in_hand() {
+    with_pairing("web-off-code", |at, writer, _, pairing| {
+        let h = writer.handle();
+        let code = pairing.issue(&h).unwrap().code;
+        pairing.off(&h).unwrap();
+        h.web_open().unwrap();
+        let got = post(at, "/api/pair", None, &json!({"code": code})).json();
+        assert_eq!(got["error"], "code_used", "{got}");
+    });
+}
+
+/// 開著的網頁來不及收、被擠掉幾則時，通知線照樣開著、算一則「有變了」；只有控制程式要停才收線。
+#[test]
+fn a_line_that_fell_behind_is_told_not_closed() {
+    use foreman::web::events::{BroadcastStreamRecvError, Msg, keeps_open};
+    assert!(keeps_open(&Err(BroadcastStreamRecvError::Lagged(3))));
+    assert!(keeps_open(&Ok(Msg::Changed)));
+    assert!(!keeps_open(&Ok(Msg::Stop)));
 }

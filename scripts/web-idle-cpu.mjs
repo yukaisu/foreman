@@ -4,6 +4,9 @@
 // 開著時超過一顆處理器的 2% 就結束碼 1（舊的看板網頁每 2 秒問一次，開著就一直吃半顆，這條線要把它拿掉）。
 //
 //   node scripts/web-idle-cpu.mjs --foreman target/debug/foreman --minutes 10
+//
+// CI 不跑它：要真瀏覽器、一跑十幾分鐘，又會被同一台機器上別的程式干擾。改到通知、網頁後端或首頁會定時做的事
+// （重拿整包、換時間的字）的那條線，標可合併前在本機跑一次，把數字寫進 PR 的驗證。
 import { readFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { loadPlaywright, startForeman } from './web-check.mjs';

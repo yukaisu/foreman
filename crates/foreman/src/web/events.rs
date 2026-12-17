@@ -14,6 +14,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 use tokio_stream::wrappers::BroadcastStream;
+pub use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::{Stream, StreamExt};
 
 /// 第一則之後再收這麼久，併成一則送出。一個動作常常連寫好幾筆，各送一則網頁會連拿好幾次整包；
@@ -65,12 +66,18 @@ pub fn relay(from: Receiver<Changed>, to: Sender) -> std::io::Result<()> {
         .map(drop)
 }
 
+/// 通知線收到一則廣播之後要不要接著開：真表示送一則「有變了」，假表示收線。
+/// 來不及收、被擠掉幾則（`Lagged`）也算有變了，不收線：漏掉的只是「有變了」，網頁重拿整包就補齊。
+pub fn keeps_open(got: &Result<Msg, BroadcastStreamRecvError>) -> bool {
+    match got {
+        Ok(Msg::Stop) => false,
+        Ok(Msg::Changed) | Err(BroadcastStreamRecvError::Lagged(_)) => true,
+    }
+}
+
 /// 一條通知線。`data` 一定要有字：瀏覽器收到空的 `data` 不會叫醒網頁程式。
 pub fn stream(to: &Sender) -> Sse<impl Stream<Item = Result<Event, Infallible>> + use<>> {
-    let lines = BroadcastStream::new(to.subscribe()).map_while(|got| match got {
-        Ok(Msg::Stop) => None,
-        // 漏了幾則也只是「有變了」，網頁重拿整包就補齊。
-        Ok(Msg::Changed) | Err(_) => Some(Ok(Event::default().event("changed").data("1"))),
-    });
+    let lines = BroadcastStream::new(to.subscribe())
+        .map_while(|got| keeps_open(&got).then(|| Ok(Event::default().event("changed").data("1"))));
     Sse::new(lines).keep_alive(KeepAlive::new().interval(KEEP))
 }

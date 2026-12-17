@@ -363,11 +363,14 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         let setup = web::Setup {
             db: db.clone(),
             source: Box::new(web::source::Empty),
-            pairing,
+            pairing: Arc::clone(&pairing),
             clock: cmd_job::now,
         };
         web::Web::start(l, &writer, setup)
-            .map_err(|why| say(&format!("網頁開不了：{why}")))
+            .map_err(|why| {
+                say(&format!("網頁開不了：{why}"));
+                pairing.went_down(why);
+            })
             .ok()
     });
     match (&page, up) {
