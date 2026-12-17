@@ -105,7 +105,7 @@ impl Stage {
         let out = std::fs::File::create(self.out_path(n)).unwrap();
         let err = std::fs::File::create(self.err_path(n)).unwrap();
         let child = Command::new(&self.bin)
-            .args(["run", "--every", "100", "--ledger"])
+            .args(["run", "--web-port", "0", "--every", "100", "--ledger"])
             .arg(self.ledger())
             .arg("--tables")
             .arg(self.dir.join("tables"))

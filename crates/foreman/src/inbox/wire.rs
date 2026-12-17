@@ -12,7 +12,7 @@
 //! `Ask` 與回覆用到的任何型別（`StoreError`、`Applied`、`Move`、`Edit`、`Shelf`、`Opening`、`Words`、
 //! `Job`、`Refusal`、`ThawError`、`Problem`、`ProblemCode`、`Snapshot`、`Value`、`Place`、`Publish`、
 //! `Published`、`PublishOutcome`、`UpgradeOpening`、`NoUpgrade`、`DropTrial`、`Dropped`、`TableRefusal`、
-//! `SwitchHow`）JSON 長相一改，`FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
+//! `SwitchHow`、`PairCode`）JSON 長相一改，`FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
 //!
 //! `Ask` 只有人會做的事；「AI 交結果」「工人不見了」這類只有程式自己該送的事，格式裡根本沒有。
 //! 也沒有「是誰」這一欄：收的一方一律記成指令（`serve::to_store`）。
@@ -36,7 +36,8 @@ use std::collections::BTreeMap;
 /// 5：`Published` 多 `upgrade`（發布後開了改版工作沒有，`UpgradeOpening`、`NoUpgrade`）。
 /// 6：多了改版工作選做法、換回兩種要求，`StoreError` 多 `UpgradeRefused`。
 /// 7：`ProblemCode` 多 `ReadsInvalid`、`PickInvalid`（步驟表格式 4）。
-pub const FORMAT: u32 = 7;
+/// 8：多了取配對碼、關網頁按鈕兩種要求（回 `PairCode`、作廢幾個）。
+pub const FORMAT: u32 = 8;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -161,13 +162,20 @@ pub enum Ask {
         why: String,
         seen: i64,
     },
+    /// 打開網頁按鈕、取一組配對碼；關掉網頁按鈕。
+    WebPair,
+    WebOff,
 }
 
 impl Ask {
-    /// 要動哪件；開工作、發布步驟表、取消試用是 `None`。
+    /// 要動哪件；開工作、發布步驟表、取消試用、網頁那兩種是 `None`。
     pub fn job(&self) -> Option<JobId> {
         match self {
-            Ask::OpenJob(_) | Ask::PublishTable(_) | Ask::DropTrial(_) => None,
+            Ask::OpenJob(_)
+            | Ask::PublishTable(_)
+            | Ask::DropTrial(_)
+            | Ask::WebPair
+            | Ask::WebOff => None,
             Ask::Move { job, .. }
             | Ask::Approve { job, .. }
             | Ask::Reject { job, .. }
@@ -207,6 +215,8 @@ impl Ask {
             Ask::PickUpgrade { .. } => "改版選做法",
             Ask::UndoUpgrade { .. } => "改版換回",
             Ask::SetCriteria { .. } => "改完成條件",
+            Ask::WebPair => "取配對碼",
+            Ask::WebOff => "關網頁按鈕",
         }
     }
 }
@@ -271,7 +281,8 @@ impl NewAsk {
     }
 }
 
-/// 一行回覆。`T` 是開工作時的編號、發布時的 `Published`、取消試用時的 `Dropped`，
+/// 一行回覆。`T` 是開工作時的編號、發布時的 `Published`、取消試用時的 `Dropped`、
+/// 取配對碼時的 `PairCode`、關網頁按鈕時作廢的個數，
 /// 或其他要求寫完後的 `Applied`。外殼永遠不改（見檔頭）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

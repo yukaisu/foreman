@@ -23,6 +23,7 @@ use crate::store::{
     Act, Actor, Applied, By, Dropped, EditAct, JobId, MoveAct, PickAct, Published, StoreError,
     SwitchAct, SwitchBack, UndoAct,
 };
+use crate::web::pair::{PairCode, Pairing};
 use foreman_core::decide::Event;
 use std::fs::{self, Permissions};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
@@ -77,7 +78,8 @@ pub struct Inbox<'w> {
 
 impl<'w> Inbox<'w> {
     /// 開通道。失敗回給人看的一句話（控制程式照它結束、結束碼 2）。
-    pub fn open(db: &Path, writer: &'w Writer) -> Result<Inbox<'w>, String> {
+    /// `pairing` 是網頁後端也拿著的那一份：取配對碼、關網頁按鈕從這裡進來。
+    pub fn open(db: &Path, writer: &'w Writer, pairing: Arc<Pairing>) -> Result<Inbox<'w>, String> {
         let path = sock_path(db);
         let temp = fits(db)?;
         for old in [&path, &temp] {
@@ -101,7 +103,7 @@ impl<'w> Inbox<'w> {
         let (flag, handle) = (Arc::clone(&stop), writer.handle());
         let thread = std::thread::Builder::new()
             .name("foreman-inbox".to_string())
-            .spawn(move || accept(listener, &handle, &flag))
+            .spawn(move || accept(listener, &handle, &pairing, &flag))
             .map_err(|e| {
                 let _ = fs::remove_file(&path);
                 format!("起不了收指令的執行緒：{e}")
@@ -130,17 +132,17 @@ impl Drop for Inbox<'_> {
 }
 
 /// 收件的執行緒：等連線，每個連線交給一條新的執行緒；停的時候等還在處理的連線都結束才回。
-fn accept(listener: UnixListener, handle: &Handle, stop: &AtomicBool) {
+fn accept(listener: UnixListener, handle: &Handle, pairing: &Arc<Pairing>, stop: &AtomicBool) {
     let mut busy: Vec<JoinHandle<()>> = Vec::new();
     while !stop.load(Ordering::SeqCst) {
         busy.retain(|t| !t.is_finished());
         match listener.accept() {
             Ok((stream, _)) => {
-                let h = handle.clone();
+                let (h, p) = (handle.clone(), Arc::clone(pairing));
                 // 起不了執行緒時連線跟著關掉，指令那一側拿到結束碼 4（這時其實沒寫，但它分不出來）。
                 if let Ok(t) = std::thread::Builder::new()
                     .name("foreman-inbox-conn".to_string())
-                    .spawn(move || serve_one(stream, &h))
+                    .spawn(move || serve_one(stream, &h, &p))
                 {
                     busy.push(t);
                 }
@@ -156,7 +158,7 @@ fn accept(listener: UnixListener, handle: &Handle, stop: &AtomicBool) {
 }
 
 /// 一個連線：讀一行要求 → 寫 → 印一行 → 回一行。
-fn serve_one(stream: UnixStream, h: &Handle) {
+fn serve_one(stream: UnixStream, h: &Handle, pairing: &Pairing) {
     let ready = stream
         .set_nonblocking(false)
         .and_then(|()| stream.set_write_timeout(Some(IO_WAIT)));
@@ -192,7 +194,7 @@ fn serve_one(stream: UnixStream, h: &Handle) {
         Some(job) => format!("{name} 工作 {job}"),
         None => name.to_string(),
     };
-    let (said, line) = match to_store(req.ask, h) {
+    let (said, line) = match to_store(req.ask, h, pairing) {
         Ok(Answer::Opened(id)) => (format!("開好了工作 {id}"), wire::line(&Reply::Ok(id))),
         Ok(Answer::Applied(a)) => (
             format!("照做了（第 {} 版）", a.version),
@@ -205,6 +207,12 @@ fn serve_one(stream: UnixStream, h: &Handle) {
         Ok(Answer::Dropped(d)) => (
             format!("照做了（{} 取消試用表第 {} 版）", d.name, d.dropped),
             wire::line(&Reply::Ok(d)),
+        ),
+        // 只印照做了，不印碼：系統紀錄 AI 讀得到。
+        Ok(Answer::Code(c)) => ("照做了".to_string(), wire::line(&Reply::Ok(c))),
+        Ok(Answer::WebOff(n)) => (
+            format!("照做了（{n} 個配過的瀏覽器失效）"),
+            wire::line(&Reply::Ok(n)),
         ),
         Err(e) => (format!("沒照做：{e}"), wire::line(&Reply::<()>::Err(e))),
     };
@@ -236,16 +244,18 @@ fn refuse(stream: &UnixStream, why: String) {
     }
 }
 
-/// 寫完的結果：開工作回編號，發布、取消試用回各自的結果，其他回寫完後的樣子。
+/// 寫完的結果：開工作回編號，發布、取消試用、網頁那兩種回各自的結果，其他回寫完後的樣子。
 enum Answer {
     Opened(JobId),
     Applied(Box<Applied>),
     Published(Published),
     Dropped(Dropped),
+    Code(PairCode),
+    WebOff(usize),
 }
 
 /// 通道的要求轉成寫入的唯一一處。身分一律寫成指令：通道的格式裡沒有「是誰」，由這裡填。
-fn to_store(ask: Ask, h: &Handle) -> Result<Answer, StoreError> {
+fn to_store(ask: Ask, h: &Handle, pairing: &Pairing) -> Result<Answer, StoreError> {
     let cli = |seen| Actor::Cli { seen };
     let act = |job, event, seen| Act {
         job,
@@ -256,6 +266,8 @@ fn to_store(ask: Ask, h: &Handle) -> Result<Answer, StoreError> {
         Ask::OpenJob(new) => return h.open_job(new.by(By::Cli)).map(Answer::Opened),
         Ask::PublishTable(p) => return h.publish_table(p, By::Cli).map(Answer::Published),
         Ask::DropTrial(d) => return h.drop_trial(d, By::Cli).map(Answer::Dropped),
+        Ask::WebPair => return pairing.issue(h).map(Answer::Code),
+        Ask::WebOff => return pairing.off(h).map(Answer::WebOff),
         Ask::Move { job, mv, seen } => h.move_job(MoveAct {
             job,
             mv,

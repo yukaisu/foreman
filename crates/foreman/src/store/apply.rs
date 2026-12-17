@@ -1604,7 +1604,7 @@ fn apply_items(tx: &Transaction, now: Millis, job: JobId) -> Result<Vec<Changed>
             Ok((a, id)) => {
                 tx.execute_batch("RELEASE upgrade_one")?;
                 mark(applied, None, Some(id))?;
-                switched.push(Changed {
+                switched.push(Changed::Job {
                     job: target,
                     version: a.version,
                 });
@@ -1622,7 +1622,7 @@ fn apply_items(tx: &Transaction, now: Millis, job: JobId) -> Result<Vec<Changed>
             params![job, ITEM_OUTCOMES[1]],
         )?;
         if let Some(opened) = open_again(tx, now, job)? {
-            switched.push(Changed {
+            switched.push(Changed::Job {
                 job: opened,
                 version: 1,
             });

@@ -52,17 +52,22 @@ pub const USAGE: &str = "用法：
                                       把這次改版換過的那件換回舊版、回到換之前停的那格；AI 在跑就先叫停
   foreman job list                    全部工作一件一行：去處、停在哪、專案、標題、版本號
   foreman run --ledger <流水帳> --tables <步驟表資料夾> [--db <資料檔>] [--every <毫秒>] [--ai fake|claude]
-              [--ai-path-prepend <資料夾>] [--claude-every <毫秒>]
+              [--ai-path-prepend <資料夾>] [--claude-every <毫秒>] [--web-port <埠>]
                                       在前景每秒巡一輪，有做事才印一行；Ctrl-C 做完這一輪就停
                                       --ai claude：AI 格子叫真的 Claude Code（要先登入；預設 fake 是測試用的假 AI），
                                       只用在這台機器驗過的版本，一個都沒有時先驗（約 3 分鐘）；驗不過結束碼 78。
                                       開著時每 10 分鐘看一次版本，新版在背景驗、過了才換
                                       --ai-path-prepend：把這個資料夾排到 AI 找程式的最前面
                                       --claude-every：開著時每幾毫秒看一次版本（測試用，預設與上限都是 600000）
+                                      開著時新首頁在 http://127.0.0.1:7341/；--web-port 換一個埠，給 0 隨便挑空的
   foreman service install --ledger <流水帳> --tables <步驟表資料夾> [--db <資料檔>] [--name <名字>] [--runtime]
+                          [--web-port <埠>]
                                       把巡查裝成使用者層的常駐服務：開機自己起，被砍掉 1 秒後系統自己起回來
   foreman service remove [--name <名字>] [--runtime]
                                       停掉、取消開機自己起、刪掉服務檔；還在跑的工人不受影響
+  foreman web pair                    打開新首頁的按鈕、拿一組 8 位數的配對碼，在首頁頁頂輸入；碼用一次就作廢。
+                                      只能在你自己的終端機下，控制程式要開著
+  foreman web off                     關掉新首頁的按鈕，配過的瀏覽器一起失效
   foreman selfcheck [--db <資料檔>]   換新版之前，用這一版拿資料檔的副本試一遍改版與讀回；原本的資料檔不動
   foreman claude-check --candidate <claude 路徑> [--db <資料檔>] [--model <模型>] [--ai-path-prepend <資料夾>]
                                       拿這一版 Claude Code 在這台機器跑固定的幾項檢查，過了控制程式才會用它
@@ -70,7 +75,7 @@ pub const USAGE: &str = "用法：
   foreman worker <執行資料夾>          照資料夾裡的派工單叫 AI 做一格，結果寫回同一個資料夾
   foreman fake-ai [--record <檔>]      測試用的假 AI：照輸入裡 fake: 開頭的行演，可另記起落紀錄
   foreman --version
-job 與 upgrade 底下的指令、table publish／drop-trial／list／diff、run 與 selfcheck 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
+job 與 upgrade 底下的指令、table publish／drop-trial／list／diff、run、web 與 selfcheck 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
 沒設 XDG_DATA_HOME 用 ~/.local/share/foreman/foreman.db";
 
 // 子指令還很少，參數自己讀，不為了它加一個套件；指令變多時再換。
@@ -96,6 +101,7 @@ pub fn main(raw: Vec<OsString>) -> u8 {
         ["upgrade", ..] => crate::cmd_upgrade::main(&raw[1..], USAGE),
         ["run", ..] => crate::cmd_run::main(&raw[1..], USAGE),
         ["service", ..] => crate::cmd_service::main(&raw[1..], USAGE),
+        ["web", ..] => crate::cmd_web::main(&raw[1..], USAGE),
         ["selfcheck", ..] => crate::cmd_selfcheck::main(&raw[1..], USAGE),
         ["claude-check", ..] => crate::cmd_claude_check::main(&raw[1..], USAGE),
         ["worker", _] => crate::worker::run::main(raw[1].as_ref()),

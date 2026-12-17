@@ -1,4 +1,4 @@
-//! `foreman run`、`foreman service`、`foreman selfcheck`、`foreman table walk`、`foreman claude-check` 與指令入口（`cli.rs`）的結束碼，只在這裡寫數字。
+//! `foreman run`、`foreman service`、`foreman selfcheck`、`foreman table walk`、`foreman claude-check`、`foreman web` 與指令入口（`cli.rs`）的結束碼，只在這裡寫數字。
 //!
 //! 為什麼集中：裝成服務時，服務檔寫著「哪些結束碼不要重起」（`cmd_service.rs` 從這裡組），
 //! 要跟 `run` 實際回的同一份；`run` 裡改回寫死的數字，`tests/exit_codes_one_place.rs` 會紅，
@@ -8,7 +8,7 @@
 /// 做完了：`run` 收到停止訊號、做完這一輪停下；`service` 照做了。
 pub const OK: u8 = 0;
 
-/// `service` 沒照做：服務檔被手改過或不是它寫的、裝了但沒起來、要拿掉的服務檔不在。
+/// `service` 沒照做：服務檔被手改過或不是它寫的、裝了但沒起來、要拿掉的服務檔不在。`web` 沒照做：控制程式沒開、資料檔還不在。
 pub const NOT_DONE: u8 = 1;
 
 /// `selfcheck` 沒過：這一版不能換上去（改版失敗、工作變少、還沒結束的工作讀不回來、還沒做的事讀不懂、資料檔比這一版新）。

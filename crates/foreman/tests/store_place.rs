@@ -185,7 +185,7 @@ fn t1_undecided_job_moves_only_after_start() {
         (moved.version, moved.place, moved.started),
         (2, Place::ThisWeek, false)
     );
-    assert_eq!(rx.try_recv().ok(), Some(Changed { job, version: 2 }));
+    assert_eq!(rx.try_recv().ok(), Some(Changed::Job { job, version: 2 }));
     assert_eq!(moved.job.status, Status::Pending);
     let (place_since, updated_at): (i64, i64) = conn
         .query_row(
