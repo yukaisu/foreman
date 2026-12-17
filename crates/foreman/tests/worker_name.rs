@@ -4,6 +4,9 @@
 //! 保護不到：組出來的名字跟真的系統列出來的一字不差（tests/worker_systemd.rs 第一列）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "scratch/mod.rs"]
+mod scratch;
+
 use foreman::worker::name::Names;
 use foreman::worker::service::parse_alive;
 use std::path::Path;
@@ -29,8 +32,7 @@ fn job_1_prefix_does_not_match_job_12() {
 
 #[test]
 fn same_folder_written_differently_gets_the_same_name() {
-    let base = std::env::temp_dir().join(format!("foreman-name-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
+    let base = scratch::make("foreman-name", "same-folder");
     let real = base.join("runs");
     std::fs::create_dir_all(&real).unwrap();
     let link = base.join("捷徑");
@@ -46,7 +48,6 @@ fn same_folder_written_differently_gets_the_same_name() {
     assert_ne!(Names::new(&base).unwrap(), direct);
     // 資料夾不存在組不出名字（要先建好）。
     assert!(Names::new(&base.join("沒有這個")).is_err());
-    std::fs::remove_dir_all(&base).unwrap();
 }
 
 #[test]
