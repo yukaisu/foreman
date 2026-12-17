@@ -3,8 +3,8 @@
 //! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約十九次模型呼叫（最便宜的模型；第 2 支每一項約一兩次、共約十六次，第 3 支會起兩次）。
 //! 誰在什麼時候跑：改到 worker/claude.rs、worker/launch.rs、工人起 AI 那一段或 `claude-check` 的人，合併前在本機跑
 //!   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_real -- --ignored --test-threads=1 --nocapture
-//! （`claude` 要在 PATH 裡；模型換成別的用環境變數 FOREMAN_TEST_MODEL；第 2 支要用環境變數
-//! FOREMAN_TEST_AI_PATH_PREPEND 給放 7 天那道擋的資料夾，沒給時第 1 項算不過、第 2 支會紅。）
+//! （`claude` 要在 PATH 裡；模型換成別的用環境變數 FOREMAN_TEST_MODEL；三支都要用環境變數
+//! FOREMAN_TEST_AI_PATH_PREPEND 給放 7 天那道擋的資料夾：控制程式少了它一支 AI 都不起、升版檢查第 1 項也算不過。）
 //! 第一次在一台機器上跑先只跑第 1 支（`… --test claude_real starts_and_returns -- --ignored`）：它會數跑前跑後
 //! 超過 30 天的舊對話紀錄份數，變少就停下、不要再跑（Claude Code 清掉了使用者的舊紀錄，救不回來）。
 //!

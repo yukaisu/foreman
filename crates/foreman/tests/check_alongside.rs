@@ -55,6 +55,15 @@ impl Scene {
         )
         .unwrap();
         std::fs::write(tables.join("p/a.md"), WAIT_PROMPT).unwrap();
+        // 7 天那道擋：沒給的話控制程式一支 AI 都不起、也不在背景驗。
+        let guard = dir.join("guard");
+        std::fs::create_dir_all(&guard).unwrap();
+        std::fs::write(guard.join("uv"), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(
+            guard.join("uv"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
         let db = dir.join("foreman.db");
         let paths = Paths::for_db(&db);
         let s = Scene {
@@ -110,6 +119,8 @@ impl Scene {
             .arg(self.dir.join("tables"))
             .arg("--db")
             .arg(&self.db)
+            .arg("--ai-path-prepend")
+            .arg(self.bin.with_file_name("guard"))
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
