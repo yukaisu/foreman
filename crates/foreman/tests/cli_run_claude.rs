@@ -710,6 +710,49 @@ fn busy_lock_released_while_waiting_starts_normally() {
     );
 }
 
+/// 等鎖的時候收到停止訊號（`systemctl --user stop`、Ctrl-C）：馬上以 0 結束，不等滿、不巡。
+/// 拿掉 `wait_lock` 迴圈尾端看停止訊號那段，這支紅：睡眠一被打斷就回頭再搶鎖，空轉到等滿才停。
+#[test]
+fn busy_lock_stop_while_waiting_exits_0() {
+    let s = Scene::new("lock-stop");
+    let fake = fake_claude(&s.bin, "good");
+    seed_passed(&s.paths, &fake, "2.1.346", 1);
+    let _held = take_lock_retrying(&s.paths);
+    let mut run = s.run_waiting(60_000);
+    run.wait_line(
+        "另一個驗 Claude Code 正在跑，等它跑完",
+        Duration::from_secs(10),
+    );
+    let asked = Instant::now();
+    run.signal("TERM");
+    let status = run.wait(Duration::from_secs(30));
+    let text = run.text();
+    assert_eq!(status.code(), Some(0), "{text}");
+    // 60 秒的等待沒等滿：機器很忙時結束也遠在 30 秒內。
+    assert!(asked.elapsed() < Duration::from_secs(30), "{text}");
+    assert!(!text.contains("巡查開始"), "{text}");
+}
+
+/// 鎖檔開不了（這裡放成資料夾，跟權限、磁碟壞掉同一條路）：再等也一樣，馬上以 75 結束，不印「在等」。
+#[test]
+fn lock_io_error_exits_75_without_waiting() {
+    let s = Scene::new("lock-io");
+    let fake = fake_claude(&s.bin, "good");
+    seed_passed(&s.paths, &fake, "2.1.346", 1);
+    // 記驗過的紀錄時已經建了鎖檔：換成資料夾。
+    let _ = std::fs::remove_file(s.paths.lock());
+    std::fs::create_dir_all(s.paths.lock()).unwrap();
+    let began = Instant::now();
+    let mut run = s.run_waiting(60_000);
+    let status = run.wait(Duration::from_secs(30));
+    let text = run.text();
+    assert_eq!(status.code(), code(exit::TRY_AGAIN), "{text}");
+    assert!(began.elapsed() < Duration::from_secs(30), "{text}");
+    assert!(text.contains("開不了"), "{text}");
+    assert!(!text.contains("正在跑，等它跑完"), "{text}");
+    assert!(!text.contains("巡查開始"), "{text}");
+}
+
 /// 紀錄檔讀不到（這裡放成資料夾，跟權限、磁碟壞掉同一條路）：結束碼 75、不先驗也不巡；
 /// 當成空的會把驗過的全部重驗一次，那是讀得懂但真的空時才該做的事。
 #[test]

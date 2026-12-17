@@ -789,7 +789,8 @@ fn put_alert(h: &crate::store::writer::Handle, open: Option<String>) {
 /// 什麼時候改：`claude-check` 一輪要超過 10 分鐘時。
 const PIN_WAIT: Duration = Duration::from_secs(600);
 
-/// 拿不到鎖時隔多久再試。
+/// 拿不到鎖時隔多久再試。2 秒：手動驗一輪約 3 分鐘，晚 2 秒開始巡沒差，試一次只是開一個檔，不佔資源。
+/// 什麼時候改：要讓服務在手動驗一結束就馬上接手（例如之後改成驗完自動重起服務）時縮短。
 const PIN_RETRY: Duration = Duration::from_secs(2);
 
 /// `PIN_WAIT`；測試用 `FOREMAN_TEST_PIN_WAIT_MS` 縮短。
@@ -801,8 +802,10 @@ fn pin_wait() -> Duration {
 }
 
 /// 拿驗 Claude Code 的鎖：被別人拿著就每 `PIN_RETRY` 再試，最多等 `wait`，等的時候印一次。
+/// 只有鎖被別人拿著（`Busy`）才等；鎖檔開不了（`Io`，權限、磁碟）再等也一樣，直接回 75。
 /// 超過回 75（等一下再開）；等的時候收到 Ctrl-C／SIGTERM 回 0（跟驗到一半被中斷一樣）。
-/// 拿掉等待 tests/cli_run_claude.rs 放掉鎖那支會紅（變成馬上 75）。
+/// 守的測試都在 tests/cli_run_claude.rs：拿掉等待，放掉鎖那支紅（變成馬上 75）；拿掉看停止訊號那段，
+/// 等的時候送 TERM 那支紅；`Io` 也改成等，鎖檔開不了那支紅。
 fn wait_lock(
     paths: &Paths,
     stop: &AtomicBool,

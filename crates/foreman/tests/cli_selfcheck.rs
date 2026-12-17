@@ -68,6 +68,11 @@ enum Bin {
 }
 
 fn run(bin: Bin, home: &Path, args: &[&str]) -> Out {
+    run_env(bin, home, args, &[])
+}
+
+/// 同 `run`，多帶幾個環境變數。
+fn run_env(bin: Bin, home: &Path, args: &[&str], env: &[(&str, &str)]) -> Out {
     let mut cmd = match bin {
         Bin::Foreman => Command::new(env!("CARGO_BIN_EXE_foreman")),
         Bin::Next(mode) => {
@@ -77,6 +82,7 @@ fn run(bin: Bin, home: &Path, args: &[&str]) -> Out {
         }
     };
     cmd.args(args)
+        .envs(env.iter().copied())
         .env("HOME", home)
         .env_remove("XDG_DATA_HOME")
         .stdout(Stdio::piped())
@@ -649,6 +655,21 @@ fn selfcheck_result_shows_on_the_running_daemons_page() {
     )
     .unwrap();
     assert_eq!(upgrade_raw(&db), None);
+    // 工人起的 AI 下的試跑不送：頁頂是給人看的系統狀態。拿掉 `tell_daemon` 開頭那道守門這裡紅。
+    let out = run_env(
+        Bin::Next("broken"),
+        &dir,
+        &["selfcheck", "--db", db.to_str().unwrap()],
+        &[("FOREMAN_JOB", "1")],
+    );
+    assert_eq!(out.code, Some(1), "{}", out.show());
+    assert!(
+        out.out
+            .contains("有 FOREMAN_JOB（工人起的 AI）：不把結果交給控制程式"),
+        "{}",
+        out.show()
+    );
+    assert_eq!(upgrade_raw(&db), None, "工人起的 AI 試跑卻寫進了頁頂");
     let out = run(
         Bin::Next("broken"),
         &dir,

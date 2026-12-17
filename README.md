@@ -727,7 +727,8 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 | `grants`、`snoozes`、`seen` | 授權、晚點提醒、上次看過 | 還沒：網頁按鈕 |
 | `held`、`press_days` | 按了先等 10 秒的、每天按了幾次與幾次畫面過期 | 還沒：網頁按鈕 |
 | `chat` | 你在網頁說的與 AI 說的 | 還沒：網頁送話時、工人印出 AI 的話時 |
-| `alerts`、`reports` | 系統提醒、看回報 | 還沒：常駐服務、改版工作 |
+| `alerts` | 系統提醒 | 控制程式看 Claude Code 版本時（`claude_check`：新版沒過、驗不成、退回上一個這類，換到驗過的版本收掉）；換新版前試跑的結果經指令通道交給開著的控制程式寫（`upgrade`，試跑過了收掉）；撞額度停帳號時（`account`） |
+| `reports` | 看回報 | 還沒：改版工作 |
 | `web_state`、`pair_keys` | 按鈕開了沒、配對過的瀏覽器（只存鑰匙的指紋） | 網頁後端（配對、`foreman web pair`／`off`）；`seen_all_at` 還沒：網頁按鈕 |
 
 既有的表也加了欄位。`jobs` 的 `purpose`（目標）、`about`（說明）、`risk_why`（風險的理由）由 `job new` 寫；其餘還沒有程式寫：`jobs` 的 `know` 與 `depth`（你現在懂多少、要懂到多深，只存不影響流程）；`questions` 的選項、背景、再討論、是人選的還是照預設到期；`runs.doing`（現在在做什麼）；`upgrades.skipped`（讀不回來被跳過的）與 `upgrade_items.kept_by_you`（你單獨留在舊版的）。文字種類、短句、提醒從哪來、額度算哪一段，這幾種字會再長，資料檔不擋，寫之前先問 `foreman-core` 的 `said.rs`。
