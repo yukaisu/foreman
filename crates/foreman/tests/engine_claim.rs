@@ -5,7 +5,7 @@
 //! 2. 放棄（取消）之後舊的叫程式那筆不做、直接標做完；叫停照樣交出去。
 //! 3. hand 回「還不行」就留著下一輪再交，回「做完了」才標做完；沒有 hand 時 AI 那筆一直留著。
 //! 4. 讀不回來的工作（狀態壞了、凍結的表不見了）每一輪都跳過、不改它，其他工作照走。
-//! 5. 還沒有程式的動作讓工作停下等你，原因寫動作名。
+//! 5. 還沒有程式的動作讓工作停下等你，原因寫動作名：名單上現在沒有只有名字的動作，表走不到，直接叫 `program::run` 守。
 //! 6. 鑰匙：(a) 被退回後再進同一格，流水帳多一行新鑰匙；(b) 外面做了、資料檔還沒記，
 //!    接著沒做完再試（換了執行編號、同一次進來），流水帳不多一行。鑰匙少了第幾次 → (a) 紅；
 //!    改用執行編號 → (b) 紅。
@@ -182,6 +182,31 @@ fn unreadable_jobs_are_skipped_and_left_alone() {
         "讀不回來的沒被改"
     );
     assert_eq!(log_keys(&db), vec!["3:a:1", "3:b:1"]);
+}
+
+/// 第 5 條：沒有程式的動作回「沒做完」、原因寫動作名，流水帳不多一行。
+#[test]
+fn action_without_code_is_broken_with_its_name() {
+    let dir = store_common::temp_dir("claim-no-code");
+    let mut log = AppendLog::new(dir.join("ledger.log"));
+    let turn = foreman::engine::program::Turn {
+        job: 1,
+        id: "m",
+        run: 3,
+        entry: 1,
+        script: None,
+        gave: &[],
+        own: "",
+    };
+    let done = foreman::engine::program::run(&mut log, "no-such-action", &turn).unwrap();
+    match done.event {
+        Event::Broken { run, reason } => {
+            assert_eq!(run, 3);
+            assert!(reason.contains("no-such-action"), "原因寫動作名：{reason}");
+        }
+        other => panic!("該是沒做完，拿到 {other:?}"),
+    }
+    assert!(!dir.join("ledger.log").exists(), "沒做任何對外的事");
 }
 
 /// (a) 被退回後再進同一格是第 2 次進來，換新鑰匙、該再做一次。鑰匙少了第幾次，這裡只會有一行。
