@@ -86,6 +86,11 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
             .map(|at| format!("從 {} 開始等你", text::ago(now, at))),
     );
     say(&head.join(" · "));
+    match reader.pr_row(job) {
+        Ok(Some(pr)) => say(&text::pr_line(&pr)),
+        Ok(None) => {}
+        Err(e) => return report(ctx, &e),
+    }
     if let Some(purpose) = &row.purpose {
         say(&format!("目標：{purpose}"));
     }

@@ -176,6 +176,8 @@ title = "合併"
 id = "merge"
 kind = "program"
 action = "merge"
+# 你按合併之後 PR 又多了改動：先等新那一版的 CI，再停下等你重按（合併不吃退回次數的情況見 README「合併」）。
+on_fail = { back_to = "wait-ci", max = 3 }
 
 [[step]]
 id = "handoff"

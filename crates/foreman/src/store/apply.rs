@@ -1400,6 +1400,46 @@ struct PutBack<'a> {
     seen: i64,
 }
 
+/// 換回不准退到合併前：現在已經走過做了就回不去的格子（`switch::passed_one_way`），換回後的位置照舊版卻不在它後面，
+/// 不收；停在合併那格等你、但 GitHub 上其實合了（`prs.state` 是已合併）也算走過。跟寫入放同一個函式，
+/// `job switch-back` 與 `upgrade undo` 都經過（拿掉 tests/github_flow.rs 換回那兩列會紅）。
+fn one_way_back(tx: &Transaction, row: &Loaded, p: &PutBack) -> Result<(), StoreError> {
+    let now_table = frozen(tx, &row.fingerprint)?.table;
+    let merged: bool = tx
+        .query_row(
+            "SELECT state = 'merged' FROM prs WHERE job_id = ?1",
+            [row.id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(false);
+    let job: Job = serde_json::from_str(&row.state).map_err(|e| StoreError::BadState {
+        job: row.id,
+        detail: e.to_string(),
+    })?;
+    let passed = switch::passed_one_way(&job, &now_table).map(str::to_string);
+    let waiting_merged = match (&job.status, merged) {
+        (&Status::WaitingYou { step, .. }, true) => (now_table.steps.get(step))
+            .filter(|s| {
+                matches!(&s.body, foreman_core::table::Body::Program { action, .. }
+                if foreman_core::actions::find(action.as_str()).is_some_and(|a| a.one_way))
+            })
+            .map(|s| s.id.clone()),
+        _ => None,
+    };
+    let Some(step) = passed.or(waiting_merged) else {
+        return Ok(());
+    };
+    let old_table = frozen(tx, p.from_fp)?.table;
+    if switch::passed_one_way(&p.d.job, &old_table).is_some() {
+        return Ok(());
+    }
+    Err(StoreError::SwitchRefused {
+        job: row.id,
+        problems: vec![switch::SwitchProblem::PastOneWay { step }.to_string()],
+    })
+}
+
 /// 換回的寫入：換過去時改過序號的每次執行與子工作改回 → 寫回舊版指紋、狀態、從何時開始等你 → 記一筆換回、
 /// 原紀錄的 `undone_by` 指過去。檢查都在呼叫的那一邊做完；交易由呼叫的那一邊提交。
 fn put_back(
@@ -1408,6 +1448,7 @@ fn put_back(
     row: &Loaded,
     p: PutBack,
 ) -> Result<Applied, StoreError> {
+    one_way_back(tx, row, &p)?;
     let bad = |detail: String| StoreError::BadState {
         job: row.id,
         detail,

@@ -1,7 +1,7 @@
 //! README「巡查」那張對外動作表，跟程式的動作名單（`foreman_core::actions::ACTIONS`）對得上：
 //! 名單裡每個動作在表裡剛好出現一次，表裡的動作名都在名單裡。表是名單的第二份，名單加了動作、
 //! 表沒寫（沒說被砍重來怎麼辦），這裡紅。最後一欄「換版退回時擋不擋」寫「擋」的動作，要剛好是名單裡
-//! `repeat_unsafe` 為 true 的動作（正本在程式，表被對回去）。
+//! `repeat_unsafe` 或 `one_way` 為 true 的動作（正本在程式，表被對回去）。
 //!
 //! 邊界：讀 README 的表，第一欄每個反引號包住的名字都算（一格可以有好幾個）；「（還沒有）」開頭的列不算動作名。
 //! 第二支拿寫在這裡的樣本驗比對認得出少寫、多寫、寫兩次。
@@ -39,7 +39,9 @@ fn problems(readme: &str, names: &[&str], unsafe_names: &[&str]) -> Vec<String> 
         };
         for n in ticked(&r[0]) {
             if blocks != unsafe_names.contains(&n.as_str()) {
-                found.push(format!("動作 {n} 擋不擋跟程式的 repeat_unsafe 不一樣"));
+                found.push(format!(
+                    "動作 {n} 擋不擋跟程式的 repeat_unsafe、one_way 不一樣"
+                ));
             }
         }
     }
@@ -63,7 +65,7 @@ fn readme_table_matches_actions() {
     let names: Vec<&str> = ACTIONS.iter().map(|a| a.name).collect();
     let unsafe_names: Vec<&str> = ACTIONS
         .iter()
-        .filter(|a| a.repeat_unsafe)
+        .filter(|a| a.repeat_unsafe || a.one_way)
         .map(|a| a.name)
         .collect();
     let found = problems(&readme, &names, &unsafe_names);
@@ -82,7 +84,7 @@ fn checker_catches_missing_extra_and_twice() {
     assert_eq!(
         found,
         vec![
-            "動作 b 擋不擋跟程式的 repeat_unsafe 不一樣",
+            "動作 b 擋不擋跟程式的 repeat_unsafe、one_way 不一樣",
             "`x` 的擋不擋要寫「擋」或「不擋」開頭",
             "動作 b 在表裡出現 2 次，要剛好一次",
             "動作 c 在表裡出現 0 次，要剛好一次",
