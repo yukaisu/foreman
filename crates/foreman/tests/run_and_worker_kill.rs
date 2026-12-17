@@ -2,9 +2,13 @@
 //! 工人沒被砍過的那一格（不管控制程式被砍幾次）不重做；同一件工作從頭到尾沒有同時兩個 AI、兩個工人。
 //!
 //! 邊界：真的起編好的執行檔（`--every 100`）、真的 SIGKILL（`Child::kill`）、真的使用者層 systemd、
-//! 真的工人與假 AI。工作由測試自己用 `Writer` 開（開完放掉寫入權，`foreman run` 才拿得到）：100 件，
-//! 一格 AI 與三格 AI 各半，每格做 2～8 秒，分散在前 30 秒陸續開始（一次全開的話後半段已經沒工作在跑，
-//! 砍控制程式就測不到接回）。`foreman run` 起假 AI 時不帶 `--record`，起落紀錄靠題目裡的 `fake: record <檔>`。
+//! 真的工人與假 AI。工作由測試自己用 `Writer` 開（開完放掉寫入權，`foreman run` 才拿得到）：112 件。
+//! 100 件一格 AI 與三格 AI 各半，每格做 2～8 秒，分散在前 30 秒陸續開始（一次全開的話後半段已經沒工作在跑，
+//! 砍控制程式就測不到接回）。另外 12 件一格 AI「一直在做」：題目先等一個放行檔不見才往下做，40 個動作
+//! 全做完才刪放行檔。前 100 件照手錶時間做完，機器忙時動作被拖到 90～190 秒，後半段就沒有工人在跑，
+//! 砍工人挑不到、重開也沒東西可接回；這 12 件保證不管動作被拖多慢都還有工人。其中 4 件的工人不砍，
+//! 每支重開都有工人可接回；其餘 8 件照常可砍（一件工作的工人連續不見 4 次就停下，8 件吃得下 32 次，夠 20 次用）。
+//! 開始砍之前先等這 12 件都起了工人。`foreman run` 起假 AI 時不帶 `--record`，起落紀錄靠題目裡的 `fake: record <檔>`。
 //! 砍工人只用整組砍（只砍工人、只砍 AI、凍住在 tests/worker_kill.rs）；挑的是借出了、還在系統名單上、
 //! 問得到主程序的（正在收的不算）。控制程式停著時也可能輪到砍工人，測「控制程式停著時工人死掉」；
 //! 另外固定 3 次砍完控制程式就趁它停著砍一個工人（不靠亂數剛好撞上）。
@@ -22,7 +26,8 @@
 //! 亂數這部分不宣稱「拿掉其他某個判斷一定紅」，理由同 tests/worker_kill.rs 檔頭。
 //!
 //! 亂數種子印在第一行，`FOREMAN_BOTH_KILL_SEED=<種子>` 重放同一組工作長度、開始時間、動作順序與間隔
-//! （真的砍在哪一刻每次還是不同）。自己一個暫存資料夾，工人名字開頭從它算；結束時（失敗也一樣）
+//! （真的砍在哪一刻每次還是不同）。模擬機器忙：`FOREMAN_BOTH_KILL_SLOW_MS=<毫秒>` 讓每個動作照原本的間隔
+//! 等完之後再多等這麼久（設 1000 整支約 145 秒）；把 `HELD` 改成 0 再這樣跑會紅，這是一直在做那 12 件在防的事。自己一個暫存資料夾，工人名字開頭從它算；結束時（失敗也一樣）
 //! 把自己開頭底下的單位全部強制砍掉。要能用 `systemctl --user`：本機登入就有；GitHub 上由 CI 的
 //! 「打開使用者層 systemd」那步打開。
 //!
@@ -42,14 +47,15 @@ use foreman::worker::fake_ai::{RecordEvent, read_record};
 use foreman::worker::service::STOP_GRACE;
 use foreman_core::decide::{MAX_LOST, Status, Why};
 use kill_common::{
-    KillReply, SLICE, Stage, Tally, check_doubled, kill_reply, kill_resending, kill_run,
-    kill_run_then_worker, kill_worker,
+    KillReply, PICK_LIMIT, SLICE, Stage, Tally, candidates, check_doubled, kill_reply,
+    kill_resending, kill_run, kill_run_then_worker_where, kill_worker_where,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::time::{Duration, Instant};
 use worker_common::{AI3, ASK_LIMIT, Rng, signal_unit};
 
-/// 開幾件工作（一格 AI、三格 AI 交錯各半）。
+/// 照時間表做的工作開幾件（一格 AI、三格 AI 交錯各半）；另外還有 `HELD` 件一直在做的。
 const JOBS: usize = 100;
 /// 砍控制程式幾次、砍工人幾次。
 const RUN_KILLS: u32 = 20;
@@ -69,6 +75,18 @@ const DOWN_MS: (u64, u64) = (0, 800);
 const DOWN_PAIRS: usize = 3;
 /// 至少幾支重開的 `foreman run` 要印「接回工人」：沒接回就等於沒測到這條要測的事。
 const MIN_ADOPTED: usize = 10;
+/// 一直在做的工作幾件（一格 AI）：題目先等放行檔不見才往下做，整串動作做完才刪放行檔。
+/// 為什麼：照時間表的 `JOBS` 件在 30 秒內陸續開始、每格做 2～8 秒，機器忙時動作串被拖到 90～190 秒，
+/// 後半段已經沒有工人在跑：砍工人挑不到（「都沒有工人可砍」）、重開也沒東西可接回（湊不到 `MIN_ADOPTED`）。
+const HELD: usize = 12;
+/// 一直在做的那幾件裡，前幾件不砍它們的工人：保證每支重開的都有工人可接回。
+/// 其餘 `HELD - HELD_KEEP` 件照常可砍，保證砍工人時一定挑得到：一件工作的工人連續不見 `MAX_LOST + 1`（4）次
+/// 就停下，8 件最多吃得下 32 次砍，夠 `WORKER_KILLS` 用。
+const HELD_KEEP: usize = 4;
+/// 放行之後一直在做的那幾件再做多久（毫秒）。
+const HELD_WORK_MS: u64 = 500;
+/// 模擬機器忙：每個動作照原本的間隔等完後再多等幾毫秒（沒設是 0）。
+const SLOW_ENV: &str = "FOREMAN_BOTH_KILL_SLOW_MS";
 /// 動作做完之後，等每件工作結束最多多久。
 const END_LIMIT: Duration = Duration::from_secs(120);
 
@@ -106,6 +124,60 @@ fn open_all(stage: &Stage, rng: &mut Rng) -> Vec<(JobId, usize)> {
     jobs
 }
 
+/// 開 `HELD` 件一直在做的一格 AI：「幾點後才開始」是現在，題目先等放行檔 `gate` 不見才往下做。
+/// 12 支一起輪詢，每 0.5 秒看一次（放行最多晚 0.5 秒）。回工作編號。開完放掉寫入權。
+fn open_held(stage: &Stage, gate: &Path) -> Vec<JobId> {
+    let writer = Writer::open(&stage.db, cmd_job::clock()).unwrap();
+    let h = writer.handle();
+    let prompt = format!(
+        "fake: sh while [ -e '{}' ]; do sleep 0.5; done\nfake: work {HELD_WORK_MS}\nfake: record {}",
+        gate.display(),
+        stage.record.display()
+    );
+    (0..HELD)
+        .map(|_| {
+            let new = worker_common::job(
+                AI1,
+                &[("p/a.md", prompt.as_str())],
+                "一直在做",
+                Some(cmd_job::now()),
+            );
+            h.open_job(new).unwrap()
+        })
+        .collect()
+}
+
+/// 等一直在做的那幾件都有可砍的工人（最多 `PICK_LIMIT`），回等了多久。
+/// 第一支 `foreman run` 活不到它們起來就被砍的話，第 2 支起來時沒東西可接回。
+fn wait_held_up(stage: &mut Stage, held: &[JobId]) -> Duration {
+    let began = Instant::now();
+    loop {
+        let up: BTreeSet<JobId> = candidates(stage).into_iter().map(|(j, _, _)| j).collect();
+        if held.iter().all(|j| up.contains(j)) {
+            return began.elapsed();
+        }
+        if began.elapsed() > PICK_LIMIT {
+            let states: Vec<String> = held.iter().map(|j| stage.status_line(*j)).collect();
+            panic!(
+                "{PICK_LIMIT:?} 一直在做的 {HELD} 件還沒都起工人：\n{}",
+                states.join("\n")
+            );
+        }
+        stage.nap(SLICE);
+    }
+}
+
+/// `SLOW_ENV` 設的毫秒數，沒設是 0；讀不懂就紅，不默默當 0。
+fn slow() -> Duration {
+    match std::env::var(SLOW_ENV) {
+        Ok(s) => Duration::from_millis(
+            s.parse()
+                .unwrap_or_else(|_| panic!("{SLOW_ENV}={s:?} 不是毫秒數")),
+        ),
+        Err(_) => Duration::ZERO,
+    }
+}
+
 fn seed() -> u64 {
     std::env::var("FOREMAN_BOTH_KILL_SEED")
         .ok()
@@ -138,17 +210,31 @@ fn run_and_workers_killed_twenty_times_each() {
     println!(
         "真的砍控制程式與工人各 {RUN_KILLS} 次（亂數種子 {seed}；FOREMAN_BOTH_KILL_SEED={seed} 重放）"
     );
+    let slow = slow();
+    if !slow.is_zero() {
+        println!(
+            "模擬機器忙：每個動作後多等 {} 毫秒（{SLOW_ENV}）",
+            slow.as_millis()
+        );
+    }
     let began = Instant::now();
     let mut stage = Stage::new("both");
     stage.adopt_wait = true;
     let mut rng = Rng(seed.max(1));
     // 挑哪個工人另一串亂數：名單長短每次不同，不讓它打亂工作長度、順序與間隔。
     let mut pick_rng = Rng((seed ^ 0x9e37_79b9_7f4a_7c15).max(1));
-    let jobs = open_all(&stage, &mut rng);
+    let mut jobs = open_all(&stage, &mut rng);
+    let gate = stage.dir.join("held.gate");
+    std::fs::write(&gate, "").unwrap();
+    let held = open_held(&stage, &gate);
+    jobs.extend(held.iter().map(|j| (*j, 1)));
     let ids: Vec<JobId> = jobs.iter().map(|(j, _)| *j).collect();
+    let keep: BTreeSet<JobId> = held.iter().take(HELD_KEEP).copied().collect();
+    let killable = |j: JobId| !keep.contains(&j);
     let acts = plan(&mut rng);
     let mut tally = Tally::default();
     stage.start_run();
+    let held_up = wait_held_up(&mut stage, &held);
     for act in acts {
         check_doubled(&stage, &ids, &mut tally);
         match act {
@@ -157,16 +243,28 @@ fn run_and_workers_killed_twenty_times_each() {
                 let down = Duration::from_millis(rng.between(DOWN_MS.0, DOWN_MS.1));
                 kill_run(&mut stage, &mut tally, wait, down);
             }
-            Act::Worker => kill_worker(&mut stage, &ids, &mut tally, &mut pick_rng),
+            Act::Worker => {
+                kill_worker_where(&mut stage, &ids, &mut tally, &mut pick_rng, killable);
+            }
             Act::RunThenWorker => {
                 let wait = Duration::from_millis(rng.between(GAP_MS.0, GAP_MS.1));
                 let down = Duration::from_millis(rng.between(DOWN_MS.0, DOWN_MS.1));
-                kill_run_then_worker(&mut stage, &ids, &mut tally, &mut pick_rng, (wait, down));
+                kill_run_then_worker_where(
+                    &mut stage,
+                    &ids,
+                    &mut tally,
+                    &mut pick_rng,
+                    (wait, down),
+                    killable,
+                );
             }
         }
         let gap = Duration::from_millis(rng.between(GAP_MS.0, GAP_MS.1));
         stage.nap(gap);
+        stage.nap(slow);
     }
+    // 動作全做完才放行一直在做的那幾件。
+    std::fs::remove_file(&gate).unwrap();
     // 最後一次不砍：控制程式還停著就等它重起，之後一直跑到每件都結束。
     while stage.current.is_none() {
         stage.nap(SLICE);
@@ -222,10 +320,14 @@ fn run_and_workers_killed_twenty_times_each() {
     let touched_jobs: BTreeSet<JobId> = tally.touched.iter().map(|(j, _)| *j).collect();
     let (mut done, mut lost_out, mut other_stop, mut still) = (0, 0, Vec::new(), Vec::new());
     let (mut untouched_lost, mut redone) = (Vec::new(), Vec::new());
+    let (mut held_done, mut keep_once) = (0, true);
     for (job, steps) in &jobs {
         let Some(Read::Ok(r)) = stage.reader.job(*job).unwrap() else {
             panic!("工作 {job} 讀不出來");
         };
+        if held.contains(job) && r.row.job.status == Status::Done {
+            held_done += 1;
+        }
         match &r.row.job.status {
             Status::Done => done += 1,
             Status::WaitingYou {
@@ -241,6 +343,8 @@ fn run_and_workers_killed_twenty_times_each() {
                 untouched_lost.push(format!("工作 {job} 執行 {}", run.run));
             }
         }
+        // 不砍的那幾件一定沒被砍過，跟其他沒被砍過的一樣在 `redone` 那條檢查裡。
+        keep_once &= !touched_jobs.contains(job) || !keep.contains(job);
         if !touched_jobs.contains(job) {
             let ai_starts: usize = starts
                 .iter()
@@ -248,6 +352,7 @@ fn run_and_workers_killed_twenty_times_each() {
                 .map(|(_, n)| n)
                 .sum();
             if runs.len() != *steps || ai_starts != *steps {
+                keep_once &= !keep.contains(job);
                 redone.push(format!(
                     "工作 {job}：{steps} 格，執行 {} 次、假 AI 啟動 {ai_starts} 次",
                     runs.len()
@@ -260,6 +365,11 @@ fn run_and_workers_killed_twenty_times_each() {
         jobs.len(),
         jobs.iter().filter(|(_, s)| *s == 1).count(),
         jobs.iter().filter(|(_, s)| *s == 3).count()
+    );
+    println!(
+        "  一直在做的 {HELD} 件（其中 {HELD_KEEP} 件不砍工人，等了 {} 毫秒才都起好）：做完 {held_done}；不砍的 {HELD_KEEP} 件每格只做 1 次：{}",
+        held_up.as_millis(),
+        if keep_once { "是" } else { "否" }
     );
     println!(
         "  砍控制程式 {} 次（當下有工人在跑 {} 次）；重開後印「接回工人」{adopted_runs} 次、「對不上收掉」{} 次",
