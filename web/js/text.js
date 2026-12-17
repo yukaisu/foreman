@@ -103,11 +103,14 @@ export function idle(at, now) {
   return s === null ? null : `${s}沒動`;
 }
 
+// 畫面上跟著時間走的字（元素帶 data-ago 與 data-ago-kind）→ 組句子的函式。main.js 每 30 秒照這張表只換這些字。
+export const AGO = { waited, idle };
+
 // 「沒動」從哪個時間算：最後一次有輸出、這一輪開始，取比較晚的那個。重新開始後新一輪還沒輸出時，
 // last_output_at 還是上一輪的，只看它會把剛開始的寫成「8 小時沒動」（格式說明「### `ai`」）。
-export function idleOf(ai, now) {
+export function idleFrom(ai) {
   const times = [ai?.last_output_at, ai?.run_started_at].filter(isTime);
-  return times.length ? idle(Math.max(...times), now) : null;
+  return times.length ? Math.max(...times) : null;
 }
 
 // 「12/11 09:00」（24 小時制，照給的時區）
@@ -355,10 +358,11 @@ export const DOWN_TEXT = '沒成功：連不上，這次可能沒送到';
 // 送按鈕收到「沒配對」時那顆旁邊的字。格式說明「送出與回應」表「沒配對」那列的第二份（web-check 從表讀來比）。
 export const UNPAIRED_TEXT = '沒成功：這個瀏覽器的配對失效了，在頁頂輸入配對碼後再按';
 
-// 配對沒成功的三種代號 → 配對列上那句。格式說明「### 配對」表的第二份（format-sync 測試比代號與原文）。
+// 配對沒成功的四種代號 → 配對列上那句。格式說明「### 配對」表的第二份（format-sync 測試比代號與原文）。
 export const PAIR_FAIL = {
   bad_code: '沒成功：配對碼不對，看你剛才在終端機取的那 8 位數',
   code_used: '沒成功：這組配對碼已經配過別的瀏覽器，要再配就在終端機再取一次碼',
+  buttons_off: '沒成功：網頁按鈕沒開，先在終端機下 foreman web pair',
   locked: '沒成功：配對碼猜錯太多次，先不收新的配對；在終端機再取一次碼',
 };
 

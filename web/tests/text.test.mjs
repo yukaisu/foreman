@@ -5,9 +5,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import {
-  idleOf,
   pairText,
-  ago, askedQuestion, chatHint, childLine, clock, dayLabel, goalDone, headline, idle, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
+  ago, askedQuestion, chatHint, childLine, clock, dayLabel, goalDone, headline, idle, idleFrom, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
   reviewSentence, snoozeChoices, snoozeText, standupHead, sysLines, unpickedNote, waited, waitsText, weekRange, whyText, quizDoneText
 } from '../js/text.js';
 
@@ -289,12 +288,12 @@ test('配對結果字：成功空字串、三種失敗照表、沒給鑰匙與�
 test('沒動從哪算：最後一次輸出與這一輪開始取比較晚的；剛開始寫 0 分鐘；兩個都沒有不寫', () => {
   const now = 1796781600000;
   const H8 = 8 * 3600 * 1000;
-  assert.equal(idleOf({ last_output_at: now - H8, run_started_at: now }, now), '0 分鐘沒動');
-  assert.equal(idleOf({ last_output_at: now - H8, run_started_at: null }, now), '8 小時沒動');
-  assert.equal(idleOf({ last_output_at: now - 60000, run_started_at: now - H8 }, now), '1 分鐘沒動');
-  assert.equal(idleOf({ last_output_at: null, run_started_at: now - 40 * 60000 }, now), '40 分鐘沒動');
-  assert.equal(idleOf({ last_output_at: null, run_started_at: null }, now), null);
-  assert.equal(idleOf(null, now), null);
+  assert.equal(idle(idleFrom({ last_output_at: now - H8, run_started_at: now }), now), '0 分鐘沒動');
+  assert.equal(idle(idleFrom({ last_output_at: now - H8, run_started_at: null }), now), '8 小時沒動');
+  assert.equal(idle(idleFrom({ last_output_at: now - 60000, run_started_at: now - H8 }), now), '1 分鐘沒動');
+  assert.equal(idle(idleFrom({ last_output_at: null, run_started_at: now - 40 * 60000 }), now), '40 分鐘沒動');
+  assert.equal(idle(idleFrom({ last_output_at: null, run_started_at: null }), now), null);
+  assert.equal(idle(idleFrom(null), now), null);
 });
 
 test('答完的那頁：沒答過也沒有答案的是跳過，寫「跳過，沒答」；看了答案、答過的照狀態寫', () => {

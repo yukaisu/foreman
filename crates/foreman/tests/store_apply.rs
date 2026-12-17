@@ -28,7 +28,7 @@ const P: Actor = Actor::Program;
 
 /// 這次寫入剛好發了一則通知，而且是這件工作的這個版本號。
 fn one_notice(rx: &Receiver<Changed>, job: JobId, version: i64) {
-    assert_eq!(rx.try_recv().ok(), Some(Changed { job, version }));
+    assert_eq!(rx.try_recv().ok(), Some(Changed::Job { job, version }));
     assert!(rx.try_recv().is_err(), "一次寫入發了不只一則通知");
 }
 

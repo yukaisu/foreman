@@ -159,6 +159,8 @@ impl Stage {
         let ledger = self.dir.join("outside.log");
         self.foreman(&[
             "install",
+            "--web-port",
+            "0",
             "--runtime",
             "--name",
             &self.name,

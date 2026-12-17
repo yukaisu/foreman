@@ -2,7 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { request } from 'node:http';
-import { readdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { start, securityHeaders, sameJson, WEB_ROOT } from '../../scripts/web-dev.mjs';
 import { pairText, resultText } from '../js/text.js';
@@ -81,16 +81,34 @@ test('不認得的副檔名與資料夾本身回 404', async () => {
   }
 });
 
-test('/fixtures/index.json 只列 web/fixtures/ 裡的 .json，去掉副檔名', async () => {
-  const res = await get('/fixtures/index.json');
-  assert.equal(res.status, 200);
+test('整包：回那份情境的 snapshot，標明是假後端；演連不上的那份另外標；沒有的情境回 missing', async () => {
+  for (const name of ['normal', 'offline']) {
+    const res = await get(`/api/home?f=${name}`);
+    const fx = JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', `${name}.json`), 'utf8'));
+    assert.equal(res.status, 200);
+    hasAllSecurityHeaders(res);
+    assert.deepEqual(JSON.parse(res.body), fx.snapshot);
+    assert.equal(res.headers['x-fake-backend'], '1');
+    assert.equal(res.headers['x-fake-now'], String(fx.now));
+    assert.equal(res.headers['x-fake-transport'], name === 'offline' ? 'down' : undefined);
+  }
+  const miss = await get('/api/home?f=nope');
+  assert.equal(miss.status, 404);
+  assert.equal(JSON.parse(miss.body).error, 'missing');
+});
+
+test('通知線：一直開著、帶安全標頭，不送「有變了」', async () => {
+  const res = await new Promise((ok, fail) => {
+    const req = request({ host: '127.0.0.1', port: srv.port, path: '/api/events?f=normal' }, ok);
+    req.on('error', fail);
+    req.end();
+  });
   hasAllSecurityHeaders(res);
-  const want = (await readdir(join(WEB_ROOT, 'fixtures')))
-    .filter((f) => f.endsWith('.json'))
-    .map((f) => f.replace(/\.json$/, ''))
-    .sort();
-  assert.deepEqual(JSON.parse(res.body), want);
-  assert.ok(want.includes('normal') && want.includes('offline'));
+  assert.equal(res.headers['content-type'], 'text/event-stream');
+  const first = await new Promise((ok) => res.once('data', (d) => ok(String(d))));
+  assert.ok(first.startsWith(':'), first);
+  assert.equal(res.complete, false);
+  res.destroy();
 });
 
 test('只收 GET', async () => {

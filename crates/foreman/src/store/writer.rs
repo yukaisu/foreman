@@ -6,6 +6,8 @@
 //! - 寫入由一條執行緒一次做一件，別人把要求排隊送給它。它不讀檔：開工作要的凍結內容由送要求的人先備好。
 //! - 寫成功之後才發「資料變了」的通知，失敗不發。標一筆要做的事做完（`mark_done`）是記帳，
 //!   只改 `effects`、不動工作那一列，所以版本號不加、也不發通知。訂閱和寫入走同一條佇列，先訂閱就一定收得到之後那一則。
+//!   新首頁靠這些通知更新，所以改到它那一包內容的寫入都要發：寫入照例經 `Out::answer` 回，它要你填要通知什麼；
+//!   但分支裡直接 `reply.send` 回（像 `Flush`）照樣編得過，也不會等磁碟，新加一種寫入時審查要看它走哪條。
 //! - 不重試：寫入失敗（磁碟滿、檔壞掉）重做一次結果不會不一樣，直接把錯誤回給送要求的人。
 //!   被拒絕的事（`Refused`、`Stale`）也不重試：重送一樣會被拒絕，由送的人重新讀過再決定。
 //!   照設計不會碰到「資料庫忙」（寫入只有這一條連線，別人只讀，WAL 下讀不擋寫）；
@@ -13,7 +15,7 @@
 //! - `after` 指到已經做完的工作等於不用等；指到已經取消的照樣開得成，按過開始後由巡查停下等你
 //!   （規則在 `foreman_core::start`）。刻意不擋：有人繞過程式、直接拿別的工具改資料檔。
 //! - 寫入的執行緒刻意不印任何摘要行：它沒有自己的輸出，常駐那條線加。
-//! - 記帳（`Handle::ledger`）只改每次執行那一列，成功也不發通知、不加版本號。它跟交結果、重派走同一條
+//! - 記帳（`Handle::ledger`）只改每次執行那一列，不加版本號；只有「在不在」翻面的那幾筆發通知。它跟交結果、重派走同一條
 //!   寫入的執行緒，一件一件做，所以一列收尾之後才到的記帳改不到它（條件帶 `ended_at IS NULL`）。
 //!   好幾筆記帳可以包成一次寫入（`Handle::ledger_many`）：同一個交易；任一筆出錯整批退回。
 //! - 每個 `Handle` 的複本共用一組計數（`Handle::spent`）：送出要求到收到回覆的次數與累計時間，給印「慢的那一輪
@@ -113,7 +115,7 @@ enum Request {
     Flush(SyncSender<Result<(), StoreError>>),
     /// 同上，送的人不等回覆：巡查每輪結束時送，讓等待落在兩輪中間的空檔。出錯照樣讓寫入的執行緒停下。
     FlushSoon,
-    /// 記帳：只改每次執行那一列，成功也不發通知。
+    /// 記帳：只改每次執行那一列；「在不在」翻面才發通知。
     Ledger(Box<LedgerAct>, SyncSender<Result<bool, StoreError>>),
     /// 好幾筆記帳包成一個交易。
     LedgerMany(Vec<LedgerAct>, SyncSender<Result<Vec<bool>, StoreError>>),
@@ -126,6 +128,10 @@ enum Request {
         Box<(DropTrial, By)>,
         SyncSender<Result<Dropped, StoreError>>,
     ),
+    /// 打開網頁按鈕；關掉並讓配過的全部作廢（回作廢幾個）；存一把新鑰匙的指紋（按鈕關著就不存、回 `false`）。
+    WebOpen(SyncSender<Result<(), StoreError>>),
+    WebOff(SyncSender<Result<usize, StoreError>>),
+    AddKey(String, SyncSender<Result<bool, StoreError>>),
     Shutdown,
 }
 
@@ -363,7 +369,7 @@ impl Handle {
     }
 
     /// 記帳：借出、續期、標成不在、記帳號。回 `true` 是改到那一列；`false` 是這次執行已經結束或沒有這一列
-    /// （呼叫的一方靠它判斷「已經結束，不要起工人」，所以不當成錯）。不加版本號、不發通知。
+    /// （呼叫的一方靠它判斷「已經結束，不要起工人」，所以不當成錯）。不加版本號；「在不在」翻面才發通知。
     pub fn ledger(&self, act: LedgerAct) -> Result<bool, StoreError> {
         self.ask(|reply| Request::Ledger(Box::new(act), reply))
     }
@@ -375,6 +381,21 @@ impl Handle {
             return Ok(Vec::new());
         }
         self.ask(|reply| Request::LedgerMany(acts, reply))
+    }
+
+    /// 打開網頁按鈕（已經開著不動）。「上次全部看過」那欄原樣留著。
+    pub fn web_open(&self) -> Result<(), StoreError> {
+        self.ask(Request::WebOpen)
+    }
+
+    /// 關掉網頁按鈕，配過的瀏覽器全部作廢；回作廢了幾個。
+    pub fn web_off(&self) -> Result<usize, StoreError> {
+        self.ask(Request::WebOff)
+    }
+
+    /// 存一把鑰匙的指紋（`sha` 是 64 個十六進位字）。按鈕關著時不存、回 `false`：關掉之後不能再多出一把有效的鑰匙。
+    pub fn add_key(&self, sha: String) -> Result<bool, StoreError> {
+        self.ask(|reply| Request::AddKey(sha, reply))
     }
 
     /// 到現在為止（所有複本合計）等寫入回覆的次數與累計時間。
@@ -440,7 +461,7 @@ impl Handle {
     }
 }
 
-/// 寫入的執行緒。`lock` 拿在這裡，連線關掉之後才放。人按的寫成功後等磁碟才回覆（`Disk::answer`）；
+/// 寫入的執行緒。`lock` 拿在這裡，連線關掉之後才放。人按的寫成功後等磁碟才回覆（`Out::answer`）；
 /// 等磁碟出錯或搬日誌那條報錯就跳出迴圈，之後的要求都回 `Closed`。
 fn serve(
     mut conn: Connection,
@@ -454,106 +475,107 @@ fn serve(
     while let Ok(request) = rx.recv() {
         let person = request.by_person();
         disk.dirty |= request.writes();
+        let mut out = Out {
+            disk: &mut disk,
+            subscribers: &mut subscribers,
+            person,
+        };
+        let job_of = |job| move |a: &Applied| vec![job_changed(job, a.version)];
         match request {
             Request::OpenJob(new, reply) => {
                 let result = insert_job(&mut conn, clock(), &new);
-                if let Ok(job) = result {
-                    let changed = Changed { job, version: 1 };
-                    subscribers.retain(|s| s.send(changed).is_ok());
-                }
-                disk.answer(person, reply, result);
+                out.answer(reply, result, |job| vec![job_changed(*job, 1)]);
             }
             Request::OpenChildren(req, reply) => {
                 let result = open_children(&mut conn, clock(), &req);
-                if let Ok(Opened::Opened(ids)) = &result {
-                    for job in ids {
-                        let changed = Changed {
-                            job: *job,
-                            version: 1,
-                        };
-                        subscribers.retain(|s| s.send(changed).is_ok());
-                    }
-                }
-                disk.answer(person, reply, result);
+                out.answer(reply, result, |opened| match opened {
+                    Opened::Opened(ids) => ids.iter().map(|id| job_changed(*id, 1)).collect(),
+                    _ => Vec::new(),
+                });
             }
             Request::Apply(act, reply) => {
                 let result = apply::apply(&mut conn, clock(), &act);
-                notify(&mut subscribers, act.job, &result);
-                disk.answer(person, reply, result);
+                out.answer(reply, result, job_of(act.job));
             }
             Request::Move(act, reply) => {
                 let result = apply::move_job(&mut conn, clock(), &act);
-                notify(&mut subscribers, act.job, &result);
-                disk.answer(person, reply, result);
+                out.answer(reply, result, job_of(act.job));
             }
             Request::Edit(act, reply) => {
                 let result = apply::edit_job(&mut conn, clock(), &act);
-                notify(&mut subscribers, act.job, &result);
-                disk.answer(person, reply, result);
+                out.answer(reply, result, job_of(act.job));
             }
             Request::Switch(act, reply) => {
                 let result = apply::switch_table(&mut conn, clock(), &act);
-                notify(&mut subscribers, act.job, &result);
-                disk.answer(person, reply, result);
+                out.answer(reply, result, job_of(act.job));
             }
             Request::SwitchBack(act, reply) => {
                 let result = apply::switch_back(&mut conn, clock(), &act);
-                notify(&mut subscribers, act.job, &result);
-                disk.answer(person, reply, result);
+                out.answer(reply, result, job_of(act.job));
             }
             Request::PickUpgrade(act, reply) => {
                 let result = apply::pick_upgrade(&mut conn, &act);
-                notify(&mut subscribers, act.upgrade, &result);
-                disk.answer(person, reply, result);
+                out.answer(reply, result, job_of(act.upgrade));
             }
             Request::UndoUpgrade(act, reply) => {
                 let result = apply::undo_upgrade(&mut conn, clock(), &act);
-                notify(&mut subscribers, act.job, &result);
-                disk.answer(person, reply, result);
+                out.answer(reply, result, job_of(act.job));
             }
             Request::Upgrade(w, reply) => {
                 let result = apply::upgrade(&mut conn, clock(), &w);
-                if let Ok(done) = &result {
-                    let changed = Changed {
-                        job: w.job(),
-                        version: done.applied.version,
-                    };
-                    for c in std::iter::once(changed).chain(done.switched.iter().copied()) {
-                        subscribers.retain(|s| s.send(c).is_ok());
-                    }
-                }
-                disk.answer(person, reply, result);
+                out.answer(reply, result, |done| {
+                    let mut told = vec![job_changed(w.job(), done.applied.version)];
+                    told.extend(&done.switched);
+                    told
+                });
             }
-            // 記帳，不叫 notify：工作沒變。
+            // 只標要做的事做完了，畫面看不到，不發。
             Request::MarkDone(id, reply) => {
-                disk.answer(person, reply, apply::mark_done(&conn, clock(), id));
+                out.answer(reply, apply::mark_done(&conn, clock(), id), |()| Vec::new());
             }
+            // 記帳：只有「在不在」翻面的那幾筆發（畫面上「AI 在做」那格會變）；續期每幾秒一次，不發。
             Request::Ledger(act, reply) => {
-                disk.answer(person, reply, ledger(&conn, clock(), &act));
+                let result = ledger(&conn, clock(), &act);
+                let told = result.as_ref().map_or(None, |b| b.flipped);
+                out.answer(reply, result.map(|b| b.hit), |_| Vec::from_iter(told));
             }
             Request::LedgerMany(acts, reply) => {
-                disk.answer(person, reply, ledger_many(&mut conn, clock(), &acts));
+                let (hits, told) = match ledger_many(&mut conn, clock(), &acts) {
+                    Ok(all) => (
+                        Ok(all.iter().map(|b| b.hit).collect()),
+                        all.iter().filter_map(|b| b.flipped).collect(),
+                    ),
+                    Err(e) => (Err(e), Vec::new()),
+                };
+                out.answer(reply, hits, |_| told);
             }
             // 發布本身不動工作；開了改版工作才發那件的通知。
             Request::Publish(p, reply) => {
                 let (p, by) = *p;
                 let result = publish_table(&mut conn, clock(), &p, by);
-                if let Ok(Published {
-                    upgrade: UpgradeOpening::Opened { job, .. },
-                    ..
-                }) = &result
-                {
-                    let changed = Changed {
-                        job: *job,
-                        version: 1,
-                    };
-                    subscribers.retain(|s| s.send(changed).is_ok());
-                }
-                disk.answer(person, reply, result);
+                out.answer(reply, result, |p| match p.upgrade {
+                    UpgradeOpening::Opened { job, .. } => vec![job_changed(job, 1)],
+                    _ => Vec::new(),
+                });
             }
             Request::DropTrial(d, reply) => {
                 let (d, by) = *d;
-                disk.answer(person, reply, drop_trial(&mut conn, clock(), &d, by));
+                let result = drop_trial(&mut conn, clock(), &d, by);
+                out.answer(reply, result, |_| Vec::new());
+            }
+            Request::WebOpen(reply) => {
+                let result = web_open(&conn, clock());
+                out.answer(reply, result, |()| vec![Changed::Page]);
+            }
+            Request::WebOff(reply) => {
+                let result = web_off(&mut conn, clock());
+                out.answer(reply, result, |_| vec![Changed::Page]);
+            }
+            Request::AddKey(sha, reply) => {
+                let result = add_key(&conn, clock(), &sha);
+                out.answer(reply, result, |added| {
+                    Vec::from_iter(added.then_some(Changed::Page))
+                });
             }
             Request::Subscribe(tx) => subscribers.push(tx),
             Request::Flush(reply) => {
@@ -650,25 +672,46 @@ impl Disk {
             |g| g.clone(),
         )
     }
+}
 
-    /// 回覆送要求的人。人按的、寫成功的，等真的進磁碟才回；等不到就把回覆換成那個錯
+/// 回覆一個要求。每一種寫入都經過這裡回，所以「要通知畫面什麼」每一種都得填。
+struct Out<'a> {
+    disk: &'a mut Disk,
+    subscribers: &'a mut Vec<Sender<Changed>>,
+    person: bool,
+}
+
+impl Out<'_> {
+    /// 寫成功先發 `told` 列的通知（失敗不發），再回覆。`told` 是必填的：經這裡回的寫入不寫要通知什麼就編不過；
+    /// 畫面看不到的寫入明寫空的。直接 `reply.send` 回的分支不受這道管，見檔頭。
+    ///
+    /// 人按的、寫成功的，等真的進磁碟才回；等不到就把回覆換成那個錯
     /// （寫進去了但不保證在磁碟上，對人說沒成功；他重按會被版本號擋或照表拒絕）。
     /// 已知後果：開工作沒有版本號可擋，那一件可能已經在資料檔裡，人重下一次會多開一件
     /// （跟 `inbox/door.rs` 檔頭「重送 job new 會開出第二件」同一類）。磁碟出錯時整支程式跟著停，很少碰到。
     fn answer<T>(
         &mut self,
-        person: bool,
         reply: SyncSender<Result<T, StoreError>>,
         mut result: Result<T, StoreError>,
+        told: impl FnOnce(&T) -> Vec<Changed>,
     ) {
-        if person
+        if let Ok(v) = &result {
+            for changed in told(v) {
+                self.subscribers.retain(|s| s.send(changed).is_ok());
+            }
+        }
+        if self.person
             && result.is_ok()
-            && let Err(e) = self.flush()
+            && let Err(e) = self.disk.flush()
         {
             result = Err(e);
         }
         let _ = reply.send(result);
     }
+}
+
+fn job_changed(job: JobId, version: i64) -> Changed {
+    Changed::Job { job, version }
 }
 
 /// 正式的等磁碟：對一直拿著的 `-wal` 把手 `fdatasync`。Linux 上它管的是整個檔，跟 SQLite 自己等的效果一樣。
@@ -785,6 +828,8 @@ impl Request {
             Request::UndoUpgrade(a, _) => a.by,
             Request::Publish(p, _) => p.1,
             Request::DropTrial(d, _) => d.1,
+            // 只有人會做：終端機的指令、網頁的配對列。
+            Request::WebOpen(..) | Request::WebOff(..) | Request::AddKey(..) => By::Cli,
             Request::OpenChildren(..)
             | Request::Upgrade(..)
             | Request::MarkDone(..)
@@ -816,7 +861,10 @@ impl Request {
             | Request::Ledger(..)
             | Request::LedgerMany(..)
             | Request::Publish(..)
-            | Request::DropTrial(..) => true,
+            | Request::DropTrial(..)
+            | Request::WebOpen(..)
+            | Request::WebOff(..)
+            | Request::AddKey(..) => true,
             Request::Subscribe(..)
             | Request::Flush(..)
             | Request::FlushSoon
@@ -825,19 +873,71 @@ impl Request {
     }
 }
 
-/// 寫成功才發通知，失敗不發。
-fn notify(
-    subscribers: &mut Vec<Sender<Changed>>,
-    job: JobId,
-    result: &Result<Applied, StoreError>,
-) {
-    if let Ok(applied) = result {
-        let changed = Changed {
-            job,
-            version: applied.version,
-        };
-        subscribers.retain(|s| s.send(changed).is_ok());
-    }
+/// 打開網頁按鈕。已經開著不動（連打開的時間也不改）。
+fn web_open(conn: &Connection, now: Millis) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO web_state (id, buttons_open, buttons_at) VALUES (1, 1, ?1) \
+         ON CONFLICT (id) DO UPDATE SET buttons_open = 1, buttons_at = ?1 WHERE buttons_open = 0",
+        [now],
+    )?;
+    Ok(())
+}
+
+/// 關掉網頁按鈕、讓還有效的鑰匙全部作廢，同一筆寫入。回作廢了幾把。
+fn web_off(conn: &mut Connection, now: Millis) -> Result<usize, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute(
+        "INSERT INTO web_state (id, buttons_open, buttons_at) VALUES (1, 0, ?1) \
+         ON CONFLICT (id) DO UPDATE SET buttons_open = 0, buttons_at = ?1 WHERE buttons_open = 1",
+        [now],
+    )?;
+    let gone = tx.execute(
+        "UPDATE pair_keys SET revoked_at = ?1 WHERE revoked_at IS NULL",
+        [now],
+    )?;
+    tx.commit()?;
+    Ok(gone)
+}
+
+/// 存一把鑰匙的指紋。「按鈕要開著」寫在同一句裡，不靠呼叫的一方先讀：關掉之後不能再多一把有效的鑰匙。
+fn add_key(conn: &Connection, now: Millis, sha: &str) -> Result<bool, StoreError> {
+    let added = conn.execute(
+        "INSERT INTO pair_keys (sha, at) SELECT ?1, ?2 \
+         WHERE EXISTS (SELECT 1 FROM web_state WHERE id = 1 AND buttons_open = 1)",
+        params![sha, now],
+    )?;
+    Ok(added == 1)
+}
+
+/// 一筆記帳寫完：改到那一列沒有、「在不在」翻面的話要通知什麼。
+struct Booked {
+    hit: bool,
+    flipped: Option<Changed>,
+}
+
+/// 寫一筆記帳，並看「在不在」有沒有翻面：前後各讀一次比。寫入只有這一條連線，中間沒有別人。
+fn ledger(conn: &Connection, now: Millis, act: &LedgerAct) -> Result<Booked, StoreError> {
+    let run = apply::sql_int(act.run)?;
+    // 兩欄一起比：同一毫秒裡借出又標成不在時，時間那欄看起來沒變。
+    type Seen = (Option<i64>, Option<Millis>);
+    let flip = || -> Result<Option<(Seen, i64)>, StoreError> {
+        Ok(conn
+            .query_row(
+                "SELECT r.present, r.present_changed_at, j.version FROM runs r JOIN jobs j ON j.id = r.job_id \
+                 WHERE r.job_id = ?1 AND r.run = ?2",
+                params![act.job, run],
+                |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)),
+            )
+            .optional()?)
+    };
+    let before = flip()?;
+    let hit = book(conn, now, act)?;
+    let after = flip()?;
+    let flipped = match (before, after) {
+        (Some((old, _)), Some((new, version))) if old != new => Some(job_changed(act.job, version)),
+        _ => None,
+    };
+    Ok(Booked { hit, flipped })
 }
 
 /// 記帳的三種寫入。都只改對得上而且還沒結束的那一列，不碰 `jobs`。
@@ -847,7 +947,7 @@ fn notify(
 ///   借出一律標成在：標成不在之後又借出，是重新借給一個工人，算又在了（續期不算，見下一條）。
 /// - 續期：原本標成在、期限卻已經過了（那段時間算不在）改成現在；其他不動，標成不在之後才到的續期不翻回在。
 /// - 不在：原本就是不在不動；期限早就過了改成期限（那時就已經算不在）；否則改成現在。
-fn ledger(conn: &Connection, now: Millis, act: &LedgerAct) -> Result<bool, StoreError> {
+fn book(conn: &Connection, now: Millis, act: &LedgerAct) -> Result<bool, StoreError> {
     let (job, run) = (act.job, apply::sql_int(act.run)?);
     let changed = match &act.write {
         Ledger::Lend {
@@ -909,7 +1009,7 @@ fn ledger_many(
     conn: &mut Connection,
     now: Millis,
     acts: &[LedgerAct],
-) -> Result<Vec<bool>, StoreError> {
+) -> Result<Vec<Booked>, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut changed = Vec::with_capacity(acts.len());
     for act in acts {

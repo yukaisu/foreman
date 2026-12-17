@@ -162,7 +162,17 @@ impl Drop for Running {
 
 fn run_args<'a>(db: &'a str, ledger: &'a str, tables: &'a str) -> Vec<&'a str> {
     vec![
-        "run", "--ledger", ledger, "--tables", tables, "--db", db, "--every", "100",
+        "run",
+        "--web-port",
+        "0",
+        "--ledger",
+        ledger,
+        "--tables",
+        tables,
+        "--db",
+        db,
+        "--every",
+        "100",
     ]
 }
 
@@ -274,7 +284,10 @@ fn demo_job_prints_only_busy_rounds_and_stops_after_the_round() {
 fn argument_errors_are_printed_together_and_exit_2() {
     let dir = temp_dir("args");
     // 參數那一層：少給 --ledger、--every 不是整數，兩個錯一起印，接著印用法。
-    let (code, _, err) = once(&dir, &["run", "--tables", "x", "--every", "abc"]);
+    let (code, _, err) = once(
+        &dir,
+        &["run", "--web-port", "0", "--tables", "x", "--every", "abc"],
+    );
     assert_eq!(code, bad_input(), "{err}");
     assert!(err.contains("要給 --ledger"), "{err}");
     assert!(err.contains("--every 要是 1～10000 的整數"), "{err}");
@@ -326,7 +339,7 @@ fn argument_errors_are_printed_together_and_exit_2() {
             "--claude-every 只有 --ai claude 用得到",
         ),
     ] {
-        let mut all = vec!["run", "--ledger", "l", "--tables", "t"];
+        let mut all = vec!["run", "--web-port", "0", "--ledger", "l", "--tables", "t"];
         all.extend(args.iter().copied());
         let (code, _, err) = once(&dir, &all);
         assert_eq!(code, bad_input(), "{all:?}：{err}");
@@ -338,6 +351,8 @@ fn argument_errors_are_printed_together_and_exit_2() {
         &dir,
         &[
             "run",
+            "--web-port",
+            "0",
             "--ledger",
             "l",
             "--tables",
@@ -354,6 +369,8 @@ fn argument_errors_are_printed_together_and_exit_2() {
         &dir,
         &[
             "run",
+            "--web-port",
+            "0",
             "--ledger",
             dir.join("no-such-dir/l").to_str().unwrap(),
             "--tables",
@@ -370,6 +387,8 @@ fn argument_errors_are_printed_together_and_exit_2() {
         &dir,
         &[
             "run",
+            "--web-port",
+            "0",
             "--ledger",
             "l",
             "--tables",
@@ -386,7 +405,10 @@ fn argument_errors_are_printed_together_and_exit_2() {
     assert!(err.contains("--ai-path-prepend 要是存在的資料夾"), "{err}");
     assert!(err.contains("資料檔還不在"), "{err}");
     // 不給 --db 用預設位置（HOME 底下），那裡也還沒有。
-    let (code, _, err) = once(&dir, &["run", "--ledger", "l", "--tables", "."]);
+    let (code, _, err) = once(
+        &dir,
+        &["run", "--web-port", "0", "--ledger", "l", "--tables", "."],
+    );
     assert_eq!(code, bad_input());
     assert!(
         err.contains(&format!(
@@ -408,6 +430,8 @@ fn someone_else_writing_exits_3() {
         &dir,
         &[
             "run",
+            "--web-port",
+            "0",
             "--ledger",
             dir.join("l").to_str().unwrap(),
             "--tables",
@@ -691,7 +715,7 @@ fn readme_walkthrough_runs_as_written() {
         .unwrap();
     assert!(out.status.success(), "{out:?}");
     let mut run: Vec<String> = commands[1].iter().map(fill).collect();
-    run.extend(["--every".to_string(), "100".to_string()]);
+    run.extend(["--every", "100", "--web-port", "0"].map(str::to_string));
     let mut c = cmd(&dir, &run.iter().map(String::as_str).collect::<Vec<_>>());
     c.current_dir(repo());
     let child = c
@@ -745,6 +769,7 @@ fn non_utf8_data_file_path_stops_before_making_folders() {
     let ledger = dir.join("ledger.txt");
     let mut child = cmd(&dir, &[])
         .arg("run")
+        .args(["--web-port", "0"])
         .arg("--ledger")
         .arg(&ledger)
         .arg("--tables")

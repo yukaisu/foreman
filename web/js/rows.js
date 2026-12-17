@@ -2,11 +2,11 @@
 // 會改東西的按鈕照 pressable 畫成能按或停用，按了經 act.js 的 press() 送出，結果字照 resultFor() 寫在那一列與那件的面板底部；
 // 只在畫面上動的（LOCAL_ONLY）照樣能按：〔看摘要〕打開右側面板、〔⋯〕在列下攤開、攤開收起。
 // 面板裡的按鈕也用這裡的 button()、checkbox()：rs.below 是原因框這類要畫在按鈕排下面的東西。
-import { h, fill, icon } from './dom.js';
+import { h, fill, icon, okLink } from './dom.js';
 import { kindOf, slotOf } from './board.js';
 import { isNew, LOCAL_ONLY, pressable } from './rules.js';
 import {
-  askedQuestion, childLine, clock, GLOBAL_WHY, headline, idleOf, KIND_LABEL, pickResult, prText, REVIEW_PICK, snoozeChoices, snoozeText, TRACKS, UNDECIDED_WHERE, waited, waitsText, whyText,
+  AGO, askedQuestion, childLine, clock, GLOBAL_WHY, headline, idleFrom, KIND_LABEL, pickResult, prText, REVIEW_PICK, snoozeChoices, snoozeText, TRACKS, UNDECIDED_WHERE, waitsText, whyText,
 } from './text.js';
 import { canPick, unpicked } from './week.js';
 import { confirmLabel, disarm, draft, isArmed, isPending, needsConfirm, press, reasonKey, resultFor, setDraft } from './act.js';
@@ -209,7 +209,17 @@ export function quizToggle(ctx, rs, job) {
 
 export function prBadge(job) {
   const p = prText(job.pr);
-  return p ? h('span', { class: `pr ${p.cls}`, title: p.title }, p.text) : null;
+  return p ? prTag(job, p, p.text) : null;
+}
+// PR 那段字：GitHub 的網址點了在新分頁開，其他網址（或沒給）照舊是純字。
+export function prTag(job, p, text) {
+  const attrs = { class: `pr ${p.cls}`, title: p.title };
+  return okLink(job.pr?.url) ? h('a', { ...attrs, href: job.pr.url }, text) : h('span', attrs, text);
+}
+// 跟著時間走的字：「等了 3 小時」「40 分鐘沒動」。算不出來回 null（不畫那一格）。
+function agoTag(kind, from, now) {
+  const text = AGO[kind](from, now);
+  return text === null ? null : h('span', { class: 'n', 'data-ago': from, 'data-ago-kind': kind }, text);
 }
 
 // 授權膠囊：滑過說它是你哪時勾的、會怎樣（勾選框名稱照畫面上的〔計畫審過就直接做〕〔檢查過了就自己合〕）。
@@ -262,11 +272,11 @@ export function sentence(job, slot, ctx) {
 // 第一行右側：等了多久／多久沒動、授權、PR 號、〔⋯〕。
 function rightSide(job, slot, ctx, rs) {
   const bits = [];
-  if (slot === 'you' || slot === 'snoozed') bits.push(waited(job.you?.since, ctx.now));
+  if (slot === 'you' || slot === 'snoozed') bits.push(agoTag('waited', job.you?.since, ctx.now));
   else if (job.state === 'ai_gone') bits.push(h('span', { class: 'red' }, 'AI 沒在跑'));
   else if (slot === 'working' || slot === 'not_started') {
     bits.push(...grantPills(job));
-    if (slot === 'working') bits.push(idleOf(job.ai, ctx.now));
+    if (slot === 'working') bits.push(agoTag('idle', idleFrom(job.ai), ctx.now));
     if (job.approved_waiting_start === true) bits.push('等你按開始');
   }
   const moreKey = `more:${job.id}`;
@@ -468,7 +478,7 @@ function childRow(job, ctx, root) {
   const slot = slotOf(job);
   const right = [];
   if (job.state === 'ai_gone') right.push(h('span', { class: 'red' }, 'AI 沒在跑'));
-  else if (slot === 'working') right.push(idleOf(job.ai, ctx.now));
+  else if (slot === 'working') right.push(agoTag('idle', idleFrom(job.ai), ctx.now));
   const say = slot === 'finished'
     ? (job.delivered ? `做出了：${job.delivered}` : job.intended ? `原本想做：${job.intended}` : '')
     : sentence(job, slot, ctx);
@@ -498,7 +508,7 @@ export function revisionRow(rev, ctx) {
       h('div', { class: 'l1' },
         h('span', { class: 'kind' }, KIND_LABEL.revision),
         h('span', { class: 'hd' }, `步驟表換新版：${n} 件做到一半的工作要換過去`),
-        h('span', { class: 'right' }, h('span', { class: 'n' }, waited(rev.since, ctx.now)))),
+        h('span', { class: 'right' }, agoTag('waited', rev.since, ctx.now))),
       h('div', { class: 'l2' }, h('span', { class: 'tx' }, `${typeof rev.summary === 'string' && rev.summary.trim() ? `${rev.summary.trim().replace(/。$/, '')}。` : ''}你按之前，這 ${n} 件照舊版繼續走。`)),
       h('div', { class: 'acts' }, button(ctx, rs, null, 'B10', '看摘要', { always: true, onClick: () => ctx.openRev(rev) }), rs.res)));
 }

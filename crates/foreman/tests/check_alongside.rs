@@ -95,6 +95,8 @@ impl Scene {
             .cmd()
             .args([
                 "run",
+                "--web-port",
+                "0",
                 "--ai",
                 "claude",
                 "--every",

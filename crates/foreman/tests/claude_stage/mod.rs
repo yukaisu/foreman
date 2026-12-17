@@ -145,7 +145,16 @@ impl Stage {
         let out = std::fs::File::create(self.dir.join("run.out")).unwrap();
         let err = std::fs::File::create(self.dir.join("run.err")).unwrap();
         Command::new(env!("CARGO_BIN_EXE_foreman"))
-            .args(["run", "--ai", "claude", "--every", "200", "--ledger"])
+            .args([
+                "run",
+                "--web-port",
+                "0",
+                "--ai",
+                "claude",
+                "--every",
+                "200",
+                "--ledger",
+            ])
             .arg(self.dir.join("outside.log"))
             .arg("--tables")
             .arg(self.dir.join("tables"))
