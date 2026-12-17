@@ -137,6 +137,52 @@ pub fn parent_of(control: &Path, commit: &str) -> Result<Option<String>, String>
     Ok((out.code == 0).then(|| out.line()))
 }
 
+/// 工作分支從跟主分支分岔那點起改了哪些路徑（相對於 repo；跟 `changed_lines` 同一個起點，刪掉、改名的兩邊都算）。
+pub fn changed_paths(control: &Path, main: &str) -> Result<Vec<String>, String> {
+    let out = Git::local(control)
+        .args(["diff", "--name-only", "-z", "--no-renames"])
+        .arg(format!("origin/{main}...HEAD"))
+        .run()?;
+    Ok(out.nul_split().iter().map(|p| lossy(p)).collect())
+}
+
+/// 某一版裡某個檔的內容；那一版沒有這個檔回 `None`。
+pub fn file_at(control: &Path, rev: &str, path: &str) -> Result<Option<Vec<u8>>, String> {
+    let spec = format!("{rev}:{path}");
+    let kind = Git::local(control)
+        .args(["cat-file", "-t", "--end-of-options"])
+        .arg(&spec)
+        .output()?;
+    if kind.code != 0 || kind.line() != "blob" {
+        return Ok(None);
+    }
+    let out = Git::local(control)
+        .args(["cat-file", "blob", "--end-of-options"])
+        .arg(&spec)
+        .run()?;
+    Ok(Some(out.stdout))
+}
+
+/// 已追蹤的檔裡跟 HEAD 不一樣的（沒追蹤的不看）；一樣回空的。
+pub fn tracked_changes(control: &Path) -> Result<Vec<String>, String> {
+    let out = Git::local(control)
+        .args(["status", "--porcelain", "-z", "--untracked-files=no"])
+        .run()?;
+    Ok(out
+        .nul_split()
+        .iter()
+        .map(|row| lossy(row.get(3..).unwrap_or_default()))
+        .collect())
+}
+
+/// 已追蹤的檔還原成 HEAD（沒追蹤的、被忽略的留著，編譯結果不重來）。
+pub fn reset_tracked(control: &Path) -> Result<(), String> {
+    Git::local(control)
+        .args(["reset", "-q", "--hard"])
+        .run()
+        .map(|_| ())
+}
+
 /// 控制程式那份現在切在哪條分支；沒切在分支上回 `None`。
 pub fn branch(control: &Path) -> Result<Option<String>, String> {
     let out = Git::local(control)

@@ -132,6 +132,8 @@ impl Site {
             script: None,
             checks: Vec::new(),
             only: Vec::new(),
+            pick: Vec::new(),
+            flaky_before: Vec::new(),
             // 2026-12-17 中午（台北時間）：分支名是 foreman/1217-<工作>。
             started_at: 1_797_480_000_000,
             deadline: None,
@@ -150,6 +152,7 @@ impl Site {
                 staging: None,
                 github: None,
             }),
+            dir: None,
         }
     }
 

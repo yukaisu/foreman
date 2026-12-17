@@ -848,6 +848,76 @@ fn s_broken_stops_and_retry_keeps_entry() {
     );
 }
 
+/// 停在程式格子沒做完時「送回去修」：退回那格表裡寫的退回那格、帶那句話、不加退回次數，歷史記成一般的退回。
+/// 那格沒寫退回到哪、AI 格子沒做完、停在不過，都不收。
+fn s_send_back() {
+    let prog_back = "[[step]]\nid = \"p\"\nkind = \"program\"\naction = \"fake-external\"\non_fail = { back_to = \"a\", max = 2 }\n";
+    let mut w = W::of(&format!("{}{prog_back}", ai("a")));
+    w.start();
+    w.through(&["a"]);
+    w.go("p");
+    w.broke("同一個測試第二次不穩");
+    let run = w.run();
+    w.ok(Event::SendBack {
+        run,
+        note: "把去背_同時十張修穩".into(),
+    });
+    assert_eq!(w.job.status, Status::Ready { step: 0 });
+    assert_eq!(
+        w.notes.last(),
+        Some(&Note::Rejected {
+            step: 1,
+            to: Some(0),
+            note: "把去背_同時十張修穩".into()
+        })
+    );
+    assert!(
+        w.job
+            .feedback
+            .iter()
+            .any(|f| f.from == 1 && f.by_you && f.reason == "把去背_同時十張修穩"),
+        "那句話帶給 AI"
+    );
+    assert_eq!(w.job.backs.get(&1), None, "送回去修不算退回次數");
+
+    // 那格沒寫退回到哪：不收。
+    let mut w = W::of(&format!("{}{}", ai("a"), prog("p", &[])));
+    w.start();
+    w.through(&["a"]);
+    w.go("p");
+    w.broke("x");
+    let run = w.run();
+    assert_eq!(
+        w.no(Event::SendBack {
+            run,
+            note: "x".into()
+        }),
+        Refusal::NotNow
+    );
+
+    // AI 格子沒做完：不收。
+    let mut w = reach("等你:沒做完");
+    let run = w.run();
+    assert_eq!(
+        w.no(Event::SendBack {
+            run,
+            note: "x".into()
+        }),
+        Refusal::NotNow
+    );
+
+    // 停在不過（退回次數用完）：不收，那種按再試。
+    let mut w = reach("等你:不過");
+    let run = w.run();
+    assert_eq!(
+        w.no(Event::SendBack {
+            run,
+            note: "x".into()
+        }),
+        Refusal::NotNow
+    );
+}
+
 fn s_halt_then_start_reruns_same_entry() {
     let mut w = W::of(&format!("{}{}", ai("a"), ai("b")));
     w.start();
@@ -1507,6 +1577,7 @@ const SCENARIOS: &[(&str, fn())] = &[
         "沒做完：叫停、再試換編號不換 entry",
         s_broken_stops_and_retry_keeps_entry,
     ),
+    ("送回去修：退回表裡寫的那格、不算次數", s_send_back),
     (
         "被停掉：叫停、開始從同一格重做不換 entry",
         s_halt_then_start_reruns_same_entry,

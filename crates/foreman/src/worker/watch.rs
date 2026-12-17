@@ -75,14 +75,14 @@ use super::talks::talks_path;
 use crate::engine::program::check_words::words_in;
 use crate::engine::program::github;
 use crate::engine::program::message::{
-    self as program_message, OrderGithub, OrderPr, OrderScript, OrderWorkspace, ProgramFinish,
-    ProgramOrder, ProgramOutcome,
+    self as program_message, CheckPlace, FlakyBefore, OrderGithub, OrderPick, OrderPr, OrderScript,
+    OrderWorkspace, ProgramFinish, ProgramOrder, ProgramOutcome,
 };
 use crate::engine::program::workspace::collect::CHANGED_LINES;
 use crate::engine::program::workspace::{CLEANUP, NEEDS_WORKSPACE};
 use crate::engine::{self, Dispatch, Hand};
 use crate::store::read::Reader;
-use crate::store::said::{Gave, Handed, Said, checks_words_of};
+use crate::store::said::{CheckSaid, Gave, Handed, Said, checks_words_of};
 use crate::store::writer::Handle;
 use crate::store::{
     AccountWrite, Act, Actor, JobId, JobRow, Ledger, LedgerAct, Millis, PrSaid, ProcId, Project,
@@ -96,7 +96,7 @@ use foreman_core::criteria::{Check, Judged, Report as AiReport};
 use foreman_core::decide::{Event, Refusal, Status};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
 use foreman_core::said::{MOCKUP, lines_for};
-use foreman_core::table::{Body, Table, Value};
+use foreman_core::table::{Body, RUN_CHECKS, Table, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -1014,6 +1014,13 @@ impl<V: Services> Watcher<V> {
             style,
             risk,
             mockup: self.latest_mockup(job)?,
+            checks: if gives.iter().any(|g| g == "review") {
+                (self.reader.latest_checks(job))
+                    .map_err(|e| NoOrder::Later(e.to_string()))?
+                    .map(|c| checks_brief(&c))
+            } else {
+                None
+            },
         };
         let staging = (self.staging_root(job)?).map(|root| outputs::staging_dir(&root, job, run));
         Ok(Order {
@@ -1180,6 +1187,7 @@ impl<V: Services> Watcher<V> {
             action,
             script,
             sets,
+            pick,
             timeout_min,
             ..
         } = &s.body
@@ -1233,6 +1241,16 @@ impl<V: Services> Watcher<V> {
         } else {
             None
         };
+        // 之前不穩過的：每次現讀資料檔（正本是 checks 表），不另存一份。
+        let flaky_before = if action == RUN_CHECKS {
+            (self.reader.flaky_seen(job))
+                .map_err(|e| NoOrder::Later(e.to_string()))?
+                .into_iter()
+                .map(|(name, first_red)| FlakyBefore { name, first_red })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let started_at = opened_at.unwrap_or(now);
         // 時限跟巡查判逾時同一個數（步驟表 `timeout_min`，沒寫用 `DEFAULT_PROGRAM_MIN`）：背景程式自己看得到還剩多久，
         // 回錯重試時趕在巡查判逾時之前停下回報。
@@ -1246,8 +1264,15 @@ impl<V: Services> Watcher<V> {
             key: format!("{job}:{}:{entry}", s.id),
             action: action.clone(),
             script,
-            checks: Vec::new(),
+            checks: Vec::new(), // 跑哪幾種由背景程式照 pick 自己算（要看 git），控制程式不填
             only: Vec::new(),
+            pick: (pick.iter())
+                .map(|p| OrderPick {
+                    paths: p.paths.clone(),
+                    run: p.run.clone(),
+                })
+                .collect(),
+            flaky_before,
             started_at,
             deadline: Some(started_at + minutes * 60_000),
             sets: sets.clone(),
@@ -1255,6 +1280,7 @@ impl<V: Services> Watcher<V> {
                 u64::try_from(self.config.beat_every.as_millis()).unwrap_or(u64::MAX),
             ),
             workspace,
+            dir: None,
         })
     }
 
@@ -1767,9 +1793,14 @@ impl<V: Services> Watcher<V> {
             Ok(None) => match program_message::read_finish(dir) {
                 Ok(None) => return None,
                 Ok(Some(finish)) => {
+                    // 檢查結果跟「過／不過／停下」同一筆寫進資料檔。執行編號對不上（program_event 判沒做完）不帶，不寫別次的結果。
+                    let said = (finish.run == run)
+                        .then(|| checks_said(&finish))
+                        .flatten()
+                        .map(Said::Checks);
                     let (event, said_pr) = program_event(run, finish);
                     pr = said_pr;
-                    (event, None, None)
+                    (event, said, None)
                 }
                 Err(e @ ReadError::Bad { .. }) => {
                     let reason = format!("結果讀不懂：{e}");
@@ -2350,6 +2381,37 @@ pub fn event_of(run: u64, finish: Finish, order: Option<&Order>) -> (Event, Opti
         Outcome::QuotaHit => Event::QuotaHit { run },
     };
     (event, said)
+}
+
+/// 交審查的格子題目裡「最近一次檢查」那一節（`job show` 那幾行，時間不寫「幾分鐘前」：題目要跟時間無關）。
+fn checks_brief(c: &crate::store::snap::CheckRow) -> String {
+    let mut lines = crate::cmd_job::text::checks_lines(c, c.at);
+    if let Some(first) = lines.first_mut() {
+        *first = first.replacen("，剛剛", "", 1);
+    }
+    lines.push(
+        "跳過的測試沒有真的跑，等於沒檢查到；跳過比上一次多時，看是不是為了過關把測試標成跳過。"
+            .to_string(),
+    );
+    lines.join("\n")
+}
+
+/// 背景程式格子的結果帶的檢查回報，換成要存的那一列；沒帶回報是 `None`。
+fn checks_said(finish: &ProgramFinish) -> Option<CheckSaid> {
+    let report = finish.report.as_ref()?;
+    let facts = finish.checks.as_ref();
+    Some(CheckSaid {
+        place: facts.map_or(CheckPlace::Local, |f| f.place).as_str(),
+        total: report.total,
+        red: report.red.clone(),
+        skipped: report.skipped.clone(),
+        flaky: facts.map(|f| f.flaky.clone()).unwrap_or_default(),
+        first_red: facts.and_then(|f| f.first_red.clone()),
+        head: facts.map(|f| f.head.clone()),
+        full: facts.map(|f| f.full),
+        script_changed: facts.map(|f| f.script_changed),
+        outcome: facts.map(|f| f.outcome.clone()),
+    })
 }
 
 /// 背景程式格子的結果換成要送的事，與跟它同一筆寫的 PR（GitHub 那幾格才有）。檔裡寫的執行編號跟資料夾對不上：算沒做完。

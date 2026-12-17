@@ -117,18 +117,14 @@ fn valid_examples_list_every_step_in_order_and_exit_0() {
     }
 }
 
+/// 範例表用到的動作現在都有程式（跑檢查、GitHub 那幾格都接上了），查表不再多印「提醒：」那行。
+/// 名單上只有名字的動作（`ready` 是 false）會列成提醒、不算錯：現在名單裡沒有這種動作，加了再在這裡補一例。
 #[test]
-fn actions_without_a_program_yet_are_a_reminder_not_a_failure() {
+fn every_action_of_the_example_has_a_program_so_there_is_no_reminder() {
     let path = examples().join("code-change.toml");
     let (code, out, _) = foreman(&["table", "check", path.to_str().unwrap()]);
     assert_eq!(code, Some(0), "{out}");
-    let reminder = out.lines().last().unwrap();
-    assert!(
-        reminder.starts_with("提醒：")
-            && reminder.contains("run-checks")
-            && !reminder.contains("open-pr"),
-        "{out}"
-    );
+    assert!(!out.contains("提醒："), "{out}");
 }
 
 #[test]
