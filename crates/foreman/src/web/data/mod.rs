@@ -9,6 +9,7 @@
 //! - 「要不要你出手」只用讀工作時算好的 `Readable.you`，這裡只換成網頁的寫法。
 //! - 一件工作附帶的資料壞了（例如摘要那句存成數字）只空那一格，工作照常顯示，整包的 `health` 多一則
 //!   寫哪一件哪一格；使用者選的，理由是一句摘要壞了不該讓整件停擺。
+//! - 停在先看那關的改版工作只出改版報告（`revisions`），不列進 `jobs`（`upgrade.rs`）。
 //! - 還沒接上的那九欄整欄不放（見格式說明「可以整欄不給的」），不給空值：空值會被畫成「真的沒有」。
 
 mod extra;
@@ -16,6 +17,7 @@ pub(crate) mod files;
 mod job;
 mod panel;
 mod sort;
+mod upgrade;
 
 pub use extra::LABELS;
 pub use files::mockup_dir;
@@ -48,7 +50,15 @@ pub fn home(reader: &Reader, now: Millis) -> Result<Value, StoreError> {
 /// `gate` 是看工人的那一塊最近一輪算的起 AI 前那幾關：每件的 `ai.blocked` 與沒設擋的那則 `health` 從它現算，不存。
 pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, StoreError> {
     reader.one_read(|s| {
-        let reads = s.jobs()?;
+        let all = s.jobs()?;
+        // 停在先看那關的改版工作只出改版報告，`jobs` 不再列那件（同一件事不出現兩次）。
+        let looking = upgrade::looking(s, &all)?;
+        let revisions = upgrade::revisions(s, &looking)?;
+        let hidden: Vec<JobId> = looking.iter().map(|(r, _)| r.row.id).collect();
+        let reads: Vec<Read> = all
+            .into_iter()
+            .filter(|r| !hidden.contains(&job::id_of(r)))
+            .collect();
         let (jobs, bad) = jobs(s, &reads, now, gate)?;
         let (mut health, mut upgrade_raw) = (Vec::new(), None::<String>);
         for a in s.alerts()? {
@@ -91,8 +101,9 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
             "mode": "normal",
             "last_seen_all_at": s.seen_all_at()?,
             "buttons": {},
-            "revisions": [],
+            "revisions": revisions,
             "jobs": jobs,
+            "reports": upgrade::reports(s, now)?,
             "upgrade_raw": upgrade_raw,
             "health": health,
             "accounts": accounts,
@@ -155,8 +166,16 @@ pub fn one_job(
 pub fn panel(reader: &Reader, ask: Ask, now: Millis) -> Result<Value, Miss> {
     let id = match ask {
         Ask::Job(id) => id,
+        Ask::Revision(id) => {
+            let panel = reader.one_read(|s| upgrade::revision_panel(s, id, now))??;
+            return Ok(json!({"format": FORMAT, "ok": true, "revision_panel": panel}));
+        }
+        Ask::Report(id) => {
+            let panel = reader.one_read(|s| upgrade::report_panel(s, id))??;
+            return Ok(json!({"format": FORMAT, "ok": true, "report_panel": panel}));
+        }
         // 不寫 `_`：多一種面板時這裡編不過，逼著想清楚這一關給不給。
-        Ask::Revision(_) | Ask::Report(_) | Ask::Digest(_) | Ask::Standup(_) => {
+        Ask::Digest(_) | Ask::Standup(_) => {
             return Err(Miss::NotFound("這一關還沒接上".to_string()));
         }
     };

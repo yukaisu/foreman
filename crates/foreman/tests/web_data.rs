@@ -484,7 +484,6 @@ fn what_is_not_wired_yet_stays_out() {
         "standup",
         "notes",
         "checks",
-        "reports",
         "digest",
         "quizzes",
         "courses",
@@ -492,6 +491,8 @@ fn what_is_not_wired_yet_stays_out() {
     ] {
         assert!(h.get(k).is_none(), "{k} 還沒接上，要整欄不給");
     }
+    // 回報接上了（第 4 關只有改版做完的系統通知）：沒有就是空陣列，不是整欄不給。
+    assert_eq!(h["reports"], serde_json::json!([]));
     // 每件的按鈕由按鈕處理表算（逐顆按的在 tests/web_press_table.rs）；這裡只守格式說明規定一定要畫的：
     // 兩種「其他」、讀不出來、失敗了都有〔放棄〕，讀不出來的沒有〔看摘要〕。
     for j in h["jobs"].as_array().unwrap() {

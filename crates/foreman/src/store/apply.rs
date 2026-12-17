@@ -2148,8 +2148,7 @@ pub(super) fn pick_upgrade(conn: &mut Connection, act: &PickAct) -> Result<Appli
     })
 }
 
-/// 改版表裡「先看 AI 怎麼判」那關的格子名（`tables/upgrade.toml`）。
-pub const LOOK: &str = "look";
+use super::UPGRADE_LOOK as LOOK;
 
 /// 選做法、留在舊版共用的前三步：讀改版工作、比修改次數（不同回 `Stale`）→ 是改版工作 → 停在「先看 AI 怎麼判」
 /// 那關。不過回 `UpgradeRefused`（`job` 是那件舊工作，`doing` 是「選」「留」，寫進原因）。回改版工作那列與它的狀態。

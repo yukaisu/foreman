@@ -7,7 +7,7 @@
 use super::read::{RUN_COLUMNS, Reader, ids_json, run_row};
 use super::risk::{self, RiskSet};
 use super::said::{LineRow, TextRow};
-use super::{HistoryRow, JobId, Millis, Read, RunRow, StoreError};
+use super::{HistoryRow, ItemRow, JobId, Millis, Read, ReportRow, RunRow, StoreError, UpgradeRow};
 use foreman_core::snapshot::Frozen;
 use rusqlite::{OptionalExtension, Row};
 use std::collections::BTreeMap;
@@ -218,6 +218,41 @@ impl<'a> Snap<'a> {
 
     pub fn frozen(&self, fingerprint: &str) -> Result<Frozen, StoreError> {
         self.reader.frozen(fingerprint)
+    }
+
+    /// 這張表第 `version` 版的指紋；沒登記是 `None`。
+    pub fn fingerprint_of(&self, name: &str, version: i64) -> Result<Option<String>, StoreError> {
+        self.reader.fingerprint_of(name, version)
+    }
+
+    /// 全部改版工作，照編號排。
+    pub fn upgrades(&self) -> Result<Vec<UpgradeRow>, StoreError> {
+        self.reader.upgrades()
+    }
+
+    /// 一件改版工作；不是改版工作回 `None`。
+    pub fn upgrade(&self, job: JobId) -> Result<Option<UpgradeRow>, StoreError> {
+        self.reader.upgrade(job)
+    }
+
+    /// 改版工作列出的每件，照工作編號排。
+    pub fn upgrade_items(&self, job: JobId) -> Result<Vec<ItemRow>, StoreError> {
+        self.reader.upgrade_items(job)
+    }
+
+    /// 改版工作裡拿不準、還沒選做法的件數（規則見 `read::undecided`）。
+    pub fn undecided(&self, job: JobId) -> Result<i64, StoreError> {
+        self.reader.undecided(job)
+    }
+
+    /// 回報：`since` 之後寫的，加上更早但還沒看的，新的在前。
+    pub fn reports(&self, since: Millis) -> Result<Vec<ReportRow>, StoreError> {
+        self.reader.reports(since)
+    }
+
+    /// 一則回報；沒有回 `None`。
+    pub fn report(&self, id: i64) -> Result<Option<ReportRow>, StoreError> {
+        self.reader.report(id)
     }
 
     /// 一件工作每種能給人看的文字最後一份。

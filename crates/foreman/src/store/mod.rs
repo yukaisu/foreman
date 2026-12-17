@@ -321,6 +321,8 @@ pub struct Published {
 
 /// 改版用的步驟表的表名：發布過它，發布別張表的現行版才會開改版工作；它自己發布新版不開。
 pub const UPGRADE_TABLE: &str = "upgrade";
+/// 改版用的表裡「先看 AI 怎麼判」那關的格子名（`tables/upgrade.toml`）。停在這關時，網頁出改版報告、收那三顆按鈕。
+pub const UPGRADE_LOOK: &str = "look";
 
 /// 發布之後有沒有開改版工作。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
