@@ -10,16 +10,19 @@
 mod store_common;
 mod web_store;
 
+use foreman::store::{AccountWrite, StopAccount, Usage};
 use foreman::store::{Actor, Edit, EditAct, JobId, Millis, Words};
 use foreman::web::data::{self, mockup_dir};
 use foreman::web::source::{Ask, FileKind, Miss};
+use foreman::worker::gate::{Blocked, Gate, NO_AGE_GATE_HEALTH, Why};
 use foreman_core::criteria::Report;
 use foreman_core::decide::Event;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 use store_common::{NOW, new_job, walk_job};
-use web_store::{World, ago};
+use web_store::{FLOW, World, ago};
 
 fn home(w: &World) -> Value {
     data::home(&w.reader, NOW).unwrap()
@@ -836,4 +839,104 @@ fn thousand_jobs_home() {
     assert_eq!(h["health"], json!([]));
     println!("1,000 件組一整包：{ms:.0} 毫秒");
     assert!(ms < 1_000.0, "超過 1 秒：{ms:.0} 毫秒");
+}
+
+/// 起 AI 前那幾關沒過（看工人的那一塊每輪算的 `Gate`）：還沒交給工人的那件 `ai.blocked` 照它給、照樣算在做；
+/// 已經交給工人的不給（巡查一輪才換一次，中間起了工人就不算被擋）；沒設 7 天那道擋時頁頂多一則補法；
+/// 各帳號用量與停用照資料檔給。全都過的時候三樣都沒有。
+#[test]
+fn blocked_and_quota_come_from_the_gate() {
+    let mut w = World::empty("web-data-gate");
+    let waiting = w.open("waiting", "等額度", FLOW, true);
+    let lent = w.open("lent", "已經在跑", FLOW, true);
+    w.lend(lent);
+    let until = NOW + 3_600_000;
+    let alert = "帳號 main 的 5 小時額度用完，13:00 重算後自己接著跑";
+    w.h.account(AccountWrite::Seen {
+        account: "main".to_string(),
+        at: ago(5),
+        usage: vec![
+            Usage {
+                span: "five_hour".to_string(),
+                used: 100,
+                resets_at: Some(until),
+            },
+            Usage {
+                span: "seven_day".to_string(),
+                used: 41,
+                resets_at: None,
+            },
+        ],
+        stop: Some(StopAccount {
+            until: Some(until),
+            raw: "{\"status\":\"rejected\"}".to_string(),
+            alert: alert.to_string(),
+        }),
+    })
+    .unwrap();
+    let row = "帳號 main 的額度用完了，13:00 重算後自己接著做，不用你按";
+    let blocked = |raw: &str| Blocked {
+        why: Why::Quota,
+        until: Some(until),
+        raw: raw.to_string(),
+    };
+    let gate = Gate::without_age_gate(ago(9));
+    gate.publish(BTreeMap::from([
+        (waiting, blocked(row)),
+        (lent, blocked("舊的")),
+    ]));
+
+    let home = data::home_gated(&w.reader, NOW, &gate).unwrap();
+    let j = job(&home, waiting);
+    assert_eq!(
+        j["ai"]["blocked"],
+        json!({"why": "quota", "until": until, "raw": row})
+    );
+    assert_eq!(j["state"], "working", "被擋的不能畫成 AI 不見了");
+    assert_eq!(job(&home, lent)["ai"]["blocked"], Value::Null);
+    let health = home["health"].as_array().unwrap();
+    assert!(
+        health.contains(&json!({"raw": alert, "since": ago(5)})),
+        "{health:?}"
+    );
+    assert!(
+        health.contains(&json!({"raw": NO_AGE_GATE_HEALTH, "since": ago(9)})),
+        "{health:?}"
+    );
+    assert_eq!(
+        home["accounts"],
+        json!([{
+            "account": "main",
+            "stopped": {"since": ago(5), "until": until, "raw": "{\"status\":\"rejected\"}"},
+            "usage": [
+                {"span": "five_hour", "used": 100, "resets_at": until},
+                {"span": "seven_day", "used": 41, "resets_at": null},
+            ],
+            "read_at": ago(5),
+        }])
+    );
+
+    let clear = data::home_gated(&w.reader, NOW, &Gate::new(true)).unwrap();
+    assert_eq!(job(&clear, waiting)["ai"]["blocked"], Value::Null);
+    let health = clear["health"].as_array().unwrap();
+    assert!(
+        !health.iter().any(|h| h["raw"] == NO_AGE_GATE_HEALTH),
+        "{health:?}"
+    );
+}
+
+/// 被擋的原因變了才跟網頁說一聲（它不寫資料檔，沒有寫入的通知）；一樣的不說。
+#[test]
+fn gate_tells_the_page_only_when_blocked_changes() {
+    let gate = Gate::new(true);
+    let rx = gate.subscribe();
+    let b = Blocked {
+        why: Why::NoAgeGate,
+        until: None,
+        raw: "少了".to_string(),
+    };
+    gate.publish(BTreeMap::from([(1, b.clone())]));
+    gate.publish(BTreeMap::from([(1, b)]));
+    gate.publish(BTreeMap::new());
+    assert_eq!(rx.try_iter().count(), 2);
 }

@@ -6,7 +6,7 @@ import { CHECK_KIND, GLOBAL_WHY, KIND_LABEL, NOTE_SOURCE, PR_STATES, REVIEW_PICK
 import { KIND_ORDER, PLACES, STATE_GROUP } from '../js/board.js';
 import { LOCAL_ONLY } from '../js/rules.js';
 import { ACTIONS, REPAIRED_TEXT, TWICE } from '../js/act.js';
-import { PAIR_FAIL, REFUSED, UNPAIRED_TEXT } from '../js/text.js';
+import { BLOCKED_LABEL, PAIR_FAIL, REFUSED, UNPAIRED_TEXT } from '../js/text.js';
 import { SUMMARY_KEYS } from '../js/views.js';
 import { headline, NO_ASKS, OTHER_LABEL } from '../js/text.js';
 import { DEPTH, DEPTH_DEFAULT, JUST_STARTED, KNOW, KNOW_DEFAULT } from '../js/rows.js';
@@ -197,4 +197,10 @@ test('白話句：other 兩種、asks 與 doing 是 null 時那句，跟格式�
   assert.ok(asks.includes(`null 時畫面寫「${NO_ASKS}」`), `格式說明 asks 那格是「${asks}」`);
   assert.equal(headline({ id: 1, state: 'needs_you', you: { kind: 'approve_plan', asks: null } }), NO_ASKS);
   assert.ok(doc.includes(`null 時畫面寫「${JUST_STARTED}」`), '格式說明 doing 那句對不上');
+});
+
+test('沒叫 AI 的原因代號跟格式說明「`blocked` 是為什麼現在沒去叫 AI」那句一樣', () => {
+  const codes = codesIn('`blocked` 是為什麼現在沒去叫 AI', '`why` 是');
+  assert.equal(codes.length, 4, codes.join());
+  assert.deepEqual(Object.keys(BLOCKED_LABEL).sort(), codes.sort());
 });

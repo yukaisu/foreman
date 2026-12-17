@@ -7,7 +7,8 @@ import { readFile } from 'node:fs/promises';
 import {
   pairText,
   ago, askedQuestion, chatHint, childLine, clock, dayLabel, goalDone, headline, idle, idleFrom, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
-  reviewSentence, snoozeChoices, snoozeText, standupHead, sysLines, unpickedNote, waited, waitsText, weekRange, whyText, quizDoneText
+  reviewSentence, snoozeChoices, snoozeText, standupHead, sysLines, unpickedNote, waited, waitsText, weekRange, whyText, quizDoneText,
+  blockedLabel, resetLabel, spanLabel, whenLabel
 } from '../js/text.js';
 
 const TZ = 'Asia/Taipei';
@@ -327,4 +328,22 @@ test('現在能選哪一題：第一題在等 10 秒就輪到下一題，標題�
   assert.match(chatHint(job([88])), /還沒選/);
   assert.match(chatHint(job([88, 89])), /送出後一起帶給它/);
   assert.match(chatHint({ you: null }), /重新開始/);
+});
+
+// 額度那塊與被擋那列的字：同一天只寫時刻、別天加日期；沒見過的原因代號照「沒起 AI」寫，段名不認得照原值。
+test('額度：幾點重算、停到幾點、標籤字', () => {
+  const tz = 'Asia/Taipei';
+  const now = Date.UTC(2026, 11, 9, 3, 0); // 12/9（三）11:00 台北
+  assert.equal(whenLabel(Date.UTC(2026, 11, 9, 5, 0), now, tz), '13:00');
+  assert.equal(whenLabel(Date.UTC(2026, 11, 12, 5, 0), now, tz), '12/12（六）13:00');
+  assert.equal(whenLabel('x', now, tz), '時間不明');
+  assert.equal(resetLabel(Date.UTC(2026, 11, 9, 5, 0), now, tz), '13:00');
+  assert.equal(resetLabel(Date.UTC(2026, 11, 12, 5, 0), now, tz), '12/12（六）');
+  assert.equal(blockedLabel('quota'), '等額度');
+  assert.equal(blockedLabel('quota_unknown'), '等額度');
+  assert.equal(blockedLabel('no_age_gate'), '沒起 AI');
+  assert.equal(blockedLabel('constructor'), '沒起 AI');
+  assert.equal(spanLabel('five_hour'), '5 小時');
+  assert.equal(spanLabel('seven_day'), '7 天');
+  assert.equal(spanLabel('seven_day_opus'), 'seven_day_opus');
 });

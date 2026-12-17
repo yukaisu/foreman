@@ -13,10 +13,11 @@
 //! 程式格子不擋：它不叫 AI。
 
 use crate::store::read::Reader;
-use crate::store::{JobId, Millis, StopAccount, StoreError, Usage};
+use crate::store::{Changed, JobId, Millis, StopAccount, StoreError, Usage};
 use crate::taipei;
 use crate::worker::message::Quota;
 use std::collections::BTreeMap;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -61,15 +62,19 @@ pub const NO_AGE_GATE_ROW: &str =
 pub const NO_AGE_GATE_HEALTH: &str = "少了「新版套件滿 7 天才准裝」那道保護，AI 一支都不起。補法：啟動時加 --ai-path-prepend <放那道擋的資料夾>";
 
 /// 巡查與網頁共用的那一份：7 天那道擋有沒有給、最近一輪每件被擋的工作。複本共用同一份（`Arc`）。
-/// 巡查每輪結尾換成這一輪的（`publish`），跟上一輪不一樣時 `version` 加一，網頁看到變了就重送首頁。
+/// 巡查每輪結尾換成這一輪的（`publish`），跟上一輪不一樣時 `version` 加一、跟訂閱的說一聲（`subscribe`）：
+/// 被擋的原因不寫進資料檔，沒有寫入就不會有通知，網頁要靠這一聲才知道要重拿首頁。
 #[derive(Debug, Clone)]
 pub struct Gate(Arc<Mutex<Shared>>);
 
 #[derive(Debug, Default)]
 struct Shared {
     age_gate: bool,
+    /// 沒給 7 天那道擋時，控制程式從幾點開始這樣跑（頁頂提醒的「從什麼時候開始」）。
+    since: Option<Millis>,
     blocked: BTreeMap<JobId, Blocked>,
     version: u64,
+    subscribers: Vec<Sender<Changed>>,
 }
 
 impl Gate {
@@ -81,8 +86,28 @@ impl Gate {
         })))
     }
 
+    /// 沒給 7 天那道擋，`since` 是控制程式開始跑的時間。
+    pub fn without_age_gate(since: Millis) -> Gate {
+        let gate = Gate::new(false);
+        gate.lock().since = Some(since);
+        gate
+    }
+
     pub fn age_gate(&self) -> bool {
         self.lock().age_gate
+    }
+
+    /// 沒給 7 天那道擋時的頁頂提醒：（原文, 從幾點開始）；有給是空的。
+    pub fn health(&self) -> Option<(&'static str, Option<Millis>)> {
+        let g = self.lock();
+        (!g.age_gate).then_some((NO_AGE_GATE_HEALTH, g.since))
+    }
+
+    /// 被擋的工作變了就收到一則 `Changed::Page`。收的一方丟掉了就不再送。
+    pub fn subscribe(&self) -> Receiver<Changed> {
+        let (tx, rx) = channel();
+        self.lock().subscribers.push(tx);
+        rx
     }
 
     /// 這件工作最近一輪被擋的原因；沒被擋是空的。
@@ -101,6 +126,7 @@ impl Gate {
         if g.blocked != blocked {
             g.blocked = blocked;
             g.version = g.version.wrapping_add(1);
+            g.subscribers.retain(|tx| tx.send(Changed::Page).is_ok());
         }
     }
 

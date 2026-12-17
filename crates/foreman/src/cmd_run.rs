@@ -312,10 +312,14 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         Launch::Fake | Launch::Unpinned { .. } => None,
     };
     // 起 AI 前那幾關的共用結果，看工人的那一塊寫、網頁讀。7 天那道擋只對真的 Claude Code 查。
-    let gate = Gate::new(match &launch {
-        Launch::Fake => true,
-        Launch::Claude { setup, .. } | Launch::Unpinned { setup, .. } => setup.prepend.is_some(),
-    });
+    let gate = match &launch {
+        Launch::Claude { setup, .. } | Launch::Unpinned { setup, .. }
+            if setup.prepend.is_none() =>
+        {
+            Gate::without_age_gate(cmd_job::now())
+        }
+        _ => Gate::new(true),
+    };
     let watcher = match watcher(&db, &runs, &work, &writer, &launch, slot.as_ref(), &gate) {
         Ok(w) => w,
         Err(why) => {
@@ -374,7 +378,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     let page = listener.and_then(|l| {
         let setup = web::Setup {
             db: db.clone(),
-            source: Box::new(web::source::Live),
+            source: Box::new(web::source::Live(gate.clone())),
             pairing: Arc::clone(&pairing),
             clock: cmd_job::now,
         };

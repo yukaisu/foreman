@@ -5,13 +5,15 @@
 import { h, fill, icon } from './dom.js';
 import { isNew, pressable } from './rules.js';
 import { goalCounts, goalShorts } from './week.js';
-import { goalDone, whyText } from './text.js';
+import { ago, goalDone, resetLabel, spanLabel, whenLabel, whyText } from './text.js';
 import { press, resultFor } from './act.js';
 import { NOT_YET } from './topbar.js';
 import { countOf, listDot, openList, openListKey } from './lists.js';
 import { closePanel, openPanel } from './panel.js';
 
 const $ = (id) => document.getElementById(id);
+// 額度那塊寫時刻用的時區：renderSide 每次從 main.js 帶進來；手機〔選單〕那份沿用上次的。
+let zone = 'Asia/Taipei';
 
 const SECTIONS = [
   ['去處', [
@@ -88,7 +90,7 @@ export function sideEntries(view, { inMenu = false } = {}) {
     h('span', { class: 'n' }, n),
     isNewHere ? dot() : h('span'));
   };
-  return [goalSection(s, inMenu), SECTIONS.map(([title, items]) => h('div', { class: 'sec' }, h('span', { class: 'n' }, title), items.map(entry))), res];
+  return [goalSection(s, inMenu), SECTIONS.map(([title, items]) => h('div', { class: 'sec' }, h('span', { class: 'n' }, title), items.map(entry))), quotaSection(s, view.now), res];
 }
 
 // 左欄任何一項有黃點：寬 640 以下〔選單〕上加黃點。
@@ -97,7 +99,8 @@ export function sideHasNew(s) {
     || ['reports', 'digest', 'quiz'].some((k) => listDot(s, k)) || ['plan', 'review'].includes(s.week?.nudge);
 }
 
-export function renderSide(view) {
+export function renderSide(view, timeZone = zone) {
+  zone = timeZone;
   fill($('side'), sideEntries(view));
   // 寬 640 以下左欄收起：〔選單〕上的黃點表示左欄有新的。
   const menu = $('menu');
@@ -110,6 +113,40 @@ export function openMenu(view) {
   const spec = () => (view.snapshot ? { crumbs: ['選單'], tabs: null, body: () => h('div', { class: 'mside', 'data-menu': 'yes' }, sideEntries(view, { inMenu: true })), foot: () => null } : null);
   if (!spec()) return;
   openPanel({ ...spec(), key: 'menu', tab: null, back: null, refresh: spec });
+}
+
+// 額度：每個帳號一塊——名字與停到幾點、每段用了幾成（條＋百分比）與幾點重算、多久前讀到。整包沒有帳號就不畫。
+// 停著的那幾個字與用滿的條是黃的（跟〔等額度〕同色），其他照平常的藍。左欄收成窄條時整塊藏起來。
+function quotaSection(s, now) {
+  const accounts = list(s, 'accounts').filter((a) => typeof a.account === 'string');
+  if (!accounts.length) return null;
+  return h('div', { class: 'sec quota', 'data-sec': 'quota' }, h('span', { class: 'n' }, '額度'), accounts.map((a) => account(a, now)));
+}
+
+// 「13:00 重算」「12/12（六）重算」：時刻後面空一格，全形括號後面不空。
+function resetText(at, now) {
+  const t = resetLabel(at, now, zone);
+  return `${t}${/\d$/.test(t) ? ' ' : ''}重算`;
+}
+
+function account(a, now) {
+  const st = a.stopped && typeof a.stopped === 'object' ? a.stopped : null;
+  const state = !st ? null : Number.isFinite(st.until) ? `停到 ${whenLabel(st.until, now, zone)}` : '停著，等你看';
+  const spans = Array.isArray(a.usage) ? a.usage.filter((u) => u && Number.isFinite(u.used)) : [];
+  return h('div', { class: 'acct', 'data-account': a.account },
+    h('div', { class: 'ah' }, h('b', {}, a.account), state ? h('span', { class: 'hold-tx' }, state) : null),
+    spans.map((u) => {
+      const name = spanLabel(u.span);
+      const fill = h('i', {});
+      // 寬度用 CSSOM 設（網頁的安全設定不准寫在 style 屬性裡）；超過 100% 的照 100% 畫、字照實寫。
+      fill.style.width = `${Math.min(Math.max(u.used, 0), 100)}%`;
+      return h('div', { class: 'qr' },
+        h('span', { class: 'qk' }, name),
+        h('span', { class: `bar${u.used >= 100 ? ' full' : ''}`, role: 'img', 'aria-label': `${name}用了 ${u.used}%` }, fill),
+        h('span', { class: 'qv' }, `${u.used}%`),
+        h('span', { class: 'qt' }, Number.isFinite(u.resets_at) ? resetText(u.resets_at, now) : '重算時間沒給'));
+    }),
+    Number.isFinite(a.read_at) ? h('div', { class: 'qt' }, `${ago(a.read_at, now)}讀到`) : null);
 }
 
 // 本週目標：每個一行，名稱、下一行「做完 x／共 y」；左欄收成窄條時只剩兩個字（目標字的前兩個字）與「x／y」。
