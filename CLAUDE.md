@@ -4,7 +4,7 @@ GitHub 的自動檢查（`.github/workflows/ci.yml`）每跑一輪就扣帳號�
 
 1. **開 PR 一律帶 `--draft`**：`gh pr create --draft --title … --body-file …`。
 2. **草稿期間每次推之前，在本機把自動檢查跑一遍**：照 `.github/workflows/ci.yml` 裡 `test` 那關的各步執行（「裝編譯器」「打開使用者層 systemd」兩步是給 GitHub 機器的，跳過）。不要把指令抄在這裡，以 ci.yml 為準。
-   背景 session 的 PATH 沒有 cargo 與 node，先跑：
+   先跑 `command -v cargo; command -v node`（分開查，寫成 `command -v cargo node` 時只要找到一個就算成功）。兩個都印出路徑就不用補；有一個沒印出路徑（重啟過的背景對話、前台分頁常會遇到），才跑：
    `export PATH="$HOME/.cargo/bin:$(ls -d "$HOME"/.nvm/versions/node/*/bin 2>/dev/null | sort -V | tail -1):$PATH"`
    `bash scripts/test-parallel.sh` 要 `jq`，也要找得到。加完還找不到就停下回報。
    ci.yml 裡寫 `if: ${{ !cancelled() }}` 的步驟是「前面紅了後面照跑」，本機也一樣把各步都跑完再看全部問題，不要遇到第一個紅就停。
