@@ -967,7 +967,7 @@ impl Checker<'_> {
             for path in paths.iter().filter(|p| !is_repo_path(p)) {
                 let field = join(&prefix, "paths");
                 let detail = format!(
-                    "{field} 寫 \"{path}\"，要是相對於 repo 的資料夾（/ 結尾）或檔，不能有 *、:、反斜線、. 或 .. 這種段、空的一段（連續兩個 /），不能 ~ 開頭，前後不能有空白"
+                    "{field} 寫 \"{path}\"，要是相對於 repo 的資料夾（/ 結尾）或檔，不能有 *、:、反斜線、. 或 .. 這種段、空的或只有空白的一段，不能 ~ 開頭，前後不能有空白"
                 );
                 self.add(PickInvalid, &field, detail);
             }
