@@ -288,7 +288,8 @@ fn every_listed_button_does_what_it_shows() {
     );
 }
 
-/// 按鈕成功後回的那一件，`ai.blocked` 跟整包同一件寫的一樣（拿掉 `Source::gate` 的接線這支會紅）。
+/// 按鈕成功後回的那一件，`ai.blocked` 跟整包同一件寫的一樣（拿掉 `back` 讀回時帶的 gate 這支會紅）。
+/// 沒守到：網頁後端從 `Source::gate()` 取 gate 交給 `once_gated` 那一段（要起 HTTP 才碰得到）。
 #[test]
 fn press_reply_carries_the_same_blocked_as_the_home() {
     let w = World::full("web-press-blocked");
