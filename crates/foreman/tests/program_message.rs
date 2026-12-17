@@ -8,8 +8,8 @@
 mod store_common;
 
 use foreman::engine::program::message::{
-    ORDER_FILE, OrderPr, OrderScript, OrderWorkspace, ProgramFinish, ProgramOrder, ProgramOutcome,
-    RESULT_FILE, read_finish, read_order, write_finish, write_order,
+    ORDER_FILE, OrderGithub, OrderPr, OrderScript, OrderWorkspace, PrSaid, ProgramFinish,
+    ProgramOrder, ProgramOutcome, RESULT_FILE, read_finish, read_order, write_finish, write_order,
 };
 use foreman::store::Project;
 use foreman::worker::message::{
@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use store_common::temp_dir;
 
 /// 每個欄位都有值的派工單，與它寫進檔的樣子。
-const ORDER: &str = r##"{"format":1,"job":7,"run":3,"step_name":"checks","entry":2,"key":"7:checks:2","action":"run-checks","script":{"path":"checks/run.sh","text":"#!/bin/sh"},"checks":["web"],"only":["a b"],"started_at":1000,"deadline":2000,"sets":["changed_lines"],"beat_every_ms":10000,"workspace":{"project":{"name":"demo","path":"/work/demo","remote":"https://github.com/o/demo","branch":"main","checks":"scripts/check.sh"},"ai":"/d/foreman.db-work/j7","control":"/d/foreman.db-repos/j7","title":"改一段","pr":{"state":"merged","head":"abc123"},"staging":"/out/.foreman-staging"}}"##;
+const ORDER: &str = r##"{"format":1,"job":7,"run":3,"step_name":"checks","entry":2,"key":"7:checks:2","action":"run-checks","script":{"path":"checks/run.sh","text":"#!/bin/sh"},"checks":["web"],"only":["a b"],"started_at":1000,"deadline":2000,"sets":["changed_lines"],"beat_every_ms":10000,"workspace":{"project":{"name":"demo","path":"/work/demo","remote":"https://github.com/o/demo","branch":"main","checks":"scripts/check.sh"},"ai":"/d/foreman.db-work/j7","control":"/d/foreman.db-repos/j7","title":"改一段","pr":{"state":"merged","head":"abc123"},"staging":"/out/.foreman-staging","github":{"repo":"o/demo","fake":"/d/foreman.db-github.json","pr":{"number":7,"url":"https://github.com/o/demo/pull/7","head":"abc123","state":"checking","updated_at":1500},"body":"以下由 foreman 量的：","approved":["abc123"],"poll_ms":10,"no_checks_ms":50}}}"##;
 /// 只有必填的。
 const ORDER_SHORT: &str = r#"{"format":1,"job":7,"run":3,"step_name":"pr","entry":1,"key":"7:pr:1","action":"open-pr","started_at":1000}"#;
 
@@ -61,6 +61,21 @@ fn order() -> ProgramOrder {
                 head: "abc123".to_string(),
             }),
             staging: Some(PathBuf::from("/out/.foreman-staging")),
+            github: Some(OrderGithub {
+                repo: "o/demo".to_string(),
+                fake: Some(PathBuf::from("/d/foreman.db-github.json")),
+                pr: Some(PrSaid {
+                    number: 7,
+                    url: "https://github.com/o/demo/pull/7".to_string(),
+                    head: "abc123".to_string(),
+                    state: "checking".to_string(),
+                    updated_at: Some(1500),
+                }),
+                body: Some("以下由 foreman 量的：".to_string()),
+                approved: vec!["abc123".to_string()],
+                poll_ms: Some(10),
+                no_checks_ms: Some(50),
+            }),
         }),
     }
 }
@@ -102,12 +117,16 @@ fn finishes_have_fixed_text_and_read_back() {
         (
             ProgramOutcome::Passed {
                 facts: BTreeMap::from([("lines".to_string(), Value::Int(12))]),
+                pr: None,
             },
             None,
             r#"{"format":1,"run":3,"outcome":{"kind":"passed","facts":{"lines":12}}}"#,
         ),
         (
-            ProgramOutcome::Failed { reason: reason() },
+            ProgramOutcome::Failed {
+                reason: reason(),
+                pr: None,
+            },
             Some(CheckReport {
                 format: 1,
                 total: 2,
@@ -120,6 +139,21 @@ fn finishes_have_fixed_text_and_read_back() {
             ProgramOutcome::Broken { reason: reason() },
             None,
             r#"{"format":1,"run":3,"outcome":{"kind":"broken","reason":"少了權限"}}"#,
+        ),
+        // GitHub 那幾格交回的 PR（交回時沒有時間：寫進資料檔時用寫入那一刻）。
+        (
+            ProgramOutcome::Passed {
+                facts: BTreeMap::new(),
+                pr: Some(PrSaid {
+                    number: 7,
+                    url: "https://github.com/o/demo/pull/7".to_string(),
+                    head: "abc123".to_string(),
+                    state: "mergeable".to_string(),
+                    updated_at: None,
+                }),
+            },
+            None,
+            r#"{"format":1,"run":3,"outcome":{"kind":"passed","pr":{"number":7,"url":"https://github.com/o/demo/pull/7","head":"abc123","state":"mergeable"}}}"#,
         ),
     ];
     for (outcome, report, text) in rows {

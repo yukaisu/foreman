@@ -403,6 +403,105 @@ impl Reader {
             .optional()?)
     }
 
+    /// 這件工作的 PR（`prs` 那一列）；沒開過是 `None`。
+    pub fn pr_row(&self, job: JobId) -> Result<Option<super::PrSaid>, StoreError> {
+        let sql = "SELECT number, url, head, state, updated_at FROM prs WHERE job_id = ?1";
+        Ok(self
+            .conn
+            .query_row(sql, [job], |r| {
+                Ok(super::PrSaid {
+                    number: r.get(0)?,
+                    url: r.get(1)?,
+                    head: r.get(2)?,
+                    state: r.get(3)?,
+                    updated_at: Some(r.get(4)?),
+                })
+            })
+            .optional()?)
+    }
+
+    /// 你同意合的那幾版，照這個順序、沒有的不列：按〔合併〕時看到的（`prs.approved_head`）、
+    /// 〔先同意合併〕還勾著時的（`grants` 的 merge 那格）、程式併主分支後推的（`prs.carried_head`）。
+    /// 能不能合只看 PR 現在那一版在不在裡面（`migrations/015_stage_four.sql` 的 `prs` 註解）。
+    pub fn approved_heads(&self, job: JobId) -> Result<Vec<String>, StoreError> {
+        let row: Option<(Option<String>, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT approved_head, carried_head FROM prs WHERE job_id = ?1",
+                [job],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let granted: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT head FROM grants WHERE job_id = ?1 AND what = 'merge' AND given = 1",
+                [job],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        let (approved, carried) = row.unwrap_or((None, None));
+        let mut out = Vec::new();
+        for h in [approved, granted, carried].into_iter().flatten() {
+            if !out.contains(&h) {
+                out.push(h);
+            }
+        }
+        Ok(out)
+    }
+
+    /// PR 內文要的資料（`engine/program/github/body.rs`）：本機檢查（舊的在前）、
+    /// 每一次 AI 說刪掉的測試（照執行編號）、AI 最新一份 PR 說明。
+    pub fn pr_body_facts(&self, job: JobId) -> Result<PrBodyFacts, StoreError> {
+        let list = |text: String| serde_json::from_str::<Vec<String>>(&text).unwrap_or_default();
+        let mut stmt = self.conn.prepare(
+            "SELECT total, red, skipped FROM checks WHERE job_id = ?1 AND place = 'local' ORDER BY run",
+        )?;
+        let checks = stmt
+            .query_map([job], |r| {
+                Ok(PrCheckRow {
+                    total: r.get(0)?,
+                    red: list(r.get(1)?),
+                    skipped: list(r.get(2)?),
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        let mut stmt = self.conn.prepare(
+            "SELECT value FROM lines WHERE job_id = ?1 AND name = 'deleted_tests' ORDER BY run",
+        )?;
+        let rows: Vec<String> = stmt
+            .query_map([job], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        let mut deleted = Vec::new();
+        for text in rows {
+            let items: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap_or_default();
+            for it in items {
+                let get = |k: &str| {
+                    it.get(k)
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_string()
+                };
+                deleted.push((get("test"), get("why")));
+            }
+        }
+        let ai_text = self
+            .conn
+            .query_row(
+                "SELECT body FROM texts WHERE job_id = ?1 AND kind = 'pr' ORDER BY run DESC LIMIT 1",
+                [job],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(PrBodyFacts {
+            changed_lines: None,
+            checks,
+            deleted,
+            ai_text,
+        })
+    }
+
     /// 一件工作每次執行的每一列，照編號排。沒有這件工作回空的。
     pub fn runs(&self, job: JobId) -> Result<Vec<RunRow>, StoreError> {
         let sql = format!("SELECT {RUN_COLUMNS} FROM runs WHERE job_id = ?1 ORDER BY run");
@@ -1300,4 +1399,25 @@ fn project_row(r: &Row) -> rusqlite::Result<Project> {
         branch: r.get(3)?,
         checks: r.get(4)?,
     })
+}
+
+/// PR 內文要的資料（`Reader::pr_body_facts`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PrBodyFacts {
+    /// 改了幾行；取回那格還沒算過是空的。在工作的資料裡（`Job::facts`），`pr_body_facts` 不填、由呼叫的一方填。
+    pub changed_lines: Option<i64>,
+    /// 本機檢查，舊的在前（每次一筆）。
+    pub checks: Vec<PrCheckRow>,
+    /// AI 說刪掉的測試（測試名, 理由），照執行編號。
+    pub deleted: Vec<(String, String)>,
+    /// AI 最新一份 PR 說明。
+    pub ai_text: Option<String>,
+}
+
+/// 一次本機檢查（`checks` 表 `place = 'local'` 那一列）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PrCheckRow {
+    pub total: i64,
+    pub red: Vec<String>,
+    pub skipped: Vec<String>,
 }

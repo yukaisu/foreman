@@ -8,6 +8,8 @@
 //!   靠 lease 才能重做：上面已經不是那一版（被刪過、別人推過新的）就不會刪。留使用者的全域設定（要用 gh 的登入小幫手），
 //!   照樣關掉 hooks；結束碼 128（git 的「做不下去」：斷線、沒權限都是它，不讀錯誤文字分）隔 5 秒、20 秒再試，共三次。
 //!   其他結束碼不再試：推送被拒（分支受保護、lease 對不上）是 1，再試也一樣。它的工作資料夾一律是控制程式那份，不碰 AI 那份。
+//! - `Git::fake_remote`：假 GitHub（`github/fake.rs`）在假遠端（本機的光禿 repo）上算合併、記一顆提交用。只准 `FAKE_REMOTE` 裡的子指令，
+//!   設定跟本機的一樣隔開，另帶固定的作者（光禿 repo 沒有使用者設定，`commit-tree` 要有名字）。只有測試與 `--github fake` 用得到。
 //! - `Git::user`：讀使用者 repo 的東西（設定、最上層在哪、有沒有某條分支、遠端的主分支）。只准讀：
 //!   開頭的子指令不在 `USER_READS` 裡就不跑。留全域設定，讀到的跟使用者自己下指令看到的一樣。
 //!
@@ -54,6 +56,16 @@ const REMOTE_CONFIG: &[&str] = &[
 /// `Git::user` 准跑的子指令（只讀）。
 const USER_READS: &[&str] = &["config", "rev-parse", "symbolic-ref", "ls-remote"];
 
+/// `Git::fake_remote` 准跑的子指令。
+const FAKE_REMOTE: &[&str] = &[
+    "rev-parse",
+    "merge-tree",
+    "commit-tree",
+    "update-ref",
+    "merge-base",
+    "cat-file",
+];
+
 /// git 「做不下去」的結束碼（斷線、沒權限）。連外的只有這個再試（見檔頭）。
 const GIT_FATAL: i32 = 128;
 
@@ -65,6 +77,7 @@ enum Kind {
     Local,
     Remote,
     User,
+    FakeRemote,
 }
 
 /// 一個還沒跑的 git 指令。
@@ -114,6 +127,11 @@ impl Git {
     /// 連外的指令；`control` 是控制程式那份。
     pub fn remote(control: &Path) -> Cmd {
         Cmd::new(Kind::Remote, control)
+    }
+
+    /// 假 GitHub 在假遠端上的指令（只准 `FAKE_REMOTE` 裡的子指令）；`remote` 是那個光禿 repo。
+    pub fn fake_remote(remote: &Path) -> Cmd {
+        Cmd::new(Kind::FakeRemote, remote)
     }
 
     /// 讀使用者 repo 的指令（只准 `USER_READS` 裡的子指令）。
@@ -206,6 +224,12 @@ impl Cmd {
                 return Err("讀使用者 repo 的 symbolic-ref 只准 -q --short <ref>".to_string());
             }
         }
+        if self.kind == Kind::FakeRemote {
+            let first = self.args.first().and_then(|a| a.to_str()).unwrap_or("");
+            if !FAKE_REMOTE.contains(&first) {
+                return Err(format!("假遠端只准 {FAKE_REMOTE:?}，這次是 {first}"));
+            }
+        }
         let mut waits = RETRY_WAITS.iter();
         loop {
             let out = self.once()?;
@@ -261,6 +285,15 @@ impl Cmd {
                 LOCAL_CONFIG
             }
             Kind::Remote => REMOTE_CONFIG,
+            Kind::FakeRemote => {
+                cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .env("GIT_AUTHOR_NAME", "fake-github")
+                    .env("GIT_AUTHOR_EMAIL", "fake-github@example.invalid")
+                    .env("GIT_COMMITTER_NAME", "fake-github")
+                    .env("GIT_COMMITTER_EMAIL", "fake-github@example.invalid");
+                LOCAL_CONFIG
+            }
             Kind::User => &["core.hooksPath=/dev/null", "core.fsmonitor=false"][..],
         };
         for c in config {

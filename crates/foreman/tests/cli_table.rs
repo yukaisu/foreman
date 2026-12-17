@@ -124,7 +124,9 @@ fn actions_without_a_program_yet_are_a_reminder_not_a_failure() {
     assert_eq!(code, Some(0), "{out}");
     let reminder = out.lines().last().unwrap();
     assert!(
-        reminder.starts_with("提醒：") && reminder.contains("open-pr"),
+        reminder.starts_with("提醒：")
+            && reminder.contains("run-checks")
+            && !reminder.contains("open-pr"),
         "{out}"
     );
 }

@@ -34,10 +34,10 @@ pub const ACTIONS: &[Action] = &[
     Action { name: "check-words", stage: 4, ready: true, background: false, repeat_unsafe: false, about: "查前面的格子交的文字有沒有用了沒人看得懂的詞，有就退回請 AI 重寫" },
     Action { name: "run-checks", stage: 4, ready: false, background: true, repeat_unsafe: false, about: "跑檢查腳本，結果是過或不過" },
     Action { name: "collect-changes", stage: 4, ready: true, background: true, repeat_unsafe: false, about: "取回 AI 的改動存成一個提交，算出改了幾行" },
-    Action { name: "push-branch", stage: 4, ready: false, background: true, repeat_unsafe: false, about: "把分支推上遠端" },
-    Action { name: "open-pr", stage: 4, ready: false, background: true, repeat_unsafe: false, about: "開 PR（先查開過沒）" },
-    Action { name: "wait-ci", stage: 4, ready: false, background: true, repeat_unsafe: false, about: "等自動檢查跑完，結果是過或不過" },
-    Action { name: "merge", stage: 4, ready: false, background: true, repeat_unsafe: false, about: "合併 PR" },
+    Action { name: "push-branch", stage: 4, ready: true, background: true, repeat_unsafe: false, about: "把分支推上遠端" },
+    Action { name: "open-pr", stage: 4, ready: true, background: true, repeat_unsafe: false, about: "開 PR（先查開過沒）" },
+    Action { name: "wait-ci", stage: 4, ready: true, background: true, repeat_unsafe: false, about: "等自動檢查跑完，結果是過或不過" },
+    Action { name: "merge", stage: 4, ready: true, background: true, repeat_unsafe: false, about: "合併 PR" },
     Action { name: "cleanup", stage: 4, ready: true, background: true, repeat_unsafe: false, about: "刪掉工作資料夾與分支（還有沒推上去的就停下不刪）" },
 ];
 

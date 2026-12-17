@@ -733,6 +733,19 @@ impl By {
     }
 }
 
+/// 一張 PR 在資料檔裡的樣子（`prs` 那一列的號碼、網址、這一版、狀態），也是 GitHub 那幾個動作交回的。
+/// `updated_at` 只有派工單裡有（資料檔記的時間）；交回時是空的，寫入時用寫入那一刻。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrSaid {
+    pub number: i64,
+    pub url: String,
+    pub head: String,
+    /// `prs.state` 那五個字其中一個（`checking`、`mergeable`、`merged`、`draft`、`closed`）。
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<Millis>,
+}
+
 /// 一次「這件工作發生了一件事」。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Act {
@@ -741,6 +754,9 @@ pub struct Act {
     pub actor: Actor,
     /// 跟這件事一起交的文字、短句、示意圖：同一筆寫入，事件被拒就不寫（`apply.rs` 的 `write_said`）。只有程式送的才有。
     pub said: Option<said::Said>,
+    /// GitHub 那幾格看到的 PR：同一筆寫進 `prs`（沒有那列就新增，有就只改號碼、網址、這一版、狀態），事件被拒就不寫。
+    /// 不動你同意過的那幾版（`approved_head`、`carried_head`）。只有程式送的才有。
+    pub pr: Option<PrSaid>,
 }
 
 impl Act {
@@ -751,6 +767,7 @@ impl Act {
             event,
             actor,
             said: None,
+            pr: None,
         }
     }
 }

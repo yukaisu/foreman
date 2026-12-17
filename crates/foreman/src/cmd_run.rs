@@ -43,7 +43,7 @@ use crate::web::{self, pair::Pairing};
 use crate::worker::gate::{self, Gate};
 use crate::worker::message::AiKind;
 use crate::worker::service::Systemd;
-use crate::worker::watch::{AiProgram, Config, Watcher};
+use crate::worker::watch::{AiProgram, Config, GithubMode, Watcher};
 use signal_hook::consts::{SIGINT, SIGTERM};
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
@@ -70,7 +70,10 @@ const NAP: Duration = Duration::from_millis(100);
 /// 讀好的參數。`db` 沒給是 `None`（用預設位置）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Opts {
-    pub ledger: PathBuf,
+    /// 假的對外動作（`fake-external`）記在哪；沒給時走到那一格停下說要給（`AppendLog::none`）。
+    pub ledger: Option<PathBuf>,
+    /// 推分支、開 PR、等 CI、合併叫真的 `gh` 還是假 GitHub（`--github`，預設假的）。
+    pub github: Github,
     pub tables: PathBuf,
     pub db: Option<PathBuf>,
     /// 每幾毫秒巡一輪。
@@ -85,6 +88,21 @@ pub struct Opts {
     pub web_port: Option<u16>,
     /// 放產出資料夾的上層（`--outputs`）；沒給放資料檔旁邊（`outputs_dir`）。
     pub outputs: Option<PathBuf>,
+}
+
+/// GitHub 那四格叫誰。預設是假的：遠端要是本機資料夾，PR 記在資料檔旁邊的 `<資料檔>-github.json`（`github_state`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Github {
+    #[default]
+    Fake,
+    Gh,
+}
+
+/// 假 GitHub 的狀態檔：資料檔旁邊的 `<資料檔名>-github.json`。
+pub fn github_state(db: &Path) -> PathBuf {
+    let mut p = db.as_os_str().to_os_string();
+    p.push("-github.json");
+    PathBuf::from(p)
 }
 
 /// AI 格子交給誰做。預設是假 AI：現有測試與砍不壞的驗收都靠它；真的工作開始時再改預設。
@@ -122,7 +140,7 @@ enum Launch {
 pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
     let (mut ledger, mut tables, mut db, mut every, mut ai, mut prepend, mut claude_every) =
         (None, None, None, None, None, None, None);
-    let (mut web_port, mut outputs) = (None, None);
+    let (mut web_port, mut outputs, mut github) = (None, None, None);
     let mut errors = Vec::new();
     let mut it = args.iter().peekable();
     while let Some(flag) = it.next() {
@@ -137,6 +155,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
             "--claude-every" => &mut claude_every,
             "--web-port" => &mut web_port,
             "--outputs" => &mut outputs,
+            "--github" => &mut github,
             other => {
                 errors.push(format!("不認得的參數：{other}"));
                 continue;
@@ -152,12 +171,19 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
             Some(v) => *slot = Some(v.clone()),
         }
     }
-    if ledger.is_none() {
-        errors.push("要給 --ledger <流水帳>：假的對外動作寫在哪個檔".to_string());
-    }
+    // --ledger 只給測試用的假動作（fake-external）；沒給時走到那一格才停下說要給。
     if tables.is_none() {
         errors.push("要給 --tables <步驟表資料夾>：開子工作時去哪裡找表".to_string());
     }
+    let github = match github.as_ref().map(|v| v.to_string_lossy()) {
+        None => Some(Github::Fake),
+        Some(v) if v == "fake" => Some(Github::Fake),
+        Some(v) if v == "gh" => Some(Github::Gh),
+        Some(v) => {
+            errors.push(format!("--github 只收 fake 或 gh，給的是 {v}"));
+            None
+        }
+    };
     let every = match every {
         None => Some(DEFAULT_EVERY),
         Some(v) => match v.to_string_lossy().parse::<u64>() {
@@ -205,12 +231,13 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
         },
     };
     let web_port = web_port.and_then(|v| parse_port(&v).map_err(|why| errors.push(why)).ok());
-    match (ledger, tables, every, ai, claude_every) {
-        (Some(ledger), Some(tables), Some(every), Some(ai), Some(claude_every))
+    match (tables, every, ai, claude_every, github) {
+        (Some(tables), Some(every), Some(ai), Some(claude_every), Some(github))
             if errors.is_empty() =>
         {
             Ok(Opts {
-                ledger: ledger.into(),
+                ledger: ledger.map(PathBuf::from),
+                github,
                 tables: tables.into(),
                 db: db.map(PathBuf::from),
                 every,
@@ -335,6 +362,12 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         runs: &runs,
         work: &work,
         outputs: &outputs,
+        github: match opts.github {
+            Github::Fake => GithubMode::Fake {
+                state: github_state(&db),
+            },
+            Github::Gh => GithubMode::Gh,
+        },
     };
     let watcher = match watcher(&db, &dirs, &writer, &launch, slot.as_ref(), &gate) {
         Ok(w) => w,
@@ -360,7 +393,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         writer.handle(),
         reader,
         watcher,
-        AppendLog::new(opts.ledger),
+        opts.ledger.map_or_else(AppendLog::none, AppendLog::new),
         opts.tables,
     )
     .with_work(work.clone(), runs.clone());
@@ -383,6 +416,13 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         runs.display(),
         work.display()
     ));
+    say(&match opts.github {
+        Github::Fake => format!(
+            "GitHub：假的（PR 記在 {}，專案的遠端要是本機資料夾）；要真的推上 GitHub 加 --github gh",
+            github_state(&db).display()
+        ),
+        Github::Gh => "GitHub：真的（用這台機器 gh 登入的帳號）".to_string(),
+    });
     say(&format!(
         "指令通道：{}（控制程式開著時，job 的寫入指令從這裡送進來）",
         inbox.path().display()
@@ -479,12 +519,14 @@ pub fn check(opts: &Opts) -> Result<PathBuf, Vec<String>> {
         }
     }
     // 流水帳第一次記才建，但它在的資料夾要先在：不然要等有程式格子要做時才每輪報錯。
-    let ledger_dir = match opts.ledger.parent() {
-        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
-        _ => PathBuf::from("."),
-    };
-    if !ledger_dir.is_dir() {
-        errors.push(format!("--ledger 放的資料夾不在：{}", ledger_dir.display()));
+    if let Some(ledger) = &opts.ledger {
+        let ledger_dir = match ledger.parent() {
+            Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        if !ledger_dir.is_dir() {
+            errors.push(format!("--ledger 放的資料夾不在：{}", ledger_dir.display()));
+        }
     }
     if !opts.tables.is_dir() {
         errors.push(format!(
@@ -732,6 +774,7 @@ struct Dirs<'a> {
     runs: &'a Path,
     work: &'a Path,
     outputs: &'a Path,
+    github: GithubMode,
 }
 
 /// 看著工人的那一塊：工人與假 AI 都是這支程式自己（給絕對路徑，系統起的工人拿不到呼叫者的 PATH）。
@@ -748,6 +791,7 @@ fn watcher(
         runs,
         work,
         outputs,
+        ref github,
     } = *dirs;
     // 先驗再建：驗不過時不留下建了一半的資料夾。拿掉這個檢查 tests/cli_run.rs 非 UTF-8 那列會紅。
     if work.to_str().is_none() {
@@ -778,6 +822,7 @@ fn watcher(
         vec![exe_text, "fake-ai".to_string()],
     );
     config.outputs_root = Some(outputs.to_path_buf());
+    config.github = github.clone();
     if let Launch::Claude { pinned, setup, .. } = ai {
         let path = &pinned.using.path;
         let program = path.to_str().ok_or_else(|| {

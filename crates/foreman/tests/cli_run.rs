@@ -261,8 +261,13 @@ fn demo_job_prints_only_busy_rounds_and_stops_after_the_round() {
         );
         assert!(lines[1].ends_with("demo.db-work"), "{lines:#?}");
         assert!(db.with_file_name("demo.db-work").is_dir());
-        assert!(lines[2].starts_with("指令通道："), "{lines:#?}");
-        assert!(lines[2].contains("demo.db.sock（"), "{lines:#?}");
+        assert!(
+            lines[2].starts_with("GitHub：假的（PR 記在 ")
+                && lines[2].contains("demo.db-github.json"),
+            "{lines:#?}"
+        );
+        assert!(lines[3].starts_with("指令通道："), "{lines:#?}");
+        assert!(lines[3].contains("demo.db.sock（"), "{lines:#?}");
         let last = lines.last().unwrap();
         assert!(
             last.starts_with("停了：共巡 "),
@@ -280,22 +285,59 @@ fn demo_job_prints_only_busy_rounds_and_stops_after_the_round() {
     }
 }
 
+/// 沒給 --ledger 也起得來；走到假的對外動作那一格停下說要給，不算錯、不一直重試。
+#[test]
+fn runs_without_a_ledger_and_stops_where_one_is_needed() {
+    let dir = temp_dir("no-ledger");
+    let db = dir.join("demo.db");
+    new_job(&dir, &db);
+    let t = tables();
+    let args = run_args(db.to_str().unwrap(), "unused", t.to_str().unwrap());
+    let args: Vec<&str> = (args.iter().enumerate())
+        .filter(|(i, a)| **a != "--ledger" && args.get(i.wrapping_sub(1)) != Some(&"--ledger"))
+        .map(|(_, a)| *a)
+        .collect();
+    let mut run = Running::start(&dir, &args);
+    run.wait_for("停在第一格", |ls| {
+        ls.iter().any(|l| l.contains("做了 1 筆"))
+    });
+    run.signal("TERM");
+    let status = run.wait();
+    assert_eq!(status.code(), Some(0), "{:#?}", run.lines());
+    let (_, show, _) = once(&dir, &["job", "show", "1", "--db", db.to_str().unwrap()]);
+    assert!(show.contains("沒給 --ledger"), "{show}");
+}
+
 #[test]
 fn argument_errors_are_printed_together_and_exit_2() {
     let dir = temp_dir("args");
-    // 參數那一層：少給 --ledger、--every 不是整數，兩個錯一起印，接著印用法。
+    // 參數那一層：--github 打錯、--every 不是整數，兩個錯一起印，接著印用法。--ledger 可以不給。
     let (code, _, err) = once(
         &dir,
-        &["run", "--web-port", "0", "--tables", "x", "--every", "abc"],
+        &[
+            "run",
+            "--web-port",
+            "0",
+            "--tables",
+            "x",
+            "--every",
+            "abc",
+            "--github",
+            "real",
+        ],
     );
     assert_eq!(code, bad_input(), "{err}");
-    assert!(err.contains("要給 --ledger"), "{err}");
+    assert!(
+        err.contains("--github 只收 fake 或 gh，給的是 real"),
+        "{err}"
+    );
     assert!(err.contains("--every 要是 1～10000 的整數"), "{err}");
+    assert!(!err.contains("要給 --ledger"), "{err}");
     assert!(err.contains("用法："), "{err}");
     let (code, _, err) = once(&dir, &["run"]);
     assert_eq!(code, bad_input());
     assert!(
-        err.contains("要給 --ledger") && err.contains("要給 --tables"),
+        err.contains("要給 --tables") && !err.contains("要給 --ledger"),
         "{err}"
     );
     for (args, want) in [
@@ -310,6 +352,11 @@ fn argument_errors_are_printed_together_and_exit_2() {
         (vec!["--ai", "gpt"], "--ai 要是 fake 或 claude，給的是 gpt"),
         (vec!["--ai"], "--ai 後面要接一個值"),
         (vec!["--ai", "fake", "--ai", "claude"], "--ai 給了兩次"),
+        (vec!["--github"], "--github 後面要接一個值"),
+        (
+            vec!["--github", "gh", "--github", "fake"],
+            "--github 給了兩次",
+        ),
         (
             vec!["--ai-path-prepend"],
             "--ai-path-prepend 後面要接一個值",

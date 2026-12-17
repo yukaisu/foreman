@@ -76,6 +76,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     workspace::remove_copies(&places, order.job, ws.staging.as_deref(), mark)?;
     Ok(ProgramOutcome::Passed {
         facts: BTreeMap::new(),
+        pr: None,
     })
 }
 

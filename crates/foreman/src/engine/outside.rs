@@ -15,6 +15,10 @@ pub trait Outside {
     fn done(&self, key: &str) -> Result<bool, String>;
     /// 做一次，記下這把鑰匙。
     fn record(&mut self, key: &str) -> Result<(), String>;
+    /// 這個外界沒接上時，走到用它的那一格要停下說的原因（例如 `foreman run` 沒給 `--ledger`）。
+    fn missing(&self) -> Option<String> {
+        None
+    }
 }
 
 /// 假外界：一個只能往後加的檔，每做一次對外動作加一行 `{"at":毫秒,"key":"..."}`。
@@ -23,19 +27,35 @@ pub trait Outside {
 /// （強制砍、斷電、磁碟滿）：算那次沒寫，`keys` 不算它，`record` 寫之前先切掉。一行是連換行一次寫進去的，
 /// 所以沒換行結尾一定是沒寫完。看不出是我們寫的（例如 `--ledger` 打錯指到別人的檔）就回錯、不動它。
 /// 中間的行解不開照舊回錯：那不是被砍造成的，是檔被改壞，停下給人看（`tests/ledger_tail.rs` 守）。
+/// `foreman run` 沒給 `--ledger` 時是 `AppendLog::none()`：沒有檔，用到它的格子（`fake-external`）停下說要給。
 pub struct AppendLog {
     path: PathBuf,
+    given: bool,
 }
+
+/// 沒給 `--ledger` 時，走到假的對外動作那一格停下說的話。
+pub const NO_LEDGER: &str = "沒給 --ledger：假的對外動作（fake-external）要記在流水帳裡，用 --ledger <檔> 重開控制程式再按重試";
 
 impl AppendLog {
     /// 檔不必先在：第一次記才建。
     pub fn new(path: PathBuf) -> AppendLog {
-        AppendLog { path }
+        AppendLog { path, given: true }
+    }
+
+    /// 沒給流水帳（見上）。
+    pub fn none() -> AppendLog {
+        AppendLog {
+            path: PathBuf::new(),
+            given: false,
+        }
     }
 
     /// 依寫入順序的每一把鑰匙（重複的照樣列）。檔不在是空的；寫到一半的最後一段不算；
     /// 其餘有一行不是合法的（含看不出是我們寫的、沒換行結尾的最後一段）就回錯誤，不當成沒做過。
     pub fn keys(&self) -> Result<Vec<String>, String> {
+        if !self.given {
+            return Ok(Vec::new());
+        }
         let text = match std::fs::read_to_string(&self.path) {
             Ok(t) => t,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -70,6 +90,9 @@ impl Outside for AppendLog {
     /// 用讀寫＋附加模式開（要讀檔尾才知道有沒有半行）；上次寫到一半的那段先切掉，
     /// 一行先組好（含換行）、一次寫進去，寫完等磁碟確認。切跟寫之間被砍：檔是完整的幾行，下次照常。
     fn record(&mut self, key: &str) -> Result<(), String> {
+        if !self.given {
+            return Err(NO_LEDGER.to_string());
+        }
         let at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis())
@@ -85,6 +108,10 @@ impl Outside for AppendLog {
         cut_half_line(&mut file, &self.path)?;
         file.write_all(line.as_bytes()).map_err(fail)?;
         file.sync_data().map_err(fail)
+    }
+
+    fn missing(&self) -> Option<String> {
+        (!self.given).then(|| NO_LEDGER.to_string())
     }
 }
 

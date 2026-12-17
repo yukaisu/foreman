@@ -169,7 +169,27 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     if let (Some(said), Some(closed)) = (&act.said, closed) {
         write_said(tx, now, (act.job, &row.fingerprint), closed, said)?;
     }
+    if let (Some(pr), Some(_)) = (&act.pr, closed) {
+        write_pr(tx, now, act.job, pr)?;
+    }
     Ok(applied)
+}
+
+/// GitHub 那幾格交回的 PR 寫進 `prs`：沒有那列就新增，有就只改號碼、網址、這一版、狀態與時間，
+/// 不動你同意過的那幾版（`approved_head`、`approved_at`、`carried_head`）。跟收下事件同一筆，事件被拒就不寫。
+fn write_pr(
+    tx: &Transaction,
+    now: Millis,
+    job: JobId,
+    pr: &super::PrSaid,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO prs (job_id, number, url, head, state, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (job_id) DO UPDATE SET number = excluded.number, url = excluded.url,
+           head = excluded.head, state = excluded.state, updated_at = excluded.updated_at",
+        params![job, pr.number, pr.url, pr.head, pr.state, now],
+    )?;
+    Ok(())
 }
 
 /// `apply` 收下的事寫回原本的去處與按過開始（照表走不改去處）。
