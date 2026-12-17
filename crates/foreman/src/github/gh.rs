@@ -4,7 +4,8 @@
 //!   登入沿用這台機器 `gh auth login` 的那一份。
 //! - 假的（`foreman run --github fake`、測試）：同一組參數交給 `fake::run`，在這支程式裡演，不起新的行程。
 //!
-//! 結束碼照 `gh help exit-codes`：0 成功、1 一般失敗、2 取消、4 沒登入。這裡不判讀，交給呼叫的一方（`engine/program/github/`）。
+//! 結束碼照 `gh help exit-codes`：0 成功、1 一般失敗、2 取消、4 沒登入；找不到 `gh` 這裡回 127（`NOT_INSTALLED`）。
+//! 這裡不判讀，交給呼叫的一方（`engine/program/github/`）。
 
 use super::fake;
 use std::io::Write;
@@ -13,6 +14,9 @@ use std::process::{Command, Stdio};
 
 /// `gh` 說「沒登入」的結束碼。
 pub const NOT_LOGGED_IN: i32 = 4;
+/// 這台機器找不到 `gh`（起不來、系統說沒這個檔）。不是 `gh` 自己回的，借殼層「找不到指令」的 127，
+/// 讓呼叫的一方跟沒登入一樣馬上停：每次重打都一樣，重試到時限只是白等。
+pub const NOT_INSTALLED: i32 = 127;
 
 /// 叫真的還是假的。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,7 +84,7 @@ impl Gh {
 
     fn real(&self, args: &[&str], input: Option<&str>) -> Result<GhOut, String> {
         let shown = args.iter().take(2).copied().collect::<Vec<_>>().join(" ");
-        let mut child = Command::new("gh")
+        let child = Command::new("gh")
             .args(args)
             .args(["--repo", &self.repo])
             .env("GH_PROMPT_DISABLED", "1")
@@ -96,8 +100,18 @@ impl Gh {
             })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("叫不起 gh（{shown}）：{e}；這台機器要先裝 GitHub 的 gh 指令"))?;
+            .spawn();
+        let mut child = match child {
+            Ok(c) => c,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(GhOut {
+                    code: NOT_INSTALLED,
+                    stdout: String::new(),
+                    stderr: format!("找不到 gh（{shown}）：{e}"),
+                });
+            }
+            Err(e) => return Err(format!("叫不起 gh（{shown}）：{e}")),
+        };
         if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
             // 寫不進去（gh 提早結束）照樣等它結束，看它的結束碼。
             let _ = stdin.write_all(text.as_bytes());

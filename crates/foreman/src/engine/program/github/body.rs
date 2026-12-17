@@ -70,20 +70,29 @@ pub fn compose(f: &BodyFacts) -> String {
 }
 
 /// AI 寫的字裡，會通知人與關 issue 的寫法包成程式碼字（見檔頭）。已經在程式碼字裡的不動。
+/// 程式碼字照 GitHub 的認法：一串 k 個反引號要等到後面另一串剛好 k 個才算開始；找不到成對的就是普通的字，
+/// 後面照樣要包（落單的反引號 GitHub 不當程式碼，`Closes #3` 照樣關 issue）。
 pub fn quote(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::new();
     let mut i = 0;
-    let mut in_code = false;
+    // 在程式碼字裡時是開頭那串的反引號數。
+    let mut open: Option<usize> = None;
     while i < chars.len() {
         let c = chars[i];
         if c == '`' {
-            in_code = !in_code;
-            out.push(c);
-            i += 1;
+            let k = ticks(&chars, i);
+            match open {
+                Some(n) if n == k => open = None,
+                Some(_) => {}
+                None if closes_later(&chars, i + k, k) => open = Some(k),
+                None => {}
+            }
+            out.extend(&chars[i..i + k]);
+            i += k;
             continue;
         }
-        if !in_code
+        if open.is_none()
             && starts_word(&chars, i)
             && let Some(n) = mention(&chars, i).or_else(|| closing(&chars, i))
         {
@@ -100,9 +109,31 @@ pub fn quote(text: &str) -> String {
     out
 }
 
-/// `i` 是一個字的開頭（前面不是英數字、`_`、`` ` ``）。
+/// 從 `i` 起連著幾個反引號。
+fn ticks(chars: &[char], i: usize) -> usize {
+    chars[i..].iter().take_while(|c| **c == '`').count()
+}
+
+/// `from` 之後有沒有剛好 `k` 個連著的反引號（多一個少一個都不算成對）。
+fn closes_later(chars: &[char], from: usize, k: usize) -> bool {
+    let mut j = from;
+    while j < chars.len() {
+        if chars[j] == '`' {
+            let n = ticks(chars, j);
+            if n == k {
+                return true;
+            }
+            j += n;
+        } else {
+            j += 1;
+        }
+    }
+    false
+}
+
+/// `i` 是一個字的開頭（前面不是英數字、`_`）。
 fn starts_word(chars: &[char], i: usize) -> bool {
-    i == 0 || !(chars[i - 1].is_ascii_alphanumeric() || matches!(chars[i - 1], '_' | '`'))
+    i == 0 || !(chars[i - 1].is_ascii_alphanumeric() || chars[i - 1] == '_')
 }
 
 /// `@名字`（GitHub 帳號：英數字與 `-`，也可帶 `/團隊`）有幾個字；不是回 `None`。
@@ -151,20 +182,47 @@ fn closing(chars: &[char], i: usize) -> Option<usize> {
         return None;
     }
     j += spaces;
-    let target = chars[j..]
-        .iter()
-        .take_while(|c| !c.is_whitespace() && !matches!(c, ',' | '，' | '、' | '。' | ')' | '）'))
-        .count();
-    let t: String = chars[j..j + target].iter().collect();
-    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
-    let is_ref = match t.split_once('#') {
-        Some(("", n)) => digits(n),
-        Some((repo, n)) => digits(n) && repo.contains('/'),
-        None => {
-            t.starts_with("https://github.com/")
-                && t.rsplit('/').next().is_some_and(digits)
-                && (t.contains("/issues/") || t.contains("/pull/"))
-        }
+    target(&chars[j..]).map(|n| j + n - i)
+}
+
+/// 關鍵字後面接的目標有幾個字：`#數字`、`owner/repo#數字`、`https://github.com/o/r/issues/數字`（或 `/pull/`）。
+/// 只取到數字為止，後面接的標點（`.` `;` `!` `?` `:` 這類）不算進去，GitHub 也是這樣認的。不是回 `None`。
+fn target(rest: &[char]) -> Option<usize> {
+    let digits = |from: usize| {
+        rest[from.min(rest.len())..]
+            .iter()
+            .take_while(|c| c.is_ascii_digit())
+            .count()
     };
-    is_ref.then_some(j + target - i)
+    if rest.first() == Some(&'#') {
+        let d = digits(1);
+        return (d > 0).then_some(1 + d);
+    }
+    let url = "https://github.com/";
+    if rest.iter().take(url.len()).copied().eq(url.chars()) {
+        let n = rest
+            .iter()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':'))
+            .count();
+        let mut k = n;
+        while k > 0 && !rest[k - 1].is_ascii_digit() {
+            k -= 1;
+        }
+        let t: String = rest[..k].iter().collect();
+        let last = t.rsplit('/').next().unwrap_or("");
+        let ok = !last.is_empty()
+            && last.chars().all(|c| c.is_ascii_digit())
+            && (t.contains("/issues/") || t.contains("/pull/"));
+        return ok.then_some(k);
+    }
+    let r = rest
+        .iter()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+        .count();
+    let repo: String = rest[..r].iter().collect();
+    if rest.get(r) != Some(&'#') || !repo.contains('/') {
+        return None;
+    }
+    let d = digits(r + 1);
+    (d > 0).then_some(r + 1 + d)
 }

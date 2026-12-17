@@ -184,6 +184,42 @@ fn wait_ci_waits_for_github_to_catch_up_and_follows_newer_commits() {
     );
 }
 
+/// 跟著換到別人推的新一版時，「多久沒出現檢查」從換的那刻重算：舊一版記進資料檔早就過了門檻，新一版的檢查還在排隊，
+/// 不能當場判成「一個檢查都沒有」。
+#[test]
+fn wait_ci_restarts_the_no_checks_clock_when_it_follows_a_newer_commit() {
+    let s = site("gh-ci-clock");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    let pr = PrSaid {
+        // 舊一版 10 秒前就記進資料檔（門檻 2 秒）。
+        updated_at: Some(now_ms() - 10_000),
+        ..pr
+    };
+    let other = s.push_other(BRANCH, "other.txt");
+    s.hub_set(|st| {
+        st.faults.ci.insert(other.clone(), FakeCi::None);
+    });
+    // 新一版的檢查 0.5 秒後才出現。
+    let hub = s.hub();
+    let late = other.clone();
+    let flip = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        foreman::github::fake::with_state(&hub, |st| {
+            st.faults.ci.insert(late, FakeCi::Green);
+        })
+        .unwrap();
+    });
+    let o = s.gh_act(&s.gh_order(1, 6, "wait-ci", Some(pr), &[]));
+    flip.join().unwrap();
+    let got = pr_of(&o);
+    assert_eq!(
+        (got.head.as_str(), got.state.as_str()),
+        (other.as_str(), "mergeable"),
+        "{o:?}"
+    );
+}
+
 #[test]
 fn wait_ci_stops_on_a_rewritten_branch_and_on_a_pr_merged_elsewhere() {
     let s = site("gh-ci-rewritten");
@@ -255,9 +291,13 @@ fn merge_needs_your_press_and_merges_exactly_the_version_you_saw() {
     let lib = sh_git(&s.remote, &["show", &format!("{main}:src/lib.rs")]);
     assert_eq!(lib, "pub fn a() { 1; }\n");
     // 再叫一次（合完、記進資料檔之前被砍）：過，不合第二次。
-    let o = s.gh_act(&s.gh_order(1, 8, "merge", Some(pr), &[&h]));
+    let o = s.gh_act(&s.gh_order(1, 8, "merge", Some(pr.clone()), &[&h]));
     assert_eq!(pr_of(&o).state, "merged");
     assert_eq!(main_of(&s), main);
+    // 有人在 GitHub 上先合了、合的就是資料檔記的那一版：沒有按合併的紀錄也照實記成已合併，不卡在這格。
+    let o = s.gh_act(&s.gh_order(1, 9, "merge", Some(pr.clone()), &[]));
+    assert_eq!(pr_of(&o).state, "merged");
+    assert_eq!(main_of(&s), main, "不合第二次");
     let merges = s
         .hub_state()
         .calls
@@ -629,6 +669,26 @@ fn every_closing_word_and_mention_is_wrapped() {
         }
     }
     assert_eq!(quote("fix #1, fixes #2"), "`fix #1`, `fixes #2`");
+    // 後面直接接標點：GitHub 照樣認得，只包到數字為止。
+    for w in CLOSING_WORDS {
+        for target in ["#12", "o/r#12", "https://github.com/o/r/issues/12"] {
+            for p in [".", ";", "!", "?", ":", "。"] {
+                let text = format!("{w} {target}{p}");
+                assert_eq!(quote(&text), format!("`{w} {target}`{p}"), "{text}");
+            }
+        }
+    }
+    // 落單的反引號不算程式碼字（GitHub 也不算），後面的照樣包；成對的（一個或兩個反引號）裡面不動。
+    assert_eq!(quote("a ` b. Closes #3"), "a ` b. `Closes #3`");
+    assert_eq!(
+        quote("don't use ` here, fixes #4 and @boss"),
+        "don't use ` here, `fixes #4` and `@boss`"
+    );
+    assert_eq!(
+        quote("``x ` fixes #5`` fixes #6"),
+        "``x ` fixes #5`` `fixes #6`"
+    );
+    assert_eq!(quote("``a` fixes #7"), "``a` `fixes #7`");
     assert_eq!(quote("找 @ivan 與 @org/team"), "找 `@ivan` 與 `@org/team`");
     // 不是那種寫法的不動：信箱、字中間的、後面不是 issue 的、已經在程式碼字裡的。
     for same in [

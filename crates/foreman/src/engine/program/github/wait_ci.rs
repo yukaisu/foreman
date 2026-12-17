@@ -39,7 +39,8 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     if git_dir(control).is_dir() {
         clear_locks(&git_dir(control))?;
     }
-    let since = pr.updated_at.unwrap_or(order.started_at);
+    // 「多久沒出現檢查」從這一版記進資料檔那刻算；跟著換成更新的一版時從換的那刻重算（新一版的檢查要重新排隊）。
+    let mut since = pr.updated_at.unwrap_or(order.started_at);
     let no_checks = i64::try_from(ctx.no_checks.as_millis()).unwrap_or(i64::MAX);
     let mut want = pr.head.clone();
     retrying(&ctx, "等 CI ", mark, |mark| {
@@ -82,7 +83,10 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         if at != want {
             match follow(control, &want, &at, pr.number) {
                 Ok(Follow::Wait) => return Ok(Step::Wait),
-                Ok(Follow::Newer) => want = at.clone(),
+                Ok(Follow::Newer) => {
+                    want = at.clone();
+                    since = now_ms();
+                }
                 Ok(Follow::Stop(o)) => return Ok(Step::done(o)),
                 Err(step) => return Ok(step),
             }

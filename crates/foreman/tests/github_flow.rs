@@ -523,6 +523,14 @@ fn a_commit_after_you_pressed_merge_sends_it_back_until_you_press_again() {
         "等過新那一版的 CI，重新停下等你"
     );
     assert_eq!(r.calls("merged "), 0, "沒合");
+    // 合併那格退回、等 CI 那格又各寫了一次 PR 那列，你同意的那一版（與時間）都沒被動。
+    assert_eq!(
+        flow_common::query(
+            &r.db,
+            &format!("SELECT approved_head, approved_at FROM prs WHERE job_id = {job}")
+        ),
+        [format!("{seen}|1")]
+    );
     assert_eq!(r.main_file("other.txt"), None);
 
     // 重按（看到的是新那一版），但查完到合併之間又多一顆：GitHub 拒合，重查後退回等 CI。

@@ -17,7 +17,7 @@ pub mod wait_ci;
 
 use super::Mark;
 use super::message::{OrderGithub, OrderWorkspace, PrSaid, ProgramOrder, ProgramOutcome};
-use crate::github::gh::{Gh, GhOut, Mode, NOT_LOGGED_IN};
+use crate::github::gh::{Gh, GhOut, Mode, NOT_INSTALLED, NOT_LOGGED_IN};
 use crate::worker::run::now_ms;
 use crate::workspace::git::Git;
 use serde_json::Value;
@@ -37,10 +37,14 @@ pub const CHECKING: &str = "checking";
 pub const MERGEABLE: &str = "mergeable";
 pub const MERGED: &str = "merged";
 
-/// 正式的查詢間隔與「沒有檢查」的門檻（派工單沒寫時用）。
+/// 正式的查詢間隔（派工單沒寫時用）。15 秒：一件工作等 CI 一小時約 240 次，十件一起等也遠低於 GitHub 每個帳號
+/// 每小時 5,000 次的上限；CI 一輪通常要幾分鐘，再密也不會早知道多少。同時等的工作多到撞上限（gh 回 rate limit）時再拉長。
 const POLL: Duration = Duration::from_secs(15);
+/// PR 這一版多久沒出現任何檢查就算沒有。10 分鐘：GitHub Actions 排隊平常一兩分鐘內會掛上檢查，忙的時候也很少超過幾分鐘；
+/// 要等自架機器、排隊常超過 10 分鐘的 repo 再放寬（派工單的 `no_checks_ms`）。
 const NO_CHECKS: Duration = Duration::from_secs(10 * 60);
-/// 派工單沒寫時限時用的（巡查判逾時的預設是同一個數，`engine::DEFAULT_PROGRAM_MIN`）。
+/// 派工單沒寫時限時用的（巡查判逾時的預設是同一個數，`engine::DEFAULT_PROGRAM_MIN`）。兩邊要一樣：
+/// 這裡比巡查長，巡查會先判逾時、這一格拿不到自己停下的原因。要放寬就在步驟表那格寫 `timeout_min`，兩邊一起變。
 const DEFAULT_DEADLINE: Duration = Duration::from_secs(30 * 60);
 /// 時限前留這麼久給停下回報：巡查判逾時從交出去那刻算，跟派工單的開始時間差不到一秒。
 const MARGIN: Duration = Duration::from_secs(60);
@@ -149,6 +153,8 @@ pub(crate) enum Step {
     Wait,
     Flaky(String),
     LoggedOut,
+    /// 這台機器找不到 `gh`：跟沒登入一樣馬上停。
+    NoGh,
 }
 
 impl Step {
@@ -163,6 +169,7 @@ pub(crate) fn gh_ok(out: Result<GhOut, String>) -> Result<GhOut, Step> {
         Err(e) => Err(Step::Flaky(e)),
         Ok(o) if o.code == 0 => Ok(o),
         Ok(o) if o.code == NOT_LOGGED_IN => Err(Step::LoggedOut),
+        Ok(o) if o.code == NOT_INSTALLED => Err(Step::NoGh),
         Ok(o) => Err(Step::Flaky(format!("gh {}", o.first_error()))),
     }
 }
@@ -192,12 +199,19 @@ pub(crate) fn retrying(
                     "gh 沒登入：在這台機器的終端機跑 gh auth login，登入後按重試",
                 ));
             }
+            Step::NoGh => {
+                return Ok(broken(
+                    "這台機器找不到 gh 指令：先裝 GitHub 的 gh（https://cli.github.com）並跑 gh auth login，再按重試",
+                ));
+            }
             Step::Wait => {
                 failures = 0;
                 (ctx.poll, None)
             }
             Step::Flaky(why) => {
                 failures += 1;
+                // 回錯後隔 1、2、4 倍查詢間隔再試（正式是 15、30、60 秒），之後都 4 倍：短暫斷線一兩分鐘內接回，
+                // 一直壞（權限、GitHub 掛了）時一分鐘一次也不會把錯誤訊息洗滿；真的停是看時限，不看次數。
                 (ctx.poll * 2u32.pow(failures.min(3) - 1), Some(why))
             }
         };
