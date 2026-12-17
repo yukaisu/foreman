@@ -699,8 +699,22 @@ fn every_closing_word_and_mention_is_wrapped() {
         quote("use \\`fixes #1\\` here"),
         "use \\` ``fixes #1``\\` here"
     );
-    // 程式碼字不跨段：兩段各一個反引號，都是落單的。
-    assert_eq!(quote("a ` b\n\nfixes #1 ` c"), "a ` b\n\n``fixes #1`` ` c");
+    // 只認同一行裡成對的：跨行的兩個反引號（空行、清單、標題、引用、Windows 換行都會切斷 GitHub 的程式碼字）一律當落單，
+    // 中間的照樣包（寧可多包一層，也不讓關 issue 的字漏掉）。
+    for (src, want) in [
+        ("a ` b\n\nfixes #1 ` c", "a ` b\n\n``fixes #1`` ` c"),
+        ("- a `\n- fixes #1 `", "- a `\n- ``fixes #1`` `"),
+        (
+            "a ` b\n# head\nfixes #1 ` c",
+            "a ` b\n# head\n``fixes #1`` ` c",
+        ),
+        ("a ` b\n> fixes #1 ` c", "a ` b\n> ``fixes #1`` ` c"),
+        ("a ` b\r\n\r\nfixes #1 ` c", "a ` b\r\n\r\n``fixes #1`` ` c"),
+    ] {
+        assert_eq!(quote(src), want, "{src:?}");
+    }
+    // 兩個反斜線是一個普通的反斜線，後面接的是真的程式碼字，裡面不再包。
+    assert_eq!(quote("a \\\\`fixes #1`"), "a \\\\`fixes #1`");
     assert_eq!(quote("找 @ivan 與 @org/team"), "找 `@ivan` 與 `@org/team`");
     // 不是那種寫法的不動：信箱、字中間的、後面不是 issue 的、已經在程式碼字裡的。
     for same in [

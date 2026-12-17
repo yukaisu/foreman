@@ -70,8 +70,10 @@ pub fn compose(f: &BodyFacts) -> String {
 }
 
 /// AI 寫的字裡，會通知人與關 issue 的寫法包成程式碼字（見檔頭）。已經在程式碼字裡的不動。
-/// 程式碼字照 GitHub（CommonMark）的認法：一串 k 個反引號要等到同一段裡後面另一串剛好 k 個才算開始，
+/// 程式碼字照 GitHub（CommonMark）的認法：一串 k 個反引號要等到後面另一串剛好 k 個才算開始，
 /// 前面有反斜線的那個反引號是普通的字；找不到成對的就是普通的字，後面照樣要包。
+/// 比 GitHub 嚴一點：只認同一行裡成對的。GitHub 的程式碼字可以跨行，但清單、標題、引用、空行又會把它切斷，
+/// 認錯成程式碼字的代價是關 issue 的字沒包到、真的會關掉，認錯成普通的字只是多包一層、畫面難看一點，所以寧可多包。
 /// 包的時候用比整段文字裡最長那串還多一個的反引號，才不會跟文字裡落單的反引號配成一對；
 /// 緊貼著文字裡的反引號時中間空一格，免得連成一串。
 pub fn quote(text: &str) -> String {
@@ -83,8 +85,10 @@ pub fn quote(text: &str) -> String {
     let mut open: Option<usize> = None;
     while i < chars.len() {
         let c = chars[i];
-        if open.is_none() && c == '\\' && chars.get(i + 1) == Some(&'`') {
-            out.push_str("\\`");
+        // 反斜線跳脫下一個字：反斜線接反引號，那個反引號是普通的字；兩個反斜線是一個普通的反斜線，後面的反引號照常算。
+        if open.is_none() && c == '\\' && matches!(chars.get(i + 1), Some('`' | '\\')) {
+            out.push(c);
+            out.push(chars[i + 1]);
             i += 2;
             continue;
         }
@@ -100,8 +104,8 @@ pub fn quote(text: &str) -> String {
             i += k;
             continue;
         }
-        if open.is_some() && blank_line_at(&chars, i) {
-            // 程式碼字不跨段（`closes_later` 已經不讓它開成這樣，這裡保險）。
+        if c == '\n' {
+            // 只認同一行裡成對的（`closes_later` 已經不讓它跨行開，這裡保險）。
             open = None;
         }
         if open.is_none()
@@ -144,17 +148,7 @@ fn longest_ticks(chars: &[char]) -> usize {
     most
 }
 
-/// `i` 是一個換行，而且下一行是空的（只有空白）：段落在這裡斷開。
-fn blank_line_at(chars: &[char], i: usize) -> bool {
-    chars[i] == '\n'
-        && chars[i + 1..]
-            .iter()
-            .take_while(|c| **c != '\n')
-            .all(|c| *c == ' ' || *c == '\t')
-        && chars[i + 1..].contains(&'\n')
-}
-
-/// `from` 之後、同一段裡有沒有剛好 `k` 個連著的反引號（多一個少一個都不算成對；碰到空行就停）。
+/// `from` 之後、同一行裡有沒有剛好 `k` 個連著的反引號（多一個少一個都不算成對；碰到換行就停）。
 fn closes_later(chars: &[char], from: usize, k: usize) -> bool {
     let mut j = from;
     while j < chars.len() {
@@ -164,7 +158,7 @@ fn closes_later(chars: &[char], from: usize, k: usize) -> bool {
                 return true;
             }
             j += n;
-        } else if blank_line_at(chars, j) {
+        } else if chars[j] == '\n' {
             return false;
         } else {
             j += 1;
