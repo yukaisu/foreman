@@ -1,0 +1,801 @@
+//! 產出資料夾：AI 放進 `foreman-to-user/` 的檔與每一版示意圖，放進每件工作自己的產出資料夾，網頁拿得到；
+//! 示意圖每畫一版存一版，之後的 AI 在自己那份的 `foreman-from-user/mockups/` 看得到最新一版；放不進去時那一格停下等你。
+//!
+//! 邊界：正式的巡查（`Engine` 裡的 `Watcher<Systemd>`）、真的使用者層 systemd、真的工人、真的背景程式、真的假 AI。
+//! 每一格 AI 做什麼由測試決定（起工人前把劇本接在題目後面，同 tests/workspace_flow.rs）；AI 收到的題目由一支小 shell
+//! 包在假 AI 外面記下來（`ai_argv`），看的是工人真的送出去的那一行。最後一段直接跑工人，看 `foreman-to-user/` 的規矩。
+//! 要能用 `systemctl --user`：本機登入就有；GitHub 上由 CI 的「打開使用者層 systemd」那步打開。
+//!
+//! 「放檔後、記帳前被砍」用留下的殘局代替真的砍：先記好產出資料夾、在第 1 版的位置放一張不該在的圖，再照常走，
+//! 看第 1 版只剩這次交的圖（`outputs::place_mockup` 不先清掉殘留的會紅）。
+//!
+//! 保護不到：真的 Claude Code 放不放檔（之後讓真的 AI 走一遍的那條看）；網頁畫面點不點得開（只驗網頁拿得到的資料）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod store_common;
+mod worker_common;
+mod workspace_common;
+
+use foreman::cmd_job;
+use foreman::engine::Engine;
+use foreman::engine::outside::AppendLog;
+use foreman::store::read::Reader;
+use foreman::store::said::Image;
+use foreman::store::writer::{Handle, Writer};
+use foreman::store::{Actor, By, JobId, Ledger, LedgerAct, NewJob, Opening, Read};
+use foreman::web::data::{self, mockup_dir};
+use foreman::worker::message::{
+    Finish, Outcome, STEPS_FILE, read_finish, read_order, run_dir, write_order,
+};
+use foreman::worker::name::Names;
+use foreman::worker::service::{ServiceError, Services, Started, Systemd, WorkerCommand};
+use foreman::worker::watch::{Config, Watcher};
+use foreman_core::decide::{Event, Status, Why};
+use foreman_core::snapshot::freeze;
+use foreman_core::table::FileError;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+use store_common::send;
+use workspace_common::{Site, site, write_exec};
+
+const TABLE: &str = r#"title = "畫圖表"
+name = "outputs"
+format = 4
+
+[facts.changed_lines]
+type = "int"
+set_by = "collect"
+
+[[step]]
+id = "open-workspace"
+kind = "program"
+action = "open-workspace"
+
+[[step]]
+id = "draw"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["mockup"]
+
+[[step]]
+id = "look"
+kind = "gate"
+title = "核准示意圖"
+reject_to = "draw"
+
+[[step]]
+id = "open-branch"
+kind = "program"
+action = "open-branch"
+
+[[step]]
+id = "write"
+kind = "ai"
+prompt = "p/a.md"
+keeps_changes = true
+
+[[step]]
+id = "collect"
+kind = "program"
+action = "collect-changes"
+sets = ["changed_lines"]
+"#;
+
+type Scripts = Rc<RefCell<BTreeMap<(String, u32), String>>>;
+
+/// 起工人前把這一格這一次的劇本接在題目後面（同 tests/workspace_flow.rs）。
+#[derive(Clone)]
+struct Scripted {
+    inner: Systemd,
+    scripts: Scripts,
+}
+
+impl Services for Scripted {
+    fn start(&self, unit: &str, cmd: &WorkerCommand) -> Result<Started, ServiceError> {
+        let dir = PathBuf::from(cmd.argv.last().unwrap());
+        if let Ok(Some(mut order)) = read_order(&dir) {
+            let key = (order.step_name.clone(), order.entry);
+            let script = self.scripts.borrow().get(&key).cloned();
+            let script = script.unwrap_or_else(|| panic!("劇本沒寫 {key:?}"));
+            order.prompt = format!("{}\n{script}\n", order.prompt);
+            write_order(&dir, &order).unwrap();
+        }
+        self.inner.start(unit, cmd)
+    }
+    fn stop(&self, unit: &str) -> Result<(), ServiceError> {
+        self.inner.stop(unit)
+    }
+    fn kill(&self, unit: &str) -> Result<(), ServiceError> {
+        self.inner.kill(unit)
+    }
+    fn alive(&self, prefix: &str) -> Result<Vec<String>, ServiceError> {
+        self.inner.alive(prefix)
+    }
+    fn procs(
+        &self,
+        prefix: &str,
+    ) -> Result<BTreeMap<String, foreman::store::ProcId>, ServiceError> {
+        self.inner.procs(prefix)
+    }
+}
+
+struct Rig {
+    site: Site,
+    db: PathBuf,
+    runs: PathBuf,
+    names: Names,
+    sys: Scripted,
+    h: Handle,
+    engine: Engine<Handle, Watcher<Scripted>, AppendLog>,
+    _writer: Writer,
+}
+
+/// 假 AI 外面包一層：把工人送來的題目那一行記進 `<場地>/asked.txt`，其餘原樣交給假 AI。
+fn ai_argv(site: &Site) -> Vec<String> {
+    let wrapper = site.dir.join("ai.sh");
+    write_exec(
+        &wrapper,
+        &format!(
+            "#!/bin/sh\ntee -a '{}' | '{}' fake-ai \"$@\"\n",
+            site.dir.join("asked.txt").display(),
+            env!("CARGO_BIN_EXE_foreman")
+        ),
+    );
+    vec!["/bin/sh".to_string(), wrapper.to_str().unwrap().to_string()]
+}
+
+impl Rig {
+    /// 新場地，產出放在 `<場地>/out`。
+    fn new(name: &str) -> Rig {
+        let site = site(name);
+        let out = site.dir.join("out");
+        Rig::on(site, out)
+    }
+
+    /// 在既有的場地（資料檔照用）起一套巡查，產出放在 `outputs_root`。
+    fn on(site: Site, outputs_root: PathBuf) -> Rig {
+        let db = site.dir.join("db");
+        let runs = foreman::cmd_run::runs_dir(&db);
+        std::fs::create_dir_all(&runs).unwrap();
+        std::fs::create_dir_all(site.dir.join("tables")).unwrap();
+        let names = Names::new(&runs).unwrap();
+        let exe = env!("CARGO_BIN_EXE_foreman");
+        let mut config = Config::new(
+            runs.clone(),
+            site.places.work.clone(),
+            vec![exe.into(), "worker".into()],
+            ai_argv(&site),
+        );
+        config.beat_every = Duration::from_millis(200);
+        config.outputs_root = Some(outputs_root);
+        // 正式是 60 秒；這裡調成 1 秒，看「試一陣子還放不進去就停下」。
+        config.outputs_give_up = Duration::from_secs(1);
+        let writer = Writer::open(&db, cmd_job::clock()).unwrap();
+        let h = writer.handle();
+        h.set_project(site.project(), By::Program).unwrap();
+        let sys = Scripted {
+            inner: Systemd::default(),
+            scripts: Rc::default(),
+        };
+        let watcher =
+            Watcher::new(h.clone(), Reader::open(&db).unwrap(), sys.clone(), config).unwrap();
+        let engine = Engine::new(
+            h.clone(),
+            Reader::open(&db).unwrap(),
+            watcher,
+            AppendLog::new(site.dir.join("outside.log")),
+            site.dir.join("tables"),
+        );
+        Rig {
+            site,
+            db,
+            runs,
+            names,
+            sys,
+            h,
+            engine,
+            _writer: writer,
+        }
+    }
+
+    /// 收掉這套巡查（`Drop` 砍掉還活著的工人、關掉寫入的一支），留下場地給下一套用。
+    fn close(self) -> Site {
+        let site = Site {
+            dir: self.site.dir.clone(),
+            user: self.site.user.clone(),
+            remote: self.site.remote.clone(),
+            places: foreman::workspace::Places::beside_work(&self.site.places.work),
+        };
+        drop(self);
+        site
+    }
+
+    fn script(&self, step: &str, entry: u32, lines: &[&str]) {
+        // 第一行是記號，從記下的題目裡認得出是哪一格哪一次（`asked`）。
+        let mut all = vec![format!("fake: sh : 劇本-{step}-{entry}")];
+        all.extend(lines.iter().map(|l| (*l).to_string()));
+        self.sys
+            .scripts
+            .borrow_mut()
+            .insert((step.to_string(), entry), all.join("\n"));
+    }
+
+    fn open(&self, title: &str) -> JobId {
+        let read = |path: &str| match path {
+            "p/a.md" => Ok("照下面做。\n".to_string()),
+            _ => Err(FileError::Missing),
+        };
+        let new = NewJob {
+            stream: None,
+            project: "demo".to_string(),
+            title: title.to_string(),
+            snapshot: freeze(TABLE, &read).unwrap().0,
+            given: BTreeMap::new(),
+            after: Vec::new(),
+            not_before: None,
+            moved_from: None,
+            by: By::Program,
+            opening: Opening::StartNow,
+            brief: Default::default(),
+        };
+        self.h.open_job(new).unwrap()
+    }
+
+    fn reader(&self) -> Reader {
+        Reader::open(&self.db).unwrap()
+    }
+
+    fn status(&self, job: JobId) -> Status {
+        match self.reader().job(job).unwrap() {
+            Some(Read::Ok(r)) => r.row.job.status,
+            other => panic!("工作 {job} 讀不出來：{other:?}"),
+        }
+    }
+
+    /// 一輪一輪巡到停下等你或做完；巡查記的錯照收，回停下的狀態與這段期間的錯。
+    fn until_it_stops(&mut self, job: JobId) -> (Status, Vec<String>) {
+        let began = Instant::now();
+        let mut errors = Vec::new();
+        loop {
+            let s = self.status(job);
+            if !matches!(s, Status::Running { .. }) {
+                return (s, errors);
+            }
+            assert!(
+                began.elapsed() < Duration::from_secs(90),
+                "90 秒還沒停：{s:?}\n巡查的錯：{errors:?}"
+            );
+            let report = self.engine.tick(cmd_job::now()).unwrap();
+            errors.extend(report.errors);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// 巡到停在關卡，途中巡查沒記任何錯。
+    fn until_gate(&mut self, job: JobId) {
+        let (s, errors) = self.until_it_stops(job);
+        assert!(
+            matches!(s, Status::WaitingYou { why: Why::Gate, .. }),
+            "該停在關卡：{s:?}"
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    fn until_done(&mut self, job: JobId) {
+        let (s, errors) = self.until_it_stops(job);
+        assert_eq!(s, Status::Done);
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    fn seen(&self, job: JobId) -> i64 {
+        match self.reader().job(job).unwrap() {
+            Some(Read::Ok(r)) => r.row.version,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn approve(&self, job: JobId) {
+        let Status::WaitingYou { run, .. } = self.status(job) else {
+            panic!("沒在等你：{:?}", self.status(job));
+        };
+        let seen = self.seen(job);
+        send(&self.h, job, Event::Approve { run }, Actor::Cli { seen }).unwrap();
+    }
+
+    fn reject(&self, job: JobId, note: &str) {
+        let Status::WaitingYou { run, .. } = self.status(job) else {
+            panic!("沒在等你：{:?}", self.status(job));
+        };
+        let seen = self.seen(job);
+        let note = note.to_string();
+        send(
+            &self.h,
+            job,
+            Event::Reject { run, note },
+            Actor::Cli { seen },
+        )
+        .unwrap();
+    }
+
+    /// 某一格某一次 AI 收到的題目（工人送出去的那一行）。
+    fn asked(&self, step: &str, entry: u32) -> String {
+        let all = std::fs::read_to_string(self.site.dir.join("asked.txt")).unwrap();
+        let mark = format!("劇本-{step}-{entry}");
+        all.lines()
+            .find(|l| l.contains(&mark))
+            .unwrap_or_else(|| panic!("{step} 第 {entry} 次沒問過 AI：{all}"))
+            .to_string()
+    }
+
+    fn output_dir(&self, job: JobId) -> PathBuf {
+        PathBuf::from(
+            self.reader()
+                .output_dir(job)
+                .unwrap()
+                .expect("沒記產出資料夾"),
+        )
+    }
+
+    /// 資料檔裡這件工作每一版示意圖：（第幾版, 每張的檔名）。
+    fn mockups(&self, job: JobId) -> Vec<(i64, Vec<String>)> {
+        let conn = rusqlite::Connection::open(&self.db).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT n, images FROM mockups WHERE job_id = ?1 ORDER BY n")
+            .unwrap();
+        stmt.query_map([job], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .unwrap()
+            .map(|row| {
+                let (n, images) = row.unwrap();
+                let images: Vec<Image> = serde_json::from_str(&images).unwrap();
+                (n, images.into_iter().map(|i| i.name).collect())
+            })
+            .collect()
+    }
+
+    /// 資料檔記的每一版，圖都在產出資料夾那一版的位置，而且那裡沒有別的。
+    fn every_version_has_its_images(&self, job: JobId) {
+        let out = self.output_dir(job);
+        for (n, names) in self.mockups(job) {
+            let dir = mockup_dir(out.to_str().unwrap(), n);
+            assert_eq!(listing(&dir), names, "第 {n} 版的位置 {}", dir.display());
+        }
+    }
+
+    /// 暫存處裡還有沒有這件工作的東西。
+    fn staging_left(&self, root: &Path, job: JobId) -> Vec<String> {
+        listing(&root.join(".foreman-staging"))
+            .into_iter()
+            .filter(|n| n.starts_with(&format!("j{job}-")))
+            .collect()
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        if let Ok(units) = self.sys.inner.alive(&self.names.all_prefix()) {
+            for unit in units {
+                let _ = self.sys.inner.kill(&unit);
+            }
+        }
+    }
+}
+
+/// 資料夾底下的名字，照字排；不在是空的。
+fn listing(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .map(|d| {
+            d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// 一張只有檔頭的 PNG（工人只看檔頭的長寬），放在場地裡、AI 那份之外，劇本用 `cp` 拿進去。
+fn png(site: &Site, name: &str, w: u32, h: u32) -> PathBuf {
+    let mut bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
+    bytes.extend(w.to_be_bytes());
+    bytes.extend(h.to_be_bytes());
+    let path = site.dir.join("pngs").join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+/// AI 交的改檔清單（`fake: files`）。
+fn files(list: &[(&str, &str)]) -> String {
+    let rows: Vec<String> = list
+        .iter()
+        .map(|(p, c)| format!(r#"{{"path":"{p}","change":"{c}"}}"#))
+        .collect();
+    format!(
+        r#"fake: files {{"did":"照題目做了","files":[{}]}}"#,
+        rows.join(",")
+    )
+}
+
+/// 畫一張示意圖：從場地拿圖、交出去、列進改檔清單。
+fn draw(png: &Path, name: &str) -> Vec<String> {
+    vec![
+        format!("fake: sh cp '{}' {name}", png.display()),
+        format!(r#"fake: form {{"mockups":["{name}"]}}"#),
+        files(&[(name, "added")]),
+    ]
+}
+
+/// 在 AI 那份列出 `foreman-from-user/mockups/` 有哪些檔，記到場地裡的 `record`（沒有就記「沒有」）。
+fn note_from_user(record: &Path) -> String {
+    format!(
+        "fake: sh ls foreman-from-user/mockups > '{0}' 2>/dev/null || echo 沒有 > '{0}'",
+        record.display()
+    )
+}
+
+fn strs(v: &[String]) -> Vec<&str> {
+    v.iter().map(String::as_str).collect()
+}
+
+fn reason_of(s: &Status) -> &str {
+    match s {
+        Status::WaitingYou {
+            why: Why::Broken { reason } | Why::Failed { reason },
+            ..
+        } => reason,
+        other => panic!("該停下等你、有原因：{other:?}"),
+    }
+}
+
+#[test]
+fn outputs_and_two_drawings_land_where_the_web_reads_them_and_the_next_ai_sees_the_latest() {
+    let mut rig = Rig::new("outputs-flow");
+    let (a, b) = (
+        png(&rig.site, "a.png", 1280, 800),
+        png(&rig.site, "b.png", 390, 844),
+    );
+    let seen_draw = rig.site.dir.join("seen-draw2.txt");
+    let seen_write = rig.site.dir.join("seen-write.txt");
+    // 第 1 版：一張圖、兩個給你看的檔。
+    let mut first = draw(&a, "a.png");
+    first.insert(0, "fake: sh mkdir -p foreman-to-user".to_string());
+    first.insert(
+        1,
+        "fake: sh echo 報告一 > foreman-to-user/report.md".to_string(),
+    );
+    first.insert(
+        2,
+        "fake: sh echo 表 > foreman-to-user/table.csv".to_string(),
+    );
+    rig.script("draw", 1, &strs(&first));
+    // 退回重畫的第 2 版：看得到上一版、同名的報告用新的。
+    let mut second = vec![
+        note_from_user(&seen_draw),
+        "fake: sh mkdir -p foreman-to-user".to_string(),
+        "fake: sh echo 報告二 > foreman-to-user/report.md".to_string(),
+    ];
+    second.extend(draw(&b, "b.png"));
+    rig.script("draw", 2, &strs(&second));
+    // 開分支換新 AI 那份之後的實作：看得到核准的那一版，只改程式。
+    rig.script(
+        "write",
+        1,
+        &[
+            &note_from_user(&seen_write),
+            "fake: sh echo 程式 > code.txt",
+            &files(&[("code.txt", "added")]),
+        ],
+    );
+    let job = rig.open("匯出 待辦/清單");
+    rig.until_gate(job);
+
+    let out = rig.output_dir(job);
+    assert_eq!(
+        out,
+        rig.site.dir.join("out/1-匯出-待辦清單"),
+        "名字拿掉 / 、空白換 -"
+    );
+    assert_eq!(listing(&out), ["mockups", "report.md", "table.csv"]);
+    assert_eq!(rig.mockups(job), [(1, vec!["a.png".to_string()])]);
+    rig.every_version_has_its_images(job);
+    assert!(
+        rig.staging_left(&rig.site.dir.join("out"), job).is_empty(),
+        "暫存處要清掉"
+    );
+    // 網頁拿得到。
+    let reader = rig.reader();
+    let (path, _) = data::output(&reader, job, "report.md").unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "報告一\n");
+    let image = data::mockup_image(&reader, job, 1, "a.png").unwrap();
+    assert_eq!(std::fs::read(image).unwrap(), std::fs::read(&a).unwrap());
+
+    rig.reject(job, "字太小");
+    rig.until_gate(job);
+    assert_eq!(
+        rig.mockups(job),
+        [
+            (1, vec!["a.png".to_string()]),
+            (2, vec!["b.png".to_string()])
+        ]
+    );
+    rig.every_version_has_its_images(job);
+    assert_eq!(
+        std::fs::read_to_string(out.join("report.md")).unwrap(),
+        "報告二\n"
+    );
+    assert_eq!(
+        listing(&out),
+        ["mockups", "report.md", "table.csv"],
+        "上一格的表照留"
+    );
+    let redraw = rig.asked("draw", 2);
+    assert!(
+        redraw.contains("上一版（第 1 版）在 foreman-from-user/mockups/，被退回了，照退回的意見改"),
+        "{redraw}"
+    );
+    assert!(!redraw.contains("畫面照它做"), "{redraw}");
+    assert_eq!(std::fs::read_to_string(&seen_draw).unwrap(), "a.png\n");
+    assert!(
+        rig.asked("draw", 1).contains("foreman-to-user/（只放檔"),
+        "題目講給你看的檔放哪"
+    );
+    assert!(
+        !rig.asked("draw", 1).contains("foreman-from-user"),
+        "還沒有示意圖不提"
+    );
+
+    rig.approve(job);
+    rig.until_done(job);
+    let write = rig.asked("write", 1);
+    assert!(
+        write.contains("示意圖最新一版（第 2 版）在 foreman-from-user/mockups/，畫面照它做"),
+        "{write}"
+    );
+    assert_eq!(std::fs::read_to_string(&seen_write).unwrap(), "b.png\n");
+    // 兩個資料夾都不進工作分支。
+    let branch = rig.site.branch_files(job);
+    assert!(branch.contains_key("code.txt"));
+    let leaked: Vec<&String> = (branch.keys())
+        .filter(|p| p.starts_with("foreman-"))
+        .collect();
+    assert!(leaked.is_empty(), "進了工作分支：{leaked:?}");
+    assert!(
+        rig.site
+            .ai(job)
+            .join("foreman-from-user/mockups/b.png")
+            .exists()
+    );
+}
+
+#[test]
+fn a_leftover_from_a_crash_before_recording_is_replaced_and_the_version_does_not_skip() {
+    let mut rig = Rig::new("outputs-crash");
+    let a = png(&rig.site, "a.png", 10, 20);
+    rig.script("draw", 1, &strs(&draw(&a, "a.png")));
+    let job = rig.open("被砍過");
+    // 上一次放好了第 1 版、記帳前被砍：產出資料夾已經記了，第 1 版的位置留著一張不是這次的圖。
+    let out = rig.site.dir.join("out/1-被砍過");
+    let leftover = mockup_dir(out.to_str().unwrap(), 1);
+    std::fs::create_dir_all(&leftover).unwrap();
+    std::fs::write(leftover.join("junk.png"), "上次的").unwrap();
+    let write = Ledger::OutputDir {
+        dir: out.to_str().unwrap().to_string(),
+    };
+    rig.h.ledger(LedgerAct { job, run: 1, write }).unwrap();
+
+    rig.until_gate(job);
+    assert_eq!(rig.output_dir(job), out);
+    assert_eq!(rig.mockups(job), [(1, vec!["a.png".to_string()])]);
+    rig.every_version_has_its_images(job);
+}
+
+#[test]
+fn an_output_folder_that_cannot_be_written_stops_the_step_with_the_path() {
+    let mut rig = Rig::new("outputs-readonly");
+    let a = png(&rig.site, "a.png", 10, 20);
+    rig.script("draw", 1, &strs(&draw(&a, "a.png")));
+    // 暫存處寫得進去（工人複製得了），產出資料夾的上層寫不進去（巡查放不了）。
+    let root = rig.site.dir.join("out");
+    std::fs::create_dir_all(root.join(".foreman-staging")).unwrap();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let job = rig.open("唯讀");
+    let began = Instant::now();
+    let (stopped, errors) = rig.until_it_stops(job);
+    let took = began.elapsed();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let reason = reason_of(&stopped);
+    assert!(reason.contains("放不進產出資料夾"), "{reason}");
+    assert!(
+        reason.contains(root.to_str().unwrap()),
+        "原因要有路徑：{reason}"
+    );
+    assert!(took >= Duration::from_secs(1), "要試滿時限才停：{took:?}");
+    assert!(!errors.is_empty(), "每輪放不進去要記錯");
+    assert!(rig.mockups(job).is_empty(), "沒放好的示意圖不記");
+    assert!(rig.reader().output_dir(job).unwrap().is_none());
+}
+
+#[test]
+fn a_staging_folder_that_cannot_be_written_breaks_the_step_in_the_worker() {
+    let mut rig = Rig::new("outputs-staging");
+    let a = png(&rig.site, "a.png", 10, 20);
+    rig.script("draw", 1, &strs(&draw(&a, "a.png")));
+    let staging = rig.site.dir.join("out/.foreman-staging");
+    std::fs::create_dir_all(&staging).unwrap();
+    std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let job = rig.open("暫存處唯讀");
+    let (stopped, _) = rig.until_it_stops(job);
+    std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let reason = reason_of(&stopped);
+    assert!(reason.contains("暫存處"), "{reason}");
+    assert!(reason.contains("寫不進去"), "{reason}");
+    assert!(reason.contains(staging.to_str().unwrap()), "{reason}");
+    assert!(rig.mockups(job).is_empty());
+}
+
+#[test]
+fn a_deleted_output_folder_is_rebuilt_in_place_and_the_next_ai_is_not_told_about_a_missing_drawing()
+{
+    let mut rig = Rig::new("outputs-deleted");
+    let a = png(&rig.site, "a.png", 10, 20);
+    let seen = rig.site.dir.join("seen-write.txt");
+    rig.script("draw", 1, &strs(&draw(&a, "a.png")));
+    rig.script(
+        "write",
+        1,
+        &[
+            &note_from_user(&seen),
+            "fake: sh mkdir -p foreman-to-user && echo 後來的 > foreman-to-user/after.md",
+            "fake: sh echo 程式 > code.txt",
+            &files(&[("code.txt", "added")]),
+        ],
+    );
+    let job = rig.open("被刪掉");
+    rig.until_gate(job);
+    let out = rig.output_dir(job);
+    std::fs::remove_dir_all(&out).unwrap();
+    rig.approve(job);
+    rig.until_done(job);
+    let write = rig.asked("write", 1);
+    assert!(!write.contains("畫面照它做"), "圖不在就不提：{write}");
+    assert!(!write.contains("第 1 版"), "圖不在就不提：{write}");
+    assert_eq!(std::fs::read_to_string(&seen).unwrap(), "沒有\n");
+    // 工人記一行，不擋這一格。
+    let write_run = (rig.reader().runs(job).unwrap().into_iter())
+        .filter(|r| r.step == 4) // write 是第 4 格（從 0 數）
+        .map(|r| r.run)
+        .next_back()
+        .unwrap();
+    let steps =
+        std::fs::read_to_string(run_dir(&rig.runs, job, write_run).join(STEPS_FILE)).unwrap();
+    assert!(steps.contains("第 1 版示意圖沒放進 AI 那份"), "{steps}");
+    // 照原路徑重建，放進後來的檔。
+    assert_eq!(rig.output_dir(job), out);
+    assert_eq!(listing(&out), ["after.md"]);
+}
+
+#[test]
+fn the_output_folder_is_recorded_once() {
+    let rig = Rig::new("outputs-once");
+    let job = rig.open("只記一次");
+    let record = |dir: &str| {
+        let write = Ledger::OutputDir {
+            dir: dir.to_string(),
+        };
+        rig.h.ledger(LedgerAct { job, run: 1, write }).unwrap();
+    };
+    record("/srv/first");
+    record("/srv/second");
+    assert_eq!(
+        rig.reader().output_dir(job).unwrap().as_deref(),
+        Some("/srv/first")
+    );
+}
+
+#[test]
+fn moving_the_outputs_keeps_old_jobs_where_they_were() {
+    let mut rig = Rig::new("outputs-moved");
+    let (a, b) = (
+        png(&rig.site, "a.png", 10, 20),
+        png(&rig.site, "b.png", 30, 40),
+    );
+    rig.script("draw", 1, &strs(&draw(&a, "a.png")));
+    let old = rig.open("舊工作");
+    rig.until_gate(old);
+    let old_out = rig.output_dir(old);
+    // 控制程式換了 --outputs 重開。
+    let site = rig.close();
+    let moved = site.dir.join("moved");
+    let mut rig = Rig::on(site, moved.clone());
+    rig.script("draw", 2, &strs(&draw(&b, "b.png")));
+    rig.reject(old, "再畫一版");
+    rig.until_gate(old);
+    assert_eq!(rig.output_dir(old), old_out, "舊工作照舊位置");
+    rig.every_version_has_its_images(old);
+    assert_eq!(rig.mockups(old).len(), 2);
+    assert!(
+        listing(&moved).is_empty(),
+        "舊工作的東西不放到新位置：{:?}",
+        listing(&moved)
+    );
+    rig.script("draw", 1, &strs(&draw(&a, "a.png")));
+    let new = rig.open("新工作");
+    rig.until_gate(new);
+    assert_eq!(rig.output_dir(new), moved.join(format!("{new}-新工作")));
+}
+
+// ---- 直接跑工人：`foreman-to-user/` 的規矩 ----
+
+/// 跑一次工人：AI 先在 `foreman-to-user/` 放一個好檔和幾個不收的，第一輪交「過」；補正那一輪 `fix` 是 shell，
+/// 跑完再交「過」。回結果、補正的題目、暫存處。
+fn to_user_worker(name: &str, fix: &str, session: bool) -> (Finish, String, PathBuf) {
+    let top = worker_common::temp_dir(&format!("to-user-{name}"));
+    let (dir, work) = (top.join("j7-r2"), top.join("work"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    // 工人起 AI 前會清空 `foreman-to-user/`，所以由 AI（第一輪）自己放。big.bin 是 501 MiB 的稀疏檔，不真的佔磁碟。
+    let put = "mkdir -p foreman-to-user/sub && cd foreman-to-user && echo 好的 > ok.txt && echo 子 > sub/in.txt \
+        && echo 點 > .hidden && echo 撞名 > mockups && ln -s ok.txt link.txt && truncate -s 501M big.bin && cd ..";
+    let say = r#"echo '{"type":"result","outcome":{"kind":"passed"}}'"#;
+    let open = if session {
+        r#"printf '{"type":"session","id":"%s"}\n' "$1";"#
+    } else {
+        ""
+    };
+    let script = format!(
+        r#"{open} IFS= read -r line; case "$line" in
+*你說這一格過了*) printf '%s' "$line" > '{}'; {fix}; {say} ;;
+*) {put}; {say} ;;
+esac; cat > /dev/null"#,
+        dir.join("fix").display(),
+    );
+    let mut o = worker_common::order("交報告", worker_common::sh(&script));
+    o.ai.cwd = Some(work.clone());
+    o.check_files = false;
+    let staging = top.join("out/.foreman-staging/j7-r2");
+    o.staging = Some(staging.clone());
+    write_order(&dir, &o).unwrap();
+    let ran = worker_common::run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let asked = std::fs::read_to_string(dir.join("fix")).unwrap_or_default();
+    (read_finish(&dir).unwrap().unwrap(), asked, staging)
+}
+
+const REFUSED: [&str; 5] = [
+    "給你看的檔 foreman-to-user/.hidden（點開頭的檔網頁看不到",
+    "給你看的檔 foreman-to-user/big.bin（501 MB，超過 500 MB）",
+    "給你看的檔 foreman-to-user/link.txt（是捷徑",
+    "給你看的檔 foreman-to-user/mockups（不能叫 mockups",
+    "給你看的檔 foreman-to-user/sub（是資料夾",
+];
+
+#[test]
+fn only_plain_top_level_files_are_taken_and_the_rest_are_asked_for_once() {
+    let fix = "cd foreman-to-user && rm -rf sub .hidden mockups link.txt big.bin";
+    let (f, asked, staging) = to_user_worker("fixed", fix, true);
+    for want in REFUSED {
+        assert!(asked.contains(want), "補正的題目少了「{want}」：{asked}");
+    }
+    assert_eq!(f.outcome, Outcome::Passed { children: None });
+    assert_eq!(f.to_user, ["ok.txt"]);
+    assert_eq!(listing(&staging.join("files")), ["ok.txt"]);
+    assert_eq!(
+        std::fs::read_to_string(staging.join("files/ok.txt")).unwrap(),
+        "好的\n"
+    );
+}
+
+#[test]
+fn refused_files_left_after_the_fix_fail_the_step_and_nothing_is_taken() {
+    let (f, _, _) = to_user_worker("still", "true", true);
+    let Outcome::Failed { reason } = &f.outcome else {
+        panic!("該算不過：{:?}", f.outcome);
+    };
+    for want in REFUSED {
+        assert!(reason.contains(want), "原因少了「{want}」：{reason}");
+    }
+    assert!(f.to_user.is_empty(), "不過的那次不收");
+}

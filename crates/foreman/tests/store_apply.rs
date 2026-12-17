@@ -463,3 +463,40 @@ fn a_broken_file_is_not_reported_as_a_stale_screen() {
         );
     }
 }
+
+/// 示意圖已經放在第 n 版的位置才記帳（巡查先放檔）：送來的版號不是現有最大版號加 1 就整筆拒絕，
+/// 工作不往下走、不記一版找不到圖的；對的版號照記。
+#[test]
+fn a_drawing_placed_under_the_wrong_version_is_refused_whole() {
+    use foreman::store::Act;
+    use foreman::store::said::{Gave, Image, Said};
+    let dir = temp_dir("apply-mockup-n");
+    let db = dir.join("foreman.db");
+    let writer = Writer::open(&db, ticking_clock()).unwrap();
+    let h = writer.handle();
+    let job = running(&h);
+    let drawn = |n: i64| {
+        let image = Image {
+            name: "phone.png".to_string(),
+            sha: "a".repeat(64),
+            w: 390,
+            h: 844,
+        };
+        Act {
+            said: Some(Said::Gave(Gave {
+                mockups: vec![image],
+                mockup_n: Some(n),
+                ..Gave::default()
+            })),
+            ..Act::new(job, passed(1, Some(Vec::new())), P)
+        }
+    };
+    let err = h.apply(drawn(2)).unwrap_err();
+    assert!(err.to_string().contains("第 2 版"), "{err}");
+    let conn = Connection::open(&db).unwrap();
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(count("SELECT count(*) FROM mockups"), 0);
+    assert_eq!(row(&conn, job).0, 1, "工作沒往下走");
+    h.apply(drawn(1)).unwrap();
+    assert_eq!(count("SELECT n FROM mockups WHERE job_id = 1"), 1);
+}
