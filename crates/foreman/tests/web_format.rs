@@ -26,7 +26,9 @@ use std::path::PathBuf;
 
 mod web_common;
 
-use web_common::{SCENARIOS, codes_after, doc, fixture, mapping_rows, row_matches, section};
+use web_common::{
+    SCENARIOS, codes_after, doc, fixture, mapping_rows, row_matches, section, ticked,
+};
 
 fn table_rows() -> Vec<Vec<String>> {
     mapping_rows(&doc())
@@ -288,20 +290,20 @@ fn every_scenario_file_is_there_and_readable() {
     );
     for name in SCENARIOS {
         let f = fixture(name);
-        assert_eq!(f["format"], 3, "{name}.json 的 format 要是 3");
+        assert_eq!(f["format"], 4, "{name}.json 的 format 要是 4");
         assert_eq!(f["scenario"], name, "{name}.json 的 scenario 要跟檔名一樣");
         assert_eq!(
-            f["snapshot"]["format"], 3,
-            "{name}.json 那包資料的 format 要是 3"
+            f["snapshot"]["format"], 4,
+            "{name}.json 那包資料的 format 要是 4"
         );
         for (i, r) in f["replies"].as_array().unwrap().iter().enumerate() {
             assert_eq!(
-                r["sent"]["format"], 3,
-                "{name}.json 第 {i} 筆送出的 format 要是 3"
+                r["sent"]["format"], 4,
+                "{name}.json 第 {i} 筆送出的 format 要是 4"
             );
             assert_eq!(
-                r["reply"]["format"], 3,
-                "{name}.json 第 {i} 筆回應的 format 要是 3"
+                r["reply"]["format"], 4,
+                "{name}.json 第 {i} 筆回應的 format 要是 4"
             );
         }
         assert!(
@@ -337,17 +339,21 @@ fn every_table_row_has_a_job_in_its_scenario() {
 #[test]
 fn version_section_and_replies_cover_everything() {
     let version = section(&doc(), "## 版本號");
-    for field in [
-        "ai.last_output_at",
-        "ai.doing",
-        "ai.running",
-        "snooze",
-        "seen_at",
-    ] {
-        assert!(
-            version.contains(&format!("`{field}`")),
-            "「版本號」那節沒寫到不讓版本號加一的 {field}"
-        );
+    assert_eq!(
+        first_column_after(&version, "| 欄位 |"),
+        [
+            "ai.last_output_at",
+            "ai.doing",
+            "ai.running",
+            "snooze",
+            "seen_at",
+            "goal",
+            "held",
+        ],
+        "「版本號」那節不讓它加一的那張表"
+    );
+    for count in ["不讓它加一的七個欄位", "這七樣"] {
+        assert!(version.contains(count), "「版本號」那節要寫「{count}」");
     }
 
     let f = fixture("act-replies");
@@ -491,11 +497,22 @@ fn fixture_fields_match_doc_tables() {
         snapshot_fields.contains("revisions"),
         "整包表解析不到：{snapshot_fields:?}"
     );
+    let optional_line = doc
+        .lines()
+        .find(|l| l.starts_with("**可以整欄不給的**"))
+        .expect("說明找不到「可以整欄不給的」那段");
+    let optional = ticked(optional_line.split('。').next().unwrap());
     let mut wrong = Vec::new();
     for name in SCENARIOS {
         let f = fixture(name);
         let snapshot = &f["snapshot"];
-        if let Some(d) = key_diff(&snapshot_fields, &keys(snapshot)) {
+        // 「可以整欄不給的」那幾欄少了不算；哪幾欄、少了別欄會不會紅，由 web_fixtures_shape.rs 查。
+        let wanted: BTreeSet<String> = snapshot_fields
+            .iter()
+            .filter(|f| !optional.contains(*f) || snapshot.get(f.as_str()).is_some())
+            .cloned()
+            .collect();
+        if let Some(d) = key_diff(&wanted, &keys(snapshot)) {
             wrong.push(format!("{name}.json 整包：{d}"));
         }
         for job in snapshot["jobs"].as_array().unwrap() {
@@ -554,6 +571,41 @@ fn fixtures_show_every_new_row() {
             .iter()
             .any(|j| j["you"]["kind"] == "by_hand" && !j["you"]["detail"]["local_update"].is_null()),
         "trouble.json 要有一件合併後本機沒更新的工作（要你親手做、detail.local_update 有值）"
+    );
+}
+
+/// 說明裡寫的代號跟程式共用的那一份（`said.rs`、逐條結果的判定）一樣：多一個、少一個都紅。
+#[test]
+fn shared_codes_match_the_program() {
+    use foreman_core::said::{ALERT_KINDS, DEPTH, KNOW, LINE_NAMES, SPANS};
+    let doc = doc();
+    let after = |has: &str, lead: &str| {
+        let lines: Vec<&str> = doc.lines().filter(|l| l.contains(has)).collect();
+        assert_eq!(lines.len(), 1, "要剛好一行含「{has}」");
+        codes_after(lines[0], lead)
+    };
+    let know = "**懂多少、要懂到多深**";
+    assert_eq!(after(know, "你現在懂多少："), KNOW);
+    assert_eq!(after(know, "要懂到多深："), DEPTH);
+    assert_eq!(after("| `usage` |", "是哪一段："), SPANS);
+    assert_eq!(after("| `health` |", "四種事產生："), ALERT_KINDS);
+    let verdicts = after("| `criteria` |", "`verdict` 是");
+    assert_eq!(verdicts.len(), 3, "{verdicts:?}");
+    for v in &verdicts {
+        let known = foreman_core::criteria::Verdict::parse(v).is_some();
+        assert!(known, "逐條結果的判定 {v} 程式不認得");
+    }
+    // 給人看的短句每一句都有地方放：首頁那包的工作、`you`，或面板的摘要。刪掉的測試寫進 PR，不在網頁。
+    let mut places = field_names(&doc, "### 欄位", "| 欄位 |");
+    places.extend(field_names(&doc, "### `you`", "| 欄位 |"));
+    places.extend(field_names(&doc, "### 面板的摘要", "| 欄位 |"));
+    let homeless: Vec<&&str> = LINE_NAMES
+        .iter()
+        .filter(|n| **n != "deleted_tests" && !places.contains(**n))
+        .collect();
+    assert!(
+        homeless.is_empty(),
+        "這幾句網頁格式沒有地方放：{homeless:?}"
     );
 }
 

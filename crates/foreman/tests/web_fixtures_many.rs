@@ -153,6 +153,10 @@ impl Maker {
         }
         if job["pr"].is_object() {
             job["pr"]["number"] = json!(self.next_pr);
+            job["pr"]["url"] = json!(format!(
+                "https://github.com/example/{project}/pull/{}",
+                self.next_pr
+            ));
             self.next_pr += 1;
         }
         if self.rng.range(0, 10) == 0 {

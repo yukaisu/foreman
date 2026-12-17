@@ -9,7 +9,7 @@ import { ACTIONS, REPAIRED_TEXT, TWICE } from '../js/act.js';
 import { PAIR_FAIL, REFUSED, UNPAIRED_TEXT } from '../js/text.js';
 import { SUMMARY_KEYS } from '../js/views.js';
 import { headline, NO_ASKS, OTHER_LABEL } from '../js/text.js';
-import { JUST_STARTED } from '../js/rows.js';
+import { DEPTH, JUST_STARTED, KNOW } from '../js/rows.js';
 
 const doc = await readFile(new URL('../format/README.md', import.meta.url), 'utf8');
 
@@ -161,6 +161,14 @@ test('面板摘要的欄位名跟「面板的摘要」表一樣', () => {
   const sec = doc.split('### 面板的摘要')[1].split('\n### ')[0];
   const names = [...sec.matchAll(/^\| `([a-z_]+)` \|/gm)].map((m) => m[1]);
   assert.deepEqual(SUMMARY_KEYS, names);
+});
+
+test('懂多少、要懂到多深：送出的代號與畫面上的字跟格式說明那段一樣', () => {
+  const line = doc.split('\n').find((l) => l.startsWith('**懂多少、要懂到多深**'));
+  assert.ok(line, '格式說明找不到「懂多少、要懂到多深」那段');
+  const read = (lead) => [...line.split(lead)[1].split(/[；。]/)[0].matchAll(/`([a-z]+)` ([^、]+)/g)].map((m) => [m[1], m[2]]);
+  assert.deepEqual(KNOW, read('你現在懂多少：'));
+  assert.deepEqual(DEPTH, read('要懂到多深：'));
 });
 
 test('配對沒成功的三種代號與字跟「### 配對」表一樣；「沒配對」那句跟「送出與回應」表一樣', () => {

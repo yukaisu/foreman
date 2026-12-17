@@ -24,16 +24,21 @@ const REV_ITEM = rows('改版報告面板');
 const DIGEST_ITEM = rows('每日整理那天');
 const REACTIONS = codesIn(DIGEST_ITEM.find((r) => r.name === 'reaction').mean.split('；')[0]);
 const KINDS = codesIn(PANEL.find((r) => r.name === 'outputs').mean.split('`kind` 是')[1].split('，')[0]);
+// 完成條件逐條的判定與風險：代號寫在「面板的欄位」那張表的句子裡。
+const CRITERIA_VERDICTS = codesIn(PANEL.find((r) => r.name === 'criteria').mean.split('`verdict` 是')[1].split('，或')[0]);
+const RISKS = codesIn(PANEL.find((r) => r.name === 'risk').mean.split('`value` 是')[1].split('，')[0]);
 const VERDICTS = codesIn(REV_ITEM.find((r) => r.name === 'verdict').mean);
 
 test('從格式說明讀到的表不是空的', () => {
-  assert.equal(PANEL.length, 6);
-  assert.equal(SUMMARY.length, 13);
+  assert.equal(PANEL.length, 9);
+  assert.equal(SUMMARY.length, 14);
   assert.ok(REV_ITEM.length >= 12, `改版報告每件只讀到 ${REV_ITEM.length} 欄`);
   assert.deepEqual(KINDS, ['text', 'table', 'image', 'other']);
   assert.deepEqual(VERDICTS, ['keep_old', 'move_on', 'move_back', 'unsure']);
   assert.equal(DIGEST_ITEM.length, 10);
   assert.deepEqual(REACTIONS, ['now', 'later', 'useless']);
+  assert.deepEqual(CRITERIA_VERDICTS, ['met', 'not_met', 'cant_tell']);
+  assert.deepEqual(RISKS, ['low', 'high']);
 });
 
 const isInt = Number.isInteger;
@@ -85,13 +90,36 @@ function checkPanel(p, where) {
     }
   }
   for (const m of p.chat ?? []) {
-    keysAre(m, ['who', 'at', 'text'], `${where}.chat`);
-    assert.ok(['ai', 'you'].includes(m.who) && isInt(m.at) && isStr(m.text), `${where}.chat`);
+    keysAre(m, ['who', 'at', 'text', 'read'], `${where}.chat`);
+    assert.ok(['ai', 'you'].includes(m.who) && isInt(m.at) && isStr(m.text) && typeof m.read === 'boolean', `${where}.chat`);
+    assert.ok(m.who === 'you' || m.read, `${where}.chat：AI 說的 read 一律是 true`);
+  }
+  if (p.criteria) {
+    keysAre(p.criteria, ['version', 'items'], `${where}.criteria`);
+    assert.ok(isInt(p.criteria.version) && p.criteria.items.length > 0, `${where}.criteria`);
+    for (const c of p.criteria.items) {
+      keysAre(c, ['text', 'verdict', 'evidence'], `${where}.criteria.items`);
+      assert.ok(isStr(c.text) && (c.verdict === null || CRITERIA_VERDICTS.includes(c.verdict)) && (c.evidence === null || isStr(c.evidence)), `${where} 完成條件「${c.text}」`);
+    }
+  }
+  if (p.tests) {
+    keysAre(p.tests, ['total', 'red', 'skipped', 'flaky', 'skipped_before', 'at'], `${where}.tests`);
+    assert.ok(isInt(p.tests.total) && isInt(p.tests.at) && (p.tests.skipped_before === null || isInt(p.tests.skipped_before)), `${where}.tests`);
+    for (const k of ['red', 'skipped', 'flaky']) assert.ok(Array.isArray(p.tests[k]) && p.tests[k].every(isStr), `${where}.tests.${k}`);
+  }
+  if (p.risk) {
+    keysAre(p.risk, ['value', 'why', 'plan_shown'], `${where}.risk`);
+    assert.ok(RISKS.includes(p.risk.value) && (p.risk.why === null || isStr(p.risk.why)) && typeof p.risk.plan_shown === 'boolean', `${where}.risk`);
   }
 }
 
 function checkRevision(r, where) {
-  keysAre(r, ['items', 'cells', 'buttons'], where);
+  keysAre(r, ['version', 'items', 'skipped', 'cells', 'buttons'], where);
+  assert.ok(isInt(r.version), `${where}.version`);
+  for (const s of r.skipped) {
+    keysAre(s, ['job', 'title', 'raw'], `${where}.skipped`);
+    assert.ok(isInt(s.job) && isStr(s.title) && isStr(s.raw), `${where} 跳過的那件`);
+  }
   assert.ok(r.items.length > 0, `${where} 沒有任何一件`);
   for (const it of r.items) {
     keysAre(it, REV_ITEM.map((x) => x.name), `${where}.items`);
@@ -133,8 +161,8 @@ function checkStandup(st, id, where) {
 const dir = new URL('fixtures/panels/', WEB);
 const names = (await readdir(dir)).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).sort();
 
-test('有面板假資料的是那六份情境，連不上與上千件不放', () => {
-  assert.deepEqual(names, ['act-replies', 'normal', 'planning', 'review', 'trouble', 'unpaired']);
+test('有面板假資料的是那七份情境，連不上與上千件不放', () => {
+  assert.deepEqual(names, ['act-replies', 'normal', 'partial', 'planning', 'review', 'trouble', 'unpaired']);
 });
 
 for (const name of names) {
@@ -142,7 +170,7 @@ for (const name of names) {
     const pf = JSON.parse(await readFile(new URL(`${name}.json`, dir), 'utf8'));
     const fx = JSON.parse(await readFile(new URL(`fixtures/${name}.json`, WEB), 'utf8'));
     keysAre(pf, ['format', 'scenario', 'jobs', 'revisions', 'files', 'reports', 'digests', 'standups'], name);
-    assert.equal(pf.format, 3);
+    assert.equal(pf.format, 4);
     assert.equal(pf.scenario, name);
     const jobs = new Map(fx.snapshot.jobs.map((j) => [String(j.id), j]));
     const withB10 = fx.snapshot.jobs.filter((j) => j.buttons.B10).map((j) => String(j.id)).sort();
@@ -161,11 +189,11 @@ for (const name of names) {
       if (reply.kind === 'text') keysAre(reply, ['format', 'ok', 'kind', 'text', 'cut'], key);
       else { keysAre(reply, ['format', 'ok', 'kind', 'url'], key); assert.equal(reply.kind, 'image'); }
     }
-    // 左欄清單點開要的：整包每則回報、每份過去的早會稿、每日整理那天與它的每一天，各一筆。
+    // 左欄清單點開要的：整包每則回報、每份過去的早會稿、每日整理那天與它的每一天，各一筆。還沒接上的整欄沒有，就一筆都不該有。
     const s = fx.snapshot;
-    assert.deepEqual(Object.keys(pf.reports).sort(), s.reports.map((r) => String(r.id)).sort(), `${name}：回報全文每則一筆`);
+    assert.deepEqual(Object.keys(pf.reports).sort(), (s.reports ?? []).map((r) => String(r.id)).sort(), `${name}：回報全文每則一筆`);
     for (const [id, r] of Object.entries(pf.reports)) { keysAre(r, ['text'], `${name} 回報 ${id}`); assert.ok(isStr(r.text)); }
-    assert.deepEqual(Object.keys(pf.standups).sort(), s.standups_past.map((x) => String(x.id)).sort(), `${name}：過去的早會稿每份一筆`);
+    assert.deepEqual(Object.keys(pf.standups).sort(), (s.standups_past ?? []).map((x) => String(x.id)).sort(), `${name}：過去的早會稿每份一筆`);
     for (const [id, st] of Object.entries(pf.standups)) {
       checkStandup(st, id, `${name} 早會稿 ${id}`);
       const head = s.standups_past.find((x) => String(x.id) === id);
@@ -183,3 +211,15 @@ for (const name of names) {
     for (const u of urls) await access(new URL(u, WEB));
   });
 }
+
+test('面板新加的每一樣至少有一筆：逐條結果四種、檢查、兩種風險、做了什麼、還沒讀到的一句、跳過的工作', async () => {
+  const all = await Promise.all(names.map(async (n) => JSON.parse(await readFile(new URL(`${n}.json`, dir), 'utf8'))));
+  const jobs = all.flatMap((p) => Object.values(p.jobs));
+  const verdicts = new Set(jobs.flatMap((p) => p.criteria?.items ?? []).map((c) => c.verdict));
+  assert.deepEqual([...verdicts].map(String).sort(), [...CRITERIA_VERDICTS, 'null'].sort());
+  assert.deepEqual([...new Set(jobs.filter((p) => p.risk).map((p) => p.risk.value))].sort(), [...RISKS].sort());
+  assert.ok(jobs.some((p) => p.tests && p.tests.skipped.length && p.tests.flaky.length && p.tests.skipped_before !== null), '檢查');
+  assert.ok(jobs.some((p) => p.summary.did), '做了什麼');
+  assert.ok(jobs.some((p) => p.chat?.some((m) => m.who === 'you' && !m.read)), '還沒讀到的一句');
+  assert.ok(all.some((p) => Object.values(p.revisions).some((r) => r.skipped.length)), '跳過的工作');
+});

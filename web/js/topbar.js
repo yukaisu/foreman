@@ -128,7 +128,7 @@ function pairStrip() {
   return h('div', { class: 'sys pairs', 'data-pair': 'strip', 'data-open': 'yes' },
     head, toggle,
     h('div', { class: 'pairin' },
-      h('span', { class: 'tx' }, '打開網頁的那個終端機會印一組 8 位數字，填進來，這個瀏覽器的按鈕就按得動。這組數字只給你自己的瀏覽器用，不要貼給 Claude。'),
+      h('span', { class: 'tx' }, '在你自己的終端機取一組 8 位數字，填進來，這個瀏覽器的按鈕就按得動。這組數字只給你自己的瀏覽器用，不要貼給 Claude。'),
       form,
       h('span', { class: `res${pairMsg.bad ? ' bad' : ''}`, 'aria-live': 'polite', 'data-pair': 'msg' }, pairMsg.text)));
 }

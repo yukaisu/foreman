@@ -14,8 +14,8 @@ import {
 import { quizArea, quizOf } from './quiz.js';
 import { pickerBack } from './picker.js';
 
-// 面板摘要的十三個欄位：格式說明「面板的摘要」表的第二份（format-sync 測試比）。
-export const SUMMARY_KEYS = ['want', 'how', 'not_doing', 'review_note', 'outcome', 'changes', 'checks', 'context', 'take', 'report', 'cancelled', 'others', 'steps'];
+// 面板摘要的十四個欄位：格式說明「面板的摘要」表的第二份（format-sync 測試比）。
+export const SUMMARY_KEYS = ['want', 'how', 'not_doing', 'review_note', 'outcome', 'changes', 'checks', 'context', 'take', 'report', 'cancelled', 'others', 'steps', 'did'];
 
 // openList：打開左欄某一類清單（lists.js 的 openList；由 main.js 交進來，這支不 import lists.js，免得兩支互相 import）。
 // flashLine：總表某一行亮一下（table.js 的 flashLine；同上由 main.js 交進來）。

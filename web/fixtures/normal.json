@@ -1,11 +1,11 @@
 {
-  "format": 3,
+  "format": 4,
   "scenario": "normal",
   "about": "平常的一天：本週每種狀態各一件、等你的每一類各一件（合併多一件改本機設定庫的）、一件已核准等你按開始，加上還沒決定、以後、暫停、放棄幾件（其中一件併進別件、一件剛併進還能復原）、前兩週收工的兩件做完（一件 AI 沒寫原本想做與做出了），以及左欄回報、每日整理、考題、可以上的課、過去的早會稿各幾則，和一份步驟表改版報告",
   "now": 1796781600000,
   "transport": "up",
   "snapshot": {
-    "format": 3,
+    "format": 4,
     "at": 1796781600000,
     "boot": "b-20261209-0712",
     "paired": true,
@@ -14,10 +14,11 @@
     "mode": "normal",
     "last_seen_all_at": 1796731200000,
     "buttons": {"B01": {"can": true}, "B08": {"can": true}, "B06": {"can": true}, "B68": {"can": true}, "B69": {"can": true}},
-    "revisions": [{"id": 3, "table": "code-change", "from": 4, "to": 5, "summary": "審查改成兩輪：第一輪只看計畫有沒有漏，第二輪才看程式碼", "count": 3, "since": 1796767200000}],
+    "revisions": [{"id": 3, "table": "code-change", "title": "改一段程式", "from": 4, "to": 5, "summary": "審查改成兩輪：第一輪只看計畫有沒有漏，第二輪才看程式碼", "count": 3, "since": 1796767200000}],
     "web_version": "w-20261209-01",
     "upgrade_raw": null,
     "health": [],
+    "accounts": [{"account": "main", "stopped": null, "usage": [{"span": "five_hour", "used": 23, "resets_at": 1796792400000}, {"span": "seven_day", "used": 41, "resets_at": 1797206400000}], "read_at": 1796781300000}],
     "week": {"start": 1796572800000, "end": 1796918400000, "goals": [{"id": 1, "text": "找書：新版搜尋週四上正式站"}, {"id": 2, "text": "商品辨識：去背換新模型上線"}, {"id": 3, "text": "工具與流程：新首頁打得開"}], "done_before": [5, 4, 6], "summary": null, "leftover": [], "nudge": "plan"},
     "standup": {
       "id": 31,
@@ -71,14 +72,14 @@
         "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
         "you": {"kind": "approve_plan", "blocks_ai": true, "since": 1796770800000, "asks": "計畫寫好了：庫存從門市系統每小時抓一次，要核准嗎？", "other": null, "more": [], "detail": null},
-        "waits_for": null, "ai": {"running": false, "last_output_at": 1796770680000, "run_started_at": null, "doing": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": 1796770680000, "run_started_at": null, "doing": null, "blocked": null},
         "snooze": null, "progress": {"track": "work", "at": 1}, "pr": null,
-        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": 1, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B15": {"can": true}, "B35": {"can": true}}
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B15": {"can": true}, "B35": {"can": true}, "B70": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B71": {"can": true, "check": {"criteria": 1}}}
       },
       {
         "id": 431, "version": 7, "changed_at": 1796770800000,
@@ -86,9 +87,9 @@
         "kind": "work", "parent": {"id": 430, "title": "新首頁分七件做完"}, "children": null, "created_at": 1796522400000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
         "you": {"kind": "approve_plan", "blocks_ai": true, "since": 1796770800000, "asks": "計畫寫好了：卡片改深色底、字級不變，要核准嗎？", "other": null, "more": [], "detail": null},
-        "waits_for": null, "ai": {"running": false, "last_output_at": 1796770680000, "run_started_at": null, "doing": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": 1796770680000, "run_started_at": null, "doing": null, "blocked": null},
         "snooze": null, "progress": {"track": "work", "at": 1}, "pr": null,
-        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -100,15 +101,15 @@
         "title": "價格比對要不要含運費", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796349600000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
-        "you": {"kind": "choose", "blocks_ai": true, "since": 1796778600000, "asks": "價格比對要含運費嗎？", "other": null, "more": [], "detail": {"questions": [{"id": 88, "text": "價格比對要含運費嗎？", "options": [{"key": "a", "text": "含運費", "outcome": "比對結果比較接近實際付的錢，但要多抓三家的運費表", "recommended": true}, {"key": "b", "text": "不含運費", "outcome": "照現在的資料就能做，兩天內完成", "recommended": false}], "due": {"at": 1796810400000, "default": "a", "undoable": true}}]}},
-        "waits_for": null, "ai": {"running": true, "last_output_at": 1796778540000, "run_started_at": 1796776740000, "doing": null},
+        "you": {"kind": "choose", "blocks_ai": true, "since": 1796778600000, "asks": "價格比對要含運費嗎？", "other": null, "more": [], "detail": {"questions": [{"id": 88, "text": "價格比對要含運費嗎？", "options": [{"key": "a", "text": "含運費", "outcome": "比對結果比較接近實際付的錢，但要多抓三家的運費表", "recommended": true}, {"key": "b", "text": "不含運費", "outcome": "照現在的資料就能做，兩天內完成", "recommended": false}], "due": {"at": 1796810400000, "default": "a", "undoable": true}}, {"id": 89, "text": "比對結果要留多久？", "options": [{"key": "week", "text": "留七天", "outcome": "看得到這週的價格變化，資料多一點", "recommended": true}, {"key": "day", "text": "只留今天", "outcome": "最省空間，看不到變化", "recommended": false}], "due": {"at": 1796810400000, "default": "week", "undoable": true}}, {"id": 90, "text": "缺貨的店要不要列出來？", "options": [{"key": "show", "text": "列出來，標缺貨", "outcome": "看得到全部的店", "recommended": false}, {"key": "hide", "text": "不列", "outcome": "清單短，只剩買得到的", "recommended": true}], "due": null}]}},
+        "waits_for": null, "ai": {"running": true, "last_output_at": 1796778540000, "run_started_at": 1796776740000, "doing": null, "blocked": null},
         "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
-        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [{"id": 7, "button": "B12", "action": "question_answer", "question": 89, "input": {"key": "week"}, "until": 1796781606000}, {"id": 8, "button": "B12", "action": "question_answer", "question": 90, "input": {"key": "hide"}, "until": 1796781609000}],
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": 1, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B13": {"can": true, "check": {"question": 88}}, "B12": {"can": true, "check": {"question": 88, "text": "價格比對要含運費嗎？"}}, "B35": {"can": true}}
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B13": {"can": true, "check": {"question": 88}}, "B12": {"can": true, "check": {"question": 88, "text": "價格比對要含運費嗎？"}}, "B35": {"can": true}, "B74": {"can": true}}
       },
       {
         "id": 414, "version": 5, "changed_at": 1796763600000,
@@ -116,9 +117,9 @@
         "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
         "you": {"kind": "mockup", "blocks_ai": true, "since": 1796763600000, "asks": "示意圖好了：分享頁改成兩欄，手機一欄", "other": null, "more": [], "detail": null},
-        "waits_for": null, "ai": {"running": false, "last_output_at": 1796763600000, "run_started_at": null, "doing": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": 1796763600000, "run_started_at": null, "doing": null, "blocked": null},
         "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null,
-        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -131,9 +132,9 @@
         "kind": "work", "parent": null, "children": null, "created_at": 1796176800000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
         "you": {"kind": "merge", "blocks_ai": false, "since": 1796774400000, "asks": "改好了，檢查都通過，可以合併", "other": null, "more": [], "detail": null},
-        "waits_for": null, "ai": {"running": false, "last_output_at": 1796774400000, "run_started_at": null, "doing": null},
-        "snooze": null, "progress": {"track": "work", "at": 4}, "pr": {"number": 233, "state": "mergeable"},
-        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": 1796774400000, "run_started_at": null, "doing": null, "blocked": null},
+        "snooze": null, "progress": {"track": "work", "at": 4}, "pr": {"number": 233, "state": "mergeable", "url": "https://github.com/example/vfa/pull/233"},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
         "intended": "去背改用新模型，邊緣毛邊少一半", "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -146,9 +147,9 @@
         "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
         "you": {"kind": "merge", "blocks_ai": false, "since": 1796774400000, "asks": "審過了，可以併回 main", "other": null, "more": [], "detail": null},
-        "waits_for": null, "ai": {"running": false, "last_output_at": 1796774340000, "run_started_at": null, "doing": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": 1796774340000, "run_started_at": null, "doing": null, "blocked": null},
         "snooze": null, "progress": {"track": "work", "at": 4}, "pr": null,
-        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
         "intended": "回覆裡出現自己造的詞時擋下來要求重寫", "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -161,9 +162,9 @@
         "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
         "you": {"kind": "report", "blocks_ai": false, "since": 1796709600000, "asks": "搜尋紀錄保留天數量完了：30 天夠用", "other": null, "more": [], "detail": null},
-        "waits_for": null, "ai": {"running": false, "last_output_at": 1796709600000, "run_started_at": null, "doing": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": 1796709600000, "run_started_at": null, "doing": null, "blocked": null},
         "snooze": null, "progress": null, "pr": null,
-        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": 1796745600000,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -176,9 +177,9 @@
         "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
         "you": {"kind": "by_hand", "blocks_ai": false, "since": 1796702400000, "asks": "要你在雲端主控台做兩件事", "other": null, "more": [], "detail": {"items": [{"n": 1, "text": "建一把只能讀儲存桶的金鑰", "done": true}, {"n": 2, "text": "把金鑰貼進部署設定", "done": false}], "local_update": null}},
-        "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null},
         "snooze": null, "progress": null, "pr": null,
-        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -191,9 +192,9 @@
         "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
         "place": "this_week", "place_since": 1796608800000, "state": "snoozed",
         "you": {"kind": "approve_plan", "blocks_ai": true, "since": 1796673600000, "asks": "計畫寫好了：退貨單加一格上傳照片，要核准嗎？", "other": null, "more": [], "detail": null},
-        "waits_for": null, "ai": {"running": false, "last_output_at": 1796673600000, "run_started_at": null, "doing": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": 1796673600000, "run_started_at": null, "doing": null, "blocked": null},
         "snooze": {"until": 1796806800000, "on_news": false}, "progress": {"track": "work", "at": 1}, "pr": null,
-        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -206,9 +207,9 @@
         "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
         "place": "this_week", "place_since": 1796608800000, "state": "working",
         "you": null,
-        "waits_for": null, "ai": {"running": true, "last_output_at": 1796781420000, "run_started_at": 1796779620000, "doing": "正在補作者頁的測試，剩兩個案例"},
+        "waits_for": null, "ai": {"running": true, "last_output_at": 1796781420000, "run_started_at": 1796779620000, "doing": "正在補作者頁的測試，剩兩個案例", "blocked": null},
         "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
-        "grants": {"plan": true, "merge": false, "children_plan": null, "children_merge": null},
+        "grants": {"plan": true, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [{"id": 448, "title": "作者名字在手機上點不到", "at": 1796695200000, "original": "作者名字在手機上點不到：書目頁手機版作者那行字太小，常按到旁邊的出版社"}],
@@ -221,9 +222,9 @@
         "kind": "umbrella", "parent": null, "children": {"done": 1, "cancelled": 0, "total": 3}, "created_at": 1796090400000,
         "place": "this_week", "place_since": 1796608800000, "state": "working",
         "you": null,
-        "waits_for": null, "ai": {"running": false, "last_output_at": 1796781240000, "run_started_at": null, "doing": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": 1796781240000, "run_started_at": null, "doing": null, "blocked": null},
         "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
-        "grants": {"plan": false, "merge": false, "children_plan": true, "children_merge": false},
+        "grants": {"plan": false, "merge": false, "children_plan": true, "children_merge": false}, "held": [],
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -236,9 +237,9 @@
         "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
         "place": "this_week", "place_since": 1796608800000, "state": "waiting",
         "you": null,
-        "waits_for": {"jobs": [{"id": 412, "title": "搜尋結果加上庫存"}], "until": null}, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null},
+        "waits_for": {"jobs": [{"id": 412, "title": "搜尋結果加上庫存"}], "until": null}, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null},
         "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null,
-        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -251,9 +252,9 @@
         "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
         "place": "this_week", "place_since": 1796608800000, "state": "waiting",
         "you": null,
-        "waits_for": {"jobs": [], "until": 1796950800000}, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null},
+        "waits_for": {"jobs": [], "until": 1796950800000}, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null},
         "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null,
-        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -266,9 +267,9 @@
         "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
         "place": "this_week", "place_since": 1796709600000, "state": "not_started",
         "you": null,
-        "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null},
         "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null,
-        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -281,9 +282,9 @@
         "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
         "place": "this_week", "place_since": 1796608800000, "state": "not_started",
         "you": null,
-        "waits_for": null, "ai": {"running": false, "last_output_at": 1796752740000, "run_started_at": null, "doing": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": 1796752740000, "run_started_at": null, "doing": null, "blocked": null},
         "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
-        "grants": {"plan": true, "merge": false, "children_plan": null, "children_merge": null},
+        "grants": {"plan": true, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
         "intended": "書目頁底下列出同作者的其他書，最多六本，照出版日期新到舊", "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": true, "approved_waiting_start": true, "merged_into": null, "merged_in": [],
@@ -296,9 +297,9 @@
         "kind": "work", "parent": null, "children": null, "created_at": 1796004000000,
         "place": "this_week", "place_since": 1796349600000, "state": "finished",
         "you": null,
-        "waits_for": null, "ai": {"running": false, "last_output_at": 1796688000000, "run_started_at": null, "doing": null},
-        "snooze": null, "progress": {"track": "work", "at": 4}, "pr": {"number": 231, "state": "merged"},
-        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": 1796688000000, "run_started_at": null, "doing": null, "blocked": null},
+        "snooze": null, "progress": {"track": "work", "at": 4}, "pr": {"number": 231, "state": "merged", "url": "https://github.com/example/findmybook/pull/231"},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
         "intended": "書目頁的圖片捲到才載入，首頁開得比較快", "delivered": "書目頁圖片捲到才載入，首屏載入從 2.8 秒降到 1.9 秒",
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -311,9 +312,9 @@
         "kind": "work", "parent": null, "children": null, "created_at": 1796688000000,
         "place": "undecided", "place_since": 1796688000000, "state": null,
         "you": null,
-        "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null},
         "snooze": null, "progress": null, "pr": null,
-        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -326,9 +327,9 @@
         "kind": "work", "parent": null, "children": null, "created_at": 1796770800000,
         "place": "undecided", "place_since": 1796770800000, "state": null,
         "you": null,
-        "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null},
         "snooze": null, "progress": null, "pr": null,
-        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -341,9 +342,9 @@
         "kind": "work", "parent": null, "children": null, "created_at": 1795744800000,
         "place": "later", "place_since": 1796004000000, "state": null,
         "you": null,
-        "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null},
         "snooze": null, "progress": null, "pr": null,
-        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -356,9 +357,9 @@
         "kind": "work", "parent": null, "children": null, "created_at": 1795917600000,
         "place": "paused", "place_since": 1796436000000, "state": null,
         "you": null,
-        "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null},
         "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
-        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -371,9 +372,9 @@
         "kind": "work", "parent": null, "children": null, "created_at": 1795831200000,
         "place": "dropped", "place_since": 1796522400000, "state": null,
         "you": null,
-        "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null},
         "snooze": null, "progress": null, "pr": null,
-        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
         "intended": null, "delivered": null,
         "dropped_reason": "新首頁不放輪播了", "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -386,9 +387,9 @@
         "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
         "place": "dropped", "place_since": 1796695200000, "state": null,
         "you": null,
-        "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null},
         "snooze": null, "progress": null, "pr": null,
-        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
         "intended": null, "delivered": null,
         "dropped_reason": "併進：書目頁的作者連結改成可點", "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": {"id": 418, "title": "書目頁的作者連結改成可點", "at": 1796695200000}, "merged_in": [],
@@ -401,9 +402,9 @@
         "kind": "work", "parent": null, "children": null, "created_at": 1796778000000,
         "place": "dropped", "place_since": 1796781596000, "state": null,
         "you": null,
-        "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null},
         "snooze": null, "progress": null, "pr": null,
-        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
         "intended": null, "delivered": null,
         "dropped_reason": "併進：書目頁的作者連結改成可點", "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": {"id": 418, "title": "書目頁的作者連結改成可點", "at": 1796781596000}, "merged_in": [],
@@ -416,9 +417,9 @@
         "kind": "work", "parent": null, "children": null, "created_at": 1795510800000,
         "place": "done", "place_since": 1796464800000, "state": null,
         "you": null,
-        "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null},
-        "snooze": null, "progress": {"track": "work", "at": 4}, "pr": {"number": 226, "state": "merged"},
-        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null},
+        "snooze": null, "progress": {"track": "work", "at": 4}, "pr": {"number": 226, "state": "merged", "url": "https://github.com/example/findmybook/pull/226"},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
         "intended": "取貨通知從 email 改成簡訊。", "delivered": "到貨就發簡訊，三天沒取再發一次。",
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -431,9 +432,9 @@
         "kind": "work", "parent": null, "children": null, "created_at": 1795510800000,
         "place": "done", "place_since": 1795773600000, "state": null,
         "you": null,
-        "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null},
-        "snooze": null, "progress": {"track": "work", "at": 4}, "pr": {"number": 219, "state": "merged"},
-        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null},
+        "snooze": null, "progress": {"track": "work", "at": 4}, "pr": {"number": 219, "state": "merged", "url": "https://github.com/example/findmybook/pull/219"},
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -446,15 +447,15 @@
     {
       "button": "B01",
       "job": null,
-      "sent": {"format": 3, "button": "B01", "action": "note_add", "job": null, "version": null, "check": null, "input": {"text": "書目頁的評分想改成五顆星"}},
-      "reply": {"format": 3, "ok": true, "job": null}
+      "sent": {"format": 4, "button": "B01", "action": "note_add", "job": null, "version": null, "check": null, "input": {"text": "書目頁的評分想改成五顆星"}},
+      "reply": {"format": 4, "ok": true, "job": null}
     },
     {
       "button": "B11",
       "job": 412,
-      "sent": {"format": 3, "button": "B11", "action": "snooze_set", "job": 412, "version": 7, "check": null, "input": {"until": 1796792400000, "on_news": false}},
+      "sent": {"format": 4, "button": "B11", "action": "snooze_set", "job": 412, "version": 7, "check": null, "input": {"until": 1796792400000, "on_news": false}},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 412, "version": 7, "changed_at": 1796770800000,
@@ -462,23 +463,23 @@
           "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
           "place": "this_week", "place_since": 1796608800000, "state": "snoozed",
           "you": {"kind": "approve_plan", "blocks_ai": true, "since": 1796770800000, "asks": "計畫寫好了：庫存從門市系統每小時抓一次，要核准嗎？", "other": null, "more": [], "detail": null},
-          "waits_for": null, "ai": {"running": false, "last_output_at": 1796770680000, "run_started_at": null, "doing": null},
+          "waits_for": null, "ai": {"running": false, "last_output_at": 1796770680000, "run_started_at": null, "doing": null, "blocked": null},
           "snooze": {"until": 1796792400000, "on_news": false}, "progress": {"track": "work", "at": 1}, "pr": null,
-          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
           "goal": 1, "review_pick": null,
-          "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B15": {"can": true}, "B35": {"can": true}}
+          "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B15": {"can": true}, "B35": {"can": true}, "B70": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B71": {"can": true, "check": {"criteria": 1}}}
         }
       }
     },
     {
       "button": "B11",
       "job": 420,
-      "sent": {"format": 3, "button": "B11", "action": "snooze_clear", "job": 420, "version": 8, "check": null, "input": null},
+      "sent": {"format": 4, "button": "B11", "action": "snooze_clear", "job": 420, "version": 8, "check": null, "input": null},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 420, "version": 8, "changed_at": 1796673600000,
@@ -486,9 +487,9 @@
           "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
           "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
           "you": {"kind": "approve_plan", "blocks_ai": true, "since": 1796673600000, "asks": "計畫寫好了：退貨單加一格上傳照片，要核准嗎？", "other": null, "more": [], "detail": null},
-          "waits_for": null, "ai": {"running": false, "last_output_at": 1796673600000, "run_started_at": null, "doing": null},
+          "waits_for": null, "ai": {"running": false, "last_output_at": 1796673600000, "run_started_at": null, "doing": null, "blocked": null},
           "snooze": null, "progress": {"track": "work", "at": 1}, "pr": null,
-          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -500,57 +501,57 @@
     {
       "button": "B12",
       "job": 413,
-      "sent": {"format": 3, "button": "B12", "action": "question_answer", "job": 413, "version": 9, "check": {"question": 88, "text": "價格比對要含運費嗎？"}, "input": {"key": "a"}},
+      "sent": {"format": 4, "button": "B12", "action": "question_answer", "job": 413, "version": 9, "check": {"question": 88, "text": "價格比對要含運費嗎？"}, "input": {"key": "a"}},
       "reply": {
-        "format": 3,
-        "ok": true,
-        "job": {
-          "id": 413, "version": 10, "changed_at": 1796781602000,
-          "title": "價格比對要不要含運費", "project": "findmybook", "stream": "找書", "moved_from": null,
-          "kind": "work", "parent": null, "children": null, "created_at": 1796349600000,
-          "place": "this_week", "place_since": 1796608800000, "state": "working",
-          "you": null,
-          "waits_for": null, "ai": {"running": true, "last_output_at": 1796778540000, "run_started_at": 1796776740000, "doing": null},
-          "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
-          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
-          "intended": null, "delivered": null,
-          "dropped_reason": null, "seen_at": null,
-          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
-          "goal": 1, "review_pick": null,
-          "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
-        }
-      }
-    },
-    {
-      "button": "B13",
-      "job": 413,
-      "sent": {"format": 3, "button": "B13", "action": "question_rediscuss", "job": 413, "version": 9, "check": {"question": 88}, "input": {"on": true}},
-      "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 413, "version": 9, "changed_at": 1796778600000,
           "title": "價格比對要不要含運費", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796349600000,
           "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
-          "you": {"kind": "choose", "blocks_ai": true, "since": 1796778600000, "asks": "價格比對要含運費嗎？", "other": null, "more": [], "detail": {"questions": [{"id": 88, "text": "價格比對要含運費嗎？", "options": [{"key": "a", "text": "含運費", "outcome": "比對結果比較接近實際付的錢，但要多抓三家的運費表", "recommended": true}, {"key": "b", "text": "不含運費", "outcome": "照現在的資料就能做，兩天內完成", "recommended": false}], "due": {"at": 1796810400000, "default": "a", "undoable": true}}]}},
-          "waits_for": null, "ai": {"running": true, "last_output_at": 1796778540000, "run_started_at": 1796776740000, "doing": null},
+          "you": {"kind": "choose", "blocks_ai": true, "since": 1796778600000, "asks": "價格比對要含運費嗎？", "other": null, "more": [], "detail": {"questions": [{"id": 88, "text": "價格比對要含運費嗎？", "options": [{"key": "a", "text": "含運費", "outcome": "比對結果比較接近實際付的錢，但要多抓三家的運費表", "recommended": true}, {"key": "b", "text": "不含運費", "outcome": "照現在的資料就能做，兩天內完成", "recommended": false}], "due": {"at": 1796810400000, "default": "a", "undoable": true}}, {"id": 89, "text": "比對結果要留多久？", "options": [{"key": "week", "text": "留七天", "outcome": "看得到這週的價格變化，資料多一點", "recommended": true}, {"key": "day", "text": "只留今天", "outcome": "最省空間，看不到變化", "recommended": false}], "due": {"at": 1796810400000, "default": "week", "undoable": true}}, {"id": 90, "text": "缺貨的店要不要列出來？", "options": [{"key": "show", "text": "列出來，標缺貨", "outcome": "看得到全部的店", "recommended": false}, {"key": "hide", "text": "不列", "outcome": "清單短，只剩買得到的", "recommended": true}], "due": null}]}},
+          "waits_for": null, "ai": {"running": true, "last_output_at": 1796778540000, "run_started_at": 1796776740000, "doing": null, "blocked": null},
           "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
-          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [{"id": 7, "button": "B12", "action": "question_answer", "question": 89, "input": {"key": "week"}, "until": 1796781606000}, {"id": 8, "button": "B12", "action": "question_answer", "question": 90, "input": {"key": "hide"}, "until": 1796781609000}, {"id": 9, "button": "B12", "action": "question_answer", "question": 88, "input": {"key": "a"}, "until": 1796781612000}],
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
           "goal": 1, "review_pick": null,
-          "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B13": {"can": true, "check": {"question": 88}}, "B12": {"can": true, "check": {"question": 88, "text": "價格比對要含運費嗎？"}}, "B35": {"can": true}}
+          "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B35": {"can": true}, "B74": {"can": true}}
+        }
+      }
+    },
+    {
+      "button": "B13",
+      "job": 413,
+      "sent": {"format": 4, "button": "B13", "action": "question_rediscuss", "job": 413, "version": 9, "check": {"question": 88}, "input": {"on": true}},
+      "reply": {
+        "format": 4,
+        "ok": true,
+        "job": {
+          "id": 413, "version": 9, "changed_at": 1796778600000,
+          "title": "價格比對要不要含運費", "project": "findmybook", "stream": "找書", "moved_from": null,
+          "kind": "work", "parent": null, "children": null, "created_at": 1796349600000,
+          "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
+          "you": {"kind": "choose", "blocks_ai": true, "since": 1796778600000, "asks": "價格比對要含運費嗎？", "other": null, "more": [], "detail": {"questions": [{"id": 88, "text": "價格比對要含運費嗎？", "options": [{"key": "a", "text": "含運費", "outcome": "比對結果比較接近實際付的錢，但要多抓三家的運費表", "recommended": true}, {"key": "b", "text": "不含運費", "outcome": "照現在的資料就能做，兩天內完成", "recommended": false}], "due": {"at": 1796810400000, "default": "a", "undoable": true}}, {"id": 89, "text": "比對結果要留多久？", "options": [{"key": "week", "text": "留七天", "outcome": "看得到這週的價格變化，資料多一點", "recommended": true}, {"key": "day", "text": "只留今天", "outcome": "最省空間，看不到變化", "recommended": false}], "due": {"at": 1796810400000, "default": "week", "undoable": true}}, {"id": 90, "text": "缺貨的店要不要列出來？", "options": [{"key": "show", "text": "列出來，標缺貨", "outcome": "看得到全部的店", "recommended": false}, {"key": "hide", "text": "不列", "outcome": "清單短，只剩買得到的", "recommended": true}], "due": null}]}},
+          "waits_for": null, "ai": {"running": true, "last_output_at": 1796778540000, "run_started_at": 1796776740000, "doing": null, "blocked": null},
+          "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [{"id": 7, "button": "B12", "action": "question_answer", "question": 89, "input": {"key": "week"}, "until": 1796781606000}, {"id": 8, "button": "B12", "action": "question_answer", "question": 90, "input": {"key": "hide"}, "until": 1796781609000}],
+          "intended": null, "delivered": null,
+          "dropped_reason": null, "seen_at": null,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": 1, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B13": {"can": true, "check": {"question": 88}}, "B12": {"can": true, "check": {"question": 88, "text": "價格比對要含運費嗎？"}}, "B35": {"can": true}, "B74": {"can": true}}
         }
       }
     },
     {
       "button": "B14",
       "job": 412,
-      "sent": {"format": 3, "button": "B14", "action": "plan_approve", "job": 412, "version": 7, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}, "input": null},
+      "sent": {"format": 4, "button": "B14", "action": "plan_approve", "job": 412, "version": 7, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}, "input": null},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 412, "version": 8, "changed_at": 1796781602000,
@@ -558,9 +559,9 @@
           "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
           "place": "this_week", "place_since": 1796608800000, "state": "working",
           "you": null,
-          "waits_for": null, "ai": {"running": true, "last_output_at": 1796770680000, "run_started_at": 1796768880000, "doing": null},
+          "waits_for": null, "ai": {"running": true, "last_output_at": 1796770680000, "run_started_at": 1796768880000, "doing": null, "blocked": null},
           "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
-          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
           "intended": "搜尋結果每本書旁邊顯示門市庫存，庫存每小時從門市系統抓一次", "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -572,9 +573,9 @@
     {
       "button": "B15",
       "job": 421,
-      "sent": {"format": 3, "button": "B15", "action": "plan_pass", "job": 421, "version": 2, "check": null, "input": {"on": true}},
+      "sent": {"format": 4, "button": "B15", "action": "plan_pass", "job": 421, "version": 2, "check": null, "input": {"on": true}},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 421, "version": 3, "changed_at": 1796781602000,
@@ -582,9 +583,9 @@
           "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
           "place": "this_week", "place_since": 1796709600000, "state": "not_started",
           "you": null,
-          "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null},
+          "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null},
           "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null,
-          "grants": {"plan": true, "merge": false, "children_plan": null, "children_merge": null},
+          "grants": {"plan": true, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -596,9 +597,9 @@
     {
       "button": "B16",
       "job": 430,
-      "sent": {"format": 3, "button": "B16", "action": "children_plan_pass", "job": 430, "version": 21, "check": null, "input": {"on": false}},
+      "sent": {"format": 4, "button": "B16", "action": "children_plan_pass", "job": 430, "version": 21, "check": null, "input": {"on": false}},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 430, "version": 22, "changed_at": 1796781602000,
@@ -606,9 +607,9 @@
           "kind": "umbrella", "parent": null, "children": {"done": 1, "cancelled": 0, "total": 3}, "created_at": 1796090400000,
           "place": "this_week", "place_since": 1796608800000, "state": "working",
           "you": null,
-          "waits_for": null, "ai": {"running": false, "last_output_at": 1796781240000, "run_started_at": null, "doing": null},
+          "waits_for": null, "ai": {"running": false, "last_output_at": 1796781240000, "run_started_at": null, "doing": null, "blocked": null},
           "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
-          "grants": {"plan": false, "merge": false, "children_plan": false, "children_merge": false},
+          "grants": {"plan": false, "merge": false, "children_plan": false, "children_merge": false}, "held": [],
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -620,9 +621,9 @@
     {
       "button": "B17",
       "job": 414,
-      "sent": {"format": 3, "button": "B17", "action": "mockup_accept", "job": 414, "version": 5, "check": {"mockup": "v2"}, "input": null},
+      "sent": {"format": 4, "button": "B17", "action": "mockup_accept", "job": 414, "version": 5, "check": {"mockup": "v2"}, "input": null},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 414, "version": 6, "changed_at": 1796781602000,
@@ -630,9 +631,9 @@
           "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
           "place": "this_week", "place_since": 1796608800000, "state": "working",
           "you": null,
-          "waits_for": null, "ai": {"running": true, "last_output_at": 1796763600000, "run_started_at": 1796761800000, "doing": null},
+          "waits_for": null, "ai": {"running": true, "last_output_at": 1796763600000, "run_started_at": 1796761800000, "doing": null, "blocked": null},
           "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null,
-          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -644,9 +645,9 @@
     {
       "button": "B18",
       "job": 414,
-      "sent": {"format": 3, "button": "B18", "action": "mockup_comment", "job": 414, "version": 5, "check": {"mockup": "v2"}, "input": {"text": "手機版的分享按鈕放大一點"}},
+      "sent": {"format": 4, "button": "B18", "action": "mockup_comment", "job": 414, "version": 5, "check": {"mockup": "v2"}, "input": {"text": "手機版的分享按鈕放大一點"}},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 414, "version": 6, "changed_at": 1796781602000,
@@ -654,9 +655,9 @@
           "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
           "place": "this_week", "place_since": 1796608800000, "state": "working",
           "you": null,
-          "waits_for": null, "ai": {"running": true, "last_output_at": 1796763600000, "run_started_at": 1796761800000, "doing": null},
+          "waits_for": null, "ai": {"running": true, "last_output_at": 1796763600000, "run_started_at": 1796761800000, "doing": null, "blocked": null},
           "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null,
-          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -668,9 +669,9 @@
     {
       "button": "B24",
       "job": 416,
-      "sent": {"format": 3, "button": "B24", "action": "pr_merge", "job": 416, "version": 18, "check": {"pr": 233, "head": "c3d9e1a2"}, "input": null},
+      "sent": {"format": 4, "button": "B24", "action": "pr_merge", "job": 416, "version": 18, "check": {"pr": 233, "head": "c3d9e1a2"}, "input": null},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 416, "version": 19, "changed_at": 1796781602000,
@@ -678,9 +679,9 @@
           "kind": "work", "parent": null, "children": null, "created_at": 1796176800000,
           "place": "this_week", "place_since": 1796608800000, "state": "finished",
           "you": null,
-          "waits_for": null, "ai": {"running": false, "last_output_at": 1796774400000, "run_started_at": null, "doing": null},
-          "snooze": null, "progress": {"track": "work", "at": 4}, "pr": {"number": 233, "state": "merged"},
-          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "waits_for": null, "ai": {"running": false, "last_output_at": 1796774400000, "run_started_at": null, "doing": null, "blocked": null},
+          "snooze": null, "progress": {"track": "work", "at": 4}, "pr": {"number": 233, "state": "merged", "url": "https://github.com/example/vfa/pull/233"},
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
           "intended": "去背改用新模型，邊緣毛邊少一半", "delivered": "商品照去背改用新模型，邊緣毛邊少了，處理時間差不多",
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -692,9 +693,9 @@
     {
       "button": "B26",
       "job": 416,
-      "sent": {"format": 3, "button": "B26", "action": "pr_return", "job": 416, "version": 18, "check": {"pr": 233}, "input": {"reason": "去背後陰影沒留住，商品看起來浮在空中"}},
+      "sent": {"format": 4, "button": "B26", "action": "pr_return", "job": 416, "version": 18, "check": {"pr": 233}, "input": {"reason": "去背後陰影沒留住，商品看起來浮在空中"}},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 416, "version": 19, "changed_at": 1796781602000,
@@ -702,9 +703,9 @@
           "kind": "work", "parent": null, "children": null, "created_at": 1796176800000,
           "place": "this_week", "place_since": 1796608800000, "state": "working",
           "you": null,
-          "waits_for": null, "ai": {"running": true, "last_output_at": 1796774340000, "run_started_at": 1796772540000, "doing": null},
-          "snooze": null, "progress": {"track": "work", "at": 2}, "pr": {"number": 233, "state": "mergeable"},
-          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "waits_for": null, "ai": {"running": true, "last_output_at": 1796774340000, "run_started_at": 1796772540000, "doing": null, "blocked": null},
+          "snooze": null, "progress": {"track": "work", "at": 2}, "pr": {"number": 233, "state": "mergeable", "url": "https://github.com/example/vfa/pull/233"},
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
           "intended": "去背改用新模型，邊緣毛邊少一半", "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -716,9 +717,9 @@
     {
       "button": "B27",
       "job": 417,
-      "sent": {"format": 3, "button": "B27", "action": "report_seen", "job": 417, "version": 6, "check": {"report": 31}, "input": null},
+      "sent": {"format": 4, "button": "B27", "action": "report_seen", "job": 417, "version": 6, "check": {"report": 31}, "input": null},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 417, "version": 7, "changed_at": 1796781602000,
@@ -726,9 +727,9 @@
           "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
           "place": "this_week", "place_since": 1796608800000, "state": "finished",
           "you": null,
-          "waits_for": null, "ai": {"running": false, "last_output_at": 1796709600000, "run_started_at": null, "doing": null},
+          "waits_for": null, "ai": {"running": false, "last_output_at": 1796709600000, "run_started_at": null, "doing": null, "blocked": null},
           "snooze": null, "progress": null, "pr": null,
-          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": 1796745600000,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -740,9 +741,9 @@
     {
       "button": "B29",
       "job": 419,
-      "sent": {"format": 3, "button": "B29", "action": "by_hand_done", "job": 419, "version": 4, "check": null, "input": {"n": 2}},
+      "sent": {"format": 4, "button": "B29", "action": "by_hand_done", "job": 419, "version": 4, "check": null, "input": {"n": 2}},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 419, "version": 5, "changed_at": 1796781602000,
@@ -750,9 +751,9 @@
           "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
           "place": "this_week", "place_since": 1796608800000, "state": "finished",
           "you": null,
-          "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null},
+          "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null},
           "snooze": null, "progress": null, "pr": null,
-          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -764,9 +765,9 @@
     {
       "button": "B31",
       "job": 440,
-      "sent": {"format": 3, "button": "B31", "action": "place_this_week", "job": 440, "version": 1, "check": null, "input": {"know": "不太懂", "depth": "要能自己改"}},
+      "sent": {"format": 4, "button": "B31", "action": "place_this_week", "job": 440, "version": 1, "check": null, "input": {"know": "none", "depth": "edit"}},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 440, "version": 2, "changed_at": 1796781602000,
@@ -774,9 +775,9 @@
           "kind": "work", "parent": null, "children": null, "created_at": 1796688000000,
           "place": "this_week", "place_since": 1796781602000, "state": "not_started",
           "you": null,
-          "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null},
+          "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null},
           "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null,
-          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -788,9 +789,9 @@
     {
       "button": "B31",
       "job": 441,
-      "sent": {"format": 3, "button": "B31", "action": "place_later", "job": 441, "version": 1, "check": null, "input": {"know": "不太懂", "depth": "要能自己改"}},
+      "sent": {"format": 4, "button": "B31", "action": "place_later", "job": 441, "version": 1, "check": null, "input": {"know": "none", "depth": "edit"}},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 441, "version": 2, "changed_at": 1796781602000,
@@ -798,9 +799,9 @@
           "kind": "work", "parent": null, "children": null, "created_at": 1796770800000,
           "place": "later", "place_since": 1796781602000, "state": null,
           "you": null,
-          "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null},
+          "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null},
           "snooze": null, "progress": null, "pr": null,
-          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -812,9 +813,9 @@
     {
       "button": "B31",
       "job": 440,
-      "sent": {"format": 3, "button": "B31", "action": "job_merge_into", "job": 440, "version": 1, "check": null, "input": {"into": 418, "know": "不太懂", "depth": "要能自己改"}},
+      "sent": {"format": 4, "button": "B31", "action": "job_merge_into", "job": 440, "version": 1, "check": null, "input": {"into": 418, "know": "none", "depth": "edit"}},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 440, "version": 2, "changed_at": 1796781602000,
@@ -822,9 +823,9 @@
           "kind": "work", "parent": null, "children": null, "created_at": 1796688000000,
           "place": "dropped", "place_since": 1796781602000, "state": null,
           "you": null,
-          "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null},
+          "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null},
           "snooze": null, "progress": null, "pr": null,
-          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
           "intended": null, "delivered": null,
           "dropped_reason": "併進：書目頁的作者連結改成可點", "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": {"id": 418, "title": "書目頁的作者連結改成可點", "at": 1796781602000}, "merged_in": [],
@@ -836,9 +837,9 @@
     {
       "button": "B31",
       "job": 441,
-      "sent": {"format": 3, "button": "B31", "action": "place_drop", "job": 441, "version": 1, "check": null, "input": {"reason": "相似書要先有書目分類，現在做不了", "know": "不太懂", "depth": "要能自己改"}},
+      "sent": {"format": 4, "button": "B31", "action": "place_drop", "job": 441, "version": 1, "check": null, "input": {"reason": "相似書要先有書目分類，現在做不了", "know": "none", "depth": "edit"}},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 441, "version": 2, "changed_at": 1796781602000,
@@ -846,9 +847,9 @@
           "kind": "work", "parent": null, "children": null, "created_at": 1796770800000,
           "place": "dropped", "place_since": 1796781602000, "state": null,
           "you": null,
-          "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null},
+          "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null},
           "snooze": null, "progress": null, "pr": null,
-          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
           "intended": null, "delivered": null,
           "dropped_reason": "相似書要先有書目分類，現在做不了", "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -860,9 +861,9 @@
     {
       "button": "B37",
       "job": 418,
-      "sent": {"format": 3, "button": "B37", "action": "chat_send", "job": 418, "version": 12, "check": null, "input": {"text": "作者連結順便加上滑過去的底線"}},
+      "sent": {"format": 4, "button": "B37", "action": "chat_send", "job": 418, "version": 12, "check": null, "input": {"text": "作者連結順便加上滑過去的底線"}},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 418, "version": 12, "changed_at": 1796780100000,
@@ -870,9 +871,9 @@
           "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
           "place": "this_week", "place_since": 1796608800000, "state": "working",
           "you": null,
-          "waits_for": null, "ai": {"running": true, "last_output_at": 1796781420000, "run_started_at": 1796779620000, "doing": "正在補作者頁的測試，剩兩個案例"},
+          "waits_for": null, "ai": {"running": true, "last_output_at": 1796781420000, "run_started_at": 1796779620000, "doing": "正在補作者頁的測試，剩兩個案例", "blocked": null},
           "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
-          "grants": {"plan": true, "merge": false, "children_plan": null, "children_merge": null},
+          "grants": {"plan": true, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [{"id": 448, "title": "作者名字在手機上點不到", "at": 1796695200000, "original": "作者名字在手機上點不到：書目頁手機版作者那行字太小，常按到旁邊的出版社"}],
@@ -884,9 +885,9 @@
     {
       "button": "B38",
       "job": 443,
-      "sent": {"format": 3, "button": "B38", "action": "place_this_week", "job": 443, "version": 11, "check": null, "input": null},
+      "sent": {"format": 4, "button": "B38", "action": "place_this_week", "job": 443, "version": 11, "check": null, "input": null},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 443, "version": 12, "changed_at": 1796781602000,
@@ -894,9 +895,9 @@
           "kind": "work", "parent": null, "children": null, "created_at": 1795917600000,
           "place": "this_week", "place_since": 1796781602000, "state": "not_started",
           "you": null,
-          "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null},
+          "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null},
           "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
-          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -908,9 +909,9 @@
     {
       "button": "B39",
       "job": 442,
-      "sent": {"format": 3, "button": "B39", "action": "place_this_week", "job": 442, "version": 2, "check": null, "input": null},
+      "sent": {"format": 4, "button": "B39", "action": "place_this_week", "job": 442, "version": 2, "check": null, "input": null},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 442, "version": 3, "changed_at": 1796781602000,
@@ -918,9 +919,9 @@
           "kind": "work", "parent": null, "children": null, "created_at": 1795744800000,
           "place": "this_week", "place_since": 1796781602000, "state": "not_started",
           "you": null,
-          "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null},
+          "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null},
           "snooze": null, "progress": null, "pr": null,
-          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -932,9 +933,9 @@
     {
       "button": "B28",
       "job": 417,
-      "sent": {"format": 3, "button": "B28", "action": "quiz_answer", "job": 417, "version": 6, "check": {"quiz": 31}, "input": {"answer": "查詢時刪會拖慢查詢，凌晨沒人用"}},
+      "sent": {"format": 4, "button": "B28", "action": "quiz_answer", "job": 417, "version": 6, "check": {"quiz": 31}, "input": {"answer": "查詢時刪會拖慢查詢，凌晨沒人用"}},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 417, "version": 7, "changed_at": 1796781602000,
@@ -942,9 +943,9 @@
           "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
           "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
           "you": {"kind": "report", "blocks_ai": false, "since": 1796709600000, "asks": "搜尋紀錄保留天數量完了：30 天夠用", "other": null, "more": [], "detail": null},
-          "waits_for": null, "ai": {"running": false, "last_output_at": 1796709600000, "run_started_at": null, "doing": null},
+          "waits_for": null, "ai": {"running": false, "last_output_at": 1796709600000, "run_started_at": null, "doing": null, "blocked": null},
           "snooze": null, "progress": null, "pr": null,
-          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": 1796745600000,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -956,9 +957,9 @@
     {
       "button": "B28",
       "job": 417,
-      "sent": {"format": 3, "button": "B28", "action": "quiz_skip", "job": 417, "version": 6, "check": {"quiz": 31}, "input": null},
+      "sent": {"format": 4, "button": "B28", "action": "quiz_skip", "job": 417, "version": 6, "check": {"quiz": 31}, "input": null},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 417, "version": 7, "changed_at": 1796781602000,
@@ -966,9 +967,9 @@
           "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
           "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
           "you": {"kind": "report", "blocks_ai": false, "since": 1796709600000, "asks": "搜尋紀錄保留天數量完了：30 天夠用", "other": null, "more": [], "detail": null},
-          "waits_for": null, "ai": {"running": false, "last_output_at": 1796709600000, "run_started_at": null, "doing": null},
+          "waits_for": null, "ai": {"running": false, "last_output_at": 1796709600000, "run_started_at": null, "doing": null, "blocked": null},
           "snooze": null, "progress": null, "pr": null,
-          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": 1796745600000,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -980,9 +981,9 @@
     {
       "button": "B28",
       "job": 417,
-      "sent": {"format": 3, "button": "B28", "action": "quiz_reveal", "job": 417, "version": 6, "check": {"quiz": 31}, "input": null},
+      "sent": {"format": 4, "button": "B28", "action": "quiz_reveal", "job": 417, "version": 6, "check": {"quiz": 31}, "input": null},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 417, "version": 7, "changed_at": 1796781602000,
@@ -990,9 +991,9 @@
           "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
           "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
           "you": {"kind": "report", "blocks_ai": false, "since": 1796709600000, "asks": "搜尋紀錄保留天數量完了：30 天夠用", "other": null, "more": [], "detail": null},
-          "waits_for": null, "ai": {"running": false, "last_output_at": 1796709600000, "run_started_at": null, "doing": null},
+          "waits_for": null, "ai": {"running": false, "last_output_at": 1796709600000, "run_started_at": null, "doing": null, "blocked": null},
           "snooze": null, "progress": null, "pr": null,
-          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": 1796745600000,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -1004,9 +1005,9 @@
     {
       "button": "B28",
       "job": 450,
-      "sent": {"format": 3, "button": "B28", "action": "quiz_reveal", "job": 450, "version": 14, "check": {"quiz": 30}, "input": null},
+      "sent": {"format": 4, "button": "B28", "action": "quiz_reveal", "job": 450, "version": 14, "check": {"quiz": 30}, "input": null},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 450, "version": 15, "changed_at": 1796781602000,
@@ -1014,9 +1015,9 @@
           "kind": "work", "parent": null, "children": null, "created_at": 1795510800000,
           "place": "done", "place_since": 1796464800000, "state": null,
           "you": null,
-          "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null},
-          "snooze": null, "progress": {"track": "work", "at": 4}, "pr": {"number": 226, "state": "merged"},
-          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null},
+          "snooze": null, "progress": {"track": "work", "at": 4}, "pr": {"number": 226, "state": "merged", "url": "https://github.com/example/findmybook/pull/226"},
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
           "intended": "取貨通知從 email 改成簡訊。", "delivered": "到貨就發簡訊，三天沒取再發一次。",
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -1028,39 +1029,39 @@
     {
       "button": "B27",
       "job": null,
-      "sent": {"format": 3, "button": "B27", "action": "notice_seen", "job": null, "version": null, "check": {"report": 32}, "input": null},
-      "reply": {"format": 3, "ok": true, "job": null}
+      "sent": {"format": 4, "button": "B27", "action": "notice_seen", "job": null, "version": null, "check": {"report": 32}, "input": null},
+      "reply": {"format": 4, "ok": true, "job": null}
     },
     {
       "button": "B49",
       "job": null,
-      "sent": {"format": 3, "button": "B49", "action": "digest_react", "job": null, "version": null, "check": null, "input": {"item": 901, "reaction": "now"}},
-      "reply": {"format": 3, "ok": true, "job": null}
+      "sent": {"format": 4, "button": "B49", "action": "digest_react", "job": null, "version": null, "check": null, "input": {"item": 901, "reaction": "now"}},
+      "reply": {"format": 4, "ok": true, "job": null}
     },
     {
       "button": "B54",
       "job": null,
-      "sent": {"format": 3, "button": "B54", "action": "digest_to_job", "job": null, "version": null, "check": null, "input": {"item": 901}},
-      "reply": {"format": 3, "ok": true, "job": null}
+      "sent": {"format": 4, "button": "B54", "action": "digest_to_job", "job": null, "version": null, "check": null, "input": {"item": 901}},
+      "reply": {"format": 4, "ok": true, "job": null}
     },
     {
       "button": "B54",
       "job": null,
-      "sent": {"format": 3, "button": "B54", "action": "digest_to_job", "job": null, "version": null, "check": null, "input": {"item": 902}},
-      "reply": {"format": 3, "ok": false, "error": "refused", "reason": "not_now", "raw": "這則上一次變成工作還在處理"}
+      "sent": {"format": 4, "button": "B54", "action": "digest_to_job", "job": null, "version": null, "check": null, "input": {"item": 902}},
+      "reply": {"format": 4, "ok": false, "error": "refused", "reason": "not_now", "raw": "這則上一次變成工作還在處理"}
     },
     {
       "button": "B54",
       "job": null,
-      "sent": {"format": 3, "button": "B54", "action": "suggestion_to_job", "job": null, "version": null, "check": null, "input": {"item": 61}},
-      "reply": {"format": 3, "ok": true, "job": null}
+      "sent": {"format": 4, "button": "B54", "action": "suggestion_to_job", "job": null, "version": null, "check": null, "input": {"item": 61}},
+      "reply": {"format": 4, "ok": true, "job": null}
     },
     {
       "button": "B51",
       "job": 433,
-      "sent": {"format": 3, "button": "B51", "action": "main_merge_agree", "job": 433, "version": 9, "check": {"head": "8e21f0b7"}, "input": {"on": true}},
+      "sent": {"format": 4, "button": "B51", "action": "main_merge_agree", "job": 433, "version": 9, "check": {"head": "8e21f0b7"}, "input": {"on": true}},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 433, "version": 10, "changed_at": 1796781602000,
@@ -1068,9 +1069,9 @@
           "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
           "place": "this_week", "place_since": 1796608800000, "state": "working",
           "you": null,
-          "waits_for": null, "ai": {"running": true, "last_output_at": 1796774340000, "run_started_at": 1796772540000, "doing": null},
+          "waits_for": null, "ai": {"running": true, "last_output_at": 1796774340000, "run_started_at": 1796772540000, "doing": null, "blocked": null},
           "snooze": null, "progress": {"track": "work", "at": 4}, "pr": null,
-          "grants": {"plan": false, "merge": true, "children_plan": null, "children_merge": null},
+          "grants": {"plan": false, "merge": true, "children_plan": null, "children_merge": null}, "held": [],
           "intended": "回覆裡出現自己造的詞時擋下來要求重寫", "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -1082,9 +1083,9 @@
     {
       "button": "B55",
       "job": 430,
-      "sent": {"format": 3, "button": "B55", "action": "children_merge_pass", "job": 430, "version": 21, "check": null, "input": {"on": true}},
+      "sent": {"format": 4, "button": "B55", "action": "children_merge_pass", "job": 430, "version": 21, "check": null, "input": {"on": true}},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 430, "version": 22, "changed_at": 1796781602000,
@@ -1092,9 +1093,9 @@
           "kind": "umbrella", "parent": null, "children": {"done": 1, "cancelled": 0, "total": 3}, "created_at": 1796090400000,
           "place": "this_week", "place_since": 1796608800000, "state": "working",
           "you": null,
-          "waits_for": null, "ai": {"running": false, "last_output_at": 1796781240000, "run_started_at": null, "doing": null},
+          "waits_for": null, "ai": {"running": false, "last_output_at": 1796781240000, "run_started_at": null, "doing": null, "blocked": null},
           "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
-          "grants": {"plan": false, "merge": false, "children_plan": true, "children_merge": true},
+          "grants": {"plan": false, "merge": false, "children_plan": true, "children_merge": true}, "held": [],
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -1106,9 +1107,9 @@
     {
       "button": "B63",
       "job": 432,
-      "sent": {"format": 3, "button": "B63", "action": "job_start", "job": 432, "version": 6, "check": null, "input": null},
+      "sent": {"format": 4, "button": "B63", "action": "job_start", "job": 432, "version": 6, "check": null, "input": null},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 432, "version": 7, "changed_at": 1796781602000,
@@ -1116,9 +1117,9 @@
           "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
           "place": "this_week", "place_since": 1796608800000, "state": "working",
           "you": null,
-          "waits_for": null, "ai": {"running": true, "last_output_at": 1796752740000, "run_started_at": 1796781600000, "doing": null},
+          "waits_for": null, "ai": {"running": true, "last_output_at": 1796752740000, "run_started_at": 1796781600000, "doing": null, "blocked": null},
           "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
-          "grants": {"plan": true, "merge": false, "children_plan": null, "children_merge": null},
+          "grants": {"plan": true, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
           "intended": "書目頁底下列出同作者的其他書，最多六本，照出版日期新到舊", "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -1130,9 +1131,9 @@
     {
       "button": "B66",
       "job": 449,
-      "sent": {"format": 3, "button": "B66", "action": "job_merge_undo", "job": 449, "version": 2, "check": null, "input": null},
+      "sent": {"format": 4, "button": "B66", "action": "job_merge_undo", "job": 449, "version": 2, "check": null, "input": null},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 449, "version": 3, "changed_at": 1796781602000,
@@ -1140,9 +1141,9 @@
           "kind": "work", "parent": null, "children": null, "created_at": 1796778000000,
           "place": "undecided", "place_since": 1796781602000, "state": null,
           "you": null,
-          "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null},
+          "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null},
           "snooze": null, "progress": null, "pr": null,
-          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -1154,33 +1155,33 @@
     {
       "button": "B06",
       "job": null,
-      "sent": {"format": 3, "button": "B06", "action": "standup_edit", "job": null, "version": null, "check": null, "input": {"line": 2, "text": "書目頁的作者連結：作者頁的測試剩兩個案例，今天補完。"}},
-      "reply": {"format": 3, "ok": true, "job": null}
+      "sent": {"format": 4, "button": "B06", "action": "standup_edit", "job": null, "version": null, "check": null, "input": {"line": 2, "text": "書目頁的作者連結：作者頁的測試剩兩個案例，今天補完。"}},
+      "reply": {"format": 4, "ok": true, "job": null}
     },
     {
       "button": "B06",
       "job": null,
-      "sent": {"format": 3, "button": "B06", "action": "standup_drop_line", "job": null, "version": null, "check": null, "input": {"line": 3}},
-      "reply": {"format": 3, "ok": true, "job": null}
+      "sent": {"format": 4, "button": "B06", "action": "standup_drop_line", "job": null, "version": null, "check": null, "input": {"line": 3}},
+      "reply": {"format": 4, "ok": true, "job": null}
     },
     {
       "button": "B68",
       "job": null,
-      "sent": {"format": 3, "button": "B68", "action": "week_plan_open", "job": null, "version": null, "check": null, "input": null},
-      "reply": {"format": 3, "ok": true, "job": null}
+      "sent": {"format": 4, "button": "B68", "action": "week_plan_open", "job": null, "version": null, "check": null, "input": null},
+      "reply": {"format": 4, "ok": true, "job": null}
     },
     {
       "button": "B69",
       "job": null,
-      "sent": {"format": 3, "button": "B69", "action": "week_review_open", "job": null, "version": null, "check": null, "input": null},
-      "reply": {"format": 3, "ok": true, "job": null}
+      "sent": {"format": 4, "button": "B69", "action": "week_review_open", "job": null, "version": null, "check": null, "input": null},
+      "reply": {"format": 4, "ok": true, "job": null}
     },
     {
       "button": "B35",
       "job": 421,
-      "sent": {"format": 3, "button": "B35", "action": "goal_assign", "job": 421, "version": 2, "check": null, "input": {"goal": 1}},
+      "sent": {"format": 4, "button": "B35", "action": "goal_assign", "job": 421, "version": 2, "check": null, "input": {"goal": 1}},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 421, "version": 2, "changed_at": 1796709600000,
@@ -1188,9 +1189,9 @@
           "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
           "place": "this_week", "place_since": 1796709600000, "state": "not_started",
           "you": null,
-          "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null},
+          "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null},
           "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null,
-          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
@@ -1202,63 +1203,63 @@
     {
       "button": "B27",
       "job": null,
-      "sent": {"format": 3, "button": "B27", "action": "suggestion_seen", "job": null, "version": null, "check": null, "input": {"item": 61}},
-      "reply": {"format": 3, "ok": true, "job": null}
+      "sent": {"format": 4, "button": "B27", "action": "suggestion_seen", "job": null, "version": null, "check": null, "input": {"item": 61}},
+      "reply": {"format": 4, "ok": true, "job": null}
     },
     {
       "button": "B47",
       "job": null,
-      "sent": {"format": 3, "button": "B47", "action": "rule_enforce", "job": null, "version": null, "check": null, "input": {"rule": 62}},
-      "reply": {"format": 3, "ok": true, "job": null}
+      "sent": {"format": 4, "button": "B47", "action": "rule_enforce", "job": null, "version": null, "check": null, "input": {"rule": 62}},
+      "reply": {"format": 4, "ok": true, "job": null}
     },
     {
       "button": "B47",
       "job": null,
-      "sent": {"format": 3, "button": "B47", "action": "rule_retire", "job": null, "version": null, "check": null, "input": {"rule": 62}},
-      "reply": {"format": 3, "ok": true, "job": null}
+      "sent": {"format": 4, "button": "B47", "action": "rule_retire", "job": null, "version": null, "check": null, "input": {"rule": 62}},
+      "reply": {"format": 4, "ok": true, "job": null}
     },
     {
       "button": "B47",
       "job": null,
-      "sent": {"format": 3, "button": "B47", "action": "rule_observe_more", "job": null, "version": null, "check": null, "input": {"rule": 62}},
-      "reply": {"format": 3, "ok": true, "job": null}
+      "sent": {"format": 4, "button": "B47", "action": "rule_observe_more", "job": null, "version": null, "check": null, "input": {"rule": 62}},
+      "reply": {"format": 4, "ok": true, "job": null}
     },
     {
       "button": "B48",
       "job": null,
-      "sent": {"format": 3, "button": "B48", "action": "note_to_job", "job": null, "version": null, "check": null, "input": {"note": 51}},
-      "reply": {"format": 3, "ok": true, "job": null}
+      "sent": {"format": 4, "button": "B48", "action": "note_to_job", "job": null, "version": null, "check": null, "input": {"note": 51}},
+      "reply": {"format": 4, "ok": true, "job": null}
     },
     {
       "button": "B48",
       "job": null,
-      "sent": {"format": 3, "button": "B48", "action": "note_merge_into", "job": null, "version": null, "check": null, "input": {"note": 51, "into": 418}},
-      "reply": {"format": 3, "ok": true, "job": null}
+      "sent": {"format": 4, "button": "B48", "action": "note_merge_into", "job": null, "version": null, "check": null, "input": {"note": 51, "into": 418}},
+      "reply": {"format": 4, "ok": true, "job": null}
     },
     {
       "button": "B48",
       "job": null,
-      "sent": {"format": 3, "button": "B48", "action": "note_later", "job": null, "version": null, "check": null, "input": {"note": 53}},
-      "reply": {"format": 3, "ok": true, "job": null}
+      "sent": {"format": 4, "button": "B48", "action": "note_later", "job": null, "version": null, "check": null, "input": {"note": 53}},
+      "reply": {"format": 4, "ok": true, "job": null}
     },
     {
       "button": "B48",
       "job": null,
-      "sent": {"format": 3, "button": "B48", "action": "note_delete", "job": null, "version": null, "check": null, "input": {"note": 53}},
-      "reply": {"format": 3, "ok": true, "job": null}
+      "sent": {"format": 4, "button": "B48", "action": "note_delete", "job": null, "version": null, "check": null, "input": {"note": 53}},
+      "reply": {"format": 4, "ok": true, "job": null}
     },
     {
       "button": "B53",
       "job": null,
-      "sent": {"format": 3, "button": "B53", "action": "said_confirm", "job": null, "version": null, "check": null, "input": {"said": 52}},
-      "reply": {"format": 3, "ok": true, "job": null}
+      "sent": {"format": 4, "button": "B53", "action": "said_confirm", "job": null, "version": null, "check": null, "input": {"said": 52}},
+      "reply": {"format": 4, "ok": true, "job": null}
     },
     {
       "button": "B33",
       "job": 421,
-      "sent": {"format": 3, "button": "B33", "action": "job_start", "job": 421, "version": 2, "check": null, "input": null},
+      "sent": {"format": 4, "button": "B33", "action": "job_start", "job": 421, "version": 2, "check": null, "input": null},
       "reply": {
-        "format": 3,
+        "format": 4,
         "ok": true,
         "job": {
           "id": 421, "version": 3, "changed_at": 1796781602000,
@@ -1266,14 +1267,110 @@
           "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
           "place": "this_week", "place_since": 1796709600000, "state": "working",
           "you": null,
-          "waits_for": null, "ai": {"running": true, "last_output_at": null, "run_started_at": 1796781600000, "doing": null},
+          "waits_for": null, "ai": {"running": true, "last_output_at": null, "run_started_at": 1796781600000, "doing": null, "blocked": null},
           "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null,
-          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null},
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
           "intended": null, "delivered": null,
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
           "goal": 3, "review_pick": null,
           "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
+        }
+      }
+    },
+    {
+      "button": "B70",
+      "job": 412,
+      "sent": {"format": 4, "button": "B70", "action": "plan_return", "job": 412, "version": 7, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}, "input": {"reason": "庫存多久更新一次沒寫清楚，補上再給我看"}},
+      "reply": {
+        "format": 4,
+        "ok": true,
+        "job": {
+          "id": 412, "version": 8, "changed_at": 1796781602000,
+          "title": "搜尋結果加上庫存", "project": "findmybook", "stream": "找書", "moved_from": null,
+          "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
+          "place": "this_week", "place_since": 1796608800000, "state": "working",
+          "you": null,
+          "waits_for": null, "ai": {"running": null, "last_output_at": 1796770680000, "run_started_at": null, "doing": null, "blocked": null},
+          "snooze": null, "progress": {"track": "work", "at": 0}, "pr": null,
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
+          "intended": null, "delivered": null,
+          "dropped_reason": null, "seen_at": null,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": 1, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
+        }
+      }
+    },
+    {
+      "button": "B71",
+      "job": 412,
+      "sent": {"format": 4, "button": "B71", "action": "criteria_edit", "job": 412, "version": 7, "check": {"criteria": 1}, "input": {"items": ["搜尋結果每本書看得到門市有沒有貨", "點下去列出各門市剩幾本", "搜尋頁載入時間不多於現在 0.1 秒"], "reason": "載入變慢的話顧客會先離開"}},
+      "reply": {
+        "format": 4,
+        "ok": true,
+        "job": {
+          "id": 412, "version": 8, "changed_at": 1796781602000,
+          "title": "搜尋結果加上庫存", "project": "findmybook", "stream": "找書", "moved_from": null,
+          "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
+          "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
+          "you": {"kind": "approve_plan", "blocks_ai": true, "since": 1796770800000, "asks": "計畫寫好了：庫存從門市系統每小時抓一次，要核准嗎？", "other": null, "more": [], "detail": null},
+          "waits_for": null, "ai": {"running": false, "last_output_at": 1796770680000, "run_started_at": null, "doing": null, "blocked": null},
+          "snooze": null, "progress": {"track": "work", "at": 1}, "pr": null,
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
+          "intended": null, "delivered": null,
+          "dropped_reason": null, "seen_at": null,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": 1, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B15": {"can": true}, "B35": {"can": true}, "B70": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B71": {"can": true, "check": {"criteria": 2}}}
+        }
+      }
+    },
+    {
+      "button": "B74",
+      "job": 413,
+      "sent": {"format": 4, "button": "B74", "action": "press_undo", "job": 413, "version": 9, "check": null, "input": {"held": 7}},
+      "reply": {
+        "format": 4,
+        "ok": true,
+        "job": {
+          "id": 413, "version": 9, "changed_at": 1796778600000,
+          "title": "價格比對要不要含運費", "project": "findmybook", "stream": "找書", "moved_from": null,
+          "kind": "work", "parent": null, "children": null, "created_at": 1796349600000,
+          "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
+          "you": {"kind": "choose", "blocks_ai": true, "since": 1796778600000, "asks": "價格比對要含運費嗎？", "other": null, "more": [], "detail": {"questions": [{"id": 88, "text": "價格比對要含運費嗎？", "options": [{"key": "a", "text": "含運費", "outcome": "比對結果比較接近實際付的錢，但要多抓三家的運費表", "recommended": true}, {"key": "b", "text": "不含運費", "outcome": "照現在的資料就能做，兩天內完成", "recommended": false}], "due": {"at": 1796810400000, "default": "a", "undoable": true}}, {"id": 89, "text": "比對結果要留多久？", "options": [{"key": "week", "text": "留七天", "outcome": "看得到這週的價格變化，資料多一點", "recommended": true}, {"key": "day", "text": "只留今天", "outcome": "最省空間，看不到變化", "recommended": false}], "due": {"at": 1796810400000, "default": "week", "undoable": true}}, {"id": 90, "text": "缺貨的店要不要列出來？", "options": [{"key": "show", "text": "列出來，標缺貨", "outcome": "看得到全部的店", "recommended": false}, {"key": "hide", "text": "不列", "outcome": "清單短，只剩買得到的", "recommended": true}], "due": null}]}},
+          "waits_for": null, "ai": {"running": true, "last_output_at": 1796778540000, "run_started_at": 1796776740000, "doing": null, "blocked": null},
+          "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [{"id": 8, "button": "B12", "action": "question_answer", "question": 90, "input": {"key": "hide"}, "until": 1796781609000}],
+          "intended": null, "delivered": null,
+          "dropped_reason": null, "seen_at": null,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": 1, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B13": {"can": true, "check": {"question": 88}}, "B12": {"can": true, "check": {"question": 88, "text": "價格比對要含運費嗎？"}}, "B35": {"can": true}, "B74": {"can": true}}
+        }
+      }
+    },
+    {
+      "button": "B74",
+      "job": 413,
+      "sent": {"format": 4, "button": "B74", "action": "press_undo", "job": 413, "version": 9, "check": null, "input": {"held": 8}},
+      "reply": {
+        "format": 4,
+        "ok": true,
+        "job": {
+          "id": 413, "version": 9, "changed_at": 1796778600000,
+          "title": "價格比對要不要含運費", "project": "findmybook", "stream": "找書", "moved_from": null,
+          "kind": "work", "parent": null, "children": null, "created_at": 1796349600000,
+          "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
+          "you": {"kind": "choose", "blocks_ai": true, "since": 1796778600000, "asks": "價格比對要含運費嗎？", "other": null, "more": [], "detail": {"questions": [{"id": 88, "text": "價格比對要含運費嗎？", "options": [{"key": "a", "text": "含運費", "outcome": "比對結果比較接近實際付的錢，但要多抓三家的運費表", "recommended": true}, {"key": "b", "text": "不含運費", "outcome": "照現在的資料就能做，兩天內完成", "recommended": false}], "due": {"at": 1796810400000, "default": "a", "undoable": true}}, {"id": 89, "text": "比對結果要留多久？", "options": [{"key": "week", "text": "留七天", "outcome": "看得到這週的價格變化，資料多一點", "recommended": true}, {"key": "day", "text": "只留今天", "outcome": "最省空間，看不到變化", "recommended": false}], "due": {"at": 1796810400000, "default": "week", "undoable": true}}, {"id": 90, "text": "缺貨的店要不要列出來？", "options": [{"key": "show", "text": "列出來，標缺貨", "outcome": "看得到全部的店", "recommended": false}, {"key": "hide", "text": "不列", "outcome": "清單短，只剩買得到的", "recommended": true}], "due": null}]}},
+          "waits_for": null, "ai": {"running": true, "last_output_at": 1796778540000, "run_started_at": 1796776740000, "doing": null, "blocked": null},
+          "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [{"id": 7, "button": "B12", "action": "question_answer", "question": 89, "input": {"key": "week"}, "until": 1796781606000}],
+          "intended": null, "delivered": null,
+          "dropped_reason": null, "seen_at": null,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": 1, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B13": {"can": true, "check": {"question": 88}}, "B12": {"can": true, "check": {"question": 88, "text": "價格比對要含運費嗎？"}}, "B35": {"can": true}, "B74": {"can": true}}
         }
       }
     }

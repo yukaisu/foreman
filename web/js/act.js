@@ -64,10 +64,15 @@ export const ACTIONS = {
   B67: ['upgrade_pick'],
   B68: ['week_plan_open'],
   B69: ['week_review_open'],
+  B70: ['plan_return'],
+  B71: ['criteria_edit'],
+  B72: ['start_anyway'],
+  B73: ['gate_pass'],
+  B74: ['press_undo'],
 };
 
 // 要按兩下的：表裡「兩次」是「是」的列。同一顆另有「否」的列時寫「編號 選項字」（B44 只有放棄那列要兩下）。
-export const TWICE = new Set(['B14', 'B19', 'B23', 'B24', 'B26', 'B51', 'B44 放棄']);
+export const TWICE = new Set(['B14', 'B19', 'B23', 'B24', 'B26', 'B51', 'B70', 'B44 放棄']);
 // 第一下之後等第二下多久；過了變回原字。照舊 now 看板。
 export const ARM_MS = 3000;
 
@@ -196,7 +201,7 @@ export async function press(me) {
   if (armed?.id === id) armed = null;
 
   const job = me.job ?? null;
-  const body = { format: 3, button: me.code, action, job: job ? job.id : null, version: job ? job.version : null, check: me.check ?? null, input };
+  const body = { format: 4, button: me.code, action, job: job ? job.id : null, version: job ? job.version : null, check: me.check ?? null, input };
   const key = scopeOf(me);
   pending.add(id);
   for (const [k, r] of results) if (k !== key && r.phase === 'ok') results.delete(k);

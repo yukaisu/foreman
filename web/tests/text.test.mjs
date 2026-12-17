@@ -59,7 +59,7 @@ test('平常沒有系統橫條', () => {
 test('系統橫條五種條件各自出得來', () => {
   const stale = sysLines(view({ transport: 'down', snapshot: snap({ at: NOW - 3 * MIN }) }));
   assert.deepEqual(stale.map((l) => [l.kind, l.bold, l.refresh]), [['stale', '資料停在 3 分鐘前。', true]]);
-  assert.deepEqual(kinds(view({ snapshot: snap({ buttons_open: false, buttons_off_raw: '從終端機起後端時沒帶 --buttons' }) })), ['buttons_off']);
+  assert.deepEqual(kinds(view({ snapshot: snap({ buttons_open: false, buttons_off_raw: '還沒在終端機打開，或已經用指令關掉' }) })), ['buttons_off']);
   assert.deepEqual(kinds(view({ snapshot: snap({ upgrade_raw: '試跑沒過' }) })), ['upgrade']);
   const health = sysLines(view({ snapshot: snap({ health: [{ raw: '磁碟只剩 4%', since: NOW - 30 * MIN }] }) }));
   assert.equal(health[0].text, '磁碟只剩 4%（30 分鐘前開始）');
@@ -279,9 +279,9 @@ test('結果字：不認得的拒絕原因寫代號與原文，不認得的錯�
 test('配對結果字：成功空字串、三種失敗照表、沒給鑰匙與格式外的當後端出錯', () => {
   assert.deepEqual(pairText({ ok: true, key: 'k', boot: 'b' }), { ok: true, text: '' });
   assert.deepEqual(pairText({ ok: true }), { ok: false, text: '沒成功：後端出錯：沒給鑰匙' });
-  assert.deepEqual(pairText({ ok: false, error: 'bad_code' }), { ok: false, text: '沒成功：配對碼不對，看打開網頁那個終端機印的 8 位數' });
-  assert.deepEqual(pairText({ ok: false, error: 'code_used' }), { ok: false, text: '沒成功：這組配對碼已經配過別的瀏覽器，要再配就重開後端換一組' });
-  assert.deepEqual(pairText({ ok: false, error: 'locked' }), { ok: false, text: '沒成功：配對碼猜錯太多次，配對已關閉，重開後端會換一組' });
+  assert.deepEqual(pairText({ ok: false, error: 'bad_code' }), { ok: false, text: '沒成功：配對碼不對，看你剛才在終端機取的那 8 位數' });
+  assert.deepEqual(pairText({ ok: false, error: 'code_used' }), { ok: false, text: '沒成功：這組配對碼已經配過別的瀏覽器，要再配就在終端機再取一次碼' });
+  assert.deepEqual(pairText({ ok: false, error: 'locked' }), { ok: false, text: '沒成功：配對碼猜錯太多次，先不收新的配對；在終端機再取一次碼' });
   assert.deepEqual(pairText({ ok: false, error: 'toString' }), { ok: false, text: '沒成功：後端出錯：看不懂的回應（toString）' });
   assert.deepEqual(pairText(undefined), { ok: false, text: '沒成功：後端出錯：回應看不懂' });
 });

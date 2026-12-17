@@ -23,12 +23,12 @@
 //
 // 要 playwright：先找一般 import 找得到的，再找環境變數 FOREMAN_PLAYWRIGHT（playwright 套件資料夾），
 // 再找家目錄 npm 快取（~/.npm/_npx/*/node_modules/playwright）裡最新一份。
-import { mkdir, readFile, readdir } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { start, fixtureNames, PAIR_CODE, WEB_ROOT } from './web-dev.mjs';
+import { start, fixtureNames, PAIR_BAD, PAIR_CODE, WEB_ROOT } from './web-dev.mjs';
 import { LOCAL_ONLY, pressable } from '../web/js/rules.js';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -317,8 +317,8 @@ function expectedBoard(fx) {
     kindOf, waitingRows: waiting.size + s.revisions.length,
     should, revs: s.revisions.length, title: tab ? `${tab} 件等你 · now` : 'now', count: `${count} 件`, places,
     // 〔選單〕黃點：五個去處、記下的事、檢討與試行、回報、每日整理、考題有新的，或今天該做週規劃、週回顧。
-    menuDot: FIVE.some((p) => places[p].dot) || s.notes.some((n) => n.at > (s.last_seen_all_at ?? -Infinity))
-      || s.checks.some((c) => c.since > (s.last_seen_all_at ?? -Infinity)) || Object.values(expectedListDots(s)).some(Boolean) || ['plan', 'review'].includes(s.week?.nudge),
+    menuDot: FIVE.some((p) => places[p].dot) || (s.notes ?? []).some((n) => n.at > (s.last_seen_all_at ?? -Infinity))
+      || (s.checks ?? []).some((c) => c.since > (s.last_seen_all_at ?? -Infinity)) || Object.values(expectedListDots(s)).some(Boolean) || ['plan', 'review'].includes(s.week?.nudge),
     mode: s.mode,
     // 回顧中預設攤開的做完組：收在本週指揮線攤開處的子工作不算（要按〔攤開子線〕）。
     finished: s.jobs.filter((j) => j.place === 'this_week' && j.state === 'finished' && !(j.parent && s.jobs.some((p) => p.id === j.parent.id && p.place === 'this_week'))).map((j) => j.id),
@@ -803,7 +803,7 @@ async function checkLists(browser, url, fx, panels, name, out) {
       }
     }
     // 回報第三頁「每天的早會稿」：每份恰好一列，點第一份〔看全文〕標題「回報 › 12/8 的早會稿」、句數對得上，點「回報」回到第三頁。
-    const past = fx.snapshot.standups_past;
+    const past = fx.snapshot.standups_past ?? [];
     if (Array.isArray(past) && past.length && fx.transport === 'up' && panels) {
       await page.click('#side [data-entry="reports"]');
       await page.click('#panel [data-tab="past"]');
@@ -1203,6 +1203,13 @@ const sideBelowTop = (page) => page.evaluate(() => {
   return { top: Math.round(top), side: Math.round(side) };
 });
 
+// 格式說明「### 配對」表每種沒成功該寫的字：{代號: 「」裡那句}。
+async function pairFailsFromDoc() {
+  const doc = await readFile(join(WEB_ROOT, 'format', 'README.md'), 'utf8');
+  const sec = doc.split('\n### 配對\n')[1]?.split('\n### ')[0] ?? '';
+  return Object.fromEntries([...sec.matchAll(/error: "([a-z_]+)"\}` \| 「(.+?)」 \|$/gm)].map((m) => [m[1], m[2]]));
+}
+
 async function checkFixes(browser, srvUrl, doc) {
   const at = (f) => `${srvUrl}?f=${f}`;
   const runs = [];
@@ -1241,6 +1248,30 @@ async function checkFixes(browser, srvUrl, doc) {
     if (!closed.strip || closed.box || closed.text !== '輸入配對碼' || closed.focus !== 'B03') bad.push(`按 B03 收起後：那條${closed.strip ? '還在' : '不見了'}、輸入格${closed.box ? '還在' : '收了'}、字是「${closed.text}」、焦點在 ${closed.focus}`);
     return bad;
   });
+  // 配對三種沒成功的字：三組碼各送一次，字跟格式說明「### 配對」表一樣；寬 1000、500 各截一張，少一張算一處。
+  const fails = await pairFailsFromDoc();
+  for (const width of WIDTHS) {
+    for (const [code, error] of [['12345678', 'bad_code'], ...Object.entries(PAIR_BAD)]) {
+      await add(at('unpaired'), `配對沒成功 ${error}（寬 ${width}）`, async (page) => {
+        const bad = [];
+        await page.setViewportSize({ width, height: HEIGHT });
+        await page.click('#pairbar [data-button="B03"]');
+        if (!(await appear(page, '#pairbar [data-pair="code"]', 1000))) return ['按〔輸入配對碼〕沒展開輸入格'];
+        await page.fill('#pairbar [data-pair="code"]', code);
+        await page.click('#pairbar [data-pair="go"]');
+        await page.waitForFunction(() => document.querySelector('#pairbar [data-pair="msg"]')?.textContent.startsWith('沒成功：'), null, { timeout: 3000 }).catch(() => {});
+        const said = await page.evaluate(() => document.querySelector('#pairbar [data-pair="msg"]')?.textContent ?? null);
+        if (!fails[error] || said !== fails[error]) bad.push(`寫「${said}」，格式說明是「${fails[error]}」`);
+        const m = await measure(page);
+        if (m.hscroll) bad.push('有橫向捲動');
+        const path = join(outDir(), `pair-${error}-${width}.png`);
+        await rm(path, { force: true });
+        await page.screenshot({ path, fullPage: false });
+        if (!existsSync(path)) bad.push(`沒截到圖 ${path}`);
+        return bad;
+      });
+    }
+  }
   // 配對列打到一半時整頁重畫（例：資料重抓）：字與焦點都還在（拿掉簽名比對這條會紅）。
   await add(at('unpaired'), '配對列重畫', async (page) => {
     const box = '#pairbar [data-pair="code"]';
@@ -2238,8 +2269,9 @@ function expectedWeek(fx) {
   const copy = [...streams].map(([k, p]) => [k, ...['done', 'doing', 'you'].flatMap((part) => (p[part].length ? [PART_NAME[part], ...p[part].map((t) => `・${t}`)] : []))].join('\n')).join('\n\n');
   return {
     goals,
-    notes: s.notes.length, notesDot: s.notes.some((n) => n.at > seenAt),
-    checks: s.checks.length, checksDot: s.checks.some((c) => c.since > seenAt),
+    // 整包沒有那一欄＝後端還沒接上：左欄那一項不寫數（格式說明「可以整欄不給的」），不是 0。
+    notes: 'notes' in s ? String(s.notes.length) : '', notesDot: (s.notes ?? []).some((n) => n.at > seenAt),
+    checks: 'checks' in s ? String(s.checks.length) : '', checksDot: (s.checks ?? []).some((c) => c.since > seenAt),
     nudge: wk?.nudge ?? null,
     planned: inWeek.length, avg, diff: avg === null ? null : inWeek.length - avg,
     done: inWeek.filter((j) => j.state === 'finished').length,
@@ -2249,7 +2281,7 @@ function expectedWeek(fx) {
     picks: new Map(s.jobs.filter(hasPick).map((j) => [j.id, j.review_pick ?? null])),
     goalOf: new Map(s.jobs.map((j) => [j.id, j.goal ?? null])),
     standupLines: lines.length, copy,
-    pickList: { undecided: s.jobs.filter((j) => j.place === 'undecided').map((j) => j.id), later: s.jobs.filter((j) => j.place === 'later').map((j) => j.id), notes: s.notes.map((n) => n.id) },
+    pickList: { undecided: s.jobs.filter((j) => j.place === 'undecided').map((j) => j.id), later: s.jobs.filter((j) => j.place === 'later').map((j) => j.id), notes: (s.notes ?? []).map((n) => n.id) },
   };
 }
 
@@ -2279,9 +2311,9 @@ async function checkWeek(page, fx, w, width) {
   if (width >= 1000) {
     eq('左欄本週目標個數', got.goals.length, w.goals.length);
     for (const g of w.goals) eq(`左欄目標 ${g.id}${got.rail ? '（窄條）' : ''}`, got.goals.find((x) => x.id === g.id)?.n, got.rail ? `${g.done}／${g.total}` : `做完 ${g.done}／共 ${g.total}`);
-    eq('左欄記下的事件數', got.notes?.n, String(w.notes));
+    eq('左欄記下的事件數', got.notes?.n, w.notes);
     eq('左欄記下的事黃點', got.notes?.dot, w.notesDot);
-    eq('左欄檢討與試行件數', got.checks?.n, String(w.checks));
+    eq('左欄檢討與試行件數', got.checks?.n, w.checks);
     eq('左欄檢討與試行黃點', got.checks?.dot, w.checksDot);
     eq('〔週規劃〕黃點', got.entries.plan, w.nudge === 'plan');
     eq('〔週回顧〕黃點', got.entries.review, w.nudge === 'review');

@@ -504,11 +504,11 @@ export function revisionRow(rev, ctx) {
       h('div', { class: 'acts' }, button(ctx, rs, null, 'B10', '看摘要', { always: true, onClick: () => ctx.openRev(rev) }), rs.res)));
 }
 
-// 新工作的兩格標籤（B32，跟 B31 一起送）：選項字是計畫定的預設，格式還沒定值。
-export const KNOW = ['不太懂', '懂一些', '懂'];
-export const DEPTH = ['不用管', '抓重點', '要能自己改', '懂透'];
-const KNOW_DEFAULT = '懂一些';
-const DEPTH_DEFAULT = '抓重點';
+// 新工作的兩格標籤（B32，跟 B31 一起送）：[送出的代號, 畫面上的字]。格式說明「懂多少、要懂到多深」那段的第二份（format-sync 比）。
+export const KNOW = [['none', '不太懂'], ['some', '懂一些'], ['full', '懂']];
+export const DEPTH = [['skip', '不用管'], ['gist', '抓重點'], ['edit', '要能自己改'], ['deep', '懂透']];
+const KNOW_DEFAULT = 'some';
+const DEPTH_DEFAULT = 'gist';
 
 // 併進可以選哪幾件：本週、還沒決定、以後、暫停的工作，自己除外。
 function mergeTargets(job, ctx) {
@@ -551,8 +551,8 @@ export function newJobActs(job, ctx, rs, opts = {}) {
     into = [pickInto, send];
   }
   return [
-    h('span', { class: 'n' }, '你現在懂多少'), draftSelect(kKey, '你現在懂多少', KNOW.map((v) => [v, v]), { def: KNOW_DEFAULT, disabled: any?.disabled }),
-    h('span', { class: 'n' }, '要懂到多深'), draftSelect(dKey, '要懂到多深', DEPTH.map((v) => [v, v]), { def: DEPTH_DEFAULT, disabled: any?.disabled }),
+    h('span', { class: 'n' }, '你現在懂多少'), draftSelect(kKey, '你現在懂多少', KNOW, { def: KNOW_DEFAULT, disabled: any?.disabled }),
+    h('span', { class: 'n' }, '要懂到多深'), draftSelect(dKey, '要懂到多深', DEPTH, { def: DEPTH_DEFAULT, disabled: any?.disabled }),
     go, later, into, drop,
   ];
 }

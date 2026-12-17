@@ -14,9 +14,9 @@
 //   POST api/press  按鈕送出：先找假資料 replies 裡送出內容整筆一樣的，再找按鈕、工作、動作一樣的，
 //                   都沒有就回「後端出錯：假資料沒準備這顆的結果」（不假裝完成：試用的人會以為真的改了）。
 //                   回之前停 250 毫秒，「處理中…」才看得到。
-//   POST api/pair   配對：碼固定 00000000（起伺服器時印在終端機），對了回一把固定的鑰匙與那份情境的開機編號，錯了回 bad_code。
-//                   刻意不做的：不檢查之後送來的鑰匙、不模擬「這組用過了」與「猜錯太多次」——開發用，伺服器只聽本機，
-//                   真的擋由接上控制程式的後端做。假資料的開機編號固定，重開這支不用重配。
+//   POST api/pair   配對：碼固定 00000000（起伺服器時印在終端機），對了回一把固定的鑰匙與那份情境的開機編號，錯了回 bad_code；
+//                   另有兩組固定的碼演沒成功：11111111 回「這組用過了」、22222222 回「猜錯太多次」。
+//                   刻意不做的：不檢查之後送來的鑰匙、不真的記次數——開發用，伺服器只聽本機，真的擋由接上控制程式的後端做。
 //   GET  api/panel  ?job=、?revision=、?report=、?digest=<日期>、?standup=：從 web/fixtures/panels/<情境>.json 拿面板。
 //   GET  api/file   ?job=&name=：同一份的 files；檔名帶 / 或 .. 的一律找不到。
 import { createServer } from 'node:http';
@@ -76,21 +76,23 @@ export function pressReply(fx, sent) {
   if (same) return same.reply;
   const like = replies.find((r) => r.sent.button === sent.button && r.sent.job === sent.job && r.sent.action === sent.action);
   if (like) return like.reply;
-  return { format: 3, ok: false, error: 'server', raw: NO_REPLY };
+  return { format: 4, ok: false, error: 'server', raw: NO_REPLY };
 }
 
 export const NO_REPLY = '假資料沒準備這顆的結果';
 export const PAIR_CODE = '00000000';
 export const PAIR_KEY = 'dev-key-not-secret';
+// 演沒成功的碼 → 回的代號；其他碼一律 bad_code。
+export const PAIR_BAD = { 11111111: 'code_used', 22222222: 'locked' };
 
-// 照假資料回配對（純函式，web-dev.test.mjs 直接測）：碼對回鑰匙與那份的開機編號，錯回 bad_code。
+// 照假資料回配對（純函式，web-dev.test.mjs 直接測）：碼對回鑰匙與那份的開機編號，錯回 PAIR_BAD 那兩種或 bad_code。
 export function pairReply(fx, sent) {
-  if (sent?.code !== PAIR_CODE) return { format: 3, ok: false, error: 'bad_code' };
-  return { format: 3, ok: true, key: PAIR_KEY, boot: fx.snapshot?.boot ?? null };
+  if (sent?.code !== PAIR_CODE) return { format: 4, ok: false, error: Object.hasOwn(PAIR_BAD, String(sent?.code)) ? PAIR_BAD[sent.code] : 'bad_code' };
+  return { format: 4, ok: true, key: PAIR_KEY, boot: fx.snapshot?.boot ?? null };
 }
 
 const MAX_BODY = 64 * 1024;
-const notFoundReply = (raw) => ({ format: 3, ok: false, error: 'not_found', raw });
+const notFoundReply = (raw) => ({ format: 4, ok: false, error: 'not_found', raw });
 
 // 讀請求內容：超過 64 KB 回 null。
 function readBody(req) {
@@ -117,23 +119,23 @@ async function api(req, root, delay) {
   const name = url.searchParams.get('f') || 'normal';
   if (!(await fixtureNames(root)).includes(name)) return { code: 404, body: notFoundReply(`沒有「${name}」這份假資料`) };
   if (url.pathname === '/api/press' || url.pathname === '/api/pair') {
-    if (req.method !== 'POST') return { code: 405, body: { format: 3, ok: false, error: 'server', raw: '只收 POST' } };
-    if (!String(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) return { code: 400, body: { format: 3, ok: false, error: 'server', raw: '只收 JSON' } };
+    if (req.method !== 'POST') return { code: 405, body: { format: 4, ok: false, error: 'server', raw: '只收 POST' } };
+    if (!String(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) return { code: 400, body: { format: 4, ok: false, error: 'server', raw: '只收 JSON' } };
     const text = await readBody(req);
-    if (text === null) return { code: 400, body: { format: 3, ok: false, error: 'server', raw: '送出內容太大' } };
+    if (text === null) return { code: 400, body: { format: 4, ok: false, error: 'server', raw: '送出內容太大' } };
     let sent;
     try {
       sent = JSON.parse(text);
     } catch {
-      return { code: 400, body: { format: 3, ok: false, error: 'server', raw: '送出內容不是 JSON' } };
+      return { code: 400, body: { format: 4, ok: false, error: 'server', raw: '送出內容不是 JSON' } };
     }
-    if (!sent || typeof sent !== 'object' || Array.isArray(sent)) return { code: 400, body: { format: 3, ok: false, error: 'server', raw: '送出內容不是物件' } };
+    if (!sent || typeof sent !== 'object' || Array.isArray(sent)) return { code: 400, body: { format: 4, ok: false, error: 'server', raw: '送出內容不是物件' } };
     const fx = await readJson(join(root, 'fixtures', `${name}.json`));
     const reply = url.pathname === '/api/pair' ? pairReply(fx, sent) : pressReply(fx, sent);
     if (delay) await new Promise((ok) => setTimeout(ok, delay));
     return { code: 200, body: reply };
   }
-  if (req.method !== 'GET') return { code: 405, body: { format: 3, ok: false, error: 'server', raw: '只收 GET' } };
+  if (req.method !== 'GET') return { code: 405, body: { format: 4, ok: false, error: 'server', raw: '只收 GET' } };
   let panels;
   try {
     panels = await readJson(join(root, 'fixtures', 'panels', `${name}.json`));
@@ -155,7 +157,7 @@ async function api(req, root, delay) {
     const [q, field, out, miss] = kind;
     const v = url.searchParams.get(q);
     const found = own(panels[field], v);
-    return found ? { code: 200, body: { format: 3, ok: true, [out]: found } } : { code: 404, body: notFoundReply(miss(v)) };
+    return found ? { code: 200, body: { format: 4, ok: true, [out]: found } } : { code: 404, body: notFoundReply(miss(v)) };
   }
   if (url.pathname === '/api/file') {
     const job = url.searchParams.get('job') ?? '';
@@ -179,7 +181,7 @@ export async function start({ port = 7340, root = WEB_ROOT, delay = 250 } = {}) 
     try {
       answer = await api(req, root, delay);
     } catch (e) {
-      answer = { code: 500, body: { format: 3, ok: false, error: 'server', raw: String(e?.message ?? e) } };
+      answer = { code: 500, body: { format: 4, ok: false, error: 'server', raw: String(e?.message ?? e) } };
     }
     if (answer) return send(answer.code, TYPES['.json'], JSON.stringify(answer.body));
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, 'text/plain; charset=utf-8', '只收 GET');
