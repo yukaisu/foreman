@@ -69,13 +69,14 @@ fn format_four_example_shows_what_each_step_gives_reads_and_picks() {
     assert_eq!(code, Some(0), "{out}");
     let lines: Vec<&str> = out.lines().collect();
     assert!(lines[1].contains("交 plan、mockup"), "{out}");
-    assert!(lines[2].contains("讀 plan 交的"), "{out}");
+    assert!(lines[2].contains("查 plan 交的"), "{out}");
+    assert!(lines[3].contains("讀 plan 交的"), "{out}");
     assert!(
-        lines[3].contains("讀 plan、plan-review 交的；改的檔要留"),
+        lines[4].contains("讀 plan、plan-review 交的；改的檔要留"),
         "{out}"
     );
     assert!(
-        lines[4].contains("改到 web/ 就跑 web；改到 crates/、Cargo.lock 就跑 rust"),
+        lines[5].contains("改到 web/ 就跑 web；改到 crates/、Cargo.lock 就跑 rust"),
         "{out}"
     );
 }
