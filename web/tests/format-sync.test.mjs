@@ -174,10 +174,10 @@ test('懂多少、要懂到多深：送出的代號與畫面上的字跟格式�
   assert.ok(DEPTH.some(([code]) => code === DEPTH_DEFAULT), DEPTH_DEFAULT);
 });
 
-test('配對沒成功的三種代號與字跟「### 配對」表一樣；「沒配對」那句跟「送出與回應」表一樣', () => {
+test('配對沒成功的四種代號與字跟「### 配對」表一樣；「沒配對」那句跟「送出與回應」表一樣', () => {
   const sec = doc.split('\n### 配對\n')[1].split('\n### ')[0];
   const rows = [...sec.matchAll(/^\| [^|]+ \| `\{format, ok: false, error: "([a-z_]+)"\}` \| 「(.+?)」 \|$/gm)].map((m) => [m[1], m[2]]);
-  assert.equal(rows.length, 3, '表裡該讀到三種失敗');
+  assert.equal(rows.length, 4, '表裡該讀到四種失敗');
   assert.deepEqual(Object.fromEntries(rows), PAIR_FAIL);
   const main = doc.split('\n## 送出與回應\n')[1].split('\n### ')[0];
   const unpaired = main.split('\n').find((l) => l.startsWith('| 沒配對 |'))?.split('|')[3].match(/「(.+?)」/)?.[1];

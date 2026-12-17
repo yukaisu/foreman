@@ -12,6 +12,8 @@ publish = false
 # 要跨大版號升級時再改這裡的數字，同一次把壞掉的地方修完。
 # 外部套件的版本只寫在這裡，各 crate 用 `workspace = true` 引，不各寫一份。
 [workspace.dependencies]
+# 預設功能全關，只開網頁後端用到的：HTTP/1.1、接 tokio、解網址參數。
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 rusqlite_migration = "2.9"
 serde = { version = "1.0", features = ["derive"] }
@@ -19,6 +21,9 @@ serde_json = "1.0"
 sha2 = "0.11"
 # 只用 flag（接訊號改一個旗標）；預設的 iterator、channel 用不到。
 signal-hook = { version = "0.4", default-features = false }
+# 只用一條執行緒的那種（current_thread），不開多執行緒與全部功能。
+tokio = { version = "1", default-features = false, features = ["rt", "net", "sync", "time"] }
+tokio-stream = { version = "0.1", default-features = false, features = ["sync"] }
 toml = "1.2"
 
 # 常駐程式不能因為一個沒處理的錯就整支倒，所以不准 unwrap／expect。

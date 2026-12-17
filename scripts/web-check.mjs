@@ -19,15 +19,21 @@
 //                                                   面板那組（approve、chat、trouble、gaps-panels、gaps-home、planning、review，檔名含「組名-寬度」）、
 //                                                   左欄清單那組（檔名結尾「-<清單名>-<寬度>.png」，見 LIST_MOCKUPS）；資料夾裡有哪組的圖就比哪組
 //   node scripts/web-check.mjs --url <網址或檔案>   只查那一頁的字級與對比（拿示意圖原稿校算法用）
+//   node scripts/web-check.mjs --foreman <執行檔>   改打真的控制程式：起一支（暫存資料檔、隨便挑的埠、假 AI），寬 1000 查橫向捲動、主控台錯誤、
+//                                                   安全設定攔截、字級、對比，另查通知與配對走得通；跟假資料比對的那些不跑
+//                                                   CI 不跑這一種（要先編出執行檔、起真的控制程式）：改到網頁後端的線標可合併前在本機跑
 //   node scripts/web-check.mjs --self-test         開 web/tests/pages/bad-contrast.html，四類壞示範都要報得出來
 //
 // 要 playwright：先找一般 import 找得到的，再找環境變數 FOREMAN_PLAYWRIGHT（playwright 套件資料夾），
 // 再找家目錄 npm 快取（~/.npm/_npx/*/node_modules/playwright）裡最新一份。
-import { mkdir, readFile, readdir, rm } from 'node:fs/promises';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { start, fixtureNames, PAIR_BAD, PAIR_CODE, WEB_ROOT } from './web-dev.mjs';
 import { LOCAL_ONLY, pressable } from '../web/js/rules.js';
 
@@ -52,7 +58,7 @@ function versionKey(v) {
   return v.split('.').map((n) => Number.parseInt(n, 10) || 0);
 }
 
-async function loadPlaywright() {
+export async function loadPlaywright() {
   try {
     return await import('playwright');
   } catch {}
@@ -206,12 +212,15 @@ function expectedTop(fx) {
   const b01 = pressable({ up: fx.transport === 'up', snapshot: s, button: s.buttons.B01 });
   const staleMin = Math.max(0, Math.floor((fx.now - s.at) / 60000));
   // 沒配對、連不上：記一句的輸入框一起停用，原因寫在框裡（頁頂那條說過一次，旁邊不再寫）。
-  const locked = b01 && !b01.can && (b01.why === 'unpaired' || b01.why === 'offline') ? b01.why : null;
+  // 整包沒有 notes 那欄＝後端還沒接上：〔記下〕照樣畫、停用，旁邊寫「還沒接上」，框裡不寫別的原因。
+  const wired = 'notes' in s;
+  const locked = wired && b01 && !b01.can && (b01.why === 'unpaired' || b01.why === 'offline') ? b01.why : null;
   return {
     conn: fx.transport === 'up' ? 'ok' : 'unstable',
     paired: s.paired === true ? 'yes' : 'no',
     sys,
-    b01: b01 === null ? 'none' : b01.can ? 'on' : 'off',
+    wired,
+    b01: !wired ? 'off' : b01 === null ? 'none' : b01.can ? 'on' : 'off',
     staleText: fx.transport !== 'up' && staleMin < 60 ? `資料停在 ${staleMin} 分鐘前` : null,
     capLocked: locked,
     // 頁頂那條只寫一次：連不上寫在 stale 橫條、沒配對（按鈕開著）寫在配對那條。
@@ -269,7 +278,9 @@ function compareTop(want, got) {
   if (got.b01 !== 'on' && got.sent !== 0) bad.push(`〔記下〕停用或沒畫，按 Enter 卻送出去 ${got.sent} 次`);
   if (got.b01 === 'on' && got.sent !== 1) bad.push(`〔記下〕能按，按 Enter 送出 ${got.sent} 次，該是 1 次`);
   const lock = want.capLocked ?? null;
-  if (got.capDisabled !== !!lock) bad.push(`記一句的輸入框該${lock ? '停用' : '能打字'}，畫面${got.capDisabled ? '停用' : '能打字'}`);
+  const off = !!lock || want.wired === false;
+  if (want.wired === false && got.capRes !== '還沒接上') bad.push(`後端還沒接上記下：〔記下〕旁邊該寫「還沒接上」，畫面寫「${got.capRes}」`);
+  if (got.capDisabled !== off) bad.push(`記一句的輸入框該${off ? '停用' : '能打字'}，畫面${got.capDisabled ? '停用' : '能打字'}`);
   if (lock && got.capHolder !== CAP_LOCKED[lock]) bad.push(`記一句的輸入框停用時框裡該寫「${CAP_LOCKED[lock]}」，畫面是「${got.capHolder}」`);
   if (lock && got.capRes.trim() !== '') bad.push(`記一句停用（${lock}）時〔記下〕旁邊不該再寫原因，畫面寫「${got.capRes}」`);
   if (lock && !got.capTitle) bad.push(`記一句停用（${lock}）時〔記下〕滑過該看得到原因（title），畫面沒有`);
@@ -959,11 +970,11 @@ async function checkListPresses(browser, url) {
     });
     // 假後端不會讓記下的事消失：這一步讓重抓的整包少掉 #51，看那則離開清單時結果字寫在最上面、焦點移過去。
     await step('記下的事 #51 按〔刪掉〕、那則離開清單', async () => {
-      await page.route('**/fixtures/normal.json', async (route) => {
+      await page.route('**/api/home*', async (route) => {
         const res = await route.fetch();
-        const fx = await res.json();
-        fx.snapshot.notes = fx.snapshot.notes.filter((x) => x.id !== 51);
-        await route.fulfill({ response: res, json: fx });
+        const snap = await res.json();
+        snap.notes = snap.notes.filter((x) => x.id !== 51);
+        await route.fulfill({ response: res, json: snap });
       });
       await page.click('#side [data-entry="notes"]');
       await page.click('#panel [data-item="51-note_delete"]');
@@ -971,7 +982,7 @@ async function checkListPresses(browser, url) {
       const r = await resOf();
       if (r.text !== '完成：「書目頁的出版社也要能點」刪掉了' || r.focus !== 'list-res') bad.push(`記下的事 #51 刪掉後最上面寫「${r.text}」、焦點在 ${r.focus}`);
       if ((await page.$('#panel [data-row="notes:51"]')) || (await sideN('notes')) !== '2') bad.push('記下的事 #51 刪掉後還在清單或左欄件數沒變 2');
-      await page.unroute('**/fixtures/normal.json');
+      await page.unroute('**/api/home*');
     });
   } finally {
     await page.close();
@@ -1248,7 +1259,7 @@ async function checkFixes(browser, srvUrl, doc) {
     if (!closed.strip || closed.box || closed.text !== '輸入配對碼' || closed.focus !== 'B03') bad.push(`按 B03 收起後：那條${closed.strip ? '還在' : '不見了'}、輸入格${closed.box ? '還在' : '收了'}、字是「${closed.text}」、焦點在 ${closed.focus}`);
     return bad;
   });
-  // 配對三種沒成功的字：三組碼各送一次，字跟格式說明「### 配對」表一樣；寬 1000、500 各截一張，少一張算一處。
+  // 配對四種沒成功的字：四組碼各送一次，字跟格式說明「### 配對」表一樣；寬 1000、500 各截一張，少一張算一處。
   const fails = await pairFailsFromDoc();
   for (const width of WIDTHS) {
     for (const [code, error] of [['12345678', 'bad_code'], ...Object.entries(PAIR_BAD)]) {
@@ -1425,6 +1436,73 @@ async function checkFixes(browser, srvUrl, doc) {
     const ok = await page.waitForFunction(() => document.querySelector('#panel .miss span')?.textContent.startsWith('還是連不上'), null, { timeout: 3000 }).then(() => true, () => false);
     return ok ? [] : ['回報全文按〔再試一次〕後沒換成「還是連不上」開頭'];
   }, { expectNet: true });
+  // 時鐘往後撥 91 秒（每 30 秒換一次字；只撥 61 秒時，剛好在打開後重拿過一次整包的話，第 60 秒那次還差幾毫秒才滿一分鐘）：「等了多久」「多久沒動」的字照元素帶的時間換新；打開著的目標下拉還是同一個元素、焦點還在（沒有整片重畫）。
+  await add(at('normal'), '時間的字自己更新', async (page) => {
+    await page.clock.install();
+    await page.reload({ waitUntil: 'load' });
+    if (!(await waitReady(page))) return ['頁面沒畫完'];
+    const read = () => page.$$eval('#board [data-ago]', (els) => els.map((e) => [e.dataset.agoKind, Number(e.dataset.ago), e.textContent]));
+    const before = await read();
+    await page.evaluate(() => {
+      window.__sel = document.querySelector('#board select[data-button="B35"]');
+      window.__sel.focus();
+    });
+    await page.clock.runFor(91_000);
+    const after = await read();
+    const bad = [];
+    if (!before.length) bad.push('沒有一個帶時間的字');
+    if (!after.some(([, , t], i) => t !== before[i]?.[2])) bad.push(`過了 91 秒字都沒變：${before.map((x) => x[2]).join('、')}`);
+    const fx = JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', 'normal.json'), 'utf8'));
+    for (const [kind, from, text] of after) {
+      const min = Math.floor((fx.now + 91_000 - from) / 60_000);
+      const span = min < 60 ? `${min} 分鐘` : min < 1440 ? `${Math.floor(min / 60)} 小時` : `${Math.floor(min / 1440)} 天`;
+      const want = kind === 'waited' ? `等了 ${span}` : `${span}沒動`;
+      if (text !== want) bad.push(`寫「${text}」，該是「${want}」`);
+    }
+    if (!(await page.evaluate(() => window.__sel.isConnected && document.activeElement === window.__sel))) bad.push('打開著的下拉被重畫洗掉了');
+    return bad;
+  });
+  // 頁頂橫條裡跟時間有關的字也跟著走：資料沒變（連不上時一直連不上、系統提醒還是同一則）就不重畫，
+  // 只靠每 30 秒換字。撥 91 秒：「資料停在 3 分鐘前」→ 4 分鐘、「（30 分鐘前開始）」→ 31 分鐘，焦點在〔重新整理〕上不被搶走。
+  for (const [f, sel, from, to] of [['offline', '[data-sys="stale"]', '資料停在 3 分鐘前', '資料停在 4 分鐘前'], ['trouble', '[data-sys="health"]', '（30 分鐘前開始）', '（31 分鐘前開始）']]) {
+    await add(at(f), `橫條的時間字自己更新（${f}）`, async (page) => {
+      await page.clock.install();
+      await page.reload({ waitUntil: 'load' });
+      if (!(await waitReady(page))) return ['頁面沒畫完'];
+      const read = () => page.textContent(sel).catch(() => null);
+      const before = await read();
+      if (!before?.includes(from)) return [`剛打開該有「${from}」，畫面是「${before}」`];
+      await page.evaluate((s) => {
+        window.__btn = document.querySelector(`#sys ${s} button`);
+        window.__btn?.focus();
+      }, sel);
+      await page.clock.runFor(91_000);
+      const after = await read();
+      const bad = [];
+      if (!after?.includes(to)) bad.push(`過了 91 秒該有「${to}」，畫面是「${after}」`);
+      if (!(await page.evaluate(() => !window.__btn || (window.__btn.isConnected && document.activeElement === window.__btn)))) bad.push('焦點在橫條的按鈕上，換字時被洗掉了');
+      return bad;
+    }, f === 'offline' ? { expectNet: true } : undefined);
+  }
+  // PR 號點了開新分頁到 GitHub；不是 GitHub 的網址照舊是純字。
+  await add(at('normal'), 'PR 號是連結', async (page) => {
+    await page.route('**/api/home*', async (route) => {
+      const res = await route.fetch();
+      const snap = await res.json();
+      snap.jobs.find((j) => j.id === 421).pr = { number: 9, url: 'https://evil.example/https://github.com/', state: 'checking' };
+      await route.fulfill({ response: res, json: snap });
+    });
+    await page.reload({ waitUntil: 'load' });
+    await waitReady(page);
+    const got = await page.$$eval('#board .pr', (els) => els.map((e) => ({ tag: e.tagName, href: e.getAttribute('href'), to: e.target, rel: e.rel, job: e.closest('[data-job]').dataset.job })));
+    const bad = [];
+    const odd = got.find((g) => g.job === '421');
+    if (odd?.tag !== 'SPAN') bad.push(`不是 GitHub 的網址畫成 ${odd?.tag}`);
+    const links = got.filter((g) => g.job !== '421');
+    if (!links.length) bad.push('一個 PR 連結都沒有');
+    for (const l of links) if (l.tag !== 'A' || !l.href?.startsWith('https://github.com/') || l.to !== '_blank' || !l.rel?.includes('noopener')) bad.push(`#${l.job} 的 PR 號是 ${JSON.stringify(l)}`);
+    return bad;
+  });
   // 沒有題目在等時，面板的背景是第一題自己的（每一題各帶背景，摘要不再有）。
   await add(at('normal'), '選一個的背景跟著題目', async (page) => {
     const fx = JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', 'normal.json'), 'utf8'));
@@ -1438,15 +1516,16 @@ async function checkFixes(browser, srvUrl, doc) {
   for (const where of ['總表', '面板']) {
     await add(at('normal'), `第一題在等時畫第二題（${where}）`, async (page) => {
       let want = null;
-      await page.route('**/fixtures/normal.json', async (route) => {
-        const fx = await (await route.fetch()).json();
-        const job = fx.snapshot.jobs.find((j) => j.id === 413);
+      await page.route('**/api/home*', async (route) => {
+        const res = await route.fetch();
+        const snap = await res.json();
+        const job = snap.jobs.find((j) => j.id === 413);
         const [first, second] = job.you.detail.questions;
         want = { id: second.id, text: second.text, notes: first.context, keys: second.options.map((o) => o.key) };
         job.held = [{ ...job.held[0], question: first.id, input: { key: first.options[0].key } }];
         job.buttons.B12.check = { question: second.id, text: second.text };
         job.buttons.B13.check = { question: second.id };
-        await route.fulfill({ status: 200, contentType: 'application/json; charset=utf-8', body: JSON.stringify(fx) });
+        await route.fulfill({ response: res, json: snap });
       });
       await page.reload({ waitUntil: 'load' });
       const root = where === '總表' ? '#board [data-job="413"]' : '#panel';
@@ -2343,6 +2422,7 @@ async function checkWeek(page, fx, w, width) {
     goals: [...document.querySelectorAll('#side [data-goal]')].map((e) => ({ id: Number(e.dataset.goal), text: e.querySelector('.nm').textContent, n: e.querySelector(':scope > .n').innerText.trim() })),
     notes: document.querySelector('#side [data-list="notes"]') && { n: document.querySelector('#side [data-list="notes"] .n').textContent, dot: !!document.querySelector('#side [data-list="notes"] .dot') },
     checks: document.querySelector('#side [data-list="checks"]') && { n: document.querySelector('#side [data-list="checks"] .n').textContent, dot: !!document.querySelector('#side [data-list="checks"] .dot') },
+    standup: document.querySelector('[data-sum="standup"] .sh > .n')?.textContent ?? null,
     entries: Object.fromEntries([...document.querySelectorAll('#side [data-entry]')].map((e) => [e.dataset.entry, e.dataset.new === 'yes'])),
     mode: document.querySelector('[data-sum="mode"]')?.textContent ?? null,
     b41: (() => { const b = document.querySelector('[data-sum="mode"] [data-button="B41"]'); return b ? !b.disabled : null; })(),
@@ -2357,6 +2437,7 @@ async function checkWeek(page, fx, w, width) {
     n++;
     if (a !== b) bad.push(`${what}是「${a}」，該是「${b}」`);
   };
+  if (!('standup' in s)) eq('早會稿那行', got.standup, '還沒接上');
   if (width >= 1000) {
     eq('左欄本週目標個數', got.goals.length, w.goals.length);
     for (const g of w.goals) eq(`左欄目標 ${g.id}${got.rail ? '（窄條）' : ''}`, got.goals.find((x) => x.id === g.id)?.n, got.rail ? `${g.done}／${g.total}` : `做完 ${g.done}／共 ${g.total}`);
@@ -2865,8 +2946,8 @@ async function runFixtures(chromium) {
         total.week++;
       }
     }
-    // 不存在的情境：只查頁頂退路，不截圖、不算進情境數。
-    const { page, consoleErrors, presses } = await openPage(browser, WIDTHS[0], `${srv.url}?f=${MISSING}`);
+    // 不存在的情境（後端回 404，瀏覽器自己印的那行不算錯）：只查頁頂退路，不截圖、不算進情境數。
+    const { page, consoleErrors, presses } = await openPage(browser, WIDTHS[0], `${srv.url}?f=${MISSING}`, { expectNet: true });
     await waitReady(page);
     const got = await shownTop(page, presses);
     await page.close();
@@ -2933,6 +3014,81 @@ async function runFixtures(chromium) {
   return Object.values(total).every((v) => v === 0) && !(side && side.missing.length);
 }
 
+// 起一支控制程式打真的：資料檔、流水帳都在暫存資料夾，埠隨便挑。回 {url, child, dir, stop}。web-idle-cpu.mjs 也用。
+export async function startForeman(bin) {
+  const dir = await mkdtemp(join(tmpdir(), 'foreman-web-'));
+  const db = join(dir, 'foreman.db');
+  const run = promisify(execFile);
+  const exe = resolve(bin);
+  const job = async (title) => run(exe, ['job', 'new', join(REPO, 'examples', 'tables', 'demo-gates.toml'), '--project', 'demo', '--title', title, '--given', 'extra=false', '--db', db]);
+  await job('網頁檢查');
+  const child = spawn(exe, ['run', '--ledger', join(dir, 'ledger'), '--tables', join(REPO, 'examples', 'tables'), '--db', db, '--web-port', '0', '--ai', 'fake'], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const stop = async () => {
+    const gone = child.exitCode === null ? once(child, 'exit') : null;
+    child.kill('SIGTERM');
+    await gone;
+    await rm(dir, { recursive: true, force: true });
+  };
+  let said = '';
+  const url = await new Promise((ok, fail) => {
+    const timer = setTimeout(() => fail(new Error(`控制程式 10 秒沒印出「網頁：」：${said}`)), 10_000);
+    child.stdout.on('data', (d) => {
+      said += d;
+      const m = /^網頁：(http\S+)$/m.exec(said);
+      if (m) {
+        clearTimeout(timer);
+        ok(m[1]);
+      }
+    });
+    child.once('exit', () => fail(new Error(`控制程式自己停了：${said}`)));
+  }).catch(async (e) => {
+    await stop();
+    throw e;
+  });
+  return { url, child, db, exe, job, stop };
+}
+
+// 打真的控制程式。
+async function runForeman(chromium, bin) {
+  const out = resolve(arg('--out') ?? join(REPO, 'target', 'web-shots-real'));
+  await mkdir(out, { recursive: true });
+  const f = await startForeman(bin);
+  const browser = await chromium.launch();
+  const bad = [];
+  try {
+    const homes = [];
+    const { page, consoleErrors } = await openPage(browser, WIDTHS[0], f.url);
+    page.on('request', (r) => new URL(r.url()).pathname === '/api/home' && homes.push(r.url()));
+    if (!(await waitReady(page))) bad.push('頁面沒畫完（body 沒有 data-ready）');
+    const look = async (name) => {
+      const m = await measure(page);
+      await page.screenshot({ path: join(out, `${name}.png`), fullPage: true });
+      if (m.hscroll) bad.push(`${name}：有橫向捲動`);
+      if (!m.checked) bad.push(`${name}：一段字都沒量到`);
+      bad.push(...m.csp.map((c) => `${name}：安全設定攔截：${c}`), ...m.findings.map((x) => `${name}：${x.type === 'small' ? '字太小' : '對比不夠'} ${x.detail}：${x.label}`));
+    };
+    const text = (sel) => page.textContent(sel);
+    if ((await text('#conn-text')) !== '連線正常') bad.push(`連線燈寫「${await text('#conn-text')}」`);
+    if (!(await text('#sys')).includes('網頁按鈕沒開。 在你自己的終端機下 foreman web pair')) bad.push(`按鈕沒開那行寫「${await text('#sys')}」`);
+    if ((await text('#cap-res')) !== '還沒接上') bad.push(`〔記下〕旁邊寫「${await text('#cap-res')}」`);
+    await look('real-closed');
+    // 有寫入就自己重拿：在外面用指令開一件，不碰網頁。
+    await page.waitForTimeout(500);
+    const before = homes.length;
+    await f.job('通知');
+    const got = await page.waitForRequest((r) => new URL(r.url()).pathname === '/api/home', { timeout: 1000 }).then(() => true, () => homes.length > before);
+    if (!got) bad.push('用指令開一件之後一秒內沒有自己重拿');
+    bad.push(...consoleErrors.map((e) => `主控台錯誤：${e}`));
+    await page.close();
+  } finally {
+    await browser.close();
+    await f.stop();
+  }
+  report(bad);
+  console.log(`真的控制程式（寬 ${WIDTHS[0]}）：${bad.length} 處；截圖在 ${out}`);
+  return bad.length === 0;
+}
+
 function toUrl(target) {
   return /^[a-z]+:\/\//.test(target) ? target : pathToFileURL(resolve(target)).href;
 }
@@ -2982,9 +3138,13 @@ async function selfTest(chromium) {
   }
 }
 
-const { chromium } = await loadPlaywright();
-let ok;
-if (process.argv.includes('--self-test')) ok = await selfTest(chromium);
-else if (arg('--url')) ok = await runOne(chromium, arg('--url'));
-else ok = await runFixtures(chromium);
-process.exit(ok ? 0 : 1);
+async function main() {
+  const { chromium } = await loadPlaywright();
+  let ok;
+  if (process.argv.includes('--self-test')) ok = await selfTest(chromium);
+  else if (arg('--foreman')) ok = await runForeman(chromium, arg('--foreman'));
+  else if (arg('--url')) ok = await runOne(chromium, arg('--url'));
+  else ok = await runFixtures(chromium);
+  process.exit(ok ? 0 : 1);
+}
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

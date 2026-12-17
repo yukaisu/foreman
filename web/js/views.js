@@ -10,6 +10,7 @@ import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.j
 import { file as getFile, panel as getPanel } from './source.js';
 import {
   button, byHandList, checkbox, directionLabel, factInputs, handItems, newJobActs, quizToggle, rowState, snoozeArea, stateIcon, whyLine, workButtons,
+  prTag,
 } from './rows.js';
 import { quizArea, quizOf } from './quiz.js';
 import { pickerBack } from './picker.js';
@@ -245,7 +246,7 @@ function summaryBody(job, data, ctx) {
 
 function prLine(job) {
   const p = prText(job.pr);
-  return p ? h('span', { class: `pr ${p.cls}` }, p.title.replace(/^PR /, '')) : null;
+  return p ? prTag(job, p, p.title.replace(/^PR /, '')) : null;
 }
 
 // 沒在等你的工作：原本想做、現在在做什麼、在等什麼、做出了、PR、放棄原因、併進、併進來的。

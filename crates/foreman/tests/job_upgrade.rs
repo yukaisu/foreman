@@ -23,8 +23,8 @@ use foreman::engine::{Dispatch, Engine, Hand};
 use foreman::store::read::Reader;
 use foreman::store::writer::{DiskHooks, Handle, Writer};
 use foreman::store::{
-    Actor, Applied, By, CheckResult, Edit, EditAct, ItemRow, ItemVerdict, JobId, JobRow, Millis,
-    Move, MoveAct, NewItem, NewJob, NoUpgrade, Opening, PickAct, Publish, PublishOutcome,
+    Actor, Applied, By, Changed, CheckResult, Edit, EditAct, ItemRow, ItemVerdict, JobId, JobRow,
+    Millis, Move, MoveAct, NewItem, NewJob, NoUpgrade, Opening, PickAct, Publish, PublishOutcome,
     Published, Read, Shelf, StoreError, SwitchAct, SwitchHow, UndoAct, UpgradeOpening,
     UpgradeWrite, Words,
 };
@@ -197,8 +197,12 @@ fn publishing_a_current_version_opens_an_upgrade_job_only_when_there_is_work() {
     let (job, old, done_before) = opened(&p);
     assert_eq!((old, done_before), (2, 0));
     assert_eq!(r.jobs(), before + 1);
-    let got: Vec<_> = changes.try_iter().map(|c| (c.job, c.version)).collect();
-    assert_eq!(got, [(job, 1)], "開了改版工作要發那件的通知");
+    let got: Vec<_> = changes.try_iter().collect();
+    assert_eq!(
+        got,
+        [Changed::Job { job, version: 1 }],
+        "開了改版工作要發那件的通知"
+    );
     let row = match Reader::open(&r.db).unwrap().job(job).unwrap().unwrap() {
         Read::Ok(x) => x.row,
         Read::Unreadable(u) => panic!("{}", u.error),

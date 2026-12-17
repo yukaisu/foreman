@@ -5,7 +5,7 @@ import { test, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { ACTIONS, ARM_MS, draft, isArmed, isPending, NEXT_QUESTION_MS, press, reasonKey, resetAct, resultFor, setDraft, setupAct } from '../js/act.js';
 import { isEnter } from '../js/rows.js';
-import { okSrc } from '../js/dom.js';
+import { okLink, okSrc } from '../js/dom.js';
 
 let sent;
 let reply;
@@ -337,4 +337,9 @@ test('選完一題馬上再按：同一件的下一題先不收，過了 0.6 秒
   assert.equal(await press(pick(88)), 'ok');
   clock += NEXT_QUESTION_MS;
   assert.equal(await press(pick(89)), 'ok');
+});
+
+test('連結只收 GitHub 的 https 網址', () => {
+  assert.equal(okLink('https://github.com/a/b/pull/1'), true);
+  for (const bad of ['http://github.com/a', 'https://github.com.evil.example/a', 'https://evil.example/https://github.com/', 'javascript:alert(1)', ' https://github.com/a', null, 3]) assert.equal(okLink(bad), false, String(bad));
 });

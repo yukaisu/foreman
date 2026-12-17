@@ -17,6 +17,7 @@ use crate::store::{
     Act, Applied, By, DropTrial, Dropped, EditAct, JobId, MoveAct, NewJob, PickAct, Project,
     Publish, Published, StoreError, SwitchAct, SwitchBack, UndoAct,
 };
+use crate::web::pair::PairCode;
 use foreman_core::decide::{Event, Refusal};
 use serde::de::DeserializeOwned;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -217,6 +218,22 @@ impl Door {
         match self {
             Door::Own(w) => w.handle().set_project(p, By::Cli),
             Door::Daemon { .. } => self.ask(None, Ask::SetProject(p)),
+        }
+    }
+
+    /// 打開網頁按鈕、取一組配對碼。碼只放在控制程式的記憶體裡，所以控制程式沒開（自己拿到寫入權）時回 `None`。
+    pub fn web_pair(&self) -> Result<Option<PairCode>, StoreError> {
+        match self {
+            Door::Own(_) => Ok(None),
+            Door::Daemon { .. } => self.ask(None, Ask::WebPair).map(Some),
+        }
+    }
+
+    /// 關掉網頁按鈕、配過的全部作廢；回作廢幾個。
+    pub fn web_off(&self) -> Result<usize, StoreError> {
+        match self {
+            Door::Own(w) => w.handle().web_off(),
+            Door::Daemon { .. } => self.ask(None, Ask::WebOff),
         }
     }
 

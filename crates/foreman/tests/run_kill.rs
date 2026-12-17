@@ -275,7 +275,7 @@ fn spawn_run(p: &Place, n: usize) -> Reaped {
     let out = std::fs::File::create(p.dir.join(format!("run-{n}.out"))).unwrap();
     let err = std::fs::File::create(p.dir.join(format!("run-{n}.err"))).unwrap();
     Command::new(env!("CARGO_BIN_EXE_foreman"))
-        .args(["run", "--every", "200", "--ledger"])
+        .args(["run", "--web-port", "0", "--every", "200", "--ledger"])
         .arg(&p.ledger)
         .arg("--tables")
         .arg(&p.tables)

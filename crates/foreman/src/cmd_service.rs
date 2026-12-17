@@ -62,6 +62,7 @@ pub enum Cmd {
         db: Option<PathBuf>,
         name: String,
         runtime: bool,
+        web_port: Option<u16>,
     },
     Remove {
         name: String,
@@ -84,6 +85,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
         }
     };
     let (mut ledger, mut tables, mut db, mut name) = (None, None, None, None);
+    let mut web_port = None;
     let mut runtime = false;
     let mut errors = Vec::new();
     let mut it = rest.iter().peekable();
@@ -101,6 +103,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
             ("--ledger", true) => &mut ledger,
             ("--tables", true) => &mut tables,
             ("--db", true) => &mut db,
+            ("--web-port", true) => &mut web_port,
             (other, _) => {
                 errors.push(format!("不認得的參數：{other}"));
                 continue;
@@ -133,6 +136,8 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
     if tables.is_none() {
         errors.push("要給 --tables <步驟表資料夾>：開子工作時去哪裡找表".to_string());
     }
+    let web_port =
+        web_port.and_then(|v| cmd_run::parse_port(&v).map_err(|why| errors.push(why)).ok());
     match (ledger, tables) {
         (Some(ledger), Some(tables)) if errors.is_empty() => Ok(Cmd::Install {
             ledger: ledger.into(),
@@ -140,6 +145,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
             db: db.map(PathBuf::from),
             name,
             runtime,
+            web_port,
         }),
         _ => Err(errors),
     }
@@ -229,6 +235,8 @@ pub struct Unit {
     pub ledger: String,
     pub tables: String,
     pub db: String,
+    /// 新首頁的埠（`--web-port`），`new` 之後再填；沒給就不寫進服務檔，用預設的。
+    pub web_port: Option<u16>,
 }
 
 impl Unit {
@@ -257,6 +265,7 @@ impl Unit {
             ledger: text("流水帳", ledger),
             tables: text("步驟表資料夾", tables),
             db: text("資料檔", db),
+            web_port: None,
         };
         if unit.exe.contains(['\\', '"', '\'']) {
             errors.push(format!(
@@ -286,7 +295,7 @@ StartLimitIntervalSec={START_LIMIT_SEC}
 StartLimitBurst={START_LIMIT_BURST}
 [Service]
 Type=exec
-ExecStart={} run --ledger {} --tables {} --db {}
+ExecStart={} run --ledger {} --tables {} --db {}{}
 Restart=always
 RestartSec=1
 RestartPreventExitStatus={} {}
@@ -298,6 +307,8 @@ WantedBy=default.target
         quote(&u.ledger),
         quote(&u.tables),
         quote(&u.db),
+        u.web_port
+            .map_or_else(String::new, |p| format!(" --web-port {p}")),
         exit::BAD_INPUT,
         exit::BUSY,
     );
@@ -530,6 +541,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             db,
             name,
             runtime,
+            web_port,
         } => {
             let opts = Opts {
                 ledger,
@@ -540,6 +552,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                 ai: Ai::Fake,
                 prepend: None,
                 claude_every: crate::claude_keeper::EVERY_MS,
+                web_port,
             };
             install(&opts, &name, runtime, &Places::process(), &sys)
         }
@@ -615,7 +628,10 @@ pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Sy
     let unit = match paths {
         (Ok(exe), Ok(ledger), Ok(tables), Some(Ok(db))) => {
             match Unit::new(&exe, &ledger, &tables, &db) {
-                Ok(u) => Some(u),
+                Ok(u) => Some(Unit {
+                    web_port: opts.web_port,
+                    ..u
+                }),
                 Err(errors) => {
                     problems.extend(errors.into_iter().map(|e| (exit::BAD_INPUT, e)));
                     None

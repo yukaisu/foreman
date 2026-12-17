@@ -1,11 +1,11 @@
-//! `foreman run`、`foreman service`、`foreman selfcheck`、`foreman table walk` 與指令入口（`cli.rs`）的結束碼只准從 `exit.rs` 拿。
+//! `foreman run`、`foreman service`、`foreman selfcheck`、`foreman table walk`、`foreman web` 與指令入口（`cli.rs`）的結束碼只准從 `exit.rs` 拿。
 //!
 //! 為什麼：服務檔寫「哪些結束碼不重起」是從 `exit.rs` 組的（`cmd_service::unit_text`）；`run` 裡回的要是同一份數字，
 //! 不然打錯參數會被系統每秒重起一次，或該重起的反而不起。
 //!
 //! `selfcheck`、`table walk`（`cmd_walk.rs`）與 `cli.rs` 不關服務檔，一起掃是讓「哪個數字是什麼意思」只有一份（`selfcheck` 的 1 與 75、`table walk` 的 1 與 3 要跟 README 的表對得上）。
 //!
-//! 邊界：只看字面，掃磁碟上真的 `cmd_run.rs`、`cmd_service.rs`、`cmd_selfcheck.rs`、`cmd_walk.rs`、`cmd_claude_check.rs`、`cli.rs`。每行去掉空白後，不准出現這三種寫死結束碼的寫法：
+//! 邊界：只看字面，掃磁碟上真的 `cmd_run.rs`、`cmd_service.rs`、`cmd_selfcheck.rs`、`cmd_walk.rs`、`cmd_claude_check.rs`、`cmd_web.rs`、`cli.rs`。每行去掉空白後，不准出現這三種寫死結束碼的寫法：
 //! `return` 後面直接接數字、`return … .max(<數字>`、`ExitCode::from(<數字>`。違規時印檔名與行號。
 //! 保護不到：函式結尾直接寫數字、`match` 分支裡的數字、先放進變數再回——審查時看。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -61,6 +61,7 @@ fn run_and_service_take_exit_codes_from_exit_rs() {
         "cmd_selfcheck.rs",
         "cmd_walk.rs",
         "cmd_claude_check.rs",
+        "cmd_web.rs",
         "cli.rs",
     ] {
         let text = std::fs::read_to_string(src.join(file)).unwrap();

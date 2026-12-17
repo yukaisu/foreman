@@ -105,7 +105,16 @@ impl Scene {
     fn run_with(&self, extra: &[&str]) -> Running {
         let child = self
             .cmd()
-            .args(["run", "--ai", "claude", "--every", "100", "--ledger"])
+            .args([
+                "run",
+                "--web-port",
+                "0",
+                "--ai",
+                "claude",
+                "--every",
+                "100",
+                "--ledger",
+            ])
             .arg(self.dir.join("ledger.log"))
             .arg("--tables")
             .arg(self.dir.join("tables"))
@@ -717,7 +726,16 @@ fn missing_prepend_is_mentioned() {
     seed_passed(&s.paths, &fake, "2.1.346", 1);
     let child = s
         .cmd()
-        .args(["run", "--ai", "claude", "--every", "100", "--ledger"])
+        .args([
+            "run",
+            "--web-port",
+            "0",
+            "--ai",
+            "claude",
+            "--every",
+            "100",
+            "--ledger",
+        ])
         .arg(s.dir.join("ledger.log"))
         .arg("--tables")
         .arg(s.dir.join("tables"))
