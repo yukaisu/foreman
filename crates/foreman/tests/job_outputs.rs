@@ -733,7 +733,7 @@ fn moving_the_outputs_keeps_old_jobs_where_they_were() {
 /// 跑完再交「過」。回結果、補正的題目、暫存處。
 fn to_user_worker(name: &str, fix: &str, session: bool) -> (Finish, String, PathBuf) {
     // 工人起 AI 前會清空 `foreman-to-user/`，所以由 AI（第一輪）自己放。big.bin 是 501 MiB 的稀疏檔，不真的佔磁碟；
-    // noread.txt 讀不了。
+    // noread.txt 讀不了（靠 chmod 000：用 root 跑讀得了，這一項會紅；本機與 CI 都不是 root）。
     let put = "mkdir -p foreman-to-user/sub && cd foreman-to-user && echo 好的 > ok.txt && echo 子 > sub/in.txt \
         && echo 點 > .hidden && echo 撞名 > mockups && ln -s ok.txt link.txt && truncate -s 501M big.bin \
         && echo 讀不了 > noread.txt && chmod 000 noread.txt && cd ..";

@@ -209,6 +209,9 @@ enum Copied {
 
 /// 打開來源檔、確認打開的就是剛才檢查的那個一般檔（AI 留在背景的程式可能在檢查後把它換成捷徑），
 /// 最多讀 `TO_USER_MAX_BYTES` 加一個位元組，超過算太大（檢查後還在長的檔）。
+/// 刻意不處理：檢查後、打開前那一瞬間被換成具名管道（打開會卡住，工人停住、照時限被收掉重派），或上層資料夾被換成
+/// 捷徑（dev/ino 比對擋不到）；要擋得用 `O_NONBLOCK`／`O_NOFOLLOW` 打開，這個 crate 沒有 libc，窗口又窄，先不做。
+/// 總量也不設上限：每檔最多 500 MiB，暫存處放好就刪，磁碟滿會走「暫存處寫不進去」（那一格算沒做完），不會默默壞掉。
 fn copy_checked(from: &Path, seen: &std::fs::Metadata, dir: &Path, name: &str) -> Copied {
     use std::io::{Read, Write};
     use std::os::unix::fs::MetadataExt;
