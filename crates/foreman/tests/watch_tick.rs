@@ -2495,7 +2495,11 @@ fn row_67_quota_hit_stops_the_account_and_resumes_after_reset() {
         gate.blocked(other).map(|b| b.why),
         Some(watch_gate::Why::Quota)
     );
-    assert_eq!(account_reads(&r), 1, "停著的期間每輪都重問現在登入誰");
+    assert_eq!(
+        account_reads(&r),
+        1,
+        "停著的期間 15 秒內只該問一次現在登入誰"
+    );
     r.tick_after(watch_gate::ACCOUNT_KEEP);
     assert_eq!(account_reads(&r), 2, "記滿 15 秒要重問");
     r.tick_after(3_600 * SEC);
@@ -2613,4 +2617,20 @@ fn row_69_stop_time_only_grows_and_has_a_floor() {
     r.die(early, run);
     r.ticks(5);
     assert_eq!(r.starts().len(), before, "保底一分鐘內不該重派");
+}
+
+/// 停帳號那筆寫不進去（不是資料檔關了）：這一輪不送「撞額度」，那次執行還沒結束、不換編號，結果檔留著下一輪再來。
+/// 帳號名是空字串時資料表拒收（`accounts.account` 不能空），拿來演寫入出錯。
+/// `record_quota` 要停帳號卻寫不進去時改回照樣往下，這列會紅。
+#[test]
+fn row_70_quota_stop_write_fails_keeps_the_result_for_next_round() {
+    let mut r = rig_account("r70", "a@x.com");
+    let job = r.open(AI1);
+    r.tick();
+    let until = r.t + 3_600 * SEC;
+    r.finish_quota(job, 1, Outcome::QuotaHit, Some(""), Some(rejected(until)));
+    r.ticks(3);
+    assert_eq!(r.last_run(job), 1, "帳號沒停成就不該換編號重派");
+    assert_eq!(r.run_row(job, 1).result, None);
+    assert!(accounts(&r).is_empty(), "{:?}", accounts(&r));
 }

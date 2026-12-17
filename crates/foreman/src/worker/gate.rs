@@ -28,7 +28,7 @@ pub const MIN_STOP: Millis = 60_000;
 /// 撞額度那次讀不到是哪個帳號時，停的那一列叫這個名字（`accounts.account` 不能空）。
 pub const NO_ACCOUNT: &str = "（讀不到帳號）";
 
-/// 巡查讀現在登入誰最多等多久。實測 0.04 秒；2 秒還沒好當成讀不到（有帳號停著時一律不起），下一輪再讀。
+/// 巡查讀現在登入誰最多等多久。實測 0.04 秒；2 秒還沒好當成讀不到（有帳號停著時一律不起），過 `ACCOUNT_KEEP` 再讀。
 /// 這一步在巡查那條執行緒上同步等，算在每輪的時間裡，所以比工人起 AI 前那次（`run.rs` 的 `WORKER_ACCOUNT_LIMIT`，10 秒）短。
 /// 實測機器忙時常超過 2 秒、帳號停著的期間一直讀不到，再放寬（同時把 `ACCOUNT_KEEP` 拉長，讓每輪平均不變）。
 pub const ACCOUNT_LIMIT: Duration = Duration::from_secs(2);

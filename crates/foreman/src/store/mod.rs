@@ -808,7 +808,8 @@ pub enum Ledger {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AccountWrite {
     /// 讀到這個帳號的用量：`usage` 不是空的就整份換掉（沒給的段拿掉）、`read_at` 記 `at`；空的不動用量。
-    /// `stop` 有值時同一筆停帳號：沒停過記 `at` 為開始停的時間，停到幾點與原文照新的；同一個帳號開著的提醒換成新原文，沒有就開一則。
+    /// `stop` 有值時同一筆停帳號：沒停過記 `at` 為開始停的時間；停到幾點只延長不縮短（要人放開的維持要人放開），
+    /// 新的這份成了生效的那份才換原文與提醒（同一個帳號開著的提醒換成新原文，沒有就開一則），不然留原本的。
     Seen {
         account: String,
         at: Millis,

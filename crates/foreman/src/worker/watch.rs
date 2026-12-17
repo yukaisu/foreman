@@ -1185,18 +1185,16 @@ impl<V: Services> Watcher<V> {
     }
 
     /// 現在登入的帳號（上限 `gate::ACCOUNT_LIMIT`）。跟工人同一支指令、同一份環境（`run::account_now`）。
-    /// 讀到的記 `gate::ACCOUNT_KEEP` 才重讀（帳號停著的期間不必每輪起一支 `claude auth status`）；讀不到的下一輪就重讀。
+    /// 讀到的、讀不到的都記 `gate::ACCOUNT_KEEP` 才重讀（帳號停著的期間不必每輪起一支 `claude auth status`；
+    /// 機器忙到讀不到時也不每輪多等上限 2 秒）。讀不到的那段時間照「當成停著」不起 AI，最多晚 15 秒發現讀得到了。
     /// `fresh`：不管記著的，當場讀（撞額度當下要知道是哪個帳號撞的）。
     /// 只讀、重讀沒有副作用，所以不走「先記決定要做、處理清單時才做」那條（`engine/mod.rs` 檔頭說的是會改外面的動作）。
     fn me(&mut self, now: Millis, fresh: bool) -> Result<String, String> {
         let stale = match &self.me_now {
             None => true,
-            Some((_, Err(_))) => true,
-            Some((at, Ok(_))) => fresh || now < *at || now - *at >= gate::ACCOUNT_KEEP,
+            Some((at, _)) => fresh || now < *at || now - *at >= gate::ACCOUNT_KEEP,
         };
-        // 讀不到的一輪只讀一次：同一輪好幾件工作都要問時不重複等上限。
-        let tried_now = matches!(&self.me_now, Some((at, Err(_))) if *at == now);
-        if stale && !tried_now {
+        if stale {
             let ai = Launch {
                 kind: self.config.ai_kind,
                 argv: self.ai_argv(),
