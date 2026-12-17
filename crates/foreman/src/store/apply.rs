@@ -46,6 +46,7 @@
 //!   跟寫入同一筆交易。控制程式自己與 AI 交的結果都改不了條件；拿掉 `tests/job_criteria.rs` 程式送那列會紅。
 //!   改條件不動狀態，所以不收尾在跑的那一次執行。
 
+use super::said::Said;
 use super::{
     Act, Actor, Applied, BLANK, Brief, By, Changed, CheckResult, Edit, EditAct, EffectId,
     ITEM_OUTCOMES, JobId, Millis, Move, MoveAct, NewJob, Opening, PickAct, SWITCH_HOWS, StoreError,
@@ -54,12 +55,14 @@ use super::{
 use foreman_core::criteria::Report;
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
 use foreman_core::place::{self, Place};
+use foreman_core::said::{LINE_NAMES, TEXT_KINDS};
 use foreman_core::snapshot::{self, Frozen, Snapshot};
 use foreman_core::start::{self, Gate};
 use foreman_core::switch::{self, How};
 use foreman_core::table::{Table, Value};
 use foreman_core::upgrade::{self, Verdict};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 /// 從資料檔讀出來、還沒照表算的一件工作。
@@ -160,7 +163,14 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
         }
         _ => walk(tx, &row, &act.event).map(|w| change_of(&row, w)),
     };
-    checked(tx, now, act.job, act.actor, &row, computed)
+    let closed = (computed.as_ref().ok())
+        .and_then(|c| c.close.as_ref())
+        .map(|c| (c.run, c.result));
+    let applied = checked(tx, now, act.job, act.actor, &row, computed)?;
+    if let (Some(said), Some(closed)) = (&act.said, closed) {
+        write_said(tx, now, (act.job, &row.fingerprint), closed, said)?;
+    }
+    Ok(applied)
 }
 
 /// `apply` 收下的事寫回原本的去處與按過開始（照表走不改去處）。
@@ -851,6 +861,82 @@ pub(super) fn record(
     Ok(())
 }
 
+/// 把一起交的文字、短句、示意圖寫進去。`run`、`result` 是這次收尾的那次執行與它算什麼（`closing`）。
+///
+/// - 事件被拒（編號換了、取消了）就什麼都不寫：`apply_in` 收下之後才叫這裡，同一筆交易。
+/// - 那次執行算「過」或「不過」才寫（審查說不過時，全文也要留著給寫的那格看）；算「沒做完」不寫。
+///   看收尾寫的結果、不看 AI 交的：交回的東西跟表對不上時，`decide` 會把「過」改判成沒做完。
+/// - 示意圖只有「過」才寫，不過的那次不佔版號。
+fn write_said(
+    tx: &Transaction,
+    now: Millis,
+    (job, fingerprint): (JobId, &str),
+    (run, result): (u64, &str),
+    said: &Said,
+) -> Result<(), StoreError> {
+    if !matches!(result, "passed" | "failed") {
+        return Ok(());
+    }
+    let Said::Gave(gave) = said;
+    let run = sql_int(run)?;
+    let at: Option<(i64, i64)> = tx
+        .query_row(
+            "SELECT step, entry FROM runs WHERE job_id = ?1 AND run = ?2",
+            params![job, run],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    // 沒有那一列：升級補列之前就開始的、有人手改過資料檔。跟收尾改到 0 列一樣不算錯。
+    let Some((step, entry)) = at else {
+        return Ok(());
+    };
+    let table = frozen(tx, fingerprint)?.table;
+    let id = usize::try_from(step)
+        .ok()
+        .and_then(|s| table.steps.get(s))
+        .map(|s| s.id.as_str())
+        .ok_or_else(|| StoreError::Db(format!("步驟表沒有第 {step} 格")))?;
+    // 資料檔對這兩種字不寫 CHECK，由這裡擋（`foreman_core::said` 檔頭）。
+    let known = |list: &[&str], word: &str| {
+        if list.contains(&word) {
+            return Ok(());
+        }
+        Err(StoreError::Db(format!("不認得的文字或短句代號 {word}")))
+    };
+    for (kind, body) in &gave.texts {
+        known(TEXT_KINDS, kind)?;
+        tx.execute(
+            "INSERT INTO texts (job_id, run, kind, step, entry, body, sha, at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![job, run, kind, id, entry, body, sha256(body), now],
+        )?;
+    }
+    for (name, value) in &gave.lines {
+        known(LINE_NAMES, name)?;
+        tx.execute(
+            "INSERT INTO lines (job_id, run, name, value, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![job, run, name, value.to_string(), now],
+        )?;
+    }
+    if result == "passed" && !gave.mockups.is_empty() {
+        // 整版的指紋：每張的指紋照順序接起來再算一次（015 改版檔寫的算法）。
+        let all: String = gave.mockups.iter().map(|m| m.sha.as_str()).collect();
+        let images = serde_json::to_string(&gave.mockups).map_err(json_error)?;
+        tx.execute(
+            "INSERT INTO mockups (job_id, n, run, images, sha, at) \
+             VALUES (?1, (SELECT coalesce(max(n), 0) + 1 FROM mockups WHERE job_id = ?1), ?2, ?3, ?4, ?5)",
+            params![job, run, images, sha256(&all), now],
+        )?;
+    }
+    Ok(())
+}
+
+fn sha256(text: &str) -> String {
+    (Sha256::digest(text.as_bytes()).iter())
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// 編號、格子序號存成 SQLite 的整數。超過範圍只會是手改過的工作，當資料檔的錯回出去。
 pub(super) fn sql_int<T: TryInto<i64> + Copy + std::fmt::Display>(n: T) -> Result<i64, StoreError> {
     n.try_into()
@@ -1484,11 +1570,7 @@ pub(super) fn upgrade(
             (*job, event)
         }
     };
-    let act = Act {
-        job,
-        event,
-        actor: Actor::Program,
-    };
+    let act = Act::new(job, event, Actor::Program);
     let applied = apply_in(&tx, now, &act)?;
     tx.commit()?;
     Ok(UpgradeDone { applied, switched })

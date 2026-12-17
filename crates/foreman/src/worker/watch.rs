@@ -59,15 +59,16 @@
 
 use super::collect::base_dir;
 use super::message::{
-    AiKind, Beat, CollectKind, FORMAT, Finish, Launch, Order, OrderBrief, OrderCriteria, Outcome,
-    RESULT_FILE, ReadError, read_beat, read_finish, read_json, read_order, run_dir, write_json,
-    write_order,
+    AiKind, Beat, CollectKind, FORMAT, Finish, Launch, Order, OrderBrief, OrderCriteria, OrderRead,
+    Outcome, RESULT_FILE, ReadError, SaidText, read_beat, read_finish, read_json, read_order,
+    run_dir, write_json, write_order,
 };
 use super::name::Names;
 use super::service::{Services, Started, WorkerCommand};
 use super::talks::talks_path;
 use crate::engine::{self, Dispatch, Hand};
 use crate::store::read::Reader;
+use crate::store::said::{Gave, Handed, Said};
 use crate::store::writer::Handle;
 use crate::store::{
     Act, Actor, JobId, JobRow, Ledger, LedgerAct, Millis, ProcId, Read, Readable, StoreError,
@@ -75,7 +76,7 @@ use crate::store::{
 use foreman_core::criteria::{Check, Judged, Report as AiReport};
 use foreman_core::decide::{Event, Refusal, Status};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
-use foreman_core::said::lines_for;
+use foreman_core::said::{MOCKUP, lines_for};
 use foreman_core::table::{Body, Table, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -816,6 +817,7 @@ impl<V: Services> Watcher<V> {
             gives_criteria,
             checks_criteria,
             gives,
+            reads,
             ..
         } = &s.body
         else {
@@ -891,7 +893,11 @@ impl<V: Services> Watcher<V> {
             gives_criteria: *gives_criteria,
             checks_criteria: *checks_criteria,
             brief: Some(brief),
-            reads: Vec::new(),
+            reads: (self.reader.handed(&r.row, reads))
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .map(order_read)
+                .collect(),
             gives: gives.clone(),
             lines: (lines_for(gives.iter().map(String::as_str)).into_iter())
                 .map(str::to_string)
@@ -1218,7 +1224,7 @@ impl<V: Services> Watcher<V> {
 
     /// 結果檔在就照它送一件事；不在回 `None`。
     fn take_result(&mut self, job: JobId, run: u64, dir: &Path) -> Option<Flow> {
-        let event = match read_finish(dir) {
+        let (event, said) = match read_finish(dir) {
             Ok(None) => return None,
             Ok(Some(finish)) => {
                 // 送結果之前先記帳號：結果一送那一列就結束、寫不進了。AI 在兩輪巡查之間就交結果時，
@@ -1230,17 +1236,21 @@ impl<V: Services> Watcher<V> {
                 }
                 event_of(run, finish, read_order(dir).ok().flatten().as_ref())
             }
-            Err(e @ ReadError::Bad { .. }) => Event::Broken {
-                run,
-                reason: format!("結果讀不懂：{e}"),
-            },
+            Err(e @ ReadError::Bad { .. }) => {
+                let reason = format!("結果讀不懂：{e}");
+                (Event::Broken { run, reason }, None)
+            }
             Err(ReadError::Io(e)) => {
                 self.error(format!("工作 {job} 執行 {run}：結果讀不到：{e}"));
                 self.recheck_again = true;
                 return Some(Flow::Next);
             }
         };
-        Some(match self.send(job, run, event) {
+        let act = Act {
+            said,
+            ..Act::new(job, event, Actor::Program)
+        };
+        Some(match self.send_act(run, act) {
             Sent::Took => {
                 self.current.results += 1;
                 Flow::Next
@@ -1383,11 +1393,11 @@ impl<V: Services> Watcher<V> {
 
     /// 程式送一件事。被拒絕的記成送過了（重送結果一樣），之後不再送。
     fn send(&mut self, job: JobId, run: u64, event: Event) -> Sent {
-        let act = Act {
-            job,
-            event,
-            actor: Actor::Program,
-        };
+        self.send_act(run, Act::new(job, event, Actor::Program))
+    }
+
+    fn send_act(&mut self, run: u64, act: Act) -> Sent {
+        let job = act.job;
         match self.handle.apply(act) {
             Ok(_) => Sent::Took,
             Err(StoreError::Closed) => Sent::Closed,
@@ -1475,6 +1485,19 @@ fn repo_notes(work: &Path) -> Result<Option<String>, String> {
     Ok(Some(text))
 }
 
+/// 前面一格交的換成派工單的長相。
+fn order_read(h: Handed) -> OrderRead {
+    OrderRead {
+        step: h.step,
+        entry: h.entry,
+        texts: (h.texts.into_iter())
+            .map(|(kind, body)| SaidText { kind, body })
+            .collect(),
+        mockups: h.mockups,
+        missing: h.missing,
+    }
+}
+
 /// 方向確認那一格題目裡的「風險」：計畫會不會停下來給使用者看（照步驟表算，不認得資料的名字）、開工作時給的資料、理由。
 /// 表裡沒有要寫計畫就沒有這一段。
 fn risk_text(table: &Table, row: &JobRow) -> Result<Option<String>, String> {
@@ -1555,16 +1578,15 @@ struct Ticket {
     entry: u32,
 }
 
-/// 結果檔換成送給資料檔的事。檔裡寫的執行編號跟資料夾對不上：算沒做完。
-/// 結果檔換成要送的事。`order` 是同一個資料夾裡的派工單（讀不到是 `None`）：完成條件與逐條結果只轉派工單要求的，
+/// 結果檔換成要送的事，與一起存的文字、短句、示意圖。檔裡寫的執行編號跟資料夾對不上：算沒做完。
+/// `order` 是同一個資料夾裡的派工單（讀不到是 `None`）：完成條件與逐條結果只轉派工單要求的，
 /// 多交的只留在結果檔給人查（交條件的格子才轉條件；逐條判的格子、而且派工單帶了鎖住的條件才轉逐條結果）。
-pub fn event_of(run: u64, finish: Finish, order: Option<&Order>) -> Event {
+pub fn event_of(run: u64, finish: Finish, order: Option<&Order>) -> (Event, Option<Said>) {
     if let Some(other) = finish.run.filter(|r| *r != run) {
-        return Event::Broken {
-            run,
-            reason: format!("結果檔寫的執行編號是 {other}，不是 {run}"),
-        };
+        let reason = format!("結果檔寫的執行編號是 {other}，不是 {run}");
+        return (Event::Broken { run, reason }, None);
     }
+    let said = order.map(|o| Said::Gave(said_of(&finish, o)));
     let gives = order.is_some_and(|o| o.gives_criteria);
     let checks = order.is_some_and(|o| o.checks_criteria && o.criteria.is_some());
     let judged = match (checks, finish.criteria_version, finish.criteria_check) {
@@ -1584,7 +1606,7 @@ pub fn event_of(run: u64, finish: Finish, order: Option<&Order>) -> Event {
         criteria: finish.criteria_said.filter(|_| gives),
         judged,
     };
-    match finish.outcome {
+    let event = match finish.outcome {
         Outcome::Passed { children } => Event::Passed {
             run,
             facts: BTreeMap::new(),
@@ -1593,7 +1615,35 @@ pub fn event_of(run: u64, finish: Finish, order: Option<&Order>) -> Event {
         },
         Outcome::Failed { reason } => Event::Failed { run, reason },
         Outcome::Broken { reason } => Event::Broken { run, reason },
+    };
+    (event, said)
+}
+
+/// 要存的：派工單要的那幾種文字、那幾句短句、示意圖，另加每格都有的「做了什麼」與有刪才有的「刪掉的測試」。
+/// 沒被要求卻多交的只留在結果檔。過不過都照給，寫不寫由資料檔那邊看這次執行算什麼（`apply.rs` 的 `write_said`）。
+fn said_of(finish: &Finish, order: &Order) -> Gave {
+    let mut out = Gave::default();
+    if let Some(form) = &finish.form {
+        out.texts = (form.texts.iter())
+            .filter(|t| order.gives.contains(&t.kind))
+            .map(|t| (t.kind.clone(), t.body.clone()))
+            .collect();
+        out.lines = (form.summary.lines().into_iter())
+            .filter(|(name, _)| order.lines.contains(name))
+            .collect();
+        if !form.deleted_tests.is_empty() {
+            let deleted = serde_json::json!(form.deleted_tests);
+            out.lines.push(("deleted_tests".to_string(), deleted));
+        }
     }
+    let did = finish.files_said.as_ref().map(|f| f.did.trim());
+    if let Some(did) = did.filter(|d| !d.is_empty()) {
+        out.lines.push(("did".to_string(), did.into()));
+    }
+    if order.gives.iter().any(|g| g == MOCKUP) {
+        out.mockups = finish.mockup_files.clone();
+    }
+    out
 }
 
 fn ms(d: Duration) -> Millis {

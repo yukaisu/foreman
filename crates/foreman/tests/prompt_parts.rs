@@ -7,6 +7,7 @@
 //! 保護不到：真的 Claude Code 讀不讀這幾段、照不照做。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod flow_common;
 mod store_common;
 
 use foreman::engine::Dispatch;
@@ -289,6 +290,52 @@ fn unreadable_repo_notes_stop_the_step() {
             "{reason}"
         );
     }
+}
+
+/// 讀前面格子交的那一段：有交的放全文與示意圖檔名；這次跳過的、還沒走到的寫明。
+#[test]
+fn what_earlier_steps_handed_in_is_in_the_prompt() {
+    let step = |id: &str, rest: &str| {
+        format!("[[step]]\nid = \"{id}\"\nkind = \"ai\"\nprompt = \"{id}.md\"\n{rest}\n")
+    };
+    let table = [
+        "format = 4\nname = \"t\"\ntitle = \"t\"\n[facts.ui]\ntype = \"bool\"\ngiven = true\n",
+        &step("plan", r#"gives = ["plan", "mockup"]"#),
+        &step(
+            "look",
+            "gives = [\"review\"]\nwhen = [{ fact = \"ui\", op = \"eq\", value = true }]",
+        ),
+        &step("build", r#"reads = ["plan", "look"]"#),
+        "[[step]]\nid = \"end\"\nkind = \"gate\"\ntitle = \"t\"\n",
+    ]
+    .concat();
+    let mut f = flow_common::flow("reads", |o| {
+        let mut answer = flow_common::Answer::passed(flow_common::full(o));
+        if o.step_name == "plan" {
+            answer.mockups = vec![foreman::store::said::Image {
+                name: "phone.png".to_string(),
+                sha: "a".repeat(64),
+                w: 1,
+                h: 1,
+            }];
+        }
+        answer
+    });
+    let read = |rel: &str| Ok(format!("（{rel} 的內容）"));
+    let given = [("ui", Value::Bool(false))];
+    let job = f.open(&table, &read, &given, Brief::default());
+    f.until_gate(job, "end");
+    has(
+        &f.asked("build", 1),
+        &[
+            "### plan 那格交的計畫（第 1 次寫的那份）\nplan第 1 次寫的plan\n",
+            "### plan 那格交的示意圖\nphone.png\n",
+            "### look 那格\n跳過了：ui 不是 true。\n",
+        ],
+    );
+    let row = f.row(job);
+    let none = f.reader().handed(&row, &["later".to_string()]).unwrap();
+    assert_eq!(none[0].missing.as_deref(), Some("還沒交：還沒走到那格。"));
 }
 
 /// 風險那句的另外兩種：條件要看之後算的資料；表裡沒有核准計畫那一關。

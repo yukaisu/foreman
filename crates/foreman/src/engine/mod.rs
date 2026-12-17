@@ -412,11 +412,7 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
                 Gate::Wait => continue,
             };
             let start = event == Event::Start;
-            let act = Act {
-                job: c.job,
-                event,
-                actor: Actor::Program,
-            };
+            let act = Act::new(c.job, event, Actor::Program);
             match self.store.apply(act) {
                 Ok(_) if start => report.started.push(c.job),
                 Ok(_) => report.held.push(c.job),
@@ -490,14 +486,14 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             if now.saturating_sub(since) < i64::from(limit).saturating_mul(60_000) {
                 continue;
             }
-            let act = Act {
-                job: r.job,
-                event: Event::Broken {
+            let act = Act::new(
+                r.job,
+                Event::Broken {
                     run: r.run,
                     reason: format!("做超過時限 {limit} 分鐘"),
                 },
-                actor: Actor::Program,
-            };
+                Actor::Program,
+            );
             match self.store.apply(act) {
                 Ok(_) => report.timed_out.push((r.job, r.run)),
                 Err(e) => {
@@ -548,14 +544,14 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         if self.no_push.contains(&(p.job, p.run)) {
             return Ok(());
         }
-        let act = Act {
-            job: p.job,
-            event: Event::ChildrenDone {
+        let act = Act::new(
+            p.job,
+            Event::ChildrenDone {
                 run: p.run,
                 cancelled: p.cancelled,
             },
-            actor: Actor::Program,
-        };
+            Actor::Program,
+        );
         let say = |why: &str| format!("推工作 {} 往下走：{why}", p.job);
         match self.store.apply(act) {
             Ok(_) => report.pushed += 1,
@@ -674,11 +670,7 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
 
     /// 程式送一件事給資料檔，照結果分去向。
     fn send(&self, job: JobId, event: Event) -> Result<Outcome, StoreError> {
-        let act = Act {
-            job,
-            event,
-            actor: Actor::Program,
-        };
+        let act = Act::new(job, event, Actor::Program);
         outcome_of(job, self.store.apply(act).map(|_| ()))
     }
 }

@@ -252,11 +252,7 @@ impl Run {
             }
             for (job, run) in at_gate {
                 self.h()
-                    .apply(Act {
-                        job,
-                        event: Event::Approve { run },
-                        actor: Actor::Program,
-                    })
+                    .apply(Act::new(job, Event::Approve { run }, Actor::Program))
                     .unwrap();
             }
             self.settle();
@@ -374,12 +370,8 @@ fn a_hundred_stuck_jobs_finish_on_the_version_they_started_with() {
         let Some(Some(Status::WaitingYou { run: r, .. })) = statuses(&db).get(job).cloned() else {
             panic!("工作 {job} 沒停在第一關");
         };
-        h.apply(Act {
-            job: *job,
-            event: Event::Approve { run: r },
-            actor: Actor::Program,
-        })
-        .unwrap();
+        h.apply(Act::new(*job, Event::Approve { run: r }, Actor::Program))
+            .unwrap();
     }
     run.settle();
     let now = statuses(&db);

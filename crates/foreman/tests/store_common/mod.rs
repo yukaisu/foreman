@@ -310,7 +310,7 @@ pub fn readable(read: Read) -> Readable {
 
 /// 送一件事。
 pub fn send(h: &Handle, job: JobId, event: Event, actor: Actor) -> Result<Applied, StoreError> {
-    h.apply(Act { job, event, actor })
+    h.apply(Act::new(job, event, actor))
 }
 
 /// 改去處或按開始。

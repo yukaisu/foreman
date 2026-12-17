@@ -9,6 +9,7 @@
 //! 改了既有欄位的意思才把 `FORMAT` 加一。
 //! 結果裡的子工作清單直接用 core 的 `ChildSpec`，照舊拒讀多出的欄位：清單跟步驟表一起改，改時換格式號。
 
+use crate::store::said::Image;
 use crate::store::{JobId, Millis};
 use foreman_core::decide::ChildSpec;
 use foreman_core::said::TEXT_KINDS;
@@ -215,6 +216,14 @@ pub struct Summary {
 impl Summary {
     pub fn is_empty(&self) -> bool {
         *self == Summary::default()
+    }
+
+    /// 有交的每一句：（代號, 內容）。代號就是欄位名，一句是字串、怎麼做是字串陣列。
+    pub fn lines(&self) -> BTreeMap<String, serde_json::Value> {
+        match serde_json::to_value(self) {
+            Ok(serde_json::Value::Object(map)) => map.into_iter().collect(),
+            _ => BTreeMap::new(),
+        }
     }
 
     /// 空白的句子當沒交。
@@ -503,6 +512,9 @@ pub struct Finish {
     /// AI 一起交的文字、短句、示意圖、刪掉的測試、題目；五樣都沒交就沒有這欄。補正過時每一樣取最後一次有交的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form: Option<FormSaid>,
+    /// 要交示意圖的格子：每張的檔名、指紋、長寬，工人量的（`gave.rs`）。沒交齊、不要交的格子是空的。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mockup_files: Vec<Image>,
     /// 對話快滿、Claude Code 自己把前面整理成摘要的次數（`Note::Compacted`）。`claude-check` 第 8 項看；控制程式派工不看。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub compactions: u32,

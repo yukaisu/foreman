@@ -454,7 +454,7 @@ fn what_round_one_said_survives_when_the_fix_round_cannot_start() {
     let Outcome::Broken { reason } = &f.outcome else {
         panic!("應該停下：{f:?}（{}）", ran.stderr);
     };
-    assert!(reason.contains("補正改檔清單時 AI 起不來"), "{reason}");
+    assert!(reason.contains("補正時 AI 起不來"), "{reason}");
     assert_eq!(
         f.form.expect("第一輪交的文字不見了").texts[0].body,
         "plan-1"

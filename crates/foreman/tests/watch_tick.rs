@@ -429,6 +429,7 @@ impl Rig {
             criteria_version: None,
             quote_first_gaps: Vec::new(),
             form: None,
+            mockup_files: Vec::new(),
         };
         write_finish(&dir, &f).unwrap();
     }

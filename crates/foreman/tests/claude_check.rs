@@ -230,6 +230,7 @@ fn said_rules() {
         ..FilesCheck::not_checked("x")
     };
     let finish = |outcome: Outcome, said: Option<FilesSaid>, c: Option<FilesCheck>| Finish {
+        mockup_files: Vec::new(),
         format: 1,
         run: Some(1),
         outcome,
@@ -324,6 +325,7 @@ fn criteria_rules() {
         evidence: "看了 a.txt".to_string(),
     };
     let finish = |outcome: Outcome, said: Option<Vec<SaidCheck>>, first: &[&str]| Finish {
+        mockup_files: Vec::new(),
         format: 1,
         run: Some(3),
         outcome,

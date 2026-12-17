@@ -99,6 +99,7 @@ fn a_finish() -> Finish {
         form: None,
         account: None,
         compactions: 0,
+        mockup_files: Vec::new(),
     }
 }
 

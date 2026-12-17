@@ -520,16 +520,16 @@ impl Hand for FakeWorker {
     fn tick(&mut self, _: Millis) {
         let pending: Vec<(JobId, u64)> = self.pending.iter().copied().collect();
         for (job, run) in pending {
-            let act = Act {
+            let act = Act::new(
                 job,
-                event: Event::Passed {
+                Event::Passed {
                     run,
                     facts: BTreeMap::new(),
                     children: None,
                     report: AiReport::default(),
                 },
-                actor: Actor::Program,
-            };
+                Actor::Program,
+            );
             match self.store.apply(act) {
                 // 重開後再送一次被拒絕：之前其實交回了。
                 Ok(_) | Err(StoreError::Refused(Refusal::StaleRun { .. } | Refusal::Finished)) => {

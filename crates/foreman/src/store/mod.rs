@@ -9,6 +9,7 @@
 
 mod apply;
 pub mod read;
+pub mod said;
 pub mod schema;
 pub mod writer;
 
@@ -710,6 +711,20 @@ pub struct Act {
     pub job: JobId,
     pub event: Event,
     pub actor: Actor,
+    /// 跟這件事一起交的文字、短句、示意圖：同一筆寫入，事件被拒就不寫（`apply.rs` 的 `write_said`）。只有程式送的才有。
+    pub said: Option<said::Said>,
+}
+
+impl Act {
+    /// 只有一件事、沒有一起交的東西。
+    pub fn new(job: JobId, event: Event, actor: Actor) -> Act {
+        Act {
+            job,
+            event,
+            actor,
+            said: None,
+        }
+    }
 }
 
 /// 寫成功之後這件工作的樣子。

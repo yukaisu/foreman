@@ -30,7 +30,7 @@ pub struct StartCandidate {
 }
 
 pub struct Reader {
-    conn: Connection,
+    pub(super) conn: Connection,
 }
 
 const RUN_COLUMNS: &str = "job_id, run, step, entry, started_at, ended_at, result, reason, \
