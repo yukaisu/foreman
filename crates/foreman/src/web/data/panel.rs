@@ -2,9 +2,9 @@
 
 use super::Miss;
 use super::extra::Extra;
-use super::files::url_value;
 use crate::store::snap::{Side, Snap};
 use crate::store::{JobId, Read, Readable, StoreError};
+use crate::web::files::encode;
 use foreman_core::decide::{Note, Why};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::table::Value as Fact;
@@ -30,7 +30,7 @@ pub fn read(s: &Snap, id: JobId) -> Result<Result<(Value, Option<String>), Miss>
         let images: Vec<Value> = images
             .iter()
             .map(|i| {
-                let name = url_value(&i.name);
+                let name = encode(&i.name);
                 let url = format!("api/file?job={id}&mockup={n}&name={name}&raw=1");
                 json!({"name": i.name, "url": url, "w": i.w, "h": i.h})
             })

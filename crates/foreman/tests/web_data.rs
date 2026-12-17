@@ -11,7 +11,8 @@ mod store_common;
 mod web_store;
 
 use foreman::store::{Actor, Edit, EditAct, JobId, Millis, Words};
-use foreman::web::data::{self, Ask, FileKind, Miss, mockup_dir};
+use foreman::web::data::{self, mockup_dir};
+use foreman::web::source::{Ask, FileKind, Miss};
 use foreman_core::criteria::Report;
 use foreman_core::decide::Event;
 use serde_json::{Value, json};

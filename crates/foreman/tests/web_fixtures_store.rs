@@ -14,7 +14,8 @@ mod store_common;
 mod web_common;
 mod web_store;
 
-use foreman::web::data::{self, Ask, FORMAT};
+use foreman::web::data;
+use foreman::web::source::{Ask, FORMAT};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;

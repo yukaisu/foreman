@@ -122,16 +122,3 @@ fn count_rows(path: &Path) -> Option<usize> {
     lines += usize::from(!blank);
     Some(lines.saturating_sub(1))
 }
-
-/// 網址裡的一段值：只留英文數字與 `-_.~`，其他每個位元組寫成 `%XX`（`&`、`#`、中文都編）。
-pub fn url_value(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
-            out.push(char::from(b));
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}

@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-pub use crate::web::source::{Ask, FORMAT, FileKind, Miss};
+use crate::web::source::{Ask, FORMAT, FileKind, Miss};
 
 impl From<StoreError> for Miss {
     fn from(e: StoreError) -> Miss {
