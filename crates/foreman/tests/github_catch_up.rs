@@ -477,3 +477,43 @@ fn a_conflicted_file_whose_name_is_not_utf8_is_not_handed_to_the_ai() {
     assert!(m.text.is_empty(), "{m:?}");
     assert_eq!(m.other.len(), 1, "{m:?}");
 }
+
+/// 推上去之後 GitHub 還回舊的那一版、這時主分支又動了：先等 GitHub 追上，再從推上去的那一版接著併，不卡在「對不上」。
+#[test]
+fn main_moving_while_github_still_shows_the_old_version_is_merged_in_after_it_catches_up() {
+    let s = site("cu-lag-again");
+    let h = coded_with(&s, &[("src/lib.rs", Some(b"pub fn a() { 1; }\n"))]);
+    let pr = opened_pr(&s);
+    s.on_main("one", &[("one.txt", Some(b"1\n"))]);
+    s.hub_set(|st| st.faults.lag = 2);
+    let moved = std::cell::Cell::new(false);
+    let order = s.gh_order(1, 6, "merge", Some(pr), &[&h]);
+    let o = act_with(&order, &mut |m| {
+        if m == "merge:pushed" && !moved.replace(true) {
+            s.on_main("two", &[("two.txt", Some(b"2\n"))]);
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(pr_of(&o).state, "merged", "{o:?}");
+    let main = s.remote_branch("main").unwrap();
+    assert!(file_in(&s, &main, "one.txt").is_some() && file_in(&s, &main, "two.txt").is_some());
+    assert_eq!(merges(&s), 1);
+}
+
+/// 衝突交給 AI、取回存好兩個上一個的提交、還沒推就又叫合併那格：那個提交不是自己併的，不丟掉它，停下說對不上。
+#[test]
+fn an_unpushed_resolved_commit_is_not_thrown_away_either() {
+    let s = site("cu-unpushed-merge");
+    let h = coded_with(&s, &[("src/lib.rs", Some(b"pub fn a() { 1; }\n"))]);
+    let pr = opened_pr(&s);
+    s.on_main("same", &[("src/lib.rs", Some(b"pub fn a() { 9; }\n"))]);
+    let o = s.gh_act(&s.gh_order(1, 6, "merge", Some(pr.clone()), &[&h]));
+    assert!(matches!(o, ProgramOutcome::Conflict { .. }), "{o:?}");
+    std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 10; }\n").unwrap();
+    assert_passed(s.act(1, 7, "collect-changes"));
+    let resolved = git(&s.control(1), &["rev-parse", "HEAD"]);
+    let why = broken(s.gh_act(&s.gh_order(1, 8, "merge", Some(pr), &[&h])));
+    assert!(why.contains("對不上"), "{why}");
+    assert_eq!(git(&s.control(1), &["rev-parse", "HEAD"]), resolved);
+}

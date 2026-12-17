@@ -261,15 +261,17 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     })
 }
 
-/// `at` 是合併那格自己併主分支做出的那一版，而且一路往回是你同意的那一版：`refs/foreman/carried` 指著它，
+/// `at` 是合併那格自己併主分支做出的那一版，而且一路往回是你同意的那一版：`refs/foreman/carried` 指著它（或它往回的路上），
 /// 它的兩個上一個提交是「你同意的那一版（或上一層自己併的）」與主分支上的一個提交，內容剛好是兩邊沒衝突合起來的樣子
 /// （AI 沒動手、沒夾帶別的改動）。往回最多 `MAX_CHAIN` 層。不看 `carried_allowed`（呼叫的一方看）。
 fn mine(control: &Path, approved: &[String], tip: &str, at: &str) -> Result<bool, String> {
-    if read_ref(control, REF_CARRIED)?.as_deref() != Some(at) {
+    let Some(mut c) = read_ref(control, REF_CARRIED)? else {
         return Ok(false);
-    }
-    let mut c = at.to_string();
+    };
+    // 從最新自己併的那個沿第一個上一個往回走到你同意的那一版，`at` 要在路上：推了下一個之後 GitHub 還回上一個時也認得。
+    let mut on_chain = false;
     for _ in 0..MAX_CHAIN {
+        on_chain |= c == at;
         let p = parents(control, &c)?;
         let [first, from_main] = p.as_slice() else {
             return Ok(false);
@@ -282,7 +284,7 @@ fn mine(control: &Path, approved: &[String], tip: &str, at: &str) -> Result<bool
             return Ok(false);
         }
         if approved.contains(first) {
-            return Ok(true);
+            return Ok(on_chain);
         }
         c = first.clone();
     }
@@ -290,17 +292,32 @@ fn mine(control: &Path, approved: &[String], tip: &str, at: &str) -> Result<bool
 }
 
 /// 把主分支（`tip`）併進 PR 現在那一版 `at`（見檔頭「併主分支」）。回這一輪的結果：推完是 `Wait`（下一輪從頭查）。
-fn catch_up(ctx: &Ctx, at: &str, tip: &str, mark: super::super::Mark) -> Result<Step, String> {
+fn catch_up(ctx: &Ctx, at: &str, tip: &str, mark: Mark) -> Result<Step, String> {
     let control = &ctx.ws.control;
     let m = Git::local(control)
         .args(["rev-parse", "--verify"])
         .arg(format!("{tip}^{{commit}}"))
         .run()?
         .line();
-    let made = match read_ref(control, REF_CARRIED)? {
+    // 上一次自己併的那個（之後可能被這一輪換掉）：控制程式那份停在它上面時，換掉它不會丟掉別人的東西（`point_head`）。
+    let prev = read_ref(control, REF_CARRIED)?;
+    let made = match &prev {
         // 做過、還沒推（或推了、GitHub 還沒換過來）：沿用，不做第二個。
-        Some(x) if parents(control, &x)? == [at.to_string(), m.clone()] => x,
+        Some(x) if parents(control, x)? == [at.to_string(), m.clone()] => x.clone(),
         _ => {
+            // 遠端分支已經比 GitHub 回的那一版新（剛推完、GitHub 還沒換過來）：先等它追上，不從舊的那一版另做一個，
+            // 不然做出來的推不上去，還會蓋掉 `carried` 讓推上去的那一版不再被認成自己併的。
+            if let Some(b) = crate::workspace::branch(control)? {
+                match remote_head(control, &b) {
+                    Err(e) => return Ok(Step::Flaky(e)),
+                    Ok(Some(t))
+                        if t != at && have(control, &t)? && is_ancestor(control, at, &t)? =>
+                    {
+                        return Ok(Step::Wait);
+                    }
+                    Ok(_) => {}
+                }
+            }
             let merged = merge_tree(control, at, &m)?;
             if !merged.other.is_empty() {
                 let said: Vec<String> = merged.other.iter().map(|(p, k)| say_other(p, k)).collect();
@@ -310,7 +327,15 @@ fn catch_up(ctx: &Ctx, at: &str, tip: &str, mark: super::super::Mark) -> Result<
                 ))));
             }
             if !merged.text.is_empty() {
-                return conflict(ctx, at, tip, &m, &merged.tree, &merged.text, mark);
+                return conflict(
+                    ctx,
+                    at,
+                    prev.as_deref(),
+                    &m,
+                    &merged.tree,
+                    &merged.text,
+                    mark,
+                );
             }
             let message = format!(
                 "併進主分支 {}\n\n合併前 foreman 自動併進來，沒有衝突、AI 沒動手\n",
@@ -326,7 +351,7 @@ fn catch_up(ctx: &Ctx, at: &str, tip: &str, mark: super::super::Mark) -> Result<
             x
         }
     };
-    if let Some(stop) = point_head(control, at, tip, &made, mark)? {
+    if let Some(stop) = point_head(control, at, prev.as_deref(), &made, mark)? {
         return Ok(stop);
     }
     // 之前衝突過、主分支後來又改回去而這次沒衝突：上次記的合到一半已經用不到，留著取回會多帶一個上一個提交。
@@ -369,21 +394,23 @@ fn catch_up(ctx: &Ctx, at: &str, tip: &str, mark: super::super::Mark) -> Result<
 }
 
 /// 控制程式那份換到 `to`（比對舊值，重來不會換兩次），檔跟著換。舊的要是 `at` 的祖先或就是 `at`、
-/// 或還沒推上去的上一個自己併的提交（兩個上一個是 `at` 與主分支上的一個提交：主分支在推之前又動了，丟掉它）；
-/// 都不是回停下：控制程式那份有沒推上去的別的提交（例如取回存了、還沒推），換掉就丟了。
+/// 或上一次自己併的那個（`prev`，`refs/foreman/carried` 在這一輪換掉之前指的）而且它的第一個上一個是 `at` 或 `at` 的祖先
+/// （還沒推上去、主分支在推之前又動了，丟掉它）；都不是回停下：控制程式那份有沒推上去的別的提交
+/// （例如取回存了還沒推，就算它也有兩個上一個），換掉就丟了。只看形狀認不出是誰做的，所以看 `carried`。
 fn point_head(
     control: &Path,
     at: &str,
-    tip: &str,
+    prev: Option<&str>,
     to: &str,
     mark: Mark,
 ) -> Result<Option<Step>, String> {
     let old = head(control)?;
     if old != to {
-        let p = parents(control, &old)?;
-        let merged_in = matches!(p.as_slice(), [first, from_main]
-            if first == at && is_ancestor(control, from_main, tip)?);
-        if !(is_ancestor(control, &old, at)? || merged_in) {
+        let mine = match parents(control, &old)?.first() {
+            Some(first) if prev == Some(old.as_str()) => is_ancestor(control, first, at)?,
+            _ => false,
+        };
+        if !(is_ancestor(control, &old, at)? || mine) {
             return Ok(Some(Step::done(broken(format!(
                 "控制程式那份（{}）跟 PR 現在那一版（{}）對不上，先不併主分支；看過 PR 上的提交再按重試",
                 short(&old),
@@ -405,14 +432,14 @@ fn point_head(
 fn conflict(
     ctx: &Ctx,
     at: &str,
-    tip: &str,
+    prev: Option<&str>,
     m: &str,
     tree: &str,
     files: &[String],
     mark: Mark,
 ) -> Result<Step, String> {
     let control = &ctx.ws.control;
-    if let Some(stop) = point_head(control, at, tip, at, mark)? {
+    if let Some(stop) = point_head(control, at, prev, at, mark)? {
         return Ok(stop);
     }
     set_ref(control, REF_AI_HEAD, at)?;
