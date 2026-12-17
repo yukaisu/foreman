@@ -151,7 +151,11 @@ pub fn parents(control: &Path, commit: &str) -> Result<Vec<String>, String> {
         .arg(format!("{commit}^{{commit}}"))
         .run()?
         .line();
-    Ok(line.split_whitespace().skip(1).map(str::to_string).collect())
+    Ok(line
+        .split_whitespace()
+        .skip(1)
+        .map(str::to_string)
+        .collect())
 }
 
 /// 刪一個 ref；本來就沒有也算好。

@@ -99,7 +99,10 @@ fn readme_says_which_actions_report_conflicts() {
         .filter(|a| a.conflicts)
         .map(|a| a.name)
         .collect();
-    assert!(!names.is_empty(), "名單裡沒有會回報衝突的動作，這支比的是空的");
+    assert!(
+        !names.is_empty(),
+        "名單裡沒有會回報衝突的動作，這支比的是空的"
+    );
     let found = conflict_problems(&readme, &names);
     assert!(found.is_empty(), "README「巡查」的對外動作表：{found:?}");
     let sample = "## 巡查\n\n| 動作 | 做什麼 | 被砍重來怎麼辦 | 換版退回時擋不擋 |\n|---|---|---|---|\n\

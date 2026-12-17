@@ -707,7 +707,11 @@ fn move_on_moves_every_step_keyed_record_by_name_and_drops_removed_steps() {
     assert_eq!(j.entries, BTreeMap::from([(2, 2), (1, 1)]));
     assert_eq!(j.backs, BTreeMap::from([(2, 1)]));
     assert_eq!(j.lost, BTreeMap::from([(2, 1)]));
-    assert_eq!(j.conflicts, BTreeMap::from([(2, 2)]), "衝突退回次數跟著格子走");
+    assert_eq!(
+        j.conflicts,
+        BTreeMap::from([(2, 2)]),
+        "衝突退回次數跟著格子走"
+    );
     assert_eq!(j.lists.keys().copied().collect::<Vec<_>>(), vec![2]);
     assert_eq!(
         j.feedback,

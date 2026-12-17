@@ -800,10 +800,10 @@ pub struct PrSaid {
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<Millis>,
-    /// 合併那格自己把主分支併進來做出的那一版（`prs.carried_head`）：有值才寫進資料檔，沒值不動那一欄。
-    /// 從資料檔讀出來的（`Reader::pr_row`）一律是空的：要知道同意過哪幾版看 `approved_heads`。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub carried: Option<String>,
+    /// `head` 是合併那格自己把主分支併進來做出的那一版：真的才把它寫進資料檔的 `prs.carried_head`，假的不動那一欄。
+    /// 從資料檔讀出來的（`Reader::pr_row`）一律是假：要知道同意過哪幾版看 `approved_heads`。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carried: bool,
 }
 
 /// 一次「這件工作發生了一件事」。
@@ -815,7 +815,7 @@ pub struct Act {
     /// 跟這件事一起交的文字、短句、示意圖：同一筆寫入，事件被拒就不寫（`apply.rs` 的 `write_said`）。只有程式送的才有。
     pub said: Option<said::Said>,
     /// GitHub 那幾格看到的 PR：同一筆寫進 `prs`（沒有那列就新增，有就只改號碼、網址、這一版、狀態），事件被拒就不寫。
-    /// 不動你按〔合併〕時看到的那一版（`approved_head`）；`carried_head` 只在 `carried` 有值時寫。只有程式送的才有。
+    /// 不動你按〔合併〕時看到的那一版（`approved_head`）；`carried_head` 只在 `carried` 是真時寫（寫成 `head`）。只有程式送的才有。
     pub pr: Option<PrSaid>,
     /// 人按的時候看到的是哪一份（計畫、示意圖、PR 那一版）：`apply.rs` 的 `apply_in` 在同一筆交易比，
     /// 對不上回 `Stale`。程式送的一律 `None`。

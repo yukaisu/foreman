@@ -42,8 +42,8 @@ use crate::worker::run::now_ms;
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::merge_tree::{MARKERS, merge_tree, say_other};
 use crate::workspace::{
-    REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_MERGING, git_dir, head, parents, put_back,
-    read_ref, set_ref, tree_of,
+    REF_AI_HEAD, REF_AI_TREE, REF_CARRIED, REF_MERGING, git_dir, head, parents, put_back, read_ref,
+    set_ref, tree_of,
 };
 use std::path::Path;
 
@@ -115,7 +115,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             head: head.to_string(),
             state: state.to_string(),
             updated_at: None,
-            carried: carried.then(|| head.to_string()),
+            carried,
         };
         match v["state"].as_str() {
             // 已經合了：合的是你同意的那一版、資料檔記的那一版（有人在 GitHub 上先合了，內容跟這件工作推的一樣），
@@ -301,11 +301,7 @@ fn catch_up(ctx: &Ctx, at: &str, tip: &str, mark: super::super::Mark) -> Result<
         _ => {
             let merged = merge_tree(control, at, &m)?;
             if !merged.other.is_empty() {
-                let said: Vec<String> = merged
-                    .other
-                    .iter()
-                    .map(|(p, k)| say_other(p, k))
-                    .collect();
+                let said: Vec<String> = merged.other.iter().map(|(p, k)| say_other(p, k)).collect();
                 return Ok(Step::done(broken(format!(
                     "跟主分支的衝突 AI 解不了（{}），請自己處理後按重試",
                     said.join("；")

@@ -133,10 +133,8 @@ fn snap_of(text: &str) -> Snapshot {
 
 /// 合併那格沒寫 on_conflict 的表。
 fn without_on_conflict() -> Snapshot {
-    let text = table("合併後看一下").replace(
-        "on_conflict = { back_to = \"implement\", max = 2 }\n",
-        "",
-    );
+    let text =
+        table("合併後看一下").replace("on_conflict = { back_to = \"implement\", max = 2 }\n", "");
     assert!(!text.contains("on_conflict"));
     snap_of(&text)
 }
@@ -254,11 +252,14 @@ fn on_main(s: &Site, tag: &str, path: &str, text: &str) -> String {
 
 /// 一個提交的上一個提交們（在控制程式那份看）。
 fn parents_of(r: &Rig, job: JobId, commit: &str) -> Vec<String> {
-    sh_git(&r.site.control(job), &["rev-list", "--parents", "-n", "1", commit])
-        .split_whitespace()
-        .skip(1)
-        .map(str::to_string)
-        .collect()
+    sh_git(
+        &r.site.control(job),
+        &["rev-list", "--parents", "-n", "1", commit],
+    )
+    .split_whitespace()
+    .skip(1)
+    .map(str::to_string)
+    .collect()
 }
 
 struct Rig {
@@ -747,7 +748,12 @@ fn a_merged_job_cannot_go_back_before_the_merge() {
 fn two_jobs_changing_different_parts_of_one_file_both_merge_without_a_second_press() {
     let mut r = Rig::new("ghf-two");
     // 主分支上的檔有好幾行：第一件改第一行、第二件改最後一行。
-    on_main(&r.site, "lines", "src/lib.rs", "pub fn a() {}\n\n// 中間\n// 中間\n\npub fn b() {}\n");
+    on_main(
+        &r.site,
+        "lines",
+        "src/lib.rs",
+        "pub fn a() {}\n\n// 中間\n// 中間\n\npub fn b() {}\n",
+    );
     let one = r.open();
     let two = r.open_with(snap("合併後看一下"));
     r.until_gate(one, "approve-merge");
@@ -758,11 +764,21 @@ fn two_jobs_changing_different_parts_of_one_file_both_merge_without_a_second_pre
     r.until_gate(two, "after");
     assert_eq!(r.calls("merged "), 2);
     let main = r.main_file("src/lib.rs").unwrap();
-    assert!(main.contains("pub fn a() { 1; }") && main.contains("pub fn b() { 1; }"), "{main}");
+    assert!(
+        main.contains("pub fn a() { 1; }") && main.contains("pub fn b() { 1; }"),
+        "{main}"
+    );
     let (_, _, head, state) = r.pr(two);
     assert_eq!(state, "merged");
-    assert_eq!(parents_of(&r, two, &head)[0], pressed, "從你按的那一版併主分支");
-    let carried = flow_common::query(&r.db, &format!("SELECT carried_head FROM prs WHERE job_id = {two}"));
+    assert_eq!(
+        parents_of(&r, two, &head)[0],
+        pressed,
+        "從你按的那一版併主分支"
+    );
+    let carried = flow_common::query(
+        &r.db,
+        &format!("SELECT carried_head FROM prs WHERE job_id = {two}"),
+    );
     assert_eq!(carried, [head], "自己併的那一版寫進 carried_head");
     assert!(r.reasons(two, "merge").is_empty(), "第二件沒有停下");
 }
@@ -775,25 +791,38 @@ fn red_ci_on_the_merged_in_version_goes_back_to_implement_and_stops_for_your_pre
     let h = r.pr(job).2;
     on_main(&r.site, "news", "news.txt", "別件的\n");
     r.site.hub_set(|st| {
-        st.faults.ci.insert(h.clone(), foreman::github::fake::Ci::Green);
+        st.faults
+            .ci
+            .insert(h.clone(), foreman::github::fake::Ci::Green);
         st.faults.red_next_new = 1;
     });
     r.press_merge(job);
     r.until_gate(job, "approve-merge");
     let why = r.reasons(job, "merge");
-    assert!(why.iter().any(|w| w.contains("把主分支併進來的那一版") && w.contains("檢查沒過")), "{why:?}");
+    assert!(
+        why.iter()
+            .any(|w| w.contains("把主分支併進來的那一版") && w.contains("檢查沒過")),
+        "{why:?}"
+    );
     assert_eq!(r.calls("merged "), 0);
     // 等 CI 那格看到紅、退回實作；取回接在自己併的那一版後面（AI 那份跟上了，沒停在「沒跟上」）。
     assert_eq!(r.reasons(job, "wait-ci").len(), 1);
     let head = r.pr(job).2;
     let carried = parents_of(&r, job, &head)[0].clone();
-    assert_eq!(parents_of(&r, job, &carried).len(), 2, "新的一版接在自己併的那一版後面");
+    assert_eq!(
+        parents_of(&r, job, &carried).len(),
+        2,
+        "新的一版接在自己併的那一版後面"
+    );
     // 你按了才合，主分支上兩邊的改動都在。
     r.press_merge(job);
     r.until_gate(job, "after");
     assert_eq!(r.calls("merged "), 1);
     assert_eq!(r.main_file("news.txt").as_deref(), Some("別件的\n"));
-    assert_eq!(r.main_file("src/lib.rs").as_deref(), Some("pub fn a() { 2; }\n"));
+    assert_eq!(
+        r.main_file("src/lib.rs").as_deref(),
+        Some("pub fn a() { 2; }\n")
+    );
 }
 
 #[test]
@@ -807,10 +836,15 @@ fn a_text_conflict_goes_to_the_ai_and_the_resolved_commit_has_two_parents() {
     r.until_gate(job, "approve-merge");
     assert_eq!(r.calls("merged "), 0, "解完要你重新按");
     let merge_why = r.reasons(job, "merge");
-    assert!(merge_why.len() == 1 && merge_why[0].contains("src/lib.rs"), "{merge_why:?}");
+    assert!(
+        merge_why.len() == 1 && merge_why[0].contains("src/lib.rs"),
+        "{merge_why:?}"
+    );
     let collect_why = r.reasons(job, "collect");
     assert!(
-        collect_why.len() == 1 && collect_why[0].contains("還留著衝突記號") && collect_why[0].contains("src/lib.rs 第 1 行"),
+        collect_why.len() == 1
+            && collect_why[0].contains("還留著衝突記號")
+            && collect_why[0].contains("src/lib.rs 第 1 行"),
         "留著記號交，取回不過：{collect_why:?}"
     );
     let head = r.pr(job).2;
@@ -818,12 +852,16 @@ fn a_text_conflict_goes_to_the_ai_and_the_resolved_commit_has_two_parents() {
     assert_eq!(p.len(), 2, "取回的提交有兩個上一個");
     assert_eq!(p[1], m);
     assert!(
-        sh_git(&r.site.control(job), &["show", "-s", "--format=%B", &head]).contains("衝突由 AI 解"),
+        sh_git(&r.site.control(job), &["show", "-s", "--format=%B", &head])
+            .contains("衝突由 AI 解"),
     );
     r.press_merge(job);
     r.until_gate(job, "after");
     assert_eq!(r.calls("merged "), 1);
-    assert_eq!(r.main_file("src/lib.rs").as_deref(), Some("pub fn a() { 解好; }\n"));
+    assert_eq!(
+        r.main_file("src/lib.rs").as_deref(),
+        Some("pub fn a() { 解好; }\n")
+    );
 }
 
 #[test]
@@ -836,10 +874,29 @@ fn without_on_conflict_a_conflict_stops_at_merge_and_retry_runs_merge_again() {
     r.press_merge(job);
     let (step, why) = r.stopped(job);
     assert_eq!(step, "merge");
-    assert!(why.contains("步驟表沒寫衝突時退回哪裡") && why.contains("src/lib.rs"), "{why}");
-    assert!(matches!(r.status(job), Status::WaitingYou { why: Why::Broken { .. }, .. }));
-    let Status::WaitingYou { run, .. } = r.status(job) else { unreachable!() };
-    send(&r.h, job, Event::Retry { run }, Actor::Cli { seen: r.version(job) }).unwrap();
+    assert!(
+        why.contains("步驟表沒寫衝突時退回哪裡") && why.contains("src/lib.rs"),
+        "{why}"
+    );
+    assert!(matches!(
+        r.status(job),
+        Status::WaitingYou {
+            why: Why::Broken { .. },
+            ..
+        }
+    ));
+    let Status::WaitingYou { run, .. } = r.status(job) else {
+        unreachable!()
+    };
+    send(
+        &r.h,
+        job,
+        Event::Retry { run },
+        Actor::Cli {
+            seen: r.version(job),
+        },
+    )
+    .unwrap();
     let (step, _) = r.stopped(job);
     assert_eq!(step, "merge", "按重試重跑合併那格，不是去等 CI");
     assert_eq!(r.reasons(job, "merge").len(), 2);
@@ -854,7 +911,10 @@ fn someone_elses_version_conflicting_with_main_is_resolved_on_top_of_it() {
     r.until_gate(job, "approve-merge");
     let b = sh_git(&r.site.control(job), &["branch", "--show-current"]);
     let other = r.site.push_other(b.trim(), "other.txt");
+    // 你按了合併，合併那格看到多了別人推的那一版：退回等 CI，重新停下等你（資料檔記下那一版）。
+    r.press_merge(job);
     r.until_gate(job, "approve-merge");
+    assert_eq!(r.pr(job).2, other);
     let m = on_main(&r.site, "same", "src/lib.rs", "pub fn a() { 9; }\n");
     // AI 全選這件的寫法：內容跟這件一樣，取回照樣存兩個上一個的提交。
     std::fs::write(r.site.dir.join("take-mine"), "").unwrap();
@@ -862,12 +922,20 @@ fn someone_elses_version_conflicting_with_main_is_resolved_on_top_of_it() {
     r.until_gate(job, "approve-merge");
     let head = r.pr(job).2;
     assert_eq!(parents_of(&r, job, &head), [other.clone(), m]);
-    let tree = |c: &str| sh_git(&r.site.control(job), &["rev-parse", &format!("{c}^{{tree}}")]);
+    let tree = |c: &str| {
+        sh_git(
+            &r.site.control(job),
+            &["rev-parse", &format!("{c}^{{tree}}")],
+        )
+    };
     assert_eq!(tree(&head), tree(&other), "內容跟這件一樣");
     r.press_merge(job);
     r.until_gate(job, "after");
     assert_eq!(r.calls("merged "), 1);
-    assert_eq!(r.main_file("src/lib.rs").as_deref(), Some("pub fn a() { 1; }\n"));
+    assert_eq!(
+        r.main_file("src/lib.rs").as_deref(),
+        Some("pub fn a() { 1; }\n")
+    );
     assert!(r.main_file("other.txt").is_some());
 }
 
@@ -886,7 +954,10 @@ fn taking_back_merge_ahead_makes_the_merged_in_version_need_your_press_until_you
     on_main(&r.site, "news", "news.txt", "x\n");
     r.until_gate(job, "approve-merge");
     let why = r.reasons(job, "merge");
-    assert!(why.iter().any(|w| w.contains("在你按合併之後又多了改動")), "{why:?}");
+    assert!(
+        why.iter().any(|w| w.contains("在你按合併之後又多了改動")),
+        "{why:?}"
+    );
     assert_eq!(r.calls("merged "), 0, "自己併的那一版不算你同意的");
     // 再按一次〔合併〕：之後主分支再動，自己併的又算。
     std::thread::sleep(Duration::from_millis(5));

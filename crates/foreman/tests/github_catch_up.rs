@@ -100,8 +100,12 @@ fn main_moved_without_conflict_is_merged_in_and_merged_after_ci_is_green() {
     let got = pr_of(&o);
     assert_eq!(got.state, "merged", "{o:?}");
     let x = got.head.clone();
-    assert_eq!(got.carried.as_deref(), Some(x.as_str()), "交回自己併的那一版");
-    assert_eq!(parents_in_remote(&s, &x), [h.clone(), m], "從你同意的那一版併主分支");
+    assert!(got.carried, "交回自己併的那一版");
+    assert_eq!(
+        parents_in_remote(&s, &x),
+        [h.clone(), m],
+        "從你同意的那一版併主分支"
+    );
     assert!(
         git(&s.control(1), &["log", "-1", "--format=%s", &x]).starts_with("併進主分支 "),
         "提交訊息寫是自己併的"
@@ -116,7 +120,10 @@ fn main_moved_without_conflict_is_merged_in_and_merged_after_ci_is_green() {
     assert_eq!(merges(&s), 1);
     // 控制程式那份與 AI 那份都換成併好的那一版，AI 那份記好同步到哪（之後取回不會說沒跟上）。
     assert_eq!(git(&s.control(1), &["rev-parse", "HEAD"]), x);
-    assert_eq!(read_ref(&s.control(1), REF_AI_HEAD).unwrap().as_deref(), Some(x.as_str()));
+    assert_eq!(
+        read_ref(&s.control(1), REF_AI_HEAD).unwrap().as_deref(),
+        Some(x.as_str())
+    );
     assert_eq!(
         std::fs::read_to_string(s.ai(1).join("news.txt")).unwrap(),
         "別件的\n"
@@ -145,11 +152,14 @@ fn the_merged_in_version_is_not_merged_while_ci_runs_or_is_red_even_on_a_second_
     s.hub_set(|st| st.faults.ci_default = FakeCi::Red);
     let o = s.gh_act(&s.gh_order(1, 8, "merge", Some(pr.clone()), &[&h]));
     let why = failed(o.clone());
-    assert!(why.contains("把主分支併進來的那一版") && why.contains("檢查沒過"), "{why}");
+    assert!(
+        why.contains("把主分支併進來的那一版") && why.contains("檢查沒過"),
+        "{why}"
+    );
     let got = pr_of(&o);
     assert_eq!(
-        (got.head.as_str(), got.state.as_str(), got.carried.as_deref()),
-        (x.as_str(), "checking", Some(x.as_str()))
+        (got.head.as_str(), got.state.as_str(), got.carried),
+        (x.as_str(), "checking", true)
     );
     assert_eq!(merges(&s), 0);
     // 全部跳過、沒有檢查：停下。
@@ -180,7 +190,7 @@ fn a_push_to_the_pr_after_the_merge_in_sends_it_back_to_wait_for_ci() {
     let why = failed(o.clone());
     assert!(why.contains("在你按合併之後又多了改動"), "{why}");
     let got = pr_of(&o);
-    assert_eq!((got.head.as_str(), got.carried), (other.as_str(), None));
+    assert_eq!((got.head.as_str(), got.carried), (other.as_str(), false));
     assert_eq!(merges(&s), 0);
 }
 
@@ -198,7 +208,11 @@ fn main_moving_again_while_waiting_for_ci_is_merged_in_again() {
     let o = s.gh_act(&s.gh_order(1, 7, "merge", Some(pr), &[&h]));
     let x2 = pr_of(&o).head;
     assert_eq!(pr_of(&o).state, "merged", "{o:?}");
-    assert_eq!(parents_in_remote(&s, &x2), [x1, m2], "上一個是剛才自己併的那個，也算同意");
+    assert_eq!(
+        parents_in_remote(&s, &x2),
+        [x1, m2],
+        "上一個是剛才自己併的那個，也算同意"
+    );
     let main = s.remote_branch("main").unwrap();
     for f in ["one.txt", "two.txt"] {
         assert!(file_in(&s, &main, f).is_some(), "{f}");
@@ -226,7 +240,7 @@ fn after_you_take_back_merge_ahead_the_merged_in_version_does_not_count() {
     assert!(why.contains("在你按合併之後又多了改動"), "{why}");
     let got = pr_of(&o);
     assert_ne!(got.head, h, "併好推上去了，要你重新看過那一版");
-    assert_eq!(got.carried, None);
+    assert!(!got.carried);
     assert_eq!(s.remote_branch("main").unwrap(), before, "沒合");
 }
 
@@ -256,14 +270,29 @@ fn a_text_conflict_puts_markers_in_the_ai_copy_and_reports_a_conflict() {
     let ProgramOutcome::Conflict { reason } = &o else {
         panic!("該回報衝突：{o:?}");
     };
-    assert!(reason.contains("src/lib.rs") && reason.contains("<<<<<<<"), "{reason}");
+    assert!(
+        reason.contains("src/lib.rs") && reason.contains("<<<<<<<"),
+        "{reason}"
+    );
     let text = std::fs::read_to_string(s.ai(1).join("src/lib.rs")).unwrap();
-    assert!(text.contains("<<<<<<< ") && text.contains(">>>>>>> "), "{text}");
+    assert!(
+        text.contains("<<<<<<< ") && text.contains(">>>>>>> "),
+        "{text}"
+    );
     let control = s.control(1);
-    assert!(!control.join(".git/MERGE_HEAD").exists(), "控制程式那份不留合到一半");
+    assert!(
+        !control.join(".git/MERGE_HEAD").exists(),
+        "控制程式那份不留合到一半"
+    );
     assert_eq!(git(&control, &["rev-parse", "HEAD"]), h);
-    assert_eq!(read_ref(&control, REF_MERGING).unwrap().as_deref(), Some(m.as_str()));
-    assert_eq!(read_ref(&control, REF_AI_HEAD).unwrap().as_deref(), Some(h.as_str()));
+    assert_eq!(
+        read_ref(&control, REF_MERGING).unwrap().as_deref(),
+        Some(m.as_str())
+    );
+    assert_eq!(
+        read_ref(&control, REF_AI_HEAD).unwrap().as_deref(),
+        Some(h.as_str())
+    );
     assert_eq!(s.remote_branch(BRANCH).unwrap(), h, "沒推");
     assert_eq!(merges(&s), 0);
 }
@@ -282,7 +311,11 @@ fn a_binary_or_modify_delete_conflict_stops_without_asking_the_ai() {
         why.contains("AI 解不了") && why.contains("logo.png 兩邊都改了、不是文字"),
         "{why}"
     );
-    assert_eq!(std::fs::read(s.ai(1).join("logo.png")).unwrap(), before, "AI 那份沒動");
+    assert_eq!(
+        std::fs::read(s.ai(1).join("logo.png")).unwrap(),
+        before,
+        "AI 那份沒動"
+    );
     assert_eq!(read_ref(&s.control(1), REF_MERGING).unwrap(), None);
 
     // 主分支刪掉、這件改了。
@@ -304,8 +337,11 @@ fn merge_tree_output_is_sorted_into_text_and_other() {
     assert!(text.other.is_empty(), "{:?}", text.other);
     assert_eq!(text.tree.len(), 40);
 
-    let mixed =
-        parse(&std::fs::read(dir.join("text-binary-delete-rename.bin")).unwrap(), false).unwrap();
+    let mixed = parse(
+        &std::fs::read(dir.join("text-binary-delete-rename.bin")).unwrap(),
+        false,
+    )
+    .unwrap();
     assert_eq!(mixed.text, ["t.txt"]);
     let other: Vec<(&str, Vec<&str>)> = mixed
         .other
@@ -325,7 +361,14 @@ fn merge_tree_output_is_sorted_into_text_and_other() {
     // 沒衝突：只有內容。讀不懂的：算別種，不當文字。
     let clean = parse(b"0123456789abcdef0123456789abcdef01234567\0", true).unwrap();
     assert!(clean.clean());
-    let odd = parse(b"0123456789abcdef0123456789abcdef01234567\0a.txt\0\0x\0", false).unwrap();
-    assert!(odd.text.is_empty() && odd.other.contains_key("a.txt"), "{odd:?}");
+    let odd = parse(
+        b"0123456789abcdef0123456789abcdef01234567\0a.txt\0\0x\0",
+        false,
+    )
+    .unwrap();
+    assert!(
+        odd.text.is_empty() && odd.other.contains_key("a.txt"),
+        "{odd:?}"
+    );
     assert!(parse(b"not a tree\0", false).is_err());
 }

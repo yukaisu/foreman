@@ -212,7 +212,10 @@ fn catch_up_walk(
             }
         });
         if seen.get() >= k {
-            assert!(result.is_err(), "第 {k} 個 mark 回錯，動作卻沒停：{result:?}");
+            assert!(
+                result.is_err(),
+                "第 {k} 個 mark 回錯，動作卻沒停：{result:?}"
+            );
             hit = true;
         }
         run += 10;
@@ -244,7 +247,7 @@ fn crash_between_every_step_of_merging_main_in_merges_once_with_one_merged_in_co
     let clean = end(&clean_site, &said);
     assert_eq!((clean.prs, clean.merges), (1, 1));
     assert_eq!(made.len(), 1, "併主分支的提交一個：{made:?}");
-    assert_eq!(said.carried.as_deref(), Some(made[0].as_str()));
+    assert!(said.carried && said.head == made[0]);
     let mut failures = Vec::new();
     let mut runs = 0;
     for k in 1..=count {
@@ -256,15 +259,20 @@ fn crash_between_every_step_of_merging_main_in_merges_once_with_one_merged_in_co
         }
         runs += 1;
         let got = end(&s, &said);
-        if got != clean || got_made.len() != 1 || said.carried.as_deref() != Some(got_made[0].as_str()) {
+        if got != clean || got_made.len() != 1 || !(said.carried && said.head == got_made[0]) {
             failures.push(format!(
                 "第 {k} 個之後砍掉重來：\n  乾淨：{clean:?}\n  現在：{got:?}，併主分支的提交 {got_made:?}，交回 {said:?}"
             ));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert!(runs >= 7, "合併那格經過 {count} 個小步驟，砍到 {runs} 次，太少");
-    println!("合併那格（主分支往前走）經過 {count} 個小步驟，每一個都砍過一次，合併都一次、併主分支的提交都一個");
+    assert!(
+        runs >= 7,
+        "合併那格經過 {count} 個小步驟，砍到 {runs} 次，太少"
+    );
+    println!(
+        "合併那格（主分支往前走）經過 {count} 個小步驟，每一個都砍過一次，合併都一次、併主分支的提交都一個"
+    );
 }
 
 #[test]
@@ -284,23 +292,39 @@ fn crash_after_switching_the_control_copy_then_main_moves_again_pushes_only_the_
     .unwrap();
     let names = names.into_inner();
     for step in ["merge:advanced", "merge:synced"] {
-        let k = names.iter().position(|n| n == step).unwrap_or_else(|| panic!("沒經過 {step}：{names:?}")) + 1;
+        let k = names
+            .iter()
+            .position(|n| n == step)
+            .unwrap_or_else(|| panic!("沒經過 {step}：{names:?}"))
+            + 1;
         let s = site(&format!("ghc-cu-again-{step}").replace(':', "-"));
         let (_, hit, said, made) = catch_up_walk(&s, Some(k), true);
         assert!(hit);
-        assert_eq!(made.len(), 1, "砍在 {step} 之後：沒推上去的那個丟掉，只推新做的：{made:?}");
+        assert_eq!(
+            made.len(),
+            1,
+            "砍在 {step} 之後：沒推上去的那個丟掉，只推新做的：{made:?}"
+        );
         let main = s.remote_branch("main").unwrap();
         let parents = sh_git(&s.remote, &["rev-list", "--parents", "-n", "1", &made[0]]);
-        assert!(parents.trim().ends_with(&main_before_merge(&s, &main)), "{parents}");
+        assert!(
+            parents.trim().ends_with(&main_before_merge(&s, &main)),
+            "{parents}"
+        );
         assert_eq!(said.state, "merged");
         let st = s.hub_state();
-        assert_eq!(st.calls.iter().filter(|c| c.starts_with("merged ")).count(), 1);
+        assert_eq!(
+            st.calls.iter().filter(|c| c.starts_with("merged ")).count(),
+            1
+        );
     }
 }
 
 /// 合併前的主分支（主分支最新那個提交的上一個：合併壓成一個提交接在它後面）。
 fn main_before_merge(s: &Site, main: &str) -> String {
-    sh_git(&s.remote, &["rev-parse", &format!("{main}^")]).trim().to_string()
+    sh_git(&s.remote, &["rev-parse", &format!("{main}^")])
+        .trim()
+        .to_string()
 }
 
 #[test]
@@ -314,25 +338,48 @@ fn crash_around_handing_a_conflict_to_the_ai_reports_the_same_conflict() {
         let pr = pr_of(&s.gh_act(&s.gh_order(1, 5, "open-pr", None, &[])));
         let m = s.on_main("same", &[("src/lib.rs", Some(b"pub fn a() { 9; }\n"))]);
         let seen = Cell::new(0);
-        let first = act_with(&s.gh_order(1, 6, "merge", Some(pr.clone()), &[&h]), &mut |_| {
-            seen.set(seen.get() + 1);
-            if seen.get() == k { Err("被砍了".to_string()) } else { Ok(()) }
-        });
+        let first = act_with(
+            &s.gh_order(1, 6, "merge", Some(pr.clone()), &[&h]),
+            &mut |_| {
+                seen.set(seen.get() + 1);
+                if seen.get() == k {
+                    Err("被砍了".to_string())
+                } else {
+                    Ok(())
+                }
+            },
+        );
         if seen.get() < k {
-            assert!(matches!(first, Ok(ProgramOutcome::Conflict { .. })), "{first:?}");
+            assert!(
+                matches!(first, Ok(ProgramOutcome::Conflict { .. })),
+                "{first:?}"
+            );
             count = k - 1;
             break;
         }
-        let again = act_with(&s.gh_order(1, 16, "merge", Some(pr), &[&h]), &mut |_| Ok(())).unwrap();
+        let again = act_with(
+            &s.gh_order(1, 16, "merge", Some(pr), &[&h]),
+            &mut |_| Ok(()),
+        )
+        .unwrap();
         assert!(
             matches!(&again, ProgramOutcome::Conflict { reason } if reason.contains("src/lib.rs")),
             "第 {k} 個砍掉重來：{again:?}"
         );
         let text = std::fs::read_to_string(s.ai(1).join("src/lib.rs")).unwrap();
         assert!(text.contains("<<<<<<< "), "第 {k} 個砍掉重來：{text}");
-        assert_eq!(read_ref(&s.control(1), REF_MERGING).unwrap().as_deref(), Some(m.as_str()));
-        assert_eq!(read_ref(&s.control(1), REF_AI_HEAD).unwrap().as_deref(), Some(h.as_str()));
+        assert_eq!(
+            read_ref(&s.control(1), REF_MERGING).unwrap().as_deref(),
+            Some(m.as_str())
+        );
+        assert_eq!(
+            read_ref(&s.control(1), REF_AI_HEAD).unwrap().as_deref(),
+            Some(h.as_str())
+        );
         assert!(k < 20, "停不下來");
     }
-    assert!(count >= 2, "衝突那條至少經過看 PR、放進 AI 那份兩個小步驟：{count}");
+    assert!(
+        count >= 2,
+        "衝突那條至少經過看 PR、放進 AI 那份兩個小步驟：{count}"
+    );
 }

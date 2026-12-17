@@ -109,8 +109,8 @@ fn valid_examples_list_every_step_in_order_and_exit_0() {
         if name == "code-change.toml" {
             // 格式 5 的 on_conflict 印在合併那格。
             assert!(
-                out.lines()
-                    .any(|l| l.contains(" merge ") && l.contains("跟主分支衝突 → 退回 implement，最多 2 次")),
+                out.lines().any(|l| l.contains(" merge ")
+                    && l.contains("跟主分支衝突 → 退回 implement，最多 2 次")),
                 "{out}"
             );
         }

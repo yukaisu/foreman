@@ -40,7 +40,14 @@ impl Merged {
 /// 在控制程式那份算 `ours` 與 `theirs` 合起來的樣子（兩個提交都要在裡面）。
 pub fn merge_tree(control: &Path, ours: &str, theirs: &str) -> Result<Merged, String> {
     let out = Git::local(control)
-        .args(["merge-tree", "--write-tree", "-z", "--name-only", ours, theirs])
+        .args([
+            "merge-tree",
+            "--write-tree",
+            "-z",
+            "--name-only",
+            ours,
+            theirs,
+        ])
         .output()?;
     match out.code {
         0 | 1 => parse(&out.stdout, out.code == 0),

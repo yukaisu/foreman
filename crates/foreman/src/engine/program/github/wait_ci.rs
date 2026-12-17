@@ -64,7 +64,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             head: head.to_string(),
             state: state.to_string(),
             updated_at: None,
-            carried: None,
+            carried: false,
             ..pr.clone()
         };
         match v["state"].as_str() {

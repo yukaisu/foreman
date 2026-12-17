@@ -86,6 +86,8 @@ pub(crate) struct Ctx<'a> {
     pub deadline: i64,
 }
 
+// 「沒做完」的結果比 clippy 的門檻大一點（PR 那一列帶了好幾個字串）：每格只在開頭查一次，不在熱路徑上，不另外包一層。
+#[allow(clippy::result_large_err)]
 pub(crate) fn need(order: &ProgramOrder) -> Result<Ctx<'_>, ProgramOutcome> {
     let ws = order.workspace.as_ref().ok_or_else(|| {
         broken(format!(

@@ -124,7 +124,10 @@ fn a_step_after_merge_cannot_send_conflicts_back_past_it() {
         [[step]]\nid = \"merge-again\"\nkind = \"program\"\naction = \"merge\"\n\
         on_conflict = { back_to = \"implement\", max = 1 }\n";
     let problems = parse(text).unwrap_err();
-    let codes: Vec<_> = problems.iter().map(|p| (p.code, p.field.as_str())).collect();
+    let codes: Vec<_> = problems
+        .iter()
+        .map(|p| (p.code, p.field.as_str()))
+        .collect();
     assert_eq!(
         codes,
         [(ProblemCode::BackPastOneWay, "on_conflict.back_to")],
@@ -139,23 +142,33 @@ fn a_conflict_goes_back_to_implement_and_counts_apart_from_failures() {
     let (job, notes, _) = send(&t, &job, conflicted(&job, "衝突的檔：a.rs"));
     assert_eq!(step_of(&job), IMPLEMENT, "{:?}", job.status);
     assert_eq!(job.conflicts, BTreeMap::from([(MERGE, 1)]));
-    assert!(job.backs.is_empty(), "衝突不吃不過的退回次數：{:?}", job.backs);
+    assert!(
+        job.backs.is_empty(),
+        "衝突不吃不過的退回次數：{:?}",
+        job.backs
+    );
     assert!(
         notes.iter().any(|n| matches!(n, Note::WentBack { step: MERGE, to: IMPLEMENT, nth: 1, max: 2, reason } if reason.contains("a.rs"))),
         "{notes:?}"
     );
     assert!(
-        job.feedback.iter().any(|f| f.from == MERGE && f.reason.contains("a.rs") && !f.by_you),
+        job.feedback
+            .iter()
+            .any(|f| f.from == MERGE && f.reason.contains("a.rs") && !f.by_you),
         "原因給實作那格看：{:?}",
         job.feedback
     );
 
     // 合併那格不過（你按完又多了改動）照 on_fail 退等 CI，記在 backs，衝突次數不動。
     let job = drive_to(&t, job, MERGE);
-    let (job, _, _) = send(&t, &job, Event::Failed {
-        run: run_of(&job),
-        reason: "多了一版".to_string(),
-    });
+    let (job, _, _) = send(
+        &t,
+        &job,
+        Event::Failed {
+            run: run_of(&job),
+            reason: "多了一版".to_string(),
+        },
+    );
     assert_eq!(step_of(&job), WAIT_CI);
     assert_eq!(job.backs, BTreeMap::from([(MERGE, 1)]));
     assert_eq!(job.conflicts, BTreeMap::from([(MERGE, 1)]));
@@ -181,15 +194,27 @@ fn the_third_conflict_stops_like_broken_and_retry_reruns_merge_with_a_fresh_coun
     else {
         panic!("第 3 次衝突要照沒做完停在合併那格：{:?}", job.status);
     };
-    assert!(reason.contains("AI 解了 2 次") && reason.contains("a.rs"), "{reason}");
-    assert!(effects.contains(&Effect::Stop { step: MERGE, run }), "{effects:?}");
+    assert!(
+        reason.contains("AI 解了 2 次") && reason.contains("a.rs"),
+        "{reason}"
+    );
+    assert!(
+        effects.contains(&Effect::Stop { step: MERGE, run }),
+        "{effects:?}"
+    );
 
     // 按重試：重跑合併那格（不是被 on_fail 送去等 CI），這一格的衝突次數歸零。
     let (job, notes, _) = send(&t, &job, Event::Retry { run: run_of(&job) });
     assert_eq!(step_of(&job), MERGE, "{:?}", job.status);
     assert!(matches!(job.status, Status::Running { .. }));
     assert!(job.conflicts.is_empty(), "{:?}", job.conflicts);
-    assert!(notes.iter().any(|n| matches!(n, Note::Retried { step: MERGE, to: MERGE })));
+    assert!(notes.iter().any(|n| matches!(
+        n,
+        Note::Retried {
+            step: MERGE,
+            to: MERGE
+        }
+    )));
     // 還衝突就再交給 AI。
     let (job, _, _) = send(&t, &job, conflicted(&job, "衝突的檔：a.rs"));
     assert_eq!(step_of(&job), IMPLEMENT);
@@ -237,11 +262,17 @@ fn a_conflict_is_only_taken_from_the_running_step_with_its_run() {
         run: run_of(&job) + 1,
         reason: "x".to_string(),
     };
-    assert!(matches!(decide(&t, &job, &stale), Err(Refusal::StaleRun { .. })));
+    assert!(matches!(
+        decide(&t, &job, &stale),
+        Err(Refusal::StaleRun { .. })
+    ));
     // 停在關卡等你時送衝突：現在不收。
     let gate = drive_to(&t, started(&t), WAIT_CI);
     let (gate, _, _) = send(&t, &gate, passed(run_of(&gate)));
-    assert!(matches!(gate.status, Status::WaitingYou { why: Why::Gate, .. }));
+    assert!(matches!(
+        gate.status,
+        Status::WaitingYou { why: Why::Gate, .. }
+    ));
     assert_eq!(
         decide(&t, &gate, &conflicted(&gate, "x")).unwrap_err(),
         Refusal::NotNow
@@ -256,10 +287,14 @@ fn rejecting_at_a_gate_before_merge_keeps_the_merge_conflict_count() {
     let (job, _, _) = send(&t, &job, conflicted(&job, "x"));
     let job = drive_to(&t, job, WAIT_CI);
     let (job, _, _) = send(&t, &job, passed(run_of(&job)));
-    let (job, _, _) = send(&t, &job, Event::Reject {
-        run: run_of(&job),
-        note: "再改".to_string(),
-    });
+    let (job, _, _) = send(
+        &t,
+        &job,
+        Event::Reject {
+            run: run_of(&job),
+            note: "再改".to_string(),
+        },
+    );
     assert_eq!(step_of(&job), IMPLEMENT);
     assert_eq!(job.conflicts, BTreeMap::from([(MERGE, 1)]));
 }

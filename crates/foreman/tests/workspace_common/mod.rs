@@ -299,7 +299,10 @@ impl Site {
             }
         }
         sh_git(&tmp, &["add", "-A"]);
-        sh_git(&tmp, &["commit", "-q", "-m", &format!("別件先合進主分支 {tag}")]);
+        sh_git(
+            &tmp,
+            &["commit", "-q", "-m", &format!("別件先合進主分支 {tag}")],
+        );
         sh_git(&tmp, &["push", "-q", "origin", "main"]);
         sh_git(&tmp, &["rev-parse", "HEAD"]).trim().to_string()
     }

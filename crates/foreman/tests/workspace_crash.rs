@@ -266,12 +266,23 @@ fn cleanup_crashed_between_any_two_steps_ends_the_same() {
     }
 }
 
+/// 衝突解好取回之後的樣子。
+#[derive(Debug)]
+struct Resolved {
+    /// 工作分支那一顆的上一個提交們。
+    parents: Vec<String>,
+    /// 你同意的那一版、主分支那個提交。
+    h: String,
+    m: String,
+    /// `refs/foreman/merging` 還在不在。
+    merging: bool,
+    /// 工作分支上 `src/lib.rs` 的內容。
+    text: String,
+}
+
 /// 合併那格交回衝突、AI 把衝突解好之後的取回：第 `crash` 個 mark 砍一次（`None` 不砍）再重來。
 /// 回經過幾個 mark、砍到了沒、（工作分支那一顆的上一個提交們, 你同意的那一版, 主分支那個, merging 還在不在, 內容）。
-fn resolved_collect(
-    s: &Site,
-    crash: Option<usize>,
-) -> (usize, bool, (Vec<String>, String, String, bool, String)) {
+fn resolved_collect(s: &Site, crash: Option<usize>) -> (usize, bool, Resolved) {
     use foreman::engine::program::message::ProgramOutcome;
     use foreman::workspace::REF_MERGING;
     let h = s.coded(1, "pub fn a() { 1; }\n");
@@ -287,7 +298,11 @@ fn resolved_collect(
         let seen = Cell::new(0);
         let r = act_with(&s.order(1, run, "collect-changes"), &mut |_| {
             seen.set(seen.get() + 1);
-            if seen.get() == k { Err("被砍了".to_string()) } else { Ok(()) }
+            if seen.get() == k {
+                Err("被砍了".to_string())
+            } else {
+                Ok(())
+            }
         });
         if seen.get() >= k {
             assert!(r.is_err(), "第 {k} 個 mark 回錯卻沒停：{r:?}");
@@ -311,22 +326,55 @@ fn resolved_collect(
         .collect();
     let merging = read_ref(&control, REF_MERGING).unwrap().is_some();
     let text = sh_git(&control, &["show", "HEAD:src/lib.rs"]);
-    (seen.get(), hit, (parents, h, m, merging, text))
+    (
+        seen.get(),
+        hit,
+        Resolved {
+            parents,
+            h,
+            m,
+            merging,
+            text,
+        },
+    )
 }
 
 #[test]
 fn collecting_a_resolved_conflict_crashed_anywhere_makes_one_commit_with_both_parents() {
-    let (count, _, (parents, h, m, merging, text)) = resolved_collect(&site("wsc-merging-clean"), None);
+    let (
+        count,
+        _,
+        Resolved {
+            parents,
+            h,
+            m,
+            merging,
+            text,
+        },
+    ) = resolved_collect(&site("wsc-merging-clean"), None);
     assert_eq!(parents, [h, m]);
     assert!(!merging, "存好、推進之後刪掉 merging");
     assert_eq!(text, "pub fn a() { 10; }\n");
     let mut runs = 0;
     for k in 1..=count {
-        let (_, hit, (parents, h, m, merging, text)) =
-            resolved_collect(&site(&format!("wsc-merging-{k}")), Some(k));
+        let (
+            _,
+            hit,
+            Resolved {
+                parents,
+                h,
+                m,
+                merging,
+                text,
+            },
+        ) = resolved_collect(&site(&format!("wsc-merging-{k}")), Some(k));
         assert!(hit, "第 {k} 個沒砍到");
         runs += 1;
-        assert_eq!(parents, [h, m], "第 {k} 個之後砍掉重來：上一個提交們不對（多做了一個或少帶主分支）");
+        assert_eq!(
+            parents,
+            [h, m],
+            "第 {k} 個之後砍掉重來：上一個提交們不對（多做了一個或少帶主分支）"
+        );
         assert!(!merging, "第 {k} 個之後砍掉重來：merging 沒刪");
         assert_eq!(text, "pub fn a() { 10; }\n");
     }

@@ -523,7 +523,7 @@ impl Reader {
                     head: r.get(2)?,
                     state: r.get(3)?,
                     updated_at: Some(r.get(4)?),
-                    carried: None,
+                    carried: false,
                 })
             })
             .optional()?)
