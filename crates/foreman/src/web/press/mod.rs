@@ -11,6 +11,7 @@
 //! 刻意不處理：寫入失敗不重送（格式寫「不自動重送」），直接回畫面。
 
 pub mod dedupe;
+pub mod held;
 pub mod reply;
 pub mod table;
 
@@ -19,7 +20,7 @@ use crate::cmd_table::say;
 use crate::store::read::Reader;
 use crate::store::writer::Handle;
 use crate::store::{
-    Act, Actor, Applied, Check, Grasp, JobId, Millis, Move, MoveAct, Read, RiskAct, Shelf,
+    Act, Actor, Check, Grasp, HeldDone, HeldWrite, JobId, Millis, Move, MoveAct, Read, RiskAct,
     StoreError, Words,
 };
 use crate::web::data;
@@ -152,44 +153,82 @@ fn press(
     let check = checked(row, &seen, &all["check"]).ok_or_else(|| reply::stale(Some(current)))?;
     let actor = Actor::Web { seen: version };
     let input = &all["input"];
-    let written: Result<Applied, StoreError> = match go {
-        Go::Approve { run } => h.apply(act(job, Event::Approve { run }, actor, check)),
+    let ver = |a: crate::store::Applied| a.version;
+    let kept = |d: HeldDone| match d {
+        HeldDone::Kept { version } => version,
+        // 按下、復原只回 Kept；其他種類到不了這裡，照現在的版本號回。
+        _ => current,
+    };
+    let written: Result<i64, StoreError> = match go {
+        Go::Approve { run } => h
+            .apply(act(job, Event::Approve { run }, actor, check))
+            .map(ver),
         Go::Reject { run, field } => {
             let note = words(input, field, "先寫一句再送")?;
             let event = Event::Reject {
                 run,
                 note: note.as_str().to_string(),
             };
-            h.apply(act(job, event, actor, check))
+            h.apply(act(job, event, actor, check)).map(ver)
         }
-        Go::Retry { run } => h.apply(act(job, Event::Retry { run }, actor, check)),
+        Go::Retry { run } => h
+            .apply(act(job, Event::Retry { run }, actor, check))
+            .map(ver),
         Go::GiveFact { run, fact, ty } => {
             let value = fact_value(&input["value"], ty)?;
             h.apply(act(job, Event::GiveFact { run, fact, value }, actor, check))
+                .map(ver)
         }
-        Go::To(shelf) => h.move_job(moved(job, Move::To(shelf), actor, None)),
-        Go::Start => h.move_job(moved(job, Move::Start, actor, None)),
-        Go::ThisWeekGrasp => {
+        Go::To(shelf) => h
+            .move_job(moved(job, Move::To(shelf), actor, None))
+            .map(ver),
+        Go::Start => h.move_job(moved(job, Move::Start, actor, None)).map(ver),
+        Go::ToGrasp(shelf) => {
             let grasp = grasp(input)?;
-            h.move_job(moved(job, Move::To(Shelf::ThisWeek), actor, Some(grasp)))
+            h.move_job(moved(job, Move::To(shelf), actor, Some(grasp)))
+                .map(ver)
         }
         Go::Drop { grasp: with } => {
             let reason = words(input, "reason", "先寫一句原因再送")?;
             let grasp = if with { Some(grasp(input)?) } else { None };
             h.move_job(moved(job, Move::Drop { reason }, actor, grasp))
+                .map(ver)
         }
+        Go::Hold => {
+            let Some(into) = input["into"].as_i64() else {
+                return Err(reply::refused("failed", "沒選要併進哪一件"));
+            };
+            grasp(input)?;
+            h.held(HeldWrite::Hold {
+                job,
+                seen: version,
+                slot: held::merge_slot(job),
+                press: all.to_string(),
+                now,
+                due_at: now + held::WAIT_MS,
+                into: Some(into),
+            })
+            .map(kept)
+        }
+        Go::Unhold => h
+            .held(HeldWrite::Undo {
+                job,
+                slot: held::merge_slot(job),
+                now,
+            })
+            .map(kept),
         Go::Risk => {
             let Some(raise) = input["on"].as_bool() else {
                 return Err(reply::refused("failed", "送出的內容沒寫要勾還是取消勾"));
             };
-            h.set_risk(RiskAct { job, raise, actor })
+            h.set_risk(RiskAct { job, raise, actor }).map(ver)
         }
         // 畫面會出現它，表示控制程式那一刻已經在請 AI 收、收掉自動重派；按了只回現在的樣子。
         Go::Restart => return back(&reader, job, current, now, gate),
         Go::NotWired(raw) => return Err(reply::refused("failed", raw)),
     };
-    let applied = written.map_err(|e| reply::of_store(&e))?;
-    back(&reader, job, applied.version, now, gate)
+    let version = written.map_err(|e| reply::of_store(&e))?;
+    back(&reader, job, version, now, gate)
 }
 
 /// 成功：讀回這件現在的樣子。寫成功了、讀回失敗時照樣算成功（`job` 是 null，畫面重抓整包）。

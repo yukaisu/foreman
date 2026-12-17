@@ -11,6 +11,11 @@
 //! 每種交界從第 1 次砍到乾淨跑一次經過的最後一次。每一輪都查：三件都做完、流水帳每把鑰匙剛好一行、
 //! 要做的事全部標做完。拿掉 `program/mod.rs` 的「先查」那一行，第 2 種交界會紅。
 //!
+//! 另一支 `held_crash`：網頁上按了〔併進〕、先等 10 秒的那一筆（`held`）。三種砍法：按下後、到時前整支砍掉；
+//! 到時、送出前砍（`Store::held` 被叫、還沒寫）；送出寫進去、巡查還沒收到結果時砍。每種都重開、時鐘跳過 10 秒，
+//! 查那件剛好被併進一次（歷史裡放棄那筆只有一筆）、那筆標 sent。把 `store/apply.rs` 的 `held` 裡送出與標 sent
+//! 拆成兩筆交易，第三種會紅（送出了、沒標，重開後再送一次被拒，標成 refused）。
+//!
 //! 保護不到：真的強制砍（`run_kill.rs` 真的 `kill -9`）；流水帳寫到一半的那一行在 `ledger_tail.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -43,6 +48,7 @@ fn describe(p: Point) -> &'static str {
         | Point::AfterUpgrade => {
             unreachable!("開子工作的交界在 engine_children")
         }
+        Point::BeforeFire | Point::AfterFire => unreachable!("等 10 秒的交界在 held_crash"),
     }
 }
 
@@ -162,4 +168,95 @@ fn crash_at_every_boundary_and_resume() {
         counts[0], counts[1], counts[2]
     );
     println!("  每一輪：3 件工作都走到做完；流水帳 9 行、9 把鑰匙各一行；要做的事全部標做完");
+}
+
+/// 按下〔併進〕記一筆、砍掉（`at_point` 有值時先巡到那個交界才砍），重開巡到送出，查剛好一次。
+fn held_scenario(name: &str, at_point: Option<(Point, usize)>) -> Result<(), String> {
+    use foreman::store::{HeldWrite, Read};
+    let db = temp_dir(name).join("foreman.db");
+    let writer = Writer::open(&db, ticking_clock()).unwrap();
+    let h = writer.handle();
+    let job = h.open_job(store_common::new_job("要併掉的")).unwrap();
+    let into = h.open_job(store_common::new_job("留下的")).unwrap();
+    let press = serde_json::json!({
+        "button": "B31", "action": "job_merge_into", "job": job, "version": 1, "check": null,
+        "input": {"into": into, "know": "some", "depth": "gist"},
+    });
+    let due = at(5);
+    h.held(HeldWrite::Hold {
+        job,
+        seen: 1,
+        slot: format!("merge:{job}"),
+        press: press.to_string(),
+        now: at(0),
+        due_at: due,
+        into: Some(into),
+    })
+    .map_err(|e| e.to_string())?;
+    if let Some(p) = at_point {
+        let crash = Crash::armed(Some(p));
+        let mut e = engine(&db, &writer, &crash);
+        let mut round = 0;
+        while !crash.borrow().dead && round < 20 {
+            let _ = e.tick(at(round));
+            round += 1;
+        }
+        if !crash.borrow().dead {
+            return Err("沒砍到".to_string());
+        }
+    }
+    // 程式死了（或按下之後就被砍）：丟掉一切，只留檔，重開跳過 10 秒再巡幾輪。
+    drop(writer);
+    let writer = Writer::open(&db, ticking_clock()).unwrap();
+    let alive = Crash::armed(None);
+    let mut e = engine(&db, &writer, &alive);
+    for round in 20..25 {
+        e.tick(at(round)).map_err(|e| e.to_string())?;
+    }
+    let r = Reader::open(&db).unwrap();
+    let Some(Read::Ok(row)) = r.job(job).unwrap() else {
+        return Err("那件讀不出來".to_string());
+    };
+    if row.row.merged_into != Some(into) {
+        return Err(format!("沒併進：{:?}", row.row.merged_into));
+    }
+    let drops = r
+        .history(job)
+        .unwrap()
+        .iter()
+        .filter(|h| matches!(h.note, foreman_core::decide::Note::Dropped { .. }))
+        .count();
+    if drops != 1 {
+        return Err(format!("放棄那筆有 {drops} 筆"));
+    }
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let ended: String = conn
+        .query_row("SELECT ended FROM held", [], |r| r.get(0))
+        .unwrap();
+    if ended != "sent" {
+        return Err(format!("那筆標成 {ended}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn held_crash() {
+    let cases: [(&str, Option<(Point, usize)>); 3] = [
+        ("按下後、到時前整支砍掉", None),
+        ("到時、送出前砍", Some((Point::BeforeFire, 1))),
+        (
+            "送出寫進去、巡查還沒收到結果時砍",
+            Some((Point::AfterFire, 1)),
+        ),
+    ];
+    let failures: Vec<String> = cases
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (what, p))| {
+            held_scenario(&format!("held-crash-{i}"), *p)
+                .err()
+                .map(|why| format!("{what}：{why}"))
+        })
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

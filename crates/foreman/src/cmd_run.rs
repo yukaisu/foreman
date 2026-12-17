@@ -1037,6 +1037,7 @@ pub fn line(round: u64, r: &Report, seen: &mut Seen) -> Option<String> {
         (r.pushed as usize, "推往下走", "件"),
         (r.held.len(), "停下等你", "件"),
         (r.timed_out.len(), "做太久", "件"),
+        (r.fired.len(), "到時送出", "筆"),
     ];
     let hand = r
         .hand
@@ -1073,6 +1074,9 @@ pub fn line(round: u64, r: &Report, seen: &mut Seen) -> Option<String> {
                 ids.len(),
                 ids.join("、")
             ));
+        }
+        for f in &r.fired {
+            text.push_str(&format!("\n  {f}"));
         }
         for e in &new_errors {
             text.push_str(&format!("\n  錯：{e}"));

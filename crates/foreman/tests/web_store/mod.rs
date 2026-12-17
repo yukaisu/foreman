@@ -860,6 +860,16 @@ impl World {
         );
         self.mv(id, Move::To(Shelf::ThisWeek));
         self.open("undecided", "推薦書單每天換", FLOW, false);
+        // 新工作按了〔併進…〕、還在等 10 秒（還能按〔復原〕）。
+        let into = self.ids["finished"];
+        let id = self.open("merge_held", "書單頁加上分享鈕", FLOW, false);
+        let press = json!({"format": 4, "button": "B31", "action": "job_merge_into", "job": id, "version": 1,
+            "check": null, "input": {"into": into, "know": "some", "depth": "gist"}});
+        self.put(
+            "held",
+            json!({"job_id": id, "slot": format!("merge:{id}"), "press": press.to_string(),
+            "at": NOW - 4_000, "due_at": NOW + 6_000}),
+        );
         let id = self.open("later", "作者頁加上得獎紀錄", FLOW, false);
         self.mv(id, Move::To(Shelf::Later));
         let id = self.open("paused", "換掉舊的寄信服務", FLOW, true);

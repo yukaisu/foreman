@@ -12,7 +12,8 @@
 
 use crate::store::risk;
 use crate::store::snap::Side;
-use crate::store::{Read, Readable, Shelf, StoreError, You};
+use crate::store::{Millis, Read, Readable, Shelf, StoreError, You};
+use crate::web::press::held;
 use foreman_core::decide::Status;
 use foreman_core::needs_you::{Can, Waiting, YouKind};
 use foreman_core::place::Place;
@@ -27,6 +28,8 @@ pub struct Seen<'a> {
     pub state: Option<&'static str>,
     /// 畫面看得到的等你（`you` 那欄有值時）。
     pub you: Option<&'a You>,
+    /// 現在幾點（〔復原〕看在等的那筆到時了沒）。
+    pub now: Millis,
 }
 
 impl<'a> Seen<'a> {
@@ -89,6 +92,16 @@ impl<'a> Seen<'a> {
     /// 現在的執行編號。
     fn run(&self) -> Option<u64> {
         self.ok().and_then(|r| r.row.job.status.run())
+    }
+
+    /// 這件還沒結束的〔併進〕那筆的到時時間；沒有是 `None`。
+    fn merge_due(&self) -> Option<Millis> {
+        let slot = held::merge_slot(self.ok()?.row.id);
+        self.side
+            .held
+            .iter()
+            .find(|h| h.slot == slot)
+            .map(|h| h.due_at)
     }
 
     /// 這件現在給網頁看的那份文字的指紋；沒有是 `null`。
@@ -157,13 +170,17 @@ pub enum Go {
         ty: FactType,
     },
     To(Shelf),
+    /// 移去處，一起存懂多少、要懂到多深（新工作那排的〔本週做〕〔以後〕）。
+    ToGrasp(Shelf),
+    /// 先等 10 秒（`held.rs`）：新工作那排的〔併進〕。
+    Hold,
+    /// 收回在等的那筆：〔併進〕旁的〔復原〕。
+    Unhold,
     Start,
     /// 放棄；`grasp` 為真時一起存懂多少、要懂到多深（新工作那排）。
     Drop {
         grasp: bool,
     },
-    /// 移到本週，一起存懂多少、要懂到多深（新工作那排的〔本週做〕）。
-    ThisWeekGrasp,
     Risk,
     /// 〔重新開始〕：不寫，回這件現在的樣子。
     Restart,
@@ -415,7 +432,7 @@ pub static ROWS: &[Row] = &[
         bumps: true,
         only_if_can: false,
         shows: undecided,
-        judge: |_| Ok(Go::ThisWeekGrasp),
+        judge: |_| Ok(Go::ToGrasp(Shelf::ThisWeek)),
     },
     Row {
         button: "B31",
@@ -426,7 +443,7 @@ pub static ROWS: &[Row] = &[
         bumps: true,
         only_if_can: false,
         shows: undecided,
-        judge: |_| Ok(Go::NotWired("〔以後〕還沒接上")),
+        judge: |_| Ok(Go::ToGrasp(Shelf::Later)),
     },
     Row {
         button: "B31",
@@ -434,10 +451,11 @@ pub static ROWS: &[Row] = &[
         check: CheckOf::None,
         check_fields: NONE,
         input: &["into", "know", "depth"],
-        bumps: true,
+        // 按下先等 10 秒，真的送出那刻才加一（`held.rs`）。
+        bumps: false,
         only_if_can: false,
         shows: undecided,
-        judge: |_| Ok(Go::NotWired("〔併進〕還沒接上")),
+        judge: |_| Ok(Go::Hold),
     },
     Row {
         button: "B31",
@@ -558,6 +576,21 @@ pub static ROWS: &[Row] = &[
         judge: |s| match s.run() {
             Some(run) => Ok(Go::Approve { run }),
             None => Err(Why::NotNow),
+        },
+    },
+    Row {
+        button: "B66",
+        action: "job_merge_undo",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: NONE,
+        bumps: false,
+        only_if_can: false,
+        // 只在有〔併進〕在等時畫；到時了（巡查最多晚一秒送出）回 not_now。
+        shows: |s| undecided(s) && s.merge_due().is_some(),
+        judge: |s| match s.merge_due() {
+            Some(due) if due > s.now => Ok(Go::Unhold),
+            _ => Err(Why::NotNow),
         },
     },
     Row {

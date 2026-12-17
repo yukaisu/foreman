@@ -5,6 +5,7 @@ use super::sort;
 use crate::store::read::ai_of;
 use crate::store::snap::{Head, Side};
 use crate::store::{AiNow, JobId, Millis, Read, Readable, Unreadable, You};
+use crate::web::press::held;
 use crate::web::press::table::{self, Seen};
 use crate::worker::gate::Blocked;
 use foreman_core::decide::{Status, Why};
@@ -169,8 +170,8 @@ pub fn one(
             "children_plan": null,
             "children_merge": null,
         },
-        // 有在等的就要配〔復原〕（B74）；那顆跟讀這張表都歸接題目按鈕的那條線。
-        "held": [],
+        // 按了先等 10 秒的選擇（`web/press/held.rs`）；畫面照它畫倒數與〔復原〕。
+        "held": held::listed(&side.held),
         "intended": extra.said("intended"),
         "delivered": extra.said("delivered"),
         "dropped_reason": s.dropped_reason,
@@ -211,6 +212,7 @@ pub fn seen<'a>(read: &'a Read, side: &'a Side, now: Millis) -> Seen<'a> {
                 side,
                 state: v.state,
                 you: v.you,
+                now,
             }
         }
         Read::Unreadable(_) => Seen {
@@ -218,6 +220,7 @@ pub fn seen<'a>(read: &'a Read, side: &'a Side, now: Millis) -> Seen<'a> {
             side,
             state: Some("failed"),
             you: None,
+            now,
         },
     }
 }
@@ -300,6 +303,7 @@ fn readable(
         side,
         state,
         you,
+        now,
     });
     buttons["B10"] = json!({"can": true});
     Live {

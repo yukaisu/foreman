@@ -231,6 +231,7 @@ fn each_situation_lands_where_it_should() {
         ("finished", "this_week", "finished", "-", "-"),
         ("not_started", "this_week", "not_started", "-", "-"),
         ("undecided", "undecided", "-", "-", "-"),
+        ("merge_held", "undecided", "-", "-", "-"),
         ("later", "later", "-", "-", "-"),
         ("paused", "paused", "-", "-", "-"),
         ("merged", "dropped", "-", "-", "-"),

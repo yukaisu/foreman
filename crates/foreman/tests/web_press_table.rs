@@ -24,10 +24,10 @@ use std::path::{Path, PathBuf};
 use store_common::{NOW, clock};
 use web_store::World;
 
-/// 這條接上的按鈕（D 節標 8 的，加 B70、B76）。
+/// 接上的按鈕（D 節標 8 的，加 B70、B76；標 10 的 B66）。
 const MINE: &[&str] = &[
     "B14", "B17", "B18", "B21", "B22", "B23", "B24", "B26", "B31", "B33", "B34", "B38", "B39",
-    "B57", "B58", "B59", "B60", "B63", "B70", "B76",
+    "B57", "B58", "B59", "B60", "B63", "B66", "B70", "B76",
 ];
 
 /// 每件一定要能按的（件名 → 按鈕）。
@@ -46,6 +46,7 @@ const MUST: &[(&str, &[&str])] = &[
     ("later", &["B39"]),
     ("paused", &["B38"]),
     ("undecided", &["B31"]),
+    ("merge_held", &["B31", "B66"]),
     ("ai_gone", &["B34"]),
     ("no_reject_to", &["B57"]),
     ("gate_unknown", &["B23"]),
@@ -130,11 +131,6 @@ fn press_on(db: &Path, all: &Value) -> (Value, i64, String) {
     (reply, version, last)
 }
 
-/// 〔以後〕〔併進〕：跟〔本週做〕同一顆，但這一關還沒接上。
-fn not_wired(row: &table::Row) -> bool {
-    matches!(row.action, "place_later" | "job_merge_into")
-}
-
 /// 比對值每個欄位各改一個字（一次只改一欄）：字串後面多一個字、數字加一、null 換成一串字。
 fn one_off(check: &Value) -> Vec<Value> {
     let obj = check.as_object().unwrap();
@@ -168,6 +164,27 @@ fn written(db: &Path, row: &table::Row, all: &Value, what: &str) {
             all["check"]["head"].as_str(),
             "{what} 要記下按下時那一版"
         );
+    }
+    // 〔併進〕先等 10 秒：記一筆在等的，懂多少等真的送出那刻才存（`store_held` 驗）。
+    if row.action == "job_merge_into" {
+        let n: i64 = c
+            .query_row(
+                "SELECT count(*) FROM held WHERE job_id = ?1 AND slot = ?2 AND ended IS NULL",
+                rusqlite::params![id, format!("merge:{id}")],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1, "{what} 要記一筆在等的");
+        return;
+    }
+    if row.action == "job_merge_undo" {
+        let ended: String = c
+            .query_row("SELECT ended FROM held WHERE job_id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(ended, "undone", "{what} 在等的那筆要收成 undone");
+        return;
     }
     if row.button == "B31" {
         let got: (Option<String>, Option<String>) = c
@@ -213,7 +230,7 @@ fn every_listed_button_does_what_it_shows() {
             let all = body(row, job, &check, into);
             let db = copy(&w, &format!("each-{id}-{}-{}", row.button, row.action));
             // 帶的比對值差一個字：一律畫面過期、什麼都不寫（網頁這層真的把比對值交給寫入那一筆）。
-            if b["can"] == true && !not_wired(row) && check.is_object() {
+            if b["can"] == true && check.is_object() {
                 for odd_check in one_off(&check) {
                     let odd = body(row, job, &odd_check, into);
                     // 被擋的不寫，所有帶錯的共用一份複本（下面查版本號沒動）。
@@ -227,7 +244,7 @@ fn every_listed_button_does_what_it_shows() {
                 stale_probed.insert(row.button);
             }
             let (reply, after, last) = press_on(&db, &all);
-            if b["can"] == true && !not_wired(row) {
+            if b["can"] == true {
                 assert_eq!(reply["ok"], true, "{what} 畫成能按，按了沒成功：{reply}");
                 let want = if row.bumps { version + 1 } else { version };
                 assert_eq!(after, want, "{what} 成功後的版本號");
@@ -240,13 +257,6 @@ fn every_listed_button_does_what_it_shows() {
                 }
                 written(&db, row, &all, &what);
                 pressed_ok.insert(row.button);
-            } else if b["can"] == true {
-                assert_eq!(reply["reason"], "failed", "{what}：{reply}");
-                assert!(
-                    reply["raw"].as_str().unwrap().contains("還沒接上"),
-                    "{what}：{reply}"
-                );
-                assert_eq!(after, version, "{what} 沒接上的不能寫");
             } else {
                 let why = b["why"].as_str().unwrap();
                 let want = if why == "not_wired" { "failed" } else { why };
@@ -315,9 +325,10 @@ fn press_reply_carries_the_same_blocked_as_the_home() {
             continue;
         }
         let id = job["id"].as_i64().unwrap();
-        let Some(row) = table::ROWS.iter().find(|r| {
-            MINE.contains(&r.button) && !not_wired(r) && job["buttons"][r.button]["can"] == true
-        }) else {
+        let Some(row) = table::ROWS
+            .iter()
+            .find(|r| MINE.contains(&r.button) && job["buttons"][r.button]["can"] == true)
+        else {
             continue;
         };
         let check = job["buttons"][row.button]
