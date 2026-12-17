@@ -132,8 +132,9 @@ fn image(path: &Path) -> Result<Got, Miss> {
         .map_err(|e| unread(path, &e))
 }
 
-/// 檔名放進網址：英文字母、數字與 `-_.~` 以外的位元組都寫成 `%XX`。
-fn encode(name: &str) -> String {
+/// 檔名放進網址：英文字母、數字與 `-_.~` 以外的位元組都寫成 `%XX`（`&`、`#`、中文都編）。
+/// 產出的圖與示意圖的網址都用這支，兩邊才編得一樣。
+pub(crate) fn encode(name: &str) -> String {
     name.bytes().fold(String::new(), |mut s, b| {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
             s.push(char::from(b));

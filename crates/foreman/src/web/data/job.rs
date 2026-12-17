@@ -1,0 +1,376 @@
+//! 一件工作 → 整包 `jobs` 裡的一筆。欄位照格式說明「一件工作」那張表。
+
+use super::extra::Extra;
+use super::sort;
+use crate::store::read::ai_of;
+use crate::store::snap::{Head, Side};
+use crate::store::{JobId, Millis, Read, Readable, Unreadable};
+use foreman_core::decide::{Status, Why};
+use foreman_core::needs_you::{Waiting, YouNeed, touches_ui};
+use foreman_core::place::Place;
+use foreman_core::table::Body;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+pub fn id_of(read: &Read) -> JobId {
+    match read {
+        Read::Ok(r) => r.row.id,
+        Read::Unreadable(u) => u.id,
+    }
+}
+
+/// 這幾件提到的別件工作（誰開的、併進哪件、在等哪幾件）：它們的標題要另外查。
+pub fn mentioned(reads: &[Read]) -> Vec<JobId> {
+    let mut ids = Vec::new();
+    for read in reads {
+        match read {
+            Read::Ok(r) => {
+                ids.extend(r.row.parent.map(|(id, _)| id));
+                ids.extend(r.row.merged_into);
+                ids.extend(&r.row.waits);
+            }
+            Read::Unreadable(u) => ids.extend([u.parent_job, u.merged_into].into_iter().flatten()),
+        }
+    }
+    ids
+}
+
+/// 讀不讀得出來都有的那幾欄（直接存在 `jobs` 表上）。
+struct Stored<'a> {
+    id: JobId,
+    version: i64,
+    title: &'a str,
+    project: &'a str,
+    stream: &'a Option<String>,
+    moved_from: &'a Option<String>,
+    parent: Option<JobId>,
+    created_at: Millis,
+    place: &'a str,
+    place_since: Millis,
+    dropped_reason: &'a Option<String>,
+    merged_into: Option<JobId>,
+}
+
+impl<'a> Stored<'a> {
+    fn new(read: &'a Read) -> Stored<'a> {
+        match read {
+            Read::Ok(r) => {
+                let r = &r.row;
+                Stored {
+                    id: r.id,
+                    version: r.version,
+                    title: &r.title,
+                    project: &r.project,
+                    stream: &r.stream,
+                    moved_from: &r.moved_from,
+                    parent: r.parent.map(|(id, _)| id),
+                    created_at: r.created_at,
+                    place: r.place.as_str(),
+                    place_since: r.place_since,
+                    dropped_reason: &r.dropped_reason,
+                    merged_into: r.merged_into,
+                }
+            }
+            Read::Unreadable(u) => Stored {
+                id: u.id,
+                version: u.version,
+                title: &u.title,
+                project: &u.project,
+                stream: &u.stream,
+                moved_from: &u.moved_from,
+                parent: u.parent_job,
+                created_at: u.created_at,
+                place: &u.place,
+                place_since: u.place_since,
+                dropped_reason: &u.dropped_reason,
+                merged_into: u.merged_into,
+            },
+        }
+    }
+}
+
+/// 要從工作狀態算的那幾欄；讀不出來的那件照格式說明給固定的值。
+struct Live {
+    changed_at: Millis,
+    state: Option<&'static str>,
+    you: Value,
+    waits_for: Value,
+    ai: Value,
+    snooze: Value,
+    progress: Value,
+    touches_ui: Option<bool>,
+    waiting_start: bool,
+    buttons: Value,
+}
+
+pub fn one(
+    read: &Read,
+    side: &Side,
+    extra: &Extra,
+    heads: &BTreeMap<JobId, Head>,
+    now: Millis,
+) -> Value {
+    let s = Stored::new(read);
+    let live = match read {
+        Read::Ok(r) => readable(r, side, extra, heads, now),
+        Read::Unreadable(u) => unreadable(u, side, now),
+    };
+    let grant = |what: &str| side.grants.iter().find(|(w, _)| w == what).map(|g| g.1);
+    let merged_in: Vec<Value> = side
+        .merged_in
+        .iter()
+        .map(|m| {
+            let title = m.first_title.as_ref().unwrap_or(&m.title);
+            let original = match &m.about {
+                Some(about) => format!("{title}：{about}"),
+                None => title.clone(),
+            };
+            json!({"id": m.id, "title": m.title, "at": m.at, "original": original})
+        })
+        .collect();
+    let children = (!side.children.is_empty()).then(|| {
+        let count = |f: fn(&crate::store::snap::ChildRow) -> bool| {
+            side.children.iter().filter(|c| f(c)).count()
+        };
+        json!({
+            "done": count(|c| c.done),
+            "cancelled": count(|c| c.cancelled),
+            "total": side.children.len(),
+        })
+    });
+    json!({
+        "id": s.id,
+        "version": s.version,
+        "changed_at": live.changed_at,
+        "title": s.title,
+        "project": s.project,
+        "stream": s.stream,
+        "moved_from": s.moved_from,
+        "kind": "work",
+        "parent": s.parent.and_then(|id| named(id, heads)),
+        "children": children,
+        "created_at": s.created_at,
+        "place": s.place,
+        "place_since": s.place_since,
+        "state": live.state,
+        "you": live.you,
+        "waits_for": live.waits_for,
+        "ai": live.ai,
+        "snooze": live.snooze,
+        "progress": live.progress,
+        "pr": side.pr.as_ref().map(|p| json!({"number": p.number, "state": p.state, "url": p.url})),
+        // 子工作的兩格授權只有指揮線有值；這一關還沒有指揮線。
+        "grants": {
+            "plan": grant("plan"),
+            "merge": grant("merge"),
+            "children_plan": null,
+            "children_merge": null,
+        },
+        // 有在等的就要配〔復原〕（B74）；那顆跟讀這張表都歸接題目按鈕的那條線。
+        "held": [],
+        "intended": extra.said("intended"),
+        "delivered": extra.said("delivered"),
+        "dropped_reason": s.dropped_reason,
+        "seen_at": side.seen_at,
+        "touches_ui": live.touches_ui,
+        "approved_waiting_start": live.waiting_start,
+        "merged_into": s.merged_into.and_then(|id| {
+            let head = heads.get(&id)?;
+            Some(json!({"id": id, "title": head.title, "at": s.place_since}))
+        }),
+        "merged_in": merged_in,
+        "goal": null,
+        "review_pick": null,
+        "buttons": live.buttons,
+    })
+}
+
+fn named(id: JobId, heads: &BTreeMap<JobId, Head>) -> Option<Value> {
+    Some(json!({"id": id, "title": heads.get(&id)?.title}))
+}
+
+fn snooze(side: &Side, changed_at: Millis, now: Millis) -> Value {
+    match &side.snooze {
+        Some(z) if sort::snoozing(z, changed_at, now) => {
+            json!({"until": z.until, "on_news": z.on_news})
+        }
+        _ => Value::Null,
+    }
+}
+
+fn unreadable(u: &Unreadable, side: &Side, now: Millis) -> Live {
+    Live {
+        changed_at: u.updated_at,
+        state: Some("failed"),
+        you: json!({
+            "kind": "unreadable", "blocks_ai": null, "since": u.waiting_since, "asks": null,
+            "other": null, "more": [], "detail": {"raw": u.error.to_string()},
+        }),
+        waits_for: Value::Null,
+        ai: json!({
+            "running": null, "last_output_at": null, "run_started_at": null, "doing": null,
+            "blocked": null,
+        }),
+        snooze: snooze(side, u.updated_at, now),
+        progress: Value::Null,
+        touches_ui: None,
+        waiting_start: false,
+        buttons: json!({ "B23": drop_button() }),
+    }
+}
+
+/// 〔放棄〕還沒接上：格式說明規定這幾種卡住的一定要畫它，先畫成停用。
+fn drop_button() -> Value {
+    json!({"can": false, "why": "not_wired"})
+}
+
+fn readable(
+    r: &Readable,
+    side: &Side,
+    extra: &Extra,
+    heads: &BTreeMap<JobId, Head>,
+    now: Millis,
+) -> Live {
+    let ai = ai_of(r, side.open_run.as_ref(), now);
+    let changed_at = r.row.updated_at.max(ai.since.unwrap_or(0));
+    let snooze = snooze(side, changed_at, now);
+    let state = sort::state(r, ai.running, !snooze.is_null());
+    let you = r
+        .you
+        .as_ref()
+        .filter(|_| matches!(state, Some("needs_you" | "snoozed" | "failed")));
+    let mut buttons = json!({"B10": {"can": true}});
+    if you.is_some_and(|y| y.need.other().is_some()) {
+        buttons["B23"] = drop_button();
+    }
+    Live {
+        changed_at,
+        state,
+        you: you.map_or(Value::Null, |y| {
+            json!({
+                "kind": y.need.kind().code(),
+                "blocks_ai": y.need.blocks_ai(),
+                "since": y.since,
+                "asks": asks(&y.need, r, side, extra),
+                "other": y.need.other(),
+                "more": [],
+                "detail": detail(&y.need, side, extra),
+            })
+        }),
+        waits_for: waits_for(r, heads, now),
+        ai: json!({
+            "running": ai.running,
+            "last_output_at": side.last_output_at,
+            "run_started_at": side.open_run.as_ref().map(|o| o.started_at),
+            "doing": side.doing,
+            "blocked": null,
+        }),
+        snooze,
+        progress: r.progress.as_ref().map_or(
+            Value::Null,
+            |p| json!({"track": p.track.code(), "at": p.at}),
+        ),
+        touches_ui: touches_ui(&r.row.job),
+        waiting_start: r.waiting_start && r.row.place == Place::ThisWeek,
+        buttons,
+    }
+}
+
+/// 它在問什麼。資料檔留著每句最後一次交的，停在這裡時它可能是上一關問的、已經過了：
+/// 失敗了、在問你題目只認那次執行交的；其他的要你上次回應之後交的，而且寫它的那次執行開始之後
+/// 沒有關卡被條件跳過（問句問的是它後面第一個關卡；那關跳過了，就沒問你就往下走了）。
+/// 跳過和交件寫在同一次寫入、時間一樣，所以比歷史第幾筆。都不是就給空的，畫面寫「沒寫原因」。
+fn asks<'a>(need: &YouNeed, r: &Readable, side: &Side, extra: &'a Extra) -> Option<&'a str> {
+    let row = side.lines.iter().find(|l| l.name == "asks")?;
+    let current = match need.waiting {
+        // 問題目時那次執行還沒結束，跟失敗一樣是最後一次。
+        Waiting::Failed { .. } | Waiting::Choose { .. } => Some(row.run) == side.last_run,
+        _ => {
+            let gate = |step: usize| {
+                let body = r
+                    .table
+                    .as_ref()
+                    .and_then(|t| t.steps.get(step))
+                    .map(|s| &s.body);
+                matches!(body, Some(Body::Gate { .. }))
+            };
+            // 找不到那次執行開始那筆（只有手改的資料），當成最前面，之後跳過的關卡都算。
+            let from = side.entered.get(&row.run).copied().unwrap_or(0);
+            side.answered_at.is_none_or(|at| row.at >= at)
+                && !side
+                    .skipped
+                    .iter()
+                    .any(|(step, seq)| *seq > from && gate(*step))
+        }
+    };
+    extra.said("asks").filter(|_| current)
+}
+
+fn detail(need: &YouNeed, side: &Side, extra: &Extra) -> Value {
+    match &need.waiting {
+        Waiting::Choose { questions } => {
+            let list: Vec<Value> = side
+                .questions
+                .iter()
+                .filter(|q| questions.contains(&q.id))
+                .map(|q| {
+                    let choices = extra.choices.get(&q.id).map_or(&[][..], Vec::as_slice);
+                    let options: Vec<Value> = choices
+                        .iter()
+                        .map(|c| {
+                            json!({
+                                "key": c.key, "text": c.text, "outcome": c.outcome,
+                                "recommended": c.recommended,
+                            })
+                        })
+                        .collect();
+                    // 選項讀壞時期限也不給：`due.default` 指不到任何選項。
+                    let due = q.due_at.filter(|_| !choices.is_empty()).map(
+                        |at| json!({"at": at, "default": q.default_answer, "undoable": q.undoable}),
+                    );
+                    json!({
+                        "id": q.id, "text": q.question, "context": q.context, "options": options,
+                        "due": due,
+                    })
+                })
+                .collect();
+            json!({ "questions": list })
+        }
+        Waiting::MissingFact { fact, ty } => {
+            json!({"fact": fact, "type": ty.map(|t| t.as_str()), "why": null})
+        }
+        Waiting::ChildCancelled { count } => json!({ "count": count }),
+        Waiting::Failed { how, raw } => {
+            let draft = side.pr.as_ref().filter(|p| p.state == "draft");
+            json!({"how": how.code(), "raw": raw, "pr_draft": draft.map(|p| p.number)})
+        }
+        Waiting::Gate { .. } | Waiting::GateUnknown | Waiting::AfterCancelled { .. } => Value::Null,
+    }
+}
+
+/// 在等什麼：只有還沒開始走的才算在等（按過〔照樣開始〕的就不等了，等的那幾件可能還沒結束）。
+fn waits_for(r: &Readable, heads: &BTreeMap<JobId, Head>, now: Millis) -> Value {
+    let before_start = matches!(
+        r.row.job.status,
+        Status::Pending
+            | Status::WaitingYou {
+                why: Why::AfterCancelled { .. },
+                ..
+            }
+    );
+    if !before_start {
+        return Value::Null;
+    }
+    let jobs: Vec<Value> = r
+        .row
+        .waits
+        .iter()
+        .filter(|id| heads.get(id).is_some_and(|h| h.open))
+        .filter_map(|id| named(*id, heads))
+        .collect();
+    let until = r.row.not_before.filter(|at| *at > now);
+    if jobs.is_empty() && until.is_none() {
+        return Value::Null;
+    }
+    json!({"jobs": jobs, "until": until})
+}

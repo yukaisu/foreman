@@ -4,7 +4,7 @@
 //! | 網址 | 做什麼 | 要鑰匙嗎 |
 //! |---|---|---|
 //! | `GET /`、`/css/…`、`/js/…`、`/assets/…` | 編進執行檔的網頁檔（`files.rs`） | 不用 |
-//! | `GET api/home` | 整包首頁資料（`source.rs`），蓋上這裡才知道的五欄 | 不用；帶了會寫「配過了」 |
+//! | `GET api/home` | 整包首頁資料（`source.rs` 接到 `data/`），蓋上這裡才知道的五欄 | 不用；帶了會寫「配過了」 |
 //! | `GET api/events` | 有變動就說一聲（`events.rs`） | 不用 |
 //! | `GET api/panel`、`GET api/file` | 一件工作的面板、產出的檔 | 不用 |
 //! | `POST api/pair` | 拿配對碼換鑰匙（`pair.rs`） | 用碼換 |
@@ -19,6 +19,7 @@
 //!
 //! 刻意不處理：埠被佔不重試（重試也是被佔），印一行、巡查照跑；讀資料檔出錯不重試，照格式回 503 或 `server`。
 
+pub mod data;
 pub mod events;
 pub mod files;
 pub mod pair;

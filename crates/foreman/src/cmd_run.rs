@@ -362,7 +362,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     let page = listener.and_then(|l| {
         let setup = web::Setup {
             db: db.clone(),
-            source: Box::new(web::source::Empty),
+            source: Box::new(web::source::Live),
             pairing: Arc::clone(&pairing),
             clock: cmd_job::now,
         };

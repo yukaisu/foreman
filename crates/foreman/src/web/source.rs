@@ -1,12 +1,10 @@
-//! 網頁要的資料從哪來。「把工作整理成畫面要的樣子」是另一件在做的事（`web/data/`），這裡只定兩邊怎麼接：
-//! 網頁後端只認 `Source` 這四支，那邊做好之前用 `Empty`，測試用自己的。
-//!
-//! `Empty` 給的是格式說明「一包首頁資料」裡一定要有的欄位、沒有任何工作；可以整欄不給的那九欄不給，
-//! 畫面就會寫「還沒接上」，不會讓人以為真的沒有。
+//! 網頁要的資料從哪來：網頁後端只認 `Source` 這四支。控制程式用 `Live`，從資料檔把真的工作整理成畫面要的樣子
+//! （`web/data/`）；測試用自己的。
 
 use crate::store::read::Reader;
 use crate::store::{JobId, Millis, StoreError};
-use serde_json::{Value, json};
+use crate::web::data;
+use serde_json::Value;
 use std::path::PathBuf;
 
 /// 網頁格式的版本，正本是 `web/format/README.md` 第一行（`tests/web_server.rs` 對回去）。
@@ -55,36 +53,29 @@ pub trait Source: Send + Sync + 'static {
     ) -> Result<PathBuf, Miss>;
 }
 
-/// 還沒接上時的樣子。
-pub struct Empty;
+/// 資料檔裡真的工作。
+pub struct Live;
 
-const NOT_WIRED: &str = "這一塊還沒接上";
-
-impl Source for Empty {
+impl Source for Live {
     fn home(&self, reader: &Reader, now: Millis) -> Result<Value, StoreError> {
-        Ok(json!({
-            "format": FORMAT,
-            "at": now,
-            "mode": "normal",
-            "last_seen_all_at": reader.web_state()?.seen_all_at,
-            "buttons": {},
-            "revisions": [],
-            "jobs": [],
-            "upgrade_raw": null,
-            "health": [],
-            "accounts": [],
-        }))
+        data::home(reader, now)
     }
 
-    fn panel(&self, _: &Reader, _: Ask, _: Millis) -> Result<Value, Miss> {
-        Err(Miss::NotFound(NOT_WIRED.to_string()))
+    fn panel(&self, reader: &Reader, ask: Ask, now: Millis) -> Result<Value, Miss> {
+        data::panel(reader, ask, now)
     }
 
-    fn output(&self, _: &Reader, _: JobId, _: &str) -> Result<(PathBuf, FileKind), Miss> {
-        Err(Miss::NotFound(NOT_WIRED.to_string()))
+    fn output(&self, reader: &Reader, job: JobId, name: &str) -> Result<(PathBuf, FileKind), Miss> {
+        data::output(reader, job, name)
     }
 
-    fn mockup_image(&self, _: &Reader, _: JobId, _: i64, _: &str) -> Result<PathBuf, Miss> {
-        Err(Miss::NotFound(NOT_WIRED.to_string()))
+    fn mockup_image(
+        &self,
+        reader: &Reader,
+        job: JobId,
+        n: i64,
+        name: &str,
+    ) -> Result<PathBuf, Miss> {
+        data::mockup_image(reader, job, n, name)
     }
 }

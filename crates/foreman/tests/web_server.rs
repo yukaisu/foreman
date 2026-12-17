@@ -2,7 +2,8 @@
 //! 配對與按鈕的門：從外面真的起 `foreman run`、取碼、配對、送按鈕的在 `web_pair.rs`；門裡平常走不到的那幾個條件
 //! （鑰匙有效但按鈕關著、關按鈕後的舊碼、通知線被擠掉、網頁起不來時取碼）在這支，直接改資料檔或直接叫函式做出來。
 //!
-//! 資料來源用測試自己的（`Stage`）：整包只列工作編號與版本號，產出的檔放暫存資料夾。
+//! 資料來源大多用測試自己的（`Stage`）：整包的 `jobs` 只列工作編號與版本號、其他欄位照 `Live` 給的，產出的檔放暫存資料夾；
+//! `real_data_reaches_the_page_word_for_word` 直接接 `Live`，從資料檔拿真的工作。
 //! 保護不到：瀏覽器實際照不照標頭做、畫面對不對（`scripts/web-check.mjs` 用真瀏覽器看）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -16,7 +17,7 @@ use foreman::store::{
     Actor, Changed, JobId, Ledger, LedgerAct, Millis, Move, Read, Shelf, StoreError,
 };
 use foreman::web::pair::Pairing;
-use foreman::web::source::{Ask, Empty, FORMAT, FileKind, Miss, Source};
+use foreman::web::source::{Ask, FORMAT, FileKind, Live, Miss, Source};
 use foreman::web::{self, Setup, Web};
 use http_common::{Line, get, home, post, send};
 use serde_json::{Value, json};
@@ -33,7 +34,7 @@ struct Stage(PathBuf);
 
 impl Source for Stage {
     fn home(&self, reader: &Reader, now: Millis) -> Result<Value, StoreError> {
-        let mut all = Empty.home(reader, now)?;
+        let mut all = Live.home(reader, now)?;
         all["jobs"] = reader
             .jobs()?
             .iter()
@@ -262,6 +263,52 @@ fn the_package_gets_the_five_fields_only_the_server_knows() {
         assert_eq!(all["buttons_open"], true);
         assert_eq!(all["buttons_off_raw"], Value::Null);
     });
+}
+
+/// 接真的資料（`Live`）：資料檔裡標題、計畫全文帶 `<script>`，整包與面板從網址拿回來都是原字，
+/// 送的是 JSON、不是網頁。畫面照字顯示、不變成程式，由 `scripts/web-check.mjs` 的 `from-store` 情境在真瀏覽器看。
+#[test]
+fn real_data_reaches_the_page_word_for_word() {
+    let raw = "<script>alert(1)</script>";
+    let title = format!("書名是 {raw}");
+    let plan = format!("# 計畫\n\n測試資料裡有一筆書名是 {raw}，要照原字顯示。\n");
+    let dir = temp_dir("web-live");
+    let db = dir.join("foreman.db");
+    let writer = open_writer(&dir);
+    let id = writer.handle().open_job(new_job(&title)).unwrap();
+    drop(writer);
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute(
+            "INSERT INTO texts (job_id, run, kind, step, entry, body, sha, at, words) \
+             VALUES (?1, 1, 'plan', 'plan', 1, ?2, ?3, ?4, 'passed')",
+            rusqlite::params![id, plan, "0".repeat(64), NOW],
+        )
+        .unwrap();
+    let writer = open_writer(&dir);
+    let (listener, at) = web::bind(0).unwrap();
+    let setup = Setup {
+        db,
+        source: Box::new(Live),
+        pairing: Arc::new(Pairing::new(Ok(web::url(at)))),
+        clock: || NOW,
+    };
+    let running = Web::start(listener, &writer, setup).unwrap();
+
+    let all = home(at, None);
+    let jobs = all["jobs"].as_array().unwrap();
+    let job = jobs.iter().find(|j| j["id"] == id).unwrap();
+    assert_eq!(job["title"], title);
+    let res = get(at, &format!("/api/panel?job={id}"));
+    assert_eq!(res.code, 200);
+    assert!(
+        res.header("content-type")
+            .unwrap()
+            .starts_with("application/json")
+    );
+    let panel = res.json();
+    assert_eq!(panel["panel"]["plan"]["text"], plan);
+    drop(running);
 }
 
 /// 資料檔整個讀不了：回 503，畫面照「連不上」；不是回一包空的讓人以為沒有工作。

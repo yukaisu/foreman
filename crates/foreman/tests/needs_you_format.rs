@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 use web_common::{blocks_matches, cell_matches, doc, mapping_rows, table};
 
 /// 對照表寫「有」、但不歸這支函式管的列，各附理由。
-const NOT_MINE: [(&str, &str); 4] = [
+const NOT_MINE: [(&str, &str); 6] = [
     (
         "讀不回來：`BadSnapshot`、`NoSuchSnapshot`、`BadState`",
         "由讀資料檔那層產生（函式拿不到讀不回來的工作），store_read_each.rs 驗",
@@ -33,6 +33,14 @@ const NOT_MINE: [(&str, &str); 4] = [
     (
         "本週、這次進本週後沒按過開始（任何狀態；做到一半被移出本週的 `halted` 一定在這列或上一列）",
         "看的是去處與按過開始沒，函式不看這兩樣",
+    ),
+    (
+        "任一種等你＋晚點提醒",
+        "晚點提醒不在工作狀態裡，組畫面資料那層看，web_fixtures_store.rs 驗",
+    ),
+    (
+        "`running`，做事的 AI 已經不在",
+        "看的是工人在不在，組畫面資料那層看，web_fixtures_store.rs 驗",
     ),
 ];
 
