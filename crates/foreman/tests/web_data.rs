@@ -212,7 +212,7 @@ fn every_kind_of_side_piece_can_break() {
     assert_eq!(p["criteria"]["version"], 1);
 }
 
-/// 面板的 `tests` 帶出全套沒有、改了腳本沒有、這一格的結論；停下而且有不穩的，結論是 stopped。
+/// 面板的 `tests` 帶出全套沒有、改了腳本沒有、這一格的結論；停下而且有不穩的，結論是 stopped；不穩同名（挑一部分與全套兩輪都不穩）只列一次。
 /// 「上一次跳過幾個」只跟上一次全套的比：中間只挑一部分那次跳過再多也不算。
 #[test]
 fn panel_tests_carry_full_script_changed_and_outcome() {
@@ -226,7 +226,7 @@ fn panel_tests_carry_full_script_changed_and_outcome() {
     let add = |skipped: &str, full: i64, outcome: &str| {
         w.exec(
             "INSERT INTO checks (job_id, run, place, total, red, skipped, flaky, at, head, full, script_changed, outcome)
-             SELECT ?1, max(run) + 1, 'local', 214, '[]', ?2, '[\"home::scroll_twice\"]', ?3, 'def456', ?4, 1, ?5
+             SELECT ?1, max(run) + 1, 'local', 214, '[]', ?2, '[\"home::scroll_twice\",\"home::scroll_twice\"]', ?3, 'def456', ?4, 1, ?5
              FROM checks WHERE job_id = ?1",
             rusqlite::params![merge, skipped, ago(10), full, outcome],
         );

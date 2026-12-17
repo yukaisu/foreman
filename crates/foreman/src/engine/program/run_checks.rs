@@ -16,6 +16,10 @@
 //!
 //! 保護不到：測試程式本身是 AI 寫的，跑的時候可以改寫回報檔、叫 repo 裡 AI 改得到的其他檔；HEAD 與已追蹤的檔有核對，
 //! 其餘等把 AI 關起來的那一關一起看。
+//!
+//! 刻意不設逾時：背景動作的派工單都沒有 `deadline`（`watch.rs` 組派工單時填 `None`），腳本卡住時這一格一直算在跑、
+//! 回報照送。測試要跑多久每個專案差很多，這裡猜一個上限只會把慢的專案誤判成不過。真的專案腳本接上後，
+//! 常卡住的話再讓步驟表寫這一格的上限、在這裡照它砍。
 
 use super::message::{CheckFacts, CheckPlace, OrderWorkspace, ProgramOrder, ProgramOutcome};
 use super::workspace::{broken, need};
@@ -200,7 +204,9 @@ fn script_of(
     changed: &[String],
 ) -> Result<Result<(Vec<u8>, bool), String>, String> {
     let control = &ws.control;
-    if let Some(path) = ws.project.checks.as_deref() {
+    if let Some(registered) = ws.project.checks.as_deref() {
+        // 登記時收 `./scripts/x.sh` 這種寫法；git 印的改檔清單沒有 `./`，整理成同一種寫法才比得到。
+        let path = &git_path(registered);
         // 待決定第 4 題：讀主分支最新那一版，不讀 AI 改得到的工作分支那支。抓不到主分支停下，不改用舊的那份。
         if let Err(e) = fetch_main(control, &ws.project.branch) {
             return Ok(Err(format!(
@@ -219,6 +225,15 @@ fn script_of(
         Some(s) => Ok((s.text.clone().into_bytes(), false)),
         None => Err("沒有檢查腳本：步驟表這一格沒寫 script，專案也沒登記 --checks".to_string()),
     })
+}
+
+/// repo 裡的相對路徑寫成 git 印的樣子：拿掉 `.` 與空的段（`./a//b.sh` → `a/b.sh`）。
+fn git_path(rel: &str) -> String {
+    let parts: Vec<&str> = rel
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect();
+    parts.join("/")
 }
 
 fn write_script(path: &Path, text: &[u8]) -> Result<(), String> {

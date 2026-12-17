@@ -320,6 +320,12 @@ fn a_registered_script_is_read_from_main_not_from_the_branch() {
         "{why}"
     );
     assert!(done.checks.unwrap().script_changed);
+    // 登記成 `./checks.sh`（登記時收這種寫法）：一樣讀主分支那支、一樣看得出改了腳本。
+    let mut o = r.order(12);
+    o.workspace.as_mut().unwrap().project.checks = Some("./checks.sh".to_string());
+    let done = r.go(&o);
+    assert!(failed(&done).ends_with(SCRIPT_CHANGED));
+    assert!(done.checks.unwrap().script_changed);
 }
 
 #[test]
@@ -410,6 +416,14 @@ struct Walk {
 }
 
 fn walk(name: &str, ai: impl FnMut(&foreman::worker::message::Order) -> Answer + 'static) -> Walk {
+    walk_on(name, TABLE, ai)
+}
+
+fn walk_on(
+    name: &str,
+    table: &str,
+    ai: impl FnMut(&foreman::worker::message::Order) -> Answer + 'static,
+) -> Walk {
     let f = flow(name, ai);
     let site = site(&format!("walk-{name}"));
     let d = site.dir.join("plan");
@@ -426,7 +440,7 @@ fn walk(name: &str, ai: impl FnMut(&foreman::worker::message::Order) -> Answer +
             other => format!("（{other}）"),
         })
     };
-    let job = f.open(TABLE, &read, &[], Default::default());
+    let job = f.open(table, &read, &[], Default::default());
     let places = foreman::workspace::Places::beside_work(&f.root.join("work"));
     Walk {
         f,
@@ -531,7 +545,9 @@ fn walking_the_table_the_second_flaky_stops_and_is_visible_with_both_ways_on() {
     let job = w.job;
     // 指令照現在的版本號印（資料檔不在預設位置時多帶 --db）。
     assert!(
-        show.contains(&format!("：foreman job retry {job} --seen {v} --db ")),
+        show.contains(&format!(
+            "這次放行（之前的不穩從頭數）：foreman job retry {job} --seen {v} --db "
+        )),
         "{show}"
     );
     assert!(
@@ -596,6 +612,11 @@ fn after_a_release_flaky_counts_again_and_a_stop_without_results_is_not_a_releas
         why.contains("還沒有控制程式那份"),
         "實作第 3 次把那份搬走了：{why}"
     );
+    let show = w.show();
+    assert!(
+        show.contains("這一格再跑一次（之前的不穩照算）") && !show.contains("這次放行"),
+        "沒有檢查結果的停下不印放行：{show}"
+    );
     // ……接著那次停下沒有檢查結果，再試不算放行：同一個再不穩就停。
     std::fs::rename(w.control.with_extension("away"), &w.control).unwrap();
     w.plan(&flaky_pass());
@@ -604,5 +625,26 @@ fn after_a_release_flaky_counts_again_and_a_stop_without_results_is_not_a_releas
     assert!(
         why.contains("第二次時好時壞"),
         "放行後第二次不穩要停：{why}"
+    );
+}
+
+#[test]
+fn a_retry_after_failing_checks_is_not_a_release() {
+    // 檢查那格沒寫 on_fail：重跑後還紅就停在「不過」、資料檔那列是 failed。那種停下的再試照同一格重跑，
+    // 但不是看過不穩之後放行：之前的不穩照算，同一個再不穩就停。
+    let table = TABLE.replace("on_fail = { back_to = \"implement\", max = 5 }\n", "");
+    assert_ne!(table, TABLE, "表裡該有那行 on_fail 可以拿掉");
+    let mut w = walk_on("failed-retry", &table, ai_passes());
+    w.plan(&flaky_fail());
+    let (step, why) = w.stopped();
+    assert_eq!(step, "checks");
+    assert!(why.starts_with("檢查沒過"), "{why}");
+    assert_eq!(w.tests()["outcome"], "failed");
+    w.plan(&flaky_pass());
+    w.retry();
+    let (_, why) = w.stopped();
+    assert!(
+        why.contains("a 這件工作第二次時好時壞"),
+        "停在不過的再試不算放行：{why}"
     );
 }

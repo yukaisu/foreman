@@ -329,7 +329,6 @@ fn risk(v: &str) -> &str {
     }
 }
 
-/// `job show` 那行：「完成條件：第 V 版（N 條）」或「完成條件：還沒鎖（草稿 N 條）」；沒有就是 `None`。
 /// 一次檢查的數字：「共 214 個，過 213、跳過 1；不穩 1 個：去背_同時十張」（沒紅的不寫沒過、沒不穩的不寫不穩）。
 /// 歷史裡檢查那格「過了」那行補在後面用。不穩同一個名字出現兩次只列一次。
 pub fn checks_counts(total: i64, red: &[String], skipped: &[String], flaky: &[String]) -> String {
@@ -419,6 +418,7 @@ pub fn checks_lines(c: &crate::store::snap::CheckRow, now: Millis) -> Vec<String
     out
 }
 
+/// `job show` 那行：「完成條件：第 V 版（N 條）」或「完成條件：還沒鎖（草稿 N 條）」；沒有就是 `None`。
 pub fn criteria_line(c: &foreman_core::criteria::Criteria) -> Option<String> {
     match (&c.locked, &c.draft) {
         (Some(l), _) => Some(format!(

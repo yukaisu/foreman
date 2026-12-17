@@ -4,7 +4,7 @@
 import { h, fill, icon, okSrc } from './dom.js';
 import { kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { askedQuestion, chatHint, childLine, clock, headline, KIND_LABEL, prText, snoozeText, waitsText } from './text.js';
+import { askedQuestion, chatHint, childLine, clock, headline, KIND_LABEL, moreSkipped, prText, snoozeText, testNames, testsNote, testsVerdict, waitsText } from './text.js';
 import { draft, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, panel as getPanel } from './source.js';
@@ -259,10 +259,6 @@ function summaryBody(job, data, ctx) {
 
 // ---- 檢查結果（面板資料的 tests，格式說明「面板」那張表的 tests 列）----
 
-const names = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
-// 跳過比上一次全套多：上一次沒有（第一次跑）不算多。
-const moreSkipped = (t) => Number.isInteger(t.skipped_before) && names(t.skipped).length > t.skipped_before;
-
 // 摘要「檢查」那格：AI 寫的那段（可以沒有）＋要注意的那行黃字；兩樣都沒有就不畫那格。
 function withNote(text, t) {
   const note = t && typeof t === 'object' ? testsNote(t) : null;
@@ -270,26 +266,14 @@ function withNote(text, t) {
   return h('div', {}, text ? h('div', {}, text) : null, h('div', { class: 'tr-note' }, note));
 }
 
-function testsNote(t) {
-  const parts = [];
-  if (moreSkipped(t)) parts.push(`跳過比上次多 ${names(t.skipped).length - t.skipped_before} 個`);
-  if (names(t.flaky).length) parts.push(`有 ${names(t.flaky).length} 個不穩`);
-  if (names(t.red).length) parts.push(`有 ${names(t.red).length} 個沒過`);
-  return parts.length ? `${parts.join('、')}：細節在「檢查結果」分頁` : null;
-}
-
 // 「檢查結果」分頁：一句結論與總數、時間；底下跳過、不穩、沒過三段，有沒過時沒過那段排最前面。
 function testsBody(job, t, ctx) {
-  const red = names(t.red);
-  const skipped = names(t.skipped);
-  const flaky = names(t.flaky);
+  const red = testNames(t.red);
+  const skipped = testNames(t.skipped);
+  const flaky = testNames(t.flaky);
   const total = Number.isInteger(t.total) ? t.total : 0;
   const stopped = t.outcome === 'stopped';
-  // 不寫「全過」：有跳過時說全過會誤導。零個測試、全部跳過等於沒檢查到，黃字。
-  const [big, tone] = red.length ? [`有 ${red.length} 個沒過`, 'bad']
-    : total === 0 ? ['一個測試都沒跑到', 'warn']
-      : skipped.length >= total ? [`${total} 個全部跳過`, 'warn']
-        : ['沒有紅的', stopped ? 'warn' : 'ok'];   // 停下等你（同一個測試第二次不穩）時不亮綠
+  const [big, tone] = testsVerdict(t);
   const count = [`過 ${Math.max(total - red.length - skipped.length, 0)}`, ...(skipped.length ? [`跳過 ${skipped.length}`] : []), ...(red.length ? [`沒過 ${red.length}`] : [])];
   const head = h('div', { class: 'tr-head' },
     h('span', { class: `tr-big ${tone}` }, big),

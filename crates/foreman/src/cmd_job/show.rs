@@ -139,10 +139,12 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
             ctx.cmd(&format!("criteria {job}"))
         ));
     }
-    match reader.latest_checks(job) {
-        Ok(Some(c)) => text::checks_lines(&c, now).iter().for_each(|l| say(l)),
-        Ok(None) => {}
+    let latest = match reader.latest_checks(job) {
+        Ok(c) => c,
         Err(e) => return report(ctx, &e),
+    };
+    if let Some(c) = &latest {
+        text::checks_lines(c, now).iter().for_each(|l| say(l));
     }
 
     let tables = match switched_tables(&reader, &history) {
@@ -154,7 +156,7 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         Err(e) => return report(ctx, &e),
     };
     print_history(&history, table, &tables, &checked, now);
-    print_checks_way_on(ctx, job, &read, &steps);
+    print_checks_way_on(ctx, job, &read, &steps, &history, latest.as_ref());
     print_talks(ctx, &reader, job, &row.job.status, row.version, now);
     let finished = matches!(row.place, Place::Done | Place::Dropped);
     if !row.started && !finished {
@@ -342,7 +344,14 @@ fn passed_checks(
 
 /// 停在跑檢查那格「沒做完」時，照現在的版本號印兩種往下走的指令：看過了、這次放行（再試）；
 /// 那格寫了退回到哪時多印送回去給 AI 修。退回次數用完停在「不過」的不印（它收不了送回去修）。
-fn print_checks_way_on(ctx: &Ctx, job: JobId, read: &crate::store::Readable, steps: &Steps) {
+fn print_checks_way_on(
+    ctx: &Ctx,
+    job: JobId,
+    read: &crate::store::Readable,
+    steps: &Steps,
+    history: &[HistoryRow],
+    latest: Option<&crate::store::snap::CheckRow>,
+) {
     let row = &read.row;
     let Status::WaitingYou {
         step,
@@ -361,10 +370,23 @@ fn print_checks_way_on(ctx: &Ctx, job: JobId, read: &crate::store::Readable, ste
         return;
     }
     let v = row.version;
-    say(&format!(
-        "看過了、這次放行（之前的不穩從頭數）：{}",
-        ctx.cmd(&format!("retry {job} --seen {v}"))
-    ));
+    // 只有檢查本身判停下（那一次的檢查結果是 stopped）的再試才是放行；斷線、找不到腳本、工人不見這類停下，
+    // 再試只是同一格重跑，不清之前的不穩（判法同 `Reader::flaky_seen`）。
+    let last_in = history.iter().rev().find_map(|h| match h.note {
+        Note::Entered { step: s, run, .. } if s == step => Some(run),
+        _ => None,
+    });
+    let judged_stop = latest.is_some_and(|c| {
+        c.place == "local"
+            && c.outcome.as_deref() == Some("stopped")
+            && u64::try_from(c.run).ok() == last_in
+    });
+    let retry = ctx.cmd(&format!("retry {job} --seen {v}"));
+    if judged_stop {
+        say(&format!("看過了、這次放行（之前的不穩從頭數）：{retry}"));
+    } else {
+        say(&format!("這一格再跑一次（之前的不穩照算）：{retry}"));
+    }
     if let Some(to) = super::act::send_back_to(read, step) {
         say(&format!(
             "送回去給 AI 修（退到{}，那句話帶給 AI）：{}",
