@@ -8,7 +8,8 @@ import {
   pairText,
   ago, askedQuestion, chatHint, childLine, clock, dayLabel, goalDone, headline, idle, idleFrom, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
   reviewSentence, snoozeChoices, snoozeText, standupHead, sysLines, unpickedNote, waited, waitsText, weekRange, whyText, quizDoneText,
-  blockedLabel, resetLabel, spanLabel, whenLabel, testsNote, testsVerdict
+  blockedLabel, resetLabel, spanLabel, whenLabel, testsNote, testsVerdict,
+  heldText, mergeHeld, nextDue, stoppedBecause, NO_ASKS
 } from '../js/text.js';
 
 const TZ = 'Asia/Taipei';
@@ -387,3 +388,51 @@ test('摘要黃字：跳過比上一次全套多、有不穩、有沒過才寫�
   assert.equal(testsNote(null), null);
 });
 
+
+// ---- 控制程式自己停下、〔併進〕等 10 秒、到時補抓 ----
+
+const failed = (raw, asks = null) => ({ id: 1, title: 'T', state: 'failed', you: { kind: 'failed', asks, detail: { how: 'not_finished', raw, pr_draft: null, send_back_to: null } } });
+
+test('失敗了、AI 沒寫 asks、原文有字：列上寫「停下了：」接原文第一個不空的行', () => {
+  assert.equal(headline(failed('\n  第 2 格 checks：去背 時好時壞\n第二次跑過了')), '停下了：第 2 格 checks：去背 時好時壞');
+  assert.equal(headline(failed('原文', 'AI 寫的問句')), 'AI 寫的問句', 'AI 寫了就用它寫的');
+  assert.equal(headline(failed('   ')), NO_ASKS, '原文空白照舊寫沒寫原因');
+  assert.equal(stoppedBecause({ you: { kind: 'merge', detail: { raw: 'x' } } }), null, '只管失敗了那類');
+});
+
+test('停下原因超過 60 字切掉加…，照一個個字切、表情符號不切壞', () => {
+  const long = '一'.repeat(61);
+  assert.equal(stoppedBecause(failed(long)), `停下了：${'一'.repeat(60)}…`);
+  assert.equal(stoppedBecause(failed('一'.repeat(60))), `停下了：${'一'.repeat(60)}`);
+  const emoji = stoppedBecause(failed(`x${'😀'.repeat(70)}`));
+  assert.equal(Array.from(emoji).length, '停下了：'.length + 60 + 1);
+  assert.doesNotMatch(emoji, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/, '沒有落單的半個字');
+});
+
+test('mergeHeld：只認〔併進〕那種、要有時間；B12 選項那種不算', () => {
+  const m = { id: 3, button: 'B31', action: 'job_merge_into', question: null, input: { into: 9 }, until: NOW + 5000 };
+  assert.equal(mergeHeld({ held: [{ id: 1, button: 'B12', action: 'question_answer', question: 5, until: NOW }, m] }), m);
+  assert.equal(mergeHeld({ held: [{ ...m, until: 'soon' }] }), null);
+  assert.equal(mergeHeld({ held: null }), null);
+  assert.equal(mergeHeld(null), null);
+});
+
+test('heldText：剩幾秒無條件進位；到了還沒送出寫正在併進', () => {
+  assert.equal(heldText(NOW + 10000, NOW, '門市頁'), '10 秒後併進「門市頁」');
+  assert.equal(heldText(NOW + 8001, NOW, '門市頁'), '9 秒後併進「門市頁」');
+  assert.equal(heldText(NOW, NOW, '門市頁'), '正在併進「門市頁」');
+  assert.equal(heldText(NOW - 3000, NOW, '門市頁'), '正在併進「門市頁」');
+});
+
+test('nextDue：最早那個還沒到的併進或晚點提醒時間；過去的、格式外的不算；都沒有是 null', () => {
+  const jobs = [
+    { held: [{ until: NOW + 9000 }], snooze: null },
+    { held: [], snooze: { until: NOW + 3000, on_news: false } },
+    { held: [{ until: NOW - 1 }], snooze: { until: null, on_news: true } },
+    { held: 'x', snooze: { until: 'later' } },
+    null,
+  ];
+  assert.equal(nextDue({ jobs }, NOW), NOW + 3000);
+  assert.equal(nextDue({ jobs: jobs.slice(2) }, NOW), null);
+  assert.equal(nextDue(null, NOW), null);
+});

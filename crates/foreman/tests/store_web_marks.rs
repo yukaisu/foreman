@@ -15,10 +15,13 @@ use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{Actor, Edit, EditAct, JobId, MarkAct, Millis, StoreError, Words};
 use foreman::web::data;
+use foreman::web::press;
 use foreman_core::decide::Refusal;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::path::PathBuf;
-use store_common::{NOW, clock, passed, send, snapshot_of, started_walk_job, temp_dir, walk_job};
+use store_common::{
+    NOW, clock, drop_job, passed, send, snapshot_of, started_walk_job, temp_dir, walk_job,
+};
 
 /// 停在合併那一關：AI 已經做完，不擋 AI（`blocks_ai` 是 false），可以選「有新動靜再說」。
 const MERGE: &str = r#"format = 4
@@ -237,6 +240,16 @@ fn rate_line(t: &T, now: Millis) -> Option<String> {
         .map(str::to_string)
 }
 
+/// 那一行提醒的 `since`。
+fn rate_since(t: &T, now: Millis) -> Option<Value> {
+    home(t, now)["health"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["raw"].as_str().is_some_and(|r| r.contains("回畫面過期")))
+        .map(|h| h["since"].clone())
+}
+
 #[test]
 fn stale_rate_over_five_percent_shows_one_line() {
     let today = foreman::taipei::date(NOW);
@@ -245,6 +258,14 @@ fn stale_rate_over_five_percent_shows_one_line() {
     assert_eq!(
         rate_line(&t, NOW).as_deref(),
         Some("最近 7 天網頁按鈕按了 20 次，2 次（10%）回畫面過期，超過 5%，要回頭看版本號的比法")
+    );
+    // 同一天重抓 `since` 不變：不然畫面每次重抓都當成有變、整頁重畫。
+    let since = rate_since(&t, NOW).unwrap();
+    assert_eq!(rate_since(&t, NOW + 60_000), Some(since.clone()));
+    assert_eq!(
+        since,
+        json!(foreman::taipei::day_start(NOW - 6 * DAY)),
+        "從 7 天前那天零點算起"
     );
     let t = open("marks-rate-20-1");
     count(&t, &today, 20, 1);
@@ -261,4 +282,77 @@ fn stale_rate_over_five_percent_shows_one_line() {
         None,
         "第 8 天前的不算進去：最近 7 天 20 次 1 次"
     );
+}
+
+/// 照網頁送出的樣子組一筆。
+fn body(button: &str, action: &str, job: Option<JobId>, version: Option<i64>) -> Value {
+    json!({"format": 4, "button": button, "action": action, "job": job, "version": version, "check": null, "input": null})
+}
+
+#[test]
+fn seen_buttons_go_through_the_press_path() {
+    let t = open("marks-press");
+    let id = at_merge(&t);
+    let v = job(&home(&t, NOW), id)["version"].as_i64().unwrap();
+    // 〔全部看過〕：頁面層，沒有工作。
+    let (r, _) = press::once(&t.db, &t.h, &body("B08", "seen_all", None, None), NOW);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(home(&t, NOW)["last_seen_all_at"], NOW);
+    // 〔看過這件〕帶舊的版本號照樣收（面板開著時這件換了一版），版本號不動。
+    let (r, _) = press::once(
+        &t.db,
+        &t.h,
+        &body("B78", "job_seen", Some(id), Some(v - 1)),
+        NOW,
+    );
+    assert_eq!(r["ok"], true, "帶舊版本號也要收：{r}");
+    assert_eq!(r["job"]["seen_at"], NOW, "{r}");
+    assert_eq!(r["job"]["version"], v, "看過不讓版本號加一");
+    // 放棄了的也收。
+    let gone = at_gate(&t);
+    drop_job(&t.h, gone, "不做了", Actor::Program).unwrap();
+    let (r, _) = press::once(
+        &t.db,
+        &t.h,
+        &body("B78", "job_seen", Some(gone), Some(1)),
+        NOW,
+    );
+    assert_eq!(r["ok"], true, "放棄了的也記得看過：{r}");
+    // 動作名對不上的不收。
+    let (r, _) = press::once(
+        &t.db,
+        &t.h,
+        &body("B78", "seen_all", Some(id), Some(v)),
+        NOW,
+    );
+    assert_eq!(r["ok"], false, "{r}");
+}
+
+/// 資料檔裡記的（總次數, 畫面過期次數）。
+fn counted(t: &T) -> (i64, i64) {
+    rusqlite::Connection::open(&t.db)
+        .unwrap()
+        .query_row(
+            "SELECT coalesce(sum(total), 0), coalesce(sum(stale), 0) FROM press_days",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+}
+
+#[test]
+fn every_press_is_counted_but_seen_is_not() {
+    let t = open("marks-count");
+    let sent = body("B14", "plan_approve", Some(1), Some(3));
+    press::count(&t.h, &sent, &json!({"ok": false, "error": "stale"}), NOW);
+    press::count(&t.h, &sent, &json!({"ok": true}), NOW);
+    press::count(&t.h, &sent, &json!({"ok": false, "error": "not_now"}), NOW);
+    assert_eq!(counted(&t), (3, 1), "只有回畫面過期的算過期");
+    press::count(
+        &t.h,
+        &body("B78", "job_seen", Some(1), Some(3)),
+        &json!({"ok": false, "error": "stale"}),
+        NOW,
+    );
+    assert_eq!(counted(&t), (3, 1), "打開面板自動送的看過不算人按的");
 }

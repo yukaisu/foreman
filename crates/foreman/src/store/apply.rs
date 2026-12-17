@@ -2457,7 +2457,14 @@ pub(super) fn held(
                         }
                         other => other.to_string(),
                     };
-                    let raw = format!("{say}沒送出：{why}");
+                    // 寫是哪一件：兩筆同時被拒時，頁頂兩則分得出來，〔收起〕也不會一次收兩則。
+                    let title: Option<String> = tx
+                        .query_row("SELECT title FROM jobs WHERE id = ?1", [act.job], |r| {
+                            r.get(0)
+                        })
+                        .optional()?;
+                    let which = title.map_or(format!("工作 {}", act.job), |t| format!("「{t}」"));
+                    let raw = format!("{say}沒送出（{which}）：{why}");
                     let subject = format!("held:{held}");
                     super::writer::set_alert(&tx, ALERT_HELD_REFUSED, &subject, &raw, now)?;
                     let version = tx

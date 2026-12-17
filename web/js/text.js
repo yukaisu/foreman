@@ -240,7 +240,9 @@ export function stoppedBecause(job) {
   if (job?.you?.kind !== 'failed') return null;
   const first = typeof job.you.detail?.raw === 'string' ? job.you.detail.raw.split('\n').map((l) => l.trim()).find(Boolean) : null;
   if (!first) return null;
-  return `停下了：${first.length > STOPPED_MAX ? `${first.slice(0, STOPPED_MAX)}…` : first}`;
+  // 照一個個字切（表情符號這類兩格的字不切壞）。
+  const chars = Array.from(first);
+  return `停下了：${chars.length > STOPPED_MAX ? `${chars.slice(0, STOPPED_MAX).join('')}…` : first}`;
 }
 
 // 〔併進〕按了、還在等 10 秒的那一筆（見格式說明「held」）；沒有是 null。

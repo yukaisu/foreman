@@ -303,7 +303,8 @@ export async function markSeen(job) {
   const jobs = deps.getView()?.snapshot?.jobs;
   if (back && Number.isFinite(back.id) && Array.isArray(jobs)) {
     const i = jobs.findIndex((j) => j?.id === back.id);
-    if (i >= 0) {
+    // 等回應的這段時間整包重抓過、手上那件比較新，就不拿讀回的舊版蓋掉（不然之後按鈕會被說畫面過期）。
+    if (i >= 0 && !(jobs[i]?.version > back.version)) {
       jobs[i] = back;
       deps.redraw();
     }

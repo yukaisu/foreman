@@ -188,7 +188,8 @@ fn moved_before_due_is_refused_with_one_alert() {
     let alerts = open_alerts(&t.db);
     assert_eq!(alerts.len(), 1, "{alerts:?}");
     assert!(
-        alerts[0].starts_with("〔併進〕沒送出：這 10 秒內這件被別的按鈕或 AI 動過"),
+        alerts[0].starts_with("〔併進〕沒送出（「")
+            && alerts[0].contains("」）：這 10 秒內這件被別的按鈕或 AI 動過"),
         "{alerts:?}"
     );
     // 之後這件又被指令動了：提醒同一筆收掉。
@@ -208,7 +209,12 @@ fn two_refused_at_once_keep_two_alerts() {
     }
     let r = tick(&t, NOW + 10_000);
     assert!(r.errors.is_empty(), "{r:?}");
-    assert_eq!(open_alerts(&t.db).len(), 2, "兩筆各一則");
+    let alerts = open_alerts(&t.db);
+    assert_eq!(alerts.len(), 2, "兩筆各一則");
+    assert!(
+        alerts.iter().any(|a| a.contains("「書單頁加上收藏」")) && alerts[0] != alerts[1],
+        "兩則要寫得出是哪一件：{alerts:?}"
+    );
     let next = tick(&t, NOW + 11_000);
     assert!(next.errors.is_empty() && next.fired.is_empty(), "{next:?}");
     // 一直沒動的 7 天後收掉。

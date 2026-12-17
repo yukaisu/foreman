@@ -1211,7 +1211,6 @@ impl Reader {
         })
     }
 
-    /// 這件工作還沒答的題，帶被問的時間。執行編號是負的回 `BadState`。
     /// 到時（`due_at` 不晚於 `now`）還沒結束的等 10 秒選擇，舊的在前（巡查每輪結尾送出）。
     pub fn held_due(&self, now: Millis) -> Result<Vec<super::snap::HeldRow>, StoreError> {
         let mut stmt = self.conn.prepare(
@@ -1231,6 +1230,7 @@ impl Reader {
         )?)
     }
 
+    /// 這件工作還沒答的題，帶被問的時間。執行編號是負的回 `BadState`。
     fn open_questions(&self, job: JobId) -> Result<Vec<(OpenQuestion, Millis)>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, run, asked_at FROM questions WHERE job_id = ?1 AND answer IS NULL ORDER BY id",

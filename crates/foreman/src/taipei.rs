@@ -46,6 +46,11 @@ pub fn day(at: Millis) -> String {
     format!("{m}/{d}（{name}）")
 }
 
+/// `at` 那天（台北時間）零點。
+pub fn day_start(at: Millis) -> Millis {
+    (at + OFFSET).div_euclid(DAY) * DAY - OFFSET
+}
+
 /// `at` 那天的日期，給存檔、比先後用：「2026-12-17」（字串照字典序比就是照日期比）。
 pub fn date(at: Millis) -> String {
     let (y, m, d, _, _, _) = parts(at);

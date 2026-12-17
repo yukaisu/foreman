@@ -1,6 +1,6 @@
 // 新首頁的進入點：讀資料、畫頁頂、左欄、本週總表，把送按鈕、重畫、重抓整包交給 act.js 與面板。
 import { act, load, nowMs, pair, viewNow, watch, webVersionChanged } from './source.js';
-import { AGO, heldText, nextDue } from './text.js';
+import { AGO, heldText, mergeHeld, nextDue } from './text.js';
 import { bindTop, openPair, renderBroken, renderToday, renderTop, tickSys } from './topbar.js';
 import { openMenu, renderSide, setGoalFilter, setPlanEntry } from './side.js';
 import { currentOnly, flashLine, onOnly, refreshTable, renderTable, setOnly } from './table.js';
@@ -75,24 +75,26 @@ function armDue() {
   armCountdown();
 }
 
-// 「8 秒後併進「…」」那幾個字每秒換一次；畫面上沒有在等的就不開計時器。
+// 「8 秒後併進「…」」那幾個字每秒換一次。開不開計時器看整包有沒有在等的〔併進〕，不看畫面上有沒有那幾個字：
+// 面板、左欄清單、攤開新工作那塊都不經 redraw()，看畫面的話從那幾處畫出來的倒數會停住。
 let countdown = null;
 function armCountdown() {
-  const any = document.querySelector('[data-until]');
-  if (any && countdown === null) countdown = setInterval(tickHeld, 1_000);
-  if (!any && countdown !== null) {
+  const waiting = (view.snapshot?.jobs ?? []).some((j) => j && mergeHeld(j));
+  if (waiting && countdown === null) {
+    countdown = setInterval(tickHeld, 1_000);
+    tickHeld();
+  }
+  if (!waiting && countdown !== null) {
     clearInterval(countdown);
     countdown = null;
   }
 }
 function tickHeld() {
   const now = viewNow();
-  const els = document.querySelectorAll('[data-until]');
-  for (const el of els) {
+  for (const el of document.querySelectorAll('[data-until]')) {
     const text = heldText(Number(el.dataset.until), now, el.dataset.into ?? '');
     if (text !== el.textContent) el.textContent = text;
   }
-  if (!els.length) armCountdown();
 }
 
 // 只換跟著時間走的字，其他都不動。

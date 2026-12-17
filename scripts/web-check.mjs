@@ -1668,7 +1668,7 @@ async function checkFixes(browser, srvUrl, doc) {
   // 第 15 件：放棄清單裡併進別件那件按〔看那件〕：標題寫那件現在的組名，不寫「放棄 ›」。
   await add(at('normal'), '看那件的標題', async (page) => {
     await page.click('#side [data-entry="dropped"]');
-    await page.click('#panel [data-item="449-into"]');
+    await page.click('#panel [data-item="448-into"]');
     if (!(await panelLoaded(page, 'job:418'))) return ['〔看那件〕沒打開 418'];
     const t = await page.textContent('#panel-title');
     return t.startsWith('放棄') ? [`標題寫「${t}」`] : [];

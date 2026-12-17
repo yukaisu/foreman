@@ -70,9 +70,11 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
         if let Some((raw, since)) = gate.health() {
             health.push(json!({"raw": raw, "since": since.unwrap_or(now)}));
         }
-        let (total, stale) = s.press_days(&crate::taipei::date(now - (STALE_DAYS - 1) * DAY))?;
+        // 從 7 天前那天零點算起：`since` 一天才換一次，畫面才不會每次重抓都當成「有變」整頁重畫、寫「剛剛開始」。
+        let from = crate::taipei::day_start(now - (STALE_DAYS - 1) * DAY);
+        let (total, stale) = s.press_days(&crate::taipei::date(from))?;
         if let Some(raw) = stale_rate(total, stale) {
-            health.push(json!({"raw": raw, "since": now}));
+            health.push(json!({"raw": raw, "since": from}));
         }
         let accounts: Vec<Value> = s
             .accounts()?
