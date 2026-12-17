@@ -141,7 +141,14 @@ fn a_merged_branch_is_deleted_on_the_remote_only_if_it_is_still_this_version() {
     let b = branch_of(&s);
     let head = s.push(1);
     sh_git(&s.remote, &["config", "receive.denyDeletes", "true"]);
+    // 被拒（結束碼 1）不是連不上：只推一次，不隔 5、20 秒再試（`workspace/git.rs` 只在 128 再試；改回「失敗就再試」這裡要 25 秒）。
+    let began = std::time::Instant::now();
     let why = broken(cleanup(&s, 10, Some(("merged", &head))));
+    let took = began.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(15),
+        "被拒還等了再試：{took:?}"
+    );
     assert!(
         why.contains(&format!("GitHub 上的分支 {b} 刪不掉")),
         "{why}"

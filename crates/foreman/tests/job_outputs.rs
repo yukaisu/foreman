@@ -732,13 +732,38 @@ fn moving_the_outputs_keeps_old_jobs_where_they_were() {
 /// 跑一次工人：AI 先在 `foreman-to-user/` 放一個好檔和幾個不收的，第一輪交「過」；補正那一輪 `fix` 是 shell，
 /// 跑完再交「過」。回結果、補正的題目、暫存處。
 fn to_user_worker(name: &str, fix: &str, session: bool) -> (Finish, String, PathBuf) {
+    // 工人起 AI 前會清空 `foreman-to-user/`，所以由 AI（第一輪）自己放。big.bin 是 501 MiB 的稀疏檔，不真的佔磁碟；
+    // noread.txt 讀不了。
+    let put = "mkdir -p foreman-to-user/sub && cd foreman-to-user && echo 好的 > ok.txt && echo 子 > sub/in.txt \
+        && echo 點 > .hidden && echo 撞名 > mockups && ln -s ok.txt link.txt && truncate -s 501M big.bin \
+        && echo 讀不了 > noread.txt && chmod 000 noread.txt && cd ..";
+    worker_with(name, put, fix, session, None).0
+}
+
+/// 跑一次工人（`foreman-to-user/` 的規矩）：AI 第一輪跑 `put` 再交「過」；補正那一輪 `fix` 跑完再交「過」。
+/// `mockup` 是派工單帶的最新一版示意圖所在的資料夾。回（結果、補正的題目、暫存處）與 AI 的資料夾。
+fn worker_with(
+    name: &str,
+    put: &str,
+    fix: &str,
+    session: bool,
+    mockup: Option<&Path>,
+) -> ((Finish, String, PathBuf), PathBuf) {
     let top = worker_common::temp_dir(&format!("to-user-{name}"));
+    worker_with_in(top, put, fix, session, mockup)
+}
+
+/// 同 `worker_with`，在已經準備好的 `top` 裡跑（AI 的資料夾是 `top/work`）。
+fn worker_with_in(
+    top: PathBuf,
+    put: &str,
+    fix: &str,
+    session: bool,
+    mockup: Option<&Path>,
+) -> ((Finish, String, PathBuf), PathBuf) {
     let (dir, work) = (top.join("j7-r2"), top.join("work"));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::create_dir_all(&work).unwrap();
-    // 工人起 AI 前會清空 `foreman-to-user/`，所以由 AI（第一輪）自己放。big.bin 是 501 MiB 的稀疏檔，不真的佔磁碟。
-    let put = "mkdir -p foreman-to-user/sub && cd foreman-to-user && echo 好的 > ok.txt && echo 子 > sub/in.txt \
-        && echo 點 > .hidden && echo 撞名 > mockups && ln -s ok.txt link.txt && truncate -s 501M big.bin && cd ..";
     let say = r#"echo '{"type":"result","outcome":{"kind":"passed"}}'"#;
     let open = if session {
         r#"printf '{"type":"session","id":"%s"}\n' "$1";"#
@@ -757,24 +782,29 @@ esac; cat > /dev/null"#,
     o.check_files = false;
     let staging = top.join("out/.foreman-staging/j7-r2");
     o.staging = Some(staging.clone());
+    if let Some(m) = mockup {
+        let brief = serde_json::json!({"title": "交報告", "mockup": {"n": 1, "dir": m}});
+        o.brief = Some(serde_json::from_value(brief).unwrap());
+    }
     write_order(&dir, &o).unwrap();
     let ran = worker_common::run_worker(&dir);
     assert_eq!(ran.code, Some(0), "{}", ran.stderr);
     let asked = std::fs::read_to_string(dir.join("fix")).unwrap_or_default();
-    (read_finish(&dir).unwrap().unwrap(), asked, staging)
+    ((read_finish(&dir).unwrap().unwrap(), asked, staging), work)
 }
 
-const REFUSED: [&str; 5] = [
+const REFUSED: [&str; 6] = [
     "給你看的檔 foreman-to-user/.hidden（點開頭的檔網頁看不到",
     "給你看的檔 foreman-to-user/big.bin（501 MB，超過 500 MB）",
     "給你看的檔 foreman-to-user/link.txt（是捷徑",
     "給你看的檔 foreman-to-user/mockups（不能叫 mockups",
+    "給你看的檔 foreman-to-user/noread.txt（讀不了",
     "給你看的檔 foreman-to-user/sub（是資料夾",
 ];
 
 #[test]
 fn only_plain_top_level_files_are_taken_and_the_rest_are_asked_for_once() {
-    let fix = "cd foreman-to-user && rm -rf sub .hidden mockups link.txt big.bin";
+    let fix = "cd foreman-to-user && rm -rf sub .hidden mockups link.txt big.bin noread.txt";
     let (f, asked, staging) = to_user_worker("fixed", fix, true);
     for want in REFUSED {
         assert!(asked.contains(want), "補正的題目少了「{want}」：{asked}");
@@ -798,4 +828,62 @@ fn refused_files_left_after_the_fix_fail_the_step_and_nothing_is_taken() {
         assert!(reason.contains(want), "原因少了「{want}」：{reason}");
     }
     assert!(f.to_user.is_empty(), "不過的那次不收");
+}
+
+/// `foreman-to-user` 本身是捷徑：不跟著走，請 AI 改；指到的地方的檔一個都不收。
+#[test]
+fn a_hand_over_folder_that_is_a_link_is_not_followed() {
+    let secret = worker_common::temp_dir("to-user-secret");
+    std::fs::write(secret.join("pass.txt"), "不該送出去").unwrap();
+    let put = format!("ln -s '{}' foreman-to-user", secret.display());
+    let ((f, asked, staging), _) = worker_with("linked", &put, "rm foreman-to-user", true, None);
+    assert!(asked.contains("foreman-to-user（不是真的資料夾"), "{asked}");
+    assert_eq!(
+        f.outcome,
+        Outcome::Passed { children: None },
+        "拿掉捷徑後就過"
+    );
+    assert!(f.to_user.is_empty());
+    assert!(
+        listing(&staging.join("files")).is_empty(),
+        "捷徑指到的檔不能進暫存處"
+    );
+}
+
+/// `foreman-from-user` 被 AI 換成捷徑：工人放示意圖前拿掉捷徑本身、建真的資料夾，不去刪、寫捷徑指到的地方。
+#[test]
+fn a_from_user_link_is_replaced_not_followed() {
+    let top = worker_common::temp_dir("from-user-link");
+    let outside = top.join("outside");
+    std::fs::create_dir_all(outside.join("mockups")).unwrap();
+    std::fs::write(outside.join("mockups/keep.txt"), "別人的").unwrap();
+    let images = top.join("v1");
+    std::fs::create_dir_all(&images).unwrap();
+    std::fs::write(images.join("a.png"), "圖").unwrap();
+    // 上一格的 AI 留下的捷徑（這一格工人起 AI 前看到它）。
+    let ((f, _, _), work) = worker_with_prepared(&outside, &images);
+    assert_eq!(f.outcome, Outcome::Passed { children: None });
+    assert_eq!(
+        std::fs::read_to_string(outside.join("mockups/keep.txt")).unwrap(),
+        "別人的"
+    );
+    assert!(
+        !outside.join("mockups/a.png").exists(),
+        "不能寫到捷徑指到的地方"
+    );
+    let from = work.join("foreman-from-user");
+    assert!(
+        std::fs::symlink_metadata(&from).unwrap().is_dir(),
+        "換成真的資料夾"
+    );
+    assert_eq!(listing(&from.join("mockups")), ["a.png"]);
+}
+
+/// 先在 AI 的資料夾放好指到 `outside` 的 `foreman-from-user` 捷徑，再跑工人（派工單帶 `images` 這一版示意圖）。
+fn worker_with_prepared(outside: &Path, images: &Path) -> ((Finish, String, PathBuf), PathBuf) {
+    let top = worker_common::temp_dir("to-user-from-user-prepared");
+    let work = top.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::os::unix::fs::symlink(outside, work.join("foreman-from-user")).unwrap();
+    worker_with_in(top, "true", "true", true, Some(images))
 }

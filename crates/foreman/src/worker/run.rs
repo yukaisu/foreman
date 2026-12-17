@@ -975,7 +975,13 @@ fn clear_to_user(root: &Path, order: &Order, work: &Path) -> Result<(), String> 
 
 /// 把 `from` 底下的圖複製進 AI 那份的 `foreman-from-user/mockups/`（先清空）。`from` 不在或沒有圖回錯。
 fn put_from_user(work: &Path, from: &Path) -> Result<(), String> {
-    let to = work.join(super::FROM_USER).join(super::outputs::MOCKUPS);
+    let top = work.join(super::FROM_USER);
+    // 本身不是真的資料夾（AI 換成捷徑或檔）：先拿掉它本身，不跟著捷徑去刪、寫 AI 那份以外的地方。
+    // 拿掉這段 tests/job_outputs.rs「foreman-from-user 是捷徑」那列會紅。
+    if std::fs::symlink_metadata(&top).is_ok_and(|m| !m.is_dir()) {
+        crate::workspace::remove_tree(&top)?;
+    }
+    let to = top.join(super::outputs::MOCKUPS);
     crate::workspace::remove_tree(&to)?;
     let entries = std::fs::read_dir(from).map_err(|e| format!("{} 讀不到：{e}", from.display()))?;
     let mut n = 0;

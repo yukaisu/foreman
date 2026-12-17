@@ -119,6 +119,22 @@ fn put(
 /// `foreman-to-user/` 最上層：照檔頭的規矩收進暫存處 `files/`，不收的列進 `short`。
 fn to_user(work: &Path, staging: &Path, out: &mut Gave) {
     let dir = work.join(TO_USER);
+    // 資料夾本身是捷徑或檔就整個不收：跟著捷徑走會把 AI 那份以外的檔（例如家目錄的設定）送進產出資料夾。
+    // 拿掉這段 tests/job_outputs.rs「foreman-to-user 本身是捷徑」那列會紅。
+    match std::fs::symlink_metadata(&dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => {
+            out.short.push(format!(
+                "{TO_USER}（不是真的資料夾：是捷徑或檔，改成資料夾、把檔本身放進去）"
+            ));
+            return;
+        }
+        Err(e) => {
+            out.short.push(format!("{TO_USER}/ 讀不了（{e}）"));
+            return;
+        }
+    }
     let entries = match std::fs::read_dir(&dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
@@ -172,15 +188,72 @@ fn to_user(work: &Path, staging: &Path, out: &mut Gave) {
             out.short.push(bad(&why));
             continue;
         }
-        match put(&staging.join(FILES), name, |to| {
-            std::fs::copy(entry.path(), to).map(|_| ())
-        }) {
-            Ok(()) => out.to_user.push(name.to_string()),
-            Err(why) => {
+        match copy_checked(&entry.path(), &meta, &staging.join(FILES), name) {
+            Copied::Ok => out.to_user.push(name.to_string()),
+            Copied::Refused(why) => out.short.push(bad(&why)),
+            Copied::CannotWrite(why) => {
                 out.broken.get_or_insert(why);
             }
         }
     }
+}
+
+/// 複製一個給你看的檔的結果。
+enum Copied {
+    Ok,
+    /// 這個檔的問題（讀不了、檢查後被換掉、變得太大）：請 AI 改。
+    Refused(String),
+    /// 暫存處寫不進去（磁碟滿、權限）：這一格算沒做完。
+    CannotWrite(String),
+}
+
+/// 打開來源檔、確認打開的就是剛才檢查的那個一般檔（AI 留在背景的程式可能在檢查後把它換成捷徑），
+/// 最多讀 `TO_USER_MAX_BYTES` 加一個位元組，超過算太大（檢查後還在長的檔）。
+fn copy_checked(from: &Path, seen: &std::fs::Metadata, dir: &Path, name: &str) -> Copied {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::MetadataExt;
+    let mut src = match std::fs::File::open(from) {
+        Ok(f) => f,
+        Err(e) => return Copied::Refused(format!("讀不了：{e}，改權限或刪掉")),
+    };
+    match src.metadata() {
+        Ok(m) if m.is_file() && m.dev() == seen.dev() && m.ino() == seen.ino() => {}
+        Ok(_) => return Copied::Refused("檢查之後被換掉了：放好之後不要再動它".to_string()),
+        Err(e) => return Copied::Refused(format!("讀不了：{e}")),
+    }
+    let to = dir.join(name);
+    let fail =
+        |e: std::io::Error| Copied::CannotWrite(format!("暫存處 {} 寫不進去：{e}", to.display()));
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        return fail(e);
+    }
+    let mut dst = match std::fs::File::create(&to) {
+        Ok(f) => f,
+        Err(e) => return fail(e),
+    };
+    let mut limited = (&mut src).take(TO_USER_MAX_BYTES + 1);
+    let mut buf = vec![0u8; 1 << 16];
+    let mut total: u64 = 0;
+    loop {
+        let n = match limited.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) => return Copied::Refused(format!("讀到一半失敗：{e}")),
+        };
+        total += n as u64;
+        if total > TO_USER_MAX_BYTES {
+            drop(dst);
+            let _ = std::fs::remove_file(&to);
+            return Copied::Refused(format!(
+                "複製時超過 {} MB（檢查之後還在變大）",
+                TO_USER_MAX_BYTES / MIB
+            ));
+        }
+        if let Err(e) = dst.write_all(&buf[..n]) {
+            return fail(e);
+        }
+    }
+    Copied::Ok
 }
 
 /// 一張示意圖。路徑照連結走到底才比在不在資料夾裡：連到外面的檔，資料夾收掉後就指不到了。

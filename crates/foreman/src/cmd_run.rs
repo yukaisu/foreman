@@ -506,7 +506,7 @@ pub fn outputs_dir(db: &Path, given: Option<&Path>) -> Result<PathBuf, String> {
     }
 }
 
-/// 產出資料夾起來時先試寫一次：建資料夾、寫一個檔再刪掉。設定錯了（權限、唯讀的磁碟）重起也一樣錯，
+/// 產出資料夾起來時先試寫一次：建資料夾、寫一個檔、給它建一個硬連結再都刪掉。設定錯了（權限、唯讀的磁碟）重起也一樣錯，
 /// 所以以「參數或檔案錯了」結束，裝成服務時系統不重起。拿掉這段 tests/cli_run.rs 產出資料夾寫不進去那列會紅。
 fn try_write(outputs: &Path) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("產出資料夾 {} 寫不進去：{e}", outputs.display());
@@ -519,7 +519,18 @@ fn try_write(outputs: &Path) -> Result<(), String> {
     std::fs::create_dir_all(outputs).map_err(fail)?;
     let probe = outputs.join(format!(".foreman-write-test-{}", std::process::id()));
     std::fs::write(&probe, b"").map_err(fail)?;
-    std::fs::remove_file(&probe).map_err(fail)
+    // 產出靠硬連結放進去（`worker/outputs.rs`）：不支援硬連結的磁碟（exFAT、部分網路磁碟）起來就擋，
+    // 不要等到每一格放不進去才停。
+    let linked = outputs.join(format!(".foreman-link-test-{}", std::process::id()));
+    let link = std::fs::hard_link(&probe, &linked);
+    let _ = std::fs::remove_file(&linked);
+    std::fs::remove_file(&probe).map_err(fail)?;
+    link.map_err(|e| {
+        format!(
+            "產出資料夾 {} 不能建硬連結（產出靠它放進去）：{e}；換一個在本機一般磁碟上的位置",
+            outputs.display()
+        )
+    })
 }
 
 /// `--ai` 解成要起的 AI。`claude` 照 `path`（`foreman run` 自己的 PATH）逐個資料夾找叫 `claude`、可以執行的一般檔
