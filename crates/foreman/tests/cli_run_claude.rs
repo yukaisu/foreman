@@ -693,9 +693,10 @@ fn busy_lock_released_while_waiting_starts_normally() {
     );
     drop(held);
     run.wait_line("巡查開始", Duration::from_secs(20));
+    // 停下等 30 秒：剛開始巡就收到停止訊號，第一輪正在起工人；機器很忙（負載 30）時 10 秒不夠（實測過一次）。
     run.signal("TERM");
     assert_eq!(
-        run.wait(Duration::from_secs(10)).code(),
+        run.wait(Duration::from_secs(30)).code(),
         Some(0),
         "{}",
         run.text()
