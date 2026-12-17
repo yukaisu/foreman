@@ -15,6 +15,9 @@
 //! 借給的工人的主程序（第 9 版）：第 1～8 版的樣本升上來兩欄全是空的；第 9 版的樣本裡借出那一列有值，逐列比。
 //! 步驟表的登記（第 10 版，三張新表）：第 1～9 版的樣本升上來三張表都是空的（不補舊資料）；第 10 版的樣本
 //! 發布過一份現行版、一份試用版再取消試用，逐列比。
+//! 第 4 關要存的東西（第 15 版，一次加好、還沒有程式寫）：第 15 版的樣本最後用一條直接的 SQL 連線把每張新表、
+//! 每個新欄位各塞一列（`FILL_UNWRITTEN`；之後哪一張有程式寫了，就把那一句換成走程式）。第 15 版整張重建 `runs`：
+//! 第 1～14 版的樣本升上來，每一列每一欄都跟升之前一樣。
 //! 保護不到：改版檔語意對不對（除了去處那兩欄，只驗升得上去、讀得回來）；第 1 版升上來的工作沒有歷史（第 2 版只加結構）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -94,6 +97,10 @@ const PINNED: &[(&str, &str)] = &[
         "014_upgrade_again",
         "f08f53bfb764597cce561d615f0903647a90ac8df741714d5ed97f983fdd38b1",
     ),
+    (
+        "015_stage_four",
+        "afc5e49225fea72408eef4f69778796be69aba50bb2b58fd47474020e789b432",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -138,7 +145,7 @@ fn want_publishes() -> Vec<String> {
 /// 每份樣本升到最新後，每件工作的（編號, 去處, 按過開始）。第 1、2 版照 004 的規則手推：
 /// 取消的是放棄、等開始的是還沒決定、其他是本週；在跑、等你、等子工作、做完算按過開始。
 /// 第 3～6 版是當時的 `build_sample` 走出來的（九件），004、006 不該動它們；第 7 版是當時的（十一件）；
-/// 第 8～14 版是現在的（十三件）。
+/// 第 8～15 版是現在的（十三件）。
 const PLACES: &[(usize, &[Place])] = &[
     (
         1,
@@ -175,6 +182,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (12, BUILT),
     (13, BUILT),
     (14, BUILT),
+    (15, BUILT),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -608,6 +616,56 @@ fn filled_rows_close_like_any_other() {
     assert_eq!(rows, vec![(4, None)], "沒有列的那件收下結果後列不對");
 }
 
+/// 第 15 版把 `runs` 整張重建：每份舊樣本先升到第 14 版、記下每一列每一欄，再升一號，一列不少、一欄不差，
+/// 只多一個空的 `doing`。搬資料那句漏抄一欄（例如 `worker_pid`）這裡就紅。
+#[test]
+fn rebuilding_runs_keeps_every_column_of_every_row() {
+    // 一列一串字：每一欄「名字=值」，照欄位順序；`doing` 另外看。
+    let rows = |conn: &Connection| -> Vec<String> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT name FROM pragma_table_info('runs') WHERE name <> 'doing' ORDER BY cid",
+            )
+            .unwrap();
+        let columns: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|c| c.map(|c| format!("'{c}=' || quote(\"{c}\")")))
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let sql = format!(
+            "SELECT {} FROM runs ORDER BY job_id, run",
+            columns.join(" || ' ' || ")
+        );
+        conn.prepare(&sql)
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let mut total = 0;
+    for n in 1..=14 {
+        let db = temp_dir(&format!("mig-runs-{n}")).join("foreman.db");
+        load_sample_then_upgrade(&db, n, &MIGRATIONS[..14]);
+        let mut conn = Connection::open(&db).unwrap();
+        let before = rows(&conn);
+        assert!(!before.is_empty(), "第 {n} 版的樣本沒有每次執行");
+        migrate(&mut conn, &MIGRATIONS[..15]).unwrap();
+        assert_eq!(rows(&conn), before, "第 {n} 版的樣本重建 runs 後不一樣");
+        let doing: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM runs WHERE doing IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(doing, 0, "升上來的 doing 應該是空的");
+        total += before.len();
+    }
+    println!("第 1～14 版樣本共 {total} 列每次執行，重建後一欄不差");
+}
+
 /// 測試用的下一號：把 jobs 整張重建（建新表、搬資料、刪舊表、改名），模擬之後改欄位的檢查條件。
 const REBUILD_JOBS: &str = "
 CREATE TABLE jobs_new (
@@ -636,14 +694,19 @@ CREATE TABLE jobs_new (
   merged_into   INTEGER REFERENCES jobs(id) CHECK (merged_into IS NULL OR merged_into <> id),
   stream        TEXT CHECK (stream IS NULL OR trim(stream, ' ' || char(9, 10, 11, 12, 13, 12288)) <> ''),
   parent_run    INTEGER CHECK (parent_run IS NULL OR parent_run >= 0),
-  parent_index  INTEGER CHECK (parent_index IS NULL OR parent_index >= 0)
+  parent_index  INTEGER CHECK (parent_index IS NULL OR parent_index >= 0),
+  purpose       TEXT CHECK (purpose IS NULL OR purpose <> ''),
+  about         TEXT,
+  risk_why      TEXT,
+  know          TEXT CHECK (know IN ('none', 'some', 'full')),
+  depth         TEXT CHECK (depth IN ('skip', 'gist', 'edit', 'deep'))
 ) STRICT;
 INSERT INTO jobs_new (id, version, project, title, fingerprint, state, waiting_since, not_before,
   parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, started,
-  dropped_reason, merged_into, stream, parent_run, parent_index)
+  dropped_reason, merged_into, stream, parent_run, parent_index, purpose, about, risk_why, know, depth)
   SELECT id, version, project, title, fingerprint, state, waiting_since, not_before,
   parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, started,
-  dropped_reason, merged_into, stream, parent_run, parent_index FROM jobs;
+  dropped_reason, merged_into, stream, parent_run, parent_index, purpose, about, risk_why, know, depth FROM jobs;
 DROP TABLE jobs;
 ALTER TABLE jobs_new RENAME TO jobs;
 CREATE INDEX jobs_by_status ON jobs(status);
@@ -732,6 +795,17 @@ fn one_more_migration_keeps_old_data() {
         want_proc_columns(),
         "再升一號後工人主程序兩欄不見了"
     );
+    let about: Vec<Option<String>> = conn
+        .query_row(
+            "SELECT purpose, about, risk_why, know, depth FROM jobs WHERE id = 1",
+            [],
+            |r| (0..5).map(|i| r.get(i)).collect(),
+        )
+        .unwrap();
+    assert!(
+        about.iter().all(Option::is_some),
+        "整張重建後目標、說明那五欄沒搬過去：{about:?}"
+    );
     // 同一批同一件再塞一列（照抄第 12 件、換個編號）會被唯一索引擋。
     let again = conn.execute(
         "INSERT INTO jobs (id, version, project, title, fingerprint, state, created_at, updated_at, \
@@ -818,8 +892,47 @@ fn a_newer_file_is_refused_and_left_alone() {
     assert_eq!(migrate(&mut conn, MIGRATIONS), Err(want));
 }
 
+/// 第 15 版加的表與欄位還沒有程式寫：樣本用這幾句直接塞，每張新表一列、每個新欄位至少一列有值。
+/// 之後哪一張有程式寫了，就拿掉那一句、改成在 `build_sample` 走程式。改 `jobs` 要把版本號加 1。
+/// 換版與改版三張表（`job_switches`、`upgrades`、`upgrade_items`）早就有程式寫，但走一遍要發布新版、判斷、換過去，
+/// 那條路由 `job_switch`、`job_upgrade` 兩支測試走；這裡只要每張表有一列，直接塞。
+const FILL_UNWRITTEN: &str = "
+UPDATE jobs SET version = version + 1, purpose = '待辦清單能帶走', about = '加一個匯出指令',
+  risk_why = '只加一個指令、不動既有的', know = 'none', depth = 'deep' WHERE id = 1;
+INSERT INTO projects VALUES ('p', '/work/p', 'https://github.com/o/p', 'main', 'scripts/check.sh', 1);
+INSERT INTO texts VALUES (2, 1, 'plan', 'plan', 1, '# 計畫', printf('%064d', 1), 2);
+INSERT INTO lines VALUES (2, 1, 'how', '[\"加指令\",\"加測試\"]', 2);
+INSERT INTO mockups VALUES (2, 1, 1, '[{\"name\":\"a.png\",\"sha\":\"1\",\"w\":1000,\"h\":800}]', printf('%064d', 2), 2);
+INSERT INTO questions (job_id, run, question, default_answer, undoable, due_at, asked_at, answer, answered_at,
+  answered_by, options, context, rediscuss_at, answered_as) VALUES (2, 1, '匯出成哪種格式？', 'csv', 1, 9, 2,
+  'json', 4, 'web', '[{\"key\":\"csv\",\"text\":\"CSV\",\"outcome\":\"Excel 打得開\",\"recommended\":true},
+  {\"key\":\"json\",\"text\":\"JSON\",\"outcome\":\"程式好讀\",\"recommended\":false}]', '兩種都做得到', 3, 'chosen');
+INSERT INTO grants VALUES (2, 'merge', 1, 'abc123', 'web', 2);
+INSERT INTO snoozes VALUES (3, 9, 0, 2);
+INSERT INTO seen VALUES (3, 2);
+INSERT INTO prs VALUES (2, 233, 'https://github.com/o/p/pull/233', 'abc123', 'mergeable', 'abc123', 3, 'def456', 4);
+INSERT INTO checks VALUES (2, 1, 'local', 12, '[\"t_red\"]', '[\"t_skip\"]', '[\"t_flaky\"]', 3);
+INSERT INTO outputs VALUES (2, '/work/out/2', 2);
+INSERT INTO accounts VALUES ('a@example.com', 2, 9, 'rejected', 2);
+INSERT INTO account_usage VALUES ('a@example.com', 'five_hour', 23, 9);
+INSERT INTO alerts (kind, subject, raw, since, cleared_at) VALUES ('account', 'a@example.com', 'rejected', 2, 9);
+INSERT INTO reports (job_id, title, gist, body, at, seen_at) VALUES (5, '改版做完', '換了 2 件', '全文', 3, 4);
+INSERT INTO chat (job_id, who, text, at, run, delivered_at) VALUES (2, 'you', '先做匯出', 2, 1, 3);
+INSERT INTO held (job_id, slot, press, at, due_at, ended, ended_at) VALUES (2, 'question:1', '{\"button\":\"B12\"}', 3, 10003, 'sent', 10003);
+INSERT INTO web_state VALUES (1, 1, 2, 3);
+INSERT INTO pair_keys VALUES (printf('%064d', 3), 2, 9);
+INSERT INTO press_days VALUES ('2026-12-09', 20, 1);
+INSERT INTO job_switches (job_id, from_fp, to_fp, seen_before, seen_after, from_state, rows, how, why, actor, at)
+  SELECT 5, fingerprint, fingerprint, 1, 2, state, '[]', 'move_on', '示範', 'cli', 2 FROM jobs WHERE id = 5;
+INSERT INTO upgrades (job_id, table_name, to_version, at, skipped)
+  VALUES (5, 'walk', 1, 2, '[{\"job\":9,\"title\":\"暫停\",\"raw\":\"讀不懂\"}]');
+INSERT INTO upgrade_items (upgrade, target, from_version, from_fp, listed, outcome, kept_by_you)
+  SELECT 5, 8, 1, fingerprint, state, 'kept', 1 FROM jobs WHERE id = 8;
+UPDATE runs SET doing = '跑測試' WHERE job_id = 2 AND run = 1;
+";
+
 /// 七種狀態（存得下來的六種加被停掉）各一件，外加一件不在本週、存著的「該走下一格」、一件暫停的、
-/// 一件還沒決定時放棄的、一件併進做完那件的、等子工作那件開出的兩件子工作，用 `Handle` 真的走出來，存在 `db`；回最新一版的樣本內容（每張表每一列一句 INSERT）。
+/// 一件還沒決定時放棄的、一件併進做完那件的、等子工作那件開出的兩件子工作，用 `Handle` 真的走出來，存在 `db`；還沒有程式寫的表另外直接塞（`FILL_UNWRITTEN`）；回最新一版的樣本內容（每張表每一列一句 INSERT）。
 fn build_sample(db: &Path) -> String {
     {
         let writer = Writer::open(db, clock()).unwrap();
@@ -948,6 +1061,7 @@ fn build_sample(db: &Path) -> String {
         .unwrap();
     }
     let conn = Connection::open(db).unwrap();
+    conn.execute_batch(FILL_UNWRITTEN).unwrap();
     let statuses: Vec<String> = conn
         .prepare("SELECT status FROM jobs ORDER BY id")
         .unwrap()
@@ -1003,21 +1117,20 @@ fn build_sample(db: &Path) -> String {
     );
     assert_eq!(publishes(&conn), want_publishes(), "樣本的步驟表登記不對");
     let mut out = format!(
-        "-- 資料檔第 {} 版的樣本資料：七種狀態各一件加兩件不在本週的、放棄與併進各一件、等子工作那件開的兩件子工作、發布過的步驟表，真的走出來的。由 store_migrations 的 write_sample_for_latest 產生，不要手改。\n",
+        "-- 資料檔第 {} 版的樣本資料：七種狀態各一件加兩件不在本週的、放棄與併進各一件、等子工作那件開的兩件子工作、發布過的步驟表，真的走出來的；還沒有程式寫的表各直接塞一列。由 store_migrations 的 write_sample_for_latest 產生，不要手改。\n",
         MIGRATIONS.len()
     );
-    for table in [
-        "snapshots",
-        "jobs",
-        "job_waits",
-        "questions",
-        "history",
-        "effects",
-        "runs",
-        "table_versions",
-        "tables",
-        "table_publishes",
-    ] {
+    // 照建表的先後（重建過的表排在重建那時）：只有指到前面的表，照這個順序塞不會被外鍵擋。
+    let tables: Vec<String> = conn
+        .prepare(
+            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY rowid",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    for table in &tables {
         // pragma_table_info 不列算出來的欄位（那幾欄也寫不進去）。
         let columns: Vec<String> = conn
             .prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")
@@ -1035,18 +1148,24 @@ fn build_sample(db: &Path) -> String {
             .map(|c| format!("quote(\"{c}\")"))
             .collect::<Vec<_>>();
         let sql = format!(
-            "SELECT {} FROM \"{table}\" ORDER BY {}, {}",
+            "SELECT {} FROM \"{table}\" ORDER BY {}",
             values.join(" || ', ' || "),
-            names[0],
-            names[1]
+            names.join(", ")
         );
         let mut stmt = conn.prepare(&sql).unwrap();
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
+        let rows: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            !rows.is_empty(),
+            "樣本裡 {table} 一列都沒有：在 build_sample 走程式寫一列，還沒有程式寫的加進 FILL_UNWRITTEN"
+        );
         for row in rows {
             out.push_str(&format!(
-                "INSERT INTO \"{table}\" ({}) VALUES ({});\n",
-                names.join(", "),
-                row.unwrap()
+                "INSERT INTO \"{table}\" ({}) VALUES ({row});\n",
+                names.join(", ")
             ));
         }
     }
