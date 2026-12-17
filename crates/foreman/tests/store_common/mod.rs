@@ -1,6 +1,11 @@
 //! 資料檔那幾支測試共用的小工具：暫存資料夾、固定的與會走的時鐘、幾份示範表與凍結好的內容、送事的小工具。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
+// 同一支測試同時引兩個共用模組時 scratch 會編兩份：各自有清單與 panic hook（hook 串起來、各記各的），行為一樣。
+#[allow(clippy::duplicate_mod)]
+#[path = "../scratch/mod.rs"]
+pub mod scratch;
+
 use foreman::store::read::Reader;
 use foreman::store::writer::{Clock, Handle, Writer};
 use foreman::store::{
@@ -36,12 +41,9 @@ pub fn tick(k: i64) -> Millis {
     NOW + k * 1_000
 }
 
-/// 這支測試自己的空資料夾（帶程序編號與測試名，跑之前先清空；跑完不刪，留著給失敗時查）。
+/// 這支測試自己的空資料夾（帶程序編號與測試名，跑之前先清空）。測試過了就刪，沒過留著給查（見 `scratch`）。
 pub fn temp_dir(test: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("foreman-store-{}-{test}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    scratch::make("foreman-store", test)
 }
 
 /// 一份示範表：開工作時要給 `lines`（整數）與 `ui`（布林）。
