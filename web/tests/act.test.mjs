@@ -3,7 +3,7 @@
 // 守不到：真的按鈕畫出來長怎樣（web-check 在真瀏覽器按）、真的後端怎麼回（web-dev.test.mjs 守假後端）。
 import { test, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { ACTIONS, ARM_MS, draft, isArmed, isPending, press, reasonKey, resetAct, resultFor, setDraft, setupAct } from '../js/act.js';
+import { ACTIONS, ARM_MS, draft, isArmed, isPending, NEXT_QUESTION_MS, press, reasonKey, resetAct, resultFor, setDraft, setupAct } from '../js/act.js';
 import { isEnter } from '../js/rows.js';
 import { okSrc } from '../js/dom.js';
 
@@ -324,4 +324,17 @@ test('okText：成功時把話說完，取代「完成」；沒成功照舊', as
   reply = { format: 4, ok: false, error: 'stale' };
   await press({ code: 'B11', action: 'snooze_set', job: J412(), input: { until: 2 }, okText: () => '不該出現' });
   assert.equal(resultFor(412).text, '沒成功：畫面過期，重新整理再按');
+});
+
+test('選完一題馬上再按：同一件的下一題先不收，過了 0.6 秒才收；別件不受影響', async () => {
+  const pick = (question, id = 412) => ({ code: 'B12', key: 'a', job: { id, version: 7 }, check: { question }, input: { key: 'a' } });
+  assert.equal(await press(pick(88)), 'ok');
+  clock += NEXT_QUESTION_MS - 1;
+  assert.equal(await press(pick(89)), 'busy');
+  assert.equal(await press(pick(90, 421)), 'ok');
+  assert.deepEqual(sent.map((b) => b.check.question), [88, 90]);
+  resetAct();
+  assert.equal(await press(pick(88)), 'ok');
+  clock += NEXT_QUESTION_MS;
+  assert.equal(await press(pick(89)), 'ok');
 });

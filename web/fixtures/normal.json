@@ -101,7 +101,7 @@
         "title": "價格比對要不要含運費", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796349600000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
-        "you": {"kind": "choose", "blocks_ai": true, "since": 1796778600000, "asks": "價格比對要含運費嗎？", "other": null, "more": [], "detail": {"questions": [{"id": 88, "text": "價格比對要含運費嗎？", "options": [{"key": "a", "text": "含運費", "outcome": "比對結果比較接近實際付的錢，但要多抓三家的運費表", "recommended": true}, {"key": "b", "text": "不含運費", "outcome": "照現在的資料就能做，兩天內完成", "recommended": false}], "due": {"at": 1796810400000, "default": "a", "undoable": true}}, {"id": 89, "text": "比對結果要留多久？", "options": [{"key": "week", "text": "留七天", "outcome": "看得到這週的價格變化，資料多一點", "recommended": true}, {"key": "day", "text": "只留今天", "outcome": "最省空間，看不到變化", "recommended": false}], "due": {"at": 1796810400000, "default": "week", "undoable": true}}, {"id": 90, "text": "缺貨的店要不要列出來？", "options": [{"key": "show", "text": "列出來，標缺貨", "outcome": "看得到全部的店", "recommended": false}, {"key": "hide", "text": "不列", "outcome": "清單短，只剩買得到的", "recommended": true}], "due": null}]}},
+        "you": {"kind": "choose", "blocks_ai": true, "since": 1796778600000, "asks": "價格比對要含運費嗎？", "other": null, "more": [], "detail": {"questions": [{"id": 88, "text": "價格比對要含運費嗎？", "context": "比價頁現在只比書價。運費各家算法不同：有的滿額免運、有的看重量，要抓三家運費表才算得準。", "options": [{"key": "a", "text": "含運費", "outcome": "比對結果比較接近實際付的錢，但要多抓三家的運費表", "recommended": true}, {"key": "b", "text": "不含運費", "outcome": "照現在的資料就能做，兩天內完成", "recommended": false}], "due": {"at": 1796810400000, "default": "a", "undoable": true}}, {"id": 89, "text": "比對結果要留多久？", "context": null, "options": [{"key": "week", "text": "留七天", "outcome": "看得到這週的價格變化，資料多一點", "recommended": true}, {"key": "day", "text": "只留今天", "outcome": "最省空間，看不到變化", "recommended": false}], "due": {"at": 1796810400000, "default": "week", "undoable": true}}, {"id": 90, "text": "缺貨的店要不要列出來？", "context": null, "options": [{"key": "show", "text": "列出來，標缺貨", "outcome": "看得到全部的店", "recommended": false}, {"key": "hide", "text": "不列", "outcome": "清單短，只剩買得到的", "recommended": true}], "due": null}]}},
         "waits_for": null, "ai": {"running": true, "last_output_at": 1796778540000, "run_started_at": 1796776740000, "doing": null, "blocked": null},
         "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
         "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [{"id": 7, "button": "B12", "action": "question_answer", "question": 89, "input": {"key": "week"}, "until": 1796781606000}, {"id": 8, "button": "B12", "action": "question_answer", "question": 90, "input": {"key": "hide"}, "until": 1796781609000}],
@@ -109,7 +109,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": 1, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B13": {"can": true, "check": {"question": 88}}, "B12": {"can": true, "check": {"question": 88, "text": "價格比對要含運費嗎？"}}, "B35": {"can": true}, "B74": {"can": true}}
+        "buttons": {"B37": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B13": {"can": true, "check": {"question": 88}}, "B12": {"can": true, "check": {"question": 88, "text": "價格比對要含運費嗎？"}}, "B35": {"can": true}, "B74": {"can": true}}
       },
       {
         "id": 414, "version": 5, "changed_at": 1796763600000,
@@ -510,7 +510,7 @@
           "title": "價格比對要不要含運費", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796349600000,
           "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
-          "you": {"kind": "choose", "blocks_ai": true, "since": 1796778600000, "asks": "價格比對要含運費嗎？", "other": null, "more": [], "detail": {"questions": [{"id": 88, "text": "價格比對要含運費嗎？", "options": [{"key": "a", "text": "含運費", "outcome": "比對結果比較接近實際付的錢，但要多抓三家的運費表", "recommended": true}, {"key": "b", "text": "不含運費", "outcome": "照現在的資料就能做，兩天內完成", "recommended": false}], "due": {"at": 1796810400000, "default": "a", "undoable": true}}, {"id": 89, "text": "比對結果要留多久？", "options": [{"key": "week", "text": "留七天", "outcome": "看得到這週的價格變化，資料多一點", "recommended": true}, {"key": "day", "text": "只留今天", "outcome": "最省空間，看不到變化", "recommended": false}], "due": {"at": 1796810400000, "default": "week", "undoable": true}}, {"id": 90, "text": "缺貨的店要不要列出來？", "options": [{"key": "show", "text": "列出來，標缺貨", "outcome": "看得到全部的店", "recommended": false}, {"key": "hide", "text": "不列", "outcome": "清單短，只剩買得到的", "recommended": true}], "due": null}]}},
+          "you": {"kind": "choose", "blocks_ai": true, "since": 1796778600000, "asks": "價格比對要含運費嗎？", "other": null, "more": [], "detail": {"questions": [{"id": 88, "text": "價格比對要含運費嗎？", "context": "比價頁現在只比書價。運費各家算法不同：有的滿額免運、有的看重量，要抓三家運費表才算得準。", "options": [{"key": "a", "text": "含運費", "outcome": "比對結果比較接近實際付的錢，但要多抓三家的運費表", "recommended": true}, {"key": "b", "text": "不含運費", "outcome": "照現在的資料就能做，兩天內完成", "recommended": false}], "due": {"at": 1796810400000, "default": "a", "undoable": true}}, {"id": 89, "text": "比對結果要留多久？", "context": null, "options": [{"key": "week", "text": "留七天", "outcome": "看得到這週的價格變化，資料多一點", "recommended": true}, {"key": "day", "text": "只留今天", "outcome": "最省空間，看不到變化", "recommended": false}], "due": {"at": 1796810400000, "default": "week", "undoable": true}}, {"id": 90, "text": "缺貨的店要不要列出來？", "context": null, "options": [{"key": "show", "text": "列出來，標缺貨", "outcome": "看得到全部的店", "recommended": false}, {"key": "hide", "text": "不列", "outcome": "清單短，只剩買得到的", "recommended": true}], "due": null}]}},
           "waits_for": null, "ai": {"running": true, "last_output_at": 1796778540000, "run_started_at": 1796776740000, "doing": null, "blocked": null},
           "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
           "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [{"id": 7, "button": "B12", "action": "question_answer", "question": 89, "input": {"key": "week"}, "until": 1796781606000}, {"id": 8, "button": "B12", "action": "question_answer", "question": 90, "input": {"key": "hide"}, "until": 1796781609000}, {"id": 9, "button": "B12", "action": "question_answer", "question": 88, "input": {"key": "a"}, "until": 1796781612000}],
@@ -518,7 +518,7 @@
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
           "goal": 1, "review_pick": null,
-          "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B35": {"can": true}, "B74": {"can": true}}
+          "buttons": {"B37": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B35": {"can": true}, "B74": {"can": true}}
         }
       }
     },
@@ -534,7 +534,7 @@
           "title": "價格比對要不要含運費", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796349600000,
           "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
-          "you": {"kind": "choose", "blocks_ai": true, "since": 1796778600000, "asks": "價格比對要含運費嗎？", "other": null, "more": [], "detail": {"questions": [{"id": 88, "text": "價格比對要含運費嗎？", "options": [{"key": "a", "text": "含運費", "outcome": "比對結果比較接近實際付的錢，但要多抓三家的運費表", "recommended": true}, {"key": "b", "text": "不含運費", "outcome": "照現在的資料就能做，兩天內完成", "recommended": false}], "due": {"at": 1796810400000, "default": "a", "undoable": true}}, {"id": 89, "text": "比對結果要留多久？", "options": [{"key": "week", "text": "留七天", "outcome": "看得到這週的價格變化，資料多一點", "recommended": true}, {"key": "day", "text": "只留今天", "outcome": "最省空間，看不到變化", "recommended": false}], "due": {"at": 1796810400000, "default": "week", "undoable": true}}, {"id": 90, "text": "缺貨的店要不要列出來？", "options": [{"key": "show", "text": "列出來，標缺貨", "outcome": "看得到全部的店", "recommended": false}, {"key": "hide", "text": "不列", "outcome": "清單短，只剩買得到的", "recommended": true}], "due": null}]}},
+          "you": {"kind": "choose", "blocks_ai": true, "since": 1796778600000, "asks": "價格比對要含運費嗎？", "other": null, "more": [], "detail": {"questions": [{"id": 88, "text": "價格比對要含運費嗎？", "context": "比價頁現在只比書價。運費各家算法不同：有的滿額免運、有的看重量，要抓三家運費表才算得準。", "options": [{"key": "a", "text": "含運費", "outcome": "比對結果比較接近實際付的錢，但要多抓三家的運費表", "recommended": true}, {"key": "b", "text": "不含運費", "outcome": "照現在的資料就能做，兩天內完成", "recommended": false}], "due": {"at": 1796810400000, "default": "a", "undoable": true}}, {"id": 89, "text": "比對結果要留多久？", "context": null, "options": [{"key": "week", "text": "留七天", "outcome": "看得到這週的價格變化，資料多一點", "recommended": true}, {"key": "day", "text": "只留今天", "outcome": "最省空間，看不到變化", "recommended": false}], "due": {"at": 1796810400000, "default": "week", "undoable": true}}, {"id": 90, "text": "缺貨的店要不要列出來？", "context": null, "options": [{"key": "show", "text": "列出來，標缺貨", "outcome": "看得到全部的店", "recommended": false}, {"key": "hide", "text": "不列", "outcome": "清單短，只剩買得到的", "recommended": true}], "due": null}]}},
           "waits_for": null, "ai": {"running": true, "last_output_at": 1796778540000, "run_started_at": 1796776740000, "doing": null, "blocked": null},
           "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
           "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [{"id": 7, "button": "B12", "action": "question_answer", "question": 89, "input": {"key": "week"}, "until": 1796781606000}, {"id": 8, "button": "B12", "action": "question_answer", "question": 90, "input": {"key": "hide"}, "until": 1796781609000}],
@@ -542,7 +542,7 @@
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
           "goal": 1, "review_pick": null,
-          "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B13": {"can": true, "check": {"question": 88}}, "B12": {"can": true, "check": {"question": 88, "text": "價格比對要含運費嗎？"}}, "B35": {"can": true}, "B74": {"can": true}}
+          "buttons": {"B37": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B13": {"can": true, "check": {"question": 88}}, "B12": {"can": true, "check": {"question": 88, "text": "價格比對要含運費嗎？"}}, "B35": {"can": true}, "B74": {"can": true}}
         }
       }
     },
@@ -1338,7 +1338,7 @@
           "title": "價格比對要不要含運費", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796349600000,
           "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
-          "you": {"kind": "choose", "blocks_ai": true, "since": 1796778600000, "asks": "價格比對要含運費嗎？", "other": null, "more": [], "detail": {"questions": [{"id": 88, "text": "價格比對要含運費嗎？", "options": [{"key": "a", "text": "含運費", "outcome": "比對結果比較接近實際付的錢，但要多抓三家的運費表", "recommended": true}, {"key": "b", "text": "不含運費", "outcome": "照現在的資料就能做，兩天內完成", "recommended": false}], "due": {"at": 1796810400000, "default": "a", "undoable": true}}, {"id": 89, "text": "比對結果要留多久？", "options": [{"key": "week", "text": "留七天", "outcome": "看得到這週的價格變化，資料多一點", "recommended": true}, {"key": "day", "text": "只留今天", "outcome": "最省空間，看不到變化", "recommended": false}], "due": {"at": 1796810400000, "default": "week", "undoable": true}}, {"id": 90, "text": "缺貨的店要不要列出來？", "options": [{"key": "show", "text": "列出來，標缺貨", "outcome": "看得到全部的店", "recommended": false}, {"key": "hide", "text": "不列", "outcome": "清單短，只剩買得到的", "recommended": true}], "due": null}]}},
+          "you": {"kind": "choose", "blocks_ai": true, "since": 1796778600000, "asks": "價格比對要含運費嗎？", "other": null, "more": [], "detail": {"questions": [{"id": 88, "text": "價格比對要含運費嗎？", "context": "比價頁現在只比書價。運費各家算法不同：有的滿額免運、有的看重量，要抓三家運費表才算得準。", "options": [{"key": "a", "text": "含運費", "outcome": "比對結果比較接近實際付的錢，但要多抓三家的運費表", "recommended": true}, {"key": "b", "text": "不含運費", "outcome": "照現在的資料就能做，兩天內完成", "recommended": false}], "due": {"at": 1796810400000, "default": "a", "undoable": true}}, {"id": 89, "text": "比對結果要留多久？", "context": null, "options": [{"key": "week", "text": "留七天", "outcome": "看得到這週的價格變化，資料多一點", "recommended": true}, {"key": "day", "text": "只留今天", "outcome": "最省空間，看不到變化", "recommended": false}], "due": {"at": 1796810400000, "default": "week", "undoable": true}}, {"id": 90, "text": "缺貨的店要不要列出來？", "context": null, "options": [{"key": "show", "text": "列出來，標缺貨", "outcome": "看得到全部的店", "recommended": false}, {"key": "hide", "text": "不列", "outcome": "清單短，只剩買得到的", "recommended": true}], "due": null}]}},
           "waits_for": null, "ai": {"running": true, "last_output_at": 1796778540000, "run_started_at": 1796776740000, "doing": null, "blocked": null},
           "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
           "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [{"id": 8, "button": "B12", "action": "question_answer", "question": 90, "input": {"key": "hide"}, "until": 1796781609000}],
@@ -1346,7 +1346,7 @@
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
           "goal": 1, "review_pick": null,
-          "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B13": {"can": true, "check": {"question": 88}}, "B12": {"can": true, "check": {"question": 88, "text": "價格比對要含運費嗎？"}}, "B35": {"can": true}, "B74": {"can": true}}
+          "buttons": {"B37": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B13": {"can": true, "check": {"question": 88}}, "B12": {"can": true, "check": {"question": 88, "text": "價格比對要含運費嗎？"}}, "B35": {"can": true}, "B74": {"can": true}}
         }
       }
     },
@@ -1362,7 +1362,7 @@
           "title": "價格比對要不要含運費", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796349600000,
           "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
-          "you": {"kind": "choose", "blocks_ai": true, "since": 1796778600000, "asks": "價格比對要含運費嗎？", "other": null, "more": [], "detail": {"questions": [{"id": 88, "text": "價格比對要含運費嗎？", "options": [{"key": "a", "text": "含運費", "outcome": "比對結果比較接近實際付的錢，但要多抓三家的運費表", "recommended": true}, {"key": "b", "text": "不含運費", "outcome": "照現在的資料就能做，兩天內完成", "recommended": false}], "due": {"at": 1796810400000, "default": "a", "undoable": true}}, {"id": 89, "text": "比對結果要留多久？", "options": [{"key": "week", "text": "留七天", "outcome": "看得到這週的價格變化，資料多一點", "recommended": true}, {"key": "day", "text": "只留今天", "outcome": "最省空間，看不到變化", "recommended": false}], "due": {"at": 1796810400000, "default": "week", "undoable": true}}, {"id": 90, "text": "缺貨的店要不要列出來？", "options": [{"key": "show", "text": "列出來，標缺貨", "outcome": "看得到全部的店", "recommended": false}, {"key": "hide", "text": "不列", "outcome": "清單短，只剩買得到的", "recommended": true}], "due": null}]}},
+          "you": {"kind": "choose", "blocks_ai": true, "since": 1796778600000, "asks": "價格比對要含運費嗎？", "other": null, "more": [], "detail": {"questions": [{"id": 88, "text": "價格比對要含運費嗎？", "context": "比價頁現在只比書價。運費各家算法不同：有的滿額免運、有的看重量，要抓三家運費表才算得準。", "options": [{"key": "a", "text": "含運費", "outcome": "比對結果比較接近實際付的錢，但要多抓三家的運費表", "recommended": true}, {"key": "b", "text": "不含運費", "outcome": "照現在的資料就能做，兩天內完成", "recommended": false}], "due": {"at": 1796810400000, "default": "a", "undoable": true}}, {"id": 89, "text": "比對結果要留多久？", "context": null, "options": [{"key": "week", "text": "留七天", "outcome": "看得到這週的價格變化，資料多一點", "recommended": true}, {"key": "day", "text": "只留今天", "outcome": "最省空間，看不到變化", "recommended": false}], "due": {"at": 1796810400000, "default": "week", "undoable": true}}, {"id": 90, "text": "缺貨的店要不要列出來？", "context": null, "options": [{"key": "show", "text": "列出來，標缺貨", "outcome": "看得到全部的店", "recommended": false}, {"key": "hide", "text": "不列", "outcome": "清單短，只剩買得到的", "recommended": true}], "due": null}]}},
           "waits_for": null, "ai": {"running": true, "last_output_at": 1796778540000, "run_started_at": 1796776740000, "doing": null, "blocked": null},
           "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
           "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [{"id": 7, "button": "B12", "action": "question_answer", "question": 89, "input": {"key": "week"}, "until": 1796781606000}],
@@ -1370,7 +1370,7 @@
           "dropped_reason": null, "seen_at": null,
           "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
           "goal": 1, "review_pick": null,
-          "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B13": {"can": true, "check": {"question": 88}}, "B12": {"can": true, "check": {"question": 88, "text": "價格比對要含運費嗎？"}}, "B35": {"can": true}, "B74": {"can": true}}
+          "buttons": {"B37": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B13": {"can": true, "check": {"question": 88}}, "B12": {"can": true, "check": {"question": 88, "text": "價格比對要含運費嗎？"}}, "B35": {"can": true}, "B74": {"can": true}}
         }
       }
     }

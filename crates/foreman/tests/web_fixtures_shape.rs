@@ -670,6 +670,7 @@ const DETAILS: &[(&str, T)] = &[
             Arr(&Obj(&[
                 ("id", Int),
                 ("text", Str),
+                ("context", Opt(&Str)),
                 (
                     "options",
                     Arr(&Obj(&[
@@ -954,6 +955,8 @@ problem_kinds![
     // `held` 指到不在等的題目、同一題兩筆、按鈕沒有那個動作、已經過了時間、有在等的卻沒有 B74，
     // 或 B12、B13 的 `check` 對到在等的那題
     HeldBad,
+    // 讀不出來、或兩種「其他」（關卡沒標種類、要等的被取消），`buttons` 卻沒有 B23 放棄
+    NoDrop,
 ];
 
 #[derive(Debug)]
@@ -1586,6 +1589,17 @@ impl Checker<'_> {
                 "被擋住的那件 state 是 working、running 不會是 true",
             );
         }
+        let code = |p: &str| job.pointer(p).and_then(Value::as_str);
+        if (code("/you/kind") == Some("unreadable")
+            || matches!(code("/you/other"), Some("gate_unknown" | "after_cancelled")))
+            && job.pointer("/buttons/B23").is_none()
+        {
+            self.push(
+                at,
+                ProblemKind::NoDrop,
+                "這一類的 buttons 一定要有 B23 放棄",
+            );
+        }
         let held: Vec<&Value> = job
             .get("held")
             .and_then(Value::as_array)
@@ -2200,6 +2214,17 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
         BlockedBad => vec![
             b("partial", Some(470), |j| j["ai"]["running"] = json!(true)),
             b("partial", Some(470), |j| j["state"] = json!("ai_gone")),
+        ],
+        NoDrop => vec![
+            b("trouble", Some(450), |j| {
+                j["buttons"].as_object_mut().unwrap().remove("B23");
+            }),
+            b("trouble", Some(452), |j| {
+                j["buttons"].as_object_mut().unwrap().remove("B23");
+            }),
+            b("trouble", Some(460), |j| {
+                j["buttons"].as_object_mut().unwrap().remove("B23");
+            }),
         ],
         HeldBad => vec![
             b("normal", Some(413), |j| {

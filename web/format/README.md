@@ -202,7 +202,7 @@
 | `kind` | 代號 | 上表之一（`revision` 除外） |
 | `blocks_ai` | 真假或 null | 這件事沒處理，AI 是不是做不下去；null＝不知道（讀不出來）。選一個時 AI 程式可能還在、停在那題等，所以這時 `ai.running` 可能同時是 true |
 | `since` | 時間或 null | 從什麼時候開始等你；畫面算「等了多久」 |
-| `asks` | 字串或 null | 它在問什麼（AI 寫）；null 時畫面寫「AI 停下來了，沒寫原因；打開摘要看它做到哪」 |
+| `asks` | 字串或 null | 它在問什麼（AI 寫）；null 時畫面寫「AI 停下來了，沒寫原因；打開摘要看它做到哪」。`choose` 的標題不用這句，寫現在能選那題的 `text`（見「`held`」），全部都在等、沒有能選的題時才用這句 |
 | `other` | 代號或 null | `kind` 是 `other` 時的種類，其他時候 null |
 | `more` | 代號陣列 | 同一件還有哪幾類也在等你，照上表順序；沒有就是空陣列。列上只畫 `kind` 那一類 |
 | `detail` | 物件或 null | 依類別不同，見下表 |
@@ -213,7 +213,7 @@
 
 | `kind` | `detail` |
 |---|---|
-| `choose` | `{questions: [{id, text, options: [{key, text, outcome, recommended}], due}]}`；`outcome` 是選了會怎樣（AI 寫，沒有是 null）、`recommended` 真假；`due` 是 `{at, default, undoable}` 或 null：`at` 時間前不回，`undoable` 為 true 就照 `default`（選項的 `key`）做，false 只提醒、等到使用者回為止 |
+| `choose` | `{questions: [{id, text, context, options: [{key, text, outcome, recommended}], due}]}`：只放還沒答的題（選了、還在等 10 秒的也還沒答），照 AI 問的順序，答掉就拿走；`context` 是這題的背景（AI 寫，沒有是 null）；`outcome` 是選了會怎樣（AI 寫，沒有是 null）、`recommended` 真假；`due` 是 `{at, default, undoable}` 或 null：`at` 時間前不回，`undoable` 為 true 就照 `default`（選項的 `key`）做，false 只提醒、等到使用者回為止 |
 | `failed` | `{how, raw, pr_draft}`；`how` 是 `not_passed`（這一格不過、沒得退）或 `not_finished`（這一格沒做完：逾時、出錯）；`raw` 是原文；`pr_draft` 是 PR 草稿號或 null |
 | `unreadable` | `{raw}`：讀到的錯誤原文 |
 | `missing_fact` | `{fact, type, why}`：`fact` 是缺的資料名；`type` 是值的種類 `bool`、`int`、`string`（取步驟表那項資料的種類，字跟 foreman 的一樣）；`why` 是為什麼要問（AI 寫），null 時畫面只寫「要你補一項：<fact>」。問句本身照舊放 `you.asks` |
@@ -237,7 +237,8 @@
 `[{id, button, action, question, input, until}]`：按了之後先等 10 秒、這 10 秒內可以反悔的選擇，一筆是一個。`id` 整數，按〔復原〕時放在 `input.held`；`button`、`action`、`input` 是當初按的那顆、那個動作、填的東西；`question` 是哪一題（整數，不是題目的是 null）；`until` 是幾點真的送出。現在只有 B12 選項走這條，其他按鈕照舊按了就送。
 
 - 為什麼是 10 秒：使用者定的，看到按錯、再按一次〔復原〕夠用，AI 也不會多等太久。常常來不及按，或覺得 AI 太慢才動，才改這個數字。
-- 現在能選的是哪一題：`you.detail.questions` 裡第一題不在 `held` 的。B12、B13 的 `check` 對到這題，畫面的題目、選項、期限也畫這題（不是固定畫第一題，不然會把這題的選項送給另一題）。
+- 現在能選的是哪一題：`you.detail.questions` 裡第一題不在 `held` 的。B12、B13 的 `check` 對到這題，畫面的標題、題目、背景、選項、期限也都畫這題（不是固定畫第一題，不然會把這題的選項送給另一題）。
+- 選完一題，同一個位置馬上換成下一題的選項，所以畫面在收到成功之後 0.6 秒內不收同一件的 B12：系統認定「連按兩下」多半在 0.5 秒內，多留 0.1 秒。使用者反映要按兩次才有反應時才改短。
 - 全部都在等時沒有能選的題，`buttons` 不列 B12、B13，只列 B74。
 - 在等的那題要改選、要〔再討論〕，都先按〔復原〕（B74）。沒重新整理的舊畫面送來的 B12、B13 指到在等的題，後端回畫面過期、不動在等的那筆。所以每題最多一筆。
 - 時間到了不比版本號，只看那題還沒答、題目原文沒變，然後照選的答掉。送不出去（工作已經放棄、題目換了）就不送，原因放進整包的 `health`。
@@ -577,7 +578,7 @@
 
 **懂多少、要懂到多深**（B32，跟 B31 一起送）：`know` 是你現在懂多少：`none` 不太懂、`some` 懂一些、`full` 懂；`depth` 是要懂到多深：`skip` 不用管、`gist` 抓重點、`edit` 要能自己改、`deep` 懂透。後端只存著，不影響工作怎麼走。
 
-**這兩種「其他」與讀不出來的〔放棄〕**都用 B23，那件的 `buttons` 要列它；畫面還沒畫，跟 B72、B73、B75 一起補。
+**這兩種「其他」與讀不出來的〔放棄〕**都用 B23，那件的 `buttons` 一定要列它；畫面還沒畫，跟 B72、B73、B75 一起補。
 
 **規格有、還沒編號也還沒動作的按鈕**：〔⋯〕選單裡的改去處。它會改資料，但規格沒給編號、《資料欄位清單》也沒有動作，所以這裡不編動作名；畫面先不畫會送出的版本。左欄的〔週規劃〕〔週回顧〕格式先編成 B68、B69（見動作表）：平常模式整包的 `buttons` 列這兩顆（整包沒有 `week` 時不列：每週功能還沒接上，按了沒有東西可開）；已經在規劃中、回顧中時不列（左欄把現在那個模式框起來，按了不送）。這條形狀檢查還沒守，後端照這句給。
 
@@ -744,7 +745,6 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `outcome` | 字串或 null | 做完你會看到什麼 |
 | `changes` | 字串或 null | 改了什麼（合併前） |
 | `checks` | 字串或 null | 檢查跑了什麼、結果（合併前） |
-| `context` | 字串或 null | 選一個的背景 |
 | `take` | 字串或 null | 初步看法全文 |
 | `report` | 字串或 null | 回報全文 |
 | `cancelled` | 陣列或 null | 被取消的子工作 `[{id, title, at, by, reason}]`：`by` 是 `you` 你放棄的或 `ai` 失敗後停掉的，`reason` 原因原文 |
@@ -897,8 +897,8 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 - 版本紀錄：
   - 2：等你改成十三類（方向確認、補資料、子工作被取消從 `other` 改成自己的代號）；加改版報告 `revisions` 與 `touches_ui`、`approved_waiting_start`、`merged_into`、`merged_in` 四個工作欄位；防連按、`children`、`waits_for` 改了意思。
   - 3：送出多帶 `action`（見「每顆按鈕的動作」）；防連按多比動作；`revisions` 的 `id` 定成放在 `check`。
-  - 4：後端重開後配對與按鈕開關都留著（`boot`、`buttons_open`、配對改了意思）；B12 選了先等 10 秒（`held`、B74 復原）；B25、B61、B62、B67 的 `check` 多比一樣；還沒接上的欄位改成整欄不給；加 `accounts`、`ai.blocked`、`pr.url`、`revisions.title`、面板的完成條件與檢查結果與風險、摘要的 `did`、對話每句的 `read`、改版報告面板的 `version` 與 `skipped`、B70～B75；懂多少、要懂到多深改送代號。
+  - 4：後端重開後配對與按鈕開關都留著（`boot`、`buttons_open`、配對改了意思）；B12 選了先等 10 秒（`held`、B74 復原）；B25、B61、B62、B67 的 `check` 多比一樣；還沒接上的欄位改成整欄不給；加 `accounts`、`ai.blocked`、`pr.url`、`revisions.title`、面板的完成條件與檢查結果與風險、摘要的 `did`、題目的背景從面板摘要搬到每一題（`questions` 的 `context`）、對話每句的 `read`、改版報告面板的 `version` 與 `skipped`、B70～B75；懂多少、要懂到多深改送代號。
 - foreman 多一種狀態、停下原因、拒絕原因或資料檔的錯：`crates/foreman/tests/web_format.rs` 會紅，回來補對照表與「做不了」那節。
-- 改了假資料或對照表：同一支測試會查對照表每一列在它寫的情境檔裡，至少有一件工作的 place、state、you.kind、other、擋 AI 五格對得上。第一欄的內部條件測試看不到，所以結果五格一樣的幾組（`failed` 與 `broken`、`ready` 與 `waiting_children`、收工後與不在本週、核准後等你按開始與本週沒按過開始、被額度擋住與在做、合併後本機沒更新與還沒有來源的要你親手做）測試分不出來，要靠審查；其中核准後等你按開始、併走與併進來、改版報告、被額度擋住這幾種另由 `fixtures_show_every_new_row` 查假資料裡有那種工作。
+- 改了假資料或對照表：同一支測試會查對照表每一列在它寫的情境檔裡，至少有一件工作的 place、state、you.kind、other、擋 AI 五格對得上。第一欄的內部條件測試看不到，所以結果五格一樣的幾組（`failed` 與 `broken`、`ready` 與 `waiting_children`、收工後與不在本週、核准後等你按開始與本週沒按過開始、被額度擋住與在做、合併後本機沒更新與還沒有來源的要你親手做）測試分不出來，要靠審查；其中核准後等你按開始、併走與併進來、改版報告、被額度擋住、合併後本機沒更新這幾種另由 `fixtures_show_every_new_row` 查假資料裡有那種工作。
 - 加欄位、加代號、改句子的寫法：`crates/foreman/tests/web_fixtures_shape.rs` 從這份說明讀欄位表、代號與按鈕清單來查假資料，假資料沒跟上就紅；寫成句子的巢狀物件（`{a, b}` 那種）是測試裡抄的第二份，說明改了寫法那支測試也會紅，回來跟著改。
 - `web/fixtures/many.json` 是程式造的：改了造法、件數或格式，跑 `FOREMAN_WRITE_FIXTURES=1 cargo test --locked -p foreman --test web_fixtures_many` 重寫它，再一起提交。

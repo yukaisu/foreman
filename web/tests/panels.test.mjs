@@ -31,7 +31,7 @@ const VERDICTS = codesIn(REV_ITEM.find((r) => r.name === 'verdict').mean);
 
 test('從格式說明讀到的表不是空的', () => {
   assert.equal(PANEL.length, 9);
-  assert.equal(SUMMARY.length, 14);
+  assert.equal(SUMMARY.length, 13);
   assert.ok(REV_ITEM.length >= 12, `改版報告每件只讀到 ${REV_ITEM.length} 欄`);
   assert.deepEqual(KINDS, ['text', 'table', 'image', 'other']);
   assert.deepEqual(VERDICTS, ['keep_old', 'move_on', 'move_back', 'unsure']);

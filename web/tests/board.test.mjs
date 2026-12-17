@@ -320,3 +320,9 @@ test('依主線：組照左欄本週目標的順序排，沒掛目標的排後�
   const goals = [{ id: 1 }, { id: 2 }, { id: 3 }];
   assert.deepEqual(byStream(classify(snap(jobs), { flat: true }), goals).map((g) => g.key), ['丙', '乙', '甲']);
 });
+
+test('搜尋：第一題在等 10 秒時，標題換成第二題，打第二題的字找得到', () => {
+  const j = { id: 1, title: '工作', you: { asks: '含運費嗎', detail: { questions: [{ id: 1, text: '含運費嗎' }, { id: 2, text: '要留多久' }] } }, held: [{ question: 1 }] };
+  assert.equal(matches(j, '留多久'), true);
+  assert.equal(matches({ ...j, held: [] }, '留多久'), false);
+});

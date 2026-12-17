@@ -7,7 +7,7 @@ import { readFile } from 'node:fs/promises';
 import {
   idleOf,
   pairText,
-  ago, askedQuestion, childLine, clock, dayLabel, goalDone, headline, idle, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
+  ago, askedQuestion, chatHint, childLine, clock, dayLabel, goalDone, headline, idle, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
   reviewSentence, snoozeChoices, snoozeText, standupHead, sysLines, unpickedNote, waited, waitsText, weekRange, whyText, quizDoneText
 } from '../js/text.js';
 
@@ -310,14 +310,20 @@ test('連不上時頁頂那條補一句：會改東西的按鈕先不能按；�
   assert.deepEqual(lines.filter((l) => l.key).map((l) => l.key), ['upgrade:換不過去', 'health:磁碟快滿']);
 });
 
-test('現在能選哪一題：第一題在等 10 秒就輪到下一題，標題跟著換；全部在等取第一題', () => {
+test('現在能選哪一題：第一題在等 10 秒就輪到下一題，標題與對話提示跟著換；全部在等就沒有', () => {
   const q = (id, text) => ({ id, text, options: [] });
-  const job = (held) => ({ id: 1, title: '工作', state: 'needs_you', held: held.map((question) => ({ question })), you: { kind: 'choose', asks: '第一題的問句', detail: { questions: [q(88, '第一題'), q(89, '第二題')] } } });
+  const job = (held, questions = [q(88, '第一題'), q(89, '第二題')]) => ({ id: 1, title: '工作', state: 'needs_you', held: held.map((question) => ({ question })), you: { kind: 'choose', asks: 'AI 另外寫的一句', detail: { questions } } });
   assert.equal(askedQuestion(job([])).id, 88);
-  assert.equal(headline(job([])), '第一題的問句');
+  assert.equal(headline(job([])), '第一題');
   assert.equal(askedQuestion(job([88])).id, 89);
   assert.equal(headline(job([88])), '第二題');
   assert.equal(askedQuestion(job([89])).id, 88);
-  assert.equal(askedQuestion(job([88, 89])).id, 88);
+  // 第一題已經答掉、asks 還沒換：標題要跟選項同一題。
+  assert.equal(headline(job([], [q(89, '第二題')])), '第二題');
+  assert.equal(askedQuestion(job([88, 89])), null);
+  assert.equal(headline(job([88, 89])), 'AI 另外寫的一句');
   assert.equal(askedQuestion({ you: { detail: null }, held: 'x' }), null);
+  assert.match(chatHint(job([88])), /還沒選/);
+  assert.match(chatHint(job([88, 89])), /送出後一起帶給它/);
+  assert.match(chatHint({ you: null }), /重新開始/);
 });

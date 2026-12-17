@@ -1425,7 +1425,7 @@ async function checkFixes(browser, srvUrl, doc) {
     const ok = await page.waitForFunction(() => document.querySelector('#panel .miss span')?.textContent.startsWith('還是連不上'), null, { timeout: 3000 }).then(() => true, () => false);
     return ok ? [] : ['回報全文按〔再試一次〕後沒換成「還是連不上」開頭'];
   }, { expectNet: true });
-  // 第一題在等 10 秒、check 指到第二題：總表那列與面板都要畫第二題的選項，送出的題號與選項是同一題。
+  // 第一題在等 10 秒、check 指到第二題：總表那列與面板都要畫第二題的題目與選項、不留第一題的背景，送出的題號與選項是同一題。
   for (const where of ['總表', '面板']) {
     await add(at('normal'), `第一題在等時畫第二題（${where}）`, async (page) => {
       let want = null;
@@ -1433,7 +1433,7 @@ async function checkFixes(browser, srvUrl, doc) {
         const fx = await (await route.fetch()).json();
         const job = fx.snapshot.jobs.find((j) => j.id === 413);
         const [first, second] = job.you.detail.questions;
-        want = { id: second.id, text: second.text, keys: second.options.map((o) => o.key) };
+        want = { id: second.id, text: second.text, notes: first.context, keys: second.options.map((o) => o.key) };
         job.held = [{ ...job.held[0], question: first.id, input: { key: first.options[0].key } }];
         job.buttons.B12.check = { question: second.id, text: second.text };
         job.buttons.B13.check = { question: second.id };
@@ -1450,10 +1450,17 @@ async function checkFixes(browser, srvUrl, doc) {
       const keys = await page.$$eval(`${root} button[data-button="B12"]`, (els) => els.map((e) => e.dataset.option));
       if (keys.join() !== want.keys.join()) bad.push(`選項是 ${keys.join()}，第二題的是 ${want.keys.join()}`);
       if (!(await page.textContent(root)).includes(want.text)) bad.push(`沒寫第二題的題目「${want.text}」`);
+      if ((await page.textContent(root)).includes(want.notes)) bad.push('題目是第二題，背景還寫第一題的');
       const sent = page.waitForRequest('**/api/press**', { timeout: 3000 }).then((r) => r.postDataJSON(), () => null);
       await page.click(`${root} button[data-button="B12"] >> nth=0`);
       const body = await sent;
       if (body?.check?.question !== want.id || !want.keys.includes(body?.input?.key)) bad.push(`送出第 ${body?.check?.question} 題、選項 ${body?.input?.key}`);
+      // 假回應是三題都選了、都在等：對話的提示要跟著換，不能還寫「還沒選」。
+      if (where === '面板') {
+        await page.click('#panel [data-tab="chat"]');
+        const hint = await page.waitForFunction(() => document.querySelector('#panel textarea[data-draft]')?.placeholder.includes('送出後一起帶給它'), null, { timeout: 3000 }).then(() => true, () => false);
+        if (!hint) bad.push(`都選了之後對話提示寫「${await page.getAttribute('#panel textarea[data-draft]', 'placeholder').catch(() => null)}」`);
+      }
       return bad;
     });
   }

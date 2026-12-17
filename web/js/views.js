@@ -4,7 +4,7 @@
 import { h, fill, icon, okSrc } from './dom.js';
 import { kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { askedQuestion, childLine, clock, headline, KIND_LABEL, prText, snoozeText, waitsText } from './text.js';
+import { askedQuestion, chatHint, childLine, clock, headline, KIND_LABEL, prText, snoozeText, waitsText } from './text.js';
 import { draft, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, panel as getPanel } from './source.js';
@@ -14,8 +14,8 @@ import {
 import { quizArea, quizOf } from './quiz.js';
 import { pickerBack } from './picker.js';
 
-// 面板摘要的十四個欄位：格式說明「面板的摘要」表的第二份（format-sync 測試比）。
-export const SUMMARY_KEYS = ['want', 'how', 'not_doing', 'review_note', 'outcome', 'changes', 'checks', 'context', 'take', 'report', 'cancelled', 'others', 'steps', 'did'];
+// 面板摘要的十三個欄位：格式說明「面板的摘要」表的第二份（format-sync 測試比）。
+export const SUMMARY_KEYS = ['want', 'how', 'not_doing', 'review_note', 'outcome', 'changes', 'checks', 'take', 'report', 'cancelled', 'others', 'steps', 'did'];
 
 // openList：打開左欄某一類清單（lists.js 的 openList；由 main.js 交進來，這支不 import lists.js，免得兩支互相 import）。
 // flashLine：總表某一行亮一下（table.js 的 flashLine；同上由 main.js 交進來）。
@@ -194,7 +194,7 @@ function summaryBody(job, data, ctx) {
       break;
     case 'choose': {
       const q = askedQuestion(job);
-      rows.push(kv('在問什麼', q?.text ?? asks), kv('背景', S.context));
+      rows.push(kv('在問什麼', q?.text ?? asks), kv('背景', q?.context));
       for (const o of objects(q?.options)) rows.push(kv(o.recommended ? `${o.text}（建議）` : o.text, o.outcome ?? '選了會怎樣，AI 沒寫'));
       if (q?.due && Number.isFinite(q.due.at)) {
         const def = objects(q.options).find((o) => o.key === q.due.default)?.text;
@@ -439,7 +439,7 @@ function chatFoot(job, ctx, key) {
   });
   if (!send) return rs.res.textContent ? h('div', { class: 'r' }, rs.res) : null;
   return [
-    textBox(k, '打字給這件的 AI', askedQuestion(job) ? '打字給這件的 AI；有題目還沒選，選了之後才會帶給它' : '打字給這件的 AI；它停著也收得到，回一句就會重新開始'),
+    textBox(k, '打字給這件的 AI', chatHint(job)),
     h('div', { class: 'r' }, whyLine(rs), rs.res, h('span', { class: 'sp' }), send),
     rs.below,
   ];

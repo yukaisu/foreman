@@ -35,7 +35,7 @@ async function call(path, init = {}, timeoutMs = PRESS_TIMEOUT_MS) {
 
 // ---- 配對 ----
 // 照格式說明「送出與回應」底下「配對」那節：鑰匙存在瀏覽器，送按鈕、讀整包都帶 X-Now-Key；後端重開過鑰匙照樣有效，
-// 帶著鑰匙讀回來的 paired 是 false 才丟（這半還沒寫，接真後端時補，見 load 末段）；收到 not_paired 只清送出去那把（別的分頁剛配好的新鑰匙不動）。
+// 帶著鑰匙讀回來的 paired 是 false 才丟（假資料的 paired 是寫死的，所以這支不做，見 load 末段）；收到 not_paired 只清送出去那把（別的分頁剛配好的新鑰匙不動）。
 // node 單元測試也會載入這支，那裡沒有 localStorage：讀寫一律包 try，拿不到當沒鑰匙。
 const KEYK = 'foreman.key.v1';
 const store = () => {
