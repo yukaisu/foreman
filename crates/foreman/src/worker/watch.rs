@@ -991,6 +991,13 @@ impl<V: Services> Watcher<V> {
             style,
             risk,
             mockup: self.latest_mockup(job)?,
+            checks: if gives.iter().any(|g| g == "review") {
+                (self.reader.latest_checks(job))
+                    .map_err(|e| NoOrder::Later(e.to_string()))?
+                    .map(|c| checks_brief(&c))
+            } else {
+                None
+            },
         };
         let staging = (self.staging_root(job)?).map(|root| outputs::staging_dir(&root, job, run));
         Ok(Order {
@@ -2282,6 +2289,18 @@ pub fn event_of(run: u64, finish: Finish, order: Option<&Order>) -> (Event, Opti
         Outcome::QuotaHit => Event::QuotaHit { run },
     };
     (event, said)
+}
+
+/// 交審查的格子題目裡「最近一次檢查」那一節（`job show` 那幾行，時間不寫「幾分鐘前」：題目要跟時間無關）。
+fn checks_brief(c: &crate::store::snap::CheckRow) -> String {
+    let mut lines = crate::cmd_job::text::checks_lines(c, c.at);
+    if let Some(first) = lines.first_mut() {
+        *first = first.replacen("，剛剛", "", 1);
+    }
+    lines.push(
+        "跳過的測試沒有真的跑，等於沒檢查到；跳過比上一次多時，看是不是為了過關把測試標成跳過。".to_string(),
+    );
+    lines.join("\n")
 }
 
 /// 背景程式格子的結果帶的檢查回報，換成要存的那一列；沒帶回報是 `None`。

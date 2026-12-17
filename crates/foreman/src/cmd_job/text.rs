@@ -320,6 +320,91 @@ pub fn note(n: &Note, steps: &Steps) -> String {
 }
 
 /// `job show` 那行：「完成條件：第 V 版（N 條）」或「完成條件：還沒鎖（草稿 N 條）」；沒有就是 `None`。
+/// 一次檢查的數字：「共 214 個，過 213、跳過 1；不穩 1 個：去背_同時十張」（沒紅的不寫沒過、沒不穩的不寫不穩）。
+/// 歷史裡檢查那格「過了」那行補在後面用。不穩同一個名字出現兩次只列一次。
+pub fn checks_counts(total: i64, red: &[String], skipped: &[String], flaky: &[String]) -> String {
+    let n = |v: &[String]| i64::try_from(v.len()).unwrap_or(i64::MAX);
+    let passed = (total - n(red) - n(skipped)).max(0);
+    let mut out = format!("共 {total} 個，過 {passed}");
+    if !red.is_empty() {
+        out.push_str(&format!("、沒過 {}", red.len()));
+    }
+    out.push_str(&format!("、跳過 {}", skipped.len()));
+    let unique = distinct(flaky);
+    if !unique.is_empty() {
+        out.push_str(&format!("；不穩 {} 個：{}", unique.len(), unique.join("、")));
+    }
+    out
+}
+
+/// 去掉重複、照第一次出現的順序。
+fn distinct(list: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for x in list {
+        if !out.contains(x) {
+            out.push(x.clone());
+        }
+    }
+    out
+}
+
+/// `job show` 印的最近一次檢查（接在「開工作時給的資料」後面）；清單讀不懂的照實說。
+pub fn checks_lines(c: &crate::store::snap::CheckRow, now: Millis) -> Vec<String> {
+    let list = |raw: &str| serde_json::from_str::<Vec<String>>(raw).ok();
+    let (Some(red), Some(skipped), Some(flaky)) = (list(&c.red), list(&c.skipped), list(&c.flaky))
+    else {
+        return vec![format!(
+            "最近一次檢查（執行編號 {}）：清單讀不懂，資料檔被改過",
+            c.run
+        )];
+    };
+    let place = if c.place == "ci" { "GitHub" } else { "本機" };
+    let mut how = vec![place.to_string(), ago(now, c.at)];
+    match c.full {
+        Some(true) => how.push("全套".to_string()),
+        Some(false) => how.push("只挑一部分".to_string()),
+        None => {}
+    }
+    let n = |v: &[String]| i64::try_from(v.len()).unwrap_or(i64::MAX);
+    let passed = (c.total - n(&red) - n(&skipped)).max(0);
+    let mut out = vec![format!(
+        "最近一次檢查（{}）：共 {} 個，過 {passed}、跳過 {}、沒過 {}",
+        how.join("，"),
+        c.total,
+        skipped.len(),
+        red.len()
+    )];
+    if !red.is_empty() {
+        out.push(format!("  沒過：{}", red.join("、")));
+    }
+    if !skipped.is_empty() {
+        let names = skipped.join("、");
+        out.push(match c.skipped_before {
+            Some(before) if n(&skipped) > before => {
+                format!("  跳過比上一次多（上一次 {before} 個）：{names}")
+            }
+            Some(_) => format!("  跳過：{names}"),
+            None => format!("  跳過（第一次跑，沒有上一次可比）：{names}"),
+        });
+    }
+    let flaky = distinct(&flaky);
+    if !flaky.is_empty() {
+        let what = if c.outcome.as_deref() == Some("stopped") {
+            "不穩（同一個測試這件工作第二次時好時壞，已停下等你）"
+        } else {
+            "不穩（紅了單獨重跑就過）"
+        };
+        out.push(format!("  {what}：{}", flaky.join("、")));
+    }
+    if c.script_changed == Some(true) {
+        out.push(format!(
+            "  {}",
+            crate::engine::program::run_checks::SCRIPT_CHANGED
+        ));
+    }
+    out
+}
+
 pub fn criteria_line(c: &foreman_core::criteria::Criteria) -> Option<String> {
     match (&c.locked, &c.draft) {
         (Some(l), _) => Some(format!(

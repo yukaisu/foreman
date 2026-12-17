@@ -346,7 +346,8 @@ impl Reader {
     /// 這件工作之前不穩過、還算數的測試（名字, 那次第一次紅的最後幾行），舊的在前；同一個名字不穩幾次就出現幾次。
     /// 只看本機那幾列。你在檢查那格停下（`stopped`）後按的重試＝看過、放行：只算那筆重試之後進格的執行。
     /// 斷線、找不到腳本、逾時、工人不見這類停下沒有檢查那一列，重試不算放行；退回次數用完停在「不過」的重試也不算；
-    /// `--send-back`（歷史記成退回）不算。被重試的那次＝那筆重試前面同一格最後一筆停下帶的執行編號。
+    /// `--send-back`（歷史記成退回）不算。被重試的那次＝那筆重試前面同一格最後一次停下時，那一格最後一次進格的執行編號
+    /// （停下那筆帶的是停下後新發的編號）。
     /// 「之後」用歷史的先後（`seq`）比，不用時間：重試跟下一次執行開始是同一個時間。
     pub fn flaky_seen(&self, job: JobId) -> Result<Vec<(String, String)>, StoreError> {
         let mut stmt = self.conn.prepare(
@@ -372,12 +373,19 @@ impl Reader {
             })
         };
         let history = self.history(job)?;
+        // 停下那筆帶的是停下後新發的編號（等你用的），不是做那一次的；做那一次是同一格停下前最後一筆進格。
+        let mut entered: BTreeMap<usize, u64> = BTreeMap::new();
         let mut last_stop: BTreeMap<usize, u64> = BTreeMap::new();
         let mut cutoff: Option<i64> = None;
         for h in &history {
             match &h.note {
-                Note::Stopped { step, run, .. } => {
-                    last_stop.insert(*step, *run);
+                Note::Entered { step, run, .. } => {
+                    entered.insert(*step, *run);
+                }
+                Note::Stopped { step, .. } => {
+                    if let Some(run) = entered.get(step) {
+                        last_stop.insert(*step, *run);
+                    }
                 }
                 Note::Retried { step, to } if step == to => {
                     if last_stop.get(step).is_some_and(|run| stopped_row(*run)) {

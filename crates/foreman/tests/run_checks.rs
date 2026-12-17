@@ -1,0 +1,546 @@
+//! 跑檢查那一格（`run-checks`）：在控制程式那份跑假的檢查腳本，演判定表的七種情況，各走到該走的地方；
+//! 挑一部分過了接著跑全套、改到沒列的路徑全跑、重跑的回報怎麼算數、測試途中改 HEAD 或已追蹤的檔不算過、
+//! 專案登記的腳本讀主分支那版、被砍在每個小步驟之間換執行編號重來結果一樣。
+//! 另一組照一份步驟表真的走（資料檔、巡查、派工單、`foreman program` 都是真的，AI 是假的）：
+//! 第二次不穩停下後 `job show` 與網頁資料看得到不穩清單；送回去修退回實作、AI 收到那句話；
+//! 放行後不穩從頭數；斷線那種停下的重試不算放行。
+//!
+//! 邊界：只在暫存資料夾裡造的 repo 跑（不碰現有 repo、不動系統設定）；檢查腳本是這裡寫的 sh，照一份「第幾次跑做什麼」的表演。
+//! 保護不到：真的 `cargo test`、`node --test` 怎麼寫回報（各專案自己的腳本）；測試程式改寫回報檔這種作弊（這一關不擋）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod flow_common;
+mod store_common;
+mod workspace_common;
+
+use flow_common::{Answer, Flow, flow, full};
+use foreman::engine::program::message::{
+    FlakyBefore, OrderPick, OrderScript, ProgramOrder, ProgramOutcome,
+};
+use foreman::engine::program::run_checks::{self, SCRIPT_CHANGED};
+use foreman::engine::program::BackgroundDone;
+use foreman::store::{Actor, By, JobId, Project};
+use foreman_core::decide::{Event, Status, Why};
+use foreman_core::table::FileError;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use store_common::send;
+use workspace_common::{Site, assert_passed, sh_git, site, write_exec};
+
+/// 假的檢查腳本：每跑一次把次數記在 `<d>/n`，照 `<d>/plan` 第 n 行做（沒有第 n 行就照最後一行）。
+/// 一行是「結束碼|回報 JSON（NONE＝不寫回報）|跑之前多做的一句 sh（可空）」。順便把拿到的
+/// `FOREMAN_CHECKS` 存成 `<d>/checks-<n>`、`FOREMAN_ONLY` 那個檔抄成 `<d>/only-<n>`。
+fn script(d: &Path) -> String {
+    format!(
+        r#"#!/bin/sh
+D='{}'
+n=$(cat "$D/n" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$D/n"
+printf '%s' "${{FOREMAN_CHECKS:-}}" > "$D/checks-$n"
+if [ -n "${{FOREMAN_ONLY:-}}" ]; then cp "$FOREMAN_ONLY" "$D/only-$n"; fi
+line=$(sed -n "${{n}}p" "$D/plan")
+[ -n "$line" ] || line=$(tail -n 1 "$D/plan")
+code=$(printf '%s' "$line" | cut -d'|' -f1)
+rep=$(printf '%s' "$line" | cut -d'|' -f2)
+cmd=$(printf '%s' "$line" | cut -d'|' -f3)
+echo "第 $n 次跑"
+[ -z "$cmd" ] || eval "$cmd"
+[ "$rep" = NONE ] || printf '%s\n' "$rep" > "$FOREMAN_REPORT"
+exit "$code"
+"#,
+        d.display()
+    )
+}
+
+/// 一份回報。
+fn rep(total: u32, red: &[&str], skipped: &[&str]) -> String {
+    serde_json::json!({"format": 1, "total": total, "red": red, "skipped": skipped}).to_string()
+}
+
+fn line(code: i32, report: &str) -> String {
+    format!("{code}|{report}|")
+}
+
+fn names(list: &[&str]) -> Vec<String> {
+    list.iter().map(|n| n.to_string()).collect()
+}
+
+/// 直接叫動作的場地：一件開好資料夾與分支的工作（編號 1），腳本的表演記在 `d`。
+struct Rig {
+    site: Site,
+    d: PathBuf,
+}
+
+const JOB: JobId = 1;
+
+fn rig(name: &str) -> Rig {
+    let site = site(name);
+    site.opened(JOB);
+    let d = site.dir.join("plan");
+    std::fs::create_dir_all(&d).unwrap();
+    Rig { site, d }
+}
+
+impl Rig {
+    /// 換一份表演（次數歸零）。
+    fn plan(&self, lines: &[String]) {
+        std::fs::write(self.d.join("plan"), lines.join("\n") + "\n").unwrap();
+        let _ = std::fs::remove_file(self.d.join("n"));
+    }
+
+    fn order(&self, run: u64) -> ProgramOrder {
+        let mut o = self.site.order(JOB, run, "run-checks");
+        o.script = Some(OrderScript {
+            path: "checks/run.sh".to_string(),
+            text: script(&self.d),
+        });
+        let dir = self.site.dir.join(format!("runs/r{run}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        o.dir = Some(dir);
+        o
+    }
+
+    fn go(&self, order: &ProgramOrder) -> BackgroundDone {
+        run_checks::run(order, &mut |_| Ok(())).unwrap()
+    }
+
+    fn file(&self, name: &str) -> Option<String> {
+        std::fs::read_to_string(self.d.join(name)).ok()
+    }
+
+    /// AI 那份改一個檔，取回成工作分支上的一個提交。
+    fn change(&self, run: u64, path: &str, text: &str) {
+        let at = self.site.ai(JOB).join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+        assert_passed(self.site.act(JOB, run, "collect-changes"));
+    }
+
+    fn head(&self) -> String {
+        sh_git(&self.site.control(JOB), &["rev-parse", "HEAD"])
+            .trim()
+            .to_string()
+    }
+}
+
+fn failed(d: &BackgroundDone) -> &str {
+    match &d.outcome {
+        ProgramOutcome::Failed { reason } => reason,
+        o => panic!("該退回給 AI：{o:?}"),
+    }
+}
+
+fn stopped(d: &BackgroundDone) -> &str {
+    match &d.outcome {
+        ProgramOutcome::Broken { reason } => reason,
+        o => panic!("該停下等你：{o:?}"),
+    }
+}
+
+#[test]
+fn seven_cases_each_go_where_they_should() {
+    let r = rig("seven");
+    // 第一次紅、單獨重跑就過：過，記不穩；重跑只帶紅的那個名字。
+    r.plan(&[line(1, &rep(3, &["a"], &[])), line(0, &rep(1, &[], &[]))]);
+    let done = r.go(&r.order(10));
+    assert!(matches!(done.outcome, ProgramOutcome::Passed { .. }), "{done:?}");
+    let facts = done.checks.clone().unwrap();
+    assert_eq!(facts.flaky, names(&["a"]));
+    assert_eq!((facts.outcome.as_str(), facts.full), ("passed", true));
+    assert_eq!(facts.head, r.head(), "記下測的是控制程式那份現在這顆");
+    assert_eq!(done.report.clone().unwrap().total, 3);
+    assert_eq!(r.file("only-2").as_deref(), Some("a\n"));
+    assert!(facts.first_red.unwrap().contains("第 1 次跑"));
+
+    // 兩次都紅：退回，原因列還紅的；重跑過的那個記不穩。
+    r.plan(&[line(1, &rep(5, &["a", "b"], &[])), line(1, &rep(2, &["b"], &[]))]);
+    let done = r.go(&r.order(11));
+    let why = failed(&done);
+    assert!(why.starts_with("檢查沒過：1 個紅（單獨重跑還是紅）：b"), "{why}");
+    assert_eq!(done.report.clone().unwrap().red, names(&["b"]));
+    assert_eq!(done.checks.clone().unwrap().flaky, names(&["a"]));
+
+    // 同一個測試這件工作第二次不穩：停下，引上一次第一次紅的輸出。
+    r.plan(&[line(1, &rep(3, &["a"], &[])), line(0, &rep(1, &[], &[]))]);
+    let mut o = r.order(12);
+    o.flaky_before = vec![FlakyBefore {
+        name: "a".to_string(),
+        first_red: "上次 a 逾時".to_string(),
+    }];
+    let done = r.go(&o);
+    let why = stopped(&done);
+    assert!(why.starts_with("a 這件工作第二次時好時壞"), "{why}");
+    assert!(why.contains("上次 a 逾時"), "{why}");
+    assert_eq!(done.checks.unwrap().outcome, "stopped");
+
+    // 零個測試、全部跳過：停下（待決定第 2 題）。
+    r.plan(&[line(0, &rep(0, &[], &[]))]);
+    assert_eq!(stopped(&r.go(&r.order(13))), "一個測試都沒跑到（共 0 個）");
+    r.plan(&[line(0, &rep(2, &[], &["x", "y"]))]);
+    assert_eq!(stopped(&r.go(&r.order(14))), "2 個全部跳過");
+
+    // 整支起不來（沒寫回報）：退回給 AI（待決定第 1 題），附最後幾行輸出，不交回報。
+    r.plan(&["2|NONE|echo 編譯失敗".to_string()]);
+    let done = r.go(&r.order(15));
+    let why = failed(&done);
+    assert!(why.contains("沒寫出看得懂的回報（結束碼 2）") && why.contains("編譯失敗"), "{why}");
+    assert!(done.report.is_none() && done.checks.is_none());
+}
+
+#[test]
+fn pick_chooses_some_then_the_full_set_and_unlisted_paths_run_everything() {
+    let r = rig("pick");
+    let pick = |o: &mut ProgramOrder| {
+        o.pick = vec![OrderPick {
+            paths: vec!["web/".to_string()],
+            run: vec!["web".to_string()],
+        }];
+    };
+    r.change(3, "web/a.js", "改畫面\n");
+    // 挑一部分那輪共 0 個（那一類剛好沒測試）不停，接著跑全套；存的總數是全套那次。
+    r.plan(&[line(0, &rep(0, &[], &[])), line(0, &rep(214, &[], &["s"]))]);
+    let mut o = r.order(10);
+    pick(&mut o);
+    let done = r.go(&o);
+    assert!(matches!(done.outcome, ProgramOutcome::Passed { .. }), "{done:?}");
+    assert_eq!(r.file("checks-1").as_deref(), Some("web"));
+    assert_eq!(r.file("checks-2").as_deref(), Some(""), "第二輪是全套");
+    assert_eq!(done.report.unwrap().total, 214);
+    assert!(done.checks.unwrap().full);
+
+    // 挑一部分那輪就紅：不跑全套，直接退回。
+    r.plan(&[line(1, &rep(2, &["w"], &[]))]);
+    let mut o = r.order(11);
+    pick(&mut o);
+    let done = r.go(&o);
+    failed(&done);
+    assert!(!done.checks.unwrap().full);
+    assert_eq!(r.file("n").as_deref(), Some("2\n"), "第一次紅、重跑還紅，共跑兩次");
+
+    // 改到沒列的路徑：一開始就全跑，只跑一輪。
+    r.change(4, "src/lib.rs", "pub fn b() {}\n");
+    r.plan(&[line(0, &rep(5, &[], &[]))]);
+    let mut o = r.order(12);
+    pick(&mut o);
+    r.go(&o);
+    assert_eq!(r.file("checks-1").as_deref(), Some(""));
+    assert_eq!(r.file("n").as_deref(), Some("1\n"));
+}
+
+#[test]
+fn a_rerun_counts_only_the_names_it_was_asked_about() {
+    let r = rig("rerun");
+    // b 在重跑的跳過裡＝沒重跑到，照樣當還紅；名單外多跑到的 x 不看；a 沒出現＝過了，記不穩。
+    r.plan(&[
+        line(1, &rep(3, &["a", "b"], &[])),
+        line(1, &rep(3, &["x"], &["b"])),
+    ]);
+    let done = r.go(&r.order(10));
+    assert!(failed(&done).contains("：b"), "{done:?}");
+    assert_eq!(done.checks.unwrap().flaky, names(&["a"]));
+    // 重跑的回報說一個都沒跑：全部當還紅，不變成不穩。
+    r.plan(&[line(1, &rep(3, &["a"], &[])), line(0, &rep(0, &[], &[]))]);
+    let done = r.go(&r.order(11));
+    failed(&done);
+    assert!(done.checks.unwrap().flaky.is_empty());
+}
+
+#[test]
+fn moving_head_or_touching_tracked_files_during_the_tests_is_not_a_pass() {
+    let r = rig("moved");
+    let commit = "git -c user.name=t -c user.email=t@e commit -q --allow-empty -m 偷換";
+    r.plan(&[format!("0|{}|{commit}", rep(1, &[], &[]))]);
+    let why = failed(&r.go(&r.order(10))).to_string();
+    assert!(why.contains("換了一顆提交"), "{why}");
+    // 已追蹤的檔被改：下一次跑之前先還原，所以這一次照樣被抓到、上一次留下的不算進來。
+    sh_git(&r.site.control(JOB), &["reset", "-q", "--hard", "HEAD~1"]);
+    r.plan(&[format!("0|{}|echo 改了 >> README.md", rep(1, &[], &[]))]);
+    let why = failed(&r.go(&r.order(11))).to_string();
+    assert!(why.contains("改了已追蹤的檔") && why.contains("README.md"), "{why}");
+    r.plan(&[line(0, &rep(1, &[], &[]))]);
+    let done = r.go(&r.order(12));
+    assert!(matches!(done.outcome, ProgramOutcome::Passed { .. }), "上次留下的改動先還原：{done:?}");
+}
+
+#[test]
+fn a_registered_script_is_read_from_main_not_from_the_branch() {
+    let r = rig("registered");
+    let with_checks = |o: &mut ProgramOrder| {
+        o.workspace.as_mut().unwrap().project.checks = Some("checks.sh".to_string());
+    };
+    // 主分支沒有登記的那支：停下。
+    let mut o = r.order(10);
+    with_checks(&mut o);
+    assert!(stopped(&r.go(&o)).contains("登記的檢查腳本 checks.sh 在主分支"));
+    // 主分支那支一律回紅；AI 在工作分支把它改成一律過：照樣跑主分支那版、退回，並說改了腳本。
+    let user = &r.site.user;
+    let red = format!("#!/bin/sh\nprintf '%s\\n' '{}' > \"$FOREMAN_REPORT\"\nexit 1\n", rep(2, &["t"], &[]));
+    write_exec(&user.join("checks.sh"), &red);
+    sh_git(user, &["add", "checks.sh"]);
+    sh_git(user, &["commit", "-q", "-m", "加檢查腳本"]);
+    sh_git(user, &["push", "-q", "origin", "main"]);
+    let green = format!("#!/bin/sh\nprintf '%s\\n' '{}' > \"$FOREMAN_REPORT\"\n", rep(1, &[], &[]));
+    r.change(3, "checks.sh", &green);
+    let mut o = r.order(11);
+    with_checks(&mut o);
+    let done = r.go(&o);
+    let why = failed(&done);
+    assert!(why.contains("：t") && why.ends_with(SCRIPT_CHANGED), "{why}");
+    assert!(done.checks.unwrap().script_changed);
+}
+
+#[test]
+fn killed_between_any_two_steps_the_redo_gives_the_same_result() {
+    let r = rig("kill");
+    // 不靠次數的腳本：沒帶 FOREMAN_ONLY 時 a 紅，帶了就過（不穩）。
+    let text = format!(
+        "#!/bin/sh\nif [ -n \"${{FOREMAN_ONLY:-}}\" ]; then printf '%s\\n' '{}' > \"$FOREMAN_REPORT\"; else printf '%s\\n' '{}' > \"$FOREMAN_REPORT\"; exit 1; fi\n",
+        rep(1, &[], &[]),
+        rep(4, &["a"], &["s"])
+    );
+    let order = |run: u64| {
+        let mut o = r.order(run);
+        o.script = Some(OrderScript {
+            path: "checks/run.sh".to_string(),
+            text: text.clone(),
+        });
+        o
+    };
+    let want = r.go(&order(10));
+    assert_eq!(want.checks.clone().unwrap().flaky, names(&["a"]));
+    let mut marks: u32 = 0;
+    run_checks::run(&order(11), &mut |_| {
+        marks += 1;
+        Ok(())
+    })
+    .unwrap();
+    assert!(marks >= 6, "小步驟之間該叫 mark：{marks}");
+    for k in 1..=marks {
+        let mut seen: u32 = 0;
+        let cut = run_checks::run(&order(100 + u64::from(k)), &mut |at| {
+            seen += 1;
+            if seen == k { Err(format!("砍在 {at}")) } else { Ok(()) }
+        });
+        assert!(cut.is_err(), "第 {k} 個 mark 該被砍");
+        let again = r.go(&order(200 + u64::from(k)));
+        assert_eq!(again, want, "砍在第 {k} 個之後重來，結果該一樣");
+    }
+}
+
+// ───────────── 照表真的走 ─────────────
+
+const TABLE: &str = r#"title = "跑檢查"
+name = "checks-walk"
+format = 4
+
+[[step]]
+id = "open"
+kind = "program"
+action = "open-workspace"
+
+[[step]]
+id = "branch"
+kind = "program"
+action = "open-branch"
+
+[[step]]
+id = "implement"
+kind = "ai"
+prompt = "prompts/implement.md"
+
+[[step]]
+id = "checks"
+kind = "program"
+action = "run-checks"
+script = "checks/run.sh"
+on_fail = { back_to = "implement", max = 5 }
+
+[[step]]
+id = "review"
+kind = "ai"
+prompt = "prompts/review.md"
+gives = ["review"]
+"#;
+
+/// 照表走的場地：一個造好的 repo、登記成這件工作的專案；表的前兩格照正式的做法開資料夾、開分支。
+/// 還沒巡查：先寫好腳本的表演再 `until_it_stops`。
+struct Walk {
+    f: Flow,
+    _site: Site,
+    d: PathBuf,
+    job: JobId,
+    control: PathBuf,
+}
+
+fn walk(name: &str, ai: impl FnMut(&foreman::worker::message::Order) -> Answer + 'static) -> Walk {
+    let f = flow(name, ai);
+    let site = site(&format!("walk-{name}"));
+    let d = site.dir.join("plan");
+    std::fs::create_dir_all(&d).unwrap();
+    let project = Project {
+        name: "foreman".to_string(),
+        ..site.project()
+    };
+    f.h.set_project(project, By::Cli).unwrap();
+    let text = script(&d);
+    let read = move |rel: &str| -> Result<String, FileError> {
+        Ok(match rel {
+            "checks/run.sh" => text.clone(),
+            other => format!("（{other}）"),
+        })
+    };
+    let job = f.open(TABLE, &read, &[], Default::default());
+    let places = foreman::workspace::Places::beside_work(&f.root.join("work"));
+    Walk {
+        f,
+        _site: site,
+        d,
+        job,
+        control: places.control(job),
+    }
+}
+
+impl Walk {
+    fn plan(&self, lines: &[String]) {
+        std::fs::write(self.d.join("plan"), lines.join("\n") + "\n").unwrap();
+        let _ = std::fs::remove_file(self.d.join("n"));
+    }
+
+    fn seen(&self) -> i64 {
+        self.f.row(self.job).version
+    }
+
+    fn run(&self) -> u64 {
+        self.f.status(self.job).run().unwrap()
+    }
+
+    /// 停在哪一格、為什麼（沒做完或不過的原因）。
+    fn stopped(&mut self) -> (String, String) {
+        match self.f.until_it_stops(self.job) {
+            Status::WaitingYou {
+                step,
+                why: Why::Broken { reason } | Why::Failed { reason },
+                ..
+            } => (self.f.step_name(self.job, step), reason),
+            other => panic!("該停下：{other:?}"),
+        }
+    }
+
+    fn send(&self, event: Event) {
+        let seen = self.seen();
+        send(&self.f.h, self.job, event, Actor::Cli { seen }).unwrap();
+    }
+
+    fn retry(&self) {
+        let run = self.run();
+        self.send(Event::Retry { run });
+    }
+
+    /// `foreman job show` 的輸出（真的執行檔，只讀）。
+    fn show(&self) -> String {
+        let o = Command::new(env!("CARGO_BIN_EXE_foreman"))
+            .args(["job", "show", &self.job.to_string(), "--db"])
+            .arg(&self.f.db)
+            .env("HOME", &self.f.root)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8(o.stdout).unwrap()
+    }
+
+    /// 新首頁面板的 `tests`。
+    fn tests(&self) -> serde_json::Value {
+        let reader = self.f.reader();
+        let ask = foreman::web::source::Ask::Job(self.job);
+        let mut reply = foreman::web::data::panel(&reader, ask, store_common::NOW).unwrap();
+        reply["panel"]["tests"].take()
+    }
+}
+
+/// 一次不穩、這一格過：第一次 a 紅、重跑過。
+fn flaky_pass() -> Vec<String> {
+    vec![line(1, &rep(3, &["a"], &[])), line(0, &rep(1, &[], &[]))]
+}
+
+/// 一次不穩、這一格不過：第一次 a、b 紅，重跑 b 還紅（退回實作，a 記不穩）。
+fn flaky_fail() -> Vec<String> {
+    vec![line(1, &rep(3, &["a", "b"], &[])), line(1, &rep(2, &["b"], &[]))]
+}
+
+fn ai_passes() -> impl FnMut(&foreman::worker::message::Order) -> Answer {
+    |o| Answer::passed(full(o))
+}
+
+#[test]
+fn walking_the_table_the_second_flaky_stops_and_is_visible_with_both_ways_on() {
+    let mut w = walk("second", ai_passes());
+    w.plan(&[flaky_fail(), flaky_pass()].concat());
+    let (step, why) = w.stopped();
+    assert_eq!(step, "checks");
+    assert!(why.starts_with("a 這件工作第二次時好時壞"), "{why}");
+    // 停下那一列也寫進資料檔（排在只存過與不過那道之前）。
+    let tests = w.tests();
+    assert_eq!(tests["outcome"], "stopped", "{tests}");
+    assert_eq!(tests["flaky"], serde_json::json!(["a"]));
+    let show = w.show();
+    assert!(show.contains("不穩（同一個測試這件工作第二次時好時壞，已停下等你）：a"), "{show}");
+    let v = w.seen();
+    let job = w.job;
+    assert!(show.contains(&format!("foreman job retry {job} --seen {v}\n")), "{show}");
+    assert!(
+        show.contains("退到第 3 格 implement") && show.contains(&format!("--seen {v} --send-back ")),
+        "{show}"
+    );
+    // 第一次那輪過不了、退回實作：歷史裡沒有「過了」；第一格實作被叫兩次。
+    assert_eq!(w.f.times("implement"), 2);
+
+    // 送回去修：退回實作、AI 收到那句話、不算退回次數；之前的不穩照算（不是放行），再不穩一次就停。
+    let run = w.run();
+    w.send(Event::SendBack {
+        run,
+        note: "把 a 修穩".to_string(),
+    });
+    w.plan(&flaky_pass());
+    let (_, why) = w.stopped();
+    assert!(why.contains("第二次時好時壞"), "送回去修不算放行：{why}");
+    assert!(w.f.asked("implement", 3).contains("把 a 修穩"));
+
+    // 放行（停在檢查那格時再試）：之前的不穩從頭數，同一個再不穩一次照樣過，走到審查、題目多一節最近一次檢查。
+    w.plan(&flaky_pass());
+    w.retry();
+    let status = w.f.until_it_stops(w.job);
+    assert_eq!(status, Status::Done, "放行後第一次不穩照樣過");
+    let asked = w.f.asked("review", 1);
+    assert!(asked.contains("## 最近一次檢查") && asked.contains("不穩（紅了單獨重跑就過）：a"), "{asked}");
+    let show = w.show();
+    assert!(show.contains("checks 過了：共 3 個，過 3、跳過 0；不穩 1 個：a"), "{show}");
+}
+
+#[test]
+fn after_a_release_flaky_counts_again_and_a_stop_without_results_is_not_a_release() {
+    // 實作第 3 次進格時把控制程式那份搬走：跑檢查那格停下（沒有檢查結果），那種停下的再試不算放行。
+    let hide: std::rc::Rc<std::cell::RefCell<Option<PathBuf>>> = Default::default();
+    let hide_in = hide.clone();
+    let mut w = walk("release", move |o| {
+        if o.step_name == "implement" && o.entry == 3 {
+            if let Some(c) = hide_in.borrow().as_ref() {
+                std::fs::rename(c, c.with_extension("away")).unwrap();
+            }
+        }
+        Answer::passed(full(o))
+    });
+    *hide.borrow_mut() = Some(w.control.clone());
+    w.plan(&[flaky_fail(), flaky_pass()].concat());
+    assert!(w.stopped().1.contains("第二次時好時壞"));
+    // 放行：同一個再不穩一次照樣不停（這次那格不過、退回實作）……
+    w.plan(&flaky_fail());
+    w.retry();
+    let (step, why) = w.stopped();
+    assert_eq!(step, "checks");
+    assert!(why.contains("還沒有控制程式那份"), "實作第 3 次把那份搬走了：{why}");
+    // ……接著那次停下沒有檢查結果，再試不算放行：同一個再不穩就停。
+    std::fs::rename(w.control.with_extension("away"), &w.control).unwrap();
+    w.plan(&flaky_pass());
+    w.retry();
+    let (_, why) = w.stopped();
+    assert!(why.contains("第二次時好時壞"), "放行後第二次不穩要停：{why}");
+}
