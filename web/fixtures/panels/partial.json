@@ -33,7 +33,7 @@
       "chat": [{"who":"ai","at":1796779800000,"text":"計畫寫好了：庫存每小時抓一次，搜尋結果標有沒有貨。等你核准。","read":true}],
       "criteria": {"version":1,"items":[{"text":"搜尋結果每本書看得到門市有沒有貨","verdict":null,"evidence":null},{"text":"點下去列出各門市剩幾本","verdict":null,"evidence":null}]},
       "tests": null,
-      "risk": {"value":"high","why":"會改搜尋結果頁，顧客每天都在用","plan_shown":true}
+      "risk": {"value":"high","why":"會改搜尋結果頁，顧客每天都在用","plan_shown":true,"will_stop":true,"by_you":false}
     },
     "440": {
       "summary": {"want":"會員登入不用密碼，改成寄一個登入連結到信箱。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},

@@ -241,7 +241,7 @@ fn each_panel_has_the_sentences_it_needs() {
     );
     assert_eq!(
         plan["panel"]["risk"],
-        json!({"value": "low", "why": "只加一個指令，不動既有的", "plan_shown": true})
+        json!({"value": "low", "why": "只加一個指令，不動既有的", "plan_shown": true, "will_stop": null, "by_you": false})
     );
     let merge = both("merge");
     filled(

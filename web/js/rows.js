@@ -13,6 +13,9 @@ import { confirmLabel, disarm, draft, isArmed, isPending, needsConfirm, press, r
 import { NOT_YET } from './topbar.js';
 import { quizArea, quizOf } from './quiz.js';
 
+// 〔重新開始〕只回報：畫面出現它時，控制程式已經在請那個 AI 收、收掉自動重派同一步（格式說明 B34 那列）。
+export const RESTART_OK = '完成：控制程式已經在收它，收掉了會自動重派同一步；收不掉會停在「失敗了」等你按〔重試〕';
+
 // 格式外的值不讓整張總表畫不出來：陣列只留物件、查表只認自己的鍵。
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
 export const handItems = (job) => objects(job.you?.detail?.items);
@@ -397,7 +400,7 @@ function hasKids(job, ctx) {
 // 不是等你的工作底下那排：開始、開始寫程式、重新開始、授權勾選框。面板底部也用。
 export function workButtons(job, slot, ctx, rs) {
   const btns = [];
-  if (job.state === 'ai_gone') btns.push(button(ctx, rs, job, 'B34', '重新開始', { cls: '' }));
+  if (job.state === 'ai_gone') btns.push(button(ctx, rs, job, 'B34', '重新開始', { cls: '', okText: () => RESTART_OK }));
   else if (slot === 'not_started') {
     if (job.approved_waiting_start === true) btns.push(button(ctx, rs, job, 'B63', '開始寫程式', { cls: '' }));
     else btns.push(button(ctx, rs, job, 'B33', '開始', { cls: '' }), checkbox(ctx, rs, job, 'B15', '計畫審過就直接做', job.grants?.plan));
@@ -483,7 +486,7 @@ function childRow(job, ctx, root) {
     ? (job.delivered ? `做出了：${job.delivered}` : job.intended ? `原本想做：${job.intended}` : '')
     : sentence(job, slot, ctx);
   const btns = [];
-  if (job.state === 'ai_gone') btns.push(button(ctx, rs, job, 'B34', '重新開始', { cls: '' }));
+  if (job.state === 'ai_gone') btns.push(button(ctx, rs, job, 'B34', '重新開始', { cls: '', okText: () => RESTART_OK }));
   else if (slot === 'not_started') btns.push(job.approved_waiting_start === true ? button(ctx, rs, job, 'B63', '開始寫程式', { cls: '' }) : button(ctx, rs, job, 'B33', '開始', { cls: '' }));
   const shown = btns.filter(Boolean);
   const pick = pickRow(job, ctx, rs);

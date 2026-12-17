@@ -234,6 +234,9 @@ fn each_situation_lands_where_it_should() {
         ("later", "later", "-", "-", "-"),
         ("paused", "paused", "-", "-", "-"),
         ("merged", "dropped", "-", "-", "-"),
+        ("risk_low", "this_week", "needs_you", "confirm_direction", "-"),
+        ("merge_checking", "this_week", "needs_you", "merge", "-"),
+        ("no_reject_to", "this_week", "needs_you", "confirm_direction", "-"),
     ];
     let names: Vec<&str> = want.iter().map(|w| w.0).collect();
     let missing: Vec<_> = w.ids.keys().filter(|k| !names.contains(k)).collect();
