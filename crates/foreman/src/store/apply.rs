@@ -62,7 +62,6 @@ use foreman_core::switch::{self, How};
 use foreman_core::table::{Table, Value};
 use foreman_core::upgrade::{self, Verdict};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 /// 從資料檔讀出來、還沒照表算的一件工作。
@@ -954,9 +953,7 @@ fn write_words(tx: &Transaction, job: JobId, runs: &[u64], passed: bool) -> Resu
 }
 
 fn sha256(text: &str) -> String {
-    (Sha256::digest(text.as_bytes()).iter())
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    foreman_core::snapshot::fingerprint(text.as_bytes())
 }
 
 /// 編號、格子序號存成 SQLite 的整數。超過範圍只會是手改過的工作，當資料檔的錯回出去。

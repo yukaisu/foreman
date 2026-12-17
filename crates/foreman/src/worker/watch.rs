@@ -1472,6 +1472,7 @@ const DIRECTION: &str = "direction";
 /// AI 資料夾最上層 `CLAUDE.md` 的全文；沒有這個檔是 `None`。讀的是 AI 資料夾裡那份，所以前一格 AI 改過它、下一格就讀到改過的
 /// （刻意的：審程式的要照改完的樣子看）。讀不到、不是文字回原因：默默略過的話，AI 少讀規則而沒人知道。
 /// 先看是不是一般的檔：讀具名管道會一直等，控制程式就整個停住。
+/// 不設大小上限：截掉一半的規則比整份放進去更難察覺；題目真的太大時，再依量到的長度決定怎麼處理。
 fn repo_notes(work: &Path) -> Result<Option<String>, String> {
     let path = work.join("CLAUDE.md");
     let cannot = |why: String| format!("repo 的說明檔 {} 讀不到：{why}", path.display());

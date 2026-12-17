@@ -7,7 +7,6 @@
 use super::message::{FormSaid, Order, Outcome};
 use crate::store::said::Image;
 use foreman_core::said::{MOCKUP, label};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -81,9 +80,7 @@ fn image(work: &Path, said: &str) -> Result<Image, String> {
         .to_string();
     let bytes = std::fs::read(&path).map_err(|e| format!("讀不到：{e}"))?;
     let (w, h) = png_size(&bytes).ok_or("不是 PNG 圖檔")?;
-    let sha = (Sha256::digest(&bytes).iter())
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let sha = foreman_core::snapshot::fingerprint(&bytes);
     Ok(Image { name, sha, w, h })
 }
 
