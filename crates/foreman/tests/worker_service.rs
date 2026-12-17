@@ -8,6 +8,9 @@
 //! 保護不到：真的系統照這些參數做事（tests/worker_systemd.rs）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "scratch/mod.rs"]
+mod scratch;
+
 use foreman::store::ProcId;
 use foreman::worker::service::{
     STOP_GRACE, ServiceError, Services, Started, Systemd, WorkerCommand, parse_procs,
@@ -21,7 +24,7 @@ const UNIT: &str = "foreman-x-j7-r2.service";
 
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
-/// 假扮系統的那一組腳本，與它們記下的參數。結束時刪掉自己的暫存資料夾。
+/// 假扮系統的那一組腳本，與它們記下的參數。暫存資料夾測試過了才刪、沒過留著（見 `scratch`）。
 struct Fake {
     dir: PathBuf,
     _turn: MutexGuard<'static, ()>,
@@ -51,10 +54,7 @@ fn ok() -> Acts {
 impl Fake {
     fn new(name: &str, acts: Acts) -> Fake {
         let turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-        let dir =
-            std::env::temp_dir().join(format!("foreman-service-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = scratch::make("foreman-service", name);
         let listing = dir.join("listing.txt");
         let (list_rc, text) = acts.list;
         std::fs::write(&listing, text).unwrap();
@@ -102,12 +102,6 @@ impl Fake {
             .lines()
             .map(str::to_string)
             .collect()
-    }
-}
-
-impl Drop for Fake {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 

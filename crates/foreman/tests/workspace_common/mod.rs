@@ -4,6 +4,11 @@
 //! 造 repo、查結果用的 git 在測試裡直接叫（`sh_git`），環境跟使用者的全域設定隔開；被測的動作照正式的寫法走 `workspace/git.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
+// 同一支測試同時引兩個共用模組時 scratch 會編兩份：各自有清單與 panic hook（hook 串起來、各記各的），行為一樣。
+#[allow(clippy::duplicate_mod)]
+#[path = "../scratch/mod.rs"]
+pub mod scratch;
+
 use foreman::engine::program::github::{merge, open_pr, push, wait_ci};
 use foreman::engine::program::message::{
     FORMAT, OrderGithub, OrderWorkspace, PrSaid, ProgramOrder, ProgramOutcome,
@@ -59,10 +64,7 @@ pub struct Site {
 /// 造場地。使用者的 repo 有 `README.md`、`src/lib.rs`、`.gitignore`（略過 `target/`）、可執行的 `run.sh`，
 /// 推上遠端的 `main`。
 pub fn site(name: &str) -> Site {
-    let dir = std::env::temp_dir().join(format!("foreman-ws-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let dir = dir.canonicalize().unwrap();
+    let dir = scratch::make("foreman-ws", name).canonicalize().unwrap();
     let remote = dir.join("remote.git");
     std::fs::create_dir_all(&remote).unwrap();
     sh_git(&remote, &["init", "-q", "--bare"]);

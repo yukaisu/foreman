@@ -116,8 +116,7 @@ struct Place {
 }
 
 fn place() -> Place {
-    let dir = std::env::temp_dir().join(format!("foreman-run-kill-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = worker_common::temp_dir("run-kill");
     let tables = dir.join("tables");
     std::fs::create_dir_all(&tables).unwrap();
     for (name, text) in [
