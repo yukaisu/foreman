@@ -70,16 +70,24 @@ pub fn compose(f: &BodyFacts) -> String {
 }
 
 /// AI 寫的字裡，會通知人與關 issue 的寫法包成程式碼字（見檔頭）。已經在程式碼字裡的不動。
-/// 程式碼字照 GitHub 的認法：一串 k 個反引號要等到後面另一串剛好 k 個才算開始；找不到成對的就是普通的字，
-/// 後面照樣要包（落單的反引號 GitHub 不當程式碼，`Closes #3` 照樣關 issue）。
+/// 程式碼字照 GitHub（CommonMark）的認法：一串 k 個反引號要等到同一段裡後面另一串剛好 k 個才算開始，
+/// 前面有反斜線的那個反引號是普通的字；找不到成對的就是普通的字，後面照樣要包。
+/// 包的時候用比整段文字裡最長那串還多一個的反引號，才不會跟文字裡落單的反引號配成一對；
+/// 緊貼著文字裡的反引號時中間空一格，免得連成一串。
 pub fn quote(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
+    let fence = "`".repeat(longest_ticks(&chars) + 1);
     let mut out = String::new();
     let mut i = 0;
     // 在程式碼字裡時是開頭那串的反引號數。
     let mut open: Option<usize> = None;
     while i < chars.len() {
         let c = chars[i];
+        if open.is_none() && c == '\\' && chars.get(i + 1) == Some(&'`') {
+            out.push_str("\\`");
+            i += 2;
+            continue;
+        }
         if c == '`' {
             let k = ticks(&chars, i);
             match open {
@@ -92,14 +100,24 @@ pub fn quote(text: &str) -> String {
             i += k;
             continue;
         }
+        if open.is_some() && blank_line_at(&chars, i) {
+            // 程式碼字不跨段（`closes_later` 已經不讓它開成這樣，這裡保險）。
+            open = None;
+        }
         if open.is_none()
             && starts_word(&chars, i)
             && let Some(n) = mention(&chars, i).or_else(|| closing(&chars, i))
         {
             let piece: String = chars[i..i + n].iter().collect();
-            out.push('`');
+            if out.ends_with('`') {
+                out.push(' ');
+            }
+            out.push_str(&fence);
             out.push_str(&piece);
-            out.push('`');
+            out.push_str(&fence);
+            if chars.get(i + n) == Some(&'`') {
+                out.push(' ');
+            }
             i += n;
             continue;
         }
@@ -114,7 +132,29 @@ fn ticks(chars: &[char], i: usize) -> usize {
     chars[i..].iter().take_while(|c| **c == '`').count()
 }
 
-/// `from` 之後有沒有剛好 `k` 個連著的反引號（多一個少一個都不算成對）。
+/// 整段文字裡最長那串反引號有幾個。
+fn longest_ticks(chars: &[char]) -> usize {
+    let mut most = 0;
+    let mut i = 0;
+    while i < chars.len() {
+        let k = ticks(chars, i);
+        most = most.max(k);
+        i += k.max(1);
+    }
+    most
+}
+
+/// `i` 是一個換行，而且下一行是空的（只有空白）：段落在這裡斷開。
+fn blank_line_at(chars: &[char], i: usize) -> bool {
+    chars[i] == '\n'
+        && chars[i + 1..]
+            .iter()
+            .take_while(|c| **c != '\n')
+            .all(|c| *c == ' ' || *c == '\t')
+        && chars[i + 1..].contains(&'\n')
+}
+
+/// `from` 之後、同一段裡有沒有剛好 `k` 個連著的反引號（多一個少一個都不算成對；碰到空行就停）。
 fn closes_later(chars: &[char], from: usize, k: usize) -> bool {
     let mut j = from;
     while j < chars.len() {
@@ -124,6 +164,8 @@ fn closes_later(chars: &[char], from: usize, k: usize) -> bool {
                 return true;
             }
             j += n;
+        } else if blank_line_at(chars, j) {
+            return false;
         } else {
             j += 1;
         }

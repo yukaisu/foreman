@@ -678,17 +678,29 @@ fn every_closing_word_and_mention_is_wrapped() {
             }
         }
     }
-    // 落單的反引號不算程式碼字（GitHub 也不算），後面的照樣包；成對的（一個或兩個反引號）裡面不動。
-    assert_eq!(quote("a ` b. Closes #3"), "a ` b. `Closes #3`");
+    // 落單的反引號不算程式碼字（GitHub 也不算），後面的照樣包；包的反引號比文字裡最長那串多一個，
+    // 才不會跟落單的那個配成一對（只多補一個的話「a ` b. `Closes #3`」會被當成「` b. `」是程式碼字、Closes #3 在外面）。
+    // 成對的（一個或兩個反引號）裡面不動。
+    assert_eq!(quote("a ` b. Closes #3"), "a ` b. ``Closes #3``");
     assert_eq!(
         quote("don't use ` here, fixes #4 and @boss"),
-        "don't use ` here, `fixes #4` and `@boss`"
+        "don't use ` here, ``fixes #4`` and ``@boss``"
     );
     assert_eq!(
         quote("``x ` fixes #5`` fixes #6"),
-        "``x ` fixes #5`` `fixes #6`"
+        "``x ` fixes #5`` ```fixes #6```"
     );
-    assert_eq!(quote("``a` fixes #7"), "``a` `fixes #7`");
+    assert_eq!(quote("``a` fixes #7"), "``a` ```fixes #7```");
+    // 緊貼著落單的反引號：中間空一格，不然連成三個一串。
+    assert_eq!(quote("a `@boss"), "a ` ``@boss``");
+    assert_eq!(quote("fixes #8`"), "``fixes #8`` `");
+    // 前面有反斜線的反引號是普通的字，不開程式碼字。
+    assert_eq!(
+        quote("use \\`fixes #1\\` here"),
+        "use \\` ``fixes #1``\\` here"
+    );
+    // 程式碼字不跨段：兩段各一個反引號，都是落單的。
+    assert_eq!(quote("a ` b\n\nfixes #1 ` c"), "a ` b\n\n``fixes #1`` ` c");
     assert_eq!(quote("找 @ivan 與 @org/team"), "找 `@ivan` 與 `@org/team`");
     // 不是那種寫法的不動：信箱、字中間的、後面不是 issue 的、已經在程式碼字裡的。
     for same in [

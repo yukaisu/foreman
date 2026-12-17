@@ -37,8 +37,8 @@ pub const CHECKING: &str = "checking";
 pub const MERGEABLE: &str = "mergeable";
 pub const MERGED: &str = "merged";
 
-/// 正式的查詢間隔（派工單沒寫時用）。15 秒：一件工作等 CI 一小時約 240 次，十件一起等也遠低於 GitHub 每個帳號
-/// 每小時 5,000 次的上限；CI 一輪通常要幾分鐘，再密也不會早知道多少。同時等的工作多到撞上限（gh 回 rate limit）時再拉長。
+/// 正式的查詢間隔（派工單沒寫時用）。15 秒：一件工作等 CI 一小時約 240 次，十件一起等約 2,400 次，是 GitHub 每個帳號
+/// 每小時 5,000 次上限的一半左右（約略值，合併那格另有 git fetch）；CI 一輪通常要幾分鐘，再密也不會早知道多少。同時等的工作多到撞上限（gh 回 rate limit）時再拉長。
 const POLL: Duration = Duration::from_secs(15);
 /// PR 這一版多久沒出現任何檢查就算沒有。10 分鐘：GitHub Actions 排隊平常一兩分鐘內會掛上檢查，忙的時候也很少超過幾分鐘；
 /// 要等自架機器、排隊常超過 10 分鐘的 repo 再放寬（派工單的 `no_checks_ms`）。

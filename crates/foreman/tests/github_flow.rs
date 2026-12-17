@@ -354,8 +354,9 @@ impl Rig {
     /// 你在網頁按〔合併〕：記下你看到的那一版（現在 `prs.head`），再核准關卡。
     fn press_merge(&self, job: JobId) -> String {
         let head = self.pr(job).2;
+        // 程式併主分支後推的那版（carried_head）由另一張 issue 寫；這裡一起填同一版，守「寫 PR 那列不動它」。
         self.sql(&format!(
-            "UPDATE prs SET approved_head = '{head}', approved_at = 1 WHERE job_id = {job}"
+            "UPDATE prs SET approved_head = '{head}', approved_at = 1, carried_head = '{head}' WHERE job_id = {job}"
         ));
         self.approve(job);
         head
@@ -523,13 +524,15 @@ fn a_commit_after_you_pressed_merge_sends_it_back_until_you_press_again() {
         "等過新那一版的 CI，重新停下等你"
     );
     assert_eq!(r.calls("merged "), 0, "沒合");
-    // 合併那格退回、等 CI 那格又各寫了一次 PR 那列，你同意的那一版（與時間）都沒被動。
+    // 合併那格退回、等 CI 那格又各寫了一次 PR 那列，你同意的那一版（與時間）、程式併主分支後推的那版都沒被動。
     assert_eq!(
         flow_common::query(
             &r.db,
-            &format!("SELECT approved_head, approved_at FROM prs WHERE job_id = {job}")
+            &format!(
+                "SELECT approved_head, approved_at, carried_head FROM prs WHERE job_id = {job}"
+            )
         ),
-        [format!("{seen}|1")]
+        [format!("{seen}|1|{seen}")]
     );
     assert_eq!(r.main_file("other.txt"), None);
 
