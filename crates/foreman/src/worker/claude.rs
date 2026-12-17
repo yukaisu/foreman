@@ -10,7 +10,11 @@
 
 use super::launch::{Launcher, Talk};
 use super::line::Line;
-use super::message::{AiError, CriteriaSaid, FilesSaid, FormSaid, Note, Order, Outcome, SaidCheck};
+use super::message::{
+    AiError, CriteriaSaid, FilesSaid, FormSaid, Launch, Note, Order, Outcome, Quota, QuotaWindow,
+    SaidCheck, head,
+};
+use crate::store::Millis;
 use foreman_core::decide::ChildSpec;
 use serde_json::{Value, json};
 use std::io::Write;
@@ -141,8 +145,8 @@ impl Launcher for ClaudeCode {
 
     /// 讀帳號用 Claude Code 公開的子指令（`claude auth status --help` 查得到），不讀它自己的設定檔（沒公開，升版可能改）。
     /// 2026-12-15 用 2.1.347 實測 0.05 秒、不連網；沒登入時結束碼 1、照樣印 JSON（tests/fixtures/claude/auth-status*.json）。
-    fn account_argv(&self, order: &Order) -> Option<Vec<String>> {
-        let program = order.ai.argv.first()?;
+    fn account_argv(&self, ai: &Launch) -> Option<Vec<String>> {
+        let program = ai.argv.first()?;
         Some(vec![
             program.clone(),
             "auth".to_string(),
@@ -166,8 +170,9 @@ impl Launcher for ClaudeCode {
             .map(str::to_string)
     }
 
-    /// 開場那行抄登入方式；對話快滿整理過一次記一筆；額度事件抄不是 `allowed` 的狀態；結果行是 Claude Code 自己回報出錯時抄三個原值
-    /// （怎樣算出錯跟 `classify_result` 同一個判斷：`claude_error`）。
+    /// 開場那行抄登入方式；對話快滿整理過一次記一筆；額度事件一律抄一份 `Quota`，最上層被拒時另外抄狀態（`claude-check` 用）；
+    /// 結果行是 Claude Code 自己回報出錯時抄三個原值（怎樣算出錯跟 `classify_result` 同一個判斷：`claude_error`），
+    /// 狀態碼又是 429 時另記一筆撞額度；助手訊息寫了用量上限也記一筆撞額度（`usage_limit`）。
     fn notes(&self, text: &str) -> Vec<Note> {
         let Ok(value) = serde_json::from_str::<Value>(text.trim_end_matches(['\n', '\r'])) else {
             return Vec::new();
@@ -184,23 +189,111 @@ impl Launcher for ClaudeCode {
             Some("system") if field(&value, "subtype").as_deref() == Some("compact_boundary") => {
                 vec![Note::Compacted]
             }
-            Some("rate_limit_event") => value
-                .get("rate_limit_info")
-                .and_then(|i| field(i, "status"))
-                .filter(|s| s != "allowed")
-                .map(Note::RateLimited)
-                .into_iter()
-                .collect(),
-            Some("result") if claude_error(&value) => vec![Note::AiError(AiError {
-                subtype: field(&value, "subtype"),
+            Some("rate_limit_event") => {
+                let Some(quota) = value
+                    .get("rate_limit_info")
+                    .and_then(|i| read_quota(i, text))
+                else {
+                    return Vec::new();
+                };
+                let mut out = Vec::new();
+                // `allowed_warning` 也不抄：`claude-check` 只在乎真的被拒（跟改前一樣只看最上層）。
+                if quota.status != "allowed" && quota.status != "allowed_warning" {
+                    out.push(Note::RateLimited(quota.status.clone()));
+                }
+                out.push(Note::Quota(quota));
+                out
+            }
+            Some("result") if claude_error(&value) => {
                 // 錄到的真實結果行這一欄都是整數；字串、小數抄成沒有，`claude-check` 就把那次算沒過（寧嚴不寬）。
-                api_error_status: value.get("api_error_status").and_then(Value::as_i64),
-                startup_failure_reason: field(&value, "startup_failure_reason"),
-                rate_limit: None,
-            })],
+                let status = value.get("api_error_status").and_then(Value::as_i64);
+                let mut out = vec![Note::AiError(AiError {
+                    subtype: field(&value, "subtype"),
+                    api_error_status: status,
+                    startup_failure_reason: field(&value, "startup_failure_reason"),
+                    rate_limit: None,
+                })];
+                if status == Some(429) {
+                    out.push(Note::QuotaRefused {
+                        raw: head(text.trim_end()),
+                        resets_at: None,
+                    });
+                }
+                out
+            }
+            Some("assistant") => usage_limit(&value, text).into_iter().collect(),
             _ => Vec::new(),
         }
     }
+}
+
+/// 讀額度事件的 `rate_limit_info`：最上層狀態（不是字串就讀不懂、回空的）、重算時間、`unifiedWindows` 每一段。
+/// 某一段形狀不對（用量不是數字）就略過那一段，不當成整行讀不懂；沒有那一段（例如沒有 5 小時）也一樣，不算出錯。
+fn read_quota(info: &Value, raw: &str) -> Option<Quota> {
+    let status = info.get("status").and_then(Value::as_str)?.to_string();
+    let mut windows = std::collections::BTreeMap::new();
+    if let Some(list) = info.get("unifiedWindows").and_then(Value::as_object) {
+        for (name, w) in list {
+            let Some(used) = w.get("utilization").and_then(Value::as_f64) else {
+                continue;
+            };
+            windows.insert(
+                name.clone(),
+                QuotaWindow {
+                    used: percent(used),
+                    resets_at: w.get("resetsAt").and_then(seconds),
+                    status: w.get("status").and_then(Value::as_str).map(str::to_string),
+                },
+            );
+        }
+    }
+    Some(Quota {
+        status,
+        resets_at: info.get("resetsAt").and_then(seconds),
+        limit: (info.get("rateLimitType").and_then(Value::as_str)).map(str::to_string),
+        windows,
+        raw: head(raw.trim_end()),
+    })
+}
+
+/// 助手訊息寫了用量上限（2026-10 在一般對話紀錄錄到的樣子：`error` 是 `rate_limit`、或 `apiError` 是 `usage_limit_reached`，
+/// 後者另附 `apiErrorParams.rate_limit_info.resetsAt`）。`-p` 模式真撞時長什麼樣還沒錄到，兩個欄位名都認。
+fn usage_limit(value: &Value, raw: &str) -> Option<Note> {
+    let field = |name: &str| value.get(name).and_then(Value::as_str);
+    if field("error") != Some("rate_limit") && field("apiError") != Some("usage_limit_reached") {
+        return None;
+    }
+    let resets_at = value
+        .pointer("/apiErrorParams/rate_limit_info/resetsAt")
+        .and_then(seconds);
+    Some(Note::QuotaRefused {
+        raw: head(raw.trim_end()),
+        resets_at,
+    })
+}
+
+/// Claude Code 給的 0～1（可能超過 1）換成百分比，四捨五入；負的、不是數字的當 0。
+fn percent(fraction: f64) -> u32 {
+    let p = (fraction * 100.0).round();
+    if p.is_finite() && p > 0.0 {
+        // 上限防呆：比 u32 大的當 u32 的最大值。
+        if p >= f64::from(u32::MAX) {
+            u32::MAX
+        } else {
+            p as u32
+        }
+    } else {
+        0
+    }
+}
+
+/// 從 1970 起算的秒（整數或小數）換成毫秒；不是數字、負的回空的。
+fn seconds(v: &Value) -> Option<Millis> {
+    let s = v.as_f64()?;
+    if !s.is_finite() || s < 0.0 {
+        return None;
+    }
+    Some((s * 1000.0).round() as Millis)
 }
 
 /// 結果行是不是 Claude Code 自己回報出錯：有 `startup_failure_reason`、`is_error` 是真、或 `subtype` 不是 `success`。

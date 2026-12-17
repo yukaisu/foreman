@@ -419,8 +419,8 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
         stats.accepted += 1;
         let (old, new) = (&job.status, &d.job.status);
         let allowed = ALLOWED.iter().find(|(k, _)| *k == kind(old)).unwrap().1;
-        // 只為「工人不見了」開的例外：重派是在跑 → 在跑。別的事把在跑變成在跑照樣紅。
-        let lost = matches!(ev, Event::Lost { .. });
+        // 只為「工人不見了」「撞額度」開的例外：重派是在跑 → 在跑。別的事把在跑變成在跑照樣紅。
+        let lost = matches!(ev, Event::Lost { .. } | Event::QuotaHit { .. });
         let rerun = lost && kind(old) == "在跑" && kind(new) == "在跑";
         if !allowed.contains(&kind(new)) && !rerun {
             bail(format!(
@@ -539,6 +539,13 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
             && rng.chance(8)
         {
             send(Event::Lost { run }, &mut job, &mut sent, &mut cancel_ok);
+            continue;
+        }
+        // 在跑時偶爾撞額度；不計次，不會因此停下。
+        if let Status::Running { run, .. } = job.status
+            && rng.chance(12)
+        {
+            send(Event::QuotaHit { run }, &mut job, &mut sent, &mut cancel_ok);
             continue;
         }
         let pick = rng.below(100);

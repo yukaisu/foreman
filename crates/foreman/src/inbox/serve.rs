@@ -20,8 +20,8 @@ use super::wire::{self, Ask, LIMIT, Reply};
 use crate::cmd_table::say;
 use crate::store::writer::{Handle, Writer, beside};
 use crate::store::{
-    Act, Actor, Applied, By, Dropped, EditAct, JobId, MoveAct, PickAct, Published, StoreError,
-    SwitchAct, SwitchBack, UndoAct,
+    AccountWrite, Act, Actor, Applied, By, Dropped, EditAct, JobId, MoveAct, PickAct, Published,
+    StoreError, SwitchAct, SwitchBack, UndoAct,
 };
 use crate::web::pair::{PairCode, Pairing};
 use foreman_core::decide::Event;
@@ -215,6 +215,14 @@ fn serve_one(stream: UnixStream, h: &Handle, pairing: &Pairing) {
             format!("照做了（{n} 個配過的瀏覽器失效）"),
             wire::line(&Reply::Ok(n)),
         ),
+        Ok(Answer::Released(account, was)) => (
+            if was {
+                format!("照做了（帳號 {account} 放開）")
+            } else {
+                format!("照做了（帳號 {account} 本來就沒停）")
+            },
+            wire::line(&Reply::Ok(was)),
+        ),
         Err(e) => (format!("沒照做：{e}"), wire::line(&Reply::<()>::Err(e))),
     };
     say(&format!("指令：{what} → {said}"));
@@ -255,6 +263,8 @@ enum Answer {
     Project(String),
     Code(PairCode),
     WebOff(usize),
+    /// 放開的帳號、它原本有沒有停著。
+    Released(String, bool),
 }
 
 /// 通道的要求轉成寫入的唯一一處。身分一律寫成指令：通道的格式裡沒有「是誰」，由這裡填。
@@ -271,6 +281,15 @@ fn to_store(ask: Ask, h: &Handle, pairing: &Pairing) -> Result<Answer, StoreErro
         }
         Ask::WebPair => return pairing.issue(h).map(Answer::Code),
         Ask::WebOff => return pairing.off(h).map(Answer::WebOff),
+        Ask::ReleaseAccount { account } => {
+            let w = AccountWrite::Release {
+                account: account.clone(),
+                by: By::Cli,
+            };
+            return h
+                .account(w)
+                .map(|hit| Answer::Released(account, !hit.is_empty()));
+        }
         Ask::Move { job, mv, seen } => h.move_job(MoveAct {
             job,
             mv,

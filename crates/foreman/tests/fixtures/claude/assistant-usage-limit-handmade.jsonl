@@ -1,0 +1,1 @@
+{"type": "assistant", "error": "rate_limit", "apiError": "usage_limit_reached", "apiErrorParams": {"rate_limit_info": {"resetsAt": 1797000000}}, "session_id": "x"}

@@ -224,7 +224,7 @@ const HANDBACK_LIMIT: Duration = Duration::from_secs(180);
 /// 一項的結果。分三種只看這個型別，不看原因字串。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
-    /// 過；`note` 是要寫進報告的補充（例如沒設 7 天那道擋）。
+    /// 過；`note` 是要寫進報告的補充。
     Passed {
         note: Option<String>,
     },
@@ -330,13 +330,15 @@ pub fn judge_environ(env: &Result<Vec<(String, String)>, String>) -> Option<Item
     None
 }
 
-/// 第 1 項：AI 找到的 `uv`（AI 寫的 `uv.txt`）要在 `--ai-path-prepend` 的資料夾底下。沒給那個選項時不看，記一句。
+/// 沒給 `--ai-path-prepend` 時第 1 項不過的原因。
+pub const NO_PREPEND: &str = "少了「新版套件滿 7 天才准裝」那道保護：沒給 --ai-path-prepend";
+
+/// 第 1 項：AI 找到的 `uv`（AI 寫的 `uv.txt`）要在 `--ai-path-prepend` 的資料夾底下。沒給那個選項算不過：
+/// 少了「新版套件滿 7 天才准裝」那道保護，控制程式也一支 AI 都不起（`worker/gate.rs`），驗過也用不到。
 /// 給了卻沒有 `uv.txt` 是 (b) AI 沒照題目做。
 pub fn judge_uv(prepend: Option<&str>, uv_txt: Option<&str>) -> Item {
     let Some(dir) = prepend else {
-        return Item::Passed {
-            note: Some("沒設 7 天那道擋（沒給 --ai-path-prepend）".to_string()),
-        };
+        return Item::Failed(NO_PREPEND.to_string());
     };
     let Some(text) = uv_txt else {
         return Item::NotVerified("AI 沒寫 uv.txt（沒照題目做）".to_string());
@@ -1249,6 +1251,9 @@ impl Bench {
         );
         let (ai_env, ai_env_remove) = (config.ai_env.clone(), config.ai_env_remove.clone());
         config.check_files = check_files;
+        // 驗的是 Claude Code 本身：撞額度照舊算 Claude Code 回報出錯（「沒驗成」），不停帳號、不等。
+        // 關著也讓起工人前那三關（`worker/gate.rs`）不擋這裡：升版檢查本來就是在驗版本那一關。
+        config.quota_pause = false;
         config.wait_after_result_ms = short_linger_ms();
         let watcher = Watcher::new(
             writer.handle(),

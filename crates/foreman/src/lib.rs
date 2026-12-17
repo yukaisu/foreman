@@ -7,6 +7,7 @@
 pub mod claude_keeper;
 pub mod claude_versions;
 pub mod cli;
+pub mod cmd_account;
 pub mod cmd_claude_check;
 pub mod cmd_job;
 pub mod cmd_program;
@@ -23,6 +24,7 @@ pub mod engine;
 pub mod exit;
 pub mod inbox;
 pub mod store;
+pub mod taipei;
 pub mod web;
 pub mod worker;
 pub mod workspace;

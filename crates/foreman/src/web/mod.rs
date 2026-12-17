@@ -120,6 +120,9 @@ impl<'w> Web<'w> {
         let to = events::channel();
         let changes = handle.subscribe().map_err(|e| e.to_string())?;
         events::relay(changes, to.clone()).map_err(|e| format!("起不了通知的執行緒：{e}"))?;
+        if let Some(more) = setup.source.changes() {
+            events::relay(more, to.clone()).map_err(|e| format!("起不了通知的執行緒：{e}"))?;
+        }
         let app = Arc::new(App {
             db: setup.db,
             handle,

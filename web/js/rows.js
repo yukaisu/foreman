@@ -6,7 +6,7 @@ import { h, fill, icon, okLink } from './dom.js';
 import { kindOf, slotOf } from './board.js';
 import { isNew, LOCAL_ONLY, pressable } from './rules.js';
 import {
-  AGO, askedQuestion, childLine, clock, GLOBAL_WHY, headline, idleFrom, KIND_LABEL, pickResult, prText, REVIEW_PICK, snoozeChoices, snoozeText, TRACKS, UNDECIDED_WHERE, waitsText, whyText,
+  AGO, askedQuestion, blockedLabel, childLine, clock, GLOBAL_WHY, headline, idleFrom, KIND_LABEL, pickResult, prText, REVIEW_PICK, snoozeChoices, snoozeText, TRACKS, UNDECIDED_WHERE, waitsText, whyText,
 } from './text.js';
 import { canPick, unpicked } from './week.js';
 import { confirmLabel, disarm, draft, isArmed, isPending, needsConfirm, press, reasonKey, resultFor, setDraft } from './act.js';
@@ -260,6 +260,8 @@ export function sentence(job, slot, ctx) {
   if (slot === 'snoozed') return `${title ? `${title}，` : ''}等你（${snoozeText(job.snooze, ctx.tz)}）`;
   if (slot === 'you') return title;
   if (job.state === 'ai_gone') return `上次在做：${job.ai?.doing ?? title}`;
+  // 被額度或叫 AI 前的檢查擋住：第二行寫原因（後端給的原文，含幾點自己接著做或怎麼補）。
+  if (slot === 'working' && typeof job.ai?.blocked?.raw === 'string') return job.ai.blocked.raw;
   if (slot === 'waiting') return waitsText(job.waits_for, ctx.tz);
   if (slot === 'not_started') return job.approved_waiting_start === true ? '計畫已經核准，要你按〔開始寫程式〕才動手。' : '';
   if (slot === 'finished') return '';
@@ -276,7 +278,10 @@ function rightSide(job, slot, ctx, rs) {
   else if (job.state === 'ai_gone') bits.push(h('span', { class: 'red' }, 'AI 沒在跑'));
   else if (slot === 'working' || slot === 'not_started') {
     bits.push(...grantPills(job));
-    if (slot === 'working') bits.push(agoTag('idle', idleFrom(job.ai), ctx.now));
+    // 被擋住時還沒叫 AI，「幾分鐘沒動」沒有意義，換成〔等額度〕／〔沒起 AI〕。
+    const blocked = slot === 'working' ? job.ai?.blocked : null;
+    if (blocked && typeof blocked === 'object') bits.push(h('span', { class: 'auth hold', 'data-blocked': blocked.why ?? '' }, blockedLabel(blocked.why)));
+    else if (slot === 'working') bits.push(agoTag('idle', idleFrom(job.ai), ctx.now));
     if (job.approved_waiting_start === true) bits.push('等你按開始');
   }
   const moreKey = `more:${job.id}`;

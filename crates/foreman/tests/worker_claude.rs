@@ -16,8 +16,8 @@ use foreman::worker::claude::{ClaudeCode, EXIT_SIGTERM, RESULT_SCHEMA};
 use foreman::worker::launch::{Launcher, Talk};
 use foreman::worker::line::Line;
 use foreman::worker::message::{
-    AiError, AiKind, Change, DeletedTest, FormSaid, Note, Order, Outcome, RESULT_FILE, SaidFile,
-    SaidOption, SaidQuestion, SaidText, Summary, read_finish, write_order,
+    AiError, AiKind, Change, DeletedTest, FormSaid, Note, Order, Outcome, Quota, QuotaWindow,
+    RESULT_FILE, SaidFile, SaidOption, SaidQuestion, SaidText, Summary, read_finish, write_order,
 };
 use foreman_core::criteria::Verdict;
 use foreman_core::decide::ChildSpec;
@@ -97,6 +97,9 @@ fn every_recorded_line_is_classified() {
         ("rate-limit", Want::Output),
         ("rate-limit-rejected-handmade", Want::Output),
         ("assistant-tool-use", Want::Output),
+        // 手寫：照 2026-10 一般對話紀錄錄到的撞用量上限助手訊息（兩種欄位名），判讀照一般輸出（`notes` 另記撞額度）。
+        ("assistant-usage-limit-handmade", Want::Output),
+        ("assistant-rate-limit-handmade", Want::Output),
         ("permission-denied", Want::Output),
         // 2026-12-15 用 Claude Code 2.1.347 照新表格真跑錄的（交了做了什麼、改了哪些檔）。
         ("result-passed", Want::Passed(None)),
@@ -120,6 +123,11 @@ fn every_recorded_line_is_classified() {
         (
             "result-error-but-passed-handmade",
             Want::Broken("Claude Code 回報出錯：subtype=success、api_error_status=529"),
+        ),
+        // 手寫：結果行出錯、狀態碼 429（撞額度最可能的樣子之一，真撞時再換錄到的）。
+        (
+            "result-429-handmade",
+            Want::Broken("Claude Code 回報出錯：subtype=success、api_error_status=429"),
         ),
         (
             "result-not-success-handmade",
@@ -167,6 +175,25 @@ fn every_recorded_line_is_classified() {
 }
 
 /// 結果檔要照抄的原值：開場那行的登入方式、不是 allowed 的額度狀態、Claude Code 自己回報出錯的結果行。
+/// 錄到的兩行額度事件讀成的那份：5 小時用了 23%、7 天 21%，重算時間換成毫秒，原文留前 200 字。
+fn quota_of(name: &str, status: &str) -> Quota {
+    let window = |used, at: i64| QuotaWindow {
+        used,
+        resets_at: Some(at * 1000),
+        status: Some("allowed".to_string()),
+    };
+    Quota {
+        status: status.to_string(),
+        resets_at: Some(1_796_889_000_000),
+        limit: Some("five_hour".to_string()),
+        windows: BTreeMap::from([
+            ("five_hour".to_string(), window(23, 1_796_889_000)),
+            ("seven_day".to_string(), window(21, 1_797_458_400)),
+        ]),
+        raw: fixture(name).trim_end().chars().take(200).collect(),
+    }
+}
+
 /// 出錯的判斷跟 `classify` 同一個：判成「Claude Code 回報出錯」的每一列都抄得到原值，其他結果行抄不到。
 #[test]
 fn notes_copy_raw_values() {
@@ -184,16 +211,50 @@ fn notes_copy_raw_values() {
             "init-api-key-handmade",
             vec![Note::ApiKeySource("ANTHROPIC_API_KEY".to_string())],
         ),
-        ("rate-limit", vec![]),
+        (
+            "rate-limit",
+            vec![Note::Quota(quota_of("rate-limit", "allowed"))],
+        ),
         (
             "rate-limit-rejected-handmade",
-            vec![Note::RateLimited("rejected".to_string())],
+            vec![
+                Note::RateLimited("rejected".to_string()),
+                Note::Quota(quota_of("rate-limit-rejected-handmade", "rejected")),
+            ],
         ),
         ("result-passed-handmade", vec![]),
         ("result-failed-denied", vec![]),
         (
             "result-error-but-passed-handmade",
             err("success", Some(529), None),
+        ),
+        // 撞額度的另外兩種判法（不是額度事件）：結果行 429、助手訊息寫用量上限。拿掉 `claude.rs` 的 429 那支或
+        // `usage_limit`，這三列會紅。
+        ("result-429-handmade", {
+            let mut v = err("success", Some(429), None);
+            v.push(Note::QuotaRefused {
+                raw: fixture("result-429-handmade").trim_end().to_string(),
+                resets_at: None,
+            });
+            v
+        }),
+        (
+            "assistant-usage-limit-handmade",
+            vec![Note::QuotaRefused {
+                raw: fixture("assistant-usage-limit-handmade")
+                    .trim_end()
+                    .to_string(),
+                resets_at: Some(1_797_000_000_000),
+            }],
+        ),
+        (
+            "assistant-rate-limit-handmade",
+            vec![Note::QuotaRefused {
+                raw: fixture("assistant-rate-limit-handmade")
+                    .trim_end()
+                    .to_string(),
+                resets_at: None,
+            }],
         ),
         (
             "result-not-success-handmade",
@@ -1049,7 +1110,7 @@ fn account_from_auth_status() {
     );
     let o = claude_order(None);
     assert_eq!(
-        ClaudeCode.account_argv(&o),
+        ClaudeCode.account_argv(&o.ai),
         Some(vec![
             "/opt/claude/bin/claude".to_string(),
             "auth".to_string(),
