@@ -115,7 +115,7 @@ pub enum Ai {
 
 /// 啟動時把 `Ai` 解開的結果：叫真的 Claude Code 時帶 PATH 上找到的那支的絕對路徑與 `foreman run` 自己的 PATH。
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Chosen {
+pub(crate) enum Chosen {
     Fake,
     Claude { program: String, path_env: String },
 }
@@ -607,7 +607,7 @@ fn try_write(outputs: &Path) -> Result<(), String> {
 /// （相對路徑與空的那幾項跳過：系統起的工人在另一個資料夾，相對路徑對不上），
 /// 回第一個的絕對路徑；不解開捷徑：`~/.local/bin/claude` 是指到版本資料夾的捷徑，升版後捷徑會換，照捷徑起才跟得上。
 /// 派工單是 JSON：路徑或 PATH 不是 UTF-8 寫不進去，回錯。
-fn choose(ai: Ai, path: Option<OsString>) -> Result<Chosen, String> {
+pub(crate) fn choose(ai: Ai, path: Option<OsString>) -> Result<Chosen, String> {
     if ai == Ai::Fake {
         return Ok(Chosen::Fake);
     }

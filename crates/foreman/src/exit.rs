@@ -31,7 +31,7 @@ pub const TRY_AGAIN: u8 = 75;
 
 /// `run --ai claude` 沒有驗過、能用的 Claude Code：一份驗過的都沒有、開場先驗沒過或沒驗成，或正在用的那一份不見了。
 /// 重起會先在前景驗、要用額度，交給人處理、不自動重起。78 是 Linux 慣例的「設定有問題」（`EX_CONFIG`）。
-/// 服務檔現在不帶 `--ai`，不加進不重起清單；服務改叫真的 Claude Code 時再加。
+/// 服務檔一律寫成不重起（不分有沒有 `--ai claude`：假 AI 不會回 78，加了沒差）。
 pub const CLAUDE_UNTESTED: u8 = 78;
 
 /// `table walk`：表不合格（跟 `table check` 的 1 同義）。數字跟 `NOT_DONE` 一樣，名字分開是讓讀的人知道原因不同。
