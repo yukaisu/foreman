@@ -114,6 +114,10 @@ const PINNED: &[(&str, &str)] = &[
         "018_tidies",
         "ee1396a29c68716677637ca6f2b254f821f1ef04cae544359e5916e6a4dced24",
     ),
+    (
+        "019_retry_notes",
+        "69039a036c35ea150e6bd8b8d001e24e1c6d31021fbe616163f00c3b054a7d57",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -199,6 +203,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (16, BUILT),
     (17, BUILT_V17),
     (18, BUILT_V18),
+    (19, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -973,6 +978,8 @@ INSERT INTO upgrades (job_id, table_name, to_version, at, skipped)
 INSERT INTO upgrade_items (upgrade, target, from_version, from_fp, listed, outcome, kept_by_you)
   SELECT 5, 8, 1, fingerprint, state, 'kept', 1 FROM jobs WHERE id = 8;
 UPDATE runs SET doing = '跑測試' WHERE job_id = 2 AND run = 1;
+UPDATE runs SET retry = '{\"format\":1,\"action\":\"merge\",\"attempt\":2,\"since\":1,\"next_at\":2,\"give_up_at\":3,\"raw\":\"gh: HTTP 502\"}' WHERE job_id = 2 AND run = 1;
+UPDATE tidies SET state = 'retry', detail = '連不上', tries = 2, failing_since = 1, next_at = 4 WHERE job_id = 6;
 ";
 
 /// 七種狀態（存得下來的六種加被停掉）各一件，外加一件不在本週、存著的「該走下一格」、一件暫停的、

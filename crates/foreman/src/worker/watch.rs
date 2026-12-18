@@ -1859,13 +1859,10 @@ impl<V: Services> Watcher<V> {
             self.error(format!("工作 {}：上一次的收尾資料夾刪不掉：{e}", t.job));
             return Err(UnitStart::NotYet);
         }
-        match self.handle.tidy(TidyWrite {
-            job: t.job,
-            state: TidyState::Running,
-            detail: None,
-            now,
-            pr_state: None,
-        }) {
+        match self
+            .handle
+            .tidy(self.tidy_row(t.job, now, TidyState::Running, None, None))
+        {
             Ok(()) => {}
             Err(StoreError::Closed) => return Err(UnitStart::Stopped(Dispatch::NotYet)),
             Err(e) => {
@@ -1892,13 +1889,13 @@ impl<V: Services> Watcher<V> {
                         p = t.project
                     ),
                 };
-                let wrote = self.handle.tidy(TidyWrite {
-                    job: t.job,
-                    state: TidyState::Retry,
-                    detail: Some(detail),
+                let wrote = self.handle.tidy(self.tidy_row(
+                    t.job,
                     now,
-                    pr_state: None,
-                });
+                    TidyState::Retry,
+                    Some(detail),
+                    None,
+                ));
                 return Err(match wrote {
                     Err(StoreError::Closed) => UnitStart::Stopped(Dispatch::NotYet),
                     _ => UnitStart::NotYet,
@@ -2008,6 +2005,28 @@ impl<V: Services> Watcher<V> {
         }
     }
 
+    /// 收尾那一列要寫的：記 `retry` 時同一筆帶下次派的時間（現在加 `tidy_retry`，第 5 步就是照這個間隔再派），
+    /// 頁頂那則「收尾還沒收完」寫「下次幾點」照它。寫收尾的每一處都從這裡組，拿掉 `next_at` 那行
+    /// `tests/drop_tidy_flow.rs` 記 retry 的四種情況那列會紅。
+    fn tidy_row(
+        &self,
+        job: JobId,
+        now: Millis,
+        state: TidyState,
+        detail: Option<String>,
+        pr_state: Option<PrEnd>,
+    ) -> TidyWrite {
+        TidyWrite {
+            job,
+            state,
+            detail,
+            now,
+            pr_state,
+            next_at: (state == TidyState::Retry)
+                .then(|| now.saturating_add(ms(self.config.tidy_retry))),
+        }
+    }
+
     /// 寫收尾那一列。寫入那支停了回 `Closed`（這一輪停）；其他錯記一筆、照樣回成功（這一筆下一輪照資料檔的再來一次）。
     fn tidy_write(
         &mut self,
@@ -2017,13 +2036,10 @@ impl<V: Services> Watcher<V> {
         detail: Option<String>,
         pr_state: Option<PrEnd>,
     ) -> Result<(), Flow> {
-        match self.handle.tidy(TidyWrite {
-            job,
-            state,
-            detail,
-            now,
-            pr_state,
-        }) {
+        match self
+            .handle
+            .tidy(self.tidy_row(job, now, state, detail, pr_state))
+        {
             Ok(()) => Ok(()),
             Err(StoreError::Closed) => Err(Flow::Closed),
             Err(e) => {
@@ -2044,6 +2060,7 @@ impl<V: Services> Watcher<V> {
                 write: Ledger::Renew {
                     lease_until: r.lease_until,
                     last_output_at: r.last_output_at,
+                    retry: r.retry.clone(),
                 },
             })
             .collect();
@@ -2074,6 +2091,7 @@ impl<V: Services> Watcher<V> {
             write: Ledger::Renew {
                 lease_until: p.lease_until,
                 last_output_at: p.last_output_at,
+                retry: p.retry.clone(),
             },
         };
         match self.handle.ledger(act) {
@@ -2161,12 +2179,25 @@ impl<V: Services> Watcher<V> {
             let seq = fresh
                 .map(|b| b.seq)
                 .or_else(|| renewals.get(&key).and_then(|p| p.seq));
+            // 背景程式重試時寫的「卡在哪」：跟回報同一步讀（回報 10 秒一次，放在這裡才不會每秒白讀；AI 的執行沒有這個檔）。
+            // 讀壞了當成沒有、記一行錯，不擋續期。拿掉這段 tests/watch_tick.rs「重試的情況」那列會紅。
+            let retry = match program_message::read_retry(&dir) {
+                Ok(r) => r,
+                Err(e) => {
+                    self.error(format!(
+                        "工作 {} 執行 {}：重試的情況讀不懂，先當成沒有：{e}",
+                        r.job, r.run
+                    ));
+                    None
+                }
+            };
             renewals.insert(
                 key,
                 Renewal {
                     lease_until: until,
                     last_output_at: beat.as_ref().and_then(|b| b.last_output_at),
                     seq,
+                    retry,
                 },
             );
             lease = Some(lease.map_or(until, |l| l.max(until)));
@@ -2746,12 +2777,14 @@ struct Asked {
     ok: bool,
 }
 
-/// 一筆還沒寫進資料檔的續期：延到幾點、最後有輸出的時間、新回報的第幾次（補課續期沒有新回報是 `None`）。
-#[derive(Debug, Clone, Copy)]
+/// 一筆還沒寫進資料檔的續期：延到幾點、最後有輸出的時間、新回報的第幾次（補課續期沒有新回報是 `None`）、
+/// 背景程式重試時寫的「卡在哪」原文（`retry.json`，不在是 `None`）。
+#[derive(Debug, Clone)]
 struct Renewal {
     lease_until: Millis,
     last_output_at: Option<Millis>,
     seq: Option<u64>,
+    retry: Option<String>,
 }
 
 /// 一筆借出去、還沒結束的執行，這一輪要看的那幾欄。

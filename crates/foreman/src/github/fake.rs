@@ -75,6 +75,9 @@ pub struct Faults {
     /// 接下來幾次呼叫回錯（結束碼 1，學斷線）。
     #[serde(default)]
     pub fail_next: u32,
+    /// 接下來每次呼叫照順序回一句錯（結束碼 1），用完照常；排在 `fail_next` 前面。看重試時每次的錯對不對得上用。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fail_with: Vec<String>,
     /// 沒登入：每次都回結束碼 4。
     #[serde(default)]
     pub logged_out: bool,
@@ -183,6 +186,10 @@ fn act(s: &mut State, remote: &Path, repo: &str, args: &[&str], input: &str) -> 
             NOT_LOGGED_IN,
             "To get started with GitHub CLI, please run:  gh auth login",
         );
+    }
+    if !s.faults.fail_with.is_empty() {
+        let why = s.faults.fail_with.remove(0);
+        return fail(1, &why);
     }
     if s.faults.fail_next > 0 {
         s.faults.fail_next -= 1;

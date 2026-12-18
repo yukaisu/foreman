@@ -35,7 +35,7 @@ use super::{
     EditAct, EffectId, GrantAct, HeldDone, HeldWrite, JobId, KeepAct, Ledger, LedgerAct, MarkAct,
     Marked, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, PickAct, Project,
     Publish, PublishOutcome, Published, QuestionDone, QuestionWrite, RiskAct, StoreError,
-    SwitchAct, SwitchBack, TableRefusal, TidyWrite, UPGRADE_TABLE, UndoAct, UpgradeDone,
+    SwitchAct, SwitchBack, TableRefusal, TidyState, TidyWrite, UPGRADE_TABLE, UndoAct, UpgradeDone,
     UpgradeOpening, UpgradeWrite, Words, apply,
 };
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
@@ -162,7 +162,10 @@ enum Request {
     ),
     /// 放棄的工作收尾做到哪（`TidyWrite`）。不動工作、不加版本號。
     /// 回改了 PR 狀態時那件工作的版本號（發通知用），沒改是 `None`。
-    Tidy(Box<TidyWrite>, SyncSender<Result<Option<i64>, StoreError>>),
+    Tidy(
+        Box<TidyWrite>,
+        SyncSender<Result<(Option<i64>, bool), StoreError>>,
+    ),
     Shutdown,
 }
 
@@ -426,7 +429,7 @@ impl Handle {
     }
 
     /// 記帳：借出、續期、標成不在、記帳號。回 `true` 是改到那一列；`false` 是這次執行已經結束或沒有這一列
-    /// （呼叫的一方靠它判斷「已經結束，不要起工人」，所以不當成錯）。不加版本號；「在不在」翻面才發通知。
+    /// （呼叫的一方靠它判斷「已經結束，不要起工人」，所以不當成錯）。不加版本號；「在不在」翻面、重試那欄變了才發通知。
     pub fn ledger(&self, act: LedgerAct) -> Result<bool, StoreError> {
         self.ask(|reply| Request::Ledger(Box::new(act), reply))
     }
@@ -733,14 +736,17 @@ fn serve(
                     QuestionDone::Nothing => Vec::new(),
                 });
             }
-            // 收尾那一列不在新首頁上；改了 PR 狀態的那筆照記帳發一則（版本號沒變），網頁的 PR 那行跟著換。
+            // 改了 PR 狀態的那筆照記帳發一則（版本號沒變），網頁的 PR 那行跟著換；連不上在重試的那串
+            // （狀態或次數變了）發整頁的：頁頂那則「收尾還沒收完」是每次組整包現算的。
             Request::Tidy(w, reply) => {
                 let result = tidy_write(&mut conn, &w);
-                out.answer(reply, result, |v| {
-                    Vec::from_iter(v.map(|version| Changed::Job {
+                out.answer(reply, result, |(v, page)| {
+                    let mut told = Vec::from_iter(v.map(|version| Changed::Job {
                         job: w.job,
                         version,
-                    }))
+                    }));
+                    told.extend(page.then_some(Changed::Page));
+                    told
                 });
             }
             Request::SetProject(p, reply) => {
@@ -1179,14 +1185,50 @@ fn release_one(tx: &Transaction, now: Millis, account: &str) -> Result<bool, Sto
 }
 
 /// 收尾那一列（規則見 `TidyWrite`），一個交易：PR 狀態跟它一起寫。
-/// 改了 PR 狀態時回那件工作現在的版本號（發通知用）。
-fn tidy_write(conn: &mut Connection, w: &TidyWrite) -> Result<Option<i64>, StoreError> {
+/// 次數那三欄：記 `retry` 時次數加一、第一次的時間沒有才記、下次的時間照帶來的；`todo`、`running` 不動
+/// （重派途中頁頂那則照樣留著）；`done`、`stuck`、`skipped` 歸零。拿掉歸零那段 `tests/drop_tidy_flow.rs` 會紅。
+/// 回（改了 PR 狀態時那件工作現在的版本號, 頁頂那則要不要重拿：重試那串前後有一邊有次數、而且狀態或次數變了）。
+fn tidy_write(conn: &mut Connection, w: &TidyWrite) -> Result<(Option<i64>, bool), StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let seen = |tx: &Transaction| -> Result<Option<(String, i64)>, StoreError> {
+        Ok(tx
+            .query_row(
+                "SELECT state, tries FROM tidies WHERE job_id = ?1",
+                [w.job],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    };
+    let before = seen(&tx)?;
+    // 重試那串裡重派（`running`、沒帶句子）時留著上一次收尾程式那句：頁頂那則重派途中照樣寫原因
+    // （`job show` 印「正在收」不看這欄）。
     tx.execute(
         "INSERT INTO tidies (job_id, state, detail, at) VALUES (?1, ?2, ?3, ?4) \
-         ON CONFLICT(job_id) DO UPDATE SET state = ?2, detail = ?3, at = ?4",
+         ON CONFLICT(job_id) DO UPDATE SET state = ?2, at = ?4, \
+         detail = CASE WHEN ?2 = 'running' AND ?3 IS NULL AND tries > 0 THEN detail ELSE ?3 END",
         params![w.job, w.state.as_str(), w.detail, w.now],
     )?;
+    match w.state {
+        TidyState::Retry => {
+            tx.execute(
+                "UPDATE tidies SET tries = tries + 1, failing_since = coalesce(failing_since, ?2), \
+                 next_at = ?3 WHERE job_id = ?1",
+                params![w.job, w.now, w.next_at],
+            )?;
+        }
+        TidyState::Done | TidyState::Stuck | TidyState::Skipped => {
+            tx.execute(
+                "UPDATE tidies SET tries = 0, failing_since = NULL, next_at = NULL WHERE job_id = ?1",
+                [w.job],
+            )?;
+        }
+        TidyState::Todo | TidyState::Running => {}
+    }
+    let after = seen(&tx)?;
+    let page = before != after
+        && [&before, &after]
+            .iter()
+            .any(|s| s.as_ref().is_some_and(|(_, tries)| *tries > 0));
     let mut told = None;
     if let Some(end) = w.pr_state {
         let changed = tx.execute(
@@ -1202,7 +1244,7 @@ fn tidy_write(conn: &mut Connection, w: &TidyWrite) -> Result<Option<i64>, Store
         }
     }
     tx.commit()?;
-    Ok(told)
+    Ok((told, page))
 }
 
 /// 頁頂提醒那一筆寫入，一個交易（規則見 `AlertWrite`）。回有沒有變。
@@ -1395,24 +1437,25 @@ fn add_key(conn: &Connection, now: Millis, sha: &str) -> Result<bool, StoreError
     Ok(added == 1)
 }
 
-/// 一筆記帳寫完：改到那一列沒有、「在不在」翻面的話要通知什麼。
+/// 一筆記帳寫完：改到那一列沒有、「在不在」翻面或重試那欄變了的話要通知什麼。
 struct Booked {
     hit: bool,
     flipped: Option<Changed>,
 }
 
-/// 寫一筆記帳，並看「在不在」有沒有翻面：前後各讀一次比。寫入只有這一條連線，中間沒有別人。
+/// 寫一筆記帳，並看「在不在」有沒有翻面、重試那欄有沒有變：前後各讀一次比。寫入只有這一條連線，中間沒有別人。
 fn ledger(conn: &Connection, now: Millis, act: &LedgerAct) -> Result<Booked, StoreError> {
     let run = apply::sql_int(act.run)?;
     // 兩欄一起比：同一毫秒裡借出又標成不在時，時間那欄看起來沒變。
-    type Seen = (Option<i64>, Option<Millis>);
+    // 「在不在」與重試那欄一起比：重試的情況變了也要叫網頁重拿（版本號不變）。
+    type Seen = (Option<i64>, Option<Millis>, Option<String>);
     let flip = || -> Result<Option<(Seen, i64)>, StoreError> {
         Ok(conn
             .query_row(
-                "SELECT r.present, r.present_changed_at, j.version FROM runs r JOIN jobs j ON j.id = r.job_id \
+                "SELECT r.present, r.present_changed_at, r.retry, j.version FROM runs r JOIN jobs j ON j.id = r.job_id \
                  WHERE r.job_id = ?1 AND r.run = ?2",
                 params![act.job, run],
-                |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)),
+                |r| Ok(((r.get(0)?, r.get(1)?, r.get(2)?), r.get(3)?)),
             )
             .optional()?)
     };
@@ -1457,9 +1500,11 @@ fn book(conn: &Connection, now: Millis, act: &LedgerAct) -> Result<bool, StoreEr
                 params![worker, lease_until, now, job, run, pid, started],
             )?
         }
+        // `retry` 直接蓋：背景程式那邊檔不在（接回了、停下了）就清成空的。
         Ledger::Renew {
             lease_until,
             last_output_at,
+            retry,
         } => conn.execute(
             "UPDATE runs SET \
              present_changed_at = CASE WHEN present IS 1 AND lease_until < ?3 \
@@ -1467,9 +1512,9 @@ fn book(conn: &Connection, now: Millis, act: &LedgerAct) -> Result<bool, StoreEr
              lease_until = max(coalesce(lease_until, ?1), ?1), \
              last_output_at = CASE WHEN ?2 IS NULL THEN last_output_at \
                ELSE max(coalesce(last_output_at, ?2), ?2) END, \
-             beat_at = ?3 \
+             beat_at = ?3, retry = ?6 \
              WHERE job_id = ?4 AND run = ?5 AND ended_at IS NULL",
-            params![lease_until, last_output_at, now, job, run],
+            params![lease_until, last_output_at, now, job, run, retry],
         )?,
         Ledger::Gone => conn.execute(
             "UPDATE runs SET \

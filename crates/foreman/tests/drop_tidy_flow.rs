@@ -556,3 +556,186 @@ fn an_unregistered_project_waits_for_registration_instead_of_getting_stuck() {
     assert_eq!(r.starts(), vec![r.unit(job)]);
     assert_eq!(r.state(job), TidyState::Running);
 }
+
+/// 網頁頁頂那幾則的原文。
+fn health(r: &Rig) -> Vec<String> {
+    let home = foreman::web::data::home(&Reader::open(&r.db).unwrap(), r.t).unwrap();
+    home["health"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["raw"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// 收尾連不上、一直重試：每記一次 `retry` 次數加一、第一次的時間不動、下次的時間是記的那刻加 `tidy_retry`；
+/// 網頁頁頂一件一則（從幾點起、試了幾次、下次幾點、收尾程式那句原文），重派途中那則照樣留著、改寫「正在試第 N 次」；
+/// 收好了歸零、那則消失。每次變動都發整頁的通知。拿掉 `tidy_write` 歸零那段或頁頂那段這支會紅。
+#[test]
+fn a_failing_tidy_shows_on_top_with_its_count_until_it_is_done() {
+    let mut r = rig("failing");
+    let wait = ms(r.watcher.config().tidy_retry);
+    let job = r.open();
+    r.give_folder(job, r.created_at(job));
+    r.drop_it(job);
+    let changes = r.h.subscribe().unwrap();
+    r.tick();
+    assert_eq!(r.state(job), TidyState::Running);
+    assert_eq!(r.tidy(job).tries, 0);
+    assert!(health(&r).is_empty(), "{:?}", health(&r));
+    let pages = |c: &std::sync::mpsc::Receiver<foreman::store::Changed>| {
+        c.try_iter()
+            .filter(|x| *x == foreman::store::Changed::Page)
+            .count()
+    };
+    assert_eq!(pages(&changes), 0, "第一次派不算重試，不發整頁通知");
+    let unit = r.unit(job);
+    let said = "連不上，5 分鐘後再試：gh: error connecting to api.github.com";
+
+    // 第一次連不上。
+    r.finish(job, "retry", said, None);
+    r.die(&unit);
+    r.tick();
+    let first = r.t;
+    let t = r.tidy(job);
+    assert_eq!(
+        (t.state, t.tries, t.failing_since, t.next_at),
+        (TidyState::Retry, 1, Some(first), Some(first + wait))
+    );
+    assert_eq!(pages(&changes), 1);
+    let line = |h: &[String]| {
+        h.iter()
+            .find(|x| x.starts_with(&format!("放棄的工作 #{job}「收尾那件」收尾還沒收完")))
+            .cloned()
+    };
+    assert_eq!(
+        line(&health(&r)),
+        Some(format!(
+            "放棄的工作 #{job}「收尾那件」收尾還沒收完（從 {} 起試了 1 次，下次 {}）：{said}",
+            foreman::taipei::clock(r.t, first),
+            foreman::taipei::clock(r.t, first + wait)
+        ))
+    );
+
+    // 時間到重派：那則還在，括號寫正在試第 2 次。
+    r.tick_after(wait);
+    assert_eq!(r.state(job), TidyState::Running);
+    assert_eq!(r.tidy(job).tries, 1, "重派不動次數");
+    assert_eq!(
+        line(&health(&r)),
+        Some(format!(
+            "放棄的工作 #{job}「收尾那件」收尾還沒收完（從 {} 起試了 1 次，正在試第 2 次）：{said}",
+            foreman::taipei::clock(r.t, first)
+        ))
+    );
+    assert_eq!(pages(&changes), 1, "重派那一下也通知");
+
+    // 第二次連不上：次數 2，從幾點起照舊。
+    r.finish(job, "retry", said, None);
+    r.die(&unit);
+    r.tick();
+    let t = r.tidy(job);
+    assert_eq!(
+        (t.tries, t.failing_since, t.next_at),
+        (2, Some(first), Some(r.t + wait))
+    );
+    assert!(line(&health(&r)).unwrap().contains("試了 2 次"));
+    assert_eq!(pages(&changes), 1);
+
+    // 收好了：歸零、那則消失。
+    r.tick_after(wait);
+    r.finish(job, "done", "關了 PR、刪了兩份資料夾", None);
+    r.die(&unit);
+    r.tick();
+    let t = r.tidy(job);
+    assert_eq!(
+        (t.state, t.tries, t.failing_since, t.next_at),
+        (TidyState::Done, 0, None, None)
+    );
+    assert_eq!(line(&health(&r)), None, "{:?}", health(&r));
+    assert!(pages(&changes) >= 1, "收好也通知");
+}
+
+/// 重試那串還沒收好時，工作被移出放棄、又再放棄一次：重新排進收尾那筆（`store/apply.rs`）把次數那三欄歸零，
+/// 頁頂不會接著舊的次數寫。拿掉 `apply.rs` 那句的歸零這支會紅。
+#[test]
+fn dropping_again_starts_the_count_over() {
+    let mut r = rig("again");
+    let job = r.open();
+    r.give_folder(job, r.created_at(job));
+    r.drop_it(job);
+    r.tick();
+    let unit = r.unit(job);
+    r.die(&unit);
+    r.tick();
+    assert_eq!(r.tidy(job).tries, 1);
+    // 移出放棄（直接寫資料檔，照 `undrop` 但停在第一格，放棄那一筆才讀得回這件）。
+    Connection::open(&r.db)
+        .unwrap()
+        .execute(
+            "UPDATE jobs SET place = 'later', started = 0, dropped_reason = NULL, \
+             state = json_set(state, '$.status', json('{\"kind\":\"ready\",\"step\":0}')), version = version + 1 \
+             WHERE id = ?1",
+            [job],
+        )
+        .unwrap();
+    r.drop_it(job);
+    let t = r.tidy(job);
+    assert_eq!(
+        (t.state, t.tries, t.failing_since, t.next_at),
+        (TidyState::Todo, 0, None, None)
+    );
+    assert!(health(&r).is_empty(), "{:?}", health(&r));
+}
+
+/// 記 `retry` 的另外三種情況（收尾工人死了沒結果、做太久被收掉、派工單組不出來）都填下次派的時間：記的那刻加 `tidy_retry`。
+/// 收尾程式自己回「再試」那種在上一支。拿掉 `tidy_row` 填 `next_at` 那行這支會紅。
+#[test]
+fn every_way_of_recording_a_retry_fills_the_next_time() {
+    // 死了沒交結果。
+    let mut r = rig("next-gone");
+    let wait = ms(r.watcher.config().tidy_retry);
+    let job = r.open();
+    r.give_folder(job, r.created_at(job));
+    r.drop_it(job);
+    r.tick();
+    let unit = r.unit(job);
+    r.die(&unit);
+    r.tick();
+    let t = r.tidy(job);
+    assert_eq!(
+        (t.state, t.next_at, t.tries),
+        (TidyState::Retry, Some(r.t + wait), 1)
+    );
+
+    // 做太久被收掉。
+    let mut r = rig("next-limit");
+    let limit = ms(r.watcher.config().tidy_limit);
+    let job = r.open();
+    r.give_folder(job, r.created_at(job));
+    r.drop_it(job);
+    r.tick();
+    r.tick_after(limit);
+    let t = r.tidy(job);
+    assert_eq!(
+        (t.state, t.next_at, t.tries),
+        (TidyState::Retry, Some(r.t + wait), 1)
+    );
+
+    // 派工單組不出來（專案沒登記）。
+    let mut r = rig("next-order");
+    let job = r.open();
+    r.give_folder(job, r.created_at(job));
+    r.drop_it(job);
+    Connection::open(&r.db)
+        .unwrap()
+        .execute("DELETE FROM projects WHERE name = 'foreman'", [])
+        .unwrap();
+    r.tick();
+    let t = r.tidy(job);
+    assert_eq!(
+        (t.state, t.next_at, t.tries),
+        (TidyState::Retry, Some(r.t + wait), 1)
+    );
+    assert_eq!(health(&r).len(), 1, "{:?}", health(&r));
+}

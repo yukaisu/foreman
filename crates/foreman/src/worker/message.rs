@@ -809,8 +809,12 @@ pub(crate) fn write_json<T: Serialize>(dir: &Path, name: &str, value: &T) -> std
 }
 
 /// 同 `write_json`，但不 `sync_all`：改名之後讀的人照樣不會讀到寫一半的，只是停電時可能留下空的或不完整的檔。
-/// 只給停電後會整個重寫的檔用（派工單）。
-fn write_json_unsynced<T: Serialize>(dir: &Path, name: &str, value: &T) -> std::io::Result<()> {
+/// 只給停電後會整個重寫的檔用（派工單、重試時的 `retry.json`）。
+pub(crate) fn write_json_unsynced<T: Serialize>(
+    dir: &Path,
+    name: &str,
+    value: &T,
+) -> std::io::Result<()> {
     let bytes = serde_json::to_vec(value).map_err(std::io::Error::other)?;
     let tmp = dir.join(format!(".{name}.tmp"));
     std::fs::write(&tmp, &bytes)?;

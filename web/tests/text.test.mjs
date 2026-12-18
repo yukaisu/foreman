@@ -449,3 +449,23 @@ test('完成條件：狀態字、版號那句、逐條結果照舊版時那一�
   assert.equal(criteriaStale({ version: 2, judged_version: 1 }, true), '上次逐條判是照第 1 版；要照新條件重判，按〔退回去修〕。');
   assert.equal(criteriaStale({ version: 2, judged_version: 1 }, false), '上次逐條判是照第 1 版。');
 });
+
+// 控制程式自己那格一直回錯、正在重試：第二行寫卡在哪；你按過〔合併〕／勾過〔檢查過了就自己合〕的照實寫是你按的，
+// 自己一路走的寫「…時一直回錯」；不認得的動作照原代號、不認得的 after_you 當成沒按。拿掉 rows.js 那一句這支會紅。
+test('重試中的在做那件，第二行寫做哪件事卡住、試了幾次、下次幾點', async () => {
+  const { sentence } = await import('../js/rows.js');
+  const { retryLast } = await import('../js/text.js');
+  const at = (hh, mm) => Date.UTC(2026, 11, 18, hh - 8, mm);
+  const now = at(10, 0);
+  const ctx = { tz: TZ, now };
+  const r = (action, after_you) => ({ id: 1, title: '工作', ai: { doing: null, blocked: null, retry: { action, after_you, attempt: 8, since: at(9, 54), next_at: at(10, 1), give_up_at: at(10, 39), raw: 'gh: HTTP 502' } } });
+  assert.equal(sentence(r('merge', 'pr_merge'), 'working', ctx), '你按過〔合併〕，還沒合成：已經試了 8 次，10:01 再試一次。');
+  assert.equal(sentence(r('merge', 'pr_merge_agree'), 'working', ctx), '你勾過〔檢查過了就自己合〕，還沒合成：已經試了 8 次，10:01 再試一次。');
+  assert.equal(sentence(r('push_branch', null), 'working', ctx), '推分支到 GitHub 時一直回錯：已經試了 8 次，10:01 再試一次。');
+  assert.equal(sentence(r('wait_ci', null), 'working', ctx), '等自動檢查時一直回錯：已經試了 8 次，10:01 再試一次。');
+  assert.equal(sentence(r('rebase', 'tired'), 'working', ctx), 'rebase 時一直回錯：已經試了 8 次，10:01 再試一次。');
+  assert.equal(retryLast(r('merge').ai.retry, now, TZ), '10:39 還不行就停下，移到「等你」。');
+  // 形狀不對（沒有第幾次）照平常寫。
+  const odd = { id: 2, title: '工作', ai: { doing: '在改檔', blocked: null, retry: { action: 'merge' } } };
+  assert.equal(sentence(odd, 'working', ctx), '在改檔');
+});
