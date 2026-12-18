@@ -521,6 +521,7 @@ impl Rig {
             last_output_at,
             account: account.map(str::to_string),
             quota: None,
+            doing: None,
         };
         write_beat(&dir, &b).unwrap();
     }

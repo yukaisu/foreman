@@ -1148,6 +1148,8 @@ impl<V: Services> Watcher<V> {
                 .map_err(|e| NoOrder::Later(e.to_string()))?,
             // 每個 AI 格子都准問（交回指揮線的第 2 題照甲先做：不在步驟表逐格寫）。
             may_ask: true,
+            // 你說過、還沒送到的話（第 2 片接上）。
+            chat: Vec::new(),
         })
     }
 

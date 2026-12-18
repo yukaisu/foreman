@@ -52,6 +52,10 @@ enum Want {
     /// 停下來問你，交了這麼多題。
     Asking(usize),
     BadResult,
+    /// 讀到我們送的一句，帶這個 uuid。
+    Heard(&'static str),
+    /// AI 說的一段話與「在做什麼」的備用。
+    Said(&'static str, Option<&'static str>),
 }
 
 fn check(name: &str, got: &Line, want: &Want) {
@@ -69,6 +73,10 @@ fn check(name: &str, got: &Line, want: &Want) {
         }
         (Want::Asking(n), Line::Result(Outcome::Asking, _, _, said)) => said.questions.len() == *n,
         (Want::BadResult, Line::BadResult(_)) => true,
+        (Want::Heard(id), Line::Heard(got)) => got == id,
+        (Want::Said(text, doing), Line::Said { text: t, doing: d }) => {
+            t == text && d.as_deref() == *doing
+        }
         _ => false,
     };
     assert!(ok, "{name} 判成 {got:?}");
@@ -99,7 +107,26 @@ fn every_recorded_line_is_classified() {
         ("keep-alive", Want::KeepAlive),
         ("rate-limit", Want::Output),
         ("rate-limit-rejected-handmade", Want::Output),
-        ("assistant-tool-use", Want::Output),
+        // 工具呼叫帶的說明當「在做什麼」的備用，沒有文字段。
+        (
+            "assistant-tool-use",
+            Want::Said("", Some("Check whether a.txt already exists")),
+        ),
+        // 手寫：同一行有思考、文字、工具呼叫（2026-12-18 用 2.1.352 錄到的三種段落長相拼的）。
+        (
+            "assistant-text-handmade",
+            Want::Said(
+                "開始改匯出指令，先讀 export.py\n接著再看測試",
+                Some("Read export.py"),
+            ),
+        ),
+        // 2026-12-18 用 2.1.352 加 --replay-user-messages 錄：插話讀到時原樣回報我們給的 uuid。
+        (
+            "user-replay",
+            Want::Heard("11111111-2222-4333-8444-555555555555"),
+        ),
+        // 同一次錄的工具結果：也是 user 那種行，但沒有 isReplay，不算讀到。
+        ("user-tool-result", Want::Output),
         // 手寫：照 2026-10 一般對話紀錄錄到的撞用量上限助手訊息（兩種欄位名），判讀照一般輸出（`notes` 另記撞額度）。
         ("assistant-usage-limit-handmade", Want::Output),
         ("assistant-rate-limit-handmade", Want::Output),
@@ -822,6 +849,8 @@ fn launch_arguments_follow_the_rules() {
             "--strict-mcp-config",
             "--safe-mode",
             "--disable-slash-commands",
+            // 讀到我們送的一句時回報（插話靠它算讀到了沒）。
+            "--replay-user-messages",
         ] {
             assert!(argv.iter().any(|a| a == flag), "少了 {flag}：{argv:?}");
         }
@@ -902,13 +931,15 @@ fn launch_arguments_follow_the_rules() {
 #[test]
 fn prompt_line_carries_the_text_as_is() {
     let text = "第一行\n第二行有 \"引號\" 與 \\ 反斜線\n/nosuchcommand 開頭的也照送";
-    let line = ClaudeCode.prompt_line(text);
+    let line = ClaudeCode.prompt_line(text, "00000000-0000-4000-8000-00000000002a");
     assert!(!line.contains('\n'), "一行裡不能有換行：{line}");
+    // 帶我們給的 uuid：加了 --replay-user-messages 後 Claude Code 讀到這句會原樣回報它。
     let value: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(value["type"], "user");
     assert_eq!(value["message"]["role"], "user");
     assert_eq!(value["message"]["content"][0]["type"], "text");
     assert_eq!(value["message"]["content"][0]["text"], text);
+    assert_eq!(value["uuid"], "00000000-0000-4000-8000-00000000002a");
 }
 
 /// 被砍：被訊號殺死、或結束碼 143；結束碼 1 不算。

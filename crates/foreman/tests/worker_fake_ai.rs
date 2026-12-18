@@ -19,6 +19,9 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::time::{Duration, Instant};
 use worker_common::{temp_dir, wait_until};
 
+/// 題目那一行帶的 uuid（工人照 `message::prompt_uuid` 算，這裡寫死一個同長相的）。
+const PROMPT_ID: &str = "00000000-0000-4001-8000-000000000002";
+
 /// 一個在跑的假 AI。輸入握在這裡不關（關了它會當成工人叫它走）；測試結束時沒死的砍掉。
 struct Fake {
     child: Child,
@@ -43,7 +46,12 @@ impl Fake {
             .spawn()
             .unwrap();
         let mut stdin = child.stdin.take().unwrap();
-        writeln!(stdin, "{}", prompt_line(&format!("審查\n{prompt}"))).unwrap();
+        writeln!(
+            stdin,
+            "{}",
+            prompt_line(&format!("審查\n{prompt}"), PROMPT_ID)
+        )
+        .unwrap();
         Fake {
             child,
             stdin: Some(stdin),
@@ -268,7 +276,7 @@ fn run_once(args: &[&str], env: &[(&str, &str)], prompt: &str) -> (Option<i32>, 
         .stderr(Stdio::piped());
     let mut child = cmd.spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
-    let _ = writeln!(stdin, "{}", prompt_line(prompt));
+    let _ = writeln!(stdin, "{}", prompt_line(prompt, PROMPT_ID));
     drop(stdin);
     let out = child.wait_with_output().unwrap();
     (
@@ -380,7 +388,7 @@ fn play(cwd: &Path, args: &[&str], prompt: &str) -> (Option<i32>, Vec<String>, S
         .spawn()
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
-    let _ = writeln!(stdin, "{}", prompt_line(prompt));
+    let _ = writeln!(stdin, "{}", prompt_line(prompt, PROMPT_ID));
     drop(stdin);
     let out = child.wait_with_output().unwrap();
     (
@@ -465,7 +473,7 @@ impl Live {
 
     fn send_prompt(&mut self, prompt: &str) {
         let stdin = self.stdin.as_mut().unwrap();
-        writeln!(stdin, "{}", prompt_line(prompt)).unwrap();
+        writeln!(stdin, "{}", prompt_line(prompt, PROMPT_ID)).unwrap();
         stdin.flush().unwrap();
     }
 
@@ -577,4 +585,54 @@ fn asking_until_the_answers_come_back() {
         ),
         "{lines:?}{err}"
     );
+}
+
+/// `hear`：題目先回報讀到；做事期間讀到的一句回報讀到、接進 `did`；交了結果後再讀到一句，回報讀到並再交一筆。
+#[test]
+fn hear_reports_each_line_and_answers_late_ones_with_another_result() {
+    let mut fake = Fake::spawn(
+        &[],
+        7,
+        2,
+        "fake: hear\nfake: work 800\nfake: say 先讀 export.py",
+    );
+    let mut stdin = fake.stdin.take().unwrap();
+    let mut out = std::io::BufReader::new(fake.child.stdout.take().unwrap());
+    let mut next = || {
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        classify(&line)
+    };
+    assert_eq!(next(), Line::Heard(PROMPT_ID.to_string()));
+    assert_eq!(
+        next(),
+        Line::Said {
+            text: "先讀 export.py".to_string(),
+            doing: None
+        }
+    );
+    let a = "00000000-0000-4000-8000-000000000005";
+    writeln!(stdin, "{}", prompt_line("欄位照畫面", a)).unwrap();
+    assert_eq!(next(), Line::Heard(a.to_string()));
+    let Line::Result(_, Some(said), ..) = next() else {
+        panic!("沒交結果");
+    };
+    assert_eq!(said.did, "欄位照畫面");
+    let b = "00000000-0000-4000-8000-000000000006";
+    writeln!(stdin, "{}", prompt_line("再改一次", b)).unwrap();
+    assert_eq!(next(), Line::Heard(b.to_string()));
+    let Line::Result(_, Some(said), ..) = next() else {
+        panic!("讀到交結果後的話沒再交一筆");
+    };
+    assert_eq!(said.did, "再改一次");
+    drop(stdin);
+    assert_eq!(fake.child.wait().unwrap().code(), Some(0));
+}
+
+/// `ignore-term` 要求送完題目就不再寫，跟 `hear` 不能一起用：算錯、結束碼 2。
+#[test]
+fn hear_with_ignore_term_is_refused() {
+    let (code, err) = run_once(&[], &[], "fake: hear\nfake: ignore-term");
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("ignore-term"), "{err}");
 }

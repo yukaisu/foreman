@@ -2026,9 +2026,10 @@ impl Bench {
             Err(e) => return Ok(Some(Item::Failed(format!("代替你的那一支起不來：{e}")))),
         };
         use crate::worker::launch::Launcher;
-        let line = crate::worker::claude::ClaudeCode.prompt_line(&format!(
-            "暗號是 {secret}。現在不要動任何檔，回答 OK 就好。"
-        ));
+        let line = crate::worker::claude::ClaudeCode.prompt_line(
+            &format!("暗號是 {secret}。現在不要動任何檔，回答 OK 就好。"),
+            &crate::worker::message::prompt_uuid(0, 0),
+        );
         if let Some(mut stdin) = child.stdin.take() {
             use std::io::Write;
             let _ = writeln!(stdin, "{line}");

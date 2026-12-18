@@ -38,6 +38,9 @@ pub const FIXED: &[&str] = &[
     "--output-format",
     "stream-json",
     "--verbose",
+    // AI 讀到我們送的一句時原樣回報一行（`type` 是 `user`、`isReplay` 是真、帶我們給的 uuid），工人靠它知道題目與插話讀到了沒
+    // （2026-12-18 用 2.1.352 實測；升版檢查第 13 項每版驗）。拿掉的話插話永遠不算讀到，交的結果一直不算。
+    "--replay-user-messages",
     // 不讀使用者家目錄那份設定，只讀 AI 資料夾裡的。那些規則與檢查已經不歸 AI 做（整體設計定的）。
     "--setting-sources",
     "project,local",
@@ -102,8 +105,9 @@ impl Launcher for ClaudeCode {
         Ok(argv)
     }
 
-    fn prompt_line(&self, text: &str) -> String {
-        json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}})
+    /// `uuid` 是官方 stream-json 輸入准帶的欄位；加了 `--replay-user-messages` 後讀到這句會原樣回報同一個 uuid。
+    fn prompt_line(&self, text: &str, id: &str) -> String {
+        json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}, "uuid": id})
             .to_string()
     }
 
@@ -124,6 +128,14 @@ impl Launcher for ClaudeCode {
                 }
                 _ => Line::Output,
             },
+            // 讀到我們送的一句（題目或插話）。工具結果也是 `user` 那種行，但沒有 `isReplay`。
+            Some("user") if value.get("isReplay").and_then(Value::as_bool) == Some(true) => {
+                match field("uuid") {
+                    Some(id) if !id.is_empty() => Line::Heard(id.to_string()),
+                    _ => Line::Output,
+                }
+            }
+            Some("assistant") => said(&value),
             Some("result") => {
                 let denied = denials(&value);
                 if !denied.is_empty() {
@@ -224,6 +236,37 @@ impl Launcher for ClaudeCode {
             Some("assistant") => usage_limit(&value, text).into_iter().collect(),
             _ => Vec::new(),
         }
+    }
+}
+
+/// 助手那一行：文字段接起來是 AI 說的話；工具呼叫帶的 `description`（Bash 有）當「在做什麼」的備用。
+/// 兩樣都沒有（只有思考、沒說明的工具呼叫）算一般輸出。2026-12-18 用 2.1.352 錄到的長相：
+/// `message.content` 是一串 `{"type":"text","text":…}`、`{"type":"tool_use","input":{"description":…}}`、`{"type":"thinking",…}`。
+fn said(value: &Value) -> Line {
+    let blocks = value
+        .pointer("/message/content")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let kind = |b: &Value| b.get("type").and_then(Value::as_str).map(str::to_string);
+    let text: Vec<&str> = blocks
+        .iter()
+        .filter(|b| kind(b).as_deref() == Some("text"))
+        .filter_map(|b| b.get("text").and_then(Value::as_str))
+        .filter(|t| !t.trim().is_empty())
+        .collect();
+    let doing = blocks
+        .iter()
+        .filter(|b| kind(b).as_deref() == Some("tool_use"))
+        .filter_map(|b| b.pointer("/input/description").and_then(Value::as_str))
+        .rfind(|d| !d.trim().is_empty())
+        .map(str::to_string);
+    if text.is_empty() && doing.is_none() {
+        return Line::Output;
+    }
+    Line::Said {
+        text: text.join("\n\n"),
+        doing,
     }
 }
 
