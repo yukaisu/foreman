@@ -395,6 +395,22 @@ fn press(
         Go::Unsnooze => h
             .mark(MarkAct::Unsnooze { job })
             .map(|v| v.unwrap_or(current)),
+        Go::Chat { retry } => {
+            let text = words(input, "text", "先打一句再送")?;
+            let text = text.as_str().to_string();
+            match retry {
+                // AI 格子失敗停下：存那句與重試同一筆交易，重做那一格的題目就帶著它。
+                Some(run) => h
+                    .apply(Act {
+                        you_said: Some(text),
+                        ..act(job, Event::Retry { run }, actor, check)
+                    })
+                    .map(ver),
+                None => h
+                    .mark(MarkAct::Say { job, text, now })
+                    .map(|v| v.unwrap_or(current)),
+            }
+        }
         Go::Restart => return back(&reader, job, current, now, gate),
         Go::NotWired(raw) => return Err(reply::refused("failed", raw)),
     };

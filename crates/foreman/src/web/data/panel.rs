@@ -44,13 +44,26 @@ pub fn read(s: &Snap, id: JobId) -> Result<Result<(Value, Option<String>), Miss>
         "review": text("review"),
         "mockup": mockup,
         "outputs": null,
-        // 對話還沒接上。
-        "chat": null,
+        // 對話：你說的與 AI 說的，舊的在上；還沒講過話是空陣列（分頁照樣出現）。
+        "chat": chat(s, id)?,
         "criteria": criteria(&r, &extra),
         "tests": tests(&side, &extra),
         "risk": risk(s, &r, &side)?,
     });
     Ok(Ok((panel, side.output_dir)))
+}
+
+/// `{who, at, text, read}`：你說的那句 AI 讀到了才是 true，AI 說的一律 true（格式說明「面板的欄位」`chat`）。
+fn chat(s: &Snap, id: JobId) -> Result<Value, StoreError> {
+    let rows: Vec<Value> = s
+        .chat(id)?
+        .into_iter()
+        .map(|c| {
+            let read = c.who != "you" || c.delivered_at.is_some();
+            json!({"who": c.who, "at": c.at, "text": c.text, "read": read})
+        })
+        .collect();
+    Ok(Value::Array(rows))
 }
 
 fn summary(side: &Side, extra: &Extra) -> Value {

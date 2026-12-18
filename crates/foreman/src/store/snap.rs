@@ -277,6 +277,11 @@ impl<'a> Snap<'a> {
             .unwrap_or_default())
     }
 
+    /// 一件工作的整段對話（你說的與 AI 說的），照寫入先後。
+    pub fn chat(&self, id: JobId) -> Result<Vec<super::chat::ChatRow>, StoreError> {
+        self.reader.chat_of(id)
+    }
+
     /// 一件工作第 `n` 版示意圖。
     pub fn mockup(&self, id: JobId, n: i64) -> Result<Option<MockupRow>, StoreError> {
         let sql = "SELECT job_id, n, images, at, sha FROM mockups WHERE job_id = ?1 AND n = ?2";
