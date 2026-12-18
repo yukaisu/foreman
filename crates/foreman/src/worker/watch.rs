@@ -413,6 +413,17 @@ enum Flow {
     Closed,
 }
 
+/// `start_unit` 的結果。
+enum UnitStart {
+    /// 這件工作還有別的單位活著（同一件工作同時最多一個工人），沒起：那些單位。
+    Busy(Vec<String>),
+    /// 這一輪不起（問不到系統、準備還沒好、起不來），下一輪再來。
+    NotYet,
+    /// 準備時就有了結論（補記借出、派工單組不出來停下）：照這個回巡查。
+    Stopped(Dispatch),
+    Started,
+}
+
 pub struct Watcher<V: Services> {
     handle: Handle,
     reader: Reader,
@@ -596,11 +607,79 @@ impl<V: Services> Watcher<V> {
         if seen.lent {
             return Dispatch::Done;
         }
-        // 第 4 步，不變量：同一件工作同時最多一個工人。這個檢查跟下面的「起」放同一個函式，
-        // 拿掉它 tests/watch_tick.rs 第 2、6 列與 tests/worker_kill.rs 劇本一會紅。
-        if !alive.is_empty() {
-            return self.wait_for_old(now, job, run, &alive);
+        // 第 4～7 步在 `start_unit`（收尾工人共用）：這件工作還有別的單位活著就不起，沒有才叫下面的準備、起、加進這一輪的名單。
+        // 第 5～6 步（搬舊資料夾、起 AI 前那幾關、準備資料夾、寫派工單）是 `prepare_ai`，一定在檢查之後才做。
+        let ticket = Ticket {
+            job,
+            step,
+            run,
+            entry,
+        };
+        let started = self.start_unit(now, job, &mine, |me| {
+            me.prepare_ai(now, &readable, ticket, &seen, &mine)
+        });
+        match started {
+            UnitStart::Busy(alive) => self.wait_for_old(now, job, run, &alive),
+            UnitStart::NotYet => Dispatch::NotYet,
+            UnitStart::Stopped(d) => d,
+            // 第 8 步：記借出。先起後記：起不來時資料檔裡沒有「借出了」。
+            UnitStart::Started => self.lend(now, job, run, &mine, true),
         }
+    }
+
+    /// 起一個工人（AI 工人、背景程式格子、放棄後的收尾）的唯一一處。不變量：同一件工作同時最多一個工人——
+    /// 這件工作還有別的單位活著（`job_prefix` 開頭、不是 `unit` 本身）就回 `Busy`，不叫 `prepare`。
+    /// 檢查一定在 `prepare` 之前：AI 那支的準備會搬資料夾，舊工人活著時不能做。拿掉這個檢查 tests/watch_tick.rs 第 2、6 列
+    /// 與 tests/worker_kill.rs 劇本一會紅。`prepare` 回要起的指令，或不起的原因（`NotYet`、`Stopped`）。
+    /// 起不來時什麼都沒記，tick 不會把它當成不見了。同名的已經在也算起了。
+    fn start_unit(
+        &mut self,
+        now: Millis,
+        job: JobId,
+        unit: &str,
+        prepare: impl FnOnce(&mut Self) -> Result<WorkerCommand, UnitStart>,
+    ) -> UnitStart {
+        let prefix = self.names.job_prefix(job);
+        let Some(all) = self.alive_now(now) else {
+            return UnitStart::NotYet;
+        };
+        let alive: Vec<String> = all
+            .iter()
+            .filter(|u| u.starts_with(&prefix) && *u != unit)
+            .cloned()
+            .collect();
+        if !alive.is_empty() {
+            return UnitStart::Busy(alive);
+        }
+        let cmd = match prepare(self) {
+            Ok(cmd) => cmd,
+            Err(not) => return not,
+        };
+        match self.services.start(unit, &cmd) {
+            Ok(Started::Started) => self.current.started += 1,
+            Ok(Started::AlreadyThere) => {}
+            Err(e) => {
+                self.error(format!("工作 {job}：起不了工人：{e}"));
+                return UnitStart::NotYet;
+            }
+        }
+        // 自己起的加進這一輪的名單：同一輪再交到同一件工作（換了執行編號）時看得到它，不會起第二個。
+        if let Some((_, Ok(set))) = &mut self.alive_now {
+            set.insert(unit.to_string());
+        }
+        UnitStart::Started
+    }
+
+    /// AI 工人與背景程式格子起之前的準備（`try_start` 的第 5～6 步）：回要起的指令，或不起的原因。
+    fn prepare_ai(
+        &mut self,
+        now: Millis,
+        readable: &Readable,
+        t: Ticket,
+        seen: &Seen,
+        mine: &str,
+    ) -> Result<WorkerCommand, UnitStart> {
+        let Ticket { job, step, run, .. } = t;
         self.blocked_since.remove(&(job, run));
         // 第 5 步：上一輪起了、還沒記借出就被砍，工人已經做完：補記，結果由 tick 收。資料夾要是這次執行的
         // （派工單記的開始時間對得上）；不是的（重建資料檔前留下的同名資料夾）搬到旁邊再重新派，舊結果不算數。
@@ -609,7 +688,7 @@ impl<V: Services> Watcher<V> {
         let (ours, opened) = (seen.order_matches, seen.opened);
         if dir.exists() {
             if ours && dir.join(RESULT_FILE).exists() {
-                return self.lend(now, job, run, &mine, false);
+                return Err(UnitStart::Stopped(self.lend(now, job, run, mine, false)));
             }
             if !ours {
                 let mut name = dir.file_name().unwrap_or_default().to_os_string();
@@ -619,7 +698,7 @@ impl<V: Services> Watcher<V> {
                         "工作 {job}：舊的執行資料夾 {} 搬不開：{e}",
                         dir.display()
                     ));
-                    return Dispatch::NotYet;
+                    return Err(UnitStart::NotYet);
                 }
             }
         }
@@ -632,7 +711,7 @@ impl<V: Services> Watcher<V> {
         if !is_program && self.config.quota_pause {
             if let Some(b) = self.gate_check(now) {
                 self.blocked.insert(job, b);
-                return Dispatch::NotYet;
+                return Err(UnitStart::NotYet);
             }
             self.blocked.remove(&job);
         }
@@ -652,72 +731,47 @@ impl<V: Services> Watcher<V> {
                 Ok(work) => work,
                 Err(why) => {
                     self.error(format!("工作 {job}：{why}"));
-                    return Dispatch::NotYet;
+                    return Err(UnitStart::NotYet);
                 }
             }
         };
-        let ticket = Ticket {
-            job,
-            step,
-            run,
-            entry,
-        };
         let wrote = if is_program {
-            self.program_order(&readable, ticket, opened, now)
+            self.program_order(readable, t, opened, now)
                 .and_then(|o| {
                     program_message::write_order(&dir, &o)
                         .map_err(|e| NoOrder::Later(format!("派工單寫不進 {}：{e}", dir.display())))
                 })
                 .map(|()| self.config.program_argv.clone())
         } else {
-            self.order(
-                &readable,
-                ticket,
-                opened,
-                work,
-                seen.interrupted,
-                seen.retried,
-            )
-            .and_then(|o| {
-                write_order(&dir, &o)
-                    .map_err(|e| NoOrder::Later(format!("派工單寫不進 {}：{e}", dir.display())))
-            })
-            .map(|()| self.config.worker_argv.clone())
+            self.order(readable, t, opened, work, seen.interrupted, seen.retried)
+                .and_then(|o| {
+                    write_order(&dir, &o)
+                        .map_err(|e| NoOrder::Later(format!("派工單寫不進 {}：{e}", dir.display())))
+                })
+                .map(|()| self.config.worker_argv.clone())
         };
         let mut argv = match wrote {
             Ok(argv) => argv,
             Err(NoOrder::Later(why)) => {
                 self.error(format!("工作 {job} 第 {step} 格：派工單組不出來：{why}"));
-                return Dispatch::NotYet;
+                return Err(UnitStart::NotYet);
             }
             // 再來一次多半還是一樣：停下等你，不每輪重試。改成「下一輪再來」tests/prompt_parts.rs 讀不到說明檔那支會紅。
             Err(NoOrder::Stop(reason)) => {
-                return match self.send(job, run, Event::Broken { run, reason }) {
-                    Sent::Took | Sent::Refused => Dispatch::Done,
-                    Sent::Unreadable | Sent::Retry | Sent::Closed => Dispatch::NotYet,
-                };
+                return Err(UnitStart::Stopped(
+                    match self.send(job, run, Event::Broken { run, reason }) {
+                        Sent::Took | Sent::Refused => Dispatch::Done,
+                        Sent::Unreadable | Sent::Retry | Sent::Closed => Dispatch::NotYet,
+                    },
+                ));
             }
         };
-        // 第 7 步：起。同名的已經在也算起了。起不來時什麼都沒記，tick 不會把它當成不見了。
+        // 第 7 步（`start_unit` 起）的指令：執行資料夾接在最後。
         argv.push(dir.into_os_string());
-        let cmd = WorkerCommand {
+        Ok(WorkerCommand {
             argv,
             env: self.config.worker_env.clone(),
-        };
-        match self.services.start(&mine, &cmd) {
-            Ok(Started::Started) => self.current.started += 1,
-            Ok(Started::AlreadyThere) => {}
-            Err(e) => {
-                self.error(format!("工作 {job}：起不了工人：{e}"));
-                return Dispatch::NotYet;
-            }
-        }
-        // 自己起的加進這一輪的名單：同一輪再交到同一件工作（換了執行編號）時看得到它，不會起第二個。
-        if let Some((_, Ok(set))) = &mut self.alive_now {
-            set.insert(mine.clone());
-        }
-        // 第 8 步：記借出。先起後記：起不來時資料檔裡沒有「借出了」。
-        self.lend(now, job, run, &mine, true)
+        })
     }
 
     /// 這一輪的活著的名單：`now` 跟上次問的不同才問系統，相同就用記著的（名單綁時間，不靠 `tick` 結尾清）。
