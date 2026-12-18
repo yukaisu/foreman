@@ -11,11 +11,11 @@
 //! - 畫面會畫、但歸後面幾條線的按鈕（`NOT_WIRED`）照樣列，標 `not_wired`；按了回「這顆按鈕還沒接上」。
 
 use crate::store::risk;
-use crate::store::snap::Side;
-use crate::store::{Millis, Read, Readable, Shelf, StoreError, You};
+use crate::store::snap::{HeldRow, QuestionRow, Side};
+use crate::store::{GrantWhat, Millis, Read, Readable, Shelf, StoreError, You};
 use crate::web::press::held;
 use foreman_core::decide::Status;
-use foreman_core::needs_you::{Can, Waiting, YouKind};
+use foreman_core::needs_you::{Can, Waiting, YouKind, ask_at};
 use foreman_core::place::Place;
 use foreman_core::table::{Body, FactType};
 use serde_json::{Value, json};
@@ -103,6 +103,34 @@ impl<'a> Seen<'a> {
         foreman_core::table::send_back_to(r.table.as_ref()?, *step)
     }
 
+    /// 表裡現在這格或後面有沒有問 `ask` 的關卡（還沒開始的從第 0 格算；做完、取消的沒有）。
+    fn gate_ahead(&self, ask: &str) -> bool {
+        let Some(r) = self.ok() else {
+            return false;
+        };
+        let Some(table) = r.table.as_ref() else {
+            return false;
+        };
+        let from = match &r.row.job.status {
+            Status::Pending => 0,
+            Status::Ready { step }
+            | Status::Running { step, .. }
+            | Status::WaitingYou { step, .. }
+            | Status::WaitingChildren { step, .. }
+            | Status::Halted { step } => *step,
+            Status::Done | Status::Cancelled => return false,
+        };
+        (from..table.steps.len()).any(|i| ask_at(table, i) == Some(ask))
+    }
+
+    /// 有 PR、還沒合也沒關。
+    fn pr_open(&self) -> bool {
+        self.side
+            .pr
+            .as_ref()
+            .is_some_and(|p| p.state != "merged" && p.state != "closed")
+    }
+
     /// 現在的執行編號。
     fn run(&self) -> Option<u64> {
         self.ok().and_then(|r| r.row.job.status.run())
@@ -116,6 +144,31 @@ impl<'a> Seen<'a> {
             .iter()
             .find(|h| h.slot == slot)
             .map(|h| h.due_at)
+    }
+
+    /// 停在「選一個」卡（AI 問的題還沒答完）。
+    pub fn choosing(&self) -> bool {
+        kind_is(self, YouKind::Choose)
+    }
+
+    /// 現在能選的那題：這次執行還沒答的題裡，第一題沒有在等 10 秒的（格式說明「`held`」那節）；
+    /// 不是「選一個」卡、或全部都在等時是 `None`。
+    pub fn open_question(&self) -> Option<&'a QuestionRow> {
+        if !self.choosing() {
+            return None;
+        }
+        self.side.questions.iter().find(|q| {
+            let slot = held::question_slot(q.id);
+            !self.side.held.iter().any(|h| h.slot == slot)
+        })
+    }
+
+    /// 這件還沒結束的〔選項〕那幾筆（等 10 秒才送出的答題）。
+    pub fn question_held(&self) -> impl Iterator<Item = &'a HeldRow> {
+        self.side
+            .held
+            .iter()
+            .filter(|h| h.slot.starts_with("question:"))
     }
 
     /// 這件現在給網頁看的那份文字的指紋；沒有是 `null`。
@@ -158,10 +211,18 @@ pub enum CheckOf {
     Pr {
         head: bool,
     },
+    /// 〔檢查過了就自己合〕：PR 號與現在那一版，比法同 `Pr { head: true }`，但不記成按了合併。
+    PrAgree,
     /// 現在的風險值。
     Risk,
     /// 缺的那一項資料的名字。
     Fact,
+    /// 完成條件第幾版（面板 `criteria.version`；0 是還沒鎖的草稿）。
+    Criteria,
+    /// 現在能選的那題：題號；`text` 為真時加題目原文（〔選項〕到時送出比的就是這句）。
+    Question {
+        text: bool,
+    },
 }
 
 /// 按下去要寫什麼（還沒放畫面填的東西）。
@@ -204,6 +265,20 @@ pub enum Go {
         grasp: bool,
     },
     Risk,
+    /// 勾或取消勾授權（`input.on`）；merge 那格勾的那一版取自比對值。
+    Grant(GrantWhat),
+    /// 改完成條件（`input.items`、`input.reason`）：鎖了換下一版，還沒鎖改草稿。
+    EditCriteria,
+    /// 〔選項〕答這一題（`input.key`）：先等 10 秒（`held.rs`），到時才真的答。
+    Choose {
+        question: i64,
+    },
+    /// 〔再討論〕開或關（`input.on`）：開著時這題到期不照預設答。不動版本號。
+    Rediscuss {
+        question: i64,
+    },
+    /// 〔選項〕旁的〔復原〕：收回 `input.held` 指的那一筆。
+    UndoHeld,
     /// 〔重新開始〕：不寫，回這件現在的樣子。
     Restart,
     /// 這個選擇還沒接上：回做不了，`raw` 是這句。
@@ -254,7 +329,7 @@ impl Row {
                 let m = s.side.mockup.as_ref();
                 json!({"mockup": m.map(|m| format!("{}:{}", m.n, m.sha))})
             }
-            CheckOf::Pr { head: true } => {
+            CheckOf::Pr { head: true } | CheckOf::PrAgree => {
                 json!({"pr": pr.map(|p| p.number), "head": pr.map(|p| &p.head)})
             }
             CheckOf::Pr { head: false } => json!({"pr": pr.map(|p| p.number)}),
@@ -262,6 +337,15 @@ impl Row {
                 json!({"risk": s.ok().and_then(|r| risk::value(&r.row.job))})
             }
             CheckOf::Fact => json!({"fact": missing_fact(s).map(|(f, _)| f)}),
+            CheckOf::Criteria => json!({"criteria": criteria_version(s)}),
+            CheckOf::Question { text } => {
+                let q = s.open_question();
+                if text {
+                    json!({"question": q.map(|q| q.id), "text": q.map(|q| &q.question)})
+                } else {
+                    json!({"question": q.map(|q| q.id)})
+                }
+            }
         })
     }
 }
@@ -334,6 +418,71 @@ fn drop_any(s: &Seen) -> Result<Go, Why> {
     }
 }
 
+/// 〔計畫審過就直接做〕：核准計畫那頁與還沒開始那排，而且表裡現在這格或後面有核准計畫那一關。
+fn plan_pass_shows(s: &Seen) -> bool {
+    (kind_is(s, YouKind::ApprovePlan) || (not_started(s) && !s.waiting_start()))
+        && s.gate_ahead("approve_plan")
+}
+
+/// 〔檢查過了就自己合〕：在做的工作（沒停下等你，跟畫面 `views.js` 預設分支同一個判斷）、有沒合沒關的 PR、
+/// 表裡現在這格或後面有合併那一關。走到合併頁時直接按〔合併〕，不畫它。
+fn merge_agree_shows(s: &Seen) -> bool {
+    s.you.is_none() && s.pr_open() && s.gate_ahead("merge")
+}
+
+/// 完成條件第幾版：鎖住的那一版，還沒鎖有草稿是 0，沒有條件是 `None`（跟面板 `criteria.version` 同一個算法）。
+fn criteria_version(s: &Seen) -> Option<u32> {
+    let c = &s.ok()?.row.job.criteria;
+    match (&c.locked, &c.draft) {
+        (Some(l), _) => Some(l.version),
+        (None, Some(_)) => Some(0),
+        (None, None) => None,
+    }
+}
+
+/// 〔改完成條件〕：核准計畫頁停的這一關會鎖條件、有草稿（或已經鎖了）；合併頁已經鎖了。
+/// 規則正本在 `decide.rs` 的 `set_criteria`（寫入那筆再判一次），這裡只決定畫不畫。
+fn criteria_edit_shows(s: &Seen) -> bool {
+    let Some(r) = s.ok() else {
+        return false;
+    };
+    let c = &r.row.job.criteria;
+    if c.locked.is_some() {
+        return kind_is(s, YouKind::ApprovePlan) || kind_is(s, YouKind::Merge);
+    }
+    let locks = |step: usize| {
+        r.table
+            .as_ref()
+            .and_then(|t| t.steps.get(step))
+            .is_some_and(|st| {
+                matches!(
+                    st.body,
+                    Body::Gate {
+                        locks_criteria: true,
+                        ..
+                    }
+                )
+            })
+    };
+    kind_is(s, YouKind::ApprovePlan)
+        && c.draft.is_some()
+        && s.you.is_some_and(|y| locks(y.need.step))
+}
+
+/// 〔選項〕〔再討論〕：有能選的那題才畫（全部在等 10 秒時只畫〔復原〕）。
+fn question_shows(s: &Seen) -> bool {
+    s.open_question().is_some()
+}
+
+/// 〔復原〕（B74）：有還沒到時的〔選項〕那筆才能按；到時了（巡查最多晚一秒送出）回 not_now。
+fn undo_held(s: &Seen) -> Result<Go, Why> {
+    if s.question_held().any(|h| h.due_at > s.now) {
+        Ok(Go::UndoHeld)
+    } else {
+        Err(Why::NotNow)
+    }
+}
+
 fn not_started(s: &Seen) -> bool {
     s.state == Some("not_started")
 }
@@ -371,6 +520,36 @@ pub static ROWS: &[Row] = &[
         judge: |_| Ok(Go::Unsnooze),
     },
     Row {
+        button: "B12",
+        action: "question_answer",
+        check: CheckOf::Question { text: true },
+        check_fields: &["question", "text"],
+        input: &["key"],
+        // 按下先等 10 秒，真的送出那刻才加一（`held.rs`）。
+        bumps: false,
+        only_if_can: false,
+        shows: question_shows,
+        judge: |s| match s.open_question() {
+            Some(q) => Ok(Go::Choose { question: q.id }),
+            None => Err(Why::NotNow),
+        },
+    },
+    Row {
+        button: "B13",
+        action: "question_rediscuss",
+        check: CheckOf::Question { text: false },
+        check_fields: &["question"],
+        input: &["on"],
+        // 題目沒被答掉，版本號不動（格式說明動作表）。
+        bumps: false,
+        only_if_can: false,
+        shows: question_shows,
+        judge: |s| match s.open_question() {
+            Some(q) => Ok(Go::Rediscuss { question: q.id }),
+            None => Err(Why::NotNow),
+        },
+    },
+    Row {
         button: "B14",
         action: "plan_approve",
         check: CheckOf::Plan,
@@ -380,6 +559,17 @@ pub static ROWS: &[Row] = &[
         only_if_can: false,
         shows: |s| kind_is(s, YouKind::ApprovePlan),
         judge: approve,
+    },
+    Row {
+        button: "B15",
+        action: "plan_pass",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: &["on"],
+        bumps: true,
+        only_if_can: false,
+        shows: plan_pass_shows,
+        judge: |_| Ok(Go::Grant(GrantWhat::Plan)),
     },
     Row {
         button: "B17",
@@ -457,6 +647,17 @@ pub static ROWS: &[Row] = &[
         only_if_can: false,
         shows: |s| kind_is(s, YouKind::Merge),
         judge: pr_merge,
+    },
+    Row {
+        button: "B25",
+        action: "pr_merge_agree",
+        check: CheckOf::PrAgree,
+        check_fields: &["pr", "head"],
+        input: &["on"],
+        bumps: true,
+        only_if_can: false,
+        shows: merge_agree_shows,
+        judge: |_| Ok(Go::Grant(GrantWhat::Merge)),
     },
     Row {
         button: "B26",
@@ -640,6 +841,17 @@ pub static ROWS: &[Row] = &[
         },
     },
     Row {
+        button: "B71",
+        action: "criteria_edit",
+        check: CheckOf::Criteria,
+        check_fields: &["criteria"],
+        input: &["items", "reason"],
+        bumps: true,
+        only_if_can: false,
+        shows: criteria_edit_shows,
+        judge: |_| Ok(Go::EditCriteria),
+    },
+    Row {
         button: "B72",
         action: "start_anyway",
         check: CheckOf::None,
@@ -673,6 +885,18 @@ pub static ROWS: &[Row] = &[
         judge: |s| reject(s, "reason"),
     },
     Row {
+        button: "B74",
+        action: "press_undo",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: &["held"],
+        bumps: false,
+        only_if_can: false,
+        // 只在有〔選項〕在等時畫（〔併進〕那筆的復原是 B66）。
+        shows: |s| s.choosing() && s.question_held().next().is_some(),
+        judge: undo_held,
+    },
+    Row {
         button: "B76",
         action: "risk_raise",
         check: CheckOf::Risk,
@@ -704,13 +928,6 @@ pub static ROWS: &[Row] = &[
 type Shows = fn(&Seen) -> bool;
 
 static NOT_WIRED: &[(&str, Shows)] = &[
-    // 授權勾選框：核准計畫那頁與還沒開始那排。
-    ("B15", |s| {
-        kind_is(s, YouKind::ApprovePlan) || (not_started(s) && !s.waiting_start())
-    }),
-    ("B25", |s| kind_is(s, YouKind::Merge)),
-    ("B12", |s| kind_is(s, YouKind::Choose)),
-    ("B13", |s| kind_is(s, YouKind::Choose)),
     ("B19", |s| kind_is(s, YouKind::FirstTake)),
     ("B20", |s| kind_is(s, YouKind::FirstTake)),
 ];

@@ -17,7 +17,6 @@ use foreman::store::{Actor, Edit, EditAct, Move, MoveAct, Shelf, Words};
 use foreman_core::place::Place;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
 use store_common::{clock, readable, temp_dir};
 
 struct Out {
@@ -35,14 +34,8 @@ impl Out {
     }
 }
 
-/// 起子行程與「測試自己開寫入那一支、用完放掉」不能同時發生：子行程剛分出來、還沒換成執行檔的那一瞬間，
-/// 會跟著拿著當時開著的鎖檔，這邊放掉鎖之後鎖還在，緊接著跑的指令就回「有人在寫」。
-/// 只有同一個測試行程裡好幾支測試並行時才會這樣（單執行緒跑不會），所以只在測試裡排開。
-static FORK: Mutex<()> = Mutex::new(());
-
-/// 拿著 `FORK` 開寫入那一支、做完放掉，這段時間別的測試起不了子行程。
+/// 開寫入那一支、做完放掉。
 fn with_writer<T>(db: &Path, f: impl FnOnce(&Handle) -> T) -> T {
-    let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
     let w = Writer::open(db, clock()).unwrap();
     f(&w.handle())
 }
@@ -55,12 +48,7 @@ fn run_env(home: &Path, xdg: Option<&str>, args: &[&str]) -> Out {
         cmd.env("XDG_DATA_HOME", x);
     }
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    // spawn 等到子行程換成執行檔才回來，之後就不再拿著這邊的鎖檔。
-    let child = {
-        let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
-        cmd.spawn().unwrap()
-    };
-    let o = child.wait_with_output().unwrap();
+    let o = cmd.spawn().unwrap().wait_with_output().unwrap();
     Out {
         code: o.status.code(),
         out: String::from_utf8(o.stdout).unwrap(),
@@ -269,7 +257,7 @@ fn start_with_an_old_version_is_stale_and_writes_nothing() {
 fn someone_writing_blocks_new_and_start_with_3_but_show_still_reads() {
     let p = site("locked");
     p.new_demo("t", false);
-    // 這支刻意拿著鎖起子行程，不走 with_writer（拿著 FORK 起不了子行程）；放掉之後只用唯讀的連線查。
+    // 這支刻意拿著鎖起子行程，不走 with_writer（它做完就放）；放掉之後只用唯讀的連線查。
     let w = Writer::open(&p.db, clock()).unwrap();
     let o = p.new_demo("u", false);
     assert_eq!(o.code, Some(3), "{}{}", o.out, o.err);

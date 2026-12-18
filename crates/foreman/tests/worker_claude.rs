@@ -49,6 +49,8 @@ enum Want {
     Failed(&'static str),
     /// 沒做完，原因以這段字開頭。
     Broken(&'static str),
+    /// 停下來問你，交了這麼多題。
+    Asking(usize),
     BadResult,
 }
 
@@ -65,6 +67,7 @@ fn check(name: &str, got: &Line, want: &Want) {
         (Want::Broken(head), Line::Result(Outcome::Broken { reason }, _, _, _)) => {
             reason.starts_with(head)
         }
+        (Want::Asking(n), Line::Result(Outcome::Asking, _, _, said)) => said.questions.len() == *n,
         (Want::BadResult, Line::BadResult(_)) => true,
         _ => false,
     };
@@ -138,12 +141,7 @@ fn every_recorded_line_is_classified() {
             "result-form-full-handmade",
             Want::Passed(Some(two_children())),
         ),
-        (
-            "result-asking",
-            Want::Broken(
-                "AI 想問你 2 題，提問還沒接上：待辦清單要匯出成哪種格式？；已完成的項目要不要一起匯出？",
-            ),
-        ),
+        ("result-asking", Want::Asking(2)),
         ("result-outside-form-handmade", Want::BadResult),
         ("result-no-form-handmade", Want::BadResult),
         // 2026-12-15 用 2.1.347 錄：設定資料夾是空的（沒登入）時的結果行，算 Claude Code 回報出錯。
@@ -625,16 +623,15 @@ fn every_form_field_is_read_and_reaches_the_result_file() {
     assert_eq!(run("result-form-full-handmade").form, Some(want));
     // 五樣都沒交：結果檔沒有這一欄。
     assert_eq!(run("result-passed").form, None);
-    // 停下來問的：沒做完、原因列出每一題，兩題都在結果檔。
+    // 停下來問的：結果是「問你」（不算沒做完），兩題照問的順序都在結果檔。
     let asked = run("result-asking");
-    let Outcome::Broken { reason } = &asked.outcome else {
-        panic!("提問還沒接上，應該停下：{asked:?}");
-    };
+    assert_eq!(asked.outcome, Outcome::Asking, "{asked:?}");
     let questions = asked.form.unwrap().questions;
-    assert_eq!(questions.len(), 2);
-    for q in &questions {
-        assert!(reason.contains(&q.text), "{reason} 沒有「{}」", q.text);
-    }
+    let texts: Vec<&str> = questions.iter().map(|q| q.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        ["待辦清單要匯出成哪種格式？", "已完成的項目要不要一起匯出？"]
+    );
     assert!(asked.files_said.is_some(), "做到一半改了哪些檔也要記");
 }
 
@@ -771,7 +768,7 @@ fn malformed_form_fields_are_not_taken_silently() {
     // 對照：同一題合格的，兩支都收。
     assert!(matches!(
         with("asking", good.clone()),
-        Line::Result(Outcome::Broken { .. }, _, _, _)
+        Line::Result(Outcome::Asking, _, _, _)
     ));
     assert!(matches!(
         with("passed", good),
@@ -785,7 +782,7 @@ fn fixtures_hold_no_local_paths() {
     for entry in std::fs::read_dir(FIXTURES).unwrap() {
         let path = entry.unwrap().path();
         let text = std::fs::read_to_string(&path).unwrap();
-        for bad in ["/tmp/", "/home/", "/run/user/"] {
+        for bad in ["/tmp/", "/dev/shm/", "/home/", "/run/user/"] {
             assert!(!text.contains(bad), "{} 有 {bad}", path.display());
         }
     }
@@ -943,14 +940,7 @@ fn fake_claude(root: &Path, body: &str) -> PathBuf {
     let script = format!(
         "#!/bin/sh\nF='{FIXTURES}'\n{AUTH}ID=\nwhile [ $# -gt 0 ]; do case \"$1\" in --session-id|--resume) ID=\"$2\";; esac; shift; done\nIFS= read -r line\n{body}\n"
     );
-    std::fs::write(&path, script).unwrap();
-    let ok = Command::new("chmod")
-        .arg("+x")
-        .arg(&path)
-        .status()
-        .unwrap()
-        .success();
-    assert!(ok);
+    worker_common::exec_file::write(&path, &script);
     path
 }
 

@@ -95,8 +95,9 @@ function checkPanel(p, where) {
     assert.ok(m.who === 'you' || m.read, `${where}.chat：AI 說的 read 一律是 true`);
   }
   if (p.criteria) {
-    keysAre(p.criteria, ['version', 'items'], `${where}.criteria`);
+    keysAre(p.criteria, ['version', 'items', 'judged_version'], `${where}.criteria`);
     assert.ok(isInt(p.criteria.version) && p.criteria.items.length > 0, `${where}.criteria`);
+    assert.ok(p.criteria.judged_version === null || isInt(p.criteria.judged_version), `${where}.criteria.judged_version`);
     for (const c of p.criteria.items) {
       keysAre(c, ['text', 'verdict', 'evidence'], `${where}.criteria.items`);
       assert.ok(isStr(c.text) && (c.verdict === null || CRITERIA_VERDICTS.includes(c.verdict)) && (c.evidence === null || isStr(c.evidence)), `${where} 完成條件「${c.text}」`);

@@ -373,6 +373,12 @@ impl Store for Counting {
     fn held(&self, w: foreman::store::HeldWrite) -> Result<foreman::store::HeldDone, StoreError> {
         self.inner.held(w)
     }
+    fn question(
+        &self,
+        w: foreman::store::QuestionWrite,
+    ) -> Result<foreman::store::QuestionDone, StoreError> {
+        self.inner.question(w)
+    }
 }
 
 #[test]

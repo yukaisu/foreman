@@ -4,7 +4,7 @@ use super::extra::Extra;
 use super::sort;
 use crate::store::read::ai_of;
 use crate::store::snap::{Head, Side};
-use crate::store::{AiNow, JobId, Millis, Read, Readable, Unreadable, You};
+use crate::store::{AiNow, JobId, Millis, Read, Readable, Unreadable, You, grant_head_current};
 use crate::web::press::held;
 use crate::web::press::table::{self, Seen};
 use crate::worker::gate::Blocked;
@@ -119,7 +119,11 @@ pub fn one(
         Read::Ok(r) => readable(read, r, side, extra, heads, now, blocked),
         Read::Unreadable(u) => unreadable(read, u, side, now),
     };
-    let grant = |what: &str| side.grants.iter().find(|(w, _)| w == what).map(|g| g.1);
+    let grant = |what: &str| side.grants.iter().find(|(w, ..)| w == what);
+    // merge 那格：勾的那一版已經不是 PR 現在那一版就給沒勾（AI 推了新的一版，再勾一次才算同意新那版）。
+    let merge = grant("merge").map(|(_, given, head)| {
+        *given && grant_head_current(head.as_deref(), side.pr.as_ref().map(|p| p.head.as_str()))
+    });
     let merged_in: Vec<Value> = side
         .merged_in
         .iter()
@@ -165,8 +169,8 @@ pub fn one(
         "pr": side.pr.as_ref().map(|p| json!({"number": p.number, "state": p.state, "url": p.url})),
         // 子工作的兩格授權只有指揮線有值；這一關還沒有指揮線。
         "grants": {
-            "plan": grant("plan"),
-            "merge": grant("merge"),
+            "plan": grant("plan").map(|g| g.1),
+            "merge": merge,
             "children_plan": null,
             "children_merge": null,
         },
@@ -346,7 +350,7 @@ fn readable(
 fn asks<'a>(need: &YouNeed, r: &Readable, side: &Side, extra: &'a Extra) -> Option<&'a str> {
     let row = side.lines.iter().find(|l| l.name == "asks")?;
     let current = match need.waiting {
-        // 問題目時那次執行還沒結束，跟失敗一樣是最後一次。
+        // 問題目的那次執行交出題目就收尾成 asked、之後沒有新的執行，跟失敗一樣是最後一次。
         Waiting::Failed { .. } | Waiting::Choose { .. } => Some(row.run) == side.last_run,
         _ => {
             let gate = |step: usize| {

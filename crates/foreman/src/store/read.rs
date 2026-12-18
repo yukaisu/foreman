@@ -1334,6 +1334,71 @@ impl Reader {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// 過期要處理的題，（工作, 題號），舊的在前（巡查每輪結尾逐題送 `QuestionWrite::Due`，寫入那邊再驗一次）：
+    /// 還沒答、沒按〔再討論〕、`due_at` 不晚於 `now`、是那件現在這次執行問的；而且
+    /// 退得掉的：沒有還在等 10 秒的〔選項〕、也不是 1 分鐘內剛被〔復原〕或送不出去（給人改選的時間）；
+    /// 退不掉的：晚點提醒是在期限之前按的（清掉讓卡回到等你清單，之後再按就不會再列出來）。
+    pub fn questions_due(&self, now: Millis) -> Result<Vec<(JobId, i64)>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT q.job_id, q.id FROM questions q JOIN jobs j ON j.id = q.job_id AND j.run = q.run \
+             WHERE q.answer IS NULL AND q.rediscuss_at IS NULL AND q.due_at <= ?1 \
+             AND ((q.undoable = 1 AND NOT EXISTS (SELECT 1 FROM held h WHERE h.slot = 'question:' || q.id \
+                   AND (h.ended IS NULL OR (h.ended IN ('undone', 'refused') AND h.ended_at > ?2)))) \
+               OR (q.undoable = 0 AND EXISTS (SELECT 1 FROM snoozes s WHERE s.job_id = q.job_id \
+                   AND s.pressed_at < q.due_at))) \
+             ORDER BY q.due_at, q.id",
+        )?;
+        let rows = stmt.query_map(
+            rusqlite::params![now, now.saturating_sub(super::RECHOOSE_MS)],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// 這件工作第 `step` 格第 `entry` 次進格時問過、已經答了的題，照問的順序（給答完那次的派工單）。
+    /// 同一次進格可能問過好幾輪（答完又問），全部都給；選項讀不懂（只有手改資料檔）的那題，選了哪個照 key 寫。
+    /// 退回後重新進格是新的一次，上一次進格的答案不帶（拿掉比 `entry` tests/questions_flow.rs 的 `a_rejected_step_starts_over_without_the_old_answers` 會紅）。
+    pub fn answered_in(
+        &self,
+        job: JobId,
+        step: usize,
+        entry: u32,
+    ) -> Result<Vec<super::said::Answered>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT q.question, q.context, q.options, q.answer, coalesce(q.answered_as, 'chosen') \
+             FROM questions q JOIN runs r ON r.job_id = q.job_id AND r.run = q.run \
+             WHERE q.job_id = ?1 AND r.step = ?2 AND r.entry = ?3 AND q.answer IS NOT NULL \
+             ORDER BY q.id",
+        )?;
+        let step = super::apply::sql_int(step)?;
+        let rows = stmt.query_map(rusqlite::params![job, step, entry], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (text, context, options, key, how) = row?;
+            let options: Vec<super::said::SaidOption> = options
+                .and_then(|o| serde_json::from_str(&o).ok())
+                .unwrap_or_default();
+            let picked = (options.iter().find(|o| o.key == key))
+                .map_or_else(|| key.clone(), |o| o.text.clone());
+            out.push(super::said::Answered {
+                text,
+                context,
+                key,
+                picked,
+                how,
+            });
+        }
+        Ok(out)
+    }
+
     /// 開著、`since` 早於 `before` 的「等 10 秒送不出去」提醒有幾則（有才叫寫入那邊收）。
     pub fn old_held_alerts(&self, before: Millis) -> Result<i64, StoreError> {
         Ok(self.conn.query_row(

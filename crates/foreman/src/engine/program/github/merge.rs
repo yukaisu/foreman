@@ -28,8 +28,8 @@
 //!   交回「衝突」（照步驟表 `on_conflict` 退回實作；取回時帶 M 當第二個上一個提交，見 `collect.rs`）。
 //! - 別種衝突（不是文字、沒有記號）→ 停下列檔名與種類，不交給 AI（AI 什麼都不改也會被當成解好）。
 //!
-//! 資料檔的 `carried_head` 經 `approved_heads` 進同意清單時不看 `carried_allowed`：現在沒有取消〔先同意合併〕的按鈕，
-//! 之後做按鈕的線照 015 在同一筆清掉它。等 CI 的那段時間 `job show` 的 PR 那行還是舊的一版（這一格做完才寫資料檔）。
+//! 資料檔的 `carried_head` 經 `approved_heads` 進同意清單時不看 `carried_allowed`：取消勾〔檢查過了就自己合〕
+//! （〔先同意合併〕）那一筆已經照 015 清掉它（`store/grant.rs` 的 `write_grant`）。等 CI 的那段時間 `job show` 的 PR 那行還是舊的一版（這一格做完才寫資料檔）。
 
 use super::super::Mark;
 use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};

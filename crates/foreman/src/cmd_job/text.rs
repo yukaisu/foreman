@@ -312,11 +312,47 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             steps.name(*step)
         ),
         Note::RiskSet { from, to } => format!("風險從{}改成{}", risk(from), risk(to)),
+        Note::Granted { what, on } => {
+            let did = if *on { "勾了" } else { "取消勾" };
+            format!("{did}{}", grant_name(what))
+        }
+        Note::GrantPassed { step, what } => {
+            format!("{} 照{}由程式過了", steps.name(*step), grant_name(what))
+        }
+        Note::CriteriaDraftEdited { items, why } => format!(
+            "完成條件草稿改了（{} 條），理由：{why}：{}",
+            items.len(),
+            numbered(items)
+        ),
+        Note::Asked { step, count, .. } => {
+            format!("{} 的 AI 問了你 {count} 題，停著等你答", steps.name(*step))
+        }
+        Note::Answered { step, .. } => {
+            format!(
+                "{} 問的題都答完了，AI 接回同一段對話接著做",
+                steps.name(*step)
+            )
+        }
+        Note::QuestionAnswered {
+            text, picked, how, ..
+        } => match how.as_str() {
+            "default" => format!("「{text}」沒回，照預設選了 {picked}"),
+            _ => format!("「{text}」你選了 {picked}"),
+        },
         // 資料檔那層改成一樣的不收，不會寫這種；寫滿不留 `_ =>`。
         Note::StreamChanged {
             from: None,
             to: None,
         } => "主線改成沒有".into(),
+    }
+}
+
+/// 授權那格的按鈕字：`plan`、`merge` 寫成畫面上的勾選框，其他照原字（只有手改的資料會有）。
+fn grant_name(what: &str) -> String {
+    match what {
+        "plan" => "〔計畫審過就直接做〕".into(),
+        "merge" => "〔檢查過了就自己合〕".into(),
+        other => format!("授權 {other}"),
     }
 }
 

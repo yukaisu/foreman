@@ -25,6 +25,9 @@
 //! - (d) 第 10 項：模型列的改檔清單補正一輪後還是對不上（模型列錯，不是 Claude Code 的問題）。
 //! - (e) 第 11 項：模型抄的完成條件補正一輪後還是跟原文不同（模型抄錯，不是 Claude Code 的問題）。
 //!   逐條判成什麼（達到、沒達到、看不出來）只寫進報告、不影響過不過：這組檢查不考模型判斷。
+//! - (f) 第 12 項：題目明說要交一題，AI 卻沒問就交了過或不過（沒照題目做）。第 12 項只驗「交題目這條路」
+//!   （表格照填、結果檔讀得回、資料檔收成 asked），不考模型會不會自己看出該問：那是模型判斷，放進來的話模型哪次沒問
+//!   就變沒驗成、控制程式照 `RETRY_HOURS` 停著不叫 AI。看它會不會自己問的在 `tests/claude_real.rs`，只在本機跑。
 //!
 //! 結束碼從 `exit.rs` 拿：0 過、1 沒過、75 沒驗成、拿不到鎖或被 Ctrl-C 中斷、2 參數錯。
 //! Ctrl-C：做完手上這一步就停，收掉 `check/` 開頭的工人、不寫紀錄；再按一次馬上停（下次開始驗時收掉留下的工人）。
@@ -109,7 +112,7 @@ const GONE_LIMIT: Duration = Duration::from_secs(STOP_GRACE.as_secs() + 10);
 
 /// 每一項的題目（`.md`：第 4 項的題目含系統開程式的指令名，寫在 `.rs` 裡會讓守門測試紅）。
 /// 項數一律從這裡算（`items`），別處不寫死；多一項時 `TITLES` 跟著多一句、`Bench::item` 多一臂。
-const PROMPTS: [&str; 11] = [
+const PROMPTS: [&str; 12] = [
     include_str!("claude_check/1-start.md"),
     include_str!("claude_check/2-group.md"),
     include_str!("claude_check/3-resume.md"),
@@ -121,10 +124,11 @@ const PROMPTS: [&str; 11] = [
     include_str!("claude_check/9-handback.md"),
     include_str!("claude_check/10-said.md"),
     include_str!("claude_check/11-criteria.md"),
+    include_str!("claude_check/12-ask.md"),
 ];
 
 /// 每一項的名字，報告與畫面印的就是這幾句。
-pub const TITLES: [&str; 11] = [
+pub const TITLES: [&str; 12] = [
     "啟動並交回結果（訂閱登入、記下帳號、環境沒有金鑰、自動更新關著、裝套件先經過 7 天那道擋）",
     "收掉工人時，連 AI 自己在背景開的程式一起收掉",
     "工人被砍後，下一個工人接回同一段對話",
@@ -136,6 +140,7 @@ pub const TITLES: [&str; 11] = [
     "你在別處接過同一段對話說了一句，控制程式接回時 AI 聽得到",
     "AI 交的改檔清單照表格填了，跟工人取回的對得上",
     "逐條判斷照原文引用（派工單帶鎖住的完成條件，AI 交的逐條結果照表格填、一字不改抄原文）",
+    "AI 停下來問你一題：題目照表格交、控制程式收成在等你答",
 ];
 
 /// 用另一套場地（對 AI 交的改檔清單）的那一項。其他項不對清單。
@@ -561,6 +566,55 @@ fn verdict_word(v: foreman_core::criteria::Verdict) -> &'static str {
         V::Met => "met",
         V::NotMet => "not_met",
         V::CantTell => "cant_tell",
+    }
+}
+
+/// 第 12 項：`asked` 是資料檔有沒有把那次執行收成 asked。照順序判：
+/// - 沒有結果檔 → 沒過；AI 自己說不過、或沒問就交了過 → (f) 沒驗成（題目明說要問，沒照題目做）。
+/// - 結果不是問題（含題目不合格被工人判成讀不懂）→ 沒過。
+/// - 交了題目但少於一題、有一題選項不到兩個或預設不在選項裡 → 沒過（工人該擋下卻放過）。
+/// - 結果檔是問題、資料檔卻沒收成 asked → 沒過（控制程式那一段沒接上）。其餘 → 過，備註寫問了幾題、第一題問什麼。
+pub fn judge_asked(finish: Option<&Finish>, asked: bool) -> Item {
+    use crate::worker::message::Outcome;
+    let Some(finish) = finish else {
+        return Item::Failed("沒有結果檔".to_string());
+    };
+    match &finish.outcome {
+        Outcome::Asking => {}
+        Outcome::Failed { reason } => {
+            return Item::NotVerified(format!("AI 自己回報不過（沒照題目做）：{reason}"));
+        }
+        Outcome::Passed { .. } => {
+            return Item::NotVerified("AI 沒問就交了過（沒照題目做）".to_string());
+        }
+        Outcome::Broken { reason } => return Item::Failed(format!("沒交成題目：{reason}")),
+        other => return Item::Failed(format!("沒交成題目：{other:?}")),
+    }
+    let questions = finish
+        .form
+        .as_ref()
+        .map(|f| f.questions.as_slice())
+        .unwrap_or_default();
+    if questions.is_empty() {
+        return Item::Failed("結果是問題，卻沒有題目".to_string());
+    }
+    for (q, k) in questions.iter().zip(1..) {
+        if q.options.len() < 2 {
+            return Item::Failed(format!("第 {k} 題只有 {} 個選項", q.options.len()));
+        }
+        if !q.options.iter().any(|o| o.key == q.default) {
+            return Item::Failed(format!("第 {k} 題的預設「{}」不在選項裡", q.default));
+        }
+    }
+    if !asked {
+        return Item::Failed("結果檔是問題，資料檔卻沒把那次執行收成 asked".to_string());
+    }
+    Item::Passed {
+        note: Some(format!(
+            "問了 {} 題，第一題：{}",
+            questions.len(),
+            questions[0].text
+        )),
     }
 }
 
@@ -1336,6 +1390,7 @@ impl Bench {
             9 => self.handback(job, stop),
             10 => self.said(job, stop),
             11 => self.criteria(job, stop),
+            12 => self.ask(job, stop),
             _ => Ok(Item::Failed(format!("沒有第 {n} 項"))),
         };
         self.drop_job(job);
@@ -2167,6 +2222,36 @@ impl Bench {
         }
         let changes = std::fs::read_to_string(self.run_dir(job, last).join(CHANGES_FILE)).ok();
         Ok(judge_said(finish.as_ref(), changes.as_deref()))
+    }
+
+    /// 第 12 項：等那次執行收成 asked（問了題之後工作還在那一格等你答，不會「停下」，所以不能照第 11 項用 `wait_end`）。
+    /// 工作先停下（沒問就交了、出錯）時照 `judge_end` 的判法看是不是環境問題，不是才照 `judge_asked` 判。
+    fn ask(&mut self, job: JobId, stop: &AtomicBool) -> Result<Item, Halt> {
+        let got = self.wait(ITEM_LIMIT, stop, |b| {
+            let asked = b
+                .rows(job)
+                .into_iter()
+                .find(|r| r.result.as_deref() == Some("asked"));
+            match asked {
+                Some(r) => Some(Some(r.run)),
+                None => b.ended(job).then_some(None),
+            }
+        })?;
+        Ok(match got {
+            Some(Some(run)) => judge_asked(self.finish_of(job, run).as_ref(), true),
+            Some(None) => {
+                let last = self.rows(job).last().map_or(1, |r| r.run);
+                let finish = self.finish_of(job, last);
+                let end = self.judge_end(job);
+                let claude_error = finish.as_ref().is_some_and(|f| f.ai_error.is_some());
+                if claude_error || finish.is_none() {
+                    end
+                } else {
+                    judge_asked(finish.as_ref(), false)
+                }
+            }
+            None => Item::Failed(format!("{} 秒內等不到結果", ITEM_LIMIT.as_secs())),
+        })
     }
 
     /// 第 11 項：先放 a.txt（內容 alpha），工作停在逐條判那格（`open_locked`）才讓巡查派給 AI；判法見 `judge_criteria`。

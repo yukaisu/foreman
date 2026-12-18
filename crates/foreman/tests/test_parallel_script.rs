@@ -9,7 +9,9 @@
 //! 保護不到：真的 cargo 清單抓得對不對（靠腳本自己對數、CI 日誌裡的兩個數字、整套真的跑一次）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::os::unix::fs::PermissionsExt;
+#[path = "exec_file/mod.rs"]
+mod exec_file;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -99,8 +101,7 @@ fn run_fakes_edited(
             f.name,
             f.body
         );
-        std::fs::write(&exe, body).unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        exec_file::write(&exe, &body);
         list.push_str(&format!(
             "{}\t{}\tfake/{}\t{}\n",
             exe.display(),

@@ -1,7 +1,8 @@
 //! 假 AI 的起落紀錄與兩種新演法：同一件工作同時兩個在跑會記 `clash`、不同工作或前一個死了不會；
 //! `ignore-term` 收到 SIGTERM 不死、強制砍才死；`background` 開的背景程式不會拖住讀它輸出的一方；
 //! 紀錄檔位置寫在題目裡（`fake: record <檔>`）也記得到，寫錯（相對路徑、兩次、跟 `--record` 一起給）結束碼 2。
-//! `--session-id`、`--resume` 讀完題目後先印「對話開了」；`fake: sh` 在目前資料夾跑完才交結果。
+//! `--session-id`、`--resume` 讀完題目後先印「對話開了」；`fake: sh` 在目前資料夾跑完才交結果；`fake: result asking`
+//! 交題目，題目帶回答案那段時改交過。
 //!
 //! 邊界：直接起 `foreman fake-ai`（不經工人），自己設 `FOREMAN_JOB`、`FOREMAN_RUN`、送題目行；
 //! 程序、檔、鎖、訊號、時間都是真的。
@@ -546,4 +547,34 @@ fn form_is_printed_as_given() {
     );
     let (code, _, err) = play(&cwd, &[], "fake: form 不是 JSON");
     assert_eq!(code, Some(2), "{err}");
+}
+
+/// `fake: result asking`：交「停下來問你」帶 `fake: form` 寫的題目；題目裡已經有「你問過的題，使用者的答案」那段時
+/// 改交過（答完接回時不再問，不然問不完）。
+#[test]
+fn asking_until_the_answers_come_back() {
+    use foreman::worker::message::Outcome;
+    let cwd = temp_dir("fake-ai-asking");
+    let form = r#"{"questions":[{"text":"匯出成哪一種？","options":[{"key":"csv","text":"表格檔","outcome":"Excel 打得開","recommended":true},{"key":"json","text":"程式讀的格式","outcome":"要寫程式才看得懂","recommended":false}],"default":"csv","due_hours":24,"undoable":true}]}"#;
+    let ask = format!("fake: result asking\nfake: form {form}");
+    let (code, lines, err) = play(&cwd, &[], &ask);
+    assert_eq!(code, Some(0), "{err}");
+    let Line::Result(outcome, _, _, said) = classify(&lines[0]) else {
+        panic!("{lines:?}")
+    };
+    assert_eq!(outcome, Outcome::Asking);
+    assert_eq!(said.questions.len(), 1);
+    assert_eq!(said.questions[0].default, "csv");
+    let answered = format!(
+        "{ask}\n{}\n匯出成哪一種？ → 表格檔（使用者選的）",
+        foreman::worker::parts::ANSWERS_TITLE
+    );
+    let (_, lines, err) = play(&cwd, &[], &answered);
+    assert!(
+        matches!(
+            classify(&lines[0]),
+            Line::Result(Outcome::Passed { .. }, ..)
+        ),
+        "{lines:?}{err}"
+    );
 }

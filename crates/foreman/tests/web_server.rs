@@ -26,9 +26,9 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
-use store_common::{NOW, clock, move_to, new_job, started_walk_job, temp_dir};
+use store_common::{NOW, clock, move_to, new_job, open_writer, started_walk_job, temp_dir};
 
 /// 測試的資料來源：整包列每件的編號與版本號；產出在 `dir`，副檔名決定種類。
 struct Stage(PathBuf);
@@ -65,18 +65,6 @@ impl Source for Stage {
     fn mockup_image(&self, _: &Reader, _: JobId, n: i64, name: &str) -> Result<PathBuf, Miss> {
         Ok(self.0.join(format!("{n}-{name}")))
     }
-}
-
-/// 起子程式與在這支程式裡開資料檔輪流來：剛分出去、還沒換成別的程式的那一瞬間，子程式也握著這裡開著的鎖檔，
-/// 別的測試重開資料檔就會以為有人在寫。（同 `web_pair.rs` 的 `forking`。）
-static FORKING: Mutex<()> = Mutex::new(());
-fn forking() -> MutexGuard<'static, ()> {
-    FORKING.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn open_writer(dir: &Path) -> Writer {
-    let _one = forking();
-    store_common::open_writer(dir)
 }
 
 /// 暫存資料檔加跑著的網頁後端，給閉包用；用完照順序停。
@@ -343,16 +331,13 @@ fn approving_from_the_terminal_reaches_the_open_page_within_a_second() {
         .unwrap();
         let before = home(at, None)["jobs"][0]["version"].as_i64().unwrap();
         let mut line = Line::open(at);
-        let out = {
-            let _one = forking();
-            Command::new(env!("CARGO_BIN_EXE_foreman"))
-                .args(["job", "approve", &job.to_string(), "--seen"])
-                .arg(before.to_string())
-                .arg("--db")
-                .arg(&db)
-                .output()
-                .unwrap()
-        };
+        let out = Command::new(env!("CARGO_BIN_EXE_foreman"))
+            .args(["job", "approve", &job.to_string(), "--seen"])
+            .arg(before.to_string())
+            .arg("--db")
+            .arg(&db)
+            .output()
+            .unwrap();
         assert!(out.status.success(), "{out:?}");
         assert!(
             line.changed(Duration::from_secs(1)).is_some(),
@@ -471,10 +456,7 @@ fn opening_and_closing_buttons_keeps_when_everything_was_seen() {
         .unwrap()
         .execute("UPDATE web_state SET seen_all_at = 42", [])
         .unwrap();
-    let writer = {
-        let _one = forking();
-        Writer::open(&db, clock()).unwrap()
-    };
+    let writer = Writer::open(&db, clock()).unwrap();
     let reader = Reader::open(&db).unwrap();
     for open in [false, true] {
         if open {

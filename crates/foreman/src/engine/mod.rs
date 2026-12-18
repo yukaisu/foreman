@@ -60,7 +60,8 @@ use crate::store::read::{Reader, WaitingParent};
 use crate::store::writer::Handle;
 use crate::store::{
     Act, Actor, Applied, EffectId, EffectRow, HeldDone, HeldWrite, JobId, Millis, Move, MoveAct,
-    NewChild, OpenChildren, Opened, Read, StoreError, UpgradeDone, UpgradeWrite, Words,
+    NewChild, OpenChildren, Opened, QuestionDone, QuestionWrite, Read, StoreError, UpgradeDone,
+    UpgradeWrite, Words,
 };
 use foreman_core::actions;
 use foreman_core::decide::{self, ChildSpec, Effect, Event, Refusal, Status};
@@ -106,6 +107,8 @@ pub trait Store {
     fn flush_soon(&self);
     /// 等 10 秒的選擇到時送出、收舊提醒（`web/press/held.rs`）。不給預設，理由同上。
     fn held(&self, w: HeldWrite) -> Result<HeldDone, StoreError>;
+    /// AI 問的題到期（`expire_questions`）。不給預設，理由同上。
+    fn question(&self, w: QuestionWrite) -> Result<QuestionDone, StoreError>;
     /// 到現在為止等寫入回覆的次數與累計時間（給印「慢的那一輪時間花在哪」用）。沒有在記的回 0。
     fn spent(&self) -> (u64, Duration) {
         (0, Duration::ZERO)
@@ -136,6 +139,9 @@ impl Store for Handle {
     }
     fn held(&self, w: HeldWrite) -> Result<HeldDone, StoreError> {
         Handle::held(self, w)
+    }
+    fn question(&self, w: QuestionWrite) -> Result<QuestionDone, StoreError> {
+        Handle::question(self, w)
     }
     fn spent(&self) -> (u64, Duration) {
         Handle::spent(self)
@@ -400,6 +406,8 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         self.check_timeouts(now, &mut report)?;
         // 網頁上按了先等 10 秒的選擇：到時的送出（計時在這裡，關掉網頁照樣送）。
         crate::web::press::held::fire_due(&self.reader, &self.store, now, &mut report)?;
+        // AI 問的題到期：退得掉的照預設答；排在 10 秒那些後面，剛選的先送出、不被預設蓋掉。
+        self.expire_questions(now, &mut report)?;
         let wrote_now = self.store.spent();
         report.writes = (
             wrote_now.0.saturating_sub(wrote.0),
@@ -408,6 +416,40 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         // 不等回覆：讓這一輪寫的在兩輪中間的空檔進磁碟，下一輪開頭那次多半不用等。
         self.store.flush_soon();
         Ok(report)
+    }
+
+    /// AI 問的題過期了的逐題送 `QuestionWrite::Due`（寫入那邊再驗一次）：退得掉的照預設答，
+    /// 退不掉的、期限前按了晚點提醒的把卡拿回來。為什麼不會答兩次：寫入條件含「還沒答」，答與送「答完」在同一筆交易；
+    /// 砍在交易前，下一輪重列；砍在交易後，題已答、不會再列出來（`tests/engine_crash.rs` 守）。
+    /// 只有寫入那支停了（`Closed`）回 `Err`，其他錯一題一句記進報告，下一輪再來。
+    fn expire_questions(&mut self, now: Millis, report: &mut Report) -> Result<(), StoreError> {
+        let due = match self.reader.questions_due(now) {
+            Ok(rows) => rows,
+            Err(e) => {
+                report.errors.push(format!("列不出到期的題：{e}"));
+                return Ok(());
+            }
+        };
+        for (job, question) in due {
+            match self
+                .store
+                .question(QuestionWrite::Due { job, question, now })
+            {
+                Ok(QuestionDone::Answered(a)) => report.fired.push(format!(
+                    "題目到期：工作 {job} 第 {question} 題照預設答了（第 {} 版）",
+                    a.version
+                )),
+                Ok(QuestionDone::Kept { .. }) => report.fired.push(format!(
+                    "題目到期：工作 {job} 第 {question} 題退不掉，拿回晚點提醒的卡"
+                )),
+                Ok(QuestionDone::Nothing) => {}
+                Err(StoreError::Closed) => return Err(StoreError::Closed),
+                Err(e) => report.errors.push(format!(
+                    "工作 {job} 第 {question} 題到期寫不進去，下一輪再試：{e}"
+                )),
+            }
+        }
+        Ok(())
     }
 
     /// 按過開始、在等開始的每件問 `gate`：可以就送開始，要等的被取消就送停下，其餘跳過。

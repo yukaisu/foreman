@@ -125,6 +125,8 @@ impl Door {
             | Event::Halt
             | Event::Lost { .. }
             | Event::QuotaHit { .. }
+            | Event::Asked { .. }
+            | Event::Answered { .. }
             | Event::AfterCancelled { .. } => return Err(StoreError::Refused(Refusal::NotNow)),
         };
         self.ask(Some(job), ask)

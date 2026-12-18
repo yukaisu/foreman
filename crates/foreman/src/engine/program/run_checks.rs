@@ -30,14 +30,20 @@ use crate::workspace::git::clear_locks;
 use crate::workspace::{changed_paths, file_at, git_dir, head, reset_tracked, tracked_changes};
 use foreman_core::check_report::{self, CHECKS_ENV, CheckReport, ONLY_ENV, REPORT_ENV};
 use foreman_core::check_run::{self, Attempt, Before, First, Round, Verdict};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
 /// 腳本寫在執行資料夾裡的檔名。
 const SCRIPT_FILE: &str = "checks-script";
 
 /// 改了檢查腳本時，結論多寫的一句。
 pub const SCRIPT_CHANGED: &str = "這次改了檢查腳本，跑的是主分支那版；新版要合併後才生效";
+
+/// 腳本遇「檔案忙碌」（Text file busy）最多再試多久（見 `status_retrying_busy`）。換程式平常幾毫秒、機器很忙時量到近 100 毫秒，2 秒約 20 倍餘裕；
+/// 不要為了蓋住紅而調大：到 2 秒還在忙就不是那種情況。
+pub const BUSY_LIMIT: Duration = Duration::from_secs(2);
 
 pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
     let ws = match need(order) {
@@ -337,7 +343,7 @@ impl Runner<'_> {
                 .map_err(|e| format!("寫不進 {}：{e}", only_path.display()))?;
             cmd.env(ONLY_ENV, &only_path);
         }
-        let status = match cmd.status() {
+        let status = match status_retrying_busy(&mut cmd) {
             Ok(s) => s,
             // 起不來（沒有開頭那行 `#!`、沒有執行權限……）跟沒寫回報同一種：退回給 AI，原因附系統的錯誤。
             Err(e) => {
@@ -359,5 +365,24 @@ impl Runner<'_> {
             report,
             output,
         })
+    }
+}
+
+/// 執行剛寫好的腳本。回「檔案忙碌」（還有程序開著它的寫入端）時每 20 毫秒再試、最多 `BUSY_LIMIT`：腳本是這支程式
+/// 自己剛寫完、已經關掉的檔，還開著寫入端的只可能是同一支程式別條執行緒剛複製出、還沒換成別的程式的子程序，換掉就放
+/// （平常幾毫秒）。起不來時腳本一行都沒跑，再試沒有副作用。2 秒還不行就不是這種情況，照原本「起不來」退回。
+/// 只重試這一種錯：其他起不來的（沒有開頭那行、沒有執行權限）再試也一樣，馬上退回。
+/// 每 20 毫秒試一次：比換程式的幾毫秒長一點，2 秒內最多百來次，不會空轉吃處理器。
+/// 正式的 `foreman program` 只有一條執行緒會開新程式，碰不到；在多執行緒的程式裡叫（測試）才會碰到。
+/// 拿掉重試，`tests/run_checks.rs` 的 `busy_script_is_retried_until_the_holder_lets_go` 會紅。
+fn status_retrying_busy(cmd: &mut Command) -> std::io::Result<ExitStatus> {
+    let until = Instant::now() + BUSY_LIMIT;
+    loop {
+        match cmd.status() {
+            Err(e) if e.kind() == ErrorKind::ExecutableFileBusy && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            other => return other,
+        }
     }
 }

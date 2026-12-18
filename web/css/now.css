@@ -293,6 +293,14 @@ a.pr{text-decoration-thickness:1px;text-underline-offset:3px}a.pr:hover{text-dec
 .kindline{margin-bottom:4px}
 .doc,.path{white-space:pre-wrap;overflow-wrap:anywhere}
 .hint{color:var(--fg2)}
+.crit{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 8px;align-items:start;margin-top:6px}   /* 完成條件：狀態字｜原文與憑什麼 */
+.vd{border-radius:2em;padding:0 8px;font-weight:700;white-space:nowrap;color:var(--ink);justify-self:start}
+.vd.met{background:var(--done)}.vd.not_met{background:var(--stuck)}.vd.cant_tell{background:var(--wait)}
+.vd.none{background:var(--raise);border:1px solid var(--edge);color:var(--fg);font-weight:400}
+.crit .ev{margin-top:1px}
+.crit-stale{margin-top:6px;color:var(--wait);font-weight:600}
+.crit-act{margin-top:8px}
+.crit-edit{display:flex;flex-direction:column;gap:6px}
 .miss{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:8px;color:var(--stuck);font-weight:600}
 .card{display:grid;grid-template-columns:16px minmax(0,1fr) auto;column-gap:10px;align-items:start;background:var(--panel);border:1px solid var(--edge);border-radius:6px;padding:8px 10px;margin:6px 0}
 .card>.ic{margin-top:3px}

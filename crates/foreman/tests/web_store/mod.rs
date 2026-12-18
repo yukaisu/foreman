@@ -670,6 +670,35 @@ impl World {
         );
         self.file(id, "before-after.png", DESKTOP);
 
+        // 合併頁、完成條件逐條判過之後你又改了一版：逐條結果是照第 1 版判的，面板要說。
+        self.at(1_750);
+        let id = self.open("merge_edited", "書目頁的價格改成含稅", FLOW, true);
+        self.pass(
+            id,
+            criteria(&["書目頁的價格含稅", "購物車的總價不變"]),
+            json!({"asks": "計畫寫好了：書目頁價格改成含稅，要核准嗎？"}),
+        );
+        self.approve(id);
+        self.at(1_200);
+        self.pass(id, Report::default(), json!({}));
+        self.at(400);
+        self.pass(
+            id,
+            judged(&[Verdict::Met, Verdict::Met]),
+            json!({"asks": "兩條都做到了，要合併嗎？", "delivered": "書目頁的價格含稅了"}),
+        );
+        self.pr(id, 59, "mergeable", 300);
+        self.at(60);
+        let seen = readable(self.reader.job(id).unwrap().unwrap()).row.version;
+        let event = Event::SetCriteria {
+            items: vec![
+                "書目頁與搜尋結果的價格都含稅".to_string(),
+                "購物車的總價不變".to_string(),
+            ],
+            why: "搜尋結果也有價格".to_string(),
+        };
+        self.event(id, event, Actor::Web { seen });
+
         self.at(1_600);
         let id = self.open_with("start", "搜尋結果加上庫存", FLOW, true, |j| {
             j.given
@@ -917,6 +946,18 @@ impl World {
         );
         let first = id;
 
+        // 在做、已經有 PR（還在跑檢查）：卡上有〔檢查過了就自己合〕。
+        self.at(710);
+        let id = self.open("going_pr", "購物車照加入時間排", FLOW, true);
+        self.pass(
+            id,
+            criteria(&["剛加的那本在最上面"]),
+            json!({"asks": "計畫寫好了：購物車照加入時間排，要核准嗎？"}),
+        );
+        self.approve(id);
+        self.lend(id);
+        self.pr(id, 61, "checking", 20);
+
         let (_, kids) = self.parent(
             "waiting_children",
             "門市庫存整批更新",
@@ -1040,6 +1081,38 @@ impl World {
             json!({"asks": "做到了，要合併嗎？"}),
         );
         self.pr(id, 64, "checking", 560);
+
+        // 選一個：第一題按了〔選項〕、還在等 10 秒（能按〔復原〕），第二題還能選。
+        self.at(560);
+        let id = self.open("choose_held", "匯出的檔名加上日期", FLOW, true);
+        self.lend(id);
+        let run = self.run(id);
+        let pick = json!([
+            {"key": "front", "text": "放檔名前面", "outcome": "照日期排得整齊", "recommended": true},
+            {"key": "back", "text": "放檔名後面", "outcome": null, "recommended": false},
+        ]);
+        self.question(id, run, "日期放哪？", pick, Some(NOW + 20 * 3_600_000));
+        let pick = json!([
+            {"key": "dash", "text": "2026-12-18", "outcome": null, "recommended": true},
+            {"key": "plain", "text": "20261218", "outcome": null, "recommended": false},
+        ]);
+        self.question(id, run, "日期怎麼寫？", pick, Some(NOW + 20 * 3_600_000));
+        let first: i64 = self
+            .sql
+            .query_row(
+                "SELECT min(id) FROM questions WHERE job_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let version = readable(self.reader.job(id).unwrap().unwrap()).row.version;
+        let press = json!({"format": 4, "button": "B12", "action": "question_answer", "job": id, "version": version,
+            "check": {"question": first, "text": "日期放哪？"}, "input": {"key": "front"}});
+        self.put(
+            "held",
+            json!({"job_id": id, "slot": format!("question:{first}"), "press": press.to_string(),
+            "at": NOW - 4_000, "due_at": NOW + 6_000}),
+        );
 
         self.at(550);
         self.open_with(

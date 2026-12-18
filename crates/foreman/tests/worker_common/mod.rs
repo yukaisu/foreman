@@ -8,6 +8,11 @@
 #[path = "../scratch/mod.rs"]
 pub mod scratch;
 
+// 同一支測試同時引兩個共用模組時 exec_file 會編兩份：只有兩個函式、沒有狀態，行為一樣。
+#[allow(clippy::duplicate_mod)]
+#[path = "../exec_file/mod.rs"]
+pub mod exec_file;
+
 use foreman::store::{By, Millis, NewJob, Opening};
 use foreman::worker::message::{CollectKind, Launch, Order, write_order};
 use foreman_core::snapshot::freeze;
@@ -28,29 +33,10 @@ pub const BEAT_MS: u64 = 50;
 /// 10 秒內沒做完而紅。放到 30 秒；代價是工人真的卡死時那列 30 秒才紅。
 pub const WORKER_LIMIT: Duration = Duration::from_secs(30);
 
-/// 寫一支 sh 腳本（`body` 前面自動加開頭行與 `--warm` 就結束那行），先反覆用 `--warm` 執行到起得來才回。
-/// 剛寫好的檔，同一支測試程式裡別的測試開子程序那一瞬間會暫時帶著它的寫入端，這時執行回「檔案忙碌」、
-/// 腳本根本沒跑到。讀版本號、數重試次數的測試要驗的是程式本身怎麼處理，所以先把這種起不來排除在外。
-/// 每 20 毫秒試一次、最多 2 秒：子程序換成別的程式只要幾毫秒，2 秒是留百倍餘裕；真的到 2 秒還起不來
-/// 就不是這種暫時的忙碌，直接讓測試紅，不要調大。
+/// 寫一支 sh 腳本（`body` 前面自動加開頭行）。交給子程序寫（理由見 `exec_file`）：寫完馬上執行也不會
+/// 碰到「檔案忙碌」，讀版本號、數重試次數的測試驗的是程式本身怎麼處理。
 pub fn ready_script(path: &Path, body: &str) {
-    std::fs::write(
-        path,
-        format!("#!/bin/sh\n[ \"$1\" = --warm ] && exit 0\n{body}"),
-    )
-    .unwrap();
-    std::fs::set_permissions(
-        path,
-        <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
-    )
-    .unwrap();
-    for _ in 0..100 {
-        if Command::new(path).arg("--warm").status().is_ok() {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    panic!("{} 2 秒內都起不來", path.display());
+    exec_file::write(path, &format!("#!/bin/sh\n{body}"));
 }
 
 /// 這支測試自己的空資料夾（帶程序編號與名字，跑之前先清空）。測試過了就刪，沒過留著給查（見 `scratch`）。
@@ -133,6 +119,8 @@ pub fn order(prompt: &str, argv: Vec<String>) -> Order {
         avoid: Vec::new(),
         staging: None,
         quota_pause: false,
+        answers: Vec::new(),
+        may_ask: false,
     }
 }
 

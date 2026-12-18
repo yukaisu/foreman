@@ -47,6 +47,15 @@ impl Answer {
         }
     }
 
+    /// 停下來問你，題目在 `form` 的 `questions`。
+    pub fn asking(form: serde_json::Value) -> Answer {
+        Answer {
+            outcome: Outcome::Asking,
+            did: "做到一半，有兩件事要問",
+            ..Answer::passed(form)
+        }
+    }
+
     pub fn failed(reason: &str, form: serde_json::Value) -> Answer {
         Answer {
             outcome: Outcome::Failed {
@@ -243,6 +252,17 @@ impl Flow {
             assert!(report.errors.is_empty(), "{:?}", report.errors);
         }
         panic!("走了 80 輪還沒停：{:?}", self.status(job));
+    }
+
+    /// 時間往前撥 `ms` 再巡一輪（巡查有錯就失敗）。等你答題時工作一直在跑，`until_it_stops` 用不上。
+    pub fn tick_after(&mut self, ms: i64) {
+        self.now += ms;
+        let report = self.engine.tick(self.now).unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+    }
+
+    pub fn now(&self) -> i64 {
+        self.now
     }
 
     /// 走到停在第 `gate` 這一關。

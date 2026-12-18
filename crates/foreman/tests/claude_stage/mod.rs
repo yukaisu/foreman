@@ -44,14 +44,20 @@ pub fn claude() -> String {
         .expect("PATH 裡找不到 claude：先裝好 Claude Code，或在指令前加 PATH=\"$HOME/.local/bin:$PATH\"")
 }
 
-/// 三支共用一份 Claude Code 版本紀錄（資料檔旁邊的 `-claude/` 換成指到同一個資料夾的捷徑）：第 1、3 支經過
-/// `foreman run --ai claude`，沒有驗過的版本時會先跑一輪 `claude-check`；共用之後整輪只驗一次（第 2 支照名字排在前面，先驗）。
+/// 四支共用一份 Claude Code 版本紀錄（資料檔旁邊的 `-claude/` 換成指到同一個資料夾的捷徑）：第 1、3、4 支經過
+/// `foreman run --ai claude`，沒有驗過的版本時會先跑一輪 `claude-check`；共用之後整輪只驗一次（照名字排第 4 支最前面，
+/// 它開場那輪驗過之後，第 2 支再整套跑一次）。
+/// 紀錄裡驗過的那份記的是經過這支捷徑的路徑，所以這支測試的資料夾過了也不刪（`scratch::keep`）：
+/// 刪了的話下一支看到「複製的那份不見了」又從頭驗一輪（約 3 分半），超過等工作走完的 3 分鐘。
 pub fn share_versions(db: &Path) {
     let shared = Path::new(env!("CARGO_TARGET_TMPDIR")).join("claude-real-versions");
     std::fs::create_dir_all(&shared).unwrap();
     let link = foreman::claude_versions::Paths::for_db(db).root;
     let _ = std::fs::remove_file(&link);
     std::os::unix::fs::symlink(&shared, &link).unwrap();
+    if let Some(dir) = db.parent() {
+        crate::worker_common::scratch::keep(dir);
+    }
 }
 
 /// 一格真的 AI 的步驟表（同一份對話、最便宜的模型）。

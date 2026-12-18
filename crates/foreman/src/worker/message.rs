@@ -10,6 +10,7 @@
 //! 結果裡的子工作清單直接用 core 的 `ChildSpec`，照舊拒讀多出的欄位：清單跟步驟表一起改，改時換格式號。
 
 use crate::store::said::Image;
+pub use crate::store::said::{Answered, SaidOption, SaidQuestion};
 use crate::store::{JobId, Millis};
 use foreman_core::decide::ChildSpec;
 use foreman_core::said::TEXT_KINDS;
@@ -113,6 +114,13 @@ pub struct Order {
     /// 沒寫（舊版控制程式寫的、升版檢查）照舊：撞額度算 Claude Code 回報出錯、沒做完。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quota_pause: bool,
+    /// 這一格這次進格問過你、已經答了的題，照問的順序：題目多一段「你問過的題，使用者的答案」（`parts.rs`）。
+    /// 沒問過（舊版控制程式寫的）是空的，那一段不印、派工單一字不差。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<Answered>,
+    /// 准 AI 停下來問你（題目多一段「什麼時候該問、怎麼問」，`parts.rs`）。沒寫（舊版控制程式寫的）不准、不印。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_ask: bool,
 }
 
 /// 派工單帶的「這件工作」與每格都一樣的那幾段。派工單就是「當時給了 AI 什麼」的紀錄，所以放全文、不放路徑。
@@ -313,30 +321,6 @@ pub struct DeletedTest {
     pub why: String,
 }
 
-/// 要問你的一題。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SaidQuestion {
-    pub text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context: Option<String>,
-    pub options: Vec<SaidOption>,
-    /// 你不回時照哪個選項（它的 `key`）。
-    pub default: String,
-    pub due_hours: u32,
-    /// 做了之後退得掉：到期照 `default` 走；退不掉的一直等你。
-    pub undoable: bool,
-}
-
-/// 一題的一個選項。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SaidOption {
-    pub key: String,
-    pub text: String,
-    /// 選了會怎樣。
-    pub outcome: String,
-    pub recommended: bool,
-}
-
 impl FormSaid {
     /// 從 AI 交的表格讀這五樣。每一樣各自讀：形狀不對、內容不合格的當沒交，名字列在第二個值；
     /// AI 說「過」時有任何一樣不合格，呼叫的一方要當整行讀不懂（不然漏掉的東西沒人知道）。
@@ -416,21 +400,6 @@ impl FormSaid {
             self.questions = before.questions;
         }
         self.summary.fill_from(before.summary);
-    }
-}
-
-impl SaidQuestion {
-    /// 答得了的題目：有問題、至少兩個選項、選項的字與後果都有寫、代號不空也不重複、預設是其中一個、期限至少一小時。
-    fn answerable(&self) -> bool {
-        let keys: Vec<&str> = self.options.iter().map(|o| o.key.trim()).collect();
-        let once = |k: &&str| !k.is_empty() && keys.iter().filter(|other| *other == k).count() == 1;
-        !self.text.trim().is_empty()
-            && keys.len() >= 2
-            && keys.iter().all(once)
-            && (self.options.iter())
-                .all(|o| !o.text.trim().is_empty() && !o.outcome.trim().is_empty())
-            && self.options.iter().any(|o| o.key == self.default)
-            && self.due_hours >= 1
     }
 }
 
@@ -764,6 +733,8 @@ pub enum Outcome {
     },
     /// 撞到額度，工人當場把 AI 收掉、沒交結果（派工單 `quota_pause` 開著才有）。哪個額度、到幾點在 `Finish::quota`。
     QuotaHit,
+    /// AI 停下來問你；題目在結果檔 `said` 那份（`FormSaid::questions`），照問的順序。
+    Asking,
 }
 
 /// 讀一個訊息檔出錯。檔不在不算錯（回 `Ok(None)`）。

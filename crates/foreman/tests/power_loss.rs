@@ -381,6 +381,12 @@ impl Store for Sneaky {
     fn held(&self, w: foreman::store::HeldWrite) -> Result<foreman::store::HeldDone, StoreError> {
         self.h.held(w)
     }
+    fn question(
+        &self,
+        w: foreman::store::QuestionWrite,
+    ) -> Result<foreman::store::QuestionDone, StoreError> {
+        self.h.question(w)
+    }
 }
 
 /// AI 格子交給 `Sneaky` 交回，這裡什麼都不做。

@@ -25,7 +25,6 @@ use sha2::{Digest, Sha256};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use store_common::{open_writer, temp_dir};
 
@@ -34,12 +33,6 @@ const BIN: &str = env!("CARGO_BIN_EXE_foreman");
 const KEY: &str = "5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed";
 /// 等工作走到下一步最多多久（假 AI 每格幾十毫秒，巡查每 100 毫秒一輪；機器忙時放寬）。
 const WAIT: Duration = Duration::from_secs(60);
-
-/// 起子程式與在這支程式裡開資料檔輪流來（同 `web_pair.rs` 的 `forking`）。
-static FORKING: Mutex<()> = Mutex::new(());
-fn forking() -> MutexGuard<'static, ()> {
-    FORKING.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 struct Site {
     dir: PathBuf,
@@ -77,10 +70,7 @@ impl Site {
         std::fs::create_dir_all(dir.join("t")).unwrap();
         let table = dir.join("flow");
         copy_flow(&table);
-        {
-            let _guard = forking();
-            drop(open_writer(&dir));
-        }
+        drop(open_writer(&dir));
         let db = dir.join("foreman.db");
         let sha: String = Sha256::digest(KEY.as_bytes())
             .iter()
@@ -94,7 +84,6 @@ impl Site {
         drop(c);
         let out = dir.join("run.out");
         let file = std::fs::File::create(&out).unwrap();
-        let guard = forking();
         let child = Command::new(BIN)
             .args([
                 "run",
@@ -116,7 +105,6 @@ impl Site {
             .stdin(Stdio::null())
             .spawn()
             .unwrap();
-        drop(guard);
         let mut site = Site {
             dir,
             db,
@@ -154,10 +142,7 @@ impl Site {
             .args(["--risk-why", "只改購物車頁的排法，不動結帳與付款"])
             .arg("--db")
             .arg(&self.db);
-        let out = {
-            let _guard = forking();
-            c.output().unwrap()
-        };
+        let out = c.output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout).to_string();
         assert!(
             out.status.success(),
@@ -446,10 +431,7 @@ fn reject_without_a_place_to_go_back_is_not_offered() {
             "--db",
         ])
         .arg(&s.db);
-    let out = {
-        let _guard = forking();
-        c.output().unwrap()
-    };
+    let out = c.output().unwrap();
     assert!(
         out.status.success(),
         "{}",
@@ -539,10 +521,7 @@ fn merge_into_waits_and_undo_takes_it_back() {
             .args(["--risk-why", "只加一顆按鈕"])
             .arg("--db")
             .arg(&s.db);
-        let out = {
-            let _guard = forking();
-            c.output().unwrap()
-        };
+        let out = c.output().unwrap();
         assert!(
             out.status.success(),
             "{}{}",
@@ -619,10 +598,7 @@ on_fail = { back_to = "implement", max = 2 }
             "--db",
         ])
         .arg(&s.db);
-    let out = {
-        let _guard = forking();
-        c.output().unwrap()
-    };
+    let out = c.output().unwrap();
     assert!(
         out.status.success(),
         "{}",

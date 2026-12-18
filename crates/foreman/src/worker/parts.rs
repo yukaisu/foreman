@@ -1,20 +1,28 @@
-//! 題目在提示詞後面多的幾段：這件工作（有示意圖時多一句它在哪）、前面的格子交的、repo 的 `CLAUDE.md`、寫作風格、風險、
-//! 給使用者看的檔（設了產出資料夾才有）、這一格要交的。
+//! 題目在提示詞後面多的幾段：這件工作（有示意圖時多一句它在哪）、你問過的題與使用者的答案、前面的格子交的、
+//! repo 的 `CLAUDE.md`、寫作風格、風險、什麼時候該問與怎麼問（准問的格子）、給使用者看的檔（設了產出資料夾才有）、這一格要交的。
 //! 只把派工單裡的東西排成文字，不讀檔；讀檔與算的在控制程式組派工單時（`watch.rs` 的 `order`）。
 //! 派工單沒有的段不印，所以舊版控制程式寫的派工單組出來的題目跟以前一字不差。
 //!
 //! repo 的說明檔為什麼由這裡放進題目：AI 開著 `--safe-mode`（`claude.rs` 的 `FIXED`），自己不讀任何規則檔；
 //! 關掉它會連使用者家目錄的規則一起讀進來。放棄的是 AI 自己找子資料夾裡的說明檔。
 
-use super::message::{Order, OrderBrief, OrderRead};
+use super::message::{Answered, Order, OrderBrief, OrderRead};
 use super::outputs::MOCKUPS;
 use super::{FROM_USER, TO_USER};
 use foreman_core::said::{MOCKUP, label};
+
+/// 「什麼時候該問、怎麼問」：手冊兩段的副本（複製工具比對、走散了會亮紅）＋交題目的格式。
+/// 放在 `tables/` 底下：複製工具只掃 `tables/`、`examples/`，放在 `crates/` 底下比不到。
+pub const ASKING: &str = include_str!("../../../../tables/prompts/asking.md");
+
+/// 答案那段的標題。假 AI 看到它就不再問（`fake_ai.rs`）。
+pub const ANSWERS_TITLE: &str = "## 你問過的題，使用者的答案";
 
 pub fn push(text: &mut String, order: &Order) {
     if let Some(b) = &order.brief {
         push_goal(text, b, order.gives.iter().any(|g| g == MOCKUP));
     }
+    push_answers(text, &order.answers);
     push_reads(text, &order.reads);
     if let Some(b) = &order.brief {
         text.push_str("\n\n## 這個 repo 的 CLAUDE.md\n");
@@ -31,7 +39,43 @@ pub fn push(text: &mut String, order: &Order) {
             }
         }
     }
+    if order.may_ask {
+        push_asking(text);
+    }
     push_gives(text, order);
+}
+
+/// 這一格這次進格問過的題與使用者的答案（答完接回同一段對話時才有）。
+fn push_answers(text: &mut String, answers: &[Answered]) {
+    if answers.is_empty() {
+        return;
+    }
+    text.push_str(&format!(
+        "\n\n{ANSWERS_TITLE}\n照這些答案接著做；沒列到的題不用再問。\n"
+    ));
+    for a in answers {
+        let how = if a.how == "default" {
+            "使用者沒回，到期照預設"
+        } else {
+            "使用者選的"
+        };
+        text.push_str(&format!("- {} → {}（{how}）\n", a.text, a.picked));
+        if let Some(c) = a.context.as_deref().filter(|c| !c.trim().is_empty()) {
+            text.push_str(&format!("  背景：{c}\n"));
+        }
+    }
+}
+
+/// 什麼時候該問、怎麼問；副本記號那幾行（`<!--` 開頭）不印。
+fn push_asking(text: &mut String) {
+    text.push_str("\n\n");
+    for line in ASKING
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("<!--"))
+    {
+        text.push_str(line);
+        text.push('\n');
+    }
 }
 
 fn push_goal(text: &mut String, b: &OrderBrief, draws: bool) {

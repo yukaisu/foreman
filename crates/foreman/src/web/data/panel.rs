@@ -113,7 +113,9 @@ fn criteria(r: &Readable, extra: &Extra) -> Value {
             })
         })
         .collect();
-    json!({"version": version, "items": items})
+    // 最後一次逐條判是照第幾版（沒判過是 null）：跟 `version` 不同時畫面說「上次是照第 N 版判的」。
+    let judged_version = extra.judged.as_ref().map(|j| j.version);
+    json!({"version": version, "items": items, "judged_version": judged_version})
 }
 
 fn tests(side: &Side, extra: &Extra) -> Value {

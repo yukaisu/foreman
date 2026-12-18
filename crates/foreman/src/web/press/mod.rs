@@ -24,8 +24,8 @@ use crate::cmd_table::say;
 use crate::store::read::Reader;
 use crate::store::writer::Handle;
 use crate::store::{
-    Act, Actor, Check, Grasp, HeldDone, HeldWrite, JobId, MarkAct, Millis, Move, MoveAct, Read,
-    RiskAct, StoreError, Words,
+    Act, Actor, Check, GrantAct, Grasp, HeldDone, HeldWrite, JobId, MarkAct, Millis, Move, MoveAct,
+    QuestionDone, QuestionWrite, Read, RiskAct, StoreError, Words,
 };
 use crate::web::data;
 use crate::worker::gate::Gate;
@@ -213,7 +213,15 @@ fn press(
         return Err(reply::stale(Some(current)));
     }
     let seen = data::seen(&read, &side, now);
-    let go = row.judge(&seen).map_err(refuse)?;
+    let go = match row.judge(&seen) {
+        Ok(go) => go,
+        // 〔選項〕〔再討論〕：題目全在等 10 秒時沒有能選的題，送來的是沒重新整理的舊畫面指到在等的那題：
+        // 回畫面過期、不動在等的那筆（格式說明「`held`」那節）。
+        Err(Why::NotNow) if matches!(row.check, CheckOf::Question { .. }) && seen.choosing() => {
+            return Err(reply::stale(Some(current)));
+        }
+        Err(why) => return Err(refuse(why)),
+    };
     let check = checked(row, &seen, &all["check"]).ok_or_else(|| reply::stale(Some(current)))?;
     let actor = Actor::Web { seen: version };
     let input = &all["input"];
@@ -282,11 +290,57 @@ fn press(
             })
             .map(kept)
         }
+        Go::Choose { question } => {
+            let Some(key) = input["key"].as_str() else {
+                return Err(reply::refused("failed", "送出的內容沒寫選哪一個"));
+            };
+            if !option_keys(&seen, question).iter().any(|k| k == key) {
+                return Err(reply::refused("failed", "選的不在這題的選項裡"));
+            }
+            h.held(HeldWrite::Hold {
+                job,
+                seen: version,
+                slot: held::question_slot(question),
+                press: all.to_string(),
+                now,
+                due_at: now + held::WAIT_MS,
+                into: None,
+            })
+            .map(kept)
+        }
+        Go::Rediscuss { question } => {
+            let Some(on) = input["on"].as_bool() else {
+                return Err(reply::refused("failed", "送出的內容沒寫要開還是關"));
+            };
+            h.question(QuestionWrite::Rediscuss { job, question, on })
+                .map(|d| match d {
+                    QuestionDone::Kept { version } => version,
+                    // 再討論只回 Kept；其他種類到不了這裡，照現在的版本號回。
+                    _ => current,
+                })
+        }
+        Go::UndoHeld => {
+            let Some(id) = input["held"].as_i64() else {
+                return Err(reply::refused("failed", "送出的內容沒寫要復原哪一筆"));
+            };
+            // 要是這件、〔選項〕那種、還沒到時的那筆；別件的、〔併進〕的（B66 管）、已經送出的都不收。
+            let Some(row) = seen.question_held().find(|r| r.id == id && r.due_at > now) else {
+                return Err(reply::refused("not_now", "這個選擇已經送出或收回了"));
+            };
+            h.held(HeldWrite::Undo {
+                job,
+                slot: row.slot.clone(),
+                now,
+                held: Some(id),
+            })
+            .map(kept)
+        }
         Go::Unhold => h
             .held(HeldWrite::Undo {
                 job,
                 slot: held::merge_slot(job),
                 now,
+                held: None,
             })
             .map(kept),
         Go::Risk => {
@@ -294,6 +348,43 @@ fn press(
                 return Err(reply::refused("failed", "送出的內容沒寫要勾還是取消勾"));
             };
             h.set_risk(RiskAct { job, raise, actor }).map(ver)
+        }
+        Go::Grant(what) => {
+            let Some(on) = input["on"].as_bool() else {
+                return Err(reply::refused("failed", "送出的內容沒寫要勾還是取消勾"));
+            };
+            // merge 那格勾的就是畫面上看到的那一版（比對值裡的 `head`，寫入那筆再比一次是不是 PR 現在那一版）。
+            let head = match (&check, on) {
+                (Some(Check::Pr { head, .. }), true) => head.clone(),
+                _ => None,
+            };
+            h.grant(GrantAct {
+                job,
+                what,
+                on,
+                head,
+                actor,
+                check,
+            })
+            .map(ver)
+        }
+        Go::EditCriteria => {
+            let why = words(input, "reason", "先寫一句為什麼要改再送")?;
+            let Some(items) = input["items"].as_array() else {
+                return Err(reply::refused("failed", "送出的內容沒有新的完成條件"));
+            };
+            let items: Option<Vec<String>> = items
+                .iter()
+                .map(|v| v.as_str().map(str::to_string))
+                .collect();
+            let Some(items) = items else {
+                return Err(reply::refused("failed", "完成條件每一條要是一段字"));
+            };
+            let event = Event::SetCriteria {
+                items,
+                why: why.as_str().to_string(),
+            };
+            h.apply(act(job, event, actor, check)).map(ver)
         }
         // 畫面會出現它，表示控制程式那一刻已經在請 AI 收、收掉自動重派；按了只回現在的樣子。
         Go::Snooze => {
@@ -402,11 +493,36 @@ fn checked(row: &Row, seen: &table::Seen, sent: &Value) -> Option<Option<Check>>
             },
             approve: head,
         }),
-        // 風險、缺哪一項一變版本號就加一，送出前比過版本號；這裡再比一次只為了讀得懂。
-        CheckOf::Risk | CheckOf::Fact => {
+        // 〔檢查過了就自己合〕：比同兩欄，但不記成按了合併。
+        CheckOf::PrAgree => Some(Check::Pr {
+            number: sent.get("pr")?.as_i64()?,
+            head: Some(sent.get("head")?.as_str()?.to_string()),
+            approve: false,
+        }),
+        // 風險、缺哪一項、完成條件第幾版一變版本號就加一，送出前比過版本號；這裡再比一次只為了讀得懂。
+        // 現在能選的那題：題號（與原文）要對得上；指到別題（舊分頁、剛換題）回畫面過期。
+        CheckOf::Risk | CheckOf::Fact | CheckOf::Criteria | CheckOf::Question { .. } => {
             return (row.check_now(seen).as_ref() == Some(sent)).then_some(None);
         }
     })
+}
+
+/// 這題每個選項的 `key`（選項是資料檔存的 JSON 原文，讀不懂當沒有選項）。
+fn option_keys(seen: &table::Seen, question: i64) -> Vec<String> {
+    let Some(q) = seen.side.questions.iter().find(|q| q.id == question) else {
+        return Vec::new();
+    };
+    let options: Value = q
+        .options
+        .as_deref()
+        .and_then(|o| serde_json::from_str(o).ok())
+        .unwrap_or(Value::Null);
+    options
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|o| o["key"].as_str().map(str::to_string))
+        .collect()
 }
 
 /// `input` 裡打的那一句；空白回做不了。

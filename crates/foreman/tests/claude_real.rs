@@ -1,9 +1,10 @@
-//! 真的叫 Claude Code 的三支測試：經過控制程式啟動並交回結果、跑 `foreman claude-check` 每一項、砍掉接回。
+//! 真的叫 Claude Code 的四支測試：經過控制程式啟動並交回結果、跑 `foreman claude-check` 每一項、砍掉接回、
+//! 題目留了歧義時 AI 自己停下來問一題。
 //!
-//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約十九次模型呼叫（最便宜的模型；第 2 支每一項約一兩次、共約十六次，第 3 支會起兩次）。
+//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約二十一次模型呼叫（最便宜的模型；第 2 支每一項約一兩次、共約十七次，第 3 支會起兩次，第 4 支一次）。
 //! 誰在什麼時候跑：改到 worker/claude.rs、worker/launch.rs、工人起 AI 那一段或 `claude-check` 的人，合併前在本機跑
 //!   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_real -- --ignored --test-threads=1 --nocapture
-//! （`claude` 要在 PATH 裡；模型換成別的用環境變數 FOREMAN_TEST_MODEL；三支都要用環境變數
+//! （`claude` 要在 PATH 裡；模型換成別的用環境變數 FOREMAN_TEST_MODEL；四支都要用環境變數
 //! FOREMAN_TEST_AI_PATH_PREPEND 給放 7 天那道擋的資料夾：控制程式少了它一支 AI 都不起、升版檢查第 1 項也算不過。）
 //! 第一次在一台機器上跑先只跑第 1 支（`… --test claude_real starts_and_returns -- --ignored`）：它會數跑前跑後
 //! 超過 30 天的舊對話紀錄份數，變少就停下、不要再跑（Claude Code 清掉了使用者的舊紀錄，救不回來）。
@@ -19,8 +20,8 @@ mod engine_common;
 mod store_common;
 mod worker_common;
 
-use claude_stage::{Stage, claude, content, model, share_versions, wait_for};
-use foreman::worker::message::read_finish;
+use claude_stage::{Stage, claude, content, model, share_versions, wait_for, wait_within};
+use foreman::worker::message::{Outcome, read_finish};
 use foreman::worker::service::Services;
 use std::path::PathBuf;
 use std::process::Command;
@@ -242,4 +243,66 @@ fn claude_check_passes_every_item() {
         "跑完之後 {candidate} 指到的檔變了：Claude Code 可能被升版（關自動更新的設定沒生效）"
     );
     old_talk_logs_kept(cutoff, before_logs);
+}
+
+/// 4. 題目故意留一個選錯要整段重做的歧義（「表格檔」是 CSV 還是 Excel、查不到），走真的派工單（派工單帶「什麼時候該問、
+///    怎麼問」那段）：AI 交回問題、那次執行收成 asked，至少一題、每題兩個以上選項、預設在選項裡。
+///    不過時先看是題目不夠歧義（AI 照其中一種做了）還是 AI 沒照格式交（結果讀不懂），改題目重跑。
+#[test]
+#[ignore = "要訂閱登入、會用訂閱額度；合併前在本機跑，見檔頭"]
+fn asks_when_ambiguous() {
+    let stage = Stage::new("ask");
+    let job = stage.open(
+        "使用者說：「把待辦清單匯出成表格檔，給會計那邊用。」待辦清單就是這三行：買牛奶、繳電費、寄報稅資料。\
+         會計那邊可能要 CSV（他們的系統匯入用），也可能要 Excel 檔（直接打開來看），兩種寫出來的檔完全不同，\
+         選錯了對方整份不能用、要整段重做；你在這裡查不到他們要哪一種，也沒有別的資料可以看。\
+         定了格式之後，在目前資料夾寫出那個檔，做完回報過。",
+    );
+    let run = stage.run();
+    wait_within(
+        "AI 交回問題、或工作停下",
+        Duration::from_secs(600),
+        || {
+            stage
+                .rows(job)
+                .iter()
+                .any(|r| r.result.as_deref() == Some("asked"))
+                || !matches!(
+                    stage.status(job),
+                    foreman_core::decide::Status::Running { .. }
+                )
+        },
+        || stage.scene(job),
+    );
+    let _ = run.stop();
+    println!("{}", stage.scene(job));
+    let rows = stage.rows(job);
+    assert_eq!(
+        rows.last().and_then(|r| r.result.as_deref()),
+        Some("asked"),
+        "AI 沒有停下來問：\n{}",
+        stage.scene(job)
+    );
+    let finish = read_finish(&stage.run_dir(job, rows.last().unwrap().run))
+        .unwrap()
+        .unwrap();
+    assert_eq!(finish.outcome, Outcome::Asking, "{finish:?}");
+    let questions = finish.form.map(|f| f.questions).unwrap_or_default();
+    assert!(!questions.is_empty(), "沒有題目");
+    for q in &questions {
+        println!(
+            "AI 問：{}（選項 {}，預設 {}，{} 小時，{}）",
+            q.text,
+            q.options
+                .iter()
+                .map(|o| o.key.as_str())
+                .collect::<Vec<_>>()
+                .join("／"),
+            q.default,
+            q.due_hours,
+            if q.undoable { "退得掉" } else { "退不掉" }
+        );
+        assert!(q.options.len() >= 2, "{q:?}");
+        assert!(q.options.iter().any(|o| o.key == q.default), "{q:?}");
+    }
 }

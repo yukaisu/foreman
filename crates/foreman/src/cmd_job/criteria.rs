@@ -108,7 +108,16 @@ pub fn set(ctx: &Ctx, job: JobId, cmd: &SetCriteria) -> u8 {
     match send_event(&door, job, cmd.seen, event) {
         Ok(applied) => {
             let Some(new) = &applied.job.criteria.locked else {
-                return report(ctx, &StoreError::Db("改完條件卻沒有鎖住的那一版".into()));
+                // 還沒鎖：停在會鎖條件的關卡改的是草稿，按核准時鎖成這一份。
+                let Some(draft) = &applied.job.criteria.draft else {
+                    return report(ctx, &StoreError::Db("改完條件卻沒有鎖住的那一版".into()));
+                };
+                say(&format!(
+                    "改了：工作 {job} 的完成條件草稿換成 {} 條，核准時鎖成這一份（工作現在是第 {} 版）",
+                    draft.len(),
+                    applied.version
+                ));
+                return 0;
             };
             let kept = old.map_or(String::new(), |v| format!("；第 {v} 版留在歷史裡"));
             say(&format!(
@@ -121,7 +130,7 @@ pub fn set(ctx: &Ctx, job: JobId, cmd: &SetCriteria) -> u8 {
         }
         Err(StoreError::Refused(Refusal::NotNow)) => {
             say(&format!(
-                "沒有照做：工作 {job} 的完成條件還沒鎖；要改，在鎖條件的關卡退回交條件那格重交（第 {} 版）",
+                "沒有照做：工作 {job} 的完成條件還沒鎖，現在也不是停在會鎖條件的關卡；走到那一關再改（第 {} 版）",
                 read.row.version
             ));
             1

@@ -32,10 +32,11 @@
 use super::schema;
 use super::{
     ALERT_ACCOUNT, AccountWrite, Act, AlertWrite, Applied, Brief, By, Changed, DropTrial, Dropped,
-    EditAct, EffectId, HeldDone, HeldWrite, JobId, KeepAct, Ledger, LedgerAct, MarkAct, Marked,
-    Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, PickAct, Project, Publish,
-    PublishOutcome, Published, RiskAct, StoreError, SwitchAct, SwitchBack, TableRefusal, TidyWrite,
-    UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply,
+    EditAct, EffectId, GrantAct, HeldDone, HeldWrite, JobId, KeepAct, Ledger, LedgerAct, MarkAct,
+    Marked, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, PickAct, Project,
+    Publish, PublishOutcome, Published, QuestionDone, QuestionWrite, RiskAct, StoreError,
+    SwitchAct, SwitchBack, TableRefusal, TidyWrite, UPGRADE_TABLE, UndoAct, UpgradeDone,
+    UpgradeOpening, UpgradeWrite, Words, apply,
 };
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
@@ -99,6 +100,8 @@ enum Request {
     Edit(Box<EditAct>, SyncSender<Result<Applied, StoreError>>),
     /// 方向確認那一關改風險（規則在 `store/risk.rs`，寫入在 `apply.rs` 的 `set_risk`）。
     Risk(Box<RiskAct>, SyncSender<Result<Applied, StoreError>>),
+    /// 勾或取消勾授權（規則與照授權過關在 `grant.rs`）。
+    Grant(Box<GrantAct>, SyncSender<Result<Applied, StoreError>>),
     /// 換到步驟表另一版、換回（規則在 `apply.rs` 的 `switch_table`、`switch_back`）。
     Switch(Box<SwitchAct>, SyncSender<Result<Applied, StoreError>>),
     SwitchBack(Box<SwitchBack>, SyncSender<Result<Applied, StoreError>>),
@@ -152,6 +155,11 @@ enum Request {
     Mark(Box<MarkAct>, SyncSender<Result<Marked, StoreError>>),
     /// 等 10 秒的選擇（`HeldWrite`，規則在 `apply.rs` 的 `held`）。
     Held(Box<HeldWrite>, SyncSender<Result<HeldDone, StoreError>>),
+    /// AI 問的題：答、再討論、到期（`QuestionWrite`，規則在 `apply.rs` 的 `question`）。
+    Question(
+        Box<QuestionWrite>,
+        SyncSender<Result<QuestionDone, StoreError>>,
+    ),
     /// 放棄的工作收尾做到哪（`TidyWrite`）。不動工作、不加版本號。
     /// 回改了 PR 狀態時那件工作的版本號（發通知用），沒改是 `None`。
     Tidy(Box<TidyWrite>, SyncSender<Result<Option<i64>, StoreError>>),
@@ -225,13 +233,13 @@ impl Writer {
     /// 就回錯、不起執行緒：不默默少一條。
     pub fn open_with(path: &Path, clock: Clock, hooks: DiskHooks) -> Result<Writer, StoreError> {
         let lock_file = lock_path(path);
-        let mut lock = OpenOptions::new()
+        let file = OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
             .open(&lock_file)
             .map_err(|e| StoreError::Io(format!("開不了鎖檔 {}：{e}", lock_file.display())))?;
-        match lock.try_lock() {
+        match file.try_lock() {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => {
                 return Err(StoreError::Locked { lock_file });
@@ -243,10 +251,13 @@ impl Writer {
                 )));
             }
         }
+        // 從這裡起任何一步失敗返回，丟掉 `lock` 都先放鎖再關檔。
+        let mut lock = DbLock(file);
         // 只給人看是誰拿著，程式不讀它；寫不進去不影響鎖。
         let _ = lock
+            .0
             .set_len(0)
-            .and_then(|()| writeln!(lock, "{}", std::process::id()));
+            .and_then(|()| writeln!(lock.0, "{}", std::process::id()));
 
         let mut conn = Connection::open(path)?;
         // 先認是不是 foreman 的檔，再看結構版本：別支程式的檔結構版本很大時，該說「不是 foreman 的」，
@@ -352,6 +363,12 @@ impl Handle {
     /// 被拒絕時什麼都沒寫、不發通知。
     pub fn set_risk(&self, act: RiskAct) -> Result<Applied, StoreError> {
         self.ask(|reply| Request::Risk(Box::new(act), reply))
+    }
+
+    /// 勾或取消勾一格授權；停在那格授權管的關卡、照勾過得了的，同一筆過關。不收回 `Refused`，比對值對不上回 `Stale`；
+    /// 被拒絕時什麼都沒寫、不發通知。
+    pub fn grant(&self, act: GrantAct) -> Result<Applied, StoreError> {
+        self.ask(|reply| Request::Grant(Box::new(act), reply))
     }
 
     /// 把工作換到同一張表的另一版。修改次數對不上回 `Stale`；沒這一版回 `NoSuchVersion`；
@@ -464,6 +481,11 @@ impl Handle {
         self.ask(|reply| Request::Held(Box::new(w), reply))
     }
 
+    /// AI 問的題：答一題、〔再討論〕、到期照預設或拿回晚點提醒的卡。
+    pub fn question(&self, w: QuestionWrite) -> Result<QuestionDone, StoreError> {
+        self.ask(|reply| Request::Question(Box::new(w), reply))
+    }
+
     /// 到現在為止（所有複本合計）等寫入回覆的次數與累計時間。
     pub fn spent(&self) -> (u64, Duration) {
         (
@@ -532,11 +554,23 @@ impl Handle {
     }
 }
 
+/// 拿著的資料檔鎖：丟掉時先明講放鎖再關檔。只關自己這邊的話，同一支程式別條執行緒剛複製出、還沒換成別的程式的
+/// 子程序手上也有這個檔，鎖會留到它換掉才放，緊接著來開的會被說「有人在寫」。放鎖是對同一次開檔整個放
+/// （同 `claude_versions::Held`）。放鎖失敗不理：接著關檔，最晚等那個子程序換掉就放。
+/// 拿掉 `unlock` 那行，`tests/store_lock.rs` 的 `closing_releases_the_lock_even_while_a_forked_child_holds_a_copy` 會紅。
+struct DbLock(File);
+
+impl Drop for DbLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// 寫入的執行緒。`lock` 拿在這裡，連線關掉之後才放。人按的寫成功後等磁碟才回覆（`Out::answer`）；
 /// 等磁碟出錯或搬日誌那條報錯就跳出迴圈，之後的要求都回 `Closed`。
 fn serve(
     mut conn: Connection,
-    lock: File,
+    lock: DbLock,
     clock: Clock,
     rx: Receiver<Request>,
     mut disk: Disk,
@@ -578,6 +612,10 @@ fn serve(
             }
             Request::Risk(act, reply) => {
                 let result = apply::set_risk(&mut conn, clock(), &act);
+                out.answer(reply, result, job_of(act.job));
+            }
+            Request::Grant(act, reply) => {
+                let result = apply::grant::write_grant(&mut conn, clock(), &act);
                 out.answer(reply, result, job_of(act.job));
             }
             Request::Switch(act, reply) => {
@@ -682,6 +720,18 @@ fn serve(
             Request::Held(w, reply) => {
                 let result = apply::held(&mut conn, clock(), &w);
                 out.answer(reply, result, |done| held_told(&w, done));
+            }
+            Request::Question(w, reply) => {
+                let result = apply::question(&mut conn, clock(), &w);
+                let job = match &*w {
+                    QuestionWrite::Answer(a) => a.job,
+                    QuestionWrite::Rediscuss { job, .. } | QuestionWrite::Due { job, .. } => *job,
+                };
+                out.answer(reply, result, |done| match done {
+                    QuestionDone::Answered(a) => vec![job_changed(job, a.version)],
+                    QuestionDone::Kept { version } => vec![job_changed(job, *version)],
+                    QuestionDone::Nothing => Vec::new(),
+                });
             }
             // 收尾那一列不在新首頁上；改了 PR 狀態的那筆照記帳發一則（版本號沒變），網頁的 PR 那行跟著換。
             Request::Tidy(w, reply) => {
@@ -945,6 +995,7 @@ impl Request {
             Request::Move(a, _) => a.actor.by(),
             Request::Edit(a, _) => a.actor.by(),
             Request::Risk(a, _) => a.actor.by(),
+            Request::Grant(a, _) => a.actor.by(),
             Request::Switch(a, _) => a.by,
             Request::SwitchBack(a, _) => a.by,
             Request::PickUpgrade(a, _) => a.by,
@@ -971,6 +1022,11 @@ impl Request {
                 HeldWrite::Hold { .. } | HeldWrite::Undo { .. } => By::Web,
                 HeldWrite::Fire { .. } | HeldWrite::Sweep { .. } => By::Program,
             },
+            Request::Question(w, _) => match &**w {
+                QuestionWrite::Answer(a) => a.how.by(),
+                QuestionWrite::Rediscuss { .. } => By::Web,
+                QuestionWrite::Due { .. } => By::Program,
+            },
             Request::OpenChildren(..)
             | Request::Upgrade(..)
             | Request::MarkDone(..)
@@ -996,6 +1052,7 @@ impl Request {
             | Request::Move(..)
             | Request::Edit(..)
             | Request::Risk(..)
+            | Request::Grant(..)
             | Request::Switch(..)
             | Request::SwitchBack(..)
             | Request::PickUpgrade(..)
@@ -1016,6 +1073,7 @@ impl Request {
             | Request::Alert(..)
             | Request::Mark(..)
             | Request::Held(..)
+            | Request::Question(..)
             | Request::Tidy(..) => true,
             Request::Subscribe(..)
             | Request::Flush(..)
@@ -1285,7 +1343,7 @@ fn marked(act: &MarkAct, version: Marked) -> Vec<Changed> {
 fn held_told(w: &HeldWrite, done: &HeldDone) -> Vec<Changed> {
     let job = match w {
         HeldWrite::Hold { job, .. } | HeldWrite::Undo { job, .. } => Some(*job),
-        HeldWrite::Fire { act, .. } => Some(act.job),
+        HeldWrite::Fire { act, .. } => Some(act.job()),
         HeldWrite::Sweep { .. } => None,
     };
     match (done, job) {

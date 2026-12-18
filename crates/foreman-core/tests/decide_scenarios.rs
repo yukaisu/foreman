@@ -292,8 +292,8 @@ impl W {
 
 // ───────────── 「收／不收」表 ─────────────
 
-/// 十六種事的名字，順序同下面每列的 0/1。
-const EVENTS: [&str; 16] = [
+/// 十八種事的名字，順序同下面每列的 0/1。
+const EVENTS: [&str; 18] = [
     "Start",
     "Next",
     "Passed",
@@ -310,6 +310,8 @@ const EVENTS: [&str; 16] = [
     "AfterCancelled",
     "SetCriteria",
     "QuotaHit",
+    "Asked",
+    "Answered",
 ];
 
 /// 帶著現在的編號（沒有就用 1）造一件事。`Passed` 交回的東西剛好對得上在跑的那一格；`GiveFact` 補的是缺的那個。
@@ -348,6 +350,8 @@ fn event(name: &str, w: &W) -> Event {
         "Halt" => Event::Halt,
         "Lost" => Event::Lost { run },
         "QuotaHit" => Event::QuotaHit { run },
+        "Asked" => Event::Asked { run, count: 1 },
+        "Answered" => Event::Answered { run },
         "AfterCancelled" => Event::AfterCancelled { count: 1 },
         "SetCriteria" => Event::SetCriteria {
             items: vec!["x".into()],
@@ -445,28 +449,29 @@ fn reach(state: &str) -> W {
     }
 }
 
-/// 每一列：狀態、十六種事各收（1）不收（0），順序同 `EVENTS`。照計畫上半兩張表手寫。
+/// 每一列：狀態、十八種事各收（1）不收（0），順序同 `EVENTS`。照計畫上半兩張表手寫。
 /// 「停下」「工人不見」只有在跑的收：等子工作、等你、等開始的都沒有 AI 在這件工作上跑。
 /// 「要等的被取消」（倒數第二欄、最後一列）是後來加的：只有等開始收；停下後只收核准與取消。
-/// 「撞額度」（最後一欄）跟「工人不見」一樣只有在跑的收。
+/// 「撞額度」（倒數第三欄）跟「工人不見」一樣只有在跑的收。
+/// 「問了題」「題答完」（最後兩欄）也只有在跑的收：問題那次結束後工作照樣算在跑，答完才換編號。
 /// 「改完成條件」（倒數第二欄）也是後來加的：這裡的表都沒有鎖住的條件，所以哪種狀態都不收；
 /// 鎖住之後每種沒結束的狀態都收，在 `criteria_rules.rs`。
 #[rustfmt::skip]
-const ACCEPTS: [(&str, [u8; 16]); 13] = [
-    //                    Start Next Pass Fail Brok Kids Appr Rej Retry Give Cancel Halt Lost AftC SetC Quota
-    ("等開始",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   1,   0,   0]),
-    ("該走下一格",         [0,   1,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   0,   0,   0]),
-    ("在跑",               [0,   0,   1,   1,   1,   0,   0,   0,  0,    0,   1,     1,   1,   0,   0,   1]),
-    ("等子工作",           [0,   0,   0,   0,   1,   1,   0,   0,  0,    0,   1,     0,   0,   0,   0,   0]),
-    ("被停掉",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   0,   0,   0]),
-    ("做完",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0,   0,   0,   0]),
-    ("取消",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0,   0,   0,   0]),
-    ("等你:關卡",          [0,   0,   0,   0,   0,   0,   1,   1,  0,    0,   1,     0,   0,   0,   0,   0]),
-    ("等你:不過",          [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0,   0,   0,   0,   0]),
-    ("等你:沒做完",        [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0,   0,   0,   0,   0]),
-    ("等你:缺資料",        [0,   0,   0,   0,   0,   0,   0,   0,  0,    1,   1,     0,   0,   0,   0,   0]),
-    ("等你:子工作被取消",  [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0,   0,   0,   0]),
-    ("等你:要等的被取消",  [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0,   0,   0,   0]),
+const ACCEPTS: [(&str, [u8; 18]); 13] = [
+    //                    Start Next Pass Fail Brok Kids Appr Rej Retry Give Cancel Halt Lost AftC SetC Quota Ask Ans
+    ("等開始",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   1,   0,   0,   0,   0]),
+    ("該走下一格",         [0,   1,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0]),
+    ("在跑",               [0,   0,   1,   1,   1,   0,   0,   0,  0,    0,   1,     1,   1,   0,   0,   1,   1,   1]),
+    ("等子工作",           [0,   0,   0,   0,   1,   1,   0,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0]),
+    ("被停掉",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0]),
+    ("做完",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0,   0,   0,   0,   0,   0]),
+    ("取消",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0,   0,   0,   0,   0,   0]),
+    ("等你:關卡",          [0,   0,   0,   0,   0,   0,   1,   1,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0]),
+    ("等你:不過",          [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0,   0,   0,   0,   0,   0,   0]),
+    ("等你:沒做完",        [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0,   0,   0,   0,   0,   0,   0]),
+    ("等你:缺資料",        [0,   0,   0,   0,   0,   0,   0,   0,  0,    1,   1,     0,   0,   0,   0,   0,   0,   0]),
+    ("等你:子工作被取消",  [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0]),
+    ("等你:要等的被取消",  [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0]),
 ];
 
 #[test]
@@ -495,7 +500,7 @@ fn each_state_accepts_exactly_its_events() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 13 * 16);
+    assert_eq!(checked, 13 * 18);
 }
 
 /// 不吃表的 `cancel` 跟照表算的 `decide(Cancel)` 對每種狀態結果一樣（收的新狀態、歷史、要做的事；不收的原因）。
@@ -1087,6 +1092,74 @@ fn s_quota_hit() {
     assert!(w.job.backs.is_empty());
 }
 
+fn s_asked_then_answered() {
+    // 問了題：狀態不變、不發要做的事；全答完：同一次進格換編號、只發 Run，不見次數歸零、不算退回。
+    let mut w = W::of(&format!("{}{}", ai("a"), ai_back("b", "a", 5)));
+    w.start();
+    w.next();
+    w.lose();
+    let entry = w.job.entries[&0];
+    let asked = w.run();
+    let d = w.ok(Event::Asked {
+        run: asked,
+        count: 2,
+    });
+    assert_eq!(
+        w.job.status,
+        Status::Running {
+            step: 0,
+            run: asked
+        },
+        "問了題照樣算在跑"
+    );
+    assert!(d.effects.is_empty(), "問了題不發要做的事");
+    assert_eq!(
+        d.notes,
+        vec![Note::Asked {
+            step: 0,
+            run: asked,
+            count: 2
+        }]
+    );
+    // 舊編號的「答完」、還沒發過的編號都不收。
+    assert!(matches!(
+        w.no(Event::Answered { run: asked + 1 }),
+        Refusal::StaleRun { .. }
+    ));
+    let d = w.ok(Event::Answered { run: asked });
+    let run = w.run();
+    assert_eq!(run, asked + 1, "換新編號");
+    assert_eq!(w.job.status, Status::Running { step: 0, run });
+    assert_eq!(
+        d.effects,
+        vec![Effect::Run {
+            step: 0,
+            run,
+            entry
+        }],
+        "只發 Run、entry 不變，不叫停（問題那次已經結束了）"
+    );
+    assert_eq!(
+        d.notes,
+        vec![
+            Note::Answered {
+                step: 0,
+                run: asked
+            },
+            Note::Entered {
+                step: 0,
+                run,
+                entry
+            }
+        ]
+    );
+    assert!(w.job.lost.is_empty(), "答完接著做，不見次數歸零");
+    assert!(w.job.backs.is_empty(), "答完不算退回");
+    // 答完那次照樣能交結果往下走。
+    w.pass();
+    assert_eq!(w.job.status, Status::Ready { step: 1 });
+}
+
 fn s_worker_lost() {
     // 連三次重派、第四次停下；停下後按再試，次數從 0 重算。
     let mut w = W::of(&format!("{}{}", ai("a"), ai("b")));
@@ -1588,6 +1661,7 @@ const SCENARIOS: &[(&str, fn())] = &[
         s_worker_lost,
     ),
     ("撞額度：換編號重做、不計不見次數也不算退回", s_quota_hit),
+    ("問了題停著，答完換編號接著做", s_asked_then_answered),
     ("交清單的格子第二輪被跳過", s_list_step_skipped_second_round),
     ("交回的東西對不上", s_output_mismatch),
     ("子工作", s_children),
