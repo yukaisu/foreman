@@ -179,6 +179,11 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
         Event::Lost { .. } | Event::QuotaHit { .. } if act.actor != Actor::Program => {
             Err(StoreError::Refused(Refusal::NotNow))
         }
+        // 改完成條件不動狀態：停在關卡上「從什麼時候開始等你」照留，不因為改了一次條件就重算。
+        Event::SetCriteria { .. } => walk(tx, &row, &act.event).map(|w| Change {
+            waiting_since: Some(row.waiting_since),
+            ..change_of(&row, w)
+        }),
         _ => walk(tx, &row, &act.event).map(|w| change_of(&row, w)),
     };
     let closed = (computed.as_ref().ok())

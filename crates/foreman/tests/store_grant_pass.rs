@@ -4,6 +4,7 @@
 //! - 計畫：勾了之後才交、才審過的計畫才算（停在核准頁才勾、審計畫被跳過、表裡沒有審計畫都停）。
 //! - 合併：PR 可合、PR 現在那一版就是勾的那一版；同一筆交回新的一版、程式自己併主分支那一版都不算。
 //! - 三個呼叫點（交結果、按開始、勾授權）各一列；取消勾 merge 同一筆清掉程式自己併主分支那一版。
+//! - 取消勾之後交的、審完又被重寫的計畫不算；凍結的表讀不出來只是不過，勾那一筆照樣寫進去。
 //!
 //! 邊界：真的資料檔與寫入的執行緒；網頁那層怎麼畫、怎麼組比對值見 `web_press_table.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -108,6 +109,38 @@ reject_to = "plan"
 id = "code"
 kind = "ai"
 prompt = "p/a.md"
+"#;
+
+/// 審計畫之後又有一格交計畫（審過的那份被重寫、沒人再審）才到核准計畫。
+const PLAN_AFTER_REVIEW: &str = r#"format = 4
+name = "plan-after-review"
+title = "審完又改計畫"
+
+[[step]]
+id = "plan"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["plan"]
+
+[[step]]
+id = "review"
+kind = "ai"
+prompt = "p/a.md"
+reads = ["plan"]
+gives = ["review"]
+
+[[step]]
+id = "again"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["plan"]
+
+[[step]]
+id = "ok"
+kind = "gate"
+title = "核准計畫"
+ask = "approve_plan"
+reject_to = "plan"
 "#;
 
 /// 先看一眼（關卡）就到合併關卡：在本週外核准第一關，停在「該走下一格」，按開始連走才進合併關卡。
@@ -418,6 +451,73 @@ fn ticking_then_editing_the_draft_on_the_approve_page_still_waits() {
     .unwrap();
     at_gate(&w, id, GRANT, "ok");
     assert!(passed_by_grant(&w, id).is_empty());
+}
+
+#[test]
+fn unticking_before_the_plan_is_written_waits_for_you() {
+    let mut w = World::empty("grant_plan_untick");
+    let id = open(&mut w, "plan", GRANT, true);
+    grant(&w, id, GrantWhat::Plan, true, None).unwrap();
+    grant(&w, id, GrantWhat::Plan, false, None).unwrap();
+    plan_and_review(&w, id, true);
+    at_gate(&w, id, GRANT, "ok");
+    assert!(passed_by_grant(&w, id).is_empty());
+}
+
+/// 審過之後計畫又被另一格重寫：最後交的那份沒審過，照停著（拿掉「交計畫 < 審計畫」會過）。
+#[test]
+fn a_plan_rewritten_after_its_review_waits_for_you() {
+    let mut w = World::empty("grant_plan_after_review");
+    let id = open(&mut w, "plan", PLAN_AFTER_REVIEW, false);
+    grant(&w, id, GrantWhat::Plan, true, None).unwrap();
+    for _ in 0..3 {
+        pass(&w, id, None);
+    }
+    at_gate(&w, id, PLAN_AFTER_REVIEW, "ok");
+    assert!(passed_by_grant(&w, id).is_empty());
+}
+
+/// 凍結的表讀不出來：照勾判不了就不過，勾照樣寫進去，不讓整筆寫入失敗。
+#[test]
+fn an_unreadable_table_does_not_fail_the_write() {
+    let mut w = World::empty("grant_plan_bad_table");
+    let id = open(&mut w, "plan", GRANT, true);
+    plan_and_review(&w, id, true);
+    at_gate(&w, id, GRANT, "ok");
+    w.exec(
+        "UPDATE snapshots SET body = x'00' WHERE fingerprint = (SELECT fingerprint FROM jobs WHERE id = ?1)",
+        [id],
+    );
+    let before = version(&w, id);
+    let after = grant(&w, id, GrantWhat::Plan, true, None).unwrap();
+    assert_eq!(after, before + 1, "勾那一筆照樣寫進去");
+    assert!(passed_by_grant(&w, id).is_empty());
+}
+
+/// 停在核准頁改完成條件草稿：「從什麼時候開始等你」照留，不因為改了條件重算。
+#[test]
+fn editing_the_draft_keeps_when_it_started_waiting() {
+    let mut w = World::empty("grant_plan_waiting_since");
+    let id = open(&mut w, "plan", GRANT, true);
+    w.at(30);
+    plan_and_review(&w, id, true);
+    at_gate(&w, id, GRANT, "ok");
+    let since = now(&w, id).row.waiting_since;
+    assert!(since.is_some());
+    w.at(5);
+    let event = Event::SetCriteria {
+        items: vec!["丙".to_string()],
+        why: "併成一條".to_string(),
+    };
+    w.h.apply(Act::new(
+        id,
+        event,
+        Actor::Web {
+            seen: version(&w, id),
+        },
+    ))
+    .unwrap();
+    assert_eq!(now(&w, id).row.waiting_since, since);
 }
 
 /// 走到推分支那格、交 PR（檢查中）；回在跑等 CI 那時。

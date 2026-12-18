@@ -19,7 +19,7 @@
 //! - 取消勾 merge 的同一筆清掉 `prs.carried_head`（`migrations/015_stage_four.sql` 的 `prs` 註解）：
 //!   不清的話，併過主分支之後收回同意會沒有用。
 
-use super::{Change, Loaded, change_of, checked, load, parse_state, seen_same, thaw, walk};
+use super::{Change, Loaded, change_of, checked, frozen, load, parse_state, seen_same, walk};
 use crate::store::{
     Actor, Applied, GrantAct, GrantWhat, JobId, Millis, StoreError, grant_head_current,
 };
@@ -150,8 +150,9 @@ pub(in crate::store) fn pass_by_grant(
     job: JobId,
 ) -> Result<Option<Applied>, StoreError> {
     let row = load(tx, job)?;
-    let (table, state) = match thaw(tx, &row) {
-        Ok(t) => t,
+    // 先看停在哪：大多數寫入不是停在關卡，不必解凍整張表。
+    let state = match parse_state(&row) {
+        Ok(s) => s,
         Err(e) => return soft(e),
     };
     let Status::WaitingYou {
@@ -161,6 +162,10 @@ pub(in crate::store) fn pass_by_grant(
     } = state.status
     else {
         return Ok(None);
+    };
+    let table = match frozen(tx, &row.fingerprint) {
+        Ok(f) => f.table,
+        Err(e) => return soft(e),
     };
     let what = match gate_ask(ask_at(&table, step)) {
         GateAsk::Kind(GateKind::ApprovePlan) => GrantWhat::Plan,
