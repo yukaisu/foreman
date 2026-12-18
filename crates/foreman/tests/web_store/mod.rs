@@ -136,6 +136,23 @@ prompt = "p/a.md"
 /// 第一步就是方向確認、而且沒寫退回到哪一步：照表退回會取消整件，〔改方向〕要畫成按不動。
 pub const NO_REJECT_TO: &str = include_str!("../../../../examples/tables/next/demo-gates.toml");
 
+/// 寫程式再跑檢查：檢查那格是程式格子、表裡寫了不過退回寫程式那格（停在那格沒做完時能〔送回去修〕）。
+pub const BACK: &str = r#"format = 4
+name = "send-back"
+title = "寫程式再檢查"
+
+[[step]]
+id = "code"
+kind = "ai"
+prompt = "p/a.md"
+
+[[step]]
+id = "checks"
+kind = "program"
+action = "fake-facts"
+on_fail = { back_to = "code", max = 2 }
+"#;
+
 /// 少一項資料的流程：改不改畫面由程式算，但那格這次被跳過（開工作時 `look` 給否），下一格要用就停下問你。
 const NEEDS_UI: &str = r#"format = 2
 name = "needs-ui"
@@ -522,6 +539,28 @@ impl World {
         );
         self.put("snoozes", json!({"job_id": id, "until": NOW + 5 * 3_600_000, "on_news": 0, "pressed_at": ago(60)}));
 
+        // 選「有新動靜再說」收著的：按下之後這件沒變過，照樣收著。只有不擋 AI 的類別能這樣收，所以停在合併。
+        self.at(1_850);
+        let id = self.open("snoozed_news", "匯入完寄一封通知信", FLOW, true);
+        self.pass(
+            id,
+            criteria(&["匯入完收得到信"]),
+            json!({"asks": "計畫寫好了：匯入完寄一封信，要核准嗎？"}),
+        );
+        self.at(800);
+        self.approve(id);
+        self.pass(id, Report::default(), json!({}));
+        self.at(310);
+        self.pass(
+            id,
+            judged(&[Verdict::Met]),
+            json!({"asks": "完成條件做到了，要合併嗎？", "delivered": "匯入完會寄一封信"}),
+        );
+        self.put(
+            "snoozes",
+            json!({"job_id": id, "until": null, "on_news": 1, "pressed_at": ago(50)}),
+        );
+
         self.at(1_800);
         let id = self.open("merge", "首頁的圖延後載入", FLOW, true);
         self.pass(
@@ -676,6 +715,21 @@ impl World {
             Event::Broken {
                 run,
                 reason: "逾時：這一格跑了 60 分鐘沒交回".to_string(),
+            },
+            P,
+        );
+
+        // 控制程式自己停下（檢查那格沒做完），表裡寫了退回寫程式那格：能〔送回去修〕。
+        self.at(145);
+        let id = self.open("send_back", "書單匯出加上排序", BACK, true);
+        self.pass(id, Report::default(), json!({}));
+        let run = self.run(id);
+        self.event(
+            id,
+            Event::Broken {
+                run,
+                reason: "第 2 格 checks：去背_同時十張 時好時壞\n第二次跑過了，第一次紅"
+                    .to_string(),
             },
             P,
         );
@@ -860,6 +914,16 @@ impl World {
         );
         self.mv(id, Move::To(Shelf::ThisWeek));
         self.open("undecided", "推薦書單每天換", FLOW, false);
+        // 新工作按了〔併進…〕、還在等 10 秒（還能按〔復原〕）。
+        let into = self.ids["finished"];
+        let id = self.open("merge_held", "書單頁加上分享鈕", FLOW, false);
+        let press = json!({"format": 4, "button": "B31", "action": "job_merge_into", "job": id, "version": 1,
+            "check": null, "input": {"into": into, "know": "some", "depth": "gist"}});
+        self.put(
+            "held",
+            json!({"job_id": id, "slot": format!("merge:{id}"), "press": press.to_string(),
+            "at": NOW - 4_000, "due_at": NOW + 6_000}),
+        );
         let id = self.open("later", "作者頁加上得獎紀錄", FLOW, false);
         self.mv(id, Move::To(Shelf::Later));
         let id = self.open("paused", "換掉舊的寄信服務", FLOW, true);

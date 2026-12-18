@@ -4,8 +4,8 @@
 import { h, fill, icon, okSrc } from './dom.js';
 import { kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { askedQuestion, chatHint, childLine, clock, headline, KIND_LABEL, moreSkipped, prText, snoozeText, testNames, testsNote, testsVerdict, waitsText } from './text.js';
-import { draft, setDraft } from './act.js';
+import { askedQuestion, chatHint, childLine, clock, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, testsNote, testsVerdict, waitsText } from './text.js';
+import { draft, markSeen, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, panel as getPanel } from './source.js';
 import {
@@ -20,7 +20,7 @@ export const SUMMARY_KEYS = ['want', 'how', 'not_doing', 'review_note', 'outcome
 
 // openList：打開左欄某一類清單（lists.js 的 openList；由 main.js 交進來，這支不 import lists.js，免得兩支互相 import）。
 // flashLine：總表某一行亮一下（table.js 的 flashLine；同上由 main.js 交進來）。
-let deps = { getView: () => null, tz: 'Asia/Taipei', markMerged: () => {}, reload: async () => {}, catchUp: async () => {}, openList: null, flashLine: null };
+let deps = { getView: () => null, tz: 'Asia/Taipei', reload: async () => {}, catchUp: async () => {}, openList: null, flashLine: null };
 export function setupViews(d) {
   deps = { ...deps, ...d };
 }
@@ -43,7 +43,6 @@ function ctxOf(view) {
     toggle: (k) => { opened.has(k) ? opened.delete(k) : opened.add(k); redrawPanel(); },
     openJob: (_job, tab) => showTab(tab ?? 'sum'),
     openRev: () => {},
-    markMerged: (id) => deps.markMerged(id),
   };
 }
 
@@ -132,6 +131,8 @@ export function openJobPanel(job, tab = null, from = null) {
   // 每次打開都重抓一次（對話、示意圖會變），上次的內容先照樣畫；連不上時 loadEntry 當場記成拿不到，所以 spec 在它之後才組。
   loadEntry(key, { job: job.id });
   openPanel({ ...jobSpec(job.id, back), key, tab: tab ?? 'sum', back: pickerBack(), origin: from?.key ?? null, refresh: () => jobSpec(job.id, back) });
+  // 打開就記成看過這件（B78）：列上「新的」亮底消失。只在配對過、按鈕開著時送，見 act.js 的 markSeen。
+  markSeen(job);
 }
 
 // 標題第一段：那件現在在哪（總表的組名，或左欄的去處名）。點了回到那裡：在總表上的關掉面板，在左欄清單的打開那份清單。
@@ -178,7 +179,7 @@ function jobSpec(id, from = null) {
         default: return [top, summaryBody(job, data, ctx)];
       }
     },
-    foot: (tab) => (tab === 'chat' ? chatFoot(job, ctx, key) : actionFoot(job, ctx)),
+    foot: (tab) => (tab === 'chat' ? chatFoot(job, ctx, key) : actionFoot(job, ctx, entry)),
   };
 }
 
@@ -370,8 +371,45 @@ const textInput = (key, rs) => () => {
   return null;
 };
 
+// 面板內容還沒抓好（剛打開、這件換了一版正在重抓）或抓不到時，這幾顆先按不動：
+// 它們是看著面板上的計畫、示意圖、檢查結果、方向才按的，面板上可能還是上一版。
+const NEEDS_PANEL = new Set(['B14', 'B17', 'B24', 'B57']);
+export const PANEL_LOADING = '內容還在更新';
+export const PANEL_BAD = '拿不到這件的內容，重新整理再按';
+
+// 失敗了、能〔送回去修〕的那種卡（控制程式自己停下）：兩顆各一句說明，退到哪一格照 detail.send_back_to 寫。
+export function sendBackNotes(to) {
+  return [
+    `〔送回去修〕：退回${to ? `「${to}」` : '寫程式那格'}，AI 帶著你這句去修，修完重跑檢查；不算進自動退回次數。`,
+    '〔放行重跑〕：你看過、當它沒問題，在檢查這格再跑一次，之前「時好時壞」的次數從頭數。',
+  ];
+}
+
+// 「其他」兩種與讀不出來：第一顆做什麼的說明（示意圖 4）。
+const OTHER_NOTE = {
+  gate_unknown: '〔讓它往下走〕＝當作你看過、同意這一關，按兩下才送出，送出後收不回。',
+  after_cancelled: '〔照樣開始〕＝不再等那件，直接開始做，按兩下才送出。',
+};
+export const UNREADABLE_NOTE = '這件讀不回來，只能放棄；〔複製原文〕把錯誤原文複製起來，貼給 AI 或自己查。';
+
+// 〔複製原文〕（B75，只在畫面上動）：讀不出來那件的錯誤原文複製起來；複製不了寫一句。
+function copyRaw(raw, rs) {
+  const text = str(raw);
+  if (!text) return null;
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      fill(rs.res, '已複製原文');
+    } catch {
+      fill(rs.res, '複製不了：在上面「原文」那格自己選起來複製');
+    }
+  };
+  return h('button', { class: 'btn sm ghost', type: 'button', 'data-button': 'B75', on: { click: copy } }, '複製原文');
+}
+
 // 底部按鈕區：照類別放會改東西的按鈕；結果字、停用原因、原因框都在這裡，按鈕按完不見了也看得到「完成」。
-function actionFoot(job, ctx) {
+// entry 是這件面板內容的快取（見 loadEntry）：還沒抓好時 NEEDS_PANEL 那幾顆按不動。
+function actionFoot(job, ctx, entry = null) {
   const rs = rowState(job.id);
   const slot = slotOf(job);
   const isYou = slot === 'you' || slot === 'snoozed';
@@ -380,7 +418,15 @@ function actionFoot(job, ctx) {
   const line = [];
   const more = [];
   const notes = [];
-  const b = (code, label, opts) => button(ctx, rs, job, code, label, opts);
+  const fresh = entry?.state === 'ok';
+  const b = (code, label, opts) => {
+    const el = button(ctx, rs, job, code, label, opts);
+    if (el && NEEDS_PANEL.has(code) && !fresh && !el.disabled) {
+      el.disabled = true;
+      rs.whys.add(entry?.state === 'bad' ? PANEL_BAD : PANEL_LOADING);
+    }
+    return el;
+  };
   switch (kind) {
     case 'approve_plan': {
       const k = `plan:${job.id}`;
@@ -435,10 +481,31 @@ function actionFoot(job, ctx) {
       notes.push('按了會變成〔確定同意？〕，再按一次才送出；同意後收不回來。');
       break;
     }
-    case 'failed':
-      line.push(b('B21', '重試', { cls: '' }), b('B22', '暫停'), b('B23', '放棄', { reason: true }));
+    case 'failed': {
+      // 控制程式自己停下、表裡寫了退回到哪：多一格寫一句與〔送回去修〕，〔重試〕改叫〔放行重跑〕。
+      const back = job.buttons?.B77 ? `back:${job.id}` : null;
+      if (back) more.push(textBox(back, '要 AI 修什麼', '寫一句要 AI 修什麼，按〔送回去修〕'));
+      if (back) line.push(b('B77', '送回去修', { cls: '', input: textInput(back, rs), draftKeys: [back] }));
+      line.push(b('B21', back ? '放行重跑' : '重試', { cls: back ? 'line' : '' }), b('B22', '暫停'), b('B23', '放棄', { reason: true }));
+      if (back) notes.push(...sendBackNotes(d.send_back_to));
       if (job.buttons?.B23) notes.push('放棄要寫一句原因，按兩下才送出。');
       break;
+    }
+    case 'other': {
+      const other = job.you?.other;
+      if (other === 'gate_unknown') line.push(b('B73', '讓它往下走', { cls: '' }));
+      if (other === 'after_cancelled') line.push(b('B72', '照樣開始', { cls: '' }));
+      line.push(b('B23', '放棄', { reason: true }));
+      if (Object.hasOwn(OTHER_NOTE, other) && (job.buttons?.B73 || job.buttons?.B72)) notes.push(OTHER_NOTE[other]);
+      if (job.buttons?.B23) notes.push('放棄要寫一句原因，按兩下才送出。');
+      break;
+    }
+    case 'unreadable': {
+      line.push(b('B23', '放棄', { reason: true }), copyRaw(d.raw, rs));
+      notes.push(UNREADABLE_NOTE);
+      if (job.buttons?.B23) notes.push('放棄要寫一句原因，按兩下才送出。');
+      break;
+    }
     case 'confirm_direction': {
       const k = `direction:${job.id}`;
       line.push(b('B57', directionLabel(job), { cls: '' }));
@@ -469,8 +536,8 @@ function actionFoot(job, ctx) {
       line.push(...workButtons(job, slot, ctx, rs));
       if (job.buttons?.B25 && !isYou) more.push(checkbox(ctx, rs, job, 'B25', '檢查過了就自己合', job.grants?.merge));
       if (job.kind === 'umbrella' && slot !== 'finished') more.push(checkbox(ctx, rs, job, 'B16', '子線計畫審過就直接做', job.grants?.children_plan), checkbox(ctx, rs, job, 'B55', '子線審過就自己合', job.grants?.children_merge));
-      line.push(b('B38', '回本週', { cls: '', okText: () => '完成：移到本週' }), b('B39', '→ 本週', { cls: '', okText: () => '完成：移到本週' }), b('B66', '復原', { cls: 'line' }));
-      if (job.place === 'undecided' && job.buttons?.B31) line.push(...newJobActs(job, ctx, rs));
+      line.push(b('B38', '回本週', { cls: '', okText: () => '完成：移到本週' }), b('B39', '→ 本週', { cls: '', okText: () => '完成：移到本週' }));
+      if (job.place === 'undecided' && (job.buttons?.B31 || mergeHeld(job))) line.push(...newJobActs(job, ctx, rs));
   }
   if (isYou) {
     const sk = `snooze:${job.id}`;
@@ -497,7 +564,7 @@ function actionFoot(job, ctx) {
     rs.below,
     why ? h('div', { class: 'r' }, why) : null,
     rs.res.textContent ? h('div', { class: 'r' }, rs.res) : rs.res,
-    notes.length && btns.some((x) => x.tagName === 'BUTTON' && !x.disabled) ? notes.map(hint) : null,
+    notes.length && btns.some((x) => x.tagName === 'BUTTON' && !x.disabled && x.dataset.button !== 'B75') ? notes.map(hint) : null,
   ];
 }
 

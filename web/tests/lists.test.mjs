@@ -159,7 +159,7 @@ test('暫停那列：照進度格寫停在哪一格；格子編號超出範圍�
 });
 
 test('還沒決定那排：每個送出的動作都寫得出移到哪，放棄與併進都寫移到放棄', () => {
-  assert.deepEqual(UNDECIDED_WHERE, { place_this_week: '移到本週', place_later: '移到以後', place_drop: '移到放棄', job_merge_into: '併進別件，移到放棄' });
+  assert.deepEqual(UNDECIDED_WHERE, { place_this_week: '移到本週', place_later: '移到以後', place_drop: '移到放棄', job_merge_into: '先等 10 秒，到時才併進' });
 });
 
 test('回報、考題、上課、每日整理的件數：各自第一頁；整包沒那一欄回 null；每日整理用整包給的則數，null 是 0', () => {

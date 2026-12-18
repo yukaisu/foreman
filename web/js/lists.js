@@ -25,7 +25,7 @@ export const thisWeekDone = (s) => jobsAt(s, 'this_week').filter((j) => j.state 
 // 新的在上：照那個時間由晚到早，同時間照編號。
 const newest = (at) => (a, b) => (Number.isFinite(b[at]) ? b[at] : -Infinity) - (Number.isFinite(a[at]) ? a[at] : -Infinity) || a.id - b.id;
 
-let deps = { getView: () => null, tz: 'Asia/Taipei', reload: async () => {}, catchUp: async () => {}, redraw: () => {}, markMerged: () => {}, isMerged: () => false, openMenu: null };
+let deps = { getView: () => null, tz: 'Asia/Taipei', reload: async () => {}, catchUp: async () => {}, redraw: () => {}, openMenu: null };
 export function setupLists(d) {
   deps = { ...deps, ...d };
 }
@@ -52,9 +52,6 @@ const PLACE_LIST = (place, name, ic, sortAt) => ({
 export const LISTS = {
   undecided: {
     ...PLACE_LIST('undecided', '還沒決定', 'q', 'created_at'),
-    // 這頁剛併掉、後端還給〔復原〕（併進後 10 秒內）的那幾件，留一張「已併進…」卡在最上面；件數不算它們。
-    // 放在 lead：併掉的是清單最後一件時，清單空了也照畫。
-    lead: (env) => justMerged(env).map((j) => mergedCard(env, j)),
     draw: (env, items) => items.map((j) => undecidedRow(env, j)),
     hint: '剛開、還沒選去處的工作。選好就離開這份清單。',
   },
@@ -242,7 +239,6 @@ function listSpec(key) {
         resLine(key),
         def.hint ? h('p', { class: 'hint' }, def.hint) : null,
         box,
-        def.lead ? def.lead(env) : null,
         items.length ? def.draw(env, items, tab) : h('p', { class: 'hint', 'data-empty': key }, searching && draft(qk).trim() ? `沒有符合「${draft(qk).trim()}」的。` : '這裡沒有東西。'),
         def.foot && items.length ? h('p', { class: 'hint' }, def.foot) : null,
       ];
@@ -276,7 +272,6 @@ function envOf(view, key) {
     ctx: {
       up: view.transport === 'up', snapshot: view.snapshot, now: view.now, tz: deps.tz,
       isOpen: (k) => opened.has(k),
-      markMerged: (id) => deps.markMerged(id),
     },
     // 那件離開這份清單（或這一頁）時，清單最上面寫一句「完成：『那件』移到本週」。
     left: (name, where) => listRes.set(key, { phase: 'ok', text: `完成：「${name}」${where}`, focus: true }),
@@ -330,23 +325,9 @@ function moreOf(env, job, rs) {
 // 還沒決定那排按了之後，清單最上面那句的後半：照送出的動作寫移到哪（定義在 text.js，總表那列的結果字也用）。
 export { UNDECIDED_WHERE };
 
-const justMerged = (env) => objs(env.ctx.snapshot, 'jobs').filter((j) => deps.isMerged(j.id) && j.merged_into && j.buttons?.B66);
-
-// 剛併進別件的那件：寫併到哪、已移到放棄，〔復原〕回到這份清單。
-function mergedCard(env, job) {
-  const rs = rowState(job.id);
-  const to = job.merged_into?.title ?? '別件';
-  // data-row 用 merged：它已經不在這份清單（件數不算），檢查數列時不把它當成還沒決定的一件。
-  return card(env, 'merged', job.id, 'drop', 'drop', {
-    title: nameOf(job), right: n('剛併進'), rs,
-    lines: [h('span', { class: 'tx' }, `已併進「${to}」，移到「放棄」。10 秒內按〔復原〕就回到這份清單。`)],
-    acts: [button(env.ctx, rs, job, 'B66', '復原', { cls: 'line', attrs: { 'data-item': `${job.id}-undo` } })],
-  });
-}
-
 function undecidedRow(env, job) {
   const rs = rowState(job.id);
-  const acts = job.buttons?.B31 ? newJobActs(job, env.ctx, rs, { onOk: (action) => env.left(nameOf(job), UNDECIDED_WHERE[action] ?? '換了去處') }) : [];
+  const acts = job.buttons?.B31 ? newJobActs(job, env.ctx, rs, { onOk: (action) => action !== 'job_merge_into' && env.left(nameOf(job), UNDECIDED_WHERE[action] ?? '換了去處') }) : [];
   return card(env, 'undecided', job.id, 'q', 'q', {
     title: job.title ?? `#${job.id}`, right: n(`${clock(job.created_at, env.ctx.tz)} 開的`), rs,
     lines: [tagOf(job) ? h('span', { class: 'tx' }, tagOf(job)) : null],

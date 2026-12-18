@@ -32,10 +32,10 @@
 use super::schema;
 use super::{
     ALERT_ACCOUNT, AccountWrite, Act, AlertWrite, Applied, Brief, By, Changed, DropTrial, Dropped,
-    EditAct, EffectId, JobId, Ledger, LedgerAct, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren,
-    Opened, Opening, PickAct, Project, Publish, PublishOutcome, Published, RiskAct, StoreError,
-    SwitchAct, SwitchBack, TableRefusal, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening,
-    UpgradeWrite, Words, apply,
+    EditAct, EffectId, HeldDone, HeldWrite, JobId, Ledger, LedgerAct, MarkAct, Marked, Millis,
+    MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, PickAct, Project, Publish,
+    PublishOutcome, Published, RiskAct, StoreError, SwitchAct, SwitchBack, TableRefusal,
+    UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply,
 };
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
@@ -144,6 +144,10 @@ enum Request {
     ),
     /// 頁頂提醒開、收（`AlertWrite`）；回有沒有變（新開、換了原文、收掉）。
     Alert(Box<AlertWrite>, SyncSender<Result<bool, StoreError>>),
+    /// 使用者自己的記帳（`MarkAct`）：不動版本號。
+    Mark(Box<MarkAct>, SyncSender<Result<Marked, StoreError>>),
+    /// 等 10 秒的選擇（`HeldWrite`，規則在 `apply.rs` 的 `held`）。
+    Held(Box<HeldWrite>, SyncSender<Result<HeldDone, StoreError>>),
     Shutdown,
 }
 
@@ -426,6 +430,16 @@ impl Handle {
         self.ask(|reply| Request::Alert(Box::new(w), reply))
     }
 
+    /// 使用者自己的記帳（晚點提醒、看過、按鈕次數）：不動版本號，回那件現在的版本號。
+    pub fn mark(&self, act: MarkAct) -> Result<Marked, StoreError> {
+        self.ask(|reply| Request::Mark(Box::new(act), reply))
+    }
+
+    /// 等 10 秒的選擇：按下、復原、到時送出、清提醒。
+    pub fn held(&self, w: HeldWrite) -> Result<HeldDone, StoreError> {
+        self.ask(|reply| Request::Held(Box::new(w), reply))
+    }
+
     /// 到現在為止（所有複本合計）等寫入回覆的次數與累計時間。
     pub fn spent(&self) -> (u64, Duration) {
         (
@@ -627,6 +641,14 @@ fn serve(
                 out.answer(reply, result, |changed| {
                     Vec::from_iter(changed.then_some(Changed::Page))
                 });
+            }
+            Request::Mark(act, reply) => {
+                let result = mark(&mut conn, &act);
+                out.answer(reply, result, |v| marked(&act, *v));
+            }
+            Request::Held(w, reply) => {
+                let result = apply::held(&mut conn, clock(), &w);
+                out.answer(reply, result, |done| held_told(&w, done));
             }
             Request::SetProject(p, reply) => {
                 let (p, _) = *p;
@@ -893,6 +915,17 @@ impl Request {
             },
             // 只有人會做：終端機的指令、網頁的配對列。
             Request::WebOpen(..) | Request::WebOff(..) | Request::AddKey(..) => By::Cli,
+            // 看過、計數不等磁碟：掉了只是「新的」亮底多亮一次、少算一次，不值得每打開一次面板都等。
+            Request::Mark(m, _) => match **m {
+                MarkAct::Seen { .. } | MarkAct::CountPress { .. } => By::Program,
+                MarkAct::Snooze { .. } | MarkAct::Unsnooze { .. } | MarkAct::SeenAll { .. } => {
+                    By::Web
+                }
+            },
+            Request::Held(w, _) => match **w {
+                HeldWrite::Hold { .. } | HeldWrite::Undo { .. } => By::Web,
+                HeldWrite::Fire { .. } | HeldWrite::Sweep { .. } => By::Program,
+            },
             Request::OpenChildren(..)
             | Request::Upgrade(..)
             | Request::MarkDone(..)
@@ -932,7 +965,9 @@ impl Request {
             | Request::WebOff(..)
             | Request::AddKey(..)
             | Request::Account(..)
-            | Request::Alert(..) => true,
+            | Request::Alert(..)
+            | Request::Mark(..)
+            | Request::Held(..) => true,
             Request::Subscribe(..)
             | Request::Flush(..)
             | Request::FlushSoon
@@ -1049,7 +1084,7 @@ fn alert_write(conn: &mut Connection, now: Millis, w: &AlertWrite) -> Result<boo
 
 /// 開一則提醒：同種類加 `subject` 開著的那則只換原文（開始的時間不動），沒有就新開。回有沒有變。
 /// 原文空的不收（頁頂不會畫空的那則，等於沒開，卻擋住之後同一種的新開）。拿掉這個檢查 tests/store_stage_four.rs 那支紅。
-fn set_alert(
+pub(super) fn set_alert(
     tx: &Transaction,
     kind: &str,
     subject: &str,
@@ -1097,6 +1132,97 @@ fn clear_alert(
         params![kind, subject, now],
     )?;
     Ok(changed > 0)
+}
+
+/// 使用者自己的記帳，一筆交易。不碰 `jobs`、不加版本號。回那件現在的版本號（頁面層的是 `None`）。
+fn mark(conn: &mut Connection, act: &MarkAct) -> Result<Marked, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let version = |job: JobId| -> Result<Option<i64>, StoreError> {
+        let v: Option<i64> = tx
+            .query_row("SELECT version FROM jobs WHERE id = ?1", [job], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        v.map(Some).ok_or(StoreError::NoSuchJob(job))
+    };
+    let out = match act {
+        MarkAct::Snooze { job, until, now } => {
+            if until.is_some_and(|u| u <= *now) {
+                return Err(StoreError::Refused(Refusal::NotNow));
+            }
+            apply::may_snooze(&tx, *job, until.is_none())?;
+            tx.execute(
+                "INSERT INTO snoozes (job_id, until, on_news, pressed_at) VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT (job_id) DO UPDATE SET until = ?2, on_news = ?3, pressed_at = ?4",
+                params![job, until, until.is_none(), now],
+            )?;
+            version(*job)?
+        }
+        MarkAct::Unsnooze { job } => {
+            if tx.execute("DELETE FROM snoozes WHERE job_id = ?1", [job])? != 1 {
+                return Err(StoreError::Refused(Refusal::NotNow));
+            }
+            version(*job)?
+        }
+        MarkAct::Seen { job, now } => {
+            let v = version(*job)?;
+            tx.execute(
+                "INSERT INTO seen (job_id, at) VALUES (?1, ?2) ON CONFLICT (job_id) DO UPDATE SET at = ?2",
+                params![job, now],
+            )?;
+            v
+        }
+        MarkAct::SeenAll { now } => {
+            tx.execute(
+                "INSERT INTO web_state (id, buttons_open, buttons_at, seen_all_at) VALUES (1, 0, ?1, ?1) \
+                 ON CONFLICT (id) DO UPDATE SET seen_all_at = ?1",
+                [now],
+            )?;
+            None
+        }
+        MarkAct::CountPress { day, stale } => {
+            tx.execute(
+                "INSERT INTO press_days (day, total, stale) VALUES (?1, 1, ?2) \
+                 ON CONFLICT (day) DO UPDATE SET total = total + 1, stale = stale + ?2",
+                params![day, i64::from(*stale)],
+            )?;
+            None
+        }
+    };
+    tx.commit()?;
+    Ok(out)
+}
+
+/// 記帳寫完要通知什麼：晚點提醒變了發那件（別的分頁重抓、收起或拿回來）；全部看過發整頁；
+/// 看過一件、計數不發（只影響「新的」亮底，別的分頁下次重抓就對，免得每打開一次面板所有分頁都重抓）。
+fn marked(act: &MarkAct, version: Marked) -> Vec<Changed> {
+    match (act, version) {
+        (MarkAct::Snooze { job, .. } | MarkAct::Unsnooze { job }, Some(v)) => {
+            vec![job_changed(*job, v)]
+        }
+        (MarkAct::SeenAll { .. }, _) => vec![Changed::Page],
+        _ => Vec::new(),
+    }
+}
+
+/// 等 10 秒的選擇寫完要通知什麼：那件的 `held` 變了發那件（版本號照現在的）；開或收提醒發整頁。
+fn held_told(w: &HeldWrite, done: &HeldDone) -> Vec<Changed> {
+    let job = match w {
+        HeldWrite::Hold { job, .. } | HeldWrite::Undo { job, .. } => Some(*job),
+        HeldWrite::Fire { act, .. } => Some(act.job),
+        HeldWrite::Sweep { .. } => None,
+    };
+    match (done, job) {
+        (HeldDone::Kept { version }, Some(job)) => vec![job_changed(job, *version)],
+        (HeldDone::Sent(a), Some(job)) => vec![job_changed(job, a.version)],
+        (HeldDone::Refused { version, .. }, Some(job)) => {
+            let mut told = vec![Changed::Page];
+            told.extend(version.map(|v| job_changed(job, v)));
+            told
+        }
+        (HeldDone::Swept(n), _) if *n > 0 => vec![Changed::Page],
+        _ => Vec::new(),
+    }
 }
 
 /// 打開網頁按鈕。已經開著不動（連打開的時間也不改）。

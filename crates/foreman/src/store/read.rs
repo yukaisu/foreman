@@ -1239,6 +1239,25 @@ impl Reader {
         })
     }
 
+    /// 到時（`due_at` 不晚於 `now`）還沒結束的等 10 秒選擇，舊的在前（巡查每輪結尾送出）。
+    pub fn held_due(&self, now: Millis) -> Result<Vec<super::snap::HeldRow>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT job_id, id, slot, press, at, due_at FROM held \
+             WHERE ended IS NULL AND due_at <= ?1 ORDER BY due_at, id",
+        )?;
+        let rows = stmt.query_map([now], super::snap::held_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// 開著、`since` 早於 `before` 的「等 10 秒送不出去」提醒有幾則（有才叫寫入那邊收）。
+    pub fn old_held_alerts(&self, before: Millis) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT count(*) FROM alerts WHERE kind = ?1 AND cleared_at IS NULL AND since < ?2",
+            rusqlite::params![super::ALERT_HELD_REFUSED, before],
+            |r| r.get(0),
+        )?)
+    }
+
     /// 這件工作還沒答的題，帶被問的時間。執行編號是負的回 `BadState`。
     fn open_questions(&self, job: JobId) -> Result<Vec<(OpenQuestion, Millis)>, StoreError> {
         let mut stmt = self.conn.prepare(

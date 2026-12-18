@@ -11,7 +11,7 @@ use foreman::store::{
     Act, Actor, Applied, By, EffectId, JobId, Millis, MoveAct, NewJob, OpenChildren, Opened,
     Opening, Read, StoreError,
 };
-use foreman::store::{UpgradeDone, UpgradeWrite};
+use foreman::store::{HeldDone, HeldWrite, UpgradeDone, UpgradeWrite};
 use foreman_core::criteria::Report as AiReport;
 use foreman_core::decide::{Event, Refusal, Status};
 use std::cell::RefCell;
@@ -342,6 +342,10 @@ pub enum Point {
     BeforeUpgrade,
     /// 改版那幾格寫進去了，巡查還沒收到結果：`Store::upgrade` 寫進去之後。
     AfterUpgrade,
+    /// 等 10 秒的選擇到時了、還沒送：`Store::held` 被叫、還沒寫之前。
+    BeforeFire,
+    /// 到時送出寫進去了，巡查還沒收到結果：`Store::held` 寫進去之後。
+    AfterFire,
 }
 
 pub const POINTS: [Point; 3] = [Point::BeforeCheck, Point::AfterRecord, Point::AfterApply];
@@ -451,6 +455,17 @@ impl Store for DyingStore {
         if !self.crash.borrow().dead {
             self.inner.flush_soon();
         }
+    }
+    fn held(&self, w: HeldWrite) -> Result<HeldDone, StoreError> {
+        let dead = self.crash.borrow().dead;
+        if dead || self.crash.borrow_mut().pass(Point::BeforeFire) {
+            return Err(died());
+        }
+        let r = self.inner.held(w)?;
+        if self.crash.borrow_mut().pass(Point::AfterFire) {
+            return Err(died());
+        }
+        Ok(r)
     }
 }
 
