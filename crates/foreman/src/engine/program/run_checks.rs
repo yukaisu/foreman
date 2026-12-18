@@ -205,13 +205,16 @@ fn covers(want: &str, path: &str) -> bool {
     }
 }
 
+/// 找到的腳本：內容、這次改了登記的腳本、登記的那支在 HEAD 上跟主分支一字不差時它在 repo 裡的路徑。
+type Found = (Vec<u8>, bool, Option<String>);
+
 /// 要跑的腳本內容、「這次改了登記的腳本」，與登記的腳本在 HEAD 上跟主分支一字不差時它在 repo 裡的路徑；
 /// 找不到回停下的原因（裡層的 `Err`）。
 fn script_of(
     order: &ProgramOrder,
     ws: &OrderWorkspace,
     changed: &[String],
-) -> Result<Result<(Vec<u8>, bool, Option<String>), String>, String> {
+) -> Result<Result<Found, String>, String> {
     let control = &ws.control;
     if let Some(registered) = ws.project.checks.as_deref() {
         // 登記時收 `./scripts/x.sh` 這種寫法；git 印的改檔清單沒有 `./`，整理成同一種寫法才比得到。
