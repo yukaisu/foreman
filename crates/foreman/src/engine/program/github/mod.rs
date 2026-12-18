@@ -71,7 +71,7 @@ pub fn repo_of(remote: &str) -> Option<String> {
 }
 
 /// 遠端是本機資料夾（不是網址）：絕對路徑或 `file://`。
-fn is_local(remote: &str) -> bool {
+pub(crate) fn is_local(remote: &str) -> bool {
     remote.starts_with('/') || remote.starts_with("file://")
 }
 
@@ -283,6 +283,12 @@ pub(crate) fn fetch_branch(control: &Path, b: &str) -> Result<Option<String>, St
     }
     crate::workspace::read_ref(control, PR_HEAD_REF).map_err(Step::Flaky)
 }
+
+/// `gh pr view <號>` 找不到這個 PR 時錯誤訊息裡的字：真的 gh 回 GraphQL 那句，假 GitHub 回 `no pull requests found`。
+pub(crate) const NOT_FOUND_PR: &[&str] = &[
+    "Could not resolve to a PullRequest",
+    "no pull requests found",
+];
 
 /// 抓下來的 PR 分支放的 ref（只在控制程式那份，不推）。
 pub(crate) const PR_HEAD_REF: &str = "refs/foreman/pr-head";

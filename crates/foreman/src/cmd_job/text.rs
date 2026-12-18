@@ -623,6 +623,31 @@ pub fn value(v: &Value) -> String {
     }
 }
 
+/// 放棄後收尾那一行（`job show` 最後印，讀得出來與讀不出來的工作都印）；`skipped`（工作不再是放棄的）不印。
+/// 卡住時那句帶「要留」與自己刪的指令，換行後縮兩格。
+pub fn tidy_line(t: &crate::store::Tidy) -> Option<String> {
+    use crate::store::TidyState;
+    let detail = t.detail.as_deref().map(|d| d.replace('\n', "\n  "));
+    let line = match t.state {
+        TidyState::Todo => "放棄後收尾：等下一輪收".to_string(),
+        TidyState::Running => "放棄後收尾：正在收".to_string(),
+        TidyState::Retry => format!(
+            "放棄後收尾：{}",
+            detail.unwrap_or_else(|| "等一下再試".to_string())
+        ),
+        TidyState::Done => format!(
+            "放棄後收尾：{}",
+            detail.unwrap_or_else(|| "收完了".to_string())
+        ),
+        TidyState::Stuck => format!(
+            "放棄後收尾卡住：{}",
+            detail.unwrap_or_else(|| "（沒寫原因）".to_string())
+        ),
+        TidyState::Skipped => return None,
+    };
+    Some(line)
+}
+
 /// `job show` 的 PR 那一行：`PR #7 檢查中 <網址>`。狀態照 `prs.state` 換成中文；不認得的照原字印。
 pub fn pr_line(pr: &crate::store::PrSaid) -> String {
     let state = match pr.state.as_str() {

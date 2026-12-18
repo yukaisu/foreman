@@ -1,5 +1,5 @@
 //! 假 GitHub（`foreman fake-gh`，`gh.rs` 的 `Mode::Fake` 直接叫 `run`）：測試與 `foreman run --github fake` 用，跟 `fake-ai` 一樣算正式程式。
-//! 只演控制程式用到的五種：`pr list`、`pr create`、`pr edit`、`pr view`、`pr merge`。
+//! 只演控制程式用到的六種：`pr list`、`pr create`、`pr edit`、`pr view`、`pr merge`、`pr close`（放棄後的收尾）。
 //!
 //! 欄位名與旗標照這台機器的 gh 2.106（12-18 對過 `gh pr view --help` 的 JSON FIELDS、`gh pr list --help`、`gh pr create --help`）；
 //! 真的長相存在 `tests/fixtures/gh/`，`tests/github_actions.rs` 拿假的輸出跟它比欄位。對不上以真的為準。
@@ -30,7 +30,7 @@ pub struct State {
     pub prs: Vec<FakePr>,
     #[serde(default)]
     pub faults: Faults,
-    /// 每次會改東西的呼叫照順序記一筆：`opened <號>`、`edited <號>`、`merged <號>`。數「開了幾張、合了幾次」用（不寫成 create 這類開頭：store_single_writer 會當成 SQL）。
+    /// 每次會改東西的呼叫照順序記一筆：`opened <號>`、`edited <號>`、`merged <號>`、`closed <號>`。數「開了幾張、合了幾次」用（不寫成 create 這類開頭：store_single_writer 會當成 SQL）。
     #[serde(default)]
     pub calls: Vec<String>,
 }
@@ -210,6 +210,23 @@ fn act(s: &mut State, remote: &Path, repo: &str, args: &[&str], input: &str) -> 
         },
         ["pr", "merge", n, rest @ ..] => match find(s, repo, n) {
             Some(i) => merge(s, remote, i, rest),
+            None => fail(1, &format!("no pull requests found for {n}")),
+        },
+        // 照真的 gh：開著的關掉；已經關著的照樣成功；已經合併的回錯。不刪分支。
+        ["pr", "close", n] => match find(s, repo, n) {
+            Some(i) => match s.prs[i].state.as_str() {
+                "OPEN" => {
+                    s.prs[i].state = "CLOSED".to_string();
+                    let number = s.prs[i].number;
+                    s.calls.push(format!("closed {number}"));
+                    ok(String::new())
+                }
+                "CLOSED" => ok(String::new()),
+                _ => fail(
+                    1,
+                    &format!("X Pull request #{n} can't be closed because it was already merged"),
+                ),
+            },
             None => fail(1, &format!("no pull requests found for {n}")),
         },
         _ => fail(1, &format!("假 GitHub 不演這個指令：{}", args.join(" "))),

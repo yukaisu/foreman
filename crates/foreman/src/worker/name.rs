@@ -30,6 +30,12 @@ impl Names {
         format!("{}j{job}-r{run}.service", self.all_prefix())
     }
 
+    /// 放棄後的收尾工人（`worker/watch.rs` 的 `tidy_round`）：`foreman-<8 字>-j<工作>-rtidy.service`。開頭跟這件工作的執行一樣
+    /// （`job_prefix` 含 `-r`），所以「同一件工作同時最多一個工人」照樣管到它。
+    pub fn tidy_unit(&self, job: JobId) -> String {
+        format!("{}j{job}-rtidy.service", self.all_prefix())
+    }
+
     /// 一件工作所有執行共同的開頭。含到 `-r`：工作 1 的開頭才對不到工作 12 的名字
     /// （拿掉 `-r` 的話 tests/worker_name.rs 工作 1 對 12 那列會紅）。
     pub fn job_prefix(&self, job: JobId) -> String {
