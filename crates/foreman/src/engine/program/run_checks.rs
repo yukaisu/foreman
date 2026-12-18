@@ -6,6 +6,8 @@
 //! 2. 照步驟表的 `pick` 挑檢查種類：每個路徑都對到 → 那幾種；有一個沒對到、表沒寫 `pick`、沒改任何檔 → 全跑。
 //! 3. 拿腳本：專案登記了 `checks` → 先抓一次主分支，讀主分支上那一版（AI 改得到工作分支上那支，不用它）；
 //!    主分支沒有就停下。沒登記 → 用表裡凍結的那支。腳本寫進這次執行的資料夾，在控制程式那份的最上層跑。
+//!    登記的那支在工作分支上跟主分支一字不差、而且可以執行（多數時候如此）：直接跑控制程式那份裡的那支，
+//!    腳本用自己的位置找 repo（`cd "$(dirname "$0")/.."` 這類寫法）才找得到；不一樣時照舊跑執行資料夾那份。
 //! 4. 已追蹤的檔還原成 HEAD（上一次被砍在測試途中留下的改動不算到這次；被忽略的編譯結果留著），記下 HEAD。
 //! 5. 第一次跑；有紅的就只重跑紅的（`FOREMAN_ONLY`）。挑了一部分而且過了，同一格接著跑全套。
 //! 6. 核對 HEAD 還是第 4 步那顆、已追蹤的檔沒被改；不符算腳本起不來。
@@ -57,14 +59,19 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
     let changed = changed_paths(control, branch)?;
     let picked = pick(order, &changed);
     mark("checks:picked")?;
-    let (script, script_changed) = match script_of(order, ws, &changed)? {
+    let (script, script_changed, same_in_repo) = match script_of(order, ws, &changed)? {
         Ok(found) => found,
         Err(stop) => return Ok(broken(stop).into()),
     };
-    let script_path = dir.join(SCRIPT_FILE);
-    write_script(&script_path, &script)?;
+    let copied = dir.join(SCRIPT_FILE);
+    write_script(&copied, &script)?;
     mark("checks:script")?;
     reset_tracked(control)?;
+    // 還原之後，控制程式那份裡的那支就是 HEAD 那版（含可不可以執行）。
+    let script_path = match same_in_repo.map(|rel| control.join(rel)) {
+        Some(p) if is_executable(&p) => p,
+        _ => copied,
+    };
     let tested = head(control)?;
     mark("checks:reset")?;
     let mut runner = Runner {
@@ -198,12 +205,13 @@ fn covers(want: &str, path: &str) -> bool {
     }
 }
 
-/// 要跑的腳本內容與「這次改了登記的腳本」；找不到回停下的原因（裡層的 `Err`）。
+/// 要跑的腳本內容、「這次改了登記的腳本」，與登記的腳本在 HEAD 上跟主分支一字不差時它在 repo 裡的路徑；
+/// 找不到回停下的原因（裡層的 `Err`）。
 fn script_of(
     order: &ProgramOrder,
     ws: &OrderWorkspace,
     changed: &[String],
-) -> Result<Result<(Vec<u8>, bool), String>, String> {
+) -> Result<Result<(Vec<u8>, bool, Option<String>), String>, String> {
     let control = &ws.control;
     if let Some(registered) = ws.project.checks.as_deref() {
         // 登記時收 `./scripts/x.sh` 這種寫法；git 印的改檔清單沒有 `./`，整理成同一種寫法才比得到。
@@ -216,14 +224,21 @@ fn script_of(
         }
         let rev = format!("origin/{}", ws.project.branch);
         return Ok(match file_at(control, &rev, path)? {
-            Some(text) => Ok((text, changed.iter().any(|c| c == path))),
+            Some(text) => {
+                let same = file_at(control, "HEAD", path)?.as_ref() == Some(&text);
+                Ok((
+                    text,
+                    changed.iter().any(|c| c == path),
+                    same.then(|| path.clone()),
+                ))
+            }
             None => Err(format!(
                 "登記的檢查腳本 {path} 在主分支（{rev}）找不到：先把它合進主分支，或用 foreman project set 改登記的路徑，再按再試"
             )),
         });
     }
     Ok(match &order.script {
-        Some(s) => Ok((s.text.clone().into_bytes(), false)),
+        Some(s) => Ok((s.text.clone().into_bytes(), false, None)),
         None => Err("沒有檢查腳本：步驟表這一格沒寫 script，專案也沒登記 --checks".to_string()),
     })
 }
@@ -240,6 +255,18 @@ fn git_path(rel: &str) -> String {
 fn write_script(path: &Path, text: &[u8]) -> Result<(), String> {
     std::fs::write(path, text).map_err(|e| format!("寫不進 {}：{e}", path.display()))?;
     set_executable(path)
+}
+
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable(_: &Path) -> bool {
+    false
 }
 
 #[cfg(unix)]
