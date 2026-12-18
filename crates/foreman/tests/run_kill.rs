@@ -1,11 +1,11 @@
-//! 真的強制砍 `foreman run` 30 次再重起：工作照樣走完、同一件對外的事不做兩次。
+//! 真的強制砍 `foreman run` 60 次再重起：工作照樣走完、同一件對外的事不做兩次。
 //!
 //! 邊界：真的起編好的執行檔（`--every 200`）、隨機等 0～400 毫秒、真的 SIGKILL（`Child::kill`）；
 //! 最後一次不砍、跑到全部結束後送真的 SIGTERM（叫系統的 `kill`）。步驟表與開工作在測試裡寫：
 //! 一批 100 件，50 件四格程式格子（`line4`）、20 件同樣的表但要等前 50 件裡的一件做完（`after`）、
 //! 10 件程式格子接關卡（`gate2`）、20 件大工作（`big`：交 3 件 `line4` 子工作的清單 → 開子工作 → 程式格子）。
 //! 每次重起前全部都結束了就再開一批，保證每次都砍在還有事做的時候。
-//! 查：每次都是被 SIGKILL 收掉的；至少 15 次那一段有往前走；至少 1 次砍在「外面做了、資料檔還沒記」那一刻；每件不是做完、就是照表停在關卡；
+//! 查：每次都是被 SIGKILL 收掉的；至少 30 次那一段有往前走；至少 1 次砍在「外面做了、資料檔還沒記」那一刻；每件不是做完、就是照表停在關卡；
 //! 流水帳每把鑰匙剛好一行、總數照工作組成算得出來；要做的事全部標做完。
 //! 拿掉 `program/mod.rs` 的「先查」那一行，這支會紅（砍在「外面做了、資料檔還沒記」那一刻的會做第二次）。
 //! 亂數種子印在第一行，`FOREMAN_KILL_SEED=<種子>` 重放同一組等待時間（砍到哪一行還是會不同）。
@@ -30,9 +30,9 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use worker_common::Rng;
 
-const KILLS: usize = 30;
+const KILLS: usize = 60;
 const MAX_WAIT_MS: u64 = 400;
-const MIN_PROGRESS: usize = 15;
+const MIN_PROGRESS: usize = 30;
 /// 一批各種幾件，與每件寫幾把鑰匙。
 const LINE: usize = 50;
 const AFTER: usize = 20;
@@ -300,7 +300,7 @@ fn summary_line(p: &Place, n: usize) -> String {
 }
 
 #[test]
-fn killed_thirty_times_every_job_ends_and_nothing_is_done_twice() {
+fn killed_sixty_times_every_job_ends_and_nothing_is_done_twice() {
     let seed = std::env::var("FOREMAN_KILL_SEED")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -443,7 +443,8 @@ fn killed_thirty_times_every_job_ends_and_nothing_is_done_twice() {
         counts.len()
     );
     // 這支測試守「不做兩次」靠的就是砍在這個縫：一次都沒砍到等於沒驗到。
-    // 本機每 30 次砍裡，砍下去時卡在這個縫的有 5～15 件，連跑十幾次沒有一次是 0。
+    // 暫存資料夾放記憶體之後程式跑得快、這個縫變短：本機每 60 次砍裡砍中 5～11 次（6 輪量的；30 次時 3～7 次，
+    // 約每百輪一輪是 0 而紅，所以砍 60 次）。
     assert!(
         gap_hits >= 1,
         "{KILLS} 次都沒砍在「外面做了、資料檔還沒記」那一刻，驗不到不做兩次（種子 {seed}）"
