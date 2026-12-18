@@ -10,12 +10,15 @@
 mod worker_common;
 
 use foreman::worker::line::{
-    KEEP_ALIVE_LINE, Line, classify, parse_prompt_line, prompt_line, result_line, session_line,
+    KEEP_ALIVE_LINE, Line, classify, parse_prompt_line, parse_prompt_uuid, prompt_line,
+    result_line, session_line,
 };
 use foreman::worker::message::{
-    AiKind, BEAT_FILE, Beat, CollectKind, CriteriaSaid, Finish, FormSaid, Launch, ORDER_FILE,
-    Order, Outcome, RESULT_FILE, ReadError, SaidCheck, SaidText, read_beat, read_finish,
-    read_order, run_dir, write_beat, write_finish, write_order,
+    AI_SAID_FILE, AiKind, AiSaid, BEAT_FILE, Beat, ChatLine, CollectKind, CriteriaSaid, Finish,
+    FormSaid, Heard, HeardFile, HeardId, Launch, ORDER_FILE, Order, Outcome, RESULT_FILE,
+    ReadError, SaidCheck, SaidText, append_ai_said, chat_uuid, parse_heard_id, prompt_uuid,
+    read_ai_said, read_beat, read_finish, read_heard, read_order, read_says, run_dir, write_beat,
+    write_finish, write_heard, write_order, write_say,
 };
 use foreman::worker::talks::{read_talks, remember, talks_path};
 use foreman_core::decide::ChildSpec;
@@ -63,6 +66,7 @@ fn an_order() -> Order {
         quota_pause: false,
         answers: Vec::new(),
         may_ask: false,
+        chat: Vec::new(),
     }
 }
 
@@ -80,6 +84,7 @@ fn a_beat() -> Beat {
         last_output_at: Some(1_796_774_399_000),
         account: None,
         quota: None,
+        doing: None,
     }
 }
 
@@ -265,11 +270,16 @@ fn writing_leaves_no_temp_file() {
 #[test]
 fn prompt_line_round_trips_and_rejects_others() {
     let text = "第一行\nfake: work 10\n\"引號\"";
-    let line = prompt_line(text);
+    let line = prompt_line(text, "00000000-0000-4001-8000-000000000002");
     assert!(!line.contains('\n'), "題目要擠成一行：{line}");
     assert_eq!(
         parse_prompt_line(&format!("{line}\n")).as_deref(),
         Some(text)
+    );
+    // 帶的 uuid 解得回來：假 AI 讀到題目時照它印「讀到了」。
+    assert_eq!(
+        parse_prompt_uuid(&line).as_deref(),
+        Some("00000000-0000-4001-8000-000000000002")
     );
     assert_eq!(parse_prompt_line("就是一段字"), None);
     assert_eq!(parse_prompt_line(r#"{"type":"system","text":"x"}"#), None);
@@ -487,4 +497,57 @@ fn talks_round_trip_missing_is_empty_and_junk_is_unreadable() {
     let (why, _) = bad_head(read_talks(&root, 7).unwrap_err());
     assert!(why.contains("不是合法 JSON"), "{why}");
     assert!(remember(&root, 7, "寫程式", "id-4").is_err());
+}
+
+/// 插話與題目的 uuid 解得回是哪一句、哪一輪；Claude Code 自己的訊息不認。
+#[test]
+fn chat_and_prompt_uuids_round_trip() {
+    assert_eq!(chat_uuid(42), "00000000-0000-4000-8000-00000000002a");
+    assert_eq!(parse_heard_id(&chat_uuid(42)), Some(HeardId::Chat(42)));
+    assert_eq!(prompt_uuid(7, 1), "00000000-0000-4001-8001-000000000007");
+    assert_eq!(parse_heard_id(&prompt_uuid(7, 1)), Some(HeardId::Prompt(1)));
+    assert_eq!(parse_heard_id("cb30a633-3c98-4f88-8a15-137ec7a48418"), None);
+}
+
+/// 插話檔同名已在不重寫；讀回照編號排、暫存檔不讀、讀不懂的另外回；AI 說的話沒換行結尾的最後一行不算。
+#[test]
+fn say_heard_and_said_files() {
+    let dir = temp_dir("chat-files");
+    let line = |id, text: &str| ChatLine {
+        id,
+        text: text.to_string(),
+        at: 1,
+    };
+    assert!(write_say(&dir, &line(12, "後")).unwrap());
+    assert!(write_say(&dir, &line(3, "前")).unwrap());
+    assert!(!write_say(&dir, &line(3, "改過")).unwrap());
+    std::fs::write(dir.join("say/.4.json.tmp"), "寫一半").unwrap();
+    std::fs::write(dir.join("say/5.json"), "壞的").unwrap();
+    let (got, bad) = read_says(&dir);
+    assert_eq!(got, vec![line(3, "前"), line(12, "後")]);
+    assert_eq!(bad.len(), 1, "{bad:?}");
+    let heard = HeardFile {
+        format: 1,
+        prompt_at: Some(9),
+        heard: vec![Heard { id: 3, at: 10 }],
+    };
+    write_heard(&dir, &heard).unwrap();
+    assert_eq!(read_heard(&dir).unwrap(), Some(heard));
+    append_ai_said(
+        &dir,
+        &AiSaid {
+            n: 1,
+            at: 1,
+            text: "甲".into(),
+        },
+    )
+    .unwrap();
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(dir.join(AI_SAID_FILE))
+        .and_then(|mut f| std::io::Write::write_all(&mut f, br#"{"n":2,"at":2,"te"#))
+        .unwrap();
+    let said = read_ai_said(&dir).unwrap();
+    assert_eq!(said.len(), 1);
+    assert_eq!(said[0].text, "甲");
 }

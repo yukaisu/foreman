@@ -171,6 +171,51 @@ impl<'a> Seen<'a> {
             .filter(|h| h.slot.starts_with("question:"))
     }
 
+    /// 〔對話〕送出一句時會發生什麼（畫面 `ai.chat_mode`，B37 也照它分支）；做完、取消、放棄、讀不出來是 `None`。
+    /// 先後：做完／讀不出來 → 有題目沒答 → 這一格是 AI 還是程式（程式優先於其他停著的）。
+    pub fn chat_mode(&self) -> Option<ChatMode> {
+        if self.finished() {
+            return None;
+        }
+        let r = self.ok()?;
+        if self.choosing() {
+            return Some(ChatMode::Asked);
+        }
+        let status = &r.row.job.status;
+        let step = match status {
+            Status::Ready { step }
+            | Status::Running { step, .. }
+            | Status::WaitingYou { step, .. }
+            | Status::WaitingChildren { step, .. }
+            | Status::Halted { step } => Some(*step),
+            Status::Pending | Status::Done | Status::Cancelled => None,
+        };
+        let body = step
+            .and_then(|i| r.table.as_ref()?.steps.get(i))
+            .map(|s| &s.body);
+        let is_ai = matches!(body, Some(Body::Ai { .. }));
+        let is_program = matches!(body, Some(Body::Program { .. }));
+        // 在本週、按過開始才會真的起 AI；收著、暫停的照「先存著」。
+        let going = r.row.place == Place::ThisWeek && r.row.started;
+        Some(match status {
+            Status::Running { .. } | Status::Ready { .. } if is_ai && going => ChatMode::Live,
+            Status::WaitingYou { .. }
+                if is_ai && kind_is(self, YouKind::Failed) && self.can(Can::Retry) =>
+            {
+                ChatMode::Retry
+            }
+            Status::Running { .. }
+            | Status::Ready { .. }
+            | Status::WaitingYou { .. }
+            | Status::Halted { .. }
+                if is_program =>
+            {
+                ChatMode::Program
+            }
+            _ => ChatMode::Later,
+        })
+    }
+
     /// 這件現在給網頁看的那份文字的指紋；沒有是 `null`。
     fn shown(&self, kind: &str) -> Value {
         self.side.shown.get(kind).map_or(Value::Null, |s| json!(s))
@@ -193,6 +238,33 @@ impl Why {
             Why::Finished => "finished",
             Why::ChecksRunning => "checks_running",
             Why::NotWired => "not_wired",
+        }
+    }
+}
+
+/// 〔對話〕送出一句時會發生什麼（格式說明 `ai.chat_mode`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatMode {
+    /// AI 格子在跑、或排著馬上要起 AI：巡查下一輪送給它，做完手上這步讀到。
+    Live,
+    /// AI 格子失敗停下、能重試：存著、同一筆交易重試，帶著這句重做那一格。
+    Retry,
+    /// 有題目沒答：存著，答完接回時帶走。
+    Asked,
+    /// 程式格子在跑或停下：這一格沒有 AI，存著，之後叫 AI 時帶。
+    Program,
+    /// 其他還沒結束的（關卡、等子工作、還沒開始、收著、暫停）：存著，下一次叫 AI 時帶。
+    Later,
+}
+
+impl ChatMode {
+    pub fn code(self) -> &'static str {
+        match self {
+            ChatMode::Live => "live",
+            ChatMode::Retry => "retry",
+            ChatMode::Asked => "asked",
+            ChatMode::Program => "program",
+            ChatMode::Later => "later",
         }
     }
 }
@@ -279,6 +351,10 @@ pub enum Go {
     },
     /// 〔選項〕旁的〔復原〕：收回 `input.held` 指的那一筆。
     UndoHeld,
+    /// 〔對話〕送出一句（`input.text`）：`retry` 有值時跟〔重試〕同一筆交易（版本號加一），沒有只存著（不加）。
+    Chat {
+        retry: Option<u64>,
+    },
     /// 〔重新開始〕：不寫，回這件現在的樣子。
     Restart,
     /// 這個選擇還沒接上：回做不了，`raw` 是這句。
@@ -605,6 +681,25 @@ pub static ROWS: &[Row] = &[
         judge: |s| match s.run() {
             Some(run) if s.can(Can::Retry) => Ok(Go::Retry { run }),
             _ => Err(Why::NotNow),
+        },
+    },
+    Row {
+        button: "B37",
+        action: "chat_send",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: &["text"],
+        // 看情況：AI 格子失敗停下那種跟重試同一筆、加一；其他只存著、不加（`web_press_table` 逐狀態對）。
+        bumps: false,
+        only_if_can: false,
+        shows: |s| !s.finished(),
+        // 做完、取消、放棄由 `Row::judge` 先擋成 `Why::Finished`，到不了這裡。
+        // 跟畫面的 `ai.chat_mode` 同一個判斷（`Seen::chat_mode`），不另寫一份：
+        // 只有 AI 格子失敗才帶話重試；程式格子失敗的重試是〔放行重跑〕，那句沒人讀，只存著。
+        judge: |s| match (s.chat_mode(), s.run()) {
+            (None, _) => Err(Why::NotNow),
+            (Some(ChatMode::Retry), Some(run)) => Ok(Go::Chat { retry: Some(run) }),
+            (Some(_), _) => Ok(Go::Chat { retry: None }),
         },
     },
     Row {

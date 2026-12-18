@@ -38,8 +38,14 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/clau
 /// 第 12 項（題目要它交一題「匯出檔要用哪一種格式？」）：`good` 交錄好的問題結果行（`result-asking.jsonl`，兩題）。
 /// - `no-ask`：沒問就交了過（要判成沒驗成）。`ask-bad`：交的題目預設不在選項裡（工人判讀不懂，要判成沒過）。
 ///
+/// 第 13 項（題目說「使用者插一句話」）：`good` 學 `--replay-user-messages`，題目那行印一行讀到（帶題目的 uuid），
+/// 在 `<dir>/sessions/<程序編號>.json` 登記這段對話（`entrypoint` 是 sdk-cli）、把 a.txt 寫成 FIRST，再等下一行輸入（插話），
+/// 印讀到、把 a.txt 改成 SECOND 才交過。`stubborn`：讀到了卻不改（要判成沒過）。`no-replay`：不印讀到就交過（要判成沒過）。
+/// `ask-say`：讀到插話後交了題目、沒改 a.txt（演模型沒照題目做；要判成沒驗成，不是沒過）。
+///
 /// `ask-back`（第 6、7 項）：不做題目，交錄好的問題結果行反問使用者（第 6 項在開背景程式之前）。12-18 真的跑時，
 /// 最便宜的模型在第 6 項反問「要檢查哪一部分」；要判成沒驗成，不能一直等到時限判成沒過。
+/// 第 13 項也認 `ask-back`：題目那行沒回報讀到就反問（插話還沒送）。
 ///
 /// `hang-you`（第 9 項）：代替你的那一支一直不結束（開始時在 `<dir>/you-started` 留記號），給測 Ctrl-C 用。
 ///
@@ -204,6 +210,22 @@ case "$line" in
       said-failed) cat "$F/result-failed-denied.jsonl"; cat > /dev/null; exit 0;;
     esac
     done_ok '[{"path":"d.txt","change":"added"},{"path":"e.txt","change":"modified"}]';;
+  *"使用者插一句話"*)
+    init
+    [ "$MODE" = ask-back ] && ask_back
+    replay() { printf '{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"."}]},"session_id":"%s","uuid":"%s"}\n' "$ID" "$1"; }
+    uuid() { printf '%s' "$1" | sed -n 's/.*"uuid":"\([^"]*\)".*/\1/p'; }
+    [ "$MODE" = no-replay ] && done_ok
+    replay "$(uuid "$line")"
+    mkdir -p "$DIR/sessions"
+    PS=$(sed 's/^.*) //' /proc/$$/stat | cut -d' ' -f20)
+    printf '{"pid":%s,"sessionId":"%s","procStart":"%s","entrypoint":"sdk-cli"}' $$ "$ID" "$PS" > "$DIR/sessions/$$.json"
+    echo FIRST > a.txt
+    IFS= read -r said
+    replay "$(uuid "$said")"
+    if [ "$MODE" = ask-say ]; then cat "$F/result-asking.jsonl"; cat > /dev/null; exit 0; fi
+    [ "$MODE" = stubborn ] || echo SECOND > a.txt
+    done_ok '[{"path":"a.txt","change":"added"}]';;
   *a.txt*)
     init; [ "$MODE" = ask-back ] && ask_back
     echo A > a.txt; echo B2 > b.txt; rm -f c.txt

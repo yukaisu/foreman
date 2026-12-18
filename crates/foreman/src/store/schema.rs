@@ -78,6 +78,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "019_retry_notes",
         include_str!("../../migrations/019_retry_notes.sql"),
     ),
+    (
+        "020_chat_seq",
+        include_str!("../../migrations/020_chat_seq.sql"),
+    ),
 ];
 
 /// 資料檔現在第幾版（SQLite 的 user_version；空檔是 0）。

@@ -62,16 +62,18 @@
 //! - 已經記了借出、卻沒記過主程序的（這個功能上線前起的工人）一律算對不上，收掉重派一次。
 
 use super::collect::base_dir;
+use super::editor::{self, Editor};
 use super::gate::{self, Blocked, Gate, NO_ACCOUNT, NO_AGE_GATE_ROW, Why};
 use super::message::{
-    AiKind, Beat, CollectKind, FORMAT, Finish, Launch, Order, OrderBrief, OrderCriteria,
-    OrderMockup, OrderRead, Outcome, Quota, RESULT_FILE, ReadError, SaidText, read_beat,
-    read_finish, read_json, read_order, run_dir, write_json, write_order,
+    AiKind, Beat, CollectKind, FORMAT, Finish, Launch, ORDER_FILE, Order, OrderBrief,
+    OrderCriteria, OrderMockup, OrderRead, Outcome, Quota, RESULT_FILE, ReadError, SaidText,
+    read_ai_said, read_beat, read_finish, read_heard, read_json, read_order, run_dir, write_json,
+    write_order, write_say,
 };
 use super::name::Names;
 use super::outputs;
 use super::service::{Services, Started, WorkerCommand};
-use super::talks::talks_path;
+use super::talks::{read_talks, talks_path};
 use crate::engine::program::check_words::words_in;
 use crate::engine::program::github;
 use crate::engine::program::message::{
@@ -82,6 +84,7 @@ use crate::engine::program::workspace::collect::CHANGED_LINES;
 use crate::engine::program::workspace::tidy;
 use crate::engine::program::workspace::{CLEANUP, NEEDS_WORKSPACE};
 use crate::engine::{self, Dispatch, Hand};
+use crate::store::chat::RunChat;
 use crate::store::read::Reader;
 use crate::store::said::{CheckSaid, Gave, Handed, Said, checks_words_of};
 use crate::store::writer::Handle;
@@ -252,6 +255,12 @@ pub struct Config {
     /// 放棄後的收尾連不上、沒登入、工人沒交結果，隔多久再派；收尾一次做超過多久就收掉（`tidy.rs` 的 `RETRY_AFTER`、`LIMIT`）。測試調短。
     pub tidy_retry: Duration,
     pub tidy_limit: Duration,
+    /// Claude Code 的登記資料夾（`editor.rs`）：有值時起 AI 前先查「你在編輯器開著要接回的那段對話沒」。
+    /// `Config::new` 給空的（假 AI 不登記、測試不讀這台機器真的登記）；Claude Code 模式由 `cmd_run::claude_config` 給。
+    pub editor_sessions: Option<PathBuf>,
+    /// 派工單裡「准 AI 停下來問你」（題目多一段什麼時候該問）。`Config::new` 給准：每個 AI 格子都准問。
+    /// 只有升版檢查關掉、只在第 12 項打開：它驗的是 Claude Code 本身，題目多那段會讓最便宜的模型在其他項停下來問。
+    pub may_ask: bool,
 }
 
 /// GitHub 那四格叫誰。
@@ -328,6 +337,8 @@ impl Config {
             github_no_checks_ms: None,
             tidy_retry: tidy::RETRY_AFTER,
             tidy_limit: tidy::LIMIT,
+            editor_sessions: None,
+            may_ask: true,
             // 磁碟滿、權限不對等不會自己好，一分鐘夠撐過暫時的狀況（例如別的程式剛好塞滿又清掉），之後停下讓人看，
             // 不讓那一格一直顯示「在跑」。測試調短。
             outputs_give_up: Duration::from_secs(60),
@@ -475,6 +486,17 @@ pub struct Watcher<V: Services> {
     blocked: BTreeMap<JobId, Blocked>,
     /// 每個帳號上次寫進資料檔的那份額度：回報裡的一樣就不再寫。重開就忘，重寫一次無害。
     quota_written: BTreeMap<String, Quota>,
+    /// （工作, 執行編號）→ 對話已經記進資料檔的（讀到的哪幾句、AI 說到第幾段、在做什麼）：只寫新的。
+    /// 收結果時清掉；重開就忘，重寫一次無害（讀到只填還沒送到的、AI 說的同一段只寫一次）。
+    chat_kept: BTreeMap<(JobId, u64), ChatKept>,
+}
+
+/// 對話已經記進資料檔的（`Watcher::chat_kept`）。
+#[derive(Debug, Default)]
+struct ChatKept {
+    heard: BTreeSet<i64>,
+    said_n: u64,
+    doing: Option<String>,
 }
 
 impl<V: Services> Watcher<V> {
@@ -511,6 +533,7 @@ impl<V: Services> Watcher<V> {
             me_now: None,
             blocked: BTreeMap::new(),
             quota_written: BTreeMap::new(),
+            chat_kept: BTreeMap::new(),
         })
     }
 
@@ -518,6 +541,11 @@ impl<V: Services> Watcher<V> {
     /// 只有 `claude-check` 第 8 項用：那一項要多帶兩個讓對話早點整理的設定，做完換回原本的。
     pub fn set_ai_env(&mut self, env: BTreeMap<String, String>) -> BTreeMap<String, String> {
         std::mem::replace(&mut self.config.ai_env, env)
+    }
+
+    /// 換掉之後新派的派工單准不准 AI 停下來問，回原本的（已經寫好的派工單不變）。升版檢查第 12 項用。
+    pub fn set_may_ask(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.config.may_ask, on)
     }
 
     /// 上一輪（上一次 `tick` 為止）做了什麼。
@@ -715,11 +743,21 @@ impl<V: Services> Watcher<V> {
         // 第 5.5 步：要叫 AI 的格子起工人前先過 `gate.rs` 那幾關（帳號沒停、7 天那道擋有給）。沒過不起、不記借出，
         // 時限從交給工人才算（`engine/mod.rs` 的 `check_timeouts`），所以等的時間不算進那一格的時限。
         // 檢查跟「起」放同一個函式；拿掉這段 tests/watch_tick.rs 帳號停著那幾列會紅。
-        if !is_program && self.config.quota_pause {
-            if let Some(b) = self.gate_check(now) {
-                self.blocked.insert(job, b);
-                return Err(UnitStart::NotYet);
-            }
+        // 編輯器那關看這一格要接回哪段對話；不綁撞額度開關（升版檢查的對話一樣可能被人打開）。
+        // 拿掉 tests/watch_tick.rs 第 77 列會紅。
+        let blocked = if is_program {
+            None
+        } else if self.config.quota_pause {
+            self.gate_check(now)
+                .or_else(|| self.editor_check(now, job, readable, step))
+        } else {
+            self.editor_check(now, job, readable, step)
+        };
+        if let Some(b) = blocked {
+            self.blocked.insert(job, b);
+            return Err(UnitStart::NotYet);
+        }
+        if !is_program {
             self.blocked.remove(&job);
         }
         // 第 6 步：AI 的資料夾、派工單。AI 格子與背景做的程式格子各一種派工單、各起一種程式。
@@ -1146,8 +1184,10 @@ impl<V: Services> Watcher<V> {
             // 這一格這次進格問過、答了的題（答完接著做的那次執行才有）。
             answers: (self.reader.answered_in(job, step, entry))
                 .map_err(|e| NoOrder::Later(e.to_string()))?,
-            // 每個 AI 格子都准問（交回指揮線的第 2 題照甲先做：不在步驟表逐格寫）。
-            may_ask: true,
+            // 每個 AI 格子都准問（交回指揮線的第 2 題照甲先做：不在步驟表逐格寫）；只有升版檢查關掉（`Config::may_ask`）。
+            may_ask: self.config.may_ask,
+            // 你說過、還沒送到的話：題目多一段，工人把它們當送過、AI 讀到題目就算讀到。
+            chat: (self.reader.unsent_chat(job)).map_err(|e| NoOrder::Later(e.to_string()))?,
         })
     }
 
@@ -1457,6 +1497,45 @@ impl<V: Services> Watcher<V> {
         }
         let me = self.me(now, false);
         gate::judge(now, &stopped, &me)
+    }
+
+    /// 編輯器那關：這一格要接回的對話（照 `j<工作>-talks.json` 記的編號）你在編輯器開著時回擋下的原因。
+    /// 沒設登記資料夾、這一格不接回舊對話、紀錄檔讀不懂（工人那側會照新對話開）都不擋。登記讀不懂照常起，
+    /// 報給頁頂提醒（`Gate::set_editor`）。只讀、沒有副作用，所以在起之前當場查。
+    fn editor_check(
+        &mut self,
+        now: Millis,
+        job: JobId,
+        readable: &Readable,
+        step: usize,
+    ) -> Option<Blocked> {
+        let sessions = self.config.editor_sessions.clone()?;
+        let name = (readable.table.as_ref())
+            .and_then(|t| t.steps.get(step))
+            .and_then(|s| match &s.body {
+                Body::Ai { conversation, .. } => Some(conversation.clone()),
+                _ => None,
+            })?;
+        let id = read_talks(&self.config.run_root, job).ok()?.remove(&name)?;
+        match editor::check(&sessions, &id) {
+            Editor::Closed => {
+                self.config.gate.set_editor(None, now);
+                None
+            }
+            Editor::Open { .. } => {
+                self.config.gate.set_editor(None, now);
+                Some(Blocked {
+                    why: Why::EditorOpen,
+                    until: None,
+                    raw: gate::EDITOR_OPEN_ROW.to_string(),
+                })
+            }
+            Editor::Unreadable(why) => {
+                let raw = format!("{}：{why}", gate::EDITOR_UNREADABLE);
+                self.config.gate.set_editor(Some(raw), now);
+                None
+            }
+        }
     }
 
     /// 現在登入的帳號（上限 `gate::ACCOUNT_LIMIT`）。跟工人同一支指令、同一份環境（`run::account_now`）。
@@ -2216,6 +2295,13 @@ impl<V: Services> Watcher<V> {
         {
             return Flow::Closed;
         }
+        // 對話：把你說的、還沒送到的寫成 `say/` 檔給工人送；工人記的讀到、AI 說的話、回報的在做什麼記進資料檔。
+        // 跟回報同一步、在判「工人不見了」之前：工人死前寫下的讀到不會漏記。
+        self.relay_say(r.job, r.run, &dir);
+        let news = self.chat_news(r.job, r.run, &dir, fresh.and_then(|b| b.doing.clone()));
+        if self.record_chat(r.job, news).is_err() {
+            return Flow::Closed;
+        }
         // 第 3 步：問不到系統就不判。
         let Some(alive) = alive else {
             return Flow::Next;
@@ -2262,6 +2348,7 @@ impl<V: Services> Watcher<V> {
     /// 放不進去這一輪不送；送成功（或被拒）才刪暫存處。
     fn take_result(&mut self, now: Millis, job: JobId, run: u64, dir: &Path) -> Option<Flow> {
         let mut pr = None;
+        let mut chat = None;
         let (event, said, staging) = match read_finish(dir) {
             // 工人的結果不在：看是不是背景程式格子的結果。
             Ok(None) => match program_message::read_finish(dir) {
@@ -2304,6 +2391,9 @@ impl<V: Services> Watcher<V> {
                         return Some(Flow::Next);
                     }
                 }
+                // 讀到與 AI 說的話最後讀一次，跟結果同一筆寫（`Act::chat`）：AI 讀到、交結果、結束落在同一秒時，
+                // 那句不會一直算沒送到、下一次又帶一次。拿掉這段 tests/watch_tick.rs「收結果那輪先讀讀到紀錄」那列會紅。
+                chat = Some(self.chat_news(job, run, dir, None)).filter(|c| !c.is_empty());
                 let order = read_order(dir).ok().flatten();
                 let to_user = finish.to_user.clone();
                 let (event, said) = event_of(run, finish, order.as_ref());
@@ -2334,9 +2424,20 @@ impl<V: Services> Watcher<V> {
         let act = Act {
             said,
             pr,
+            chat: chat.clone(),
             ..Act::new(job, event, Actor::Program)
         };
         let sent = self.send_act(run, act);
+        // 結果被拒（工作已經放棄、換了編號）：讀到與 AI 說的話是已經發生的事，照樣另外記。
+        if matches!(sent, Sent::Refused)
+            && let Some(c) = chat
+            && self.record_chat(job, c).is_err()
+        {
+            return Some(Flow::Closed);
+        }
+        if matches!(sent, Sent::Took | Sent::Refused) {
+            self.chat_kept.remove(&(job, run));
+        }
         if matches!(sent, Sent::Took | Sent::Refused)
             && let Some(st) = staging
             && let Err(e) = workspace::remove_tree(&st)
@@ -2475,6 +2576,81 @@ impl<V: Services> Watcher<V> {
             (None, false) => return Ok(()),
         };
         self.record_quota(now, &account, &quota, hit)
+    }
+
+    /// 這件工作你說過、還沒送到的話，寫成執行資料夾的 `say/<編號>.json`（同名已在就跳過）。只給叫 AI 的那種執行
+    /// （有派工單 `order.json`；程式格子沒有 AI 可送）。寫不進去記一筆錯、下一輪再寫。
+    fn relay_say(&mut self, job: JobId, run: u64, dir: &Path) {
+        if !dir.join(ORDER_FILE).exists() {
+            return;
+        }
+        let lines = match self.reader.unsent_chat(job) {
+            Ok(lines) => lines,
+            Err(e) => return self.error(format!("工作 {job} 執行 {run}：還沒送到的話讀不到：{e}")),
+        };
+        for line in &lines {
+            if let Err(e) = write_say(dir, line) {
+                return self.error(format!("工作 {job} 執行 {run}：插話寫不進去：{e}"));
+            }
+        }
+    }
+
+    /// 工人寫的讀到（`heard.json`）、AI 說的話（`ai-said.jsonl`）、回報的在做什麼，還沒記進資料檔的那些。
+    /// 讀不懂記一筆錯、那一樣這一輪不記（工人整檔換掉、只接在後面寫，讀到一半的情況不會有）。
+    fn chat_news(&mut self, job: JobId, run: u64, dir: &Path, doing: Option<String>) -> RunChat {
+        let (heard, said) = (read_heard(dir), read_ai_said(dir));
+        let kept = self.chat_kept.entry((job, run)).or_default();
+        let mut news = RunChat {
+            run,
+            ..RunChat::default()
+        };
+        let mut errors = Vec::new();
+        match heard {
+            Ok(h) => (news.heard).extend(
+                (h.into_iter().flat_map(|h| h.heard)).filter(|x| !kept.heard.contains(&x.id)),
+            ),
+            Err(e) => errors.push(format!("讀到紀錄讀不懂：{e}")),
+        }
+        match said {
+            Ok(list) => news.said = list.into_iter().filter(|s| s.n > kept.said_n).collect(),
+            Err(e) => errors.push(e),
+        }
+        if doing.is_some() && doing != kept.doing {
+            news.doing = doing;
+        }
+        for e in errors {
+            self.error(format!("工作 {job} 執行 {run}：{e}"));
+        }
+        news
+    }
+
+    /// 記對話（`Ledger::Chat`，不加版本號）；記成了才算記過。資料檔關了回錯，其他錯記一筆、下一輪再寫。
+    fn record_chat(&mut self, job: JobId, news: RunChat) -> Result<(), ()> {
+        if news.is_empty() {
+            return Ok(());
+        }
+        let run = news.run;
+        let act = LedgerAct {
+            job,
+            run,
+            write: Ledger::Chat(news.clone()),
+        };
+        match self.handle.ledger(act) {
+            Ok(_) => {
+                let kept = self.chat_kept.entry((job, run)).or_default();
+                kept.heard.extend(news.heard.iter().map(|h| h.id));
+                kept.said_n = (news.said.iter().map(|s| s.n)).fold(kept.said_n, u64::max);
+                if news.doing.is_some() {
+                    kept.doing = news.doing;
+                }
+                Ok(())
+            }
+            Err(StoreError::Closed) => Err(()),
+            Err(e) => {
+                self.error(format!("工作 {job} 執行 {run}：對話記不上：{e}"));
+                Ok(())
+            }
+        }
     }
 
     /// 記這次執行的帳號（`Ledger::Account`，只在還空著時寫）。寫入的那一支停了回 `Err`，其他錯記一句、照樣往下。

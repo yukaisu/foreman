@@ -111,12 +111,13 @@ export function idle(at, now) {
 }
 
 // 為什麼現在沒去叫 AI（`ai.blocked.why`）→ 列上的標籤字。格式說明「### `ai`」那段 `why` 的第二份（format-sync 測試比代號）。
-// 額度擋住的會自己接著做，寫〔等額度〕；其他是少了東西、要人補，寫〔沒起 AI〕。
+// 額度擋住的會自己接著做，寫〔等額度〕；你在編輯器開著那段對話，關掉就接著做，寫〔等你關對話〕；其他是少了東西、要人補，寫〔沒起 AI〕。
 export const BLOCKED_LABEL = {
   quota: '等額度',
   quota_unknown: '等額度',
   no_age_gate: '沒起 AI',
   claude_unverified: '沒起 AI',
+  editor_open: '等你關對話',
 };
 export const blockedLabel = (why) => own(BLOCKED_LABEL, why) ?? '沒起 AI';
 
@@ -196,10 +197,43 @@ export function askedQuestion(job) {
 }
 
 // 對話輸入框裡的提示：有題目沒答時，打的一句先存著，不會叫醒 AI。
+// 〔對話〕輸入框的提示：送出之後會怎樣，照後端算好的 `ai.chat_mode`（格式說明「### `ai`」），畫面不自己猜。
+// 只有 AI 那一格失敗停下（retry）送出會重新開始；其他停著的時候只是存著，不承諾之後一定會再叫 AI。
+export const CHAT_MODES = ['live', 'retry', 'asked', 'program', 'later'];
+const LATER = '先存著，之後叫 AI 時帶給它；這件之後不一定會再叫 AI';
 export function chatHint(job) {
-  if (askedQuestion(job)) return '打字給這件的 AI；有題目還沒選，選了之後才會帶給它';
+  const mode = job?.ai?.chat_mode;
+  if (askedQuestion(job) || mode === 'asked') return '打字給這件的 AI；有題目還沒選，選了之後才會帶給它';
   if (listOf(job?.you?.detail?.questions).length) return '打字給這件的 AI；等你選的送出後一起帶給它';
-  return '打字給這件的 AI；它停著也收得到，回一句就會重新開始';
+  switch (mode) {
+    case 'live':
+      return job?.ai?.blocked ? '打字給這件的 AI；它還沒起來，先存著，它起來時帶給它' : '打字給這件的 AI；它在做，做完手上這步會讀到';
+    case 'retry':
+      return '打字給這件的 AI；送出後它會帶著這句重做這一格';
+    case 'program': {
+      const back = Number.isInteger(job?.you?.detail?.send_back_to) ? '。要它照著改，按〔送回去修〕並寫一句' : '';
+      return `打字給這件的 AI；這一格沒有 AI，${LATER}${back}`;
+    }
+    default:
+      return `打字給這件的 AI；${LATER}`;
+  }
+}
+
+// 你說的那句 AI 還沒讀到時，那句下面的一行：照這件現在的 `ai.chat_mode` 寫它什麼時候會讀到。讀不出來的工作不寫（回 null）。
+export function unreadText(job) {
+  switch (job?.ai?.chat_mode) {
+    case 'live':
+      return job?.ai?.blocked ? '先存著，它起來時帶給它' : '已送到，它做完手上這步會看到';
+    case 'retry':
+      return '已送到，重做時會帶給它';
+    case 'asked':
+      return '還沒送到：選了之後才會帶給它';
+    case 'program':
+    case 'later':
+      return '還沒送到：之後叫 AI 時帶給它';
+    default:
+      return ['done', 'dropped'].includes(job?.place) ? '沒送到：這件已經結束' : null;
+  }
 }
 
 // 一列第一行的粗字：等你的寫它在問什麼（各類有例外），其他寫標題。

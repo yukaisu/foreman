@@ -1020,9 +1020,10 @@ impl Request {
             // 看過、計數不等磁碟：掉了只是「新的」亮底多亮一次、少算一次，不值得每打開一次面板都等。
             Request::Mark(m, _) => match **m {
                 MarkAct::Seen { .. } | MarkAct::CountPress { .. } => By::Program,
-                MarkAct::Snooze { .. } | MarkAct::Unsnooze { .. } | MarkAct::SeenAll { .. } => {
-                    By::Web
-                }
+                MarkAct::Snooze { .. }
+                | MarkAct::Unsnooze { .. }
+                | MarkAct::SeenAll { .. }
+                | MarkAct::Say { .. } => By::Web,
             },
             Request::Held(w, _) => match **w {
                 HeldWrite::Hold { .. } | HeldWrite::Undo { .. } => By::Web,
@@ -1356,6 +1357,11 @@ fn mark(conn: &mut Connection, act: &MarkAct) -> Result<Marked, StoreError> {
             )?;
             None
         }
+        MarkAct::Say { job, text, now } => {
+            let v = version(*job)?;
+            super::apply::write_you(&tx, *job, text, *now)?;
+            v
+        }
         MarkAct::CountPress { day, stale } => {
             tx.execute(
                 "INSERT INTO press_days (day, total, stale) VALUES (?1, 1, ?2) \
@@ -1373,7 +1379,10 @@ fn mark(conn: &mut Connection, act: &MarkAct) -> Result<Marked, StoreError> {
 /// 看過一件、計數不發（只影響「新的」亮底，別的分頁下次重抓就對，免得每打開一次面板所有分頁都重抓）。
 fn marked(act: &MarkAct, version: Marked) -> Vec<Changed> {
     match (act, version) {
-        (MarkAct::Snooze { job, .. } | MarkAct::Unsnooze { job }, Some(v)) => {
+        (
+            MarkAct::Snooze { job, .. } | MarkAct::Unsnooze { job } | MarkAct::Say { job, .. },
+            Some(v),
+        ) => {
             vec![job_changed(*job, v)]
         }
         (MarkAct::SeenAll { .. }, _) => vec![Changed::Page],
@@ -1533,6 +1542,10 @@ fn book(conn: &Connection, now: Millis, act: &LedgerAct) -> Result<bool, StoreEr
                 "INSERT INTO outputs (job_id, dir, at) VALUES (?1, ?2, ?3) ON CONFLICT (job_id) DO NOTHING",
                 params![job, dir, now],
             )?;
+            1
+        }
+        Ledger::Chat(c) => {
+            super::apply::write_run(conn, job, c)?;
             1
         }
         Ledger::Account { account } => conn.execute(

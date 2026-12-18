@@ -22,6 +22,9 @@
 //! | `fake: ignore-term` | 客氣的結束要求（SIGTERM）不理，只有強制砍才死 | 會死 |
 //! | `fake: record <檔>` | 起落紀錄寫進這個檔（絕對路徑），跟 `--record <檔>` 一樣；兩個都給算錯 | 不記 |
 //! | `fake: sh <一行指令>` | 學 AI 自己下一行指令：開始做事時用 `/bin/sh -c` 在前景跑完再往下，可以寫好幾行、照順序；輸入輸出接到空的，錯誤輸出照原樣，結束碼不管 | 不跑 |
+//! | `fake: hear` | 學 Claude Code 加 `--replay-user-messages`：讀到題目先印一行「讀到了」（帶題目那行的 uuid）；做事期間一直讀輸入，每讀到一行印一行「讀到了」（帶那行的 uuid）、把讀到的字接在結果的 `did` 後面；交出結果後照樣讀，讀到一行就印「讀到了」、再交一筆結果（`did` 帶那行的字），輸入被關才往下。有 `fake: record` 時讀到的每句另記一行 `heard` | 不讀 |
+//! | `fake: hear-after <毫秒>` | 同 `hear`，但做事期間不讀，交出結果過這麼久才讀（演「送進去了、還沒讀到就交了」） | 不讀 |
+//! | `fake: say <字>` | 開始做事時印一段 AI 說的話（`line::said_line`），可以寫好幾行、照順序 | 不說 |
 //!
 //! 參數 `account`：不讀輸入、不演，印環境變數 `FOREMAN_FAKE_ACCOUNT` 一行就結束（結束碼 0；沒設印空行，學「讀不到帳號」）。
 //! 有設 `FOREMAN_FAKE_ACCOUNT_LOG`（檔名）就在那個檔多加一行，測試拿來數讀了幾次。
@@ -35,19 +38,23 @@
 //! `ignore-term` 的做法：讀完題目後把自己換成 `/bin/sh -c 'trap "" TERM; exec <自己> fake-ai … --term-ignored <劇本>'`，
 //! 程序編號不變（工人看著的還是它），「不理」的設定在換成新程式之後還在。`--term-ignored` 只給這一步自己用：
 //! 帶著它時不再讀第一行，劇本從參數拿（只傳 `fake:` 那幾行，題目可能很長）。前提是工人送完題目那一行就不再寫，
-//! 換之前不會多讀走後面的東西。
+//! 換之前不會多讀走後面的東西；所以 `ignore-term` 不能跟 `hear`、`hear-after` 一起用（一起給算錯，結束碼 2）。
 //!
 //! 起落紀錄（`--record <檔>`）：給測試看「同一件工作是不是同時有兩個 AI 在跑」。也可以寫在題目裡（`fake: record <檔>`），
 //! 給真的控制程式起的假 AI 用：控制程式起假 AI 時不帶 `--record`。題目裡的要絕對路徑（假 AI 的工作資料夾是每次執行
 //! 自己的資料夾，相對路徑會散成很多份）。工作與執行編號從工人設的
 //! `FOREMAN_JOB`、`FOREMAN_RUN` 讀（缺了或讀不懂結束碼 2）。每行用 tab 隔開五欄：
-//! `<幾點，毫秒> <start|background|clash|end> <工作> <執行編號> <程序編號>`，`background` 那行的程序編號是背景程式的。
+//! `<幾點，毫秒> <start|background|clash|end|heard> <工作> <執行編號> <程序編號>`，`background` 那行的程序編號是背景程式的；
+//! `heard` 那行多第六欄：讀到的那句的 uuid（測試靠它數「同一句讀到幾次」）。
 //! 撞到怎麼知道：從開始到死掉都鎖住 `<檔>.j<工作>.lock`；鎖不到代表同一件工作另一個假 AI 還活著，
 //! 先記一行 `clash` 再照樣演。程序死掉時系統自動放鎖，被強制砍掉也不會留下假的鎖；
 //! 開的檔預設不讓子程序繼承，背景程式不會把鎖帶走。`end` 只代表自己走完：被任何訊號殺死（含客氣的 SIGTERM）都不會有，
 //! 所以「有 `start` 沒 `end`」不代表還在跑，要不要算活著看鎖或程序。格式只在這個檔：寫的是 `Record`，讀的是 `read_record`。
 
-use super::line::{KEEP_ALIVE_LINE, parse_prompt_line, result_line, session_line};
+use super::line::{
+    KEEP_ALIVE_LINE, heard_line, parse_prompt_line, parse_prompt_uuid, result_line, said_line,
+    session_line,
+};
 use super::message::{CriteriaSaid, FilesSaid, Outcome, SaidCheck};
 use super::run::now_ms;
 use crate::store::{JobId, Millis};
@@ -58,6 +65,7 @@ use std::io::{BufRead, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 /// 讀不懂輸入或指令時的結束碼。
@@ -83,6 +91,10 @@ struct Script {
     sh: Vec<String>,
     /// `fake: record <檔>`：起落紀錄寫在哪。
     record: Option<PathBuf>,
+    /// `fake: hear`（`Some(None)`）、`fake: hear-after <毫秒>`（`Some(Some(…))`）。
+    hear: Option<Option<Duration>>,
+    /// `fake: say` 的字，照順序。
+    said: Vec<String>,
     /// `fake:` 開頭的原文行，換成「不理客氣結束」的那一份時從參數傳過去。
     lines: Vec<String>,
 }
@@ -116,16 +128,24 @@ pub fn main(args: &[OsString]) -> u8 {
         return 0;
     }
     let stdin = std::io::stdin();
+    // 這把鎖只拿來讀第一行；讀完就放掉，後面要讀的（`hear` 的那條執行緒、交了結果後等輸入被關）各自再拿。
     let mut input = stdin.lock();
     // 換成「不理客氣結束」的那一份：第一行已經被前一份讀走，劇本從參數拿。
-    let script = match &opts.term_ignored {
-        Some(text) => parse_script(text),
-        None => read_first_line(&mut input).and_then(|text| parse_script(&text)),
+    let (script, prompt_id) = match &opts.term_ignored {
+        Some(text) => (parse_script(text), None),
+        None => match read_first_line(&mut input) {
+            Ok((text, id)) => (parse_script(&text), id),
+            Err(why) => (Err(why), None),
+        },
     };
-    let script = match script {
+    drop(input);
+    let mut script = match script {
         Ok(script) => script,
         Err(why) => return refuse(&why),
     };
+    if script.ignore_term && script.hear.is_some() {
+        return refuse("fake: ignore-term 不能跟 fake: hear、hear-after 一起用");
+    }
     // 兩個都給就拒絕，不默默挑一個；換成「不理客氣結束」那一份之前就先擋。
     let path = match (&opts.record, &script.record) {
         (Some(_), Some(_)) => return refuse("--record 與題目裡的 fake: record 只能給一個"),
@@ -148,13 +168,35 @@ pub fn main(args: &[OsString]) -> u8 {
     {
         return refuse(&why);
     }
+    // 要讀後面的話：題目先回報讀到，再另開一條執行緒一行一行讀（第一行已經讀走，放掉這把鎖讓它接著讀）。
+    let lines = match script.hear {
+        Some(_) => {
+            if let Some(id) = &prompt_id {
+                say(&heard_line(id));
+            }
+            Some(read_lines())
+        }
+        None => None,
+    };
+    for text in &script.said {
+        say(&said_line(text));
+    }
     for line in &script.sh {
         if let Err(why) = run_sh(line) {
             return refuse(&why);
         }
     }
-    work(&script);
-    let Some(outcome) = script.result else {
+    // 做事期間就讀（`hear`）：讀到的話接進 `did`。
+    let during = match (&lines, script.hear) {
+        (Some(rx), Some(None)) => Some(rx),
+        _ => None,
+    };
+    let mut got = Vec::new();
+    work(&script, during, record.as_ref(), &mut |text| got.push(text));
+    for text in got {
+        add_did(&mut script, &text);
+    }
+    let Some(outcome) = script.result.clone() else {
         return finish(record.as_ref(), script.exit);
     };
     let outcome = match (outcome, script.children) {
@@ -169,10 +211,78 @@ pub fn main(args: &[OsString]) -> u8 {
         &script.crit,
         script.form.as_ref(),
     ));
-    // 學 Claude Code：交了結果還不走，等輸入被關才結束。讀到結尾或讀錯都算關了。
-    let _ = std::io::copy(&mut input, &mut std::io::sink());
+    match (lines, script.hear) {
+        // 交了結果之後讀到的每一句：回報讀到、照那句再做一輪、再交一筆（Claude Code 實測就是這樣）。
+        (Some(rx), Some(after)) => {
+            std::thread::sleep(after.unwrap_or_default());
+            while let Ok(Some((text, id))) = rx.recv() {
+                heard(record.as_ref(), id.as_deref());
+                let mut files = script.files.clone().unwrap_or_default();
+                files.did = text;
+                say(&result_line(
+                    &outcome,
+                    Some(&files),
+                    &script.crit,
+                    script.form.as_ref(),
+                ));
+            }
+        }
+        // 學 Claude Code：交了結果還不走，等輸入被關才結束。讀到結尾或讀錯都算關了。
+        _ => {
+            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+        }
+    }
     std::thread::sleep(script.linger);
     finish(record.as_ref(), script.exit)
+}
+
+/// 做事期間讀到的一句接在 `did` 後面（沒交 `files` 就開一份空的清單）。
+fn add_did(script: &mut Script, text: &str) {
+    let files = script.files.get_or_insert_with(FilesSaid::default);
+    if !files.did.is_empty() {
+        files.did.push('\n');
+    }
+    files.did.push_str(text);
+}
+
+/// 讀到的一句：字與它帶的 uuid（沒帶是空的）。
+type Said = (String, Option<String>);
+
+/// 一行一行讀輸入的執行緒：每行解出字與 uuid 送過來，讀到結尾（輸入被關）送 `None`。
+/// 不是題目長相的行原樣當字。
+fn read_lines() -> Receiver<Option<Said>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let mut input = std::io::stdin().lock();
+        loop {
+            line.clear();
+            match input.read_line(&mut line) {
+                Ok(0) | Err(_) => {
+                    let _ = tx.send(None);
+                    return;
+                }
+                Ok(_) => {
+                    let text = parse_prompt_line(&line).unwrap_or_else(|| line.trim().to_string());
+                    let _ = tx.send(Some((text, parse_prompt_uuid(&line))));
+                }
+            }
+        }
+    });
+    rx
+}
+
+/// 讀到一句：印「讀到了」（有 uuid 才印），起落紀錄記一行 `heard`。
+fn heard(record: Option<&Record>, id: Option<&str>) {
+    let Some(id) = id else {
+        return;
+    };
+    say(&heard_line(id));
+    if let Some(r) = record
+        && let Err(why) = r.write_note(RecordEvent::Heard, std::process::id(), id)
+    {
+        let _ = writeln!(std::io::stderr(), "假 AI：{why}");
+    }
 }
 
 fn parse_args(args: &[OsString]) -> Result<Opts, String> {
@@ -206,13 +316,15 @@ fn parse_args(args: &[OsString]) -> Result<Opts, String> {
     Ok(opts)
 }
 
-/// 讀工人送來的第一行，解出題目。
-fn read_first_line(input: &mut impl BufRead) -> Result<String, String> {
+/// 讀工人送來的第一行，解出題目與它帶的 uuid。
+fn read_first_line(input: &mut impl BufRead) -> Result<(String, Option<String>), String> {
     let mut first = String::new();
     input
         .read_line(&mut first)
         .map_err(|e| format!("讀不到輸入：{e}"))?;
-    parse_prompt_line(&first).ok_or_else(|| format!("第一行不是題目：{}", first.trim_end()))
+    let text =
+        parse_prompt_line(&first).ok_or_else(|| format!("第一行不是題目：{}", first.trim_end()))?;
+    Ok((text, parse_prompt_uuid(&first)))
 }
 
 /// 把自己換成先設好「不理 SIGTERM」的自己。成功不會回來；回來的是失敗原因。
@@ -328,6 +440,9 @@ fn parse_script(text: &str) -> Result<Script, String> {
             "sh" if !arg.is_empty() => script.sh.push(arg.to_string()),
             "ignore-term" if arg.is_empty() => script.ignore_term = true,
             "record" => script.record = Some(record_path(line, arg, &script.record)?),
+            "hear" if arg.is_empty() => script.hear = Some(None),
+            "hear-after" => script.hear = Some(Some(ms()?)),
+            "say" if !arg.is_empty() => script.said.push(arg.to_string()),
             _ => return Err(format!("不認得的指令：「{line}」")),
         }
     }
@@ -364,8 +479,13 @@ fn parse_result(arg: &str) -> Option<Option<Outcome>> {
     }
 }
 
-/// 做 `work` 那麼久，期間照間隔印一般輸出與維持連線。
-fn work(script: &Script) {
+/// 做 `work` 那麼久，期間照間隔印一般輸出與維持連線；`lines` 有給（`hear`）時一邊讀，讀到的交給 `got`。
+fn work(
+    script: &Script,
+    lines: Option<&Receiver<Option<Said>>>,
+    record: Option<&Record>,
+    got: &mut impl FnMut(String),
+) {
     let start = Instant::now();
     let end = start + script.work;
     let mut next_output = script.output_every.map(|d| start + d);
@@ -391,7 +511,22 @@ fn work(script: &Script) {
             .filter(|t| *t > now)
             .min()
             .unwrap_or(end);
-        std::thread::sleep(wake.saturating_duration_since(now));
+        let wait = wake.saturating_duration_since(now);
+        match lines {
+            // 一邊等一邊讀：讀到一句就回報讀到、接進 `did`。輸入被關（`None`）就不再讀、只等。
+            Some(rx) => match rx.recv_timeout(wait) {
+                Ok(Some((text, id))) => {
+                    heard(record, id.as_deref());
+                    got(text);
+                }
+                Ok(None) => {
+                    std::thread::sleep(end.saturating_duration_since(Instant::now()));
+                    return;
+                }
+                Err(_) => {}
+            },
+            None => std::thread::sleep(wait),
+        }
     }
 }
 
@@ -415,6 +550,8 @@ pub enum RecordEvent {
     Background,
     /// 開始時鎖不到這件工作的鎖：同一件工作另一個假 AI 還活著。
     Clash,
+    /// 讀到一句（`fake: hear`），第六欄是那句的 uuid。
+    Heard,
 }
 
 impl RecordEvent {
@@ -424,6 +561,7 @@ impl RecordEvent {
             RecordEvent::End => "end",
             RecordEvent::Background => "background",
             RecordEvent::Clash => "clash",
+            RecordEvent::Heard => "heard",
         }
     }
 }
@@ -436,6 +574,8 @@ pub struct RecordEntry {
     pub job: JobId,
     pub run: u64,
     pub pid: u32,
+    /// `heard` 那行讀到的那句的 uuid；其他行是空的。
+    pub note: Option<String>,
 }
 
 /// 寫起落紀錄的一方：握著這件工作的鎖直到程序結束。
@@ -480,13 +620,27 @@ impl Record {
 
     /// 附加一整行（一次寫進去，幾個程序同時寫也不會交錯）。
     fn write(&self, event: RecordEvent, pid: u32) -> Result<(), String> {
-        let line = format!(
+        self.append(&format!(
             "{}\t{}\t{}\t{}\t{pid}\n",
             now_ms(),
             event.word(),
             self.job,
             self.run
-        );
+        ))
+    }
+
+    /// 同 `write`，多第六欄。
+    fn write_note(&self, event: RecordEvent, pid: u32, note: &str) -> Result<(), String> {
+        self.append(&format!(
+            "{}\t{}\t{}\t{}\t{pid}\t{note}\n",
+            now_ms(),
+            event.word(),
+            self.job,
+            self.run
+        ))
+    }
+
+    fn append(&self, line: &str) -> Result<(), String> {
         OpenOptions::new()
             .create(true)
             .append(true)
@@ -517,14 +671,17 @@ pub fn read_record(path: &Path) -> Result<Vec<RecordEntry>, String> {
 
 fn parse_record_line(line: &str) -> Option<RecordEntry> {
     let cols: Vec<&str> = line.split('\t').collect();
-    let [at, event, job, run, pid] = cols.as_slice() else {
-        return None;
+    let (at, event, job, run, pid, note) = match cols.as_slice() {
+        [at, event, job, run, pid] => (at, event, job, run, pid, None),
+        [at, event, job, run, pid, note] => (at, event, job, run, pid, Some(note.to_string())),
+        _ => return None,
     };
     let event = [
         RecordEvent::Start,
         RecordEvent::End,
         RecordEvent::Background,
         RecordEvent::Clash,
+        RecordEvent::Heard,
     ]
     .into_iter()
     .find(|e| e.word() == *event)?;
@@ -534,5 +691,6 @@ fn parse_record_line(line: &str) -> Option<RecordEntry> {
         job: job.parse().ok()?,
         run: run.parse().ok()?,
         pid: pid.parse().ok()?,
+        note,
     })
 }

@@ -19,6 +19,8 @@ use engine_common::{AI1, AI1_LIMIT, CRASH5, FakeClock, at, log_path, started, ta
 use foreman::engine::outside::AppendLog;
 use foreman::engine::program::message::{self as program_message, ProgramFinish, ProgramOutcome};
 use foreman::engine::{self, Dispatch, Engine};
+use foreman::store::MarkAct;
+use foreman::store::chat::{AiSaid, Heard};
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
@@ -28,8 +30,9 @@ use foreman::store::{
 use foreman::worker::collect::base_dir;
 use foreman::worker::gate as watch_gate;
 use foreman::worker::message::{
-    AiKind, BEAT_FILE, Beat, CollectKind, FORMAT, Finish, ORDER_FILE, Order, Outcome, Quota,
-    QuotaWindow, RESULT_FILE, read_order, run_dir, write_beat, write_finish, write_order,
+    AiKind, BEAT_FILE, Beat, CollectKind, FORMAT, Finish, HeardFile, ORDER_FILE, Order, Outcome,
+    Quota, QuotaWindow, RESULT_FILE, SAY_DIR, append_ai_said, read_order, run_dir, write_beat,
+    write_finish, write_heard, write_order,
 };
 use foreman::worker::service::{STOP_GRACE, ServiceError, Services, Started, WorkerCommand};
 use foreman::worker::talks::talks_path;
@@ -239,12 +242,20 @@ fn work_root(runs: &Path) -> PathBuf {
 }
 
 fn config(runs: &Path) -> Config {
-    Config::new(
+    let mut c = Config::new(
         runs.to_path_buf(),
         work_root(runs),
         vec!["/opt/foreman".into(), "worker".into()],
         vec!["/opt/foreman".to_string(), "fake-ai".to_string()],
-    )
+    );
+    // 編輯器那關讀的登記資料夾：一律放暫存資料夾（不在就當成沒開著），不讀這台機器真的登記。
+    c.editor_sessions = Some(sessions_dir(runs));
+    c
+}
+
+/// 假造的 Claude Code 登記資料夾（`worker/editor.rs`）。
+fn sessions_dir(runs: &Path) -> PathBuf {
+    runs.with_file_name("sessions")
 }
 
 /// 同 `config`，`account` 給了的話讀現在登入誰時真的跑一次 `foreman fake-ai account`、回它（起 AI 前那幾關要讀）。
@@ -521,6 +532,7 @@ impl Rig {
             last_output_at,
             account: account.map(str::to_string),
             quota: None,
+            doing: None,
         };
         write_beat(&dir, &b).unwrap();
     }
@@ -2704,6 +2716,254 @@ fn row_72_tidy_worker_is_left_alone_only_while_its_tidy_is_running() {
     assert!(
         stops.contains(&finished_unit),
         "收完的收尾工人沒被請收：{stops:?}"
+    );
+}
+
+/// 你在網頁說一句（跟〔送出〕同一支寫入），回它的 `chat` 編號。
+fn say_line(r: &Rig, job: JobId, text: &str) -> i64 {
+    r.h.mark(MarkAct::Say {
+        job,
+        text: text.to_string(),
+        now: r.t,
+    })
+    .unwrap();
+    Connection::open(&r.db)
+        .unwrap()
+        .query_row(
+            "SELECT max(id) FROM chat WHERE job_id = ?1 AND who = 'you'",
+            [job],
+            |x| x.get(0),
+        )
+        .unwrap()
+}
+
+/// 扮演工人記下 AI 讀到了哪幾句。
+fn heard(r: &Rig, job: JobId, run: u64, ids: &[i64]) {
+    let file = HeardFile {
+        format: FORMAT,
+        prompt_at: Some(r.t),
+        heard: ids.iter().map(|&id| Heard { id, at: r.t }).collect(),
+    };
+    write_heard(&r.dir(job, run), &file).unwrap();
+}
+
+/// 這件你說的每一句：「字|哪次執行讀到」，沒送到是「空」。
+fn yours(r: &Rig, job: JobId) -> Vec<String> {
+    let c = Connection::open(&r.db).unwrap();
+    let mut st = c
+        .prepare("SELECT text || '|' || coalesce(run, '空') FROM chat WHERE job_id = ?1 AND who = 'you' ORDER BY id")
+        .unwrap();
+    st.query_map([job], |x| x.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn ai_lines(r: &Rig, job: JobId) -> Vec<String> {
+    let c = Connection::open(&r.db).unwrap();
+    let mut st = c
+        .prepare("SELECT seq || '|' || text FROM chat WHERE job_id = ?1 AND who = 'ai' ORDER BY id")
+        .unwrap();
+    st.query_map([job], |x| x.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// 插話：巡查把還沒送到的話寫成執行資料夾的 `say/<編號>.json`；工人寫的讀到、AI 說的話、回報的在做什麼，
+/// 下一輪記進資料檔（都不加版本號）。控制程式重開後同名的 `say/` 檔只寫一次、AI 說的話不重寫。
+#[test]
+fn row_74_chat_is_relayed_and_what_the_ai_heard_and_said_is_kept() {
+    let mut r = rig("r74");
+    let job = r.open(AI1);
+    r.tick();
+    let id = say_line(&r, job, "欄位順序照畫面上的");
+    let (version, _) = r.version(job);
+    r.tick();
+    let say = r.dir(job, 1).join(SAY_DIR).join(format!("{id}.json"));
+    assert!(say.exists(), "巡查要寫 say/{id}.json");
+    assert_eq!(
+        yours(&r, job),
+        ["欄位順序照畫面上的|空"],
+        "寫進輸入不算讀到"
+    );
+    // 工人：AI 讀到那句、說了兩段，回報在做什麼。
+    heard(&r, job, 1, &[id]);
+    for (n, text) in [(1, "收到，欄位順序改成照畫面"), (2, "改好了，跑一次測試")]
+    {
+        let said = AiSaid {
+            n,
+            at: r.t,
+            text: text.to_string(),
+        };
+        append_ai_said(&r.dir(job, 1), &said).unwrap();
+    }
+    let b = Beat {
+        format: FORMAT,
+        seq: 1,
+        at: r.t,
+        ai_alive: true,
+        last_output_at: Some(r.t),
+        account: None,
+        quota: None,
+        doing: Some("改好了，跑一次測試".to_string()),
+    };
+    write_beat(&r.dir(job, 1), &b).unwrap();
+    r.tick();
+    assert_eq!(yours(&r, job), ["欄位順序照畫面上的|1"]);
+    assert_eq!(
+        ai_lines(&r, job),
+        ["1|收到，欄位順序改成照畫面", "2|改好了，跑一次測試"]
+    );
+    let doing: Option<String> = Connection::open(&r.db)
+        .unwrap()
+        .query_row(
+            "SELECT doing FROM runs WHERE job_id = ?1 AND run = 1",
+            [job],
+            |x| x.get(0),
+        )
+        .unwrap();
+    assert_eq!(doing.as_deref(), Some("改好了，跑一次測試"));
+    assert_eq!(r.version(job).0, version, "對話與在做什麼都不加版本號");
+    // 控制程式重開：記憶體裡記過哪些全忘，重讀同一份檔也不會多寫。
+    r.restart();
+    r.tick();
+    r.tick();
+    assert_eq!(ai_lines(&r, job).len(), 2, "AI 說的同一段只寫一次");
+    assert_eq!(yours(&r, job), ["欄位順序照畫面上的|1"]);
+    let says = std::fs::read_dir(r.dir(job, 1).join(SAY_DIR))
+        .unwrap()
+        .count();
+    assert_eq!(says, 1);
+}
+
+/// 收結果那輪先讀讀到紀錄：AI 讀到、交結果落在同一輪，那句照樣記成這次讀到，下一格的派工單不再帶。
+/// 拿掉 `take_result` 裡先讀 `heard.json` 的那段，那句會一直是沒送到，下一格派工單又帶一次，這列紅。
+#[test]
+fn row_75_heard_in_the_same_round_as_the_result_still_counts() {
+    let mut r = rig("r75");
+    let job = r.open(AI2);
+    r.tick();
+    let id = say_line(&r, job, "先別動結帳頁");
+    heard(&r, job, 1, &[id]);
+    r.finish(job, 1, passed());
+    r.die(job, 1);
+    r.tick();
+    assert_eq!(r.status(job), Status::Running { step: 1, run: 2 });
+    assert_eq!(yours(&r, job), ["先別動結帳頁|1"]);
+    r.tick();
+    let order = r.order(job, 2);
+    assert!(order.chat.is_empty(), "讀到過的不再帶：{:?}", order.chat);
+}
+
+/// 還沒送到的話跟著下一次派工單走（`order.chat`），工人不在、AI 沒讀到的也一樣。
+#[test]
+fn row_76_unheard_chat_goes_with_the_next_order() {
+    let mut r = rig("r76");
+    let job = r.open(AI2);
+    r.tick();
+    r.finish(job, 1, passed());
+    r.die(job, 1);
+    let id = say_line(&r, job, "日期用台北時間");
+    r.tick();
+    r.tick();
+    let order = r.order(job, 2);
+    let ids: Vec<i64> = order.chat.iter().map(|c| c.id).collect();
+    assert_eq!(ids, [id]);
+    assert_eq!(order.chat[0].text, "日期用台北時間");
+}
+
+/// 假造一筆登記：`session` 這段對話由這支測試自己的程序開著（程序活著、開始時間對得上），`entry` 是誰開的。
+fn register(r: &Rig, name: &str, session: &str, entry: &str, start: Option<&str>) {
+    let dir = sessions_dir(&r.runs);
+    std::fs::create_dir_all(&dir).unwrap();
+    let pid = std::process::id();
+    let real = foreman::worker::editor::proc_start(pid).unwrap();
+    let v = serde_json::json!({
+        "pid": pid, "sessionId": session, "procStart": start.unwrap_or(&real),
+        "kind": "interactive", "entrypoint": entry,
+    });
+    std::fs::write(dir.join(name), v.to_string()).unwrap();
+}
+
+/// 這件工作第 0 格要接回的對話（像被砍過重派：工人記過那段的編號）。
+fn remember_talk(r: &Rig, job: JobId, session: &str) {
+    foreman::worker::talks::remember(&r.runs, job, "x", session).unwrap();
+}
+
+/// 你在編輯器開著這一格要接回的那段對話：不起 AI，工作列寫原因；關掉（登記拿掉）下一輪就起。
+/// 程式開的（`sdk-cli`）、程序開始時間對不上的舊登記、別段對話都不算。拿掉 `try_start` 的編輯器那關這列紅。
+#[test]
+fn row_77_an_open_editor_holds_the_ai_until_it_is_closed() {
+    let mut r = rig("r77");
+    let job = r.open(AI1);
+    remember_talk(&r, job, "sess-1");
+    register(&r, "1.json", "sess-1", "claude-vscode", None);
+    // 不算的三種。
+    register(&r, "2.json", "sess-1", "sdk-cli", None);
+    register(&r, "3.json", "sess-1", "claude-vscode", Some("1"));
+    register(&r, "4.json", "sess-2", "claude-vscode", None);
+    std::fs::write(sessions_dir(&r.runs).join("9.key"), "not json").unwrap();
+    r.tick();
+    r.tick();
+    assert!(r.starts().is_empty(), "編輯器開著時不起 AI");
+    let gate = r.engine.hand().config().gate.clone();
+    let b = gate.blocked(job).unwrap();
+    assert_eq!(b.why, watch_gate::Why::EditorOpen);
+    assert!(b.raw.starts_with(watch_gate::EDITOR_OPEN_ROW), "{}", b.raw);
+    assert!(gate.editor_health().is_none(), ".key 不讀，不算讀不懂");
+    std::fs::remove_file(sessions_dir(&r.runs).join("1.json")).unwrap();
+    r.tick();
+    assert_eq!(r.starts(), vec![r.unit(job, 1)], "關掉後下一輪就起");
+    assert!(gate.blocked(job).is_none());
+}
+
+/// 登記讀不懂：照常起，頁頂亮提醒；讀得懂了提醒自己消失。沒有要接回的對話時不查（不亮也不擋）。
+#[test]
+fn row_78_unreadable_registrations_warn_but_do_not_hold() {
+    let mut r = rig("r78");
+    let dir = sessions_dir(&r.runs);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("5.json"), "{ 壞掉").unwrap();
+    let first = r.open(AI1);
+    r.tick();
+    let gate = r.engine.hand().config().gate.clone();
+    assert_eq!(
+        r.starts(),
+        vec![r.unit(first, 1)],
+        "沒有要接回的對話：照常起"
+    );
+    assert!(gate.editor_health().is_none(), "沒查就不亮");
+    let job = r.open(AI1);
+    remember_talk(&r, job, "sess-1");
+    r.tick();
+    assert!(r.starts().contains(&r.unit(job, 1)), "讀不懂照常起");
+    let (raw, _) = gate.editor_health().expect("頁頂要亮提醒");
+    assert!(raw.starts_with(watch_gate::EDITOR_UNREADABLE), "{raw}");
+    assert!(raw.contains("5.json"), "{raw}");
+    // 讀得懂了：下一次查的時候提醒消失。
+    std::fs::remove_file(dir.join("5.json")).unwrap();
+    r.finish(
+        job,
+        1,
+        Outcome::Failed {
+            reason: "紅了".to_string(),
+        },
+    );
+    r.die(job, 1);
+    r.tick();
+    // 工人跑過才有對話紀錄（第一次起之前寫的那份被當成舊的搬開了）：重試要接回這段。
+    remember_talk(&r, job, "sess-1");
+    let run = r.status(job).run().unwrap();
+    let seen = r.version(job).0;
+    send(&r.h, job, Event::Retry { run }, Actor::Cli { seen }).unwrap();
+    r.tick();
+    r.tick();
+    assert!(
+        gate.editor_health().is_none(),
+        "讀得懂了提醒要消失：{:?} {:?}",
+        r.status(job),
+        r.starts()
     );
 }
 

@@ -5,7 +5,10 @@
 //! 一行一個 JSON：`{"type":"keep_alive"}` 是維持連線，`{"type":"session","id":"<編號>"}` 是「對話開了」，
 //! `{"type":"result","outcome":{…跟 Outcome 一樣…}}` 是結果行（可以多一欄 `files_said`，跟 `FilesSaid` 一樣；
 //! 也可以多 `criteria`、`criteria_check` 兩欄，跟 `CriteriaSaid` 的兩欄一樣；多 `form` 一欄，跟 `FormSaid` 一樣），
+//! `{"type":"heard","id":"<uuid>"}` 是「讀到了送進去的那一句」（學 Claude Code 加 `--replay-user-messages` 時的回報），
+//! `{"type":"said","text":"…"}` 是 AI 說的一段話；
 //! 其他（不是 JSON、`type` 是別的、純文字）都算一般輸出。
+//! 送進 AI 輸入的一行：`{"type":"user","text":"…","uuid":"<uuid>"}`（題目與插話都是這種）。
 
 use super::message::{CriteriaSaid, FilesSaid, FormSaid, Outcome};
 use serde_json::{Value, json};
@@ -24,6 +27,11 @@ pub enum Line {
     Result(Outcome, Option<FilesSaid>, CriteriaSaid, Box<FormSaid>),
     /// `type` 是 `result` 但內容讀不懂，帶原文。
     BadResult(String),
+    /// AI 讀到我們送的一句，帶那句的 uuid（`message::chat_uuid`、`prompt_uuid`）。
+    Heard(String),
+    /// AI 說的一段話（不含工具呼叫）；`text` 可以是空的（只有工具呼叫的那種），這時 `doing` 是工具呼叫的說明。
+    /// 工人拿它寫 `ai-said.jsonl` 與回報的「在做什麼」（`run.rs` 的 `note_said`）。
+    Said { text: String, doing: Option<String> },
 }
 
 pub fn classify(line: &str) -> Line {
@@ -64,13 +72,46 @@ pub fn classify(line: &str) -> Line {
                 _ => Line::BadResult(line.to_string()),
             }
         }
+        Some("heard") => match value.get("id").and_then(Value::as_str) {
+            Some(id) if !id.is_empty() => Line::Heard(id.to_string()),
+            _ => Line::Output,
+        },
+        Some("said") => match value.get("text").and_then(Value::as_str) {
+            Some(text) if !text.trim().is_empty() => Line::Said {
+                text: text.to_string(),
+                doing: None,
+            },
+            _ => Line::Output,
+        },
         _ => Line::Output,
     }
 }
 
-/// 送進 AI 輸入的那一行（不含換行）。
-pub fn prompt_line(text: &str) -> String {
-    json!({ "type": "user", "text": text }).to_string()
+/// 送進 AI 輸入的那一行（不含換行）；`id` 是這一句的 uuid，假 AI 讀到時照它印「讀到」（`heard_line`）。
+pub fn prompt_line(text: &str, id: &str) -> String {
+    json!({ "type": "user", "text": text, "uuid": id }).to_string()
+}
+
+/// `prompt_line` 那一行帶的 uuid；不是這種行、沒帶回 `None`。
+pub fn parse_prompt_uuid(line: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(line.trim_end_matches(['\n', '\r'])).ok()?;
+    if value.get("type").and_then(Value::as_str) != Some("user") {
+        return None;
+    }
+    value
+        .get("uuid")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+/// 「讀到了」那一行（不含換行），假 AI 讀到一句時印。
+pub fn heard_line(id: &str) -> String {
+    json!({ "type": "heard", "id": id }).to_string()
+}
+
+/// AI 說的一段話那一行（不含換行），假 AI `fake: say` 印。
+pub fn said_line(text: &str) -> String {
+    json!({ "type": "said", "text": text }).to_string()
 }
 
 /// 把 `prompt_line` 組的那一行解回題目；不是這種行回 `None`。

@@ -1927,7 +1927,7 @@ fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
     );
     assert!(
         o.out.contains(&format!(
-            "談完把那個分頁關掉（VSCode 重開時會自己接回還開著的分頁），再跑 {retry} 讓它接著做"
+            "談完把那個分頁關掉：開著的期間控制程式不接著做（VSCode 重開時會自己接回還開著的分頁），再跑 {retry} 讓它接著做"
         )),
         "{}",
         o.out

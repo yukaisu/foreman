@@ -1355,6 +1355,16 @@ impl Reader {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// 這件工作你說過、還沒送到 AI 的話，舊的在前（巡查寫 `say/` 檔、組派工單時帶）。
+    pub fn unsent_chat(&self, job: JobId) -> Result<Vec<super::chat::ChatLine>, StoreError> {
+        super::chat::unsent(&self.conn, job)
+    }
+
+    /// 這件工作的整段對話（新首頁〔對話〕分頁）。
+    pub fn chat_of(&self, job: JobId) -> Result<Vec<super::chat::ChatRow>, StoreError> {
+        super::chat::of_job(&self.conn, job)
+    }
+
     /// 這件工作第 `step` 格第 `entry` 次進格時問過、已經答了的題，照問的順序（給答完那次的派工單）。
     /// 同一次進格可能問過好幾輪（答完又問），全部都給；選項讀不懂（只有手改資料檔）的那題，選了哪個照 key 寫。
     /// 退回後重新進格是新的一次，上一次進格的答案不帶（拿掉比 `entry` tests/questions_flow.rs 的 `a_rejected_step_starts_over_without_the_old_answers` 會紅）。

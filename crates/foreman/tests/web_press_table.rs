@@ -24,39 +24,39 @@ use std::path::{Path, PathBuf};
 use store_common::{NOW, clock};
 use web_store::World;
 
-/// 接上的按鈕（D 節標 8 的，加 B70、B76；標 10 的 B11、B66、B72、B73，與新編的 B77；標 13 的 B12、B13、B74）。
+/// 接上的按鈕（D 節標 8 的，加 B70、B76；標 10 的 B11、B66、B72、B73，與新編的 B77；標 13 的 B12、B13、B74；標 14 的 B37）。
 const MINE: &[&str] = &[
     "B14", "B17", "B18", "B21", "B22", "B23", "B24", "B26", "B31", "B33", "B34", "B38", "B39",
     "B11", "B57", "B58", "B59", "B60", "B63", "B66", "B70", "B72", "B73", "B76", "B77", "B15",
-    "B25", "B71", "B12", "B13", "B74",
+    "B25", "B71", "B12", "B13", "B74", "B37",
 ];
 
 /// 每件一定要能按的（件名 → 按鈕）。
 const MUST: &[(&str, &[&str])] = &[
-    ("approve_plan", &["B14", "B70", "B11", "B15", "B71"]),
+    ("approve_plan", &["B14", "B70", "B11", "B15", "B71", "B37"]),
     ("mockup", &["B17", "B18"]),
     ("confirm_direction", &["B57", "B58"]),
     ("risk_low", &["B57", "B58", "B76"]),
     ("merge", &["B24", "B26", "B71"]),
     ("merge_edited", &["B24", "B26", "B71"]),
     ("going_pr", &["B25"]),
-    ("failed", &["B21", "B22", "B23"]),
-    ("broken", &["B21", "B22", "B23"]),
+    ("failed", &["B21", "B22", "B23", "B37"]),
+    ("broken", &["B21", "B22", "B23", "B37"]),
     ("missing_fact", &["B59"]),
     ("child_cancelled", &["B60", "B23"]),
     ("not_started", &["B33", "B15"]),
     ("start", &["B63"]),
     ("later", &["B39"]),
-    ("paused", &["B38"]),
+    ("paused", &["B38", "B37"]),
     ("undecided", &["B31"]),
     ("merge_held", &["B31", "B66"]),
-    ("choose", &["B12", "B13", "B11"]),
+    ("choose", &["B12", "B13", "B11", "B37"]),
     ("choose_held", &["B12", "B13", "B74"]),
     ("ai_gone", &["B34"]),
     ("no_reject_to", &["B57"]),
     ("gate_unknown", &["B73", "B23", "B11"]),
     ("after_cancelled", &["B72", "B23", "B11"]),
-    ("send_back", &["B77", "B21", "B22", "B23", "B11"]),
+    ("send_back", &["B77", "B21", "B22", "B23", "B11", "B37"]),
     ("snoozed", &["B11"]),
     ("snoozed_news", &["B11"]),
 ];
@@ -79,6 +79,9 @@ const MUST_NOT: &[(&str, &str, &str)] = &[
     ("working", "B25", "absent"),
     // 表裡沒有核准計畫那一關（只有一關、問的是看示意圖）：不畫〔計畫審過就直接做〕。
     ("mockup", "B15", "absent"),
+    // 〔對話〕：讀不出來的不知道該送給誰；做完的整顆不畫。
+    ("unreadable", "B37", "not_now"),
+    ("finished", "B37", "absent"),
 ];
 
 fn home(w: &World) -> Value {
@@ -244,6 +247,22 @@ fn written(db: &Path, row: &table::Row, all: &Value, what: &str) {
         );
         return;
     }
+    // 〔對話〕：那句存成你說的、還沒送到（AI 讀到才填）。
+    if row.action == "chat_send" {
+        let got: (String, Option<i64>) = c
+            .query_row(
+                "SELECT text, delivered_at FROM chat WHERE job_id = ?1 AND who = 'you' ORDER BY id DESC",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            got,
+            (all["input"]["text"].as_str().unwrap().to_string(), None),
+            "{what} 要存那句"
+        );
+        return;
+    }
     if row.action == "job_merge_undo" {
         let ended: String = c
             .query_row("SELECT ended FROM held WHERE job_id = ?1", [id], |r| {
@@ -319,13 +338,17 @@ fn every_listed_button_does_what_it_shows() {
             let (reply, after, last) = press_on(&db, &all);
             if b["can"] == true {
                 assert_eq!(reply["ok"], true, "{what} 畫成能按，按了沒成功：{reply}");
-                let want = if row.bumps { version + 1 } else { version };
+                // 〔對話〕送出版本號「看情況」：AI 格子失敗停下那種跟重試同一筆、加一，其他只存著。
+                let bumps = row.bumps
+                    || (row.action == "chat_send"
+                        && seen.chat_mode() == Some(table::ChatMode::Retry));
+                let want = if bumps { version + 1 } else { version };
                 assert_eq!(after, want, "{what} 成功後的版本號");
                 assert_eq!(
                     reply["job"]["version"], want,
                     "{what} 回來的那件是寫完後的樣子"
                 );
-                if row.bumps {
+                if bumps {
                     assert_eq!(last, "web", "{what} 的歷史要記成網頁按的");
                 }
                 written(&db, row, &all, &what);
@@ -729,5 +752,40 @@ fn outer_rows_match_the_format_doc() {
             o.button,
             o.action
         );
+    }
+}
+
+/// 〔對話〕送出會怎樣（畫面 `ai.chat_mode`）：每種狀態各一件，整包那欄與按鈕判斷同一個值；
+/// AI 格子失敗停下的送出後回到在做（跟重試同一筆），程式格子失敗的照舊停著。
+#[test]
+fn chat_mode_follows_where_the_job_is() {
+    let w = World::full("web-press-chat-mode");
+    let home = home(&w);
+    let want = [
+        ("working", Some("live")),
+        ("failed", Some("retry")),
+        ("broken", Some("retry")),
+        ("choose", Some("asked")),
+        ("send_back", Some("program")),
+        ("approve_plan", Some("later")),
+        ("paused", Some("later")),
+        ("not_started", Some("later")),
+        ("finished", None),
+        ("unreadable", None),
+    ];
+    for (name, mode) in want {
+        let id = w.ids[name];
+        let job = job_of(&home, id);
+        assert_eq!(job["ai"]["chat_mode"].as_str(), mode, "{name} 的 chat_mode");
+    }
+    for (name, state) in [("failed", "working"), ("send_back", "failed")] {
+        let id = w.ids[name];
+        let job = job_of(&home, id);
+        let row = table::find("B37", "chat_send").unwrap();
+        let db = copy(&w, &format!("chat-{name}"));
+        let all = body(row, job, &Value::Null, id);
+        let (reply, ..) = press_on(&db, &all);
+        assert_eq!(reply["ok"], true, "{name}：{reply}");
+        assert_eq!(reply["job"]["state"], state, "{name} 送出後的樣子：{reply}");
     }
 }

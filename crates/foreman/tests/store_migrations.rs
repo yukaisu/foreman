@@ -23,13 +23,15 @@
 
 mod store_common;
 
+use foreman::store::chat::{AiSaid, Heard, RunChat};
 use foreman::store::read::Reader;
 use foreman::store::said::{CheckSaid, Gave, Image, Said, SaidOption, SaidQuestion};
 use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
 use foreman::store::writer::Writer;
 use foreman::store::{
-    Act, Actor, Answer, AnswerHow, By, DropTrial, Ledger, LedgerAct, Move, NewChild, NewJob,
-    OpenChildren, Opened, Opening, ProcId, Publish, QuestionWrite, Shelf, StoreError, Words,
+    Act, Actor, Answer, AnswerHow, By, DropTrial, Ledger, LedgerAct, MarkAct, Move, NewChild,
+    NewJob, OpenChildren, Opened, Opening, ProcId, Publish, QuestionWrite, Shelf, StoreError,
+    Words,
 };
 use foreman_core::decide::{Effect, Event, Status};
 use foreman_core::snapshot::fingerprint;
@@ -118,6 +120,10 @@ const PINNED: &[(&str, &str)] = &[
         "019_retry_notes",
         "69039a036c35ea150e6bd8b8d001e24e1c6d31021fbe616163f00c3b054a7d57",
     ),
+    (
+        "020_chat_seq",
+        "0ad1592413065816380aa032c7b10f0350d54741c69f0039b536f915d0f6bad0",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -204,6 +210,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (17, BUILT_V17),
     (18, BUILT_V18),
     (19, BUILT_V18),
+    (20, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1203,6 +1210,29 @@ fn build_sample(db: &Path) -> String {
             job: 2,
             run: 1,
             write,
+        })
+        .unwrap();
+        // 對話（第 20 版起有程式寫）：在跑那件你說一句、AI 讀到了，AI 說了一段、在做什麼記上。
+        h.mark(MarkAct::Say {
+            job: 2,
+            text: "欄位順序照畫面上的".to_string(),
+            now: NOW,
+        })
+        .unwrap();
+        let chat = RunChat {
+            run: 1,
+            heard: vec![Heard { id: 1, at: NOW }],
+            said: vec![AiSaid {
+                n: 1,
+                at: NOW,
+                text: "收到，欄位順序改成照畫面".to_string(),
+            }],
+            doing: Some("收到，欄位順序改成照畫面".to_string()),
+        };
+        h.ledger(LedgerAct {
+            job: 2,
+            run: 1,
+            write: Ledger::Chat(chat),
         })
         .unwrap();
     }

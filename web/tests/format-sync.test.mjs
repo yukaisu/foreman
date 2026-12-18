@@ -6,7 +6,7 @@ import { CHECK_KIND, GLOBAL_WHY, KIND_LABEL, NOTE_SOURCE, PR_STATES, REVIEW_PICK
 import { KIND_ORDER, PLACES, STATE_GROUP } from '../js/board.js';
 import { LOCAL_ONLY } from '../js/rules.js';
 import { ACTIONS, REPAIRED_TEXT, TWICE } from '../js/act.js';
-import { BLOCKED_LABEL, PAIR_FAIL, REFUSED, UNPAIRED_TEXT } from '../js/text.js';
+import { BLOCKED_LABEL, CHAT_MODES, PAIR_FAIL, REFUSED, UNPAIRED_TEXT } from '../js/text.js';
 import { SUMMARY_KEYS } from '../js/views.js';
 import { headline, NO_ASKS, OTHER_LABEL } from '../js/text.js';
 import { DEPTH, DEPTH_DEFAULT, JUST_STARTED, KNOW, KNOW_DEFAULT } from '../js/rows.js';
@@ -201,8 +201,17 @@ test('白話句：other 兩種、asks 與 doing 是 null 時那句，跟格式�
 
 test('沒叫 AI 的原因代號跟格式說明「`blocked` 是為什麼現在沒去叫 AI」那句一樣', () => {
   const codes = codesIn('`blocked` 是為什麼現在沒去叫 AI', '`why` 是');
-  assert.equal(codes.length, 4, codes.join());
+  assert.equal(codes.length, 5, codes.join());
   assert.deepEqual(Object.keys(BLOCKED_LABEL).sort(), codes.sort());
+});
+
+test('〔對話〕送出會怎樣的代號（`ai.chat_mode`）跟格式說明那段一樣', () => {
+  const line = doc.split('\n').find((l) => l.startsWith('`chat_mode` 是'));
+  assert.ok(line, '格式說明找不到「`chat_mode` 是」那段');
+  // 每個值寫在「值：」之後、每段以頓號分開，括號裡的說明不算。
+  const values = line.split('值：')[1].split(/[；。]/)[0];
+  const codes = [...values.replace(/（[^）]*）/g, '').matchAll(/`([a-z_]+)`/g)].map((m) => m[1]);
+  assert.deepEqual(codes, CHAT_MODES);
 });
 
 test('重試中的動作與「你按過什麼」代號跟格式說明「`retry` 是控制程式自己做的那一格」那段一樣', async () => {

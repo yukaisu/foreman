@@ -92,7 +92,9 @@ impl Scene {
         c.env("FOREMAN_TEST_LINGER_MS", "3000");
         c.env("HOME", &self.dir)
             .env_remove("XDG_DATA_HOME")
-            .env("PATH", self.path());
+            .env("PATH", self.path())
+            // 升版檢查第 13 項與編輯器偵測讀的登記資料夾：假 Claude Code 寫在它旁邊的 sessions/（`claude_fake`）。
+            .env("CLAUDE_CONFIG_DIR", &self.bin);
         c
     }
 
@@ -365,6 +367,7 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
         path_env: s.path(),
         prepend: Some(s.guard.to_string_lossy().into_owned()),
         model: "claude-haiku-5-5".to_string(),
+        sessions: None,
     };
     let _ = verify_items(
         &s.paths,

@@ -1,12 +1,14 @@
-//! 題目在提示詞後面多的幾段：這件工作（有示意圖時多一句它在哪）、你問過的題與使用者的答案、前面的格子交的、
-//! repo 的 `CLAUDE.md`、寫作風格、風險、什麼時候該問與怎麼問（准問的格子）、給使用者看的檔（設了產出資料夾才有）、這一格要交的。
+//! 題目在提示詞後面多的幾段：這件工作（有示意圖時多一句它在哪）、使用者跟你說的話（還沒送到的）、你問過的題與使用者的答案、前面的格子交的、
+//! repo 的 `CLAUDE.md`、寫作風格、風險、什麼時候該問與怎麼問（准問的格子）、做到一半收到使用者的話時怎麼重交（控制程式派的格子）、
+//! 給使用者看的檔（設了產出資料夾才有）、這一格要交的。
 //! 只把派工單裡的東西排成文字，不讀檔；讀檔與算的在控制程式組派工單時（`watch.rs` 的 `order`）。
-//! 派工單沒有的段不印，所以舊版控制程式寫的派工單組出來的題目跟以前一字不差。
+//! 派工單沒有的段不印。例外是「做到一半收到使用者的話時」那段：派工單有「這件工作」就印，所以舊版控制程式寫的派工單
+//! 組出來的題目會多這一段，其他跟以前一字不差。
 //!
 //! repo 的說明檔為什麼由這裡放進題目：AI 開著 `--safe-mode`（`claude.rs` 的 `FIXED`），自己不讀任何規則檔；
 //! 關掉它會連使用者家目錄的規則一起讀進來。放棄的是 AI 自己找子資料夾裡的說明檔。
 
-use super::message::{Answered, Order, OrderBrief, OrderRead};
+use super::message::{Answered, ChatLine, Order, OrderBrief, OrderRead};
 use super::outputs::MOCKUPS;
 use super::{FROM_USER, TO_USER};
 use foreman_core::said::{MOCKUP, label};
@@ -18,10 +20,19 @@ pub const ASKING: &str = include_str!("../../../../tables/prompts/asking.md");
 /// 答案那段的標題。假 AI 看到它就不再問（`fake_ai.rs`）。
 pub const ANSWERS_TITLE: &str = "## 你問過的題，使用者的答案";
 
+/// 你說的話那段的標題。
+pub const CHAT_TITLE: &str = "## 使用者跟你說的話";
+
+/// 做到一半收到使用者的話、照表格重交時要交整格（工人那一側規則：送了沒讀到的話會讓交的結果不算，AI 讀到後再交一次）。
+/// 只交收到那句之後的部分的話，改檔清單比對（`compare.rs`）會抓到、走補正。
+pub const MIDWAY: &str = "\n\n## 做到一半收到使用者的話時\n\
+     使用者可能在你做事時插一句話。照那句改完、照表格重交時，files 與文字照整格交（從這一格開始到現在），不要只交收到那句之後的部分。\n";
+
 pub fn push(text: &mut String, order: &Order) {
     if let Some(b) = &order.brief {
         push_goal(text, b, order.gives.iter().any(|g| g == MOCKUP));
     }
+    push_chat(text, &order.chat);
     push_answers(text, &order.answers);
     push_reads(text, &order.reads);
     if let Some(b) = &order.brief {
@@ -42,7 +53,24 @@ pub fn push(text: &mut String, order: &Order) {
     if order.may_ask {
         push_asking(text);
     }
+    if order.brief.is_some() {
+        text.push_str(MIDWAY);
+    }
     push_gives(text, order);
+}
+
+/// 你說過、還沒送到的話（失敗後打一句帶著重做、停著時存的、上一次輸入關了才到的）。
+/// 工人起來時把這幾句當送過，題目那行被讀到就算這幾句都讀到；工人在 AI 讀到之後、記下之前被砍的話，下一次會再帶一次。
+fn push_chat(text: &mut String, chat: &[ChatLine]) {
+    if chat.is_empty() {
+        return;
+    }
+    text.push_str(&format!(
+        "\n\n{CHAT_TITLE}\n照這幾句調整你做的事；這幾句你可能已經讀過，照最新的做。\n"
+    ));
+    for c in chat {
+        text.push_str(&format!("- {}\n", c.text));
+    }
 }
 
 /// 這一格這次進格問過的題與使用者的答案（答完接回同一段對話時才有）。

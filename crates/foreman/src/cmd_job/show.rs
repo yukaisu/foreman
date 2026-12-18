@@ -179,7 +179,8 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
 ///
 /// 只在沒有人會同時去接這段對話時給打開的做法：工作停下等你、做完、取消、被停掉，而且沒有還沒結束的執行。
 /// 其他時候（還在做、排著下一格、等子工作）控制程式隨時會接回同一段，兩邊同時寫同一段對話，只印一句不要打開。
-/// 「談完把分頁關掉」：VSCode 重開時會自己接回還開著的分頁，舊的那支沒關，下次控制程式接回時又變成兩邊同時寫。
+/// 「談完把分頁關掉」：你開著的期間控制程式不起下一次 AI（`worker/editor.rs`），關掉才接著做；
+/// VSCode 重開時會自己接回還開著的分頁，沒關的話那件就一直等。
 fn print_talks(ctx: &Ctx, reader: &Reader, job: JobId, status: &Status, version: i64, now: Millis) {
     let talks = match read_talks(&runs_dir(&ctx.db), job) {
         Ok(t) => t,
@@ -237,14 +238,16 @@ fn print_talks(ctx: &Ctx, reader: &Reader, job: JobId, status: &Status, version:
         let id = shell_word(id);
         say(&format!("AI 對話 {name}：{id}，{account}"));
         if open_run || !settled {
-            say("  工作還在跑，現在不要打開：兩邊會同時寫同一段對話");
+            say(
+                "  工作還在跑，現在不要打開：兩邊會同時寫同一段對話；要跟它說話，用新首頁那件的〔對話〕",
+            );
             continue;
         }
         say(&format!(
             "  要接著談：在 VSCode 打開資料夾 {folder} 從過去的對話選它，或在終端機跑 cd {folder} && claude --resume {id}"
         ));
         say(&format!(
-            "  談完把那個分頁關掉（VSCode 重開時會自己接回還開著的分頁）{after}"
+            "  談完把那個分頁關掉：開著的期間控制程式不接著做（VSCode 重開時會自己接回還開著的分頁）{after}"
         ));
     }
 }

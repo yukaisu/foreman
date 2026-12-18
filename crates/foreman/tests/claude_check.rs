@@ -17,10 +17,12 @@ use foreman::cmd_claude_check::{
     CRITERIA, ITEM_LIMIT, Item, LINGER_WINDOW, SAID_LIMIT, Setup, TITLES, Verdict,
     ask_version_retrying, check_print, environment_trouble, items, judge_asked, judge_changes,
     judge_compact, judge_criteria, judge_environ, judge_escape, judge_handback, judge_linger,
-    judge_said, judge_stuck, judge_uv, judge_you, overall, sleeper_unit, verify, verify_items,
+    judge_said, judge_say, judge_stuck, judge_uv, judge_you, overall, sleeper_unit, verify,
+    verify_items,
 };
 use foreman::worker::message::{
     AiError, Change, FilesCheck, FilesSaid, Finish, Outcome, SaidCheck, SaidFile, Verdict as Check,
+    read_order,
 };
 use foreman::worker::name::Names;
 use foreman::worker::service::{Services, Systemd};
@@ -579,6 +581,36 @@ fn item_12_asks_through_the_real_path() {
     );
 }
 
+/// 題目只有第 12 項附「什麼時候該問」那段（派工單 `may_ask`）：其他項不附，免得最便宜的模型在第 4 項這類題目停下來問；
+/// 第 12 項驗完換回不准，後面的項目照樣不附。拿掉 `Bench::new` 關掉那行或 `ask` 裡打開那行，這支紅。
+#[test]
+fn only_item_12_is_told_it_may_ask() {
+    let s = Scene::new("may-ask", "good");
+    // 只跑部分項目不記成驗過（「只跑了部分項目」），改看每一項那行都是過。
+    let (_, lines) = s.verify(&[1, 12, 7]);
+    assert_eq!(
+        lines.iter().filter(|l| l.contains("  過")).count(),
+        3,
+        "{}",
+        lines.join("\n")
+    );
+    let runs = s.paths.check().join("runs");
+    let mut seen = Vec::new();
+    for entry in std::fs::read_dir(&runs).unwrap().flatten() {
+        let Ok(Some(order)) = read_order(&entry.path()) else {
+            continue;
+        };
+        let twelve = order.prompt.contains("匯出檔要用哪一種格式？");
+        seen.push((twelve, order.may_ask));
+    }
+    seen.sort();
+    assert_eq!(
+        seen,
+        [(false, false), (false, false), (true, true)],
+        "（是不是第 12 項, 准不准問）"
+    );
+}
+
 #[test]
 fn bad_question_fails_item_12() {
     broken_fails_item("ask-bad", 12, "沒交成題目");
@@ -693,6 +725,8 @@ impl Scene {
             path_env: std::env::var("PATH").unwrap_or_default(),
             prepend: Some(self.guard.to_string_lossy().into_owned()),
             model: "claude-haiku-5-5".to_string(),
+            // 假 Claude Code 第 13 項把登記寫在它旁邊的 sessions/（`claude_fake`），不讀這台機器真的登記。
+            sessions: Some(self.claude.with_file_name("sessions")),
         }
     }
 
@@ -1313,6 +1347,107 @@ fn unreadable_version_is_failed_without_record() {
     assert_eq!(code, Some(1), "{text}");
     assert!(text.contains("讀不到版本號"), "{text}");
     assert!(!Paths::for_db(&db).record().exists());
+}
+
+/// 第 13 項的判法：讀到插話、照做、程式開的對話登記寫 sdk-cli 才過；AI 自己說不過是沒驗成。
+#[test]
+fn judge_say_cases() {
+    use foreman::cmd_claude_check::SAY_WANT;
+    use foreman::worker::message::Outcome;
+    let base = |outcome: Outcome| Finish {
+        mockup_files: Vec::new(),
+        to_user: Vec::new(),
+        format: 1,
+        run: Some(1),
+        outcome,
+        conversation_id: None,
+        ai_error: None,
+        api_key_source: None,
+        result_line_at: None,
+        files_said: None,
+        files_check: None,
+        criteria_said: None,
+        criteria_check: None,
+        criteria_version: None,
+        quote_first_gaps: Vec::new(),
+        form: None,
+        account: None,
+        compactions: 0,
+        quota: None,
+    };
+    let ok = base(Outcome::Passed { children: None });
+    assert!(matches!(
+        judge_say(Some(&ok), true, Some(SAY_WANT), Some("sdk-cli")),
+        Item::Passed { .. }
+    ));
+    assert!(
+        matches!(judge_say(Some(&ok), false, Some(SAY_WANT), Some("sdk-cli")), Item::Failed(w) if w.contains("沒回報讀到"))
+    );
+    assert!(
+        matches!(judge_say(Some(&ok), true, Some("FIRST"), Some("sdk-cli")), Item::Failed(w) if w.contains("沒照做"))
+    );
+    assert!(
+        matches!(judge_say(Some(&ok), true, Some(SAY_WANT), None), Item::Failed(w) if w.contains("找不到"))
+    );
+    assert!(
+        matches!(judge_say(Some(&ok), true, Some(SAY_WANT), Some("claude-vscode")), Item::Failed(w) if w.contains("claude-vscode"))
+    );
+    let failed = base(Outcome::Failed {
+        reason: "不想做".to_string(),
+    });
+    assert!(matches!(
+        judge_say(Some(&failed), true, Some(SAY_WANT), Some("sdk-cli")),
+        Item::NotVerified(_)
+    ));
+    assert!(matches!(
+        judge_say(None, true, Some(SAY_WANT), Some("sdk-cli")),
+        Item::Failed(_)
+    ));
+}
+
+/// 第 13 項：讀到插話後 AI 交了題目（模型沒照題目做）：沒驗成、帶第一題，不能照 a.txt 還是 FIRST 記成沒過。
+#[test]
+fn asked_after_the_line_is_not_verified_on_item_13() {
+    let s = Scene::new("say-ask", "ask-say");
+    let (v, lines) = s.verify(&[13]);
+    assert!(
+        matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("AI 反問了 2 題（沒照題目做）：待辦清單要匯出成哪種格式？")),
+        "{v:?}\n{}",
+        lines.join("\n")
+    );
+}
+
+/// 第 13 項：讀到題目之前 AI 就反問（插話還沒送）：照 `judge_asked_back` 算沒驗成，不能等到時限記成沒過。
+/// 拿掉 `say` 等讀到題目那段看 `asked_run` 的地方，這支等到第 13 項的時限才判、記成沒過而紅。
+#[test]
+fn asked_before_the_line_is_not_verified_on_item_13() {
+    let s = Scene::new("say-ask-back", "ask-back");
+    let started = std::time::Instant::now();
+    let (v, lines) = s.verify(&[13]);
+    assert!(
+        matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("AI 反問了 2 題（沒照題目做）")),
+        "{v:?}\n{}",
+        lines.join("\n")
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "等到時限才判（花了 {:?}）",
+        started.elapsed()
+    );
+}
+
+/// 第 13 項走真的工人與巡查：讀到了卻不照做、不回報讀到題目，都要判成沒過。
+#[test]
+fn chat_not_followed_or_not_replayed_fails_item_13() {
+    for mode in ["stubborn", "no-replay"] {
+        let s = Scene::new(&format!("say-{mode}"), mode);
+        let (v, lines) = s.verify(&[13]);
+        assert!(
+            matches!(&v, Verdict::Failed { .. }),
+            "{mode}：{v:?}\n{}",
+            lines.join("\n")
+        );
+    }
 }
 
 /// 第 12 項以外 AI 反問使用者：那次執行收成 asked、工作留在那一格等答。要判成 (b) 沒驗成，不能等到時限判成沒過。

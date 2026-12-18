@@ -1,4 +1,5 @@
-//! 工人與控制程式之間的三種訊息：派工單、回報、結果。上半是長相，下半是怎麼放進執行資料夾。
+//! 工人與控制程式之間的三種訊息：派工單、回報、結果；另有傳話的三種：插話（`say/`）、讀到了哪幾句（`heard.json`）、
+//! AI 說的話（`ai-said.jsonl`）。上半是長相，下半是怎麼放進執行資料夾。
 //! 之後要換成連線，只換下半。對話編號紀錄檔不是訊息（只有工人讀寫），長相在 `talks.rs`，讀寫借用這裡的下半。
 //!
 //! 多一個不認得的欄位照樣讀，格式號不認得才拒讀。這跟 `decide.rs` 的型別、存進資料檔的狀態
@@ -9,6 +10,7 @@
 //! 改了既有欄位的意思才把 `FORMAT` 加一。
 //! 結果裡的子工作清單直接用 core 的 `ChildSpec`，照舊拒讀多出的欄位：清單跟步驟表一起改，改時換格式號。
 
+pub use crate::store::chat::{AiSaid, ChatLine, Heard};
 use crate::store::said::Image;
 pub use crate::store::said::{Answered, SaidOption, SaidQuestion};
 use crate::store::{JobId, Millis};
@@ -31,6 +33,52 @@ pub const RESULT_FILE: &str = "result.json";
 pub const STDERR_FILE: &str = "ai-stderr.log";
 /// 工人每到一個階段追加一行時間（`run.rs` 的 `step`）。只給測試與人工查問題讀，控制程式不讀。
 pub const STEPS_FILE: &str = "worker-steps.log";
+/// 你說的話（插話）放在這個子資料夾，一句一個 `<chat 編號>.json`：控制程式寫、工人讀。
+pub const SAY_DIR: &str = "say";
+/// AI 讀到了哪幾句：工人寫、控制程式讀。
+pub const HEARD_FILE: &str = "heard.json";
+/// AI 說的話，一行一段：工人接在後面寫、控制程式讀。
+pub const AI_SAID_FILE: &str = "ai-said.jsonl";
+
+/// 你說的話送進 AI 輸入時帶的 uuid：固定前綴接 `chat` 編號補成 12 位十六進位。Claude Code 讀到時原樣回報這個 uuid，
+/// 工人照它認是哪一句。不用亂數：工人重開算出來一樣，`chat` 編號整份資料檔不重複。
+const CHAT_UUID: &str = "00000000-0000-4000-8000-";
+/// 題目那一行的 uuid 前綴，後面接輪次（3 位）與執行編號（12 位）：同一段對話只屬於一件工作，輪次加執行編號在那段對話裡不重複。
+const PROMPT_UUID: &str = "00000000-0000-4001-8";
+
+pub fn chat_uuid(id: i64) -> String {
+    format!("{CHAT_UUID}{:012x}", id.max(0))
+}
+
+/// 題目那一行的 uuid；`round` 是這個工人第幾次起 AI（0 是第一輪、1 是補正那一輪）。
+pub fn prompt_uuid(run: u64, round: u32) -> String {
+    format!("{PROMPT_UUID}{:03x}-{:012x}", round.min(0xfff), run)
+}
+
+/// AI 回報讀到的 uuid 是哪一種。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeardId {
+    /// 你說的一句，帶 `chat` 編號。
+    Chat(i64),
+    /// 題目那一行，帶輪次。
+    Prompt(u32),
+}
+
+/// 照 `chat_uuid`、`prompt_uuid` 的長相解回來；別的 uuid（Claude Code 自己的訊息）回 `None`。
+pub fn parse_heard_id(uuid: &str) -> Option<HeardId> {
+    if let Some(hex) = uuid.strip_prefix(CHAT_UUID) {
+        return (hex.len() == 12)
+            .then(|| i64::from_str_radix(hex, 16).ok())
+            .flatten()
+            .map(HeardId::Chat);
+    }
+    let rest = uuid.strip_prefix(PROMPT_UUID)?;
+    let (round, _run) = rest.split_once('-')?;
+    (round.len() == 3)
+        .then(|| u32::from_str_radix(round, 16).ok())
+        .flatten()
+        .map(HeardId::Prompt)
+}
 
 /// 讀不懂時，錯誤裡帶原文的前幾個字。
 const HEAD_CHARS: usize = 200;
@@ -121,6 +169,31 @@ pub struct Order {
     /// 准 AI 停下來問你（題目多一段「什麼時候該問、怎麼問」，`parts.rs`）。沒寫（舊版控制程式寫的）不准、不印。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_ask: bool,
+    /// 這件工作你說過、還沒送到 AI 的話，舊的在前：題目多一段「使用者跟你說的話」（`parts.rs`）。
+    /// AI 讀到題目那行就算這幾句都讀到；工人起來時先把這幾句的編號當成送過，不再當插話送一次。
+    /// 沒有（舊版控制程式寫的）是空的，那一段不印、派工單一字不差。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chat: Vec<ChatLine>,
+}
+
+/// 插話檔：控制程式寫、工人只讀，一句一個檔（`say/<編號>.json`）。同名已在就不重寫，工人看到送過的就跳過。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SayFile {
+    pub format: u32,
+    #[serde(flatten)]
+    pub line: ChatLine,
+}
+
+/// AI 讀到了哪幾句（`heard.json`）：只有工人寫，整檔換掉；巡查每輪讀、收結果那輪再讀一次（`watch.rs`）。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HeardFile {
+    pub format: u32,
+    /// 題目那行被 AI 回報讀到的時間；還沒讀到是空的。升版檢查第 13 項等它有值才送插話。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_at: Option<Millis>,
+    /// 讀到的每一句（派工單帶的、插話送的都算），照讀到的先後。
+    #[serde(default)]
+    pub heard: Vec<Heard>,
 }
 
 /// 派工單帶的「這件工作」與每格都一樣的那幾段。派工單就是「當時給了 AI 什麼」的紀錄，所以放全文、不放路徑。
@@ -470,6 +543,10 @@ pub struct Beat {
     /// AI 最近一次報的額度（`Quota`）；還沒報過是空的。控制程式拿它更新帳號用量（有變才寫）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota: Option<Quota>,
+    /// 現在在做什麼：AI 最後一段話的第一行（還沒說過話時是最後一個工具呼叫的說明），工人截好長度（`run.rs` 的 `DOING_CHARS`）。
+    /// 控制程式有變才寫 `runs.doing`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doing: Option<String>,
 }
 
 /// 結果：只寫一次。
@@ -609,7 +686,7 @@ impl Change {
 }
 
 /// AI 交結果時一起交的「做了什麼、改了哪些檔」。路徑照 AI 寫的原樣記，整理在 `compare.rs`。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct FilesSaid {
     pub did: String,
     pub files: Vec<SaidFile>,
@@ -795,6 +872,82 @@ pub fn read_beat(dir: &Path) -> Result<Option<Beat>, ReadError> {
 
 pub fn read_finish(dir: &Path) -> Result<Option<Finish>, ReadError> {
     read_json(dir, RESULT_FILE, FORMAT)
+}
+
+/// 寫一句插話（`say/<編號>.json`，資料夾不在會先建）。同名已在就不寫、回 `false`：控制程式重開後重寫同一句，
+/// 工人看到的還是同一個檔。不等磁碟：停電時工人跟 AI 也一起沒了，那句 `delivered_at` 還是空的，下一次叫 AI 帶走。
+pub fn write_say(dir: &Path, line: &ChatLine) -> std::io::Result<bool> {
+    let say = dir.join(SAY_DIR);
+    let name = format!("{}.json", line.id);
+    if say.join(&name).exists() {
+        return Ok(false);
+    }
+    std::fs::create_dir_all(&say)?;
+    let file = SayFile {
+        format: FORMAT,
+        line: line.clone(),
+    };
+    write_json_unsynced(&say, &name, &file).map(|()| true)
+}
+
+/// 讀 `say/` 底下每一句，照編號排。讀不懂的檔不擋別句，原因放第二個值（工人印一行）。資料夾不在是空的。
+pub fn read_says(dir: &Path) -> (Vec<ChatLine>, Vec<String>) {
+    let say = dir.join(SAY_DIR);
+    let Ok(entries) = std::fs::read_dir(&say) else {
+        return (Vec::new(), Vec::new());
+    };
+    let (mut lines, mut bad) = (Vec::new(), Vec::new());
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        // 暫存檔（`.名字.tmp`）是寫到一半的，不讀。
+        if name.starts_with('.') || !name.ends_with(".json") {
+            continue;
+        }
+        match read_json::<SayFile>(&say, &name, FORMAT) {
+            Ok(Some(f)) => lines.push(f.line),
+            Ok(None) => {}
+            Err(e) => bad.push(format!("{name}：{e}")),
+        }
+    }
+    lines.sort_by_key(|l| l.id);
+    (lines, bad)
+}
+
+pub fn write_heard(dir: &Path, heard: &HeardFile) -> std::io::Result<()> {
+    write_json(dir, HEARD_FILE, heard)
+}
+
+pub fn read_heard(dir: &Path) -> Result<Option<HeardFile>, ReadError> {
+    read_json(dir, HEARD_FILE, FORMAT)
+}
+
+/// AI 說的一段接在 `ai-said.jsonl` 後面（一次寫一整行）。
+pub fn append_ai_said(dir: &Path, said: &AiSaid) -> std::io::Result<()> {
+    let mut line = serde_json::to_vec(said).map_err(std::io::Error::other)?;
+    line.push(b'\n');
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(AI_SAID_FILE))?
+        .write_all(&line)
+}
+
+/// 讀 `ai-said.jsonl` 每一段。沒換行結尾的最後一行是還在寫的，不算；其他讀不懂的行回錯（寫明第幾行）。檔不在是空的。
+pub fn read_ai_said(dir: &Path) -> Result<Vec<AiSaid>, String> {
+    let text = match std::fs::read_to_string(dir.join(AI_SAID_FILE)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("讀不到 {AI_SAID_FILE}：{e}")),
+    };
+    let done = text.rfind('\n').map_or("", |end| &text[..end]);
+    done.lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+        .map(|(i, l)| {
+            serde_json::from_str(l)
+                .map_err(|e| format!("{AI_SAID_FILE} 第 {} 行讀不懂：{e}", i + 1))
+        })
+        .collect()
 }
 
 /// 先寫同資料夾的 `.<名字>.tmp`、寫完 `sync_all`、再改名：讀的人不會讀到寫一半的，

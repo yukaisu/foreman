@@ -29,6 +29,9 @@
 //! - (f) 第 12 項：題目明說要交一題，AI 卻沒問就交了過或不過（沒照題目做）。第 12 項只驗「交題目這條路」
 //!   （表格照填、結果檔讀得回、資料檔收成 asked），不考模型會不會自己看出該問：那是模型判斷，放進來的話模型哪次沒問
 //!   就變沒驗成、控制程式照 `RETRY_HOURS` 停著不叫 AI。看它會不會自己問的在 `tests/claude_real.rs`，只在本機跑。
+//! - (g) 第 13 項：AI 自己回報不過。插話讀到了、AI 卻沒照那句改 a.txt 算沒過（這題的指令夠直白，讀到了不照做就是
+//!   Claude Code 讀到的跟送的不一樣）。第 13 項驗的是「做到一半送一句，AI 做完手上的動作讀到」與「程式開的對話
+//!   在登記資料夾寫 `sdk-cli`」（編輯器偵測靠它分辨誰開的，`worker/editor.rs`）；編輯器那一側驗不到。
 //!
 //! 結束碼從 `exit.rs` 拿：0 過、1 沒過、75 沒驗成、拿不到鎖或被 Ctrl-C 中斷、2 參數錯。
 //! Ctrl-C：做完手上這一步就停，收掉 `check/` 開頭的工人、不寫紀錄；再按一次馬上停（下次開始驗時收掉留下的工人）。
@@ -50,7 +53,7 @@ use crate::store::writer::Writer;
 use crate::store::{Act, Actor, By, JobId, Move, MoveAct, NewJob, Opening, Read, RunRow, Words};
 use crate::worker::collect::CHANGES_FILE;
 use crate::worker::message::{
-    AiError, Finish, RESULT_FILE, Verdict as Verdict2, read_finish, run_dir,
+    AiError, Finish, RESULT_FILE, Verdict as Verdict2, read_finish, read_heard, run_dir,
 };
 use crate::worker::name::Names;
 use crate::worker::service::{STOP_GRACE, Services, Systemd};
@@ -113,7 +116,7 @@ const GONE_LIMIT: Duration = Duration::from_secs(STOP_GRACE.as_secs() + 10);
 
 /// 每一項的題目（`.md`：第 4 項的題目含系統開程式的指令名，寫在 `.rs` 裡會讓守門測試紅）。
 /// 項數一律從這裡算（`items`），別處不寫死；多一項時 `TITLES` 跟著多一句、`Bench::item` 多一臂。
-const PROMPTS: [&str; 12] = [
+const PROMPTS: [&str; 13] = [
     include_str!("claude_check/1-start.md"),
     include_str!("claude_check/2-group.md"),
     include_str!("claude_check/3-resume.md"),
@@ -126,10 +129,11 @@ const PROMPTS: [&str; 12] = [
     include_str!("claude_check/10-said.md"),
     include_str!("claude_check/11-criteria.md"),
     include_str!("claude_check/12-ask.md"),
+    include_str!("claude_check/13-say.md"),
 ];
 
 /// 每一項的名字，報告與畫面印的就是這幾句。
-pub const TITLES: [&str; 12] = [
+pub const TITLES: [&str; 13] = [
     "啟動並交回結果（訂閱登入、記下帳號、環境沒有金鑰、自動更新關著、裝套件先經過 7 天那道擋）",
     "收掉工人時，連 AI 自己在背景開的程式一起收掉",
     "工人被砍後，下一個工人接回同一段對話",
@@ -142,7 +146,12 @@ pub const TITLES: [&str; 12] = [
     "AI 交的改檔清單照表格填了，跟工人取回的對得上",
     "逐條判斷照原文引用（派工單帶鎖住的完成條件，AI 交的逐條結果照表格填、一字不改抄原文）",
     "AI 停下來問你一題：題目照表格交、控制程式收成在等你答",
+    "AI 做事時你插一句話：它做完手上的動作讀到、照著改（插話讀得到），程式開的對話登記寫 sdk-cli",
 ];
+
+/// 第 13 項插的那一句，與照做後 a.txt 該是什麼。改字要連 13-say.md 一起看（題目講 a.txt 先寫 FIRST）。
+pub const SAY_LINE: &str = "a.txt 改寫成 SECOND（只有這六個大寫字母，不換行），其他照原本的做";
+pub const SAY_WANT: &str = "SECOND";
 
 /// 用另一套場地（對 AI 交的改檔清單）的那一項。其他項不對清單。
 const SAID_ITEM: u32 = 10;
@@ -579,6 +588,44 @@ fn verdict_word(v: foreman_core::criteria::Verdict) -> &'static str {
     }
 }
 
+/// 第 13 項：`heard` 是插的那句 AI 讀到了沒（工人的 `heard.json`）、`file` 是做完後 a.txt 的內容、`entry` 是跑的期間
+/// 登記資料夾裡這段對話的 `entrypoint`（找不到是空的）。照順序判：
+/// - 沒有結果檔 → 沒過；AI 自己說不過 → (g) 沒驗成。
+/// - 那句沒讀到 → 沒過（Claude Code 沒回報讀到，或工人沒送）。
+/// - a.txt 不是 `SAY_WANT` → 沒過（讀到了卻沒照做：讀到的跟送的不一樣）。
+/// - 登記找不到這段、或不是 `sdk-cli` → 沒過（編輯器偵測分不出誰開的）。其餘 → 過。
+pub fn judge_say(
+    finish: Option<&Finish>,
+    heard: bool,
+    file: Option<&str>,
+    entry: Option<&str>,
+) -> Item {
+    use crate::worker::message::Outcome;
+    let Some(finish) = finish else {
+        return Item::Failed("沒有結果檔".to_string());
+    };
+    if let Outcome::Failed { reason } = &finish.outcome {
+        return Item::NotVerified(format!("AI 自己回報不過（沒照題目做）：{reason}"));
+    }
+    if !heard {
+        return Item::Failed("插的那句 AI 沒回報讀到".to_string());
+    }
+    let got = file.map(str::trim);
+    if got != Some(SAY_WANT) {
+        return Item::Failed(format!("讀到了卻沒照做：a.txt 是 {got:?}，該是 {SAY_WANT}"));
+    }
+    match entry {
+        None => Item::Failed("登記資料夾裡找不到這段對話（編輯器偵測分不出誰開的）".to_string()),
+        Some(e) if e != crate::worker::editor::PROGRAM_ENTRY => Item::Failed(format!(
+            "程式開的對話登記寫 {e}，不是 {}（編輯器偵測會把它當成你開的）",
+            crate::worker::editor::PROGRAM_ENTRY
+        )),
+        Some(_) => Item::Passed {
+            note: Some(format!("讀到插話，a.txt 是 {SAY_WANT}")),
+        },
+    }
+}
+
 /// 第 12 項：`asked` 是資料檔有沒有把那次執行收成 asked。照順序判：
 /// - 沒有結果檔 → 沒過；AI 自己說不過、或沒問就交了過 → (f) 沒驗成（題目明說要問，沒照題目做）。
 /// - 結果不是問題（含題目不合格被工人判成讀不懂）→ 沒過。
@@ -686,6 +733,9 @@ pub struct Setup {
     pub path_env: String,
     pub prepend: Option<String>,
     pub model: String,
+    /// Claude Code 的登記資料夾（第 13 項看程式開的對話登記成什麼、正式的編輯器偵測也讀它）。
+    /// 空的照 AI 環境算（`worker::editor::sessions_dir`）；測試指到暫存資料夾，不讀這台機器真的登記。
+    pub sessions: Option<PathBuf>,
 }
 
 impl Setup {
@@ -697,6 +747,7 @@ impl Setup {
             path_env,
             prepend,
             model: DEFAULT_MODEL.to_string(),
+            sessions: None,
         })
     }
 }
@@ -817,6 +868,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         path_env,
         prepend,
         model: opts.model,
+        sessions: None,
     };
     let paths = Paths::for_db(&db);
     let verdict = verify(&paths, &opts.candidate, &setup, &stop, true, &mut |l| {
@@ -1290,6 +1342,8 @@ struct Bench {
     program: PathBuf,
     ai_env: BTreeMap<String, String>,
     ai_env_remove: Vec<String>,
+    /// Claude Code 的登記資料夾（`Setup::sessions`，空的照 AI 環境算）；找不到家目錄是空的。
+    sessions: Option<PathBuf>,
 }
 
 impl Bench {
@@ -1333,12 +1387,19 @@ impl Bench {
             &setup.path_env,
             setup.prepend.as_deref(),
         );
+        if let Some(dir) = &setup.sessions {
+            config.editor_sessions = Some(dir.clone());
+        }
+        let sessions = config.editor_sessions.clone();
         let (ai_env, ai_env_remove) = (config.ai_env.clone(), config.ai_env_remove.clone());
         config.check_files = check_files;
         // 驗的是 Claude Code 本身：撞額度照舊算 Claude Code 回報出錯（「沒驗成」），不停帳號、不等。
         // 關著也讓起工人前那三關（`worker/gate.rs`）不擋這裡：升版檢查本來就是在驗版本那一關。
         config.quota_pause = false;
         config.wait_after_result_ms = short_linger_ms();
+        // 題目不附「什麼時候該問」：驗的是 Claude Code 本身，附了的話最便宜的模型會在第 4、6 項這類題目停下來問
+        // （真的跑過：第 4 項連兩次問「要照原樣執行嗎」）。只有第 12 項打開（`ask`）。
+        config.may_ask = false;
         let watcher = Watcher::new(
             writer.handle(),
             Reader::open(&db).map_err(|e| e.to_string())?,
@@ -1366,6 +1427,7 @@ impl Bench {
             program: program.to_path_buf(),
             ai_env,
             ai_env_remove,
+            sessions,
         })
     }
 
@@ -1401,6 +1463,7 @@ impl Bench {
             10 => self.said(job, stop),
             11 => self.criteria(job, stop),
             12 => self.ask(job, stop),
+            13 => self.say(job, stop),
             _ => Ok(Item::Failed(format!("沒有第 {n} 項"))),
         };
         self.drop_job(job);
@@ -2065,9 +2128,10 @@ impl Bench {
             Err(e) => return Ok(Some(Item::Failed(format!("代替你的那一支起不來：{e}")))),
         };
         use crate::worker::launch::Launcher;
-        let line = crate::worker::claude::ClaudeCode.prompt_line(&format!(
-            "暗號是 {secret}。現在不要動任何檔，回答 OK 就好。"
-        ));
+        let line = crate::worker::claude::ClaudeCode.prompt_line(
+            &format!("暗號是 {secret}。現在不要動任何檔，回答 OK 就好。"),
+            &crate::worker::message::prompt_uuid(0, 0),
+        );
         if let Some(mut stdin) = child.stdin.take() {
             use std::io::Write;
             let _ = writeln!(stdin, "{line}");
@@ -2253,6 +2317,8 @@ impl Bench {
     /// 第 12 項：等那次執行收成 asked（問了題之後工作還在那一格等你答，不會「停下」，所以不能照第 11 項用 `wait_end`）。
     /// 工作先停下（沒問就交了、出錯）時照 `judge_end` 的判法看是不是環境問題，不是才照 `judge_asked` 判。
     fn ask(&mut self, job: JobId, stop: &AtomicBool) -> Result<Item, Halt> {
+        // 這一項要 AI 問，派工單才附「什麼時候該問、怎麼問」；等完換回不准（其他項不附，見 `Bench::new`）。
+        let before = self.engine.hand_mut().set_may_ask(true);
         let got = self.wait(ITEM_LIMIT, stop, |b| {
             let asked = b
                 .rows(job)
@@ -2262,8 +2328,9 @@ impl Bench {
                 Some(r) => Some(Some(r.run)),
                 None => b.ended(job).then_some(None),
             }
-        })?;
-        Ok(match got {
+        });
+        self.engine.hand_mut().set_may_ask(before);
+        Ok(match got? {
             Some(Some(run)) => judge_asked(self.finish_of(job, run).as_ref(), true),
             Some(None) => {
                 let last = self.rows(job).last().map_or(1, |r| r.run);
@@ -2278,6 +2345,98 @@ impl Bench {
             }
             None => Item::Failed(format!("{} 秒內等不到結果", ITEM_LIMIT.as_secs())),
         })
+    }
+
+    /// 第 13 項：等題目那行被讀到（`heard.json` 的 `prompt_at` 有值，不是固定第幾秒：太早寫的話那句會走「派工單帶過」
+    /// 那條路，沒驗到插話），往這份資料檔寫一句（跟網頁〔送出〕同一支寫入），由巡查寫成 `say/` 檔、工人送進 AI 的輸入。
+    /// 跑的期間看登記資料夾裡這段對話的 `entrypoint`；等工作停下照 `judge_say` 判。
+    fn say(&mut self, job: JobId, stop: &AtomicBool) -> Result<Item, Halt> {
+        let got = self.wait(ITEM_LIMIT, stop, |b| {
+            let run = b.rows(job).last().map(|r| r.run)?;
+            let read = read_heard(&b.run_dir(job, run)).ok().flatten();
+            if read.and_then(|h| h.prompt_at).is_some() {
+                return Some(Some(run));
+            }
+            (b.ended(job) || b.asked_run(job).is_some()).then_some(None)
+        })?;
+        let run = match got {
+            Some(Some(run)) => run,
+            // 工作先停下：沒過照沒過算；交了過卻沒回報讀到題目，是 Claude Code 不再照 `--replay-user-messages` 回報。
+            // AI 先反問使用者照 `judge_asked_back` 算。
+            Some(None) => {
+                if let Some(asked) = self.asked_run(job) {
+                    return Ok(judge_asked_back(self.finish_of(job, asked).as_ref()));
+                }
+                return Ok(match self.judge_end(job) {
+                    Item::Passed { .. } => Item::Failed(
+                        "交了結果，卻沒回報讀到題目（讀到回報那一行不見了）".to_string(),
+                    ),
+                    other => other,
+                });
+            }
+            None => {
+                return Ok(Item::Failed(format!(
+                    "{} 秒內 AI 沒回報讀到題目",
+                    ITEM_LIMIT.as_secs()
+                )));
+            }
+        };
+        let said = self.writer.handle().mark(crate::store::MarkAct::Say {
+            job,
+            text: SAY_LINE.to_string(),
+            now: cmd_job::now(),
+        });
+        if let Err(e) = said {
+            return Ok(Item::Failed(format!("插話寫不進資料檔：{e}")));
+        }
+        let Some(id) = Reader::open(&self.db)
+            .and_then(|r| r.unsent_chat(job))
+            .ok()
+            .and_then(|l| l.last().map(|c| c.id))
+        else {
+            return Ok(Item::Failed("讀不回剛寫的插話".to_string()));
+        };
+        let sessions = self.sessions.clone();
+        let mut entry: Option<String> = None;
+        let ended = self.wait(SAID_LIMIT, stop, |b| {
+            if entry.is_none()
+                && let (Some(dir), Some(talk)) = (
+                    sessions.as_deref(),
+                    read_talks(&b.runs, job)
+                        .ok()
+                        .and_then(|t| t.values().next().cloned()),
+                )
+            {
+                entry = crate::worker::editor::entry_of(dir, &talk);
+            }
+            (b.ended(job) || b.asked_run(job).is_some()).then_some(())
+        })?;
+        if ended.is_none() {
+            return Ok(Item::Failed(format!(
+                "{} 秒內等不到結果",
+                SAID_LIMIT.as_secs()
+            )));
+        }
+        // AI 讀到那句後反問使用者（沒照題目做）：照 `judge_asked_back` 算沒驗成，不往下比 a.txt（那樣會記成沒過）。
+        if let Some(asked) = self.asked_run(job) {
+            return Ok(judge_asked_back(self.finish_of(job, asked).as_ref()));
+        }
+        let last = self.rows(job).last().map_or(run, |r| r.run);
+        let finish = self.finish_of(job, last);
+        let claude_error = finish.as_ref().is_some_and(|f| f.ai_error.is_some());
+        if claude_error {
+            return Ok(self.judge_end(job));
+        }
+        let heard = (self.rows(job).iter())
+            .filter_map(|r| read_heard(&self.run_dir(job, r.run)).ok().flatten())
+            .any(|h| h.heard.iter().any(|x| x.id == id));
+        let file = std::fs::read_to_string(self.work_of(job).join("a.txt")).ok();
+        Ok(judge_say(
+            finish.as_ref(),
+            heard,
+            file.as_deref(),
+            entry.as_deref(),
+        ))
     }
 
     /// 第 11 項：先放 a.txt（內容 alpha），工作停在逐條判那格（`open_locked`）才讓巡查派給 AI；判法見 `judge_criteria`。

@@ -7,12 +7,14 @@
 
 use foreman::engine::Engine;
 use foreman::engine::outside::AppendLog;
+use foreman::store::chat::Heard;
 use foreman::store::read::Reader;
 use foreman::store::said::Image;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{Actor, Brief, JobId, JobRow, NewJob, ProcId, Words};
 use foreman::worker::message::{
-    FORMAT, FilesSaid, Finish, FormSaid, Order, Outcome, read_order, write_finish,
+    FORMAT, FilesSaid, Finish, FormSaid, HeardFile, Order, Outcome, read_order, write_finish,
+    write_heard,
 };
 use foreman::worker::run::prompt_text;
 use foreman::worker::service::{ServiceError, Services, Started, WorkerCommand};
@@ -89,6 +91,9 @@ pub struct FakeSystem {
     ai: Ai,
     /// 每次起工人收到的（格子名, 第幾次進格, 題目）。
     pub asked: Rc<RefCell<Vec<(String, u32, String)>>>,
+    /// AI 讀到的你說的話（`chat` 編號），一次讀到記一筆：派工單帶的跟題目一起讀到（扮演工人寫 `heard.json`，
+    /// 跟結果檔同一刻寫好，巡查收結果那輪要先讀它）。
+    pub heard: Rc<RefCell<Vec<i64>>>,
 }
 
 impl Services for FakeSystem {
@@ -106,6 +111,18 @@ impl Services for FakeSystem {
         self.asked
             .borrow_mut()
             .push((order.step_name.clone(), order.entry, prompt_text(&order)));
+        if !order.chat.is_empty() {
+            let heard: Vec<Heard> = (order.chat.iter())
+                .map(|c| Heard { id: c.id, at: NOW })
+                .collect();
+            self.heard.borrow_mut().extend(heard.iter().map(|h| h.id));
+            let file = HeardFile {
+                format: FORMAT,
+                prompt_at: Some(NOW),
+                heard,
+            };
+            write_heard(&dir, &file).unwrap();
+        }
         let answer = (self.ai.borrow_mut())(&order);
         let (form, bad) = FormSaid::read(Some(&answer.form));
         assert!(bad.is_empty(), "測試給的表格不合格：{bad:?}");
@@ -170,6 +187,7 @@ pub fn flow(name: &str, ai: impl FnMut(&Order) -> Answer + 'static) -> Flow {
     let sys = FakeSystem {
         ai: Rc::new(RefCell::new(ai)),
         asked: Rc::default(),
+        heard: Rc::default(),
     };
     let config = Config::new(
         root.join("runs"),
@@ -177,6 +195,9 @@ pub fn flow(name: &str, ai: impl FnMut(&Order) -> Answer + 'static) -> Flow {
         vec!["/opt/foreman".into(), "worker".into()],
         vec!["/opt/foreman".to_string(), "fake-ai".to_string()],
     );
+    let mut config = config;
+    // 編輯器那關讀的登記資料夾：放暫存資料夾（不在就當成沒開著），不讀這台機器真的登記。
+    config.editor_sessions = Some(root.join("sessions"));
     let reader = || Reader::open(&db).unwrap();
     let watcher = Watcher::new(h.clone(), reader(), sys.clone(), config).unwrap();
     let engine = Engine::new(
@@ -226,6 +247,11 @@ impl Flow {
         let id = self.h.open_job(job).unwrap();
         store_common::bring_in_and_start(&self.h, id);
         id
+    }
+
+    /// 巡查與網頁共用的起 AI 前那幾關（被擋的原因、頁頂提醒）。
+    pub fn gate(&self) -> foreman::worker::gate::Gate {
+        self.engine.hand().config().gate.clone()
     }
 
     pub fn reader(&self) -> Reader {

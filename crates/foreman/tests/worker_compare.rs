@@ -15,8 +15,8 @@ mod workspace_common;
 use foreman::worker::collect::{Collected, Counts, GotRow};
 use foreman::worker::compare::{MAX_GAPS, compare, judge};
 use foreman::worker::message::{
-    BEAT_FILE, Change, CollectKind, FilesCheck, FilesSaid, Finish, Order, Outcome, SaidFile,
-    Verdict, read_beat, read_finish, write_order,
+    BEAT_FILE, Change, ChatLine, CollectKind, FilesCheck, FilesSaid, Finish, Order, Outcome,
+    SaidFile, Verdict, chat_uuid, read_beat, read_finish, read_heard, write_order, write_say,
 };
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -785,4 +785,41 @@ fn an_ignored_file_on_the_list_is_sent_back_when_collecting_with_git() {
     let text = "target/out.bin 被 .gitignore 略過、帶不走：要帶走就改 .gitignore，不用帶走就別列";
     assert_eq!(ck.first_gaps, vec![text]);
     assert!(prompt(&dir, 2).contains(text), "{}", prompt(&dir, 2));
+}
+
+/// 補正那一輪照送照收：第一輪送了、AI 沒讀到就交了（那筆不算）又自己結束，那句當成沒送過、在補正那一輪重送；
+/// 補正那一輪讀到、回報讀到，`heard.json` 記下。
+#[test]
+fn chat_unheard_in_round_one_is_sent_again_in_the_fix_round() {
+    let c = case("chat-fix");
+    let uuid = chat_uuid(3);
+    let first = format!(
+        "echo a > a.txt; echo b > b.txt; sleep 2; echo '{}'",
+        passed_with(LIST_A)
+    );
+    let fix = format!(
+        r#"IFS= read -r said; printf '%s' "$said" > "$P/said-2"; echo '{{"type":"heard","id":"{uuid}"}}'; echo '{}'; cat > /dev/null"#,
+        passed_with(LIST_AB)
+    );
+    let (dir, _) = c.order(2, &first, &fix);
+    let line = ChatLine {
+        id: 3,
+        text: "b.txt 也要列".to_string(),
+        at: 1,
+    };
+    write_say(&dir, &line).unwrap();
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let f = finish(&dir);
+    assert!(matches!(f.outcome, Outcome::Passed { .. }), "{f:?}");
+    assert_eq!(f.files_check.map(|c| c.rounds), Some(2));
+    let said = std::fs::read_to_string(dir.join("said-2")).unwrap();
+    assert!(
+        said.contains("b.txt 也要列") && said.contains(&uuid),
+        "{said}"
+    );
+    let heard: Vec<i64> = (read_heard(&dir).unwrap().unwrap().heard.iter())
+        .map(|h| h.id)
+        .collect();
+    assert_eq!(heard, vec![3]);
 }

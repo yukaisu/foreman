@@ -304,7 +304,7 @@ fn unreadable(read: &Read, u: &Unreadable, side: &Side, now: Millis) -> Live {
         waits_for: Value::Null,
         ai: json!({
             "running": null, "last_output_at": null, "run_started_at": null, "doing": null,
-            "blocked": null, "retry": null,
+            "blocked": null, "chat_mode": null, "retry": null,
         }),
         snooze: snooze(side, u.updated_at, now),
         progress: Value::Null,
@@ -338,14 +338,16 @@ fn readable(
             Value::Null,
             |b| json!({"why": b.why.code(), "until": b.until, "raw": b.raw}),
         );
-    // 能不能按照按鈕處理表算，跟按下去走同一個判斷。
-    let mut buttons = table::buttons(&Seen {
+    // 能不能按照按鈕處理表算，跟按下去走同一個判斷；〔對話〕送出會怎樣（`chat_mode`）也是。
+    let seen = Seen {
         read,
         side,
         state,
         you,
         now,
-    });
+    };
+    let mut buttons = table::buttons(&seen);
+    let chat_mode = seen.chat_mode().map(table::ChatMode::code);
     buttons["B10"] = json!({"can": true});
     Live {
         changed_at,
@@ -368,6 +370,7 @@ fn readable(
             "run_started_at": side.open_run.as_ref().map(|o| o.started_at),
             "doing": side.doing,
             "blocked": blocked,
+            "chat_mode": chat_mode,
             "retry": retry_of(extra.retry.as_ref(), side),
         }),
         snooze,

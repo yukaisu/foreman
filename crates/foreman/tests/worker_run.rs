@@ -12,9 +12,11 @@
 
 mod worker_common;
 
+use foreman::worker::fake_ai::{RecordEvent, read_record};
 use foreman::worker::message::{
-    Beat, Finish, ORDER_FILE, Order, Outcome, RESULT_FILE, STEPS_FILE, read_beat, read_finish,
-    write_beat, write_finish,
+    BEAT_FILE, Beat, ChatLine, Finish, ORDER_FILE, Order, Outcome, RESULT_FILE, STEPS_FILE,
+    chat_uuid, read_ai_said, read_beat, read_finish, read_heard, write_beat, write_finish,
+    write_say,
 };
 use foreman_core::decide::ChildSpec;
 use foreman_core::table::Value;
@@ -23,6 +25,7 @@ use std::path::Path;
 use std::time::Duration;
 use worker_common::{
     fake_ai, order, prepared, run_worker, sh, sigterm, start_worker, temp_dir, wait_file,
+    wait_until,
 };
 
 const PASSED: &str = r#"{"type":"result","outcome":{"kind":"passed"}}"#;
@@ -342,6 +345,7 @@ fn beat_seq_continues_from_old_beat() {
         last_output_at: None,
         account: None,
         quota: None,
+        doing: None,
     };
     write_beat(&dir, &old).unwrap();
     run_worker(&dir);
@@ -537,4 +541,165 @@ fn account_is_read_before_the_ai_starts() {
         "sh 當假 AI 時腳本被多跑了"
     );
     assert!(!ran.stderr.contains("讀不到這次用的帳號"), "{}", ran.stderr);
+}
+
+// ---- 你說的話（插話）：送進 AI 輸入、讀到才算、送了沒讀到的結果不算 ----
+
+/// 控制程式寫一句插話（`say/<編號>.json`），跟巡查用同一支。
+fn say(dir: &Path, id: i64, text: &str) {
+    let line = ChatLine {
+        id,
+        text: text.to_string(),
+        at: 1,
+    };
+    assert!(write_say(dir, &line).unwrap(), "同名已在");
+}
+
+fn heard_ids(dir: &Path) -> Vec<i64> {
+    read_heard(dir)
+        .unwrap()
+        .map(|h| h.heard.iter().map(|x| x.id).collect())
+        .unwrap_or_default()
+}
+
+/// 假 AI 起落紀錄裡讀到某一句幾次。
+fn heard_times(record: &Path, uuid: &str) -> usize {
+    read_record(record)
+        .unwrap()
+        .iter()
+        .filter(|e| e.event == RecordEvent::Heard && e.note.as_deref() == Some(uuid))
+        .count()
+}
+
+fn did(dir: &Path) -> String {
+    finish(dir).files_said.map(|f| f.did).unwrap_or_default()
+}
+
+/// 做到一半送一句：AI 做完手上這步讀到，交的結果裡看得到那句；`heard.json` 記下、只讀到一次。
+#[test]
+fn chat_midway_is_heard_before_the_result() {
+    let dir = temp_dir("chat-midway");
+    let record = dir.join("record.log");
+    let prompt = format!(
+        "fake: hear\nfake: work 3000\nfake: record {}",
+        record.display()
+    );
+    let run_dir = prepared("chat-midway-run", &order(&prompt, fake_ai()));
+    let w = start_worker(&run_dir);
+    // 題目讀到了（`prompt_at` 有值）才送：不然那句可能跟題目一起進去，驗不到「做到一半」。
+    wait_until(Duration::from_secs(5), "題目讀到", || {
+        read_heard(&run_dir)
+            .ok()
+            .flatten()
+            .is_some_and(|h| h.prompt_at.is_some())
+    });
+    say(&run_dir, 5, "欄位順序照畫面上的");
+    let ran = w.wait();
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(matches!(finish(&run_dir).outcome, Outcome::Passed { .. }));
+    assert!(
+        did(&run_dir).contains("欄位順序照畫面上的"),
+        "{}",
+        did(&run_dir)
+    );
+    assert_eq!(heard_ids(&run_dir), vec![5]);
+    assert_eq!(heard_times(&record, &chat_uuid(5)), 1);
+}
+
+/// 送進去了、AI 還沒讀到就交了：那筆不算、輸入不關；AI 讀到那句、再交一筆才算（結果的 `did` 是那句）。
+/// 拿掉「送了的話都讀到了才算」的話第一筆就算數，`did` 是空的，這列紅。
+#[test]
+fn result_with_unheard_chat_does_not_count() {
+    let prompt = "fake: hear-after 600\nfake: work 2000";
+    let dir = prepared("chat-unheard", &order(prompt, fake_ai()));
+    let w = start_worker(&dir);
+    wait_until(Duration::from_secs(5), "第一次回報", || {
+        dir.join(BEAT_FILE).exists()
+    });
+    say(&dir, 6, "日期用台北時間");
+    let ran = w.wait();
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert_eq!(did(&dir), "日期用台北時間");
+    assert_eq!(heard_ids(&dir), vec![6]);
+}
+
+/// 交了不算的那筆就自己結束（沒再讀、沒再交）：照它最後交的那筆判，摘要註明還有話沒讀到。
+#[test]
+fn ai_leaving_after_an_unheard_result_is_judged_on_that_result() {
+    // 讀題目、等 2 秒（送話執行緒半秒看一次，這段期間會把那句寫進去）、交過、不讀就走。
+    let script = format!("read x; sleep 2; echo '{PASSED}'");
+    let dir = prepared("chat-leave", &order("x", sh(&script)));
+    say(&dir, 7, "先別交");
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(matches!(finish(&dir).outcome, Outcome::Passed { .. }));
+    assert!(
+        ran.stderr.contains("交結果時還有你說的話沒讀到"),
+        "{}",
+        ran.stderr
+    );
+    assert_eq!(heard_ids(&dir), Vec::<i64>::new());
+}
+
+/// 輸入關了之後才到的話不送，留給下一次叫 AI（`heard.json` 沒有、步驟紀錄沒有送出那行）。
+#[test]
+fn chat_after_the_input_closed_is_kept() {
+    let dir = prepared("chat-late", &order("fake: linger 1500", fake_ai()));
+    let w = start_worker(&dir);
+    wait_until(Duration::from_secs(5), "交了結果", || {
+        read_beat(&dir)
+            .ok()
+            .flatten()
+            .is_some_and(|b| b.last_output_at.is_some())
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    say(&dir, 8, "太晚了");
+    let ran = w.wait();
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert_eq!(heard_ids(&dir), Vec::<i64>::new());
+    assert!(steps_with(&dir, "送一句插話").is_empty());
+}
+
+/// 派工單帶的話：題目那行被讀到時一起算讀到；同一句的 `say/` 檔在也不再當插話送（只讀到題目那一次）。
+#[test]
+fn chat_carried_in_the_order_is_not_sent_again() {
+    let dir = temp_dir("chat-carried");
+    let record = dir.join("record.log");
+    let prompt = format!(
+        "fake: hear\nfake: work 1500\nfake: record {}",
+        record.display()
+    );
+    let mut o = order(&prompt, fake_ai());
+    o.chat = vec![ChatLine {
+        id: 9,
+        text: "用台北時間".to_string(),
+        at: 1,
+    }];
+    let run_dir = prepared("chat-carried-run", &o);
+    say(&run_dir, 9, "用台北時間");
+    let ran = run_worker(&run_dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let heard = read_heard(&run_dir).unwrap().unwrap();
+    assert!(heard.prompt_at.is_some());
+    assert_eq!(heard_ids(&run_dir), vec![9]);
+    assert_eq!(heard_times(&record, &chat_uuid(9)), 0);
+}
+
+/// AI 說的話：每段接進 `ai-said.jsonl`（從 1 數），最後一段的第一行是回報的「在做什麼」。
+#[test]
+fn ai_words_go_to_the_said_file_and_doing() {
+    let prompt = "fake: say 開始改匯出指令，先讀 export.py\nfake: say 測試過了\nfake: work 400";
+    let dir = prepared("chat-said", &order(prompt, fake_ai()));
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let said = read_ai_said(&dir).unwrap();
+    let got: Vec<(u64, &str)> = said.iter().map(|s| (s.n, s.text.as_str())).collect();
+    assert_eq!(
+        got,
+        vec![(1, "開始改匯出指令，先讀 export.py"), (2, "測試過了")]
+    );
+    assert_eq!(
+        read_beat(&dir).unwrap().unwrap().doing.as_deref(),
+        Some("測試過了")
+    );
 }

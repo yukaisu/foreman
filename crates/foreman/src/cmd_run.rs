@@ -951,6 +951,9 @@ pub fn claude_config(config: &mut Config, program: &str, path_env: &str, prepend
     config
         .ai_env_remove
         .extend(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].map(String::from));
+    // 起 AI 前查你有沒有在編輯器開著要接回的那段對話（`worker/editor.rs`）。AI 環境設了設定資料夾就照它的。
+    let config_dir = config.ai_env.get("CLAUDE_CONFIG_DIR").cloned();
+    config.editor_sessions = crate::worker::editor::sessions_dir(config_dir.as_deref());
 }
 
 /// 系統起的工人與程式格子（跑檢查腳本、推分支這些）要帶的環境變數：只有 PATH。系統起的單位拿不到終端機的 PATH

@@ -20,8 +20,8 @@ pub enum Talk {
 pub trait Launcher: Send + Sync {
     /// 起 AI 的整串指令（第一個是程式）。
     fn argv(&self, order: &Order, talk: &Talk) -> Result<Vec<String>, String>;
-    /// 送進 AI 輸入的那一行（不含換行）。
-    fn prompt_line(&self, text: &str) -> String;
+    /// 送進 AI 輸入的那一行（不含換行）；`id` 是這一句的 uuid，AI 讀到時照它回報（`Line::Heard`）。
+    fn prompt_line(&self, text: &str, id: &str) -> String;
     /// AI 的一行輸出是哪一種。
     fn classify(&self, line: &str) -> Line;
     /// AI 的結束方式算不算「被別人砍掉」（算的話工人不寫結果）。工人自己砍的不問這裡。
@@ -68,8 +68,8 @@ impl Launcher for FakeAi {
         Ok(argv)
     }
 
-    fn prompt_line(&self, text: &str) -> String {
-        line::prompt_line(text)
+    fn prompt_line(&self, text: &str, id: &str) -> String {
+        line::prompt_line(text, id)
     }
 
     fn classify(&self, text: &str) -> Line {

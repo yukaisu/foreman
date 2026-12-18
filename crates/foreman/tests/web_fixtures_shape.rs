@@ -185,6 +185,7 @@ const CODES_IN_SENTENCES: &[(&str, &str, &str, &str)] = &[
         "`blocked` 是為什麼現在沒去叫 AI",
         "`why` 是",
     ),
+    ("ai.chat_mode", "### `ai`", "`chat_mode` 是你在", "值："),
     (
         "retry.action",
         "### `ai`",
@@ -582,6 +583,7 @@ const NESTED: &[(&str, T)] = &[
                     ("raw", Str),
                 ])),
             ),
+            ("chat_mode", Opt(&Code("ai.chat_mode"))),
             (
                 "retry",
                 Opt(&Obj(&[
