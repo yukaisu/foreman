@@ -162,7 +162,7 @@ fn pass_removed_fail_kept(threads: usize) {
 fn keep_survives_a_pass_and_only_that_one() {
     let t = scratch::make("foreman-store", "keep");
     let probe = t.join("probe.txt");
-    let (lines, text) = run_self(&t, &probe, &["helper_keep"], 1);
+    let (lines, text) = run_self(Some(&t), &probe, &["helper_keep"], 1);
     let find = |tag: &str| -> PathBuf {
         let line = lines
             .iter()
