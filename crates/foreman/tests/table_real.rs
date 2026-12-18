@@ -168,14 +168,16 @@ fn every_prompt_says_what_to_hand_in() {
     }
 }
 
-/// 從手冊複製的段落要在：方向確認、審計畫、審程式三份。
+/// 從手冊複製的段落要在：方向確認、畫示意圖、寫計畫、審計畫、實作、審程式、交接七份。
 #[test]
-fn review_and_confirm_prompts_carry_the_manual_copies() {
+fn every_ai_prompt_carries_its_manual_copies() {
     for (p, ids) in [
         (
             "prompts/confirm.md",
             &["clarify/scope", "clarify/unsure"][..],
         ),
+        ("prompts/mockup.md", &["write-plan/mockup"][..]),
+        ("prompts/plan.md", &["write-plan/plan"][..]),
         (
             "prompts/plan-review.md",
             &["review/plan", "review/levels"][..],
@@ -184,6 +186,8 @@ fn review_and_confirm_prompts_carry_the_manual_copies() {
             "prompts/code-review.md",
             &["review/code", "review/levels"][..],
         ),
+        ("prompts/implement.md", &["implement/code"][..]),
+        ("prompts/handoff.md", &["handoff-note/note"][..]),
     ] {
         let text = std::fs::read_to_string(root().join("tables").join(p)).unwrap();
         for id in ids {
