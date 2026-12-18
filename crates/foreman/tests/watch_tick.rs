@@ -19,6 +19,8 @@ use engine_common::{AI1, AI1_LIMIT, CRASH5, FakeClock, at, log_path, started, ta
 use foreman::engine::outside::AppendLog;
 use foreman::engine::program::message::{self as program_message, ProgramFinish, ProgramOutcome};
 use foreman::engine::{self, Dispatch, Engine};
+use foreman::store::MarkAct;
+use foreman::store::chat::{AiSaid, Heard};
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
@@ -28,8 +30,9 @@ use foreman::store::{
 use foreman::worker::collect::base_dir;
 use foreman::worker::gate as watch_gate;
 use foreman::worker::message::{
-    AiKind, BEAT_FILE, Beat, CollectKind, FORMAT, Finish, ORDER_FILE, Order, Outcome, Quota,
-    QuotaWindow, RESULT_FILE, read_order, run_dir, write_beat, write_finish, write_order,
+    AiKind, BEAT_FILE, Beat, CollectKind, FORMAT, Finish, HeardFile, ORDER_FILE, Order, Outcome,
+    Quota, QuotaWindow, RESULT_FILE, SAY_DIR, append_ai_said, read_order, run_dir, write_beat,
+    write_finish, write_heard, write_order,
 };
 use foreman::worker::service::{STOP_GRACE, ServiceError, Services, Started, WorkerCommand};
 use foreman::worker::talks::talks_path;
@@ -2705,4 +2708,159 @@ fn row_72_tidy_worker_is_left_alone_only_while_its_tidy_is_running() {
         stops.contains(&finished_unit),
         "收完的收尾工人沒被請收：{stops:?}"
     );
+}
+
+/// 你在網頁說一句（跟〔送出〕同一支寫入），回它的 `chat` 編號。
+fn say_line(r: &Rig, job: JobId, text: &str) -> i64 {
+    r.h.mark(MarkAct::Say {
+        job,
+        text: text.to_string(),
+        now: r.t,
+    })
+    .unwrap();
+    let ids = Connection::open(&r.db)
+        .unwrap()
+        .query_row(
+            "SELECT max(id) FROM chat WHERE job_id = ?1 AND who = 'you'",
+            [job],
+            |x| x.get(0),
+        )
+        .unwrap();
+    ids
+}
+
+/// 扮演工人記下 AI 讀到了哪幾句。
+fn heard(r: &Rig, job: JobId, run: u64, ids: &[i64]) {
+    let file = HeardFile {
+        format: FORMAT,
+        prompt_at: Some(r.t),
+        heard: ids.iter().map(|&id| Heard { id, at: r.t }).collect(),
+    };
+    write_heard(&r.dir(job, run), &file).unwrap();
+}
+
+/// 這件你說的每一句：「字|哪次執行讀到」，沒送到是「空」。
+fn yours(r: &Rig, job: JobId) -> Vec<String> {
+    let c = Connection::open(&r.db).unwrap();
+    let mut st = c
+        .prepare("SELECT text || '|' || coalesce(run, '空') FROM chat WHERE job_id = ?1 AND who = 'you' ORDER BY id")
+        .unwrap();
+    st.query_map([job], |x| x.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn ai_lines(r: &Rig, job: JobId) -> Vec<String> {
+    let c = Connection::open(&r.db).unwrap();
+    let mut st = c
+        .prepare("SELECT seq || '|' || text FROM chat WHERE job_id = ?1 AND who = 'ai' ORDER BY id")
+        .unwrap();
+    st.query_map([job], |x| x.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// 插話：巡查把還沒送到的話寫成執行資料夾的 `say/<編號>.json`；工人寫的讀到、AI 說的話、回報的在做什麼，
+/// 下一輪記進資料檔（都不加版本號）。控制程式重開後同名的 `say/` 檔只寫一次、AI 說的話不重寫。
+#[test]
+fn row_73_chat_is_relayed_and_what_the_ai_heard_and_said_is_kept() {
+    let mut r = rig("r73");
+    let job = r.open(AI1);
+    r.tick();
+    let id = say_line(&r, job, "欄位順序照畫面上的");
+    let (version, _) = r.version(job);
+    r.tick();
+    let say = r.dir(job, 1).join(SAY_DIR).join(format!("{id}.json"));
+    assert!(say.exists(), "巡查要寫 say/{id}.json");
+    assert_eq!(
+        yours(&r, job),
+        ["欄位順序照畫面上的|空"],
+        "寫進輸入不算讀到"
+    );
+    // 工人：AI 讀到那句、說了兩段，回報在做什麼。
+    heard(&r, job, 1, &[id]);
+    for (n, text) in [(1, "收到，欄位順序改成照畫面"), (2, "改好了，跑一次測試")]
+    {
+        let said = AiSaid {
+            n,
+            at: r.t,
+            text: text.to_string(),
+        };
+        append_ai_said(&r.dir(job, 1), &said).unwrap();
+    }
+    let b = Beat {
+        format: FORMAT,
+        seq: 1,
+        at: r.t,
+        ai_alive: true,
+        last_output_at: Some(r.t),
+        account: None,
+        quota: None,
+        doing: Some("改好了，跑一次測試".to_string()),
+    };
+    write_beat(&r.dir(job, 1), &b).unwrap();
+    r.tick();
+    assert_eq!(yours(&r, job), ["欄位順序照畫面上的|1"]);
+    assert_eq!(
+        ai_lines(&r, job),
+        ["1|收到，欄位順序改成照畫面", "2|改好了，跑一次測試"]
+    );
+    let doing: Option<String> = Connection::open(&r.db)
+        .unwrap()
+        .query_row(
+            "SELECT doing FROM runs WHERE job_id = ?1 AND run = 1",
+            [job],
+            |x| x.get(0),
+        )
+        .unwrap();
+    assert_eq!(doing.as_deref(), Some("改好了，跑一次測試"));
+    assert_eq!(r.version(job).0, version, "對話與在做什麼都不加版本號");
+    // 控制程式重開：記憶體裡記過哪些全忘，重讀同一份檔也不會多寫。
+    r.restart();
+    r.tick();
+    r.tick();
+    assert_eq!(ai_lines(&r, job).len(), 2, "AI 說的同一段只寫一次");
+    assert_eq!(yours(&r, job), ["欄位順序照畫面上的|1"]);
+    let says = std::fs::read_dir(r.dir(job, 1).join(SAY_DIR))
+        .unwrap()
+        .count();
+    assert_eq!(says, 1);
+}
+
+/// 收結果那輪先讀讀到紀錄：AI 讀到、交結果落在同一輪，那句照樣記成這次讀到，下一格的派工單不再帶。
+/// 拿掉 `take_result` 裡先讀 `heard.json` 的那段，那句會一直是沒送到，下一格派工單又帶一次，這列紅。
+#[test]
+fn row_74_heard_in_the_same_round_as_the_result_still_counts() {
+    let mut r = rig("r74");
+    let job = r.open(AI2);
+    r.tick();
+    let id = say_line(&r, job, "先別動結帳頁");
+    heard(&r, job, 1, &[id]);
+    r.finish(job, 1, passed());
+    r.die(job, 1);
+    r.tick();
+    assert_eq!(r.status(job), Status::Running { step: 1, run: 2 });
+    assert_eq!(yours(&r, job), ["先別動結帳頁|1"]);
+    r.tick();
+    let order = r.order(job, 2);
+    assert!(order.chat.is_empty(), "讀到過的不再帶：{:?}", order.chat);
+}
+
+/// 還沒送到的話跟著下一次派工單走（`order.chat`），工人不在、AI 沒讀到的也一樣。
+#[test]
+fn row_75_unheard_chat_goes_with_the_next_order() {
+    let mut r = rig("r75");
+    let job = r.open(AI2);
+    r.tick();
+    r.finish(job, 1, passed());
+    r.die(job, 1);
+    let id = say_line(&r, job, "日期用台北時間");
+    r.tick();
+    r.tick();
+    let order = r.order(job, 2);
+    let ids: Vec<i64> = order.chat.iter().map(|c| c.id).collect();
+    assert_eq!(ids, [id]);
+    assert_eq!(order.chat[0].text, "日期用台北時間");
 }

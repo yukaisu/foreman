@@ -476,3 +476,56 @@ fn answers_are_printed_with_who_picked_them() {
         ],
     );
 }
+
+/// 還沒送到的你說的話印成一段、在答案那段前面；沒有就不印（舊派工單一字不差）。
+#[test]
+fn unsent_chat_is_printed_before_the_answers() {
+    let mut o = worker_common::order("照下面做。", Vec::new());
+    assert!(!prompt_text(&o).contains("使用者跟你說的話"), "沒有話不印");
+    o.chat = vec![
+        foreman::store::chat::ChatLine {
+            id: 7,
+            text: "欄位順序照畫面上的".to_string(),
+            at: NOW,
+        },
+        foreman::store::chat::ChatLine {
+            id: 9,
+            text: "日期用台北時間".to_string(),
+            at: NOW,
+        },
+    ];
+    o.answers = vec![foreman::worker::message::Answered {
+        text: "匯出格式".to_string(),
+        context: None,
+        key: "csv".to_string(),
+        picked: "CSV".to_string(),
+        how: "chosen".to_string(),
+    }];
+    let text = prompt_text(&o);
+    has(
+        &text,
+        &[
+            "## 使用者跟你說的話\n照這幾句調整你做的事；這幾句你可能已經讀過，照最新的做。\n- 欄位順序照畫面上的\n- 日期用台北時間\n",
+        ],
+    );
+    let (chat, answers) = (
+        text.find("## 使用者跟你說的話").unwrap(),
+        text.find("## 你問過的題").unwrap(),
+    );
+    assert!(chat < answers, "對話那段在答案前面");
+}
+
+/// 「做到一半收到使用者的話時」只給控制程式派的格子（派工單帶這件工作那段的）；舊派工單沒有。
+#[test]
+fn the_midway_section_is_only_for_orders_with_a_brief() {
+    let o = worker_common::order("照下面做。", Vec::new());
+    assert!(o.brief.is_none());
+    assert!(!prompt_text(&o).contains("做到一半收到使用者的話時"));
+    let mut r = rig("parts-midway");
+    let job = r.open(TABLE, "low", brief("能匯出成表格檔", "", "只加一個新指令"));
+    let text = r.prompt(job);
+    has(
+        &text,
+        &["## 做到一半收到使用者的話時\n", "files 與文字照整格交"],
+    );
+}
