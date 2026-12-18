@@ -16,8 +16,10 @@
 //!
 //! 8. 系統起的工人與程式格子帶的 PATH（`unit_env`）：叫真的 AI 時跟 AI 同一份，假 AI 時是自己的。
 //!
-//! 保護不到：真的強制砍（`run_kill.rs`）；巡一輪裡做了什麼（`engine_*` 那幾支）；PATH 真的經過系統帶進程式格子
-//! （要真的跑檢查腳本，在練習專案走一遍時驗）。
+//!    整支 `foreman run --ai fake` 真的起一個系統工人，假 AI 記下它拿到的 PATH，要是 `foreman run` 自己的那份。
+//!
+//! 保護不到：真的強制砍（`run_kill.rs`）；巡一輪裡做了什麼（`engine_*` 那幾支）；程式格子（跑檢查腳本那種）拿到的
+//! PATH（跟工人用同一份設定，在練習專案真的跑檢查腳本時驗過）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod claude_fake;
@@ -1055,4 +1057,79 @@ fn units_get_the_same_path_as_the_ai_or_our_own() {
         "真的 AI：跟 AI 同一份（擋裝套件的資料夾排最前面）"
     );
     assert!(unit_env(&std::collections::BTreeMap::new(), None).is_empty());
+}
+
+/// 整支 `foreman run` 起的系統工人帶的是 `foreman run` 自己的 PATH（使用者層 systemd 的 PATH 只有系統那幾個資料夾）。
+/// 一格假 AI 用 `fake: sh` 把它拿到的 PATH 寫進檔；`foreman run` 的 PATH 最前面放一個只有這支測試有的資料夾。
+/// 拿掉 `watcher` 裡設 `worker_env` 那一行，這支會紅（假 AI 拿到的是系統的 PATH）。
+#[test]
+fn the_worker_started_by_run_gets_runs_own_path() {
+    let dir = temp_dir("unit-path");
+    let (db, ledger) = (dir.join("path.db"), dir.join("ledger.log"));
+    let tables = dir.join("tables");
+    std::fs::create_dir_all(tables.join("prompts")).unwrap();
+    let out = dir.join("path.txt");
+    std::fs::write(
+        tables.join("prompts/path.md"),
+        format!(
+            "記下 PATH。\nfake: sh printf '%s' \"$PATH\" > '{}.tmp' && mv '{}.tmp' '{}'\n",
+            out.display(),
+            out.display(),
+            out.display()
+        ),
+    )
+    .unwrap();
+    let table = tables.join("path.toml");
+    std::fs::write(
+        &table,
+        "format = 1\nname = \"unit-path\"\ntitle = \"記下工人的 PATH\"\n\n[[step]]\nid = \"path\"\nkind = \"ai\"\nprompt = \"prompts/path.md\"\n",
+    )
+    .unwrap();
+    let mine = dir.join("only-this-test-bin");
+    std::fs::create_dir_all(&mine).unwrap();
+    let path = format!(
+        "{}:{}",
+        mine.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let (code, o, e) = once(
+        &dir,
+        &[
+            "job",
+            "new",
+            table.to_str().unwrap(),
+            "--project",
+            "foreman",
+            "--title",
+            "記下 PATH",
+            "--now",
+            "--db",
+            db.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, Some(0), "{o}{e}");
+    let child = cmd(
+        &dir,
+        &run_args(
+            db.to_str().unwrap(),
+            ledger.to_str().unwrap(),
+            tables.to_str().unwrap(),
+        ),
+    )
+    .env("PATH", &path)
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .spawn()
+    .unwrap();
+    let mut run = Running::from(child);
+    // 60 秒只防卡死：起系統工人、起假 AI 在機器忙時要幾秒。
+    let until = Instant::now() + Duration::from_secs(60);
+    while !out.exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    run.signal("TERM");
+    let _ = run.wait();
+    let got = std::fs::read_to_string(&out)
+        .unwrap_or_else(|e| panic!("假 AI 沒記下 PATH（{e}）：{:#?}", run.lines()));
+    assert_eq!(got, path, "工人拿到的 PATH 不是 foreman run 自己的");
 }
