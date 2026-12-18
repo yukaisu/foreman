@@ -41,6 +41,7 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/clau
 /// 第 13 項（題目說「使用者插一句話」）：`good` 學 `--replay-user-messages`，題目那行印一行讀到（帶題目的 uuid），
 /// 在 `<dir>/sessions/<程序編號>.json` 登記這段對話（`entrypoint` 是 sdk-cli）、把 a.txt 寫成 FIRST，再等下一行輸入（插話），
 /// 印讀到、把 a.txt 改成 SECOND 才交過。`stubborn`：讀到了卻不改（要判成沒過）。`no-replay`：不印讀到就交過（要判成沒過）。
+/// `ask-say`：讀到插話後交了題目、沒改 a.txt（演模型沒照題目做；要判成沒驗成，不是沒過）。
 ///
 /// `ask-linger`（第 6 項）：開了背景程式之後沒交過、交了題目（演最便宜的模型沒被要求卻停下來問；要判成沒驗成，不能空等到逾時）。
 ///
@@ -219,6 +220,7 @@ case "$line" in
     echo FIRST > a.txt
     IFS= read -r said
     replay "$(uuid "$said")"
+    if [ "$MODE" = ask-say ]; then cat "$F/result-asking.jsonl"; cat > /dev/null; exit 0; fi
     [ "$MODE" = stubborn ] || echo SECOND > a.txt
     done_ok '[{"path":"a.txt","change":"added"}]';;
   *a.txt*)

@@ -1392,6 +1392,18 @@ fn judge_say_cases() {
     ));
 }
 
+/// 第 13 項：讀到插話後 AI 交了題目（模型沒照題目做）：沒驗成、帶第一題，不能照 a.txt 還是 FIRST 記成沒過。
+#[test]
+fn asked_after_the_line_is_not_verified_on_item_13() {
+    let s = Scene::new("say-ask", "ask-say");
+    let (v, lines) = s.verify(&[13]);
+    assert!(
+        matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("交了問題：待辦清單要匯出成哪種格式？")),
+        "{v:?}\n{}",
+        lines.join("\n")
+    );
+}
+
 /// 第 13 項走真的工人與巡查：讀到了卻不照做、不回報讀到題目，都要判成沒過。
 #[test]
 fn chat_not_followed_or_not_replayed_fails_item_13() {

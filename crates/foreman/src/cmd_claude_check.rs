@@ -2389,6 +2389,10 @@ impl Bench {
                 SAID_LIMIT.as_secs()
             )));
         }
+        // AI 讀到那句後交了問題（沒照題目做）：照 `judge_end` 算沒驗成，不往下比 a.txt（那樣會記成沒過）。
+        if self.asked_last(job) {
+            return Ok(self.judge_end(job));
+        }
         let last = self.rows(job).last().map_or(run, |r| r.run);
         let finish = self.finish_of(job, last);
         let claude_error = finish.as_ref().is_some_and(|f| f.ai_error.is_some());
