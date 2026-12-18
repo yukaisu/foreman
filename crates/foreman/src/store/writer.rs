@@ -233,13 +233,13 @@ impl Writer {
     /// 就回錯、不起執行緒：不默默少一條。
     pub fn open_with(path: &Path, clock: Clock, hooks: DiskHooks) -> Result<Writer, StoreError> {
         let lock_file = lock_path(path);
-        let mut lock = OpenOptions::new()
+        let file = OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
             .open(&lock_file)
             .map_err(|e| StoreError::Io(format!("開不了鎖檔 {}：{e}", lock_file.display())))?;
-        match lock.try_lock() {
+        match file.try_lock() {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => {
                 return Err(StoreError::Locked { lock_file });
@@ -251,10 +251,13 @@ impl Writer {
                 )));
             }
         }
+        // 從這裡起任何一步失敗返回，丟掉 `lock` 都先放鎖再關檔。
+        let mut lock = DbLock(file);
         // 只給人看是誰拿著，程式不讀它；寫不進去不影響鎖。
         let _ = lock
+            .0
             .set_len(0)
-            .and_then(|()| writeln!(lock, "{}", std::process::id()));
+            .and_then(|()| writeln!(lock.0, "{}", std::process::id()));
 
         let mut conn = Connection::open(path)?;
         // 先認是不是 foreman 的檔，再看結構版本：別支程式的檔結構版本很大時，該說「不是 foreman 的」，
@@ -551,11 +554,23 @@ impl Handle {
     }
 }
 
+/// 拿著的資料檔鎖：丟掉時先明講放鎖再關檔。只關自己這邊的話，同一支程式別條執行緒剛複製出、還沒換成別的程式的
+/// 子程序手上也有這個檔，鎖會留到它換掉才放，緊接著來開的會被說「有人在寫」。放鎖是對同一次開檔整個放
+/// （同 `claude_versions::Held`）。放鎖失敗不理：接著關檔，最晚等那個子程序換掉就放。
+/// 拿掉 `unlock` 那行，`tests/store_lock.rs` 的 `closing_releases_the_lock_even_while_a_forked_child_holds_a_copy` 會紅。
+struct DbLock(File);
+
+impl Drop for DbLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// 寫入的執行緒。`lock` 拿在這裡，連線關掉之後才放。人按的寫成功後等磁碟才回覆（`Out::answer`）；
 /// 等磁碟出錯或搬日誌那條報錯就跳出迴圈，之後的要求都回 `Closed`。
 fn serve(
     mut conn: Connection,
-    lock: File,
+    lock: DbLock,
     clock: Clock,
     rx: Receiver<Request>,
     mut disk: Disk,

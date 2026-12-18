@@ -58,12 +58,7 @@ impl Scene {
         // 7 天那道擋：沒給的話控制程式一支 AI 都不起、也不在背景驗。
         let guard = dir.join("guard");
         std::fs::create_dir_all(&guard).unwrap();
-        std::fs::write(guard.join("uv"), "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(
-            guard.join("uv"),
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
+        worker_common::exec_file::write(&guard.join("uv"), "#!/bin/sh\n");
         let db = dir.join("foreman.db");
         let paths = Paths::for_db(&db);
         let s = Scene {

@@ -22,7 +22,6 @@ use foreman::exit;
 use foreman::worker::watch::AiProgram;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -214,25 +213,14 @@ fn rig_said(name: &str, passed: &[&str], on_path: &str, then: Then, said: BTreeS
     }
 }
 
-/// 假扮的 `claude`，版本號 `version`；建好先跑一次（剛寫好的檔馬上執行，別的測試同時開子程序時偶爾回「檔案忙碌」）。
+/// 假扮的 `claude`，版本號 `version`。
 fn program(dir: &Path, version: &str) -> PathBuf {
     let p = dir.join("v").join(version);
     let file = p.join("claude");
     if !file.exists() {
         fake_claude_version(&p, "good", version);
-        warm(&file);
     }
     file
-}
-
-fn warm(file: &Path) {
-    for _ in 0..100 {
-        if Command::new(file).arg("--version").output().is_ok() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    panic!("{} 跑不起來", file.display());
 }
 
 /// 把捷徑換成指到 `target`（先建好再改名蓋過去，像安裝程式升版）。

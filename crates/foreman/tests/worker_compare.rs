@@ -507,7 +507,6 @@ fn what_round_one_said_survives_when_the_fix_round_cannot_start() {
 /// 補正前把整份 `said` 重設（例如 `Seen` 換新的）這列會紅。
 #[test]
 fn account_survives_the_fix_round() {
-    use std::os::unix::fs::PermissionsExt;
     let c = case("account-fix");
     let (dir, mut o) = c.order(
         2,
@@ -516,15 +515,13 @@ fn account_survives_the_fix_round() {
     );
     // 跟 `sh -c <腳本>` 的參數位置對齊：這裡多了 `fake-ai` 與 `--session-id`，移掉兩個後 `$1` 一樣是對話編號。
     let script = dir.join("ai.sh");
-    std::fs::write(
+    worker_common::exec_file::write(
         &script,
-        format!(
+        &format!(
             "#!/bin/sh\n[ \"$2\" = account ] && {{ echo you@example.com; exit 0; }}\nshift 2\n{}\n",
             o.ai.argv[2]
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     o.ai.argv = vec![script.display().to_string(), "fake-ai".to_string()];
     write_order(&dir, &o).unwrap();
     let ran = run_worker(&dir);

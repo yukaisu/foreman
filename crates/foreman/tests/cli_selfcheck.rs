@@ -21,12 +21,7 @@ use rusqlite::Connection;
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
 use store_common::{WALK, clock, passed, send, snapshot_of, started_walk_job, temp_dir, walk_job};
-
-/// 起子行程與「測試自己開寫入那一支、用完放掉」排開：子行程剛分出來的那一瞬間會跟著拿著當時開著的鎖檔
-/// （理由同 `cli_job.rs` 的 `FORK`）。
-static FORK: Mutex<()> = Mutex::new(());
 
 struct Out {
     code: Option<i32>,
@@ -87,11 +82,7 @@ fn run_env(bin: Bin, home: &Path, args: &[&str], env: &[(&str, &str)]) -> Out {
         .env_remove("XDG_DATA_HOME")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let child = {
-        let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
-        cmd.spawn().unwrap()
-    };
-    let o = child.wait_with_output().unwrap();
+    let o = cmd.spawn().unwrap().wait_with_output().unwrap();
     Out {
         code: o.status.code(),
         out: String::from_utf8(o.stdout).unwrap(),
@@ -100,7 +91,6 @@ fn run_env(bin: Bin, home: &Path, args: &[&str], env: &[(&str, &str)]) -> Out {
 }
 
 fn with_writer<T>(db: &Path, f: impl FnOnce(&Handle) -> T) -> T {
-    let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
     let w = Writer::open(db, clock()).unwrap();
     f(&w.handle())
 }
@@ -517,10 +507,7 @@ fn selfcheck_while_the_writer_is_open() {
     let dir = temp_dir("selfcheck-writer-open");
     let db = dir.join("foreman.db");
     make(&db);
-    let w = {
-        let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
-        Writer::open(&db, clock()).unwrap()
-    };
+    let w = Writer::open(&db, clock()).unwrap();
     let pending = Connection::open(&db).unwrap();
     pending
         .execute_batch(
@@ -610,10 +597,7 @@ fn selfcheck_non_utf8_path() {
         .arg(&bad)
         .env("HOME", &dir)
         .env_remove("XDG_DATA_HOME");
-    let o = {
-        let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
-        cmd.output().unwrap()
-    };
+    let o = cmd.output().unwrap();
     assert_eq!(
         o.status.code(),
         Some(2),
@@ -644,10 +628,7 @@ fn selfcheck_result_shows_on_the_running_daemons_page() {
     let dir = temp_dir("selfcheck-tells-daemon");
     let db = dir.join("foreman.db");
     make(&db);
-    let w = {
-        let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
-        Writer::open(&db, clock()).unwrap()
-    };
+    let w = Writer::open(&db, clock()).unwrap();
     let inbox = Inbox::open(
         &db,
         &w,

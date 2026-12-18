@@ -24,7 +24,6 @@ use foreman::worker::message::{Launch, read_order, run_dir};
 use foreman::worker::name::Names;
 use foreman::worker::service::{Services, Systemd};
 use std::io::{BufRead, BufReader};
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::AtomicBool;
@@ -59,8 +58,7 @@ impl Scene {
         std::fs::write(tables.join("p/a.md"), "做一件事").unwrap();
         let guard = dir.join("guard");
         std::fs::create_dir_all(&guard).unwrap();
-        std::fs::write(guard.join("uv"), "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(guard.join("uv"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        worker_common::exec_file::write(&guard.join("uv"), "#!/bin/sh\n");
         let paths = Paths::for_db(&db);
         let s = Scene {
             bin: dir.join("bin"),

@@ -4,11 +4,15 @@
 //! 另有一個小工具把一支假 Claude Code 直接記成「驗過」（不跑檢查），給只要「已經有驗過的版本」的測試用。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
+// 同一支測試同時引兩個共用模組時 exec_file 會編兩份：只有兩個函式、沒有狀態，行為一樣。
+#[allow(clippy::duplicate_mod)]
+#[path = "../exec_file/mod.rs"]
+pub mod exec_file;
+
 use foreman::claude_versions::{
     Held, Passed, Paths, Record, promote, read_record, stage, take_lock, write_record,
 };
 use foreman::cmd_claude_check::{CRITERIA, check_print};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/claude");
@@ -232,8 +236,7 @@ init; done_ok
         .replace("@V@", version)
         .replace("@Q1@", CRITERIA[0])
         .replace("@Q2@", CRITERIA[1]);
-    std::fs::write(&path, text).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    exec_file::write(&path, &text);
     path
 }
 
@@ -255,6 +258,12 @@ pub fn seed_passed_with(
     let (mut record, _) = read_record(paths).unwrap();
     let staged = stage(&held, paths, &Record::empty(), version, program).unwrap();
     let copy = promote(&held, paths, &staged, version).unwrap();
+    // `stage` 在這支測試程式裡複製，別條執行緒剛好開新程式時複製品會帶著那份的寫入端，接著執行就「檔案忙碌」。
+    // 改由子程序再複製一份蓋過去，最後放在那裡的檔這邊從沒開著寫過（理由見 `exec_file`）。
+    // 正式程式複製完第一次執行就是會再試的 `ask_version_retrying`，碰到也沒事，所以只在這裡換。
+    let fresh = copy.with_extension("fresh");
+    exec_file::copy(program, &fresh);
+    std::fs::rename(&fresh, &copy).unwrap();
     record.pass(Passed {
         version: version.to_string(),
         source: program.to_path_buf(),

@@ -1451,13 +1451,13 @@ cargo run -q --locked -p foreman -- run --ledger "$LEDGER" --tables examples/tab
 | 78 | `--ai claude` 沒有驗過、能用的 Claude Code：開場先驗沒過或沒驗成、這一版之前沒過又沒有舊版，或跑著的時候正在用的那一份被刪掉、手動重驗沒過而且沒有上一個驗過的（見〈Claude Code 升版怎麼驗〉；重起會先驗、要用額度，所以交給人） |
 | 130、143 | 第二次按 Ctrl-C（130）或第二次 SIGTERM（143），馬上停 |
 
-被強制砍（`kill -9`）也不重做：`run_kill` 這支測試真的起 `foreman run`、隨機等一下就 `kill -9`，重複 30 次：
+被強制砍（`kill -9`）也不重做：`run_kill` 這支測試真的起 `foreman run`、隨機等一下就 `kill -9`，重複 60 次：
 
 ```
 cargo test --locked -p foreman --test run_kill -- --nocapture
 ```
 
-應該看到 `30 次都是被 kill -9 收掉的；…`、`…0 件因為被砍而停下`、`流水帳 N 行、N 把鑰匙各一行；要做的事全部標做完`，接著 `test result: ok.`。種子印在第一行，`FOREMAN_KILL_SEED=<種子>` 重放同一組等待時間。
+應該看到 `60 次都是被 kill -9 收掉的；…`、`…0 件因為被砍而停下`、`流水帳 N 行、N 把鑰匙各一行；要做的事全部標做完`，接著 `test result: ok.`。種子印在第一行，`FOREMAN_KILL_SEED=<種子>` 重放同一組等待時間。
 
 ### 裝成常駐服務
 

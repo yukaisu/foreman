@@ -19,9 +19,8 @@ mod worker_common;
 
 use engine_common::AI1;
 use foreman::cmd_run::runs_dir;
-use foreman::exit;
 use foreman::store::read::Reader;
-use foreman::store::writer::Writer;
+use foreman::store::writer::{Writer, lock_path};
 use foreman::store::{JobId, ProcId, Read, RunRow};
 use foreman::worker::collect::CHANGES_FILE;
 use foreman::worker::message::run_dir;
@@ -33,9 +32,6 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use store_common::snapshot_of;
 use worker_common::{AI3, Running, ask_system, run_scene, temp_dir, wait_until, wait_until_or};
-
-/// `foreman run` 一起來就說「有人在寫」時，最多重起多久（見 `Stage::run`）。
-const BUSY_RETRY: Duration = Duration::from_secs(5);
 
 /// 一個劇本的現場：自己的資料夾、資料檔、工人名字的開頭。結束時把這個開頭底下的單位全部強制砍掉。
 struct Stage {
@@ -78,50 +74,61 @@ impl Stage {
         writer.handle().open_job(new).unwrap()
     }
 
-    /// 起 `foreman run`（輸出寫進 `run-<n>.out`），等到它印「巡查開始」（已經拿到資料檔的寫入權）才回來。
-    ///
-    /// 它還沒開始巡查就以「有人在寫」（結束碼 3）結束時，隔 0.2 秒重起，從第一次起算 5 秒為限；
-    /// 別的結束碼、或 10 秒都沒印「巡查開始」，照舊讓這列紅，訊息貼它印的全部。
-    /// 為什麼會有人在寫：握著鎖的是這支測試程式自己。三幕在三條執行緒同時跑，別幕起子程式時，
-    /// 子程式在「剛複製出來、還沒換成要跑的程式」那一瞬間，手上有這支測試程式所有開著的檔的複本，含資料檔的鎖；
-    /// 這一幕剛好在那一瞬間開完工作、放掉鎖，鎖其實還被那個子程式握著，接著起的 `foreman run` 就拿不到。
-    /// 小程式對照實驗：沒有別的執行緒在起子程式時 6000 次全拿得到，有時 6000 次裡 12 次放掉後鎖還被握著
-    /// （寫這段時實測，限 2 核、旁邊一直寫大檔）。正式的控制程式只在主執行緒起子程式、同一條執行緒放鎖，碰不到。
-    /// 重起是安全的：拿不到鎖的那一支什麼都還沒寫。
-    fn run(&self, n: usize) -> Running {
-        let first = Instant::now();
+    /// 剛被強制砍掉的 `foreman run` 放掉資料檔的鎖之前不往下走：每 20 毫秒叫一次 `flock -n` 試，最多 2 秒。
+    /// 為什麼要等：被砍的那一刻它可能正在開子程序，子程序剛複製出來、還沒換成要跑的程式，手上有鎖檔的副本；
+    /// 它自己被砍來不及先放鎖，鎖要等那個子程序換掉才放（幾毫秒）。緊接著起的第二支就會說「有人在寫」。
+    /// 正式服務被砍後系統隔 1 秒才重起（服務檔的 `RestartSec=1`），碰不到這種。
+    /// 用子程序試，不在這支測試程式自己開鎖檔：自己開會變成這邊握著鎖檔，別的測試開子程序時又帶出去。
+    /// 2 秒：換程式平常幾毫秒，機器很忙時量到近 100 毫秒，約 20 倍餘裕；到 2 秒還拿不到就是真的有人沒放，
+    /// 讓這列紅，不要調大。
+    fn wait_lock_released(&self) {
+        let lock = lock_path(&self.db);
+        let began = Instant::now();
         loop {
-            let mut running = self.spawn_run(n);
-            let began = Instant::now();
-            loop {
-                if self.output(n).contains("巡查開始") {
-                    return running;
-                }
-                if let Some(status) = running.0.try_wait().unwrap() {
-                    let out = self.output(n);
-                    if status.code() == Some(i32::from(exit::BUSY)) && first.elapsed() < BUSY_RETRY
-                    {
-                        println!(
-                            "  （{} 第 {n} 支 foreman run 說有人在寫，0.2 秒後重起：{}）",
-                            foreman::cmd_job::now(),
-                            out.trim()
-                        );
-                        std::thread::sleep(Duration::from_millis(200));
-                        break;
-                    }
-                    panic!("第 {n} 支 foreman run 還沒開始巡查就結束了（{status}）：\n{out}");
-                }
-                assert!(
-                    began.elapsed() < Duration::from_secs(10),
-                    "第 {n} 支 foreman run 10 秒都沒印「巡查開始」：\n{}",
-                    self.output(n)
-                );
-                std::thread::sleep(Duration::from_millis(20));
+            let free = Command::new("flock")
+                .arg("-n")
+                .arg(&lock)
+                .arg("true")
+                .status()
+                .unwrap()
+                .success();
+            if free {
+                return;
             }
+            assert!(
+                began.elapsed() < Duration::from_secs(2),
+                "被砍掉的 foreman run 2 秒後還沒放掉資料檔的鎖（{}）",
+                lock.display()
+            );
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
-    /// 起一支 `foreman run`，標準輸出寫進 `run-<n>.out`（重起時蓋掉上一支的）。
+    /// 起 `foreman run`（輸出寫進 `run-<n>.out`），等到它印「巡查開始」（已經拿到資料檔的寫入權）才回來。
+    /// 還沒開始巡查就結束、或 10 秒都沒印「巡查開始」，讓這列紅，訊息貼它印的全部。
+    fn run(&self, n: usize) -> Running {
+        let mut running = self.spawn_run(n);
+        let began = Instant::now();
+        loop {
+            if self.output(n).contains("巡查開始") {
+                return running;
+            }
+            if let Some(status) = running.0.try_wait().unwrap() {
+                panic!(
+                    "第 {n} 支 foreman run 還沒開始巡查就結束了（{status}）：\n{}",
+                    self.output(n)
+                );
+            }
+            assert!(
+                began.elapsed() < Duration::from_secs(10),
+                "第 {n} 支 foreman run 10 秒都沒印「巡查開始」：\n{}",
+                self.output(n)
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// 起一支 `foreman run`，標準輸出寫進 `run-<n>.out`。
     fn spawn_run(&self, n: usize) -> Running {
         let out = std::fs::File::create(self.out_path(n)).unwrap();
         let err = std::fs::File::create(self.dir.join(format!("run-{n}.err"))).unwrap();
@@ -268,6 +275,7 @@ fn scene_1_restart_halfway_adopts_the_worker_and_does_not_redo() {
     );
     let _ = first.kill();
     assert!(stage.listed(&unit), "控制程式被砍，工人跟著不見了");
+    stage.wait_lock_released();
     let second = stage.run(2);
     wait_out(&stage, 2, "接回工人 1 個");
     assert_eq!(
@@ -313,6 +321,7 @@ fn scene_2_same_name_replaced_while_stopped_is_stopped_and_redone() {
     assert!(ok, "起不了同名的另一支程式");
     let other = stage.proc_now(&unit).expect("同名的另一支問不到主程序");
     assert_ne!(other, recorded);
+    stage.wait_lock_released();
     let second = stage.run(2);
     wait_out(&stage, 2, "對不上收掉 1 個");
     wait_until(
