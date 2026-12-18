@@ -1,0 +1,530 @@
+//! 派放棄後收尾的那一層（`worker::watch` 的 `tidy_round`）：工作放棄後下一輪起收尾工人、收它交回的結果、
+//! 做太久收掉、沒交結果就不在了隔一段時間再派、資料夾不是這件的不動、沒有要收的不起工人。
+//!
+//! 邊界：
+//! - 假的：系統（`Sys`，記下被叫了什麼，由測試決定哪些單位算活著）、時間（`FakeClock`，寫入與巡查讀同一個值）、
+//!   收尾工人（測試自己寫結果檔、從活著的名單拿掉它）。
+//! - 真的：資料檔（暫存資料夾裡開、起寫入的執行緒）、`Watcher` 本身；AI 的資料夾、歸屬記號、收尾資料夾都是真的檔。
+//!   不經巡查（`Engine`），直接叫 `Watcher::tick`、時間自己給；工作的放棄、去處由測試直接寫資料檔。
+//!
+//! 保護不到：收尾程式本身關 PR、推分支、刪資料夾（tests/drop_tidy.rs）；放棄那一筆同時排進收尾（tests/store_drop.rs）；
+//! 放棄還沒進磁碟就派收尾（tests/power_loss.rs）；真的經過系統起與收（tests/worker_service.rs）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod engine_common;
+mod store_common;
+
+use engine_common::{AI1, FakeClock, at, started};
+use foreman::engine::program::message::{
+    self as program_message, ORDER_FILE, ProgramFinish, ProgramOrder, ProgramOutcome,
+};
+use foreman::engine::program::workspace::tidy;
+use foreman::store::read::Reader;
+use foreman::store::writer::{Handle, Writer};
+use foreman::store::{Actor, By, JobId, Millis, ProcId, Project, Read, Tidy, TidyState};
+use foreman::worker::service::{ServiceError, Services, Started, WorkerCommand};
+use foreman::worker::watch::{Config, Watcher, tidy_dir};
+use foreman::workspace::Places;
+use foreman_core::table::Value;
+use rusqlite::Connection;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+use store_common::{drop_job, temp_dir};
+
+const SEC: Millis = 1_000;
+
+/// 假的系統：活著的名單由測試擺，起的單位當場加進名單。
+#[derive(Default)]
+struct World {
+    alive: BTreeSet<String>,
+    starts: Vec<String>,
+    commands: Vec<Vec<OsString>>,
+    stops: Vec<String>,
+    kills: Vec<String>,
+}
+
+#[derive(Clone, Default)]
+struct Sys(Rc<RefCell<World>>);
+
+impl Sys {
+    fn w(&self) -> std::cell::RefMut<'_, World> {
+        self.0.borrow_mut()
+    }
+}
+
+impl Services for Sys {
+    fn start(&self, unit: &str, cmd: &WorkerCommand) -> Result<Started, ServiceError> {
+        let mut w = self.w();
+        if w.alive.contains(unit) {
+            return Ok(Started::AlreadyThere);
+        }
+        w.starts.push(unit.to_string());
+        w.commands.push(cmd.argv.clone());
+        w.alive.insert(unit.to_string());
+        Ok(Started::Started)
+    }
+
+    fn stop(&self, unit: &str) -> Result<(), ServiceError> {
+        self.w().stops.push(unit.to_string());
+        Ok(())
+    }
+
+    fn kill(&self, unit: &str) -> Result<(), ServiceError> {
+        self.w().kills.push(unit.to_string());
+        Ok(())
+    }
+
+    fn alive(&self, prefix: &str) -> Result<Vec<String>, ServiceError> {
+        Ok(self
+            .w()
+            .alive
+            .iter()
+            .filter(|u| u.starts_with(prefix))
+            .cloned()
+            .collect())
+    }
+
+    fn procs(&self, _prefix: &str) -> Result<BTreeMap<String, ProcId>, ServiceError> {
+        Ok(BTreeMap::new())
+    }
+}
+
+/// 一份資料檔、假的系統、看著工人的。時間從 `at(0)` 起，`tick` 每次往後一秒。
+struct Rig {
+    db: PathBuf,
+    runs: PathBuf,
+    _writer: Writer,
+    h: Handle,
+    clock: FakeClock,
+    sys: Sys,
+    watcher: Watcher<Sys>,
+    t: Millis,
+}
+
+fn rig(name: &str) -> Rig {
+    let dir = temp_dir(&format!("tidy-flow-{name}"));
+    let (db, runs) = (dir.join("foreman.db"), dir.join("runs"));
+    std::fs::create_dir_all(&runs).unwrap();
+    let clock = FakeClock::new(at(0));
+    let writer = Writer::open(&db, clock.clock()).unwrap();
+    let h = writer.handle();
+    let sys = Sys::default();
+    let config = Config::new(
+        runs.clone(),
+        runs.with_file_name("work"),
+        vec!["/opt/foreman".into(), "worker".into()],
+        vec!["/opt/foreman".to_string(), "fake-ai".to_string()],
+    );
+    let watcher = Watcher::new(h.clone(), Reader::open(&db).unwrap(), sys.clone(), config).unwrap();
+    Rig {
+        db,
+        runs,
+        _writer: writer,
+        h,
+        clock,
+        sys,
+        watcher,
+        t: at(0),
+    }
+}
+
+impl Rig {
+    /// 時間往後一秒再巡一輪。
+    fn tick(&mut self) {
+        self.tick_after(SEC);
+    }
+
+    /// 巡 `n` 輪（每輪一秒）。
+    fn ticks(&mut self, n: usize) {
+        for _ in 0..n {
+            self.tick();
+        }
+    }
+
+    fn tick_after(&mut self, gap: Millis) {
+        self.t += gap;
+        self.clock.set(self.t);
+        self.watcher.tick(self.t);
+    }
+
+    /// 登記專案 `foreman`（`started` 開的工作都在這個專案底下），派工單才組得出專案那段。
+    fn register(&self) {
+        let p = Project {
+            name: "foreman".to_string(),
+            path: "/srv/repo".to_string(),
+            remote: Some("https://github.com/someone/repo.git".to_string()),
+            branch: "main".to_string(),
+            checks: None,
+        };
+        self.h.set_project(p, By::Program).unwrap();
+    }
+
+    /// 開一件在跑的工作（還沒起工人），登記專案。
+    fn open(&self) -> JobId {
+        self.register();
+        self.h.open_job(started(AI1, "收尾那件")).unwrap()
+    }
+
+    fn drop_it(&self, job: JobId) {
+        drop_job(&self.h, job, "不做了", Actor::Program).unwrap();
+    }
+
+    fn places(&self) -> Places {
+        Places::beside_work(&self.runs.with_file_name("work"))
+    }
+
+    fn created_at(&self, job: JobId) -> Millis {
+        Connection::open(&self.db)
+            .unwrap()
+            .query_row("SELECT created_at FROM jobs WHERE id = ?1", [job], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    }
+
+    /// 放一份 AI 的資料夾（裡面一個檔）與歸屬記號；`created_at` 給資料檔的就是這件的，給別的就是舊工作留下的。
+    fn give_folder(&self, job: JobId, created_at: Millis) {
+        let places = self.places();
+        let ai = places.ai(job);
+        std::fs::create_dir_all(&ai).unwrap();
+        std::fs::write(ai.join("a.txt"), "改到一半").unwrap();
+        std::fs::write(
+            places.work.join(format!("j{job}.owner")),
+            format!(r#"{{"format":1,"created_at":{created_at}}}"#),
+        )
+        .unwrap();
+    }
+
+    /// 這件工作一張開著的 PR（資料檔裡那一列，直接寫）。
+    fn give_pr(&self, job: JobId) {
+        Connection::open(&self.db)
+            .unwrap()
+            .execute(
+                "INSERT INTO prs (job_id, number, url, head, state, updated_at) \
+                 VALUES (?1, 7, 'https://github.com/someone/repo/pull/7', 'abc123', 'checking', ?2)",
+                rusqlite::params![job, self.t],
+            )
+            .unwrap();
+    }
+
+    fn pr_state(&self, job: JobId) -> String {
+        Connection::open(&self.db)
+            .unwrap()
+            .query_row("SELECT state FROM prs WHERE job_id = ?1", [job], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    }
+
+    fn tidy(&self, job: JobId) -> Tidy {
+        Reader::open(&self.db)
+            .unwrap()
+            .tidy(job)
+            .unwrap()
+            .unwrap_or_else(|| panic!("工作 {job} 沒排進收尾"))
+    }
+
+    fn state(&self, job: JobId) -> TidyState {
+        self.tidy(job).state
+    }
+
+    fn dir(&self, job: JobId) -> PathBuf {
+        tidy_dir(&self.runs, job)
+    }
+
+    fn unit(&self, job: JobId) -> String {
+        self.watcher.names().tidy_unit(job)
+    }
+
+    fn order(&self, job: JobId) -> ProgramOrder {
+        program_message::read_order(&self.dir(job))
+            .unwrap()
+            .unwrap_or_else(|| panic!("工作 {job} 沒有收尾的派工單"))
+    }
+
+    fn starts(&self) -> Vec<String> {
+        self.sys.w().starts.clone()
+    }
+
+    fn stops(&self) -> Vec<String> {
+        self.sys.w().stops.clone()
+    }
+
+    fn die(&self, unit: &str) {
+        self.sys.w().alive.remove(unit);
+    }
+
+    /// 扮收尾工人交結果：`state`、`detail`，有給 `pr` 就帶 PR 結局。
+    fn finish(&self, job: JobId, state: &str, detail: &str, pr: Option<&str>) {
+        let mut facts = BTreeMap::new();
+        facts.insert(tidy::STATE.to_string(), Value::Str(state.to_string()));
+        facts.insert(tidy::DETAIL.to_string(), Value::Str(detail.to_string()));
+        if let Some(pr) = pr {
+            facts.insert(tidy::PR.to_string(), Value::Str(pr.to_string()));
+        }
+        let dir = self.dir(job);
+        std::fs::create_dir_all(&dir).unwrap();
+        program_message::write_finish(
+            &dir,
+            &ProgramFinish {
+                format: program_message::FORMAT,
+                run: 0,
+                outcome: ProgramOutcome::Passed { facts, pr: None },
+                report: None,
+                checks: None,
+            },
+        )
+        .unwrap();
+    }
+
+    fn result_file(&self, job: JobId) -> PathBuf {
+        self.dir(job).join(program_message::RESULT_FILE)
+    }
+}
+
+fn ms(d: Duration) -> Millis {
+    Millis::try_from(d.as_millis()).unwrap()
+}
+
+/// 放棄後下一輪起收尾工人：起的是 `foreman program <收尾資料夾>`、派工單寫在收尾資料夾、資料檔記 `running`；
+/// 派工單帶專案、兩份資料夾與資料檔裡的 PR。工人交「收完」、離開名單後下一輪照抄記 `done`、PR 同一筆改成 closed、刪結果檔。
+#[test]
+fn dropped_job_gets_a_tidy_worker_and_its_result_is_recorded() {
+    let mut r = rig("done");
+    let job = r.open();
+    r.give_folder(job, r.created_at(job));
+    r.give_pr(job);
+    r.drop_it(job);
+    assert_eq!(r.state(job), TidyState::Todo);
+    r.tick();
+    assert_eq!(r.starts(), vec![r.unit(job)]);
+    let cmd = r.sys.w().commands[0].clone();
+    assert_eq!(
+        cmd,
+        vec![
+            OsString::from("/opt/foreman"),
+            "program".into(),
+            r.dir(job).into_os_string()
+        ]
+    );
+    let o = r.order(job);
+    assert_eq!((o.job, o.action.as_str()), (job, tidy::ACTION));
+    let ws = o.workspace.expect("收尾的派工單要帶專案與資料夾");
+    assert_eq!(ws.project.name, "foreman");
+    assert_eq!(ws.title, "收尾那件");
+    assert_eq!(
+        (ws.ai, ws.control),
+        (r.places().ai(job), r.places().control(job))
+    );
+    let gh = ws.github.expect("有 PR 時帶 GitHub 那段");
+    assert_eq!(gh.pr.map(|p| p.number), Some(7));
+    assert_eq!(r.state(job), TidyState::Running);
+
+    // 收尾工人做完：交結果、離開名單。
+    r.finish(job, "done", "關了 PR、刪了兩份資料夾", Some("closed"));
+    let unit = r.unit(job);
+    r.die(&unit);
+    r.tick();
+    let t = r.tidy(job);
+    assert_eq!(
+        (t.state, t.detail.as_deref()),
+        (TidyState::Done, Some("關了 PR、刪了兩份資料夾"))
+    );
+    assert_eq!(r.pr_state(job), "closed", "PR 結局要跟收尾那一列同一筆寫");
+    assert!(!r.result_file(job).exists(), "收下的結果檔要刪掉");
+    r.ticks(3);
+    assert_eq!(r.starts().len(), 1, "收完了不再派");
+}
+
+/// 工作不再是放棄的（直接改資料檔模擬之後的「放棄後復原」）：記 `skipped`；收尾工人還活著就請它收，還沒派的不派。
+#[test]
+fn job_no_longer_dropped_is_skipped_and_its_tidy_worker_stopped() {
+    let mut r = rig("skipped");
+    let running = r.open();
+    r.give_folder(running, r.created_at(running));
+    let waiting = r.h.open_job(started(AI1, "還沒派")).unwrap();
+    r.give_folder(waiting, r.created_at(waiting));
+    r.drop_it(running);
+    r.tick();
+    assert_eq!(r.state(running), TidyState::Running);
+    r.drop_it(waiting);
+    for job in [running, waiting] {
+        undrop(&r.db, job);
+    }
+    r.tick();
+    assert_eq!(r.state(running), TidyState::Skipped);
+    assert_eq!(r.state(waiting), TidyState::Skipped);
+    assert_eq!(r.starts(), vec![r.unit(running)], "不是放棄的就不派");
+    assert!(r.stops().contains(&r.unit(running)), "還在收的要請它收");
+}
+
+/// 把放棄的工作改回「之後」：去處、原因、狀態一起改，不然 003、007 的觸發器擋。
+fn undrop(db: &Path, job: JobId) {
+    Connection::open(db)
+        .unwrap()
+        .execute(
+            "UPDATE jobs SET place = 'later', started = 0, dropped_reason = NULL, merged_into = NULL, \
+             state = json_set(state, '$.status', json('{\"kind\":\"ready\"}')), version = version + 1 \
+             WHERE id = ?1",
+            [job],
+        )
+        .unwrap();
+}
+
+/// 收尾資料夾裡留著上一次的「收完」結果（還沒派時）：不當成這次收完，派之前清掉、照樣起工人，等新的結果。
+#[test]
+fn an_old_done_result_left_in_the_folder_is_not_taken() {
+    let mut r = rig("old-result");
+    let job = r.open();
+    r.give_folder(job, r.created_at(job));
+    r.drop_it(job);
+    r.finish(job, "done", "上一次的", None);
+    r.tick();
+    assert_eq!(r.starts(), vec![r.unit(job)]);
+    assert!(!r.result_file(job).exists(), "派之前要清掉舊的結果");
+    assert!(r.dir(job).join(ORDER_FILE).exists());
+    r.tick();
+    assert_eq!(r.state(job), TidyState::Running, "還在等這次的結果");
+    assert_eq!(r.tidy(job).detail, None);
+}
+
+/// 收尾工人做超過 `tidy_limit`：請系統收掉、記 `retry`。
+#[test]
+fn tidy_worker_running_past_the_limit_is_stopped_and_retried() {
+    let mut r = rig("limit");
+    let limit = ms(r.watcher.config().tidy_limit);
+    let job = r.open();
+    r.give_folder(job, r.created_at(job));
+    r.drop_it(job);
+    r.tick();
+    let unit = r.unit(job);
+    r.tick_after(limit - 2 * SEC);
+    assert!(r.stops().is_empty(), "還沒到時限不收");
+    assert_eq!(r.state(job), TidyState::Running);
+    r.tick_after(2 * SEC);
+    assert_eq!(r.stops(), vec![unit], "滿時限請收一次");
+    let t = r.tidy(job);
+    assert_eq!(t.state, TidyState::Retry);
+    assert!(t.detail.unwrap().contains("沒做完"));
+}
+
+/// 收尾工人沒交結果就不在了：記 `retry`；`tidy_retry` 之內不重派，過了才重派。
+#[test]
+fn tidy_worker_gone_without_result_is_retried_after_the_wait() {
+    let mut r = rig("gone");
+    let wait = ms(r.watcher.config().tidy_retry);
+    let job = r.open();
+    r.give_folder(job, r.created_at(job));
+    r.drop_it(job);
+    r.tick();
+    let unit = r.unit(job);
+    r.die(&unit);
+    r.tick();
+    let t = r.tidy(job);
+    assert_eq!(t.state, TidyState::Retry);
+    assert!(
+        t.detail.unwrap().contains("沒交結果就不在了"),
+        "{:?}",
+        r.tidy(job)
+    );
+    r.tick_after(wait - 2 * SEC);
+    assert_eq!(r.starts().len(), 1, "隔不到 tidy_retry 不重派");
+    assert_eq!(r.state(job), TidyState::Retry);
+    r.tick_after(2 * SEC);
+    assert_eq!(r.starts(), vec![unit.clone(), unit], "過了 tidy_retry 重派");
+    assert_eq!(r.state(job), TidyState::Running);
+}
+
+/// 歸屬記號是舊工作的（資料檔重建、編號從頭算）：不派、AI 資料夾與改名留著的舊份都不動，記 `done`。
+#[test]
+fn folders_owned_by_an_older_job_are_left_alone() {
+    let mut r = rig("owner");
+    let job = r.open();
+    r.give_folder(job, r.created_at(job) - 123);
+    let kept = r.places().work.join(format!("j{job}.kept-1"));
+    std::fs::create_dir_all(&kept).unwrap();
+    r.drop_it(job);
+    r.tick();
+    assert!(r.starts().is_empty(), "不是這件的不派收尾");
+    assert!(r.places().ai(job).join("a.txt").exists());
+    assert!(kept.exists());
+    let t = r.tidy(job);
+    assert_eq!(t.state, TidyState::Done);
+    assert!(t.detail.unwrap().contains("不是這件工作的"));
+}
+
+/// 存的狀態讀不出來的工作：派工單只靠 `jobs` 表直接存的欄位組，照樣派得出收尾。
+#[test]
+fn a_dropped_job_whose_state_cannot_be_read_still_gets_tidied() {
+    let mut r = rig("unreadable");
+    let job = r.open();
+    r.give_folder(job, r.created_at(job));
+    r.drop_it(job);
+    // 去處、狀態的種類照舊（觸發器要放棄的狀態是取消），少一個非有不可的欄位就讀不出來。
+    Connection::open(&r.db)
+        .unwrap()
+        .execute(
+            "UPDATE jobs SET state = json_remove(state, '$.last_run'), version = version + 1 WHERE id = ?1",
+            [job],
+        )
+        .unwrap();
+    assert!(
+        matches!(
+            Reader::open(&r.db).unwrap().job(job).unwrap(),
+            Some(Read::Unreadable(_))
+        ),
+        "這件應該讀不出來"
+    );
+    r.tick();
+    assert_eq!(r.starts(), vec![r.unit(job)]);
+    let ws = r.order(job).workspace.expect("要帶專案與資料夾");
+    assert_eq!(
+        (ws.project.name.as_str(), ws.title.as_str()),
+        ("foreman", "收尾那件")
+    );
+    assert_eq!(r.state(job), TidyState::Running);
+}
+
+/// 還在收的收尾工人不被當成沒人管的單位收掉；這件工作的 AI 工人還活著時先等，不起收尾工人。
+#[test]
+fn running_tidy_worker_is_not_reaped_and_waits_for_the_ai_worker() {
+    let mut r = rig("reap");
+    let job = r.open();
+    r.give_folder(job, r.created_at(job));
+    let ai = r.watcher.names().unit(job, 1);
+    r.sys.w().alive.insert(ai.clone());
+    r.drop_it(job);
+    r.ticks(3);
+    assert!(r.starts().is_empty(), "AI 工人還活著不起收尾工人");
+    assert_eq!(r.state(job), TidyState::Todo);
+    r.die(&ai);
+    r.tick();
+    let unit = r.unit(job);
+    assert_eq!(r.starts(), vec![unit.clone()]);
+    r.ticks(3);
+    assert!(
+        !r.stops().contains(&unit),
+        "還在收的收尾工人被當成沒人管收掉：{:?}",
+        r.stops()
+    );
+    assert_eq!(r.state(job), TidyState::Running);
+}
+
+/// 兩份資料夾、舊份、暫存處都不在，也沒有 PR：不起工人，直接記收完。
+#[test]
+fn nothing_left_is_done_without_a_worker() {
+    let mut r = rig("nothing");
+    let job = r.open();
+    r.drop_it(job);
+    r.tick();
+    assert!(r.starts().is_empty());
+    let t = r.tidy(job);
+    assert_eq!(
+        (t.state, t.detail.as_deref()),
+        (TidyState::Done, Some("沒有要收的"))
+    );
+}
