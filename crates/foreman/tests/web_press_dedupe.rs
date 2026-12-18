@@ -231,3 +231,16 @@ fn seen_all_clears_every_record() {
         "自己那筆照記"
     );
 }
+
+/// 〔全部看過〕送來的內容帶了工作編號（網頁正常送 null，這是不正常的送法）：照樣清掉每一件的記錄。
+#[test]
+fn seen_all_with_a_job_still_clears_every_record() {
+    let d = Dedupe::new();
+    done(&d, key("B21", 1, 3), T, Some(4));
+    let odd = Key::of(
+        &json!({"format": 4, "button": "B08", "action": "seen_all", "job": 2, "version": null, "check": null, "input": null}),
+    );
+    assert!(odd.seen_all);
+    done(&d, odd, T + 100, None);
+    assert!(goes(&d, key("B21", 1, 3), T + 200), "別件的記錄也清掉");
+}

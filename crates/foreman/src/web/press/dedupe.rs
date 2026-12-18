@@ -128,15 +128,14 @@ impl Dedupe {
         let mut slots = self.slots();
         match ok {
             Some(version) => {
-                // 同一件有別的按鈕成功：那幾筆記錄作廢；〔全部看過〕成功：每一件的都作廢；
+                // 同一件有別的按鈕成功：那幾筆記錄作廢；〔全部看過〕成功：每一件的都作廢（送來的內容帶了工作編號也一樣）；
                 // 其他沒有所屬工作的（系統通知〔看完了〕）只換掉自己那筆。
                 let job = ticket.key.job;
                 let all = ticket.key.seen_all;
                 slots.retain(|k, s| {
                     *k == ticket.key
                         || matches!(s, Slot::Running(_))
-                        || (!all && job.is_none())
-                        || (job.is_some() && k.job != job)
+                        || (!all && (job.is_none() || k.job != job))
                 });
                 slots.insert(
                     ticket.key.clone(),
