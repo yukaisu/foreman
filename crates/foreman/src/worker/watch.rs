@@ -1696,6 +1696,7 @@ impl<V: Services> Watcher<V> {
     /// 6. 資料夾、舊份、暫存處都不在，資料檔裡也沒有開著的 PR → 直接記 `done`，不起工人。
     /// 7. 派：先等一次磁碟（對外的事做之前，放棄那一筆要已經在磁碟上；等不到這一輪不派）→ `start_unit`
     ///    （這件的 AI 工人還沒停完就等），準備時清掉收尾資料夾、記 `running`、寫派工單。派工單組不出來 → 記 `stuck`。
+    ///
     /// 收尾工人不是任何一次執行：不記借出、不續租；卡住靠第 4 步。回這一輪之後還在收的那幾件的收尾工人。
     fn tidy_round(
         &mut self,
@@ -1980,7 +1981,7 @@ impl<V: Services> Watcher<V> {
             Err(_) => return false,
         }
         match self.reader.pr_state(job) {
-            Ok(Some((state, _))) => matches!(PrEnd::parse(&state), Some(_)),
+            Ok(Some((state, _))) => PrEnd::parse(&state).is_some(),
             Ok(None) => true,
             Err(_) => false,
         }
