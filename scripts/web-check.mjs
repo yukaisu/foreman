@@ -43,6 +43,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { start, fixtureNames, PAIR_BAD, PAIR_CODE, WEB_ROOT } from './web-dev.mjs';
 import { LOCAL_ONLY, pressable } from '../web/js/rules.js';
+import { NEXT_QUESTION_MS } from '../web/js/act.js';
 import { stoppedBecause } from '../web/js/text.js';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -3698,6 +3699,7 @@ async function walkAsk(browser, f, look) {
     if (!head?.includes('待辦清單要匯出成哪種格式？')) bad.push(`答題：那列標題該是第一題，寫的是「${head}」`);
     await look('ask-1-first', page);
     await page.click(option('csv'));
+    const firstAt = Date.now();
     if (!(await appear(page, option('open'), 5000))) return [...bad, '答題：選了第一題，5 秒內同一位置沒換成第二題'];
     const held = (await job())?.held ?? [];
     if (held.length !== 1 || held[0].question === null) bad.push(`答題：選了第一題該有一筆在等 10 秒：${JSON.stringify(held)}`);
@@ -3722,6 +3724,9 @@ async function walkAsk(browser, f, look) {
     if (!marked()[1]?.rediscuss_at) bad.push(`答題：按〔再討論〕5 秒後第二題還沒記下：${JSON.stringify(marked())}`);
     await look('ask-3-rediscuss', page);
     await page.click('#panel button.close');
+    // 選完一題後這段時間內同一件的〔選項〕不收（防連點兩下答到下一題）；機器快時上面幾步不到這麼久，
+    // 不等的話第二題這一下被當成連點吃掉、什麼都沒送。人讀完題才按，不會這麼快。
+    await page.waitForTimeout(Math.max(0, NEXT_QUESTION_MS + 200 - (Date.now() - firstAt)));
     await page.click(option('all'));
     // 兩筆各等 10 秒由控制程式送出；兩題都答完才叫 AI，假 AI 看到答案那段改交過，這件做完。
     let state = null;
