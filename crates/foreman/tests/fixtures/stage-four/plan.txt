@@ -1,0 +1,2 @@
+fake: record {{DIR}}/ai.record
+fake: turns {{DIR}}/plan.turns

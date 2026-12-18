@@ -1,0 +1,5 @@
+fake: form {"texts":[{"kind":"plan","body":"# 計畫\n\n- 把排序做成閉環，跟書單解耦"}],"summary":{"asks":"計畫寫好了，要核准嗎？","intended":"書單能照出版年看","not_doing":"不動搜尋頁","outcome":"書單頁右上多一顆〔依出版年〕","how":["加按鈕","加排序"]}}
+fake: criteria ["書單頁右上有〔依出版年〕","按了新書在上面"]
+---
+fake: form {"texts":[{"kind":"plan","body":"# 計畫\n\n- 書單頁右上加〔依出版年〕\n- 按了照出版年由新到舊排\n- 補一支排序的測試"}],"summary":{"asks":"計畫寫好了：只改書單頁，要核准嗎？","intended":"書單能照出版年看","not_doing":"不動搜尋頁","outcome":"書單頁右上多一顆〔依出版年〕","how":["加按鈕","加排序","補測試"]}}
+fake: criteria ["書單頁右上有〔依出版年〕","按了新書在上面"]

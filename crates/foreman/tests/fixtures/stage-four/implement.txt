@@ -1,0 +1,6 @@
+fake: record {{DIR}}/ai.record
+fake: hear
+fake: work {{IMPLEMENT_MS}}
+fake: sh seq 1 60 > sort.txt
+fake: files {"did":"加了排序","files":[{"path":"sort.txt","change":"added"}]}
+fake: form {"texts":[{"kind":"pr","body":"書單頁加上依出版年排序，補了測試。"}],"summary":{"asks":"寫好了，要合併嗎？","changes":"書單頁加上依出版年排序"}}

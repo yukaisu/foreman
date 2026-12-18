@@ -1,0 +1,3 @@
+fake: record {{DIR}}/ai.record
+fake: sh cp '{{DIR}}/phone.png' '{{DIR}}/desktop.png' .
+fake: form {"mockups":["phone.png","desktop.png"],"summary":{"asks":"示意圖畫好了：按鈕放右上，這樣可以嗎？"}}

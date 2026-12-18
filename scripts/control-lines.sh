@@ -6,6 +6,10 @@
 # 會被算進控制程式：那時同一張 PR 改這裡的 web_re。
 # 樣式要帶 :(glob)：不帶的話 git 的 * 會跨資料夾，連 crates/<x>/tests/src/ 底下的也算進來。
 #
+# 網頁後端行數上限（定案稿附錄 B 的警戒線，照第 4 關做完時的實際 5,000 行加兩成重訂）：超過時印原因、結束碼 1，
+# GitHub 的自動檢查「控制程式行數」那步會紅。上限只寫在這裡一處；要調高先在 PR 寫多出的在哪一塊、有沒有重寫現成套件的功能。
+WEB_LIMIT=6000
+#
 # 帶 --detail 再列控制程式每一塊各幾行：每個 crate 的 src/ 底下第一層每個檔或資料夾算一塊
 # （crates/foreman-core/src/decide.rs、crates/foreman/src/worker/ 這樣），由大到小，
 # 最後一行「各塊合計：N」，N 等於第一行。網頁後端不分塊（第二行已經是它的總數）。
@@ -40,7 +44,12 @@ echo "控制程式行數：$lines"
 if [ -z "$web" ]; then
   echo "網頁後端行數：0（還沒有網頁後端）"
 else
-  echo "網頁後端行數：$(count "$web")"
+  web_lines=$(count "$web")
+  echo "網頁後端行數：$web_lines（上限 $WEB_LIMIT）"
+  if [ "$web_lines" -gt "$WEB_LIMIT" ]; then
+    echo "網頁後端超過上限：多出的在哪一塊、有沒有重寫現成套件的功能，寫進 PR 再調高 WEB_LIMIT" >&2
+    exit 1
+  fi
 fi
 if [ "$detail" = yes ]; then
   while IFS= read -r f; do
