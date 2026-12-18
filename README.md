@@ -1096,7 +1096,7 @@ PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_real 
 PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_long -- --ignored --nocapture
 ```
 
-約 2 小時 20 分、約 15 次最便宜模型的呼叫。AI 用前景的 `timeout 590 tail -f /dev/null` 等 14 次、每次記一行時間（Claude Code 會擋單獨一行的長 `sleep`）；最後應該看到 `一格連跑 2 小時 N 分：只有一次執行、沒有因為沒回報被收掉、沒有重派，結果是過` 與 `test result: ok. 1 passed`。這台機器還沒有驗過的版本時，它開場會先跑一輪 `claude-check`（同一份版本紀錄），沒過的話控制程式不起 AI、這支空等到 3 個半小時才失敗：開跑幾分鐘後看 `/dev/shm/foreman-worker-*-claude-real-long/run.out` 有沒有 `過了`，沒有就停掉、先照上面跑 `claude_real` 修好再跑。失敗訊息寫「沒驗成、重跑」是 AI 沒照題目做，不是控制程式的錯；中途撞額度會停下等你，等額度回來再跑。
+約 2 小時 20 分、約 15 次最便宜模型的呼叫。AI 用前景的 `timeout 590 tail -f /dev/null` 等 14 次、每次記一行時間（Claude Code 會擋單獨一行的長 `sleep`）；最後應該看到 `一格連跑 2 小時 N 分：只有一次執行、沒有因為沒回報被收掉、沒有重派，結果是過` 與 `test result: ok. 1 passed`。這台機器還沒有驗過的版本時，它開場會先跑一輪 `claude-check`（同一份版本紀錄），沒過的話控制程式不起 AI、這支空等到 3 個半小時才失敗：開跑幾分鐘後看 `/dev/shm/foreman-worker-*-claude-real-long/run.out`（有設 `TMPDIR` 就在它指的資料夾底下）有沒有 `過了`，沒有就停掉、先照上面跑 `claude_real` 修好再跑。失敗訊息寫「沒驗成、重跑」是 AI 沒照題目做，不是控制程式的錯；中途撞額度會停下等你，等額度回來再跑。
 
 ### 系統裡的工人
 
@@ -1238,7 +1238,7 @@ FOREMAN_SWAP_KILL_MAX_TICK_MS=1000 PATH="$PWD/crates/foreman/tests/fixtures/slow
 
 結果表「巡一輪最長」那行要小於 1000 毫秒，「超過 1 秒的 0 輪」。
 
-要看別的程式塞磁碟時一輪還在不在 1.5 秒內（換掉資料檔什麼時候等磁碟之後），用 `FOREMAN_SWAP_KILL_SLOW_DISK=<最少>-<最多>`（毫秒）：測試用 `cc` 編一個小函式庫，只讓控制程式每次等磁碟多睡這麼久，每 30 秒裡有 10 秒這樣（工人與同一台機器上別的程式不受影響）。資料檔放在記憶體（`TMPDIR=/dev/shm`），結果才不會跟著當下別人寫不寫磁碟變：
+要看別的程式塞磁碟時一輪還在不在 1.5 秒內（換掉資料檔什麼時候等磁碟之後），用 `FOREMAN_SWAP_KILL_SLOW_DISK=<最少>-<最多>`（毫秒）：測試用 `cc` 編一個小函式庫，只讓控制程式每次等磁碟多睡這麼久，每 30 秒裡有 10 秒這樣（工人與同一台機器上別的程式不受影響）。資料檔要放在記憶體，結果才不會跟著當下別人寫不寫磁碟變：沒設 `TMPDIR` 時測試預設就放 `/dev/shm`，下面指令寫明 `TMPDIR=/dev/shm`，是為了環境裡另外設了 `TMPDIR` 時也照樣放記憶體：
 
 ```
 TMPDIR=/dev/shm FOREMAN_SWAP_KILL_SLOW_DISK=100-300 FOREMAN_SWAP_KILL_MAX_TICK_MS=1500 cargo test --locked -p foreman --test swap_kill -- --ignored --nocapture thousand
