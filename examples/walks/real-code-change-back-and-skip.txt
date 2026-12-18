@@ -1,0 +1,83 @@
+# foreman table walk tables/code-change.toml --given touches_ui=false --given risk=low --set changed_lines=30 --fail plan-review=1 --fail checks=1 --reject confirm-ok=1 --reject approve-merge=1
+code-change：22 格，收進 10 個檔，指紋 7a01a43b1817
+假工作帶的資料：開工作時給 risk="low"、touches_ui=false；程式格子算出 changed_lines=30
+  1  開始走
+  2  第 1 格 open-workspace 開始做（第 1 次進這一格，執行編號 1），由程式做（動作 open-workspace）
+  3  第 1 格 open-workspace 過了
+  4  第 2 格 confirm 開始做（第 1 次進這一格，執行編號 2），由 AI 做
+  5  第 2 格 confirm 過了
+  6  第 3 格 check-direction-words 開始做（第 1 次進這一格，執行編號 3），由程式做（動作 check-words）
+  7  第 3 格 check-direction-words 過了
+  8  第 4 格 confirm-ok 停下等你：關卡
+  9  第 4 格 confirm-ok 退回第 2 格 confirm：假的退回（--reject 的第 1 次）
+ 10  第 2 格 confirm 開始做（第 2 次進這一格，執行編號 5），由 AI 做
+ 11  第 2 格 confirm 過了
+ 12  第 3 格 check-direction-words 開始做（第 2 次進這一格，執行編號 6），由程式做（動作 check-words）
+ 13  第 3 格 check-direction-words 過了
+ 14  第 4 格 confirm-ok 停下等你：關卡
+ 15  第 4 格 confirm-ok 核准了
+ 16  第 5 格 mockup 跳過：條件不成立（touches_ui）
+ 17  第 6 格 approve-mockup 跳過：條件不成立（touches_ui）
+ 18  第 7 格 plan 開始做（第 1 次進這一格，執行編號 8），由 AI 做
+ 19  第 7 格 plan 交了完成條件 1 條（草稿，核准時鎖住）
+ 20  第 7 格 plan 過了
+ 21  第 8 格 check-plan-words 開始做（第 1 次進這一格，執行編號 9），由程式做（動作 check-words）
+ 22  第 8 格 check-plan-words 過了
+ 23  第 9 格 plan-review 開始做（第 1 次進這一格，執行編號 10），由 AI 做
+ 24  第 9 格 plan-review 不過，退回第 7 格 plan（第 1 次，最多 3 次）：假的不過（--fail 的第 1 次）
+ 25  第 7 格 plan 開始做（第 2 次進這一格，執行編號 11），由 AI 做
+ 26  第 7 格 plan 交了完成條件 1 條（草稿，核准時鎖住）
+ 27  第 7 格 plan 過了
+ 28  第 8 格 check-plan-words 開始做（第 2 次進這一格，執行編號 12），由程式做（動作 check-words）
+ 29  第 8 格 check-plan-words 過了
+ 30  第 9 格 plan-review 開始做（第 2 次進這一格，執行編號 13），由 AI 做
+ 31  第 9 格 plan-review 過了
+ 32  第 10 格 approve-plan 沒經過核准，照表鎖住完成條件第 1 版（1 條）：1. （試走）這件工作走完
+ 33  第 10 格 approve-plan 跳過：條件不成立（risk）
+ 34  第 11 格 open-branch 開始做（第 1 次進這一格，執行編號 14），由程式做（動作 open-branch）
+ 35  第 11 格 open-branch 過了
+ 36  第 12 格 implement 開始做（第 1 次進這一格，執行編號 15），由 AI 做
+ 37  第 12 格 implement 過了
+ 38  第 13 格 collect 開始做（第 1 次進這一格，執行編號 16），由程式做（動作 collect-changes）
+ 39  第 13 格 collect 過了
+ 40  第 14 格 checks 開始做（第 1 次進這一格，執行編號 17），由程式做（動作 run-checks）
+ 41  第 14 格 checks 不過，退回第 12 格 implement（第 1 次，最多 5 次）：假的不過（--fail 的第 1 次）
+ 42  第 12 格 implement 開始做（第 2 次進這一格，執行編號 18），由 AI 做
+ 43  第 12 格 implement 過了
+ 44  第 13 格 collect 開始做（第 2 次進這一格，執行編號 19），由程式做（動作 collect-changes）
+ 45  第 13 格 collect 過了
+ 46  第 14 格 checks 開始做（第 2 次進這一格，執行編號 20），由程式做（動作 run-checks）
+ 47  第 14 格 checks 過了
+ 48  第 15 格 push 開始做（第 1 次進這一格，執行編號 21），由程式做（動作 push-branch）
+ 49  第 15 格 push 過了
+ 50  第 16 格 open-pr 開始做（第 1 次進這一格，執行編號 22），由程式做（動作 open-pr）
+ 51  第 16 格 open-pr 過了
+ 52  第 17 格 code-review 跳過：條件不成立（changed_lines）
+ 53  第 18 格 wait-ci 開始做（第 1 次進這一格，執行編號 23），由程式做（動作 wait-ci）
+ 54  第 18 格 wait-ci 過了
+ 55  第 19 格 approve-merge 停下等你：關卡
+ 56  第 19 格 approve-merge 退回第 12 格 implement：假的退回（--reject 的第 1 次）
+ 57  第 12 格 implement 開始做（第 3 次進這一格，執行編號 25），由 AI 做
+ 58  第 12 格 implement 過了
+ 59  第 13 格 collect 開始做（第 3 次進這一格，執行編號 26），由程式做（動作 collect-changes）
+ 60  第 13 格 collect 過了
+ 61  第 14 格 checks 開始做（第 3 次進這一格，執行編號 27），由程式做（動作 run-checks）
+ 62  第 14 格 checks 過了
+ 63  第 15 格 push 開始做（第 2 次進這一格，執行編號 28），由程式做（動作 push-branch）
+ 64  第 15 格 push 過了
+ 65  第 16 格 open-pr 開始做（第 2 次進這一格，執行編號 29），由程式做（動作 open-pr）
+ 66  第 16 格 open-pr 過了
+ 67  第 17 格 code-review 跳過：條件不成立（changed_lines）
+ 68  第 18 格 wait-ci 開始做（第 2 次進這一格，執行編號 30），由程式做（動作 wait-ci）
+ 69  第 18 格 wait-ci 過了
+ 70  第 19 格 approve-merge 停下等你：關卡
+ 71  第 19 格 approve-merge 核准了
+ 72  第 20 格 merge 開始做（第 1 次進這一格，執行編號 32），由程式做（動作 merge）
+ 73  第 20 格 merge 過了
+ 74  第 21 格 handoff 開始做（第 1 次進這一格，執行編號 33），由 AI 做
+ 75  第 21 格 handoff 照完成條件第 1 版逐條判：達到 1 條、沒達到 0 條、看不出來 0 條
+ 76  第 21 格 handoff 過了
+ 77  第 22 格 cleanup 開始做（第 1 次進這一格，執行編號 34），由程式做（動作 cleanup）
+ 78  第 22 格 cleanup 過了
+ 79  走完了
+結束：走完了

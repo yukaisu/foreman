@@ -1,0 +1,240 @@
+# 正式用的改程式步驟表：一件程式工作從確認方向、寫計畫、實作、審查走到合併與交接。
+# 欄位的意思見 examples/tables/code-change.toml（範例那份每個欄位第一次出現的地方有註解）；
+# 格式 2～5 多的欄位見 examples/tables/next/demo-gates.toml、criteria-demo.toml、format4-demo.toml。
+# 怎麼發布、怎麼在練習專案走一遍：README「正式的改程式步驟表」。
+# 提示詞裡「副本開始…副本結束」圈起來的段落是從手冊原樣複製的，不在這裡改（README 同一節）。
+
+format = 5
+name = "code-change"
+title = "改一段程式：確認方向、寫計畫、實作、審查、合併"
+style = "style/writing.md"
+
+[facts.touches_ui]
+type = "bool"
+given = true
+
+[facts.risk]
+type = "string"
+given = true
+
+[facts.changed_lines]
+type = "int"
+set_by = "collect"
+
+[[step]]
+id = "open-workspace"
+kind = "program"
+label = "開資料夾"
+action = "open-workspace"
+progress = "plan"
+
+[[step]]
+id = "confirm"
+kind = "ai"
+label = "確認方向"
+prompt = "prompts/confirm.md"
+model = "opus"
+gives = ["direction"]
+progress = "plan"
+
+[[step]]
+id = "check-direction-words"
+kind = "program"
+label = "查方向的用詞"
+action = "check-words"
+script = "style/jargon.txt"
+reads = ["confirm"]
+on_fail = { back_to = "confirm", max = 2 }
+progress = "plan"
+
+[[step]]
+id = "confirm-ok"
+kind = "gate"
+title = "方向對嗎"
+label = "方向對嗎"
+ask = "confirm_direction"
+reject_to = "confirm"
+progress = "plan"
+
+[[step]]
+id = "mockup"
+kind = "ai"
+label = "畫示意圖"
+prompt = "prompts/mockup.md"
+model = "opus"
+reads = ["confirm"]
+gives = ["mockup"]
+when = [{ fact = "touches_ui", op = "eq", value = true }]
+progress = "plan"
+
+[[step]]
+id = "approve-mockup"
+kind = "gate"
+title = "核准示意圖"
+label = "核准示意圖"
+ask = "mockup"
+when = [{ fact = "touches_ui", op = "eq", value = true }]
+reject_to = "mockup"
+progress = "plan"
+
+[[step]]
+id = "plan"
+kind = "ai"
+label = "寫計畫"
+prompt = "prompts/plan.md"
+model = "opus"
+reads = ["confirm"]
+gives = ["plan"]
+gives_criteria = true
+progress = "plan"
+
+[[step]]
+id = "check-plan-words"
+kind = "program"
+label = "查計畫的用詞"
+action = "check-words"
+script = "style/jargon.txt"
+reads = ["plan"]
+on_fail = { back_to = "plan", max = 2 }
+progress = "plan"
+
+[[step]]
+id = "plan-review"
+kind = "ai"
+label = "審計畫"
+prompt = "prompts/plan-review.md"
+model = "opus"
+conversation = "plan-reviewer"
+reads = ["confirm", "plan"]
+gives = ["review"]
+on_fail = { back_to = "plan", max = 3 }
+progress = "plan"
+
+[[step]]
+id = "approve-plan"
+kind = "gate"
+title = "核准計畫"
+label = "核准計畫"
+ask = "approve_plan"
+when = [{ fact = "risk", op = "ne", value = "low" }]   # 風險低的不停，但跳過時照樣鎖完成條件
+reject_to = "plan"
+locks_criteria = true
+progress = "approve"
+
+[[step]]
+id = "open-branch"
+kind = "program"
+label = "開分支"
+action = "open-branch"
+progress = "implement"
+
+[[step]]
+id = "implement"
+kind = "ai"
+label = "實作"
+prompt = "prompts/implement.md"
+model = "opus"
+timeout_min = 120
+reads = ["plan", "plan-review"]
+gives = ["pr"]
+keeps_changes = true
+progress = "implement"
+
+[[step]]
+id = "collect"
+kind = "program"
+label = "收回改動"
+action = "collect-changes"
+sets = ["changed_lines"]
+on_fail = { back_to = "implement", max = 2 }
+progress = "implement"
+
+[[step]]
+id = "checks"
+kind = "program"
+label = "跑檢查"
+action = "run-checks"
+script = "checks/run.sh"        # 專案用 foreman project set --checks 登記了腳本就用專案的；這支只在沒登記時跑，會停下等你
+timeout_min = 30
+on_fail = { back_to = "implement", max = 5 }
+# 改到的路徑每個都對得到才只跑對到的那幾種，有一個沒對到就全跑，推上去之前也一定跑全套；
+# 所以換成別的專案不會少跑，只是不會省時間。之後要改成每個專案各自設。
+pick = [
+  { paths = ["web/"], run = ["web"] },
+  { paths = ["todo/", "tests/"], run = ["py"] },
+]
+progress = "implement"
+
+[[step]]
+id = "push"
+kind = "program"
+label = "推上去"
+action = "push-branch"
+progress = "review"
+
+[[step]]
+id = "open-pr"
+kind = "program"
+label = "開 PR"
+action = "open-pr"
+progress = "review"
+
+[[step]]
+id = "code-review"
+kind = "ai"
+label = "審程式"
+prompt = "prompts/code-review.md"
+model = "opus"
+conversation = "code-reviewer"
+reads = ["plan", "implement"]
+gives = ["review"]
+checks_criteria = true
+when = [{ fact = "changed_lines", op = "gt", value = 50 }]   # 改 50 行以內免審
+on_fail = { back_to = "implement", max = 3 }
+progress = "review"
+
+[[step]]
+id = "wait-ci"
+kind = "program"
+label = "等自動檢查"
+action = "wait-ci"
+timeout_min = 30
+on_fail = { back_to = "implement", max = 3 }
+progress = "review"
+
+[[step]]
+id = "approve-merge"
+kind = "gate"
+title = "合併"
+label = "合併"
+ask = "merge"
+reject_to = "implement"
+progress = "merge"
+
+[[step]]
+id = "merge"
+kind = "program"
+label = "合併"
+action = "merge"
+timeout_min = 60
+on_fail = { back_to = "wait-ci", max = 3 }
+on_conflict = { back_to = "implement", max = 2 }
+progress = "merge"
+
+[[step]]
+id = "handoff"
+kind = "ai"
+label = "交接"
+prompt = "prompts/handoff.md"
+model = "opus"
+reads = ["plan", "implement", "code-review"]
+gives = ["handoff"]
+checks_criteria = true
+progress = "merge"
+
+[[step]]
+id = "cleanup"
+kind = "program"
+label = "收尾"
+action = "cleanup"
+progress = "merge"

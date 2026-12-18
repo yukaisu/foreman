@@ -3,7 +3,7 @@
 # 這份檔同時是格式說明：每個欄位第一次出現的地方有註解，不另寫格式文件。
 # 開子工作那種格子（kind = "children"）的寫法在旁邊的 umbrella.toml；格式 3、4 多的欄位在 criteria-demo.toml、format4-demo.toml；格式 5 多的 on_conflict 在這份的合併那格。
 # 查這份表：cargo run -q -p foreman -- table check examples/tables/code-change.toml
-# 這是示範；裡面的程式動作現在只有名字，真的照它跑之前會再定稿。
+# 這是示範，提示詞與檢查腳本只有幾行；正式用的在 tables/code-change.toml。
 
 format = 5            # 必填。格式號，現在最新是 5；程式不認得的號碼一律拒絕
 name = "code-change"  # 必填。表的名字，開工作時用它指定走哪份表；只能用小寫英文、數字與 -
@@ -187,6 +187,7 @@ on_fail = { back_to = "implement", max = 3 }
 id = "approve-merge"
 kind = "gate"
 title = "合併"
+reject_to = "implement"         # 按〔退回去修〕帶著意見回到實作；沒寫的話退回等於取消整件
 
 [[step]]
 id = "merge"
