@@ -117,8 +117,12 @@ const PINNED: &[(&str, &str)] = &[
         "ee1396a29c68716677637ca6f2b254f821f1ef04cae544359e5916e6a4dced24",
     ),
     (
-        "019_chat_seq",
-        "012e29af662c58f45ab57a5fe6d3b6e87a0191ac6edbae42cc9e0b7dabafec3b",
+        "019_retry_notes",
+        "69039a036c35ea150e6bd8b8d001e24e1c6d31021fbe616163f00c3b054a7d57",
+    ),
+    (
+        "020_chat_seq",
+        "0ad1592413065816380aa032c7b10f0350d54741c69f0039b536f915d0f6bad0",
     ),
 ];
 
@@ -206,6 +210,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (17, BUILT_V17),
     (18, BUILT_V18),
     (19, BUILT_V18),
+    (20, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -980,6 +985,8 @@ INSERT INTO upgrades (job_id, table_name, to_version, at, skipped)
 INSERT INTO upgrade_items (upgrade, target, from_version, from_fp, listed, outcome, kept_by_you)
   SELECT 5, 8, 1, fingerprint, state, 'kept', 1 FROM jobs WHERE id = 8;
 UPDATE runs SET doing = '跑測試' WHERE job_id = 2 AND run = 1;
+UPDATE runs SET retry = '{\"format\":1,\"action\":\"merge\",\"attempt\":2,\"since\":1,\"next_at\":2,\"give_up_at\":3,\"raw\":\"gh: HTTP 502\"}' WHERE job_id = 2 AND run = 1;
+UPDATE tidies SET state = 'retry', detail = '連不上', tries = 2, failing_since = 1, next_at = 4 WHERE job_id = 6;
 ";
 
 /// 七種狀態（存得下來的六種加被停掉）各一件，外加一件不在本週、存著的「該走下一格」、一件暫停的、
@@ -1205,7 +1212,7 @@ fn build_sample(db: &Path) -> String {
             write,
         })
         .unwrap();
-        // 對話（第 19 版起有程式寫）：在跑那件你說一句、AI 讀到了，AI 說了一段、在做什麼記上。
+        // 對話（第 20 版起有程式寫）：在跑那件你說一句、AI 讀到了，AI 說了一段、在做什麼記上。
         h.mark(MarkAct::Say {
             job: 2,
             text: "欄位順序照畫面上的".to_string(),

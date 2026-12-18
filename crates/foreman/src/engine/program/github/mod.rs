@@ -8,6 +8,10 @@
 //! 整個動作從第一步重查再做，隔 15、30、60 秒（之後每 60 秒），到派工單時限前 1 分鐘還不行 → 停下附最後一次的錯。
 //! 重查會把「其實是被拒」的情況改判成停下或退回（例如合併時 PR 多了一版）。分不出斷線與沒權限，寧可晚停。
 //! `Git::remote` 自己還會試三次（隔 5、20 秒），疊在裡面，刻意不拆：外面看的是整格的時限。
+//!
+//! 重試期間看得到卡在哪：連續回錯第 2 次起，每次等下一輪之前把「哪個動作、第幾次、從幾點起、下次幾點、最晚幾點停、
+//! 最後的錯」寫進執行資料夾的 `retry.json`（`RetryNote`），GitHub 回「還在跑」或離開這一格就刪；巡查讀進資料檔，
+//! 網頁那件寫出來（README「程式格子重試時」）。拿掉寫檔那段 `tests/github_retry_note.rs` 會紅。
 
 pub mod body;
 pub mod merge;
@@ -16,7 +20,10 @@ pub mod push;
 pub mod wait_ci;
 
 use super::Mark;
-use super::message::{OrderGithub, OrderWorkspace, PrSaid, ProgramOrder, ProgramOutcome};
+use super::message::{
+    OrderGithub, OrderWorkspace, PrSaid, ProgramOrder, ProgramOutcome, RetryNote, clear_retry,
+    write_retry,
+};
 use crate::github::gh::{Gh, GhOut, Mode, NOT_INSTALLED, NOT_LOGGED_IN};
 use crate::worker::run::now_ms;
 use crate::workspace::git::Git;
@@ -84,6 +91,10 @@ pub(crate) struct Ctx<'a> {
     pub no_checks: Duration,
     /// 派工單的時限（毫秒）。
     pub deadline: i64,
+    /// 動作名（`retry.json` 寫哪個動作）。
+    pub action: &'a str,
+    /// 這次執行的資料夾：重試時寫 `retry.json`。測試直接叫動作時是空的，就不寫。
+    pub dir: Option<&'a Path>,
 }
 
 // 「沒做完」的結果比 clippy 的門檻大一點（PR 那一列帶了好幾個字串）：每格只在開頭查一次，不在熱路徑上，不另外包一層。
@@ -131,6 +142,8 @@ pub(crate) fn need(order: &ProgramOrder) -> Result<Ctx<'_>, ProgramOutcome> {
         poll: ms(g.poll_ms, POLL),
         no_checks: ms(g.no_checks_ms, NO_CHECKS),
         deadline,
+        action: &order.action,
+        dir: order.dir.as_deref(),
     })
 }
 
@@ -193,6 +206,10 @@ pub(crate) fn retrying(
 ) -> Result<ProgramOutcome, String> {
     let began = now_ms();
     let mut failures = 0u32;
+    // 這一串失敗第一次的時間：第 1 次就記下（寫檔從第 2 次起，但「從幾點起」要是第 1 次的）；還在跑就清掉。
+    let mut first_fail: Option<i64> = None;
+    // 建立時刪掉上一次留下的（同一次執行被重起時從頭數），離開這個函式時刪（`?` 提早回、停下、做完都刪）。
+    let mut note = NoteFile::new(ctx.dir);
     loop {
         let (wait, why) = match once(mark)? {
             Step::Done(o) => return Ok(*o),
@@ -208,10 +225,13 @@ pub(crate) fn retrying(
             }
             Step::Wait => {
                 failures = 0;
+                first_fail = None;
+                note.clear();
                 (ctx.poll, None)
             }
             Step::Flaky(why) => {
                 failures += 1;
+                first_fail.get_or_insert_with(now_ms);
                 // 回錯後隔 1、2、4 倍查詢間隔再試（正式是 15、30、60 秒），之後都 4 倍：短暫斷線一兩分鐘內接回，
                 // 一直壞（權限、GitHub 掛了）時一分鐘一次也不會把錯誤訊息洗滿；真的停是看時限，不看次數。
                 (ctx.poll * 2u32.pow(failures.min(3) - 1), Some(why))
@@ -228,8 +248,54 @@ pub(crate) fn retrying(
                 }
             }));
         }
+        // 連續失敗第 2 次起才寫：只錯一次就接回的（GitHub 偶爾回錯一下）不讓畫面閃一下。
+        // 最後一次直接判到時限的上面已經回了，不寫，錯誤只進停下原因。
+        if let (Some(why), Some(since)) = (&why, first_fail)
+            && failures >= 2
+        {
+            note.write(&RetryNote::new(
+                ctx.action,
+                failures,
+                since,
+                now_ms() + ms(wait),
+                ctx.deadline - ms(MARGIN),
+                why,
+            ));
+        }
         std::thread::sleep(wait);
         mark("github:again")?;
+    }
+}
+
+/// 這次執行資料夾裡的 `retry.json`：建立時刪舊的、丟掉時刪。寫不進去、刪不掉都吞掉：
+/// 畫面少一句比動作停下好，下一次重試再寫；沒刪掉的那份在那次執行結束後網頁也不再顯示（只看還沒結束的那次）。
+struct NoteFile<'a> {
+    dir: Option<&'a Path>,
+}
+
+impl<'a> NoteFile<'a> {
+    fn new(dir: Option<&'a Path>) -> NoteFile<'a> {
+        let f = NoteFile { dir };
+        f.clear();
+        f
+    }
+
+    fn write(&mut self, note: &RetryNote) {
+        if let Some(dir) = self.dir {
+            let _ = write_retry(dir, note);
+        }
+    }
+
+    fn clear(&self) {
+        if let Some(dir) = self.dir {
+            let _ = clear_retry(dir);
+        }
+    }
+}
+
+impl Drop for NoteFile<'_> {
+    fn drop(&mut self) {
+        self.clear();
     }
 }
 

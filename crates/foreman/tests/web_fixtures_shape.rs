@@ -187,6 +187,18 @@ const CODES_IN_SENTENCES: &[(&str, &str, &str, &str)] = &[
     ),
     ("ai.chat_mode", "### `ai`", "`chat_mode` 是你在", "值："),
     (
+        "retry.action",
+        "### `ai`",
+        "`retry` 是控制程式自己做的那一格",
+        "`action` 是哪個動作：",
+    ),
+    (
+        "retry.after_you",
+        "### `ai`",
+        "`retry` 是控制程式自己做的那一格",
+        "`after_you` 是這個動作是不是你按過才做的：",
+    ),
+    (
         "usage.span",
         "## 一包首頁資料",
         "| `usage` |",
@@ -572,6 +584,18 @@ const NESTED: &[(&str, T)] = &[
                 ])),
             ),
             ("chat_mode", Opt(&Code("ai.chat_mode"))),
+            (
+                "retry",
+                Opt(&Obj(&[
+                    ("action", Code("retry.action")),
+                    ("after_you", Opt(&Code("retry.after_you"))),
+                    ("attempt", Int),
+                    ("since", Time),
+                    ("next_at", Time),
+                    ("give_up_at", Time),
+                    ("raw", Str),
+                ])),
+            ),
         ]),
     ),
     (

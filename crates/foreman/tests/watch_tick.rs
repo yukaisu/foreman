@@ -24,8 +24,8 @@ use foreman::store::chat::{AiSaid, Heard};
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
-    Actor, By, JobId, Ledger, LedgerAct, Millis, NewJob, ProcId, Project, Read, RunRow, TidyState,
-    TidyWrite,
+    Actor, By, Changed, JobId, Ledger, LedgerAct, Millis, NewJob, ProcId, Project, Read, RunRow,
+    TidyState, TidyWrite,
 };
 use foreman::worker::collect::base_dir;
 use foreman::worker::gate as watch_gate;
@@ -2696,6 +2696,7 @@ fn row_72_tidy_worker_is_left_alone_only_while_its_tidy_is_running() {
             detail: None,
             now: r.t,
             pr_state: None,
+            next_at: None,
         })
         .unwrap();
     }
@@ -2772,8 +2773,8 @@ fn ai_lines(r: &Rig, job: JobId) -> Vec<String> {
 /// 插話：巡查把還沒送到的話寫成執行資料夾的 `say/<編號>.json`；工人寫的讀到、AI 說的話、回報的在做什麼，
 /// 下一輪記進資料檔（都不加版本號）。控制程式重開後同名的 `say/` 檔只寫一次、AI 說的話不重寫。
 #[test]
-fn row_73_chat_is_relayed_and_what_the_ai_heard_and_said_is_kept() {
-    let mut r = rig("r73");
+fn row_74_chat_is_relayed_and_what_the_ai_heard_and_said_is_kept() {
+    let mut r = rig("r74");
     let job = r.open(AI1);
     r.tick();
     let id = say_line(&r, job, "欄位順序照畫面上的");
@@ -2839,8 +2840,8 @@ fn row_73_chat_is_relayed_and_what_the_ai_heard_and_said_is_kept() {
 /// 收結果那輪先讀讀到紀錄：AI 讀到、交結果落在同一輪，那句照樣記成這次讀到，下一格的派工單不再帶。
 /// 拿掉 `take_result` 裡先讀 `heard.json` 的那段，那句會一直是沒送到，下一格派工單又帶一次，這列紅。
 #[test]
-fn row_74_heard_in_the_same_round_as_the_result_still_counts() {
-    let mut r = rig("r74");
+fn row_75_heard_in_the_same_round_as_the_result_still_counts() {
+    let mut r = rig("r75");
     let job = r.open(AI2);
     r.tick();
     let id = say_line(&r, job, "先別動結帳頁");
@@ -2857,8 +2858,8 @@ fn row_74_heard_in_the_same_round_as_the_result_still_counts() {
 
 /// 還沒送到的話跟著下一次派工單走（`order.chat`），工人不在、AI 沒讀到的也一樣。
 #[test]
-fn row_75_unheard_chat_goes_with_the_next_order() {
-    let mut r = rig("r75");
+fn row_76_unheard_chat_goes_with_the_next_order() {
+    let mut r = rig("r76");
     let job = r.open(AI2);
     r.tick();
     r.finish(job, 1, passed());
@@ -2893,8 +2894,8 @@ fn remember_talk(r: &Rig, job: JobId, session: &str) {
 /// 你在編輯器開著這一格要接回的那段對話：不起 AI，工作列寫原因；關掉（登記拿掉）下一輪就起。
 /// 程式開的（`sdk-cli`）、程序開始時間對不上的舊登記、別段對話都不算。拿掉 `try_start` 的編輯器那關這列紅。
 #[test]
-fn row_76_an_open_editor_holds_the_ai_until_it_is_closed() {
-    let mut r = rig("r76");
+fn row_77_an_open_editor_holds_the_ai_until_it_is_closed() {
+    let mut r = rig("r77");
     let job = r.open(AI1);
     remember_talk(&r, job, "sess-1");
     register(&r, "1.json", "sess-1", "claude-vscode", None);
@@ -2919,8 +2920,8 @@ fn row_76_an_open_editor_holds_the_ai_until_it_is_closed() {
 
 /// 登記讀不懂：照常起，頁頂亮提醒；讀得懂了提醒自己消失。沒有要接回的對話時不查（不亮也不擋）。
 #[test]
-fn row_77_unreadable_registrations_warn_but_do_not_hold() {
-    let mut r = rig("r77");
+fn row_78_unreadable_registrations_warn_but_do_not_hold() {
+    let mut r = rig("r78");
     let dir = sessions_dir(&r.runs);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("5.json"), "{ 壞掉").unwrap();
@@ -2964,4 +2965,75 @@ fn row_77_unreadable_registrations_warn_but_do_not_hold() {
         r.status(job),
         r.starts()
     );
+}
+
+/// 背景程式重試時寫的「卡在哪」（執行資料夾的 `retry.json`）：讀到新回報那輪一起寫進那次執行的 `runs.retry`、
+/// 發一則「這件變了」（版本號不變）、網頁資料的 `ai.retry` 有值；檔拿掉後下一份回報那輪清成空的、再發一則。
+/// 拿掉巡查讀 `retry.json` 那段或 `ledger` 比對重試那欄，這列會紅。
+#[test]
+fn row_73_retry_note_is_stored_with_the_beat_and_notifies() {
+    let mut r = rig("r73");
+    let job = r.open(AI1);
+    r.tick();
+    let before = r.version(job);
+    let note = program_message::RetryNote::new(
+        "push-branch",
+        3,
+        at(1),
+        at(70),
+        at(1_800),
+        "git push 失敗（結束碼 128）：連不上",
+    );
+    program_message::write_retry(&r.dir(job, 1), &note).unwrap();
+    let changes = r.h.subscribe().unwrap();
+    r.beat(job, 1, 1, None);
+    r.tick();
+    assert_eq!(
+        r.run_row(job, 1).retry.as_deref(),
+        Some(note.to_text().as_str()),
+        "重試的情況沒記上"
+    );
+    let told: Vec<Changed> = changes.try_iter().collect();
+    assert!(
+        told.contains(&Changed::Job {
+            job,
+            version: before.0
+        }),
+        "重試的情況變了沒通知：{told:?}"
+    );
+    assert_eq!(r.version(job), before, "記帳欄不加版本號");
+    let reader = Reader::open(&r.db).unwrap();
+    let home = foreman::web::data::home(&reader, r.t).unwrap();
+    let one = home["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|j| j["id"] == job)
+        .unwrap()
+        .clone();
+    assert_eq!(one["ai"]["retry"]["attempt"], 3, "{one}");
+    assert_eq!(one["ai"]["retry"]["raw"], note.raw.as_str());
+    assert_eq!(one["ai"]["retry"]["after_you"], serde_json::Value::Null);
+
+    // 同一份檔、新回報：不再通知。
+    r.beat(job, 1, 2, None);
+    r.tick();
+    assert!(changes.try_recv().is_err(), "沒變也通知了");
+
+    // 拿掉檔：下一份回報那輪清成空的，再通知一次。
+    program_message::clear_retry(&r.dir(job, 1)).unwrap();
+    r.beat(job, 1, 3, None);
+    r.tick();
+    assert_eq!(r.run_row(job, 1).retry, None);
+    let told: Vec<Changed> = changes.try_iter().collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    let home = foreman::web::data::home(&Reader::open(&r.db).unwrap(), r.t).unwrap();
+    let one = home["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|j| j["id"] == job)
+        .unwrap()
+        .clone();
+    assert_eq!(one["ai"]["retry"], serde_json::Value::Null, "{one}");
 }

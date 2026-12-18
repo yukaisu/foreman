@@ -8,7 +8,7 @@
 
 pub use crate::store::PrSaid;
 use crate::store::{JobId, Millis, Project};
-use crate::worker::message::{ReadError, head, read_json, write_json};
+use crate::worker::message::{ReadError, head, read_json, write_json, write_json_unsynced};
 use foreman_core::check_report::CheckReport;
 use foreman_core::table::Value;
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,8 @@ use std::path::Path;
 pub const FORMAT: u32 = 1;
 pub const ORDER_FILE: &str = "program-order.json";
 pub const RESULT_FILE: &str = "program-result.json";
+/// GitHub 那四格重試時寫的「卡在哪」（`RetryNote`）。跟派工單、結果同一個執行資料夾。
+pub const RETRY_FILE: &str = "retry.json";
 
 /// 派工單：控制程式寫好才起背景程式，背景程式只讀。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -225,6 +227,82 @@ pub enum ProgramOutcome {
     Conflict {
         reason: String,
     },
+}
+
+/// 背景程式正在重試的那個動作卡在哪：GitHub 那四格連續回錯第 2 次起寫進執行資料夾的 `retry.json`，
+/// 接回或停下時刪掉；巡查每次讀到新回報時讀它，原文存進資料檔 `runs.retry`，網頁後端再讀成 `ai.retry`。
+/// 三處都用這一個型別序列化，欄位只加不改（同檔頭的規則）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetryNote {
+    pub format: u32,
+    /// 動作名（`push-branch`、`open-pr`、`wait-ci`、`merge`）。
+    pub action: String,
+    /// 這一串連續失敗到第幾次（GitHub 回「還在跑」就從頭數）。
+    pub attempt: u32,
+    /// 這一串第一次失敗的時間。
+    pub since: Millis,
+    /// 下一次重試的時間。
+    pub next_at: Millis,
+    /// 再不行就停下的時間（派工單時限前 1 分鐘）。
+    pub give_up_at: Millis,
+    /// 最後一次的錯，原文（跟停下原因引的是同一句）。
+    pub raw: String,
+}
+
+impl RetryNote {
+    pub fn new(
+        action: &str,
+        attempt: u32,
+        since: Millis,
+        next_at: Millis,
+        give_up_at: Millis,
+        raw: &str,
+    ) -> RetryNote {
+        RetryNote {
+            format: FORMAT,
+            action: action.to_string(),
+            attempt,
+            since,
+            next_at,
+            give_up_at,
+            raw: raw.to_string(),
+        }
+    }
+
+    /// 存進資料檔的那一份原文（JSON）。
+    pub fn to_text(&self) -> String {
+        // 只有字串與數字，序列化不會失敗。
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    /// 從資料檔的原文讀回來；格式號不對或欄位缺了回錯（給人看的一句）。
+    pub fn parse(raw: &str) -> Result<RetryNote, String> {
+        let note: RetryNote =
+            serde_json::from_str(raw).map_err(|_| "內容的格式不對".to_string())?;
+        if note.format != FORMAT {
+            return Err(format!("格式號 {} 不認得", note.format));
+        }
+        Ok(note)
+    }
+}
+
+/// 寫 `retry.json`：整檔改名換掉，讀的人不會讀到一半。不等磁碟：停電後那次執行會重起、從頭數，舊的這份沒有用。
+pub fn write_retry(dir: &Path, note: &RetryNote) -> std::io::Result<()> {
+    write_json_unsynced(dir, RETRY_FILE, note)
+}
+
+/// 刪 `retry.json`；本來就不在不算錯。
+pub fn clear_retry(dir: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(dir.join(RETRY_FILE)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// 讀 `retry.json` 的原文（存進資料檔用）：檔不在回 `Ok(None)`；格式號不對、讀不懂回錯。
+pub fn read_retry(dir: &Path) -> Result<Option<String>, ReadError> {
+    let note: Option<RetryNote> = read_json(dir, RETRY_FILE, FORMAT)?;
+    Ok(note.map(|n| n.to_text()))
 }
 
 /// 寫派工單（資料夾不在會先建）。等磁碟：背景程式做的是對外的事，停電後要認得出它做過什麼。

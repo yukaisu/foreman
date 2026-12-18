@@ -2,6 +2,8 @@
 
 use super::extra::Extra;
 use super::sort;
+use crate::engine::program::github::MERGE;
+use crate::engine::program::message::RetryNote;
 use crate::store::read::ai_of;
 use crate::store::snap::{Head, Side};
 use crate::store::{AiNow, JobId, Millis, Read, Readable, Unreadable, You, grant_head_current};
@@ -256,6 +258,41 @@ fn view<'a>(r: &'a Readable, side: &Side, now: Millis) -> View<'a> {
     }
 }
 
+/// 背景程式正在重試的那一格寫給畫面的樣子（`ai.retry`，格式說明「ai」那節）；沒在重試是 null。
+/// `after_you`：合併那格只在你按過〔合併〕或勾著〔先同意合併〕時跑（`engine/program/github/merge.rs`），
+/// 勾的那一版就是 PR 現在那一版算勾的（`pr_merge_agree`），否則按過〔合併〕（`approved_head` 有值）算按的（`pr_merge`）。
+/// `approved_head` 按過就不清，所以先看勾選：先在舊的一版按〔合併〕、PR 換版後改勾的，算勾的。其他動作是 null。
+fn retry_of(note: Option<&RetryNote>, side: &Side) -> Value {
+    let Some(n) = note else {
+        return Value::Null;
+    };
+    let after_you = (n.action == MERGE)
+        .then(|| {
+            let pr_head = side.pr.as_ref().map(|p| p.head.as_str());
+            let agreed = side.grants.iter().any(|(what, given, head)| {
+                what == "merge" && *given && grant_head_current(head.as_deref(), pr_head)
+            });
+            if agreed {
+                Some("pr_merge_agree")
+            } else if side.pr.as_ref().is_some_and(|p| p.approved_head.is_some()) {
+                Some("pr_merge")
+            } else {
+                None
+            }
+        })
+        .flatten();
+    json!({
+        // 格式說明的代號只用底線：後端存的 `push-branch` 給畫面時寫 `push_branch`。
+        "action": n.action.replace('-', "_"),
+        "after_you": after_you,
+        "attempt": n.attempt,
+        "since": n.since,
+        "next_at": n.next_at,
+        "give_up_at": n.give_up_at,
+        "raw": n.raw,
+    })
+}
+
 fn unreadable(read: &Read, u: &Unreadable, side: &Side, now: Millis) -> Live {
     Live {
         changed_at: u.updated_at,
@@ -267,7 +304,7 @@ fn unreadable(read: &Read, u: &Unreadable, side: &Side, now: Millis) -> Live {
         waits_for: Value::Null,
         ai: json!({
             "running": null, "last_output_at": null, "run_started_at": null, "doing": null,
-            "blocked": null, "chat_mode": null,
+            "blocked": null, "chat_mode": null, "retry": null,
         }),
         snooze: snooze(side, u.updated_at, now),
         progress: Value::Null,
@@ -334,6 +371,7 @@ fn readable(
             "doing": side.doing,
             "blocked": blocked,
             "chat_mode": chat_mode,
+            "retry": retry_of(extra.retry.as_ref(), side),
         }),
         snooze,
         progress: r.progress.as_ref().map_or(

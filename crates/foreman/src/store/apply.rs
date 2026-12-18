@@ -1040,7 +1040,8 @@ fn write(
     if c.place == Place::Dropped && was.as_deref() != Some(Place::Dropped.as_str()) {
         tx.execute(
             "INSERT INTO tidies (job_id, state, at) VALUES (?1, 'todo', ?2) \
-             ON CONFLICT(job_id) DO UPDATE SET state = 'todo', detail = NULL, at = ?2",
+             ON CONFLICT(job_id) DO UPDATE SET state = 'todo', detail = NULL, at = ?2, \
+             tries = 0, failing_since = NULL, next_at = NULL",
             params![job, now],
         )?;
     }

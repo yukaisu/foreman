@@ -423,6 +423,7 @@ fn every_write_that_changes_the_page_is_told() {
     let renew = || Ledger::Renew {
         lease_until: NOW + 120_000,
         last_output_at: Some(NOW),
+        retry: None,
     };
     let lend = Ledger::Lend {
         worker: "w".to_string(),

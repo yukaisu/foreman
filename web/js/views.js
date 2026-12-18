@@ -4,13 +4,13 @@
 import { h, fill, icon, okSrc } from './dom.js';
 import { kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { askedQuestion, chatHint, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, testsNote, testsVerdict, waitsText, whyText } from './text.js';
+import { askedQuestion, chatHint, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, testsNote, testsVerdict, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
 import { draft, markSeen, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, panel as getPanel } from './source.js';
 import {
   button, byHandList, checkbox, directionLabel, factInputs, handItems, newJobActs, quizToggle, rowState, snoozeArea, stateIcon, whyLine, workButtons,
-  prTag,
+  prTag, retryOf,
 } from './rows.js';
 import { quizArea, quizOf } from './quiz.js';
 import { pickerBack } from './picker.js';
@@ -391,10 +391,12 @@ function prLine(job) {
 // 沒在等你的工作：原本想做、現在在做什麼、在等什麼、做出了、PR、放棄原因、併進、併進來的。
 function generalRows(job, S, ctx) {
   const slot = slotOf(job);
+  const retry = slot === 'working' ? retryOf(job) : null;
   const mi = objects(job.merged_in);
   return [
     kv('原本想做', str(job.intended) ?? str(S.want)),
-    kv('現在在做', job.state === 'working' || job.state === 'ai_gone' ? str(job.ai?.doing) ?? childLine(job.children) : null),
+    kv('現在在做', retry ? retryDoing(job, retry) : job.state === 'working' || job.state === 'ai_gone' ? str(job.ai?.doing) ?? childLine(job.children) : null),
+    kv('卡在哪', retry ? retryBox(retry, ctx) : null),
     kv('在等什麼', slot === 'waiting' && job.place === 'this_week' ? waitsText(job.waits_for, ctx.tz) : null),
     kv('做出了', job.delivered),
     kv('PR', prLine(job)),
@@ -402,6 +404,23 @@ function generalRows(job, S, ctx) {
     kv('併進', job.merged_into ? `「${job.merged_into.title}」（${clock(job.merged_into.at, ctx.tz)}）` : null),
     kv('併進來的', mi.length ? mi.map((m) => h('div', { class: 'card' }, icon('drop', 'drop'), h('div', {}, h('b', {}, m.title), h('div', {}, `${clock(m.at, ctx.tz)} 併進來。${str(m.original) ? `原本那句：「${m.original}」` : ''}`)))) : null),
   ];
+}
+
+// 重試中的「現在在做」：動作名加 PR 號，你按過的寫按了哪顆。
+function retryDoing(job, r) {
+  const by = retryBy(r);
+  const pr = Number.isFinite(job.pr?.number) ? ` PR #${job.pr.number}` : '';
+  return `${retryName(r.action)}${pr}（${by ? `你${by[0]}〔${by[1]}〕，` : ''}程式自己在做）`;
+}
+
+// 「卡在哪」：從幾點起試了幾次、下一次幾點、最後一次錯的原文（全文）、幾點停下。
+function retryBox(r, ctx) {
+  const at = (ms) => whenLabel(ms, ctx.now, ctx.tz);
+  return h('div', { class: 'rtbox' },
+    h('div', {}, `GitHub 一直回錯。從 ${at(r.since)} 起試了 ${r.attempt} 次，下一次 ${at(r.next_at)}。`),
+    h('div', { class: 'k2' }, '最後一次的錯（原文）'),
+    h('code', { class: 'raw' }, String(r.raw ?? '')),
+    h('div', {}, `${at(r.give_up_at)} 還不行就停下，這件會移到「等你」，原因就是上面這句。`));
 }
 
 function cancelledList(list, ctx) {

@@ -213,3 +213,10 @@ test('〔對話〕送出會怎樣的代號（`ai.chat_mode`）跟格式說明那
   const codes = [...values.replace(/（[^）]*）/g, '').matchAll(/`([a-z_]+)`/g)].map((m) => m[1]);
   assert.deepEqual(codes, CHAT_MODES);
 });
+
+test('重試中的動作與「你按過什麼」代號跟格式說明「`retry` 是控制程式自己做的那一格」那段一樣', async () => {
+  const { RETRY_ACTION, RETRY_AFTER_YOU } = await import('../js/text.js');
+  const lead = '`retry` 是控制程式自己做的那一格';
+  assert.deepEqual(Object.keys(RETRY_ACTION).sort(), codesIn(lead, '`action` 是哪個動作：').sort());
+  assert.deepEqual(Object.keys(RETRY_AFTER_YOU).sort(), codesIn(lead, '`after_you` 是這個動作是不是你按過才做的：').sort());
+});

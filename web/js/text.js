@@ -656,3 +656,32 @@ export function criteriaStale(c, merge) {
   if (!Number.isFinite(j) || j === c?.version) return null;
   return merge ? `上次逐條判是照第 ${j} 版；要照新條件重判，按〔退回去修〕。` : `上次逐條判是照第 ${j} 版。`;
 }
+
+// 控制程式自己那格重試中（`ai.retry`）的動作代號 → [做什麼, 做成了怎麼說]。格式說明「### `ai`」那段 `action` 的第二份
+// （format-sync 測試比代號）。不認得的照原代號寫。
+export const RETRY_ACTION = {
+  push_branch: ['推分支到 GitHub', '推上去'],
+  open_pr: ['開 PR', '開成'],
+  wait_ci: ['等自動檢查', '等到結果'],
+  merge: ['合併', '合成'],
+};
+// 這個動作是你按了什麼才跑的（`ai.retry.after_you`）→ [按過／勾過, 按鈕名]。同上那段 `after_you` 的第二份；不認得的當成 null。
+export const RETRY_AFTER_YOU = {
+  pr_merge: ['按過', '合併'],
+  pr_merge_agree: ['勾過', '檢查過了就自己合'],
+};
+export const retryName = (action) => own(RETRY_ACTION, action)?.[0] ?? String(action ?? '這一步');
+export const retryBy = (r) => own(RETRY_AFTER_YOU, r?.after_you);
+// 中文接英文字中間空一格：「開 PR 時」「合併時」。
+const thenSpace = (s) => (/[A-Za-z0-9]$/.test(s) ? `${s} ` : s);
+
+// 列上第二行：你按過的寫「你按過〔合併〕，還沒合成：…」，自己一路走的寫「推分支到 GitHub 時一直回錯：…」。
+export function retrySentence(r, now, timeZone) {
+  const by = retryBy(r);
+  const done = own(RETRY_ACTION, r.action)?.[1] ?? '做成';
+  const head = by ? `你${by[0]}〔${by[1]}〕，還沒${done}` : `${thenSpace(retryName(r.action))}時一直回錯`;
+  return `${head}：已經試了 ${r.attempt} 次，${whenLabel(r.next_at, now, timeZone)} 再試一次。`;
+}
+
+// 「最晚」那行：停下後卡上照現有規則給按鈕，這裡不寫按鈕名。
+export const retryLast = (r, now, timeZone) => `${whenLabel(r.give_up_at, now, timeZone)} 還不行就停下，移到「等你」。`;

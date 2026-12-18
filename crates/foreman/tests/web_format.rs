@@ -358,6 +358,7 @@ fn version_section_and_replies_cover_everything() {
         [
             "ai.last_output_at",
             "ai.doing",
+            "ai.retry",
             "ai.running",
             "snooze",
             "seen_at",
@@ -366,7 +367,7 @@ fn version_section_and_replies_cover_everything() {
         ],
         "「版本號」那節不讓它加一的那張表"
     );
-    for count in ["不讓它加一的七個欄位", "這七樣"] {
+    for count in ["不讓它加一的八個欄位", "這八樣"] {
         assert!(version.contains(count), "「版本號」那節要寫「{count}」");
     }
 

@@ -983,6 +983,8 @@ pub enum Ledger {
     Renew {
         lease_until: Millis,
         last_output_at: Option<Millis>,
+        /// 背景程式重試時的「卡在哪」原文（`RetryNote`，執行資料夾的 `retry.json`）；檔不在是 `None`，照樣蓋掉（清成空的）。
+        retry: Option<String>,
     },
     /// 確認工人不在了。
     Gone,
@@ -1271,6 +1273,8 @@ pub struct RunRow {
     pub present_changed_at: Option<Millis>,
     /// 借給的工人的主程序；兩欄都記了才是 `Some`。
     pub proc: Option<ProcId>,
+    /// 背景程式重試時的「卡在哪」原文（`RetryNote`）；沒在重試是 `None`。
+    pub retry: Option<String>,
 }
 
 /// AI 現在在不在做這件工作。`running` 是 `None` 表示不知道。
@@ -1356,6 +1360,9 @@ pub struct TidyWrite {
     pub now: Millis,
     /// 有值時同一筆把這件的 `prs.state` 改成它（收尾關掉了 PR、或看到它已經合併）。
     pub pr_state: Option<PrEnd>,
+    /// 記 `retry` 時算好的下次派的時間（記的時間加 `tidy_retry`）；其他狀態不看。
+    /// 寫 `retry` 的那幾處都走 `worker/watch.rs` 的 `tidy_write`，由它填，漏填 `tests/drop_tidy_flow.rs` 會紅。
+    pub next_at: Option<Millis>,
 }
 
 /// 收尾那一列，加上工作現在的樣子（`jobs` 表直接存的欄位：狀態讀不出來的工作也組得出收尾的派工單）。
@@ -1370,6 +1377,12 @@ pub struct Tidy {
     pub project: String,
     pub title: String,
     pub created_at: Millis,
+    /// 這一串連續記了幾次 `retry`；收好、卡住、不再放棄、重新排進收尾歸零。
+    pub tries: i64,
+    /// 這一串第一次記 `retry` 的時間；歸零時清掉。
+    pub failing_since: Option<Millis>,
+    /// 最後一次記 `retry` 時算的下次派的時間。
+    pub next_at: Option<Millis>,
 }
 
 /// 寫成功之後發給訂閱者的通知：新首頁那一整包的哪裡變了。

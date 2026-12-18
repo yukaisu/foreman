@@ -161,6 +161,7 @@ fn renew(lease_until: Millis, out: Option<Millis>) -> Ledger {
     Ledger::Renew {
         lease_until,
         last_output_at: out,
+        retry: None,
     }
 }
 fn failed(run: u64, reason: &str) -> Event {
@@ -701,6 +702,7 @@ fn row(present: Option<bool>, lease: Option<Millis>, since: Option<Millis>) -> R
         present,
         present_changed_at: since,
         proc: None,
+        retry: None,
     }
 }
 
