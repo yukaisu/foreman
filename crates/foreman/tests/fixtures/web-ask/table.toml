@@ -1,0 +1,11 @@
+# 新首頁「選一個」走一遍用的小表（scripts/web-check.mjs --foreman 用）：一格假 AI，第一次問兩題，
+# 兩題都答完、接回同一段對話時題目多了答案那段，假 AI 改交過（見 crates/foreman/src/worker/fake_ai.rs 檔頭）。
+
+format = 4
+name = "web-ask"
+title = "網頁答題走一遍"
+
+[[step]]
+id = "export"
+kind = "ai"
+prompt = "prompts/ask.md"

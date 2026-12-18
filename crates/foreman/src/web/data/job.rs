@@ -350,7 +350,7 @@ fn readable(
 fn asks<'a>(need: &YouNeed, r: &Readable, side: &Side, extra: &'a Extra) -> Option<&'a str> {
     let row = side.lines.iter().find(|l| l.name == "asks")?;
     let current = match need.waiting {
-        // 問題目時那次執行還沒結束，跟失敗一樣是最後一次。
+        // 問題目的那次執行交出題目就收尾成 asked、之後沒有新的執行，跟失敗一樣是最後一次。
         Waiting::Failed { .. } | Waiting::Choose { .. } => Some(row.run) == side.last_run,
         _ => {
             let gate = |step: usize| {
