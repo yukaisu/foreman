@@ -1,4 +1,4 @@
-//! 測試暫存資料夾的收尾（`scratch`）：過了就刪、沒過留著並印路徑；建在 TMPDIR 指的地方；
+//! 測試暫存資料夾的收尾（`scratch`）：過了就刪、沒過留著並印路徑；建在 TMPDIR 指的地方，沒設時建在記憶體的 `/dev/shm`；
 //! 每支測試程式第一次建資料夾時清掉「建它的程式已不在、一小時沒動」的殘留，掃 TMPDIR、`/tmp`、`/dev/shm` 三處。
 //!
 //! 「過與沒過」要等測試執行緒結束才看得到，所以用 `current_exe()` 起自己跑兩支 `#[ignore]` 小幫手
@@ -85,16 +85,23 @@ fn aged(root: &Path, name: &str, age: Duration) -> PathBuf {
 
 const TWO_HOURS: Duration = Duration::from_secs(2 * 60 * 60);
 
-/// 起自己跑 `tests` 那幾支小幫手，TMPDIR 指到 `tmpdir`；回（小幫手記下的行, 整段輸出）。
-fn run_self(tmpdir: &Path, probe: &Path, tests: &[&str], threads: usize) -> (Vec<String>, String) {
-    let out = Command::new(std::env::current_exe().unwrap())
-        .args(["--ignored", "--exact"])
+/// 起自己跑 `tests` 那幾支小幫手，TMPDIR 指到 `tmpdir`（`None` 是拿掉這個設定）；回（小幫手記下的行, 整段輸出）。
+fn run_self(
+    tmpdir: Option<&Path>,
+    probe: &Path,
+    tests: &[&str],
+    threads: usize,
+) -> (Vec<String>, String) {
+    let mut cmd = Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--ignored", "--exact"])
         .args(tests)
         .arg(format!("--test-threads={threads}"))
-        .env("TMPDIR", tmpdir)
-        .env(PROBE, probe)
-        .output()
-        .unwrap();
+        .env(PROBE, probe);
+    match tmpdir {
+        Some(t) => cmd.env("TMPDIR", t),
+        None => cmd.env_remove("TMPDIR"),
+    };
+    let out = cmd.output().unwrap();
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -112,7 +119,7 @@ fn pass_removed_fail_kept(threads: usize) {
     let t = scratch::make("foreman-store", &format!("helpers-{threads}"));
     let left = aged(&t, &format!("foreman-store-{}-old", dead_pid()), TWO_HOURS);
     let probe = t.join("probe.txt");
-    let (lines, text) = run_self(&t, &probe, &["helper_pass", "helper_fail"], threads);
+    let (lines, text) = run_self(Some(&t), &probe, &["helper_pass", "helper_fail"], threads);
     let find = |tag: &str| -> PathBuf {
         let line = lines
             .iter()
@@ -176,7 +183,7 @@ fn roots_cover_tmpdir_tmp_and_shm_once_each() {
     let shm = Path::new("/dev/shm").is_dir();
 
     let probe = t.join("same.txt");
-    let (lines, text) = run_self(Path::new("/tmp/"), &probe, &["helper_roots"], 1);
+    let (lines, text) = run_self(Some(Path::new("/tmp/")), &probe, &["helper_roots"], 1);
     let mut want = vec!["/tmp".to_string()];
     if shm {
         want.push("/dev/shm".to_string());
@@ -184,12 +191,37 @@ fn roots_cover_tmpdir_tmp_and_shm_once_each() {
     assert_eq!(lines, want, "TMPDIR=/tmp/ 跟 /tmp 算同一處；輸出：\n{text}");
 
     let probe = t.join("own.txt");
-    let (lines, text) = run_self(&t, &probe, &["helper_roots"], 1);
+    let (lines, text) = run_self(Some(&t), &probe, &["helper_roots"], 1);
     let mut want = vec![t.display().to_string(), "/tmp".to_string()];
     if shm {
         want.push("/dev/shm".to_string());
     }
     assert_eq!(lines, want, "TMPDIR 指到別處時三處都掃；輸出：\n{text}");
+}
+
+/// 沒設 TMPDIR（或設成空字串）時建在記憶體的 `/dev/shm`：放在磁碟上時，好幾支測試一起等磁碟確認，
+/// 機器忙時整套會被拖到紅（見 `scratch` 檔頭）。
+#[test]
+fn without_tmpdir_folders_go_to_memory() {
+    let t = scratch::make("foreman-store", "no-tmpdir");
+    let shm = Path::new("/dev/shm");
+    assert!(
+        shm.is_dir(),
+        "這台機器沒有 /dev/shm：沒設 TMPDIR 時測試的暫存資料夾會放回磁碟，好幾支一起跑時容易誤紅"
+    );
+    for (how, tmpdir) in [("沒設", None), ("設成空字串", Some(Path::new("")))] {
+        let probe = t.join(format!("{how}.txt"));
+        let (lines, text) = run_self(tmpdir, &probe, &["helper_pass"], 1);
+        let pass = lines
+            .iter()
+            .find_map(|l| l.strip_prefix("pass "))
+            .unwrap_or_else(|| panic!("TMPDIR {how}時小幫手沒回報；輸出：\n{text}"));
+        assert_eq!(
+            Path::new(pass).parent(),
+            Some(shm),
+            "TMPDIR {how}時要建在 /dev/shm；輸出：\n{text}"
+        );
+    }
 }
 
 #[test]
