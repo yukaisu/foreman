@@ -70,10 +70,12 @@ export const ACTIONS = {
   B73: ['gate_pass'],
   B74: ['press_undo'],
   B76: ['risk_raise'],
+  B77: ['job_send_back'],
+  B78: ['job_seen'],
 };
 
 // 要按兩下的：表裡「兩次」是「是」的列。同一顆另有「否」的列時寫「編號 選項字」（B44 只有放棄那列要兩下）。
-export const TWICE = new Set(['B14', 'B19', 'B23', 'B24', 'B26', 'B51', 'B70', 'B44 放棄']);
+export const TWICE = new Set(['B14', 'B19', 'B23', 'B24', 'B26', 'B51', 'B70', 'B72', 'B73', 'B44 放棄']);
 // 第一下之後等第二下多久；過了變回原字。照舊 now 看板。
 export const ARM_MS = 3000;
 // 選完一題，同一個位置馬上換成下一題的選項：成功之後這麼久內不收同一件的 B12，連按兩下的第二下才不會答到下一題。
@@ -280,6 +282,36 @@ export async function press(me) {
   return 'ok';
 }
 
+// 〔看過這件〕（B78）：打開一件的面板時自動送，不是人按的，所以不寫結果字、不停用任何按鈕、送不出去也不說。
+// 只在連得上、配對過、按鈕開著時送（AI 自己開網頁不算看過）；同一件同一版只送一次。
+// 成功後回來的那件換進手上那包，列上「新的」亮底跟著消失。回 true＝有送出去。
+const seenSent = new Set();
+export async function markSeen(job) {
+  const v = deps.getView();
+  if (!job || !Number.isFinite(job.id) || v?.transport !== 'up' || v.snapshot?.paired !== true || v.snapshot?.buttons_open !== true) return false;
+  const once = `${job.id}|${job.version}`;
+  if (seenSent.has(once)) return false;
+  seenSent.add(once);
+  let reply;
+  try {
+    reply = await deps.send({ format: 4, button: 'B78', action: 'job_seen', job: job.id, version: job.version ?? null, check: null, input: null });
+  } catch {
+    seenSent.delete(once);
+    return false;
+  }
+  const back = reply?.ok === true ? reply.job : null;
+  const jobs = deps.getView()?.snapshot?.jobs;
+  if (back && Number.isFinite(back.id) && Array.isArray(jobs)) {
+    const i = jobs.findIndex((j) => j?.id === back.id);
+    // 等回應的這段時間整包重抓過、手上那件比較新，就不拿讀回的舊版蓋掉（不然之後按鈕會被說畫面過期）。
+    if (i >= 0 && !(jobs[i]?.version > back.version)) {
+      jobs[i] = back;
+      deps.redraw();
+    }
+  }
+  return true;
+}
+
 // 測試用：清掉所有狀態。
 export function resetAct() {
   pending.clear();
@@ -287,4 +319,5 @@ export function resetAct() {
   drafts.clear();
   armed = null;
   answered = null;
+  seenSent.clear();
 }

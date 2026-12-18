@@ -400,16 +400,16 @@
         "id": 449, "version": 2, "changed_at": 1796781596000,
         "title": "書目頁作者名字加粗", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796778000000,
-        "place": "dropped", "place_since": 1796781596000, "state": null,
+        "place": "undecided", "place_since": 1796778000000, "state": null,
         "you": null,
         "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null},
         "snooze": null, "progress": null, "pr": null,
-        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [{"id": 2, "button": "B31", "action": "job_merge_into", "question": null, "input": {"into": 418, "know": "some", "depth": "gist"}, "until": 1796781606000}],
         "intended": null, "delivered": null,
-        "dropped_reason": "併進：書目頁的作者連結改成可點", "seen_at": null,
-        "touches_ui": null, "approved_waiting_start": false, "merged_into": {"id": 418, "title": "書目頁的作者連結改成可點", "at": 1796781596000}, "merged_in": [],
+        "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B66": {"can": true}}
+        "buttons": {"B10": {"can": true}, "B31": {"can": true}, "B66": {"can": true}}
       },
       {
         "id": 450, "version": 14, "changed_at": 1796464800000,
@@ -444,6 +444,30 @@
     ]
   },
   "replies": [
+    {
+      "button": "B78",
+      "job": 412,
+      "sent": {"format": 4, "button": "B78", "action": "job_seen", "job": 412, "version": 7, "check": null, "input": null},
+      "reply": {
+        "format": 4,
+        "ok": true,
+        "job": {
+          "id": 412, "version": 7, "changed_at": 1796770800000,
+          "title": "搜尋結果加上庫存", "project": "findmybook", "stream": "找書", "moved_from": null,
+          "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
+          "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
+          "you": {"kind": "approve_plan", "blocks_ai": true, "since": 1796770800000, "asks": "計畫寫好了：庫存從門市系統每小時抓一次，要核准嗎？", "other": null, "more": [], "detail": null},
+          "waits_for": null, "ai": {"running": false, "last_output_at": 1796770680000, "run_started_at": null, "doing": null, "blocked": null},
+          "snooze": null, "progress": {"track": "work", "at": 1}, "pr": null,
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
+          "intended": null, "delivered": null,
+          "dropped_reason": null, "seen_at": 1796781602000,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": 1, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B15": {"can": true}, "B35": {"can": true}, "B70": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B71": {"can": true, "check": {"criteria": 1}}}
+        }
+      }
+    },
     {
       "button": "B01",
       "job": null,
@@ -818,19 +842,19 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 440, "version": 2, "changed_at": 1796781602000,
+          "id": 440, "version": 1, "changed_at": 1796688000000,
           "title": "會員登入改用信箱連結", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796688000000,
-          "place": "dropped", "place_since": 1796781602000, "state": null,
+          "place": "undecided", "place_since": 1796688000000, "state": null,
           "you": null,
           "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null},
           "snooze": null, "progress": null, "pr": null,
-          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "held": [{"id": 3, "button": "B31", "action": "job_merge_into", "question": null, "input": {"into": 418, "know": "none", "depth": "edit"}, "until": 1796781612000}],
           "intended": null, "delivered": null,
-          "dropped_reason": "併進：書目頁的作者連結改成可點", "seen_at": null,
-          "touches_ui": null, "approved_waiting_start": false, "merged_into": {"id": 418, "title": "書目頁的作者連結改成可點", "at": 1796781602000}, "merged_in": [],
+          "dropped_reason": null, "seen_at": null,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
           "goal": null, "review_pick": null,
-          "buttons": {"B10": {"can": true}, "B66": {"can": true}}
+          "buttons": {"B10": {"can": true}, "B31": {"can": true}, "B66": {"can": true}}
         }
       }
     },
@@ -1136,10 +1160,10 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 449, "version": 3, "changed_at": 1796781602000,
+          "id": 449, "version": 2, "changed_at": 1796781596000,
           "title": "書目頁作者名字加粗", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796778000000,
-          "place": "undecided", "place_since": 1796781602000, "state": null,
+          "place": "undecided", "place_since": 1796778000000, "state": null,
           "you": null,
           "waits_for": null, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null},
           "snooze": null, "progress": null, "pr": null,

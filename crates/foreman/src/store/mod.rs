@@ -894,6 +894,83 @@ pub const ALERT_CLAUDE_CHECK: &str = "claude_check";
 /// 換新版控制程式前的試跑沒過（`foreman selfcheck` 經通道交給開著的控制程式寫）：`subject` 一律空字串。
 pub const ALERT_UPGRADE: &str = "upgrade";
 
+/// 等 10 秒的選擇（`held`）到時送不出去：`subject` 是 `held:<那一筆的編號>`，每筆各一則。
+/// 那件之後任何一次讓版本號加一的寫入同一筆收掉（`apply.rs` 的 `write`），一直沒動的 7 天後巡查收掉。
+pub const ALERT_HELD_REFUSED: &str = "held_refused";
+/// 送不出去的提醒最多開幾天（毫秒）。
+pub const HELD_ALERT_KEEP: Millis = 7 * 24 * 60 * 60 * 1000;
+
+/// 使用者自己的記帳：晚點提醒、看過、網頁按鈕的次數。都不動工作的版本號（格式說明「版本號」那節
+/// 「不讓它加一的七個欄位」），也就不比版本號。規則（晚點提醒只收停著等你的、擋住 AI 的不收有新動靜）
+/// 寫在寫入那一筆交易裡（`writer.rs` 的 `mark`），從哪個入口送都擋。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MarkAct {
+    /// 晚點提醒（覆蓋這件原本的）：`until` 有值是選時間，`None` 是「有新動靜再說」。
+    Snooze {
+        job: JobId,
+        until: Option<Millis>,
+        now: Millis,
+    },
+    /// 拿回來：刪掉這件的晚點提醒；沒有的回做不了。
+    Unsnooze { job: JobId },
+    /// 看過這件（覆蓋）。
+    Seen { job: JobId, now: Millis },
+    /// 全部看過。
+    SeenAll { now: Millis },
+    /// 網頁按鈕按了一次：`day` 是台北日期（2026-12-17），`stale` 是回了畫面過期。
+    CountPress { day: String, stale: bool },
+}
+
+/// 記帳寫完：動到的那件現在是第幾版（頁面層的是 `None`）。
+pub type Marked = Option<i64>;
+
+/// 按了先等 10 秒、還能復原的選擇（`held` 表）的寫入。按下、復原由網頁送，到時送出與清提醒由巡查送。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeldWrite {
+    /// 按下：記一筆，版本號不動。`seen` 是按下時畫面上的版本號，同一筆交易再比一次；
+    /// `into` 有值時（〔併進〕）先驗對象（不是自己、存在、沒放棄），不合當場回錯、不記。
+    /// 同一個 `slot` 還在等的那筆收成 `replaced`。
+    Hold {
+        job: JobId,
+        seen: i64,
+        slot: String,
+        press: String,
+        now: Millis,
+        due_at: Millis,
+        into: Option<JobId>,
+    },
+    /// 復原：只收還沒結束、還沒到時的那筆（`due_at` 晚於 `now`）；沒有回做不了。
+    Undo {
+        job: JobId,
+        slot: String,
+        now: Millis,
+    },
+    /// 到時送出：同一筆交易先看那筆還沒結束、再照 `act` 寫、再標 `sent`；寫入被拒就標 `refused`、
+    /// 開一則 `held_refused` 提醒（原文 `say`＋原因）。被砍在交易前，下一輪再送；交易後那筆已結束、不再送。
+    Fire {
+        held: i64,
+        act: MoveAct,
+        say: String,
+    },
+    /// 收掉 `before` 之前開的送不出去提醒。
+    Sweep { before: Millis },
+}
+
+/// `HeldWrite` 寫完。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeldDone {
+    /// 按下或復原成功；那件現在的版本號（沒變）。
+    Kept { version: i64 },
+    /// 到時送出了。
+    Sent(Box<Applied>),
+    /// 到時送不出去，已標 `refused`、開了提醒：`version` 是那件現在的版本號（那件不見了是 `None`）。
+    Refused { version: Option<i64>, why: String },
+    /// 那筆已經結束（復原了、送過了），什麼都沒做。
+    Gone,
+    /// 收掉幾則提醒。
+    Swept(usize),
+}
+
 /// 頁頂提醒的寫入（帳號那種跟著 `AccountWrite` 寫，不走這裡）。同種類加 `subject` 同時只開一則。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AlertWrite {
@@ -1002,7 +1079,7 @@ pub struct AiNow {
 pub enum Changed {
     /// 一件工作寫成功，變成第幾版；或它的 AI「在不在」翻面（那是記帳，版本號跟原本一樣）。
     Job { job: JobId, version: i64 },
-    /// 網頁按鈕開關、配對的鑰匙變了。
+    /// 網頁按鈕開關、配對的鑰匙、頁頂提醒、〔全部看過〕變了。
     Page,
 }
 

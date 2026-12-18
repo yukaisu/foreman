@@ -169,7 +169,7 @@ test('分頁標題的件數：平常那份 9、沒有等你時 0', () => {
 
 test('左欄去處件數照 place 算', () => {
   const c = placeCounts(fixtures.normal.snapshot.jobs);
-  assert.deepEqual(c, { undecided: 2, later: 1, this_week: 16, paused: 1, done: 2, dropped: 3 });
+  assert.deepEqual(c, { undecided: 3, later: 1, this_week: 16, paused: 1, done: 2, dropped: 2 });
 });
 
 // ---- 審查第 1 輪：用手造的亂序輸入釘住排法 ----

@@ -5,6 +5,7 @@ use super::sort;
 use crate::store::read::ai_of;
 use crate::store::snap::{Head, Side};
 use crate::store::{AiNow, JobId, Millis, Read, Readable, Unreadable, You};
+use crate::web::press::held;
 use crate::web::press::table::{self, Seen};
 use crate::worker::gate::Blocked;
 use foreman_core::decide::{Status, Why};
@@ -169,8 +170,8 @@ pub fn one(
             "children_plan": null,
             "children_merge": null,
         },
-        // 有在等的就要配〔復原〕（B74）；那顆跟讀這張表都歸接題目按鈕的那條線。
-        "held": [],
+        // 按了先等 10 秒的選擇（`web/press/held.rs`）；畫面照它畫倒數與〔復原〕。
+        "held": held::listed(&side.held),
         "intended": extra.said("intended"),
         "delivered": extra.said("delivered"),
         "dropped_reason": s.dropped_reason,
@@ -211,6 +212,7 @@ pub fn seen<'a>(read: &'a Read, side: &'a Side, now: Millis) -> Seen<'a> {
                 side,
                 state: v.state,
                 you: v.you,
+                now,
             }
         }
         Read::Unreadable(_) => Seen {
@@ -218,6 +220,7 @@ pub fn seen<'a>(read: &'a Read, side: &'a Side, now: Millis) -> Seen<'a> {
             side,
             state: Some("failed"),
             you: None,
+            now,
         },
     }
 }
@@ -300,6 +303,7 @@ fn readable(
         side,
         state,
         you,
+        now,
     });
     buttons["B10"] = json!({"can": true});
     Live {
@@ -313,7 +317,7 @@ fn readable(
                 "asks": asks(&y.need, r, side, extra),
                 "other": y.need.other(),
                 "more": [],
-                "detail": detail(&y.need, side, extra),
+                "detail": detail(&y.need, r, side, extra),
             })
         }),
         waits_for: waits_for(r, heads, now),
@@ -365,7 +369,7 @@ fn asks<'a>(need: &YouNeed, r: &Readable, side: &Side, extra: &'a Extra) -> Opti
     extra.said("asks").filter(|_| current)
 }
 
-fn detail(need: &YouNeed, side: &Side, extra: &Extra) -> Value {
+fn detail(need: &YouNeed, r: &Readable, side: &Side, extra: &Extra) -> Value {
     match &need.waiting {
         Waiting::Choose { questions } => {
             let list: Vec<Value> = side
@@ -401,10 +405,28 @@ fn detail(need: &YouNeed, side: &Side, extra: &Extra) -> Value {
         Waiting::ChildCancelled { count } => json!({ "count": count }),
         Waiting::Failed { how, raw } => {
             let draft = side.pr.as_ref().filter(|p| p.state == "draft");
-            json!({"how": how.code(), "raw": raw, "pr_draft": draft.map(|p| p.number)})
+            json!({
+                "how": how.code(), "raw": raw, "pr_draft": draft.map(|p| p.number),
+                "send_back_to": send_back_name(r),
+            })
         }
         Waiting::Gate { .. } | Waiting::GateUnknown | Waiting::AfterCancelled { .. } => Value::Null,
     }
+}
+
+/// 能〔送回去修〕時退到哪一格（「第 3 格 code」）；跟按鈕處理表 B77 同一個判斷（`foreman_core::table::send_back_to`）。
+fn send_back_name(r: &Readable) -> Option<String> {
+    let Status::WaitingYou {
+        step,
+        why: Why::Broken { .. },
+        ..
+    } = &r.row.job.status
+    else {
+        return None;
+    };
+    let t = r.table.as_ref()?;
+    let to = foreman_core::table::send_back_to(t, *step)?;
+    Some(format!("第 {} 格 {}", to + 1, t.steps.get(to)?.id))
 }
 
 /// 在等什麼：只有還沒開始走的才算在等（按過〔照樣開始〕的就不等了，等的那幾件可能還沒結束）。
