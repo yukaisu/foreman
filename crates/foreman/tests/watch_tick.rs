@@ -2718,15 +2718,14 @@ fn say_line(r: &Rig, job: JobId, text: &str) -> i64 {
         now: r.t,
     })
     .unwrap();
-    let ids = Connection::open(&r.db)
+    Connection::open(&r.db)
         .unwrap()
         .query_row(
             "SELECT max(id) FROM chat WHERE job_id = ?1 AND who = 'you'",
             [job],
             |x| x.get(0),
         )
-        .unwrap();
-    ids
+        .unwrap()
 }
 
 /// 扮演工人記下 AI 讀到了哪幾句。
