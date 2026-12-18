@@ -179,3 +179,68 @@ fn different_revision_reports_do_not_clear_each_other() {
         json!({"button": "B27", "action": "notice_seen", "job": null, "check": {"report": 5}});
     assert_eq!(Key::of(&seen).job, None);
 }
+
+fn notice_seen(report: i64) -> Key {
+    Key::of(
+        &json!({"format": 4, "button": "B27", "action": "notice_seen", "job": null, "version": null, "check": {"report": report}, "input": null}),
+    )
+}
+
+fn seen_all() -> Key {
+    Key::of(
+        &json!({"format": 4, "button": "B08", "action": "seen_all", "job": null, "version": null, "check": null, "input": null}),
+    )
+}
+
+/// 系統通知〔看完了〕成功不清別顆的記錄：5 秒內別顆的網路重送照樣拿回上次的結果。
+/// 改回「沒有所屬工作就清全部」，這支會紅。
+#[test]
+fn notice_seen_does_not_clear_other_buttons() {
+    let d = Dedupe::new();
+    let first = done(&d, key("B21", 1, 3), T, Some(4));
+    let report = done(&d, pick(41, 5, "a"), T + 100, Some(7));
+    done(&d, notice_seen(5), T + 200, None);
+    match d.enter(key("B21", 1, 3), T + 300) {
+        Enter::Again(r) => assert_eq!(r, first, "回上次的結果"),
+        _ => panic!("〔看完了〕不該清掉別件的記錄"),
+    }
+    match d.enter(pick(41, 5, "a"), T + 300) {
+        Enter::Again(r) => assert_eq!(r, report),
+        _ => panic!("〔看完了〕不該清掉改版報告的記錄"),
+    }
+    assert!(
+        matches!(d.enter(notice_seen(5), T + 300), Enter::Again(_)),
+        "自己那筆照記"
+    );
+}
+
+/// 〔全部看過〕成功清掉每一件的記錄（自己那筆照記）。拿掉清全部，這支會紅。
+#[test]
+fn seen_all_clears_every_record() {
+    let d = Dedupe::new();
+    done(&d, key("B21", 1, 3), T, Some(4));
+    done(&d, pick(41, 5, "a"), T + 100, Some(7));
+    done(&d, notice_seen(5), T + 200, None);
+    assert!(seen_all().seen_all && !notice_seen(5).seen_all);
+    done(&d, seen_all(), T + 300, None);
+    assert!(goes(&d, key("B21", 1, 3), T + 400), "工作的記錄清掉");
+    assert!(goes(&d, pick(41, 5, "a"), T + 400), "改版報告的記錄清掉");
+    assert!(goes(&d, notice_seen(5), T + 400), "系統通知的記錄清掉");
+    assert!(
+        matches!(d.enter(seen_all(), T + 400), Enter::Again(_)),
+        "自己那筆照記"
+    );
+}
+
+/// 〔全部看過〕送來的內容帶了工作編號（網頁正常送 null，這是不正常的送法）：照樣清掉每一件的記錄。
+#[test]
+fn seen_all_with_a_job_still_clears_every_record() {
+    let d = Dedupe::new();
+    done(&d, key("B21", 1, 3), T, Some(4));
+    let odd = Key::of(
+        &json!({"format": 4, "button": "B08", "action": "seen_all", "job": 2, "version": null, "check": null, "input": null}),
+    );
+    assert!(odd.seen_all);
+    done(&d, odd, T + 100, None);
+    assert!(goes(&d, key("B21", 1, 3), T + 200), "別件的記錄也清掉");
+}

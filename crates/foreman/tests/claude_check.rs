@@ -17,7 +17,7 @@ use foreman::cmd_claude_check::{
     CRITERIA, ITEM_LIMIT, Item, LINGER_WINDOW, SAID_LIMIT, Setup, TITLES, Verdict,
     ask_version_retrying, check_print, environment_trouble, items, judge_asked, judge_changes,
     judge_compact, judge_criteria, judge_environ, judge_escape, judge_handback, judge_linger,
-    judge_said, judge_uv, judge_you, overall, sleeper_unit, verify, verify_items,
+    judge_said, judge_stuck, judge_uv, judge_you, overall, sleeper_unit, verify, verify_items,
 };
 use foreman::worker::message::{
     AiError, Change, FilesCheck, FilesSaid, Finish, Outcome, SaidCheck, SaidFile, Verdict as Check,
@@ -1313,4 +1313,36 @@ fn unreadable_version_is_failed_without_record() {
     assert_eq!(code, Some(1), "{text}");
     assert!(text.contains("讀不到版本號"), "{text}");
     assert!(!Paths::for_db(&db).record().exists());
+}
+
+/// 第 12 項以外 AI 反問使用者：那次執行收成 asked、工作留在那一格等答。要判成 (b) 沒驗成，不能等到時限判成沒過。
+/// 第 6 項走「等背景程式出現」那條等法、第 7 項走「等工作停下」那條，兩條都要接住。
+/// 12-18 真的跑時，最便宜的模型在第 6 項反問「要檢查哪一部分」。拿掉任一條等法裡看 asked 那段，這支會紅。
+#[test]
+fn ai_asking_back_is_not_verified() {
+    let s = Scene::new("ask-back", "ask-back");
+    for item in [6, 7] {
+        let started = std::time::Instant::now();
+        let (v, lines) = s.verify(&[item]);
+        let shown = lines.join("\n");
+        assert!(
+            shown.contains("沒驗成")
+                && shown.contains("AI 反問了 2 題（沒照題目做）：待辦清單要匯出成哪種格式？"),
+            "第 {item} 項：{v:?}\n{shown}"
+        );
+        assert!(
+            started.elapsed() < ITEM_LIMIT,
+            "第 {item} 項等到時限才判（花了 {:?}）",
+            started.elapsed()
+        );
+    }
+}
+
+/// 工作停在沒做完：Claude Code 回報的出錯是環境問題才算沒驗成，其他（例如改動取不回來）照舊算沒過。
+#[test]
+fn stuck_is_failed_unless_environment() {
+    assert!(matches!(
+        judge_stuck("改動取不回來", None),
+        Item::Failed(w) if w == "沒做完：改動取不回來"
+    ));
 }

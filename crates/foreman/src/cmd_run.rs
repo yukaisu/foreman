@@ -45,7 +45,7 @@ use crate::worker::message::AiKind;
 use crate::worker::service::Systemd;
 use crate::worker::watch::{AiProgram, Config, GithubMode, Watcher};
 use signal_hook::consts::{SIGINT, SIGTERM};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -923,6 +923,7 @@ fn watcher(
     if let Launch::Unpinned { program, setup } = ai {
         claude_config(&mut config, program, &setup.path_env, None);
     }
+    config.worker_env = unit_env(&config.ai_env, std::env::var_os("PATH"));
     config.gate = gate.clone();
     let reader = Reader::open(db).map_err(|e| e.to_string())?;
     Watcher::new(writer.handle(), reader, Systemd::default(), config)
@@ -950,6 +951,22 @@ pub fn claude_config(config: &mut Config, program: &str, path_env: &str, prepend
     config
         .ai_env_remove
         .extend(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].map(String::from));
+}
+
+/// 系統起的工人與程式格子（跑檢查腳本、推分支這些）要帶的環境變數：只有 PATH。系統起的單位拿不到終端機的 PATH
+/// （使用者層 systemd 的 PATH 只有系統那幾個資料夾），檢查腳本找不到裝在家目錄底下的 node 這類程式。
+/// 叫真的 Claude Code 時用跟 AI 一樣的那份（`--ai-path-prepend` 的資料夾排最前面，腳本裝套件也擋得到）；
+/// 假 AI 用 `foreman run` 自己的 PATH。兩樣都沒有就不帶。
+pub fn unit_env(
+    ai_env: &BTreeMap<String, String>,
+    own_path: Option<OsString>,
+) -> Vec<(OsString, OsString)> {
+    ai_env
+        .get("PATH")
+        .map(OsString::from)
+        .or(own_path)
+        .map(|p| vec![(OsString::from("PATH"), p)])
+        .unwrap_or_default()
 }
 
 /// 第一次收到：只把 `stop` 設成真；第二次（`stop` 已經是真）：馬上以 130／143 結束。
