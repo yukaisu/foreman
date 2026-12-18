@@ -29,17 +29,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use store_common::{clock, readable, send, temp_dir};
-
-/// 起子行程與「測試自己開寫入那一支、用完放掉」不能同時發生（原因見 `cli_job.rs` 同名的那個）。
-/// 這支檔裡起子行程的地方（含問 systemd、送 `kill`）一律拿著它。
-static FORK: Mutex<()> = Mutex::new(());
-
-fn forking() -> std::sync::MutexGuard<'static, ()> {
-    FORK.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 #[derive(Debug, PartialEq, Eq)]
 struct Out {
@@ -49,13 +40,11 @@ struct Out {
 }
 
 fn spawn(mut cmd: Command) -> Child {
-    let _guard = forking();
     cmd.spawn().unwrap()
 }
 
-/// 拿著 `FORK` 放掉寫入權：放掉的當下不能有剛分出來的子行程帶著鎖。
+/// 放掉寫入權。
 fn release(w: Writer) {
-    let _guard = forking();
     drop(w);
 }
 
@@ -235,10 +224,7 @@ impl Site {
     }
 
     fn with_writer<T>(&self, f: impl FnOnce(&Handle) -> T) -> T {
-        let w = {
-            let _guard = forking();
-            Writer::open(&self.db, clock()).unwrap()
-        };
+        let w = Writer::open(&self.db, clock()).unwrap();
         let got = f(&w.handle());
         release(w);
         got
@@ -279,7 +265,6 @@ impl Site {
 
 impl Drop for Site {
     fn drop(&mut self) {
-        let _guard = forking();
         let sys = Systemd::default();
         if let Ok(names) = Names::new(&runs_dir(&self.db))
             && let Ok(units) = sys.alive(&names.all_prefix())
@@ -318,13 +303,10 @@ impl Daemon {
 
     /// 客氣地請它停，等它結束，回結束碼。
     fn stop(self) -> Option<i32> {
-        let ok = {
-            let _guard = forking();
-            Command::new("kill")
-                .args(["-TERM", &self.child.id().to_string()])
-                .status()
-                .unwrap()
-        };
+        let ok = Command::new("kill")
+            .args(["-TERM", &self.child.id().to_string()])
+            .status()
+            .unwrap();
         assert!(ok.success());
         self.wait()
     }
@@ -679,10 +661,7 @@ fn dropping_a_job_while_its_ai_runs_stops_the_worker() {
         "那次執行收尾成取消、工人收掉",
         || {
             let ended = runs(&s)[0].result.as_deref() == Some("cancelled");
-            let alive = {
-                let _guard = forking();
-                sys.alive(&prefix).unwrap()
-            };
+            let alive = sys.alive(&prefix).unwrap();
             ended && !alive.contains(&unit)
         },
     );
@@ -743,10 +722,7 @@ fn leftovers_from_a_killed_control_program_do_not_block() {
     let o = s.run(&["job", "start", "1", "--seen", "1"]);
     assert_eq!(o.code, Some(0), "沒有控制程式時要直接寫：{o:?}");
     // 別支拿著寫入權、連接口是死的：確定沒送出，回 3。
-    let w = {
-        let _guard = forking();
-        Writer::open(&s.db, clock()).unwrap()
-    };
+    let w = Writer::open(&s.db, clock()).unwrap();
     let o = s.run(&["job", "approve", "1", "--seen", "3"]);
     release(w);
     assert_eq!(o.code, Some(3), "{o:?}");
@@ -761,10 +737,7 @@ fn leftovers_from_a_killed_control_program_do_not_block() {
 
 /// 假通道：測試自己拿著寫入權、在通道位置開連接口，收一個要求後照 `answer` 做。
 fn fake_inbox(s: &Site, answer: Option<&'static str>, args: &[&str]) -> Out {
-    let w = {
-        let _guard = forking();
-        Writer::open(&s.db, clock()).unwrap()
-    };
+    let w = Writer::open(&s.db, clock()).unwrap();
     let _ = std::fs::remove_file(s.sock());
     let listener = UnixListener::bind(s.sock()).unwrap();
     let serve = std::thread::spawn(move || {
@@ -1007,13 +980,10 @@ fn stopping_waits_for_connections_in_flight_but_not_forever() {
     let back = send_line(&sock, b"x\n");
     assert!(back.starts_with(r#"{"refused":"#), "{back}");
     let began = Instant::now();
-    let ok = {
-        let _guard = forking();
-        Command::new("kill")
-            .args(["-TERM", &d.child.id().to_string()])
-            .status()
-            .unwrap()
-    };
+    let ok = Command::new("kill")
+        .args(["-TERM", &d.child.id().to_string()])
+        .status()
+        .unwrap();
     assert!(ok.success());
     // 等到連不上，再看前面那個連線是不是還在等：還沒印「逾時」，就是收件口先關、沒有等它。
     wait_until(

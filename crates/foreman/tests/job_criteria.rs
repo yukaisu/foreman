@@ -17,7 +17,6 @@ use foreman_core::decide::{Event, Note, Refusal, Status};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
 use store_common::{clock, readable, send, temp_dir};
 
 struct Out {
@@ -26,11 +25,7 @@ struct Out {
     err: String,
 }
 
-/// 起子行程與「測試自己開寫入那一支、用完放掉」不能同時發生（原因見 `cli_job.rs` 同名的那個）。
-static FORK: Mutex<()> = Mutex::new(());
-
 fn with_writer<T>(db: &Path, f: impl FnOnce(&Handle) -> T) -> T {
-    let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
     let w = Writer::open(db, clock()).unwrap();
     f(&w.handle())
 }
@@ -48,11 +43,7 @@ fn run_env(home: &Path, args: &[&str], env: &[(&str, &str)]) -> Out {
     for (k, v) in env {
         cmd.env(k, v);
     }
-    let child = {
-        let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
-        cmd.spawn().unwrap()
-    };
-    let o = child.wait_with_output().unwrap();
+    let o = cmd.spawn().unwrap().wait_with_output().unwrap();
     Out {
         code: o.status.code(),
         out: String::from_utf8(o.stdout).unwrap(),

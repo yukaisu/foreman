@@ -16,20 +16,12 @@ use serde_json::{Value, json};
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use store_common::{clock, open_writer, temp_dir};
 
 const BIN: &str = env!("CARGO_BIN_EXE_foreman");
 /// 這幾個在的話取碼一定被擋；測試自己可能就在這種環境裡跑。
 const AI_VARS: [&str; 3] = ["CLAUDECODE", "FOREMAN_JOB", "FOREMAN_RUN"];
-
-/// 起子程式與在這支程式裡開資料檔輪流來：剛分出去、還沒換成別的程式的那一瞬間，子程式也握著這裡開著的鎖檔，
-/// 別的測試起的控制程式就會以為有人在寫。（同 `cli_job_inbox.rs` 的 `forking`。）
-static FORKING: Mutex<()> = Mutex::new(());
-fn forking() -> MutexGuard<'static, ()> {
-    FORKING.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 struct Site {
     dir: PathBuf,
@@ -53,10 +45,7 @@ impl Daemon {
     /// 客氣地請它停、等它結束。
     fn stop(mut self) {
         let pid = self.child.id().to_string();
-        let sent = {
-            let _guard = forking();
-            Command::new("kill").args(["-TERM", &pid]).status().unwrap()
-        };
+        let sent = Command::new("kill").args(["-TERM", &pid]).status().unwrap();
         assert!(sent.success());
         assert!(self.child.wait().unwrap().success());
     }
@@ -70,10 +59,7 @@ impl Site {
         let dir = temp_dir(name);
         std::fs::create_dir_all(dir.join("t")).unwrap();
         std::fs::create_dir_all(dir.join("proc")).unwrap();
-        {
-            let _guard = forking();
-            drop(open_writer(&dir));
-        }
+        drop(open_writer(&dir));
         let db = dir.join("foreman.db");
         Site { dir, db }
     }
@@ -87,7 +73,6 @@ impl Site {
             .open(&out)
             .unwrap();
         let from = std::fs::read_to_string(&out).unwrap().len();
-        let guard = forking();
         let child = Command::new(BIN)
             .args(["run", "--web-port", port, "--every", "100", "--ledger"])
             .arg(self.dir.join("ledger"))
@@ -100,7 +85,6 @@ impl Site {
             .stdin(Stdio::null())
             .spawn()
             .unwrap();
-        drop(guard);
         let d = Daemon { child, out };
         let until = Instant::now() + Duration::from_secs(10);
         loop {
@@ -142,11 +126,7 @@ impl Site {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let child = {
-            let _guard = forking();
-            c.spawn().unwrap()
-        };
-        let out = child.wait_with_output().unwrap();
+        let out = c.spawn().unwrap().wait_with_output().unwrap();
         let both = [out.stdout, out.stderr].concat();
         (
             out.status.code().unwrap(),
@@ -407,12 +387,10 @@ fn without_the_daemon_a_code_is_refused_but_off_still_works() {
         r.web_state().unwrap().buttons_open
     };
     assert!(!state(), "沒給碼卻打開了按鈕");
-    let guard = forking();
     let w = open_writer(&s.dir);
     w.handle().web_open().unwrap();
     assert!(w.handle().add_key("c".repeat(64)).unwrap());
     drop(w);
-    drop(guard);
     let (code, said) = s.web("off", &[]);
     assert_eq!(code, 0, "{said}");
     assert!(said.contains("配過的 1 個瀏覽器一起失效"), "{said}");
