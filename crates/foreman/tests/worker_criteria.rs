@@ -374,6 +374,7 @@ fn quote_and_file_list_fixes_share_one_round() {
             Outcome::Failed { reason } => ("failed", reason.clone()),
             Outcome::Broken { reason } => ("broken", reason.clone()),
             Outcome::QuotaHit => ("quota_hit", String::new()),
+            Outcome::Asking => ("asking", String::new()),
         };
         assert_eq!(kind, want, "{name}：{reason}");
         assert!(reason.contains(words), "{name}：{reason}");

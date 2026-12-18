@@ -24,12 +24,12 @@
 mod store_common;
 
 use foreman::store::read::Reader;
-use foreman::store::said::{CheckSaid, Gave, Image, Said};
+use foreman::store::said::{CheckSaid, Gave, Image, Said, SaidOption, SaidQuestion};
 use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
 use foreman::store::writer::Writer;
 use foreman::store::{
-    Act, Actor, By, DropTrial, Ledger, LedgerAct, Move, NewChild, NewJob, OpenChildren, Opened,
-    Opening, ProcId, Publish, Shelf, StoreError, Words,
+    Act, Actor, Answer, AnswerHow, By, DropTrial, Ledger, LedgerAct, Move, NewChild, NewJob,
+    OpenChildren, Opened, Opening, ProcId, Publish, QuestionWrite, Shelf, StoreError, Words,
 };
 use foreman_core::decide::{Effect, Event, Status};
 use foreman_core::snapshot::fingerprint;
@@ -198,7 +198,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (15, BUILT),
     (16, BUILT),
     (17, BUILT_V17),
-    (18, BUILT_V17),
+    (18, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -262,6 +262,25 @@ const BUILT_V17: &[Place] = &[
     (12, "this_week", true), // 第 4 件開的子工作
     (13, "this_week", true), // 第 4 件開的子工作
     (14, "this_week", true), // 檢查停下
+];
+
+/// 第 18 版的樣本後來（題目表有程式寫之後）多一件：AI 問了題、停著等你的。
+const BUILT_V18: &[Place] = &[
+    (1, "undecided", false), // 等開始
+    (2, "this_week", true),  // 在跑
+    (3, "this_week", true),  // 等你
+    (4, "this_week", true),  // 等子工作
+    (5, "this_week", true),  // 做完
+    (6, "dropped", false),   // 取消
+    (7, "later", false),     // 被停掉
+    (8, "later", false),     // 存著的該走下一格
+    (9, "paused", false),    // 暫停的等開始
+    (10, "dropped", false),  // 還沒決定時放棄
+    (11, "dropped", false),  // 併進做完的那件
+    (12, "this_week", true), // 第 4 件開的子工作
+    (13, "this_week", true), // 第 4 件開的子工作
+    (14, "this_week", true), // 檢查停下
+    (15, "this_week", true), // 問了題、等你答
 ];
 
 /// 一件子工作的（編號, 父工作, 父工作第幾格, 哪一次執行開的, 清單第幾件）。
@@ -934,10 +953,6 @@ const FILL_UNWRITTEN: &str = "
 UPDATE jobs SET version = version + 1, purpose = '待辦清單能帶走', about = '加一個匯出指令',
   risk_why = '只加一個指令、不動既有的', know = 'none', depth = 'deep' WHERE id = 1;
 INSERT INTO projects VALUES ('p', '/work/p', 'https://github.com/o/p', 'main', 'scripts/check.sh', 1);
-INSERT INTO questions (job_id, run, question, default_answer, undoable, due_at, asked_at, answer, answered_at,
-  answered_by, options, context, rediscuss_at, answered_as) VALUES (2, 1, '匯出成哪種格式？', 'csv', 1, 9, 2,
-  'json', 4, 'web', '[{\"key\":\"csv\",\"text\":\"CSV\",\"outcome\":\"Excel 打得開\",\"recommended\":true},
-  {\"key\":\"json\",\"text\":\"JSON\",\"outcome\":\"程式好讀\",\"recommended\":false}]', '兩種都做得到', 3, 'chosen');
 INSERT INTO grants VALUES (2, 'merge', 1, 'abc123', 'web', 2);
 INSERT INTO snoozes VALUES (3, 9, 0, 2);
 INSERT INTO seen VALUES (3, 2);
@@ -947,7 +962,7 @@ INSERT INTO account_usage VALUES ('a@example.com', 'five_hour', 23, 9);
 INSERT INTO alerts (kind, subject, raw, since, cleared_at) VALUES ('account', 'a@example.com', 'rejected', 2, 9);
 INSERT INTO reports (job_id, title, gist, body, at, seen_at) VALUES (5, '改版做完', '換了 2 件', '全文', 3, 4);
 INSERT INTO chat (job_id, who, text, at, run, delivered_at) VALUES (2, 'you', '先做匯出', 2, 1, 3);
-INSERT INTO held (job_id, slot, press, at, due_at, ended, ended_at) VALUES (2, 'question:1', '{\"button\":\"B12\"}', 3, 10003, 'sent', 10003);
+INSERT INTO held (job_id, slot, press, at, due_at, ended, ended_at) VALUES (15, 'question:1', '{\"button\":\"B12\"}', 3, 10003, 'sent', 10003);
 INSERT INTO web_state VALUES (1, 1, 2, 3);
 INSERT INTO pair_keys VALUES (printf('%064d', 3), 2, 9);
 INSERT INTO press_days VALUES ('2026-12-09', 20, 1);
@@ -999,6 +1014,7 @@ fn build_sample(db: &Path) -> String {
                 h: 800,
             }],
             mockup_n: None,
+            questions: Vec::new(),
         });
         h.apply(Act {
             said: Some(said),
@@ -1103,6 +1119,53 @@ fn build_sample(db: &Path) -> String {
         })
         .unwrap();
 
+        // 第 15 件：AI 問了兩題（題目表有程式寫之後改走程式）：第一題人選了，第二題按了〔再討論〕、還在等。
+        let job = open(started_walk_job("問了題", true));
+        let option = |key: &str, text: &str, outcome: &str, recommended| SaidOption {
+            key: key.to_string(),
+            text: text.to_string(),
+            outcome: outcome.to_string(),
+            recommended,
+        };
+        let ask = |text: &str, context: Option<&str>, undoable| SaidQuestion {
+            text: text.to_string(),
+            context: context.map(str::to_string),
+            options: vec![
+                option("csv", "CSV", "Excel 打得開", true),
+                option("json", "JSON", "程式好讀", false),
+            ],
+            default: "csv".to_string(),
+            due_hours: 24,
+            undoable,
+        };
+        let asked = Said::Gave(Gave {
+            lines: vec![("asks".to_string(), serde_json::json!("匯出前要問兩件事"))],
+            questions: vec![
+                ask("匯出成哪種格式？", Some("兩種都做得到"), true),
+                ask("已完成的要不要一起匯出？", None, false),
+            ],
+            ..Gave::default()
+        });
+        h.apply(Act {
+            said: Some(asked),
+            ..Act::new(job, Event::Asked { run: 1, count: 2 }, p)
+        })
+        .unwrap();
+        h.question(QuestionWrite::Answer(Answer {
+            job,
+            question: 1,
+            key: "json".to_string(),
+            how: AnswerHow::Chosen(By::Web),
+            text: Some("匯出成哪種格式？".to_string()),
+        }))
+        .unwrap();
+        h.question(QuestionWrite::Rediscuss {
+            job,
+            question: 2,
+            on: true,
+        })
+        .unwrap();
+
         // 最後才發布：發布之後同名的表開工作要等於登記的版本，上面「取消」那件用的是另一份提示詞。
         let publish = |prompt: &str, trial: bool, why: &str, by: By| {
             h.publish_table(
@@ -1170,6 +1233,7 @@ fn build_sample(db: &Path) -> String {
                 reason: String::new(),
             },
         },
+        Status::Running { step: 0, run: 1 },
     ]
     .map(|s| {
         serde_json::to_value(s).unwrap()["kind"]

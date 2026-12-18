@@ -133,6 +133,8 @@ pub fn order(prompt: &str, argv: Vec<String>) -> Order {
         avoid: Vec::new(),
         staging: None,
         quota_pause: false,
+        answers: Vec::new(),
+        may_ask: false,
     }
 }
 

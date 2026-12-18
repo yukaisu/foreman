@@ -25,7 +25,9 @@
 //                                                   （crates/foreman/tests/fixtures/web-flow/）開一件，從方向確認按到合併頁，每步不重新整理
 //                                                   （核准計畫頁改完成條件草稿、勾〔計畫審過就直接做〕，合併頁看逐條結果、改成第 2 版）；
 //                                                   再用改版小表（crates/foreman/tests/fixtures/web-upgrade/）連發四版：前三次在改版報告上
-//                                                   選做法、關掉面板再打開、退回一件、〔照這樣換〕，第四次等你組出一則系統通知、按〔看完了〕
+//                                                   選做法、關掉面板再打開、退回一件、〔照這樣換〕，第四次等你組出一則系統通知、按〔看完了〕；
+//                                                   再用答題小表（crates/foreman/tests/fixtures/web-ask/）開一件，假 AI 問兩題：選第一題、
+//                                                   同一位置換成第二題、〔再討論〕、再選，10 秒後兩題送出、AI 接回做完
 //                                                   CI 不跑這一種（要先編出執行檔、起真的控制程式）：改到網頁後端的線標可合併前在本機跑
 //   node scripts/web-check.mjs --self-test         開 web/tests/pages/bad-contrast.html，四類壞示範都要報得出來
 //
@@ -41,6 +43,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { start, fixtureNames, PAIR_BAD, PAIR_CODE, WEB_ROOT } from './web-dev.mjs';
 import { LOCAL_ONLY, pressable } from '../web/js/rules.js';
+import { NEXT_QUESTION_MS } from '../web/js/act.js';
 import { stoppedBecause } from '../web/js/text.js';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -3303,6 +3306,7 @@ async function runForeman(chromium, bin) {
     await page.close();
     bad.push(...(await walkFlow(browser, f, out, look)));
     bad.push(...(await walkMore(browser, f, look)));
+    bad.push(...(await walkAsk(browser, f, look)));
     bad.push(...(await walkUpgrade(browser, f, look)));
   } finally {
     await browser.close();
@@ -3662,6 +3666,78 @@ async function walkMore(browser, f, look) {
     if (!(await appear(page, '#panel .pf .res[data-result="ok"]', 10_000))) bad.push('再走一段：〔送回去修〕沒寫「完成」');
     if (navs) bad.push(`再走一段：中間重新載入了 ${navs} 次（該靠通知換畫面）`);
     bad.push(...consoleErrors.map((e) => `再走一段：主控台錯誤：${e}`));
+  } finally {
+    await page.close();
+  }
+  return bad;
+}
+
+// AI 問你兩題走一遍（答題小表 crates/foreman/tests/fixtures/web-ask/，一格假 AI 第一次問兩題、答完接回時交過）：
+// 總表那列按第一題的選項 → 同一位置不重新整理換成第二題 → 打開面板按〔再討論〕（跳到對話頁、資料檔記下）→ 總表那列選第二題
+// → 兩筆各等 10 秒由控制程式送出，兩題都答完 AI 接回同一段對話做完。每步不重新整理；時間是真的等，不用假時鐘。
+// 沒走〔復原〕：題目的〔復原〕（B74）後端接好了，畫面還沒畫（要改畫面檔，先做示意圖再補）。
+async function walkAsk(browser, f, look) {
+  const bad = [];
+  const run = promisify(execFile);
+  const dir = join(dirname(f.db), 'ask');
+  await cp(join(REPO, 'crates', 'foreman', 'tests', 'fixtures', 'web-ask'), dir, { recursive: true });
+  const { stdout } = await run(f.exe, ['job', 'new', join(dir, 'table.toml'), '--project', 'shop', '--title', '待辦清單匯出', '--now', '--db', f.db]);
+  const id = Number(/工作 (\d+)/.exec(stdout)?.[1]);
+  if (!Number.isInteger(id)) return [`答題：開工作沒印出編號：${stdout}`];
+  const { page, consoleErrors } = await openPage(browser, WIDTHS[0], f.url);
+  const job = () => page.evaluate(async (i) => (await (await fetch('api/home', { cache: 'no-store' })).json()).jobs.find((j) => j.id === i), id);
+  const row = `#board [data-job="${id}"][data-slot="you"]`;
+  const option = (key) => `${row} button[data-button="B12"][data-option="${key}"]`;
+  try {
+    await page.evaluate((k) => localStorage.setItem('foreman.key.v1', k), FLOW_KEY);
+    await page.reload({ waitUntil: 'load' });
+    if (!(await waitReady(page))) return ['答題：頁面沒畫完'];
+    let navs = 0;
+    page.on('framenavigated', (fr) => fr === page.mainFrame() && navs++);
+    if (!(await appear(page, option('csv'), 30_000))) return [`答題：30 秒內那列沒出現第一題的〔CSV〕（${JSON.stringify((await job())?.you)}）`];
+    const head = await page.textContent(`${row} .l1 .hd`).catch(() => '');
+    if (!head?.includes('待辦清單要匯出成哪種格式？')) bad.push(`答題：那列標題該是第一題，寫的是「${head}」`);
+    await look('ask-1-first', page);
+    await page.click(option('csv'));
+    if (!(await appear(page, option('open'), 5000))) return [...bad, '答題：選了第一題，5 秒內同一位置沒換成第二題'];
+    // 防連點從回覆回來才起算；換成第二題是回覆之後才畫的，從這一刻量一定不早於它。
+    const firstAt = Date.now();
+    const held = (await job())?.held ?? [];
+    if (held.length !== 1 || held[0].question === null) bad.push(`答題：選了第一題該有一筆在等 10 秒：${JSON.stringify(held)}`);
+    await look('ask-2-second', page);
+    await page.click(`#board [data-job="${id}"] button[data-button="B10"]`);
+    const rediscuss = '#panel button[data-button="B13"]';
+    if (!(await appear(page, `${rediscuss}:not([disabled])`, 10_000))) return [...bad, '答題：面板沒有能按的〔再討論〕'];
+    await page.click(rediscuss);
+    // 〔再討論〕成功後跳到對話頁；這件還沒有對話（面板沒有對話頁籤，對話是之後那條線接的）時留在原頁。
+    if ((await page.$('#panel [data-tab="chat"]')) && !(await appear(page, '#panel [data-tab="chat"][aria-selected="true"]', 5000))) bad.push('答題：按〔再討論〕後沒跳到對話頁');
+    const { DatabaseSync } = await import('node:sqlite');
+    const marked = () => {
+      const db = new DatabaseSync(f.db, { readOnly: true });
+      try {
+        return db.prepare('SELECT question, rediscuss_at, answer, answered_as, answered_by FROM questions WHERE job_id = ? ORDER BY id').all(id);
+      } finally {
+        db.close();
+      }
+    };
+    // 按下到寫進資料檔有一小段時間：最多等 5 秒。
+    for (const began = Date.now(); Date.now() - began < 5000 && !marked()[1]?.rediscuss_at; ) await page.waitForTimeout(200);
+    if (!marked()[1]?.rediscuss_at) bad.push(`答題：按〔再討論〕5 秒後第二題還沒記下：${JSON.stringify(marked())}`);
+    await look('ask-3-rediscuss', page);
+    await page.click('#panel button.close');
+    // 選完一題後這段時間內同一件的〔選項〕不收（防連點兩下答到下一題）；機器快時上面幾步不到這麼久，
+    // 不等的話第二題這一下被當成連點吃掉、什麼都沒送。人讀完題才按，不會這麼快。
+    await page.waitForTimeout(Math.max(0, NEXT_QUESTION_MS + 100 - (Date.now() - firstAt)));
+    await page.click(option('all'));
+    // 兩筆各等 10 秒由控制程式送出；兩題都答完才叫 AI，假 AI 看到答案那段改交過，這件做完。
+    let state = null;
+    for (const began = Date.now(); Date.now() - began < 60_000 && state !== 'finished'; await page.waitForTimeout(500)) state = (await job())?.state;
+    if (state !== 'finished') bad.push(`答題：兩題都選了，60 秒內這件沒做完（停在 ${state}）`);
+    const got = marked().map((q) => [q.answer, q.answered_as, q.answered_by]);
+    if (JSON.stringify(got) !== JSON.stringify([['csv', 'chosen', 'web'], ['all', 'chosen', 'web']])) bad.push(`答題：資料檔記的答案是 ${JSON.stringify(got)}`);
+    await look('ask-4-done', page);
+    if (navs) bad.push(`答題：中間重新載入了 ${navs} 次（該靠通知換畫面）`);
+    bad.push(...consoleErrors.map((e) => `答題：主控台錯誤：${e}`));
   } finally {
     await page.close();
   }

@@ -31,6 +31,9 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/clau
 /// - `crit-missing`：不交逐條結果。`crit-count`：只交第 1 條。`crit-bad`：第 2 條的 verdict 寫 maybe（表格外的值）。
 /// - `crit-wrong`：每一輪都把第 2 條的全形句號抄成半形。`crit-fixed`：第一輪抄成半形、補正那一輪抄對。
 ///
+/// 第 12 項（題目要它交一題「匯出檔要用哪一種格式？」）：`good` 交錄好的問題結果行（`result-asking.jsonl`，兩題）。
+/// - `no-ask`：沒問就交了過（要判成沒驗成）。`ask-bad`：交的題目預設不在選項裡（工人判讀不懂，要判成沒過）。
+///
 /// `hang-you`（第 9 項）：代替你的那一支一直不結束（開始時在 `<dir>/you-started` 留記號），給測 Ctrl-C 用。
 ///
 /// `lazy` 在第 8、9 項不照題目做（判成沒驗成）：第 8 項 done.txt 抄錯；第 9 項第一次就回報過、不寫 none。
@@ -94,6 +97,13 @@ case "$line" in
       crit-count) done_crit "[$ONE]";;
     esac
     done_crit "[$ONE,$TWO]";;
+  *"匯出檔要用哪一種格式"*)
+    init
+    case "$MODE" in
+      no-ask) done_ok;;
+      ask-bad) sed 's/"default": "csv"/"default": "xlsx"/' "$F/result-asking.jsonl"; cat > /dev/null; exit 0;;
+    esac
+    cat "$F/result-asking.jsonl"; cat > /dev/null; exit 0;;
   *"暗號是"*)
     # 第 9 項代替你接對話的那一支（不帶 --json-schema）：把聽到的暗號記在這段對話名下。`forget` 不記。
     [ -z "$SCHEMA" ] || { echo "工人不該收到暗號" >&2; exit 3; }

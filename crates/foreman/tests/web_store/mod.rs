@@ -1082,6 +1082,38 @@ impl World {
         );
         self.pr(id, 64, "checking", 560);
 
+        // 選一個：第一題按了〔選項〕、還在等 10 秒（能按〔復原〕），第二題還能選。
+        self.at(560);
+        let id = self.open("choose_held", "匯出的檔名加上日期", FLOW, true);
+        self.lend(id);
+        let run = self.run(id);
+        let pick = json!([
+            {"key": "front", "text": "放檔名前面", "outcome": "照日期排得整齊", "recommended": true},
+            {"key": "back", "text": "放檔名後面", "outcome": null, "recommended": false},
+        ]);
+        self.question(id, run, "日期放哪？", pick, Some(NOW + 20 * 3_600_000));
+        let pick = json!([
+            {"key": "dash", "text": "2026-12-18", "outcome": null, "recommended": true},
+            {"key": "plain", "text": "20261218", "outcome": null, "recommended": false},
+        ]);
+        self.question(id, run, "日期怎麼寫？", pick, Some(NOW + 20 * 3_600_000));
+        let first: i64 = self
+            .sql
+            .query_row(
+                "SELECT min(id) FROM questions WHERE job_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let version = readable(self.reader.job(id).unwrap().unwrap()).row.version;
+        let press = json!({"format": 4, "button": "B12", "action": "question_answer", "job": id, "version": version,
+            "check": {"question": first, "text": "日期放哪？"}, "input": {"key": "front"}});
+        self.put(
+            "held",
+            json!({"job_id": id, "slot": format!("question:{first}"), "press": press.to_string(),
+            "at": NOW - 4_000, "due_at": NOW + 6_000}),
+        );
+
         self.at(550);
         self.open_with(
             "no_reject_to",

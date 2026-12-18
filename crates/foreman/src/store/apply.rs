@@ -52,10 +52,11 @@ pub(super) mod grant;
 use super::risk::{self, RiskSet};
 use super::said::{Said, checks_words_of};
 use super::{
-    ALERT_HELD_REFUSED, Act, Actor, Applied, BLANK, Brief, By, Changed, Check, CheckResult, Edit,
-    EditAct, EffectId, Grasp, HeldDone, HeldWrite, ITEM_OUTCOMES, JobId, KeepAct, Millis, Move,
-    MoveAct, NewJob, Opening, PickAct, RiskAct, SWITCH_HOWS, StoreError, SwitchAct, SwitchBack,
-    SwitchHow, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeWrite, Words,
+    ALERT_HELD_REFUSED, Act, Actor, Answer, AnswerHow, Applied, BLANK, Brief, By, Changed, Check,
+    CheckResult, Edit, EditAct, EffectId, FireAct, Grasp, HeldDone, HeldWrite, ITEM_OUTCOMES,
+    JobId, KeepAct, Millis, Move, MoveAct, NewJob, Opening, PickAct, QuestionDone, QuestionWrite,
+    RECHOOSE_MS, RiskAct, SWITCH_HOWS, StoreError, SwitchAct, SwitchBack, SwitchHow, UPGRADE_TABLE,
+    UndoAct, UpgradeDone, UpgradeWrite, Words,
 };
 use foreman_core::criteria::Report;
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
@@ -175,8 +176,34 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
                 detail: "完成條件只准人改，程式送的不收".to_string(),
             }))
         }
-        // 工人不見了、撞額度只收巡查（程式）送的。
-        Event::Lost { .. } | Event::QuotaHit { .. } if act.actor != Actor::Program => {
+        // 工人不見了、撞額度、問了題只收巡查（程式）送的。
+        Event::Lost { .. } | Event::QuotaHit { .. } | Event::Asked { .. }
+            if act.actor != Actor::Program =>
+        {
+            Err(StoreError::Refused(Refusal::NotNow))
+        }
+        // 題答完只由寫答案那筆交易自己送（`answer`），一般入口一律不收：不然沒答題就能叫起 AI。
+        // 拿掉這句 tests/store_questions.rs「從一般入口送答完被拒」會紅。
+        Event::Answered { .. } => Err(StoreError::Refused(Refusal::NotNow)),
+        // 問了題要帶題目、件數對得上：沒題目的話那一格停著等、卻沒有題可答，永遠卡住。
+        Event::Asked { count, .. } if !asks_match(act, count) => {
+            Err(StoreError::Refused(Refusal::NotNow))
+        }
+        // 結果類的事指到已經收尾的那次執行，而工作還停在同一個編號（問了題那次已經收成 asked，工作照樣在跑）：不收。
+        // 工作已經放棄、做完或換了編號的不在這裡擋，照 `decide` 回「已結束」「編號對不上」（tests/store_drop.rs 守）。
+        // 跟寫入同一筆交易判；拿掉 tests/store_questions.rs「asked 之後同編號送過被拒」會紅，
+        // 放寬成不看在跑（例如等子工作也擋）`an_ended_run_is_only_refused_while_the_job_still_runs_it` 會紅。
+        Event::Passed { run, .. }
+        | Event::Failed { run, .. }
+        | Event::Broken { run, .. }
+        | Event::Conflicted { run, .. }
+        | Event::Lost { run }
+        | Event::QuotaHit { run }
+        | Event::Asked { run, .. }
+            if parse_state(&row)
+                .is_ok_and(|j| matches!(j.status, Status::Running { run: r, .. } if r == run))
+                && run_ended(tx, act.job, run)? =>
+        {
             Err(StoreError::Refused(Refusal::NotNow))
         }
         // 改完成條件不動狀態：停在關卡上「從什麼時候開始等你」照留，不因為改了一次條件就重算。
@@ -288,6 +315,26 @@ fn change_of(row: &Loaded, (d, close): (Decision, Option<Close>)) -> Change {
         waiting_since: None,
         grasp: None,
     }
+}
+
+/// 問了題那件事帶的題目跟件數對得上（至少一題）。拿掉比件數 tests/store_questions.rs 的 `only_the_answer_write_may_send_answered_and_only_program_may_send_asked` 會紅。
+fn asks_match(act: &Act, count: u32) -> bool {
+    match &act.said {
+        Some(Said::Gave(g)) => !g.questions.is_empty() && g.questions.len() == count as usize,
+        _ => false,
+    }
+}
+
+/// 那次執行的列在、而且已經收尾了。列不在照舊放過：升級補列之前的舊工作、手改過的資料檔（檔頭「收尾改到 0 列不算錯」）。
+fn run_ended(tx: &Transaction, job: JobId, run: u64) -> Result<bool, StoreError> {
+    let ended: Option<Option<Millis>> = tx
+        .query_row(
+            "SELECT ended_at FROM runs WHERE job_id = ?1 AND run = ?2",
+            params![job, sql_int(run)?],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(matches!(ended, Some(Some(_))))
 }
 
 /// 這件工作開始前要等的各自怎樣、最早時間，交給 `start::gate`。只讀。
@@ -700,8 +747,12 @@ fn closing(old: &Status, event: &Event, d: &Decision) -> Result<Option<Close>, S
         Event::Lost { .. } => close("lost", None, None),
         // 撞額度：不算失敗、不算不見（`015_stage_four.sql` 的 `limited`）。
         Event::QuotaHit { .. } => close("limited", None, None),
+        // 問了題：那次執行結束，工作還在那一格等你（`015_stage_four.sql` 的 `asked`）。
+        Event::Asked { .. } => close("asked", None, None),
         Event::Halt => close("halted", None, None),
-        Event::Start
+        // 題答完：問題那次早在交題目時就收尾成 asked 了，這裡沒有要收的。
+        Event::Answered { .. }
+        | Event::Start
         | Event::Next
         | Event::Approve { .. }
         | Event::Reject { .. }
@@ -1109,6 +1160,12 @@ fn write_said(
     if let Said::Checks(c) = said {
         return write_checks(tx, now, job, run, c);
     }
+    if result == "asked" {
+        return match said {
+            Said::Gave(gave) => write_asked(tx, now, job, run, gave),
+            Said::Words { .. } | Said::Checks(_) => Ok(()),
+        };
+    }
     if !matches!(result, "passed" | "failed") {
         return Ok(());
     }
@@ -1181,6 +1238,254 @@ fn write_said(
         )?;
     }
     Ok(())
+}
+
+/// AI 最短、最長給你多久回（小時）。AI 寫的期限夾在這中間（交回指揮線的第 1 題照甲先做）。
+pub const DUE_MIN_HOURS: u32 = 12;
+pub const DUE_MAX_HOURS: u32 = 168;
+
+/// 收尾成 `asked` 的那次執行交的：題目各寫一列，短句只寫「在問什麼」「做了什麼」兩句。
+/// 文字、示意圖不寫（AI 還沒交完）；刪掉的測試不寫（答完那次再交會列兩次，`read.rs` 逐次執行撈它）。
+/// 兩句不標「還沒查黑話」：查詞那格在這一格後面，等你答題的期間走不到它，標了你就看不到它在問什麼。
+fn write_asked(
+    tx: &Transaction,
+    now: Millis,
+    job: JobId,
+    run: u64,
+    gave: &super::said::Gave,
+) -> Result<(), StoreError> {
+    let run = sql_int(run)?;
+    for (name, value) in gave.lines.iter().filter(|(n, _)| n == "asks" || n == "did") {
+        tx.execute(
+            "INSERT INTO lines (job_id, run, name, value, at, words) VALUES (?1, ?2, ?3, ?4, ?5, NULL)",
+            params![job, run, name, value.to_string(), now],
+        )?;
+    }
+    for q in &gave.questions {
+        let hours = q.due_hours.clamp(DUE_MIN_HOURS, DUE_MAX_HOURS);
+        let due_at = now.saturating_add(i64::from(hours) * 3_600_000);
+        let options = serde_json::to_string(&q.options).map_err(json_error)?;
+        tx.execute(
+            "INSERT INTO questions (job_id, run, question, default_answer, undoable, due_at, asked_at, options, context) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![job, run, q.text, q.default, q.undoable, due_at, now, options, q.context],
+        )?;
+    }
+    Ok(())
+}
+
+/// 資料檔裡的一題（寫答案前讀的那幾欄）。
+struct QuestionAt {
+    job: JobId,
+    run: u64,
+    text: String,
+    options: String,
+    default: String,
+    undoable: bool,
+    due_at: Option<Millis>,
+    answered: bool,
+    rediscuss: bool,
+}
+
+fn question_at(tx: &Transaction, id: i64) -> Result<Option<QuestionAt>, StoreError> {
+    let row = tx
+        .query_row(
+            "SELECT job_id, run, question, coalesce(options, '[]'), default_answer, undoable, due_at, \
+             answer IS NOT NULL, rediscuss_at IS NOT NULL FROM questions WHERE id = ?1",
+            [id],
+            |r| {
+                Ok(QuestionAt {
+                    job: r.get(0)?,
+                    run: u64::try_from(r.get::<_, i64>(1)?).unwrap_or(0),
+                    text: r.get(2)?,
+                    options: r.get(3)?,
+                    default: r.get(4)?,
+                    undoable: r.get(5)?,
+                    due_at: r.get(6)?,
+                    answered: r.get(7)?,
+                    rediscuss: r.get(8)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(row)
+}
+
+/// 題目是這件工作現在這次執行問的、還沒答：工作在跑、編號一樣（移出本週、放棄後編號就對不上，舊題作廢）。
+fn open_now(tx: &Transaction, job: JobId, id: i64) -> Result<(QuestionAt, Loaded), StoreError> {
+    let not_now = || StoreError::Refused(Refusal::NotNow);
+    let q = question_at(tx, id)?
+        .filter(|q| q.job == job)
+        .ok_or_else(not_now)?;
+    let row = load(tx, job)?;
+    let state = parse_state(&row)?;
+    match state.status {
+        Status::Running { run, .. } if run == q.run && !q.answered => Ok((q, row)),
+        _ => Err(not_now()),
+    }
+}
+
+/// 答一題。網頁〔選項〕到時送出、巡查到期照預設、測試直接答都走這裡；先驗後寫在同一筆交易。
+/// 驗：還沒答、是這件現在這次執行問的、`key` 在選項裡、（人按的）題目原文沒變。
+/// 寫：答案、怎麼答的、誰、何時；版本號加一、歷史一筆 `QuestionAnswered`。這次執行的題全答完，
+/// 同一筆送 `Event::Answered`（同一格換編號、叫 AI 接著做）——「全答完才叫 AI」只在這裡判，
+/// 從哪個入口答都一樣（拿掉判斷 tests/store_questions.rs「答一題不叫 AI」會紅）。
+fn answer(tx: &Transaction, now: Millis, a: &Answer) -> Result<Applied, StoreError> {
+    let not_now = || StoreError::Refused(Refusal::NotNow);
+    let (q, row) = open_now(tx, a.job, a.question)?;
+    if a.text.as_ref().is_some_and(|t| *t != q.text) {
+        return Err(not_now());
+    }
+    let options: Vec<super::said::SaidOption> =
+        serde_json::from_str(&q.options).map_err(json_error)?;
+    let picked = options
+        .iter()
+        .find(|o| o.key == a.key)
+        .map(|o| o.text.clone())
+        .ok_or_else(not_now)?;
+    let by = a.how.by();
+    let changed = tx.execute(
+        "UPDATE questions SET answer = ?2, answered_as = ?3, answered_by = ?4, answered_at = ?5 \
+         WHERE id = ?1 AND answer IS NULL",
+        params![a.question, a.key, a.how.as_str(), by.as_str(), now],
+    )?;
+    if changed != 1 {
+        return Err(not_now());
+    }
+    // 只數這次執行的題：上一次執行沒答的（移出本週前問的）不算，不然永遠剩一題、AI 叫不起來
+    // （拿掉 `run = ?2` tests/store_questions.rs 的 `a_new_run_only_waits_for_its_own_questions` 會紅）。
+    let left: i64 = tx.query_row(
+        "SELECT count(*) FROM questions WHERE job_id = ?1 AND run = ?2 AND answer IS NULL",
+        params![a.job, sql_int(q.run)?],
+        |r| r.get(0),
+    )?;
+    let note = Note::QuestionAnswered {
+        question: a.question,
+        text: q.text,
+        key: a.key.clone(),
+        picked,
+        how: a.how.as_str().to_string(),
+    };
+    // 不比版本號（帶現在的）：連答兩題時第一題送出就讓版本號加一；題目有沒有變上面已經比過原文。
+    let actor = match by {
+        By::Web => Actor::Web { seen: row.version },
+        By::Cli => Actor::Cli { seen: row.version },
+        By::Program => Actor::Program,
+    };
+    let computed = if left == 0 {
+        walk(tx, &row, &Event::Answered { run: q.run }).map(|w| {
+            let mut c = change_of(&row, w);
+            c.notes.insert(0, note);
+            c
+        })
+    } else {
+        Ok(Change {
+            state: None,
+            place: row.place,
+            place_since: row.place_since,
+            started: row.started,
+            dropped_reason: None,
+            merged_into: None,
+            title: None,
+            stream: None,
+            notes: vec![note],
+            effects: Vec::new(),
+            close: None,
+            fingerprint: None,
+            waiting_since: None,
+            grasp: None,
+        })
+    };
+    checked(tx, now, a.job, actor, &row, computed)
+}
+
+/// 這題有沒有還在等 10 秒的〔選項〕，或剛被〔復原〕、送不出去（給人改選的那 1 分鐘內）。
+fn held_on(tx: &Transaction, question: i64, now: Millis) -> Result<bool, StoreError> {
+    let n: i64 = tx.query_row(
+        "SELECT count(*) FROM held WHERE slot = ?1 AND (ended IS NULL \
+         OR (ended IN ('undone', 'refused') AND ended_at > ?2))",
+        params![
+            format!("question:{question}"),
+            now.saturating_sub(RECHOOSE_MS)
+        ],
+        |r| r.get(0),
+    )?;
+    Ok(n > 0)
+}
+
+/// AI 問的題的寫入：開交易 → 驗 → 寫 → 提交。
+pub(super) fn question(
+    conn: &mut Connection,
+    now: Millis,
+    w: &QuestionWrite,
+) -> Result<QuestionDone, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let done = match w {
+        QuestionWrite::Answer(a) => QuestionDone::Answered(Box::new(answer(&tx, now, a)?)),
+        QuestionWrite::Rediscuss { job, question, on } => {
+            let (_, row) = open_now(&tx, *job, *question)?;
+            // 還在等 10 秒送出的題：那個選擇幾秒內就會送出，這時再討論沒有意義，回畫面過期。
+            let waiting: i64 = tx.query_row(
+                "SELECT count(*) FROM held WHERE slot = ?1 AND ended IS NULL",
+                [format!("question:{question}")],
+                |r| r.get(0),
+            )?;
+            if waiting > 0 {
+                return Err(StoreError::Stale {
+                    job: *job,
+                    current: row.version,
+                    seen: row.version,
+                });
+            }
+            let at = on.then_some(now);
+            tx.execute(
+                "UPDATE questions SET rediscuss_at = ?2 WHERE id = ?1",
+                params![question, at],
+            )?;
+            QuestionDone::Kept {
+                version: row.version,
+            }
+        }
+        QuestionWrite::Due { job, question, now } => {
+            let now = *now;
+            let Ok((q, row)) = open_now(&tx, *job, *question) else {
+                return Ok(QuestionDone::Nothing);
+            };
+            let due = q.due_at.is_some_and(|at| at <= now) && !q.rediscuss;
+            if !due {
+                QuestionDone::Nothing
+            } else if q.undoable {
+                if held_on(&tx, *question, now)? {
+                    QuestionDone::Nothing
+                } else {
+                    let a = Answer {
+                        job: *job,
+                        question: *question,
+                        key: q.default.clone(),
+                        how: AnswerHow::Default,
+                        text: None,
+                    };
+                    QuestionDone::Answered(Box::new(answer(&tx, now, &a)?))
+                }
+            } else {
+                // 退不掉的到期：晚點提醒是在期限之前按的就清掉（卡回到等你清單），只清一次——
+                // 之後再按，按的時間在期限之後，不會再被清（交回指揮線的第 3 題照甲先做）。
+                let cleared = tx.execute(
+                    "DELETE FROM snoozes WHERE job_id = ?1 AND pressed_at < ?2",
+                    params![job, q.due_at],
+                )?;
+                if cleared == 1 {
+                    QuestionDone::Kept {
+                        version: row.version,
+                    }
+                } else {
+                    QuestionDone::Nothing
+                }
+            }
+        }
+    };
+    tx.commit()?;
+    Ok(done)
 }
 
 /// 查詞的結論：每次執行交的文字與短句各自改，不用查的（空的）不動。
@@ -2672,11 +2977,17 @@ pub(super) fn held(
                 version: row.version,
             }
         }
-        HeldWrite::Undo { job, slot, now } => {
+        HeldWrite::Undo {
+            job,
+            slot,
+            now,
+            held,
+        } => {
             let undone = tx.execute(
                 "UPDATE held SET ended = 'undone', ended_at = ?3 \
-                 WHERE job_id = ?1 AND slot = ?2 AND ended IS NULL AND due_at > ?3",
-                params![job, slot, now],
+                 WHERE job_id = ?1 AND slot = ?2 AND ended IS NULL AND due_at > ?3 \
+                 AND (?4 IS NULL OR id = ?4)",
+                params![job, slot, now, held],
             )?;
             if undone != 1 {
                 return Err(StoreError::Refused(Refusal::NotNow));
@@ -2692,41 +3003,52 @@ pub(super) fn held(
             if !matches!(open, Some(None)) {
                 return Ok(HeldDone::Gone);
             }
-            let sent = load(&tx, act.job).and_then(|row| {
-                let computed = plan_move(&tx, now, &row, &act.mv).map(|c| Change {
-                    grasp: act.grasp.clone(),
-                    ..c
-                });
-                checked(&tx, now, act.job, act.actor, &row, computed)
-            });
+            let job = act.job();
+            // 被拒時這一段寫過的要整段退掉：答題那種是先寫答案、後算叫 AI，後面那步失敗
+            // （凍結表、狀態讀不回來）若照樣提交，答案留著卻沒有新的執行，工作就卡住。
+            // 退回這個 savepoint 後只記 refused 與提醒（拿掉 tests/store_questions.rs 的 `a_held_choice_that_cannot_resume_the_ai_leaves_no_answer` 會紅）。
+            tx.execute_batch("SAVEPOINT fire")?;
+            let sent = match act {
+                FireAct::Move(act) => load(&tx, act.job).and_then(|row| {
+                    let computed = plan_move(&tx, now, &row, &act.mv).map(|c| Change {
+                        grasp: act.grasp.clone(),
+                        ..c
+                    });
+                    checked(&tx, now, act.job, act.actor, &row, computed)
+                }),
+                // 答題那種被拒（`Refused`）的原因：這 10 秒內題目已經答了、換了，或那一格已經不在問；
+                // 其他錯（凍結表、狀態讀不回來）照錯誤原文寫進提醒。
+                FireAct::Answer(a) => answer(&tx, now, a),
+            };
             match sent {
                 Ok(applied) => {
+                    tx.execute_batch("RELEASE fire")?;
                     end_held(&tx, *held, "sent", now)?;
                     HeldDone::Sent(Box::new(applied))
                 }
                 Err(e @ (StoreError::Db(_) | StoreError::Io(_))) => return Err(e),
                 Err(e) => {
+                    tx.execute_batch("ROLLBACK TO fire; RELEASE fire")?;
                     end_held(&tx, *held, "refused", now)?;
-                    let why = match e {
-                        StoreError::Stale { .. } => {
+                    let why = match (e, act) {
+                        (StoreError::Refused(_) | StoreError::Stale { .. }, FireAct::Answer(_)) => {
+                            "這 10 秒內這題已經答了、換了，或那一格已經不在問，沒照你選的送出".to_string()
+                        }
+                        (StoreError::Stale { .. }, _) => {
                             "這 10 秒內這件被別的按鈕或 AI 動過，沒照舊的意思做".to_string()
                         }
-                        other => other.to_string(),
+                        (other, _) => other.to_string(),
                     };
                     // 寫是哪一件：兩筆同時被拒時，頁頂兩則分得出來，〔收起〕也不會一次收兩則。
                     let title: Option<String> = tx
-                        .query_row("SELECT title FROM jobs WHERE id = ?1", [act.job], |r| {
-                            r.get(0)
-                        })
+                        .query_row("SELECT title FROM jobs WHERE id = ?1", [job], |r| r.get(0))
                         .optional()?;
-                    let which = title.map_or(format!("工作 {}", act.job), |t| format!("「{t}」"));
+                    let which = title.map_or(format!("工作 {job}"), |t| format!("「{t}」"));
                     let raw = format!("{say}沒送出（{which}）：{why}");
                     let subject = format!("held:{held}");
                     super::writer::set_alert(&tx, ALERT_HELD_REFUSED, &subject, &raw, now)?;
                     let version = tx
-                        .query_row("SELECT version FROM jobs WHERE id = ?1", [act.job], |r| {
-                            r.get(0)
-                        })
+                        .query_row("SELECT version FROM jobs WHERE id = ?1", [job], |r| r.get(0))
                         .optional()?;
                     HeldDone::Refused { version, why }
                 }

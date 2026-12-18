@@ -34,8 +34,9 @@ use super::{
     ALERT_ACCOUNT, AccountWrite, Act, AlertWrite, Applied, Brief, By, Changed, DropTrial, Dropped,
     EditAct, EffectId, GrantAct, HeldDone, HeldWrite, JobId, KeepAct, Ledger, LedgerAct, MarkAct,
     Marked, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, PickAct, Project,
-    Publish, PublishOutcome, Published, RiskAct, StoreError, SwitchAct, SwitchBack, TableRefusal,
-    TidyWrite, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply,
+    Publish, PublishOutcome, Published, QuestionDone, QuestionWrite, RiskAct, StoreError,
+    SwitchAct, SwitchBack, TableRefusal, TidyWrite, UPGRADE_TABLE, UndoAct, UpgradeDone,
+    UpgradeOpening, UpgradeWrite, Words, apply,
 };
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
@@ -154,6 +155,11 @@ enum Request {
     Mark(Box<MarkAct>, SyncSender<Result<Marked, StoreError>>),
     /// 等 10 秒的選擇（`HeldWrite`，規則在 `apply.rs` 的 `held`）。
     Held(Box<HeldWrite>, SyncSender<Result<HeldDone, StoreError>>),
+    /// AI 問的題：答、再討論、到期（`QuestionWrite`，規則在 `apply.rs` 的 `question`）。
+    Question(
+        Box<QuestionWrite>,
+        SyncSender<Result<QuestionDone, StoreError>>,
+    ),
     /// 放棄的工作收尾做到哪（`TidyWrite`）。不動工作、不加版本號。
     /// 回改了 PR 狀態時那件工作的版本號（發通知用），沒改是 `None`。
     Tidy(Box<TidyWrite>, SyncSender<Result<Option<i64>, StoreError>>),
@@ -472,6 +478,11 @@ impl Handle {
         self.ask(|reply| Request::Held(Box::new(w), reply))
     }
 
+    /// AI 問的題：答一題、〔再討論〕、到期照預設或拿回晚點提醒的卡。
+    pub fn question(&self, w: QuestionWrite) -> Result<QuestionDone, StoreError> {
+        self.ask(|reply| Request::Question(Box::new(w), reply))
+    }
+
     /// 到現在為止（所有複本合計）等寫入回覆的次數與累計時間。
     pub fn spent(&self) -> (u64, Duration) {
         (
@@ -694,6 +705,18 @@ fn serve(
             Request::Held(w, reply) => {
                 let result = apply::held(&mut conn, clock(), &w);
                 out.answer(reply, result, |done| held_told(&w, done));
+            }
+            Request::Question(w, reply) => {
+                let result = apply::question(&mut conn, clock(), &w);
+                let job = match &*w {
+                    QuestionWrite::Answer(a) => a.job,
+                    QuestionWrite::Rediscuss { job, .. } | QuestionWrite::Due { job, .. } => *job,
+                };
+                out.answer(reply, result, |done| match done {
+                    QuestionDone::Answered(a) => vec![job_changed(job, a.version)],
+                    QuestionDone::Kept { version } => vec![job_changed(job, *version)],
+                    QuestionDone::Nothing => Vec::new(),
+                });
             }
             // 收尾那一列不在新首頁上；改了 PR 狀態的那筆照記帳發一則（版本號沒變），網頁的 PR 那行跟著換。
             Request::Tidy(w, reply) => {
@@ -984,6 +1007,11 @@ impl Request {
                 HeldWrite::Hold { .. } | HeldWrite::Undo { .. } => By::Web,
                 HeldWrite::Fire { .. } | HeldWrite::Sweep { .. } => By::Program,
             },
+            Request::Question(w, _) => match &**w {
+                QuestionWrite::Answer(a) => a.how.by(),
+                QuestionWrite::Rediscuss { .. } => By::Web,
+                QuestionWrite::Due { .. } => By::Program,
+            },
             Request::OpenChildren(..)
             | Request::Upgrade(..)
             | Request::MarkDone(..)
@@ -1030,6 +1058,7 @@ impl Request {
             | Request::Alert(..)
             | Request::Mark(..)
             | Request::Held(..)
+            | Request::Question(..)
             | Request::Tidy(..) => true,
             Request::Subscribe(..)
             | Request::Flush(..)
@@ -1299,7 +1328,7 @@ fn marked(act: &MarkAct, version: Marked) -> Vec<Changed> {
 fn held_told(w: &HeldWrite, done: &HeldDone) -> Vec<Changed> {
     let job = match w {
         HeldWrite::Hold { job, .. } | HeldWrite::Undo { job, .. } => Some(*job),
-        HeldWrite::Fire { act, .. } => Some(act.job),
+        HeldWrite::Fire { act, .. } => Some(act.job()),
         HeldWrite::Sweep { .. } => None,
     };
     match (done, job) {
