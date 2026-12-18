@@ -3890,6 +3890,7 @@ const Y_CHECKS = {
 async function walkStageFour(browser, exe, out) {
   const bad = [];
   const ys = {};
+  const extra = {};
   const run = promisify(execFile);
   const dir = await mkdtemp(join(tmpdir(), 'foreman-stage4-'));
   const db = join(dir, 'foreman.db');
@@ -4066,6 +4067,39 @@ async function walkStageFour(browser, exe, out) {
     const back = await page.waitForFunction(() => document.querySelector('#conn-text')?.textContent === '連線正常', null, { timeout: 30_000 }).then(() => true, () => false);
     if (!back) bad.push('整關驗收：控制程式重起後 30 秒內沒接回');
     if ((await page.textContent('#sys').catch(() => '')).includes('foreman web pair')) bad.push('整關驗收：重起後要重新配對');
+    // D 節別處沒按過的兩顆只在畫面上動的鈕，停在合併時補按：總表那列的〔⋯〕（B36）攤開後點〔對話〕打開對話頁；
+    // 面板〔產出〕頁的〔複製路徑〕（B64）複製到剪貼簿的是那個資料夾。
+    if (await until(a, '停在合併（補按〔⋯〕〔複製路徑〕）', (j) => j.you?.kind === 'merge')) {
+      const more = `#board [data-job="${a}"] button[data-button="B36"]`;
+      if (await appear(page, more, 15_000)) {
+        await page.click(more);
+        const chatBtn = `#board [data-job="${a}"] .exp.pick button:has-text("對話")`;
+        if (await page.locator(chatBtn).first().waitFor({ timeout: 5000 }).then(() => true, () => false)) {
+          await page.locator(chatBtn).first().click();
+          const opened = await appear(page, `#panel textarea[data-draft="chat:${a}"], #panel [data-tab="chat"][aria-selected="true"]`, 10_000);
+          extra.B36 = opened ? '過：總表那列〔⋯〕攤開有〔對話〕，點了面板打開對話頁' : '沒過：點〔對話〕面板沒打開對話頁';
+        } else extra.B36 = '沒過：按〔⋯〕沒攤開〔對話〕';
+      } else if (!(await job(a))?.buttons?.B36) {
+        // 已知缺口：格式說明（web/format/README.md「只在畫面上動」那段）要後端在 buttons 列 B36，後端沒列，畫面就不畫〔⋯〕。
+        // 改了會多畫一顆鈕，照驗收規矩記下另開線，不在這裡修；後端開始列 B36 之後這行不再走到，照上面驗。
+        extra.B36 = '沒過：後端的 buttons 沒列 B36，總表那列不畫〔⋯〕（已知缺口，另開線修）';
+      } else extra.B36 = '沒過：後端列了 B36，總表那列卻沒畫〔⋯〕';
+      if (!extra.B36.startsWith('過') && !extra.B36.includes('已知缺口')) bad.push(`整關驗收：${extra.B36}`);
+      await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(url).origin });
+      await panelOf(a);
+      if (await appear(page, '#panel [data-tab="outputs"]', 10_000)) {
+        await page.click('#panel [data-tab="outputs"]');
+        const path = await page.locator('#panel .path').first().textContent({ timeout: 5000 }).catch(() => null);
+        if (await appear(page, '#panel button[data-button="B64"]', 5000)) {
+          await page.click('#panel button[data-button="B64"]');
+          const said = await page.waitForFunction(() => document.querySelector('#panel button[data-button="B64"]')?.nextElementSibling?.textContent, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => '');
+          const clip = await page.evaluate(() => navigator.clipboard.readText()).catch(() => null);
+          extra.B64 = said === '已複製' && clip && clip === path ? `過：〔產出〕頁〔複製路徑〕寫已複製，剪貼簿是 ${path}` : `沒過：寫「${said}」、剪貼簿「${clip}」、畫面上的路徑「${path}」`;
+        } else extra.B64 = '沒過：〔產出〕頁沒有〔複製路徑〕';
+      } else extra.B64 = '沒過：停在合併時面板沒有〔產出〕頁籤';
+      if (!extra.B64.startsWith('過')) bad.push(`整關驗收：${extra.B64}`);
+      await page.click('#panel [data-tab="sum"]').catch(() => {});
+    }
     if (!(await gate(a, 'merge', '合併', '7-merge', '#panel button[data-button="B24"]', '〔合併〕'))) return bad;
     if (!(await until(a, '合併完收尾', (j) => j.state === 'finished', 60_000))) return bad;
     await shots('8-done');
@@ -4145,7 +4179,8 @@ async function walkStageFour(browser, exe, out) {
     if (child && child.exitCode === null) await killRun();
     await rm(dir, { recursive: true, force: true });
     const lines = Object.entries(Y_CHECKS).map(([y, [who, how]]) => `| ${y} | ${who} | ${how} | ${ys[y] ?? (who === '這支' ? '沒驗到' : who === '不適用' ? '不適用' : `這支沒驗，見 ${who}`)} |`);
-    await writeFile(join(out, 'stage4-乙類25件.md'), `| 件 | 誰驗 | 怎麼驗 | 這次結果 |\n|---|---|---|---|\n${lines.join('\n')}\n`);
+    const btns = ['B36', 'B64'].map((k) => `| ${k} | ${extra[k] ?? '沒驗到'} |`);
+    await writeFile(join(out, 'stage4-乙類25件.md'), `| 件 | 誰驗 | 怎麼驗 | 這次結果 |\n|---|---|---|---|\n${lines.join('\n')}\n\n別處沒按過、這支補按的按鈕：\n\n| 按鈕 | 這次結果 |\n|---|---|\n${btns.join('\n')}\n`);
   }
   return bad;
 }
