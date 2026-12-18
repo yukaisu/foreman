@@ -96,6 +96,21 @@ fn one(path: &Path, session: &str) -> Result<Option<u32>, String> {
     Ok((proc_start(pid).as_deref() == Some(start)).then_some(pid))
 }
 
+/// 登記資料夾裡 `session` 這段對話那一筆的 `entrypoint`（不管程序還在不在）；沒有、或讀不懂回空的。
+/// 升版檢查第 13 項拿它驗「程式開的那一側登記還讀得懂、還寫 `sdk-cli`」。
+pub fn entry_of(sessions: &Path, session: &str) -> Option<String> {
+    std::fs::read_dir(sessions).ok()?.flatten().find_map(|e| {
+        let path = e.path();
+        if path.extension().and_then(|x| x.to_str()) != Some("json") {
+            return None;
+        }
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
+        (v["sessionId"].as_str() == Some(session))
+            .then(|| v["entrypoint"].as_str().map(str::to_string))
+            .flatten()
+    })
+}
+
 /// `/proc/<pid>/stat` 第 22 欄（程序開始的時間）；程序不在回空的。第 2 欄是放在括號裡的程式名、可能有空白，
 /// 所以從最後一個 `)` 之後數（那裡是第 3 欄）。
 pub fn proc_start(pid: u32) -> Option<String> {

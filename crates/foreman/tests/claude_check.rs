@@ -17,7 +17,7 @@ use foreman::cmd_claude_check::{
     CRITERIA, ITEM_LIMIT, Item, LINGER_WINDOW, SAID_LIMIT, Setup, TITLES, Verdict,
     ask_version_retrying, check_print, environment_trouble, items, judge_asked, judge_changes,
     judge_compact, judge_criteria, judge_environ, judge_escape, judge_handback, judge_linger,
-    judge_said, judge_uv, judge_you, overall, sleeper_unit, verify, verify_items,
+    judge_said, judge_say, judge_uv, judge_you, overall, sleeper_unit, verify, verify_items,
 };
 use foreman::worker::message::{
     AiError, Change, FilesCheck, FilesSaid, Finish, Outcome, SaidCheck, SaidFile, Verdict as Check,
@@ -695,6 +695,8 @@ impl Scene {
             path_env: std::env::var("PATH").unwrap_or_default(),
             prepend: Some(self.guard.to_string_lossy().into_owned()),
             model: "claude-haiku-5-5".to_string(),
+            // 假 Claude Code 第 13 項把登記寫在它旁邊的 sessions/（`claude_fake`），不讀這台機器真的登記。
+            sessions: Some(self.claude.with_file_name("sessions")),
         }
     }
 
@@ -1316,4 +1318,74 @@ fn unreadable_version_is_failed_without_record() {
     assert_eq!(code, Some(1), "{text}");
     assert!(text.contains("讀不到版本號"), "{text}");
     assert!(!Paths::for_db(&db).record().exists());
+}
+
+/// 第 13 項的判法：讀到插話、照做、程式開的對話登記寫 sdk-cli 才過；AI 自己說不過是沒驗成。
+#[test]
+fn judge_say_cases() {
+    use foreman::cmd_claude_check::SAY_WANT;
+    use foreman::worker::message::Outcome;
+    let base = |outcome: Outcome| Finish {
+        mockup_files: Vec::new(),
+        to_user: Vec::new(),
+        format: 1,
+        run: Some(1),
+        outcome,
+        conversation_id: None,
+        ai_error: None,
+        api_key_source: None,
+        result_line_at: None,
+        files_said: None,
+        files_check: None,
+        criteria_said: None,
+        criteria_check: None,
+        criteria_version: None,
+        quote_first_gaps: Vec::new(),
+        form: None,
+        account: None,
+        compactions: 0,
+        quota: None,
+    };
+    let ok = base(Outcome::Passed { children: None });
+    assert!(matches!(
+        judge_say(Some(&ok), true, Some(SAY_WANT), Some("sdk-cli")),
+        Item::Passed { .. }
+    ));
+    assert!(
+        matches!(judge_say(Some(&ok), false, Some(SAY_WANT), Some("sdk-cli")), Item::Failed(w) if w.contains("沒回報讀到"))
+    );
+    assert!(
+        matches!(judge_say(Some(&ok), true, Some("FIRST"), Some("sdk-cli")), Item::Failed(w) if w.contains("沒照做"))
+    );
+    assert!(
+        matches!(judge_say(Some(&ok), true, Some(SAY_WANT), None), Item::Failed(w) if w.contains("找不到"))
+    );
+    assert!(
+        matches!(judge_say(Some(&ok), true, Some(SAY_WANT), Some("claude-vscode")), Item::Failed(w) if w.contains("claude-vscode"))
+    );
+    let failed = base(Outcome::Failed {
+        reason: "不想做".to_string(),
+    });
+    assert!(matches!(
+        judge_say(Some(&failed), true, Some(SAY_WANT), Some("sdk-cli")),
+        Item::NotVerified(_)
+    ));
+    assert!(matches!(
+        judge_say(None, true, Some(SAY_WANT), Some("sdk-cli")),
+        Item::Failed(_)
+    ));
+}
+
+/// 第 13 項走真的工人與巡查：讀到了卻不照做、不回報讀到題目，都要判成沒過。
+#[test]
+fn chat_not_followed_or_not_replayed_fails_item_13() {
+    for mode in ["stubborn", "no-replay"] {
+        let s = Scene::new(&format!("say-{mode}"), mode);
+        let (v, lines) = s.verify(&[13]);
+        assert!(
+            matches!(&v, Verdict::Failed { .. }),
+            "{mode}：{v:?}\n{}",
+            lines.join("\n")
+        );
+    }
 }
