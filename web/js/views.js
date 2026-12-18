@@ -4,7 +4,7 @@
 import { h, fill, icon, okSrc } from './dom.js';
 import { kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { askedQuestion, chatHint, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, testsNote, testsVerdict, waitsText, whyText } from './text.js';
+import { askedQuestion, chatHint, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, testsNote, testsVerdict, waitsText, whyText } from './text.js';
 import { draft, markSeen, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, panel as getPanel } from './source.js';
@@ -176,7 +176,7 @@ function jobSpec(id, from = null) {
         case 'mockup': return mockupBody(data.mockup);
         case 'tests': return testsBody(job, data.tests, ctx);
         case 'outputs': return outputsBody(key, job, data.outputs);
-        case 'chat': return chatBody(data.chat, ctx);
+        case 'chat': return chatBody(data.chat, ctx, job);
         default: return [top, summaryBody(job, data, ctx)];
       }
     },
@@ -637,14 +637,17 @@ function actionFoot(job, ctx, entry = null) {
 
 // ---- 對話 ----
 
-function chatBody(chat, ctx) {
+// 你說的那句 AI 還沒讀到（`read` 是 false）時，下面多一行它什麼時候會讀到（照這件的 `ai.chat_mode`），一般字色。
+function chatBody(chat, ctx, job) {
   const list = objects(chat);
   if (!list.length) return hint('還沒講過話。');
+  const unread = unreadText(job);
   return list.map((m) => h('div', { class: `msg${m.who === 'you' ? ' me' : ''}` },
     icon(m.who === 'you' ? 'me' : 'chat', m.who === 'you' ? 'plain' : 'run'),
     h('div', {},
       h('div', { class: 'l1' }, h('span', { class: 'hd' }, m.who === 'you' ? '你' : '這件的 AI'), h('span', { class: 'right' }, h('span', { class: 'n' }, clock(m.at, ctx.tz)))),
-      h('div', { class: 'tx' }, m.text))));
+      h('div', { class: 'tx' }, m.text),
+      m.who === 'you' && m.read === false && unread ? h('div', { class: 'tx' }, unread) : null)));
 }
 
 function chatFoot(job, ctx, key) {

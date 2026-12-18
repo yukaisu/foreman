@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import {
   pairText,
-  ago, askedQuestion, chatHint, childLine, clock, dayLabel, goalDone, headline, idle, idleFrom, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
+  ago, askedQuestion, chatHint, unreadText, childLine, clock, dayLabel, goalDone, headline, idle, idleFrom, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
   reviewSentence, snoozeChoices, snoozeText, standupHead, sysLines, unpickedNote, waited, waitsText, weekRange, whyText, quizDoneText,
   blockedLabel, resetLabel, spanLabel, whenLabel, testsNote, testsVerdict,
   heldText, mergeHeld, nextDue, stoppedBecause, NO_ASKS,
@@ -329,7 +329,31 @@ test('現在能選哪一題：第一題在等 10 秒就輪到下一題，標題�
   assert.equal(askedQuestion({ you: { detail: null }, held: 'x' }), null);
   assert.match(chatHint(job([88])), /還沒選/);
   assert.match(chatHint(job([88, 89])), /送出後一起帶給它/);
-  assert.match(chatHint({ you: null }), /重新開始/);
+  // 沒有 chat_mode（舊資料）：不承諾會重新開始。
+  assert.doesNotMatch(chatHint({ you: null }), /重新開始/);
+  assert.match(chatHint({ you: null }), /先存著/);
+});
+
+// 〔對話〕提示字與你那句下面那行：照後端算好的 `ai.chat_mode`；只有 AI 那一格失敗停下會帶著那句重做。
+test('chat hint and unread line follow ai.chat_mode', () => {
+  const j = (mode, extra = {}) => ({ place: 'this_week', you: null, ai: { chat_mode: mode, blocked: null }, ...extra });
+  assert.equal(chatHint(j('live')), '打字給這件的 AI；它在做，做完手上這步會讀到');
+  assert.equal(chatHint(j('retry')), '打字給這件的 AI；送出後它會帶著這句重做這一格');
+  assert.match(chatHint(j('asked')), /有題目還沒選/);
+  assert.equal(chatHint(j('later')), '打字給這件的 AI；先存著，之後叫 AI 時帶給它；這件之後不一定會再叫 AI');
+  assert.match(chatHint(j('program')), /這一格沒有 AI/);
+  assert.doesNotMatch(chatHint(j('program')), /送回去修/);
+  assert.match(chatHint(j('program', { you: { detail: { send_back_to: 1 } } })), /按〔送回去修〕並寫一句/);
+  const held = j('live');
+  held.ai.blocked = { why: 'editor_open', until: null, raw: '你在編輯器開著這段對話' };
+  assert.match(chatHint(held), /先存著，它起來時帶給它/);
+  assert.equal(unreadText(j('live')), '已送到，它做完手上這步會看到');
+  assert.equal(unreadText(held), '先存著，它起來時帶給它');
+  assert.equal(unreadText(j('retry')), '已送到，重做時會帶給它');
+  assert.equal(unreadText(j('asked')), '還沒送到：選了之後才會帶給它');
+  assert.equal(unreadText(j('later')), '還沒送到：之後叫 AI 時帶給它');
+  assert.equal(unreadText(j(null, { place: 'done' })), '沒送到：這件已經結束');
+  assert.equal(unreadText(j(null, { place: 'this_week' })), null);
 });
 
 // 額度那塊與被擋那列的字：同一天只寫時刻、別天加日期；沒見過的原因代號照「沒起 AI」寫，段名不認得照原值。

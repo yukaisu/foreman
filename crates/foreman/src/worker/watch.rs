@@ -1513,12 +1513,12 @@ impl<V: Services> Watcher<V> {
                 self.config.gate.set_editor(None, now);
                 None
             }
-            Editor::Open { pid } => {
+            Editor::Open { .. } => {
                 self.config.gate.set_editor(None, now);
                 Some(Blocked {
                     why: Why::EditorOpen,
                     until: None,
-                    raw: format!("{}（程序 {pid}）", gate::EDITOR_OPEN_ROW),
+                    raw: gate::EDITOR_OPEN_ROW.to_string(),
                 })
             }
             Editor::Unreadable(why) => {
