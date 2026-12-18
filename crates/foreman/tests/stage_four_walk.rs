@@ -30,6 +30,7 @@
 //! 保護不到：真的瀏覽器畫面（`scripts/web-check.mjs --foreman`）；真的 AI 與真的 GitHub（整關驗收的真的一輪，手動跑、附紀錄）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod exec_file;
 mod http_common;
 mod kill_common;
 mod worker_common;
@@ -100,7 +101,8 @@ fn copy_dir(from: &Path, to: &Path) {
         if p.is_dir() {
             copy_dir(&p, &to.join(e.file_name()));
         } else {
-            std::fs::copy(&p, to.join(e.file_name())).unwrap();
+            // 正式表資料夾裡有能執行的檔（tables/checks/run.sh）：照規矩交給子程序複製。
+            exec_file::copy(&p, &to.join(e.file_name()));
         }
     }
 }
@@ -147,7 +149,7 @@ fn copy_table(to: &Path, dir: &Path, implement_ms: u64) {
     let turns = std::fs::read_to_string(fixtures().join("plan.turns")).unwrap();
     std::fs::write(dir.join("plan.turns"), fill(&turns)).unwrap();
     for png in ["phone.png", "desktop.png"] {
-        std::fs::copy(fixtures().join(png), dir.join(png)).unwrap();
+        std::fs::write(dir.join(png), std::fs::read(fixtures().join(png)).unwrap()).unwrap();
     }
     // 合併那格一直回錯時要真的等到時限（時限前 1 分鐘停下），所以縮成 2 分鐘。
     assert_eq!(
