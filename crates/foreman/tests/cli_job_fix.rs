@@ -17,7 +17,6 @@ use foreman_core::place::Place;
 use foreman_core::table::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
 use store_common::{clock, move_to, readable, send, temp_dir, to_children};
 
 struct Out {
@@ -32,12 +31,8 @@ impl Out {
     }
 }
 
-/// 起子行程與「測試自己開寫入那一支、用完放掉」不能同時發生（原因見 `cli_job.rs` 同名的那個）。
-static FORK: Mutex<()> = Mutex::new(());
-
-/// 拿著 `FORK` 開寫入那一支、做完放掉，這段時間別的測試起不了子行程。
+/// 開寫入那一支、做完放掉。
 fn with_writer<T>(db: &Path, f: impl FnOnce(&Handle) -> T) -> T {
-    let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
     let w = Writer::open(db, clock()).unwrap();
     f(&w.handle())
 }
@@ -50,11 +45,7 @@ fn run_env(home: &Path, args: &[&str]) -> Out {
         .env("XDG_DATA_HOME", home)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let child = {
-        let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
-        cmd.spawn().unwrap()
-    };
-    let o = child.wait_with_output().unwrap();
+    let o = cmd.spawn().unwrap().wait_with_output().unwrap();
     Out {
         code: o.status.code(),
         out: String::from_utf8(o.stdout).unwrap(),
@@ -611,9 +602,8 @@ fn someone_writing_blocks_retry_and_give_with_3() {
     let p = site("locked");
     let job = p.stopped(true);
     let seen = p.version(job);
-    let _guard = FORK.lock().unwrap_or_else(|e| e.into_inner());
     let w = Writer::open(&p.db, clock()).unwrap();
-    // 拿著鎖起子行程：這裡就是要它在有人寫時跑，不經 `run_env`（它也要拿 `FORK`）。
+    // 拿著鎖起子行程：這裡就是要它在有人寫時跑。
     for args in [
         vec!["job", "retry", "1", "--seen", &seen],
         vec!["job", "give", "1", "--seen", &seen, "size=5"],

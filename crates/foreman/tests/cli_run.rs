@@ -938,16 +938,11 @@ fn ai_claude_needs_claude_on_the_path() {
 
     // 第一個資料夾裡的 claude 不能執行（跳過），第二個能。
     let (off, on) = (dir.join("bin-off"), dir.join("bin-on"));
-    for (d, mode) in [(&off, "644"), (&on, "755")] {
-        std::fs::create_dir_all(d).unwrap();
-        std::fs::write(d.join("claude"), "#!/bin/sh\nexit 0\n").unwrap();
-        let ok = Command::new("chmod")
-            .arg(mode)
-            .arg(d.join("claude"))
-            .status()
-            .unwrap();
-        assert!(ok.success());
-    }
+    std::fs::create_dir_all(&off).unwrap();
+    std::fs::create_dir_all(&on).unwrap();
+    // 新建的檔預設不能執行，不必設權限。
+    std::fs::write(off.join("claude"), "#!/bin/sh\nexit 0\n").unwrap();
+    claude_fake::exec_file::write(&on.join("claude"), "#!/bin/sh\nexit 0\n");
     // 能執行的那支 --version 印的不是版本號、也沒有驗過的舊版：讀不到版本，第一輪之前以 2 結束。
     let path = format!("{}:{}:{}", empty.display(), off.display(), on.display());
     let out = run_claude(&dir, &db, &path).output().unwrap();
@@ -955,11 +950,10 @@ fn ai_claude_needs_claude_on_the_path() {
     assert_eq!(out.status.code(), bad_input(), "{err}");
     assert!(err.contains("讀不到 Claude Code 的版本"), "{err}");
     // 改成印版本號、而且這一版驗過：開場第二行印版本與驗過的那一份（不是 PATH 上那支）。
-    std::fs::write(
-        on.join("claude"),
+    claude_fake::exec_file::write(
+        &on.join("claude"),
         "#!/bin/sh\necho '2.1.346 (Claude Code)'\n",
-    )
-    .unwrap();
+    );
     let copy = claude_fake::seed_passed(
         &foreman::claude_versions::Paths::for_db(&db),
         &on.join("claude"),

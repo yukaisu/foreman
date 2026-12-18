@@ -9,6 +9,11 @@
 #[path = "../scratch/mod.rs"]
 pub mod scratch;
 
+// 同一支測試同時引兩個共用模組時 exec_file 會編兩份：只有兩個函式、沒有狀態，行為一樣。
+#[allow(clippy::duplicate_mod)]
+#[path = "../exec_file/mod.rs"]
+pub mod exec_file;
+
 use foreman::engine::program::github::{merge, open_pr, push, wait_ci};
 use foreman::engine::program::message::{
     FORMAT, OrderGithub, OrderWorkspace, PrSaid, ProgramOrder, ProgramOutcome,
@@ -18,7 +23,7 @@ use foreman::store::{JobId, Project};
 use foreman::workspace::Places;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -93,11 +98,9 @@ pub fn site(name: &str) -> Site {
     }
 }
 
+/// 寫一支能執行的檔（交給子程序寫，理由見 `exec_file`）。
 pub fn write_exec(path: &Path, text: &str) {
-    std::fs::write(path, text).unwrap();
-    let mut p = std::fs::metadata(path).unwrap().permissions();
-    p.set_mode(0o755);
-    std::fs::set_permissions(path, p).unwrap();
+    exec_file::write(path, text);
 }
 
 impl Site {

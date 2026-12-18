@@ -19,7 +19,6 @@ use foreman::cmd_run::runs_dir;
 use foreman::worker::name::Names;
 use foreman::worker::service::{Services, Systemd};
 use rusqlite::{Connection, OpenFlags};
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -106,8 +105,7 @@ exit 0
         let text = body
             .replace("@F@", FIXTURES)
             .replace("@D@", &self.dir.to_string_lossy());
-        std::fs::write(&path, text).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        worker_common::exec_file::write(&path, &text);
         path
     }
 

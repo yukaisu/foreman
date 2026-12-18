@@ -201,19 +201,9 @@ impl Stage {
         .unwrap();
     }
 
-    /// 測試自己拿寫入權。這支測試剛放掉的鎖，別的測試開子程序那一瞬間會跟著握住（理由同 `cli_job.rs` 的 `FORK`），
-    /// 這時再拿會說「有人在寫」：每 20 毫秒再試，最多 2 秒；到 2 秒還拿不到就是真的有人在寫，讓測試紅。
-    /// 2 秒的理由同 `ready_script`：子程序換成別的程式只要幾毫秒，這是留百倍餘裕，還不夠就不是這種情況，不要調大。
+    /// 測試自己拿寫入權。
     fn writer(&self) -> Writer {
-        let start = std::time::Instant::now();
-        loop {
-            match Writer::open(&self.db, foreman::cmd_job::clock()) {
-                Err(foreman::store::StoreError::Locked { .. }) if start.elapsed().as_secs() < 2 => {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-                other => return other.unwrap(),
-            }
-        }
+        Writer::open(&self.db, foreman::cmd_job::clock()).unwrap()
     }
 
     /// 只建資料檔，不開工作。
@@ -817,7 +807,7 @@ fn scene_6_real_ai_service_reaches_claude_and_keeps_pairing_through_restart_kill
     // 換一支新程式：複製到別處，用它重裝（服務檔的執行檔換掉、重起）。
     let next = stage.dir.join("next").join("foreman");
     std::fs::create_dir_all(next.parent().unwrap()).unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_foreman"), &next).unwrap();
+    worker_common::exec_file::copy(Path::new(env!("CARGO_BIN_EXE_foreman")), &next);
     install(&next);
     assert!(
         std::fs::read_to_string(stage.file())

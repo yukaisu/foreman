@@ -940,14 +940,7 @@ fn fake_claude(root: &Path, body: &str) -> PathBuf {
     let script = format!(
         "#!/bin/sh\nF='{FIXTURES}'\n{AUTH}ID=\nwhile [ $# -gt 0 ]; do case \"$1\" in --session-id|--resume) ID=\"$2\";; esac; shift; done\nIFS= read -r line\n{body}\n"
     );
-    std::fs::write(&path, script).unwrap();
-    let ok = Command::new("chmod")
-        .arg("+x")
-        .arg(&path)
-        .status()
-        .unwrap()
-        .success();
-    assert!(ok);
+    worker_common::exec_file::write(&path, &script);
     path
 }
 

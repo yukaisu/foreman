@@ -543,7 +543,7 @@ fn swap(stage: &mut Stage, nth: usize) -> Option<String> {
     );
     // 先在旁邊放好再改名蓋過去：換掉的是整個檔，還在跑的工人用的是舊檔。
     let new = stage.bin.with_extension("new");
-    std::fs::copy(&candidate, &new).unwrap();
+    worker_common::exec_file::copy(&candidate, &new);
     std::fs::rename(&new, &stage.bin).unwrap();
     let since = cmd_job::now();
     stage.start_run();
@@ -841,7 +841,7 @@ fn drive(scale: &Scale) {
     // 控制程式從資料夾裡換得掉的那一份起；一開始是正式版的複本。
     std::fs::create_dir_all(stage.dir.join("bin")).unwrap();
     stage.bin = stage.dir.join("bin/foreman");
-    std::fs::copy(release_bin(), &stage.bin).unwrap();
+    worker_common::exec_file::copy(&release_bin(), &stage.bin);
     let slow_mark = slow_disk(&mut stage);
     write_child_table(&stage);
     let mut rng = Rng(seed.max(1));
