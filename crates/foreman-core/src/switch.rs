@@ -169,7 +169,7 @@ pub struct Plan {
     pub steps: BTreeMap<usize, usize>,
 }
 
-/// 照格子名比兩版。「改了」＝格子本身任何欄位不同，或它指到的提示詞、腳本檔內容不同。
+/// 照格子名比兩版。「改了」＝格子本身中文名（`label`）以外的欄位不同，或它指到的提示詞、腳本檔內容不同。
 pub fn diff(old: &Frozen, new: &Frozen) -> Diff {
     let mark_of = |step: &Step| match new.table.steps.iter().find(|s| s.id == step.id) {
         None => Mark::Removed,
