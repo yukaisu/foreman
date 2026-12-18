@@ -435,6 +435,8 @@ fn a_new_version_in_the_very_write_that_reaches_the_gate_stops() {
     let mut w = World::empty("grant_merge_new");
     let id = to_ci(&mut w, "merge", "a1");
     grant(&w, id, GrantWhat::Merge, true, Some("a1")).unwrap();
+    // 交回之前資料檔記的是勾的那一版、而且已經可合：比的若是推之前的舊版，這一筆就會誤過。
+    w.exec("UPDATE prs SET state = 'mergeable' WHERE job_id = ?1", [id]);
     pass(&w, id, Some(pr("b2", "mergeable")));
     at_gate(&w, id, GRANT, "merge");
     assert!(passed_by_grant(&w, id).is_empty());
