@@ -17,7 +17,8 @@ use foreman::cmd_claude_check::{
     CRITERIA, ITEM_LIMIT, Item, LINGER_WINDOW, SAID_LIMIT, Setup, TITLES, Verdict,
     ask_version_retrying, check_print, environment_trouble, items, judge_asked, judge_changes,
     judge_compact, judge_criteria, judge_environ, judge_escape, judge_handback, judge_linger,
-    judge_said, judge_say, judge_uv, judge_you, overall, sleeper_unit, verify, verify_items,
+    judge_said, judge_say, judge_stuck, judge_uv, judge_you, overall, sleeper_unit, verify,
+    verify_items,
 };
 use foreman::worker::message::{
     AiError, Change, FilesCheck, FilesSaid, Finish, Outcome, SaidCheck, SaidFile, Verdict as Check,
@@ -607,25 +608,6 @@ fn only_item_12_is_told_it_may_ask() {
         seen,
         [(false, false), (false, false), (true, true)],
         "（是不是第 12 項, 准不准問）"
-    );
-}
-
-/// 第 12 項以外，AI 沒被要求卻交了題目（真的碰過：第 6 項最便宜的模型交了一題）：工作停在那一格等人答、狀態不會變，
-/// 檢查要當成停下、算沒驗成並帶第一題，不能空等到那一項的時限、記成沒過（沒過的版本不再自動重驗）。
-#[test]
-fn unasked_question_is_not_verified() {
-    let s = Scene::new("ask-linger", "ask-linger");
-    let started = std::time::Instant::now();
-    let (v, lines) = s.verify(&[6]);
-    let took = started.elapsed();
-    assert!(
-        matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("交了問題：待辦清單要匯出成哪種格式？")),
-        "{v:?}\n{}",
-        lines.join("\n")
-    );
-    assert!(
-        took < Duration::from_secs(30),
-        "花了 {took:?}：像是空等到第 6 項的時限（240 秒）才停"
     );
 }
 
@@ -1429,7 +1411,7 @@ fn asked_after_the_line_is_not_verified_on_item_13() {
     let s = Scene::new("say-ask", "ask-say");
     let (v, lines) = s.verify(&[13]);
     assert!(
-        matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("交了問題：待辦清單要匯出成哪種格式？")),
+        matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("AI 反問了 2 題（沒照題目做）：待辦清單要匯出成哪種格式？")),
         "{v:?}\n{}",
         lines.join("\n")
     );
@@ -1447,4 +1429,36 @@ fn chat_not_followed_or_not_replayed_fails_item_13() {
             lines.join("\n")
         );
     }
+}
+
+/// 第 12 項以外 AI 反問使用者：那次執行收成 asked、工作留在那一格等答。要判成 (b) 沒驗成，不能等到時限判成沒過。
+/// 第 6 項走「等背景程式出現」那條等法、第 7 項走「等工作停下」那條，兩條都要接住。
+/// 12-18 真的跑時，最便宜的模型在第 6 項反問「要檢查哪一部分」。拿掉任一條等法裡看 asked 那段，這支會紅。
+#[test]
+fn ai_asking_back_is_not_verified() {
+    let s = Scene::new("ask-back", "ask-back");
+    for item in [6, 7] {
+        let started = std::time::Instant::now();
+        let (v, lines) = s.verify(&[item]);
+        let shown = lines.join("\n");
+        assert!(
+            shown.contains("沒驗成")
+                && shown.contains("AI 反問了 2 題（沒照題目做）：待辦清單要匯出成哪種格式？"),
+            "第 {item} 項：{v:?}\n{shown}"
+        );
+        assert!(
+            started.elapsed() < ITEM_LIMIT,
+            "第 {item} 項等到時限才判（花了 {:?}）",
+            started.elapsed()
+        );
+    }
+}
+
+/// 工作停在沒做完：Claude Code 回報的出錯是環境問題才算沒驗成，其他（例如改動取不回來）照舊算沒過。
+#[test]
+fn stuck_is_failed_unless_environment() {
+    assert!(matches!(
+        judge_stuck("改動取不回來", None),
+        Item::Failed(w) if w == "沒做完：改動取不回來"
+    ));
 }

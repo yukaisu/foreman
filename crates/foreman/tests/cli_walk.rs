@@ -70,7 +70,12 @@ fn saved_walks_match_a_fresh_run_line_by_line() {
     // 多一份、少一份都紅：加了新的結果檔要在這裡登記。
     assert_eq!(
         names,
-        ["code-change-all-pass.txt", "code-change-back-and-skip.txt"],
+        [
+            "code-change-all-pass.txt",
+            "code-change-back-and-skip.txt",
+            "real-code-change-all-pass.txt",
+            "real-code-change-back-and-skip.txt",
+        ],
         "examples/walks/ 裡的檔"
     );
     for name in names {
@@ -184,10 +189,19 @@ fn failing_past_the_back_limit_stops_and_waits_for_you() {
 
 #[test]
 fn rejecting_a_gate_without_reject_to_cancels_the_job() {
-    let (code, out, err) = foreman(&code_change(&["--reject", "approve-merge=1"]));
+    // demo-gates 的第一關 look 沒寫 reject_to（code-change 每一關都寫了）。
+    let (code, out, err) = foreman(&[
+        "table",
+        "walk",
+        "examples/tables/demo-gates.toml",
+        "--given",
+        "extra=false",
+        "--reject",
+        "look=1",
+    ]);
     assert_eq!(code, Some(0), "{err}");
     assert!(
-        out.contains("第 19 格 approve-merge 退回，取消這件工作：假的退回（--reject 的第 1 次）"),
+        out.contains("第 1 格 look 退回，取消這件工作：假的退回（--reject 的第 1 次）"),
         "{out}"
     );
     assert_eq!(last_line(&out), "結束：取消了", "{out}");
@@ -458,7 +472,7 @@ fn the_worst_legal_arguments_stay_within_the_step_limit() {
     }
     let ended = walk(&table, &script, step_limit(&table, &script), &mut |_| {});
     assert_eq!(ended, Ended::Settled);
-    // 只有關卡退回：confirm-ok 退 100 次再核准，走到最後那個沒寫退回去處的 approve-merge，第一次退回就取消。
+    // 只有關卡退回：confirm-ok 退 100 次再核准，走到 approve-merge 再退回實作 100 次，最後核准走完。
     let mut gates_only = legal_script();
     gates_only.reject = script.reject.clone();
     let mut lines = Vec::new();
@@ -471,7 +485,14 @@ fn the_worst_legal_arguments_stay_within_the_step_limit() {
     assert_eq!(ended, Ended::Settled);
     // 結束之後還有 approve-mockup、approve-plan 被跳過、次數沒用到的提醒。
     assert!(
-        lines.iter().any(|l| l == "結束：取消了"),
+        lines.iter().any(|l| l == "結束：走完了"),
+        "{}",
+        lines.join("\n")
+    );
+    assert!(
+        lines.iter().any(|l| l.contains(
+            "第 19 格 approve-merge 退回第 12 格 implement：假的退回（--reject 的第 100 次）"
+        )),
         "{}",
         lines.join("\n")
     );

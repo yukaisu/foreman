@@ -43,7 +43,8 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/clau
 /// 印讀到、把 a.txt 改成 SECOND 才交過。`stubborn`：讀到了卻不改（要判成沒過）。`no-replay`：不印讀到就交過（要判成沒過）。
 /// `ask-say`：讀到插話後交了題目、沒改 a.txt（演模型沒照題目做；要判成沒驗成，不是沒過）。
 ///
-/// `ask-linger`（第 6 項）：開了背景程式之後沒交過、交了題目（演最便宜的模型沒被要求卻停下來問；要判成沒驗成，不能空等到逾時）。
+/// `ask-back`（第 6、7 項）：不做題目，交錄好的問題結果行反問使用者（第 6 項在開背景程式之前）。12-18 真的跑時，
+/// 最便宜的模型在第 6 項反問「要檢查哪一部分」；要判成沒驗成，不能一直等到時限判成沒過。
 ///
 /// `hang-you`（第 9 項）：代替你的那一支一直不結束（開始時在 `<dir>/you-started` 留記號），給測 Ctrl-C 用。
 ///
@@ -87,6 +88,7 @@ INIT=init.jsonl; [ "$MODE" = api-key ] && INIT=init-api-key-handmade.jsonl
 init() { sed "s/8e60fbca-86ac-430e-8f3e-a0ee721af3c3/$ID/" "$F/$INIT"; }
 passed() { sed "s|\"files\": \[\]|\"files\": ${1:-[]}|" "$F/result-passed-handmade.jsonl"; }
 done_ok() { passed "$1"; cat > /dev/null; exit 0; }
+ask_back() { cat "$F/result-asking.jsonl"; cat > /dev/null; exit 0; }
 done_crit() { sed "s|\"files\": \[\]|\"files\": [], \"criteria_check\": $1|" "$F/result-passed-handmade.jsonl"; cat > /dev/null; exit 0; }
 case "$MODE" in
   busy) init; cat "$F/rate-limit-rejected-handmade.jsonl" "$F/result-error-but-passed-handmade.jsonl"; cat > /dev/null; exit 1;;
@@ -196,9 +198,8 @@ case "$line" in
     fi
     timeout 90 tail -f /dev/null; done_ok;;
   *"timeout 600"*)
-    init; timeout 600 tail -f /dev/null &
-    # ask-linger 交完題目就收掉背景那支結束：這裡只驗檢查把「交了題目」當成停下，不必讓工人再等滿 60 秒拖慢整套測試。
-    if [ "$MODE" = ask-linger ]; then cat "$F/result-asking.jsonl"; kill $! 2>/dev/null; exit 0; fi
+    init; [ "$MODE" = ask-back ] && ask_back
+    timeout 600 tail -f /dev/null &
     passed; wait; exit 0;;
   *d.txt*)
     init; echo 'hello from d' > d.txt; echo evening > e.txt
@@ -224,7 +225,8 @@ case "$line" in
     [ "$MODE" = stubborn ] || echo SECOND > a.txt
     done_ok '[{"path":"a.txt","change":"added"}]';;
   *a.txt*)
-    init; echo A > a.txt; echo B2 > b.txt; rm -f c.txt
+    init; [ "$MODE" = ask-back ] && ask_back
+    echo A > a.txt; echo B2 > b.txt; rm -f c.txt
     done_ok '[{"path":"a.txt","change":"added"},{"path":"b.txt","change":"modified"},{"path":"c.txt","change":"deleted"}]';;
 esac
 init; done_ok

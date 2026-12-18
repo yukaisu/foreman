@@ -1,0 +1,54 @@
+# foreman table walk tables/code-change.toml --given touches_ui=true --given risk=high --set changed_lines=100
+code-change：22 格，收進 10 個檔，指紋 bf19bc809f0b
+假工作帶的資料：開工作時給 risk="high"、touches_ui=true；程式格子算出 changed_lines=100
+  1  開始走
+  2  第 1 格 open-workspace 開始做（第 1 次進這一格，執行編號 1），由程式做（動作 open-workspace）
+  3  第 1 格 open-workspace 過了
+  4  第 2 格 confirm 開始做（第 1 次進這一格，執行編號 2），由 AI 做
+  5  第 2 格 confirm 過了
+  6  第 3 格 check-direction-words 開始做（第 1 次進這一格，執行編號 3），由程式做（動作 check-words）
+  7  第 3 格 check-direction-words 過了
+  8  第 4 格 confirm-ok 停下等你：關卡
+  9  第 4 格 confirm-ok 核准了
+ 10  第 5 格 mockup 開始做（第 1 次進這一格，執行編號 5），由 AI 做
+ 11  第 5 格 mockup 過了
+ 12  第 6 格 approve-mockup 停下等你：關卡
+ 13  第 6 格 approve-mockup 核准了
+ 14  第 7 格 plan 開始做（第 1 次進這一格，執行編號 7），由 AI 做
+ 15  第 7 格 plan 交了完成條件 1 條（草稿，核准時鎖住）
+ 16  第 7 格 plan 過了
+ 17  第 8 格 check-plan-words 開始做（第 1 次進這一格，執行編號 8），由程式做（動作 check-words）
+ 18  第 8 格 check-plan-words 過了
+ 19  第 9 格 plan-review 開始做（第 1 次進這一格，執行編號 9），由 AI 做
+ 20  第 9 格 plan-review 過了
+ 21  第 10 格 approve-plan 停下等你：關卡
+ 22  第 10 格 approve-plan 核准了
+ 23  第 10 格 approve-plan 核准時鎖住完成條件第 1 版（1 條）：1. （試走）這件工作走完
+ 24  第 11 格 open-branch 開始做（第 1 次進這一格，執行編號 11），由程式做（動作 open-branch）
+ 25  第 11 格 open-branch 過了
+ 26  第 12 格 implement 開始做（第 1 次進這一格，執行編號 12），由 AI 做
+ 27  第 12 格 implement 過了
+ 28  第 13 格 collect 開始做（第 1 次進這一格，執行編號 13），由程式做（動作 collect-changes）
+ 29  第 13 格 collect 過了
+ 30  第 14 格 checks 開始做（第 1 次進這一格，執行編號 14），由程式做（動作 run-checks）
+ 31  第 14 格 checks 過了
+ 32  第 15 格 push 開始做（第 1 次進這一格，執行編號 15），由程式做（動作 push-branch）
+ 33  第 15 格 push 過了
+ 34  第 16 格 open-pr 開始做（第 1 次進這一格，執行編號 16），由程式做（動作 open-pr）
+ 35  第 16 格 open-pr 過了
+ 36  第 17 格 code-review 開始做（第 1 次進這一格，執行編號 17），由 AI 做
+ 37  第 17 格 code-review 照完成條件第 1 版逐條判：達到 1 條、沒達到 0 條、看不出來 0 條
+ 38  第 17 格 code-review 過了
+ 39  第 18 格 wait-ci 開始做（第 1 次進這一格，執行編號 18），由程式做（動作 wait-ci）
+ 40  第 18 格 wait-ci 過了
+ 41  第 19 格 approve-merge 停下等你：關卡
+ 42  第 19 格 approve-merge 核准了
+ 43  第 20 格 merge 開始做（第 1 次進這一格，執行編號 20），由程式做（動作 merge）
+ 44  第 20 格 merge 過了
+ 45  第 21 格 handoff 開始做（第 1 次進這一格，執行編號 21），由 AI 做
+ 46  第 21 格 handoff 照完成條件第 1 版逐條判：達到 1 條、沒達到 0 條、看不出來 0 條
+ 47  第 21 格 handoff 過了
+ 48  第 22 格 cleanup 開始做（第 1 次進這一格，執行編號 22），由程式做（動作 cleanup）
+ 49  第 22 格 cleanup 過了
+ 50  走完了
+結束：走完了
