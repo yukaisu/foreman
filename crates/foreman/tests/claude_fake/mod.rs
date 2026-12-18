@@ -38,6 +38,8 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/clau
 /// 在 `<dir>/sessions/<程序編號>.json` 登記這段對話（`entrypoint` 是 sdk-cli）、把 a.txt 寫成 FIRST，再等下一行輸入（插話），
 /// 印讀到、把 a.txt 改成 SECOND 才交過。`stubborn`：讀到了卻不改（要判成沒過）。`no-replay`：不印讀到就交過（要判成沒過）。
 ///
+/// `ask-linger`（第 6 項）：開了背景程式之後沒交過、交了題目（演最便宜的模型沒被要求卻停下來問；要判成沒驗成，不能空等到逾時）。
+///
 /// `hang-you`（第 9 項）：代替你的那一支一直不結束（開始時在 `<dir>/you-started` 留記號），給測 Ctrl-C 用。
 ///
 /// `lazy` 在第 8、9 項不照題目做（判成沒驗成）：第 8 項 done.txt 抄錯；第 9 項第一次就回報過、不寫 none。
@@ -190,6 +192,8 @@ case "$line" in
     timeout 90 tail -f /dev/null; done_ok;;
   *"timeout 600"*)
     init; timeout 600 tail -f /dev/null &
+    # ask-linger 交完題目就收掉背景那支結束：這裡只驗檢查把「交了題目」當成停下，不必讓工人再等滿 60 秒拖慢整套測試。
+    if [ "$MODE" = ask-linger ]; then cat "$F/result-asking.jsonl"; kill $! 2>/dev/null; exit 0; fi
     passed; wait; exit 0;;
   *d.txt*)
     init; echo 'hello from d' > d.txt; echo evening > e.txt

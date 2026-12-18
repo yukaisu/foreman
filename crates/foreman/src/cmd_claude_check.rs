@@ -596,6 +596,17 @@ pub fn judge_say(
     }
 }
 
+/// 第 12 項以外的項目，AI 沒被要求卻交了問題：模型沒照題目做，不是 Claude Code 的行為變了，算沒驗成（之後會再試），
+/// 原因帶第一題，看得出它卡在哪。
+pub fn judge_unasked(finish: Option<&Finish>) -> Item {
+    let first = finish
+        .and_then(|f| f.form.as_ref())
+        .and_then(|f| f.questions.first())
+        .map(|q| format!("：{}", q.text))
+        .unwrap_or_default();
+    Item::NotVerified(format!("AI 沒照題目做，交了問題{first}"))
+}
+
 /// 第 12 項：`asked` 是資料檔有沒有把那次執行收成 asked。照順序判：
 /// - 沒有結果檔 → 沒過；AI 自己說不過、或沒問就交了過 → (f) 沒驗成（題目明說要問，沒照題目做）。
 /// - 結果不是問題（含題目不合格被工人判成讀不懂）→ 沒過。
@@ -1628,12 +1639,19 @@ impl Bench {
             .unwrap_or_default()
     }
 
-    /// 工作停下了（做完、停下等人、取消）。
+    /// 工作停下了（做完、停下等人、取消），或最後一次執行收成 asked：AI 交了問題之後工作還在那一格等你答、狀態不會變，
+    /// 檢查不答題，不當成停下的話會空等到逾時、被記成沒過（沒過的版本不再自動重驗）。第 12 項先找 asked 才看這裡，不受影響。
     fn ended(&self, job: JobId) -> bool {
-        matches!(
-            self.status(job),
-            Some(Status::Done | Status::WaitingYou { .. } | Status::Cancelled)
-        )
+        self.asked_last(job)
+            || matches!(
+                self.status(job),
+                Some(Status::Done | Status::WaitingYou { .. } | Status::Cancelled)
+            )
+    }
+
+    /// 最後一次執行收成 asked（AI 交了問題）。
+    fn asked_last(&self, job: JobId) -> bool {
+        self.rows(job).last().and_then(|r| r.result.as_deref()) == Some("asked")
     }
 
     fn run_dir(&self, job: JobId, run: u64) -> PathBuf {
@@ -1651,6 +1669,9 @@ impl Bench {
     /// 工作停下後怎麼算：走完而且最後一次是過 → 過；停下等人時看是不是環境問題。
     fn judge_end(&self, job: JobId) -> Item {
         let last = self.rows(job).last().map(|r| r.run).unwrap_or(1);
+        if self.asked_last(job) {
+            return judge_unasked(self.finish_of(job, last).as_ref());
+        }
         match self.status(job) {
             Some(Status::Done) => Item::Passed { note: None },
             // 出錯原值看最後一次執行的結果檔（停下等人那筆的編號不一定是執行編號）。
@@ -2411,7 +2432,8 @@ impl Bench {
         let finish = last.and_then(|run| self.finish_of(job, run));
         // Claude Code 自己回報出錯（額度、連線、接不回對話）、時限內等不到停下：照 `judge_end` 的判法。
         let claude_error = finish.as_ref().is_some_and(|f| f.ai_error.is_some());
-        if claude_error || !self.ended(job) {
+        // AI 交了問題（沒照題目做）也照 `judge_end`：那次沒有逐條結果可判。
+        if claude_error || self.asked_last(job) || !self.ended(job) {
             return Ok(end);
         }
         let item = judge_criteria(finish.as_ref(), &CRITERIA);

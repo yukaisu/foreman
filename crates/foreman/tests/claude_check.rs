@@ -580,6 +580,25 @@ fn item_12_asks_through_the_real_path() {
     );
 }
 
+/// 第 12 項以外，AI 沒被要求卻交了題目（真的碰過：第 6 項最便宜的模型交了一題）：工作停在那一格等人答、狀態不會變，
+/// 檢查要當成停下、算沒驗成並帶第一題，不能空等到那一項的時限、記成沒過（沒過的版本不再自動重驗）。
+#[test]
+fn unasked_question_is_not_verified() {
+    let s = Scene::new("ask-linger", "ask-linger");
+    let started = std::time::Instant::now();
+    let (v, lines) = s.verify(&[6]);
+    let took = started.elapsed();
+    assert!(
+        matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("交了問題：待辦清單要匯出成哪種格式？")),
+        "{v:?}\n{}",
+        lines.join("\n")
+    );
+    assert!(
+        took < Duration::from_secs(30),
+        "花了 {took:?}：像是空等到第 6 項的時限（240 秒）才停"
+    );
+}
+
 #[test]
 fn bad_question_fails_item_12() {
     broken_fails_item("ask-bad", 12, "沒交成題目");
