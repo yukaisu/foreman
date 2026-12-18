@@ -27,21 +27,24 @@ use web_store::World;
 /// 接上的按鈕（D 節標 8 的，加 B70、B76；標 10 的 B11、B66、B72、B73，與新編的 B77）。
 const MINE: &[&str] = &[
     "B14", "B17", "B18", "B21", "B22", "B23", "B24", "B26", "B31", "B33", "B34", "B38", "B39",
-    "B11", "B57", "B58", "B59", "B60", "B63", "B66", "B70", "B72", "B73", "B76", "B77",
+    "B11", "B57", "B58", "B59", "B60", "B63", "B66", "B70", "B72", "B73", "B76", "B77", "B15",
+    "B25", "B71",
 ];
 
 /// 每件一定要能按的（件名 → 按鈕）。
 const MUST: &[(&str, &[&str])] = &[
-    ("approve_plan", &["B14", "B70", "B11"]),
+    ("approve_plan", &["B14", "B70", "B11", "B15", "B71"]),
     ("mockup", &["B17", "B18"]),
     ("confirm_direction", &["B57", "B58"]),
     ("risk_low", &["B57", "B58", "B76"]),
-    ("merge", &["B24", "B26"]),
+    ("merge", &["B24", "B26", "B71"]),
+    ("merge_edited", &["B24", "B26", "B71"]),
+    ("going_pr", &["B25"]),
     ("failed", &["B21", "B22", "B23"]),
     ("broken", &["B21", "B22", "B23"]),
     ("missing_fact", &["B59"]),
     ("child_cancelled", &["B60", "B23"]),
-    ("not_started", &["B33"]),
+    ("not_started", &["B33", "B15"]),
     ("start", &["B63"]),
     ("later", &["B39"]),
     ("paused", &["B38"]),
@@ -68,6 +71,12 @@ const MUST_NOT: &[(&str, &str, &str)] = &[
     ("broken", "B77", "absent"),
     // 存的狀態讀不回來：寫不出放棄後的狀態，放不掉（`store/apply.rs` 的 `plan_move`），但照格式一定要列。
     ("unreadable", "B23", "not_now"),
+    // 〔檢查過了就自己合〕只畫在還沒停下等你的在做卡上：走到合併頁直接按〔合併〕。
+    ("merge", "B25", "absent"),
+    // 沒 PR 的在做卡不畫。
+    ("working", "B25", "absent"),
+    // 表裡沒有核准計畫那一關（只有一關、問的是看示意圖）：不畫〔計畫審過就直接做〕。
+    ("mockup", "B15", "absent"),
 ];
 
 fn home(w: &World) -> Value {
@@ -110,6 +119,7 @@ fn input(row: &table::Row, into: JobId) -> Value {
             "on_news" => json!(false),
             "value" => json!(true),
             "on" => json!(true),
+            "items" => json!(["改過的第一條", "改過的第二條"]),
             other => panic!("測試沒準備 input 欄 {other}"),
         };
         out.insert(f.to_string(), v);
@@ -279,8 +289,14 @@ fn every_listed_button_does_what_it_shows() {
                 assert_eq!(after, version, "{what} 不能按的不能寫");
             }
         }
-        // 畫面會畫、還沒接上的：按了回「還沒接上」。
+        // 畫面會畫、還沒接上的：按了回「還沒接上」。只剩第 13 條之後那四顆。
         for (button, b) in job["buttons"].as_object().unwrap() {
+            if b["why"] == "not_wired" {
+                assert!(
+                    ["B12", "B13", "B19", "B20"].contains(&button.as_str()),
+                    "{name} 的 {button} 還標還沒接上"
+                );
+            }
             if b["why"] == "not_wired" && table::not_wired(button) {
                 let all = json!({"format": 4, "button": button, "action": "probe", "job": id, "version": version, "check": null, "input": null});
                 let db = copy(&w, &format!("wire-{id}-{button}"));

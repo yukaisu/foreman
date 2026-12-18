@@ -398,6 +398,28 @@ fn ticking_on_the_approve_page_does_not_approve_what_you_see() {
     assert_eq!(passed_by_grant(&w, id).len(), 1);
 }
 
+#[test]
+fn ticking_then_editing_the_draft_on_the_approve_page_still_waits() {
+    let mut w = World::empty("grant_plan_edit");
+    let id = open(&mut w, "plan", GRANT, true);
+    plan_and_review(&w, id, true);
+    grant(&w, id, GrantWhat::Plan, true, None).unwrap();
+    let event = Event::SetCriteria {
+        items: vec!["丙".to_string()],
+        why: "併成一條".to_string(),
+    };
+    w.h.apply(Act::new(
+        id,
+        event,
+        Actor::Web {
+            seen: version(&w, id),
+        },
+    ))
+    .unwrap();
+    at_gate(&w, id, GRANT, "ok");
+    assert!(passed_by_grant(&w, id).is_empty());
+}
+
 /// 走到推分支那格、交 PR（檢查中）；回在跑等 CI 那時。
 fn to_ci(w: &mut World, key: &'static str, head: &str) -> JobId {
     let id = open(w, key, GRANT, true);

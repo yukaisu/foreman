@@ -192,6 +192,8 @@ pub enum CheckOf {
     Risk,
     /// 缺的那一項資料的名字。
     Fact,
+    /// 完成條件第幾版（面板 `criteria.version`；0 是還沒鎖的草稿）。
+    Criteria,
 }
 
 /// 按下去要寫什麼（還沒放畫面填的東西）。
@@ -236,6 +238,8 @@ pub enum Go {
     Risk,
     /// 勾或取消勾授權（`input.on`）；merge 那格勾的那一版取自比對值。
     Grant(GrantWhat),
+    /// 改完成條件（`input.items`、`input.reason`）：鎖了換下一版，還沒鎖改草稿。
+    EditCriteria,
     /// 〔重新開始〕：不寫，回這件現在的樣子。
     Restart,
     /// 這個選擇還沒接上：回做不了，`raw` 是這句。
@@ -294,6 +298,7 @@ impl Row {
                 json!({"risk": s.ok().and_then(|r| risk::value(&r.row.job))})
             }
             CheckOf::Fact => json!({"fact": missing_fact(s).map(|(f, _)| f)}),
+            CheckOf::Criteria => json!({"criteria": criteria_version(s)}),
         })
     }
 }
@@ -376,6 +381,45 @@ fn plan_pass_shows(s: &Seen) -> bool {
 /// 表裡現在這格或後面有合併那一關。走到合併頁時直接按〔合併〕，不畫它。
 fn merge_agree_shows(s: &Seen) -> bool {
     s.you.is_none() && s.pr_open() && s.gate_ahead("merge")
+}
+
+/// 完成條件第幾版：鎖住的那一版，還沒鎖有草稿是 0，沒有條件是 `None`（跟面板 `criteria.version` 同一個算法）。
+fn criteria_version(s: &Seen) -> Option<u32> {
+    let c = &s.ok()?.row.job.criteria;
+    match (&c.locked, &c.draft) {
+        (Some(l), _) => Some(l.version),
+        (None, Some(_)) => Some(0),
+        (None, None) => None,
+    }
+}
+
+/// 〔改完成條件〕：核准計畫頁停的這一關會鎖條件、有草稿（或已經鎖了）；合併頁已經鎖了。
+/// 規則正本在 `decide.rs` 的 `set_criteria`（寫入那筆再判一次），這裡只決定畫不畫。
+fn criteria_edit_shows(s: &Seen) -> bool {
+    let Some(r) = s.ok() else {
+        return false;
+    };
+    let c = &r.row.job.criteria;
+    if c.locked.is_some() {
+        return kind_is(s, YouKind::ApprovePlan) || kind_is(s, YouKind::Merge);
+    }
+    let locks = |step: usize| {
+        r.table
+            .as_ref()
+            .and_then(|t| t.steps.get(step))
+            .is_some_and(|st| {
+                matches!(
+                    st.body,
+                    Body::Gate {
+                        locks_criteria: true,
+                        ..
+                    }
+                )
+            })
+    };
+    kind_is(s, YouKind::ApprovePlan)
+        && c.draft.is_some()
+        && s.you.is_some_and(|y| locks(y.need.step))
 }
 
 fn not_started(s: &Seen) -> bool {
@@ -704,6 +748,17 @@ pub static ROWS: &[Row] = &[
             Some(due) if due > s.now => Ok(Go::Unhold),
             _ => Err(Why::NotNow),
         },
+    },
+    Row {
+        button: "B71",
+        action: "criteria_edit",
+        check: CheckOf::Criteria,
+        check_fields: &["criteria"],
+        input: &["items", "reason"],
+        bumps: true,
+        only_if_can: false,
+        shows: criteria_edit_shows,
+        judge: |_| Ok(Go::EditCriteria),
     },
     Row {
         button: "B72",

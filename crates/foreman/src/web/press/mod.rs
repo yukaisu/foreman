@@ -291,6 +291,24 @@ fn press(
             })
             .map(ver)
         }
+        Go::EditCriteria => {
+            let why = words(input, "reason", "先寫一句為什麼要改再送")?;
+            let Some(items) = input["items"].as_array() else {
+                return Err(reply::refused("failed", "送出的內容沒有新的完成條件"));
+            };
+            let items: Option<Vec<String>> = items
+                .iter()
+                .map(|v| v.as_str().map(str::to_string))
+                .collect();
+            let Some(items) = items else {
+                return Err(reply::refused("failed", "完成條件每一條要是一段字"));
+            };
+            let event = Event::SetCriteria {
+                items,
+                why: why.as_str().to_string(),
+            };
+            h.apply(act(job, event, actor, check)).map(ver)
+        }
         // 畫面會出現它，表示控制程式那一刻已經在請 AI 收、收掉自動重派；按了只回現在的樣子。
         Go::Snooze => {
             let until = snooze_until(input, &seen, now)?;
@@ -408,8 +426,8 @@ fn checked(row: &Row, seen: &table::Seen, sent: &Value) -> Option<Option<Check>>
             head: Some(sent.get("head")?.as_str()?.to_string()),
             approve: false,
         }),
-        // 風險、缺哪一項一變版本號就加一，送出前比過版本號；這裡再比一次只為了讀得懂。
-        CheckOf::Risk | CheckOf::Fact => {
+        // 風險、缺哪一項、完成條件第幾版一變版本號就加一，送出前比過版本號；這裡再比一次只為了讀得懂。
+        CheckOf::Risk | CheckOf::Fact | CheckOf::Criteria => {
             return (row.check_now(seen).as_ref() == Some(sent)).then_some(None);
         }
     })

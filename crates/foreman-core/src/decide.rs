@@ -32,6 +32,8 @@
 //!   能不能送由資料檔那層照 `start::gate` 判。
 //! - 完成條件（`Job.criteria`）：交條件的格子過了只記成草稿；鎖的關卡核准或被條件跳過時，還沒鎖才拿草稿鎖成第 1 版，
 //!   已經鎖了就不動（之後再交的只當建議）。改條件只收 `SetCriteria`，版本加一、狀態不動；誰能送由資料檔那層擋。
+//!   還沒鎖時只在停在會鎖條件的關卡、有草稿時改得了草稿（版號照舊 0），按核准時鎖成改過的那份；
+//!   之後 AI 重寫計畫又交一份草稿會蓋掉它（核准頁攤的是新草稿，看得到）。
 //!   檢查格交的逐條結果決定怎麼走：有沒達到的照表的「不過」走；沒有沒達到、有看不出來的直接停下等你（不自動退回）；
 //!   全達到才算過。AI 自己說不過時不看逐條結果。跟 `lost` 一樣，舊資料沒有這一欄，空的時候不寫出來。
 //! - 跟主分支衝突（`Conflicted`，只有合併那類動作會送）照那一格的 `on_conflict` 退回，次數記在 `Job.conflicts`，
@@ -1048,12 +1050,11 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
-    /// 人改完成條件：要已經鎖了、有理由、條目合限制、跟現在不一樣；版本加一，狀態不動。
+    /// 人改完成條件：有理由、條目合限制、跟現在不一樣（鎖了跟鎖的那一版比，還沒鎖跟草稿比）。
+    /// 已經鎖了：版本加一，狀態不動。還沒鎖：只在停在會鎖條件的關卡、有草稿時改草稿（`edit_draft`），
+    /// 按核准時鎖成你改的這份；其他時候不收（還沒有畫面看得到草稿，改了也不知道核准的是哪份）。
     fn set_criteria(&mut self, items: &[String], why: &str) -> Result<(), Refusal> {
         let bad = |detail: String| Err(Refusal::BadCriteria { detail });
-        let Some(old) = &self.job.criteria.locked else {
-            return Err(Refusal::NotNow);
-        };
         if why.trim_matches(criteria::BLANK).is_empty() {
             return bad("要附理由".to_string());
         }
@@ -1061,6 +1062,10 @@ impl<'a> Walk<'a> {
             return bad(detail);
         }
         let items = trimmed(items);
+        let why = why.trim_matches(criteria::BLANK).to_string();
+        let Some(old) = &self.job.criteria.locked else {
+            return self.edit_draft(items, why);
+        };
         if items == old.items {
             return bad(format!("跟現在的第 {} 版一字不差", old.version));
         }
@@ -1071,9 +1076,45 @@ impl<'a> Walk<'a> {
         self.notes.push(Note::CriteriaChanged {
             version,
             items: items.clone(),
-            why: why.trim_matches(criteria::BLANK).to_string(),
+            why,
         });
         self.job.criteria.locked = Some(Locked { version, items });
+        Ok(())
+    }
+
+    /// 還沒鎖時改草稿：停在會鎖條件的關卡（`locks_criteria`）、有草稿才收；跟草稿一字不差不收。版號照舊是 0。
+    fn edit_draft(&mut self, items: Vec<String>, why: String) -> Result<(), Refusal> {
+        let Status::WaitingYou {
+            step,
+            why: Why::Gate,
+            ..
+        } = self.job.status
+        else {
+            return Err(Refusal::NotNow);
+        };
+        let locks = matches!(
+            self.step(step)?.body,
+            Body::Gate {
+                locks_criteria: true,
+                ..
+            }
+        );
+        let Some(draft) = &self.job.criteria.draft else {
+            return Err(Refusal::NotNow);
+        };
+        if !locks {
+            return Err(Refusal::NotNow);
+        }
+        if items == *draft {
+            return Err(Refusal::BadCriteria {
+                detail: "跟現在的草稿一字不差".to_string(),
+            });
+        }
+        self.notes.push(Note::CriteriaDraftEdited {
+            items: items.clone(),
+            why,
+        });
+        self.job.criteria.draft = Some(items);
         Ok(())
     }
 
