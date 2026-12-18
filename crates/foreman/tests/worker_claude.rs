@@ -782,7 +782,7 @@ fn fixtures_hold_no_local_paths() {
     for entry in std::fs::read_dir(FIXTURES).unwrap() {
         let path = entry.unwrap().path();
         let text = std::fs::read_to_string(&path).unwrap();
-        for bad in ["/tmp/", "/home/", "/run/user/"] {
+        for bad in ["/tmp/", "/dev/shm/", "/home/", "/run/user/"] {
             assert!(!text.contains(bad), "{} 有 {bad}", path.display());
         }
     }
