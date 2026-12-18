@@ -237,7 +237,7 @@
 
 `blocked` 是為什麼現在沒去叫 AI：`{why, until, raw}`，沒被擋住是 null。`why` 是 `quota` 額度用完、帳號停著，`quota_unknown` 有帳號停著、但讀不到現在登入的是哪個帳號（寧可晚跑），`no_age_gate` 控制程式啟動時沒設「新版套件滿 7 天才准裝」那道保護（`--ai-path-prepend`），`claude_unverified` 這個版本還沒驗過或沒驗過關；`until` 是最快幾點會再試（時間或 null，null＝不知道），`raw` 是原文。這時工作照樣是在做、`running` 是 null 或 false，畫面不要當成 AI 不見了（見對照表）。
 
-`retry` 是控制程式自己做的那一格（推分支、開 PR、等自動檢查、合併）連續回錯、正在重試時卡在哪：`{action, after_you, attempt, since, next_at, give_up_at, raw}`，沒在重試是 null；只錯一次就接回的不給，連續失敗第 2 次起才有。`action` 是哪個動作：`push_branch` 推分支，`open_pr` 開 PR，`wait_ci` 等自動檢查，`merge` 合併（後端存的動作名是 `push-branch` 這種，給畫面時把 `-` 換成 `_`）。`after_you` 是這個動作是不是你按過才做的：`pr_merge` 你按過〔合併〕，`pr_merge_agree` 你勾過〔檢查過了就自己合〕；不是你直接按的（推分支、開 PR、等自動檢查）是 null。`attempt` 是這一串連續失敗到第幾次（從 2 起，GitHub 回「還在跑」就從頭數），`since` 是這一串第一次失敗的時間，`next_at` 是下一次重試的時間，`give_up_at` 是再不行就停下、移到等你的時間，`raw` 是最後一次的錯，原文。重試成功或停下後變回 null，停下的原因寫在那張「沒做完」的卡上。有 `retry` 時 `running` 是 true、`blocked` 是 null。
+`retry` 是控制程式自己做的那一格（推分支、開 PR、等自動檢查、合併）連續回錯、正在重試時卡在哪：`{action, after_you, attempt, since, next_at, give_up_at, raw}`，沒在重試是 null；只錯一次就接回的不給，連續失敗第 2 次起才有。`action` 是哪個動作：`push_branch` 推分支，`open_pr` 開 PR，`wait_ci` 等自動檢查，`merge` 合併（後端存的動作名是 `push-branch` 這種，給畫面時把連字號換成底線）。`after_you` 是這個動作是不是你按過才做的：`pr_merge` 你按過〔合併〕，`pr_merge_agree` 你勾過〔檢查過了就自己合〕；不是你直接按的（推分支、開 PR、等自動檢查）是 null。`attempt` 是這一串連續失敗到第幾次（從 2 起，GitHub 回「還在跑」就從頭數），`since` 是這一串第一次失敗的時間，`next_at` 是下一次重試的時間，`give_up_at` 是再不行就停下、移到等你的時間，`raw` 是最後一次的錯，原文。重試成功或停下後變回 null，停下的原因寫在那張「沒做完」的卡上。有 `retry` 時 `running` 是 true、`blocked` 是 null。
 
 ### `snooze`
 

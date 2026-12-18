@@ -233,6 +233,7 @@ button.crumb:hover{color:#fff;text-decoration-color:var(--fg2)}
 .chev{width:14px;height:14px;display:inline-block;vertical-align:-2px;margin:0 3px;color:var(--fg)}
 .auth{background:var(--done);color:var(--ink);border-radius:2em;padding:0 9px;font-weight:600}   /* 授權字膠囊 */
 .auth.hold{background:color-mix(in srgb,var(--wait) 16%,transparent);color:#f2d9a6}   /* 〔等額度〕〔沒起 AI〕：還沒叫 AI，不是出錯 */
+.auth.retry{background:color-mix(in srgb,var(--stuck) 20%,transparent);color:#f4c7c3}   /* 〔重試中・第 N 次〕：程式自己在重試，出錯但還在試 */
 .red{background:var(--stuck);color:var(--ink);border-radius:2em;padding:0 9px;font-weight:700}   /* AI 沒在跑：紅膠囊（紅字疊在新的列亮底上對比不到 4.5） */
 .pg{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 @media (min-width:641px){.l2 .pg{width:136px}}   /* 進度格固定寬：有沒有進度格，前面的目標下拉都對齊 */
@@ -412,3 +413,9 @@ dialog.zoom::backdrop{background:rgba(14,16,20,.88)}
 /* 考題看了答案：答案原地展開在那題下面，淡藍底一塊，按〔知道了〕才搬走 */
 .ans{background:var(--selbg);border-radius:6px;padding:7px 10px;margin-top:6px;overflow-wrap:anywhere}
 .ans b{margin-right:4px}
+/* 控制程式自己那格重試中：錯誤原文用等寬字（是程式吐的原句），長的換行不撐破；列上最多三行，全文在面板「卡在哪」 */
+.raw{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--fg);overflow-wrap:anywhere;white-space:pre-wrap;background:color-mix(in srgb,var(--fg) 6%,transparent);border-radius:4px;padding:1px 6px}
+.was.rt .raw{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3;overflow:hidden;justify-self:start;max-width:100%}
+.rtbox{display:grid;gap:4px}
+.rtbox .k2{color:var(--fg2);margin-top:4px}
+.rtbox .raw{display:block;padding:6px 8px;max-height:16em;overflow:auto}

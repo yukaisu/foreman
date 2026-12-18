@@ -6,7 +6,7 @@ import { h, fill, icon, okLink } from './dom.js';
 import { kindOf, slotOf } from './board.js';
 import { isNew, LOCAL_ONLY, pressable } from './rules.js';
 import {
-  AGO, askedQuestion, blockedLabel, childLine, clock, GLOBAL_WHY, headline, heldText, idleFrom, KIND_LABEL, mergeHeld, pickResult, prText, REVIEW_PICK, snoozeChoices, snoozeText, TRACKS, UNDECIDED_WHERE, waitsText, whyText,
+  AGO, askedQuestion, blockedLabel, retryLast, retrySentence, childLine, clock, GLOBAL_WHY, headline, heldText, idleFrom, KIND_LABEL, mergeHeld, pickResult, prText, REVIEW_PICK, snoozeChoices, snoozeText, TRACKS, UNDECIDED_WHERE, waitsText, whyText,
 } from './text.js';
 import { canPick, unpicked } from './week.js';
 import { confirmLabel, disarm, draft, isArmed, isPending, needsConfirm, press, reasonKey, resultFor, setDraft } from './act.js';
@@ -257,6 +257,12 @@ export function tagOf(job) {
 
 export const JUST_STARTED = '剛開始，AI 還沒回報在做什麼';
 
+// 這件有沒有在重試（`ai.retry` 是物件、第幾次是數字）；後端給的形狀不對就當沒有，照平常畫。
+export const retryOf = (job) => {
+  const r = job.ai?.retry;
+  return r && typeof r === 'object' && Number.isFinite(r.attempt) ? r : null;
+};
+
 // 第二行那一句。
 export function sentence(job, slot, ctx) {
   const title = job.title ?? '';
@@ -265,6 +271,8 @@ export function sentence(job, slot, ctx) {
   if (job.state === 'ai_gone') return `上次在做：${job.ai?.doing ?? title}`;
   // 被額度或叫 AI 前的檢查擋住：第二行寫原因（後端給的原文，含幾點自己接著做或怎麼補）。
   if (slot === 'working' && typeof job.ai?.blocked?.raw === 'string') return job.ai.blocked.raw;
+  // 控制程式自己那格一直回錯、正在重試：寫做哪件事卡住、試了幾次、下次幾點（格式說明「### `ai`」的 `retry`）。
+  if (slot === 'working' && retryOf(job)) return retrySentence(job.ai.retry, ctx.now, ctx.tz);
   if (slot === 'waiting') return waitsText(job.waits_for, ctx.tz);
   if (slot === 'not_started') return job.approved_waiting_start === true ? '計畫已經核准，要你按〔開始寫程式〕才動手。' : '';
   if (slot === 'finished') return '';
@@ -284,6 +292,8 @@ function rightSide(job, slot, ctx, rs) {
     // 被擋住時還沒叫 AI，「幾分鐘沒動」沒有意義，換成〔等額度〕／〔沒起 AI〕。
     const blocked = slot === 'working' ? job.ai?.blocked : null;
     if (blocked && typeof blocked === 'object') bits.push(h('span', { class: 'auth hold', 'data-blocked': blocked.why ?? '' }, blockedLabel(blocked.why)));
+    // 重試中：程式一直在動，「幾分鐘沒動」沒有意義，換成〔重試中・第 N 次〕。
+    else if (slot === 'working' && retryOf(job)) bits.push(h('span', { class: 'auth retry' }, `重試中・第 ${job.ai.retry.attempt} 次`));
     else if (slot === 'working') bits.push(agoTag('idle', idleFrom(job.ai), ctx.now));
     if (job.approved_waiting_start === true) bits.push('等你按開始');
   }
@@ -437,6 +447,12 @@ export function jobRow(job, slot, ctx) {
     extra.push(h('div', { class: 'due' }, q.due.undoable === true && def ? `${clock(q.due.at, ctx.tz)} 前不回，就照「${def}」做。` : `${clock(q.due.at, ctx.tz)} 前沒回會再提醒，一直等你。`));
   }
   if (kind === 'missing_fact' && job.you?.detail?.why) extra.push(h('div', { class: 'due' }, job.you.detail.why));
+  if (slot === 'working' && retryOf(job)) {
+    const r = job.ai.retry;
+    // 原文很長（上千字、帶換行）時列上只留三行，全文在〔看摘要〕的「卡在哪」。
+    extra.push(h('div', { class: 'was rt' }, h('span', { class: 'k' }, '錯誤原文'), h('code', { class: 'raw', title: String(r.raw ?? '') }, String(r.raw ?? ''))));
+    extra.push(h('div', { class: 'was rt' }, h('span', { class: 'k' }, '最晚'), h('span', {}, retryLast(r, ctx.now, ctx.tz))));
+  }
   if (slot === 'finished') {
     if (job.intended) extra.push(h('div', { class: 'was' }, h('span', { class: 'k' }, '原本想做'), h('span', {}, job.intended)));
     if (job.delivered) extra.push(h('div', { class: 'got' }, h('span', { class: 'k' }, '做出了'), h('span', {}, job.delivered)));

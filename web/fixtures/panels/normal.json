@@ -68,6 +68,16 @@
       "tests": null,
       "risk": null
     },
+    "460": {
+      "summary": {"want": null, "how": null, "not_doing": null, "review_note": null, "outcome": null, "changes": null, "checks": null, "take": null, "report": null, "cancelled": null, "others": null, "steps": null, "did": null},
+      "plan": {"text": "# 書目頁的出版社改成可點\n\n出版社名字改成連結，點了列出同出版社的書。\n", "sha": "c7d1e060"},
+      "review": null, "mockup": null, "outputs": null, "chat": [], "criteria": null, "tests": null, "risk": null
+    },
+    "461": {
+      "summary": {"want": null, "how": null, "not_doing": null, "review_note": null, "outcome": null, "changes": null, "checks": null, "take": null, "report": null, "cancelled": null, "others": null, "steps": null, "did": null},
+      "plan": {"text": "# 搜尋頁的書名太長時斷行\n\n書名超過兩行時斷行加刪節號，滑過看全名。\n", "sha": "c7d1e061"},
+      "review": null, "mockup": null, "outputs": null, "chat": [], "criteria": null, "tests": null, "risk": null
+    },
     "418": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
       "plan": {"text":"# 書目頁的作者連結改成可點\n\n作者名字改成連結，點了到作者頁；兩個作者各自一個連結。\n","sha":"b81c2e04"},
