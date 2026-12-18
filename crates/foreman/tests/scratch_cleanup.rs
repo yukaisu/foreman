@@ -1,5 +1,6 @@
 //! 測試暫存資料夾的收尾（`scratch`）：過了就刪、沒過留著並印路徑；建在 TMPDIR 指的地方；
 //! 每支測試程式第一次建資料夾時清掉「建它的程式已不在、一小時沒動」的殘留，掃 TMPDIR、`/tmp`、`/dev/shm` 三處。
+//! 叫過 `keep` 的資料夾過了也留著（別支測試還要經過它裡面的路徑），只有它不受影響、同一支的其他資料夾照刪。
 //!
 //! 「過與沒過」要等測試執行緒結束才看得到，所以用 `current_exe()` 起自己跑兩支 `#[ignore]` 小幫手
 //! （一支過、一支 panic），子程式的 TMPDIR 指到這支測試自己的資料夾，跑完看裡面剩什麼。
@@ -50,6 +51,19 @@ fn helper_fail() {
     let dir = scratch::make("foreman-store", "helper-fail");
     report(&format!("fail {}", dir.display()));
     panic!("小幫手故意失敗");
+}
+
+#[test]
+#[ignore = "只給 scratch_cleanup 自己起子程式用"]
+fn helper_keep() {
+    if std::env::var_os(PROBE).is_none() {
+        return;
+    }
+    let kept = scratch::make("foreman-store", "helper-kept");
+    let other = scratch::make("foreman-store", "helper-other");
+    scratch::keep(&kept);
+    report(&format!("kept {}", kept.display()));
+    report(&format!("other {}", other.display()));
 }
 
 #[test]
@@ -135,6 +149,22 @@ fn pass_removed_fail_kept(threads: usize) {
         "過的那支不該印；輸出：\n{text}"
     );
     assert!(!left.exists(), "第一次建資料夾時要清掉 TMPDIR 裡的舊殘留");
+}
+
+#[test]
+fn keep_survives_a_pass_and_only_that_one() {
+    let t = scratch::make("foreman-store", "keep");
+    let probe = t.join("probe.txt");
+    let (lines, text) = run_self(&t, &probe, &["helper_keep"], 1);
+    let find = |tag: &str| -> PathBuf {
+        let line = lines
+            .iter()
+            .find_map(|l| l.strip_prefix(&format!("{tag} ")))
+            .unwrap_or_else(|| panic!("小幫手 {tag} 沒回報；輸出：\n{text}"));
+        PathBuf::from(line)
+    };
+    assert!(find("kept").exists(), "叫過 keep 的過了也要留著");
+    assert!(!find("other").exists(), "同一支沒叫 keep 的照刪");
 }
 
 #[test]

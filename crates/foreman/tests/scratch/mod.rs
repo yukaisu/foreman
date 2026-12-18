@@ -95,6 +95,12 @@ pub fn make(prefix: &str, name: &str) -> PathBuf {
     dir
 }
 
+/// 這支測試過了也不刪 `dir`（`make` 建的那個），交給殘留清理：建它的程式結束、一小時沒動之後才收。
+/// 給別支測試還要經過它裡面的路徑的情況用（例：真 AI 測試共用的版本紀錄，記的是經過這裡的路徑）。
+pub fn keep(dir: &Path) {
+    MADE.with(|m| m.dirs.borrow_mut().retain(|d| d != dir));
+}
+
 /// 接在原本的 panic hook 前面：記「出過錯」、印留下的路徑，再照原本的印訊息。
 fn install_hook() {
     let previous = std::panic::take_hook();
