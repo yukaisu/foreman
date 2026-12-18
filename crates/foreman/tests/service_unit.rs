@@ -8,6 +8,7 @@
 //!    裝到暫存資料夾，不碰系統）。
 //! 5. 碰系統的兩列：`systemd-analyze --user verify` 驗產出的檔；真的用 `--runtime` 那處起一個單位，
 //!    `ExecStart` 換成把收到的參數寫進檔的小腳本，比對跟原本的路徑一字不差。要能用 `systemctl --user`，不略過。
+//!    `systemd-analyze` 一律經 `analyze_verify` 叫，給它自己的 `XDG_RUNTIME_DIR`（為什麼見該函式）。
 //!
 //! 保護不到：真的裝、被砍後系統起回來、拿掉（`service_install.rs`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -23,8 +24,9 @@ use foreman::cmd_service::{
 use foreman::exit;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::time::Duration;
 use worker_common::{temp_dir, wait_until};
 
@@ -553,17 +555,52 @@ fn a_failed_step_counts_as_done_only_when_asking_again_says_so() {
     assert!(e.contains("再問一次也問不到"), "{e}");
 }
 
+/// 叫 `systemd-analyze --user verify` 驗一份服務檔，給它自己一個暫存的 `XDG_RUNTIME_DIR`。
+///
+/// 為什麼：它驗的時候會起一個測試用的使用者層管理程式，在 `$XDG_RUNTIME_DIR/systemd/private` 開自己的專線，
+/// 把正在跑的使用者層 systemd 那個蓋掉（systemd 255 實測，每叫一次換一次）。它開著的那一下，別的程式的
+/// `systemctl --user` 連到它、被掛斷，回「Transport endpoint is not connected」；它結束後那個位置只剩打不通的檔，
+/// `systemctl --user` 改走使用者的 D-Bus。同時跑的測試（與本機上真的在跑的控制程式）就偶爾紅在「連不上」。
+/// 給它暫存資料夾，它的專線就開在那裡。要驗的服務檔是直接給路徑的，不從這個資料夾找，驗的內容不變。
+///
+/// 叫完看暫存資料夾裡有沒有 `systemd/`（它開專線前會先建）：沒有就表示它沒用到這個資料夾，可能又去蓋系統那個，
+/// 這列失敗。拿掉下面的 `env`，單獨跑就紅。不直接比對系統的專線有沒有被換：本機別的分支跑舊版測試時也會換它，會冤枉這裡。
+/// 什麼時候拿掉這個斷言：systemd 哪天改成驗的時候不開專線（不建 `systemd/`），這條會紅，那時已經不會蓋系統的，拿掉即可。
+/// 專線路徑超過 107 字元（Unix socket 的上限）時它不建 `systemd/`，所以先擋路徑太長，訊息照實說。
+fn analyze_verify(dir: &Path, file: &Path) -> Output {
+    let own = dir.join("analyze-runtime");
+    // 先清掉：底下的 `systemd/` 一定是這一次建的。
+    let _ = std::fs::remove_dir_all(&own);
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let socket = own.join("systemd/private");
+    assert!(
+        socket.as_os_str().len() <= 107,
+        "暫存資料夾的路徑太長（{}，{} 字元，Unix socket 最多 107）：把 TMPDIR 改短再跑",
+        socket.display(),
+        socket.as_os_str().len()
+    );
+    let out = Command::new("systemd-analyze")
+        .env("XDG_RUNTIME_DIR", &own)
+        .args(["--user", "verify"])
+        .arg(file)
+        .output()
+        .expect("要有 systemd-analyze");
+    assert!(
+        own.join("systemd").is_dir(),
+        "systemd-analyze 沒在給它的暫存資料夾開專線（{} 底下沒有 systemd/），它可能又去蓋系統那支",
+        own.display()
+    );
+    out
+}
+
 #[test]
 fn systemd_analyze_accepts_the_unit() {
     let dir = temp_dir("service-unit-verify");
     let text = unit_text(&unit_at(&dir, Path::new(env!("CARGO_BIN_EXE_foreman"))));
     let file = dir.join("fmsvc-verify.service");
     std::fs::write(&file, &text).unwrap();
-    let out = Command::new("systemd-analyze")
-        .args(["--user", "verify"])
-        .arg(&file)
-        .output()
-        .expect("要有 systemd-analyze");
+    let out = analyze_verify(&dir, &file);
     assert!(
         out.status.success(),
         "systemd-analyze verify 不收：{}\n{text}",
@@ -1023,11 +1060,7 @@ fn unit_text_with_real_ai_writes_the_flags_and_the_path() {
         ..unit_with_ai(ODD_PATH)
     });
     std::fs::write(&file, &exe_text).unwrap();
-    let out = Command::new("systemd-analyze")
-        .args(["--user", "verify"])
-        .arg(&file)
-        .output()
-        .expect("要有 systemd-analyze");
+    let out = analyze_verify(&dir, &file);
     assert!(
         out.status.success(),
         "systemd-analyze verify 不收：{}\n{exe_text}",
@@ -1231,4 +1264,50 @@ fn service_env(
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
     )
+}
+
+/// 直接起 `systemd-analyze` 的只准有 `analyze_verify` 那一處（它給暫存的 `XDG_RUNTIME_DIR`，見該函式）。
+/// 掃 `crates/` 底下所有 `.rs`（各 crate 的 `src/`、`tests/` 與其他資料夾），去掉空白與換行再比字面（照 `only_one_place_runs_git.rs`）。
+/// 要搜的字用 `concat!` 拆開寫，這支自己不會被數到。保護不到：程式名存在變數裡、經過 shell 的——審查時看。
+#[test]
+fn systemd_analyze_runs_in_one_place() {
+    fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                rust_files(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    // 兩種寫法都認：只寫程式名，或寫完整路徑（`…/systemd-analyze"`）。
+    let needles = [
+        concat!("Command::new(\"systemd-", "analyze\")"),
+        concat!("/systemd-", "analyze\")"),
+    ];
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    rust_files(&repo.join("crates"), &mut files);
+    let mut found = Vec::new();
+    for file in &files {
+        let text: String = std::fs::read_to_string(file)
+            .unwrap()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let n: usize = needles.iter().map(|n| text.matches(n).count()).sum();
+        if n > 0 {
+            found.push((file.strip_prefix(&repo).unwrap().display().to_string(), n));
+        }
+    }
+    println!(
+        "掃了 {} 個檔，直接起 systemd-analyze 的：{found:?}",
+        files.len()
+    );
+    assert_eq!(
+        found,
+        [("crates/foreman/tests/service_unit.rs".to_string(), 1)],
+        "直接起 systemd-analyze 的地方多了：改呼叫 service_unit.rs 的 analyze_verify（它給暫存的 XDG_RUNTIME_DIR，不蓋系統的專線）"
+    );
 }
