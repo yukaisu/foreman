@@ -7,10 +7,11 @@
 //!   或只是重記一次同樣的東西，無害。
 //! - 記下的成功在三種時候清掉（再來的照常處理）：同一件有別的按鈕送出成功（不管版本號變不變）；
 //!   寫入的執行緒說這件變成比記下的更新的版本（自己那次寫入的那則等於記下的，不清；AI 在不在翻面的記帳
-//!   版本號不變，也不清）；頁面層按鈕（〔全部看過〕）成功時清掉所有記錄。
+//!   版本號不變，也不清）；〔全部看過〕成功時清掉所有記錄。
 //! - 改版報告那三顆（`job` 是 null）以改版工作編號（`check.revision`）當「哪一件」：同一份報告上按成功一顆，
 //!   同一份的其他記錄就清掉，5 秒內選甲、乙、再選甲，第三下照常寫入、不回第一下的結果。系統通知的〔看完了〕
-//!   仍是沒有哪一件：同一則重送第二次本來就回不收；成功時跟頁面層一樣清掉所有記錄，只是少擋幾次重送，無害。
+//!   仍是沒有哪一件：同一則重送第二次本來就回不收；成功時只換掉自己那筆，不清別顆的記錄（清了的話，5 秒內
+//!   先有別顆成功、再按〔看完了〕，前一顆的網路重送會回畫面過期）。
 //!   刻意不處理：用終端機 `foreman upgrade pick` 改選不加修改次數、也不經這一層，網頁甲 → 指令乙 → 網頁甲在
 //!   5 秒內仍回第一下的結果；要兩邊同時操作才碰得到。
 //! - 每個函式直接收 `now`（正式的從網頁後端的時鐘取），測試傳固定時間，不睡、不靠全域時鐘。
@@ -29,6 +30,8 @@ pub const KEEP_MS: Millis = 5_000;
 pub struct Key {
     pub body: String,
     pub job: Option<JobId>,
+    /// 是不是〔全部看過〕（B08 `seen_all`）：只有它成功時清掉每一件的記錄。
+    pub seen_all: bool,
 }
 
 impl Key {
@@ -45,6 +48,8 @@ impl Key {
                 .get("job")
                 .and_then(Value::as_i64)
                 .or_else(|| super::outer::revision_of(all)),
+            seen_all: all.get("button").and_then(Value::as_str) == Some("B08")
+                && all.get("action").and_then(Value::as_str) == Some("seen_all"),
         }
     }
 }
@@ -123,12 +128,15 @@ impl Dedupe {
         let mut slots = self.slots();
         match ok {
             Some(version) => {
-                // 同一件有別的按鈕成功：那幾筆記錄作廢；頁面層按鈕成功：每一件的都作廢。
+                // 同一件有別的按鈕成功：那幾筆記錄作廢；〔全部看過〕成功：每一件的都作廢；
+                // 其他沒有所屬工作的（系統通知〔看完了〕）只換掉自己那筆。
                 let job = ticket.key.job;
+                let all = ticket.key.seen_all;
                 slots.retain(|k, s| {
-                    (job.is_some() && k.job != job)
-                        || *k == ticket.key
+                    *k == ticket.key
                         || matches!(s, Slot::Running(_))
+                        || (!all && job.is_none())
+                        || (job.is_some() && k.job != job)
                 });
                 slots.insert(
                     ticket.key.clone(),
