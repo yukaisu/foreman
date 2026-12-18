@@ -4164,7 +4164,7 @@ async function walkStageFour(browser, exe, out) {
     ys.Y17 = ys.Y11;
     ys.Y16 = await sideSays('quiz', '考題');
     ys.Y2 = await weekOff('plan', '週規劃');
-    ys.Y7 = `${ys.Y2}（去處那排只在週規劃裡）`;
+    ys.Y7 = '這支沒驗：去處那排在週規劃裡，週規劃停用、進不去（停用見 Y2）';
     ys.Y13 = await weekOff('review', '週回顧');
     ys.Y18 = ys.Y2.startsWith('過') && ys.Y13.startsWith('過') ? '過：〔週規劃〕〔週回顧〕都停用' : `沒過：${ys.Y2}；${ys.Y13}`;
     ys.Y14 = (await page.$('#side [data-sec="goals"]')) ? '沒過：真資料沒有目標，左欄卻畫了本週目標' : '過：真資料沒有目標，左欄不畫本週目標';
@@ -4176,8 +4176,12 @@ async function walkStageFour(browser, exe, out) {
   } catch (e) {
     bad.push(`整關驗收：${e.message}`);
   } finally {
-    if (child && child.exitCode === null) await killRun();
+    // 被 SIGKILL 收掉的子行程 exitCode 仍是 null、signalCode 才有值：兩個都空才是還活著，不然 killRun 會等一個已經發過的 exit。
+    if (child && child.exitCode === null && child.signalCode === null) await killRun();
     await rm(dir, { recursive: true, force: true });
+    // 這支自己驗的件寫「沒過」「沒驗到」就算這段沒過（結果檔照寫）；「這支沒驗，見…」「不適用」照放行。
+    for (const [y, r] of Object.entries(ys)) if (/^(沒過|沒驗到)/.test(r)) bad.push(`整關驗收 ${y}：${r}`);
+    for (const [y, [who]] of Object.entries(Y_CHECKS)) if (who === '這支' && !ys[y]) bad.push(`整關驗收 ${y}：沒驗到（走到一半停了）`);
     const lines = Object.entries(Y_CHECKS).map(([y, [who, how]]) => `| ${y} | ${who} | ${how} | ${ys[y] ?? (who === '這支' ? '沒驗到' : who === '不適用' ? '不適用' : `這支沒驗，見 ${who}`)} |`);
     const btns = ['B36', 'B64'].map((k) => `| ${k} | ${extra[k] ?? '沒驗到'} |`);
     await writeFile(join(out, 'stage4-乙類25件.md'), `| 件 | 誰驗 | 怎麼驗 | 這次結果 |\n|---|---|---|---|\n${lines.join('\n')}\n\n別處沒按過、這支補按的按鈕：\n\n| 按鈕 | 這次結果 |\n|---|---|\n${btns.join('\n')}\n`);

@@ -14,7 +14,7 @@
 //! | 搗亂 | 守的程式 | 拿掉會紅的斷言 |
 //! |---|---|---|
 //! | 寫計畫交黑話 | `engine/program/check_words.rs` 命中就不過、退回寫計畫 | 「寫計畫起了兩次」（之後「黑話計畫在網頁資料看不到」也守同一件） |
-//! | 你按〔退回重寫〕帶一句 | `worker/run.rs` 的 `prompt_text` 接上次被退回的原因 | 「你退回的那句只出現在下一次寫計畫的題目裡」 |
+//! | 你按〔退回重寫〕帶一句 | `worker/run.rs` 的 `prompt_text` 接上次被退回的原因 | 「你退回的那句出現在下一次寫計畫的題目裡、剛好一次」「過了核准計畫，你退回計畫那句還跟著別格的題目送」 |
 //! | 寫程式時插一句 | `store/chat.rs` 的 `unsent` 只挑還沒送到的（送到的記了時間） | 「讀過的那句不再跟著重派的派工單送一次」 |
 //! | 寫程式時砍工人 | `worker/watch.rs` 發現工人不見、重派 | 「寫程式那格起 2 次」「同時兩個 AI 0 次」 |
 //! | 寫程式時砍控制程式 | `worker/watch.rs` 重開後核對、接回還在跑的工人（`adopted`） | 「寫程式那格起 2 次」（拿掉變 3 次） |
@@ -27,7 +27,8 @@
 //! | 乙：合併一直回錯到時限 | `engine/program/github/mod.rs` 寫 `retry.json`、時限前停下 | 「網頁寫得出第幾次、原文、下次幾點」「停成沒做完、原因帶原文」 |
 //!
 //! 「做到一半被砍掉留下鎖檔」那種當下時機，`workspace_crash.rs` 在同一個行程裡驗過；這支補的是真的程式在格子之間遇到鎖檔。
-//! 保護不到：真的瀏覽器畫面（`scripts/web-check.mjs --foreman`）；真的 AI 與真的 GitHub（整關驗收的真的一輪，手動跑、附紀錄）。
+//! 保護不到：黑話那份計畫從寫完到被退回之間（幾百毫秒）網頁看不看得到——只在停到核准計畫後取樣一次，守的是「退回後不留在網頁資料裡」；
+//! 真的瀏覽器畫面（`scripts/web-check.mjs --foreman`）；真的 AI 與真的 GitHub（整關驗收的真的一輪，手動跑、附紀錄）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod exec_file;
@@ -487,7 +488,7 @@ fn job_a_walks_the_real_table_to_merge_while_being_poked() {
         .count();
     assert_eq!(
         back, 1,
-        "你退回的那句只出現在下一次寫計畫的題目裡（第三次）"
+        "你退回的那句出現在下一次寫計畫的題目裡、剛好一次（第三次）"
     );
     // 停在核准計畫時放鎖檔：到開分支之前不會再起任何 AI 格，只有開分支那處清。
     w.lock();
@@ -566,6 +567,19 @@ fn job_a_walks_the_real_table_to_merge_while_being_poked() {
     assert!(
         carried.is_empty(),
         "讀過的那句又跟著第 {carried:?} 次執行的派工單送了一次"
+    );
+    // 你退回計畫那句帶給退回點到那一關之間的格子（寫計畫、審計畫：審的人要對照新計畫照改了沒，
+    // foreman-core 的 decide.rs 過了那一關才丟）；過了核准計畫，寫程式、審程式、交接的題目都不帶它。
+    let leaked: Vec<String> = w
+        .orders()
+        .into_iter()
+        .filter(|o| !["plan", "plan-review"].contains(&o.step_name.as_str()))
+        .filter(|o| prompt_text(o).contains(NOTE))
+        .map(|o| format!("{}（第 {} 次）", o.step_name, o.run))
+        .collect();
+    assert!(
+        leaked.is_empty(),
+        "過了核准計畫，你退回計畫那句還跟著別格的題目送：{leaked:?}"
     );
     // 合進去的那一版（PR 最後那一版）要先併進了別人那顆：合併那格發現主分支往前走，先併、重跑 CI 才合。
     let merged = hub.prs[0].merged_head.clone().expect("PR 沒記合併的那一版");

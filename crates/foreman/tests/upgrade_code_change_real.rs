@@ -425,13 +425,16 @@ fn loop_until_child(stage: &claude_stage::Stage, db: &Path, c: JobId, limit: Dur
         limit,
         || {
             let c2 = rusqlite::Connection::open(db).unwrap();
-            let id: Option<i64> = c2
-                .query_row(
-                    "SELECT id FROM jobs WHERE parent = ?1 ORDER BY id LIMIT 1",
-                    [c],
-                    |r| r.get(0),
-                )
-                .ok();
+            // 查不到列才算還沒開；其他錯（欄位名打錯這類）直接紅，不當成還沒開一直等。
+            let id: Option<i64> = match c2.query_row(
+                "SELECT id FROM jobs WHERE parent_job = ?1 ORDER BY id LIMIT 1",
+                [c],
+                |r| r.get(0),
+            ) {
+                Ok(id) => Some(id),
+                Err(rusqlite::Error::QueryReturnedNoRows) => None,
+                Err(e) => panic!("查 C 的子工作查不了：{e}"),
+            };
             child = id;
             id.is_some_and(|id| matches!(engine_common::status(db, id), Status::WaitingYou { .. }))
         },

@@ -190,7 +190,8 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
     // 只給測試用：真的 GitHub 查太密會撞每小時的上限，所以只准跟假的一起給（tests/cli_run.rs 守）。
     let github_poll_ms = match github_poll {
         None => None,
-        Some(_) if github != Some(Github::Fake) => {
+        // --github 打錯時上面已經報過，這裡只在真的給了 gh 時報（沒給 --github 就是假的）。
+        Some(_) if github == Some(Github::Gh) => {
             errors.push(
                 "--github-poll-ms 只准跟 --github fake 一起給（真的 GitHub 查太密會撞上限）"
                     .to_string(),
