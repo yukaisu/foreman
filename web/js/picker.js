@@ -21,6 +21,8 @@ const TABS = [
 let view = null;
 let timeZone = 'Asia/Taipei';
 let dragging = null;
+// 哪幾張工作卡的〔⋯〕攤開著（工作編號字串）。
+const opened = new Set();
 
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
 const ctxOf = () => ({ up: view.transport === 'up', snapshot: view.snapshot, now: view.now, tz: timeZone });
@@ -38,8 +40,20 @@ function jobCard(job, tab) {
   // data-item：重畫後焦點找回同一張卡的同一顆（面板只認 data-button 會跳到第一張卡、捲回最上面）。
   const item = { 'data-item': String(job.id) };
   const go = button(ctx, rs, job, 'B39', '→ 本週', { cls: '', attrs: item });
-  const more = button(ctx, rs, job, 'B36', null, { attrs: { class: 'more', 'aria-label': '更多：改去處、對話', ...item } });
+  // 〔⋯〕：跟左欄清單一樣在卡片下攤開〔對話〕；開關記在 opened，重畫挑選欄後照舊開著。
+  const k = String(job.id);
+  const more = button(ctx, rs, job, 'B36', null, {
+    attrs: { class: 'more', 'aria-label': '更多：對話', 'aria-expanded': String(opened.has(k)), ...item },
+    onClick: () => {
+      if (opened.has(k)) opened.delete(k);
+      else opened.add(k);
+      redrawPanel();
+    },
+  });
   if (more) more.append(icon('dots', 'more-ic'));
+  const area = more && opened.has(k)
+    ? h('div', { class: 'exp pick' }, h('button', { class: 'btn ghost sm', type: 'button', 'data-item': `${job.id}-chat`, on: { click: () => openJobPanel(job, 'chat') } }, '對話'))
+    : null;
   const card = h('div', {
     class: 'card', 'data-job': job.id, 'data-place': tab, draggable: go && !go.disabled ? 'true' : null,
     on: {
@@ -54,7 +68,8 @@ function jobCard(job, tab) {
   h('div', {},
     h('div', { class: 'hd' }, job.title ?? ''),
     h('div', { class: 'l2' }, h('span', { class: 'tx' }, job.stream ?? job.project ? h('span', { class: 'tag' }, job.stream ?? job.project) : null, `${monthDay(job.created_at, timeZone)} 建立`)),
-    h('div', { class: 'r' }, go, button(ctx, rs, job, 'B10', '看摘要', { attrs: item, onClick: () => openJobPanel(job) }), whyLine(rs), rs.res)),
+    h('div', { class: 'r' }, go, button(ctx, rs, job, 'B10', '看摘要', { attrs: item, onClick: () => openJobPanel(job) }), whyLine(rs), rs.res),
+    area),
   more ?? h('span'));
   return card;
 }

@@ -8,7 +8,7 @@ import { LOCAL_ONLY } from '../js/rules.js';
 import { ACTIONS, REPAIRED_TEXT, TWICE } from '../js/act.js';
 import { BLOCKED_LABEL, CHAT_MODES, PAIR_FAIL, REFUSED, UNPAIRED_TEXT } from '../js/text.js';
 import { SUMMARY_KEYS } from '../js/views.js';
-import { headline, NO_ASKS, OTHER_LABEL } from '../js/text.js';
+import { GATE_SAY, headline, NO_ASKS, OTHER_LABEL } from '../js/text.js';
 import { DEPTH, DEPTH_DEFAULT, JUST_STARTED, KNOW, KNOW_DEFAULT } from '../js/rows.js';
 
 const doc = await readFile(new URL('../format/README.md', import.meta.url), 'utf8');
@@ -186,7 +186,7 @@ test('配對沒成功的四種代號與字跟「### 配對」表一樣；「沒�
   assert.equal(repaired, REPAIRED_TEXT, '「沒配對」那列最後一句（重抓後已配對時寫的）');
 });
 
-// 畫面自己寫的三句白話（`other` 認得的兩種、`asks` 是 null 時）與 `doing` 是 null 時那句：格式說明寫了同一句，兩邊要一樣。
+// 畫面自己寫的白話（`other` 認得的兩種、`asks` 是 null 時五種關卡各一句與其他那句）與 `doing` 是 null 時那句：格式說明寫了同一句，兩邊要一樣。
 test('白話句：other 兩種、asks 與 doing 是 null 時那句，跟格式說明同一句', () => {
   const other = doc.split('`other` 現在有兩種')[1]?.split('\n')[0] ?? '';
   for (const [code, text] of Object.entries(OTHER_LABEL)) {
@@ -194,8 +194,15 @@ test('白話句：other 兩種、asks 與 doing 是 null 時那句，跟格式�
     assert.equal(headline({ id: 1, state: 'needs_you', you: { kind: 'other', other: code } }), text);
   }
   const asks = doc.split('\n').find((l) => l.startsWith('| `asks` |')) ?? '';
-  assert.ok(asks.includes(`null 時畫面寫「${NO_ASKS}」`), `格式說明 asks 那格是「${asks}」`);
-  assert.equal(headline({ id: 1, state: 'needs_you', you: { kind: 'approve_plan', asks: null } }), NO_ASKS);
+  // 五種關卡各一句：格式說明逐句寫、畫面照寫；種類數也要一樣（格式說明多寫一種、畫面漏了會紅）。
+  const gates = asks.split('null 時畫面照種類寫：')[1]?.split('；其他寫')[0] ?? '';
+  assert.equal(gates.match(/`[a-z_]+` 寫「/g)?.length, Object.keys(GATE_SAY).length, `格式說明 asks 那格的關卡句是「${gates}」`);
+  for (const [code, text] of Object.entries(GATE_SAY)) {
+    assert.ok(gates.includes(`\`${code}\` 寫「${text}」`), `格式說明 asks 那格沒寫 ${code} 的「${text}」`);
+    assert.equal(headline({ id: 1, state: 'needs_you', you: { kind: code, asks: null } }), text);
+  }
+  assert.ok(asks.includes(`；其他寫「${NO_ASKS}」`), `格式說明 asks 那格是「${asks}」`);
+  assert.equal(headline({ id: 1, state: 'needs_you', you: { kind: 'report', asks: null } }), NO_ASKS);
   assert.ok(doc.includes(`null 時畫面寫「${JUST_STARTED}」`), '格式說明 doing 那句對不上');
 });
 

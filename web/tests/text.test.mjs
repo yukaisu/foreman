@@ -9,7 +9,8 @@ import {
   ago, askedQuestion, chatHint, unreadText, childLine, clock, dayLabel, goalDone, headline, idle, idleFrom, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
   reviewSentence, snoozeChoices, snoozeText, standupHead, sysLines, unpickedNote, waited, waitsText, weekRange, whyText, quizDoneText,
   blockedLabel, resetLabel, spanLabel, whenLabel, testsNote, testsVerdict,
-  heldText, mergeHeld, nextDue, stoppedBecause, NO_ASKS,
+  heldText, mergeHeld, nextDue, stoppedBecause, NO_ASKS, GATE_SAY,
+  answerHeld, answerLeft, answerLine, hasHeld, shownQuestion,
   criteriaHead, criteriaStale, criteriaVerdict
 } from '../js/text.js';
 
@@ -141,7 +142,17 @@ test('第一行粗字：各類的例外', () => {
   const j = (kind, more = {}) => ({ id: 1, title: '標題', state: 'needs_you', you: { kind, asks: null, other: null, detail: null, ...more } });
   assert.equal(headline({ id: 1, title: '標題', state: 'working', you: null }), '標題');
   assert.equal(headline(j('approve_plan', { asks: '計畫寫好了' })), '計畫寫好了');
-  assert.equal(headline(j('approve_plan')), 'AI 停下來了，沒寫原因；打開摘要看它做到哪');
+  // 五種關卡 AI 沒寫那句：寫那關的固定句（流程本來就停在那等你，不是出事）；AI 寫了照用 AI 的。
+  assert.equal(headline(j('approve_plan')), '計畫寫好了，等你核准');
+  assert.equal(headline(j('confirm_direction')), '方向寫好了，等你確認');
+  assert.equal(headline(j('mockup')), '示意圖畫好了，等你看');
+  assert.equal(headline(j('first_take')), '初步看法寫好了，等你看');
+  assert.equal(headline(j('merge')), '做完了，等你決定要不要合併');
+  assert.equal(headline(j('merge', { asks: '可以合了嗎？' })), '可以合了嗎？');
+  // 五種以外照舊寫沒寫原因；原型鍊上的名字不當成關卡。
+  assert.equal(headline(j('report')), NO_ASKS);
+  assert.equal(headline(j('revision')), NO_ASKS);
+  assert.equal(Object.hasOwn(GATE_SAY, 'toString'), false);
   assert.equal(headline(j('missing_fact', { detail: { fact: 'ui' } })), '要你補一項：ui');
   assert.equal(headline(j('missing_fact', { asks: '要改畫面嗎？', detail: { fact: 'ui' } })), '要你補一項：要改畫面嗎？');
   assert.equal(headline(j('child_cancelled', { detail: { count: 2 } })), '2 件子工作被取消了，剩下的要照樣做完嗎？');
@@ -314,7 +325,10 @@ test('連不上時頁頂那條補一句：會改東西的按鈕先不能按；�
 
 test('現在能選哪一題：第一題在等 10 秒就輪到下一題，標題與對話提示跟著換；全部在等就沒有', () => {
   const q = (id, text) => ({ id, text, options: [] });
-  const job = (held, questions = [q(88, '第一題'), q(89, '第二題')]) => ({ id: 1, title: '工作', state: 'needs_you', held: held.map((question) => ({ question })), you: { kind: 'choose', asks: 'AI 另外寫的一句', detail: { questions } } });
+  const job = (held, questions = [q(88, '第一題'), q(89, '第二題')]) => ({
+    id: 1, title: '工作', state: 'needs_you', you: { kind: 'choose', asks: 'AI 另外寫的一句', detail: { questions } },
+    held: held.map((question, i) => ({ id: i + 1, button: 'B12', action: 'question_answer', question, input: { key: 'a' }, until: NOW + (i + 1) * 1000 })),
+  });
   assert.equal(askedQuestion(job([])).id, 88);
   assert.equal(headline(job([])), '第一題');
   assert.equal(askedQuestion(job([88])).id, 89);
@@ -325,10 +339,20 @@ test('現在能選哪一題：第一題在等 10 秒就輪到下一題，標題�
   assert.equal(askedQuestion(job([88, 89])), null);
   // 題目字是空的：退回 AI 寫的那句，標題不留白。
   assert.equal(headline(job([], [q(88, '  ')])), 'AI 另外寫的一句');
-  assert.equal(headline(job([88, 89])), 'AI 另外寫的一句');
+  // 全部都在等：寫最後選的那題（送出時間最晚那筆），不退回 AI 那句、也不寫沒寫原因。
+  assert.equal(headline(job([88, 89])), '第二題');
+  assert.equal(headline(job([89, 88])), '第一題');
+  assert.equal(shownQuestion(job([88, 89])).id, 89);
+  assert.equal(shownQuestion(job([88])).id, 89, '有能選的題就是那題');
+  assert.equal(shownQuestion({ you: { kind: 'choose', detail: { questions: [] } }, held: [] }), null);
+  assert.equal(headline({ ...job([88, 89], []), you: { kind: 'choose', asks: null, detail: { questions: [] } } }), NO_ASKS, '沒有題目才退回沒寫原因');
   assert.equal(askedQuestion({ you: { detail: null }, held: 'x' }), null);
   assert.match(chatHint(job([88])), /還沒選/);
   assert.match(chatHint(job([88, 89])), /送出後一起帶給它/);
+  // 全選了在等 10 秒時後端給的 chat_mode 還是 asked：照題目寫，不叫你去選已經選了的題。
+  assert.match(chatHint({ ...job([88, 89]), ai: { chat_mode: 'asked' } }), /送出後一起帶給它/);
+  assert.match(chatHint({ ...job([88]), ai: { chat_mode: 'asked' } }), /還沒選/);
+  assert.match(chatHint({ you: null, ai: { chat_mode: 'asked' } }), /還沒選/);
   // 沒有 chat_mode（舊資料）：不承諾會重新開始。
   assert.doesNotMatch(chatHint({ you: null }), /重新開始/);
   assert.match(chatHint({ you: null }), /先存著/);
@@ -440,6 +464,37 @@ test('mergeHeld：只認〔併進〕那種、要有時間；B12 選項那種不�
   assert.equal(mergeHeld({ held: [{ ...m, until: 'soon' }] }), null);
   assert.equal(mergeHeld({ held: null }), null);
   assert.equal(mergeHeld(null), null);
+});
+
+test('answerHeld：只取選了題目那種、要有時間，照送出時間排；〔併進〕那筆不算', () => {
+  const a = (id, until, question = 5) => ({ id, button: 'B12', action: 'question_answer', question, input: { key: 'x' }, until });
+  const m = { id: 3, button: 'B31', action: 'job_merge_into', question: null, input: { into: 9 }, until: NOW + 1000 };
+  assert.deepEqual(answerHeld({ held: [a(2, NOW + 9000), m, a(1, NOW + 4000), a(4, 'soon')] }).map((x) => x.id), [1, 2]);
+  assert.deepEqual(answerHeld({ held: null }), []);
+  assert.deepEqual(answerHeld(null), []);
+});
+
+test('answerLine：寫選項與題目的字；題目或選項對不上時寫退路字，不寫代號', () => {
+  const job = { you: { detail: { questions: [{ id: 88, text: '要含運費嗎？', options: [{ key: 'a', text: '含運費' }] }] } } };
+  assert.deepEqual(answerLine(job, { question: 88, input: { key: 'a' } }), { pick: '含運費', question: '要含運費嗎？' });
+  assert.deepEqual(answerLine(job, { question: 88, input: { key: 'zz' } }), { pick: '你選的那個', question: '要含運費嗎？' });
+  assert.deepEqual(answerLine(job, { question: 99, input: { key: 'a' } }), { pick: '你選的那個', question: '你選的那題' });
+  assert.deepEqual(answerLine({ you: null }, null), { pick: '你選的那個', question: '你選的那題' });
+});
+
+test('answerLeft：剩幾秒無條件進位；到了還沒送出寫正在送出', () => {
+  assert.equal(answerLeft(NOW + 10000, NOW), '10 秒後送出');
+  assert.equal(answerLeft(NOW + 8001, NOW), '9 秒後送出');
+  assert.equal(answerLeft(NOW, NOW), '正在送出');
+  assert.equal(answerLeft(NOW - 3000, NOW), '正在送出');
+});
+
+test('hasHeld：題目或〔併進〕任一筆有時間就要跑倒數', () => {
+  assert.equal(hasHeld({ held: [{ action: 'question_answer', until: NOW }] }), true);
+  assert.equal(hasHeld({ held: [{ action: 'job_merge_into', until: NOW }] }), true);
+  assert.equal(hasHeld({ held: [{ action: 'question_answer', until: null }] }), false);
+  assert.equal(hasHeld({ held: [] }), false);
+  assert.equal(hasHeld(null), false);
 });
 
 test('heldText：剩幾秒無條件進位；到了還沒送出寫正在併進', () => {
