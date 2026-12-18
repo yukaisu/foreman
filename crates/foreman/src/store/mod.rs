@@ -321,6 +321,8 @@ pub struct Published {
 
 /// 改版用的步驟表的表名：發布過它，發布別張表的現行版才會開改版工作；它自己發布新版不開。
 pub const UPGRADE_TABLE: &str = "upgrade";
+/// 改版用的表裡「先看 AI 怎麼判」那關的格子名（`tables/upgrade.toml`）。停在這關時，網頁出改版報告、收那三顆按鈕。
+pub const UPGRADE_LOOK: &str = "look";
 
 /// 發布之後有沒有開改版工作。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -431,6 +433,17 @@ pub struct NewItem {
     pub problem: Option<String>,
 }
 
+/// 改版工作 list 那格遇到存的狀態讀不出來、這次跳過沒判也沒換的一件舊工作（記進 `upgrades.skipped`，
+/// JSON 長相 `{job, title, raw}` 就是網頁改版報告面板 `skipped` 的一筆）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Skipped {
+    pub job: JobId,
+    pub title: String,
+    /// 錯誤原文。
+    pub raw: String,
+}
+
 /// 改版工作 check 那格記下的一件判斷。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItemVerdict {
@@ -456,11 +469,13 @@ pub enum CheckResult {
 /// 改版工作那一件換了執行編號、已經結束時整筆不收（`Refused`）。規則在 `apply.rs` 的 `upgrade`。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpgradeWrite {
-    /// list：記列出的每件（已經記過的不重記）、記要不要先給你看（記過就不改）、AI 不用判時記一句話；交回 `judge`。
+    /// list：記列出的每件（已經記過的不重記）、讀不出來跳過的（記過就不改）、要不要先給你看（記過就不改）、
+    /// AI 不用判時記一句話；交回 `judge`。
     List {
         job: JobId,
         run: u64,
         items: Vec<NewItem>,
+        skipped: Vec<Skipped>,
         preview: bool,
         summary: Option<String>,
         judge: i64,
@@ -475,7 +490,7 @@ pub enum UpgradeWrite {
         summary: Option<String>,
         result: CheckResult,
     },
-    /// apply：照判斷逐件換，換過的不再換。
+    /// apply：照判斷逐件換，換過的不再換；這次沒停下給你看、又有判過或跳過的件時，同一筆寫一則系統通知。
     Apply { job: JobId, run: u64 },
 }
 
@@ -509,6 +524,8 @@ pub struct UpgradeRow {
     pub at: Millis,
     /// 這件是補判，補的是哪一件改版工作；一般改版是 `None`。
     pub again_of: Option<JobId>,
+    /// list 那格跳過的讀不出來的件；還沒列或沒有是空的。
+    pub skipped: Vec<Skipped>,
 }
 
 /// 補判最多等要再判的那幾件停下多久（從開補判那一刻照時鐘算，控制程式關著的時間也算）：24 小時。
@@ -539,6 +556,8 @@ pub struct ItemRow {
     pub picked: Option<String>,
     /// 這件要等它停下由補判再判一輪（列出時 AI 正在跑、判斷後動過沒換；apply 那格記）。
     pub again: bool,
+    /// 你在核准前按〔判錯了，退回〕把這件留在舊版（`keep_upgrade` 記）：核准時不管 AI 怎麼判都不換。
+    pub kept_by_you: bool,
 }
 
 /// 改版工作停在「先看 AI 怎麼判」那關時，替一件拿不準的舊工作選做法（核准時才照它換）。
@@ -550,6 +569,50 @@ pub struct PickAct {
     pub choice: String,
     pub seen: i64,
     pub by: By,
+}
+
+/// 改版工作停在「先看 AI 怎麼判」那關時，把一件 AI 判要換的舊工作留在舊版（網頁 B61〔判錯了，退回〕）。
+/// `seen` 是改版工作的修改次數；留了不加修改次數（跟選做法一樣），同一個數字可以連按好幾件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeepAct {
+    pub upgrade: JobId,
+    pub job: JobId,
+    pub seen: i64,
+    pub by: By,
+}
+
+/// 核准前能不能把這件留在舊版（網頁 B61）：結果還是列出（`listed`，還沒換也不是列出時在跑）、
+/// AI 判換新版（接著走或退回重做；照舊做完的不用留、拿不準的用選做法）、還沒留過。
+/// 寫入那邊（`apply.rs` 的 `keep_upgrade`）與網頁面板畫不畫 B61 都問這裡；不行回給人看的原因。
+pub fn keepable(
+    outcome: &str,
+    verdict: Option<&str>,
+    kept_by_you: bool,
+) -> Result<(), &'static str> {
+    if outcome != ITEM_OUTCOMES[0] {
+        return Err("這件已經有結果（或列出時 AI 正在跑），不能留");
+    }
+    if kept_by_you {
+        return Err("這件已經留在舊版了");
+    }
+    match verdict.and_then(Verdict::parse) {
+        Some(Verdict::MoveOn | Verdict::MoveBack) => Ok(()),
+        Some(Verdict::KeepOld) => Err("AI 已經判照舊做完，不用留"),
+        Some(Verdict::Unsure) => Err("這件拿不準，用選做法決定"),
+        None => Err("AI 還沒判這件"),
+    }
+}
+
+/// 一則回報（`reports` 那一列）。第 4 關只有改版做完的系統通知，`job` 是空的。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportRow {
+    pub id: i64,
+    pub job: Option<JobId>,
+    pub title: String,
+    pub gist: Option<String>,
+    pub body: String,
+    pub at: Millis,
+    pub seen_at: Option<Millis>,
 }
 
 /// 把改版工作換過的一件換回去：照那件改版紀錄的換版那一筆，回到換之前停的那一格。
@@ -1194,6 +1257,11 @@ pub enum StoreError {
     },
     /// 資料檔不在：只改既有工作的指令（`Door::open_existing`）不建新檔，多半是 `--db` 路徑打錯。
     Missing(PathBuf),
+    /// 系統通知標看過不收：沒有這則、不是系統通知（有所屬工作）、已經看過。這次確定沒寫。
+    ReportRefused {
+        report: i64,
+        why: String,
+    },
     /// 開工作時就算得出會跳過核准計畫，卻沒寫理由。`gate` 是那一關的標題，`because` 是哪個條件不成立；
     /// `child` 有值是子工作清單的第幾件（從 1 算）：子工作沒有地方寫理由，會跳過的一律開不了。
     NoRiskWhy {
@@ -1314,6 +1382,9 @@ impl fmt::Display for StoreError {
                 "資料檔不在：{}；路徑打錯了嗎？第一次用先 foreman job new",
                 path.display()
             ),
+            StoreError::ReportRefused { report, why } => {
+                write!(f, "回報 {report} 這次不收：{why}；資料檔沒有改")
+            }
             StoreError::NoRiskWhy {
                 gate,
                 because,

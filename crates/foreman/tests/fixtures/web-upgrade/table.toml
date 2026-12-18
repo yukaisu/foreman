@@ -1,0 +1,21 @@
+# 新首頁改版報告走一遍用的小表（scripts/web-check.mjs --foreman 的 walkUpgrade）。
+# 用之前把 {{N}} 換成版號，每一版只差標題括號裡的數字（內容不同才是新的一版）。
+# 兩關都停下等你，舊工作停在第一關不會自己往下走，改版時一直有三件可判。
+# 旁邊的 judge.md 換掉 tables/upgrade.toml 判斷那格的題目：假 AI 把 {{DIR}}/next.json 抄成這次的答案檔，
+# walkUpgrade 每次發布前先把要交的答案寫進 next.json。
+
+format = 4
+name = "web-upgrade"
+title = "改版小表：核准、最後確認（第 {{N}} 版）"
+
+[[step]]
+id = "ok"
+kind = "gate"
+title = "核准計畫"
+ask = "approve_plan"
+
+[[step]]
+id = "last"
+kind = "gate"
+title = "最後確認"
+ask = "merge"

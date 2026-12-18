@@ -32,8 +32,8 @@
 use super::schema;
 use super::{
     ALERT_ACCOUNT, AccountWrite, Act, AlertWrite, Applied, Brief, By, Changed, DropTrial, Dropped,
-    EditAct, EffectId, HeldDone, HeldWrite, JobId, Ledger, LedgerAct, MarkAct, Marked, Millis,
-    MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, PickAct, Project, Publish,
+    EditAct, EffectId, HeldDone, HeldWrite, JobId, KeepAct, Ledger, LedgerAct, MarkAct, Marked,
+    Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, PickAct, Project, Publish,
     PublishOutcome, Published, RiskAct, StoreError, SwitchAct, SwitchBack, TableRefusal,
     UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply,
 };
@@ -104,6 +104,10 @@ enum Request {
     SwitchBack(Box<SwitchBack>, SyncSender<Result<Applied, StoreError>>),
     /// 改版工作拿不準的那件選做法（規則在 `apply.rs` 的 `pick_upgrade`）。
     PickUpgrade(Box<PickAct>, SyncSender<Result<Applied, StoreError>>),
+    /// 改版工作核准前把一件留在舊版（規則在 `apply.rs` 的 `keep_upgrade`）。
+    KeepUpgrade(Box<KeepAct>, SyncSender<Result<Applied, StoreError>>),
+    /// 系統通知標看過（規則在 `apply.rs` 的 `notice_seen`）。
+    NoticeSeen(i64, SyncSender<Result<(), StoreError>>),
     /// 改版工作換過的那件換回去（規則在 `apply.rs` 的 `undo_upgrade`）。
     UndoUpgrade(Box<UndoAct>, SyncSender<Result<Applied, StoreError>>),
     /// 改版工作三格程式動作的寫入（規則在 `apply.rs` 的 `upgrade`）。
@@ -372,6 +376,17 @@ impl Handle {
         self.ask(|reply| Request::PickUpgrade(Box::new(act), reply))
     }
 
+    /// 改版工作停在「先看 AI 怎麼判」時，把一件 AI 判要換的舊工作留在舊版；核准時不換它。改版工作的修改次數
+    /// 對不上回 `Stale`；不能留回 `UpgradeRefused`。留了不加修改次數；成功發改版工作那件的通知。
+    pub fn keep_upgrade(&self, act: KeepAct) -> Result<Applied, StoreError> {
+        self.ask(|reply| Request::KeepUpgrade(Box::new(act), reply))
+    }
+
+    /// 系統通知標看過。沒有這則、有所屬工作、已經看過回 `ReportRefused`。成功發整頁的通知（`Changed::Page`）。
+    pub fn notice_seen(&self, report: i64) -> Result<(), StoreError> {
+        self.ask(|reply| Request::NoticeSeen(report, reply))
+    }
+
     /// 把改版工作換過的那件換回去，AI 在跑就叫停。那件的修改次數對不上回 `Stale`；不能換回回 `UpgradeRefused`。
     /// 成功發那件的通知。
     pub fn undo_upgrade(&self, act: UndoAct) -> Result<Applied, StoreError> {
@@ -567,6 +582,15 @@ fn serve(
             Request::PickUpgrade(act, reply) => {
                 let result = apply::pick_upgrade(&mut conn, &act);
                 out.answer(reply, result, job_of(act.upgrade));
+            }
+            Request::KeepUpgrade(act, reply) => {
+                let result = apply::keep_upgrade(&mut conn, &act);
+                out.answer(reply, result, job_of(act.upgrade));
+            }
+            // 回報不屬於哪件工作：發整頁的，畫面重抓整包。
+            Request::NoticeSeen(report, reply) => {
+                let result = apply::notice_seen(&conn, clock(), report);
+                out.answer(reply, result, |()| vec![Changed::Page]);
             }
             Request::UndoUpgrade(act, reply) => {
                 let result = apply::undo_upgrade(&mut conn, clock(), &act);
@@ -905,6 +929,7 @@ impl Request {
             Request::Switch(a, _) => a.by,
             Request::SwitchBack(a, _) => a.by,
             Request::PickUpgrade(a, _) => a.by,
+            Request::KeepUpgrade(a, _) => a.by,
             Request::UndoUpgrade(a, _) => a.by,
             Request::Publish(p, _) => p.1,
             Request::DropTrial(d, _) => d.1,
@@ -913,8 +938,9 @@ impl Request {
                 AccountWrite::Release { by, .. } => by,
                 AccountWrite::Seen { .. } | AccountWrite::Expire { .. } => By::Program,
             },
-            // 只有人會做：終端機的指令、網頁的配對列。
+            // 只有人會做：終端機的指令、網頁的配對列、網頁的〔看完了〕。
             Request::WebOpen(..) | Request::WebOff(..) | Request::AddKey(..) => By::Cli,
+            Request::NoticeSeen(..) => By::Web,
             // 看過、計數不等磁碟：掉了只是「新的」亮底多亮一次、少算一次，不值得每打開一次面板都等。
             Request::Mark(m, _) => match **m {
                 MarkAct::Seen { .. } | MarkAct::CountPress { .. } => By::Program,
@@ -953,6 +979,8 @@ impl Request {
             | Request::Switch(..)
             | Request::SwitchBack(..)
             | Request::PickUpgrade(..)
+            | Request::KeepUpgrade(..)
+            | Request::NoticeSeen(..)
             | Request::UndoUpgrade(..)
             | Request::Upgrade(..)
             | Request::MarkDone(..)

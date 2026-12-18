@@ -5,6 +5,8 @@
 //!   → 等你按開始 → 合併（測試塞假 PR，〔退回去修〕回到寫程式、沒被取消）。同一份內容同時送兩次只寫一次。
 //! - 兩件標低的對照：一件在方向確認頁勾〔計畫寫好先停下給我看〕，計畫寫好停在核准；另一件跳過核准。
 //! - 沒寫退回到哪一步的關卡：〔改方向〕畫成按不動，直接送也不會取消工作。
+//! - 改版報告上 5 秒內選做法甲、乙、再選甲（經防連按那一層）：資料檔記的是甲。這支在測試裡起網頁後端
+//!   （`Web::start`），改版工作由 `web_store` 直接寫到停在先看那關。
 //!
 //! 配對：`foreman web pair` 刻意不給 AI 取碼，這裡在測試自己開的暫存資料檔直接寫一把鑰匙、打開按鈕。
 //! 保護不到：瀏覽器畫面（`scripts/web-check.mjs --foreman`）；真的 GitHub PR（第 7 條）。
@@ -12,6 +14,7 @@
 
 mod http_common;
 mod store_common;
+mod web_store;
 
 use foreman::worker::message::read_order;
 use foreman::worker::run::prompt_text;
@@ -468,6 +471,57 @@ fn reject_without_a_place_to_go_back_is_not_offered() {
     ));
     assert_eq!(reply["reason"], "not_now", "{reply}");
     assert_eq!(s.job(id)["version"], job["version"], "沒被取消、沒寫");
+}
+
+/// 改版報告上 5 秒內選甲、乙、再選甲：第三下不能回第一下記下的成功（那樣資料檔會停在乙）。
+/// 網頁後端的時鐘固定，三下都在防連按記住的 5 秒裡。
+#[test]
+fn picking_a_b_a_on_a_revision_report_within_five_seconds_ends_on_a() {
+    let mut w = web_store::World::empty("web-press-pick-aba");
+    w.upgrading();
+    let (up, job) = (w.ids["upgrade"], w.ids["upgrade_unsure"]);
+    let sha: String = Sha256::digest(KEY.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    w.sql
+        .execute("INSERT INTO pair_keys (sha, at) VALUES (?1, 1)", [sha])
+        .unwrap();
+    w.sql
+        .execute("INSERT INTO web_state VALUES (1, 1, 1, NULL)", [])
+        .unwrap();
+    let (listener, at) = foreman::web::bind(0).unwrap();
+    let setup = foreman::web::Setup {
+        db: w.db.clone(),
+        source: Box::new(foreman::web::source::Live(
+            foreman::worker::gate::Gate::new(true),
+        )),
+        pairing: std::sync::Arc::new(foreman::web::pair::Pairing::new(Ok(foreman::web::url(at)))),
+        clock: || store_common::NOW,
+    };
+    let running = foreman::web::Web::start(listener, w.writer(), setup).unwrap();
+    let picked = || -> Option<String> {
+        w.sql
+            .query_row(
+                "SELECT picked FROM upgrade_items WHERE upgrade = ?1 AND target = ?2",
+                [up, job],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let version: i64 = w
+        .sql
+        .query_row("SELECT version FROM jobs WHERE id = ?1", [up], |r| r.get(0))
+        .unwrap();
+    for choice in ["again", "old", "again"] {
+        let body = json!({"format": 4, "button": "B67", "action": "upgrade_pick", "job": null,
+            "version": null, "check": {"revision": up, "version": version},
+            "input": {"job": job, "choice": choice}});
+        let got = post(at, "/api/press", Some(KEY), &body).json();
+        assert_eq!(got["ok"], true, "{choice}：{got}");
+        assert_eq!(picked().as_deref(), Some(choice), "選 {choice} 之後");
+    }
+    drop(running);
 }
 
 /// 新工作那排〔併進…〕：按下整包 `held` 有一筆在等、版本號不動；按〔復原〕清掉，那件原封不動。

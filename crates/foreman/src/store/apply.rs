@@ -50,9 +50,9 @@ use super::risk::{self, RiskSet};
 use super::said::{Said, checks_words_of};
 use super::{
     ALERT_HELD_REFUSED, Act, Actor, Applied, BLANK, Brief, By, Changed, Check, CheckResult, Edit,
-    EditAct, EffectId, Grasp, HeldDone, HeldWrite, ITEM_OUTCOMES, JobId, Millis, Move, MoveAct,
-    NewJob, Opening, PickAct, RiskAct, SWITCH_HOWS, StoreError, SwitchAct, SwitchBack, SwitchHow,
-    UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeWrite, Words,
+    EditAct, EffectId, Grasp, HeldDone, HeldWrite, ITEM_OUTCOMES, JobId, KeepAct, Millis, Move,
+    MoveAct, NewJob, Opening, PickAct, RiskAct, SWITCH_HOWS, StoreError, SwitchAct, SwitchBack,
+    SwitchHow, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeWrite, Words,
 };
 use foreman_core::criteria::Report;
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
@@ -63,7 +63,7 @@ use foreman_core::snapshot::{self, Frozen, Snapshot};
 use foreman_core::start::{self, Gate};
 use foreman_core::switch::{self, How};
 use foreman_core::table::{Table, Value};
-use foreman_core::upgrade::{self, Verdict};
+use foreman_core::upgrade::{self, Ended, NoticeItem, NoticeOf, NoticeSkip, Verdict};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::BTreeMap;
 
@@ -1756,6 +1756,7 @@ pub(super) fn upgrade(
             job,
             run,
             items,
+            skipped,
             preview,
             summary,
             judge,
@@ -1783,10 +1784,11 @@ pub(super) fn upgrade(
                     ],
                 )?;
             }
+            let skipped = serde_json::to_string(skipped).map_err(json_error)?;
             tx.execute(
                 "UPDATE upgrades SET preview = coalesce(preview, ?2), \
-                 summary = coalesce(?3, summary) WHERE job_id = ?1",
-                params![job, preview, summary],
+                 summary = coalesce(?3, summary), skipped = coalesce(skipped, ?4) WHERE job_id = ?1",
+                params![job, preview, summary, skipped],
             )?;
             let facts = BTreeMap::from([("judge".to_string(), Value::Int(*judge))]);
             let event = Event::Passed {
@@ -1847,6 +1849,7 @@ pub(super) fn upgrade(
         }
         UpgradeWrite::Apply { job, run } => {
             switched = apply_items(&tx, now, *job)?;
+            write_notice(&tx, now, *job)?;
             let event = Event::Passed {
                 run: *run,
                 facts: BTreeMap::new(),
@@ -1862,7 +1865,11 @@ pub(super) fn upgrade(
     Ok(UpgradeDone { applied, switched })
 }
 
-/// apply：逐件照判斷換。每件先看它現在用的還是不是列出那一刻的版本：不是（你在看判斷時手動換過）記
+/// 你在核准前留在舊版的那件，apply 記在 `problem` 的一句（`kept` 加這句＝你留的，不是 AI 判的）。
+pub const KEPT_BY_YOU: &str = "你在核准前留在舊版";
+
+/// apply：你在核准前留在舊版的（`kept_by_you`）先處理，記 `kept`、不換、不記要再判。
+/// 其餘逐件照判斷換。每件先看它現在用的還是不是列出那一刻的版本：不是（你在看判斷時手動換過）記
 /// `switched_by_hand`；判照舊、拿不準的記 `kept`、`unsure`；要換的，現在的狀態跟列出那一刻比
 /// （步驟狀態、進格次數、資料、退回原因；改標題、主線、去處不算動過）一樣才換，不一樣或換不過去記 `moved`。
 /// 已經有結果的跳過：被砍重來不換兩次。換不過去（`switch_in` 被拒）只退回那件的存檔點、記 `moved`，同一批其他件照換。
@@ -1886,17 +1893,19 @@ fn apply_items(tx: &Transaction, now: Millis, job: JobId) -> Result<Vec<Changed>
         Option<String>,
         Option<String>,
         Option<String>,
+        bool,
     );
     let mut stmt = tx.prepare(
-        "SELECT target, from_fp, listed, verdict, back_to, reason, picked, choices FROM upgrade_items \
-         WHERE upgrade = ?1 AND outcome = ?2 ORDER BY target",
+        "SELECT target, from_fp, listed, verdict, back_to, reason, picked, choices, kept_by_you = 1 \
+         FROM upgrade_items WHERE upgrade = ?1 AND outcome = ?2 ORDER BY target",
     )?;
     let pending = stmt
         .query_map(params![job, ITEM_OUTCOMES[0]], |r| Pending::try_from(r))?
         .collect::<Result<Vec<_>, _>>()?;
     let [_, _, applied, kept, unsure, moved, by_hand] = ITEM_OUTCOMES;
     let mut switched = Vec::new();
-    for (target, from_fp, listed, verdict, back_to, reason, picked, choices) in pending {
+    for (target, from_fp, listed, verdict, back_to, reason, picked, choices, kept_by_you) in pending
+    {
         let mark = |outcome: &str, problem: Option<String>, switch_id: Option<i64>| {
             tx.execute(
                 "UPDATE upgrade_items SET outcome = ?3, problem = coalesce(?4, problem), switch_id = ?5 \
@@ -1904,6 +1913,11 @@ fn apply_items(tx: &Transaction, now: Millis, job: JobId) -> Result<Vec<Changed>
                 params![job, target, outcome, problem, switch_id],
             )
         };
+        // 你在核准前留在舊版的：不管 AI 怎麼判都不換，也不等補判（那是你的決定，不是 AI 的）。
+        if kept_by_you {
+            mark(kept, Some(KEPT_BY_YOU.to_string()), None)?;
+            continue;
+        }
         let row = load(tx, target)?;
         if row.fingerprint != from_fp {
             mark(by_hand, None, None)?;
@@ -2099,50 +2113,18 @@ fn unmoved(row: &Loaded, upgrade: JobId, from_fp: &str, listed: &str) -> Result<
 /// 不改 `jobs`、不加修改次數、不記歷史（網頁格式 B67）：選的是什麼記在 `picked`，核准後換版紀錄的原因也寫。
 pub(super) fn pick_upgrade(conn: &mut Connection, act: &PickAct) -> Result<Applied, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let me = load(&tx, act.upgrade)?;
-    if act.seen != me.version {
-        return Err(StoreError::Stale {
-            job: act.upgrade,
-            current: me.version,
-            seen: act.seen,
-        });
-    }
+    let (me, state) = at_look(&tx, act.upgrade, act.job, act.seen, "選")?;
     let refuse = |why: String| StoreError::UpgradeRefused { job: act.job, why };
-    let is_upgrade: Option<i64> = tx
-        .query_row(
-            "SELECT job_id FROM upgrades WHERE job_id = ?1",
-            [act.upgrade],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if is_upgrade.is_none() {
-        return Err(refuse(format!("工作 {} 不是改版工作", act.upgrade)));
-    }
-    let (table, state) = thaw(&tx, &me)?;
-    let at_look = match state.status {
-        Status::WaitingYou {
-            step,
-            why: Why::Gate,
-            ..
-        } => table.steps.get(step).is_some_and(|s| s.id == LOOK),
-        _ => false,
-    };
-    if !at_look {
-        return Err(refuse(format!(
-            "改版工作 {} 沒停在「先看 AI 怎麼判」那關，只有那時能選",
-            act.upgrade
-        )));
-    }
-    type Item = (String, String, String, Option<String>, Option<String>);
+    type Item = (String, String, String, Option<String>, Option<String>, bool);
     let item: Option<Item> = tx
         .query_row(
-            "SELECT from_fp, listed, outcome, verdict, choices FROM upgrade_items \
+            "SELECT from_fp, listed, outcome, verdict, choices, kept_by_you = 1 FROM upgrade_items \
              WHERE upgrade = ?1 AND target = ?2",
             params![act.upgrade, act.job],
             |r| Item::try_from(r),
         )
         .optional()?;
-    let Some((from_fp, listed, outcome, verdict, choices)) = item else {
+    let Some((from_fp, listed, outcome, verdict, choices, kept)) = item else {
         return Err(refuse(format!("改版工作 {} 沒有列出這件", act.upgrade)));
     };
     if outcome != ITEM_OUTCOMES[0] {
@@ -2152,6 +2134,11 @@ pub(super) fn pick_upgrade(conn: &mut Connection, act: &PickAct) -> Result<Appli
     }
     if verdict.as_deref() != Some(Verdict::Unsure.as_str()) {
         return Err(refuse("這件不是拿不準，沒有做法可選".to_string()));
+    }
+    if kept {
+        return Err(refuse(
+            "你已經把這件留在舊版，核准時不換；不用再選做法".to_string(),
+        ));
     }
     let Some(c) = upgrade::choice(choices.as_deref(), &act.choice) else {
         return Err(refuse(format!("沒有代號 {} 這個做法", act.choice)));
@@ -2177,8 +2164,241 @@ pub(super) fn pick_upgrade(conn: &mut Connection, act: &PickAct) -> Result<Appli
     })
 }
 
-/// 改版表裡「先看 AI 怎麼判」那關的格子名（`tables/upgrade.toml`）。
-const LOOK: &str = "look";
+use super::UPGRADE_LOOK as LOOK;
+
+/// 選做法、留在舊版共用的前三步：讀改版工作、比修改次數（不同回 `Stale`）→ 是改版工作 → 停在「先看 AI 怎麼判」
+/// 那關。不過回 `UpgradeRefused`（`job` 是那件舊工作，`doing` 是「選」「留」，寫進原因）。回改版工作那列與它的狀態。
+fn at_look(
+    tx: &Transaction,
+    up: JobId,
+    job: JobId,
+    seen: i64,
+    doing: &str,
+) -> Result<(Loaded, Job), StoreError> {
+    let me = load(tx, up)?;
+    if seen != me.version {
+        return Err(StoreError::Stale {
+            job: up,
+            current: me.version,
+            seen,
+        });
+    }
+    let refuse = |why: String| StoreError::UpgradeRefused { job, why };
+    let is_upgrade: Option<i64> = tx
+        .query_row("SELECT job_id FROM upgrades WHERE job_id = ?1", [up], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    if is_upgrade.is_none() {
+        return Err(refuse(format!("工作 {up} 不是改版工作")));
+    }
+    let (table, state) = thaw(tx, &me)?;
+    let looking = match state.status {
+        Status::WaitingYou {
+            step,
+            why: Why::Gate,
+            ..
+        } => table.steps.get(step).is_some_and(|s| s.id == LOOK),
+        _ => false,
+    };
+    if !looking {
+        return Err(refuse(format!(
+            "改版工作 {up} 沒停在「先看 AI 怎麼判」那關，只有那時能{doing}"
+        )));
+    }
+    Ok((me, state))
+}
+
+/// 核准前把一件留在舊版（網頁 B61〔判錯了，退回〕）。照順序：`at_look` 那三步 → 那件列出了 →
+/// `keepable`（結果還是列出、判換新版接著走或退回重做、還沒留過）→ 記 `kept_by_you = 1`。
+/// 檢查與寫入同一個函式、同一筆交易；任一不過回 `UpgradeRefused`（修改次數不同回 `Stale`），什麼都不寫。
+/// 不加修改次數、不記歷史（跟選做法 B67 同）；核准時 `apply_items` 跳過它。
+pub(super) fn keep_upgrade(conn: &mut Connection, act: &KeepAct) -> Result<Applied, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (me, state) = at_look(&tx, act.upgrade, act.job, act.seen, "留")?;
+    let refuse = |why: String| StoreError::UpgradeRefused { job: act.job, why };
+    type Item = (String, Option<String>, bool);
+    let item: Option<Item> = tx
+        .query_row(
+            "SELECT outcome, verdict, kept_by_you = 1 FROM upgrade_items \
+             WHERE upgrade = ?1 AND target = ?2",
+            params![act.upgrade, act.job],
+            |r| Item::try_from(r),
+        )
+        .optional()?;
+    let Some((outcome, verdict, kept)) = item else {
+        return Err(refuse(format!("改版工作 {} 沒有列出這件", act.upgrade)));
+    };
+    super::keepable(&outcome, verdict.as_deref(), kept).map_err(|why| refuse(why.to_string()))?;
+    tx.execute(
+        "UPDATE upgrade_items SET kept_by_you = 1 WHERE upgrade = ?1 AND target = ?2",
+        params![act.upgrade, act.job],
+    )?;
+    tx.commit()?;
+    Ok(Applied {
+        version: me.version,
+        job: state,
+        place: me.place,
+        started: me.started,
+    })
+}
+
+/// apply 換完之後、同一筆交易：這次沒停下給你看（改版工作的事實 `stop` 是 false），而且有判過（`verdict` 有值）
+/// 或跳過的件，才寫一則系統通知（`reports`，`job_id` 空）。
+///
+/// 只看 `stop` 不夠：check 在沒有要判的件時直接交 `stop = false`（舊工作全在跑），所以要第二樣。不另看「第幾次」：
+/// 有一件可判時 `stop = 前三次 || 拿不準`，前三次一定停；前三次不停只會是一件可判的都沒有，這時有跳過的件就寫
+/// （不然只剩終端機看得到）。在先看那關被你退回、AI 重判後全判得出來（`stop` 變 false）也寫：最後換的那份你沒看過。
+/// 補判照同一條。字由 `foreman_core::upgrade::notice` 組。
+fn write_notice(tx: &Transaction, now: Millis, job: JobId) -> Result<(), StoreError> {
+    let me = load(tx, job)?;
+    let state = parse_state(&me)?;
+    if state.facts.get("stop") != Some(&Value::Bool(false)) {
+        return Ok(());
+    }
+    type Up = (String, i64, Option<String>, Option<String>);
+    let (name, to, summary, skipped): Up = tx.query_row(
+        "SELECT table_name, to_version, summary, skipped FROM upgrades WHERE job_id = ?1",
+        [job],
+        |r| Up::try_from(r),
+    )?;
+    let skipped: Vec<super::Skipped> = match skipped {
+        Some(text) => serde_json::from_str(&text).map_err(json_error)?,
+        None => Vec::new(),
+    };
+    type It = (
+        JobId,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        String,
+        bool,
+        String,
+    );
+    let mut stmt = tx.prepare(
+        "SELECT i.target, i.from_fp, i.cell, i.verdict, i.reason, i.problem, i.outcome, i.again = 1, \
+         j.title FROM upgrade_items i JOIN jobs j ON j.id = i.target WHERE i.upgrade = ?1 ORDER BY i.target",
+    )?;
+    let rows = stmt
+        .query_map([job], |r| It::try_from(r))?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+    if skipped.is_empty() && rows.iter().all(|r| r.3.is_none()) {
+        return Ok(());
+    }
+    let new_fp: String = tx.query_row(
+        "SELECT fingerprint FROM table_versions WHERE name = ?1 AND version = ?2",
+        params![name, to],
+        |r| r.get(0),
+    )?;
+    let new = frozen(tx, &new_fp)?;
+    let mut olds: BTreeMap<String, Option<Frozen>> = BTreeMap::new();
+    let [_, running, applied, kept, unsure, moved, by_hand] = ITEM_OUTCOMES;
+    let mut items = Vec::new();
+    for (target, from_fp, cell, _verdict, reason, problem, outcome, again, title) in rows {
+        let old = olds
+            .entry(from_fp.clone())
+            .or_insert_with(|| frozen(tx, &from_fp).ok());
+        let old_cell = cell.as_deref().map(|c| {
+            old.as_ref()
+                .and_then(|o| o.table.steps.iter().find(|s| s.id == c))
+                .map_or(c.to_string(), |s| s.shown_name().to_string())
+        });
+        let (ended, why) = match outcome.as_str() {
+            o if o == applied => (Ended::Applied, reason),
+            o if o == kept && problem.as_deref() == Some(KEPT_BY_YOU) => (Ended::KeptByYou, None),
+            o if o == kept => (Ended::Kept, reason),
+            o if o == unsure => (Ended::Unsure, problem.or(reason)),
+            o if o == moved || o == by_hand => (
+                Ended::Moved,
+                problem.or_else(|| (o == by_hand).then(|| "你在判斷期間手動換過版".to_string())),
+            ),
+            o if o == running => (Ended::Running { again }, problem),
+            // apply 之後不會還是 listed（`ITEM_OUTCOMES[0]`）；真的遇到不列。
+            _ => continue,
+        };
+        let new_cell = if ended == Ended::Applied {
+            let now_job = parse_state(&load(tx, target)?)?;
+            cell_now(&now_job.status)
+                .and_then(|i| new.table.steps.get(i))
+                .map(|s| s.shown_name().to_string())
+        } else {
+            None
+        };
+        items.push(NoticeItem {
+            job: target,
+            title,
+            ended,
+            old_cell,
+            new_cell,
+            reason: why,
+        });
+    }
+    let skips: Vec<NoticeSkip> = skipped
+        .into_iter()
+        .map(|k| NoticeSkip {
+            job: k.job,
+            title: k.title,
+            raw: k.raw,
+        })
+        .collect();
+    let n = upgrade::notice(&NoticeOf {
+        table: &name,
+        short: new.table.short_title(),
+        to,
+        summary: summary.as_deref(),
+        upgrade: job,
+        items: &items,
+        skipped: &skips,
+    });
+    tx.execute(
+        "INSERT INTO reports (job_id, title, gist, body, at) VALUES (NULL, ?1, ?2, ?3, ?4)",
+        params![n.title, n.gist, n.body, now],
+    )?;
+    Ok(())
+}
+
+/// 狀態停的那一格序號；做完、取消、還沒開始是 `None`。
+fn cell_now(status: &Status) -> Option<usize> {
+    match status {
+        Status::Ready { step }
+        | Status::Running { step, .. }
+        | Status::WaitingYou { step, .. }
+        | Status::WaitingChildren { step, .. }
+        | Status::Halted { step } => Some(*step),
+        Status::Pending | Status::Done | Status::Cancelled => None,
+    }
+}
+
+/// 系統通知標看過（網頁 B27 `notice_seen`）：那則存在、沒有所屬工作、還沒看過才寫 `seen_at`；
+/// 不然回 `ReportRefused`，什麼都不寫。同一則再按一次回不收（不重做）。
+pub(super) fn notice_seen(conn: &Connection, now: Millis, report: i64) -> Result<(), StoreError> {
+    let refuse = |why: &str| StoreError::ReportRefused {
+        report,
+        why: why.to_string(),
+    };
+    let row: Option<(Option<JobId>, Option<Millis>)> = conn
+        .query_row(
+            "SELECT job_id, seen_at FROM reports WHERE id = ?1",
+            [report],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    match row {
+        None => Err(refuse("沒有這則回報")),
+        Some((Some(_), _)) => Err(refuse("這則有所屬工作，不是系統通知")),
+        Some((None, Some(_))) => Err(refuse("這則已經看過了")),
+        Some((None, None)) => {
+            conn.execute(
+                "UPDATE reports SET seen_at = ?2 WHERE id = ?1 AND seen_at IS NULL",
+                params![report, now],
+            )?;
+            Ok(())
+        }
+    }
+}
 
 /// 把改版工作換過的一件換回去：照那件改版紀錄記的換版那一筆（不是最後一次換版），回到換之前停的那一格、
 /// 照舊版接著走；AI 正在跑就叫停。照順序（檢查與寫入同一個函式、同一筆交易，任一不過回 `UpgradeRefused`、
