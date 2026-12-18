@@ -17,7 +17,7 @@ use foreman::cmd_claude_check::{
     CRITERIA, ITEM_LIMIT, Item, LINGER_WINDOW, SAID_LIMIT, Setup, TITLES, Verdict,
     ask_version_retrying, check_print, environment_trouble, items, judge_changes, judge_compact,
     judge_criteria, judge_environ, judge_escape, judge_handback, judge_linger, judge_said,
-    judge_uv, judge_you, overall, sleeper_unit, verify, verify_items,
+    judge_stuck, judge_uv, judge_you, overall, sleeper_unit, verify, verify_items,
 };
 use foreman::worker::message::{
     AiError, Change, FilesCheck, FilesSaid, Finish, Outcome, SaidCheck, SaidFile, Verdict as Check,
@@ -1197,4 +1197,50 @@ fn unreadable_version_is_failed_without_record() {
     assert_eq!(code, Some(1), "{text}");
     assert!(text.contains("讀不到版本號"), "{text}");
     assert!(!Paths::for_db(&db).record().exists());
+}
+
+/// 工作停在沒做完：AI 反問使用者（結果檔帶了題目）是 (b) 沒照題目做，算沒驗成；其他照舊算沒過。
+/// 12-18 真的跑時，最便宜的模型在第 6 項反問「要檢查哪一部分」，被當成 Claude Code 壞了。拿掉看題目那段，這支會紅。
+#[test]
+fn ai_asking_back_is_not_verified() {
+    let with = |form: Option<foreman::worker::message::FormSaid>| Finish {
+        mockup_files: Vec::new(),
+        to_user: Vec::new(),
+        format: 1,
+        run: Some(1),
+        outcome: Outcome::Broken {
+            reason: "AI 想問你 1 題，提問還沒接上：…".to_string(),
+        },
+        conversation_id: None,
+        ai_error: None,
+        api_key_source: None,
+        result_line_at: None,
+        files_said: None,
+        files_check: None,
+        criteria_said: None,
+        criteria_check: None,
+        criteria_version: None,
+        quote_first_gaps: Vec::new(),
+        form,
+        account: None,
+        compactions: 0,
+        quota: None,
+    };
+    let asked: foreman::worker::message::FormSaid = serde_json::from_value(serde_json::json!({
+        "questions": [{"text": "要檢查哪一部分？", "options": [
+            {"key": "a", "text": "全部", "outcome": "全查", "recommended": true},
+            {"key": "b", "text": "一部分", "outcome": "少查", "recommended": false}
+        ], "default": "a", "due_hours": 1, "undoable": true}]
+    }))
+    .unwrap();
+    let why = "AI 想問你 1 題，提問還沒接上：…";
+    assert!(matches!(
+        judge_stuck(why, Some(&with(Some(asked)))),
+        Item::NotVerified(w) if w.contains("AI 反問了 1 題（沒照題目做）")
+    ));
+    assert!(matches!(
+        judge_stuck("改動取不回來", Some(&with(None))),
+        Item::Failed(w) if w == "沒做完：改動取不回來"
+    ));
+    assert!(matches!(judge_stuck("結果檔讀不到", None), Item::Failed(_)));
 }
