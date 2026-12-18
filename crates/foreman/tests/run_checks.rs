@@ -411,6 +411,7 @@ fn busy_script_is_retried_until_the_holder_lets_go() {
     let (order, path) = busy_order(&r, 10, None);
     let holder = Holder::hold(&path);
     let (tx, rx) = mpsc::channel();
+    // 300 毫秒：比換程式的幾毫秒長很多，確定第一次一定碰到忙碌；又比重試上限 2 秒短很多，機器忙也等得到放。
     let hold = Duration::from_millis(300);
     let letting_go = std::thread::spawn(move || {
         rx.recv().unwrap();
@@ -460,6 +461,7 @@ fn busy_script_that_never_frees_is_reported_not_hung() {
         "該再試滿 {BUSY_LIMIT:?} 才放棄（花了 {took:?}）"
     );
     assert!(
+        // 30 秒只防卡死（重試迴圈沒照上限停），不是在量快慢，機器忙也不會誤紅。
         took < Duration::from_secs(30),
         "一直不放時該退回、不卡住（花了 {took:?}）"
     );

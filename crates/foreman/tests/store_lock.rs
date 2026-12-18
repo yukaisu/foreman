@@ -82,6 +82,7 @@ fn closing_releases_the_lock_even_while_a_forked_child_holds_a_copy() {
 
     let (mut said, say) = std::io::pipe().unwrap();
     let say_fd = say.as_raw_fd();
+    // 寫入端交給起子程序的那條執行緒、起完就丟：子程序起不來（或那條執行緒 panic）時這邊讀到結尾就紅，不會一直等。
     let child = std::thread::spawn(move || {
         let mut cmd = Command::new("/bin/true");
         // SAFETY: 閉包在複製出來的子程序裡、換程式之前跑，只能做 async-signal-safe 的事。這裡只有兩個系統呼叫：
@@ -94,11 +95,13 @@ fn closing_releases_the_lock_even_while_a_forked_child_holds_a_copy() {
                 Ok(())
             });
         }
-        cmd.status().unwrap()
+        let status = cmd.status();
+        drop(say);
+        status.unwrap()
     });
     let mut byte = [0u8; 1];
-    said.read_exact(&mut byte).unwrap();
-    drop(say);
+    said.read_exact(&mut byte)
+        .expect("子程序沒在換程式前送出那一個位元組（起不來？）");
 
     drop(first);
     let again = Writer::open(&db, clock());
