@@ -1357,6 +1357,7 @@ impl Reader {
 
     /// 這件工作第 `step` 格第 `entry` 次進格時問過、已經答了的題，照問的順序（給答完那次的派工單）。
     /// 同一次進格可能問過好幾輪（答完又問），全部都給；選項讀不懂（只有手改資料檔）的那題，選了哪個照 key 寫。
+    /// 退回後重新進格是新的一次，上一次進格的答案不帶（拿掉比 `entry` tests/questions_flow.rs「退回重新進格」會紅）。
     pub fn answered_in(
         &self,
         job: JobId,

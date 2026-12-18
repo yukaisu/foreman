@@ -191,7 +191,8 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
         }
         // 結果類的事指到已經收尾的那次執行，而工作還停在同一個編號（問了題那次已經收成 asked，工作照樣在跑）：不收。
         // 工作已經放棄、做完或換了編號的不在這裡擋，照 `decide` 回「已結束」「編號對不上」（tests/store_drop.rs 守）。
-        // 跟寫入同一筆交易判；拿掉 tests/store_questions.rs「asked 之後同編號送過被拒」會紅。
+        // 跟寫入同一筆交易判；拿掉 tests/store_questions.rs「asked 之後同編號送過被拒」會紅，
+        // 放寬成不看在跑（例如等子工作也擋）「已收尾的執行只在還在跑時擋」會紅。
         Event::Passed { run, .. }
         | Event::Failed { run, .. }
         | Event::Broken { run, .. }
@@ -316,7 +317,7 @@ fn change_of(row: &Loaded, (d, close): (Decision, Option<Close>)) -> Change {
     }
 }
 
-/// 問了題那件事帶的題目跟件數對得上（至少一題）。
+/// 問了題那件事帶的題目跟件數對得上（至少一題）。拿掉比件數 tests/store_questions.rs「件數對不上」那段會紅。
 fn asks_match(act: &Act, count: u32) -> bool {
     match &act.said {
         Some(Said::Gave(g)) => !g.questions.is_empty() && g.questions.len() == count as usize,
@@ -1351,6 +1352,8 @@ fn answer(tx: &Transaction, now: Millis, a: &Answer) -> Result<Applied, StoreErr
     if changed != 1 {
         return Err(not_now());
     }
+    // 只數這次執行的題：上一次執行沒答的（移出本週前問的）不算，不然永遠剩一題、AI 叫不起來
+    // （拿掉 `run = ?2` tests/store_questions.rs「新的執行只等自己的題」會紅）。
     let left: i64 = tx.query_row(
         "SELECT count(*) FROM questions WHERE job_id = ?1 AND run = ?2 AND answer IS NULL",
         params![a.job, sql_int(q.run)?],
@@ -3001,6 +3004,10 @@ pub(super) fn held(
                 return Ok(HeldDone::Gone);
             }
             let job = act.job();
+            // 被拒時這一段寫過的要整段退掉：答題那種是先寫答案、後算叫 AI，後面那步失敗
+            // （凍結表、狀態讀不回來）若照樣提交，答案留著卻沒有新的執行，工作就卡住。
+            // 退回這個 savepoint 後只記 refused 與提醒（拿掉 tests/store_questions.rs「答案寫了卻沒叫 AI」會紅）。
+            tx.execute_batch("SAVEPOINT fire")?;
             let sent = match act {
                 FireAct::Move(act) => load(&tx, act.job).and_then(|row| {
                     let computed = plan_move(&tx, now, &row, &act.mv).map(|c| Change {
@@ -3009,19 +3016,22 @@ pub(super) fn held(
                     });
                     checked(&tx, now, act.job, act.actor, &row, computed)
                 }),
-                // 答題那種被拒只有一個原因：這 10 秒內題目已經答了、換了，或那一格已經不在問。
+                // 答題那種被拒（`Refused`）的原因：這 10 秒內題目已經答了、換了，或那一格已經不在問；
+                // 其他錯（凍結表、狀態讀不回來）照錯誤原文寫進提醒。
                 FireAct::Answer(a) => answer(&tx, now, a),
             };
             match sent {
                 Ok(applied) => {
+                    tx.execute_batch("RELEASE fire")?;
                     end_held(&tx, *held, "sent", now)?;
                     HeldDone::Sent(Box::new(applied))
                 }
                 Err(e @ (StoreError::Db(_) | StoreError::Io(_))) => return Err(e),
                 Err(e) => {
+                    tx.execute_batch("ROLLBACK TO fire; RELEASE fire")?;
                     end_held(&tx, *held, "refused", now)?;
                     let why = match (e, act) {
-                        (_, FireAct::Answer(_)) => {
+                        (StoreError::Refused(_) | StoreError::Stale { .. }, FireAct::Answer(_)) => {
                             "這 10 秒內這題已經答了、換了，或那一格已經不在問，沒照你選的送出".to_string()
                         }
                         (StoreError::Stale { .. }, _) => {

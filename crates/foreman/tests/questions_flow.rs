@@ -6,6 +6,7 @@
 //! 2. 等你答題的期間那一格不會被判做太久（格子時限 30 分鐘，等 2 小時才答），答完 AI 照常接著做。
 //! 3. 到期照預設：巡查自己答，AI 收到「使用者沒回，到期照預設」。
 //! 4. 移出本週再回來：沒答的題不再出現（AI 重新做那一格），已答的照樣帶給 AI。
+//! 5. 關卡退回、同一格重新進格：上一次進格答過的題不帶給 AI（答案只跟著同一次進格）。
 //!
 //! 保護不到：真的 Claude Code 會不會問（`claude_real.rs` 的 `asks_when_ambiguous`，本機跑）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -14,12 +15,16 @@ mod flow_common;
 mod store_common;
 
 use flow_common::{Answer, brief, flow};
+use foreman::store::Actor;
 use foreman::store::{AnswerHow, By, JobId, Move, QuestionWrite, Shelf};
 use foreman::worker::message::Order;
+use foreman_core::decide::Event;
 use foreman_core::decide::{Status, Why};
 use foreman_core::needs_you::Waiting;
+use std::cell::Cell;
 use std::path::Path;
-use store_common::move_to;
+use std::rc::Rc;
+use store_common::{move_to, send};
 
 const TABLE: &str = r#"format = 4
 name = "q"
@@ -205,4 +210,46 @@ fn leaving_the_week_drops_open_questions_and_keeps_answers() {
         f.status(job),
         Status::WaitingYou { why: Why::Gate, .. }
     ));
+}
+
+#[test]
+fn a_rejected_step_starts_over_without_the_old_answers() {
+    let table = TABLE.replace(
+        "title = \"看一下\"",
+        "title = \"看一下\"\nreject_to = \"make\"",
+    );
+    // 只在第一次叫的時候問，之後都交「過」：重新進格那次就算沒有答案也不再問。
+    let calls = Rc::new(Cell::new(0));
+    let seen = calls.clone();
+    let mut f = flow("q-reject", move |_: &Order| {
+        seen.set(seen.get() + 1);
+        if seen.get() == 1 {
+            Answer::asking(questions())
+        } else {
+            Answer::passed(serde_json::json!({}))
+        }
+    });
+    let read = |rel: &str| Ok(format!("（{rel} 的內容）"));
+    let job = f.open(&table, &read, &[], brief("能匯出成表格檔", "", ""));
+    f.tick_after(1_000);
+    f.tick_after(1_000);
+    choose(&f, job, 1, "xlsx", FORMAT_Q);
+    choose(&f, job, 2, "all", DONE_Q);
+    f.until_gate(job, "ok");
+    let Status::WaitingYou { run, .. } = f.status(job) else {
+        panic!("該停在關卡：{:?}", f.status(job));
+    };
+    let seen = f.row(job).version;
+    let reject = Event::Reject {
+        run,
+        note: "格式再想想".to_string(),
+    };
+    send(&f.h, job, reject, Actor::Cli { seen }).unwrap();
+    f.until_gate(job, "ok");
+    assert_eq!(calls.get(), 3, "第一次問、答完接著做、退回後重做");
+    let again = f.asked("make", 2);
+    assert!(
+        !again.contains("## 你問過的題"),
+        "重新進格帶了上一次進格的答案：\n{again}"
+    );
 }

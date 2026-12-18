@@ -12,7 +12,10 @@
 //! 7. 等 10 秒的〔選項〕還開著時到期不照預設；〔復原〕之後 1 分鐘內也不照預設，1 分鐘後照預設；
 //!    〔復原〕指名哪一筆時，已經被再按一次換掉的舊那筆不收、也不動換上來的新那筆。
 //! 8. 移出本週、放棄之後到期不答；回本週按開始，舊題不再算這次的、答不了。
-//! 9. 等 10 秒的〔選項〕到時送出：答一次；題目原文換了就不送、標 refused、頁頂提醒。
+//! 9. 等 10 秒的〔選項〕到時送出：答一次；題目原文換了就不送、標 refused、頁頂提醒；
+//!    答案寫了、叫 AI 那步才失敗時整段退回，答案不留。
+//! 10. 回本週後新的那次執行再問：只等這次的題，上一次沒答的不算；件數對不上的「問了題」不收；
+//!     已收尾的執行只在工作還在跑同一編號時擋，等子工作時照 `decide` 收。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
@@ -26,12 +29,12 @@ use foreman::store::{
     QuestionWrite, Read, Shelf, StoreError,
 };
 use foreman::web::press::held;
-use foreman_core::decide::{Effect, Event, Note, Refusal, Status};
+use foreman_core::decide::{Effect, Event, Note, Refusal, Status, Why};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
-use store_common::{NOW, drop_job, move_to, passed, send, started_walk_job, temp_dir};
+use store_common::{NOW, drop_job, move_to, passed, send, started_walk_job, temp_dir, to_children};
 
 const HOUR: Millis = 3_600_000;
 
@@ -334,6 +337,17 @@ fn only_the_answer_write_may_send_answered_and_only_program_may_send_asked() {
         Actor::Program,
     );
     assert_eq!(got.unwrap_err(), StoreError::Refused(Refusal::NotNow));
+    // 件數跟帶的題目數對不上（說兩題、只帶一題）：拒絕，一題都不寫。
+    let questions_before = answers(&t.db).len();
+    let got = t.h.apply(Act {
+        said: Some(Said::Gave(Gave {
+            questions: vec![ask(FIRST, 24, true)],
+            ..Gave::default()
+        })),
+        ..Act::new(other, Event::Asked { run: 1, count: 2 }, Actor::Program)
+    });
+    assert_eq!(got.unwrap_err(), StoreError::Refused(Refusal::NotNow));
+    assert_eq!(answers(&t.db).len(), questions_before, "件數不對還寫了題");
     assert_eq!(status(&t.db, other), Status::Running { step: 0, run: 1 });
     // asked 之後同一個編號再交結果：拒絕，狀態不變。
     let got = send(&t.h, job, passed(1, Some(Vec::new())), Actor::Program).unwrap_err();
@@ -341,6 +355,36 @@ fn only_the_answer_write_may_send_answered_and_only_program_may_send_asked() {
     let got = send(&t.h, job, Event::Lost { run: 1 }, Actor::Program).unwrap_err();
     assert_eq!(got, StoreError::Refused(Refusal::NotNow));
     assert_eq!(status(&t.db, job), Status::Running { step: 0, run: 1 });
+}
+
+/// 已收尾的執行只在「工作還在跑同一個編號」時擋；等子工作時指到同一編號的「沒做完」照 `decide` 收。
+/// 正常走不會有「等子工作、那一列卻已收尾」，這裡手改資料檔造出來（檔頭說的升級前舊工作、手改過的資料檔）。
+#[test]
+fn an_ended_run_is_only_refused_while_the_job_still_runs_it() {
+    let t = open("q-ended-kids");
+    let (job, run, _) = to_children(&t.h, &t.db, "大工作");
+    let c = Connection::open(&t.db).unwrap();
+    c.execute(
+        "UPDATE runs SET ended_at = 1 WHERE job_id = ?1 AND run = ?2",
+        rusqlite::params![job, i64::try_from(run).unwrap()],
+    )
+    .unwrap();
+    let broken = Event::Broken {
+        run,
+        reason: "子工作開不成".to_string(),
+    };
+    send(&t.h, job, broken, Actor::Program).unwrap();
+    assert!(
+        matches!(
+            status(&t.db, job),
+            Status::WaitingYou {
+                why: Why::Broken { .. },
+                ..
+            }
+        ),
+        "{:?}",
+        status(&t.db, job)
+    );
 }
 
 #[test]
@@ -599,6 +643,32 @@ fn halted_or_dropped_jobs_drop_their_questions() {
     );
 }
 
+/// 回本週後新的那次執行又問一題：答完就叫 AI，上一次執行留下沒答的題不算進「還剩幾題」。
+#[test]
+fn a_new_run_only_waits_for_its_own_questions() {
+    let t = open("q-rerun");
+    let job = two(&t);
+    choose(&t, job, 1, "xlsx", FIRST).unwrap();
+    move_to(&t.h, job, Move::To(Shelf::Later), Actor::Program).unwrap();
+    move_to(&t.h, job, Move::To(Shelf::ThisWeek), Actor::Program).unwrap();
+    move_to(&t.h, job, Move::Start, Actor::Program).unwrap();
+    assert_eq!(status(&t.db, job), Status::Running { step: 0, run: 2 });
+    const THIRD: &str = "匯出的檔名要不要加日期？";
+    t.h.apply(Act {
+        said: Some(Said::Gave(Gave {
+            questions: vec![ask(THIRD, 24, true)],
+            ..Gave::default()
+        })),
+        ..Act::new(job, Event::Asked { run: 2, count: 1 }, Actor::Program)
+    })
+    .unwrap();
+    let runs = run_effects(&t.db, job);
+    choose(&t, job, 3, "csv", THIRD).unwrap();
+    assert_eq!(answers(&t.db)[1].1, None, "上一次執行的第二題照舊沒答");
+    assert_eq!(status(&t.db, job), Status::Running { step: 0, run: 3 });
+    assert_eq!(run_effects(&t.db, job), runs + 1, "答完這次的題就叫 AI");
+}
+
 #[test]
 fn a_held_choice_answers_once_and_refuses_a_changed_question() {
     let t = open("q-fire");
@@ -644,4 +714,37 @@ fn a_held_choice_answers_once_and_refuses_a_changed_question() {
         }),
         Err(StoreError::Refused(_))
     ));
+}
+
+/// 到時送出的〔選項〕在答案寫進去之後、叫 AI 那步才失敗（凍結的步驟表讀不回來）：整段退回，
+/// 答案不留、那筆標 refused、頁頂寫的是真正的原因；題目照舊等你答。
+#[test]
+fn a_held_choice_that_cannot_resume_the_ai_leaves_no_answer() {
+    let t = open("q-fire-broken");
+    let job = asked(&t, vec![ask(FIRST, 24, true)]);
+    hold(&t, job, 1, "xlsx", FIRST, NOW);
+    let runs = run_effects(&t.db, job);
+    let c = Connection::open(&t.db).unwrap();
+    c.execute(
+        "UPDATE snapshots SET body = x'00' WHERE fingerprint = \
+         (SELECT fingerprint FROM jobs WHERE id = ?1)",
+        [job],
+    )
+    .unwrap();
+    let report = fire(&t, NOW + held::WAIT_MS);
+    assert!(report.fired[0].contains("沒送出"), "{report:?}");
+    assert_eq!(answers(&t.db)[0].1, None, "沒叫起 AI 卻留下答案");
+    let ended: String = c
+        .query_row("SELECT ended FROM held WHERE id = 1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(ended, "refused");
+    let raw: String = c
+        .query_row(
+            "SELECT raw FROM alerts WHERE kind = 'held_refused' AND cleared_at IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!raw.contains("已經答了"), "原因寫錯：{raw}");
+    assert_eq!(run_effects(&t.db, job), runs, "沒有新的執行");
 }
