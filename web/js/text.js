@@ -185,7 +185,16 @@ export const OTHER_LABEL = {
   gate_unknown: 'AI 停在一個要你點頭的地方，但沒說是什麼事',
   after_cancelled: '這件原本要等的那件被取消了，還要做嗎？',
 };
-// 等你、沒寫在問什麼（asks 是 null）時那句。格式說明 `asks` 那格的第二份（format-sync 測試比）。
+// 停在五種關卡、AI 沒寫在問什麼（asks 是 null）時那句：關卡是流程本來就要你點頭的地方，不是出事。
+// 格式說明 `asks` 那格的第二份（format-sync 測試逐句比）。
+export const GATE_SAY = {
+  confirm_direction: '方向寫好了，等你確認',
+  mockup: '示意圖畫好了，等你看',
+  approve_plan: '計畫寫好了，等你核准',
+  first_take: '初步看法寫好了，等你看',
+  merge: '做完了，等你決定要不要合併',
+};
+// 其他等你、沒寫在問什麼（asks 是 null）時那句。格式說明 `asks` 那格的第二份（format-sync 測試比）。
 export const NO_ASKS = 'AI 停下來了，沒寫原因；打開摘要看它做到哪';
 
 // 現在能選的是哪一題：第一題不在 held（選了、還在等 10 秒）的；全部都在等、或沒有題目是 null。
@@ -196,6 +205,34 @@ export function askedQuestion(job) {
   return listOf(job?.you?.detail?.questions).find((q) => !held.has(q.id)) ?? null;
 }
 
+// 選了某題的選項、還在等 10 秒才送出的那幾筆（見格式說明「held」），照送出時間排；〔併進〕那筆不算。
+export const answerHeld = (job) => listOf(job?.held).filter((x) => x.action === 'question_answer' && Number.isFinite(x.until)).sort((a, b) => a.until - b.until);
+
+// 那一筆選的是哪題的哪個選項：{pick, question}；題目或選項找不到（整包跟 held 對不上）寫退路字，不寫代號。
+export function answerLine(job, x) {
+  const q = listOf(job?.you?.detail?.questions).find((t) => t.id === x?.question);
+  const o = listOf(q?.options).find((t) => t.key === x?.input?.key);
+  const text = (v, fallback) => (typeof v === 'string' && v.trim() ? v : fallback);
+  return { pick: text(o?.text, '你選的那個'), question: text(q?.text, '你選的那題') };
+}
+
+// 倒數字：「8 秒後送出」；時間到了、後端還沒送出時寫「正在送出」。
+export function answerLeft(until, now) {
+  const left = Math.ceil((until - now) / 1000);
+  return left > 0 ? `${left} 秒後送出` : '正在送出';
+}
+
+// 這件有沒有任何一筆在等 10 秒（題目或〔併進〕都算）：有就要每秒更新倒數字。
+export const hasHeld = (job) => listOf(job?.held).some((x) => Number.isFinite(x.until));
+
+// 畫面上要寫的那題：現在能選的那題；全部都在等時是最後選的那題（標題才不會退回「沒寫原因」）；沒有題目是 null。
+export function shownQuestion(job) {
+  const q = askedQuestion(job);
+  if (q) return q;
+  const last = answerHeld(job).at(-1);
+  return last ? listOf(job?.you?.detail?.questions).find((t) => t.id === last.question) ?? null : null;
+}
+
 // 對話輸入框裡的提示：有題目沒答時，打的一句先存著，不會叫醒 AI。
 // 〔對話〕輸入框的提示：送出之後會怎樣，照後端算好的 `ai.chat_mode`（格式說明「### `ai`」），畫面不自己猜。
 // 只有 AI 那一格失敗停下（retry）送出會重新開始；其他停著的時候只是存著，不承諾之後一定會再叫 AI。
@@ -203,8 +240,10 @@ export const CHAT_MODES = ['live', 'retry', 'asked', 'program', 'later'];
 const LATER = '先存著，之後叫 AI 時帶給它；這件之後不一定會再叫 AI';
 export function chatHint(job) {
   const mode = job?.ai?.chat_mode;
-  if (askedQuestion(job) || mode === 'asked') return '打字給這件的 AI；有題目還沒選，選了之後才會帶給它';
+  // 題目全選了、還在等 10 秒時後端仍給 asked（題目還沒真的答掉）：先看題目，不然會叫你去選已經選了的題。
+  if (askedQuestion(job)) return '打字給這件的 AI；有題目還沒選，選了之後才會帶給它';
   if (listOf(job?.you?.detail?.questions).length) return '打字給這件的 AI；等你選的送出後一起帶給它';
+  if (mode === 'asked') return '打字給這件的 AI；有題目還沒選，選了之後才會帶給它';
   switch (mode) {
     case 'live':
       return job?.ai?.blocked ? '打字給這件的 AI；它還沒起來，先存著，它起來時帶給它' : '打字給這件的 AI；它在做，做完手上這步會讀到';
@@ -236,7 +275,7 @@ export function unreadText(job) {
   }
 }
 
-// 一列第一行的粗字：等你的寫它在問什麼（各類有例外），其他寫標題。
+// 一列第一行的粗字：等你的寫它在問什麼（各類有例外；五種關卡沒寫時寫那關的固定句），其他寫標題。
 // 補資料寫「要你補一項：」接它問的那句（asks），沒有問句才接資料名（fact）：資料名是步驟表裡的代號（例如 ui），使用者看不懂。
 export function headline(job) {
   const y = job?.you;
@@ -254,8 +293,8 @@ export function headline(job) {
       if (d.local_update) return `合併好了，但你電腦上的 ${d.local_update.repo} repo 沒跟著更新`;
       break;
     case 'choose': {
-      // 一定跟選項同一題；asks 是 AI 另外寫的一句，可能還停在前一題。
-      const q = askedQuestion(job);
+      // 一定跟選項同一題；asks 是 AI 另外寫的一句，可能還停在前一題。全部都在等時寫最後選的那題。
+      const q = shownQuestion(job);
       if (typeof q?.text === 'string' && q.text.trim()) return q.text;
       break;
     }
@@ -264,7 +303,7 @@ export function headline(job) {
     default:
       if (!own(KIND_LABEL, y.kind)) return `等你處理（${y.kind}）`;
   }
-  return y.asks ?? stoppedBecause(job) ?? NO_ASKS;
+  return y.asks ?? stoppedBecause(job) ?? own(GATE_SAY, y.kind) ?? NO_ASKS;
 }
 
 // 失敗了、AI 沒寫在問什麼，但 detail.raw 有字：是控制程式自己停下的（檢查時好時壞、逾時這類），
