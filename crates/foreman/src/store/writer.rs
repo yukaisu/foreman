@@ -1317,7 +1317,7 @@ fn mark(conn: &mut Connection, act: &MarkAct) -> Result<Marked, StoreError> {
         }
         MarkAct::Say { job, text, now } => {
             let v = version(*job)?;
-            super::chat::write_you(&tx, *job, text, *now)?;
+            super::apply::write_you(&tx, *job, text, *now)?;
             v
         }
         MarkAct::CountPress { day, stale } => {
@@ -1500,7 +1500,7 @@ fn book(conn: &Connection, now: Millis, act: &LedgerAct) -> Result<bool, StoreEr
             1
         }
         Ledger::Chat(c) => {
-            super::chat::write_run(conn, job, c)?;
+            super::apply::write_run(conn, job, c)?;
             1
         }
         Ledger::Account { account } => conn.execute(

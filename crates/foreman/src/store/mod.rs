@@ -993,7 +993,7 @@ pub enum Ledger {
     /// 這件工作的產出資料夾（絕對路徑）：巡查第一次要放產出時建好資料夾才記。一件工作一記就不變（寫入那句 SQL
     /// `ON CONFLICT DO NOTHING`，不靠呼叫的一方先讀）；記過了照樣回成功，呼叫的一方重讀一次、以資料檔的為準。
     OutputDir { dir: String },
-    /// 這次執行讀到了哪幾句、AI 說的話、在做什麼（`store/chat.rs` 的 `write_run`）。讀到與 AI 說的話在執行結束後也寫
+    /// 這次執行讀到了哪幾句、AI 說的話、在做什麼（`store/apply.rs` 的 `write_run`）。讀到與 AI 說的話在執行結束後也寫
     /// （那是已經發生的事）；在做什麼只寫還沒結束的那一列。
     Chat(chat::RunChat),
 }

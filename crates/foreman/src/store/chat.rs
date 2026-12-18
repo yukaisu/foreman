@@ -11,7 +11,7 @@
 //! 「在做什麼」（`runs.doing`）跟著同一筆寫：只寫還沒結束的那一列、跟上次不同才寫。
 
 use super::{JobId, Millis, StoreError};
-use rusqlite::{Connection, params};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 /// 你說的一句：派工單帶的、`say/<編號>.json` 寫的都是這個長相（`worker::message` 照用）。
@@ -64,54 +64,6 @@ pub struct ChatRow {
     pub at: Millis,
     pub run: Option<u64>,
     pub delivered_at: Option<Millis>,
-}
-
-/// 存你說的一句，回它的編號。空白的不收（表的 CHECK 也擋，這裡先擋成「現在不收」）。
-pub(super) fn write_you(
-    conn: &Connection,
-    job: JobId,
-    text: &str,
-    now: Millis,
-) -> Result<i64, StoreError> {
-    if text.trim().is_empty() {
-        return Err(StoreError::Refused(foreman_core::decide::Refusal::NotNow));
-    }
-    conn.execute(
-        "INSERT INTO chat (job_id, who, text, at) VALUES (?1, 'you', ?2, ?3)",
-        params![job, text, now],
-    )?;
-    Ok(conn.last_insert_rowid())
-}
-
-/// 記一次執行讀到的、AI 說的、在做什麼。讀到只填還沒送到、是這件工作你說的那幾句（填過的不動：第一次讀到算數）；
-/// AI 說的同一段只寫一次；在做什麼只寫還沒結束、跟上次不同的那一列。都不碰 `jobs`。
-pub(super) fn write_run(conn: &Connection, job: JobId, c: &RunChat) -> Result<(), StoreError> {
-    let run = super::apply::sql_int(c.run)?;
-    for h in &c.heard {
-        conn.execute(
-            "UPDATE chat SET run = ?1, delivered_at = ?2 \
-             WHERE id = ?3 AND job_id = ?4 AND who = 'you' AND delivered_at IS NULL",
-            params![run, h.at, h.id, job],
-        )?;
-    }
-    for s in &c.said {
-        if s.text.trim().is_empty() {
-            continue;
-        }
-        let seq = super::apply::sql_int(s.n)?;
-        conn.execute(
-            "INSERT OR IGNORE INTO chat (job_id, who, text, at, run, seq) VALUES (?1, 'ai', ?2, ?3, ?4, ?5)",
-            params![job, s.text, s.at, run, seq],
-        )?;
-    }
-    if let Some(doing) = &c.doing {
-        conn.execute(
-            "UPDATE runs SET doing = ?1 WHERE job_id = ?2 AND run = ?3 AND ended_at IS NULL \
-             AND doing IS NOT ?1",
-            params![doing, job, run],
-        )?;
-    }
-    Ok(())
 }
 
 /// 這件工作你說過、還沒送到 AI 的話，舊的在前。

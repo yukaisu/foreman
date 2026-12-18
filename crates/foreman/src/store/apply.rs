@@ -224,10 +224,10 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
         write_pr(tx, now, act.job, pr)?;
     }
     if let Some(text) = &act.you_said {
-        super::chat::write_you(tx, act.job, text, now)?;
+        write_you(tx, act.job, text, now)?;
     }
     if let Some(c) = &act.chat {
-        super::chat::write_run(tx, act.job, c)?;
+        write_run(tx, act.job, c)?;
     }
     // 按〔合併〕收下了：同一筆記下你同意的是哪一版，之後又推新的就不照這次的同意合
     // （拿掉 tests/store_press_check.rs「合併後記下的那一版」會紅）。
@@ -3104,4 +3104,56 @@ pub(super) fn may_snooze(tx: &Transaction, job: JobId, on_news: bool) -> Result<
         Some(need) if !(on_news && need.blocks_ai()) => Ok(()),
         _ => not_now,
     }
+}
+
+/// 存你說的一句（〔對話〕的〔送出〕），回它的編號。型別與讀的那幾支在 `chat.rs`；寫入照規矩放這裡。空白的不收（表的 CHECK 也擋，這裡先擋成「現在不收」）。
+pub(super) fn write_you(
+    conn: &Connection,
+    job: JobId,
+    text: &str,
+    now: Millis,
+) -> Result<i64, StoreError> {
+    if text.trim().is_empty() {
+        return Err(StoreError::Refused(foreman_core::decide::Refusal::NotNow));
+    }
+    conn.execute(
+        "INSERT INTO chat (job_id, who, text, at) VALUES (?1, 'you', ?2, ?3)",
+        params![job, text, now],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// 記一次執行讀到的、AI 說的、在做什麼。讀到只填還沒送到、是這件工作你說的那幾句（填過的不動：第一次讀到算數）；
+/// AI 說的同一段只寫一次；在做什麼只寫還沒結束、跟上次不同的那一列。都不碰 `jobs`。
+pub(super) fn write_run(
+    conn: &Connection,
+    job: JobId,
+    c: &super::chat::RunChat,
+) -> Result<(), StoreError> {
+    let run = sql_int(c.run)?;
+    for h in &c.heard {
+        conn.execute(
+            "UPDATE chat SET run = ?1, delivered_at = ?2 \
+             WHERE id = ?3 AND job_id = ?4 AND who = 'you' AND delivered_at IS NULL",
+            params![run, h.at, h.id, job],
+        )?;
+    }
+    for s in &c.said {
+        if s.text.trim().is_empty() {
+            continue;
+        }
+        let seq = sql_int(s.n)?;
+        conn.execute(
+            "INSERT OR IGNORE INTO chat (job_id, who, text, at, run, seq) VALUES (?1, 'ai', ?2, ?3, ?4, ?5)",
+            params![job, s.text, s.at, run, seq],
+        )?;
+    }
+    if let Some(doing) = &c.doing {
+        conn.execute(
+            "UPDATE runs SET doing = ?1 WHERE job_id = ?2 AND run = ?3 AND ended_at IS NULL \
+             AND doing IS NOT ?1",
+            params![doing, job, run],
+        )?;
+    }
+    Ok(())
 }
