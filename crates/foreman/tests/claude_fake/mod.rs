@@ -45,6 +45,7 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/clau
 ///
 /// `ask-back`（第 6、7 項）：不做題目，交錄好的問題結果行反問使用者（第 6 項在開背景程式之前）。12-18 真的跑時，
 /// 最便宜的模型在第 6 項反問「要檢查哪一部分」；要判成沒驗成，不能一直等到時限判成沒過。
+/// 第 13 項也認 `ask-back`：題目那行沒回報讀到就反問（插話還沒送）。
 ///
 /// `hang-you`（第 9 項）：代替你的那一支一直不結束（開始時在 `<dir>/you-started` 留記號），給測 Ctrl-C 用。
 ///
@@ -211,6 +212,7 @@ case "$line" in
     done_ok '[{"path":"d.txt","change":"added"},{"path":"e.txt","change":"modified"}]';;
   *"使用者插一句話"*)
     init
+    [ "$MODE" = ask-back ] && ask_back
     replay() { printf '{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"."}]},"session_id":"%s","uuid":"%s"}\n' "$ID" "$1"; }
     uuid() { printf '%s' "$1" | sed -n 's/.*"uuid":"\([^"]*\)".*/\1/p'; }
     [ "$MODE" = no-replay ] && done_ok

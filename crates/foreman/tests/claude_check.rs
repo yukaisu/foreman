@@ -1417,6 +1417,25 @@ fn asked_after_the_line_is_not_verified_on_item_13() {
     );
 }
 
+/// 第 13 項：讀到題目之前 AI 就反問（插話還沒送）：照 `judge_asked_back` 算沒驗成，不能等到時限記成沒過。
+/// 拿掉 `say` 等讀到題目那段看 `asked_run` 的地方，這支等到第 13 項的時限才判、記成沒過而紅。
+#[test]
+fn asked_before_the_line_is_not_verified_on_item_13() {
+    let s = Scene::new("say-ask-back", "ask-back");
+    let started = std::time::Instant::now();
+    let (v, lines) = s.verify(&[13]);
+    assert!(
+        matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("AI 反問了 2 題（沒照題目做）")),
+        "{v:?}\n{}",
+        lines.join("\n")
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "等到時限才判（花了 {:?}）",
+        started.elapsed()
+    );
+}
+
 /// 第 13 項走真的工人與巡查：讀到了卻不照做、不回報讀到題目，都要判成沒過。
 #[test]
 fn chat_not_followed_or_not_replayed_fails_item_13() {
