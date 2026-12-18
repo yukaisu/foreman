@@ -1268,7 +1268,8 @@ fn service_env(
 
 /// 直接起 `systemd-analyze` 的只准有 `analyze_verify` 那一處（它給暫存的 `XDG_RUNTIME_DIR`，見該函式）。
 /// 掃 `crates/` 底下所有 `.rs`（各 crate 的 `src/`、`tests/` 與其他資料夾），去掉空白與換行再比字面（照 `only_one_place_runs_git.rs`）。
-/// 要搜的字用 `concat!` 拆開寫，這支自己不會被數到。保護不到：程式名存在變數裡、經過 shell 的——審查時看。
+/// 要搜的字用 `concat!` 拆開寫，這支自己不會被數到。保護不到：程式名存在變數裡、經過 shell 的，
+/// 以及字串後面沒緊接右括號的寫法（`"systemd-analyze".to_string()`、`OsStr::new("systemd-analyze")`、`r"systemd-analyze"`）——審查時看。
 #[test]
 fn systemd_analyze_runs_in_one_place() {
     fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
