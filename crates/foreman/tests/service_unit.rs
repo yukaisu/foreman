@@ -476,30 +476,11 @@ fn remove_refuses_without_the_file_and_points_at_the_other_place() {
     assert_eq!(std::fs::read_to_string(&other).unwrap(), "[Service]\n");
 }
 
-/// 寫一支可以執行的小腳本。交給子行程寫：這支測試行程自己開著寫入的檔時，別的測試執行緒剛好起子行程，
-/// 子行程換成別的程式之前會短暫握著那個檔，這時去執行它會失敗（Text file busy）。
-fn write_script(path: &Path, text: &str) {
-    use std::io::Write;
-    let mut child = Command::new("/bin/sh")
-        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
-        .arg(path)
-        .stdin(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(text.as_bytes())
-        .unwrap();
-    assert!(child.wait().unwrap().success(), "寫不了 {}", path.display());
-}
-
 /// 假扮 `systemctl` 的小腳本：`show` 印 `shown`（空白隔開的 `鍵=值`）；動詞符合 `fails`（`case` 的樣式，
 /// 例如 `enable|restart`，`*` 是全部）的回 1，其他回 0。
 fn fake(dir: &Path, name: &str, fails: &str, shown: &str) -> Systemctl {
     let path = dir.join(name);
-    write_script(
+    worker_common::exec_file::write(
         &path,
         &format!(
             "#!/bin/sh\ncase \"$2\" in\n  show) printf '%s\\n' {shown}; exit 0;;\n  {fails}) echo 壞了 >&2; exit 1;;\nesac\nexit 0\n"
@@ -636,7 +617,7 @@ fn systemd_hands_the_program_every_path_unchanged() {
     std::fs::create_dir_all(&exe_dir).unwrap();
     let got = dir.join("got");
     let script = exe_dir.join("echo-args");
-    write_script(
+    worker_common::exec_file::write(
         &script,
         &format!(
             "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > '{}'\nexec sleep 60\n",
@@ -924,7 +905,7 @@ fn fake_restart_fails(dir: &Path, name: &str, before: Option<&str>, after: &str)
         Some(id) => format!("printf '%s\\n' {shown} 'InvocationID={id}'; exit 0"),
         None => "echo 問不到 >&2; exit 1".to_string(),
     };
-    write_script(
+    worker_common::exec_file::write(
         &path,
         &format!(
             "#!/bin/sh\nm=\"$0.restarted\"\ncase \"$2\" in\n  show) if [ -e \"$m\" ]; then printf '%s\\n' {shown} 'InvocationID={after}'; exit 0; else {before_show}; fi;;\n  restart) : > \"$m\"; echo 壞了 >&2; exit 1;;\nesac\nexit 0\n"
@@ -1097,7 +1078,7 @@ fn systemd_hands_the_program_the_path_unchanged() {
     let dir = temp_dir("service-unit-path");
     let got = dir.join("got");
     let script = dir.join("echo-path");
-    write_script(
+    worker_common::exec_file::write(
         &script,
         &format!(
             "#!/bin/sh\nprintf '%s\\n' \"$PATH\" > '{}'\nexec /bin/sleep 60\n",

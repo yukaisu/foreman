@@ -25,7 +25,6 @@ use foreman::worker::message::{
 use foreman::worker::name::Names;
 use foreman::worker::service::{Services, Systemd};
 use foreman_core::criteria::Verdict as Judge;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -657,8 +656,7 @@ impl Scene {
         let claude = fake_claude(&root.join("versions"), mode);
         let guard = root.join("guard");
         std::fs::create_dir_all(&guard).unwrap();
-        std::fs::write(guard.join("uv"), "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(guard.join("uv"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        worker_common::exec_file::write(&guard.join("uv"), "#!/bin/sh\n");
         let runs = paths.check().join("runs");
         std::fs::create_dir_all(&runs).unwrap();
         let prefix = Names::new(&runs).unwrap().all_prefix();
@@ -1303,8 +1301,7 @@ fn busy_lock_exits_75() {
 fn unreadable_version_is_failed_without_record() {
     let dir = temp_dir("claude-check-nover");
     let claude = dir.join("claude");
-    std::fs::write(&claude, "#!/bin/sh\necho hello\n").unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    worker_common::exec_file::write(&claude, "#!/bin/sh\necho hello\n");
     let db = dir.join("foreman.db");
     let (code, text) = foreman(&[
         "claude-check",

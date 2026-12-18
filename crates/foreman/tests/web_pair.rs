@@ -6,6 +6,7 @@
 //! 保護不到：AI 自己連指令通道要碼、直接改資料檔塞鑰匙（擋不住，歸「退不回的動作要你點頭」那一關）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod exec_file;
 mod http_common;
 mod store_common;
 
@@ -323,7 +324,7 @@ fn codes_are_only_given_to_a_person_at_a_terminal() {
     // 真的從名叫 claude 的程式底下起：用真的 /proc 認。
     let fake = s.dir.join("claude/versions/2.0.0");
     std::fs::create_dir_all(fake.parent().unwrap()).unwrap();
-    std::fs::copy("/bin/bash", &fake).unwrap();
+    exec_file::copy(Path::new("/bin/bash"), &fake);
     let line = format!(
         "'{}' -c \"'{BIN}' web pair --db '{}'; exit \\$?\"",
         fake.display(),

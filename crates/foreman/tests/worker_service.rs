@@ -2,8 +2,7 @@
 //!
 //! 邊界：`Systemd::with_programs` 指到這裡寫在暫存資料夾的小 `sh` 腳本，假扮 systemctl／systemd-run：
 //! 照這列設定回結束碼與列表文字，並把收到的參數記進檔。除了腳本，`Systemd` 本身都是真的。
-//! 各列排隊一列一列跑（`Fake` 握著同一把鎖）：一列剛寫好腳本、另一列同時起程序的話，
-//! 起出來的程序會短暫握著寫腳本的那個檔，這列執行腳本就失敗（Text file busy）。
+//! 腳本交給子程序寫（`exec_file`），各列同時跑也不會執行到別列剛起的程序握著的腳本（Text file busy）。
 //! 錯誤的列都比對原因，不只看「有錯」，腳本沒跑起來不會被當成判斷對了。
 //! 保護不到：真的系統照這些參數做事（tests/worker_systemd.rs）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -11,23 +10,21 @@
 #[path = "scratch/mod.rs"]
 mod scratch;
 
+#[path = "exec_file/mod.rs"]
+mod exec_file;
+
 use foreman::store::ProcId;
 use foreman::worker::service::{
     STOP_GRACE, ServiceError, Services, Started, Systemd, WorkerCommand, parse_procs,
 };
 use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 const UNIT: &str = "foreman-x-j7-r2.service";
-
-static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// 假扮系統的那一組腳本，與它們記下的參數。暫存資料夾測試過了才刪、沒過留著（見 `scratch`）。
 struct Fake {
     dir: PathBuf,
-    _turn: MutexGuard<'static, ()>,
 }
 
 /// 這列的系統怎麼回。
@@ -53,7 +50,6 @@ fn ok() -> Acts {
 
 impl Fake {
     fn new(name: &str, acts: Acts) -> Fake {
-        let turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         let dir = scratch::make("foreman-service", name);
         let listing = dir.join("listing.txt");
         let (list_rc, text) = acts.list;
@@ -75,11 +71,9 @@ impl Fake {
             rc = acts.run,
         );
         for (file, body) in [("systemctl", systemctl), ("systemd-run", run)] {
-            let path = dir.join(file);
-            std::fs::write(&path, body).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            exec_file::write(&dir.join(file), &body);
         }
-        Fake { dir, _turn: turn }
+        Fake { dir }
     }
 
     fn systemd(&self) -> Systemd {
@@ -130,9 +124,8 @@ fn assert_err<T: std::fmt::Debug>(got: Result<T, ServiceError>, want: &str) {
 
 #[test]
 fn alive_errors_instead_of_empty_when_system_cannot_be_asked() {
-    // 指令叫不起來。叫的時候也會起程序，一樣排隊。
+    // 指令叫不起來。
     {
-        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         let missing = Systemd::with_programs("/沒有這支/systemctl", "/沒有這支/systemd-run");
         assert_err(missing.alive("foreman-x-"), "叫不起");
         assert_err(missing.stop(UNIT), "再問一次也問不到");
@@ -409,7 +402,6 @@ fn procs_asks_with_the_pattern_and_errors_when_system_cannot_be_asked() {
     );
     assert_err(fake.systemd().procs("foreman-x-"), "認不得");
     drop(fake);
-    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let missing = Systemd::with_programs("/沒有這支/systemctl", "/沒有這支/systemd-run");
     assert_err(missing.procs("foreman-x-"), "叫不起");
 }

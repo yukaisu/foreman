@@ -807,7 +807,7 @@ fn scene_6_real_ai_service_reaches_claude_and_keeps_pairing_through_restart_kill
     // 換一支新程式：複製到別處，用它重裝（服務檔的執行檔換掉、重起）。
     let next = stage.dir.join("next").join("foreman");
     std::fs::create_dir_all(next.parent().unwrap()).unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_foreman"), &next).unwrap();
+    worker_common::exec_file::copy(Path::new(env!("CARGO_BIN_EXE_foreman")), &next);
     install(&next);
     assert!(
         std::fs::read_to_string(stage.file())
