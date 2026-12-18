@@ -1,0 +1,525 @@
+//! 放棄後的收尾程式（`tidy-dropped`）：關掉開著的 PR、沒推的改動（控制程式那份的提交、AI 那份沒取回的、改名留著的舊份）
+//! 推到 GitHub 上這件工作的分支、刪兩份資料夾；推不上去、再試也一樣的停下附指令；連不上、沒登入的交「再試」。
+//!
+//! 邊界：直接叫收尾程式（`tidy::run`），兩份資料夾、遠端（同一台機器上的裸 repo）、假 GitHub 照 tests/workspace_common 造。
+//! 派收尾的那一層（排進收尾、起收尾工人、30 分鐘、5 分鐘再試）在 tests/drop_tidy_flow.rs。
+//!
+//! 保護不到：真的 GitHub（權限、分支保護、合併後自動刪分支的時間差）；這裡用遠端上直接刪分支模擬。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod workspace_common;
+
+use foreman::engine::program::message::{OrderPr, PrSaid, ProgramOrder, ProgramOutcome};
+use foreman::engine::program::workspace::tidy;
+use foreman::workspace::{REF_AI_TREE, REF_MERGING, renew_ai, set_ref, snapshot, tree_of};
+use foreman_core::table::Value;
+use std::path::Path;
+use workspace_common::{Site, assert_passed, now_ms, pr_of, sh_git, site};
+
+const BRANCH: &str = "foreman/1217-1";
+
+/// 收尾交回的三樣：狀態、那句話、看到的 PR 結局。
+#[derive(Debug)]
+struct Said {
+    state: String,
+    detail: String,
+    pr: Option<String>,
+}
+
+fn said(o: ProgramOutcome) -> Said {
+    let ProgramOutcome::Passed { facts, .. } = o else {
+        panic!("收尾一律交「過」：{o:?}");
+    };
+    let text = |k: &str| match facts.get(k) {
+        Some(Value::Str(s)) => Some(s.clone()),
+        None => None,
+        other => panic!("{k} 該是字串：{other:?}"),
+    };
+    Said {
+        state: text(tidy::STATE).expect("沒交 tidy_state"),
+        detail: text(tidy::DETAIL).expect("沒交 tidy_detail"),
+        pr: text(tidy::PR),
+    }
+}
+
+/// 收尾的派工單：`pr` 是資料檔裡的 PR（沒有是 `None`）；有 PR 才帶 GitHub 那段（同 `watch.rs`）。
+fn order(s: &Site, run: u64, pr: Option<&PrSaid>) -> ProgramOrder {
+    let mut o = match pr {
+        Some(p) => s.gh_order(1, run, tidy::ACTION, Some(p.clone()), &[]),
+        None => s.order(1, run, tidy::ACTION),
+    };
+    o.step_name = "tidy".to_string();
+    o.sets = Vec::new();
+    let ws = o.workspace.as_mut().unwrap();
+    ws.pr = pr.map(|p| OrderPr {
+        state: p.state.clone(),
+        head: p.head.clone(),
+    });
+    ws.staging = Some(s.dir.join("out/.foreman-staging"));
+    o
+}
+
+fn run(s: &Site, run_no: u64, pr: Option<&PrSaid>) -> Said {
+    said(tidy::run(&order(s, run_no, pr), &mut |_| Ok(())).unwrap())
+}
+
+fn head(s: &Site) -> String {
+    sh_git(&s.control(1), &["rev-parse", "HEAD"])
+        .trim()
+        .to_string()
+}
+
+fn gone(s: &Site) -> bool {
+    !s.ai(1).exists() && !s.control(1).exists() && kept_names(s).is_empty()
+}
+
+fn kept_names(s: &Site) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(&s.places.work)
+        .map(|d| {
+            d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with("j1.kept-"))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// 推上遠端、開 PR。回 PR。
+fn opened_pr(s: &Site) -> PrSaid {
+    assert_passed(s.gh_act(&s.gh_order(1, 4, "push-branch", None, &[])));
+    let o = s.gh_act(&s.gh_order(1, 5, "open-pr", None, &[]));
+    PrSaid {
+        updated_at: Some(now_ms()),
+        ..pr_of(&o)
+    }
+}
+
+/// AI 那份改一個檔（不取回）。
+fn ai_writes(s: &Site, file: &str, text: &str) {
+    let p = s.ai(1).join(file);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+/// 把 AI 那份整份換新、舊的改名留著（開分支那格走回來時做的事）。兩次之間隔幾毫秒，名字裡的時間才不撞。
+fn keep_old(s: &Site) {
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    renew_ai(&s.control(1), &s.ai(1), "r9", true, &mut |_| Ok(())).unwrap();
+}
+
+/// 遠端分支上某一版某個檔的內容；沒有回 `None`。
+fn file_on(s: &Site, rev: &str, path: &str) -> Option<String> {
+    let o = std::process::Command::new("git")
+        .args(["show", &format!("{rev}:{path}")])
+        .current_dir(&s.remote)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    o.status
+        .success()
+        .then(|| String::from_utf8(o.stdout).unwrap())
+}
+
+/// 遠端分支從主分支起的每個提交的第一行，新到舊。
+fn subjects(s: &Site, tip: &str) -> Vec<String> {
+    sh_git(&s.remote, &["log", "--format=%s", &format!("main..{tip}")])
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// 一個 `git ls-tree -r` 的整份清單（比內容一不一樣）。
+fn tree_list(dir: &Path, rev: &str) -> String {
+    sh_git(dir, &["ls-tree", "-r", rev])
+}
+
+#[test]
+fn a_job_dropped_before_its_branch_is_just_removed() {
+    let s = site("tidy-plan");
+    assert_passed(s.act(1, 1, "open-workspace"));
+    ai_writes(&s, "plan.md", "計畫草稿\n");
+    let got = run(&s, 10, None);
+    assert_eq!(got.state, "done", "{got:?}");
+    assert_eq!(got.detail, "兩份資料夾已刪");
+    assert!(gone(&s));
+    assert_eq!(s.remote_branch(BRANCH), None, "沒開分支不推");
+}
+
+#[test]
+fn unsaved_ai_work_on_a_fresh_branch_is_saved_and_pushed() {
+    let s = site("tidy-fresh");
+    s.opened(1);
+    ai_writes(&s, "src/lib.rs", "pub fn a() { 7; }\n");
+    let got = run(&s, 10, None);
+    assert_eq!(got.state, "done", "{got:?}");
+    assert!(
+        got.detail
+            .contains(&format!("還沒推的 1 個提交推到分支 {BRANCH}")),
+        "{got:?}"
+    );
+    assert!(got.detail.contains(&format!("git fetch origin {BRANCH}")));
+    let tip = s.remote_branch(BRANCH).expect("該推上去");
+    assert_eq!(
+        file_on(&s, &tip, "src/lib.rs").as_deref(),
+        Some("pub fn a() { 7; }\n")
+    );
+    assert_eq!(subjects(&s, &tip), ["放棄時 AI 那份還沒取回的改動"]);
+    assert!(gone(&s));
+}
+
+/// 開了 PR、之後又取回一次（沒推）、AI 那份換新過一次留著舊份（舊份裡有沒取回的）、AI 那份又改了：
+/// 回（場地, PR, 取回後的 HEAD）。
+fn busy(name: &str) -> (Site, PrSaid, String) {
+    let s = site(name);
+    s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    ai_writes(&s, "src/lib.rs", "pub fn a() { 2; }\n");
+    assert_passed(s.act(1, 6, "collect-changes"));
+    let collected = head(&s);
+    ai_writes(&s, "kept.txt", "舊份裡沒取回的\n");
+    keep_old(&s);
+    ai_writes(&s, "ai.txt", "AI 那份沒取回的\n");
+    (s, pr, collected)
+}
+
+#[test]
+fn an_open_pr_is_closed_and_everything_unpushed_lands_on_the_branch() {
+    let (s, pr, collected) = busy("tidy-busy");
+    let got = run(&s, 10, Some(&pr));
+    assert_eq!(got.state, "done", "{got:?}");
+    assert_eq!(got.pr.as_deref(), Some("closed"));
+    assert!(
+        got.detail
+            .starts_with(&format!("已關掉 PR #{}；還沒推的 4 個提交推到分支", pr.number)),
+        "{got:?}"
+    );
+    assert!(got.detail.ends_with("兩份資料夾已刪"), "{got:?}");
+    assert_eq!(s.hub_state().prs[0].state, "CLOSED");
+    let tip = s.remote_branch(BRANCH).unwrap();
+    // 取回的那顆、舊份、AI 那份都找得到。
+    let log = sh_git(&s.remote, &["rev-list", &tip]);
+    assert!(log.contains(&collected), "取回的那顆要在分支上");
+    assert_eq!(file_on(&s, &tip, "ai.txt").as_deref(), Some("AI 那份沒取回的\n"));
+    let kept_change = sh_git(&s.remote, &["log", "--all", "--format=%H %s", &tip])
+        .lines()
+        .find(|l| l.contains("放棄時舊份"))
+        .map(|l| l.split(' ').next().unwrap().to_string())
+        .expect("舊份的改動要存成提交");
+    assert_eq!(
+        file_on(&s, &kept_change, "kept.txt").as_deref(),
+        Some("舊份裡沒取回的\n")
+    );
+    // 舊份接進來不改分支的內容：最前面的內容是 AI 那份的（接在後面），沒有舊份的檔。
+    assert_eq!(file_on(&s, &tip, "kept.txt"), None, "分支內容不能倒退成舊份的");
+    assert!(gone(&s));
+    // 再收一次（上次收完才被砍）：PR 不再關、什麼都不動。
+    let again = run(&s, 11, Some(&pr));
+    assert_eq!(again.state, "done");
+    assert_eq!(
+        s.hub_state().calls.iter().filter(|c| c.starts_with("closed")).count(),
+        1
+    );
+}
+
+#[test]
+fn a_clean_kept_copy_is_skipped_and_a_dirty_one_never_moves_the_branch_back() {
+    let s = site("tidy-two-kept");
+    s.coded(1, "pub fn a() { 1; }\n");
+    // 第一份舊份：乾淨（走回開資料夾那格、分支上有提交就會留下這種）。
+    keep_old(&s);
+    // 第二份：有改動。
+    ai_writes(&s, "src/lib.rs", "pub fn a() { 0; }\n");
+    keep_old(&s);
+    let before = head(&s);
+    let before_tree = tree_list(&s.control(1), &before);
+    let got = run(&s, 10, None);
+    assert_eq!(got.state, "done", "{got:?}");
+    let tip = s.remote_branch(BRANCH).unwrap();
+    assert_eq!(
+        tree_list(&s.remote, &tip),
+        before_tree,
+        "分支最前面的內容要跟存之前一樣"
+    );
+    let subs = subjects(&s, &tip);
+    let joined: Vec<&String> = subs.iter().filter(|l| l.starts_with("接上舊份")).collect();
+    assert_eq!(joined.len(), 1, "只存有改動的那份：{subs:?}");
+    let saved = sh_git(&s.remote, &["log", "--format=%H %s", &tip])
+        .lines()
+        .find(|l| l.contains("放棄時舊份"))
+        .map(|l| l.split(' ').next().unwrap().to_string())
+        .unwrap();
+    assert_eq!(
+        file_on(&s, &saved, "src/lib.rs").as_deref(),
+        Some("pub fn a() { 0; }\n"),
+        "推上去的找得到舊份的改動"
+    );
+}
+
+#[test]
+fn killed_after_every_step_it_still_ends_the_same_way() {
+    // 先數這個局面一共叫幾次 `mark`。
+    let (s, pr, _) = busy("tidy-crash-count");
+    ai_writes(&s, "kept2.txt", "第二份舊份\n");
+    let mut marks = Vec::new();
+    tidy::run(&order(&s, 10, Some(&pr)), &mut |m| {
+        marks.push(m.to_string());
+        Ok(())
+    })
+    .unwrap();
+    for want in [
+        "tidy:pr",
+        "tidy:saved",
+        "tidy:pushed",
+        "cleanup:ai",
+        "cleanup:control",
+    ] {
+        assert!(marks.iter().any(|m| m == want), "沒經過 {want}：{marks:?}");
+    }
+    for k in 1..=marks.len() {
+        let (s, pr, _) = busy(&format!("tidy-crash-{k}"));
+        let mut n = 0;
+        let first = tidy::run(&order(&s, 10, Some(&pr)), &mut |m| {
+            n += 1;
+            if n == k {
+                Err(format!("砍在第 {k} 個（{m}）"))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(first.is_err(), "第 {k} 個該被砍");
+        let got = run(&s, 11, Some(&pr));
+        assert_eq!(got.state, "done", "砍在第 {k} 個（{}）：{got:?}", marks[k - 1]);
+        assert!(gone(&s), "砍在第 {k} 個：資料夾要刪掉");
+        let hub = s.hub_state();
+        assert_eq!(hub.prs[0].state, "CLOSED");
+        assert_eq!(
+            hub.calls.iter().filter(|c| c.starts_with("closed")).count(),
+            1,
+            "砍在第 {k} 個：PR 只關一次"
+        );
+        let tip = s.remote_branch(BRANCH).unwrap();
+        let subs = subjects(&s, &tip);
+        let count = |w: &str| subs.iter().filter(|l| l.starts_with(w)).count();
+        assert_eq!(
+            (count("接上舊份"), count("放棄時舊份"), count("放棄時 AI 那份")),
+            (1, 1, 1),
+            "砍在第 {k} 個：每份只存一次：{subs:?}"
+        );
+        assert_eq!(
+            file_on(&s, &tip, "ai.txt").as_deref(),
+            Some("AI 那份沒取回的\n")
+        );
+    }
+}
+
+#[test]
+fn a_branch_someone_else_moved_stops_with_commands_but_a_branch_ahead_is_fine() {
+    // 分岔：遠端有控制程式那份沒有的提交、控制程式那份也有遠端沒有的。PR 已經關了，結果照樣帶上。
+    let s = site("tidy-diverged");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    let other = s.push_other(BRANCH, "other.txt");
+    ai_writes(&s, "src/lib.rs", "pub fn a() { 2; }\n");
+    assert_passed(s.act(1, 6, "collect-changes"));
+    let got = run(&s, 10, Some(&pr));
+    assert_eq!(got.state, "stuck", "{got:?}");
+    assert_eq!(got.pr.as_deref(), Some("closed"), "關了 PR 之後才卡住也要帶");
+    assert!(
+        got.detail.contains(&format!(
+            "分支 {BRANCH} 上有不是控制程式推的提交（{}），還沒推的 1 個提交存不上去",
+            &other[..7]
+        )),
+        "{got:?}"
+    );
+    assert!(got.detail.contains(&format!("push origin HEAD:refs/heads/{BRANCH}-kept")));
+    assert!(got.detail.contains("確定不要了就自己刪：rm -rf"));
+    assert!(got.detail.contains(&s.control(1).display().to_string()));
+    assert!(got.detail.contains(".kept-*"));
+    assert!(s.ai(1).exists() && s.control(1).exists(), "卡住時不刪");
+    assert_eq!(s.remote_branch(BRANCH), Some(other), "不蓋掉別人的");
+
+    // 同事在 PR 上多推過、控制程式那份的都在上面：不推、照刪。
+    let s = site("tidy-ahead");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    let other = s.push_other(BRANCH, "other.txt");
+    let got = run(&s, 10, Some(&pr));
+    assert_eq!(got.state, "done", "{got:?}");
+    assert!(!got.detail.contains("推到分支"), "{got:?}");
+    assert_eq!(s.remote_branch(BRANCH), Some(other));
+    assert!(gone(&s));
+}
+
+#[test]
+fn a_merged_pr_is_not_pushed_back_unless_something_new_was_saved() {
+    // 已合併、GitHub 自動刪了分支、沒有新東西：不推回去。
+    let s = site("tidy-merged");
+    let h = s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    let merged = pr_of(&s.gh_act(&s.gh_order(1, 6, "merge", Some(pr.clone()), &[&h])));
+    sh_git(&s.remote, &["update-ref", "-d", &format!("refs/heads/{BRANCH}")]);
+    let got = run(&s, 10, Some(&merged));
+    assert_eq!(got.state, "done", "{got:?}");
+    assert_eq!(s.remote_branch(BRANCH), None, "合併過的不推回去");
+    assert!(gone(&s));
+
+    // 資料檔還記著開著、GitHub 上其實合了：照實記成已合併，一樣不推回去。
+    let s = site("tidy-merged-late");
+    let h = s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    s.gh_act(&s.gh_order(1, 6, "merge", Some(pr.clone()), &[&h]));
+    sh_git(&s.remote, &["update-ref", "-d", &format!("refs/heads/{BRANCH}")]);
+    let got = run(&s, 10, Some(&pr));
+    assert_eq!((got.state.as_str(), got.pr.as_deref()), ("done", Some("merged")), "{got:?}");
+    assert!(got.detail.contains(&format!("PR #{} 已經合併", pr.number)));
+    assert_eq!(s.remote_branch(BRANCH), None);
+
+    // 已合併、舊份裡有沒取回的：照推（不推就丟了）。
+    let s = site("tidy-merged-kept");
+    let h = s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    let merged = pr_of(&s.gh_act(&s.gh_order(1, 6, "merge", Some(pr.clone()), &[&h])));
+    ai_writes(&s, "late.txt", "合併後才改的\n");
+    keep_old(&s);
+    sh_git(&s.remote, &["update-ref", "-d", &format!("refs/heads/{BRANCH}")]);
+    let got = run(&s, 10, Some(&merged));
+    assert_eq!(got.state, "done", "{got:?}");
+    let tip = s.remote_branch(BRANCH).expect("有新存的要推");
+    assert!(subjects(&s, &tip).iter().any(|l| l.starts_with("接上舊份")));
+}
+
+#[test]
+fn a_branch_with_a_strange_name_or_a_vanished_pr() {
+    let s = site("tidy-name");
+    s.coded(1, "pub fn a() { 1; }\n");
+    sh_git(&s.control(1), &["branch", "-m", "mine"]);
+    let got = run(&s, 10, None);
+    assert_eq!(got.state, "stuck", "{got:?}");
+    assert!(got.detail.contains("沒有切在 foreman/ 開頭的工作分支上"), "{got:?}");
+    assert!(s.control(1).exists());
+
+    // GitHub 上找不到這個 PR（repo 被刪、換過名）：當成沒有要關的，往下走。
+    let s = site("tidy-no-pr");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let mut pr = opened_pr(&s);
+    pr.number = 99;
+    let got = run(&s, 10, Some(&pr));
+    assert_eq!(got.state, "done", "{got:?}");
+    assert!(got.detail.contains("GitHub 上找不到 PR #99"), "{got:?}");
+    assert_eq!(got.pr, None);
+    assert!(gone(&s));
+}
+
+#[test]
+fn offline_or_logged_out_comes_back_later_without_delete_commands() {
+    let s = site("tidy-offline");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let pr = opened_pr(&s);
+    s.hub_set(|st| st.faults.fail_next = 1);
+    let got = run(&s, 10, Some(&pr));
+    assert_eq!(got.state, "retry", "{got:?}");
+    assert!(got.detail.starts_with("連不上，5 分鐘後再試："), "{got:?}");
+    assert!(!got.detail.contains("rm -rf"));
+    assert!(s.control(1).exists());
+
+    s.hub_set(|st| st.faults.logged_out = true);
+    let got = run(&s, 11, Some(&pr));
+    assert_eq!(got.state, "retry", "{got:?}");
+    assert_eq!(
+        got.detail,
+        "gh 沒登入，在這台機器跑 gh auth login，登入後 5 分鐘內自己接著收"
+    );
+    assert!(s.control(1).exists());
+
+    s.hub_set(|st| st.faults.logged_out = false);
+    let got = run(&s, 12, Some(&pr));
+    assert_eq!(got.state, "done", "{got:?}");
+    assert!(gone(&s));
+}
+
+#[test]
+fn a_project_without_a_remote_never_writes_your_repo() {
+    let local = |o: &mut ProgramOrder| {
+        o.workspace.as_mut().unwrap().project.remote = None;
+    };
+    let act = |s: &Site, run: u64, action: &str| {
+        let mut o = s.order(1, run, action);
+        local(&mut o);
+        assert_passed(workspace_common::act_with(&o, &mut |_| Ok(())).unwrap());
+    };
+    let refs = |s: &Site| sh_git(&s.user, &["for-each-ref"]);
+    // 提交都不在你的 repo：卡住，你的 repo 前後一字不差。
+    let s = site("tidy-local-stuck");
+    act(&s, 1, "open-workspace");
+    act(&s, 2, "open-branch");
+    ai_writes(&s, "code.txt", "實作\n");
+    act(&s, 3, "collect-changes");
+    let before = refs(&s);
+    let mut o = order(&s, 10, None);
+    local(&mut o);
+    let got = said(tidy::run(&o, &mut |_| Ok(())).unwrap());
+    assert_eq!(got.state, "stuck", "{got:?}");
+    assert!(
+        got.detail
+            .contains(&format!("分支 {BRANCH} 還有 1 個提交不在你的 repo 裡")),
+        "{got:?}"
+    );
+    assert!(got.detail.contains(&format!(
+        "要留：git -C {} fetch {} {BRANCH}:{BRANCH}",
+        s.user.display(),
+        s.control(1).display()
+    )));
+    assert_eq!(refs(&s), before, "控制程式不寫你的 repo");
+    assert!(s.control(1).exists());
+
+    // 照它印的指令抓進你的 repo 之後：照刪。
+    sh_git(
+        &s.user,
+        &[
+            "fetch",
+            s.control(1).to_str().unwrap(),
+            &format!("{BRANCH}:{BRANCH}"),
+        ],
+    );
+    let mut o = order(&s, 11, None);
+    local(&mut o);
+    let got = said(tidy::run(&o, &mut |_| Ok(())).unwrap());
+    assert_eq!(got.state, "done", "{got:?}");
+    assert!(gone(&s));
+}
+
+#[test]
+fn conflict_markers_are_saved_only_if_the_ai_touched_them() {
+    // 合併那格遇到文字衝突：帶記號的內容放進 AI 那份、記 `ai-tree`。AI 還沒動手就放棄：跟上次同步的一樣，不存。
+    let marked = |name: &str| {
+        let s = site(name);
+        s.coded(1, "pub fn a() { 1; }\n");
+        s.push(1);
+        let main = s.on_main("m", &[("src/lib.rs", Some(b"pub fn a() { 9; }\n"))]);
+        ai_writes(&s, "src/lib.rs", "<<<<<<< ours\n1\n=======\n9\n>>>>>>> main\n");
+        let control = s.control(1);
+        let from = tree_of(&control, &head(&s)).unwrap();
+        let snap = snapshot(&control, &s.ai(1), &from).unwrap();
+        set_ref(&control, REF_AI_TREE, &snap.tree).unwrap();
+        sh_git(&control, &["fetch", "-q", "origin", "main"]);
+        set_ref(&control, REF_MERGING, &main).unwrap();
+        s
+    };
+    let s = marked("tidy-marked");
+    let pushed = s.remote_branch(BRANCH).unwrap();
+    let got = run(&s, 10, None);
+    assert_eq!(got.state, "done", "{got:?}");
+    assert_eq!(s.remote_branch(BRANCH), Some(pushed), "沒新東西不推");
+
+    // AI 改過帶記號的檔：照存一個提交。
+    let s = marked("tidy-marked-edited");
+    ai_writes(&s, "src/lib.rs", "pub fn a() { 10; }\n");
+    let got = run(&s, 10, None);
+    assert_eq!(got.state, "done", "{got:?}");
+    let tip = s.remote_branch(BRANCH).unwrap();
+    assert_eq!(
+        file_on(&s, &tip, "src/lib.rs").as_deref(),
+        Some("pub fn a() { 10; }\n")
+    );
+}
