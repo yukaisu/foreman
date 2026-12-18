@@ -90,7 +90,10 @@ impl Scene {
         c.env("FOREMAN_TEST_LINGER_MS", "15000");
         c.env("HOME", &self.dir)
             .env_remove("XDG_DATA_HOME")
-            .env("PATH", format!("{}:/usr/bin:/bin", self.bin.display()));
+            .env("PATH", format!("{}:/usr/bin:/bin", self.bin.display()))
+            // 升版檢查第 13 項與編輯器偵測讀的登記資料夾：在背景驗的那支假 Claude Code（`self.bin`）寫在它旁邊的
+            // sessions/（`claude_fake`）。沒給的話讀 `HOME` 底下的 .claude/sessions，找不到登記、第 13 項沒過。
+            .env("CLAUDE_CONFIG_DIR", &self.bin);
         c
     }
 
