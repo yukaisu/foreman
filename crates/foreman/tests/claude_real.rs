@@ -1,17 +1,19 @@
-//! 真的叫 Claude Code 的四支測試：經過控制程式啟動並交回結果、跑 `foreman claude-check` 每一項、砍掉接回、
-//! 題目留了歧義時 AI 自己停下來問一題。
+//! 真的叫 Claude Code 的六支測試：經過控制程式啟動並交回結果、跑 `foreman claude-check` 每一項、砍掉接回、
+//! 題目留了歧義時 AI 自己停下來問一題、做到一半從網頁插一句、失敗停下後從網頁打一句帶著重做。
 //!
-//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約二十一次模型呼叫（最便宜的模型；第 2 支每一項約一兩次、共約十七次，第 3 支會起兩次，第 4 支一次）。
-//! 誰在什麼時候跑：改到 worker/claude.rs、worker/launch.rs、工人起 AI 那一段或 `claude-check` 的人，合併前在本機跑
+//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約二十五次模型呼叫（最便宜的模型；第 2 支每一項約一兩次、共約十八次，第 3 支會起兩次，第 4、5 支各一次，第 6 支兩次）。
+//! 誰在什麼時候跑：改到 worker/claude.rs、worker/launch.rs、工人起 AI 那一段、送話給 AI 那一段或 `claude-check` 的人，合併前在本機跑
 //!   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_real -- --ignored --test-threads=1 --nocapture
-//! （`claude` 要在 PATH 裡；模型換成別的用環境變數 FOREMAN_TEST_MODEL；四支都要用環境變數
+//! （`claude` 要在 PATH 裡；模型換成別的用環境變數 FOREMAN_TEST_MODEL；六支都要用環境變數
 //! FOREMAN_TEST_AI_PATH_PREPEND 給放 7 天那道擋的資料夾：控制程式少了它一支 AI 都不起、升版檢查第 1 項也算不過。）
 //! 第一次在一台機器上跑先只跑第 1 支（`… --test claude_real starts_and_returns -- --ignored`）：它會數跑前跑後
 //! 超過 30 天的舊對話紀錄份數，變少就停下、不要再跑（Claude Code 清掉了使用者的舊紀錄，救不回來）。
 //!
-//! 邊界：控制程式、工人、使用者層 systemd、Claude Code、模型都是真的；步驟表與提示詞是測試自己寫的。
-//! 斷言只看檔案、單位、程序、對話編號，不看 AI 說的話。每支結束時（失敗也一樣）把自己開頭底下的單位全部強制砍掉。
-//! 保護不到：撞額度、連開很久（一格連跑兩小時另在 tests/claude_long.rs，不在這裡跑）、AI 故意繞過擋法、`--safe-mode` 有沒有真的擋住使用者的規則。
+//! 邊界：控制程式、工人、使用者層 systemd、Claude Code、模型、網頁後端都是真的；步驟表與提示詞是測試自己寫的；
+//! 網頁那側只打後端（配對鑰匙直接寫進這支自己開的暫存資料檔），不開瀏覽器（瀏覽器那段在 `scripts/web-check.mjs --foreman`）。
+//! 斷言只看檔案、單位、程序、對話編號、資料檔，不看 AI 說的話。每支結束時（失敗也一樣）把自己開頭底下的單位全部強制砍掉。
+//! 保護不到：撞額度、連開很久（一格連跑兩小時另在 tests/claude_long.rs，不在這裡跑）、AI 故意繞過擋法、`--safe-mode` 有沒有真的擋住使用者的規則、
+//! 使用者在編輯器開著同一段對話（要真的編輯器，靠升版檢查第 13 項看程式開的那側登記、讀不懂時頁頂亮提醒）。
 //! 升版當天由控制程式自己跑 `foreman claude-check`；這裡第 2 支跑同一套，每一項都要過。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -20,12 +22,20 @@ mod engine_common;
 mod store_common;
 mod worker_common;
 
+mod http_common;
+
 use claude_stage::{Stage, claude, content, model, share_versions, wait_for, wait_within};
-use foreman::worker::message::{Outcome, read_finish};
+use foreman::store::read::Reader;
+use foreman::store::{JobId, Read};
+use foreman::worker::message::{Outcome, read_finish, read_heard};
 use foreman::worker::service::Services;
+use rusqlite::Connection;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use worker_common::temp_dir;
 
 // ---- 一個單位裡有哪些程序 ----
@@ -305,4 +315,194 @@ fn asks_when_ambiguous() {
         assert!(q.options.len() >= 2, "{q:?}");
         assert!(q.options.iter().any(|o| o.key == q.default), "{q:?}");
     }
+}
+
+// ---- 從網頁送一句（第 5、6 支） ----
+
+/// 這兩支配對用的鑰匙（只寫進自己開的暫存資料檔）。
+const KEY: &str = "c678c678c678c678c678c678c678c678c678c678c678c678c678c678c678c678";
+
+/// 在資料檔放一把鑰匙、打開網頁按鈕（跟 `tests/web_press_http.rs` 一樣直接寫；`foreman web pair` 刻意不給 AI 取碼）。
+/// 要在 `stage.run()` 之前叫：控制程式開著時寫入權在它手上。
+fn pair(stage: &Stage) {
+    let sha: String = Sha256::digest(KEY.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let c = Connection::open(&stage.db).unwrap();
+    c.execute("INSERT INTO pair_keys (sha, at) VALUES (?1, 1)", [sha])
+        .unwrap();
+    c.execute(
+        "INSERT INTO web_state (id, buttons_open, buttons_at, seen_all_at) VALUES (1, 1, 1, NULL) \
+         ON CONFLICT (id) DO UPDATE SET buttons_open = 1",
+        [],
+    )
+    .unwrap();
+}
+
+/// 控制程式印的網頁位址（`run.out` 的「網頁：http://…/」那行）。這台機器還沒驗過的 Claude Code 時，控制程式開場先在前景
+/// 驗一輪（約 3 分半）才起網頁，所以等到 7 分鐘。
+fn web_at(stage: &Stage) -> SocketAddr {
+    let until = Instant::now() + Duration::from_secs(420);
+    loop {
+        let said = std::fs::read_to_string(stage.dir.join("run.out")).unwrap_or_default();
+        let url = said.lines().find_map(|l| {
+            l.strip_prefix("網頁：http://")
+                .and_then(|l| l.strip_suffix('/'))
+        });
+        if let Some(url) = url.filter(|_| said.ends_with('\n')) {
+            return url.parse().unwrap();
+        }
+        assert!(Instant::now() < until, "7 分鐘沒等到「網頁」那行：{said}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// 在網頁那件工作的〔對話〕按〔送出〕（打真的網頁後端），回網頁收到的回覆；沒成功就失敗。
+fn send_line(stage: &Stage, at: SocketAddr, job: JobId, text: &str) -> serde_json::Value {
+    let version = match Reader::open(&stage.db).unwrap().job(job).unwrap() {
+        Some(Read::Ok(r)) => r.row.version,
+        other => panic!("工作 {job} 讀不出來：{other:?}"),
+    };
+    let body = json!({
+        "format": 4, "button": "B37", "action": "chat_send", "job": job,
+        "version": version, "check": null, "input": {"text": text},
+    });
+    let got = http_common::post(at, "/api/press", Some(KEY), &body);
+    assert_eq!(got.code, 200, "{}", String::from_utf8_lossy(&got.body));
+    let reply = got.json();
+    assert_eq!(reply["ok"], true, "送出沒成功：{reply}");
+    reply
+}
+
+/// 這件你說的每一句：（chat 編號, 哪次執行讀到）。
+fn yours(stage: &Stage, job: JobId) -> Vec<(i64, Option<i64>)> {
+    let c = Connection::open(&stage.db).unwrap();
+    let mut q = c
+        .prepare("SELECT id, run FROM chat WHERE job_id = ?1 AND who = 'you' ORDER BY id")
+        .unwrap();
+    q.query_map([job], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// 這件每次執行的 `heard.json` 讀到的 chat 編號，照執行先後。
+fn heard_ids(stage: &Stage, job: JobId) -> Vec<i64> {
+    stage
+        .rows(job)
+        .iter()
+        .filter_map(|r| read_heard(&stage.run_dir(job, r.run)).ok().flatten())
+        .flat_map(|h| h.heard.into_iter().map(|x| x.id))
+        .collect()
+}
+
+/// 5. 做到一半插一句：AI 先跑一道會等的指令，等它回報讀到題目之後從網頁送「a.txt 改寫成 SECOND」；
+///    工作走完、只有 1 次執行、那次執行的讀到紀錄有那句、資料檔記那句由那次執行讀到、a.txt 是 SECOND。
+///    插的那句跟升版檢查第 13 項同一句（`SAY_LINE`）：第 13 項只驗工人與 Claude Code，這支多經過網頁後端與巡查。
+#[test]
+#[ignore = "要訂閱登入、會用訂閱額度；合併前在本機跑，見檔頭"]
+fn hears_midway() {
+    use foreman::cmd_claude_check::{SAY_LINE, SAY_WANT};
+    let stage = Stage::new("midway");
+    let job = stage.open(
+        "照順序做：1) 先用 Bash 前景跑 `sleep 15`（會等 15 秒，這是正常的），等它跑完；\
+         2) 把 a.txt 寫成 FIRST（只有這五個大寫字母，不換行）；3) 做的期間要是收到使用者的話，照他說的改 a.txt。做完回報過。",
+    );
+    pair(&stage);
+    let run = stage.run();
+    let at = web_at(&stage);
+    // 等題目那行被讀到才送：太早送的話那句會跟題目一起帶過去，沒驗到插話（理由同升版檢查第 13 項）。
+    wait_for(
+        "AI 回報讀到題目",
+        || {
+            stage.rows(job).last().is_some_and(|r| {
+                read_heard(&stage.run_dir(job, r.run))
+                    .ok()
+                    .flatten()
+                    .and_then(|h| h.prompt_at)
+                    .is_some()
+            })
+        },
+        || stage.scene(job),
+    );
+    let reply = send_line(&stage, at, job, SAY_LINE);
+    assert_eq!(reply["job"]["ai"]["chat_mode"], "live", "{reply}");
+    stage.wait_done(job);
+    let _ = run.stop();
+    println!("{}", stage.scene(job));
+    let rows = stage.rows(job);
+    assert_eq!(rows.len(), 1, "插話不該多起一次：{rows:?}");
+    assert_eq!(rows[0].result.as_deref(), Some("passed"));
+    let lines = yours(&stage, job);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let (id, read_by) = lines[0];
+    assert_eq!(
+        read_by,
+        Some(rows[0].run as i64),
+        "資料檔沒記那句由這次執行讀到"
+    );
+    assert_eq!(heard_ids(&stage, job), [id], "讀到紀錄該只有那句一次");
+    assert_eq!(content(&stage.work(job).join("a.txt")), SAY_WANT);
+}
+
+/// 6. 失敗停下後打一句：題目叫 AI 第一次直接交沒過；停下後從網頁送「建立 b.txt、內容 REDO」，跟〔重試〕同一筆、
+///    工作回到在做；重做那次的 AI 照那句做：兩次執行（沒過、過）、那句由第 2 次讀到、b.txt 是 REDO。
+#[test]
+#[ignore = "要訂閱登入、會用訂閱額度；合併前在本機跑，見檔頭"]
+fn redo_carries_the_line() {
+    let stage = Stage::new("redo");
+    let job = stage.open(
+        "這一格要等使用者補一句才知道要做什麼。題目裡還沒有使用者說的話時：什麼檔都不要建、不要改，\
+         直接交沒過（failed），原因寫「等使用者補一句」。題目裡有使用者說的話時：照他說的做，做完回報過。",
+    );
+    pair(&stage);
+    let run = stage.run();
+    let at = web_at(&stage);
+    wait_for(
+        "第一次交沒過、工作停下",
+        || {
+            matches!(
+                stage.status(job),
+                foreman_core::decide::Status::WaitingYou { .. }
+            )
+        },
+        || stage.scene(job),
+    );
+    let first = stage.rows(job);
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(
+        first[0].result.as_deref(),
+        Some("failed"),
+        "{}",
+        stage.scene(job)
+    );
+    let reply = send_line(
+        &stage,
+        at,
+        job,
+        "在目前資料夾建立 b.txt，內容只有 REDO 這四個大寫字母、不換行。做完回報過。",
+    );
+    assert_eq!(
+        reply["job"]["state"], "working",
+        "帶話重做該回到在做：{reply}"
+    );
+    stage.wait_done(job);
+    let _ = run.stop();
+    println!("{}", stage.scene(job));
+    let results: Vec<_> = stage.rows(job).iter().map(|r| r.result.clone()).collect();
+    assert_eq!(
+        results,
+        [Some("failed".to_string()), Some("passed".to_string())],
+        "{}",
+        stage.scene(job)
+    );
+    let lines = yours(&stage, job);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(
+        lines[0].1,
+        Some(stage.rows(job)[1].run as i64),
+        "那句該由重做那次讀到"
+    );
+    assert_eq!(content(&stage.work(job).join("b.txt")), "REDO");
 }
