@@ -57,6 +57,9 @@ fn note_kind(n: &Note) -> &'static str {
         Note::Judged { .. } => "judged",
         Note::QuotaHit { .. } => "quota_hit",
         Note::RiskSet { .. } => "risk_set",
+        Note::Granted { .. } => "granted",
+        Note::GrantPassed { .. } => "grant_passed",
+        Note::CriteriaDraftEdited { .. } => "criteria_draft_edited",
     }
 }
 
@@ -272,8 +275,29 @@ fn every_history_note_reads_as_a_chinese_line() {
             },
             "風險從低改成高",
         ),
+        (
+            Note::Granted {
+                what: "plan".into(),
+                on: true,
+            },
+            "勾了〔計畫審過就直接做〕",
+        ),
+        (
+            Note::GrantPassed {
+                step: 2,
+                what: "merge".into(),
+            },
+            "第 3 格 final 照〔檢查過了就自己合〕由程式過了",
+        ),
+        (
+            Note::CriteriaDraftEdited {
+                items: vec!["甲".into()],
+                why: "乙不用了".into(),
+            },
+            "完成條件草稿改了（1 條），理由：乙不用了：1. 甲",
+        ),
     ];
-    covers(&samples, note_kind, 28);
+    covers(&samples, note_kind, 31);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(

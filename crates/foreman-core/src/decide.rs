@@ -385,6 +385,22 @@ pub enum Note {
         from: String,
         to: String,
     },
+    /// 人勾或取消勾一格授權（`what` 是 `plan`、`merge`，資料檔 `grants.what` 的字）。資料檔那層記的，`decide` 不發。
+    /// 「計畫審過就直接做」只認這一筆（`on` 真的）之後才交、才審過的計畫（`foreman` 的 `store/grant.rs`）。
+    Granted {
+        what: String,
+        on: bool,
+    },
+    /// 第 `step` 格關卡照 `what` 那格授權由程式過了；同一次寫入後面接 `Approved`。資料檔那層記的，`decide` 不發。
+    GrantPassed {
+        step: usize,
+        what: String,
+    },
+    /// 人在會鎖條件的關卡改了還沒鎖的草稿（全文在 `items`）；按核准時鎖成這一份。
+    CriteriaDraftEdited {
+        items: Vec<String>,
+        why: String,
+    },
 }
 
 /// 一格被跳過的原因。

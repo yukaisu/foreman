@@ -153,8 +153,8 @@ pub struct Side {
     pub lines: Vec<LineRow>,
     pub mockup: Option<MockupRow>,
     pub pr: Option<PrRow>,
-    /// （哪一格授權, 給了沒）。
-    pub grants: Vec<(String, bool)>,
+    /// （哪一格授權, 給了沒, 勾 merge 時 PR 那一版）。
+    pub grants: Vec<(String, bool, Option<String>)>,
     pub snooze: Option<SnoozeRow>,
     pub seen_at: Option<Millis>,
     pub output_dir: Option<String>,
@@ -390,9 +390,9 @@ impl<'a> Snap<'a> {
             },
         )?;
         put(
-            &format!("SELECT job_id, what, given FROM grants WHERE job_id {THESE}"),
+            &format!("SELECT job_id, what, given, head FROM grants WHERE job_id {THESE}"),
             &|s, r| {
-                s.grants.push((r.get(1)?, r.get(2)?));
+                s.grants.push((r.get(1)?, r.get(2)?, r.get(3)?));
                 Ok(())
             },
         )?;

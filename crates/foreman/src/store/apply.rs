@@ -46,6 +46,9 @@
 //!   跟寫入同一筆交易。控制程式自己與 AI 交的結果都改不了條件；拿掉 `tests/job_criteria.rs` 程式送那列會紅。
 //!   改條件不動狀態，所以不收尾在跑的那一次執行。
 
+#[path = "grant.rs"]
+pub(super) mod grant;
+
 use super::risk::{self, RiskSet};
 use super::said::{Said, checks_words_of};
 use super::{
@@ -201,7 +204,9 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
             params![head, now, act.job],
         )?;
     }
-    Ok(applied)
+    // 走到授權管的關卡、照勾過得了就同一筆過（`grant.rs`）。放在寫 PR 之後：比的是這一筆剛交回的那一版，
+    // 不是推之前的舊版（拿掉順序 tests/store_grant_pass.rs「走進合併關卡那一筆帶新的一版」會紅）。
+    Ok(grant::pass_by_grant(tx, now, act.job)?.unwrap_or(applied))
 }
 
 /// GitHub 那幾格交回的 PR 寫進 `prs`：沒有那列就新增，有就只改號碼、網址、這一版、狀態與時間，
@@ -313,7 +318,11 @@ pub(super) fn move_job(
         grasp: act.grasp.clone(),
         ..c
     });
-    commit(tx, now, act.job, act.actor, &row, computed)
+    let applied = checked(&tx, now, act.job, act.actor, &row, computed)?;
+    // 按〔開始〕連走可能停進授權管的關卡：照勾過得了就同一筆過（`grant.rs`）。
+    let applied = grant::pass_by_grant(&tx, now, act.job)?.unwrap_or(applied);
+    tx.commit()?;
+    Ok(applied)
 }
 
 /// 方向確認那一關改風險。跟 `move_job` 一樣：讀出 → 算 → 比版本號 → 寫，一筆交易。

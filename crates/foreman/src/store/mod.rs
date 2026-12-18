@@ -239,6 +239,44 @@ pub struct RiskAct {
     pub actor: Actor,
 }
 
+/// 授權那幾格裡這條接上的兩格（資料檔 `grants.what` 的字）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantWhat {
+    /// 計畫審過就直接做。
+    Plan,
+    /// 檢查過了就自己合（先同意合併）：只對勾的那一版 PR 有效。
+    Merge,
+}
+
+impl GrantWhat {
+    /// 資料檔 `grants.what` 裡的寫法。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GrantWhat::Plan => "plan",
+            GrantWhat::Merge => "merge",
+        }
+    }
+}
+
+/// 勾 merge 時記的那一版還算不算數：PR 現在那一版就是它。照授權過關（`grant.rs`）與整包的 `grants.merge` 共用；
+/// 合併那格自己的 `approved_heads`（含程式自己併主分支那版）是另一條規則，不併進來。
+pub fn grant_head_current(granted: Option<&str>, pr_head: Option<&str>) -> bool {
+    granted.is_some() && granted == pr_head
+}
+
+/// 人勾或取消勾一格授權。准不准、寫什麼、勾了之後走到關卡怎麼過，都在 `store/grant.rs`，跟寫入同一筆交易。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrantAct {
+    pub job: JobId,
+    pub what: GrantWhat,
+    pub on: bool,
+    /// 勾 merge 時 PR 那一刻的那一版；其他一律 `None`。
+    pub head: Option<String>,
+    pub actor: Actor,
+    /// 網頁送的比對值（merge 那格比 PR 號與那一版，不記成按了合併）；指令沒有。
+    pub check: Option<Check>,
+}
+
 /// 人按的時候看到的是哪一份：寫入那一筆交易裡跟資料檔現在的比，對不上回 `Stale`、什麼都不寫。
 /// 版本號管不到的變動（AI 交了新版文字或示意圖、GitHub 上 PR 多推一版）靠它擋。
 #[derive(Debug, Clone, PartialEq, Eq)]
