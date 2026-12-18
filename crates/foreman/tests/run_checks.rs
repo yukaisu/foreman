@@ -1,6 +1,7 @@
 //! 跑檢查那一格（`run-checks`）：在控制程式那份跑假的檢查腳本，演判定表的七種情況，各走到該走的地方；
 //! 挑一部分過了接著跑全套、改到沒列的路徑全跑、重跑的回報怎麼算數、測試途中改 HEAD 或已追蹤的檔不算過、
 //! 專案登記的腳本讀主分支那版、被砍在每個小步驟之間換執行編號重來結果一樣。
+//! 腳本還有別支程序開著寫入端（Text file busy）時短暫再試、放了就跑；一直不放、或起不來的是別種錯，照常退回。
 //! 另一組照一份步驟表真的走（資料檔、巡查、派工單、`foreman program` 都是真的，AI 是假的）：
 //! 第二次不穩停下後 `job show` 與網頁資料看得到不穩清單；送回去修退回實作、AI 收到那句話；
 //! 放行後不穩從頭數；斷線那種停下的重試不算放行。
@@ -18,12 +19,15 @@ use foreman::engine::program::BackgroundDone;
 use foreman::engine::program::message::{
     FlakyBefore, OrderPick, OrderScript, ProgramOrder, ProgramOutcome,
 };
-use foreman::engine::program::run_checks::{self, SCRIPT_CHANGED};
+use foreman::engine::program::run_checks::{self, BUSY_LIMIT, SCRIPT_CHANGED};
 use foreman::store::{Actor, By, JobId, Project};
 use foreman_core::decide::{Event, Status, Why};
 use foreman_core::table::FileError;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 use store_common::send;
 use workspace_common::{Site, assert_passed, sh_git, site, write_exec};
 
@@ -326,6 +330,139 @@ fn a_registered_script_is_read_from_main_not_from_the_branch() {
     let done = r.go(&o);
     assert!(failed(&done).ends_with(SCRIPT_CHANGED));
     assert!(done.checks.unwrap().script_changed);
+}
+
+/// 另一支程序開著 `path` 的寫入端（`exec 3>>`），印出 ready 才回來；丟掉 `stdin` 它就結束、放掉寫入端。
+/// 用來穩定造出「腳本還有人開著在寫」：實際上會這樣的只有同一支程式別條執行緒剛複製出、還沒換程式的子程序。
+struct Holder {
+    child: Child,
+    stdin: Option<ChildStdin>,
+}
+
+impl Holder {
+    fn hold(path: &Path) -> Holder {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "exec 3>>\"$1\"; echo ready; read x", "sh"])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert_eq!(ready, "ready\n");
+        let stdin = child.stdin.take();
+        Holder { child, stdin }
+    }
+
+    fn release(mut self) {
+        drop(self.stdin.take());
+        self.child.wait().unwrap();
+    }
+}
+
+impl Drop for Holder {
+    fn drop(&mut self) {
+        drop(self.stdin.take());
+        let _ = self.child.wait();
+    }
+}
+
+/// 一份要跑檢查的派工單，先在執行資料夾放好腳本檔（`run` 會用同一個檔覆寫），讓別支程序拿得到它的寫入端。
+fn busy_order(r: &Rig, run: u64, text: Option<&str>) -> (ProgramOrder, PathBuf) {
+    let mut o = r.order(run);
+    if let Some(text) = text {
+        o.script = Some(OrderScript {
+            path: "checks/run.sh".to_string(),
+            text: text.to_string(),
+        });
+    }
+    let path = o.dir.clone().unwrap().join("checks-script");
+    std::fs::write(&path, "").unwrap();
+    (o, path)
+}
+
+/// 跑檢查，回結果與「從 `checks:reset`（第一次執行腳本前最後一個 mark）到跑完」的時間；
+/// 到 `checks:reset` 時送一聲給 `reset`。前面叫 git 的時間不算：機器忙時 git 就可能花掉幾百毫秒。
+fn run_from_reset(
+    order: &ProgramOrder,
+    reset: Option<mpsc::Sender<()>>,
+) -> (BackgroundDone, Duration) {
+    let mut at: Option<Instant> = None;
+    let done = run_checks::run(order, &mut |step| {
+        if step == "checks:reset" {
+            at = Some(Instant::now());
+            if let Some(tx) = &reset {
+                tx.send(()).unwrap();
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    (done, at.expect("沒叫到 checks:reset").elapsed())
+}
+
+#[test]
+fn busy_script_is_retried_until_the_holder_lets_go() {
+    let r = rig("busy-retry");
+    r.plan(&[line(0, &rep(1, &[], &[]))]);
+    let (order, path) = busy_order(&r, 10, None);
+    let holder = Holder::hold(&path);
+    let (tx, rx) = mpsc::channel();
+    let hold = Duration::from_millis(300);
+    let letting_go = std::thread::spawn(move || {
+        rx.recv().unwrap();
+        std::thread::sleep(hold);
+        holder.release();
+    });
+    let (done, took) = run_from_reset(&order, Some(tx));
+    letting_go.join().unwrap();
+    assert!(
+        matches!(done.outcome, ProgramOutcome::Passed { .. }),
+        "別支程序開著寫入端 300 毫秒，放掉之後該照常跑完：{done:?}"
+    );
+    assert!(
+        took >= hold,
+        "還開著寫入端時跑不起來，該等到放掉才跑完（只花了 {took:?}，這支沒測到忙碌）"
+    );
+}
+
+#[test]
+fn script_that_cannot_start_is_not_retried() {
+    let r = rig("no-shebang");
+    let (order, _) = busy_order(&r, 10, Some("exit 0\n"));
+    let (done, took) = run_from_reset(&order, None);
+    let why = failed(&done);
+    assert!(why.contains("檢查腳本起不來"), "{why}");
+    assert!(
+        took < BUSY_LIMIT,
+        "沒有開頭那行的腳本再試也一樣，該馬上退回（花了 {took:?}）"
+    );
+}
+
+#[test]
+fn busy_script_that_never_frees_is_reported_not_hung() {
+    let r = rig("busy-forever");
+    r.plan(&[line(0, &rep(1, &[], &[]))]);
+    let (order, path) = busy_order(&r, 10, None);
+    let holder = Holder::hold(&path);
+    let (done, took) = run_from_reset(&order, None);
+    holder.release();
+    let why = failed(&done);
+    assert!(
+        why.contains("檢查腳本起不來") && why.contains("Text file busy"),
+        "{why}"
+    );
+    assert!(
+        took >= BUSY_LIMIT,
+        "該再試滿 {BUSY_LIMIT:?} 才放棄（花了 {took:?}）"
+    );
+    assert!(
+        took < Duration::from_secs(30),
+        "一直不放時該退回、不卡住（花了 {took:?}）"
+    );
 }
 
 #[test]
