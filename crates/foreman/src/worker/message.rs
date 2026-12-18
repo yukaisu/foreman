@@ -10,6 +10,7 @@
 //! 改了既有欄位的意思才把 `FORMAT` 加一。
 //! 結果裡的子工作清單直接用 core 的 `ChildSpec`，照舊拒讀多出的欄位：清單跟步驟表一起改，改時換格式號。
 
+pub use crate::store::chat::{AiSaid, ChatLine, Heard};
 use crate::store::said::Image;
 pub use crate::store::said::{Answered, SaidOption, SaidQuestion};
 use crate::store::{JobId, Millis};
@@ -175,16 +176,6 @@ pub struct Order {
     pub chat: Vec<ChatLine>,
 }
 
-/// 你說的一句（`chat` 表 `who = 'you'` 那一列）：派工單帶的、`say/<編號>.json` 寫的都是這個長相。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChatLine {
-    /// `chat` 表的編號：整份資料檔不重複，送進 AI 輸入時拿它算 uuid（`chat_uuid`）。
-    pub id: i64,
-    pub text: String,
-    /// 你按〔送出〕的時間。
-    pub at: Millis,
-}
-
 /// 插話檔：控制程式寫、工人只讀，一句一個檔（`say/<編號>.json`）。同名已在就不重寫，工人看到送過的就跳過。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SayFile {
@@ -203,22 +194,6 @@ pub struct HeardFile {
     /// 讀到的每一句（派工單帶的、插話送的都算），照讀到的先後。
     #[serde(default)]
     pub heard: Vec<Heard>,
-}
-
-/// 讀到的一句：`chat` 表的編號與讀到的時間。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Heard {
-    pub id: i64,
-    pub at: Millis,
-}
-
-/// AI 說的一段話（`ai-said.jsonl` 的一行）：只有工人寫，只接在後面。`n` 從 1 數、這次執行裡不重複，
-/// 控制程式拿它當 `chat.seq`，重讀同一行只寫一次。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AiSaid {
-    pub n: u64,
-    pub at: Millis,
-    pub text: String,
 }
 
 /// 派工單帶的「這件工作」與每格都一樣的那幾段。派工單就是「當時給了 AI 什麼」的紀錄，所以放全文、不放路徑。

@@ -8,6 +8,7 @@
 //! - 讀走 `read`：用只能讀的方式開，不掛鎖、不會被擋。
 
 mod apply;
+pub mod chat;
 pub mod read;
 pub mod risk;
 pub mod said;
@@ -921,6 +922,11 @@ pub struct Act {
     /// 人按的時候看到的是哪一份（計畫、示意圖、PR 那一版）：`apply.rs` 的 `apply_in` 在同一筆交易比，
     /// 對不上回 `Stale`。程式送的一律 `None`。
     pub check: Option<Check>,
+    /// 你在〔對話〕說的一句，跟這件事同一筆存（AI 格子失敗停下時按〔送出〕＝存這句＋重試）；事件被拒就不存。
+    pub you_said: Option<String>,
+    /// 這次執行讀到了哪幾句、AI 說的話、在做什麼：巡查收結果那輪最後讀一次，跟結果同一筆寫（`store/chat.rs`），
+    /// 不然 AI 讀到、交結果、結束落在同一秒時那句會一直算沒送到。事件被拒時巡查另外記（`Ledger::Chat`）。
+    pub chat: Option<chat::RunChat>,
 }
 
 impl Act {
@@ -933,6 +939,8 @@ impl Act {
             said: None,
             pr: None,
             check: None,
+            you_said: None,
+            chat: None,
         }
     }
 }
@@ -985,6 +993,9 @@ pub enum Ledger {
     /// 這件工作的產出資料夾（絕對路徑）：巡查第一次要放產出時建好資料夾才記。一件工作一記就不變（寫入那句 SQL
     /// `ON CONFLICT DO NOTHING`，不靠呼叫的一方先讀）；記過了照樣回成功，呼叫的一方重讀一次、以資料檔的為準。
     OutputDir { dir: String },
+    /// 這次執行讀到了哪幾句、AI 說的話、在做什麼（`store/chat.rs` 的 `write_run`）。讀到與 AI 說的話在執行結束後也寫
+    /// （那是已經發生的事）；在做什麼只寫還沒結束的那一列。
+    Chat(chat::RunChat),
 }
 
 /// 頁頂提醒（`alerts` 表）的種類。新首頁 `upgrade` 那種放 `upgrade_raw`，其他放 `health`（`web/data`）。
@@ -1020,6 +1031,12 @@ pub enum MarkAct {
     SeenAll { now: Millis },
     /// 網頁按鈕按了一次：`day` 是台北日期（2026-12-17），`stale` 是回了畫面過期。
     CountPress { day: String, stale: bool },
+    /// 你在〔對話〕說一句（〔送出〕，不重試的那幾種）：存著，巡查送給 AI 或下一次叫 AI 時帶。
+    Say {
+        job: JobId,
+        text: String,
+        now: Millis,
+    },
 }
 
 /// 記帳寫完：動到的那件現在是第幾版（頁面層的是 `None`）。

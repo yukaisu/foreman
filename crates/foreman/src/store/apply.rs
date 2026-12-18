@@ -223,6 +223,12 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     if let (Some(pr), Some(_)) = (&act.pr, closed) {
         write_pr(tx, now, act.job, pr)?;
     }
+    if let Some(text) = &act.you_said {
+        super::chat::write_you(tx, act.job, text, now)?;
+    }
+    if let Some(c) = &act.chat {
+        super::chat::write_run(tx, act.job, c)?;
+    }
     // 按〔合併〕收下了：同一筆記下你同意的是哪一版，之後又推新的就不照這次的同意合
     // （拿掉 tests/store_press_check.rs「合併後記下的那一版」會紅）。
     if let Some(Check::Pr {

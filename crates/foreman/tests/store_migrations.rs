@@ -23,13 +23,15 @@
 
 mod store_common;
 
+use foreman::store::chat::{AiSaid, Heard, RunChat};
 use foreman::store::read::Reader;
 use foreman::store::said::{CheckSaid, Gave, Image, Said, SaidOption, SaidQuestion};
 use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
 use foreman::store::writer::Writer;
 use foreman::store::{
-    Act, Actor, Answer, AnswerHow, By, DropTrial, Ledger, LedgerAct, Move, NewChild, NewJob,
-    OpenChildren, Opened, Opening, ProcId, Publish, QuestionWrite, Shelf, StoreError, Words,
+    Act, Actor, Answer, AnswerHow, By, DropTrial, Ledger, LedgerAct, MarkAct, Move, NewChild,
+    NewJob, OpenChildren, Opened, Opening, ProcId, Publish, QuestionWrite, Shelf, StoreError,
+    Words,
 };
 use foreman_core::decide::{Effect, Event, Status};
 use foreman_core::snapshot::fingerprint;
@@ -113,6 +115,10 @@ const PINNED: &[(&str, &str)] = &[
     (
         "018_tidies",
         "ee1396a29c68716677637ca6f2b254f821f1ef04cae544359e5916e6a4dced24",
+    ),
+    (
+        "019_chat_seq",
+        "012e29af662c58f45ab57a5fe6d3b6e87a0191ac6edbae42cc9e0b7dabafec3b",
     ),
 ];
 
@@ -199,6 +205,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (16, BUILT),
     (17, BUILT_V17),
     (18, BUILT_V18),
+    (19, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1196,6 +1203,29 @@ fn build_sample(db: &Path) -> String {
             job: 2,
             run: 1,
             write,
+        })
+        .unwrap();
+        // 對話（第 19 版起有程式寫）：在跑那件你說一句、AI 讀到了，AI 說了一段、在做什麼記上。
+        h.mark(MarkAct::Say {
+            job: 2,
+            text: "欄位順序照畫面上的".to_string(),
+            now: NOW,
+        })
+        .unwrap();
+        let chat = RunChat {
+            run: 1,
+            heard: vec![Heard { id: 1, at: NOW }],
+            said: vec![AiSaid {
+                n: 1,
+                at: NOW,
+                text: "收到，欄位順序改成照畫面".to_string(),
+            }],
+            doing: Some("收到，欄位順序改成照畫面".to_string()),
+        };
+        h.ledger(LedgerAct {
+            job: 2,
+            run: 1,
+            write: Ledger::Chat(chat),
         })
         .unwrap();
     }
