@@ -258,6 +258,9 @@ pub struct Config {
     /// Claude Code 的登記資料夾（`editor.rs`）：有值時起 AI 前先查「你在編輯器開著要接回的那段對話沒」。
     /// `Config::new` 給空的（假 AI 不登記、測試不讀這台機器真的登記）；Claude Code 模式由 `cmd_run::claude_config` 給。
     pub editor_sessions: Option<PathBuf>,
+    /// 派工單裡「准 AI 停下來問你」（題目多一段什麼時候該問）。`Config::new` 給准：每個 AI 格子都准問。
+    /// 只有升版檢查關掉、只在第 12 項打開：它驗的是 Claude Code 本身，題目多那段會讓最便宜的模型在其他項停下來問。
+    pub may_ask: bool,
 }
 
 /// GitHub 那四格叫誰。
@@ -335,6 +338,7 @@ impl Config {
             tidy_retry: tidy::RETRY_AFTER,
             tidy_limit: tidy::LIMIT,
             editor_sessions: None,
+            may_ask: true,
             // 磁碟滿、權限不對等不會自己好，一分鐘夠撐過暫時的狀況（例如別的程式剛好塞滿又清掉），之後停下讓人看，
             // 不讓那一格一直顯示「在跑」。測試調短。
             outputs_give_up: Duration::from_secs(60),
@@ -537,6 +541,11 @@ impl<V: Services> Watcher<V> {
     /// 只有 `claude-check` 第 8 項用：那一項要多帶兩個讓對話早點整理的設定，做完換回原本的。
     pub fn set_ai_env(&mut self, env: BTreeMap<String, String>) -> BTreeMap<String, String> {
         std::mem::replace(&mut self.config.ai_env, env)
+    }
+
+    /// 換掉之後新派的派工單准不准 AI 停下來問，回原本的（已經寫好的派工單不變）。升版檢查第 12 項用。
+    pub fn set_may_ask(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.config.may_ask, on)
     }
 
     /// 上一輪（上一次 `tick` 為止）做了什麼。
@@ -1175,8 +1184,8 @@ impl<V: Services> Watcher<V> {
             // 這一格這次進格問過、答了的題（答完接著做的那次執行才有）。
             answers: (self.reader.answered_in(job, step, entry))
                 .map_err(|e| NoOrder::Later(e.to_string()))?,
-            // 每個 AI 格子都准問（交回指揮線的第 2 題照甲先做：不在步驟表逐格寫）。
-            may_ask: true,
+            // 每個 AI 格子都准問（交回指揮線的第 2 題照甲先做：不在步驟表逐格寫）；只有升版檢查關掉（`Config::may_ask`）。
+            may_ask: self.config.may_ask,
             // 你說過、還沒送到的話：題目多一段，工人把它們當送過、AI 讀到題目就算讀到。
             chat: (self.reader.unsent_chat(job)).map_err(|e| NoOrder::Later(e.to_string()))?,
         })

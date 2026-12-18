@@ -21,6 +21,7 @@ use foreman::cmd_claude_check::{
 };
 use foreman::worker::message::{
     AiError, Change, FilesCheck, FilesSaid, Finish, Outcome, SaidCheck, SaidFile, Verdict as Check,
+    read_order,
 };
 use foreman::worker::name::Names;
 use foreman::worker::service::{Services, Systemd};
@@ -576,6 +577,36 @@ fn item_12_asks_through_the_real_path() {
         matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("沒問就交了過")),
         "{v:?}\n{}",
         lines.join("\n")
+    );
+}
+
+/// 題目只有第 12 項附「什麼時候該問」那段（派工單 `may_ask`）：其他項不附，免得最便宜的模型在第 4 項這類題目停下來問；
+/// 第 12 項驗完換回不准，後面的項目照樣不附。拿掉 `Bench::new` 關掉那行或 `ask` 裡打開那行，這支紅。
+#[test]
+fn only_item_12_is_told_it_may_ask() {
+    let s = Scene::new("may-ask", "good");
+    // 只跑部分項目不記成驗過（「只跑了部分項目」），改看每一項那行都是過。
+    let (_, lines) = s.verify(&[1, 12, 7]);
+    assert_eq!(
+        lines.iter().filter(|l| l.contains("  過")).count(),
+        3,
+        "{}",
+        lines.join("\n")
+    );
+    let runs = s.paths.check().join("runs");
+    let mut seen = Vec::new();
+    for entry in std::fs::read_dir(&runs).unwrap().flatten() {
+        let Ok(Some(order)) = read_order(&entry.path()) else {
+            continue;
+        };
+        let twelve = order.prompt.contains("匯出檔要用哪一種格式？");
+        seen.push((twelve, order.may_ask));
+    }
+    seen.sort();
+    assert_eq!(
+        seen,
+        [(false, false), (false, false), (true, true)],
+        "（是不是第 12 項, 准不准問）"
     );
 }
 

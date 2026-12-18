@@ -1378,6 +1378,9 @@ impl Bench {
         // 關著也讓起工人前那三關（`worker/gate.rs`）不擋這裡：升版檢查本來就是在驗版本那一關。
         config.quota_pause = false;
         config.wait_after_result_ms = short_linger_ms();
+        // 題目不附「什麼時候該問」：驗的是 Claude Code 本身，附了的話最便宜的模型會在第 4、6 項這類題目停下來問
+        // （真的跑過：第 4 項連兩次問「要照原樣執行嗎」）。只有第 12 項打開（`ask`）。
+        config.may_ask = false;
         let watcher = Watcher::new(
             writer.handle(),
             Reader::open(&db).map_err(|e| e.to_string())?,
@@ -2296,6 +2299,8 @@ impl Bench {
     /// 第 12 項：等那次執行收成 asked（問了題之後工作還在那一格等你答，不會「停下」，所以不能照第 11 項用 `wait_end`）。
     /// 工作先停下（沒問就交了、出錯）時照 `judge_end` 的判法看是不是環境問題，不是才照 `judge_asked` 判。
     fn ask(&mut self, job: JobId, stop: &AtomicBool) -> Result<Item, Halt> {
+        // 這一項要 AI 問，派工單才附「什麼時候該問、怎麼問」；等完換回不准（其他項不附，見 `Bench::new`）。
+        let before = self.engine.hand_mut().set_may_ask(true);
         let got = self.wait(ITEM_LIMIT, stop, |b| {
             let asked = b
                 .rows(job)
@@ -2305,8 +2310,9 @@ impl Bench {
                 Some(r) => Some(Some(r.run)),
                 None => b.ended(job).then_some(None),
             }
-        })?;
-        Ok(match got {
+        });
+        self.engine.hand_mut().set_may_ask(before);
+        Ok(match got? {
             Some(Some(run)) => judge_asked(self.finish_of(job, run).as_ref(), true),
             Some(None) => {
                 let last = self.rows(job).last().map_or(1, |r| r.run);
