@@ -62,6 +62,7 @@
 //! - 已經記了借出、卻沒記過主程序的（這個功能上線前起的工人）一律算對不上，收掉重派一次。
 
 use super::collect::base_dir;
+use super::editor::{self, Editor};
 use super::gate::{self, Blocked, Gate, NO_ACCOUNT, NO_AGE_GATE_ROW, Why};
 use super::message::{
     AiKind, Beat, CollectKind, FORMAT, Finish, Launch, ORDER_FILE, Order, OrderBrief,
@@ -72,7 +73,7 @@ use super::message::{
 use super::name::Names;
 use super::outputs;
 use super::service::{Services, Started, WorkerCommand};
-use super::talks::talks_path;
+use super::talks::{read_talks, talks_path};
 use crate::engine::program::check_words::words_in;
 use crate::engine::program::github;
 use crate::engine::program::message::{
@@ -254,6 +255,9 @@ pub struct Config {
     /// 放棄後的收尾連不上、沒登入、工人沒交結果，隔多久再派；收尾一次做超過多久就收掉（`tidy.rs` 的 `RETRY_AFTER`、`LIMIT`）。測試調短。
     pub tidy_retry: Duration,
     pub tidy_limit: Duration,
+    /// Claude Code 的登記資料夾（`editor.rs`）：有值時起 AI 前先查「你在編輯器開著要接回的那段對話沒」。
+    /// `Config::new` 給空的（假 AI 不登記、測試不讀這台機器真的登記）；Claude Code 模式由 `cmd_run::claude_config` 給。
+    pub editor_sessions: Option<PathBuf>,
 }
 
 /// GitHub 那四格叫誰。
@@ -330,6 +334,7 @@ impl Config {
             github_no_checks_ms: None,
             tidy_retry: tidy::RETRY_AFTER,
             tidy_limit: tidy::LIMIT,
+            editor_sessions: None,
             // 磁碟滿、權限不對等不會自己好，一分鐘夠撐過暫時的狀況（例如別的程式剛好塞滿又清掉），之後停下讓人看，
             // 不讓那一格一直顯示「在跑」。測試調短。
             outputs_give_up: Duration::from_secs(60),
@@ -729,11 +734,21 @@ impl<V: Services> Watcher<V> {
         // 第 5.5 步：要叫 AI 的格子起工人前先過 `gate.rs` 那幾關（帳號沒停、7 天那道擋有給）。沒過不起、不記借出，
         // 時限從交給工人才算（`engine/mod.rs` 的 `check_timeouts`），所以等的時間不算進那一格的時限。
         // 檢查跟「起」放同一個函式；拿掉這段 tests/watch_tick.rs 帳號停著那幾列會紅。
-        if !is_program && self.config.quota_pause {
-            if let Some(b) = self.gate_check(now) {
-                self.blocked.insert(job, b);
-                return Err(UnitStart::NotYet);
-            }
+        // 編輯器那關看這一格要接回哪段對話；不綁撞額度開關（升版檢查的對話一樣可能被人打開）。
+        // 拿掉 tests/watch_tick.rs 第 76 列會紅。
+        let blocked = if is_program {
+            None
+        } else if self.config.quota_pause {
+            self.gate_check(now)
+                .or_else(|| self.editor_check(now, job, readable, step))
+        } else {
+            self.editor_check(now, job, readable, step)
+        };
+        if let Some(b) = blocked {
+            self.blocked.insert(job, b);
+            return Err(UnitStart::NotYet);
+        }
+        if !is_program {
             self.blocked.remove(&job);
         }
         // 第 6 步：AI 的資料夾、派工單。AI 格子與背景做的程式格子各一種派工單、各起一種程式。
@@ -1473,6 +1488,45 @@ impl<V: Services> Watcher<V> {
         }
         let me = self.me(now, false);
         gate::judge(now, &stopped, &me)
+    }
+
+    /// 編輯器那關：這一格要接回的對話（照 `j<工作>-talks.json` 記的編號）你在編輯器開著時回擋下的原因。
+    /// 沒設登記資料夾、這一格不接回舊對話、紀錄檔讀不懂（工人那側會照新對話開）都不擋。登記讀不懂照常起，
+    /// 報給頁頂提醒（`Gate::set_editor`）。只讀、沒有副作用，所以在起之前當場查。
+    fn editor_check(
+        &mut self,
+        now: Millis,
+        job: JobId,
+        readable: &Readable,
+        step: usize,
+    ) -> Option<Blocked> {
+        let sessions = self.config.editor_sessions.clone()?;
+        let name = (readable.table.as_ref())
+            .and_then(|t| t.steps.get(step))
+            .and_then(|s| match &s.body {
+                Body::Ai { conversation, .. } => Some(conversation.clone()),
+                _ => None,
+            })?;
+        let id = read_talks(&self.config.run_root, job).ok()?.remove(&name)?;
+        match editor::check(&sessions, &id) {
+            Editor::Closed => {
+                self.config.gate.set_editor(None, now);
+                None
+            }
+            Editor::Open { pid } => {
+                self.config.gate.set_editor(None, now);
+                Some(Blocked {
+                    why: Why::EditorOpen,
+                    until: None,
+                    raw: format!("{}（程序 {pid}）", gate::EDITOR_OPEN_ROW),
+                })
+            }
+            Editor::Unreadable(why) => {
+                let raw = format!("{}：{why}", gate::EDITOR_UNREADABLE);
+                self.config.gate.set_editor(Some(raw), now);
+                None
+            }
+        }
     }
 
     /// 現在登入的帳號（上限 `gate::ACCOUNT_LIMIT`）。跟工人同一支指令、同一份環境（`run::account_now`）。

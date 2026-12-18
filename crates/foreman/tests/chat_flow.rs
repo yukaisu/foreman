@@ -5,6 +5,8 @@
 //!    之後再叫 AI 不再帶（讀到與交結果同一刻，巡查收結果那輪先記讀到）。
 //! 2. 有題目沒答時送一句：存著、不叫 AI、版本號不動；答完接回時跟答案一起帶給 AI。
 //! 3. 停在關卡時送一句：存著；退回重寫那次叫 AI 時帶給它。
+//! 4. 你在編輯器開著要接回的那段對話時送一句（帶著重做）：AI 沒被起，首頁那件寫〔等你關對話〕、輸入框照「先存著」；
+//!    登記拿掉後下一輪就起，題目帶著那句。登記壞掉時照常起、頁頂亮提醒。
 //!
 //! 保護不到：做到一半插話（工人與假 AI 在 `worker_run.rs`，巡查送檔與收讀到在 `watch_tick.rs`）；
 //! 程式格子失敗時送一句只存著不重跑（`web_press_table.rs` 的 `chat_mode_follows_where_the_job_is`）；
@@ -201,4 +203,55 @@ fn a_line_at_a_gate_goes_with_the_next_ai_call() {
     f.until_gate(job, "ok");
     assert!(prompt(&f, 1).contains(LINE), "退回重寫那次帶那句");
     assert_eq!(f.sys.heard.borrow().len(), 1);
+}
+
+/// 假造一筆「這支測試的程序在編輯器開著 `session`」的登記。
+fn register(f: &Flow, name: &str, session: &str) {
+    let dir = f.root.join("sessions");
+    std::fs::create_dir_all(&dir).unwrap();
+    let pid = std::process::id();
+    let start = foreman::worker::editor::proc_start(pid).unwrap();
+    let v = json!({"pid": pid, "sessionId": session, "procStart": start, "entrypoint": "claude-vscode"});
+    std::fs::write(dir.join(name), v.to_string()).unwrap();
+}
+
+/// 首頁那件現在的樣子（帶巡查算的被擋原因）。
+fn home_job(f: &Flow, job: JobId) -> Value {
+    let home = foreman::web::data::home_gated(&f.reader(), f.now(), &f.gate()).unwrap();
+    (home["jobs"].as_array().unwrap().iter())
+        .find(|j| j["id"] == job)
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn an_open_editor_holds_the_redo_until_it_is_closed() {
+    let calls = Rc::new(Cell::new(0));
+    let seen = calls.clone();
+    let mut f = flow("chat-editor", move |_: &Order| {
+        seen.set(seen.get() + 1);
+        if seen.get() == 1 {
+            Answer::failed("匯出的日期跟畫面上的差 8 小時", json!({}))
+        } else {
+            Answer::passed(json!({}))
+        }
+    });
+    let job = open(&f);
+    f.until_it_stops(job);
+    // 工人跑過那一格會記下對話編號；你在編輯器打開了那一段。
+    foreman::worker::talks::remember(&f.root.join("runs"), job, "make", "sess-1").unwrap();
+    register(&f, "1.json", "sess-1");
+    send_line(&f, job, LINE);
+    f.tick_after(1_000);
+    f.tick_after(1_000);
+    assert_eq!(calls.get(), 1, "編輯器開著時不起 AI");
+    let row = home_job(&f, job);
+    assert_eq!(row["ai"]["blocked"]["why"], "editor_open", "{row}");
+    assert_eq!(row["ai"]["chat_mode"], "live");
+    std::fs::remove_file(f.root.join("sessions").join("1.json")).unwrap();
+    f.until_gate(job, "ok");
+    assert_eq!(calls.get(), 2, "關掉後就起");
+    assert!(prompt(&f, 1).contains(LINE));
+    assert!(home_job(&f, job)["ai"]["blocked"].is_null());
+    assert!(f.gate().editor_health().is_none());
 }

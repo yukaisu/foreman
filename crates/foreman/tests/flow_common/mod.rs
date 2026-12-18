@@ -195,6 +195,9 @@ pub fn flow(name: &str, ai: impl FnMut(&Order) -> Answer + 'static) -> Flow {
         vec!["/opt/foreman".into(), "worker".into()],
         vec!["/opt/foreman".to_string(), "fake-ai".to_string()],
     );
+    let mut config = config;
+    // 編輯器那關讀的登記資料夾：放暫存資料夾（不在就當成沒開著），不讀這台機器真的登記。
+    config.editor_sessions = Some(root.join("sessions"));
     let reader = || Reader::open(&db).unwrap();
     let watcher = Watcher::new(h.clone(), reader(), sys.clone(), config).unwrap();
     let engine = Engine::new(
@@ -244,6 +247,11 @@ impl Flow {
         let id = self.h.open_job(job).unwrap();
         store_common::bring_in_and_start(&self.h, id);
         id
+    }
+
+    /// 巡查與網頁共用的起 AI 前那幾關（被擋的原因、頁頂提醒）。
+    pub fn gate(&self) -> foreman::worker::gate::Gate {
+        self.engine.hand().config().gate.clone()
     }
 
     pub fn reader(&self) -> Reader {

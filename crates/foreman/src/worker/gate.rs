@@ -9,7 +9,10 @@
 //!    撞額度那次讀不到是哪個帳號，不知道換了沒。沒有帳號停著就不讀（平常一輪不多花時間）。
 //! 3. 這版 Claude Code 驗過：不在這裡加程式。開場沒驗過不起（`cmd_run.rs` 的 `pin`）、開著時只換驗過的（`claude_keeper.rs`）。
 //!
-//! 只擋要叫 AI 的格子、而且派工單開著撞額度開關（`Config::quota_pause`；升版檢查關著，它本來就在驗版本）。
+//! 4. 你沒在編輯器開著這一格要接回的那段對話（`editor.rs`）。不綁撞額度開關：升版檢查的對話一樣可能被人打開。
+//!    登記讀不懂時照常起，頁頂亮一則提醒（`set_editor`、`editor_health`）。
+//!
+//! 前兩關只擋要叫 AI 的格子、而且派工單開著撞額度開關（`Config::quota_pause`；升版檢查關著，它本來就在驗版本）。
 //! 程式格子不擋：它不叫 AI。
 
 use crate::store::read::Reader;
@@ -48,6 +51,8 @@ pub enum Why {
     QuotaUnknown,
     /// 少了 7 天那道擋。
     NoAgeGate,
+    /// 使用者在編輯器開著這一格要接回的那段對話（`editor.rs`）。
+    EditorOpen,
 }
 
 impl Why {
@@ -56,6 +61,7 @@ impl Why {
             Why::Quota => "quota",
             Why::QuotaUnknown => "quota_unknown",
             Why::NoAgeGate => "no_age_gate",
+            Why::EditorOpen => "editor_open",
         }
     }
 }
@@ -71,6 +77,11 @@ pub struct Blocked {
 /// 沒設擋時那一句（每件被擋的工作、頁頂提醒都用）。
 pub const NO_AGE_GATE_ROW: &str =
     "少了「新版套件滿 7 天才准裝」那道保護，AI 一支都不起；設好那道擋、重開控制程式就接著做";
+/// 編輯器開著那段對話時，那件工作列上那一句。
+pub const EDITOR_OPEN_ROW: &str = "你在編輯器開著這段對話，關掉那個分頁就接著做";
+/// 登記讀不懂時頁頂那一句的開頭（後面接哪一筆、怎麼讀不懂）。
+pub const EDITOR_UNREADABLE: &str =
+    "編輯器偵測讀不懂登記，現在不會擋（你在編輯器開著的對話，控制程式也可能接著寫）";
 pub const NO_AGE_GATE_HEALTH: &str = "少了「新版套件滿 7 天才准裝」那道保護，AI 一支都不起。補法：啟動時加 --ai-path-prepend <放那道擋的資料夾>";
 
 /// 巡查與網頁共用的那一份：7 天那道擋有沒有給、最近一輪每件被擋的工作。複本共用同一份（`Arc`）。
@@ -85,6 +96,8 @@ struct Shared {
     /// 沒給 7 天那道擋時，控制程式從幾點開始這樣跑（頁頂提醒的「從什麼時候開始」）。
     since: Option<Millis>,
     blocked: BTreeMap<JobId, Blocked>,
+    /// 編輯器登記讀不懂：（給人看的一句, 從幾點開始）；讀得懂了清掉。
+    editor: Option<(String, Millis)>,
     version: u64,
     subscribers: Vec<Sender<Changed>>,
 }
@@ -113,6 +126,28 @@ impl Gate {
     pub fn health(&self) -> Option<(&'static str, Option<Millis>)> {
         let g = self.lock();
         (!g.age_gate).then_some((NO_AGE_GATE_HEALTH, g.since))
+    }
+
+    /// 編輯器登記讀不懂時的頁頂提醒：（原文, 從幾點開始）；讀得懂是空的。
+    pub fn editor_health(&self) -> Option<(String, Millis)> {
+        self.lock().editor.clone()
+    }
+
+    /// 巡查每查一次編輯器那關就報一次：`bad` 是讀不懂的那句（讀得懂是空的）。變了（出現、換字、消失）才通知網頁；
+    /// 同一句一直讀不懂時開始時間不動。
+    pub fn set_editor(&self, bad: Option<String>, now: Millis) {
+        let mut g = self.lock();
+        let same = match (&bad, &g.editor) {
+            (Some(raw), Some((old, _))) => raw == old,
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        g.editor = bad.map(|raw| (raw, now));
+        g.version = g.version.wrapping_add(1);
+        g.subscribers.retain(|tx| tx.send(Changed::Page).is_ok());
     }
 
     /// 被擋的工作變了就收到一則 `Changed::Page`。收的一方丟掉了就不再送。

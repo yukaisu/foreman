@@ -950,6 +950,9 @@ pub fn claude_config(config: &mut Config, program: &str, path_env: &str, prepend
     config
         .ai_env_remove
         .extend(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].map(String::from));
+    // 起 AI 前查你有沒有在編輯器開著要接回的那段對話（`worker/editor.rs`）。AI 環境設了設定資料夾就照它的。
+    let config_dir = config.ai_env.get("CLAUDE_CONFIG_DIR").cloned();
+    config.editor_sessions = crate::worker::editor::sessions_dir(config_dir.as_deref());
 }
 
 /// 第一次收到：只把 `stop` 設成真；第二次（`stop` 已經是真）：馬上以 130／143 結束。
