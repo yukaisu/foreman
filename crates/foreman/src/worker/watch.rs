@@ -2538,7 +2538,6 @@ impl<V: Services> Watcher<V> {
         self.record_quota(now, &account, &quota, hit)
     }
 
-    /// 記這次執行的帳號（`Ledger::Account`，只在還空著時寫）。寫入的那一支停了回 `Err`，其他錯記一句、照樣往下。
     /// 這件工作你說過、還沒送到的話，寫成執行資料夾的 `say/<編號>.json`（同名已在就跳過）。只給叫 AI 的那種執行
     /// （有派工單 `order.json`；程式格子沒有 AI 可送）。寫不進去記一筆錯、下一輪再寫。
     fn relay_say(&mut self, job: JobId, run: u64, dir: &Path) {
@@ -2614,6 +2613,7 @@ impl<V: Services> Watcher<V> {
         }
     }
 
+    /// 記這次執行的帳號（`Ledger::Account`，只在還空著時寫）。寫入的那一支停了回 `Err`，其他錯記一句、照樣往下。
     fn record_account(&mut self, job: JobId, run: u64, account: &str) -> Result<(), ()> {
         let act = LedgerAct {
             job,
