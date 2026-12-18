@@ -27,7 +27,9 @@
 //                                                   再用改版小表（crates/foreman/tests/fixtures/web-upgrade/）連發四版：前三次在改版報告上
 //                                                   選做法、關掉面板再打開、退回一件、〔照這樣換〕，第四次等你組出一則系統通知、按〔看完了〕；
 //                                                   再用答題小表（crates/foreman/tests/fixtures/web-ask/）開一件，假 AI 問兩題：選第一題、
-//                                                   同一位置換成第二題、〔再討論〕、再選，10 秒後兩題送出、AI 接回做完
+//                                                   同一位置換成第二題、〔再討論〕、再選，10 秒後兩題送出、AI 接回做完；
+//                                                   再用對話小表（crates/foreman/tests/fixtures/web-chat/）開一件，AI 做事時在〔對話〕打一句送出：
+//                                                   那句下面寫「已送到…」，AI 讀到後重開面板那行不見、看得到 AI 說的話
 //                                                   CI 不跑這一種（要先編出執行檔、起真的控制程式）：改到網頁後端的線標可合併前在本機跑
 //   node scripts/web-check.mjs --self-test         開 web/tests/pages/bad-contrast.html，四類壞示範都要報得出來
 //
@@ -3307,6 +3309,7 @@ async function runForeman(chromium, bin) {
     bad.push(...(await walkFlow(browser, f, out, look)));
     bad.push(...(await walkMore(browser, f, look)));
     bad.push(...(await walkAsk(browser, f, look)));
+    bad.push(...(await walkChat(browser, f, look)));
     bad.push(...(await walkUpgrade(browser, f, look)));
   } finally {
     await browser.close();
@@ -3738,6 +3741,74 @@ async function walkAsk(browser, f, look) {
     await look('ask-4-done', page);
     if (navs) bad.push(`答題：中間重新載入了 ${navs} 次（該靠通知換畫面）`);
     bad.push(...consoleErrors.map((e) => `答題：主控台錯誤：${e}`));
+  } finally {
+    await page.close();
+  }
+  return bad;
+}
+
+// 〔對話〕走一遍（對話小表 crates/foreman/tests/fixtures/web-chat/，一格假 AI 開始時說一段話、做 40 秒、做的期間讀輸入）：
+// 等 AI 說的那段進資料檔 → 打開面板的對話頁，看得到它、輸入框寫「它在做」→ 打一句〔送出〕，那句下面寫「已送到…」
+// → 等 AI 讀到（資料檔填了送到的時間）→ 關掉面板再打開，那行不見。每步不重新整理。
+async function walkChat(browser, f, look) {
+  const bad = [];
+  const run = promisify(execFile);
+  const dir = join(dirname(f.db), 'chat');
+  await cp(join(REPO, 'crates', 'foreman', 'tests', 'fixtures', 'web-chat'), dir, { recursive: true });
+  const { stdout } = await run(f.exe, ['job', 'new', join(dir, 'table.toml'), '--project', 'shop', '--title', '匯出的日期改台北時間', '--now', '--db', f.db]);
+  const id = Number(/工作 (\d+)/.exec(stdout)?.[1]);
+  if (!Number.isInteger(id)) return [`對話：開工作沒印出編號：${stdout}`];
+  const { DatabaseSync } = await import('node:sqlite');
+  const chat = () => {
+    const db = new DatabaseSync(f.db, { readOnly: true });
+    try {
+      return db.prepare('SELECT who, text, delivered_at FROM chat WHERE job_id = ? ORDER BY id').all(id);
+    } finally {
+      db.close();
+    }
+  };
+  const LINE = '欄位順序照畫面上的，不要照資料表';
+  const { page, consoleErrors } = await openPage(browser, WIDTHS[0], f.url);
+  const openChat = async () => {
+    await page.click(`#board [data-job="${id}"] button[data-button="B10"]`);
+    const tab = '#panel [data-tab="chat"]';
+    if (!(await appear(page, tab, 10_000))) return false;
+    await page.click(tab);
+    return appear(page, '#panel [data-tab="chat"][aria-selected="true"]', 5000);
+  };
+  try {
+    await page.evaluate((k) => localStorage.setItem('foreman.key.v1', k), FLOW_KEY);
+    await page.reload({ waitUntil: 'load' });
+    if (!(await waitReady(page))) return ['對話：頁面沒畫完'];
+    let navs = 0;
+    page.on('framenavigated', (fr) => fr === page.mainFrame() && navs++);
+    for (const began = Date.now(); Date.now() - began < 30_000 && !chat().some((c) => c.who === 'ai'); ) await page.waitForTimeout(300);
+    if (!chat().some((c) => c.who === 'ai')) return [`對話：30 秒內 AI 說的那段沒進資料檔：${JSON.stringify(chat())}`];
+    if (!(await appear(page, `#board [data-job="${id}"] button[data-button="B10"]`, 10_000))) return ['對話：總表沒出現這件'];
+    if (!(await openChat())) return ['對話：面板沒有能點的〔對話〕分頁'];
+    const body = () => page.textContent('#panel').catch(() => '');
+    if (!(await body()).includes('開始改匯出指令，先讀 export.py')) bad.push('對話：對話頁沒有 AI 說的那段');
+    const box = `#panel textarea[data-draft="chat:${id}"]`;
+    const hint = await page.getAttribute(box, 'placeholder').catch(() => null);
+    if (hint !== '打字給這件的 AI；它在做，做完手上這步會讀到') bad.push(`對話：輸入框提示寫「${hint}」`);
+    await page.fill(box, LINE);
+    await page.click('#panel button[data-button="B37"]');
+    if (!(await appear(page, '#panel .msg.me', 5000))) bad.push('對話：送出後對話頁沒接上你那句');
+    const sent = await body();
+    if (!sent.includes(LINE) || !sent.includes('已送到，它做完手上這步會看到')) bad.push(`對話：送出後那句下面沒寫「已送到…」：${sent.slice(-200)}`);
+    await look('chat-1-sent', page);
+    const heard = () => chat().find((c) => c.who === 'you')?.delivered_at;
+    for (const began = Date.now(); Date.now() - began < 20_000 && !heard(); ) await page.waitForTimeout(300);
+    if (!heard()) bad.push(`對話：20 秒內 AI 沒讀到那句：${JSON.stringify(chat())}`);
+    await page.click('#panel button.close');
+    if (!(await openChat())) return [...bad, '對話：重開面板沒有〔對話〕分頁'];
+    const again = await body();
+    if (!again.includes(LINE)) bad.push('對話：重開面板後你那句不見了');
+    if (again.includes('已送到，它做完手上這步會看到')) bad.push('對話：AI 讀到了，重開面板那句下面還寫「已送到…」');
+    await look('chat-2-read', page);
+    await page.click('#panel button.close');
+    if (navs) bad.push(`對話：中間重新載入了 ${navs} 次（該靠通知換畫面）`);
+    bad.push(...consoleErrors.map((e) => `對話：主控台錯誤：${e}`));
   } finally {
     await page.close();
   }

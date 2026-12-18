@@ -1,0 +1,16 @@
+# 新首頁〔對話〕走一遍用的小表（scripts/web-check.mjs --foreman 用）：一格假 AI，開始時說一段話、做 40 秒，
+# 做的期間讀輸入（`fake: hear`，學 Claude Code 讀到插話時回報），讀到的字接在結果後面；交完停在關卡。
+
+format = 4
+name = "web-chat"
+title = "網頁對話走一遍"
+
+[[step]]
+id = "export"
+kind = "ai"
+prompt = "prompts/talk.md"
+
+[[step]]
+id = "look"
+kind = "gate"
+title = "看一下"
