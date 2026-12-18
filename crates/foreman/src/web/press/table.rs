@@ -11,7 +11,7 @@
 //! - 畫面會畫、但歸後面幾條線的按鈕（`NOT_WIRED`）照樣列，標 `not_wired`；按了回「這顆按鈕還沒接上」。
 
 use crate::store::risk;
-use crate::store::snap::Side;
+use crate::store::snap::{HeldRow, QuestionRow, Side};
 use crate::store::{GrantWhat, Millis, Read, Readable, Shelf, StoreError, You};
 use crate::web::press::held;
 use foreman_core::decide::Status;
@@ -146,6 +146,31 @@ impl<'a> Seen<'a> {
             .map(|h| h.due_at)
     }
 
+    /// 停在「選一個」卡（AI 問的題還沒答完）。
+    pub fn choosing(&self) -> bool {
+        kind_is(self, YouKind::Choose)
+    }
+
+    /// 現在能選的那題：這次執行還沒答的題裡，第一題沒有在等 10 秒的（格式說明「`held`」那節）；
+    /// 不是「選一個」卡、或全部都在等時是 `None`。
+    pub fn open_question(&self) -> Option<&'a QuestionRow> {
+        if !self.choosing() {
+            return None;
+        }
+        self.side.questions.iter().find(|q| {
+            let slot = held::question_slot(q.id);
+            !self.side.held.iter().any(|h| h.slot == slot)
+        })
+    }
+
+    /// 這件還沒結束的〔選項〕那幾筆（等 10 秒才送出的答題）。
+    pub fn question_held(&self) -> impl Iterator<Item = &'a HeldRow> {
+        self.side
+            .held
+            .iter()
+            .filter(|h| h.slot.starts_with("question:"))
+    }
+
     /// 這件現在給網頁看的那份文字的指紋；沒有是 `null`。
     fn shown(&self, kind: &str) -> Value {
         self.side.shown.get(kind).map_or(Value::Null, |s| json!(s))
@@ -194,6 +219,10 @@ pub enum CheckOf {
     Fact,
     /// 完成條件第幾版（面板 `criteria.version`；0 是還沒鎖的草稿）。
     Criteria,
+    /// 現在能選的那題：題號；`text` 為真時加題目原文（〔選項〕到時送出比的就是這句）。
+    Question {
+        text: bool,
+    },
 }
 
 /// 按下去要寫什麼（還沒放畫面填的東西）。
@@ -240,6 +269,16 @@ pub enum Go {
     Grant(GrantWhat),
     /// 改完成條件（`input.items`、`input.reason`）：鎖了換下一版，還沒鎖改草稿。
     EditCriteria,
+    /// 〔選項〕答這一題（`input.key`）：先等 10 秒（`held.rs`），到時才真的答。
+    Choose {
+        question: i64,
+    },
+    /// 〔再討論〕開或關（`input.on`）：開著時這題到期不照預設答。不動版本號。
+    Rediscuss {
+        question: i64,
+    },
+    /// 〔選項〕旁的〔復原〕：收回 `input.held` 指的那一筆。
+    UndoHeld,
     /// 〔重新開始〕：不寫，回這件現在的樣子。
     Restart,
     /// 這個選擇還沒接上：回做不了，`raw` 是這句。
@@ -299,6 +338,14 @@ impl Row {
             }
             CheckOf::Fact => json!({"fact": missing_fact(s).map(|(f, _)| f)}),
             CheckOf::Criteria => json!({"criteria": criteria_version(s)}),
+            CheckOf::Question { text } => {
+                let q = s.open_question();
+                if text {
+                    json!({"question": q.map(|q| q.id), "text": q.map(|q| &q.question)})
+                } else {
+                    json!({"question": q.map(|q| q.id)})
+                }
+            }
         })
     }
 }
@@ -422,6 +469,20 @@ fn criteria_edit_shows(s: &Seen) -> bool {
         && s.you.is_some_and(|y| locks(y.need.step))
 }
 
+/// 〔選項〕〔再討論〕：有能選的那題才畫（全部在等 10 秒時只畫〔復原〕）。
+fn question_shows(s: &Seen) -> bool {
+    s.open_question().is_some()
+}
+
+/// 〔復原〕（B74）：有還沒到時的〔選項〕那筆才能按；到時了（巡查最多晚一秒送出）回 not_now。
+fn undo_held(s: &Seen) -> Result<Go, Why> {
+    if s.question_held().any(|h| h.due_at > s.now) {
+        Ok(Go::UndoHeld)
+    } else {
+        Err(Why::NotNow)
+    }
+}
+
 fn not_started(s: &Seen) -> bool {
     s.state == Some("not_started")
 }
@@ -457,6 +518,36 @@ pub static ROWS: &[Row] = &[
         only_if_can: false,
         shows: |s| s.state == Some("snoozed"),
         judge: |_| Ok(Go::Unsnooze),
+    },
+    Row {
+        button: "B12",
+        action: "question_answer",
+        check: CheckOf::Question { text: true },
+        check_fields: &["question", "text"],
+        input: &["key"],
+        // 按下先等 10 秒，真的送出那刻才加一（`held.rs`）。
+        bumps: false,
+        only_if_can: false,
+        shows: question_shows,
+        judge: |s| match s.open_question() {
+            Some(q) => Ok(Go::Choose { question: q.id }),
+            None => Err(Why::NotNow),
+        },
+    },
+    Row {
+        button: "B13",
+        action: "question_rediscuss",
+        check: CheckOf::Question { text: false },
+        check_fields: &["question"],
+        input: &["on"],
+        // 題目沒被答掉，版本號不動（格式說明動作表）。
+        bumps: false,
+        only_if_can: false,
+        shows: question_shows,
+        judge: |s| match s.open_question() {
+            Some(q) => Ok(Go::Rediscuss { question: q.id }),
+            None => Err(Why::NotNow),
+        },
     },
     Row {
         button: "B14",
@@ -794,6 +885,18 @@ pub static ROWS: &[Row] = &[
         judge: |s| reject(s, "reason"),
     },
     Row {
+        button: "B74",
+        action: "press_undo",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: &["held"],
+        bumps: false,
+        only_if_can: false,
+        // 只在有〔選項〕在等時畫（〔併進〕那筆的復原是 B66）。
+        shows: |s| s.choosing() && s.question_held().next().is_some(),
+        judge: undo_held,
+    },
+    Row {
         button: "B76",
         action: "risk_raise",
         check: CheckOf::Risk,
@@ -825,8 +928,6 @@ pub static ROWS: &[Row] = &[
 type Shows = fn(&Seen) -> bool;
 
 static NOT_WIRED: &[(&str, Shows)] = &[
-    ("B12", |s| kind_is(s, YouKind::Choose)),
-    ("B13", |s| kind_is(s, YouKind::Choose)),
     ("B19", |s| kind_is(s, YouKind::FirstTake)),
     ("B20", |s| kind_is(s, YouKind::FirstTake)),
 ];

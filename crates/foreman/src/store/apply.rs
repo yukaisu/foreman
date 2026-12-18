@@ -2971,11 +2971,17 @@ pub(super) fn held(
                 version: row.version,
             }
         }
-        HeldWrite::Undo { job, slot, now } => {
+        HeldWrite::Undo {
+            job,
+            slot,
+            now,
+            held,
+        } => {
             let undone = tx.execute(
                 "UPDATE held SET ended = 'undone', ended_at = ?3 \
-                 WHERE job_id = ?1 AND slot = ?2 AND ended IS NULL AND due_at > ?3",
-                params![job, slot, now],
+                 WHERE job_id = ?1 AND slot = ?2 AND ended IS NULL AND due_at > ?3 \
+                 AND (?4 IS NULL OR id = ?4)",
+                params![job, slot, now, held],
             )?;
             if undone != 1 {
                 return Err(StoreError::Refused(Refusal::NotNow));

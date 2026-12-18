@@ -9,7 +9,8 @@
 //! 4. 答題的驗：選項外的 key、題目原文換了、答過的再答、別件的題，都拒絕。
 //! 5. 到期：退得掉的照預設答剛好一次；退不掉的一直等；按了〔再討論〕的不答，關掉再討論後照答。
 //! 6. 晚點提醒：退不掉的題到期時，期限前按的晚點提醒清掉一次；期限後再按的不清。
-//! 7. 等 10 秒的〔選項〕還開著時到期不照預設；〔復原〕之後 1 分鐘內也不照預設，1 分鐘後照預設。
+//! 7. 等 10 秒的〔選項〕還開著時到期不照預設；〔復原〕之後 1 分鐘內也不照預設，1 分鐘後照預設；
+//!    〔復原〕指名哪一筆時，已經被再按一次換掉的舊那筆不收、也不動換上來的新那筆。
 //! 8. 移出本週、放棄之後到期不答；回本週按開始，舊題不再算這次的、答不了。
 //! 9. 等 10 秒的〔選項〕到時送出：答一次；題目原文換了就不送、標 refused、頁頂提醒。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -520,6 +521,7 @@ fn a_pending_or_just_undone_choice_holds_off_the_default() {
         job,
         slot: held::question_slot(1),
         now: at,
+        held: None,
     })
     .unwrap();
     t.set(at + 59_000);
@@ -532,6 +534,37 @@ fn a_pending_or_just_undone_choice_holds_off_the_default() {
     t.set(later);
     assert!(matches!(due(&t, job, 1), QuestionDone::Answered(_)));
     assert_eq!(answers(&t.db)[0].2, Some("default".to_string()));
+}
+
+#[test]
+fn undo_by_id_only_takes_back_that_one() {
+    let t = open("q-undo-id");
+    let job = two(&t);
+    hold(&t, job, 1, "xlsx", FIRST, NOW);
+    // 同一題 10 秒內再按（舊分頁）：第一筆收成 replaced，第二筆在等。
+    hold(&t, job, 1, "csv", FIRST, NOW + 1_000);
+    let undo = |id| {
+        t.h.held(HeldWrite::Undo {
+            job,
+            slot: held::question_slot(1),
+            now: NOW + 2_000,
+            held: Some(id),
+        })
+    };
+    assert_eq!(
+        undo(1).unwrap_err(),
+        StoreError::Refused(Refusal::NotNow),
+        "被換掉的那筆收不回"
+    );
+    let c = Connection::open(&t.db).unwrap();
+    let open: Option<String> = c
+        .query_row("SELECT ended FROM held WHERE id = 2", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(open, None, "換上來的那筆照舊在等");
+    assert!(undo(2).is_ok());
+    let report = fire(&t, NOW + 1_000 + held::WAIT_MS);
+    assert!(report.fired.is_empty(), "收回的不送：{report:?}");
+    assert_eq!(answers(&t.db)[0].1, None);
 }
 
 #[test]
@@ -607,6 +640,7 @@ fn a_held_choice_answers_once_and_refuses_a_changed_question() {
             job,
             slot: held::question_slot(2),
             now: NOW + 5 * held::WAIT_MS,
+            held: None,
         }),
         Err(StoreError::Refused(_))
     ));

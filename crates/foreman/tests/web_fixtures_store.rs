@@ -240,6 +240,7 @@ fn each_situation_lands_where_it_should() {
         ("unreadable", "this_week", "failed", "unreadable", "-"),
         ("bad_side", "this_week", "needs_you", "approve_plan", "-"),
         ("choose", "this_week", "needs_you", "choose", "-"),
+        ("choose_held", "this_week", "needs_you", "choose", "-"),
         ("working", "this_week", "working", "-", "-"),
         ("waiting_children", "this_week", "working", "-", "-"),
         ("child", "this_week", "needs_you", "other", "gate_unknown"),

@@ -24,11 +24,11 @@ use std::path::{Path, PathBuf};
 use store_common::{NOW, clock};
 use web_store::World;
 
-/// 接上的按鈕（D 節標 8 的，加 B70、B76；標 10 的 B11、B66、B72、B73，與新編的 B77）。
+/// 接上的按鈕（D 節標 8 的，加 B70、B76；標 10 的 B11、B66、B72、B73，與新編的 B77；標 13 的 B12、B13、B74）。
 const MINE: &[&str] = &[
     "B14", "B17", "B18", "B21", "B22", "B23", "B24", "B26", "B31", "B33", "B34", "B38", "B39",
     "B11", "B57", "B58", "B59", "B60", "B63", "B66", "B70", "B72", "B73", "B76", "B77", "B15",
-    "B25", "B71",
+    "B25", "B71", "B12", "B13", "B74",
 ];
 
 /// 每件一定要能按的（件名 → 按鈕）。
@@ -50,6 +50,8 @@ const MUST: &[(&str, &[&str])] = &[
     ("paused", &["B38"]),
     ("undecided", &["B31"]),
     ("merge_held", &["B31", "B66"]),
+    ("choose", &["B12", "B13", "B11"]),
+    ("choose_held", &["B12", "B13", "B74"]),
     ("ai_gone", &["B34"]),
     ("no_reject_to", &["B57"]),
     ("gate_unknown", &["B73", "B23", "B11"]),
@@ -103,8 +105,8 @@ fn copy(w: &World, name: &str) -> PathBuf {
     to
 }
 
-/// 一列要填的字：每種欄位一個看得懂的值。
-fn input(row: &table::Row, into: JobId) -> Value {
+/// 一列要填的字：每種欄位一個看得懂的值。〔選項〕選比對值指的那題的第一個選項，〔復原〕指這件第一筆在等的。
+fn input(row: &table::Row, into: JobId, job: &Value, check: &Value) -> Value {
     if row.input.is_empty() {
         return Value::Null;
     }
@@ -120,6 +122,14 @@ fn input(row: &table::Row, into: JobId) -> Value {
             "value" => json!(true),
             "on" => json!(true),
             "items" => json!(["改過的第一條", "改過的第二條"]),
+            "key" => {
+                let qs = job
+                    .pointer("/you/detail/questions")
+                    .and_then(Value::as_array);
+                let q = qs.and_then(|qs| qs.iter().find(|q| q["id"] == check["question"]));
+                q.map_or(json!("csv"), |q| q["options"][0]["key"].clone())
+            }
+            "held" => job.pointer("/held/0/id").cloned().unwrap_or(json!(0)),
             other => panic!("測試沒準備 input 欄 {other}"),
         };
         out.insert(f.to_string(), v);
@@ -130,7 +140,7 @@ fn input(row: &table::Row, into: JobId) -> Value {
 fn body(row: &table::Row, job: &Value, check: &Value, into: JobId) -> Value {
     json!({
         "format": 4, "button": row.button, "action": row.action, "job": job["id"], "version": job["version"],
-        "check": check, "input": input(row, into),
+        "check": check, "input": input(row, into, job, check),
     })
 }
 
@@ -193,6 +203,45 @@ fn written(db: &Path, row: &table::Row, all: &Value, what: &str) {
             )
             .unwrap();
         assert_eq!(n, 1, "{what} 要記一筆在等的");
+        return;
+    }
+    // 〔選項〕先等 10 秒：記一筆在等的，slot 是那一題；到時才答（`store_held`、`store_questions` 驗）。
+    if row.action == "question_answer" {
+        let slot = format!("question:{}", all["check"]["question"]);
+        let n: i64 = c
+            .query_row(
+                "SELECT count(*) FROM held WHERE job_id = ?1 AND slot = ?2 AND ended IS NULL",
+                rusqlite::params![id, slot],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1, "{what} 要記一筆在等的");
+        return;
+    }
+    if row.action == "question_rediscuss" {
+        let at: Option<i64> = c
+            .query_row(
+                "SELECT rediscuss_at FROM questions WHERE id = ?1",
+                [all["check"]["question"].as_i64().unwrap()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(at.is_some(), "{what} 要記下按了再討論");
+        return;
+    }
+    if row.action == "press_undo" {
+        let ended: Option<String> = c
+            .query_row(
+                "SELECT ended FROM held WHERE id = ?1",
+                [all["input"]["held"].as_i64().unwrap()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            ended.as_deref(),
+            Some("undone"),
+            "{what} 指的那筆要收成 undone"
+        );
         return;
     }
     if row.action == "job_merge_undo" {
@@ -289,11 +338,11 @@ fn every_listed_button_does_what_it_shows() {
                 assert_eq!(after, version, "{what} 不能按的不能寫");
             }
         }
-        // 畫面會畫、還沒接上的：按了回「還沒接上」。只剩第 13 條之後那四顆。
+        // 畫面會畫、還沒接上的：按了回「還沒接上」。只剩第 14 條之後那兩顆。
         for (button, b) in job["buttons"].as_object().unwrap() {
             if b["why"] == "not_wired" {
                 assert!(
-                    ["B12", "B13", "B19", "B20"].contains(&button.as_str()),
+                    ["B19", "B20"].contains(&button.as_str()),
                     "{name} 的 {button} 還標還沒接上"
                 );
             }
@@ -453,6 +502,133 @@ fn buttons_not_listed_are_refused() {
     assert_eq!(
         reply["reason"], "not_now",
         "「其他」卡送〔方向對〕：{reply}"
+    );
+}
+
+/// 〔選項〕〔再討論〕〔復原〕的邊界（格式說明「`held`」那節）：舊分頁指到在等的那題回畫面過期、不動在等的那筆；
+/// 選的不在選項裡回做不了；〔復原〕指別件的那筆不收；兩題都在等時只畫〔復原〕，再送〔選項〕回畫面過期。
+#[test]
+fn question_buttons_edges() {
+    let w = World::full("web-press-questions");
+    let home = home(&w);
+    let id = w.ids["choose_held"];
+    let job = job_of(&home, id);
+    let version = job["version"].as_i64().unwrap();
+    let first = job["held"][0]["question"].as_i64().unwrap();
+    let held_id = job["held"][0]["id"].as_i64().unwrap();
+    let open_held = |db: &Path| -> i64 {
+        let c = rusqlite::Connection::open(db).unwrap();
+        c.query_row(
+            "SELECT count(*) FROM held WHERE job_id = ?1 AND ended IS NULL",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let send = |button: &str, action: &str, check: Value, input: Value| {
+        json!({"format": 4, "button": button, "action": action, "job": id, "version": version,
+            "check": check, "input": input})
+    };
+
+    // 現在能選的是第二題：比對值指的就是它。
+    let check = job["buttons"]["B12"]["check"].clone();
+    assert_ne!(
+        check["question"],
+        json!(first),
+        "在等的那題不能再選：{check}"
+    );
+    assert_eq!(check["text"], "日期怎麼寫？");
+
+    // 舊分頁指到在等的第一題：〔選項〕〔再討論〕都回畫面過期，在等的那筆不動。
+    let db = copy(&w, "q-old-tab");
+    let old = json!({"question": first, "text": "日期放哪？"});
+    let (reply, after, _) = press_on(
+        &db,
+        &send("B12", "question_answer", old, json!({"key": "back"})),
+    );
+    assert_eq!(reply["error"], "stale", "{reply}");
+    let (reply, _, _) = press_on(
+        &db,
+        &send(
+            "B13",
+            "question_rediscuss",
+            json!({"question": first}),
+            json!({"on": true}),
+        ),
+    );
+    assert_eq!(reply["error"], "stale", "{reply}");
+    assert_eq!(after, version);
+    assert_eq!(open_held(&db), 1, "在等的那筆照舊");
+    let press: String = rusqlite::Connection::open(&db)
+        .unwrap()
+        .query_row("SELECT press FROM held WHERE id = ?1", [held_id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(
+        press.contains("front"),
+        "在等的那筆沒被換成舊分頁選的：{press}"
+    );
+
+    // 選的不在這題的選項裡：做不了，不記。
+    let (reply, _, _) = press_on(
+        &db,
+        &send(
+            "B12",
+            "question_answer",
+            check.clone(),
+            json!({"key": "front"}),
+        ),
+    );
+    assert_eq!(reply["reason"], "failed", "{reply}");
+    assert_eq!(open_held(&db), 1);
+
+    // 〔復原〕指別件的那筆（〔併進〕在等的）：不收，兩邊都照舊。
+    let other = job_of(&home, w.ids["merge_held"])["held"][0]["id"].clone();
+    let (reply, _, _) = press_on(
+        &db,
+        &send("B74", "press_undo", Value::Null, json!({"held": other})),
+    );
+    assert_eq!(reply["reason"], "not_now", "{reply}");
+    assert_eq!(open_held(&db), 1);
+
+    // 第二題也選了：兩題都在等，只畫〔復原〕；再送〔選項〕（舊畫面）回畫面過期。
+    let (reply, _, _) = press_on(
+        &db,
+        &send(
+            "B12",
+            "question_answer",
+            check.clone(),
+            json!({"key": "dash"}),
+        ),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(open_held(&db), 2);
+    let after = data::home(&Reader::open(&db).unwrap(), NOW).unwrap();
+    let buttons = &job_of(&after, id)["buttons"];
+    assert!(
+        buttons.get("B12").is_none() && buttons.get("B13").is_none(),
+        "{buttons}"
+    );
+    assert_eq!(buttons["B74"]["can"], true, "{buttons}");
+    let (reply, _, _) = press_on(
+        &db,
+        &send("B12", "question_answer", check, json!({"key": "plain"})),
+    );
+    assert_eq!(reply["error"], "stale", "{reply}");
+    assert_eq!(open_held(&db), 2);
+
+    // 〔復原〕第一題那筆：只收那一筆，第二題照等；第一題又變成能選的。
+    let (reply, _, _) = press_on(
+        &db,
+        &send("B74", "press_undo", Value::Null, json!({"held": held_id})),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(open_held(&db), 1);
+    let after = data::home(&Reader::open(&db).unwrap(), NOW).unwrap();
+    assert_eq!(
+        job_of(&after, id)["buttons"]["B12"]["check"]["question"],
+        json!(first)
     );
 }
 

@@ -161,6 +161,7 @@ fn undo_within_ten_seconds_leaves_the_job_alone() {
             job,
             slot: held::merge_slot(job),
             now,
+            held: None,
         })
     };
     assert_eq!(undo(NOW + 9_000).unwrap(), HeldDone::Kept { version: 1 });

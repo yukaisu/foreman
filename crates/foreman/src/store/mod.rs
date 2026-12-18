@@ -1041,10 +1041,12 @@ pub enum HeldWrite {
         into: Option<JobId>,
     },
     /// 復原：只收還沒結束、還沒到時的那筆（`due_at` 晚於 `now`）；沒有回做不了。
+    /// `held` 有值時（〔選項〕旁的〔復原〕指名哪一筆）還要是那一筆：舊分頁指到已被換掉的那筆，不收掉換上來的新那筆。
     Undo {
         job: JobId,
         slot: String,
         now: Millis,
+        held: Option<i64>,
     },
     /// 到時送出：同一筆交易先看那筆還沒結束、再照 `act` 寫、再標 `sent`；寫入被拒就標 `refused`、
     /// 開一則 `held_refused` 提醒（原文 `say`＋原因）。被砍在交易前，下一輪再送；交易後那筆已結束、不再送。
