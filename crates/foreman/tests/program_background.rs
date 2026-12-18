@@ -41,6 +41,7 @@ use store_common::temp_dir;
 use worker_common::ask_system;
 
 /// 一格背景做的程式格子：等 10 分鐘（`job` 給的腳本）。旁邊塞磁碟時，從第 1 輪到最後一次確認「還是同一支」量到 112～171 秒，背景那一支要撐到那之後還在。
+/// 測試行程被硬砍（`Rig` 的 Drop 沒跑到）時，使用者層 systemd 上那一支會多活到 10 分鐘自己結束。
 const WAIT: &str = r#"title = "等很久"
 name = "wait"
 format = 1
@@ -65,6 +66,10 @@ fn steps(n: usize) -> String {
 
 const OTHERS: usize = 20;
 const ROUNDS: usize = 15;
+/// 別件的表有幾格：比巡的輪數多，量完時還在走。
+const STEPS: usize = ROUNDS + 5;
+/// 別件之間走的格數最多差幾格。巡查照編號輪流做，閒時、旁邊塞磁碟時量到的都最多差 1 格（12-18 實測 17 次）。
+const SPREAD: usize = 2;
 /// 第 4 關的判準：每一輪在這之內巡完。設了 `FOREMAN_PROGRAM_BG_MAX_TICK_MS` 才擋（見檔頭）。
 const TARGET: Duration = Duration::from_millis(1500);
 /// 一律擋：一輪到這麼久就是被背景那格（要跑 10 分鐘）卡住了。旁邊塞磁碟時量到最久一輪 24 秒，留 5 倍。
@@ -84,7 +89,7 @@ fn steps_walked(rig: &Rig, others: &[JobId]) -> Vec<usize> {
         .iter()
         .map(|j| match rig.status(*j) {
             Status::Running { step, .. } => step,
-            Status::Done => ROUNDS + 5,
+            Status::Done => STEPS,
             other => panic!("別件 {j} 該還在走：{other:?}"),
         })
         .collect()
@@ -251,7 +256,7 @@ fn a_long_background_step_does_not_hold_up_the_round_and_survives_a_restart() {
     let waiting = c.h.open_job(job(WAIT, "等很久")).unwrap();
     let others: Vec<JobId> = (0..OTHERS)
         .map(|i| {
-            c.h.open_job(job(&steps(ROUNDS + 5), &format!("別件 {i}")))
+            c.h.open_job(job(&steps(STEPS), &format!("別件 {i}")))
                 .unwrap()
         })
         .collect();
@@ -259,7 +264,8 @@ fn a_long_background_step_does_not_hold_up_the_round_and_survives_a_restart() {
 
     // 正式是每秒巡一輪：至少量 15 輪，量每輪多久；每一輪別件合計至少往下走一格，巡到每件都至少走過一格為止。
     // 不要求幾輪內走幾格：巡查每輪處理有時間上限（`with_claim_budget`），機器忙時一輪只做 1 筆、其餘挪到下一輪，
-    // 照編號輪流做，所以別件全部走過一格最多要 `OTHERS` 輪；再多 `ROUNDS` 輪還沒走到就是巡查被拖住了。
+    // 照編號輪流做，所以別件全部走過一格最多要 `OTHERS` 輪（第 1 輪可能被背景那格占掉，再多 1 輪）；
+    // 再多 `ROUNDS` 輪還沒走到就是巡查被拖住了。輪流做也讓各件走的格數差不多，差超過 `SPREAD` 就是有一件被漏掉。
     let mut longest = Duration::ZERO;
     let mut over = 0;
     let limit = limit();
@@ -289,6 +295,12 @@ fn a_long_background_step_does_not_hold_up_the_round_and_survives_a_restart() {
     }
     println!(
         "巡 {round} 輪、{OTHERS} 件別的工作一直往下走（各件走了 {walked:?} 格），最久的一輪 {longest:?}，{over} 輪超過 {TARGET:?}（上限 {limit:?}）"
+    );
+    let (most, least) = (walked.iter().max().unwrap(), walked.iter().min().unwrap());
+    assert!(
+        most - least <= SPREAD,
+        "別件走的格數差了 {} 格（上限 {SPREAD}，各件走了 {walked:?} 格）：有一件被巡查漏掉了",
+        most - least
     );
     assert!(matches!(
         rig.status(waiting),
