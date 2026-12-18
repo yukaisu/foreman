@@ -43,6 +43,8 @@ cargo test --workspace --locked
 
 `cargo build` 成功時最後一行是 `Finished`；`cargo test` 每一組最後一行是 `test result: ok.`。
 
+測試用的暫存資料夾放在 `/dev/shm`（在記憶體裡，不在磁碟上），名字是 `foreman-<種類>-<程序編號>-<測試名>`：過了就刪；沒過留著，路徑印在失敗訊息的「留著給查：…」那行，一小時後下一次跑測試時自動清掉。放記憶體是因為測試裡的程式每寫一筆都要等磁碟確認，好幾支一起放磁碟時要排隊，機器忙時整套會被拖慢到紅。要放別處就設 `TMPDIR`（例如 `TMPDIR=/tmp cargo test …`）。
+
 GitHub 上的自動檢查改跑 `bash scripts/test-parallel.sh`：跑的測試一樣，但好幾個測試檔同時跑（上限寫在腳本開頭），整套快很多；成功時最後一行是「N 個測試檔：N 過、0 不過；…」。本機想快也可以用它（要先裝 `jq`，只在 Linux 上跑過）。
 
 PR 在「草稿」狀態時，GitHub 上的自動檢查會整關跳過（PR 頁顯示 `test — Skipped`），標成「Ready for review」才跑；合進 main 那次照跑。所以開 PR 請先開成草稿（`gh pr create --draft`），草稿期間改在本機跑上面那兩行，改好要送審再標成可以審（`gh pr ready <PR 編號>`，或在 PR 頁按〔Ready for review〕）。標完幾秒內頁面上只有「跳過」，新一輪還沒出現，別當成通過。給 AI 的完整步驟與等法在 `CLAUDE.md`。
@@ -1094,7 +1096,7 @@ PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_real 
 PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_long -- --ignored --nocapture
 ```
 
-約 2 小時 20 分、約 15 次最便宜模型的呼叫。AI 用前景的 `timeout 590 tail -f /dev/null` 等 14 次、每次記一行時間（Claude Code 會擋單獨一行的長 `sleep`）；最後應該看到 `一格連跑 2 小時 N 分：只有一次執行、沒有因為沒回報被收掉、沒有重派，結果是過` 與 `test result: ok. 1 passed`。這台機器還沒有驗過的版本時，它開場會先跑一輪 `claude-check`（同一份版本紀錄），沒過的話控制程式不起 AI、這支空等到 3 個半小時才失敗：開跑幾分鐘後看 `/tmp/foreman-worker-*-claude-real-long/run.out` 有沒有 `過了`，沒有就停掉、先照上面跑 `claude_real` 修好再跑。失敗訊息寫「沒驗成、重跑」是 AI 沒照題目做，不是控制程式的錯；中途撞額度會停下等你，等額度回來再跑。
+約 2 小時 20 分、約 15 次最便宜模型的呼叫。AI 用前景的 `timeout 590 tail -f /dev/null` 等 14 次、每次記一行時間（Claude Code 會擋單獨一行的長 `sleep`）；最後應該看到 `一格連跑 2 小時 N 分：只有一次執行、沒有因為沒回報被收掉、沒有重派，結果是過` 與 `test result: ok. 1 passed`。這台機器還沒有驗過的版本時，它開場會先跑一輪 `claude-check`（同一份版本紀錄），沒過的話控制程式不起 AI、這支空等到 3 個半小時才失敗：開跑幾分鐘後看 `/dev/shm/foreman-worker-*-claude-real-long/run.out` 有沒有 `過了`，沒有就停掉、先照上面跑 `claude_real` 修好再跑。失敗訊息寫「沒驗成、重跑」是 AI 沒照題目做，不是控制程式的錯；中途撞額度會停下等你，等額度回來再跑。
 
 ### 系統裡的工人
 

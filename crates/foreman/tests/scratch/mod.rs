@@ -1,12 +1,19 @@
-//! 測試暫存資料夾的唯一入口：在系統暫存區（有設 TMPDIR 就是 TMPDIR 指的地方）底下建
+//! 測試暫存資料夾的唯一入口：在暫存區（見 `base`：有設 TMPDIR 就是 TMPDIR 指的地方，沒設就是記憶體裡的 `/dev/shm`）底下建
 //! `<開頭>-<程序編號>-<名字>`，測試過了就刪，沒過留著給查。
+//!
+//! 為什麼沒設 TMPDIR 時放記憶體：控制程式與工人每寫一筆重要的都要等磁碟確認寫進去了（fsync）。好幾支測試
+//! 一起放在磁碟上時，大家的確認在同一顆磁碟排隊，本機整套同時跑兩份時一次確認最久等到 10 秒，
+//! 一輪巡查、起工人、收工人都跟著慢，「幾秒內要等到」的測試就紅（12-18 量的：兩份整套同時跑，
+//! 放磁碟紅 6 個檔、放記憶體 0 個）。放記憶體時確認幾乎不花時間，程式被砍的情況照樣測得到
+//! （程式被砍時已經交給作業系統的資料還在，跟放磁碟一樣）；測不到的是停電，本來也測不到。
+//! 要測「磁碟慢」的那幾支自己模擬（`fixtures/slow-disk`），不靠當下機器上別人寫不寫磁碟。
 //!
 //! 怎麼分過與沒過：建好的路徑記在「目前這支測試的執行緒」的清單上；panic 時（Rust 測試出錯就是 panic）
 //! 由這裡裝的 panic hook 在清單上記一筆「出過錯」，並印出每個路徑「留著給查：…」（落在那支測試的失敗段落）。
 //! 測試跑完、執行緒結束時清單收尾：沒出過錯就把資料夾全刪，出過就不動。
 //!
 //! 測試程式被整支砍掉時（指令逾時、Ctrl-C、kill）收尾不會跑，所以每支測試程式第一次建資料夾時，
-//! 另外掃一遍暫存區（這次的 TMPDIR、`/tmp`、`/dev/shm`），刪掉「建它的程式已經不在、資料夾本身一小時沒動」的殘留。
+//! 另外掃一遍暫存區（這次的 `base`、`/tmp`、`/dev/shm`），刪掉「建它的程式已經不在、資料夾本身一小時沒動」的殘留。
 //!
 //! 邊界：用回傳 `Err` 表示失敗的測試會被當成過（現在沒有這種測試）；`#[should_panic]` 的測試算出過錯、
 //! 資料夾留著，一小時後由殘留清理收。測試要在 `tests/` 底下用系統暫存區建資料夾，一律經 `make`，
@@ -88,7 +95,7 @@ pub fn make(prefix: &str, name: &str) -> PathBuf {
             thread.name()
         ),
     }
-    let dir = std::env::temp_dir().join(format!("{prefix}-{}-{name}", std::process::id()));
+    let dir = base().join(format!("{prefix}-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     MADE.with(|m| m.dirs.borrow_mut().push(dir.clone()));
@@ -113,14 +120,23 @@ fn install_hook() {
     }));
 }
 
-/// 殘留清理要掃的暫存區：這次的 TMPDIR、`/tmp`、`/dev/shm`；去掉結尾斜線後同一處只留一次，不存在的略過。
+/// `make` 建資料夾的地方：有設 TMPDIR（不是空字串）就照它；沒設時有 `/dev/shm` 就放那裡（記憶體，原因見檔頭）；
+/// 都沒有才用系統預設（`/tmp`）。
+pub fn base() -> PathBuf {
+    if std::env::var_os("TMPDIR").is_some_and(|v| !v.is_empty()) {
+        return std::env::temp_dir();
+    }
+    let shm = PathBuf::from("/dev/shm");
+    if shm.is_dir() {
+        return shm;
+    }
+    std::env::temp_dir()
+}
+
+/// 殘留清理要掃的暫存區：這次的 `base`、`/tmp`、`/dev/shm`；去掉結尾斜線後同一處只留一次，不存在的略過。
 pub fn roots() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
-    for p in [
-        std::env::temp_dir(),
-        PathBuf::from("/tmp"),
-        PathBuf::from("/dev/shm"),
-    ] {
+    for p in [base(), PathBuf::from("/tmp"), PathBuf::from("/dev/shm")] {
         let p: PathBuf = p.components().collect();
         if p.is_dir() && !out.contains(&p) {
             out.push(p);
