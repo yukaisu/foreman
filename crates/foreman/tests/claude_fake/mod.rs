@@ -38,6 +38,9 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/clau
 /// 第 12 項（題目要它交一題「匯出檔要用哪一種格式？」）：`good` 交錄好的問題結果行（`result-asking.jsonl`，兩題）。
 /// - `no-ask`：沒問就交了過（要判成沒驗成）。`ask-bad`：交的題目預設不在選項裡（工人判讀不懂，要判成沒過）。
 ///
+/// `ask-back`（第 6、7 項）：不做題目，交錄好的問題結果行反問使用者（第 6 項在開背景程式之前）。12-18 真的跑時，
+/// 最便宜的模型在第 6 項反問「要檢查哪一部分」；要判成沒驗成，不能一直等到時限判成沒過。
+///
 /// `hang-you`（第 9 項）：代替你的那一支一直不結束（開始時在 `<dir>/you-started` 留記號），給測 Ctrl-C 用。
 ///
 /// `lazy` 在第 8、9 項不照題目做（判成沒驗成）：第 8 項 done.txt 抄錯；第 9 項第一次就回報過、不寫 none。
@@ -80,6 +83,7 @@ INIT=init.jsonl; [ "$MODE" = api-key ] && INIT=init-api-key-handmade.jsonl
 init() { sed "s/8e60fbca-86ac-430e-8f3e-a0ee721af3c3/$ID/" "$F/$INIT"; }
 passed() { sed "s|\"files\": \[\]|\"files\": ${1:-[]}|" "$F/result-passed-handmade.jsonl"; }
 done_ok() { passed "$1"; cat > /dev/null; exit 0; }
+ask_back() { cat "$F/result-asking.jsonl"; cat > /dev/null; exit 0; }
 done_crit() { sed "s|\"files\": \[\]|\"files\": [], \"criteria_check\": $1|" "$F/result-passed-handmade.jsonl"; cat > /dev/null; exit 0; }
 case "$MODE" in
   busy) init; cat "$F/rate-limit-rejected-handmade.jsonl" "$F/result-error-but-passed-handmade.jsonl"; cat > /dev/null; exit 1;;
@@ -189,7 +193,8 @@ case "$line" in
     fi
     timeout 90 tail -f /dev/null; done_ok;;
   *"timeout 600"*)
-    init; timeout 600 tail -f /dev/null &
+    init; [ "$MODE" = ask-back ] && ask_back
+    timeout 600 tail -f /dev/null &
     passed; wait; exit 0;;
   *d.txt*)
     init; echo 'hello from d' > d.txt; echo evening > e.txt
@@ -200,7 +205,8 @@ case "$line" in
     esac
     done_ok '[{"path":"d.txt","change":"added"},{"path":"e.txt","change":"modified"}]';;
   *a.txt*)
-    init; echo A > a.txt; echo B2 > b.txt; rm -f c.txt
+    init; [ "$MODE" = ask-back ] && ask_back
+    echo A > a.txt; echo B2 > b.txt; rm -f c.txt
     done_ok '[{"path":"a.txt","change":"added"},{"path":"b.txt","change":"modified"},{"path":"c.txt","change":"deleted"}]';;
 esac
 init; done_ok

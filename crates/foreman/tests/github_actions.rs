@@ -711,6 +711,9 @@ fn every_closing_word_and_mention_is_wrapped() {
         ),
         ("a ` b\n> fixes #1 ` c", "a ` b\n> ``fixes #1`` ` c"),
         ("a ` b\r\n\r\nfixes #1 ` c", "a ` b\r\n\r\n``fixes #1`` ` c"),
+        // 舊式換行（單獨的 `\r`）也算換行；拿掉 `\r` 那兩處，這兩列會紅。
+        ("a ` b\r\rfixes #1 ` c", "a ` b\r\r``fixes #1`` ` c"),
+        ("a ` b\r@boss ` c", "a ` b\r``@boss`` ` c"),
     ] {
         assert_eq!(quote(src), want, "{src:?}");
     }

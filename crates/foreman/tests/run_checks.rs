@@ -332,6 +332,46 @@ fn a_registered_script_is_read_from_main_not_from_the_branch() {
     assert!(done.checks.unwrap().script_changed);
 }
 
+/// 登記的腳本用自己的位置找 repo（`cd "$(dirname "$0")/.."`）：工作分支沒改它時，在控制程式那份裡原地跑，找得到；
+/// AI 在工作分支改了它，照舊跑主分支那版的副本（放在執行資料夾，用位置找 repo 會找錯，回報寫不出來）。
+/// 12-18 真的跑時，練習專案的檢查腳本就是這樣寫的，副本放在執行資料夾裡跑，一直找不到 repo。
+/// 拿掉「一字不差就原地跑」那段，第一段會紅。
+#[test]
+fn an_unchanged_registered_script_runs_where_it_lives_in_the_repo() {
+    let site = site("in-place");
+    let user = &site.user;
+    let text = format!(
+        "#!/bin/sh\ncd \"$(dirname \"$0\")/..\" || exit 2\ntest -f marker.txt || exit 2\nprintf '%s\\n' '{}' > \"$FOREMAN_REPORT\"\n",
+        rep(1, &[], &[])
+    );
+    std::fs::create_dir_all(user.join("scripts")).unwrap();
+    write_exec(&user.join("scripts/check.sh"), &text);
+    std::fs::write(user.join("marker.txt"), "在 repo 最上層\n").unwrap();
+    sh_git(user, &["add", "scripts/check.sh", "marker.txt"]);
+    sh_git(user, &["commit", "-q", "-m", "加檢查腳本"]);
+    sh_git(user, &["push", "-q", "origin", "main"]);
+    site.opened(JOB);
+    let d = site.dir.join("plan");
+    std::fs::create_dir_all(&d).unwrap();
+    let r = Rig { site, d };
+    let with_checks = |o: &mut ProgramOrder| {
+        o.workspace.as_mut().unwrap().project.checks = Some("scripts/check.sh".to_string());
+    };
+    let mut o = r.order(10);
+    with_checks(&mut o);
+    let done = r.go(&o);
+    assert!(
+        matches!(done.outcome, ProgramOutcome::Passed { .. }),
+        "沒改過的登記腳本要在 repo 裡原地跑：{done:?}"
+    );
+    // AI 改了腳本：跑主分支那版的副本，用位置找 repo 找錯，回報寫不出來。
+    r.change(11, "scripts/check.sh", &format!("{text}# 改過\n"));
+    let mut o = r.order(12);
+    with_checks(&mut o);
+    let done = r.go(&o);
+    assert!(failed(&done).ends_with(SCRIPT_CHANGED), "{done:?}");
+}
+
 /// 另一支程序開著 `path` 的寫入端（`exec 3>>`），印出 ready 才回來；丟掉 `stdin` 它就結束、放掉寫入端。
 /// 用來穩定造出「腳本還有人開著在寫」：實際上會這樣的只有同一支程式別條執行緒剛複製出、還沒換程式的子程序。
 struct Holder {

@@ -104,8 +104,8 @@ pub fn quote(text: &str) -> String {
             i += k;
             continue;
         }
-        if c == '\n' {
-            // 只認同一行裡成對的（`closes_later` 已經不讓它跨行開，這裡保險）。
+        if c == '\n' || c == '\r' {
+            // 只認同一行裡成對的（`closes_later` 已經不讓它跨行開，這裡保險）；舊式換行（單獨的 `\r`）也算換行。
             open = None;
         }
         if open.is_none()
@@ -158,7 +158,7 @@ fn closes_later(chars: &[char], from: usize, k: usize) -> bool {
                 return true;
             }
             j += n;
-        } else if chars[j] == '\n' {
+        } else if chars[j] == '\n' || chars[j] == '\r' {
             return false;
         } else {
             j += 1;
