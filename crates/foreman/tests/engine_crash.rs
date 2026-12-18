@@ -395,9 +395,12 @@ fn question_scenario(
     Ok(())
 }
 
+/// （怎麼砍, 砍在哪個交界, 是不是按〔選項〕的那種）。
+type QuestionCase = (&'static str, Option<(Point, usize)>, bool);
+
 #[test]
 fn question_crash() {
-    let cases: [(&str, Option<(Point, usize)>, bool); 5] = [
+    let cases: [QuestionCase; 5] = [
         ("問完整支砍掉，重開後到期", None, false),
         ("到期、照預設答之前砍", Some((Point::BeforeDue, 1)), false),
         (
