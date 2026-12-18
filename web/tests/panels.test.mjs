@@ -128,6 +128,10 @@ function checkRevision(r, where) {
     for (const x of REV_ITEM) assert.ok(typeOk(x.type, it[x.name]), `${where}.items[${it.job}].${x.name} 型別該是「${x.type}」`);
     assert.ok(VERDICTS.includes(it.verdict), `${where} verdict ${it.verdict}`);
     assert.equal(it.verdict === 'unsure', it.choices.length > 0, `${where} #${it.job}：拿不準才有做法可選`);
+    for (const c of it.choices) {
+      keysAre(c, ['key', 'text', 'verdict'], `${where} #${it.job}.choices`);
+      assert.ok(isStr(c.key) && isStr(c.text) && VERDICTS.includes(c.verdict) && c.verdict !== 'unsure', `${where} #${it.job} 做法 ${c.key} 的 verdict ${c.verdict}`);
+    }
     for (const [code, b] of Object.entries(it.buttons)) assert.ok(['B61', 'B67'].includes(code) && typeof b.can === 'boolean', `${where} #${it.job} 的按鈕 ${code}`);
   }
   for (const [code, b] of Object.entries(r.buttons)) assert.ok(code === 'B62' && typeof b.can === 'boolean', `${where} 整份的按鈕 ${code}`);

@@ -830,35 +830,55 @@ fn rounds(text: &str) -> u64 {
     tail.split(' ').next().unwrap().parse().unwrap()
 }
 
-/// 沒有事會發生要等一段時間才看得出來：讓控制程式巡幾輪（每 0.1 秒一輪）再停，總結行要巡過至少 5 輪才算數，
-/// 不然「沒派工」可能只是還沒輪到。有驗過、有給擋時第一輪就派工（`verified_copy_is_used…` 那支）。
-fn idle_then_stop(run: &mut Running) -> String {
-    std::thread::sleep(Duration::from_millis(1500));
-    run.signal("TERM");
-    assert_eq!(
-        run.wait(Duration::from_secs(10)).code(),
-        Some(0),
-        "{}",
-        run.text()
-    );
-    let text = run.text();
-    assert!(rounds(&text) >= 5, "巡太少輪，看不出有沒有派工：\n{text}");
-    text
+/// 空巡要巡過幾輪才算「不派工」：有驗過、有給擋時第一輪就派工（`verified_copy_is_used…` 那支），5 輪是寬裕的。
+/// 重來時不像 tests/cli_run.rs 跟著空巡時間放大門檻：這三支只證明巡過幾輪、該派的早就派了，不守巡查間隔。
+const QUIET_ROUNDS: u64 = 5;
+
+/// 沒有事會發生要等一段時間才看得出來：開一個新場景，`start` 擺好、起控制程式、等到開場那句，空巡一段時間再停，
+/// 總結行要巡過至少 `QUIET_ROUNDS` 輪才算數，不然「沒派工」可能只是還沒輪到。回場景與停下後印的字。
+/// 巡不滿不算紅：機器忙時光寫一次資料檔就要 1～4 秒，1.5 秒可能只巡 1 輪。換一個新場景、空巡久一點重來
+/// （tests/cli_run.rs `demo_job_prints_only_busy_rounds_and_stops_after_the_round` 同一種做法）；三次都巡不滿才紅。
+fn quiet_run(name: &str, start: impl Fn(&Scene) -> Running) -> (Scene, String) {
+    let idles = [1500, 6000, 20000];
+    for (i, idle) in idles.into_iter().enumerate() {
+        let s = Scene::new(&format!("{name}-{i}"));
+        let mut run = start(&s);
+        std::thread::sleep(Duration::from_millis(idle));
+        run.signal("TERM");
+        assert_eq!(
+            run.wait(Duration::from_secs(10)).code(),
+            Some(0),
+            "{}",
+            run.text()
+        );
+        let text = run.text();
+        let n = rounds(&text);
+        if n >= QUIET_ROUNDS {
+            return (s, text);
+        }
+        assert!(
+            i + 1 < idles.len(),
+            "空巡 {idle} 毫秒只巡了 {n} 輪（要 {QUIET_ROUNDS} 輪），看不出有沒有派工：\n{text}"
+        );
+        println!("空巡 {idle} 毫秒只巡了 {n} 輪，換新場景空巡久一點重來");
+    }
+    unreachable!("最後一次巡不滿上面就紅了")
 }
 
 /// 沒給 --ai-path-prepend、有驗過的：開場印少了哪道保護與補法，控制程式照跑，但一支 AI 都不起（沒有派工單）。
 /// 拿掉 `watch.rs` 第 5.5 步這支會紅。
 #[test]
 fn missing_prepend_starts_no_ai() {
-    let s = Scene::new("no-prepend");
-    let fake = fake_claude(&s.bin, "good");
-    seed_passed(&s.paths, &fake, "2.1.346", 1);
-    let mut run = s.run_without_prepend();
-    run.wait_line(
-        "少了「新版套件滿 7 天才准裝」那道保護，AI 一支都不起。補法：啟動時加 --ai-path-prepend",
-        Duration::from_secs(10),
-    );
-    let text = idle_then_stop(&mut run);
+    let (s, text) = quiet_run("no-prepend", |s| {
+        let fake = fake_claude(&s.bin, "good");
+        seed_passed(&s.paths, &fake, "2.1.346", 1);
+        let mut run = s.run_without_prepend();
+        run.wait_line(
+            "少了「新版套件滿 7 天才准裝」那道保護，AI 一支都不起。補法：啟動時加 --ai-path-prepend",
+            Duration::from_secs(10),
+        );
+        run
+    });
     assert!(
         !run_dir(&runs_dir(&s.db), 1, 1).exists(),
         "沒給擋還派了工：\n{text}"
@@ -869,12 +889,13 @@ fn missing_prepend_starts_no_ai() {
 /// 照開、一支 AI 都不起；紀錄不動、沒有驗的工人。拿掉 `cmd_run.rs` 的 `pin` 那段，這支會變成前景驗、結束碼 78。
 #[test]
 fn missing_prepend_and_nothing_verified_skips_the_check() {
-    let s = Scene::new("no-prepend-unverified");
-    fake_claude_version(&s.bin, "good", "2.1.346");
-    let mut run = s.run_without_prepend();
-    run.wait_line("PATH 上的 2.1.346 先不驗", Duration::from_secs(10));
-    assert!(s.alive_checkers().is_empty());
-    let text = idle_then_stop(&mut run);
+    let (s, text) = quiet_run("no-prepend-unverified", |s| {
+        fake_claude_version(&s.bin, "good", "2.1.346");
+        let mut run = s.run_without_prepend();
+        run.wait_line("PATH 上的 2.1.346 先不驗", Duration::from_secs(10));
+        assert!(s.alive_checkers().is_empty());
+        run
+    });
     assert!(!text.contains("先驗 2.1.346"), "{text}");
     assert!(
         !run_dir(&runs_dir(&s.db), 1, 1).exists(),
@@ -890,17 +911,18 @@ fn missing_prepend_and_nothing_verified_skips_the_check() {
 /// 沒給 --ai-path-prepend、PATH 上是沒驗過的新版：不在背景驗（只印一次原因），紀錄裡不會多一筆沒過。
 #[test]
 fn missing_prepend_new_version_is_not_checked_in_background() {
-    let s = Scene::new("no-prepend-new");
-    let old = fake_claude_version(&s.bin, "good", "2.1.345");
-    seed_passed(&s.paths, &old, "2.1.345", 1);
-    s.put_on_path("good", "2.1.346");
-    let mut run = s.run_without_prepend();
-    run.wait_line(
-        "Claude Code 有新版 2.1.346，不在背景驗",
-        Duration::from_secs(10),
-    );
-    assert!(s.alive_checkers().is_empty());
-    let text = idle_then_stop(&mut run);
+    let (s, text) = quiet_run("no-prepend-new", |s| {
+        let old = fake_claude_version(&s.bin, "good", "2.1.345");
+        seed_passed(&s.paths, &old, "2.1.345", 1);
+        s.put_on_path("good", "2.1.346");
+        let mut run = s.run_without_prepend();
+        run.wait_line(
+            "Claude Code 有新版 2.1.346，不在背景驗",
+            Duration::from_secs(10),
+        );
+        assert!(s.alive_checkers().is_empty());
+        run
+    });
     assert_eq!(text.matches("不在背景驗").count(), 1, "{text}");
     let (record, _) = read_record(&s.paths).unwrap();
     assert!(record.failed.is_empty(), "{record:?}");

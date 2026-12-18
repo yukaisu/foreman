@@ -595,3 +595,185 @@ fn status_words(status: &Status, name: &dyn Fn(&usize) -> String) -> String {
         Status::Cancelled => "取消了".to_string(),
     }
 }
+
+/// 改版工作換完之後一件最後怎樣（給系統通知分組用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// 換到新版了。
+    Applied,
+    /// AI 判照舊做完。
+    Kept,
+    /// 你在核准前按〔判錯了，退回〕留在舊版。
+    KeptByYou,
+    /// AI 拿不準、沒選做法，照舊版走。
+    Unsure,
+    /// 判完之後動過（往前走、被手動換過、換不過去），這次沒換。
+    Moved,
+    /// 列出時 AI 正在做，沒判；`again` 是等它停下再判一輪。
+    Running { again: bool },
+}
+
+/// 系統通知裡的一件。名字都已經是給人看的（`Step::shown_name`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoticeItem {
+    pub job: i64,
+    pub title: String,
+    pub ended: Ended,
+    /// 舊版停在哪一格。
+    pub old_cell: Option<String>,
+    /// 換到新版後在哪一格（只有換過去的有）。
+    pub new_cell: Option<String>,
+    /// AI 的理由，或沒換的原因。
+    pub reason: Option<String>,
+}
+
+/// 讀不出來、這次跳過的一件：編號、標題、錯誤原文。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoticeSkip {
+    pub job: i64,
+    pub title: String,
+    pub raw: String,
+}
+
+/// 組通知要的全部：表名（代號與 `Table::short_title`）、換到第幾版、AI 寫的一句改了什麼、改版工作編號、每件、跳過的。
+#[derive(Debug, Clone, Copy)]
+pub struct NoticeOf<'a> {
+    pub table: &'a str,
+    pub short: &'a str,
+    pub to: i64,
+    pub summary: Option<&'a str>,
+    pub upgrade: i64,
+    pub items: &'a [NoticeItem],
+    pub skipped: &'a [NoticeSkip],
+}
+
+/// 一則系統通知：標題、一句重點、全文。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub title: String,
+    pub gist: String,
+    pub body: String,
+}
+
+/// 改版工作沒停下給你看、換完寫的那則通知（新首頁「看回報」）。
+///
+/// 標題寫幾件換過去、幾件照舊版、幾件讀不出來；全文逐件寫換到哪、為什麼，最後一行教怎麼換回：
+/// 指令寫 `foreman upgrade show <改版工作編號>`，不寫死每件的換回指令（每件一往前走修改次數就變，寫死的很快不能用）。
+pub fn notice(n: &NoticeOf) -> Notice {
+    let applied = n.items.iter().filter(|i| i.ended == Ended::Applied).count();
+    let others = n.items.len() - applied;
+    let mut parts = Vec::new();
+    if applied > 0 {
+        parts.push(format!("{applied} 件換過去"));
+    }
+    if others > 0 {
+        parts.push(format!("{others} 件照舊版"));
+    }
+    if !n.skipped.is_empty() {
+        parts.push(format!("{} 件讀不出來、跳過", n.skipped.len()));
+    }
+    let head = if applied > 0 {
+        "換好了"
+    } else {
+        "看過了，沒有換的"
+    };
+    let title = format!(
+        "步驟表「{}」第 {} 版{head}：{}",
+        n.short,
+        n.to,
+        parts.join("、")
+    );
+    let said = n
+        .summary
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("{}。", s.trim_end_matches('。')));
+    let tail = if applied > 0 {
+        "這次 AI 判完直接換、沒停下等你；判錯的可以換回。"
+    } else {
+        "這次沒停下等你，也沒有換過去的；詳情看全文。"
+    };
+    let gist = format!("{}{tail}", said.as_deref().unwrap_or(""));
+
+    let mut s = String::new();
+    let _ = writeln!(s, "步驟表「{}」（{}）換到第 {} 版", n.short, n.table, n.to);
+    if let Some(said) = &said {
+        let _ = writeln!(s, "改了什麼：{said}（AI 寫）");
+    }
+    let _ = writeln!(
+        s,
+        "這次 AI 判完直接換、沒停下給你看（前三次改版、或有 AI 拿不準的件才會先停下），換完寫這則通知。"
+    );
+    let reason = |i: &NoticeItem| {
+        i.reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .map_or(String::new(), |r| format!("{}。", r.trim_end_matches('。')))
+    };
+    let cell = |c: &Option<String>| c.as_deref().unwrap_or("（不在任何一格）").to_string();
+    // 照這個順序分組；每組一個標題。
+    let groups = [
+        "換到新版的",
+        "照舊版做完的",
+        "你在核准前留在舊版的",
+        "AI 拿不準、照舊版走的",
+        "判完之後動過、這次沒換的",
+        "列出時 AI 正在做、沒判的",
+    ];
+    let group_of = |e: &Ended| match e {
+        Ended::Applied => 0,
+        Ended::Kept => 1,
+        Ended::KeptByYou => 2,
+        Ended::Unsure => 3,
+        Ended::Moved => 4,
+        Ended::Running { .. } => 5,
+    };
+    for (g, name) in groups.iter().enumerate() {
+        let these: Vec<&NoticeItem> = n.items.iter().filter(|i| group_of(&i.ended) == g).collect();
+        if these.is_empty() {
+            continue;
+        }
+        let _ = writeln!(s, "\n{name} {} 件", these.len());
+        for i in these {
+            let line = match i.ended {
+                Ended::Applied => format!(
+                    "舊版「{}」→ 新版「{}」。{}",
+                    cell(&i.old_cell),
+                    cell(&i.new_cell),
+                    reason(i)
+                ),
+                Ended::Running { again: true } => format!(
+                    "停在「{}」。等它停下再判一輪。{}",
+                    cell(&i.old_cell),
+                    reason(i)
+                ),
+                _ => format!("停在「{}」。{}", cell(&i.old_cell), reason(i)),
+            };
+            let _ = writeln!(s, "- #{} {}：{}", i.job, i.title, line.trim_end());
+        }
+    }
+    if !n.skipped.is_empty() {
+        let _ = writeln!(s, "\n這次沒換、讀不出來的 {} 件", n.skipped.len());
+        for k in n.skipped {
+            let _ = writeln!(
+                s,
+                "- #{} {}：存的狀態讀不回來（原文：{}）。照舊不動，修好後下次改版再判。",
+                k.job, k.title, k.raw
+            );
+        }
+    }
+    if applied > 0 {
+        let _ = writeln!(
+            s,
+            "\n換錯了要換回舊版：在終端機打 foreman upgrade show {u}（{u} 是這次改版工作的編號），\
+             換過去、還沒做完也還沒合併的每件後面都印著換回那一行指令，照抄就好。",
+            u = n.upgrade
+        );
+    }
+    Notice {
+        title,
+        gist,
+        body: s.trim_end().to_string(),
+    }
+}

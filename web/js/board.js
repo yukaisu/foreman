@@ -74,6 +74,11 @@ function waitingItem(job) {
 function revisionItem(rev) {
   return { type: 'rev', rev, kind: 'revision', since: rev.since ?? null, id: rev.id };
 }
+// 沒有所屬工作、還沒看的系統通知：跟工作寫的回報同一類（看回報），照寫的時間排。
+function noticeItem(note) {
+  return { type: 'note', note, kind: 'report', since: note.at ?? null, id: note.id };
+}
+export const isOpenNotice = (r) => !!r && r.job === null && r.seen === false && Number.isFinite(r.id);
 export function sortWaiting(items) {
   return [...items].sort((a, b) => kindRank(a.kind) - kindRank(b.kind) || bySince(a, b));
 }
@@ -92,7 +97,12 @@ export function matches(job, query) {
 function revMatches(rev, query) {
   const q = text(query).trim().toLowerCase();
   if (!q) return true;
-  return [rev.summary, rev.table].map(text).some((s) => s.toLowerCase().includes(q));
+  return [rev.summary, rev.title, rev.table].map(text).some((s) => s.toLowerCase().includes(q));
+}
+function noticeMatches(note, query) {
+  const q = text(query).trim().toLowerCase();
+  if (!q) return true;
+  return [note.title, note.gist].map(text).some((s) => s.toLowerCase().includes(q));
 }
 
 // 往上找最上層、而且在總表上的那件（孫工作只縮一層，放最上層指揮線的攤開處）。
@@ -163,6 +173,8 @@ export function classify(snapshot, { query = '', flat = false, only = null } = {
   }
   const revs = Array.isArray(snapshot?.revisions) ? snapshot.revisions : [];
   if (!keep) for (const r of revs) if (r && revMatches(r, query)) out.waiting.push(revisionItem(r));
+  const notes = Array.isArray(snapshot?.reports) ? snapshot.reports.filter(isOpenNotice) : [];
+  if (!keep) for (const r of notes) if (noticeMatches(r, query)) out.waiting.push(noticeItem(r));
   out.waiting = sortWaiting(out.waiting);
   for (const g of GROUP_ORDER) out.groups[g].sort(byId);
   out.leftover.sort(byId);
@@ -223,6 +235,8 @@ export function byStream(classified, goals = []) {
   const out = [];
   const revs = classified.waiting.filter((w) => w.type === 'rev');
   if (revs.length) out.push({ key: 'revisions', label: '步驟表改版', items: revs.map((w) => ({ rev: w.rev, slot: 'you', w })) });
+  const notes = classified.waiting.filter((w) => w.type === 'note');
+  if (notes.length) out.push({ key: 'notices', label: '系統通知', items: notes.map((w) => ({ note: w.note, slot: 'you', w })) });
   const goalAt = new Map((Array.isArray(goals) ? goals : []).filter((g) => g && Number.isFinite(g.id)).map((g, i) => [g.id, i]));
   const rank = (list) => Math.min(Infinity, ...list.map((it) => goalAt.get(it.job.goal) ?? Infinity));
   const sorted = [...groups.entries()].map(([k, list]) => [k, list, rank(list)])

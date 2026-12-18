@@ -125,6 +125,7 @@ fn examples_use_every_field_of_the_format() {
     want("gate", table::FORMAT3_GATE_KEYS);
     want("ai", table::FORMAT4_AI_KEYS);
     want("program", table::FORMAT4_PROGRAM_KEYS);
+    want("step", table::FORMAT4_STEP_KEYS);
     want("pick", table::PICK_KEYS);
     assert!(
         expected.len() > 20,

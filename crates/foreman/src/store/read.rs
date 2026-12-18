@@ -8,8 +8,9 @@ use super::said::{LineRow, TextRow};
 use super::schema;
 use super::snap::Snap;
 use super::{
-    AiNow, EffectRow, HistoryRow, ItemRow, JobId, JobRow, Millis, ProcId, Project, Read, Readable,
-    RunRow, StoreError, TableRow, TableVersion, Unreadable, UpgradeRow, WebState, You,
+    AiNow, EffectRow, HistoryRow, ITEM_OUTCOMES, ItemRow, JobId, JobRow, Millis, ProcId, Project,
+    Read, Readable, ReportRow, RunRow, StoreError, TableRow, TableVersion, Unreadable, UpgradeRow,
+    VERDICTS, WebState, You,
 };
 use foreman_core::decide::{Job, Note, Status};
 use foreman_core::needs_you::{OpenQuestion, Waiting, needs_you, waiting_start};
@@ -19,7 +20,7 @@ use foreman_core::snapshot::{self, Frozen, Snapshot};
 use foreman_core::start::Waited;
 use foreman_core::table::Body;
 use rusqlite::types::Type;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Row};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -46,10 +47,17 @@ const JOB_COLUMNS: &str = "id, version, project, title, fingerprint, state, not_
      waiting_since, parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, \
      started, stream, dropped_reason, merged_into, parent_run, parent_index, purpose, about, risk_why";
 
-const UPGRADE_COLUMNS: &str = "job_id, table_name, to_version, preview, summary, at, again_of";
+const UPGRADE_COLUMNS: &str =
+    "job_id, table_name, to_version, preview, summary, at, again_of, skipped";
 
 fn upgrade_row(r: &Row) -> rusqlite::Result<UpgradeRow> {
+    let skipped = match r.get::<_, Option<String>>(7)? {
+        Some(text) => serde_json::from_str(&text)
+            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(7, Type::Text, Box::new(e)))?,
+        None => Vec::new(),
+    };
     Ok(UpgradeRow {
+        skipped,
         job: r.get(0)?,
         table: r.get(1)?,
         to: r.get(2)?,
@@ -57,6 +65,18 @@ fn upgrade_row(r: &Row) -> rusqlite::Result<UpgradeRow> {
         summary: r.get(4)?,
         at: r.get(5)?,
         again_of: r.get(6)?,
+    })
+}
+
+fn report_row(r: &Row) -> rusqlite::Result<ReportRow> {
+    Ok(ReportRow {
+        id: r.get(0)?,
+        job: r.get(1)?,
+        title: r.get(2)?,
+        gist: r.get(3)?,
+        body: r.get(4)?,
+        at: r.get(5)?,
+        seen_at: r.get(6)?,
     })
 }
 
@@ -68,6 +88,21 @@ pub(super) fn upgrades_seen(conn: &Connection, except: JobId) -> Result<i64, Sto
          WHERE u.job_id <> ?1 AND u.again_of IS NULL AND j.status = 'done' AND EXISTS \
          (SELECT 1 FROM upgrade_items i WHERE i.upgrade = u.job_id AND i.verdict IS NOT NULL)",
         [except],
+        |r| r.get(0),
+    )?)
+}
+
+/// 改版工作 `upgrade` 裡還有幾件拿不準、沒選做法的：結果還是列出、判拿不準、沒選、你沒留在舊版、那件還沒做完也沒取消。
+/// 網頁改版報告面板的〔照這樣換〕（B62）能不能按、按下去收不收都呼叫這一句，不各寫一份。
+pub fn undecided(conn: &Connection, upgrade: JobId) -> Result<i64, StoreError> {
+    Ok(conn.query_row(
+        &format!(
+            "SELECT count(*) FROM upgrade_items i JOIN jobs j ON j.id = i.target \
+             WHERE i.upgrade = ?1 AND i.outcome = ?2 AND i.verdict = ?3 AND i.picked IS NULL \
+             AND i.kept_by_you = 0 AND {}",
+            child_open("j.status")
+        ),
+        params![upgrade, ITEM_OUTCOMES[0], VERDICTS[3]],
         |r| r.get(0),
     )?)
 }
@@ -1029,6 +1064,35 @@ impl Reader {
         upgrades_seen(&self.conn, except)
     }
 
+    /// 改版工作 `upgrade` 裡拿不準、還沒選做法的件數（規則見 `undecided`）。
+    pub fn undecided(&self, upgrade: JobId) -> Result<i64, StoreError> {
+        undecided(&self.conn, upgrade)
+    }
+
+    /// 回報：最近 `since` 之後寫的，加上更早但還沒看的，照時間新的在前。
+    pub fn reports(&self, since: Millis) -> Result<Vec<ReportRow>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, job_id, title, gist, body, at, seen_at FROM reports \
+             WHERE at >= ?1 OR seen_at IS NULL ORDER BY at DESC, id DESC",
+        )?;
+        let rows = stmt
+            .query_map([since], report_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// 一則回報；沒有這則回 `None`。
+    pub fn report(&self, id: i64) -> Result<Option<ReportRow>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, job_id, title, gist, body, at, seen_at FROM reports WHERE id = ?1",
+                [id],
+                report_row,
+            )
+            .optional()?)
+    }
+
     /// 改版工作 `upgrade` 留下、還要再判一輪的舊工作（規則見 `again_targets`）。
     pub fn again_targets(&self, upgrade: JobId) -> Result<Vec<JobId>, StoreError> {
         again_targets(&self.conn, upgrade)
@@ -1055,7 +1119,8 @@ impl Reader {
     pub fn upgrade_items(&self, job: JobId) -> Result<Vec<ItemRow>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT target, from_version, from_fp, listed, cell, verdict, back_to, reason, choices, \
-             failed_at, problem, outcome, switch_id, picked, again FROM upgrade_items WHERE upgrade = ?1 \
+             failed_at, problem, outcome, switch_id, picked, again, kept_by_you FROM upgrade_items \
+             WHERE upgrade = ?1 \
              ORDER BY target",
         )?;
         let rows = stmt
@@ -1077,6 +1142,7 @@ impl Reader {
                         switch_id: r.get(12)?,
                         picked: r.get(13)?,
                         again: r.get::<_, i64>(14)? == 1,
+                        kept_by_you: r.get::<_, i64>(15)? == 1,
                     },
                     r.get::<_, String>(9)?,
                 ))

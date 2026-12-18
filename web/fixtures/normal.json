@@ -1057,6 +1057,24 @@
       "reply": {"format": 4, "ok": true, "job": null}
     },
     {
+      "button": "B61",
+      "job": null,
+      "sent": {"format": 4, "button": "B61", "action": "upgrade_keep_old", "job": null, "version": null, "check": {"revision": 3, "version": 14}, "input": {"job": 418}},
+      "reply": {"format": 4, "ok": true, "job": null}
+    },
+    {
+      "button": "B67",
+      "job": null,
+      "sent": {"format": 4, "button": "B67", "action": "upgrade_pick", "job": null, "version": null, "check": {"revision": 3, "version": 14}, "input": {"job": 422, "choice": "again"}},
+      "reply": {"format": 4, "ok": true, "job": null}
+    },
+    {
+      "button": "B62",
+      "job": null,
+      "sent": {"format": 4, "button": "B62", "action": "upgrade_apply", "job": null, "version": null, "check": {"revision": 3, "version": 14}, "input": null},
+      "reply": {"format": 4, "ok": true, "job": null}
+    },
+    {
       "button": "B49",
       "job": null,
       "sent": {"format": 4, "button": "B49", "action": "digest_react", "job": null, "version": null, "check": null, "input": {"item": 901, "reaction": "now"}},

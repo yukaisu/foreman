@@ -1126,6 +1126,7 @@ fn upgrade_pick_and_undo_go_through_the_inbox() {
                 running: false,
                 problem: None,
             }],
+            skipped: Vec::new(),
             preview: true,
             summary: None,
             judge: 1,
