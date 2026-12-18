@@ -426,7 +426,7 @@ impl Handle {
     }
 
     /// 記帳：借出、續期、標成不在、記帳號。回 `true` 是改到那一列；`false` 是這次執行已經結束或沒有這一列
-    /// （呼叫的一方靠它判斷「已經結束，不要起工人」，所以不當成錯）。不加版本號；「在不在」翻面才發通知。
+    /// （呼叫的一方靠它判斷「已經結束，不要起工人」，所以不當成錯）。不加版本號；「在不在」翻面、重試那欄變了才發通知。
     pub fn ledger(&self, act: LedgerAct) -> Result<bool, StoreError> {
         self.ask(|reply| Request::Ledger(Box::new(act), reply))
     }
@@ -1395,24 +1395,25 @@ fn add_key(conn: &Connection, now: Millis, sha: &str) -> Result<bool, StoreError
     Ok(added == 1)
 }
 
-/// 一筆記帳寫完：改到那一列沒有、「在不在」翻面的話要通知什麼。
+/// 一筆記帳寫完：改到那一列沒有、「在不在」翻面或重試那欄變了的話要通知什麼。
 struct Booked {
     hit: bool,
     flipped: Option<Changed>,
 }
 
-/// 寫一筆記帳，並看「在不在」有沒有翻面：前後各讀一次比。寫入只有這一條連線，中間沒有別人。
+/// 寫一筆記帳，並看「在不在」有沒有翻面、重試那欄有沒有變：前後各讀一次比。寫入只有這一條連線，中間沒有別人。
 fn ledger(conn: &Connection, now: Millis, act: &LedgerAct) -> Result<Booked, StoreError> {
     let run = apply::sql_int(act.run)?;
     // 兩欄一起比：同一毫秒裡借出又標成不在時，時間那欄看起來沒變。
-    type Seen = (Option<i64>, Option<Millis>);
+    // 「在不在」與重試那欄一起比：重試的情況變了也要叫網頁重拿（版本號不變）。
+    type Seen = (Option<i64>, Option<Millis>, Option<String>);
     let flip = || -> Result<Option<(Seen, i64)>, StoreError> {
         Ok(conn
             .query_row(
-                "SELECT r.present, r.present_changed_at, j.version FROM runs r JOIN jobs j ON j.id = r.job_id \
+                "SELECT r.present, r.present_changed_at, r.retry, j.version FROM runs r JOIN jobs j ON j.id = r.job_id \
                  WHERE r.job_id = ?1 AND r.run = ?2",
                 params![act.job, run],
-                |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)),
+                |r| Ok(((r.get(0)?, r.get(1)?, r.get(2)?), r.get(3)?)),
             )
             .optional()?)
     };
@@ -1457,9 +1458,11 @@ fn book(conn: &Connection, now: Millis, act: &LedgerAct) -> Result<bool, StoreEr
                 params![worker, lease_until, now, job, run, pid, started],
             )?
         }
+        // `retry` 直接蓋：背景程式那邊檔不在（接回了、停下了）就清成空的。
         Ledger::Renew {
             lease_until,
             last_output_at,
+            retry,
         } => conn.execute(
             "UPDATE runs SET \
              present_changed_at = CASE WHEN present IS 1 AND lease_until < ?3 \
@@ -1467,9 +1470,9 @@ fn book(conn: &Connection, now: Millis, act: &LedgerAct) -> Result<bool, StoreEr
              lease_until = max(coalesce(lease_until, ?1), ?1), \
              last_output_at = CASE WHEN ?2 IS NULL THEN last_output_at \
                ELSE max(coalesce(last_output_at, ?2), ?2) END, \
-             beat_at = ?3 \
+             beat_at = ?3, retry = ?6 \
              WHERE job_id = ?4 AND run = ?5 AND ended_at IS NULL",
-            params![lease_until, last_output_at, now, job, run],
+            params![lease_until, last_output_at, now, job, run, retry],
         )?,
         Ledger::Gone => conn.execute(
             "UPDATE runs SET \

@@ -2044,6 +2044,7 @@ impl<V: Services> Watcher<V> {
                 write: Ledger::Renew {
                     lease_until: r.lease_until,
                     last_output_at: r.last_output_at,
+                    retry: r.retry.clone(),
                 },
             })
             .collect();
@@ -2074,6 +2075,7 @@ impl<V: Services> Watcher<V> {
             write: Ledger::Renew {
                 lease_until: p.lease_until,
                 last_output_at: p.last_output_at,
+                retry: p.retry.clone(),
             },
         };
         match self.handle.ledger(act) {
@@ -2161,12 +2163,25 @@ impl<V: Services> Watcher<V> {
             let seq = fresh
                 .map(|b| b.seq)
                 .or_else(|| renewals.get(&key).and_then(|p| p.seq));
+            // 背景程式重試時寫的「卡在哪」：跟回報同一步讀（回報 10 秒一次，放在這裡才不會每秒白讀；AI 的執行沒有這個檔）。
+            // 讀壞了當成沒有、記一行錯，不擋續期。拿掉這段 tests/watch_tick.rs「重試的情況」那列會紅。
+            let retry = match program_message::read_retry(&dir) {
+                Ok(r) => r,
+                Err(e) => {
+                    self.error(format!(
+                        "工作 {} 執行 {}：重試的情況讀不懂，先當成沒有：{e}",
+                        r.job, r.run
+                    ));
+                    None
+                }
+            };
             renewals.insert(
                 key,
                 Renewal {
                     lease_until: until,
                     last_output_at: beat.as_ref().and_then(|b| b.last_output_at),
                     seq,
+                    retry,
                 },
             );
             lease = Some(lease.map_or(until, |l| l.max(until)));
@@ -2746,12 +2761,14 @@ struct Asked {
     ok: bool,
 }
 
-/// 一筆還沒寫進資料檔的續期：延到幾點、最後有輸出的時間、新回報的第幾次（補課續期沒有新回報是 `None`）。
-#[derive(Debug, Clone, Copy)]
+/// 一筆還沒寫進資料檔的續期：延到幾點、最後有輸出的時間、新回報的第幾次（補課續期沒有新回報是 `None`）、
+/// 背景程式重試時寫的「卡在哪」原文（`retry.json`，不在是 `None`）。
+#[derive(Debug, Clone)]
 struct Renewal {
     lease_until: Millis,
     last_output_at: Option<Millis>,
     seq: Option<u64>,
+    retry: Option<String>,
 }
 
 /// 一筆借出去、還沒結束的執行，這一輪要看的那幾欄。

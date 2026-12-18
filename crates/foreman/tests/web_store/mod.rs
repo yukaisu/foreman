@@ -872,6 +872,7 @@ impl World {
             Ledger::Renew {
                 lease_until: NOW + 60_000,
                 last_output_at: Some(ago(70)),
+                retry: None,
             },
         );
         self.at(40);
@@ -910,6 +911,7 @@ impl World {
             Ledger::Renew {
                 lease_until: NOW + 60_000,
                 last_output_at: Some(ago(30)),
+                retry: None,
             },
         );
         let run = self.run(id);
@@ -938,6 +940,7 @@ impl World {
             Ledger::Renew {
                 lease_until: NOW + 60_000,
                 last_output_at: Some(ago(2)),
+                retry: None,
             },
         );
         self.exec(

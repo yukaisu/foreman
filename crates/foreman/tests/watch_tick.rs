@@ -22,8 +22,8 @@ use foreman::engine::{self, Dispatch, Engine};
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
-    Actor, By, JobId, Ledger, LedgerAct, Millis, NewJob, ProcId, Project, Read, RunRow, TidyState,
-    TidyWrite,
+    Actor, By, Changed, JobId, Ledger, LedgerAct, Millis, NewJob, ProcId, Project, Read, RunRow,
+    TidyState, TidyWrite,
 };
 use foreman::worker::collect::base_dir;
 use foreman::worker::gate as watch_gate;
@@ -2704,4 +2704,75 @@ fn row_72_tidy_worker_is_left_alone_only_while_its_tidy_is_running() {
         stops.contains(&finished_unit),
         "收完的收尾工人沒被請收：{stops:?}"
     );
+}
+
+/// 背景程式重試時寫的「卡在哪」（執行資料夾的 `retry.json`）：讀到新回報那輪一起寫進那次執行的 `runs.retry`、
+/// 發一則「這件變了」（版本號不變）、網頁資料的 `ai.retry` 有值；檔拿掉後下一份回報那輪清成空的、再發一則。
+/// 拿掉巡查讀 `retry.json` 那段或 `ledger` 比對重試那欄，這列會紅。
+#[test]
+fn row_73_retry_note_is_stored_with_the_beat_and_notifies() {
+    let mut r = rig("r73");
+    let job = r.open(AI1);
+    r.tick();
+    let before = r.version(job);
+    let note = program_message::RetryNote::new(
+        "push-branch",
+        3,
+        at(1),
+        at(70),
+        at(1_800),
+        "git push 失敗（結束碼 128）：連不上",
+    );
+    program_message::write_retry(&r.dir(job, 1), &note).unwrap();
+    let changes = r.h.subscribe().unwrap();
+    r.beat(job, 1, 1, None);
+    r.tick();
+    assert_eq!(
+        r.run_row(job, 1).retry.as_deref(),
+        Some(note.to_text().as_str()),
+        "重試的情況沒記上"
+    );
+    let told: Vec<Changed> = changes.try_iter().collect();
+    assert!(
+        told.contains(&Changed::Job {
+            job,
+            version: before.0
+        }),
+        "重試的情況變了沒通知：{told:?}"
+    );
+    assert_eq!(r.version(job), before, "記帳欄不加版本號");
+    let reader = Reader::open(&r.db).unwrap();
+    let home = foreman::web::data::home(&reader, r.t).unwrap();
+    let one = home["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|j| j["id"] == job)
+        .unwrap()
+        .clone();
+    assert_eq!(one["ai"]["retry"]["attempt"], 3, "{one}");
+    assert_eq!(one["ai"]["retry"]["raw"], note.raw.as_str());
+    assert_eq!(one["ai"]["retry"]["after_you"], serde_json::Value::Null);
+
+    // 同一份檔、新回報：不再通知。
+    r.beat(job, 1, 2, None);
+    r.tick();
+    assert!(changes.try_recv().is_err(), "沒變也通知了");
+
+    // 拿掉檔：下一份回報那輪清成空的，再通知一次。
+    program_message::clear_retry(&r.dir(job, 1)).unwrap();
+    r.beat(job, 1, 3, None);
+    r.tick();
+    assert_eq!(r.run_row(job, 1).retry, None);
+    let told: Vec<Changed> = changes.try_iter().collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    let home = foreman::web::data::home(&Reader::open(&r.db).unwrap(), r.t).unwrap();
+    let one = home["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|j| j["id"] == job)
+        .unwrap()
+        .clone();
+    assert_eq!(one["ai"]["retry"], serde_json::Value::Null, "{one}");
 }

@@ -7,6 +7,7 @@
 //! 每個劇本自己一個暫存資料夾（工人名字的開頭從它算，不撞名）；結束時（失敗也一樣）把自己開頭底下的單位全部強制砍掉。
 //! 要能用 `systemctl --user`：本機登入就有；GitHub 上由 CI 的「打開使用者層 systemd」那步打開。
 //! 把重開後的核對改成一律對不上（不接回），劇本一會紅；拿掉核對（一律對得上），劇本二會紅。
+//! 劇本一另看重開時重試中的「卡在哪」（`retry.json`）：接回那輪讀進來、網頁資料看得到，那次執行結束後不再出現。
 //! 劇本三借這裡的現場，看控制程式起的工人每一格都取回了 AI 的改動（取回本身的各種情況在 tests/worker_collect.rs）。
 //!
 //! 保護不到：隨機砍很多次（tests/run_and_worker_kill.rs）；控制程式停著時工人剛好做完（劇本一留 6 秒給慢的機器，正常重開不到 1 秒）；
@@ -19,6 +20,7 @@ mod worker_common;
 
 use engine_common::AI1;
 use foreman::cmd_run::runs_dir;
+use foreman::engine::program::message::{RetryNote, write_retry};
 use foreman::store::read::Reader;
 use foreman::store::writer::{Writer, lock_path};
 use foreman::store::{JobId, ProcId, Read, RunRow};
@@ -237,6 +239,17 @@ impl Stage {
             .any(|u| u == unit)
     }
 
+    /// 網頁資料裡這件的 `ai.retry`。
+    fn ai_retry(&self, job: JobId) -> serde_json::Value {
+        let home = foreman::web::data::home(&Reader::open(&self.db).unwrap(), 0).unwrap();
+        home["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|j| j["id"] == job)
+            .map_or(serde_json::Value::Null, |j| j["ai"]["retry"].clone())
+    }
+
     fn wait_done(&self, job: JobId) {
         wait_until(Duration::from_secs(30), "工作做完", || {
             self.status(job) == Status::Done
@@ -275,6 +288,9 @@ fn scene_1_restart_halfway_adopts_the_worker_and_does_not_redo() {
     );
     let _ = first.kill();
     assert!(stage.listed(&unit), "控制程式被砍，工人跟著不見了");
+    // 控制程式停著時，那次執行資料夾裡有一份重試中的「卡在哪」（正式是 GitHub 那幾格寫的；讀的那段不分哪種工人）。
+    let note = RetryNote::new("merge", 4, 1, 2, 3, "gh: HTTP 502");
+    write_retry(&run_dir(&runs_dir(&stage.db), job, 1), &note).unwrap();
     stage.wait_lock_released();
     let second = stage.run(2);
     wait_out(&stage, 2, "接回工人 1 個");
@@ -283,7 +299,19 @@ fn scene_1_restart_halfway_adopts_the_worker_and_does_not_redo() {
         Some(recorded),
         "重開後工人的主程序換了一支"
     );
+    // 重開後接回那一輪就讀進來，網頁資料看得到；那次執行結束後不再出現（只看還沒結束的那次）。
+    wait_until_or(
+        Duration::from_secs(10),
+        "重開後網頁資料有重試的情況",
+        || stage.ai_retry(job)["attempt"] == 4,
+        || stage.scene(job, 1),
+    );
     stage.wait_done(job);
+    assert_eq!(
+        stage.ai_retry(job),
+        serde_json::Value::Null,
+        "結束後還留著舊的"
+    );
     let _ = second.stop();
     let out = stage.output(2);
     println!("重開後 foreman run 印的：\n{out}");

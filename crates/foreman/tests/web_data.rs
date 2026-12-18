@@ -988,3 +988,75 @@ fn gate_tells_the_page_only_when_blocked_changes() {
     gate.publish(BTreeMap::new());
     assert_eq!(rx.try_iter().count(), 2);
 }
+
+/// 背景程式重試中的那一格（`runs.retry`）寫成 `ai.retry`：合併那格照你是按〔合併〕還是勾〔檢查過了就自己合〕給
+/// `after_you`（先在舊的一版按〔合併〕、之後勾了現在這一版的，算勾的），推分支那格是 null；存的原文讀不懂只空這格、頁頂寫一則。
+#[test]
+fn retry_note_shows_with_who_asked_for_it() {
+    use foreman::engine::program::message::RetryNote;
+    let w = World::full("web-data-retry");
+    let id = w.ids["going_pr"];
+    let set = |action: &str| {
+        let n = RetryNote::new(
+            action,
+            8,
+            ago(6),
+            ago(-1),
+            ago(-39),
+            "gh: HTTP 502: Server Error",
+        );
+        w.exec(
+            "UPDATE runs SET retry = ?1 WHERE job_id = ?2 AND ended_at IS NULL",
+            rusqlite::params![n.to_text(), id],
+        );
+    };
+    let retry = || job(&home(&w), id)["ai"]["retry"].clone();
+    assert_eq!(retry(), Value::Null, "沒在重試");
+
+    set("merge");
+    let r = retry();
+    assert_eq!(
+        (&r["action"], &r["attempt"], &r["raw"]),
+        (
+            &json!("merge"),
+            &json!(8),
+            &json!("gh: HTTP 502: Server Error")
+        )
+    );
+    assert_eq!(
+        (&r["since"], &r["next_at"], &r["give_up_at"]),
+        (&json!(ago(6)), &json!(ago(-1)), &json!(ago(-39)))
+    );
+    assert_eq!(r["after_you"], Value::Null, "沒按也沒勾：{r}");
+    w.exec(
+        "UPDATE prs SET approved_head = 'old999', approved_at = 1 WHERE job_id = ?1",
+        [id],
+    );
+    assert_eq!(retry()["after_you"], "pr_merge");
+    // 勾的是舊的一版：不算勾的，照按過算。
+    w.put("grants", json!({"job_id": id, "what": "merge", "given": 1, "head": "old999", "actor": "web", "at": ago(3)}));
+    assert_eq!(retry()["after_you"], "pr_merge");
+    w.exec("UPDATE grants SET head = 'a1b2c3' WHERE job_id = ?1", [id]);
+    assert_eq!(retry()["after_you"], "pr_merge_agree");
+
+    set("push-branch");
+    assert_eq!(retry()["after_you"], Value::Null, "不是合併那格不算你按的");
+
+    // 讀不懂：只空這格，頁頂寫一則。
+    w.exec(
+        "UPDATE runs SET retry = '{\"format\":1}' WHERE job_id = ?1 AND ended_at IS NULL",
+        [id],
+    );
+    let h = home(&w);
+    assert_eq!(job(&h, id)["ai"]["retry"], Value::Null);
+    let key = format!("工作 {id} 的「卡在哪」");
+    assert!(
+        h["health"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["raw"].as_str().unwrap().contains(&key)),
+        "{}",
+        h["health"]
+    );
+}

@@ -975,6 +975,8 @@ pub enum Ledger {
     Renew {
         lease_until: Millis,
         last_output_at: Option<Millis>,
+        /// 背景程式重試時的「卡在哪」原文（`RetryNote`，執行資料夾的 `retry.json`）；檔不在是 `None`，照樣蓋掉（清成空的）。
+        retry: Option<String>,
     },
     /// 確認工人不在了。
     Gone,
@@ -1254,6 +1256,8 @@ pub struct RunRow {
     pub present_changed_at: Option<Millis>,
     /// 借給的工人的主程序；兩欄都記了才是 `Some`。
     pub proc: Option<ProcId>,
+    /// 背景程式重試時的「卡在哪」原文（`RetryNote`）；沒在重試是 `None`。
+    pub retry: Option<String>,
 }
 
 /// AI 現在在不在做這件工作。`running` 是 `None` 表示不知道。

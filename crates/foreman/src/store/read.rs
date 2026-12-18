@@ -41,7 +41,7 @@ pub struct Reader {
 
 pub(super) const RUN_COLUMNS: &str = "job_id, run, step, entry, started_at, ended_at, result, reason, \
      returned, account, reported_by, worker, lease_until, beat_at, last_output_at, present, \
-     present_changed_at, worker_pid, worker_started";
+     present_changed_at, worker_pid, worker_started, retry";
 
 const JOB_COLUMNS: &str = "id, version, project, title, fingerprint, state, not_before, \
      waiting_since, parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, \
@@ -1516,6 +1516,7 @@ pub(super) fn run_row(r: &Row) -> rusqlite::Result<RunRow> {
         present: present.map(|p| p == 1),
         present_changed_at: r.get(16)?,
         proc: proc_of(r)?,
+        retry: r.get(19)?,
     })
 }
 

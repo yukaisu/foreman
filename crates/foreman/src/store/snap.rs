@@ -34,6 +34,8 @@ pub struct PrRow {
     pub state: String,
     /// PR 現在那一版（〔合併〕比的就是它）。
     pub head: String,
+    /// 你按〔合併〕時看到的那一版（`prs.approved_head`；按過就不清）。
+    pub approved_head: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,6 +165,8 @@ pub struct Side {
     /// 還沒結束的那次執行，與它現在在做什麼。
     pub open_run: Option<RunRow>,
     pub doing: Option<String>,
+    /// 還沒結束的那次執行裡，背景程式重試時寫的「卡在哪」原文（`runs.retry`）；沒在重試是 `None`。
+    pub retry: Option<String>,
     /// 這件所有執行裡最晚的 AI 輸出時間；最後一次執行的編號。
     pub last_output_at: Option<Millis>,
     pub last_run: Option<i64>,
@@ -388,7 +392,7 @@ impl<'a> Snap<'a> {
         put(
             &format!(
                 "SELECT j.id, j.risk_why, s.at, o.dir, p.number, p.url, p.state, \
-                 z.pressed_at, z.until, z.on_news, p.head FROM jobs j \
+                 z.pressed_at, z.until, z.on_news, p.head, p.approved_head FROM jobs j \
                  LEFT JOIN seen s ON s.job_id = j.id LEFT JOIN outputs o ON o.job_id = j.id \
                  LEFT JOIN prs p ON p.job_id = j.id LEFT JOIN snoozes z ON z.job_id = j.id \
                  WHERE j.id {THESE}"
@@ -403,6 +407,7 @@ impl<'a> Snap<'a> {
                         url: r.get(5)?,
                         state: r.get(6)?,
                         head: r.get(10)?,
+                        approved_head: r.get(11)?,
                     });
                 }
                 if let Some(pressed_at) = r.get(7)? {
@@ -468,13 +473,15 @@ impl<'a> Snap<'a> {
         put(
             &format!(
                 "SELECT job_id, max(last_output_at), max(run), \
-                 max(CASE WHEN ended_at IS NULL THEN doing END) \
+                 max(CASE WHEN ended_at IS NULL THEN doing END), \
+                 max(CASE WHEN ended_at IS NULL THEN retry END) \
                  FROM runs WHERE job_id {THESE} GROUP BY job_id"
             ),
             &|s, r| {
                 s.last_output_at = r.get(1)?;
                 s.last_run = r.get(2)?;
                 s.doing = r.get(3)?;
+                s.retry = r.get(4)?;
                 Ok(())
             },
         )?;

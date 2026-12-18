@@ -1,6 +1,7 @@
 //! 一件工作附帶的、存成 JSON 的那些欄位轉成有型別的值。型別不對的只空那一格，並記一則提醒。
 //! 整包與面板都從這裡拿，所以面板才看得到的那幾格壞了，頁頂一樣有提醒。
 
+use crate::engine::program::message::RetryNote;
 use crate::store::said::LineRow;
 use crate::store::snap::{QuestionRow, Side};
 use crate::store::{JobId, Millis};
@@ -61,6 +62,8 @@ pub struct Extra {
     pub choices: BTreeMap<i64, Vec<Choice>>,
     pub judged: Option<Judged>,
     pub tests: Option<Tests>,
+    /// 還沒結束那次執行的「卡在哪」（`runs.retry`）；沒在重試、或讀壞了是 `None`。
+    pub retry: Option<RetryNote>,
 }
 
 /// 畫面要的每一句，與提醒裡怎麼叫它：頁頂是給人看的，不寫資料檔裡的英文名。
@@ -144,6 +147,15 @@ impl Extra {
                     {
                         note("檢查結果", raw, &why, c.at);
                     }
+                }
+            }
+        }
+        if let Some(raw) = &side.retry {
+            match RetryNote::parse(raw) {
+                Ok(n) => x.retry = Some(n),
+                Err(why) => {
+                    let at = side.open_run.as_ref().map_or(0, |o| o.started_at);
+                    note("卡在哪", raw, &why, at);
                 }
             }
         }

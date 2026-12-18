@@ -55,7 +55,7 @@
 | `jobs` | 陣列 | 每件工作一筆，見下一節；不分去處，全部都在 |
 | `web_version` | 字串 | 後端在送的網頁檔版本碼。跟這個頁面打開時拿到的第一包不同＝網頁檔換過，系統橫條提示重新整理 |
 | `upgrade_raw` | 字串或 null | 程式改過、換新版沒換成的原因原文；好幾則同時開著時用「；」接成一段；沒有是 null。由換新版前的試跑（`foreman selfcheck`）交給開著的控制程式寫：沒過開、過了收 |
-| `health` | 陣列 | 系統層的提醒，每筆 `{raw, since}`：`raw` 原文、`since` 從什麼時候開始；沒有就是空陣列。後端從四種事產生：`claude_check` Claude Code 升版檢查沒過（控制程式看版本的那一塊寫，換到驗過的版本就收）、`upgrade` 換新版沒換成、`account` 帳號停了、`held_refused` 等 10 秒的那個選擇最後送不出去；種類只有後端用，畫面只拿原文。其中換新版沒換成只放進 `upgrade_raw`，不放進這一欄，頁頂才不會同一件事寫兩行。另有兩種不存、每次組資料時現算。一種是最近 7 天（台北日期，含今天）網頁按鈕至少按了 20 次、回「畫面過期」的超過 5%，寫「最近 7 天網頁按鈕按了 N 次，M 次（P%）回畫面過期，超過 5%，要回頭看版本號的比法」（過期太多代表版本號比得太嚴，要不要改比法由人決定）。另一種是一件工作附帶的資料讀不出來，`raw` 寫哪一件的哪一格；那一格可以空的給 null、不可以空的照「還拿不出來時給什麼」，那件其他欄位與按鈕照常 |
+| `health` | 陣列 | 系統層的提醒，每筆 `{raw, since}`：`raw` 原文、`since` 從什麼時候開始；沒有就是空陣列。後端從四種事產生：`claude_check` Claude Code 升版檢查沒過（控制程式看版本的那一塊寫，換到驗過的版本就收）、`upgrade` 換新版沒換成、`account` 帳號停了、`held_refused` 等 10 秒的那個選擇最後送不出去；種類只有後端用，畫面只拿原文。其中換新版沒換成只放進 `upgrade_raw`，不放進這一欄，頁頂才不會同一件事寫兩行。另有三種不存、每次組資料時現算。一種是最近 7 天（台北日期，含今天）網頁按鈕至少按了 20 次、回「畫面過期」的超過 5%，寫「最近 7 天網頁按鈕按了 N 次，M 次（P%）回畫面過期，超過 5%，要回頭看版本號的比法」（過期太多代表版本號比得太嚴，要不要改比法由人決定）。另一種是一件工作附帶的資料讀不出來，`raw` 寫哪一件的哪一格；那一格可以空的給 null、不可以空的照「還拿不出來時給什麼」，那件其他欄位與按鈕照常。還有一種是放棄的工作收尾（關 PR、刪分支與資料夾）連不上、正在每隔一段時間重試，一件一則，寫「放棄的工作 #N「標題」收尾還沒收完（從 HH:MM 起試了 N 次，下次 HH:MM）：」接收尾程式寫的原句；正在重試那一下括號改寫「從 HH:MM 起試了 N 次，正在試第 N+1 次」；`since` 是第一次連不上的時間，收好就沒有這則 |
 | `accounts` | 陣列 | 叫 AI 用的帳號，每個一筆 `{account, stopped, usage, read_at}`，見下面「`accounts` 帳號」；沒有就是空陣列 |
 | `week` | 物件或 null | 這週，見「週與目標」；還沒有這週的資料是 null |
 | `standup` | 物件或 null | 今天這份早會稿，見「早會稿」；今天還沒寫好是 null |
@@ -122,7 +122,7 @@
 | `state` | 本週的哪一組，見下面「三個分類欄」；不在本週是 null | 代號 | 可 | 看原因，見「版本號」 | 一部分有，見對照表 |
 | `you` | 等你的事，見下面「`you`」；沒在等你是 null | 物件 | 可 | 會 | `kind`、`blocks_ai`、`other` 一部分有，見對照表；`since`、`unreadable` 的 `detail` 有；`asks` 與 `choose` 的選項有欄位可讀，AI 開始交時就出現 |
 | `waits_for` | 在等什麼：`{jobs: [{id, title}], until}`，`jobs` 只列還沒結束的（做完、取消都算結束），`until` 是還沒到的排定時間或 null；`jobs` 都結束了、而且沒有還沒到的排定時間，就整個是 null（不給空的 `jobs` 加已經過了的時間）。等的那件被取消時這件不在「在等」組，會停下等你（`you.other` 是 `after_cancelled`，見對照表），這裡照樣只列還沒結束的 | 物件 | 可 | 會 | 有 |
-| `ai` | 背景 AI：`{running, last_output_at, run_started_at, doing, blocked}`，`blocked` 是 `{why, until, raw}` 或 null，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at`、`run_started_at`、`doing`、`blocked` 有（`blocked` 的 `claude_unverified` 還沒有程式給） |
+| `ai` | 背景 AI：`{running, last_output_at, run_started_at, doing, blocked, retry}`，`blocked` 是 `{why, until, raw}` 或 null，`retry` 是 `{action, after_you, attempt, since, next_at, give_up_at, raw}` 或 null，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at`、`run_started_at`、`doing`、`blocked`、`retry` 有（`blocked` 的 `claude_unverified` 還沒有程式給） |
 | `snooze` | 晚點提醒：`{until, on_news}`；沒按過、時間到了、或選「有新動靜再說」之後這件變過（`changed_at` 晚於按下那一刻），都是 null | 物件 | 可 | 不會 | 有 |
 | `progress` | 進度格：`{track, at}`，見下面「`progress`」 | 物件 | 可 | 會 | 有（格式 2 的步驟表有格子標了進度段才有；其他是 null） |
 | `pr` | PR：`{number, state, url}`，`url` 是 PR 的網址（`https://github.com/` 開頭），`state` 是 `checking` 等檢查或等審、`mergeable` 可以合、`merged` 已合併、`draft` 草稿、`closed` 已關 | 物件 | 可 | 會 | 有欄位可讀，開 PR 那件開始寫時就出現 |
@@ -146,7 +146,7 @@
 |---|---|
 | `changed_at` | 資料檔裡這件現在的更新時間 |
 | `grants` | 四個都給 null |
-| `ai` | `{running: null, last_output_at: null, run_started_at: null, doing: null, blocked: null}` |
+| `ai` | `{running: null, last_output_at: null, run_started_at: null, doing: null, blocked: null, retry: null}` |
 | `buttons` | `{}`（一顆都不畫） |
 | `merged_in`、`held` | `[]` |
 
@@ -233,9 +233,11 @@
 
 ### `ai`
 
-`{running, last_output_at, run_started_at, doing, blocked}`：`running` 是 true＝做事的 AI 程式還在、false＝不在（停著等你、還沒開始、做完，或該在卻不在＝`ai_gone`）、null＝不知道（後端還沒查到，或這件讀不出來）。在跑的是程式格子時 `running` 是 true（控制程式自己在做，不看 AI）；AI 格子看工人：借出去、期限還沒到是 true，期限過了或確認不在是 false，還沒派出去是 null；`last_output_at` 是背景 AI 最後一次有輸出的時間（這件所有執行裡最晚的那次，重新開始後新一輪還沒輸出時是上一輪的）；`run_started_at` 是這一輪什麼時候開始（還沒結束那次執行的開始時間，沒有在跑的執行是 null）；畫面拿這兩個取比較晚的那個算「40 分鐘沒動」，剛按〔開始寫程式〕或〔重新開始〕時寫「0 分鐘沒動」，不會拿上一輪的時間寫成「8 小時沒動」；`doing` 是一句現在在做什麼（AI 寫），null 時畫面寫「剛開始，AI 還沒回報在做什麼」（AI 沒在跑的那列寫「上次在做：」接標題）。
+`{running, last_output_at, run_started_at, doing, blocked, retry}`：`running` 是 true＝做事的 AI 程式還在、false＝不在（停著等你、還沒開始、做完，或該在卻不在＝`ai_gone`）、null＝不知道（後端還沒查到，或這件讀不出來）。在跑的是程式格子時 `running` 是 true（控制程式自己在做，不看 AI）；AI 格子看工人：借出去、期限還沒到是 true，期限過了或確認不在是 false，還沒派出去是 null；`last_output_at` 是背景 AI 最後一次有輸出的時間（這件所有執行裡最晚的那次，重新開始後新一輪還沒輸出時是上一輪的）；`run_started_at` 是這一輪什麼時候開始（還沒結束那次執行的開始時間，沒有在跑的執行是 null）；畫面拿這兩個取比較晚的那個算「40 分鐘沒動」，剛按〔開始寫程式〕或〔重新開始〕時寫「0 分鐘沒動」，不會拿上一輪的時間寫成「8 小時沒動」；`doing` 是一句現在在做什麼（AI 寫），null 時畫面寫「剛開始，AI 還沒回報在做什麼」（AI 沒在跑的那列寫「上次在做：」接標題）。
 
 `blocked` 是為什麼現在沒去叫 AI：`{why, until, raw}`，沒被擋住是 null。`why` 是 `quota` 額度用完、帳號停著，`quota_unknown` 有帳號停著、但讀不到現在登入的是哪個帳號（寧可晚跑），`no_age_gate` 控制程式啟動時沒設「新版套件滿 7 天才准裝」那道保護（`--ai-path-prepend`），`claude_unverified` 這個版本還沒驗過或沒驗過關；`until` 是最快幾點會再試（時間或 null，null＝不知道），`raw` 是原文。這時工作照樣是在做、`running` 是 null 或 false，畫面不要當成 AI 不見了（見對照表）。
+
+`retry` 是控制程式自己做的那一格（推分支、開 PR、等自動檢查、合併）連續回錯、正在重試時卡在哪：`{action, after_you, attempt, since, next_at, give_up_at, raw}`，沒在重試是 null；只錯一次就接回的不給，連續失敗第 2 次起才有。`action` 是哪個動作：`push_branch` 推分支，`open_pr` 開 PR，`wait_ci` 等自動檢查，`merge` 合併（後端存的動作名是 `push-branch` 這種，給畫面時把 `-` 換成 `_`）。`after_you` 是這個動作是不是你按過才做的：`pr_merge` 你按過〔合併〕，`pr_merge_agree` 你勾過〔檢查過了就自己合〕；不是你直接按的（推分支、開 PR、等自動檢查）是 null。`attempt` 是這一串連續失敗到第幾次（從 2 起，GitHub 回「還在跑」就從頭數），`since` 是這一串第一次失敗的時間，`next_at` 是下一次重試的時間，`give_up_at` 是再不行就停下、移到等你的時間，`raw` 是最後一次的錯，原文。重試成功或停下後變回 null，停下的原因寫在那張「沒做完」的卡上。有 `retry` 時 `running` 是 true、`blocked` 是 null。
 
 ### `snooze`
 
@@ -280,7 +282,7 @@
            "asks": "計畫寫好了：庫存從門市系統每小時抓一次，要核准嗎？",
            "other": null, "more": [], "detail": null },
   "waits_for": null,
-  "ai": { "running": false, "last_output_at": 1796770700000, "run_started_at": null, "doing": null, "blocked": null },
+  "ai": { "running": false, "last_output_at": 1796770700000, "run_started_at": null, "doing": null, "blocked": null, "retry": null },
   "snooze": null, "progress": { "track": "work", "at": 1 }, "pr": null,
   "grants": { "plan": false, "merge": false, "children_plan": null, "children_merge": null }, "held": [],
   "intended": null, "delivered": null, "dropped_reason": null, "seen_at": null,
@@ -440,12 +442,13 @@
 
 **會讓它加一的**：工作的狀態變了（foreman 往下走一格、停下等你、做完）、去處變了、授權變了、AI 問了一題或一題被答掉、完成條件改了（B71，或 AI 重交一版）、標題或主線改了、回顧選的去處（`review_pick`）改了。回顧選的去處算在內，是因為〔收工〕（B45）靠每件的版本號發現別的分頁改過選擇。
 
-**不讓它加一的七個欄位**：
+**不讓它加一的八個欄位**：
 
 | 欄位 | 為什麼 |
 |---|---|
 | `ai.last_output_at` | AI 每輸出一次就變，跟著加一的話畫面永遠過期 |
 | `ai.doing` | 同上，每做完一輪就重寫 |
+| `ai.retry` | 控制程式自己那格每重試一次就變，跟著加一的話重試期間按什麼都過期 |
 | `ai.running` | AI 不在了不該讓〔重新開始〕被擋成畫面過期 |
 | `snooze` | 使用者自己的提醒，不影響工作 |
 | `seen_at` | 使用者看過哪些，不影響工作；整包的 `last_seen_all_at` 也一樣 |
@@ -454,7 +457,7 @@
 
 `ai.run_started_at` 不在這張表：它只在新一輪開始時變，那時工作的狀態也跟著變，版本號本來就會加一。`ai.blocked` 也不在：它是每次產資料時從帳號與檢查結果現算的，不另外存，版本號不跟著變。
 
-後端要把這七樣存在版本號管不到的地方，改它們不走加版本號的那條寫入。`state` 每次產資料時現算：AI 不在了 `state` 變成 `ai_gone`，但版本號不變。
+後端要把這八樣存在版本號管不到的地方，改它們不走加版本號的那條寫入。`state` 每次產資料時現算：AI 不在了 `state` 變成 `ai_gone`，但版本號不變。
 
 代價：在跑的工作每走一格版本號就加一，剛好那一刻按的人會看到「畫面過期」，重新整理再按。
 
