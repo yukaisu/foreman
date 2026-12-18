@@ -14,7 +14,10 @@
 //!    找得到、這一版驗過時開場第二行印版本與驗過的那一份（PATH 裡放一支假的 `claude`，直接記成驗過，示範表沒有 AI 格子，不會真的叫它）。
 //!    開場要先驗、驗不過、正在用的那份被刪掉這幾種在 tests/cli_run_claude.rs。
 //!
-//! 保護不到：真的強制砍（`run_kill.rs`）；巡一輪裡做了什麼（`engine_*` 那幾支）。
+//! 8. 系統起的工人與程式格子帶的 PATH（`unit_env`）：叫真的 AI 時跟 AI 同一份，假 AI 時是自己的。
+//!
+//! 保護不到：真的強制砍（`run_kill.rs`）；巡一輪裡做了什麼（`engine_*` 那幾支）；PATH 真的經過系統帶進程式格子
+//! （要真的跑檢查腳本，在練習專案走一遍時驗）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod claude_fake;
@@ -22,7 +25,7 @@ mod engine_common;
 mod store_common;
 
 use engine_common::PROG2;
-use foreman::cmd_run::{SLOW, Seen, Total, line, patrol, slow_line};
+use foreman::cmd_run::{SLOW, Seen, Total, line, patrol, slow_line, unit_env};
 use foreman::engine::outside::AppendLog;
 use foreman::engine::{Engine, NoHand, Report};
 use foreman::exit;
@@ -1035,4 +1038,27 @@ fn summary_names_what_the_slowest_round_spent() {
         ),
         "{s}"
     );
+}
+
+/// 系統起的程式格子拿不到終端機的 PATH，跑檢查腳本找不到家目錄底下的 node：要帶 PATH。
+/// 拿掉 `unit_env` 帶 PATH 的那段，這支會紅。
+#[test]
+fn units_get_the_same_path_as_the_ai_or_our_own() {
+    let mut ai = std::collections::BTreeMap::new();
+    let own = Some(std::ffi::OsString::from("/own/bin:/usr/bin"));
+    assert_eq!(
+        unit_env(&ai, own.clone()),
+        vec![("PATH".into(), "/own/bin:/usr/bin".into())],
+        "假 AI：用自己的"
+    );
+    ai.insert(
+        "PATH".to_string(),
+        "/guard/bin:/own/bin:/usr/bin".to_string(),
+    );
+    assert_eq!(
+        unit_env(&ai, own),
+        vec![("PATH".into(), "/guard/bin:/own/bin:/usr/bin".into())],
+        "真的 AI：跟 AI 同一份（擋裝套件的資料夾排最前面）"
+    );
+    assert!(unit_env(&std::collections::BTreeMap::new(), None).is_empty());
 }
