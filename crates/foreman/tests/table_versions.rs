@@ -422,6 +422,12 @@ impl Store for Racing {
     fn held(&self, w: foreman::store::HeldWrite) -> Result<foreman::store::HeldDone, StoreError> {
         self.inner.held(w)
     }
+    fn question(
+        &self,
+        w: foreman::store::QuestionWrite,
+    ) -> Result<foreman::store::QuestionDone, StoreError> {
+        self.inner.question(w)
+    }
 }
 
 /// 起一份巡查跑到大工作做完，回（子工作的指紋, 巡查記下的錯）。資料夾裡的 `leaf.toml` 是 `folder`；

@@ -386,6 +386,7 @@ struct Stats {
     whys: [u64; 6],
     halts: u64,
     lost: u64,
+    asked: u64,
 }
 
 /// 一串事件：先亂送，再只送該來的事直到停下。每次收下都驗不變量；失敗時印種子與整串事件。
@@ -427,11 +428,23 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
             Ok(d) => d,
         };
         stats.accepted += 1;
+        // 問了題：狀態、編號都不動、不發要做的事，只記一筆歷史（等你答完才由資料檔那層送「答完」換編號）。
+        if matches!(ev, Event::Asked { .. }) {
+            if d.job != *job || !d.effects.is_empty() || d.notes.len() != 1 {
+                bail(format!(
+                    "問了題卻動了工作或發了事：{:?} {:?}",
+                    d.effects, d.notes
+                ));
+            }
+            stats.asked += 1;
+            return;
+        }
         let (old, new) = (&job.status, &d.job.status);
         let allowed = ALLOWED.iter().find(|(k, _)| *k == kind(old)).unwrap().1;
-        // 只為「工人不見了」「撞額度」開的例外：重派是在跑 → 在跑。別的事把在跑變成在跑照樣紅。
+        // 只為「工人不見了」「撞額度」「題答完」開的例外：重派是在跑 → 在跑。別的事把在跑變成在跑照樣紅。
         let lost = matches!(ev, Event::Lost { .. } | Event::QuotaHit { .. });
-        let rerun = lost && kind(old) == "在跑" && kind(new) == "在跑";
+        let answered = matches!(ev, Event::Answered { .. });
+        let rerun = (lost || answered) && kind(old) == "在跑" && kind(new) == "在跑";
         if !allowed.contains(&kind(new)) && !rerun {
             bail(format!(
                 "{} → {} 不在允許的轉移裡（{ev:?}）",
@@ -530,6 +543,7 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
                     | Note::Dropped { .. }
                     | Note::Retitled { .. }
                     | Note::StreamChanged { .. }
+                    | Note::QuestionAnswered { .. }
             )
         }) {
             bail(format!("decide 發了資料檔那層才記的歷史 {n:?}"));
@@ -577,6 +591,21 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
             && rng.chance(12)
         {
             send(Event::QuotaHit { run }, &mut job, &mut sent, &mut cancel_ok);
+            continue;
+        }
+        // 在跑時偶爾 AI 問了題，接著答完（中間可能插進別的事，舊編號的答完照樣要被拒）。
+        if let Status::Running { run, .. } = job.status
+            && rng.chance(12)
+        {
+            send(
+                Event::Asked { run, count: 1 },
+                &mut job,
+                &mut sent,
+                &mut cancel_ok,
+            );
+            if rng.chance(2) {
+                send(Event::Answered { run }, &mut job, &mut sent, &mut cancel_ok);
+            }
             continue;
         }
         let pick = rng.below(100);
@@ -651,6 +680,7 @@ fn ten_thousand_shuffled_series_keep_the_rules_and_stop() {
     assert!(stats.refused > 0 && stats.accepted > 0, "收下或拒絕是 0");
     assert!(stats.halts > 0, "一次都沒停下過");
     assert!(stats.lost > 0, "一次都沒送過工人不見");
+    assert!(stats.asked > 0, "一次都沒收下過問了題");
     assert!(
         stats.ends.iter().all(|n| *n > 0),
         "三種結局有一種沒出現：{:?}",

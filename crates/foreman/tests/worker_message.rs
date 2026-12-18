@@ -61,6 +61,8 @@ fn an_order() -> Order {
         avoid: Vec::new(),
         staging: None,
         quota_pause: false,
+        answers: Vec::new(),
+        may_ask: false,
     }
 }
 

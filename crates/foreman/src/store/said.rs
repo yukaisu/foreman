@@ -53,6 +53,58 @@ pub struct Gave {
     /// 巡查已經把這一版的圖放進產出資料夾的 `mockups/<n>/`（先放檔再記帳）：記的時候 `n` 要等於現有最大版號加 1，
     /// 不等就整筆拒絕，不記一版找不到圖的。沒設產出資料夾（圖沒放）是空的，版號照舊在資料檔裡算。
     pub mockup_n: Option<i64>,
+    /// AI 停下來問你的題，照問的順序：那次執行收尾成 `asked` 時一題寫成 `questions` 一列（`apply.rs` 的 `write_said`）。
+    pub questions: Vec<SaidQuestion>,
+}
+
+/// AI 要問你的一題（工人結果檔與寫進資料檔 `questions` 用同一個長相；型別放這裡，`store` 不反過來依賴 `worker`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaidQuestion {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    pub options: Vec<SaidOption>,
+    /// 你不回時照哪個選項（它的 `key`）。
+    pub default: String,
+    pub due_hours: u32,
+    /// 做了之後退得掉：到期照 `default` 走；退不掉的一直等你。
+    pub undoable: bool,
+}
+
+/// 一題的一個選項。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaidOption {
+    pub key: String,
+    pub text: String,
+    /// 選了會怎樣。
+    pub outcome: String,
+    pub recommended: bool,
+}
+
+impl SaidQuestion {
+    /// 答得了的題目：有問題、至少兩個選項、選項的字與後果都有寫、代號不空也不重複、預設是其中一個、期限至少一小時。
+    pub fn answerable(&self) -> bool {
+        let keys: Vec<&str> = self.options.iter().map(|o| o.key.trim()).collect();
+        let once = |k: &&str| !k.is_empty() && keys.iter().filter(|other| *other == k).count() == 1;
+        !self.text.trim().is_empty()
+            && keys.len() >= 2
+            && keys.iter().all(once)
+            && (self.options.iter())
+                .all(|o| !o.text.trim().is_empty() && !o.outcome.trim().is_empty())
+            && self.options.iter().any(|o| o.key == self.default)
+            && self.due_hours >= 1
+    }
+}
+
+/// AI 問過、已經答了的一題（給答完那次執行的派工單）。`picked` 是選的那個選項的字，`how` 是 `chosen`／`default`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answered {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    pub key: String,
+    pub picked: String,
+    pub how: String,
 }
 
 /// 一張示意圖：檔名（不帶資料夾）、內容的 SHA-256、長寬。資料檔 `mockups.images` 與工人的結果檔用同一個長相。

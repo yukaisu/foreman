@@ -13,7 +13,8 @@
 //!   同一個 `slot` 10 秒內再按，舊的收成 replaced、重算 10 秒。
 //! - 到時怎麼送照 `slot` 種類分：〔併進〕比版本號（送出時帶按下時看到的版本號）——10 秒內本來不該有別的改動，
 //!   有就代表別的分頁或 AI 動過，不照舊的意思做，標 refused、頁頂提醒，使用者看到再自己按。
-//!   〔選項〕照格式不比版本號（連答兩題時第一題送出就會讓版本號加一），接題目的那條線加它自己的 `fire`。
+//!   〔選項〕照格式不比版本號（連答兩題時第一題送出就會讓版本號加一），只比「還沒答、題目原文沒變」
+//!   （`store/apply.rs` 的 `answer`，跟巡查到期照預設答同一支）。
 //! - 送不出去不重試：重送一樣會被拒。資料庫出錯那筆還開著，下一輪再送。
 //! - 時間一律由叫的一方傳（網頁後端的時鐘、巡查的 `now`），測試用假時鐘、不真的等 10 秒。
 
@@ -21,7 +22,8 @@ use crate::engine::{Report, Store};
 use crate::store::read::Reader;
 use crate::store::snap::HeldRow;
 use crate::store::{
-    Actor, Grasp, HELD_ALERT_KEEP, HeldDone, HeldWrite, JobId, Millis, Move, MoveAct, StoreError,
+    Actor, Answer, AnswerHow, By, FireAct, Grasp, HELD_ALERT_KEEP, HeldDone, HeldWrite, JobId,
+    Millis, Move, MoveAct, StoreError,
 };
 use serde_json::{Value, json};
 
@@ -31,6 +33,11 @@ pub const WAIT_MS: Millis = 10_000;
 /// 〔併進〕在等的那件事：一件工作最多一筆。
 pub fn merge_slot(job: JobId) -> String {
     format!("merge:{job}")
+}
+
+/// 〔選項〕在等的那件事：一題最多一筆。
+pub fn question_slot(question: i64) -> String {
+    format!("question:{question}")
 }
 
 /// 整包一件工作的 `held`：`[{id, button, action, question, input, until}]`，照編號排。
@@ -58,9 +65,13 @@ pub fn listed(rows: &[HeldRow]) -> Value {
 }
 
 /// 到時要送的動作與摘要那句開頭（「〔併進〕」）；讀不懂、不認得的 `slot` 回 `None`。
-fn fire_act(row: &HeldRow) -> Option<(MoveAct, &'static str)> {
+fn fire_act(row: &HeldRow) -> Option<(FireAct, &'static str)> {
     let press: Value = serde_json::from_str(&row.press).ok()?;
     let job = row.job?;
+    if let Some(q) = row.slot.strip_prefix("question:") {
+        // 〔選項〕：不比版本號，寫入那邊只比「還沒答、原文沒變」。
+        return answer_act(job, q.parse().ok()?, &press);
+    }
     if row.slot != merge_slot(job) {
         return None;
     }
@@ -76,7 +87,19 @@ fn fire_act(row: &HeldRow) -> Option<(MoveAct, &'static str)> {
         },
         grasp: Some(grasp),
     };
-    Some((act, "〔併進〕"))
+    Some((FireAct::Move(act), "〔併進〕"))
+}
+
+/// 〔選項〕按下時存的：`input.key` 選哪個、`check.text` 按的時候看到的題目原文。
+fn answer_act(job: JobId, question: i64, press: &Value) -> Option<(FireAct, &'static str)> {
+    let act = Answer {
+        job,
+        question,
+        key: press["input"]["key"].as_str()?.to_string(),
+        how: AnswerHow::Chosen(By::Web),
+        text: Some(press["check"]["text"].as_str()?.to_string()),
+    };
+    Some((FireAct::Answer(act), "〔選項〕"))
 }
 
 /// 巡查每輪結尾叫：到時的每一筆送出，再收掉開太久的送不出去提醒。只有寫入那支停了（`Closed`）回 `Err`，
@@ -102,7 +125,7 @@ pub fn fire_due<S: Store>(
             ));
             continue;
         };
-        let job = act.job;
+        let job = act.job();
         let w = HeldWrite::Fire {
             held: row.id,
             act,

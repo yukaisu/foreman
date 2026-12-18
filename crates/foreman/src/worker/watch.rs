@@ -1143,6 +1143,11 @@ impl<V: Services> Watcher<V> {
             avoid: avoid_words(table, &s.id, &frozen.files, &r.row.own_words()),
             staging,
             quota_pause: self.config.quota_pause,
+            // 這一格這次進格問過、答了的題（答完接著做的那次執行才有）。
+            answers: (self.reader.answered_in(job, step, entry))
+                .map_err(|e| NoOrder::Later(e.to_string()))?,
+            // 每個 AI 格子都准問（交回指揮線的第 2 題照甲先做：不在步驟表逐格寫）。
+            may_ask: true,
         })
     }
 
@@ -2788,6 +2793,8 @@ pub fn event_of(run: u64, finish: Finish, order: Option<&Order>) -> (Event, Opti
         return (Event::Broken { run, reason }, None);
     }
     let said = order.map(|o| Said::Gave(said_of(&finish, o)));
+    // 問了幾題：資料檔那層拿它對一起交的題目（沒派工單就沒題目，那邊不收）。
+    let asked = finish.form.as_ref().map_or(0, |f| f.questions.len());
     let gives = order.is_some_and(|o| o.gives_criteria);
     let checks = order.is_some_and(|o| o.checks_criteria && o.criteria.is_some());
     let judged = match (checks, finish.criteria_version, finish.criteria_check) {
@@ -2817,6 +2824,10 @@ pub fn event_of(run: u64, finish: Finish, order: Option<&Order>) -> (Event, Opti
         Outcome::Failed { reason } => Event::Failed { run, reason },
         Outcome::Broken { reason } => Event::Broken { run, reason },
         Outcome::QuotaHit => Event::QuotaHit { run },
+        Outcome::Asking => Event::Asked {
+            run,
+            count: u32::try_from(asked).unwrap_or(u32::MAX),
+        },
     };
     (event, said)
 }
@@ -2889,6 +2900,14 @@ fn said_of(finish: &Finish, order: &Order) -> Gave {
         if !form.deleted_tests.is_empty() {
             let deleted = serde_json::json!(form.deleted_tests);
             out.lines.push(("deleted_tests".to_string(), deleted));
+        }
+        // 停下來問你：題目照問的順序，「在問什麼」那句不管這一格有沒有要交都留（卡片上要寫它在問什麼）。
+        if finish.outcome == Outcome::Asking {
+            out.questions = form.questions.clone();
+            let asks = form.summary.lines().into_iter().find(|(n, _)| n == "asks");
+            if let Some(asks) = asks.filter(|_| !order.lines.iter().any(|l| l == "asks")) {
+                out.lines.push(asks);
+            }
         }
     }
     let did = finish.files_said.as_ref().map(|f| f.did.trim());

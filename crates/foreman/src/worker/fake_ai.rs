@@ -10,7 +10,7 @@
 //! | `fake: work <毫秒>` | 做多久 | 0 |
 //! | `fake: output-every <毫秒>` | 做的期間多久印一行一般輸出 | 不印 |
 //! | `fake: keep-alive-every <毫秒>` | 做的期間多久印一行維持連線 | 不印 |
-//! | `fake: result passed` ／ `failed <原因>` ／ `broken <原因>` ／ `none` | 最後交什麼；`none` 是不交 | `passed` |
+//! | `fake: result passed` ／ `failed <原因>` ／ `broken <原因>` ／ `asking` ／ `none` | 最後交什麼；`none` 是不交；`asking` 是停下來問你（題目寫在 `fake: form` 的 `questions`），題目裡已經有「你問過的題，使用者的答案」那段時改交 `passed`（不然答完又問、問不完） | `passed` |
 //! | `fake: children <JSON>` | 交「過」時一起交的子工作清單（`ChildSpec` 的陣列） | 不交 |
 //! | `fake: files <JSON>` | 結果行一起交的「做了什麼、改了哪些檔」（`FilesSaid` 的長相，例 `{"did":"…","files":[{"path":"a.txt","change":"added"}]}`） | 不交 |
 //! | `fake: criteria <JSON>` | 結果行一起交的完成條件（字串陣列） | 不交 |
@@ -331,6 +331,10 @@ fn parse_script(text: &str) -> Result<Script, String> {
             _ => return Err(format!("不認得的指令：「{line}」")),
         }
     }
+    // 答完接回時題目多了答案那段：照答案做完，不再問。
+    if script.result == Some(Outcome::Asking) && text.contains(super::parts::ANSWERS_TITLE) {
+        script.result = Some(Outcome::Passed { children: None });
+    }
     Ok(script)
 }
 
@@ -354,6 +358,7 @@ fn parse_result(arg: &str) -> Option<Option<Outcome>> {
         "passed" => Some(Some(Outcome::Passed { children: None })),
         "failed" => Some(Some(Outcome::Failed { reason })),
         "broken" => Some(Some(Outcome::Broken { reason })),
+        "asking" if reason.is_empty() => Some(Some(Outcome::Asking)),
         "none" => Some(None),
         _ => None,
     }

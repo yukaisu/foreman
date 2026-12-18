@@ -1,4 +1,5 @@
-//! AI 收到的題目：提示詞後面接目標、前面的格子交的、repo 的 `CLAUDE.md`、寫作風格、風險、這一格要交的。
+//! AI 收到的題目：提示詞後面接目標、你問過的題與答案、前面的格子交的、repo 的 `CLAUDE.md`、寫作風格、風險、
+//! 什麼時候該問與怎麼問（手冊兩段的副本，`tables/prompts/asking.md`）、這一格要交的。
 //!
 //! 邊界：
 //! - 假的：系統（`Sys`，起工人一律成功、起了算活著，由測試決定何時結束）。
@@ -396,4 +397,82 @@ fn the_hand_over_folders_are_mentioned_only_when_they_are_set() {
         ],
     );
     assert!(!text.contains("畫面照它做"), "{text}");
+}
+
+const ASKING_FILE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tables/prompts/asking.md"
+);
+
+/// 手冊每段副本的第一句（記號後面第一行有字的）。
+fn first_lines(asking: &str) -> Vec<String> {
+    let lines: Vec<&str> = asking.lines().collect();
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.starts_with("<!-- 副本開始"))
+        .filter_map(|(i, _)| lines[i + 1..].iter().find(|l| !l.trim().is_empty()))
+        .map(|l| l.to_string())
+        .collect()
+}
+
+#[test]
+fn ai_steps_get_the_asking_rules_and_old_orders_do_not() {
+    let asking = std::fs::read_to_string(ASKING_FILE).unwrap();
+    // 兩段副本的記號都在：拿掉副本、拿掉記號只貼字，複製工具都比不到。
+    for code in ["clarify/unsure", "clarify/ask"] {
+        for end in ["開始", "結束"] {
+            assert!(
+                asking.contains(&format!("<!-- 副本{end} {code}")),
+                "asking.md 少了 {code} 的{end}記號"
+            );
+        }
+    }
+    let firsts = first_lines(&asking);
+    assert_eq!(firsts.len(), 2, "兩段副本都要有內容：{firsts:?}");
+    assert!(firsts.iter().all(|l| !l.starts_with("<!--")), "副本是空的");
+    // 控制程式組的派工單：AI 格子一律准問，題目印出兩段（不帶記號那幾行）與交題目的格式。
+    let mut r = rig("asking");
+    let job = r.open(TABLE, "low", brief("能匯出成表格檔", "", "只加一個新指令"));
+    let text = r.prompt(job);
+    for first in &firsts {
+        assert!(
+            text.contains(first.as_str()),
+            "題目少了「{first}」：\n{text}"
+        );
+    }
+    has(&text, &["## 什麼時候該問、怎麼問", "`outcome` 填 `asking`"]);
+    assert!(!text.contains("<!--"), "記號那幾行不印：\n{text}");
+    // 舊派工單（不准問）：兩段都不印。
+    let o = worker_common::order("照下面做。", Vec::new());
+    let plain = prompt_text(&o);
+    for first in &firsts {
+        assert!(!plain.contains(first.as_str()), "不准問的也印了：\n{plain}");
+    }
+    assert!(!plain.contains("什麼時候該問"));
+}
+
+#[test]
+fn answers_are_printed_with_who_picked_them() {
+    let answered = |text: &str, picked: &str, how: &str| foreman::worker::message::Answered {
+        text: text.to_string(),
+        context: Some("你只說「表格檔」".to_string()),
+        key: "k".to_string(),
+        picked: picked.to_string(),
+        how: how.to_string(),
+    };
+    let mut o = worker_common::order("照下面做。", Vec::new());
+    assert!(!prompt_text(&o).contains("你問過的題"), "沒答過不印");
+    o.answers = vec![
+        answered("匯出格式", "CSV", "chosen"),
+        answered("已完成的要不要一起", "一起匯出", "default"),
+    ];
+    has(
+        &prompt_text(&o),
+        &[
+            "## 你問過的題，使用者的答案\n",
+            "- 匯出格式 → CSV（使用者選的）\n  背景：你只說「表格檔」\n",
+            "- 已完成的要不要一起 → 一起匯出（使用者沒回，到期照預設）\n",
+        ],
+    );
 }

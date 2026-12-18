@@ -1050,11 +1050,99 @@ pub enum HeldWrite {
     /// 開一則 `held_refused` 提醒（原文 `say`＋原因）。被砍在交易前，下一輪再送；交易後那筆已結束、不再送。
     Fire {
         held: i64,
-        act: MoveAct,
+        act: FireAct,
         say: String,
     },
     /// 收掉 `before` 之前開的送不出去提醒。
     Sweep { before: Millis },
+}
+
+/// 等 10 秒到時要送的動作。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FireAct {
+    /// 〔併進〕這類改去處的：比按下時看到的版本號。
+    Move(MoveAct),
+    /// 〔選項〕答一題：不比版本號（連答兩題時第一題送出就讓版本號加一），只比「還沒答、題目原文沒變」。
+    Answer(Answer),
+}
+
+impl FireAct {
+    /// 動到哪件工作。
+    pub fn job(&self) -> JobId {
+        match self {
+            FireAct::Move(m) => m.job,
+            FireAct::Answer(a) => a.job,
+        }
+    }
+}
+
+/// 答 AI 問的一題（`apply.rs` 的 `answer`：網頁〔選項〕到時送出、巡查到期照預設，都走這一支）。
+/// 寫答案、版本號加一、歷史記一筆 `QuestionAnswered`；這次執行的題全答完，同一筆交易送 `Event::Answered`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    pub job: JobId,
+    /// 資料檔 `questions.id`。
+    pub question: i64,
+    /// 選項的 `key`。
+    pub key: String,
+    pub how: AnswerHow,
+    /// 人按的時候看到的題目原文；送出那一刻跟資料檔的不一樣就不收。照預設到期的是 `None`。
+    pub text: Option<String>,
+}
+
+/// 這一題是怎麼答的。資料檔 `questions.answered_as` 的兩個字見 `as_str`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnswerHow {
+    /// 人選的（網頁、指令）。
+    Chosen(By),
+    /// 沒回，到期照預設。
+    Default,
+}
+
+impl AnswerHow {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AnswerHow::Chosen(_) => "chosen",
+            AnswerHow::Default => "default",
+        }
+    }
+
+    pub fn by(&self) -> By {
+        match self {
+            AnswerHow::Chosen(by) => *by,
+            AnswerHow::Default => By::Program,
+        }
+    }
+}
+
+/// 照預設答之前，那題被〔復原〕或 10 秒送不出去之後要再等多久（給人改選的時間）。
+pub const RECHOOSE_MS: Millis = 60_000;
+
+/// AI 問的題的寫入（不經過等 10 秒的那幾種）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuestionWrite {
+    /// 直接答（測試、之後的指令；網頁的〔選項〕走 `HeldWrite::Hold` 等 10 秒）。
+    Answer(Answer),
+    /// 〔再討論〕開或關：開著時到期不自己答。版本號不動。題目還在等 10 秒送出的不收。
+    Rediscuss { job: JobId, question: i64, on: bool },
+    /// 巡查看到這題過期了：退得掉的照預設答；退不掉的、晚點提醒是在期限之前按的，清掉晚點提醒（卡回到等你清單）。
+    /// 寫入那一筆再驗一次全部條件（巡查列出來到寫入之間網頁可能剛選）。`now` 是巡查這一輪的時間（跟 `held` 一樣由叫的一方給）。
+    Due {
+        job: JobId,
+        question: i64,
+        now: Millis,
+    },
+}
+
+/// `QuestionWrite` 寫完。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuestionDone {
+    /// 答了：寫完後那件的樣子。
+    Answered(Box<Applied>),
+    /// 再討論改了、或過期的退不掉題清掉了晚點提醒；那件現在的版本號（沒變）。
+    Kept { version: i64 },
+    /// 再驗一次不符合（剛被答了、剛按了再討論、還在等 10 秒…），什麼都沒做。
+    Nothing,
 }
 
 /// `HeldWrite` 寫完。

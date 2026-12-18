@@ -16,6 +16,10 @@
 //! 查那件剛好被併進一次（歷史裡放棄那筆只有一筆）、那筆標 sent。把 `store/apply.rs` 的 `held` 裡送出與標 sent
 //! 拆成兩筆交易，第三種會紅（送出了、沒標，重開後再送一次被拒，標成 refused）。
 //!
+//! 再一支 `question_crash`：AI 問的一題。到期照預設答、等 10 秒的〔選項〕到時送出，各在送出前、寫進去後砍，
+//! 再加一種「問了題之後整支砍掉」。重開巡到全部收下，查那題剛好答一次（歷史裡答題那筆只有一筆）、
+//! 「答完」只有一筆、AI 只被叫起一次（答完那次執行只開一列、假工人只起一次）。
+//!
 //! 保護不到：真的強制砍（`run_kill.rs` 真的 `kill -9`）；流水帳寫到一半的那一行在 `ledger_tail.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -49,6 +53,7 @@ fn describe(p: Point) -> &'static str {
             unreachable!("開子工作的交界在 engine_children")
         }
         Point::BeforeFire | Point::AfterFire => unreachable!("等 10 秒的交界在 held_crash"),
+        Point::BeforeDue | Point::AfterDue => unreachable!("題目到期的交界在 question_crash"),
     }
 }
 
@@ -254,6 +259,164 @@ fn held_crash() {
         .enumerate()
         .filter_map(|(i, (what, p))| {
             held_scenario(&format!("held-crash-{i}"), *p)
+                .err()
+                .map(|why| format!("{what}：{why}"))
+        })
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// AI 問一題（退得掉、期限 12 小時），`chosen` 時再按〔選項〕；砍在 `at_point`（沒有就是問完整支砍掉），
+/// 重開巡到收下，查剛好答一次、AI 只被叫起一次。
+fn question_scenario(
+    name: &str,
+    at_point: Option<(Point, usize)>,
+    chosen: bool,
+) -> Result<(), String> {
+    use foreman::store::said::{Gave, Said, SaidOption, SaidQuestion};
+    use foreman::store::{Act, Actor, HeldWrite};
+    use foreman_core::decide::{Effect, Event, Note};
+    let db = temp_dir(name).join("foreman.db");
+    let writer = Writer::open(&db, ticking_clock()).unwrap();
+    let h = writer.handle();
+    let job = h
+        .open_job(store_common::started_walk_job("問了題", true))
+        .unwrap();
+    // 第 1 次執行由這裡演 AI 交題目：那一筆要做的事先標做完，巡查不另起假工人。
+    let first = Reader::open(&db)
+        .unwrap()
+        .open_effects()
+        .unwrap()
+        .into_iter()
+        .find(|e| e.job == job && matches!(e.effect, Ok(Effect::Run { run: 1, .. })))
+        .ok_or("沒有第 1 次執行那筆")?;
+    h.mark_done(first.id).map_err(|e| e.to_string())?;
+    let option = |key: &str, text: &str| SaidOption {
+        key: key.to_string(),
+        text: text.to_string(),
+        outcome: format!("做成 {text}"),
+        recommended: key == "csv",
+    };
+    let text = "待辦清單要匯出成哪種格式？";
+    let said = Said::Gave(Gave {
+        questions: vec![SaidQuestion {
+            text: text.to_string(),
+            context: None,
+            options: vec![option("csv", "CSV"), option("xlsx", "Excel")],
+            default: "csv".to_string(),
+            due_hours: 12,
+            undoable: true,
+        }],
+        ..Gave::default()
+    });
+    h.apply(Act {
+        said: Some(said),
+        ..Act::new(job, Event::Asked { run: 1, count: 1 }, Actor::Program)
+    })
+    .map_err(|e| e.to_string())?;
+    // 照預設那幾種：巡查的時間跳過期限；選項那幾種：期限還早，只等 10 秒。
+    let late = if chosen { 0 } else { 13 * 3_600_000 };
+    let when = |round: i64| at(round) + late;
+    if chosen {
+        let press = serde_json::json!({
+            "button": "B12", "action": "question_answer", "job": job, "version": 2,
+            "check": {"question": 1, "text": text}, "input": {"key": "xlsx"},
+        });
+        h.held(HeldWrite::Hold {
+            job,
+            seen: 2,
+            slot: "question:1".to_string(),
+            press: press.to_string(),
+            now: at(0),
+            due_at: at(5),
+            into: None,
+        })
+        .map_err(|e| e.to_string())?;
+    }
+    if let Some(p) = at_point {
+        let crash = Crash::armed(Some(p));
+        let mut e = engine(&db, &writer, &crash);
+        let mut round = 0;
+        while !crash.borrow().dead && round < 20 {
+            let _ = e.tick(when(round));
+            round += 1;
+        }
+        if !crash.borrow().dead {
+            return Err("沒砍到".to_string());
+        }
+    }
+    drop(writer);
+    let writer = Writer::open(&db, ticking_clock()).unwrap();
+    let alive = Crash::armed(None);
+    let mut e = engine(&db, &writer, &alive);
+    for round in 20..26 {
+        e.tick(when(round)).map_err(|e| e.to_string())?;
+    }
+    let notes: Vec<Note> = Reader::open(&db)
+        .unwrap()
+        .history(job)
+        .unwrap()
+        .into_iter()
+        .map(|h| h.note)
+        .collect();
+    let how = if chosen { "chosen" } else { "default" };
+    let answered = notes
+        .iter()
+        .filter(|n| matches!(n, Note::QuestionAnswered { how: got, .. } if got == how))
+        .count();
+    if answered != 1 {
+        return Err(format!("答題（{how}）那筆有 {answered} 筆：{notes:?}"));
+    }
+    let done = (notes.iter())
+        .filter(|n| matches!(n, Note::Answered { .. }))
+        .count();
+    if done != 1 {
+        return Err(format!("答完那筆有 {done} 筆"));
+    }
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let second: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM runs WHERE job_id = ?1 AND run = 2",
+            [job],
+            |r| r.get(0),
+        )
+        .unwrap();
+    if second != 1 {
+        return Err(format!("答完那次執行開了 {second} 列"));
+    }
+    let log = std::fs::read_to_string(db.with_file_name("worker.log")).unwrap_or_default();
+    let starts = log
+        .lines()
+        .filter(|l| *l == format!("start {job} 2"))
+        .count();
+    if starts != 1 {
+        return Err(format!("答完後假工人起了 {starts} 次"));
+    }
+    Ok(())
+}
+
+#[test]
+fn question_crash() {
+    let cases: [(&str, Option<(Point, usize)>, bool); 5] = [
+        ("問完整支砍掉，重開後到期", None, false),
+        ("到期、照預設答之前砍", Some((Point::BeforeDue, 1)), false),
+        (
+            "照預設答寫進去、巡查還沒收到結果時砍",
+            Some((Point::AfterDue, 1)),
+            false,
+        ),
+        ("選項到時、送出前砍", Some((Point::BeforeFire, 1)), true),
+        (
+            "選項送出寫進去、巡查還沒收到結果時砍",
+            Some((Point::AfterFire, 1)),
+            true,
+        ),
+    ];
+    let failures: Vec<String> = cases
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (what, p, chosen))| {
+            question_scenario(&format!("question-crash-{i}"), *p, *chosen)
                 .err()
                 .map(|why| format!("{what}：{why}"))
         })

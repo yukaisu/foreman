@@ -226,6 +226,16 @@ pub enum Event {
         items: Vec<String>,
         why: String,
     },
+    /// 這次執行的 AI 問了 `count` 題、已經結束：狀態不變，停著等你答。只收程式送的（資料檔那層擋）。
+    Asked {
+        run: u64,
+        count: u32,
+    },
+    /// 這次執行問的題全答完了（資料檔那層在寫最後一個答案的同一筆交易送，一般入口送的拒絕）：
+    /// 同一格同一次進格換編號、接著做。
+    Answered {
+        run: u64,
+    },
 }
 
 /// 接下來要做的事。動手的一方自己從表讀提示詞、時限，這裡不抄。
@@ -403,6 +413,27 @@ pub enum Note {
         items: Vec<String>,
         why: String,
     },
+    /// 第 `step` 格帶編號 `run` 的 AI 問了你 `count` 題，停著等你答。
+    Asked {
+        step: usize,
+        run: u64,
+        count: u32,
+    },
+    /// 第 `step` 格帶編號 `run` 那次問的題全答完了；後面接新編號的 `Entered`，接回同一段對話。
+    Answered {
+        step: usize,
+        run: u64,
+    },
+    /// 答了一題。`question` 是資料檔題目表的編號；`text` 是題目原文、`key` 選了哪個、`picked` 那個選項的字，
+    /// `how` 是 `chosen`（人選的）或 `default`（沒回，到期照預設）。歷史只拿得到這筆，字要帶在這裡。
+    /// 資料檔那層記的，`decide` 不發；同一次寫入答完最後一題時後面接 `Answered`。
+    QuestionAnswered {
+        question: i64,
+        text: String,
+        key: String,
+        picked: String,
+        how: String,
+    },
 }
 
 /// 一格被跳過的原因。
@@ -493,7 +524,9 @@ impl Event {
             | Event::SendBack { run, .. }
             | Event::GiveFact { run, .. }
             | Event::Lost { run }
-            | Event::QuotaHit { run } => Some(*run),
+            | Event::QuotaHit { run }
+            | Event::Asked { run, .. }
+            | Event::Answered { run } => Some(*run),
             Event::Start
             | Event::Next
             | Event::Cancel
@@ -647,6 +680,20 @@ impl<'a> Walk<'a> {
             // 撞額度：換編號重做，不碰 `lost`（不歸零也不加）、不碰退回次數。等帳號放開才真的叫 AI，那是派工那層的事。
             (S::Running { step, run }, Event::QuotaHit { .. }) => {
                 self.notes.push(Note::QuotaHit { step, run });
+                self.rerun(step)?;
+            }
+            // 問了題：那次執行結束，狀態不變（照樣算在跑），停著等你答。
+            (S::Running { step, run }, Event::Asked { count, .. }) => {
+                self.notes.push(Note::Asked {
+                    step,
+                    run,
+                    count: *count,
+                });
+            }
+            // 題全答完：同一次進格換編號接著做（對話名字照舊，所以接回同一段對話）；不見次數歸零、不算退回。
+            (S::Running { step, run }, Event::Answered { .. }) => {
+                self.job.lost.remove(&step);
+                self.notes.push(Note::Answered { step, run });
                 self.rerun(step)?;
             }
             (S::WaitingChildren { step, run }, Event::ChildrenDone { cancelled, .. }) => {

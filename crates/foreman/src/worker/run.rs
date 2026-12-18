@@ -822,6 +822,7 @@ fn not_collected(outcome: Outcome, why: &str) -> Outcome {
         Outcome::Failed { reason } => format!("AI 說不過（{reason}），但改動取不回來：{why}"),
         Outcome::Broken { reason } => format!("{reason}；改動也取不回來：{why}"),
         Outcome::QuotaHit => format!("撞額度；改動也取不回來：{why}"),
+        Outcome::Asking => format!("AI 問了題，但改動取不回來：{why}"),
     };
     Outcome::Broken { reason }
 }
@@ -1401,6 +1402,7 @@ fn kind(outcome: &Outcome) -> &'static str {
         Outcome::Failed { .. } => "failed",
         Outcome::Broken { .. } => "broken",
         Outcome::QuotaHit => "quota_hit",
+        Outcome::Asking => "asking",
     }
 }
 

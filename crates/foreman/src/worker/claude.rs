@@ -365,22 +365,14 @@ fn classify_result(value: &Value, raw: &str, denied: usize) -> Line {
                 Box::new(said),
             )
         }
-        // AI 停下來問你。「把題目送到你面前、等你答」還沒接上：先算沒做完、停下等你，原因寫出每一題，題目照樣記進結果檔。
-        // 沒有題目、或題目缺東西（選項少於兩個、預設不在選項裡…）算讀不懂。接上時改這一段。
-        Some("asking") if bad.is_empty() && !said.questions.is_empty() => {
-            let asks: Vec<&str> = said.questions.iter().map(|q| q.text.trim()).collect();
-            let reason = format!(
-                "AI 想問你 {} 題，提問還沒接上：{}",
-                asks.len(),
-                asks.join("；")
-            );
-            Line::Result(
-                Outcome::Broken { reason },
-                files_said(form).ok().flatten(),
-                CriteriaSaid::default(),
-                Box::new(said),
-            )
-        }
+        // AI 停下來問你：題目照交的原樣帶給控制程式（在 `said` 那份），那一格停著等你答（不算沒做完）。
+        // 沒有題目、或題目缺東西（選項少於兩個、預設不在選項裡…）算讀不懂。
+        Some("asking") if bad.is_empty() && !said.questions.is_empty() => Line::Result(
+            Outcome::Asking,
+            files_said(form).ok().flatten(),
+            CriteriaSaid::default(),
+            Box::new(said),
+        ),
         _ => Line::BadResult(raw.to_string()),
     }
 }

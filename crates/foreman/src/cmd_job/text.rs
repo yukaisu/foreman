@@ -324,6 +324,21 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             items.len(),
             numbered(items)
         ),
+        Note::Asked { step, count, .. } => {
+            format!("{} 的 AI 問了你 {count} 題，停著等你答", steps.name(*step))
+        }
+        Note::Answered { step, .. } => {
+            format!(
+                "{} 問的題都答完了，AI 接回同一段對話接著做",
+                steps.name(*step)
+            )
+        }
+        Note::QuestionAnswered {
+            text, picked, how, ..
+        } => match how.as_str() {
+            "default" => format!("「{text}」沒回，照預設選了 {picked}"),
+            _ => format!("「{text}」你選了 {picked}"),
+        },
         // 資料檔那層改成一樣的不收，不會寫這種；寫滿不留 `_ =>`。
         Note::StreamChanged {
             from: None,

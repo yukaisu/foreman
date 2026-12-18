@@ -11,7 +11,7 @@ use foreman::store::{
     Act, Actor, Applied, By, EffectId, JobId, Millis, MoveAct, NewJob, OpenChildren, Opened,
     Opening, Read, StoreError,
 };
-use foreman::store::{HeldDone, HeldWrite, UpgradeDone, UpgradeWrite};
+use foreman::store::{HeldDone, HeldWrite, QuestionDone, QuestionWrite, UpgradeDone, UpgradeWrite};
 use foreman_core::criteria::Report as AiReport;
 use foreman_core::decide::{Event, Refusal, Status};
 use std::cell::RefCell;
@@ -346,6 +346,10 @@ pub enum Point {
     BeforeFire,
     /// 到時送出寫進去了，巡查還沒收到結果：`Store::held` 寫進去之後。
     AfterFire,
+    /// AI 問的題到期了、還沒送：`Store::question` 被叫、還沒寫之前。
+    BeforeDue,
+    /// 到期照預設答寫進去了，巡查還沒收到結果：`Store::question` 寫進去之後。
+    AfterDue,
 }
 
 pub const POINTS: [Point; 3] = [Point::BeforeCheck, Point::AfterRecord, Point::AfterApply];
@@ -463,6 +467,17 @@ impl Store for DyingStore {
         }
         let r = self.inner.held(w)?;
         if self.crash.borrow_mut().pass(Point::AfterFire) {
+            return Err(died());
+        }
+        Ok(r)
+    }
+    fn question(&self, w: QuestionWrite) -> Result<QuestionDone, StoreError> {
+        let dead = self.crash.borrow().dead;
+        if dead || self.crash.borrow_mut().pass(Point::BeforeDue) {
+            return Err(died());
+        }
+        let r = self.inner.question(w)?;
+        if self.crash.borrow_mut().pass(Point::AfterDue) {
             return Err(died());
         }
         Ok(r)

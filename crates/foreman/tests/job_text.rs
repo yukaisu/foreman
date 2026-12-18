@@ -60,6 +60,9 @@ fn note_kind(n: &Note) -> &'static str {
         Note::Granted { .. } => "granted",
         Note::GrantPassed { .. } => "grant_passed",
         Note::CriteriaDraftEdited { .. } => "criteria_draft_edited",
+        Note::Asked { .. } => "asked",
+        Note::Answered { .. } => "answered",
+        Note::QuestionAnswered { .. } => "question_answered",
     }
 }
 
@@ -296,8 +299,30 @@ fn every_history_note_reads_as_a_chinese_line() {
             },
             "完成條件草稿改了（1 條），理由：乙不用了：1. 甲",
         ),
+        (
+            Note::Asked {
+                step: 1,
+                run: 4,
+                count: 2,
+            },
+            "第 2 格 extra-check 的 AI 問了你 2 題，停著等你答",
+        ),
+        (
+            Note::Answered { step: 1, run: 4 },
+            "第 2 格 extra-check 問的題都答完了，AI 接回同一段對話接著做",
+        ),
+        (
+            Note::QuestionAnswered {
+                question: 3,
+                text: "匯出成哪種格式？".into(),
+                key: "csv".into(),
+                picked: "CSV".into(),
+                how: "default".into(),
+            },
+            "「匯出成哪種格式？」沒回，照預設選了 CSV",
+        ),
     ];
-    covers(&samples, note_kind, 31);
+    covers(&samples, note_kind, 34);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(
@@ -312,6 +337,18 @@ fn every_history_note_reads_as_a_chinese_line() {
         was: Status::Pending,
     };
     assert_eq!(text::note(&dropped, &steps), "放棄了：不做了");
+    // 答題是人選的、照預設到期，各有自己的說法。
+    let chosen = Note::QuestionAnswered {
+        question: 3,
+        text: "匯出成哪種格式？".into(),
+        key: "xlsx".into(),
+        picked: "Excel".into(),
+        how: "chosen".into(),
+    };
+    assert_eq!(
+        text::note(&chosen, &steps),
+        "「匯出成哪種格式？」你選了 Excel"
+    );
     // 關卡退回到「取消這件工作」、移回還沒決定，各有自己的說法。
     let cancel = Note::Rejected {
         step: 0,

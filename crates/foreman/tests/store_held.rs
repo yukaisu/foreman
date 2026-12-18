@@ -18,7 +18,8 @@ use foreman::engine::Report;
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
-    Actor, Grasp, HeldDone, HeldWrite, JobId, Millis, Move, MoveAct, Read, Shelf, StoreError,
+    Actor, FireAct, Grasp, HeldDone, HeldWrite, JobId, Millis, Move, MoveAct, Read, Shelf,
+    StoreError,
 };
 use foreman::web::press::held;
 use rusqlite::Connection;
@@ -271,12 +272,12 @@ fn the_same_one_fired_twice_does_nothing_the_second_time() {
     let fire = || {
         t.h.held(HeldWrite::Fire {
             held: 1,
-            act: MoveAct {
+            act: FireAct::Move(MoveAct {
                 job,
                 mv: Move::MergeInto { into },
                 actor: Actor::Web { seen: 1 },
                 grasp: Grasp::new("some", "gist"),
-            },
+            }),
             say: "〔併進〕".to_string(),
         })
     };
