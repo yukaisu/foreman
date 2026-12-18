@@ -1,13 +1,14 @@
 //! `cleanup`：工作收尾那一格。刪掉 AI 那份、控制程式那份與這件工作改名留著的舊份；還有沒推上去的提交就停下不刪。
-//! 已經合併、GitHub 上的工作分支還是這一版才刪 GitHub 上的。產出資料夾不刪。
+//! 已經合併、GitHub 上的工作分支還停在推上去的那一版或合併的那一版才刪 GitHub 上的。產出資料夾不刪。
 //!
 //! 順序（改之前先讀；每一步之後 `mark`，被砍掉重來照控制程式那份裡的東西認做到哪）：
 //! 1. 控制程式那份不在 → 跳到第 4 步（上次刪到一半、或從來沒開過；AI 那份可能還在，照刪）。
 //! 2. 分支開過（`refs/foreman/base` 在）而且 HEAD 不是它（多了提交）：推上去了嗎？GitHub 上同名分支就是 HEAD，
-//!    或 PR 記著已合併、合併的就是 HEAD。都不是（含沒有遠端、連不上）→ 沒做完，原因寫分支、幾個提交、資料夾在哪。
+//!    或合併過了（`workspace::merged_with`：PR 記著已合併，HEAD 就是合併的那一版或在它的歷史裡——你按〔合併〕時
+//!    PR 上有人多推過，合的是那一版）。都不是（含沒有遠端、連不上）→ 沒做完，原因寫分支、幾個提交、資料夾在哪。
 //!    只看控制程式那份：取回後它只有提交、沒有沒存的改動；AI 那份裡沒取回的（寫交接時多留的檔）不算，照刪。
-//! 3. PR 記著已合併、GitHub 上的分支還在而且是 HEAD → 刪掉（`--force-with-lease`，上面不是這一版就不刪）；
-//!    失敗再查一次，已經不在算刪好了（上次其實刪掉、只是回應沒收到）；還在而且還是 HEAD → 沒做完，本機兩份先不刪。
+//! 3. 合併過了、GitHub 上的分支還在而且停在 HEAD 或合併的那一版 → 刪掉（`--force-with-lease` 用它那時指的那一顆，
+//!    上面換了別的就不刪）；失敗再查一次，已經不在算刪好了（上次其實刪掉、只是回應沒收到）；還在而且還是那一顆 → 沒做完，本機兩份先不刪。
 //! 4. 其餘交給 `workspace::remove_copies`：AI 那份 → 它旁邊這件工作的 `.new-`、`.kept-`、`.drop-` → 控制程式那份與它旁邊的
 //!    → 歸屬記號（最後才刪：巡查派這一格時不叫 `prepare_work`，見 `watch.rs`）→ 暫存處。不碰 `.old-*`（資料檔重建時搬開的別件工作）。
 //!
@@ -15,7 +16,7 @@
 
 use super::super::Mark;
 use super::super::message::{ProgramOrder, ProgramOutcome};
-use super::{broken, need};
+use super::{Merged, broken, merged_with, need};
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::{self, Places, REF_BASE, branch, git_dir, head, read_ref};
 use std::collections::BTreeMap;
@@ -32,13 +33,35 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         if let Some(base) = read_ref(control, REF_BASE)? {
             let now = head(control)?;
             let name = branch(control)?;
-            let merged = (ws.pr.as_ref()).is_some_and(|p| p.state == MERGED && p.head == now);
+            let merged = match merged_with(control, ws.pr.as_ref(), &now, name.as_deref()) {
+                Ok(m) => m,
+                Err(e) => {
+                    return Ok(broken(format!(
+                        "查不到 GitHub 上的分支：{e}。資料夾 {} 先不刪；連得上之後跑 foreman job retry {}",
+                        control.display(),
+                        order.job
+                    )));
+                }
+            };
             // GitHub 上同名分支現在在哪一版：不在是 `Ok(None)`，查不到（連不上、沒切在分支上）是 `Err`。
             let there = match &name {
                 Some(b) => on_remote(control, b),
                 None => Err("控制程式那份沒有切在分支上".to_string()),
             };
-            let pushed = matches!(&there, Ok(Some(t)) if *t == now);
+            // 要刪的話 lease 用哪一顆：停在 HEAD，或合併過而且停在合併的那一版。都不是＝沒推上去（或別人推過新的）。
+            let lease = match &there {
+                Ok(Some(t)) if *t == now => Some(now.clone()),
+                Ok(Some(t)) if merged.yes() && ws.pr.as_ref().is_some_and(|p| p.head == *t) => {
+                    Some(t.clone())
+                }
+                _ => None,
+            };
+            let pushed = lease.is_some();
+            let missing = match &merged {
+                Merged::Unknown(why) => Some(why.clone()),
+                _ => None,
+            };
+            let merged = merged.yes();
             // 合併過的也要查得到 GitHub 上的分支：要不要刪它靠這一查，連不上就停下等你按再試，不留一條沒人管的分支。
             if let (true, true, Err(e)) = (now != base, merged, &there) {
                 return Ok(broken(format!(
@@ -50,17 +73,15 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             if now != base && !merged && !pushed {
                 let at = there.as_ref().ok().cloned().flatten();
                 let n = unpushed(control, &base, at.as_deref())?;
-                return Ok(broken(not_pushed(
-                    order,
-                    &ws.project.remote,
-                    name.as_deref(),
-                    n,
-                    &there,
-                )));
+                let mut why = not_pushed(order, &ws.project.remote, name.as_deref(), n, &there);
+                if let Some(m) = missing {
+                    why = format!("{why}（PR 記著已合併，{m}）");
+                }
+                return Ok(broken(why));
             }
             mark("cleanup:checked")?;
-            if let (true, Some(b), true) = (merged, &name, pushed)
-                && let Err(why) = delete_remote(control, b, &now)
+            if let (true, Some(b), Some(at)) = (merged, &name, &lease)
+                && let Err(why) = delete_remote(control, b, at)
             {
                 return Ok(broken(format!(
                     "GitHub 上的分支 {b} 刪不掉：{why}。本機的資料夾 {} 先不刪；處理完之後跑 foreman job retry {}",
@@ -79,9 +100,6 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         pr: None,
     })
 }
-
-/// `prs.state` 裡「已合併」那個字（正本在 `migrations/015_stage_four.sql` 的 CHECK）。
-const MERGED: &str = "merged";
 
 /// 遠端（沒有遠端的專案是你本機的 repo）上同名分支現在在哪一版；不在回 `Ok(None)`，查不到回錯。
 fn on_remote(control: &Path, b: &str) -> Result<Option<String>, String> {

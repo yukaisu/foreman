@@ -266,3 +266,60 @@ fn a_kept_copy_of_an_older_job_with_the_same_number_survives_a_rebuilt_database(
     assert_passed(cleanup(&s, 10, None));
     assert!(s.places.work.join(&moved[0]).join("pending.txt").exists());
 }
+
+#[test]
+fn a_merge_of_a_version_someone_else_pushed_on_top_still_cleans_up() {
+    // 你按〔合併〕時 PR 上有同事多推了一個提交，合的是那一版：控制程式那份最新的提交在它的歷史裡，照常刪兩份與遠端分支。
+    let s = site("clean-merged-on-top");
+    implemented(&s);
+    let b = branch_of(&s);
+    s.push(1);
+    let at = s.push_other(&b, "colleague.txt");
+    // 合併那格比對前抓過分支：合併的那一版已經在控制程式那份裡。
+    sh_git(
+        &s.control(1),
+        &["fetch", "-q", "origin", &format!("+refs/heads/{b}:refs/foreman/pr-head")],
+    );
+    assert_passed(cleanup(&s, 10, Some(("merged", &at))));
+    assert_eq!(s.remote_branch(&b), None, "停在合併那一版的遠端分支該刪掉");
+    assert!(!s.ai(1).exists() && !s.control(1).exists());
+
+    // 合併的那一版要先抓才有：收尾自己抓一次，抓得到照常刪。
+    let s = site("clean-merged-fetch");
+    implemented(&s);
+    let b = branch_of(&s);
+    s.push(1);
+    let at = s.push_other(&b, "colleague.txt");
+    assert_passed(cleanup(&s, 10, Some(("merged", &at))));
+    assert_eq!(s.remote_branch(&b), None);
+    assert!(!s.control(1).exists());
+}
+
+#[test]
+fn a_merged_version_that_does_not_contain_this_head_still_stops() {
+    // 合併的那一版不在 HEAD 之後（分支被人換成別的內容）：控制程式那份的提交沒進主分支，照舊停下不刪。
+    let s = site("clean-merged-other");
+    implemented(&s);
+    let b = branch_of(&s);
+    let main = sh_git(&s.remote, &["rev-parse", "main"]).trim().to_string();
+    sh_git(
+        &s.remote,
+        &["update-ref", &format!("refs/heads/{b}"), &main],
+    );
+    let at = s.push_other(&b, "other.txt");
+    let why = broken(cleanup(&s, 10, Some(("merged", &at))));
+    assert!(why.contains("還有 1 個提交沒推上去"), "{why}");
+    assert!(s.ai(1).exists() && s.control(1).exists(), "停下時不能刪");
+    assert_eq!(s.remote_branch(&b), Some(at), "別人的分支不能刪");
+
+    // 合併的那一版抓不到（GitHub 合併後自動刪了分支、這邊沒抓過）：停下，原因寫查不到。
+    let s = site("clean-merged-missing");
+    implemented(&s);
+    let why = broken(cleanup(
+        &s,
+        10,
+        Some(("merged", "0123456789abcdef0123456789abcdef01234567")),
+    ));
+    assert!(why.contains("查不到合併的那一版 0123456"), "{why}");
+    assert!(s.control(1).exists());
+}
