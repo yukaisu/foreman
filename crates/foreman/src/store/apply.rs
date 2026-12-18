@@ -49,13 +49,14 @@
 use super::risk::{self, RiskSet};
 use super::said::{Said, checks_words_of};
 use super::{
-    Act, Actor, Applied, BLANK, Brief, By, Changed, Check, CheckResult, Edit, EditAct, EffectId,
-    Grasp, ITEM_OUTCOMES, JobId, KeepAct, Millis, Move, MoveAct, NewJob, Opening, PickAct, RiskAct,
-    SWITCH_HOWS, StoreError, SwitchAct, SwitchBack, SwitchHow, UPGRADE_TABLE, UndoAct, UpgradeDone,
-    UpgradeWrite, Words,
+    ALERT_HELD_REFUSED, Act, Actor, Applied, BLANK, Brief, By, Changed, Check, CheckResult, Edit,
+    EditAct, EffectId, Grasp, HeldDone, HeldWrite, ITEM_OUTCOMES, JobId, KeepAct, Millis, Move,
+    MoveAct, NewJob, Opening, PickAct, RiskAct, SWITCH_HOWS, StoreError, SwitchAct, SwitchBack,
+    SwitchHow, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeWrite, Words,
 };
 use foreman_core::criteria::Report;
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
+use foreman_core::needs_you::{OpenQuestion, needs_you};
 use foreman_core::place::{self, Place};
 use foreman_core::said::{LINE_NAMES, TEXT_KINDS};
 use foreman_core::snapshot::{self, Frozen, Snapshot};
@@ -959,6 +960,12 @@ fn write(
     if changed != 1 {
         return Ok(None);
     }
+    // 這件動過了：它之前等 10 秒、送不出去的提醒同一筆收掉（使用者看到這件已經換了樣子，提醒過時了）。
+    tx.execute(
+        "UPDATE alerts SET cleared_at = ?3 WHERE kind = ?1 AND cleared_at IS NULL \
+         AND subject IN (SELECT 'held:' || id FROM held WHERE job_id = ?2)",
+        params![ALERT_HELD_REFUSED, job, now],
+    )?;
     let version = expected + 1;
     let trail = Trail {
         notes: &c.notes,
@@ -2592,4 +2599,154 @@ pub(super) fn undo_upgrade(
     let applied = put_back(&tx, now, &row, p)?;
     tx.commit()?;
     Ok(applied)
+}
+
+/// 等 10 秒的選擇（`held` 表）。按下、復原、到時送出各一筆交易；判斷與寫入同一筆，從哪個入口送都一樣。
+/// - 按下：那件版本號要等於 `seen`（不讓版本號加一，所以按下那刻就要比）；〔併進〕先驗對象。
+/// - 到時送出：照存的動作走 `plan_move`＋`checked`（跟網頁直接按同一條路，所以照樣比版本號），
+///   送出與標 `sent` 同一筆；被拒（版本號變了、對象被放棄）標 `refused` 並開一則提醒，也同一筆。
+///   資料庫出錯整筆丟掉、那筆還開著，下一輪再送。拿掉「先看還沒結束」那句，`tests/store_held.rs` 的「同一筆送兩次」會紅。
+pub(super) fn held(
+    conn: &mut Connection,
+    now: Millis,
+    w: &HeldWrite,
+) -> Result<HeldDone, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let done = match w {
+        HeldWrite::Hold {
+            job,
+            seen,
+            slot,
+            press,
+            now,
+            due_at,
+            into,
+        } => {
+            let row = load(&tx, *job)?;
+            if row.version != *seen {
+                return Err(StoreError::Stale {
+                    job: *job,
+                    current: row.version,
+                    seen: *seen,
+                });
+            }
+            if let Some(into) = into {
+                merge_target(&tx, *job, *into)?;
+            }
+            tx.execute(
+                "UPDATE held SET ended = 'replaced', ended_at = ?2 WHERE slot = ?1 AND ended IS NULL",
+                params![slot, now],
+            )?;
+            tx.execute(
+                "INSERT INTO held (job_id, slot, press, at, due_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![job, slot, press, now, due_at],
+            )?;
+            HeldDone::Kept {
+                version: row.version,
+            }
+        }
+        HeldWrite::Undo { job, slot, now } => {
+            let undone = tx.execute(
+                "UPDATE held SET ended = 'undone', ended_at = ?3 \
+                 WHERE job_id = ?1 AND slot = ?2 AND ended IS NULL AND due_at > ?3",
+                params![job, slot, now],
+            )?;
+            if undone != 1 {
+                return Err(StoreError::Refused(Refusal::NotNow));
+            }
+            HeldDone::Kept {
+                version: load(&tx, *job)?.version,
+            }
+        }
+        HeldWrite::Fire { held, act, say } => {
+            let open: Option<Option<String>> = tx
+                .query_row("SELECT ended FROM held WHERE id = ?1", [held], |r| r.get(0))
+                .optional()?;
+            if !matches!(open, Some(None)) {
+                return Ok(HeldDone::Gone);
+            }
+            let sent = load(&tx, act.job).and_then(|row| {
+                let computed = plan_move(&tx, now, &row, &act.mv).map(|c| Change {
+                    grasp: act.grasp.clone(),
+                    ..c
+                });
+                checked(&tx, now, act.job, act.actor, &row, computed)
+            });
+            match sent {
+                Ok(applied) => {
+                    end_held(&tx, *held, "sent", now)?;
+                    HeldDone::Sent(Box::new(applied))
+                }
+                Err(e @ (StoreError::Db(_) | StoreError::Io(_))) => return Err(e),
+                Err(e) => {
+                    end_held(&tx, *held, "refused", now)?;
+                    let why = match e {
+                        StoreError::Stale { .. } => {
+                            "這 10 秒內這件被別的按鈕或 AI 動過，沒照舊的意思做".to_string()
+                        }
+                        other => other.to_string(),
+                    };
+                    // 寫是哪一件：兩筆同時被拒時，頁頂兩則分得出來，〔收起〕也不會一次收兩則。
+                    let title: Option<String> = tx
+                        .query_row("SELECT title FROM jobs WHERE id = ?1", [act.job], |r| {
+                            r.get(0)
+                        })
+                        .optional()?;
+                    let which = title.map_or(format!("工作 {}", act.job), |t| format!("「{t}」"));
+                    let raw = format!("{say}沒送出（{which}）：{why}");
+                    let subject = format!("held:{held}");
+                    super::writer::set_alert(&tx, ALERT_HELD_REFUSED, &subject, &raw, now)?;
+                    let version = tx
+                        .query_row("SELECT version FROM jobs WHERE id = ?1", [act.job], |r| {
+                            r.get(0)
+                        })
+                        .optional()?;
+                    HeldDone::Refused { version, why }
+                }
+            }
+        }
+        HeldWrite::Sweep { before } => HeldDone::Swept(tx.execute(
+            "UPDATE alerts SET cleared_at = ?3 WHERE kind = ?1 AND cleared_at IS NULL AND since < ?2",
+            params![ALERT_HELD_REFUSED, before, now],
+        )?),
+    };
+    tx.commit()?;
+    Ok(done)
+}
+
+fn end_held(tx: &Transaction, id: i64, how: &str, now: Millis) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE held SET ended = ?2, ended_at = ?3 WHERE id = ?1 AND ended IS NULL",
+        params![id, how, now],
+    )?;
+    Ok(())
+}
+
+/// 晚點提醒的規則：這件要停著等你（在本週、按過開始、照表要你出手）；選「有新動靜再說」時，
+/// 那件事不能是擋住 AI 的（AI 停著等你，不會自己有動靜，選了就永遠不回來）。放在寫入那一筆交易裡，
+/// 從哪個入口送都擋（拿掉 `tests/store_web_marks.rs` 從寫入層直接送那幾列會紅）。
+pub(super) fn may_snooze(tx: &Transaction, job: JobId, on_news: bool) -> Result<(), StoreError> {
+    let row = load(tx, job)?;
+    let not_now = Err(StoreError::Refused(Refusal::NotNow));
+    if row.place != Place::ThisWeek || !row.started {
+        return not_now;
+    }
+    let (table, state) = thaw(tx, &row)?;
+    let mut stmt =
+        tx.prepare("SELECT id, run FROM questions WHERE job_id = ?1 AND answer IS NULL")?;
+    let open = stmt
+        .query_map([job], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter_map(|(id, run)| {
+            Some(OpenQuestion {
+                id,
+                run: u64::try_from(run).ok()?,
+            })
+        })
+        .collect::<Vec<_>>();
+    match needs_you(&table, &state, &open) {
+        Some(need) if !(on_news && need.blocks_ai()) => Ok(()),
+        _ => not_now,
+    }
 }

@@ -12,7 +12,8 @@
 
 use crate::store::risk;
 use crate::store::snap::Side;
-use crate::store::{Read, Readable, Shelf, StoreError, You};
+use crate::store::{Millis, Read, Readable, Shelf, StoreError, You};
+use crate::web::press::held;
 use foreman_core::decide::Status;
 use foreman_core::needs_you::{Can, Waiting, YouKind};
 use foreman_core::place::Place;
@@ -27,6 +28,8 @@ pub struct Seen<'a> {
     pub state: Option<&'static str>,
     /// 畫面看得到的等你（`you` 那欄有值時）。
     pub you: Option<&'a You>,
+    /// 現在幾點（〔復原〕看在等的那筆到時了沒）。
+    pub now: Millis,
 }
 
 impl<'a> Seen<'a> {
@@ -86,9 +89,33 @@ impl<'a> Seen<'a> {
         )
     }
 
+    /// 停在程式格子沒做完、那格表裡寫了退回到哪：回退回的那一格（從 0 算）；其他回 `None`。
+    pub fn send_back_to(&self) -> Option<usize> {
+        let r = self.ok()?;
+        let Status::WaitingYou {
+            step,
+            why: foreman_core::decide::Why::Broken { .. },
+            ..
+        } = &r.row.job.status
+        else {
+            return None;
+        };
+        foreman_core::table::send_back_to(r.table.as_ref()?, *step)
+    }
+
     /// 現在的執行編號。
     fn run(&self) -> Option<u64> {
         self.ok().and_then(|r| r.row.job.status.run())
+    }
+
+    /// 這件還沒結束的〔併進〕那筆的到時時間；沒有是 `None`。
+    fn merge_due(&self) -> Option<Millis> {
+        let slot = held::merge_slot(self.ok()?.row.id);
+        self.side
+            .held
+            .iter()
+            .find(|h| h.slot == slot)
+            .map(|h| h.due_at)
     }
 
     /// 這件現在給網頁看的那份文字的指紋；沒有是 `null`。
@@ -157,13 +184,25 @@ pub enum Go {
         ty: FactType,
     },
     To(Shelf),
+    /// 移去處，一起存懂多少、要懂到多深（新工作那排的〔本週做〕〔以後〕）。
+    ToGrasp(Shelf),
+    /// 先等 10 秒（`held.rs`）：新工作那排的〔併進〕。
+    Hold,
+    /// 收回在等的那筆：〔併進〕旁的〔復原〕。
+    Unhold,
+    /// 送回去修：帶 `input.text` 那句退回表裡寫的那一格。
+    SendBack {
+        run: u64,
+    },
+    /// 晚點提醒（`input` 的 `until`、`on_news`）；不動版本號。
+    Snooze,
+    /// 拿回來；不動版本號。
+    Unsnooze,
     Start,
     /// 放棄；`grasp` 為真時一起存懂多少、要懂到多深（新工作那排）。
     Drop {
         grasp: bool,
     },
-    /// 移到本週，一起存懂多少、要懂到多深（新工作那排的〔本週做〕）。
-    ThisWeekGrasp,
     Risk,
     /// 〔重新開始〕：不寫，回這件現在的樣子。
     Restart,
@@ -308,6 +347,30 @@ const NONE: &[&str] = &[];
 /// 這條接上的每一列。順序照格式說明動作表。
 pub static ROWS: &[Row] = &[
     Row {
+        button: "B11",
+        action: "snooze_set",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: &["until", "on_news"],
+        // 晚點提醒是使用者自己的事，不讓版本號加一（格式說明「版本號」那節）。
+        bumps: false,
+        only_if_can: false,
+        // 每張等你的卡都有；已經收著的按了是改時間。選「有新動靜再說」時擋住 AI 的不收，寫入那筆再驗一次。
+        shows: |s| s.you.is_some(),
+        judge: |_| Ok(Go::Snooze),
+    },
+    Row {
+        button: "B11",
+        action: "snooze_clear",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: NONE,
+        bumps: false,
+        only_if_can: false,
+        shows: |s| s.state == Some("snoozed"),
+        judge: |_| Ok(Go::Unsnooze),
+    },
+    Row {
         button: "B14",
         action: "plan_approve",
         check: CheckOf::Plan,
@@ -415,7 +478,7 @@ pub static ROWS: &[Row] = &[
         bumps: true,
         only_if_can: false,
         shows: undecided,
-        judge: |_| Ok(Go::ThisWeekGrasp),
+        judge: |_| Ok(Go::ToGrasp(Shelf::ThisWeek)),
     },
     Row {
         button: "B31",
@@ -426,7 +489,7 @@ pub static ROWS: &[Row] = &[
         bumps: true,
         only_if_can: false,
         shows: undecided,
-        judge: |_| Ok(Go::NotWired("〔以後〕還沒接上")),
+        judge: |_| Ok(Go::ToGrasp(Shelf::Later)),
     },
     Row {
         button: "B31",
@@ -434,10 +497,11 @@ pub static ROWS: &[Row] = &[
         check: CheckOf::None,
         check_fields: NONE,
         input: &["into", "know", "depth"],
-        bumps: true,
+        // 按下先等 10 秒，真的送出那刻才加一（`held.rs`）。
+        bumps: false,
         only_if_can: false,
         shows: undecided,
-        judge: |_| Ok(Go::NotWired("〔併進〕還沒接上")),
+        judge: |_| Ok(Go::Hold),
     },
     Row {
         button: "B31",
@@ -561,6 +625,43 @@ pub static ROWS: &[Row] = &[
         },
     },
     Row {
+        button: "B66",
+        action: "job_merge_undo",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: NONE,
+        bumps: false,
+        only_if_can: false,
+        // 只在有〔併進〕在等時畫；到時了（巡查最多晚一秒送出）回 not_now。
+        shows: |s| undecided(s) && s.merge_due().is_some(),
+        judge: |s| match s.merge_due() {
+            Some(due) if due > s.now => Ok(Go::Unhold),
+            _ => Err(Why::NotNow),
+        },
+    },
+    Row {
+        button: "B72",
+        action: "start_anyway",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: NONE,
+        bumps: true,
+        only_if_can: false,
+        shows: |s| s.other() == Some("after_cancelled"),
+        judge: approve,
+    },
+    Row {
+        button: "B73",
+        action: "gate_pass",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: NONE,
+        bumps: true,
+        only_if_can: false,
+        shows: |s| s.other() == Some("gate_unknown"),
+        judge: approve,
+    },
+    Row {
         button: "B70",
         action: "plan_return",
         check: CheckOf::Plan,
@@ -582,14 +683,27 @@ pub static ROWS: &[Row] = &[
         shows: |s| kind_is(s, YouKind::ConfirmDirection),
         judge: risk_raise,
     },
+    Row {
+        button: "B77",
+        action: "job_send_back",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: &["text"],
+        bumps: true,
+        // 只有控制程式自己停下（程式格子沒做完）、表裡寫了退回到哪的才有；其他失敗卡整顆不畫。
+        only_if_can: true,
+        shows: |s| kind_is(s, YouKind::Failed),
+        judge: |s| match (s.run(), s.send_back_to()) {
+            (Some(run), Some(_)) => Ok(Go::SendBack { run }),
+            _ => Err(Why::NotNow),
+        },
+    },
 ];
 
 /// 畫面會畫、這一關還沒接上的按鈕：（編號, 哪種卡會畫）。整包照樣列、標 `not_wired`。
 type Shows = fn(&Seen) -> bool;
 
 static NOT_WIRED: &[(&str, Shows)] = &[
-    // 〔晚點提醒〕：每張等你的卡都有。
-    ("B11", |s| s.you.is_some()),
     // 授權勾選框：核准計畫那頁與還沒開始那排。
     ("B15", |s| {
         kind_is(s, YouKind::ApprovePlan) || (not_started(s) && !s.waiting_start())
@@ -599,8 +713,6 @@ static NOT_WIRED: &[(&str, Shows)] = &[
     ("B13", |s| kind_is(s, YouKind::Choose)),
     ("B19", |s| kind_is(s, YouKind::FirstTake)),
     ("B20", |s| kind_is(s, YouKind::FirstTake)),
-    ("B72", |s| s.other() == Some("after_cancelled")),
-    ("B73", |s| s.other() == Some("gate_unknown")),
 ];
 
 /// 這顆、這個動作是哪一列；沒有回 `None`。

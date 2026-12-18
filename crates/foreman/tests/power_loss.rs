@@ -373,6 +373,9 @@ impl Store for Sneaky {
     fn flush_soon(&self) {
         self.h.flush_soon();
     }
+    fn held(&self, w: foreman::store::HeldWrite) -> Result<foreman::store::HeldDone, StoreError> {
+        self.h.held(w)
+    }
 }
 
 /// AI 格子交給 `Sneaky` 交回，這裡什麼都不做。

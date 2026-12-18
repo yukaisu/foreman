@@ -59,8 +59,8 @@ use crate::cmd_table::read_under;
 use crate::store::read::{Reader, WaitingParent};
 use crate::store::writer::Handle;
 use crate::store::{
-    Act, Actor, Applied, EffectId, EffectRow, JobId, Millis, Move, MoveAct, NewChild, OpenChildren,
-    Opened, Read, StoreError, UpgradeDone, UpgradeWrite, Words,
+    Act, Actor, Applied, EffectId, EffectRow, HeldDone, HeldWrite, JobId, Millis, Move, MoveAct,
+    NewChild, OpenChildren, Opened, Read, StoreError, UpgradeDone, UpgradeWrite, Words,
 };
 use foreman_core::actions;
 use foreman_core::decide::{self, ChildSpec, Effect, Event, Refusal, Status};
@@ -104,6 +104,8 @@ pub trait Store {
     fn flush(&self) -> Result<(), StoreError>;
     /// 同 `flush`，不等回覆。不給預設，理由同上。
     fn flush_soon(&self);
+    /// 等 10 秒的選擇到時送出、收舊提醒（`web/press/held.rs`）。不給預設，理由同上。
+    fn held(&self, w: HeldWrite) -> Result<HeldDone, StoreError>;
     /// 到現在為止等寫入回覆的次數與累計時間（給印「慢的那一輪時間花在哪」用）。沒有在記的回 0。
     fn spent(&self) -> (u64, Duration) {
         (0, Duration::ZERO)
@@ -131,6 +133,9 @@ impl Store for Handle {
     }
     fn flush_soon(&self) {
         Handle::flush_soon(self);
+    }
+    fn held(&self, w: HeldWrite) -> Result<HeldDone, StoreError> {
+        Handle::held(self, w)
     }
     fn spent(&self) -> (u64, Duration) {
         Handle::spent(self)
@@ -203,6 +208,8 @@ pub struct Report {
     pub sys: (u64, u64),
     /// 這一輪等寫資料檔回覆的（次數, 毫秒）。所有寫入的複本合計，指令通道同時寫的也算進去。
     pub writes: (u64, u64),
+    /// 等 10 秒的選擇到時送出了的，一筆一句（「網頁：〔併進〕到時送出 工作 12 → 成功（第 8 版）」）。
+    pub fired: Vec<String>,
 }
 
 /// 一筆處理完的去向。
@@ -391,6 +398,8 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         // 工人剛交回的先收，再判開始與逾時。
         self.push_starts(now, &mut report)?;
         self.check_timeouts(now, &mut report)?;
+        // 網頁上按了先等 10 秒的選擇：到時的送出（計時在這裡，關掉網頁照樣送）。
+        crate::web::press::held::fire_due(&self.reader, &self.store, now, &mut report)?;
         let wrote_now = self.store.spent();
         report.writes = (
             wrote_now.0.saturating_sub(wrote.0),

@@ -430,14 +430,7 @@ pub fn send_back(ctx: &Ctx, job: JobId, seen: i64, note: &Words) -> u8 {
 
 /// 程式格子表裡寫的「不過時退回到哪一格」（從 0 算）；沒寫、讀不到、不是程式格子是 `None`。
 pub(super) fn send_back_to(read: &Readable, step: usize) -> Option<usize> {
-    let table = read.table.as_ref()?;
-    let Body::Program {
-        on_fail: Some(b), ..
-    } = &table.steps.get(step)?.body
-    else {
-        return None;
-    };
-    table.steps.iter().position(|s| s.id == b.back_to)
+    foreman_core::table::send_back_to(read.table.as_ref()?, step)
 }
 
 /// 不過的那格表裡寫的「退回到哪一格」（從 0 算）；沒寫、讀不到是原格。照 `decide` 的 `retry_failed`。

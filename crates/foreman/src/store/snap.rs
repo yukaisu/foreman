@@ -43,6 +43,17 @@ pub struct SnoozeRow {
     pub pressed_at: Millis,
 }
 
+/// 一筆還沒結束、等 10 秒才送出的選擇（`held` 表）；`press` 是當初送來的整份 JSON 原文。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldRow {
+    pub id: i64,
+    pub job: Option<JobId>,
+    pub slot: String,
+    pub press: String,
+    pub at: Millis,
+    pub due_at: Millis,
+}
+
 /// 這次執行問的、還沒答的一題（之前執行留下的畫面不給，也就不讀）；`options` 是 JSON 原文。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuestionRow {
@@ -170,6 +181,8 @@ pub struct Side {
     pub shown: BTreeMap<String, String>,
     /// 歷史最後一筆改風險的紀錄。
     pub risk_set: Option<RiskSet>,
+    /// 還沒結束的等 10 秒選擇，照編號排。
+    pub held: Vec<HeldRow>,
 }
 
 /// 別件工作的標題，與它結束了沒（做完、取消都算；狀態讀不出來算沒有）。
@@ -336,6 +349,15 @@ impl<'a> Snap<'a> {
                 .collect::<Result<_, _>>()?;
         }
         Ok(out)
+    }
+
+    /// 最近 `days` 天（含今天，台北日期字串照字典序比）網頁按鈕按了幾次、幾次回畫面過期。
+    pub fn press_days(&self, since_day: &str) -> Result<(i64, i64), StoreError> {
+        let sql = "SELECT coalesce(sum(total), 0), coalesce(sum(stale), 0) FROM press_days WHERE day >= ?1";
+        Ok(self
+            .reader
+            .conn
+            .query_row(sql, [since_day], |r| Ok((r.get(0)?, r.get(1)?)))?)
     }
 
     /// 你上次按〔全部看過〕的時間。
@@ -542,6 +564,16 @@ impl<'a> Snap<'a> {
                 Ok(())
             },
         )?;
+        put(
+            &format!(
+                "SELECT job_id, id, slot, press, at, due_at FROM held \
+                 WHERE ended IS NULL AND job_id {THESE} ORDER BY id"
+            ),
+            &|s, r| {
+                s.held.push(held_row(r)?);
+                Ok(())
+            },
+        )?;
         // 每件只取最後一筆改風險的紀錄（〔計畫寫好先停下給我看〕能不能取消勾看它）。
         put(
             &format!(
@@ -571,6 +603,18 @@ impl<'a> Snap<'a> {
         }
         Ok(())
     }
+}
+
+/// 欄位順序：工作, 編號, slot, 送來的內容, 按下時間, 到時時間。
+pub(super) fn held_row(r: &Row) -> rusqlite::Result<HeldRow> {
+    Ok(HeldRow {
+        job: r.get(0)?,
+        id: r.get(1)?,
+        slot: r.get(2)?,
+        press: r.get(3)?,
+        at: r.get(4)?,
+        due_at: r.get(5)?,
+    })
 }
 
 /// 欄位順序：工作, 第幾版, 圖, 時間, 指紋。

@@ -370,6 +370,9 @@ impl Store for Counting {
     fn flush_soon(&self) {
         self.inner.flush_soon();
     }
+    fn held(&self, w: foreman::store::HeldWrite) -> Result<foreman::store::HeldDone, StoreError> {
+        self.inner.held(w)
+    }
 }
 
 #[test]

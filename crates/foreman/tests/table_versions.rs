@@ -419,6 +419,9 @@ impl Store for Racing {
     fn flush_soon(&self) {
         self.inner.flush_soon();
     }
+    fn held(&self, w: foreman::store::HeldWrite) -> Result<foreman::store::HeldDone, StoreError> {
+        self.inner.held(w)
+    }
 }
 
 /// 起一份巡查跑到大工作做完，回（子工作的指紋, 巡查記下的錯）。資料夾裡的 `leaf.toml` 是 `folder`；

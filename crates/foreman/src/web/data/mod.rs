@@ -81,6 +81,12 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
         if let Some((raw, since)) = gate.health() {
             health.push(json!({"raw": raw, "since": since.unwrap_or(now)}));
         }
+        // 從 7 天前那天零點算起：`since` 一天才換一次，畫面才不會每次重抓都當成「有變」整頁重畫、寫「剛剛開始」。
+        let from = crate::taipei::day_start(now - (STALE_DAYS - 1) * DAY);
+        let (total, stale) = s.press_days(&crate::taipei::date(from))?;
+        if let Some(raw) = stale_rate(total, stale) {
+            health.push(json!({"raw": raw, "since": from}));
+        }
         let accounts: Vec<Value> = s
             .accounts()?
             .into_iter()
@@ -101,7 +107,8 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
             "at": now,
             "mode": "normal",
             "last_seen_all_at": s.seen_all_at()?,
-            "buttons": {},
+            // 頁面層只接了〔全部看過〕（`web/press/mod.rs`）。
+            "buttons": {"B08": {"can": true}},
             "revisions": revisions,
             "jobs": jobs,
             "reports": upgrade::reports(s, now)?,
@@ -110,6 +117,24 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
             "accounts": accounts,
         }))
     })
+}
+
+const DAY: Millis = 86_400_000;
+/// 畫面過期比例看最近幾天（含今天，台北日期）。
+const STALE_DAYS: i64 = 7;
+/// 至少按幾次才算比例：次數太少時一兩次過期就超過，提醒會亂跳。
+const STALE_MIN: i64 = 20;
+
+/// 網頁按鈕回「畫面過期」佔幾成：超過 5% 代表版本號的比法太嚴、使用者常被擋，頁頂提醒一行，要不要改比法由人決定
+/// （只記、不自動調）。每次組整包現算，不存。剛好 5% 不算超過。
+pub fn stale_rate(total: i64, stale: i64) -> Option<String> {
+    if total < STALE_MIN || stale * 20 <= total {
+        return None;
+    }
+    let pct = (stale * 100 + total / 2) / total;
+    Some(format!(
+        "最近 {STALE_DAYS} 天網頁按鈕按了 {total} 次，{stale} 次（{pct}%）回畫面過期，超過 5%，要回頭看版本號的比法"
+    ))
 }
 
 /// 這幾件工作各組成一筆，照給的順序；第二個是讀壞的那幾格。

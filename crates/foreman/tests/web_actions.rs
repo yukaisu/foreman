@@ -429,6 +429,29 @@ fn held_problem(action: &str, sent: &Value, jobs: &[Value], back: &Value) -> Opt
                 && new[0]["input"] == sent["input"];
             (!ok).then(|| "選了之後 held 要剛好多一筆、是送出的那題與那個選項".to_string())
         }
+        // 〔併進〕：按了先放進 held、去處不動，到時才真的併（見格式說明「held」）。
+        "job_merge_into" => {
+            let new: Vec<&Value> = back["held"]
+                .as_array()?
+                .iter()
+                .filter(|h| h["id"].as_i64().is_some_and(|i| !before.contains(&i)))
+                .collect();
+            let ok = new.len() == 1
+                && new[0]["action"] == "job_merge_into"
+                && new[0]["input"] == sent["input"]
+                && back["place"] == "undecided";
+            (!ok).then(|| "按了〔併進〕要剛好多一筆在等、去處還是沒決定".to_string())
+        }
+        "job_merge_undo" => {
+            let was = jobs.iter().find(|j| j["id"] == sent["job"])?;
+            let merging = |j: &Value| {
+                j["held"]
+                    .as_array()
+                    .is_some_and(|hs| hs.iter().any(|h| h["action"] == "job_merge_into"))
+            };
+            (!merging(was) || merging(back))
+                .then(|| "〔復原〕之前那件要有〔併進〕在等、回來就沒有了".to_string())
+        }
         "press_undo" => {
             let id = sent["input"]["held"].as_i64()?;
             let want: BTreeSet<i64> = before.iter().copied().filter(|i| *i != id).collect();
@@ -636,7 +659,8 @@ fn every_reply_example_matches_the_table_and_its_fixture() {
                     &job["buttons"][button]
                 }
             };
-            if btn["can"] != true {
+            // B78〔看過這件〕不列在 `buttons`（打開面板時畫面自動送），不查能不能按。
+            if btn["can"] != true && button != "B78" {
                 wrong.push(format!("{at}：成功的例子，那顆按鈕在假資料裡要能按"));
             }
             if let Some(p) = held_problem(action, sent, jobs, &r["reply"]["job"]) {

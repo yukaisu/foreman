@@ -523,3 +523,144 @@ fn picking_a_b_a_on_a_revision_report_within_five_seconds_ends_on_a() {
     }
     drop(running);
 }
+
+/// 新工作那排〔併進…〕：按下整包 `held` 有一筆在等、版本號不動；按〔復原〕清掉，那件原封不動。
+/// 到時送出用假時鐘驗（`store_held.rs`、`engine_crash.rs`），這裡不真的等 10 秒。
+#[test]
+fn merge_into_waits_and_undo_takes_it_back() {
+    let s = Site::up("web-press-http-merge");
+    let mut ids = Vec::new();
+    for title in ["書單頁加上分享鈕", "書單頁改版"] {
+        let mut c = Command::new(BIN);
+        c.args(["job", "new"])
+            .arg(s.table.join("table.toml"))
+            .args(["--project", "shop", "--title", title])
+            .args(["--given", "risk=low"])
+            .args(["--risk-why", "只加一顆按鈕"])
+            .arg("--db")
+            .arg(&s.db);
+        let out = {
+            let _guard = forking();
+            c.output().unwrap()
+        };
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        ids.push(ids.len() as i64 + 1);
+    }
+    let (job, into) = (ids[0], ids[1]);
+    let before = s.job(job);
+    assert_eq!(before["place"], "undecided", "{before}");
+    let input = json!({"into": into, "know": "some", "depth": "gist"});
+    ok(&s.press(job, "B31", "job_merge_into", input), "併進");
+    let waiting = s.job(job);
+    assert_eq!(waiting["version"], before["version"], "按下不讓版本號加一");
+    let held = waiting["held"].as_array().unwrap();
+    assert_eq!(held.len(), 1, "{waiting}");
+    assert_eq!(held[0]["action"], "job_merge_into");
+    assert_eq!(held[0]["input"]["into"], into);
+    assert_eq!(waiting["buttons"]["B66"], json!({"can": true}), "{waiting}");
+    ok(&s.press(job, "B66", "job_merge_undo", Value::Null), "復原");
+    let back = s.job(job);
+    assert_eq!(back["held"], json!([]), "{back}");
+    assert_eq!(back["place"], "undecided");
+    assert_eq!(back["merged_into"], Value::Null);
+    assert!(
+        back["buttons"].get("B66").is_none(),
+        "沒在等就不畫〔復原〕：{back}"
+    );
+}
+
+/// 控制程式自己停下（程式格子沒做完）、表裡寫了退回到哪：〔送回去修〕帶的那句進了 AI 下一輪的題目。
+#[test]
+fn send_back_carries_the_note_to_the_next_prompt() {
+    let s = Site::up("web-press-http-send-back");
+    let dir = s.dir.join("back");
+    std::fs::create_dir_all(dir.join("prompts")).unwrap();
+    std::fs::write(
+        dir.join("prompts/implement.md"),
+        "照計畫寫程式。\nfake: form {\"summary\":{\"did\":\"寫好了\"}}\n",
+    )
+    .unwrap();
+    // 讀不懂的腳本：檢查那格每次都「沒做完」，停下等你。
+    std::fs::write(dir.join("broken.json"), "{ 不是 JSON").unwrap();
+    std::fs::write(
+        dir.join("table.toml"),
+        r#"title = "寫程式再檢查"
+name = "send-back"
+format = 4
+
+[[step]]
+id = "implement"
+kind = "ai"
+prompt = "prompts/implement.md"
+
+[[step]]
+id = "checks"
+kind = "program"
+action = "fake-facts"
+script = "broken.json"
+on_fail = { back_to = "implement", max = 2 }
+"#,
+    )
+    .unwrap();
+    let mut c = Command::new(BIN);
+    c.args(["job", "new"])
+        .arg(dir.join("table.toml"))
+        .args([
+            "--project",
+            "shop",
+            "--title",
+            "書單匯出加上排序",
+            "--now",
+            "--db",
+        ])
+        .arg(&s.db);
+    let out = {
+        let _guard = forking();
+        c.output().unwrap()
+    };
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let id = 1;
+    let until = Instant::now() + WAIT;
+    let job = loop {
+        let j = s.job(id);
+        if j["you"]["kind"] == "failed" {
+            break j;
+        }
+        assert!(Instant::now() < until, "等不到停下：{j}\n{}", s.said());
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(
+        job["you"]["detail"]["send_back_to"], "第 1 格 implement",
+        "{job}"
+    );
+    assert_eq!(job["buttons"]["B77"], json!({"can": true}), "{job}");
+    let note = "去背那支測試改成等圖片載完再比";
+    ok(
+        &s.press(id, "B77", "job_send_back", json!({"text": note})),
+        "送回去修",
+    );
+    // 退回後寫程式那格是新的一次執行（編號跳過停下等你那幾次），找第一個有派工單的。
+    let until = Instant::now() + WAIT;
+    loop {
+        let p = (3..10)
+            .map(|run| s.prompt(id, run))
+            .find(|p| !p.is_empty())
+            .unwrap_or_default();
+        if !p.is_empty() {
+            assert!(p.contains("上次被退回的原因：\n"), "{p}");
+            assert!(p.contains(note), "{p}");
+            break;
+        }
+        assert!(Instant::now() < until, "等不到退回後那次執行：{}", s.said());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}

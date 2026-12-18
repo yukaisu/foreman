@@ -693,6 +693,7 @@ const DETAILS: &[(&str, T)] = &[
             ("how", Code("failed.how")),
             ("raw", Str),
             ("pr_draft", Opt(&Int)),
+            ("send_back_to", Opt(&Str)),
         ]),
     ),
     ("unreadable", Obj(&[("raw", Str)])),
@@ -1614,14 +1615,38 @@ impl Checker<'_> {
             .filter_map(|q| q.get("id"))
             .collect();
         let mut waiting: Vec<&Value> = Vec::new();
+        // 兩種會先等 10 秒：B12 選項（復原用 B74）、新工作的〔併進〕（復原用 B66，一件最多一筆）。
+        let mut merges = 0;
         for h in &held {
             let (Some(q), Some(until)) = (h.get("question"), h.get("until")) else {
                 continue; // 少欄位另外報
             };
-            let why = if h.get("button").and_then(Value::as_str) != Some("B12")
-                || h.get("action").and_then(Value::as_str) != Some("question_answer")
-            {
-                "現在只有 B12 選項會先等 10 秒"
+            let pair = (
+                h.get("button").and_then(Value::as_str),
+                h.get("action").and_then(Value::as_str),
+            );
+            if pair == (Some("B31"), Some("job_merge_into")) {
+                merges += 1;
+                let why = if !q.is_null() {
+                    "〔併進〕那筆的 question 要是 null"
+                } else if !h.pointer("/input/into").is_some_and(Value::is_i64) {
+                    "〔併進〕那筆的 input 要有 into（併進哪件）"
+                } else if job.get("place").and_then(Value::as_str) != Some("undecided") {
+                    "〔併進〕只在去處還沒決定的新工作上等"
+                } else if merges > 1 {
+                    "〔併進〕一件最多一筆"
+                } else if until.as_u64() <= self.now {
+                    "時間已經過了，該送出、不該還在"
+                } else if job.pointer("/buttons/B66").is_none() {
+                    "〔併進〕在等的，buttons 要有 B66 復原"
+                } else {
+                    continue;
+                };
+                self.push(&format!("{at}.held"), ProblemKind::HeldBad, why);
+                continue;
+            }
+            let why = if pair != (Some("B12"), Some("question_answer")) {
+                "只有 B12 選項與 B31 併進會先等 10 秒"
             } else if !asked.contains(&q) {
                 "question 不是這件還沒答的題"
             } else if !option_of(job, q, h.pointer("/input/key")) {
@@ -1636,7 +1661,7 @@ impl Checker<'_> {
             };
             self.push(&format!("{at}.held"), ProblemKind::HeldBad, why);
         }
-        if !held.is_empty() && job.pointer("/buttons/B74").is_none() {
+        if held.len() > merges && job.pointer("/buttons/B74").is_none() {
             self.push(at, ProblemKind::HeldBad, "有在等的，buttons 要有 B74 復原");
         }
         for button in ["B12", "B13"] {
@@ -2245,6 +2270,13 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
             }),
             b("normal", Some(413), |j| {
                 j["buttons"]["B12"]["check"]["question"] = json!(89);
+            }),
+            b("from-store", Some(32), |j| {
+                j["buttons"].as_object_mut().unwrap().remove("B66");
+            }),
+            b("from-store", Some(32), |j| j["held"][0]["until"] = json!(1)),
+            b("from-store", Some(32), |j| {
+                j["held"][0]["input"] = json!({"know": "some"})
             }),
         ],
     }

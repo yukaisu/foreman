@@ -3,7 +3,7 @@
 // 守不到：真的按鈕畫出來長怎樣（web-check 在真瀏覽器按）、真的後端怎麼回（web-dev.test.mjs 守假後端）。
 import { test, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { ACTIONS, ARM_MS, draft, isArmed, isPending, NEXT_QUESTION_MS, press, reasonKey, resetAct, resultFor, setDraft, setupAct } from '../js/act.js';
+import { ACTIONS, ARM_MS, draft, isArmed, isPending, markSeen, NEXT_QUESTION_MS, press, reasonKey, resetAct, resultFor, setDraft, setupAct } from '../js/act.js';
 import { isEnter } from '../js/rows.js';
 import { okLink, okSrc } from '../js/dom.js';
 
@@ -342,4 +342,40 @@ test('選完一題馬上再按：同一件的下一題先不收，過了 0.6 秒
 test('連結只收 GitHub 的 https 網址', () => {
   assert.equal(okLink('https://github.com/a/b/pull/1'), true);
   for (const bad of ['http://github.com/a', 'https://github.com.evil.example/a', 'https://evil.example/https://github.com/', 'javascript:alert(1)', ' https://github.com/a', null, 3]) assert.equal(okLink(bad), false, String(bad));
+});
+
+// ---- 〔看過這件〕B78：打開面板自動送 ----
+
+test('看過這件：連得上、配對過、按鈕開著才送；同一件同一版只送一次；不寫結果字', async () => {
+  reply = { format: 4, ok: true, job: { ...J412(), seen_at: 5 } };
+  const cases = [
+    [{ transport: 'down', snapshot: { paired: true, buttons_open: true, jobs: [J412()] } }, false],
+    [{ transport: 'up', snapshot: { paired: false, buttons_open: true, jobs: [J412()] } }, false],
+    [{ transport: 'up', snapshot: { paired: true, buttons_open: false, jobs: [J412()] } }, false],
+    [{ transport: 'up', snapshot: { paired: true, buttons_open: true, jobs: [J412()] } }, true],
+  ];
+  for (const [v, want] of cases) {
+    view = v;
+    assert.equal(await markSeen(J412()), want, JSON.stringify(v));
+  }
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0], { format: 4, button: 'B78', action: 'job_seen', job: 412, version: 7, check: null, input: null });
+  assert.equal(view.snapshot.jobs[0].seen_at, 5, '回來的那件換進去');
+  assert.equal(resultFor(412), null, '不寫結果字');
+  assert.equal(await markSeen(J412()), false, '同一版不再送');
+  assert.equal(await markSeen({ ...J412(), version: 8 }), true, '換了一版再送');
+});
+
+test('看過這件：等回應時手上那件已經換成較新的一版，不拿讀回的舊版蓋掉；送不出去下次再送', async () => {
+  view = { transport: 'up', snapshot: { paired: true, buttons_open: true, jobs: [J412()] } };
+  reply = () => {
+    view.snapshot.jobs[0] = { ...J412(), version: 9 };
+    return { format: 4, ok: true, job: { ...J412(), seen_at: 5 } };
+  };
+  await markSeen(J412());
+  assert.equal(view.snapshot.jobs[0].version, 9);
+  reply = new Error('連不上');
+  assert.equal(await markSeen({ ...J412(), version: 10 }), false);
+  reply = { format: 4, ok: true, job: J412() };
+  assert.equal(await markSeen({ ...J412(), version: 10 }), true, '上次沒送到，這次照送');
 });

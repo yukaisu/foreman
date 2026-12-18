@@ -6,7 +6,7 @@ import { h, fill, icon, okLink } from './dom.js';
 import { kindOf, slotOf } from './board.js';
 import { isNew, LOCAL_ONLY, pressable } from './rules.js';
 import {
-  AGO, askedQuestion, blockedLabel, childLine, clock, GLOBAL_WHY, headline, idleFrom, KIND_LABEL, pickResult, prText, REVIEW_PICK, snoozeChoices, snoozeText, TRACKS, UNDECIDED_WHERE, waitsText, whyText,
+  AGO, askedQuestion, blockedLabel, childLine, clock, GLOBAL_WHY, headline, heldText, idleFrom, KIND_LABEL, mergeHeld, pickResult, prText, REVIEW_PICK, snoozeChoices, snoozeText, TRACKS, UNDECIDED_WHERE, waitsText, whyText,
 } from './text.js';
 import { canPick, unpicked } from './week.js';
 import { confirmLabel, disarm, draft, isArmed, isPending, needsConfirm, press, reasonKey, resultFor, setDraft } from './act.js';
@@ -361,10 +361,11 @@ export function byHandList(job, ctx, rs) {
         h('div', { class: 'l2' }, h('span', { class: 'tx' }, it.text), it.done ? h('span', { class: 'n' }, '做好了') : button(ctx, rs, job, 'B29', '做好了', { cls: '', key: String(it.n), input: { n: it.n }, attrs: { 'data-item': it.n } }))))));
 }
 
-// 〔晚點提醒〕攤開：幾個時間，晚點提醒中的多〔拿回來〕。看回報與要你親手做多「有新動靜再說」。
+// 〔晚點提醒〕攤開：幾個時間，晚點提醒中的多〔拿回來〕。不擋住 AI 的（合併、看回報、要你親手做）多「有新動靜再說」：
+// 擋住 AI 的照格式說明只收時間（後端也擋），不然 AI 一直停著、這件又不會再變，就永遠回不來。
 // fromChange：從晚點提醒那件的〔改時間〕打開（〔拿回來〕已經在旁邊，不重複放）；onSet：選好時間成功後再做的事。
 export function snoozeArea(job, ctx, rs, { fromChange = false, onSet = null } = {}) {
-  const onNews = ['report', 'by_hand'].includes(kindOf(job));
+  const onNews = job.you?.blocks_ai === false;
   const close = () => ctx.isOpen(`snooze:${job.id}`) && ctx.toggle(`snooze:${job.id}`);
   const picks = snoozeChoices(ctx.now, ctx.tz, onNews).map((c, i) =>
     button(ctx, rs, job, 'B11', c.label, {
@@ -551,8 +552,11 @@ function mergeTargets(job, ctx) {
 }
 
 // 新工作那排：兩格標籤、〔本週做〕〔以後〕、選要併進哪件的下拉加〔併進〕、〔放棄〕（寫原因，不按兩下）。
-// opts.onOk(action)：成功後再做的事（左欄清單拿來寫「移到哪」），〔併進〕先照舊記下剛併掉的那件。
+// 按了〔併進〕先等 10 秒（後端計時，見格式說明「held」）：這段時間整排換成「8 秒後併進「…」」〔復原〕。
+// opts.onOk(action)：成功後再做的事（左欄清單拿來寫「移到哪」）。
 export function newJobActs(job, ctx, rs, opts = {}) {
+  const wait = mergeHeld(job);
+  if (wait) return mergeWait(job, wait, ctx, rs);
   const kKey = `know:${job.id}`;
   const dKey = `depth:${job.id}`;
   const intoKey = `into:${job.id}`;
@@ -579,7 +583,7 @@ export function newJobActs(job, ctx, rs, opts = {}) {
     // 沒成功就把下拉退回沒選，同一件才能再選一次。
     const send = b31('併進', 'job_merge_into', {
       input: () => (draft(intoKey) ? { into: Number(draft(intoKey)), ...tags() } : null),
-      onOk: () => { ctx.markMerged?.(job.id); opts.onOk?.('job_merge_into'); },
+      onOk: () => opts.onOk?.('job_merge_into'),
       onBad: () => setDraft(intoKey, ''),
     });
     if (send && !draft(intoKey)) send.disabled = true;
@@ -605,13 +609,13 @@ export function newJobRow(job, ctx) {
       rs.below));
 }
 
-// 剛併進別件的新工作：留一小列寫併到哪、已移到放棄，後端給〔復原〕（B66）才畫。
-export function mergedRow(job, ctx) {
-  const rs = rowState(job.id);
-  const to = job.merged_into?.title ?? '別件';
-  return h('div', { class: 'xi', 'data-job': job.id, 'data-slot': 'merged' },
-    icon('drop', 'drop'),
-    h('div', {},
-      h('div', { class: 'l1' }, h('span', { class: 'hd' }, job.title)),
-      h('div', { class: 'acts' }, h('span', {}, `已併進「${to}」，移到「放棄」`), button(ctx, rs, job, 'B66', '復原', { cls: 'line' }), whyLine(rs), rs.res)));
+// 〔併進〕還在等 10 秒的那件：倒數的字（每秒由 main.js 照 data-until 換）與〔復原〕。
+// 要併進的那件從整包找標題；找不到寫編號。
+function mergeWait(job, wait, ctx, rs) {
+  const id = wait.input?.into;
+  const into = (ctx.snapshot.jobs ?? []).find((j) => j?.id === id)?.title ?? `#${id}`;
+  return [
+    h('span', { class: 'held', 'data-until': String(wait.until), 'data-into': into }, heldText(wait.until, ctx.now, into)),
+    button(ctx, rs, job, 'B66', '復原', { cls: 'line', attrs: { 'data-item': `${job.id}-undo` }, okText: () => '完成：復原了，這件沒併進去' }),
+  ];
 }

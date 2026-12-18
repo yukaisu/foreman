@@ -3,7 +3,7 @@
 // 按鈕有了結果（refreshTable）再多重畫摘要行 #sums 與標題列那幾顆按鈕。
 import { h, fill, icon } from './dom.js';
 import { byStream, classify, GROUP_ORDER, revealKeys, slotOf, tabCount } from './board.js';
-import { button, jobRow, mergedRow, newJobRow, noticeRow, revisionRow, rowState, whyLine } from './rows.js';
+import { button, jobRow, newJobRow, noticeRow, revisionRow, rowState, whyLine } from './rows.js';
 import { goalDone, leftoverCounts, snoozeText } from './text.js';
 import { goalCounts, ungoaled, unpicked } from './week.js';
 import { summaryRows } from './summary.js';
@@ -16,9 +16,9 @@ const $ = (id) => document.getElementById(id);
 const TITLES = { you: '等你', working: '在做', waiting: '在等', not_started: '還沒開始', finished: '做完', leftover: '上週沒選去處' };
 
 // 畫面自己的狀態：分組方式、搜尋字、攤開了哪些（key 例：finished、new、snoozed、kids:430、list:419、more:418、snooze:412）、
-// 剛按〔併進…〕併掉的新工作（留一小列給〔復原〕）、只看某幾件（null、{kind: 'goal', id} 掛在某個本週目標底下的、
+// 只看某幾件（null、{kind: 'goal', id} 掛在某個本週目標底下的、
 // {kind: 'unpicked'} 回顧中還沒選去處的）。
-const ui = { by: 'state', query: '', allOpen: false, open: new Set(), closed: new Set(), merged: new Set(), only: null };
+const ui = { by: 'state', query: '', allOpen: false, open: new Set(), closed: new Set(), only: null };
 // 只跟著這一列的小攤開（〔⋯〕、〔晚點提醒〕）不跟〔全部攤開〕、搜尋一起攤。
 const SMALL = /^(more|snooze|quiz):/;   // 只有自己點才攤開：〔全部攤開〕與搜尋不打開它們
 let view;
@@ -57,13 +57,6 @@ export function onSearch(fn) {
 }
 const searched = () => searchHooks.forEach((fn) => fn());
 
-// 剛按〔併進…〕併掉的新工作：在新工作那塊留一小列（併到哪、〔復原〕）。
-export function markMerged(id) {
-  ui.merged.add(id);
-}
-// 這一件是不是這頁剛併掉的（左欄「還沒決定」清單拿來留「已併進…」那張卡）。
-export const isMerged = (id) => ui.merged.has(id);
-
 // 預設攤開：搜尋時全部攤開；回顧中做完組攤開。搜尋時做完組一律攤開（收起過也一樣，不然搜得到卻看不到）。
 function isOpen(key) {
   if (SMALL.test(key)) return ui.open.has(key);
@@ -86,7 +79,7 @@ function toggle(key) {
 function ctxFor(c) {
   return {
     up: view.transport === 'up', snapshot: view.snapshot, now: view.now, tz: timeZone, isOpen, toggle, children: c.children, above: c.above,
-    sel: panelKey(), openJob: (job, tab) => openJobPanel(job, tab), openRev: (rev) => openRevisionPanel(rev), openReport: (id) => openReport(id), markMerged, reveal,
+    sel: panelKey(), openJob: (job, tab) => openJobPanel(job, tab), openRev: (rev) => openRevisionPanel(rev), openReport: (id) => openReport(id), reveal,
   };
 }
 
@@ -105,14 +98,13 @@ function section(key, title, n, rows, { you = false, tool = null, note = null } 
 // 等你組最下面兩行（一般列）：新工作等你決定去留、晚點提醒。
 function bottomLines(c, cx) {
   const lines = [];
-  const merged = (view.snapshot.jobs ?? []).filter((j) => j && ui.merged.has(j.id) && j.merged_into);
-  if (c.newJobs.length || merged.length) {
+  if (c.newJobs.length) {
     const open = isOpen('new');
     lines.push(h('div', { class: 'row', 'data-line': 'new' }, icon('q', 'q'),
       h('div', {},
-        h('div', { class: 'l1' }, h('span', { class: 'hd' }, c.newJobs.length ? `${c.newJobs.length} 件新工作等你決定去留` : '新工作都決定好了'), h('span', { class: 'right' }, toggleButton('new', '攤開'))),
+        h('div', { class: 'l1' }, h('span', { class: 'hd' }, `${c.newJobs.length} 件新工作等你決定去留`), h('span', { class: 'right' }, toggleButton('new', '攤開'))),
         h('div', { class: 'l2' }, h('span', { class: 'tx' }, view.snapshot.mode === 'planning' ? '也列在右邊挑選欄的「還沒決定」。' : '還沒決定要不要做，攤開逐件選。')),
-        open ? h('div', { class: 'exp' }, c.newJobs.map((j) => newJobRow(j, cx)), merged.map((j) => mergedRow(j, cx))) : null)));
+        open ? h('div', { class: 'exp' }, c.newJobs.map((j) => newJobRow(j, cx))) : null)));
   }
   if (c.snoozed.length) {
     const open = isOpen('snoozed');
