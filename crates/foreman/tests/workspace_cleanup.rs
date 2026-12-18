@@ -278,7 +278,12 @@ fn a_merge_of_a_version_someone_else_pushed_on_top_still_cleans_up() {
     // 合併那格比對前抓過分支：合併的那一版已經在控制程式那份裡。
     sh_git(
         &s.control(1),
-        &["fetch", "-q", "origin", &format!("+refs/heads/{b}:refs/foreman/pr-head")],
+        &[
+            "fetch",
+            "-q",
+            "origin",
+            &format!("+refs/heads/{b}:refs/foreman/pr-head"),
+        ],
     );
     assert_passed(cleanup(&s, 10, Some(("merged", &at))));
     assert_eq!(s.remote_branch(&b), None, "停在合併那一版的遠端分支該刪掉");

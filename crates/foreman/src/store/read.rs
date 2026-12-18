@@ -1572,7 +1572,11 @@ const TIDY_COLUMNS: &str =
 fn tidy_row(r: &Row) -> rusqlite::Result<super::Tidy> {
     let state: String = r.get(1)?;
     let state = super::TidyState::parse(&state).ok_or_else(|| {
-        rusqlite::Error::FromSqlConversionFailure(1, Type::Text, format!("收尾狀態 {state} 讀不懂").into())
+        rusqlite::Error::FromSqlConversionFailure(
+            1,
+            Type::Text,
+            format!("收尾狀態 {state} 讀不懂").into(),
+        )
     })?;
     Ok(super::Tidy {
         job: r.get(0)?,

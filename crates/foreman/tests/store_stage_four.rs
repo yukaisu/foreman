@@ -529,7 +529,9 @@ fn tidy_states_match_the_eighteenth_migration() {
     })
     .unwrap();
     let pr: String = conn
-        .query_row("SELECT state FROM prs WHERE job_id = ?1", [job], |r| r.get(0))
+        .query_row("SELECT state FROM prs WHERE job_id = ?1", [job], |r| {
+            r.get(0)
+        })
         .unwrap();
     assert_eq!(pr, "closed");
     let err = conn

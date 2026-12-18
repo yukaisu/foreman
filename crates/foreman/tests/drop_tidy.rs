@@ -190,8 +190,10 @@ fn an_open_pr_is_closed_and_everything_unpushed_lands_on_the_branch() {
     assert_eq!(got.state, "done", "{got:?}");
     assert_eq!(got.pr.as_deref(), Some("closed"));
     assert!(
-        got.detail
-            .starts_with(&format!("已關掉 PR #{}；還沒推的 4 個提交推到分支", pr.number)),
+        got.detail.starts_with(&format!(
+            "已關掉 PR #{}；還沒推的 4 個提交推到分支",
+            pr.number
+        )),
         "{got:?}"
     );
     assert!(got.detail.ends_with("兩份資料夾已刪"), "{got:?}");
@@ -200,7 +202,10 @@ fn an_open_pr_is_closed_and_everything_unpushed_lands_on_the_branch() {
     // 取回的那顆、舊份、AI 那份都找得到。
     let log = sh_git(&s.remote, &["rev-list", &tip]);
     assert!(log.contains(&collected), "取回的那顆要在分支上");
-    assert_eq!(file_on(&s, &tip, "ai.txt").as_deref(), Some("AI 那份沒取回的\n"));
+    assert_eq!(
+        file_on(&s, &tip, "ai.txt").as_deref(),
+        Some("AI 那份沒取回的\n")
+    );
     let kept_change = sh_git(&s.remote, &["log", "--all", "--format=%H %s", &tip])
         .lines()
         .find(|l| l.contains("放棄時舊份"))
@@ -211,13 +216,21 @@ fn an_open_pr_is_closed_and_everything_unpushed_lands_on_the_branch() {
         Some("舊份裡沒取回的\n")
     );
     // 舊份接進來不改分支的內容：最前面的內容是 AI 那份的（接在後面），沒有舊份的檔。
-    assert_eq!(file_on(&s, &tip, "kept.txt"), None, "分支內容不能倒退成舊份的");
+    assert_eq!(
+        file_on(&s, &tip, "kept.txt"),
+        None,
+        "分支內容不能倒退成舊份的"
+    );
     assert!(gone(&s));
     // 再收一次（上次收完才被砍）：PR 不再關、什麼都不動。
     let again = run(&s, 11, Some(&pr));
     assert_eq!(again.state, "done");
     assert_eq!(
-        s.hub_state().calls.iter().filter(|c| c.starts_with("closed")).count(),
+        s.hub_state()
+            .calls
+            .iter()
+            .filter(|c| c.starts_with("closed"))
+            .count(),
         1
     );
 }
@@ -289,7 +302,12 @@ fn killed_after_every_step_it_still_ends_the_same_way() {
         });
         assert!(first.is_err(), "第 {k} 個該被砍");
         let got = run(&s, 11, Some(&pr));
-        assert_eq!(got.state, "done", "砍在第 {k} 個（{}）：{got:?}", marks[k - 1]);
+        assert_eq!(
+            got.state,
+            "done",
+            "砍在第 {k} 個（{}）：{got:?}",
+            marks[k - 1]
+        );
         assert!(gone(&s), "砍在第 {k} 個：資料夾要刪掉");
         let hub = s.hub_state();
         assert_eq!(hub.prs[0].state, "CLOSED");
@@ -302,7 +320,11 @@ fn killed_after_every_step_it_still_ends_the_same_way() {
         let subs = subjects(&s, &tip);
         let count = |w: &str| subs.iter().filter(|l| l.starts_with(w)).count();
         assert_eq!(
-            (count("接上舊份"), count("放棄時舊份"), count("放棄時 AI 那份")),
+            (
+                count("接上舊份"),
+                count("放棄時舊份"),
+                count("放棄時 AI 那份")
+            ),
             (1, 1, 1),
             "砍在第 {k} 個：每份只存一次：{subs:?}"
         );
@@ -324,7 +346,11 @@ fn a_branch_someone_else_moved_stops_with_commands_but_a_branch_ahead_is_fine() 
     assert_passed(s.act(1, 6, "collect-changes"));
     let got = run(&s, 10, Some(&pr));
     assert_eq!(got.state, "stuck", "{got:?}");
-    assert_eq!(got.pr.as_deref(), Some("closed"), "關了 PR 之後才卡住也要帶");
+    assert_eq!(
+        got.pr.as_deref(),
+        Some("closed"),
+        "關了 PR 之後才卡住也要帶"
+    );
     assert!(
         got.detail.contains(&format!(
             "分支 {BRANCH} 上有不是控制程式推的提交（{}），還沒推的 1 個提交存不上去",
@@ -332,7 +358,10 @@ fn a_branch_someone_else_moved_stops_with_commands_but_a_branch_ahead_is_fine() 
         )),
         "{got:?}"
     );
-    assert!(got.detail.contains(&format!("push origin HEAD:refs/heads/{BRANCH}-kept")));
+    assert!(
+        got.detail
+            .contains(&format!("push origin HEAD:refs/heads/{BRANCH}-kept"))
+    );
     assert!(got.detail.contains("確定不要了就自己刪：rm -rf"));
     assert!(got.detail.contains(&s.control(1).display().to_string()));
     assert!(got.detail.contains(".kept-*"));
@@ -358,7 +387,10 @@ fn a_merged_pr_is_not_pushed_back_unless_something_new_was_saved() {
     let h = s.coded(1, "pub fn a() { 1; }\n");
     let pr = opened_pr(&s);
     let merged = pr_of(&s.gh_act(&s.gh_order(1, 6, "merge", Some(pr.clone()), &[&h])));
-    sh_git(&s.remote, &["update-ref", "-d", &format!("refs/heads/{BRANCH}")]);
+    sh_git(
+        &s.remote,
+        &["update-ref", "-d", &format!("refs/heads/{BRANCH}")],
+    );
     let got = run(&s, 10, Some(&merged));
     assert_eq!(got.state, "done", "{got:?}");
     assert_eq!(s.remote_branch(BRANCH), None, "合併過的不推回去");
@@ -369,9 +401,16 @@ fn a_merged_pr_is_not_pushed_back_unless_something_new_was_saved() {
     let h = s.coded(1, "pub fn a() { 1; }\n");
     let pr = opened_pr(&s);
     s.gh_act(&s.gh_order(1, 6, "merge", Some(pr.clone()), &[&h]));
-    sh_git(&s.remote, &["update-ref", "-d", &format!("refs/heads/{BRANCH}")]);
+    sh_git(
+        &s.remote,
+        &["update-ref", "-d", &format!("refs/heads/{BRANCH}")],
+    );
     let got = run(&s, 10, Some(&pr));
-    assert_eq!((got.state.as_str(), got.pr.as_deref()), ("done", Some("merged")), "{got:?}");
+    assert_eq!(
+        (got.state.as_str(), got.pr.as_deref()),
+        ("done", Some("merged")),
+        "{got:?}"
+    );
     assert!(got.detail.contains(&format!("PR #{} 已經合併", pr.number)));
     assert_eq!(s.remote_branch(BRANCH), None);
 
@@ -382,7 +421,10 @@ fn a_merged_pr_is_not_pushed_back_unless_something_new_was_saved() {
     let merged = pr_of(&s.gh_act(&s.gh_order(1, 6, "merge", Some(pr.clone()), &[&h])));
     ai_writes(&s, "late.txt", "合併後才改的\n");
     keep_old(&s);
-    sh_git(&s.remote, &["update-ref", "-d", &format!("refs/heads/{BRANCH}")]);
+    sh_git(
+        &s.remote,
+        &["update-ref", "-d", &format!("refs/heads/{BRANCH}")],
+    );
     let got = run(&s, 10, Some(&merged));
     assert_eq!(got.state, "done", "{got:?}");
     let tip = s.remote_branch(BRANCH).expect("有新存的要推");
@@ -396,7 +438,10 @@ fn a_branch_with_a_strange_name_or_a_vanished_pr() {
     sh_git(&s.control(1), &["branch", "-m", "mine"]);
     let got = run(&s, 10, None);
     assert_eq!(got.state, "stuck", "{got:?}");
-    assert!(got.detail.contains("沒有切在 foreman/ 開頭的工作分支上"), "{got:?}");
+    assert!(
+        got.detail.contains("沒有切在 foreman/ 開頭的工作分支上"),
+        "{got:?}"
+    );
     assert!(s.control(1).exists());
 
     // GitHub 上找不到這個 PR（repo 被刪、換過名）：當成沒有要關的，往下走。
@@ -497,7 +542,11 @@ fn conflict_markers_are_saved_only_if_the_ai_touched_them() {
         s.coded(1, "pub fn a() { 1; }\n");
         s.push(1);
         let main = s.on_main("m", &[("src/lib.rs", Some(b"pub fn a() { 9; }\n"))]);
-        ai_writes(&s, "src/lib.rs", "<<<<<<< ours\n1\n=======\n9\n>>>>>>> main\n");
+        ai_writes(
+            &s,
+            "src/lib.rs",
+            "<<<<<<< ours\n1\n=======\n9\n>>>>>>> main\n",
+        );
         let control = s.control(1);
         let from = tree_of(&control, &head(&s)).unwrap();
         let snap = snapshot(&control, &s.ai(1), &from).unwrap();

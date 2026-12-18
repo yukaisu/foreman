@@ -31,10 +31,10 @@
 
 use super::schema;
 use super::{
-    ALERT_ACCOUNT, AccountWrite, Act, AlertWrite, TidyWrite, Applied, Brief, By, Changed, DropTrial, Dropped,
+    ALERT_ACCOUNT, AccountWrite, Act, AlertWrite, Applied, Brief, By, Changed, DropTrial, Dropped,
     EditAct, EffectId, HeldDone, HeldWrite, JobId, Ledger, LedgerAct, MarkAct, Marked, Millis,
     MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, PickAct, Project, Publish,
-    PublishOutcome, Published, RiskAct, StoreError, SwitchAct, SwitchBack, TableRefusal,
+    PublishOutcome, Published, RiskAct, StoreError, SwitchAct, SwitchBack, TableRefusal, TidyWrite,
     UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply,
 };
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
@@ -663,7 +663,10 @@ fn serve(
             Request::Tidy(w, reply) => {
                 let result = tidy_write(&mut conn, &w);
                 out.answer(reply, result, |v| {
-                    Vec::from_iter(v.map(|version| Changed::Job { job: w.job, version }))
+                    Vec::from_iter(v.map(|version| Changed::Job {
+                        job: w.job,
+                        version,
+                    }))
                 });
             }
             Request::SetProject(p, reply) => {
@@ -1106,7 +1109,9 @@ fn tidy_write(conn: &mut Connection, w: &TidyWrite) -> Result<Option<i64>, Store
         )?;
         if changed > 0 {
             told = tx
-                .query_row("SELECT version FROM jobs WHERE id = ?1", [w.job], |r| r.get(0))
+                .query_row("SELECT version FROM jobs WHERE id = ?1", [w.job], |r| {
+                    r.get(0)
+                })
                 .optional()?;
         }
     }

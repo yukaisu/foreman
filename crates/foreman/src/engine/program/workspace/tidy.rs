@@ -7,16 +7,16 @@
 //!    找不到這個 PR（repo 被刪、換過名）當成沒有要關的，往下走。`mark("tidy:pr")`。專案的遠端不是 GitHub → 沒有 PR 可關。
 //! 2. 分支開過（`refs/foreman/base` 在）：
 //!    a. 先記下存之前的 HEAD（`refs/foreman/tidy-from`，已經有就沿用）。舊份（`j<工作>.kept-*`，`renew_ai` 換新 AI 那份時改名留著的）
-//!       由舊到新：內容跟它自己的 HEAD 那顆（K0）或分支歷史上（`base` 到 HEAD）某一版一樣就是取回過、不存
-//!       （舊份自己的 HEAD 停在它被複製出來那時，取回不會動它）；不一樣存成 K1（上一顆是 K0），再用一個
-//!       「內容照 HEAD、兩個上一顆（HEAD、K1）」的提交接進分支——分支最前面的內容不會倒退成舊份的。讀不到 K0 → 上一顆改用 `base`。
-//!       AI 那份有沒取回的改動 → 存成一個提交接在 HEAD 後面。每存一個 `mark("tidy:saved")`。重來時認得做過：舊份看
-//!       `base..HEAD` 的提交訊息裡有沒有它的名字，AI 那份看快照是不是已經是 HEAD 的內容。
+//!    由舊到新：內容跟它自己的 HEAD 那顆（K0）或分支歷史上（`base` 到 HEAD）某一版一樣就是取回過、不存
+//!    （舊份自己的 HEAD 停在它被複製出來那時，取回不會動它）；不一樣存成 K1（上一顆是 K0），再用一個
+//!    「內容照 HEAD、兩個上一顆（HEAD、K1）」的提交接進分支——分支最前面的內容不會倒退成舊份的。讀不到 K0 → 上一顆改用 `base`。
+//!    AI 那份有沒取回的改動 → 存成一個提交接在 HEAD 後面。每存一個 `mark("tidy:saved")`。重來時認得做過：舊份看
+//!    `base..HEAD` 的提交訊息裡有沒有它的名字，AI 那份看快照是不是已經是 HEAD 的內容。
 //!    b. PR 已合併、存之前的 HEAD 在合併的那一版的歷史裡、2a 沒存出新提交 → 不用推（GitHub 合併後自動刪掉的分支不推回去）。
-//!       分支名不是 `foreman/` 開頭 → 卡住。HEAD 不是 `base`：看遠端同名分支——不在、或是 HEAD 的祖先 → 推（只往前推）；
-//!       就是 HEAD、或 HEAD 是它的祖先（同事在 PR 上多推過）→ 不用推；兩邊分岔 → 卡住。`mark("tidy:pushed")`。
+//!    分支名不是 `foreman/` 開頭 → 卡住。HEAD 不是 `base`：看遠端同名分支——不在、或是 HEAD 的祖先 → 推（只往前推）；
+//!    就是 HEAD、或 HEAD 是它的祖先（同事在 PR 上多推過）→ 不用推；兩邊分岔 → 卡住。`mark("tidy:pushed")`。
 //!    c. 專案沒有遠端（只登記本機 repo）：不推。控制程式那份的 origin 就是你的 repo，只讀地抓同名分支來比：
-//!       HEAD 是它的祖先或就是它 → 照刪；不是 → 卡住，印要留時自己抓的指令。控制程式不寫你的 repo。
+//!    HEAD 是它的祖先或就是它 → 照刪；不是 → 卡住，印要留時自己抓的指令。控制程式不寫你的 repo。
 //! 3. `workspace::remove_copies`：AI 那份、控制程式那份、`.kept-` 舊份、暫存處、歸屬記號（`cleanup:ai`、`cleanup:control`）。
 //! 4. 結果一律交「過」，`facts` 帶 `tidy_state`（`done`／`retry`／`stuck`）、`tidy_detail`（給人看的那句）、
 //!    `tidy_pr`（這次看到 PR 已關掉或已合併才有）。連不上、`gh` 沒登入或沒裝 → `retry`（不附刪除指令：沒推的可能還沒推）；
@@ -80,7 +80,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             Err(why) => return Ok(stuck(ws, order, why, None)),
         };
         match close_pr(&gh, p.number) {
-            Ok(Closed::Closed(already)) => {
+            Ok(PrSeen::Closed(already)) => {
                 seen_pr = Some(PrEnd::Closed);
                 said.push(if already {
                     format!("PR #{} 已經關掉", p.number)
@@ -88,7 +88,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                     format!("已關掉 PR #{}", p.number)
                 });
             }
-            Ok(Closed::Merged(at)) => {
+            Ok(PrSeen::Merged(at)) => {
                 seen_pr = Some(PrEnd::Merged);
                 said.push(format!("PR #{} 已經合併", p.number));
                 pr = Some(OrderPr {
@@ -96,7 +96,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                     head: at,
                 });
             }
-            Ok(Closed::Missing) => said.push(format!(
+            Ok(PrSeen::Missing) => said.push(format!(
                 "GitHub 上找不到 PR #{}（repo 可能被刪掉或換了名），沒有關",
                 p.number
             )),
@@ -127,7 +127,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
 }
 
 /// 關 PR 的結果。
-enum Closed {
+enum PrSeen {
     /// 關掉了；`true` 是本來就關著。
     Closed(bool),
     /// 已經合併：合併的那一版。
@@ -137,28 +137,26 @@ enum Closed {
 }
 
 /// 第 1 步：先查再關。
-fn close_pr(gh: &Gh, number: i64) -> Result<Closed, Step> {
+fn close_pr(gh: &Gh, number: i64) -> Result<PrSeen, Step> {
     let n = number.to_string();
     let viewed = gh.call(&["pr", "view", &n, "--json", "state,headRefOid"], None);
     if let Ok(o) = &viewed
         && o.code != 0
         && NOT_FOUND_PR.iter().any(|w| o.stderr.contains(w))
     {
-        return Ok(Closed::Missing);
+        return Ok(PrSeen::Missing);
     }
     let v = gh_json(viewed)?;
     match v["state"].as_str() {
         Some("OPEN") => {
             gh_ok(gh.call(&["pr", "close", &n], None))?;
-            Ok(Closed::Closed(false))
+            Ok(PrSeen::Closed(false))
         }
-        Some("CLOSED") => Ok(Closed::Closed(true)),
-        Some("MERGED") => Ok(Closed::Merged(
+        Some("CLOSED") => Ok(PrSeen::Closed(true)),
+        Some("MERGED") => Ok(PrSeen::Merged(
             v["headRefOid"].as_str().unwrap_or_default().to_string(),
         )),
-        other => Err(Step::Flaky(format!(
-            "gh pr view 回的狀態看不懂：{other:?}"
-        ))),
+        other => Err(Step::Flaky(format!("gh pr view 回的狀態看不懂：{other:?}"))),
     }
 }
 
@@ -433,12 +431,7 @@ fn save_ai(control: &Path, ai: &Path) -> Result<Option<Vec<String>>, String> {
     if snap.tree == synced || snap.tree == at_head {
         return Ok(None);
     }
-    let c = commit(
-        control,
-        &snap.tree,
-        &[&now],
-        "放棄時 AI 那份還沒取回的改動",
-    )?;
+    let c = commit(control, &snap.tree, &[&now], "放棄時 AI 那份還沒取回的改動")?;
     move_head(control, &c, &now)?;
     set_ref(control, REF_AI_HEAD, &c)?;
     set_ref(control, REF_AI_TREE, &snap.tree)?;
