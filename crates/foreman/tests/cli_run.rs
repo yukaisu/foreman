@@ -362,6 +362,15 @@ fn argument_errors_are_printed_together_and_exit_2() {
             vec!["--github", "gh", "--github", "fake"],
             "--github 給了兩次",
         ),
+        // 查詢間隔只給測試縮短假 GitHub：跟真的一起給會把 GitHub 每小時的上限打爆，算打錯。
+        (
+            vec!["--github", "gh", "--github-poll-ms", "50"],
+            "--github-poll-ms 只准跟 --github fake 一起給",
+        ),
+        (
+            vec!["--github-poll-ms", "0"],
+            "--github-poll-ms 要是 1 以上的整數（毫秒），給的是 0",
+        ),
         (
             vec!["--ai-path-prepend"],
             "--ai-path-prepend 後面要接一個值",
