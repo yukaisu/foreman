@@ -528,3 +528,31 @@ fn nothing_left_is_done_without_a_worker() {
         (TidyState::Done, Some("沒有要收的"))
     );
 }
+
+/// 專案取消登記了，收尾的派工單組不出來：記 `retry`（說要先登記），不卡死；登記回來、過了 `tidy_retry` 照常派。
+#[test]
+fn an_unregistered_project_waits_for_registration_instead_of_getting_stuck() {
+    let mut r = rig("unregistered");
+    let wait = ms(r.watcher.config().tidy_retry);
+    let job = r.open();
+    r.give_folder(job, r.created_at(job));
+    r.drop_it(job);
+    Connection::open(&r.db)
+        .unwrap()
+        .execute("DELETE FROM projects WHERE name = 'foreman'", [])
+        .unwrap();
+    r.tick();
+    assert!(r.starts().is_empty(), "派工單組不出來不起工人");
+    let t = r.tidy(job);
+    assert_eq!(t.state, TidyState::Retry, "{t:?}");
+    assert!(
+        t.detail
+            .as_deref()
+            .is_some_and(|d| d.starts_with("專案 foreman 沒登記 repo 在哪，收不了")),
+        "{t:?}"
+    );
+    r.register();
+    r.tick_after(wait);
+    assert_eq!(r.starts(), vec![r.unit(job)]);
+    assert_eq!(r.state(job), TidyState::Running);
+}

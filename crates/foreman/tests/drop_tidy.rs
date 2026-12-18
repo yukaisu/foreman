@@ -364,7 +364,7 @@ fn a_branch_someone_else_moved_stops_with_commands_but_a_branch_ahead_is_fine() 
     );
     assert!(got.detail.contains("確定不要了就自己刪：rm -rf"));
     assert!(got.detail.contains(&s.control(1).display().to_string()));
-    assert!(got.detail.contains(".kept-*"));
+    assert!(got.detail.contains(".kept-'*"));
     assert!(s.ai(1).exists() && s.control(1).exists(), "卡住時不刪");
     assert_eq!(s.remote_branch(BRANCH), Some(other), "不蓋掉別人的");
 
@@ -511,7 +511,7 @@ fn a_project_without_a_remote_never_writes_your_repo() {
         "{got:?}"
     );
     assert!(got.detail.contains(&format!(
-        "要留：git -C {} fetch {} {BRANCH}:{BRANCH}",
+        "要留：git -C '{}' fetch '{}' {BRANCH}:{BRANCH}",
         s.user.display(),
         s.control(1).display()
     )));
@@ -570,5 +570,54 @@ fn conflict_markers_are_saved_only_if_the_ai_touched_them() {
     assert_eq!(
         file_on(&s, &tip, "src/lib.rs").as_deref(),
         Some("pub fn a() { 10; }\n")
+    );
+}
+
+#[test]
+fn the_delete_command_works_when_pasted_even_with_spaces_in_the_path() {
+    // 資料夾路徑有空格、分岔卡住：照印出來的刪除指令貼到終端機跑，刪掉的正好是這件工作的東西，旁邊別件的不動。
+    let s = site("tidy spaced path");
+    s.coded(1, "pub fn a() { 1; }\n");
+    s.push(1);
+    s.push_other(BRANCH, "other.txt");
+    ai_writes(&s, "src/lib.rs", "pub fn a() { 2; }\n");
+    assert_passed(s.act(1, 6, "collect-changes"));
+    keep_old(&s);
+    std::fs::create_dir_all(s.places.work.join("j12")).unwrap();
+    std::fs::create_dir_all(s.dir.join("out/.foreman-staging/j1-r4")).unwrap();
+    std::fs::create_dir_all(s.dir.join("out/.foreman-staging/j12-r1")).unwrap();
+    let got = run(&s, 10, None);
+    assert_eq!(got.state, "stuck", "{got:?}");
+    let cmd = got
+        .detail
+        .lines()
+        .find_map(|l| l.strip_prefix("確定不要了就自己刪："))
+        .expect("該附刪除指令")
+        .to_string();
+    let out = std::process::Command::new("sh")
+        .args(["-c", &cmd])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{cmd}：{out:?}");
+    assert!(gone(&s), "照指令刪完，這件的資料夾與舊份都不在：{cmd}");
+    assert!(!s.places.work.join("j1.owner").exists());
+    assert!(s.places.work.join("j12").exists(), "別件的不能刪");
+    assert!(s.dir.join("out/.foreman-staging/j12-r1").exists());
+    assert!(!s.dir.join("out/.foreman-staging/j1-r4").exists());
+    assert!(s.user.exists() && s.remote.exists());
+}
+
+#[test]
+fn a_file_too_big_to_keep_is_named_even_when_nothing_else_changed() {
+    let s = site("tidy-too-big");
+    s.coded(1, "pub fn a() { 1; }\n");
+    s.push(1);
+    let big = std::fs::File::create(s.ai(1).join("big.bin")).unwrap();
+    big.set_len(60 * 1024 * 1024).unwrap();
+    let got = run(&s, 10, None);
+    assert_eq!(got.state, "done", "{got:?}");
+    assert!(
+        got.detail.contains("帶不走、沒存的檔：big.bin（60 MB"),
+        "資料夾刪掉之前要說哪個檔沒存：{got:?}"
     );
 }

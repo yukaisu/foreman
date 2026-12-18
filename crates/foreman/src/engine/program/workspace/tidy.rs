@@ -4,10 +4,10 @@
 //!
 //! 順序（改之前先讀；每一步都先查再做，被砍掉重來不會做出兩份；每一步之後 `mark`）：
 //! 1. 有 PR、資料檔記的不是已合併或已關掉：`gh pr view` → 開著就 `gh pr close`（不刪分支、不留言）；已合併、已關掉照實記；
-//!    找不到這個 PR（repo 被刪、換過名）當成沒有要關的，往下走。`mark("tidy:pr")`。專案的遠端不是 GitHub → 沒有 PR 可關。
+//!    GitHub 回找不到這個 PR 當成沒有要關的，往下走（repo 被刪、換名時 gh 回的字沒驗過，認不出就當連不上、5 分鐘後再試）。`mark("tidy:pr")`。專案的遠端不是 GitHub → 沒有 PR 可關。
 //! 2. 分支開過（`refs/foreman/base` 在）：
 //!    a. 先記下存之前的 HEAD（`refs/foreman/tidy-from`，已經有就沿用）。舊份（`j<工作>.kept-*`，`renew_ai` 換新 AI 那份時改名留著的）
-//!    由舊到新：內容跟它自己的 HEAD 那顆（K0）或分支歷史上（`base` 到 HEAD）某一版一樣就是取回過、不存
+//!    由舊到新：內容跟它自己的 HEAD 那顆（K0）、`base` 或分支上（`base..HEAD`）某一版一樣就是取回過、不存
 //!    （舊份自己的 HEAD 停在它被複製出來那時，取回不會動它）；不一樣存成 K1（上一顆是 K0），再用一個
 //!    「內容照 HEAD、兩個上一顆（HEAD、K1）」的提交接進分支——分支最前面的內容不會倒退成舊份的。讀不到 K0 → 上一顆改用 `base`。
 //!    AI 那份有沒取回的改動 → 存成一個提交接在 HEAD 後面。每存一個 `mark("tidy:saved")`。重來時認得做過：舊份看
@@ -41,7 +41,6 @@ use crate::workspace::{
 };
 use foreman_core::table::Value;
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -54,9 +53,10 @@ pub const DETAIL: &str = "tidy_detail";
 pub const PR: &str = "tidy_pr";
 
 /// 連不上、沒登入隔多久再派（巡查設定 `Config::tidy_retry` 的預設）。5 分鐘：登入、網路恢復後不用等太久，
-/// 一直壞的時候一小時也只打 12 次。
+/// 一直壞的時候一小時也只打 12 次。之後新首頁有〔重試〕按鈕、或收尾要趕在別的事之前做完時再縮短。
 pub const RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
 /// 收尾一次做超過這麼久就收掉、當成連不上（`Config::tidy_limit` 的預設）。30 分鐘：正常幾秒做完，`gh` 卡住才會這麼久。
+/// 很大的 repo 推一次要超過幾分鐘、常被這個時限打斷時再放寬。
 pub const LIMIT: Duration = Duration::from_secs(30 * 60);
 
 /// 存之前的 HEAD（見檔頭第 2a 步）。
@@ -96,10 +96,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                     head: at,
                 });
             }
-            Ok(PrSeen::Missing) => said.push(format!(
-                "GitHub 上找不到 PR #{}（repo 可能被刪掉或換了名），沒有關",
-                p.number
-            )),
+            Ok(PrSeen::Missing) => said.push(format!("GitHub 上找不到 PR #{}，沒有關", p.number)),
             Err(step) => return Ok(retry(step, None)),
         }
     } else if let Some(p) = ws.github.as_ref().and_then(|g| g.pr.as_ref()) {
@@ -283,7 +280,7 @@ fn keep_branch(
                 format!(
                     "分支 {b} 上有不是控制程式推的提交（{}），還沒推的 {n} 個提交存不上去，資料夾先不刪。\n要留：git -C {} push origin HEAD:refs/heads/{b}-kept",
                     short(t),
-                    control.display()
+                    quote(control.as_os_str())
                 )
             }));
         }
@@ -318,8 +315,8 @@ fn keep_branch(
 fn outside_your_repo(ws: &OrderWorkspace, b: &str, n: u64) -> String {
     format!(
         "分支 {b} 還有 {n} 個提交不在你的 repo 裡，資料夾先不刪。\n要留：git -C {} fetch {} {b}:{b}",
-        ws.project.path,
-        ws.control.display()
+        quote(std::ffi::OsStr::new(&ws.project.path)),
+        quote(ws.control.as_os_str())
     )
 }
 
@@ -396,15 +393,15 @@ fn save_kept(control: &Path, base: &str, kept: &Path) -> Result<Option<Vec<Strin
     // 舊份自己的 HEAD 一直停在它被複製出來那時，取回過的內容跟 K0 也不一樣。
     let saved_trees = Git::local(control)
         .args(["log", "--format=%T"])
-        .arg(format!("{base}^!"))
-        .arg("HEAD")
+        .arg(format!("{base}..HEAD"))
         .run()?;
     if snap.tree == from
+        || snap.tree == tree_of(control, base)?
         || String::from_utf8_lossy(&saved_trees.stdout)
             .lines()
             .any(|t| t == snap.tree)
     {
-        return Ok(None);
+        return Ok((!snap.stuck.is_empty()).then(|| snap.stuck.iter().map(|s| s.say()).collect()));
     }
     let k1 = commit(
         control,
@@ -429,7 +426,8 @@ fn save_ai(control: &Path, ai: &Path) -> Result<Option<Vec<String>>, String> {
     let synced = read_ref(control, REF_AI_TREE)?.unwrap_or_else(|| at_head.clone());
     let snap = snapshot(control, ai, &synced)?;
     if snap.tree == synced || snap.tree == at_head {
-        return Ok(None);
+        // 沒有東西要存，帶不走的檔照樣列出來（資料夾刪掉之後就沒了）。
+        return Ok((!snap.stuck.is_empty()).then(|| snap.stuck.iter().map(|s| s.say()).collect()));
     }
     let c = commit(control, &snap.tree, &[&now], "放棄時 AI 那份還沒取回的改動")?;
     move_head(control, &c, &now)?;
@@ -481,20 +479,29 @@ fn stuck(
     why: String,
     pr: Option<PrEnd>,
 ) -> ProgramOutcome {
-    let mut paths: Vec<OsString> = vec![
-        ws.ai.clone().into_os_string(),
-        kept_glob(&ws.ai),
-        ws.control.clone().into_os_string(),
+    // 跟 README「怎麼手動清」列的一樣：兩份資料夾與它們旁邊這件工作的 `.kept-`、`.new-`、`.drop-`、歸屬記號、暫存處。
+    // 路徑一律加引號（資料夾路徑裡可能有空格），萬用字元放在引號外面。
+    let (ai, control) = (ws.ai.as_os_str(), ws.control.as_os_str());
+    let beside = |dir: &std::ffi::OsStr, suffix: &str| {
+        let mut p = dir.to_os_string();
+        p.push(suffix);
+        format!("{}*", quote(&p))
+    };
+    let mut owner = ws.ai.as_os_str().to_os_string();
+    owner.push(".owner");
+    let mut paths: Vec<String> = vec![
+        quote(ai),
+        beside(ai, ".kept-"),
+        beside(ai, ".new-"),
+        beside(ai, ".drop-"),
+        quote(&owner),
+        quote(control),
+        beside(control, ".new-"),
+        beside(control, ".drop-"),
     ];
     if let Some(s) = &ws.staging {
-        let mut p = s.join(format!("j{}-", order.job)).into_os_string();
-        p.push("*");
-        paths.push(p);
+        paths.push(beside(s.join(format!("j{}-", order.job)).as_os_str(), ""));
     }
-    let paths: Vec<String> = paths
-        .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect();
     outcome(
         TidyState::Stuck,
         format!("{why}\n確定不要了就自己刪：rm -rf {}", paths.join(" ")),
@@ -502,10 +509,9 @@ fn stuck(
     )
 }
 
-fn kept_glob(ai: &Path) -> OsString {
-    let mut p = ai.as_os_str().to_os_string();
-    p.push(".kept-*");
-    p
+/// 給人貼到終端機的路徑：包單引號，裡面的單引號換成 `'\''`。
+fn quote(p: &std::ffi::OsStr) -> String {
+    format!("'{}'", p.to_string_lossy().replace('\'', "'\\''"))
 }
 
 fn outcome(state: TidyState, detail: String, pr: Option<PrEnd>) -> ProgramOutcome {

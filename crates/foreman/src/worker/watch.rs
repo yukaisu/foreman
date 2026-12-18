@@ -1695,7 +1695,7 @@ impl<V: Services> Watcher<V> {
     ///    （會不會每次都死分不出來，不每秒重打）。`retry` 不到 `tidy_retry` → 等。
     /// 6. 資料夾、舊份、暫存處都不在，資料檔裡也沒有開著的 PR → 直接記 `done`，不起工人。
     /// 7. 派：先等一次磁碟（對外的事做之前，放棄那一筆要已經在磁碟上；等不到這一輪不派）→ `start_unit`
-    ///    （這件的 AI 工人還沒停完就等），準備時清掉收尾資料夾、記 `running`、寫派工單。派工單組不出來 → 記 `stuck`。
+    ///    （這件的 AI 工人還沒停完就等），準備時清掉收尾資料夾、記 `running`、寫派工單。派工單組不出來 → 記 `retry`。
     ///
     /// 收尾工人不是任何一次執行：不記借出、不續租；卡住靠第 4 步。回這一輪之後還在收的那幾件的收尾工人。
     fn tidy_round(
@@ -1711,7 +1711,8 @@ impl<V: Services> Watcher<V> {
             }
         };
         let mut running = BTreeSet::new();
-        let mut flushed = false;
+        // 這一輪等磁碟的結果：`None` 還沒等過；等不到就這一輪都不派，其餘照走（還在收的照樣收進名單，第 4 步才不會收掉它們）。
+        let mut flushed: Option<bool> = None;
         for t in open {
             let unit = self.names.tidy_unit(t.job);
             let up = alive.contains(&unit);
@@ -1815,15 +1816,18 @@ impl<V: Services> Watcher<V> {
                 continue;
             }
             // 第 7 步：對外的事之前先等磁碟（一輪一次）。
-            if !flushed {
-                match self.handle.flush() {
-                    Ok(()) => flushed = true,
+            if flushed.is_none() {
+                flushed = Some(match self.handle.flush() {
+                    Ok(()) => true,
                     Err(StoreError::Closed) => return Err(Flow::Closed),
                     Err(e) => {
                         self.error(format!("等不到磁碟，這一輪不派收尾：{e}"));
-                        return Ok(running);
+                        false
                     }
-                }
+                });
+            }
+            if flushed == Some(false) {
+                continue;
             }
             // 這件的 AI 工人還沒停完（`Busy`）：只等，不請它收（巡查叫停那條路會收）；檢查在準備之前，等的時候不會每輪重寫。
             match self.start_unit(now, t.job, &unit, |me| me.prepare_tidy(now, &t, &dir)) {
@@ -1839,7 +1843,7 @@ impl<V: Services> Watcher<V> {
     }
 
     /// 派收尾前的準備：清掉收尾資料夾（上一次的派工單、結果、回報）、記 `running`、寫派工單，回要起的指令。
-    /// 寫入那支停了回 `Stopped`（呼叫的一方停這一輪）；派工單組不出來記 `stuck`、回 `NotYet`。
+    /// 寫入那支停了回 `Stopped`（呼叫的一方停這一輪）；派工單組不出來記 `retry`、回 `NotYet`。
     fn prepare_tidy(
         &mut self,
         now: Millis,
@@ -1870,11 +1874,23 @@ impl<V: Services> Watcher<V> {
         });
         match order {
             Ok(()) => {}
-            Err(NoOrder::Stop(why) | NoOrder::Later(why)) => {
+            // 都隔 `tidy_retry` 再派：暫時的（資料檔讀不到、磁碟剛好滿）下次就好；專案沒登記（`workspace_part` 唯一會回 `Stop` 的）
+            // 等你登記之後也接得上。不寫 `stuck`：卡住之後沒有東西會重排收尾。
+            Err(not) => {
+                let mins = self.config.tidy_retry.as_secs() / 60;
+                let detail = match not {
+                    NoOrder::Later(why) => {
+                        format!("收尾的派工單這次組不出來，{mins} 分鐘後再試：{why}")
+                    }
+                    NoOrder::Stop(_) => format!(
+                        "專案 {p} 沒登記 repo 在哪，收不了：先跑 foreman project set {p} --path <repo 的資料夾>，之後 {mins} 分鐘內自己接著收",
+                        p = t.project
+                    ),
+                };
                 let wrote = self.handle.tidy(TidyWrite {
                     job: t.job,
-                    state: TidyState::Stuck,
-                    detail: Some(format!("收尾的派工單組不出來：{why}")),
+                    state: TidyState::Retry,
+                    detail: Some(detail),
                     now,
                     pr_state: None,
                 });
