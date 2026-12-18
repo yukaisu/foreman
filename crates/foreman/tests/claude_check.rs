@@ -1315,48 +1315,34 @@ fn unreadable_version_is_failed_without_record() {
     assert!(!Paths::for_db(&db).record().exists());
 }
 
-/// 工作停在沒做完：AI 反問使用者（結果檔帶了題目）是 (b) 沒照題目做，算沒驗成；其他照舊算沒過。
-/// 12-18 真的跑時，最便宜的模型在第 6 項反問「要檢查哪一部分」，被當成 Claude Code 壞了。拿掉看題目那段，這支會紅。
+/// 第 12 項以外 AI 反問使用者：那次執行收成 asked、工作留在那一格等答。要判成 (b) 沒驗成，不能等到時限判成沒過。
+/// 第 6 項走「等背景程式出現」那條等法、第 7 項走「等工作停下」那條，兩條都要接住。
+/// 12-18 真的跑時，最便宜的模型在第 6 項反問「要檢查哪一部分」。拿掉任一條等法裡看 asked 那段，這支會紅。
 #[test]
 fn ai_asking_back_is_not_verified() {
-    let with = |form: Option<foreman::worker::message::FormSaid>| Finish {
-        mockup_files: Vec::new(),
-        to_user: Vec::new(),
-        format: 1,
-        run: Some(1),
-        outcome: Outcome::Broken {
-            reason: "AI 想問你 1 題，提問還沒接上：…".to_string(),
-        },
-        conversation_id: None,
-        ai_error: None,
-        api_key_source: None,
-        result_line_at: None,
-        files_said: None,
-        files_check: None,
-        criteria_said: None,
-        criteria_check: None,
-        criteria_version: None,
-        quote_first_gaps: Vec::new(),
-        form,
-        account: None,
-        compactions: 0,
-        quota: None,
-    };
-    let asked: foreman::worker::message::FormSaid = serde_json::from_value(serde_json::json!({
-        "questions": [{"text": "要檢查哪一部分？", "options": [
-            {"key": "a", "text": "全部", "outcome": "全查", "recommended": true},
-            {"key": "b", "text": "一部分", "outcome": "少查", "recommended": false}
-        ], "default": "a", "due_hours": 1, "undoable": true}]
-    }))
-    .unwrap();
-    let why = "AI 想問你 1 題，提問還沒接上：…";
+    let s = Scene::new("ask-back", "ask-back");
+    for item in [6, 7] {
+        let started = std::time::Instant::now();
+        let (v, lines) = s.verify(&[item]);
+        let shown = lines.join("\n");
+        assert!(
+            shown.contains("沒驗成")
+                && shown.contains("AI 反問了 2 題（沒照題目做）：待辦清單要匯出成哪種格式？"),
+            "第 {item} 項：{v:?}\n{shown}"
+        );
+        assert!(
+            started.elapsed() < ITEM_LIMIT,
+            "第 {item} 項等到時限才判（花了 {:?}）",
+            started.elapsed()
+        );
+    }
+}
+
+/// 工作停在沒做完：Claude Code 回報的出錯是環境問題才算沒驗成，其他（例如改動取不回來）照舊算沒過。
+#[test]
+fn stuck_is_failed_unless_environment() {
     assert!(matches!(
-        judge_stuck(why, Some(&with(Some(asked)))),
-        Item::NotVerified(w) if w.contains("AI 反問了 1 題（沒照題目做）")
-    ));
-    assert!(matches!(
-        judge_stuck("改動取不回來", Some(&with(None))),
+        judge_stuck("改動取不回來", None),
         Item::Failed(w) if w == "沒做完：改動取不回來"
     ));
-    assert!(matches!(judge_stuck("結果檔讀不到", None), Item::Failed(_)));
 }

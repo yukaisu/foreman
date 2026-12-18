@@ -19,8 +19,9 @@
 //! - (a) Claude Code 自己回報出錯、原值落在白名單（`environment_trouble`）：API 回 429 或 5xx、同一段輸出裡額度被拒（`rejected`）。
 //!   額度快用完的警告（`allowed_warning`）不算：那時還能用，出錯另有原因。
 //!   沒登入時的原值還沒錄到，錄到前不收（寧可算沒過）。接不回對話、其他起不來一律算沒過。
-//! - (b) AI 沒照題目做：該開的背景程式、該寫的檔沒出現就交了結果，或 AI 自己回報不過、反問使用者（`judge_stuck`）。
-//!   最便宜的模型偶爾會這樣（12-18 真的跑時第 6 項反問「要檢查哪一部分」），不代表 Claude Code 壞了。
+//! - (b) AI 沒照題目做：該開的背景程式、該寫的檔沒出現就交了結果，或 AI 自己回報不過、在第 12 項以外反問使用者
+//!   （那次執行收成 asked，`judge_asked_back`）。最便宜的模型偶爾會這樣（12-18 真的跑時第 6 項反問「要檢查哪一部分」），
+//!   不代表 Claude Code 壞了。
 //! - (c) 拿不到 AI 程序的環境（程序已經不在）。
 //! - (d) 第 10 項：模型列的改檔清單補正一輪後還是對不上（模型列錯，不是 Claude Code 的問題）。
 //! - (e) 第 11 項：模型抄的完成條件補正一輪後還是跟原文不同（模型抄錯，不是 Claude Code 的問題）。
@@ -292,8 +293,7 @@ pub fn overall(items: &[Item]) -> Result<(), (bool, u32, String)> {
     }
 }
 
-/// 工作停在「沒做完」時怎麼算：Claude Code 回報的出錯是環境問題 → (a) 沒驗成；AI 沒做題目、反問使用者
-/// （結果檔帶了題目）→ (b) 沒驗成；其他 → 沒過。
+/// 工作停在「沒做完」時怎麼算：Claude Code 回報的出錯是環境問題 → (a) 沒驗成；其他 → 沒過。
 pub fn judge_stuck(reason: &str, finish: Option<&Finish>) -> Item {
     if let Some(env) = finish
         .and_then(|f| f.ai_error.as_ref())
@@ -301,14 +301,24 @@ pub fn judge_stuck(reason: &str, finish: Option<&Finish>) -> Item {
     {
         return Item::NotVerified(env);
     }
-    if let Some(n) = finish
-        .and_then(|f| f.form.as_ref())
-        .map(|f| f.questions.len())
-        .filter(|n| *n > 0)
-    {
-        return Item::NotVerified(format!("AI 反問了 {n} 題（沒照題目做）：{reason}"));
-    }
     Item::Failed(format!("沒做完：{reason}"))
+}
+
+/// 第 12 項以外，有一次執行被收成 asked（AI 沒做題目、反問使用者，工作留在那一格等答）→ (b) 沒驗成。
+/// 題目寫第一題問什麼；結果檔讀不到題目時只寫反問了。
+pub fn judge_asked_back(finish: Option<&Finish>) -> Item {
+    let questions = finish
+        .and_then(|f| f.form.as_ref())
+        .map(|f| f.questions.as_slice())
+        .unwrap_or_default();
+    match questions.first() {
+        Some(q) => Item::NotVerified(format!(
+            "AI 反問了 {} 題（沒照題目做）：{}",
+            questions.len(),
+            q.text
+        )),
+        None => Item::NotVerified("AI 反問了你（沒照題目做）".to_string()),
+    }
 }
 
 /// (a) Claude Code 自己回報出錯時，原值看得出是環境問題就回原因（算沒驗成），否則 `None`（算沒過）。
@@ -1626,16 +1636,29 @@ impl Bench {
         }
     }
 
-    /// 等工作停下；時限內沒停算沒過。
+    /// 被收成 asked 的那次執行（AI 反問使用者，工作留在那一格等答、不會停下）。
+    fn asked_run(&self, job: JobId) -> Option<u64> {
+        self.rows(job)
+            .into_iter()
+            .find(|r| r.result.as_deref() == Some("asked"))
+            .map(|r| r.run)
+    }
+
+    /// 等工作停下；中途 AI 反問使用者照 `judge_asked_back` 算（不然會一直等到時限、誤判成沒過）；時限內沒停算沒過。
     fn wait_end(&mut self, job: JobId, limit: Duration, stop: &AtomicBool) -> Result<Item, Halt> {
-        match self.wait(limit, stop, |b| b.ended(job).then_some(()))? {
-            Some(()) => Ok(self.judge_end(job)),
-            None => Ok(Item::Failed(format!("{} 秒內等不到結果", limit.as_secs()))),
-        }
+        let got = self.wait(limit, stop, |b| match b.asked_run(job) {
+            Some(run) => Some(Some(run)),
+            None => b.ended(job).then_some(None),
+        })?;
+        Ok(match got {
+            Some(Some(run)) => judge_asked_back(self.finish_of(job, run).as_ref()),
+            Some(None) => self.judge_end(job),
+            None => Item::Failed(format!("{} 秒內等不到結果", limit.as_secs())),
+        })
     }
 
     /// 等第 `run` 次執行的單位裡出現符合 `want` 的程序（回那支），或工作先停下（回 `Err(停下時的判斷)`）。
-    /// 工作先停下時：本身沒過就照沒過算，不然是 AI 沒開出要它開的程式——(b) 沒驗成。
+    /// 工作先停下時：本身沒過就照沒過算，不然是 AI 沒開出要它開的程式——(b) 沒驗成；AI 先反問使用者照 `judge_asked_back` 算。
     fn wait_proc(
         &mut self,
         job: JobId,
@@ -1651,15 +1674,18 @@ impl Bench {
             {
                 return Some(Ok((p.pid, main)));
             }
-            b.ended(job).then_some(Err(()))
+            (b.ended(job) || b.asked_run(job).is_some()).then_some(Err(()))
         })?;
         Ok(match got {
             Some(Ok(found)) => Ok(found),
-            Some(Err(())) => Err(match self.judge_end(job) {
-                Item::Passed { .. } => {
-                    Item::NotVerified(format!("AI 沒開出{what}就交了結果（沒照題目做）"))
-                }
-                other => other,
+            Some(Err(())) => Err(match self.asked_run(job) {
+                Some(run) => judge_asked_back(self.finish_of(job, run).as_ref()),
+                None => match self.judge_end(job) {
+                    Item::Passed { .. } => {
+                        Item::NotVerified(format!("AI 沒開出{what}就交了結果（沒照題目做）"))
+                    }
+                    other => other,
+                },
             }),
             None => Err(Item::Failed(format!(
                 "{} 秒內沒看到{what}",
