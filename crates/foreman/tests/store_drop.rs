@@ -557,3 +557,118 @@ fn t7_place_rules_from_the_format() {
     assert!(value.get("place").is_none(), "state 裡多了 place：{state}");
     // (a) 放棄一筆寫完由 t1～t3 守。
 }
+
+/// 收尾那一列（狀態, 時間）；沒有回 `None`。
+fn tidy_of(conn: &Connection, job: JobId) -> Option<(String, Option<String>)> {
+    use rusqlite::OptionalExtension;
+    conn.query_row(
+        "SELECT state, detail FROM tidies WHERE job_id = ?1",
+        [job],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+    .unwrap()
+}
+
+/// 只有一個關卡、沒寫退回哪裡的表：關卡退回＝取消這件工作。
+const GATE_ONLY: &str = r#"title = "只有關卡"
+name = "gate-only"
+format = 1
+
+[[step]]
+id = "ok"
+kind = "gate"
+title = "核准"
+"#;
+
+#[test]
+fn t8_every_kind_of_drop_queues_the_cleanup_in_the_same_write() {
+    let (db, writer) = setup("drop-tidy-queue");
+    let h = writer.handle();
+    // 1. 網頁放棄。
+    let dropped = h.open_job(started_walk_job("網頁放棄", true)).unwrap();
+    drop_job(&h, dropped, "不做了", Actor::Web { seen: 1 }).unwrap();
+    // 2. 併進別件。
+    let target = h.open_job(walk_job("被併進的", true)).unwrap();
+    let merged = h.open_job(started_walk_job("併進的", true)).unwrap();
+    merge(&h, merged, target, Actor::Web { seen: 1 }).unwrap();
+    // 3. 關卡退回變取消。
+    let mut gated = walk_job("關卡退回", true);
+    gated.snapshot = snapshot_of(GATE_ONLY, "做一件事");
+    gated.given.clear();
+    gated.opening = foreman::store::Opening::StartNow;
+    let gated = h.open_job(gated).unwrap();
+    let r = Reader::open(&db).unwrap();
+    let v = readable(r.job(gated).unwrap().unwrap()).row;
+    let Status::WaitingYou { run, .. } = v.job.status else {
+        panic!("該停在關卡：{:?}", v.job.status);
+    };
+    send(
+        &h,
+        gated,
+        Event::Reject {
+            run,
+            note: "不要了".into(),
+        },
+        Actor::Web { seen: v.version },
+    )
+    .unwrap();
+    // 4. 上層放棄時子工作跟著取消（巡查以程式的身分放棄，`engine/mod.rs` 的 `drop_children`）。
+    let kid = h.open_job(started_walk_job("子工作", true)).unwrap();
+    drop_job(&h, kid, "跟著父工作 9 放棄", P).unwrap();
+
+    let conn = Connection::open(&db).unwrap();
+    for (name, job) in [
+        ("放棄", dropped),
+        ("併進", merged),
+        ("關卡退回", gated),
+        ("子工作", kid),
+    ] {
+        assert_eq!(
+            tidy_of(&conn, job),
+            Some(("todo".to_string(), None)),
+            "{name}：放棄那一筆要同一筆排進收尾"
+        );
+    }
+    assert_eq!(tidy_of(&conn, target), None, "被併進的那件沒放棄");
+
+    // 已經收完的放棄工作：改標題、改主線（去處不變）不再排一次。
+    conn.execute(
+        "UPDATE tidies SET state = 'done', detail = '收完了' WHERE job_id = ?1",
+        [dropped],
+    )
+    .unwrap();
+    let seen = version_of(&conn, dropped);
+    h.edit_job(foreman::store::EditAct {
+        job: dropped,
+        edit: foreman::store::Edit::Title(Words::new("新標題").unwrap()),
+        actor: Actor::Cli { seen },
+    })
+    .unwrap();
+    let seen = version_of(&conn, dropped);
+    h.edit_job(foreman::store::EditAct {
+        job: dropped,
+        edit: foreman::store::Edit::Stream(Some(Words::new("主線").unwrap())),
+        actor: Actor::Cli { seen },
+    })
+    .unwrap();
+    assert_eq!(
+        tidy_of(&conn, dropped),
+        Some(("done".to_string(), Some("收完了".to_string()))),
+        "去處不變的寫入不排進收尾"
+    );
+}
+
+#[test]
+fn t9_a_refused_drop_queues_nothing() {
+    let (db, writer) = setup("drop-tidy-stale");
+    let h = writer.handle();
+    let job = h.open_job(started_walk_job("舊畫面", true)).unwrap();
+    let before = dump(&db);
+    // 版本號對不上：歷史與收尾都不寫。
+    let err = drop_job(&h, job, "不做了", Actor::Web { seen: 99 }).unwrap_err();
+    assert!(matches!(err, StoreError::Stale { .. }), "{err:?}");
+    assert_eq!(dump(&db), before);
+    let conn = Connection::open(&db).unwrap();
+    assert_eq!(tidy_of(&conn, job), None);
+}

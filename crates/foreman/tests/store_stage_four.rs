@@ -473,3 +473,70 @@ fn program_alerts_refuse_blank_keep_since_and_reopen_as_new() {
         "開始的時間是第一次開「甲」那次寫入，換成「乙」時沒動"
     );
 }
+
+/// 第 18 版的收尾表：程式的六種狀態各寫一次讀得回來，跟 018 檔的 CHECK 收的字一樣；
+/// 帶 PR 結局的那筆同一筆把 `prs.state` 改掉。
+#[test]
+fn tidy_states_match_the_eighteenth_migration() {
+    use foreman::store::read::Reader;
+    use foreman::store::{PrEnd, TidyState, TidyWrite};
+    let (name, sql) = MIGRATIONS[17];
+    assert_eq!(name, "018_tidies");
+    let (_, rest) = sql
+        .split_once("state IN (")
+        .expect("018 沒有限制收尾狀態收哪些字");
+    let (list, _) = rest.split_once(')').unwrap();
+    let file: BTreeSet<&str> = list
+        .split(',')
+        .map(|w| w.trim().trim_matches('\''))
+        .collect();
+    let program: BTreeSet<&str> = TidyState::ALL.iter().map(|s| s.as_str()).collect();
+    assert_eq!(file, program, "018 收的字跟 TidyState 對不上");
+
+    let dir = store_common::temp_dir("stage-four-tidy");
+    let db = dir.join("foreman.db");
+    let w = Writer::open(&db, store_common::clock()).unwrap();
+    let h = w.handle();
+    let job = h.open_job(store_common::walk_job("收尾", true)).unwrap();
+    for (i, s) in TidyState::ALL.into_iter().enumerate() {
+        h.tidy(TidyWrite {
+            job,
+            state: s,
+            detail: Some(format!("第 {i} 次")),
+            now: i64::try_from(i).unwrap(),
+            pr_state: None,
+        })
+        .unwrap();
+        let got = Reader::open(&db).unwrap().tidy(job).unwrap().unwrap();
+        assert_eq!(
+            (got.state, got.detail, got.at),
+            (s, Some(format!("第 {i} 次")), i64::try_from(i).unwrap())
+        );
+    }
+    let conn = Connection::open(&db).unwrap();
+    conn.execute(
+        "INSERT INTO prs (job_id, number, url, head, state, updated_at) \
+         VALUES (?1, 7, 'https://github.com/o/p/pull/7', 'abc', 'mergeable', 1)",
+        [job],
+    )
+    .unwrap();
+    h.tidy(TidyWrite {
+        job,
+        state: TidyState::Done,
+        detail: None,
+        now: 9,
+        pr_state: Some(PrEnd::Closed),
+    })
+    .unwrap();
+    let pr: String = conn
+        .query_row("SELECT state FROM prs WHERE job_id = ?1", [job], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(pr, "closed");
+    let err = conn
+        .execute("UPDATE tidies SET state = 'half' WHERE job_id = ?1", [job])
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("CHECK constraint failed"), "{err}");
+}

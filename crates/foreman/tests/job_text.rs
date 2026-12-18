@@ -755,3 +755,51 @@ fn waits_line_lists_each_job_then_the_earliest_time() {
         "開始前要等：工作 1（還沒做完）"
     );
 }
+
+/// 放棄後收尾那一行：六種狀態各一個，`skipped` 不印；卡住那句的換行縮兩格。
+#[test]
+fn every_tidy_state_reads_as_one_line_or_none() {
+    use foreman::store::{Tidy, TidyState};
+    let tidy = |state: TidyState, detail: Option<&str>| Tidy {
+        job: 12,
+        state,
+        detail: detail.map(str::to_string),
+        at: 1,
+        dropped: true,
+        project: "p".to_string(),
+        title: "t".to_string(),
+        created_at: 1,
+    };
+    let cases = [
+        (TidyState::Todo, None, Some("放棄後收尾：等下一輪收")),
+        (TidyState::Running, None, Some("放棄後收尾：正在收")),
+        (
+            TidyState::Retry,
+            Some("gh 沒登入，在這台機器跑 gh auth login，登入後 5 分鐘內自己接著收"),
+            Some("放棄後收尾：gh 沒登入，在這台機器跑 gh auth login，登入後 5 分鐘內自己接著收"),
+        ),
+        (
+            TidyState::Done,
+            Some("已關掉 PR #7；兩份資料夾已刪"),
+            Some("放棄後收尾：已關掉 PR #7；兩份資料夾已刪"),
+        ),
+        (
+            TidyState::Stuck,
+            Some(
+                "分支 foreman/1217-12 還有 2 個提交不在你的 repo 裡，資料夾先不刪。\n要留：git fetch",
+            ),
+            Some(
+                "放棄後收尾卡住：分支 foreman/1217-12 還有 2 個提交不在你的 repo 裡，資料夾先不刪。\n  要留：git fetch",
+            ),
+        ),
+        (TidyState::Skipped, None, None),
+    ];
+    assert_eq!(cases.len(), TidyState::ALL.len(), "六種狀態要各有一個樣本");
+    for (state, detail, want) in cases {
+        assert_eq!(
+            text::tidy_line(&tidy(state, detail)).as_deref(),
+            want,
+            "{state:?}"
+        );
+    }
+}

@@ -950,6 +950,10 @@ fn write(
          know = coalesce(?15, know), depth = coalesce(?16, depth) \
          WHERE id = ?7 AND version = ?8{no_fp}"
     );
+    // 舊去處：從別的去處變成放棄的那一筆才排進收尾（下面）。不用 `c.place` 判：對已經放棄的工作改標題，它也是放棄。
+    let was: Option<String> = tx
+        .query_row("SELECT place FROM jobs WHERE id = ?1", [job], |r| r.get(0))
+        .optional()?;
     let changed = tx.execute(
         &sql,
         params![
@@ -973,6 +977,15 @@ fn write(
     )?;
     if changed != 1 {
         return Ok(None);
+    }
+    // 放棄（放棄、併進、關卡退回變取消、上層放棄時子工作跟著取消都走這裡）同一筆排進收尾：巡查下一輪關 PR、推沒推的、
+    // 刪兩份資料夾（`worker/watch.rs` 的 `tidy_round`）。排進收尾跟改去處放在一起，拿掉這句 `store_drop` 紅。
+    if c.place == Place::Dropped && was.as_deref() != Some(Place::Dropped.as_str()) {
+        tx.execute(
+            "INSERT INTO tidies (job_id, state, at) VALUES (?1, 'todo', ?2) \
+             ON CONFLICT(job_id) DO UPDATE SET state = 'todo', detail = NULL, at = ?2",
+            params![job, now],
+        )?;
     }
     // 這件動過了：它之前等 10 秒、送不出去的提醒同一筆收掉（使用者看到這件已經換了樣子，提醒過時了）。
     tx.execute(

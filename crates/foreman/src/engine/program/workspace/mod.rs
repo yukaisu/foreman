@@ -1,4 +1,5 @@
-//! 碰程式碼的四個背景動作，一個動作一個檔：開資料夾（`open`）、開分支（`branch`）、取回改動（`collect`）、收尾（`cleanup`）。
+//! 碰程式碼的四個背景動作，一個動作一個檔：開資料夾（`open`）、開分支（`branch`）、取回改動（`collect`）、收尾（`cleanup`）；
+//! 另有放棄的工作的收尾（`tidy`），不是步驟表的動作，只有巡查的工人層派得到它。
 //! 共用的位置、git 指令、存內容與換新 AI 那份在 `crate::workspace`。
 //!
 //! 被砍掉重來：四個都不靠流水帳，靠控制程式那份裡的東西認做到哪（資料夾在不在、`refs/foreman/` 底下的 ref）。
@@ -9,8 +10,9 @@ pub mod branch;
 pub mod cleanup;
 pub mod collect;
 pub mod open;
+pub mod tidy;
 
-use super::message::{OrderWorkspace, ProgramOrder, ProgramOutcome};
+use super::message::{OrderPr, OrderWorkspace, ProgramOrder, ProgramOutcome};
 
 /// 要知道專案與兩份資料夾的動作（GitHub 那四個也是：推的是控制程式那份，`engine/program/github/`）：派工單帶 `workspace`，專案沒登記時派不出去、停下等你（`watch.rs` 的 `program_order`）。
 pub const NEEDS_WORKSPACE: &[&str] = &[
@@ -46,3 +48,60 @@ pub(super) fn broken(reason: impl Into<String>) -> ProgramOutcome {
         reason: reason.into(),
     }
 }
+
+/// 收尾那格與放棄後的收尾共用的「合併過了嗎」：PR 記著已合併，而且控制程式那份的 `now` 就是合併的那一版、或在它的歷史裡
+/// （你按〔合併〕時 PR 上有人多推過、合的是那一版）。合併的那一版不在控制程式那份時，先抓一次這件工作的分支再看。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Merged {
+    Yes,
+    No,
+    /// PR 記著已合併，抓過分支還是找不到合併的那一版：當成沒合併過，停下的原因多寫這一句。
+    Unknown(String),
+}
+
+impl Merged {
+    pub(crate) fn yes(&self) -> bool {
+        matches!(self, Merged::Yes)
+    }
+}
+
+/// 見 `Merged`。抓分支時連不上回錯（呼叫的一方停下或再試）。
+pub(crate) fn merged_with(
+    control: &std::path::Path,
+    pr: Option<&OrderPr>,
+    now: &str,
+    branch: Option<&str>,
+) -> Result<Merged, String> {
+    use super::github::{Step, fetch_branch, have, is_ancestor, short};
+    let Some(pr) = pr.filter(|p| p.state == MERGED) else {
+        return Ok(Merged::No);
+    };
+    if pr.head == now {
+        return Ok(Merged::Yes);
+    }
+    // 先看分支還在不在（`ls-remote` 不在也回 0）：GitHub 合併後常自動刪掉分支，不在時 `fetch` 回 128、會被當成連不上再試兩輪。
+    if !have(control, &pr.head)?
+        && let Some(b) = branch
+        && super::github::push::remote_head(control, b)?.is_some()
+    {
+        match fetch_branch(control, b) {
+            Ok(_) => {}
+            Err(Step::Flaky(e)) => return Err(e),
+            Err(_) => return Err("抓分支時 git 回了看不懂的結果".to_string()),
+        }
+    }
+    if !have(control, &pr.head)? {
+        return Ok(Merged::Unknown(format!(
+            "查不到合併的那一版 {}",
+            short(&pr.head)
+        )));
+    }
+    Ok(if is_ancestor(control, now, &pr.head)? {
+        Merged::Yes
+    } else {
+        Merged::No
+    })
+}
+
+/// `prs.state` 裡「已合併」那個字（正本在 `migrations/015_stage_four.sql` 的 CHECK）。
+pub(crate) const MERGED: &str = "merged";

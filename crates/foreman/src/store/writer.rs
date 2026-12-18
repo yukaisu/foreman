@@ -35,7 +35,7 @@ use super::{
     EditAct, EffectId, GrantAct, HeldDone, HeldWrite, JobId, KeepAct, Ledger, LedgerAct, MarkAct,
     Marked, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, PickAct, Project,
     Publish, PublishOutcome, Published, RiskAct, StoreError, SwitchAct, SwitchBack, TableRefusal,
-    UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply,
+    TidyWrite, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply,
 };
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
@@ -154,6 +154,9 @@ enum Request {
     Mark(Box<MarkAct>, SyncSender<Result<Marked, StoreError>>),
     /// 等 10 秒的選擇（`HeldWrite`，規則在 `apply.rs` 的 `held`）。
     Held(Box<HeldWrite>, SyncSender<Result<HeldDone, StoreError>>),
+    /// 放棄的工作收尾做到哪（`TidyWrite`）。不動工作、不加版本號。
+    /// 回改了 PR 狀態時那件工作的版本號（發通知用），沒改是 `None`。
+    Tidy(Box<TidyWrite>, SyncSender<Result<Option<i64>, StoreError>>),
     Shutdown,
 }
 
@@ -458,6 +461,12 @@ impl Handle {
         self.ask(|reply| Request::Mark(Box::new(act), reply))
     }
 
+    /// 放棄的工作收尾做到哪（巡查的工人層寫）。
+    pub fn tidy(&self, w: TidyWrite) -> Result<(), StoreError> {
+        self.ask(|reply| Request::Tidy(Box::new(w), reply))
+            .map(|_| ())
+    }
+
     /// 等 10 秒的選擇：按下、復原、到時送出、清提醒。
     pub fn held(&self, w: HeldWrite) -> Result<HeldDone, StoreError> {
         self.ask(|reply| Request::Held(Box::new(w), reply))
@@ -685,6 +694,16 @@ fn serve(
             Request::Held(w, reply) => {
                 let result = apply::held(&mut conn, clock(), &w);
                 out.answer(reply, result, |done| held_told(&w, done));
+            }
+            // 收尾那一列不在新首頁上；改了 PR 狀態的那筆照記帳發一則（版本號沒變），網頁的 PR 那行跟著換。
+            Request::Tidy(w, reply) => {
+                let result = tidy_write(&mut conn, &w);
+                out.answer(reply, result, |v| {
+                    Vec::from_iter(v.map(|version| Changed::Job {
+                        job: w.job,
+                        version,
+                    }))
+                });
             }
             Request::SetProject(p, reply) => {
                 let (p, _) = *p;
@@ -969,6 +988,7 @@ impl Request {
             | Request::Upgrade(..)
             | Request::MarkDone(..)
             | Request::Alert(..)
+            | Request::Tidy(..)
             | Request::Ledger(..)
             | Request::LedgerMany(..)
             | Request::Subscribe(..)
@@ -1009,7 +1029,8 @@ impl Request {
             | Request::Account(..)
             | Request::Alert(..)
             | Request::Mark(..)
-            | Request::Held(..) => true,
+            | Request::Held(..)
+            | Request::Tidy(..) => true,
             Request::Subscribe(..)
             | Request::Flush(..)
             | Request::FlushSoon
@@ -1111,6 +1132,33 @@ fn release_one(tx: &Transaction, now: Millis, account: &str) -> Result<bool, Sto
     )?;
     clear_alert(tx, ALERT_ACCOUNT, account, now)?;
     Ok(changed == 1)
+}
+
+/// 收尾那一列（規則見 `TidyWrite`），一個交易：PR 狀態跟它一起寫。
+/// 改了 PR 狀態時回那件工作現在的版本號（發通知用）。
+fn tidy_write(conn: &mut Connection, w: &TidyWrite) -> Result<Option<i64>, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute(
+        "INSERT INTO tidies (job_id, state, detail, at) VALUES (?1, ?2, ?3, ?4) \
+         ON CONFLICT(job_id) DO UPDATE SET state = ?2, detail = ?3, at = ?4",
+        params![w.job, w.state.as_str(), w.detail, w.now],
+    )?;
+    let mut told = None;
+    if let Some(end) = w.pr_state {
+        let changed = tx.execute(
+            "UPDATE prs SET state = ?2, updated_at = ?3 WHERE job_id = ?1 AND state <> ?2",
+            params![w.job, end.as_str(), w.now],
+        )?;
+        if changed > 0 {
+            told = tx
+                .query_row("SELECT version FROM jobs WHERE id = ?1", [w.job], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+        }
+    }
+    tx.commit()?;
+    Ok(told)
 }
 
 /// 頁頂提醒那一筆寫入，一個交易（規則見 `AlertWrite`）。回有沒有變。

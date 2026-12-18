@@ -1,0 +1,525 @@
+//! `tidy-dropped`：放棄的工作的收尾。關掉開著的 PR、把還沒推的改動推到 GitHub 上這件工作的分支（之後找得回）、刪兩份資料夾。
+//! 不是步驟表的動作（放棄的工作在資料檔裡已經是取消，不能再走格子）：不在動作清單上，只有巡查的工人層派得到它
+//! （`worker/watch.rs` 的 `tidy_round`），步驟表寫這個名字照樣報「沒有這個動作」。
+//!
+//! 順序（改之前先讀；每一步都先查再做，被砍掉重來不會做出兩份；每一步之後 `mark`）：
+//! 1. 有 PR、資料檔記的不是已合併或已關掉：`gh pr view` → 開著就 `gh pr close`（不刪分支、不留言）；已合併、已關掉照實記；
+//!    GitHub 回找不到這個 PR 當成沒有要關的，往下走（repo 被刪、換名時 gh 回的字沒驗過，認不出就當連不上、5 分鐘後再試）。`mark("tidy:pr")`。專案的遠端不是 GitHub → 沒有 PR 可關。
+//! 2. 分支開過（`refs/foreman/base` 在）：
+//!    a. 先記下存之前的 HEAD（`refs/foreman/tidy-from`，已經有就沿用）。舊份（`j<工作>.kept-*`，`renew_ai` 換新 AI 那份時改名留著的）
+//!    由舊到新：內容跟它自己的 HEAD 那顆（K0）、`base` 或分支上（`base..HEAD`）某一版一樣就是取回過、不存
+//!    （舊份自己的 HEAD 停在它被複製出來那時，取回不會動它）；不一樣存成 K1（上一顆是 K0），再用一個
+//!    「內容照 HEAD、兩個上一顆（HEAD、K1）」的提交接進分支——分支最前面的內容不會倒退成舊份的。讀不到 K0 → 上一顆改用 `base`。
+//!    AI 那份有沒取回的改動 → 存成一個提交接在 HEAD 後面。每存一個 `mark("tidy:saved")`。重來時認得做過：舊份看
+//!    `base..HEAD` 的提交訊息裡有沒有它的名字，AI 那份看快照是不是已經是 HEAD 的內容。
+//!    b. PR 已合併、存之前的 HEAD 在合併的那一版的歷史裡、2a 沒存出新提交 → 不用推（GitHub 合併後自動刪掉的分支不推回去）。
+//!    分支名不是 `foreman/` 開頭 → 卡住。HEAD 不是 `base`：看遠端同名分支——不在、或是 HEAD 的祖先 → 推（只往前推）；
+//!    就是 HEAD、或 HEAD 是它的祖先（同事在 PR 上多推過）→ 不用推；兩邊分岔 → 卡住。`mark("tidy:pushed")`。
+//!    c. 專案沒有遠端（只登記本機 repo）：不推。控制程式那份的 origin 就是你的 repo，只讀地抓同名分支來比：
+//!    HEAD 是它的祖先或就是它 → 照刪；不是 → 卡住，印要留時自己抓的指令。控制程式不寫你的 repo。
+//! 3. `workspace::remove_copies`：AI 那份、控制程式那份、`.kept-` 舊份、暫存處、歸屬記號（`cleanup:ai`、`cleanup:control`）。
+//! 4. 結果一律交「過」，`facts` 帶 `tidy_state`（`done`／`retry`／`stuck`）、`tidy_detail`（給人看的那句）、
+//!    `tidy_pr`（這次看到 PR 已關掉或已合併才有）。連不上、`gh` 沒登入或沒裝 → `retry`（不附刪除指令：沒推的可能還沒推）；
+//!    再試也一樣的 → `stuck`，附要留的指令與自己刪的指令。
+//!
+//! 之後要做「放棄後復原」的線注意：收完資料夾就不在了，接著做得從 GitHub 上的分支重開。
+
+use super::super::Mark;
+use super::super::github::push::remote_head;
+use super::super::github::{
+    NOT_FOUND_PR, Step, fetch_branch, gh_json, gh_ok, have, is_ancestor, is_local, short,
+};
+use super::super::message::{OrderPr, OrderWorkspace, ProgramOrder, ProgramOutcome};
+use super::branch::PREFIX;
+use super::{MERGED, merged_with, need};
+use crate::github::gh::{Gh, Mode};
+use crate::store::{PrEnd, TidyState};
+use crate::workspace::git::{Git, clear_locks};
+use crate::workspace::{
+    self, Places, REF_AI_HEAD, REF_AI_TREE, REF_BASE, branch, git_dir, head, read_ref, set_ref,
+    snapshot, tree_of,
+};
+use foreman_core::table::Value;
+use std::collections::BTreeMap;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// 這個動作的名字（不在動作清單上，見檔頭）。
+pub const ACTION: &str = "tidy-dropped";
+/// 結果 `facts` 的三個鍵（工人層照這三個讀，`watch.rs`）。
+pub const STATE: &str = "tidy_state";
+pub const DETAIL: &str = "tidy_detail";
+pub const PR: &str = "tidy_pr";
+
+/// 連不上、沒登入隔多久再派（巡查設定 `Config::tidy_retry` 的預設）。5 分鐘：登入、網路恢復後不用等太久，
+/// 一直壞的時候一小時也只打 12 次。之後新首頁有〔重試〕按鈕、或收尾要趕在別的事之前做完時再縮短。
+pub const RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
+/// 收尾一次做超過這麼久就收掉、當成連不上（`Config::tidy_limit` 的預設）。30 分鐘：正常幾秒做完，`gh` 卡住才會這麼久。
+/// 很大的 repo 推一次要超過幾分鐘、常被這個時限打斷時再放寬。
+pub const LIMIT: Duration = Duration::from_secs(30 * 60);
+
+/// 存之前的 HEAD（見檔頭第 2a 步）。
+const REF_FROM: &str = "refs/foreman/tidy-from";
+
+pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
+    let ws = match need(order) {
+        Ok(ws) => ws,
+        Err(o) => return Ok(o),
+    };
+    let mut said: Vec<String> = Vec::new();
+    let mut seen_pr: Option<PrEnd> = None;
+    // 第 1 步：PR。
+    let mut pr = ws.pr.clone();
+    if let Some(g) = &ws.github
+        && let Some(p) = &g.pr
+        && !matches!(p.state.as_str(), "merged" | "closed")
+    {
+        let gh = match gh_of(ws) {
+            Ok(gh) => gh,
+            Err(why) => return Ok(stuck(ws, order, why, None)),
+        };
+        match close_pr(&gh, p.number) {
+            Ok(PrSeen::Closed(already)) => {
+                seen_pr = Some(PrEnd::Closed);
+                said.push(if already {
+                    format!("PR #{} 已經關掉", p.number)
+                } else {
+                    format!("已關掉 PR #{}", p.number)
+                });
+            }
+            Ok(PrSeen::Merged(at)) => {
+                seen_pr = Some(PrEnd::Merged);
+                said.push(format!("PR #{} 已經合併", p.number));
+                pr = Some(OrderPr {
+                    state: MERGED.to_string(),
+                    head: at,
+                });
+            }
+            Ok(PrSeen::Missing) => said.push(format!("GitHub 上找不到 PR #{}，沒有關", p.number)),
+            Err(step) => return Ok(retry(step, None)),
+        }
+    } else if let Some(p) = ws.github.as_ref().and_then(|g| g.pr.as_ref()) {
+        seen_pr = PrEnd::parse(&p.state);
+    }
+    mark("tidy:pr")?;
+    // 第 2 步：分支。
+    let control = &ws.control;
+    if git_dir(control).is_dir() {
+        clear_locks(&git_dir(control))?;
+        if let Some(base) = read_ref(control, REF_BASE)? {
+            match keep_branch(order, ws, &base, pr.as_ref(), mark)? {
+                Kept::Fine(mut more) => said.append(&mut more),
+                Kept::Retry(step) => return Ok(retry(step, seen_pr)),
+                Kept::Stuck(why) => return Ok(stuck(ws, order, why, seen_pr)),
+            }
+        }
+    }
+    // 第 3 步：刪。
+    let work = ws.ai.parent().ok_or("AI 那份沒有上層資料夾")?;
+    let places = Places::beside_work(work);
+    workspace::remove_copies(&places, order.job, ws.staging.as_deref(), mark)?;
+    said.push("兩份資料夾已刪".to_string());
+    Ok(outcome(TidyState::Done, said.join("；"), seen_pr))
+}
+
+/// 關 PR 的結果。
+enum PrSeen {
+    /// 關掉了；`true` 是本來就關著。
+    Closed(bool),
+    /// 已經合併：合併的那一版。
+    Merged(String),
+    /// GitHub 上找不到這個 PR。
+    Missing,
+}
+
+/// 第 1 步：先查再關。
+fn close_pr(gh: &Gh, number: i64) -> Result<PrSeen, Step> {
+    let n = number.to_string();
+    let viewed = gh.call(&["pr", "view", &n, "--json", "state,headRefOid"], None);
+    if let Ok(o) = &viewed
+        && o.code != 0
+        && NOT_FOUND_PR.iter().any(|w| o.stderr.contains(w))
+    {
+        return Ok(PrSeen::Missing);
+    }
+    let v = gh_json(viewed)?;
+    match v["state"].as_str() {
+        Some("OPEN") => {
+            gh_ok(gh.call(&["pr", "close", &n], None))?;
+            Ok(PrSeen::Closed(false))
+        }
+        Some("CLOSED") => Ok(PrSeen::Closed(true)),
+        Some("MERGED") => Ok(PrSeen::Merged(
+            v["headRefOid"].as_str().unwrap_or_default().to_string(),
+        )),
+        other => Err(Step::Flaky(format!("gh pr view 回的狀態看不懂：{other:?}"))),
+    }
+}
+
+/// 叫 `gh` 的那一個：假 GitHub 時遠端要是本機資料夾（同 `github::need`）。
+fn gh_of(ws: &OrderWorkspace) -> Result<Gh, String> {
+    let g = ws.github.as_ref().ok_or("派工單沒有 GitHub 那段")?;
+    let remote = ws
+        .project
+        .remote
+        .as_deref()
+        .ok_or("專案沒有遠端，卻有 PR")?;
+    let mode = match &g.fake {
+        Some(state) if is_local(remote) => Mode::Fake {
+            state: state.clone(),
+            remote: remote.strip_prefix("file://").unwrap_or(remote).into(),
+        },
+        Some(_) => {
+            return Err(format!(
+                "用的是假 GitHub，專案 {} 的遠端卻在網路上（{remote}），沒辦法關 PR",
+                ws.project.name
+            ));
+        }
+        None => Mode::Gh,
+    };
+    Ok(Gh::new(mode, &g.repo))
+}
+
+/// 第 2 步的結果。
+enum Kept {
+    /// 做完了：給人看的幾句。
+    Fine(Vec<String>),
+    Retry(Step),
+    Stuck(String),
+}
+
+/// 第 2 步：存沒取回的、推沒推的（見檔頭）。
+fn keep_branch(
+    order: &ProgramOrder,
+    ws: &OrderWorkspace,
+    base: &str,
+    pr: Option<&OrderPr>,
+    mark: Mark,
+) -> Result<Kept, String> {
+    let control = &ws.control;
+    let mut said = Vec::new();
+    let from = match read_ref(control, REF_FROM)? {
+        Some(f) => f,
+        None => {
+            let h = head(control)?;
+            set_ref(control, REF_FROM, &h)?;
+            h
+        }
+    };
+    // 2a：舊份由舊到新，再 AI 那份。
+    let mut stuck_files: Vec<String> = Vec::new();
+    for kept in kept_copies(&ws.ai, order.job)? {
+        if let Some(s) = save_kept(control, base, &kept)? {
+            stuck_files.extend(s);
+            mark("tidy:saved")?;
+        }
+    }
+    if let Some(s) = save_ai(control, &ws.ai)? {
+        stuck_files.extend(s);
+        mark("tidy:saved")?;
+    }
+    if !stuck_files.is_empty() {
+        said.push(format!("帶不走、沒存的檔：{}", stuck_files.join("、")));
+    }
+    let now = head(control)?;
+    if now == base {
+        return Ok(Kept::Fine(said));
+    }
+    let name = branch(control)?;
+    // 2b、2c 共用：已合併、存之前的 HEAD 在合併那一版的歷史裡、2a 沒存出新提交 → 不用推。
+    let merged = match merged_with(control, pr, &from, name.as_deref()) {
+        Ok(m) => m.yes(),
+        Err(e) => return Ok(Kept::Retry(Step::Flaky(e))),
+    };
+    if merged && now == from {
+        return Ok(Kept::Fine(said));
+    }
+    let Some(b) = name.filter(|b| b.starts_with(PREFIX)) else {
+        return Ok(Kept::Stuck(format!(
+            "控制程式那份沒有切在 {PREFIX} 開頭的工作分支上，不推，資料夾先不刪。"
+        )));
+    };
+    let local = ws.project.remote.is_none();
+    let there = match remote_head(control, &b) {
+        Ok(t) => t,
+        Err(e) => return Ok(Kept::Retry(Step::Flaky(e))),
+    };
+    if let Some(t) = &there
+        && !have(control, t)?
+        && let Err(step) = fetch_branch(control, &b)
+    {
+        return Ok(Kept::Retry(step));
+    }
+    let count = |from: &str| -> Result<u64, String> {
+        Ok(Git::local(control)
+            .args(["rev-list", "--count"])
+            .arg(format!("{from}..HEAD"))
+            .run()?
+            .line()
+            .parse::<u64>()
+            .unwrap_or(0))
+    };
+    match &there {
+        // 就是 HEAD、或 HEAD 在它的歷史裡（同事在 PR 上多推過）：控制程式那份的都在上面了。
+        Some(t) if *t == now || (have(control, t)? && is_ancestor(control, &now, t)?) => {
+            return Ok(Kept::Fine(said));
+        }
+        // 它在 HEAD 的歷史裡：照推（只往前推）。
+        Some(t) if have(control, t)? && is_ancestor(control, t, &now)? => {}
+        None => {}
+        Some(t) => {
+            let n = if have(control, t)? {
+                count(t)?
+            } else {
+                count(base)?
+            };
+            return Ok(Kept::Stuck(if local {
+                outside_your_repo(ws, &b, n)
+            } else {
+                format!(
+                    "分支 {b} 上有不是控制程式推的提交（{}），還沒推的 {n} 個提交存不上去，資料夾先不刪。\n要留：git -C {} push origin HEAD:refs/heads/{b}-kept",
+                    short(t),
+                    quote(control.as_os_str())
+                )
+            }));
+        }
+    }
+    let n = match &there {
+        Some(t) => count(t)?,
+        None => count(base)?,
+    };
+    if local {
+        return Ok(Kept::Stuck(outside_your_repo(ws, &b, n)));
+    }
+    let out = Git::remote(control)
+        .args(["push", "-q", "--no-verify", "origin"])
+        .arg(format!("HEAD:refs/heads/{b}"))
+        .output()?;
+    if out.code != 0 {
+        return Ok(Kept::Retry(Step::Flaky(format!(
+            "git push 失敗（結束碼 {}）：{}",
+            out.code,
+            out.stderr.trim()
+        ))));
+    }
+    mark("tidy:pushed")?;
+    said.push(format!(
+        "還沒推的 {n} 個提交推到分支 {b}（{}），要找回就 git fetch origin {b}",
+        short(&now)
+    ));
+    Ok(Kept::Fine(said))
+}
+
+/// 沒有遠端的專案還有提交不在你的 repo 裡（見檔頭 2c）。
+fn outside_your_repo(ws: &OrderWorkspace, b: &str, n: u64) -> String {
+    format!(
+        "分支 {b} 還有 {n} 個提交不在你的 repo 裡，資料夾先不刪。\n要留：git -C {} fetch {} {b}:{b}",
+        quote(std::ffi::OsStr::new(&ws.project.path)),
+        quote(ws.control.as_os_str())
+    )
+}
+
+/// 這件工作改名留著的舊份（`j<工作>.kept-<時間>`），照名字裡的時間由舊到新。
+fn kept_copies(ai: &Path, job: crate::store::JobId) -> Result<Vec<PathBuf>, String> {
+    let parent = ai.parent().ok_or("AI 那份沒有上層資料夾")?;
+    let start = format!("j{job}.kept-");
+    let entries = match std::fs::read_dir(parent) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("讀不了 {}：{e}", parent.display())),
+    };
+    let mut found: Vec<(u64, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(rest) = name.as_bytes().strip_prefix(start.as_bytes()) else {
+            continue;
+        };
+        let at = std::str::from_utf8(rest)
+            .ok()
+            .and_then(|r| r.parse().ok())
+            .unwrap_or(u64::MAX);
+        found.push((at, entry.path()));
+    }
+    found.sort();
+    Ok(found.into_iter().map(|(_, p)| p).collect())
+}
+
+/// 舊份自己的 HEAD 那顆：只讀 `.git` 裡的檔（不在舊份裡下 git 指令，同 AI 那份）。讀不到回 `None`。
+fn kept_head(kept: &Path) -> Option<String> {
+    let git = kept.join(".git");
+    let text = std::fs::read_to_string(git.join("HEAD")).ok()?;
+    let text = text.trim();
+    let sha = match text.strip_prefix("ref: ") {
+        None => text.to_string(),
+        Some(name) => match std::fs::read_to_string(git.join(name)) {
+            Ok(t) => t.trim().to_string(),
+            Err(_) => {
+                let packed = std::fs::read_to_string(git.join("packed-refs")).ok()?;
+                packed
+                    .lines()
+                    .filter_map(|l| l.split_once(' '))
+                    .find(|(_, r)| *r == name)
+                    .map(|(s, _)| s.to_string())?
+            }
+        },
+    };
+    (sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())).then_some(sha)
+}
+
+/// 存一份舊份（見檔頭 2a）。沒改動、已經存過回 `None`；存了回帶不走的檔。
+fn save_kept(control: &Path, base: &str, kept: &Path) -> Result<Option<Vec<String>>, String> {
+    let name = kept
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let joined = format!("接上舊份 {name}（分支內容不變）");
+    let subjects = Git::local(control)
+        .args(["log", "--format=%s"])
+        .arg(format!("{base}..HEAD"))
+        .run()?;
+    if String::from_utf8_lossy(&subjects.stdout)
+        .lines()
+        .any(|l| l == joined)
+    {
+        return Ok(None);
+    }
+    let k0 = kept_head(kept)
+        .filter(|k| have(control, k).unwrap_or(false))
+        .unwrap_or_else(|| base.to_string());
+    let from = tree_of(control, &k0)?;
+    let snap = snapshot(control, kept, &from)?;
+    // 沒改動＝內容跟分支歷史上某一版一樣（取回過）。不能只跟 K0 比：取回只把提交存進控制程式那份，
+    // 舊份自己的 HEAD 一直停在它被複製出來那時，取回過的內容跟 K0 也不一樣。
+    let saved_trees = Git::local(control)
+        .args(["log", "--format=%T"])
+        .arg(format!("{base}..HEAD"))
+        .run()?;
+    if snap.tree == from
+        || snap.tree == tree_of(control, base)?
+        || String::from_utf8_lossy(&saved_trees.stdout)
+            .lines()
+            .any(|t| t == snap.tree)
+    {
+        return Ok((!snap.stuck.is_empty()).then(|| snap.stuck.iter().map(|s| s.say()).collect()));
+    }
+    let k1 = commit(
+        control,
+        &snap.tree,
+        &[&k0],
+        &format!("放棄時舊份 {name} 裡沒取回的改動"),
+    )?;
+    let now = head(control)?;
+    let tree = tree_of(control, &now)?;
+    let m = commit(control, &tree, &[&now, &k1], &joined)?;
+    move_head(control, &m, &now)?;
+    Ok(Some(snap.stuck.iter().map(|s| s.say()).collect()))
+}
+
+/// 存 AI 那份沒取回的（見檔頭 2a）。沒有、已經存過回 `None`；存了回帶不走的檔。
+fn save_ai(control: &Path, ai: &Path) -> Result<Option<Vec<String>>, String> {
+    if std::fs::symlink_metadata(ai).is_err() {
+        return Ok(None);
+    }
+    let now = head(control)?;
+    let at_head = tree_of(control, &now)?;
+    let synced = read_ref(control, REF_AI_TREE)?.unwrap_or_else(|| at_head.clone());
+    let snap = snapshot(control, ai, &synced)?;
+    if snap.tree == synced || snap.tree == at_head {
+        // 沒有東西要存，帶不走的檔照樣列出來（資料夾刪掉之後就沒了）。
+        return Ok((!snap.stuck.is_empty()).then(|| snap.stuck.iter().map(|s| s.say()).collect()));
+    }
+    let c = commit(control, &snap.tree, &[&now], "放棄時 AI 那份還沒取回的改動")?;
+    move_head(control, &c, &now)?;
+    set_ref(control, REF_AI_HEAD, &c)?;
+    set_ref(control, REF_AI_TREE, &snap.tree)?;
+    Ok(Some(snap.stuck.iter().map(|s| s.say()).collect()))
+}
+
+fn commit(control: &Path, tree: &str, parents: &[&str], message: &str) -> Result<String, String> {
+    let mut cmd = Git::local(control).args(["commit-tree", tree]);
+    for p in parents {
+        cmd = cmd.args(["-p", p]);
+    }
+    Ok(cmd
+        .args(["-F", "-"])
+        .input(format!("{message}\n").into_bytes())
+        .run()?
+        .line())
+}
+
+/// 分支往前移到 `to`（比對舊值 `old`：被砍重來不會移兩次）。
+fn move_head(control: &Path, to: &str, old: &str) -> Result<(), String> {
+    Git::local(control)
+        .args(["update-ref", "-m", "foreman tidy", "HEAD", to, old])
+        .run()
+        .map(|_| ())
+}
+
+/// 再試的結果：沒登入、沒裝 `gh` 各一句，其他是連不上。
+fn retry(step: Step, pr: Option<PrEnd>) -> ProgramOutcome {
+    let mins = RETRY_AFTER.as_secs() / 60;
+    let detail = match step {
+        Step::LoggedOut => {
+            format!("gh 沒登入，在這台機器跑 gh auth login，登入後 {mins} 分鐘內自己接著收")
+        }
+        Step::NoGh => format!(
+            "這台機器找不到 gh，裝好（https://cli.github.com）並跑 gh auth login 之後 {mins} 分鐘內自己接著收"
+        ),
+        Step::Flaky(why) => format!("連不上，{mins} 分鐘後再試：{why}"),
+        Step::Wait | Step::Done(_) => format!("{mins} 分鐘後再試"),
+    };
+    outcome(TidyState::Retry, detail, pr)
+}
+
+/// 卡住：原因加自己刪的指令（照 README「工作的資料夾」列的全部，都寫完整路徑）。
+fn stuck(
+    ws: &OrderWorkspace,
+    order: &ProgramOrder,
+    why: String,
+    pr: Option<PrEnd>,
+) -> ProgramOutcome {
+    // 跟 README「怎麼手動清」列的一樣：兩份資料夾與它們旁邊這件工作的 `.kept-`、`.new-`、`.drop-`、歸屬記號、暫存處。
+    // 路徑一律加引號（資料夾路徑裡可能有空格），萬用字元放在引號外面。
+    let (ai, control) = (ws.ai.as_os_str(), ws.control.as_os_str());
+    let beside = |dir: &std::ffi::OsStr, suffix: &str| {
+        let mut p = dir.to_os_string();
+        p.push(suffix);
+        format!("{}*", quote(&p))
+    };
+    let mut owner = ws.ai.as_os_str().to_os_string();
+    owner.push(".owner");
+    let mut paths: Vec<String> = vec![
+        quote(ai),
+        beside(ai, ".kept-"),
+        beside(ai, ".new-"),
+        beside(ai, ".drop-"),
+        quote(&owner),
+        quote(control),
+        beside(control, ".new-"),
+        beside(control, ".drop-"),
+    ];
+    if let Some(s) = &ws.staging {
+        paths.push(beside(s.join(format!("j{}-", order.job)).as_os_str(), ""));
+    }
+    outcome(
+        TidyState::Stuck,
+        format!("{why}\n確定不要了就自己刪：rm -rf {}", paths.join(" ")),
+        pr,
+    )
+}
+
+/// 給人貼到終端機的路徑：包單引號，裡面的單引號換成 `'\''`。
+fn quote(p: &std::ffi::OsStr) -> String {
+    format!("'{}'", p.to_string_lossy().replace('\'', "'\\''"))
+}
+
+fn outcome(state: TidyState, detail: String, pr: Option<PrEnd>) -> ProgramOutcome {
+    let mut facts = BTreeMap::new();
+    facts.insert(STATE.to_string(), Value::Str(state.as_str().to_string()));
+    facts.insert(DETAIL.to_string(), Value::Str(detail));
+    if let Some(p) = pr {
+        facts.insert(PR.to_string(), Value::Str(p.as_str().to_string()));
+    }
+    ProgramOutcome::Passed { facts, pr: None }
+}

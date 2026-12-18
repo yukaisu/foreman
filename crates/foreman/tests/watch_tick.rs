@@ -22,7 +22,8 @@ use foreman::engine::{self, Dispatch, Engine};
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
-    Actor, By, JobId, Ledger, LedgerAct, Millis, NewJob, ProcId, Project, Read, RunRow,
+    Actor, By, JobId, Ledger, LedgerAct, Millis, NewJob, ProcId, Project, Read, RunRow, TidyState,
+    TidyWrite,
 };
 use foreman::worker::collect::base_dir;
 use foreman::worker::gate as watch_gate;
@@ -2664,4 +2665,43 @@ fn row_71_unknown_account_while_one_is_stopped_holds_and_rereads_every_15s() {
     assert_eq!(account_reads(&r), 1, "讀不到也該記 15 秒");
     r.tick_after(watch_gate::ACCOUNT_KEEP);
     assert_eq!(account_reads(&r), 2);
+}
+
+/// 放棄後的收尾工人不是任何一次執行：收尾那一列是 `running` 時，名單裡的它不算沒人管、不請收；
+/// 收尾那一列已經不是 `running`（收完了）卻還在名單上的，照沒人管的請收。
+/// `round` 第 4 步拿掉「還在收的那幾件加進來」這列會紅。
+#[test]
+fn row_72_tidy_worker_is_left_alone_only_while_its_tidy_is_running() {
+    let mut r = rig("r72");
+    let (busy, finished) = (r.open(AI1), r.open(AI1));
+    for job in [busy, finished] {
+        drop_job(&r.h, job, "不做了", P).unwrap();
+    }
+    for (job, state) in [(busy, TidyState::Running), (finished, TidyState::Done)] {
+        r.h.tidy(TidyWrite {
+            job,
+            state,
+            detail: None,
+            now: r.t,
+            pr_state: None,
+        })
+        .unwrap();
+    }
+    let names = r.engine.hand().names().clone();
+    let (busy_unit, finished_unit) = (names.tidy_unit(busy), names.tidy_unit(finished));
+    {
+        let mut w = r.sys.w();
+        w.alive.insert(busy_unit.clone());
+        w.alive.insert(finished_unit.clone());
+    }
+    r.tick();
+    let stops = r.sys.w().stops.clone();
+    assert!(
+        !stops.contains(&busy_unit),
+        "還在收的收尾工人被請收：{stops:?}"
+    );
+    assert!(
+        stops.contains(&finished_unit),
+        "收完的收尾工人沒被請收：{stops:?}"
+    );
 }
