@@ -68,7 +68,8 @@ const OTHERS: usize = 20;
 const ROUNDS: usize = 15;
 /// 別件的表有幾格：比巡的輪數多，量完時還在走。
 const STEPS: usize = ROUNDS + 5;
-/// 別件之間走的格數最多差幾格。巡查照編號輪流做，閒時、旁邊塞磁碟時量到的都最多差 1 格（12-18 實測 17 次）。
+/// 別件之間走的格數最多差幾格。巡查照編號輪流做，閒時、旁邊塞磁碟時量到的都最多差 1 格（12-18 實測 22 次），留 1 格餘裕。
+/// 這條紅了要放寬之前，先看紅字裡各件走了幾格：是不是有一件明顯落後（被漏掉），而不是大家差不多。
 const SPREAD: usize = 2;
 /// 第 4 關的判準：每一輪在這之內巡完。設了 `FOREMAN_PROGRAM_BG_MAX_TICK_MS` 才擋（見檔頭）。
 const TARGET: Duration = Duration::from_millis(1500);
