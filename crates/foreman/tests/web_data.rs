@@ -1041,6 +1041,16 @@ fn retry_note_shows_with_who_asked_for_it() {
 
     set("push-branch");
     assert_eq!(retry()["after_you"], Value::Null, "不是合併那格不算你按的");
+    // 後端存的動作名帶連字號，給畫面的代號照格式說明只用底線（畫面照代號找字，找不到就照原樣寫）。
+    for (stored, shown) in [
+        ("push-branch", "push_branch"),
+        ("open-pr", "open_pr"),
+        ("wait-ci", "wait_ci"),
+        ("merge", "merge"),
+    ] {
+        set(stored);
+        assert_eq!(retry()["action"], shown, "{stored}");
+    }
 
     // 讀不懂：只空這格，頁頂寫一則。
     w.exec(

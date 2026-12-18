@@ -141,7 +141,8 @@ fn erroring_until_the_deadline_stops_with_the_same_error_and_no_file() {
     let pr = opened_pr(&s);
     s.hub_set(|st| st.faults.fail_next = 10_000);
     let (mut order, dir) = with_dir(&s, s.gh_order(1, 6, "wait-ci", Some(pr), &[]));
-    order.deadline = Some(now_ms() + 60_000 + 400);
+    // 時限前 1 分鐘再多 3 秒：每 10 毫秒起算、最長隔 40 毫秒，正常會試幾十次；機器很忙、一次要好幾百毫秒時也試得到兩次以上。
+    order.deadline = Some(now_ms() + 60_000 + 3_000);
     let mut files = 0u32;
     let mut last: Option<RetryNote> = None;
     let o = act_with(&order, &mut |m| {

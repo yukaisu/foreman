@@ -656,6 +656,38 @@ fn a_failing_tidy_shows_on_top_with_its_count_until_it_is_done() {
     assert!(pages(&changes) >= 1, "收好也通知");
 }
 
+/// 重試那串還沒收好時，工作被移出放棄、又再放棄一次：重新排進收尾那筆（`store/apply.rs`）把次數那三欄歸零，
+/// 頁頂不會接著舊的次數寫。拿掉 `apply.rs` 那句的歸零這支會紅。
+#[test]
+fn dropping_again_starts_the_count_over() {
+    let mut r = rig("again");
+    let job = r.open();
+    r.give_folder(job, r.created_at(job));
+    r.drop_it(job);
+    r.tick();
+    let unit = r.unit(job);
+    r.die(&unit);
+    r.tick();
+    assert_eq!(r.tidy(job).tries, 1);
+    // 移出放棄（直接寫資料檔，照 `undrop` 但停在第一格，放棄那一筆才讀得回這件）。
+    Connection::open(&r.db)
+        .unwrap()
+        .execute(
+            "UPDATE jobs SET place = 'later', started = 0, dropped_reason = NULL, \
+             state = json_set(state, '$.status', json('{\"kind\":\"ready\",\"step\":0}')), version = version + 1 \
+             WHERE id = ?1",
+            [job],
+        )
+        .unwrap();
+    r.drop_it(job);
+    let t = r.tidy(job);
+    assert_eq!(
+        (t.state, t.tries, t.failing_since, t.next_at),
+        (TidyState::Todo, 0, None, None)
+    );
+    assert!(health(&r).is_empty(), "{:?}", health(&r));
+}
+
 /// 記 `retry` 的另外三種情況（收尾工人死了沒結果、做太久被收掉、派工單組不出來）都填下次派的時間：記的那刻加 `tidy_retry`。
 /// 收尾程式自己回「再試」那種在上一支。拿掉 `tidy_row` 填 `next_at` 那行這支會紅。
 #[test]
