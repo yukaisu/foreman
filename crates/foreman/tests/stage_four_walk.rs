@@ -9,21 +9,21 @@
 //! 劇本只有一份：`fixtures/stage-four/`，每個 AI 格子一個檔（檔名＝格子名），接在正式表那格的提示詞後面；
 //! `web-check.mjs --foreman` 的真瀏覽器那支也讀這一份。正式表多一格或少一格 AI，`copy_table` 當場紅。
 //!
-//! 每種搗亂守的程式、拿掉會紅的斷言（實作時逐列拿掉那段程式實跑過，紅了才列；一列對到兩處的要一起拿掉）：
+//! 每種搗亂守的程式、拿掉會紅的斷言（2026-12-18 逐列拿掉那段程式實跑過，除了註明的那列都紅；一列對到兩處的要一起拿掉）：
 //!
 //! | 搗亂 | 守的程式 | 拿掉會紅的斷言 |
 //! |---|---|---|
-//! | 寫計畫交黑話 | `engine/program/words.rs` 的查詞（`check-words`） | 「黑話計畫在網頁資料看不到」 |
-//! | 你按〔退回重寫〕帶一句 | `worker/parts.rs` 組題目時接上次被退回的原因 | 「退回那句出現在下一次寫計畫的題目」 |
-//! | 寫程式時插一句 | `worker/run.rs` 把沒送的話送進對話、送過的記成讀過 | 「插的那句 AI 讀到剛好一次」 |
+//! | 寫計畫交黑話 | `engine/program/check_words.rs` 命中就不過、退回寫計畫 | 「寫計畫起了兩次」（之後「黑話計畫在網頁資料看不到」也守同一件） |
+//! | 你按〔退回重寫〕帶一句 | `worker/run.rs` 的 `prompt_text` 接上次被退回的原因 | 「你退回的那句只出現在下一次寫計畫的題目裡」 |
+//! | 寫程式時插一句 | `store/chat.rs` 的 `unsent` 只挑還沒送到的（送到的記了時間） | 「讀過的那句不再跟著重派的派工單送一次」 |
 //! | 寫程式時砍工人 | `worker/watch.rs` 發現工人不見、重派 | 「寫程式那格起 2 次」「同時兩個 AI 0 次」 |
-//! | 寫程式時砍控制程式 | `worker/watch.rs` 重開後接回還在跑的工人 | 「寫程式那格起 2 次」 |
-//! | 寫程式那格重派後放鎖檔 | `workspace/git.rs` 的 `clear_locks`（工人收改動、取回改動兩處） | 「合併剛好 1 次」（兩處一起拿掉才紅） |
-//! | 停在核准計畫時放鎖檔 | `workspace/git.rs` 的 `clear_locks`（開分支那處） | 「合併剛好 1 次」 |
-//! | 停在合併關卡時放鎖檔 | `workspace/git.rs` 的 `clear_locks`（合併那處，擋 `reset --hard`） | 「合併剛好 1 次」 |
-//! | 開 PR 時 GitHub 回錯 3 次 | `engine/program/github/mod.rs` 的 `retrying` | 「開 PR 剛好 1 次」 |
-//! | 按〔合併〕前主分支往前走 | `engine/program/github/merge.rs` 先併進最新 | 「主分支上有別人那顆」 |
-//! | 按完〔合併〕砍控制程式 | `engine/mod.rs` 重開後接著那格（同一次執行接回） | 「合併剛好 1 次」 |
+//! | 寫程式時砍控制程式 | `worker/watch.rs` 重開後核對、接回還在跑的工人（`adopted`） | 「寫程式那格起 2 次」（拿掉變 3 次） |
+//! | 寫程式那格重派後放鎖檔 | `clear_locks` 在 `worker/collect.rs` 工人收改動、`engine/program/workspace/collect.rs` 取回改動兩處 | 取回改動停成沒做完（兩處一起拿掉才紅） |
+//! | 停在核准計畫時放鎖檔 | `clear_locks` 在 `engine/program/workspace/branch.rs` 那處 | 開分支停成沒做完 |
+//! | 停在合併關卡時放鎖檔 | `clear_locks` 在 `engine/program/github/merge.rs` 那處（擋 `reset --hard`） | 合併停成沒做完 |
+//! | 開 PR 時 GitHub 回錯 3 次 | `engine/program/github/mod.rs` 的 `retrying` 回錯照間隔再試 | 開 PR 停成沒做完 |
+//! | 按〔合併〕前主分支往前走 | `engine/program/github/merge.rs` 先併進最新（`catch_up`） | 「合進去的那一版先併進了別人那顆」 |
+//! | 按完〔合併〕砍控制程式 | 同上一段接回程式（程式格子的工人也走它） | 沒單獨拿掉驗：拿掉接回那段時寫程式那列先紅 |
 //! | 乙：合併一直回錯到時限 | `engine/program/github/mod.rs` 寫 `retry.json`、時限前停下 | 「網頁寫得出第幾次、原文、下次幾點」「停成沒做完、原因帶原文」 |
 //!
 //! 「做到一半被砍掉留下鎖檔」那種當下時機，`workspace_crash.rs` 在同一個行程裡驗過；這支補的是真的程式在格子之間遇到鎖檔。
@@ -38,7 +38,7 @@ use foreman::store::Read;
 use foreman::worker::fake_ai::{RecordEvent, read_record};
 use foreman::worker::message::read_order;
 use foreman::worker::run::prompt_text;
-use foreman_core::decide::Status;
+use foreman_core::decide::{Status, Why};
 use foreman_core::table::{Body, parse};
 use kill_common::{Stage, Tally, kill_run, kill_worker};
 use rusqlite::Connection;
@@ -356,6 +356,14 @@ impl Walk {
             if ok(self) {
                 return;
             }
+            // 停成沒做完、不過的不會自己好（乙那件自己等，不走這裡）：當場紅，不等到時間到。
+            if let Status::WaitingYou {
+                why: Why::Broken { .. } | Why::Failed { .. },
+                ..
+            } = self.status()
+            {
+                panic!("等{what}時停下了：{}", self.explain());
+            }
             assert!(Instant::now() < until, "等不到{what}：{}", self.explain());
             self.stage.nap(Duration::from_millis(50));
         }
@@ -546,8 +554,25 @@ fn job_a_walks_the_real_table_to_merge_while_being_poked() {
         .filter(|e| e.event == RecordEvent::Heard)
         .collect();
     assert_eq!(heard.len(), 1, "插的那句 AI 讀到剛好一次：{heard:?}");
-    let main_log = git(&w.remote, &["log", "--format=%H", "main"]);
-    assert!(main_log.contains(&other), "主分支上別人那顆被蓋掉了");
+    // 讀過的那句不再跟著重派的派工單送一次（重派接回同一段對話，那句已經在裡面）。
+    let carried: Vec<u64> = w
+        .orders()
+        .into_iter()
+        .filter(|o| o.chat.iter().any(|c| c.text == LINE))
+        .map(|o| o.run)
+        .collect();
+    assert!(
+        carried.is_empty(),
+        "讀過的那句又跟著第 {carried:?} 次執行的派工單送了一次"
+    );
+    // 合進去的那一版（PR 最後那一版）要先併進了別人那顆：合併那格發現主分支往前走，先併、重跑 CI 才合。
+    let merged = hub.prs[0].merged_head.clone().expect("PR 沒記合併的那一版");
+    let has = Command::new("git")
+        .args(["merge-base", "--is-ancestor", &other, &merged])
+        .current_dir(&w.remote)
+        .status()
+        .unwrap();
+    assert!(has.success(), "合進去的那一版沒先併進主分支上別人那顆");
     assert!(!w.control().exists(), "控制程式那份沒收");
     assert!(!w.ai_dir().exists(), "AI 那份沒收");
     assert_eq!(tally.run_kills, 2, "砍了兩次控制程式");
