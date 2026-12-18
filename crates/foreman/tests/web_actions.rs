@@ -354,6 +354,33 @@ fn digest_item(p: &Value, input: &Value) -> Result<Value, String> {
         })
 }
 
+/// 改版報告的按鈕（B61、B62、B67）在面板假資料 `revisions` 那份（`check.revision`）裡：
+/// 〔照這樣換〕在整份的 `buttons`，另外兩顆在 `input.job` 那件的 `buttons`。
+fn revision_button(p: &Value, button: &str, sent: &Value) -> Result<Value, String> {
+    let id = sent["check"]["revision"].to_string();
+    let rev = &p["revisions"][&id];
+    if rev.is_null() {
+        return Err(format!(
+            "check.revision 是 {id}，面板假資料的 revisions 裡找不到那一份"
+        ));
+    }
+    if button == "B62" {
+        return Ok(rev["buttons"][button].clone());
+    }
+    rev["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|it| it["job"] == sent["input"]["job"])
+        .map(|it| it["buttons"][button].clone())
+        .ok_or_else(|| {
+            format!(
+                "input.job 是 {}，改版報告 {id} 裡沒有那件",
+                sent["input"]["job"]
+            )
+        })
+}
+
 /// 頁面層送出的那顆按鈕在哪一則：`Ok(None)` 是在整包的 `buttons`；`Err` 是 `input` 指到的那則找不到。
 fn page_item<'a>(
     f: &'a Value,
@@ -452,6 +479,10 @@ fn revision_panel_buttons_match_the_table() {
             {
                 for (b, v) in buttons.as_object().unwrap() {
                     seen.insert(b.clone());
+                    // 按不動的只有 `why`（格式說明「按鈕」那張表），沒有要送的 `check`。
+                    if v["can"] == false {
+                        continue;
+                    }
                     let row = rows.iter().find(|r| r.button == *b);
                     if !row.is_some_and(|r| fields_match(&r.check, &v["check"])) {
                         wrong.push(format!("{name} 改版報告 {id} 的 {b}：check 欄名跟表不一樣"));
@@ -551,7 +582,16 @@ fn every_reply_example_matches_the_table_and_its_fixture() {
                 if !sent["version"].is_null() || !r["reply"]["job"].is_null() {
                     wrong.push(format!("{at}：頁面層的送出 version 與回應 job 都要是 null"));
                 }
-                if action.starts_with("digest_") {
+                if action.starts_with("upgrade_") {
+                    match revision_button(&panel, button, sent) {
+                        Ok(b) => digest = b,
+                        Err(why) => {
+                            wrong.push(format!("{at}：{why}"));
+                            continue;
+                        }
+                    }
+                    &digest
+                } else if action.starts_with("digest_") {
                     match digest_item(&panel, &sent["input"]) {
                         Ok(item) => digest = item,
                         Err(why) => {

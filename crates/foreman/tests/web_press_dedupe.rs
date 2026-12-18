@@ -143,3 +143,39 @@ fn a_write_that_was_overtaken_before_finishing_is_not_kept() {
     d.finish(t, &json!({"ok": true}), Some(Some(4)), T + 10);
     assert!(goes(&d, key("B21", 1, 3), T + 20), "被超過的成功不記");
 }
+
+/// 改版報告上選做法：`job` 是 null，改版報告編號在 `check.revision`。
+fn pick(revision: i64, job: i64, choice: &str) -> Key {
+    Key::of(&json!({
+        "format": 4, "button": "B67", "action": "upgrade_pick", "job": null, "version": null,
+        "check": {"revision": revision, "version": 7}, "input": {"job": job, "choice": choice},
+    }))
+}
+
+/// 拿掉 `Key::of` 取 `check.revision` 那段，第三下會回第一下的結果，這支會紅。
+#[test]
+fn picking_a_b_a_on_one_revision_report_writes_the_third() {
+    let d = Dedupe::new();
+    assert_eq!(pick(41, 5, "a").job, Some(41), "改版報告編號當成哪一件");
+    done(&d, pick(41, 5, "a"), T, Some(7));
+    done(&d, pick(41, 5, "b"), T + 1_000, Some(7));
+    assert!(
+        goes(&d, pick(41, 5, "a"), T + 2_000),
+        "同一份報告按過乙，再選甲要照常寫入"
+    );
+}
+
+#[test]
+fn different_revision_reports_do_not_clear_each_other() {
+    let d = Dedupe::new();
+    let first = done(&d, pick(41, 5, "a"), T, Some(7));
+    done(&d, pick(42, 6, "b"), T + 1_000, Some(3));
+    match d.enter(pick(41, 5, "a"), T + 2_000) {
+        Enter::Again(r) => assert_eq!(r, first),
+        _ => panic!("別份報告的按鈕不清這份的記錄"),
+    }
+    // 系統通知的〔看完了〕沒有哪一件。
+    let seen =
+        json!({"button": "B27", "action": "notice_seen", "job": null, "check": {"report": 5}});
+    assert_eq!(Key::of(&seen).job, None);
+}

@@ -8,14 +8,15 @@
 //! 3. 收尾：有件第一次不過就整批退回、原因逐件寫；之前不過過的再不過改成拿不準、記下原因，不卡住整批。
 //! 4. 題目檔：每組舊版的發布原因、逐格差異與改了的提示詞全文、每件停在哪與做得到的換法、答案檔格式。
 //! 5. 拿不準一定有「照舊做完」可選：AI 沒列就補（代號撞名換一個）；判了兩次都做不到的做法＝做得到的換法加照舊。
+//! 6. 第四次起換完的系統通知（`notice`）：標題的件數、全文逐件分組、讀不出來的原文、換回那行只在有換過去的時候寫。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman_core::decide::{Event, Job, Status, decide, new_job};
 use foreman_core::snapshot::{Frozen, freeze};
 use foreman_core::table::{FileError, Table};
 use foreman_core::upgrade::{
-    ANSWER_FORMAT, Checked, Choice, Group, KEEP_OLD_TEXT, Listed, Question, Settled, Verdict, Way,
-    check, choice, input, settle, ways,
+    ANSWER_FORMAT, Checked, Choice, Ended, Group, KEEP_OLD_TEXT, Listed, NoticeItem, NoticeOf,
+    NoticeSkip, Question, Settled, Verdict, Way, check, choice, input, notice, settle, ways,
 };
 use std::collections::BTreeMap;
 
@@ -609,4 +610,91 @@ fn an_item_turned_unsure_by_the_program_offers_every_way_plus_keeping_old() {
     assert_eq!(choice(Some(&text), "x"), None);
     assert_eq!(choice(Some("不是 JSON"), "old"), None);
     assert_eq!(choice(None, "old"), None);
+}
+
+fn ended(job: i64, ended: Ended, old: &str, new: Option<&str>, reason: &str) -> NoticeItem {
+    NoticeItem {
+        job,
+        title: format!("工作{job}"),
+        ended,
+        old_cell: Some(old.to_string()),
+        new_cell: new.map(str::to_string),
+        reason: Some(reason.to_string()),
+    }
+}
+
+#[test]
+fn the_notice_counts_groups_and_tells_how_to_switch_back() {
+    let items = [
+        ended(
+            418,
+            Ended::Applied,
+            "實作",
+            Some("實作"),
+            "格子沒變，直接接著做",
+        ),
+        ended(
+            422,
+            Ended::Applied,
+            "寫計畫",
+            Some("先跑檢查"),
+            "退回這格重做。",
+        ),
+        ended(430, Ended::Kept, "合併", None, "照舊版做完比較快"),
+        ended(431, Ended::KeptByYou, "審程式", None, ""),
+        ended(432, Ended::Running { again: true }, "實作", None, ""),
+    ];
+    let skipped = [NoticeSkip {
+        job: 423,
+        title: "每週備份檢查".to_string(),
+        raw: "凍結的步驟表讀不回來：指紋對不上".to_string(),
+    }];
+    let n = notice(&NoticeOf {
+        table: "code-change",
+        short: "改一段程式",
+        to: 6,
+        summary: Some("審查計畫前先跑一次檢查。"),
+        upgrade: 41,
+        items: &items,
+        skipped: &skipped,
+    });
+    assert_eq!(
+        n.title,
+        "步驟表「改一段程式」第 6 版換好了：2 件換過去、3 件照舊版、1 件讀不出來、跳過"
+    );
+    assert_eq!(
+        n.gist,
+        "審查計畫前先跑一次檢查。這次 AI 判完直接換、沒停下等你；判錯的可以換回。"
+    );
+    for want in [
+        "步驟表「改一段程式」（code-change）換到第 6 版\n改了什麼：審查計畫前先跑一次檢查。（AI 寫）",
+        "換到新版的 2 件\n- #418 工作418：舊版「實作」→ 新版「實作」。格子沒變，直接接著做。\n- #422 工作422：舊版「寫計畫」→ 新版「先跑檢查」。退回這格重做。",
+        "照舊版做完的 1 件\n- #430 工作430：停在「合併」。照舊版做完比較快。",
+        "你在核准前留在舊版的 1 件\n- #431 工作431：停在「審程式」。",
+        "列出時 AI 正在做、沒判的 1 件\n- #432 工作432：停在「實作」。等它停下再判一輪。",
+        "這次沒換、讀不出來的 1 件\n- #423 每週備份檢查：存的狀態讀不回來（原文：凍結的步驟表讀不回來：指紋對不上）。照舊不動，修好後下次改版再判。",
+    ] {
+        assert!(n.body.contains(want), "沒有「{want}」：\n{}", n.body);
+    }
+    assert!(n.body.ends_with(
+        "換錯了要換回舊版：在終端機打 foreman upgrade show 41（41 是這次改版工作的編號），\
+         換過去、還沒做完也還沒合併的每件後面都印著換回那一行指令，照抄就好。"
+    ));
+
+    // 沒換任何一件：標題不說「換好了」，不教怎麼換回；沒有 AI 寫的一句就不寫那行。
+    let n = notice(&NoticeOf {
+        table: "code-change",
+        short: "改一段程式",
+        to: 7,
+        summary: None,
+        upgrade: 42,
+        items: &[],
+        skipped: &skipped,
+    });
+    assert_eq!(
+        n.title,
+        "步驟表「改一段程式」第 7 版看過了，沒有換的：1 件讀不出來、跳過"
+    );
+    assert!(!n.body.contains("改了什麼"), "{}", n.body);
+    assert!(!n.body.contains("foreman upgrade show"), "{}", n.body);
 }

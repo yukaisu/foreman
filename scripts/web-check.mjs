@@ -22,7 +22,9 @@
 //   node scripts/web-check.mjs --foreman <執行檔>   改打真的控制程式：起一支（暫存資料檔、隨便挑的埠、假 AI），寬 1000 查橫向捲動、主控台錯誤、
 //                                                   安全設定攔截、字級、對比，另查通知與配對走得通；跟假資料比對的那些不跑
 //                                                   再走完整條流程：在那份暫存資料檔寫一把鑰匙、打開按鈕，用走流程小表
-//                                                   （crates/foreman/tests/fixtures/web-flow/）開一件，從方向確認按到合併頁，每步不重新整理
+//                                                   （crates/foreman/tests/fixtures/web-flow/）開一件，從方向確認按到合併頁，每步不重新整理；
+//                                                   再用改版小表（crates/foreman/tests/fixtures/web-upgrade/）連發四版：前三次在改版報告上
+//                                                   選做法、關掉面板再打開、退回一件、〔照這樣換〕，第四次等你組出一則系統通知、按〔看完了〕
 //                                                   CI 不跑這一種（要先編出執行檔、起真的控制程式）：改到網頁後端的線標可合併前在本機跑
 //   node scripts/web-check.mjs --self-test         開 web/tests/pages/bad-contrast.html，四類壞示範都要報得出來
 //
@@ -313,7 +315,9 @@ function expectedBoard(fx) {
   const s = fx.snapshot;
   const should = new Set(s.jobs.filter((j) => j.place === 'this_week' || j.place === 'undecided' || unreadable(j)).map((j) => j.id));
   const waiting = new Set(s.jobs.filter((j) => (j.place === 'this_week' && ['needs_you', 'failed'].includes(j.state)) || unreadable(j)).map((j) => j.id));
-  const tab = waiting.size + s.revisions.length;
+  // 沒有所屬工作、還沒看的系統通知也排進等你組（格式說明「等你組」那段）。
+  const notes = (s.reports ?? []).filter((r) => r && r.job === null && r.seen === false).length;
+  const tab = waiting.size + s.revisions.length + notes;
   const count = s.jobs.filter((j) => j.place === 'this_week' || unreadable(j)).length;
   const fresh = (j) => {
     const marks = [j.seen_at, s.last_seen_all_at].filter((v) => v !== null && v !== undefined);
@@ -328,8 +332,8 @@ function expectedBoard(fx) {
     return [id, k];
   }));
   return {
-    kindOf, waitingRows: waiting.size + s.revisions.length,
-    should, revs: s.revisions.length, title: tab ? `${tab} 件等你 · now` : 'now', count: `${count} 件`, places,
+    kindOf, waitingRows: tab,
+    should, revs: s.revisions.length, notes, title: tab ? `${tab} 件等你 · now` : 'now', count: `${count} 件`, places,
     // 〔選單〕黃點：五個去處、記下的事、檢討與試行、回報、每日整理、考題有新的，或今天該做週規劃、週回顧。
     menuDot: FIVE.some((p) => places[p].dot) || (s.notes ?? []).some((n) => n.at > (s.last_seen_all_at ?? -Infinity))
       || (s.checks ?? []).some((c) => c.since > (s.last_seen_all_at ?? -Infinity)) || Object.values(expectedListDots(s)).some(Boolean) || ['plan', 'review'].includes(s.week?.nudge),
@@ -344,6 +348,7 @@ async function countBoard(page, want, label) {
   const got = await page.evaluate(() => ({
     jobs: [...document.querySelectorAll('#board [data-job]')].map((e) => Number(e.dataset.job)),
     revs: document.querySelectorAll('#board [data-rev]').length,
+    notes: document.querySelectorAll('#board [data-report]').length,
   }));
   const bad = [];
   const times = new Map();
@@ -352,6 +357,7 @@ async function countBoard(page, want, label) {
   for (const [id, n] of times) if (!want.should.has(id)) bad.push(`${label}：#${id} 不該出現，出現 ${n} 次`);
   seen.jobs += got.jobs.length;
   if (got.revs !== want.revs) bad.push(`${label}：改版報告 ${got.revs} 份，該是 ${want.revs} 份`);
+  if (got.notes !== want.notes) bad.push(`${label}：系統通知 ${got.notes} 則，該是 ${want.notes} 則`);
   return bad;
 }
 
@@ -366,7 +372,7 @@ async function checkFresh(page, want, width, order) {
     places: Object.fromEntries([...document.querySelectorAll('#side [data-place]')].map((e) => [e.dataset.place, { n: e.querySelector('.n').textContent, dot: !!e.querySelector('.dot') }])),
     menuDot: !!document.querySelector('#menu .dot'),
     kinds: [...document.querySelectorAll('[data-group="you"] > [data-kind]')].map((e) => e.dataset.kind),
-    youRows: [...document.querySelectorAll('[data-group="you"] > [data-job], [data-group="you"] > [data-rev]')].map((e) => ({ job: e.dataset.job ?? null, kind: e.dataset.kind ?? null })),
+    youRows: [...document.querySelectorAll('[data-group="you"] > [data-job], [data-group="you"] > [data-rev], [data-group="you"] > [data-report]')].map((e) => ({ job: e.dataset.job ?? null, note: e.dataset.report ?? null, kind: e.dataset.kind ?? null })),
     modeEntry: document.querySelector('#side [data-mode]')?.dataset.mode ?? null,
     modeSum: !!document.querySelector('[data-sum="mode"]'),
     jobs: [...document.querySelectorAll('#board [data-job]')].map((e) => Number(e.dataset.job)),
@@ -387,9 +393,10 @@ async function checkFresh(page, want, width, order) {
   if (got.youRows.length !== want.waitingRows) bad.push(`等你組有 ${got.youRows.length} 列，該是 ${want.waitingRows} 列`);
   for (const r of got.youRows) {
     const raw = r.job === null ? 'revision' : want.kindOf.get(Number(r.job));
-    // 工作的 you.kind 寫 revision（格式外）也算 other：revision 只給改版報告那列用。
-    const wantKind = r.job === null ? 'revision' : order.includes(raw) && raw !== 'revision' ? raw : 'other';
-    if (r.kind !== wantKind) bad.push(`等你組 ${r.job === null ? '改版報告' : `#${r.job}`} 標成 ${r.kind}，原文是 ${wantKind}`);
+    // 工作的 you.kind 寫 revision（格式外）也算 other：revision 只給改版報告那列用；系統通知是看回報。
+    const wantKind = r.note !== null ? 'report' : r.job === null ? 'revision' : order.includes(raw) && raw !== 'revision' ? raw : 'other';
+    const who = r.note !== null ? `系統通知 ${r.note}` : r.job === null ? '改版報告' : `#${r.job}`;
+    if (r.kind !== wantKind) bad.push(`等你組 ${who} 標成 ${r.kind}，原文是 ${wantKind}`);
   }
   const rank = got.kinds.map((k) => order.indexOf(k));
   for (let i = 0; i < rank.length; i++) {
@@ -410,7 +417,7 @@ async function checkButtons(page, fx, name, presses, doc) {
   const s = fx.snapshot;
   const up = fx.transport === 'up';
   const shown = await page.evaluate(() => [...document.querySelectorAll('#board button[data-button], #board input[data-button]')].map((e) => ({
-    code: e.dataset.button, job: e.closest('[data-job]')?.dataset.job ?? null, disabled: e.disabled,
+    code: e.dataset.button, job: e.closest('[data-job]')?.dataset.job ?? null, note: e.closest('[data-report]')?.dataset.report ?? null, disabled: e.disabled,
   })));
   const byId = new Map(s.jobs.map((j) => [String(j.id), j]));
   const bad = [];
@@ -420,7 +427,7 @@ async function checkButtons(page, fx, name, presses, doc) {
       if (b.disabled) bad.push(`${b.code}（#${b.job}）只在畫面上動，不該停用`);
       continue;
     }
-    const list = b.job ? byId.get(b.job)?.buttons ?? {} : s.buttons;
+    const list = b.job ? byId.get(b.job)?.buttons ?? {} : b.note ? (s.reports ?? []).find((r) => String(r.id) === b.note)?.buttons ?? {} : s.buttons;
     const st = pressable({ up, snapshot: s, button: list[b.code] });
     checked++;
     if (st === null) bad.push(`${b.code}（#${b.job}）後端沒列，不該畫`);
@@ -531,7 +538,7 @@ function expectedPanels(fx, panels) {
   }
   for (const r of s.revisions) {
     const p = panels?.revisions && Object.hasOwn(panels.revisions, String(r.id)) ? panels.revisions[String(r.id)] : null;
-    rows.push({ kind: 'rev', id: r.id, key: `rev:${r.id}`, title: '步驟表換新版', tabs: ['sum', 'cells'], cat: 'revision', list: p?.buttons ?? {}, panel: p });
+    rows.push({ kind: 'rev', id: r.id, key: `rev:${r.id}`, title: `步驟表「${r.title ?? r.table}」換新版`, tabs: ['sum', 'cells'], cat: 'revision', list: p?.buttons ?? {}, panel: p });
   }
   return rows;
 }
@@ -3271,6 +3278,7 @@ async function runForeman(chromium, bin) {
     await page.close();
     bad.push(...(await walkFlow(browser, f, out, look)));
     bad.push(...(await walkMore(browser, f, look)));
+    bad.push(...(await walkUpgrade(browser, f, look)));
   } finally {
     await browser.close();
     await f.stop();
@@ -3364,6 +3372,105 @@ async function walkFlow(browser, f, out, look) {
     bad.push(...consoleErrors.map((e) => `走流程：主控台錯誤：${e}`));
   } finally {
     await page.close();
+  }
+  return bad;
+}
+
+// 改版報告走一遍：改版用的表換成判斷格叫假 AI 抄答案的版本（crates/foreman/tests/fixtures/web-upgrade/judge.md），
+// 小表開三件停在「核准計畫」，連發四版。前三次停在先看那關：網頁上點開報告、〔照這樣換〕先是停用並寫還差幾件沒選、
+// 選做法、關掉面板再打開選的還亮著、〔判錯了，退回〕一件、〔照這樣換〕，那列從等你組消失；
+// 第四次 AI 全判得出來不停，等你組出一則系統通知，按〔看完了〕收掉。每步不重新整理。鑰匙與按鈕沿用 walkFlow 開的。
+async function walkUpgrade(browser, f, look) {
+  const bad = [];
+  const fx = join(REPO, 'crates', 'foreman', 'tests', 'fixtures', 'web-upgrade');
+  const dir = join(dirname(f.db), 'upgrade');
+  await cp(join(REPO, 'tables'), join(dir, 'tables'), { recursive: true });
+  await writeFile(join(dir, 'tables', 'prompts', 'upgrade-judge.md'), (await readFile(join(fx, 'judge.md'), 'utf8')).replaceAll('{{DIR}}', dir));
+  const run = promisify(execFile);
+  const cli = (...a) => run(f.exe, [...a, '--db', f.db]);
+  const table = await readFile(join(fx, 'table.toml'), 'utf8');
+  const publish = async (n, items) => {
+    await writeFile(join(dir, 'next.json'), JSON.stringify({ summary: `第 ${n} 版只改了標題`, items }));
+    const file = join(dir, `table-${n}.toml`);
+    await writeFile(file, table.replaceAll('{{N}}', String(n)));
+    await cli('table', 'publish', file, '--why', `第 ${n} 版`);
+  };
+  try {
+    await cli('table', 'publish', join(dir, 'tables', 'upgrade.toml'), '--why', '網頁檢查');
+    await publish(1, []);
+    const ids = [];
+    for (const title of ['拿不準的那件', '退回的那件', '照換的那件']) {
+      const { stdout } = await run(f.exe, ['job', 'new', join(dir, 'table-1.toml'), '--project', 'shop', '--title', title, '--now', '--db', f.db]);
+      const id = Number(/工作 (\d+)/.exec(stdout)?.[1]);
+      if (!Number.isInteger(id)) return [`改版：開工作沒印出編號：${stdout}`];
+      ids.push(id);
+    }
+    const [unsure, kept, moved] = ids;
+    const why = (id) => `工作 ${id} 停在核准計畫，新版這格沒變`;
+    const judged = (last) => [
+      last
+        ? { job: unsure, verdict: 'move_on', reason: why(unsure) }
+        : { job: unsure, verdict: 'unsure', reason: '這件剛寫好計畫，要換過去還是照舊版走完？',
+          choices: [{ key: 'on', verdict: 'move_on', text: '換新版接著等你核准' }, { key: 'old', verdict: 'keep_old', text: '照舊版走完' }] },
+      { job: kept, verdict: 'move_on', reason: why(kept) },
+      { job: moved, verdict: 'move_on', reason: why(moved) },
+    ];
+    const { page, consoleErrors } = await openPage(browser, WIDTHS[0], f.url);
+    try {
+      await page.evaluate((k) => localStorage.setItem('foreman.key.v1', k), FLOW_KEY);
+      await page.reload({ waitUntil: 'load' });
+      if (!(await waitReady(page))) return ['改版：頁面沒畫完'];
+      let navs = 0;
+      page.on('framenavigated', (fr) => fr === page.mainFrame() && navs++);
+      const wait = (sel, ms = 60_000) => page.waitForSelector(sel, { timeout: ms }).then(() => true, () => false);
+      const gone = (sel, ms = 60_000) => page.waitForSelector(sel, { state: 'detached', timeout: ms }).then(() => true, () => false);
+      const card = (id) => `#panel [data-rev-job="${id}"]`;
+      const choice = (key) => page.locator(`${card(unsure)} button[data-button="B67"]`).filter({ hasText: key === 'on' ? '換新版接著等你核准' : '照舊版走完' });
+      for (let n = 2; n <= 4; n++) {
+        const round = `改版第 ${n - 1} 次`;
+        await publish(n, judged(false));
+        const row = '#board [data-group="you"] > [data-rev]';
+        if (!(await wait(row))) return [...bad, `${round}：60 秒內等你組沒出現改版報告`];
+        const hd = await page.textContent(`${row} .hd`);
+        if (!hd.includes('步驟表「改版小表」換新版')) bad.push(`${round}：改版報告那列寫「${hd}」，該寫步驟表的中文名`);
+        if (n === 2) await look('upgrade-1-row', page);
+        await page.click(`${row} button[data-button="B10"]`);
+        if (!(await wait(card(unsure), 10_000))) return [...bad, `${round}：面板等不到逐件的卡`];
+        const apply = '#panel .pf button[data-button="B62"]';
+        const before = await page.evaluate((a) => ({ off: document.querySelector(a)?.disabled ?? null, why: document.querySelector('#panel .pf .res.why')?.textContent ?? '' }), apply);
+        if (before.off !== true || !before.why.includes('還有 1 件拿不準的沒選做法')) bad.push(`${round}：還沒選做法時〔照這樣換〕該停用並寫還差幾件：停用 ${before.off}、原因「${before.why}」`);
+        await choice('on').click();
+        const lit = () => page.waitForFunction((s) => [...document.querySelectorAll(s)].some((b) => b.classList.contains('rec') && b.textContent.includes('換新版接著等你核准')), `${card(unsure)} button[data-button="B67"]`, { timeout: 10_000 }).then(() => true, () => false);
+        if (!(await lit())) bad.push(`${round}：選了做法那顆沒亮起來`);
+        await page.click('#panel .ph .close');
+        await page.click(`${row} button[data-button="B10"]`);
+        if (!(await wait(card(unsure), 10_000)) || !(await lit())) bad.push(`${round}：關掉面板再打開，選的那顆沒亮著`);
+        if (n === 2) await look('upgrade-2-picked', page);
+        await page.click(`${card(kept)} button[data-button="B61"]`);
+        const back = await page.waitForFunction((s) => document.querySelector(s)?.textContent.includes('已退回：留在舊版走完'), card(kept), { timeout: 10_000 }).then(() => true, () => false);
+        if (!back) bad.push(`${round}：〔判錯了，退回〕之後那張卡沒寫已退回`);
+        if (!(await wait(`${apply}:not([disabled])`, 10_000))) return [...bad, `${round}：都選了、退回了，〔照這樣換〕還是停用`];
+        if (n === 2) await look('upgrade-3-ready', page);
+        await page.click(apply);
+        if (!(await gone(row))) return [...bad, `${round}：按了〔照這樣換〕，改版報告那列 60 秒內沒從等你組消失`];
+      }
+      // 第四次：AI 每件都判得出來，不停下，換完出一則系統通知。
+      await publish(5, judged(true));
+      const note = '#board [data-group="you"] > [data-report]';
+      if (!(await wait(note))) return [...bad, '改版第 4 次：60 秒內等你組沒出現系統通知'];
+      const hd = await page.textContent(`${note} .hd`);
+      if (!hd.includes('步驟表「改版小表」第 5 版換好了')) bad.push(`改版第 4 次：通知那列寫「${hd}」`);
+      if (await page.$('#board [data-rev]')) bad.push('改版第 4 次：不該停下出改版報告');
+      await look('upgrade-4-notice', page);
+      await page.click(`${note} button[data-button="B27"]`);
+      if (!(await gone(note, 10_000))) bad.push('改版第 4 次：按了〔看完了〕那則沒從等你組收掉');
+      if (navs) bad.push(`改版：中間重新載入了 ${navs} 次（該靠通知換畫面）`);
+      bad.push(...consoleErrors.map((e) => `改版：主控台錯誤：${e}`));
+    } finally {
+      await page.close();
+    }
+  } catch (e) {
+    bad.push(`改版：${e.message}`);
   }
   return bad;
 }

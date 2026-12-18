@@ -522,3 +522,36 @@ fn table_rows_match_the_format_doc() {
         assert_eq!(row.bumps, *bumps, "{} {} 的版本號", row.button, row.action);
     }
 }
+
+/// 沒有所屬工作的那張小表（`outer.rs`）也對回格式說明動作表：欄名一樣、版本號都不加一；
+/// 工作那張處理表不再有這幾個動作（同一個動作只歸一張表）。
+#[test]
+fn outer_rows_match_the_format_doc() {
+    let doc = readme_rows();
+    for o in press::outer::OUTER_ROWS {
+        let key = (o.button.to_string(), o.action.to_string());
+        let Some((check, input, bumps)) = doc.get(&key) else {
+            panic!("格式說明動作表沒有 {} {}", o.button, o.action);
+        };
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            &s(o.check_fields),
+            check,
+            "{} {} 的 check",
+            o.button,
+            o.action
+        );
+        assert_eq!(&s(o.input), input, "{} {} 的 input", o.button, o.action);
+        assert!(
+            !bumps,
+            "{} {} 寫了加一，這張小表沒有加一的",
+            o.button, o.action
+        );
+        assert!(
+            table::find(o.button, o.action).is_none(),
+            "{} {} 兩張表都有",
+            o.button,
+            o.action
+        );
+    }
+}

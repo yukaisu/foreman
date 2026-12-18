@@ -49,7 +49,8 @@ use std::collections::BTreeMap;
 /// 12：多了送回去修的要求（停在程式格子沒做完時，帶一句話退回那格表裡寫的退回那格）。
 /// 13：`StoreError` 多 `Missing`（資料檔不在，只在指令那一側出現，不會從通道回）。
 /// 14：`Job` 多 `conflicts`（跟主分支衝突退回的次數）、`ProblemCode` 多 `ConflictNotPossible`（步驟表格式 5）。
-pub const FORMAT: u32 = 14;
+/// 15：`StoreError` 多 `ReportRefused`（系統通知標看過不收）。
+pub const FORMAT: u32 = 15;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。

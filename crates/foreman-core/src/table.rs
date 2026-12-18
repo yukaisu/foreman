@@ -45,6 +45,9 @@ pub const FORMAT4_PROGRAM_KEYS: &[&str] = &["pick", "reads"];
 pub const FORMAT5_PROGRAM_KEYS: &[&str] = &["on_conflict"];
 /// 格式 4 起，最上層多准的欄位：寫作風格檔，放進每一格 AI 的題目。
 pub const FORMAT4_TABLE_KEYS: &[&str] = &["style"];
+/// 格式 4 起，每一格都多准的欄位：給人看的中文名（改版報告寫「舊版在『實作』」）；沒寫用關卡的 title 或 id
+/// （`Step::shown_name`）。
+pub const FORMAT4_STEP_KEYS: &[&str] = &["label"];
 pub const PICK_KEYS: &[&str] = &["paths", "run"];
 /// 能寫 `pick` 的那個動作。
 pub const RUN_CHECKS: &str = "run-checks";
@@ -114,7 +117,31 @@ pub struct Step {
     pub when: Vec<Cond>,
     /// 這一格算進度條的哪一段（`PROGRESS_WORK` 或 `PROGRESS_TOPIC` 其中一個字）。格式 1 一律 `None`。
     pub progress: Option<String>,
+    /// 給人看的中文名（格式 4 起，選填）；格式 4 之前一律 `None`。
+    pub label: Option<String>,
     pub body: Body,
+}
+
+impl Table {
+    /// 給人看的短名：長說明第一個「：」前那段（「改一段程式：確認方向、…」→「改一段程式」）；沒有冒號就整句。
+    /// 網頁的改版報告與改版通知都只經過這裡取表名。
+    pub fn short_title(&self) -> &str {
+        let t = self.title.trim();
+        t.split_once('：').map_or(t, |(head, _)| head.trim())
+    }
+}
+
+impl Step {
+    /// 給人看的格子名：寫了 `label` 用它，關卡用 `title`，其他用 `id`。網頁的改版報告與改版通知都只經過這裡取格子名。
+    pub fn shown_name(&self) -> &str {
+        if let Some(l) = &self.label {
+            return l;
+        }
+        match &self.body {
+            Body::Gate { title, .. } => title,
+            _ => &self.id,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -902,7 +929,10 @@ impl Checker<'_> {
                 Some(2)
             } else if FORMAT3_AI_KEYS.contains(&key) || FORMAT3_GATE_KEYS.contains(&key) {
                 Some(3)
-            } else if FORMAT4_AI_KEYS.contains(&key) || FORMAT4_PROGRAM_KEYS.contains(&key) {
+            } else if FORMAT4_AI_KEYS.contains(&key)
+                || FORMAT4_PROGRAM_KEYS.contains(&key)
+                || FORMAT4_STEP_KEYS.contains(&key)
+            {
                 Some(4)
             } else if FORMAT5_PROGRAM_KEYS.contains(&key) {
                 Some(5)
@@ -917,6 +947,7 @@ impl Checker<'_> {
             let is_ai = known.is_some_and(|(name, _)| *name == "ai");
             let is_program = known.is_some_and(|(name, _)| *name == "program");
             if FORMAT2_STEP_KEYS.contains(&key)
+                || FORMAT4_STEP_KEYS.contains(&key)
                 || (is_gate && FORMAT2_GATE_KEYS.contains(&key))
                 || (is_gate && FORMAT3_GATE_KEYS.contains(&key))
                 || (is_ai && FORMAT3_AI_KEYS.contains(&key))
@@ -937,6 +968,12 @@ impl Checker<'_> {
             }
         }
         let when = self.conds(i, t);
+        // 格式 4 之前寫了的那一筆在查欄位時已經報過「是格式 4 才有的欄位」。
+        let label = if self.format >= 4 {
+            self.string(t, "", "label", false)
+        } else {
+            None
+        };
         let progress = self.word(t, "progress", &[PROGRESS_WORK, PROGRESS_TOPIC].concat());
         if let Some(p) = &progress {
             // 一律寫「第 N 格」：id 沒寫或重複時，光寫 id 指不到是哪一格。
@@ -957,6 +994,7 @@ impl Checker<'_> {
             id: id?,
             when,
             progress,
+            label,
             body: body?,
         })
     }

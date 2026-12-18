@@ -9,11 +9,14 @@ use super::store_common::{NOW, new_job, passed, readable, send, snapshot_of, tem
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
-    Actor, Edit, EditAct, JobId, Ledger, LedgerAct, Millis, Move, MoveAct, NewChild, NewJob,
-    OpenChildren, Opening, Read, Shelf, Words,
+    Actor, By, CheckResult, Edit, EditAct, ItemVerdict, JobId, Ledger, LedgerAct, Millis, Move,
+    MoveAct, NewChild, NewItem, NewJob, OpenChildren, Opening, Publish, Read, Shelf, Skipped,
+    UpgradeOpening, UpgradeWrite, Words,
 };
 use foreman_core::criteria::{Check, Judged, Report, Verdict};
-use foreman_core::decide::{Effect, Event};
+use foreman_core::decide::{Effect, Event, Status};
+use foreman_core::snapshot::freeze;
+use foreman_core::table::FileError;
 use foreman_core::table::Value as Fact;
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -136,6 +139,49 @@ prompt = "p/a.md"
 /// 第一步就是方向確認、而且沒寫退回到哪一步：照表退回會取消整件，〔改方向〕要畫成按不動。
 pub const NO_REJECT_TO: &str = include_str!("../../../../examples/tables/next/demo-gates.toml");
 
+/// 改版那一塊用的表（格式 4，每格有給人看的中文名）：寫程式 → 核准 → 審查。
+const TWEAK: &str = r#"format = 4
+name = "tweak"
+title = "改程式：寫程式、核准、審查"
+
+[[step]]
+id = "code"
+kind = "ai"
+prompt = "p/a.md"
+label = "寫程式"
+
+[[step]]
+id = "ok"
+kind = "gate"
+title = "核准"
+ask = "approve_plan"
+reject_to = "code"
+
+[[step]]
+id = "review"
+kind = "ai"
+prompt = "p/a.md"
+label = "審查"
+"#;
+
+/// 第 2 版：寫程式之後多一格跑測試，審查改名。
+fn tweak_two() -> String {
+    TWEAK
+        .replace(
+            "[[step]]\nid = \"ok\"",
+            "[[step]]\nid = \"test\"\nkind = \"ai\"\nprompt = \"p/a.md\"\nlabel = \"跑測試\"\n\n[[step]]\nid = \"ok\"",
+        )
+        .replace("label = \"審查\"", "label = \"審程式\"")
+}
+
+/// 凍結 repo 裡真的改版用的表。
+fn upgrade_snapshot() -> foreman_core::snapshot::Snapshot {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tables");
+    let text = std::fs::read_to_string(dir.join("upgrade.toml")).unwrap();
+    let read = |path: &str| std::fs::read_to_string(dir.join(path)).map_err(|_| FileError::Missing);
+    freeze(&text, &read).unwrap().0
+}
+
 /// 寫程式再跑檢查：檢查那格是程式格子、表裡寫了不過退回寫程式那格（停在那格沒做完時能〔送回去修〕）。
 pub const BACK: &str = r#"format = 4
 name = "send-back"
@@ -238,6 +284,11 @@ impl World {
             dir,
             db,
         }
+    }
+
+    /// 起網頁後端要的那支寫入的執行緒。
+    pub fn writer(&self) -> &Writer {
+        &self._writer
     }
 
     /// 之後發生的事都在 `NOW` 前 `minutes` 分鐘。
@@ -493,6 +544,7 @@ impl World {
         w.going();
         w.resting();
         w.pressing();
+        w.upgrading();
         w.page();
         w
     }
@@ -1039,6 +1091,152 @@ impl World {
             |j| {
                 j.given = BTreeMap::from([fact_bool("extra", false)]);
             },
+        );
+    }
+
+    fn publish(&self, snapshot: foreman_core::snapshot::Snapshot) -> foreman::store::Published {
+        let p = Publish {
+            snapshot,
+            trial: false,
+            why: Words::new("加一關").unwrap(),
+        };
+        self.h.publish_table(p, By::Cli).unwrap()
+    }
+
+    /// 改版：一張表發布第 2 版，改版工作停在先看那關（一件換新版接著走、一件退回重寫、一件拿不準、
+    /// 一件存的狀態讀不出來被跳過）；另有一則沒看過、一則看過的系統通知。
+    pub fn upgrading(&mut self) {
+        self.at(500);
+        self.publish(snapshot_of(TWEAK, "做一件事"));
+        let mut olds = Vec::new();
+        for (key, title) in [
+            ("upgrade_on", "書目頁的作者連結改成可點"),
+            ("upgrade_back", "搜尋頁加上庫存篩選"),
+            ("upgrade_unsure", "新首頁分七件做完"),
+            ("upgrade_skipped", "每週備份檢查"),
+        ] {
+            let id = self.open(key, title, TWEAK, true);
+            self.pass(id, Report::default(), json!({"asks": "寫好了，要核准嗎？"}));
+            olds.push(id);
+        }
+        let spoiled = olds.pop().unwrap();
+        self.exec(
+            r#"UPDATE jobs SET state = '{"x":1}', version = version + 1 WHERE id = ?1"#,
+            [spoiled],
+        );
+        let raw = match self.reader.job(spoiled).unwrap().unwrap() {
+            Read::Unreadable(u) => u.error.to_string(),
+            Read::Ok(_) => panic!("工作 {spoiled} 弄壞了還讀得出來"),
+        };
+        self.publish(upgrade_snapshot());
+        self.at(480);
+        let up = match self.publish(snapshot_of(&tweak_two(), "做一件事")).upgrade {
+            UpgradeOpening::Opened { job, .. } => job,
+            other => panic!("沒開改版工作：{other:?}"),
+        };
+        self.ids.insert("upgrade", up);
+        self.pass(up, Report::default(), json!({})); // wait 那格（一般改版一進就過）
+        let items = olds
+            .iter()
+            .map(|&id| {
+                let r = readable(self.reader.job(id).unwrap().unwrap());
+                NewItem {
+                    target: id,
+                    from_version: 1,
+                    from_fp: r.row.fingerprint,
+                    cell: Some("ok".to_string()),
+                    listed: r.row.job,
+                    running: false,
+                    problem: None,
+                }
+            })
+            .collect();
+        let list = UpgradeWrite::List {
+            job: up,
+            run: self.run(up),
+            items,
+            skipped: vec![Skipped {
+                job: spoiled,
+                title: "每週備份檢查".to_string(),
+                raw,
+            }],
+            preview: true,
+            summary: None,
+            judge: 3,
+        };
+        self.h.upgrade(list).unwrap();
+        self.at(470);
+        self.pass(up, Report::default(), json!({})); // judge 那格
+        let said =
+            |target, verdict, back_to: Option<&str>, reason: &str, choices: Option<Value>| {
+                ItemVerdict {
+                    target,
+                    verdict,
+                    back_to: back_to.map(str::to_string),
+                    reason: reason.to_string(),
+                    choices: choices.map(|c| c.to_string()),
+                    problem: None,
+                }
+            };
+        let entry = {
+            let job = readable(self.reader.job(up).unwrap().unwrap()).row.job;
+            let Status::Running { step, .. } = job.status else {
+                panic!("改版工作沒停在 check：{:?}", job.status)
+            };
+            job.entries[&step]
+        };
+        let check = UpgradeWrite::Check {
+            job: up,
+            run: self.run(up),
+            entry,
+            failed: Vec::new(),
+            verdicts: vec![
+                said(
+                    olds[0],
+                    "move_on",
+                    None,
+                    "核准那關沒變，換過去接著等你核准。",
+                    None,
+                ),
+                said(
+                    olds[1],
+                    "move_back",
+                    Some("code"),
+                    "新版寫程式要先跑測試，退回去重寫一次。",
+                    None,
+                ),
+                said(
+                    olds[2],
+                    "unsure",
+                    None,
+                    "新版多一輪審查，這件已經寫好：要退回重寫，還是照舊版走完？",
+                    Some(json!([
+                        {"key": "again", "verdict": "move_back", "back_to": "code", "text": "退回重寫一次"},
+                        {"key": "old", "verdict": "keep_old", "text": "照舊版走完"}
+                    ])),
+                ),
+            ],
+            summary: Some("寫程式之後多一格跑測試，審查改叫「審程式」".to_string()),
+            result: CheckResult::Pass { stop: true },
+        };
+        self.h.upgrade(check).unwrap();
+
+        // 系統通知（沒有所屬工作）：第四次起換完寫的那種；寫入那條由 `job_upgrade.rs` 測，這裡直接塞。
+        self.put("reports", json!({
+            "title": "步驟表「改程式」第 6 版換好了：2 件換過去、1 件照舊版",
+            "gist": "審查前先跑測試。這次 AI 判完直接換、沒停下等你；判錯的可以換回。",
+            "body": "步驟表「改程式」第 5 版 → 第 6 版：審查前先跑測試。\n\n換過去的：\n- 工作 7「首頁輪播換圖」：換新版接著走\n\n換錯了要換回舊版：在終端機打 foreman upgrade show 41（41 是這次改版工作的編號）。",
+            "at": ago(300),
+        }));
+        self.put(
+            "reports",
+            json!({
+                "title": "步驟表「改程式」第 5 版換好了：1 件換過去",
+                "gist": "合併前多看一次示意圖。",
+                "body": "步驟表「改程式」第 4 版 → 第 5 版：合併前多看一次示意圖。",
+                "at": ago(2_000),
+                "seen_at": ago(1_900),
+            }),
         );
     }
 

@@ -4,7 +4,7 @@
 import { h, fill, icon, okSrc } from './dom.js';
 import { kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { askedQuestion, chatHint, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, testsNote, testsVerdict, waitsText } from './text.js';
+import { askedQuestion, chatHint, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, testsNote, testsVerdict, waitsText, whyText } from './text.js';
 import { draft, markSeen, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, panel as getPanel } from './source.js';
@@ -43,6 +43,7 @@ function ctxOf(view) {
     toggle: (k) => { opened.has(k) ? opened.delete(k) : opened.add(k); redrawPanel(); },
     openJob: (_job, tab) => showTab(tab ?? 'sum'),
     openRev: () => {},
+    openReport: () => {},
   };
 }
 
@@ -807,18 +808,21 @@ function revSpec(id) {
   const rs = rowState(key);
   const refetch = () => loadEntry(key, { revision: id });
   const items = objects(data?.items);
-  const open = items.filter((it) => !it.settled && !it.kept_old && it.verdict !== 'keep_old');
+  // 選了照舊版那個做法的也不換（跟控制程式算列上「N 件要換過去」同一個判法）。
+  const pickedOld = (it) => objects(it.choices).some((c) => c.key === it.picked && c.verdict === 'keep_old');
+  const open = items.filter((it) => !it.settled && !it.kept_old && it.verdict !== 'keep_old' && !pickedOld(it));
   const undecided = items.filter((it) => it.verdict === 'unsure' && !it.picked && !it.kept_old && !it.settled);
   return {
-    crumbs: [{ text: '等你', onClick: closePanel }, '步驟表換新版'],
+    crumbs: [{ text: '等你', onClick: closePanel }, `步驟表「${revTitle(rev)}」換新版`],
     tabs: data ? [{ key: 'sum', label: '摘要' }, { key: 'cells', label: '新舊對照' }] : [{ key: 'sum', label: '摘要' }],
     body: (tab) => {
       if (tab === 'cells' && data) return cellsBody(data.cells);
       return [
         entry.state === 'bad' ? failLine(entry, () => retry(key, { revision: id })) : loadingNow(entry) ? hint('讀取中…') : null,
-        kv('換了什麼', `${str(rev.summary) ?? ''}（「${rev.table}」第 ${rev.from} 版 → 第 ${rev.to} 版）`),
-        kv('為什麼給你看', '前三次改版都先給你看 AI 怎麼判；判錯的退回，那件留在舊版走完。'),
+        kv('換了什麼', `${str(rev.summary) ?? ''}（步驟表「${revTitle(rev)}」（${rev.table}）第 ${rev.from} 版 → 第 ${rev.to} 版）`),
+        kv('為什麼給你看', '前三次改版、或有 AI 拿不準的件，都先給你看 AI 怎麼判；判錯的退回，那件留在舊版走完。'),
         items.map((it) => revCard(it, ctx, rs, key, refetch)),
+        skippedBlock(data?.skipped),
       ];
     },
     foot: () => {
@@ -826,6 +830,8 @@ function revSpec(id) {
       const apply = button(ctx, rs, null, 'B62', '照這樣換', { cls: '', list: data.buttons ?? {}, scope: key });
       if (apply && undecided.length) {
         apply.disabled = true;
+        // 後端給的是通用的「現在不收」；這裡換成說得出差哪幾件的那句，不兩句都寫。
+        rs.whys.delete(whyText('not_now'));
         rs.whys.add(`還有 ${undecided.length} 件拿不準的沒選做法`);
       }
       const kept = items.filter((it) => it.kept_old).length;
@@ -835,6 +841,21 @@ function revSpec(id) {
       ];
     },
   };
+}
+
+// 步驟表給人看的名字：後端給的中文名，舊資料沒有就用代號。
+export const revTitle = (rev) => str(rev?.title) ?? rev?.table ?? '';
+
+// 讀不回來、這次跳過沒換的那幾件：照舊版不動、不給 AI 判，修好後下次改版再判。
+function skippedBlock(list) {
+  const items = objects(list);
+  if (!items.length) return null;
+  return h('div', { class: 'card rev skipped', 'data-rev-skipped': items.length },
+    h('span', { 'aria-hidden': 'true' }),
+    h('div', {},
+      h('b', {}, `這次沒換的 ${items.length} 件：存的狀態讀不回來`),
+      h('div', {}, '照舊版不動，也不給 AI 判；修好後下次改版再判。'),
+      items.map((k) => h('div', { 'data-rev-job': k.job }, `#${k.job} ${k.title ?? ''}　原文：${k.raw ?? ''}`))));
 }
 
 function revCard(it, ctx, rs, key, refetch) {

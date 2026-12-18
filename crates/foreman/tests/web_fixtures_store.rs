@@ -112,7 +112,19 @@ fn generate(w: &World) -> BTreeMap<String, Vec<u8>> {
                 .collect(),
         )
     };
-    let side = json!({"format": FORMAT, "scenario": NAME, "revisions": {}, "reports": {}, "digests": {}, "standups": {}});
+    // 改版報告與回報的面板：整包裡每一份都點得開。
+    let side_of = |key: &str, ask: fn(i64) -> Ask, field: &str| {
+        let mut m = Map::new();
+        for r in snapshot[key].as_array().unwrap() {
+            let id = r["id"].as_i64().unwrap();
+            let mut reply = data::panel(&w.reader, ask(id), NOW).unwrap();
+            m.insert(id.to_string(), reply[field].take());
+        }
+        Value::Object(m)
+    };
+    let revisions = side_of("revisions", Ask::Revision, "revision_panel");
+    let reports = side_of("reports", Ask::Report, "report_panel");
+    let side = json!({"format": FORMAT, "scenario": NAME, "revisions": revisions, "reports": reports, "digests": {}, "standups": {}});
     let panel = format!(
         "{},\"jobs\":{{\n{}\n}},\"files\":{{\n{}\n}}}}\n",
         open(&side),
@@ -242,8 +254,21 @@ fn each_situation_lands_where_it_should() {
         ("risk_low", "this_week", "needs_you", "confirm_direction", "-"),
         ("merge_checking", "this_week", "needs_you", "merge", "-"),
         ("no_reject_to", "this_week", "needs_you", "confirm_direction", "-"),
+        ("upgrade_on", "this_week", "needs_you", "approve_plan", "-"),
+        ("upgrade_back", "this_week", "needs_you", "approve_plan", "-"),
+        ("upgrade_unsure", "this_week", "needs_you", "approve_plan", "-"),
+        ("upgrade_skipped", "this_week", "failed", "unreadable", "-"),
     ];
-    let names: Vec<&str> = want.iter().map(|w| w.0).collect();
+    // 停在先看那關的改版工作只出改版報告，不列進總表。
+    let up = &w.ids["upgrade"];
+    assert!(
+        !jobs.iter().any(|j| j["id"] == *up),
+        "改版工作 {up} 列進了總表"
+    );
+    let revs = home["revisions"].as_array().unwrap();
+    assert_eq!(revs.iter().map(|r| &r["id"]).collect::<Vec<_>>(), [up]);
+    let mut names: Vec<&str> = want.iter().map(|w| w.0).collect();
+    names.push("upgrade");
     let missing: Vec<_> = w.ids.keys().filter(|k| !names.contains(k)).collect();
     assert!(missing.is_empty(), "這幾件沒寫該落在哪：{missing:?}");
     for (key, place, state, kind, other) in want {
