@@ -1238,7 +1238,7 @@ pub struct RunRow {
     pub started_at: Millis,
     /// 還沒結束是 `None`。
     pub ended_at: Option<Millis>,
-    /// `passed`、`failed`、`broken`、`children_done`、`cancelled`、`lost`、`halted`、`limited`；還沒結束是 `None`。
+    /// `passed`、`failed`、`broken`、`children_done`、`cancelled`、`lost`、`halted`、`limited`、`asked`；還沒結束是 `None`。
     pub result: Option<String>,
     pub reason: Option<String>,
     /// 交回的東西，JSON 原文。

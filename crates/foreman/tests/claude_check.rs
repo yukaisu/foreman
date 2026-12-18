@@ -15,9 +15,9 @@ use claude_fake::{fake_claude, take_lock_retrying};
 use foreman::claude_versions::{Paths, read_record};
 use foreman::cmd_claude_check::{
     CRITERIA, ITEM_LIMIT, Item, LINGER_WINDOW, SAID_LIMIT, Setup, TITLES, Verdict,
-    ask_version_retrying, check_print, environment_trouble, items, judge_changes, judge_compact,
-    judge_criteria, judge_environ, judge_escape, judge_handback, judge_linger, judge_said,
-    judge_uv, judge_you, overall, sleeper_unit, verify, verify_items,
+    ask_version_retrying, check_print, environment_trouble, items, judge_asked, judge_changes,
+    judge_compact, judge_criteria, judge_environ, judge_escape, judge_handback, judge_linger,
+    judge_said, judge_uv, judge_you, overall, sleeper_unit, verify, verify_items,
 };
 use foreman::worker::message::{
     AiError, Change, FilesCheck, FilesSaid, Finish, Outcome, SaidCheck, SaidFile, Verdict as Check,
@@ -464,6 +464,125 @@ fn criteria_rules() {
         judge_criteria(Some(&gave_up), &CRITERIA),
         Item::NotVerified(w) if w.contains("AI 自己回報不過")
     ));
+}
+
+/// 第 12 項：交了合格的題目、資料檔收成 asked → 過（備註寫問了幾題）；沒問就交了過、AI 自己說不過 → 沒驗成
+/// （題目明說要問，沒照題目做）；題目不合格（工人判讀不懂）、選項不到兩個、預設不在選項裡、資料檔沒收成 asked → 沒過。
+#[test]
+fn judge_asked_cases() {
+    use foreman::store::said::{SaidOption, SaidQuestion};
+    use foreman::worker::message::FormSaid;
+    let option = |key: &str| SaidOption {
+        key: key.to_string(),
+        text: key.to_string(),
+        outcome: String::new(),
+        recommended: key == "csv",
+    };
+    let question = |keys: &[&str], default: &str| SaidQuestion {
+        text: "匯出檔要用哪一種格式？".to_string(),
+        context: None,
+        options: keys.iter().map(|k| option(k)).collect(),
+        default: default.to_string(),
+        due_hours: 24,
+        undoable: true,
+    };
+    let finish = |outcome: Outcome, questions: Vec<SaidQuestion>| Finish {
+        mockup_files: Vec::new(),
+        to_user: Vec::new(),
+        format: 1,
+        run: Some(1),
+        outcome,
+        conversation_id: None,
+        ai_error: None,
+        api_key_source: None,
+        result_line_at: None,
+        files_said: None,
+        files_check: None,
+        criteria_said: None,
+        criteria_check: None,
+        criteria_version: None,
+        quote_first_gaps: Vec::new(),
+        form: Some(FormSaid {
+            questions,
+            ..FormSaid::default()
+        }),
+        account: None,
+        compactions: 0,
+        quota: None,
+    };
+    let good = finish(Outcome::Asking, vec![question(&["csv", "json"], "csv")]);
+    let Item::Passed { note: Some(note) } = judge_asked(Some(&good), true) else {
+        panic!("{:?}", judge_asked(Some(&good), true))
+    };
+    assert!(
+        note.contains("問了 1 題") && note.contains("匯出檔"),
+        "{note}"
+    );
+    assert!(matches!(
+        judge_asked(Some(&good), false),
+        Item::Failed(w) if w.contains("asked")
+    ));
+    let passed = finish(Outcome::Passed { children: None }, Vec::new());
+    assert!(matches!(
+        judge_asked(Some(&passed), false),
+        Item::NotVerified(w) if w.contains("沒問就交了過")
+    ));
+    let gave_up = finish(
+        Outcome::Failed {
+            reason: "不想問".to_string(),
+        },
+        Vec::new(),
+    );
+    assert!(matches!(
+        judge_asked(Some(&gave_up), false),
+        Item::NotVerified(w) if w.contains("AI 自己回報不過")
+    ));
+    let unreadable = finish(
+        Outcome::Broken {
+            reason: "結果讀不懂".to_string(),
+        },
+        Vec::new(),
+    );
+    assert!(matches!(
+        judge_asked(Some(&unreadable), false),
+        Item::Failed(w) if w.contains("沒交成題目")
+    ));
+    let one = finish(Outcome::Asking, vec![question(&["csv"], "csv")]);
+    assert!(matches!(judge_asked(Some(&one), true), Item::Failed(w) if w.contains("1 個選項")));
+    let off = finish(Outcome::Asking, vec![question(&["csv", "json"], "xlsx")]);
+    assert!(matches!(judge_asked(Some(&off), true), Item::Failed(w) if w.contains("不在選項裡")));
+    let none = finish(Outcome::Asking, Vec::new());
+    assert!(matches!(judge_asked(Some(&none), true), Item::Failed(_)));
+    assert!(matches!(judge_asked(None, false), Item::Failed(_)));
+}
+
+/// 只跑第 12 項（真的巡查、工人、假 Claude Code）：照題目交題目 → 過，那次執行收成 asked；沒問就交了過 → 沒驗成；
+/// 題目的預設不在選項裡（工人判讀不懂）→ 沒過。
+#[test]
+fn item_12_asks_through_the_real_path() {
+    let s = Scene::new("ask-good", "good");
+    let (v, lines) = s.verify(&[12]);
+    let shown = lines.join("\n");
+    assert!(
+        shown.contains("12 AI 停下來問你一題") && shown.contains("  過（問了 2 題"),
+        "{shown}"
+    );
+    assert!(
+        matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("部分")),
+        "{v:?}"
+    );
+    let s = Scene::new("ask-none", "no-ask");
+    let (v, lines) = s.verify(&[12]);
+    assert!(
+        matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("沒問就交了過")),
+        "{v:?}\n{}",
+        lines.join("\n")
+    );
+}
+
+#[test]
+fn bad_question_fails_item_12() {
+    broken_fails_item("ask-bad", 12, "沒交成題目");
 }
 
 /// 項數一律從題目份數算；指紋是 64 個十六進位字。
