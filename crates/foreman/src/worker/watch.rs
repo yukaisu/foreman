@@ -79,14 +79,15 @@ use crate::engine::program::message::{
     OrderWorkspace, ProgramFinish, ProgramOrder, ProgramOutcome,
 };
 use crate::engine::program::workspace::collect::CHANGED_LINES;
+use crate::engine::program::workspace::tidy;
 use crate::engine::program::workspace::{CLEANUP, NEEDS_WORKSPACE};
 use crate::engine::{self, Dispatch, Hand};
 use crate::store::read::Reader;
 use crate::store::said::{CheckSaid, Gave, Handed, Said, checks_words_of};
 use crate::store::writer::Handle;
 use crate::store::{
-    AccountWrite, Act, Actor, JobId, JobRow, Ledger, LedgerAct, Millis, PrSaid, ProcId, Project,
-    Read, Readable, StoreError,
+    AccountWrite, Act, Actor, JobId, JobRow, Ledger, LedgerAct, Millis, PrEnd, PrSaid, ProcId,
+    Project, Read, Readable, StoreError, Tidy, TidyState, TidyWrite,
 };
 use crate::workspace::{self, Places};
 
@@ -100,6 +101,7 @@ use foreman_core::table::{Body, RUN_CHECKS, Table, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -247,6 +249,9 @@ pub struct Config {
     /// 派工單裡「多久查一次 GitHub」「多久沒有檢查算沒有」（毫秒）；空的用正式的 15 秒、10 分鐘。只有測試給。
     pub github_poll_ms: Option<u64>,
     pub github_no_checks_ms: Option<u64>,
+    /// 放棄後的收尾連不上、沒登入、工人沒交結果，隔多久再派；收尾一次做超過多久就收掉（`tidy.rs` 的 `RETRY_AFTER`、`LIMIT`）。測試調短。
+    pub tidy_retry: Duration,
+    pub tidy_limit: Duration,
 }
 
 /// GitHub 那四格叫誰。
@@ -321,6 +326,8 @@ impl Config {
             github: GithubMode::Fake { state: fake_github },
             github_poll_ms: None,
             github_no_checks_ms: None,
+            tidy_retry: tidy::RETRY_AFTER,
+            tidy_limit: tidy::LIMIT,
             // 磁碟滿、權限不對等不會自己好，一分鐘夠撐過暫時的狀況（例如別的程式剛好塞滿又清掉），之後停下讓人看，
             // 不讓那一格一直顯示「在跑」。測試調短。
             outputs_give_up: Duration::from_secs(60),
@@ -411,6 +418,17 @@ enum Flow {
     SkipJob,
     /// 寫入的那一支停了，這一輪停。
     Closed,
+}
+
+/// `start_unit` 的結果。
+enum UnitStart {
+    /// 這件工作還有別的單位活著（同一件工作同時最多一個工人），沒起：那些單位。
+    Busy(Vec<String>),
+    /// 這一輪不起（問不到系統、準備還沒好、起不來），下一輪再來。
+    NotYet,
+    /// 準備時就有了結論（補記借出、派工單組不出來停下）：照這個回巡查。
+    Stopped(Dispatch),
+    Started,
 }
 
 pub struct Watcher<V: Services> {
@@ -596,11 +614,79 @@ impl<V: Services> Watcher<V> {
         if seen.lent {
             return Dispatch::Done;
         }
-        // 第 4 步，不變量：同一件工作同時最多一個工人。這個檢查跟下面的「起」放同一個函式，
-        // 拿掉它 tests/watch_tick.rs 第 2、6 列與 tests/worker_kill.rs 劇本一會紅。
-        if !alive.is_empty() {
-            return self.wait_for_old(now, job, run, &alive);
+        // 第 4～7 步在 `start_unit`（收尾工人共用）：這件工作還有別的單位活著就不起，沒有才叫下面的準備、起、加進這一輪的名單。
+        // 第 5～6 步（搬舊資料夾、起 AI 前那幾關、準備資料夾、寫派工單）是 `prepare_ai`，一定在檢查之後才做。
+        let ticket = Ticket {
+            job,
+            step,
+            run,
+            entry,
+        };
+        let started = self.start_unit(now, job, &mine, |me| {
+            me.prepare_ai(now, &readable, ticket, &seen, &mine)
+        });
+        match started {
+            UnitStart::Busy(alive) => self.wait_for_old(now, job, run, &alive),
+            UnitStart::NotYet => Dispatch::NotYet,
+            UnitStart::Stopped(d) => d,
+            // 第 8 步：記借出。先起後記：起不來時資料檔裡沒有「借出了」。
+            UnitStart::Started => self.lend(now, job, run, &mine, true),
         }
+    }
+
+    /// 起一個工人（AI 工人、背景程式格子、放棄後的收尾）的唯一一處。不變量：同一件工作同時最多一個工人——
+    /// 這件工作還有別的單位活著（`job_prefix` 開頭、不是 `unit` 本身）就回 `Busy`，不叫 `prepare`。
+    /// 檢查一定在 `prepare` 之前：AI 那支的準備會搬資料夾，舊工人活著時不能做。拿掉這個檢查 tests/watch_tick.rs 第 2、6 列
+    /// 與 tests/worker_kill.rs 劇本一會紅。`prepare` 回要起的指令，或不起的原因（`NotYet`、`Stopped`）。
+    /// 起不來時什麼都沒記，tick 不會把它當成不見了。同名的已經在也算起了。
+    fn start_unit(
+        &mut self,
+        now: Millis,
+        job: JobId,
+        unit: &str,
+        prepare: impl FnOnce(&mut Self) -> Result<WorkerCommand, UnitStart>,
+    ) -> UnitStart {
+        let prefix = self.names.job_prefix(job);
+        let Some(all) = self.alive_now(now) else {
+            return UnitStart::NotYet;
+        };
+        let alive: Vec<String> = all
+            .iter()
+            .filter(|u| u.starts_with(&prefix) && *u != unit)
+            .cloned()
+            .collect();
+        if !alive.is_empty() {
+            return UnitStart::Busy(alive);
+        }
+        let cmd = match prepare(self) {
+            Ok(cmd) => cmd,
+            Err(not) => return not,
+        };
+        match self.services.start(unit, &cmd) {
+            Ok(Started::Started) => self.current.started += 1,
+            Ok(Started::AlreadyThere) => {}
+            Err(e) => {
+                self.error(format!("工作 {job}：起不了工人：{e}"));
+                return UnitStart::NotYet;
+            }
+        }
+        // 自己起的加進這一輪的名單：同一輪再交到同一件工作（換了執行編號）時看得到它，不會起第二個。
+        if let Some((_, Ok(set))) = &mut self.alive_now {
+            set.insert(unit.to_string());
+        }
+        UnitStart::Started
+    }
+
+    /// AI 工人與背景程式格子起之前的準備（`try_start` 的第 5～6 步）：回要起的指令，或不起的原因。
+    fn prepare_ai(
+        &mut self,
+        now: Millis,
+        readable: &Readable,
+        t: Ticket,
+        seen: &Seen,
+        mine: &str,
+    ) -> Result<WorkerCommand, UnitStart> {
+        let Ticket { job, step, run, .. } = t;
         self.blocked_since.remove(&(job, run));
         // 第 5 步：上一輪起了、還沒記借出就被砍，工人已經做完：補記，結果由 tick 收。資料夾要是這次執行的
         // （派工單記的開始時間對得上）；不是的（重建資料檔前留下的同名資料夾）搬到旁邊再重新派，舊結果不算數。
@@ -609,7 +695,7 @@ impl<V: Services> Watcher<V> {
         let (ours, opened) = (seen.order_matches, seen.opened);
         if dir.exists() {
             if ours && dir.join(RESULT_FILE).exists() {
-                return self.lend(now, job, run, &mine, false);
+                return Err(UnitStart::Stopped(self.lend(now, job, run, mine, false)));
             }
             if !ours {
                 let mut name = dir.file_name().unwrap_or_default().to_os_string();
@@ -619,7 +705,7 @@ impl<V: Services> Watcher<V> {
                         "工作 {job}：舊的執行資料夾 {} 搬不開：{e}",
                         dir.display()
                     ));
-                    return Dispatch::NotYet;
+                    return Err(UnitStart::NotYet);
                 }
             }
         }
@@ -632,7 +718,7 @@ impl<V: Services> Watcher<V> {
         if !is_program && self.config.quota_pause {
             if let Some(b) = self.gate_check(now) {
                 self.blocked.insert(job, b);
-                return Dispatch::NotYet;
+                return Err(UnitStart::NotYet);
             }
             self.blocked.remove(&job);
         }
@@ -652,72 +738,47 @@ impl<V: Services> Watcher<V> {
                 Ok(work) => work,
                 Err(why) => {
                     self.error(format!("工作 {job}：{why}"));
-                    return Dispatch::NotYet;
+                    return Err(UnitStart::NotYet);
                 }
             }
         };
-        let ticket = Ticket {
-            job,
-            step,
-            run,
-            entry,
-        };
         let wrote = if is_program {
-            self.program_order(&readable, ticket, opened, now)
+            self.program_order(readable, t, opened, now)
                 .and_then(|o| {
                     program_message::write_order(&dir, &o)
                         .map_err(|e| NoOrder::Later(format!("派工單寫不進 {}：{e}", dir.display())))
                 })
                 .map(|()| self.config.program_argv.clone())
         } else {
-            self.order(
-                &readable,
-                ticket,
-                opened,
-                work,
-                seen.interrupted,
-                seen.retried,
-            )
-            .and_then(|o| {
-                write_order(&dir, &o)
-                    .map_err(|e| NoOrder::Later(format!("派工單寫不進 {}：{e}", dir.display())))
-            })
-            .map(|()| self.config.worker_argv.clone())
+            self.order(readable, t, opened, work, seen.interrupted, seen.retried)
+                .and_then(|o| {
+                    write_order(&dir, &o)
+                        .map_err(|e| NoOrder::Later(format!("派工單寫不進 {}：{e}", dir.display())))
+                })
+                .map(|()| self.config.worker_argv.clone())
         };
         let mut argv = match wrote {
             Ok(argv) => argv,
             Err(NoOrder::Later(why)) => {
                 self.error(format!("工作 {job} 第 {step} 格：派工單組不出來：{why}"));
-                return Dispatch::NotYet;
+                return Err(UnitStart::NotYet);
             }
             // 再來一次多半還是一樣：停下等你，不每輪重試。改成「下一輪再來」tests/prompt_parts.rs 讀不到說明檔那支會紅。
             Err(NoOrder::Stop(reason)) => {
-                return match self.send(job, run, Event::Broken { run, reason }) {
-                    Sent::Took | Sent::Refused => Dispatch::Done,
-                    Sent::Unreadable | Sent::Retry | Sent::Closed => Dispatch::NotYet,
-                };
+                return Err(UnitStart::Stopped(
+                    match self.send(job, run, Event::Broken { run, reason }) {
+                        Sent::Took | Sent::Refused => Dispatch::Done,
+                        Sent::Unreadable | Sent::Retry | Sent::Closed => Dispatch::NotYet,
+                    },
+                ));
             }
         };
-        // 第 7 步：起。同名的已經在也算起了。起不來時什麼都沒記，tick 不會把它當成不見了。
+        // 第 7 步（`start_unit` 起）的指令：執行資料夾接在最後。
         argv.push(dir.into_os_string());
-        let cmd = WorkerCommand {
+        Ok(WorkerCommand {
             argv,
             env: self.config.worker_env.clone(),
-        };
-        match self.services.start(&mine, &cmd) {
-            Ok(Started::Started) => self.current.started += 1,
-            Ok(Started::AlreadyThere) => {}
-            Err(e) => {
-                self.error(format!("工作 {job}：起不了工人：{e}"));
-                return Dispatch::NotYet;
-            }
-        }
-        // 自己起的加進這一輪的名單：同一輪再交到同一件工作（換了執行編號）時看得到它，不會起第二個。
-        if let Some((_, Ok(set))) = &mut self.alive_now {
-            set.insert(mine.clone());
-        }
-        // 第 8 步：記借出。先起後記：起不來時資料檔裡沒有「借出了」。
-        self.lend(now, job, run, &mine, true)
+        })
     }
 
     /// 這一輪的活著的名單：`now` 跟上次問的不同才問系統，相同就用記著的（名單綁時間，不靠 `tick` 結尾清）。
@@ -1210,34 +1271,15 @@ impl<V: Services> Watcher<V> {
             }
         };
         let workspace = if NEEDS_WORKSPACE.contains(&action.as_str()) {
-            let name = &r.row.project;
-            let project = match self.reader.project(name) {
-                Ok(Some(p)) => p,
-                Ok(None) => {
-                    return Err(NoOrder::Stop(format!(
-                        "專案 {name} 還沒登記 repo 在哪：先跑 foreman project set {name} --path <repo 的資料夾>，再跑 foreman job retry {job} --seen <foreman job show {job} 印的版本號>"
-                    )));
-                }
-                Err(e) => return Err(NoOrder::Later(e.to_string())),
-            };
-            let places = Places::beside_work(&self.config.work_root);
-            let pr = (self.reader.pr_state(job))
-                .map_err(|e| NoOrder::Later(e.to_string()))?
-                .map(|(state, head)| OrderPr { state, head });
-            let github = if github::ACTIONS.contains(&action.as_str()) {
-                Some(self.github_order(r, action, &project)?)
-            } else {
-                None
-            };
-            Some(OrderWorkspace {
-                project,
-                ai: places.ai(job),
-                control: places.control(job),
-                title: r.row.title.clone(),
-                pr,
-                staging: self.staging_root(job)?,
-                github,
-            })
+            let mut ws = self.workspace_part(job, &r.row.project, &r.row.title)?;
+            if github::ACTIONS.contains(&action.as_str()) {
+                let changed = match r.row.job.facts.get(CHANGED_LINES) {
+                    Some(Value::Int(n)) => Some(*n),
+                    _ => None,
+                };
+                ws.github = Some(self.github_order(job, changed, action, &ws.project)?);
+            }
+            Some(ws)
         } else {
             None
         };
@@ -1284,17 +1326,42 @@ impl<V: Services> Watcher<V> {
         })
     }
 
-    /// GitHub 那四格的派工單那一段：repo、叫真的還是假的、資料檔裡的 PR；開 PR 那格帶組好的內文，合併那格帶你同意的那幾版。
-    /// 叫真的 `gh` 時專案的遠端要是 GitHub 網址，不是就停下等你。
-    fn github_order(
+    /// 碰程式碼的動作（與放棄後的收尾）派工單裡的專案與資料夾那一段，GitHub 那段空著（要的由呼叫的一方填）。
+    /// 只吃 `jobs` 表直接存的欄位（專案名、標題）：狀態讀不出來的工作也組得出來。專案沒登記停下等你，原因寫要下的指令。
+    fn workspace_part(
         &self,
-        r: &Readable,
-        action: &str,
-        project: &Project,
-    ) -> Result<OrderGithub, NoOrder> {
-        let job = r.row.id;
-        let later = |e: StoreError| NoOrder::Later(e.to_string());
-        let (repo, fake) = match &self.config.github {
+        job: JobId,
+        project: &str,
+        title: &str,
+    ) -> Result<OrderWorkspace, NoOrder> {
+        let name = project;
+        let project = match self.reader.project(name) {
+            Ok(Some(p)) => p,
+            Ok(None) => {
+                return Err(NoOrder::Stop(format!(
+                    "專案 {name} 還沒登記 repo 在哪：先跑 foreman project set {name} --path <repo 的資料夾>，再跑 foreman job retry {job} --seen <foreman job show {job} 印的版本號>"
+                )));
+            }
+            Err(e) => return Err(NoOrder::Later(e.to_string())),
+        };
+        let places = Places::beside_work(&self.config.work_root);
+        let pr = (self.reader.pr_state(job))
+            .map_err(|e| NoOrder::Later(e.to_string()))?
+            .map(|(state, head)| OrderPr { state, head });
+        Ok(OrderWorkspace {
+            project,
+            ai: places.ai(job),
+            control: places.control(job),
+            title: title.to_string(),
+            pr,
+            staging: self.staging_root(job)?,
+            github: None,
+        })
+    }
+
+    /// GitHub 那段的 repo 與叫真的還是假的。叫真的 `gh` 時專案的遠端要是 GitHub 網址，不是就停下等你。
+    fn github_target(&self, project: &Project) -> Result<(String, Option<PathBuf>), NoOrder> {
+        Ok(match &self.config.github {
             GithubMode::Fake { state } => (format!("fake/{}", project.name), Some(state.clone())),
             GithubMode::Gh => {
                 let Some(remote) = project.remote.as_deref() else {
@@ -1311,13 +1378,23 @@ impl<V: Services> Watcher<V> {
                 };
                 (repo, None)
             }
-        };
+        })
+    }
+
+    /// GitHub 那四格的派工單那一段：repo、叫真的還是假的、資料檔裡的 PR；開 PR 那格帶組好的內文（`changed_lines` 是取回算的行數），
+    /// 合併那格帶你同意的那幾版。
+    fn github_order(
+        &self,
+        job: JobId,
+        changed_lines: Option<i64>,
+        action: &str,
+        project: &Project,
+    ) -> Result<OrderGithub, NoOrder> {
+        let later = |e: StoreError| NoOrder::Later(e.to_string());
+        let (repo, fake) = self.github_target(project)?;
         let body = if action == github::OPEN_PR {
             let mut facts = self.reader.pr_body_facts(job).map_err(later)?;
-            facts.changed_lines = match r.row.job.facts.get(CHANGED_LINES) {
-                Some(Value::Int(n)) => Some(*n),
-                _ => None,
-            };
+            facts.changed_lines = changed_lines;
             Some(github::body::compose(&facts))
         } else {
             None
@@ -1569,11 +1646,25 @@ impl<V: Services> Watcher<V> {
             self.recheck = std::mem::take(&mut self.recheck_again);
         }
         let open: BTreeSet<(JobId, u64)> = runs.iter().map(|r| (r.job, r.run)).collect();
-        if let Some(alive) = &alive {
+        // 第 3.5 步：放棄的工作的收尾（`tidy_round`）。回這一輪之後還在收的那幾件的收尾工人，第 4 步不收它們。
+        // 列不出要收尾的（讀資料檔出錯）：分不出哪個收尾工人還在收，這一輪第 4 步整個跳過，下一輪再收沒人管的。
+        let tidying = match &alive {
+            Some(alive) => match self.tidy_round(now, alive) {
+                Ok(t) => Some(t),
+                Err(Flow::Closed) => return,
+                Err(_) => None,
+            },
+            None => None,
+        };
+        if let (Some(alive), Some(tidying)) = (&alive, tidying) {
             // 第 4 步：沒人管的單位。比法是把每一筆還沒結束的執行組成單位名再比，不拆字串。
             // 剛起、還沒記借出的單位不會被誤收：它的執行在它起之前就已經開了那一列。拿掉這段第 20 列會紅。
-            let units: BTreeSet<String> =
-                runs.iter().map(|r| self.names.unit(r.job, r.run)).collect();
+            // 收尾工人不是任何一次執行：還在收（`running`）的那幾件另外加進來，不然剛起就被收掉（drop_tidy_flow 守）。
+            let units: BTreeSet<String> = runs
+                .iter()
+                .map(|r| self.names.unit(r.job, r.run))
+                .chain(tidying)
+                .collect();
             for unit in alive {
                 if !units.contains(unit) {
                     self.wind_down(now, unit);
@@ -1592,6 +1683,349 @@ impl<V: Services> Watcher<V> {
             .collect();
         self.blocked.retain(|job, _| waiting.contains(job));
         self.config.gate.publish(self.blocked.clone());
+    }
+
+    /// 放棄的工作的收尾（`tidy.rs` 檔頭；排進收尾在 `store/apply.rs` 的 `write`）。每筆還沒收完的照順序看：
+    /// 1. 工作不是放棄的了（防著之後做「放棄後復原」）→ 記 `skipped`，收尾工人還活著就請它收。
+    /// 2. 還沒派或要重派（`todo`、`retry`）：歸屬記號對不上（資料檔重建、編號從頭算，磁碟上的是舊工作的）→ 記 `done`「不是這件的，沒動」。
+    ///    記號不在、資料夾卻在也算對不上；讀不到（磁碟的錯）這一輪跳過。
+    /// 3. `running`：收尾資料夾有結果 → 照它記（`done`／`retry`／`stuck`，PR 結局同一筆），刪結果檔。只在 `running` 時讀。
+    /// 4. 收尾工人活著：`running` 而且做超過 `tidy_limit` → 請系統收掉、記 `retry`；其餘等。
+    /// 5. `running` 但工人不在、也沒結果（死了、或寫完 `running` 還沒起就被砍）→ 記 `retry`，隔 `tidy_retry` 再派
+    ///    （會不會每次都死分不出來，不每秒重打）。`retry` 不到 `tidy_retry` → 等。
+    /// 6. 資料夾、舊份、暫存處都不在，資料檔裡也沒有開著的 PR → 直接記 `done`，不起工人。
+    /// 7. 派：先等一次磁碟（對外的事做之前，放棄那一筆要已經在磁碟上；等不到這一輪不派）→ `start_unit`
+    ///    （這件的 AI 工人還沒停完就等），準備時清掉收尾資料夾、記 `running`、寫派工單。派工單組不出來 → 記 `retry`。
+    ///
+    /// 收尾工人不是任何一次執行：不記借出、不續租；卡住靠第 4 步。回這一輪之後還在收的那幾件的收尾工人。
+    fn tidy_round(
+        &mut self,
+        now: Millis,
+        alive: &BTreeSet<String>,
+    ) -> Result<BTreeSet<String>, Flow> {
+        let open = match self.reader.open_tidies() {
+            Ok(t) => t,
+            Err(e) => {
+                self.error(format!("列不出要收尾的工作：{e}"));
+                return Err(Flow::Next);
+            }
+        };
+        let mut running = BTreeSet::new();
+        // 這一輪等磁碟的結果：`None` 還沒等過；等不到就這一輪都不派，其餘照走（還在收的照樣收進名單，第 4 步才不會收掉它們）。
+        let mut flushed: Option<bool> = None;
+        for t in open {
+            let unit = self.names.tidy_unit(t.job);
+            let up = alive.contains(&unit);
+            let after = |d: Duration| now.saturating_sub(t.at) >= ms(d);
+            // 第 1 步。
+            if !t.dropped {
+                self.tidy_write(t.job, now, TidyState::Skipped, None, None)?;
+                if up {
+                    self.wind_down(now, &unit);
+                }
+                continue;
+            }
+            // 第 2 步。
+            if matches!(t.state, TidyState::Todo | TidyState::Retry) {
+                match self.tidy_owner(&t) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        self.tidy_write(
+                            t.job,
+                            now,
+                            TidyState::Done,
+                            Some("資料夾不是這件工作的（資料檔重建過），沒動".to_string()),
+                            None,
+                        )?;
+                        continue;
+                    }
+                    Err(why) => {
+                        self.error(format!("工作 {}：{why}", t.job));
+                        continue;
+                    }
+                }
+            }
+            let dir = tidy_dir(&self.config.run_root, t.job);
+            // 第 3 步。
+            if t.state == TidyState::Running {
+                match program_message::read_finish(&dir) {
+                    Ok(Some(finish)) => {
+                        let (state, detail, pr) = tidy_result(finish.outcome);
+                        self.tidy_write(t.job, now, state, Some(detail), pr)?;
+                        let _ = std::fs::remove_file(dir.join(program_message::RESULT_FILE));
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        self.tidy_write(
+                            t.job,
+                            now,
+                            TidyState::Stuck,
+                            Some(format!("收尾交回的結果讀不懂：{e}")),
+                            None,
+                        )?;
+                        continue;
+                    }
+                }
+            }
+            // 第 4 步。
+            if up {
+                if t.state == TidyState::Running && after(self.config.tidy_limit) {
+                    self.wind_down(now, &unit);
+                    self.tidy_write(
+                        t.job,
+                        now,
+                        TidyState::Retry,
+                        Some(format!(
+                            "收尾超過 {} 分鐘沒做完，已收掉，{} 分鐘後再試",
+                            self.config.tidy_limit.as_secs() / 60,
+                            self.config.tidy_retry.as_secs() / 60
+                        )),
+                        None,
+                    )?;
+                } else if t.state == TidyState::Running {
+                    running.insert(unit);
+                }
+                continue;
+            }
+            // 第 5 步。
+            if t.state == TidyState::Running {
+                self.tidy_write(
+                    t.job,
+                    now,
+                    TidyState::Retry,
+                    Some(format!(
+                        "收尾工人沒交結果就不在了，{} 分鐘後再試",
+                        self.config.tidy_retry.as_secs() / 60
+                    )),
+                    None,
+                )?;
+                continue;
+            }
+            if t.state == TidyState::Retry && !after(self.config.tidy_retry) {
+                continue;
+            }
+            // 第 6 步。
+            if self.nothing_to_tidy(t.job) {
+                let detail = if t.state == TidyState::Retry {
+                    "收尾刪完了，最後那次沒交結果；關 PR、推分支那幾句看上一次"
+                } else {
+                    "沒有要收的"
+                };
+                self.tidy_write(t.job, now, TidyState::Done, Some(detail.to_string()), None)?;
+                continue;
+            }
+            // 第 7 步：對外的事之前先等磁碟（一輪一次）。
+            if flushed.is_none() {
+                flushed = Some(match self.handle.flush() {
+                    Ok(()) => true,
+                    Err(StoreError::Closed) => return Err(Flow::Closed),
+                    Err(e) => {
+                        self.error(format!("等不到磁碟，這一輪不派收尾：{e}"));
+                        false
+                    }
+                });
+            }
+            if flushed == Some(false) {
+                continue;
+            }
+            // 這件的 AI 工人還沒停完（`Busy`）：只等，不請它收（巡查叫停那條路會收）；檢查在準備之前，等的時候不會每輪重寫。
+            match self.start_unit(now, t.job, &unit, |me| me.prepare_tidy(now, &t, &dir)) {
+                UnitStart::Started => {
+                    running.insert(unit);
+                }
+                // 準備時寫入那支停了。
+                UnitStart::Stopped(_) => return Err(Flow::Closed),
+                UnitStart::Busy(_) | UnitStart::NotYet => {}
+            }
+        }
+        Ok(running)
+    }
+
+    /// 派收尾前的準備：清掉收尾資料夾（上一次的派工單、結果、回報）、記 `running`、寫派工單，回要起的指令。
+    /// 寫入那支停了回 `Stopped`（呼叫的一方停這一輪）；派工單組不出來記 `retry`、回 `NotYet`。
+    fn prepare_tidy(
+        &mut self,
+        now: Millis,
+        t: &Tidy,
+        dir: &Path,
+    ) -> Result<WorkerCommand, UnitStart> {
+        if let Err(e) = workspace::remove_tree(dir) {
+            self.error(format!("工作 {}：上一次的收尾資料夾刪不掉：{e}", t.job));
+            return Err(UnitStart::NotYet);
+        }
+        match self.handle.tidy(TidyWrite {
+            job: t.job,
+            state: TidyState::Running,
+            detail: None,
+            now,
+            pr_state: None,
+        }) {
+            Ok(()) => {}
+            Err(StoreError::Closed) => return Err(UnitStart::Stopped(Dispatch::NotYet)),
+            Err(e) => {
+                self.error(format!("工作 {}：記不了正在收尾：{e}", t.job));
+                return Err(UnitStart::NotYet);
+            }
+        }
+        let order = self.tidy_order(now, t).and_then(|o| {
+            program_message::write_order(dir, &o)
+                .map_err(|e| NoOrder::Later(format!("派工單寫不進 {}：{e}", dir.display())))
+        });
+        match order {
+            Ok(()) => {}
+            // 都隔 `tidy_retry` 再派：暫時的（資料檔讀不到、磁碟剛好滿）下次就好；專案沒登記（`workspace_part` 唯一會回 `Stop` 的）
+            // 等你登記之後也接得上。不寫 `stuck`：卡住之後沒有東西會重排收尾。
+            Err(not) => {
+                let mins = self.config.tidy_retry.as_secs() / 60;
+                let detail = match not {
+                    NoOrder::Later(why) => {
+                        format!("收尾的派工單這次組不出來，{mins} 分鐘後再試：{why}")
+                    }
+                    NoOrder::Stop(_) => format!(
+                        "專案 {p} 沒登記 repo 在哪，收不了：先跑 foreman project set {p} --path <repo 的資料夾>，之後 {mins} 分鐘內自己接著收",
+                        p = t.project
+                    ),
+                };
+                let wrote = self.handle.tidy(TidyWrite {
+                    job: t.job,
+                    state: TidyState::Retry,
+                    detail: Some(detail),
+                    now,
+                    pr_state: None,
+                });
+                return Err(match wrote {
+                    Err(StoreError::Closed) => UnitStart::Stopped(Dispatch::NotYet),
+                    _ => UnitStart::NotYet,
+                });
+            }
+        }
+        let mut argv = self.config.program_argv.clone();
+        argv.push(dir.as_os_str().to_os_string());
+        Ok(WorkerCommand {
+            argv,
+            env: self.config.worker_env.clone(),
+        })
+    }
+
+    /// 收尾的派工單：專案與資料夾那段照 `jobs` 表直接存的欄位組（狀態讀不出來的工作也組得出來）；
+    /// GitHub 那段只在有 PR、而且專案接得上 GitHub 時有（沒有遠端、不是 GitHub 的遠端：不關 PR，推的照推）。
+    fn tidy_order(&self, now: Millis, t: &Tidy) -> Result<ProgramOrder, NoOrder> {
+        let mut ws = self.workspace_part(t.job, &t.project, &t.title)?;
+        let row = self
+            .reader
+            .pr_row(t.job)
+            .map_err(|e| NoOrder::Later(e.to_string()))?;
+        if let Some(pr) = row
+            && let Ok((repo, fake)) = self.github_target(&ws.project)
+        {
+            ws.github = Some(OrderGithub {
+                repo,
+                fake,
+                pr: Some(pr),
+                body: None,
+                approved: Vec::new(),
+                carried_allowed: false,
+                poll_ms: self.config.github_poll_ms,
+                no_checks_ms: self.config.github_no_checks_ms,
+            });
+        }
+        Ok(ProgramOrder {
+            format: program_message::FORMAT,
+            job: t.job,
+            run: 0,
+            step_name: "tidy".to_string(),
+            entry: 0,
+            key: format!("{}:tidy:0", t.job),
+            action: tidy::ACTION.to_string(),
+            script: None,
+            checks: Vec::new(),
+            only: Vec::new(),
+            pick: Vec::new(),
+            flaky_before: Vec::new(),
+            started_at: now,
+            deadline: None,
+            sets: Vec::new(),
+            beat_every_ms: Some(
+                u64::try_from(self.config.beat_every.as_millis()).unwrap_or(u64::MAX),
+            ),
+            workspace: Some(ws),
+            dir: None,
+        })
+    }
+
+    /// 磁碟上的資料夾是不是這件工作的（第 2 步）：歸屬記號的建立時間跟資料檔的一樣。記號不在：資料夾也都不在才算
+    /// （沒開過資料夾、或上次刪完了），有資料夾就算對不上。讀不懂算對不上；讀不到回錯。
+    fn tidy_owner(&self, t: &Tidy) -> Result<bool, String> {
+        let root = &self.config.work_root;
+        let name = format!("j{}.owner", t.job);
+        match read_json::<Owner>(root, &name, OWNER_FORMAT) {
+            Ok(Some(o)) => Ok(o.created_at == t.created_at),
+            Ok(None) => {
+                let places = Places::beside_work(root);
+                Ok(!places.ai(t.job).exists() && !places.control(t.job).exists())
+            }
+            Err(ReadError::Bad { .. }) => Ok(false),
+            Err(ReadError::Io(e)) => Err(format!(
+                "歸屬記號 {} 讀不到：{e}",
+                root.join(&name).display()
+            )),
+        }
+    }
+
+    /// 第 6 步：兩份資料夾、舊份、暫存處都不在，資料檔裡也沒有開著的 PR。查不到的一律當成還有（照常派）。
+    fn nothing_to_tidy(&self, job: JobId) -> bool {
+        let places = Places::beside_work(&self.config.work_root);
+        if places.ai(job).exists() || places.control(job).exists() {
+            return false;
+        }
+        let starts = |dir: &Path, prefix: &str| {
+            std::fs::read_dir(dir).map_or_else(
+                |e| e.kind() != std::io::ErrorKind::NotFound,
+                |d| {
+                    d.flatten()
+                        .any(|e| e.file_name().as_bytes().starts_with(prefix.as_bytes()))
+                },
+            )
+        };
+        if starts(&places.work, &format!("j{job}.kept-")) {
+            return false;
+        }
+        match self.staging_root(job) {
+            Ok(Some(s)) if starts(&s, &format!("j{job}-")) => return false,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+        match self.reader.pr_state(job) {
+            Ok(Some((state, _))) => PrEnd::parse(&state).is_some(),
+            Ok(None) => true,
+            Err(_) => false,
+        }
+    }
+
+    /// 寫收尾那一列。寫入那支停了回 `Closed`（這一輪停）；其他錯記一筆、照樣回成功（這一筆下一輪照資料檔的再來一次）。
+    fn tidy_write(
+        &mut self,
+        job: JobId,
+        now: Millis,
+        state: TidyState,
+        detail: Option<String>,
+        pr_state: Option<PrEnd>,
+    ) -> Result<(), Flow> {
+        match self.handle.tidy(TidyWrite {
+            job,
+            state,
+            detail,
+            now,
+            pr_state,
+        }) {
+            Ok(()) => Ok(()),
+            Err(StoreError::Closed) => Err(Flow::Closed),
+            Err(e) => {
+                self.error(format!("工作 {job}：收尾記不上：{e}"));
+                Ok(())
+            }
+        }
     }
 
     /// 這一輪的續期一次寫進去。成功才記下看過的回報第幾次；失敗記一筆錯、整批留到下一輪再寫
@@ -2465,6 +2899,42 @@ fn said_of(finish: &Finish, order: &Order) -> Gave {
         out.mockups = finish.mockup_files.clone();
     }
     out
+}
+
+/// 放棄後收尾的資料夾（派工單、結果、回報）：`<執行資料夾上層>/j<工作>-tidy/`。
+pub fn tidy_dir(run_root: &Path, job: JobId) -> PathBuf {
+    run_root.join(format!("j{job}-tidy"))
+}
+
+/// 收尾交回的結果讀成要記的（`tidy.rs` 的三個鍵）。背景程式自己出錯（`Broken`）當卡住、原因照抄。
+fn tidy_result(outcome: ProgramOutcome) -> (TidyState, String, Option<PrEnd>) {
+    match outcome {
+        ProgramOutcome::Passed { facts, .. } => {
+            let text = |k: &str| match facts.get(k) {
+                Some(Value::Str(s)) => Some(s.clone()),
+                _ => None,
+            };
+            let state = text(tidy::STATE)
+                .as_deref()
+                .and_then(TidyState::parse)
+                .filter(|s| matches!(s, TidyState::Done | TidyState::Retry | TidyState::Stuck));
+            let pr = text(tidy::PR).as_deref().and_then(PrEnd::parse);
+            match state {
+                Some(s) => (s, text(tidy::DETAIL).unwrap_or_default(), pr),
+                None => (
+                    TidyState::Stuck,
+                    format!("收尾交回的狀態看不懂：{:?}", text(tidy::STATE)),
+                    pr,
+                ),
+            }
+        }
+        ProgramOutcome::Broken { reason } => (TidyState::Stuck, reason, None),
+        other => (
+            TidyState::Stuck,
+            format!("收尾交回看不懂的結果：{other:?}"),
+            None,
+        ),
+    }
 }
 
 fn ms(d: Duration) -> Millis {

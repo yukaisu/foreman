@@ -140,9 +140,19 @@ pub const BACKGROUND: &[(&str, Background)] = &[
     ("run-checks", run_checks::run),
 ];
 
-/// 在背景那支程式裡做 `order.action`。不在名單上回「沒做完」。
+/// 不是步驟表的動作、只有巡查的工人層派得到的背景程式：放棄的工作的收尾（`workspace/tidy.rs`）。
+/// 不放進 `BACKGROUND`：那張表的名字都要在動作清單上（`readme_actions` 對），清單上的步驟表都能用。
+pub const OFF_TABLE: &[(&str, Background)] = &[(workspace::tidy::ACTION, |o, m| {
+    workspace::tidy::run(o, m).map(Into::into)
+})];
+
+/// 在背景那支程式裡做 `order.action`（先找 `BACKGROUND` 再找 `OFF_TABLE`）。都不在回「沒做完」。
 pub fn run_background(order: &message::ProgramOrder, mark: Mark) -> BackgroundDone {
-    match BACKGROUND.iter().find(|(name, _)| *name == order.action) {
+    let found = BACKGROUND
+        .iter()
+        .chain(OFF_TABLE)
+        .find(|(name, _)| *name == order.action);
+    match found {
         Some((_, program)) => match program(order, mark) {
             Ok(done) => done,
             Err(reason) => message::ProgramOutcome::Broken { reason }.into(),

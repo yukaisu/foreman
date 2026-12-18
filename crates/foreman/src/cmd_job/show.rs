@@ -163,6 +163,9 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     print_history(&history, table, &tables, &checked, now);
     print_checks_way_on(ctx, job, &read, &steps, &history, latest.as_ref());
     print_talks(ctx, &reader, job, &row.job.status, row.version, now);
+    if let Err(e) = print_tidy(&reader, job) {
+        return report(ctx, &e);
+    }
     let finished = matches!(row.place, Place::Done | Place::Dropped);
     if !row.started && !finished {
         let start = ctx.cmd(&format!("start {job} --seen {}", row.version));
@@ -291,7 +294,19 @@ fn unreadable(ctx: &Ctx, reader: &Reader, u: &Unreadable) -> u8 {
         Ok(history) => print_history(&history, None, &Switched::new(), &BTreeMap::new(), now),
         Err(e) => return report(ctx, &e),
     }
+    // 狀態讀不出來的工作也放得掉（收尾只靠 `jobs` 表直接存的欄位），收尾那行照印。
+    if let Err(e) = print_tidy(reader, u.id) {
+        return report(ctx, &e);
+    }
     1
+}
+
+/// 放棄後收尾那一行（`text::tidy_line`）；沒排進過收尾不印。
+fn print_tidy(reader: &Reader, job: JobId) -> Result<(), StoreError> {
+    if let Some(line) = reader.tidy(job)?.as_ref().and_then(text::tidy_line) {
+        say(&line);
+    }
+    Ok(())
 }
 
 /// 被併進的那件：印那件現在的標題（讀不出來的那件也有標題）。

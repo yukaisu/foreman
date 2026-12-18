@@ -9,6 +9,8 @@
 //! 守的是 `engine/mod.rs` 檔頭「列完清單後等一次磁碟」：拿掉 `tick` 裡那次 `flush`，三支都紅；
 //! 搬到列清單之前，`a_write_right_after_the_flush_waits_for_the_next_round` 紅；
 //! 寫入那支開檔時當成沒寫過，`killed_then_power_loss` 紅。
+//! 另守 `worker/watch.rs` 的 `tidy_round` 第 7 步「派收尾之前先等一次磁碟」：拿掉那次 `flush`，
+//! `tidy_worker_is_started_only_after_the_drop_is_on_disk` 紅（收尾工人做的對外的事由假系統在起的那一刻當場演）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod engine_common;
@@ -23,10 +25,13 @@ use foreman::store::read::Reader;
 use foreman::store::writer::{DiskHooks, Handle, SyncWal, Writer};
 use foreman::store::{
     Act, Actor, Applied, By, EffectId, JobId, Millis, MoveAct, NewJob, OpenChildren, Opened,
-    Opening, Read, StoreError, UpgradeDone, UpgradeWrite,
+    Opening, ProcId, Project, Read, StoreError, UpgradeDone, UpgradeWrite,
 };
+use foreman::worker::service::{ServiceError, Services, Started, WorkerCommand};
+use foreman::worker::watch::{Config, Watcher};
 use foreman_core::criteria::Report as AiReport;
 use foreman_core::decide::{Event, Note, Status};
+use foreman_core::place::Place;
 use foreman_core::table::Body;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -34,7 +39,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use store_common::{temp_dir, ticking_clock};
+use store_common::{drop_job, temp_dir, ticking_clock};
 
 /// 複製磁碟那份的時候不讓別人同時讀它（全測試共用）。
 static IMAGE: Mutex<()> = Mutex::new(());
@@ -440,4 +445,115 @@ fn killed_then_power_loss() {
     assert!(run.off.get(), "沒走到第一件對外的事");
     let bad = run.power_back(writer, e, round);
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// 假系統：起收尾工人時當場演它做的對外的事——刪 AI 那份資料夾、把 PR 關掉（記進 `pr` 這個檔）。
+/// 跟流水帳一樣是外面的世界，停電不倒回。只看著一件工作。
+struct TidySys {
+    ai: PathBuf,
+    pr: PathBuf,
+    starts: Rc<RefCell<Vec<String>>>,
+}
+
+impl Services for TidySys {
+    fn start(&self, unit: &str, _: &WorkerCommand) -> Result<Started, ServiceError> {
+        self.starts.borrow_mut().push(unit.to_string());
+        if unit.ends_with("-rtidy.service") {
+            std::fs::remove_dir_all(&self.ai).unwrap();
+            std::fs::write(&self.pr, "closed").unwrap();
+        }
+        Ok(Started::Started)
+    }
+    fn stop(&self, _: &str) -> Result<(), ServiceError> {
+        Ok(())
+    }
+    fn kill(&self, _: &str) -> Result<(), ServiceError> {
+        Ok(())
+    }
+    fn alive(&self, _: &str) -> Result<Vec<String>, ServiceError> {
+        Ok(Vec::new())
+    }
+    fn procs(&self, _: &str) -> Result<BTreeMap<String, ProcId>, ServiceError> {
+        Ok(BTreeMap::new())
+    }
+}
+
+/// 程式放棄一件工作（不等磁碟），同一輪看著工人的就輪到派收尾，然後停電。收尾工人做的事（關 PR、刪資料夾）停電不倒回，
+/// 所以派之前放棄那一筆要已經在磁碟上：重開後讀到的工作不是放棄的，PR 就要還開著、資料夾還在。
+/// 守 `worker/watch.rs` 的 `tidy_round` 第 7 步「派之前先等一次磁碟」：拿掉那次 `flush` 這支紅。
+#[test]
+fn tidy_worker_is_started_only_after_the_drop_is_on_disk() {
+    let (run, writer) = prepare("power-tidy");
+    let h = writer.handle();
+    let job = h
+        .open_job(NewJob {
+            by: By::Cli,
+            opening: Opening::StartNow,
+            ..started(CRASH5, "收尾")
+        })
+        .unwrap();
+    let (runs, work) = (run.db.with_file_name("runs"), run.db.with_file_name("work"));
+    std::fs::create_dir_all(&runs).unwrap();
+    let created_at = match Reader::open(&run.db).unwrap().job(job).unwrap() {
+        Some(Read::Ok(r)) => r.row.created_at,
+        other => panic!("工作 {job} 讀不回來：{other:?}"),
+    };
+    let ai = work.join(format!("j{job}"));
+    std::fs::create_dir_all(&ai).unwrap();
+    std::fs::write(
+        work.join(format!("j{job}.owner")),
+        format!(r#"{{"format":1,"created_at":{created_at}}}"#),
+    )
+    .unwrap();
+    // 專案是人登記的（等磁碟），放棄之前已經在磁碟上。
+    h.set_project(
+        Project {
+            name: "foreman".to_string(),
+            path: "/srv/repo".to_string(),
+            remote: None,
+            branch: "main".to_string(),
+            checks: None,
+        },
+        By::Cli,
+    )
+    .unwrap();
+    drop_job(&h, job, "不做了", Actor::Program).unwrap();
+    let pr = run.db.with_file_name("pr");
+    std::fs::write(&pr, "open").unwrap();
+    let starts = Rc::new(RefCell::new(Vec::new()));
+    let sys = TidySys {
+        ai: ai.clone(),
+        pr: pr.clone(),
+        starts: Rc::clone(&starts),
+    };
+    let config = Config::new(
+        runs.clone(),
+        work,
+        vec!["/opt/foreman".into(), "worker".into()],
+        vec!["/opt/foreman".to_string(), "fake-ai".to_string()],
+    );
+    let mut w = Watcher::new(h.clone(), Reader::open(&run.db).unwrap(), sys, config).unwrap();
+    let unit = w.names().tidy_unit(job);
+    w.tick(at(0));
+    assert_eq!(*starts.borrow(), vec![unit], "這一輪該派收尾（不然驗不到）");
+
+    // 停電：資料檔換回磁碟上那份。
+    let at_off = run.db.with_file_name("at-off.db");
+    {
+        let _one = IMAGE.lock().unwrap();
+        copy_db(&run.disk, &at_off);
+    }
+    drop(w);
+    drop(writer);
+    copy_db(&at_off, &run.db);
+    let place = match Reader::open(&run.db).unwrap().job(job).unwrap() {
+        Some(Read::Ok(r)) => r.row.place,
+        other => panic!("重開後工作 {job} 讀不回來：{other:?}"),
+    };
+    if place != Place::Dropped {
+        assert!(
+            ai.exists() && std::fs::read_to_string(&pr).unwrap() == "open",
+            "重開後工作 {job} 不是放棄的（{place:?}），收尾工人卻已經關了 PR、刪了資料夾"
+        );
+    }
 }
