@@ -1074,6 +1074,96 @@ pub struct AiNow {
     pub since: Option<Millis>,
 }
 
+/// 放棄的工作收尾做到哪（`tidies.state`；正本是 `migrations/018_tidies.sql` 的 CHECK，`tests/store_stage_four.rs` 六種各寫一次）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TidyState {
+    /// 剛放棄，等巡查下一輪派收尾工人。
+    Todo,
+    /// 收尾工人在做。
+    Running,
+    /// 連不上、`gh` 沒登入或沒裝、收尾工人沒交結果：隔一段時間（`watch.rs` 的 `Config::tidy_retry`）再派。
+    Retry,
+    Done,
+    /// 再試也一樣（分岔、提交不在你的 repo、分支名不對）：停下，`detail` 寫自己刪的指令。
+    Stuck,
+    /// 工作不再是放棄的（防著之後做「放棄後復原」）。
+    Skipped,
+}
+
+impl TidyState {
+    pub const ALL: [TidyState; 6] = [
+        TidyState::Todo,
+        TidyState::Running,
+        TidyState::Retry,
+        TidyState::Done,
+        TidyState::Stuck,
+        TidyState::Skipped,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TidyState::Todo => "todo",
+            TidyState::Running => "running",
+            TidyState::Retry => "retry",
+            TidyState::Done => "done",
+            TidyState::Stuck => "stuck",
+            TidyState::Skipped => "skipped",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<TidyState> {
+        TidyState::ALL.into_iter().find(|t| t.as_str() == s)
+    }
+}
+
+/// 收尾看到的 PR 結局：跟收尾那一列同一筆把 `prs.state` 改成它（015 的 CHECK 裡現有的字）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrEnd {
+    Closed,
+    Merged,
+}
+
+impl PrEnd {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PrEnd::Closed => "closed",
+            PrEnd::Merged => "merged",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<PrEnd> {
+        [PrEnd::Closed, PrEnd::Merged]
+            .into_iter()
+            .find(|p| p.as_str() == s)
+    }
+}
+
+/// 寫收尾那一列（巡查的工人層寫，`worker/watch.rs` 的 `tidy_round`）。不動工作、不加版本號。
+/// 排進收尾（`todo`）不走這裡：跟放棄同一筆寫（`apply.rs` 的 `write`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TidyWrite {
+    pub job: JobId,
+    pub state: TidyState,
+    pub detail: Option<String>,
+    pub now: Millis,
+    /// 有值時同一筆把這件的 `prs.state` 改成它（收尾關掉了 PR、或看到它已經合併）。
+    pub pr_state: Option<PrEnd>,
+}
+
+/// 收尾那一列，加上工作現在的樣子（`jobs` 表直接存的欄位：狀態讀不出來的工作也組得出收尾的派工單）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tidy {
+    pub job: JobId,
+    pub state: TidyState,
+    pub detail: Option<String>,
+    pub at: Millis,
+    /// 工作現在還是放棄的。
+    pub dropped: bool,
+    pub project: String,
+    pub title: String,
+    pub created_at: Millis,
+}
+
 /// 寫成功之後發給訂閱者的通知：新首頁那一整包的哪裡變了。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Changed {

@@ -529,6 +529,25 @@ impl Reader {
             .optional()?)
     }
 
+    /// 還沒收完的收尾（`todo`、`retry`、`running`），照工作編號排，連工作現在是不是放棄的（巡查的工人層每輪走一次）。
+    pub fn open_tidies(&self) -> Result<Vec<super::Tidy>, StoreError> {
+        let sql = format!(
+            "SELECT {TIDY_COLUMNS} FROM tidies t JOIN jobs j ON j.id = t.job_id \
+             WHERE t.state IN ('todo', 'retry', 'running') ORDER BY t.job_id"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([], tidy_row)?.collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// 一件工作的收尾那一列（`job show` 印收尾那行）；沒排進過收尾回 `None`。
+    pub fn tidy(&self, job: JobId) -> Result<Option<super::Tidy>, StoreError> {
+        let sql = format!(
+            "SELECT {TIDY_COLUMNS} FROM tidies t JOIN jobs j ON j.id = t.job_id WHERE t.job_id = ?1"
+        );
+        Ok(self.conn.query_row(&sql, [job], tidy_row).optional()?)
+    }
+
     /// 你同意合的那幾版，照這個順序、沒有的不列：按〔合併〕時看到的（`prs.approved_head`）、
     /// 〔先同意合併〕還勾著時的（`grants` 的 merge 那格）、程式併主分支後推的（`prs.carried_head`）。
     /// 能不能合只看 PR 現在那一版在不在裡面（`migrations/015_stage_four.sql` 的 `prs` 註解）。
@@ -1544,6 +1563,27 @@ pub(super) fn waits_of(conn: &Connection, job: JobId) -> Result<Vec<Waited>, Sto
         .map(|k| k.map(|k| Waited::from_kind(k.as_deref())))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(waits)
+}
+
+/// `open_tidies`、`tidy` 讀的欄位（`tidy_row` 照這個順序讀）。
+const TIDY_COLUMNS: &str =
+    "t.job_id, t.state, t.detail, t.at, j.place = 'dropped', j.project, j.title, j.created_at";
+
+fn tidy_row(r: &Row) -> rusqlite::Result<super::Tidy> {
+    let state: String = r.get(1)?;
+    let state = super::TidyState::parse(&state).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(1, Type::Text, format!("收尾狀態 {state} 讀不懂").into())
+    })?;
+    Ok(super::Tidy {
+        job: r.get(0)?,
+        state,
+        detail: r.get(2)?,
+        at: r.get(3)?,
+        dropped: r.get(4)?,
+        project: r.get(5)?,
+        title: r.get(6)?,
+        created_at: r.get(7)?,
+    })
 }
 
 fn project_row(r: &Row) -> rusqlite::Result<Project> {
