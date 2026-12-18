@@ -283,7 +283,7 @@ fn a_long_background_step_does_not_hold_up_the_round_and_survives_a_restart() {
         // 第 1 輪那一筆可能是背景那格本身（它的工作最先開）；之後每一輪做的都是別件的格子。
         assert!(
             round == 1 || walked.iter().sum::<usize>() > before,
-            "第 {round} 輪別件一格都沒走：巡查被拖住了"
+            "第 {round} 輪別件一格都沒走（各件走了 {walked:?} 格）：巡查被拖住了"
         );
         std::thread::sleep(Duration::from_secs(1).saturating_sub(took));
     }
