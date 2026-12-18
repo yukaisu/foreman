@@ -348,7 +348,9 @@ fn readable(
     };
     let mut buttons = table::buttons(&seen);
     let chat_mode = seen.chat_mode().map(table::ChatMode::code);
+    // 〔看摘要〕〔⋯〕只在畫面上動，格式說明規定照樣列、can 一律 true；讀不出來的打不開面板，兩顆都不給。
     buttons["B10"] = json!({"can": true});
+    buttons["B36"] = json!({"can": true});
     Live {
         changed_at,
         state,
