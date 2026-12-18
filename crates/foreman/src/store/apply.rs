@@ -189,7 +189,8 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
         Event::Asked { count, .. } if !asks_match(act, count) => {
             Err(StoreError::Refused(Refusal::NotNow))
         }
-        // 結果類的事指到已經收尾的那次執行（問了題那次已經收成 asked，工作卻還在跑同一個編號）：不收。
+        // 結果類的事指到已經收尾的那次執行，而工作還停在同一個編號（問了題那次已經收成 asked，工作照樣在跑）：不收。
+        // 工作已經放棄、做完或換了編號的不在這裡擋，照 `decide` 回「已結束」「編號對不上」（tests/store_drop.rs 守）。
         // 跟寫入同一筆交易判；拿掉 tests/store_questions.rs「asked 之後同編號送過被拒」會紅。
         Event::Passed { run, .. }
         | Event::Failed { run, .. }
@@ -198,7 +199,9 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
         | Event::Lost { run }
         | Event::QuotaHit { run }
         | Event::Asked { run, .. }
-            if run_ended(tx, act.job, run)? =>
+            if parse_state(&row)
+                .is_ok_and(|j| matches!(j.status, Status::Running { run: r, .. } if r == run))
+                && run_ended(tx, act.job, run)? =>
         {
             Err(StoreError::Refused(Refusal::NotNow))
         }
