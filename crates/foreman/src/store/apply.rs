@@ -192,7 +192,7 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
         // 結果類的事指到已經收尾的那次執行，而工作還停在同一個編號（問了題那次已經收成 asked，工作照樣在跑）：不收。
         // 工作已經放棄、做完或換了編號的不在這裡擋，照 `decide` 回「已結束」「編號對不上」（tests/store_drop.rs 守）。
         // 跟寫入同一筆交易判；拿掉 tests/store_questions.rs「asked 之後同編號送過被拒」會紅，
-        // 放寬成不看在跑（例如等子工作也擋）「已收尾的執行只在還在跑時擋」會紅。
+        // 放寬成不看在跑（例如等子工作也擋）`an_ended_run_is_only_refused_while_the_job_still_runs_it` 會紅。
         Event::Passed { run, .. }
         | Event::Failed { run, .. }
         | Event::Broken { run, .. }
@@ -317,7 +317,7 @@ fn change_of(row: &Loaded, (d, close): (Decision, Option<Close>)) -> Change {
     }
 }
 
-/// 問了題那件事帶的題目跟件數對得上（至少一題）。拿掉比件數 tests/store_questions.rs「件數對不上」那段會紅。
+/// 問了題那件事帶的題目跟件數對得上（至少一題）。拿掉比件數 tests/store_questions.rs 的 `only_the_answer_write_may_send_answered_and_only_program_may_send_asked` 會紅。
 fn asks_match(act: &Act, count: u32) -> bool {
     match &act.said {
         Some(Said::Gave(g)) => !g.questions.is_empty() && g.questions.len() == count as usize,
@@ -1353,7 +1353,7 @@ fn answer(tx: &Transaction, now: Millis, a: &Answer) -> Result<Applied, StoreErr
         return Err(not_now());
     }
     // 只數這次執行的題：上一次執行沒答的（移出本週前問的）不算，不然永遠剩一題、AI 叫不起來
-    // （拿掉 `run = ?2` tests/store_questions.rs「新的執行只等自己的題」會紅）。
+    // （拿掉 `run = ?2` tests/store_questions.rs 的 `a_new_run_only_waits_for_its_own_questions` 會紅）。
     let left: i64 = tx.query_row(
         "SELECT count(*) FROM questions WHERE job_id = ?1 AND run = ?2 AND answer IS NULL",
         params![a.job, sql_int(q.run)?],
@@ -3006,7 +3006,7 @@ pub(super) fn held(
             let job = act.job();
             // 被拒時這一段寫過的要整段退掉：答題那種是先寫答案、後算叫 AI，後面那步失敗
             // （凍結表、狀態讀不回來）若照樣提交，答案留著卻沒有新的執行，工作就卡住。
-            // 退回這個 savepoint 後只記 refused 與提醒（拿掉 tests/store_questions.rs「答案寫了卻沒叫 AI」會紅）。
+            // 退回這個 savepoint 後只記 refused 與提醒（拿掉 tests/store_questions.rs 的 `a_held_choice_that_cannot_resume_the_ai_leaves_no_answer` 會紅）。
             tx.execute_batch("SAVEPOINT fire")?;
             let sent = match act {
                 FireAct::Move(act) => load(&tx, act.job).and_then(|row| {
