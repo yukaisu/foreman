@@ -2,6 +2,8 @@
 # 每一格 AI 都是假 AI：題目裡 `fake:` 開頭的行照演（見 crates/foreman/src/worker/fake_ai.rs 檔頭）。
 # 用之前先把整個資料夾複製到暫存資料夾，題目裡的 {{DIR}} 換成那個資料夾的絕對路徑（假 AI 從那裡複製示意圖）。
 # 核准計畫那一關只在風險不是低時停：方向確認那頁勾〔計畫寫好先停下給我看〕就會停。
+# 完成條件：寫計畫那格交草稿、核准計畫鎖成第 1 版、寫程式那格逐條判（假 AI 抄的原文要跟鎖住的逐字一樣，
+# 所以 prompts/plan.md 的 criteria 與 prompts/implement.md 的 check 要一起改）。
 
 format = 4
 name = "web-flow"
@@ -42,6 +44,7 @@ id = "plan"
 kind = "ai"
 prompt = "prompts/plan.md"
 gives = ["plan"]
+gives_criteria = true
 
 [[step]]
 id = "review"
@@ -57,6 +60,7 @@ title = "核准計畫"
 ask = "approve_plan"
 reject_to = "plan"
 when = [{ fact = "risk", op = "ne", value = "low" }]
+locks_criteria = true
 
 [[step]]
 id = "go"
@@ -68,6 +72,7 @@ ask = "start"
 id = "implement"
 kind = "ai"
 prompt = "prompts/implement.md"
+checks_criteria = true
 
 [[step]]
 id = "push"

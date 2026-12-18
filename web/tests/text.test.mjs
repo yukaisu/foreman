@@ -9,7 +9,8 @@ import {
   ago, askedQuestion, chatHint, childLine, clock, dayLabel, goalDone, headline, idle, idleFrom, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
   reviewSentence, snoozeChoices, snoozeText, standupHead, sysLines, unpickedNote, waited, waitsText, weekRange, whyText, quizDoneText,
   blockedLabel, resetLabel, spanLabel, whenLabel, testsNote, testsVerdict,
-  heldText, mergeHeld, nextDue, stoppedBecause, NO_ASKS
+  heldText, mergeHeld, nextDue, stoppedBecause, NO_ASKS,
+  criteriaHead, criteriaStale, criteriaVerdict
 } from '../js/text.js';
 
 const TZ = 'Asia/Taipei';
@@ -435,4 +436,16 @@ test('nextDue：最早那個還沒到的併進或晚點提醒時間；過去的�
   assert.equal(nextDue({ jobs }, NOW), NOW + 3000);
   assert.equal(nextDue({ jobs: jobs.slice(2) }, NOW), null);
   assert.equal(nextDue(null, NOW), null);
+});
+
+test('完成條件：狀態字、版號那句、逐條結果照舊版時那一句', () => {
+  assert.deepEqual(['met', 'not_met', 'cant_tell', null, 'odd'].map(criteriaVerdict), ['達到', '沒達到', '看不出來', '還沒判', '還沒判']);
+  assert.equal(criteriaHead({ version: 0 }), 'AI 寫在計畫裡的草稿；按〔核准〕時鎖成第 1 版。');
+  assert.equal(criteriaHead({ version: 1 }), '第 1 版，核准計畫時鎖住；AI 寫完程式後逐條判。');
+  assert.equal(criteriaHead({ version: 2 }), '第 2 版，你改過；AI 寫完程式後逐條判。');
+  // 沒判過、判的就是現在這版：不說。
+  assert.equal(criteriaStale({ version: 2, judged_version: null }, true), null);
+  assert.equal(criteriaStale({ version: 2, judged_version: 2 }, true), null);
+  assert.equal(criteriaStale({ version: 2, judged_version: 1 }, true), '上次逐條判是照第 1 版；要照新條件重判，按〔退回去修〕。');
+  assert.equal(criteriaStale({ version: 2, judged_version: 1 }, false), '上次逐條判是照第 1 版。');
 });

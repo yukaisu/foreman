@@ -351,10 +351,20 @@ fn bad_changes_are_refused_with_the_reason() {
     ]);
     assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
     assert!(o.out.contains("你看到的已經是舊的"), "{}", o.out);
-    // 還沒鎖：不收，說要退回交條件那格。
+    // 還沒鎖、也不是停在會鎖條件的關卡（計畫那格還在跑）：不收，說走到那一關再改。
     let q = site("bad-early");
-    let job = q.at_gate();
-    let v = q.version(job);
+    let path = q.dir.join("t/crit.toml");
+    q.ok(&[
+        "job",
+        "new",
+        path.to_str().unwrap(),
+        "--project",
+        "foreman",
+        "--title",
+        "試",
+        "--now",
+    ]);
+    let v = q.version(1);
     let o = q.run(&[
         "job", "criteria", "1", "--set", &file, "--why", "換", "--seen", &v,
     ]);
@@ -365,6 +375,106 @@ fn bad_changes_are_refused_with_the_reason() {
     assert_eq!(o.code, Some(2), "{}{}", o.out, o.err);
     let o = q.run(&["job", "criteria", "1", "--set", &file, "--why", "x"]);
     assert_eq!(o.code, Some(2), "{}{}", o.out, o.err);
+}
+
+/// 停在會鎖條件的關卡改草稿：核准時鎖住的是改過那份；理由、條目限制、跟草稿一字不差照樣擋。
+#[test]
+fn the_draft_can_be_edited_at_the_locking_gate() {
+    let p = site("draft");
+    let job = p.at_gate();
+    let set = |items: Vec<&str>, why: &str| {
+        let seen = p.read(job).row.version;
+        with_writer(&p.db, |h| {
+            let event = Event::SetCriteria {
+                items: items.into_iter().map(str::to_string).collect(),
+                why: why.to_string(),
+            };
+            send(h, job, event, Actor::Cli { seen }).map(|_| ())
+        })
+    };
+    let bad = |r: Result<(), StoreError>, what: &str| {
+        assert!(
+            matches!(r, Err(StoreError::Refused(Refusal::BadCriteria { .. }))),
+            "{what}：{r:?}"
+        );
+    };
+    bad(set(vec!["新的一條"], " "), "沒理由");
+    bad(set(vec!["一條"; 21], "太多"), "超過條數");
+    let same = two();
+    bad(
+        set(same.iter().map(String::as_str).collect(), "沒改"),
+        "跟草稿一字不差",
+    );
+    let v = p.read(job).row.version;
+    set(vec!["匯出的檔打得開", "  中文不變亂碼 "], "原本兩條太抽象").unwrap();
+    let r = p.read(job);
+    assert_eq!(r.row.version, v + 1);
+    assert_eq!(
+        r.row.job.criteria.draft,
+        Some(vec![
+            "匯出的檔打得開".to_string(),
+            "中文不變亂碼".to_string()
+        ])
+    );
+    assert!(r.row.job.criteria.locked.is_none());
+    assert!(
+        matches!(r.row.job.status, Status::WaitingYou { .. }),
+        "狀態不動"
+    );
+    assert!(p.history(job).iter().any(|(by, n)| by == "cli"
+        && matches!(n, Note::CriteriaDraftEdited { why, .. } if why == "原本兩條太抽象")));
+    // 核准：鎖住的第 1 版是改過那份。
+    let v = p.version(job);
+    p.ok(&["job", "approve", "1", "--seen", &v]);
+    let locked = p.read(job).row.job.criteria.locked.unwrap();
+    assert_eq!(locked.version, 1);
+    assert_eq!(locked.items, vec!["匯出的檔打得開", "中文不變亂碼"]);
+    // 指令也走同一個判斷：鎖之後改是第 2 版。
+    let file = p.file("third.txt", "匯出的檔打得開\n");
+    let v = p.version(job);
+    let o = p.ok(&[
+        "job",
+        "criteria",
+        "1",
+        "--set",
+        &file,
+        "--why",
+        "第二條不用了",
+        "--seen",
+        &v,
+    ]);
+    assert!(o.out.contains("換成第 2 版"), "{}", o.out);
+}
+
+/// 指令在核准前改的是草稿，回的字說核准時鎖成這一份。
+#[test]
+fn the_command_edits_the_draft_before_approval() {
+    let p = site("draft-cli");
+    let job = p.at_gate();
+    let file = p.file("d.txt", "只要一條\n");
+    let v = p.version(job);
+    let o = p.ok(&[
+        "job",
+        "criteria",
+        "1",
+        "--set",
+        &file,
+        "--why",
+        "併成一條",
+        "--seen",
+        &v,
+    ]);
+    let next = v.parse::<i64>().unwrap() + 1;
+    assert_eq!(
+        o.out,
+        format!(
+            "改了：工作 1 的完成條件草稿換成 1 條，核准時鎖成這一份（工作現在是第 {next} 版）\n"
+        )
+    );
+    assert_eq!(
+        p.read(job).row.job.criteria.draft,
+        Some(vec!["只要一條".to_string()])
+    );
 }
 
 #[test]

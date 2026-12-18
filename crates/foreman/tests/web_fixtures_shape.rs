@@ -2271,11 +2271,11 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
             b("normal", Some(413), |j| {
                 j["buttons"]["B12"]["check"]["question"] = json!(89);
             }),
-            b("from-store", Some(32), |j| {
+            b("from-store", Some(34), |j| {
                 j["buttons"].as_object_mut().unwrap().remove("B66");
             }),
-            b("from-store", Some(32), |j| j["held"][0]["until"] = json!(1)),
-            b("from-store", Some(32), |j| {
+            b("from-store", Some(34), |j| j["held"][0]["until"] = json!(1)),
+            b("from-store", Some(34), |j| {
                 j["held"][0]["input"] = json!({"know": "some"})
             }),
         ],

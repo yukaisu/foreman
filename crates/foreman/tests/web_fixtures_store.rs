@@ -221,6 +221,8 @@ fn each_situation_lands_where_it_should() {
         ("snoozed", "this_week", "snoozed", "approve_plan", "-"),
         ("snoozed_news", "this_week", "snoozed", "merge", "-"),
         ("merge", "this_week", "needs_you", "merge", "-"),
+        ("merge_edited", "this_week", "needs_you", "merge", "-"),
+        ("going_pr", "this_week", "working", "-", "-"),
         ("start", "this_week", "not_started", "-", "-"),
         ("mockup", "this_week", "needs_you", "mockup", "-"),
         ("first_take", "this_week", "needs_you", "first_take", "-"),

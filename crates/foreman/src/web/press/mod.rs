@@ -24,8 +24,8 @@ use crate::cmd_table::say;
 use crate::store::read::Reader;
 use crate::store::writer::Handle;
 use crate::store::{
-    Act, Actor, Check, Grasp, HeldDone, HeldWrite, JobId, MarkAct, Millis, Move, MoveAct, Read,
-    RiskAct, StoreError, Words,
+    Act, Actor, Check, GrantAct, Grasp, HeldDone, HeldWrite, JobId, MarkAct, Millis, Move, MoveAct,
+    Read, RiskAct, StoreError, Words,
 };
 use crate::web::data;
 use crate::worker::gate::Gate;
@@ -295,6 +295,43 @@ fn press(
             };
             h.set_risk(RiskAct { job, raise, actor }).map(ver)
         }
+        Go::Grant(what) => {
+            let Some(on) = input["on"].as_bool() else {
+                return Err(reply::refused("failed", "送出的內容沒寫要勾還是取消勾"));
+            };
+            // merge 那格勾的就是畫面上看到的那一版（比對值裡的 `head`，寫入那筆再比一次是不是 PR 現在那一版）。
+            let head = match (&check, on) {
+                (Some(Check::Pr { head, .. }), true) => head.clone(),
+                _ => None,
+            };
+            h.grant(GrantAct {
+                job,
+                what,
+                on,
+                head,
+                actor,
+                check,
+            })
+            .map(ver)
+        }
+        Go::EditCriteria => {
+            let why = words(input, "reason", "先寫一句為什麼要改再送")?;
+            let Some(items) = input["items"].as_array() else {
+                return Err(reply::refused("failed", "送出的內容沒有新的完成條件"));
+            };
+            let items: Option<Vec<String>> = items
+                .iter()
+                .map(|v| v.as_str().map(str::to_string))
+                .collect();
+            let Some(items) = items else {
+                return Err(reply::refused("failed", "完成條件每一條要是一段字"));
+            };
+            let event = Event::SetCriteria {
+                items,
+                why: why.as_str().to_string(),
+            };
+            h.apply(act(job, event, actor, check)).map(ver)
+        }
         // 畫面會出現它，表示控制程式那一刻已經在請 AI 收、收掉自動重派；按了只回現在的樣子。
         Go::Snooze => {
             let until = snooze_until(input, &seen, now)?;
@@ -402,8 +439,14 @@ fn checked(row: &Row, seen: &table::Seen, sent: &Value) -> Option<Option<Check>>
             },
             approve: head,
         }),
-        // 風險、缺哪一項一變版本號就加一，送出前比過版本號；這裡再比一次只為了讀得懂。
-        CheckOf::Risk | CheckOf::Fact => {
+        // 〔檢查過了就自己合〕：比同兩欄，但不記成按了合併。
+        CheckOf::PrAgree => Some(Check::Pr {
+            number: sent.get("pr")?.as_i64()?,
+            head: Some(sent.get("head")?.as_str()?.to_string()),
+            approve: false,
+        }),
+        // 風險、缺哪一項、完成條件第幾版一變版本號就加一，送出前比過版本號；這裡再比一次只為了讀得懂。
+        CheckOf::Risk | CheckOf::Fact | CheckOf::Criteria => {
             return (row.check_now(seen).as_ref() == Some(sent)).then_some(None);
         }
     })

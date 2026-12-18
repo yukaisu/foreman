@@ -376,6 +376,25 @@ fn criteria_given_after_the_lock_do_not_replace_it() {
     );
 }
 
+/// 草稿只在停在會鎖條件的關卡時能改：停在前面一個不鎖的關卡（例如看示意圖）改草稿不收，
+/// 走到鎖的那一關就收（拿掉 `edit_draft` 那個判斷，第一句會變成收下）。
+#[test]
+fn the_draft_is_only_edited_at_the_gate_that_locks_it() {
+    const LOOK: &str =
+        "[[step]]\nid = \"look\"\nkind = \"gate\"\ntitle = \"看示意圖\"\nreject_to = \"plan\"\n";
+    let mut w = W::new(table(&format!("{PLAN}{LOOK}{LOCK}{CODE}")));
+    w.ok(Event::Start);
+    w.go("plan");
+    w.give(two());
+    w.go("look");
+    assert_eq!(w.set(vec!["丙".into()], "改一條"), Err(Refusal::NotNow));
+    assert_eq!(w.job.criteria.draft, Some(two()), "不收的時候草稿不能動");
+    w.approve();
+    w.go("ok");
+    w.set(vec!["丙".into()], "改一條").unwrap();
+    assert_eq!(w.job.criteria.draft, Some(vec!["丙".to_string()]));
+}
+
 #[test]
 fn reject_at_the_lock_gate_then_approve_locks_the_rewrite() {
     // 還沒鎖時關卡退回、計畫重寫：鎖的是最後交的那份。

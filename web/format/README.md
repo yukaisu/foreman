@@ -126,7 +126,7 @@
 | `snooze` | 晚點提醒：`{until, on_news}`；沒按過、時間到了、或選「有新動靜再說」之後這件變過（`changed_at` 晚於按下那一刻），都是 null | 物件 | 可 | 不會 | 有 |
 | `progress` | 進度格：`{track, at}`，見下面「`progress`」 | 物件 | 可 | 會 | 有（格式 2 的步驟表有格子標了進度段才有；其他是 null） |
 | `pr` | PR：`{number, state, url}`，`url` 是 PR 的網址（`https://github.com/` 開頭），`state` 是 `checking` 等檢查或等審、`mergeable` 可以合、`merged` 已合併、`draft` 草稿、`closed` 已關 | 物件 | 可 | 會 | 有欄位可讀，開 PR 那件開始寫時就出現 |
-| `grants` | 授權：`{plan, merge, children_plan, children_merge}`，四個真假或 null（null＝還不知道）；後兩個只有指揮線有值，其他是 null | 物件 | 否 | 會 | 有（沒勾過的那格是 null） |
+| `grants` | 授權：`{plan, merge, children_plan, children_merge}`，四個真假或 null（null＝還不知道）；後兩個只有指揮線有值，其他是 null；`merge` 勾的那一版已經不是 PR 現在那一版（AI 推了新的）時給 false | 物件 | 否 | 會 | 有（沒勾過的那格是 null） |
 | `held` | 選了、還在等 10 秒才真的送出的：`[{id, button, action, question, input, until}]`，見下面「`held`」；沒有就是空陣列 | 陣列 | 否 | 不會 | 有（〔併進〕那種；B12 那種接題目那件補） |
 | `intended` | 原本想做（AI 寫，核准計畫那一刻存下） | 字串 | 可 | 會 | 有欄位可讀，AI 開始交時就出現 |
 | `delivered` | 做出了（AI 寫，收尾時寫） | 字串 | 可 | 會 | 有欄位可讀，AI 開始交時就出現 |
@@ -519,7 +519,7 @@
 | B12 選項 | `question_answer` | 可 | 否 | 10 秒內用 B74 復原，之後難；按了先放進 `held` | 不變（10 秒後真的送出那刻才加一） | `{question, text}` | `{key}` | 有 |
 | B13 再討論 | `question_rediscuss` | 可 | 否 | 規格沒寫用哪顆（《資料欄位清單》有取消的動作，這裡送 `on: false`） | 不變（題目沒被答掉） | `{question}` | `{on}` | 有 |
 | B14 核准 | `plan_approve` | 難 | 是 | — | 加一 | `{plan, review}` | — | 有 |
-| B15 計畫審過就直接做 | `plan_pass` | 可 | 否 | 同一顆取消勾 | 加一 | — | `{on}` | 有 |
+| B15 計畫審過就直接做 | `plan_pass` | 可 | 否 | 同一顆取消勾；已放行的收不回。只認勾了之後才交、才審過的計畫：在核准計畫頁勾不核准眼前這份，按〔退回重寫〕後重寫的審過才直接做；審計畫被跳過、表裡沒有審計畫照樣停下。只在表裡現在這格或後面有核准計畫那一關時列出 | 加一 | — | `{on}` | 有 |
 | B16 子線計畫審過就直接做 | `children_plan_pass` | 可 | 否 | 同一顆取消勾 | 加一 | — | `{on}` | 有 |
 | B17 示意圖可以 | `mockup_accept` | 難 | 否 | — | 加一 | `{mockup}` | — | 有 |
 | B18 送意見 | `mockup_comment` | 難 | 否 | — | 加一 | `{mockup}` | `{text}` | 有 |
@@ -529,7 +529,7 @@
 | B22 暫停 | `place_pause` | 可 | 否 | B38 回本週 | 加一 | — | — | 有 |
 | B23 放棄 | `place_drop` | 難 | 是 | 兩次：預設，可改；子工作被取消面板的〔放棄整件〕也是它 | 加一 | — | `{reason}` | 有 |
 | B24 合併 | `pr_merge` | 不可 | 是 | 〔不等它，照樣合併〕規格沒編號，這次不寫 | 加一 | `{pr, head}` | — | 有 |
-| B25 先同意合併 | `pr_merge_agree` | 可 | 否 | 同一顆取消勾；已合的收不回。只對按下那一刻的 `head` 有效，PR 之後又推了新的就不算；程式自己把主分支併進來的那一版照樣算 | 加一 | `{pr, head}` | `{on}` | 有 |
+| B25 先同意合併 | `pr_merge_agree` | 可 | 否 | 同一顆取消勾；已合的收不回。只對按下那一刻的 `head` 有效，PR 之後又推了新的就不算（`grants.merge` 變回 false，再勾一次才算同意新那版）；你按〔合併〕之後程式自己把主分支併進來的那一版，合併那一步照樣算；取消勾連那一版也一起收回。只在有 PR（沒合沒關）、還沒停下等你、表裡後面有合併那一關時列出；走到合併頁直接按 B24 | 加一 | `{pr, head}` | `{on}` | 有 |
 | B26 退回去修 | `pr_return` | 難 | 是 | — | 加一 | `{pr}` | `{reason}` | 有 |
 | B27 看完了（看回報） | `report_seen` | 難 | 否 | — | 加一 | `{report}` | — | 有 |
 | B27 看完了（檢討建議） | `suggestion_seen` | 難 | 否 | — | — | — | `{item}` | 有 |
@@ -589,7 +589,7 @@
 | B68 週規劃（規格沒編號，格式先編） | `week_plan_open` | 可 | 否 | B40 先存著 | — | — | — | 有 |
 | B69 週回顧（規格沒編號，格式先編） | `week_review_open` | 規格沒定 | 否 | 回顧中只有〔收工〕離得開 | — | — | — | 有 |
 | B70 退回重寫（規格沒編號，格式先編） | `plan_return` | 難 | 是 | — | 加一 | `{plan, review}` | `{reason}` | 有 |
-| B71 改完成條件（規格沒編號，格式先編） | `criteria_edit` | 可 | 否 | 再改一次 | 加一 | `{criteria}` | `{items, reason}` | 有 |
+| B71 改完成條件（規格沒編號，格式先編） | `criteria_edit` | 可 | 否 | 再改一次。核准計畫頁（停的這一關會鎖條件、有草稿）改的是草稿，`criteria.version` 照舊是 0，按〔核准〕時鎖成改過的那份；之後 AI 重寫計畫又交一份會蓋掉它。已經鎖了（核准計畫頁、合併頁）改了換下一版，工作不動，逐條結果照舊是照舊版判的（`criteria.judged_version`）。沒寫理由、跟現在一字不差都不收 | 加一 | `{criteria}` | `{items, reason}` | 有 |
 | B72 照樣開始（規格沒編號，格式先編） | `start_anyway` | 難 | 是 | 開始前要等的工作被取消（`after_cancelled`）時才有 | 加一 | — | — | 有 |
 | B73 讓它往下走（規格沒編號，格式先編） | `gate_pass` | 難 | 是 | 關卡沒標種類（`gate_unknown`）時才有 | 加一 | — | — | 有 |
 | B74 復原（規格沒編號，格式先編） | `press_undo` | 可 | 否 | 再選一次；只在還沒過 10 秒時有 | 不變（還沒真的送出） | — | `{held}` | 有 |
@@ -750,7 +750,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `mockup` | 物件或 null | 示意圖 `{n, images}`：`n` 第幾版，`images` 每張 `{name, url, w, h}`（`url` 見下面「圖的網址」） |
 | `outputs` | 物件或 null | 產出資料夾 `{dir, files}`：`dir` 資料夾路徑原文，`files` 每個檔 `{name, kind, size, rows, modified_at}`；`kind` 是 `text`、`table`、`image`、`other`，`size` 位元組數，`rows` 表格有幾列資料（不算第一列表頭；不是表格、或檔太大沒數是 null），`modified_at` 時間 |
 | `chat` | 陣列或 null | 對話 `[{who, at, text, read}]`：`who` 是 `ai` 或 `you`，`at` 時間，`read` 真假＝你說的這句 AI 讀到了沒（AI 說的一律 true），舊的在上；這件沒有對話可看是 null |
-| `criteria` | 物件或 null | 完成條件與逐條結果 `{version, items}`：`version` 第幾版（整數，B71 的 `check` 用它；0＝計畫還沒核准、還沒鎖住的草稿），`items` 每條 `{text, verdict, evidence}`：`verdict` 是 `met` 達到、`not_met` 沒達到、`cant_tell` 看不出來，或 null 還沒判；`evidence` 是憑什麼這樣判（字串或 null）；還沒有條件是 null |
+| `criteria` | 物件或 null | 完成條件與逐條結果 `{version, items, judged_version}`：`version` 第幾版（整數，B71 的 `check` 用它；0＝計畫還沒核准、還沒鎖住的草稿），`judged_version` 最後一次逐條判是照第幾版（整數，沒判過是 null；跟 `version` 不同時 `items` 一律還沒判，畫面說上次是照第幾版判的），`items` 每條 `{text, verdict, evidence}`：`verdict` 是 `met` 達到、`not_met` 沒達到、`cant_tell` 看不出來，或 null 還沒判；`evidence` 是憑什麼這樣判（字串或 null）；還沒有條件是 null |
 | `tests` | 物件或 null | 最近一次檢查 `{total, red, skipped, flaky, skipped_before, at, full, script_changed, outcome}`：`total` 共幾個，`red` 沒過的、`skipped` 跳過的、`flaky` 不穩的（紅了重跑又過）都是測試名的陣列，`skipped_before` 上一次全套跳過幾個（整數或 null＝第一次跑），`at` 時間；`full` 是不是全套（真假或 null＝舊資料看不出來），`script_changed` 這次改了檢查腳本、跑的是主分支那版（真假或 null），`outcome` 這一格的結論：`passed` 過、`failed` 退回給 AI、`stopped` 停下等你（或 null）；還沒跑過是 null |
 | `risk` | 物件或 null | 風險 `{value, why, plan_shown, will_stop, by_you}`：`value` 是 `low` 低、`high` 高，`why` 為什麼這樣標（字串或 null），`plan_shown` 真假＝計畫有沒有停下來給你看過，`will_stop` 真假或 null＝照步驟表算，計畫寫好會不會停下給你看（算不出來是 null；畫面照它寫會不會停，不看 `value` 猜），`by_you` 真假＝最後一次改風險是不是人改的（在方向確認頁勾〔計畫寫好先停下給我看〕）；還沒標是 null |
 

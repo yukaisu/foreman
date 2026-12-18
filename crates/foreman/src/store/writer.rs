@@ -32,10 +32,10 @@
 use super::schema;
 use super::{
     ALERT_ACCOUNT, AccountWrite, Act, AlertWrite, Applied, Brief, By, Changed, DropTrial, Dropped,
-    EditAct, EffectId, HeldDone, HeldWrite, JobId, KeepAct, Ledger, LedgerAct, MarkAct, Marked,
-    Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, PickAct, Project, Publish,
-    PublishOutcome, Published, RiskAct, StoreError, SwitchAct, SwitchBack, TableRefusal, TidyWrite,
-    UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply,
+    EditAct, EffectId, GrantAct, HeldDone, HeldWrite, JobId, KeepAct, Ledger, LedgerAct, MarkAct,
+    Marked, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, PickAct, Project,
+    Publish, PublishOutcome, Published, RiskAct, StoreError, SwitchAct, SwitchBack, TableRefusal,
+    TidyWrite, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply,
 };
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
@@ -99,6 +99,8 @@ enum Request {
     Edit(Box<EditAct>, SyncSender<Result<Applied, StoreError>>),
     /// 方向確認那一關改風險（規則在 `store/risk.rs`，寫入在 `apply.rs` 的 `set_risk`）。
     Risk(Box<RiskAct>, SyncSender<Result<Applied, StoreError>>),
+    /// 勾或取消勾授權（規則與照授權過關在 `grant.rs`）。
+    Grant(Box<GrantAct>, SyncSender<Result<Applied, StoreError>>),
     /// 換到步驟表另一版、換回（規則在 `apply.rs` 的 `switch_table`、`switch_back`）。
     Switch(Box<SwitchAct>, SyncSender<Result<Applied, StoreError>>),
     SwitchBack(Box<SwitchBack>, SyncSender<Result<Applied, StoreError>>),
@@ -354,6 +356,12 @@ impl Handle {
         self.ask(|reply| Request::Risk(Box::new(act), reply))
     }
 
+    /// 勾或取消勾一格授權；停在那格授權管的關卡、照勾過得了的，同一筆過關。不收回 `Refused`，比對值對不上回 `Stale`；
+    /// 被拒絕時什麼都沒寫、不發通知。
+    pub fn grant(&self, act: GrantAct) -> Result<Applied, StoreError> {
+        self.ask(|reply| Request::Grant(Box::new(act), reply))
+    }
+
     /// 把工作換到同一張表的另一版。修改次數對不上回 `Stale`；沒這一版回 `NoSuchVersion`；
     /// 換法做不到回 `SwitchRefused`。被拒絕時什麼都沒寫、不發通知。
     pub fn switch_table(&self, act: SwitchAct) -> Result<Applied, StoreError> {
@@ -578,6 +586,10 @@ fn serve(
             }
             Request::Risk(act, reply) => {
                 let result = apply::set_risk(&mut conn, clock(), &act);
+                out.answer(reply, result, job_of(act.job));
+            }
+            Request::Grant(act, reply) => {
+                let result = apply::grant::write_grant(&mut conn, clock(), &act);
                 out.answer(reply, result, job_of(act.job));
             }
             Request::Switch(act, reply) => {
@@ -945,6 +957,7 @@ impl Request {
             Request::Move(a, _) => a.actor.by(),
             Request::Edit(a, _) => a.actor.by(),
             Request::Risk(a, _) => a.actor.by(),
+            Request::Grant(a, _) => a.actor.by(),
             Request::Switch(a, _) => a.by,
             Request::SwitchBack(a, _) => a.by,
             Request::PickUpgrade(a, _) => a.by,
@@ -996,6 +1009,7 @@ impl Request {
             | Request::Move(..)
             | Request::Edit(..)
             | Request::Risk(..)
+            | Request::Grant(..)
             | Request::Switch(..)
             | Request::SwitchBack(..)
             | Request::PickUpgrade(..)

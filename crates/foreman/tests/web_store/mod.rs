@@ -670,6 +670,35 @@ impl World {
         );
         self.file(id, "before-after.png", DESKTOP);
 
+        // 合併頁、完成條件逐條判過之後你又改了一版：逐條結果是照第 1 版判的，面板要說。
+        self.at(1_750);
+        let id = self.open("merge_edited", "書目頁的價格改成含稅", FLOW, true);
+        self.pass(
+            id,
+            criteria(&["書目頁的價格含稅", "購物車的總價不變"]),
+            json!({"asks": "計畫寫好了：書目頁價格改成含稅，要核准嗎？"}),
+        );
+        self.approve(id);
+        self.at(1_200);
+        self.pass(id, Report::default(), json!({}));
+        self.at(400);
+        self.pass(
+            id,
+            judged(&[Verdict::Met, Verdict::Met]),
+            json!({"asks": "兩條都做到了，要合併嗎？", "delivered": "書目頁的價格含稅了"}),
+        );
+        self.pr(id, 59, "mergeable", 300);
+        self.at(60);
+        let seen = readable(self.reader.job(id).unwrap().unwrap()).row.version;
+        let event = Event::SetCriteria {
+            items: vec![
+                "書目頁與搜尋結果的價格都含稅".to_string(),
+                "購物車的總價不變".to_string(),
+            ],
+            why: "搜尋結果也有價格".to_string(),
+        };
+        self.event(id, event, Actor::Web { seen });
+
         self.at(1_600);
         let id = self.open_with("start", "搜尋結果加上庫存", FLOW, true, |j| {
             j.given
@@ -916,6 +945,18 @@ impl World {
             [id],
         );
         let first = id;
+
+        // 在做、已經有 PR（還在跑檢查）：卡上有〔檢查過了就自己合〕。
+        self.at(710);
+        let id = self.open("going_pr", "購物車照加入時間排", FLOW, true);
+        self.pass(
+            id,
+            criteria(&["剛加的那本在最上面"]),
+            json!({"asks": "計畫寫好了：購物車照加入時間排，要核准嗎？"}),
+        );
+        self.approve(id);
+        self.lend(id);
+        self.pr(id, 61, "checking", 20);
 
         let (_, kids) = self.parent(
             "waiting_children",
