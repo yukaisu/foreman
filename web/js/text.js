@@ -601,3 +601,24 @@ export function testsNote(t) {
   if (testNames(t.red).length) parts.push(`有 ${testNames(t.red).length} 個沒過`);
   return parts.length ? `${parts.join('、')}：細節在「檢查結果」分頁` : null;
 }
+
+// ---- 完成條件（面板的 criteria，格式說明「面板」那張表的 criteria 列）----
+
+// 每條的狀態字：AI 逐條判的三種，還沒判是 null。
+export const CRITERIA_VERDICT = { met: '達到', not_met: '沒達到', cant_tell: '看不出來' };
+export const criteriaVerdict = (v) => (Object.hasOwn(CRITERIA_VERDICT, v ?? '') ? CRITERIA_VERDICT[v] : '還沒判');
+
+// 標題那句：第 0 版是還沒鎖的草稿；第 1 版是核准時鎖的；之後的是你改的。
+export function criteriaHead(c) {
+  const v = c?.version;
+  if (v === 0) return 'AI 寫在計畫裡的草稿；按〔核准〕時鎖成第 1 版。';
+  if (v === 1) return '第 1 版，核准計畫時鎖住；AI 寫完程式後逐條判。';
+  return `第 ${v} 版，你改過；AI 寫完程式後逐條判。`;
+}
+
+// 最後一次逐條判照的不是現在這一版：說一句，合併頁多說怎麼重判。都一樣或沒判過回 null。
+export function criteriaStale(c, merge) {
+  const j = c?.judged_version;
+  if (!Number.isFinite(j) || j === c?.version) return null;
+  return merge ? `上次逐條判是照第 ${j} 版；要照新條件重判，按〔退回去修〕。` : `上次逐條判是照第 ${j} 版。`;
+}

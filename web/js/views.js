@@ -4,7 +4,7 @@
 import { h, fill, icon, okSrc } from './dom.js';
 import { kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { askedQuestion, chatHint, childLine, clock, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, testsNote, testsVerdict, waitsText } from './text.js';
+import { askedQuestion, chatHint, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, testsNote, testsVerdict, waitsText } from './text.js';
 import { draft, markSeen, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, panel as getPanel } from './source.js';
@@ -200,10 +200,10 @@ function summaryBody(job, data, ctx) {
   const planned = str(job.intended) ?? str(S.want);
   switch (kind) {
     case 'approve_plan':
-      rows.push(kv('在問什麼', asks), kv('原本想做', planned), kv('怎麼做', S.how), kv('不做', S.not_doing), kv('審查', S.review_note), kv('做完看到', S.outcome));
+      rows.push(kv('在問什麼', asks), kv('原本想做', planned), kv('怎麼做', S.how), kv('不做', S.not_doing), kv('審查', S.review_note), kv('做完看到', S.outcome), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, false)));
       break;
     case 'merge':
-      rows.push(kv('原本想做', planned), kv('做出了', job.delivered), kv('改了什麼', S.changes), kv('檢查', withNote(S.checks, data?.tests)), kv('PR', prLine(job)));
+      rows.push(kv('原本想做', planned), kv('做出了', job.delivered), kv('改了什麼', S.changes), kv('檢查', withNote(S.checks, data?.tests)), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, true)), kv('PR', prLine(job)));
       break;
     case 'choose': {
       const q = askedQuestion(job);
@@ -256,6 +256,68 @@ function summaryBody(job, data, ctx) {
   if (kind !== 'merge') rows.push(kv('檢查', withNote(null, data?.tests)));
   const shown = rows.filter(Boolean);
   return shown.length ? shown : hint(s ? '這件沒有別的可以看。' : '');
+}
+
+// ---- 完成條件（面板資料的 criteria）----
+
+// 摘要「完成條件」那格：版號那句、每條一行（狀態字、原文、憑什麼這樣判）、逐條結果照的是舊版時那一句、
+// 有 B71 時一顆〔改完成條件〕攤開下面的編輯框（編輯框在按鈕區，見 criteriaEditor）。原文一律照字放。
+function criteriaBlock(job, c, ctx, merge) {
+  if (!c || typeof c !== 'object' || !Array.isArray(c.items)) return null;
+  const items = objects(c.items).map((it) => [
+    h('span', { class: `vd ${it.verdict ?? 'none'}` }, criteriaVerdict(it.verdict)),
+    h('div', {}, str(it.text) ?? '', str(it.evidence) ? h('div', { class: 'ev' }, `憑：${it.evidence}`) : null),
+  ]);
+  const stale = criteriaStale(c, merge);
+  const k = `crit:${job.id}`;
+  const open = ctx.isOpen(k);
+  const toggle = button(ctx, rowState(job.id), job, 'B71', open ? '收起改完成條件' : '改完成條件', {
+    attrs: { 'aria-expanded': String(open) },
+    local: () => {
+      // 攤開時把現在的條件填進格子（一行一條）；收起時留著打到一半的字。
+      if (!open && !draft(k)) setDraft(k, objects(c.items).map((it) => it.text).join('\n'));
+      ctx.toggle(k);
+    },
+  });
+  return h('div', {},
+    h('div', {}, criteriaHead(c)),
+    items.length ? h('div', { class: 'crit' }, items.flat()) : null,
+    stale ? h('div', { class: 'crit-stale' }, stale) : null,
+    toggle ? h('div', { class: 'r crit-act' }, toggle) : null,
+  );
+}
+
+// 〔改完成條件〕攤開的編輯框：一行一條的整份條件、為什麼要改（必填）、〔送出新的完成條件〕。
+// 送出時空行不算、頭尾空白拿掉；理由空白不送（後端也擋）。成功後收起、清掉打的字。
+function criteriaEditor(job, ctx, rs, b) {
+  const k = `crit:${job.id}`;
+  if (!job.buttons?.B71 || !ctx.isOpen(k)) return null;
+  const why = `critwhy:${job.id}`;
+  const send = b('B71', '送出新的完成條件', {
+    cls: '',
+    input: () => {
+      const items = draft(k).split('\n').map((l) => l.trim()).filter(Boolean);
+      if (!items.length) {
+        fill(rs.res, '至少要寫一條完成條件');
+        return null;
+      }
+      if (!draft(why).trim()) {
+        fill(rs.res, '先寫一句為什麼要改再送');
+        return null;
+      }
+      return { items, reason: draft(why).trim() };
+    },
+    draftKeys: [k, why],
+    onOk: () => opened.delete(k),
+    okText: () => '完成：完成條件改好了',
+  });
+  return h('div', { class: 'crit-edit' },
+    h('label', { for: `crit-items-${job.id}` }, '完成條件（一行一條，改完整份送出）'),
+    h('textarea', { id: `crit-items-${job.id}`, rows: 4, 'data-draft': k, on: { input: (e) => setDraft(k, e.target.value) } }, draft(k)),
+    h('label', { for: `crit-why-${job.id}` }, '為什麼要改（必填，沒寫不收）'),
+    h('textarea', { id: `crit-why-${job.id}`, rows: 2, 'data-draft': why, on: { input: (e) => setDraft(why, e.target.value) } }, draft(why)),
+    send ? h('div', { class: 'r' }, send) : null,
+  );
 }
 
 // ---- 檢查結果（面板資料的 tests，格式說明「面板」那張表的 tests 列）----
@@ -373,7 +435,7 @@ const textInput = (key, rs) => () => {
 
 // 面板內容還沒抓好（剛打開、這件換了一版正在重抓）或抓不到時，這幾顆先按不動：
 // 它們是看著面板上的計畫、示意圖、檢查結果、方向才按的，面板上可能還是上一版。
-const NEEDS_PANEL = new Set(['B14', 'B17', 'B24', 'B57']);
+const NEEDS_PANEL = new Set(['B14', 'B17', 'B24', 'B57', 'B71']);
 export const PANEL_LOADING = '內容還在更新';
 export const PANEL_BAD = '拿不到這件的內容，重新整理再按';
 
@@ -430,7 +492,10 @@ function actionFoot(job, ctx, entry = null) {
   switch (kind) {
     case 'approve_plan': {
       const k = `plan:${job.id}`;
-      more.push(checkbox(ctx, rs, job, 'B15', '計畫審過就直接做', job.grants?.plan));
+      more.push(criteriaEditor(job, ctx, rs, b));
+      const pass = checkbox(ctx, rs, job, 'B15', '計畫審過就直接做', job.grants?.plan);
+      // 勾了不等於核准眼前這份（核准要按兩下、比對你看到的全文）：旁邊說清楚，免得以為勾了就過。
+      if (pass) more.push(h('div', { class: 'r' }, pass, h('span', {}, '勾了不會核准眼前這份；按〔退回重寫〕後，重寫的計畫審過就直接做。')));
       if (job.buttons?.B70) more.push(textBox(k, '計畫哪裡要改', '計畫哪裡要改？寫一句按〔退回重寫〕，AI 帶著這句重寫，寫好會再停在這裡給你看'));
       const reason = () => {
         const v = textInput(k, rs)();
@@ -441,6 +506,7 @@ function actionFoot(job, ctx, entry = null) {
       break;
     }
     case 'merge':
+      more.push(criteriaEditor(job, ctx, rs, b));
       if (job.buttons?.B24) {
         line.push(b('B24', '合併', { cls: '' }));
         notes.push('按了會變成〔確定合併？〕，再按一次才送出；合併後收不回來。');
