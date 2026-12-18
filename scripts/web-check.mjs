@@ -2090,6 +2090,9 @@ async function checkTryout(browser, srvUrl) {
     if (extra.length) bad.push(`總表 #${extra.join('、#')} 讀不出來卻有〔⋯〕`);
     await page.click('#board [data-job="41"] .l1 [data-button="B36"]').catch(() => bad.push('#41 的〔⋯〕按不到'));
     if (!(await appear(page, '#board [data-job="41"] button:has-text("對話")', 2000))) bad.push('#41 按〔⋯〕沒攤開〔對話〕');
+    // 面板「在問什麼」跟列上標題同一句。
+    if (!(await openJob(page, 41))) return [...bad, '#41 的面板沒打開'];
+    if (!(await page.textContent('#panel')).includes(`在問什麼${GATE_SAY.confirm_direction}`)) bad.push(`#41 面板「在問什麼」沒寫「${GATE_SAY.confirm_direction}」`);
     return bad;
   });
 

@@ -4,7 +4,7 @@
 import { h, fill, icon, okSrc } from './dom.js';
 import { kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { askedQuestion, chatHint, shownQuestion, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, testsNote, testsVerdict, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
+import { askedQuestion, chatHint, GATE_SAY, shownQuestion, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, testsNote, testsVerdict, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
 import { draft, markSeen, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, panel as getPanel } from './source.js';
@@ -201,7 +201,7 @@ function summaryBody(job, data, ctx) {
   const planned = str(job.intended) ?? str(S.want);
   switch (kind) {
     case 'approve_plan':
-      rows.push(kv('在問什麼', asks), kv('原本想做', planned), kv('怎麼做', S.how), kv('不做', S.not_doing), kv('審查', S.review_note), kv('做完看到', S.outcome), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, false)));
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('原本想做', planned), kv('怎麼做', S.how), kv('不做', S.not_doing), kv('審查', S.review_note), kv('做完看到', S.outcome), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, false)));
       break;
     case 'merge':
       rows.push(kv('原本想做', planned), kv('做出了', job.delivered), kv('改了什麼', S.changes), kv('檢查', withNote(S.checks, data?.tests)), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, true)), kv('PR', prLine(job)));
@@ -218,10 +218,10 @@ function summaryBody(job, data, ctx) {
       break;
     }
     case 'mockup':
-      rows.push(kv('在問什麼', asks), kv('你要的', S.want), kv('做完看到', S.outcome), kv('示意圖', data?.mockup ? '在「示意圖」分頁，點圖放大。' : null));
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('你要的', S.want), kv('做完看到', S.outcome), kv('示意圖', data?.mockup ? '在「示意圖」分頁，點圖放大。' : null));
       break;
     case 'first_take':
-      rows.push(kv('在問什麼', asks), kv('初步看法', str(S.take) ? doc(S.take) : null, none));
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('初步看法', str(S.take) ? doc(S.take) : null, none));
       break;
     case 'failed':
       rows.push(kv('發生什麼', asks ?? (d.how === 'not_passed' ? '這一格的檢查不過，退回次數用完了。' : '這一格沒做完（逾時或出錯）。')), kv('原文', str(d.raw) ? doc(d.raw) : null), kv('PR 草稿', Number.isFinite(d.pr_draft) ? `#${d.pr_draft}` : null));
@@ -231,7 +231,7 @@ function summaryBody(job, data, ctx) {
       break;
     case 'confirm_direction': {
       const w = none;
-      rows.push(kv('在問什麼', asks), kv('你要的', S.want, w), kv('做完看到', S.outcome, w), kv('不做', S.not_doing, w), kv('打算怎麼做', S.how, w), kv('風險', riskLine(data?.risk)));
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('你要的', S.want, w), kv('做完看到', S.outcome, w), kv('不做', S.not_doing, w), kv('打算怎麼做', S.how, w), kv('風險', riskLine(data?.risk)));
       break;
     }
     case 'missing_fact':
