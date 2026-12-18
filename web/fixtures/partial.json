@@ -17,7 +17,7 @@
     "revisions": [],
     "web_version": "w-20261209-01",
     "upgrade_raw": null,
-    "health": [{"raw": "帳號 main 的 5 小時額度用完", "since": 1796781000000}, {"raw": "帳號 second 的 5 小時額度用完", "since": 1796778000000}],
+    "health": [{"raw": "帳號 main 的 5 小時額度用完", "since": 1796781000000}, {"raw": "帳號 second 的 5 小時額度用完", "since": 1796778000000}, {"raw": "放棄的工作 #448「作者名字在手機上點不到」收尾還沒收完（從 09:00 起試了 4 次，下次 09:20）：連不上，5 分鐘後再試：gh: error connecting to api.github.com", "since": 1796778000000}],
     "accounts": [{"account": "main", "stopped": {"since": 1796781000000, "until": 1796792400000, "raw": "five-hour limit reached"}, "usage": [{"span": "five_hour", "used": 100, "resets_at": 1796792400000}, {"span": "seven_day", "used": 41, "resets_at": 1797206400000}], "read_at": 1796781300000}, {"account": "second", "stopped": {"since": 1796778000000, "until": 1796796000000, "raw": "You've hit your limit · resets 2pm"}, "usage": [{"span": "five_hour", "used": 100, "resets_at": 1796796000000}, {"span": "seven_day", "used": 88, "resets_at": null}], "read_at": 1796778000000}],
     "jobs": [
       {

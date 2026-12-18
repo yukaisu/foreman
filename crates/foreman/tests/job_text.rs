@@ -806,6 +806,9 @@ fn every_tidy_state_reads_as_one_line_or_none() {
         project: "p".to_string(),
         title: "t".to_string(),
         created_at: 1,
+        tries: 0,
+        failing_since: None,
+        next_at: None,
     };
     let cases = [
         (TidyState::Todo, None, Some("放棄後收尾：等下一輪收")),

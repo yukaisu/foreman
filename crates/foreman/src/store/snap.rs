@@ -38,6 +38,20 @@ pub struct PrRow {
     pub approved_head: Option<String>,
 }
 
+/// 收尾連不上、正在重試的一件（`Snap::tidies_failing`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TidyFailing {
+    pub job: JobId,
+    pub title: String,
+    /// 正在重派的那一下（`running`）。
+    pub running: bool,
+    /// 收尾程式寫的那句原文。
+    pub detail: Option<String>,
+    pub tries: i64,
+    pub since: Option<Millis>,
+    pub next_at: Option<Millis>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnoozeRow {
     pub until: Option<Millis>,
@@ -321,6 +335,27 @@ impl<'a> Snap<'a> {
                 kind: r.get(0)?,
                 raw: r.get(1)?,
                 since: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// 放棄後的收尾連不上、正在每隔一段時間重試的那幾件（`retry` 或重派途中的 `running`，次數大於 0），照工作編號排。
+    pub fn tidies_failing(&self) -> Result<Vec<TidyFailing>, StoreError> {
+        let mut stmt = self.reader.conn.prepare(
+            "SELECT t.job_id, j.title, t.state = 'running', t.detail, t.tries, t.failing_since, t.next_at \
+             FROM tidies t JOIN jobs j ON j.id = t.job_id \
+             WHERE t.state IN ('retry', 'running') AND t.tries > 0 ORDER BY t.job_id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(TidyFailing {
+                job: r.get(0)?,
+                title: r.get(1)?,
+                running: r.get(2)?,
+                detail: r.get(3)?,
+                tries: r.get(4)?,
+                since: r.get(5)?,
+                next_at: r.get(6)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

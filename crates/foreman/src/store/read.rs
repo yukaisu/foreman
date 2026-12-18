@@ -1698,8 +1698,8 @@ pub(super) fn waits_of(conn: &Connection, job: JobId) -> Result<Vec<Waited>, Sto
 }
 
 /// `open_tidies`、`tidy` 讀的欄位（`tidy_row` 照這個順序讀）。
-const TIDY_COLUMNS: &str =
-    "t.job_id, t.state, t.detail, t.at, j.place = 'dropped', j.project, j.title, j.created_at";
+const TIDY_COLUMNS: &str = "t.job_id, t.state, t.detail, t.at, j.place = 'dropped', j.project, j.title, j.created_at, \
+     t.tries, t.failing_since, t.next_at";
 
 fn tidy_row(r: &Row) -> rusqlite::Result<super::Tidy> {
     let state: String = r.get(1)?;
@@ -1719,6 +1719,9 @@ fn tidy_row(r: &Row) -> rusqlite::Result<super::Tidy> {
         project: r.get(5)?,
         title: r.get(6)?,
         created_at: r.get(7)?,
+        tries: r.get(8)?,
+        failing_since: r.get(9)?,
+        next_at: r.get(10)?,
     })
 }
 

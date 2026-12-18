@@ -1859,13 +1859,10 @@ impl<V: Services> Watcher<V> {
             self.error(format!("工作 {}：上一次的收尾資料夾刪不掉：{e}", t.job));
             return Err(UnitStart::NotYet);
         }
-        match self.handle.tidy(TidyWrite {
-            job: t.job,
-            state: TidyState::Running,
-            detail: None,
-            now,
-            pr_state: None,
-        }) {
+        match self
+            .handle
+            .tidy(self.tidy_row(t.job, now, TidyState::Running, None, None))
+        {
             Ok(()) => {}
             Err(StoreError::Closed) => return Err(UnitStart::Stopped(Dispatch::NotYet)),
             Err(e) => {
@@ -1892,13 +1889,13 @@ impl<V: Services> Watcher<V> {
                         p = t.project
                     ),
                 };
-                let wrote = self.handle.tidy(TidyWrite {
-                    job: t.job,
-                    state: TidyState::Retry,
-                    detail: Some(detail),
+                let wrote = self.handle.tidy(self.tidy_row(
+                    t.job,
                     now,
-                    pr_state: None,
-                });
+                    TidyState::Retry,
+                    Some(detail),
+                    None,
+                ));
                 return Err(match wrote {
                     Err(StoreError::Closed) => UnitStart::Stopped(Dispatch::NotYet),
                     _ => UnitStart::NotYet,
@@ -2008,6 +2005,28 @@ impl<V: Services> Watcher<V> {
         }
     }
 
+    /// 收尾那一列要寫的：記 `retry` 時同一筆帶下次派的時間（現在加 `tidy_retry`，第 5 步就是照這個間隔再派），
+    /// 頁頂那則「收尾還沒收完」寫「下次幾點」照它。寫收尾的每一處都從這裡組，拿掉 `next_at` 那行
+    /// `tests/drop_tidy_flow.rs` 記 retry 的四種情況那列會紅。
+    fn tidy_row(
+        &self,
+        job: JobId,
+        now: Millis,
+        state: TidyState,
+        detail: Option<String>,
+        pr_state: Option<PrEnd>,
+    ) -> TidyWrite {
+        TidyWrite {
+            job,
+            state,
+            detail,
+            now,
+            pr_state,
+            next_at: (state == TidyState::Retry)
+                .then(|| now.saturating_add(ms(self.config.tidy_retry))),
+        }
+    }
+
     /// 寫收尾那一列。寫入那支停了回 `Closed`（這一輪停）；其他錯記一筆、照樣回成功（這一筆下一輪照資料檔的再來一次）。
     fn tidy_write(
         &mut self,
@@ -2017,13 +2036,10 @@ impl<V: Services> Watcher<V> {
         detail: Option<String>,
         pr_state: Option<PrEnd>,
     ) -> Result<(), Flow> {
-        match self.handle.tidy(TidyWrite {
-            job,
-            state,
-            detail,
-            now,
-            pr_state,
-        }) {
+        match self
+            .handle
+            .tidy(self.tidy_row(job, now, state, detail, pr_state))
+        {
             Ok(()) => Ok(()),
             Err(StoreError::Closed) => Err(Flow::Closed),
             Err(e) => {

@@ -35,7 +35,7 @@ use super::{
     EditAct, EffectId, GrantAct, HeldDone, HeldWrite, JobId, KeepAct, Ledger, LedgerAct, MarkAct,
     Marked, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, PickAct, Project,
     Publish, PublishOutcome, Published, QuestionDone, QuestionWrite, RiskAct, StoreError,
-    SwitchAct, SwitchBack, TableRefusal, TidyWrite, UPGRADE_TABLE, UndoAct, UpgradeDone,
+    SwitchAct, SwitchBack, TableRefusal, TidyState, TidyWrite, UPGRADE_TABLE, UndoAct, UpgradeDone,
     UpgradeOpening, UpgradeWrite, Words, apply,
 };
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
@@ -162,7 +162,10 @@ enum Request {
     ),
     /// 放棄的工作收尾做到哪（`TidyWrite`）。不動工作、不加版本號。
     /// 回改了 PR 狀態時那件工作的版本號（發通知用），沒改是 `None`。
-    Tidy(Box<TidyWrite>, SyncSender<Result<Option<i64>, StoreError>>),
+    Tidy(
+        Box<TidyWrite>,
+        SyncSender<Result<(Option<i64>, bool), StoreError>>,
+    ),
     Shutdown,
 }
 
@@ -733,14 +736,17 @@ fn serve(
                     QuestionDone::Nothing => Vec::new(),
                 });
             }
-            // 收尾那一列不在新首頁上；改了 PR 狀態的那筆照記帳發一則（版本號沒變），網頁的 PR 那行跟著換。
+            // 改了 PR 狀態的那筆照記帳發一則（版本號沒變），網頁的 PR 那行跟著換；連不上在重試的那串
+            // （狀態或次數變了）發整頁的：頁頂那則「收尾還沒收完」是每次組整包現算的。
             Request::Tidy(w, reply) => {
                 let result = tidy_write(&mut conn, &w);
-                out.answer(reply, result, |v| {
-                    Vec::from_iter(v.map(|version| Changed::Job {
+                out.answer(reply, result, |(v, page)| {
+                    let mut told = Vec::from_iter(v.map(|version| Changed::Job {
                         job: w.job,
                         version,
-                    }))
+                    }));
+                    told.extend(page.then_some(Changed::Page));
+                    told
                 });
             }
             Request::SetProject(p, reply) => {
@@ -1179,14 +1185,50 @@ fn release_one(tx: &Transaction, now: Millis, account: &str) -> Result<bool, Sto
 }
 
 /// 收尾那一列（規則見 `TidyWrite`），一個交易：PR 狀態跟它一起寫。
-/// 改了 PR 狀態時回那件工作現在的版本號（發通知用）。
-fn tidy_write(conn: &mut Connection, w: &TidyWrite) -> Result<Option<i64>, StoreError> {
+/// 次數那三欄：記 `retry` 時次數加一、第一次的時間沒有才記、下次的時間照帶來的；`todo`、`running` 不動
+/// （重派途中頁頂那則照樣留著）；`done`、`stuck`、`skipped` 歸零。拿掉歸零那段 `tests/drop_tidy_flow.rs` 會紅。
+/// 回（改了 PR 狀態時那件工作現在的版本號, 頁頂那則要不要重拿：重試那串前後有一邊有次數、而且狀態或次數變了）。
+fn tidy_write(conn: &mut Connection, w: &TidyWrite) -> Result<(Option<i64>, bool), StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let seen = |tx: &Transaction| -> Result<Option<(String, i64)>, StoreError> {
+        Ok(tx
+            .query_row(
+                "SELECT state, tries FROM tidies WHERE job_id = ?1",
+                [w.job],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    };
+    let before = seen(&tx)?;
+    // 重試那串裡重派（`running`、沒帶句子）時留著上一次收尾程式那句：頁頂那則重派途中照樣寫原因
+    // （`job show` 印「正在收」不看這欄）。
     tx.execute(
         "INSERT INTO tidies (job_id, state, detail, at) VALUES (?1, ?2, ?3, ?4) \
-         ON CONFLICT(job_id) DO UPDATE SET state = ?2, detail = ?3, at = ?4",
+         ON CONFLICT(job_id) DO UPDATE SET state = ?2, at = ?4, \
+         detail = CASE WHEN ?2 = 'running' AND ?3 IS NULL AND tries > 0 THEN detail ELSE ?3 END",
         params![w.job, w.state.as_str(), w.detail, w.now],
     )?;
+    match w.state {
+        TidyState::Retry => {
+            tx.execute(
+                "UPDATE tidies SET tries = tries + 1, failing_since = coalesce(failing_since, ?2), \
+                 next_at = ?3 WHERE job_id = ?1",
+                params![w.job, w.now, w.next_at],
+            )?;
+        }
+        TidyState::Done | TidyState::Stuck | TidyState::Skipped => {
+            tx.execute(
+                "UPDATE tidies SET tries = 0, failing_since = NULL, next_at = NULL WHERE job_id = ?1",
+                [w.job],
+            )?;
+        }
+        TidyState::Todo | TidyState::Running => {}
+    }
+    let after = seen(&tx)?;
+    let page = before != after
+        && [&before, &after]
+            .iter()
+            .any(|s| s.as_ref().is_some_and(|(_, tries)| *tries > 0));
     let mut told = None;
     if let Some(end) = w.pr_state {
         let changed = tx.execute(
@@ -1202,7 +1244,7 @@ fn tidy_write(conn: &mut Connection, w: &TidyWrite) -> Result<Option<i64>, Store
         }
     }
     tx.commit()?;
-    Ok(told)
+    Ok((told, page))
 }
 
 /// 頁頂提醒那一筆寫入，一個交易（規則見 `AlertWrite`）。回有沒有變。
