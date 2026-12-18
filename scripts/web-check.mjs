@@ -3918,26 +3918,31 @@ async function walkStageFour(browser, exe, out) {
     await gone;
   };
   try {
-    const remote = join(dir, 'remote.git');
-    const user = join(dir, 'user');
-    await mkdir(remote);
-    await git(remote, ['init', '-q', '--bare']);
-    await mkdir(join(user, 'scripts'), { recursive: true });
-    await writeFile(join(user, 'README.md'), '書單\n');
-    await writeFile(join(user, 'scripts', 'check.sh'), `#!/bin/sh\nprintf '{"format":1,"total":1,"red":[],"skipped":[]}\\n' > "$FOREMAN_REPORT"\n`, { mode: 0o755 });
-    await git(user, ['init', '-q']);
-    await git(user, ['add', '-A']);
-    await git(user, ['commit', '-q', '-m', '第一顆']);
-    await git(user, ['remote', 'add', 'origin', remote]);
-    await git(user, ['push', '-q', 'origin', 'main']);
+    // 甲、乙各一個專案、各一份遠端：甲合併後 sort.txt 已在主分支，乙若共用同一份，AI 交的「新增 sort.txt」對不上實際改動。
+    const project = async (name) => {
+      const remote = join(dir, `${name}-remote.git`);
+      const user = join(dir, `${name}-user`);
+      await mkdir(remote);
+      await git(remote, ['init', '-q', '--bare']);
+      await mkdir(join(user, 'scripts'), { recursive: true });
+      await writeFile(join(user, 'README.md'), '書單\n');
+      await writeFile(join(user, 'scripts', 'check.sh'), `#!/bin/sh\nprintf '{"format":1,"total":1,"red":[],"skipped":[]}\\n' > "$FOREMAN_REPORT"\n`, { mode: 0o755 });
+      await git(user, ['init', '-q']);
+      await git(user, ['add', '-A']);
+      await git(user, ['commit', '-q', '-m', '第一顆']);
+      await git(user, ['remote', 'add', 'origin', remote]);
+      await git(user, ['push', '-q', 'origin', 'main']);
+      await run(exe, ['project', 'set', name, '--path', user, '--branch', 'main', '--checks', 'scripts/check.sh', '--db', db]);
+    };
     // 控制程式的 --tables 只拿來找子工作的表，這條流程沒有子工作：給一個空資料夾。兩件各自複製一份正式表（劇本的路徑不同）。
     await mkdir(join(dir, 'tables'));
-    await run(exe, ['project', 'set', 'demo', '--path', user, '--branch', 'main', '--checks', 'scripts/check.sh', '--db', db]);
+    await project('demo-a');
+    await project('demo-b');
     const open = async (sub, ui, risk, ms, now = true) => {
       const d = join(dir, sub);
       await mkdir(d);
       const table = await stageFourTables(d, ms);
-      const { stdout } = await run(exe, ['job', 'new', table, '--project', 'demo', '--title', `書單頁依出版年排（${sub}）`, '--purpose', '書單能照出版年看', '--given', `touches_ui=${ui}`, '--given', `risk=${risk}`, '--risk-why', '只改書單頁', ...(now ? ['--now'] : []), '--db', db]);
+      const { stdout } = await run(exe, ['job', 'new', table, '--project', `demo-${sub}`, '--title', `書單頁依出版年排（${sub}）`, '--purpose', '書單能照出版年看', '--given', `touches_ui=${ui}`, '--given', `risk=${risk}`, '--risk-why', '只改書單頁', ...(now ? ['--now'] : []), '--db', db]);
       return Number(/工作 (\d+)/.exec(stdout)?.[1]);
     };
     // 甲：還沒按開始（Y3 在瀏覽器按〔開始〕）；乙：之後再開。
@@ -3962,7 +3967,8 @@ async function walkStageFour(browser, exe, out) {
         if (j && ok(j)) return j;
         await page.waitForTimeout(200);
       }
-      bad.push(`整關驗收：工作 ${id} 等不到${what}：${JSON.stringify(await job(id))?.slice(0, 300)}`);
+      const j = await job(id);
+      bad.push(`整關驗收：工作 ${id} 等不到${what}：停在 ${j?.you?.kind ?? j?.state}，${JSON.stringify(j?.you ?? j)?.slice(0, 600)}`);
       return null;
     };
     const shots = async (name) => {
@@ -3976,15 +3982,22 @@ async function walkStageFour(browser, exe, out) {
       }
       await page.setViewportSize({ width: WIDTHS[0], height: HEIGHT });
     };
-    // 兩段確認的鈕：按一下、沒寫「完成」就再按一下。
+    // 兩段確認的鈕（web/js/act.js 的 TWICE）：按第一下字會變成「確定…？」，再按一下才送出。
+    // 不拿「完成」判斷：畫面上可能還留著上一顆的「完成」。
     const press = async (sel, what) => {
       if (!(await page.waitForSelector(`${sel}:not([disabled])`, { timeout: 15_000 }).then(() => true, () => false))) {
         bad.push(`整關驗收：${what}按不到`);
         return false;
       }
       await page.click(sel);
-      const done = () => page.waitForSelector('#panel .res[data-result="ok"], .res[data-result="ok"]', { timeout: 1500 }).then(() => true, () => false);
-      if (!(await done()) && (await page.$(`${sel}:not([disabled])`))) await page.click(sel);
+      // sel 可能帶 Playwright 才認得的 :has-text，不能丟進 document.querySelector：用 locator 讀字。
+      for (const t = Date.now(); Date.now() - t < 1500; await page.waitForTimeout(100)) {
+        const said = await page.locator(sel).first().textContent({ timeout: 200 }).catch(() => null);
+        if (said?.startsWith('確定')) {
+          await page.click(sel);
+          break;
+        }
+      }
       return true;
     };
     const panelOf = async (id) => {
@@ -4058,7 +4071,24 @@ async function walkStageFour(browser, exe, out) {
     await shots('8-done');
 
     // 乙：合併時 GitHub 一直回錯，停下後〔再試〕。
-    const b = await open('b', false, 'low', 100);
+    // 乙先不按開始：停在新工作那排不動，黃點不會因為它往下走又冒出來。
+    const b = await open('b', false, 'low', 100, false);
+    // Y12：乙剛開、還沒點開過，總表上那列有黃點；按〔全部看過〕後總表與左欄都沒有黃點。按之前就沒有的話寫沒驗到，不寫成過。
+    const dots = () => page.evaluate(() => document.querySelectorAll('#board .new, #side [data-new="yes"]').length);
+    const all = 'button[data-button="B08"]';
+    // 新工作那排收著時先攤開（甲按〔本週做〕之後那排空了、拿掉，再出現時照記住的開合畫）。
+    if (await appear(page, '#board [data-line="new"]', 15_000)) {
+      if ((await page.getAttribute('#board [data-line="new"] button[data-button="B30"]', 'aria-expanded')) !== 'true') await page.click('#board [data-line="new"] button[data-button="B30"]');
+    } else await page.screenshot({ path: join(out, 'stage4-debug-no-new-line.png') });
+    const had = (await appear(page, `#board .new[data-job="${b}"]`, 15_000)) ? await dots() : 0;
+    if (!had) ys.Y12 = '沒驗到：按之前總表就沒有黃點';
+    else if (await press(all, '〔全部看過〕')) {
+      const gone = await page.waitForFunction(() => document.querySelectorAll('#board .new, #side [data-new="yes"]').length === 0, null, { timeout: 10_000 }).then(() => true, () => false);
+      ys.Y12 = gone ? `過：按之前 ${had} 個黃點，按了〔全部看過〕一個都不剩` : `沒過：按了〔全部看過〕還有 ${await dots()} 個黃點`;
+    } else ys.Y12 = '沒過：〔全部看過〕按不到';
+    if (!(await press(`#board [data-job="${b}"][data-slot="new"] button[data-button="B31"]:has-text("本週做")`, '乙的〔本週做〕'))) return bad;
+    if (!(await until(b, '放進本週', (j) => j.place === 'this_week'))) return bad;
+    if (!(await press(`#board [data-job="${b}"] button[data-button="B33"]`, '乙的〔開始〕'))) return bad;
     if (!(await gate(b, 'confirm_direction', '方向確認', '9-b-direction', '#panel button[data-button="B57"]', '〔方向對〕'))) return bad;
     if (!(await until(b, '停在合併', (j) => j.you?.kind === 'merge'))) return bad;
     const hub = `${db}-github.json`;
@@ -4077,17 +4107,36 @@ async function walkStageFour(browser, exe, out) {
     const calls = JSON.parse(await readFile(hub, 'utf8')).calls ?? [];
     const merged = calls.filter((c) => c.startsWith('merged')).length;
     if (merged !== 2) bad.push(`整關驗收：兩件該各合併 1 次，假 GitHub 記了 ${merged} 次：${calls}`);
-    // Y12：〔全部看過〕後沒有黃點。
-    const all = '#side button[data-button="B03"], button[data-button="B03"]';
-    if (await page.$(all)) {
-      await press(all, '〔全部看過〕');
-      await page.waitForTimeout(1000);
-      const dots = await page.evaluate(() => document.querySelectorAll('#board .dot.new, #board .yellow').length);
-      ys.Y12 = dots === 0 ? '過：按了〔全部看過〕總表沒有黃點' : `沒過：還有 ${dots} 個黃點`;
-    } else ys.Y12 = '沒驗到：找不到〔全部看過〕';
-    // 第 6、7 關不接的：〔記下〕旁邊寫還沒接上。
-    const cap = await page.textContent('#cap-res').catch(() => '');
-    for (const y of ['Y1', 'Y2', 'Y4', 'Y5', 'Y11', 'Y16', 'Y17', 'Y18']) ys[y] = cap === '還沒接上' ? '過：寫著還沒接上、按不動（〔記下〕那格；左欄各類點開也寫還沒接上）' : `沒過：〔記下〕旁邊寫「${cap}」`;
+    // 第 6、7 關不接的：逐件點開，寫著還沒接上、按了不送出。
+    const capRes = await page.textContent('#cap-res').catch(() => '');
+    const capOff = await page.evaluate(() => document.querySelector('#cap-text')?.disabled === true && document.querySelector('#cap-btn')?.disabled === true);
+    ys.Y1 = capRes === '還沒接上' && capOff ? '過：〔記下〕旁邊寫還沒接上，輸入格與按鈕都停用' : `沒過：〔記下〕旁邊寫「${capRes}」、${capOff ? '' : '沒有'}停用`;
+    // 左欄一項：整包沒有那一欄時按了在左欄最下面寫「<名字>：還沒接上」；有那一欄但列不出時面板寫還沒接上。
+    const sideSays = async (key, name) => {
+      const sel = `#side [data-entry="${key}"]`;
+      if (!(await page.$(sel))) return `沒過：左欄沒有〔${name}〕`;
+      await page.click(sel);
+      const ok = await page.waitForFunction(([n]) => document.querySelector('#side > .res, #side .res')?.textContent === `${n}：還沒接上` || document.querySelector('#panel .hint')?.textContent === '還沒接上', [name], { timeout: 5000 }).then(() => true, () => false);
+      if (await page.$('#panel .kindline, #panel .crumbs')) await page.keyboard.press('Escape').catch(() => {});
+      return ok ? `過：點左欄〔${name}〕寫著還沒接上` : `沒過：點左欄〔${name}〕沒寫還沒接上`;
+    };
+    const weekOff = async (key, name) => {
+      const off = await page.$eval(`#side [data-entry="${key}"]`, (e) => e.disabled).catch(() => null);
+      return off === true ? `過：左欄〔${name}〕停用、按了不送出` : `沒過：左欄〔${name}〕${off === null ? '找不到' : '按得下去'}`;
+    };
+    ys.Y4 = await sideSays('notes', '記下的事');
+    ys.Y5 = await sideSays('checks', '檢討與試行');
+    ys.Y11 = await sideSays('digest', '每日整理');
+    ys.Y17 = ys.Y11;
+    ys.Y16 = await sideSays('quiz', '考題');
+    ys.Y2 = await weekOff('plan', '週規劃');
+    ys.Y7 = `${ys.Y2}（去處那排只在週規劃裡）`;
+    ys.Y13 = await weekOff('review', '週回顧');
+    ys.Y18 = ys.Y2.startsWith('過') && ys.Y13.startsWith('過') ? '過：〔週規劃〕〔週回顧〕都停用' : `沒過：${ys.Y2}；${ys.Y13}`;
+    ys.Y14 = (await page.$('#side [data-sec="goals"]')) ? '沒過：真資料沒有目標，左欄卻畫了本週目標' : '過：真資料沒有目標，左欄不畫本週目標';
+    ys.Y20 = (await page.evaluate(() => document.body.innerText.includes('指揮'))) ? '沒過：畫面上出現指揮線的字' : '過：新首頁沒有指揮線這塊';
+    // 跟 walkFlow 一起驗的：〔開始〕〔方向對〕這支按過。
+    ys.Y19 = ys.Y3?.startsWith('過') ? '過：〔開始〕〔方向對〕真的往下走（這支）；〔晚點提醒〕見 walkMore；〔做好了〕第 6 關' : '沒過：見 Y3';
     bad.push(...consoleErrors.filter((e) => !/Failed to load resource|ERR_CONNECTION_REFUSED/.test(e)).map((e) => `整關驗收：主控台錯誤：${e}`));
     await page.close();
   } catch (e) {
@@ -4095,7 +4144,7 @@ async function walkStageFour(browser, exe, out) {
   } finally {
     if (child && child.exitCode === null) await killRun();
     await rm(dir, { recursive: true, force: true });
-    const lines = Object.entries(Y_CHECKS).map(([y, [who, how]]) => `| ${y} | ${who} | ${how} | ${ys[y] ?? (who === '這支' ? '沒驗到' : '見那一支')} |`);
+    const lines = Object.entries(Y_CHECKS).map(([y, [who, how]]) => `| ${y} | ${who} | ${how} | ${ys[y] ?? (who === '這支' ? '沒驗到' : who === '不適用' ? '不適用' : `這支沒驗，見 ${who}`)} |`);
     await writeFile(join(out, 'stage4-乙類25件.md'), `| 件 | 誰驗 | 怎麼驗 | 這次結果 |\n|---|---|---|---|\n${lines.join('\n')}\n`);
   }
   return bad;
