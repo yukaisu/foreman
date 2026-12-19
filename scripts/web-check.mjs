@@ -4207,11 +4207,9 @@ async function walkStageFour(browser, exe, out) {
           extra.B36 = opened ? '過：總表那列〔⋯〕攤開有〔對話〕，點了面板打開對話頁' : '沒過：點〔對話〕面板沒打開對話頁';
         } else extra.B36 = '沒過：按〔⋯〕沒攤開〔對話〕';
       } else if (!(await job(a))?.buttons?.B36) {
-        // 已知缺口：格式說明（web/format/README.md「只在畫面上動」那段）要後端在 buttons 列 B36，後端沒列，畫面就不畫〔⋯〕。
-        // 改了會多畫一顆鈕，照驗收規矩記下另開線，不在這裡修；後端開始列 B36 之後這行不再走到，照上面驗。
-        extra.B36 = '沒過：後端的 buttons 沒列 B36，總表那列不畫〔⋯〕（已知缺口，另開線修）';
+        extra.B36 = '沒過：後端的 buttons 沒列 B36，總表那列不畫〔⋯〕';
       } else extra.B36 = '沒過：後端列了 B36，總表那列卻沒畫〔⋯〕';
-      if (!extra.B36.startsWith('過') && !extra.B36.includes('已知缺口')) bad.push(`整關驗收：${extra.B36}`);
+      if (!extra.B36.startsWith('過')) bad.push(`整關驗收：${extra.B36}`);
       await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(url).origin });
       await panelOf(a);
       if (await appear(page, '#panel [data-tab="outputs"]', 10_000)) {
