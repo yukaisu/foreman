@@ -1653,6 +1653,57 @@ async function checkFixes(browser, srvUrl, doc) {
       return bad;
     });
   }
+  // 兩題選了在等 10 秒（normal 的 413）：總表那列與面板各兩行「你選了「X」（題目），N 秒後送出」接〔復原〕，
+  // 兩顆各指自己那筆（data-item 不同、送出的 input.held 是那筆）；按鈕清單拿掉 B74 時只剩字、沒有鈕。
+  for (const where of ['總表', '面板']) {
+    for (const undo of [true, false]) {
+      await add(at('normal'), `選了在等的題目有〔復原〕（${where}${undo ? '' : '，清單沒有 B74'}）`, async (page) => {
+        if (!undo) {
+          await page.route('**/api/home*', async (route) => {
+            const res = await route.fetch();
+            const snap = await res.json();
+            delete snap.jobs.find((j) => j.id === 413).buttons.B74;
+            await route.fulfill({ response: res, json: snap });
+          });
+          await page.reload({ waitUntil: 'load' });
+        }
+        const fx = JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', 'normal.json'), 'utf8'));
+        const job = fx.snapshot.jobs.find((j) => j.id === 413);
+        const want = job.held.filter((x) => x.action === 'question_answer').sort((a, b) => a.until - b.until).map((x) => {
+          const q = job.you.detail.questions.find((t) => t.id === x.question);
+          return { id: String(x.id), text: `你選了「${q.options.find((o) => o.key === x.input.key).text}」（${q.text}），` };
+        });
+        if (want.length !== 2) return [`假資料 413 該有兩筆選了在等的題目，有 ${want.length} 筆`];
+        const root = where === '總表' ? '#board [data-job="413"]' : '#panel';
+        if (where === '面板') {
+          await page.click('#board [data-job="413"] button[data-button="B10"]');
+          if (!(await panelLoaded(page, 'job:413'))) return ['413 的面板沒打開'];
+        }
+        if (!(await appear(page, `${root} [data-held-id]`))) return [`${where}沒有「你選了…」那行`];
+        const got = await page.$$eval(`${root} [data-held-id]`, (els) => els.map((e) => ({
+          id: e.dataset.heldId, text: e.textContent, left: e.querySelector('[data-held="answer"]')?.textContent ?? null,
+          item: e.querySelector('button[data-button="B74"]')?.dataset.item ?? null,
+        })));
+        const bad = [];
+        if (got.map((g) => g.id).join() !== want.map((w) => w.id).join()) bad.push(`${where}畫了 [${got.map((g) => g.id)}] 這幾筆，該是 [${want.map((w) => w.id)}]`);
+        for (const [i, w] of want.entries()) {
+          const g = got[i];
+          if (!g) continue;
+          if (!g.text.startsWith(w.text)) bad.push(`${where}第 ${i + 1} 行寫「${g.text}」，開頭該是「${w.text}」`);
+          if (!/^(\d+ 秒後送出|正在送出)$/.test(g.left ?? '')) bad.push(`${where}第 ${i + 1} 行倒數字是「${g.left}」`);
+          const item = undo ? `413-undo-${w.id}` : null;
+          if (g.item !== item) bad.push(`${where}第 ${i + 1} 行的〔復原〕是 ${g.item}，該是 ${item}`);
+        }
+        if (!undo || bad.length) return bad;
+        // 按第二顆：送的是 B74、指第二筆（不是第一筆）。
+        const sent = page.waitForRequest('**/api/press**', { timeout: 3000 }).then((r) => r.postDataJSON(), () => null);
+        await page.click(`${root} button[data-item="413-undo-${want[1].id}"]`);
+        const body = await sent;
+        if (body?.button !== 'B74' || body?.input?.held !== Number(want[1].id)) bad.push(`按第二行〔復原〕送出 ${JSON.stringify({ button: body?.button, input: body?.input })}`);
+        return bad;
+      });
+    }
+  }
   // 第 12 件：初步看法確認鈕第一下的字是〔同意〕。
   await add(at('review'), '初步看法的字', async (page) => {
     await page.click('#board [data-job="460"] button[data-button="B10"]');
@@ -1837,6 +1888,11 @@ const GRANT_SAY = {
 };
 const OTHER_SAY = { gate_unknown: 'AI 停在一個要你點頭的地方，但沒說是什麼事', after_cancelled: '這件原本要等的那件被取消了，還要做嗎？' };
 const NO_ASKS_SAY = 'AI 停下來了，沒寫原因；打開摘要看它做到哪';
+// 停在五種關卡、AI 沒寫那句時列上寫的（格式說明 `asks` 那格；這裡另抄一份，畫面改錯才比得出來）。
+const GATE_SAY = {
+  confirm_direction: '方向寫好了，等你確認', mockup: '示意圖畫好了，等你看', approve_plan: '計畫寫好了，等你核准',
+  first_take: '初步看法寫好了，等你看', merge: '做完了，等你決定要不要合併',
+};
 const JUST_STARTED_SAY = '剛開始，AI 還沒回報在做什麼';
 const BLUE = 'rgb(116, 173, 232)';
 const boardCount = (page) => page.evaluate(() => document.querySelector('#board .bh > .n')?.textContent ?? null);
@@ -2020,6 +2076,30 @@ async function checkTryout(browser, srvUrl) {
     return bad;
   });
 
+  // 真的資料（from-store）：停在關卡、AI 沒寫那句的（第 41 件，方向確認）寫那關的固定句，不寫「沒寫原因」；
+  // 總表上每件讀得出來的都有〔⋯〕、點了攤開〔對話〕，讀不出來的沒有（控制程式照格式說明列 B36）。
+  await add(at('from-store'), '真資料的關卡句與〔⋯〕', async (page) => {
+    const fx = JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', 'from-store.json'), 'utf8')).snapshot;
+    const gate = fx.jobs.find((j) => j.id === 41);
+    if (gate?.you?.kind !== 'confirm_direction' || gate.you.asks !== null) return [`from-store 第 41 件不是沒寫那句的方向確認：${JSON.stringify(gate?.you ?? null)}，重產情境了嗎`];
+    const bad = [];
+    const head = await page.textContent('#board [data-job="41"] .l1 .hd').catch(() => null);
+    if (head !== GATE_SAY.confirm_direction) bad.push(`#41 標題寫「${head}」，該是「${GATE_SAY.confirm_direction}」`);
+    const rows = await page.$$eval('#board [data-job]', (els) => els.map((e) => ({ id: Number(e.dataset.job), more: !!e.querySelector(':scope > div > .l1 [data-button="B36"]') })));
+    const readable = new Set(fx.jobs.filter((j) => j.you?.kind !== 'unreadable').map((j) => j.id));
+    const missing = rows.filter((r) => readable.has(r.id) && !r.more).map((r) => r.id);
+    const extra = rows.filter((r) => !readable.has(r.id) && r.more).map((r) => r.id);
+    if (!rows.some((r) => r.more)) bad.push('總表一件〔⋯〕都沒有');
+    if (missing.length) bad.push(`總表 #${missing.join('、#')} 讀得出來卻沒有〔⋯〕`);
+    if (extra.length) bad.push(`總表 #${extra.join('、#')} 讀不出來卻有〔⋯〕`);
+    await page.click('#board [data-job="41"] .l1 [data-button="B36"]').catch(() => bad.push('#41 的〔⋯〕按不到'));
+    if (!(await appear(page, '#board [data-job="41"] button:has-text("對話")', 2000))) bad.push('#41 按〔⋯〕沒攤開〔對話〕');
+    // 面板「在問什麼」跟列上標題同一句。
+    if (!(await openJob(page, 41))) return [...bad, '#41 的面板沒打開'];
+    if (!(await page.textContent('#panel')).includes(`在問什麼${GATE_SAY.confirm_direction}`)) bad.push(`#41 面板「在問什麼」沒寫「${GATE_SAY.confirm_direction}」`);
+    return bad;
+  });
+
   // 真的資料（from-store，控制程式從資料檔組出來的）：標題、計畫全文裡的 <script> 照原字出現在總表與面板，總表與面板裡沒有 script。
   await add(at('from-store'), '真資料照原字', async (page) => {
     const raw = '<script>alert(1)</script>';
@@ -2190,6 +2270,7 @@ async function checkTryout(browser, srvUrl) {
       if (['needs_you', 'snoozed', 'failed'].includes(j.state) && y && typeof y.kind === 'string') {
         if (y.kind === 'other' && Object.hasOwn(OTHER_SAY, y.other)) want.push([j.id, '.hd', OTHER_SAY[y.other]]);
         else if (y.asks === null && stoppedBecause(j)) want.push([j.id, '.hd', stoppedBecause(j)]);
+        else if (y.asks === null && Object.hasOwn(GATE_SAY, y.kind)) want.push([j.id, '.hd', GATE_SAY[y.kind]]);
         else if (y.asks === null && !['missing_fact', 'child_cancelled', 'unreadable', 'other'].includes(y.kind) && !(y.kind === 'by_hand' && y.detail?.local_update) && !unreadable(j)) want.push([j.id, '.hd', NO_ASKS_SAY]);
       } else if (j.state === 'working' && !j.ai?.doing && !(Array.isArray(j.children) && j.children.length)) want.push([j.id, '.l2 .tx', JUST_STARTED_SAY]);
     }
@@ -2805,6 +2886,21 @@ async function checkPickerWays(page, fx, w, panels) {
   if (ids.join() !== String(id)) bad.push(`搜尋「${q}」後挑選欄列了 [${ids}]，該只有 #${id}`);
   await box.fill('');
   cmp('清掉搜尋後', await tabs(), all());
+  // 卡上的〔⋯〕：點了在卡片下攤開〔對話〕（跟左欄清單一樣），不寫「還沒接上」；再點收起。
+  const more = `#panel [data-job="${id}"] button[data-button="B36"]`;
+  seen.pick++;
+  if (!(await page.$(more))) bad.push(`挑選欄 #${id} 沒有〔⋯〕`);
+  else {
+    await page.click(more);
+    const open = await page.evaluate((i) => {
+      const card = document.querySelector(`#panel [data-job="${i}"]`);
+      return { chat: !!card?.querySelector(`[data-item="${i}-chat"]`), expanded: card?.querySelector('[data-button="B36"]')?.getAttribute('aria-expanded'), text: card?.textContent ?? '' };
+    }, id);
+    if (!open.chat || open.expanded !== 'true') bad.push(`挑選欄 #${id} 按〔⋯〕沒攤開〔對話〕（aria-expanded=${open.expanded}）`);
+    if (open.text.includes('還沒接上')) bad.push(`挑選欄 #${id} 按〔⋯〕寫「還沒接上」`);
+    await page.click(more);
+    if (await page.$(`#panel [data-item="${id}-chat"]`)) bad.push(`挑選欄 #${id} 再按〔⋯〕沒收起`);
+  }
   // 〔關閉〕→ 左欄〔週規劃〕打回來。
   await page.click('#panel .close');
   const closed = await page.evaluate(() => document.getElementById('panel').hidden);
@@ -3681,9 +3777,9 @@ async function walkMore(browser, f, look) {
 }
 
 // AI 問你兩題走一遍（答題小表 crates/foreman/tests/fixtures/web-ask/，一格假 AI 第一次問兩題、答完接回時交過）：
-// 總表那列按第一題的選項 → 同一位置不重新整理換成第二題 → 打開面板按〔再討論〕（跳到對話頁、資料檔記下）→ 總表那列選第二題
+// 總表那列按第一題的選項 → 同一位置不重新整理換成第二題（〔復原〕再選一次）→ 打開面板按〔再討論〕（跳到對話頁、資料檔記下）→ 總表那列選第二題
 // → 兩筆各等 10 秒由控制程式送出，兩題都答完 AI 接回同一段對話做完。每步不重新整理；時間是真的等，不用假時鐘。
-// 沒走〔復原〕：題目的〔復原〕（B74）後端接好了，畫面還沒畫（要改畫面檔，先做示意圖再補）。
+// 中間另走兩段：那列的〔⋯〕攤得開〔對話〕；選第一題後那列有「你選了「CSV」…」倒數加〔復原〕，按了那題回來，再選一次照原流程走。
 async function walkAsk(browser, f, look) {
   const bad = [];
   const run = promisify(execFile);
@@ -3706,12 +3802,43 @@ async function walkAsk(browser, f, look) {
     const head = await page.textContent(`${row} .l1 .hd`).catch(() => '');
     if (!head?.includes('待辦清單要匯出成哪種格式？')) bad.push(`答題：那列標題該是第一題，寫的是「${head}」`);
     await look('ask-1-first', page);
+    // 〔⋯〕：控制程式列了 B36，那列畫得出來、點了攤開〔對話〕；再點收起。
+    const more = `${row} .l1 button[data-button="B36"]`;
+    if (!(await page.$(more))) bad.push('答題：那列沒有〔⋯〕（控制程式沒列 B36？）');
+    else {
+      await page.click(more);
+      if (!(await appear(page, `${row} button:has-text("對話")`, 2000))) bad.push('答題：按〔⋯〕沒攤開〔對話〕');
+      await page.click(more);
+    }
     await page.click(option('csv'));
     if (!(await appear(page, option('open'), 5000))) return [...bad, '答題：選了第一題，5 秒內同一位置沒換成第二題'];
     // 防連點從回覆回來才起算；換成第二題是回覆之後才畫的，從這一刻量一定不早於它。
-    const firstAt = Date.now();
+    let firstAt = Date.now();
     const held = (await job())?.held ?? [];
     if (held.length !== 1 || held[0].question === null) bad.push(`答題：選了第一題該有一筆在等 10 秒：${JSON.stringify(held)}`);
+    // 倒數加〔復原〕：那行寫你選了什麼；隔 1.2 秒讀兩次倒數，第二次的秒數較小（main.js 每秒換字）。
+    const wait = `${row} [data-held-id]`;
+    const line = await page.textContent(wait).catch(() => null);
+    if (!line?.startsWith('你選了「CSV」（待辦清單要匯出成哪種格式？），')) bad.push(`答題：選了第一題後那列寫「${line}」，該有「你選了「CSV」（待辦清單要匯出成哪種格式？），…」`);
+    const left = () => page.textContent(`${wait} [data-held="answer"]`).then((t) => Number(/^(\d+) 秒後送出$/.exec(t ?? '')?.[1] ?? NaN), () => NaN);
+    const l1 = await left();
+    await page.waitForTimeout(1200);
+    const l2 = await left();
+    if (!(l1 > l2)) bad.push(`答題：倒數沒往下數（隔 1.2 秒讀到 ${l1}、${l2}）`);
+    await look('ask-2-undo', page);
+    await page.click(`${wait} button[data-button="B74"]`).catch(() => bad.push('答題：那行沒有〔復原〕'));
+    if (!(await appear(page, option('csv'), 5000))) {
+      // 分清楚是 10 秒到已經送出，還是按了沒反應。
+      const now = await job();
+      return [...bad, `答題：按〔復原〕5 秒內第一題的選項沒回來（held=${JSON.stringify(now?.held)}，questions=${JSON.stringify(now?.you?.detail?.questions?.map((q) => q.id))}）`];
+    }
+    const back = (await job())?.held ?? [];
+    if (back.length) bad.push(`答題：按〔復原〕後還有在等的：${JSON.stringify(back)}`);
+    // 再選一次第一題：上一次選完的 0.6 秒內同一件的選項不收，早就過了；換成第二題後重新起算。
+    await page.waitForTimeout(Math.max(0, NEXT_QUESTION_MS + 100 - (Date.now() - firstAt)));
+    await page.click(option('csv'));
+    if (!(await appear(page, option('open'), 5000))) return [...bad, '答題：復原後再選第一題，5 秒內沒換成第二題'];
+    firstAt = Date.now();
     await look('ask-2-second', page);
     await page.click(`#board [data-job="${id}"] button[data-button="B10"]`);
     const rediscuss = '#panel button[data-button="B13"]';

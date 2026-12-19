@@ -6,7 +6,7 @@ import { h, fill, icon, okLink } from './dom.js';
 import { kindOf, slotOf } from './board.js';
 import { isNew, LOCAL_ONLY, pressable } from './rules.js';
 import {
-  AGO, askedQuestion, blockedLabel, retryLast, retrySentence, childLine, clock, GLOBAL_WHY, headline, heldText, idleFrom, KIND_LABEL, mergeHeld, pickResult, prText, REVIEW_PICK, snoozeChoices, snoozeText, TRACKS, UNDECIDED_WHERE, waitsText, whyText,
+  AGO, answerHeld, answerLeft, answerLine, askedQuestion, blockedLabel, retryLast, retrySentence, childLine, clock, GLOBAL_WHY, headline, heldText, idleFrom, KIND_LABEL, mergeHeld, pickResult, prText, REVIEW_PICK, snoozeChoices, snoozeText, TRACKS, UNDECIDED_WHERE, waitsText, whyText,
 } from './text.js';
 import { canPick, unpicked } from './week.js';
 import { confirmLabel, disarm, draft, isArmed, isPending, needsConfirm, press, reasonKey, resultFor, setDraft } from './act.js';
@@ -446,6 +446,7 @@ export function jobRow(job, slot, ctx) {
     const def = objects(q.options).find((o) => o.key === q.due.default)?.text;
     extra.push(h('div', { class: 'due' }, q.due.undoable === true && def ? `${clock(q.due.at, ctx.tz)} 前不回，就照「${def}」做。` : `${clock(q.due.at, ctx.tz)} 前沒回會再提醒，一直等你。`));
   }
+  if (kind === 'choose') extra.push(...answerWaits(job, ctx, rs));
   if (kind === 'missing_fact' && job.you?.detail?.why) extra.push(h('div', { class: 'due' }, job.you.detail.why));
   if (slot === 'working' && retryOf(job)) {
     const r = job.ai.retry;
@@ -623,6 +624,20 @@ export function newJobRow(job, ctx) {
       h('div', { class: 'l2' }, h('span', { class: 'tx' }, tagOf(job))),
       h('div', { class: 'acts' }, acts, whyLine(rs), rs.res),
       rs.below));
+}
+
+// 選了題目選項、還在等 10 秒的那幾筆：每筆一行「你選了「X」（題目），8 秒後送出〔復原〕」（總表那列與面板共用）。
+// 倒數字每秒由 main.js 照 data-until 換；按鈕清單沒有 B74（例如網頁按鈕關著）時只剩字。
+// key 用那筆的編號：兩題同時在等時兩顆〔復原〕各自記送出狀態，焦點也找得回同一顆。
+export function answerWaits(job, ctx, rs) {
+  return answerHeld(job).map((x) => {
+    const { pick, question } = answerLine(job, x);
+    return h('div', { class: 'due', 'data-held-id': String(x.id) },
+      `你選了「${pick}」（${question}），`,
+      h('span', { class: 'undo' },
+        h('span', { class: 'held', 'data-until': String(x.until), 'data-held': 'answer' }, answerLeft(x.until, ctx.now)),
+        button(ctx, rs, job, 'B74', '復原', { cls: 'line', key: String(x.id), input: { held: x.id }, attrs: { 'data-item': `${job.id}-undo-${x.id}` }, okText: () => '完成：復原了，可以重選' })));
+  });
 }
 
 // 〔併進〕還在等 10 秒的那件：倒數的字（每秒由 main.js 照 data-until 換）與〔復原〕。

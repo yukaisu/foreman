@@ -251,6 +251,7 @@ a.pr{text-decoration-thickness:1px;text-underline-offset:3px}a.pr:hover{text-dec
 .pr.y{color:var(--wait)}.pr.g{color:var(--done)}.pr.m{color:var(--blue)}.pr.x{color:var(--fg3);font-weight:400}
 .acts{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:7px}
 .due{margin-top:5px}
+.undo{white-space:nowrap}   /* 「8 秒後送出〔復原〕」不拆成兩行 */
 .was,.got{display:grid;grid-template-columns:72px minmax(0,1fr);column-gap:10px;margin-top:3px}
 .was .k,.got .k{color:var(--fg2)}
 .got .k::before{content:"→ ";color:var(--done)}

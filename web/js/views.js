@@ -4,12 +4,12 @@
 import { h, fill, icon, okSrc } from './dom.js';
 import { kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { askedQuestion, chatHint, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, testsNote, testsVerdict, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
+import { askedQuestion, chatHint, GATE_SAY, shownQuestion, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, testsNote, testsVerdict, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
 import { draft, markSeen, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, panel as getPanel } from './source.js';
 import {
-  button, byHandList, checkbox, directionLabel, factInputs, handItems, newJobActs, quizToggle, rowState, snoozeArea, stateIcon, whyLine, workButtons,
+  answerWaits, button, byHandList, checkbox, directionLabel, factInputs, handItems, newJobActs, quizToggle, rowState, snoozeArea, stateIcon, whyLine, workButtons,
   prTag, retryOf,
 } from './rows.js';
 import { quizArea, quizOf } from './quiz.js';
@@ -201,14 +201,15 @@ function summaryBody(job, data, ctx) {
   const planned = str(job.intended) ?? str(S.want);
   switch (kind) {
     case 'approve_plan':
-      rows.push(kv('在問什麼', asks), kv('原本想做', planned), kv('怎麼做', S.how), kv('不做', S.not_doing), kv('審查', S.review_note), kv('做完看到', S.outcome), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, false)));
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('原本想做', planned), kv('怎麼做', S.how), kv('不做', S.not_doing), kv('審查', S.review_note), kv('做完看到', S.outcome), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, false)));
       break;
     case 'merge':
       rows.push(kv('原本想做', planned), kv('做出了', job.delivered), kv('改了什麼', S.changes), kv('檢查', withNote(S.checks, data?.tests)), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, true)), kv('PR', prLine(job)));
       break;
     case 'choose': {
       const q = askedQuestion(job);
-      rows.push(kv('在問什麼', str(q?.text) ?? asks), kv('背景', q?.context));
+      // 全部都在等 10 秒時，「在問什麼」寫最後選的那題（跟列上標題同一句），不退回 asks。
+      rows.push(kv('在問什麼', str(shownQuestion(job)?.text) ?? asks), kv('背景', q?.context));
       for (const o of objects(q?.options)) rows.push(kv(o.recommended ? `${o.text}（建議）` : o.text, o.outcome ?? '選了會怎樣，AI 沒寫'));
       if (q?.due && Number.isFinite(q.due.at)) {
         const def = objects(q.options).find((o) => o.key === q.due.default)?.text;
@@ -217,10 +218,10 @@ function summaryBody(job, data, ctx) {
       break;
     }
     case 'mockup':
-      rows.push(kv('在問什麼', asks), kv('你要的', S.want), kv('做完看到', S.outcome), kv('示意圖', data?.mockup ? '在「示意圖」分頁，點圖放大。' : null));
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('你要的', S.want), kv('做完看到', S.outcome), kv('示意圖', data?.mockup ? '在「示意圖」分頁，點圖放大。' : null));
       break;
     case 'first_take':
-      rows.push(kv('在問什麼', asks), kv('初步看法', str(S.take) ? doc(S.take) : null, none));
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('初步看法', str(S.take) ? doc(S.take) : null, none));
       break;
     case 'failed':
       rows.push(kv('發生什麼', asks ?? (d.how === 'not_passed' ? '這一格的檢查不過，退回次數用完了。' : '這一格沒做完（逾時或出錯）。')), kv('原文', str(d.raw) ? doc(d.raw) : null), kv('PR 草稿', Number.isFinite(d.pr_draft) ? `#${d.pr_draft}` : null));
@@ -230,7 +231,7 @@ function summaryBody(job, data, ctx) {
       break;
     case 'confirm_direction': {
       const w = none;
-      rows.push(kv('在問什麼', asks), kv('你要的', S.want, w), kv('做完看到', S.outcome, w), kv('不做', S.not_doing, w), kv('打算怎麼做', S.how, w), kv('風險', riskLine(data?.risk)));
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('你要的', S.want, w), kv('做完看到', S.outcome, w), kv('不做', S.not_doing, w), kv('打算怎麼做', S.how, w), kv('風險', riskLine(data?.risk)));
       break;
     }
     case 'missing_fact':
@@ -536,6 +537,8 @@ function actionFoot(job, ctx, entry = null) {
       line.push(b('B26', '退回去修', { reason: true }));
       break;
     case 'choose':
+      // 選了、還在等 10 秒的那幾題：每題一行倒數加〔復原〕，放在選項上面（同總表那列）。
+      more.push(...answerWaits(job, ctx, rs));
       for (const o of objects(askedQuestion(job)?.options)) line.push(b('B12', o.recommended ? [o.text, h('em', {}, '建議')] : o.text, { cls: o.recommended ? 'rec' : 'line', key: o.key, input: { key: o.key }, okText: () => `完成：你選了「${o.text}」`, attrs: { 'data-option': o.key } }));
       line.push(b('B13', '再討論', { input: { on: true }, onOk: () => showTab('chat') }));
       break;
