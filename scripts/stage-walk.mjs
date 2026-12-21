@@ -43,6 +43,8 @@ const AI_MAX = 30 * MIN;
 // 整輪上限：上一輪實際 7 分鐘（AI 快的時候）；計畫估 40～60 分鐘，留三倍給慢的時候與撞額度。
 const ROUND_MAX = 180 * MIN;
 const WIDTHS = [1000, 500];
+// 這支會按的關卡種類；工作停在別種等人的地方就是出事了。
+const GATES = new Set(['confirm_direction', 'mockup', 'approve_plan', 'merge']);
 const HEIGHT = 900;
 
 const run = promisify(execFile);
@@ -186,6 +188,8 @@ try {
     for (let last = Date.now(); ; ) {
       const j = await job();
       if (j && ok(j)) return j;
+      // 停下等人、但不是這支會按的四種關卡（失敗、缺資料、卡住這類）：不會自己好，不空等。
+      if (j?.you && !GATES.has(j.you.kind)) throw new Error(`等${what}時工作停下等人：${j.you.kind}；${stoppedAt()}`);
       const now = Date.now();
       const blocked = !!j?.ai?.blocked;
       if (!blocked) budget -= now - last;
@@ -353,17 +357,26 @@ try {
     }
   }
 
+  // 最後一次執行停在哪一格、原因（給驗收結果寫）。
+  function stoppedAt() {
+    const r = sql('SELECT step, result, reason FROM runs WHERE job_id = ? ORDER BY run DESC LIMIT 1', id)[0];
+    return r ? `停在 ${steps[r.step] ?? r.step} 那格：${r.result ?? '還沒結束'}${r.reason ? `，${String(r.reason).slice(0, 300)}` : ''}` : '沒有執行紀錄';
+  }
+
   // 合併後：PR 是 MERGED、工作走完；--criteria screens 另看交接那格是不是過。
   async function finishCheck(pr, handoff) {
     // 合併之後還有寫交接（AI）與收尾兩格：看資料檔的狀態變成 done。
+    // 停下等人或停住（waiting_you、halted）就不再等：不會自己走下去，寫出停在哪一格、為什麼。
     const status = () => sql('SELECT status FROM jobs WHERE id = ?', id)[0]?.status;
-    for (const t = Date.now(); Date.now() - t < 2 * AI_MAX && status() !== 'done'; ) await page.waitForTimeout(5000);
+    const stuck = (x) => x === 'waiting_you' || x === 'halted';
+    for (const t = Date.now(); Date.now() - t < 2 * AI_MAX && status() !== 'done' && !stuck(status()); ) await page.waitForTimeout(5000);
     const done = status() === 'done';
-    const state = sql('SELECT status FROM jobs WHERE id = ?', id)[0]?.status;
+    const state = status();
+    const where = stuck(state) ? stoppedAt() : '';
     const merged = (await run('gh', ['pr', 'view', String(pr), '-R', GH_REPO, '--json', 'state', '-q', '.state'])).stdout.trim();
     await shots('8-done');
     say('2 從開單走到合併', merged === 'MERGED' && state === 'done' ? '過' : '沒過',
-      `工作 ${id}：〔方向對〕${SCREENS ? '〔示意圖可以〕' : '〔退回重寫〕（新計畫照改）'}〔核准〕〔合併〕都在瀏覽器按；PR #${pr} 是 ${merged}，工作 ${state}${done ? '' : '（等走完逾時）'}`);
+      `工作 ${id}：〔方向對〕${SCREENS ? '〔示意圖可以〕' : '〔退回重寫〕（新計畫照改）'}〔核准〕〔合併〕都在瀏覽器按；PR #${pr} 是 ${merged}，工作 ${state}${done ? '' : stuck(state) ? `（${where}）` : '（等走完逾時）'}`);
     if (handoff) {
       const r = sql('SELECT r.step, r.result, r.reason FROM runs r WHERE r.job_id = ? ORDER BY r.run', id).filter((x) => steps[x.step] === 'handoff').at(-1);
       say('5b 寫交接的 AI 判做到了', r?.result === 'passed' ? '過' : '沒過', `交接那格最後一次：${r?.result ?? '沒跑到'}${r?.reason ? `（${r.reason}）` : ''}`);
