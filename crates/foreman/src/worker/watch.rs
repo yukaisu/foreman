@@ -65,10 +65,10 @@ use super::collect::base_dir;
 use super::editor::{self, Editor};
 use super::gate::{self, Blocked, Gate, NO_ACCOUNT, NO_AGE_GATE_ROW, Why};
 use super::message::{
-    AiKind, Beat, CollectKind, FORMAT, Finish, Launch, ORDER_FILE, Order, OrderBrief,
-    OrderCriteria, OrderMockup, OrderRead, Outcome, Quota, RESULT_FILE, ReadError, SaidText,
-    read_ai_said, read_beat, read_finish, read_heard, read_json, read_order, run_dir, write_json,
-    write_order, write_say,
+    AiKind, Beat, CollectKind, FORMAT, Finish, Launch, ORDER_FILE, Order, OrderBrief, OrderChanges,
+    OrderChangesPr, OrderCriteria, OrderGiven, OrderMockup, OrderRead, Outcome, Quota, RESULT_FILE,
+    ReadError, SaidText, read_ai_said, read_beat, read_finish, read_heard, read_json, read_order,
+    run_dir, write_json, write_order, write_say,
 };
 use super::name::Names;
 use super::outputs;
@@ -1069,6 +1069,7 @@ impl<V: Services> Watcher<V> {
             checks_criteria,
             gives,
             reads,
+            keeps_changes,
             ..
         } = &s.body
         else {
@@ -1105,6 +1106,11 @@ impl<V: Services> Watcher<V> {
         } else {
             false
         };
+        // 看結果的格子（分支開好了、這一格不留改動：審程式、交接）多給這次的改動與前面幾格給使用者看的檔。
+        // 標了 `keeps_changes` 的（實作）看自己的資料夾就是最新的；分支還沒開的（計畫、示意圖）還沒有改動。
+        let looks = use_git
+            && !*keeps_changes
+            && workspace::read_ref(&control, workspace::REF_BASE)?.is_some();
         let brief = OrderBrief {
             title: r.row.title.clone(),
             purpose: r.row.purpose.clone(),
@@ -1113,6 +1119,12 @@ impl<V: Services> Watcher<V> {
             style,
             risk,
             mockup: self.latest_mockup(job)?,
+            changes: if looks {
+                Some(self.changes_for(job, &r.row.project)?)
+            } else {
+                None
+            },
+            given: if looks { self.given_for(job)? } else { None },
             checks: if gives.iter().any(|g| g == "review") {
                 (self.reader.latest_checks(job))
                     .map_err(|e| NoOrder::Later(e.to_string()))?
@@ -1217,6 +1229,39 @@ impl<V: Services> Watcher<V> {
             }),
             _ => None,
         })
+    }
+
+    /// 「這次的改動」那段要的：專案的主分支名與這件工作的 PR（合併了沒照資料檔記的 `prs.state`）。
+    /// 分支開好了專案一定登記過；讀不到（被刪了）停下等你，跟碰程式碼的格子同一句。
+    fn changes_for(&self, job: JobId, project: &str) -> Result<OrderChanges, NoOrder> {
+        let later = |e: StoreError| NoOrder::Later(e.to_string());
+        let main = match self.reader.project(project).map_err(later)? {
+            Some(p) => p.branch,
+            None => {
+                return Err(NoOrder::Stop(format!(
+                    "專案 {project} 還沒登記 repo 在哪：先跑 foreman project set {project} --path <repo 的資料夾>，再跑 foreman job retry {job} --seen <foreman job show {job} 印的版本號>"
+                )));
+            }
+        };
+        let pr = self
+            .reader
+            .pr_row(job)
+            .map_err(later)?
+            .map(|p| OrderChangesPr {
+                merged: p.state == "merged",
+                number: p.number,
+                url: p.url,
+            });
+        Ok(OrderChanges { main, pr })
+    }
+
+    /// 「前面幾格給使用者看的檔」那段要的：記過的產出資料夾；沒記過回 `None`。在不在、有沒有檔由工人看（`run.rs` 的 `before_ai`）。
+    fn given_for(&self, job: JobId) -> Result<Option<OrderGiven>, String> {
+        let dir = self.reader.output_dir(job).map_err(|e| e.to_string())?;
+        Ok(dir.map(|d| OrderGiven {
+            dir: PathBuf::from(d),
+            files: Vec::new(),
+        }))
     }
 
     /// 這一格開始前要不要把 AI 那份還原成上次取回的內容（`Order::restore`）。三個都成立才還原：分支開好了（`base` 在）；

@@ -1,5 +1,7 @@
 //! 產出資料夾：AI 放進 `foreman-to-user/` 的檔與每一版示意圖，放進每件工作自己的產出資料夾，網頁拿得到；
 //! 示意圖每畫一版存一版，之後的 AI 在自己那份的 `foreman-from-user/mockups/` 看得到最新一版；放不進去時那一格停下等你。
+//! 看結果的格子（審程式）在 `foreman-from-user/outputs/` 拿得到前面幾格交給使用者看的檔、題目列出檔名；
+//! `foreman-from-user` 被換成捷徑時不跟著寫到外面，產出資料夾不見了舊的副本被清掉、題目不提。
 //!
 //! 邊界：正式的巡查（`Engine` 裡的 `Watcher<Systemd>`）、真的使用者層 systemd、真的工人、真的背景程式、真的假 AI。
 //! 每一格 AI 做什麼由測試決定（起工人前把劇本接在題目後面，同 tests/workspace_flow.rs）；AI 收到的題目由一支小 shell
@@ -83,6 +85,43 @@ id = "collect"
 kind = "program"
 action = "collect-changes"
 sets = ["changed_lines"]
+"#;
+
+/// 同上，實作取回後多一格審程式（不留改動的 AI 格子，看結果用）。
+const TABLE_REVIEW: &str = r#"title = "畫圖表"
+name = "outputs"
+format = 4
+
+[facts.changed_lines]
+type = "int"
+set_by = "collect"
+
+[[step]]
+id = "open-workspace"
+kind = "program"
+action = "open-workspace"
+
+[[step]]
+id = "open-branch"
+kind = "program"
+action = "open-branch"
+
+[[step]]
+id = "write"
+kind = "ai"
+prompt = "p/a.md"
+keeps_changes = true
+
+[[step]]
+id = "collect"
+kind = "program"
+action = "collect-changes"
+sets = ["changed_lines"]
+
+[[step]]
+id = "review"
+kind = "ai"
+prompt = "p/a.md"
 "#;
 
 type Scripts = Rc<RefCell<BTreeMap<(String, u32), String>>>;
@@ -225,6 +264,10 @@ impl Rig {
     }
 
     fn open(&self, title: &str) -> JobId {
+        self.open_with(title, TABLE)
+    }
+
+    fn open_with(&self, title: &str, table: &str) -> JobId {
         let read = |path: &str| match path {
             "p/a.md" => Ok("照下面做。\n".to_string()),
             _ => Err(FileError::Missing),
@@ -233,7 +276,7 @@ impl Rig {
             stream: None,
             project: "demo".to_string(),
             title: title.to_string(),
-            snapshot: freeze(TABLE, &read).unwrap().0,
+            snapshot: freeze(table, &read).unwrap().0,
             given: BTreeMap::new(),
             after: Vec::new(),
             not_before: None,
@@ -727,6 +770,52 @@ fn moving_the_outputs_keeps_old_jobs_where_they_were() {
     assert_eq!(rig.output_dir(new), moved.join(format!("{new}-新工作")));
 }
 
+/// 實作交給使用者看的截圖，審程式那格在 `foreman-from-user/outputs/` 拿得到（照字排），題目列出檔名；
+/// 實作那格不帶（看自己的資料夾就是最新的）。點開頭的、資料夾不複製由下面直接跑工人那幾支看。
+#[test]
+fn the_review_step_gets_copies_of_what_earlier_steps_gave_the_user() {
+    let mut rig = Rig::new("outputs-review");
+    let seen = rig.site.dir.join("seen-review.txt");
+    rig.script(
+        "write",
+        1,
+        &[
+            "fake: sh mkdir -p foreman-to-user && echo 桌機 > foreman-to-user/desktop.png && echo 手機 > foreman-to-user/phone.png",
+            "fake: sh echo 程式 > code.txt",
+            &files(&[("code.txt", "added")]),
+        ],
+    );
+    rig.script(
+        "review",
+        1,
+        &[&format!(
+            "fake: sh ls -A foreman-from-user/outputs > '{0}' && cat foreman-from-user/outputs/phone.png >> '{0}'",
+            seen.display()
+        )],
+    );
+    let job = rig.open_with("審查看截圖", TABLE_REVIEW);
+    rig.until_done(job);
+    let out = rig.output_dir(job);
+    assert_eq!(listing(&out), ["desktop.png", "phone.png"]);
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        "desktop.png\nphone.png\n手機\n"
+    );
+    let review = rig.asked("review", 1);
+    assert!(
+        review.contains("## 前面幾格給使用者看的檔") && review.contains("desktop.png、phone.png"),
+        "{review}"
+    );
+    assert!(review.contains("## 這次的改動"), "{review}");
+    assert!(!rig.asked("write", 1).contains("前面幾格給使用者看的檔"));
+    let branch = rig.site.branch_files(job);
+    assert!(
+        !branch.keys().any(|p| p.starts_with("foreman-")),
+        "{:?}",
+        branch.keys()
+    );
+}
+
 // ---- 直接跑工人：`foreman-to-user/` 的規矩 ----
 
 /// 跑一次工人：AI 先在 `foreman-to-user/` 放一個好檔和幾個不收的，第一輪交「過」；補正那一輪 `fix` 是 shell，
@@ -750,7 +839,7 @@ fn worker_with(
     mockup: Option<&Path>,
 ) -> ((Finish, String, PathBuf), PathBuf) {
     let top = worker_common::temp_dir(&format!("to-user-{name}"));
-    worker_with_in(top, put, fix, session, mockup)
+    worker_with_in(top, put, fix, session, mockup, None)
 }
 
 /// 同 `worker_with`，在已經準備好的 `top` 裡跑（AI 的資料夾是 `top/work`）。
@@ -760,6 +849,7 @@ fn worker_with_in(
     fix: &str,
     session: bool,
     mockup: Option<&Path>,
+    given: Option<&Path>,
 ) -> ((Finish, String, PathBuf), PathBuf) {
     let (dir, work) = (top.join("j7-r2"), top.join("work"));
     std::fs::create_dir_all(&dir).unwrap();
@@ -784,6 +874,10 @@ esac; cat > /dev/null"#,
     o.staging = Some(staging.clone());
     if let Some(m) = mockup {
         let brief = serde_json::json!({"title": "交報告", "mockup": {"n": 1, "dir": m}});
+        o.brief = Some(serde_json::from_value(brief).unwrap());
+    }
+    if let Some(g) = given {
+        let brief = serde_json::json!({"title": "交報告", "given": {"dir": g}});
         o.brief = Some(serde_json::from_value(brief).unwrap());
     }
     write_order(&dir, &o).unwrap();
@@ -885,5 +979,69 @@ fn worker_with_prepared(outside: &Path, images: &Path) -> ((Finish, String, Path
     let work = top.join("work");
     std::fs::create_dir_all(&work).unwrap();
     std::os::unix::fs::symlink(outside, work.join("foreman-from-user")).unwrap();
-    worker_with_in(top, "true", "true", true, Some(images))
+    worker_with_in(top, "true", "true", true, Some(images), None)
+}
+
+/// `foreman-from-user` 被換成捷徑時放前面幾格的檔：拿掉捷徑本身，不刪、不寫捷徑指到的地方。
+#[test]
+fn given_files_do_not_follow_a_from_user_link() {
+    let top = worker_common::temp_dir("given-link");
+    let outside = top.join("outside");
+    std::fs::create_dir_all(outside.join("outputs")).unwrap();
+    std::fs::write(outside.join("outputs/keep.txt"), "別人的").unwrap();
+    std::fs::write(outside.join("changes.txt"), "別人的").unwrap();
+    let given = top.join("given");
+    std::fs::create_dir_all(given.join("sub")).unwrap();
+    std::fs::write(given.join("shot.png"), "圖").unwrap();
+    std::fs::write(given.join(".hidden"), "點").unwrap();
+    let work = top.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::os::unix::fs::symlink(&outside, work.join("foreman-from-user")).unwrap();
+    let ((f, _, _), work) = worker_with_in(top, "true", "true", true, None, Some(&given));
+    assert_eq!(f.outcome, Outcome::Passed { children: None });
+    assert_eq!(
+        listing(&outside.join("outputs")),
+        ["keep.txt"],
+        "不能寫到捷徑指到的地方"
+    );
+    assert_eq!(
+        std::fs::read_to_string(outside.join("changes.txt")).unwrap(),
+        "別人的"
+    );
+    let from = work.join("foreman-from-user");
+    assert!(
+        std::fs::symlink_metadata(&from).unwrap().is_dir(),
+        "換成真的資料夾"
+    );
+    assert_eq!(
+        listing(&from.join("outputs")),
+        ["shot.png"],
+        "只複製最上層的一般檔"
+    );
+}
+
+/// 產出資料夾不見了：上一次留下的 `outputs/` 與 `changes.txt` 被清掉、題目不提，步驟紀錄記一行，這一格照樣做。
+#[test]
+fn a_missing_output_folder_clears_the_old_copies_and_is_not_mentioned() {
+    let top = worker_common::temp_dir("given-gone");
+    let work = top.join("work");
+    std::fs::create_dir_all(work.join("foreman-from-user/outputs")).unwrap();
+    std::fs::write(work.join("foreman-from-user/outputs/old.png"), "舊的").unwrap();
+    std::fs::write(work.join("foreman-from-user/changes.txt"), "舊的").unwrap();
+    let gone = top.join("gone");
+    let record = top.join("asked.txt");
+    let put = format!("printf '%s' \"$line\" > '{}'", record.display());
+    let ((f, _, _), work) = worker_with_in(top.clone(), &put, "true", true, None, Some(&gone));
+    assert_eq!(f.outcome, Outcome::Passed { children: None });
+    let from = work.join("foreman-from-user");
+    assert!(!from.join("outputs").exists(), "舊的副本要清掉");
+    assert!(!from.join("changes.txt").exists(), "舊的改動檔要清掉");
+    let asked = std::fs::read_to_string(&record).unwrap();
+    assert!(asked.contains("交報告"), "{asked}");
+    assert!(!asked.contains("前面幾格給使用者看的檔"), "{asked}");
+    let steps = std::fs::read_to_string(top.join("j7-r2").join(STEPS_FILE)).unwrap();
+    assert!(
+        steps.contains("前面幾格給使用者看的檔沒放進 AI 那份"),
+        "{steps}"
+    );
 }

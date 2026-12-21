@@ -60,6 +60,10 @@ pub mod watch;
 pub const TO_USER: &str = "foreman-to-user";
 /// AI 那份最上層放控制程式給 AI 看的檔的資料夾（最新一版示意圖在它底下的 `mockups/`）：工人起 AI 前放。
 pub const FROM_USER: &str = "foreman-from-user";
+/// `FROM_USER` 底下放「這次的改動」的檔（審程式、交接那兩格開始前工人寫，`run.rs` 的 `before_ai`）。
+pub const CHANGES_FILE: &str = "changes.txt";
+/// `FROM_USER` 底下放前面幾格給使用者看的檔的資料夾（產出資料夾最上層的檔的副本）。
+pub const GIVEN_DIR: &str = "outputs";
 
 /// 工人正常結束：結果寫好了（含「沒做完」），或結果本來就在。
 pub const EXIT_OK: u8 = 0;

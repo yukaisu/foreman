@@ -49,8 +49,8 @@ use super::launch::{Launcher, Talk, new_talk_id, pick};
 use super::line::Line;
 use super::message::{
     AiError, Beat, CriteriaSaid, FORMAT, FilesCheck, FilesSaid, Finish, FormSaid, Launch, Note,
-    ORDER_FILE, Order, Outcome, Quota, RESULT_FILE, STDERR_FILE, STEPS_FILE, Verdict, head,
-    prompt_uuid, read_beat, read_order, write_beat, write_finish,
+    ORDER_FILE, Order, OrderGiven, Outcome, Quota, RESULT_FILE, STDERR_FILE, STEPS_FILE, Verdict,
+    head, prompt_uuid, read_beat, read_order, write_beat, write_finish,
 };
 use super::parts;
 use super::quote;
@@ -1108,7 +1108,107 @@ fn before_ai(dir: &Path, root: &Path, mut order: Order) -> Order {
             b.mockup = None;
         }
     }
+    // 這次的改動、前面幾格給使用者看的檔：先刪上一次的（`put_back` 清不到被忽略的資料夾），派工單有才重放；
+    // 放不成就拿掉那一項、題目不提，AI 不會拿到上一次留下的舊版。拿掉先刪這步，tests/workspace_flow.rs「審查退回實作」那段會紅。
+    if let Err(why) = clear_looks(&work) {
+        step(
+            dir,
+            &format!("{} 裡上一次的改動與檔沒刪掉：{why}", super::FROM_USER),
+        );
+    }
+    let changes = order.brief.as_ref().and_then(|b| b.changes.clone());
+    if let Some(c) = changes {
+        let put = match order.control.clone() {
+            Some(control) => put_changes(&work, &control, &c.main),
+            None => Err("派工單沒有控制程式那份".to_string()),
+        };
+        if let Err(why) = put {
+            step(dir, &format!("這次的改動沒放進 AI 那份：{why}"));
+            if let Some(b) = &mut order.brief {
+                b.changes = None;
+            }
+        }
+    }
+    let given = order.brief.as_ref().and_then(|b| b.given.clone());
+    if let Some(g) = given {
+        let put = put_given(&work, &g.dir);
+        if let Err(why) = &put {
+            step(dir, &format!("前面幾格給使用者看的檔沒放進 AI 那份：{why}"));
+        }
+        if let Some(b) = &mut order.brief {
+            b.given = match put {
+                Ok(files) if !files.is_empty() => Some(OrderGiven { files, ..g }),
+                _ => None,
+            };
+        }
+    }
     order
+}
+
+/// AI 那份的 `foreman-from-user/` 底下某一項的路徑。`foreman-from-user` 本身不是真的資料夾（AI 換成捷徑或檔）時先拿掉它本身，
+/// 不跟著捷徑去刪、寫 AI 那份以外的地方；再刪掉那一項舊的。拿掉這段 tests/job_outputs.rs「foreman-from-user 是捷徑」那兩列會紅。
+fn from_user_dir(work: &Path, sub: &str) -> Result<PathBuf, String> {
+    let top = work.join(super::FROM_USER);
+    if std::fs::symlink_metadata(&top).is_ok_and(|m| !m.is_dir()) {
+        crate::workspace::remove_tree(&top)?;
+    }
+    let at = top.join(sub);
+    crate::workspace::remove_tree(&at)?;
+    Ok(at)
+}
+
+/// 刪掉上一次放的「這次的改動」與前面幾格的檔。
+fn clear_looks(work: &Path) -> Result<(), String> {
+    from_user_dir(work, super::CHANGES_FILE)?;
+    from_user_dir(work, super::GIVEN_DIR)?;
+    Ok(())
+}
+
+/// 在控制程式那份算這次的改動（`workspace::changes_text`），寫成 AI 那份的 `foreman-from-user/changes.txt`。
+fn put_changes(work: &Path, control: &Path, main: &str) -> Result<(), String> {
+    let text = crate::workspace::changes_text(control, main)?;
+    let at = from_user_dir(work, super::CHANGES_FILE)?;
+    write_new(&at, text.as_bytes())
+}
+
+/// 把產出資料夾最上層的一般檔（不含資料夾、捷徑、點開頭的）複製進 AI 那份的 `foreman-from-user/outputs/`，回排好序的檔名。
+/// 產出資料夾讀不到回錯（舊的已經刪了）。
+fn put_given(work: &Path, from: &Path) -> Result<Vec<String>, String> {
+    let to = from_user_dir(work, super::GIVEN_DIR)?;
+    let entries = std::fs::read_dir(from).map_err(|e| format!("{} 讀不到：{e}", from.display()))?;
+    let mut files: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            (!name.starts_with('.')).then(|| (name, e.path()))
+        })
+        .collect();
+    files.sort();
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    std::fs::create_dir_all(&to).map_err(|e| format!("建不了 {}：{e}", to.display()))?;
+    for (name, path) in &files {
+        std::fs::copy(path, to.join(name))
+            .map_err(|e| format!("{} 複製不進去：{e}", path.display()))?;
+    }
+    Ok(files.into_iter().map(|(name, _)| name).collect())
+}
+
+/// 寫一個新檔（已經在就失敗，不跟著捷徑寫到別處）；上層資料夾沒有就建。
+fn write_new(at: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write as _;
+    if let Some(parent) = at.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("建不了 {}：{e}", parent.display()))?;
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(at)
+        .map_err(|e| format!("{} 寫不進去：{e}", at.display()))?;
+    f.write_all(bytes)
+        .map_err(|e| format!("{} 寫不進去：{e}", at.display()))
 }
 
 fn clear_to_user(root: &Path, order: &Order, work: &Path) -> Result<(), String> {
@@ -1130,14 +1230,7 @@ fn clear_to_user(root: &Path, order: &Order, work: &Path) -> Result<(), String> 
 
 /// 把 `from` 底下的圖複製進 AI 那份的 `foreman-from-user/mockups/`（先清空）。`from` 不在或沒有圖回錯。
 fn put_from_user(work: &Path, from: &Path) -> Result<(), String> {
-    let top = work.join(super::FROM_USER);
-    // 本身不是真的資料夾（AI 換成捷徑或檔）：先拿掉它本身，不跟著捷徑去刪、寫 AI 那份以外的地方。
-    // 拿掉這段 tests/job_outputs.rs「foreman-from-user 是捷徑」那列會紅。
-    if std::fs::symlink_metadata(&top).is_ok_and(|m| !m.is_dir()) {
-        crate::workspace::remove_tree(&top)?;
-    }
-    let to = top.join(super::outputs::MOCKUPS);
-    crate::workspace::remove_tree(&to)?;
+    let to = from_user_dir(work, super::outputs::MOCKUPS)?;
     let entries = std::fs::read_dir(from).map_err(|e| format!("{} 讀不到：{e}", from.display()))?;
     let mut n = 0;
     std::fs::create_dir_all(&to).map_err(|e| format!("建不了 {}：{e}", to.display()))?;

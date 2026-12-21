@@ -11,7 +11,7 @@ mod workspace_common;
 use foreman::engine::program::message::{PrSaid, ProgramOutcome};
 use foreman::github::fake::Ci as FakeCi;
 use foreman::workspace::merge_tree::parse;
-use foreman::workspace::{REF_AI_HEAD, REF_MERGING, read_ref};
+use foreman::workspace::{REF_AI_HEAD, REF_MERGING, changes_text, read_ref};
 use std::path::Path;
 use workspace_common::{
     Site, act_with, assert_passed, broken, failed, now_ms, pr_of, sh_git, site,
@@ -516,4 +516,54 @@ fn an_unpushed_resolved_commit_is_not_thrown_away_either() {
     let why = broken(s.gh_act(&s.gh_order(1, 8, "merge", Some(pr), &[&h])));
     assert!(why.contains("對不上"), "{why}");
     assert_eq!(git(&s.control(1), &["rev-parse", "HEAD"]), resolved);
+}
+
+/// 審程式、交接看的「這次的改動」（`workspace::changes_text`）：合併那格自己併進主分支後，只列這件改的檔、
+/// 不混進主分支別人的改動；合併後再抓一次主分支（主分支已經多了這件），算出來一字不差。
+#[test]
+fn the_changes_after_merging_main_in_list_only_this_job_and_do_not_move() {
+    let s = site("cu-changes");
+    let h = coded_with(
+        &s,
+        &[
+            ("src/lib.rs", Some(b"pub fn a() { 1; }\n")),
+            ("docs/new.md", Some("新加的\n".as_bytes())),
+        ],
+    );
+    let pr = opened_pr(&s);
+    s.on_main("news", &[("news.txt", Some("別件的\n".as_bytes()))]);
+    let before = changes_text(&s.control(1), "main").unwrap();
+    let o = s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&h]));
+    assert_eq!(pr_of(&o).state, "merged", "{o:?}");
+    let merged = changes_text(&s.control(1), "main").unwrap();
+    for want in [
+        " src/lib.rs ",
+        " docs/new.md ",
+        "+pub fn a() { 1; }",
+        "+新加的",
+    ] {
+        assert!(merged.contains(want), "少了「{want}」：\n{merged}");
+    }
+    assert!(
+        !merged.contains("news.txt"),
+        "混進主分支別人的改動：\n{merged}"
+    );
+    // 合併前後內容一樣（自己併進來的那一版只多了主分支的，比的起點跟著往前），只有「比到哪一版」那行換了。
+    let body = |t: &str| t.split_once('\n').unwrap().1.to_string();
+    assert_eq!(body(&before), body(&merged));
+    let old_main = git(&s.control(1), &["rev-parse", "origin/main"]);
+    sh_git(
+        &s.control(1),
+        &["fetch", "-q", "origin", "main:refs/remotes/origin/main"],
+    );
+    assert_ne!(
+        git(&s.control(1), &["rev-parse", "origin/main"]),
+        old_main,
+        "抓到合併後的主分支"
+    );
+    assert_eq!(
+        changes_text(&s.control(1), "main").unwrap(),
+        merged,
+        "再抓一次主分支後要一字不差"
+    );
 }
