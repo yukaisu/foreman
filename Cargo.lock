@@ -175,6 +175,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "foreman-core",
+ "libc",
  "rusqlite",
  "rusqlite_migration",
  "serde",
