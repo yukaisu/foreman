@@ -435,3 +435,198 @@ fn a_taken_port_leaves_the_rest_running_and_gives_no_code() {
     assert_eq!(door.web_off().unwrap(), 0, "指令通道照常收");
     d.stop();
 }
+
+// ── 測試環境的資料檔（`foreman stage init`，見 `cmd_stage.rs`）──────────────────────────────
+
+/// 跑 `foreman stage …`（輸出不是終端機、Claude 那幾個環境變數拿掉），另加 `vars`。回（結束碼, 輸出）。
+fn stage(s: &Site, args: &[&str], vars: &[(&str, &str)]) -> (i32, String) {
+    let mut c = Command::new(BIN);
+    c.arg("stage").args(args);
+    s.finish(c, vars)
+}
+
+/// 一個還沒有資料檔的地方；`Site::new` 會先建一份沒記號的，這裡不要。
+fn bare(name: &str) -> Site {
+    let s = Site::new(name);
+    for end in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{end}", s.db.display()));
+    }
+    s
+}
+
+/// 在 Claude 裡、輸出不是終端機、還帶控制程式起的 AI 的環境變數：正式那份四樣會中三樣。
+fn pair_from_claude(s: &Site, db: &Path, vars: &[(&str, &str)]) -> (i32, String) {
+    let mut c = Command::new(BIN);
+    c.args(["web", "pair", "--db"]).arg(db);
+    let mut all = vec![("CLAUDECODE", "1"), ("FOREMAN_JOB", "7")];
+    all.extend_from_slice(vars);
+    s.finish(c, &all)
+}
+
+/// 拿掉 `cmd_web.rs` 裡 `is_stage` 那道放行，這支會紅。
+#[test]
+fn a_stage_db_gives_a_code_inside_claude_and_it_pairs() {
+    let s = bare("pair-stage");
+    let db = s.db.display().to_string();
+    let (code, said) = stage(&s, &["init", "--db", &db], &[]);
+    assert_eq!(code, 0, "{said}");
+    assert!(said.starts_with("測試環境資料檔建好了："), "{said}");
+    let (code, said) = stage(&s, &["check", "--db", &db], &[]);
+    assert_eq!(code, 0, "{said}");
+    let (_d, at) = s.up();
+    let (code, said) = pair_from_claude(&s, &s.db, &[]);
+    assert_eq!(code, 0, "{said}");
+    assert!(
+        said.starts_with("這是測試環境的資料檔：在 Claude 裡也給碼。\n網頁按鈕打開了。配對碼："),
+        "{said}"
+    );
+    let digits: String = said
+        .split("配對碼：")
+        .nth(1)
+        .unwrap()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    let got = pair(at, &digits);
+    assert_eq!(got["ok"], true, "{got}");
+    let key = got["key"].as_str().unwrap();
+    assert_eq!(home(at, Some(key))["paired"], true);
+}
+
+/// 沒記號的資料檔在 Claude 裡照舊不收（`codes_are_only_given_to_a_person_at_a_terminal` 一項一項試過，
+/// 這裡再試一次「跟測試環境那支同樣的叫法」，證明放行只看記號、不看叫法）。
+#[test]
+fn an_unmarked_db_is_still_refused_inside_claude() {
+    let s = Site::new("pair-unmarked");
+    let (_d, at) = s.up();
+    let (code, said) = pair_from_claude(&s, &s.db, &[]);
+    assert_eq!(code, 2, "{said}");
+    assert!(
+        said.starts_with("不收：配對碼只能在你自己的終端機取"),
+        "{said}"
+    );
+    assert!(!said.contains("測試環境"), "{said}");
+    assert_eq!(home(at, None)["buttons_open"], false, "沒收卻打開了按鈕");
+    let (code, said) = stage(&s, &["check", "--db", &s.db.display().to_string()], &[]);
+    assert_eq!(code, 1, "{said}");
+}
+
+/// 拿掉「路徑上已經有東西就不建」會紅在第一段；拿掉「預設位置不建」會紅在第二段。
+#[test]
+fn stage_init_only_makes_a_new_file_away_from_the_default_place() {
+    // 已經有的檔（你那種沒記號的資料檔、隨便一個檔、壞掉的捷徑）：不建、檔不變。
+    let s = Site::new("stage-init-taken");
+    let before = std::fs::read(&s.db).unwrap();
+    let (code, said) = stage(&s, &["init", "--db", &s.db.display().to_string()], &[]);
+    assert_eq!(code, 2, "{said}");
+    assert!(said.contains("已經有東西了"), "{said}");
+    assert_eq!(std::fs::read(&s.db).unwrap(), before, "現有的資料檔被改了");
+    let other = s.dir.join("notes.txt");
+    std::fs::write(&other, "hi").unwrap();
+    let (code, said) = stage(&s, &["init", "--db", &other.display().to_string()], &[]);
+    assert_eq!(code, 2, "{said}");
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "hi");
+    let dangling = s.dir.join("gone.db");
+    std::os::unix::fs::symlink(s.dir.join("nowhere.db"), &dangling).unwrap();
+    let (code, said) = stage(&s, &["init", "--db", &dangling.display().to_string()], &[]);
+    assert_eq!(code, 2, "{said}");
+    assert!(!s.dir.join("nowhere.db").exists(), "順著捷徑建了檔");
+
+    // 預設位置：XDG_DATA_HOME 指的那份、沒設時 ~/.local/share 那份，兩種各一次；都不建。
+    let home_dir = s.dir.join("home");
+    let xdg = s.dir.join("xdg");
+    for base in [xdg.join("foreman"), home_dir.join(".local/share/foreman")] {
+        std::fs::create_dir_all(&base).unwrap();
+    }
+    let home_s = home_dir.display().to_string();
+    let xdg_s = xdg.display().to_string();
+    for (place, vars) in [
+        (
+            xdg.join("foreman/foreman.db"),
+            vec![("HOME", home_s.as_str()), ("XDG_DATA_HOME", xdg_s.as_str())],
+        ),
+        (
+            home_dir.join(".local/share/foreman/foreman.db"),
+            vec![("HOME", home_s.as_str())],
+        ),
+        // 換掉 XDG_DATA_HOME 也認得出 ~/.local/share 那份。
+        (
+            home_dir.join(".local/share/foreman/foreman.db"),
+            vec![("HOME", home_s.as_str()), ("XDG_DATA_HOME", xdg_s.as_str())],
+        ),
+    ] {
+        let mut c = Command::new(BIN);
+        c.args(["stage", "init", "--db"]).arg(&place);
+        if !vars.iter().any(|(k, _)| *k == "XDG_DATA_HOME") {
+            c.env_remove("XDG_DATA_HOME");
+        }
+        let (code, said) = s.finish(c, &vars);
+        assert_eq!(code, 2, "{}：{said}", place.display());
+        assert!(said.contains("沒給 --db 時用的那份的位置"), "{said}");
+        assert!(!place.exists(), "在預設位置建了檔：{}", place.display());
+    }
+
+    // 參數錯：一律 2。
+    for (args, want) in [
+        (vec![], "stage 後面要接 init 或 check"),
+        (vec!["make"], "給的是 make"),
+        (vec!["init"], "要給 --db"),
+        (vec!["check", "--db"], "--db 後面要接一個值"),
+        (vec!["init", "--db", ""], "--db 後面要接一個值"),
+        (vec!["check", "--now"], "不認得的參數：--now"),
+    ] {
+        let (code, said) = stage(&s, &args, &[]);
+        assert_eq!(code, 2, "{args:?}：{said}");
+        assert!(said.contains(want), "{args:?}：{said}");
+    }
+}
+
+/// 帶記號的檔放到你那份的位置（直接放、或用捷徑指過去）：不算測試環境，在 Claude 裡取碼照擋。
+/// 拿掉 `is_stage` 裡「不是預設位置」那道會紅。
+#[test]
+fn a_marked_file_at_the_default_place_is_still_refused() {
+    let s = bare("pair-stage-moved");
+    let marked = s.dir.join("stage.db");
+    let (code, said) = stage(&s, &["init", "--db", &marked.display().to_string()], &[]);
+    assert_eq!(code, 0, "{said}");
+    let home_dir = s.dir.join("home");
+    let place = home_dir.join(".local/share/foreman/foreman.db");
+    std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+    std::fs::copy(&marked, &place).unwrap();
+    let link = s.dir.join("link.db");
+    std::os::unix::fs::symlink(&place, &link).unwrap();
+    let home_s = home_dir.display().to_string();
+    for db in [&place, &link] {
+        let vars = [("HOME", home_s.as_str())];
+        let mut c = Command::new(BIN);
+        c.args(["stage", "check", "--db"])
+            .arg(db)
+            .env_remove("XDG_DATA_HOME");
+        let (code, said) = s.finish(c, &vars);
+        assert_eq!(code, 1, "{}：{said}", db.display());
+        // 控制程式沒開：放行的話會說「控制程式沒在跑」（1），擋下是 2。
+        let mut c = Command::new(BIN);
+        c.args(["web", "pair", "--db"])
+            .arg(db)
+            .env_remove("XDG_DATA_HOME");
+        let (code, said) = s.finish(c, &[("CLAUDECODE", "1"), ("HOME", home_s.as_str())]);
+        assert_eq!(code, 2, "{}：{said}", db.display());
+        assert!(said.starts_with("不收："), "{said}");
+    }
+}
+
+/// 檔頭讀不到（不在、太短、不是 SQLite、SQLite 但沒記號）當沒記號。
+#[test]
+fn an_unreadable_header_is_not_a_stage_db() {
+    let dir = temp_dir("stage-header");
+    let short = dir.join("short.db");
+    std::fs::write(&short, b"SQLite format 3\0").unwrap();
+    let text = dir.join("text.db");
+    let mut fake = vec![b'x'; 100];
+    fake[68..72].copy_from_slice(&foreman::cmd_stage::STAGE_ID.to_be_bytes());
+    std::fs::write(&text, &fake).unwrap();
+    drop(open_writer(&dir));
+    for db in [dir.join("missing.db"), short, text, dir.join("foreman.db")] {
+        assert!(!foreman::cmd_stage::is_stage(&db), "{}", db.display());
+    }
+}

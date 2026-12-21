@@ -15,6 +15,7 @@ pub mod cmd_project;
 pub mod cmd_run;
 pub mod cmd_selfcheck;
 pub mod cmd_service;
+pub mod cmd_stage;
 pub mod cmd_table;
 pub mod cmd_upgrade;
 pub mod cmd_versions;
