@@ -95,7 +95,7 @@ pub const USAGE: &str = "用法：
   foreman web pair                    打開新首頁的按鈕、拿一組 8 位數的配對碼，在首頁頁頂輸入；碼用一次就作廢。
                                       只能在你自己的終端機下，控制程式要開著
   foreman web off                     關掉新首頁的按鈕，配過的瀏覽器一起失效
-  foreman stage init --db <資料檔>    建一份帶「測試環境」記號的新資料檔：只有它編輯器裡的 AI 也取得到配對碼；
+  foreman stage init --db <資料檔>    建一份帶「測試環境」記號的新資料檔：只有它在編輯器裡的 AI 也取得到配對碼；
                                       路徑上已經有檔、或是沒給 --db 時用的那份的位置，都不建
   foreman stage check --db <資料檔>   看資料檔是不是測試環境那種（是回 0，不是回 1）
   foreman selfcheck [--db <資料檔>]   換新版之前，用這一版拿資料檔的副本試一遍改版與讀回；原本的資料檔不動
