@@ -592,7 +592,7 @@ fn a_marked_file_at_the_default_place_is_still_refused() {
     let home_dir = s.dir.join("home");
     let place = home_dir.join(".local/share/foreman/foreman.db");
     std::fs::create_dir_all(place.parent().unwrap()).unwrap();
-    std::fs::copy(&marked, &place).unwrap();
+    exec_file::copy(&marked, &place);
     let link = s.dir.join("link.db");
     std::os::unix::fs::symlink(&place, &link).unwrap();
     let home_s = home_dir.display().to_string();
@@ -629,4 +629,20 @@ fn an_unreadable_header_is_not_a_stage_db() {
     for db in [dir.join("missing.db"), short, text, dir.join("foreman.db")] {
         assert!(!foreman::cmd_stage::is_stage(&db), "{}", db.display());
     }
+}
+
+/// 寫記號的那一步自己也只收新建的空檔：指令那層的檢查被拿掉，已經用過的資料檔照樣加不上記號。
+/// 拿掉 `Writer::create_marked` 裡「不是新建的空檔」那道會紅。
+#[test]
+fn create_marked_refuses_a_used_file() {
+    let dir = temp_dir("stage-marked-used");
+    drop(open_writer(&dir));
+    let db = dir.join("foreman.db");
+    let before = std::fs::read(&db).unwrap();
+    let got =
+        foreman::store::writer::Writer::create_marked(&db, clock(), foreman::cmd_stage::STAGE_ID);
+    let err = got.err().expect("已經用過的資料檔也寫了記號");
+    assert!(err.to_string().contains("不是新建的空檔"), "{err}");
+    assert_eq!(std::fs::read(&db).unwrap(), before, "資料檔被改了");
+    assert!(!foreman::cmd_stage::is_stage(&db));
 }

@@ -95,13 +95,10 @@ fn init_at(db: &Path) -> Result<(), String> {
         .create_new(true)
         .open(db)
         .map_err(|e| format!("建不了 {}：{e}", show(db)))?;
-    // 記號要在開 WAL 之前寫：之後才寫的話會先落在 `-wal`，主檔那 4 個位元組讀到 0，直到搬進主檔。
-    {
-        let conn = rusqlite::Connection::open(db).map_err(|e| format!("開不了：{e}"))?;
-        conn.pragma_update(None, "application_id", STAGE_ID)
-            .map_err(|e| format!("寫不進記號：{e}"))?;
-    }
-    drop(Writer::open(db, cmd_job::clock()).map_err(|e| format!("升不了結構：{e}"))?);
+    drop(
+        Writer::create_marked(db, cmd_job::clock(), STAGE_ID)
+            .map_err(|e| format!("建不了資料檔：{e}"))?,
+    );
     if !is_stage(db) {
         return Err(format!("建好了但讀不回記號：{}", show(db)));
     }
