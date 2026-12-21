@@ -12,7 +12,8 @@
 mod web_common;
 mod worker_common;
 
-use foreman::worker::claude::{ClaudeCode, EXIT_SIGTERM, RESULT_SCHEMA};
+use foreman::guard::{GuardSpec, Layer, Verdict as Judged, places};
+use foreman::worker::claude::{ClaudeCode, EXIT_SIGTERM, HELLO, RESULT_SCHEMA};
 use foreman::worker::launch::{Launcher, Talk};
 use foreman::worker::line::Line;
 use foreman::worker::message::{
@@ -818,6 +819,11 @@ fn fixtures_hold_no_local_paths() {
 fn claude_order(model: Option<&str>) -> Order {
     let mut o = order("請寫", vec!["/opt/claude/bin/claude".to_string()]);
     o.ai.kind = AiKind::ClaudeCode;
+    o.ai.guard = Some(GuardSpec {
+        places: places::defaults(),
+        hello_limit_ms: Some(5_000),
+        fault: None,
+    });
     o.model = model.map(str::to_string);
     o
 }
@@ -856,8 +862,18 @@ fn launch_arguments_follow_the_rules() {
         }
         assert_eq!(value_of(&argv, "--input-format"), Some("stream-json"));
         assert_eq!(value_of(&argv, "--output-format"), Some("stream-json"));
-        // 只讀 AI 資料夾裡的設定，不讀使用者那一份。
-        assert_eq!(value_of(&argv, "--setting-sources"), Some("project,local"));
+        // 三份設定檔一份都不讀（AI 自己寫的放行設定也不算）、讀寫檔只碰工作資料夾。
+        assert!(argv.iter().any(|a| a == "--restricted"), "{argv:?}");
+        assert_eq!(value_of(&argv, "--setting-sources"), None);
+        // 工具只給四種（交結果表那個由 --json-schema 帶出來），跟判斷那層的清單一致。
+        let tools = value_of(&argv, "--tools").expect("沒有 --tools");
+        assert_eq!(tools, "Bash,Read,Write,Edit");
+        for t in tools.split(',') {
+            assert!(
+                foreman::guard::rules::LISTED_TOOLS.contains(&t),
+                "{t} 不在判斷那層的清單"
+            );
+        }
         // 權限模式有明寫（不寫會從「每步都問」起跑）。
         // 改檔自動准、其他照白名單；換成全部放行的模式白名單就沒意義了。
         assert_eq!(value_of(&argv, "--permission-mode"), Some("acceptEdits"));
@@ -908,6 +924,13 @@ fn launch_arguments_follow_the_rules() {
             }
         }
     }
+    // 沒帶「先問控制程式」不起：舊版控制程式寫的派工單不會變成沒擋就跑。
+    let mut bare = claude_order(None);
+    bare.ai.guard = None;
+    let err = ClaudeCode
+        .argv(&bare, &Talk::New("x".to_string()))
+        .unwrap_err();
+    assert!(err.contains("guard"), "{err}");
     let mut empty = claude_order(None);
     empty.ai.argv.clear();
     assert!(
@@ -960,16 +983,29 @@ fn killed_means_signal_or_143() {
 
 // ---- 假扮 Claude Code 的腳本經過真的工人 ----
 
-/// 寫一支假扮 Claude Code 的腳本：從參數找出工人給的對話編號、讀一行題目、照 `body` 演。
+/// 寫一支假扮 Claude Code 的腳本：從參數找出工人給的對話編號、回註冊（`HELLO_REPLY`）、讀一行題目、照 `body` 演。
 /// `body` 裡 `$ID` 是那個編號，`$F` 是固定樣本的資料夾。
 /// 假 Claude Code 的第一段：工人起 AI 前會用 `auth status --json` 讀帳號，照環境變數 `FAKE_AUTH` 印哪一份
 /// （沒設印登入的那份；`hang` 是卡住不印）。不攔的話腳本本體會被多跑一遍。
 const AUTH: &str = "if [ \"$1\" = auth ]; then case \"${FAKE_AUTH:-auth-status}\" in hang) exec sleep 30;; esac; cat \"$F/${FAKE_AUTH:-auth-status}.json\"; exit 0; fi\n";
 
+/// 第一行是工人的註冊時照環境變數 `FAKE_HELLO` 回（沒設回確認；`not-applied` 回沒掛上、`no-fail-block` 回不支援出錯就擋、
+/// `error` 回錯、`silent` 不回），再讀一行題目。
+const HELLO_REPLY: &str = r#"case "$line" in *'"subtype":"initialize"'*)
+  ok() { printf '{"type":"control_response","response":{"subtype":"success","request_id":"foreman-init","response":{"hooks_applied":%s,"hook_on_failure_supported":%s}}}\n' "$1" "$2"; }
+  case "${FAKE_HELLO:-}" in
+    not-applied) ok false true;; no-fail-block) ok true false;; silent) ;;
+    error) printf '{"type":"control_response","response":{"subtype":"error","request_id":"foreman-init","error":"不支援"}}\n';;
+    *) ok true true;;
+  esac
+  IFS= read -r line;;
+esac
+"#;
+
 fn fake_claude(root: &Path, body: &str) -> PathBuf {
     let path = root.join("claude");
     let script = format!(
-        "#!/bin/sh\nF='{FIXTURES}'\n{AUTH}ID=\nwhile [ $# -gt 0 ]; do case \"$1\" in --session-id|--resume) ID=\"$2\";; esac; shift; done\nIFS= read -r line\n{body}\n"
+        "#!/bin/sh\nF='{FIXTURES}'\n{AUTH}ID=\nwhile [ $# -gt 0 ]; do case \"$1\" in --session-id|--resume) ID=\"$2\";; esac; shift; done\nIFS= read -r line\n{HELLO_REPLY}{body}\n"
     );
     worker_common::exec_file::write(&path, &script);
     path
@@ -1243,4 +1279,185 @@ fn lines_for_each_text_fit_the_form_and_the_readme() {
         })
         .collect();
     assert_eq!(rows, want, "README 的表跟 said::LINES_FOR 不一樣");
+}
+
+// ---- 每個動作先問控制程式 ----
+
+/// 註冊那一行釘住三欄：不限工具、時限 30 秒、出錯就擋（沒帶時 Claude Code 出錯一律放行，實測）。
+#[test]
+fn hello_pins_matcher_timeout_and_block() {
+    let line = ClaudeCode
+        .hello(&claude_order(None))
+        .expect("帶了 guard 要送註冊");
+    assert_eq!(line, HELLO);
+    let v: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(v["type"], "control_request");
+    assert_eq!(v["request"]["subtype"], "initialize");
+    let hooks = v["request"]["hooks"]["PreToolUse"].as_array().unwrap();
+    assert_eq!(hooks.len(), 1);
+    assert_eq!(hooks[0]["matcher"], Value::Null);
+    assert_eq!(hooks[0]["timeout"], 30);
+    assert_eq!(hooks[0]["onFailure"], "block");
+    let mut bare = claude_order(None);
+    bare.ai.guard = None;
+    assert_eq!(ClaudeCode.hello(&bare), None);
+}
+
+/// 註冊的回應：兩欄都是 true 才算確認；回錯、少一欄、別的編號各自判。詢問：PreToolUse 的組成 Ask，其他算不認得。
+#[test]
+fn control_lines_are_classified() {
+    let resp = |inner: &str| {
+        format!(
+            r#"{{"type":"control_response","response":{{"subtype":"success","request_id":"foreman-init","response":{inner}}}}}"#
+        )
+    };
+    assert_eq!(
+        ClaudeCode.classify(&resp(
+            r#"{"hooks_applied":true,"hook_on_failure_supported":true}"#
+        )),
+        Line::Hello(Ok(()))
+    );
+    for (inner, missing) in [
+        (
+            r#"{"hooks_applied":false,"hook_on_failure_supported":true}"#,
+            "hooks_applied",
+        ),
+        (r#"{"hooks_applied":true}"#, "hook_on_failure_supported"),
+    ] {
+        match ClaudeCode.classify(&resp(inner)) {
+            Line::Hello(Err(why)) => assert!(why.contains(missing), "{why}"),
+            other => panic!("{inner}：{other:?}"),
+        }
+    }
+    let err = r#"{"type":"control_response","response":{"subtype":"error","request_id":"foreman-init","error":"不支援"}}"#;
+    assert!(matches!(ClaudeCode.classify(err), Line::Hello(Err(w)) if w.contains("不支援")));
+    let other = r#"{"type":"control_response","response":{"subtype":"success","request_id":"x","response":{}}}"#;
+    assert_eq!(ClaudeCode.classify(other), Line::Output);
+
+    let ask = r#"{"type":"control_request","request_id":"r1","request":{"subtype":"hook_callback","callback_id":"foreman-guard","tool_use_id":"toolu_1","input":{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"},"cwd":"/work","agent_id":"a1"}}}"#;
+    match ClaudeCode.classify(ask) {
+        Line::Ask { id, ask } => {
+            assert_eq!(id, "r1");
+            assert_eq!(ask.tool, "Bash");
+            assert_eq!(ask.input["command"], "ls");
+            assert_eq!(ask.tool_use_id, "toolu_1");
+            assert_eq!(ask.agent.as_deref(), Some("a1"));
+            assert_eq!(ask.cwd, PathBuf::from("/work"));
+        }
+        other => panic!("{other:?}"),
+    }
+    let perm = r#"{"type":"control_request","request_id":"r2","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{}}}"#;
+    assert_eq!(
+        ClaudeCode.classify(perm),
+        Line::Unknown {
+            id: "r2".to_string()
+        }
+    );
+    let no_tool = r#"{"type":"control_request","request_id":"r3","request":{"subtype":"hook_callback","input":{"hook_event_name":"PreToolUse"}}}"#;
+    assert_eq!(
+        ClaudeCode.classify(no_tool),
+        Line::Unknown {
+            id: "r3".to_string()
+        }
+    );
+    // 別的事件（不是用工具之前）不當成詢問：回錯擋掉，不會被當成一般動作判准。
+    let post = r#"{"type":"control_request","request_id":"r4","request":{"subtype":"hook_callback","input":{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}}}"#;
+    assert_eq!(
+        ClaudeCode.classify(post),
+        Line::Unknown {
+            id: "r4".to_string()
+        }
+    );
+}
+
+/// 回答的長相：不准寫 deny 與給 AI 的一句；准回空的（不表態）；回錯是 error。
+#[test]
+fn answer_lines_follow_the_wire() {
+    let deny = Judged::Deny {
+        layer: Layer::List,
+        rule: "demo-merge".to_string(),
+        why: "合併由控制程式做".to_string(),
+    };
+    let v: Value = serde_json::from_str(&ClaudeCode.answer_line("r1", &deny)).unwrap();
+    assert_eq!(v["type"], "control_response");
+    assert_eq!(v["response"]["subtype"], "success");
+    assert_eq!(v["response"]["request_id"], "r1");
+    let out = &v["response"]["response"]["hookSpecificOutput"];
+    assert_eq!(out["hookEventName"], "PreToolUse");
+    assert_eq!(out["permissionDecision"], "deny");
+    assert_eq!(
+        out["permissionDecisionReason"],
+        "控制程式不准：合併由控制程式做（規則 demo-merge）"
+    );
+    let v: Value = serde_json::from_str(&ClaudeCode.answer_line("r2", &Judged::Pass)).unwrap();
+    assert_eq!(v["response"]["response"], serde_json::json!({}));
+    let v: Value = serde_json::from_str(&ClaudeCode.error_line("r3", "壞了")).unwrap();
+    assert_eq!(v["response"]["subtype"], "error");
+    assert_eq!(v["response"]["error"], "壞了");
+}
+
+/// 註冊沒確認（沒掛上、不支援出錯就擋、回錯、不回）：題目不送、結果是沒做完。
+#[test]
+fn unconfirmed_hello_sends_no_prompt() {
+    for (i, how) in ["not-applied", "no-fail-block", "error", "silent"]
+        .into_iter()
+        .enumerate()
+    {
+        let root = temp_dir(&format!("claude-hello-{i}"));
+        let body = "printf '%s' \"$line\" > got-line; cat \"$F/result-passed-handmade.jsonl\"; cat > /dev/null";
+        let program = fake_claude(&root, body);
+        let dir = prepare(&root, &program, |o| {
+            o.ai.env.insert("FAKE_HELLO".to_string(), how.to_string());
+            o.ai.cwd = Some(root.clone());
+            if let Some(g) = &mut o.ai.guard {
+                g.hello_limit_ms = Some(300);
+            }
+        });
+        let ran = run_worker(&dir);
+        assert_eq!(ran.code, Some(0), "{how}：{}", ran.stderr);
+        match read_finish(&dir).unwrap().unwrap().outcome {
+            Outcome::Broken { reason } => {
+                assert!(reason.contains("沒確認會先問控制程式"), "{how}：{reason}")
+            }
+            other => panic!("{how}：{other:?}"),
+        }
+        assert!(!root.join("got-line").exists(), "{how}：題目送出去了");
+    }
+}
+
+/// 經過真的工人：問合併被擋（回答寫 deny、紀錄一行）；結果行裡 Claude Code 自己擋下、我們沒擋的那筆補記成 claude_code。
+#[test]
+fn asks_are_answered_and_logged() {
+    let root = temp_dir("claude-asks");
+    let body = r#"printf '{"type":"control_request","request_id":"ask-1","request":{"subtype":"hook_callback","callback_id":"foreman-guard","tool_use_id":"toolu_m1","input":{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"gh pr merge 1"},"cwd":"/w"}}}\n'
+IFS= read -r ans; printf '%s\n' "$ans" > answer.log
+cat "$F/result-passed-denied-handmade.jsonl"; cat > /dev/null"#;
+    let program = fake_claude(&root, body);
+    let dir = prepare(&root, &program, |o| o.ai.cwd = Some(root.clone()));
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let answer = std::fs::read_to_string(root.join("answer.log")).unwrap();
+    let v: Value = serde_json::from_str(answer.trim()).unwrap();
+    assert_eq!(v["response"]["request_id"], "ask-1");
+    assert_eq!(
+        v["response"]["response"]["hookSpecificOutput"]["permissionDecision"],
+        "deny"
+    );
+    let asks = foreman::guard::read_asks(&dir).unwrap();
+    let got: Vec<(&str, &str, Option<Layer>)> = asks
+        .iter()
+        .map(|a| (a.tool_use_id.as_str(), a.verdict.as_str(), a.layer))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("toolu_m1", "deny", Some(Layer::List)),
+            ("toolu_x", "deny", Some(Layer::ClaudeCode)),
+        ]
+    );
+    assert!(
+        ran.stderr.contains("問了 1 次、擋了 1 次"),
+        "{}",
+        ran.stderr
+    );
 }

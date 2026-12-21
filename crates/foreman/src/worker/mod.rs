@@ -7,6 +7,7 @@
 //! - `result.json`（結果）：工人只寫一次；已經在就不再叫 AI。
 //! - `ai-stderr.log`：AI 的錯誤輸出，查問題用，接在後面寫、不蓋掉前一次的。
 //! - `say/`、`heard.json`、`ai-said.jsonl`：你說的話（控制程式寫）、AI 讀到了哪幾句、AI 說的話（工人寫），見 `chat.rs`。
+//! - `asks.jsonl`（派工單帶 `guard` 才有）：AI 每次要用工具問准不准、工人怎麼回，一行一次，只接在後面（`crate::guard`）。
 //! - `changes.json`、`changes/`（派工單要取回改動才有）：這一格 AI 改了哪些檔的清單，與新增、改過的檔各一份（`collect.rs`）。
 //!
 //! 執行資料夾的上層另有每件工作一個的 `j<工作>-talks.json`（對話編號紀錄檔，只有工人寫，見 `talks.rs`）

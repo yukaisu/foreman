@@ -13,7 +13,7 @@ use foreman::claude_versions::{
     read_record, stage, stamp, take_lock, write_record,
 };
 use foreman::cmd_claude_check::{TITLES, check_parts, check_print, print_of};
-use foreman::worker::claude::RESULT_SCHEMA;
+use foreman::worker::claude::{FIXED, HELLO, RESULT_SCHEMA};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use worker_common::{ready_script, temp_dir};
@@ -767,16 +767,20 @@ fn old_record_without_print_is_readable() {
     assert!(r.passed("2.1.346").is_none());
 }
 
-/// 指紋從正本當場算：表格、每份題目、每項名字都算進去，任一段多一個字指紋就變。
+/// 指紋從正本當場算：表格、每份題目、每項名字、工人起 AI 的固定參數每一項與註冊那一行都算進去，任一段多一個字指紋就變。
+/// 拿掉固定參數或註冊行（改參數不會讓舊的驗過紀錄作廢）這支紅。
 #[test]
 fn check_print_covers_schema_prompts_and_titles() {
     let parts = check_parts();
     assert_eq!(check_print(), print_of(&parts));
     assert_eq!(parts[0], RESULT_SCHEMA);
-    assert_eq!(parts.len(), 1 + 2 * TITLES.len());
     for t in TITLES {
         assert!(parts.contains(&t), "{t}");
     }
+    for f in FIXED {
+        assert!(parts.contains(f), "固定參數 {f} 沒算進指紋");
+    }
+    assert!(parts.contains(&HELLO), "註冊那一行沒算進指紋");
     let a = check_print();
     assert_eq!(a.len(), 64);
     for i in 0..parts.len() {

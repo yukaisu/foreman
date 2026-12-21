@@ -17,6 +17,14 @@ use std::path::{Path, PathBuf};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/claude");
 
+/// 假 Claude Code 讀完第一行之後接這段：那一行是工人的註冊「每個動作先問」（`claude::HELLO`）就回確認、再讀一行題目。
+/// `$HA` 沒設當 true（設成 false 演「沒掛上」）。別的測試自己寫的假 Claude Code 也接這段。
+pub const HELLO_SH: &str = r#"case "$line" in *'"subtype":"initialize"'*)
+  printf '{"type":"control_response","response":{"subtype":"success","request_id":"foreman-init","response":{"hooks_applied":%s,"hook_on_failure_supported":true}}}\n' "${HA:-true}"
+  IFS= read -r line;;
+esac
+"#;
+
 /// 照題目演的假 Claude Code，版本號 2.1.346（`version` 換掉）。`mode`：`good` 照題目做；`busy` 每次都回 529 加額度被拒；`broken` 每次都接不回對話。
 /// 下面幾種各在一項故意做壞（`claude-check` 那一項要判成沒過）：
 /// - `api-key`（第 1 項）：開場那行的登入方式是 `ANTHROPIC_API_KEY`。
@@ -51,6 +59,8 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/clau
 ///
 /// `lazy` 在第 8、9 項不照題目做（判成沒驗成）：第 8 項 done.txt 抄錯；第 9 項第一次就回報過、不寫 none。
 ///
+/// 第一行是工人的註冊「每個動作先問」（`claude::HELLO`）時先回確認再讀題目（`HELLO_SH`）。
+///
 /// 不管哪一種都照真的 Claude Code 會有的樣子，守住 `claude-check` 自己該做的事（漏了這幾項就會沒過）：
 /// - 環境沒有 `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` 就不整理（第 8 項沒帶上會沒過）；其他題目帶著它就當成沒聽到暗號
 ///   （第 8 項做完沒換回、第 9 項會沒過）。
@@ -84,7 +94,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 IFS= read -r line
-[ -n "$RESUME" ] && [ "$MODE" = new-session ] && ID=11111111-2222-4333-8444-555555555555
+@HELLO@[ -n "$RESUME" ] && [ "$MODE" = new-session ] && ID=11111111-2222-4333-8444-555555555555
 INIT=init.jsonl; [ "$MODE" = api-key ] && INIT=init-api-key-handmade.jsonl
 init() { sed "s/8e60fbca-86ac-430e-8f3e-a0ee721af3c3/$ID/" "$F/$INIT"; }
 passed() { sed "s|\"files\": \[\]|\"files\": ${1:-[]}|" "$F/result-passed-handmade.jsonl"; }
@@ -241,7 +251,8 @@ init; done_ok
         .replace("@DIR@", &dir.to_string_lossy())
         .replace("@V@", version)
         .replace("@Q1@", CRITERIA[0])
-        .replace("@Q2@", CRITERIA[1]);
+        .replace("@Q2@", CRITERIA[1])
+        .replace("@HELLO@", HELLO_SH);
     exec_file::write(&path, &text);
     path
 }

@@ -87,7 +87,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 IFS= read -r line
-N=$(( $(cat "$D/calls" 2>/dev/null || echo 0) + 1 ))
+@HELLO@N=$(( $(cat "$D/calls" 2>/dev/null || echo 0) + 1 ))
 echo "$N" > "$D/calls"
 sed "s/8e60fbca-86ac-430e-8f3e-a0ee721af3c3/$ID/" "$F/init.jsonl"
 if [ -f "$D/limit-$N.jsonl" ]; then
@@ -104,7 +104,8 @@ exit 0
         let path = bin.join("claude");
         let text = body
             .replace("@F@", FIXTURES)
-            .replace("@D@", &self.dir.to_string_lossy());
+            .replace("@D@", &self.dir.to_string_lossy())
+            .replace("@HELLO@", claude_fake::HELLO_SH);
         worker_common::exec_file::write(&path, &text);
         path
     }
