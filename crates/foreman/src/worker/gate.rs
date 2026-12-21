@@ -83,6 +83,9 @@ pub const EDITOR_OPEN_ROW: &str = "你在編輯器開著這段對話，關掉那
 pub const EDITOR_UNREADABLE: &str =
     "編輯器偵測讀不懂登記，現在不會擋（你在編輯器開著的對話，控制程式也可能接著寫）";
 pub const NO_AGE_GATE_HEALTH: &str = "少了「新版套件滿 7 天才准裝」那道保護，AI 一支都不起。補法：啟動時加 --ai-path-prepend <放那道擋的資料夾>";
+/// 沒給 gitleaks 時頁頂那一句（`outbound`：推送與開 PR 前查金鑰）。
+pub const NO_GITLEAKS_HEALTH: &str =
+    "少了推上 GitHub 前查金鑰，推送與開 PR 都會停下。補法：啟動時加 --gitleaks <路徑>";
 
 /// 巡查與網頁共用的那一份：7 天那道擋有沒有給、最近一輪每件被擋的工作。複本共用同一份（`Arc`）。
 /// 巡查每輪結尾換成這一輪的（`publish`），跟上一輪不一樣時 `version` 加一、跟訂閱的說一聲（`subscribe`）：
@@ -96,6 +99,8 @@ struct Shared {
     /// 沒給 7 天那道擋時，控制程式從幾點開始這樣跑（頁頂提醒的「從什麼時候開始」）。
     since: Option<Millis>,
     blocked: BTreeMap<JobId, Blocked>,
+    /// 沒給 `--gitleaks`：控制程式從幾點開始這樣跑（頁頂提醒）。有給、或不是 `foreman run` 建的是空的。
+    no_gitleaks: Option<Millis>,
     /// 編輯器登記讀不懂：（給人看的一句, 從幾點開始）；讀得懂了清掉。
     editor: Option<(String, Millis)>,
     version: u64,
@@ -116,6 +121,18 @@ impl Gate {
         let gate = Gate::new(false);
         gate.lock().since = Some(since);
         gate
+    }
+
+    /// 沒給 `--gitleaks`（`cmd_run.rs` 開場叫），`since` 是控制程式開始跑的時間。
+    pub fn without_gitleaks(&self, since: Millis) {
+        self.lock().no_gitleaks = Some(since);
+    }
+
+    /// 沒給 gitleaks 時的頁頂提醒：（原文, 從幾點開始）；有給是空的。
+    pub fn gitleaks_health(&self) -> Option<(&'static str, Millis)> {
+        self.lock()
+            .no_gitleaks
+            .map(|since| (NO_GITLEAKS_HEALTH, since))
     }
 
     pub fn age_gate(&self) -> bool {

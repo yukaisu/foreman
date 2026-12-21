@@ -32,6 +32,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod exec_file;
+#[path = "fake_gitleaks/mod.rs"]
+mod fake_gitleaks;
 mod http_common;
 mod kill_common;
 mod worker_common;
@@ -260,9 +262,14 @@ impl Walk {
             "--db",
             &db,
         ]);
+        // 推上去、開 PR 前查金鑰用的假 gitleaks（沒給的話每件停在推上去）。
+        let gitleaks = dir.join("gitleaks");
+        exec_file::write(&gitleaks, fake_gitleaks::DECOY);
         stage.extra_args = ["--github", "fake", "--github-poll-ms", "50"]
             .map(Into::into)
             .to_vec();
+        stage.extra_args.push("--gitleaks".into());
+        stage.extra_args.push(gitleaks.into_os_string());
         stage.start_run();
         let at = stage.web();
         Walk {

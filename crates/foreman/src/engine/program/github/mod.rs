@@ -95,6 +95,8 @@ pub(crate) struct Ctx<'a> {
     pub action: &'a str,
     /// 這次執行的資料夾：重試時寫 `retry.json`。測試直接叫動作時是空的，就不寫。
     pub dir: Option<&'a Path>,
+    /// 送上 GitHub 前查金鑰的設定（`outbound`）；空的是啟動時沒給 `--gitleaks`，推送與開 PR 都不送。
+    pub outbound: Option<&'a crate::outbound::OutboundSpec>,
 }
 
 // 「沒做完」的結果比 clippy 的門檻大一點（PR 那一列帶了好幾個字串）：每格只在開頭查一次，不在熱路徑上，不另外包一層。
@@ -144,6 +146,7 @@ pub(crate) fn need(order: &ProgramOrder) -> Result<Ctx<'_>, ProgramOutcome> {
         deadline,
         action: &order.action,
         dir: order.dir.as_deref(),
+        outbound: order.outbound.as_ref(),
     })
 }
 
@@ -151,6 +154,14 @@ pub(crate) fn need(order: &ProgramOrder) -> Result<Ctx<'_>, ProgramOutcome> {
 pub(crate) fn broken(reason: impl Into<String>) -> ProgramOutcome {
     ProgramOutcome::Broken {
         reason: reason.into(),
+    }
+}
+
+/// 不過（照步驟表退回）、不帶 PR。
+pub(crate) fn failed(reason: impl Into<String>) -> ProgramOutcome {
+    ProgramOutcome::Failed {
+        reason: reason.into(),
+        pr: None,
     }
 }
 

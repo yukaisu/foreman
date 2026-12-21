@@ -265,6 +265,9 @@ pub struct Config {
     /// 派工單裡題目多一段「不歸你做的事」（`parts.rs` 的 `RULES_NOTE`）。`Config::new` 給印；升版檢查關掉，理由同 `may_ask`：
     /// 驗的是 Claude Code 本身，多一段提示會讓最便宜的模型在第 4 項這類題目停下來問。
     pub rules_note: bool,
+    /// 每張程式派工單帶的「送上 GitHub 前查金鑰」設定（`outbound`，`foreman run --gitleaks`）。
+    /// `Config::new` 給空的：推送、開 PR、放棄收尾都會停下說沒給；測試要推就給一支假的 gitleaks。
+    pub outbound: Option<crate::outbound::OutboundSpec>,
 }
 
 /// GitHub 那四格叫誰。
@@ -344,6 +347,7 @@ impl Config {
             editor_sessions: None,
             may_ask: true,
             rules_note: true,
+            outbound: None,
             // 磁碟滿、權限不對等不會自己好，一分鐘夠撐過暫時的狀況（例如別的程式剛好塞滿又清掉），之後停下讓人看，
             // 不讓那一格一直顯示「在跑」。測試調短。
             outputs_give_up: Duration::from_secs(60),
@@ -1430,6 +1434,7 @@ impl<V: Services> Watcher<V> {
                 u64::try_from(self.config.beat_every.as_millis()).unwrap_or(u64::MAX),
             ),
             workspace,
+            outbound: self.config.outbound.clone(),
             dir: None,
         })
     }
@@ -2096,6 +2101,7 @@ impl<V: Services> Watcher<V> {
                 u64::try_from(self.config.beat_every.as_millis()).unwrap_or(u64::MAX),
             ),
             workspace: Some(ws),
+            outbound: self.config.outbound.clone(),
             dir: None,
         })
     }

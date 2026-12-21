@@ -1,0 +1,54 @@
+# foreman 推上 GitHub 前查金鑰用的規則（outbound/gitleaks.rs 編進程式、每次查時寫成暫存檔用 --config 交給 gitleaks）。
+# 開頭這段載入 gitleaks 自己的預設規則；下面「抄來的」那段沿用使用者全域 git hooks 的提交前金鑰檢查多加的五條規則
+# （抓寫在指令與網址裡的明碼密碼，預設規則抓不到）。兩份不會自動同步：對正本的測試在 tests/outbound_real_gitleaks.rs，
+# 正本改了那支會失敗，照正本整段重抄。repo 裡的 .gitleaks.toml、.gitleaksignore、行尾的 gitleaks:allow 一律不算。
+[extend]
+useDefault = true
+
+# ──── 以下抄來的，不在這裡改 ────
+[[rules]]
+id = "password-env-in-command"
+description = "指令前面帶的密碼環境變數寫了明碼（PGPASSWORD=… psql）"
+regex = '''\b(?:PGPASSWORD|MYSQL_PWD|REDISCLI_AUTH|SSHPASS)=(?:\\?["'])?([!#%*+,\-./0-9:=?@A-Z\[\]^_a-z~]{4,})'''
+secretGroup = 1
+keywords = ["pgpassword", "mysql_pwd", "rediscli_auth", "sshpass="]
+
+[[rules]]
+id = "sshpass-password"
+description = "sshpass -p 後面寫了明碼"
+regex = '''\bsshpass\s+-p\s*(?:\\?["'])?([!#%*+,\-./0-9:=?@A-Z\[\]^_a-z~]{3,})'''
+secretGroup = 1
+keywords = ["sshpass"]
+
+[[rules]]
+id = "mysql-password-flag"
+description = "mysql 類指令的 -p密碼"
+regex = '''\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n]*?\s-p(?:\\?["'])?([!#%*+,./0-9:=?@A-Z\[\]^_a-z~][!#%*+,\-./0-9:=?@A-Z\[\]^_a-z~]{3,})'''
+secretGroup = 1
+keywords = ["mysql", "mariadb"]
+
+[[rules]]
+id = "password-flag-in-command"
+description = "指令參數 --password=… 或 redis-cli -a 寫了明碼"
+regex = '''(?:\s--password[=\s]+|\bredis-cli\b[^\n]*?\s-a\s+)(?:\\?["'])?([!#%*+,./0-9:=?@A-Z\[\]^_a-z~][!#%*+,\-./0-9:=?@A-Z\[\]^_a-z~]{3,})'''
+secretGroup = 1
+keywords = ["--password", "redis-cli"]
+
+[[rules]]
+id = "password-in-url"
+description = "網址裡寫了 帳號:密碼@"
+regex = '''\b[a-zA-Z][a-zA-Z0-9+.-]{1,20}://[A-Za-z0-9._~%!*+,;=-]{0,64}:([!#%*+,\-.0-9:=?A-Z\[\]^_a-z~]{3,128})@[^\s/@"'<>]+'''
+secretGroup = 1
+keywords = ["://"]
+
+[[allowlists]]
+description = "佔位字：password、xxx、<密碼>、[PASSWORD]、your_password、custom_pass 這類範例值，與本機開發用的 postgres／airflow 預設帳密"
+targetRules = ["password-env-in-command", "sshpass-password", "mysql-password-flag", "password-flag-in-command", "password-in-url"]
+regexTarget = "secret"
+regexes = [
+  '''(?i)^(?:pass(?:word)?\d*|passwd|pwd|secret|changeme|example|admin|root|x{3,}|\*{3,}|\.{3,}|hunter2)$''',
+  '''(?i)^(?:your|my|dummy|fake|test|sample|placeholder|redacted|mock)[\w-]*$''',
+  '''(?-i)^(?:<[^>]*>|\[[^\]]*\]|%\([^)]*\)s?)$''',
+  '''(?i)^[a-z_-]*pass(?:word|wd)?[a-z_-]*$''',
+  '''(?-i)^(?:postgres|airflow|mysql|guest)$''',
+]

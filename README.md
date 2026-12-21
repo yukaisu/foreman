@@ -13,6 +13,7 @@
 | 步驟表改了新版：看兩版差在哪、把還沒結束的舊工作換到新版、換錯了換回 | 步驟表換版：把舊工作換到新版 |
 | 步驟表改了新版：讓 AI 逐件判斷舊工作怎麼換、看它的判斷與換完的報告 | 步驟表改版：讓 AI 逐件判斷舊工作 |
 | 加一個外部套件 | 加外部套件 |
+| 看推上 GitHub 之前查了什麼、查到怎麼辦、哪些擋不住 | 推上 GitHub 前查什麼 |
 | 替資料檔加欄位或加表 | 資料檔 |
 | 手動跑一次工人、看假 AI 會演什麼、列出或收掉系統裡的工人 | 工人 |
 | 看工人被砍掉、卡住時控制程式怎麼處理，試一次真的砍 | 工人（控制程式怎麼看著工人） |
@@ -647,6 +648,22 @@ PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test upgrade_judg
 先在 `deps-allowlist.toml` 補一項並寫理由，再改 `Cargo.toml`。不在清單上的套件建置會失敗，錯誤訊息會印出要補的那幾行；清單上有、卻沒有任何 `Cargo.toml` 在用的，建置也會失敗。
 
 `crates/foreman-core` 能用的套件另有一份更短的名單，在 `crates/foreman/tests/core_deps.rs`。
+
+外部程式（不是 Cargo 套件）不進這份清單。現在只有一支：推上 GitHub 前查金鑰的 gitleaks，見〈推上 GitHub 前查什麼〉。
+
+## 推上 GitHub 前查什麼
+
+控制程式每次把東西送上 GitHub 之前（推分支、合併前把主分支併進來後的那次推、放棄時把沒推的改動存上去、開 PR、改 PR 內文），先查裡面有沒有金鑰、你電腦的家目錄路徑、你的 email；查到就不送。控制程式自己下 git 時關掉 hooks（AI 那份 `.git/config` 設的不能被執行），你電腦上那道提交前掃金鑰不會跑，所以由這裡自己查（`crates/foreman/src/outbound/`）。
+
+- **用哪支工具**：啟動時 `foreman run --gitleaks <絕對路徑>`（服務用 `service install --gitleaks`）。控制程式啟動時記下那支檔的指紋，每次查前重算，不一樣就不送；你自己升級 gitleaks 之後重起控制程式一次。沒給的話控制程式照開，但推送與開 PR 都停下，頁頂亮一行 `少了推上 GitHub 前查金鑰…`。
+- **用哪些規則**：gitleaks 預設規則，加從你全域 git hooks 提交前金鑰檢查抄來的五條（寫在指令與網址裡的明碼密碼），在 `crates/foreman/gitleaks.toml`。這是第二份，兩份不會自動同步：本機跑 `FOREMAN_TEST_GITLEAKS=<路徑> cargo test -p foreman --test outbound_real_gitleaks -- --ignored`，正本改了它會紅，照正本整段重抄。repo 裡的 `.gitleaks.toml`、`.gitleaksignore`、行尾的 `gitleaks:allow` 一律不算。gitleaks 已進入只修安全問題的階段，換工具時改 `outbound/gitleaks.rs` 一處。
+- **查哪些字**：只查多出來的。推送是這次要推、還沒推過的提交裡新增的行、新增或改過的檔名（含空檔、二進位檔）、提交說明、分支名（主分支上已經公開的、上次推過的不重查）；PR 是標題與內文。推之前先把還沒推的提交壓成一顆，AI 某一輪寫進、下一輪刪掉的那顆不會跟著上去。
+- **查到怎麼辦**：原因只寫哪個檔第幾行、哪一種（例如 `src/config.rs 第 12 行像金鑰（GitHub 權杖）`），不寫那串值；檔名本身查到時寫「提交 abc1234 新加或改過的第 N 個檔的檔名」，不寫檔名原文。全在 AI 改得到的地方（這一輪的改動、PR 內文分隔線之後 AI 寫的說明）→ 不過，照步驟表退回實作（推上去、開 PR 兩格最多退 2 次，第 3 次停下）；有在 AI 改不到的地方（標題、提交說明、分支名、內文裡控制程式量的那段）→ 停下，標題目前沒有改的入口，按〔放棄〕後換個標題重開一件。放棄收尾查到 → 不推、資料夾留著、卡住。
+- **查的工具出問題**（找不到、跑不起來、超過兩分鐘、輸出讀不懂、檔案被換過），或讀不懂 git 列出的改動（檔名解不開、行號讀不懂）：一律不送，那件停下寫原因；修好（例如重裝 gitleaks 後重起控制程式）按〔重試〕。放棄收尾只有逾時會自己再試。
+- **email 沒設時**：git 設定裡一個 `user.email` 都沒有，就只查金鑰與家目錄路徑，結果裡不另外提醒。
+- **誤擋時**：這一關沒有放行的辦法，看原因、按〔放棄〕。
+
+擋不住的：AI 把金鑰拆成幾段、編碼、塞進二進位檔（git 判成二進位的檔內容不查）；AI 自己寫程式推（之後另一關擋）；AI 在控制程式重啟前換掉 gitleaks、或比對完指紋到執行之間換掉。之後加任何會把文字送上 GitHub 的動作（發留言、開 issue），都要在 `outbound/` 加入口；`crates/foreman/tests/only_outbound_sends.rs` 擋直接在別處叫。
 
 ## 專案
 
@@ -1410,8 +1427,8 @@ cargo test --locked -p foreman --test engine_crash -- --nocapture
 | `fake-wait` | 假的，只在測試用，在背景照格子 `script` 指的 JSON 小檔（`{"ms": 等幾毫秒}`）等完再交「過」 | 重做無妨：不碰外面 | 不擋 |
 | `check-words` | 查前面的格子交的文字有沒有用了沒人看得懂的詞（詞表是格子的 `script`） | 重做無妨：不碰外面 | 不擋 |
 | `run-checks` | 在控制程式那份跑檢查腳本，紅的單獨重跑一次，交回過、不過或停下與檢查結果（見「檢查腳本怎麼回報」） | 重做無妨：不提交、不推，只在控制程式那份跑測試與寫執行資料夾；結果檔沒寫就不進資料檔，不穩不會多記 | 不擋 |
-| `push-branch` | 把控制程式那份的工作分支推上遠端，只往前推、不強推；遠端上有不是控制程式推的提交就停下 | 查得到：遠端已經是這一版就不推 | 不擋 |
-| `open-pr` | 開 PR（不開成草稿），內文由控制程式組：量的數字在前，AI 寫的在後、`@某人` 與關 issue 的寫法包成程式碼字 | 查得到：用分支名找，開著的沿用並換內文 | 不擋 |
+| `push-branch` | 把控制程式那份的工作分支推上遠端，只往前推、不強推；遠端上有不是控制程式推的提交就停下；推之前把沒推的壓成一顆、查金鑰（〈推上 GitHub 前查什麼〉） | 查得到：遠端已經是這一版就不推 | 不擋 |
+| `open-pr` | 開 PR（不開成草稿），內文由控制程式組：量的數字在前，AI 寫的在後、`@某人` 與關 issue 的寫法包成程式碼字；送之前查金鑰 | 查得到：用分支名找，開著的沿用並換內文 | 不擋 |
 | `wait-ci` | 等 PR 上的自動檢查：只看 PR 現在那一版，一個檢查都沒有、全部跳過都不算過 | 重做無妨：只讀 | 不擋 |
 | `merge` | 合併：只合你按〔合併〕時看到的那一版，並交給 GitHub 再比一次（`--match-head-commit`）；主分支往前走時先把它併進來、等那一版的 CI 綠了才合，有文字衝突時回報衝突（照格子的 `on_conflict` 退回，見下面「合併」） | 查得到：PR 已經合併、合的是你同意的那一版（含程式自己併主分支的那一版）就跳過；併主分支做過、還沒推的認得出來，不做第二個 | 擋：做了就回不去，走過合併就不准退回合併前、不准換回舊版 |
 | `cleanup` | 刪工作資料夾與分支；還有沒推上去的提交就停下不刪（見「工作的資料夾」） | 重做無妨：先改名再刪，刪過的再刪一次沒事；刪 GitHub 上的分支只在它還是這一版時刪，重做不會刪到別人推的 | 不擋 |
@@ -1519,13 +1536,14 @@ cargo install --locked --path crates/foreman
 ```
 LEDGER="$HOME/.local/share/foreman/outside.log"
 TABLES="$PWD/examples/tables"
-~/.cargo/bin/foreman service install --ledger "$LEDGER" --tables "$TABLES"
+~/.cargo/bin/foreman service install --ledger "$LEDGER" --tables "$TABLES" --gitleaks "$(command -v gitleaks)"
 ```
 
 應該看到 `寫好服務檔：` 加上 `~/.config/systemd/user/foreman.service` 的完整路徑，接著執行檔、資料檔、步驟表、流水帳、產出五行完整路徑（沒給 `--ledger` 時流水帳那行寫 `沒給（走到假的對外動作那一格會停下說要給）`），最後 `已設成開機自己起，也起好了（等了 3 秒還在跑）。…`，結束碼 0。裝的時候就把路徑都換成完整的寫進服務檔：系統起的服務拿不到你終端機目前在哪個資料夾、`XDG_DATA_HOME` 這類設定。裝之前跟 `run` 開頭查同樣的東西，有錯全部印出、不寫服務檔。
 
 - `--db`：不給用跟 `run` 一樣的預設位置（裝的當下算好寫進去）。
 - `--ledger`、`--github`：跟 `run` 一樣，都選填；給了就寫進服務檔。
+- `--gitleaks <絕對路徑>`：推上 GitHub 前查金鑰用的 gitleaks（〈推上 GitHub 前查什麼〉）。給了 `--github gh` 卻沒給它就不裝。之後換版由 `scripts/stage.sh` 用 `foreman service add-gitleaks` 補進舊的服務檔（只加這一項、其餘原樣，補完照樣認得是這裡寫的）。
 - `--outputs <資料夾>`：給你看的產出放哪；不給放 `~/workspace/foreman-outputs/`（裝的當下展開成完整路徑寫進去，在 VSCode 好點開）。
 - `--name <名字>`：換服務名字，預設 `foreman`；只准英數字、`-`、`_`。不准 `foreman-` 開頭：工人的名字都是 `foreman-` 開頭，〈系統裡的工人〉教的收掉所有工人會連它一起收。下面的指令把 `foreman` 換成你給的名字。
 - `--ai claude`、`--ai-path-prepend <資料夾>`：服務叫真的 Claude Code（不給是測試用的假 AI）。兩個要一起給：`--ai-path-prepend` 放你「新版套件上傳滿 7 天才准裝」那道擋的資料夾，沒給的話裝之前就擋下（不然 AI 一格都不會起）。系統起的服務拿不到你終端機的 PATH，所以裝的當下把終端機那串 PATH（只留完整路徑、去掉重複）抄進服務檔；之後新裝的工具放在新的資料夾，要再跑一次 `service install`。這個資料檔還沒有驗過的 Claude Code 時不裝，印 `還沒有驗過的 Claude Code：先跑 foreman claude-check --candidate <claude 的路徑> --db <資料檔> --ai-path-prepend <資料夾>（約 3 分鐘），過了再裝`；PATH 找不到 `claude` 也擋下。裝好時多印一行 `AI：真的 Claude Code，驗過的 <版本>；PATH 照你現在的終端機（N 個資料夾）…`。
@@ -1583,7 +1601,7 @@ cargo test --locked -p foreman --test service_install -- --nocapture
 
 新版程式第一次開資料檔時，會把資料檔升到它的結構（跑還沒跑過的改版檔）；升過之後舊版就開不了。新版的改版檔寫壞、或新版讀不回現在的工作，要等它動到真的資料檔才知道就來不及了。所以換之前，先用還沒裝上去的新版拿資料檔的**副本**試一遍：複製、升級、把每件工作讀回來。原本的資料檔從頭到尾只被唯讀開過，控制程式開著也能試。
 
-**換正式版跑 `scripts/stage.sh promote`**（在 repo 根目錄，已經切到要換的那個 commit）。它先確認這個 commit 在測試環境由 AI 走完一輪全部過（見下面「測試環境」）、工作樹沒有沒提交的改動、已經進 `origin/main`，任一不成立印 `不換：` 加原因、結束碼 1，什麼都不動；都成立才依序做下面四步，哪一步失敗就停在那一步。直接下這四步擋不住，這是約定：換正式版走 promote。
+**換正式版跑 `scripts/stage.sh promote`**（在 repo 根目錄，已經切到要換的那個 commit）。它先確認這個 commit 在測試環境由 AI 走完一輪全部過（見下面「測試環境」）、工作樹沒有沒提交的改動、已經進 `origin/main`，任一不成立印 `不換：` 加原因、結束碼 1，什麼都不動；都成立才依序做下面四步，哪一步失敗就停在那一步。直接下這四步擋不住，這是約定：換正式版走 promote。promote 一開始先找 gitleaks（正式服務檔寫的 → 環境變數 `FOREMAN_STAGE_GITLEAKS` → PATH 上的），找不到就停、什麼都不動。
 
 換新版的四步（promote 照這裡做，`crates/foreman/tests/stage_script.rs` 把這裡的指令跟 `scripts/stage.sh` 釘在一起，一邊改了另一邊沒改會紅；試跑與 `cargo install` 之間不要換 commit：`cargo install` 會照當下的程式碼再編一次，換了 commit 試的跟裝的就不是同一份程式）：
 
@@ -1615,10 +1633,11 @@ cargo test --locked -p foreman --test service_install -- --nocapture
 
    控制程式開著時，試跑把結果交給它，新首頁頁頂看得到：沒過亮一行 `換新版沒換成。試跑沒過：<第一項原因>；舊版照跑`，之後再試跑過了就收掉。判定前多印一行 `已交給開著的控制程式：…`；控制程式沒開時印 `控制程式沒開，網頁不會顯示這次結果`（不碰原本的資料檔，新版程式一開它就會升級）。開著的是比這一版舊、還不認得試跑結果的控制程式時印 `交給開著的控制程式沒成（…），網頁不會顯示這次結果`，判定不變。
 
-3. 印 `過了` 才裝、重啟：
+3. 印 `過了` 才裝、補上查金鑰的啟動參數（舊版不認得 `--gitleaks`，所以一定在裝好新版之後；已經有了就印 `已經有 --gitleaks，不動`）、重啟：
 
    ```
    cargo install --locked --path crates/foreman
+   ~/.cargo/bin/foreman service add-gitleaks --name foreman --gitleaks "$(command -v gitleaks)"
    systemctl --user restart foreman
    ```
 
@@ -1681,7 +1700,7 @@ scripts/stage.sh setup
 scripts/stage.sh deploy
 ```
 
-資料檔不帶測試環境記號（`FOREMAN_STAGE_HOME` 指錯）就不裝。依序做：先拿掉「裝上去的是哪個 commit」那筆紀錄（成功才寫回，中途失敗不會替舊 commit 記過關）、裝執行檔、整份換掉測試環境的 `tables/`（用這個 commit 的）、`selfcheck` 測試環境的資料檔、重起 `stage-foreman`、等這次啟動印出 `巡查開始` 再過 3 秒還活著、沒有 `對不上收掉`。最後一行應該是 `測試環境換成 <commit>。…`。deploy 不自動發布步驟表：要讓新工作用這一版的步驟表，另外下
+資料檔不帶測試環境記號（`FOREMAN_STAGE_HOME` 指錯）、找不到 gitleaks（正式服務檔寫的 → `FOREMAN_STAGE_GITLEAKS` → PATH 上的）就不裝。依序做：先拿掉「裝上去的是哪個 commit」那筆紀錄（成功才寫回，中途失敗不會替舊 commit 記過關）、裝執行檔、整份換掉測試環境的 `tables/`（用這個 commit 的）、`selfcheck` 測試環境的資料檔、用新版 `service add-gitleaks` 把 gitleaks 補進 `stage-foreman` 的服務檔（已經有就不動）、重起 `stage-foreman`、等這次啟動印出 `巡查開始` 再過 3 秒還活著、沒有 `對不上收掉`。最後一行應該是 `測試環境換成 <commit>。…`。deploy 不自動發布步驟表：要讓新工作用這一版的步驟表，另外下
 
 ```
 ~/.local/share/foreman-stage/bin/foreman table publish tables/code-change.toml --why "測試環境換新版步驟表" --db ~/.local/share/foreman-stage/foreman.db

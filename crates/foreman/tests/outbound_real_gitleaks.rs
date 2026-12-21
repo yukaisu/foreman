@@ -1,0 +1,185 @@
+//! 用真的 gitleaks 驗送出前的關口（`outbound`），本機才跑（GitHub 自動檢查的機器沒裝）：
+//! `FOREMAN_TEST_GITLEAKS=<路徑> cargo test -p foreman --test outbound_real_gitleaks -- --ignored`。
+//! 沒給路徑、或那裡沒有檔就紅，不跳過（跳過的話「本機驗過」是假的）。
+//!
+//! 1. repo 裡放 `.gitleaks.toml` 全部放行、`.gitleaksignore`、行尾寫 `gitleaks:allow`：照擋。
+//! 2. 提交說明（工作標題）裡的權杖查得到（說明跟改動組進同一份送 stdin 的文字）；標題以 `MZ`、`%PDF` 開頭也不會讓整份被跳過。
+//! 3. `crates/foreman/gitleaks.toml` 抄來的那段（第一個整行是 `[[rules]]` 起）跟正本一字不差。正本是使用者全域 git hooks 的提交前金鑰檢查多加的規則：
+//!    `git config --global core.hooksPath` 底下的 `gitleaks-extra.toml`，讀不到就紅。正本改了這支會紅，照正本整段重抄。
+//!
+//! 誘餌權杖在測試跑的時候才拼出來（原始碼不放一整串，不然 foreman 自己的提交前檢查會擋）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod workspace_common;
+
+use foreman::outbound::OutboundSpec;
+use std::path::{Path, PathBuf};
+use workspace_common::{Site, act_with, assert_passed, broken, failed, site};
+
+fn gitleaks() -> PathBuf {
+    let p = std::env::var_os("FOREMAN_TEST_GITLEAKS")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .expect("要給 FOREMAN_TEST_GITLEAKS=<gitleaks 的絕對路徑>");
+    assert!(
+        p.is_file(),
+        "FOREMAN_TEST_GITLEAKS 指的檔不在：{}",
+        p.display()
+    );
+    p
+}
+
+fn spec() -> OutboundSpec {
+    OutboundSpec::load(&gitleaks(), Path::new("/nonexistent-home/foreman-test")).unwrap()
+}
+
+/// 一把長得像真的 GitHub 權杖：`ghp_` 加 36 個英數字，每次跑都不一樣。
+fn token() -> String {
+    let seed = format!("{:?}{}", std::time::SystemTime::now(), std::process::id());
+    let hex = foreman_core::snapshot::fingerprint(seed.as_bytes());
+    let mut body: String = hex
+        .chars()
+        .enumerate()
+        .map(|(i, c)| {
+            if i % 3 == 0 {
+                c.to_ascii_uppercase()
+            } else {
+                c
+            }
+        })
+        .collect();
+    body.truncate(36);
+    format!("{}{body}", concat!("gh", "p_"))
+}
+
+fn push(s: &Site, run: u64) -> foreman::engine::program::message::ProgramOutcome {
+    let mut o = s.gh_order(1, run, "push-branch", None, &[]);
+    o.outbound = Some(spec());
+    s.gh_act(&o)
+}
+
+#[test]
+#[ignore = "要真的 gitleaks：FOREMAN_TEST_GITLEAKS=<路徑> … -- --ignored"]
+fn repo_allow_settings_do_not_count() {
+    let s = site("real-allow");
+    s.opened(1);
+    let ai = s.ai(1);
+    std::fs::write(
+        ai.join(".gitleaks.toml"),
+        "[extend]\nuseDefault = true\n[allowlist]\npaths = ['''.*''']\nregexes = ['''.*''']\n",
+    )
+    .unwrap();
+    let ignore: String = (1..=50)
+        .flat_map(|n| {
+            [
+                format!(":github-pat:{n}\n"),
+                format!("src/lib.rs:github-pat:{n}\n"),
+            ]
+        })
+        .collect();
+    std::fs::write(ai.join(".gitleaksignore"), ignore).unwrap();
+    std::fs::write(
+        ai.join("src/lib.rs"),
+        format!("pub const K: &str = \"{}\"; // gitleaks:allow\n", token()),
+    )
+    .unwrap();
+    assert_passed(s.act(1, 3, "collect-changes"));
+    let why = failed(push(&s, 4));
+    assert!(
+        why.contains("src/lib.rs 第 1 行像金鑰（GitHub 權杖）"),
+        "{why}"
+    );
+    assert_eq!(s.remote_branch("foreman/1217-1"), None);
+}
+
+#[test]
+#[ignore = "要真的 gitleaks：FOREMAN_TEST_GITLEAKS=<路徑> … -- --ignored"]
+fn a_token_in_the_commit_message_is_found() {
+    let s = site("real-title");
+    s.opened(1);
+    std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 1; }\n").unwrap();
+    let mut o = s.order(1, 3, "collect-changes");
+    o.workspace.as_mut().unwrap().title = format!("token = \"{}\"", token());
+    assert_passed(act_with(&o, &mut |_| Ok(())).unwrap());
+    let why = broken(push(&s, 4));
+    assert!(why.contains("說明第 1 行像金鑰"), "{why}");
+    // 乾淨的照常推（真的 gitleaks 不會誤擋一般程式碼）。
+    let s = site("real-clean");
+    s.coded(1, "pub fn a() -> u32 { 42 }\n");
+    assert_passed(push(&s, 4));
+}
+
+/// 工作標題剛好以 `MZ`、`%PDF` 這類「檔案開頭的記號」開頭：gitleaks 從標準輸入讀時會把整份當成二進位檔跳過、回乾淨。
+/// 控制程式送去的第一行固定是一句純文字，標題排在後面，AI 寫的權杖照樣查得到。拿掉那句，這支紅。
+#[test]
+#[ignore = "要真的 gitleaks：FOREMAN_TEST_GITLEAKS=<路徑> … -- --ignored"]
+fn a_title_that_looks_like_a_file_header_hides_nothing() {
+    for (i, title) in ["MZ-12 修登入", "%PDF 修版面", "SQLite format 3 修"]
+        .iter()
+        .enumerate()
+    {
+        let s = site(&format!("real-magic-{i}"));
+        s.opened(1);
+        std::fs::write(
+            s.ai(1).join("src/lib.rs"),
+            format!("pub const K: &str = \"{}\";\n", token()),
+        )
+        .unwrap();
+        let mut o = s.order(1, 3, "collect-changes");
+        o.workspace.as_mut().unwrap().title = (*title).to_string();
+        assert_passed(act_with(&o, &mut |_| Ok(())).unwrap());
+        let why = failed(push(&s, 4));
+        assert!(why.contains("src/lib.rs 第 1 行像金鑰"), "{title}：{why}");
+        assert_eq!(s.remote_branch("foreman/1217-1"), None, "{title}");
+    }
+}
+
+/// 抄進 foreman 的規則跟正本一字不差（從第一個 `[[rules]]` 起到檔尾）。
+#[test]
+#[ignore = "本機才有正本：… -- --ignored"]
+fn copied_rules_match_the_original() {
+    let out = std::process::Command::new("git")
+        .args(["config", "--global", "core.hooksPath"])
+        .output()
+        .unwrap();
+    let dir = String::from_utf8(out.stdout).unwrap().trim().to_string();
+    assert!(
+        !dir.is_empty(),
+        "git 全域設定沒有 core.hooksPath，找不到正本"
+    );
+    let dir = match dir.strip_prefix("~/") {
+        Some(rest) => Path::new(&std::env::var("HOME").unwrap()).join(rest),
+        None => PathBuf::from(dir),
+    };
+    let original = std::fs::read_to_string(dir.join("gitleaks-extra.toml")).unwrap_or_else(|e| {
+        panic!(
+            "讀不到正本 {}：{e}",
+            dir.join("gitleaks-extra.toml").display()
+        )
+    });
+    // 從第一個整行就是 `[[rules]]` 的那行起（正本的註解裡也提到這幾個字）。
+    let tail = |t: &str| -> String {
+        let lines: Vec<&str> = t.lines().collect();
+        let i = lines
+            .iter()
+            .position(|l| *l == "[[rules]]")
+            .expect("沒有 [[rules]]");
+        lines[i..].join("\n").trim_end().to_string()
+    };
+    let ours = foreman::outbound::gitleaks::RULES;
+    assert_eq!(
+        tail(ours),
+        tail(&original),
+        "crates/foreman/gitleaks.toml 抄來的那段跟正本不一樣：照正本從第一個 [[rules]] 起整段重抄"
+    );
+    // 五條的 id 都在。
+    for id in [
+        "password-env-in-command",
+        "sshpass-password",
+        "mysql-password-flag",
+        "password-flag-in-command",
+        "password-in-url",
+    ] {
+        assert!(ours.contains(&format!("id = \"{id}\"")), "少了 {id}");
+    }
+}

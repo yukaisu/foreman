@@ -286,6 +286,7 @@ impl Rig {
         config.github = GithubMode::Fake { state: site.hub() };
         config.github_poll_ms = Some(10);
         config.github_no_checks_ms = Some(2_000);
+        config.outbound = Some(workspace_common::fake_gitleaks::spec(&site.gitleaks()));
         let writer = Writer::open(&db, cmd_job::clock()).unwrap();
         let h = writer.handle();
         h.set_project(site.project(), By::Program).unwrap();

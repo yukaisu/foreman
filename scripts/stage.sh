@@ -15,6 +15,7 @@
 #   FOREMAN_STAGE_PROD_UNIT   正式服務檔（預設 ~/.config/systemd/user/foreman.service）
 #   FOREMAN_STAGE_WAIT_S      重起後最多等幾秒看到這次啟動的紀錄（預設 60）
 #   FOREMAN_STAGE_SETTLE_S    看到之後再等幾秒，確認還活著、沒有「對不上收掉」（預設 3）
+#   FOREMAN_STAGE_GITLEAKS    推上 GitHub 前查金鑰用的 gitleaks（正式服務檔沒寫時才看；再沒有就找 PATH 上的）
 set -euo pipefail
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -46,6 +47,21 @@ prod_bin() { sed -n 's/^ExecStart="\([^"]*\)".*/\1/p' "$PROD_UNIT" | head -1; }
 prod_db() { sed -n 's/^ExecStart=.* --db "\([^"]*\)".*/\1/p' "$PROD_UNIT" | head -1; }
 prod_path() { sed -n 's/^Environment="PATH=\(.*\)"$/\1/p' "$PROD_UNIT" | head -1; }
 prod_prepend() { sed -n 's/^ExecStart=.* --ai-path-prepend "\([^"]*\)".*/\1/p' "$PROD_UNIT" | head -1; }
+prod_gitleaks() { sed -n 's/^ExecStart=.* --gitleaks "\([^"]*\)".*/\1/p' "$PROD_UNIT" 2>/dev/null | head -1; }
+
+# 推上 GitHub 前查金鑰用的 gitleaks 在哪：正式服務檔已有的 → FOREMAN_STAGE_GITLEAKS → PATH 上的。
+# 背景跑的 PATH 可能沒有 ~/.local/bin（舊工具因此一天少掃 27 次），所以先看服務檔與環境變數。
+# 每個會裝東西的指令一開始就叫：找不到就停，什麼都還沒動。
+GITLEAKS=
+pick_gitleaks() {
+	local g
+	g=$(prod_gitleaks || true)
+	[[ -n $g ]] || g=${FOREMAN_STAGE_GITLEAKS:-}
+	[[ -n $g ]] || g=$(command -v gitleaks || true)
+	[[ -n $g && $g == /* && -f $g && -x $g ]] ||
+		stop "找不到 gitleaks（推上 GitHub 前查金鑰要用）：用 FOREMAN_STAGE_GITLEAKS=<路徑> 指給我，或先裝"
+	GITLEAKS=$g
+}
 
 fingerprint() {
 	local bin
@@ -151,6 +167,7 @@ cmd_setup() {
 	prepend=$(prod_prepend)
 	[[ -n $path && -n $prepend ]] || stop "正式服務檔讀不到 PATH 或 --ai-path-prepend：$PROD_UNIT"
 	claude=$(PATH=$path command -v claude) || stop "照正式服務的 PATH 找不到 claude"
+	pick_gitleaks
 	clean_tree
 	guard_start
 	mkdir -p "$STAGE_HOME/outputs" "$STAGE_HOME/passed"
@@ -177,7 +194,7 @@ cmd_setup() {
 	say "裝常駐服務 $NAME（網頁 $WEB_PORT）"
 	PATH=$path "$BIN" service install --name "$NAME" --db "$DB" --tables "$STAGE_HOME/tables" \
 		--web-port "$WEB_PORT" --outputs "$STAGE_HOME/outputs" --ledger "$STAGE_HOME/outside.log" \
-		--github gh --ai claude --ai-path-prepend "$prepend"
+		--github gh --ai claude --ai-path-prepend "$prepend" --gitleaks "$GITLEAKS"
 	wait_up "$NAME" ""
 	head_commit >"$STAGE_HOME/deployed"
 	guard_done
@@ -188,6 +205,7 @@ cmd_deploy() {
 	[[ -e $DB ]] || stop "測試環境還沒裝（$DB 不在）；先 setup"
 	# FOREMAN_STAGE_HOME 指錯（例如指到正式那份的資料夾）時不裝：資料檔要帶測試環境記號。
 	"$BIN" stage check --db "$DB" >/dev/null || stop "$DB 不是測試環境的資料檔，不裝"
+	pick_gitleaks
 	clean_tree
 	guard_start
 	local head old
@@ -197,6 +215,8 @@ cmd_deploy() {
 	install_files
 	say "用新版試跑測試環境的資料檔"
 	"$BIN" selfcheck --db "$DB"
+	# 新版才認得 --gitleaks：裝完新版、重起之前由新版自己補進服務檔（已經有就不動；位置在開頭已定好）。
+	"$BIN" service add-gitleaks --name "$NAME" --gitleaks "$GITLEAKS"
 	old=$(invocation "$NAME")
 	systemctl --user restart "$NAME"
 	wait_up "$NAME" "$old"
@@ -237,6 +257,7 @@ cmd_promote() {
 		stop "不換：這個 commit 還沒進主分支（origin/main）"
 	db=$(prod_db)
 	[[ -n $db ]] || stop "不換：正式服務檔讀不到 --db：$PROD_UNIT"
+	pick_gitleaks
 	say "測試環境的過關紀錄：$(cat "$STAGE_HOME/passed/$head")"
 	cd "$REPO"
 	# 下面四步就是 README「換新版之前先試跑」那四步，一邊改另一邊要跟著改。
@@ -246,6 +267,8 @@ cmd_promote() {
 	[[ $(head_commit) == "$head" && -z $(git status --porcelain) ]] ||
 		stop "不換：試跑之後 commit 或工作樹變了"
 	cargo install --locked --path crates/foreman
+	# 新版才認得 --gitleaks：裝完新版、重起之前由新版自己補進服務檔（位置在開頭已定好，找不到早就停了）。
+	"${CARGO_HOME:-$HOME/.cargo}/bin/foreman" service add-gitleaks --name foreman --gitleaks "$GITLEAKS"
 	local old
 	old=$(invocation foreman)
 	systemctl --user restart foreman
