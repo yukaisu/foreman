@@ -396,13 +396,16 @@ const md = [
 ];
 await writeFile(join(out, '驗收結果.md'), md.join('\n'));
 // 走的這段時間有人 deploy 過，驗到的就不是開始時那個 commit：不記。
+// 同一個 commit 在走的期間被重新 deploy 時比不出來（同一輪碰到重起前後兩份同樣的程式），算過。
 const still = existsSync(join(HOME, 'deployed')) ? readFileSync(join(HOME, 'deployed'), 'utf8').trim() : null;
-if (full && all && complete && still !== deployed) console.log(`走的期間測試環境換成了 ${still ?? '（沒有紀錄）'}，不記過關`);
-else if (full && all && complete) {
+const swapped = still !== deployed;
+let recorded = false;
+if (full && all && complete && !swapped) {
+  recorded = true;
   await mkdir(join(HOME, 'passed'), { recursive: true });
   // promote 會把這行印出來：步驟表不是這個 commit 的也寫在這裡，換正式版的人看得到。
   await writeFile(join(HOME, 'passed', deployed), `第 ${N} 輪，工作 ${id}，${new Date().toISOString()}${notes.map((n) => `；${n}`).join('')}\n`);
 }
 console.log(`第 ${N} 輪（commit ${deployed.slice(0, 7)}，花 ${minutes} 分鐘）：${results.map(([a, b]) => `${a.replace(/^\S+ /, '')} ${b}`).join('｜')}` +
-  ` → ${full ? (all && complete ? '全部過，記下這個 commit 在測試環境過了' : '有沒過的，不記過關') : '這種跑法不記過關'}；產出 ${out}`);
-process.exit(all ? 0 : 1);
+  ` → ${!full ? '這種跑法不記過關' : recorded ? '全部過，記下這個 commit 在測試環境過了' : all && complete ? `全部過，但走的期間測試環境換成了 ${still ?? '（沒有紀錄）'}，沒記過關` : '有沒過的，不記過關'}；產出 ${out}`);
+process.exit(all && (!full || recorded) ? 0 : 1);

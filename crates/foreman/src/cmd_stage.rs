@@ -154,24 +154,39 @@ fn is_default(db: &Path) -> bool {
 
 /// 沒給 `--db` 時可能用的那份的位置（見 `is_default`）。一個都算不出時是空的。
 fn default_places() -> Vec<PathBuf> {
-    let data = std::env::var_os("XDG_DATA_HOME");
-    let home = std::env::var_os("HOME");
+    use std::os::unix::fs::MetadataExt;
+    let uid = std::fs::metadata("/proc/self").ok().map(|m| m.uid());
+    let passwd = std::fs::read_to_string("/etc/passwd").ok();
+    let home = uid.zip(passwd).and_then(|(u, p)| passwd_home(&p, u));
+    places_from(
+        std::env::var_os("XDG_DATA_HOME"),
+        std::env::var_os("HOME"),
+        home,
+    )
+}
+
+/// `default_places` 只看輸入的那一半（`tests/web_pair.rs` 直接驗）：`XDG_DATA_HOME` 算的、環境變數 `HOME` 的、
+/// 系統帳號資料裡家目錄的，算得出來的都列。
+pub fn places_from(
+    data: Option<OsString>,
+    home: Option<OsString>,
+    passwd: Option<String>,
+) -> Vec<PathBuf> {
     [
         cmd_job::db_path(None, data, home.clone()),
         cmd_job::db_path(None, None, home),
-        cmd_job::db_path(None, None, passwd_home().map(OsString::from)),
+        cmd_job::db_path(None, None, passwd.map(OsString::from)),
     ]
     .into_iter()
     .flatten()
     .collect()
 }
 
-/// 系統帳號資料裡這個使用者的家目錄：不吃環境變數。使用者編號用 `/proc/self` 的擁有者（就是自己）。
-fn passwd_home() -> Option<String> {
-    use std::os::unix::fs::MetadataExt;
-    let uid = std::fs::metadata("/proc/self").ok()?.uid().to_string();
-    let text = std::fs::read_to_string("/etc/passwd").ok()?;
-    text.lines()
+/// 系統帳號資料（`/etc/passwd` 的內容）裡使用者 `uid` 的家目錄：不吃環境變數。不是 `/` 開頭的不算。
+pub fn passwd_home(passwd: &str, uid: u32) -> Option<String> {
+    let uid = uid.to_string();
+    passwd
+        .lines()
         .map(|l| l.split(':').collect::<Vec<_>>())
         .find(|f| f.len() >= 6 && f[2] == uid)
         .map(|f| f[5].to_string())

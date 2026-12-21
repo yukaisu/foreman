@@ -64,18 +64,33 @@ guard_start() {
 	trap guard_exit EXIT
 }
 guard_exit() {
-	local rc=$? now
-	now=$(fingerprint)
-	if [[ $now != "$PROD_BEFORE" ]]; then
-		say "正式那套在這次操作中被改了："
-		diff <(printf '%s\n' "$PROD_BEFORE") <(printf '%s\n' "$now") || true
-		say "先看是不是有人剛換正式版（journalctl --user -u foreman 有沒有這段時間的重起），是就重跑一次。"
+	local rc=$?
+	if ! prod_same; then
 		rc=1
 	fi
 	if ((rc != 0)) && [[ -n $ON_FAIL ]]; then
 		say "$ON_FAIL" >&2
 	fi
 	exit "$rc"
+}
+# 正式那套跟開始時一樣就回 0；不一樣印出差在哪、回 1。
+prod_same() {
+	local now
+	now=$(fingerprint)
+	if [[ $now != "$PROD_BEFORE" ]]; then
+		say "正式那套在這次操作中被改了："
+		diff <(printf '%s\n' "$PROD_BEFORE") <(printf '%s\n' "$now") || true
+		say "先看是不是有人剛換正式版（journalctl --user -u foreman 有沒有這段時間的重起），是就重跑一次。"
+		return 1
+	fi
+}
+# 成功訊息之前先比：正式那套被動到時，最後一行是「被改了」，不是「裝好了」。比完拿掉離開時的再比一次。
+guard_done() {
+	trap - EXIT
+	if ! prod_same; then
+		[[ -z $ON_FAIL ]] || say "$ON_FAIL" >&2
+		exit 1
+	fi
 }
 
 # ── 重起後怎麼算好了：只看這次啟動的紀錄 ──
@@ -138,11 +153,11 @@ cmd_setup() {
 	claude=$(PATH=$path command -v claude) || stop "照正式服務的 PATH 找不到 claude"
 	clean_tree
 	guard_start
-	ON_FAIL="setup 沒做完。要從頭重來：$BIN service remove --name $NAME（裝過服務的話），再刪掉 $STAGE_HOME 整個資料夾，重跑 setup"
 	mkdir -p "$STAGE_HOME/outputs" "$STAGE_HOME/passed"
 	install_files
 	say "建帶記號的資料檔"
 	"$BIN" stage init --db "$DB"
+	ON_FAIL="setup 沒做完。要從頭重來：$BIN service remove --name $NAME（已經裝了服務的話），確認 $STAGE_HOME 是測試環境專用的資料夾後整個刪掉，再重跑 setup"
 	say "發步驟表：改版工作（repo 這一版）、改程式（$FIRST_TABLES 那一版）"
 	"$BIN" table publish "$STAGE_HOME/tables/upgrade.toml" --why "測試環境開始用改版工作" --db "$DB"
 	local first
@@ -161,6 +176,7 @@ cmd_setup() {
 		--github gh --ai claude --ai-path-prepend "$prepend"
 	wait_up "$NAME" ""
 	head_commit >"$STAGE_HOME/deployed"
+	guard_done
 	say "測試環境裝好了：http://127.0.0.1:$WEB_PORT/，commit $(head_commit)"
 }
 
@@ -181,6 +197,7 @@ cmd_deploy() {
 	systemctl --user restart "$NAME"
 	wait_up "$NAME" "$old"
 	printf '%s\n' "$head" >"$STAGE_HOME/deployed"
+	guard_done
 	say "測試環境換成 $head。要用 repo 這一版的步驟表就另外 $BIN table publish（deploy 不自動發布）"
 }
 

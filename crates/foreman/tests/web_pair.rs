@@ -690,3 +690,33 @@ fn a_stage_db_wired_to_your_daemon_gets_no_code() {
     assert!(!said.contains("配對碼："), "{said}");
     assert_eq!(home(at, None)["buttons_open"], false, "沒給碼卻打開了按鈕");
 }
+
+/// 預設位置也用系統帳號資料裡的家目錄算：環境變數 `HOME`、`XDG_DATA_HOME` 都拿掉也認得出你那份。
+/// 拿掉 `places_from` 的第三項、或 `passwd_home` 找錯人，這支會紅。
+#[test]
+fn the_default_place_also_comes_from_the_account_record() {
+    use foreman::cmd_stage::{passwd_home, places_from};
+    let passwd = "root:x:0:0:root:/root:/bin/bash\nme:x:1003:1003:Me:/home/me:/bin/bash\nodd:x:7:7::rel/dir:/bin/sh\n";
+    assert_eq!(passwd_home(passwd, 1003).as_deref(), Some("/home/me"));
+    assert_eq!(passwd_home(passwd, 7), None, "家目錄不是 / 開頭的不算");
+    assert_eq!(passwd_home(passwd, 42), None);
+    let got = places_from(None, None, Some("/home/me".to_string()));
+    assert_eq!(
+        got,
+        vec![PathBuf::from("/home/me/.local/share/foreman/foreman.db")]
+    );
+    let all = places_from(
+        Some("/x".into()),
+        Some("/h".into()),
+        Some("/home/me".to_string()),
+    );
+    assert_eq!(
+        all,
+        [
+            "/x/foreman/foreman.db",
+            "/h/.local/share/foreman/foreman.db",
+            "/home/me/.local/share/foreman/foreman.db"
+        ]
+        .map(PathBuf::from)
+    );
+}
