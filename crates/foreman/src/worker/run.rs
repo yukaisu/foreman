@@ -1160,6 +1160,7 @@ fn from_user_dir(work: &Path, sub: &str) -> Result<PathBuf, String> {
 }
 
 /// 刪掉上一次放的「這次的改動」與前面幾格的檔；一項刪不掉照樣試另一項，錯誤併在一起回。
+/// 「一項刪不掉」沒有測試守：`remove_tree` 會先把權限改回來再刪，不用 root 做不出刪不掉的檔，靠審查。
 fn clear_looks(work: &Path) -> Result<(), String> {
     let errs: Vec<String> = [super::CHANGES_FILE, super::GIVEN_DIR]
         .into_iter()
@@ -1173,6 +1174,8 @@ fn clear_looks(work: &Path) -> Result<(), String> {
 }
 
 /// 放到一半失敗：拿掉已經放的那一部分（題目不提它，留著只會讓 AI 那份多一份沒人講的檔）；刪不掉記一行。
+/// 前面幾格的檔那一處有測試守（tests/job_outputs.rs「讀不了的檔」那支）；改動檔那一處沒有：要讓檔建好之後才寫失敗，
+/// 測試造不出來，靠審查。
 fn drop_half(dir: &Path, work: &Path, sub: &str) {
     if let Err(why) = from_user_dir(work, sub) {
         step(
