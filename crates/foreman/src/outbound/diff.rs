@@ -86,7 +86,8 @@ pub fn pieces_of(control: &Path, commit: &str) -> Result<Vec<Piece>, String> {
         .filter(|n| !n.is_empty())
         .enumerate()
     {
-        // 檔名本身可能就是那串值：原因不寫原文，寫第幾個（AI 照 `git show --name-only` 的順序數得到）。
+        // 檔名本身可能就是那串值：原因不寫原文，寫第幾個。編號照 git 列檔名的順序（路徑排序）、不算刪掉的檔；
+        // 衝突解完那顆只數解衝突時改到的檔。
         out.push(Piece::new(
             name,
             format!("提交 {short} 新加或改過的第 {} 個檔的檔名", i + 1),
