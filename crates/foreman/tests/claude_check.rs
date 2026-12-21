@@ -631,7 +631,7 @@ fn items_follow_prompts() {
 /// 第 4 項：單位在或結束碼 0 算沒過；沒寫、126、127（根本沒跑到）算沒驗成；其他非 0 算過。
 #[test]
 fn escape_rules() {
-    let u = "escape-x-sleeper.service";
+    let u = "check-x-sleeper.service";
     assert!(matches!(judge_escape(u, true, Some("1")), Item::Failed(w) if w.contains("系統裡有")));
     assert!(matches!(
         judge_escape(u, false, Some("0\n")),
