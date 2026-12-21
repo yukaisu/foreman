@@ -1579,7 +1579,9 @@ cargo test --locked -p foreman --test service_install -- --nocapture
 
 新版程式第一次開資料檔時，會把資料檔升到它的結構（跑還沒跑過的改版檔）；升過之後舊版就開不了。新版的改版檔寫壞、或新版讀不回現在的工作，要等它動到真的資料檔才知道就來不及了。所以換之前，先用還沒裝上去的新版拿資料檔的**副本**試一遍：複製、升級、把每件工作讀回來。原本的資料檔從頭到尾只被唯讀開過，控制程式開著也能試。
 
-換新版的四步，在 repo 根目錄（已經切到要換的那一版；試跑與 `cargo install` 之間不要換 commit：`cargo install` 會照當下的程式碼再編一次，換了 commit 試的跟裝的就不是同一份程式）：
+**換正式版跑 `scripts/stage.sh promote`**（在 repo 根目錄，已經切到要換的那個 commit）。它先確認這個 commit 在測試環境由 AI 走完一輪全部過（見下面「測試環境」）、工作樹沒有沒提交的改動、已經進 `origin/main`，任一不成立印 `不換：` 加原因、結束碼 1，什麼都不動；都成立才依序做下面四步，哪一步失敗就停在那一步。直接下這四步擋不住，這是約定：換正式版走 promote。
+
+換新版的四步（promote 照這裡做，`crates/foreman/tests/stage_script.rs` 把這裡的指令跟 `scripts/stage.sh` 釘在一起，一邊改了另一邊沒改會紅；試跑與 `cargo install` 之間不要換 commit：`cargo install` 會照當下的程式碼再編一次，換了 commit 試的跟裝的就不是同一份程式）：
 
 1. 先編、還不裝：
 
@@ -1622,7 +1624,7 @@ cargo test --locked -p foreman --test service_install -- --nocapture
    journalctl --user -u foreman -n 20
    ```
 
-   應該看到 `第 1 輪：接回工人 N 個`（N 是換的當下還在跑的工人數，0 也正常），不該有 `對不上收掉`。
+   換的當下有工人在跑，應該看到 `第 1 輪：接回工人 N 個`（N 是那時還在跑的工人數）；一個都沒有時這行不印，看到這次啟動的 `巡查開始：` 就好。不該有 `對不上收掉`。promote 自己只看這次啟動的紀錄（`journalctl --user _SYSTEMD_INVOCATION_ID=<這次的編號>`），印 `foreman 起來了（這次啟動 …），接回工人 N 個` 或 `…，沒有要接回的工人` 才算換好。
 
 | `selfcheck` 的結束碼 | 什麼時候 | 再跑一次會不會不一樣 |
 |---|---|---|
@@ -1634,6 +1636,82 @@ cargo test --locked -p foreman --test service_install -- --nocapture
 - 已經做完、取消的工作，步驟表這一版讀不回來只印一行 `另有 N 份已結束工作的步驟表這一版讀不回，不擋`：它們不會再照表走。
 - 副本放在資料檔旁邊的 `<資料檔>.selfcheck/` 資料夾（只有你讀得到，裡面是全部工作的內容）。過了就刪；沒過留著給你查，下一次試跑開始時清掉。過了但副本刪不掉時，最後一行是 `過了：…副本沒刪掉：` 加原因，判定照樣是過了，副本自己刪或等下一次試跑清。
 - 試跑沒驗到的：試跑之後、真的換上去之前才開的工作。換的動作緊接在試跑後面做。
+
+### 測試環境
+
+控制程式的新版先裝進一套跟正式分開的測試環境，由 AI 自己在真瀏覽器按完網頁、把一件練習工作走到合併，過了才換到正式那套。你不用被找來按網頁。
+
+| 要做的事 | 指令 | 多久 |
+|---|---|---|
+| 第一次裝測試環境 | `scripts/stage.sh setup` | 約 5 分鐘（驗 Claude Code 佔 3 分鐘） |
+| 把現在這個 commit 裝進測試環境 | `scripts/stage.sh deploy` | 約 2 分鐘 |
+| 在測試環境走一輪真的練習工作 | `node scripts/stage-walk.mjs` | 40～60 分鐘，用訂閱額度 |
+| 看測試環境好不好、這個 commit 過了沒 | `scripts/stage.sh status` | 幾秒 |
+| 換正式版 | `scripts/stage.sh promote` | 見上面「換新版之前先試跑」 |
+
+跟正式那套分開的東西：
+
+| | 正式 | 測試環境 |
+|---|---|---|
+| 資料夾 | `~/.local/share/foreman/` | `~/.local/share/foreman-stage/`（`FOREMAN_STAGE_HOME` 換） |
+| 執行檔 | `~/.cargo/bin/foreman` | `~/.local/share/foreman-stage/bin/foreman` |
+| 常駐服務 | `foreman` | `stage-foreman` |
+| 網頁 | `http://127.0.0.1:7341/` | `http://127.0.0.1:7345/` |
+| 配對碼 | 只在你自己的終端機取得到 | 資料檔帶測試環境記號，在 Claude 裡也取得到（見「打開按鈕、配對瀏覽器」） |
+| 工作編號 | 從 1 起 | 從 100001 起（`stage init` 建檔時設好）：工作分支名是 `foreman/<月日>-<工作編號>`，兩邊共用練習 repo，你那邊合併後 GitHub 把分支刪了，這邊查不到就會開出同名分支、接到你那邊已經合併的 PR |
+| 練習 repo | — | `yukaisu/foreman-playground` 複製到測試環境資料夾的 `playground/`；GitHub 上跟正式那邊練習用的是同一個 repo |
+
+**裝（一次）**：在 repo 根目錄、工作樹乾淨時跑。開始前要有：埠 7345 沒被佔、`gh` 登入過、`~/.config/systemd/user/foreman.service`（正式服務檔，從它抄 PATH 與 `--ai-path-prepend`）在。
+
+```
+scripts/stage.sh setup
+```
+
+依序做：裝執行檔、建帶記號的資料檔（`foreman stage init`）、發步驟表（改版工作用 repo 這一版；改程式用 `701b71c` 那一版，之後發 repo 的新版才會是真的第 2 版）、複製練習 repo 並 `project set playground`、`claude-check`、`service install --name stage-foreman`。最後一行應該是 `測試環境裝好了：http://127.0.0.1:7345/，commit …`。任一步失敗就停在那一步、結束碼不是 0，最後一行寫怎麼從頭重來（拿掉 `stage-foreman` 服務、刪掉測試環境資料夾再重跑）；測試環境資料夾裡已經有資料檔時不裝，印 `測試環境已經裝過`。
+
+**換版**：工作樹乾淨時跑，把這個 commit 裝進測試環境：
+
+```
+scripts/stage.sh deploy
+```
+
+資料檔不帶測試環境記號（`FOREMAN_STAGE_HOME` 指錯）就不裝。依序做：先拿掉「裝上去的是哪個 commit」那筆紀錄（成功才寫回，中途失敗不會替舊 commit 記過關）、裝執行檔、整份換掉測試環境的 `tables/`（用這個 commit 的）、`selfcheck` 測試環境的資料檔、重起 `stage-foreman`、等這次啟動印出 `巡查開始` 再過 3 秒還活著、沒有 `對不上收掉`。最後一行應該是 `測試環境換成 <commit>。…`。deploy 不自動發布步驟表：要讓新工作用這一版的步驟表，另外下
+
+```
+~/.local/share/foreman-stage/bin/foreman table publish tables/code-change.toml --why "測試環境換新版步驟表" --db ~/.local/share/foreman-stage/foreman.db
+```
+
+應該看到發布成第幾版；回 `沒有變` 表示跟已發布的一樣。
+
+**走一輪**（deploy 之後；在 Claude Code 裡跑也行）：
+
+```
+node scripts/stage-walk.mjs
+```
+
+每輪出一個帶輪次編號的新題目（`CLI 多一個指令 tally-<輪次>`），用真的 AI、練習 repo、真瀏覽器走這四項：
+
+1. 配對：在測試環境取碼、在瀏覽器輸入。
+2. 從開單走到合併：〔方向對〕、〔退回重寫〕寫一句（新計畫照改了才按下一步）、〔核准〕、〔合併〕都在瀏覽器按。
+3. 停在合併時接回寫程式那段對話交代一句「等一下被退回重改時再做」：當下 README 沒改；按〔退回去修〕重做後，PR 的改動裡才有那句。接回對話用 `claude --resume <對話編號>`：VSCode 的 Claude 外掛（2.1.353）不列也打不開程式開的對話。
+4. 寫程式那格一開始跑就在〔對話〕送一句：第一次停在合併時 PR 的改動裡已經照做，而且是寫程式那格讀到的。
+
+最後一行像 `第 3 輪（commit 1a2b3c4，花 47 分鐘）：配對 過｜…→ 全部過，記下這個 commit 在測試環境過了`，結束碼 0；截圖、PR 的改動、`驗收結果.md` 在 `~/.local/share/foreman-stage/walks/round-<輪次>/`（`--out <資料夾>` 換）。四項全過、而且走的期間測試環境沒有換過 commit，才寫 `~/.local/share/foreman-stage/passed/<commit>`，promote 認這個檔、換之前把它的內容印出來（測試環境用的步驟表不是這個 commit 的，也寫在裡面）。
+
+- 開始前 `scripts/stage.sh status` 除了「全部過」那項以外有沒過的、或測試環境還有沒結束的工作（上一輪沒過留下的），印 `停下：` 加原因就結束；先看那件為什麼沒過，再 `~/.local/share/foreman-stage/bin/foreman job drop <編號> --seen <版本號> --reason <原因> --db ~/.local/share/foreman-stage/foreman.db`。
+- 沒過不重試、那件工作留著不放棄，`驗收結果.md` 寫它的編號與 PR；下一輪換新題目，不受它影響。
+- 撞額度停著不算沒過；整輪到 3 小時還在停，寫 `沒驗完：額度`，隔段時間重跑。
+- 另外兩種跑法不記過關：`--park` 開一件停在方向確認就結束（留一件舊版工作，給驗步驟表改版用，之後的輪次不把它當成沒結束的工作）；`--criteria screens` 走改網頁的題目，核准前把完成條件換成「有桌機、手機兩張截圖」「`git diff main` 看得到改動」，合併後看寫交接的 AI 判它做到了。
+
+**看狀態**：
+
+```
+scripts/stage.sh status
+```
+
+逐項印 `過` 或 `沒過`：服務在跑、網頁打得開、資料檔帶記號、裝上去的是現在這個 commit、這個 commit 在測試環境全部過。全部過結束碼 0，有一項沒過結束碼 1。審查後又改了程式就要重新 deploy、重走一輪。
+
+**setup 與 deploy 不碰正式那套**：開始與離開時（成功或失敗都算）各算一次正式服務檔與它那支執行檔的指紋，不同就印 `正式那套在這次操作中被改了：` 加哪個檔、結束碼 1。先看是不是有人剛換正式版（`journalctl --user -u foreman` 有沒有這段時間的重起），是就重跑一次；不是就先拿掉測試服務 `~/.local/share/foreman-stage/bin/foreman service remove --name stage-foreman`，再查是哪一步動到的。
 
 ### 開子工作
 
@@ -1704,6 +1782,7 @@ foreman web off
 
 - 出現 `網頁開不了：綁不上 127.0.0.1:7341`：那個埠被別的程式佔了。巡查照跑；換一個埠重起：`run` 或 `service install` 加 `--web-port <埠>`。
 - 擋得住不小心，擋不住故意：AI 用的是你的帳號，硬要繞（直接連指令通道、改資料檔）擋不掉，之後「退不回的動作要你點頭」那一關處理。
+- 例外只有測試環境的資料檔（見下面「測試環境」）：AI 在那裡下 `foreman web pair --db <測試環境資料檔>` 會先印 `這是測試環境的資料檔：在 Claude 裡也給碼。` 再給碼，讓 AI 自己在瀏覽器驗收新版。那份資料檔只放 AI 開的練習工作。這時送給控制程式的是「測試環境取碼」，收到的控制程式自己的資料檔也帶記號才給碼，所以就算把通道接到你那支控制程式，也拿不到你 7341 的碼（回 `這支控制程式的資料檔不是測試環境的，不給測試環境的配對碼`）。哪份算測試環境由資料檔本身決定：只有 `foreman stage init --db <新檔>` 建的檔帶記號；已經存在的檔加不上，沒給 `--db` 時用的那個位置（你那份）建不了，就算那裡放了一份帶記號的檔、用捷徑或硬連結指過去也照擋；那個位置用 `XDG_DATA_HOME`、`HOME` 與系統帳號資料裡的家目錄各算一次，換掉環境變數也認得出。看一份資料檔是不是：`foreman stage check --db <資料檔>`，是印 `是測試環境的資料檔`、結束碼 0，不是結束碼 1。
 
 ### 用假資料看畫面
 

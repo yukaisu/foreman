@@ -5,6 +5,10 @@
 //! 3. 輸出不是終端機（AI 下指令、導到檔案都是這樣）；4. 往上找是誰起了這個指令，中間有 Claude Code 的程式
 //!    （把環境變數拿掉也躲不掉這一道）。
 //!
+//! 例外只有測試環境的資料檔（`foreman stage init` 建的那種，見 `cmd_stage.rs`）：那裡只放 AI 自己的練習工作，
+//! 四樣都不查、照給碼，讓 AI 在真瀏覽器自己驗收新版。這時送的是「測試環境取碼」，收的控制程式自己的資料檔也帶記號
+//! 才給：通道被接到你那支控制程式（捷徑、中途換路徑）也拿不到你那份網頁的碼。
+//!
 //! 擋得住不小心，擋不住故意：AI 可以叫系統另外起一支、或自己連指令通道，歸「退不回的動作要你點頭」那一關。
 //! 關掉按鈕誰都能下：只會讓能做的事變少。
 //!
@@ -12,6 +16,7 @@
 
 use crate::cmd_job::criteria::AI_ENV;
 use crate::cmd_job::{self, Ctx};
+use crate::cmd_stage;
 use crate::cmd_table::say;
 use crate::exit;
 use crate::inbox::door::Door;
@@ -29,15 +34,21 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             return exit::BAD_INPUT;
         }
     };
-    if pair && let Some(why) = not_a_person() {
-        eprintln!("不收：配對碼只能在你自己的終端機取（{why}）。沒有產生碼，也沒有打開按鈕。");
-        return exit::BAD_INPUT;
-    }
     let (data, home) = (std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"));
     let Some(db) = cmd_job::db_path(db_flag.as_deref(), data, home) else {
         eprintln!("找不到資料檔該放哪：沒給 --db，也沒有 XDG_DATA_HOME 或 HOME");
         return exit::BAD_INPUT;
     };
+    // 先知道是哪一份資料檔才判要不要擋：只有測試環境那份（`cmd_stage.rs`）在 Claude 裡也給碼。
+    let stage = pair && cmd_stage::is_stage(&db);
+    if pair {
+        if stage {
+            say("這是測試環境的資料檔：在 Claude 裡也給碼。");
+        } else if let Some(why) = not_a_person() {
+            eprintln!("不收：配對碼只能在你自己的終端機取（{why}）。沒有產生碼，也沒有打開按鈕。");
+            return exit::BAD_INPUT;
+        }
+    }
     // 先看在不在：直接去開會建出一個空的資料檔。
     if !db.exists() {
         eprintln!(
@@ -52,7 +63,12 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         Err(e) => return cmd_job::report(&ctx, &e).max(exit::BAD_INPUT),
     };
     if pair {
-        match door.web_pair() {
+        let got = if stage {
+            door.web_pair_stage()
+        } else {
+            door.web_pair()
+        };
+        match got {
             Ok(Some(got)) => {
                 say(&format!("網頁按鈕打開了。配對碼：{}", got.code));
                 say(&format!(

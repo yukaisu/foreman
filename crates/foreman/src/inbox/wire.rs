@@ -50,7 +50,8 @@ use std::collections::BTreeMap;
 /// 13：`StoreError` 多 `Missing`（資料檔不在，只在指令那一側出現，不會從通道回）。
 /// 14：`Job` 多 `conflicts`（跟主分支衝突退回的次數）、`ProblemCode` 多 `ConflictNotPossible`（步驟表格式 5）。
 /// 15：`StoreError` 多 `ReportRefused`（系統通知標看過不收）。
-pub const FORMAT: u32 = 15;
+/// 16：多了測試環境取配對碼的要求（`WebPairStage`，控制程式自己的資料檔帶測試環境記號才給）。
+pub const FORMAT: u32 = 16;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -186,6 +187,9 @@ pub enum Ask {
     SetProject(Project),
     /// 打開網頁按鈕、取一組配對碼；關掉網頁按鈕。
     WebPair,
+    /// 測試環境取配對碼：指令那一側沒查「是不是人」（資料檔帶測試環境記號）時送這種，
+    /// 收的控制程式自己的資料檔也帶記號才給，不帶就不收（見 `serve::to_store`）。
+    WebPairStage,
     WebOff,
     /// 放開一個停著的帳號（撞額度停的，不管停到幾點）：不動工作，沒有版本號可比。
     ReleaseAccount {
@@ -201,6 +205,7 @@ impl Ask {
             | Ask::PublishTable(_)
             | Ask::DropTrial(_)
             | Ask::WebPair
+            | Ask::WebPairStage
             | Ask::WebOff
             | Ask::SetProject(_)
             | Ask::ReleaseAccount { .. } => None,
@@ -247,6 +252,7 @@ impl Ask {
             Ask::SetCriteria { .. } => "改完成條件",
             Ask::SetProject(_) => "登記專案",
             Ask::WebPair => "取配對碼",
+            Ask::WebPairStage => "取測試環境配對碼",
             Ask::WebOff => "關網頁按鈕",
             Ask::ReleaseAccount { .. } => "放開帳號",
         }

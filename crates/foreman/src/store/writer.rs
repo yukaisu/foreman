@@ -235,6 +235,28 @@ impl Writer {
     /// 同 `open`，等磁碟與搬日誌那兩步換成 `hooks` 的（測試用）。`-wal` 檔的把手或搬日誌那條的連線開不了
     /// 就回錯、不起執行緒：不默默少一條。
     pub fn open_with(path: &Path, clock: Clock, hooks: DiskHooks) -> Result<Writer, StoreError> {
+        Writer::open_inner(path, clock, hooks, None)
+    }
+
+    /// 同 `open`，另外在開 WAL 之前把 `mark` 寫進檔頭的 `application_id`（測試環境的記號，見 `cmd_stage.rs`），
+    /// 升級完把工作編號的起點設成 `first_job`（下一件開出來就是這號）。
+    /// 只收還沒寫過任何東西的空檔：已經有資料表或版本號的檔回錯、不動它。記號要在開 WAL 之前寫，
+    /// 之後才寫會先落在 `-wal`，主檔那 4 個位元組讀到 0，直到搬進主檔。
+    pub fn create_marked(
+        path: &Path,
+        clock: Clock,
+        mark: i32,
+        first_job: i64,
+    ) -> Result<Writer, StoreError> {
+        Writer::open_inner(path, clock, DiskHooks::real(), Some((mark, first_job)))
+    }
+
+    fn open_inner(
+        path: &Path,
+        clock: Clock,
+        hooks: DiskHooks,
+        mark: Option<(i32, i64)>,
+    ) -> Result<Writer, StoreError> {
         let lock_file = lock_path(path);
         let file = OpenOptions::new()
             .create(true)
@@ -269,6 +291,20 @@ impl Writer {
             return Err(schema::foreign_error(path));
         }
         schema::refuse_newer(&conn, schema::steps())?;
+        if let Some((mark, _)) = mark {
+            let used: i64 = conn.query_row(
+                "SELECT (SELECT count(*) FROM sqlite_master) + (SELECT user_version FROM pragma_user_version())",
+                [],
+                |r| r.get(0),
+            )?;
+            if used != 0 {
+                return Err(StoreError::Db(format!(
+                    "{} 不是新建的空檔，不寫記號",
+                    path.display()
+                )));
+            }
+            conn.pragma_update(None, "application_id", mark)?;
+        }
         // WAL：寫的時候別人照樣讀得到。不支援的檔案系統上 SQLite 會悄悄留在別的模式，所以讀回來確認。
         conn.pragma_update(None, "journal_mode", "WAL")?;
         let mode: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
@@ -283,6 +319,12 @@ impl Writer {
         // 搬日誌交給 `Mover`；這條連線自己的門檻只當保險。
         conn.pragma_update(None, "wal_autocheckpoint", SELF_MOVE_AT_PAGES)?;
         schema::migrate(&mut conn, schema::steps())?;
+        if let Some((_, first_job)) = mark {
+            conn.execute(
+                "INSERT INTO sqlite_sequence (name, seq) VALUES ('jobs', ?1)",
+                [first_job - 1],
+            )?;
+        }
 
         // WAL 模式下連線開著時 `-wal` 檔一直在（搬完從頭重寫、不刪），所以把手開一次一直拿著。
         let wal_path = beside(path, "-wal");

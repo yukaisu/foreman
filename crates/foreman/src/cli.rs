@@ -89,6 +89,9 @@ pub const USAGE: &str = "用法：
   foreman web pair                    打開新首頁的按鈕、拿一組 8 位數的配對碼，在首頁頁頂輸入；碼用一次就作廢。
                                       只能在你自己的終端機下，控制程式要開著
   foreman web off                     關掉新首頁的按鈕，配過的瀏覽器一起失效
+  foreman stage init --db <資料檔>    建一份帶「測試環境」記號的新資料檔：只有它在 Claude 裡也取得到配對碼；
+                                      路徑上已經有檔、或是沒給 --db 時用的那份的位置，都不建
+  foreman stage check --db <資料檔>   看資料檔是不是測試環境那種（是回 0，不是回 1）
   foreman selfcheck [--db <資料檔>]   換新版之前，用這一版拿資料檔的副本試一遍改版與讀回；原本的資料檔不動
   foreman claude-check --candidate <claude 路徑> [--db <資料檔>] [--model <模型>] [--ai-path-prepend <資料夾>]
                                       拿這一版 Claude Code 在這台機器跑固定的幾項檢查，過了控制程式才會用它
@@ -126,6 +129,7 @@ pub fn main(raw: Vec<OsString>) -> u8 {
         ["run", ..] => crate::cmd_run::main(&raw[1..], USAGE),
         ["service", ..] => crate::cmd_service::main(&raw[1..], USAGE),
         ["web", ..] => crate::cmd_web::main(&raw[1..], USAGE),
+        ["stage", ..] => crate::cmd_stage::main(&raw[1..], USAGE),
         ["selfcheck", ..] => crate::cmd_selfcheck::main(&raw[1..], USAGE),
         ["claude-check", ..] => crate::cmd_claude_check::main(&raw[1..], USAGE),
         ["project", ..] => crate::cmd_project::main(&raw[1..], USAGE),
