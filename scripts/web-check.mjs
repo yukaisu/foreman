@@ -4056,6 +4056,9 @@ async function walkStageFour(browser, exe, out) {
       await writeFile(join(user, 'README.md'), '書單\n');
       await writeFile(join(user, 'scripts', 'check.sh'), `#!/bin/sh\nprintf '{"format":1,"total":1,"red":[],"skipped":[]}\\n' > "$FOREMAN_REPORT"\n`, { mode: 0o755 });
       await git(user, ['init', '-q']);
+      // 控制程式存提交讀的是這個 repo 的設定；沒有全域名字的機器上，沒寫在 repo 裡第一格就停。
+      await git(user, ['config', 'user.name', '使用者']);
+      await git(user, ['config', 'user.email', 'me@example.com']);
       await git(user, ['add', '-A']);
       await git(user, ['commit', '-q', '-m', '第一顆']);
       await git(user, ['remote', 'add', 'origin', remote]);

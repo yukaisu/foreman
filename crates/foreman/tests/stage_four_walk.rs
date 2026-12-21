@@ -191,6 +191,9 @@ impl Walk {
         )
         .unwrap();
         git(&user, &["init", "-q"]);
+        // 控制程式存提交讀的是這個 repo 的設定；CI 機器沒有全域的名字，沒寫在 repo 裡第一格就停。
+        git(&user, &["config", "user.name", "使用者"]);
+        git(&user, &["config", "user.email", "me@example.com"]);
         git(
             &user,
             &["update-index", "--add", "--chmod=+x", "scripts/check.sh"],
