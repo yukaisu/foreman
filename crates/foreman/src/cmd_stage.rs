@@ -170,12 +170,12 @@ fn default_places() -> Vec<PathBuf> {
 pub fn places_from(
     data: Option<OsString>,
     home: Option<OsString>,
-    passwd: Option<String>,
+    account_home: Option<String>,
 ) -> Vec<PathBuf> {
     [
         cmd_job::db_path(None, data, home.clone()),
         cmd_job::db_path(None, None, home),
-        cmd_job::db_path(None, None, passwd.map(OsString::from)),
+        cmd_job::db_path(None, None, account_home.map(OsString::from)),
     ]
     .into_iter()
     .flatten()

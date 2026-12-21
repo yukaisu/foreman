@@ -360,6 +360,12 @@ fn deploy_installs_into_the_stage_and_guards_the_real_one() {
     let r = s.run("deploy", &[("TOUCH_PROD", "1")]);
     assert_eq!(r.code, Some(1), "{}", r.all);
     assert!(r.all.contains("正式那套在這次操作中被改了"), "{}", r.all);
+    // 成功訊息排在比完指紋之後：被動到時不印「換成」。拿掉 guard_done 會紅。
+    assert!(
+        !r.all.contains("測試環境換成"),
+        "正式那套被改了還印了成功：{}",
+        r.all
+    );
     // 重起之後才失敗（這次啟動有對不上收掉）：也比了指紋；裝上去的紀錄不留舊的 commit，免得替它記過關。
     std::fs::write(stage.join("deployed"), "舊的\n").unwrap();
     let r = s.run("deploy", &[("TOUCH_PROD", "1"), ("JOURNAL", "mismatch")]);

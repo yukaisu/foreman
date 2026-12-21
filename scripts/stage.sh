@@ -156,7 +156,11 @@ cmd_setup() {
 	mkdir -p "$STAGE_HOME/outputs" "$STAGE_HOME/passed"
 	install_files
 	say "建帶記號的資料檔"
-	"$BIN" stage init --db "$DB"
+	# 建檔之後才失敗會留下空檔（下次 setup 會說「已經裝過」）：那種才印重來提示；路徑上本來就有東西那種不建、不印。
+	if ! "$BIN" stage init --db "$DB"; then
+		[[ ! -e $DB ]] || say "資料檔建到一半：確認 $STAGE_HOME 是測試環境專用的資料夾後整個刪掉，再重跑 setup" >&2
+		exit 1
+	fi
 	ON_FAIL="setup 沒做完。要從頭重來：$BIN service remove --name $NAME（已經裝了服務的話），確認 $STAGE_HOME 是測試環境專用的資料夾後整個刪掉，再重跑 setup"
 	say "發步驟表：改版工作（repo 這一版）、改程式（$FIRST_TABLES 那一版）"
 	"$BIN" table publish "$STAGE_HOME/tables/upgrade.toml" --why "測試環境開始用改版工作" --db "$DB"
