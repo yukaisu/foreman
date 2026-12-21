@@ -1,6 +1,7 @@
 //! 測試用的縮短開關 `FOREMAN_TEST_LINGER_MS` 只在開發建置裡：正式安裝的（release）認它的話，新版 Claude Code
 //! 第 6 項會沒等滿 60 秒就被記成驗過。`FOREMAN_TEST_PROC`（取配對碼時換一個假的 `/proc`）也一樣：正式的認它的話，
-//! AI 設一個環境變數就能騙過「是不是從 Claude Code 底下起的」。
+//! AI 設一個環境變數就能騙過「是不是從 Claude Code 底下起的」。`FOREMAN_TEST_SYS`（換一個假的 `/sys`）、
+//! `FOREMAN_TEST_AS`（指定這次下指令的當成誰）同理：正式的認它們的話，AI 設一個環境變數就成了你本人。
 //! 每個名字各守三件事：名字在兩個 crate 的 `src/` 裡只出現一次；往上兩行依序是 `#[cfg(debug_assertions)]` 與函式開頭；
 //! 根目錄 `Cargo.toml` 沒有替 release 打開 `debug-assertions`。
 //! 邊界：只看字面、掃磁碟上真的 `src/`。保護不到：用巨集拼出名字、在別處另讀同一個環境變數再傳進來——審查時看。
@@ -9,7 +10,12 @@
 use std::path::{Path, PathBuf};
 
 const NAME: &str = "FOREMAN_TEST_LINGER_MS";
-const NAMES: [&str; 2] = [NAME, "FOREMAN_TEST_PROC"];
+const NAMES: [&str; 4] = [
+    NAME,
+    "FOREMAN_TEST_PROC",
+    "FOREMAN_TEST_SYS",
+    "FOREMAN_TEST_AS",
+];
 
 fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {

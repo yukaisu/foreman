@@ -42,8 +42,16 @@ fn with_writer<T>(db: &Path, f: impl FnOnce(&Handle) -> T) -> T {
 
 /// 起執行檔；`HOME` 指到 `home`、`XDG_DATA_HOME` 照 `xdg` 設（`None` 是不設）。
 fn run_env(home: &Path, xdg: Option<&str>, args: &[&str]) -> Out {
+    run_as(home, xdg, args, None)
+}
+
+/// 同 `run_env`，`who` 給了就照它設開發版的「當成誰」開關（`person`、`editor`、`job`）。
+fn run_as(home: &Path, xdg: Option<&str>, args: &[&str], who: Option<&str>) -> Out {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_foreman"));
     cmd.args(args).env("HOME", home).env_remove("XDG_DATA_HOME");
+    if let Some(who) = who {
+        cmd.env("FOREMAN_TEST_AS", who);
+    }
     if let Some(x) = xdg {
         cmd.env("XDG_DATA_HOME", x);
     }
@@ -73,6 +81,12 @@ impl Site {
         let mut all: Vec<&str> = args.to_vec();
         all.extend(["--db", self.db.to_str().unwrap()]);
         run_env(&self.dir, Some(self.dir.to_str().unwrap()), &all)
+    }
+
+    fn run_by(&self, who: &str, args: &[&str]) -> Out {
+        let mut all: Vec<&str> = args.to_vec();
+        all.extend(["--db", self.db.to_str().unwrap()]);
+        run_as(&self.dir, Some(self.dir.to_str().unwrap()), &all, Some(who))
     }
 
     fn new_demo(&self, title: &str, extra: bool) -> Out {
@@ -2105,4 +2119,83 @@ fn new_keeps_purpose_about_and_risk_reason() {
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     let o = p.run(&["job", "show", "2"]);
     assert!(!o.out.contains("目標："), "沒給的不印：{}", o.out);
+}
+
+/// 誰下的指令收不收（`who`）：工作裡的 AI 下的寫入一律不收；編輯器裡的 AI 開得了工作、按得了開始，
+/// 核准、放棄、換版不收；你本人照收。不收的什麼都沒寫。拿掉 `Door::gate` 這支紅。
+#[test]
+fn who_runs_a_command_decides_whether_it_is_taken() {
+    let p = site("who");
+    let table = demo();
+    let new = [
+        "job",
+        "new",
+        table.to_str().unwrap(),
+        "--project",
+        "foreman",
+        "--title",
+        "t",
+        "--given",
+        "extra=false",
+    ];
+    let o = p.run_by("job", &new);
+    assert_eq!(o.code, Some(2), "{}{}", o.out, o.err);
+    assert_eq!(
+        o.first_err(),
+        "不收：這是工作裡的 AI 下的指令（測試指定）。這個指令只收你本人或編輯器裡的 AI 下。"
+    );
+    assert!(
+        !p.db.exists() || Reader::open(&p.db).unwrap().job(1).unwrap().is_none(),
+        "工作裡的 AI 開出了工作"
+    );
+
+    let o = p.run_by("editor", &new);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let o = p.run_by("editor", &["job", "start", "1", "--seen", "1"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let version = || {
+        readable(Reader::open(&p.db).unwrap().job(1).unwrap().unwrap())
+            .row
+            .version
+    };
+    assert_eq!(version(), 3);
+    for (who, args) in [
+        ("editor", &["job", "approve", "1", "--seen", "3"][..]),
+        (
+            "editor",
+            &["job", "reject", "1", "--seen", "3", "--note", "不對"],
+        ),
+        (
+            "editor",
+            &["job", "drop", "1", "--seen", "3", "--reason", "重複"],
+        ),
+        (
+            "editor",
+            &[
+                "job", "switch", "1", "--seen", "3", "--to", "1", "--why", "換",
+            ],
+        ),
+        (
+            "editor",
+            &["job", "switch-back", "1", "--seen", "3", "--why", "換回"],
+        ),
+        ("job", &["job", "approve", "1", "--seen", "3"]),
+        (
+            "job",
+            &["job", "drop", "1", "--seen", "3", "--reason", "重複"],
+        ),
+    ] {
+        let o = p.run_by(who, args);
+        assert_eq!(o.code, Some(2), "{who} {args:?}：{}{}", o.out, o.err);
+        let want = if who == "editor" {
+            "不收：這是編輯器裡的 AI 下的指令（測試指定）。核准這類只收你本人：請使用者在自己的終端機下，或在新首頁按。"
+        } else {
+            "不收：這是工作裡的 AI 下的指令（測試指定）。"
+        };
+        assert!(o.first_err().starts_with(want), "{who} {args:?}：{}", o.err);
+        assert_eq!(version(), 3, "{who} {args:?} 被擋卻寫了");
+    }
+    let o = p.run_by("person", &["job", "approve", "1", "--seen", "3"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert_eq!(version(), 4);
 }

@@ -636,18 +636,18 @@ fn selfcheck_result_shows_on_the_running_daemons_page() {
     )
     .unwrap();
     assert_eq!(upgrade_raw(&db), None);
-    // 工人起的 AI 下的試跑不送：頁頂是給人看的系統狀態。拿掉 `tell_daemon` 開頭那道守門這裡紅
+    // 工作裡的 AI 下的試跑不送：頁頂是給人看的系統狀態。拿掉 `send_note` 開頭那道守門這裡紅
     // （跑的是下一版範例程式：單獨跑這支檔前先 `cargo build --locked -p foreman --example foreman-next`）。
     let out = run_env(
         Bin::Next("broken"),
         &dir,
         &["selfcheck", "--db", db.to_str().unwrap()],
-        &[("FOREMAN_JOB", "1")],
+        &[("FOREMAN_TEST_AS", "job")],
     );
     assert_eq!(out.code, Some(1), "{}", out.show());
     assert!(
         out.out
-            .contains("有 FOREMAN_JOB（工人起的 AI）：不把結果交給控制程式"),
+            .contains("不收：這是工作裡的 AI 下的指令（測試指定）。這個指令只收你本人或編輯器裡的 AI 下。網頁不會顯示這次結果"),
         "{}",
         out.show()
     );

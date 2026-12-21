@@ -3,10 +3,9 @@
 //!
 //! `set` 沒給的從 repo 讀：主分支看 `origin/HEAD`，讀不到就要求給 `--branch`；遠端看 origin 的網址（`--local` 表示不用遠端）。
 //! 查：路徑是 repo 最上層、主分支在、檢查腳本在。錯一次印完，結束碼 2。
-//! 只有人能下：環境裡有 `FOREMAN_JOB`、`FOREMAN_RUN`（工人起的 AI 的環境）就不收，免得 AI 把工作指到別的 repo。
+//! 工作裡的 AI 下的不收（`Door` 先認是誰下的，見 `who`），免得 AI 把工作指到別的 repo；你本人、編輯器裡的 AI 收。
 //! 寫入一律經 `Door`：控制程式開著就走指令通道。
 
-use crate::cmd_job::criteria::AI_ENV;
 use crate::cmd_job::{self, Ctx, open_reader, report};
 use crate::cmd_table::say;
 use crate::inbox::door::Door;
@@ -38,12 +37,6 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     match parsed.sub {
         Sub::List => list(&ctx),
         Sub::Set(set) => {
-            if let Some(name) = AI_ENV.iter().find(|n| std::env::var_os(n).is_some()) {
-                eprintln!(
-                    "不收：環境裡有 {name}，這是工人起的 AI 的環境；登記專案只准人下，請你自己在終端機下這個指令"
-                );
-                return 2;
-            }
             let project = match check(set) {
                 Ok(p) => p,
                 Err(all) => {
