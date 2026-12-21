@@ -284,8 +284,9 @@ try {
       await press('#panel button[data-button="B14"]', '〔核准〕');
       j = await gate('merge', '5-merge', 3 * AI_MAX);
       pr = j.pr?.number;
+      const before = (await job()).version;
       await press('#panel button[data-button="B24"]', '〔合併〕');
-      await finishCheck(pr, true);
+      await finishCheck(pr, true, before);
     } else {
       // 2 的前半：退回重寫寫一句，新計畫照改才核准。
       const before = j.version;
@@ -352,8 +353,9 @@ try {
         `用備案 claude --resume ${convo}（網頁版 VSCode 的 Claude 外掛打不開程式開的對話）；交代當下 README 沒改；` +
         `退回去修後 PR #${pr} 改動${added(second, `VSCode 來過 ${N}`) ? '有' : '沒有'}「VSCode 來過 ${N}」、${added(second, `合併前退回過 ${N}`) ? '有' : '沒有'}「合併前退回過 ${N}」（resume-reply.txt、pr-diff-second.txt）`);
 
+      const atMerge = (await job()).version;
       await press('#panel button[data-button="B24"]', '〔合併〕');
-      await finishCheck(pr, false);
+      await finishCheck(pr, false, atMerge);
     }
   }
 
@@ -364,11 +366,15 @@ try {
   }
 
   // 合併後：PR 是 MERGED、工作走完；--criteria screens 另看交接那格是不是過。
-  async function finishCheck(pr, handoff) {
+  // `before`：按〔合併〕之前的版本號。
+  async function finishCheck(pr, handoff, before) {
     // 合併之後還有寫交接（AI）與收尾兩格：看資料檔的狀態變成 done。
     // 停下等人或停住（waiting_you、halted）就不再等：不會自己走下去，寫出停在哪一格、為什麼。
     const status = () => sql('SELECT status FROM jobs WHERE id = ?', id)[0]?.status;
     const stuck = (x) => x === 'waiting_you' || x === 'halted';
+    // 剛按〔合併〕時工作還停在合併關卡（也是 waiting_you）：先等它離開關卡（版本號比按之前大），最多 2 分鐘。
+    const version = () => sql('SELECT version FROM jobs WHERE id = ?', id)[0]?.version;
+    for (const t = Date.now(); Date.now() - t < 2 * MIN && version() <= before; ) await page.waitForTimeout(1000);
     for (const t = Date.now(); Date.now() - t < 2 * AI_MAX && status() !== 'done' && !stuck(status()); ) await page.waitForTimeout(5000);
     const done = status() === 'done';
     const state = status();
