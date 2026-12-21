@@ -994,6 +994,9 @@ fn given_files_do_not_follow_a_from_user_link() {
     std::fs::create_dir_all(given.join("sub")).unwrap();
     std::fs::write(given.join("shot.png"), "圖").unwrap();
     std::fs::write(given.join(".hidden"), "點").unwrap();
+    // 指到外面檔的捷徑：不跟著複製（拿掉 `put_given` 的「不是捷徑」判斷這裡會紅）。
+    std::fs::write(top.join("secret.txt"), "外面的").unwrap();
+    std::os::unix::fs::symlink(top.join("secret.txt"), given.join("link.png")).unwrap();
     let work = top.join("work");
     std::fs::create_dir_all(&work).unwrap();
     std::os::unix::fs::symlink(&outside, work.join("foreman-from-user")).unwrap();
@@ -1017,6 +1020,29 @@ fn given_files_do_not_follow_a_from_user_link() {
         listing(&from.join("outputs")),
         ["shot.png"],
         "只複製最上層的一般檔"
+    );
+}
+
+/// 產出資料夾有一個讀不了的檔：放到一半失敗，已經複製的那幾個也拿掉（題目不提，不留沒人講的副本），這一格照樣做。
+#[test]
+fn a_half_copied_output_folder_is_taken_away() {
+    let top = worker_common::temp_dir("given-half");
+    let given = top.join("given");
+    std::fs::create_dir_all(&given).unwrap();
+    std::fs::write(given.join("a.png"), "圖").unwrap();
+    std::fs::write(given.join("b.png"), "讀不了").unwrap();
+    std::fs::set_permissions(given.join("b.png"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    let ((f, _, _), work) = worker_with_in(top.clone(), "true", "true", true, None, Some(&given));
+    std::fs::set_permissions(given.join("b.png"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(f.outcome, Outcome::Passed { children: None });
+    assert!(
+        !work.join("foreman-from-user/outputs").exists(),
+        "放一半的要拿掉"
+    );
+    let steps = std::fs::read_to_string(top.join("j7-r2").join(STEPS_FILE)).unwrap();
+    assert!(
+        steps.contains("前面幾格給使用者看的檔沒放進 AI 那份"),
+        "{steps}"
     );
 }
 

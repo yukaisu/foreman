@@ -1124,6 +1124,7 @@ fn before_ai(dir: &Path, root: &Path, mut order: Order) -> Order {
         };
         if let Err(why) = put {
             step(dir, &format!("這次的改動沒放進 AI 那份：{why}"));
+            drop_half(dir, &work, super::CHANGES_FILE);
             if let Some(b) = &mut order.brief {
                 b.changes = None;
             }
@@ -1134,6 +1135,7 @@ fn before_ai(dir: &Path, root: &Path, mut order: Order) -> Order {
         let put = put_given(&work, &g.dir);
         if let Err(why) = &put {
             step(dir, &format!("前面幾格給使用者看的檔沒放進 AI 那份：{why}"));
+            drop_half(dir, &work, super::GIVEN_DIR);
         }
         if let Some(b) = &mut order.brief {
             b.given = match put {
@@ -1157,11 +1159,27 @@ fn from_user_dir(work: &Path, sub: &str) -> Result<PathBuf, String> {
     Ok(at)
 }
 
-/// 刪掉上一次放的「這次的改動」與前面幾格的檔。
+/// 刪掉上一次放的「這次的改動」與前面幾格的檔；一項刪不掉照樣試另一項，錯誤併在一起回。
 fn clear_looks(work: &Path) -> Result<(), String> {
-    from_user_dir(work, super::CHANGES_FILE)?;
-    from_user_dir(work, super::GIVEN_DIR)?;
-    Ok(())
+    let errs: Vec<String> = [super::CHANGES_FILE, super::GIVEN_DIR]
+        .into_iter()
+        .filter_map(|sub| from_user_dir(work, sub).err())
+        .collect();
+    if errs.is_empty() {
+        Ok(())
+    } else {
+        Err(errs.join("；"))
+    }
+}
+
+/// 放到一半失敗：拿掉已經放的那一部分（題目不提它，留著只會讓 AI 那份多一份沒人講的檔）；刪不掉記一行。
+fn drop_half(dir: &Path, work: &Path, sub: &str) {
+    if let Err(why) = from_user_dir(work, sub) {
+        step(
+            dir,
+            &format!("{}/{sub} 放到一半的沒刪掉：{why}", super::FROM_USER),
+        );
+    }
 }
 
 /// 在控制程式那份算這次的改動（`workspace::changes_text`），寫成 AI 那份的 `foreman-from-user/changes.txt`。

@@ -246,13 +246,13 @@ pub struct OrderChanges {
     pub pr: Option<OrderChangesPr>,
 }
 
-/// 「這次的改動」那段寫的 PR：號碼、網址、控制程式記下的合併了沒（合併那格合完就記，不另外問 GitHub）。
+/// 「這次的改動」那段寫的 PR：號碼、網址、控制程式記下的狀態（資料檔 `prs.state` 原字：`merged`、`closed`、其他算還開著；
+/// 合併那格合完、收尾關掉時就記，不另外問 GitHub）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderChangesPr {
     pub number: i64,
     pub url: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub merged: bool,
+    pub state: String,
 }
 
 /// 派工單帶的「前面幾格給使用者看的檔」：產出資料夾在哪；`files` 由工人複製完填（排好序的檔名），控制程式寫的是空的。

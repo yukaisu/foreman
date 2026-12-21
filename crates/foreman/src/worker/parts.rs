@@ -143,11 +143,12 @@ fn push_changes(text: &mut String, changes: Option<&OrderChanges>) {
     };
     text.push_str(&format!("\n\n{CHANGES_TITLE}\n"));
     if let Some(pr) = &c.pr {
-        text.push_str(&if pr.merged {
-            format!("PR #{}（{}）已經合併。\n", pr.number, pr.url)
-        } else {
-            format!("PR #{}（{}）還開著，還沒合併。\n", pr.number, pr.url)
-        });
+        let how = match pr.state.as_str() {
+            "merged" => "已經合併",
+            "closed" => "已經關閉，沒有合併",
+            _ => "還開著，還沒合併",
+        };
+        text.push_str(&format!("PR #{}（{}）{how}。\n", pr.number, pr.url));
     }
     text.push_str(&format!(
         "你所在的資料夾是 AI 做事用的那份：檔案內容就是送出的樣子，但它的 git 不提交、沒有遠端、也沒有 main。\n\

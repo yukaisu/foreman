@@ -1248,9 +1248,9 @@ impl<V: Services> Watcher<V> {
             .pr_row(job)
             .map_err(later)?
             .map(|p| OrderChangesPr {
-                merged: p.state == "merged",
                 number: p.number,
                 url: p.url,
+                state: p.state,
             });
         Ok(OrderChanges { main, pr })
     }

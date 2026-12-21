@@ -548,10 +548,10 @@ fn the_changes_and_given_sections_follow_the_order() {
     for not in [CHANGES_TITLE, GIVEN_TITLE, "changes.txt"] {
         assert!(!before.contains(not), "沒帶不印：{before}");
     }
-    let pr = |merged: bool| OrderChangesPr {
+    let pr = |state: &str| OrderChangesPr {
         number: 4,
         url: "https://github.com/o/r/pull/4".to_string(),
-        merged,
+        state: state.to_string(),
     };
     let set = |o: &mut foreman::worker::message::Order, c: Option<OrderChanges>| {
         o.brief.as_mut().unwrap().changes = c;
@@ -560,7 +560,7 @@ fn the_changes_and_given_sections_follow_the_order() {
         &mut o,
         Some(OrderChanges {
             main: "trunk".to_string(),
-            pr: Some(pr(true)),
+            pr: Some(pr("merged")),
         }),
     );
     let merged = prompt_text(&o);
@@ -578,7 +578,18 @@ fn the_changes_and_given_sections_follow_the_order() {
         &mut o,
         Some(OrderChanges {
             main: "main".to_string(),
-            pr: Some(pr(false)),
+            pr: Some(pr("closed")),
+        }),
+    );
+    has(
+        &prompt_text(&o),
+        &["PR #4（https://github.com/o/r/pull/4）已經關閉，沒有合併。\n"],
+    );
+    set(
+        &mut o,
+        Some(OrderChanges {
+            main: "main".to_string(),
+            pr: Some(pr("mergeable")),
         }),
     );
     has(
