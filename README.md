@@ -1641,7 +1641,7 @@ cargo test --locked -p foreman --test service_install -- --nocapture
 
 控制程式的新版先裝進一套跟正式分開的測試環境，由 AI 自己在真瀏覽器按完網頁、把一件練習工作走到合併，過了才換到正式那套。你不用被找來按網頁。
 
-**什麼時候走**：PR 合併進主分支之後，在主分支上那個 commit 依序 deploy、走一輪、promote；PR 還沒合併時不必走。promote 只認「在測試環境過了、而且已經進 `origin/main`」的那個 commit，squash 合併會把 PR 的改動做成一個新 commit，合併前對 PR 走過的那輪它不認，還是得在主分支再走一次。好幾個 PR 先後合併，等要換正式版時在主分支最新那個 commit 走一輪就好。
+**什麼時候走**：PR 合併進主分支之後，本機先切到合併後的主分支（`git switch main && git pull`），在那個 commit 依序 `scripts/stage.sh deploy`、`node scripts/stage-walk.mjs`、`scripts/stage.sh promote`；PR 還沒合併時不必走。deploy 與 promote 用的都是本機目前的 commit，沒先 pull 就會裝成合併前的舊版。promote 只認「在測試環境過了、而且已經進 `origin/main`」的那個 commit，squash 合併會把 PR 的改動做成一個新 commit，合併前對 PR 走過的那輪它不認，還是得在主分支再走一次。好幾個 PR 先後合併，等要換正式版時在主分支最新那個 commit 走一輪就好。
 
 | 要做的事 | 指令 | 多久 |
 |---|---|---|
