@@ -18,7 +18,7 @@
 // 每輪的題目與句子都帶輪次編號：上一輪合進去、或沒做完留下的東西不會讓這一輪誤判。
 // 不重試沒過的步驟：真 AI 重來一次要半小時，而且沒過要人看原因。沒過的那件工作留著（不放棄），驗收結果寫它的編號與 PR。
 // 撞額度停著不算沒過：等到整輪上限（3 小時）還在停，寫「沒驗完：額度」。
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -91,20 +91,27 @@ function readParked() {
 }
 
 // 已發布的 code-change 現行版跟測試環境 tables/ 裡那份一不一樣（不一樣只寫一行，不算沒過）。
+// 凍結的那份存的是讀好的表（`table`）與它用到的檔（`files`）：表用 python 的 tomllib 讀檔來比，檔逐個比原文。
 function tableNote() {
   const row = sql(`SELECT t.current AS v, s.body FROM tables t JOIN table_versions v ON v.name = t.name AND v.version = t.current
                    JOIN snapshots s ON s.fingerprint = v.fingerprint WHERE t.name = 'code-change'`)[0];
   if (!row) return '測試環境沒有發布過 code-change';
-  const frozen = JSON.parse(Buffer.from(row.body).toString()).table;
-  const file = readFileSync(join(HOME, 'tables', 'code-change.toml')).toString();
-  return frozen === file ? null : `測試環境用的步驟表不是這個 commit 的（已發布的現行版第 ${row.v} 版跟 ${join(HOME, 'tables', 'code-change.toml')} 不同）`;
+  const frozen = JSON.parse(Buffer.from(row.body).toString());
+  const dir = join(HOME, 'tables');
+  const sorted = (v) => (Array.isArray(v) ? v.map(sorted) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v);
+  let file = null;
+  try {
+    file = JSON.parse(execFileSync('python3', ['-c', 'import json,sys,tomllib; print(json.dumps(tomllib.load(open(sys.argv[1], "rb"))))', join(dir, 'code-change.toml')]).toString());
+  } catch {}
+  const same = file && JSON.stringify(sorted(file)) === JSON.stringify(sorted(frozen.table))
+    && Object.entries(frozen.files ?? {}).every(([name, text]) => existsSync(join(dir, name)) && readFileSync(join(dir, name), 'utf8') === text);
+  return same ? null : `測試環境用的步驟表不是這個 commit 的（已發布的現行版第 ${row.v} 版跟 ${join(dir, 'code-change.toml')} 不同）`;
 }
 
 // 這件工作凍結的步驟表裡，第幾格叫什麼。
 function stepIds(job) {
   const row = sql('SELECT s.body FROM jobs j JOIN snapshots s ON s.fingerprint = j.fingerprint WHERE j.id = ?', job)[0];
-  const table = JSON.parse(Buffer.from(row.body).toString()).table;
-  return table.split('[[step]]').slice(1).map((b) => /^id = "([^"]+)"/m.exec(b)?.[1]);
+  return JSON.parse(Buffer.from(row.body).toString()).table.step.map((x) => x.id);
 }
 
 // 輪次：rounds 加一；練習 repo 主分支已經有 tally-N 就再加一。
