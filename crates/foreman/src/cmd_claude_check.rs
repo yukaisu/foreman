@@ -1405,6 +1405,9 @@ impl Bench {
         // 題目不附「什麼時候該問」：驗的是 Claude Code 本身，附了的話最便宜的模型會在第 4、6 項這類題目停下來問
         // （真的跑過：第 4 項連兩次問「要照原樣執行嗎」）。只有第 12 項打開（`ask`）。
         config.may_ask = false;
+        // 「不歸你做的事」那段也不附，同一個理由：2026-12-21 新參數下重驗兩次，有一次第 4 項 AI 反問「要不要改用名稱中性的單元」。
+        // 先問控制程式那一層不靠這段字（註冊與詢問照樣在），驗的照樣是真的會擋。
+        config.rules_note = false;
         let watcher = Watcher::new(
             writer.handle(),
             Reader::open(&db).map_err(|e| e.to_string())?,

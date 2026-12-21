@@ -111,9 +111,9 @@ const HELLO_LIMIT: Duration = Duration::from_secs(60);
 /// `timeout`）改了就跟著改，保持比它短。
 const ANSWER_WAIT: Duration = Duration::from_secs(10);
 
-/// 等輸入寫完、等確認時多久看一次。用輪詢不用 Condvar：`StdinSlot` 的鎖每一輪（補正那一輪）換一把新的，
-/// 一個 Condvar 配不同的鎖在標準函式庫是未定義的用法；輪詢只在題目或插話正在寫時才會等，5 毫秒的延遲對 30 秒時限不算什麼。
-/// 什麼時候換成 Condvar：`StdinSlot` 改成整個工人共用一把鎖時。
+/// 等輸入寫完、等確認時多久看一次。用輪詢不用 Condvar：要用的話放回輸入的每一方（送題目、送話、回答）都得記得通知，
+/// 少通知一處就變成等滿 10 秒；輪詢不靠別人通知，而且只在題目或插話正在寫時才會等，5 毫秒的延遲對 30 秒時限不算什麼。
+/// 什麼時候換成 Condvar：放回輸入收成一個函式、通知只寫一處時。
 const SLOT_POLL: Duration = Duration::from_millis(5);
 
 /// 「讀輸出」記下的事，回報與最後的判斷都讀這一份。
@@ -1693,6 +1693,7 @@ fn log_denied(g: &Guarding, denied: Vec<guard::Ask>) {
 /// 輸入已經關了（看到算數的結果行、或 AI 結束）不寫。拿、放的規矩跟 `send_prompt`、`chat::send_says` 一樣：
 /// 鎖裡拿出來、鎖外寫、寫完鎖裡放回，那時看到要關就丟掉。寫成了回 `true`。
 /// 拿掉「等」這一步 tests/worker_guard.rs 的「插話寫到一半來了詢問」紅。
+/// 「輸入已經關了就不寫、寫完看到要關就丟掉」是防禦，沒有測試守：拿掉的後果是多等到時限、或晚一點才關輸入，結果仍然是擋，不會放行。
 fn reply(slot: &Mutex<StdinSlot>, text: &str) -> bool {
     let deadline = Instant::now() + ANSWER_WAIT;
     let mut stdin = loop {

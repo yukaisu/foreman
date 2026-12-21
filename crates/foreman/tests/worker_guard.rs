@@ -143,6 +143,10 @@ fn unknown_ask_gets_an_error() {
     assert_eq!(ran.code, Some(0), "{}", ran.stderr);
     let said = did(&dir);
     assert!(said.contains("回錯：控制程式不認得這種詢問"), "{said}");
+    let asks = read_asks(&dir).unwrap();
+    assert_eq!(asks.len(), 1);
+    assert_eq!(asks[0].rule.as_deref(), Some("unknown-ask"));
+    assert_eq!(asks[0].verdict, "deny");
 }
 
 /// 插話正在寫進 AI 輸入（很長、AI 還沒讀，寫的那一方卡住）時來了詢問：等它寫完再回答，動作沒被誤擋。

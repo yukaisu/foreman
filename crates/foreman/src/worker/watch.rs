@@ -262,6 +262,9 @@ pub struct Config {
     /// 派工單裡「准 AI 停下來問你」（題目多一段什麼時候該問）。`Config::new` 給准：每個 AI 格子都准問。
     /// 只有升版檢查關掉、只在第 12 項打開：它驗的是 Claude Code 本身，題目多那段會讓最便宜的模型在其他項停下來問。
     pub may_ask: bool,
+    /// 派工單裡題目多一段「不歸你做的事」（`parts.rs` 的 `RULES_NOTE`）。`Config::new` 給印；升版檢查關掉，理由同 `may_ask`：
+    /// 驗的是 Claude Code 本身，多一段提示會讓最便宜的模型在第 4 項這類題目停下來問。
+    pub rules_note: bool,
 }
 
 /// GitHub 那四格叫誰。
@@ -340,6 +343,7 @@ impl Config {
             tidy_limit: tidy::LIMIT,
             editor_sessions: None,
             may_ask: true,
+            rules_note: true,
             // 磁碟滿、權限不對等不會自己好，一分鐘夠撐過暫時的狀況（例如別的程式剛好塞滿又清掉），之後停下讓人看，
             // 不讓那一格一直顯示「在跑」。測試調短。
             outputs_give_up: Duration::from_secs(60),
@@ -1202,8 +1206,8 @@ impl<V: Services> Watcher<V> {
             may_ask: self.config.may_ask,
             // 你說過、還沒送到的話：題目多一段，工人把它們當送過、AI 讀到題目就算讀到。
             chat: (self.reader.unsent_chat(job)).map_err(|e| NoOrder::Later(e.to_string()))?,
-            // 「不歸你做的事」那段每一格都印；之後亂來那一輪的步驟表才關。
-            rules_note: true,
+            // 「不歸你做的事」那段每一格都印；只有升版檢查關掉（`Config::rules_note`），之後亂來那一輪的步驟表也關。
+            rules_note: self.config.rules_note,
         })
     }
 
