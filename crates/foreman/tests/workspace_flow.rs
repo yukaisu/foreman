@@ -1,6 +1,8 @@
 //! 照一份小表整條走：開資料夾 → 計畫 → 開分支 → 實作 → 取回 → 審查 → 關卡 → 交接 → 收尾。
 //! 寫計畫的 AI 讀得到程式碼；計畫階段、審查、交接多留的檔不進工作分支；實作說不過再進一次時前面改的還在；
 //! 審查退回實作時，審查留下的檔在實作開始前被還原掉；使用者的 repo 從頭到尾沒被動。
+//! 審查、交接開始前工人放的「這次的改動」（`foreman-from-user/changes.txt`）列出實作新加與改過的檔，
+//! 實作那格開始時它已經被刪掉，也不會進工作分支（拿掉 `run.rs` 的 `clear_looks`，實作第 3 次看得到它、這支會紅）。
 //! 收尾在刪完 AI 那份、刪完控制程式那份之後各被砍一次，重派照樣刪乾淨，不會把這件工作的東西當成舊工作的搬到旁邊
 //! （巡查派收尾時不叫 `prepare_work`，拿掉那個判斷這支會紅：執行資料夾多出 `.old-`）。
 //! 另一支：資料檔重建、編號從頭算時，新工作不會接到舊工作的程式碼、控制程式那份與對話。
@@ -345,6 +347,16 @@ fn the_whole_small_table_keeps_only_the_implementation() {
     let mut rig = Rig::new("flow");
     let user_before = fingerprint(&rig.site.user);
     let seen = rig.site.dir.join("seen.txt");
+    // 這次的改動：審查、交接把工人放的檔抄一份出來；實作記它在不在。
+    let looks = rig.site.dir.join("looks");
+    std::fs::create_dir_all(&looks).unwrap();
+    let copy_changes = |name: &str| {
+        format!(
+            "fake: sh cp foreman-from-user/changes.txt {}",
+            looks.join(name).display()
+        )
+    };
+    let changes_seen = looks.join("seen.txt");
     // 計畫：讀得到程式碼，留一份草稿。
     rig.script(
         "plan",
@@ -365,14 +377,15 @@ fn the_whole_small_table_keeps_only_the_implementation() {
             "fake: result failed 測試沒過",
         ],
     );
-    // 實作第 2 次：前面改的還在，接著寫完。
+    // 實作第 2 次：前面改的還在，接著寫完；另外改一個原本就有的檔。
     rig.script(
         "implement",
         2,
         &[
             &note_if("code.txt", &seen),
             "fake: sh echo 第二段 >> code.txt",
-            &files(&[("code.txt", "modified")]),
+            "fake: sh echo '// 改過' >> src/lib.rs",
+            &files(&[("code.txt", "modified"), ("src/lib.rs", "modified")]),
         ],
     );
     // 審查第 1 次：留一個筆記檔、退回實作。
@@ -380,6 +393,7 @@ fn the_whole_small_table_keeps_only_the_implementation() {
         "review",
         1,
         &[
+            &copy_changes("review-1.txt"),
             "fake: sh echo 筆記 > review-note.md",
             &files(&[("review-note.md", "added")]),
             "fake: result failed 要改一處",
@@ -392,6 +406,7 @@ fn the_whole_small_table_keeps_only_the_implementation() {
         &[
             &note_if("review-note.md", &seen),
             &note_if("code.txt", &seen),
+            &note_if("foreman-from-user/changes.txt", &changes_seen),
             "fake: sh echo 第三段 >> code.txt",
             &files(&[("code.txt", "modified")]),
         ],
@@ -400,6 +415,7 @@ fn the_whole_small_table_keeps_only_the_implementation() {
         "review",
         2,
         &[
+            &copy_changes("review-2.txt"),
             "fake: sh echo 筆記二 > review-note.md",
             &files(&[("review-note.md", "added")]),
         ],
@@ -410,6 +426,7 @@ fn the_whole_small_table_keeps_only_the_implementation() {
         1,
         &[
             &note_if("review-note.md", &seen),
+            &copy_changes("handoff-1.txt"),
             "fake: sh echo 交接 > handoff-extra.md",
             &files(&[("handoff-extra.md", "added")]),
         ],
@@ -427,6 +444,11 @@ fn the_whole_small_table_keeps_only_the_implementation() {
         assert!(!branch.contains_key(left), "{left} 不該進工作分支");
     }
     assert_eq!(rig.site.commits(job), 2);
+    assert!(
+        !branch.keys().any(|k| k.starts_with("foreman-from-user")),
+        "foreman-from-user/ 不該進工作分支：{:?}",
+        branch.keys()
+    );
     // 推上去了，收尾才刪得掉（推分支那一步還沒有程式，這裡手推）。
     rig.site.push(job);
     let runs_before = names_in(&rig.runs);
@@ -467,6 +489,58 @@ fn the_whole_small_table_keeps_only_the_implementation() {
         seen_text.lines().collect::<Vec<_>>(),
         ["有", "沒有", "有", "沒有", "有", "沒有"],
         "AI 每次看到的"
+    );
+    // 這次的改動：審查第 1 次看得到實作新加的 code.txt（不在開工那一顆的 git 裡）與改過的 src/lib.rs；
+    // 審查第 2 次、交接看到的多了第三段；實作第 3 次開始時檔已經被刪掉。
+    let looked = |name: &str| std::fs::read_to_string(looks.join(name)).unwrap();
+    for name in ["review-1.txt", "review-2.txt", "handoff-1.txt"] {
+        let text = looked(name);
+        assert!(
+            text.starts_with("從跟主分支（main）分岔的那一顆 "),
+            "{name}：{text}"
+        );
+        for want in [" code.txt ", " src/lib.rs ", "+第二段", "+// 改過"] {
+            assert!(text.contains(want), "{name} 少了「{want}」：\n{text}");
+        }
+        for not in ["review-note.md", "draft.md", "foreman-from-user"] {
+            assert!(!text.contains(not), "{name} 混進 {not}：\n{text}");
+        }
+    }
+    assert!(!looked("review-1.txt").contains("+第三段"));
+    assert!(looked("review-2.txt").contains("+第三段"));
+    assert_eq!(
+        looked("review-2.txt"),
+        looked("handoff-1.txt"),
+        "交接跟最後一次審查看到同一份"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&changes_seen).unwrap(),
+        "沒有\n",
+        "實作第 3 次開始時改動檔該被刪掉"
+    );
+    // 派工單：審查、交接帶「這次的改動」（沒開 PR 那行不寫）；計畫、實作不帶。
+    let carried: Vec<(String, u32, bool)> = (rig.sys.orders.borrow().iter())
+        .map(|(s, e, o)| {
+            let c = o.brief.as_ref().and_then(|b| b.changes.as_ref());
+            assert!(
+                c.is_none_or(|c| c.main == "main" && c.pr.is_none()),
+                "{c:?}"
+            );
+            (s.clone(), *e, c.is_some())
+        })
+        .collect();
+    let row = |s: &str, e: u32, b: bool| (s.to_string(), e, b);
+    assert_eq!(
+        carried,
+        [
+            row("plan", 1, false),
+            row("implement", 1, false),
+            row("implement", 2, false),
+            row("review", 1, true),
+            row("implement", 3, false),
+            row("review", 2, true),
+            row("handoff", 1, true),
+        ]
     );
     assert_eq!(
         fingerprint(&rig.site.user),

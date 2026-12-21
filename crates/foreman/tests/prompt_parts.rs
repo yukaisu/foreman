@@ -529,3 +529,113 @@ fn the_midway_section_is_only_for_orders_with_a_brief() {
         &["## 做到一半收到使用者的話時\n", "files 與文字照整格交"],
     );
 }
+
+/// 看結果的格子（審程式、交接）：派工單帶了「這次的改動」才印那段，PR 已合併、還開著、還沒開各一種寫法；
+/// 帶了前面幾格的檔（工人填了檔名）才印那段，檔名照工人給的順序。都沒帶時題目跟改前一字不差。
+#[test]
+fn the_changes_and_given_sections_follow_the_order() {
+    use foreman::worker::message::{OrderChanges, OrderChangesPr, OrderGiven};
+    use foreman::worker::parts::{CHANGES_TITLE, GIVEN_TITLE};
+    let mut o = worker_common::order("照下面做。", Vec::new());
+    o.brief = Some(serde_json::from_value(serde_json::json!({"title": "加搜尋"})).unwrap());
+    let before = prompt_text(&o);
+    // 沒帶時派工單序列化也一樣（舊工人讀得懂、記錄一字不差）。
+    let json = serde_json::to_value(o.brief.as_ref().unwrap()).unwrap();
+    assert!(
+        json.get("changes").is_none() && json.get("given").is_none(),
+        "{json}"
+    );
+    for not in [CHANGES_TITLE, GIVEN_TITLE, "changes.txt"] {
+        assert!(!before.contains(not), "沒帶不印：{before}");
+    }
+    let pr = |state: &str| OrderChangesPr {
+        number: 4,
+        url: "https://github.com/o/r/pull/4".to_string(),
+        state: state.to_string(),
+    };
+    let set = |o: &mut foreman::worker::message::Order, c: Option<OrderChanges>| {
+        o.brief.as_mut().unwrap().changes = c;
+    };
+    set(
+        &mut o,
+        Some(OrderChanges {
+            main: "trunk".to_string(),
+            pr: Some(pr("merged")),
+        }),
+    );
+    let merged = prompt_text(&o);
+    has(
+        &merged,
+        &[
+            "\n\n## 這次的改動\nPR #4（https://github.com/o/r/pull/4）已經合併。\n",
+            "它的 git 不提交、沒有遠端、也沒有 main",
+            "在 foreman-from-user/changes.txt：",
+            "這個專案叫 trunk",
+        ],
+    );
+    assert!(!merged.contains("還沒合併"));
+    set(
+        &mut o,
+        Some(OrderChanges {
+            main: "main".to_string(),
+            pr: Some(pr("closed")),
+        }),
+    );
+    has(
+        &prompt_text(&o),
+        &["PR #4（https://github.com/o/r/pull/4）已經關閉，沒有合併。\n"],
+    );
+    set(
+        &mut o,
+        Some(OrderChanges {
+            main: "main".to_string(),
+            pr: Some(pr("mergeable")),
+        }),
+    );
+    has(
+        &prompt_text(&o),
+        &["PR #4（https://github.com/o/r/pull/4）還開著，還沒合併。\n"],
+    );
+    set(
+        &mut o,
+        Some(OrderChanges {
+            main: "main".to_string(),
+            pr: None,
+        }),
+    );
+    let no_pr = prompt_text(&o);
+    assert!(!no_pr.contains("PR #"), "{no_pr}");
+    has(&no_pr, &["## 這次的改動\n你所在的資料夾是 AI 做事用的那份"]);
+    // 前面幾格的檔：沒填檔名（工人沒放成）不印；填了印檔名與資料夾。
+    set(&mut o, None);
+    o.brief.as_mut().unwrap().given = Some(OrderGiven {
+        dir: PathBuf::from("/srv/out/1-加搜尋"),
+        files: vec![],
+    });
+    assert!(!prompt_text(&o).contains(GIVEN_TITLE));
+    o.brief.as_mut().unwrap().given = Some(OrderGiven {
+        dir: PathBuf::from("/srv/out/1-加搜尋"),
+        files: vec!["desktop.png".to_string(), "phone.png".to_string()],
+    });
+    has(
+        &prompt_text(&o),
+        &[
+            "## 前面幾格給使用者看的檔\n前面的格子放進 foreman-to-user/ 的截圖、報告已經搬走，複製了一份在 foreman-from-user/outputs/：\ndesktop.png、phone.png\n",
+        ],
+    );
+    // 位置：在「這個 repo 的 CLAUDE.md」前面。
+    set(
+        &mut o,
+        Some(OrderChanges {
+            main: "main".to_string(),
+            pr: None,
+        }),
+    );
+    let text = prompt_text(&o);
+    let (c, g, notes) = (
+        text.find(CHANGES_TITLE).unwrap(),
+        text.find(GIVEN_TITLE).unwrap(),
+        text.find("## 這個 repo 的 CLAUDE.md").unwrap(),
+    );
+    assert!(c < g && g < notes, "{text}");
+}

@@ -33,7 +33,7 @@ use foreman::store::{
     SwitchBack, SwitchHow, Words,
 };
 use foreman::worker::message::{
-    FORMAT, FilesSaid, Finish, FormSaid, Order, Outcome, read_order, write_finish,
+    FORMAT, FilesSaid, Finish, FormSaid, Order, Outcome, read_order, run_dir, write_finish,
 };
 use foreman::worker::service::{ServiceError, Services, Started, WorkerCommand};
 use foreman::worker::watch::{Config, GithubMode, Watcher};
@@ -583,6 +583,57 @@ fn a_job_walks_to_merge_with_one_pr_and_one_merge() {
     assert_eq!(
         sh_git(&r.site.user, &["rev-list", "--count", "HEAD"]).trim(),
         "1"
+    );
+}
+
+/// 審程式、交接那兩格的派工單帶「這次的改動」，PR 號碼、網址、狀態照資料檔 `prs` 那列：審程式時還沒合併、
+/// 交接時已經合併（`watch.rs` 的 `changes_for`；改壞狀態的對應這支會紅）。
+#[test]
+fn review_and_handoff_orders_carry_the_pr_from_the_store() {
+    let mut r = Rig::new("ghf-looks");
+    let ai_step =
+        |id: &str| format!("[[step]]\nid = \"{id}\"\nkind = \"ai\"\nprompt = \"p/a.md\"\n\n");
+    let text = table("合併後看一下")
+        .replace(
+            "[[step]]\nid = \"approve-merge\"",
+            &format!("{}[[step]]\nid = \"approve-merge\"", ai_step("review")),
+        )
+        .replace(
+            "[[step]]\nid = \"after\"",
+            &format!("{}[[step]]\nid = \"after\"", ai_step("handoff")),
+        );
+    let job = r.open_with(snap_of(&text));
+    r.until_gate(job, "approve-merge");
+    r.press_merge(job);
+    r.until_gate(job, "after");
+    let (number, url, _, state) = r.pr(job);
+    assert_eq!(state, "merged");
+    let reader = Reader::open(&r.db).unwrap();
+    let mut seen = Vec::new();
+    for row in reader.runs(job).unwrap() {
+        let Ok(Some(order)) =
+            read_order(&run_dir(&foreman::cmd_run::runs_dir(&r.db), job, row.run))
+        else {
+            continue;
+        };
+        let pr = order
+            .brief
+            .as_ref()
+            .and_then(|b| b.changes.as_ref())
+            .and_then(|c| c.pr.clone());
+        seen.push((
+            order.step_name.clone(),
+            pr.map(|p| (p.number, p.url, p.state)),
+        ));
+    }
+    let want = |s: &str| Some((number, url.clone(), s.to_string()));
+    assert_eq!(
+        seen,
+        [
+            ("implement".to_string(), None),
+            ("review".to_string(), want("mergeable")),
+            ("handoff".to_string(), want("merged")),
+        ]
     );
 }
 

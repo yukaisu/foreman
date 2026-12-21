@@ -216,3 +216,29 @@ fn prompts_and_table_name_no_project_or_machine() {
         }
     }
 }
+
+/// 審程式、交接兩份提示詞：不叫 AI 在自己資料夾用 `git log`、`git show` 找改動（那份 git 從不提交、沒有 main），
+/// 改指工人放的改動檔與題目那段；檔名用程式的常數組，改名這裡會紅。
+#[test]
+fn review_and_handoff_read_the_changes_file_not_their_own_git() {
+    use foreman::worker::parts::CHANGES_TITLE;
+    use foreman::worker::{CHANGES_FILE, FROM_USER};
+    let file = format!("`{FROM_USER}/{CHANGES_FILE}`");
+    let title = CHANGES_TITLE.trim_start_matches("## ");
+    for p in ["prompts/code-review.md", "prompts/handoff.md"] {
+        let text = std::fs::read_to_string(root().join("tables").join(p)).unwrap();
+        let what = text
+            .split("\n## 這一格做什麼、不做什麼\n")
+            .nth(1)
+            .and_then(|t| t.split("\n## ").next())
+            .unwrap_or_else(|| panic!("{p} 沒有「這一格做什麼、不做什麼」那段"));
+        assert!(what.contains(&file), "{p} 沒指到 {file}：{what}");
+        assert!(
+            what.contains(&format!("「{title}」")),
+            "{p} 沒提題目那段：{what}"
+        );
+        for bad in ["`git log`", "`git show`"] {
+            assert!(!what.contains(bad), "{p} 還叫 AI 用 {bad}：{what}");
+        }
+    }
+}

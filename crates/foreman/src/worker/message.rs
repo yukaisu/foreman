@@ -217,6 +217,14 @@ pub struct OrderBrief {
     /// 題目多一句（`parts.rs`）。還沒有示意圖、或還沒放進產出資料夾的是空的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mockup: Option<OrderMockup>,
+    /// 這次的改動：分支開好後、不留改動的 AI 格子（審程式、交接）才有；工人寫成 `foreman-from-user/changes.txt`，
+    /// 題目多一段「這次的改動」（`parts.rs`）。放不成時工人把它拿掉，題目就不提。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<OrderChanges>,
+    /// 前面幾格給使用者看的檔：同上的格子、記過產出資料夾才有；工人把產出資料夾最上層的檔複製進
+    /// `foreman-from-user/outputs/` 並填 `files`，一個都沒有或放不成就拿掉。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given: Option<OrderGiven>,
     /// 最近一次檢查的一段字（共幾個、跳過幾個、比上次多、不穩、改了腳本）：只有交審查（`review`）的格子有，
     /// 題目多一節「最近一次檢查」（`parts.rs`）。還沒跑過檢查是空的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -228,6 +236,31 @@ pub struct OrderBrief {
 pub struct OrderMockup {
     pub n: i64,
     pub dir: PathBuf,
+}
+
+/// 派工單帶的「這次的改動」：主分支名（工人在控制程式那份算 `origin/<main>...HEAD`）與這件工作的 PR（還沒開是空的）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderChanges {
+    pub main: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<OrderChangesPr>,
+}
+
+/// 「這次的改動」那段寫的 PR：號碼、網址、控制程式記下的狀態（資料檔 `prs.state` 原字：`merged`、`closed`、其他算還開著；
+/// 合併那格合完、收尾關掉時就記，不另外問 GitHub）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderChangesPr {
+    pub number: i64,
+    pub url: String,
+    pub state: String,
+}
+
+/// 派工單帶的「前面幾格給使用者看的檔」：產出資料夾在哪；`files` 由工人複製完填（排好序的檔名），控制程式寫的是空的。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderGiven {
+    pub dir: PathBuf,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
 }
 
 /// 前面一格交的：最近一次有交的那次執行。
