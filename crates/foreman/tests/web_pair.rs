@@ -473,6 +473,15 @@ fn a_stage_db_gives_a_code_inside_claude_and_it_pairs() {
     assert!(said.starts_with("測試環境資料檔建好了："), "{said}");
     let (code, said) = stage(&s, &["check", "--db", &db], &[]);
     assert_eq!(code, 0, "{said}");
+    // 工作編號從 FIRST_JOB 起：分支名不跟你那份的工作撞（兩套共用練習 repo）。
+    {
+        let w = foreman::store::writer::Writer::open(&s.db, clock()).unwrap();
+        let first = w
+            .handle()
+            .open_job(store_common::new_job("第一件"))
+            .unwrap();
+        assert_eq!(first, foreman::cmd_stage::FIRST_JOB);
+    }
     let (_d, at) = s.up();
     let (code, said) = pair_from_claude(&s, &s.db, &[]);
     assert_eq!(code, 0, "{said}");
@@ -639,8 +648,12 @@ fn create_marked_refuses_a_used_file() {
     drop(open_writer(&dir));
     let db = dir.join("foreman.db");
     let before = std::fs::read(&db).unwrap();
-    let got =
-        foreman::store::writer::Writer::create_marked(&db, clock(), foreman::cmd_stage::STAGE_ID);
+    let got = foreman::store::writer::Writer::create_marked(
+        &db,
+        clock(),
+        foreman::cmd_stage::STAGE_ID,
+        foreman::cmd_stage::FIRST_JOB,
+    );
     let err = got.err().expect("已經用過的資料檔也寫了記號");
     assert!(err.to_string().contains("不是新建的空檔"), "{err}");
     assert_eq!(std::fs::read(&db).unwrap(), before, "資料檔被改了");

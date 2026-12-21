@@ -1657,6 +1657,7 @@ cargo test --locked -p foreman --test service_install -- --nocapture
 | 常駐服務 | `foreman` | `stage-foreman` |
 | 網頁 | `http://127.0.0.1:7341/` | `http://127.0.0.1:7345/` |
 | 配對碼 | 只在你自己的終端機取得到 | 資料檔帶測試環境記號，在 Claude 裡也取得到（見「打開按鈕、配對瀏覽器」） |
+| 工作編號 | 從 1 起 | 從 100001 起（`stage init` 建檔時設好）：工作分支名是 `foreman/<月日>-<工作編號>`，兩邊共用練習 repo，你那邊合併後 GitHub 把分支刪了，這邊查不到就會開出同名分支、接到你那邊已經合併的 PR |
 | 練習 repo | — | `yukaisu/foreman-playground` 複製到測試環境資料夾的 `playground/`；GitHub 上跟正式那邊練習用的是同一個 repo |
 
 **裝（一次）**：在 repo 根目錄、工作樹乾淨時跑。開始前要有：埠 7345 沒被佔、`gh` 登入過、`~/.config/systemd/user/foreman.service`（正式服務檔，從它抄 PATH 與 `--ai-path-prepend`）在。

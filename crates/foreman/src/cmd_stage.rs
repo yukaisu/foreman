@@ -23,6 +23,11 @@ use std::path::{Path, PathBuf};
 /// 測試環境的記號：字面是 FSTG。只在這裡定義一次。
 pub const STAGE_ID: i32 = 0x4653_5447;
 
+/// 測試環境的工作從這號起算。工作分支名是 `foreman/<月日>-<工作編號>`，兩套共用練習 repo：
+/// 編號都從 1 起的話，同一天兩邊的工作 2 會開出同名分支；你那邊合併後 GitHub 把分支刪了，這邊查遠端看不到，
+/// 就開出同名分支、接到你那邊已經合併的 PR（2026-12-21 真的撞過）。你那份要開到十萬件才會撞到這裡。
+pub const FIRST_JOB: i64 = 100_001;
+
 /// SQLite 檔頭的開頭 16 個位元組。
 const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 
@@ -39,7 +44,9 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         match init_at(&db) {
             Ok(()) => {
                 say(&format!("測試環境資料檔建好了：{}", show(&db)));
-                say("在 Claude 裡也取得到配對碼；不要拿它放正式的工作。");
+                say(&format!(
+                    "在 Claude 裡也取得到配對碼；工作編號從 {FIRST_JOB} 起。不要拿它放正式的工作。"
+                ));
                 exit::OK
             }
             Err(why) => {
@@ -96,7 +103,7 @@ fn init_at(db: &Path) -> Result<(), String> {
         .open(db)
         .map_err(|e| format!("建不了 {}：{e}", show(db)))?;
     drop(
-        Writer::create_marked(db, cmd_job::clock(), STAGE_ID)
+        Writer::create_marked(db, cmd_job::clock(), STAGE_ID, FIRST_JOB)
             .map_err(|e| format!("建不了資料檔：{e}"))?,
     );
     if !is_stage(db) {
