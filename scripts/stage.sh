@@ -260,7 +260,7 @@ cmd_promote() {
 	pick_gitleaks
 	say "測試環境的過關紀錄：$(cat "$STAGE_HOME/passed/$head")"
 	cd "$REPO"
-	# 下面五步就是 README「換新版之前先試跑」那五步，一邊改另一邊要跟著改。
+	# 下面四步就是 README「換新版之前先試跑」那四步，一邊改另一邊要跟著改。
 	cargo build --release --locked -p foreman
 	target/release/foreman selfcheck --db "$db"
 	# cargo install 照工作樹編：試跑那幾分鐘裡 commit 或工作樹變了，裝的就不是驗過的那份。

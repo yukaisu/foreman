@@ -1,0 +1,136 @@
+//! 送上 GitHub 只能經過送出前的關口（`src/outbound/`）：別處直接加一個推送、開 PR、發留言，就繞過了查金鑰。
+//! 三條：
+//! 1. 帶 `"push"` 字面（git 推送）的只准在 `outbound/` 與收尾刪遠端分支那處（`workspace/cleanup.rs`，只刪不送內容）。
+//! 2. 每個 `gh.call(&[…])` 的前兩個字要在唯讀或已知動作的清單上（看 PR、列 PR、合併、關 PR、看檢查）；
+//!    清單外的（開 PR、改內文、發留言、開 issue、`gh api`）只准在 `outbound/` 與假 GitHub（`github/fake.rs`）。
+//! 3. gitleaks 是用路徑變數叫的、搜不到字面，所以改守「起程式（`Command::new(`）只准出現在列出的這幾個檔、各幾處」：
+//!    多一處就紅，加的人要在這裡登記並說明為什麼不會把東西送上 GitHub。
+//!
+//! 邊界：只看字面，掃兩個 crate 的 `src/`（磁碟上真的檔），去掉 `//` 開頭的註解行；`gh.call` 那條去掉空白與換行再比。
+//! 保護不到：把子指令存在變數裡再傳、經過 shell 叫、在已登記的檔裡多推一次——審查時看。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::{Path, PathBuf};
+
+/// 准起程式的檔與處數（相對 repo）。
+const SPAWNS: &[(&str, usize)] = &[
+    ("crates/foreman/src/claude_versions.rs", 1),
+    ("crates/foreman/src/cmd_claude_check.rs", 2),
+    ("crates/foreman/src/cmd_service.rs", 1),
+    ("crates/foreman/src/engine/program/run_checks.rs", 1),
+    ("crates/foreman/src/github/gh.rs", 1),
+    ("crates/foreman/src/outbound/gitleaks.rs", 1),
+    ("crates/foreman/src/worker/fake_ai.rs", 3),
+    ("crates/foreman/src/worker/run.rs", 2),
+    ("crates/foreman/src/worker/service.rs", 1),
+    ("crates/foreman/src/workspace/git.rs", 1),
+];
+
+/// `gh` 准在別處叫的（前兩個字）。
+const GH_READS: &[&str] = &["pr view", "pr list", "pr merge", "pr close", "pr checks"];
+
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// （相對 repo 的路徑, 去掉註解行的內容）。
+fn sources() -> Vec<(String, String)> {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    for krate in ["crates/foreman/src", "crates/foreman-core/src"] {
+        rust_files(&repo.join(krate), &mut files);
+    }
+    files.sort();
+    files
+        .into_iter()
+        .map(|f| {
+            let rel = f
+                .strip_prefix(&repo)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let text: Vec<String> = std::fs::read_to_string(&f)
+                .unwrap()
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("//"))
+                .map(str::to_string)
+                .collect();
+            (rel, text.join("\n"))
+        })
+        .collect()
+}
+
+fn in_outbound(rel: &str) -> bool {
+    rel.starts_with("crates/foreman/src/outbound/")
+}
+
+#[test]
+fn git_push_only_in_the_outbound_gate() {
+    let needle = concat!("\"pu", "sh\"");
+    let found: Vec<String> = sources()
+        .into_iter()
+        .filter(|(rel, text)| {
+            text.contains(needle)
+                && !in_outbound(rel)
+                && rel != "crates/foreman/src/engine/program/workspace/cleanup.rs"
+        })
+        .map(|(rel, _)| rel)
+        .collect();
+    assert!(
+        found.is_empty(),
+        "這些檔直接推送，沒經過送出前的關口（outbound）：{found:?}"
+    );
+}
+
+#[test]
+fn gh_writes_only_in_the_outbound_gate() {
+    let needle = concat!("gh.ca", "ll(&[");
+    let mut bad = Vec::new();
+    let mut seen = 0;
+    for (rel, text) in sources() {
+        let flat: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        for (i, _) in flat.match_indices(needle) {
+            seen += 1;
+            let rest = &flat[i + needle.len()..];
+            let words: Vec<&str> = rest.split('"').skip(1).step_by(2).take(2).collect();
+            let what = words.join(" ");
+            if !GH_READS.contains(&what.as_str())
+                && !in_outbound(&rel)
+                && rel != "crates/foreman/src/github/fake.rs"
+            {
+                bad.push(format!("{rel}：gh {what}"));
+            }
+        }
+    }
+    assert!(seen >= 7, "只找到 {seen} 處 gh 呼叫，搜的寫法可能過期");
+    assert!(
+        bad.is_empty(),
+        "這些 gh 動作會把東西送上 GitHub，要改走送出前的關口（outbound）：{bad:?}"
+    );
+}
+
+#[test]
+fn programs_are_started_only_in_the_listed_files() {
+    let needle = concat!("Command::", "new(");
+    let found: Vec<(String, usize)> = sources()
+        .into_iter()
+        .map(|(rel, text)| {
+            let n = text.matches(needle).count();
+            (rel, n)
+        })
+        .filter(|(_, n)| *n > 0)
+        .collect();
+    let want: Vec<(String, usize)> = SPAWNS.iter().map(|(f, n)| ((*f).to_string(), *n)).collect();
+    assert_eq!(
+        found, want,
+        "起程式的地方變了：新加的要確定不會把東西送上 GitHub（會的話改走 outbound），再登記進 SPAWNS"
+    );
+    assert_eq!(SPAWNS.len(), 10, "清單長度跟審過的不一樣");
+}
