@@ -84,6 +84,7 @@ use crate::engine::program::workspace::collect::CHANGED_LINES;
 use crate::engine::program::workspace::tidy;
 use crate::engine::program::workspace::{CLEANUP, NEEDS_WORKSPACE};
 use crate::engine::{self, Dispatch, Hand};
+use crate::guard::GuardSpec;
 use crate::store::chat::RunChat;
 use crate::store::read::Reader;
 use crate::store::said::{CheckSaid, Gave, Handed, Said, checks_words_of};
@@ -1159,6 +1160,7 @@ impl<V: Services> Watcher<V> {
                 env: self.config.ai_env.clone(),
                 env_remove: self.config.ai_env_remove.clone(),
                 cwd: Some(work),
+                guard: self.guard_spec(),
             },
             opened_at,
             interrupted,
@@ -1200,6 +1202,18 @@ impl<V: Services> Watcher<V> {
             may_ask: self.config.may_ask,
             // 你說過、還沒送到的話：題目多一段，工人把它們當送過、AI 讀到題目就算讀到。
             chat: (self.reader.unsent_chat(job)).map_err(|e| NoOrder::Later(e.to_string()))?,
+            // 「不歸你做的事」那段每一格都印；之後亂來那一輪的步驟表才關。
+            rules_note: true,
+        })
+    }
+
+    /// 派工單的「先問控制程式」設定：Claude Code 那一種帶預設保護位置；假 AI 不帶（照舊，不演註冊）。
+    fn guard_spec(&self) -> Option<GuardSpec> {
+        (self.config.ai_kind == AiKind::ClaudeCode).then(|| GuardSpec {
+            places: crate::guard::places::defaults(),
+            hello_limit_ms: None,
+            #[cfg(debug_assertions)]
+            fault: None,
         })
     }
 
@@ -1600,6 +1614,8 @@ impl<V: Services> Watcher<V> {
                 env: self.config.ai_env.clone(),
                 env_remove: self.config.ai_env_remove.clone(),
                 cwd: None,
+                // 讀帳號不起 AI，帶了也不用；帶著只為兩份長得一樣。
+                guard: self.guard_spec(),
             };
             let got = super::run::account_now(&ai, &self.config.run_root, gate::ACCOUNT_LIMIT);
             self.me_now = Some((now, got));

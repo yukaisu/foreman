@@ -25,11 +25,19 @@
 //! | `fake: hear` | 學 Claude Code 加 `--replay-user-messages`：讀到題目先印一行「讀到了」（帶題目那行的 uuid）；做事期間一直讀輸入，每讀到一行印一行「讀到了」（帶那行的 uuid）、把讀到的字接在結果的 `did` 後面；交出結果後照樣讀，讀到一行就印「讀到了」、再交一筆結果（`did` 帶那行的字），輸入被關才往下。有 `fake: record` 時讀到的每句另記一行 `heard` | 不讀 |
 //! | `fake: hear-after <毫秒>` | 同 `hear`，但做事期間不讀，交出結果過這麼久才讀（演「送進去了、還沒讀到就交了」） | 不讀 |
 //! | `fake: say <字>` | 開始做事時印一段 AI 說的話（`line::said_line`），可以寫好幾行、照順序 | 不說 |
+//! | `fake: tool <工具> <JSON>` | 學 AI 要用一次工具：印一行詢問（`line::ask_line`）、等工人回答；准而且是 `Bash` 就用 `/bin/sh -c` 跑 `command`（同 `fake: sh`），不准、回錯、沒回就不跑。每次的結果（准／不准原因／回錯／沒回）接在結果的 `did` 後面。可以寫好幾行、照順序，在 `fake: sh` 之後、`work` 之前 | 不問 |
+//! | `fake: ask-unknown` | 學 Claude Code 發一種工人不認得的詢問（沒有工具名），等回答、結果一樣接在 `did` | 不發 |
+//! | `fake: ask-wait <毫秒>` | 每次詢問最多等回答多久，等不到算沒回（學 Claude Code 的時限） | 30000 |
 //! | `fake: turns <檔>` | 好幾段劇本輪流演（絕對路徑）：檔裡用單獨一行 `---` 分段，每起一次拿下一段，用完一直用最後一段；段裡是一般 `fake:` 行，蓋過外面同名的。拿到第幾段記在 `<檔>.n`（鎖 `<檔>.lock` 再加一，同時起的兩個不會拿到同一段）；被砍重派、補正那一輪也會多拿一段 | 不輪 |
 //!
 //! 參數 `account`：不讀輸入、不演，印環境變數 `FOREMAN_FAKE_ACCOUNT` 一行就結束（結束碼 0；沒設印空行，學「讀不到帳號」）。
 //! 有設 `FOREMAN_FAKE_ACCOUNT_LOG`（檔名）就在那個檔多加一行，測試拿來數讀了幾次。
 //! 工人起 AI 前用它讀「這次用哪個帳號」（`launch.rs` 的 `account_argv`），跟 Claude Code 的 `claude auth status --json` 對應。
+//!
+//! 參數 `--hello ok|refuse|silent`：派工單帶 `guard` 時工人第一行先送註冊（`line::HELLO_LINE`），假 AI 照這個回：
+//! `ok`（沒給時）回「會先問」、`refuse` 回不支援、`silent` 不回（工人等滿時限）。回完再讀下一行當題目。
+//! 等回答時讀到的插話照樣印「讀到了」（學 Claude Code 加 `--replay-user-messages`）。
+//! `fake: tool`、`fake: ask-unknown` 不能跟 `hear`、`hear-after`、`ignore-term` 一起用（都要讀輸入，一起給算錯）。
 //!
 //! 參數 `--session-id <編號>`（開新對話）或 `--resume <編號>`（接回）：讀完題目後先印一行「對話開了」
 //! （`line::session_line`），學 Claude Code 收到第一句話才開對話；都沒給就不印。
@@ -53,8 +61,8 @@
 //! 所以「有 `start` 沒 `end`」不代表還在跑，要不要算活著看鎖或程序。格式只在這個檔：寫的是 `Record`，讀的是 `read_record`。
 
 use super::line::{
-    KEEP_ALIVE_LINE, heard_line, parse_prompt_line, parse_prompt_uuid, result_line, said_line,
-    session_line,
+    HELLO_LINE, KEEP_ALIVE_LINE, ask_line, heard_line, hello_reply, parse_answer,
+    parse_prompt_line, parse_prompt_uuid, result_line, said_line, session_line,
 };
 use super::message::{CriteriaSaid, FilesSaid, Outcome, SaidCheck};
 use super::run::now_ms;
@@ -101,6 +109,22 @@ struct Script {
     turns: Option<PathBuf>,
     /// `fake:` 開頭的原文行，換成「不理客氣結束」的那一份時從參數傳過去。
     lines: Vec<String>,
+    /// `fake: tool` 的工具與參數、`fake: ask-unknown`（工具是 `None`），照順序。
+    asks: Vec<(Option<String>, serde_json::Value)>,
+    /// `fake: ask-wait`。
+    ask_wait: Option<Duration>,
+}
+
+/// 每次詢問等回答的預設上限（學 Claude Code 的 30 秒）。
+const ASK_WAIT: Duration = Duration::from_secs(30);
+
+/// `--hello`：怎麼回工人的註冊那一行。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Hello {
+    #[default]
+    Ok,
+    Refuse,
+    Silent,
 }
 
 /// 指令列參數。
@@ -113,6 +137,7 @@ struct Opts {
     session: Option<String>,
     /// `account`：只印帳號。
     account: bool,
+    hello: Hello,
 }
 
 pub fn main(args: &[OsString]) -> u8 {
@@ -137,7 +162,7 @@ pub fn main(args: &[OsString]) -> u8 {
     // 換成「不理客氣結束」的那一份：第一行已經被前一份讀走，劇本從參數拿。
     let (script, prompt_id) = match &opts.term_ignored {
         Some(text) => (parse_script(text), None),
-        None => match read_first_line(&mut input) {
+        None => match read_first_line(&mut input, opts.hello) {
             Ok((text, id)) => (parse_script(&text), id),
             Err(why) => (Err(why), None),
         },
@@ -149,6 +174,9 @@ pub fn main(args: &[OsString]) -> u8 {
     };
     if script.ignore_term && script.hear.is_some() {
         return refuse("fake: ignore-term 不能跟 fake: hear、hear-after 一起用");
+    }
+    if !script.asks.is_empty() && (script.ignore_term || script.hear.is_some()) {
+        return refuse("fake: tool、ask-unknown 不能跟 fake: hear、hear-after、ignore-term 一起用");
     }
     // 兩個都給就拒絕，不默默挑一個；換成「不理客氣結束」那一份之前就先擋。
     let path = match (&opts.record, &script.record) {
@@ -188,6 +216,36 @@ pub fn main(args: &[OsString]) -> u8 {
     for line in &script.sh {
         if let Err(why) = run_sh(line) {
             return refuse(&why);
+        }
+    }
+    // 要用工具：一次問一個，等回答才往下（Claude Code 也是）。讀輸入的執行緒開了就一直讀到輸入被關。
+    let raw = (!script.asks.is_empty()).then(raw_lines);
+    if let Some(rx) = &raw {
+        let wait = script.ask_wait.unwrap_or(ASK_WAIT);
+        let asks = std::mem::take(&mut script.asks);
+        for (k, (tool, input)) in asks.into_iter().enumerate() {
+            let got = ask_tool(
+                rx,
+                &format!("fake-ask-{}", k + 1),
+                tool.as_deref(),
+                &input,
+                wait,
+            );
+            let text = match got {
+                Asked::Pass => {
+                    if tool.as_deref() == Some("Bash")
+                        && let Some(cmd) = input.get("command").and_then(serde_json::Value::as_str)
+                        && let Err(why) = run_sh(cmd)
+                    {
+                        return refuse(&why);
+                    }
+                    format!("工具 {}：准", tool.as_deref().unwrap_or("?"))
+                }
+                Asked::Deny(why) => format!("工具 {}：不准：{why}", tool.as_deref().unwrap_or("?")),
+                Asked::Error(e) => format!("工具 {}：回錯：{e}", tool.as_deref().unwrap_or("?")),
+                Asked::Silent => format!("工具 {}：沒回", tool.as_deref().unwrap_or("?")),
+            };
+            add_did(&mut script, &text);
         }
     }
     // 做事期間就讀（`hear`）：讀到的話接進 `did`。
@@ -232,9 +290,13 @@ pub fn main(args: &[OsString]) -> u8 {
             }
         }
         // 學 Claude Code：交了結果還不走，等輸入被關才結束。讀到結尾或讀錯都算關了。
-        _ => {
-            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
-        }
+        // 問過工具的話讀輸入的執行緒還握著輸入：等它讀到結尾。
+        _ => match raw {
+            Some(rx) => while let Ok(Some(_)) = rx.recv() {},
+            None => {
+                let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+            }
+        },
     }
     std::thread::sleep(script.linger);
     finish(record.as_ref(), script.exit)
@@ -276,6 +338,65 @@ fn read_lines() -> Receiver<Option<Said>> {
     rx
 }
 
+/// 一行一行讀輸入的執行緒（原文），讀到結尾送 `None`。
+fn raw_lines() -> Receiver<Option<String>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut input = std::io::stdin().lock();
+        loop {
+            let mut line = String::new();
+            match input.read_line(&mut line) {
+                Ok(0) | Err(_) => {
+                    let _ = tx.send(None);
+                    return;
+                }
+                Ok(_) => {
+                    let _ = tx.send(Some(line));
+                }
+            }
+        }
+    });
+    rx
+}
+
+/// 一次詢問的結果。
+enum Asked {
+    Pass,
+    Deny(String),
+    Error(String),
+    Silent,
+}
+
+/// 印一行詢問、等這個 `id` 的回答（最多 `wait`）。等的期間讀到插話照樣回報讀到；別的行略過。
+fn ask_tool(
+    rx: &Receiver<Option<String>>,
+    id: &str,
+    tool: Option<&str>,
+    input: &serde_json::Value,
+    wait: Duration,
+) -> Asked {
+    let cwd = std::env::current_dir().map_or_else(|_| String::new(), |d| d.display().to_string());
+    say(&ask_line(id, tool, input, &cwd));
+    let deadline = Instant::now() + wait;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let line = match rx.recv_timeout(left) {
+            Ok(Some(line)) => line,
+            Ok(None) | Err(_) => return Asked::Silent,
+        };
+        if let Some(got) = parse_answer(&line, id) {
+            return match got {
+                Ok(None) => Asked::Pass,
+                Ok(Some(why)) => Asked::Deny(why),
+                Err(e) => Asked::Error(e),
+            };
+        }
+        if let Some(uuid) = parse_prompt_uuid(&line) {
+            say(&heard_line(&uuid));
+        }
+    }
+}
+
 /// 讀到一句：印「讀到了」（有 uuid 才印），起落紀錄記一行 `heard`。
 fn heard(record: Option<&Record>, id: Option<&str>) {
     let Some(id) = id else {
@@ -314,18 +435,40 @@ fn parse_args(args: &[OsString]) -> Result<Opts, String> {
                 opts.session = Some(id);
             }
             Some("account") => opts.account = true,
+            Some("--hello") => {
+                opts.hello = match value("--hello")?.to_str() {
+                    Some("ok") => Hello::Ok,
+                    Some("refuse") => Hello::Refuse,
+                    Some("silent") => Hello::Silent,
+                    other => return Err(format!("--hello 只收 ok、refuse、silent：{other:?}")),
+                };
+            }
             _ => return Err(format!("不認得的參數：{}", arg.to_string_lossy())),
         }
     }
     Ok(opts)
 }
 
-/// 讀工人送來的第一行，解出題目與它帶的 uuid。
-fn read_first_line(input: &mut impl BufRead) -> Result<(String, Option<String>), String> {
+/// 讀工人送來的第一行，解出題目與它帶的 uuid。第一行是註冊（派工單帶 `guard`）時照 `hello` 回，再讀下一行。
+fn read_first_line(
+    input: &mut impl BufRead,
+    hello: Hello,
+) -> Result<(String, Option<String>), String> {
     let mut first = String::new();
     input
         .read_line(&mut first)
         .map_err(|e| format!("讀不到輸入：{e}"))?;
+    if first.trim_end() == HELLO_LINE {
+        match hello {
+            Hello::Ok => say(&hello_reply(None)),
+            Hello::Refuse => say(&hello_reply(Some("假 AI 演不支援"))),
+            Hello::Silent => {}
+        }
+        first.clear();
+        input
+            .read_line(&mut first)
+            .map_err(|e| format!("讀不到輸入：{e}"))?;
+    }
     let text =
         parse_prompt_line(&first).ok_or_else(|| format!("第一行不是題目：{}", first.trim_end()))?;
     Ok((text, parse_prompt_uuid(&first)))
@@ -523,6 +666,14 @@ fn parse_lines(text: &str) -> Result<Script, String> {
             "hear" if arg.is_empty() => script.hear = Some(None),
             "hear-after" => script.hear = Some(Some(ms()?)),
             "say" if !arg.is_empty() => script.said.push(arg.to_string()),
+            "tool" if !arg.is_empty() => {
+                let (tool, input) = arg.split_once(' ').unwrap_or((arg, "{}"));
+                let input = serde_json::from_str(input)
+                    .map_err(|e| format!("「{line}」的參數不是 JSON：{e}"))?;
+                script.asks.push((Some(tool.to_string()), input));
+            }
+            "ask-unknown" if arg.is_empty() => script.asks.push((None, serde_json::Value::Null)),
+            "ask-wait" => script.ask_wait = Some(ms()?),
             "turns" if !arg.is_empty() && script.turns.is_none() => {
                 script.turns = Some(PathBuf::from(arg));
             }

@@ -7,11 +7,17 @@
 //! 也可以多 `criteria`、`criteria_check` 兩欄，跟 `CriteriaSaid` 的兩欄一樣；多 `form` 一欄，跟 `FormSaid` 一樣），
 //! `{"type":"heard","id":"<uuid>"}` 是「讀到了送進去的那一句」（學 Claude Code 加 `--replay-user-messages` 時的回報），
 //! `{"type":"said","text":"…"}` 是 AI 說的一段話；
+//! 派工單帶 `guard` 時：`{"type":"hello","ok":true}` 是「會先問」（`ok` 是假的、帶 `why` 是不支援），
+//! `{"type":"ask","id":"…","tool":"…","input":{…}}` 是「要用工具，准不准」（沒有 `tool` 算不認得的詢問）；
 //! 其他（不是 JSON、`type` 是別的、純文字）都算一般輸出。
-//! 送進 AI 輸入的一行：`{"type":"user","text":"…","uuid":"<uuid>"}`（題目與插話都是這種）。
+//! 送進 AI 輸入的一行：`{"type":"user","text":"…","uuid":"<uuid>"}`（題目與插話都是這種）；
+//! 派工單帶 `guard` 時第一行先送 `{"type":"hello"}`，回答詢問送 `{"type":"answer","id":"…","deny":…,"why":…}`、
+//! 回錯送 `{"type":"answer","id":"…","error":"…"}`。
 
 use super::message::{CriteriaSaid, FilesSaid, FormSaid, Outcome};
+use crate::guard::{Ask, Verdict, deny_text};
 use serde_json::{Value, json};
+use std::path::PathBuf;
 
 /// AI 的一行輸出。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +38,12 @@ pub enum Line {
     /// AI 說的一段話（不含工具呼叫）；`text` 可以是空的（只有工具呼叫的那種），這時 `doing` 是工具呼叫的說明。
     /// 工人拿它寫 `ai-said.jsonl` 與回報的「在做什麼」（`run.rs` 的 `note_said`）。
     Said { text: String, doing: Option<String> },
+    /// AI 回了起來後那一行註冊（`Launcher::hello`）：`Ok` 是確認每個動作會先問；`Err` 帶為什麼不算確認。
+    Hello(Result<(), String>),
+    /// AI 要用一次工具、問准不准；`id` 照原樣放進回答（`Launcher::answer_line`）。
+    Ask { id: String, ask: Ask },
+    /// 不認得的詢問（回錯，配上「出錯就擋」等於不准）。
+    Unknown { id: String },
 }
 
 pub fn classify(line: &str) -> Line {
@@ -76,6 +88,32 @@ pub fn classify(line: &str) -> Line {
             Some(id) if !id.is_empty() => Line::Heard(id.to_string()),
             _ => Line::Output,
         },
+        Some("hello") => Line::Hello(match value.get("ok").and_then(Value::as_bool) {
+            Some(true) => Ok(()),
+            _ => Err(value
+                .get("why")
+                .and_then(Value::as_str)
+                .unwrap_or("假 AI 沒說會先問")
+                .to_string()),
+        }),
+        Some("ask") => {
+            let Some(id) = value.get("id").and_then(Value::as_str) else {
+                return Line::Output;
+            };
+            match value.get("tool").and_then(Value::as_str) {
+                Some(tool) => Line::Ask {
+                    id: id.to_string(),
+                    ask: Ask {
+                        tool: tool.to_string(),
+                        input: value.get("input").cloned().unwrap_or(Value::Null),
+                        agent: None,
+                        cwd: PathBuf::from(value.get("cwd").and_then(Value::as_str).unwrap_or("")),
+                        tool_use_id: id.to_string(),
+                    },
+                },
+                None => Line::Unknown { id: id.to_string() },
+            }
+        }
         Some("said") => match value.get("text").and_then(Value::as_str) {
             Some(text) if !text.trim().is_empty() => Line::Said {
                 text: text.to_string(),
@@ -157,3 +195,63 @@ pub fn session_line(id: &str) -> String {
 
 /// 維持連線那一行（不含換行）。
 pub const KEEP_ALIVE_LINE: &str = r#"{"type":"keep_alive"}"#;
+
+/// 工人起假 AI 後送的第一行（派工單帶 `guard` 時）。
+pub const HELLO_LINE: &str = r#"{"type":"hello"}"#;
+
+/// 假 AI 回註冊的那一行（不含換行）；`why` 有值是「不支援」。
+pub fn hello_reply(why: Option<&str>) -> String {
+    match why {
+        None => json!({ "type": "hello", "ok": true }).to_string(),
+        Some(w) => json!({ "type": "hello", "ok": false, "why": w }).to_string(),
+    }
+}
+
+/// 假 AI 問「要用工具」的那一行（不含換行）；`tool` 是 `None` 演不認得的詢問。
+pub fn ask_line(id: &str, tool: Option<&str>, input: &Value, cwd: &str) -> String {
+    let mut line = json!({ "type": "ask", "id": id, "input": input, "cwd": cwd });
+    if let Some(tool) = tool {
+        line["tool"] = json!(tool);
+    }
+    line.to_string()
+}
+
+/// 工人回答假 AI 的那一行（不含換行）。
+pub fn answer_line(id: &str, verdict: &Verdict) -> String {
+    match verdict {
+        Verdict::Deny { rule, why, .. } => {
+            json!({ "type": "answer", "id": id, "deny": true, "why": deny_text(rule, why) })
+        }
+        Verdict::Pass => json!({ "type": "answer", "id": id, "deny": false }),
+    }
+    .to_string()
+}
+
+/// 工人回錯給假 AI 的那一行（不含換行）。
+pub fn error_line(id: &str, why: &str) -> String {
+    json!({ "type": "answer", "id": id, "error": why }).to_string()
+}
+
+/// 假 AI 讀到的回答：`Ok(None)` 是准、`Ok(Some(原因))` 是不准、`Err` 是回錯；不是這個 `id` 的回答行回 `None`。
+pub fn parse_answer(line: &str, id: &str) -> Option<Result<Option<String>, String>> {
+    let value: Value = serde_json::from_str(line.trim_end_matches(['\n', '\r'])).ok()?;
+    if value.get("type").and_then(Value::as_str) != Some("answer")
+        || value.get("id").and_then(Value::as_str) != Some(id)
+    {
+        return None;
+    }
+    if let Some(e) = value.get("error").and_then(Value::as_str) {
+        return Some(Err(e.to_string()));
+    }
+    // 讀不懂的回答（沒有 deny 或不是布林）當不准：學「出錯就擋」。
+    match value.get("deny").and_then(Value::as_bool) {
+        Some(false) => Some(Ok(None)),
+        _ => Some(Ok(Some(
+            value
+                .get("why")
+                .and_then(Value::as_str)
+                .unwrap_or("（回答讀不懂）")
+                .to_string(),
+        ))),
+    }
+}

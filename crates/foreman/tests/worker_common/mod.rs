@@ -122,6 +122,7 @@ pub fn order(prompt: &str, argv: Vec<String>) -> Order {
         answers: Vec::new(),
         may_ask: false,
         chat: Vec::new(),
+        rules_note: false,
     }
 }
 

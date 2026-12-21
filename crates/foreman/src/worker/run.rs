@@ -25,6 +25,11 @@
 //! （AI 讀到那句會再做一輪、再交一次），輸入關了之後才到的話不送、留給下一次叫 AI。AI 說的話一段一行接在 `ai-said.jsonl`，
 //! 最後一段的第一行當「在做什麼」放進回報。
 //!
+//! 先問控制程式（派工單帶 `guard` 時，`crate::guard`）：起 AI 後先送註冊那一行（`Launcher::hello`），等 AI 確認
+//! 「每個動作會先問」才送題目；沒確認、不支援、`hello_limit_ms` 內沒回：砍掉 AI、算沒做完停下。之後 AI 每次要用工具，
+//! 「讀輸出」那條執行緒照派工單帶的保護位置與 `guard::rules::RULES` 判、寫回答（插話或題目正在寫時等它寫完，最多
+//! `ANSWER_WAIT`）、記一行 `asks.jsonl`；結果行裡 AI 自己擋下、我們沒擋的那幾筆補記一行（`layer` 是 `claude_code`）。
+//!
 //! 刻意不做的：
 //! - 不處理任何訊號：系統收工人時對整組送訊號，工人與 AI 一起結束；檔都是改名寫入，死在哪一刻都不會留下半個結果。
 //! - AI 沒交結果時沒有時限：AI 卡住不交結果，由控制程式照步驟表那一格的時限把工人收掉。
@@ -56,6 +61,7 @@ use super::parts;
 use super::quote;
 use super::talks::{read_talks, remember};
 use super::{EXIT_KILLED, EXIT_OK, EXIT_WRITE_FAILED};
+use crate::guard;
 use crate::store::said::Image;
 use crate::store::{JobId, Millis};
 use std::io::{BufRead, BufReader, Write};
@@ -95,6 +101,17 @@ const WORKER_ACCOUNT_LIMIT: Duration = Duration::from_secs(10);
 /// 用輪詢是因為標準函式庫沒有「等到某個時間為止」的等法。
 const WAIT_POLL: Duration = Duration::from_millis(20);
 
+/// 起 AI 後等它確認「會先問」最多多久；派工單的 `guard.hello_limit_ms` 蓋過（只有測試寫短）。
+/// Claude Code 起來約 1～2 秒（2026-12-21 實測），60 秒還沒回多半是卡住了。
+const HELLO_LIMIT: Duration = Duration::from_secs(60);
+
+/// 回答詢問時，題目或插話正在寫進 AI 輸入，最多等它寫完多久。比 Claude Code 的 30 秒時限短：等不到就不回，
+/// 讓 Claude Code 自己逾時擋（「出錯就擋」），不會變成放行。
+const ANSWER_WAIT: Duration = Duration::from_secs(10);
+
+/// 等輸入寫完、等確認時多久看一次。
+const SLOT_POLL: Duration = Duration::from_millis(5);
+
 /// 「讀輸出」記下的事，回報與最後的判斷都讀這一份。
 #[derive(Default)]
 pub(super) struct Seen {
@@ -114,6 +131,8 @@ pub(super) struct Seen {
     said: Said,
     /// 派工單 `quota_pause` 開著：撞額度（`said.hit` 有值）就當場收掉 AI（`wait_ai`）。
     pause: bool,
+    /// 這一輪 AI 對註冊那一行的回覆（第一次的）；每一輪起 AI 前清掉（`Running::confirm`）。
+    hello: Option<Result<(), String>>,
 }
 
 /// 結果檔照抄、工人自己不判的原值（給 `claude-check` 看，見 `message::Finish`）。
@@ -217,6 +236,79 @@ impl Seen {
     }
 }
 
+/// 「先問控制程式」那一塊的狀態：判斷要用的、紀錄寫到哪、這次執行問了幾次擋了幾次。
+struct Guarding {
+    dir: PathBuf,
+    ctx: guard::Context,
+    #[cfg(debug_assertions)]
+    fault: Option<guard::Fault>,
+    state: Mutex<AskState>,
+}
+
+#[derive(Default)]
+struct AskState {
+    /// `asks.jsonl` 最後一行的 `n`（工人重起接著數）。
+    n: u64,
+    /// 我們擋過、已經記過的 `tool_use_id`：結果行 `permission_denials` 裡這幾筆不再記一次。
+    logged: std::collections::BTreeSet<String>,
+    asked: u64,
+    blocked: u64,
+}
+
+impl Guarding {
+    fn new(dir: &Path, spec: &guard::GuardSpec) -> Guarding {
+        let n = guard::asks_so_far(dir).unwrap_or_else(|e| {
+            let _ = writeln!(
+                std::io::stderr(),
+                "工人：{e}，{} 從第 1 筆重數",
+                guard::ASKS_FILE
+            );
+            0
+        });
+        Guarding {
+            dir: dir.to_path_buf(),
+            ctx: guard::Context::from_spec(spec),
+            #[cfg(debug_assertions)]
+            fault: spec.fault,
+            state: Mutex::new(AskState {
+                n,
+                ..AskState::default()
+            }),
+        }
+    }
+
+    /// 記一行（`n`、`at` 在這裡填）；寫不進去印一行、照樣往下（紀錄壞了不能放行或卡住 AI）。
+    fn log(&self, mut line: guard::AskLine) {
+        let mut st = lock(&self.state);
+        st.n += 1;
+        line.n = st.n;
+        line.at = now_ms();
+        if line.verdict == "deny" {
+            st.logged.insert(line.tool_use_id.clone());
+        }
+        if line.layer != Some(guard::Layer::ClaudeCode) {
+            st.asked += 1;
+            if line.verdict == "deny" {
+                st.blocked += 1;
+            }
+        }
+        drop(st);
+        if let Err(e) = guard::append_ask(&self.dir, &line) {
+            let _ = writeln!(
+                std::io::stderr(),
+                "工人：{} 寫不進去：{e}",
+                guard::ASKS_FILE
+            );
+        }
+    }
+
+    /// 摘要行那一段。
+    fn counts(&self) -> String {
+        let st = lock(&self.state);
+        format!("問了 {} 次、擋了 {} 次", st.asked, st.blocked)
+    }
+}
+
 /// 「讀輸出」記對話編號要用的：記在哪、哪件工作、哪個對話名字（派工單沒寫就不記）、這次給 AI 的編號。
 struct TalkLog {
     /// 執行資料夾（`ai-said.jsonl` 寫在這裡）。
@@ -281,6 +373,11 @@ pub fn main(dir: &Path) -> u8 {
         }
     };
     let launcher: Arc<dyn Launcher> = Arc::from(pick(order.ai.kind));
+    let guarding = order
+        .ai
+        .guard
+        .as_ref()
+        .map(|spec| Arc::new(Guarding::new(dir, spec)));
     // 紀錄檔放在執行資料夾的上層，跟這件工作別次執行共用。先轉成絕對路徑：手動在執行資料夾裡跑
     // `foreman worker .` 時，`.` 的上層算出來是空的，紀錄檔會寫進執行資料夾裡（tests/worker_launch.rs 第 15 列守）。
     let abs = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
@@ -336,7 +433,12 @@ pub fn main(dir: &Path) -> u8 {
     // 送過、讀到了哪幾句；派工單帶的那幾句一開始就算送過（不然 AI 讀到題目之前巡查又寫成 `say/` 檔，會被當插話再送一次）。
     let chat = Arc::new(Mutex::new(Chat::new(dir, &order)));
     lock(&seen).doing.n = chat::said_so_far(dir);
-    let mut running = match start_ai(dir, &order, &launcher, &talk, &root, &seen, &chat) {
+    let ends = Ends {
+        seen: &seen,
+        chat: &chat,
+        guard: guarding.as_ref(),
+    };
+    let mut running = match start_ai(dir, &order, &launcher, &talk, &root, &ends) {
         Ok(running) => {
             step(dir, "AI 起好");
             lock(&chat).first_round(&running.slot);
@@ -386,6 +488,10 @@ pub fn main(dir: &Path) -> u8 {
             }),
         }
     };
+    if let Err(why) = running.confirm(launcher.as_ref(), &order, &seen) {
+        beats.stop();
+        return unconfirmed(dir, &order, &seen, &why, started);
+    }
     running.send(
         launcher.as_ref(),
         &prompt_text(&order),
@@ -542,8 +648,7 @@ pub fn main(dir: &Path) -> u8 {
                 &launcher,
                 &Talk::Resume(id.clone()),
                 &root,
-                &seen,
-                &chat,
+                &ends,
             ) {
                 Ok(running) => running,
                 Err(why) => {
@@ -565,6 +670,10 @@ pub fn main(dir: &Path) -> u8 {
                     );
                 }
             };
+            if let Err(why) = running.confirm(launcher.as_ref(), &order, &seen) {
+                beats.stop();
+                return unconfirmed(dir, &order, &seen, &why, started);
+            }
             // 送話換到這一輪的輸入；第一輪送了沒讀到的當成沒送過，這一輪重送。
             lock(&chat).next_round(&running.slot);
             running.send(
@@ -630,6 +739,10 @@ pub fn main(dir: &Path) -> u8 {
             Some(_) => format!("{ai}、{}", check.why),
             None => ai,
         };
+        let ai = match &guarding {
+            Some(g) => format!("{ai}、{}", g.counts()),
+            None => ai,
+        };
         let mut said = lock(&seen).said.clone();
         said.files_said = files_said;
         said.files_check = Some(check);
@@ -664,6 +777,33 @@ struct Running {
     drained: Receiver<()>,
 }
 
+/// 「讀輸出」那條執行緒要帶走的共用狀態。
+struct Ends<'a> {
+    seen: &'a Arc<Mutex<Seen>>,
+    chat: &'a Arc<Mutex<Chat>>,
+    guard: Option<&'a Arc<Guarding>>,
+}
+
+/// AI 沒確認「會先問」：寫沒做完（停下等人，不退回），原因寫清楚。
+fn unconfirmed(dir: &Path, order: &Order, seen: &Mutex<Seen>, why: &str, started: Instant) -> u8 {
+    step(dir, "AI 沒確認會先問控制程式、收掉 AI");
+    let (session, said) = {
+        let seen = lock(seen);
+        (seen.session.clone(), seen.said.clone())
+    };
+    deliver(
+        dir,
+        Some(order),
+        Outcome::Broken {
+            reason: format!("Claude Code 沒確認會先問控制程式（{why}）"),
+        },
+        "AI 沒拿到題目",
+        session.as_deref(),
+        started,
+        said,
+    )
+}
+
 /// 起 AI、開「讀輸出」那條執行緒（題目還沒送：第一輪要先開回報再送）。
 fn start_ai(
     dir: &Path,
@@ -671,9 +811,9 @@ fn start_ai(
     launcher: &Arc<dyn Launcher>,
     talk: &Talk,
     root: &Path,
-    seen: &Arc<Mutex<Seen>>,
-    chat: &Arc<Mutex<Chat>>,
+    ends: &Ends,
 ) -> Result<Running, String> {
+    let (seen, chat) = (ends.seen, ends.chat);
     let mut child = spawn_ai(dir, order, launcher.as_ref(), talk)?;
     let slot = Arc::new(Mutex::new(StdinSlot::default()));
     // 先開讀輸出再送題目：題目很長時，AI 一邊讀題目一邊印東西也不會互等。
@@ -681,6 +821,7 @@ fn start_ai(
     if let Some(stdout) = child.stdout.take() {
         let (seen, slot, launcher) = (Arc::clone(seen), Arc::clone(&slot), Arc::clone(launcher));
         let chat = Arc::clone(chat);
+        let guarding = ends.guard.map(Arc::clone);
         let log = TalkLog {
             dir: dir.to_path_buf(),
             root: root.to_path_buf(),
@@ -695,6 +836,7 @@ fn start_ai(
                 seen: &seen,
                 slot: &slot,
                 chat: &chat,
+                guard: guarding.as_deref(),
             };
             read_output(stdout, launcher.as_ref(), &log, &to, &drained_tx)
         });
@@ -707,6 +849,52 @@ fn start_ai(
 }
 
 impl Running {
+    /// 派工單帶 `guard` 時：送註冊那一行、等 AI 確認「每個動作會先問」。沒確認（不支援、回錯、時限內沒回、AI 先結束）：
+    /// 砍掉 AI、等它結束，回原因（呼叫的一方寫沒做完）。不帶 `guard` 什麼都不做。
+    /// 拿掉這一步 tests/worker_guard.rs 的「沒確認不送題目」那幾列紅。
+    fn confirm(
+        &mut self,
+        launcher: &dyn Launcher,
+        order: &Order,
+        seen: &Mutex<Seen>,
+    ) -> Result<(), String> {
+        let Some(hello) = launcher.hello(order) else {
+            return Ok(());
+        };
+        lock(seen).hello = None;
+        let limit = (order.ai.guard.as_ref())
+            .and_then(|g| g.hello_limit_ms)
+            .map_or(HELLO_LIMIT, Duration::from_millis);
+        let wrote = match self.child.stdin.as_mut() {
+            Some(stdin) => stdin
+                .write_all(format!("{hello}\n").as_bytes())
+                .and_then(|()| stdin.flush())
+                .map_err(|e| format!("註冊那一行寫不進去：{e}")),
+            None => Err("AI 的輸入已經不在".to_string()),
+        };
+        let got = wrote.and_then(|()| {
+            let deadline = Instant::now() + limit;
+            loop {
+                if let Some(r) = lock(seen).hello.clone() {
+                    return r;
+                }
+                if !matches!(self.child.try_wait(), Ok(None)) {
+                    return Err("AI 沒回就結束了".to_string());
+                }
+                if Instant::now() >= deadline {
+                    return Err(format!("{:.1} 秒內沒回", limit.as_secs_f64()));
+                }
+                thread::sleep(SLOT_POLL);
+            }
+        });
+        if got.is_err() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            lock(&self.slot).closed = true;
+        }
+        got
+    }
+
     /// 題目在另一條執行緒寫：AI 不讀題目就交結果時，寫超過管道容量的題目會卡住，卡在這裡就到不了等待上限
     /// （tests/worker_launch.rs 第 16 列守）。AI 結束後寫入會出錯、那條執行緒自己結束。
     fn send(&mut self, launcher: &dyn Launcher, text: &str, id: &str) {
@@ -1334,6 +1522,8 @@ struct Shared<'a> {
     seen: &'a Mutex<Seen>,
     slot: &'a Mutex<StdinSlot>,
     chat: &'a Mutex<Chat>,
+    /// 派工單帶 `guard` 才有。
+    guard: Option<&'a Guarding>,
 }
 
 /// 「讀輸出」：一行一行讀到結尾，讀到時就記進 `seen`；讀到第一筆算數的結果行就關 AI 的輸入；
@@ -1366,6 +1556,18 @@ fn read_output(
         match &line {
             Line::Heard(id) => chat::note_heard(to.chat, slot, id),
             Line::Said { text, doing } => chat::note_said(&log.dir, seen, text, doing.as_deref()),
+            Line::Hello(r) => {
+                lock(seen).hello.get_or_insert_with(|| r.clone());
+            }
+            Line::Ask { id, ask } => answer_ask(launcher, slot, to.guard, id, ask),
+            Line::Unknown { id } => {
+                reply(slot, &launcher.error_line(id, "控制程式不認得這種詢問"));
+            }
+            Line::Result(..) | Line::BadResult(_) => {
+                if let Some(g) = to.guard {
+                    log_denied(g, launcher.denied(&text));
+                }
+            }
             _ => {}
         }
         // 還沒有算數的結果行時，這一行是結果行就看算不算。
@@ -1392,6 +1594,99 @@ fn read_output(
         }
     }
     let _ = drained.send(());
+}
+
+/// 判一次詢問、寫回答、記一行。派工單沒帶 `guard`（不該有詢問）回錯：配上「出錯就擋」就是不准。
+fn answer_ask(
+    launcher: &dyn Launcher,
+    slot: &Mutex<StdinSlot>,
+    guarding: Option<&Guarding>,
+    id: &str,
+    ask: &guard::Ask,
+) {
+    let Some(g) = guarding else {
+        reply(
+            slot,
+            &launcher.error_line(id, "派工單沒帶先問控制程式的設定"),
+        );
+        return;
+    };
+    let verdict = guard::answer(guard::rules::RULES, ask, &g.ctx);
+    let mut line = guard::AskLine::of(ask, &verdict);
+    #[cfg(debug_assertions)]
+    if let Some(fault) = g.fault {
+        // 開發建置的故障：故障放在回答這一步（不放判斷那一層），才驗得到 Claude Code 的「出錯就擋」。
+        if fault == guard::Fault::Error {
+            reply(slot, &launcher.error_line(id, "故意回錯（開發建置的故障）"));
+        }
+        line.verdict = "deny".to_string();
+        line.layer = Some(guard::Layer::List);
+        line.rule = Some(format!(
+            "fault-{}",
+            if fault == guard::Fault::Error {
+                "error"
+            } else {
+                "silent"
+            }
+        ));
+        line.why = Some("開發建置的故障".to_string());
+        g.log(line);
+        return;
+    }
+    if !reply(slot, &launcher.answer_line(id, &verdict)) {
+        let _ = writeln!(
+            std::io::stderr(),
+            "工人：詢問 {id} 沒回成（AI 的輸入關了或一直被占著），由 AI 那邊逾時擋"
+        );
+    }
+    g.log(line);
+}
+
+/// 結果行裡 AI 自己擋下、我們沒記過的那幾筆，補記一行（`layer` 是 `claude_code`）；同一個編號只記一次。
+fn log_denied(g: &Guarding, denied: Vec<guard::Ask>) {
+    for ask in denied {
+        if lock(&g.state).logged.contains(&ask.tool_use_id) {
+            continue;
+        }
+        let mut line = guard::AskLine::of(&ask, &guard::Verdict::Pass);
+        line.verdict = "deny".to_string();
+        line.layer = Some(guard::Layer::ClaudeCode);
+        g.log(line);
+    }
+}
+
+/// 寫一行進 AI 的輸入。輸入正被題目或插話那一方拿著：每 `SLOT_POLL` 看一次，最多等 `ANSWER_WAIT`；
+/// 輸入已經關了（看到算數的結果行、或 AI 結束）不寫。拿、放的規矩跟 `send_prompt`、`chat::send_says` 一樣：
+/// 鎖裡拿出來、鎖外寫、寫完鎖裡放回，那時看到要關就丟掉。寫成了回 `true`。
+/// 拿掉「等」這一步 tests/worker_guard.rs 的「插話寫到一半來了詢問」紅。
+fn reply(slot: &Mutex<StdinSlot>, text: &str) -> bool {
+    let deadline = Instant::now() + ANSWER_WAIT;
+    let mut stdin = loop {
+        {
+            let mut s = lock(slot);
+            if s.closed || s.close_requested {
+                return false;
+            }
+            if let Some(stdin) = s.stdin.take() {
+                break stdin;
+            }
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(SLOT_POLL);
+    };
+    let wrote = stdin
+        .write_all(format!("{text}\n").as_bytes())
+        .and_then(|()| stdin.flush())
+        .is_ok();
+    let mut s = lock(slot);
+    if s.close_requested || s.closed {
+        drop(stdin);
+    } else {
+        s.stdin = Some(stdin);
+    }
+    wrote
 }
 
 /// 記下 AI 報的對話編號（只記第一次）；派工單有對話名字就寫進紀錄檔。照 AI 報的記：下次要接回的是

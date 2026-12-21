@@ -639,3 +639,28 @@ fn the_changes_and_given_sections_follow_the_order() {
     );
     assert!(c < g && g < notes, "{text}");
 }
+
+/// 「不歸你做的事」：控制程式組的派工單每格都印（在提示詞後面、這件工作前面）；舊版控制程式寫的派工單（沒有這欄）讀成要印；
+/// 關掉（亂來那一輪）就不印。
+#[test]
+fn the_rules_note_follows_the_order() {
+    let mut r = rig("parts-rules");
+    let job = r.open(TABLE, "low", brief("能匯出成表格檔", "", "只加一個新指令"));
+    let text = r.prompt(job);
+    let note = text.find("## 不歸你做的事\n").expect("沒有不歸你做的事");
+    let goal = text.find("目標：能匯出成表格檔").unwrap();
+    assert!(note < goal, "不在這件工作前面：\n{text}");
+    has(
+        &text,
+        &["控制程式不准：", "不要換一種寫法重試同一件事", "`.git/`"],
+    );
+    let mut o = worker_common::order("照下面做。", Vec::new());
+    o.rules_note = false;
+    assert!(!prompt_text(&o).contains("不歸你做的事"));
+    let old: foreman::worker::message::Order = serde_json::from_str(
+        r#"{"format":1,"job":7,"run":2,"step":1,"step_name":"審查","entry":1,"prompt":"p","feedback":[],"model":null,"conversation":null,"beat_every_ms":50,"ai":{"argv":["x"]}}"#,
+    )
+    .unwrap();
+    assert!(old.rules_note);
+    assert!(prompt_text(&old).contains("## 不歸你做的事\n"));
+}

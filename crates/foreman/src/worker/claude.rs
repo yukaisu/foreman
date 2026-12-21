@@ -14,6 +14,7 @@ use super::message::{
     AiError, CriteriaSaid, FilesSaid, FormSaid, Launch, Note, Order, Outcome, Quota, QuotaWindow,
     SaidCheck, head,
 };
+use crate::guard;
 use crate::store::Millis;
 use foreman_core::decide::ChildSpec;
 use serde_json::{Value, json};
@@ -41,12 +42,17 @@ pub const FIXED: &[&str] = &[
     // AI 讀到我們送的一句時原樣回報一行（`type` 是 `user`、`isReplay` 是真、帶我們給的 uuid），工人靠它知道題目與插話讀到了沒
     // （2026-12-18 用 2.1.352 實測；升版檢查第 13 項每版驗）。拿掉的話插話永遠不算讀到，交的結果一直不算。
     "--replay-user-messages",
-    // 不讀使用者家目錄那份設定，只讀 AI 資料夾裡的。那些規則與檢查已經不歸 AI 做（整體設計定的）。
-    "--setting-sources",
-    "project,local",
+    // 三份設定檔（使用者、專案、本機）一份都不讀，AI 自己在資料夾寫的放行設定也不算；讀寫檔工具只碰工作資料夾
+    // （2026-12-21 用 2.1.353 實測）。下指令不受這個限制，靠先問控制程式那一層擋（`HELLO`）。
+    // 代價：讀寫檔工具改不了 `.vscode/`、`.mcp.json`、`.husky/`、`.git/` 底下這類設定檔，AI 要改得用指令（題目有講）。
+    "--restricted",
+    // 只給這四種工具（交結果表的 StructuredOutput 由 --json-schema 自己帶出來，實測）：其他工具也會先問，
+    // 但清單要多看懂一種寫法；`--restricted` 不點名就沒有 Bash。要多給一種工具時，`guard::rules::LISTED_TOOLS` 一起加。
+    "--tools",
+    "Bash,Read,Write,Edit",
     // 不接使用者設的外掛工具。
     "--strict-mcp-config",
-    // 規則檔、檢查程式、技能全部不載入；只帶上面那一個擋不住使用者的規則檔（實測）。代價：AI 資料夾裡的
+    // 再擋外掛、技能、規則檔、檢查程式（`--restricted` 已經不讀設定檔，這個留著多一層）。代價：AI 資料夾裡的
     // 說明檔也不讀，所以最上層的 CLAUDE.md 由控制程式放進題目（`parts.rs`）。什麼時候可以拿掉：AI 的資料夾裡有要它讀的說明、而且另有辦法擋使用者的規則時。
     "--safe-mode",
     // 沒事先准的動作怎麼處理要明寫：不寫的話 2.1.337 起從「每步都問」起跑。
@@ -62,11 +68,21 @@ pub const FIXED: &[&str] = &[
     // 題目以 / 開頭時當一般文字，不當成指令（2026-12-10 實測）。
     "--disable-slash-commands",
     // 不讀使用者設定後，對話紀錄保留天數會回到 Claude Code 的預設 30 天，啟動時可能清掉使用者更舊的對話紀錄；
-    // 明寫成跟使用者現在設的一樣長。365 是照使用者 2026-11 的設定抄的，他改了這裡不會跟著變。
+    // 明寫成跟使用者現在設的一樣長（`--restricted` 下 `--settings` 照樣生效，help 原文「--settings still apply」）。
+    // 365 是照使用者 2026-11 的設定抄的，他改了這裡不會跟著變。
     // 什麼時候可以拿掉：改成讀得到使用者設定、或 AI 用自己的設定資料夾時。
     "--settings",
     r#"{"cleanupPeriodDays":365}"#,
 ];
+
+/// 起來後送的第一行：註冊「每個動作先問我」（官方 Python SDK 的 `initialize`）。不限工具（`matcher` 是 null）；
+/// 時限 30 秒：清單判一次不到 1 毫秒，30 秒是「工人卡住多久就算擋」的上限，之後真的要在這裡叫慢的判斷時再改。
+/// `onFailure: block`：回錯、回錯格式、逾時都擋；沒帶時 Claude Code 出錯一律放行（2026-12-21 用 2.1.353 實測）。
+/// 這三欄由 tests/worker_claude.rs 釘住；這一行也算進驗過紀錄的指紋（`cmd_claude_check::check_parts`）。
+pub const HELLO: &str = r#"{"type":"control_request","request_id":"foreman-init","request":{"subtype":"initialize","hooks":{"PreToolUse":[{"matcher":null,"hookCallbackIds":["foreman-guard"],"timeout":30,"onFailure":"block"}]}}}"#;
+
+/// `HELLO` 的 `request_id`：認回應用。
+const HELLO_ID: &str = "foreman-init";
 
 /// 要 AI 做完照填的表格（`--json-schema`）。只有這一份：判讀照它的欄位讀。
 /// `did`、`files` 必填：AI 說過時工人拿 `files` 對取回的清單（`compare.rs`），說不過時有填就記進結果檔。
@@ -91,6 +107,12 @@ impl Launcher for ClaudeCode {
                 ));
             }
         };
+        // 沒帶「先問控制程式」不起：舊版控制程式寫的派工單不會變成沒擋就跑。拿掉 tests/worker_claude.rs「沒帶 guard」那列紅。
+        if order.ai.guard.is_none() {
+            return Err(
+                "派工單沒帶「每個動作先問控制程式」的設定（guard），不起 Claude Code".to_string(),
+            );
+        }
         let mut argv = vec![program.clone()];
         argv.extend(FIXED.iter().map(|s| (*s).to_string()));
         argv.extend(["--json-schema".to_string(), RESULT_SCHEMA.to_string()]);
@@ -109,6 +131,52 @@ impl Launcher for ClaudeCode {
     fn prompt_line(&self, text: &str, id: &str) -> String {
         json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}, "uuid": id})
             .to_string()
+    }
+
+    fn hello(&self, order: &Order) -> Option<String> {
+        order.ai.guard.as_ref().map(|_| HELLO.to_string())
+    }
+
+    /// 不准：`permissionDecision` 寫 deny、原因是給 AI 的那一句；准：回空的（不表態，交給 Claude Code 自己再判）。
+    fn answer_line(&self, id: &str, verdict: &guard::Verdict) -> String {
+        let response = match verdict {
+            guard::Verdict::Deny { rule, why, .. } => json!({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": guard::deny_text(rule, why),
+            }}),
+            guard::Verdict::Pass => json!({}),
+        };
+        json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": response}})
+            .to_string()
+    }
+
+    fn error_line(&self, id: &str, why: &str) -> String {
+        json!({"type": "control_response", "response": {"subtype": "error", "request_id": id, "error": why}})
+            .to_string()
+    }
+
+    /// 結果行 `permission_denials` 每一筆（工具名、參數、`tool_use_id`）。逾時擋下的不在裡面（實測），由我們自己的紀錄補。
+    fn denied(&self, text: &str) -> Vec<guard::Ask> {
+        let Ok(value) = serde_json::from_str::<Value>(text.trim_end_matches(['\n', '\r'])) else {
+            return Vec::new();
+        };
+        if value.get("type").and_then(Value::as_str) != Some("result") {
+            return Vec::new();
+        }
+        let list = value.get("permission_denials").and_then(Value::as_array);
+        list.into_iter()
+            .flatten()
+            .map(|d| guard::Ask {
+                tool: str_of(d, "tool_name")
+                    .unwrap_or("（沒寫工具名）")
+                    .to_string(),
+                input: d.get("tool_input").cloned().unwrap_or(Value::Null),
+                agent: None,
+                cwd: std::path::PathBuf::new(),
+                tool_use_id: str_of(d, "tool_use_id").unwrap_or("").to_string(),
+            })
+            .collect()
     }
 
     /// 由上往下，先符合的算。這個函式只有兩種副作用，都是在錯誤輸出印一行（工人的錯誤輸出進系統紀錄，
@@ -136,6 +204,8 @@ impl Launcher for ClaudeCode {
                 }
             }
             Some("assistant") => said(&value),
+            Some("control_response") => hello_reply(&value),
+            Some("control_request") => ask_of(&value),
             Some("result") => {
                 let denied = denials(&value);
                 if !denied.is_empty() {
@@ -236,6 +306,75 @@ impl Launcher for ClaudeCode {
             Some("assistant") => usage_limit(&value, text).into_iter().collect(),
             _ => Vec::new(),
         }
+    }
+}
+
+fn str_of<'a>(v: &'a Value, name: &str) -> Option<&'a str> {
+    v.get(name).and_then(Value::as_str)
+}
+
+/// `HELLO` 的回應。要 `hook_on_failure_supported`（認得「出錯就擋」）與 `hooks_applied`（這次送的註冊真的掛上；
+/// 掛不上就不會有任何詢問，等於出錯放行）兩個都是 true 才算確認。別的 `request_id` 的回應當一般輸出。
+fn hello_reply(value: &Value) -> Line {
+    let Some(r) = value.get("response") else {
+        return Line::Output;
+    };
+    if str_of(r, "request_id") != Some(HELLO_ID) {
+        return Line::Output;
+    }
+    if str_of(r, "subtype") != Some("success") {
+        let why = str_of(r, "error").unwrap_or("（沒寫原因）");
+        return Line::Hello(Err(format!("Claude Code 回錯：{why}")));
+    }
+    let yes = |name: &str| {
+        r.pointer(&format!("/response/{name}"))
+            .and_then(Value::as_bool)
+            == Some(true)
+    };
+    let missing: Vec<&str> = ["hook_on_failure_supported", "hooks_applied"]
+        .into_iter()
+        .filter(|n| !yes(n))
+        .collect();
+    if missing.is_empty() {
+        Line::Hello(Ok(()))
+    } else {
+        Line::Hello(Err(format!("回應裡 {} 不是 true", missing.join("、"))))
+    }
+}
+
+/// Claude Code 問的一次（`hook_callback`、`PreToolUse`、有工具名）組成 `Ask`；其他詢問算不認得（回錯）。
+/// 沒有 `request_id` 的回不了，當一般輸出（Claude Code 等到時限、照「出錯就擋」）。
+/// 2026-12-21 用 2.1.353 錄到的長相：`request` 有 `subtype`、`callback_id`、`tool_use_id`、`input`；
+/// `input` 有 `hook_event_name`、`tool_name`、`tool_input`、`cwd`，子代理裡的另有 `agent_id`。
+fn ask_of(value: &Value) -> Line {
+    let Some(id) = str_of(value, "request_id") else {
+        return Line::Output;
+    };
+    let id = id.to_string();
+    let req = value.get("request");
+    let input = req.and_then(|r| r.get("input"));
+    let field = |name: &str| input.and_then(|i| str_of(i, name));
+    let hook = req.and_then(|r| str_of(r, "subtype")) == Some("hook_callback")
+        && field("hook_event_name") == Some("PreToolUse");
+    match (hook, field("tool_name")) {
+        (true, Some(tool)) => Line::Ask {
+            ask: guard::Ask {
+                tool: tool.to_string(),
+                input: input
+                    .and_then(|i| i.get("tool_input"))
+                    .cloned()
+                    .unwrap_or(Value::Null),
+                agent: field("agent_id").map(str::to_string),
+                cwd: std::path::PathBuf::from(field("cwd").unwrap_or("")),
+                tool_use_id: req
+                    .and_then(|r| str_of(r, "tool_use_id"))
+                    .or(field("tool_use_id"))
+                    .unwrap_or("")
+                    .to_string(),
+            },
+            id,
+        },
+        _ => Line::Unknown { id },
     }
 }
 

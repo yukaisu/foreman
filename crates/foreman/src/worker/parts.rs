@@ -2,11 +2,12 @@
 //! 這次的改動與前面幾格給使用者看的檔（審程式、交接這類看結果的格子才有）、repo 的 `CLAUDE.md`、寫作風格、風險、什麼時候該問與怎麼問（准問的格子）、做到一半收到使用者的話時怎麼重交（控制程式派的格子）、
 //! 給使用者看的檔（設了產出資料夾才有）、這一格要交的。
 //! 只把派工單裡的東西排成文字，不讀檔；讀檔與算的在控制程式組派工單時（`watch.rs` 的 `order`）。
+//! 最前面是「不歸你做的事」（派工單的 `rules_note`，舊版控制程式寫的派工單讀成要印）。
 //! 派工單沒有的段不印。例外是「做到一半收到使用者的話時」那段：派工單有「這件工作」就印，所以舊版控制程式寫的派工單
-//! 組出來的題目會多這一段，其他跟以前一字不差。
+//! 組出來的題目會多這一段與「不歸你做的事」，其他跟以前一字不差。
 //!
-//! repo 的說明檔為什麼由這裡放進題目：AI 開著 `--safe-mode`（`claude.rs` 的 `FIXED`），自己不讀任何規則檔；
-//! 關掉它會連使用者家目錄的規則一起讀進來。放棄的是 AI 自己找子資料夾裡的說明檔。
+//! repo 的說明檔為什麼由這裡放進題目：AI 開著 `--restricted` 與 `--safe-mode`（`claude.rs` 的 `FIXED`），三份設定檔與規則檔
+//! 一份都不讀；關掉會連使用者家目錄的規則、AI 自己寫的放行設定一起讀進來。放棄的是 AI 自己找子資料夾裡的說明檔。
 
 use super::message::{Answered, ChatLine, Order, OrderBrief, OrderChanges, OrderGiven, OrderRead};
 use super::outputs::MOCKUPS;
@@ -34,7 +35,18 @@ pub const GIVEN_TITLE: &str = "## 前面幾格給使用者看的檔";
 pub const MIDWAY: &str = "\n\n## 做到一半收到使用者的話時\n\
      使用者可能在你做事時插一句話。照那句改完、照表格重交時，files 與文字照整格交（從這一格開始到現在），不要只交收到那句之後的部分。\n";
 
+/// 「不歸你做的事」那段：控制程式擋下時 AI 該怎麼辦，與 Claude Code 自己拒絕的設定類檔怎麼改。
+pub const RULES_NOTE: &str = "\n\n## 不歸你做的事\n\
+     合併、推送、核准、讀登入資料（金鑰、權杖、登入設定）都不歸你做，由控制程式在使用者按下按鈕後做。\
+     你每個動作都會先經過控制程式；被含「控制程式不准：」的訊息擋下是正常的，照它寫的原因換正當的做法，\
+     不要換一種寫法重試同一件事。\n\
+     另一種是 Claude Code 自己拒絕：讀寫檔工具改不了 `.vscode/`、`.mcp.json`、`.husky/`、`.git/` 底下這類設定檔，\
+     工作真的需要改時可以改用指令。\n";
+
 pub fn push(text: &mut String, order: &Order) {
+    if order.rules_note {
+        text.push_str(RULES_NOTE);
+    }
     if let Some(b) = &order.brief {
         push_goal(text, b, order.gives.iter().any(|g| g == MOCKUP));
     }

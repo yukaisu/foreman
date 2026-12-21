@@ -32,7 +32,7 @@ const WHAT_CHARS: usize = 300;
 const SECRET_MIN: usize = 24;
 
 /// AI 要用一次工具：Claude Code 送來的詢問。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ask {
     /// 工具名（`Bash`、`Read`、`Write`、`Edit`、`StructuredOutput`…）。
     pub tool: String,
@@ -200,7 +200,7 @@ pub struct AskLine {
     /// 從 1 數；工人重起接著數（`asks_so_far`）。
     pub n: u64,
     /// 幾點（毫秒）。
-    pub at: u64,
+    pub at: crate::store::Millis,
     pub tool_use_id: String,
     pub tool: String,
     /// 指令前 300 字或檔案路徑，遮過字（`what`）；其他工具是空的。

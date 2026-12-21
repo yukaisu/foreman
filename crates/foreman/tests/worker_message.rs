@@ -67,6 +67,7 @@ fn an_order() -> Order {
         answers: Vec::new(),
         may_ask: false,
         chat: Vec::new(),
+        rules_note: true,
     }
 }
 
@@ -550,4 +551,24 @@ fn say_heard_and_said_files() {
     let said = read_ai_said(&dir).unwrap();
     assert_eq!(said.len(), 1);
     assert_eq!(said[0].text, "甲");
+}
+
+/// 派工單的「先問控制程式」設定讀寫得回來；舊版派工單（沒這欄）讀成沒帶（Claude Code 那一種就不起，`claude.rs`）。
+#[test]
+fn order_guard_round_trips_and_old_orders_have_none() {
+    let mut o = an_order();
+    o.ai.guard = Some(foreman::guard::GuardSpec {
+        places: foreman::guard::places::defaults(),
+        hello_limit_ms: Some(10),
+        fault: None,
+    });
+    let text = serde_json::to_string(&o).unwrap();
+    assert!(
+        text.contains(r#""places":[{"path":".ssh","read":true,"write":true"#),
+        "{text}"
+    );
+    let back: Order = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, o);
+    let old: Order = serde_json::from_str(OLD_ORDER_TEXT).unwrap();
+    assert_eq!(old.ai.guard, None);
 }
