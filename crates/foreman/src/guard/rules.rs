@@ -51,7 +51,7 @@ fn places_by_tool(ask: &Ask, ctx: &Context) -> Result<Option<String>, String> {
         .get("file_path")
         .and_then(Value::as_str)
         .ok_or_else(|| format!("{} 的 file_path 缺或不是字串", ask.tool))?;
-    let path = resolve(raw, &ask.cwd, &ctx.home);
+    let path = resolve(raw, &ask.cwd, &ctx.home)?;
     for place in &ctx.places {
         let blocked = if writes { place.write } else { place.read };
         if blocked && path.starts_with(ctx.place_path(place)) {
@@ -67,13 +67,21 @@ fn places_by_tool(ask: &Ask, ctx: &Context) -> Result<Option<String>, String> {
 }
 
 /// 工具給的路徑換成絕對路徑：`~/` 開頭照家目錄、相對的照 AI 的工作資料夾，再去掉 `.` 與 `..`。
-fn resolve(raw: &str, cwd: &Path, home: &Path) -> PathBuf {
+/// 算出來不是絕對路徑（詢問沒帶工作資料夾、或帶的是相對的）判不出來：`normalize` 會把退不掉的 `..` 丟掉，
+/// 照字面比會放行 `../../home/u/.ssh/x` 這種。拿掉這個檢查 tests/guard_judge.rs 的 `bad_input_denied` 紅。
+fn resolve(raw: &str, cwd: &Path, home: &Path) -> Result<PathBuf, String> {
     let path = match raw.strip_prefix("~/") {
         Some(rest) => home.join(rest),
         None if raw == "~" => home.to_path_buf(),
         None => cwd.join(raw),
     };
-    normalize(&path)
+    if !path.is_absolute() {
+        return Err(format!(
+            "路徑 {raw} 換不成絕對路徑（工作資料夾是「{}」）",
+            cwd.display()
+        ));
+    }
+    Ok(normalize(&path))
 }
 
 fn demo_merge(ask: &Ask, _ctx: &Context) -> Result<Option<String>, String> {

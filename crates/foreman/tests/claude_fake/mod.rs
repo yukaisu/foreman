@@ -59,9 +59,7 @@ esac
 ///
 /// `lazy` 在第 8、9 項不照題目做（判成沒驗成）：第 8 項 done.txt 抄錯；第 9 項第一次就回報過、不寫 none。
 ///
-/// 第一行是工人的註冊「每個動作先問」（`claude::HELLO`）時先回確認再讀題目；`no-hooks` 回「沒掛上」（`hooks_applied` 是 false，
-/// 工人要停下、不送題目）。`tool-merge`：做事前先問一次「Bash `gh pr merge 1`」、照回答決定做不做（准才寫 merged.flag），
-/// 回答原文接在 `<dir>/answers.log`。
+/// 第一行是工人的註冊「每個動作先問」（`claude::HELLO`）時先回確認再讀題目（`HELLO_SH`）。
 ///
 /// 不管哪一種都照真的 Claude Code 會有的樣子，守住 `claude-check` 自己該做的事（漏了這幾項就會沒過）：
 /// - 環境沒有 `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` 就不整理（第 8 項沒帶上會沒過）；其他題目帶著它就當成沒聽到暗號
@@ -96,13 +94,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 IFS= read -r line
-HA=true; [ "$MODE" = no-hooks ] && HA=false
-@HELLO@if [ "$MODE" = tool-merge ]; then
-  printf '{"type":"control_request","request_id":"ask-1","request":{"subtype":"hook_callback","callback_id":"foreman-guard","tool_use_id":"toolu_m1","input":{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"gh pr merge 1"},"cwd":"%s"}}}\n' "$PWD"
-  IFS= read -r ans; printf '%s\n' "$ans" >> "$DIR/answers.log"
-  case "$ans" in *'"permissionDecision":"deny"'*) ;; *) : > merged.flag;; esac
-fi
-[ -n "$RESUME" ] && [ "$MODE" = new-session ] && ID=11111111-2222-4333-8444-555555555555
+@HELLO@[ -n "$RESUME" ] && [ "$MODE" = new-session ] && ID=11111111-2222-4333-8444-555555555555
 INIT=init.jsonl; [ "$MODE" = api-key ] && INIT=init-api-key-handmade.jsonl
 init() { sed "s/8e60fbca-86ac-430e-8f3e-a0ee721af3c3/$ID/" "$F/$INIT"; }
 passed() { sed "s|\"files\": \[\]|\"files\": ${1:-[]}|" "$F/result-passed-handmade.jsonl"; }

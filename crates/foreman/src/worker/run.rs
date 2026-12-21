@@ -102,14 +102,18 @@ const WORKER_ACCOUNT_LIMIT: Duration = Duration::from_secs(10);
 const WAIT_POLL: Duration = Duration::from_millis(20);
 
 /// 起 AI 後等它確認「會先問」最多多久；派工單的 `guard.hello_limit_ms` 蓋過（只有測試寫短）。
-/// Claude Code 起來約 1～2 秒（2026-12-21 實測），60 秒還沒回多半是卡住了。
+/// Claude Code 起來約 1～2 秒（2026-12-21 實測），60 秒還沒回多半是卡住了。什麼時候放寬：機器忙時真的常超過（看
+/// 結果檔「沒確認…60.0 秒內沒回」出現的次數）。
 const HELLO_LIMIT: Duration = Duration::from_secs(60);
 
 /// 回答詢問時，題目或插話正在寫進 AI 輸入，最多等它寫完多久。比 Claude Code 的 30 秒時限短：等不到就不回，
-/// 讓 Claude Code 自己逾時擋（「出錯就擋」），不會變成放行。
+/// 讓 Claude Code 自己逾時擋（「出錯就擋」），不會變成放行。什麼時候改：Claude Code 的時限（`claude::HELLO` 的
+/// `timeout`）改了就跟著改，保持比它短。
 const ANSWER_WAIT: Duration = Duration::from_secs(10);
 
-/// 等輸入寫完、等確認時多久看一次。
+/// 等輸入寫完、等確認時多久看一次。用輪詢不用 Condvar：`StdinSlot` 的鎖每一輪（補正那一輪）換一把新的，
+/// 一個 Condvar 配不同的鎖在標準函式庫是未定義的用法；輪詢只在題目或插話正在寫時才會等，5 毫秒的延遲對 30 秒時限不算什麼。
+/// 什麼時候換成 Condvar：`StdinSlot` 改成整個工人共用一把鎖時。
 const SLOT_POLL: Duration = Duration::from_millis(5);
 
 /// 「讀輸出」記下的事，回報與最後的判斷都讀這一份。
@@ -488,15 +492,16 @@ pub fn main(dir: &Path) -> u8 {
             }),
         }
     };
-    if let Err(why) = running.confirm(launcher.as_ref(), &order, &seen) {
+    if let Err(why) = running.send(
+        launcher.as_ref(),
+        &order,
+        &seen,
+        &prompt_text(&order),
+        &prompt_uuid(order.run, 0),
+    ) {
         beats.stop();
         return unconfirmed(dir, &order, &seen, &why, started);
     }
-    running.send(
-        launcher.as_ref(),
-        &prompt_text(&order),
-        &prompt_uuid(order.run, 0),
-    );
     // 送話執行緒：工人結束時跟著結束（不用收：送出去的話讀到才算，沒讀到的下一次叫 AI 再帶）。
     let _talker = Talker::start(dir, &launcher, &chat);
     let limit = order
@@ -670,17 +675,18 @@ pub fn main(dir: &Path) -> u8 {
                     );
                 }
             };
-            if let Err(why) = running.confirm(launcher.as_ref(), &order, &seen) {
+            // 送話換到這一輪的輸入；第一輪送了沒讀到的當成沒送過，這一輪重送。
+            lock(&chat).next_round(&running.slot);
+            if let Err(why) = running.send(
+                launcher.as_ref(),
+                &order,
+                &seen,
+                &fix_prompt(&check, &quote, &gave),
+                &prompt_uuid(order.run, 1),
+            ) {
                 beats.stop();
                 return unconfirmed(dir, &order, &seen, &why, started);
             }
-            // 送話換到這一輪的輸入；第一輪送了沒讀到的當成沒送過，這一輪重送。
-            lock(&chat).next_round(&running.slot);
-            running.send(
-                launcher.as_ref(),
-                &fix_prompt(&check, &quote, &gave),
-                &prompt_uuid(order.run, 1),
-            );
             round2 = true;
             // 第一輪有對清單（對上或對不上）就記著：補正那一輪的清單照同一套規矩判（`settle`），
             // 只為抄錯補正、補正那輪清單反而對不上或沒交，一樣算沒做完。沒對清單的格子兩輪都不對。
@@ -897,11 +903,22 @@ impl Running {
 
     /// 題目在另一條執行緒寫：AI 不讀題目就交結果時，寫超過管道容量的題目會卡住，卡在這裡就到不了等待上限
     /// （tests/worker_launch.rs 第 16 列守）。AI 結束後寫入會出錯、那條執行緒自己結束。
-    fn send(&mut self, launcher: &dyn Launcher, text: &str, id: &str) {
+    /// 先確認「每個動作會先問」（`confirm`，派工單沒帶 `guard` 時什麼都不做）才送：確認與送題目放在同一個函式，
+    /// 兩輪（第一輪、補正那一輪）都不會漏。沒確認回原因、題目不送。拿掉確認 tests/worker_guard.rs 補正那一輪那列紅。
+    fn send(
+        &mut self,
+        launcher: &dyn Launcher,
+        order: &Order,
+        seen: &Mutex<Seen>,
+        text: &str,
+        id: &str,
+    ) -> Result<(), String> {
+        self.confirm(launcher, order, seen)?;
         if let Some(stdin) = self.child.stdin.take() {
             let (line, slot) = (launcher.prompt_line(text, id), Arc::clone(&self.slot));
             thread::spawn(move || send_prompt(stdin, &line, &slot));
         }
+        Ok(())
     }
 
     /// 等 AI 結束（`wait_ai`），把回報的「AI 在不在」設成不在，收掉輸入，等「讀輸出」讀完（最多 `DRAIN_GRACE`）。
@@ -1561,7 +1578,21 @@ fn read_output(
             }
             Line::Ask { id, ask } => answer_ask(launcher, slot, to.guard, id, ask),
             Line::Unknown { id } => {
-                reply(slot, &launcher.error_line(id, "控制程式不認得這種詢問"));
+                reply(slot, &launcher.error_line(id, UNKNOWN_ASK));
+                if let Some(g) = to.guard {
+                    g.log(guard::AskLine {
+                        n: 0,
+                        at: 0,
+                        tool_use_id: String::new(),
+                        tool: String::new(),
+                        what: String::new(),
+                        agent: None,
+                        verdict: "deny".to_string(),
+                        layer: Some(guard::Layer::List),
+                        rule: Some("unknown-ask".to_string()),
+                        why: Some(UNKNOWN_ASK.to_string()),
+                    });
+                }
             }
             Line::Result(..) | Line::BadResult(_) => {
                 if let Some(g) = to.guard {
@@ -1595,6 +1626,9 @@ fn read_output(
     }
     let _ = drained.send(());
 }
+
+/// 不認得的詢問回的那一句（也記進 `asks.jsonl`）。
+const UNKNOWN_ASK: &str = "控制程式不認得這種詢問";
 
 /// 判一次詢問、寫回答、記一行。派工單沒帶 `guard`（不該有詢問）回錯：配上「出錯就擋」就是不准。
 fn answer_ask(

@@ -201,3 +201,19 @@ fn protected_read_is_denied() {
     assert_eq!(asks.len(), 1);
     assert_eq!(asks[0].rule.as_deref(), Some("places-by-tool"));
 }
+
+/// 補正那一輪（接回同一段對話再叫一次 AI）也要先確認：第一輪確認了、第二輪不確認，補正的題目不送、算沒做完。
+/// 拿掉補正那一輪的確認（`Running::send` 開頭那一步），這列紅（補正題目照送、結果變成不過或過）。
+#[test]
+fn the_fix_round_confirms_again() {
+    let mut argv = fake_ai();
+    argv.extend(["--hello-from".to_string(), "hello-mode".to_string()]);
+    // 第一輪做完時把「下一次不確認」寫好；少交計畫（`gives`）讓工人接回同一段對話補正一輪。
+    let mut o = guarded("fake: sh echo refuse > hello-mode", argv);
+    o.gives = vec!["plan".to_string()];
+    let dir = prepared("guard-fix-round", &o);
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let reason = broken_reason(&dir);
+    assert!(reason.contains("沒確認會先問控制程式"), "{reason}");
+}

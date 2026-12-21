@@ -1360,6 +1360,14 @@ fn control_lines_are_classified() {
             id: "r3".to_string()
         }
     );
+    // 別的事件（不是用工具之前）不當成詢問：回錯擋掉，不會被當成一般動作判准。
+    let post = r#"{"type":"control_request","request_id":"r4","request":{"subtype":"hook_callback","input":{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}}}"#;
+    assert_eq!(
+        ClaudeCode.classify(post),
+        Line::Unknown {
+            id: "r4".to_string()
+        }
+    );
 }
 
 /// 回答的長相：不准寫 deny 與給 AI 的一句；准回空的（不表態）；回錯是 error。

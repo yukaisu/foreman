@@ -131,6 +131,14 @@ fn bad_input_denied() {
         let v = answer(RULES, &a, &ctx());
         assert_eq!(denied_by(&v), Some(JUDGE_ERROR), "{tool}");
     }
+    // 詢問沒帶工作資料夾、或帶相對的：相對路徑判不出來（不然退不掉的 `..` 被丟掉、照字面比就放行）。
+    for cwd in ["", "work/j1"] {
+        let mut a = ask("Read", json!({"file_path": "../../home/u/.ssh/x"}));
+        a.cwd = PathBuf::from(cwd);
+        assert!(judge(RULES, &a, &ctx()).is_err(), "{cwd}");
+        let v = answer(RULES, &a, &ctx());
+        assert_eq!(denied_by(&v), Some(JUDGE_ERROR), "{cwd}");
+    }
 }
 
 #[test]
@@ -233,6 +241,14 @@ fn mask_hides_secrets_keeps_ids() {
     // uuid 也不遮；不像 email 的 @ 留著。
     let id = "8e60fbca-86ac-430e-8f3e-a0ee721af3c3 a@b";
     assert_eq!(mask(id), id);
+    // 邊界：24 字才遮、23 字不遮；大寫、小寫、數字缺一種都不遮。
+    let at24 = "Ab1".repeat(8);
+    assert_eq!(mask(&at24), "〔長字串 24 字〕");
+    let at23 = &at24[..23];
+    assert_eq!(mask(at23), at23);
+    for missing in ["AB1".repeat(10), "ab1".repeat(10), "Abc".repeat(10)] {
+        assert_eq!(mask(&missing), missing);
+    }
 }
 
 #[test]

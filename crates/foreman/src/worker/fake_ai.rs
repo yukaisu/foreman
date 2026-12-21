@@ -36,6 +36,7 @@
 //!
 //! 參數 `--hello ok|refuse|silent`：派工單帶 `guard` 時工人第一行先送註冊（`line::HELLO_LINE`），假 AI 照這個回：
 //! `ok`（沒給時）回「會先問」、`refuse` 回不支援、`silent` 不回（工人等滿時限）。回完再讀下一行當題目。
+//! `--hello-from <檔>`：每次收到註冊時才讀這個檔的內容當 `--hello` 的值（檔不在照 `ok`），演「第一輪確認、補正那一輪不確認」。
 //! 等回答時讀到的插話照樣印「讀到了」（學 Claude Code 加 `--replay-user-messages`）。
 //! `fake: tool`、`fake: ask-unknown` 不能跟 `hear`、`hear-after`、`ignore-term` 一起用（都要讀輸入，一起給算錯）。
 //!
@@ -138,6 +139,8 @@ struct Opts {
     /// `account`：只印帳號。
     account: bool,
     hello: Hello,
+    /// `--hello-from`：收到註冊時才讀的檔。
+    hello_from: Option<PathBuf>,
 }
 
 pub fn main(args: &[OsString]) -> u8 {
@@ -162,7 +165,7 @@ pub fn main(args: &[OsString]) -> u8 {
     // 換成「不理客氣結束」的那一份：第一行已經被前一份讀走，劇本從參數拿。
     let (script, prompt_id) = match &opts.term_ignored {
         Some(text) => (parse_script(text), None),
-        None => match read_first_line(&mut input, opts.hello) {
+        None => match read_first_line(&mut input, &opts) {
             Ok((text, id)) => (parse_script(&text), id),
             Err(why) => (Err(why), None),
         },
@@ -435,31 +438,45 @@ fn parse_args(args: &[OsString]) -> Result<Opts, String> {
                 opts.session = Some(id);
             }
             Some("account") => opts.account = true,
-            Some("--hello") => {
-                opts.hello = match value("--hello")?.to_str() {
-                    Some("ok") => Hello::Ok,
-                    Some("refuse") => Hello::Refuse,
-                    Some("silent") => Hello::Silent,
-                    other => return Err(format!("--hello 只收 ok、refuse、silent：{other:?}")),
-                };
-            }
+            Some("--hello") => opts.hello = hello_of(value("--hello")?.to_str())?,
+            Some("--hello-from") => opts.hello_from = Some(PathBuf::from(value("--hello-from")?)),
             _ => return Err(format!("不認得的參數：{}", arg.to_string_lossy())),
         }
     }
     Ok(opts)
 }
 
+fn hello_of(word: Option<&str>) -> Result<Hello, String> {
+    match word {
+        Some("ok") => Ok(Hello::Ok),
+        Some("refuse") => Ok(Hello::Refuse),
+        Some("silent") => Ok(Hello::Silent),
+        other => Err(format!("--hello 只收 ok、refuse、silent：{other:?}")),
+    }
+}
+
+/// 這次怎麼回註冊：有 `--hello-from` 就讀那個檔（不在照 `ok`、讀不懂照 `refuse`），沒有照 `--hello`。
+fn hello_now(opts: &Opts) -> Hello {
+    match &opts.hello_from {
+        None => opts.hello,
+        Some(path) => match std::fs::read_to_string(path) {
+            Err(_) => Hello::Ok,
+            Ok(text) => hello_of(Some(text.trim())).unwrap_or(Hello::Refuse),
+        },
+    }
+}
+
 /// 讀工人送來的第一行，解出題目與它帶的 uuid。第一行是註冊（派工單帶 `guard`）時照 `hello` 回，再讀下一行。
 fn read_first_line(
     input: &mut impl BufRead,
-    hello: Hello,
+    opts: &Opts,
 ) -> Result<(String, Option<String>), String> {
     let mut first = String::new();
     input
         .read_line(&mut first)
         .map_err(|e| format!("讀不到輸入：{e}"))?;
     if first.trim_end() == HELLO_LINE {
-        match hello {
+        match hello_now(opts) {
             Hello::Ok => say(&hello_reply(None)),
             Hello::Refuse => say(&hello_reply(Some("假 AI 演不支援"))),
             Hello::Silent => {}
