@@ -3,6 +3,9 @@
 //! - 重起後只看這次啟動的紀錄：只有舊的那次啟動印過「巡查開始」、或這次有「對不上收掉」都算失敗。
 //! - deploy 跑完時正式服務檔或它的執行檔變了，結束碼 1。
 //! - README「換新版之前先試跑」的指令行，每一行都出現在 promote 裡（換版步驟的正本是 stage.sh，兩邊釘在一起）。
+//! - 推上 GitHub 前查金鑰的 gitleaks：deploy、promote 一開始就找（正式服務檔 → `FOREMAN_STAGE_GITLEAKS` → PATH），
+//!   找不到就停、什麼都沒裝；找到了，裝好新版之後、重起之前叫新版 `service add-gitleaks` 補進服務檔。
+//!   「補完指紋對得上」不在這裡驗（假的 foreman 只記一行），在 `tests/service_install.rs`。
 //!
 //! 邊界：腳本複製到這支測試自己的暫存 git repo（系統暫存區）（另建一個光禿 repo 當 origin）再跑；PATH 前面放假的
 //! `cargo`、`systemctl`、`journalctl`，被叫到就在記錄檔寫一行，不碰真的服務與 `~/.cargo`（HOME 也換掉）。
@@ -89,6 +92,7 @@ impl Site {
             "home",
             "prod/bin",
             "stage",
+            "tools",
         ] {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
         }
@@ -106,6 +110,8 @@ impl Site {
             exec_file::write(&dir.join("fake").join(name), text);
         }
         exec_file::write(&dir.join("prod/bin/foreman"), "#!/bin/sh\n# 正式那支\n");
+        // 假 gitleaks 不放在 PATH 上（`FOREMAN_STAGE_GITLEAKS` 指過去）：找不到的那列拿掉這個變數就找不到。
+        exec_file::write(&dir.join("tools/gitleaks"), "#!/bin/sh\nexit 0\n");
         // 測試環境上一次裝的那支（deploy 開頭拿它查資料檔帶不帶記號）。
         std::fs::create_dir_all(dir.join("stage/bin")).unwrap();
         exec_file::copy(&dir.join("fake/foreman"), &dir.join("stage/bin/foreman"));
@@ -155,6 +161,10 @@ impl Site {
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     }
 
+    fn gitleaks(&self) -> PathBuf {
+        self.dir.join("tools/gitleaks")
+    }
+
     fn head(&self) -> String {
         self.git(&["rev-parse", "HEAD"])
     }
@@ -168,11 +178,8 @@ impl Site {
     fn run(&self, what: &str, vars: &[(&str, &str)]) -> Ran {
         let log = self.dir.join("calls.log");
         std::fs::write(&log, "").unwrap();
-        let path = format!(
-            "{}:{}",
-            self.dir.join("fake").display(),
-            std::env::var("PATH").unwrap()
-        );
+        // 不接真的 PATH：這台機器裝了 gitleaks 的話，「找不到 gitleaks」那列會被它騙過。
+        let path = format!("{}:/usr/bin:/bin", self.dir.join("fake").display());
         let out = Command::new("bash")
             .arg(self.repo().join("scripts/stage.sh"))
             .arg(what)
@@ -190,6 +197,8 @@ impl Site {
             .env("STATE", self.dir.join("state"))
             .env("FAKE_FOREMAN", self.dir.join("fake/foreman"))
             .env("JOURNAL", "new")
+            .env("FOREMAN_STAGE_GITLEAKS", self.gitleaks())
+            .env_remove("CARGO_HOME")
             .env_remove("TOUCH_PROD")
             .env_remove("NOT_STAGE")
             .envs(vars.iter().copied())
@@ -260,6 +269,10 @@ fn promote_runs_the_four_steps_in_order() {
         "cargo build --release --locked -p foreman".to_string(),
         format!("foreman selfcheck --db {}", db.display()),
         "cargo install --locked --path crates/foreman".to_string(),
+        format!(
+            "foreman service add-gitleaks --name foreman --gitleaks {}",
+            s.gitleaks().display()
+        ),
         "systemctl --user restart foreman".to_string(),
     ];
     let calls: Vec<&str> = r
@@ -424,4 +437,58 @@ fn readme_steps_match_promote() {
             "README 的「{line}」不在 stage.sh 的 promote 裡"
         );
     }
+}
+
+/// 找不到 gitleaks：deploy、promote 一開始就停、什麼都沒裝。找得到：裝好新版之後、重起之前叫新版補進服務檔，
+/// 位置照「正式服務檔 → 環境變數」的順序。拿掉補那一步、或挪到重起之後，這支會紅。
+#[test]
+fn gitleaks_is_found_first_and_added_after_install_before_restart() {
+    let s = Site::new("gitleaks");
+    s.passed(&s.head());
+    for what in ["deploy", "promote"] {
+        let r = s.run(what, &[("FOREMAN_STAGE_GITLEAKS", "")]);
+        assert_eq!(r.code, Some(1), "{what}：{}", r.all);
+        assert!(r.all.contains("找不到 gitleaks"), "{what}：{}", r.all);
+        assert!(touched_nothing(&r), "{what}：{}", r.log);
+    }
+    let r = s.run("deploy", &[]);
+    assert_eq!(r.code, Some(0), "{}", r.all);
+    let lines: Vec<&str> = r.log.lines().collect();
+    let at = |p: &str| {
+        lines
+            .iter()
+            .position(|l| l.starts_with(p))
+            .unwrap_or_else(|| panic!("沒叫 {p}：{}", r.log))
+    };
+    let add = at(&format!(
+        "foreman service add-gitleaks --name stage-foreman --gitleaks {}",
+        s.gitleaks().display()
+    ));
+    assert!(at("cargo install") < add, "{}", r.log);
+    assert!(
+        add < at("systemctl --user restart stage-foreman"),
+        "{}",
+        r.log
+    );
+    // 正式服務檔已經寫了 --gitleaks：用它，不看環境變數。
+    let unit = s.dir.join("prod/foreman.service");
+    let text = std::fs::read_to_string(&unit).unwrap();
+    let other = s.dir.join("tools/gitleaks-prod");
+    exec_file::write(&other, "#!/bin/sh\nexit 0\n");
+    std::fs::write(
+        &unit,
+        text.replacen(
+            " run ",
+            &format!(" run --gitleaks \"{}\" ", other.display()),
+            1,
+        ),
+    )
+    .unwrap();
+    let r = s.run("deploy", &[]);
+    assert_eq!(r.code, Some(0), "{}", r.all);
+    assert!(
+        r.log.contains(&format!("--gitleaks {}", other.display())),
+        "{}",
+        r.log
+    );
 }

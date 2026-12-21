@@ -6,14 +6,34 @@
 //!    就是 HEAD → 過（上次推完才被砍）。
 //! 3. 遠端那顆不在控制程式那份的歷史裡（別人往這條分支推過）→ 停下說明，不蓋掉。
 //!
+//! 4. 推之前把這件工作「還沒推上 GitHub」的自己的提交壓成一顆（`squash_unpushed`，見下面）。
+//! 5. 推之前交給送出前的關口（`outbound::push`）查金鑰、家目錄路徑、email，查過才推：查到的全在 AI 這一輪的改動裡
+//!    → 不過（照步驟表退回實作）；有在標題、提交說明這類 AI 改不了的地方 → 停下；沒查完（沒給 gitleaks、gitleaks 出錯）→ 停下。
+//!
 //! 推的是控制程式那份的 HEAD（取回時存的那顆），不在 AI 那份下 git 指令。
+//!
+//! 壓成一顆（`squash_unpushed`）：不壓的話，AI 某一輪寫進金鑰、下一輪刪掉，寫進去的那顆還在歷史裡，一推就跟著上去。
+//! - 範圍＝`HEAD` 不在遠端同名分支、主分支、`refs/foreman/base` 裡的提交（同送出前的關口查的那段）；≥ 2 顆、
+//!   而且裡面沒有 `refs/foreman/carried` 那顆（合併那格自己併的，合併那格靠它的編號認版本）才壓。
+//! - 壓出來的 S：內容＝HEAD 的；第一個上一個＝遠端同名分支那顆（沒有就 `base`）；範圍裡有兩個上一個的提交（衝突解完那顆）時，
+//!   另加它們在範圍外的上一個（主分支那顆）裡最新的那個，已經在第一個上一個歷史裡的不加；認不出哪個最新就不壓。
+//!   說明＝工作標題＋「壓成一顆」＋原本每顆說明的第二行起（含「併進主分支」）。作者照控制程式那份的設定（跟取回存的一樣）。
+//! - 順序：記 `refs/foreman/squash-from`＝舊 HEAD → 分支換到 S（比對舊值）→ `ai-head` 原本是舊 HEAD 就換成 S
+//!   （內容相同，`ai-tree` 不動；不換的話下次取回會說控制程式那份往前走過）→ 刪 `squash-from`，每步之間 `mark`。
+//!   重來時：`squash-from` 在、HEAD 還是它 → 從頭做；HEAD 已經換了（內容跟它一樣）→ 補 `ai-head`、刪記號。
+//! - 放棄收尾不壓（`workspace/tidy.rs`）：它把 AI 的舊份接成第二個上一個，這裡的規則會把它當成主分支的提交。
 
 use super::super::Mark;
 use super::super::message::{ProgramOrder, ProgramOutcome};
-use super::{Step, broken, have, is_ancestor, need, passed, retrying, short};
+use super::{Step, broken, failed, have, is_ancestor, need, passed, retrying, short};
 use crate::engine::program::workspace::branch::PREFIX;
+use crate::outbound::diff::commits;
+use crate::outbound::{self, Sent};
 use crate::workspace::git::{Git, clear_locks};
-use crate::workspace::{branch, git_dir, head};
+use crate::workspace::{
+    REF_AI_HEAD, REF_BASE, REF_CARRIED, branch, delete_ref, git_dir, head, parents, read_ref,
+    set_ref, tree_of,
+};
 use std::path::Path;
 
 pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
@@ -33,8 +53,9 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             "控制程式那份沒有切在工作分支上：步驟表在推分支之前要有開分支那格（open-branch），不然會推到主分支",
         ));
     };
-    let now = head(control)?;
     retrying(&ctx, "推分支", mark, |mark| {
+        // 每輪重讀：前一輪可能已經壓成一顆。
+        let now = head(control)?;
         let there = match remote_head(control, &b) {
             Ok(t) => t,
             Err(e) => return Ok(Step::Flaky(e)),
@@ -50,20 +71,165 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             _ => {}
         }
         mark("push:checked")?;
-        let out = Git::remote(control)
-            .args(["push", "-q", "--no-verify", "origin"])
-            .arg(format!("HEAD:refs/heads/{b}"))
-            .output()?;
-        if out.code != 0 {
-            return Ok(Step::Flaky(format!(
-                "git push 失敗（結束碼 {}）：{}",
-                out.code,
-                out.stderr.trim()
-            )));
+        let there = there.filter(|t| have(control, t).unwrap_or(false));
+        let now = squash_unpushed(
+            control,
+            &ctx.ws.title,
+            there.as_deref(),
+            &ctx.ws.project.branch,
+            mark,
+        )?;
+        let p = outbound::Push {
+            control,
+            repo: Path::new(&ctx.ws.project.path),
+            tip: &now,
+            branch: &b,
+            there: there.as_deref(),
+            main: &ctx.ws.project.branch,
+        };
+        match outbound::push(ctx.outbound, &p)? {
+            Sent::Pushed => {}
+            Sent::Hit(found) if found.iter().any(|f| !f.fixable) => {
+                return Ok(Step::done(broken(outbound::say_stuck(&found))));
+            }
+            Sent::Hit(found) => return Ok(Step::done(failed(outbound::say_fix(&found)))),
+            Sent::Error(why) | Sent::Timeout(why) => {
+                return Ok(Step::done(broken(format!(
+                    "推之前查金鑰沒做完，不推：{why}"
+                ))));
+            }
+            Sent::Flaky(why) => return Ok(Step::Flaky(why)),
         }
         mark("push:pushed")?;
         Ok(Step::done(passed(None)))
     })
+}
+
+/// 壓到一半的記號：壓之前的 HEAD（見檔頭）。
+pub const REF_SQUASH_FROM: &str = "refs/foreman/squash-from";
+
+/// 還沒推的自己的提交壓成一顆（見檔頭）；回壓完（或不用壓）的 HEAD。`there` 是遠端同名分支那顆（控制程式那份有的才給）。
+pub fn squash_unpushed(
+    control: &Path,
+    title: &str,
+    there: Option<&str>,
+    main: &str,
+    mark: Mark,
+) -> Result<String, String> {
+    let now = head(control)?;
+    // 上次分支已經換到 S、後面幾步之前被砍：補完。S 的內容一定跟舊 HEAD 一樣，不一樣就是別的東西動過，停下。
+    if let Some(from) = read_ref(control, REF_SQUASH_FROM)?
+        && from != now
+    {
+        if tree_of(control, &from)? != tree_of(control, &now)? {
+            return Err(format!(
+                "壓成一顆做到一半（{REF_SQUASH_FROM}={}），分支現在那顆內容卻不一樣，先不推",
+                short(&from)
+            ));
+        }
+        finish(control, &from, &now, mark)?;
+        return Ok(now);
+    }
+    let base = read_ref(control, REF_BASE)?;
+    let mut not = vec![format!("refs/remotes/origin/{main}")];
+    not.extend(base.clone());
+    not.extend(there.map(str::to_string));
+    let range = commits(control, &now, &not)?;
+    if range.len() < 2 {
+        delete_ref(control, REF_SQUASH_FROM)?;
+        return Ok(now);
+    }
+    if let Some(c) = read_ref(control, REF_CARRIED)?
+        && range.contains(&c)
+    {
+        delete_ref(control, REF_SQUASH_FROM)?;
+        return Ok(now);
+    }
+    let Some(first) = there.map(str::to_string).or(base) else {
+        return Ok(now);
+    };
+    // 範圍裡兩個上一個的提交：它們在範圍外的上一個（主分支那顆）。
+    let mut outside: Vec<String> = Vec::new();
+    for c in &range {
+        let ps = parents(control, c)?;
+        if ps.len() >= 2 {
+            for p in ps {
+                if !range.contains(&p) && !outside.contains(&p) {
+                    outside.push(p);
+                }
+            }
+        }
+    }
+    let mut keep: Vec<String> = Vec::new();
+    for o in &outside {
+        if is_ancestor(control, o, &first)? {
+            continue;
+        }
+        let mut newest = true;
+        for other in &outside {
+            if other != o && is_ancestor(control, o, other)? {
+                newest = false;
+            }
+        }
+        if newest {
+            keep.push(o.clone());
+        }
+    }
+    if keep.len() > 1 {
+        // 認不出哪個最新（主分支不是一直線往前走）：不壓，照原樣推。
+        return Ok(now);
+    }
+    let mut message = format!(
+        "{}\n\n壓成一顆（原本 {} 顆）：\n",
+        title.trim(),
+        range.len()
+    );
+    for c in range.iter().rev() {
+        let body = Git::local(control)
+            .args(["log", "-1", "--format=%B", c])
+            .run()?
+            .stdout;
+        for line in String::from_utf8_lossy(&body).lines().skip(1) {
+            if !line.trim().is_empty() {
+                message.push_str(line.trim_end());
+                message.push('\n');
+            }
+        }
+    }
+    let tree = tree_of(control, &now)?;
+    let mut cmd = Git::local(control).args(["commit-tree", &tree, "-p", &first]);
+    for k in &keep {
+        cmd = cmd.args(["-p", k]);
+    }
+    let squashed = cmd
+        .args(["-F", "-"])
+        .input(message.into_bytes())
+        .run()?
+        .line();
+    set_ref(control, REF_SQUASH_FROM, &now)?;
+    mark("push:squash-from")?;
+    Git::local(control)
+        .args([
+            "update-ref",
+            "-m",
+            "foreman squash",
+            "HEAD",
+            &squashed,
+            &now,
+        ])
+        .run()?;
+    mark("push:squashed")?;
+    finish(control, &now, &squashed, mark)?;
+    Ok(squashed)
+}
+
+/// 分支已經換到 `to`：`ai-head` 原本是 `from` 就換成 `to`，再刪記號。
+fn finish(control: &Path, from: &str, to: &str, mark: Mark) -> Result<(), String> {
+    if read_ref(control, REF_AI_HEAD)?.as_deref() == Some(from) {
+        set_ref(control, REF_AI_HEAD, to)?;
+    }
+    mark("push:squash-ai-head")?;
+    delete_ref(control, REF_SQUASH_FROM)
 }
 
 /// 遠端上同名分支現在在哪一版；不在回 `Ok(None)`，查不到回錯。

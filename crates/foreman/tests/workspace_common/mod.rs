@@ -14,6 +14,11 @@ pub mod scratch;
 #[path = "../exec_file/mod.rs"]
 pub mod exec_file;
 
+// 假 gitleaks（推送、開 PR、放棄收尾前查金鑰要用）。
+#[allow(clippy::duplicate_mod)]
+#[path = "../fake_gitleaks/mod.rs"]
+pub mod fake_gitleaks;
+
 use foreman::engine::program::github::{merge, open_pr, push, wait_ci};
 use foreman::engine::program::message::{
     FORMAT, OrderGithub, OrderWorkspace, PrSaid, ProgramOrder, ProgramOutcome,
@@ -90,6 +95,7 @@ pub fn site(name: &str) -> Site {
     );
     sh_git(&user, &["push", "-q", "origin", "main"]);
     let places = Places::beside_work(&dir.join("db-work"));
+    write_exec(&dir.join("gitleaks"), fake_gitleaks::DECOY);
     Site {
         dir,
         user,
@@ -116,6 +122,11 @@ impl Site {
 
     pub fn ai(&self, job: JobId) -> PathBuf {
         self.places.ai(job)
+    }
+
+    /// 場地裡那支假 gitleaks（`fake_gitleaks::DECOY`）。
+    pub fn gitleaks(&self) -> PathBuf {
+        self.dir.join("gitleaks")
     }
 
     pub fn control(&self, job: JobId) -> PathBuf {
@@ -155,6 +166,7 @@ impl Site {
                 staging: None,
                 github: None,
             }),
+            outbound: Some(fake_gitleaks::spec(&self.gitleaks())),
             dir: None,
         }
     }

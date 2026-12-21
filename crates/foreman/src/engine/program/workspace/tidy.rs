@@ -14,7 +14,9 @@
 //!    `base..HEAD` 的提交訊息裡有沒有它的名字，AI 那份看快照是不是已經是 HEAD 的內容。
 //!    b. PR 已合併、存之前的 HEAD 在合併的那一版的歷史裡、2a 沒存出新提交 → 不用推（GitHub 合併後自動刪掉的分支不推回去）。
 //!    分支名不是 `foreman/` 開頭 → 卡住。HEAD 不是 `base`：看遠端同名分支——不在、或是 HEAD 的祖先 → 推（只往前推）；
-//!    就是 HEAD、或 HEAD 是它的祖先（同事在 PR 上多推過）→ 不用推；兩邊分岔 → 卡住。`mark("tidy:pushed")`。
+//!    就是 HEAD、或 HEAD 是它的祖先（同事在 PR 上多推過）→ 不用推；兩邊分岔 → 卡住。
+//!    推之前交給送出前的關口（`outbound::push`）：查到金鑰、家目錄路徑、email → 不推、卡住、資料夾留著；
+//!    gitleaks 逾時 → 再試；其他沒查完（沒給 gitleaks、被換過、讀不懂）→ 卡住。`mark("tidy:pushed")`。
 //!    c. 專案沒有遠端（只登記本機 repo）：不推。控制程式那份的 origin 就是你的 repo，只讀地抓同名分支來比：
 //!    HEAD 是它的祖先或就是它 → 照刪；不是 → 卡住，印要留時自己抓的指令。控制程式不寫你的 repo。
 //! 3. `workspace::remove_copies`：AI 那份、控制程式那份、`.kept-` 舊份、暫存處、歸屬記號（`cleanup:ai`、`cleanup:control`）。
@@ -33,6 +35,7 @@ use super::super::message::{OrderPr, OrderWorkspace, ProgramOrder, ProgramOutcom
 use super::branch::PREFIX;
 use super::{MERGED, merged_with, need};
 use crate::github::gh::{Gh, Mode};
+use crate::outbound::{self, Sent};
 use crate::store::{PrEnd, TidyState};
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::{
@@ -292,16 +295,32 @@ fn keep_branch(
     if local {
         return Ok(Kept::Stuck(outside_your_repo(ws, &b, n)));
     }
-    let out = Git::remote(control)
-        .args(["push", "-q", "--no-verify", "origin"])
-        .arg(format!("HEAD:refs/heads/{b}"))
-        .output()?;
-    if out.code != 0 {
-        return Ok(Kept::Retry(Step::Flaky(format!(
-            "git push 失敗（結束碼 {}）：{}",
-            out.code,
-            out.stderr.trim()
-        ))));
+    // 推之前交給送出前的關口查（`outbound`）。放棄的工作不壓成一顆（2a 接舊份那顆會被當成主分支的提交），
+    // 所以 AI 後來刪掉、較早那顆還帶著的也會查到。查到一律不推、資料夾留著；只有 gitleaks 逾時再試，
+    // 其他出錯再試也一樣，卡住等你（不讓它每 5 分鐘重派）。
+    let p = outbound::Push {
+        control,
+        repo: Path::new(&ws.project.path),
+        tip: &now,
+        branch: &b,
+        there: there.as_deref(),
+        main: &ws.project.branch,
+    };
+    match outbound::push(order.outbound.as_ref(), &p)? {
+        Sent::Pushed => {}
+        Sent::Hit(found) => {
+            return Ok(Kept::Stuck(format!(
+                "還沒推的 {n} 個提交裡{}，不推，資料夾先不刪。",
+                outbound::say_found(&found)
+            )));
+        }
+        Sent::Timeout(why) => return Ok(Kept::Retry(Step::Flaky(why))),
+        Sent::Error(why) => {
+            return Ok(Kept::Stuck(format!(
+                "推之前查金鑰沒做完（{why}），還沒推的 {n} 個提交不推，資料夾先不刪。"
+            )));
+        }
+        Sent::Flaky(why) => return Ok(Kept::Retry(Step::Flaky(why))),
     }
     mark("tidy:pushed")?;
     said.push(format!(

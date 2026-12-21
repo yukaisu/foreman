@@ -36,6 +36,7 @@ use crate::engine::outside::{AppendLog, Outside};
 use crate::engine::{Engine, Hand, Report, Store};
 use crate::exit;
 use crate::inbox::serve::Inbox;
+use crate::outbound::OutboundSpec;
 use crate::store::JobId;
 use crate::store::read::Reader;
 use crate::store::writer::Writer;
@@ -90,6 +91,8 @@ pub struct Opts {
     pub outputs: Option<PathBuf>,
     /// 假 GitHub 時每幾毫秒查一次（`--github-poll-ms`，只給測試把正式的 15 秒縮短；只准跟 `--github fake` 一起給）。
     pub github_poll_ms: Option<u64>,
+    /// 推上 GitHub 前查金鑰用的 gitleaks（`--gitleaks`，絕對路徑；`outbound`）。沒給照開，但推送、開 PR 都會停下，頁頂亮提醒。
+    pub gitleaks: Option<PathBuf>,
 }
 
 /// GitHub 那四格叫誰。預設是假的：遠端要是本機資料夾，PR 記在資料檔旁邊的 `<資料檔>-github.json`（`github_state`）。
@@ -143,6 +146,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
     let (mut ledger, mut tables, mut db, mut every, mut ai, mut prepend, mut claude_every) =
         (None, None, None, None, None, None, None);
     let (mut web_port, mut outputs, mut github, mut github_poll) = (None, None, None, None);
+    let mut gitleaks = None;
     let mut errors = Vec::new();
     let mut it = args.iter().peekable();
     while let Some(flag) = it.next() {
@@ -159,6 +163,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
             "--outputs" => &mut outputs,
             "--github" => &mut github,
             "--github-poll-ms" => &mut github_poll,
+            "--gitleaks" => &mut gitleaks, // 絕對路徑；開場算指紋（outbound/gitleaks.rs）
             other => {
                 errors.push(format!("不認得的參數：{other}"));
                 continue;
@@ -272,6 +277,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
                 web_port,
                 outputs: outputs.map(PathBuf::from),
                 github_poll_ms,
+                gitleaks: gitleaks.map(PathBuf::from),
             })
         }
         _ => Err(errors),
@@ -387,6 +393,17 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         }
         _ => Gate::new(true),
     };
+    // 開場檢查（`check`）已經驗過讀得到，這裡再讀一次拿設定；兩次之間被拿走的話照錯停下。
+    let outbound = match outbound_spec(&opts) {
+        Ok(o) => o,
+        Err(why) => {
+            eprintln!("{why}");
+            return exit::BAD_INPUT;
+        }
+    };
+    if outbound.is_none() {
+        gate.without_gitleaks(cmd_job::now());
+    }
     let dirs = Dirs {
         runs: &runs,
         work: &work,
@@ -398,6 +415,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             Github::Gh => GithubMode::Gh,
         },
         github_poll_ms: opts.github_poll_ms,
+        outbound: outbound.clone(),
     };
     let watcher = match watcher(&db, &dirs, &writer, &launch, slot.as_ref(), &gate) {
         Ok(w) => w,
@@ -459,6 +477,14 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     ));
     if !gate.age_gate() {
         say(gate::NO_AGE_GATE_HEALTH);
+    }
+    match &outbound {
+        Some(o) => say(&format!(
+            "推上 GitHub 前查金鑰：{}（指紋 {}）；升級 gitleaks 之後要重開控制程式",
+            o.gitleaks.display(),
+            &o.sha256[..o.sha256.len().min(12)]
+        )),
+        None => say(gate::NO_GITLEAKS_HEALTH),
     }
     // 網頁起不來不讓控制程式停：少了網頁，巡查、指令都照常。
     let page = listener.and_then(|l| {
@@ -534,6 +560,17 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
 
 /// 開始巡之前查檔案：資料檔在不在、指令通道的路徑放不放得下、流水帳的資料夾在不在、`--tables` 是不是資料夾。全部錯一起回；
 /// 沒錯回資料檔的位置（沒給 `--db` 時照預設算）。`foreman service install` 裝之前也跑這一段，錯的不寫服務檔。
+/// `--gitleaks` 讀成查金鑰的設定：要是絕對路徑、讀得到，記下指紋與開場時的家目錄（`outbound`）。沒給回 `Ok(None)`。
+pub fn outbound_spec(opts: &Opts) -> Result<Option<OutboundSpec>, String> {
+    let Some(path) = &opts.gitleaks else {
+        return Ok(None);
+    };
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .ok_or("--gitleaks 要知道家目錄（推之前查有沒有寫進家目錄路徑），環境裡沒有 HOME")?;
+    OutboundSpec::load(path, Path::new(&home)).map(Some)
+}
+
 pub fn check(opts: &Opts) -> Result<PathBuf, Vec<String>> {
     let home = std::env::var_os("HOME");
     let db = cmd_job::db_path(opts.db.as_deref(), std::env::var_os("XDG_DATA_HOME"), home);
@@ -567,6 +604,9 @@ pub fn check(opts: &Opts) -> Result<PathBuf, Vec<String>> {
             "--tables 給的不是資料夾：{}",
             opts.tables.display()
         ));
+    }
+    if let Err(why) = outbound_spec(opts) {
+        errors.push(why);
     }
     match db {
         Some(db) if errors.is_empty() => Ok(db),
@@ -881,6 +921,7 @@ struct Dirs<'a> {
     outputs: &'a Path,
     github: GithubMode,
     github_poll_ms: Option<u64>,
+    outbound: Option<OutboundSpec>,
 }
 
 /// 看著工人的那一塊：工人與假 AI 都是這支程式自己（給絕對路徑，系統起的工人拿不到呼叫者的 PATH）。
@@ -899,6 +940,7 @@ fn watcher(
         outputs,
         ref github,
         github_poll_ms,
+        ref outbound,
     } = *dirs;
     // 先驗再建：驗不過時不留下建了一半的資料夾。拿掉這個檢查 tests/cli_run.rs 非 UTF-8 那列會紅。
     if work.to_str().is_none() {
@@ -931,6 +973,7 @@ fn watcher(
     config.outputs_root = Some(outputs.to_path_buf());
     config.github = github.clone();
     config.github_poll_ms = github_poll_ms; // 只有 --github fake 時可能有值，檢查在讀參數那段
+    config.outbound = outbound.clone();
     if let Launch::Claude { pinned, setup, .. } = ai {
         let path = &pinned.using.path;
         let program = path.to_str().ok_or_else(|| {

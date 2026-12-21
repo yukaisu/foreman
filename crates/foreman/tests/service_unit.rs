@@ -190,6 +190,7 @@ fn parse_reads_flags_and_reports_every_mistake() {
             outputs: None,
             ai: Ai::Fake,
             prepend: None,
+            gitleaks: None,
         })
     );
     assert_eq!(
@@ -213,6 +214,7 @@ fn parse_reads_flags_and_reports_every_mistake() {
             outputs: None,
             ai: Ai::Claude,
             prepend: Some("/g".into()),
+            gitleaks: None,
         })
     );
     assert_eq!(
@@ -243,7 +245,10 @@ fn parse_reads_flags_and_reports_every_mistake() {
         }
     }
     for (args, want) in [
-        (vec![], vec!["service 後面要接 install 或 remove"]),
+        (
+            vec![],
+            vec!["service 後面要接 install、remove 或 add-gitleaks"],
+        ),
         (vec!["status"], vec!["給的是 status"]),
         // --ledger 可以不給（走到假的對外動作那一格才停下說要給）。
         (vec!["install"], vec!["要給 --tables"]),
@@ -707,6 +712,7 @@ impl Scratch {
             web_port: None,
             outputs: None,
             github_poll_ms: None,
+            gitleaks: None,
         };
         Scratch { dir, places, opts }
     }

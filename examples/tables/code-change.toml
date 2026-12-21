@@ -157,12 +157,14 @@ id = "push"
 kind = "program"
 label = "推上去"
 action = "push-branch"
+on_fail = { back_to = "implement", max = 2 }   # 查到金鑰、家目錄路徑或 email：退回 AI 拿掉，第三次還有就停下等你
 
 [[step]]
 id = "open-pr"
 kind = "program"
 label = "開 PR"
 action = "open-pr"
+on_fail = { back_to = "implement", max = 2 }   # AI 寫的 PR 說明裡查到金鑰、家目錄路徑或 email：退回重寫
 
 [[step]]
 id = "code-review"

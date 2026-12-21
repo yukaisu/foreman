@@ -25,6 +25,7 @@ pub mod engine;
 pub mod exit;
 pub mod github;
 pub mod inbox;
+pub mod outbound;
 pub mod store;
 pub mod taipei;
 pub mod web;
