@@ -72,30 +72,40 @@ pub enum Cmd {
         outputs: Option<PathBuf>,
         ai: Ai,
         prepend: Option<PathBuf>,
+        gitleaks: Option<PathBuf>,
     },
     Remove {
         name: String,
         runtime: bool,
+    },
+    /// 服務檔啟動參數補上 `--gitleaks`（`add_gitleaks`）。
+    AddGitleaks {
+        name: String,
+        runtime: bool,
+        gitleaks: PathBuf,
     },
 }
 
 /// 讀 `service` 後面的參數。旗標接一個值（`--runtime` 不接）、給兩次算打錯；全部錯一起回。
 pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
     let Some((what, rest)) = args.split_first() else {
-        return Err(vec!["service 後面要接 install 或 remove".to_string()]);
+        return Err(vec![
+            "service 後面要接 install、remove 或 add-gitleaks".to_string(),
+        ]);
     };
-    let install = match what.to_string_lossy().as_ref() {
-        "install" => true,
-        "remove" => false,
+    let (install, add) = match what.to_string_lossy().as_ref() {
+        "install" => (true, false),
+        "remove" => (false, false),
+        "add-gitleaks" => (false, true),
         other => {
             return Err(vec![format!(
-                "service 後面要接 install 或 remove，給的是 {other}"
+                "service 後面要接 install、remove 或 add-gitleaks，給的是 {other}"
             )]);
         }
     };
     let (mut ledger, mut tables, mut db, mut name) = (None, None, None, None);
     let (mut web_port, mut outputs, mut github) = (None, None, None);
-    let (mut ai, mut prepend) = (None, None);
+    let (mut ai, mut prepend, mut gitleaks) = (None, None, None);
     let mut runtime = false;
     let mut errors = Vec::new();
     let mut it = rest.iter().peekable();
@@ -118,6 +128,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
             ("--github", true) => &mut github,
             ("--ai", true) => &mut ai,
             ("--ai-path-prepend", true) => &mut prepend,
+            ("--gitleaks", _) if install || add => &mut gitleaks,
             (other, _) => {
                 errors.push(format!("不認得的參數：{other}"));
                 continue;
@@ -137,6 +148,21 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
         || DEFAULT_NAME.to_string(),
         |n| n.to_string_lossy().into_owned(),
     );
+    if add {
+        return match gitleaks {
+            Some(g) if errors.is_empty() => Ok(Cmd::AddGitleaks {
+                name,
+                runtime,
+                gitleaks: g.into(),
+            }),
+            g => {
+                if g.is_none() {
+                    errors.push("add-gitleaks 要給 --gitleaks <gitleaks 的絕對路徑>".to_string());
+                }
+                Err(errors)
+            }
+        };
+    }
     if !install {
         return if errors.is_empty() {
             Ok(Cmd::Remove { name, runtime })
@@ -167,6 +193,13 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
     };
     let web_port =
         web_port.and_then(|v| cmd_run::parse_port(&v).map_err(|why| errors.push(why)).ok());
+    // 真的推上 GitHub 卻不查金鑰：控制程式照開但每件停在推上去，裝了也白裝。
+    if github == Some(Github::Gh) && gitleaks.is_none() {
+        errors.push(
+            "--github gh 要一起給 --gitleaks <gitleaks 的絕對路徑>：推上 GitHub 之前要查金鑰，沒給的話每件工作都會停在推上去"
+                .to_string(),
+        );
+    }
     match (tables, github, ai) {
         (Some(tables), Some(github), Some(ai)) if errors.is_empty() => Ok(Cmd::Install {
             ledger: ledger.map(PathBuf::from),
@@ -179,6 +212,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
             outputs: outputs.map(PathBuf::from),
             ai,
             prepend: prepend.map(PathBuf::from),
+            gitleaks: gitleaks.map(PathBuf::from),
         }),
         _ => Err(errors),
     }
@@ -290,6 +324,8 @@ pub struct Unit {
     pub github: Option<String>,
     /// 叫真的 Claude Code 時的設定，`new` 之後再填；`None` 是假 AI（服務檔不帶 `--ai`、不寫 PATH）。
     pub ai: Option<UnitAi>,
+    /// 推上 GitHub 前查金鑰的 gitleaks（`--gitleaks`，完整路徑），`new` 之後再填；空的不寫進服務檔。
+    pub gitleaks: Option<String>,
 }
 
 /// 服務叫真的 Claude Code：7 天那道擋的資料夾（`--ai-path-prepend`）與抄進服務檔的 PATH（`path_text` 驗過）。
@@ -366,6 +402,7 @@ impl Unit {
             outputs: None,
             github: None,
             ai: None,
+            gitleaks: None,
         };
         if unit.exe.contains(['\\', '"', '\'']) {
             errors.push(format!(
@@ -396,7 +433,7 @@ StartLimitIntervalSec={START_LIMIT_SEC}
 StartLimitBurst={START_LIMIT_BURST}
 [Service]
 Type=exec
-ExecStart={} run{} --tables {} --db {}{}{}{}{}
+ExecStart={} run{}{} --tables {} --db {}{}{}{}{}
 {}Restart=always
 RestartSec=1
 RestartPreventExitStatus={} {} {}
@@ -405,6 +442,7 @@ KillMode=mixed
 WantedBy=default.target
 ",
         quote_exe(&u.exe),
+        gitleaks_arg(u.gitleaks.as_deref()),
         if u.ledger.is_empty() {
             String::new()
         } else {
@@ -429,6 +467,12 @@ WantedBy=default.target
         exit::CLAUDE_UNTESTED,
     );
     format!("{MARK_HEAD}{}{MARK_TAIL}\n{body}", mark_of(&body))
+}
+
+/// 緊接在 ` run` 後面的 ` --gitleaks <路徑>`：`unit_text` 與 `add_gitleaks` 寫同一個位置、同一種跳脫，
+/// 補過的服務檔跟用同樣參數重裝的一字不差。沒給是空的。
+fn gitleaks_arg(g: Option<&str>) -> String {
+    g.map_or_else(String::new, |g| format!(" --gitleaks {}", quote(g)))
 }
 
 /// 標記行裡的指紋：其餘內容的 SHA-256 前 16 個十六進位字。
@@ -680,6 +724,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             outputs,
             ai,
             prepend,
+            gitleaks,
         } => {
             let opts = Opts {
                 ledger,
@@ -695,10 +740,16 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                 outputs,
                 // 服務一律用正式的查詢間隔：這個只給測試。
                 github_poll_ms: None,
+                gitleaks,
             };
             install(&opts, &name, runtime, &Places::process(), &sys)
         }
         Cmd::Remove { name, runtime } => remove(&name, runtime, &Places::process(), &sys),
+        Cmd::AddGitleaks {
+            name,
+            runtime,
+            gitleaks,
+        } => add_gitleaks(&name, runtime, &gitleaks, &Places::process(), &sys),
     }
 }
 
@@ -774,6 +825,14 @@ pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Sy
             None
         }
     };
+    // 推上 GitHub 前查金鑰的 gitleaks：`cmd_run::check` 已經驗過讀得到、是絕對路徑，這裡只轉成寫得進服務檔的字。
+    let gitleaks = match opts.gitleaks.as_deref().map(gitleaks_text).transpose() {
+        Ok(g) => g,
+        Err(why) => {
+            problems.push((exit::BAD_INPUT, why));
+            None
+        }
+    };
     // 叫真的 Claude Code：擋、PATH、驗過的版本（見 `ai_setup`）。
     let ai = match ai_setup(opts, places, db.as_deref()) {
         Ok(ai) => ai,
@@ -796,6 +855,7 @@ pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Sy
                     outputs: outputs.clone(),
                     github: (opts.github == Github::Gh).then(|| "gh".to_string()),
                     ai: ai.as_ref().map(|a| a.unit.clone()),
+                    gitleaks: gitleaks.clone(),
                     ..u
                 }),
                 Err(errors) => {
@@ -992,6 +1052,140 @@ fn verified(program: &Path, db: &Path, prepend: Option<&str>) -> Result<String, 
             crate::claude_keeper::why_text(&why, &check, None)
         )),
     }
+}
+
+/// gitleaks 的路徑轉成寫進服務檔的字：要是絕對路徑、UTF-8、沒有換行或控制字元。
+fn gitleaks_text(p: &Path) -> Result<String, String> {
+    match p.to_str() {
+        _ if !p.is_absolute() => Err(format!("--gitleaks 要給絕對路徑，給的是 {}", p.display())),
+        None => Err(format!(
+            "gitleaks 的路徑不是 UTF-8，服務檔寫不進去：{}",
+            p.display()
+        )),
+        Some(s) if s.chars().any(char::is_control) => Err(format!(
+            "gitleaks 的路徑有換行或控制字元，服務檔寫不進去：{s:?}"
+        )),
+        Some(s) => Ok(s.to_string()),
+    }
+}
+
+/// 在服務檔的啟動參數補上 `--gitleaks <路徑>`、其餘原樣，換掉第一行的指紋、重新載入，不重起（換版時重起由 `scripts/stage.sh` 做）。
+/// 為什麼不重跑 `service install`：正式那份的參數要從服務檔逐項抄回來，抄漏一項就換掉了你的設定；這裡只加一項。
+/// - 服務檔被手改過、不是這裡寫的 → 不動、回 1（說明配合換版當下：新版已裝、服務還沒重起）。
+/// - 已經有 `--gitleaks` → 印「已經有了」、回 0，不動。
+/// - 插在 `ExecStart` 執行檔那段雙引號結束之後緊接的 ` run` 後面（執行檔路徑本身可能含 ` run` 這幾個字，不找第一個）。
+/// - 指紋用同一個 `mark_of` 重算：補完之後重裝、移除都認得是這裡寫的。
+pub fn add_gitleaks(
+    name: &str,
+    runtime: bool,
+    gitleaks: &Path,
+    places: &Places,
+    sys: &Systemctl,
+) -> u8 {
+    if let Err(why) = check_name(name) {
+        eprintln!("{why}");
+        return exit::BAD_INPUT;
+    }
+    let path = match gitleaks_text(gitleaks)
+        .and_then(|p| crate::outbound::gitleaks::fingerprint(gitleaks).map(|_| p))
+    {
+        Ok(p) => p,
+        Err(why) => {
+            eprintln!("{why}");
+            return exit::BAD_INPUT;
+        }
+    };
+    let dir = match places.pick(runtime) {
+        Ok((dir, _)) => dir,
+        Err(why) => {
+            eprintln!("{why}");
+            return exit::BAD_INPUT;
+        }
+    };
+    let file_name = format!("{name}.service");
+    let file = dir.join(&file_name);
+    let text = match std::fs::read_to_string(&file) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("讀不到服務檔 {}：{e}", file.display());
+            return exit::BAD_INPUT;
+        }
+    };
+    match owned(&text) {
+        Owned::Ours => {}
+        other => {
+            eprintln!(
+                "沒有照做：{} {}，不動它。服務檔手改過的話，先把手改的部分改回、或照 README 重裝（foreman service install …），再重跑這個換版指令",
+                file.display(),
+                if other == Owned::Edited {
+                    "被手改過（指紋對不上）"
+                } else {
+                    "不是 foreman service install 寫的（第一行沒有標記）"
+                }
+            );
+            return exit::NOT_DONE;
+        }
+    }
+    let new = match with_gitleaks(&text, &path) {
+        Err(why) => {
+            eprintln!("沒有照做：{why}（{}）", file.display());
+            return exit::NOT_DONE;
+        }
+        Ok(None) => {
+            say(&format!("{} 已經有 --gitleaks，不動", file.display()));
+            return exit::OK;
+        }
+        Ok(Some(new)) => new,
+    };
+    if let Err(e) = write_unit(&dir, &file, &new) {
+        eprintln!("{e}");
+        return exit::BAD_INPUT;
+    }
+    if let Err(e) = sys.daemon_reload() {
+        eprintln!("{e}");
+        return exit::SYSTEM_FAILED;
+    }
+    say(&format!(
+        "{} 的啟動參數補上 --gitleaks {path}，已重新載入；還沒重起，重起後生效",
+        file.display()
+    ));
+    exit::OK
+}
+
+/// 服務檔全文補上 `--gitleaks`（見 `add_gitleaks`）：已經有了回 `Ok(None)`；找不到 `ExecStart="…" run` 回錯。
+pub fn with_gitleaks(text: &str, path: &str) -> Result<Option<String>, String> {
+    let (_, body) = text.split_once('\n').unwrap_or((text, ""));
+    let mut lines: Vec<String> = Vec::new();
+    let mut done = false;
+    for line in body.split('\n') {
+        let Some(rest) = line.strip_prefix("ExecStart=\"") else {
+            lines.push(line.to_string());
+            continue;
+        };
+        if line.contains(" --gitleaks ") {
+            return Ok(None);
+        }
+        // 執行檔那段裡沒有雙引號（`Unit::new` 擋），所以第一個雙引號就是結尾。
+        let end = rest.find('"').ok_or("ExecStart 的執行檔沒有收尾的雙引號")?;
+        let after = &rest[end + 1..];
+        let Some(tail) = after.strip_prefix(" run") else {
+            return Err("ExecStart 的執行檔後面不是 run".to_string());
+        };
+        lines.push(format!(
+            "ExecStart=\"{}\" run{}{tail}",
+            &rest[..end],
+            gitleaks_arg(Some(path))
+        ));
+        done = true;
+    }
+    if !done {
+        return Err("服務檔裡找不到 ExecStart".to_string());
+    }
+    let body = lines.join("\n");
+    Ok(Some(format!(
+        "{MARK_HEAD}{}{MARK_TAIL}\n{body}",
+        mark_of(&body)
+    )))
 }
 
 /// 同一個資料夾先寫暫存檔再改名：寫到一半被砍，系統不會讀到半份服務檔。

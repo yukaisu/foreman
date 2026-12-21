@@ -817,3 +817,74 @@ fn scene_6_real_ai_service_reaches_claude_and_keeps_pairing_through_restart_kill
     );
     check("換新程式");
 }
+
+/// 換版時補 `--gitleaks`（`service add-gitleaks`）：補完的服務檔認得是這裡寫的（之後重裝、拿掉照常）、
+/// 跟用同樣參數新裝的一字不差、路徑含空白與 `%` 照跳脫；再補一次不變；手改過的不動。
+/// 只呼叫寫服務檔的那段、`daemon-reload` 換成不做事的程式：不碰這台機器真的服務檔。
+#[test]
+fn add_gitleaks_keeps_the_unit_ours_and_leaves_edited_ones_alone() {
+    use foreman::cmd_service::{
+        Owned, Places, Unit, add_gitleaks, owned, unit_text, with_gitleaks,
+    };
+    let dir = temp_dir("add-gitleaks");
+    let gitleaks = dir.join("my tools %1/gitleaks");
+    std::fs::create_dir_all(gitleaks.parent().unwrap()).unwrap();
+    worker_common::exec_file::write(&gitleaks, "#!/bin/sh\nexit 0\n");
+    let p = gitleaks.to_str().unwrap();
+    let base = Unit::new(
+        Path::new("/opt/run foreman/bin/foreman"),
+        Path::new("/d/out.log"),
+        Path::new("/d/tables"),
+        Path::new("/d/foreman.db"),
+    )
+    .unwrap();
+    let old = unit_text(&Unit {
+        github: Some("gh".to_string()),
+        ..base.clone()
+    });
+    let new = with_gitleaks(&old, p).unwrap().expect("該補上");
+    assert_eq!(owned(&new), Owned::Ours, "{new}");
+    assert_eq!(
+        new,
+        unit_text(&Unit {
+            github: Some("gh".to_string()),
+            gitleaks: Some(p.to_string()),
+            ..base
+        }),
+        "跟新裝的不一樣"
+    );
+    assert!(
+        new.contains("run --gitleaks \"") && new.contains("%%1"),
+        "{new}"
+    );
+    assert_eq!(with_gitleaks(&new, p).unwrap(), None, "再補一次該不變");
+
+    // 整支指令：寫在設定資料夾那處。
+    let units = dir.join("config/systemd/user");
+    std::fs::create_dir_all(&units).unwrap();
+    let places = Places {
+        runtime: None,
+        config: Some(dir.join("config/systemd/user")),
+        home: Some(dir.join("home")),
+        path: None,
+    };
+    let sys = Systemctl::with_program("true");
+    let file = units.join("fmsvc-x.service");
+    std::fs::write(&file, &old).unwrap();
+    assert_eq!(add_gitleaks("fmsvc-x", false, &gitleaks, &places, &sys), 0);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), new);
+    assert_eq!(add_gitleaks("fmsvc-x", false, &gitleaks, &places, &sys), 0);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), new, "第二次動了");
+    // 手改過：不動、回 1。
+    let edited = old.replace("RestartSec=1", "RestartSec=5");
+    std::fs::write(&file, &edited).unwrap();
+    assert_eq!(add_gitleaks("fmsvc-x", false, &gitleaks, &places, &sys), 1);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), edited);
+    // 找不到 gitleaks：不動、回 2。
+    std::fs::write(&file, &old).unwrap();
+    assert_eq!(
+        add_gitleaks("fmsvc-x", false, &dir.join("nope"), &places, &sys),
+        2
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), old);
+}

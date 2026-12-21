@@ -6,16 +6,21 @@
 //! - 只有關掉的或沒有 → `gh pr create`（不開成草稿：有些 repo 草稿不跑 CI，等 CI 會等不到）。
 //!
 //! 開完、記進資料檔之前被砍：重來時查得到剛開的那張，沿用，不會開第二張。交回的 `head` 一律是控制程式那份 HEAD。
+//!
+//! 開 PR、改內文之前都交給送出前的關口（`outbound::pr_create`、`pr_edit`）查標題與內文：查到的全在 AI 寫的說明裡
+//! → 不過（照步驟表退回實作）；有在標題或控制程式量的那段 → 停下；沒查完 → 停下。
 
 use super::super::Mark;
 use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};
 use super::{
-    CHECKING, MERGED, Step, broken, gh_json, gh_ok, merged_elsewhere, need, passed, retrying,
+    CHECKING, MERGED, Step, broken, failed, gh_json, merged_elsewhere, need, passed, retrying,
 };
 use crate::engine::program::workspace::branch::PREFIX;
+use crate::outbound::{self, Blocked};
 use crate::workspace::git::clear_locks;
 use crate::workspace::{branch, git_dir, head};
 use serde_json::Value;
+use std::path::Path;
 
 pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let ctx = match need(order) {
@@ -38,6 +43,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let body = ctx.gh_order.body.clone().unwrap_or_default();
     let base = ctx.ws.project.branch.clone();
     let title = ctx.ws.title.trim().to_string();
+    let repo = Path::new(&ctx.ws.project.path);
     retrying(&ctx, "開 PR", mark, |mark| {
         let list = match gh_json(ctx.gh.call(
             &[
@@ -63,11 +69,8 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                 return Ok(Step::Flaky(format!("gh pr list 的輸出少了欄位：{open}")));
             };
             let n = pr.number.to_string();
-            if let Err(step) = gh_ok(
-                ctx.gh
-                    .call(&["pr", "edit", &n, "--body-file", "-"], Some(&body)),
-            ) {
-                return Ok(step);
+            if let Err(b) = outbound::pr_edit(&ctx.gh, ctx.outbound, repo, &n, &body) {
+                return Ok(blocked(b));
             }
             mark("open-pr:edited")?;
             return Ok(Step::done(passed(Some(pr))));
@@ -82,23 +85,10 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                 merged_elsewhere(pr.number)
             }));
         }
-        let made = match gh_ok(ctx.gh.call(
-            &[
-                "pr",
-                "create",
-                "--head",
-                &b,
-                "--base",
-                &base,
-                "--title",
-                &title,
-                "--body-file",
-                "-",
-            ],
-            Some(&body),
-        )) {
+        let made = match outbound::pr_create(&ctx.gh, ctx.outbound, repo, &b, &base, &title, &body)
+        {
             Ok(o) => o,
-            Err(step) => return Ok(step),
+            Err(b) => return Ok(blocked(b)),
         };
         mark("open-pr:created")?;
         // gh pr create 印的最後一行是網址（前面可能有提示）。
@@ -126,6 +116,19 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             ))),
         }
     })
+}
+
+/// 送出前的關口沒送的結果：查到的全在 AI 寫的說明裡 → 不過（照步驟表退回實作重寫）；有在標題、
+/// 控制程式量的那段 → 停下；沒查完 → 停下；`gh` 回錯照 `mod.rs` 的規矩。
+fn blocked(b: Blocked) -> Step {
+    match b {
+        Blocked::Hit(found) if found.iter().any(|f| !f.fixable) => {
+            Step::done(broken(outbound::say_stuck(&found)))
+        }
+        Blocked::Hit(found) => Step::done(failed(outbound::say_fix(&found))),
+        Blocked::Error(why) => Step::done(broken(format!("開 PR 前查金鑰沒做完，不送：{why}"))),
+        Blocked::Gh(step) => step,
+    }
 }
 
 /// `gh pr list` 的一列換成要交回的 PR；`head` 用控制程式那份的。

@@ -215,8 +215,13 @@ impl Cmd {
             if !USER_READS.contains(&first) {
                 return Err(format!("讀使用者 repo 只准 {USER_READS:?}，這次是 {first}"));
             }
-            if first == "config" && self.args.get(1).and_then(|a| a.to_str()) != Some("--get") {
-                return Err("讀使用者 repo 的設定只准 config --get".to_string());
+            if first == "config"
+                && !matches!(
+                    self.args.get(1).and_then(|a| a.to_str()),
+                    Some("--get" | "--get-all")
+                )
+            {
+                return Err("讀使用者 repo 的設定只准 config --get 或 --get-all".to_string());
             }
             // 帶兩個參數的 symbolic-ref 會改 ref：只准「-q --short <ref>」這種讀法。
             let rest: Vec<&str> = self.args[1..].iter().filter_map(|a| a.to_str()).collect();

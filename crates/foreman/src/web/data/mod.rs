@@ -81,6 +81,9 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
         if let Some((raw, since)) = gate.health() {
             health.push(json!({"raw": raw, "since": since.unwrap_or(now)}));
         }
+        if let Some((raw, since)) = gate.gitleaks_health() {
+            health.push(json!({"raw": raw, "since": since}));
+        }
         if let Some((raw, since)) = gate.editor_health() {
             health.push(json!({"raw": raw, "since": since}));
         }

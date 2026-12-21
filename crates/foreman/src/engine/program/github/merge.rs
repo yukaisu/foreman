@@ -23,7 +23,8 @@
 //! - 遠端分支已經比 `at` 新（剛推完、GitHub 還回舊的那一版）→ 等一輪讓 GitHub 追上，不從舊版另做一個（做出來推不上去）。
 //! - `git merge-tree` 算合起來的樣子（`workspace/merge_tree.rs`）。沒衝突 → 存成兩個上一個（`at`、M）的提交 X，
 //!   記 `carried` → 控制程式那份換成 X（舊的要是 `at` 的祖先、或是還沒推上去的上一個自己併的提交）→ AI 那份換成 X 的內容
-//!   並記 `ai-head`、`ai-tree`（取回才不會說 AI 那份沒跟上）→ 推上去（只往前推）→ 等一輪。
+//!   並記 `ai-head`、`ai-tree`（取回才不會說 AI 那份沒跟上）→ 送出前的關口查過（`outbound`，查到或沒查完一律停下）
+//!   → 推上去（只往前推）→ 等一輪。
 //! - 文字衝突 → 控制程式那份對齊 `at`，記 `ai-head = at`、`merging = M`、`ai-tree = 帶記號的內容`，AI 那份換成帶記號的內容，
 //!   交回「衝突」（照步驟表 `on_conflict` 退回實作；取回時帶 M 當第二個上一個提交，見 `collect.rs`）。
 //! - 別種衝突（不是文字、沒有記號）→ 停下列檔名與種類，不交給 AI（AI 什麼都不改也會被當成解好）。
@@ -39,6 +40,7 @@ use super::{
     CHECKING, Ctx, MERGED, Step, broken, fetch_branch, gh_json, gh_ok, have, is_ancestor,
     merged_elsewhere, need, passed, retrying, short,
 };
+use crate::outbound::{self, Sent};
 use crate::worker::run::now_ms;
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::merge_tree::{MARKERS, merge_tree, say_other};
@@ -375,18 +377,31 @@ fn catch_up(ctx: &Ctx, at: &str, tip: &str, mark: Mark) -> Result<Step, String> 
     match remote_head(control, &b) {
         Err(e) => return Ok(Step::Flaky(e)),
         Ok(Some(t)) if t == made => {}
-        Ok(_) => {
+        Ok(there) => {
             // 只往前推：遠端是 `at`（或更舊），X 是它的後代；有人剛推了別的，git 會拒，下一輪重查會退回等 CI。
-            let out = Git::remote(control)
-                .args(["push", "-q", "--no-verify", "origin"])
-                .arg(format!("{made}:refs/heads/{b}"))
-                .output()?;
-            if out.code != 0 {
-                return Ok(Step::Flaky(format!(
-                    "git push 失敗（結束碼 {}）：{}",
-                    out.code,
-                    out.stderr.trim()
-                )));
+            // 推之前照樣交給送出前的關口查：X 沒有 AI 寫的新內容（自動併、沒衝突），查到就是哪裡不對，一律停下。
+            let p = outbound::Push {
+                control,
+                repo: Path::new(&ctx.ws.project.path),
+                tip: &made,
+                branch: &b,
+                there: there.as_deref(),
+                main: &ctx.ws.project.branch,
+            };
+            match outbound::push(ctx.outbound, &p)? {
+                Sent::Pushed => {}
+                Sent::Hit(found) => {
+                    return Ok(Step::done(broken(format!(
+                        "併好主分支要推上去前{}（這一版是程式自動併的，不該有 AI 寫的新內容），不推；看過後按重試",
+                        outbound::say_found(&found)
+                    ))));
+                }
+                Sent::Error(why) | Sent::Timeout(why) => {
+                    return Ok(Step::done(broken(format!(
+                        "併好主分支要推上去前查金鑰沒做完，不推：{why}"
+                    ))));
+                }
+                Sent::Flaky(why) => return Ok(Step::Flaky(why)),
             }
         }
     }

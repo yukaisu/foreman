@@ -62,6 +62,10 @@ pub struct ProgramOrder {
     /// 碰程式碼的動作要的：專案、兩份資料夾、工作標題。別的動作沒有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<OrderWorkspace>,
+    /// 送上 GitHub 前查金鑰的設定（`outbound`）：每張程式派工單都帶，啟動時沒給 `--gitleaks` 是空的，
+    /// 這時推送、開 PR、放棄收尾都不送。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outbound: Option<crate::outbound::OutboundSpec>,
     /// 這次執行的資料夾：背景程式讀派工單之後自己填，不寫進檔（跑檢查把腳本、回報、輸出放這裡）。
     #[serde(skip)]
     pub dir: Option<std::path::PathBuf>,
