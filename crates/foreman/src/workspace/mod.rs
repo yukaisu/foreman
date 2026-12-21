@@ -175,6 +175,55 @@ pub fn changed_paths(control: &Path, main: &str) -> Result<Vec<String>, String> 
     Ok(out.nul_split().iter().map(|p| lossy(p)).collect())
 }
 
+/// 「這次的改動」全文（審程式、交接那兩格給 AI 看）：一行從哪一顆比到哪一顆、改了哪些檔各幾行（`--stat`）、空一行、每一行的差異。
+/// 起點跟 `changed_paths` 一樣是跟 `origin/<main>` 分岔那顆：合併後就算有人重抓主分支，分岔點不變，比出來也不變；
+/// 合併那格自己併進主分支後也只列這件改的檔。新加的、刪掉的、二進位的檔都列在 `--stat`。
+/// 不吃使用者的 diff 設定（顏色、外部 diff、文字轉換）：`Git::local` 不讀使用者設定，旗子再明寫一次。
+pub fn changes_text(control: &Path, main: &str) -> Result<String, String> {
+    let range = format!("origin/{main}...HEAD");
+    let short = |rev: &str| -> Result<String, String> {
+        Git::local(control)
+            .args(["rev-parse", "--short", "--verify"])
+            .arg(format!("{rev}^{{commit}}"))
+            .run()
+            .map(|o| o.line())
+    };
+    let fork = Git::local(control)
+        .arg("merge-base")
+        .arg(format!("origin/{main}"))
+        .arg("HEAD")
+        .run()?
+        .line();
+    let diff = |extra: &[&str]| -> Result<String, String> {
+        let out = Git::local(control)
+            .args([
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+            ])
+            .args(extra)
+            .arg(&range)
+            .run()?;
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let stat = diff(&["--stat=200"])?;
+    let mut text = format!(
+        "從跟主分支（{main}）分岔的那一顆 {} 比到送出的那一版 {}\n\n",
+        short(&fork)?,
+        short("HEAD")?
+    );
+    if stat.trim().is_empty() {
+        text.push_str("沒有改動。\n");
+        return Ok(text);
+    }
+    text.push_str(&stat);
+    text.push('\n');
+    text.push_str(&diff(&[])?);
+    Ok(text)
+}
+
 /// 某一版裡某個檔的內容；那一版沒有這個檔回 `None`。
 pub fn file_at(control: &Path, rev: &str, path: &str) -> Result<Option<Vec<u8>>, String> {
     let spec = format!("{rev}:{path}");

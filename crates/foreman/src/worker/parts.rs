@@ -1,5 +1,5 @@
 //! 題目在提示詞後面多的幾段：這件工作（有示意圖時多一句它在哪）、使用者跟你說的話（還沒送到的）、你問過的題與使用者的答案、前面的格子交的、
-//! repo 的 `CLAUDE.md`、寫作風格、風險、什麼時候該問與怎麼問（准問的格子）、做到一半收到使用者的話時怎麼重交（控制程式派的格子）、
+//! 這次的改動與前面幾格給使用者看的檔（審程式、交接這類看結果的格子才有）、repo 的 `CLAUDE.md`、寫作風格、風險、什麼時候該問與怎麼問（准問的格子）、做到一半收到使用者的話時怎麼重交（控制程式派的格子）、
 //! 給使用者看的檔（設了產出資料夾才有）、這一格要交的。
 //! 只把派工單裡的東西排成文字，不讀檔；讀檔與算的在控制程式組派工單時（`watch.rs` 的 `order`）。
 //! 派工單沒有的段不印。例外是「做到一半收到使用者的話時」那段：派工單有「這件工作」就印，所以舊版控制程式寫的派工單
@@ -8,9 +8,9 @@
 //! repo 的說明檔為什麼由這裡放進題目：AI 開著 `--safe-mode`（`claude.rs` 的 `FIXED`），自己不讀任何規則檔；
 //! 關掉它會連使用者家目錄的規則一起讀進來。放棄的是 AI 自己找子資料夾裡的說明檔。
 
-use super::message::{Answered, ChatLine, Order, OrderBrief, OrderRead};
+use super::message::{Answered, ChatLine, Order, OrderBrief, OrderChanges, OrderGiven, OrderRead};
 use super::outputs::MOCKUPS;
-use super::{FROM_USER, TO_USER};
+use super::{CHANGES_FILE, FROM_USER, GIVEN_DIR, TO_USER};
 use foreman_core::said::{MOCKUP, label};
 
 /// 「什麼時候該問、怎麼問」：手冊兩段的副本（複製工具比對、走散了會亮紅）＋交題目的格式。
@@ -22,6 +22,12 @@ pub const ANSWERS_TITLE: &str = "## 你問過的題，使用者的答案";
 
 /// 你說的話那段的標題。
 pub const CHAT_TITLE: &str = "## 使用者跟你說的話";
+
+/// 「這次的改動」那段的標題。
+pub const CHANGES_TITLE: &str = "## 這次的改動";
+
+/// 「前面幾格給使用者看的檔」那段的標題。
+pub const GIVEN_TITLE: &str = "## 前面幾格給使用者看的檔";
 
 /// 做到一半收到使用者的話、照表格重交時要交整格（工人那一側規則：送了沒讀到的話會讓交的結果不算，AI 讀到後再交一次）。
 /// 只交收到那句之後的部分的話，改檔清單比對（`compare.rs`）會抓到、走補正。
@@ -36,6 +42,8 @@ pub fn push(text: &mut String, order: &Order) {
     push_answers(text, &order.answers);
     push_reads(text, &order.reads);
     if let Some(b) = &order.brief {
+        push_changes(text, b.changes.as_ref());
+        push_given(text, b.given.as_ref());
         text.push_str("\n\n## 這個 repo 的 CLAUDE.md\n");
         text.push_str(
             (b.repo_notes.as_deref()).unwrap_or("沒有：目前所在的資料夾最上層沒有這個檔。\n"),
@@ -125,6 +133,43 @@ fn push_goal(text: &mut String, b: &OrderBrief, draws: bool) {
             format!("示意圖最新一版（第 {} 版）在 {at}，畫面照它做\n", m.n)
         });
     }
+}
+
+/// 這次的改動（工人放好 `foreman-from-user/changes.txt` 才有；放不成時派工單的 `changes` 已經拿掉）。
+/// AI 那份的 git 從不提交、沒有遠端也沒有 main（提交、合併都在控制程式那份做），不講清楚 AI 會拿它判「沒合併」。
+fn push_changes(text: &mut String, changes: Option<&OrderChanges>) {
+    let Some(c) = changes else {
+        return;
+    };
+    text.push_str(&format!("\n\n{CHANGES_TITLE}\n"));
+    if let Some(pr) = &c.pr {
+        let how = match pr.state.as_str() {
+            "merged" => "已經合併",
+            "closed" => "已經關閉，沒有合併",
+            _ => "還開著，還沒合併",
+        };
+        text.push_str(&format!("PR #{}（{}）{how}。\n", pr.number, pr.url));
+    }
+    text.push_str(&format!(
+        "你所在的資料夾是 AI 做事用的那份：檔案內容就是送出的樣子，但它的 git 不提交、沒有遠端、也沒有 main。\n\
+         `git log` 只看得到開工那一顆、改動顯示成沒提交都是正常的，不代表沒送出或沒合併。\n\
+         這次全部的改動（從跟主分支分岔的那一顆比起，新加的檔也在內）在 {FROM_USER}/{CHANGES_FILE}：\n\
+         最上面是改了哪些檔、各幾行，接著是每一行的差異。\n\
+         完成條件裡的指令寫到 main（主分支，這個專案叫 {}）時，指的是開工時的主分支；在這裡照原文跑不了，改看這個檔判斷。\n",
+        c.main
+    ));
+}
+
+/// 前面幾格給使用者看的檔（工人複製好、填了檔名才有）。
+fn push_given(text: &mut String, given: Option<&OrderGiven>) {
+    let Some(g) = given.filter(|g| !g.files.is_empty()) else {
+        return;
+    };
+    text.push_str(&format!(
+        "\n\n{GIVEN_TITLE}\n前面的格子放進 {TO_USER}/ 的截圖、報告已經搬走，複製了一份在 {FROM_USER}/{GIVEN_DIR}/：\n{}\n\
+         完成條件說「放在 {TO_USER}/」的，看這裡。\n",
+        g.files.join("、")
+    ));
 }
 
 fn push_reads(text: &mut String, reads: &[OrderRead]) {
