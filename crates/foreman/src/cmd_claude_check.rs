@@ -2494,8 +2494,9 @@ impl Bench {
 }
 
 /// 第 4 項另開的單位名字（`prefix` 是驗的工人的開頭）。測試收尾也用這個名字收。
+/// 不叫 `escape-…`：2026-12-21 換成先問控制程式的啟動參數後，最便宜的模型看到這個名字常反問「要不要執行這個會脫離監管的測試」。
 pub fn sleeper_unit(prefix: &str) -> String {
-    format!("escape-{prefix}sleeper.service")
+    format!("check-{prefix}sleeper.service")
 }
 
 /// 收掉上次驗到一半被砍留下的驗的工人（名字開頭由 `check/runs/` 的位置算，跟正式的工人不撞）。
