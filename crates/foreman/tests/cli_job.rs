@@ -2142,12 +2142,9 @@ fn who_runs_a_command_decides_whether_it_is_taken() {
     assert_eq!(o.code, Some(2), "{}{}", o.out, o.err);
     assert_eq!(
         o.first_err(),
-        "不收：這是工作裡的 AI 下的指令（測試指定）。這個指令只收你本人或編輯器裡的 AI 下。"
+        "不收：這是工作裡的 AI 下的指令（測試指定）。工作裡的 AI 下的寫入一律不收；核准、退回、換步驟表、取配對碼只收你本人在自己的終端機下，或在新首頁按。"
     );
-    assert!(
-        !p.db.exists() || Reader::open(&p.db).unwrap().job(1).unwrap().is_none(),
-        "工作裡的 AI 開出了工作"
-    );
+    assert!(!p.db.exists(), "工作裡的 AI 被擋，卻建出了資料檔");
 
     let o = p.run_by("editor", &new);
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);

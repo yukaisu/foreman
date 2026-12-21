@@ -43,7 +43,10 @@ pub enum Door {
 
 impl Door {
     /// 先試著拿寫入權；拿不到才改走通道。其他錯照回。
+    /// 拿之前先認：工作裡的 AI 下的寫入一律不收（每一欄都不收它），連寫入權都不拿——拿了會建出新資料檔、
+    /// 把舊結構的資料檔升級。拿掉這道 `tests/cli_job.rs`、`tests/cli_project.rs` 斷言資料檔不在那兩處紅。
     pub fn open(db: &Path, clock: Clock) -> Result<Door, StoreError> {
+        who::allowed(Kind::Open, &who::me()).map_err(StoreError::Inbox)?;
         match Writer::open(db, clock) {
             Ok(w) => Ok(Door::Own(w)),
             Err(locked @ StoreError::Locked { .. }) => Ok(Door::Daemon {

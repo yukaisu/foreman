@@ -211,6 +211,10 @@ fn under_claude_walks_up_by_path_or_by_name() {
     // 上一層不在：讀不到（原本當沒有）。
     put(40, "foreman", 4_000, "/x/foreman");
     assert!(matches!(under_claude(proc, 40), Up::Unreadable(_)));
+    // 父程式那欄沒有：讀不到，不當沒有。
+    put(45, "x) S", 0, "/x/x");
+    std::fs::write(f.roots.proc.join("45/stat"), "45 (x) S").unwrap();
+    assert!(matches!(under_claude(proc, 45), Up::Unreadable(_)));
     // 父程式繞成圈：不當掉、不算。
     put(50, "a", 51, "/x/a");
     put(51, "b", 50, "/x/b");
@@ -278,7 +282,7 @@ fn who_may_do_what() {
     }
     assert_eq!(
         allowed(Kind::Authority, &job).unwrap_err(),
-        "不收：這是工作裡的 AI 下的指令（它不在你登入那一組程式裡）。核准、退回、換步驟表、取配對碼只收你本人在自己的終端機下，或在新首頁按。"
+        "不收：這是工作裡的 AI 下的指令（它不在你登入那一組程式裡）。工作裡的 AI 下的寫入一律不收；核准、退回、換步驟表、取配對碼只收你本人在自己的終端機下，或在新首頁按。"
     );
     assert_eq!(
         allowed(Kind::Authority, &editor).unwrap_err(),

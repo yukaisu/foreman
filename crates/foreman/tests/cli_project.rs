@@ -331,7 +331,7 @@ fn ai_started_by_a_worker_cannot_register_a_project() {
             o.err
         );
     }
-    assert!(!s.db.exists() || s.rows().is_empty(), "AI 下的不該寫進去");
+    assert!(!s.db.exists(), "AI 下的被擋，卻建出了資料檔");
     // 列出來看不受限制。
     let mut cmd = s.command(&["project", "list"]);
     cmd.env("FOREMAN_JOB", "3");

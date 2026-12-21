@@ -176,7 +176,7 @@ fn a_job_ai_connecting_to_the_channel_itself_is_refused() {
     assert_eq!(code, 0, "{said}");
     assert!(
         said.starts_with(
-            r#"{"refused":"不收：這是工作裡的 AI 下的指令（它不在你登入那一組程式裡）。核准、退回"#
+            r#"{"refused":"不收：這是工作裡的 AI 下的指令（它不在你登入那一組程式裡）。工作裡的 AI 下的寫入一律不收；核准、退回"#
         ),
         "{said}"
     );
@@ -201,6 +201,21 @@ fn a_job_ai_connecting_to_the_channel_itself_is_refused() {
         s.said()
     );
 
+    // 試跑結果（另一種要求，不經 `Ask`）：一樣不收、頁頂提醒沒開。拿掉 `serve_note` 開頭那道這段紅。
+    let note = r#"{"upgrade_note":"換新版沒換成"}"#;
+    let (code, said) = in_unit(&[BIN, "fake-ai", "raw-ask", sock, note]);
+    assert_eq!(code, 0, "{said}");
+    assert!(
+        said.starts_with(r#"{"refused":"不收：這是工作裡的 AI"#),
+        "{said}"
+    );
+    s.wait_said("指令：試跑結果 → 不收：連進來的是工作裡的 AI");
+    assert!(
+        !s.said().contains("換新版沒換成」提醒） → 照做了"),
+        "{}",
+        s.said()
+    );
+
     // 你本人照收：擋的是「誰連進來」，不是通道壞了。
     let (code, said) = s.run(&["job", "approve", "1", "--seen", "3"]);
     assert_eq!(code, 0, "{said}");
@@ -220,7 +235,7 @@ fn a_job_ai_running_commands_in_a_unit_is_refused_even_after_clearing_its_env() 
     assert_eq!(code, 0, "{said}");
     assert!(said.contains("結束碼 2"), "{said}");
     assert!(
-        said.contains("不收：這是工作裡的 AI 下的指令（它不在你登入那一組程式裡）。核准、退回"),
+        said.contains("不收：這是工作裡的 AI 下的指令（它不在你登入那一組程式裡）。工作裡的 AI 下的寫入一律不收；核准、退回"),
         "{said}"
     );
     assert_eq!(s.version(), 3, "工作裡的 AI 下指令核准，工作卻動了");

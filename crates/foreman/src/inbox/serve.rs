@@ -335,17 +335,22 @@ fn admitted(stream: &UnixStream, what: &str, kind: Kind) -> bool {
 }
 
 /// 這個要求歸哪欄；改完成條件要讀那件工作的條件鎖了沒，讀不到當鎖了（只收你本人）。
-/// 讀完到寫入之間被鎖住的話，要求帶的版本號已經舊了，寫入照現在的規則被擋成舊的。
-fn kind_of(ask: &Ask, db: &Path) -> Kind {
-    let job = match ask.kind() {
-        Column::Is(kind) => return kind,
-        Column::Criteria(job) => job,
+/// 要求帶的版本號跟讀到的不一樣也當鎖了：版本號是送的一方填的，先填好「核准之後」那一號、趕在核准前送，
+/// 這裡讀到的還沒鎖、寫入時卻已經鎖了。一樣的話，讀完到寫入之間被鎖住，版本號就變了，寫入照現在的規則被擋成舊的。
+/// 拿掉任一種「當鎖了」`tests/job_criteria.rs` 會紅。
+pub fn kind_of(ask: &Ask, db: &Path) -> Kind {
+    let (job, seen) = match (ask.kind(), ask) {
+        (Column::Is(kind), _) => return kind,
+        (Column::Criteria(job), Ask::SetCriteria { seen, .. }) => (job, Some(*seen)),
+        (Column::Criteria(job), _) => (job, None),
     };
     let locked = match crate::cmd_job::open_reader(db).and_then(|r| match r {
         Some(r) => r.job(job),
         None => Ok(None),
     }) {
-        Ok(Some(crate::store::Read::Ok(read))) => read.row.job.criteria.locked.is_some(),
+        Ok(Some(crate::store::Read::Ok(read))) => {
+            read.row.job.criteria.locked.is_some() || seen != Some(read.row.version)
+        }
         _ => true,
     };
     Kind::Criteria { locked }

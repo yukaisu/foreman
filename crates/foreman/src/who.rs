@@ -16,6 +16,9 @@
 //!
 //! 讀不到一律當工作裡的 AI（退不回的動作出錯一律擋）；你本人被誤擋時重下一次。
 //!
+//! 開發版的控制程式認連進來那支程式環境裡的測試開關，等於這道判斷關掉：常駐服務一定要裝正式版
+//! （`cargo install`、`stage.sh` 都是），不要用 `cargo run -- service install`。
+//!
 //! 擋不到：編輯器裡的 AI 存心拿掉 `CLAUDECODE`、斷開上層程式假扮你本人（它在你登入那一組裡）；用 tmux、ssh 回本機、
 //! VSCode 指令列在你登入那一組裡替它下指令。這些要擋「直接寫出來的指令」那層處理，這裡只管「下指令的程式是誰」。
 
@@ -85,11 +88,9 @@ pub fn allowed(kind: Kind, asker: &Asker) -> Result<(), String> {
         Asker::EditorAi { why } => Err(format!(
             "{REFUSED}這是編輯器裡的 AI 下的指令（{why}）。核准這類只收你本人：請使用者在自己的終端機下，或在新首頁按。"
         )),
-        Asker::JobAi { why } if only_you => Err(format!(
-            "{REFUSED}這是工作裡的 AI 下的指令（{why}）。核准、退回、換步驟表、取配對碼只收你本人在自己的終端機下，或在新首頁按。"
-        )),
+        // 工作裡的 AI 哪一欄都不收：同一句話，`Door::open` 不知道是哪個指令時也用這句。
         Asker::JobAi { why } => Err(format!(
-            "{REFUSED}這是工作裡的 AI 下的指令（{why}）。這個指令只收你本人或編輯器裡的 AI 下。"
+            "{REFUSED}這是工作裡的 AI 下的指令（{why}）。工作裡的 AI 下的寫入一律不收；核准、退回、換步驟表、取配對碼只收你本人在自己的終端機下，或在新首頁按。"
         )),
     }
 }
@@ -203,9 +204,13 @@ pub fn under_claude(proc: &Path, mut pid: u32) -> Up {
         {
             return Up::Found;
         }
-        match rest.split_whitespace().nth(1).and_then(|p| p.parse().ok()) {
-            Some(up) if up > 0 => pid = up,
-            _ => return Up::None,
+        // 父程式是 0：走到最頂層了。父程式那欄沒有或讀不懂：跟其他讀不到一樣，不當沒有。
+        match rest.split_whitespace().nth(1).map(str::parse::<u32>) {
+            Some(Ok(0)) => return Up::None,
+            Some(Ok(up)) => pid = up,
+            _ => {
+                return Up::Unreadable(format!("上層程式 {} 讀不出父程式", file.display()));
+            }
         }
     }
     Up::None
