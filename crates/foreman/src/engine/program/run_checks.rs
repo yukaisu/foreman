@@ -17,7 +17,8 @@
 //! 與寫執行資料夾；結果檔沒寫就不會寫進資料檔，不穩不會多記一次（`tests/run_checks.rs` 在每個 `mark` 砍一遍）。
 //!
 //! 保護不到：測試程式本身是 AI 寫的，跑的時候可以改寫回報檔、叫 repo 裡 AI 改得到的其他檔；HEAD 與已追蹤的檔有核對，
-//! 其餘等把 AI 關起來的那一關一起看。
+//! 其餘等把 AI 關起來的那一關一起看。測試程式下 `foreman` 的寫入指令認得出是工作裡的 AI（這一格由 `foreman program`
+//! 起成程式單位，不在你登入那一組，見 `who`），核准這類不收；它自己改回報檔照樣擋不住。
 //!
 //! 跑多久：這支自己不計時。巡查照步驟表這一格的 `timeout_min`（沒寫是 `DEFAULT_PROGRAM_MIN`，30 分鐘）判逾時、
 //! 停下這一格；測試慢的專案在步驟表把這一格的 `timeout_min` 寫長。
@@ -329,7 +330,11 @@ impl Runner<'_> {
             .try_clone()
             .map_err(|e| format!("建不了 {}：{e}", output_path.display()))?;
         let mut cmd = Command::new(self.script);
+        // 測試程式是 AI 寫的：拿掉用不到的兩個連線變數。前者讓它能拿你的 ssh 鑰匙 ssh 回本機、進到你登入那一組
+        // （在那裡下的核准會被認成你本人，見 `who`）；後者讓它能叫系統另開程式。
         cmd.current_dir(self.control)
+            .env_remove("SSH_AUTH_SOCK")
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .env(REPORT_ENV, &report_path)
             .env(CHECKS_ENV, checks.join(" "))
             .env_remove(ONLY_ENV)

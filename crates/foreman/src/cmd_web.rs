@@ -40,7 +40,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         eprintln!("找不到資料檔該放哪：沒給 --db，也沒有 XDG_DATA_HOME 或 HOME");
         return exit::BAD_INPUT;
     };
-    // 先知道是哪一份資料檔才判要不要擋：只有測試環境那份（`cmd_stage.rs`）在 Claude 裡也給碼。
+    // 先知道是哪一份資料檔才判要不要擋：只有測試環境那份（`cmd_stage.rs`）編輯器裡的 AI 也給碼。
     let stage = pair && cmd_stage::is_stage(&db);
     if pair {
         if stage {
