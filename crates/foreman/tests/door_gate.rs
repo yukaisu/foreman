@@ -282,6 +282,9 @@ fn every_write_asks_who_first() {
         }
     }
 
+    // 試跑結果歸開工作那欄：編輯器裡的 AI 不被「只收你本人」擋（控制程式沒開，回沒開）。
+    assert_eq!(send_note(&db, Some("沒換成".into())), NoteSent::NoDaemon);
+
     // 你本人：哪個都不擋。
     set_as("person");
     for (name, _, got) in every_write(&door) {

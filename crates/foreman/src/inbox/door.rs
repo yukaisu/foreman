@@ -45,6 +45,7 @@ impl Door {
     /// 先試著拿寫入權；拿不到才改走通道。其他錯照回。
     /// 拿之前先認：工作裡的 AI 下的寫入一律不收（每一欄都不收它），連寫入權都不拿——拿了會建出新資料檔、
     /// 把舊結構的資料檔升級。拿掉這道 `tests/cli_job.rs`、`tests/cli_project.rs` 斷言資料檔不在那兩處紅。
+    /// 擋不到：`job new`、`project set` 在這之前先建好放資料檔的資料夾，被擋時資料夾可能已經建了（空的）。
     pub fn open(db: &Path, clock: Clock) -> Result<Door, StoreError> {
         who::allowed(Kind::Open, &who::me()).map_err(StoreError::Inbox)?;
         match Writer::open(db, clock) {
