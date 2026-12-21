@@ -604,8 +604,11 @@ fn a_marked_file_at_the_default_place_is_still_refused() {
     exec_file::copy(&marked, &place);
     let link = s.dir.join("link.db");
     std::os::unix::fs::symlink(&place, &link).unwrap();
+    // 硬連結：路徑不像，但是同一個檔。
+    let hard = s.dir.join("hard.db");
+    std::fs::hard_link(&place, &hard).unwrap();
     let home_s = home_dir.display().to_string();
-    for db in [&place, &link] {
+    for db in [&place, &link, &hard] {
         let vars = [("HOME", home_s.as_str())];
         let mut c = Command::new(BIN);
         c.args(["stage", "check", "--db"])
@@ -658,4 +661,32 @@ fn create_marked_refuses_a_used_file() {
     assert!(err.to_string().contains("不是新建的空檔"), "{err}");
     assert_eq!(std::fs::read(&db).unwrap(), before, "資料檔被改了");
     assert!(!foreman::cmd_stage::is_stage(&db));
+}
+
+/// 帶記號的資料檔旁邊的通道被接到你那支控制程式（拿住它的鎖、`.sock` 做成捷徑指過去）：
+/// 指令照樣放行、連過去，但你那支控制程式自己的資料檔沒有記號，不給碼、不打開按鈕。
+/// 拿掉 `serve::to_store` 裡 `WebPairStage` 那道會紅。
+#[test]
+fn a_stage_db_wired_to_your_daemon_gets_no_code() {
+    let s = Site::new("pair-stage-wired");
+    let (_d, at) = s.up();
+    let fake = s.dir.join("fake");
+    std::fs::create_dir_all(&fake).unwrap();
+    let stage_db = fake.join("s.db");
+    let (code, said) = stage(&s, &["init", "--db", &stage_db.display().to_string()], &[]);
+    assert_eq!(code, 0, "{said}");
+    let _held = foreman::store::writer::Writer::open(&stage_db, clock()).unwrap();
+    std::os::unix::fs::symlink(
+        foreman::inbox::serve::sock_path(&s.db),
+        fake.join("s.db.sock"),
+    )
+    .unwrap();
+    let (code, said) = pair_from_claude(&s, &stage_db, &[]);
+    assert_ne!(code, 0, "{said}");
+    assert!(
+        said.contains("不是測試環境的，不給測試環境的配對碼"),
+        "{said}"
+    );
+    assert!(!said.contains("配對碼："), "{said}");
+    assert_eq!(home(at, None)["buttons_open"], false, "沒給碼卻打開了按鈕");
 }

@@ -249,6 +249,14 @@ impl Door {
         }
     }
 
+    /// 同 `web_pair`，但只向帶測試環境記號的控制程式要（`Ask::WebPairStage`）：通道接到別的控制程式就被拒。
+    pub fn web_pair_stage(&self) -> Result<Option<PairCode>, StoreError> {
+        match self {
+            Door::Own(_) => Ok(None),
+            Door::Daemon { .. } => self.ask(None, Ask::WebPairStage).map(Some),
+        }
+    }
+
     /// 關掉網頁按鈕、配過的全部作廢；回作廢幾個。
     pub fn web_off(&self) -> Result<usize, StoreError> {
         match self {

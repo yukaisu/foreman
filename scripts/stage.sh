@@ -20,7 +20,10 @@ set -euo pipefail
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 STAGE_HOME=${FOREMAN_STAGE_HOME:-$HOME/.local/share/foreman-stage}
 PROD_UNIT=${FOREMAN_STAGE_PROD_UNIT:-$HOME/.config/systemd/user/foreman.service}
+# 重起到印「巡查開始」平常 1～2 秒（開資料檔、驗 Claude Code 版本紀錄）；60 秒是留給機器忙的餘裕。
+# 常常逾時、但服務其實起來了，再放寬。
 WAIT_S=${FOREMAN_STAGE_WAIT_S:-60}
+# 巡查每秒一輪，第 1 輪就核對工人：等 3 秒＝至少跑過兩輪，該印的「對不上收掉」已經印了。
 SETTLE_S=${FOREMAN_STAGE_SETTLE_S:-3}
 NAME=stage-foreman
 WEB_PORT=7345
@@ -47,23 +50,32 @@ prod_prepend() { sed -n 's/^ExecStart=.* --ai-path-prepend "\([^"]*\)".*/\1/p' "
 fingerprint() {
 	local bin
 	bin=$(prod_bin)
-	sha256sum "$PROD_UNIT" ${bin:+"$bin"} 2>&1
+	# 執行檔不在時 sha256sum 回非 0：錯誤那行也算進指紋，不讓 set -e 在這裡默默結束。
+	sha256sum "$PROD_UNIT" ${bin:+"$bin"} 2>&1 || true
 }
 
 PROD_BEFORE=
+# 失敗時印的下一步（setup 沒做完時要先清掉才能重來）。
+ON_FAIL=
+# 算一次指紋，離開時（成功、失敗、中途 stop 都算）再比一次。
 guard_start() {
 	[[ -f $PROD_UNIT ]] || stop "找不到正式服務檔 $PROD_UNIT"
 	PROD_BEFORE=$(fingerprint)
+	trap guard_exit EXIT
 }
-guard_end() {
-	local now
+guard_exit() {
+	local rc=$? now
 	now=$(fingerprint)
 	if [[ $now != "$PROD_BEFORE" ]]; then
 		say "正式那套在這次操作中被改了："
 		diff <(printf '%s\n' "$PROD_BEFORE") <(printf '%s\n' "$now") || true
 		say "先看是不是有人剛換正式版（journalctl --user -u foreman 有沒有這段時間的重起），是就重跑一次。"
-		exit 1
+		rc=1
 	fi
+	if ((rc != 0)) && [[ -n $ON_FAIL ]]; then
+		say "$ON_FAIL" >&2
+	fi
+	exit "$rc"
 }
 
 # ── 重起後怎麼算好了：只看這次啟動的紀錄 ──
@@ -126,6 +138,7 @@ cmd_setup() {
 	claude=$(PATH=$path command -v claude) || stop "照正式服務的 PATH 找不到 claude"
 	clean_tree
 	guard_start
+	ON_FAIL="setup 沒做完。要從頭重來：$BIN service remove --name $NAME（裝過服務的話），再刪掉 $STAGE_HOME 整個資料夾，重跑 setup"
 	mkdir -p "$STAGE_HOME/outputs" "$STAGE_HOME/passed"
 	install_files
 	say "建帶記號的資料檔"
@@ -148,16 +161,19 @@ cmd_setup() {
 		--github gh --ai claude --ai-path-prepend "$prepend"
 	wait_up "$NAME" ""
 	head_commit >"$STAGE_HOME/deployed"
-	guard_end
 	say "測試環境裝好了：http://127.0.0.1:$WEB_PORT/，commit $(head_commit)"
 }
 
 cmd_deploy() {
 	[[ -e $DB ]] || stop "測試環境還沒裝（$DB 不在）；先 setup"
+	# FOREMAN_STAGE_HOME 指錯（例如指到正式那份的資料夾）時不裝：資料檔要帶測試環境記號。
+	"$BIN" stage check --db "$DB" >/dev/null || stop "$DB 不是測試環境的資料檔，不裝"
 	clean_tree
 	guard_start
 	local head old
 	head=$(head_commit)
+	# 裝到一半失敗時，服務跑的可能已經是新版：先拿掉舊紀錄，成功才寫，免得替舊 commit 記過關。
+	rm -f "$STAGE_HOME/deployed"
 	install_files
 	say "用新版試跑測試環境的資料檔"
 	"$BIN" selfcheck --db "$DB"
@@ -165,7 +181,6 @@ cmd_deploy() {
 	systemctl --user restart "$NAME"
 	wait_up "$NAME" "$old"
 	printf '%s\n' "$head" >"$STAGE_HOME/deployed"
-	guard_end
 	say "測試環境換成 $head。要用 repo 這一版的步驟表就另外 $BIN table publish（deploy 不自動發布）"
 }
 
@@ -201,11 +216,14 @@ cmd_promote() {
 		stop "不換：這個 commit 還沒進主分支（origin/main）"
 	db=$(prod_db)
 	[[ -n $db ]] || stop "不換：正式服務檔讀不到 --db：$PROD_UNIT"
+	say "測試環境的過關紀錄：$(cat "$STAGE_HOME/passed/$head")"
 	cd "$REPO"
 	# 下面四步就是 README「換新版之前先試跑」那四步，一邊改另一邊要跟著改。
 	cargo build --release --locked -p foreman
 	target/release/foreman selfcheck --db "$db"
-	[[ $(head_commit) == "$head" ]] || stop "不換：試跑之後 commit 變了"
+	# cargo install 照工作樹編：試跑那幾分鐘裡 commit 或工作樹變了，裝的就不是驗過的那份。
+	[[ $(head_commit) == "$head" && -z $(git status --porcelain) ]] ||
+		stop "不換：試跑之後 commit 或工作樹變了"
 	cargo install --locked --path crates/foreman
 	local old
 	old=$(invocation foreman)

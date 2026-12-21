@@ -28,8 +28,11 @@ install)
 esac
 "##;
 
+/// `NOT_STAGE` 有值時 `stage check` 回 1（資料檔不是測試環境的）。
 const FOREMAN: &str = r##"#!/bin/sh
 echo "foreman $*" >> "$LOG"
+[ "$1 $2" = "stage check" ] && [ -n "$NOT_STAGE" ] && exit 1
+exit 0
 "##;
 
 /// `show -p InvocationID --value <服務>` 回現在的啟動編號；`restart` 換一個新的。
@@ -103,6 +106,9 @@ impl Site {
             exec_file::write(&dir.join("fake").join(name), text);
         }
         exec_file::write(&dir.join("prod/bin/foreman"), "#!/bin/sh\n# 正式那支\n");
+        // 測試環境上一次裝的那支（deploy 開頭拿它查資料檔帶不帶記號）。
+        std::fs::create_dir_all(dir.join("stage/bin")).unwrap();
+        exec_file::copy(&dir.join("fake/foreman"), &dir.join("stage/bin/foreman"));
         let unit = format!(
             "[Service]\nExecStart=\"{p}/bin/foreman\" run --tables \"{p}/tables\" --db \"{p}/foreman.db\" \
              --github gh --ai claude --ai-path-prepend \"{p}/guard\"\nEnvironment=\"PATH=/usr/bin:/bin\"\n",
@@ -185,6 +191,7 @@ impl Site {
             .env("FAKE_FOREMAN", self.dir.join("fake/foreman"))
             .env("JOURNAL", "new")
             .env_remove("TOUCH_PROD")
+            .env_remove("NOT_STAGE")
             .envs(vars.iter().copied())
             .output()
             .unwrap();
@@ -200,12 +207,12 @@ impl Site {
     }
 }
 
-/// 沒叫 cargo，也沒叫系統重起或換服務（`show` 只是讀）。
+/// 沒叫 cargo，也沒叫系統重起或換服務（`show` 只是讀），foreman 只叫過查記號（`stage check` 只讀）。
 fn touched_nothing(r: &Ran) -> bool {
     !r.log.lines().any(|l| {
         l.starts_with("cargo ")
             || (l.starts_with("systemctl ") && !l.contains(" show "))
-            || l.starts_with("foreman ")
+            || (l.starts_with("foreman ") && !l.starts_with("foreman stage check "))
     })
 }
 
@@ -301,6 +308,11 @@ fn deploy_installs_into_the_stage_and_guards_the_real_one() {
     assert_eq!(r.code, Some(1), "{}", r.all);
     assert!(touched_nothing(&r), "{}", r.log);
     s.git(&["checkout", "--", "tables"]);
+    // 資料檔不是測試環境的（FOREMAN_STAGE_HOME 指錯）：不裝。拿掉 deploy 開頭查記號那道會紅。
+    let r = s.run("deploy", &[("NOT_STAGE", "1")]);
+    assert_eq!(r.code, Some(1), "{}", r.all);
+    assert!(r.all.contains("不是測試環境的資料檔，不裝"), "{}", r.all);
+    assert!(touched_nothing(&r), "{}", r.log);
 
     let r = s.run("deploy", &[]);
     assert_eq!(r.code, Some(0), "{}", r.all);
@@ -348,6 +360,19 @@ fn deploy_installs_into_the_stage_and_guards_the_real_one() {
     let r = s.run("deploy", &[("TOUCH_PROD", "1")]);
     assert_eq!(r.code, Some(1), "{}", r.all);
     assert!(r.all.contains("正式那套在這次操作中被改了"), "{}", r.all);
+    // 重起之後才失敗（這次啟動有對不上收掉）：也比了指紋；裝上去的紀錄不留舊的 commit，免得替它記過關。
+    std::fs::write(stage.join("deployed"), "舊的\n").unwrap();
+    let r = s.run("deploy", &[("TOUCH_PROD", "1"), ("JOURNAL", "mismatch")]);
+    assert_eq!(r.code, Some(1), "{}", r.all);
+    assert!(
+        r.all.contains("正式那套在這次操作中被改了"),
+        "失敗時沒比指紋：{}",
+        r.all
+    );
+    assert!(
+        !stage.join("deployed").exists(),
+        "失敗後還留著上一次裝上去的紀錄"
+    );
 }
 
 /// README「換新版之前先試跑」code 區塊裡的指令行（cargo、target/、systemctl 開頭），每一行都出現在 promote 裡；

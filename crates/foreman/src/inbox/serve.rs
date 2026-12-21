@@ -101,9 +101,11 @@ impl<'w> Inbox<'w> {
         }
         let stop = Arc::new(AtomicBool::new(false));
         let (flag, handle) = (Arc::clone(&stop), writer.handle());
+        // 這支控制程式的資料檔帶不帶測試環境記號：開著時檔頭不會變，開通道時看一次。
+        let stage = crate::cmd_stage::is_stage(db);
         let thread = std::thread::Builder::new()
             .name("foreman-inbox".to_string())
-            .spawn(move || accept(listener, &handle, &pairing, &flag))
+            .spawn(move || accept(listener, &handle, &pairing, stage, &flag))
             .map_err(|e| {
                 let _ = fs::remove_file(&path);
                 format!("起不了收指令的執行緒：{e}")
@@ -132,7 +134,13 @@ impl Drop for Inbox<'_> {
 }
 
 /// 收件的執行緒：等連線，每個連線交給一條新的執行緒；停的時候等還在處理的連線都結束才回。
-fn accept(listener: UnixListener, handle: &Handle, pairing: &Arc<Pairing>, stop: &AtomicBool) {
+fn accept(
+    listener: UnixListener,
+    handle: &Handle,
+    pairing: &Arc<Pairing>,
+    stage: bool,
+    stop: &AtomicBool,
+) {
     let mut busy: Vec<JoinHandle<()>> = Vec::new();
     while !stop.load(Ordering::SeqCst) {
         busy.retain(|t| !t.is_finished());
@@ -142,7 +150,7 @@ fn accept(listener: UnixListener, handle: &Handle, pairing: &Arc<Pairing>, stop:
                 // 起不了執行緒時連線跟著關掉，指令那一側拿到結束碼 4（這時其實沒寫，但它分不出來）。
                 if let Ok(t) = std::thread::Builder::new()
                     .name("foreman-inbox-conn".to_string())
-                    .spawn(move || serve_one(stream, &h, &p))
+                    .spawn(move || serve_one(stream, &h, &p, stage))
                 {
                     busy.push(t);
                 }
@@ -158,7 +166,7 @@ fn accept(listener: UnixListener, handle: &Handle, pairing: &Arc<Pairing>, stop:
 }
 
 /// 一個連線：讀一行要求 → 寫 → 印一行 → 回一行。
-fn serve_one(stream: UnixStream, h: &Handle, pairing: &Pairing) {
+fn serve_one(stream: UnixStream, h: &Handle, pairing: &Pairing, stage: bool) {
     let ready = stream
         .set_nonblocking(false)
         .and_then(|()| stream.set_write_timeout(Some(IO_WAIT)));
@@ -197,7 +205,7 @@ fn serve_one(stream: UnixStream, h: &Handle, pairing: &Pairing) {
         Some(job) => format!("{name} 工作 {job}"),
         None => name.to_string(),
     };
-    let (said, line) = match to_store(req.ask, h, pairing) {
+    let (said, line) = match to_store(req.ask, h, pairing, stage) {
         Ok(Answer::Opened(id)) => (format!("開好了工作 {id}"), wire::line(&Reply::Ok(id))),
         Ok(Answer::Applied(a)) => (
             format!("照做了（第 {} 版）", a.version),
@@ -293,7 +301,8 @@ enum Answer {
 }
 
 /// 通道的要求轉成寫入的唯一一處。身分一律寫成指令：通道的格式裡沒有「是誰」，由這裡填。
-fn to_store(ask: Ask, h: &Handle, pairing: &Pairing) -> Result<Answer, StoreError> {
+/// `stage`：這支控制程式的資料檔帶測試環境記號（`cmd_stage::is_stage`）。
+fn to_store(ask: Ask, h: &Handle, pairing: &Pairing, stage: bool) -> Result<Answer, StoreError> {
     let cli = |seen| Actor::Cli { seen };
     let act = |job, event, seen| Act::new(job, event, cli(seen));
     let applied = match ask {
@@ -305,6 +314,14 @@ fn to_store(ask: Ask, h: &Handle, pairing: &Pairing) -> Result<Answer, StoreErro
             return h.set_project(p, By::Cli).map(|()| Answer::Project(name));
         }
         Ask::WebPair => return pairing.issue(h).map(Answer::Code),
+        // 指令那一側因為資料檔帶記號而沒查「是不是人」：通道可能被接到別支控制程式（捷徑、換路徑），
+        // 所以由給碼的這一端再看自己的資料檔，不帶記號就不給。拿掉這道 tests/web_pair.rs 會紅。
+        Ask::WebPairStage if !stage => {
+            return Err(StoreError::Inbox(
+                "這支控制程式的資料檔不是測試環境的，不給測試環境的配對碼".to_string(),
+            ));
+        }
+        Ask::WebPairStage => return pairing.issue(h).map(Answer::Code),
         Ask::WebOff => return pairing.off(h).map(Answer::WebOff),
         Ask::ReleaseAccount { account } => {
             let w = AccountWrite::Release {

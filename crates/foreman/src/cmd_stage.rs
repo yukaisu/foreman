@@ -90,6 +90,12 @@ fn init_at(db: &Path) -> Result<(), String> {
             show(db)
         ));
     }
+    if default_places().is_empty() {
+        return Err(
+            "算不出沒給 --db 時用的那份在哪（沒有 HOME，系統帳號資料也讀不到），寧可不建"
+                .to_string(),
+        );
+    }
     if is_default(db) {
         return Err(format!(
             "{} 是沒給 --db 時用的那份的位置，那裡一律不當測試環境",
@@ -126,21 +132,50 @@ fn marked(db: &Path) -> bool {
         && i32::from_be_bytes([head[68], head[69], head[70], head[71]]) == STAGE_ID
 }
 
-/// `db` 是不是沒給 `--db` 時用的那份的位置。`XDG_DATA_HOME` 算出來的與 `~/.local/share` 那份都算：
-/// 換掉 `XDG_DATA_HOME` 也認得出你那份。資料夾解開捷徑後比，檔名照字比。
+/// `db` 是不是沒給 `--db` 時用的那份的位置。三個算法都算：`XDG_DATA_HOME` 算出來的、環境變數 `HOME` 的
+/// `~/.local/share` 那份、系統帳號資料（`/etc/passwd`）裡這個使用者家目錄的那份——換掉或拿掉環境變數也認得出你那份。
+/// 資料夾解開捷徑後比路徑；兩邊的檔都在時另比是不是同一個檔（硬連結也認得出）。
 fn is_default(db: &Path) -> bool {
+    let places = default_places();
+    let here = resolved(db);
+    let same_file = |a: &Path, b: &Path| {
+        use std::os::unix::fs::MetadataExt;
+        match (std::fs::metadata(a), std::fs::metadata(b)) {
+            (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
+            _ => false,
+        }
+    };
+    places.iter().any(|d| {
+        here.as_ref()
+            .is_some_and(|h| resolved(d).is_some_and(|d| &d == h))
+            || same_file(db, d)
+    })
+}
+
+/// 沒給 `--db` 時可能用的那份的位置（見 `is_default`）。一個都算不出時是空的。
+fn default_places() -> Vec<PathBuf> {
     let data = std::env::var_os("XDG_DATA_HOME");
     let home = std::env::var_os("HOME");
-    let Some(here) = resolved(db) else {
-        return false;
-    };
     [
         cmd_job::db_path(None, data, home.clone()),
         cmd_job::db_path(None, None, home),
+        cmd_job::db_path(None, None, passwd_home().map(OsString::from)),
     ]
     .into_iter()
     .flatten()
-    .any(|d| resolved(&d).is_some_and(|d| d == here))
+    .collect()
+}
+
+/// 系統帳號資料裡這個使用者的家目錄：不吃環境變數。使用者編號用 `/proc/self` 的擁有者（就是自己）。
+fn passwd_home() -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let uid = std::fs::metadata("/proc/self").ok()?.uid().to_string();
+    let text = std::fs::read_to_string("/etc/passwd").ok()?;
+    text.lines()
+        .map(|l| l.split(':').collect::<Vec<_>>())
+        .find(|f| f.len() >= 6 && f[2] == uid)
+        .map(|f| f[5].to_string())
+        .filter(|h| h.starts_with('/'))
 }
 
 /// 解開捷徑之後的完整路徑：檔在就連檔本身一起解（指到預設位置那份的捷徑也認得出），

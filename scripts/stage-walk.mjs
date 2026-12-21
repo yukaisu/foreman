@@ -36,8 +36,11 @@ const URL = 'http://127.0.0.1:7345/';
 const GH_REPO = 'yukaisu/foreman-playground';
 const PROD_UNIT = join(homedir(), '.config', 'systemd', 'user', 'foreman.service');
 const MIN = 60_000;
+// 等頁面元素、按鈕：網頁靠通知重畫，平常一秒內就到；30 秒是留給機器忙的餘裕，常常逾時再放寬。
+const UI_WAIT = 30_000;
 // 每個 AI 格子最多等 30 分鐘；核准到停在合併中間有寫程式、審程式、等 GitHub 檢查好幾格，給三格的量。
 const AI_MAX = 30 * MIN;
+// 整輪上限：上一輪實際 7 分鐘（AI 快的時候）；計畫估 40～60 分鐘，留三倍給慢的時候與撞額度。
 const ROUND_MAX = 180 * MIN;
 const WIDTHS = [1000, 500];
 const HEIGHT = 900;
@@ -73,8 +76,11 @@ const sql = (q, ...p) => {
 // stage.sh status 除了過關紀錄那項都要過。
 async function ready() {
   const out = await run('bash', [join(REPO, 'scripts', 'stage.sh'), 'status']).then((r) => r.stdout, (e) => e.stdout ?? '');
-  const bad = out.split('\n').filter((l) => l.startsWith('沒過') && !l.includes('全部過'));
+  const lines = out.split('\n');
+  const bad = lines.filter((l) => l.startsWith('沒過') && !l.includes('全部過'));
   if (bad.length) stop(`測試環境還沒好（先 scripts/stage.sh deploy）：\n${bad.join('\n')}`);
+  // status 中途掛掉什麼都沒印時不當成全過：除了過關紀錄那項，其他四項都要印「過」。
+  if (lines.filter((l) => l.startsWith('過')).length < 4) stop(`scripts/stage.sh status 沒印出四項「過」：\n${out}`);
   return (await readFile(join(HOME, 'deployed'), 'utf8')).trim();
 }
 
@@ -172,7 +178,7 @@ const page = await browser.newPage({ viewport: { width: WIDTHS[0], height: HEIGH
 let quota = false;
 try {
   await page.goto(URL, { waitUntil: 'load' });
-  await page.waitForSelector('body[data-ready="yes"]', { timeout: 30_000 });
+  await page.waitForSelector('body[data-ready="yes"]', { timeout: UI_WAIT });
   const job = () => page.evaluate(async (i) => (await (await fetch('api/home', { cache: 'no-store' })).json()).jobs.find((j) => j.id === i), id).catch(() => null);
   // 等到 ok(工作)；撞額度停著的時間照算進整輪上限，但不在 ms 裡扣（額度回來後照樣有 ms 可以等）。
   const until = async (what, ok, ms) => {
@@ -196,7 +202,7 @@ try {
   const panel = async () => {
     if (await page.$(`#panel[data-job="${id}"] .kindline`)) return true;
     const b = `#board [data-job="${id}"] button[data-button="B10"]`;
-    if (!(await appear(b, 30_000))) return false;
+    if (!(await appear(b, UI_WAIT))) return false;
     await page.click(b);
     return appear('#panel .kindline', 15_000);
   };
@@ -211,7 +217,7 @@ try {
   };
   // 兩段確認的鈕：第一下字變成「確定…？」再按一下；帶原因的鈕（退回去修）第一下先出原因框。
   const press = async (sel, what, reason = null) => {
-    if (!(await appear(`${sel}:not([disabled])`, 30_000))) throw new Error(`${what}按不到`);
+    if (!(await appear(`${sel}:not([disabled])`, UI_WAIT))) throw new Error(`${what}按不到`);
     await page.click(sel);
     if (reason !== null) {
       const box = '#panel .reason input';
@@ -269,7 +275,7 @@ try {
       await writeFile(crit, `foreman-to-user/ 有桌機、手機兩張網頁截圖，看得到 tally-${N} 的件數\ngit diff main 顯示 web/ 與測試的改動\n`);
       await foreman('job', 'criteria', String(id), '--set', crit, '--why', '測試交接看得到截圖與主分支差異', '--seen', String(j.version));
       await page.reload({ waitUntil: 'load' });
-      await page.waitForSelector('body[data-ready="yes"]', { timeout: 30_000 });
+      await page.waitForSelector('body[data-ready="yes"]', { timeout: UI_WAIT });
       await gate('approve_plan', '4-approve-plan-criteria');
       await press('#panel button[data-button="B14"]', '〔核准〕');
       j = await gate('merge', '5-merge', 3 * AI_MAX);
@@ -389,9 +395,13 @@ const md = [
   '',
 ];
 await writeFile(join(out, '驗收結果.md'), md.join('\n'));
-if (full && all && complete) {
+// 走的這段時間有人 deploy 過，驗到的就不是開始時那個 commit：不記。
+const still = existsSync(join(HOME, 'deployed')) ? readFileSync(join(HOME, 'deployed'), 'utf8').trim() : null;
+if (full && all && complete && still !== deployed) console.log(`走的期間測試環境換成了 ${still ?? '（沒有紀錄）'}，不記過關`);
+else if (full && all && complete) {
   await mkdir(join(HOME, 'passed'), { recursive: true });
-  await writeFile(join(HOME, 'passed', deployed), `第 ${N} 輪，工作 ${id}，${new Date().toISOString()}\n`);
+  // promote 會把這行印出來：步驟表不是這個 commit 的也寫在這裡，換正式版的人看得到。
+  await writeFile(join(HOME, 'passed', deployed), `第 ${N} 輪，工作 ${id}，${new Date().toISOString()}${notes.map((n) => `；${n}`).join('')}\n`);
 }
 console.log(`第 ${N} 輪（commit ${deployed.slice(0, 7)}，花 ${minutes} 分鐘）：${results.map(([a, b]) => `${a.replace(/^\S+ /, '')} ${b}`).join('｜')}` +
   ` → ${full ? (all && complete ? '全部過，記下這個 commit 在測試環境過了' : '有沒過的，不記過關') : '這種跑法不記過關'}；產出 ${out}`);

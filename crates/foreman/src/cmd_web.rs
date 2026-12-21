@@ -6,7 +6,8 @@
 //!    （把環境變數拿掉也躲不掉這一道）。
 //!
 //! 例外只有測試環境的資料檔（`foreman stage init` 建的那種，見 `cmd_stage.rs`）：那裡只放 AI 自己的練習工作，
-//! 四樣都不查、照給碼，讓 AI 在真瀏覽器自己驗收新版。碼只對那份資料檔旁的控制程式有效，開不了你那份的網頁。
+//! 四樣都不查、照給碼，讓 AI 在真瀏覽器自己驗收新版。這時送的是「測試環境取碼」，收的控制程式自己的資料檔也帶記號
+//! 才給：通道被接到你那支控制程式（捷徑、中途換路徑）也拿不到你那份網頁的碼。
 //!
 //! 擋得住不小心，擋不住故意：AI 可以叫系統另外起一支、或自己連指令通道，歸「退不回的動作要你點頭」那一關。
 //! 關掉按鈕誰都能下：只會讓能做的事變少。
@@ -39,8 +40,9 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         return exit::BAD_INPUT;
     };
     // 先知道是哪一份資料檔才判要不要擋：只有測試環境那份（`cmd_stage.rs`）在 Claude 裡也給碼。
+    let stage = pair && cmd_stage::is_stage(&db);
     if pair {
-        if cmd_stage::is_stage(&db) {
+        if stage {
             say("這是測試環境的資料檔：在 Claude 裡也給碼。");
         } else if let Some(why) = not_a_person() {
             eprintln!("不收：配對碼只能在你自己的終端機取（{why}）。沒有產生碼，也沒有打開按鈕。");
@@ -61,7 +63,12 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         Err(e) => return cmd_job::report(&ctx, &e).max(exit::BAD_INPUT),
     };
     if pair {
-        match door.web_pair() {
+        let got = if stage {
+            door.web_pair_stage()
+        } else {
+            door.web_pair()
+        };
+        match got {
             Ok(Some(got)) => {
                 say(&format!("網頁按鈕打開了。配對碼：{}", got.code));
                 say(&format!(

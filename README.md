@@ -1666,7 +1666,7 @@ cargo test --locked -p foreman --test service_install -- --nocapture
 scripts/stage.sh setup
 ```
 
-依序做：裝執行檔、建帶記號的資料檔（`foreman stage init`）、發步驟表（改版工作用 repo 這一版；改程式用 `701b71c` 那一版，之後發 repo 的新版才會是真的第 2 版）、複製練習 repo 並 `project set playground`、`claude-check`、`service install --name stage-foreman`。最後一行應該是 `測試環境裝好了：http://127.0.0.1:7345/，commit …`。任一步失敗就停在那一步、結束碼不是 0；測試環境資料夾裡已經有資料檔時不裝，印 `測試環境已經裝過`。
+依序做：裝執行檔、建帶記號的資料檔（`foreman stage init`）、發步驟表（改版工作用 repo 這一版；改程式用 `701b71c` 那一版，之後發 repo 的新版才會是真的第 2 版）、複製練習 repo 並 `project set playground`、`claude-check`、`service install --name stage-foreman`。最後一行應該是 `測試環境裝好了：http://127.0.0.1:7345/，commit …`。任一步失敗就停在那一步、結束碼不是 0，最後一行寫怎麼從頭重來（拿掉 `stage-foreman` 服務、刪掉測試環境資料夾再重跑）；測試環境資料夾裡已經有資料檔時不裝，印 `測試環境已經裝過`。
 
 **換版**：工作樹乾淨時跑，把這個 commit 裝進測試環境：
 
@@ -1674,7 +1674,7 @@ scripts/stage.sh setup
 scripts/stage.sh deploy
 ```
 
-依序做：裝執行檔、整份換掉測試環境的 `tables/`（用這個 commit 的）、`selfcheck` 測試環境的資料檔、重起 `stage-foreman`、等這次啟動印出 `巡查開始` 再過 3 秒還活著、沒有 `對不上收掉`。最後一行應該是 `測試環境換成 <commit>。…`。deploy 不自動發布步驟表：要讓新工作用這一版的步驟表，另外下
+資料檔不帶測試環境記號（`FOREMAN_STAGE_HOME` 指錯）就不裝。依序做：先拿掉「裝上去的是哪個 commit」那筆紀錄（成功才寫回，中途失敗不會替舊 commit 記過關）、裝執行檔、整份換掉測試環境的 `tables/`（用這個 commit 的）、`selfcheck` 測試環境的資料檔、重起 `stage-foreman`、等這次啟動印出 `巡查開始` 再過 3 秒還活著、沒有 `對不上收掉`。最後一行應該是 `測試環境換成 <commit>。…`。deploy 不自動發布步驟表：要讓新工作用這一版的步驟表，另外下
 
 ```
 ~/.local/share/foreman-stage/bin/foreman table publish tables/code-change.toml --why "測試環境換新版步驟表" --db ~/.local/share/foreman-stage/foreman.db
@@ -1695,7 +1695,7 @@ node scripts/stage-walk.mjs
 3. 停在合併時接回寫程式那段對話交代一句「等一下被退回重改時再做」：當下 README 沒改；按〔退回去修〕重做後，PR 的改動裡才有那句。接回對話用 `claude --resume <對話編號>`：VSCode 的 Claude 外掛（2.1.353）不列也打不開程式開的對話。
 4. 寫程式那格一開始跑就在〔對話〕送一句：第一次停在合併時 PR 的改動裡已經照做，而且是寫程式那格讀到的。
 
-最後一行像 `第 3 輪（commit 1a2b3c4，花 47 分鐘）：配對 過｜…→ 全部過，記下這個 commit 在測試環境過了`，結束碼 0；截圖、PR 的改動、`驗收結果.md` 在 `~/.local/share/foreman-stage/walks/round-<輪次>/`（`--out <資料夾>` 換）。四項全過才寫 `~/.local/share/foreman-stage/passed/<commit>`，promote 認這個檔。
+最後一行像 `第 3 輪（commit 1a2b3c4，花 47 分鐘）：配對 過｜…→ 全部過，記下這個 commit 在測試環境過了`，結束碼 0；截圖、PR 的改動、`驗收結果.md` 在 `~/.local/share/foreman-stage/walks/round-<輪次>/`（`--out <資料夾>` 換）。四項全過、而且走的期間測試環境沒有換過 commit，才寫 `~/.local/share/foreman-stage/passed/<commit>`，promote 認這個檔、換之前把它的內容印出來（測試環境用的步驟表不是這個 commit 的，也寫在裡面）。
 
 - 開始前 `scripts/stage.sh status` 除了「全部過」那項以外有沒過的、或測試環境還有沒結束的工作（上一輪沒過留下的），印 `停下：` 加原因就結束；先看那件為什麼沒過，再 `~/.local/share/foreman-stage/bin/foreman job drop <編號> --seen <版本號> --reason <原因> --db ~/.local/share/foreman-stage/foreman.db`。
 - 沒過不重試、那件工作留著不放棄，`驗收結果.md` 寫它的編號與 PR；下一輪換新題目，不受它影響。
@@ -1710,7 +1710,7 @@ scripts/stage.sh status
 
 逐項印 `過` 或 `沒過`：服務在跑、網頁打得開、資料檔帶記號、裝上去的是現在這個 commit、這個 commit 在測試環境全部過。全部過結束碼 0，有一項沒過結束碼 1。審查後又改了程式就要重新 deploy、重走一輪。
 
-**setup 與 deploy 不碰正式那套**：開始與結束各算一次正式服務檔與它那支執行檔的指紋，不同就印 `正式那套在這次操作中被改了：` 加哪個檔、結束碼 1。先看是不是有人剛換正式版（`journalctl --user -u foreman` 有沒有這段時間的重起），是就重跑一次；不是就先拿掉測試服務 `~/.local/share/foreman-stage/bin/foreman service remove --name stage-foreman`，再查是哪一步動到的。
+**setup 與 deploy 不碰正式那套**：開始與離開時（成功或失敗都算）各算一次正式服務檔與它那支執行檔的指紋，不同就印 `正式那套在這次操作中被改了：` 加哪個檔、結束碼 1。先看是不是有人剛換正式版（`journalctl --user -u foreman` 有沒有這段時間的重起），是就重跑一次；不是就先拿掉測試服務 `~/.local/share/foreman-stage/bin/foreman service remove --name stage-foreman`，再查是哪一步動到的。
 
 ### 開子工作
 
@@ -1781,7 +1781,7 @@ foreman web off
 
 - 出現 `網頁開不了：綁不上 127.0.0.1:7341`：那個埠被別的程式佔了。巡查照跑；換一個埠重起：`run` 或 `service install` 加 `--web-port <埠>`。
 - 擋得住不小心，擋不住故意：AI 用的是你的帳號，硬要繞（直接連指令通道、改資料檔）擋不掉，之後「退不回的動作要你點頭」那一關處理。
-- 例外只有測試環境的資料檔（見下面「測試環境」）：AI 在那裡下 `foreman web pair --db <測試環境資料檔>` 會先印 `這是測試環境的資料檔：在 Claude 裡也給碼。` 再給碼，讓 AI 自己在瀏覽器驗收新版。那份資料檔只放 AI 開的練習工作，碼只對它旁邊那支控制程式的網頁有效，開不了你的 7341。哪份算測試環境由資料檔本身決定：只有 `foreman stage init --db <新檔>` 建的檔帶記號；已經存在的檔加不上，沒給 `--db` 時用的那個位置（你那份）建不了，就算那裡放了一份帶記號的檔也照擋。看一份資料檔是不是：`foreman stage check --db <資料檔>`，是印 `是測試環境的資料檔`、結束碼 0，不是結束碼 1。
+- 例外只有測試環境的資料檔（見下面「測試環境」）：AI 在那裡下 `foreman web pair --db <測試環境資料檔>` 會先印 `這是測試環境的資料檔：在 Claude 裡也給碼。` 再給碼，讓 AI 自己在瀏覽器驗收新版。那份資料檔只放 AI 開的練習工作。這時送給控制程式的是「測試環境取碼」，收到的控制程式自己的資料檔也帶記號才給碼，所以就算把通道接到你那支控制程式，也拿不到你 7341 的碼（回 `這支控制程式的資料檔不是測試環境的，不給測試環境的配對碼`）。哪份算測試環境由資料檔本身決定：只有 `foreman stage init --db <新檔>` 建的檔帶記號；已經存在的檔加不上，沒給 `--db` 時用的那個位置（你那份）建不了，就算那裡放了一份帶記號的檔、用捷徑或硬連結指過去也照擋；那個位置用 `XDG_DATA_HOME`、`HOME` 與系統帳號資料裡的家目錄各算一次，換掉環境變數也認得出。看一份資料檔是不是：`foreman stage check --db <資料檔>`，是印 `是測試環境的資料檔`、結束碼 0，不是結束碼 1。
 
 ### 用假資料看畫面
 
