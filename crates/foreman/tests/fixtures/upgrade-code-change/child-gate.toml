@@ -1,0 +1,9 @@
+# tests/upgrade_code_change_real.rs 用：umbrella 開出的子工作只有一格關卡，測試等大工作換到第 2 版之後才核准它。
+format = 1
+name = "child-gate"
+title = "子工作：等你看一下"
+
+[[step]]
+id = "look"
+kind = "gate"
+title = "看一下"

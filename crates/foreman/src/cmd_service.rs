@@ -693,6 +693,8 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                 claude_every: crate::claude_keeper::EVERY_MS,
                 web_port,
                 outputs,
+                // 服務一律用正式的查詢間隔：這個只給測試。
+                github_poll_ms: None,
             };
             install(&opts, &name, runtime, &Places::process(), &sys)
         }

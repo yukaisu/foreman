@@ -64,6 +64,7 @@ pub const USAGE: &str = "用法：
                                       工人起的 AI 下這個指令不收
   foreman run --tables <步驟表資料夾> [--ledger <流水帳>] [--db <資料檔>] [--every <毫秒>] [--ai fake|claude]
               [--github fake|gh] [--ai-path-prepend <資料夾>] [--claude-every <毫秒>] [--web-port <埠>] [--outputs <資料夾>]
+              [--github-poll-ms <毫秒>]
                                       在前景每秒巡一輪，有做事才印一行；Ctrl-C 做完這一輪就停
                                       --ai claude：AI 格子叫真的 Claude Code（要先登入；預設 fake 是測試用的假 AI），
                                       只用在這台機器驗過的版本，一個都沒有時先驗（約 3 分鐘）；驗不過結束碼 78。
@@ -74,6 +75,7 @@ pub const USAGE: &str = "用法：
                                       --outputs：每件工作給你看的產出（截圖、報告、示意圖）放在這個資料夾底下，
                                       沒給放資料檔旁邊的 <資料檔名>-outputs/；起來時寫不進去就不啟動
                                       --github gh：推分支、開 PR、合併叫這台的 gh；預設 fake 是假 GitHub（遠端要是本機資料夾）
+                                      --github-poll-ms：假 GitHub 每幾毫秒查一次（測試用，正式 15 秒；不能跟 --github gh 一起給）
                                       --ledger：假的對外動作（fake-external）記在哪；沒給時走到那一格停下說要給
   foreman service install --tables <步驟表資料夾> [--db <資料檔>] [--name <名字>] [--runtime]
                           [--web-port <埠>] [--outputs <資料夾>] [--github fake|gh] [--ledger <流水帳>]

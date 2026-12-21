@@ -1,5 +1,5 @@
 //! 守 `scripts/control-lines.sh`：只數各 crate `src/` 底下的 .rs，數不到就失敗、不印假的數字；
-//! 網頁後端的兩個位置另外數、不算進控制程式；`--detail` 各塊加起來等於控制程式的總數。
+//! 網頁後端的兩個位置另外數、不算進控制程式；網頁後端超過上限結束碼 1；`--detail` 各塊加起來等於控制程式的總數。
 //!
 //! 邊界：真的跑 repo 裡那支腳本，但放在這支測試自己建的暫存 git repo 裡跑，裡面的 .rs 是假檔。
 //! 需要機器上有 bash 與 git（CI 的執行機與開發機都有）。
@@ -84,7 +84,7 @@ fn web_backend_is_counted_apart_in_both_places() {
     let (code, out) = run_in_scratch_repo("lines-web", &files, &[]);
     assert_eq!(
         (code, out.trim()),
-        (Some(0), "控制程式行數：4\n網頁後端行數：5")
+        (Some(0), "控制程式行數：4\n網頁後端行數：5（上限 6000）")
     );
 }
 
@@ -141,5 +141,39 @@ fn unknown_argument_is_refused() {
         (code, out.as_str()),
         (Some(2), ""),
         "多出來的參數不能被靜默忽略"
+    );
+}
+
+/// 網頁後端超過腳本裡的上限：照樣印數字，錯誤輸出寫要做什麼，結束碼 1（CI 那步紅）。剛好等於上限不算超過。
+#[test]
+fn web_backend_over_the_limit_exits_1() {
+    let script = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/control-lines.sh"),
+    )
+    .unwrap();
+    let limit: usize = script
+        .lines()
+        .find_map(|l| l.strip_prefix("WEB_LIMIT="))
+        .expect("腳本裡要有 WEB_LIMIT=")
+        .parse()
+        .unwrap();
+    let at = "x\n".repeat(limit);
+    let over = "x\n".repeat(limit + 1);
+    let control = ("crates/a/src/lib.rs", "1\n");
+    let (code, out) = run_in_scratch_repo(
+        "lines-web-at",
+        &[control, ("crates/foreman/src/web.rs", &at)],
+        &[],
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let (code, out) = run_in_scratch_repo(
+        "lines-web-over",
+        &[control, ("crates/foreman/src/web.rs", &over)],
+        &[],
+    );
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains(&format!("網頁後端行數：{}（上限 {limit}）", limit + 1)),
+        "{out}"
     );
 }

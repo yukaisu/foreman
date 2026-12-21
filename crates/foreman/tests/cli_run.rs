@@ -329,6 +329,8 @@ fn argument_errors_are_printed_together_and_exit_2() {
             "abc",
             "--github",
             "real",
+            "--github-poll-ms",
+            "50",
         ],
     );
     assert_eq!(code, bad_input(), "{err}");
@@ -336,6 +338,8 @@ fn argument_errors_are_printed_together_and_exit_2() {
         err.contains("--github 只收 fake 或 gh，給的是 real"),
         "{err}"
     );
+    // --github 打錯已經報過，沒給 gh 就不再多報一行查詢間隔只准跟 fake。
+    assert!(!err.contains("--github-poll-ms 只准跟"), "{err}");
     assert!(err.contains("--every 要是 1～10000 的整數"), "{err}");
     assert!(!err.contains("要給 --ledger"), "{err}");
     assert!(err.contains("用法："), "{err}");
@@ -361,6 +365,15 @@ fn argument_errors_are_printed_together_and_exit_2() {
         (
             vec!["--github", "gh", "--github", "fake"],
             "--github 給了兩次",
+        ),
+        // 查詢間隔只給測試縮短假 GitHub：跟真的一起給會把 GitHub 每小時的上限打爆，算打錯。
+        (
+            vec!["--github", "gh", "--github-poll-ms", "50"],
+            "--github-poll-ms 只准跟 --github fake 一起給",
+        ),
+        (
+            vec!["--github-poll-ms", "0"],
+            "--github-poll-ms 要是 1 以上的整數（毫秒），給的是 0",
         ),
         (
             vec!["--ai-path-prepend"],

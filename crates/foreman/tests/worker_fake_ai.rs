@@ -2,7 +2,7 @@
 //! `ignore-term` 收到 SIGTERM 不死、強制砍才死；`background` 開的背景程式不會拖住讀它輸出的一方；
 //! 紀錄檔位置寫在題目裡（`fake: record <檔>`）也記得到，寫錯（相對路徑、兩次、跟 `--record` 一起給）結束碼 2。
 //! `--session-id`、`--resume` 讀完題目後先印「對話開了」；`fake: sh` 在目前資料夾跑完才交結果；`fake: result asking`
-//! 交題目，題目帶回答案那段時改交過。
+//! 交題目，題目帶回答案那段時改交過。`fake: turns` 每起一次拿下一段、用完停在最後一段、同時起的不拿到同一段。
 //!
 //! 邊界：直接起 `foreman fake-ai`（不經工人），自己設 `FOREMAN_JOB`、`FOREMAN_RUN`、送題目行；
 //! 程序、檔、鎖、訊號、時間都是真的。
@@ -635,4 +635,74 @@ fn hear_with_ignore_term_is_refused() {
     let (code, err) = run_once(&[], &[], "fake: hear\nfake: ignore-term");
     assert_eq!(code, Some(2), "{err}");
     assert!(err.contains("ignore-term"), "{err}");
+}
+
+/// `fake: turns`：每起一次拿下一段，段裡的蓋過外面同名的、外面其他照演；用完一直演最後一段；
+/// 同時起的幾個拿到的段各不相同（計數鎖住再加一）。相對路徑、段裡又寫 turns 是結束碼 2。
+#[test]
+fn turns_take_the_next_part_each_time_and_stay_on_the_last() {
+    let cwd = temp_dir("fake-ai-turns");
+    let turns = cwd.join("plan.turns");
+    std::fs::write(
+        &turns,
+        "fake: result failed 第一段\n---\nfake: say 第二段\n---\nfake: say 第三段\n",
+    )
+    .unwrap();
+    let prompt = format!("寫計畫。\nfake: say 外面\nfake: turns {}", turns.display());
+    let said = |lines: &[String]| -> Vec<String> {
+        lines
+            .iter()
+            .filter_map(|l| match classify(l) {
+                Line::Said { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    };
+    let (code, lines, err) = play(&cwd, &[], &prompt);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(
+        said(&lines),
+        vec!["外面".to_string()],
+        "第一段沒寫 say，外面那句照說"
+    );
+    assert!(lines.iter().any(|l| l.contains("第一段")), "{lines:?}");
+    for want in ["第二段", "第三段", "第三段"] {
+        let (code, lines, err) = play(&cwd, &[], &prompt);
+        assert_eq!(code, Some(0), "{err}");
+        assert_eq!(
+            said(&lines),
+            vec![want.to_string()],
+            "段裡的 say 蓋過外面的"
+        );
+    }
+    // 同時起八個：拿到的段號各不相同（計數從 4 走到 12）。
+    std::fs::write(
+        cwd.join("many.turns"),
+        (0..12)
+            .map(|i| format!("fake: say {i}"))
+            .collect::<Vec<_>>()
+            .join("\n---\n"),
+    )
+    .unwrap();
+    let many = format!("fake: turns {}", cwd.join("many.turns").display());
+    std::fs::write(cwd.join("many.turns.n"), "4\n").unwrap();
+    let got: Vec<String> = std::thread::scope(|s| {
+        let hands: Vec<_> = (0..8)
+            .map(|_| s.spawn(|| said(&play(&cwd, &[], &many).1)))
+            .collect();
+        hands.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    });
+    let mut sorted = got.clone();
+    sorted.sort_by_key(|t| t.parse::<u32>().unwrap());
+    assert_eq!(
+        sorted,
+        (4..12).map(|i| i.to_string()).collect::<Vec<_>>(),
+        "{got:?}"
+    );
+    let (code, _, err) = play(&cwd, &[], "fake: turns plan.turns");
+    assert_eq!(code, Some(2), "相對路徑：{err}");
+    std::fs::write(cwd.join("nested.turns"), "fake: turns /x\n").unwrap();
+    let nested = format!("fake: turns {}", cwd.join("nested.turns").display());
+    let (code, _, err) = play(&cwd, &[], &nested);
+    assert_eq!(code, Some(2), "段裡又寫 turns：{err}");
 }

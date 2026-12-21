@@ -49,7 +49,7 @@ jobs=4
 # 最慢的幾個先起，整套比較快結束；跟 target 名完全相等才算。只影響快慢。
 # stuck_hundred 單獨跑只要 16 秒，但吃 CPU，在 GitHub 上跟別人一起跑要 30～75 秒；太晚起的話最後只剩它在跑。
 # claude_check 真的等滿一次 60 秒，是單一個最久的，所以也排前面。
-first=(stuck_hundred claude_check run_and_worker_kill swap_kill cli_run_claude check_alongside run_kill service_install claude_versions worker_kill worker_systemd)
+first=(stuck_hundred claude_check stage_four_walk run_and_worker_kill swap_kill cli_run_claude check_alongside run_kill service_install claude_versions worker_kill worker_systemd)
 # 等其他都跑完才一個一個單獨跑；名字也在 first 裡時以這裡為準。單獨跑還是紅，是它本身的問題，另外查，不要調這支腳本。
 # 現在沒有：放過 run_restart（鎖被剛起的子程式短暫帶走）與 worker_systemd（問系統時偶爾回連不上），測試都改好了（#115），
 # 單獨放最後在 GitHub 上多花約 16 秒，所以拿掉。哪個檔同時跑才會紅、又一時修不好，再放進來。

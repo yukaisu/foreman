@@ -41,6 +41,10 @@ pub struct Stage {
     pub bin: PathBuf,
     /// 起 `foreman run` 時多帶的環境變數（swap_kill 模擬磁碟慢時用）；預設沒有。工人經系統服務起，不帶。
     pub run_env: Vec<(String, std::ffi::OsString)>,
+    /// 起 `foreman run` 時多帶的參數（stage_four_walk 帶 `--github fake --github-poll-ms`）；預設沒有。
+    pub extra_args: Vec<std::ffi::OsString>,
+    /// 網頁的埠：第一支給 0 隨便挑，`web()` 讀到之後記下，之後重起的每一支都用同一個（網頁接得回來、不用重新配對）。
+    pub web_port: Option<u16>,
     /// 現在在跑的那一支；`None` 是被砍了、還沒到重起時間。
     pub current: Option<Running>,
     /// 起過幾支（第 n 支的輸出寫 `run-<n>.out`）。
@@ -83,6 +87,8 @@ impl Stage {
             reader,
             bin: PathBuf::from(env!("CARGO_BIN_EXE_foreman")),
             run_env: Vec::new(),
+            extra_args: Vec::new(),
+            web_port: None,
             current: None,
             started: 0,
             restart_at: None,
@@ -104,9 +110,11 @@ impl Stage {
         }
         let out = std::fs::File::create(self.out_path(n)).unwrap();
         let err = std::fs::File::create(self.err_path(n)).unwrap();
+        let port = self.web_port.map_or("0".to_string(), |p| p.to_string()); // 第一次 0，之後沿用
         let child = Command::new(&self.bin)
-            .args(["run", "--web-port", "0", "--every", "100", "--ledger"])
+            .args(["run", "--web-port", &port, "--every", "100", "--ledger"])
             .arg(self.ledger())
+            .args(&self.extra_args)
             .arg("--tables")
             .arg(self.dir.join("tables"))
             .arg("--db")
@@ -124,6 +132,30 @@ impl Stage {
             "foreman run 印出開場兩行",
             || self.output(n).contains("AI 格子交給工人做"),
         );
+    }
+
+    /// 等在跑的那一支印出網頁網址，回網址並記下埠（之後重起沿用）。極少數會撞到別支測試剛拿走這個埠：
+    /// 綁不上時這支整支紅、寫「埠被占」，單獨重跑。
+    pub fn web(&mut self) -> std::net::SocketAddr {
+        let n = self.started;
+        let began = Instant::now();
+        loop {
+            let out = self.output(n);
+            let url = out.lines().find_map(|l| {
+                l.strip_prefix("網頁：http://")
+                    .and_then(|l| l.strip_suffix('/'))
+            });
+            if let Some(at) = url.and_then(|u| u.parse::<std::net::SocketAddr>().ok()) {
+                self.web_port = Some(at.port());
+                return at;
+            }
+            assert!(
+                began.elapsed() < Duration::from_secs(20),
+                "第 {n} 支 foreman run 沒印出網頁網址（埠被占？上一支用的是 {:?}，單獨重跑）：\n{out}",
+                self.web_port
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// 假的對外動作記在哪（流水帳）。

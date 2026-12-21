@@ -88,6 +88,8 @@ pub struct Opts {
     pub web_port: Option<u16>,
     /// 放產出資料夾的上層（`--outputs`）；沒給放資料檔旁邊（`outputs_dir`）。
     pub outputs: Option<PathBuf>,
+    /// 假 GitHub 時每幾毫秒查一次（`--github-poll-ms`，只給測試把正式的 15 秒縮短；只准跟 `--github fake` 一起給）。
+    pub github_poll_ms: Option<u64>,
 }
 
 /// GitHub 那四格叫誰。預設是假的：遠端要是本機資料夾，PR 記在資料檔旁邊的 `<資料檔>-github.json`（`github_state`）。
@@ -140,7 +142,7 @@ enum Launch {
 pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
     let (mut ledger, mut tables, mut db, mut every, mut ai, mut prepend, mut claude_every) =
         (None, None, None, None, None, None, None);
-    let (mut web_port, mut outputs, mut github) = (None, None, None);
+    let (mut web_port, mut outputs, mut github, mut github_poll) = (None, None, None, None);
     let mut errors = Vec::new();
     let mut it = args.iter().peekable();
     while let Some(flag) = it.next() {
@@ -156,6 +158,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
             "--web-port" => &mut web_port,
             "--outputs" => &mut outputs,
             "--github" => &mut github,
+            "--github-poll-ms" => &mut github_poll,
             other => {
                 errors.push(format!("不認得的參數：{other}"));
                 continue;
@@ -183,6 +186,28 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
             errors.push(format!("--github 只收 fake 或 gh，給的是 {v}"));
             None
         }
+    };
+    // 只給測試用：真的 GitHub 查太密會撞每小時的上限，所以只准跟假的一起給（tests/cli_run.rs 守）。
+    let github_poll_ms = match github_poll {
+        None => None,
+        // --github 打錯時上面已經報過，這裡只在真的給了 gh 時報（沒給 --github 就是假的）。
+        Some(_) if github == Some(Github::Gh) => {
+            errors.push(
+                "--github-poll-ms 只准跟 --github fake 一起給（真的 GitHub 查太密會撞上限）"
+                    .to_string(),
+            );
+            None
+        }
+        Some(v) => match v.to_string_lossy().parse::<u64>() {
+            Ok(n) if n >= 1 => Some(n),
+            _ => {
+                errors.push(format!(
+                    "--github-poll-ms 要是 1 以上的整數（毫秒），給的是 {}",
+                    v.to_string_lossy()
+                ));
+                None
+            }
+        },
     };
     let every = match every {
         None => Some(DEFAULT_EVERY),
@@ -246,6 +271,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
                 claude_every,
                 web_port,
                 outputs: outputs.map(PathBuf::from),
+                github_poll_ms,
             })
         }
         _ => Err(errors),
@@ -371,6 +397,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             },
             Github::Gh => GithubMode::Gh,
         },
+        github_poll_ms: opts.github_poll_ms,
     };
     let watcher = match watcher(&db, &dirs, &writer, &launch, slot.as_ref(), &gate) {
         Ok(w) => w,
@@ -853,6 +880,7 @@ struct Dirs<'a> {
     work: &'a Path,
     outputs: &'a Path,
     github: GithubMode,
+    github_poll_ms: Option<u64>,
 }
 
 /// 看著工人的那一塊：工人與假 AI 都是這支程式自己（給絕對路徑，系統起的工人拿不到呼叫者的 PATH）。
@@ -870,6 +898,7 @@ fn watcher(
         work,
         outputs,
         ref github,
+        github_poll_ms,
     } = *dirs;
     // 先驗再建：驗不過時不留下建了一半的資料夾。拿掉這個檢查 tests/cli_run.rs 非 UTF-8 那列會紅。
     if work.to_str().is_none() {
@@ -901,6 +930,7 @@ fn watcher(
     );
     config.outputs_root = Some(outputs.to_path_buf());
     config.github = github.clone();
+    config.github_poll_ms = github_poll_ms; // 只有 --github fake 時可能有值，檢查在讀參數那段
     if let Launch::Claude { pinned, setup, .. } = ai {
         let path = &pinned.using.path;
         let program = path.to_str().ok_or_else(|| {

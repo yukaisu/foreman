@@ -1462,6 +1462,7 @@ cargo run -q --locked -p foreman -- run --ledger "$LEDGER" --tables examples/tab
 - `--ledger`：假的對外動作（`fake-external`）寫在哪個檔，就是上面說的流水帳。選填：只有步驟表用到 `fake-external` 才要給；沒給時走到那一格停下，原因寫 `沒給 --ledger：…用 --ledger <檔> 重開控制程式再按重試`，其他格照走。檔第一次記才建，放它的資料夾要先在。最後一行寫到一半（被砍、斷電）算那次沒寫，下次寫之前切掉；指到的檔最後一行看不出是流水帳寫的（例如打錯指到別的檔），每輪報錯、不動那個檔。
 - `--tables`：開子工作時去哪個資料夾找表。
 - `--github fake|gh`：推分支、開 PR、等 CI、合併那四格叫誰，預設 `fake`。`fake` 是假 GitHub：PR 記在資料檔旁邊的 `<資料檔名>-github.json`，推送推到專案登記的遠端，所以遠端要是本機資料夾（例如 `git init --bare` 開的一份）；遠端是網路上的網址時那四格停下，原因寫 `用的是假 GitHub，專案 x 的遠端卻在網路上（<網址>）：要真的推請用 --github gh 重開控制程式`，不會一半真推、一半假開 PR。`gh` 叫這台機器的 `gh`（要先 `gh auth login`），repo 從專案登記的遠端網址解出來（`https://github.com/<帳號>/<repo>` 或 `git@github.com:<帳號>/<repo>.git`）。四格怎麼做見〈巡查〉的動作表。
+- `--github-poll-ms <毫秒>`：只給測試用，只准跟 `--github fake` 一起給（跟 `gh` 一起給是結束碼 2：真的 GitHub 查太密會撞每小時的上限）。假 GitHub 每幾毫秒查一次，正式是 15 秒；回錯後隔 1、2、4 倍再試，時限前 1 分鐘停下的規則不變。
 - `--db`：不給用跟 `job` 指令一樣的預設位置。資料檔還不在就不跑（先用 `job new` 開一件），免得打錯路徑時悄悄開一個空的。
 - `--every <毫秒>`：每幾毫秒巡一輪，預設 1000，最多 10000（兩輪隔超過 30 秒，巡查會當成自己停過、把做太久的計時歸零）。測試用它跑快一點。
 - `--ai fake|claude`：AI 格子交給誰做，預設 `fake`（假 AI）；`claude` 叫真的 Claude Code，見〈工人〉的「叫真的 Claude Code」。
@@ -1658,13 +1659,25 @@ cargo test --locked -p foreman --test engine_children -- --nocapture
 bash scripts/control-lines.sh
 ```
 
-印出兩行：`控制程式行數：` 加數字（各 crate 的 `src/`，不含測試、不含網頁後端）與 `網頁後端行數：` 加數字（哪幾個位置算網頁後端見腳本開頭的註解，還沒有時是 `0（還沒有網頁後端）`）。加 `--detail` 再列控制程式每一塊各幾行：
+印出兩行：`控制程式行數：` 加數字（各 crate 的 `src/`，不含測試、不含網頁後端）與 `網頁後端行數：` 加數字與上限（像 `網頁後端行數：5000（上限 6000）`；哪幾個位置算網頁後端見腳本開頭的註解，還沒有時是 `0（還沒有網頁後端）`）。網頁後端超過上限時錯誤輸出寫要做什麼、結束碼 1，GitHub 自動檢查的「控制程式行數」那步紅；上限的數字只寫在腳本開頭的 `WEB_LIMIT`，要調高先在 PR 寫多出的在哪一塊、有沒有重寫現成套件的功能。加 `--detail` 再列控制程式每一塊各幾行：
 
 ```
 bash scripts/control-lines.sh --detail
 ```
 
 應該看到上面兩行，接著每一塊一行（像 `  crates/foreman/src/worker/：4062`，由大到小），最後一行 `各塊合計：` 加的數字跟第一行一樣。
+
+## 整關驗收（第 4 關）
+
+第 4 關（一件工作從開單走到合併）做完時，把各條串起來、一邊走一邊搗亂驗一遍。分三支，各在不同時候跑：
+
+| 哪一支 | 驗什麼 | 誰在什麼時候跑 |
+|---|---|---|
+| `cargo test --locked -p foreman --test stage_four_walk` | 正式步驟表 `tables/code-change.toml` 用假 AI、假 GitHub 走到合併：黑話計畫自動退回、你退回重寫、插一句、砍工人、砍控制程式、殘留鎖檔、GitHub 回錯、主分支往前走；另一件合併一直回錯到時限、按〔再試〕。每顆按鈕都經網頁後端按 | GitHub 自動檢查每次跑（約 65 秒，排在 `test-parallel.sh` 最先起的那批） |
+| `node scripts/web-check.mjs --foreman target/debug/foreman` | 同一份劇本在真的瀏覽器裡按 | 改到網頁或這條流程的人在本機跑（GitHub 那台沒有瀏覽器） |
+| `cargo test --locked -p foreman --test upgrade_code_change_real` | 真的 `code-change` 與帶子工作的 `umbrella` 改版時，停在三種位置的舊工作推得到位；加 `-- --ignored` 再叫真的 Claude Code 判怎麼接著走 | 不帶 `--ignored` 的每次跑；帶的改到兩張表或改版題目的人在本機跑，跑法見檔頭 |
+
+兩支假 AI 的都讀同一份劇本 `crates/foreman/tests/fixtures/stage-four/`：每個 AI 格子一個檔（檔名＝格子名），接在正式表那格的提示詞後面。正式表多一格或少一格 AI，`stage_four_walk` 會紅，提醒劇本跟著改。每種搗亂守哪段程式、拿掉會紅的是哪個斷言，寫在 `stage_four_walk.rs` 檔頭那張表。
 
 ## 新首頁
 

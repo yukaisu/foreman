@@ -706,6 +706,7 @@ impl Scratch {
             claude_every: foreman::claude_keeper::EVERY_MS,
             web_port: None,
             outputs: None,
+            github_poll_ms: None,
         };
         Scratch { dir, places, opts }
     }

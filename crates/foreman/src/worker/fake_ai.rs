@@ -25,6 +25,7 @@
 //! | `fake: hear` | 學 Claude Code 加 `--replay-user-messages`：讀到題目先印一行「讀到了」（帶題目那行的 uuid）；做事期間一直讀輸入，每讀到一行印一行「讀到了」（帶那行的 uuid）、把讀到的字接在結果的 `did` 後面；交出結果後照樣讀，讀到一行就印「讀到了」、再交一筆結果（`did` 帶那行的字），輸入被關才往下。有 `fake: record` 時讀到的每句另記一行 `heard` | 不讀 |
 //! | `fake: hear-after <毫秒>` | 同 `hear`，但做事期間不讀，交出結果過這麼久才讀（演「送進去了、還沒讀到就交了」） | 不讀 |
 //! | `fake: say <字>` | 開始做事時印一段 AI 說的話（`line::said_line`），可以寫好幾行、照順序 | 不說 |
+//! | `fake: turns <檔>` | 好幾段劇本輪流演（絕對路徑）：檔裡用單獨一行 `---` 分段，每起一次拿下一段，用完一直用最後一段；段裡是一般 `fake:` 行，蓋過外面同名的。拿到第幾段記在 `<檔>.n`（鎖 `<檔>.lock` 再加一，同時起的兩個不會拿到同一段）；被砍重派、補正那一輪也會多拿一段 | 不輪 |
 //!
 //! 參數 `account`：不讀輸入、不演，印環境變數 `FOREMAN_FAKE_ACCOUNT` 一行就結束（結束碼 0；沒設印空行，學「讀不到帳號」）。
 //! 有設 `FOREMAN_FAKE_ACCOUNT_LOG`（檔名）就在那個檔多加一行，測試拿來數讀了幾次。
@@ -59,6 +60,7 @@ use super::message::{CriteriaSaid, FilesSaid, Outcome, SaidCheck};
 use super::run::now_ms;
 use crate::store::{JobId, Millis};
 use foreman_core::decide::ChildSpec;
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{BufRead, Write};
@@ -95,6 +97,8 @@ struct Script {
     hear: Option<Option<Duration>>,
     /// `fake: say` 的字，照順序。
     said: Vec<String>,
+    /// `fake: turns <檔>`：好幾段劇本輪流演，這次拿到的那段蓋過外面的。
+    turns: Option<PathBuf>,
     /// `fake:` 開頭的原文行，換成「不理客氣結束」的那一份時從參數傳過去。
     lines: Vec<String>,
 }
@@ -383,6 +387,82 @@ fn finish(record: Option<&Record>, exit: u8) -> u8 {
 }
 
 fn parse_script(text: &str) -> Result<Script, String> {
+    let script = parse_lines(text)?;
+    let Some(turns) = &script.turns else {
+        return Ok(script);
+    };
+    let turn = take_turn(turns)?;
+    // 這一段有寫的指令蓋過外面同名的；`turns` 那行拿掉（換成不理客氣結束那一份時不會再拿一段）。
+    let word = |line: &str| {
+        let rest = line.trim().strip_prefix("fake:").unwrap_or("").trim();
+        rest.split_once(' ').map_or(rest, |(w, _)| w).to_string()
+    };
+    let words: BTreeSet<String> = turn
+        .lines()
+        .filter(|l| l.trim().starts_with("fake:"))
+        .map(word)
+        .collect();
+    if words.contains("turns") {
+        return Err(format!("{} 的段裡又寫了 fake: turns", turns.display()));
+    }
+    let mut merged: Vec<&str> = text
+        .lines()
+        .filter(|l| l.trim().starts_with("fake:"))
+        .filter(|l| {
+            let w = word(l);
+            w != "turns" && !words.contains(&w)
+        })
+        .collect();
+    merged.extend(turn.lines().filter(|l| l.trim().starts_with("fake:")));
+    // 題目其他字（答案那段）照樣要看得到：接在後面，不是 `fake:` 行不會被當成指令。
+    let rest: Vec<&str> = text
+        .lines()
+        .filter(|l| !l.trim().starts_with("fake:"))
+        .collect();
+    parse_lines(&format!("{}\n{}", merged.join("\n"), rest.join("\n")))
+}
+
+/// 鎖住 `<檔>.lock`，讀 `<檔>.n`（沒有是 0）拿那一段、寫回加一。段用完了一直拿最後一段。
+fn take_turn(path: &Path) -> Result<String, String> {
+    if !path.is_absolute() {
+        return Err(format!("fake: turns {}：要寫絕對路徑", path.display()));
+    }
+    let side = |ext: &str| {
+        let mut p = path.as_os_str().to_owned();
+        p.push(ext);
+        PathBuf::from(p)
+    };
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(side(".lock"))
+        .map_err(|e| format!("開不了 {} 的鎖檔：{e}", path.display()))?;
+    lock.lock()
+        .map_err(|e| format!("鎖不了 {}：{e}", path.display()))?;
+    let text =
+        std::fs::read_to_string(path).map_err(|e| format!("讀不到 {}：{e}", path.display()))?;
+    let parts: Vec<String> = text
+        .split('\n')
+        .collect::<Vec<_>>()
+        .split(|l| l.trim() == "---")
+        .map(|lines| lines.join("\n"))
+        .collect();
+    let counter = side(".n");
+    let n: usize = match std::fs::read_to_string(&counter) {
+        Ok(t) => t
+            .trim()
+            .parse()
+            .map_err(|_| format!("{} 讀不懂：{t}", counter.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(e) => return Err(format!("讀不到 {}：{e}", counter.display())),
+    };
+    std::fs::write(&counter, format!("{}\n", n + 1))
+        .map_err(|e| format!("寫不進 {}：{e}", counter.display()))?;
+    Ok(parts[n.min(parts.len() - 1)].clone())
+}
+
+fn parse_lines(text: &str) -> Result<Script, String> {
     let mut script = Script {
         result: Some(Outcome::Passed { children: None }),
         ..Script::default()
@@ -443,6 +523,9 @@ fn parse_script(text: &str) -> Result<Script, String> {
             "hear" if arg.is_empty() => script.hear = Some(None),
             "hear-after" => script.hear = Some(Some(ms()?)),
             "say" if !arg.is_empty() => script.said.push(arg.to_string()),
+            "turns" if !arg.is_empty() && script.turns.is_none() => {
+                script.turns = Some(PathBuf::from(arg));
+            }
             _ => return Err(format!("不認得的指令：「{line}」")),
         }
     }
