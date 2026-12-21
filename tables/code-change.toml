@@ -170,7 +170,7 @@ id = "push"
 kind = "program"
 label = "推上去"
 action = "push-branch"
-on_fail = { back_to = "implement", max = 2 }   # 查到金鑰、家目錄路徑或 email：退回 AI 拿掉，第三次還有就停下等你
+on_fail = { back_to = "implement", max = 2 }   # 查到金鑰、家目錄路徑或 email：退回 AI 拿掉，第三次還有就停下等你。2 次：拿掉一行字 AI 一次就該做到，再錯多半是誤擋，早點交給你看；AI 常要第三次才改乾淨時再放寬
 progress = "review"
 
 [[step]]

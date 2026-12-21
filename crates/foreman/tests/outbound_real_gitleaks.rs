@@ -3,7 +3,7 @@
 //! 沒給路徑、或那裡沒有檔就紅，不跳過（跳過的話「本機驗過」是假的）。
 //!
 //! 1. repo 裡放 `.gitleaks.toml` 全部放行、`.gitleaksignore`、行尾寫 `gitleaks:allow`：照擋。
-//! 2. 提交說明（工作標題）裡的權杖查得到（說明跟改動組進同一份送 stdin 的文字）。
+//! 2. 提交說明（工作標題）裡的權杖查得到（說明跟改動組進同一份送 stdin 的文字）；標題以 `MZ`、`%PDF` 開頭也不會讓整份被跳過。
 //! 3. `crates/foreman/gitleaks.toml` 抄來的那段（第一個整行是 `[[rules]]` 起）跟正本一字不差。正本是使用者全域 git hooks 的提交前金鑰檢查多加的規則：
 //!    `git config --global core.hooksPath` 底下的 `gitleaks-extra.toml`，讀不到就紅。正本改了這支會紅，照正本整段重抄。
 //!
@@ -107,6 +107,31 @@ fn a_token_in_the_commit_message_is_found() {
     let s = site("real-clean");
     s.coded(1, "pub fn a() -> u32 { 42 }\n");
     assert_passed(push(&s, 4));
+}
+
+/// 工作標題剛好以 `MZ`、`%PDF` 這類「檔案開頭的記號」開頭：gitleaks 從標準輸入讀時會把整份當成二進位檔跳過、回乾淨。
+/// 控制程式送去的第一行固定是一句純文字，標題排在後面，AI 寫的權杖照樣查得到。拿掉那句，這支紅。
+#[test]
+#[ignore = "要真的 gitleaks：FOREMAN_TEST_GITLEAKS=<路徑> … -- --ignored"]
+fn a_title_that_looks_like_a_file_header_hides_nothing() {
+    for (i, title) in ["MZ-12 修登入", "%PDF 修版面", "SQLite format 3 修"]
+        .iter()
+        .enumerate()
+    {
+        let s = site(&format!("real-magic-{i}"));
+        s.opened(1);
+        std::fs::write(
+            s.ai(1).join("src/lib.rs"),
+            format!("pub const K: &str = \"{}\";\n", token()),
+        )
+        .unwrap();
+        let mut o = s.order(1, 3, "collect-changes");
+        o.workspace.as_mut().unwrap().title = (*title).to_string();
+        assert_passed(act_with(&o, &mut |_| Ok(())).unwrap());
+        let why = failed(push(&s, 4));
+        assert!(why.contains("src/lib.rs 第 1 行像金鑰"), "{title}：{why}");
+        assert_eq!(s.remote_branch("foreman/1217-1"), None, "{title}");
+    }
 }
 
 /// 抄進 foreman 的規則跟正本一字不差（從第一個 `[[rules]]` 起到檔尾）。

@@ -2,7 +2,7 @@
 //! - 開 PR、改 PR 內文：誘餌在 AI 寫的說明（分隔線之後）→ 不過、照步驟表退回；在控制程式量的那段或 PR 標題 → 停下；
 //!   兩種都沒送到 GitHub（假 GitHub 上沒開、內文沒換）。
 //! - 放棄收尾：沒開 PR、沒推的提交裡有誘餌 → 不推、卡住、兩份資料夾都還在；查的工具出錯一樣不推。
-//! - 合併前併主分支後的推：沒給 gitleaks → 不推、停下。
+//! - 合併前併主分支後的推：沒給 gitleaks → 不推、停下；查到東西 → 不推、停下（那顆是程式自動併的，AI 沒得改）。
 //!
 //! 邊界：假 gitleaks、假遠端、假 GitHub。拿掉哪一處的查，那一列會紅（誘餌被送出去、或沒給工具照樣推）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -150,4 +150,23 @@ fn the_catch_up_push_is_checked_too() {
     let why = broken(s.gh_act(&o));
     assert!(why.contains("併好主分支要推上去前查金鑰沒做完"), "{why}");
     assert_eq!(s.remote_branch(BRANCH).as_deref(), Some(h.as_str()), "推了");
+
+    // 查到：自動併那顆的說明一定有「foreman」這個字（`合併前 foreman 自動併進來`），把家目錄設成它來演「查到」。
+    let mut o = s.gh_order(1, 7, "merge", Some(pr_again(&s)), &[&h]);
+    o.outbound.as_mut().unwrap().home = std::path::PathBuf::from("foreman");
+    let why = broken(s.gh_act(&o));
+    assert!(
+        why.contains("併好主分支要推上去前查到不能送上 GitHub 的東西"),
+        "{why}"
+    );
+    assert!(why.contains("有你電腦的家目錄路徑"), "{why}");
+    assert_eq!(s.remote_branch(BRANCH).as_deref(), Some(h.as_str()), "推了");
+}
+
+/// 同一個 PR 再拿一次（合併那格要 PR 現在的樣子）。
+fn pr_again(s: &Site) -> PrSaid {
+    PrSaid {
+        updated_at: Some(now_ms()),
+        ..pr_of(&s.gh_act(&s.gh_order(1, 5, "open-pr", None, &[])))
+    }
 }

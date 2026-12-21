@@ -124,12 +124,17 @@ pub enum Verdict {
     },
 }
 
+/// 送去 gitleaks 的第一行（見 `check`）。
+const HEAD_LINE: &[u8] = b"foreman outbound scan\n";
+
 /// 查一串字（見檔頭）。`repo` 是專案登記的 repo（讀 email 用）。
 pub fn check(spec: &OutboundSpec, repo: &Path, pieces: &[Piece]) -> Verdict {
     if pieces.is_empty() {
         return Verdict::Clean;
     }
-    let mut text = Vec::new();
+    // 第一行固定放一句純文字：gitleaks 從標準輸入讀時看開頭幾個字判斷是不是二進位檔，第一行以 `MZ`、`%PDF` 這類開頭
+    // 就整份跳過、回乾淨（12-21 實測 8.30.1）；第一行是工作標題或提交說明，碰到這種標題整件工作都會查不到。
+    let mut text = HEAD_LINE.to_vec();
     for p in pieces {
         text.extend_from_slice(&p.text);
         text.push(b'\n');
@@ -140,11 +145,17 @@ pub fn check(spec: &OutboundSpec, repo: &Path, pieces: &[Piece]) -> Verdict {
             found.push(f);
         }
     };
-    match gitleaks::scan(spec, &text, pieces.len()) {
+    match gitleaks::scan(spec, &text, pieces.len() + 1) {
         Scan::Clean => {}
         Scan::Hits(hits) => {
             for (line, rule) in hits {
-                let p = &pieces[line - 1];
+                // 第 1 行是固定那句，第 2 行起才是 `pieces`。
+                let Some(p) = line.checked_sub(2).and_then(|i| pieces.get(i)) else {
+                    return Verdict::Error {
+                        why: format!("gitleaks 說固定開頭那行（第 {line} 行）像金鑰，對不回去"),
+                        timeout: false,
+                    };
+                };
                 add(Finding {
                     where_: p.where_.clone(),
                     kind: format!("像金鑰（{}）", gitleaks::say_rule(&rule)),

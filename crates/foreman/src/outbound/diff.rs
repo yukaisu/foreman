@@ -7,8 +7,13 @@
 //!   12-21 實測 git 2.43：解衝突那行、同一顆另加在檔尾的行、同一顆新加的檔都列成 `+`。
 //! - 屬性一律從空的樹讀（`--attr-source`）：AI 在 repo 裡放 `.gitattributes` 寫 `-diff`，不會把文字檔變成「二進位、不列內容」。
 //!   真的二進位檔（git 自己判的）只有「Binary files differ」，內容不查（README 擋不住那節）。
+//! - 檔名另跑一次同一種 diff 的 `--name-only -z`：二進位檔、空檔在 `-p` 的輸出裡沒有 `+++` 那行，檔名只能從這裡拿；
+//!   `-z` 不加引號，怪字元的檔名也原樣拿到。
+//! - 讀不懂一律回錯、不送（`parse`）：檔名解不開、區塊標頭的數字讀不懂、有新增行卻不知道是哪個檔。
+//!   以前讀不懂就當沒有：檔名同時有空白與引號的檔（git 在 `+++` 那行尾巴多補一個 tab），整個檔的內容都沒查到。
 
 use super::Piece;
+use crate::engine::program::github::have;
 use crate::workspace::git::Git;
 use crate::workspace::{lossy, parents};
 use std::path::Path;
@@ -20,7 +25,7 @@ const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 pub fn commits(control: &Path, tip: &str, not: &[String]) -> Result<Vec<String>, String> {
     let mut cmd = Git::local(control).args(["rev-list", tip, "--not"]);
     for n in not {
-        if exists(control, n)? {
+        if have(control, n)? {
             cmd = cmd.arg(n);
         }
     }
@@ -29,15 +34,6 @@ pub fn commits(control: &Path, tip: &str, not: &[String]) -> Result<Vec<String>,
         .map(str::to_string)
         .filter(|l| !l.is_empty())
         .collect())
-}
-
-fn exists(control: &Path, rev: &str) -> Result<bool, String> {
-    Ok(Git::local(control)
-        .args(["rev-parse", "-q", "--verify"])
-        .arg(format!("{rev}^{{commit}}"))
-        .output()?
-        .code
-        == 0)
 }
 
 /// 一顆提交要查的：說明（AI 改不了）、新增或改過的檔名與新增行（AI 改得掉）。
@@ -64,30 +60,17 @@ pub fn pieces_of(control: &Path, commit: &str) -> Result<Vec<Piece>, String> {
     }
     let ps = parents(control, commit)?;
     let attr = format!("--attr-source={EMPTY_TREE}");
-    let diff = if ps.len() >= 2 {
-        Git::local(control)
+    // 兩個上一個的：只看解衝突時寫的；一個上一個的：跟上一顆比。`-p` 拿內容、`--name-only -z` 拿檔名。
+    let diff = |format: &[&str]| -> Result<Vec<u8>, String> {
+        let mut cmd = Git::local(control).arg(attr.as_str());
+        cmd = if ps.len() >= 2 {
+            cmd.args(["show", "--remerge-diff", "--format="])
+        } else {
+            cmd.args(["diff-tree", "-r", "--root", "--no-commit-id"])
+        };
+        Ok(cmd
+            .args(format)
             .args([
-                attr.as_str(),
-                "show",
-                "--remerge-diff",
-                "-U0",
-                "--no-renames",
-                "--no-color",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--format=",
-                commit,
-            ])
-            .run()?
-    } else {
-        Git::local(control)
-            .args([
-                attr.as_str(),
-                "diff-tree",
-                "-p",
-                "-r",
-                "-U0",
-                "--root",
                 "--no-renames",
                 "--no-color",
                 "--no-ext-diff",
@@ -95,23 +78,40 @@ pub fn pieces_of(control: &Path, commit: &str) -> Result<Vec<Piece>, String> {
                 commit,
             ])
             .run()?
+            .stdout)
     };
-    parse(&diff.stdout, &mut out);
+    let names = diff(&["--name-only", "-z", "--diff-filter=d"])?;
+    for (i, name) in names
+        .split(|b| *b == 0)
+        .filter(|n| !n.is_empty())
+        .enumerate()
+    {
+        // 檔名本身可能就是那串值：原因不寫原文，寫第幾個（AI 照 `git show --name-only` 的順序數得到）。
+        out.push(Piece::new(
+            name,
+            format!("提交 {short} 新加或改過的第 {} 個檔的檔名", i + 1),
+            true,
+        ));
+    }
+    parse(&diff(&["-p", "-U0"])?, &mut out)
+        .map_err(|why| format!("讀不懂提交 {short} 的改動，不送：{why}"))?;
     Ok(out)
 }
 
 /// 讀 `-U0` 的 diff：`+++ b/<檔>` 記檔名，`@@ -a,b +c,d @@` 起算行號，區塊裡 `+` 開頭的是新增行。
 /// 區塊用行數數完才算結束，內容本身以 `+++` 開頭的行不會被當成標頭。
-pub fn parse(diff: &[u8], out: &mut Vec<Piece>) {
+/// 檔名解不開、區塊標頭讀不懂、有新增行卻沒有檔名：回錯（見檔頭，讀不懂就當沒有會漏查整個檔）。
+pub fn parse(diff: &[u8], out: &mut Vec<Piece>) -> Result<(), String> {
     let mut file: Option<String> = None;
     let (mut old_left, mut new_left, mut line_no) = (0u64, 0u64, 0u64);
     for line in diff.split(|b| *b == b'\n') {
         if old_left > 0 || new_left > 0 {
             match line.first() {
                 Some(b'+') => {
-                    if let Some(f) = &file {
-                        out.push(Piece::new(&line[1..], format!("{f} 第 {line_no} 行"), true));
-                    }
+                    let Some(f) = &file else {
+                        return Err("有新增的行，卻不知道是哪個檔".to_string());
+                    };
+                    out.push(Piece::new(&line[1..], format!("{f} 第 {line_no} 行"), true));
                     line_no += 1;
                     new_left = new_left.saturating_sub(1);
                 }
@@ -129,25 +129,28 @@ pub fn parse(diff: &[u8], out: &mut Vec<Piece>) {
         if line.starts_with(b"diff --git ") {
             file = None;
         } else if let Some(rest) = line.strip_prefix(b"+++ ") {
-            file = path_of(rest);
-            if let Some(f) = &file {
-                out.push(Piece::new(f.as_bytes(), format!("檔名 {f}"), true));
-            }
-        } else if let Some(rest) = line.strip_prefix(b"@@ ")
-            && let Some((o, n, start)) = hunk(rest)
-        {
+            // 檔名有空白時 git 在尾巴補一個 tab（檔名本身的 tab 會加引號寫成 `\t`，不會是裸的）。
+            let rest = rest.strip_suffix(b"\t").unwrap_or(rest);
+            file = if rest == b"/dev/null" {
+                None
+            } else {
+                Some(
+                    path_of(rest)
+                        .ok_or_else(|| format!("解不開檔名那行（{} 個位元組）", rest.len()))?,
+                )
+            };
+        } else if let Some(rest) = line.strip_prefix(b"@@ ") {
+            let (o, n, start) = hunk(rest).ok_or("區塊標頭的行號讀不懂")?;
             old_left = o;
             new_left = n;
             line_no = start;
         }
     }
+    Ok(())
 }
 
-/// `+++ ` 後面那段換成路徑：`/dev/null`（刪掉的檔）回 `None`；git 用 C 的寫法加引號的（含換行、tab、引號、反斜線）解開。
+/// `+++ ` 後面那段（尾巴的 tab 已拿掉）換成路徑；git 用 C 的寫法加引號的（含換行、tab、引號、反斜線）解開。要 `b/` 開頭。
 fn path_of(rest: &[u8]) -> Option<String> {
-    if rest == b"/dev/null" {
-        return None;
-    }
     let raw = if rest.first() == Some(&b'"') {
         unquote(rest)?
     } else {

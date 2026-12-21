@@ -178,7 +178,34 @@ fn only_added_lines_are_checked_and_line_numbers_are_exact() {
         (
             "name",
             vec![(format!("{decoy}.txt"), "hi\n".to_string())],
-            "檔名",
+            "新加或改過的第 1 個檔的檔名",
+        ),
+        // 空檔、二進位檔在 git 的差異裡沒有內容那段，檔名照樣要查。
+        (
+            "empty-name",
+            vec![(format!("{decoy}.txt"), String::new())],
+            "新加或改過的第 1 個檔的檔名",
+        ),
+        (
+            "binary-name",
+            vec![(format!("{decoy}.bin"), "\0\u{1}bin".to_string())],
+            "新加或改過的第 1 個檔的檔名",
+        ),
+        // 檔名有空白又有引號、反斜線、tab：git 加引號、尾巴再補一個 tab，以前讀不懂就整個檔沒查、照推。
+        (
+            "quote",
+            vec![("my \"q\" file.txt".to_string(), format!("k = {decoy}\n"))],
+            "my \"q\" file.txt 第 1 行",
+        ),
+        (
+            "backslash",
+            vec![("a\\b c.txt".to_string(), format!("k = {decoy}\n"))],
+            "a\\b c.txt 第 1 行",
+        ),
+        (
+            "tab",
+            vec![("t\tx y.txt".to_string(), format!("k = {decoy}\n"))],
+            "t\tx y.txt 第 1 行",
         ),
     ] {
         let s = site(&format!("ob-{name}"));
@@ -189,6 +216,7 @@ fn only_added_lines_are_checked_and_line_numbers_are_exact() {
         assert_passed(s.act(1, 3, "collect-changes"));
         let why = failed(push(&s, 4));
         assert!(why.contains(want), "{name}：{why}");
+        assert!(!why.contains(MARK), "{name}：原因裡有那串值：{why}");
         assert_eq!(s.remote_branch(BRANCH), None, "{name}");
     }
 
@@ -202,7 +230,29 @@ fn only_added_lines_are_checked_and_line_numbers_are_exact() {
     assert!(why.contains("README2.md 第 2 行"), "{why}");
 }
 
-/// 乾淨的照常推；同一行兩筆只列一次。
+/// gitleaks 對同一行回兩筆同一種：原因只列一次。
+#[test]
+fn two_hits_on_one_line_are_listed_once() {
+    let s = site("ob-twice");
+    let fake = s.dir.join("twice-gitleaks");
+    exec_file::write(
+        &fake,
+        "#!/bin/sh\ncat >/dev/null\necho '[{\"RuleID\":\"github-pat\",\"StartLine\":2},{\"RuleID\":\"github-pat\",\"StartLine\":2}]'\nexit 42\n",
+    );
+    let pieces = [outbound::Piece::new(
+        b"a = 1",
+        "src/lib.rs 第 1 行".to_string(),
+        true,
+    )];
+    let v = outbound::check(&fake_gitleaks::spec(&fake), &s.remote, &pieces);
+    let outbound::Verdict::Hit(found) = v else {
+        panic!("該查到：{v:?}");
+    };
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].where_, "src/lib.rs 第 1 行");
+}
+
+/// 乾淨的照常推。
 #[test]
 fn clean_changes_push_as_before() {
     let s = site("ob-clean");
