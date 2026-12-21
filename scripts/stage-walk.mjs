@@ -1,0 +1,391 @@
+#!/usr/bin/env node
+// 測試環境走一輪：真的 AI、真的 GitHub（練習 repo）、真的瀏覽器，把一件新出的練習工作從開單走到合併，
+// 逐項印過或沒過；全部過才記下「這個 commit 在測試環境過了」（scripts/stage.sh promote 只換記過的 commit）。
+//
+//   node scripts/stage-walk.mjs                     走一輪四項（見下面），約 40～60 分鐘、用訂閱額度
+//   node scripts/stage-walk.mjs --out <資料夾>       截圖與驗收結果寫這裡（預設 <測試環境>/walks/round-<輪次>）
+//   node scripts/stage-walk.mjs --park              只開一件、停在方向確認就結束（留一件舊版工作給改版用）
+//   node scripts/stage-walk.mjs --criteria screens  改網頁的題目：按〔示意圖可以〕，核准前把完成條件換成要看截圖、
+//                                                   要比主分支差異的兩條，走到合併後看寫交接的 AI 判它做到了
+//
+// 四項（每項在驗收結果寫過、沒過或沒驗到，附截圖、PR、對話編號）：
+//   1. 配對：在測試環境取碼（只有帶記號的資料檔在 Claude 裡取得到，見 README「打開按鈕、配對瀏覽器」）、在瀏覽器輸入
+//   2. 從開單走到合併：〔方向對〕、〔退回重寫〕寫一句（新計畫要照改）、〔核准〕、〔合併〕都在瀏覽器按
+//   3. 停在合併時接回寫程式那段對話交代一句「被退回重改時再做」：當下沒改檔，按〔退回去修〕重做後改動裡才有
+//      （網頁版 VSCode 的 Claude 外掛打不開程式開的對話，所以用 claude --resume 接回同一段，經系統另外起）
+//   4. 寫程式時從〔對話〕插一句：第一次停在合併時改動裡已經照做，而且是寫程式那一格讀到的
+//
+// 每輪的題目與句子都帶輪次編號：上一輪合進去、或沒做完留下的東西不會讓這一輪誤判。
+// 不重試沒過的步驟：真 AI 重來一次要半小時，而且沒過要人看原因。沒過的那件工作留著（不放棄），驗收結果寫它的編號與 PR。
+// 撞額度停著不算沒過：等到整輪上限（3 小時）還在停，寫「沒驗完：額度」。
+import { execFile } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { DatabaseSync } from 'node:sqlite';
+import { loadPlaywright } from './web-check.mjs';
+
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const HOME = process.env.FOREMAN_STAGE_HOME ?? join(homedir(), '.local', 'share', 'foreman-stage');
+const BIN = join(HOME, 'bin', 'foreman');
+const DB = join(HOME, 'foreman.db');
+const URL = 'http://127.0.0.1:7345/';
+const GH_REPO = 'yukaisu/foreman-playground';
+const PROD_UNIT = join(homedir(), '.config', 'systemd', 'user', 'foreman.service');
+const MIN = 60_000;
+// 每個 AI 格子最多等 30 分鐘；核准到停在合併中間有寫程式、審程式、等 GitHub 檢查好幾格，給三格的量。
+const AI_MAX = 30 * MIN;
+const ROUND_MAX = 180 * MIN;
+const WIDTHS = [1000, 500];
+const HEIGHT = 900;
+
+const run = promisify(execFile);
+const began = Date.now();
+const args = process.argv.slice(2);
+const flag = (name) => {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : null;
+};
+const PARK = args.includes('--park');
+const SCREENS = flag('--criteria') === 'screens';
+if (flag('--criteria') !== null && !SCREENS) stop(`--criteria 只收 screens，給的是 ${flag('--criteria')}`);
+
+function stop(why) {
+  console.error(`停下：${why}`);
+  process.exit(1);
+}
+
+const foreman = async (...a) => (await run(BIN, [...a, '--db', DB], { maxBuffer: 1 << 24 })).stdout;
+const sql = (q, ...p) => {
+  const db = new DatabaseSync(DB, { readOnly: true });
+  try {
+    return db.prepare(q).all(...p);
+  } finally {
+    db.close();
+  }
+};
+
+// ── 開始前 ──────────────────────────────────────────────────────────────────────
+
+// stage.sh status 除了過關紀錄那項都要過。
+async function ready() {
+  const out = await run('bash', [join(REPO, 'scripts', 'stage.sh'), 'status']).then((r) => r.stdout, (e) => e.stdout ?? '');
+  const bad = out.split('\n').filter((l) => l.startsWith('沒過') && !l.includes('全部過'));
+  if (bad.length) stop(`測試環境還沒好（先 scripts/stage.sh deploy）：\n${bad.join('\n')}`);
+  return (await readFile(join(HOME, 'deployed'), 'utf8')).trim();
+}
+
+// 還沒結束的工作（改版工作與 --park 留下的不算）：上一輪沒過留下的，先看原因再 job drop，免得兩件搶額度。
+function leftovers() {
+  const parked = readParked();
+  return sql(`SELECT j.id, j.title, j.status FROM jobs j JOIN table_versions t ON t.fingerprint = j.fingerprint
+              WHERE j.status NOT IN ('done', 'cancelled') AND t.name <> 'upgrade'`).filter((j) => !parked.includes(j.id));
+}
+// --park 留下的工作編號。
+function readParked() {
+  const file = join(HOME, 'parked');
+  return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).map(Number) : [];
+}
+
+// 已發布的 code-change 現行版跟測試環境 tables/ 裡那份一不一樣（不一樣只寫一行，不算沒過）。
+function tableNote() {
+  const row = sql(`SELECT t.current AS v, s.body FROM tables t JOIN table_versions v ON v.name = t.name AND v.version = t.current
+                   JOIN snapshots s ON s.fingerprint = v.fingerprint WHERE t.name = 'code-change'`)[0];
+  if (!row) return '測試環境沒有發布過 code-change';
+  const frozen = JSON.parse(Buffer.from(row.body).toString()).table;
+  const file = readFileSync(join(HOME, 'tables', 'code-change.toml')).toString();
+  return frozen === file ? null : `測試環境用的步驟表不是這個 commit 的（已發布的現行版第 ${row.v} 版跟 ${join(HOME, 'tables', 'code-change.toml')} 不同）`;
+}
+
+// 這件工作凍結的步驟表裡，第幾格叫什麼。
+function stepIds(job) {
+  const row = sql('SELECT s.body FROM jobs j JOIN snapshots s ON s.fingerprint = j.fingerprint WHERE j.id = ?', job)[0];
+  const table = JSON.parse(Buffer.from(row.body).toString()).table;
+  return table.split('[[step]]').slice(1).map((b) => /^id = "([^"]+)"/m.exec(b)?.[1]);
+}
+
+// 輪次：rounds 加一；練習 repo 主分支已經有 tally-N 就再加一。
+async function nextRound() {
+  const file = join(HOME, 'rounds');
+  let n = (existsSync(file) ? Number(readFileSync(file).toString().trim()) || 0 : 0) + 1;
+  const pg = join(HOME, 'playground');
+  await run('git', ['-C', pg, 'fetch', '-q', 'origin']);
+  for (;;) {
+    const hit = await run('git', ['-C', pg, 'grep', '-q', `tally-${n}`, 'origin/main']).then(() => true, () => false);
+    if (!hit) break;
+    n++;
+  }
+  await writeFile(file, `${n}\n`);
+  return n;
+}
+
+// ── 主流程 ──────────────────────────────────────────────────────────────────────
+
+const results = []; // [項目, 過|沒過|沒驗到, 證據]
+const notes = [];
+const say = (item, ok, proof) => {
+  results.push([item, ok, proof]);
+  console.log(`${item}：${ok}｜${proof}`);
+};
+
+const deployed = await ready();
+const left = leftovers();
+if (left.length) stop(`還有沒結束的工作：${left.map((j) => `工作 ${j.id}「${j.title}」（${j.status}）`).join('、')}。先看原因再 ${BIN} job drop`);
+const note = tableNote();
+if (note) {
+  notes.push(note);
+  console.log(note);
+}
+const N = await nextRound();
+const out = flag('--out') ?? join(HOME, 'walks', `round-${N}`);
+await mkdir(out, { recursive: true });
+const LINES = {
+  plan: `計畫最後加一行：退回來過 ${N}`,
+  chat: `README 最後加一行：對話來過 ${N}`,
+  vscode: `等一下被退回重改時，README 最後加一行：VSCode 來過 ${N}。現在不要改任何檔，回我一句『知道了』就好`,
+  back: `README 再加一行：合併前退回過 ${N}`,
+};
+const title = SCREENS ? `練習 repo 的網頁多顯示 tally-${N} 的件數` : PARK ? `測試環境停著的第 1 版工作 ${N}` : `CLI 多一個指令 tally-${N}`;
+const purpose = SCREENS
+  ? `網頁（web/）上看得到待辦依狀態分組的件數，標題寫 tally-${N}`
+  : `CLI 多一個指令 tally-${N}：印待辦依狀態分組的件數，附三個測試`;
+console.log(`第 ${N} 輪：commit ${deployed.slice(0, 7)}，題目「${title}」，產出 ${out}`);
+const opened = await foreman('job', 'new', 'code-change', '--project', 'playground', '--title', title, '--purpose', purpose,
+  '--given', `touches_ui=${SCREENS}`, '--given', 'risk=high', '--risk-why', '測試環境驗收要停在核准計畫', '--now');
+const id = Number(/工作 (\d+)/.exec(opened)?.[1]);
+if (!Number.isInteger(id)) stop(`開工作沒印出編號：${opened}`);
+const steps = stepIds(id);
+
+const { chromium } = await loadPlaywright();
+const browser = await chromium.launch();
+const page = await browser.newPage({ viewport: { width: WIDTHS[0], height: HEIGHT } });
+let quota = false;
+try {
+  await page.goto(URL, { waitUntil: 'load' });
+  await page.waitForSelector('body[data-ready="yes"]', { timeout: 30_000 });
+  const job = () => page.evaluate(async (i) => (await (await fetch('api/home', { cache: 'no-store' })).json()).jobs.find((j) => j.id === i), id).catch(() => null);
+  // 等到 ok(工作)；撞額度停著的時間照算進整輪上限，但不在 ms 裡扣（額度回來後照樣有 ms 可以等）。
+  const until = async (what, ok, ms) => {
+    let budget = ms;
+    for (let last = Date.now(); ; ) {
+      const j = await job();
+      if (j && ok(j)) return j;
+      const now = Date.now();
+      const blocked = !!j?.ai?.blocked;
+      if (!blocked) budget -= now - last;
+      last = now;
+      if (now - began > ROUND_MAX) {
+        quota ||= blocked;
+        throw new Error(`整輪過了 ${ROUND_MAX / MIN} 分鐘還在等${what}${blocked ? `（撞額度停著：${j.ai.blocked.why}）` : ''}`);
+      }
+      if (budget <= 0) throw new Error(`等不到${what}：停在 ${j?.you?.kind ?? j?.state}，${JSON.stringify(j?.you ?? j?.ai ?? j)?.slice(0, 500)}`);
+      await page.waitForTimeout(2000);
+    }
+  };
+  const appear = (sel, ms = 15_000) => page.waitForSelector(sel, { timeout: ms }).then(() => true, () => false);
+  const panel = async () => {
+    if (await page.$(`#panel[data-job="${id}"] .kindline`)) return true;
+    const b = `#board [data-job="${id}"] button[data-button="B10"]`;
+    if (!(await appear(b, 30_000))) return false;
+    await page.click(b);
+    return appear('#panel .kindline', 15_000);
+  };
+  const shots = async (name) => {
+    for (const width of WIDTHS) {
+      await page.setViewportSize({ width, height: HEIGHT });
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: join(out, `${name}-${width}.png`) });
+    }
+    await page.setViewportSize({ width: WIDTHS[0], height: HEIGHT });
+    await page.waitForTimeout(300);
+  };
+  // 兩段確認的鈕：第一下字變成「確定…？」再按一下；帶原因的鈕（退回去修）第一下先出原因框。
+  const press = async (sel, what, reason = null) => {
+    if (!(await appear(`${sel}:not([disabled])`, 30_000))) throw new Error(`${what}按不到`);
+    await page.click(sel);
+    if (reason !== null) {
+      const box = '#panel .reason input';
+      if (!(await appear(box, 5000))) throw new Error(`按了${what}沒出原因框`);
+      await page.fill(box, reason);
+      await page.click(sel);
+    }
+    for (const t = Date.now(); Date.now() - t < 2000; await page.waitForTimeout(100)) {
+      const said = await page.locator(sel).first().textContent({ timeout: 300 }).catch(() => null);
+      if (said?.startsWith('確定')) {
+        await page.click(sel);
+        break;
+      }
+    }
+  };
+  const gate = async (kind, name, ms = AI_MAX) => {
+    const j = await until(`停在 ${kind}`, (x) => x.you?.kind === kind, ms);
+    if (!(await panel())) throw new Error(`停在 ${kind} 時面板打不開`);
+    await shots(name);
+    return j;
+  };
+  const panelJson = () => page.evaluate(async (i) => JSON.stringify(await (await fetch(`api/panel?job=${i}`, { cache: 'no-store' })).json()), id);
+  const diff = async (pr) => (await run('gh', ['pr', 'diff', String(pr), '-R', GH_REPO], { maxBuffer: 1 << 26 })).stdout;
+  const added = (d, line) => d.split('\n').some((l) => l.startsWith('+') && l.includes(line));
+
+  // 1. 配對
+  const said = await foreman('web', 'pair');
+  const code = /配對碼：(\d{8})/.exec(said)?.[1];
+  if (!said.includes('這是測試環境的資料檔') || !code) throw new Error(`取碼沒拿到：${said}`);
+  await page.click('#pairbar [data-button="B03"]');
+  await appear('#pairbar [data-pair="code"]', 5000);
+  await page.fill('#pairbar [data-pair="code"]', code);
+  await page.click('#pairbar [data-pair="go"]');
+  const paired = await page.waitForFunction(() => !!localStorage.getItem('foreman.key.v1'), null, { timeout: 10_000 }).then(() => true, () => false);
+  await shots('1-paired');
+  say('1 配對', paired ? '過' : '沒過', paired ? '在 Claude 裡取到測試環境的碼、瀏覽器配上了（1-paired-*.png）' : `配對沒成功：${await page.textContent('#pairbar').catch(() => '')}`);
+  if (!paired) throw new Error('配對沒成功，後面的按鈕按不動');
+
+  // 方向確認
+  await gate('confirm_direction', '2-direction');
+  if (PARK) {
+    await writeFile(join(HOME, 'parked'), JSON.stringify([...readParked(), id]));
+    say('停著的第 1 版工作', '過', `工作 ${id} 停在方向確認，留給改版用`);
+  } else {
+    await press('#panel button[data-button="B57"]', '〔方向對〕');
+    if (SCREENS) {
+      await gate('mockup', '3-mockup');
+      await press('#panel button[data-button="B17"]', '〔示意圖可以〕');
+    }
+    let j = await gate('approve_plan', '3-approve-plan');
+    let pr = null;
+    if (SCREENS) {
+      // 換成要看截圖、要比主分支差異的兩條完成條件，再核准。
+      const crit = join(out, 'criteria.txt');
+      await writeFile(crit, `foreman-to-user/ 有桌機、手機兩張網頁截圖，看得到 tally-${N} 的件數\ngit diff main 顯示 web/ 與測試的改動\n`);
+      await foreman('job', 'criteria', String(id), '--set', crit, '--why', '測試交接看得到截圖與主分支差異', '--seen', String(j.version));
+      await page.reload({ waitUntil: 'load' });
+      await page.waitForSelector('body[data-ready="yes"]', { timeout: 30_000 });
+      await gate('approve_plan', '4-approve-plan-criteria');
+      await press('#panel button[data-button="B14"]', '〔核准〕');
+      j = await gate('merge', '5-merge', 3 * AI_MAX);
+      pr = j.pr?.number;
+      await press('#panel button[data-button="B24"]', '〔合併〕');
+      await finishCheck(pr, true);
+    } else {
+      // 2 的前半：退回重寫寫一句，新計畫照改才核准。
+      const before = j.version;
+      await page.fill(`#panel textarea[data-draft="plan:${id}"]`, LINES.plan);
+      await press('#panel button[data-button="B70"]', '〔退回重寫〕');
+      j = await until('重寫完再停在核准計畫', (x) => x.you?.kind === 'approve_plan' && x.version > before + 1, AI_MAX);
+      await panel();
+      const rewrote = (await panelJson()).includes(`退回來過 ${N}`);
+      await shots('4-plan-rewritten');
+      if (!rewrote) throw new Error(`退回重寫後的新計畫沒有「退回來過 ${N}」`);
+      await press('#panel button[data-button="B14"]', '〔核准〕');
+
+      // 4. 寫程式那格一跑就在〔對話〕送一句。
+      await until('寫程式在跑', (x) => x.ai?.chat_mode === 'live' && x.ai?.running === true, AI_MAX);
+      const sentAt = Date.now();
+      await panel();
+      await page.click('#panel [data-tab="chat"]');
+      const box = `#panel textarea[data-draft="chat:${id}"]`;
+      if (!(await appear(box, 10_000))) throw new Error('寫程式時〔對話〕頁沒有輸入框');
+      await page.fill(box, LINES.chat);
+      await page.click('#panel button[data-button="B37"]');
+      await appear('#panel .msg.me', 10_000);
+      await shots('5-chat-sent');
+      await page.click('#panel [data-tab="sum"]').catch(() => {});
+
+      // 第一次停在合併。
+      j = await gate('merge', '6-merge-first', 3 * AI_MAX);
+      pr = j.pr?.number;
+      if (!pr) throw new Error(`停在合併卻沒有 PR：${JSON.stringify(j.pr)}`);
+      const first = await diff(pr);
+      await writeFile(join(out, 'pr-diff-first.txt'), first);
+      const mine = sql("SELECT c.run, c.delivered_at, r.step FROM chat c LEFT JOIN runs r ON r.job_id = c.job_id AND r.run = c.run WHERE c.job_id = ? AND c.who = 'you' AND c.text = ?", id, LINES.chat)[0];
+      const readBy = mine?.step == null ? null : steps[mine.step];
+      const chatOk = added(first, `對話來過 ${N}`) && !added(first, `VSCode 來過 ${N}`) && mine?.delivered_at && readBy === 'implement';
+      say('4 寫程式時插一句', chatOk ? '過' : '沒過',
+        `送出後 ${Math.round((Date.now() - sentAt) / MIN)} 分鐘停在合併；PR #${pr} 改動${added(first, `對話來過 ${N}`) ? '有' : '沒有'}「對話來過 ${N}」、${added(first, `VSCode 來過 ${N}`) ? '已經有' : '還沒有'}「VSCode 來過 ${N}」；` +
+        `讀到那句的是第 ${mine?.run ?? '？'} 次執行（${readBy ?? '沒讀到'} 那格）（pr-diff-first.txt、5-chat-sent-*.png）`);
+
+      // 3. 接回寫程式那段對話交代一句，當下不改檔。
+      const show = await foreman('job', 'show', String(id));
+      await writeFile(join(out, 'job-show-merge.txt'), show);
+      const talk = new RegExp(`AI 對話 implement：([0-9a-f-]{36})[^\\n]*\\n\\s*要接著談：在 VSCode 打開資料夾 (\\S+)`).exec(show);
+      if (!talk) throw new Error('job show 找不到寫程式那段對話的編號與資料夾（job-show-merge.txt）');
+      const [, convo, folder] = talk;
+      const prodPath = /^Environment="PATH=(.*)"$/m.exec(readFileSync(PROD_UNIT).toString())?.[1];
+      const resumed = await run('systemd-run', ['--user', '--wait', '--pipe', '--collect', '--quiet', '-p', `WorkingDirectory=${folder}`,
+        '-E', `PATH=${prodPath}`, '-E', `HOME=${homedir()}`, 'claude', '--resume', convo, '-p', LINES.vscode], { maxBuffer: 1 << 24 })
+        .then((r) => r.stdout, (e) => `沒成功：${e.stderr ?? e.message}`);
+      await writeFile(join(out, 'resume-reply.txt'), resumed);
+      const readme = readFileSync(join(folder, 'README.md')).toString();
+      const untouched = !readme.includes(`VSCode 來過 ${N}`);
+      if (!untouched) throw new Error(`接回對話交代完，README 已經有「VSCode 來過 ${N}」：它當下就改了`);
+
+      // 按〔退回去修〕寫一句，等第二次停在合併。
+      await panel();
+      const v = (await job()).version;
+      await press('#panel button[data-button="B26"]', '〔退回去修〕', LINES.back);
+      await until('退回去修送出', (x) => x.version > v, 2 * MIN);
+      await gate('merge', '7-merge-second', 3 * AI_MAX);
+      const second = await diff(pr);
+      await writeFile(join(out, 'pr-diff-second.txt'), second);
+      const vsOk = added(second, `VSCode 來過 ${N}`) && added(second, `合併前退回過 ${N}`);
+      say('3 接回同一段對話交代一句', vsOk ? '過' : '沒過',
+        `用備案 claude --resume ${convo}（網頁版 VSCode 的 Claude 外掛打不開程式開的對話）；交代當下 README 沒改；` +
+        `退回去修後 PR #${pr} 改動${added(second, `VSCode 來過 ${N}`) ? '有' : '沒有'}「VSCode 來過 ${N}」、${added(second, `合併前退回過 ${N}`) ? '有' : '沒有'}「合併前退回過 ${N}」（resume-reply.txt、pr-diff-second.txt）`);
+
+      await press('#panel button[data-button="B24"]', '〔合併〕');
+      await finishCheck(pr, false);
+    }
+  }
+
+  // 合併後：PR 是 MERGED、工作走完；--criteria screens 另看交接那格是不是過。
+  async function finishCheck(pr, handoff) {
+    // 合併之後還有寫交接（AI）與收尾兩格：看資料檔的狀態變成 done。
+    const status = () => sql('SELECT status FROM jobs WHERE id = ?', id)[0]?.status;
+    for (const t = Date.now(); Date.now() - t < 2 * AI_MAX && status() !== 'done'; ) await page.waitForTimeout(5000);
+    const done = status() === 'done';
+    const state = sql('SELECT status FROM jobs WHERE id = ?', id)[0]?.status;
+    const merged = (await run('gh', ['pr', 'view', String(pr), '-R', GH_REPO, '--json', 'state', '-q', '.state'])).stdout.trim();
+    await shots('8-done');
+    say('2 從開單走到合併', merged === 'MERGED' && state === 'done' ? '過' : '沒過',
+      `工作 ${id}：〔方向對〕${SCREENS ? '〔示意圖可以〕' : '〔退回重寫〕（新計畫照改）'}〔核准〕〔合併〕都在瀏覽器按；PR #${pr} 是 ${merged}，工作 ${state}${done ? '' : '（等走完逾時）'}`);
+    if (handoff) {
+      const r = sql('SELECT r.step, r.result, r.reason FROM runs r WHERE r.job_id = ? ORDER BY r.run', id).filter((x) => steps[x.step] === 'handoff').at(-1);
+      say('5b 寫交接的 AI 判做到了', r?.result === 'passed' ? '過' : '沒過', `交接那格最後一次：${r?.result ?? '沒跑到'}${r?.reason ? `（${r.reason}）` : ''}`);
+    }
+  }
+} catch (e) {
+  say('這一輪', quota ? '沒驗完：額度' : '沒過', `${e.message}（工作 ${id} 留著不放棄；畫面 ${join(out, 'stopped.png')}）`);
+  await page.screenshot({ path: join(out, 'stopped.png') }).catch(() => {});
+} finally {
+  await browser.close();
+}
+
+const minutes = Math.round((Date.now() - began) / MIN);
+const all = results.every(([, ok]) => ok === '過');
+const full = !PARK && !SCREENS;
+const want = full ? ['1 配對', '2 從開單走到合併', '3 接回同一段對話交代一句', '4 寫程式時插一句'] : [];
+const complete = want.every((w) => results.some(([item, ok]) => item === w && ok === '過'));
+const md = [
+  `# 測試環境第 ${N} 輪驗收結果`,
+  '',
+  `- commit：${deployed}`,
+  `- 工作：${id}「${title}」`,
+  `- 花了：${minutes} 分鐘`,
+  ...notes.map((n) => `- 注意：${n}`),
+  '',
+  '| 項目 | 結果 | 證據 |',
+  '|---|---|---|',
+  ...results.map(([a, b, c]) => `| ${a} | ${b} | ${c.replaceAll('|', '｜')} |`),
+  '',
+];
+await writeFile(join(out, '驗收結果.md'), md.join('\n'));
+if (full && all && complete) {
+  await mkdir(join(HOME, 'passed'), { recursive: true });
+  await writeFile(join(HOME, 'passed', deployed), `第 ${N} 輪，工作 ${id}，${new Date().toISOString()}\n`);
+}
+console.log(`第 ${N} 輪（commit ${deployed.slice(0, 7)}，花 ${minutes} 分鐘）：${results.map(([a, b]) => `${a.replace(/^\S+ /, '')} ${b}`).join('｜')}` +
+  ` → ${full ? (all && complete ? '全部過，記下這個 commit 在測試環境過了' : '有沒過的，不記過關') : '這種跑法不記過關'}；產出 ${out}`);
+process.exit(all ? 0 : 1);
