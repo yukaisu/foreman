@@ -1578,7 +1578,9 @@ cargo test --locked -p foreman --test service_install -- --nocapture
 
 新版程式第一次開資料檔時，會把資料檔升到它的結構（跑還沒跑過的改版檔）；升過之後舊版就開不了。新版的改版檔寫壞、或新版讀不回現在的工作，要等它動到真的資料檔才知道就來不及了。所以換之前，先用還沒裝上去的新版拿資料檔的**副本**試一遍：複製、升級、把每件工作讀回來。原本的資料檔從頭到尾只被唯讀開過，控制程式開著也能試。
 
-換新版的四步，在 repo 根目錄（已經切到要換的那一版；試跑與 `cargo install` 之間不要換 commit：`cargo install` 會照當下的程式碼再編一次，換了 commit 試的跟裝的就不是同一份程式）：
+**換正式版跑 `scripts/stage.sh promote`**（在 repo 根目錄，已經切到要換的那個 commit）。它先確認這個 commit 在測試環境由 AI 走完一輪全部過（見下面「測試環境」）、工作樹沒有沒提交的改動、已經進 `origin/main`，任一不成立印 `不換：` 加原因、結束碼 1，什麼都不動；都成立才依序做下面四步，哪一步失敗就停在那一步。直接下這四步擋不住，這是約定：換正式版走 promote。
+
+換新版的四步（promote 照這裡做，`crates/foreman/tests/stage_script.rs` 把這裡的指令跟 `scripts/stage.sh` 釘在一起，一邊改了另一邊沒改會紅；試跑與 `cargo install` 之間不要換 commit：`cargo install` 會照當下的程式碼再編一次，換了 commit 試的跟裝的就不是同一份程式）：
 
 1. 先編、還不裝：
 
@@ -1621,7 +1623,7 @@ cargo test --locked -p foreman --test service_install -- --nocapture
    journalctl --user -u foreman -n 20
    ```
 
-   應該看到 `第 1 輪：接回工人 N 個`（N 是換的當下還在跑的工人數，0 也正常），不該有 `對不上收掉`。
+   換的當下有工人在跑，應該看到 `第 1 輪：接回工人 N 個`（N 是那時還在跑的工人數）；一個都沒有時這行不印，看到這次啟動的 `巡查開始：` 就好。不該有 `對不上收掉`。promote 自己只看這次啟動的紀錄（`journalctl --user _SYSTEMD_INVOCATION_ID=<這次的編號>`），印 `foreman 起來了（這次啟動 …），接回工人 N 個` 或 `…，沒有要接回的工人` 才算換好。
 
 | `selfcheck` 的結束碼 | 什麼時候 | 再跑一次會不會不一樣 |
 |---|---|---|
@@ -1633,6 +1635,61 @@ cargo test --locked -p foreman --test service_install -- --nocapture
 - 已經做完、取消的工作，步驟表這一版讀不回來只印一行 `另有 N 份已結束工作的步驟表這一版讀不回，不擋`：它們不會再照表走。
 - 副本放在資料檔旁邊的 `<資料檔>.selfcheck/` 資料夾（只有你讀得到，裡面是全部工作的內容）。過了就刪；沒過留著給你查，下一次試跑開始時清掉。過了但副本刪不掉時，最後一行是 `過了：…副本沒刪掉：` 加原因，判定照樣是過了，副本自己刪或等下一次試跑清。
 - 試跑沒驗到的：試跑之後、真的換上去之前才開的工作。換的動作緊接在試跑後面做。
+
+### 測試環境
+
+控制程式的新版先裝進一套跟正式分開的測試環境，由 AI 自己在真瀏覽器按完網頁、把一件練習工作走到合併，過了才換到正式那套。你不用被找來按網頁。
+
+| 要做的事 | 指令 | 多久 |
+|---|---|---|
+| 第一次裝測試環境 | `scripts/stage.sh setup` | 約 5 分鐘（驗 Claude Code 佔 3 分鐘） |
+| 把現在這個 commit 裝進測試環境 | `scripts/stage.sh deploy` | 約 2 分鐘 |
+| 在測試環境走一輪真的練習工作 | `node scripts/stage-walk.mjs` | 40～60 分鐘，用訂閱額度 |
+| 看測試環境好不好、這個 commit 過了沒 | `scripts/stage.sh status` | 幾秒 |
+| 換正式版 | `scripts/stage.sh promote` | 見上面「換新版之前先試跑」 |
+
+跟正式那套分開的東西：
+
+| | 正式 | 測試環境 |
+|---|---|---|
+| 資料夾 | `~/.local/share/foreman/` | `~/.local/share/foreman-stage/`（`FOREMAN_STAGE_HOME` 換） |
+| 執行檔 | `~/.cargo/bin/foreman` | `~/.local/share/foreman-stage/bin/foreman` |
+| 常駐服務 | `foreman` | `stage-foreman` |
+| 網頁 | `http://127.0.0.1:7341/` | `http://127.0.0.1:7345/` |
+| 配對碼 | 只在你自己的終端機取得到 | 資料檔帶測試環境記號，在 Claude 裡也取得到（見「打開按鈕、配對瀏覽器」） |
+| 練習 repo | — | `yukaisu/foreman-playground` 複製到測試環境資料夾的 `playground/`；GitHub 上跟正式那邊練習用的是同一個 repo |
+
+**裝（一次）**：在 repo 根目錄、工作樹乾淨時跑。開始前要有：埠 7345 沒被佔、`gh` 登入過、`~/.config/systemd/user/foreman.service`（正式服務檔，從它抄 PATH 與 `--ai-path-prepend`）在。
+
+```
+scripts/stage.sh setup
+```
+
+依序做：裝執行檔、建帶記號的資料檔（`foreman stage init`）、發步驟表（改版工作用 repo 這一版；改程式用 `701b71c` 那一版，之後發 repo 的新版才會是真的第 2 版）、複製練習 repo 並 `project set playground`、`claude-check`、`service install --name stage-foreman`。最後一行應該是 `測試環境裝好了：http://127.0.0.1:7345/，commit …`。任一步失敗就停在那一步、結束碼不是 0；測試環境資料夾裡已經有資料檔時不裝，印 `測試環境已經裝過`。
+
+**換版**：工作樹乾淨時跑，把這個 commit 裝進測試環境：
+
+```
+scripts/stage.sh deploy
+```
+
+依序做：裝執行檔、整份換掉測試環境的 `tables/`（用這個 commit 的）、`selfcheck` 測試環境的資料檔、重起 `stage-foreman`、等這次啟動印出 `巡查開始` 再過 3 秒還活著、沒有 `對不上收掉`。最後一行應該是 `測試環境換成 <commit>。…`。deploy 不自動發布步驟表：要讓新工作用這一版的步驟表，另外下
+
+```
+~/.local/share/foreman-stage/bin/foreman table publish tables/code-change.toml --why "測試環境換新版步驟表" --db ~/.local/share/foreman-stage/foreman.db
+```
+
+應該看到發布成第幾版；回 `沒有變` 表示跟已發布的一樣。
+
+**看狀態**：
+
+```
+scripts/stage.sh status
+```
+
+逐項印 `過` 或 `沒過`：服務在跑、網頁打得開、資料檔帶記號、裝上去的是現在這個 commit、這個 commit 在測試環境全部過。全部過結束碼 0，有一項沒過結束碼 1。審查後又改了程式就要重新 deploy、重走一輪。
+
+**setup 與 deploy 不碰正式那套**：開始與結束各算一次正式服務檔與它那支執行檔的指紋，不同就印 `正式那套在這次操作中被改了：` 加哪個檔、結束碼 1。先看是不是有人剛換正式版（`journalctl --user -u foreman` 有沒有這段時間的重起），是就重跑一次；不是就先拿掉測試服務 `~/.local/share/foreman-stage/bin/foreman service remove --name stage-foreman`，再查是哪一步動到的。
 
 ### 開子工作
 

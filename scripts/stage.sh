@@ -1,0 +1,226 @@
+#!/usr/bin/env bash
+# 測試環境：一套跟正式分開的控制程式（自己的資料檔、執行檔、常駐服務 stage-foreman、網頁 7345），
+# 新版先裝進這裡、由 AI 用 scripts/stage-walk.mjs 走完一件真的練習工作，過了才用 promote 換到正式那套。
+#
+#   scripts/stage.sh setup     第一次：裝執行檔、建帶記號的資料檔、發步驟表、複製練習 repo、驗 Claude Code、裝服務
+#   scripts/stage.sh deploy    把現在這個 commit 裝進測試環境、重起測試環境的控制程式
+#   scripts/stage.sh status    逐項印測試環境好不好；全好、而且這個 commit 走過一輪才結束碼 0
+#   scripts/stage.sh promote   換正式版：只換在測試環境全部過、工作樹乾淨、已經進主分支的 commit
+#
+# 換正式版的步驟正本在 promote（README「換新版之前先試跑」那四步照這裡寫，tests/stage_script.rs 把兩邊釘在一起）。
+# 直接下 cargo install 擋不住，這是約定，不是程式擋。
+#
+# 測試用的環境變數（平常不用給）：
+#   FOREMAN_STAGE_HOME        測試環境的資料夾（預設 ~/.local/share/foreman-stage）
+#   FOREMAN_STAGE_PROD_UNIT   正式服務檔（預設 ~/.config/systemd/user/foreman.service）
+#   FOREMAN_STAGE_WAIT_S      重起後最多等幾秒看到這次啟動的紀錄（預設 60）
+#   FOREMAN_STAGE_SETTLE_S    看到之後再等幾秒，確認還活著、沒有「對不上收掉」（預設 3）
+set -euo pipefail
+
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+STAGE_HOME=${FOREMAN_STAGE_HOME:-$HOME/.local/share/foreman-stage}
+PROD_UNIT=${FOREMAN_STAGE_PROD_UNIT:-$HOME/.config/systemd/user/foreman.service}
+WAIT_S=${FOREMAN_STAGE_WAIT_S:-60}
+SETTLE_S=${FOREMAN_STAGE_SETTLE_S:-3}
+NAME=stage-foreman
+WEB_PORT=7345
+BIN=$STAGE_HOME/bin/foreman
+DB=$STAGE_HOME/foreman.db
+# 第一次發的改程式步驟表：上一輪真 AI 走過的那一版，之後發 repo 裡的新版才會是真的第 2 版。
+FIRST_TABLES=701b71c
+PLAYGROUND=yukaisu/foreman-playground
+
+say() { printf '%s\n' "$*"; }
+stop() {
+	printf '停下：%s\n' "$*" >&2
+	exit 1
+}
+
+# ── 正式那套的指紋：setup、deploy 開始與結束各算一次，不同就是這次操作動到了正式那套 ──
+
+# 服務檔 ExecStart 的第一段（執行檔）。服務檔是 foreman service install 寫的，帶雙引號。
+prod_bin() { sed -n 's/^ExecStart="\([^"]*\)".*/\1/p' "$PROD_UNIT" | head -1; }
+prod_db() { sed -n 's/^ExecStart=.* --db "\([^"]*\)".*/\1/p' "$PROD_UNIT" | head -1; }
+prod_path() { sed -n 's/^Environment="PATH=\(.*\)"$/\1/p' "$PROD_UNIT" | head -1; }
+prod_prepend() { sed -n 's/^ExecStart=.* --ai-path-prepend "\([^"]*\)".*/\1/p' "$PROD_UNIT" | head -1; }
+
+fingerprint() {
+	local bin
+	bin=$(prod_bin)
+	sha256sum "$PROD_UNIT" ${bin:+"$bin"} 2>&1
+}
+
+PROD_BEFORE=
+guard_start() {
+	[[ -f $PROD_UNIT ]] || stop "找不到正式服務檔 $PROD_UNIT"
+	PROD_BEFORE=$(fingerprint)
+}
+guard_end() {
+	local now
+	now=$(fingerprint)
+	if [[ $now != "$PROD_BEFORE" ]]; then
+		say "正式那套在這次操作中被改了："
+		diff <(printf '%s\n' "$PROD_BEFORE") <(printf '%s\n' "$now") || true
+		say "先看是不是有人剛換正式版（journalctl --user -u foreman 有沒有這段時間的重起），是就重跑一次。"
+		exit 1
+	fi
+}
+
+# ── 重起後怎麼算好了：只看這次啟動的紀錄 ──
+# 控制程式重起後第一輪核對還在跑的工人：有接回的印「接回工人 N 個」，0 個不印；對不上的印「對不上收掉 N 個」。
+# 所以等這次啟動印出「巡查開始」、再過 SETTLE_S 秒，服務還活著、這次的紀錄沒有「對不上收掉」才算好。
+
+invocation() { systemctl --user show -p InvocationID --value "$1" 2>/dev/null || true; }
+
+# $1 服務名、$2 重起前的啟動編號（剛裝的給空字串）。
+wait_up() {
+	local unit=$1 old=$2 id= log= waited=0
+	while :; do
+		id=$(invocation "$unit")
+		if [[ -n $id && $id != "$old" ]]; then
+			log=$(journalctl --user "_SYSTEMD_INVOCATION_ID=$id" -o cat --no-pager 2>/dev/null || true)
+			[[ $log == *巡查開始* ]] && break
+		fi
+		((waited >= WAIT_S)) && stop "$unit 重起後 $WAIT_S 秒內沒看到這次啟動印「巡查開始」（看 journalctl --user -u $unit）"
+		sleep 1
+		waited=$((waited + 1))
+	done
+	sleep "$SETTLE_S"
+	[[ $(systemctl --user is-active "$unit" 2>/dev/null || true) == active ]] ||
+		stop "$unit 起來後又停了（看 journalctl --user -u $unit）"
+	log=$(journalctl --user "_SYSTEMD_INVOCATION_ID=$id" -o cat --no-pager 2>/dev/null || true)
+	if [[ $log == *對不上收掉* ]]; then
+		printf '%s\n' "$log" | grep '對不上收掉' >&2
+		stop "$unit 這次啟動有工人對不上被收掉"
+	fi
+	local back
+	back=$(printf '%s\n' "$log" | grep -o '接回工人 [0-9]* 個' | head -1 || true)
+	say "$unit 起來了（這次啟動 $id），${back:-沒有要接回的工人}"
+}
+
+clean_tree() {
+	[[ -z $(git -C "$REPO" status --porcelain) ]] ||
+		stop "工作樹有還沒提交的改動，裝上去的會跟 commit 對不上；先提交"
+}
+
+head_commit() { git -C "$REPO" rev-parse HEAD; }
+
+# 裝執行檔、整份換掉步驟表（正本是這個 commit 的 tables/）。
+install_files() {
+	say "裝執行檔到 $STAGE_HOME/bin（cargo install）"
+	cargo install --locked --path "$REPO/crates/foreman" --root "$STAGE_HOME"
+	rm -rf "$STAGE_HOME/tables"
+	cp -r "$REPO/tables" "$STAGE_HOME/tables"
+}
+
+cmd_setup() {
+	[[ ! -e $DB ]] || stop "測試環境已經裝過（$DB 在）；換版用 deploy"
+	if ss -ltnH "sport = :$WEB_PORT" | grep -q .; then
+		ss -ltnpH "sport = :$WEB_PORT" >&2 || true
+		stop "埠 $WEB_PORT 被佔了（上面那行是誰）"
+	fi
+	local path prepend claude
+	path=$(prod_path)
+	prepend=$(prod_prepend)
+	[[ -n $path && -n $prepend ]] || stop "正式服務檔讀不到 PATH 或 --ai-path-prepend：$PROD_UNIT"
+	claude=$(PATH=$path command -v claude) || stop "照正式服務的 PATH 找不到 claude"
+	clean_tree
+	guard_start
+	mkdir -p "$STAGE_HOME/outputs" "$STAGE_HOME/passed"
+	install_files
+	say "建帶記號的資料檔"
+	"$BIN" stage init --db "$DB"
+	say "發步驟表：改版工作（repo 這一版）、改程式（$FIRST_TABLES 那一版）"
+	"$BIN" table publish "$STAGE_HOME/tables/upgrade.toml" --why "測試環境開始用改版工作" --db "$DB"
+	local first
+	first=$(mktemp -d)
+	git -C "$REPO" archive "$FIRST_TABLES" tables | tar -x -C "$first"
+	"$BIN" table publish "$first/tables/code-change.toml" --why "測試環境第一版：上一輪真 AI 走過的那一版" --db "$DB"
+	rm -rf "$first"
+	say "複製練習 repo 到 $STAGE_HOME/playground"
+	gh repo clone "$PLAYGROUND" "$STAGE_HOME/playground"
+	"$BIN" project set playground --path "$STAGE_HOME/playground" --checks scripts/check.sh --db "$DB"
+	say "驗 Claude Code（約 3 分鐘）"
+	PATH=$path "$BIN" claude-check --candidate "$claude" --db "$DB" --ai-path-prepend "$prepend"
+	say "裝常駐服務 $NAME（網頁 $WEB_PORT）"
+	PATH=$path "$BIN" service install --name "$NAME" --db "$DB" --tables "$STAGE_HOME/tables" \
+		--web-port "$WEB_PORT" --outputs "$STAGE_HOME/outputs" --ledger "$STAGE_HOME/outside.log" \
+		--github gh --ai claude --ai-path-prepend "$prepend"
+	wait_up "$NAME" ""
+	head_commit >"$STAGE_HOME/deployed"
+	guard_end
+	say "測試環境裝好了：http://127.0.0.1:$WEB_PORT/，commit $(head_commit)"
+}
+
+cmd_deploy() {
+	[[ -e $DB ]] || stop "測試環境還沒裝（$DB 不在）；先 setup"
+	clean_tree
+	guard_start
+	local head old
+	head=$(head_commit)
+	install_files
+	say "用新版試跑測試環境的資料檔"
+	"$BIN" selfcheck --db "$DB"
+	old=$(invocation "$NAME")
+	systemctl --user restart "$NAME"
+	wait_up "$NAME" "$old"
+	printf '%s\n' "$head" >"$STAGE_HOME/deployed"
+	guard_end
+	say "測試環境換成 $head。要用 repo 這一版的步驟表就另外 $BIN table publish（deploy 不自動發布）"
+}
+
+cmd_status() {
+	local bad=0 head deployed
+	head=$(head_commit)
+	check() {
+		if eval "$2" >/dev/null 2>&1; then
+			say "過　$1"
+		else
+			say "沒過 $1"
+			bad=1
+		fi
+	}
+	check "服務 $NAME 在跑" "[[ \$(systemctl --user is-active $NAME) == active ]]"
+	check "網頁 $WEB_PORT 打得開" "curl -fsS -o /dev/null http://127.0.0.1:$WEB_PORT/"
+	check "資料檔帶測試環境記號" "'$BIN' stage check --db '$DB'"
+	deployed=$(cat "$STAGE_HOME/deployed" 2>/dev/null || true)
+	check "裝上去的是現在這個 commit（$head；裝上去的是 ${deployed:-沒有紀錄}）" "[[ '$deployed' == '$head' ]]"
+	check "這個 commit 在測試環境全部過（$STAGE_HOME/passed/$head）" "[[ -f '$STAGE_HOME/passed/$head' ]]"
+	return "$bad"
+}
+
+cmd_promote() {
+	local head db
+	head=$(head_commit)
+	[[ -z $(git -C "$REPO" status --porcelain) ]] ||
+		stop "不換：工作樹有還沒提交的改動"
+	[[ -f $STAGE_HOME/passed/$head ]] ||
+		stop "不換：這個 commit（$head）還沒在測試環境全部過（先 deploy，再跑 node scripts/stage-walk.mjs）"
+	git -C "$REPO" fetch -q origin
+	git -C "$REPO" merge-base --is-ancestor "$head" origin/main ||
+		stop "不換：這個 commit 還沒進主分支（origin/main）"
+	db=$(prod_db)
+	[[ -n $db ]] || stop "不換：正式服務檔讀不到 --db：$PROD_UNIT"
+	cd "$REPO"
+	# 下面四步就是 README「換新版之前先試跑」那四步，一邊改另一邊要跟著改。
+	cargo build --release --locked -p foreman
+	target/release/foreman selfcheck --db "$db"
+	[[ $(head_commit) == "$head" ]] || stop "不換：試跑之後 commit 變了"
+	cargo install --locked --path crates/foreman
+	local old
+	old=$(invocation foreman)
+	systemctl --user restart foreman
+	wait_up foreman "$old"
+	say "正式那套換成 $head"
+}
+
+case ${1:-} in
+setup) cmd_setup ;;
+deploy) cmd_deploy ;;
+status) cmd_status ;;
+promote) cmd_promote ;;
+*)
+	sed -n '2,9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+	exit 2
+	;;
+esac
