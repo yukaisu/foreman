@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 foreman-core = { path = "../foreman-core" }
 axum.workspace = true
+libc.workspace = true
 rusqlite.workspace = true
 rusqlite_migration.workspace = true
 serde.workspace = true

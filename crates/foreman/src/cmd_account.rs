@@ -2,10 +2,9 @@
 //!
 //! 帳號是撞額度時控制程式停的（`worker/gate.rs`）：停到重算時間自己放開；額度狀態沒見過、或被拒卻沒說幾點重算的
 //! 停著不放，要人看過後用 `release` 放開。放開之後下一輪就照常起 AI，同一個帳號真的還沒額度時會再撞一次、再停一次。
-//! `release` 只有人能下：環境裡有 `FOREMAN_JOB`、`FOREMAN_RUN`（工人起的 AI 的環境）就不收，免得 AI 自己放開擋它的帳號。
+//! `release` 工作裡的 AI 下的不收（`Door` 先認是誰下的，見 `who`），免得 AI 自己放開擋它的帳號；你本人、編輯器裡的 AI 收。
 //! 寫入一律經 `Door`：控制程式開著就走指令通道。
 
-use crate::cmd_job::criteria::AI_ENV;
 use crate::cmd_job::{self, Ctx, open_reader, report, text};
 use crate::cmd_table::say;
 use crate::exit;
@@ -106,12 +105,6 @@ fn list(ctx: &Ctx) -> u8 {
 
 /// 放開一個帳號。沒記過這個帳號算打錯（結束碼 2）；記過但沒停著照樣成功、說一聲。
 fn release(ctx: &Ctx, account: &str) -> u8 {
-    if let Some(name) = AI_ENV.iter().find(|n| std::env::var_os(n).is_some()) {
-        eprintln!(
-            "不收：環境裡有 {name}，這是工人起的 AI 的環境；放開帳號只准人下，請你自己在終端機下這個指令"
-        );
-        return exit::BAD_INPUT;
-    }
     let known = match open_reader(&ctx.db) {
         Ok(Some(r)) => match r.one_read(|s| s.accounts()) {
             Ok(all) => all.into_iter().any(|a| a.account == account),

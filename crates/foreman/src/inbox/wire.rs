@@ -15,7 +15,8 @@
 //! `SwitchHow`、`PairCode`）JSON 長相一改，`FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
 //!
 //! `Ask` 只有人會做的事；「AI 交結果」「工人不見了」這類只有程式自己該送的事，格式裡根本沒有。
-//! 也沒有「是誰」這一欄：收的一方一律記成指令（`serve::to_store`）。
+//! 也沒有「是誰」這一欄：收的一方一律記成指令（`serve::to_store`）。下指令的是誰不信要求裡寫的，
+//! 由收的一方問作業系統「連進來的是哪支程式」再認（`serve`、`peer`、`who`）。
 //!
 //! 另有一種要求不照上面那套：試跑結果（`UpgradeNote`，`{"upgrade_note":"<原文>"}` 或 `{"upgrade_note":null}`）。
 //! 它是換新版前用**新版**程式跑 `foreman selfcheck` 時，交給開著的**舊版**控制程式寫的：兩邊的格式號、資料檔結構版本
@@ -30,6 +31,7 @@ use crate::store::{
     Brief, DropTrial, Edit, JobId, Millis, Move, NewJob, Opening, Project, Publish, StoreError,
     SwitchHow, Words,
 };
+use crate::who::Kind;
 use foreman_core::snapshot::Snapshot;
 use foreman_core::table::Value;
 use serde::{Deserialize, Serialize};
@@ -255,6 +257,56 @@ impl Ask {
             Ask::WebPairStage => "取測試環境配對碼",
             Ask::WebOff => "關網頁按鈕",
             Ask::ReleaseAccount { .. } => "放開帳號",
+        }
+    }
+
+    /// 歸哪一欄（誰下的收不收，見 `who`）。指令那頭（`Door`）與控制程式那頭（`serve`）都照這裡，歸欄只有一份；
+    /// 列滿、不寫 `_ =>`：多一種要求不寫歸哪欄就編不過。README「誰下的指令收不收」那張表是第二份，
+    /// `tests/readme_who.rs` 拿它對這裡。
+    pub fn kind(&self) -> Column {
+        let is = Column::Is;
+        match self {
+            Ask::OpenJob(_)
+            | Ask::Retry { .. }
+            | Ask::SendBack { .. }
+            | Ask::Give { .. }
+            | Ask::Edit { .. }
+            | Ask::PublishTable(_)
+            | Ask::DropTrial(_)
+            | Ask::SetProject(_)
+            | Ask::ReleaseAccount { .. }
+            | Ask::WebOff => is(Kind::Open),
+            Ask::Move { mv, .. } => match mv {
+                Move::Start | Move::To(_) => is(Kind::Open),
+                // 指令下的放棄沒有復原（網頁那顆有 10 秒復原）；併進別件把這件收掉。
+                Move::Drop { .. } | Move::MergeInto { .. } => is(Kind::Authority),
+            },
+            Ask::Approve { .. }
+            | Ask::Reject { .. }
+            | Ask::SwitchTable { .. }
+            | Ask::SwitchBack { .. }
+            | Ask::PickUpgrade { .. }
+            | Ask::UndoUpgrade { .. }
+            | Ask::WebPair => is(Kind::Authority),
+            Ask::WebPairStage => is(Kind::StagePair),
+            Ask::SetCriteria { job, .. } => Column::Criteria(*job),
+        }
+    }
+}
+
+/// `Ask::kind` 的答案：直接知道歸哪欄，或是改完成條件、要看那件工作的條件鎖了沒（`Kind::Criteria`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Column {
+    Is(Kind),
+    Criteria(JobId),
+}
+
+impl Column {
+    /// 補上鎖了沒（改完成條件那種才看）。
+    pub fn with_lock(self, locked: bool) -> Kind {
+        match self {
+            Column::Is(kind) => kind,
+            Column::Criteria(_) => Kind::Criteria { locked },
         }
     }
 }

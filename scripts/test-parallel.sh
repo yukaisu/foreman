@@ -45,6 +45,8 @@ if [ -n "$expect" ] && [ -z "$list_file" ]; then
 fi
 
 cd "$(dirname "$0")/.."
+# 測試檔直接執行、不經 cargo，吃不到 .cargo/config.toml 的 [env]：補同一個預設值（開發版當成你本人下的指令，見那份檔）。
+export FOREMAN_TEST_AS="${FOREMAN_TEST_AS:-person}"
 jobs=4
 # 最慢的幾個先起，整套比較快結束；跟 target 名完全相等才算。只影響快慢。
 # stuck_hundred 單獨跑只要 16 秒，但吃 CPU，在 GitHub 上跟別人一起跑要 30～75 秒；太晚起的話最後只剩它在跑。

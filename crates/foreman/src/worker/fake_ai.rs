@@ -40,6 +40,10 @@
 //! 等回答時讀到的插話照樣印「讀到了」（學 Claude Code 加 `--replay-user-messages`）。
 //! `fake: tool`、`fake: ask-unknown` 不能跟 `hear`、`hear-after`、`ignore-term` 一起用（都要讀輸入，一起給算錯）。
 //!
+//! 參數 `raw-ask <通道> <一行>`：不讀輸入、不演，學 AI 不經指令、自己連控制程式的指令通道（`<資料檔>.sock`）：
+//! 送那一行（後面補換行）、讀回一行照印，結束碼 0；連不上、送不出、讀不到結束碼 2。測試拿它驗控制程式那頭認得出是誰連進來
+//! （`tests/inbox_who.rs`）。
+//!
 //! 參數 `--session-id <編號>`（開新對話）或 `--resume <編號>`（接回）：讀完題目後先印一行「對話開了」
 //! （`line::session_line`），學 Claude Code 收到第一句話才開對話；都沒給就不印。
 //!
@@ -144,6 +148,11 @@ struct Opts {
 }
 
 pub fn main(args: &[OsString]) -> u8 {
+    if let [first, sock, line] = args
+        && first == "raw-ask"
+    {
+        return raw_ask(Path::new(sock), line);
+    }
     let opts = match parse_args(args) {
         Ok(opts) => opts,
         Err(why) => return refuse(&why),
@@ -944,4 +953,31 @@ fn parse_record_line(line: &str) -> Option<RecordEntry> {
         pid: pid.parse().ok()?,
         note,
     })
+}
+
+/// `raw-ask`：自己連指令通道送一行、印回的一行（見檔頭）。
+fn raw_ask(sock: &Path, line: &OsString) -> u8 {
+    use std::io::Read;
+    let mut stream = match std::os::unix::net::UnixStream::connect(sock) {
+        Ok(s) => s,
+        Err(e) => return refuse(&format!("連不上 {}：{e}", sock.display())),
+    };
+    let mut bytes = line.as_encoded_bytes().to_vec();
+    bytes.push(b'\n');
+    let timeout = Some(Duration::from_secs(10));
+    let sent = stream
+        .set_read_timeout(timeout)
+        .and_then(|()| stream.write_all(&bytes));
+    if let Err(e) = sent {
+        return refuse(&format!("送不出去：{e}"));
+    }
+    let mut got = Vec::new();
+    match std::io::BufReader::new((&stream).take(1 << 20)).read_until(b'\n', &mut got) {
+        Ok(n) if n > 0 => {
+            say(String::from_utf8_lossy(&got).trim_end());
+            0
+        }
+        Ok(_) => refuse("控制程式沒回就斷了"),
+        Err(e) => refuse(&format!("讀不到回覆：{e}")),
+    }
 }

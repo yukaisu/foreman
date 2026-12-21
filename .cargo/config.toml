@@ -1,0 +1,6 @@
+# `cargo test`、`cargo run` 跑的程式預設帶這個環境變數：開發版的控制程式與指令照它認「這次下指令的是誰」，
+# 當成你本人（見 crates/foreman/src/who.rs 的 test_as）。不設的話，測試在 Claude Code 裡跑會被認成編輯器裡的 AI、
+# 在 GitHub 上跑會被認成工作裡的 AI，核准這類指令全被擋。已經設了的不蓋：要測別種身分的測試自己設、或拿掉。
+# 正式版（release）程式碼裡根本沒有這段，設了也沒用。scripts/test-parallel.sh 不經 cargo，自己補同一個預設值。
+[env]
+FOREMAN_TEST_AS = "person"

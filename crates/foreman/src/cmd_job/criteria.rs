@@ -2,24 +2,21 @@
 //! `foreman job criteria <編號> --set <檔> --why <理由> --seen <版本號>`：附理由改成檔裡那份（一行一條，空行不算）。
 //!
 //! 刻意這樣，改之前先讀：
-//! - 改條件只准人做。資料檔那層拒絕程式送的；這裡再擋「工人起的 AI 在自己的資料夾下這個指令」：
-//!   環境裡有工人給 AI 的 `FOREMAN_JOB` 或 `FOREMAN_RUN` 就拒絕、結束碼 2。擋得到不小心的，
-//!   擋不到故意拿掉這兩個環境變數的（真正擋住要把 AI 關進碰不到指令的地方，是之後的事）；歷史記成「指令」，事後查得到。
+//! - 改條件只准人做。資料檔那層拒絕程式送的；`Door` 再認是誰下的（`who`）：工作裡的 AI 下的一律不收（結束碼 2）；
+//!   條件鎖住之後改的是「怎樣算做完」，只收你本人；還沒鎖、改的是草稿（核准時鎖成那一份）時編輯器裡的 AI 也收。
+//!   鎖了沒照下面先讀的那一列判；讀完到寫入之間被鎖住的話版本號變了，寫入被擋成舊的。歷史記成「指令」，事後查得到。
 //! - 每一版的全文從歷史讀（鎖住那筆、每次改的那筆），不另存一份：歷史只加不刪，就是正本。
 //! - 條目長怎樣才收、理由空白、跟現在一樣，都由照表那段（`foreman_core::decide`）判，這裡不另寫一份。
 
-use super::act::{checked_row, read_row, send_event};
+use super::act::{checked_row, read_row};
 use super::args::SetCriteria;
 use super::text::{self, Steps};
 use super::{Ctx, open_reader, report};
 use crate::cmd_table::say;
 use crate::inbox::door::Door;
-use crate::store::{HistoryRow, JobId, StoreError};
+use crate::store::{Act, Actor, HistoryRow, JobId, StoreError};
 use foreman_core::criteria::BLANK;
 use foreman_core::decide::{Event, Note, Refusal};
-
-/// 工人起 AI 時設的環境變數（`worker/run.rs`）；看到其中一個就當是 AI 在下指令。
-pub const AI_ENV: [&str; 2] = ["FOREMAN_JOB", "FOREMAN_RUN"];
 
 pub fn show(ctx: &Ctx, job: JobId) -> u8 {
     let read = match read_row(ctx, job) {
@@ -71,12 +68,6 @@ pub fn show(ctx: &Ctx, job: JobId) -> u8 {
 }
 
 pub fn set(ctx: &Ctx, job: JobId, cmd: &SetCriteria) -> u8 {
-    if let Some(name) = AI_ENV.iter().find(|n| std::env::var_os(n).is_some()) {
-        eprintln!(
-            "不收：環境裡有 {name}，這是工人起的 AI 的環境，完成條件只准人改；要改請你自己在終端機下這個指令"
-        );
-        return 2;
-    }
     let text = match std::fs::read_to_string(&cmd.file) {
         Ok(t) => t,
         Err(e) => {
@@ -97,6 +88,7 @@ pub fn set(ctx: &Ctx, job: JobId, cmd: &SetCriteria) -> u8 {
         Err(code) => return code,
     };
     let old = read.row.job.criteria.locked.as_ref().map(|l| l.version);
+    let locked = old.is_some();
     let door = match Door::open(&ctx.db, super::clock()) {
         Ok(d) => d,
         Err(e) => return report(ctx, &e),
@@ -105,7 +97,7 @@ pub fn set(ctx: &Ctx, job: JobId, cmd: &SetCriteria) -> u8 {
         items,
         why: cmd.why.clone(),
     };
-    match send_event(&door, job, cmd.seen, event) {
+    match door.apply_criteria(Act::new(job, event, Actor::Cli { seen: cmd.seen }), locked) {
         Ok(applied) => {
             let Some(new) = &applied.job.criteria.locked else {
                 // 還沒鎖：停在會鎖條件的關卡改的是草稿，按核准時鎖成這一份。

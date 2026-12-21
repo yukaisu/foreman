@@ -8,6 +8,9 @@
 //!   回 `NoReply`（結束碼 4），不知道寫了沒。
 //! - 回「不收」：`Inbox(原因)`（結束碼 2），確定沒寫。
 //!
+//! 每個寫入方法（含 `send_note`）先認是誰下的（`gate`，見 `who`）：工作裡的 AI 下的一律不收，核准這類只收你本人。
+//! 不收時兩條路都還沒走，回 `Inbox(不收：…)`。
+//!
 //! 刻意不處理：不重試、不重送（重送 `job new` 會開出第二件；帶版本號的由人重下，寫過了會被擋成舊的）。
 
 use super::serve::sock_path;
@@ -18,6 +21,7 @@ use crate::store::{
     Project, Publish, Published, StoreError, SwitchAct, SwitchBack, UndoAct,
 };
 use crate::web::pair::PairCode;
+use crate::who::{self, Kind};
 use foreman_core::decide::{Event, Refusal};
 use serde::de::DeserializeOwned;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -39,7 +43,11 @@ pub enum Door {
 
 impl Door {
     /// 先試著拿寫入權；拿不到才改走通道。其他錯照回。
+    /// 拿之前先認：工作裡的 AI 下的寫入一律不收（每一欄都不收它），連寫入權都不拿——拿了會建出新資料檔、
+    /// 把舊結構的資料檔升級。拿掉這道 `tests/cli_job.rs`、`tests/cli_project.rs` 斷言資料檔不在那兩處紅。
+    /// 擋不到：`job new`、`project set` 在這之前先建好放資料檔的資料夾，被擋時資料夾可能已經建了（空的）。
     pub fn open(db: &Path, clock: Clock) -> Result<Door, StoreError> {
+        who::allowed(Kind::Open, &who::me()).map_err(StoreError::Inbox)?;
         match Writer::open(db, clock) {
             Ok(w) => Ok(Door::Own(w)),
             Err(locked @ StoreError::Locked { .. }) => Ok(Door::Daemon {
@@ -60,59 +68,92 @@ impl Door {
         Door::open(db, clock)
     }
 
+    /// 寫之前先認是誰下的（`who`）：照 `Ask::kind` 歸欄，不收回 `Inbox(不收：…)`（結束碼 2），兩條路都還沒寫。
+    /// 控制程式那頭收到時會再判一次（`serve`），那才是真的擋；這裡先判，訊息早、好讀，控制程式沒開時也擋得到。
+    /// `locked`：改完成條件時那件工作的條件鎖了沒；不知道（`None`）當鎖了，只收你本人。
+    fn gate(&self, ask: &Ask, locked: Option<bool>) -> Result<(), StoreError> {
+        let kind = ask.kind().with_lock(locked.unwrap_or(true));
+        who::allowed(kind, &who::me()).map_err(StoreError::Inbox)
+    }
+
     pub fn open_job(&self, new: NewJob) -> Result<JobId, StoreError> {
+        let ask = Ask::OpenJob(Box::new(NewAsk::from_job(new.clone())));
+        self.gate(&ask, None)?;
         match self {
             Door::Own(w) => w.handle().open_job(new),
-            Door::Daemon { .. } => self.ask(None, Ask::OpenJob(Box::new(NewAsk::from_job(new)))),
+            Door::Daemon { .. } => self.ask(None, ask),
         }
     }
 
     pub fn move_job(&self, act: MoveAct) -> Result<Applied, StoreError> {
+        let seen = act.actor.seen();
+        let job = act.job;
+        let ask = Ask::Move {
+            job,
+            mv: act.mv.clone(),
+            seen: seen.unwrap_or_default(),
+        };
+        self.gate(&ask, None)?;
         match self {
             Door::Own(w) => w.handle().move_job(act),
             Door::Daemon { .. } => {
-                let seen = human(act.actor.seen())?;
-                let (job, mv) = (act.job, act.mv);
-                self.ask(Some(job), Ask::Move { job, mv, seen })
+                human(seen)?;
+                self.ask(Some(job), ask)
             }
         }
     }
 
     /// 通道只收人會送的事件；其他（只有程式自己會送的）回 `Refused(NotNow)`，指令不會這樣叫，防呆。
+    /// 改完成條件不知道鎖了沒，當鎖了；知道的用 `apply_criteria`。
     pub fn apply(&self, act: Act) -> Result<Applied, StoreError> {
-        if let Door::Own(w) = self {
-            return w.handle().apply(act);
-        }
-        let seen = human(act.actor.seen())?;
+        self.apply_locked(act, None)
+    }
+
+    /// 改完成條件：`locked` 是下指令前讀到那件工作的條件鎖了沒。讀完到寫入之間被鎖住的話，
+    /// 版本號已經變了，寫入照現在的規則被擋成舊的。
+    pub fn apply_criteria(&self, act: Act, locked: bool) -> Result<Applied, StoreError> {
+        self.apply_locked(act, Some(locked))
+    }
+
+    fn apply_locked(&self, act: Act, locked: Option<bool>) -> Result<Applied, StoreError> {
         let job = act.job;
+        let seen = act.actor.seen();
         // 列滿、不寫 `_ =>`：多一種事件這裡編不過，逼人決定它要不要過通道。
-        let ask = match act.event {
-            Event::Approve { run } => Ask::Approve { job, run, seen },
+        let ask = match act.event.clone() {
+            Event::Approve { run } => Ask::Approve {
+                job,
+                run,
+                seen: seen.unwrap_or_default(),
+            },
             Event::Reject { run, note } => Ask::Reject {
                 job,
                 run,
                 note,
-                seen,
+                seen: seen.unwrap_or_default(),
             },
-            Event::Retry { run } => Ask::Retry { job, run, seen },
+            Event::Retry { run } => Ask::Retry {
+                job,
+                run,
+                seen: seen.unwrap_or_default(),
+            },
             Event::SendBack { run, note } => Ask::SendBack {
                 job,
                 run,
                 note,
-                seen,
+                seen: seen.unwrap_or_default(),
             },
             Event::GiveFact { run, fact, value } => Ask::Give {
                 job,
                 run,
                 fact,
                 value,
-                seen,
+                seen: seen.unwrap_or_default(),
             },
             Event::SetCriteria { items, why } => Ask::SetCriteria {
                 job,
                 items,
                 why,
-                seen,
+                seen: seen.unwrap_or_default(),
             },
             Event::Start
             | Event::Next
@@ -129,120 +170,127 @@ impl Door {
             | Event::Answered { .. }
             | Event::AfterCancelled { .. } => return Err(StoreError::Refused(Refusal::NotNow)),
         };
-        self.ask(Some(job), ask)
+        self.gate(&ask, locked)?;
+        match self {
+            Door::Own(w) => w.handle().apply(act),
+            Door::Daemon { .. } => {
+                human(seen)?;
+                self.ask(Some(job), ask)
+            }
+        }
     }
 
     pub fn edit_job(&self, act: EditAct) -> Result<Applied, StoreError> {
+        let seen = act.actor.seen();
+        let job = act.job;
+        let ask = Ask::Edit {
+            job,
+            edit: act.edit.clone(),
+            seen: seen.unwrap_or_default(),
+        };
+        self.gate(&ask, None)?;
         match self {
             Door::Own(w) => w.handle().edit_job(act),
             Door::Daemon { .. } => {
-                let seen = human(act.actor.seen())?;
-                let (job, edit) = (act.job, act.edit);
-                self.ask(Some(job), Ask::Edit { job, edit, seen })
+                human(seen)?;
+                self.ask(Some(job), ask)
             }
         }
     }
 
     /// 發布步驟表。走通道時一律記成指令（`serve::to_store`），`by` 只在自己寫時用。
     pub fn publish_table(&self, p: Publish, by: By) -> Result<Published, StoreError> {
+        let ask = Ask::PublishTable(p.clone());
+        self.gate(&ask, None)?;
         match self {
             Door::Own(w) => w.handle().publish_table(p, by),
-            Door::Daemon { .. } => self.ask(None, Ask::PublishTable(p)),
+            Door::Daemon { .. } => self.ask(None, ask),
         }
     }
 
     /// 取消試用。走通道時一律記成指令。
     pub fn drop_trial(&self, d: DropTrial, by: By) -> Result<Dropped, StoreError> {
+        let ask = Ask::DropTrial(d.clone());
+        self.gate(&ask, None)?;
         match self {
             Door::Own(w) => w.handle().drop_trial(d, by),
-            Door::Daemon { .. } => self.ask(None, Ask::DropTrial(d)),
+            Door::Daemon { .. } => self.ask(None, ask),
         }
     }
 
     /// 換版。走通道時一律記成指令。
     pub fn switch_table(&self, act: SwitchAct) -> Result<Applied, StoreError> {
+        let ask = Ask::SwitchTable {
+            job: act.job,
+            to: act.to,
+            how: act.how.clone(),
+            why: act.why.clone(),
+            seen: act.seen,
+        };
+        self.gate(&ask, None)?;
         match self {
             Door::Own(w) => w.handle().switch_table(act),
-            Door::Daemon { .. } => {
-                let ask = Ask::SwitchTable {
-                    job: act.job,
-                    to: act.to,
-                    how: act.how,
-                    why: act.why,
-                    seen: act.seen,
-                };
-                self.ask(Some(act.job), ask)
-            }
+            Door::Daemon { .. } => self.ask(Some(act.job), ask),
         }
     }
 
     /// 換回。走通道時一律記成指令。
     pub fn switch_back(&self, act: SwitchBack) -> Result<Applied, StoreError> {
+        let ask = Ask::SwitchBack {
+            job: act.job,
+            why: act.why.clone(),
+            seen: act.seen,
+        };
+        self.gate(&ask, None)?;
         match self {
             Door::Own(w) => w.handle().switch_back(act),
-            Door::Daemon { .. } => {
-                let SwitchBack { job, why, seen, .. } = act;
-                self.ask(Some(job), Ask::SwitchBack { job, why, seen })
-            }
+            Door::Daemon { .. } => self.ask(Some(act.job), ask),
         }
     }
 
     /// 改版工作拿不準的那件選做法。走通道時一律記成指令。
     pub fn pick_upgrade(&self, act: PickAct) -> Result<Applied, StoreError> {
+        let ask = Ask::PickUpgrade {
+            upgrade: act.upgrade,
+            job: act.job,
+            choice: act.choice.clone(),
+            seen: act.seen,
+        };
+        self.gate(&ask, None)?;
         match self {
             Door::Own(w) => w.handle().pick_upgrade(act),
-            Door::Daemon { .. } => {
-                let PickAct {
-                    upgrade,
-                    job,
-                    choice,
-                    seen,
-                    ..
-                } = act;
-                let ask = Ask::PickUpgrade {
-                    upgrade,
-                    job,
-                    choice,
-                    seen,
-                };
-                self.ask(Some(upgrade), ask)
-            }
+            Door::Daemon { .. } => self.ask(Some(act.upgrade), ask),
         }
     }
 
     /// 改版工作換過的那件換回去。走通道時一律記成指令。
     pub fn undo_upgrade(&self, act: UndoAct) -> Result<Applied, StoreError> {
+        let ask = Ask::UndoUpgrade {
+            upgrade: act.upgrade,
+            job: act.job,
+            why: act.why.clone(),
+            seen: act.seen,
+        };
+        self.gate(&ask, None)?;
         match self {
             Door::Own(w) => w.handle().undo_upgrade(act),
-            Door::Daemon { .. } => {
-                let UndoAct {
-                    upgrade,
-                    job,
-                    why,
-                    seen,
-                    ..
-                } = act;
-                let ask = Ask::UndoUpgrade {
-                    upgrade,
-                    job,
-                    why,
-                    seen,
-                };
-                self.ask(Some(job), ask)
-            }
+            Door::Daemon { .. } => self.ask(Some(act.job), ask),
         }
     }
 
     /// 登記專案（同名的整列換掉）。
     pub fn set_project(&self, p: Project) -> Result<(), StoreError> {
+        let ask = Ask::SetProject(p.clone());
+        self.gate(&ask, None)?;
         match self {
             Door::Own(w) => w.handle().set_project(p, By::Cli),
-            Door::Daemon { .. } => self.ask(None, Ask::SetProject(p)),
+            Door::Daemon { .. } => self.ask(None, ask),
         }
     }
 
     /// 打開網頁按鈕、取一組配對碼。碼只放在控制程式的記憶體裡，所以控制程式沒開（自己拿到寫入權）時回 `None`。
     pub fn web_pair(&self) -> Result<Option<PairCode>, StoreError> {
+        self.gate(&Ask::WebPair, None)?;
         match self {
             Door::Own(_) => Ok(None),
             Door::Daemon { .. } => self.ask(None, Ask::WebPair).map(Some),
@@ -251,6 +299,7 @@ impl Door {
 
     /// 同 `web_pair`，但只向帶測試環境記號的控制程式要（`Ask::WebPairStage`）：通道接到別的控制程式就被拒。
     pub fn web_pair_stage(&self) -> Result<Option<PairCode>, StoreError> {
+        self.gate(&Ask::WebPairStage, None)?;
         match self {
             Door::Own(_) => Ok(None),
             Door::Daemon { .. } => self.ask(None, Ask::WebPairStage).map(Some),
@@ -259,6 +308,7 @@ impl Door {
 
     /// 關掉網頁按鈕、配過的全部作廢；回作廢幾個。
     pub fn web_off(&self) -> Result<usize, StoreError> {
+        self.gate(&Ask::WebOff, None)?;
         match self {
             Door::Own(w) => w.handle().web_off(),
             Door::Daemon { .. } => self.ask(None, Ask::WebOff),
@@ -267,6 +317,10 @@ impl Door {
 
     /// 放開一個停著的帳號（撞額度停的）；回它原本有沒有停著。
     pub fn release_account(&self, account: &str) -> Result<bool, StoreError> {
+        let ask = Ask::ReleaseAccount {
+            account: account.to_string(),
+        };
+        self.gate(&ask, None)?;
         match self {
             Door::Own(w) => w
                 .handle()
@@ -275,12 +329,7 @@ impl Door {
                     by: By::Cli,
                 })
                 .map(|hit| !hit.is_empty()),
-            Door::Daemon { .. } => self.ask(
-                None,
-                Ask::ReleaseAccount {
-                    account: account.to_string(),
-                },
-            ),
+            Door::Daemon { .. } => self.ask(None, ask),
         }
     }
 
@@ -356,6 +405,10 @@ pub enum NoteSent {
 /// **完全不開資料檔**：試跑用的是下一版程式，`Writer::open` 拿到鎖就會把原檔升級成新版格式，舊版就讀不了；
 /// 所以只找通道，連得上才送，連不上（控制程式沒開）就不寫。拿掉這個限制 tests/cli_selfcheck.rs 原檔不變那支紅。
 pub fn send_note(db: &Path, note: Option<String>) -> NoteSent {
+    // 頁頂提醒是給人看的系統狀態：工作裡的 AI 下的不送（跟開工作同一欄，`Kind::Open`）。
+    if let Err(why) = who::allowed(Kind::Open, &who::me()) {
+        return NoteSent::NotWritten(why);
+    }
     let Some(line) = wire::line(&wire::UpgradeNote { upgrade_note: note }) else {
         return NoteSent::NotWritten("試跑結果轉不成一行字".to_string());
     };

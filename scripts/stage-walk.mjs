@@ -86,7 +86,7 @@ async function ready() {
   return (await readFile(join(HOME, 'deployed'), 'utf8')).trim();
 }
 
-// 還沒結束的工作（改版工作與 --park 留下的不算）：上一輪沒過留下的，先看原因再 job drop，免得兩件搶額度。
+// 還沒結束的工作（改版工作與 --park 留下的不算）：上一輪沒過留下的，先看原因再到網頁按〔放棄〕（指令下的放棄只收使用者本人），免得兩件搶額度。
 function leftovers() {
   const parked = readParked();
   return sql(`SELECT j.id, j.title, j.status FROM jobs j JOIN table_versions t ON t.fingerprint = j.fingerprint
@@ -148,7 +148,7 @@ const say = (item, ok, proof) => {
 
 const deployed = await ready();
 const left = leftovers();
-if (left.length) stop(`還有沒結束的工作：${left.map((j) => `工作 ${j.id}「${j.title}」（${j.status}）`).join('、')}。先看原因再 ${BIN} job drop`);
+if (left.length) stop(`還有沒結束的工作：${left.map((j) => `工作 ${j.id}「${j.title}」（${j.status}）`).join('、')}。先看原因，再到測試環境的網頁點開那件按〔放棄〕（指令下的放棄只收使用者本人）`);
 const note = tableNote();
 if (note) {
   notes.push(note);

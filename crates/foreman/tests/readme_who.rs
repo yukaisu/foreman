@@ -1,0 +1,180 @@
+//! README「誰下的指令收不收」那張表，跟程式的歸欄（`Ask::kind`）與收不收（`who::allowed`）對得上：
+//! 表是第二份，正本在程式。每列第一欄每個反引號包住的指令，拿它送的要求（照通道格式寫的樣本）算出三種人收不收，
+//! 要跟後三欄一樣；指令那邊有的都要在表裡，表裡的都要認得。
+//!
+//! 邊界：`job criteria --set` 那兩列看第一欄有沒有「核准之後」分鎖了沒；`web pair` 那列有「測試環境」就是測試環境取碼。
+//! `selfcheck` 交的試跑結果不是 `Ask`（另一種要求，`serve_note`、`send_note` 照開工作那欄判），這裡照開工作那欄算。
+//! 保護不到：只有網頁送的要求（改去處、併進別件、改標題主線）不在表裡；表下面那幾段說明寫得對不對（靠審查）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod web_common;
+
+use foreman::inbox::wire::{Ask, Request};
+use foreman::who::{Asker, Kind, allowed};
+use web_common::{repo, section, table, ticked};
+
+const HEADER: &str = "| 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |";
+
+/// 指令 → 它送的要求（`tests/inbox_wire.rs` 逐字樣本裡的同一種）。`None` 是 `selfcheck`。
+fn sample(command: &str) -> Option<Option<&'static str>> {
+    Some(Some(match command {
+        "job new" => {
+            r#"{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{},"after":[],"not_before":null,"moved_from":null,"opening":"undecided","stream":null,"brief":{"purpose":null,"about":null,"risk_why":null}}}"#
+        }
+        "job start" => r#"{"move":{"job":1,"mv":"start","seen":2}}"#,
+        "job retry" => r#"{"retry":{"job":1,"run":4,"seen":2}}"#,
+        "job retry --send-back" => r#"{"send_back":{"job":1,"run":4,"note":"修","seen":2}}"#,
+        "job give" => r#"{"give":{"job":1,"run":4,"fact":"size","value":5,"seen":2}}"#,
+        "project set" => {
+            r#"{"set_project":{"name":"demo","path":"/work/demo","remote":null,"branch":"main","checks":null}}"#
+        }
+        "account release" => r#"{"release_account":{"account":"a@x.com"}}"#,
+        "table publish" => {
+            r#"{"publish_table":{"snapshot":{"fingerprint":"cd","body":"{}"},"trial":true,"why":"試"}}"#
+        }
+        "table drop-trial" => r#"{"drop_trial":{"name":"demo","why":"不試了"}}"#,
+        "web off" => r#""web_off""#,
+        "job criteria --set" => {
+            r#"{"set_criteria":{"job":1,"items":["甲"],"why":"寫清楚","seen":4}}"#
+        }
+        "job approve" => r#"{"approve":{"job":1,"run":4,"seen":2}}"#,
+        "job reject" => r#"{"reject":{"job":1,"run":4,"note":"再看","seen":2}}"#,
+        "job drop" => r#"{"move":{"job":1,"mv":{"drop":{"reason":"不要了"}},"seen":2}}"#,
+        "job switch" => {
+            r#"{"switch_table":{"job":1,"to":2,"how":"move_on","why":"照新版","seen":2}}"#
+        }
+        "job switch-back" => r#"{"switch_back":{"job":1,"why":"判錯了","seen":3}}"#,
+        "upgrade pick" => r#"{"pick_upgrade":{"upgrade":4,"job":3,"choice":"a","seen":4}}"#,
+        "upgrade undo" => r#"{"undo_upgrade":{"upgrade":4,"job":2,"why":"不用","seen":5}}"#,
+        "web pair" => r#""web_pair""#,
+        "selfcheck" => return Some(None),
+        _ => return None,
+    }))
+}
+
+const COMMANDS: [&str; 20] = [
+    "job new",
+    "job start",
+    "job retry",
+    "job retry --send-back",
+    "job give",
+    "project set",
+    "account release",
+    "table publish",
+    "table drop-trial",
+    "web off",
+    "job criteria --set",
+    "job approve",
+    "job reject",
+    "job drop",
+    "job switch",
+    "job switch-back",
+    "upgrade pick",
+    "upgrade undo",
+    "web pair",
+    "selfcheck",
+];
+
+fn ask(json: &str) -> Ask {
+    let line = format!(
+        r#"{{"format":{},"schema":{},"ask":{json}}}"#,
+        foreman::inbox::wire::FORMAT,
+        foreman::inbox::wire::schema()
+    );
+    let req: Request = foreman::inbox::wire::read_request(line.as_bytes()).unwrap();
+    req.ask
+}
+
+fn cell(yes: bool) -> &'static str {
+    if yes { "收" } else { "不收" }
+}
+
+/// 對不上的地方，一處一句。
+fn problems(readme: &str) -> Vec<String> {
+    let t = table(&section(readme, "### 誰下的指令收不收"), HEADER);
+    let mut found = Vec::new();
+    let mut seen = Vec::new();
+    let people = [
+        Asker::Person,
+        Asker::EditorAi { why: String::new() },
+        Asker::JobAi { why: String::new() },
+    ];
+    for row in &t.rows {
+        let names = ticked(&row[0]);
+        if names.is_empty() {
+            found.push(format!("這列第一欄沒有指令：{}", row[0]));
+        }
+        for name in names {
+            let Some(json) = sample(&name) else {
+                found.push(format!("表裡的 `{name}` 認不得"));
+                continue;
+            };
+            seen.push(name.clone());
+            let kind = match json {
+                None => Kind::Open,
+                Some(json) => {
+                    let mut a = ask(json);
+                    if name == "web pair" && row[0].contains("測試環境") {
+                        a = Ask::WebPairStage;
+                    }
+                    a.kind().with_lock(row[0].contains("核准之後"))
+                }
+            };
+            for (k, who) in people.iter().enumerate() {
+                let want = cell(allowed(kind, who).is_ok());
+                if row[k + 1] != want {
+                    found.push(format!(
+                        "`{name}`（{}）{}那欄寫「{}」，程式是「{want}」",
+                        row[0],
+                        t.head[k + 1],
+                        row[k + 1]
+                    ));
+                }
+            }
+        }
+    }
+    for c in COMMANDS {
+        if !seen.iter().any(|s| s == c) {
+            found.push(format!("表裡沒有 `{c}`"));
+        }
+    }
+    found
+}
+
+#[test]
+fn the_readme_table_matches_the_code() {
+    let readme = std::fs::read_to_string(repo().join("README.md")).unwrap();
+    let found = problems(&readme);
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// 比對認得出寫錯欄、少寫、多寫。
+#[test]
+fn the_check_catches_each_mistake() {
+    let good = "### 誰下的指令收不收\n\n| 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |\n|---|---|---|---|\n";
+    let all_open = "| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck` | 收 | 收 | 不收 |\n";
+    let draft = "| `job criteria --set`（草稿） | 收 | 收 | 不收 |\n";
+    let only_you = "| `job approve`、`job reject`、`job drop`、`job switch`、`job switch-back`、`upgrade pick`、`upgrade undo`、`web pair` | 收 | 不收 | 不收 |\n";
+    let locked = "| `job criteria --set`（核准之後） | 收 | 不收 | 不收 |\n";
+    let stage = "| `web pair`（測試環境） | 收 | 收 | 不收 |\n";
+    let ok = format!("{good}{all_open}{draft}{only_you}{locked}{stage}");
+    assert_eq!(problems(&ok), Vec::<String>::new());
+    // 核准寫成編輯器裡的 AI 也收。
+    let wrong = ok.replacen("| 收 | 不收 | 不收 |", "| 收 | 收 | 不收 |", 1);
+    assert!(
+        problems(&wrong).iter().any(|p| p.contains("`job approve`")),
+        "{wrong}"
+    );
+    // 少寫一個。
+    let less = ok.replace("、`web off`", "");
+    assert_eq!(problems(&less), vec!["表裡沒有 `web off`".to_string()]);
+    // 多寫一個認不得的。
+    let more = ok.replace("`web off`", "`web off`、`web open`");
+    assert_eq!(
+        problems(&more),
+        vec!["表裡的 `web open` 認不得".to_string()]
+    );
+    // 鎖住之後那列沒寫「核准之後」：當成草稿算，編輯器裡的 AI 那欄對不上。
+    let unlabeled = ok.replace("（核准之後）", "（鎖了）");
+    assert!(!problems(&unlabeled).is_empty());
+}

@@ -243,6 +243,9 @@ pub fn report(ctx: &Ctx, e: &StoreError) -> u8 {
             ctx.cmd("list")
         ),
         StoreError::NotCurrent { .. } => format!("出錯：{e}；控制程式開著的話，先用新版重啟它"),
+        // 認出不是該收的人下的（`who`）：那句話本身就講清楚了，照原樣印，不套「控制程式不收」
+        // （指令那頭自己擋的時候根本沒連控制程式）。
+        StoreError::Inbox(why) if why.starts_with(crate::who::REFUSED) => why.clone(),
         other if code == 1 => format!("沒有照做：{other}"),
         other => format!("出錯：{other}"),
     };

@@ -1,16 +1,17 @@
 //! 配對、按鈕的門、`foreman web pair|off`：真的起 `foreman run`，從外面用連線與指令試。
 //!
-//! 取碼的指令要在終端機裡下：用系統的 `script` 給它一個。測試常常就是在 Claude Code 裡跑，所以每次都拿掉那幾個
-//! 環境變數、另給一個假的 `/proc`（`FOREMAN_TEST_PROC`，只有開發建置認），該擋的那幾項再各自加回來。
+//! 取碼的指令要在終端機裡下：用系統的 `script` 給它一個。是誰下的由開發版的「當成誰」開關（`FOREMAN_TEST_AS`，
+//! `cargo test` 預設 person）決定，該擋的各自設成 editor、job，或拿掉開關改用工人記號試真的認法。
+//! 管理組、上層程式那幾步的認法在 `tests/who_asks.rs` 用假的 `/proc`、`/sys` 試；AI 直接連指令通道要碼在
+//! `tests/inbox_who.rs` 試。
 //!
-//! 保護不到：AI 自己連指令通道要碼、直接改資料檔塞鑰匙（擋不住，歸「退不回的動作要你點頭」那一關）。
+//! 保護不到：直接改資料檔塞鑰匙（歸「AI 碰不到控制程式的檔」那一層）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod exec_file;
 mod http_common;
 mod store_common;
 
-use foreman::cmd_web::under_claude;
 use foreman::inbox::door::Door;
 use http_common::{home, post};
 use serde_json::{Value, json};
@@ -21,7 +22,7 @@ use std::time::{Duration, Instant};
 use store_common::{clock, open_writer, temp_dir};
 
 const BIN: &str = env!("CARGO_BIN_EXE_foreman");
-/// 這幾個在的話取碼一定被擋；測試自己可能就在這種環境裡跑。
+/// 這幾個在的話照真的認法取碼一定被擋；測試自己可能就在這種環境裡跑。
 const AI_VARS: [&str; 3] = ["CLAUDECODE", "FOREMAN_JOB", "FOREMAN_RUN"];
 
 struct Site {
@@ -122,9 +123,16 @@ impl Site {
         for v in AI_VARS {
             c.env_remove(v);
         }
-        c.env("FOREMAN_TEST_PROC", self.dir.join("proc"))
-            .envs(vars.iter().copied())
-            .stdin(Stdio::null())
+        c.env("FOREMAN_TEST_PROC", self.dir.join("proc"));
+        // 值給空字串的是要拿掉（例如「當成誰」開關，要測真的認法時）。
+        for (k, v) in vars {
+            if v.is_empty() {
+                c.env_remove(k);
+            } else {
+                c.env(k, v);
+            }
+        }
+        c.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let out = c.spawn().unwrap().wait_with_output().unwrap();
@@ -235,10 +243,20 @@ fn a_code_pairs_one_browser_and_the_key_lives_until_buttons_are_turned_off() {
     assert_eq!(home(at, Some(&first))["paired"], true);
     assert_eq!(pair(at, &code)["error"], "code_used");
 
-    // 關掉：配過的兩個一起失效；這個指令不挑人，輸出不是終端機也收。
+    // 關掉：工作裡的 AI 下的不收；編輯器裡的 AI 收，輸出不是終端機也收。配過的兩個一起失效。
     let mut off = Command::new(BIN);
     off.args(["web", "off", "--db"]).arg(&s.db);
-    let (code, said) = s.finish(off, &[("CLAUDECODE", "1")]);
+    let (code, said) = s.finish(off, &[("FOREMAN_TEST_AS", "job")]);
+    assert_eq!(code, 2, "{said}");
+    assert!(said.contains("不收：這是工作裡的 AI 下的指令"), "{said}");
+    assert_eq!(
+        home(at, Some(&first))["paired"],
+        true,
+        "工作裡的 AI 關掉了按鈕"
+    );
+    let mut off = Command::new(BIN);
+    off.args(["web", "off", "--db"]).arg(&s.db);
+    let (code, said) = s.finish(off, &[("FOREMAN_TEST_AS", "editor")]);
     assert_eq!(code, 0, "{said}");
     assert!(said.contains("配過的 2 個瀏覽器一起失效"), "{said}");
     for key in [&first, &second] {
@@ -292,27 +310,30 @@ fn codes_are_only_given_to_a_person_at_a_terminal() {
     let (_d, at) = s.up();
     for (what, vars, want) in [
         (
-            "Claude Code 的環境",
-            vec![("CLAUDECODE", "1")],
-            "這裡是 Claude Code 的環境",
+            "編輯器裡的 AI",
+            vec![("FOREMAN_TEST_AS", "editor")],
+            "這是編輯器裡的 AI 下的指令",
         ),
         (
+            "工作裡的 AI",
+            vec![("FOREMAN_TEST_AS", "job")],
+            "這是工作裡的 AI 下的指令",
+        ),
+        // 拿掉開關照真的認法：工人記號在第一步就認出來。
+        (
             "控制程式起的 AI",
-            vec![("FOREMAN_JOB", "7")],
+            vec![("FOREMAN_TEST_AS", ""), ("FOREMAN_JOB", "7")],
             "環境裡有 FOREMAN_JOB",
         ),
         (
             "控制程式起的 AI",
-            vec![("FOREMAN_RUN", "2")],
+            vec![("FOREMAN_TEST_AS", ""), ("FOREMAN_RUN", "2")],
             "環境裡有 FOREMAN_RUN",
         ),
     ] {
         let (code, said) = s.web("pair", &vars);
         assert_eq!(code, 2, "{what}：{said}");
-        assert!(
-            said.starts_with("不收：配對碼只能在你自己的終端機取"),
-            "{said}"
-        );
+        assert!(said.starts_with("不收："), "{said}");
         assert!(said.contains(want), "{what}：{said}");
         assert!(said.contains("沒有產生碼，也沒有打開按鈕"), "{said}");
     }
@@ -321,60 +342,7 @@ fn codes_are_only_given_to_a_person_at_a_terminal() {
     let (code, said) = s.finish(piped, &[]);
     assert_eq!(code, 2, "{said}");
     assert!(said.contains("輸出不是終端機"), "{said}");
-    // 真的從名叫 claude 的程式底下起：用真的 /proc 認。
-    let fake = s.dir.join("claude/versions/2.0.0");
-    std::fs::create_dir_all(fake.parent().unwrap()).unwrap();
-    exec_file::copy(Path::new("/bin/bash"), &fake);
-    let line = format!(
-        "'{}' -c \"'{BIN}' web pair --db '{}'; exit \\$?\"",
-        fake.display(),
-        s.db.display()
-    );
-    let mut c = Command::new("script");
-    c.args(["-qec", &line, "/dev/null"]);
-    let (code, said) = s.finish(c, &[("FOREMAN_TEST_PROC", "/proc")]);
-    assert_eq!(code, 2, "{said}");
-    assert!(said.contains("從 Claude Code 底下起的"), "{said}");
     assert_eq!(home(at, None)["buttons_open"], false, "沒收卻打開了按鈕");
-}
-
-#[test]
-fn claude_is_found_anywhere_above_by_path_or_by_name() {
-    let dir = temp_dir("pair-proc");
-    let put = |pid: u32, name: &str, up: u32, exe: &str| {
-        let p = dir.join(pid.to_string());
-        std::fs::create_dir_all(&p).unwrap();
-        std::fs::write(p.join("stat"), format!("{pid} ({name}) S {up} 1 1 0")).unwrap();
-        if !exe.is_empty() {
-            std::os::unix::fs::symlink(exe, p.join("exe")).unwrap();
-        }
-    };
-    // 人自己的終端機：家目錄裡有 .claude、路徑裡有像的字都不算。
-    put(10, "foreman", 11, "/home/me/.claude/bin/foreman");
-    put(11, "bash) S 99 (", 12, "/bin/bash");
-    put(12, "node", 1, "/opt/claude-desktop/node");
-    put(1, "systemd", 0, "");
-    assert!(!under_claude(&dir, 10));
-    // 執行檔叫版本號，路徑有一段是 claude。
-    put(20, "foreman", 21, "/x/foreman");
-    put(21, "bash", 22, "/bin/bash");
-    put(
-        22,
-        "2.1.351",
-        1,
-        "/home/me/.local/share/claude/versions/2.1.351",
-    );
-    assert!(under_claude(&dir, 20));
-    // 讀不到執行檔在哪，只剩名字。
-    put(30, "foreman", 31, "/x/foreman");
-    put(31, "claude", 1, "");
-    assert!(under_claude(&dir, 30));
-    // 上一層剛好結束、父行程繞成圈：不當掉、不算。
-    put(40, "foreman", 4_000, "/x/foreman");
-    assert!(!under_claude(&dir, 40));
-    put(50, "a", 51, "/x/a");
-    put(51, "b", 50, "/x/b");
-    assert!(!under_claude(&dir, 50));
 }
 
 #[test]
@@ -454,16 +422,16 @@ fn bare(name: &str) -> Site {
     s
 }
 
-/// 在 Claude 裡、輸出不是終端機、還帶控制程式起的 AI 的環境變數：正式那份四樣會中三樣。
+/// 編輯器裡的 AI、輸出不是終端機：正式那份兩樣都中。
 fn pair_from_claude(s: &Site, db: &Path, vars: &[(&str, &str)]) -> (i32, String) {
     let mut c = Command::new(BIN);
     c.args(["web", "pair", "--db"]).arg(db);
-    let mut all = vec![("CLAUDECODE", "1"), ("FOREMAN_JOB", "7")];
+    let mut all = vec![("FOREMAN_TEST_AS", "editor")];
     all.extend_from_slice(vars);
     s.finish(c, &all)
 }
 
-/// 拿掉 `cmd_web.rs` 裡 `is_stage` 那道放行，這支會紅。
+/// 拿掉 `cmd_web.rs` 裡 `is_stage` 那道放行，這支會紅。工作裡的 AI 在測試環境也拿不到碼。
 #[test]
 fn a_stage_db_gives_a_code_inside_claude_and_it_pairs() {
     let s = bare("pair-stage");
@@ -483,10 +451,19 @@ fn a_stage_db_gives_a_code_inside_claude_and_it_pairs() {
         assert_eq!(first, foreman::cmd_stage::FIRST_JOB);
     }
     let (_d, at) = s.up();
+    let (code, said) = pair_from_claude(&s, &s.db, &[("FOREMAN_TEST_AS", "job")]);
+    assert_eq!(code, 2, "{said}");
+    assert!(said.starts_with("不收：這是工作裡的 AI 下的指令"), "{said}");
+    assert!(!said.contains("配對碼："), "{said}");
+    assert_eq!(
+        home(at, None)["buttons_open"],
+        false,
+        "工作裡的 AI 拿到了碼"
+    );
     let (code, said) = pair_from_claude(&s, &s.db, &[]);
     assert_eq!(code, 0, "{said}");
     assert!(
-        said.starts_with("這是測試環境的資料檔：在 Claude 裡也給碼。\n網頁按鈕打開了。配對碼："),
+        said.starts_with("這是測試環境的資料檔：編輯器裡的 AI 也給碼。\n網頁按鈕打開了。配對碼："),
         "{said}"
     );
     let digits: String = said
@@ -511,7 +488,7 @@ fn an_unmarked_db_is_still_refused_inside_claude() {
     let (code, said) = pair_from_claude(&s, &s.db, &[]);
     assert_eq!(code, 2, "{said}");
     assert!(
-        said.starts_with("不收：配對碼只能在你自己的終端機取"),
+        said.starts_with("不收：這是編輯器裡的 AI 下的指令"),
         "{said}"
     );
     assert!(!said.contains("測試環境"), "{said}");
@@ -621,7 +598,10 @@ fn a_marked_file_at_the_default_place_is_still_refused() {
         c.args(["web", "pair", "--db"])
             .arg(db)
             .env_remove("XDG_DATA_HOME");
-        let (code, said) = s.finish(c, &[("CLAUDECODE", "1"), ("HOME", home_s.as_str())]);
+        let (code, said) = s.finish(
+            c,
+            &[("FOREMAN_TEST_AS", "editor"), ("HOME", home_s.as_str())],
+        );
         assert_eq!(code, 2, "{}：{said}", db.display());
         assert!(said.starts_with("不收："), "{said}");
     }

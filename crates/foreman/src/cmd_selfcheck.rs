@@ -13,13 +13,13 @@
 //! 新版讀不回的機會跟試跑時那幾件一樣，但沒驗到；副本那一刻之後原檔的變化都不在試跑裡。
 
 use crate::cmd_job;
-use crate::cmd_job::criteria::AI_ENV;
 use crate::cmd_table::say;
 use crate::exit;
 use crate::inbox::door::{NoteSent, send_note};
 use crate::store::read::{self, CopyError, Reader};
 use crate::store::writer::{self, Writer};
 use crate::store::{JobId, Read, StoreError, schema};
+use crate::who;
 use foreman_core::decide::Status;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -128,17 +128,15 @@ pub fn note_text(why: &[String]) -> String {
 /// 試跑結果交給開著的控制程式，新首頁頁頂才看得到（`Some` 開「換新版沒換成」、`None` 收）；判定與結束碼不變。
 /// 不開原檔（見 `inbox::door::send_note`）。工人起的 AI 下這個指令不送：頁頂提醒是給人看的系統狀態。
 fn tell_daemon(db: &Path, note: Option<String>) {
-    if let Some(name) = AI_ENV.iter().find(|n| std::env::var_os(n).is_some()) {
-        say(&format!(
-            "有 {name}（工人起的 AI）：不把結果交給控制程式，網頁不會顯示"
-        ));
-        return;
-    }
     let open = note.is_some();
     match send_note(db, note) {
         NoteSent::Written if open => say("已交給開著的控制程式：新首頁頁頂會寫「換新版沒換成」"),
         NoteSent::Written => say("已交給開著的控制程式：新首頁頁頂「換新版沒換成」那行收掉了"),
         NoteSent::NoDaemon => say("控制程式沒開，網頁不會顯示這次結果"),
+        // 認出是工作裡的 AI 下的（`send_note` 先判）：沒連控制程式，不說「交了沒成」。
+        NoteSent::NotWritten(why) if why.starts_with(who::REFUSED) => {
+            say(&format!("{why}網頁不會顯示這次結果"));
+        }
         NoteSent::NotWritten(why) => say(&format!(
             "交給開著的控制程式沒成（{why}），網頁不會顯示這次結果"
         )),

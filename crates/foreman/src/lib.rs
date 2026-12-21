@@ -30,5 +30,6 @@ pub mod outbound;
 pub mod store;
 pub mod taipei;
 pub mod web;
+pub mod who;
 pub mod worker;
 pub mod workspace;

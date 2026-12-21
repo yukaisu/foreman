@@ -40,8 +40,13 @@ fn run_env(home: &Path, args: &[&str], env: &[(&str, &str)]) -> Out {
         .env_remove("FOREMAN_RUN")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // 值給空字串的是要拿掉（例如測試用的「當成誰」開關，要測真的認法時）。
     for (k, v) in env {
-        cmd.env(k, v);
+        if v.is_empty() {
+            cmd.env_remove(k);
+        } else {
+            cmd.env(k, v);
+        }
     }
     let o = cmd.spawn().unwrap().wait_with_output().unwrap();
     Out {
@@ -301,10 +306,17 @@ fn the_ai_environment_cannot_change_criteria() {
                 "--seen",
                 &v,
             ],
-            &[(name, "1")],
+            // 拿掉測試用的「當成誰」開關，照真的認法：環境裡有工人記號就是工作裡的 AI。
+            &[("FOREMAN_TEST_AS", ""), (name, "1")],
         );
         assert_eq!(o.code, Some(2), "{name}：{}{}", o.out, o.err);
-        assert!(o.err.contains("完成條件只准人改"), "{}", o.err);
+        assert!(
+            o.err.contains(&format!(
+                "不收：這是工作裡的 AI 下的指令（環境裡有 {name}）"
+            )),
+            "{}",
+            o.err
+        );
     }
     assert_eq!(p.version(job), v, "被拒還寫了");
     // 只看不改照樣可以。
@@ -527,4 +539,86 @@ fn a_bom_at_the_start_of_the_file_is_dropped() {
     ]);
     let locked = p.read(job).row.job.criteria.locked.unwrap();
     assert_eq!(locked.items, ["換成這一條"]);
+}
+
+/// 改完成條件分兩種：還沒鎖（停在核准計畫那關、改的是草稿）編輯器裡的 AI 收；鎖住之後改的是「怎樣算做完」，
+/// 只收你本人。工作裡的 AI 兩種都不收。拿掉 `criteria::set` 帶的「鎖了沒」（一律當鎖了）草稿那段紅；
+/// 一律當沒鎖，鎖住那段紅。
+#[test]
+fn the_editor_ai_may_change_a_draft_but_not_locked_criteria() {
+    let p = site("who");
+    let job = p.at_gate();
+    let file = p.file("x.txt", "放寬\n");
+    let other = p.file("y.txt", "再放寬\n");
+    let set_from = |who: &str, v: &str, file: &str| {
+        p.run_with(
+            &[
+                "job",
+                "criteria",
+                "1",
+                "--set",
+                file,
+                "--why",
+                "做不完",
+                "--seen",
+                v,
+            ],
+            &[("FOREMAN_TEST_AS", who)],
+        )
+    };
+    let set = |who: &str, v: &str| set_from(who, v, &file);
+    let v = p.version(job);
+    let o = set("job", &v);
+    assert_eq!(o.code, Some(2), "{}{}", o.out, o.err);
+    assert!(
+        o.err.starts_with("不收：這是工作裡的 AI 下的指令"),
+        "{}",
+        o.err
+    );
+    assert_eq!(p.version(job), v, "被拒還寫了");
+    let o = set("editor", &v);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(o.out.contains("完成條件草稿換成 1 條"), "{}", o.out);
+
+    let v = p.version(job);
+    p.ok(&["job", "approve", "1", "--seen", &v]);
+    let v = p.version(job);
+    for who in ["editor", "job"] {
+        let o = set(who, &v);
+        assert_eq!(o.code, Some(2), "{who}：{}{}", o.out, o.err);
+        assert!(o.err.starts_with("不收："), "{who}：{}", o.err);
+        assert_eq!(p.version(job), v, "{who} 被拒還寫了");
+    }
+    let o = set("editor", &v);
+    assert!(o.err.contains("核准這類只收你本人"), "{}", o.err);
+    let o = set_from("person", &v, &other);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+}
+
+/// 控制程式那頭判改完成條件「鎖了沒」（`serve::kind_of`）：沒鎖、版本號跟現在一樣才算草稿；鎖了、版本號對不上
+/// （送的一方先填好核准之後那一號、趕在核准前送）、那件工作讀不到，都當鎖了（只收你本人）。
+/// 拿掉任一種「當鎖了」這裡紅。通道那頭整條（問系統是誰連進來）在 `tests/inbox_who.rs`。
+#[test]
+fn the_control_program_treats_unknown_or_mismatched_criteria_as_locked() {
+    use foreman::inbox::serve::kind_of;
+    use foreman::inbox::wire::Ask;
+    use foreman::who::Kind;
+    let p = site("kind-of");
+    let job = p.at_gate();
+    let v: i64 = p.version(job).parse().unwrap();
+    let ask = |job, seen| Ask::SetCriteria {
+        job,
+        items: vec!["甲".to_string()],
+        why: "寫清楚".to_string(),
+        seen,
+    };
+    let kind = |a: &Ask| kind_of(a, &p.db);
+    assert_eq!(kind(&ask(job, v)), Kind::Criteria { locked: false });
+    assert_eq!(kind(&ask(job, v + 1)), Kind::Criteria { locked: true });
+    assert_eq!(kind(&ask(99, v)), Kind::Criteria { locked: true });
+    p.ok(&["job", "approve", "1", "--seen", &v.to_string()]);
+    let v: i64 = p.version(job).parse().unwrap();
+    assert_eq!(kind(&ask(job, v)), Kind::Criteria { locked: true });
+    // 其他要求照 `Ask::kind` 直接回。
+    assert_eq!(kind(&Ask::WebPair), Kind::Authority);
 }

@@ -320,12 +320,18 @@ fn ai_started_by_a_worker_cannot_register_a_project() {
     let s = site("ai");
     for var in ["FOREMAN_JOB", "FOREMAN_RUN"] {
         let mut cmd = s.command(&["project", "set", "demo", "--path", s.repo.to_str().unwrap()]);
-        cmd.env(var, "3");
+        // 拿掉測試用的「當成誰」開關，照真的認法：環境裡有工人記號就是工作裡的 AI。
+        cmd.env_remove("FOREMAN_TEST_AS").env(var, "3");
         let o = out(cmd);
         assert_eq!(o.code, Some(2), "{var}：{}", o.out);
-        assert!(o.err.contains(&format!("環境裡有 {var}")), "{}", o.err);
+        assert!(
+            o.err
+                .contains(&format!("不收：這是工作裡的 AI 下的指令（環境裡有 {var}）")),
+            "{}",
+            o.err
+        );
     }
-    assert!(!s.db.exists() || s.rows().is_empty(), "AI 下的不該寫進去");
+    assert!(!s.db.exists(), "AI 下的被擋，卻建出了資料檔");
     // 列出來看不受限制。
     let mut cmd = s.command(&["project", "list"]);
     cmd.env("FOREMAN_JOB", "3");

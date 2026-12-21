@@ -11,12 +11,18 @@
 //!   停下當下送進來、已經寫了的要求，那一行一定印得出來。`Inbox` 借著 `Writer`，一定比它先丟：
 //!   反過來的話，鎖放掉後新起的控制程式開好的通道會被這裡刪掉。
 //!
-//! 保護不到：通道只有本人這個帳號連得進去，但用這個帳號跑的任何程式（包括 AI）都送得進核准，
-//! 跟控制程式沒開時直接下 `job approve` 一樣。誰能核准的區分是之後「退不回的動作要你點頭」那一關的事。
+//! - 認是誰：通道只有本人這個帳號連得進去，但這個帳號跑的程式包括 AI。每個要求寫之前先問作業系統連進來的是哪支程式
+//!   （`peer`），照 `who` 認是你本人、編輯器裡的 AI 還是工作裡的 AI，再照 `Ask::kind` 歸的欄判收不收：
+//!   不收回 `refused`、印一行（`指令：核准 工作 3 → 不收：連進來的是工作裡的 AI（程式 41237，…）`），什麼都不寫。
+//!   指令那頭（`Door`）也判一次，但 AI 可以不經指令自己連通道，真的擋在這裡。擋下的只印進系統紀錄、不記進工作歷史。
+//!
+//! 保護不到：編輯器裡的 AI 存心拿掉 `CLAUDECODE`、斷開上層程式假扮你本人；在你登入那一組裡替它下指令
+//! （tmux、ssh 回本機、VSCode 指令列）；直接改資料檔。見 `who` 檔頭。
 //!
 //! 刻意不處理：連線數不設上限（只有本人連得進來）；壞的要求回「不收」、印一行，控制程式照常跑。
 
-use super::wire::{self, Ask, LIMIT, Reply};
+use super::peer;
+use super::wire::{self, Ask, Column, LIMIT, Reply};
 use crate::cmd_table::say;
 use crate::store::writer::{Handle, Writer, beside};
 use crate::store::{
@@ -24,6 +30,7 @@ use crate::store::{
     MoveAct, PickAct, Published, StoreError, SwitchAct, SwitchBack, UndoAct,
 };
 use crate::web::pair::{PairCode, Pairing};
+use crate::who::{self, Asker, Kind};
 use foreman_core::decide::Event;
 use std::fs::{self, Permissions};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
@@ -103,9 +110,11 @@ impl<'w> Inbox<'w> {
         let (flag, handle) = (Arc::clone(&stop), writer.handle());
         // 這支控制程式的資料檔帶不帶測試環境記號：開著時檔頭不會變，開通道時看一次。
         let stage = crate::cmd_stage::is_stage(db);
+        // 改完成條件要讀那件工作的條件鎖了沒（`kind_of`）：`Handle` 只能寫，另開唯讀的讀。
+        let db = db.to_path_buf();
         let thread = std::thread::Builder::new()
             .name("foreman-inbox".to_string())
-            .spawn(move || accept(listener, &handle, &pairing, stage, &flag))
+            .spawn(move || accept(listener, &handle, &pairing, stage, &db, &flag))
             .map_err(|e| {
                 let _ = fs::remove_file(&path);
                 format!("起不了收指令的執行緒：{e}")
@@ -139,6 +148,7 @@ fn accept(
     handle: &Handle,
     pairing: &Arc<Pairing>,
     stage: bool,
+    db: &Path,
     stop: &AtomicBool,
 ) {
     let mut busy: Vec<JoinHandle<()>> = Vec::new();
@@ -146,11 +156,11 @@ fn accept(
         busy.retain(|t| !t.is_finished());
         match listener.accept() {
             Ok((stream, _)) => {
-                let (h, p) = (handle.clone(), Arc::clone(pairing));
+                let (h, p, db) = (handle.clone(), Arc::clone(pairing), db.to_path_buf());
                 // 起不了執行緒時連線跟著關掉，指令那一側拿到結束碼 4（這時其實沒寫，但它分不出來）。
                 if let Ok(t) = std::thread::Builder::new()
                     .name("foreman-inbox-conn".to_string())
-                    .spawn(move || serve_one(stream, &h, &p, stage))
+                    .spawn(move || serve_one(stream, &h, &p, stage, &db))
                 {
                     busy.push(t);
                 }
@@ -166,7 +176,7 @@ fn accept(
 }
 
 /// 一個連線：讀一行要求 → 寫 → 印一行 → 回一行。
-fn serve_one(stream: UnixStream, h: &Handle, pairing: &Pairing, stage: bool) {
+fn serve_one(stream: UnixStream, h: &Handle, pairing: &Pairing, stage: bool, db: &Path) {
     let ready = stream
         .set_nonblocking(false)
         .and_then(|()| stream.set_write_timeout(Some(IO_WAIT)));
@@ -186,7 +196,7 @@ fn serve_one(stream: UnixStream, h: &Handle, pairing: &Pairing, stage: bool) {
     }
     if buf.last() != Some(&b'\n') {
         if buf.len() > LIMIT {
-            refuse(&stream, "要求超過 16 MiB".to_string());
+            refuse(&stream, "一個要求", "要求超過 16 MiB".to_string());
         } else {
             say("指令：讀到一半就斷了，沒照做");
         }
@@ -198,13 +208,17 @@ fn serve_one(stream: UnixStream, h: &Handle, pairing: &Pairing, stage: bool) {
     }
     let req = match wire::read_request(&buf) {
         Ok(req) => req,
-        Err(why) => return refuse(&stream, why),
+        Err(why) => return refuse(&stream, "一個要求", why),
     };
     let (name, job) = (req.ask.name(), req.ask.job());
     let what = match job {
         Some(job) => format!("{name} 工作 {job}"),
         None => name.to_string(),
     };
+    // 連進來的是誰：問系統，不信要求裡寫的。判不出來一律不收。
+    if !admitted(&stream, &what, kind_of(&req.ask, db)) {
+        return;
+    }
     let (said, line) = match to_store(req.ask, h, pairing, stage) {
         Ok(Answer::Opened(id)) => (format!("開好了工作 {id}"), wire::line(&Reply::Ok(id))),
         Ok(Answer::Applied(a)) => (
@@ -244,10 +258,14 @@ fn serve_one(stream: UnixStream, h: &Handle, pairing: &Pairing, stage: bool) {
 
 /// 試跑結果（`wire::UpgradeNote`）：開或收 `upgrade` 那則頁頂提醒，印一行、回一行。原文空的不收。
 fn serve_note(stream: &UnixStream, h: &Handle, note: wire::UpgradeNote) {
+    // 頁頂提醒是給人看的系統狀態：工作裡的 AI 送的不收（跟開工作同一欄）。
+    if !admitted(stream, "試跑結果", Kind::Open) {
+        return;
+    }
     let (kind, subject) = (ALERT_UPGRADE.to_string(), String::new());
     let (what, w) = match note.upgrade_note {
         Some(raw) if raw.trim().is_empty() => {
-            return refuse(stream, "試跑結果的原文是空的".to_string());
+            return refuse(stream, "一個要求", "試跑結果的原文是空的".to_string());
         }
         Some(raw) => ("開", AlertWrite::Set { kind, subject, raw }),
         None => ("收", AlertWrite::Clear { kind, subject }),
@@ -278,12 +296,65 @@ impl Read for Deadline<'_> {
     }
 }
 
-/// 不收：印一行、回原因。
-fn refuse(stream: &UnixStream, why: String) {
-    say(&format!("指令：一個要求 → 不收：{why}"));
+/// 不收：印一行（`what` 是要求的名字，讀不懂時是「一個要求」）、回原因。
+fn refuse(stream: &UnixStream, what: &str, why: String) {
+    say(&format!("指令：{what} → 不收：{why}"));
+    reply_refused(stream, why);
+}
+
+fn reply_refused(stream: &UnixStream, why: String) {
     if let Some(line) = wire::line(&Reply::<()>::Refused(why)) {
         let _ = (&*stream).write_all(&line);
     }
+}
+
+/// 認連進來的是誰、照 `kind` 判收不收。不收時印一行、回原因（跟指令那頭同一句），回假。
+/// 拿掉這道 `tests/inbox_who.rs` 會紅。
+fn admitted(stream: &UnixStream, what: &str, kind: Kind) -> bool {
+    let peer = match peer::asker(stream) {
+        Ok(peer) => peer,
+        Err(why) => {
+            refuse(stream, what, why);
+            return false;
+        }
+    };
+    let Err(reply) = who::allowed(kind, &peer.asker) else {
+        return true;
+    };
+    let (label, why) = match &peer.asker {
+        Asker::Person => ("你本人", ""),
+        Asker::EditorAi { why } => ("編輯器裡的 AI", why.as_str()),
+        Asker::JobAi { why } => ("工作裡的 AI", why.as_str()),
+    };
+    say(&format!(
+        "指令：{what} → 不收：連進來的是{label}（程式 {}，{why}）",
+        peer.pid
+    ));
+    reply_refused(stream, reply);
+    false
+}
+
+/// 這個要求歸哪欄；改完成條件要讀那件工作的條件鎖了沒，讀不到當鎖了（只收你本人）。
+/// 要求帶的版本號跟讀到的不一樣也當鎖了：版本號是送的一方填的，先填好「核准之後」那一號、趕在核准前送，
+/// 這裡讀到的還沒鎖、寫入時卻已經鎖了。一樣的話，讀完到寫入之間被鎖住，版本號就變了，寫入照現在的規則被擋成舊的。
+/// 取捨：版本號剛好被別的事（不是鎖條件）推進時，編輯器裡的 AI 改草稿會收到「只收你本人」而不是「看到的已經舊了」；
+/// 你本人不受影響，寫入本來也會被擋成舊的，重看一次再下就好。拿掉任一種「當鎖了」`tests/job_criteria.rs` 會紅。
+pub fn kind_of(ask: &Ask, db: &Path) -> Kind {
+    let (job, seen) = match (ask.kind(), ask) {
+        (Column::Is(kind), _) => return kind,
+        (Column::Criteria(job), Ask::SetCriteria { seen, .. }) => (job, Some(*seen)),
+        (Column::Criteria(job), _) => (job, None),
+    };
+    let locked = match crate::cmd_job::open_reader(db).and_then(|r| match r {
+        Some(r) => r.job(job),
+        None => Ok(None),
+    }) {
+        Ok(Some(crate::store::Read::Ok(read))) => {
+            read.row.job.criteria.locked.is_some() || seen != Some(read.row.version)
+        }
+        _ => true,
+    };
+    Kind::Criteria { locked }
 }
 
 /// 寫完的結果：開工作回編號，發布、取消試用、網頁那兩種回各自的結果，其他回寫完後的樣子。
