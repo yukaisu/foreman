@@ -316,6 +316,19 @@ export async function prodPrint(unitFile, service = realService) {
   return sha(JSON.stringify([text, st && [st.ino, st.size, st.ctimeMs], (await service.show('foreman')).id]));
 }
 
+// 服務檔寫的 PATH；`claude` 照它找，解開捷徑後檔名就是版本。
+export const servicePath = (unitFile) => (existsSync(unitFile) ? /^Environment="PATH=(.*)"$/m.exec(readFileSync(unitFile, 'utf8'))?.[1] ?? null : null);
+export function claudePath(path) {
+  const at = (path ?? '').split(':').filter(Boolean).map((d) => join(d, 'claude')).find(existsSync);
+  return at ? realpathSync(at) : null;
+}
+// 接回對話時多帶的環境變數。關掉自動升版：不然會在一輪中間換掉使用者電腦上的 Claude Code。
+// 給得了改檔工具的，git 的掛勾不跑、子資料夾裡假的光禿 repo 不認：AI 可能寫一份設定，讓准的那行帶起別的程式。
+export const talkEnv = (tools) => ({
+  DISABLE_AUTOUPDATER: '1',
+  ...(tools.includes('Write') ? { GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: '/dev/null', GIT_CONFIG_KEY_1: 'safe.bareRepository', GIT_CONFIG_VALUE_1: 'explicit' } : {}),
+});
+
 export const fileSum = (path) => (existsSync(path) ? sha(readFileSync(path)) : null);
 // 資料夾底下每個檔 → 指紋。`skip` 回 true 的不看。
 export function treeSums(dir, skip = () => false) {
