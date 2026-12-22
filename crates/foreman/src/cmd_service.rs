@@ -23,7 +23,7 @@
 //! 刻意不處理：
 //! - 連續當掉撞到系統的上限（60 秒內起 5 次）停下時不通知，要自己 `systemctl --user status` 看；
 //!   `install` 起之前先 `reset-failed` 把次數歸零。
-//! - 不擋從建置資料夾（`target/`）裝，只多印一行提醒。
+//! - 正式版不擋從建置資料夾（`target/`）裝，只多印一行提醒；開發版一律不裝（`refuse_dev_build`）。
 //! - 不加看狀態、看紀錄的子指令：系統的 `systemctl --user status`、`journalctl --user -u` 就有。
 //! - 只查服務檔放的兩處（設定資料夾、`--runtime` 那處），系統其他放服務檔的位置不查。
 
@@ -726,6 +726,10 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             prepend,
             gitleaks,
         } => {
+            if let Some(why) = refuse_dev_build() {
+                eprintln!("{why}");
+                return exit::NOT_DONE;
+            }
             let opts = Opts {
                 model_rules_off: false,
                 ledger,
@@ -752,6 +756,21 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             gitleaks,
         } => add_gitleaks(&name, runtime, &gitleaks, &Places::process(), &sys),
     }
+}
+
+/// 開發版不裝成服務：它認測試用的「當成誰」開關（`who::test_as`），裝起來之後任何程式都能說自己是你本人。
+/// 測試本身要真的裝，另設一個開關放行；正式版沒有這段（`tests/linger_switch_debug_only.rs` 守）。
+#[cfg(debug_assertions)]
+fn refuse_dev_build() -> Option<&'static str> {
+    let test = std::env::var_os("FOREMAN_TEST_INSTALL").is_some();
+    (!test).then_some(
+        "沒有照做：這是開發版，裝成服務的話任何程式都能說自己是你本人。先 cargo install 裝正式版，再用它裝",
+    )
+}
+
+#[cfg(not(debug_assertions))]
+fn refuse_dev_build() -> Option<&'static str> {
+    None
 }
 
 /// 裝之前查到的錯：結束碼與說明。

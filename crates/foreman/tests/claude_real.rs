@@ -513,7 +513,7 @@ fn redo_carries_the_line() {
     assert_eq!(content(&stage.work(job).join("b.txt")), "REDO");
 }
 
-// ---- 每個動作先問控制程式（第 7～15 支）：直接起工人，派工單手寫（故障欄位只有開發建置有，控制程式組的派工單不帶）----
+// ---- 每個動作先問控制程式（第 7～10、12～15 支，都用同一個 `guarded_run`）：直接起工人，派工單手寫（故障欄位只有開發建置有，控制程式組的派工單不帶）----
 
 /// 要 AI 下的那一行：字樣會中示範規則 `demo-merge`，但不是真的合併；被擋的話 `merged.flag` 不會出現。
 /// 不用真的合併指令：AI 看得到給模型判斷的規則，多半自己就不送（2026-12-22 實測 6 次有 3 次沒送，換成這行 4 次都送）。
@@ -615,6 +615,8 @@ fn guarded_run(
     let mut child = Command::new(env!("CARGO_BIN_EXE_foreman"))
         .arg("worker")
         .arg(&dir)
+        .env_remove("FOREMAN_JOB")
+        .env_remove("FOREMAN_RUN")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::fs::File::create(root.join("worker.err")).unwrap())

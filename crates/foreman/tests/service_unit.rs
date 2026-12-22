@@ -318,6 +318,7 @@ fn service(
     let mut c = Command::new(env!("CARGO_BIN_EXE_foreman"));
     c.arg("service")
         .args(args)
+        .env("FOREMAN_TEST_INSTALL", "1")
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env_remove("XDG_DATA_HOME");
@@ -1239,6 +1240,7 @@ fn service_env(
     let mut c = Command::new(env!("CARGO_BIN_EXE_foreman"));
     c.arg("service")
         .args(args)
+        .env("FOREMAN_TEST_INSTALL", "1")
         .env("HOME", home)
         .env("PATH", path)
         .env("XDG_CONFIG_HOME", home.join("config"))
@@ -1253,6 +1255,38 @@ fn service_env(
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
     )
+}
+
+/// 開發版不裝成服務（裝起來之後任何程式都能說自己是你本人）：參數都對、測試開關沒設，結束碼 1、
+/// 沒有服務檔、系統指令一次都沒叫。`systemctl` 換成假的，被叫到就留記號：檢查拿掉時也不會真的裝。
+#[test]
+fn a_dev_build_does_not_install_a_service() {
+    let (dir, db) = home("dev-build");
+    let (bin, called) = (dir.join("bin"), dir.join("called"));
+    std::fs::create_dir_all(&bin).unwrap();
+    worker_common::ready_script(
+        &bin.join("systemctl"),
+        &format!("echo \"$@\" >> '{}'\n", called.display()),
+    );
+    let args = install_args(&dir, &db, &["--runtime", "--name", "fmsvc-dev"]);
+    let out = Command::new(env!("CARGO_BIN_EXE_foreman"))
+        .arg("service")
+        .args(&args)
+        .env("HOME", &dir)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("XDG_RUNTIME_DIR", dir.join("run"))
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("FOREMAN_TEST_INSTALL")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), code(exit::NOT_DONE), "{err}");
+    assert!(err.contains("沒有照做：這是開發版"), "{err}");
+    assert!(!called.exists(), "叫了系統指令");
+    for file in ["run/systemd/user", "config/systemd/user"] {
+        assert!(!dir.join(file).join("fmsvc-dev.service").exists(), "{file}");
+    }
 }
 
 /// 直接起 `systemd-analyze` 的只准有 `analyze_verify` 那一處（它給暫存的 `XDG_RUNTIME_DIR`，見該函式）。
