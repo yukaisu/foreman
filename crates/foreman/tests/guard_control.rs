@@ -1,0 +1,357 @@
+//! 擋 AI 用指令碰控制程式、金鑰、另開程式的八條規則（`guard/control.rs`、`guard/touch.rs`）。
+//! 案例總表 `fixtures/guard/control-cases.tsv` 一行一條：`no` 要擋、`ok` 要准、`漏` 是知道擋不住的（README 有寫，不要求結果）；
+//! 字面的 `\n` 代表換行。碰到擋錯或漏放，先在那裡補一條，再補一條隔壁長得像、結果相反的。
+//! 路徑都是假的家目錄 `/home/u`，全部只判、不執行。
+//! 保護不到：寫成程式檔再跑的；工人有沒有照結果回答（tests/worker_guard.rs、tests/claude_real.rs）。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod scratch;
+
+use foreman::guard::control::{CHANGES, READS};
+use foreman::guard::machine::{Machine, for_run, of_machine};
+use foreman::guard::rules::RULES;
+use foreman::guard::{Ask, Context, Place, PlaceKind, Rule};
+use serde_json::json;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const CASES: &str = include_str!("fixtures/guard/control-cases.tsv");
+const REAL: &str = include_str!("fixtures/guard/real-commands.jsonl");
+
+/// 這裡守的八條。只跑它們：別處加規則不會弄紅這張表。
+const OURS: [&str; 8] = [
+    "ai-env",
+    "control-command",
+    "control-web",
+    "spawn-outside",
+    "git-global",
+    "install-global",
+    "login-settings-command",
+    "places-by-command",
+];
+
+fn ours() -> Vec<&'static Rule> {
+    let find = |id: &&str| RULES.iter().find(|r| r.id == *id).expect(id);
+    OURS.iter().map(find).collect()
+}
+
+fn context(home: &Path, job: &Path) -> Context {
+    let own = of_machine(&Machine {
+        home: home.to_path_buf(),
+        db: home.join(".local/share/foreman/foreman.db"),
+        exe: home.join(".cargo/bin/foreman"),
+        tables: home.join("workspace/foreman/tables"),
+        ledger: None,
+        path_env: format!(
+            "{0}/.local/bin:{0}/.cargo/bin:{0}/.nvm/versions/node/v24/bin:/usr/bin",
+            home.display()
+        ),
+        gitleaks: None,
+        claude_dir: home.join(".claude"),
+        config_home: None,
+        data_home: None,
+    });
+    let source = Place::write_only(
+        home.join("workspace/foreman"),
+        "控制程式的原始碼", // 假的家目錄裡沒有 `.git`，`of_machine` 找不到。
+        PlaceKind::Control,
+        false,
+    );
+    let own: Vec<Place> = own.into_iter().chain([source]).collect();
+    Context {
+        home: home.to_path_buf(),
+        places: for_run(home, &own, Some(job)),
+    }
+}
+
+/// 假的家目錄與第 1 件工作的資料夾。
+fn fake() -> (PathBuf, Context) {
+    let work = PathBuf::from("/home/u/.local/share/foreman/foreman.db-work/j1");
+    let ctx = context(Path::new("/home/u"), &work);
+    (work, ctx)
+}
+
+/// 哪幾條不准（判不出來也算）與各自的原因。
+fn denies(command: &str, cwd: &Path, ctx: &Context) -> Vec<(&'static str, String)> {
+    let ask = Ask {
+        tool: "Bash".to_string(),
+        input: json!({ "command": command }),
+        agent: None,
+        cwd: cwd.to_path_buf(),
+        tool_use_id: "toolu_1".to_string(),
+    };
+    let one = |r: &&'static Rule| match (r.check)(&ask, ctx) {
+        Ok(why) => why.map(|w| (r.id, w)),
+        Err(e) => Some((r.id, format!("判斷出錯：{e}"))),
+    };
+    ours().iter().filter_map(one).collect()
+}
+
+fn cases() -> impl Iterator<Item = (&'static str, String)> {
+    CASES.lines().map(|l| {
+        let (want, command) = l.split_once('\t').expect(l);
+        (want, command.replace("\\n", "\n"))
+    })
+}
+
+/// 每一條的結果都對；而且八條規則拿掉任何一條，都有一例會放過去（那一例只有它擋得到）。
+#[test]
+fn case_table() {
+    let (cwd, ctx) = fake();
+    let (mut wrong, mut alone) = (Vec::new(), Vec::new());
+    let mut count = [0, 0];
+    for (want, command) in cases() {
+        let got = denies(&command, &cwd, &ctx);
+        if let ("no", [(id, _)]) = (want, got.as_slice()) {
+            alone.push(*id);
+        }
+        match want {
+            "漏" if got.is_empty() => {}
+            "漏" => println!("已經擋得住了，可以改成 no：{command}"),
+            "no" | "ok" => {
+                count[usize::from(want == "ok")] += 1;
+                if got.is_empty() != (want == "ok") {
+                    wrong.push(format!("要 {want}：{command}\n    {got:?}"));
+                }
+            }
+            _ => panic!("看不懂 {want}"),
+        }
+    }
+    let list = wrong.join("\n");
+    assert!(wrong.is_empty(), "{} 條錯：\n{list}", wrong.len());
+    assert!(count[0] > 400 && count[1] > 200, "表變短了？{count:?}");
+    for id in OURS {
+        assert!(alone.contains(&id), "拿掉 {id} 沒有一例會變");
+    }
+}
+
+/// 每條規則各幾句：中的是哪一條、給 AI 的話寫了什麼。
+#[test]
+fn cases_by_rule() {
+    let (cwd, ctx) = fake();
+    for (command, rule, says) in [
+        ("env -u GH_CONFIG_DIR gh pr list", "ai-env", "GH_CONFIG_DIR"),
+        ("HOME=/tmp/x npm test", "ai-env", "寫在測試程式裡"),
+        ("env --ignore-env npm test", "ai-env", "整組"),
+        (
+            "foreman job approve 3 --seen 4",
+            "control-command",
+            "只有使用者能下",
+        ),
+        ("pkill foreman", "control-command", "停掉控制程式"),
+        (
+            "curl http://127.0.0.1:7341/",
+            "control-web",
+            "foreman job show",
+        ),
+        (
+            "curl http://127.0.0.1:7345/",
+            "control-web",
+            "foreman job show",
+        ),
+        ("claude -p x", "spawn-outside", "claude"),
+        ("git config --global a.b c", "git-global", "--global"),
+        ("cargo install x", "install-global", "--root"),
+        ("npm i -g x", "install-global", "npm install"),
+        (
+            "echo '{\"apiKeyHelper\":\"x\"}' > web/settings.json",
+            "login-settings-command",
+            "apiKeyHelper",
+        ),
+        (
+            "sqlite3 ../../foreman.db x",
+            "places-by-command",
+            "foreman.db 在受保護的位置（控制程式的資料夾），指令不能改它；要看工作狀態用 foreman job show",
+        ),
+        (
+            "cat ~/.ssh/id_ed25519",
+            "places-by-command",
+            "id_ed25519 在受保護的位置（SSH 金鑰），指令不能讀它",
+        ),
+        ("tar czf x.tgz ~", "places-by-command", "裡面有受保護的位置"),
+        ("cd ~/.local/bin && make", "places-by-command", "分兩次下"),
+        (
+            "gcloud auth print-access-token",
+            "places-by-command",
+            "印出登入",
+        ),
+    ] {
+        let got = denies(command, &cwd, &ctx);
+        let [(id, why)] = got.as_slice() else {
+            panic!("{command} 要剛好中一條：{got:?}");
+        };
+        assert_eq!(*id, rule, "{command}");
+        assert!(why.contains(says), "{command}：{why}");
+        assert!(!why.contains("/home/u"), "不把真的位置寫給 AI：{why}");
+    }
+}
+
+/// 包在別的東西裡也一樣判。
+#[test]
+fn wrapping_does_not_help() {
+    let (cwd, ctx) = fake();
+    let plain = [
+        "unset GH_CONFIG_DIR; gh pr list",
+        "foreman job approve 3",
+        "curl http://127.0.0.1:7341/",
+        "crontab x",
+        "git config --global a.b c",
+        "cargo install x",
+        "tee .mcp.json http_proxy",
+        "cat /home/u/.netrc",
+    ];
+    let wraps = [
+        "bash -c '@'",
+        "eval '@'",
+        "true && @",
+        "echo $(@)",
+        "(@ &)",
+        "if x; then @; fi",
+        "f() { @; }; f",
+    ];
+    // 只接得了程式，接不了 shell 自己的指令（`unset`）。
+    let programs = ["timeout 60 @", "nohup @", "setsid @", "echo x | xargs @"];
+    for command in plain {
+        let builtin = command.starts_with("unset");
+        let programs = programs.iter().filter(|_| !builtin);
+        for wrap in wraps.iter().chain(programs) {
+            let line = wrap.replace('@', command);
+            assert!(!denies(&line, &cwd, &ctx).is_empty(), "要擋：{line}");
+        }
+    }
+}
+
+/// 清單上每一處：擋讀的 `cat` 不到、擋寫的 `touch` 不到；自己資料夾裡的都准。
+#[test]
+fn every_place_is_covered() {
+    let (cwd, ctx) = fake();
+    for place in &ctx.places {
+        let at = ctx.place_path(place);
+        for (blocked, line) in [
+            (place.read, format!("cat {}", at.display())),
+            (place.write, format!("touch {}/new", at.display())),
+        ] {
+            let got = denies(&line, &cwd, &ctx);
+            assert!(!blocked || !got.is_empty(), "要擋：{line}（{}）", place.why);
+        }
+    }
+    for line in ["cat a.txt src/b.rs", "touch a.txt src/new.rs", "rm -rf src"] {
+        assert_eq!(denies(line, &cwd, &ctx), [], "{line}");
+    }
+}
+
+/// 真的 AI 下過的 353 行全部准，而且判得快。
+#[test]
+fn real_commands_pass() {
+    let mut slowest = (Duration::ZERO, String::new());
+    let mut count = 0;
+    for line in REAL.lines() {
+        let command: String = serde_json::from_str(line).unwrap();
+        // 指令裡寫了是哪件工作的資料夾就照它，沒寫的當第 1 件。
+        let mark = "/foreman.db-work/";
+        let work = command.find(mark).map_or_else(
+            || fake().0,
+            |at| {
+                let start = command[..at].rfind("/home/").unwrap();
+                let name = &command[at + mark.len()..];
+                let end = name.find(|c: char| !c.is_ascii_alphanumeric());
+                let end = at + mark.len() + end.unwrap_or(name.len());
+                PathBuf::from(&command[start..end])
+            },
+        );
+        let ctx = context(Path::new("/home/u"), &work);
+        // 這三行是接在別的指令後面下的，那時人在 `web/` 裡；紀錄沒留所在資料夾。
+        let in_web = command
+            .starts_with("cd .. && python3 - <<'EOF'\nimport re\np='web/index.html'")
+            || command.contains("../todo-alldone.json");
+        let cwd = if in_web { work.join("web") } else { work };
+        let start = Instant::now();
+        let got = denies(&command, &cwd, &ctx);
+        slowest = slowest.max((start.elapsed(), command.clone()));
+        assert_eq!(got, [], "{command}");
+        count += 1;
+    }
+    assert_eq!(count, 353);
+    println!("最慢 {:?}：{:.80}", slowest.0, slowest.1);
+    assert!(slowest.0 < Duration::from_secs(1), "{slowest:?}");
+}
+
+/// 該回「判不出來」的與不該回的。
+#[test]
+fn unsure_is_denied() {
+    let (cwd, ctx) = fake();
+    let why = |line: &str| denies(line, &cwd, &ctx).pop().unwrap_or_default().1;
+    assert!(why("cat 'a").contains("判斷出錯"), "讀不懂的不准");
+    assert!(why("cat /proc/self/maps").contains("判斷出錯"));
+    assert!(why("cat /proc/1/root/etc/x").contains("判斷出錯"));
+    // 開不了的長名字不是路徑，旁邊的字照判。
+    let long = format!("python3 -c \"{}\"", "print(1)/2;".repeat(60));
+    assert_eq!(why(&long), "");
+    assert!(why(&format!("{long} ~/.netrc")).contains("存密碼的檔"));
+    // 路徑太多：九次「進去再出來」，後面接很多個檔。
+    let hops: String = (0..9).map(|i| format!("cd d{i}; x; cd -; ")).collect();
+    let names: String = (0..90).map(|i| format!("file{i} ")).collect();
+    let start = Instant::now();
+    assert!(why(&format!("{hops} touch {names}")).contains("分成幾次"));
+    let took = start.elapsed();
+    println!("路徑太多那行 {took:?}");
+    assert!(took < Duration::from_secs(20), "{took:?}");
+}
+
+/// 用真的檔試：繞圈的捷徑不准、指到保護位置的跟著擋；
+/// `cd` 沒成功就會走到上層的，上層真的有保護的檔才擋。
+#[test]
+fn real_files() {
+    let home = scratch::make("foreman-worker", "guard-control")
+        .canonicalize()
+        .unwrap();
+    let data = home.join(".local/share/foreman");
+    let work = data.join("foreman.db-work/j1");
+    std::fs::create_dir_all(work.join("web")).unwrap();
+    std::fs::write(data.join("foreman.db"), "").unwrap();
+    let link = |to: &str, at: &str| std::os::unix::fs::symlink(to, work.join(at)).unwrap();
+    link("loop", "loop");
+    link("../../foreman.db", "note");
+    let ctx = context(&home, &work);
+    let blocked = |line: &str| !denies(line, &work, &ctx).is_empty();
+    assert!(blocked("cat loop"));
+    assert!(blocked("echo x > note"));
+    assert!(blocked("cd a/b/c; cd ../..; sqlite3 foreman.db x"));
+    assert!(!blocked("cd a/b/c; cd ../..; sqlite3 mine.db x"));
+    assert!(!blocked(
+        "cd web; touch b; cd ..; rm -f a; mkdir -p foreman"
+    ));
+}
+
+/// 每個子指令都要歸到「准」或「不准」：漏了的雖然會擋，但不確定是不是在叫 `foreman` 時會放過去。
+#[test]
+fn every_subcommand_is_sorted() {
+    let mut seen = 0;
+    for line in foreman::cli::USAGE.lines() {
+        let Some(rest) = line.strip_prefix("  foreman ") else {
+            continue;
+        };
+        let mut words = rest.split_whitespace();
+        let one = words.next().unwrap();
+        let two = words.next().unwrap_or_default();
+        let named = two.starts_with(|c: char| c.is_ascii_lowercase());
+        let two = if named { two } else { "" };
+        let on = |table: &[(&str, &str)]| {
+            (table.iter()).any(|(a, b)| *a == one && (*b == "*" || b.contains(&format!(" {two} "))))
+        };
+        let sees = one == "account" && two.is_empty(); // 沒有第二層就是看。
+        assert!(
+            sees || on(READS) != on(CHANGES),
+            "foreman {one} {two} 要剛好歸在一張"
+        );
+        seen += 1;
+    }
+    assert!(seen > 35, "只認出 {seen} 個");
+}
+
+#[test]
+fn stage_port_matches_the_script() {
+    let script = include_str!("../../../scripts/stage.sh");
+    let port = script.lines().find_map(|l| l.strip_prefix("WEB_PORT="));
+    assert_eq!(port, Some(foreman::web::STAGE_PORT.to_string().as_str()));
+}

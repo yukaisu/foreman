@@ -665,6 +665,73 @@ impl Line {
     }
 }
 
+impl Run {
+    /// 真正的程式在第幾個字，與路上經過的外殼各在第幾個字：`timeout -s KILL 5 cat x` 是 4 與 `[0]`。
+    /// 只剩外殼自己（`xargs`、`uv sync`）時程式就是它。`calls` 答「可能叫了誰」、寧可多列；這支只給一個答案，
+    /// 用來分「哪幾個字是這支程式的參數」。`words` 是空的時候回 0。
+    pub fn program(&self) -> (usize, Vec<usize>) {
+        let (mut at, mut shells) = (0, Vec::new());
+        while let Some(next) = self.after_shell(at) {
+            shells.push(at);
+            at = next;
+        }
+        (at, shells)
+    }
+
+    /// 第 `at` 個字是外殼時，它要執行的程式在第幾個字；不是外殼、或後面沒有程式回 `None`。
+    fn after_shell(&self, at: usize) -> Option<usize> {
+        let name = self.words.get(at)?.base().text()?;
+        let (_, valued) = SHELL_FLAGS.iter().find(|(n, _)| *n == name)?;
+        // 程式前面還有幾個不是選項的字：`flock 檔 …`、`taskset 遮罩 …`、`uv run …`。
+        let mut left = usize::from(["flock", "taskset", "uv"].contains(&name.as_str()));
+        let mut j = at + 1;
+        loop {
+            let w = self.words.get(j)?;
+            let number = |t: &str| t.trim_end_matches(['s', 'm', 'h', 'd']).parse::<f64>();
+            if w.head().starts_with('-') {
+                j += 1 + usize::from(w.text().is_some_and(|t| listed(valued, &t)));
+            } else if (name == "env" && w.head().contains('='))
+                || (name == "timeout" && number(w.head()).is_ok())
+            {
+                j += 1;
+            } else if left == 0 {
+                return Some(j);
+            } else if name == "uv" && !w.is("run") {
+                return None;
+            } else {
+                left -= 1;
+                j += 1;
+            }
+        }
+    }
+}
+
+/// `Run::program` 認得的外殼與它們帶值的選項。沒列到的外殼，後面的字當成它自己的參數：只會多擋。
+const SHELL_FLAGS: &[(&str, &str)] = &[
+    ("timeout", " -s -k --signal --kill-after "),
+    ("nice", " -n --adjustment "),
+    ("ionice", " -c -n -p "),
+    ("env", " -u -C --unset --chdir "),
+    ("sudo", " -u -g "),
+    ("doas", " -u "),
+    ("xargs", " -I -n -P -L -d -a -s -E "),
+    ("strace", " -o -e -p -s "),
+    ("flock", " -w -E "),
+    ("uv", " --with -p --python --project --directory "),
+    ("npx", " -p --package "),
+    ("stdbuf", " -i -o -e "),
+    ("exec", " -a "),
+    ("time", " -o -f "),
+    ("nohup", ""),
+    ("setsid", ""),
+    ("command", ""),
+    ("builtin", ""),
+    ("chronic", ""),
+    ("unshare", ""),
+    ("busybox", ""),
+    ("taskset", ""),
+];
+
 /// 後面接「要執行的程式」的外殼。
 pub const RUNNERS: &[&str] = &[
     "timeout",

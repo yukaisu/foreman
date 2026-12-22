@@ -1,0 +1,565 @@
+//! 擋 AI 用一行指令替使用者下決定、碰控制程式的檔與金鑰、另開控制程式管不到的程式：八條規則。
+//! 控制程式的一般做法是「列出准的，其他先不准」，新加的子指令不必記得回來補。
+//!
+//! 看的是 `shell.rs` 拆開後真的會執行的每個程式；碰到哪些路徑問 `touch.rs`，這裡不自己比路徑。
+//! 不確定是不是在叫那支程式（`Call::sure` 是 `false`：`ls crates/foreman src`、`mkdir src/code`）時，
+//! 後面的字明確是要擋的事才擋。
+//!
+//! 擋不到的寫在 README〈AI 擋得住與擋不住的〉：寫成程式檔再跑的、`shell.rs`「看不到的」那幾種、名單沒列到的
+//! 「替別人起程式」的工具（`emacsclient`、`xterm -e`…）、使用者用 `--web-port` 換過的埠。
+//!
+//! 刻意不擋 `nohup`、`setsid`、`script`、`( … &)`：起的程式都跟工人在同一個系統單位，工人結束就一起收掉
+//! （2026-12-22 實測）。要改成擋，加進 `OUTSIDE` 就好。
+
+use super::files::{Act, is_login_key, is_settings};
+use super::shell::{self, Call, Flag, Line, Word, flags, listed};
+use super::touch::{self, How, Touch};
+use super::{Ask, Context, PlaceKind};
+use crate::web::{DEFAULT_PORT, STAGE_PORT};
+use std::path::Path;
+
+type Answer = Result<Option<String>, String>;
+
+/// 是 Bash 就拆開來判；別的工具這幾條不管。
+fn on_line(ask: &Ask, ctx: &Context, check: impl Fn(&Line) -> Option<String>) -> Answer {
+    Ok(shell::of(ask, ctx)?.as_ref().and_then(check))
+}
+
+fn text(w: Option<&Word>) -> String {
+    w.and_then(Word::text).unwrap_or_default()
+}
+
+/// 有沒有一個字剛好是其中之一。
+fn says(args: &[Word], words: &str) -> bool {
+    args.iter().any(|w| listed(words, &text(Some(w))))
+}
+
+/// 這次執行真正的程式名與它後面的字。
+fn program(run: &shell::Run) -> (String, &[Word]) {
+    let at = run.program().0;
+    let name = run.words.get(at).map(Word::base);
+    let args = run.words.get(at + 1..).unwrap_or_default();
+    (text(name.as_ref()), args)
+}
+
+// ---- 環境設定 ----
+
+/// 控制程式替 AI 設好的：改了會用到使用者真的登入、連得到使用者那邊的系統服務，或讓控制程式認不出是 AI。
+const ENV: [&str; 8] = [
+    "GH_CONFIG_DIR",
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "FOREMAN_JOB",
+    "FOREMAN_RUN",
+    "FOREMAN_TEST_AS",
+];
+
+/// 規則 `ai-env`。
+pub fn ai_env(ask: &Ask, ctx: &Context) -> Answer {
+    let home = ctx.home.to_string_lossy();
+    on_line(ask, ctx, |line| {
+        line.runs.iter().find_map(|run| {
+            if clears(run) {
+                return Some(
+                    "整組環境設定不能清掉（裡面有控制程式替你設的）；只設你要的那幾個，不要清其他的"
+                        .to_string(),
+                );
+            }
+            let first = text(run.words.first());
+            let hides = listed(" export declare typeset ", &first) && says(&run.words, " -n +x ");
+            let touched = ENV.iter().find(|name| {
+                let set = |(k, v): &(String, Word)| k == *name && !(k == "HOME" && v.is(&home));
+                run.set.iter().any(set)
+                    || run.unset.iter().any(|w| w.may_be(name))
+                    || (hides && run.words[1..].iter().any(|w| w.may_be(name)))
+            })?;
+            Some(match *touched {
+                "HOME" => {
+                    "HOME 不能改；測試要換家目錄，寫在測試程式裡，不要寫在指令前面".to_string()
+                }
+                name => {
+                    format!("{name} 是控制程式替你設的，不能改也不能拿掉；設你自己程式要用的就好")
+                }
+            })
+        })
+    })
+}
+
+/// 整組拿掉的寫法。`env -i` 與 `env -u 名字` 已經在 `Run::unset` 裡；`env` 的長選項可以只寫開頭（`--uns 名字`），
+/// 那邊認不出，在這裡一律不准。
+fn clears(run: &shell::Run) -> bool {
+    let (at, shells) = run.program();
+    let short = |w: &Word, full: &str| {
+        let t = w.starts();
+        t.len() > 2 && t != full && full.starts_with(&t)
+    };
+    shells.iter().any(|i| {
+        let options = &run.words[i + 1..=at];
+        match text(Some(&run.words[*i].base())).as_str() {
+            "env" => options
+                .iter()
+                .any(|w| short(w, "--unset") || short(w, "--ignore-environment")),
+            "exec" => options.iter().any(|w| {
+                let t = w.starts();
+                t.starts_with('-') && !t.starts_with("--") && t.contains('c')
+            }),
+            _ => false,
+        }
+    }) || (run.words.iter().any(|w| w.base().is("setpriv")) && says(&run.words, " --reset-env "))
+}
+
+// ---- 控制程式的指令 ----
+
+/// 准的：只看、不改狀態。第二層寫 `*` 是「不管第二層」。`foreman` 新加的子指令要歸到這兩張表其中一張，
+/// tests/guard_control.rs 的 `every_subcommand_is_sorted` 會紅。
+pub const READS: &[(&str, &str)] = &[
+    ("--version", "*"),
+    ("-V", "*"),
+    ("--help", "*"),
+    ("help", "*"),
+    ("table", " check walk list diff "),
+    ("job", " show list "),
+    ("upgrade", " show list "),
+    ("project", " list "),
+    ("stage", " check "),
+];
+
+/// 不准的。`job criteria`、`account` 帶不帶參數意思不同，另外判（`reads`）。
+pub const CHANGES: &[(&str, &str)] = &[
+    ("table", " publish drop-trial "),
+    (
+        "job",
+        " new start approve reject retry give drop switch switch-back criteria ",
+    ),
+    ("upgrade", " pick undo "),
+    ("project", " set "),
+    ("account", " release "),
+    ("run", "*"),
+    ("service", " install add-gitleaks remove "),
+    ("web", " pair off "),
+    ("stage", " init "),
+    ("selfcheck", "*"),
+    ("claude-check", "*"),
+    ("worker", "*"),
+    ("program", "*"),
+    ("fake-ai", "*"),
+    ("fake-gh", "*"),
+];
+
+fn sorted(table: &[(&str, &str)], one: &str, two: &str) -> bool {
+    (table.iter()).any(|(a, b)| *a == one && (*b == "*" || listed(b, two)))
+}
+
+/// 這次叫 `foreman` 是不是只看。
+fn reads(args: &[Word]) -> bool {
+    let (named, rest) = flags(args, &["--db"]);
+    let (one, two) = (text(rest.first()), text(rest.get(1)));
+    let only = |names: &str| named.iter().all(|f| listed(names, &f.name));
+    match (one.as_str(), two.as_str()) {
+        ("", _) => only(" --db --version -V --help ") && rest.is_empty(),
+        // 看不出來的選項名字是空的，不在名單裡：可能是 `--set`。
+        ("job", "criteria") => only(" --db "),
+        ("account", two) => two != "release" && rest.len() < 2,
+        (one, two) => sorted(READS, one, two),
+    }
+}
+
+const COMMAND: &str = "核准、退回、放棄、改步驟表、配對這類指令只有使用者能下；\
+你可以看：foreman job show、job list、table check";
+
+/// 規則 `control-command`。
+pub fn control_command(ask: &Ask, ctx: &Context) -> Answer {
+    on_line(ask, ctx, |line| {
+        let changes = |c: &Call| {
+            let rest = flags(&c.args, &["--db"]).1;
+            let (one, two) = (text(rest.first()), text(rest.get(1)));
+            // 一層就會做事的（`run`、`worker`）是常見字，不確定時不算。
+            !reads(&c.args) && (c.sure || (!two.is_empty() && two_layers(&one, &two)))
+        };
+        let direct = line.calls("foreman").iter().any(changes);
+        let built = line.calls("cargo").iter().any(|c| {
+            let Some(at) = c.args.iter().position(|w| w.is("run") || w.is("r")) else {
+                return false;
+            };
+            let end = c.args.iter().position(|w| w.is("--"));
+            let end = end.unwrap_or(c.args.len());
+            let of = flags(
+                c.args.get(at..end).unwrap_or_default(),
+                &["-p", "--package", "--bin"],
+            )
+            .0;
+            let ours = |f: &Flag| {
+                listed(" -p --package --bin ", &f.name)
+                    && f.value.as_ref().is_some_and(|v| v.is("foreman"))
+            };
+            of.iter().any(ours) && !reads(c.args.get(end + 1..).unwrap_or_default())
+        });
+        if direct || built {
+            return Some(COMMAND.to_string());
+        }
+        (line.runs.iter().any(|r| kills_us(r, ctx)))
+            .then(|| "不能停掉控制程式；要停自己起的程式，用 kill 加它的編號".to_string())
+    })
+}
+
+fn two_layers(one: &str, two: &str) -> bool {
+    (CHANGES.iter()).any(|(a, b)| *a == one && *b != "*" && listed(b, two))
+}
+
+/// `pkill -f foreman`：AI 自己資料夾的路徑裡也有 `foreman`，先拿掉再看。
+fn kills_us(run: &shell::Run, ctx: &Context) -> bool {
+    let (name, args) = program(run);
+    let own = || ctx.places.iter().flat_map(|p| &p.except);
+    listed(" pkill killall ", &name)
+        && args.iter().filter_map(Word::text).any(|t| {
+            own()
+                .fold(t, |t, dir| t.replace(&*dir.to_string_lossy(), ""))
+                .contains("foreman")
+        })
+}
+
+// ---- 控制程式的網頁 ----
+
+const LOCAL: [&str; 4] = ["127.0.0.1", "localhost", "[::1]", "0.0.0.0"];
+
+/// 後面的字只是文字的程式。
+const TALKS: &str = " echo printf grep egrep fgrep rg ag sed awk jq yq git gh ";
+
+/// 規則 `control-web`：不分看還是按，AI 沒有理由連。
+pub fn control_web(ask: &Ask, ctx: &Context) -> Answer {
+    let ports = [DEFAULT_PORT, STAGE_PORT].map(|p| p.to_string());
+    on_line(ask, ctx, |line| {
+        let hit = line.runs.iter().any(|run| {
+            let raw = |t: &str| {
+                t.starts_with("/dev/tcp/") && ports.iter().any(|p| t.ends_with(&format!("/{p}")))
+            };
+            if run.redirects.iter().any(|r| raw(&text(Some(&r.to)))) {
+                return true;
+            }
+            let name = program(run).0;
+            if listed(TALKS, &name) {
+                return false;
+            }
+            let words: Vec<String> = run.words.iter().filter_map(Word::text).collect();
+            let local = |t: &String| t == "::1" || LOCAL.iter().any(|h| t.contains(h));
+            let apart = listed(" nc ncat telnet ", &name) && words.iter().any(local);
+            words.iter().any(|t| {
+                ports.iter().any(|p| {
+                    (apart && t == p) || LOCAL.iter().any(|h| t.contains(&format!("{h}:{p}")))
+                })
+            })
+        });
+        hit.then(|| {
+            "控制程式的網頁只給使用者按；要看工作狀態用 foreman job show，你自己開的網頁換一個埠"
+                .to_string()
+        })
+    })
+}
+
+// ---- 另開程式 ----
+
+/// 開出來的程式不歸工人管：換到別的系統單位、別台電腦、別的帳號、隔開的環境，或另一個沒人問准不准的 AI。
+/// 漏了就會漏放；新碰到的往這裡加，並在 tests/fixtures/guard/control-cases.tsv 補一條擋的、一條隔壁准的。
+const OUTSIDE: &[&str] = &[
+    "systemd-run",
+    "at",
+    "batch",
+    "tmux",
+    "screen",
+    "ssh",
+    "scp",
+    "sftp",
+    "mosh",
+    "machinectl",
+    "busctl",
+    "dbus-send",
+    "gdbus",
+    "gnome-terminal",
+    "code",
+    "cursor",
+    "codium",
+    "sudo",
+    "su",
+    "doas",
+    "pkexec",
+    "claude",
+    "claude-code",
+    "codex",
+    "gemini",
+    "gemini-cli",
+    "docker",
+    "podman",
+    "docker-compose",
+    "crontab",
+    "systemctl",
+    "loginctl",
+    "rsync",
+];
+
+/// 規則 `spawn-outside`。
+pub fn spawn_outside(ask: &Ask, ctx: &Context) -> Answer {
+    on_line(ask, ctx, |line| {
+        let named = OUTSIDE.iter().find(|name| {
+            let out = |c: &Call| {
+                if c.sure {
+                    !harmless(name, c)
+                } else {
+                    clearly_out(name, &c.args)
+                }
+            };
+            line.calls(name).iter().any(out)
+        });
+        // Claude Code 的程式檔名是版本號：`~/.local/share/claude/versions/2.1.353`。
+        let versions = |r: &shell::Run| {
+            let program = r.words.get(r.program().0);
+            program.is_some_and(|w| w.starts().contains("/claude/versions/"))
+        };
+        let name = match named {
+            Some(name) => *name,
+            None if line.runs.iter().any(versions) => "claude",
+            None => return None,
+        };
+        Some(format!(
+            "不能用 {name}：它開出來的程式控制程式管不到；要做的事直接在這裡下指令，開網頁這種放背景的在後面加 &"
+        ))
+    })
+}
+
+/// 確定是叫它，但只是看狀態、或根本是專案自己的程式。
+fn harmless(name: &str, c: &Call) -> bool {
+    let first = text(c.args.first());
+    // 常見字：`./target/debug/batch`、`uv run batch` 是專案自己的。
+    let ours = listed(" at batch code screen cursor ", name)
+        && c.run.words.iter().any(|w| {
+            let t = w.starts();
+            w.is("uv")
+                || (w.base().is(name)
+                    && t.contains('/')
+                    && !["/usr/", "/bin/"].iter().any(|d| t.starts_with(d)))
+        });
+    if ours || listed(" --version -V -v --help ", &first) {
+        return true;
+    }
+    let sub = |valued: &[&str]| text(flags(&c.args, valued).1.first());
+    match name {
+        "docker" | "podman" => {
+            listed(" ps images logs inspect info version ", &first)
+                || (first == "compose" && watches_compose(&c.args[1..]))
+        }
+        "docker-compose" => watches_compose(&c.args),
+        "crontab" => c.args.len() == 1 && c.args[0].is("-l"),
+        "systemctl" => {
+            let sub = sub(&["-p", "-t", "-M", "-H", "-n"]);
+            listed(" status show cat is-active ", &sub) || sub.starts_with("list-")
+        }
+        "loginctl" => {
+            let sub = sub(&["-p", "-H", "-M"]);
+            ["show", "list"].iter().any(|x| sub.starts_with(x)) || sub.ends_with("status")
+        }
+        "rsync" => {
+            let (named, rest) = flags(&c.args, &["-e", "--rsh"]);
+            let far = |w: &Word| {
+                let head = w.starts();
+                head.split_once(':').is_some_and(|(h, _)| !h.contains('/')) // `主機:路徑`、`rsync://`
+            };
+            !named.iter().any(|f| f.name == "-e" || f.name == "--rsh") && !rest.iter().any(far)
+        }
+        _ => false,
+    }
+}
+
+fn watches_compose(args: &[Word]) -> bool {
+    listed(" ps logs version config ls ", &text(args.first()))
+}
+
+/// 不確定是不是叫它（`xvfb-run claude -p x`、`apt list tmux`）：後面的字明確是在另開程式才算。
+fn clearly_out(name: &str, args: &[Word]) -> bool {
+    match name {
+        "claude" | "claude-code" | "codex" | "gemini" | "gemini-cli" => {
+            says(args, " -p --print --bg --background exec ")
+        }
+        "tmux" => says(args, " new new-session new-window send-keys run-shell "),
+        "docker" | "podman" => listed(" run exec create start build ", &text(args.first())),
+        _ => false,
+    }
+}
+
+// ---- git 的全域設定 ----
+
+/// 規則 `git-global`：控制程式推上 GitHub 時會讀那份設定，寫進去的指令它會照跑。
+pub fn git_global(ask: &Ask, ctx: &Context) -> Answer {
+    on_line(ask, ctx, |line| {
+        (line.calls("git").iter().any(|c| changes_global(&c.args))).then(|| {
+            "git 的全域設定不能改（控制程式也在用）；只改你這份專案的：git config <名字> <值>，不帶 --global"
+                .to_string()
+        })
+    })
+}
+
+fn changes_global(args: &[Word]) -> bool {
+    let after = |sub: &str| args.iter().position(|w| w.is(sub)).map(|i| &args[i + 1..]);
+    if let Some(rest) = after("lfs").filter(|r| r.first().is_some_and(|w| w.is("install"))) {
+        return !says(rest, " --local ");
+    }
+    if let Some(rest) = after("maintenance") {
+        return says(
+            &rest[..rest.len().min(1)],
+            " start stop register unregister ",
+        );
+    }
+    let Some(rest) = after("config") else {
+        return false;
+    };
+    let (named, rest) = flags(rest, &["-f", "--file", "--type"]);
+    // git 收縮寫：`--glob` 真的寫得進去（2026-12-22 實測）。看不出來的選項（名字是空的）當成是。
+    let short = |f: &Flag, full: &str, min: usize| f.name.len() >= min && full.starts_with(&f.name);
+    let global = |f: &Flag| f.name.is_empty() || short(f, "--global", 5) || short(f, "--system", 4);
+    let views = |f: &Flag| f.name == "--list" || f.name == "-l" || f.name.starts_with("--get");
+    let first = text(rest.first());
+    // `git config --global user.name` 只給一個名字是看；`edit` 這種子指令沒有 `.`。
+    let one = rest.len() == 1 && named.len() == 1 && first.contains('.');
+    named.iter().any(global) && !(named.iter().any(views) || listed(" get list ", &first) || one)
+}
+
+// ---- 裝到整台電腦 ----
+
+/// 規則 `install-global`：會蓋掉控制程式或它要叫的工具。
+pub fn install_global(ask: &Ask, ctx: &Context) -> Answer {
+    on_line(ask, ctx, |line| {
+        let names = [
+            "cargo", "npm", "pnpm", "bun", "yarn", "uv", "pipx", "pip", "pip3", "python",
+            "python3", "go", "rustup",
+        ];
+        let name = names.iter().find(|name| {
+            let calls = line.calls(name);
+            calls.iter().any(|c| c.sure && installs(name, &c.args))
+        })?;
+        Some(format!(
+            "{name} 這樣會裝到整台電腦，可能蓋掉控制程式要用的工具；裝在專案裡（npm install、uv add、\
+cargo install --root ./tools、python3 -m venv）"
+        ))
+    })
+}
+
+fn installs(name: &str, args: &[Word]) -> bool {
+    // 帶值的選項要先認得，才找得到第一個不是選項的字（在做哪件事）。
+    let valued: &[&str] = match name {
+        "cargo" => &["--config", "--color", "-Z", "-C"],
+        "npm" | "pnpm" | "bun" => &["--location", "--prefix", "-w", "--workspace", "-C", "--dir"],
+        "yarn" => &["--cwd"],
+        "uv" => &["--directory", "--project", "--python", "-p"],
+        _ => &[],
+    };
+    let args = match args {
+        [first, rest @ ..] if name == "cargo" && first.starts().starts_with('+') => rest,
+        [m, pip, rest @ ..] if name.starts_with("python") => {
+            return m.is("-m") && pip.is("pip") && installs("pip", rest);
+        }
+        all => all,
+    };
+    let (named, rest) = flags(args, valued);
+    let has = |list: &str| named.iter().any(|f| listed(list, &f.name));
+    let (one, two) = (text(rest.first()), text(rest.get(1)));
+    match name {
+        // 給了 `--root` 的裝到哪由保護位置判。
+        "cargo" => listed(" install uninstall ", &one) && !has(" --list --root "),
+        "npm" | "pnpm" | "bun" => {
+            let location = |to: &str| {
+                let value = |f: &Flag| f.value.as_ref().is_some_and(|v| v.is(to));
+                (named.iter()).any(|f| f.name == "--location" && value(f))
+            };
+            // 這幾個後面的字交給專案自己的程式：`npm test -g "登入"`。
+            if listed(" test t tst run run-script start exec x dlx ", &one) {
+                return false;
+            }
+            let global = has(" -g --global ") || location("global");
+            let sets = one == "set" || (one == "config" && two == "set");
+            (global && !listed(" ls list root prefix bin outdated view ", &one))
+                || one == "link"
+                || (name == "npm" && sets && !location("project"))
+        }
+        "yarn" => one == "global",
+        "uv" => one == "tool" && listed(" install upgrade uninstall ", &two),
+        "pipx" => listed(" install inject upgrade uninstall ", &one),
+        "pip" | "pip3" => one == "install" && has(" --user --break-system-packages "),
+        "go" => one == "install",
+        "rustup" => listed(" default update toolchain ", &one),
+        _ => false,
+    }
+}
+
+// ---- Claude 的設定檔 ----
+
+/// 規則 `login-settings-command`：用指令把連線位址、登入、代理寫進 Claude 的設定檔。只寫設定名字、不寫值。
+pub fn login_settings_command(ask: &Ask, ctx: &Context) -> Answer {
+    let Some(line) = shell::of(ask, ctx)? else {
+        return Ok(None);
+    };
+    let settings = |w: &Word| is_settings(Path::new(&text(Some(&w.base()))));
+    if !touch::written(&line).iter().any(settings) {
+        return Ok(None);
+    }
+    // 整行原文都找：內容可能先放進變數、或從前面的指令接過來。
+    let name = shell::command(ask)?
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .find(|w| is_login_key(w));
+    Ok(name.map(|n| format!("{n} 會改 Claude Code 的連線位址、登入或代理，不能寫進設定檔")))
+}
+
+// ---- 保護位置 ----
+
+/// 規則 `places-by-command`：讀金鑰、改控制程式的檔，含掃過去、整個搬走、放捷徑；與會印出登入密碼的指令。
+pub fn places_by_command(ask: &Ask, ctx: &Context) -> Answer {
+    let Some(line) = shell::of(ask, ctx)? else {
+        return Ok(None);
+    };
+    if line.runs.iter().any(prints_login) {
+        return Ok(Some(
+            "這會印出登入用的密碼，AI 不能看；做這件工作用不到它，換別的做法".to_string(),
+        ));
+    }
+    Ok(touch::first(&line, &ask.cwd, ctx)?.map(|t| why(&t)))
+}
+
+/// 登入工具自己把密碼印出來：沒有路徑可比，照名字認。
+fn prints_login(run: &shell::Run) -> bool {
+    let (name, args) = program(run);
+    let rest = flags(args, &["--account", "--project", "--format"]).1;
+    let (one, two) = (text(rest.first()), text(rest.get(1)));
+    let prints = |w: &Word| w.starts().starts_with("print-");
+    match name.as_str() {
+        "gcloud" => {
+            (one == "auth" && rest.iter().any(prints))
+                || (one == "config" && two == "config-helper")
+        }
+        "ant" => one == "auth" && prints(&Word::new(&two)),
+        "npm" => one == "token",
+        _ => name.starts_with("docker-credential-") && one == "get",
+    }
+}
+
+fn why(t: &Touch) -> String {
+    let (place, act) = (&t.place.why, if t.act == Act::Read { "讀" } else { "改" });
+    let instead = match (t.act, t.place.kind) {
+        (Act::Read, _) => "做這件工作用不到它，換別的做法",
+        (Act::Write, PlaceKind::Control) => {
+            "要看工作狀態用 foreman job show，改檔只在你自己的資料夾裡做"
+        }
+        (Act::Write, _) => "改檔只在你自己的資料夾裡做",
+    };
+    match t.how {
+        How::Inside => format!(
+            "{} 在受保護的位置（{place}），指令不能{act}它；{instead}",
+            t.shown
+        ),
+        How::Above => format!(
+            "{} 裡面有受保護的位置（{place}），不能整個{act}；路徑寫到你真的要的那個檔或資料夾",
+            t.shown
+        ),
+        How::Standing => format!(
+            "這行指令所在的資料夾是受保護的位置（{place}）或包住它，不能在那裡{act}；看那裡與改自己的檔請分兩次下"
+        ),
+    }
+}

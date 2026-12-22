@@ -15,6 +15,7 @@
 //! 刻意不做的：不重試詢問（Claude Code 一次就決定）；遮字只認常見長相，這幾種會留在 `what`：短於 24 字、或缺大寫／小寫／數字
 //! 其中一種的金鑰值，含 `/` 的 base64 字串（被 `/` 切成幾段，每段不一定夠長），網域不是英數的 email（例如 `user@例子.com`）。
 
+pub mod control;
 pub mod files;
 pub mod local;
 pub mod machine;
@@ -22,6 +23,7 @@ pub mod model;
 pub mod places;
 pub mod rules;
 pub mod shell;
+pub mod touch;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

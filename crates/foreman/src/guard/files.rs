@@ -381,7 +381,7 @@ pub fn login_settings(ask: &Ask, ctx: &Context) -> Result<Option<String>, String
 }
 
 /// Claude Code 會讀的設定檔名。
-fn is_settings(path: &Path) -> bool {
+pub(super) fn is_settings(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
@@ -391,7 +391,7 @@ fn is_settings(path: &Path) -> bool {
 }
 
 /// 會改連線位址、登入或代理的設定名字。沿用使用者既有名單，2026-12-22 抄；`guard_files.rs` 的 `login_settings_denied` 逐項釘住。
-fn is_login_key(word: &str) -> bool {
+pub(super) fn is_login_key(word: &str) -> bool {
     let caps = |s: &str| {
         s.bytes()
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
