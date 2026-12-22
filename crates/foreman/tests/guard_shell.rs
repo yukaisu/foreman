@@ -230,6 +230,8 @@ fn unreadable_is_an_error() {
     let mut table: Vec<String> = [
         "echo 'x",
         "cat <<$\"E\"\nx\nE\nzz push\n$E",
+        "cat <<\\\"$'E'\\\"\nx\n\"E\"\nzz push\n\"$E\"",
+        "cat <<\\'$'E'\\'\nx\n'E'\nzz push\n'$E'",
         "cat <<$'\\x41'\nx\nA\nzz push\n\\x41",
         "echo \"x",
         "echo hi;;",

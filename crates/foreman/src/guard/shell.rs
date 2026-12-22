@@ -3310,17 +3310,21 @@ fn check(src: &str, program: &ast::Program) -> Done {
     }
     // `<<$"X"`、`<<$'X'`：bash 先算出結束字，套件照字面找，後面會執行的都當成內文。
     let odd = |h: &&ast::IoHereDocument| {
+        let end = &h.here_end.value;
+        // 帶反斜線的（`<<\"$'E'\"`）不細算哪個引號是字、哪個是引號。
+        let slashed = end.contains('\\') && ["$'", "$\""].iter().any(|q| end.contains(q));
         let (mut quote, mut last) = (None, ' ');
-        h.here_end.value.chars().any(|c| {
-            let hit = quote.is_none() && last == '$' && ['\'', '"'].contains(&c);
-            quote = match quote {
-                Some(q) if q == c => None,
-                None if ['\'', '"'].contains(&c) => Some(c),
-                q => q,
-            };
-            last = c;
-            hit
-        })
+        slashed
+            || end.chars().any(|c| {
+                let hit = quote.is_none() && last == '$' && ['\'', '"'].contains(&c);
+                quote = match quote {
+                    Some(q) if q == c => None,
+                    None if ['\'', '"'].contains(&c) => Some(c),
+                    q => q,
+                };
+                last = c;
+                hit
+            })
     };
     if raws.heredocs.iter().any(odd) {
         return unread("<< 的結束字用 $ 加引號寫");
