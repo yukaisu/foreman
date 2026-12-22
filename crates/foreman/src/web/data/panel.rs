@@ -2,6 +2,7 @@
 
 use super::Miss;
 use super::extra::Extra;
+use crate::cmd_job::text::plain;
 use crate::store::risk;
 use crate::store::snap::{Side, Snap};
 use crate::store::{By, JobId, Read, Readable, StoreError};
@@ -49,6 +50,7 @@ pub fn read(s: &Snap, id: JobId) -> Result<Result<(Value, Option<String>), Miss>
         "criteria": criteria(&r, &extra),
         "tests": tests(&side, &extra),
         "risk": risk(s, &r, &side)?,
+        "denied": denied(s, id)?,
     });
     Ok(Ok((panel, side.output_dir)))
 }
@@ -64,6 +66,30 @@ fn chat(s: &Snap, id: JobId) -> Result<Value, StoreError> {
         })
         .collect();
     Ok(Value::Array(rows))
+}
+
+/// 面板列最近幾次擋下；更早的用 `foreman job show` 看。
+const DENIED_RECENT: u32 = 5;
+
+/// AI 被擋下的動作 `{total, recent}`，一次都沒有是 null（格式說明「面板的欄位」`denied`）。
+/// 給原始值，「誰擋的」「想做什麼」由畫面組句子。字是 AI 與工人寫的：先過 `plain`，不轉義，畫面只當文字放。
+fn denied(s: &Snap, id: JobId) -> Result<Value, StoreError> {
+    let (total, rows) = s.denials_recent(id, DENIED_RECENT)?;
+    if total == 0 {
+        return Ok(Value::Null);
+    }
+    let part = |v: &Option<String>| v.as_deref().map(plain).filter(|v| !v.is_empty());
+    let recent: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            let d = &r.denied;
+            json!({
+                "at": d.at, "tool": plain(&d.tool), "what": plain(&d.what), "layer": plain(&d.layer),
+                "by": part(&d.by), "rule": part(&d.rule), "why": part(&d.why),
+            })
+        })
+        .collect();
+    Ok(json!({"total": total, "recent": recent}))
 }
 
 fn summary(side: &Side, extra: &Extra) -> Value {

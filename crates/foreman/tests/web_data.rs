@@ -215,6 +215,49 @@ fn every_kind_of_side_piece_can_break() {
 
 /// 面板的 `tests` 帶出全套沒有、改了腳本沒有、這一格的結論；停下而且有不穩的，結論是 stopped；不穩同名（挑一部分與全套兩輪都不穩）只列一次。
 /// 「上一次跳過幾個」只跟上一次全套的比：中間只挑一部分那次跳過再多也不算。
+/// 被擋下的動作：沒有是 null；有就給原始值。AI 寫的字照原字給（不轉義，畫面只當文字放），
+/// 只有控制字元與改變文字方向的字換成空白。
+#[test]
+fn panel_denied_gives_raw_values_and_keeps_the_words() {
+    let w = World::full("web-data-denied");
+    let id = w.ids["merge"];
+    assert_eq!(panel(&w, id)["denied"], Value::Null);
+    let put = |n: i64, what: &str, by: Value, rule: Value, why: Value| {
+        w.put(
+            "denials",
+            json!({
+            "job_id": id, "run": 1, "n": n, "at": ago(n), "tool": "Bash", "what": what,
+            "layer": "claude_code", "by": by, "rule": rule, "why": why}),
+        );
+    };
+    let img = "echo '<img src=x onerror=alert(1)>' && a &amp; b";
+    put(
+        1,
+        img,
+        json!("auto_mode"),
+        json!("r1"),
+        json!("有 <script>"),
+    );
+    let hidden = "a\nb\u{1b}[2J\u{202e}c";
+    put(2, hidden, json!(" "), json!("\u{202e}"), Value::Null);
+    let row = |n: i64, what: &str, by: Value, rule: Value, why: Value| json!({"at": ago(n), "tool": "Bash", "what": what, "layer": "claude_code", "by": by, "rule": rule, "why": why});
+    assert_eq!(
+        panel(&w, id)["denied"],
+        json!({"total": 2, "recent": [
+            row(2, "a b [2J c", Value::Null, Value::Null, Value::Null),
+            row(1, img, json!("auto_mode"), json!("r1"), json!("有 <script>")),
+        ]})
+    );
+    for n in 3..=7 {
+        put(n, "x", Value::Null, Value::Null, Value::Null);
+    }
+    let d = panel(&w, id)["denied"].clone();
+    assert_eq!(
+        (&d["total"], d["recent"].as_array().unwrap().len()),
+        (&json!(7), 5)
+    );
+}
+
 #[test]
 fn panel_tests_carry_full_script_changed_and_outcome() {
     let w = World::full("web-data-tests");

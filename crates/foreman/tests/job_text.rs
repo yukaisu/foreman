@@ -10,6 +10,7 @@ mod store_common;
 
 use foreman::cmd_job::text::{self, DeniedItem, Steps};
 use foreman::cmd_job::{act, code, db_path};
+use foreman::guard::{BY_AUTO_MODE, Layer};
 use foreman::inbox::door::Door;
 use foreman::store::denials::{Denied, DeniedRow};
 use foreman::store::read::Reader;
@@ -928,6 +929,48 @@ fn denied_lines_say_what_and_who() {
     ] {
         assert_eq!(got, want);
     }
+}
+
+/// 終端機與網頁各組一次「想做什麼」「誰擋的」，兩邊都照同一張表比（另一邊在 web/tests/text.test.mjs）：
+/// 改了一邊的字、或多一種擋法沒補表，就會紅。
+#[test]
+fn denied_lines_match_the_table_shared_with_the_web_page() {
+    let shared: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/denied-said.json")).unwrap();
+    let shared = shared.as_array().unwrap();
+    let steps = Steps::new(None);
+    let word = |row: &serde_json::Value, key: &str| row[key].as_str().map(str::to_string);
+    for row in shared {
+        let d = Denied {
+            tool: word(row, "tool").unwrap(),
+            layer: word(row, "layer").unwrap(),
+            by: word(row, "by"),
+            rule: word(row, "rule"),
+            ..Denied::default()
+        };
+        // 終端機後面多印規則名，網頁不印。
+        let rule = (d.rule.as_ref()).map_or(String::new(), |r| format!("（規則 {r}）"));
+        let lost = DeniedRow {
+            step: None,
+            ..denied_row(1, 1, d)
+        };
+        let want = [
+            format!("（執行編號 1）{}", row["act"].as_str().unwrap()),
+            format!("{}{rule}", row["who"].as_str().unwrap()),
+        ];
+        assert_eq!(text::denied_lines(&lost, &steps), want, "{row}");
+    }
+    // 不寫 `_ =>`：多一種時這裡編譯不過，下面那行與共同對照表都要補。
+    let listed = |l: Layer| match l {
+        Layer::List | Layer::ClaudeCode => l.word(),
+    };
+    for layer in [Layer::List, Layer::ClaudeCode].map(listed) {
+        assert!(
+            shared.iter().any(|r| r["layer"] == layer),
+            "表裡沒有 {layer}"
+        );
+    }
+    assert!(shared.iter().any(|r| r["by"] == BY_AUTO_MODE));
 }
 
 /// 每次執行只印最早的 20 筆，其餘合成一項跟在那次最後一筆後面；不同次執行照時間排在一起。

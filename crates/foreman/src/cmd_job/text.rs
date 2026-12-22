@@ -725,8 +725,8 @@ pub fn denied_lines(d: &DeniedRow, steps: &Steps) -> [String; 2] {
     [format!("{place}{act}{what}"), format!("{who}{why}{rule}")]
 }
 
-/// 別人寫的字印在終端機前：控制字元（含換行、Esc）與看不見的方向字元換成空白。
-fn plain(s: &str) -> String {
+/// 別人寫的字給人看之前（終端機、新首頁的面板）：控制字元（含換行、Esc）與看不見的方向字元換成空白。
+pub fn plain(s: &str) -> String {
     let hidden = |c: char| {
         c.is_control()
             || matches!(c, '\u{61c}' | '\u{feff}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}')
