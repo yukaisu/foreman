@@ -102,7 +102,7 @@ pub struct Place {
 /// 派工單帶的「先問控制程式」設定（`worker::message::Launch::guard`）。Claude Code 那一種一定要有（沒有不起 AI）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GuardSpec {
-    /// 受保護的位置；控制程式組派工單時放 `places::defaults()`。
+    /// 受保護的位置；控制程式組派工單時放 `places::defaults()` 加誘餌資料夾（`Watcher::places`）。
     pub places: Vec<Place>,
     /// 起 AI 後等它確認「會先問」最多多久（毫秒）；沒寫是 `worker/run.rs` 的預設。只有測試寫短。
     #[serde(default, skip_serializing_if = "Option::is_none")]

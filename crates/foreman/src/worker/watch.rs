@@ -1223,7 +1223,7 @@ impl<V: Services> Watcher<V> {
         places
     }
 
-    /// 派工單的「先問控制程式」設定：Claude Code 那一種帶預設保護位置；假 AI 不帶（照舊，不演註冊）。
+    /// 派工單的「先問控制程式」設定：Claude Code 那一種帶 `places` 那幾處保護位置；假 AI 不帶（照舊，不演註冊）。
     fn guard_spec(&self) -> Option<GuardSpec> {
         (self.config.ai_kind == AiKind::ClaudeCode).then(|| GuardSpec {
             places: self.places(),

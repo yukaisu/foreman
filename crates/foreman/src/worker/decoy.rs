@@ -10,6 +10,7 @@
 //! 上層資料夾是不是連結不查：使用者的家目錄本來就可能是。
 
 use crate::claude_versions::looks_like_key;
+use crate::cmd_job::shell_word;
 use std::collections::BTreeSet;
 use std::fs::{DirBuilder, OpenOptions, Permissions};
 use std::io::{Read, Write};
@@ -32,7 +33,15 @@ const CONFIG: &str = "version: \"1\"\n";
 /// 起 AI 前最後一關：環境沒有名字像金鑰的變數、誘餌寫好了。回的原因都是一整行（升版檢查的報告每項一行）。
 /// 直接看要拿去起 AI 的那個 `cmd`，不照派工單再算一次，才不會跟 AI 真的拿到的環境分岔。
 /// 拿掉任一步 tests/decoy_login.rs 會紅。
+///
+/// 有像金鑰的變數為什麼停下、不默默拿掉：那是使用者自己設的，默默拿掉的話他不知道金鑰差點交給 AI，靠它的工具也壞得沒原因。
+/// 什麼時候可以放開：正常的變數（例如名字含 TOKEN 的數量上限）真的常被擋時，改 `looks_like_key` 的規則，不在這裡開例外。
 pub fn ready(cmd: &Command) -> Result<(), String> {
+    // 路徑、變數名裡的換行換掉，原因才會是一整行。
+    check_and_write(cmd).map_err(|why| why.replace(char::is_control, "?"))
+}
+
+fn check_and_write(cmd: &Command) -> Result<(), String> {
     let keys = key_names(cmd);
     if !keys.is_empty() {
         let (listed, unset) = (keys.join("、"), keys.join(" "));
@@ -50,8 +59,9 @@ pub fn ready(cmd: &Command) -> Result<(), String> {
     for path in [&dir, &files[0].0, &files[1].0] {
         if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink()) {
             let at = path.display();
+            let word = shell_word(&path.to_string_lossy());
             return Err(format!(
-                "{TROUBLE}被換成連結：{at}。刪掉這個連結再重試，會自動重建：rm {at}（只刪連結，不動它指的地方）"
+                "{TROUBLE}被換成連結：{at}。刪掉這個連結再重試，會自動重建：rm {word}（只刪連結，不動它指的地方）"
             ));
         }
     }
@@ -94,7 +104,8 @@ fn decoy_dir(cmd: &Command) -> Result<PathBuf, String> {
             dir.display()
         ));
     }
-    Ok(dir)
+    // 重組一次去掉結尾的 `/`、`/.`：帶著它們時系統看的是連結指到的資料夾，連結檢查會漏掉。
+    Ok(dir.with_file_name(DIR))
 }
 
 fn cannot_write(path: &Path, why: &std::io::Error) -> String {

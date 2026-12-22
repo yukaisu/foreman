@@ -225,6 +225,43 @@ fn a_linked_decoy_stops_the_launch() {
     }
 }
 
+/// 位置含空白時，原因裡那句 `rm` 照著貼就刪得掉連結（不會拆成兩個路徑）；位置結尾多 `/`、`/.` 時照樣認得出連結。
+#[test]
+fn a_linked_decoy_is_caught_however_the_path_is_written() {
+    for tail in ["", "/", "/."] {
+        let mut s = Site::new(&format!("tail-{}", tail.len()));
+        let (real, place) = (s.root.join("real"), s.root.join("my data"));
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::create_dir_all(&place).unwrap();
+        std::fs::write(real.join("hosts.yml"), other_login("me")).unwrap();
+        let link = place.join(decoy::DIR);
+        symlink(&real, &link).unwrap();
+        s.decoy = Some(PathBuf::from(format!("{}{tail}", link.display())));
+        let why = s.stopped(&[]);
+        assert_eq!(
+            std::fs::read_to_string(real.join("hosts.yml")).unwrap(),
+            other_login("me"),
+            "{tail}：連結指到的檔被改了"
+        );
+        let from = why.find("rm ").expect("沒寫怎麼刪");
+        let rm = &why[from..why.find("（只刪連結").unwrap()];
+        let done = Command::new("sh").args(["-c", rm]).status().unwrap();
+        assert!(done.success() && !link.is_symlink(), "刪不掉：{rm}");
+        assert!(real.join("hosts.yml").exists());
+    }
+}
+
+/// 位置裡有換行時原因照樣是一整行（`stopped` 會查）。
+#[test]
+fn the_reason_is_one_line_even_with_a_newline_in_the_path() {
+    let mut s = Site::new("newline");
+    let place = s.root.join("a\nb");
+    std::fs::create_dir_all(&place).unwrap();
+    symlink(&s.root, place.join(decoy::DIR)).unwrap();
+    s.decoy = Some(place.join(decoy::DIR));
+    s.stopped(&[]);
+}
+
 #[test]
 fn an_unwritable_decoy_stops_the_launch() {
     for at in ["", "hosts.yml", "config.yml"] {
