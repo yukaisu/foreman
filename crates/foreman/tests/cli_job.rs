@@ -1846,7 +1846,7 @@ fn a_job_opened_before_the_upgrade_still_says_no_history() {
 }
 
 const GONE: &str = "工作資料夾已經收掉，這段對話接不回去了";
-const SAY_ONE: &str = "只要交代一句：在新首頁點開這件，用〔對話〕送出，下次叫 AI 時帶給它";
+const SAY_ONE: &str = "只要交代一句：在新首頁點開這件，用〔對話〕送出（輸入框會寫送出後怎樣）";
 
 /// 工作細節最後印 AI 用過的對話與帳號：還在跑時只說不要打開；停下等你（沒做完）時給打開的做法與重試指令（帶目前的版本號）；
 /// 沒有對話不印；對話紀錄讀不懂印一行原因、結束碼照舊。
@@ -1933,6 +1933,12 @@ fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
     assert!(o.out.contains(GONE), "{}", o.out);
     assert!(!o.out.contains("--resume"), "{}", o.out);
     assert_eq!(o.out.matches(SAY_ONE).count(), 1, "{}", o.out);
+    // 工作還停著等人：重試指令不能跟著接回指令一起不見。
+    let again = format!(
+        "要它再做一次，跑 foreman job retry 1 --seen {version} --db {}",
+        p.db.to_str().unwrap()
+    );
+    assert_eq!(o.out.matches(&again).count(), 1, "{}", o.out);
 
     // 一件工作有兩段對話。
     let other = "3f2a9c1e-0000-4000-8000-000000000002";
@@ -1966,6 +1972,9 @@ fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
         // 示範那件做完了，沒有後面的重試指令。
         let line = line.split("，再跑 ").next().unwrap();
         assert!(readme.lines().any(|l| l == line), "README 少了：{line}");
+    }
+    for said in [GONE, SAY_ONE] {
+        assert!(readme.contains(said), "README 少了：{said}");
     }
     let retry = format!(
         "foreman job retry 1 --seen {version} --db {}",
@@ -2039,6 +2048,7 @@ fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
         "正在做的狀態：{}",
         o.out
     );
+    assert!(!o.out.contains(SAY_ONE), "{}", o.out);
     assert!(
         o.out.contains(r"AI 對話 main：'x y'\''z'，還沒記到帳號"),
         "{}",

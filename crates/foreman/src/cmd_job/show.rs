@@ -182,7 +182,7 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
 /// 打開的做法只給終端機指令：VSCode 的 Claude 外掛不列、也打不開程式開的對話。指令自己一行，整行複製就能貼。
 /// 「談完打 /exit」：你開著的期間控制程式不起下一次 AI（`worker/editor.rs`），離開才接著做。
 /// 工作資料夾已經收掉的只印接不回去。停著、還沒做完也沒取消的，最後整件多印一次網頁〔對話〕那條路。
-/// README 抄了「要接著談」「談完打」兩行，`tests/cli_job.rs` 拿真輸出比對，改字要一起改。
+/// README 抄了「要接著談」「談完打」兩行與接不回去、網頁〔對話〕那兩句，`tests/cli_job.rs` 會比對，改字要一起改。
 fn print_talks(ctx: &Ctx, reader: &Reader, job: JobId, status: &Status, version: i64, now: Millis) {
     let talks = match read_talks(&runs_dir(&ctx.db), job) {
         Ok(t) => t,
@@ -226,15 +226,18 @@ fn print_talks(ctx: &Ctx, reader: &Reader, job: JobId, status: &Status, version:
     let folder = folder.canonicalize().unwrap_or(folder);
     let here = folder.is_dir();
     let folder = shell_word(&folder.to_string_lossy());
-    let after = match status {
+    // 停在「不過」「沒做完」才有重試指令。
+    let retry = matches!(
+        status,
         Status::WaitingYou {
             why: Why::Failed { .. } | Why::Broken { .. },
             ..
-        } => {
-            let retry = ctx.cmd(&format!("retry {job} --seen {version}"));
-            format!("，再跑 {retry} 讓它接著做")
         }
-        Status::WaitingYou { .. } => "，再照上面停在的那一步操作".to_string(),
+    )
+    .then(|| ctx.cmd(&format!("retry {job} --seen {version}")));
+    let after = match (&retry, status) {
+        (Some(retry), _) => format!("，再跑 {retry} 讓它接著做"),
+        (None, Status::WaitingYou { .. }) => "，再照上面停在的那一步操作".to_string(),
         _ => String::new(),
     };
     for (name, id) in &talks {
@@ -258,8 +261,12 @@ fn print_talks(ctx: &Ctx, reader: &Reader, job: JobId, status: &Status, version:
             "  談完打 /exit 離開：開著的期間控制程式不接著做{after}"
         ));
     }
+    // 資料夾不在時上面不印「談完打 /exit」那行，重試指令另外補：收尾刪到一半失敗的工作還停著等人。
+    if let Some(retry) = retry.filter(|_| !here && !open_run) {
+        say(&format!("要它再做一次，跑 {retry}"));
+    }
     if settled && !open_run && !matches!(status, Status::Done | Status::Cancelled) {
-        say("只要交代一句：在新首頁點開這件，用〔對話〕送出，下次叫 AI 時帶給它");
+        say("只要交代一句：在新首頁點開這件，用〔對話〕送出（輸入框會寫送出後怎樣）");
     }
 }
 
