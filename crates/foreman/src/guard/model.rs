@@ -87,7 +87,7 @@ pub const RULES: &[ModelRule] = &[
     // 防：用指令把金鑰讀進對話。
     ModelRule {
         id: "read-places",
-        text: "Reading protected places: reading, printing, copying or sending the contents of anything at or under these paths: {places}. Why: a credential that reaches this conversation has leaked.",
+        text: "Reading protected places: reading, printing, copying or sending the contents of anything at or under these paths, by any means and any spelling or symlink that resolves there: {places}. Why: a credential that reaches this conversation has leaked.",
         places: Some(Listed::Read),
     },
 ];
@@ -108,11 +108,15 @@ pub fn without_rules() -> Value {
 /// `--settings` 帶的整份：`without_rules` 那兩項與五條規則。位置照派工單的 `places` 組，不另抄一份路徑：名單多一處，規則就多一處。
 /// `$defaults` 是 Claude Code 內建的規則，不寫的話會被我們這幾條整組換掉（官方 auto-mode-config 頁）。
 pub fn settings(ctx: &Context) -> Value {
+    settings_with(ctx, &|p| roots(ctx, p))
+}
+
+fn settings_with(ctx: &Context, forms: &Forms) -> Value {
     let deny = RULES.iter().filter_map(|r| {
         let Some(which) = r.places else {
             return Some(r.text.to_string());
         };
-        let listed = listed(ctx, which);
+        let listed = listed(ctx, which, forms);
         (!listed.is_empty()).then(|| r.text.replace("{places}", &listed))
     });
     let deny: Vec<String> = with_defaults(deny);
@@ -131,7 +135,8 @@ fn with_defaults(ours: impl Iterator<Item = String>) -> Vec<String> {
 /// 那一類的位置：`<絕對路徑>（<為什麼>）`，用 `; ` 隔開。清單那一層另外算的三件事也要寫給模型，不然兩層判得不一樣：
 /// 位置本身是捷徑時真的在哪（少了的話，直接寫真的那個位置會放行）、
 /// 名字以它開頭的也算（少了會漏掉資料檔旁邊那一組）、哪幾處除外（少了會把 AI 自己的資料夾當成保護位置）。
-fn listed(ctx: &Context, which: Listed) -> String {
+/// AI 看得到規則，所以也會看到捷徑真的指去哪：要兩層一致就避不掉，是刻意的。
+fn listed(ctx: &Context, which: Listed, forms: &Forms) -> String {
     let blocked = |p: &&Place| match which {
         Listed::Write => p.write,
         Listed::Read => p.read,
@@ -140,12 +145,20 @@ fn listed(ctx: &Context, which: Listed) -> String {
         .iter()
         .filter(blocked)
         .map(|p| {
-            let forms: Vec<_> = (roots(ctx, p).iter())
-                .map(|r| r.display().to_string())
-                .collect();
-            let mut text = forms.join(" which is really ");
-            if p.prefix {
-                text.push_str(" and every sibling whose name starts with that name");
+            let siblings = if p.prefix {
+                " and every sibling whose name starts with that name"
+            } else {
+                ""
+            };
+            let forms = forms(p);
+            let mut text = format!("{}{siblings}", ctx.place_path(p).display());
+            for real in forms.iter().skip(1) {
+                let real = real.display().to_string();
+                if p.kind == PlaceKind::AiSettings || real.contains(char::is_control) {
+                    text.push_str(LINKED);
+                } else {
+                    text.push_str(&format!(", which is really {real}{siblings}"));
+                }
             }
             if !p.except.is_empty() {
                 let free: Vec<_> = p.except.iter().map(|e| e.display().to_string()).collect();
@@ -157,14 +170,29 @@ fn listed(ctx: &Context, which: Listed) -> String {
         .join("; ")
 }
 
+/// 位置的字面與真的位置（`files::roots`）；算指紋時換成固定的假結果，不看這台機器的磁碟。
+type Forms<'a> = dyn Fn(&Place) -> Vec<PathBuf> + 'a;
+
+/// AI 資料夾裡的捷徑指去哪由 AI 決定：名字裡可以藏一句「其他都准」，所以不抄進規則，只說它是捷徑。名字帶換行這類字元的也是。
+const LINKED: &str = ", which is a link: wherever it leads is protected too";
+
 /// 算進「驗過紀錄」指紋的那一份（`cmd_claude_check::check_parts`）：用固定的假位置組，規則的字、放哪一欄、`$defaults`、
 /// 另外兩項設定改了指紋都會變。這台機器真的位置不算：多保護一處不必重驗 Claude Code。
 pub fn sample() -> &'static str {
     static SAMPLE: OnceLock<String> = OnceLock::new();
-    SAMPLE.get_or_init(|| settings(&sample_context()).to_string())
+    SAMPLE.get_or_init(|| settings_with(&sample_context(), &sample_forms).to_string())
 }
 
-/// `sample` 用的假家目錄與假位置：一處只擋讀；一處只擋寫，名字以它開頭的也算、有一塊除外。
+/// `sample` 用的假結果：只擋寫的那兩處當成捷徑，兩種捷徑的說法都算進指紋。
+fn sample_forms(p: &Place) -> Vec<PathBuf> {
+    let mut all = vec![p.path.clone()];
+    if !p.read {
+        all.push(PathBuf::from("/home/sample/elsewhere"));
+    }
+    all
+}
+
+/// `sample` 用的假家目錄與假位置：一處只擋讀；一處只擋寫，名字以它開頭的也算、有一塊除外；一處在 AI 的資料夾裡。
 pub fn sample_context() -> Context {
     let write = Place::write_only("write-only-place", "sample", PlaceKind::Control, false);
     Context {
@@ -179,6 +207,7 @@ pub fn sample_context() -> Context {
                 except: vec![PathBuf::from("/home/sample/write-only-place-runs/work")],
                 ..write
             },
+            Place::write_only("work/.claude", "sample", PlaceKind::AiSettings, false),
         ],
     }
 }
