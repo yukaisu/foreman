@@ -3,12 +3,12 @@
 GitHub 的自動檢查（`.github/workflows/ci.yml`）每跑一輪就扣帳號的分鐘數。PR 在「草稿」狀態時那一關整個跳過，標成可以審才跑，所以開 PR 照下面走。
 
 1. **開 PR 一律帶 `--draft`**：`gh pr create --draft --title … --body-file …`。
-2. **草稿期間每次推之前，在本機把自動檢查跑一遍**：照 `.github/workflows/ci.yml` 裡 `test` 那關的各步執行（「裝編譯器」「打開使用者層 systemd」兩步是給 GitHub 機器的，跳過）。不要把指令抄在這裡，以 ci.yml 為準。
+2. **草稿期間每次推之前，在本機把自動檢查跑一遍**：照 `.github/workflows/ci.yml` 裡 `test` 那關的各步執行（「省一輪」「裝編譯器」「打開使用者層 systemd」三步是給 GitHub 機器的，跳過；其他步驟條件裡的 `steps.same…` 本機不用管，當成要跑）。不要把指令抄在這裡，以 ci.yml 為準。
    先跑 `command -v cargo; command -v node`，兩個都印出路徑就不用補。要分開查：寫成 `command -v cargo node` 時只要找到一個就算成功。
    有一個沒印出路徑（例如重啟過的背景對話）才跑：
    `export PATH="$HOME/.cargo/bin:$(ls -d "$HOME"/.nvm/versions/node/*/bin 2>/dev/null | sort -V | tail -1):$PATH"`
    `bash scripts/test-parallel.sh` 要 `jq`，也要找得到。加完還找不到就停下回報。
-   ci.yml 裡寫 `if: ${{ !cancelled() }}` 的步驟是「前面紅了後面照跑」，本機也一樣把各步都跑完再看全部問題，不要遇到第一個紅就停。
+   ci.yml 裡條件有 `!cancelled()` 的步驟是「前面紅了後面照跑」，本機也一樣把各步都跑完再看全部問題，不要遇到第一個紅就停。
 3. **準備標可合併之前才標成可以審**（要審的線是審查沒剩問題時；免審的小改動是驗收跑完時），用下面的等法，結束碼 0 才算 CI 過。被權限擋下就停、不換寫法繞，請使用者在 PR 頁按〔Ready for review〕，按完照等法接著等。
 4. 標成可以審之後不再是草稿，GitHub 每推一次都會自動跑；推之前仍先在本機跑一遍，再用下面的等法等結果。
 
