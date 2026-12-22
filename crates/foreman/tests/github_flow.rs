@@ -720,7 +720,11 @@ fn a_commit_after_you_pressed_merge_sends_it_back_until_you_press_again() {
         (other.as_str(), "mergeable"),
         "等過新那一版的 CI，重新停下等你"
     );
-    assert_eq!(r.others(job), [other.clone()], "合併卡要列出這一個");
+    assert_eq!(
+        r.others(job),
+        std::slice::from_ref(&other),
+        "合併卡要列出這一個"
+    );
     assert_eq!(r.calls("merged "), 0, "沒合");
     // 合併那格退回、等 CI 那格又各寫了一次 PR 那列，你同意的那一版（與時間）、程式併主分支後推的那版都沒被動。
     assert_eq!(
@@ -1142,7 +1146,11 @@ fn someone_elses_version_conflicting_with_main_is_resolved_on_top_of_it() {
     let head = r.pr(job).2;
     assert_eq!(parents_of(&r, job, &head), [other.clone(), m]);
     // 控制程式那份已經接在別人那一版後面了，清單照樣記著它；AI 解出來的那個不算。
-    assert_eq!(r.others(job), [other.clone()], "衝突解完提醒不能自己消失");
+    assert_eq!(
+        r.others(job),
+        std::slice::from_ref(&other),
+        "衝突解完提醒不能自己消失"
+    );
     let tree = |c: &str| {
         sh_git(
             &r.site.control(job),
@@ -1211,6 +1219,10 @@ fn taking_the_key_out_with_the_printed_command_gets_back_to_the_merge_card() {
     assert_eq!(step, "merge");
     assert!(why.contains("查到金鑰") && !why.contains(&key), "{why}");
     assert_eq!(r.calls("merged "), 0);
+    // 網頁拿得到畫面要的兩樣：哪幾個提交、停在合併那格。
+    let web = r.on_web(job);
+    assert_eq!(web["pr"]["others"][0]["title"], "加設定", "{web}");
+    assert_eq!(web["you"]["detail"]["at_merge"], true, "{web}");
 
     let line = why.lines().find(|l| l.starts_with("git fetch ")).unwrap();
     let o = std::process::Command::new("sh")
@@ -1249,6 +1261,7 @@ fn sending_back_never_overwrites_someone_elses_commit() {
     let reply = r.press(job, "B26", serde_json::json!({"reason": "名字改短"}));
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(r.stopped(job).0, "push");
+    assert_eq!(r.on_web(job)["you"]["detail"]["at_merge"], false);
     assert_eq!(r.site.remote_branch(&b), Some(other), "別人那個還在");
     r.site.reset_remote(&b, &ours);
     let reply = r.press(job, "B21", serde_json::Value::Null);

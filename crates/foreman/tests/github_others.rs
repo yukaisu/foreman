@@ -140,7 +140,6 @@ fn a_key_anywhere_in_someone_elses_commit_stops_the_merge() {
     // 在內容、先加再刪、在標題、在說明第二段、在檔名（內容也有一份）。
     let (s, pr) = opened("oth-key");
     let base = pr.head.clone();
-    let mut cases: Vec<(&str, String, Vec<&str>)> = Vec::new();
     let text = format!("a = 1\nkey = \"{key}\"\n");
     let c = s.push_other_with(BRANCH, "model.toml", &text, "門檻改成 0.4");
     let short = &c[..7];
@@ -164,19 +163,27 @@ fn a_key_anywhere_in_someone_elses_commit_stops_the_merge() {
         "{why}"
     );
 
-    cases.push(("title", format!("用 {key}"), vec!["的說明第 1 行像金鑰（"]));
-    cases.push((
-        "body",
-        format!("標題\n\n{key}"),
-        vec!["的說明第 3 行像金鑰（"],
-    ));
-    for (tag, message, wants) in cases {
+    // 在標題、在說明第二段。標題那個內容也有一份：內容那筆平常會附標題，這時不能附，附了就把金鑰印出來。
+    for (tag, message, text, want) in [
+        (
+            "title",
+            format!("用 {key}"),
+            text.as_str(),
+            "的說明第 1 行像金鑰（",
+        ),
+        (
+            "body",
+            format!("標題\n\n{key}"),
+            "x\n",
+            "的說明第 3 行像金鑰（",
+        ),
+    ] {
         s.reset_remote(BRANCH, &base);
-        s.push_other_with(BRANCH, &format!("{tag}.txt"), "x\n", &message);
+        s.push_other_with(BRANCH, &format!("{tag}.txt"), text, &message);
         let got = kept(&wait_ci(&s, &pr));
         let why = stopped(&s, merge(&s, &got));
-        assert!(wants.iter().all(|w| why.contains(w)), "{tag}：{why}");
-        assert!(!why.contains('「') || !why.contains("用 "), "{tag}：{why}");
+        assert!(why.contains(want), "{tag}：{why}");
+        assert_eq!(why.contains("title.txt 第 2 行"), tag == "title", "{why}");
     }
     s.reset_remote(BRANCH, &base);
     s.push_other_with(BRANCH, &format!("{key}.txt"), &text, "加一個檔");

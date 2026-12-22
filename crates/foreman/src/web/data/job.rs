@@ -461,10 +461,20 @@ fn detail(need: &YouNeed, r: &Readable, side: &Side, extra: &Extra) -> Value {
             json!({
                 "how": how.code(), "raw": raw, "pr_draft": draft.map(|p| p.number),
                 "send_back_to": send_back_name(r),
+                "at_merge": at_merge(r),
             })
         }
         Waiting::Gate { .. } | Waiting::GateUnknown | Waiting::AfterCancelled { .. } => Value::Null,
     }
+}
+
+/// 停在合併那格：PR 裡又有別人推的提交時，畫面照它換按鈕主次與說明（格式說明 `failed` 那列）。
+fn at_merge(r: &Readable) -> bool {
+    let Status::WaitingYou { step, .. } = &r.row.job.status else {
+        return false;
+    };
+    let step = r.table.as_ref().and_then(|t| t.steps.get(*step));
+    matches!(step.map(|s| &s.body), Some(Body::Program { action, .. }) if action == MERGE)
 }
 
 /// 能〔送回去修〕時退到哪一格（「第 3 格 code」）；跟按鈕處理表 B77 同一個判斷（`foreman_core::table::send_back_to`）。
