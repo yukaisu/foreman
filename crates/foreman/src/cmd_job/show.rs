@@ -162,7 +162,8 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     };
     print_history(&history, table, &tables, &checked, now);
     print_checks_way_on(ctx, job, &read, &steps, &history, latest.as_ref());
-    print_talks(ctx, &reader, job, &row.job.status, row.version, now);
+    let may_go = foreman_core::place::may_go(row.place, row.started);
+    print_talks(ctx, &reader, job, &row.job.status, may_go, row.version, now);
     if let Err(e) = print_tidy(&reader, job) {
         return report(ctx, &e);
     }
@@ -183,7 +184,15 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
 /// 「談完打 /exit」：你開著的期間控制程式不起下一次 AI（`worker/editor.rs`），離開才接著做。
 /// 工作資料夾已經收掉的只印接不回去。停著、還沒做完也沒取消的，最後整件多印一次網頁〔對話〕那條路。
 /// README 抄了「要接著談」「談完打」兩行與接不回去、網頁〔對話〕那兩句，`tests/cli_job.rs` 會比對，改字要一起改。
-fn print_talks(ctx: &Ctx, reader: &Reader, job: JobId, status: &Status, version: i64, now: Millis) {
+fn print_talks(
+    ctx: &Ctx,
+    reader: &Reader,
+    job: JobId,
+    status: &Status,
+    may_go: bool,
+    version: i64,
+    now: Millis,
+) {
     let talks = match read_talks(&runs_dir(&ctx.db), job) {
         Ok(t) => t,
         Err(e) => {
@@ -262,7 +271,16 @@ fn print_talks(ctx: &Ctx, reader: &Reader, job: JobId, status: &Status, version:
         ));
     }
     // 資料夾不在時上面不印「談完打 /exit」那行，重試指令另外補：收尾刪到一半失敗的工作還停著等人。
-    if let Some(retry) = retry.filter(|_| !here && !open_run) {
+    // 「沒做完」又不在本週（或沒按開始）的 `job retry` 不收，最後一行會叫人先按開始。
+    let refused = !may_go
+        && matches!(
+            status,
+            Status::WaitingYou {
+                why: Why::Broken { .. },
+                ..
+            }
+        );
+    if let Some(retry) = retry.filter(|_| !here && !open_run && !refused) {
         say(&format!("要它再做一次，跑 {retry}"));
     }
     if settled && !open_run && !matches!(status, Status::Done | Status::Cancelled) {

@@ -2084,6 +2084,63 @@ fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
     assert!(o.out.contains("AI 對話紀錄讀不懂"), "{}", o.out);
 }
 
+/// 沒做完又被暫停、資料夾也不在的：`job retry` 不收，`job show` 不叫人跑它，只叫人先按開始。
+#[test]
+fn show_does_not_offer_a_retry_that_would_be_refused() {
+    use foreman_core::decide::Event;
+    let p = site("show-paused");
+    let table =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tables/code-change.toml");
+    let o = p.run(&[
+        "job",
+        "new",
+        table.to_str().unwrap(),
+        "--project",
+        "foreman",
+        "--title",
+        "暫停",
+        "--given",
+        "touches_ui=false",
+        "--given",
+        "risk=low",
+        "--risk-why",
+        "只改一句話",
+        "--now",
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let runs = p.dir.join("data/foreman.db-runs");
+    std::fs::create_dir_all(&runs).unwrap();
+    std::fs::write(
+        runs.join("j1-talks.json"),
+        r#"{"format":1,"talks":{"main":"id-main"}}"#,
+    )
+    .unwrap();
+    with_writer(&p.db, |h| {
+        store_common::send(
+            h,
+            1,
+            Event::Broken {
+                run: 1,
+                reason: "做太久".to_string(),
+            },
+            Actor::Program,
+        )
+        .unwrap()
+    });
+    let o = p.run(&["job", "show", "1"]);
+    assert!(o.out.contains("要它再做一次"), "{}", o.out);
+    rusqlite::Connection::open(&p.db)
+        .unwrap()
+        .execute(
+            "UPDATE jobs SET place = 'paused', started = 0, version = version + 1 WHERE id = 1",
+            [],
+        )
+        .unwrap();
+    let o = p.run(&["job", "show", "1"]);
+    assert!(o.out.contains("還沒按開始。要它動"), "{}", o.out);
+    assert!(!o.out.contains("要它再做一次"), "{}", o.out);
+}
+
 /// 交計畫、風險低時跳過核准的表。
 const PLANNED: &str = r#"title = "有計畫"
 name = "planned"
