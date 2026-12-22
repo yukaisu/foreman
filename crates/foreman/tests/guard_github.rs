@@ -651,6 +651,11 @@ const COPIES: &[(&str, &str)] = &[
     (OK, "git diff --output=\"$OUT/$NAME-credentials\""),
     (OK, "gh release download v1 -pO"),
     (COPY, "cd ..; git init"),
+    (COPY, "git -C .$X./j2 rm -qf a.rs"),
+    (
+        OK,
+        "cd web && npm test; cd ..; git clone --branch main . \"$D/x\"; git add -A",
+    ),
     (
         COPY,
         "GIT_TRACE=$PWD/../../foreman.db-repos/j1/a.rs gh pr status",

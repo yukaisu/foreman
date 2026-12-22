@@ -511,7 +511,7 @@ fn here(call: &Call, to: &[Word]) -> bool {
 /// 目的地要是新的或空的資料夾，不可能就是上層，看不出開在哪也沒關係。
 fn into(call: &Call) -> bool {
     let has = |w: &Word| {
-        ["--b", "--m", "--se"]
+        ["--ba", "--m", "--se"]
             .iter()
             .any(|s| w.starts().starts_with(s))
     };

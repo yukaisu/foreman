@@ -12,19 +12,26 @@ const MAX_NAME: usize = 255;
 /// 變數一路加倍能組出幾萬個，每個位置都要從頭比一次，一行要好幾秒。比得更快時可以放大。
 const MAX_PIECES: usize = 64;
 
-/// 同 `hit_as`；`..$X` 的 `$X` 可以是空的，整段就是 `..`，兩種都比。
+/// 同 `hit_as`；`..$X`、`.$X.` 的 `$X` 可以是空的，整段就是 `..`，兩種都比。
 pub fn hit<'a>(ctx: &'a Context, act: Act, path: &Word) -> Result<Option<&'a Place>, String> {
-    let up = |seg: &Word| matches!(seg.parts(), [Part::Text(t), Part::Unknown] if t == "..");
-    let segs = path.split('/');
-    if segs.iter().any(up) {
-        let mut list = segs
-            .iter()
-            .map(|s| if up(s) { Word::new("..") } else { s.clone() });
-        let first = list.next().unwrap_or_default();
-        let back = list.fold(first, |all, s| all.join("/", &s));
-        if let Some(place) = hit_as(ctx, act, &back)? {
-            return Ok(Some(place));
-        }
+    let mut found = false;
+    let mut up = |seg: Word| {
+        let vague = seg.parts().contains(&Part::Unknown);
+        let sure = |p: &Part| match p {
+            Part::Text(t) => t.clone(),
+            Part::Glob(g) => g.clone(),
+            Part::Unknown => String::new(),
+        };
+        let dots = vague && seg.parts().iter().map(sure).collect::<String>() == "..";
+        found |= dots;
+        if dots { Word::new("..") } else { seg }
+    };
+    let mut list = path.split('/').into_iter();
+    // 開頭就看不出來的（`$X..`）不知道從哪算起，照舊。
+    let first = list.next().unwrap_or_default();
+    let back = list.fold(first, |all, s| all.join("/", &up(s)));
+    if found && let Some(place) = hit_as(ctx, act, &back)? {
+        return Ok(Some(place));
     }
     hit_as(ctx, act, path)
 }
