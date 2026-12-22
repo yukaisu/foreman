@@ -196,3 +196,35 @@ fn the_control_program_tightens_its_own_folder_and_no_other() {
         assert_eq!(got, (want, [0o600; 4]), "{}", db.display());
     }
 }
+
+/// `--db` 指到別支程式的資料檔（剛好也在資料夾根底下）：控制程式不開，也不動人家的資料夾。
+#[test]
+fn the_control_program_leaves_another_programs_folder_alone() {
+    let dir = temp_dir("private-run-foreign");
+    let folder = dir.join("share/otherapp");
+    std::fs::create_dir_all(&folder).unwrap();
+    let db = folder.join("other.db");
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch("CREATE TABLE notes (x)")
+        .unwrap();
+    set(&folder, 0o755);
+    set(&db, 0o644);
+    let o = Command::new(env!("CARGO_BIN_EXE_foreman"))
+        .args(["run", "--web-port", "0", "--ledger"])
+        .arg(dir.join("ledger"))
+        .arg("--tables")
+        .arg(&dir)
+        .arg("--db")
+        .arg(&db)
+        .env("HOME", &dir)
+        .env("XDG_DATA_HOME", dir.join("share"))
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(2), "{o:?}");
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("不是 foreman 的資料檔"),
+        "{o:?}"
+    );
+    assert_eq!((mode(&folder), mode(&db)), (0o755, 0o644));
+}

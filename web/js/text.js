@@ -54,14 +54,14 @@ export function whyText(code) {
   return own(WHY, code) ?? own(GLOBAL_WHY, code) ?? `現在不能按（${code}）`;
 }
 
-// 系統橫條（頁頂下面，一則一行，由上往下）。每行 {kind, bold, text, refresh}：
-// refresh 是右邊要不要放〔重新整理〕。view 是 source.load() 回的東西加上 versionChanged。
-// timeZone 是「資料停在幾點」用的時區（跟畫面其他時刻同一個）。
 // 右上小燈旁的字。連不上時頁頂那條（sysLines 的 stale）開頭用同一個詞，兩處不會各說各的。
 export function connText(up) {
   return up ? '連線正常' : '連不上';
 }
 
+// 系統橫條（頁頂下面，一則一行，由上往下）。每行 {kind, bold, text, refresh}：
+// refresh 是右邊要不要放〔重新整理〕。view 是 source.load() 回的東西加上 versionChanged。
+// timeZone 是「資料停在幾點」用的時區（跟畫面其他時刻同一個）。
 export function sysLines(view, timeZone = 'Asia/Taipei') {
   const { transport, now, snapshot: s, error, versionChanged } = view;
   if (!s) {
