@@ -995,7 +995,8 @@ pub enum Ledger {
     /// 改成直接蓋掉 tests/store_runs.rs「帳號記上就不變」那列會紅。
     Account { account: String },
     /// 這次執行 AI 開場時報的模型，與那一格步驟表寫的模型（沒寫是 `None`）。只在還空著時寫，之後不改。
-    /// 真的寫了才跟「同一個寫法上一次用的」比，不同就在同一筆交易開一則提醒（`ALERT_MODEL`）。
+    /// 真的寫了才跟「同一個寫法上一次用的」比，不同就在同一筆交易開一則提醒
+    /// （`ALERT_MODEL`；這次開始之後你才看過收掉的同一種換法不再開）。
     Model {
         model: String,
         asked: Option<String>,

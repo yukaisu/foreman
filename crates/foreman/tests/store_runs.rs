@@ -1230,6 +1230,26 @@ fn t23_a_seen_switch_is_not_reported_again_by_a_slow_run() {
     assert_eq!(b.model_alerts(), want);
 }
 
+/// 同一種換法第一次報得比慢的那件開始還早、之後又發生一次才被你看過收掉：照樣不再冒。
+/// 改成比提醒開始的時間（`since`），這列會紅。
+#[test]
+fn t24_a_seen_switch_first_reported_before_the_slow_run_started() {
+    let b = bench("runs-model-seen-early");
+    b.ran(sec(0), V5);
+    b.ran(sec(5), V6);
+    b.ran(sec(8), V5);
+    b.dial.set(sec(10));
+    let slow = b.open_runs_job("先開始、等很久");
+    b.ran(sec(20), V6);
+    let now = sec(25);
+    b.h().mark(MarkAct::SeenAll { now }).unwrap();
+    b.dial.set(sec(30));
+    assert!(b.ledger(slow, 1, model(V6, Some("opus"))));
+    let got = b.model_alerts();
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(got.iter().all(|a| a.2 == Some(now)), "{got:?}");
+}
+
 /// 兩個工人同時起、先起的（舊版）後回報：不倒過來報成換回舊版。拿掉 `started_at <=` 這列會紅。
 #[test]
 fn t21_an_earlier_run_reporting_late_is_not_a_switch_back() {

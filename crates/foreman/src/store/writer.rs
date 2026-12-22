@@ -1624,7 +1624,8 @@ fn book(conn: &Connection, now: Millis, act: &LedgerAct) -> Result<(bool, bool),
     Ok((changed == 1, false))
 }
 
-/// 記這次執行的模型；真的寫了才跟同一個寫法上一次用的比，不同就開一則提醒。
+/// 記這次執行的模型；真的寫了才跟同一個寫法上一次用的比，不同就開一則提醒
+/// （這次開始之後你才看過收掉的同一種換法不再開）。
 /// 每次新回報都會送：已經有值時不改、不比、不開，收掉的提醒才不會又冒出來。
 /// 回（有沒有這一列，跟帳號那筆同一個意思；提醒有沒有變）。
 ///
@@ -1674,10 +1675,11 @@ fn write_model(
         step.saturating_add(1)
     );
     let subject = format!("{}|{last}|{model}", asked.unwrap_or_default());
-    // 這次開始之後，別件已經報過同一種換法、你也看過收掉了：不再開一次（這件可能等你關掉編輯器的對話等了很久才回報）。
+    // 這次開始之後，你才看過收掉同一種換法：不再開一次（這件可能等你關掉編輯器的對話等了很久才回報）。
+    // 比收掉的時間、不比開始的時間：同一種又發生時開著的那則只換原文，開始的時間停在第一次。
     let seen: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM alerts WHERE kind = ?1 AND subject = ?2 \
-         AND cleared_at IS NOT NULL AND since >= ?3)",
+         AND cleared_at >= ?3)",
         params![ALERT_MODEL, subject, started_at],
         |r| r.get(0),
     )?;
