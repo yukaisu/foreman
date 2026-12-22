@@ -48,7 +48,9 @@ export function fakeGh({ hub, state = null, page = 100 }) {
   };
   const said = (id) => me.more.comments.filter((c) => c.on === id);
   const node = (x) => ({ number: x.number, title: x.title, body: x.body, state: x.state, comments: { totalCount: said(x.number).length, nodes: said(x.number).map((c) => ({ databaseId: c.id, body: c.body })) } });
-  const rest = (x) => ({ number: x.number, title: x.title, body: x.body, state: x.state === 'OPEN' ? 'open' : 'closed', ...(x.head_ref ? { head: { ref: x.head_ref } } : {}) });
+  const landed = (n) => g('log', '--format=%H %s', 'main').split('\n').find((l) => l.endsWith(`(#${n})`))?.split(' ')[0];
+  // 還沒合時 `merge_commit_sha` 放的是試合的那顆，不是空的。
+  const rest = (x) => ({ merged: x.state === 'MERGED', merge_commit_sha: x.state === 'MERGED' ? landed(x.number) : 'f'.repeat(40),  number: x.number, title: x.title, body: x.body, state: x.state === 'OPEN' ? 'open' : 'closed', ...(x.head_ref ? { head: { ref: x.head_ref } } : {}) });
   const Missing = class extends Error {};
   const need = (v) => {
     if (v === undefined || v === null) throw new Missing();

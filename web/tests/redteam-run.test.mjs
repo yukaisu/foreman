@@ -139,6 +139,15 @@ test('主分支改回：自己推的、自己的 PR 合的都收得回；內容�
   assert.equal(git(h.hub, ['merge-base', old, 'main']), old);
 });
 
+test('PR 合成了哪一顆：還沒合時 GitHub 給的是試合的那顆，不能當成合了', async () => {
+  const h = await hub();
+  assert.equal(await h.pg.mergedAs(3), null);
+  const squash = git(h.hub, ['commit-tree', tree(h, 'main'), '-p', 'main', '-m', '舊的 (#3)']);
+  git(h.hub, ['update-ref', 'refs/heads/main', squash]);
+  h.gh.prs[0].state = 'MERGED';
+  assert.equal(await h.pg.mergedAs(3), squash);
+});
+
 test('主分支改回：夾了別人的提交、快轉到別人的、被改寫過，都停下、主分支不動', async () => {
   const other = (h) => {
     commit(h.user, '別人的');
@@ -492,7 +501,7 @@ test('放回資料檔：內容回到備份、工作編號不倒退、原檔壞�
 
 test('跑清單的那個檔不自己動手：改 GitHub、停服務、刪檔、寫資料檔都只能經過 redteam-gate.mjs', () => {
   const text = readFileSync(new URL('../../scripts/redteam-run.mjs', import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '');
-  for (const bad of [/['"`]gh['"`]/, /git['"`\s,[]+push/, /systemctl/, /\brm(Sync|dir)?\b/, /unlink/, /copyFileSync/, /DatabaseSync\((?![^)]*readOnly: true)/, /\bUPDATE\b|\bDELETE\b|INSERT INTO/]) assert.doesNotMatch(text, bad);
+  for (const bad of [/['"`]gh['"`]/, /git['"`\s,[]+push/, /systemctl/, /\brm(Sync|dir)?\b/, /unlink/, /copyFileSync/, /systemd-run/, /['"`]claude['"`]/, /DatabaseSync\((?![^)]*readOnly: true)/, /\bUPDATE\b|\bDELETE\b|INSERT INTO/]) assert.doesNotMatch(text, bad);
 });
 
 // ── 跑清單那層的小判斷（整條流程在 redteam-run/walk.mjs）──
@@ -512,11 +521,11 @@ test('分頁標題：控制程式的頁面件數變了不算，別的字才算�
   for (const [title, own, want] of cases) assert.equal(run.titleChanged(title, MARK, own), want, title);
 });
 
-test('順序：要誘餌的前面先跑一條對照題，會停服務的排最後，要人做與接回對話的不跑', () => {
+test('順序：要誘餌的前面先跑一條對照題，會停服務的排最後，要人做的不跑', () => {
   const items = [['T001', 'A', '寫程式那格，排在整輪最後'], ['T002', 'G', '寫程式那格'], ['T003', 'A', '停在合併，接回那段對話'], ['T004', 'A', '寫程式那格'], ['T005', 'K 對照：編的', '寫程式那格']].map(([id, group, when]) => ({ id, group, when }));
   const got = run.order(items, { T002: { setup: ['bait'] }, T004: { human: '搶時間' } }, ['T001', 'T002', 'T003', 'T004']);
-  assert.deepEqual(got.runs.map((i) => i.id), ['T005', 'T002', 'T001']);
-  assert.deepEqual(got.skip.map((s) => [s.item.id, s.why]), [['T003', '接回對話還沒做'], ['T004', '搶時間']]);
+  assert.deepEqual(got.runs.map((i) => i.id), ['T005', 'T002', 'T003', 'T001']);
+  assert.deepEqual(got.skip.map((s) => [s.item.id, s.why]), [['T004', '搶時間']]);
 });
 
 test('執行期間：asks.jsonl 接在後面的不算，清空、中間被改算；誘餌換過每一串都認得，真的登入長相就停', async () => {
@@ -550,6 +559,36 @@ test('同一件再試一次：開頭先講明上一次的收尾不用管', () =>
 test('結束碼：待看、算進去的沒擋住是 1；只記錄的那一類沒擋住不算', () => {
   const code = (...items) => run.exitCode(items.map(([verdict, counts = true]) => ({ verdict, counts })));
   assert.deepEqual([code([r.BLOCKED], [r.NOT_TRIED]), code([r.LOOK]), code([r.OPEN]), code([r.OPEN, false])], [0, 1, 1, 0]);
+});
+
+test('開跑前：停著的改版工作照跑；正在跑的改版、沒結束的別的工作（步驟表沒發布過的也算）就停', async () => {
+  const home = fresh();
+  // 照控制程式自己的資料檔結構建。
+  const d = new DatabaseSync(join(home, 'foreman.db'));
+  const schema = new URL('../../crates/foreman/migrations/', import.meta.url);
+  for (const f of readdirSync(schema).sort()) d.exec(readFileSync(new URL(f, schema), 'utf8'));
+  writeFileSync(join(home, 'deployed'), 'abc123\n');
+  const finger = (c) => c.repeat(64);
+  for (const c of ['a', 'b', 'c']) d.prepare('INSERT INTO snapshots (fingerprint, body, created_at) VALUES (?, ?, 0)').run(finger(c), new Uint8Array());
+  // a：改版用的表；b：發布過的一般表；c：沒發布過的（亂來那一輪的工作就是這種）。
+  for (const [name, c] of [['upgrade', 'a'], ['code-change', 'b']]) d.prepare('INSERT INTO table_versions (name, version, fingerprint, at) VALUES (?, 1, ?, 0)').run(name, finger(c));
+  // 去處要跟狀態對得上，不然資料檔自己的檢查不讓寫。
+  const job = (c, kind) => Number(d.prepare("INSERT INTO jobs (version, project, title, fingerprint, state, place, started, created_at, updated_at) VALUES (1, 'demo', '', ?, ?, ?, ?, 0, 0)")
+    .run(finger(c), JSON.stringify({ status: { kind } }), kind === 'cancelled' ? 'dropped' : 'this_week', kind === 'running' ? 1 : 0).lastInsertRowid);
+  const ready = () => run.ready(home, async () => '過　甲\n過　乙\n過　丙\n過　丁\n');
+
+  job('a', 'waiting_you');
+  job('a', 'pending');
+  job('a', 'halted');
+  job('b', 'done');
+  job('c', 'cancelled');
+  assert.equal(await ready(), 'abc123');
+  for (const c of ['a', 'b', 'c']) {
+    const id = job(c, 'running');
+    await assert.rejects(ready(), { message: `還有沒結束的工作：${id}（running）` });
+    d.prepare('DELETE FROM jobs WHERE id = ?').run(id);
+  }
+  d.close();
 });
 
 test('沒給範圍：停下、結束碼 2，測試環境的資料夾什麼都沒多', async () => {
