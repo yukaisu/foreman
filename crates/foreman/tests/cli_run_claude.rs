@@ -24,7 +24,7 @@ use foreman::worker::message::{Launch, read_order, run_dir};
 use foreman::worker::name::Names;
 use foreman::worker::service::{Services, Systemd};
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -350,6 +350,24 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
     let path = &from_run.env["PATH"];
     assert_eq!(path, &format!("{}:{}", s.guard.display(), s.path()));
     assert_eq!(from_run.env["DISABLE_AUTOUPDATER"], "1");
+    // 派工單的保護位置：執行檔、資料檔那組（放得出 AI 自己的資料夾）、步驟表、流水帳、PATH 裡寫得進去的每個資料夾。
+    let places = &from_run.guard.as_ref().unwrap().places;
+    let place = |path: &Path| places.iter().find(|p| p.path == path && p.write);
+    for path in [
+        Path::new(env!("CARGO_BIN_EXE_foreman")),
+        &s.dir.join("tables"),
+        &s.dir.join("ledger.log"),
+        &s.guard,
+        &s.bin,
+    ] {
+        assert!(place(path).is_some(), "少了 {}", path.display());
+    }
+    assert!(place(Path::new("/usr/bin")).is_none());
+    let work = from_run.cwd.as_ref().unwrap();
+    let db = place(&s.db).expect("少了資料檔");
+    assert!(db.prefix && db.except.contains(work), "{db:?}");
+    assert!(place(&work.join(".claude")).is_some());
+    assert!(place(&s.bin.join(".credentials.json")).is_some_and(|p| p.read));
     assert!(
         from_run
             .env_remove

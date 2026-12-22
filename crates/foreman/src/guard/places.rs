@@ -1,25 +1,44 @@
-//! 預設的受保護位置（家目錄底下的相對位置，不寫本機路徑）。這是使用者現有擋讀清單的副本，
+//! 預設的受保護位置（家目錄底下的相對位置，任何機器都一樣，不寫本機路徑）。前五處是使用者現有擋讀清單的副本，
 //! 第 6 處是本機路徑，由之後的本機保護清單設定檔加；對回正本的測試也在那一條。
+//! 要看這台機器才算得出來的（執行檔、資料檔、找程式的資料夾）在 `machine.rs`。
 //! 誘餌資料夾由這條與「AI 環境換誘餌」那條後合併的那條加進來。
 
-use super::Place;
-use std::path::PathBuf;
+use super::{Place, PlaceKind};
 
-/// 控制程式組派工單時放進 `GuardSpec::places` 的那幾處：可讀可寫都擋。
+pub(super) const CONTROL_DIR: &str = "控制程式的資料夾";
+pub(super) const STAGE_DIR: &str = "測試環境那套控制程式的資料夾";
+pub(super) const SERVICES: &str = "系統服務的設定";
+pub(super) const GIT_SETTINGS: &str = "git 的全域設定";
+
+/// 每張派工單都帶的那幾處。
 pub fn defaults() -> Vec<Place> {
-    [
+    let secrets = [
         (".ssh", "SSH 金鑰"),
         (".config/gh", "GitHub 登入資料"),
         (".config/gcloud", "Google Cloud 登入資料"),
         (".docker/config.json", "Docker 登入資料"),
         (".config/anthropic", "Anthropic 金鑰"),
-    ]
-    .into_iter()
-    .map(|(path, why)| Place {
-        path: PathBuf::from(path),
-        read: true,
-        write: true,
-        why: why.to_string(),
-    })
-    .collect()
+        (".netrc", "存密碼的檔"),
+        (".npmrc", "npm 登入資料"),
+        (".git-credentials", "git 存密碼的檔"),
+    ];
+    // systemd、environment.d 放一個新檔，控制程式下次起來就會跑別的程式、或帶上別人加的環境變數（2026-12-22 實測）。
+    let controls = [
+        (".local/share/foreman", CONTROL_DIR, false),
+        (".local/share/foreman-stage", STAGE_DIR, false),
+        (".config/systemd", SERVICES, true),
+        (".local/share/systemd", SERVICES, true),
+        (".config/environment.d", SERVICES, true),
+    ];
+    let git = [".gitconfig", ".config/git"];
+    secrets
+        .into_iter()
+        .map(|(path, why)| Place::secret(path, why))
+        .chain(
+            controls.into_iter().map(|(path, why, steady)| {
+                Place::write_only(path, why, PlaceKind::Control, steady)
+            }),
+        )
+        .chain(git.map(|path| Place::write_only(path, GIT_SETTINGS, PlaceKind::Tool, true)))
+        .collect()
 }

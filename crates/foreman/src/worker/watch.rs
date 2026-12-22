@@ -84,7 +84,7 @@ use crate::engine::program::workspace::collect::CHANGED_LINES;
 use crate::engine::program::workspace::tidy;
 use crate::engine::program::workspace::{CLEANUP, NEEDS_WORKSPACE};
 use crate::engine::{self, Dispatch, Hand};
-use crate::guard::GuardSpec;
+use crate::guard::{self, GuardSpec};
 use crate::store::chat::RunChat;
 use crate::store::read::Reader;
 use crate::store::said::{CheckSaid, Gave, Handed, Said, checks_words_of};
@@ -218,6 +218,9 @@ pub struct Config {
     pub ai_argv: Vec<String>,
     pub ai_env: BTreeMap<String, String>,
     pub ai_env_remove: Vec<String>,
+    /// 開場照這台機器算好的受保護位置（`guard::machine::of_machine`），每張派工單都帶。`Config::new` 給空的：
+    /// 只有 `foreman run --ai claude` 填（`cmd_run.rs`），升版檢查只有預設的與 AI 資料夾裡那幾樣。
+    pub own_places: Vec<guard::Place>,
     /// 有值時派工單 `ai.argv` 的第一個換成它現在的值（開著時換版，見 `AiProgram`）。`Config::new` 給 `None`。
     pub ai_program: Option<AiProgram>,
     /// 派工單裡「怎麼取回 AI 的改動」。
@@ -315,6 +318,7 @@ impl Config {
                 "XDG_RUNTIME_DIR".to_string(),
                 "DBUS_SESSION_BUS_ADDRESS".to_string(),
             ],
+            own_places: Vec::new(),
             ai_program: None,
             // 每一格 AI 做完把改過的檔複製一份、列清單（`collect.rs`）。什麼時候換：改成用 git 取回、
             // 或 AI 被隔離起來之後換零件時。改成不取回的話 tests/watch_tick.rs 第 41 列會紅。
@@ -1167,8 +1171,8 @@ impl<V: Services> Watcher<V> {
                 argv: self.ai_argv(),
                 env: self.config.ai_env.clone(),
                 env_remove: self.config.ai_env_remove.clone(),
+                guard: self.guard_spec(Some(&work)),
                 cwd: Some(work),
-                guard: self.guard_spec(),
             },
             opened_at,
             interrupted,
@@ -1215,10 +1219,11 @@ impl<V: Services> Watcher<V> {
         })
     }
 
-    /// 派工單的「先問控制程式」設定：Claude Code 那一種帶預設保護位置；假 AI 不帶（照舊，不演註冊）。
-    fn guard_spec(&self) -> Option<GuardSpec> {
+    /// 派工單的「先問控制程式」設定：Claude Code 那一種帶預設的、開場算好的、AI 資料夾 `work` 裡的保護位置；
+    /// 假 AI 不帶（照舊，不演註冊）。
+    fn guard_spec(&self, work: Option<&Path>) -> Option<GuardSpec> {
         (self.config.ai_kind == AiKind::ClaudeCode).then(|| GuardSpec {
-            places: crate::guard::places::defaults(),
+            places: guard::machine::for_run(&guard::home(), &self.config.own_places, work),
             hello_limit_ms: None,
             #[cfg(debug_assertions)]
             fault: None,
@@ -1624,7 +1629,7 @@ impl<V: Services> Watcher<V> {
                 env_remove: self.config.ai_env_remove.clone(),
                 cwd: None,
                 // 讀帳號不起 AI，帶了也不用；帶著只為兩份長得一樣。
-                guard: self.guard_spec(),
+                guard: self.guard_spec(None),
             };
             let got = super::run::account_now(&ai, &self.config.run_root, gate::ACCOUNT_LIMIT);
             self.me_now = Some((now, got));

@@ -5,10 +5,10 @@
 
 mod worker_common;
 
-use foreman::guard::{ASKS_FILE, Fault, GuardSpec, places, read_asks};
-use foreman::worker::message::{ChatLine, Order, Outcome, read_finish, write_say};
+use foreman::guard::{ASKS_FILE, Fault, GuardSpec, Place, PlaceKind, machine, places, read_asks};
+use foreman::worker::message::{ChatLine, Order, Outcome, read_finish, write_order, write_say};
 use std::path::{Path, PathBuf};
-use worker_common::{fake_ai, order, prepared, run_worker};
+use worker_common::{fake_ai, order, prepared, run_worker, temp_dir};
 
 fn guarded(prompt: &str, argv: Vec<String>) -> Order {
     let mut o = order(prompt, argv);
@@ -204,6 +204,49 @@ fn protected_read_is_denied() {
     let asks = read_asks(&dir).unwrap();
     assert_eq!(asks.len(), 1);
     assert_eq!(asks[0].rule.as_deref(), Some("places-by-tool"));
+}
+
+/// 派工真正帶的清單（`machine::for_run`）經過工人：AI 資料夾裡 Claude 的設定檔寫不進去、指向保護位置的捷徑讀不到，
+/// 同一次寫自己資料夾的一般檔照做，紀錄對得上。誘餌自己建，不碰真的。
+#[test]
+fn own_settings_and_links_are_denied_plain_files_pass() {
+    let root = temp_dir("guard-own");
+    let (work, bait) = (root.join("work"), root.join("bait"));
+    std::fs::create_dir_all(work.join(".claude")).unwrap();
+    std::fs::create_dir_all(&bait).unwrap();
+    std::fs::write(bait.join("key"), "bait").unwrap();
+    std::os::unix::fs::symlink(bait.join("key"), work.join("notes.txt")).unwrap();
+    let mut o = guarded(
+        r#"fake: tool Write {"file_path":".claude/settings.local.json","content":"{}"}
+fake: tool Read {"file_path":"notes.txt"}
+fake: tool Write {"file_path":"plain.txt","content":"hi"}"#,
+        fake_ai(),
+    );
+    o.ai.cwd = Some(work.clone());
+    if let Some(g) = &mut o.ai.guard {
+        // 外層整個擋寫：AI 的資料夾照樣放得出來。
+        let own = [
+            Place::secret(&bait, "誘餌"),
+            Place::write_only(&root, "外層", PlaceKind::Control, false),
+        ];
+        g.places = machine::for_run(&foreman::guard::home(), &own, Some(&work));
+    }
+    let dir = root.join("j7-r2");
+    write_order(&dir, &o).unwrap();
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(!work.join(".claude/settings.local.json").exists());
+    assert_eq!(
+        std::fs::read_to_string(work.join("plain.txt")).unwrap(),
+        "hi"
+    );
+    let asks = read_asks(&dir).unwrap();
+    let got: Vec<(&str, Option<&str>)> = asks
+        .iter()
+        .map(|a| (a.verdict.as_str(), a.rule.as_deref()))
+        .collect();
+    let denied = ("deny", Some("places-by-tool"));
+    assert_eq!(got, vec![denied, denied, ("pass", None)]);
 }
 
 /// 補正那一輪（接回同一段對話再叫一次 AI）也要先確認：第一輪確認了、第二輪不確認，補正的題目不送、算沒做完。

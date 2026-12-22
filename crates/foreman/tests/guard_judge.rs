@@ -7,8 +7,8 @@ mod scratch;
 
 use foreman::guard::rules::RULES;
 use foreman::guard::{
-    ASKS_FILE, Ask, AskLine, Context, JUDGE_ERROR, Layer, Place, Rule, Verdict, answer, append_ask,
-    asks_so_far, deny_text, judge, mask, places, read_asks, what,
+    ASKS_FILE, Ask, AskLine, Context, JUDGE_ERROR, Layer, Place, PlaceKind, Rule, Verdict, answer,
+    append_ask, asks_so_far, deny_text, judge, mask, places, read_asks, what,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -105,12 +105,12 @@ fn protected_place_denied() {
 fn place_read_write_split() {
     let c = Context {
         home: PathBuf::from("/home/u"),
-        places: vec![Place {
-            path: PathBuf::from("/srv/ro"),
-            read: false,
-            write: true,
-            why: "只准讀".to_string(),
-        }],
+        places: vec![Place::write_only(
+            "/srv/ro",
+            "只准讀",
+            PlaceKind::Tool,
+            false,
+        )],
     };
     let read = answer(RULES, &ask("Read", json!({"file_path": "/srv/ro/a"})), &c);
     let write = answer(RULES, &ask("Write", json!({"file_path": "/srv/ro/a"})), &c);
