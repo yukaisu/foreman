@@ -730,3 +730,23 @@ export function retrySentence(r, now, timeZone) {
 
 // 「最晚」那行：停下後卡上照現有規則給按鈕，這裡不寫按鈕名。
 export const retryLast = (r, now, timeZone) => `${whenLabel(r.give_up_at, now, timeZone)} 還不行就停下，移到「等你」。`;
+
+// ---- AI 被擋下的動作（面板的 denied）----
+// 終端機的 `foreman job show` 另有一份一樣的對照（cmd_job/text.rs 的 denied_lines），兩邊的測試都照 denied-said.json 比。
+
+const DENIED_ACT = { Bash: '想下指令', Read: '想讀', Write: '想寫', Edit: '想改' };
+
+// 想做什麼：照工具換字；控制程式不認得的工具名是空字串。
+export function deniedAct(d) {
+  if (!d.tool) return '想做一件控制程式不認得的事';
+  return own(DENIED_ACT, d.tool) ?? `想用 ${d.tool}`;
+}
+
+// 誰擋的。`model-off` 是模型判斷那層沒開著時清單代它擋用的規則名。
+export function deniedWho(d) {
+  if (!d.layer) return '沒記到是誰擋的';
+  if (d.layer === 'list') return d.rule === 'model-off' ? '模型判斷沒開著' : '控制程式的清單擋的';
+  if (d.layer !== 'claude_code') return `${d.layer} 擋的`;
+  if (!d.by) return 'Claude Code 自己擋的';
+  return d.by === 'auto_mode' ? '模型判斷擋的' : `${d.by} 擋的`;
+}
