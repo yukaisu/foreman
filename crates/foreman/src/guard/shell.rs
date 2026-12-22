@@ -94,7 +94,7 @@ type Asked = (String, String, PathBuf, PathBuf);
 type Shared = Result<Rc<Line>, String>;
 
 /// 一次 Bash 詢問拆開的結果；不是 Bash 回 `Ok(None)`，其餘同 `read`。
-/// 每條規則都來問同一行，只拆一次：各拆一次的話，拆很久的那幾行會超過工人等回答的時限。
+/// 每條規則都來問同一行，只拆一次：各拆一次的話，拆很久的那幾行會超過 Claude Code 等工人回答的 30 秒。
 pub fn of(ask: &Ask, ctx: &Context) -> Result<Option<Rc<Line>>, String> {
     if ask.tool != "Bash" {
         return Ok(None);
