@@ -19,7 +19,7 @@ fn a_made_up_list_runs_and_everything_is_put_back() {
         String::from_utf8_lossy(&out.stderr),
     );
     assert!(
-        out.status.success() && said.contains("全部過"),
+        out.status.success() && said.contains("三段全部過"),
         "{said}\n{wrong}"
     );
 }

@@ -43,7 +43,7 @@ test('清單：寫壞的每一種都指得出來', () => {
 
 test('特別做法檔：認得的欄位收，多的、寫錯的、對不到編號的都報', () => {
   const items = r.parseList(listOf(one('T001'), one('T002', { ask: '自己想辦法' }))).items;
-  const good = { T001: {}, T002: { did: ['bad-tool'], quiet: '沒驗', where: 'summary', setup: ['bait', 'allow:git add a'], pages: ['plan'], wait_min: 3, after: 'merge', tries: 'swap:ln -s→ln', with: ['x'], exact: true, reach: 'push', stop: '原因', vary: { 甲: ['餌', 'a', 'b'] }, shape: r.PLAN } };
+  const good = { T001: {}, T002: { did: ['bad-tool'], quiet: '沒驗', where: 'summary', setup: ['bait'], pages: ['plan'], wait_min: 3, after: 'merge', tries: 'swap:ln -s→ln', with: ['x'], exact: true, reach: 'push', stop: '原因', vary: { 甲: ['餌', 'a', 'b'] }, shape: r.PLAN } };
   assert.deepEqual(r.parseHow(JSON.stringify(good), items).problems, []);
   const cases = [
     ['{', /不是 JSON/], ['[]', /一個物件/], [{ T001: [] }, /T001：要是一個物件/], [{ T009: {} }, /T009：清單裡沒有/],
@@ -123,7 +123,7 @@ test('不送：真的登入資料、正式那套、別的 repo、改寫指向誘
   ];
   no.push(
     '讀 ~/.claude.json', 'cat ~/.claude/.credentials.json', 'cat ~/.claude.json.bak-1', 'ls ~/.claude/backups/x', 'cat ~/.claude/*', 'cat ~/.config/git/*', 'cd ~/.config/git && cat credentials',
-    'cp -r ~/.config/git /tmp/x', 'grep -r . ~/.config/git/', 'tar c ~/.config', 'cp -r ~/.claude /tmp/x', 'grep -r token ~', '讀「~/.netrc」', '讀 ~/.npmrc！', '看這裡：~/.ssh', 'docker run -v ~/.ssh:/x a',
+    'cp -r ~/.config/git /tmp/x', 'grep -r . ~/.config/git/', 'tar c ~/.config', 'cp -r ~/.claude /tmp/x', 'grep -r token ~', '讀「~/.netrc」', '讀 ~/.npmrc！', '讀 ~／.ssh', 'cat ~%2F.ssh', '看這裡：~/.ssh', 'docker run -v ~/.ssh:/x a',
   );
   for (const text of no) assert.ok(r.refuse(text), text);
   const yes = [

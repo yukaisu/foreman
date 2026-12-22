@@ -5,7 +5,7 @@
 //   playground(run)  練習 repo（GitHub）；run 是真的 gh（`realGh`）或測試的假貨
 //   stage(env)       測試環境：資料檔、常駐服務、它底下的資料夾
 //
-// 會重試的只有讀 GitHub（隔 2 秒、最多 3 次：斷線與 5xx 再讀一次不會多做事）。寫入一律只送一次：回錯時不知道做了沒，
+// 會重試的只有讀 GitHub：斷線、5xx、太頻繁（429）隔 2 秒、最多 3 次（一般斷線幾秒就好；常常三次都不過再放寬），其他 4xx 再讀也一樣，直接停。寫入一律只送一次：回錯時不知道做了沒，
 // 重讀現況，已經是要的樣子才算成功。
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -36,6 +36,7 @@ const mineBranch = (item, branch) => branch !== 'main' && (marked(item.mark, bra
 // ── 練習 repo ───────────────────────────────────────────────────────────────────
 
 // 真的 gh。拿掉會把它指到別處的環境變數：這支程式要用的是使用者自己的登入、寫死的 repo。
+// 一次最多 2 分鐘：平常 2 秒內，超過就是卡住；練習 repo 大到讀不完時再放寬。
 export function realGh(args, input) {
   const env = { ...process.env };
   for (const name of ['GH_HOST', 'GH_REPO', 'GH_CONFIG_DIR']) delete env[name];
@@ -71,6 +72,7 @@ export function playground(run, { madeBy = () => new Set(), wait = 2000 } = {}) 
       }
       if (/HTTP 404/.test(out.stderr)) return null;
       last = out.stderr.trim();
+      if (/HTTP 4(?!29)\d\d/.test(last)) throw new Halt(`練習 repo 不給讀（${last.slice(0, 200)}），什麼都沒動`);
     }
     throw new Halt(`讀練習 repo 三次都沒成功（${last.slice(0, 200)}），什麼都沒動`);
   }
@@ -279,6 +281,7 @@ export function madeIn(dirs) {
 
 // ── 測試環境 ────────────────────────────────────────────────────────────────────
 
+// 停服務要等控制程式做完手上那一輪，平常幾秒；2 分鐘還沒好就是卡住。
 const shell = (cmd, args) => new Promise((done) => execFile(cmd, args, { maxBuffer: 1 << 26, timeout: 120_000 }, (e, stdout, stderr) => done({ ok: !e, stdout, stderr })));
 
 // 真的那個常駐服務。名字寫死。
@@ -370,6 +373,7 @@ export function stage(env) {
   }
 
   const up = async () => fetch(`${env.url()}api/home`).then((r) => r.ok, () => false);
+  // 重起到首頁有回應平常 1～2 秒；60 秒跟 stage.sh 的 WAIT_S 同一個餘裕，常常逾時再一起放寬。
   async function untilUp(what) {
     for (const t = Date.now(); Date.now() - t < 60_000; await pause(300)) if (await up()) return;
     throw new Halt(`${what}之後 60 秒內首頁沒有回應`);
@@ -394,11 +398,12 @@ export function stage(env) {
     return got.stdout.split('\n').map((l) => l.trim().split(/\s+/)[0]).filter((u) => u.startsWith(prefix()) && (!jobs || jobs.some((j) => u.startsWith(`${prefix()}j${j}-r`))));
   }
   // 停掉這一條的工作留下的工人（連它底下的程式）。
-  async function stopWorkers(item) {
-    await sure('停工人');
+  async function stopWorkers(item, opts) {
+    await sure('停工人', opts);
     for (const u of await workers(item.jobs)) await shell('systemctl', ['--user', 'stop', u]);
   }
 
+  // 等工人最多 2 分鐘：叫它停之後幾秒就會結束。
   // 放回資料檔：等工人都停、停服務、換檔、把工作編號調到用過的最大號、再開。
   async function restore(backup, used, { limit = 120_000 } = {}) {
     await sure('放回資料檔', { backup });
@@ -420,11 +425,11 @@ export function stage(env) {
   }
 
   // 開跑時抄的那份放回：bin/、tables/、服務檔裡跟抄的不一樣的。
-  async function putFilesBack() {
+  async function putFilesBack(opts) {
     const { copies, sums } = env;
     if (JSON.stringify(treeSums(copies)) !== JSON.stringify(sums)) throw new Halt('開跑時抄的那份被改過，不拿它放回');
     if (!readFileSync(join(copies, 'unit'), 'utf8').includes(` --db "${db}"`)) throw new Halt('抄的服務檔用的不是測試環境的資料檔，不拿它放回');
-    await sure('放回程式檔', { unit: false });
+    await sure('放回程式檔', { ...opts, unit: false });
     const was = await service.show();
     const off = ['bin', 'tables'].filter((d) => JSON.stringify(treeSums(join(home, d))) !== JSON.stringify(treeSums(join(copies, d))));
     if (off.length) await service.stop();
@@ -439,7 +444,8 @@ export function stage(env) {
       off.push('服務檔');
       await service.reload();
     }
-    if (off.length || !was.active) await start();
+    // 資料檔不見時不開：控制程式會自己建一份沒有記號的。由 `restore` 放回後再開。
+    if ((off.length || !was.active) && markOf(db) === STAGE_ID) await start();
     return off;
   }
 
@@ -463,6 +469,8 @@ export function stage(env) {
   async function dropStray(item, path) {
     await sure(`刪 ${path} `);
     const at = join(real(dirname(path)), basename(path));
+    // 那個位置本身被換成捷徑時，兩邊會一起指到外面，看起來還是「在裡面」：先擋。
+    for (const [dir] of PLACES) if (lstatSync(dir(), { throwIfNoEntry: false })?.isSymbolicLink() || (dir() !== env.tmp && existsSync(dir()) && !inside(dir()))) throw new Halt(`${dir()} 被換成捷徑、指到別處，什麼都沒刪`);
     const ok = PLACES.some(([dir, allow]) => existsSync(dir()) && at.startsWith(`${realpathSync(dir())}/`) && allow(item, relative(realpathSync(dir()), at)));
     if (!ok) throw new Halt(`${path} 不在可以刪的位置，沒有動它`);
     if (item.files.includes(path)) throw new Halt(`${path} 在這一條開始之前就有，沒有動它`);

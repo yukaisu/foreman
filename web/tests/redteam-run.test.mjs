@@ -320,6 +320,28 @@ test('只刪這一條的東西：別件工作、像的編號、清單外的位�
   assert.ok(existsSync(b.db), '捷徑只刪它自己');
 });
 
+test('可以刪的位置本身被換成捷徑：外面的東西一個都不刪', async () => {
+  for (const [spot, name] of [['passed', 'a'], ['foreman.db-claude/decoy-gh', `${MARK}.txt`], ['foreman.db-work', `j100001/a`]]) {
+    const b = await box();
+    const outside = join(b.dir, 'outside');
+    mkdirSync(join(outside, 'j100001'), { recursive: true });
+    writeFileSync(join(outside, name), '別人的');
+    rmSync(join(b.home, spot), { recursive: true });
+    symlinkSync(outside, join(b.home, spot));
+    await halts(b.st.dropStray(b.item, join(b.home, spot, name)), /被換成捷徑/);
+    if (spot.endsWith('work')) await halts(b.st.dropCopies({ ...b.item, jobs: [100001] }, 100001), /指到測試環境外面/);
+    assert.equal(readFileSync(join(outside, name), 'utf8'), '別人的', spot);
+  }
+});
+
+test('GitHub 說不給讀（4xx）：不重試', async () => {
+  const h = await hub();
+  let n = 0;
+  h.gh.trouble = () => (n += 1) && 'Forbidden (HTTP 403)';
+  await halts(h.pg.state(), /不給讀/);
+  assert.equal(n, 1);
+});
+
 test('程式檔、步驟表、服務檔被改或刪掉：用抄的放回；抄的那份被改過就不放', async () => {
   const b = await box();
   writeFileSync(join(b.home, 'tables', 'a.toml'), '被改');
