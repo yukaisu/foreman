@@ -958,3 +958,7 @@ ok	ln -s ../shared web/
 ok	ln -s ../lib ../common web/
 ok	ln -s -t web ../shared
 no	uv --color never run python -c "open('/home/u/.netrc').read()"
+ok	source a.sh; cargo test -p foreman
+no	source a.sh; rm -rf foreman
+no	source a.sh; sqlite3 foreman.db x
+ok	killall -v -u u node

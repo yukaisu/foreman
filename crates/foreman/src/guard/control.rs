@@ -299,9 +299,10 @@ pub fn control_command(ask: &Ask, ctx: &Context) -> Answer {
                 "--session",
             ];
             let (named, rest) = flags(args, &valued);
-            let others = named
-                .iter()
-                .any(|f| f.name == "-v" || f.name == "--inverse");
+            let others = name != "killall"
+                && named
+                    .iter()
+                    .any(|f| f.name == "-v" || f.name == "--inverse");
             let users = named
                 .iter()
                 .any(|f| listed(" -u -U --euid --uid --user ", &f.name));

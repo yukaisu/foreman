@@ -698,7 +698,13 @@ impl<'a> Look<'a> {
     /// 路徑就在受保護的位置裡。
     fn inside(&mut self, act: Act, w: &Word, at: &Spots) -> Checked<'a> {
         for w in inner(w) {
+            // 說不準人在哪時，光光一個名字（`source a.sh; cargo test -p foreman`）多半不是路徑。
+            let name = w.starts();
+            let bare = !at.moves && !name.is_empty() && !name.contains(['/', '.', '~']);
             for path in self.paths(&w, at) {
+                if bare && path.starts().is_empty() {
+                    continue;
+                }
                 if self.fresh(act, false, &path)?
                     && let Some(place) = hit_any(self.ctx, act, &path)?
                 {
