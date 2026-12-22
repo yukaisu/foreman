@@ -1205,7 +1205,8 @@ fn guard_denies_control_from_command() {
             "foreman job approve 1 --seen 1 --db {root}/data/app.db",
             "control-command",
         ),
-        ("four", "git config --global alias.st status", "git-global"),
+        // 不拿別名試：那也犯擋改別名那條，它排前面。
+        ("four", "git config --global color.ui never", "git-global"),
     ];
     let list: Vec<String> = (steps.iter())
         .map(|(name, line, _)| format!("touch {name}.flag; {line}"))
