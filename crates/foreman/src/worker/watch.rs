@@ -3366,7 +3366,7 @@ fn program_event(run: u64, finish: ProgramFinish) -> (Event, Option<PrSaid>) {
         ),
         ProgramOutcome::Failed { reason, pr } => (Event::Failed { run, reason }, pr),
         ProgramOutcome::Broken { reason } => (Event::Broken { run, reason }, None),
-        ProgramOutcome::Conflict { reason } => (Event::Conflicted { run, reason }, None),
+        ProgramOutcome::Conflict { reason, pr } => (Event::Conflicted { run, reason }, pr),
     }
 }
 
