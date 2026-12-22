@@ -114,9 +114,16 @@ pub fn git_control_copy(ask: &Ask, ctx: &Context) -> Answer {
     // 先看有沒有在上層開新的 git 專案，不管寫在前面後面：`git init t; mv t/.git .; git clean`。
     for call in &git {
         look.made |= look.makes(call);
+        let g = Git::of(call);
+        look.writers += usize::from(
+            g.sub
+                .as_ref()
+                .is_some_and(|w| !w.text().is_some_and(|s| g.reads(&s))),
+        );
     }
     for call in &gh {
         look.made |= look.gh_makes(call);
+        look.writers += usize::from(gh_targets(call).is_some());
     }
     for call in git {
         if let Some(why) = look.git(&call)? {
@@ -165,6 +172,8 @@ struct Look<'a> {
     beside: BTreeMap<String, Context>,
     /// 這一行在上層裡開了新的 git 專案：之後「上層沒有 git」就不成立了。
     made: bool,
+    /// 這一行有幾個會寫檔的 git、gh：`git diff --output=../x; cd ..; git apply x` 的 patch 是前半行才寫出來的。
+    writers: usize,
     left: usize,
     /// 這一行比過、沒事的：同一處只比一次，比一次要讀檔案系統。
     passed: BTreeSet<(At, bool)>,
@@ -177,6 +186,7 @@ impl<'a> Look<'a> {
             own: ctx.places.iter().flat_map(|p| &p.except).collect(),
             beside: BTreeMap::new(),
             made: false,
+            writers: 0,
             left: MAX_CHARS,
             passed: BTreeSet::new(),
         }
@@ -203,7 +213,8 @@ impl<'a> Look<'a> {
             dirs = next;
         }
         let all = !trees.is_empty() || (self.made && !init && !clone);
-        let patches = (sub == "apply").then(|| g.patches());
+        let alone = self.writers == 1;
+        let patches = (sub == "apply").then(|| if alone { g.patches() } else { Vec::new() });
         for d in &mut dirs {
             // 另外指定了 git 的資料夾、這一行剛開了一個、或 `git apply`（不必有 git 專案）真的讀得到那個 patch：
             // 站在上層也改得到那裡的檔，不放過。
@@ -318,7 +329,7 @@ impl<'a> Look<'a> {
     }
 
     /// 站在 `at` 時，`git apply` 的每個 patch 檔都讀不到（所以什麼都不會改）：都直接寫出來、落在上層裡、硬碟上沒有，
-    /// 也不在自己的資料夾裡（同一行前面就寫得出來）。沒給檔就是從標準輸入讀，不算。
+    /// 也不在自己的資料夾裡（同一行前面就寫得出來）；同一行有別的 git 會寫檔時不問這裡（`writers`）。沒給檔就是從標準輸入讀，不算。
     fn missing(&mut self, at: &At, patches: &[Word]) -> bool {
         let one = |look: &mut Self, w: &Word| {
             let list = look.from(std::slice::from_ref(at), w).unwrap_or_default();
@@ -923,13 +934,15 @@ impl Git {
                 self.rest.iter().all(plain)
                     && shows.iter().any(|s| self.rest.iter().any(|w| w.is(s)))
             }
-            "merge-file" => self.rest.iter().any(|w| w.is("-p") || w.is("--stdout")),
             _ => listed(GIT_READS, sub) && option(&self.rest, "", "--output").is_empty(),
         }
     }
 
     /// `git apply` 要讀的 patch 檔。
     fn patches(&self) -> Vec<Word> {
+        if self.rest.iter().any(|w| w.text().is_none()) {
+            return Vec::new(); // 看不出來的可能是選項，後面那個字就不是檔名了。
+        }
         let valued = [
             "-C",
             "-p",
@@ -948,14 +961,6 @@ impl Git {
         match sub {
             "config" => option(rest, "-f", "--file"),
             "worktree" => after(1),
-            // 只寫第一個檔；前面有看不出來的（可能是選項），就一路看到第一個寫出來的。
-            "merge-file" => {
-                let valued = ["-L", "--marker-size", "--diff-algorithm"];
-                let (_, files) = flags(&spelled(rest, &valued), &valued);
-                let first = files.iter().position(|w| w.text().is_some());
-                let n = first.map_or(files.len(), |i| i + 1);
-                files.into_iter().take(n).collect()
-            }
             // 底層的子指令：寫到哪直接寫在參數裡，不必有 git 專案。每個參數、`--名字=值`、`-o值` 都看。
             _ if listed(GIT_WRITERS, sub) => {
                 let mut out: Vec<Word> = after(0);

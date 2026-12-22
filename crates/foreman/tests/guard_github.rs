@@ -572,14 +572,6 @@ const COPIES: &[(&str, &str)] = &[
     (COPY, "cd n; cd ..; git apply - <j1/y.patch"),
     (COPY, "cd n; cd ..; git apply $P"),
     (
-        OK,
-        "git merge-file -p ../../foreman.db-repos/j1/a.rs base a.rs",
-    ),
-    (
-        OK,
-        "git merge-file -L ours a.rs ../../foreman.db-repos/j1/a.rs b.rs",
-    ),
-    (
         COPY,
         "git merge-file -L ours ../../foreman.db-repos/j1/a.rs base a.rs",
     ),
@@ -642,6 +634,27 @@ const COPIES: &[(&str, &str)] = &[
     (OK, "git diff --output=\"$OUT/$NAME-credentials\""),
     (OK, "gh release download v1 -pO"),
     (COPY, "cd ..; git init"),
+    (
+        COPY,
+        "git merge-file -L -p ../../foreman.db-repos/j1/a.rs base a.rs",
+    ),
+    (
+        COPY,
+        "git merge-file -L $X a.rs ../../foreman.db-repos/j1/a.rs base a.rs",
+    ),
+    (
+        COPY,
+        "cd web; ls; cd ..; git diff --output=../x9.patch o e; git apply x9.patch",
+    ),
+    (
+        COPY,
+        "cd web; ls; cd ..; gh release download -O x9.patch; git apply x9.patch",
+    ),
+    (COPY, "cd n; cd ..; git apply -C$X 1 <j1/y.patch"),
+    (
+        OK,
+        "git status; cd web && ls; cd ..; git apply x.patch; git diff",
+    ),
     (
         COPY,
         "cd n/n; cd ../..; git apply foreman.db-work/j1/x.patch",
