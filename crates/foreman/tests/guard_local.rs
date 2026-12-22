@@ -91,11 +91,17 @@ fn deny_lists_are_read_on_the_spot() {
         both("/home/u/.claude/daemon"),
         both("/home/u/.docker/config.json"),
         both("/home/u/.ssh"),
+        // 那份清單本身：看得到、改不得。
+        (
+            s.dir.join("settings.json").display().to_string(),
+            false,
+            true,
+        ),
     ];
     assert_eq!(s.load(text), Ok(want.to_vec()));
     // 不另抄一份：那份清單改了，下一次讀就跟著變。
     s.deny(json!(["Read(//srv/new)"]));
-    assert_eq!(s.load(text), Ok(vec![both("/srv/new")]));
+    assert_eq!(s.load(text).unwrap()[0], both("/srv/new"));
 }
 
 /// 讀不懂的每一種都要錯，不能略過那一條：略過等於默默少擋。
@@ -118,6 +124,13 @@ fn anything_unreadable_is_an_error_that_says_where() {
             "deny_lists",
         ),
         (place(""), "是空的"),
+        // 照字面收下就對不到任何檔：寫了卻沒擋。
+        (place("/srv/keys/**"), "直接寫路徑"),
+        (place("/srv/*.pem"), "直接寫路徑"),
+        (place("$HOME/keys"), "直接寫路徑"),
+        (place("Read(//srv/keys)"), "直接寫路徑"),
+        (place(" /srv/keys"), "頭尾有空白"),
+        (place("/srv/keys "), "頭尾有空白"),
         (place("~"), "~ 後面要接 /"),
         (place("~other/x"), "~ 後面要接 /"),
         (place("/a/../b"), ".."),
@@ -155,6 +168,10 @@ fn unknown_deny_rules_are_all_listed() {
         "Read(//a/**/b)",
         "Read(//**)",
         "Read(//a",
+        " Read(//a)",
+        "Read (//a)",
+        "Read(//a )",
+        r"Read(//a\(1\))",
     ];
     let mut rules = vec!["Read(//ok)"];
     rules.extend(bad);

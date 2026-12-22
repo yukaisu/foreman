@@ -875,7 +875,11 @@ fn denied_lines_say_what_and_who() {
         ("WebFetch", "", "想用 WebFetch"),
         ("", "", "想做一件控制程式不認得的事"),
         // AI 寫的字不能動到終端機：換行、Esc、改變文字方向的字換成空白。
-        ("Bash", "a\nb\u{1b}[2J\u{202e}c", "想下指令：a b [2J c"),
+        (
+            "Bash",
+            "a\nb\u{1b}[2J\u{202e}c\u{61c}d",
+            "想下指令：a b [2J c d",
+        ),
     ] {
         assert_eq!(first(d(tool, what)), format!("{place}{want}"));
     }
@@ -916,6 +920,11 @@ fn denied_lines_say_what_and_who() {
         ),
         (second("claude_code", Some("新的"), None, None), "新的 擋的"),
         (second("別層", None, None, None), "別層 擋的"),
+        (
+            second("claude_code", Some(""), None, None),
+            "Claude Code 自己擋的",
+        ),
+        (second("", None, None, None), "沒記到是誰擋的"),
     ] {
         assert_eq!(got, want);
     }

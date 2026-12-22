@@ -84,7 +84,7 @@ use crate::engine::program::workspace::collect::CHANGED_LINES;
 use crate::engine::program::workspace::tidy;
 use crate::engine::program::workspace::{CLEANUP, NEEDS_WORKSPACE};
 use crate::engine::{self, Dispatch, Hand};
-use crate::guard::{GuardSpec, Place, local};
+use crate::guard::{GuardSpec, Place, home_dir, local};
 use crate::store::chat::RunChat;
 use crate::store::denials::Denied;
 use crate::store::read::Reader;
@@ -522,13 +522,6 @@ struct ChatKept {
     asks_read: u64,
     /// 記過的擋下最後一筆是檔裡第幾行。
     denied_n: u64,
-}
-
-/// 家目錄（本機保護清單裡 `~/` 與相對路徑照它算）；跟工人判斷時同一個算法（`guard::Context::from_spec`）。
-fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map_or_else(|| PathBuf::from("/"), PathBuf::from)
 }
 
 /// 擋下的紀錄每一欄最多幾個字：AI 改得到 `asks.jsonl`，不讓它塞爆資料檔。前三個是名字、動作、原因。
@@ -2806,6 +2799,13 @@ impl<V: Services> Watcher<V> {
         }
         if doing.is_some() && doing != kept.doing {
             news.doing = doing;
+        }
+        // 這個檔只會越接越長：變短是有人刪掉或改寫過，行數對不起來，之後的擋下可能記不全，寫出來。
+        if asks_len < kept.asks_len {
+            errors.push(format!(
+                "{} 變短了（被刪掉或改寫過），之後的擋下可能記不全",
+                crate::guard::ASKS_FILE
+            ));
         }
         if asks_len != kept.asks_len {
             match crate::guard::read_asks_each(dir) {

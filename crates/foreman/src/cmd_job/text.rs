@@ -708,7 +708,9 @@ pub fn denied_lines(d: &DeniedRow, steps: &Steps) -> [String; 2] {
     } else {
         format!("：{what}")
     };
-    let who = match (d.layer.as_str(), d.by.as_deref(), d.rule.as_deref()) {
+    let by = d.by.as_deref().filter(|b| !b.trim().is_empty());
+    let who = match (d.layer.as_str(), by, d.rule.as_deref()) {
+        ("", _, _) => "沒記到是誰擋的".to_string(),
         // 這個規則名由模型判斷那一層用：那層沒開著時清單代它擋。
         ("list", _, Some("model-off")) => "模型判斷沒開著".to_string(),
         ("list", _, _) => "控制程式的清單擋的".to_string(),
@@ -727,7 +729,7 @@ pub fn denied_lines(d: &DeniedRow, steps: &Steps) -> [String; 2] {
 fn plain(s: &str) -> String {
     let hidden = |c: char| {
         c.is_control()
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}')
+            || matches!(c, '\u{61c}' | '\u{feff}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}')
     };
     let clean: String = s.chars().map(|c| if hidden(c) { ' ' } else { c }).collect();
     clean.trim().to_string()

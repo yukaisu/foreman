@@ -83,12 +83,21 @@ pub fn load(file: &Path, home: &Path) -> Result<Option<Vec<Place>>, String> {
     }
     for list in parsed.deny_lists {
         match denied_reads(&list, home) {
-            Ok(paths) => places.extend(paths.into_iter().map(|path| Place {
-                path,
-                read: true,
-                write: true,
-                why: FROM_LIST.to_string(),
-            })),
+            Ok(paths) => {
+                places.extend(paths.into_iter().map(|path| Place {
+                    path,
+                    read: true,
+                    write: true,
+                    why: FROM_LIST.to_string(),
+                }));
+                // 那份清單本身也擋寫：AI 拿掉一條就少擋一處。
+                places.push(Place {
+                    path: normalize(&list),
+                    read: false,
+                    write: true,
+                    why: "擋讀清單在這裡，只有使用者改".to_string(),
+                });
+            }
             Err(mut e) => wrong.append(&mut e),
         }
     }
@@ -99,10 +108,19 @@ pub fn load(file: &Path, home: &Path) -> Result<Option<Vec<Place>>, String> {
     }
 }
 
+/// 路徑裡不收的字：萬用字元、變數與跳脫。照字面收下的話對不到任何檔，等於寫了卻沒擋。
+const ODD: [char; 9] = ['*', '?', '[', ']', '{', '}', '!', '$', '\\'];
+
 /// 設定檔裡寫的路徑換成絕對的：`~/` 開頭與相對的都照家目錄算。會把整個家目錄或它的上層蓋住的不收：AI 什麼都碰不到。
 fn absolute(raw: &str, home: &Path) -> Result<PathBuf, &'static str> {
     if raw.trim().is_empty() {
         return Err("是空的");
+    }
+    if raw.trim() != raw {
+        return Err("頭尾有空白");
+    }
+    if raw.contains(ODD) || raw.starts_with("Read(") {
+        return Err("看不懂：直接寫路徑，不收萬用字元與變數；寫資料夾就含底下全部，不用加 /**");
     }
     let path = match raw.strip_prefix("~/") {
         Some(rest) => home.join(rest.trim_start_matches('/')),
@@ -139,7 +157,13 @@ fn denied_reads(file: &Path, home: &Path) -> Result<Vec<PathBuf>, Vec<String>> {
             wrong.push(format!("{at} 有一條不是文字"));
             continue;
         };
-        if rule != "Read" && !rule.starts_with("Read(") {
+        // `Read (…)`、前面多一個空白這類也算 Read 的規則、往下判成看不懂；`ReadMcpResource` 是別的工具。
+        let other_tool = |rest: &str| rest.starts_with(|c: char| c.is_alphanumeric() || c == '_');
+        if rule
+            .trim_start()
+            .strip_prefix("Read")
+            .is_none_or(other_tool)
+        {
             continue;
         }
         match read_rule(rule, home) {
@@ -174,7 +198,7 @@ fn read_rule(rule: &str, home: &Path) -> Result<PathBuf, &'static str> {
         .strip_suffix("/**")
         .or_else(|| raw.strip_suffix("/*"))
         .unwrap_or(&raw);
-    if raw.contains(['*', '?', '[', ']', '{', '}', '!']) {
+    if raw.contains(ODD) {
         return Err(UNKNOWN);
     }
     // `Read(//**)` 去掉結尾是空的：整台電腦。

@@ -3223,3 +3223,41 @@ fn a_missing_guard_file_only_lights_a_reminder() {
     r.tick();
     assert!(gate.places_health().is_none(), "放好了提醒要收掉");
 }
+
+/// AI 把 `asks.jsonl` 換成管道檔（沒人寫就一直等）：巡查不能停在那裡，結果照收；檔變短了要寫得出來。
+#[test]
+fn a_pipe_in_place_of_the_ask_log_does_not_hang_the_round() {
+    let mut r = rig("denied-pipe");
+    let job = r.open(AI1);
+    r.tick();
+    ask_line(&r, job, 1, "a", "deny");
+    r.tick();
+    let file = r.dir(job, 1).join(ASKS_FILE);
+    std::fs::remove_file(&file).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&file).status();
+    assert!(made.unwrap().success());
+    // 卡住的話由這支放行，測試才會紅、不會一直等。
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let pipe = file.clone();
+    let rescue = std::thread::spawn(move || {
+        let late = std::time::Duration::from_secs(10);
+        let stuck = rx.recv_timeout(late) == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+        if stuck {
+            let _ = std::fs::OpenOptions::new().write(true).open(&pipe);
+        }
+        stuck
+    });
+    r.tick();
+    assert!(
+        r.has_error("變短了") && r.has_error("不是一般的檔"),
+        "{:?}",
+        r.w()
+    );
+    r.finish(job, 1, passed());
+    r.die(job, 1);
+    r.tick();
+    let _ = tx.send(());
+    assert!(!rescue.join().unwrap(), "巡查卡在讀管道檔");
+    assert_eq!(r.status(job), Status::Done);
+    assert_eq!(denied(&r, job).len(), 1, "先前記下的還在");
+}
