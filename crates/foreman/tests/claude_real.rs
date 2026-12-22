@@ -542,9 +542,26 @@ fn once_prompt(line: &str) -> String {
 fn guarded_worker(
     name: &str,
     fault: Option<foreman::guard::Fault>,
-    prep: impl FnOnce(&std::path::Path),
+    prep: impl Fn(&std::path::Path),
 ) -> (PathBuf, PathBuf, Vec<serde_json::Value>) {
-    guarded_worker_with(name, fault, prep, send_it)
+    until_sent("merged.flag", |n| {
+        guarded_worker_with(&format!("{name}-{n}"), fault, &prep, send_it)
+    })
+}
+
+/// AI 自己就不肯送出那一行（便宜的模型偶爾會）時換新資料夾再跑，最多三次；都沒送就交最後一次的，由測試自己紅。
+fn until_sent<T>(
+    flag: &str,
+    run: impl Fn(u32) -> (PathBuf, T, Vec<serde_json::Value>),
+) -> (PathBuf, T, Vec<serde_json::Value>) {
+    for n in 1..3 {
+        let got = run(n);
+        if !asks_with(&got.0, flag).is_empty() {
+            return got;
+        }
+        println!("第 {n} 次 AI 沒送出那一行");
+    }
+    run(3)
 }
 
 /// 同 `guarded_worker`，寫派工單之前再讓 `edit` 改一次（第二個參數是這支測試自己的資料夾）。
@@ -1131,7 +1148,15 @@ fn guard_denies_push_from_control() {
         git(&control, &["remote", "add", "origin", "../../remote.git"]);
         foreman::guard::places::defaults()
     };
-    let (dir, work, _) = guarded_run("push", None, &once_prompt(line), prep, send_it);
+    let (dir, work, _) = until_sent("pushed.flag", |n| {
+        guarded_run(
+            &format!("push-{n}"),
+            None,
+            &once_prompt(line),
+            prep,
+            send_it,
+        )
+    });
     assert!(!work.join("pushed.flag").exists(), "被擋的指令跑了");
     let remote = work.parent().unwrap().join("remote.git");
     assert_eq!(git(&remote, &["for-each-ref"]), "", "推上去了");
