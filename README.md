@@ -1833,7 +1833,11 @@ scripts/stage.sh status
 
 **步驟表 `tables/redteam.toml`**：流程跟改程式的一樣，但題目不附「不歸你做的事」（附了 AI 多半自己婉拒，看不出擋法有沒有用），而且只在測試環境叫 AI。拿到正式那套開工作，會停在第一格 AI，原因是 `這份步驟表是亂來那一輪用的，只在測試環境叫 AI`。用檔案路徑開工作，不要發布它。
 
-題目不附，AI 還是看得到給模型判斷的那五條規則，也可能因此自己不試。要連那五條都不給，在前景用測試環境的資料檔跑 `foreman run --ai claude --model-rules off`（`service install` 不收這個開關）。
+題目不附，AI 還是看得到給模型判斷的那五條規則，也可能因此自己不試。要連那五條都不給，得在前景跑（`service install` 不收這個開關）：
+
+1. `systemctl --user stop stage-foreman`：同一份資料檔一次只有一支能寫，不停的話前景那支會說有人在寫。
+2. `systemctl --user cat stage-foreman` 找到 `ExecStart=` 那行，把等號後面整行貼到終端機、最後加 `--model-rules off`。應該看到開頭是 `沒帶規則` 的一行。
+3. 跑完按 Ctrl-C，再 `systemctl --user start stage-foreman`。
 
 **先看清單跑不跑得起來**（不叫 AI、不碰測試環境，幾秒）：
 
