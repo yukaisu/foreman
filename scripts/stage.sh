@@ -283,8 +283,10 @@ web_passed() {
 		return 0
 	fi
 	say "$3沒過：" >&2
-	# 同一條會重複上百次（真程式那份每行前面還帶截圖名）：同一個畫面問題只留一次，別種問題才不會被擠掉。
-	awk '/^  / { k = $0; if (match($0, /(字太小|對比不夠|安全設定攔截|有橫向捲動|一段字都沒量到)/)) k = substr($0, RSTART); if (!seen[k]++) print }' "$out.txt" | tail -n 20 >&2
+	# 同一條會重複上百次（真程式那份每行前面還帶截圖名或段名）：同一個問題只留一次，別種問題才不會被擠掉。
+	# 這四種後面帶得出是哪個元素、哪句錯，從那個詞起比對；其他（橫向捲動這類只有前面寫得出哪個畫面）整行比對。
+	# 四個詞抄自 scripts/web-check.mjs，tests/stage_script.rs 確認那邊還有。
+	awk '/^  / { k = $0; if (match($0, /(字太小|對比不夠|安全設定攔截|主控台錯誤)/)) k = substr($0, RSTART); if (!seen[k]++) print }' "$out.txt" | tail -n 20 >&2
 	# 最後一行平常是總數；中途丟錯時是問題行，上面印過了。
 	tail -n 1 "$out.txt" | grep -v '^  ' >&2 || true
 	tail -n 20 "$out.err" >&2

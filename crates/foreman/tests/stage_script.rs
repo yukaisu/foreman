@@ -48,6 +48,17 @@ case "$NODE_BAD" in
   i=0; while [ $i -lt 30 ]; do echo "  第 $i 張：字太小 11px：h2「本週總表」"; i=$((i+1)); done
   echo "$which 的總數：31 處"
   exit 1 ;;
+mixed)
+  [ "$which" = real ] || { echo "$which 的總數：0 處"; exit 0; }
+  echo "  flow-1：有橫向捲動"
+  echo "  flow-2：有橫向捲動"
+  for s in 走流程 答題 對話; do
+    echo "  $s：主控台錯誤：TypeError: x"
+    echo "  $s：安全設定攔截：script-src"
+    echo "  $s：對比不夠 4.4：按鈕"
+  done
+  echo "real 的總數：11 處"
+  exit 1 ;;
 crash)
   echo "Error: 控制程式一開就停" >&2
   i=0; while [ $i -lt 10 ]; do echo "    at 第 $i 層" >&2; i=$((i+1)); done
@@ -393,6 +404,44 @@ fn promote_stops_when_a_browser_check_fails() {
     assert_eq!(r.code, Some(1), "{}", r.all);
     assert!(r.all.contains("這份檢查跑不起來（結束碼 2）"), "{}", r.all);
     assert!(untouched(&r), "{}", r.log);
+}
+
+/// 同一個問題出現在幾段只印一次；只寫得出畫面名的問題每個畫面各留一條。認問題用的詞抄自 `scripts/web-check.mjs`。
+#[test]
+fn promote_prints_each_problem_once_but_keeps_each_screen() {
+    let s = Site::new("promote-dedup");
+    s.passed(&s.head());
+    let r = s.run("promote", &[("NODE_BAD", "mixed")]);
+    assert_eq!(r.code, Some(1), "{}", r.all);
+    for once in [
+        "主控台錯誤：TypeError",
+        "安全設定攔截：script-src",
+        "對比不夠 4.4",
+    ] {
+        assert_eq!(r.all.matches(once).count(), 1, "{once}：{}", r.all);
+    }
+    for screen in ["flow-1：有橫向捲動", "flow-2：有橫向捲動"] {
+        assert!(r.all.contains(screen), "{screen}：{}", r.all);
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts");
+    let script = std::fs::read_to_string(root.join("stage.sh")).unwrap();
+    let check = std::fs::read_to_string(root.join("web-check.mjs")).unwrap();
+    let words: Vec<&str> = script
+        .split("match($0, /(")
+        .nth(1)
+        .expect("stage.sh 沒有去重複那行")
+        .split(")/)")
+        .next()
+        .unwrap()
+        .split('|')
+        .collect();
+    assert_eq!(words.len(), 4, "{words:?}");
+    for word in words {
+        assert!(
+            check.contains(word),
+            "web-check.mjs 不再印「{word}」，stage.sh 的去重複會失效"
+        );
+    }
 }
 
 /// 找不到 node：還沒編就停。PATH 換成「系統指令扣掉 node」的一份，系統裝了 node 的機器上也驗得到。
