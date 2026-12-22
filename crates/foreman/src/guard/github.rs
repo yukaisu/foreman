@@ -110,6 +110,11 @@ pub fn git_control_copy(ask: &Ask, ctx: &Context) -> Answer {
         return Ok(None);
     };
     let mut look = Look::new(ctx);
+    for run in &line.runs {
+        if let Some(why) = look.trace(run)? {
+            return Ok(Some(why));
+        }
+    }
     let (git, gh) = (line.calls("git"), line.calls("gh"));
     // 先看有沒有在上層開新的 git 專案，不管寫在前面後面：`git init t; mv t/.git .; git clean`。
     for call in &git {
@@ -192,21 +197,25 @@ impl<'a> Look<'a> {
         }
     }
 
-    /// 這次 git 會改東西時，看它碰到的每個資料夾、每個檔。回為什麼不准。
-    fn git(&mut self, call: &Call) -> Answer {
-        let g = Git::of(call);
-        // 執行紀錄寫去哪（`GIT_TRACE=/檔`、`GIT_TRACE2_EVENT=/檔`）：只讀的 git 也會寫。
-        for (_, w) in call
-            .run
-            .set
-            .iter()
-            .filter(|(name, _)| name.starts_with("GIT_TRACE"))
-        {
-            let dirs = self.dirs(call.run);
+    /// git 的執行紀錄寫去哪（`GIT_TRACE=/檔`、`GIT_TRACE2_EVENT=/檔`）：只讀的 git 也會寫，`gh` 這類自己叫 git 的也會，
+    /// 所以不看是哪支程式。不是絕對路徑的（`GIT_TRACE=1`）git 不當檔。
+    fn trace(&mut self, run: &Run) -> Answer {
+        for (name, w) in &run.set {
+            let file = w.text().is_none_or(|t| t.starts_with('/'));
+            if !name.starts_with("GIT_TRACE") || !file {
+                continue;
+            }
+            let dirs = self.dirs(run);
             if let Some(why) = self.reach(&dirs, w, false, false)? {
                 return Ok(Some(why));
             }
         }
+        Ok(None)
+    }
+
+    /// 這次 git 會改東西時，看它碰到的每個資料夾、每個檔。回為什麼不准。
+    fn git(&mut self, call: &Call) -> Answer {
+        let g = Git::of(call);
         let Some(sub) = g.sub.as_ref().and_then(Word::text) else {
             return Ok(None);
         };
