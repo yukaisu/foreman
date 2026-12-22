@@ -29,7 +29,7 @@
 
 ## 建置與測試
 
-需要 [rustup](https://rustup.rs)。編譯器版本寫在 `rust-toolchain.toml`，先照它裝好：
+需要 [rustup](https://rustup.rs)，跑測試還要 `jq`。編譯器版本寫在 `rust-toolchain.toml`，先照它裝好：
 
 ```
 rustup toolchain install
@@ -51,7 +51,7 @@ GitHub 上的自動檢查改跑 `bash scripts/test-parallel.sh`：跑的測試�
 
 PR 在「草稿」狀態時，GitHub 上的自動檢查會整關跳過（PR 頁顯示 `test — Skipped`），標成「Ready for review」才跑。所以開 PR 請先開成草稿（`gh pr create --draft`），草稿期間改在本機跑上面那兩行，改好要送審再標成可以審（`gh pr ready <PR 編號>`，或在 PR 頁按〔Ready for review〕）。標完幾秒內頁面上只有「跳過」，新一輪還沒出現，別當成通過。給 AI 的完整步驟與等法在 `CLAUDE.md`。
 
-同一個 PR 推了新的，還在跑的舊那輪會停掉。合進 main 那次，內容跟 PR 最後一版一模一樣、而且那一版整套全過、沒按過重跑時，不再重跑，約 20 秒就綠，頁面寫「這次沒有重跑測試」與當時那一輪的網址；判不出來就照跑。想重跑整套，在那一輪按 Re-run。目標不是 main 的 PR 不跑檢查；目標改成 main 之後要再推一次才會跑。
+同一個 PR 推了新的，還在跑的舊那輪會停掉。合進 main 那次，內容跟 PR 最後一版一模一樣、而且那一版整套全過、沒按過重跑時，不再重跑，約 20 秒就綠，頁面寫「這次沒有重跑測試」與當時那一輪的網址；判不出來就照跑。想重跑整套，在那一輪按 Re-run。目標不是 main 的 PR 不跑檢查；目標改成 main 之後，還是草稿的標成可以審就會跑，已經標成可以審的要再推一次。
 
 ## 查一份步驟表
 

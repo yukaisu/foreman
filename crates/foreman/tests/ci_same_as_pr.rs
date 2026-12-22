@@ -136,6 +136,8 @@ fn repo_file(path: &str) -> PathBuf {
 
 /// 放好假的 `gh` 與 `sleep` 的資料夾。
 fn site(name: &str) -> PathBuf {
+    let jq = Command::new("jq").arg("--version").output();
+    assert!(jq.is_ok(), "這台機器找不到 jq，要先裝");
     let dir = scratch::make("foreman-name", &format!("ci-same-{name}"));
     std::fs::create_dir(dir.join("bin")).unwrap();
     exec_file::write(
@@ -345,8 +347,17 @@ fn has(part: &str, wanted: &[&str]) {
 fn workflow_keeps_the_guards() {
     let yml = workflow();
     // 對著別的分支測綠、再把目標改成 main 的 PR，不能被當成驗過。
-    let (_, on_pr) = top(&yml, "on").split_once("  pull_request:\n").unwrap();
+    let on = top(&yml, "on");
+    let (_, on_pr) = on.split_once("  pull_request:\n").unwrap();
     has(on_pr, &["    branches: [main]\n"]);
+    // 推上去的只收 main；標成可以審、之後再推，都要觸發。
+    has(
+        on,
+        &[
+            "  push:\n    branches: [main]\n",
+            "    types: [opened, synchronize, reopened, ready_for_review]\n",
+        ],
+    );
     has(
         top(&yml, "permissions"),
         &["  actions: read", "  pull-requests: read"],
@@ -355,16 +366,23 @@ fn workflow_keeps_the_guards() {
     has(
         top(&yml, "concurrency"),
         &[
-            "github.event_name == 'pull_request' && format(",
-            "github.event.pull_request.number",
-            "github.event.pull_request.draft",
-            "|| github.run_id }}",
+            "  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}-draft-{1}', \
+             github.event.pull_request.number, github.event.pull_request.draft) || github.run_id }}\n",
             "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n",
         ],
     );
 
     let jobs = top(&yml, "jobs");
-    has(jobs, &["\n  test:\n"]);
+    has(
+        jobs,
+        &[
+            "\n  test:\n",
+            "\n    if: github.event_name != 'pull_request' || !github.event.pull_request.draft\n",
+        ],
+    );
+    // 別的步驟或整關帶了它，紅的會回報成綠的，腳本就認不出那一版沒過。
+    let forgiving = jobs.matches("continue-on-error:").count();
+    assert_eq!(forgiving, 1, "只有「省一輪」那步可以出錯不算");
     let (_, steps) = jobs.split_once("\n    steps:\n").unwrap();
     let steps: Vec<&str> = steps.split("      - ").skip(1).collect();
     assert!(steps[0].starts_with("uses: actions/checkout@"), "{steps:?}");

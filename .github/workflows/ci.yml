@@ -43,6 +43,7 @@ jobs:
           persist-credentials: false # 後面的步驟會跑 repo 裡的建置腳本，不把權杖留在工作資料夾
       # 只在合進 main、第一次跑時查；PR 上這步不跑，後面拿不到 same，一定跑整套。
       # 這步出錯或逾時也照跑整套。想強制重跑：在 GitHub 那一輪按 Re-run。
+      # 平常約 10 秒；設 2 分鐘是 gh 卡住時不拖太久，常常逾時才放寬。
       # 後面每一步都要帶 same 那個條件，漏了 crates/foreman/tests/ci_same_as_pr.rs 會紅。
       - name: 省一輪
         id: same
