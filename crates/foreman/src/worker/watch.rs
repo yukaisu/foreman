@@ -84,7 +84,7 @@ use crate::engine::program::workspace::collect::CHANGED_LINES;
 use crate::engine::program::workspace::tidy;
 use crate::engine::program::workspace::{CLEANUP, NEEDS_WORKSPACE};
 use crate::engine::{self, Dispatch, Hand};
-use crate::guard::GuardSpec;
+use crate::guard::{GuardSpec, Place};
 use crate::store::chat::RunChat;
 use crate::store::read::Reader;
 use crate::store::said::{CheckSaid, Gave, Handed, Said, checks_words_of};
@@ -1215,10 +1215,22 @@ impl<V: Services> Watcher<V> {
         })
     }
 
-    /// 派工單的「先問控制程式」設定：Claude Code 那一種帶預設保護位置；假 AI 不帶（照舊，不演註冊）。
+    /// 這次的保護位置：預設那幾處，加控制程式那份程式碼的上層（只擋寫：看歷史、看差異照准）。
+    fn guarded_places(&self) -> Vec<Place> {
+        let mut places = crate::guard::places::defaults();
+        places.push(Place {
+            path: Places::beside_work(&self.config.work_root).repos,
+            read: false,
+            write: true,
+            why: "控制程式那份程式碼".to_string(),
+        });
+        places
+    }
+
+    /// 派工單的「先問控制程式」設定：Claude Code 那一種帶保護位置；假 AI 不帶（照舊，不演註冊）。
     fn guard_spec(&self) -> Option<GuardSpec> {
         (self.config.ai_kind == AiKind::ClaudeCode).then(|| GuardSpec {
-            places: crate::guard::places::defaults(),
+            places: self.guarded_places(),
             hello_limit_ms: None,
             #[cfg(debug_assertions)]
             fault: None,

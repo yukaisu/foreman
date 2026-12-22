@@ -1375,7 +1375,7 @@ fn control_lines_are_classified() {
 fn answer_lines_follow_the_wire() {
     let deny = Judged::Deny {
         layer: Layer::List,
-        rule: "demo-merge".to_string(),
+        rule: "github-write".to_string(),
         why: "合併由控制程式做".to_string(),
     };
     let v: Value = serde_json::from_str(&ClaudeCode.answer_line("r1", &deny)).unwrap();
@@ -1387,7 +1387,7 @@ fn answer_lines_follow_the_wire() {
     assert_eq!(out["permissionDecision"], "deny");
     assert_eq!(
         out["permissionDecisionReason"],
-        "控制程式不准：合併由控制程式做（規則 demo-merge）"
+        "控制程式不准：合併由控制程式做（規則 github-write）"
     );
     let v: Value = serde_json::from_str(&ClaudeCode.answer_line("r2", &Judged::Pass)).unwrap();
     assert_eq!(v["response"]["response"], serde_json::json!({}));

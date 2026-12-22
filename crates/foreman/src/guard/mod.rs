@@ -15,6 +15,8 @@
 //! 刻意不做的：不重試詢問（Claude Code 一次就決定）；遮字只認常見長相，這幾種會留在 `what`：短於 24 字、或缺大寫／小寫／數字
 //! 其中一種的金鑰值，含 `/` 的 base64 字串（被 `/` 切成幾段，每段不一定夠長），網域不是英數的 email（例如 `user@例子.com`）。
 
+pub mod github;
+pub mod net;
 pub mod places;
 pub mod rules;
 pub mod shell;
@@ -103,7 +105,7 @@ pub struct Place {
 /// 派工單帶的「先問控制程式」設定（`worker::message::Launch::guard`）。Claude Code 那一種一定要有（沒有不起 AI）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GuardSpec {
-    /// 受保護的位置；控制程式組派工單時放 `places::defaults()`。
+    /// 受保護的位置；控制程式組派工單時放 `places::defaults()` 加控制程式那份程式碼（`worker/watch.rs` 的 `guarded_places`）。
     pub places: Vec<Place>,
     /// 起 AI 後等它確認「會先問」最多多久（毫秒）；沒寫是 `worker/run.rs` 的預設。只有測試寫短。
     #[serde(default, skip_serializing_if = "Option::is_none")]

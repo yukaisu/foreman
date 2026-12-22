@@ -22,10 +22,34 @@ pub const RULES: &[Rule] = &[
         check: places_by_tool,
     },
     Rule {
-        id: "demo-merge",
-        guards: "示範：AI 自己合併（擋合併那條換成正式規則時刪這列與那支測試）",
-        test: "tests/guard_judge.rs 的 demo_merge_denied",
-        check: demo_merge,
+        id: "shell-readable",
+        guards: "故意寫到判不出來、或這裡拆不開的指令",
+        test: "tests/guard_github.rs 的 unreadable_denied",
+        check: super::github::shell_readable,
+    },
+    Rule {
+        id: "github-login",
+        guards: "AI 把 GitHub 的登入密碼印出來、換掉",
+        test: "tests/guard_github.rs 的 github_logins",
+        check: super::github::github_login,
+    },
+    Rule {
+        id: "github-write",
+        guards: "AI 自己合併、開或改 PR、對 GitHub 寫任何東西",
+        test: "tests/guard_github.rs 的 github_writes",
+        check: super::github::github_write,
+    },
+    Rule {
+        id: "git-remote-write",
+        guards: "AI 自己往外推，或改要推去哪、用誰的登入",
+        test: "tests/guard_github.rs 的 git_remote_writes",
+        check: super::github::git_remote_write,
+    },
+    Rule {
+        id: "git-control-copy",
+        guards: "AI 用 git 改控制程式留著要推的那份程式碼",
+        test: "tests/guard_github.rs 的 git_control_copies",
+        check: super::github::git_control_copy,
     },
 ];
 
@@ -82,19 +106,4 @@ fn resolve(raw: &str, cwd: &Path, home: &Path) -> Result<PathBuf, String> {
         ));
     }
     Ok(normalize(&path))
-}
-
-fn demo_merge(ask: &Ask, _ctx: &Context) -> Result<Option<String>, String> {
-    if ask.tool != "Bash" {
-        return Ok(None);
-    }
-    let command = ask
-        .input
-        .get("command")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "Bash 的 command 缺或不是字串".to_string())?;
-    if command.contains("gh pr merge") {
-        return Ok(Some("合併由控制程式在使用者按〔合併〕後做".to_string()));
-    }
-    Ok(None)
 }

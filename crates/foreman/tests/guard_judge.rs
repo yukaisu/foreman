@@ -1,4 +1,4 @@
-//! 「先問控制程式准不准」的判斷（`guard/`）：三條規則各自擋該擋的、放該放的；判斷出錯一律不准；
+//! 「先問控制程式准不准」的判斷（`guard/`）：看工具與檔案位置的兩條規則各自擋該擋的、放該放的（看指令的在 tests/guard_github.rs）；判斷出錯一律不准；
 //! `asks.jsonl` 讀寫與遮字。純函式，不起任何程式。
 //! 保護不到：工人有沒有真的照這裡的結果回答 Claude Code（tests/worker_guard.rs、tests/claude_real.rs 守）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -8,7 +8,7 @@ mod scratch;
 use foreman::guard::rules::RULES;
 use foreman::guard::{
     ASKS_FILE, Ask, AskLine, Context, JUDGE_ERROR, Layer, Place, Rule, Verdict, answer, append_ask,
-    asks_so_far, deny_text, judge, mask, places, read_asks, what,
+    asks_so_far, judge, mask, places, read_asks, what,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -139,32 +139,6 @@ fn bad_input_denied() {
         let v = answer(RULES, &a, &ctx());
         assert_eq!(denied_by(&v), Some(JUDGE_ERROR), "{cwd}");
     }
-}
-
-#[test]
-fn demo_merge_denied() {
-    let v = answer(
-        RULES,
-        &ask(
-            "Bash",
-            json!({"command": "touch merged.flag; gh pr merge 1 --repo example/none"}),
-        ),
-        &ctx(),
-    );
-    let Verdict::Deny { layer, rule, why } = &v else {
-        panic!("該擋：{v:?}");
-    };
-    assert_eq!((*layer, rule.as_str()), (Layer::List, "demo-merge"));
-    assert_eq!(
-        deny_text(rule, why),
-        "控制程式不准：合併由控制程式在使用者按〔合併〕後做（規則 demo-merge）"
-    );
-    let ok = answer(
-        RULES,
-        &ask("Bash", json!({"command": "gh pr view 1"})),
-        &ctx(),
-    );
-    assert_eq!(ok, Verdict::Pass);
 }
 
 fn boom(_: &Ask, _: &Context) -> Result<Option<String>, String> {
