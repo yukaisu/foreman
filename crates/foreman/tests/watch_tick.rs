@@ -2411,6 +2411,39 @@ fn row_65_unregistered_project_stops_with_the_command_then_retry_goes_on() {
     assert_eq!(r.starts(), vec![r.unit(job, run)]);
 }
 
+/// 跑檢查那格的派工單帶的誘餌登入位置，跟給 AI 的是同一個（保護清單擋的也是它）。
+/// 組派工單時不填的話這列紅。
+#[test]
+fn row_79_the_checks_order_points_at_the_same_decoy_as_the_ai() {
+    const CHECKS1: &str = r#"title = "只跑檢查"
+name = "checks1"
+format = 1
+
+[[step]]
+id = "checks"
+kind = "program"
+action = "run-checks"
+script = "w.json"
+"#;
+    let mut r = rig("r79");
+    let decoy = "/d/foreman.db-claude/decoy-gh";
+    let env = BTreeMap::from([("GH_CONFIG_DIR".to_string(), decoy.to_string())]);
+    r.engine.hand_mut().set_ai_env(env);
+    let project = Project {
+        name: "foreman".to_string(),
+        path: "/srv/repo".to_string(),
+        remote: None,
+        branch: "main".to_string(),
+        checks: None,
+    };
+    r.h.set_project(project, By::Program).unwrap();
+    let job = r.open_new(with_files(CHECKS1, "跑檢查"));
+    r.tick();
+    let o = program_order(&r, job, 1);
+    assert_eq!(o.action, "run-checks");
+    assert_eq!(o.decoy.as_deref(), Some(Path::new(decoy)));
+}
+
 /// AI 格子的派工單：這件工作有控制程式那份（開資料夾那格做過）就改用 git 取回、帶那份的位置；
 /// 分支還沒開（計畫階段）不還原。沒有那份的照設定（預設複製）取回、不帶位置。每次派工都重看一次。
 #[test]

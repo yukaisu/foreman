@@ -1,6 +1,7 @@
 //! 誘餌登入：AI 照平常寫法下 `gh`、或 `git` 向 `gh` 要帳密時，拿到的是這裡寫的一串亂數，GitHub 不認。
 //! 派工單的 `ai.env` 用 `GH_CONFIG_DIR` 把 `gh` 指到這個資料夾（`cmd_run::claude_config`）；工人每次起 AI 前叫 `ready`，
 //! 環境不對、或誘餌擺不好就不起 AI。
+//! 跑檢查那一格（`run_checks`）跑的測試程式也是 AI 寫的，跑之前叫 `place`，用同一份；那一格不查像金鑰的變數。
 //!
 //! 每次都重寫、不讀舊檔也不比內容：AI 下一行 `gh config set` 就會改到內容（2026-12-22 實測），那不是壞掉；
 //! 真的登入檔被複製進來、硬連結、管道檔（去讀會一直卡住）也用同一步處理。`gh` 讀的兩個檔都重寫：
@@ -30,28 +31,47 @@ pub const TROUBLE: &str = "誘餌登入";
 /// `gh` 自己會寫的那一行；沒有它 `gh` 可能想搬舊格式。
 const CONFIG: &str = "version: \"1\"\n";
 
-/// 起 AI 前最後一關：環境沒有名字像金鑰的變數、誘餌寫好了。回的原因都是一整行（升版檢查的報告每項一行）。
+/// 會蓋過誘餌、或另開一條登入的路的環境變數：起 AI（`cmd_run::claude_config`）與跑測試（`run_checks`）都拿掉。
+pub const REMOVE: [&str; 3] = ["GH_TOKEN", "GITHUB_TOKEN", "SSH_AUTH_SOCK"];
+
+/// 起 AI 前最後一關：環境沒有名字像金鑰的變數、誘餌寫好了。
 /// 直接看要拿去起 AI 的那個 `cmd`，不照派工單再算一次，才不會跟 AI 真的拿到的環境分岔。
 /// 拿掉任一步 tests/decoy_login.rs 會紅。
 ///
 /// 有像金鑰的變數為什麼停下、不默默拿掉：那是使用者自己設的，默默拿掉的話他不知道金鑰差點交給 AI，靠它的工具也壞得沒原因。
 /// 什麼時候可以放開：正常的變數（例如名字含 TOKEN 的數量上限）真的常被擋時，改 `looks_like_key` 的規則，不在這裡開例外。
 pub fn ready(cmd: &Command) -> Result<(), String> {
-    // 路徑、變數名裡的換行換掉，原因才會是一整行。
-    check_and_write(cmd).map_err(|why| why.replace(char::is_control, "?"))
-}
-
-fn check_and_write(cmd: &Command) -> Result<(), String> {
     let keys = key_names(cmd);
     if !keys.is_empty() {
         let (listed, unset) = (keys.join("、"), keys.join(" "));
-        return Err(format!(
+        return Err(one_line(format!(
             "AI 的環境有名字像金鑰的變數：{listed}。從 systemd 使用者環境拿掉再重試：\
              systemctl --user unset-environment {unset}（不用重開控制程式）。重試還是這句：\
              刪掉 ~/.config/environment.d/ 裡設它的那行，跑 systemctl --user daemon-reload 再重試"
+        )));
+    }
+    place(&decoy_dir(cmd)?)
+}
+
+/// 在 `dir` 寫一份新的誘餌；`gh` 用 `ENV` 指到這裡。位置不對、被換成連結、寫不進去都回原因，連結指到的地方不碰。
+pub fn place(dir: &Path) -> Result<(), String> {
+    check_and_write(dir).map_err(one_line)
+}
+
+/// 路徑、變數名裡的換行換掉：原因都要是一整行（升版檢查的報告每項一行）。
+fn one_line(why: String) -> String {
+    why.replace(char::is_control, "?")
+}
+
+fn check_and_write(dir: &Path) -> Result<(), String> {
+    if !dir.is_absolute() || dir.file_name().is_none_or(|name| name != DIR) {
+        return Err(format!(
+            "派工單寫的誘餌登入位置不對（{ENV}={}，要是名叫 {DIR} 的絕對路徑）；按重試會拿到新的派工單",
+            dir.display()
         ));
     }
-    let dir = decoy_dir(cmd)?;
+    // 重組一次去掉結尾的 `/`、`/.`：帶著它們時系統看的是連結指到的資料夾，連結檢查會漏掉。
+    let dir = dir.with_file_name(DIR);
     let files = [
         (dir.join("config.yml"), CONFIG.to_string()),
         (dir.join("hosts.yml"), hosts(&token()?)),
@@ -90,22 +110,13 @@ fn key_names(cmd: &Command) -> Vec<String> {
 
 /// 派工單寫的誘餌位置。只看 `cmd` 明寫的，工人自己環境裡的不算。
 fn decoy_dir(cmd: &Command) -> Result<PathBuf, String> {
-    let dir = cmd
-        .get_envs()
+    cmd.get_envs()
         .find(|(name, _)| *name == ENV)
         .and_then(|(_, value)| value)
         .map(PathBuf::from)
         .ok_or_else(|| {
             format!("派工單沒寫誘餌登入放哪裡（{ENV}），多半是換版前派的；按重試會拿到新的派工單")
-        })?;
-    if !dir.is_absolute() || dir.file_name().is_none_or(|name| name != DIR) {
-        return Err(format!(
-            "派工單寫的誘餌登入位置不對（{ENV}={}，要是名叫 {DIR} 的絕對路徑）；按重試會拿到新的派工單",
-            dir.display()
-        ));
-    }
-    // 重組一次去掉結尾的 `/`、`/.`：帶著它們時系統看的是連結指到的資料夾，連結檢查會漏掉。
-    Ok(dir.with_file_name(DIR))
+        })
 }
 
 fn cannot_write(path: &Path, why: &std::io::Error) -> String {

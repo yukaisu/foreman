@@ -1045,20 +1045,13 @@ pub fn claude_config(
         .ai_env_remove
         .extend(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].map(String::from));
     // `gh` 與 `git`（經過 `gh auth git-credential`）只拿得到這裡的誘餌；檔由工人起 AI 前建、每次查（`worker/decoy.rs`）。
-    // 前三個會蓋過誘餌或另開一條登入的路，所以拿掉；最後一個會讓 Claude Code 進簡易模式、不讀訂閱登入。
+    // `REMOVE` 會蓋過誘餌或另開一條登入的路，所以拿掉；`CLAUDE_CODE_SIMPLE` 會讓 Claude Code 進簡易模式、不讀訂閱登入。
     // 什麼時候可以拿掉：AI 換到碰不到使用者登入的地方跑之後。
     config
         .ai_env
         .insert(decoy::ENV.to_string(), decoy.to_string_lossy().into_owned());
-    config.ai_env_remove.extend(
-        [
-            "GH_TOKEN",
-            "GITHUB_TOKEN",
-            "SSH_AUTH_SOCK",
-            "CLAUDE_CODE_SIMPLE",
-        ]
-        .map(String::from),
-    );
+    config.ai_env_remove.extend(decoy::REMOVE.map(String::from));
+    config.ai_env_remove.push("CLAUDE_CODE_SIMPLE".to_string());
     // 起 AI 前查你有沒有在編輯器開著要接回的那段對話（`worker/editor.rs`）。AI 環境設了設定資料夾就照它的。
     let config_dir = config.ai_env.get("CLAUDE_CONFIG_DIR").cloned();
     config.editor_sessions = crate::worker::editor::sessions_dir(config_dir.as_deref());

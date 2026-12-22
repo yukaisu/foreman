@@ -1443,6 +1443,9 @@ impl<V: Services> Watcher<V> {
             ),
             workspace,
             outbound: self.config.outbound.clone(),
+            decoy: (action == RUN_CHECKS)
+                .then(|| self.config.ai_env.get(super::decoy::ENV).map(PathBuf::from))
+                .flatten(),
             dir: None,
         })
     }
@@ -2110,6 +2113,7 @@ impl<V: Services> Watcher<V> {
             ),
             workspace: Some(ws),
             outbound: self.config.outbound.clone(),
+            decoy: None,
             dir: None,
         })
     }

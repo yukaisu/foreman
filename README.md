@@ -158,6 +158,8 @@ code-change：22 格，收進 10 個檔，指紋 f32a759193db
 
 **在哪裡跑、跑哪一版腳本**：在控制程式自己那一份（AI 改的檔取回之後）跑，不在 AI 的資料夾跑。專案用 `foreman project set --checks` 登記了腳本的，每次跑之前先抓一次主分支，用主分支上那一版（有 GitHub 的讀 GitHub 上的）：腳本在 repo 裡、AI 改得到，用它改過的那版等於讓它自己改判它的程式。主分支那版跟工作分支上的一字不差、而且可以執行（多數時候如此）時，直接跑 repo 裡那支，腳本用自己的位置找 repo（`cd "$(dirname "$0")/.."`）也找得到；不一樣時跑的是放在執行資料夾的那份副本，這時腳本要用目前所在的資料夾（就是 repo 最上層）找檔，不能靠自己的位置。這次改動有動到腳本時，結果多一句「這次改了檢查腳本，跑的是主分支那版；新版要合併後才生效」；主分支上沒有這支腳本就停下等你。沒登記的用步驟表裡凍結的那支。跑之前把已追蹤的檔還原、記下是哪一顆提交，跑完核對這顆沒變、已追蹤的檔沒被改，對不上算腳本起不來。
 
+**腳本拿得到什麼登入**：測試程式是 AI 寫的，所以腳本裡的 `gh`（與經過它要帳密的 `git`）拿到的是跟 AI 同一份假的 GitHub 登入，要登入才下載得到的私有套件會抓不到、那些測試會紅。環境另外拿掉 `GH_TOKEN`、`GITHUB_TOKEN`、`SSH_AUTH_SOCK`、`XDG_RUNTIME_DIR`、`DBUS_SESSION_BUS_ADDRESS`，要用使用者層 systemd 的測試也會紅。假的登入擺不好（位置被換成連結、寫不進去）就不跑，停下寫原因與怎麼修。名字像金鑰的其他變數不查也不拿掉，跟起 AI 時不同：專案的測試可能正當地要用，所以別把金鑰放進 systemd 使用者環境。擋不住的：測試程式自己把 `GH_CONFIG_DIR` 改回去、直接讀登入檔、`git push` 走 `~/.netrc` 或 ssh 鑰匙檔，仍碰得到你真的登入。
+
 **挑哪幾種**：步驟表那格寫了 `pick`，而且這次改到的每個路徑都對得到某一條，就只跑對到的那幾種（`FOREMAN_CHECKS`）；有一個路徑沒對到、沒寫 `pick`、沒改任何檔，就全跑。只跑一部分而且過了，同一格接著跑全套，所以離開這一格時一定跑過全套。
 
 **紅了怎麼辦**：第一次跑有紅的，只把紅的那幾個寫進 `FOREMAN_ONLY` 單獨再跑一次。重跑的回報裡還列在紅的或跳過的，算還紅；重跑回報共 0 個，全部當還紅；其他算重跑過了（回報只列紅的與跳過的，過了的本來就不列）。重跑不算進退回次數。
@@ -1117,7 +1119,7 @@ AI 對話 x：<36 個字的編號>，最近一次記到的帳號 <你登入的 e
 跟假 AI 不一樣的地方：
 
 - **怎麼起**：參數全由 `crates/foreman/src/worker/claude.rs` 組，每一項為什麼要帶寫在那裡。三份設定檔（你家目錄的、AI 資料夾的專案與本機那兩份）一份都不讀（`--restricted`），規則、檢查與外掛工具也不載入（安全模式），所以 AI 資料夾裡的 `CLAUDE.md` 也不讀；工具只給指令、讀檔、寫檔、改檔四種（加交結果表的那一個）；對話紀錄保留天數明寫成 365 天。AI 的環境帶 `foreman run` 自己的 PATH（`--ai-path-prepend` 的資料夾排最前面）與 `DISABLE_AUTOUPDATER=1`（不讓控制程式叫起來的 AI 把你電腦上的 Claude Code 升版），拿掉 `ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`GH_TOKEN`、`GITHUB_TOKEN`、`SSH_AUTH_SOCK`、`CLAUDE_CODE_SIMPLE`。
-- **AI 拿到的 GitHub 登入是假的**：AI 的環境帶 `GH_CONFIG_DIR=<資料檔名>-claude/decoy-gh`，`gh` 與 `git`（經過 `gh auth git-credential`）讀到的是工人每次起 AI 前重寫的一串亂數，GitHub 回 `Bad credentials (HTTP 401)`，公開的 repo 用 `gh` 也查不了。控制程式自己推分支、開 PR、合併照舊用你的登入。下面三種 AI 不起，那一格停在沒做完，照原因處理後按〔重試〕：
+- **AI 拿到的 GitHub 登入是假的**：AI 的環境帶 `GH_CONFIG_DIR=<資料檔名>-claude/decoy-gh`，`gh` 與 `git`（經過 `gh auth git-credential`）讀到的是工人每次起 AI 前重寫的一串亂數，GitHub 回 `Bad credentials (HTTP 401)`，公開的 repo 用 `gh` 也查不了。控制程式自己推分支、開 PR、合併照舊用你的登入；它跑檢查腳本那一格也給假的（見〈檢查腳本怎麼回報〉）。下面三種 AI 不起，那一格停在沒做完，照原因處理後按〔重試〕：
   - `AI 的環境有名字像金鑰的變數：<名字>`（名字含 `API_KEY`、`TOKEN`、`SECRET`，或以 `ANTHROPIC_` 開頭）：跑 `systemctl --user unset-environment <名字>`，不用重開控制程式。重試還是這句，刪掉 `~/.config/environment.d/` 裡設它的那行、跑 `systemctl --user daemon-reload`。
   - `誘餌登入被換成連結：<路徑>`：`rm <路徑>`，只刪連結、不動它指的地方；下次起 AI 會重建。
   - `誘餌登入寫不進 <路徑>：<系統的原因>`：處理那個原因（磁碟滿、權限）；位置被弄亂就刪掉整個 `decoy-gh` 資料夾，會重建。
