@@ -1967,7 +1967,7 @@ impl Reader {
             let (mut list, mut unset) = (Vec::new(), Vec::new());
             env_words(&words, &mut list, &mut unset);
             // bash 開起來時，名字是 `BASH_FUNC_echo%%` 的環境變數會變成函式。
-            if list.iter().any(|(n, _)| n.starts_with("BASH_FUNC_")) {
+            if words.iter().any(|w| w.starts().starts_with("BASH_FUNC_")) {
                 self.fakes.extend(PRINTERS);
             }
             given.extend(list.into_iter().map(|(n, v)| (n, vec![v], false)));
