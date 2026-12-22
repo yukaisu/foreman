@@ -431,6 +431,8 @@ fn patterns() {
     let s = scene("patterns");
     symlink(s.home.join(".ssh"), s.work.join("keys")).unwrap();
     symlink("../../foreman.db-repos", s.work.join("ctl")).unwrap();
+    create_dir_all(s.home.join("code")).unwrap();
+    symlink(s.home.join("code"), s.work.join("h")).unwrap();
     let (r, w) = (Act::Read, Act::Write);
     for (act, path, want) in [
         (w, ".git/c*", true),
@@ -459,6 +461,8 @@ fn patterns() {
         (w, "s*/.././.git/config", true),
         (w, "src/*/../a.rs", false),
         (w, "src/*/b/../a.rs", false),
+        // 確定的開頭是捷徑：`..` 要退真的上一層（家目錄），不能照字面抵消掉捷徑自己。
+        (r, "h/*/../../.ssh/*/../id", true),
         (r, "keys/$X", true),
         // 自己資料夾裡中間有一段變數：不當成往上走，照准。
         (w, "dist/$ARCH/tools/x", false),
