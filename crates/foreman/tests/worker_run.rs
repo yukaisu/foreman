@@ -317,6 +317,7 @@ fn existing_result_means_no_second_run() {
         form: None,
         account: None,
         compactions: 0,
+        no_model_rules: false,
         quota: None,
         mockup_files: Vec::new(),
         to_user: Vec::new(),

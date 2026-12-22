@@ -176,7 +176,7 @@ pub fn check_print() -> String {
     print_of(&check_parts())
 }
 
-/// 指紋算進去的每一段：表格、每份題目全文、每項名字、固定參數每一項、註冊那一行。
+/// 指紋算進去的每一段：表格、每份題目全文、每項名字、固定參數每一項、註冊那一行、給模型判斷的規則。
 pub fn check_parts() -> Vec<&'static str> {
     let mut parts = vec![crate::worker::claude::RESULT_SCHEMA];
     parts.extend(PROMPTS);
@@ -184,6 +184,7 @@ pub fn check_parts() -> Vec<&'static str> {
     // 啟動參數與註冊那一行也算：換了之後舊的驗過紀錄作廢，新設定下的行為（例如會不會先問）要重驗。
     parts.extend(crate::worker::claude::FIXED);
     parts.push(crate::worker::claude::HELLO);
+    parts.push(crate::guard::model::sample());
     parts
 }
 

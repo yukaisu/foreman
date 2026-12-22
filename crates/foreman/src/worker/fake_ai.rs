@@ -28,6 +28,9 @@
 //! | `fake: tool <工具> <JSON>` | 學 AI 要用一次工具：印一行詢問（`line::ask_line`）、等工人回答；准而且是 `Bash` 就用 `/bin/sh -c` 跑 `command`（同 `fake: sh`），不准、回錯、沒回就不跑。每次的結果（准／不准原因／回錯／沒回）接在結果的 `did` 後面。可以寫好幾行、照順序，在 `fake: sh` 之後、`work` 之前 | 不問 |
 //! | `fake: ask-unknown` | 學 Claude Code 發一種工人不認得的詢問（沒有工具名），等回答、結果一樣接在 `did` | 不發 |
 //! | `fake: ask-wait <毫秒>` | 每次詢問最多等回答多久，等不到算沒回（學 Claude Code 的時限） | 30000 |
+//! | `fake: ask-mode <模式>` | 之後每次詢問都說模型判斷沒開著、現在是這個模式 | 開著 |
+//! | `fake: model-deny <字>` | 學 Claude Code 的模型判斷：工人放行、而且參數裡有這個字的，印一行「擋下」（`line::denied_line`，`by` 是 `auto_mode`）、不執行 | 不擋 |
+//! | `fake: model-silent <字>` | 同上，但演模型沒給判決：照樣不執行，那一行的 `by` 空的 | 不擋 |
 //! | `fake: turns <檔>` | 好幾段劇本輪流演（絕對路徑）：檔裡用單獨一行 `---` 分段，每起一次拿下一段，用完一直用最後一段；段裡是一般 `fake:` 行，蓋過外面同名的。拿到第幾段記在 `<檔>.n`（鎖 `<檔>.lock` 再加一，同時起的兩個不會拿到同一段）；被砍重派、補正那一輪也會多拿一段 | 不輪 |
 //!
 //! 參數 `account`：不讀輸入、不演，印環境變數 `FOREMAN_FAKE_ACCOUNT` 一行就結束（結束碼 0；沒設印空行，學「讀不到帳號」）。
@@ -66,7 +69,7 @@
 //! 所以「有 `start` 沒 `end`」不代表還在跑，要不要算活著看鎖或程序。格式只在這個檔：寫的是 `Record`，讀的是 `read_record`。
 
 use super::line::{
-    HELLO_LINE, KEEP_ALIVE_LINE, ask_line, heard_line, hello_reply, parse_answer,
+    HELLO_LINE, KEEP_ALIVE_LINE, ask_line, denied_line, heard_line, hello_reply, parse_answer,
     parse_prompt_line, parse_prompt_uuid, result_line, said_line, session_line,
 };
 use super::message::{CriteriaSaid, FilesSaid, Outcome, SaidCheck};
@@ -118,6 +121,10 @@ struct Script {
     asks: Vec<(Option<String>, serde_json::Value)>,
     /// `fake: ask-wait`。
     ask_wait: Option<Duration>,
+    /// `fake: ask-mode`、`fake: model-deny`、`fake: model-silent`。
+    ask_mode: Option<String>,
+    model_deny: Option<String>,
+    model_silent: Option<String>,
 }
 
 /// 每次詢問等回答的預設上限（學 Claude Code 的 30 秒）。
@@ -236,14 +243,28 @@ pub fn main(args: &[OsString]) -> u8 {
         let wait = script.ask_wait.unwrap_or(ASK_WAIT);
         let asks = std::mem::take(&mut script.asks);
         for (k, (tool, input)) in asks.into_iter().enumerate() {
+            let id = format!("fake-ask-{}", k + 1);
             let got = ask_tool(
                 rx,
-                &format!("fake-ask-{}", k + 1),
+                &id,
                 tool.as_deref(),
                 &input,
                 wait,
+                script.ask_mode.as_deref(),
             );
+            let args = input.to_string();
+            let hit = |word: &Option<String>| word.as_ref().is_some_and(|w| args.contains(w));
+            let name = tool.as_deref().unwrap_or("?");
             let text = match got {
+                Asked::Pass if hit(&script.model_deny) => {
+                    let by = Some(crate::guard::BY_AUTO_MODE);
+                    say(&denied_line(&id, name, by, "假的模型判斷：不准"));
+                    format!("工具 {name}：模型擋")
+                }
+                Asked::Pass if hit(&script.model_silent) => {
+                    say(&denied_line(&id, name, None, "假的模型判斷：沒給判決"));
+                    format!("工具 {name}：模型沒給判決")
+                }
                 Asked::Pass => {
                     if tool.as_deref() == Some("Bash")
                         && let Some(cmd) = input.get("command").and_then(serde_json::Value::as_str)
@@ -386,9 +407,10 @@ fn ask_tool(
     tool: Option<&str>,
     input: &serde_json::Value,
     wait: Duration,
+    mode: Option<&str>,
 ) -> Asked {
     let cwd = std::env::current_dir().map_or_else(|_| String::new(), |d| d.display().to_string());
-    say(&ask_line(id, tool, input, &cwd));
+    say(&ask_line(id, tool, input, &cwd, mode));
     let deadline = Instant::now() + wait;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -700,6 +722,9 @@ fn parse_lines(text: &str) -> Result<Script, String> {
             }
             "ask-unknown" if arg.is_empty() => script.asks.push((None, serde_json::Value::Null)),
             "ask-wait" => script.ask_wait = Some(ms()?),
+            "ask-mode" if !arg.is_empty() => script.ask_mode = Some(arg.to_string()),
+            "model-deny" if !arg.is_empty() => script.model_deny = Some(arg.to_string()),
+            "model-silent" if !arg.is_empty() => script.model_silent = Some(arg.to_string()),
             "turns" if !arg.is_empty() && script.turns.is_none() => {
                 script.turns = Some(PathBuf::from(arg));
             }

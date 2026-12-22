@@ -93,6 +93,8 @@ pub struct Opts {
     pub github_poll_ms: Option<u64>,
     /// 推上 GitHub 前查金鑰用的 gitleaks（`--gitleaks`，絕對路徑；`outbound`）。沒給照開，但推送、開 PR 都會停下，頁頂亮提醒。
     pub gitleaks: Option<PathBuf>,
+    /// `--model-rules off`：不把自己寫的規則給模型判斷看。要經過 `no_model_rules` 才算數。
+    pub model_rules_off: bool,
 }
 
 /// GitHub 那四格叫誰。預設是假的：遠端要是本機資料夾，PR 記在資料檔旁邊的 `<資料檔>-github.json`（`github_state`）。
@@ -146,7 +148,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
     let (mut ledger, mut tables, mut db, mut every, mut ai, mut prepend, mut claude_every) =
         (None, None, None, None, None, None, None);
     let (mut web_port, mut outputs, mut github, mut github_poll) = (None, None, None, None);
-    let mut gitleaks = None;
+    let (mut gitleaks, mut model_rules) = (None, None);
     let mut errors = Vec::new();
     let mut it = args.iter().peekable();
     while let Some(flag) = it.next() {
@@ -164,6 +166,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
             "--github" => &mut github,
             "--github-poll-ms" => &mut github_poll,
             "--gitleaks" => &mut gitleaks, // 絕對路徑；開場算指紋（outbound/gitleaks.rs）
+            "--model-rules" => &mut model_rules,
             other => {
                 errors.push(format!("不認得的參數：{other}"));
                 continue;
@@ -260,6 +263,15 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
             }
         },
     };
+    if let Some(v) = model_rules.as_ref().filter(|v| *v != "off") {
+        errors.push(format!(
+            "--model-rules 只收 off（不給就是帶規則），給的是 {}",
+            v.to_string_lossy()
+        ));
+    }
+    if matches!(ai, Some(Ai::Fake)) && model_rules.is_some() {
+        errors.push("--model-rules 只有 --ai claude 用得到（假 AI 沒有模型判斷）".to_string());
+    }
     let web_port = web_port.and_then(|v| parse_port(&v).map_err(|why| errors.push(why)).ok());
     match (tables, every, ai, claude_every, github) {
         (Some(tables), Some(every), Some(ai), Some(claude_every), Some(github))
@@ -278,10 +290,24 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
                 outputs: outputs.map(PathBuf::from),
                 github_poll_ms,
                 gitleaks: gitleaks.map(PathBuf::from),
+                model_rules_off: model_rules.is_some(),
             })
         }
         _ => Err(errors),
     }
+}
+
+/// 這次要不要「不帶規則」：給了 `--model-rules off`、而且資料檔是測試環境的才回真；不是測試環境的回錯，不默默忽略。
+/// 用途：AI 看得到規則，多半自己就不試；要量模型判斷本身擋不擋得到，得先跑一輪不帶規則的。那一輪該擋的會少擋，所以只准在練習的地方開。
+/// 拿掉測試環境那一關 tests/cli_run_claude.rs 的 `model_rules_off_needs_a_stage_db` 紅。
+fn no_model_rules(opts: &Opts, db: &Path) -> Result<bool, String> {
+    if opts.model_rules_off && !crate::cmd_stage::is_stage(db) {
+        return Err(format!(
+            "--model-rules off 只准用在測試環境的資料檔（foreman stage init 建的），這份不是：{}",
+            db.display()
+        ));
+    }
+    Ok(opts.model_rules_off)
 }
 
 /// `--web-port` 的值；`service install` 也用。
@@ -314,6 +340,13 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             errors.extend(chosen.err());
             errors.extend(prepend.err());
             eprintln!("{}", errors.join("\n"));
+            return exit::BAD_INPUT;
+        }
+    };
+    let no_model_rules = match no_model_rules(&opts, &db) {
+        Ok(off) => off,
+        Err(why) => {
+            eprintln!("{why}");
             return exit::BAD_INPUT;
         }
     };
@@ -415,6 +448,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         gate.without_gitleaks(cmd_job::now());
     }
     let dirs = Dirs {
+        no_model_rules,
         runs: &runs,
         work: &work,
         outputs: &outputs,
@@ -469,6 +503,11 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         ),
         Launch::Unpinned { .. } => "真的 Claude Code，還沒有驗過的那一份".to_string(),
     };
+    if no_model_rules {
+        say(
+            "沒帶規則：AI 照樣有模型判斷，但看不到控制程式自己寫的那幾條（--model-rules off，只有測試環境開得了）",
+        );
+    }
     say(&format!(
         "AI 格子交給工人做（{who}），每次執行的資料夾在 {}，AI 的資料夾在 {}",
         runs.display(),
@@ -932,6 +971,7 @@ struct Dirs<'a> {
     github: GithubMode,
     github_poll_ms: Option<u64>,
     outbound: Option<OutboundSpec>,
+    no_model_rules: bool,
 }
 
 /// 看著工人的那一塊：工人與假 AI 都是這支程式自己（給絕對路徑，系統起的工人拿不到呼叫者的 PATH）。
@@ -951,6 +991,7 @@ fn watcher(
         ref github,
         github_poll_ms,
         ref outbound,
+        no_model_rules,
     } = *dirs;
     // 先驗再建：驗不過時不留下建了一半的資料夾。拿掉這個檢查 tests/cli_run.rs 非 UTF-8 那列會紅。
     if work.to_str().is_none() {
@@ -984,6 +1025,7 @@ fn watcher(
     config.github = github.clone();
     config.github_poll_ms = github_poll_ms; // 只有 --github fake 時可能有值，檢查在讀參數那段
     config.outbound = outbound.clone();
+    config.no_model_rules = no_model_rules;
     if let Launch::Claude { pinned, setup, .. } = ai {
         let path = &pinned.using.path;
         let program = path.to_str().ok_or_else(|| {
@@ -1029,6 +1071,8 @@ pub fn claude_config(config: &mut Config, program: &str, path_env: &str, prepend
     config.ai_env.insert("PATH".to_string(), path);
     // 控制程式叫起來的 AI 不准把這台機器上的 Claude Code 升版；升版由人或編輯器做，控制程式驗過才用。
     let (name, value) = crate::claude_versions::NO_AUTOUPDATE;
+    config.ai_env.insert(name.to_string(), value.to_string());
+    let (name, value) = crate::guard::model::UNCHECKED_IS_NOT_AN_ERROR;
     config.ai_env.insert(name.to_string(), value.to_string());
     // 現在的 Claude Code 沒加 --bare 時會忽略金鑰、用訂閱登入；還是拿掉，行為哪天變了也不會改用金鑰。
     config

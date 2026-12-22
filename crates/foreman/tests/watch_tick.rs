@@ -494,6 +494,7 @@ impl Rig {
             result_line_at: None,
             account: account.map(str::to_string),
             compactions: 0,
+            no_model_rules: false,
             quota,
             files_said: None,
             files_check: None,

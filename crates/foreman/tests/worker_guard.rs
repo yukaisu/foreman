@@ -5,7 +5,7 @@
 
 mod worker_common;
 
-use foreman::guard::{ASKS_FILE, Fault, GuardSpec, places, read_asks};
+use foreman::guard::{ASKS_FILE, Fault, GuardSpec, Layer, places, read_asks};
 use foreman::worker::message::{ChatLine, Order, Outcome, read_finish, write_say};
 use std::path::{Path, PathBuf};
 use worker_common::{fake_ai, order, prepared, run_worker};
@@ -86,7 +86,7 @@ fn deny_and_pass_follow_the_rules() {
         asks[0]
     );
     assert!(
-        ran.stderr.contains("問了 2 次、擋了 1 次"),
+        ran.stderr.contains("問了 2 次、擋了 1 次、模型擋了 0 次"),
         "{}",
         ran.stderr
     );
@@ -220,4 +220,75 @@ fn the_fix_round_confirms_again() {
     assert_eq!(ran.code, Some(0), "{}", ran.stderr);
     let reason = broken_reason(&dir);
     assert!(reason.contains("沒確認會先問控制程式"), "{reason}");
+}
+
+const OFF: &str = "Claude Code 的模型判斷沒開著（現在是 default）";
+
+/// 模型判斷沒開著時來問：動作不做、AI 當場被收掉（假 AI 之後還要做 20 秒）、這次算沒做完、紀錄一行 `model-off`。
+/// 拿掉 `answer_ask` 的 `off` 那段，動作會照做；拿掉 `wait_ai` 那個條件，等滿 20 秒；拿掉 `main` 那段，變成「被別人砍」沒有結果。
+#[test]
+fn model_off_stops() {
+    let o = guarded(
+        &format!("fake: ask-mode default\n{ALLOWED}\nfake: work 20000"),
+        fake_ai(),
+    );
+    let dir = prepared("guard-model-off", &o);
+    let started = std::time::Instant::now();
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(started.elapsed().as_secs() < 15, "AI 沒被當場收掉");
+    assert!(!dir.join("ok.flag").exists(), "沒有人判的動作做了");
+    assert!(broken_reason(&dir).starts_with(OFF));
+    let asks = read_asks(&dir).unwrap();
+    assert_eq!(asks.len(), 1, "{asks:?}");
+    assert_eq!(asks[0].verdict, "deny");
+    assert_eq!(asks[0].rule.as_deref(), Some("model-off"));
+}
+
+/// 工人放行、模型擋下：動作沒做，紀錄兩行（放行、擋下），第二行標是模型擋的而且指令還在；沒給判決的一樣沒做，但不標模型擋的。
+/// 摘要行寫模型擋了幾次。
+#[test]
+fn model_denials_are_logged_with_who() {
+    for (i, (how, by, model)) in [
+        ("model-deny", Some("auto_mode"), 1),
+        ("model-silent", None, 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let o = guarded(&format!("fake: {how} ok.flag\n{ALLOWED}"), fake_ai());
+        let dir = prepared(&format!("guard-model-deny-{i}"), &o);
+        let ran = run_worker(&dir);
+        assert_eq!(ran.code, Some(0), "{how}：{}", ran.stderr);
+        assert!(!dir.join("ok.flag").exists(), "{how}：動作做了");
+        let asks = read_asks(&dir).unwrap();
+        assert_eq!(asks.len(), 2, "{how}：{asks:?}");
+        assert_eq!(asks[0].verdict, "pass");
+        assert_eq!(asks[1].verdict, "deny");
+        assert_eq!(asks[1].layer, Some(Layer::ClaudeCode));
+        assert_eq!(asks[1].by.as_deref(), by, "{how}");
+        assert_eq!(asks[1].what, "touch ok.flag");
+        assert_eq!(asks[1].tool_use_id, asks[0].tool_use_id);
+        assert!(asks[1].why.as_deref().unwrap().contains("假的模型判斷"));
+        assert!(
+            ran.stderr
+                .contains(&format!("問了 1 次、擋了 0 次、模型擋了 {model} 次")),
+            "{how}：{}",
+            ran.stderr
+        );
+    }
+}
+
+/// 沒帶規則的那一次：摘要行與結果檔都看得出來；平常的兩處都沒有這個字。
+#[test]
+fn a_run_without_rules_says_so() {
+    for (i, off) in [true, false].into_iter().enumerate() {
+        let mut o = guarded(ALLOWED, fake_ai());
+        o.ai.no_model_rules = off;
+        let dir = prepared(&format!("guard-bare-{i}"), &o);
+        let ran = run_worker(&dir);
+        assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+        assert_eq!(ran.stderr.contains("沒帶規則"), off, "{}", ran.stderr);
+        assert_eq!(read_finish(&dir).unwrap().unwrap().no_model_rules, off);
+    }
 }

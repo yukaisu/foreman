@@ -94,6 +94,7 @@ const BEAT_TEXT: &str =
 
 fn a_finish() -> Finish {
     Finish {
+        no_model_rules: false,
         format: 1,
         run: Some(2),
         outcome: Outcome::Failed {

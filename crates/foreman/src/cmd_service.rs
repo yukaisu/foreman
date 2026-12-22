@@ -727,6 +727,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             gitleaks,
         } => {
             let opts = Opts {
+                model_rules_off: false,
                 ledger,
                 github,
                 tables,

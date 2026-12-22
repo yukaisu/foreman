@@ -15,6 +15,7 @@
 //! 刻意不做的：不重試詢問（Claude Code 一次就決定）；遮字只認常見長相，這幾種會留在 `what`：短於 24 字、或缺大寫／小寫／數字
 //! 其中一種的金鑰值，含 `/` 的 base64 字串（被 `/` 切成幾段，每段不一定夠長），網域不是英數的 email（例如 `user@例子.com`）。
 
+pub mod model;
 pub mod places;
 pub mod rules;
 
@@ -212,7 +213,13 @@ pub struct AskLine {
     pub layer: Option<Layer>,
     pub rule: Option<String>,
     pub why: Option<String>,
+    /// `layer` 是 `claude_code` 時再細分是它的哪一層擋的（`BY_AUTO_MODE`）；分不出來是空的，不寫出去。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }
+
+/// `AskLine::by`：Claude Code 的模型判斷（auto 模式）擋的。
+pub const BY_AUTO_MODE: &str = "auto_mode";
 
 impl AskLine {
     /// 照一次判的結果組一行（`n`、`at` 由寫的一方填）。
@@ -234,6 +241,7 @@ impl AskLine {
             layer,
             rule,
             why,
+            by: None,
         }
     }
 }

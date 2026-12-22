@@ -282,6 +282,7 @@ fn only_what_the_order_asked_for_is_passed_on() {
         form: None,
         account: None,
         compactions: 0,
+        no_model_rules: false,
         quota: None,
         mockup_files: Vec::new(),
         to_user: Vec::new(),

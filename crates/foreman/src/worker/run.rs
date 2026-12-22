@@ -28,7 +28,8 @@
 //! 先問控制程式（派工單帶 `guard` 時，`crate::guard`）：起 AI 後先送註冊那一行（`Launcher::hello`），等 AI 確認
 //! 「每個動作會先問」才送題目；沒確認、不支援、`hello_limit_ms` 內沒回：砍掉 AI、算沒做完停下。之後 AI 每次要用工具，
 //! 「讀輸出」那條執行緒照派工單帶的保護位置與 `guard::rules::RULES` 判、寫回答（插話或題目正在寫時等它寫完，最多
-//! `ANSWER_WAIT`）、記一行 `asks.jsonl`；結果行裡 AI 自己擋下、我們沒擋的那幾筆補記一行（`layer` 是 `claude_code`）。
+//! `ANSWER_WAIT`）、記一行 `asks.jsonl`；我們放行、AI 那邊又擋下的當場補一行（`layer` 是 `claude_code`，模型判斷擋的 `by` 是
+//! `auto_mode`），當場那行漏了的照結果行補。來問時模型判斷沒開著：不准、收掉 AI、算沒做完停下。
 //!
 //! 刻意不做的：
 //! - 不處理任何訊號：系統收工人時對整組送訊號，工人與 AI 一起結束；檔都是改名寫入，死在哪一刻都不會留下半個結果。
@@ -137,6 +138,8 @@ pub(super) struct Seen {
     pause: bool,
     /// 這一輪 AI 對註冊那一行的回覆（第一次的）；每一輪起 AI 前清掉（`Running::confirm`）。
     hello: Option<Result<(), String>>,
+    /// AI 來問時模型判斷沒開著（第一次的原因）：當場收掉 AI（`wait_ai`）、這次算沒做完。換輪不清。
+    model_off: Option<String>,
 }
 
 /// 結果檔照抄、工人自己不判的原值（給 `claude-check` 看，見 `message::Finish`）。
@@ -257,6 +260,10 @@ struct AskState {
     logged: std::collections::BTreeSet<String>,
     asked: u64,
     blocked: u64,
+    /// 模型判斷擋的（`by` 是 `BY_AUTO_MODE`）。
+    model: u64,
+    /// 我們放行的，照 `tool_use_id` 記：AI 那邊擋下時拿出來寫第二行，才留得住指令與是哪個子代理。
+    passed: std::collections::BTreeMap<String, guard::AskLine>,
 }
 
 impl Guarding {
@@ -294,7 +301,12 @@ impl Guarding {
             st.asked += 1;
             if line.verdict == "deny" {
                 st.blocked += 1;
+            } else {
+                st.passed.insert(line.tool_use_id.clone(), line.clone());
             }
+        }
+        if line.by.as_deref() == Some(guard::BY_AUTO_MODE) {
+            st.model += 1;
         }
         drop(st);
         if let Err(e) = guard::append_ask(&self.dir, &line) {
@@ -309,7 +321,10 @@ impl Guarding {
     /// 摘要行那一段。
     fn counts(&self) -> String {
         let st = lock(&self.state);
-        format!("問了 {} 次、擋了 {} 次", st.asked, st.blocked)
+        format!(
+            "問了 {} 次、擋了 {} 次、模型擋了 {} 次",
+            st.asked, st.blocked, st.model
+        )
     }
 }
 
@@ -547,6 +562,25 @@ pub fn main(dir: &Path) -> u8 {
                 Some(&order),
                 Outcome::QuotaHit,
                 &format!("撞額度、工人把 AI 收了（AI 結束碼 {}）", code_text(status)),
+                session.as_deref(),
+                started,
+                lock(&seen).said.clone(),
+            );
+        }
+        // 模型判斷沒開著：工人自己收掉的，算沒做完停下等人（馬上重派多半還是沒開著），不收回改動，理由同撞額度。
+        // 排在撞額度後面：同時發生時照撞額度走，時間到會自己接著做。拿掉這段 tests/worker_guard.rs 的 `model_off_stops` 紅。
+        let off = lock(&seen).model_off.clone();
+        if let Some(reason) = off {
+            beats.stop();
+            step(dir, "模型判斷沒開著、收掉 AI");
+            return deliver(
+                dir,
+                Some(&order),
+                Outcome::Broken { reason },
+                &format!(
+                    "模型判斷沒開著、工人把 AI 收了（AI 結束碼 {}）",
+                    code_text(status)
+                ),
                 session.as_deref(),
                 started,
                 lock(&seen).said.clone(),
@@ -1576,7 +1610,14 @@ fn read_output(
             Line::Hello(r) => {
                 lock(seen).hello.get_or_insert_with(|| r.clone());
             }
-            Line::Ask { id, ask } => answer_ask(launcher, slot, to.guard, id, ask),
+            Line::Ask { id, ask, off } => {
+                answer_ask(launcher, slot, to.guard, seen, id, ask, off.as_deref());
+            }
+            Line::Denied { id, tool, by, why } => {
+                if let Some(g) = to.guard {
+                    log_denied_now(g, id, tool, by.clone(), why);
+                }
+            }
             Line::Unknown { id } => {
                 reply(slot, &launcher.error_line(id, UNKNOWN_ASK));
                 if let Some(g) = to.guard {
@@ -1591,6 +1632,7 @@ fn read_output(
                         layer: Some(guard::Layer::List),
                         rule: Some("unknown-ask".to_string()),
                         why: Some(UNKNOWN_ASK.to_string()),
+                        by: None,
                     });
                 }
             }
@@ -1635,8 +1677,10 @@ fn answer_ask(
     launcher: &dyn Launcher,
     slot: &Mutex<StdinSlot>,
     guarding: Option<&Guarding>,
+    seen: &Mutex<Seen>,
     id: &str,
     ask: &guard::Ask,
+    off: Option<&str>,
 ) {
     let Some(g) = guarding else {
         reply(
@@ -1645,7 +1689,19 @@ fn answer_ask(
         );
         return;
     };
-    let verdict = guard::answer(guard::rules::RULES, ask, &g.ctx);
+    // 模型判斷沒開著：清單以外的動作沒有人判，一律不准並收掉 AI（`wait_ai` 看 `Seen::model_off`）。
+    let verdict = match off {
+        Some(mode) => {
+            let why = guard::model::off_text(mode);
+            lock(seen).model_off.get_or_insert_with(|| why.clone());
+            guard::Verdict::Deny {
+                layer: guard::Layer::List,
+                rule: guard::model::OFF_RULE.to_string(),
+                why,
+            }
+        }
+        None => guard::answer(guard::rules::RULES, ask, &g.ctx),
+    };
     let mut line = guard::AskLine::of(ask, &verdict);
     #[cfg(debug_assertions)]
     if let Some(fault) = g.fault {
@@ -1676,7 +1732,38 @@ fn answer_ask(
     g.log(line);
 }
 
+/// 我們放行之後 AI 那邊當場擋下：同一個編號再寫一行 `deny`，標是它的哪一層擋的。指令照放行那行抄；沒有放行過的只寫工具名。
+/// 當場記、不等結果行：結果行沒寫是誰擋的，而讀的一方對同一個編號只看第一筆擋下，事後補不進去。
+fn log_denied_now(g: &Guarding, id: &str, tool: &str, by: Option<String>, why: &str) {
+    let passed = {
+        let mut st = lock(&g.state);
+        if st.logged.contains(id) {
+            return;
+        }
+        st.passed.remove(id)
+    };
+    let mut line = passed.unwrap_or_else(|| {
+        let ask = guard::Ask {
+            tool: tool.to_string(),
+            input: serde_json::Value::Null,
+            agent: None,
+            cwd: PathBuf::new(),
+            tool_use_id: id.to_string(),
+        };
+        guard::AskLine::of(&ask, &guard::Verdict::Pass)
+    });
+    line.verdict = "deny".to_string();
+    line.layer = Some(guard::Layer::ClaudeCode);
+    line.by = by;
+    line.why = Some(guard::mask(why).chars().take(WHY_CHARS).collect());
+    g.log(line);
+}
+
+/// AI 那邊寫的擋下原因最多記幾個字。
+const WHY_CHARS: usize = 500;
+
 /// 結果行裡 AI 自己擋下、我們沒記過的那幾筆，補記一行（`layer` 是 `claude_code`）；同一個編號只記一次。
+/// 當場那行（`log_denied_now`）偶爾會漏，這裡是備援。
 fn log_denied(g: &Guarding, denied: Vec<guard::Ask>) {
     for ask in denied {
         if lock(&g.state).logged.contains(&ask.tool_use_id) {
@@ -1751,7 +1838,7 @@ fn note_session(log: &TalkLog, seen: &Mutex<Seen>, id: &str) {
 
 /// 等 AI 結束。已經收到結果行、又過了 `limit` 還沒結束：工人自己強制砍，第二個值回 `true`。
 /// 「已經收到結果行」跟「砍」放同一個函式；拿掉這個條件 tests/worker_launch.rs 第 12 列會紅。
-/// 撞額度而且派工單要收（`Seen::pause`）：當場砍、不等（Claude Code 可能原地等重算，最多 6 小時，那段會算進格子的時限）。
+/// 模型判斷沒開著（`Seen::model_off`）：當場砍。撞額度而且派工單要收（`Seen::pause`）：也當場砍、不等（Claude Code 可能原地等重算，最多 6 小時，那段會算進格子的時限）。
 fn wait_ai(
     child: &mut Child,
     seen: &Mutex<Seen>,
@@ -1764,12 +1851,13 @@ fn wait_ai(
             Ok(None) => {}
             Err(e) => return (Err(e), gave_up),
         }
-        let (overdue, hit) = {
+        let (overdue, stop) = {
             let seen = lock(seen);
             let overdue = seen.result_at.is_some_and(|at| at.elapsed() >= limit);
-            (overdue, seen.pause && seen.said.hit.is_some())
+            let hit = seen.pause && seen.said.hit.is_some();
+            (overdue, hit || seen.model_off.is_some())
         };
-        if (overdue || hit) && !gave_up {
+        if (overdue || stop) && !gave_up {
             let _ = child.kill();
             gave_up = true;
         }
@@ -1875,6 +1963,7 @@ fn deliver(
         result_line_at: said.result_line_at,
         account: said.account,
         compactions: said.compactions,
+        no_model_rules: order.is_some_and(|o| o.ai.no_model_rules),
         quota: said.hit.or(said.quota),
         files_said: said.files_said,
         files_check: said.files_check,
@@ -1925,10 +2014,16 @@ fn summary(order: Option<&Order>, what: &str, talk: Option<&str>, started: Insta
         (Some(o), None) => format!("工作 {}、執行編號 {}", o.job, o.run),
         (None, _) => "沒讀派工單".to_string(),
     };
+    // 測試環境開了 `--model-rules off` 的那幾次，每個出口都看得出來。
+    let bare = if order.is_some_and(|o| o.ai.no_model_rules) {
+        "、沒帶規則"
+    } else {
+        ""
+    };
     let secs = started.elapsed().as_secs_f64();
     let _ = writeln!(
         std::io::stderr(),
-        "工人結束：{who}、{what}、花了 {secs:.1} 秒"
+        "工人結束：{who}{bare}、{what}、花了 {secs:.1} 秒"
     );
 }
 

@@ -46,6 +46,11 @@ struct Scene {
 
 impl Scene {
     fn new(name: &str) -> Scene {
+        Scene::with(name, false)
+    }
+
+    /// `stage`：資料檔先用 `foreman stage init` 建成帶測試環境記號的。
+    fn with(name: &str, stage: bool) -> Scene {
         let dir = temp_dir(&format!("cli-run-claude-{name}"));
         let db = dir.join("foreman.db");
         let tables = dir.join("tables");
@@ -68,6 +73,12 @@ impl Scene {
             db,
             guard,
         };
+        if stage {
+            let out = (s.cmd().args(["stage", "init", "--db"]).arg(&s.db))
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
         let out = s
             .cmd()
             .args(["job", "new"])
@@ -350,6 +361,12 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
     let path = &from_run.env["PATH"];
     assert_eq!(path, &format!("{}:{}", s.guard.display(), s.path()));
     assert_eq!(from_run.env["DISABLE_AUTOUPDATER"], "1");
+    // 模型有一次沒回判決時，不把做完的整次標成出錯。
+    assert_eq!(
+        from_run.env["CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR"],
+        "1"
+    );
+    assert!(!from_run.no_model_rules, "平常要帶規則");
     assert!(
         from_run
             .env_remove
@@ -384,6 +401,42 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
     assert_eq!(from_check.argv, from_run.argv);
     assert_eq!(from_check.env, from_run.env);
     assert_eq!(from_check.env_remove, from_run.env_remove);
+}
+
+/// `--model-rules off`（AI 看不到自己寫的規則）：一般資料檔直接拒絕、寫原因，一支 AI 都不起；測試環境的才開，
+/// 開場印一行、派工單記著。拿掉 `cmd_run::no_model_rules` 裡看記號那一關，前半段紅。
+#[test]
+fn model_rules_off_needs_a_stage_db() {
+    let start = |s: &Scene| {
+        let fake = fake_claude(&s.bin, "good");
+        seed_passed(&s.paths, &fake, "2.1.346", 1);
+        s.run_with(&["--model-rules", "off"])
+    };
+    let s = Scene::new("bare-refused");
+    let mut run = start(&s);
+    let status = run.wait(Duration::from_secs(10));
+    assert_eq!(status.code(), code(exit::BAD_INPUT), "{}", run.text());
+    assert!(
+        run.text()
+            .contains("--model-rules off 只准用在測試環境的資料檔"),
+        "{}",
+        run.text()
+    );
+    assert!(!runs_dir(&s.db).exists(), "拒絕了還是開始派工");
+
+    let s = Scene::with("bare-stage", true);
+    let mut run = start(&s);
+    run.wait_line("沒帶規則", Duration::from_secs(10));
+    // 測試環境的工作從 100001 號起算。
+    let order_dir = run_dir(&runs_dir(&s.db), 100_001, 1);
+    wait_until(Duration::from_secs(10), "派工", || {
+        order_dir.join("order.json").exists()
+    });
+    run.signal("TERM");
+    let _ = run.wait(Duration::from_secs(10));
+    let ai: Launch = read_order(&order_dir).unwrap().unwrap().ai;
+    assert!(ai.no_model_rules);
+    assert!(ai.guard.is_some(), "先問控制程式那一層照樣在");
 }
 
 /// PATH 上是沒驗過的新版、有驗過的舊版：先用舊版、印一行說新版在背景驗，不前景驗；
