@@ -448,7 +448,72 @@ const COPIES: &[(&str, &str)] = &[
     (OK, "git -C ~ clone https://github.com/a/b"),
     (OK, "for d in \"$DIR\"/*/; do git -C \"$d\" pull; done"),
     (OK, "git -C \"$X/foreman\" pull"),
+    (
+        OK,
+        "cd web && npm test; cd ..; git clone -q https://github.com/a/b /tmp/b; git add -A",
+    ),
+    (
+        OK,
+        "cd web && npm test && cd .. && git init -q /tmp/r && git add -A",
+    ),
+    (
+        OK,
+        "cd web; ls; cd ..; T=$(mktemp -d); git -C $T init -q; git commit -am x",
+    ),
+    (
+        OK,
+        "cd web; ls; cd ..; gh repo clone a/b /tmp/b; git add -A",
+    ),
+    (
+        OK,
+        "git init -q tmp/r; cd web && npm test; cd ..; git add -A",
+    ),
+    (OK, "git apply x.patch"),
+    (OK, "for n in $(ls); do git -C \"$BASE/${n}s\" pull; done"),
+    (COPY, "git -C \"$X/fore$Y/j1\" commit -am x"),
+    (OK, "cd web; git init -q r; cd ..; git add -A"),
+    (OK, "git merge-file a base b"),
+    (OK, "git archive -o \"$OUT/$NAME.json\" HEAD"),
+    (OK, "git -C \"$BASE/${APP}-stage\" pull"),
+    (OK, "git -C \"$BASE/.${APP}\" pull"),
+    (OK, "git diff --output=\"$OUT/$NAME-credentials\""),
+    (OK, "gh release download v1 -pO"),
     (COPY, "cd ..; git init"),
+    (
+        COPY,
+        "cd n/n; cd ../..; git apply foreman.db-work/j1/x.patch",
+    ),
+    (COPY, "cd n; cd ..; git apply j1/y.patch"),
+    (
+        COPY,
+        "git merge-file ../../foreman.db-repos/j1/a.rs base a.rs",
+    ),
+    (
+        COPY,
+        "git apply --directory=../../foreman.db-repos/j1 x.patch",
+    ),
+    (
+        COPY,
+        "cd n/n; cd ../..; git clone -q a t; mv t/.git .; git clean -qffdx",
+    ),
+    (COPY, "cd n/n; cd ../..; git clone a ."),
+    (
+        COPY,
+        "gh release download v1 -O=../../foreman.db-repos/j1/a.rs",
+    ),
+    (
+        COPY,
+        "gh release download v1 -pO -O ../../foreman.db-repos/j1/a.rs",
+    ),
+    (
+        COPY,
+        "gh release download v1 -pD -D ../../foreman.db-repos/j1",
+    ),
+    (COPY, "git -C \"$X\"/.local/share/forema? clean -ffdx"),
+    (COPY, "git -C \"$X\"/.local/shar?/foreman clean -ffdx"),
+    (COPY, "git -C \"$X\"/.local/*/foreman clean -ffdx"),
+    (COPY, "git -C \"$X/foreman.db-work/j2\" commit -am x"),
+    (COPY, "git config -f \"$X/.claude.json.bak\" a.b c"),
     (
         COPY,
         "cd n/n; cd ../..; git clone -q --separate-git-dir=.git foreman.db-work/j1 t; git clean -qffdx",
@@ -932,6 +997,7 @@ fn stepping_out_looks_at_the_disk() {
     ] {
         std::fs::create_dir_all(data.join(dir)).unwrap();
     }
+    std::os::unix::fs::symlink(home.join(".local"), home.join("link")).unwrap();
     let ctx = ctx_at(&home);
     let by = |command: &str| {
         let ask = Ask {
@@ -951,6 +1017,7 @@ fn stepping_out_looks_at_the_disk() {
         (OK, plain),
         (OK, "cd web && npm test; cd ..; git -C lib commit -am x"),
         (OK, "git --git-dir=.git --work-tree=. add -A"),
+        (COPY, "git -C ../../../../../link init"),
         (COPY, "cd n; cd ..; git -C j2 rm -qf a.rs"),
         (COPY, "cd n/n; cd ../..; git init -q --bare .git"),
         (COPY, "cd n; cd ../j2; git rm -qf a.rs"),
@@ -966,6 +1033,10 @@ fn stepping_out_looks_at_the_disk() {
     for (want, command) in table {
         assert_eq!(by(command), want, "{command}");
     }
+    std::fs::write(home.join("HEAD"), "ref: x").unwrap();
+    assert_eq!(by(plain), COPY, "家目錄本身是 git 的資料庫");
+    std::fs::remove_file(home.join("HEAD")).unwrap();
+    assert_eq!(by(plain), OK);
     std::fs::create_dir(home.join(".git")).unwrap();
     assert_eq!(by(plain), COPY, "家目錄是 git 專案");
 }
