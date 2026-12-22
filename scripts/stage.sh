@@ -5,15 +5,16 @@
 #   scripts/stage.sh setup     第一次：裝執行檔、建帶記號的資料檔、發步驟表、複製練習 repo、驗 Claude Code、裝服務
 #   scripts/stage.sh deploy    把現在這個 commit 裝進測試環境、重起測試環境的控制程式
 #   scripts/stage.sh status    逐項印測試環境好不好；全好、而且這個 commit 走過一輪才結束碼 0
-#   scripts/stage.sh promote   換正式版：只換在測試環境全部過、工作樹乾淨、已經進主分支的 commit
+#   scripts/stage.sh promote   換正式版：只換在測試環境全部過、工作樹乾淨、已經進主分支、真瀏覽器檢查也過的 commit
 #
-# 換正式版的步驟正本在 promote（README「換新版之前先試跑」那四步照這裡寫，tests/stage_script.rs 把兩邊釘在一起）。
+# 換正式版的步驟正本在 promote（README「換新版之前先試跑」的步驟照這裡寫，tests/stage_script.rs 把兩邊釘在一起）。
 # 直接下 cargo install 擋不住，這是約定，不是程式擋。
 #
 # 測試用的環境變數（平常不用給）：
 #   FOREMAN_STAGE_HOME        測試環境的資料夾（預設 ~/.local/share/foreman-stage）
 #   FOREMAN_STAGE_PROD_UNIT   正式服務檔（預設 ~/.config/systemd/user/foreman.service）
 #   FOREMAN_STAGE_WAIT_S      重起後最多等幾秒看到這次啟動的紀錄（預設 60）
+#   FOREMAN_STAGE_CHECK_WAIT_S 這次啟動在重驗 Claude Code 時最多等幾秒（預設 900，比上一項小就用上一項）
 #   FOREMAN_STAGE_SETTLE_S    看到之後再等幾秒，確認還活著、沒有「對不上收掉」（預設 3）
 #   FOREMAN_STAGE_GITLEAKS    推上 GitHub 前查金鑰用的 gitleaks（正式服務檔沒寫時才看；再沒有就找 PATH 上的）
 set -euo pipefail
@@ -24,6 +25,15 @@ PROD_UNIT=${FOREMAN_STAGE_PROD_UNIT:-$HOME/.config/systemd/user/foreman.service}
 # 重起到印「巡查開始」平常 1～2 秒（開資料檔、驗 Claude Code 版本紀錄）；60 秒是留給機器忙的餘裕。
 # 常常逾時、但服務其實起來了，再放寬。
 WAIT_S=${FOREMAN_STAGE_WAIT_S:-60}
+# 重起後先重驗 Claude Code 的話，驗完才巡查：等別人驗完最多 600 秒，加自己驗一輪約 200 秒，再留 100 秒。
+# 驗的項數變多、一輪超過 5 分鐘時要放寬。
+CHECK_WAIT_S=${FOREMAN_STAGE_CHECK_WAIT_S:-900}
+# 控制程式在重驗時印的三句（抄自 crates/foreman/src/cmd_run.rs，tests/stage_script.rs 逐句確認兩邊都有）。
+CHECKING=(
+	'檢查改過了，用舊檢查驗過的不算：先重驗'
+	'還沒有驗過的 Claude Code：先驗'
+	'另一個驗 Claude Code 正在跑，等它跑完'
+)
 # 巡查每秒一輪，第 1 輪就核對工人：等 3 秒＝至少跑過兩輪，該印的「對不上收掉」已經印了。
 SETTLE_S=${FOREMAN_STAGE_SETTLE_S:-3}
 NAME=stage-foreman
@@ -112,19 +122,38 @@ guard_done() {
 # ── 重起後怎麼算好了：只看這次啟動的紀錄 ──
 # 控制程式重起後第一輪核對還在跑的工人：有接回的印「接回工人 N 個」，0 個不印；對不上的印「對不上收掉 N 個」。
 # 所以等這次啟動印出「巡查開始」、再過 SETTLE_S 秒，服務還活著、這次的紀錄沒有「對不上收掉」才算好。
+# 印「巡查開始」之前可能要先重驗 Claude Code（幾分鐘）：紀錄裡有 CHECKING 那幾句就把上限放寬；服務停了就不再等。
 
 invocation() { systemctl --user show -p InvocationID --value "$1" 2>/dev/null || true; }
 
+# 這次啟動的紀錄 $1 裡有沒有「在重驗」那幾句。
+is_checking() {
+	local s
+	for s in "${CHECKING[@]}"; do
+		[[ $1 == *"$s"* ]] && return 0
+	done
+	return 1
+}
+
 # $1 服務名、$2 重起前的啟動編號（剛裝的給空字串）。
 wait_up() {
-	local unit=$1 old=$2 id= log= waited=0
+	local unit=$1 old=$2 id= log= waited=0 limit=$WAIT_S checking=
 	while :; do
 		id=$(invocation "$unit")
 		if [[ -n $id && $id != "$old" ]]; then
 			log=$(journalctl --user "_SYSTEMD_INVOCATION_ID=$id" -o cat --no-pager 2>/dev/null || true)
 			[[ $log == *巡查開始* ]] && break
+			if [[ -z $checking ]] && is_checking "$log"; then
+				checking=1
+				limit=$((CHECK_WAIT_S > WAIT_S ? CHECK_WAIT_S : WAIT_S))
+				say "$unit 先重驗 Claude Code（平常約 3 分半），驗完才開始巡查，接著等"
+			fi
+			# 等著自動重起是 activating，不算停。
+			case $(systemctl --user is-active "$unit" 2>/dev/null || true) in
+			failed | inactive) stop "$unit 停了，不會自己再起（看 journalctl --user -u $unit${checking:+；停之前在重驗 Claude Code}）" ;;
+			esac
 		fi
-		((waited >= WAIT_S)) && stop "$unit 重起後 $WAIT_S 秒內沒看到這次啟動印「巡查開始」（看 journalctl --user -u $unit）"
+		((waited >= limit)) && stop "$unit 重起後 $limit 秒內沒看到這次啟動印「巡查開始」${checking:+，還在重驗 Claude Code}（看 journalctl --user -u $unit）"
 		sleep 1
 		waited=$((waited + 1))
 	done
@@ -245,6 +274,24 @@ cmd_status() {
 	return "$bad"
 }
 
+# 等一份真瀏覽器檢查跑完。$1 行程編號、$2 紀錄檔名、$3 是哪一份；過了回 0，沒過印原因、回 1。
+web_passed() {
+	local out=$REPO/target/web-shots-promote/$2 rc=0
+	wait "$1" || rc=$?
+	if ((rc == 0)); then
+		tail -n 1 "$out.txt"
+		return 0
+	fi
+	say "$3沒過：" >&2
+	# 同一條會重複上百次：去掉重複，別種問題才不會被擠掉。
+	awk '/^  / && !seen[$0]++' "$out.txt" | tail -n 20 >&2
+	# 最後一行平常是總數；中途丟錯時是問題行，上面印過了。
+	tail -n 1 "$out.txt" | grep -v '^  ' >&2 || true
+	tail -n 20 "$out.err" >&2
+	((rc == 1)) || say "這份檢查跑不起來（結束碼 $rc）" >&2
+	return 1
+}
+
 cmd_promote() {
 	local head db
 	head=$(head_commit)
@@ -258,10 +305,26 @@ cmd_promote() {
 	db=$(prod_db)
 	[[ -n $db ]] || stop "不換：正式服務檔讀不到 --db：$PROD_UNIT"
 	pick_gitleaks
+	command -v node >/dev/null || stop "不換：找不到 node（真瀏覽器檢查要用）"
 	say "測試環境的過關紀錄：$(cat "$STAGE_HOME/passed/$head")"
 	cd "$REPO"
-	# 下面四步就是 README「換新版之前先試跑」那四步，一邊改另一邊要跟著改。
+	# 下面這幾步就是 README「換新版之前先試跑」的步驟，一邊改另一邊要跟著改。
 	cargo build --release --locked -p foreman
+	# 真瀏覽器檢查剛編出來的這一份，兩種同時跑約 4 分鐘；沒過就停，正式那套還沒被碰到。
+	# 只停掉這支腳本時，那兩支可能還在跑（最多約 4 分鐘）：先等它們結束再重跑。
+	# 呼叫的人 shell 裡設的 Node 外掛不該影響換版檢查。
+	unset NODE_OPTIONS
+	rm -rf target/web-shots-promote
+	mkdir -p target/web-shots-promote
+	local fixtures real bad=()
+	say "用真瀏覽器檢查新首頁（兩份同時跑，約 4 分鐘）"
+	node scripts/web-check.mjs --out target/web-shots-promote/fixtures >target/web-shots-promote/fixtures.txt 2>target/web-shots-promote/fixtures.err &
+	fixtures=$!
+	node scripts/web-check.mjs --foreman target/release/foreman --out target/web-shots-promote/real >target/web-shots-promote/real.txt 2>target/web-shots-promote/real.err &
+	real=$!
+	web_passed "$fixtures" fixtures 假資料那份 || bad+=("假資料那份")
+	web_passed "$real" real 真程式那份 || bad+=("真程式那份")
+	((${#bad[@]} == 0)) || stop "不換：真瀏覽器檢查沒過（${bad[*]}），全部紀錄在 target/web-shots-promote/"
 	target/release/foreman selfcheck --db "$db"
 	# cargo install 照工作樹編：試跑那幾分鐘裡 commit 或工作樹變了，裝的就不是驗過的那份。
 	[[ $(head_commit) == "$head" && -z $(git status --porcelain) ]] ||

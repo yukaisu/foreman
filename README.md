@@ -1301,7 +1301,7 @@ FOREMAN_BOTH_KILL_SLOW_MS=1000 cargo test --locked -p foreman --test run_and_wor
 
 按 Ctrl-C 中斷過的話，照下面 `worker_kill` 那段最後的做法，用開場印的工人名字開頭收掉留下的工人。
 
-換新版加上亂砍的測試是 `crates/foreman/tests/swap_kill.rs`（要有使用者層 systemd）。每件工作 5 格，有一般的、等別件做完才開始的、會開子工作的、表裡有關卡的、沒按開始的、中途被暫停的；真的砍控制程式與工人，中間換 3 次新版（照〈換新版之前先試跑〉那四步的做法：試跑過了 → 舊的客氣地停 → 換檔 → 起新的，其中 1 次帶資料檔改版），另有 1 個試跑沒過的新版不換上去。查每件工作做完、照表停在關卡、照安排沒動，或是被砍造成的停下（不超過 1%）；同一件對外的事最多做一次、沒有同時兩個 AI 或兩個工人、工人沒被砍過的 AI 格子不重做、每次換新版都接回還在跑的工人。分兩種：
+換新版加上亂砍的測試是 `crates/foreman/tests/swap_kill.rs`（要有使用者層 systemd）。每件工作 5 格，有一般的、等別件做完才開始的、會開子工作的、表裡有關卡的、沒按開始的、中途被暫停的；真的砍控制程式與工人，中間換 3 次新版（照〈換新版之前先試跑〉的做法：試跑過了 → 舊的客氣地停 → 換檔 → 起新的，其中 1 次帶資料檔改版），另有 1 個試跑沒過的新版不換上去。查每件工作做完、照表停在關卡、照安排沒動，或是被砍造成的停下（不超過 1%）；同一件對外的事最多做一次、沒有同時兩個 AI 或兩個工人、工人沒被砍過的 AI 格子不重做、每次換新版都接回還在跑的工人。分兩種：
 
 - 縮小版（100 件、砍 20 次，本機約 45 秒）：`cargo test` 整套都會跑到，GitHub 上每張 PR 也跑。
 - 千件版（1,000 件、砍 112 次，本機約 4 分半）：GitHub 上不跑（要幾分鐘，那邊的機器跑不跑得動沒量過）。要換掉巡查、工人、資料檔的寫法，或一個大階段做完時，在本機手動跑一次。
@@ -1577,7 +1577,7 @@ TABLES="$PWD/examples/tables"
 | 看它在做什麼 | `journalctl --user -u foreman -f` | 巡查每輪印的那幾行，按 Ctrl-C 離開（服務照跑） |
 | 看它還在不在 | `systemctl --user status foreman` | `Active: active (running)` |
 | 下 `job new`、`job start` 這類改資料的指令 | 照常下，不用停服務（從指令通道交給服務裡的控制程式寫，見〈在前景跑〉） | 跟沒開服務時一樣的字與結束碼；紀錄裡多一行 `指令：…` |
-| 換新版程式 | 照〈換新版之前先試跑〉四步：先編、試跑、過了才 `cargo install` 與 `systemctl --user restart foreman` | 試跑印 `過了：可以換成這一版`；重啟後紀錄有 `第 1 輪：接回工人 N 個` |
+| 換新版程式 | 照〈換新版之前先試跑〉做：先編、真瀏覽器檢查、試跑，都過了才 `cargo install` 與 `systemctl --user restart foreman` | 試跑印 `過了：可以換成這一版`；重啟後紀錄有 `第 1 輪：接回工人 N 個` |
 | 換流水帳、步驟表、資料檔的位置 | 換掉參數再跑一次 `service install` | 第一行變成 `換好服務檔：…`，控制程式換一支 |
 
 什麼時候系統會把它起回來：被砍掉、當掉、寫資料檔的那一支停了（結束碼 75）都會，1 秒後起。這幾種不起：你用 `systemctl --user stop` 停的；結束碼 2（參數或檔案錯了，重起也一樣錯）；結束碼 3（另一支程式在寫同一個資料檔，例如你在終端機手動跑的 `foreman run`，服務不搶）；結束碼 78（沒有驗過、能用的 Claude Code，重起會先在前景驗、要用額度）。60 秒內起了 5 次就停下不再起，而且**不會通知你**，要自己看 `systemctl --user status foreman`。
@@ -1622,9 +1622,11 @@ cargo test --locked -p foreman --test service_install -- --nocapture
 
 新版程式第一次開資料檔時，會把資料檔升到它的結構（跑還沒跑過的改版檔）；升過之後舊版就開不了。新版的改版檔寫壞、或新版讀不回現在的工作，要等它動到真的資料檔才知道就來不及了。所以換之前，先用還沒裝上去的新版拿資料檔的**副本**試一遍：複製、升級、把每件工作讀回來。原本的資料檔從頭到尾只被唯讀開過，控制程式開著也能試。
 
-**換正式版跑 `scripts/stage.sh promote`**（在 repo 根目錄，已經切到要換的那個 commit）。它先確認這個 commit 在測試環境由 AI 走完一輪全部過（見下面「測試環境」）、工作樹沒有沒提交的改動、已經進 `origin/main`，任一不成立印 `不換：` 加原因、結束碼 1，什麼都不動；都成立才依序做下面四步，哪一步失敗就停在那一步。直接下這四步擋不住，這是約定：換正式版走 promote。promote 一開始先找 gitleaks（正式服務檔寫的 → 環境變數 `FOREMAN_STAGE_GITLEAKS` → PATH 上的），找不到就停、什麼都不動。
+**換正式版跑 `scripts/stage.sh promote`**（在 repo 根目錄，已經切到要換的那個 commit）。它先確認這個 commit 在測試環境由 AI 走完一輪全部過（見下面「測試環境」）、工作樹沒有沒提交的改動、已經進 `origin/main`，任一不成立印 `不換：` 加原因、結束碼 1，什麼都不動；都成立才依序做下面的步驟，哪一步失敗就停在那一步。直接下這幾步擋不住，這是約定：換正式版走 promote。promote 一開始先找 gitleaks（正式服務檔寫的 → 環境變數 `FOREMAN_STAGE_GITLEAKS` → PATH 上的）與 `node`，找不到就停、什麼都不動。
 
-換新版的四步（promote 照這裡做，`crates/foreman/tests/stage_script.rs` 把這裡的指令跟 `scripts/stage.sh` 釘在一起，一邊改了另一邊沒改會紅；試跑與 `cargo install` 之間不要換 commit：`cargo install` 會照當下的程式碼再編一次，換了 commit 試的跟裝的就不是同一份程式）：
+整個約 6 分鐘（編譯加真瀏覽器檢查），重起後碰到重驗 Claude Code 再加約 3 分半。在 Claude Code 裡要用背景指令跑：前景指令最多 10 分鐘，撞到上限會停在裝到一半。
+
+換新版的步驟（promote 照這裡做，`crates/foreman/tests/stage_script.rs` 把這裡的指令跟 `scripts/stage.sh` 釘在一起，一邊改了另一邊沒改會紅；試跑與 `cargo install` 之間不要換 commit：`cargo install` 會照當下的程式碼再編一次，換了 commit 試的跟裝的就不是同一份程式）：
 
 1. 先編、還不裝：
 
@@ -1634,7 +1636,18 @@ cargo test --locked -p foreman --test service_install -- --nocapture
 
    應該看到最後一行 `Finished`。
 
-2. 用編好的那支試跑。`--db` 要給跟服務一樣的資料檔（`systemctl --user cat foreman` 那行 `ExecStart` 裡 `--db` 後面那個；沒裝成服務、也沒給過 `--db` 的，不帶就是預設位置）：
+2. 用真的瀏覽器檢查新首頁（字級、對比、按鈕有沒有反應），查的是剛編好的這一份。兩種都要結束碼 0，沒過就停在這一步，舊的照跑（promote 兩種同時跑，約 4 分鐘；要 playwright 與它的 chromium，見〈用假資料看畫面〉）：
+
+   ```
+   node scripts/web-check.mjs --out target/web-shots-promote/fixtures
+   node scripts/web-check.mjs --foreman target/release/foreman --out target/web-shots-promote/real
+   ```
+
+   兩個都看最後一行的總數：假資料那份每一項都是 0，真程式那份是 `0 處`。
+
+   promote 把兩份的輸出存在 `target/web-shots-promote/`（`fixtures.txt`、`real.txt` 與各自的 `.err`），沒過時印 `假資料那份沒過：` 或 `真程式那份沒過：`、不重複的前幾條問題，最後 `停下：不換：真瀏覽器檢查沒過（…）`。機器很忙時可能因為等逾時而紅：看原因像誤報就再跑一次，同一項連紅兩次當成真的壞。檢查程式自己壞了、又急著換版時，經你本人同意才可以手動照這裡的步驟下、跳過這一步。
+
+3. 用編好的那支試跑。`--db` 要給跟服務一樣的資料檔（`systemctl --user cat foreman` 那行 `ExecStart` 裡 `--db` 後面那個；沒裝成服務、也沒給過 `--db` 的，不帶就是預設位置）：
 
    ```
    target/release/foreman selfcheck --db ~/.local/share/foreman/foreman.db
@@ -1654,7 +1667,7 @@ cargo test --locked -p foreman --test service_install -- --nocapture
 
    控制程式開著時，試跑把結果交給它，新首頁頁頂看得到：沒過亮一行 `換新版沒換成。試跑沒過：<第一項原因>；舊版照跑`，之後再試跑過了就收掉。判定前多印一行 `已交給開著的控制程式：…`；控制程式沒開時印 `控制程式沒開，網頁不會顯示這次結果`（不碰原本的資料檔，新版程式一開它就會升級）。開著的是比這一版舊、還不認得試跑結果的控制程式時印 `交給開著的控制程式沒成（…），網頁不會顯示這次結果`，判定不變。
 
-3. 印 `過了` 才裝、補上查金鑰的啟動參數（舊版不認得 `--gitleaks`，所以一定在裝好新版之後；已經有了就印 `已經有 --gitleaks，不動`）、重啟：
+4. 印 `過了` 才裝、補上查金鑰的啟動參數（舊版不認得 `--gitleaks`，所以一定在裝好新版之後；已經有了就印 `已經有 --gitleaks，不動`）、重啟：
 
    ```
    cargo install --locked --path crates/foreman
@@ -1662,13 +1675,15 @@ cargo test --locked -p foreman --test service_install -- --nocapture
    systemctl --user restart foreman
    ```
 
-4. 看新版有沒有接回還在跑的工人：
+5. 看新版有沒有接回還在跑的工人：
 
    ```
    journalctl --user -u foreman -n 20
    ```
 
    換的當下有工人在跑，應該看到 `第 1 輪：接回工人 N 個`（N 是那時還在跑的工人數）；一個都沒有時這行不印，看到這次啟動的 `巡查開始：` 就好。不該有 `對不上收掉`。promote 自己只看這次啟動的紀錄（`journalctl --user _SYSTEMD_INVOCATION_ID=<這次的編號>`），印 `foreman 起來了（這次啟動 …），接回工人 N 個` 或 `…，沒有要接回的工人` 才算換好。
+
+   新版改到「怎麼叫 Claude Code」時，重起後要先花三分多鐘重驗，驗完才開始巡查。promote 從紀錄認出正在重驗就印 `foreman 先重驗 Claude Code（…），接著等`，最多等 15 分鐘（`FOREMAN_STAGE_CHECK_WAIT_S` 改）；沒在重驗時等 60 秒（`FOREMAN_STAGE_WAIT_S` 改）。服務停了（例如重驗沒過）馬上印 `停下：foreman 停了，不會自己再起`。這時新版已經裝上去，控制程式停著、不會自己退回舊版：看 `journalctl --user -u foreman` 的原因處理。
 
 | `selfcheck` 的結束碼 | 什麼時候 | 再跑一次會不會不一樣 |
 |---|---|---|
@@ -1690,10 +1705,10 @@ cargo test --locked -p foreman --test service_install -- --nocapture
 | 要做的事 | 指令 | 多久 |
 |---|---|---|
 | 第一次裝測試環境 | `scripts/stage.sh setup` | 約 5 分鐘（驗 Claude Code 佔 3 分鐘） |
-| 把現在這個 commit 裝進測試環境 | `scripts/stage.sh deploy` | 約 2 分鐘 |
+| 把現在這個 commit 裝進測試環境 | `scripts/stage.sh deploy` | 約 2 分鐘；重起後碰到重驗 Claude Code 再加約 3 分半（等法跟 promote 一樣） |
 | 在測試環境走一輪真的練習工作 | `node scripts/stage-walk.mjs` | 40～60 分鐘，用訂閱額度 |
 | 看測試環境好不好、這個 commit 過了沒 | `scripts/stage.sh status` | 幾秒 |
-| 換正式版 | `scripts/stage.sh promote` | 見上面「換新版之前先試跑」 |
+| 換正式版 | `scripts/stage.sh promote` | 約 6 分鐘（碰到重驗約 10 分鐘），見上面「換新版之前先試跑」 |
 
 跟正式那套分開的東西：
 
@@ -1799,7 +1814,7 @@ bash scripts/control-lines.sh --detail
 | 哪一支 | 驗什麼 | 誰在什麼時候跑 |
 |---|---|---|
 | `cargo test --locked -p foreman --test stage_four_walk` | 正式步驟表 `tables/code-change.toml` 用假 AI、假 GitHub 走到合併：黑話計畫自動退回、你退回重寫、插一句、砍工人、砍控制程式、殘留鎖檔、GitHub 回錯、主分支往前走；另一件合併一直回錯到時限、按〔再試〕。每顆按鈕都經網頁後端按 | GitHub 自動檢查每次跑（約 65 秒，排在 `test-parallel.sh` 最先起的那批） |
-| `node scripts/web-check.mjs --foreman target/debug/foreman` | 同一份劇本在真的瀏覽器裡按 | 改到網頁或這條流程的人在本機跑（GitHub 那台沒有瀏覽器） |
+| `node scripts/web-check.mjs --foreman target/debug/foreman` | 同一份劇本在真的瀏覽器裡按 | 改到網頁或這條流程的人在本機跑（GitHub 那台沒有瀏覽器）；換正式版時 promote 也跑 |
 | `cargo test --locked -p foreman --test upgrade_code_change_real` | 真的 `code-change` 與帶子工作的 `umbrella` 改版時，停在三種位置的舊工作推得到位；加 `-- --ignored` 再叫真的 Claude Code 判怎麼接著走 | 不帶 `--ignored` 的每次跑；帶的改到兩張表或改版題目的人在本機跑，跑法見檔頭 |
 
 兩支假 AI 的都讀同一份劇本 `crates/foreman/tests/fixtures/stage-four/`：每個 AI 格子一個檔（檔名＝格子名），接在正式表那格的提示詞後面。正式表多一格或少一格 AI，`stage_four_walk` 會紅，提醒劇本跟著改。每種搗亂守哪段程式、拿掉會紅的是哪個斷言，寫在 `stage_four_walk.rs` 檔頭那張表。
