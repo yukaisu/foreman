@@ -2278,7 +2278,7 @@ async function checkTryout(browser, srvUrl) {
       await page.click('#board [data-job="464"] button[data-button="B10"]');
       if (!(await panelLoaded(page, 'job:464'))) return [...bad, '464 的面板沒打開'];
       const text = await page.textContent('#panel');
-      for (const w of ['不該動的檔變了 5 處', '現在找 git 會先找到這支', 'settings.local.json（多出來的）', '另有 2 處', '按〔再試〕就是接受現在的樣子']) if (!text.includes(w)) bad.push(`面板少了「${w}」`);
+      for (const w of ['不該動的檔變了 5 處', '現在找 git 會先找到這支', 'settings.local.json（多出來的）', '另有 2 處', '按〔重試〕（有的格子叫〔放行重跑〕）就是接受現在的樣子']) if (!text.includes(w)) bad.push(`面板少了「${w}」`);
       if ((await wide()) > 0) bad.push(`面板撐出 ${await wide()} 像素`);
       await shot(page, `guard-changed-${width}-panel`);
       return bad;

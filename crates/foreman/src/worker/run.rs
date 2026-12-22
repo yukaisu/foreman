@@ -592,7 +592,7 @@ pub fn main(dir: &Path) -> u8 {
             let mut reason = stop.reason;
             if hit.is_some() {
                 ai.push_str("、這次也撞額度");
-                reason.push_str("\n這次也撞到額度，按〔再試〕後會照平常等額度。");
+                reason.push_str("\n這次也撞到額度，再做一次時會照平常等額度。");
             }
             return deliver(
                 dir,

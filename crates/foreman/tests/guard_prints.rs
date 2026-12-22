@@ -773,6 +773,101 @@ fn a_missing_or_replaced_starting_point_counts_as_changed() {
     assert!(k.check().unwrap_err().reason.contains("被換成別次的"));
 }
 
+/// 上層資料夾是捷徑（`~/.claude` 指到放設定的 git）、執行檔自己是捷徑：提交過的、換正式版一樣不停，沒提交照停。
+#[test]
+fn links_above_a_place_do_not_break_the_excuses() {
+    let s = scene("above");
+    let real = s.home.join("dotfiles");
+    rename(s.home.join(".claude"), &real).unwrap();
+    symlink(&real, s.home.join(".claude")).unwrap();
+    rename(s.home.join("app/foreman"), s.home.join("app/real")).unwrap();
+    symlink(s.home.join("app/real"), s.home.join("app/foreman")).unwrap();
+    let k = s.keeper(1);
+    k.take().unwrap();
+    put(&real.join("hooks/gate.py"), "print(9)\n");
+    put(
+        &real.join("settings.json"),
+        &SETTINGS.replace("\"x\":1", "\"x\":2"),
+    );
+    commit(&real);
+    put(&s.home.join("src/foreman/target/release/foreman"), "v2");
+    put(&s.home.join("app/real"), "v2");
+    assert_eq!(k.check(), Ok(()));
+    put(&real.join("hooks/gate.py"), "print(10)\n");
+    k.started();
+    let stop = k.check().unwrap_err();
+    assert!(
+        stop.reason.contains("gate.py（內容變了）"),
+        "{}",
+        stop.reason
+    );
+}
+
+/// AI 把檔換成讀不完的、把起點檔或上一次的結果檔換成管道：照樣很快停下，不卡住、不吃光記憶體。
+#[test]
+fn traps_do_not_hang_or_eat_memory() {
+    use foreman::worker::message::{RESULT_FILE, run_dir};
+    let fifo = |at: &Path| {
+        let _ = remove_file(at);
+        assert!(Command::new("mkfifo").arg(at).status().unwrap().success());
+    };
+    let s = scene("traps");
+    let k = s.keeper(1);
+    k.take().unwrap();
+    let config = s.work.join(".git/config");
+    remove_file(&config).unwrap();
+    symlink("/proc/self/pagemap", &config).unwrap();
+    let hook = s.home.join(".claude/hooks/gate.py");
+    let big = std::fs::File::options().write(true).open(&hook).unwrap();
+    big.set_len(3 << 30).unwrap();
+    let stop = k.check().unwrap_err();
+    assert!(
+        stop.reason.contains("gate.py（內容變了）"),
+        "{}",
+        stop.reason
+    );
+    let status = read_to_string("/proc/self/status").unwrap();
+    let peak = status
+        .lines()
+        .find_map(|l| l.strip_prefix("VmHWM:"))
+        .unwrap();
+    let kb: u64 = peak.trim().trim_end_matches(" kB").parse().unwrap();
+    assert!(kb < 1_000_000, "吃了 {kb} kB");
+
+    // 卡住的話由另一條執行緒等不到、測試紅，不會一直等。
+    let (root, watch) = (s.runs.clone(), s.watch.clone());
+    let leftover = move |run: u64| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (root, watch) = (root.clone(), watch.clone());
+        std::thread::spawn(move || {
+            let k = Keeper::new(&root, JOB, run, Who::Ai, Some(&watch));
+            let _ = tx.send(k.leftover());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("補比卡住")
+    };
+    let result = run_dir(&s.runs, JOB, 1).join(RESULT_FILE);
+    create_dir_all(result.parent().unwrap()).unwrap();
+    fifo(&result);
+    assert!(leftover(2).is_err(), "結果檔是管道：當成沒比過");
+    fifo(&before_path(&s.runs, JOB));
+    assert!(leftover(3).unwrap_err().reason.contains("起點讀不懂"));
+}
+
+/// 多出很多沒提交的檔：不一個一個問 git，很快停下。
+#[test]
+fn many_uncommitted_files_are_compared_quickly() {
+    let s = scene("many-new");
+    let k = s.keeper(1);
+    k.take().unwrap();
+    for n in 0..5_000 {
+        write(s.home.join(".claude/hooks").join(format!("n{n}")), "").unwrap();
+    }
+    let began = std::time::Instant::now();
+    assert!(k.check().unwrap_err().reason.contains("變了 5000 處"));
+    assert!(began.elapsed().as_secs() < 5, "花了 {:?}", began.elapsed());
+}
+
 /// 派工單挑的：每一類都在；資料檔、登入檔、AI 自己的程式碼不在。
 #[test]
 fn only_steady_places_are_watched() {

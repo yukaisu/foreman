@@ -105,7 +105,15 @@ impl Site {
         write_order(&dir, o).unwrap();
         let ran = start_worker_env(&dir, &NO_USER_GIT).wait();
         assert_eq!(ran.code, Some(0), "{}", ran.stderr);
-        read_finish(&dir).unwrap().expect("沒有結果檔")
+        let f = read_finish(&dir).unwrap().expect("沒有結果檔");
+        // 比過的每次都印看了幾處（掉到 0 才看得出清單挑錯）。
+        assert_eq!(
+            f.compared,
+            ran.stderr.contains("盯著 8 處、"),
+            "{}",
+            ran.stderr
+        );
+        f
     }
 
     fn collected(&self, run: u64) -> bool {

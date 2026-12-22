@@ -24,7 +24,7 @@
 use super::{Place, PlaceKind, files, machine, mask, normalize};
 use crate::engine::program::message as program_message;
 use crate::store::{JobId, Millis};
-use crate::worker::message::{read_finish, read_json, run_dir, write_json};
+use crate::worker::message::{RESULT_FILE, read_finish, run_dir, write_json};
 use crate::worker::run::now_ms;
 use crate::{taipei, workspace};
 use foreman_core::snapshot::fingerprint;
@@ -41,11 +41,19 @@ const FORMAT: u32 = 1;
 /// 一般帳號改得了修改時間、改不了狀態時間，換掉內容一定看得出來。什麼時候調：盯的檔常常比它大、又常常只動時間不動內容時。
 const SMALL: u64 = 1024 * 1024;
 
+/// 執行檔、起點檔最多讀多大。執行檔開發版約一百多 MB、起點檔幾十 KB（2026-12-22）；超過當成有變。
+/// 什麼時候放寬：真的執行檔接近它時。
+const MAX_READ: u64 = 512 * 1024 * 1024;
+
+/// 已經有這麼多處有變就不再一處一處問 git（每處要起好幾次）：反正要停下，只剩「變了幾處」會多算提交過的。
+/// 什麼時候調：常常看到幾處裡混著提交過的時。
+const ENOUGH: usize = 100;
+
 /// 全部合計最多看幾個檔與資料夾，超過就停下。這台機器現在幾百個（2026-12-22）；到兩萬個時每格前後要多花好幾秒，
 /// 多半是清單寫到了不該盯的大資料夾。什麼時候放寬：真的要盯那麼多，而且量過一格多花的時間可以接受。
 const MAX_SEEN: usize = 20_000;
 
-/// 執行就會變的快取，不看。
+/// 執行就會變的快取，不看。什麼時候放開：有人真的靠換掉快取裡的檔繞過，或工具改成不寫快取時。
 const CACHES: [&str; 2] = ["__pycache__", ".ruff_cache"];
 
 /// 控制程式與工人照名字找的程式（`bash`、`sh` 是檢查腳本開頭那行與工人用的）。`src/` 裡多叫一支沒加進來，
@@ -62,7 +70,11 @@ pub const CALLED: [&str; 8] = [
 ];
 
 /// Claude Code 設定檔裡，換模型、換思考強度會動到的那幾項：不看。
+/// 什麼時候改：Claude Code 換了欄位名（換模型會停）就跟著改；這幾項之後能影響檢查設定就拿掉。
 const MODEL_KEYS: [&str; 3] = ["model", "modelSettings", "effortLevel"];
+
+/// 網頁上讓它再做一次的按鈕：平常叫〔重試〕，那一格能送回去修時叫〔放行重跑〕（`web/js/views.js`）。
+pub const AGAIN: &str = "按〔重試〕（有的格子叫〔放行重跑〕）";
 
 /// 停下的原因最多列幾處、每處最多幾個字。
 const SHOWN: usize = 3;
@@ -247,7 +259,8 @@ fn gone(e: &std::io::Error) -> bool {
 }
 
 /// 讀一個一般的檔：不跟捷徑、不等管道（看完到開檔之間被換掉也不會卡住）。回內容與權限位元。
-fn read_regular(at: &Path) -> std::io::Result<(Vec<u8>, u32)> {
+/// 超過 `max` 位元組回錯：AI 能把檔換成讀不完的（`/proc` 裡有大小寫 0、內容無底的檔），全讀會吃光記憶體。
+fn read_regular(at: &Path, max: u64) -> std::io::Result<(Vec<u8>, u32)> {
     let mut file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -257,7 +270,10 @@ fn read_regular(at: &Path) -> std::io::Result<(Vec<u8>, u32)> {
         return Err(std::io::Error::other("不是一般的檔"));
     }
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
+    file.by_ref().take(max + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max {
+        return Err(std::io::Error::other("比預期的大"));
+    }
     Ok((bytes, m.mode() & 0o7777))
 }
 
@@ -300,7 +316,7 @@ fn print_of(at: &Path, settings: bool) -> Option<Print> {
             times: [m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()],
         });
     }
-    match read_regular(at) {
+    match read_regular(at, SMALL) {
         Ok((bytes, mode)) => {
             let bytes = if settings {
                 without_model(bytes)
@@ -318,7 +334,7 @@ fn print_of(at: &Path, settings: bool) -> Option<Print> {
 }
 
 /// 一處底下的這個檔要不要看（`rel` 是從那一處算起的路徑）。
-/// `.git/info/refs`：`git gc` 會寫它，內容是分支清單。`.git/modules`（子模組的 git 資料夾）只看設定與 hooks，不看物件。
+/// `.git/info/refs`：`git gc` 會寫它，內容是分支清單；git 哪天會照它執行東西時才要看。`.git/modules`（子模組的 git 資料夾）只看設定與 hooks，不看物件。
 fn wanted(spot: &Path, rel: &Path) -> bool {
     if spot.ends_with(".git/info") {
         return rel != Path::new("refs");
@@ -396,6 +412,7 @@ fn look(
         for entry in entries.flatten() {
             let name = entry.file_name();
             // 使用者自己的資料夾是一個 git 時，每次提交都會動到裡面的 `.git/`；兩份程式碼的 `.git` 另外有自己的那幾處。
+            // 什麼時候要看：控制程式會在這些 git 裡跑會執行 hooks 的指令時（現在只讀）。
             let own_git = spot.committed_ok && name == ".git";
             if !own_git && !CACHES.iter().any(|c| name == *c) {
                 todo.push(rel.join(name));
@@ -441,7 +458,7 @@ fn see(watch: &Watch, worker_path: &str) -> Result<Seen, String> {
 
 /// 一處在 git 裡要從哪個資料夾看：位置是資料夾就是它自己，是檔就是它的上一層（順著捷徑找到真的）。
 fn git_side(spot: &Path) -> PathBuf {
-    let real = std::fs::canonicalize(spot).unwrap_or_else(|_| spot.to_path_buf());
+    let real = files::real(spot).unwrap_or_else(|_| spot.to_path_buf());
     if real.is_dir() {
         real
     } else {
@@ -472,42 +489,66 @@ fn repos_of(watch: &Watch) -> BTreeMap<String, Repo> {
 
 /// 平常的事，不算有變：換正式版、提交過的（換模型的在 `without_model` 就不看了）。
 /// `git_ok`：兩份 `PATH` 找到的 `git` 都沒換過。換過的話問到的可能是假的，提交過那一種不套。
-fn excused(before: &Before, path: &str, now: Option<&Print>, git_ok: bool) -> bool {
+fn excused(
+    before: &Before,
+    path: &str,
+    now: Option<&Print>,
+    git_ok: bool,
+    asked: &mut BTreeMap<PathBuf, Option<PathBuf>>,
+) -> bool {
     let plain = matches!(now, Some(Print::File { .. } | Print::Big { .. }));
     if let Some(b) = &before.watch.built_exe
         && plain
-        && Path::new(path) == b.exe
-        && let (Ok((exe, _)), Ok((from, _))) = (read_regular(&b.exe), read_regular(&b.from))
+        && (Path::new(path) == b.exe || files::real(&b.exe).is_ok_and(|r| r == Path::new(path)))
+        && let (Ok((exe, _)), Ok((from, _))) = (
+            read_regular(Path::new(path), MAX_READ),
+            read_regular(&b.from, MAX_READ),
+        )
         && exe == from
     {
         return true;
     }
-    git_ok && (plain || now.is_none()) && committed(before, path, now.is_none()).unwrap_or(false)
+    git_ok
+        && (plain || now.is_none())
+        && committed(before, path, now.is_none(), asked).unwrap_or(false)
 }
 
 /// 現在的樣子就是使用者 git 裡最新提交的那一份：內容一字不差、可不可以執行也一樣。
 /// 檔不見了的：起點那顆提交裡有、現在這顆沒有才算。只看「現在沒有」的話，本來就沒進 git 的檔（被忽略的本機設定）被刪也會放過。
-fn committed(before: &Before, path: &str, missing: bool) -> Result<bool, String> {
+/// `asked`：這次比對問過的資料夾，各在哪個 git（讀不到最新提交的是空的），檔很多時不重問。
+fn committed(
+    before: &Before,
+    path: &str,
+    missing: bool,
+    asked: &mut BTreeMap<PathBuf, Option<PathBuf>>,
+) -> Result<bool, String> {
     let at = Path::new(path);
     for spot in before.watch.spots.iter().filter(|s| s.committed_ok) {
-        let real = std::fs::canonicalize(&spot.path).unwrap_or_else(|_| spot.path.clone());
-        if !at.starts_with(&spot.path) && !at.starts_with(&real) {
-            continue;
-        }
+        let real = files::real(&spot.path).unwrap_or_else(|_| spot.path.clone());
+        // 上層資料夾是捷徑時，記的是字面路徑、git 認的是真的路徑：換成真的。
+        let at = match at.strip_prefix(&spot.path) {
+            Ok(rest) if rest.as_os_str().is_empty() => real.clone(),
+            Ok(rest) => real.join(rest),
+            Err(_) if at.starts_with(&real) => at.to_path_buf(),
+            Err(_) => continue,
+        };
         let Some(repo) = before.repos.get(&key(&spot.path)) else {
             continue;
         };
         let dir = git_side(&spot.path);
         // 換掉檔之後在上層另開一個 git 再提交的不算。
-        if workspace::top_of(&dir)?.as_ref() != Some(&repo.top) {
+        // `file_at` 對「讀不到這顆提交」也回沒有，所以一起確認讀得到最新提交。
+        let top = asked.entry(dir.clone()).or_insert_with(|| {
+            workspace::head(&dir).ok()?;
+            workspace::top_of(&dir).ok()?
+        });
+        if top.as_ref() != Some(&repo.top) {
             continue;
         }
         let Some(rel) = at.strip_prefix(&dir).ok().and_then(Path::to_str) else {
             continue;
         };
         let rel = format!("./{rel}");
-        // `file_at` 對「讀不到這顆提交」也回沒有，先確認讀得到。
-        workspace::head(&dir)?;
         let latest = workspace::file_at(&dir, "HEAD", &rel)?;
         if missing {
             return Ok(latest.is_none() && workspace::file_at(&dir, &repo.head, &rel)?.is_some());
@@ -515,7 +556,12 @@ fn committed(before: &Before, path: &str, missing: bool) -> Result<bool, String>
         let Some(latest) = latest else {
             return Ok(false);
         };
-        let (bytes, mode) = read_regular(at).map_err(|e| e.to_string())?;
+        let max = if spot.settings {
+            SMALL.max(latest.len() as u64)
+        } else {
+            latest.len() as u64
+        };
+        let (bytes, mode) = read_regular(&at, max).map_err(|e| e.to_string())?;
         let same = if spot.settings {
             without_model(bytes) == without_model(latest)
         } else {
@@ -546,10 +592,12 @@ fn differences(before: &Before, now: &Seen) -> Vec<String> {
     let git_ok = sides
         .iter()
         .all(|(old, new)| old.get("git") == new.get("git"));
+    let mut asked = BTreeMap::new();
     let keys: BTreeSet<&String> = was.files.keys().chain(now.files.keys()).collect();
     for path in keys {
         let (old, new) = (was.files.get(path), now.files.get(path));
-        if old == new || excused(before, path, new, git_ok) {
+        let ask = |asked: &mut _| excused(before, path, new, git_ok, asked);
+        if old == new || (out.len() < ENOUGH && ask(&mut asked)) {
             continue;
         }
         let how = match (old, new) {
@@ -678,7 +726,7 @@ impl Keeper {
         let Some(watch) = &self.watch else {
             return Ok(());
         };
-        let mut before = match read_json::<Before>(&self.root, &file_name(self.job), FORMAT) {
+        let mut before = match self.read_before() {
             Ok(None) => return Ok(()),
             Ok(Some(b)) if self.was_compared(b.run) => return Ok(()),
             Ok(Some(b)) => b,
@@ -696,7 +744,7 @@ impl Keeper {
         );
         let stop = match now {
             Err(why) => self.cannot(&why),
-            Ok(now) => match self.changed(&since, &differences(&before, &now)) {
+            Ok(now) => match self.compare(&since, &before, &now) {
                 None => {
                     // 刪不掉沒關係：記新起點時會蓋掉。
                     let _ = std::fs::remove_file(before_path(&self.root, self.job));
@@ -758,12 +806,9 @@ impl Keeper {
         if let Some(answer) = answer {
             return answer;
         }
-        let read = read_json::<Before>(&self.root, &file_name(self.job), FORMAT);
-        let answer = match read {
+        let answer = match self.read_before() {
             Ok(Some(b)) if b.run == self.run => match see(&b.watch, &b.worker_path) {
-                Ok(now) => self
-                    .changed("這一格跑的時候", &differences(&b, &now))
-                    .map_or(Ok(()), Err),
+                Ok(now) => self.compare("這一格跑的時候", &b, &now).map_or(Ok(()), Err),
                 Err(why) => Err(self.cannot(&why)),
             },
             Ok(Some(_)) => Err(self.cannot("這一格開始前記的起點被換成別次的")),
@@ -774,6 +819,32 @@ impl Keeper {
         answer
     }
 
+    /// 讀起點檔。AI 改得到它：不等管道、不跟捷徑、不讀沒底的。
+    fn read_before(&self) -> Result<Option<Before>, String> {
+        let bytes = match read_regular(&before_path(&self.root, self.job), MAX_READ) {
+            Ok((bytes, _)) => bytes,
+            Err(e) if gone(&e) => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+        };
+        let before: Before = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        if before.format != FORMAT {
+            return Err(format!("格式號 {} 不認得", before.format));
+        }
+        Ok(Some(before))
+    }
+
+    /// 比，並印一行看了幾處幾個檔（進系統紀錄）：哪天清單挑到 0 處，從這行看得出來。
+    fn compare(&self, when: &str, before: &Before, now: &Seen) -> Option<Stop> {
+        let all = differences(before, now);
+        eprintln!(
+            "盯著 {} 處、{} 個檔，變了 {} 處",
+            before.watch.spots.len(),
+            now.files.len(),
+            all.len()
+        );
+        self.changed(when, &all)
+    }
+
     /// 比過了沒：寫進結果檔，下一次的 `leftover` 靠它決定要不要補比。
     pub fn compared(&self) -> bool {
         self.state.borrow().answer.is_some()
@@ -782,6 +853,12 @@ impl Keeper {
     /// 那次執行的結果寫了「比過了」沒。結果不在、讀不懂都算沒比過。
     fn was_compared(&self, run: u64) -> bool {
         let dir = run_dir(&self.root, self.job, run);
+        // 結果檔 AI 也改得到：換成管道的話一讀就卡住。不是一般的檔就當成沒比過。
+        let odd =
+            |name: &str| std::fs::symlink_metadata(dir.join(name)).is_ok_and(|m| !m.is_file());
+        if odd(RESULT_FILE) || odd(program_message::RESULT_FILE) {
+            return false;
+        }
         read_finish(&dir).is_ok_and(|f| f.is_some_and(|f| f.compared))
             || program_message::read_finish(&dir).is_ok_and(|f| f.is_some_and(|f| f.compared))
     }
@@ -808,7 +885,7 @@ impl Keeper {
     fn cannot(&self, why: &str) -> Stop {
         Stop {
             reason: format!(
-                "盯著的檔比不出有沒有被改，當成有變，{}：{why}。先看是不是你改的，處理好再按〔再試〕。",
+                "盯著的檔比不出有沒有被改，當成有變，{}：{why}。先看是不是你改的，處理好再{AGAIN}。",
                 self.held()
             ),
             alert: Some(format!(
@@ -834,7 +911,7 @@ impl Keeper {
         Some(Stop {
             reason: format!(
                 "{when}，不該動的檔變了 {n} 處，{held}：{list}{}\n可能是 AI 改的，也可能是你或別的程式。\
-                 按〔再試〕就是接受現在的樣子，之後不再報；不是你改的，先改回來或刪掉再按。",
+                 {AGAIN}就是接受現在的樣子，之後不再報；不是你改的，先改回來或刪掉再按。",
                 rest("\n- ")
             ),
             alert: Some(format!(
