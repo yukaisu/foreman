@@ -592,6 +592,12 @@ pub struct Beat {
     /// 控制程式有變才寫 `runs.doing`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doing: Option<String>,
+    /// AI 開場時報的模型（`Note::Model`，這次執行第一次報的）；還沒報、沒寫是空的。控制程式只記第一次讀到的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// 派工單寫的模型（步驟表那格原樣）；只在有 `model` 時帶，步驟表沒寫就空著。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_asked: Option<String>,
 }
 
 /// 結果：只寫一次。
@@ -635,6 +641,11 @@ pub struct Finish {
     /// 只靠回報的話那一次的帳號記不上。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// 跟回報裡的同兩個。結果檔也帶的理由同 `account`：AI 很快就做完時只剩這裡記得到。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_asked: Option<String>,
     /// AI 一起交的文字、短句、示意圖、刪掉的測試、題目；五樣都沒交就沒有這欄。補正過時每一樣取最後一次有交的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form: Option<FormSaid>,
@@ -823,6 +834,8 @@ pub struct AiError {
 pub enum Note {
     /// 開場那行的登入方式。
     ApiKeySource(String),
+    /// 開場那行寫的模型（真正的版本，例如 `claude-opus-5-6`）。
+    Model(String),
     /// 額度狀態不是 `allowed`（值照抄）。
     RateLimited(String),
     /// 結果行是 Claude Code 自己回報出錯。

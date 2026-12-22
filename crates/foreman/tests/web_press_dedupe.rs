@@ -214,7 +214,8 @@ fn notice_seen_does_not_clear_other_buttons() {
     );
 }
 
-/// 〔全部看過〕成功清掉每一件的記錄（自己那筆照記）。拿掉清全部，這支會紅。
+/// 〔全部看過〕成功清掉每一件的記錄，自己那筆也不記：5 秒內又開一則提醒再按，要真的再收一次。
+/// 拿掉清全部、或改回記自己那筆，這支會紅。
 #[test]
 fn seen_all_clears_every_record() {
     let d = Dedupe::new();
@@ -226,10 +227,7 @@ fn seen_all_clears_every_record() {
     assert!(goes(&d, key("B21", 1, 3), T + 400), "工作的記錄清掉");
     assert!(goes(&d, pick(41, 5, "a"), T + 400), "改版報告的記錄清掉");
     assert!(goes(&d, notice_seen(5), T + 400), "系統通知的記錄清掉");
-    assert!(
-        matches!(d.enter(seen_all(), T + 400), Enter::Again(_)),
-        "自己那筆照記"
-    );
+    assert!(goes(&d, seen_all(), T + 400), "自己那筆不記");
 }
 
 /// 〔全部看過〕送來的內容帶了工作編號（網頁正常送 null，這是不正常的送法）：照樣清掉每一件的記錄。

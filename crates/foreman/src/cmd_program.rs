@@ -66,6 +66,8 @@ pub fn work(dir: &Path) -> u8 {
                 account: None,
                 quota: None,
                 doing: None,
+                model: None,
+                model_asked: None,
             };
             // 寫不進去：這一次跳過，下一次再寫。
             let _ = write_beat(&beat_dir, &beat);
