@@ -9,6 +9,8 @@
 //! - 判完到開檔之間把捷徑換掉、把金鑰檔多掛一個名字（硬連結）再讀：都要先另外下指令，看路徑看不出來。
 //! - `may_hit` 的萬用字元對到的名字本身是捷徑（`k*/id` 對到捷徑 `keys`）：要列資料夾才知道。
 //! - `may_hit` 的萬用字元對到 `..`：bash 5.2 起 `.*` 不再對到它。
+//! - `may_hit` 看不出來的段自己是 `../..`（`$X/.ssh/id`，開頭在 AI 的資料夾裡）：當成會往上走的話，
+//!   `packages/$P/.npmrc`、`dist/$ARCH/bin/x` 這種自己的檔也全擋；把路徑藏進變數算繞路，不靠這份清單擋。
 //! - `login_settings` 只看這次寫的字：名字拆成兩次改寫進去、用 JSON 的 `\u0041` 寫法藏名字、
 //!   檔裡已經有那個設定而 Edit 只換值，都看不出來。
 
@@ -177,7 +179,7 @@ pub enum Seg<'a> {
     Text(&'a str),
     /// 帶萬用字元。
     Glob(&'a dyn NamePattern),
-    /// 看不出來（變數、指令的輸出）：可能是任何幾段，可能是空的，也可能是 `..`。
+    /// 看不出來（變數、指令的輸出）：可能是任何幾段，也可能是空的；不當成 `..`（見檔頭）。
     Unknown,
 }
 
@@ -197,36 +199,30 @@ pub fn may_hit<'a>(ctx: &'a Context, act: Act, segs: &[Seg]) -> Result<Option<&'
     if sure.len() == segs.len() {
         return place_hit(ctx, act, &head);
     }
-    let last = |want: fn(&Seg) -> bool| segs.iter().rposition(want).filter(|i| *i >= sure.len());
-    let dots = last(|s| matches!(s, Seg::Text("..")));
-    let unknown = last(|s| matches!(s, Seg::Unknown));
-    let mut readings = Vec::new();
-    if dots.is_none() {
-        readings.push((head, segs[sure.len()..].to_vec(), true));
-    }
-    // 不確定的段後面還有 `..`，或看不出來的段自己是 `../..`：退到哪不知道，到那一段為止整段當成看不出來，也不套例外
+    // 不確定的段後面還有 `..`：退到哪不知道，到最後一個 `..` 為止整段當成看不出來，也不套例外
     // （不然 `s*/../../../foreman.db-repos/j1` 會因為開頭在自己的資料夾而放行）。
-    if let Some(i) = dots.max(unknown) {
-        let mut tail = vec![Seg::Unknown];
-        tail.extend_from_slice(&segs[i + 1..]);
-        readings.push((PathBuf::from("/"), tail, false));
+    let lost = segs
+        .iter()
+        .rposition(|s| matches!(s, Seg::Text("..")))
+        .filter(|d| *d > sure.len());
+    let mut tail = segs[lost.map_or(sure.len(), |d| d + 1)..].to_vec();
+    if lost.is_some() {
+        head = PathBuf::from("/");
+        tail.insert(0, Seg::Unknown);
     }
-    for (head, tail, excusable) in readings {
-        let plain = normalize(&head);
-        let reals = [real(&head)?, real(&plain)?];
-        let excused = |place: &Place, h: &Path| excusable && in_except(place, h);
-        for place in ctx.places.iter().filter(|p| act.blocked(p)) {
-            if reals.iter().all(|r| excused(place, r)) {
-                continue;
-            }
-            let roots = roots(ctx, place);
-            let inside = |h: &Path| {
-                !excused(place, h)
-                    && (roots.iter()).any(|r| may_be_inside(h, &tail, r, place.prefix))
-            };
-            if inside(&plain) || reals.iter().any(|r| inside(r)) {
-                return Ok(Some(place));
-            }
+    let plain = normalize(&head);
+    let reals = [real(&head)?, real(&plain)?];
+    let excused = |place: &Place, h: &Path| lost.is_none() && in_except(place, h);
+    for place in ctx.places.iter().filter(|p| act.blocked(p)) {
+        if reals.iter().all(|r| excused(place, r)) {
+            continue;
+        }
+        let roots = roots(ctx, place);
+        let inside = |h: &Path| {
+            !excused(place, h) && (roots.iter()).any(|r| may_be_inside(h, &tail, r, place.prefix))
+        };
+        if inside(&plain) || reals.iter().any(|r| inside(r)) {
+            return Ok(Some(place));
         }
     }
     Ok(None)
@@ -275,7 +271,9 @@ fn may_be_inside(head: &Path, tail: &[Seg], root: &Path, prefix: bool) -> bool {
 /// 工具給的路徑換成絕對路徑：`~/` 開頭照家目錄、相對的照 AI 的工作資料夾；`..` 留著，由 `place_hit` 用三種走法判。
 /// 換不成絕對路徑（詢問沒帶工作資料夾、或帶的是相對的）判不出來。拿掉這個檢查 tests/guard_judge.rs 的 `bad_input_denied` 紅。
 fn absolute(raw: &str, cwd: &Path, home: &Path) -> Result<PathBuf, String> {
-    if raw.trim() != raw {
+    // U+FEFF 看不見，JavaScript 去空白時會一起去掉，Rust 的 `trim` 不會。
+    let blank = |c: char| c.is_whitespace() || c == '\u{feff}';
+    if raw.starts_with(blank) || raw.ends_with(blank) {
         return Err(format!("路徑「{raw}」前後有空白，開的是哪個檔看不出來"));
     }
     let path = match raw.strip_prefix("~/") {

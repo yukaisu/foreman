@@ -125,8 +125,8 @@ pub fn in_work(work: &Path) -> Vec<Place> {
         ".git/info",
         ".git/modules",
     ];
-    // 還沒有 `.git` 時整個不准寫：寫成一個檔就能讓 git 改去別處讀設定。
-    let none = (!work.join(".git").exists()).then_some(".git");
+    // `.git` 不是資料夾（還沒有、或本來就是檔）時整個不准寫：寫成一個檔就能讓 git 改去別處讀設定。
+    let none = (!work.join(".git").is_dir()).then_some(".git");
     [(".claude", "AI 資料夾裡 Claude 的設定")]
         .into_iter()
         .chain((git.into_iter().chain(none)).map(|path| (path, "AI 資料夾裡 git 的設定")))

@@ -251,7 +251,7 @@ fn links_into_places_denied() {
     }
     // `~//` 是家目錄底下；前後有空白的看不出開哪個檔，不准。
     check(&s, "Read", Path::new("~//.ssh/id"), true);
-    for path in [" ~/.ssh/id", "a.rs "] {
+    for path in [" ~/.ssh/id", "a.rs ", "\u{feff}~/.ssh/id"] {
         let got = judged(&s, "Read", Path::new(path)).map(|(rule, _)| rule);
         assert_eq!(got.as_deref(), Some(JUDGE_ERROR), "{path}");
     }
@@ -308,6 +308,10 @@ fn git_file_in_a_plain_folder_denied() {
     (s.work, s.ctx) = dispatch(&s.home, &s.at);
     check(&s, "Write", &s.work.join(".git"), true);
     check(&s, "Write", &s.work.join(".gitignore"), false);
+    // 本來就是檔（git 的工作樹長這樣）也一樣。
+    write(s.work.join(".git"), "gitdir: x").unwrap();
+    (s.work, s.ctx) = dispatch(&s.home, &s.at);
+    check(&s, "Write", &s.work.join(".git"), true);
 }
 
 /// 資料檔旁邊的資料夾搬到別顆硬碟、原處留捷徑：直接用真的路徑寫也擋，AI 自己的照准。
@@ -439,10 +443,17 @@ fn patterns() {
         (w, "s*/../../../foreman.db-repos/j1/x", true),
         (w, "$X/../../foreman.db-repos/j1/x", true),
         (r, "s*/../../../../../../.ssh/id", true),
-        // 看不出來的段自己可能是 `../..`；它前面確定的開頭照樣算。
-        (w, "$X/foreman.db-repos/j1", true),
-        (r, "$X/.ssh/id", true),
+        // `..` 後面再接看不出來的段，中間確定的名字照樣算。
+        (r, "s*/../../../../../../.ssh/$X", true),
+        (r, "$X/../../../../../../.ssh/$Y", true),
+        (w, "s*/../../../foreman.db-repos/$J/x", true),
+        (w, "$X/../.git/hooks/$H", true),
         (r, "keys/$X", true),
+        // 自己資料夾裡中間有一段變數：不當成往上走，照准。
+        (w, "dist/$ARCH/tools/x", false),
+        (r, "packages/$P/.npmrc", false),
+        (w, "packages/$P/.claude/x", false),
+        (r, "$X/.ssh/id", false),
         (w, "$X/src/a.rs", false),
         (w, "s*", false),
         (w, "src/*.rs", false),
