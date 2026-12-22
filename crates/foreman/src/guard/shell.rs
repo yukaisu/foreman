@@ -83,6 +83,7 @@ const NOWHERE: &str = "/\u{E001}/\u{E001}";
 /// 往裡面那一行傳「看不出來的一段」用的記號（私用區字元）；原文真的有這個字時也當看不出來。
 const MARK: char = '\u{E000}';
 
+/// 一次 Bash 詢問拆開的結果；不是 Bash 回 `Ok(None)`，其餘同 `read`。
 pub fn of(ask: &Ask, ctx: &Context) -> Result<Option<Line>, String> {
     if ask.tool != "Bash" {
         return Ok(None);

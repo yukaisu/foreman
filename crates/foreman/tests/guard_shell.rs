@@ -1468,6 +1468,13 @@ fn survives_huge_commands() {
     });
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 
+    // 真的工作資料夾路徑很長：花費照字數算時，上面那兩句平常的寫法會先被擋。
+    let deep = "/home/somebody/workspace/project/.claude/worktrees/project-1";
+    for command in [cds(20), places(9)] {
+        let got = read_within(&command, Path::new(deep), Path::new("/home/u"), ROOMY);
+        assert!(got.is_ok(), "{:?}", got.err());
+    }
+
     // 去過很多資料夾時 `$PWD` 當看不出來，不然每個都各列一次。
     let many: String = (0..5).map(|i| format!("cd d{i}; ")).collect();
     assert_eq!(line(&(many + "zz $PWD push")).calls("zz").len(), 1);
