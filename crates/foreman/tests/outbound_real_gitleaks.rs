@@ -183,3 +183,51 @@ fn copied_rules_match_the_original() {
         assert!(ours.contains(&format!("id = \"{id}\"")), "少了 {id}");
     }
 }
+
+/// 合併前查別人推的提交：真的 gitleaks 認得出內容、認不出標題或檔名裡同一串值時，停下的原因也不印那串值。
+/// 值跟變數名同一行、在下一行（YAML、JSON）、網址裡的短密碼各試標題與檔名。
+#[test]
+#[ignore = "要真的 gitleaks：FOREMAN_TEST_GITLEAKS=<路徑> … -- --ignored"]
+fn the_merge_reason_never_prints_a_value_from_someone_elses_commit() {
+    let s = site("real-gl-merge");
+    s.coded(1, "pub fn a() { 1; }\n");
+    assert_passed(push(&s, 4));
+    let mut order = s.gh_order(1, 5, "open-pr", None, &[]);
+    order.outbound = Some(spec());
+    let pr = workspace_common::pr_of(&s.gh_act(&order));
+    // 從固定的種子算：隨機的偶爾太規律，gitleaks 看亂度就不當它是金鑰。字母往後挪、混大小寫，亂度才夠；數字留著（沒數字也不認）。
+    let hex = foreman_core::snapshot::fingerprint(b"merge reason");
+    let shift = |(i, c): (usize, u8)| match c {
+        b'0'..=b'9' => char::from(c),
+        _ if i % 2 == 0 => char::from(c - b'a' + b'A' + (i % 19) as u8),
+        _ => char::from(c + (i % 19) as u8),
+    };
+    let long: String = hex.bytes().enumerate().take(40).map(shift).collect();
+    let short = format!("Zq{}w", &long[..1]);
+    let b = "foreman/1217-1";
+    for (value, text) in [
+        (&long, format!("api_token = \"{long}\"\n")),
+        (&long, format!("api_token:\n  {long}\n")),
+        (&long, format!("{{\n  \"api_token\":\n  \"{long}\"\n}}\n")),
+        (&short, format!("redis://app:{short}@db.internal/0\n")),
+    ] {
+        for (file, message) in [
+            ("c.yml".to_string(), format!("換金鑰 {value}")),
+            (format!("{value}.yml"), "加設定".to_string()),
+        ] {
+            s.reset_remote(b, &pr.head);
+            let head = s.push_other_with(b, &file, &text, &message);
+            let mut order = s.gh_order(1, 6, "merge", Some(pr.clone()), &[&head]);
+            order.outbound = Some(spec());
+            let o = s.gh_act(&order);
+            let missed = format!("真的 gitleaks 沒認出來：{file}、{text}");
+            assert!(!format!("{o:?}").contains("merged"), "{missed}");
+            let why = broken(o);
+            assert!(
+                why.contains("像金鑰（"),
+                "真的 gitleaks 沒認出來：{text}{why}"
+            );
+            assert!(!why.contains(value.as_str()), "{why}");
+        }
+    }
+}

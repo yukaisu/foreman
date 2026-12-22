@@ -6,7 +6,7 @@
 //!   帶 `--config` 時資料夾裡的 `.gitleaks.toml` 不會被讀；`--gitleaks-ignore-path <空檔>` 讓 repo 的 `.gitleaksignore` 不算；
 //!   `--ignore-gitleaks-allow` 讓行尾的 `gitleaks:allow` 失效。拿掉 `GITLEAKS_` 開頭的環境變數（不讓外面改設定）。
 //! - 結束碼 0 → 乾淨；42（`--exit-code 42`）→ 讀標準輸出的 JSON；其他、超過時限（砍掉）、JSON 讀不懂、行號對不回去 → 出錯。
-//! - 命中只取 `RuleID` 與 `StartLine`，不讀 `Secret` 欄（帶了 `--redact`，本來也是遮掉的）；出錯原因只寫哪一種錯與結束碼，
+//! - 命中只取 `RuleID`、`StartLine`、`EndLine`，不讀 `Secret` 欄（帶了 `--redact`，本來也是遮掉的）；出錯原因只寫哪一種錯與結束碼，
 //!   不附 gitleaks 的輸出原文（可能夾著那串值）。
 
 use super::OutboundSpec;
@@ -27,12 +27,19 @@ const FOUND: i32 = 42;
 /// 卡住（機器忙到不行、gitleaks 壞掉）時不讓推送那格一直佔著。常常大推送被這個打斷時再放寬。
 pub const LIMIT: Duration = Duration::from_secs(120);
 
+/// 一筆命中：從第幾行到第幾行（從 1 起算）、規則名。值寫在變數名的下一行時（YAML、JSON 常見）`first` 是變數名那行。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawHit {
+    pub first: usize,
+    pub last: usize,
+    pub rule: String,
+}
+
 /// 查完的結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Scan {
     Clean,
-    /// 命中的（第幾行（從 1 起算）, 規則名）。
-    Hits(Vec<(usize, String)>),
+    Hits(Vec<RawHit>),
     /// 沒查完：原因（不附 gitleaks 的輸出原文）、是不是逾時（放棄收尾時逾時會再試，其他一律停）。
     Error {
         why: String,
@@ -122,7 +129,7 @@ pub fn scan(spec: &OutboundSpec, text: &[u8], lines: usize) -> Scan {
 }
 
 /// 讀 gitleaks 的 JSON：每筆的規則名與行號。讀不懂、行號不在 1..=`lines` 回錯（不附原文）。
-fn read_hits(out: &[u8], lines: usize) -> Result<Vec<(usize, String)>, String> {
+fn read_hits(out: &[u8], lines: usize) -> Result<Vec<RawHit>, String> {
     let v: Value = serde_json::from_slice(out).map_err(|_| "gitleaks 的輸出讀不懂".to_string())?;
     let rows = v.as_array().ok_or("gitleaks 的輸出不是清單")?;
     let mut hits = Vec::new();
@@ -137,7 +144,13 @@ fn read_hits(out: &[u8], lines: usize) -> Result<Vec<(usize, String)>, String> {
                 "gitleaks 說第 {line} 行，送去的只有 {lines} 行，對不回去"
             ));
         }
-        hits.push((line, rule.to_string()));
+        // 沒給或給得比起始行小就當成一行；超過送去的行數就算到最後一行。
+        let last = r["EndLine"].as_u64().and_then(|n| usize::try_from(n).ok());
+        hits.push(RawHit {
+            first: line,
+            last: last.unwrap_or(line).clamp(line, lines),
+            rule: rule.to_string(),
+        });
     }
     if hits.is_empty() {
         return Err(format!("gitleaks 回結束碼 {FOUND} 卻沒列出任何一筆"));

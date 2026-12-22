@@ -490,7 +490,7 @@ export function sendBackNotes(to) {
 export function sendBackFromOthers(to) {
   return [
     `〔送回去修〕：退回${to ? `「${to}」` : '前面那格'}重看檢查；AI 改不到別人推的提交，要先在 GitHub 處理好。`,
-    '〔放行重跑〕：從頭再查一次；都過了、而且還是你同意過的那一版，就直接合；沒過就再停下。',
+    '〔放行重跑〕：從頭再查一次；都過了、而且還是你同意過的那一版，就直接合；沒過就不合。',
   ];
 }
 

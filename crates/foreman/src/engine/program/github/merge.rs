@@ -360,7 +360,10 @@ fn say_keys(
         let place = match h.at {
             // 說明與檔名那兩種的「在哪」自己就帶「提交 <短號>」。
             KeyAt::Commit if !leaks(&h.finding.where_) => h.finding.where_.clone(),
-            _ if leaks(&h.finding.where_) => format!("提交 {c}{title}{gap}的檔案內容"),
+            _ if leaks(&h.finding.where_) => {
+                let line = h.finding.where_.rsplit_once(" 第 ").map_or("", |(_, n)| n);
+                format!("提交 {c}{title}{gap}的一個檔（檔名裡可能有同一串字，不寫）第 {line}")
+            }
             _ => format!("提交 {c}{title}{gap}的 {}", h.finding.where_),
         };
         // 檔名是別人取的：換行這類控制字元換成空白，不然會多出一行、看起來像要你照貼的指令。

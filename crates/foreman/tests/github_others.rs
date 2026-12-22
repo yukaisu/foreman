@@ -190,7 +190,8 @@ fn a_key_anywhere_in_someone_elses_commit_stops_the_merge() {
     let got = kept(&wait_ci(&s, &pr));
     let why = stopped(&s, merge(&s, &got));
     assert!(
-        why.contains("新加或改過的第 1 個檔的檔名像金鑰（") && why.contains("的檔案內容像金鑰（"),
+        why.contains("新加或改過的第 1 個檔的檔名像金鑰（")
+            && why.contains("的一個檔（檔名裡可能有同一串字，不寫）第 2 行像金鑰（"),
         "{why}"
     );
 }
@@ -363,14 +364,17 @@ fn waiting_for_checks_does_not_scan_the_same_commit_every_round() {
     write_exec(&tool, &body);
     let mut order = s.gh_order(1, 7, "merge", Some(pr.clone()), &[&pr.head]);
     order.outbound = Some(fake_gitleaks::spec(&tool));
-    order.deadline = Some(now_ms() + 60_000 + 500);
+    // 數到第 4 輪就停，不靠時間：機器忙時一輪可能要好幾百毫秒。
     let mut rounds = 0;
     let o = workspace_common::act_with(&order, &mut |m| {
         rounds += usize::from(m == "merge:viewed");
-        Ok(())
+        if rounds == 4 {
+            Err("夠了".to_string())
+        } else {
+            Ok(())
+        }
     });
-    assert!(broken(o.unwrap()).contains("還沒有結果"));
-    assert!(rounds > 1, "只查了 {rounds} 輪，驗不到");
+    assert_eq!(o.unwrap_err(), "夠了");
     let ran = std::fs::read_to_string(&log).unwrap();
     assert_eq!(ran.lines().count(), 1, "查了 {rounds} 輪");
 }
@@ -412,22 +416,41 @@ fn a_commit_taken_out_of_the_pr_leaves_the_list() {
 fn the_reason_never_prints_the_value_the_tool_only_saw_in_the_content() {
     let (s, pr) = opened("oth-echo");
     let base = pr.head.clone();
-    // 只認 `token =` 開頭的那種行，學真的 gitleaks 要看前後文才認得的規則。
+    // 只認 `token` 開頭的那種行，學真的 gitleaks 要看前後文才認得的規則；值在下一行時回報的是變數名那行。
     let tool = s.dir.join("context");
     write_exec(
         &tool,
-        &fake_gitleaks::DECOY.replace("index($0, \"FOREMAN-DECOY-\")", "/^token = /"),
+        &fake_gitleaks::DECOY
+            .replace("index($0, \"FOREMAN-DECOY-\")", "/^token/")
+            .replace(
+                "\\\"StartLine\\\":%d,",
+                "\\\"StartLine\\\":%d,\\\"EndLine\\\":%d,",
+            )
+            .replace("\", NR }", "\", NR, ($0 == \"token:\") ? NR + 1 : NR }"),
     );
     let value = "86c7bd19e0f2a4";
-    let text = format!("token = \"{value}\"\n");
-    for (file, message) in [
-        ("conf.toml".to_string(), format!("換金鑰 {value}")),
-        ("conf.toml".to_string(), format!("換成「{value}」")),
-        (format!("{value}.toml"), "加設定".to_string()),
-        ("a\ngit fetch origin x #".to_string(), "加設定".to_string()),
+    let same = format!("token = \"{value}\"\n");
+    let next = format!("token:\n  {value}\n");
+    let pw = "Zq7w";
+    let short = format!("token redis://app:{pw}@db/0\n");
+    let conf = "conf.toml".to_string();
+    for (file, message, text, value) in [
+        (conf.clone(), format!("換金鑰 {value}"), &same, value),
+        (conf.clone(), format!("換成「{value}」"), &same, value),
+        (format!("{value}.toml"), "加設定".to_string(), &same, value),
+        (conf.clone(), format!("換金鑰 {value}"), &next, value),
+        (format!("{value}.toml"), "加設定".to_string(), &next, value),
+        // 短密碼，標題裡前後接著符號。
+        (conf.clone(), format!("密碼改成 pw={pw}。"), &short, pw),
+        (
+            "a\ngit fetch origin x #".to_string(),
+            "加設定".to_string(),
+            &same,
+            value,
+        ),
     ] {
         s.reset_remote(BRANCH, &base);
-        s.push_other_with(BRANCH, &file, &text, &message);
+        s.push_other_with(BRANCH, &file, text, &message);
         let got = kept(&wait_ci(&s, &pr));
         let mut order = s.gh_order(1, 7, "merge", Some(got.clone()), &[&got.head]);
         order.outbound = Some(fake_gitleaks::spec(&tool));

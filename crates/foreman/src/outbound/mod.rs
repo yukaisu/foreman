@@ -43,8 +43,9 @@ use crate::engine::program::github::{Step, gh_ok};
 use crate::github::gh::{Gh, GhOut};
 use crate::workspace::git::Git;
 use crate::workspace::lossy;
-use gitleaks::Scan;
+use gitleaks::{RawHit, Scan};
 use serde::{Deserialize, Serialize};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 /// 查的設定：每張程式派工單都帶（`ProgramOrder::outbound`）。沒有 → 推送、開 PR、放棄收尾都不送。
@@ -128,8 +129,11 @@ pub enum Verdict {
 /// 送去 gitleaks 的第一行（見 `check`）。
 const HEAD_LINE: &[u8] = b"foreman outbound scan\n";
 
-/// 只查金鑰的那一段：回像金鑰的那幾筆（`pieces` 的第幾筆、哪一種）；沒查完回 `Verdict::Error`。
-fn scan_keys(spec: &OutboundSpec, pieces: &[Piece]) -> Result<Vec<(usize, String)>, Verdict> {
+/// 只查金鑰的那一段：回像金鑰的那幾筆（`pieces` 的第幾筆到第幾筆、哪一種）；沒查完回 `Verdict::Error`。
+fn scan_keys(
+    spec: &OutboundSpec,
+    pieces: &[Piece],
+) -> Result<Vec<(RangeInclusive<usize>, String)>, Verdict> {
     // 第一行固定放一句純文字：gitleaks 從標準輸入讀時看開頭幾個字判斷是不是二進位檔，第一行以 `MZ`、`%PDF` 這類開頭
     // 就整份跳過、回乾淨（12-21 實測 8.30.1）；第一行是工作標題或提交說明，碰到這種標題整件工作都會查不到。
     let mut text = HEAD_LINE.to_vec();
@@ -141,14 +145,17 @@ fn scan_keys(spec: &OutboundSpec, pieces: &[Piece]) -> Result<Vec<(usize, String
         Scan::Clean => Ok(Vec::new()),
         Scan::Hits(hits) => hits
             .into_iter()
-            .map(|(line, rule)| {
+            .map(|RawHit { first, last, rule }| {
                 // 第 1 行是固定那句，第 2 行起才是 `pieces`。
-                let at = line.checked_sub(2).filter(|i| *i < pieces.len());
+                let at = first.checked_sub(2).filter(|i| *i < pieces.len());
                 let at = at.ok_or_else(|| Verdict::Error {
-                    why: format!("gitleaks 說固定開頭那行（第 {line} 行）像金鑰，對不回去"),
+                    why: format!("gitleaks 說固定開頭那行（第 {first} 行）像金鑰，對不回去"),
                     timeout: false,
                 })?;
-                Ok((at, format!("像金鑰（{}）", gitleaks::say_rule(&rule))))
+                Ok((
+                    at..=last - 2,
+                    format!("像金鑰（{}）", gitleaks::say_rule(&rule)),
+                ))
             })
             .collect(),
         Scan::Error { why, timeout } => Err(Verdict::Error { why, timeout }),
@@ -164,25 +171,36 @@ pub enum KeyAt {
     File,
 }
 
-/// 別人推的提交裡一筆像金鑰的：哪個提交、在哪、哪一種。查到的那一行只留在這裡比對（`shares`），不給別人讀、不印。
+/// 別人推的提交裡一筆像金鑰的：哪個提交、在哪、哪一種。查到的那幾行只留在這裡比對（`shares`），不給別人讀、不印。
 #[derive(Clone, PartialEq, Eq)]
 pub struct KeyHit {
     pub commit: String,
     pub at: KeyAt,
     pub finding: Finding,
-    line: Vec<u8>,
+    lines: Vec<Vec<u8>>,
 }
 
-/// 共用幾個連續的字就當成可能是同一串值。6：短的明碼密碼也常有這麼長；再短，`config` 這種普通字以外的巧合會變多，
-/// 標題與檔名就常常不寫。寧可少寫，按標題找不到提交還有短號。
+/// 標題、檔名跟查到的那幾行共用這麼多個連續的字，就當成可能是同一串值。再短會連常見字的一部分都算進去。
 const SHARED: usize = 6;
+/// 比 `SHARED` 短的密碼：標題、檔名裡一整段英數字（前後是空白、符號或中文）整段出現在查到的那幾行裡也算。
+/// 3：`gitleaks.toml` 抄來的規則最短從 3 個字就認成密碼。那邊放寬到更短時跟著改。
+const WORD: usize = 3;
 
 impl KeyHit {
-    /// `text`（標題、檔名）跟查到的那一行有沒有共用 `SHARED` 個以上連續的英數字或符號（空白、中文不算）。
+    /// `text`（標題、檔名）裡可能有這一筆查到的值。寧可多算：算到的只是少寫標題或檔名，漏算就把金鑰寫進工作紀錄。
+    /// 認不出：不是英數字與符號的密碼（中文、表情符號）。
     pub fn shares(&self, text: &str) -> bool {
+        let seen = |w: &[u8]| self.lines.iter().any(|l| find(l, w).is_some());
+        let whole = |keep: fn(&u8) -> bool| {
+            text.as_bytes()
+                .split(|b| !keep(b))
+                .any(|w| w.len() >= WORD && seen(w))
+        };
         text.as_bytes()
             .windows(SHARED)
-            .any(|w| w.iter().all(u8::is_ascii_graphic) && find(&self.line, w).is_some())
+            .any(|w| w.iter().all(u8::is_ascii_graphic) && seen(w))
+            || whole(u8::is_ascii_graphic)
+            || whole(u8::is_ascii_alphanumeric)
     }
 }
 
@@ -234,11 +252,12 @@ pub fn keys_in(spec: Option<&OutboundSpec>, control: &Path, commits: &[String]) 
     let mut found: Vec<KeyHit> = Vec::new();
     match scan_keys(spec, &pieces) {
         Ok(hits) => {
-            for (i, kind) in hits {
+            for (at, kind) in hits {
+                let i = *at.start();
                 let hit = KeyHit {
                     commit: from[i].0.clone(),
                     at: from[i].1,
-                    line: pieces[i].text.clone(),
+                    lines: pieces[at].iter().map(|p| p.text.clone()).collect(),
                     finding: Finding {
                         where_: pieces[i].where_.clone(),
                         kind,
@@ -273,7 +292,8 @@ pub fn check(spec: &OutboundSpec, repo: &Path, pieces: &[Piece]) -> Verdict {
     };
     match scan_keys(spec, pieces) {
         Ok(hits) => {
-            for (i, kind) in hits {
+            for (at, kind) in hits {
+                let i = *at.start();
                 add(Finding {
                     where_: pieces[i].where_.clone(),
                     kind,
