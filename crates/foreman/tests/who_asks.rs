@@ -209,7 +209,7 @@ fn a_login_from_this_machine_itself_is_not_you() {
     assert!(job_ai(&f.who(100, &[("CLAUDECODE", "1")])).contains("127.0.0.1"));
 }
 
-/// 看不出從哪登入：不收，寫得出原因。最後一列守順序：標「不是遠端」卻寫了來源，要看來源。
+/// 看不出從哪登入：不收，寫得出原因。`REMOTE=0` 那列守順序：標「不是遠端」卻寫了來源，要看來源。
 #[test]
 fn a_login_of_unknown_origin_is_not_you() {
     let f = Fake::new("who-origin");
@@ -231,6 +231,9 @@ fn a_login_of_unknown_origin_is_not_you() {
         f.login(text);
         assert_eq!(job_ai(&f.who(100, &[])), why, "{text:?}");
     }
+    // 沒帶網卡的 fe80:: 位址，系統答不出是不是這台：不當成別台。
+    f.login("REMOTE=1\nREMOTE_HOST=fe80::1\n");
+    assert!(job_ai(&f.who(100, &[])).contains("分不出 fe80::1 是不是這台機器"));
     std::fs::remove_file(f.roots.logins.join("7")).unwrap();
     assert!(job_ai(&f.who(100, &[])).contains("讀不到這次登入的紀錄"));
 }
