@@ -768,6 +768,30 @@ fn a_run_that_never_compared_is_compared_next_time() {
     assert_eq!(s.keeper(8).leftover(), Ok(()), "讀不懂只停一次");
 }
 
+/// 起點檔讀不懂：停下的原因與頁頂那句不帶檔的內容（AI 改得到它）；夾了不是文字的位元組也算讀不懂。
+#[test]
+fn a_bad_starting_point_is_not_quoted() {
+    let s = scene("bad-before");
+    let at = before_path(&s.runs, JOB);
+    let text = "sk-Ant0123456789ABCDEFabcdef0123 me@example.com\n\u{202e}abc";
+    write(&at, text).unwrap();
+    let stop = s.keeper(1).leftover().unwrap_err();
+    for text in [&stop.reason, stop.alert.as_ref().unwrap()] {
+        assert!(text.contains("不是合法 JSON"), "{text}");
+        for w in ["sk-Ant", "me@", "\n", "\u{202e}"] {
+            assert!(!text.contains(w), "{text}");
+        }
+    }
+    s.keeper(2).take().unwrap();
+    let mut bytes = std::fs::read(&at).unwrap();
+    let mark = b"\"worker_path\":\"";
+    let n = bytes.windows(mark.len()).position(|w| w == mark).unwrap();
+    bytes.insert(n + mark.len() + 1, 0xff);
+    write(&at, bytes).unwrap();
+    let stop = s.keeper(3).leftover().unwrap_err();
+    assert!(stop.reason.contains("不是 UTF-8"), "{}", stop.reason);
+}
+
 /// 做完時起點不見了、被換成別次的：當成有變。
 #[test]
 fn a_missing_or_replaced_starting_point_counts_as_changed() {
@@ -866,8 +890,10 @@ fn traps_do_not_hang_or_eat_memory() {
     create_dir_all(result.parent().unwrap()).unwrap();
     fifo(&result);
     assert!(leftover(2).is_err(), "結果檔是管道：當成沒比過");
-    remove_file(&result).unwrap();
-    let sparse = std::fs::File::create(&result).unwrap();
+    // 上面那次停下後，起點檔換成第 2 次的：下一次看的是第 2 次的結果檔。
+    let second = run_dir(&s.runs, JOB, 2).join(RESULT_FILE);
+    create_dir_all(second.parent().unwrap()).unwrap();
+    let sparse = std::fs::File::create(&second).unwrap();
     sparse.set_len(3 << 30).unwrap();
     assert!(leftover(2).is_err(), "結果檔大得離譜：當成沒比過");
     fifo(&before_path(&s.runs, JOB));

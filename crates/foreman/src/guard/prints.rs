@@ -24,7 +24,7 @@
 use super::{Place, PlaceKind, files, machine, mask, normalize};
 use crate::engine::program::message as program_message;
 use crate::store::{JobId, Millis};
-use crate::worker::message::{RESULT_FILE, parse_json, run_dir, write_json};
+use crate::worker::message::{RESULT_FILE, ReadError, parse_json, run_dir, write_json};
 use crate::worker::run::now_ms;
 use crate::{taipei, workspace};
 use foreman_core::snapshot::fingerprint;
@@ -45,8 +45,9 @@ const SMALL: u64 = 1024 * 1024;
 /// 什麼時候放寬：真的執行檔接近它時。
 const MAX_READ: u64 = 512 * 1024 * 1024;
 
-/// 結果檔、起點檔最多讀多大：平常幾十 KB。什麼時候放寬：AI 交的文字真的接近它時。
-const MAX_RESULT: u64 = 64 * 1024 * 1024;
+/// 結果檔、起點檔最多讀多大：平常幾十 KB，盯滿 `MAX_SEEN` 個檔約 6 MB。解開後記憶體約是檔案的十幾倍，所以不能太大。
+/// 什麼時候放寬：`MAX_SEEN` 調大、或 AI 交的文字真的接近它時。
+const MAX_RESULT: u64 = 16 * 1024 * 1024;
 
 /// 已經有這麼多處有變就不再一處一處問 git（每處要起好幾次）：反正要停下，只剩「變了幾處」會多算提交過的。
 /// 什麼時候調：常常看到幾處裡混著提交過的時。
@@ -242,6 +243,13 @@ struct Before {
     /// 在 git 裡的那幾處（鍵是 `Spot::path`）。
     repos: BTreeMap<String, Repo>,
     seen: Seen,
+}
+
+/// 結果檔裡只要這一欄：不整份解開，AI 塞很大的內容也不吃記憶體。
+#[derive(Deserialize)]
+struct ComparedOnly {
+    #[serde(default)]
+    compared: bool,
 }
 
 fn file_name(job: JobId) -> String {
@@ -837,10 +845,12 @@ impl Keeper {
             Err(e) if gone(&e) => return Ok(None),
             Err(e) => return Err(e.to_string()),
         };
-        let text = String::from_utf8_lossy(&bytes);
-        parse_json(&text, FORMAT)
-            .map(Some)
-            .map_err(|e| e.to_string())
+        let text = String::from_utf8(bytes).map_err(|_| "不是 UTF-8 文字".to_string())?;
+        // 原因會印在頁頂：不帶檔的原文（`ReadError` 印出來會帶開頭 200 字），解析器那句也遮過。
+        parse_json(&text, FORMAT).map(Some).map_err(|e| match e {
+            ReadError::Bad { why, .. } => shown(&why, SHOWN_CHARS),
+            ReadError::Io(e) => e.to_string(),
+        })
     }
 
     /// 寫起點檔。同名的暫存檔、被換成資料夾的起點檔先拿掉：前者是管道會一直等，後者蓋不過去、每次再試都停。
@@ -880,8 +890,8 @@ impl Keeper {
             .any(|name| {
                 read_regular(&dir.join(name), MAX_RESULT)
                     .ok()
-                    .and_then(|(b, _)| serde_json::from_slice::<serde_json::Value>(&b).ok())
-                    .is_some_and(|v| v["compared"] == true)
+                    .and_then(|(b, _)| serde_json::from_slice::<ComparedOnly>(&b).ok())
+                    .is_some_and(|f| f.compared)
             })
     }
 
