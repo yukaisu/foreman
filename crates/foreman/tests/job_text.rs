@@ -10,6 +10,7 @@ mod store_common;
 
 use foreman::cmd_job::text::{self, DeniedItem, Steps};
 use foreman::cmd_job::{act, code, db_path};
+use foreman::guard::model::OFF_RULE;
 use foreman::guard::{BY_AUTO_MODE, Layer};
 use foreman::inbox::door::Door;
 use foreman::store::denials::{Denied, DeniedRow};
@@ -971,6 +972,7 @@ fn denied_lines_match_the_table_shared_with_the_web_page() {
         );
     }
     assert!(shared.iter().any(|r| r["by"] == BY_AUTO_MODE));
+    assert!(shared.iter().any(|r| r["rule"] == OFF_RULE));
 }
 
 /// 「開始做」後面接的模型：有就印（終端機的控制字元換掉）；AI 的格子結束了還沒有、或早到沒有那一列才寫沒寫；
