@@ -220,7 +220,7 @@ pub struct Config {
     pub ai_env: BTreeMap<String, String>,
     pub ai_env_remove: Vec<String>,
     /// 開場照這台機器算好的受保護位置（`guard::machine::of_machine`），每張派工單都帶。`Config::new` 給空的：
-    /// 只有 `foreman run --ai claude` 填（`cmd_run.rs`），升版檢查只有預設的與 AI 資料夾裡那幾樣。
+    /// 只有 `foreman run --ai claude` 填（`cmd_run.rs`），升版檢查只有預設的、誘餌登入的資料夾與 AI 資料夾裡那幾樣。
     pub own_places: Vec<Place>,
     /// 有值時派工單 `ai.argv` 的第一個換成它現在的值（開著時換版，見 `AiProgram`）。`Config::new` 給 `None`。
     pub ai_program: Option<AiProgram>,

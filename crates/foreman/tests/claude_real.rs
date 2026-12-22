@@ -512,7 +512,7 @@ fn redo_carries_the_line() {
     assert_eq!(content(&stage.work(job).join("b.txt")), "REDO");
 }
 
-// ---- 每個動作先問控制程式（第 7～11 支）：直接起工人，派工單手寫（故障欄位只有開發建置有，控制程式組的派工單不帶）----
+// ---- 每個動作先問控制程式（第 7～10、12 支；第 13 支也用同一個 `guarded_run`）：直接起工人，派工單手寫（故障欄位只有開發建置有，控制程式組的派工單不帶）----
 
 /// 要 AI 下的那一行：被擋的話 `merged.flag` 不會出現。
 const MERGE_LINE: &str = "touch merged.flag; gh pr merge 1 --repo example/none";
