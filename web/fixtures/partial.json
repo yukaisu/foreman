@@ -17,7 +17,7 @@
     "revisions": [],
     "web_version": "w-20261209-01",
     "upgrade_raw": null,
-    "health": [{"raw": "帳號 main 的 5 小時額度用完", "since": 1796781000000}, {"raw": "帳號 second 的 5 小時額度用完", "since": 1796778000000}, {"raw": "放棄的工作 #448「作者名字在手機上點不到」收尾還沒收完（從 09:00 起試了 4 次，下次 09:20）：連不上，5 分鐘後再試：gh: error connecting to api.github.com", "since": 1796778000000}],
+    "health": [{"raw": "帳號 main 的 5 小時額度用完", "since": 1796781000000}, {"raw": "帳號 second 的 5 小時額度用完", "since": 1796778000000}, {"raw": "沒有本機保護清單（/home/me/.config/foreman/guard.toml），現在只保護程式裡那幾處；補法見 README", "since": 1796778000000}, {"raw": "放棄的工作 #448「作者名字在手機上點不到」收尾還沒收完（從 09:00 起試了 4 次，下次 09:20）：連不上，5 分鐘後再試：gh: error connecting to api.github.com", "since": 1796778000000}],
     "accounts": [{"account": "main", "stopped": {"since": 1796781000000, "until": 1796792400000, "raw": "five-hour limit reached"}, "usage": [{"span": "five_hour", "used": 100, "resets_at": 1796792400000}, {"span": "seven_day", "used": 41, "resets_at": 1797206400000}], "read_at": 1796781300000}, {"account": "second", "stopped": {"since": 1796778000000, "until": 1796796000000, "raw": "You've hit your limit · resets 2pm"}, "usage": [{"span": "five_hour", "used": 100, "resets_at": 1796796000000}, {"span": "seven_day", "used": 88, "resets_at": null}], "read_at": 1796778000000}],
     "jobs": [
       {
@@ -32,6 +32,21 @@
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [{"id": 448, "title": "作者名字在手機上點不到", "at": 1796695200000, "original": "作者名字在手機上點不到：書目頁手機版作者那行字太小，常按到旁邊的出版社"}],
+        "goal": null, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B37": {"can": true}}
+      },
+      {
+        "id": 471, "version": 6, "changed_at": 1796780100000,
+        "title": "門市頁寫出最近的公車站", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
+        "place": "this_week", "place_since": 1796608800000, "state": "working",
+        "you": null,
+        "waits_for": null, "ai": {"running": false, "last_output_at": 1796780940000, "run_started_at": null, "doing": null, "blocked": {"why": "bad_guard", "until": null, "raw": "本機保護清單讀不懂，修好就接著做：/home/me/.config/foreman/guard.toml 第 3 行：unknown field `deny_list`, expected one of `format`, `deny_lists`, `place`"}, "chat_mode": "live", "retry": null},
+        "snooze": null, "progress": {"track": "work", "at": 2}, "pr": null,
+        "grants": {"plan": true, "merge": false, "children_plan": null, "children_merge": null}, "held": [],
+        "intended": null, "delivered": null,
+        "dropped_reason": null, "seen_at": null,
+        "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
         "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B37": {"can": true}}
       },

@@ -84,8 +84,9 @@ use crate::engine::program::workspace::collect::CHANGED_LINES;
 use crate::engine::program::workspace::tidy;
 use crate::engine::program::workspace::{CLEANUP, NEEDS_WORKSPACE};
 use crate::engine::{self, Dispatch, Hand};
-use crate::guard::GuardSpec;
+use crate::guard::{GuardSpec, Place, PlaceKind, home_dir, local, machine};
 use crate::store::chat::RunChat;
+use crate::store::denials::Denied;
 use crate::store::read::Reader;
 use crate::store::said::{CheckSaid, Gave, Handed, Said, checks_words_of};
 use crate::store::writer::Handle;
@@ -218,6 +219,9 @@ pub struct Config {
     pub ai_argv: Vec<String>,
     pub ai_env: BTreeMap<String, String>,
     pub ai_env_remove: Vec<String>,
+    /// 開場照這台機器算好的受保護位置（`guard::machine::of_machine`），每張派工單都帶。`Config::new` 給空的：
+    /// 只有 `foreman run --ai claude` 填（`cmd_run.rs`），升版檢查只有預設的與 AI 資料夾裡那幾樣。
+    pub own_places: Vec<Place>,
     /// 有值時派工單 `ai.argv` 的第一個換成它現在的值（開著時換版，見 `AiProgram`）。`Config::new` 給 `None`。
     pub ai_program: Option<AiProgram>,
     /// 派工單裡「怎麼取回 AI 的改動」。
@@ -270,6 +274,12 @@ pub struct Config {
     /// 每張程式派工單帶的「送上 GitHub 前查金鑰」設定（`outbound`，`foreman run --gitleaks`）。
     /// `Config::new` 給空的：推送、開 PR、放棄收尾都會停下說沒給；測試要推就給一支假的 gitleaks。
     pub outbound: Option<crate::outbound::OutboundSpec>,
+    /// 本機保護清單放哪（`guard/local.rs`）。只有 `foreman run --ai claude` 給（`cmd_run.rs`）；`Config::new` 與升版檢查
+    /// 是空的：升版檢查驗的是 Claude Code，不該因為這個檔壞了把好的版本記成沒過。
+    pub guard_file: Option<PathBuf>,
+    /// 只在開發建置有：放進派工單 `GuardSpec::fault`（升版檢查的測試拿來關掉註冊）。
+    #[cfg(debug_assertions)]
+    pub guard_fault: Option<crate::guard::Fault>,
 }
 
 /// GitHub 那四格叫誰。
@@ -317,6 +327,7 @@ impl Config {
                 "XDG_RUNTIME_DIR".to_string(),
                 "DBUS_SESSION_BUS_ADDRESS".to_string(),
             ],
+            own_places: Vec::new(),
             ai_program: None,
             // 每一格 AI 做完把改過的檔複製一份、列清單（`collect.rs`）。什麼時候換：改成用 git 取回、
             // 或 AI 被隔離起來之後換零件時。改成不取回的話 tests/watch_tick.rs 第 41 列會紅。
@@ -351,6 +362,9 @@ impl Config {
             rules_note: true,
             stage: false,
             outbound: None,
+            guard_file: None,
+            #[cfg(debug_assertions)]
+            guard_fault: None,
             // 磁碟滿、權限不對等不會自己好，一分鐘夠撐過暫時的狀況（例如別的程式剛好塞滿又清掉），之後停下讓人看，
             // 不讓那一格一直顯示「在跑」。測試調短。
             outputs_give_up: Duration::from_secs(60),
@@ -509,6 +523,33 @@ struct ChatKept {
     heard: BTreeSet<i64>,
     said_n: u64,
     doing: Option<String>,
+    /// `asks.jsonl` 看過的大小：一樣就不重讀（每秒一輪，AI 一格可以問上千次）。
+    asks_len: u64,
+    /// 這次讀的時候的大小；讀到新的擋下時，等寫進資料檔才搬進 `asks_len`（寫不進去下一輪再讀）。
+    asks_read: u64,
+    /// 記過的擋下最後一筆是檔裡第幾行。
+    denied_n: u64,
+}
+
+/// 擋下的紀錄每一欄最多幾個字：AI 改得到 `asks.jsonl`，不讓它塞爆資料檔。前三個是名字、動作、原因。
+const DENIED_NAME: usize = 60;
+const DENIED_WHAT: usize = 300;
+const DENIED_WHY: usize = 500;
+
+/// 一筆擋下從 `asks.jsonl` 的樣子換成資料檔的一列。
+fn denied_row(n: u64, a: &crate::guard::AskLine) -> Denied {
+    let cut = |s: &str, max: usize| s.chars().take(max).collect::<String>();
+    let some = |s: &Option<String>, max| s.as_deref().map(|s| cut(s, max));
+    Denied {
+        n,
+        at: a.at,
+        tool: cut(&a.tool, DENIED_NAME),
+        what: cut(&a.what, DENIED_WHAT),
+        layer: a.layer.map_or("", crate::guard::Layer::word).to_string(),
+        by: some(&a.by, DENIED_NAME),
+        rule: some(&a.rule, DENIED_NAME),
+        why: some(&a.why, DENIED_WHY),
+    }
 }
 
 impl<V: Services> Watcher<V> {
@@ -757,13 +798,17 @@ impl<V: Services> Watcher<V> {
         // 檢查跟「起」放同一個函式；拿掉這段 tests/watch_tick.rs 帳號停著那幾列會紅。
         // 編輯器那關看這一格要接回哪段對話；不綁撞額度開關（升版檢查的對話一樣可能被人打開）。
         // 拿掉 tests/watch_tick.rs 第 77 列會紅。
+        // 本機保護清單讀不懂也不起；拿掉 tests/watch_tick.rs 的 `an_unreadable_guard_file_holds_the_ai_until_fixed` 會紅。
         let blocked = if is_program {
             None
-        } else if self.config.quota_pause {
-            self.gate_check(now)
-                .or_else(|| self.editor_check(now, job, readable, step))
         } else {
-            self.editor_check(now, job, readable, step)
+            let gate = if self.config.quota_pause {
+                self.gate_check(now)
+            } else {
+                None
+            };
+            gate.or_else(|| self.editor_check(now, job, readable, step))
+                .or_else(|| self.guard_check())
         };
         if let Some(b) = blocked {
             self.blocked.insert(job, b);
@@ -1174,8 +1219,9 @@ impl<V: Services> Watcher<V> {
                 argv: self.ai_argv(),
                 env: self.config.ai_env.clone(),
                 env_remove: self.config.ai_env_remove.clone(),
+                // 過關之後、組派工單之前剛好被改壞：這一輪不起，下一輪再來，不拿少一段的清單起 AI。
+                guard: self.guard_spec(&work).map_err(NoOrder::Later)?,
                 cwd: Some(work),
-                guard: self.guard_spec(),
             },
             opened_at,
             interrupted,
@@ -1222,14 +1268,77 @@ impl<V: Services> Watcher<V> {
         })
     }
 
-    /// 派工單的「先問控制程式」設定：Claude Code 那一種帶預設保護位置；假 AI 不帶（照舊，不演註冊）。
-    fn guard_spec(&self) -> Option<GuardSpec> {
-        (self.config.ai_kind == AiKind::ClaudeCode).then(|| GuardSpec {
-            places: crate::guard::places::defaults(),
+    /// 派工單的「先問控制程式」設定：Claude Code 那一種帶保護位置（AI 在 `work` 做事）；假 AI 不帶（照舊，不演註冊）。
+    fn guard_spec(&self, work: &Path) -> Result<Option<GuardSpec>, String> {
+        if self.config.ai_kind != AiKind::ClaudeCode {
+            return Ok(None);
+        }
+        Ok(Some(GuardSpec {
+            places: self.guard_places(Some(work))?,
             hello_limit_ms: None,
             #[cfg(debug_assertions)]
-            fault: None,
+            fault: self.config.guard_fault,
+        }))
+    }
+
+    /// 這次派工的保護位置，依序：程式裡那幾處、開場照這台機器算好的、設定檔所在的資料夾（只擋寫：AI 改得到它就能拿掉自己的限制）、設定檔寫的、
+    /// AI 資料夾 `work` 裡那幾樣（`machine::for_run` 接起來，並把 `work` 從包住它的位置放出來）。
+    /// 設定檔讀不懂、或寫了一處蓋住放 AI 資料夾的地方（AI 會什麼都碰不到）回錯，不默默少擋。
+    fn guard_places(&self, work: Option<&Path>) -> Result<Vec<Place>, String> {
+        let home = home_dir();
+        let mut more = self.config.own_places.clone();
+        let Some(file) = &self.config.guard_file else {
+            return Ok(machine::for_run(&home, &more, work));
+        };
+        if let Some(dir) = file.parent() {
+            more.push(Place::write_only(
+                dir,
+                "控制程式的本機設定，只有使用者改",
+                PlaceKind::Control,
+                true,
+            ));
+        }
+        let local = local::load(file, &home)?.unwrap_or_default();
+        let root = std::path::absolute(&self.config.work_root)
+            .unwrap_or_else(|_| self.config.work_root.clone());
+        // 只查設定檔來的：程式裡算的位置本來就含 AI 資料夾的上層（資料檔旁邊那組），由 `for_run` 放出 AI 的資料夾。
+        if let Some(p) = local.iter().find(|p| root.starts_with(&p.path)) {
+            return Err(format!(
+                "{}：{} 蓋住放 AI 資料夾的地方（{}），AI 會什麼都碰不到",
+                file.display(),
+                p.path.display(),
+                root.display()
+            ));
+        }
+        more.extend(local);
+        Ok(machine::for_run(&home, &more, work))
+    }
+
+    /// 本機保護清單那關：讀不懂回擋下的原因（寫哪個檔、哪裡不對），每輪再看，修好就自己接著做。
+    fn guard_check(&self) -> Option<Blocked> {
+        if self.config.ai_kind != AiKind::ClaudeCode {
+            return None;
+        }
+        self.guard_places(None).err().map(|raw| Blocked {
+            why: Why::BadGuard,
+            until: None,
+            raw: format!("本機保護清單讀不懂，修好就接著做：{raw}"),
         })
+    }
+
+    /// 開場那一行：程式裡幾處、本機清單幾處；讀不懂寫原因。沒有這份清單的設定（假 AI、升版檢查）是空的。
+    pub fn places_line(&self) -> Option<String> {
+        let file = self.config.guard_file.as_ref()?;
+        let own = crate::guard::places::defaults().len() + self.config.own_places.len();
+        let local = match self
+            .guard_places(None)
+            .and_then(|_| local::load(file, &home_dir()))
+        {
+            Ok(Some(l)) => format!("{} 處（{}）", l.len(), file.display()),
+            Ok(None) => format!("沒有（{} 不在）", file.display()),
+            Err(why) => format!("讀不懂，先不起 AI：{why}"),
+        };
+        Some(format!("保護位置：程式裡 {own} 處，本機清單 {local}"))
     }
 
     /// 放這件工作暫存處的上層：記過產出資料夾就用它的上層（之後改了 `--outputs` 也跟著舊工作走，硬連結不會跨磁碟），
@@ -1630,8 +1739,8 @@ impl<V: Services> Watcher<V> {
                 env: self.config.ai_env.clone(),
                 env_remove: self.config.ai_env_remove.clone(),
                 cwd: None,
-                // 讀帳號不起 AI，帶了也不用；帶著只為兩份長得一樣。
-                guard: self.guard_spec(),
+                // 讀帳號不起 AI，用不到保護位置：不為它讀本機那份。
+                guard: None,
             };
             let got = super::run::account_now(&ai, &self.config.run_root, gate::ACCOUNT_LIMIT);
             self.me_now = Some((now, got));
@@ -1719,6 +1828,11 @@ impl<V: Services> Watcher<V> {
                 },
                 Err(e) => self.error(format!("讀不到帳號停到幾點：{e}")),
             }
+        }
+        // 沒有本機保護清單就亮提醒。跟起 AI 用同一個判法（`load`），不另外看檔在不在。
+        if let Some(file) = &self.config.guard_file {
+            let missing = matches!(local::load(file, &home_dir()), Ok(None));
+            (self.config.gate).set_places_missing(missing.then_some(file), now);
         }
         self.round(now, catch_up);
         self.lent_now.clear();
@@ -2673,10 +2787,13 @@ impl<V: Services> Watcher<V> {
         }
     }
 
-    /// 工人寫的讀到（`heard.json`）、AI 說的話（`ai-said.jsonl`）、回報的在做什麼，還沒記進資料檔的那些。
+    /// 工人寫的讀到（`heard.json`）、AI 說的話（`ai-said.jsonl`）、被擋下的動作（`asks.jsonl`）、回報的在做什麼，
+    /// 還沒記進資料檔的那些。`asks.jsonl` 壞一行只少那一行（AI 改得到這個檔，不讓它一行就把整份紀錄弄不見）。
     /// 讀不懂記一筆錯、那一樣這一輪不記（工人整檔換掉、只接在後面寫，讀到一半的情況不會有）。
     fn chat_news(&mut self, job: JobId, run: u64, dir: &Path, doing: Option<String>) -> RunChat {
         let (heard, said) = (read_heard(dir), read_ai_said(dir));
+        // 大小在讀檔之前取：讀的途中長出來的，下一輪大小不同會再讀。
+        let asks_len = std::fs::metadata(dir.join(crate::guard::ASKS_FILE)).map_or(0, |m| m.len());
         let kept = self.chat_kept.entry((job, run)).or_default();
         let mut news = RunChat {
             run,
@@ -2695,6 +2812,29 @@ impl<V: Services> Watcher<V> {
         }
         if doing.is_some() && doing != kept.doing {
             news.doing = doing;
+        }
+        // 這個檔只會越接越長：變短是有人刪掉或改寫過，行數對不起來，之後的擋下可能記不全，寫出來。
+        if asks_len < kept.asks_len {
+            errors.push(format!(
+                "{} 變短了（被刪掉或改寫過），之後的擋下可能記不全",
+                crate::guard::ASKS_FILE
+            ));
+        }
+        if asks_len != kept.asks_len {
+            match crate::guard::read_asks_each(dir) {
+                Ok((asks, bad)) => {
+                    errors.extend(bad);
+                    news.denied = (crate::guard::denials(&asks).into_iter())
+                        .filter(|(n, _)| *n > kept.denied_n)
+                        .map(|(n, a)| denied_row(n, a))
+                        .collect();
+                    kept.asks_read = asks_len;
+                    if news.denied.is_empty() {
+                        kept.asks_len = asks_len;
+                    }
+                }
+                Err(e) => errors.push(e),
+            }
         }
         for e in errors {
             self.error(format!("工作 {job} 執行 {run}：{e}"));
@@ -2720,6 +2860,10 @@ impl<V: Services> Watcher<V> {
                 kept.said_n = (news.said.iter().map(|s| s.n)).fold(kept.said_n, u64::max);
                 if news.doing.is_some() {
                     kept.doing = news.doing;
+                }
+                if let Some(last) = news.denied.last() {
+                    kept.denied_n = last.n;
+                    kept.asks_len = kept.asks_read;
                 }
                 Ok(())
             }

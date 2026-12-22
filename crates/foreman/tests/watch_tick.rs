@@ -19,6 +19,7 @@ use engine_common::{AI1, AI1_LIMIT, CRASH5, FakeClock, at, log_path, started, ta
 use foreman::engine::outside::AppendLog;
 use foreman::engine::program::message::{self as program_message, ProgramFinish, ProgramOutcome};
 use foreman::engine::{self, Dispatch, Engine};
+use foreman::guard::{ASKS_FILE, AskLine, Layer, append_ask};
 use foreman::store::MarkAct;
 use foreman::store::chat::{AiSaid, Heard};
 use foreman::store::read::Reader;
@@ -301,6 +302,11 @@ fn rig_account(name: &str, account: &str) -> Rig {
 }
 
 fn rig_with(name: &str, program: Option<watch::AiProgram>, account: Option<&str>) -> Rig {
+    rig_config(name, account, |c| c.ai_program = program)
+}
+
+/// 同 `rig`，設定由 `change` 改過。
+fn rig_config(name: &str, account: Option<&str>, change: impl FnOnce(&mut Config)) -> Rig {
     let dir = temp_dir(&format!("watch-{name}"));
     let (db, runs) = (dir.join("foreman.db"), dir.join("runs"));
     std::fs::create_dir_all(&runs).unwrap();
@@ -309,7 +315,7 @@ fn rig_with(name: &str, program: Option<watch::AiProgram>, account: Option<&str>
     let h = writer.handle();
     let sys = Sys::default();
     let mut config = config_as(&runs, account);
-    config.ai_program = program;
+    change(&mut config);
     let watcher = Watcher::new(h.clone(), Reader::open(&db).unwrap(), sys.clone(), config).unwrap();
     // 一輪處理要做的事不設上限：這支測的是巡查交工人、收工人的每一列情況、不是一輪上限；上限與輪流起頭由 engine_claim 第 9～11 列專門測。
     // 設了上限的話機器忙時一輪做不完、留到下一輪，「巡固定幾輪就要全部到位」的列會偶爾紅（2026-12-15 switch_forty 實測）。
@@ -3040,4 +3046,221 @@ fn row_73_retry_note_is_stored_with_the_beat_and_notifies() {
         .unwrap()
         .clone();
     assert_eq!(one["ai"]["retry"], serde_json::Value::Null, "{one}");
+}
+
+/// 扮演工人在 `asks.jsonl` 記一行；`n` 是工人數到第幾筆（巡查不看它）。
+fn ask_line(r: &Rig, job: JobId, n: u64, id: &str, verdict: &str) -> AskLine {
+    let line = AskLine {
+        n,
+        at: r.t,
+        tool_use_id: id.to_string(),
+        tool: "Bash".to_string(),
+        what: format!("指令 {id}"),
+        agent: None,
+        verdict: verdict.to_string(),
+        layer: (verdict == "deny").then_some(Layer::List),
+        rule: (verdict == "deny").then(|| "demo-merge".to_string()),
+        why: None,
+        by: None,
+    };
+    append_ask(&r.dir(job, 1), &line).unwrap();
+    line
+}
+
+/// 資料檔裡這件被擋下的：（第幾行, 動作）。
+fn denied(r: &Rig, job: JobId) -> Vec<(u64, String)> {
+    let rows = Reader::open(&r.db).unwrap().denials(job).unwrap();
+    rows.into_iter()
+        .map(|d| (d.denied.n, d.denied.what))
+        .collect()
+}
+
+/// 被擋下的動作下一輪就進資料檔（正在跑的那一格也看得到），不加版本號；准的不進去；控制程式重開不重寫。
+/// 檔沒變就不重讀：壞的那一行只在檔變了的那輪記一次錯，不會每秒記一次。
+#[test]
+fn denied_actions_reach_the_database_next_round() {
+    let mut r = rig("denied");
+    let job = r.open(AI1);
+    r.tick();
+    let (version, _) = r.version(job);
+    ask_line(&r, job, 1, "准的", "pass");
+    ask_line(&r, job, 2, "擋的", "deny");
+    r.tick();
+    assert_eq!(denied(&r, job), [(2, "指令 擋的".to_string())]);
+    assert_eq!(r.version(job).0, version, "擋下不加版本號");
+    let file = r.dir(job, 1).join(ASKS_FILE);
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes.extend("壞的一行\n".as_bytes());
+    std::fs::write(&file, bytes).unwrap();
+    r.tick();
+    assert!(r.has_error("第 3 行讀不懂"), "{:?}", r.w());
+    r.tick();
+    assert!(!r.has_error("第 3 行讀不懂"), "檔沒變卻又讀了一次");
+    // 工人碰到壞行會從第 1 筆重數：照檔裡第幾行記才不會撞號。
+    ask_line(&r, job, 1, "壞行之後", "deny");
+    r.restart();
+    r.tick();
+    let want = [
+        (2, "指令 擋的".to_string()),
+        (4, "指令 壞行之後".to_string()),
+    ];
+    assert_eq!(denied(&r, job), want);
+}
+
+/// 收結果那輪先讀最後一次：被擋下跟交結果落在同一輪也不會漏。AI 改得到這個檔：寫一個超大的數、塞很長的字、
+/// 弄壞一行，結果都照樣收得了，存進去的字截短。
+#[test]
+fn a_tampered_ask_log_does_not_stop_the_result() {
+    let mut r = rig("denied-result");
+    let job = r.open(AI1);
+    r.tick();
+    let mut line = ask_line(&r, job, u64::MAX, "x", "deny");
+    line.tool_use_id = "y".to_string();
+    line.what = "長".repeat(5_000);
+    line.why = Some("長".repeat(5_000));
+    append_ask(&r.dir(job, 1), &line).unwrap();
+    let file = r.dir(job, 1).join(ASKS_FILE);
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes.extend(b"{\n");
+    std::fs::write(&file, bytes).unwrap();
+    r.finish(job, 1, passed());
+    r.die(job, 1);
+    r.tick();
+    assert_eq!(r.status(job), Status::Done, "{:?}", r.w());
+    let rows = Reader::open(&r.db).unwrap().denials(job).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].denied.what.chars().count(), 300);
+    assert_eq!(rows[1].denied.why.as_ref().unwrap().chars().count(), 500);
+}
+
+/// 叫 Claude Code 那一種、本機保護清單放在暫存資料夾的 `config/guard.toml`（一開始不在）。
+fn rig_guard(name: &str) -> (Rig, PathBuf) {
+    let mut file = PathBuf::new();
+    let r = rig_config(name, None, |c| {
+        c.ai_kind = AiKind::ClaudeCode;
+        file = c.run_root.with_file_name("config").join("guard.toml");
+        c.guard_file = Some(file.clone());
+    });
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    (r, file)
+}
+
+fn guard_toml(path: &str) -> String {
+    format!("format = 1\n[[place]]\npath = {path:?}\nread = true\nwrite = true\nwhy = \"本機的\"\n")
+}
+
+/// 本機保護清單讀不懂：一支 AI 都不起、原因寫得出哪個檔；修好後下一輪自己起，不用按。
+#[test]
+fn an_unreadable_guard_file_holds_the_ai_until_fixed() {
+    let (mut r, file) = rig_guard("guard-bad");
+    std::fs::write(&file, "format = 1\ndeny_list = []\n").unwrap();
+    let job = r.open(AI1);
+    r.ticks(2);
+    assert!(r.starts().is_empty(), "讀不懂還起了工人：{:?}", r.starts());
+    let gate = r.engine.hand().config().gate.clone();
+    let b = gate.blocked(job).expect("要寫得出為什麼沒起");
+    assert_eq!(b.why.code(), "bad_guard");
+    assert!(
+        b.raw.contains(&file.display().to_string()) && b.raw.contains("deny_list"),
+        "{}",
+        b.raw
+    );
+    assert!(gate.places_health().is_none(), "檔在，不是沒有");
+    std::fs::write(&file, guard_toml("/srv/keys")).unwrap();
+    r.ticks(2);
+    assert_eq!(r.starts().len(), 1);
+    assert!(gate.blocked(job).is_none());
+    // 派工單帶到了：程式裡那幾處、設定檔自己所在的資料夾只擋寫、設定檔寫的，最後是 AI 資料夾裡那幾樣。
+    let places = r.order(job, 1).ai.guard.unwrap().places;
+    let own = foreman::guard::places::defaults();
+    assert_eq!(places[..own.len()], own[..]);
+    let rest: Vec<(&Path, bool, bool)> = places[own.len()..]
+        .iter()
+        .map(|p| (p.path.as_path(), p.read, p.write))
+        .collect();
+    let want = [
+        (file.parent().unwrap(), false, true),
+        (Path::new("/srv/keys"), true, true),
+    ];
+    let (listed, in_work) = rest.split_at(want.len());
+    assert_eq!(listed, want);
+    let work = work_root(&r.runs).join(format!("j{job}"));
+    assert!(!in_work.is_empty() && in_work.iter().all(|(p, ..)| p.starts_with(&work)));
+}
+
+/// 設定檔寫一處蓋住放 AI 資料夾的地方：AI 會什麼都碰不到，當成寫錯、不起。程式裡算的位置不查這條：
+/// 設定檔所在的資料夾剛好包住 AI 資料夾時照樣起得來。
+#[test]
+fn a_place_covering_the_ai_folders_is_refused_only_from_the_file() {
+    let (mut r, file) = rig_guard("guard-cover");
+    let above = work_root(&r.runs).parent().unwrap().to_path_buf();
+    std::fs::write(&file, guard_toml(above.to_str().unwrap())).unwrap();
+    let job = r.open(AI1);
+    r.tick();
+    assert!(r.starts().is_empty());
+    let b = r.engine.hand().config().gate.blocked(job).unwrap();
+    assert!(b.raw.contains("蓋住放 AI 資料夾的地方"), "{}", b.raw);
+
+    let mut r = rig_config("guard-above", None, |c| {
+        c.ai_kind = AiKind::ClaudeCode;
+        c.guard_file = Some(c.run_root.with_file_name("guard.toml"));
+    });
+    r.open(AI1);
+    r.tick();
+    assert_eq!(r.starts().len(), 1);
+}
+
+/// 沒有本機保護清單：照起 AI，頁頂亮提醒、一直沒有時開始時間不動；放好後下一輪提醒消失。
+#[test]
+fn a_missing_guard_file_only_lights_a_reminder() {
+    let (mut r, file) = rig_guard("guard-missing");
+    r.open(AI1);
+    r.tick();
+    assert_eq!(r.starts().len(), 1, "檔不在照起");
+    let gate = r.engine.hand().config().gate.clone();
+    let first = gate.places_health().expect("要亮提醒");
+    assert!(first.0.contains(&file.display().to_string()), "{}", first.0);
+    r.tick();
+    assert_eq!(gate.places_health(), Some(first));
+    std::fs::write(&file, guard_toml("/srv/keys")).unwrap();
+    r.tick();
+    assert!(gate.places_health().is_none(), "放好了提醒要收掉");
+}
+
+/// AI 把 `asks.jsonl` 換成管道檔（沒人寫就一直等）：巡查不能停在那裡，結果照收；檔變短了要寫得出來。
+#[test]
+fn a_pipe_in_place_of_the_ask_log_does_not_hang_the_round() {
+    let mut r = rig("denied-pipe");
+    let job = r.open(AI1);
+    r.tick();
+    ask_line(&r, job, 1, "a", "deny");
+    r.tick();
+    let file = r.dir(job, 1).join(ASKS_FILE);
+    std::fs::remove_file(&file).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&file).status();
+    assert!(made.unwrap().success());
+    // 卡住的話由這支放行，測試才會紅、不會一直等。
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let pipe = file.clone();
+    let rescue = std::thread::spawn(move || {
+        let late = std::time::Duration::from_secs(10);
+        let stuck = rx.recv_timeout(late) == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+        if stuck {
+            let _ = std::fs::OpenOptions::new().write(true).open(&pipe);
+        }
+        stuck
+    });
+    r.tick();
+    assert!(
+        r.has_error("變短了") && r.has_error("不是一般的檔"),
+        "{:?}",
+        r.w()
+    );
+    r.finish(job, 1, passed());
+    r.die(job, 1);
+    r.tick();
+    let _ = tx.send(());
+    assert!(!rescue.join().unwrap(), "巡查卡在讀管道檔");
+    assert_eq!(r.status(job), Status::Done);
+    assert_eq!(denied(&r, job).len(), 1, "先前記下的還在");
 }

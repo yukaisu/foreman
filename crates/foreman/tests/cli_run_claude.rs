@@ -24,7 +24,7 @@ use foreman::worker::message::{Launch, read_order, run_dir};
 use foreman::worker::name::Names;
 use foreman::worker::service::{Services, Systemd};
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -46,8 +46,15 @@ struct Scene {
 
 impl Scene {
     fn new(name: &str) -> Scene {
+        Scene::with_db_in(name, "")
+    }
+
+    /// 資料檔放在這支測試的資料夾（也是家目錄）底下的 `at`。
+    fn with_db_in(name: &str, at: &str) -> Scene {
         let dir = temp_dir(&format!("cli-run-claude-{name}"));
-        let db = dir.join("foreman.db");
+        let at = dir.join(at);
+        std::fs::create_dir_all(&at).unwrap();
+        let db = at.join("foreman.db");
         let tables = dir.join("tables");
         std::fs::create_dir_all(tables.join("p")).unwrap();
         std::fs::write(
@@ -92,6 +99,8 @@ impl Scene {
         c.env("FOREMAN_TEST_LINGER_MS", "3000");
         c.env("HOME", &self.dir)
             .env_remove("XDG_DATA_HOME")
+            // 本機保護清單在 `HOME` 底下的 `.config`：不讀這台機器真的那份。
+            .env_remove("XDG_CONFIG_HOME")
             .env("PATH", self.path())
             // 升版檢查第 13 項與編輯器偵測讀的登記資料夾：假 Claude Code 寫在它旁邊的 sessions/（`claude_fake`）。
             .env("CLAUDE_CONFIG_DIR", &self.bin);
@@ -327,11 +336,32 @@ fn code(c: u8) -> Option<i32> {
 /// 而且跟 `claude-check` 驗的時候寫的那份一模一樣（兩邊都叫同一個 `claude_config`）。
 #[test]
 fn verified_copy_is_used_and_launch_matches_claude_check() {
-    let s = Scene::new("verified");
+    // 資料檔跟正式的一樣放：這一整區 AI 不能寫，只放出它自己的資料夾。
+    let s = Scene::with_db_in("verified", ".local/share/foreman");
     let fake = fake_claude(&s.bin, "good");
     let copy = seed_passed(&s.paths, &fake, "2.1.346", 1);
-    let mut run = s.run();
-    run.wait_line("驗過的那一份", Duration::from_secs(10));
+    // 這台電腦自己的保護清單，經正式的路徑進得了派工單。
+    // gitleaks 不在 PATH 裡，設定與資料的資料夾也換了位置：看得出是照啟動參數與環境算的。
+    let gitleaks = s.dir.join("scan/gitleaks");
+    std::fs::create_dir_all(s.dir.join("scan")).unwrap();
+    worker_common::exec_file::write(&gitleaks, "#!/bin/sh\n");
+    let (conf, share) = (s.dir.join("conf"), s.dir.join("share"));
+    let config = conf.join("foreman");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("guard.toml"),
+        "format = 1\n[[place]]\npath = \"~/本機的\"\nread = true\nwrite = true\nwhy = \"x\"\n",
+    )
+    .unwrap();
+    let mut run = s.spawn(
+        true,
+        &["--gitleaks", gitleaks.to_str().unwrap()],
+        &[
+            ("XDG_CONFIG_HOME", conf.to_str().unwrap()),
+            ("XDG_DATA_HOME", share.to_str().unwrap()),
+        ],
+    );
+    run.wait_line("處，本機清單 1 處", Duration::from_secs(10));
     let order_dir = run_dir(&runs_dir(&s.db), 1, 1);
     let until = Instant::now() + Duration::from_secs(10);
     while !order_dir.join("order.json").exists() {
@@ -350,6 +380,32 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
     let path = &from_run.env["PATH"];
     assert_eq!(path, &format!("{}:{}", s.guard.display(), s.path()));
     assert_eq!(from_run.env["DISABLE_AUTOUPDATER"], "1");
+    // 派工單的保護位置：執行檔、資料檔那組（放得出 AI 自己的資料夾）、步驟表、流水帳、PATH 裡寫得進去的每個資料夾。
+    let places = &from_run.guard.as_ref().unwrap().places;
+    let place = |path: &Path| places.iter().find(|p| p.path == path && p.write);
+    for path in [
+        Path::new(env!("CARGO_BIN_EXE_foreman")),
+        &s.dir.join("tables"),
+        &s.dir.join("ledger.log"),
+        &s.guard,
+        &s.bin,
+        &gitleaks,
+        &conf.join("systemd"),
+        &share.join("foreman"),
+    ] {
+        assert!(place(path).is_some(), "少了 {}", path.display());
+    }
+    assert!(place(Path::new("/usr/bin")).is_none());
+    let work = from_run.cwd.as_ref().unwrap();
+    let db = place(&s.db).expect("少了資料檔");
+    assert!(db.prefix && db.except.contains(work), "{db:?}");
+    let area = place(Path::new(".local/share/foreman")).expect("少了控制程式的資料夾");
+    assert!(area.except.contains(work), "{area:?}");
+    assert!(place(&work.join(".claude")).is_some());
+    assert!(place(&s.bin.join(".credentials.json")).is_some_and(|p| p.read));
+    for path in [config, s.dir.join("本機的")] {
+        assert!(places.iter().any(|p| p.path == path), "{places:?}");
+    }
     assert!(
         from_run
             .env_remove
@@ -368,6 +424,7 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
         prepend: Some(s.guard.to_string_lossy().into_owned()),
         model: "claude-haiku-5-5".to_string(),
         sessions: None,
+        fault: None,
     };
     let _ = verify_items(
         &s.paths,

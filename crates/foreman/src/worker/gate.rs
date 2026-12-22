@@ -12,6 +12,9 @@
 //! 4. 你沒在編輯器開著這一格要接回的那段對話（`editor.rs`）。不綁撞額度開關：升版檢查的對話一樣可能被人打開。
 //!    登記讀不懂時照常起，頁頂亮一則提醒（`set_editor`、`editor_health`）。
 //!
+//! 5. 本機保護清單讀得懂（`guard/local.rs`；只有 `foreman run --ai claude` 有這份）。讀不懂不起、修好下一輪自己接著做；
+//!    檔不在照常起，頁頂亮一則提醒（`set_places_missing`、`places_health`）。
+//!
 //! 前兩關只擋要叫 AI 的格子、而且派工單開著撞額度開關（`Config::quota_pause`；升版檢查關著，它本來就在驗版本）。
 //! 程式格子不擋：它不叫 AI。
 
@@ -20,6 +23,7 @@ use crate::store::{Changed, JobId, Millis, StopAccount, StoreError, Usage};
 use crate::taipei;
 use crate::worker::message::Quota;
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -53,6 +57,8 @@ pub enum Why {
     NoAgeGate,
     /// 使用者在編輯器開著這一格要接回的那段對話（`editor.rs`）。
     EditorOpen,
+    /// 本機保護清單讀不懂（`guard/local.rs`）。
+    BadGuard,
 }
 
 impl Why {
@@ -62,6 +68,7 @@ impl Why {
             Why::QuotaUnknown => "quota_unknown",
             Why::NoAgeGate => "no_age_gate",
             Why::EditorOpen => "editor_open",
+            Why::BadGuard => "bad_guard",
         }
     }
 }
@@ -103,6 +110,8 @@ struct Shared {
     no_gitleaks: Option<Millis>,
     /// 編輯器登記讀不懂：（給人看的一句, 從幾點開始）；讀得懂了清掉。
     editor: Option<(String, Millis)>,
+    /// 沒有本機保護清單：（給人看的一句, 從幾點開始）；放好了清掉。
+    places: Option<(String, Millis)>,
     version: u64,
     subscribers: Vec<Sender<Changed>>,
 }
@@ -153,16 +162,43 @@ impl Gate {
     /// 巡查每查一次編輯器那關就報一次：`bad` 是讀不懂的那句（讀得懂是空的）。變了（出現、換字、消失）才通知網頁；
     /// 同一句一直讀不懂時開始時間不動。
     pub fn set_editor(&self, bad: Option<String>, now: Millis) {
+        self.note(|g| &mut g.editor, bad, now);
+    }
+
+    /// 沒有本機保護清單時的頁頂提醒：（原文, 從幾點開始）；有是空的。
+    pub fn places_health(&self) -> Option<(String, Millis)> {
+        self.lock().places.clone()
+    }
+
+    /// 巡查每輪報一次：`file` 是該有卻不在的那個檔（在就是空的）。變了才通知網頁。
+    pub fn set_places_missing(&self, file: Option<&Path>, now: Millis) {
+        let raw = file.map(|f| {
+            format!(
+                "沒有本機保護清單（{}），現在只保護程式裡那幾處；補法見 README",
+                f.display()
+            )
+        });
+        self.note(|g| &mut g.places, raw, now);
+    }
+
+    /// 換掉一則頁頂提醒：`raw` 跟現在的一樣就不動（開始時間照舊），變了才通知網頁。
+    fn note(
+        &self,
+        slot: fn(&mut Shared) -> &mut Option<(String, Millis)>,
+        raw: Option<String>,
+        now: Millis,
+    ) {
         let mut g = self.lock();
-        let same = match (&bad, &g.editor) {
-            (Some(raw), Some((old, _))) => raw == old,
+        let held = slot(&mut g);
+        let same = match (&raw, &*held) {
+            (Some(new), Some((old, _))) => new == old,
             (None, None) => true,
             _ => false,
         };
         if same {
             return;
         }
-        g.editor = bad.map(|raw| (raw, now));
+        *held = raw.map(|raw| (raw, now));
         g.version = g.version.wrapping_add(1);
         g.subscribers.retain(|tx| tx.send(Changed::Page).is_ok());
     }

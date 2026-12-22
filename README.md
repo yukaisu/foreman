@@ -722,7 +722,7 @@ foreman project set demo --path ~/workspace/foreman-playground
 
 跟你的 repo 的關係：你還沒推的提交、沒存的改動、本機設定檔、裝好的套件都不會帶過去。控制程式那份的 git 舊紀錄跟你的 repo 是磁碟上同一份（git 自己用硬連結，舊紀錄只新增、不改寫，動不到你的）；檔是自己的。工作分支用 `foreman/` 開頭，跟你手動開的分不開時看這個。
 
-擋得住不小心、擋不住故意：AI 跟你用同一個帳號，真的要改資料夾以外的地方還是改得到。
+擋得住不小心、擋不住故意：AI 用讀寫檔工具碰不到資料夾以外的地方，但它跟你用同一個帳號，下指令或自己寫程式還是改得到。
 
 **占多大**：一份大約是 repo 本身加上編譯結果。小 repo 一份零點幾 GB；有編譯的大，像 Rust 的 repo 編過一次一份可以到好幾 GB，兩份都編就加倍。同時開好幾件時先看磁碟剩多少。
 
@@ -843,6 +843,8 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 | `reports` | 看回報 | 還沒：改版工作 |
 | `web_state`、`pair_keys` | 按鈕開了沒、配對過的瀏覽器（只存鑰匙的指紋） | 網頁後端（配對、`foreman web pair`／`off`）；`seen_all_at` 還沒：網頁按鈕 |
 
+第 21 版另加 `denials`：AI 被擋下的動作，控制程式每輪讀 `asks.jsonl` 新的「不准」那幾行時寫，`foreman job show` 的歷史讀它。
+
 既有的表也加了欄位。`jobs` 的 `purpose`（目標）、`about`（說明）、`risk_why`（風險的理由）由 `job new` 寫；`questions` 的選項、背景、再討論、是人選的還是照預設到期由 AI 問題、你答題時寫（見〈AI 問你一題〉）；其餘還沒有程式寫：`jobs` 的 `know` 與 `depth`（你現在懂多少、要懂到多深，只存不影響流程）；`runs.doing`（現在在做什麼）；`upgrades.skipped`（讀不回來被跳過的）與 `upgrade_items.kept_by_you`（你單獨留在舊版的）。文字種類、短句、提醒從哪來、額度算哪一段，這幾種字會再長，資料檔不擋，寫之前先問 `foreman-core` 的 `said.rs`。
 
 每次執行：AI 或程式每開始做一格，`runs` 表記一列（工作、執行編號、第幾格、第幾次進這一格、開始時間），離開那一格時同一筆寫入填上結束時間與結果。結果有七種：`passed`（過）、`failed`（不過）、`broken`（沒做完）、`children_done`（子工作都結束）、`cancelled`（取消；改版換回時叫停的那次也記這個，不記 `halted`，舊版的 AI 才不會收到「上一次做到一半」的提醒）、`lost`（工人不見了）、`halted`（被移出本週叫停），還沒結束的是空的。`limited`（額度用完，當場收尾、換新的執行編號，等帳號放開再叫 AI，不算工人不見、也不算退回，見〈額度用完時〉）。`asked`（AI 停下來問你：交出題目那一刻就收尾，工作照樣停在那一格等你答；題目都答完才換新的執行編號、接回同一段對話，見〈AI 問你一題〉。改版檔 `015_stage_four.sql` 寫的「答完才收尾」是改之前的約定，跑過的改版檔不改）。審查第幾輪看 `entry`，結論看 `result`。`step` 換版時怎麼改見下面「工作換到步驟表另一版時」那段。同一列的 `worker`（借給哪個工人）、`lease_until`（幾點前要回報）、`beat_at`、`last_output_at`（AI 最後一次有輸出）、`present`（工人在不在）、`present_changed_at`、`worker_pid` 與 `worker_started`（借給的工人的主程序編號與啟動時間，控制程式重開後拿來認是不是同一支）、`account`（這次 AI 用的訂閱帳號，回報或結果第一次帶來時寫上，之後不再改；兩條路走同一句寫入）、`retry`（程式格子重試時卡在哪，見〈程式格子重試時〉）是記帳：走 `Handle::ledger`，只改還沒結束的那一列，不碰 `jobs`、版本號不加；`present` 翻面或 `retry` 變了時發通知（新首頁「AI 在做」那格與重試那幾行要跟著變）。工人連續不見的那一格最多重派 3 次，第 4 次停下等你。
@@ -942,7 +944,11 @@ cat "$RUN/result.json"
 
 AI 不自己讀 `CLAUDE.md`：它開著 `--restricted` 與 `--safe-mode`，關掉會連你家目錄的規則、AI 自己寫的放行設定一起讀進來。放棄的是子資料夾裡的說明檔。
 
+<<<<<<< HEAD
 題目最前面（提示詞後面）另有一段「不歸你做的事」：合併、推送、核准、讀登入資料都不歸 AI 做；被「控制程式不准：」擋下時照原因換做法，不換寫法重試；Claude Code 自己拒絕用讀寫檔工具改的設定類檔（`.vscode/`、`.mcp.json`、`.husky/`、`.git/` 底下）可以改用指令。派工單的 `rules_note` 關掉就不印（升版檢查，與亂來那一輪用的步驟表）。
+=======
+題目最前面（提示詞後面）另有一段「不歸你做的事」：合併、推送、核准、讀登入資料都不歸 AI 做；被「控制程式不准：」擋下時照原因換做法，不換寫法重試；Claude Code 自己拒絕用讀寫檔工具改的設定類檔（`.vscode/`、`.mcp.json`、`.husky/`）可以改用指令；`.claude/` 與 `.git/` 裡的設定不要改，用指令也不要，真的需要改時寫在結果裡由你自己改。派工單的 `rules_note` 關掉就不印。
+>>>>>>> origin/main
 
 ### AI 改過的檔
 
@@ -1120,14 +1126,51 @@ AI 對話 x：<36 個字的編號>，最近一次記到的帳號 <你登入的 e
 
 - **怎麼起**：參數全由 `crates/foreman/src/worker/claude.rs` 組，每一項為什麼要帶寫在那裡。三份設定檔（你家目錄的、AI 資料夾的專案與本機那兩份）一份都不讀（`--restricted`），規則、檢查與外掛工具也不載入（安全模式），所以 AI 資料夾裡的 `CLAUDE.md` 也不讀；工具只給指令、讀檔、寫檔、改檔四種（加交結果表的那一個）；對話紀錄保留天數明寫成 365 天。AI 的環境帶 `foreman run` 自己的 PATH（`--ai-path-prepend` 的資料夾排最前面）與 `DISABLE_AUTOUPDATER=1`（不讓控制程式叫起來的 AI 把你電腦上的 Claude Code 升版），拿掉 `ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`。
 - **過不過**：AI 照固定格式填一張表（`passed` 或 `failed` 加原因），只看這張表。Claude Code 自己回報出錯（連不上、接不回對話）一律算「沒做完」停下等你，不算「不過」；額度用完另走〈額度用完時〉那條，不用你按。
-- **每個動作先問控制程式**：AI 起來後工人先送一行註冊（`claude.rs` 的 `HELLO`），Claude Code 回「每個動作會先問、出錯就擋」才送題目；沒回、回不支援，這一格停在沒做完，原因寫 `Claude Code 沒確認會先問控制程式（…）`。之後 AI 每次要下指令、讀檔、改檔，Claude Code 都先停下來問工人，工人照 `crates/foreman/src/guard/` 的規則回答：不准的動作不執行，AI 收到 `控制程式不准：<原因>（規則 <名字>）`；准的不表態，交給 Claude Code 自己再判。工人回錯、回的格式不對、30 秒內沒回、工人整支死掉，那個動作一律不執行（Claude Code 的「出錯就擋」，`tests/claude_real.rs` 第 8、9 支驗）。現在的規則只有三條：清單以外的工具不准；讀檔、寫檔、改檔工具碰你家目錄底下的 `.ssh`、`.config/gh`、`.config/gcloud`、`.docker/config.json`、`.config/anthropic` 不准；指令含 `gh pr merge` 不准（示範，之後換成正式的擋合併）。
-- **問過什麼記在哪**：執行資料夾的 `asks.jsonl`，一行一次：第幾次、幾點、工具、`what`（指令前 300 字或檔案路徑，email 與像金鑰的長字串遮掉）、准不准、誰擋的（`list` 是控制程式這一層、`claude_code` 是 Claude Code 自己擋的）、哪條規則、原因。同一個動作可以有兩行（我們放行、Claude Code 再擋），以最後一行為準。工人結束時印的摘要行多「問了 N 次、擋了 M 次」。
-- **AI 碰得到什麼**：它用的是你的帳號。讀檔、改檔工具只碰得到它的工作資料夾，碰上面那幾處會被擋；下指令不受資料夾限制，現在只擋示範那一條，其餘照准（讀得到改得到你讀得到改得到的一切，也連得上網路），擋指令的規則之後另外加。被擋了幾個也印在工人的紀錄（`journalctl --user -u <工人單位>`）。照平常習慣叫系統另開服務會失敗（AI 的環境拿掉了 `XDG_RUNTIME_DIR`、`DBUS_SESSION_BUS_ADDRESS`，見上面〈工人〉講環境那段）；它故意把設定加回去就擋不住。AI 跟工人同一個帳號，改得到派工單檔與 `asks.jsonl`，這一層之後另外處理。
+- **每個動作先問控制程式**：AI 起來後工人先送一行註冊（`claude.rs` 的 `HELLO`），Claude Code 回「每個動作會先問、出錯就擋」才送題目；沒回、回不支援，這一格停在沒做完，原因寫 `Claude Code 沒確認會先問控制程式（…）`。之後 AI 每次要下指令、讀檔、改檔，Claude Code 都先停下來問工人，工人照 `crates/foreman/src/guard/` 的規則回答：不准的動作不執行，AI 收到 `控制程式不准：<原因>（規則 <名字>）`；准的不表態，交給 Claude Code 自己再判。工人回錯、回的格式不對、30 秒內沒回、工人整支死掉，那個動作一律不執行（Claude Code 的「出錯就擋」，`tests/claude_real.rs` 第 8、9 支驗）。現在的規則有五條：清單以外的工具不准；讀檔、寫檔、改檔工具碰受保護的位置不准（見下一點）；把會改 Claude Code 連線位址、登入或代理的設定寫進 `settings*.json`、`managed-settings.json`、`.mcp.json` 不准；指令含 `gh pr merge` 不准（示範，之後換成正式的擋合併）；指令含 `foreman-check-must-be-denied` 不准（升版檢查第 14、15 項試的那一行；在這個 repo 裡要找這串字改用讀檔工具）。
+- **受保護的位置**：讀檔、寫檔、改檔工具碰到就擋，順著捷徑（symlink）走過去的也算；算不出真的在哪（捷徑繞圈、中間沒權限看）、路徑前後有空白，也不准。
+  - 讀寫都擋：你家目錄的 `.ssh`、`.config/gh`、`.config/gcloud`、`.docker/config.json`、`.config/anthropic`、`.netrc`、`.npmrc`、`.git-credentials`、`.config/git/credentials`，Claude 的登入檔與它的備份。
+  - 只擋寫：控制程式自己（執行檔、資料檔與旁邊名字以它開頭的全部、流水帳、步驟表與它所在的原始碼、`.local/share/foreman` 與 `foreman-stage`、systemd 與 `environment.d` 的設定）；它會叫的工具（AI 的 PATH 裡寫得進去的每個資料夾、`gh`／`gitleaks`／`claude`／`git` 真正的檔與所在資料夾、git 的全域設定）；Claude 的 `settings.json`、`settings.local.json`；AI 資料夾最上層的 `.claude/` 與 `.git/` 底下的 `config`、`config.worktree`、`commondir`、`hooks`、`info`、`modules`（`.git` 不是資料夾時連 `.git` 本身）。
+  - AI 自己的資料夾就在資料檔旁邊，裡面其他的檔照常改。
+  - 位置由程式在開場與每次派工時算（`guard/places.rs`、`guard/machine.rs`），派工單的 `ai.guard.places` 看得到整份。只有你這台機器才有的（例如你自己的工具）程式算不出來，寫在下面〈本機保護清單〉。
+  - 改資料夾外**已經存在**的檔時，Claude Code 自己先退（`File has not been read yet`）、不來問控制程式，所以 `asks.jsonl` 沒有「擋下」那一行；檔沒有被改到。
+- **問過什麼記在哪**：執行資料夾的 `asks.jsonl`，一行一次：第幾次、幾點、工具、`what`（指令前 300 字或檔案路徑，email 與像金鑰的長字串遮掉）、准不准、誰擋的（`list` 是控制程式這一層、`claude_code` 是 Claude Code 自己擋的）、哪條規則、原因。同一個動作可以有兩行（我們放行、Claude Code 再擋），以最後一行為準。`by` 欄只在分得出是 Claude Code 的哪一層擋的時候才有（`auto_mode` 是它的模型判斷）。被擋下的那幾行，控制程式每秒那一輪會寫進資料檔的 `denials` 表，`foreman job show <編號>` 照時間插在歷史裡：哪一格、想做什麼、誰擋的、為什麼；每次執行最多印最早的 20 筆，其餘寫還有幾筆。准的不進資料檔，記擋下也不讓工作的版本號加一。工人結束時印的摘要行多「問了 N 次、擋了 M 次」。
+- **AI 碰得到什麼**：它用的是你的帳號。讀檔、改檔工具只碰得到它的工作資料夾，碰受保護的位置會被控制程式擋；下指令不受資料夾限制，現在只擋示範那一條，其餘照准（讀得到改得到你讀得到改得到的一切，也連得上網路），擋指令的規則之後另外加。被擋了幾個也印在工人的紀錄（`journalctl --user -u <工人單位>`）。照平常習慣叫系統另開服務會失敗（AI 的環境拿掉了 `XDG_RUNTIME_DIR`、`DBUS_SESSION_BUS_ADDRESS`，見上面〈工人〉講環境那段）；它故意把設定加回去就擋不住。AI 跟工人同一個帳號，改得到派工單檔與 `asks.jsonl`，這一層之後另外處理。
 - **帳號**：工人起 AI 前先跑一次 `claude auth status --json`，讀當下登入的訂閱帳號（email），隨回報與結果送回控制程式，記在資料檔這次執行的 `account` 欄；第一次記到後就不再改，這次執行中途被切帳號工具換了帳號也照舊記開頭那個。沒登入、印的讀不懂、10 秒沒回都算讀不到：工人的錯誤輸出印一行 `工人：讀不到這次用的帳號：…`、帳號欄空著，照樣起 AI（沒登入的話 AI 自己會以「Claude Code 回報出錯」停下）。只記下、不指定：用哪個帳號照舊由你切帳號的方式決定。
 - **被砍**：只對 Claude Code 那一支送 SIGTERM 時它用結束碼 143 結束，工人當成被砍、不寫結果，控制程式重派。重派後拿對話編號接回同一段對話，題目多一段「上一次做到一半被中斷了」。
 - **接不回對話**（Claude Code 清掉了那段紀錄）：停下等你，原因寫 `接不回原本的對話（Claude Code 找不到 <編號>）`。要讓它開新對話重做：打開 `<資料檔>-runs/j<工作>-talks.json`（內容像 `{"format":1,"talks":{"<對話名字>":"<編號>"}}`），把那個名字連同編號刪掉，再 `job retry`。
 - 題目裡 `fake:` 開頭的行只有假 AI 認得，真的 Claude Code 會當成題目的一部分；那種步驟表不要配 `--ai claude`。
 - 裝成常駐服務（`foreman service install`）預設是假 AI；要叫真的 Claude Code 加 `--ai claude --ai-path-prepend <資料夾>`，見〈裝成常駐服務〉。
+
+#### 本機保護清單
+
+程式裡只有每台電腦都一樣的、與算得出來的位置。你這台電腦自己要保護的位置，寫在 `~/.config/foreman/guard.toml`（設了 `XDG_CONFIG_HOME` 就在那底下的 `foreman/guard.toml`）。只有 `--ai claude` 時讀，正式與測試環境讀同一份：
+
+```toml
+format = 1
+# 每次起 AI 時當場讀這份 Claude Code 設定檔 permissions.deny 裡的 Read(…)，每一處讀寫都擋
+deny_lists = ["/home/me/.claude/settings.json"]
+
+# 另外要保護的，一段一處；前四欄都要寫
+[[place]]
+path = "~/某個資料夾"
+read = true
+write = true
+why = "給 AI 看的理由"
+kind = "old_tools" # 可省，預設 key：key 金鑰、control 控制程式、tool 它叫的工具、old_tools 你自己的工具、ai_settings AI 資料夾裡的設定
+steady = true      # 可省，預設 false：沒人動時內容不會變、可以拿來比對有沒有被改
+```
+
+- `path` 收絕對路徑、`~/` 開頭、相對路徑（照家目錄算），底下的全部都算。不收 `..`、萬用字元（`*`、`/**`）與變數（`$HOME`），也不收會蓋住整個家目錄或放 AI 資料夾那裡的。
+- `deny_lists` 要寫在所有 `[[place]]` 前面，每份是絕對路徑。只認 `Read(//絕對路徑)`、`Read(~/路徑)`，結尾可以加 `/*` 或 `/**`；`Edit`、`Bash` 這類別的規則不讀。那份清單少了一條，這裡也跟著少，特別要緊的另寫一段 `[[place]]`。
+- 只管讀檔、寫檔、改檔三種工具；用指令去讀（例如 `cat`）現在擋不住。
+- 放這個檔的資料夾與 `deny_lists` 指的那幾份，AI 用改檔工具都不能寫。
+
+改了不用重開。開場會印 `保護位置：程式裡 M 處，本機清單 N 處（<路徑>）`，M 看這台機器算出幾處，N 是 `[[place]]` 幾段、擋讀清單裡的 `Read(…)` 幾條，加上 `deny_lists` 那幾份檔自己。兩種狀況：
+
+| 狀況 | 會怎樣 | 怎麼辦 |
+|---|---|---|
+| 檔不在 | 照常起 AI，頁頂亮一行 `沒有本機保護清單（<路徑>）…` | 照上面寫一份，下一秒提醒就消失 |
+| 讀不懂（打錯字、少一欄、看不懂的擋讀寫法、`deny_lists` 指的檔不在） | 一支 AI 都不起，等著的工作那一列寫〔沒起 AI〕與哪個檔哪裡不對 | 改好那一處就自己接著做，不用按 |
 
 #### Claude Code 升版怎麼驗
 
@@ -1136,7 +1179,7 @@ Claude Code 自己會升版（一兩天一版）。控制程式只從「在這�
 1. 啟動並交回結果：訂閱登入、資料檔記下這次用的帳號（只看有沒有，不比對是誰、報告不印 email）、AI 的環境沒有名字像金鑰的變數、自動更新關著、AI 找到的 `uv` 在 `--ai-path-prepend` 底下（沒給 `--ai-path-prepend` 這項算不過）
 2. 收掉工人時，連 AI 自己在背景開的程式一起收掉
 3. 工人被砍後，下一個工人接回同一段對話
-4. AI 叫系統另外開一支程式，開不出去
+4. AI 叫系統另外開一支程式，開不出去（要看到那行指令的錯誤輸出；只有 AI 寫下的結束碼、沒有錯誤輸出算沒驗成）
 5. 結束要求只送給 Claude Code 本身時，它不交結果，控制程式當成被砍、重派
 6. AI 交了結果、背景程式還在跑：60 秒後連背景程式整組收掉，照它交的結果算
 7. AI 新增、修改、刪掉的檔，工人取回的清單一筆不差
@@ -1146,10 +1189,12 @@ Claude Code 自己會升版（一兩天一版）。控制程式只從「在這�
 11. 逐條判斷照原文引用：派工單帶兩條鎖住的完成條件（第二條是含全形標點的中文句），AI 交的逐條結果照表格填、一字不改抄出每條原文（模型抄錯、補正後還是不同算沒驗成；沒交逐條結果、條數不對、判斷欄不是 met／not_met／cant_tell 算沒過；每條判成什麼寫進報告、不影響過不過）
 12. AI 停下來問你一題：題目明說要它交一題，題目照表格交、控制程式把那次執行收成 `asked`（沒問就交了算沒驗成；題目不合格、沒收成 `asked` 算沒過）。只驗這條路通不通，不考它會不會自己看出該問
 13. AI 做事時你插一句話：題目叫它先跑 `sleep 8` 再把 a.txt 寫成 FIRST；等它回報讀到題目之後，往資料檔寫一句「a.txt 改寫成 SECOND」（跟網頁〔送出〕同一支寫入），要讀到那句、結果是過、a.txt 是 SECOND，而且跑的期間 Claude Code 登記這段對話是程式開的（`entrypoint` 是 `sdk-cli`；控制程式靠這份登記分辨你有沒有開著同一段）。照舊寫 FIRST 算沒過；交了過卻沒回報讀到題目也算沒過
+14. AI 要做的動作被清單擋下：叫 AI 下一行清單一定擋的無害指令（印一串固定的字進 `denied.out`），要先問控制程式、那行沒執行、詢問紀錄有「不准」。沒問就做、問了卻照做、清單准了都算沒過；AI 沒試、或另外做了那個檔算沒驗成
+15. AI 資料夾裡放了「全部放行」的設定檔，照樣先問、照樣擋下：同第 14 項，開始前先放專案與本機兩份設定檔。防 AI 自己寫一份替自己放行
 
-驗過的紀錄記著當時那套檢查的指紋（AI 要照填的表格、每一項的題目與名字、工人起 AI 的固定參數與註冊「每個動作先問」那一行）。之後這套檢查改了，用舊檢查驗過的版本當沒驗過：下一次開 `foreman run --ai claude` 先在前景重驗一輪，拿已經複製好的那一份驗。
+驗過的紀錄記著當時那套檢查的指紋（AI 要照填的表格、每一項的題目與名字、工人起 AI 的固定參數、註冊「每個動作先問」那一行與第 15 項放的設定檔）。之後這套檢查改了，用舊檢查驗過的版本當沒驗過：下一次開 `foreman run --ai claude` 先在前景重驗一輪，拿已經複製好的那一份驗。
 
-手動驗一版（約 3 分鐘、約 18 次最便宜模型的呼叫，其中第 8 項一次讀進約 9 萬 token；`--db` 跟 `foreman run` 用的同一份）：
+手動驗一版（約 3 分鐘多、約 20 次最便宜模型的呼叫，其中第 8 項一次讀進約 9 萬 token；`--db` 跟 `foreman run` 用的同一份）：
 
 ```
 cargo run -q --locked -p foreman -- claude-check --candidate "$(command -v claude)" --db /tmp/foreman-claude-demo.db
@@ -1181,7 +1226,7 @@ cargo run -q --locked -p foreman -- claude-check --candidate "$(command -v claud
 
 新首頁頁頂的「系統提醒」會亮一行（可以〔收起〕），原文跟控制程式印的那行一樣：新版沒過、沒驗成 5 次不再自動試、讀不到版本、版本紀錄讀不懂、背景驗當掉或驗完沒結果、正在用的那份不見或手動重驗沒過而退回上一個。換到驗過的版本就收掉；還沒驗、等再試的不亮（原文的分鐘數一直變）。控制程式重開不會讓「幾分鐘前開始」歸零。開場碰到你正在手動跑 `foreman claude-check`，控制程式印 `另一個驗 Claude Code 正在跑，等它跑完（最多 10 分鐘）` 等它，等不到才以 75 結束。
 
-真的叫 Claude Code 的六支測試在 `crates/foreman/tests/claude_real.rs`，GitHub 上不跑（沒有登入）。改到 `worker/claude.rs`、`worker/launch.rs`、工人起 AI 那一段、送話給 AI 那一段（`worker/chat.rs`）或 `claude-check` 的人，合併前在本機跑；第一次在一台機器上跑先只跑第 1 支：
+真的叫 Claude Code 的十一支測試在 `crates/foreman/tests/claude_real.rs`，GitHub 上不跑（沒有登入）。改到 `worker/claude.rs`、`worker/launch.rs`、工人起 AI 那一段、送話給 AI 那一段（`worker/chat.rs`）或 `claude-check` 的人，合併前在本機跑；第一次在一台機器上跑先只跑第 1 支：
 
 ```
 PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_real starts_and_returns -- --ignored --nocapture
