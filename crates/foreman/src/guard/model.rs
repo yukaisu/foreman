@@ -152,9 +152,11 @@ fn listed(ctx: &Context, which: Listed, led: &Follow) -> String {
             };
             let led = led(p);
             let mut text = format!("{}{siblings}", shown(&ctx.place_path(p)));
-            let named = led.really.as_deref().filter(|r| plain_name(r));
+            // AI 資料夾上面那幾層不是 AI 取的，一律寫；其他順著捷徑找到的名字要長得像一般路徑才寫。
+            let ours = p.kind == PlaceKind::AiSettings;
+            let named = led.really.as_deref().filter(|r| ours || plain_name(r));
             if let Some(real) = named {
-                text.push_str(&format!(", which is really {}{siblings}", real.display()));
+                text.push_str(&format!(", which is really {}{siblings}", shown(real)));
             }
             if led.link_inside || (led.really.is_some() && named.is_none()) {
                 text.push_str(LINKED);
@@ -170,7 +172,6 @@ fn listed(ctx: &Context, which: Listed, led: &Follow) -> String {
 }
 
 /// 順著捷徑看一處位置的結果。
-#[derive(Default)]
 struct Led {
     /// 真的在哪；跟字面一樣就沒有。
     really: Option<PathBuf>,
@@ -181,7 +182,8 @@ struct Led {
 /// 算指紋時換成固定的假結果，不看這台機器的磁碟。
 type Follow<'a> = dyn Fn(&Place) -> Led + 'a;
 
-/// AI 資料夾裡那幾處：AI 資料夾真的在哪（上層可能是使用者放的捷徑，例如搬到另一顆硬碟）接上固定的名字，再看裡面有沒有 AI 做的捷徑。
+/// AI 資料夾裡那幾處：AI 資料夾的上一層真的在哪（可能是使用者放的捷徑，例如搬到另一顆硬碟）接上 AI 資料夾的名字與固定的字，再看有沒有 AI 做的捷徑
+/// （AI 資料夾自己被換成捷徑也算：那一層不跟過去）。
 /// 其他的照清單那一層（`files::roots`）。
 fn follow(ctx: &Context, p: &Place) -> Led {
     let plain = ctx.place_path(p);
@@ -194,9 +196,10 @@ fn follow(ctx: &Context, p: &Place) -> Led {
         };
     };
     let work: PathBuf = parts[..at].iter().collect();
-    let base = parts[at..]
-        .iter()
-        .fold(real(&work).unwrap_or(work), |path, part| path.join(part));
+    let above = work.parent().unwrap_or(&work);
+    let base = real(above)
+        .unwrap_or_else(|_| above.to_path_buf())
+        .join(plain.strip_prefix(above).unwrap_or(&plain));
     Led {
         link_inside: real(&plain).map_or(true, |r| r != base),
         really: (base != plain).then_some(base),
@@ -206,11 +209,12 @@ fn follow(ctx: &Context, p: &Place) -> Led {
 /// 不抄捷徑指去哪的名字時改說的話。
 const LINKED: &str = ", which is a link: wherever it leads is protected too";
 
-/// 只有一般路徑會用的字。順著捷徑找到的名字可能是 AI 取的，帶空白、括號、換行這類字就能藏一句「其他都准」，不抄。
+/// 只有一般路徑會用的字。順著捷徑找到的名字可能是 AI 取的，帶空白、括號、換行這類字就能藏一句「其他都准」，
+/// 中文與看起來像空白的字母不用空白也行，都不抄。
 fn plain_name(path: &Path) -> bool {
     path.to_str().is_some_and(|s| {
         s.chars()
-            .all(|c| c.is_alphanumeric() || "/._-+@=".contains(c))
+            .all(|c| c.is_ascii_alphanumeric() || "/._-+@=".contains(c))
     })
 }
 

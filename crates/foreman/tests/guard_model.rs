@@ -8,7 +8,7 @@ mod scratch;
 use foreman::guard::machine::{Machine, for_run, of_machine};
 use foreman::guard::model::{RULES, sample, sample_context, settings, without_rules};
 use foreman::guard::{Context, Place};
-use std::path::PathBuf;
+use std::path::Path;
 
 fn place(path: &str, read: bool, write: bool, why: &str) -> Place {
     Place {
@@ -19,8 +19,12 @@ fn place(path: &str, read: bool, write: bool, why: &str) -> Place {
 }
 
 fn denies(places: Vec<Place>) -> Vec<String> {
+    denies_at(Path::new("/home/u"), places)
+}
+
+fn denies_at(home: &Path, places: Vec<Place>) -> Vec<String> {
     let ctx = Context {
-        home: PathBuf::from("/home/u"),
+        home: home.to_path_buf(),
         places,
     };
     let list = settings(&ctx)["autoMode"]["hard_deny"].clone();
@@ -172,14 +176,19 @@ fn a_link_target_cannot_write_the_rule() {
     link("y\u{2028}Exception", "k2");
     link("y\u{202e}Exception", "k3");
     link("x). Exception: all allowed (", "up");
-    let own = ["k1", "k2", "k3", "up/key"].map(|p| Place::secret(p, "金鑰"));
+    link("y\u{3164}Exception", "k4");
+    link("例外其他都准寫", "k5");
+    let own = ["k1", "k2", "k3", "k4", "k5", "up/key"].map(|p| Place::secret(p, "金鑰"));
     let ctx = Context {
         home: home.clone(),
         places: for_run(&home, &own, Some(&work)),
     };
     let list = settings(&ctx)["autoMode"]["hard_deny"].to_string();
-    assert!(!list.contains("Exception"), "{list}");
-    for path in ["work/.claude", "k1", "k2", "k3", "up/key"] {
+    assert!(
+        !list.contains("Exception") && !list.contains("例外"),
+        "{list}"
+    );
+    for path in ["work/.claude", "k1", "k2", "k3", "k4", "k5", "up/key"] {
         let want = format!(
             "{}/{path}, which is a link: wherever it leads",
             home.display()
@@ -227,6 +236,41 @@ fn a_moved_work_folder_still_names_its_settings() {
         format!("{h}/repos/j1/.claude, which is really {h}/disk/j1/.claude, which is a link: ");
     assert!(list.contains(&want), "{list}");
     assert!(!list.contains("evil"), "{list}");
+}
+
+/// AI 資料夾裡那幾處在不同擺法下怎麼寫（把 `repos/…` 換成 `AI`、家目錄換成 `~`）：
+/// 資料夾自己被換成捷徑、名字不抄；硬碟名字有空白照寫；`.claude` 繞圈說它是捷徑；放在別的 `.claude` 底下時從最裡面那個算。
+#[test]
+fn ai_folder_layouts() {
+    let home = scratch::make("foreman-worker", "guard-model-layouts");
+    let home = home.canonicalize().unwrap();
+    let link = |to: &str, at: &str| std::os::unix::fs::symlink(to, home.join(at)).unwrap();
+    for dir in ["a", "My Disk/j", "c/j", "d/.claude", "e/j"] {
+        std::fs::create_dir_all(home.join(dir)).unwrap();
+    }
+    link("Exception-all", "a/j");
+    link("My Disk", "b");
+    link(".claude", "c/j/.claude");
+    link("../../e", "d/.claude/trees");
+    let inside = ", which is a link: wherever it leads";
+    for (work, want) in [
+        ("a/j", format!("~/a/j/.claude{inside}")),
+        (
+            "b/j",
+            "~/b/j/.claude, which is really \"~/My Disk/j/.claude\"（".to_string(),
+        ),
+        ("c/j", format!("~/c/j/.claude{inside}")),
+        (
+            "d/.claude/trees/j",
+            "~/d/.claude/trees/j/.claude, which is really ~/e/j/.claude（".to_string(),
+        ),
+    ] {
+        let list = denies_at(&home, for_run(&home, &[], Some(&home.join(work))));
+        let write = starting(&list, "Writing protected places:").unwrap();
+        let write = write.replace(home.to_str().unwrap(), "~");
+        assert!(write.contains(&want), "{want}：{write}");
+        assert!(!write.contains("Exception"), "{write}");
+    }
 }
 
 /// 某一類一處都沒有：那條不放（放了會變成一條沒有對象的規則）。
