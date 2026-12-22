@@ -445,8 +445,10 @@ test('切換帶不帶規則做到一半斷掉：再叫一次真的切成；系�
   }
   // 讀真的行程：帶 off 才算，別的值、沒帶都不算。
   const asks = async (...more) => {
-    const c = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)', 'x', ...more]);
-    await new Promise((ok) => c.once('spawn', ok));
+    const c = spawn(process.execPath, ['-e', "process.stdout.write('x'); setTimeout(() => {}, 20000)", 'x', ...more]);
+    // 等它自己印出字，不能只等 `spawn`：那個事件來的時候，系統可能還沒填好它的啟動參數，讀到的是空的。
+    // 工具那邊沒有這段時間差：重起之後先等首頁有回應才讀。
+    await new Promise((ok, no) => c.once('error', no).once('exit', () => no(new Error('沒印字就結束了'))).stdout.once('data', ok));
     try {
       return gate.rulesOffIn(c.pid);
     } finally {
