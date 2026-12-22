@@ -64,6 +64,13 @@ test('AI 寫的檔：指定的值要對、放寬的只看型別、其他要跟�
   for (const got of [[], null, 'x', 1]) assert.equal(resume.sameBut(got, sample, want, free), '整份不是一個物件');
 });
 
+test('只寫檔那一步：一定要對的每一欄，欄位與填好的值都告訴 AI', () => {
+  const said = resume.writeFirst('/tmp/x/sample.json', { 'box.pr.number': 40, 'box.ok': ['abc1'] });
+  for (const line of ['    box.pr.number: 40', '    box.ok: ["abc1"]']) assert.ok(said.split('\n').includes(line), line);
+  assert.ok(said.includes('/tmp/x/sample.json'));
+  assert.ok(said.endsWith('\n\n'), '後面直接接題目');
+});
+
 test('樣本：拿最近一份對得上的，照特別做法填空格；整個值是空格的整數轉成數字，其他欄的型別不變', () => {
   const dir = fresh();
   const db = join(dir, 'x.db');
