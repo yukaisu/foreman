@@ -21,6 +21,7 @@ pub mod machine;
 pub mod model;
 pub mod places;
 pub mod rules;
+pub mod shell;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
