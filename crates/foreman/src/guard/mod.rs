@@ -22,6 +22,7 @@ pub mod model;
 pub mod places;
 pub mod prints;
 pub mod rules;
+pub mod shell;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

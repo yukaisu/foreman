@@ -74,6 +74,33 @@ fn calls(needles: &[&str]) -> Vec<(String, usize)> {
     out
 }
 
+/// 只拿程式名跟 AI 下的指令比對、自己不起程式的檔。列進來的檔同時查沒有起程式的寫法，例外才不會變成洞。
+const ONLY_COMPARES: &[&str] = &["crates/foreman/src/guard/shell.rs"];
+
+fn only_compares(file: &str) -> bool {
+    if !ONLY_COMPARES.contains(&file) {
+        return false;
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(file);
+    let text = std::fs::read_to_string(path).unwrap();
+    for bad in [
+        "process::",
+        "::process",
+        "Command::new",
+        "crate::",
+        "libc::",
+        "unsafe",
+    ] {
+        assert!(
+            !text.contains(bad),
+            "{file} 有 {bad}：會起程式的檔不能列在 ONLY_COMPARES"
+        );
+    }
+    true
+}
+
 #[test]
 fn only_watch_starts_workers() {
     let found = calls(&["services.start(", "Services::start(", "Systemd::start("]);
@@ -93,7 +120,7 @@ fn only_the_real_service_calls_systemd_run() {
         .into_iter()
         .partition(|(file, _)| file == "crates/foreman/src/guard/prints.rs");
     assert_eq!(names.len(), 1, "{names:?}");
-    for (file, line) in &found {
+    for (file, line) in found.iter().filter(|(f, _)| !only_compares(f)) {
         assert_eq!(
             file, "crates/foreman/src/worker/service.rs",
             "第 {line} 行直接叫系統起程式：{found:?}"
