@@ -10,10 +10,12 @@
 //! | `POST api/pair` | 拿配對碼換鑰匙（`pair.rs`） | 用碼換 |
 //! | `POST api/press` | 按鈕送出。這裡只有門，過得了交給 `press/`（按鈕處理表、防連按、回應） | 要 |
 //!
-//! 每個請求先過兩道（`guard`）：
+//! 每個請求先過這幾道（`guard`）：
 //! - 網址的主機名要是 `127.0.0.1` 或 `localhost`。只綁在本機還不夠：別的網站可以把自己的網域指到 127.0.0.1，
 //!   讓你的瀏覽器替它讀這裡的資料，那時主機名會是它的網域。埠號不比：遠端連線轉送時你那台的埠可能不一樣。
 //! - `POST` 要是 `application/json`。別的網站要你的瀏覽器跨站送 JSON，瀏覽器會先來問准不准，這裡不答，就送不出來。
+//! - `POST` 帶了來源（`Origin`，瀏覽器自己加、網頁改不了）的，要剛好是這一頁自己的網址（`same_origin`）。跟主機名那欄比、
+//!   不跟自己的埠比：遠端轉送時埠可能不一樣，瀏覽器的這兩欄一定同一個埠。沒帶的（不是瀏覽器）照收，照舊要鑰匙。
 //!
 //! 每個回應（含找不到、出錯）都帶 `web/security-headers.json` 那幾個標頭，開發用的假後端讀同一份。
 //!
@@ -247,6 +249,21 @@ fn local(headers: &HeaderMap) -> bool {
     name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost")
 }
 
+/// 沒帶來源，或剛好帶一個、等於 `http://` 加主機名那欄。別的網址、別的埠、`null`、帶兩個都不算。
+/// 拿掉 tests/web_server.rs「別的網頁送的進不來」會紅。
+fn same_origin(headers: &HeaderMap) -> bool {
+    let mut all = headers.get_all(header::ORIGIN).iter();
+    let (one, more) = (all.next(), all.next());
+    let Some(origin) = one else {
+        return true;
+    };
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+    match (origin.to_str(), host, more) {
+        (Ok(origin), Some(host), None) => origin.eq_ignore_ascii_case(&format!("http://{host}")),
+        _ => false,
+    }
+}
+
 fn is_json(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
@@ -263,6 +280,9 @@ async fn guard(State(app): State<Arc<App>>, req: Request, next: Next) -> Respons
             say("網頁：送出被擋（網址的主機名不是本機）");
         }
         (StatusCode::FORBIDDEN, "只收從本機網址打開的網頁").into_response()
+    } else if posting && !same_origin(req.headers()) {
+        say("網頁：送出被擋（從別的網頁送的）");
+        (StatusCode::FORBIDDEN, "只收這一頁送出的").into_response()
     } else if posting && !is_json(req.headers()) {
         reply(StatusCode::BAD_REQUEST, server("只收 JSON"))
     } else {

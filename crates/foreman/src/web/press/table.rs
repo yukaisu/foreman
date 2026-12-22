@@ -10,6 +10,7 @@
 //!   `tests/web_press_table.rs` 第二段逐列對回正本。
 //! - 畫面會畫、但歸後面幾條線的按鈕（`NOT_WIRED`）照樣列，標 `not_wired`；按了回「這顆按鈕還沒接上」。
 
+use crate::engine::program::github::{MERGE, MERGEABLE, MERGED, NOT_PRESSED};
 use crate::store::risk;
 use crate::store::snap::{HeldRow, QuestionRow, Side};
 use crate::store::{GrantWhat, Millis, Read, Readable, Shelf, StoreError, You};
@@ -101,6 +102,27 @@ impl<'a> Seen<'a> {
             return None;
         };
         foreman_core::table::send_back_to(r.table.as_ref()?, *step)
+    }
+
+    /// 停在合併那格、缺的只是你按〔合併〕：PR 還能合，停下的原因是沒有你按過的紀錄（`NOT_PRESSED`）。
+    /// 認原因、不看同意清單是不是空的：GitHub 沒登入、PR 被關、合掉的是別的版本時清單也是空的，按〔合併〕卻沒用。
+    /// 拿掉認原因或看 PR 狀態那半，tests/web_press_table.rs 的「停在合併但原因是別的」那幾列會紅。
+    fn needs_merge_press(&self) -> bool {
+        let Some(r) = self.ok() else {
+            return false;
+        };
+        let Status::WaitingYou {
+            step,
+            why: foreman_core::decide::Why::Broken { reason },
+            ..
+        } = &r.row.job.status
+        else {
+            return false;
+        };
+        let body = r.table.as_ref().and_then(|t| t.steps.get(*step));
+        reason.starts_with(NOT_PRESSED)
+            && matches!(body.map(|s| &s.body), Some(Body::Program { action, .. }) if action == MERGE)
+            && self.side.pr.as_ref().is_some_and(|p| p.state == MERGEABLE)
     }
 
     /// 表裡現在這格或後面有沒有問 `ask` 的關卡（還沒開始的從第 0 格算；做完、取消的沒有）。
@@ -445,6 +467,14 @@ fn approve(s: &Seen) -> Result<Go, Why> {
     }
 }
 
+/// 照步驟表收再試。
+fn retry(s: &Seen) -> Result<Go, Why> {
+    match s.run() {
+        Some(run) if s.can(Can::Retry) => Ok(Go::Retry { run }),
+        _ => Err(Why::NotNow),
+    }
+}
+
 /// 照步驟表收退回、而且那一步寫了退回到哪一步。
 fn reject(s: &Seen, field: &'static str) -> Result<Go, Why> {
     match s.run() {
@@ -454,9 +484,14 @@ fn reject(s: &Seen, field: &'static str) -> Result<Go, Why> {
 }
 
 fn pr_merge(s: &Seen) -> Result<Go, Why> {
+    // 停在合併那格、只缺你按：記下你看到的那一版，同一筆重跑那格。
+    if s.needs_merge_press() {
+        return retry(s);
+    }
     match s.side.pr.as_ref().map(|p| p.state.as_str()) {
         Some("checking") => Err(Why::ChecksRunning),
-        Some("mergeable") => approve(s),
+        // 已經在 GitHub 上合掉的也要你按一下：合併那格看到已經合併就往下走。
+        Some(MERGEABLE | MERGED) => approve(s),
         _ => Err(Why::NotNow),
     }
 }
@@ -677,11 +712,9 @@ pub static ROWS: &[Row] = &[
         input: NONE,
         bumps: true,
         only_if_can: false,
-        shows: |s| kind_is(s, YouKind::Failed),
-        judge: |s| match s.run() {
-            Some(run) if s.can(Can::Retry) => Ok(Go::Retry { run }),
-            _ => Err(Why::NotNow),
-        },
+        // 缺的只是你按〔合併〕時不給：重跑只會再停一次（那種給 B24）。
+        shows: |s| kind_is(s, YouKind::Failed) && !s.needs_merge_press(),
+        judge: retry,
     },
     Row {
         button: "B37",
@@ -740,7 +773,7 @@ pub static ROWS: &[Row] = &[
         input: NONE,
         bumps: true,
         only_if_can: false,
-        shows: |s| kind_is(s, YouKind::Merge),
+        shows: |s| kind_is(s, YouKind::Merge) || s.needs_merge_press(),
         judge: pr_merge,
     },
     Row {

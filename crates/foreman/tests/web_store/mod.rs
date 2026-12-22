@@ -6,6 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
 use super::store_common::{NOW, new_job, passed, readable, send, snapshot_of, temp_dir};
+use foreman::engine::program::github::NOT_PRESSED;
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
@@ -197,6 +198,36 @@ id = "checks"
 kind = "program"
 action = "fake-facts"
 on_fail = { back_to = "code", max = 2 }
+"#;
+
+/// 走到真的合併那一格：寫程式 → 等檢查 → 等你按合併 → 合併（「停在合併那格」的那幾件用）。
+pub const MERGE_FLOW: &str = r#"format = 4
+name = "merge-flow"
+title = "寫程式到合併"
+
+[[step]]
+id = "code"
+kind = "ai"
+prompt = "p/a.md"
+
+[[step]]
+id = "wait-ci"
+kind = "program"
+action = "wait-ci"
+on_fail = { back_to = "code", max = 3 }
+
+[[step]]
+id = "ok"
+kind = "gate"
+title = "合併"
+ask = "merge"
+reject_to = "code"
+
+[[step]]
+id = "merge"
+kind = "program"
+action = "merge"
+on_fail = { back_to = "wait-ci", max = 3 }
 "#;
 
 /// 少一項資料的流程：改不改畫面由程式算，但那格這次被跳過（開工作時 `look` 給否），下一格要用就停下問你。
@@ -546,7 +577,47 @@ impl World {
         w.pressing();
         w.upgrading();
         w.page();
+        w.merging();
         w
+    }
+
+    /// 合併那一段的三件：缺的只是你按〔合併〕、等檢查時有人在 GitHub 上先合了、停在合併但原因是別的。
+    /// 開在最後面：前面幾件的編號別處寫死了（`web-check.mjs`、`web_fixtures_shape.rs`）。
+    fn merging(&mut self) {
+        self.at(460);
+        for (key, title, pr, state, stuck) in [
+            (
+                "merge_unpressed",
+                "書目頁的封面改成點得開",
+                62,
+                "mergeable",
+                Some(format!(
+                    "{NOT_PRESSED}，不知道你看過的是哪一版，所以先不合：在新首頁這件的面板按〔合併〕就會接著合；PR #62"
+                )),
+            ),
+            ("merge_outside", "搜尋框記得上次打的字", 63, "merged", None),
+            (
+                "merge_other",
+                "門市頁的地圖改成靜態圖",
+                64,
+                "mergeable",
+                Some(
+                    "PR #64 在 GitHub 上被關掉了，沒有合併；要接著做請在 GitHub 上重新打開再按重試"
+                        .to_string(),
+                ),
+            ),
+        ] {
+            let id = self.open(key, title, MERGE_FLOW, true);
+            self.pass(id, Report::default(), json!({}));
+            self.pass(id, Report::default(), json!({}));
+            if let Some(reason) = stuck {
+                // 還沒有 PR 那一列時核准才走得到合併那格（有了就要帶看到哪一版）。
+                self.approve(id);
+                let run = self.run(id);
+                self.event(id, Event::Broken { run, reason }, P);
+            }
+            self.pr(id, pr, state, 455);
+        }
     }
 
     /// 停在各種關卡的。

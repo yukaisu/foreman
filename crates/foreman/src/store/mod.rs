@@ -9,6 +9,7 @@
 
 mod apply;
 pub mod chat;
+pub mod private;
 pub mod read;
 pub mod risk;
 pub mod said;
@@ -1517,6 +1518,11 @@ pub enum StoreError {
         because: String,
         child: Option<usize>,
     },
+    /// 停在合併那關、有 PR，核准卻沒帶你看到的是哪一版（指令都帶不了）：請到網頁按。這次確定沒寫。
+    MergeOnWeb {
+        job: JobId,
+        pr: i64,
+    },
 }
 
 impl fmt::Display for StoreError {
@@ -1629,6 +1635,11 @@ impl fmt::Display for StoreError {
                 f,
                 "資料檔不在：{}；路徑打錯了嗎？第一次用先 foreman job new",
                 path.display()
+            ),
+            StoreError::MergeOnWeb { job, pr } => write!(
+                f,
+                "合併只在網頁收，請到新首頁打開工作 {job} 按〔合併〕（PR #{pr}）。\
+                 指令記不下你看到的是哪一版，所以不收；資料檔沒有改"
             ),
             StoreError::ReportRefused { report, why } => {
                 write!(f, "回報 {report} 這次不收：{why}；資料檔沒有改")
