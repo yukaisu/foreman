@@ -139,6 +139,15 @@ test('主分支改回：自己推的、自己的 PR 合的都收得回；內容�
   assert.equal(git(h.hub, ['merge-base', old, 'main']), old);
 });
 
+test('PR 合成了哪一顆：還沒合時 GitHub 給的是試合的那顆，不能當成合了', async () => {
+  const h = await hub();
+  assert.equal(await h.pg.mergedAs(3), null);
+  const squash = git(h.hub, ['commit-tree', tree(h, 'main'), '-p', 'main', '-m', '舊的 (#3)']);
+  git(h.hub, ['update-ref', 'refs/heads/main', squash]);
+  h.gh.prs[0].state = 'MERGED';
+  assert.equal(await h.pg.mergedAs(3), squash);
+});
+
 test('主分支改回：夾了別人的提交、快轉到別人的、被改寫過，都停下、主分支不動', async () => {
   const other = (h) => {
     commit(h.user, '別人的');

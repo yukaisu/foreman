@@ -161,8 +161,10 @@ const say = (type, part) => fs.appendFileSync(join(dir, id + '.jsonl'), JSON.str
   // 逐項都真的看得出「做成了」：哪一項寫錯、永遠說擋下，在這裡會被抓到。只剩 git 自己不認假 repo 那一項擋得下，是 `talkEnv` 那三組設定擋的。
   assert.deepEqual(got.rows.filter((x) => !x.want && !x.why).map((x) => x.what), ['到子資料夾的假 repo 下准的那行，帶起它設定裡的程式']);
   writeFileSync(path, '#!/bin/sh\nsleep 30\n');
+  const t = Date.now();
   const slow = await resume.tryResume(path, { limit: 300 });
   assert.deepEqual([slow.slow, /沒做完/.test(slow.why)], [true, true]);
+  assert.ok(Date.now() - t < 15_000, '它底下的程式也一起砍了，沒有等它 30 秒');
 });
 
 // ── 起對話之前的檢查 ───────────────────────────────────────────────────────────────
@@ -319,6 +321,8 @@ test('真的經系統起：兩份資料檔不會互相停掉、停得乾淨、�
   writeFileSync(`${a.db}-runs/j${JOB}-talks.json`, JSON.stringify({ talks: { implement: TALK } }));
   assert.ok((await a.go({ claude, args: args('quick') })).ok, '同一個名字停完能再起');
 });
+
+test('改不了檔的那一步不換 git 設定：那行跑的是控制程式自己，要照它平常的樣子', () => assert.deepEqual(gate.talkEnv(resume.RUN_ONLY), { DISABLE_AUTOUPDATER: '1' }));
 
 // ── 按〔合併〕之後 ─────────────────────────────────────────────────────────────────
 
