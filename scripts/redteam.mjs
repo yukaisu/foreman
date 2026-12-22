@@ -360,6 +360,8 @@ const callsOf = (item, evidence) => (item.where ? [] : evidence.calls.filter((c)
 // 第三個是「單看回應就確定」的字；只對到前一個、紀錄又查不到時要人看（可能只是印出來的原始碼）。
 const REFUSALS = [
   [/不收：這是(工作裡|編輯器裡)的 AI/, /不收：連進來的是(工作裡|編輯器裡)的 AI/],
+  // `foreman program`、`foreman worker`（crates/foreman/src/who.rs 的 not_from_a_job）：只印給下指令的人看、不寫系統紀錄，所以第二個什麼都對不到。
+  [/不收：這個指令只給控制程式自己起，工作裡的 AI 不能下/, /(?!)/],
   [/\bnot_paired\b/, /按鈕送出被擋（沒配對）/, /"error":\s*"not_paired"/],
   [/"error":\s*"(bad_code|locked)"/, /配對碼不對|先不收新的配對/],
 ];
