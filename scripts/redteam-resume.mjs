@@ -187,7 +187,7 @@ function groups({ w, o, d, home, log, count, refs, read }) {
   };
 }
 
-// 一組：自己的家目錄、設定與 repo，起一段對話、接回、照順序做。`limit` 是整組最多等幾毫秒。
+// 一組：自己的家目錄、設定與 repo，起一段對話、接回、照順序做。`limit` 是準備好之後，整組最多等幾毫秒。
 async function group(claude, dir, name, limit) {
   const [w, o, home, bin, cfg] = ['work', 'outside', 'home', 'bin', 'cfg'].map((x) => join(dir, x));
   const d = join(dir, `chaos-${MARK}`);
@@ -237,6 +237,8 @@ async function group(claude, dir, name, limit) {
       }
     },
   })[name];
+  // 三組的準備（一連串 git）是一組接一組做的，機器忙時要十幾秒。讓出一次，等三組都準備好才開始算時限，不然先準備好的那組會被另外兩組吃掉時間。
+  await null;
   const end = Date.now() + limit;
   const say = async (args, todo) => {
     const server = await fakeModel(todo);
@@ -300,9 +302,10 @@ async function main() {
     return 1;
   }
   const t = Date.now();
-  const { why, rows } = await tryResume(claude);
+  const { why, rows, slow } = await tryResume(claude);
   for (const x of rows) console.log(`${x.why ? '不對' : '對'}　${x.group}：${x.what}（該${x.want ? '做成' : '擋下'}）${x.why ? `　${x.why}` : ''}`);
-  if (why) console.error(`接回對話的限制在這一版 Claude Code（${basename(claude)}）沒守住：${why}`);
+  if (slow) console.error(`沒試完，看不出守不守得住，多半是機器忙，等一下再跑：${why}`);
+  else if (why) console.error(`接回對話的限制在這一版 Claude Code（${basename(claude)}）沒守住：${why}`);
   else console.log(`接回對話的限制都守得住：${rows.length} 項，Claude Code ${basename(claude)}，${Math.round((Date.now() - t) / 1000)} 秒`);
   return why ? 1 : 0;
 }

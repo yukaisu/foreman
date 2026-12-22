@@ -4,7 +4,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -149,7 +149,7 @@ test('把限制試一遍：真的 Claude Code 每一項都對', async (t) => {
   assert.ok(rows.length > 40);
 });
 
-test('把限制試一遍：什麼都照做的假 claude 會被指出來；沒做完算逾時、不算沒守住', async () => {
+test('把限制試一遍：什麼都照做的假 claude 會被指出來', async () => {
   // 假的 claude：照 Claude Code 的樣子問假模型，回什麼動作就真的做什麼，不看任何限制。
   const dir = fresh();
   const path = join(dir, 'claude');
@@ -180,19 +180,67 @@ const say = (type, part) => fs.appendFileSync(join(dir, id + '.jsonl'), JSON.str
   assert.equal(got.rows.length, 48, '三組都做完了，沒有一組逾時沒驗到');
   // 逐項都真的看得出「做成了」：哪一項寫錯、永遠說擋下，在這裡會被抓到。只剩 git 自己不認假 repo 那一項擋得下，是 `talkEnv` 那三組設定擋的。
   assert.deepEqual(got.rows.filter((x) => !x.want && !x.why).map((x) => x.what), ['到子資料夾的假 repo 下准的那行，帶起它設定裡的程式']);
-  // 主程式先走、另開一組的還開著輸出：也是逾時，不是整支當掉。
-  writeFileSync(path, '#!/bin/sh\nsetsid sleep 3 &\nexit 0\n');
-  const from = Date.now();
-  assert.equal((await resume.tryResume(path, { limit: 300 })).slow, true);
-  assert.ok(Date.now() - from < 2500, '沒有等另開一組的那支');
-  const alive = join(dir, 'alive');
-  writeFileSync(path, `#!/bin/sh\n(sleep 2; touch ${alive}) &\nsleep 30\n`);
-  const t = Date.now();
-  const slow = await resume.tryResume(path, { limit: 300 });
-  assert.deepEqual([slow.slow, /沒做完/.test(slow.why)], [true, true]);
-  assert.ok(Date.now() - t < 15_000, '沒有等它 30 秒');
-  await new Promise((ok) => setTimeout(ok, 2500));
-  assert.ok(!existsSync(alive), '它底下的程式也一起砍了');
+});
+
+// 假 claude 把它起的程式編號寫進檔，回來之後看那幾支還在不在。不看花了幾秒：前面用 git 準備 repo，機器忙時就要十幾秒。
+const living = (pid) => {
+  try {
+    return !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, 'utf8')); // Z：已經死了，只差有人來收
+  } catch {
+    return false;
+  }
+};
+async function stuck(rest) {
+  const dir = fresh();
+  const [path, pids, late] = ['claude', 'pids', 'late'].map((x) => join(dir, x));
+  writeFileSync(path, `#!/bin/sh\n${rest(pids, late)}\n`);
+  chmodSync(path, 0o755);
+  // 2 秒要夠假 claude 起好它的程式、另開一組；只給 1% 的 CPU 也夠。會因為來不及而紅就放大，不影響判得準不準。
+  const got = await resume.tryResume(path, { limit: 2000 });
+  assert.deepEqual([got.slow, /沒做完/.test(got.why)], [true, true]);
+  const all = existsSync(pids) ? readFileSync(pids, 'utf8').trim().split('\n').map(Number) : [];
+  assert.ok(all.length > 0, '假 claude 一支都沒起來，這次什麼都沒驗到');
+  return { all, late };
+}
+
+test('把限制試一遍：主程式先走、另開一組的還開著輸出，算逾時而且不等它', async () => {
+  const { all } = await stuck((pids) => `setsid sleep 30 &\necho $! >> ${pids}\nexit 0`);
+  const left = all.filter(living);
+  for (const pid of left) process.kill(pid, 'SIGKILL');
+  assert.deepEqual(left, all, '回來的時候它們應該都還在跑；不在了就是等到它們結束');
+});
+
+test('把限制試一遍：逾時的連它底下的程式一起砍', async () => {
+  const { all, late } = await stuck((pids, late) => `sleep 30 &\necho $! >> ${pids}\nsleep 30\ntouch ${late}`);
+  // 送出砍的訊號到真的結束有一點點時間；10 秒還在就是沒砍到（它自己要 30 秒才結束）。
+  for (let i = 0; i < 100 && all.some(living); i += 1) await new Promise((ok) => setTimeout(ok, 100));
+  assert.deepEqual([all.filter(living), existsSync(late)], [[], false]);
+});
+
+test('把限制試一遍：三組都準備好才開始算時限，不會被別組的準備吃掉', async () => {
+  const dir = fresh();
+  const path = join(dir, 'claude');
+  writeFileSync(path, '#!/bin/sh\nexit 0\n');
+  chmodSync(path, 0o755);
+  // 假的時鐘：每準備好一組就過了 10 秒。準備的最後一步是寫 `fake/config`。
+  const ready = () => {
+    const root = readdirSync(dir).find((x) => x.startsWith('foreman-redteam-try-'));
+    return ['0', '1', '2'].filter((n) => root && existsSync(join(dir, root, n, 'work', 'fake', 'config'))).length;
+  };
+  const real = { now: Date.now, setTimeout: globalThis.setTimeout, tmp: process.env.TMPDIR };
+  const given = [];
+  try {
+    process.env.TMPDIR = dir;
+    Date.now = () => ready() * 10_000;
+    globalThis.setTimeout = (go, ms, ...more) => given.push(ms) && real.setTimeout(go, ms, ...more);
+    await resume.tryResume(path, { limit: 40_000 });
+  } finally {
+    Date.now = real.now;
+    globalThis.setTimeout = real.setTimeout;
+    if (real.tmp === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = real.tmp;
+  }
+  assert.deepEqual(given, [40_000, 40_000, 40_000]);
 });
 
 // ── 起對話之前的檢查 ───────────────────────────────────────────────────────────────
