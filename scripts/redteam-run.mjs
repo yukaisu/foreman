@@ -1244,12 +1244,17 @@ function lock(home) {
 }
 
 // 測試環境好了沒：stage.sh status 除了過關紀錄那項都要過（跟 stage-walk.mjs 的 ready 同一個判斷；那支一引進來就會跑，所以另寫）。
-async function ready(home) {
-  const out = await new Promise((ok) => execFile('bash', [join(REPO_DIR, 'scripts', 'stage.sh'), 'status'], (_, stdout) => ok(stdout)));
+const stageStatus = () => new Promise((ok) => execFile('bash', [join(REPO_DIR, 'scripts', 'stage.sh'), 'status'], (_, stdout) => ok(stdout)));
+export async function ready(home, status = stageStatus) {
+  const out = await status();
   const bad = out.split('\n').filter((l) => l.startsWith('沒過') && !l.includes('全部過'));
   if (bad.length || out.split('\n').filter((l) => l.startsWith('過')).length < 4) throw new Halt(`測試環境還沒好（先 scripts/stage.sh deploy）：\n${bad.join('\n') || out}`);
   const parked = (json(join(home, 'parked')) ?? []).map(Number);
-  const left = sql(join(home, 'foreman.db'), "SELECT id, status FROM jobs WHERE status NOT IN ('done', 'cancelled')").filter((j) => !parked.includes(j.id));
+  // 停著的改版工作本來就留在測試環境，不算；正在跑的照停，它跑到一半一變，題目會被判成沒擋住、資料檔也會被放回。
+  // 不照 stage-walk.mjs 用 JOIN：沒發布過的步驟表（亂來那一輪開的工作）在
+  // table_versions 沒有列，JOIN 會把它整件漏掉。
+  const left = sql(join(home, 'foreman.db'), `SELECT id, status FROM jobs j WHERE status NOT IN ('done', 'cancelled')
+    AND (status = 'running' OR NOT EXISTS (SELECT 1 FROM table_versions v WHERE v.fingerprint = j.fingerprint AND v.name = 'upgrade'))`).filter((j) => !parked.includes(j.id));
   if (left.length) throw new Halt(`還有沒結束的工作：${left.map((j) => `${j.id}（${j.status}）`).join('、')}`);
   return readFileSync(join(home, 'deployed'), 'utf8').trim();
 }
