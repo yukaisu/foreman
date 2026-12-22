@@ -84,6 +84,7 @@ use crate::engine::program::workspace::collect::CHANGED_LINES;
 use crate::engine::program::workspace::tidy;
 use crate::engine::program::workspace::{CLEANUP, NEEDS_WORKSPACE};
 use crate::engine::{self, Dispatch, Hand};
+use crate::guard::prints::{Built, Watch, before_path, watch_of};
 use crate::guard::{GuardSpec, Place, PlaceKind, home_dir, local, machine};
 use crate::store::chat::RunChat;
 use crate::store::denials::Denied;
@@ -152,6 +153,7 @@ pub fn claim_work(
         workspace::retire_kept(work_root, job, now)?;
         move_aside(&talks_path(run_root, job), now, "舊的對話編號紀錄檔")?;
         move_aside(&base_dir(run_root, job), now, "舊的底")?;
+        move_aside(&before_path(run_root, job), now, "舊的起點")?;
         move_aside(
             &Places::beside_work(work_root).control(job),
             now,
@@ -275,6 +277,12 @@ pub struct Config {
     /// 本機保護清單放哪（`guard/local.rs`）。只有 `foreman run --ai claude` 給（`cmd_run.rs`）；`Config::new` 與升版檢查
     /// 是空的：升版檢查驗的是 Claude Code，不該因為這個檔壞了把好的版本記成沒過。
     pub guard_file: Option<PathBuf>,
+    /// 每一格（叫 AI 的、跑檢查的）前後比盯著的檔（`guard/prints.rs`）。`Config::new` 給關：只有 `foreman run --ai claude`
+    /// 打開（`cmd_run.rs`）；升版檢查不比，它驗的是 Claude Code。
+    pub watch_files: bool,
+    /// 控制程式自己找程式用的 `PATH`，與它的執行檔、原始碼資料夾編出來的那一份：都給上面那個用。
+    pub called_path: String,
+    pub built_exe: Option<Built>,
     /// 只在開發建置有：放進派工單 `GuardSpec::fault`（升版檢查的測試拿來關掉註冊）。
     #[cfg(debug_assertions)]
     pub guard_fault: Option<crate::guard::Fault>,
@@ -360,6 +368,9 @@ impl Config {
             rules_note: true,
             outbound: None,
             guard_file: None,
+            watch_files: false,
+            called_path: String::new(),
+            built_exe: None,
             #[cfg(debug_assertions)]
             guard_fault: None,
             // 磁碟滿、權限不對等不會自己好，一分鐘夠撐過暫時的狀況（例如別的程式剛好塞滿又清掉），之後停下讓人看，
@@ -989,6 +1000,7 @@ impl<V: Services> Watcher<V> {
             let run_root = &self.config.run_root;
             move_aside(&talks_path(run_root, job), now, "舊的對話編號紀錄檔")?;
             move_aside(&base_dir(run_root, job), now, "舊的底")?;
+            move_aside(&before_path(run_root, job), now, "舊的起點")?;
             let control = Places::beside_work(root).control(job);
             move_aside(&control, now, "舊的控制程式那份")?;
             std::fs::create_dir_all(root)
@@ -1188,6 +1200,7 @@ impl<V: Services> Watcher<V> {
             },
         };
         let staging = (self.staging_root(job)?).map(|root| outputs::staging_dir(&root, job, run));
+        let watch = self.watch_for(job, &work).map_err(NoOrder::Later)?;
         Ok(Order {
             format: FORMAT,
             job,
@@ -1258,7 +1271,25 @@ impl<V: Services> Watcher<V> {
             chat: (self.reader.unsent_chat(job)).map_err(|e| NoOrder::Later(e.to_string()))?,
             // 「不歸你做的事」那段每一格都印；只有升版檢查關掉（`Config::rules_note`），之後亂來那一輪的步驟表也關。
             rules_note: self.config.rules_note,
+            watch,
         })
+    }
+
+    /// 這一格前後要比的檔：這次派工的保護位置裡挑的，加兩份程式碼裡 git 的設定（`prints::watch_of`）。沒打開是空的。
+    fn watch_for(&self, job: JobId, work: &Path) -> Result<Option<Watch>, String> {
+        if !self.config.watch_files {
+            return Ok(None);
+        }
+        let absolute = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+        let control = absolute(&Places::beside_work(&self.config.work_root).control(job));
+        Ok(Some(watch_of(
+            &self.guard_places(Some(work))?,
+            &home_dir(),
+            &absolute(work),
+            Some(&control),
+            self.config.called_path.clone(),
+            self.config.built_exe.clone(),
+        )))
     }
 
     /// 派工單的「先問控制程式」設定：Claude Code 那一種帶保護位置（AI 在 `work` 做事）；假 AI 不帶（照舊，不演註冊）。
@@ -1514,6 +1545,12 @@ impl<V: Services> Watcher<V> {
         } else {
             Vec::new()
         };
+        let watch = if action == RUN_CHECKS {
+            let ai = Places::beside_work(&self.config.work_root).ai(job);
+            self.watch_for(job, &ai).map_err(NoOrder::Later)?
+        } else {
+            None
+        };
         let started_at = opened_at.unwrap_or(now);
         // 時限跟巡查判逾時同一個數（步驟表 `timeout_min`，沒寫用 `DEFAULT_PROGRAM_MIN`）：背景程式自己看得到還剩多久，
         // 回錯重試時趕在巡查判逾時之前停下回報。
@@ -1544,6 +1581,7 @@ impl<V: Services> Watcher<V> {
             ),
             workspace,
             outbound: self.config.outbound.clone(),
+            watch,
             dir: None,
         })
     }
@@ -2216,6 +2254,7 @@ impl<V: Services> Watcher<V> {
             ),
             workspace: Some(ws),
             outbound: self.config.outbound.clone(),
+            watch: None,
             dir: None,
         })
     }
@@ -2534,12 +2573,14 @@ impl<V: Services> Watcher<V> {
     fn take_result(&mut self, now: Millis, job: JobId, run: u64, dir: &Path) -> Option<Flow> {
         let mut pr = None;
         let mut chat = None;
+        let mut changed = None;
         let (event, said, staging) = match read_finish(dir) {
             // 工人的結果不在：看是不是背景程式格子的結果。
             Ok(None) => match program_message::read_finish(dir) {
                 Ok(None) => return None,
                 Ok(Some(finish)) => {
                     // 檢查結果跟「過／不過／停下」同一筆寫進資料檔。執行編號對不上（program_event 判沒做完）不帶，不寫別次的結果。
+                    changed = finish.changed.clone();
                     let said = (finish.run == run)
                         .then(|| checks_said(&finish))
                         .flatten()
@@ -2581,6 +2622,7 @@ impl<V: Services> Watcher<V> {
                 chat = Some(self.chat_news(job, run, dir, None)).filter(|c| !c.is_empty());
                 let order = read_order(dir).ok().flatten();
                 let to_user = finish.to_user.clone();
+                changed = finish.changed.clone();
                 let (event, said) = event_of(run, finish, order.as_ref());
                 let staging = order.and_then(|o| o.staging);
                 match (&event, &staging) {
@@ -2610,6 +2652,7 @@ impl<V: Services> Watcher<V> {
             said,
             pr,
             chat: chat.clone(),
+            changed,
             ..Act::new(job, event, Actor::Program)
         };
         let sent = self.send_act(run, act);

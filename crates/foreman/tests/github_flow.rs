@@ -165,6 +165,8 @@ impl Services for InPlace {
                 outcome: done.outcome,
                 report: done.report,
                 checks: done.checks,
+                changed: None,
+                compared: false,
             };
             program_message::write_finish(&dir, &finish).unwrap();
             return Ok(Started::Started);
@@ -197,6 +199,8 @@ impl Services for InPlace {
             to_user: Vec::new(),
             compactions: 0,
             quota: None,
+            changed: None,
+            compared: false,
         };
         write_finish(&dir, &finish).unwrap();
         Ok(Started::Started)

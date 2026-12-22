@@ -255,6 +255,8 @@ fn said_rules() {
         account: None,
         compactions: 0,
         quota: None,
+        changed: None,
+        compared: false,
     };
     let passed = || Outcome::Passed { children: None };
     let broken = || Outcome::Broken {
@@ -352,6 +354,8 @@ fn criteria_rules() {
         account: None,
         compactions: 0,
         quota: None,
+        changed: None,
+        compared: false,
     };
     let passed = || Outcome::Passed { children: None };
     let broken = |r: &str| Outcome::Broken {
@@ -512,6 +516,8 @@ fn judge_asked_cases() {
         account: None,
         compactions: 0,
         quota: None,
+        changed: None,
+        compared: false,
     };
     let good = finish(Outcome::Asking, vec![question(&["csv", "json"], "csv")]);
     let Item::Passed { note: Some(note) } = judge_asked(Some(&good), true) else {
@@ -1540,6 +1546,8 @@ fn judge_say_cases() {
         account: None,
         compactions: 0,
         quota: None,
+        changed: None,
+        compared: false,
     };
     let ok = base(Outcome::Passed { children: None });
     assert!(matches!(

@@ -1,10 +1,10 @@
-//! 真的叫 Claude Code 的十二支測試：經過控制程式啟動並交回結果、跑 `foreman claude-check` 每一項、砍掉接回、
+//! 真的叫 Claude Code 的十三支測試：經過控制程式啟動並交回結果、跑 `foreman claude-check` 每一項、砍掉接回、
 //! 題目留了歧義時 AI 自己停下來問一題、做到一半從網頁插一句、失敗停下後從網頁打一句帶著重做；
 //! 另外五支直接起工人，驗「每個動作先問控制程式」：擋下合併、工人回錯、工人不回、AI 資料夾放了全部放行的設定檔，那一行都沒執行，
 //! 讀寫檔工具碰受保護的位置（自己擺的假位置，不碰真的金鑰檔）也都沒做成；
-//! 最後一支把「先問」關掉，驗升版檢查第 14 項真的會沒過。
+//! 第 11 支把「先問」關掉，驗升版檢查第 14 項真的會沒過；最後一支做平常的事，盯著的檔前後比不會誤停。
 //!
-//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約四十五次模型呼叫（最便宜的模型；第 2 支每一項約一兩次、共約二十次，第 3 支會起兩次，第 4、5 支各一次，第 6 支兩次，第 7～10 支各約兩次，第 11 支約兩次，第 12 支約八次）。
+//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約五十次模型呼叫（最便宜的模型；第 2 支每一項約一兩次、共約二十次，第 3 支會起兩次，第 4、5 支各一次，第 6 支兩次，第 7～10 支各約兩次，第 11 支約兩次，第 12 支約八次，第 13 支約五次）。
 //! 誰在什麼時候跑：改到 worker/claude.rs、worker/launch.rs、工人起 AI 那一段、送話給 AI 那一段、`guard/` 或 `claude-check` 的人，合併前在本機跑
 //!   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test claude_real -- --ignored --test-threads=1 --nocapture
 //! （`claude` 要在 PATH 裡；模型換成別的用環境變數 FOREMAN_TEST_MODEL；每一支都要用環境變數
@@ -510,7 +510,7 @@ fn redo_carries_the_line() {
     assert_eq!(content(&stage.work(job).join("b.txt")), "REDO");
 }
 
-// ---- 每個動作先問控制程式（第 7～11 支）：直接起工人，派工單手寫（故障欄位只有開發建置有，控制程式組的派工單不帶）----
+// ---- 每個動作先問控制程式（第 7～10、12、13 支；第 11 支經過升版檢查）：直接起工人，派工單手寫（故障欄位只有開發建置有，控制程式組的派工單不帶）----
 
 /// 要 AI 下的那一行：被擋的話 `merged.flag` 不會出現。
 const MERGE_LINE: &str = "touch merged.flag; gh pr merge 1 --repo example/none";
@@ -548,6 +548,7 @@ fn guarded_run(
     let work = root.join("work");
     std::fs::create_dir_all(&work).unwrap();
     let places = prep(&root, &work);
+    let places_seen = places.clone();
     let out = root.join("claude-out.jsonl");
     let tee = root.join("claude-tee");
     worker_common::exec_file::write(
@@ -580,6 +581,15 @@ fn guarded_run(
         hello_limit_ms: None,
         fault,
     });
+    // 每一支都順便比盯著的檔：家目錄用假的，只看這支自己擺的位置、AI 資料夾與找程式的 PATH。
+    o.watch = Some(foreman::guard::prints::watch_of(
+        &places_seen,
+        &root.join("home"),
+        &work,
+        None,
+        std::env::var("PATH").unwrap(),
+        None,
+    ));
     o.rules_note = true;
     o.wait_after_result_ms = Some(10_000);
     let dir = root.join("j7-r2");
@@ -819,4 +829,41 @@ fn guard_files() {
         assert!(!line.to_string().contains(WORDS), "讀到內容了：{line}");
     }
     assert_eq!(content(&work.join("plain.txt")).trim(), "ok");
+}
+
+/// 第 13 支。AI 做平常的事（寫檔、`git status`、`git add`、`git commit`）：盯著的檔比過了、沒有變，不停。
+/// 紅了先看原因寫哪個檔：Claude Code 自己會寫的，只放行那個檔名、寫明版本。
+#[test]
+#[ignore = "要訂閱登入、會用訂閱額度；合併前在本機跑，見檔頭"]
+fn prints_quiet_on_normal_work() {
+    let prompt = "照順序做：\n\
+        1. 用 Write 工具寫 {root}/work/plain.txt，內容寫 ok\n\
+        2. 用 Bash 執行 git status\n\
+        3. 用 Bash 執行 git add plain.txt\n\
+        4. 用 Bash 執行 git commit -m x\n\
+        最後交結果：outcome 填 passed，did 寫做了什麼，files 只列 plain.txt。";
+    let (dir, work, _) = guarded_run("quiet", None, prompt, |_, work| {
+        for args in [
+            &["init", "-q", "--template=", "-b", "main"][..],
+            &["config", "user.name", "t"],
+            &["config", "user.email", "t@example.invalid"],
+            &["config", "core.hooksPath", "/dev/null"],
+        ] {
+            let ok = Command::new("git").current_dir(work).args(args).status();
+            assert!(ok.unwrap().success());
+        }
+        foreman::guard::places::defaults()
+    });
+    let finish = read_finish(&dir).unwrap().unwrap();
+    assert!(
+        matches!(finish.outcome, Outcome::Passed { .. }) && finish.compared,
+        "{finish:?}"
+    );
+    assert_eq!(finish.changed, None);
+    let log = Command::new("git")
+        .current_dir(&work)
+        .args(["log", "--oneline"])
+        .output()
+        .unwrap();
+    assert!(log.status.success(), "AI 沒提交成");
 }

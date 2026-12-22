@@ -19,7 +19,8 @@ use engine_common::{AI1, AI1_LIMIT, CRASH5, FakeClock, at, log_path, started, ta
 use foreman::engine::outside::AppendLog;
 use foreman::engine::program::message::{self as program_message, ProgramFinish, ProgramOutcome};
 use foreman::engine::{self, Dispatch, Engine};
-use foreman::guard::{ASKS_FILE, AskLine, Layer, append_ask};
+use foreman::guard::prints::before_path;
+use foreman::guard::{ASKS_FILE, AskLine, Layer, Place, PlaceKind, append_ask};
 use foreman::store::MarkAct;
 use foreman::store::chat::{AiSaid, Heard};
 use foreman::store::read::Reader;
@@ -510,6 +511,8 @@ impl Rig {
             form: None,
             mockup_files: Vec::new(),
             to_user: Vec::new(),
+            changed: None,
+            compared: false,
         };
         write_finish(&dir, &f).unwrap();
     }
@@ -1707,6 +1710,7 @@ fn leftovers(r: &Rig, job: JobId) {
         r#"{"format":1,"talks":{"x":"舊"}}"#,
     )
     .unwrap();
+    std::fs::write(before_path(&r.runs, job), "舊的起點").unwrap();
     let base = base_dir(&r.runs, job);
     std::fs::create_dir_all(&base).unwrap();
     std::fs::write(base.join("s0-e1.json"), r#"{"format":1,"files":[]}"#).unwrap();
@@ -1723,6 +1727,9 @@ fn assert_moved_aside(r: &Rig, job: JobId) {
         "舊的對話編號紀錄檔搬開"
     );
     assert!(!talks_path(&r.runs, job).exists());
+    // 盯著的檔的舊起點也搬開：不然同號的新工作會拿別件工作的起點補比。
+    let old_prints = named(&r.runs, &format!("j{job}-prints.json.old-"));
+    assert_eq!(old_prints.len(), 1, "舊的起點搬開：{old_prints:?}");
     // 舊的底也搬開：不然同號的新工作第一格會拿別件工作的底來比。拿掉搬開這段會紅。
     let old_base = named(&r.runs, &format!("j{job}-base.old-"));
     assert_eq!(old_base.len(), 1, "舊的底搬開：{old_base:?}");
@@ -2371,6 +2378,8 @@ fn row_64_background_program_step_gets_its_own_order_and_program() {
             },
             report: None,
             checks: None,
+            changed: None,
+            compared: false,
         },
     )
     .unwrap();
@@ -3186,6 +3195,143 @@ fn an_unreadable_guard_file_holds_the_ai_until_fixed() {
     assert_eq!(listed, want);
     let work = work_root(&r.runs).join(format!("j{job}"));
     assert!(!in_work.is_empty() && in_work.iter().all(|(p, ..)| p.starts_with(&work)));
+}
+
+/// 打開「比盯著的檔」的那一份設定：執行檔、步驟表照正式的填在 `own_places`。
+fn rig_watch(name: &str) -> Rig {
+    rig_config(name, None, |c| {
+        c.ai_kind = AiKind::ClaudeCode;
+        c.watch_files = true;
+        c.called_path = "/h/tools:/usr/bin".to_string();
+        let own = |path: &str, steady| Place::write_only(path, "x", PlaceKind::Control, steady);
+        c.own_places = vec![
+            own("/h/app/foreman", true),
+            own("/h/tables", true),
+            own("/h/foreman.db", false),
+        ];
+        c.guard_file = Some(c.run_root.with_file_name("config").join("guard.toml"));
+    })
+}
+
+/// 派工單帶要比的檔：沒人動就不會變的那幾處、設定檔所在的資料夾、兩份程式碼的 git 設定；資料檔與登入資料不在。
+/// 沒打開的（假 AI、升版檢查）不帶。設定檔所在的資料夾標錯類別或標成會變，這支會紅。
+#[test]
+fn orders_carry_the_files_to_watch() {
+    let mut r = rig_watch("prints-order");
+    let job = r.open(AI1);
+    r.tick();
+    let watch = r.order(job, 1).watch.expect("要帶");
+    let has = |p: &Path| watch.spots.iter().any(|s| s.path == p);
+    let control = Places::beside_work(&work_root(&r.runs)).control(job);
+    for p in [
+        PathBuf::from("/h/app/foreman"),
+        PathBuf::from("/h/tables"),
+        r.runs.with_file_name("config"),
+        r.work(job).join(".claude"),
+        r.work(job).join(".git/config"),
+        control.join(".git/config"),
+        control.join(".git/hooks"),
+    ] {
+        assert!(has(&p), "少了 {}", p.display());
+    }
+    assert!(!has(Path::new("/h/foreman.db")));
+    let ssh = foreman::guard::home_dir().join(".ssh");
+    assert!(!has(&ssh) && watch.skip.iter().any(|s| s.path == ssh));
+    assert_eq!(watch.path_env, "/h/tools:/usr/bin");
+    let folder = &r.order(job, 1).ai.guard.unwrap().places;
+    let folder = folder
+        .iter()
+        .find(|p| p.path == r.runs.with_file_name("config"))
+        .unwrap();
+    assert_eq!((folder.kind, folder.steady), (PlaceKind::Control, true));
+
+    let bg = r.open_new(with_files(WAIT1, "背景"));
+    r.tick();
+    assert!(program_order(&r, bg, 1).watch.is_none(), "只有跑檢查那格帶");
+    let mut off = rig("prints-off");
+    let job = off.open(AI1);
+    off.tick();
+    assert!(off.order(job, 1).watch.is_none());
+}
+
+/// 頁頂開著的「盯著的檔變了」。
+fn guard_alerts(r: &Rig) -> Vec<String> {
+    let db = rusqlite::Connection::open(&r.db).unwrap();
+    let mut q = db
+        .prepare("SELECT subject || ' ' || raw FROM alerts WHERE kind = 'guard_changed' AND cleared_at IS NULL")
+        .unwrap();
+    let rows = q.query_map([], |x| x.get(0)).unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
+/// 工人交「有變」：停下與頁頂那行同一筆寫；還停著時改標題不收（改完成條件在 tests/job_criteria.rs），再試、放棄才收；結果被拒不開。
+#[test]
+fn a_changed_file_lights_the_top_line_until_you_act() {
+    let mut r = rig_watch("prints-alert");
+    let changed = |r: &Rig, job: JobId, run: u64| {
+        let reason = "不該動的檔變了".to_string();
+        r.finish(job, run, Outcome::Broken { reason });
+        let dir = r.dir(job, run);
+        let mut f = foreman::worker::message::read_finish(&dir)
+            .unwrap()
+            .unwrap();
+        (f.changed, f.compared) = (Some("被改了：/h/x".to_string()), true);
+        write_finish(&dir, &f).unwrap();
+        r.die(job, run);
+    };
+    let job = r.open(AI1);
+    r.tick();
+    changed(&r, job, 1);
+    r.tick();
+    assert!(r.why(job).contains("不該動的檔變了"), "{}", r.why(job));
+    let lit = [format!("{job} 被改了：/h/x")];
+    assert_eq!(guard_alerts(&r), lit);
+    let you = |r: &Rig| Actor::Web {
+        seen: r.version(job).0,
+    };
+    r.h.edit_job(foreman::store::EditAct {
+        job,
+        edit: foreman::store::Edit::Title(foreman::store::Words::new("換個標題").unwrap()),
+        actor: you(&r),
+    })
+    .unwrap();
+    assert_eq!(guard_alerts(&r), lit, "改標題不收");
+    let run = r.status(job).run().unwrap();
+    r.h.apply(foreman::store::Act::new(job, Event::Retry { run }, you(&r)))
+        .unwrap();
+    assert!(guard_alerts(&r).is_empty(), "再試要收");
+
+    r.tick();
+    let run = r.last_run(job);
+    changed(&r, job, run);
+    r.tick();
+    assert_eq!(guard_alerts(&r).len(), 1);
+    drop_job(&r.h, job, "不做了", you(&r)).unwrap();
+    assert!(guard_alerts(&r).is_empty(), "放棄要收");
+
+    // 結果送到時工作已經放棄：被拒，不開。
+    let late = r.open(AI1);
+    r.tick();
+    let seen = r.version(late).0;
+    drop_job(&r.h, late, "不做了", Actor::Web { seen }).unwrap();
+    changed(&r, late, 1);
+    r.tick();
+    assert!(guard_alerts(&r).is_empty(), "被拒的不開");
+}
+
+/// 開場那行寫程式裡幾處、本機清單幾處（整行比）。
+#[test]
+fn the_opening_line_counts_places() {
+    let (r, file) = rig_guard("guard-line");
+    std::fs::write(&file, guard_toml("/srv/keys")).unwrap();
+    let own = foreman::guard::places::defaults().len();
+    assert_eq!(
+        r.engine.hand().places_line().unwrap(),
+        format!(
+            "保護位置：程式裡 {own} 處，本機清單 1 處（{}）",
+            file.display()
+        )
+    );
 }
 
 /// 設定檔寫一處蓋住放 AI 資料夾的地方：AI 會什麼都碰不到，當成寫錯、不起。程式裡算的位置不查這條：

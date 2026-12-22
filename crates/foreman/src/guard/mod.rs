@@ -19,6 +19,7 @@ pub mod files;
 pub mod local;
 pub mod machine;
 pub mod places;
+pub mod prints;
 pub mod rules;
 
 use serde::{Deserialize, Serialize};
@@ -165,13 +166,6 @@ impl Place {
     }
 }
 
-/// 家目錄：工人與 AI 同一個帳號，讀自己的 `HOME`；沒有就用 `/`（相對位置都變成根目錄底下，寧可擋多）。
-pub fn home() -> PathBuf {
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map_or_else(|| PathBuf::from("/"), PathBuf::from)
-}
-
 /// 派工單帶的「先問控制程式」設定（`worker::message::Launch::guard`）。Claude Code 那一種一定要有（沒有不起 AI）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GuardSpec {
@@ -200,7 +194,8 @@ pub enum Fault {
     NoHello,
 }
 
-/// 家目錄：保護位置的相對路徑照它算，工人判斷與控制程式讀本機清單用同一支。讀 `HOME`，沒有就用 `/`。
+/// 家目錄：保護位置的相對路徑照它算，工人判斷與控制程式讀本機清單用同一支。讀 `HOME`（工人與 AI 同一個帳號），
+/// 沒有就用 `/`：相對位置都變成根目錄底下，寧可擋多。
 pub fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
         .filter(|h| !h.is_empty())

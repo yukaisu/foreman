@@ -3,6 +3,7 @@
 //!
 //! 讀 `program-order.json` → 每隔一段時間（派工單沒寫是 10 秒）整檔換掉 `beat.json`（跟工人同一種回報）→
 //! 照 `engine::program::BACKGROUND` 挑函式做 → 寫 `program-result.json`。結果已經在就不做（同一次執行被重起）。
+//! 派工單有 `watch` 的（跑檢查）前後各看一次盯著的檔，有變就算沒做完（`guard::prints`）。
 //! 做到一半出錯寫「沒做完」，工作停下等你；被砍掉不寫結果，控制程式判「工人不見了」換執行編號重派，
 //! 那個動作自己認得做到哪（見各動作的檔頭）。
 
@@ -10,6 +11,7 @@ use crate::engine::program::message::{
     FORMAT, ProgramFinish, ProgramOutcome, RESULT_FILE, read_order, write_finish,
 };
 use crate::engine::program::{BackgroundDone, run_background};
+use crate::guard::prints::{Keeper, Who, joined};
 use crate::worker::message::{Beat, FORMAT as BEAT_FORMAT, read_beat, write_beat};
 use crate::worker::run::now_ms;
 use crate::worker::{EXIT_OK, EXIT_WRITE_FAILED};
@@ -27,8 +29,22 @@ pub fn main(dir: &Path) -> u8 {
     }
     let mut order = match read_order(dir) {
         Ok(Some(o)) => o,
-        Ok(None) => return finish(dir, 0, broken("派工單讀不懂：沒有 program-order.json")),
-        Err(e) => return finish(dir, 0, broken(&format!("派工單讀不懂：{e}"))),
+        Ok(None) => {
+            return finish(
+                dir,
+                0,
+                &Keeper::idle(),
+                broken("派工單讀不懂：沒有 program-order.json"),
+            );
+        }
+        Err(e) => {
+            return finish(
+                dir,
+                0,
+                &Keeper::idle(),
+                broken(&format!("派工單讀不懂：{e}")),
+            );
+        }
     };
     order.dir = Some(dir.to_path_buf());
     let every = order
@@ -60,10 +76,23 @@ pub fn main(dir: &Path) -> u8 {
             }
         }
     });
-    let done = run_background(&order, &mut |_| Ok(()));
+    // 有 `watch`（只有跑檢查那格：跑的是 AI 寫的測試）：先補比被砍的那次、記起點，跑完在 `finish` 比。
+    let abs = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let root = abs.parent().unwrap_or(&abs);
+    let keeper = Keeper::new(
+        root,
+        order.job,
+        order.run,
+        Who::Checks,
+        order.watch.as_ref(),
+    );
+    let done = match keeper.leftover().and_then(|()| keeper.take()) {
+        Ok(()) => run_background(&order, &mut |_| Ok(())),
+        Err(stop) => broken(&stop.reason),
+    };
     let _ = stop_tx.send(());
     let _ = beats.join();
-    finish(dir, order.run, done)
+    finish(dir, order.run, &keeper, done)
 }
 
 fn broken(reason: &str) -> BackgroundDone {
@@ -74,13 +103,28 @@ fn broken(reason: &str) -> BackgroundDone {
 }
 
 /// 寫結果。寫不進去回 1：控制程式看到的是「不在了、沒有結果」，會重派。
-fn finish(dir: &Path, run: u64, done: BackgroundDone) -> u8 {
+/// 盯著的檔在這裡比（唯一的出口）：有變改成沒做完，檢查回報不帶（測試改過東西，那份回報不能信）。
+fn finish(dir: &Path, run: u64, keeper: &Keeper, done: BackgroundDone) -> u8 {
+    let (done, changed) = match keeper.check() {
+        Ok(()) => (done, None),
+        Err(stop) => {
+            let was = match &done.outcome {
+                ProgramOutcome::Failed { reason, .. }
+                | ProgramOutcome::Broken { reason }
+                | ProgramOutcome::Conflict { reason } => reason.as_str(),
+                ProgramOutcome::Passed { .. } => "",
+            };
+            (broken(&joined(&stop.reason, was)), stop.alert)
+        }
+    };
     let result = ProgramFinish {
         format: FORMAT,
         run,
         outcome: done.outcome,
         report: done.report,
         checks: done.checks,
+        changed,
+        compared: keeper.compared(),
     };
     match write_finish(dir, &result) {
         Ok(()) => EXIT_OK,

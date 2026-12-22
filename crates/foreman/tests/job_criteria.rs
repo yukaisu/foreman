@@ -266,6 +266,43 @@ fn approving_locks_and_people_change_with_a_reason() {
     assert_eq!((*version, items.len()), (2, 2));
 }
 
+/// 盯著的檔變了、停下等你時改完成條件：頁頂那行不收（還沒看過）；再試才收。
+#[test]
+fn changing_criteria_keeps_the_watched_file_alert() {
+    let p = site("guard-alert");
+    let job = p.locked();
+    let open = || -> i64 {
+        rusqlite::Connection::open(&p.db)
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM alerts WHERE kind = 'guard_changed' AND cleared_at IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let run = p.run_no(job);
+    let reason = "不該動的檔變了".to_string();
+    with_writer(&p.db, |h| {
+        let act = foreman::store::Act::new(job, Event::Broken { run, reason }, Actor::Program);
+        h.apply(foreman::store::Act {
+            changed: Some("被改了：/h/x".to_string()),
+            ..act
+        })
+        .unwrap();
+    });
+    assert_eq!(open(), 1);
+    let file = p.file("new.txt", "只剩一條\n");
+    let v = p.version(job);
+    p.ok(&[
+        "job", "criteria", "1", "--set", &file, "--why", "試", "--seen", &v,
+    ]);
+    assert_eq!(open(), 1, "改完成條件不收");
+    let v = p.version(job);
+    p.ok(&["job", "retry", "1", "--seen", &v]);
+    assert_eq!(open(), 0, "再試要收");
+}
+
 #[test]
 fn the_program_cannot_change_criteria() {
     let p = site("program");
