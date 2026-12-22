@@ -98,7 +98,7 @@ cargo run -q --locked -p foreman -- table walk examples/tables/code-change.toml 
 應該看到頭兩行：
 
 ```
-code-change：22 格，收進 10 個檔，指紋 f32a759193db
+code-change：22 格，收進 10 個檔，指紋 556b870e5ae6
 假工作帶的資料：開工作時給 risk="low"、touches_ui=false；程式格子算出 changed_lines=30
 ```
 
