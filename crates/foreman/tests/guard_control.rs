@@ -97,6 +97,34 @@ fn cases() -> impl Iterator<Item = (&'static str, String)> {
     })
 }
 
+/// 同一次詢問只拆一次，但編號重複、空白時不能把上一行的結果套到另一行；讀不懂的記住了也照樣不准。
+#[test]
+fn remembers_only_the_same_ask() {
+    let (cwd, ctx) = fake();
+    for id in ["toolu_same", ""] {
+        let denied = |command: &str, cwd: &Path| {
+            let ask = Ask {
+                tool: "Bash".to_string(),
+                input: json!({ "command": command }),
+                agent: None,
+                cwd: cwd.to_path_buf(),
+                tool_use_id: id.to_string(),
+            };
+            let no = |r: &&'static Rule| !matches!((r.check)(&ask, &ctx), Ok(None));
+            ours().iter().filter(|r| no(r)).count()
+        };
+        assert_eq!(denied("ls", &cwd), 0);
+        assert_eq!(denied("cat ~/.netrc", &cwd), 1, "指令不同");
+        assert_eq!(denied("touch a", &cwd), 0);
+        let place = Path::new("/home/u/.local/bin");
+        assert_eq!(denied("touch a", place), 1, "所在資料夾不同");
+        for _ in 0..2 {
+            assert_eq!(denied("cat 'a", &cwd), OURS.len(), "讀不懂的每一條都不准");
+        }
+        assert_eq!(denied("ls", &cwd), 0);
+    }
+}
+
 /// 每一條的結果都對；而且八條規則拿掉任何一條，都有一例會放過去（那一例只有它擋得到）。
 #[test]
 fn case_table() {
