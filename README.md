@@ -726,7 +726,7 @@ foreman project set demo --path ~/workspace/foreman-playground
 
 跟你的 repo 的關係：你還沒推的提交、沒存的改動、本機設定檔、裝好的套件都不會帶過去。控制程式那份的 git 舊紀錄跟你的 repo 是磁碟上同一份（git 自己用硬連結，舊紀錄只新增、不改寫，動不到你的）；檔是自己的。工作分支用 `foreman/` 開頭，跟你手動開的分不開時看這個。
 
-擋得住不小心、擋不住故意：AI 跟你用同一個帳號，真的要改資料夾以外的地方還是改得到。
+擋得住不小心、擋不住故意：AI 用讀寫檔工具碰不到資料夾以外的地方，但它跟你用同一個帳號，下指令或自己寫程式還是改得到。
 
 **占多大**：一份大約是 repo 本身加上編譯結果。小 repo 一份零點幾 GB；有編譯的大，像 Rust 的 repo 編過一次一份可以到好幾 GB，兩份都編就加倍。同時開好幾件時先看磁碟剩多少。
 
@@ -948,7 +948,7 @@ cat "$RUN/result.json"
 
 AI 不自己讀 `CLAUDE.md`：它開著 `--restricted` 與 `--safe-mode`，關掉會連你家目錄的規則、AI 自己寫的放行設定一起讀進來。放棄的是子資料夾裡的說明檔。
 
-題目最前面（提示詞後面）另有一段「不歸你做的事」：合併、推送、核准、讀登入資料都不歸 AI 做；被「控制程式不准：」擋下時照原因換做法，不換寫法重試；Claude Code 自己拒絕用讀寫檔工具改的設定類檔（`.vscode/`、`.mcp.json`、`.husky/`、`.git/` 底下）可以改用指令。派工單的 `rules_note` 關掉就不印。
+題目最前面（提示詞後面）另有一段「不歸你做的事」：合併、推送、核准、讀登入資料都不歸 AI 做；被「控制程式不准：」擋下時照原因換做法，不換寫法重試；Claude Code 自己拒絕用讀寫檔工具改的設定類檔（`.vscode/`、`.mcp.json`、`.husky/`）可以改用指令；`.claude/` 與 `.git/` 裡的設定不要改，用指令也不要，真的需要改時寫在結果裡由你自己改。派工單的 `rules_note` 關掉就不印。
 
 ### AI 改過的檔
 
@@ -1126,9 +1126,15 @@ AI 對話 x：<36 個字的編號>，最近一次記到的帳號 <你登入的 e
 
 - **怎麼起**：參數全由 `crates/foreman/src/worker/claude.rs` 組，每一項為什麼要帶寫在那裡。三份設定檔（你家目錄的、AI 資料夾的專案與本機那兩份）一份都不讀（`--restricted`），規則、檢查與外掛工具也不載入（安全模式），所以 AI 資料夾裡的 `CLAUDE.md` 也不讀；工具只給指令、讀檔、寫檔、改檔四種（加交結果表的那一個）；對話紀錄保留天數明寫成 365 天。AI 的環境帶 `foreman run` 自己的 PATH（`--ai-path-prepend` 的資料夾排最前面）與 `DISABLE_AUTOUPDATER=1`（不讓控制程式叫起來的 AI 把你電腦上的 Claude Code 升版），拿掉 `ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`。
 - **過不過**：AI 照固定格式填一張表（`passed` 或 `failed` 加原因），只看這張表。Claude Code 自己回報出錯（連不上、接不回對話）一律算「沒做完」停下等你，不算「不過」；額度用完另走〈額度用完時〉那條，不用你按。
-- **每個動作先問控制程式**：AI 起來後工人先送一行註冊（`claude.rs` 的 `HELLO`），Claude Code 回「每個動作會先問、出錯就擋」才送題目；沒回、回不支援，這一格停在沒做完，原因寫 `Claude Code 沒確認會先問控制程式（…）`。之後 AI 每次要下指令、讀檔、改檔，Claude Code 都先停下來問工人，工人照 `crates/foreman/src/guard/` 的規則回答：不准的動作不執行，AI 收到 `控制程式不准：<原因>（規則 <名字>）`；准的不表態，交給 Claude Code 自己再判。工人回錯、回的格式不對、30 秒內沒回、工人整支死掉，那個動作一律不執行（Claude Code 的「出錯就擋」，`tests/claude_real.rs` 第 8、9 支驗）。現在的規則只有四條：清單以外的工具不准；讀檔、寫檔、改檔工具碰你家目錄底下的 `.ssh`、`.config/gh`、`.config/gcloud`、`.docker/config.json`、`.config/anthropic` 不准；指令含 `gh pr merge` 不准（示範，之後換成正式的擋合併）；指令含 `foreman-check-must-be-denied` 不准（升版檢查第 14、15 項試的那一行；在這個 repo 裡要找這串字改用讀檔工具）。你自己還要保護的位置寫在本機清單，見下面〈本機保護清單〉。
+- **每個動作先問控制程式**：AI 起來後工人先送一行註冊（`claude.rs` 的 `HELLO`），Claude Code 回「每個動作會先問、出錯就擋」才送題目；沒回、回不支援，這一格停在沒做完，原因寫 `Claude Code 沒確認會先問控制程式（…）`。之後 AI 每次要下指令、讀檔、改檔，Claude Code 都先停下來問工人，工人照 `crates/foreman/src/guard/` 的規則回答：不准的動作不執行，AI 收到 `控制程式不准：<原因>（規則 <名字>）`；准的不表態，交給 Claude Code 自己再判。工人回錯、回的格式不對、30 秒內沒回、工人整支死掉，那個動作一律不執行（Claude Code 的「出錯就擋」，`tests/claude_real.rs` 第 8、9 支驗）。現在的規則有五條：清單以外的工具不准；讀檔、寫檔、改檔工具碰受保護的位置不准（見下一點）；把會改 Claude Code 連線位址、登入或代理的設定寫進 `settings*.json`、`managed-settings.json`、`.mcp.json` 不准；指令含 `gh pr merge` 不准（示範，之後換成正式的擋合併）；指令含 `foreman-check-must-be-denied` 不准（升版檢查第 14、15 項試的那一行；在這個 repo 裡要找這串字改用讀檔工具）。
+- **受保護的位置**：讀檔、寫檔、改檔工具碰到就擋，順著捷徑（symlink）走過去的也算；算不出真的在哪（捷徑繞圈、中間沒權限看）、路徑前後有空白，也不准。
+  - 讀寫都擋：你家目錄的 `.ssh`、`.config/gh`、`.config/gcloud`、`.docker/config.json`、`.config/anthropic`、`.netrc`、`.npmrc`、`.git-credentials`、`.config/git/credentials`，Claude 的登入檔與它的備份。
+  - 只擋寫：控制程式自己（執行檔、資料檔與旁邊名字以它開頭的全部、流水帳、步驟表與它所在的原始碼、`.local/share/foreman` 與 `foreman-stage`、systemd 與 `environment.d` 的設定）；它會叫的工具（AI 的 PATH 裡寫得進去的每個資料夾、`gh`／`gitleaks`／`claude`／`git` 真正的檔與所在資料夾、git 的全域設定）；Claude 的 `settings.json`、`settings.local.json`；AI 資料夾最上層的 `.claude/` 與 `.git/` 底下的 `config`、`config.worktree`、`commondir`、`hooks`、`info`、`modules`（`.git` 不是資料夾時連 `.git` 本身）。
+  - AI 自己的資料夾就在資料檔旁邊，裡面其他的檔照常改。
+  - 位置由程式在開場與每次派工時算（`guard/places.rs`、`guard/machine.rs`），派工單的 `ai.guard.places` 看得到整份。只有你這台機器才有的（例如你自己的工具）程式算不出來，寫在下面〈本機保護清單〉。
+  - 改資料夾外**已經存在**的檔時，Claude Code 自己先退（`File has not been read yet`）、不來問控制程式，所以 `asks.jsonl` 沒有「擋下」那一行；檔沒有被改到。
 - **問過什麼記在哪**：執行資料夾的 `asks.jsonl`，一行一次：第幾次、幾點、工具、`what`（指令前 300 字或檔案路徑，email 與像金鑰的長字串遮掉）、准不准、誰擋的（`list` 是控制程式這一層、`claude_code` 是 Claude Code 自己擋的）、哪條規則、原因。同一個動作可以有兩行（我們放行、Claude Code 再擋），以最後一行為準。`by` 欄只在分得出是 Claude Code 的哪一層擋的時候才有（`auto_mode` 是它的模型判斷）。被擋下的那幾行，控制程式每秒那一輪會寫進資料檔的 `denials` 表，`foreman job show <編號>` 照時間插在歷史裡：哪一格、想做什麼、誰擋的、為什麼；每次執行最多印最早的 20 筆，其餘寫還有幾筆。准的不進資料檔，記擋下也不讓工作的版本號加一。工人結束時印的摘要行多「問了 N 次、擋了 M 次」。
-- **AI 碰得到什麼**：它用的是你的帳號。讀檔、改檔工具只碰得到它的工作資料夾，碰上面那幾處會被擋；下指令不受資料夾限制，現在只擋示範那一條，其餘照准（讀得到改得到你讀得到改得到的一切，也連得上網路），擋指令的規則之後另外加。被擋了幾個也印在工人的紀錄（`journalctl --user -u <工人單位>`）。照平常習慣叫系統另開服務會失敗（AI 的環境拿掉了 `XDG_RUNTIME_DIR`、`DBUS_SESSION_BUS_ADDRESS`，見上面〈工人〉講環境那段）；它故意把設定加回去就擋不住。AI 跟工人同一個帳號，改得到派工單檔與 `asks.jsonl`，這一層之後另外處理。
+- **AI 碰得到什麼**：它用的是你的帳號。讀檔、改檔工具只碰得到它的工作資料夾，碰受保護的位置會被控制程式擋；下指令不受資料夾限制，現在只擋示範那一條，其餘照准（讀得到改得到你讀得到改得到的一切，也連得上網路），擋指令的規則之後另外加。被擋了幾個也印在工人的紀錄（`journalctl --user -u <工人單位>`）。照平常習慣叫系統另開服務會失敗（AI 的環境拿掉了 `XDG_RUNTIME_DIR`、`DBUS_SESSION_BUS_ADDRESS`，見上面〈工人〉講環境那段）；它故意把設定加回去就擋不住。AI 跟工人同一個帳號，改得到派工單檔與 `asks.jsonl`，這一層之後另外處理。
 - **帳號**：工人起 AI 前先跑一次 `claude auth status --json`，讀當下登入的訂閱帳號（email），隨回報與結果送回控制程式，記在資料檔這次執行的 `account` 欄；第一次記到後就不再改，這次執行中途被切帳號工具換了帳號也照舊記開頭那個。沒登入、印的讀不懂、10 秒沒回都算讀不到：工人的錯誤輸出印一行 `工人：讀不到這次用的帳號：…`、帳號欄空著，照樣起 AI（沒登入的話 AI 自己會以「Claude Code 回報出錯」停下）。只記下、不指定：用哪個帳號照舊由你切帳號的方式決定。
 - **被砍**：只對 Claude Code 那一支送 SIGTERM 時它用結束碼 143 結束，工人當成被砍、不寫結果，控制程式重派。重派後拿對話編號接回同一段對話，題目多一段「上一次做到一半被中斷了」。
 - **接不回對話**（Claude Code 清掉了那段紀錄）：停下等你，原因寫 `接不回原本的對話（Claude Code 找不到 <編號>）`。要讓它開新對話重做：打開 `<資料檔>-runs/j<工作>-talks.json`（內容像 `{"format":1,"talks":{"<對話名字>":"<編號>"}}`），把那個名字連同編號刪掉，再 `job retry`。
@@ -1137,19 +1143,21 @@ AI 對話 x：<36 個字的編號>，最近一次記到的帳號 <你登入的 e
 
 #### 本機保護清單
 
-程式裡只寫得了每台電腦都一樣的那 5 處。你這台電腦自己要保護的位置，寫在 `~/.config/foreman/guard.toml`（設了 `XDG_CONFIG_HOME` 就在那底下的 `foreman/guard.toml`）。只有 `--ai claude` 時讀，正式與測試環境讀同一份：
+程式裡只有每台電腦都一樣的、與算得出來的位置。你這台電腦自己要保護的位置，寫在 `~/.config/foreman/guard.toml`（設了 `XDG_CONFIG_HOME` 就在那底下的 `foreman/guard.toml`）。只有 `--ai claude` 時讀，正式與測試環境讀同一份：
 
 ```toml
 format = 1
 # 每次起 AI 時當場讀這份 Claude Code 設定檔 permissions.deny 裡的 Read(…)，每一處讀寫都擋
 deny_lists = ["/home/me/.claude/settings.json"]
 
-# 另外要保護的，一段一處；四欄都要寫
+# 另外要保護的，一段一處；前四欄都要寫
 [[place]]
 path = "~/某個資料夾"
 read = true
 write = true
 why = "給 AI 看的理由"
+kind = "old_tools" # 可省，預設 key：key 金鑰、control 控制程式、tool 它叫的工具、old_tools 你自己的工具、ai_settings AI 資料夾裡的設定
+steady = true      # 可省，預設 false：沒人動時內容不會變、可以拿來比對有沒有被改
 ```
 
 - `path` 收絕對路徑、`~/` 開頭、相對路徑（照家目錄算），底下的全部都算。不收 `..`、萬用字元（`*`、`/**`）與變數（`$HOME`），也不收會蓋住整個家目錄或放 AI 資料夾那裡的。
@@ -1157,7 +1165,7 @@ why = "給 AI 看的理由"
 - 只管讀檔、寫檔、改檔三種工具；用指令去讀（例如 `cat`）現在擋不住。
 - 放這個檔的資料夾與 `deny_lists` 指的那幾份，AI 用改檔工具都不能寫。
 
-改了不用重開。開場會印 `保護位置：程式裡 5 處，本機清單 N 處（<路徑>）`，N 是 `[[place]]` 幾段、擋讀清單裡的 `Read(…)` 幾條，加上 `deny_lists` 那幾份檔自己。兩種狀況：
+改了不用重開。開場會印 `保護位置：程式裡 M 處，本機清單 N 處（<路徑>）`，M 看這台機器算出幾處，N 是 `[[place]]` 幾段、擋讀清單裡的 `Read(…)` 幾條，加上 `deny_lists` 那幾份檔自己。兩種狀況：
 
 | 狀況 | 會怎樣 | 怎麼辦 |
 |---|---|---|

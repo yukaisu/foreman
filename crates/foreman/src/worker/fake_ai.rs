@@ -25,7 +25,7 @@
 //! | `fake: hear` | 學 Claude Code 加 `--replay-user-messages`：讀到題目先印一行「讀到了」（帶題目那行的 uuid）；做事期間一直讀輸入，每讀到一行印一行「讀到了」（帶那行的 uuid）、把讀到的字接在結果的 `did` 後面；交出結果後照樣讀，讀到一行就印「讀到了」、再交一筆結果（`did` 帶那行的字），輸入被關才往下。有 `fake: record` 時讀到的每句另記一行 `heard` | 不讀 |
 //! | `fake: hear-after <毫秒>` | 同 `hear`，但做事期間不讀，交出結果過這麼久才讀（演「送進去了、還沒讀到就交了」） | 不讀 |
 //! | `fake: say <字>` | 開始做事時印一段 AI 說的話（`line::said_line`），可以寫好幾行、照順序 | 不說 |
-//! | `fake: tool <工具> <JSON>` | 學 AI 要用一次工具：印一行詢問（`line::ask_line`）、等工人回答；准而且是 `Bash` 就用 `/bin/sh -c` 跑 `command`（同 `fake: sh`），不准、回錯、沒回就不跑。每次的結果（准／不准原因／回錯／沒回）接在結果的 `did` 後面。可以寫好幾行、照順序，在 `fake: sh` 之後、`work` 之前 | 不問 |
+//! | `fake: tool <工具> <JSON>` | 學 AI 要用一次工具：印一行詢問（`line::ask_line`）、等工人回答；准而且是 `Bash` 就用 `/bin/sh -c` 跑 `command`（同 `fake: sh`），是 `Write` 就把 `content` 寫進 `file_path`，不准、回錯、沒回就不做。每次的結果（准／不准原因／回錯／沒回）接在結果的 `did` 後面。可以寫好幾行、照順序，在 `fake: sh` 之後、`work` 之前 | 不問 |
 //! | `fake: ask-unknown` | 學 Claude Code 發一種工人不認得的詢問（沒有工具名），等回答、結果一樣接在 `did` | 不發 |
 //! | `fake: ask-wait <毫秒>` | 每次詢問最多等回答多久，等不到算沒回（學 Claude Code 的時限） | 30000 |
 //! | `fake: turns <檔>` | 好幾段劇本輪流演（絕對路徑）：檔裡用單獨一行 `---` 分段，每起一次拿下一段，用完一直用最後一段；段裡是一般 `fake:` 行，蓋過外面同名的。拿到第幾段記在 `<檔>.n`（鎖 `<檔>.lock` 再加一，同時起的兩個不會拿到同一段）；被砍重派、補正那一輪也會多拿一段 | 不輪 |
@@ -250,6 +250,16 @@ pub fn main(args: &[OsString]) -> u8 {
                         && let Err(why) = run_sh(cmd)
                     {
                         return refuse(&why);
+                    }
+                    if tool.as_deref() == Some("Write") {
+                        let field =
+                            |name: &str| input.get(name).and_then(serde_json::Value::as_str);
+                        let (path, text) = (field("file_path"), field("content"));
+                        if let Err(e) =
+                            std::fs::write(path.unwrap_or_default(), text.unwrap_or_default())
+                        {
+                            return refuse(&format!("fake: tool Write 寫不進去：{e}"));
+                        }
                     }
                     format!("工具 {}：准", tool.as_deref().unwrap_or("?"))
                 }

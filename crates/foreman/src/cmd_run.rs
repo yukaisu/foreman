@@ -35,12 +35,15 @@ use crate::cmd_table::say;
 use crate::engine::outside::{AppendLog, Outside};
 use crate::engine::{Engine, Hand, Report, Store};
 use crate::exit;
+use crate::guard::machine::{Machine, of_machine};
+use crate::guard::{self, Place};
 use crate::inbox::serve::Inbox;
 use crate::outbound::OutboundSpec;
 use crate::store::JobId;
 use crate::store::read::Reader;
 use crate::store::writer::Writer;
 use crate::web::{self, pair::Pairing};
+use crate::worker::editor::config_dir;
 use crate::worker::gate::{self, Gate};
 use crate::worker::message::AiKind;
 use crate::worker::service::Systemd;
@@ -418,6 +421,8 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         runs: &runs,
         work: &work,
         outputs: &outputs,
+        tables: &opts.tables,
+        ledger: opts.ledger.as_deref(),
         github: match opts.github {
             Github::Fake => GithubMode::Fake {
                 state: github_state(&db),
@@ -933,6 +938,9 @@ struct Dirs<'a> {
     runs: &'a Path,
     work: &'a Path,
     outputs: &'a Path,
+    /// 步驟表與流水帳在哪：只拿來算受保護的位置。
+    tables: &'a Path,
+    ledger: Option<&'a Path>,
     github: GithubMode,
     github_poll_ms: Option<u64>,
     outbound: Option<OutboundSpec>,
@@ -952,6 +960,8 @@ fn watcher(
         runs,
         work,
         outputs,
+        tables,
+        ledger,
         ref github,
         github_poll_ms,
         ref outbound,
@@ -981,7 +991,7 @@ fn watcher(
     let mut config = Config::new(
         runs.to_path_buf(),
         work.to_path_buf(),
-        vec![exe.into_os_string(), "worker".into()],
+        vec![exe.clone().into_os_string(), "worker".into()],
         vec![exe_text, "fake-ai".to_string()],
     );
     config.outputs_root = Some(outputs.to_path_buf());
@@ -1011,7 +1021,8 @@ fn watcher(
         claude_config(&mut config, program, &setup.path_env, None);
     }
     if !matches!(ai, Launch::Fake) {
-        config.guard_file = crate::guard::local::default_file(
+        config.own_places = own_places(db, exe, tables, ledger, &config);
+        config.guard_file = guard::local::default_file(
             std::env::var_os("XDG_CONFIG_HOME"),
             std::env::var_os("HOME"),
         );
@@ -1021,6 +1032,36 @@ fn watcher(
     let reader = Reader::open(db).map_err(|e| e.to_string())?;
     Watcher::new(writer.handle(), reader, Systemd::default(), config)
         .map_err(|e| format!("每次執行的資料夾 {} 讀不到：{e}", runs.display()))
+}
+
+/// 照這台機器算出來、不准 AI 改（登入資料連讀都不准）的位置。
+/// PATH 用 `config` 裡派工真正帶的那一份，所以在 `claude_config` 之後叫。
+fn own_places(
+    db: &Path,
+    exe: PathBuf,
+    tables: &Path,
+    ledger: Option<&Path>,
+    config: &Config,
+) -> Vec<Place> {
+    let home = guard::home_dir();
+    let dir = |name: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|d| d.is_absolute())
+    };
+    let claude_dir = config.ai_env.get("CLAUDE_CONFIG_DIR").map(String::as_str);
+    of_machine(&Machine {
+        claude_dir: config_dir(claude_dir).unwrap_or_else(|| home.join(".claude")),
+        home,
+        db: db.to_path_buf(),
+        exe,
+        tables: tables.to_path_buf(),
+        ledger: ledger.map(Path::to_path_buf),
+        path_env: config.ai_env.get("PATH").cloned().unwrap_or_default(),
+        gitleaks: config.outbound.as_ref().map(|o| o.gitleaks.clone()),
+        config_home: dir("XDG_CONFIG_HOME"),
+        data_home: dir("XDG_DATA_HOME"),
+    })
 }
 
 /// 叫真的 Claude Code 時，派工單裡「AI 怎麼啟動」那段（種類、程式、要加與要拿掉的環境變數）。

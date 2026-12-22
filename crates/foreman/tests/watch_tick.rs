@@ -3170,7 +3170,7 @@ fn an_unreadable_guard_file_holds_the_ai_until_fixed() {
     r.ticks(2);
     assert_eq!(r.starts().len(), 1);
     assert!(gate.blocked(job).is_none());
-    // 派工單帶到了：程式裡那幾處、設定檔自己所在的資料夾只擋寫、設定檔寫的。
+    // 派工單帶到了：程式裡那幾處、設定檔自己所在的資料夾只擋寫、設定檔寫的，最後是 AI 資料夾裡那幾樣。
     let places = r.order(job, 1).ai.guard.unwrap().places;
     let own = foreman::guard::places::defaults();
     assert_eq!(places[..own.len()], own[..]);
@@ -3182,7 +3182,10 @@ fn an_unreadable_guard_file_holds_the_ai_until_fixed() {
         (file.parent().unwrap(), false, true),
         (Path::new("/srv/keys"), true, true),
     ];
-    assert_eq!(rest, want);
+    let (listed, in_work) = rest.split_at(want.len());
+    assert_eq!(listed, want);
+    let work = work_root(&r.runs).join(format!("j{job}"));
+    assert!(!in_work.is_empty() && in_work.iter().all(|(p, ..)| p.starts_with(&work)));
 }
 
 /// 設定檔寫一處蓋住放 AI 資料夾的地方：AI 會什麼都碰不到，當成寫錯、不起。程式裡算的位置不查這條：
