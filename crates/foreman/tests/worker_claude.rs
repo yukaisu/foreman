@@ -1639,3 +1639,49 @@ fn model_off_in_the_fix_round_stops_too() {
         other => panic!("{other:?}"),
     }
 }
+
+/// 擋下那行缺一欄、結果行的值是空的：原因照樣寫得出來，不會印成空白。
+#[test]
+fn half_empty_lines_still_give_a_reason() {
+    let head =
+        "Permission for this action was denied by the Claude Code auto mode classifier. Reason: x";
+    for (message, reason, want) in [
+        (head, "原因", "原因"),
+        (head, " ", head),
+        ("具體的", "籠統的", "具體的"),
+        ("", "籠統的", "籠統的"),
+    ] {
+        let line = serde_json::json!({"type": "system", "subtype": "permission_denied",
+            "tool_name": "Bash", "tool_use_id": "t", "message": message, "decision_reason": reason});
+        match ClaudeCode.classify(&line.to_string()) {
+            Line::Denied { why, .. } => assert_eq!(why, want),
+            other => panic!("{other:?}"),
+        }
+    }
+    let blank = fixture("result-no-check-handmade").replace("no_check_in_session", "");
+    check(
+        "值是空的",
+        &ClaudeCode.classify(&blank),
+        &Want::Broken("Claude Code 的模型判斷沒開著（現在是 沒寫）"),
+    );
+}
+
+/// 當場那行漏了、結果行兩筆都沒帶編號：兩筆都記。
+#[test]
+fn result_denials_without_an_id_are_all_logged() {
+    let root = temp_dir("claude-denials-no-id");
+    let mut line: Value = serde_json::from_str(&fixture("result-passed-denied-handmade")).unwrap();
+    line["permission_denials"] = serde_json::json!([
+        {"tool_name": "Bash", "tool_input": {"command": "one"}},
+        {"tool_name": "Bash", "tool_input": {"command": "two"}}
+    ]);
+    std::fs::write(root.join("result.jsonl"), format!("{line}\n")).unwrap();
+    let program = fake_claude(&root, "cat result.jsonl; cat > /dev/null");
+    let dir = prepare(&root, &program, |o| o.ai.cwd = Some(root.clone()));
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let what: Vec<String> = (foreman::guard::read_asks(&dir).unwrap().into_iter())
+        .map(|a| a.what)
+        .collect();
+    assert_eq!(what, ["one", "two"]);
+}

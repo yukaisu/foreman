@@ -385,7 +385,7 @@ fn ask_of(value: &Value) -> Line {
             id,
             off: match field("permission_mode") {
                 Some(guard::model::MODE) => None,
-                Some(other) if !other.is_empty() => Some(other.to_string()),
+                Some(other) if !other.trim().is_empty() => Some(other.to_string()),
                 _ => Some("沒寫".to_string()),
             },
         },
@@ -409,8 +409,8 @@ fn denied_now(value: &Value) -> Line {
         by: model.then(|| guard::BY_AUTO_MODE.to_string()),
         // 模型擋的 `message` 後面跟著一大段給 AI 的指示，原因看 `decision_reason`；其他的 `message` 比較具體。缺一個就用另一個。
         why: match (model, text("decision_reason")) {
-            (true, reason) if !reason.is_empty() => reason,
-            (false, reason) if message.is_empty() => reason,
+            (true, reason) if !reason.trim().is_empty() => reason,
+            (false, reason) if message.trim().is_empty() => reason,
             _ => message,
         },
     }
@@ -611,7 +611,7 @@ fn never_checked(value: &Value) -> Option<String> {
         .filter_map(|d| d.get("auto_mode_unchecked"))
         .find(|v| !v.is_null() && v.as_str() != Some("no_verdict"))
         .map(|v| match v.as_str() {
-            Some("") => "沒寫".to_string(),
+            Some(s) if s.trim().is_empty() => "沒寫".to_string(),
             Some(s) => s.to_string(),
             None => v.to_string(),
         })

@@ -1765,7 +1765,8 @@ const WHY_CHARS: usize = 500;
 /// 當場那行（`log_denied_now`）偶爾會漏，這裡是備援。
 fn log_denied(g: &Guarding, denied: Vec<guard::Ask>) {
     for ask in denied {
-        if lock(&g.state).logged.contains(&ask.tool_use_id) {
+        // 沒帶編號的跟 `log_denied_now` 一樣寧可多記。
+        if !ask.tool_use_id.is_empty() && lock(&g.state).logged.contains(&ask.tool_use_id) {
             continue;
         }
         let mut line = guard::AskLine::of(&ask, &guard::Verdict::Pass);
