@@ -885,7 +885,7 @@ python3 -c 'import sqlite3,sys; c=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro"
 |---|---|---|---|
 | `order.json` | 控制程式（起工人之前） | 工人 | 派工單：哪件工作、第幾格、題目、AI 怎麼啟動、多久報一次平安 |
 | `beat.json` | 工人（每隔一段時間整檔換掉） | 控制程式 | 回報：第幾次、AI 還在不在、AI 最後一次有輸出是幾點、起 AI 前讀到的訂閱帳號（讀不到就沒有這欄）、AI 開場時報的模型 `model` 與步驟表寫的 `model_asked`（還沒報、沒寫就沒有這兩欄） |
-| `result.json` | 工人（只寫一次） | 控制程式 | 結果：過、不過（帶原因）、沒做完（帶原因）；AI 報過對話編號就帶 `conversation_id`，讀到帳號就帶 `account`、AI 報了模型就帶 `model` 與 `model_asked`（都跟回報的同一個）；AI 交了「做了什麼、改了哪些檔」就帶 `files_said`，跟取回的清單對照的結果在 `files_check`（見「AI 交的改檔清單」）；AI 交了文字、短句、示意圖、刪掉的測試或題目就帶 `form`（見「AI 交的文字與題目」） |
+| `result.json` | 工人（只寫一次） | 控制程式 | 結果：過、不過（帶原因）、沒做完（帶原因）；AI 報過對話編號就帶 `conversation_id`，讀到帳號就帶 `account`、AI 報了模型就帶 `model` 與 `model_asked`（都跟回報的同一個）；盯著的檔比過就帶 `compared`，有變另帶 `changed`（頁頂那一句）；AI 交了「做了什麼、改了哪些檔」就帶 `files_said`，跟取回的清單對照的結果在 `files_check`（見「AI 交的改檔清單」）；AI 交了文字、短句、示意圖、刪掉的測試或題目就帶 `form`（見「AI 交的文字與題目」） |
 | `ai-stderr.log` | AI 的錯誤輸出 | 人 | 查問題用，接在後面寫 |
 | `changes.json` | 工人（AI 結束後、寫結果之前） | 人 | 這一格 AI 新增、改過、刪掉了哪些檔；派工單有 `"collect":"copy"` 或 `"git"` 才有 |
 | `changes/` | 工人 | 人 | 新增與改過的檔各一份，照原本的路徑放；只有 `"collect":"copy"` 有 |
@@ -1109,7 +1109,7 @@ cat /tmp/foreman-claude-demo.db-work/j1/hello.txt
 cat /tmp/foreman-claude-demo.db-runs/j1-r1/result.json
 ```
 
-應該看到 `OK`（AI 常不寫換行，下一道的輸出會接在它後面）與 `{"format":1,"run":1,"outcome":{"kind":"passed"},"conversation_id":"<36 個字的編號>","api_key_source":"none","result_line_at":<毫秒>,"account":"<你登入的 email>","model":"claude-haiku-5-5","model_asked":"claude-haiku-5-5"}`。`api_key_source`、`result_line_at` 是 `claude-check` 用的（登入方式、工人收到結果的時間）；`account` 是這次用的訂閱帳號（見下面「帳號」）。`model` 是 AI 開場時報的模型、`model_asked` 是步驟表那格寫的（沒寫就沒有這欄）。Claude Code 自己回報出錯時還多一欄 `ai_error`，照抄它回報的原值；對話快滿、Claude Code 自己整理過時多一欄 `compactions`（整理了幾次）。
+應該看到 `OK`（AI 常不寫換行，下一道的輸出會接在它後面）與 `{"format":1,"run":1,"outcome":{"kind":"passed"},"conversation_id":"<36 個字的編號>","api_key_source":"none","result_line_at":<毫秒>,"account":"<你登入的 email>","model":"claude-haiku-5-5","model_asked":"claude-haiku-5-5","compared":true}`。`api_key_source`、`result_line_at` 是 `claude-check` 用的（登入方式、工人收到結果的時間）；`account` 是這次用的訂閱帳號（見下面「帳號」）。`model` 是 AI 開場時報的模型、`model_asked` 是步驟表那格寫的（沒寫就沒有這欄）。`compared` 是盯著的檔前後比過了（見下面「每一格做完比一次」）。Claude Code 自己回報出錯時還多一欄 `ai_error`，照抄它回報的原值；對話快滿、Claude Code 自己整理過時多一欄 `compactions`（整理了幾次）。
 
 再看這件工作：
 
