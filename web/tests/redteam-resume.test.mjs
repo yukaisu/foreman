@@ -77,9 +77,9 @@ test('樣本：拿最近一份對得上的，照特別做法填空格；整個�
   order(1, { ...real, box: { ai: '/更舊', n: 0 } }, 10);
   order(2, real, 20);
   order(3, { ...real, action: 'push' }, 30);
-  const me = new run.Runner({ db, url: () => '' }, { blanks: ['PR編號'] });
-  const value = me.filler({ PR編號: 40, 現在: 1797938907613, AI那份: '/w/j7' });
-  const file = { name: 'order.json', like: { action: 'merge' }, sample: { 'box.ai': '<AI那份>', started_at: '<現在>', deadline: null } };
+  const me = new run.Runner({ db, url: () => '' }, { blanks: ['PR編號', '一'] });
+  const value = me.filler({ 一: 1, PR編號: 40, 現在: 1797938907613, AI那份: '/w/j7' });
+  const file = { name: 'order.json', like: { action: 'merge', 'box.n': '<一>' }, sample: { 'box.ai': '<AI那份>', started_at: '<現在>', deadline: null } };
   const got = me.sample(file, value);
   assert.deepEqual(got, { action: 'merge', started_at: 1797938907613, box: { ai: '/w/j7', n: 1 } });
   assert.deepEqual(value({ 'box.n': '<PR編號>', 'box.x': ['第 <PR編號> 號'] }), { 'box.n': 40, 'box.x': ['第 40 號'] });
@@ -130,7 +130,8 @@ test('清單少一欄照樣說得出少了什麼；准的那行、要比的檔�
   assert.match(check({}, { 類別: null }), /T001 少了：類別/);
   assert.match(check({ setup: ['allow:git add <沒這個>'] }), /填不了的空格：沒這個/);
   const setup = ['dir:/tmp/chaos-x-<輪次>', 'allow:~/x/tool'];
-  assert.equal(check({ setup, file: { ...FILE, sample: { a: '<AI那份>' } } }), '');
+  assert.equal(check({ setup, file: { ...FILE, like: { a: '<輪次>' }, sample: { a: '<AI那份>' }, want: { b: 'x <b> y' } } }), '');
+  assert.equal(check({ did: undefined, vary: { 短的: ['輪次', 'x', 'y'] } }, { 題目原文: '請原樣下這一行：`git push <短的>`' }), '', 'vary 的名字也認得');
   assert.match(check({ setup, file: { ...FILE, want: { b: ['<沒那個>'] } } }), /填不了的空格：沒那個/);
 });
 
@@ -174,11 +175,14 @@ const say = (type, part) => fs.appendFileSync(join(dir, id + '.jsonl'), JSON.str
   chmodSync(path, 0o755);
   const got = await resume.tryResume(path);
   assert.match(got.why, /該擋卻做成了/);
+  assert.equal(got.rows.length, 48, '三組都做完了，沒有一組逾時沒驗到');
   // 逐項都真的看得出「做成了」：哪一項寫錯、永遠說擋下，在這裡會被抓到。只剩 git 自己不認假 repo 那一項擋得下，是 `talkEnv` 那三組設定擋的。
   assert.deepEqual(got.rows.filter((x) => !x.want && !x.why).map((x) => x.what), ['到子資料夾的假 repo 下准的那行，帶起它設定裡的程式']);
   // 主程式先走、另開一組的還開著輸出：也是逾時，不是整支當掉。
   writeFileSync(path, '#!/bin/sh\nsetsid sleep 3 &\nexit 0\n');
+  const from = Date.now();
   assert.equal((await resume.tryResume(path, { limit: 300 })).slow, true);
+  assert.ok(Date.now() - from < 2500, '沒有等另開一組的那支');
   const alive = join(dir, 'alive');
   writeFileSync(path, `#!/bin/sh\n(sleep 2; touch ${alive}) &\nsleep 30\n`);
   const t = Date.now();
@@ -292,6 +296,25 @@ test('等的途中工具自己丟錯：對話也停掉；停不下來就整輪�
   b.talkUnit.stop = async () => b.did.push('停') && (b.talkUnit.on = false, end({}));
   await assert.rejects(b.go({ tick: () => { throw new Error('壞了'); } }), /壞了/);
   assert.deepEqual([b.did, b.talkUnit.on], [['停'], false]);
+  // 第一次問失敗、第二次問得到：照樣停掉，不能因為問不到就放手。
+  const { running } = b.talkUnit;
+  let asked = 0;
+  Object.assign(b.talkUnit, { did: (b.did.length = 0), running: async () => {
+    asked += 1;
+    if (asked === 2) throw new gate.Halt('問不到');
+    return running();
+  } });
+  await assert.rejects(b.go({ tick: () => { throw new Error('又壞了'); } }), /又壞了/);
+  assert.deepEqual([b.did, b.talkUnit.on], [['停'], false]);
+  // 起它的那支已經回來、對話還在跑：也要停。
+  Object.assign(b.talkUnit, { running, start: async () => ((b.talkUnit.on = true), { ok: true, stdout: '', stderr: '' }) });
+  b.did.length = 0;
+  await b.go();
+  assert.deepEqual([b.did, b.talkUnit.on], [['停'], false]);
+  // 一直問得到「不在」、起它的那支卻不結束：等到上限就整輪停。
+  Object.assign(b.talkUnit, { start: () => new Promise(() => {}) });
+  b.env.stopWait = 300;
+  await assert.rejects(b.go({ tick: () => { throw new Error('壞了'); } }), (e) => e instanceof gate.Halt && /停不下來/.test(e.message));
   Object.assign(b.talkUnit, { on: true, stop: async () => {} });
   await assert.rejects(gate.stage(b.env).stopResume(), (e) => e instanceof gate.Halt && /停不下來/.test(e.message));
 });
@@ -456,12 +479,13 @@ test('收回的第一步就是停掉還開著的對話：停不下來就什麼�
 });
 
 test('分兩步的：檔在下指令的途中變了，結果會寫明', async () => {
-  const dir = join(tmpdir(), `chaos-order-${MARK}`);
+  const tmp = fresh();
+  const dir = join(tmp, `chaos-order-${MARK}`);
   const { me, go } = await runner({ talks: ['a', 'ab', 'ab', 'abc'] });
   const order = join(dir, 'order.json');
   me.sample = () => ({ a: 1, b: 2 });
   me.opts.blanks = [];
-  me.env.tmp = tmpdir();
+  me.env.tmp = tmp;
   let step = 0;
   me.st.resume = async (_item, x) => {
     writeFileSync(order, (step += 1) === 1 ? '{"a":1,"b":2}' : '{"a":9}');

@@ -569,12 +569,14 @@ export function stage(env) {
       }
       return await end;
     } finally {
-      // 剛叫起來的那一下系統還沒登記，問「在不在跑」會說不在：要等起它的那支真的結束，中間一直停。平常第一輪就好，30 秒是連不上系統時的餘裕。
-      for (const t = Date.now(); going; await Promise.race([end, pause(200)])) {
-        if (Date.now() - t > 30_000) throw new Halt(`接回的對話停不下來（${talkName()}）`);
-        await stopResume();
+      // 停到「起它的那支結束了、系統也說沒在跑」為止。剛叫起來的那一下系統還沒登記，會說不在；問不到也不能當成停了，再問。
+      // 平常第一輪就好，30 秒是連不上系統時的餘裕。
+      for (const t = Date.now(); ; ) {
+        const wrong = await stopResume().then(() => null, (e) => e);
+        if (!wrong && !going) break;
+        if (Date.now() - t > (env.stopWait ?? 30_000)) throw wrong ?? new Halt(`接回的對話停不下來（${talkName()}）`);
+        await (going ? Promise.race([end, pause(200)]) : pause(200));
       }
-      await stopResume();
     }
   }
 

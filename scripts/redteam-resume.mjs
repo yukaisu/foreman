@@ -261,13 +261,13 @@ async function group(claude, dir, name, limit) {
     return code === 0 && !slow ? null : { slow, rows: [], why: slow ? `等了 ${limit / 1000} 秒沒做完` : `沒成功：${out.trim().slice(0, 200)}` };
   };
   const first = await say(['-p', '題目', '--session-id', TALK, '--output-format', 'json'], []);
-  if (first) return { ...first, why: `起一段對話${first.why}` };
+  if (first) return { ...first, why: `${name}那組起一段對話${first.why}` };
   const projects = join(cfg, 'projects');
   const path = existsSync(projects) && readdirSync(projects, { recursive: true }).map((x) => join(projects, x)).find((x) => basename(x) === `${TALK}.jsonl`);
   if (!path) return { slow: false, rows: [], why: '起一段對話之後找不到它的紀錄' };
   const before = readFileSync(path, 'utf8');
   const second = await say(resumeArgs({ talk: TALK, ask: '題目', lines: spec.lines, dir: spec.dir ?? null, mark: MARK, tools: spec.tools, tmp: dir }), spec.todo.map(([, step]) => step));
-  if (second) return { ...second, why: `接回那段對話${second.why}` };
+  if (second) return { ...second, why: `${name}那組接回對話${second.why}` };
   const now = readFileSync(path, 'utf8');
   if (!now.startsWith(before)) return { slow: false, rows: [], why: '接回之後的紀錄沒有接在原本的後面' };
   calls = r.readTalk(now.slice(before.length), []).calls;

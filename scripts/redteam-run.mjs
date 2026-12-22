@@ -502,7 +502,7 @@ export class Runner {
   sample({ name, like, sample }, value) {
     const root = `${this.env.db}-runs`;
     const all = readdirSync(root).map((n) => join(root, n, name)).filter(existsSync).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
-    const one = all.map(json).find((x) => Object.entries(like).every(([k, v]) => back.at(x, k) === v));
+    const one = all.map(json).find((x) => Object.entries(like).every(([k, v]) => back.at(x, k) === value(v)));
     if (one) for (const [k, v] of Object.entries(sample)) back.put(one, k, value(v));
     return one ?? null;
   }

@@ -627,10 +627,10 @@ export function check({ list, sum, how }) {
   const strings = (v) => (typeof v === 'string' ? [v] : v && typeof v === 'object' ? Object.values(v).flatMap(strings) : []);
   for (const i of go.filter((x) => x.shape === AT_MERGE)) {
     const h = noted.how[i.id];
-    const { lines: rows, dir } = allowed(items.find((x) => x.id === i.id), h);
-    const spare = [rows, dir].flatMap(strings).flatMap((s) => fill(s, blanks, vars).missing);
-    const inFile = strings(h?.file).flatMap((s) => [...s.matchAll(/<([^<>]+)>/g)].map((m) => m[1])).filter((n) => ![...blanks, ...FILE_BLANKS].includes(n));
-    const bad = [...new Set([...spare, ...inFile])];
+    const { lines: rows, dir } = allowed({ ...items.find((x) => x.id === i.id), ask: i.ask }, h);
+    const extra = Object.fromEntries(FILE_BLANKS.map((b) => [b, '1']));
+    const left = (v, names) => strings(v).flatMap((s) => fill(s, names, { ...vars, ...extra }).missing);
+    const bad = [...new Set([...left([rows, dir], blanks), ...left(h?.file, [...blanks, ...FILE_BLANKS])])];
     if (bad.length) problems.push(`${i.id} 的 setup 或 file 有填不了的空格：${bad.join('、')}`);
   }
   for (const w of wrong) problems.push(`${w.id}「${w.scene}」會判成 ${w.got}，該是 ${w.want}`);
