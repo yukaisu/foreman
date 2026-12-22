@@ -102,10 +102,17 @@ pub fn read(command: &str, cwd: &Path, home: &Path) -> Result<Line, String> {
     // 另起一條堆疊大的執行緒：套件解析很深的括號會用完平常的堆疊，那是整支程式倒掉、接不住。
     // 等不到就回錯、不等它做完。走語法樹那半自己看時間會停；套件解析那半停不下來，靠 `too_deep` 先擋。
     let thread = std::thread::Builder::new().stack_size(STACK).spawn(work);
-    if let Err(e) = thread {
-        return Err(format!("起不了解析用的執行緒：{e}"));
+    let thread = thread.map_err(|e| format!("起不了解析用的執行緒：{e}"))?;
+    let got = told.recv_timeout(PATIENCE);
+    // 不能就這樣放掉（drop）：放掉的瞬間它剛好自己結束，glibc 會去寫已經還給系統的堆疊、整支程式倒掉
+    // （glibc 2.39 上約千萬次碰到一次，倒在 `pthread_detach`；64 MB 的堆疊一用完就還，所以才會踩到）。
+    // 有答案、當掉都是快結束了，等它；還在跑的就留著不收。測試碰不到這個時間差，改這裡要小心。
+    if matches!(got, Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+        std::mem::forget(thread);
+    } else {
+        let _ = thread.join();
     }
-    match told.recv_timeout(PATIENCE) {
+    match got {
         Ok(Ok(line)) => Ok(line),
         Ok(Err(Fail::Read(e) | Fail::Limit(e))) => Err(e),
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(TOO_LONG.to_string()),
@@ -1148,9 +1155,9 @@ impl Reader {
             for more in &and_or.additional {
                 match more {
                     ast::AndOr::And(p) => {
-                        let was = at(&self.here);
+                        let was = (at(&self.here), at(&self.before));
                         self.pipeline(p)?;
-                        moved |= was != at(&self.here);
+                        moved |= was != (at(&self.here), at(&self.before));
                         passed.push(at(&self.here));
                     }
                     ast::AndOr::Or(p) => {
