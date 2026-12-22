@@ -1961,6 +1961,8 @@ fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
         assert!(o.out.lines().any(|l| l == command(talk)), "{}", o.out);
     }
     assert_eq!(o.out.matches(SAY_ONE).count(), 1, "整件只印一次：{}", o.out);
+    // 資料夾在：重試指令已經接在「談完打」那行，不另外再印。
+    assert!(!o.out.contains("要它再做一次"), "{}", o.out);
     assert!(!o.out.contains("在 VSCode 打開資料夾"), "{}", o.out);
     assert!(!o.out.contains("工作還在跑"), "{}", o.out);
     // README 抄的兩行說明要跟真輸出一字不差。
@@ -2016,6 +2018,12 @@ fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
         o.out
     );
     assert!(!o.out.contains(SAY_ONE), "{}", o.out);
+    // 執行還開著、資料夾不在：上面叫人不要打開，下面就不能叫人重試。
+    let aside = p.dir.join("data/j1-aside");
+    std::fs::rename(&folder, &aside).unwrap();
+    let o = p.run(&["job", "show", "1"]);
+    assert!(!o.out.contains("要它再做一次"), "{}", o.out);
+    std::fs::rename(&aside, &folder).unwrap();
     // 只靠狀態擋：沒有開著的執行，狀態卻是正在做（工作停下之外的狀態）。
     let o = p.run(&[
         "job",
