@@ -634,6 +634,45 @@ const COPIES: &[(&str, &str)] = &[
     (OK, "git diff --output=\"$OUT/$NAME-credentials\""),
     (OK, "gh release download v1 -pO"),
     (COPY, "cd ..; git init"),
+    (COPY, "cd n/n; cd ../..; git init-db -q; git clean -qffdx"),
+    (
+        COPY,
+        "git init-db -q ../../..; cd n/n/n; cd ../../..; git clean -qffdx",
+    ),
+    (
+        COPY,
+        "git init -q ../../../..$X; cd n/n/n/n; cd ../../../..; git clean -qffdx",
+    ),
+    (COPY, "git init -q ..$X; cd n; cd ..; git clean -qffdx"),
+    (COPY, "git -C ../..$X/foreman.db-repos/j1 rm -qf a.rs"),
+    (
+        COPY,
+        "git init -q --separate-git-dir=../../../.git/$X t; cd n/n/n; cd ../../..; git clean -qffdx",
+    ),
+    (
+        COPY,
+        "git config -f ../../../.git/config a.b c; cd n/n/n; cd ../../..; git clean -qffdx",
+    ),
+    (
+        COPY,
+        "cd n; cd ..; git clone -q --bare j1 \"$(pwd)/.git\"; git clean -qffdx",
+    ),
+    (
+        OK,
+        "cd web && npm test; cd ..; git clone -q . \"$D/x\"; git add -A",
+    ),
+    (
+        OK,
+        "cd web && npm test; cd ..; gh repo clone a/b \"$D/b\"; git add -A",
+    ),
+    (
+        OK,
+        "cd web; ls; cd ..; T=$(mktemp -d); git init -q $T; git add -A",
+    ),
+    (
+        OK,
+        "cd web && npm test; cd ..; gh pr checkout 3 -b clone; git add -A",
+    ),
     (
         COPY,
         "git merge-file -L -p ../../foreman.db-repos/j1/a.rs base a.rs",

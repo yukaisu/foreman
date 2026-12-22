@@ -12,9 +12,26 @@ const MAX_NAME: usize = 255;
 /// 變數一路加倍能組出幾萬個，每個位置都要從頭比一次，一行要好幾秒。比得更快時可以放大。
 const MAX_PIECES: usize = 64;
 
+/// 同 `hit_as`；`..$X` 的 `$X` 可以是空的，整段就是 `..`，兩種都比。
+pub fn hit<'a>(ctx: &'a Context, act: Act, path: &Word) -> Result<Option<&'a Place>, String> {
+    let up = |seg: &Word| matches!(seg.parts(), [Part::Text(t), Part::Unknown] if t == "..");
+    let segs = path.split('/');
+    if segs.iter().any(up) {
+        let mut list = segs
+            .iter()
+            .map(|s| if up(s) { Word::new("..") } else { s.clone() });
+        let first = list.next().unwrap_or_default();
+        let back = list.fold(first, |all, s| all.join("/", &s));
+        if let Some(place) = hit_as(ctx, act, &back)? {
+            return Ok(Some(place));
+        }
+    }
+    hit_as(ctx, act, path)
+}
+
 /// `path` 要先換成絕對的（`Word::paths_from`），或開頭就看不出來。碰得到回那一處；算不出真的在哪回 `Err`。
 /// 會讀檔案系統（跟捷徑），一次約 0.1 毫秒以上：同一行裡同一個路徑，呼叫的一方只問一次。
-pub fn hit<'a>(ctx: &'a Context, act: Act, path: &Word) -> Result<Option<&'a Place>, String> {
+fn hit_as<'a>(ctx: &'a Context, act: Act, path: &Word) -> Result<Option<&'a Place>, String> {
     // 自己的輸入輸出：真的位置每支程式不同，`real` 會回錯。轉去哪個檔由看轉向的規則管。
     if ["/dev/stdin", "/dev/stdout", "/dev/stderr"]
         .iter()

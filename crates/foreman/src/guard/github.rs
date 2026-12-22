@@ -234,7 +234,7 @@ impl<'a> Look<'a> {
             }
         }
         // `git init 哪裡` 不碰人在的地方。
-        let named = |w: &Word| w.text().is_some_and(|t| !t.is_empty());
+        let named = |w: &Word| !w.starts().is_empty();
         if init && !targets.is_empty() && targets.iter().all(named) {
             return Ok(None);
         }
@@ -260,35 +260,38 @@ impl<'a> Look<'a> {
         let env = env.filter(|(name, _)| GIT_PLACES.contains(&name.as_str()));
         let mut to = g.targets(&sub);
         to.extend(g.trees.iter().chain(env.map(|(_, w)| w)).cloned());
-        let new = ["init", "clone"].contains(&sub.as_str());
-        self.opens(dirs, &to, new, new && here(call, &to))
+        let (init, clone) = (sub == "init", sub == "clone");
+        let blind = init || (clone && into(call));
+        self.opens(dirs, &to, blind, (init || clone).then(|| here(call, &to)))
     }
 
     /// 同 `makes`，看 `gh repo clone`。
     fn gh_makes(&mut self, call: &Call) -> bool {
-        let clone = call.args.iter().any(|w| w.is("clone"));
+        let sub = gh_next(&call.args).and_then(|(_, rest)| gh_next(rest));
+        let clone = sub.is_some_and(|(sub, _)| sub.is("clone"));
         let Some(to) = gh_targets(call).filter(|_| clone) else {
             return false;
         };
         let dirs = self.dirs(call.run);
-        self.opens(dirs, &to, true, here(call, &to))
+        self.opens(dirs, &to, into(call), Some(here(call, &to)))
     }
 
-    /// 從 `dirs` 算起的 `to` 有沒有一個落在上層。`new` 是這次會開新的專案：看不出開在哪也算；
-    /// `here` 是會開在人在的地方。
-    fn opens(&mut self, dirs: Vec<At>, to: &[Word], new: bool, here: bool) -> bool {
+    /// 從 `dirs` 算起的 `to` 有沒有一個落在上層。`blind` 是看不出開在哪也算；`here` 只有會開新專案的才給：
+    /// 會不會開在人在的地方。
+    fn opens(&mut self, dirs: Vec<At>, to: &[Word], blind: bool, here: Option<bool>) -> bool {
+        let new = here.is_some();
         let mut list = Vec::new();
         for w in to {
             // 超過字數上限時 `left` 歸零，後面一定回 `TOO_MANY`。
             list.extend(self.from(&dirs, w).unwrap_or_default());
         }
-        if here {
+        if here == Some(true) {
             list.extend(dirs);
         }
         list.iter().any(|at| {
             let word = at.word.tidy();
             let Some(text) = word.text() else {
-                return new && self.may_be_over(&word.starts());
+                return blind && self.may_be_over(&word.starts());
             };
             self.spend(LOOK);
             // 還不存在的新資料夾也算：`git init t; mv t/.git .`。
@@ -302,11 +305,7 @@ impl<'a> Look<'a> {
             return true;
         };
         self.own.iter().any(|own| {
-            let Ok(own_real) = real(own) else {
-                return true;
-            };
-            let ups = own.ancestors().skip(1).chain(own_real.ancestors().skip(1));
-            ups.into_iter().any(|up| {
+            own.ancestors().skip(1).any(|up| {
                 let git = up.join(".git");
                 [path, &there]
                     .iter()
@@ -317,6 +316,10 @@ impl<'a> Look<'a> {
 
     /// 開頭只看得出 `start` 的路徑，可不可能是上層或上層的 `.git`（`$(mktemp -d)` 是 `/tmp/tmp.` 開頭，不可能）。
     fn may_be_over(&self, start: &str) -> bool {
+        // `..$X`：後面那段可以是空的，整段就是退一層。
+        if start.ends_with("/..") || start.ends_with("/.") {
+            return true;
+        }
         self.own.iter().any(|own| {
             own.ancestors().skip(1).any(|up| {
                 let git = up.join(".git");
@@ -481,6 +484,19 @@ impl At {
 /// `init`、`clone` 會不會開在人在的地方：沒寫目的地，或只寫了 `--separate-git-dir`（縮寫也認；連目的地一起寫的也算進來）。
 fn here(call: &Call, to: &[Word]) -> bool {
     to.is_empty() || call.args.iter().any(|w| w.starts().starts_with("--se"))
+}
+
+/// `clone` 會不會把 git 的資料直接放進寫到的那個路徑（`--bare`、`--mirror`、`--separate-git-dir`，縮寫也認）。不會的話，
+/// 目的地要是新的或空的資料夾，不可能就是上層，看不出開在哪也沒關係。
+fn into(call: &Call) -> bool {
+    let has = |w: &Word| {
+        ["--b", "--m", "--se"]
+            .iter()
+            .any(|s| w.starts().starts_with(s))
+    };
+    call.args
+        .iter()
+        .any(|w| has(w) || (w.text().is_none() && w.starts().starts_with('-')))
 }
 
 /// 這個資料夾在不在一個 git 專案裡。
@@ -890,7 +906,12 @@ impl Git {
             i += 1;
             let head = w.starts();
             if !head.starts_with('-') {
-                g.sub = Some(w.clone());
+                // `init-db` 是 `init` 的舊名。
+                g.sub = Some(if w.is("init-db") {
+                    Word::new("init")
+                } else {
+                    w.clone()
+                });
                 g.rest = call.args[i..].to_vec();
                 break;
             }
