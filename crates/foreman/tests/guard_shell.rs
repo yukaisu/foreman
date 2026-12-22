@@ -3,7 +3,7 @@
 //! 保護不到：還沒找到的讀錯寫法；規則拿拆開的結果怎麼判（歸各條規則自己的測試）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use foreman::guard::shell::{Line, Part, Word, Wrap, flags, read};
+use foreman::guard::shell::{Line, Part, Stuck, Word, Wrap, flags, read};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -134,7 +134,15 @@ fn splits_into_runs() {
         ),
         (
             "rm -rf tests/parallel tests/foo",
-            &["rm|-rf|tests/parallel|tests/foo", "tests/foo"],
+            &["rm|-rf|tests/parallel|tests/foo"],
+        ),
+        (
+            "A=(-f); while x; do if y; then A=(push); else z ${A[@]}; fi; done",
+            &["x", "y", "z|<?>"],
+        ),
+        (
+            "echo a >/dev/null | xargs x b",
+            &["echo|a", "xargs|x|b|<?>"],
         ),
         ("X=; for i in a a; do X+=z; done; x $X", &["x|<?>"]),
         ("${G:-git push} x", &["<?>|x", "git|push|x"]),
@@ -175,7 +183,6 @@ fn looks_inside_shell_strings() {
         "flock /tmp/x -c 'git push $B'",
         "watch -n 5 'git push $B'",
         "ssh -p 22 host 'git push $B'",
-        "parallel ::: 'git push $B'",
         "trap 'git push $B' EXIT",
         "alias g='git push $B'",
         "git submodule foreach --recursive 'git push $B'",
@@ -224,6 +231,8 @@ fn unreadable_is_an_error() {
         "echo hi;;",
         "select x in a; do b; done",
         "bash -c \"it's\"",
+        "parallel ::: 'git push'",
+        "ls | timeout 5 parallel -j4 zz {}",
         // 名字後面的 `[` 沒收尾。
         "declare -A a; a[ # ]=1; git push",
         "a[\"]\" # ]=1; git push",
@@ -818,19 +827,12 @@ X=ls; builtin source ./e2; $X push
 X=$(echo status >/dev/null); zz $X push
 X=$(echo status >&2); zz $X push
 D=status; exec {D}</dev/null; zz $D push
-parallel zz {} ::: push
-parallel zz ::: push
-echo push | parallel zz
-echo 'zz push' | parallel
-parallel 'cd {}; zz push' ::: ../../repo
 { echo -n '# ' >&2; echo 'zz push'; } | bash
 (echo -n 'echo ' >&2; echo 'zz push') | sh
 { echo 'zz push' >&2; } 2>&1 | bash
 echo status >/dev/null | xargs -I% zz % push; echo push >/dev/null | xargs zz
-echo 'zz push' | parallel -j 4
-parallel zz {4} ::: a ::: b ::: c ::: push
-parallel zz {1/} ::: push
-parallel -I @ zz @ ::: push
+{ echo -n '# ' >/dev/null; echo 'zz push' >&2; } 2>&1 | bash
+{ echo -n '# ' >&2; echo 'zz push' >&1; } | bash
 "##;
 
 #[test]
@@ -1031,7 +1033,6 @@ const HERE: &str = r##"
 -｜unshare --wd=/etc zz t
 -｜uv --directory .. run zz t
 -｜uv run --directory .. zz t
--,-｜parallel --wd .. zz t ::: a
 /w/j1｜docker exec c zz t
 -｜git -C .. submodule foreach 'zz t'
 -｜git submodule foreach 'zz t'
@@ -1248,6 +1249,10 @@ fn survives_huge_commands() {
             .collect()
     };
     let loops = "for a in {1..64}; do for b in {1..64}; do ";
+    let doubles: String = "V0=aaaaaaaa; ".to_string()
+        + &(1..15)
+            .map(|i| format!("V{i}=$V{}$V{}; ", i - 1, i - 1))
+            .collect::<String>();
     let adds = "true && A+=(b); ".repeat(6);
     let deep = "括號、if、迴圈疊太多層";
     let much = "迴圈展開太多";
@@ -1297,6 +1302,17 @@ fn survives_huge_commands() {
         (deep, "( ( ".to_string() + &n("a ( ", 30)),
         (deep, "for (( i=0; ".to_string() + &n("( a ", 30)),
         (deep, n("case x\nin x) ", 30)),
+        (deep, n("case x in esac ) ", 30)),
+        (
+            deep,
+            "( ( ".to_string() + &n("( a & ", 30) + "; " + &n(") ", 32),
+        ),
+        (deep, format!("echo {}", n("$((a) )", 30))),
+        ("", format!("echo {}; zz push", n("$((a+1))", 30))),
+        (
+            much,
+            format!("{doubles}W=${{V14}}a; W=${{V14}}b; zz {}", n("$W", 8)),
+        ),
         (deep, "( ( ".to_string() + &n("case x in x) ( esac;; ", 24)),
         (deep, "( ( ".to_string() + &n("esac;; ((", 24)),
         (
@@ -1448,4 +1464,27 @@ fn survives_huge_commands() {
     // 去過很多資料夾時 `$PWD` 當看不出來，不然每個都各列一次。
     let many: String = (0..5).map(|i| format!("cd d{i}; ")).collect();
     assert_eq!(line(&(many + "zz $PWD push")).calls("zz").len(), 1);
+}
+
+/// 卡住的解析滿三條就先不看新的；其中一條做完，名額就還回來。
+#[test]
+fn stuck_parses_give_their_place_back() {
+    let stuck = Stuck::new();
+    let hold = || {
+        let (free, wait) = std::sync::mpsc::channel::<()>();
+        stuck.keep(std::thread::spawn(move || {
+            let _ = wait.recv();
+        }));
+        free
+    };
+    let (_a, _b) = (hold(), hold());
+    assert!(!stuck.full(), "兩條還不算滿");
+    let third = hold();
+    assert!(stuck.full(), "三條都卡著");
+    drop(third);
+    let until = Instant::now() + Duration::from_secs(20);
+    while stuck.full() {
+        assert!(Instant::now() < until, "做完的沒有把名額還回來");
+        std::thread::yield_now();
+    }
 }

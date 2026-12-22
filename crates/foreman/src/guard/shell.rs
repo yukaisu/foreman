@@ -22,7 +22,8 @@ use brush_parser::{Parser, ParserOptions};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 // 上限。平常的指令（真的 AI 下過的 353 條）離每一個都很遠；碰到就是不准，AI 會收到「分成幾次下」。
@@ -36,7 +37,7 @@ const MAX_OPEN: usize = 500;
 /// 解析用的堆疊。只是預留位址，沒用到的不佔記憶體。
 const STACK: usize = 64 * 1024 * 1024;
 /// 同時開著幾個 `( (`（有沒有空白都算）、`case`。套件每多一層要試兩種讀法、時間加倍：6 層不到 1 毫秒，30 層要十幾秒。
-/// 找到的寫法都列在 `twins`；一到三個字的組合（前面有沒有先放 `( (` 都試）各重複 24 次，沒有別種。
+/// 找到的寫法列在 `twins`、`split_sums`；沒找到的靠 `MAX_STUCK`。
 /// 套件改掉這種試法時可以拿掉。
 const MAX_TWINS: usize = 6;
 /// 最多等多久。最後防線，沒有測試會紅：別的上限都沒擋住時，AI 那邊不會一直卡著。
@@ -61,6 +62,12 @@ const MAX_DIRS: usize = 1_024;
 /// 真實指令最多用到 4 千；用滿約 0.2 秒（開發建置約 1 秒，機器忙時也離 5 秒的時限夠遠）。
 /// 會碰到的平常寫法只想得到一種：一個指令後面接上千個同名的檔（`eslint a/index.ts b/index.ts …`）。
 const MAX_COST: usize = 300_000;
+/// 超過時限、現在還卡著的解析最多幾條；再多就先不看。套件會越疊越慢的寫法不保證找得完，漏了最多浪費這幾顆核心。
+/// 一支程式自己算（工人是一件工作一支），不是整台一起算；做完的會把名額還回來。
+const MAX_STUCK: usize = 3;
+static STUCK: Stuck = Stuck::new();
+/// 跟「讀不懂」分開：不是這行寫錯。
+pub const BUSY: &str = "前面有好幾行指令還卡在解析裡，這行先不看；不是這行寫錯，重跑這一格就會好";
 const SUM: &str = "算式裡有換行或 ;";
 const TOO_MANY: &str = "迴圈展開太多";
 const TOO_LONG: &str = "解析太久";
@@ -91,6 +98,9 @@ pub fn read(command: &str, cwd: &Path, home: &Path) -> Result<Line, String> {
     if !cwd.is_absolute() {
         return Err(format!("工作資料夾「{}」不是絕對路徑", cwd.display()));
     }
+    if STUCK.full() {
+        return Err(BUSY.to_string());
+    }
     let (src, cwd, home) = (command.to_string(), cwd.to_path_buf(), home.to_path_buf());
     let (tell, told) = std::sync::mpsc::channel();
     let work = move || {
@@ -107,9 +117,9 @@ pub fn read(command: &str, cwd: &Path, home: &Path) -> Result<Line, String> {
     let got = told.recv_timeout(PATIENCE);
     // 不能就這樣放掉（drop）：放掉的瞬間它剛好自己結束，glibc 會去寫已經還給系統的堆疊、整支程式倒掉
     // （glibc 2.39 上約千萬次碰到一次，倒在 `pthread_detach`；64 MB 的堆疊一用完就還，所以才會踩到）。
-    // 有答案、當掉都是快結束了，等它；還在跑的就留著不收。測試碰不到這個時間差，改這裡要小心。
+    // 有答案、當掉都是快結束了，等它；還在跑的記在 `STUCK`，之後再收。測試碰不到這個時間差，改這裡要小心。
     if matches!(got, Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
-        std::mem::forget(thread);
+        STUCK.keep(thread);
     } else {
         let _ = thread.join();
     }
@@ -118,6 +128,30 @@ pub fn read(command: &str, cwd: &Path, home: &Path) -> Result<Line, String> {
         Ok(Err(Fail::Read(e) | Fail::Limit(e))) => Err(e),
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(TOO_LONG.to_string()),
         Err(_) => Err("解析途中當掉".to_string()),
+    }
+}
+
+/// 超過時限、還沒做完的解析。
+#[derive(Default)]
+pub struct Stuck(Mutex<Vec<JoinHandle<()>>>);
+
+impl Stuck {
+    pub const fn new() -> Stuck {
+        Stuck(Mutex::new(Vec::new()))
+    }
+
+    /// 先收掉已經做完的，再看還卡著的是不是滿了。
+    pub fn full(&self) -> bool {
+        let mut list = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        while let Some(at) = list.iter().position(JoinHandle::is_finished) {
+            let _ = list.swap_remove(at).join();
+        }
+        list.len() >= MAX_STUCK
+    }
+
+    pub fn keep(&self, thread: JoinHandle<()>) {
+        let mut list = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        list.push(thread);
     }
 }
 
@@ -143,11 +177,11 @@ fn too_deep(src: &str) -> bool {
         }
         most = most.max(words + marks);
     }
-    most > MAX_OPEN || twins(&all) > MAX_TWINS
+    most > MAX_OPEN || twins(&all) > MAX_TWINS || split_sums(src) > MAX_TWINS
 }
 
-/// 套件要試兩種讀法、每多一層時間加倍的有幾層：`( (`（有沒有空白都算）、`case … in`。
-/// 沒收尾的 `(` 也算：本來就是語法錯，套件卻會一直試（`( ( a ( a ( …`；有收尾的 40 層也不到 1 毫秒）。看切好的字，所以引號裡的、檔案內容裡的不算。
+/// 套件要試兩種讀法、每多一層時間加倍的有幾層：`( (`（有沒有空白都算）與它裡面的每個 `(`、`case … in`。
+/// 沒收尾的 `(` 也算：本來就是語法錯，套件卻會一直試。看切好的字，所以引號裡的、檔案內容裡的不算。
 fn twins(all: &[brush_parser::Token]) -> usize {
     enum Open {
         Paren,
@@ -159,19 +193,19 @@ fn twins(all: &[brush_parser::Token]) -> usize {
         .map(|t| t.to_str())
         .filter(|t| *t != "\n")
         .collect();
+    let twin = |open: &[Open]| open.iter().any(|o| matches!(o, Open::Twin));
     let (mut open, mut most) = (Vec::new(), 0);
     for (i, t) in all.iter().enumerate() {
         match *t {
-            "(" if i > 0 && all[i - 1] == "(" => open.push(Open::Twin),
+            "(" if twin(&open) || (i > 0 && all[i - 1] == "(") => open.push(Open::Twin),
             "(" => open.push(Open::Paren),
             "case" if all.get(i + 2) == Some(&"in") => open.push(Open::Case),
             // `case x in a)` 的 `)` 沒有對應的 `(`。
             ")" if !matches!(open.last(), Some(Open::Case)) => {
                 open.pop();
             }
-            "esac" =>
-            // 只抵掉那個 `case`，裡面沒收尾的 `(` 留著。
-            {
+            // 只抵掉那個 `case`，裡面沒收尾的 `(` 留著；`case x in esac )` 的 `esac` 是樣式，不是收尾。
+            "esac" if all.get(i + 1) != Some(&")") => {
                 if let Some(at) = open.iter().rposition(|o| matches!(o, Open::Case)) {
                     open.remove(at);
                 }
@@ -180,8 +214,29 @@ fn twins(all: &[brush_parser::Token]) -> usize {
         }
         let now = open.iter().filter(|o| !matches!(o, Open::Paren)).count();
         most = most.max(now);
+        if most > MAX_TWINS {
+            return most; // 已經太多：很長的不用數完。
+        }
     }
     most.max(open.len())
+}
+
+/// 幾個 `$((` 不是用 `))` 收尾（`$((a) )`、沒收尾）：套件先當算式、再當兩層括號，後面整段各試一次。
+fn split_sums(src: &str) -> usize {
+    let odd = |(at, _): &(usize, &str)| {
+        let (mut depth, mut rest) = (2, src[at + 3..].chars());
+        while let Some(c) = rest.next() {
+            depth += i32::from(c == '(') - i32::from(c == ')');
+            if depth == 1 {
+                return rest.next() != Some(')');
+            }
+        }
+        true
+    };
+    src.match_indices("$((")
+        .filter(odd)
+        .take(MAX_TWINS + 1)
+        .count()
 }
 
 /// 括號最多同時開著幾層（不分引號裡外，只是粗略先擋）。
@@ -1169,7 +1224,7 @@ impl Reader {
 
     fn list(&mut self, list: &ast::CompoundList) -> Done {
         for ast::CompoundListItem(and_or, end) in &list.0 {
-            self.spend(0)?;
+            self.spend(4)?;
             let fork = matches!(end, ast::SeparatorOperator::Async);
             let here = (self.here.clone(), self.before.clone());
             let outside = self.unsure;
@@ -1241,9 +1296,9 @@ impl Reader {
     }
 
     /// `from` 之後那幾個 `Run` 印得出什麼：只認 `echo`、`printf`、`cat`、`tee`。
-    /// 有的轉到別處時（`>&2`），有印與沒印兩種都看。
+    /// 有的轉到別處時（`>&2`）：全部都印、只有沒轉的、每個各自一行都看。
     fn output(&mut self, from: usize) -> Done<Option<Arc<Word>>> {
-        let (mut all, mut loud): (Vec<Part>, Vec<Part>) = Default::default();
+        let (mut all, mut loud, mut each): (Vec<Part>, Vec<Part>, Vec<Word>) = Default::default();
         let mut quiet = false;
         for i in from..self.runs.len() {
             let run = &self.runs[i].1;
@@ -1272,12 +1327,14 @@ impl Reader {
             quiet |= run.quiet && !out.is_empty();
             // `echo a | { cat; cat; } | { cat; cat; } | …` 每過一段就加倍。
             let size: usize = out.iter().map(Part::size).sum();
+            each.push(Word::from_parts(out.iter().cloned()));
             all.extend(out);
             self.spend(size / 4)?;
         }
         let mut kinds = vec![Word::from_parts(all)];
         if quiet {
             kinds.push(Word::from_parts(loud));
+            kinds.append(&mut each);
         }
         let out = lines(kinds);
         Ok((!out.parts.is_empty()).then(|| Arc::new(out)))
@@ -1748,9 +1805,9 @@ impl Reader {
     /// `A=(…)`、`A+=(…)`：可能沒跑到的那段裡給的，原來的也留著。
     fn fill(&mut self, name: &str, list: Vec<Word>, append: bool) {
         let mut all = self.arrays.remove(name).unwrap_or_default();
-        if append && all.is_empty() && self.vars.contains_key(name) {
+        if (append || self.unsure) && all.is_empty() && self.vars.contains_key(name) {
             self.vars.insert(name.to_string(), None);
-            return; // 接在看不出來的後面。
+            return; // 原來的看不出來，加了或換了也一樣。
         }
         if all.is_empty() && (append || self.unsure) {
             all.push(Vec::new());
@@ -1832,9 +1889,8 @@ impl Reader {
         } else if each[0].iter().any(|w| w.base().is("xargs")) {
             let given = self.stdin.as_ref().and_then(|w| w.text());
             fill_xargs(&mut each[0], given.as_deref());
-        } else if let Some((args, _)) = named(&each[0], "parallel").iter().find(|(_, sure)| *sure) {
-            let from = each[0].len() - args.len();
-            fill_parallel(&mut each[0], from);
+        } else if named(&each[0], "parallel").iter().any(|(_, sure)| *sure) {
+            return unread("看不懂 parallel 會執行什麼"); // 代字與選項的寫法太多。
         }
         for words in each {
             let dirs = self.dirs.clone();
@@ -2184,15 +2240,6 @@ impl Reader {
                 self.sub("sh", &text, false, true)?;
             }
         }
-        // `echo 指令 | parallel`：每一行自己是指令。
-        for (args, sure) in named(words, "parallel") {
-            let (from, cut) = template(&args);
-            if from == cut
-                && let Some(text) = self.stdin.clone()
-            {
-                self.sub("parallel", &text, sure, true)?;
-            }
-        }
         for name in ["source", "."] {
             if let Some(args) = own(words, name) {
                 let from_stdin = args.first().is_some_and(is_stdin);
@@ -2395,6 +2442,8 @@ impl Reader {
             }
             return Ok(left);
         }
+        let sum = |all: &Alts<T>| -> usize { all.iter().flatten().map(size).sum() };
+        self.spend((sum(&left) * right.len() + left.len() * sum(&right)) / 16)?;
         let mut out = Vec::with_capacity(left.len() * right.len());
         for a in &left {
             for b in &right {
@@ -3052,51 +3101,6 @@ fn fill_xargs(words: &mut Vec<Word>, given: Option<&str>) {
     }
 }
 
-/// `parallel` 後面的字裡，指令從第幾個開始（跳過選項與它的值）、到哪裡為止（`:::` 之前）。
-fn template(args: &[Word]) -> (usize, usize) {
-    let valued = [
-        "-j",
-        "--jobs",
-        "-I",
-        "-N",
-        "-n",
-        "-L",
-        "-a",
-        "--arg-file",
-        "-d",
-        "-C",
-        "-S",
-        "-P",
-    ];
-    let (mut from, cut) = (0, args.iter().position(|w| w.head().starts_with(":::")));
-    let cut = cut.unwrap_or(args.len());
-    while from < cut && args[from].head().starts_with('-') {
-        from += 1 + usize::from(valued.iter().any(|v| args[from].is(v)));
-    }
-    (from.min(cut), cut)
-}
-
-/// `parallel 指令 {} ::: 值`：代進去的字看不出來，指令最後也可能再接。只有 `:::` 沒有指令的，值自己就是指令。
-fn fill_parallel(words: &mut Vec<Word>, at: usize) {
-    let (from, cut) = template(&words[at..]);
-    if from == cut {
-        return;
-    }
-    // 換了代字的記號（`-I @`）：整個指令都看不出代在哪。
-    let marked = |w: &Word| w.head().starts_with("-I") || w.head().starts_with("--rep");
-    let marked = words[at..at + from].iter().any(marked);
-    for w in &mut words[at + from + 1..at + cut] {
-        if marked
-            || w.parts
-                .iter()
-                .any(|p| matches!(p, Part::Text(t) if t.contains('{')))
-        {
-            *w = Word::unknown();
-        }
-    }
-    words.insert(at + cut, Word::unknown());
-}
-
 /// `env X=… -u Y -i` 設的與拿掉的變數。
 fn env_words(words: &[Word], set: &mut Vec<(String, Word)>, unset: &mut Vec<Word>) {
     for (i, w) in words.iter().enumerate() {
@@ -3233,13 +3237,6 @@ fn carried(words: &[Word]) -> Vec<(&'static str, Word, bool)> {
                 add(name, std::slice::from_ref(w), sure);
             }
             add(name, args.get(i..).unwrap_or_default(), sure && whole);
-        }
-    }
-    for (args, sure) in named(words, "parallel") {
-        let (from, cut) = template(&args);
-        add("parallel", &args[from..cut], sure);
-        for w in args.iter().skip(cut + 1) {
-            add("parallel", std::slice::from_ref(w), false);
         }
     }
     for name in ["mapfile", "readarray", "compgen"] {
