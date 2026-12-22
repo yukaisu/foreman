@@ -41,6 +41,11 @@ pub fn of_machine(m: &Machine) -> Vec<Place> {
         prefix: true,
         ..Place::write_only(absolute(&m.db), "控制程式的資料檔", Control, false)
     });
+    // 控制程式那份程式碼（`workspace::Places::repos`）上面那筆已經包進去；另列一筆是給帶變數的路徑對名字用：
+    // `$X-repos/j1` 對得上這個全名，對不上「以 `foreman.db` 開頭」。
+    let mut repos = absolute(&m.db).into_os_string();
+    repos.push("-repos");
+    all.write(Path::new(&repos), "控制程式那份程式碼", Control, false);
     if let Some(ledger) = &m.ledger {
         all.write(ledger, "控制程式的流水帳", Control, false);
     }

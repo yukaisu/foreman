@@ -1,4 +1,4 @@
-//! 「先問控制程式准不准」的判斷（`guard/`）：看工具與檔案位置的兩條規則各自擋該擋的、放該放的（看指令的在 tests/guard_github.rs）；判斷出錯一律不准；
+//! 「先問控制程式准不准」的判斷（`guard/`）：看工具與檔案位置的兩條規則各自擋該擋的、放該放的（看指令的在 tests/guard_github.rs，這裡只有升版檢查固定要擋的那一行）；判斷出錯一律不准；
 //! `asks.jsonl` 讀寫與遮字。純函式，不起任何程式。
 //! 保護不到：工人有沒有真的照這裡的結果回答 Claude Code（tests/worker_guard.rs、tests/claude_real.rs 守）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]

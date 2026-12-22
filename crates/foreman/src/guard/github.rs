@@ -14,8 +14,8 @@
 use super::files::Act;
 use super::net::{self, hidden_flag, reads, spelled};
 use super::shell::{self, Call, Flag, GIT_COMMANDS, Part, Run, Word, flags, listed};
-use super::{Ask, Context, touch};
-use std::collections::BTreeSet;
+use super::{Ask, Context, Place, PlaceKind, touch};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 type Answer = Result<Option<String>, String>;
@@ -26,7 +26,8 @@ const MERGE: &str = "合併由控制程式在使用者按〔合併〕後做，�
 const WRITE: &str = "對 GitHub 的寫入（開 PR、留言、改設定…）由控制程式做，你把改好的檔留在資料夾裡就好；\
 gh 只准看 PR、issue、檢查結果這類只讀的指令";
 const PUSH: &str = "推上 GitHub 由控制程式做，你把改好的檔留在資料夾裡就好";
-const SETTING: &str = "要推去哪、git 的登入與別名不能改；推上 GitHub 由控制程式做";
+const SETTING: &str =
+    "要推去哪、git 的登入與別名、檔放在哪個資料夾（core.worktree）不能改；推上 GitHub 由控制程式做";
 
 fn unclear(program: &str) -> String {
     format!("看不出 {program} 要做什麼：子指令與選項直接寫出來，不要放在變數或別名裡，再下一次")
@@ -40,7 +41,7 @@ pub fn shell_readable(ask: &Ask, ctx: &Context) -> Answer {
     shell::command(ask)?;
     Ok(shell::of(ask, ctx).err().map(|why| {
         if why == shell::BUSY {
-            return why; // 不是這行寫錯，叫 AI 換寫法沒有用。
+            return why; // 不是這行寫錯，叫 AI 換寫法沒有用。要真的卡住三條才碰得到，沒有測試守。
         }
         format!("這行指令讀不懂（{why}），分成幾次、每次下一個簡單的指令")
     }))
@@ -118,7 +119,13 @@ pub fn git_control_copy(ask: &Ask, ctx: &Context) -> Answer {
         let Some(targets) = gh_targets(&call) else {
             continue;
         };
-        if let Some(why) = look.all(&call.run.dirs, look.stands(call.run), targets.iter())? {
+        let dirs = look.dirs(call.run);
+        for w in &targets {
+            if let Some(why) = look.reach(&dirs, w, false, false)? {
+                return Ok(Some(why));
+            }
+        }
+        if let Some(why) = look.hit(dirs, false)? {
             return Ok(Some(why));
         }
     }
@@ -129,25 +136,55 @@ pub fn git_control_copy(ask: &Ask, ctx: &Context) -> Answer {
 /// 三百字的一行就能組出一億多字，工人那段時間讀不到 AI 的輸出。五十萬字正式建置約 0.2 秒；平常一行不到一萬字。比得更快、
 /// 或真的有平常寫法碰到時可以放大。
 const MAX_CHARS: usize = 500_000;
-/// 真的去比一個路徑（要讀檔案系統）算幾個字。
+/// 真的去比一個路徑算幾個字：要讀檔案系統，開發建置約 0.6 毫秒，跟比五百字差不多。只影響快慢，沒有測試守；比得更快時調小。
 const LOOK: usize = 500;
 const TOO_MANY: &str = "這行指令牽涉太多資料夾，分成幾次、每次在一個資料夾裡做";
+
+/// 要比的一個路徑。
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct At {
+    word: Word,
+    /// 從「AI 自己資料夾的哪一個上層」算起的；見 `Look::dirs`。
+    above: Option<String>,
+}
 
 /// 比「會不會改到擋寫的位置」。整個檔只有這裡比位置。
 struct Look<'a> {
     ctx: &'a Context,
+    /// 只有資料檔與它旁邊那幾處：開頭就看不出來的路徑只跟它們比。別處的名字太平常（`config`、`git`、`bin`），
+    /// `git -C "$X/config" add .` 會被擋錯。
+    data: Context,
     /// AI 自己的資料夾（保護位置裡放出來的那幾處）。
     own: Vec<&'a PathBuf>,
+    /// 每個上層：拿掉「包住這個上層的位置」之後剩下的。
+    beside: BTreeMap<String, Context>,
     left: usize,
-    /// 這一行比過、沒事的路徑：同一處只比一次，比一次要讀檔案系統。
-    passed: BTreeSet<Word>,
+    /// 這一行比過、沒事的：同一處只比一次，比一次要讀檔案系統。
+    passed: BTreeSet<(At, bool)>,
 }
 
 impl<'a> Look<'a> {
     fn new(ctx: &'a Context) -> Look<'a> {
+        let control = |p: &&Place| p.kind == PlaceKind::Control;
+        let group: Vec<PathBuf> = (ctx.places.iter().filter(control))
+            .filter(|p| p.prefix)
+            .map(|p| ctx.place_path(p))
+            .collect();
+        let near = |p: &&Place| {
+            let path = ctx.place_path(p);
+            group.iter().any(|g| {
+                let name = |p: &Path| p.file_name().map(|n| n.as_encoded_bytes().to_vec());
+                path.parent() == g.parent()
+                    && name(&path)
+                        .unwrap_or_default()
+                        .starts_with(&name(g).unwrap_or_default())
+            })
+        };
         Look {
             ctx,
+            data: only(ctx, ctx.places.iter().filter(control).filter(near)),
             own: ctx.places.iter().flat_map(|p| &p.except).collect(),
+            beside: BTreeMap::new(),
             left: MAX_CHARS,
             passed: BTreeSet::new(),
         }
@@ -162,63 +199,106 @@ impl<'a> Look<'a> {
         if g.reads(&sub) || (!call.sure && !listed(GIT_COMMANDS, &sub)) {
             return Ok(None);
         }
-        let mut dirs = call.run.dirs.to_vec();
+        let env = call.run.set.iter();
+        let env = env.filter(|(name, _)| GIT_PLACES.contains(&name.as_str()));
+        let trees: Vec<&Word> = g.trees.iter().chain(env.map(|(_, w)| w)).collect();
+        let mut dirs = self.dirs(call.run);
+        if !trees.is_empty() {
+            // 另外指定了 git 的資料夾，站在哪裡都改得到那裡的檔：上層不放過。
+            dirs.iter_mut().for_each(|d| d.above = None);
+        }
         for w in &g.cd {
             let Some(next) = self.from(&dirs, w) else {
                 return Ok(Some(TOO_MANY.to_string()));
             };
             dirs = next;
         }
-        let stands = if g.cd.is_empty() {
-            self.stands(call.run)
-        } else {
-            dirs.clone()
-        };
-        let env = call.run.set.iter();
-        let env = env.filter(|(name, _)| GIT_PLACES.contains(&name.as_str()));
-        let targets = g.targets(&sub);
-        let others = g.trees.iter().chain(env.map(|(_, w)| w)).chain(&targets);
-        self.all(&dirs, stands, others)
-    }
-
-    /// 人可能在的資料夾。`cd web && npm test; cd ..; git add -A` 的 `dirs` 含「`cd web` 失敗、`cd ..` 退到自己資料夾
-    /// 外面」那種；每個 `cd` 都成功時人在自己的資料夾裡的話，它的上層就不算，不然這種平常寫法全擋。
-    /// 只放過「人站在那裡」，從那裡算起的路徑（`-C`、`--git-dir`）照比。
-    fn stands(&self, run: &Run) -> Vec<Word> {
-        let at = run.here.as_ref().and_then(|w| w.tidy().text());
-        let home = at.is_some_and(|t| self.own.iter().any(|o| Path::new(&t).starts_with(o)));
-        let above = |d: &Word| {
-            let at = d.tidy().text();
-            at.is_some_and(|t| {
-                (self.own.iter()).any(|o| o.starts_with(&t) && o.as_path() != Path::new(&t))
-            })
-        };
-        let dirs = run.dirs.iter().filter(|d| !(home && above(d)));
-        dirs.cloned().collect()
-    }
-
-    /// 人在的這幾個資料夾，與從 `dirs` 算起的這幾個路徑。
-    fn all<'w>(
-        &mut self,
-        dirs: &[Word],
-        stands: Vec<Word>,
-        others: impl Iterator<Item = &'w Word>,
-    ) -> Answer {
-        for w in others {
-            let Some(list) = self.from(dirs, w) else {
-                return Ok(Some(TOO_MANY.to_string()));
-            };
-            if let Some(why) = self.hit(list)? {
+        let init = sub == "init";
+        for w in trees {
+            if let Some(why) = self.reach(&dirs, w, true, false)? {
                 return Ok(Some(why));
             }
         }
-        self.hit(stands)
+        let targets = g.targets(&sub);
+        for w in &targets {
+            if let Some(why) = self.reach(&dirs, w, init, init)? {
+                return Ok(Some(why));
+            }
+        }
+        // `git init 哪裡` 不碰人在的地方。
+        let named = |w: &Word| w.text().is_some_and(|t| !t.is_empty());
+        if init && !targets.is_empty() && targets.iter().all(named) {
+            return Ok(None);
+        }
+        if init {
+            dirs.iter_mut().for_each(At::plant);
+        }
+        self.hit(dirs, true)
+    }
+
+    /// 人可能在的資料夾。`cd web && npm test; cd ..; git add -A` 的 `dirs` 含「`cd web` 失敗、`cd ..` 退到自己資料夾
+    /// 外面」那種，照比的話這種平常寫法全擋；所以上層記成 `above`，從它算起、又沒離開它的路徑，不跟包住它的位置比
+    /// （`foreman.db-work` 本來就整個在保護位置裡）。離開它的（`-C ../foreman.db-repos/j1`）、碰到它裡面別的
+    /// 保護位置的，照比。確定人就站在上層時（`cd ..; git add -A`）不記。
+    ///
+    /// 放過的前提是上層沒有 git：在那裡 `git init`、另外指定 `--git-dir` 都不放過（`At::plant`、`git`）。
+    /// 擋不到：更上面的資料夾（家目錄）本來就是一個 git 專案，AI 又故意讓 `cd` 失敗。
+    fn dirs(&self, run: &Run) -> Vec<At> {
+        let at = run.here.as_ref().and_then(|w| w.tidy().text());
+        let over = |at: &str| {
+            let at = Path::new(at);
+            self.own
+                .iter()
+                .any(|o| o.starts_with(at) && o.as_path() != at)
+        };
+        let away = at.is_some_and(|t| over(&t));
+        let above = |d: &Word| {
+            let at = d.tidy().text().filter(|_| !away)?;
+            over(&at).then_some(at)
+        };
+        let one = |d: &Word| At {
+            word: d.clone(),
+            above: above(d),
+        };
+        run.dirs.iter().map(one).collect()
+    }
+
+    /// 從這幾個資料夾算起的這一個路徑。`whole` 是連「裡面有沒有保護位置」也看；`plant` 見 `At::plant`。
+    fn reach(&mut self, dirs: &[At], w: &Word, whole: bool, plant: bool) -> Answer {
+        let Some(mut list) = self.from(dirs, w) else {
+            return Ok(Some(TOO_MANY.to_string()));
+        };
+        if plant {
+            list.iter_mut().for_each(At::plant);
+        }
+        self.hit(list, whole)
     }
 
     /// 從這幾個資料夾算起的路徑；先扣字數再組，超過上限回 `None`。
-    fn from(&mut self, dirs: &[Word], w: &Word) -> Option<Vec<Word>> {
-        let cost = dirs.iter().map(|d| size(d) + size(w)).sum();
-        self.spend(cost).then(|| w.paths_from(dirs, &self.ctx.home))
+    fn from(&mut self, dirs: &[At], w: &Word) -> Option<Vec<At>> {
+        let cost = dirs.iter().map(|d| size(&d.word) + size(w)).sum();
+        if !self.spend(cost) {
+            return None;
+        }
+        let head = w.starts();
+        let fixed = head.starts_with('/')
+            || head.starts_with("~/")
+            || w.parts().first() == Some(&Part::Unknown);
+        // 絕對路徑、開頭看不出來的，從哪個資料夾算都一樣。
+        let dirs = if fixed {
+            &dirs[..dirs.len().min(1)]
+        } else {
+            dirs
+        };
+        let one = |d: &At| {
+            let list = w.paths_from(std::slice::from_ref(&d.word), &self.ctx.home);
+            let above = d.above.clone().filter(|_| !fixed);
+            list.into_iter().map(move |word| At {
+                word,
+                above: above.clone(),
+            })
+        };
+        Some(dirs.iter().flat_map(one).collect())
     }
 
     fn spend(&mut self, cost: usize) -> bool {
@@ -227,24 +307,80 @@ impl<'a> Look<'a> {
         left.is_some()
     }
 
-    fn hit(&mut self, list: Vec<Word>) -> Answer {
-        for w in list {
-            if self.passed.contains(&w) {
+    /// 碰到擋寫的位置；`whole` 時連「把擋寫的位置包在裡面」也算。
+    fn hit(&mut self, list: Vec<At>, whole: bool) -> Answer {
+        for at in list {
+            let key = (at, whole);
+            if self.passed.contains(&key) {
                 continue;
             }
-            if !self.spend(LOOK + size(&w)) {
+            let at = &key.0;
+            if !self.spend(LOOK + size(&at.word)) {
                 return Ok(Some(TOO_MANY.to_string()));
             }
-            if let Some(place) = touch::hit(self.ctx, Act::Write, &w)? {
+            let stays = at.stays();
+            if let Some(above) = stays
+                && !self.beside.contains_key(above)
+            {
+                let rest = outside(self.ctx, above)?;
+                self.beside.insert(above.to_string(), rest);
+            }
+            let ctx = match stays.and_then(|above| self.beside.get(above)) {
+                Some(rest) => rest,
+                None if at.word.parts().first() == Some(&Part::Unknown) => &self.data,
+                None => self.ctx,
+            };
+            let mut place = touch::hit(ctx, Act::Write, &at.word)?;
+            if place.is_none() && whole && stays.is_none() {
+                place = touch::holds(ctx, Act::Write, &at.word)?;
+            }
+            if let Some(place) = place {
                 return Ok(Some(format!(
                     "這會改到受保護的位置（{}）；改檔只在你自己的資料夾裡做，看那份與改自己那份請分兩次下",
                     place.why
                 )));
             }
-            self.passed.insert(w);
+            self.passed.insert(key);
         }
         Ok(None)
     }
+}
+
+impl At {
+    /// 還在那個上層裡（或就是它）時回它。離開的那種沒有測試守：同一個 `..` 從自己的資料夾算也會離開，那邊先擋到。
+    fn stays(&self) -> Option<&str> {
+        let above = self.above.as_deref()?;
+        let at = self.word.tidy();
+        let rest = at.after(above)?;
+        (rest.parts().is_empty() || above == "/" || rest.starts().starts_with('/')).then_some(above)
+    }
+
+    /// 要在這裡開一個 git 專案：剛好是上層本身就不放過，開了之後 `git clean` 會刪到隔壁。
+    fn plant(&mut self) {
+        if self.above.is_some() && self.word.tidy().text() == self.above {
+            self.above = None;
+        }
+    }
+}
+
+fn only<'p>(ctx: &Context, places: impl Iterator<Item = &'p Place>) -> Context {
+    Context {
+        home: ctx.home.clone(),
+        places: places.cloned().collect(),
+    }
+}
+
+/// 沒有包住 `dir` 的那幾處。
+fn outside(ctx: &Context, dir: &str) -> Result<Context, String> {
+    let dir = Word::new(dir);
+    let mut out = only(ctx, std::iter::empty());
+    for place in ctx.places.iter().filter(|p| p.write) {
+        let alone = only(ctx, std::iter::once(place));
+        if touch::hit(&alone, Act::Write, &dir)?.is_none() {
+            out.places.push(place.clone());
+        }
+    }
+    Ok(out)
 }
 
 /// 一個路徑算幾個字；短的也算幾十個，比一次本來就有固定的花費（這個數字只影響快慢，沒有測試守）。
@@ -744,6 +880,7 @@ fn risky(key: &Word, sure: bool) -> bool {
     let ends = |names: &[&str]| names.contains(&name) || (sure && name.contains(HIDDEN));
     match section {
         "credential" | "alias" => true,
+        "core" => ends(&["worktree"]),
         "remote" => ends(&["url", "pushurl"]),
         "url" => ends(&["insteadof", "pushinsteadof"]),
         _ => sure && section.contains(HIDDEN),
@@ -770,6 +907,9 @@ fn gh_targets(call: &Call) -> Option<Vec<Word>> {
     let (sub, rest) = gh_next(rest)?;
     if top.is("pr") && sub.is("checkout") {
         return Some(Vec::new());
+    }
+    if (top.is("release") || top.is("run")) && sub.is("download") {
+        return Some(option(rest, "-D", "--dir"));
     }
     if !((top.is("repo") || top.is("gist")) && sub.is("clone")) {
         return None;

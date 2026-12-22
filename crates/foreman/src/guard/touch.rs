@@ -1,19 +1,27 @@
 //! 指令裡的一個路徑（拆開後的 `Word`）碰不碰得到受保護的位置（`hit`），給擋指令的規則共用。
 //! 怎麼比在 `files.rs`（`may_hit`：收 `..`、跟捷徑、放出 AI 自己的資料夾），這裡只把 `Word` 切成它要的一段一段。
 
-use super::files::{Act, NamePattern, Seg, may_hit};
+use super::files::{Act, NamePattern, Seg, may_hit, real, roots};
 use super::shell::{Part, Word};
-use super::{Context, Place};
+use super::{Context, Place, PlaceKind, normalize};
+use std::path::Path;
 
 /// 檔名最長幾個位元組（Linux 的上限）：有一段更長的開不了，不是路徑（`python3 -c "<一長段>"`）。
 const MAX_NAME: usize = 255;
 /// 一段名字最多幾個萬用字元、變數與它們中間的字。平常不到 5 個；更多就不細比、當成什麼都對得上：
-/// 變數一路加倍能組出幾萬個，每個位置都要從頭比一次，一行要好幾秒。
+/// 變數一路加倍能組出幾萬個，每個位置都要從頭比一次，一行要好幾秒。比得更快時可以放大。
 const MAX_PIECES: usize = 64;
 
 /// `path` 要先換成絕對的（`Word::paths_from`），或開頭就看不出來。碰得到回那一處；算不出真的在哪回 `Err`。
 /// 會讀檔案系統（跟捷徑），一次約 0.1 毫秒以上：同一行裡同一個路徑，呼叫的一方只問一次。
 pub fn hit<'a>(ctx: &'a Context, act: Act, path: &Word) -> Result<Option<&'a Place>, String> {
+    // 自己的輸入輸出：真的位置每支程式不同，`real` 會回錯。轉去哪個檔由看轉向的規則管。
+    if ["/dev/stdin", "/dev/stdout", "/dev/stderr"]
+        .iter()
+        .any(|d| path.is(d))
+    {
+        return Ok(None);
+    }
     let mut names: Vec<Name> = Vec::new();
     for seg in path.split('/') {
         match seg.parts() {
@@ -40,6 +48,22 @@ pub fn hit<'a>(ctx: &'a Context, act: Act, path: &Word) -> Result<Option<&'a Pla
         })
         .collect();
     may_hit(ctx, act, &segs)
+}
+
+/// 反過來：這個資料夾裡面有沒有受保護的位置（`--work-tree=$HOME` 會改到底下每一處）。看不出來的不算；
+/// AI 自己資料夾裡那幾樣不算，不然它在自己的資料夾什麼都不能做。
+pub fn holds<'a>(ctx: &'a Context, act: Act, path: &Word) -> Result<Option<&'a Place>, String> {
+    let Some(text) = path.text() else {
+        return Ok(None);
+    };
+    let path = Path::new(&text);
+    let forms = [normalize(path), real(path)?];
+    let inside = |p: &Place| {
+        let roots = roots(ctx, p);
+        roots.iter().any(|r| forms.iter().any(|f| r.starts_with(f)))
+    };
+    let mut all = (ctx.places.iter()).filter(|p| act.blocked(p) && p.kind != PlaceKind::AiSettings);
+    Ok(all.find(|p| inside(p)))
 }
 
 enum Name {
@@ -79,7 +103,7 @@ impl NamePattern for Like {
             [Part::Unknown, rest @ ..] => rest.iter().any(|p| match p {
                 Part::Text(t) => {
                     let ends = |(i, c): (usize, char)| start.ends_with(&t[..i + c.len_utf8()]);
-                    t.contains(start) || t.char_indices().any(ends)
+                    t.char_indices().any(ends)
                 }
                 _ => false,
             }),
