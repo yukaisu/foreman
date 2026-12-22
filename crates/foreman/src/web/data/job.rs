@@ -6,7 +6,9 @@ use crate::engine::program::github::MERGE;
 use crate::engine::program::message::RetryNote;
 use crate::store::read::ai_of;
 use crate::store::snap::{Head, Side};
-use crate::store::{AiNow, JobId, Millis, Read, Readable, Unreadable, You, grant_head_current};
+use crate::store::{
+    AiNow, JobId, Millis, OtherCommit, Read, Readable, Unreadable, You, grant_head_current,
+};
 use crate::web::press::held;
 use crate::web::press::table::{self, Seen};
 use crate::worker::gate::Blocked;
@@ -168,7 +170,11 @@ pub fn one(
         "ai": live.ai,
         "snooze": live.snooze,
         "progress": live.progress,
-        "pr": side.pr.as_ref().map(|p| json!({"number": p.number, "state": p.state, "url": p.url})),
+        "pr": side.pr.as_ref().map(|p| {
+            // 讀不懂（只有手改的資料）給空的：合併那格讀同一欄會停下，不會因此漏查就合。
+            let others: Vec<OtherCommit> = serde_json::from_str(&p.others).unwrap_or_default();
+            json!({"number": p.number, "state": p.state, "url": p.url, "others": others})
+        }),
         // 子工作的兩格授權只有指揮線有值；這一關還沒有指揮線。
         "grants": {
             "plan": grant("plan").map(|g| g.1),

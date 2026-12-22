@@ -36,7 +36,7 @@ pub fn commits(control: &Path, tip: &str, not: &[String]) -> Result<Vec<String>,
         .collect())
 }
 
-/// 一顆提交要查的：說明（AI 改不了）、新增或改過的檔名與新增行（AI 改得掉）。
+/// 一顆提交要查的（上一個提交有三個以上的回錯，控制程式自己不會做出這種）：說明（AI 改不了）、新增或改過的檔名與新增行（AI 改得掉）。
 pub fn pieces_of(control: &Path, commit: &str) -> Result<Vec<Piece>, String> {
     let mut out = Vec::new();
     let short = &commit[..commit.len().min(7)];
@@ -59,6 +59,12 @@ pub fn pieces_of(control: &Path, commit: &str) -> Result<Vec<Piece>, String> {
         }
     }
     let ps = parents(control, commit)?;
+    // `--remerge-diff` 只會重算兩邊的合併，三個以上的什麼都不列（git 2.43 實測）：當成沒東西會漏查。
+    if ps.len() > 2 {
+        return Err(format!(
+            "提交 {short} 一次合了三條以上的分支，讀不出多了什麼"
+        ));
+    }
     let attr = format!("--attr-source={EMPTY_TREE}");
     // 兩個上一個的：只看解衝突時寫的；一個上一個的：跟上一顆比。`-p` 拿內容、`--name-only -z` 拿檔名。
     let diff = |format: &[&str]| -> Result<Vec<u8>, String> {
@@ -95,7 +101,7 @@ pub fn pieces_of(control: &Path, commit: &str) -> Result<Vec<Piece>, String> {
         ));
     }
     parse(&diff(&["-p", "-U0"])?, &mut out)
-        .map_err(|why| format!("讀不懂提交 {short} 的改動，不送：{why}"))?;
+        .map_err(|why| format!("讀不懂提交 {short} 的改動：{why}"))?;
     Ok(out)
 }
 

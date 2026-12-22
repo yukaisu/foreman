@@ -908,6 +908,18 @@ pub struct PrSaid {
     /// 從資料檔讀出來的（`Reader::pr_row`）一律是假：要知道同意過哪幾版看 `approved_heads`。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub carried: bool,
+    /// PR 裡不是控制程式推的提交（舊的在前）：`Some` 整份換掉資料檔的 `prs.others`，`None` 不動那一欄。
+    /// 從資料檔讀出來的（`Reader::pr_row`）一律是 `Some`，所以派工單自然帶著上次的清單。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub others: Option<Vec<OtherCommit>>,
+}
+
+/// PR 裡一個不是控制程式推的提交：沒經過程式審查，也沒經過推上去前那道金鑰檢查（怎麼認見 `engine/program/github/others.rs`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OtherCommit {
+    pub sha: String,
+    /// 提交說明的第一段，最多 200 個字。外面來的文字，只能當純文字顯示。
+    pub title: String,
 }
 
 /// 一次「這件工作發生了一件事」。
