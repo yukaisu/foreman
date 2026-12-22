@@ -198,7 +198,7 @@ foreman job new code-change --project <專案> --title "<一句話>" --purpose "
 foreman run --ai claude --ai-path-prepend <放那道擋的資料夾> --github gh --tables tables --outputs <產出資料夾> --db "$DB"
 ```
 
-`touches_ui` 是會不會改到畫面（會才畫示意圖），`risk` 是 `low` 時不停在核准計畫那關（完成條件照樣鎖住）。每格 AI 都用 opus。停在關卡時 `foreman job show <工作> --db "$DB"` 看停在哪、AI 交了什麼，核准用 `job approve`、退回用 `job reject --note`（見〈用指令操作工作〉）。合併那關退回會帶著意見回到實作。
+`touches_ui` 是會不會改到畫面（會才畫示意圖），`risk` 是 `low` 時不停在核准計畫那關（完成條件照樣鎖住）。每格 AI 都用 opus。停在關卡時 `foreman job show <工作> --db "$DB"` 看停在哪、AI 交了什麼，核准用 `job approve`、退回用 `job reject --note`（見〈用指令操作工作〉）；合併那關到新首頁按〔合併〕，指令不收。合併那關退回會帶著意見回到實作。
 
 ## 用指令操作工作
 
@@ -369,7 +369,7 @@ cargo run -q --locked -p foreman -- job retry 2 --seen 2 --db "$D/demo.db"
 
 網頁格式裡的按鈕動作（`web/format/README.md`「每顆按鈕的動作」）只有標了種類的關卡（例如核准計畫）有名字；一般關卡的核准、退回，要等關卡能標種類之後才對得上那張表。再試對到 B21 `job_retry`，補資料對到 B59 `fact_give`。
 
-平常用時不給 `--db`：資料檔放在 `$XDG_DATA_HOME/foreman/foreman.db`，沒設 `XDG_DATA_HOME` 就放 `~/.local/share/foreman/foreman.db`，第一次 `job new` 時自動建。程式更新後資料檔要升級時，`job show` 會先替它升級再讀。
+平常用時不給 `--db`：資料檔放在 `$XDG_DATA_HOME/foreman/foreman.db`，沒設 `XDG_DATA_HOME` 就放 `~/.local/share/foreman/foreman.db`，第一次 `job new` 時自動建。資料檔、旁邊的 `-wal`、`-shm`、`.lock` 只有你的帳號能讀寫（舊的檔下次有程式開來寫時收緊）；放它的資料夾在 `$XDG_DATA_HOME`（沒設就 `~/.local/share`）底下時，控制程式啟動時也收緊成只有你進得去，放在別處（例如 `/tmp`）就不動那個資料夾。程式更新後資料檔要升級時，`job show` 會先替它升級再讀。
 
 ### 誰下的指令收不收
 
@@ -379,11 +379,13 @@ cargo run -q --locked -p foreman -- job retry 2 --seen 2 --db "$D/demo.db"
 |---|---|---|---|
 | `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式） | 收 | 收 | 不收 |
 | `job criteria --set`（核准計畫之前，改的是草稿，核准時鎖成那一份） | 收 | 收 | 不收 |
-| `job approve`（含合併那關）、`job reject`、`job drop`、`job switch`、`job switch-back`、`upgrade pick`、`upgrade undo`、`web pair` | 收 | 不收 | 不收 |
+| `job approve`（合併那關到網頁按，見下）、`job reject`、`job drop`、`job switch`、`job switch-back`、`upgrade pick`、`upgrade undo`、`web pair` | 收 | 不收 | 不收 |
 | `job criteria --set`（核准之後，改已經鎖住的那份） | 收 | 不收 | 不收 |
 | `web pair`（測試環境的資料檔，見「測試環境」） | 收 | 收 | 不收 |
 
 只讀的指令（`job show`、`job list`、`upgrade show`、`table list` 這類）不認人。網頁上的按鈕不經這張表，靠配對。不收時印一句 `不收：這是工作裡的 AI 下的指令（…）` 或 `不收：這是編輯器裡的 AI 下的指令（…）`，括號裡是怎麼認出來的，結束碼 2，什麼都沒寫；要做就請你在自己的終端機下，或在新首頁按。
+
+停在合併那關、有 PR 的工作，`job approve` 連你本人下的也不收：指令記不下你看到的是 PR 哪一版，合併只在新首頁按〔合併〕。印 `沒有照做：合併只在網頁收，請到新首頁打開工作 3 按〔合併〕（PR #12）…`，結束碼 1，什麼都沒寫。還沒有 PR 的（示範用的表）照收。
 
 怎麼認：Linux 的管理程式（systemd）把每支程式分進一組，程式自己換不了組。你登入時（含 VSCode 連進來）那一組是管理員身分建的，控制程式、工人、AI 都在另一組。只有在你登入那一組裡的才可能是你本人；在那一組裡、環境有 `CLAUDECODE` 或上層程式有 Claude Code 的是編輯器裡的 AI。讀不到程式資訊一律當工作裡的 AI。控制程式開著時，指令從指令通道交給它寫，它會再問作業系統連進來的是哪支程式、照同一套再認一次，AI 不經指令自己連通道也一樣不收，系統紀錄印 `指令：核准 工作 3 → 不收：連進來的是工作裡的 AI（程式 41237，它不在你登入那一組程式裡）`。
 
@@ -1468,11 +1470,11 @@ cargo test --locked -p foreman --test engine_crash -- --nocapture
 
 #### 合併
 
-推分支、開 PR、等 CI、合併這四格在背景跑（`--github` 選假的或真的 GitHub，見〈在前景跑〉）。合併那格照下面判，停下等你的那幾種不吃退回次數，按〔重試〕從頭再查：
+推分支、開 PR、等 CI、合併這四格在背景跑（`--github` 選假的或真的 GitHub，見〈在前景跑〉）。合併那格照下面判，停下等你的那幾種不吃退回次數，按〔重試〕從頭再查（缺你按〔合併〕的那種沒有〔重試〕，按〔合併〕就接著合）：
 
 | 情況 | 合併那格怎麼做 | 你看到的原因 |
 |---|---|---|
-| 沒有你在網頁按〔合併〕的紀錄（用 `job approve` 核准關卡不會記下你看到哪一版） | 停下 | `沒有你在網頁按〔合併〕的紀錄…請到新首頁的工作面板按〔合併〕；PR #N` |
+| 沒有你在網頁按〔合併〕的紀錄（常見的是：表的關卡沒標 `ask = "merge"`，用 `job approve` 或網頁〔讓它往下走〕過的；換版前就卡住的。有標、而且已經有 PR 的，指令當場不收） | 停下 | `沒有你在網頁按〔合併〕的紀錄…在新首頁這件的面板按〔合併〕就會接著合；PR #N` |
 | 主分支有新的改動（主分支最新那個提交不在 PR 分支的歷史裡），跟這件沒有衝突 | 從你同意的那一版把主分支併進來（一個合併提交「併進主分支 <短號>」，不重排、不強推），推上去，等那一版的 CI 綠了才合，不再停下等你；CI 紅了不過、退回等 CI（算一次退回，之後的新版要你重按）；全部跳過、一直沒有檢查就停下 | 合了就是 `PR #N 已合併 …`；CI 紅時 `PR #N 把主分支併進來的那一版（短號）檢查沒過：…` |
 | 主分支改了同一段文字（文字衝突） | 帶 `<<<<<<<` 記號的內容放進 AI 那份，照格子的 `on_conflict` 退回實作（次數跟 `on_fail` 分開算）；AI 解完照常取回（取回的提交有兩個上一個：原本的與主分支那個；檔裡還留著記號算取回不過）、推上去、等 CI，最後停在關卡等你重按。表上沒寫 `on_conflict` 或次數用完：停在合併那格，按〔重試〕重跑那格 | 給 AI 的是 `跟主分支衝突的檔：…；檔裡有 <<<<<<< 記號…`；停下時是 `跟主分支衝突，步驟表沒寫衝突時退回哪裡…` 或 `…這一格已經把衝突退回給 AI 2 次（步驟表的上限）…`（次數整件工作在這一格累計，你按〔重試〕或在關卡退回才重新算） |
 | 衝突在不是文字的檔（兩邊都改的圖片、一邊刪一邊改、兩邊改成不同名字） | 停下，不交給 AI：沒有記號，AI 什麼都不改也會被當成解好 | `跟主分支的衝突 AI 解不了（logo.png 兩邊都改了、不是文字；…），請自己處理後按重試` |

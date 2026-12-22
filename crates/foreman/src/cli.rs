@@ -28,7 +28,7 @@ pub const USAGE: &str = "用法：
   foreman job start <編號> --seen <版本號>
                                       叫工作開始走（不在本週先移到本週）；版本號照 job show 印的抄
   foreman job approve <編號> --seen <版本號>
-                                      在工作停著的關卡上核准
+                                      在工作停著的關卡上核准；有 PR 的合併那關不收，到網頁按〔合併〕
   foreman job reject <編號> --seen <版本號> --note <原因>
                                       在關卡上退回：退到關卡寫的那一格，沒寫就取消整件
   foreman job retry <編號> --seen <版本號> [--send-back <一句話>]

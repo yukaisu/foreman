@@ -7,7 +7,7 @@ import { readFile } from 'node:fs/promises';
 import {
   pairText,
   ago, askedQuestion, chatHint, unreadText, childLine, clock, dayLabel, goalDone, headline, idle, idleFrom, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
-  reviewSentence, snoozeChoices, snoozeText, standupHead, sysLines, unpickedNote, waited, waitsText, weekRange, whyText, quizDoneText,
+  reviewSentence, snoozeChoices, snoozeText, standupHead, connText, sysLines, unpickedNote, waited, waitsText, weekRange, whyText, quizDoneText,
   blockedLabel, resetLabel, spanLabel, whenLabel, testsNote, testsVerdict,
   heldText, mergeHeld, nextDue, stoppedBecause, NO_ASKS, GATE_SAY,
   answerHeld, answerLeft, answerLine, hasHeld, shownQuestion,
@@ -315,6 +315,14 @@ test('答完的那頁：沒答過也沒有答案的是跳過，寫「跳過，�
   assert.equal(quizDoneText({ state: 'done', tries: [], answer: '答案' }), '答完了');
   assert.equal(quizDoneText({ state: 'done', tries: [{ answer: 'x' }], answer: null }), '答完了');
   assert.equal(quizDoneText({ state: 'retry', tries: [], answer: null }), '沒全對，再答一次');
+});
+
+test('右上小燈跟頁頂那條用同一個詞說連不上', () => {
+  assert.equal(connText(true), '連線正常');
+  for (const at of [NOW - 5 * MIN, null]) {
+    const [line] = sysLines(view({ transport: 'down', snapshot: snap({ at }) }));
+    assert.ok(line.bold.startsWith(`${connText(false)}，`), line.bold);
+  }
 });
 
 test('連不上時頁頂那條補一句：會改東西的按鈕先不能按；提醒兩種帶 key 才收得起', () => {
