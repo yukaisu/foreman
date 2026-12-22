@@ -822,8 +822,8 @@ blame grep describe shortlog name-rev merge-base for-each-ref show-ref diff-tree
 diff-files check-ignore count-objects help version ";
 /// 平常用的子指令：只改所在的專案，參數裡的路徑（檔名、提交訊息）不用另外看。沒列到的（底層的、少見的）會照參數
 /// 寫到別處，每個參數都看，所以漏列只會多看、不會漏擋。
-const GIT_PLAIN: &str = " add am bisect branch checkout cherry-pick clean commit diff difftool fetch gc grep \
-hash-object log maintenance merge mv notes prune pull rebase reflog remote repack reset restore revert rm show \
+const GIT_PLAIN: &str = " add am bisect branch checkout cherry-pick clean commit diff difftool fetch grep \
+hash-object log merge mv notes prune pull rebase reflog remote reset restore revert rm show \
 sparse-checkout stage stash status submodule switch tag update-index update-ref ";
 /// 子指令前面帶值的選項（git 2.43）；漏了的，它的值會被當成子指令。
 const GIT_VALUED: &[&str] = &[
@@ -949,6 +949,10 @@ impl Git {
 
     /// 這次是只讀的。
     fn reads(&self, sub: &str) -> bool {
+        // 交給 `git log`、`git diff` 的都收這個（`git stash list --output=檔`）。
+        if !option(&self.rest, "", "--output").is_empty() {
+            return false;
+        }
         let first = |s: &str| self.rest.first().is_some_and(|w| w.is(s));
         let lists = || {
             let shown = ["-a", "-r", "-v", "-vv", "-l", "--list", "--show-current"];
@@ -969,7 +973,7 @@ impl Git {
                 self.rest.iter().all(plain)
                     && shows.iter().any(|s| self.rest.iter().any(|w| w.is(s)))
             }
-            _ => listed(GIT_READS, sub) && option(&self.rest, "", "--output").is_empty(),
+            _ => listed(GIT_READS, sub),
         }
     }
 

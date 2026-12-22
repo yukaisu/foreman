@@ -651,6 +651,24 @@ const COPIES: &[(&str, &str)] = &[
     (OK, "git diff --output=\"$OUT/$NAME-credentials\""),
     (OK, "gh release download v1 -pO"),
     (COPY, "cd ..; git init"),
+    (COPY, "git stash list -p --output=../../foreman.db"),
+    (
+        COPY,
+        "cd web; ls; cd ..; git stash list -p --output=../x9.patch; git apply x9.patch",
+    ),
+    (
+        COPY,
+        "git repack -a -d --filter=blob:none --filter-to=../../foreman.db-repos/j1/z",
+    ),
+    (
+        COPY,
+        "git maintenance register --config-file=../../foreman.db-repos/j1/.git/config",
+    ),
+    (OK, "git -C ../../foreman.db-repos/j1 stash list"),
+    (
+        OK,
+        "git gc --prune=now; git repack -a -d; git maintenance run --auto",
+    ),
     (COPY, "git -C ..$X/j2 rm -qf a.rs"),
     (
         COPY,
