@@ -45,7 +45,8 @@ const SMALL: u64 = 1024 * 1024;
 /// 什麼時候放寬：真的執行檔接近它時。
 const MAX_READ: u64 = 512 * 1024 * 1024;
 
-/// 結果檔、起點檔最多讀多大：平常幾十 KB；盯滿 `MAX_SEEN` 個檔約 6 MB，路徑都上千字時約 20 MB。
+/// 結果檔、起點檔最多讀多大：平常幾十 KB；盯滿 `MAX_SEEN` 個檔約 6 MB，路徑都上千字時約 20 MB
+/// （中文約三倍）。
 /// 什麼時候放寬：`MAX_SEEN` 調大、或 AI 交的文字真的接近它時。
 const MAX_RESULT: u64 = 64 * 1024 * 1024;
 
@@ -180,8 +181,9 @@ pub fn watch_of(
 }
 
 /// 一個檔的樣子。不在就不記（`Seen::files` 沒有那一筆）。
+/// 種類寫在外層（`{"file":{…}}`），不寫成一欄：那樣解析器要先把整筆存成通用的結構，AI 多塞一欄很大的就會吃光記憶體。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 enum Print {
     File {
         sha: String,

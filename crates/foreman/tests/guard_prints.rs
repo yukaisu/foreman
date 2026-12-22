@@ -924,6 +924,17 @@ fn traps_do_not_hang_or_eat_memory() {
         leftover(5).is_err(),
         "看的是第 2 次的結果檔：讀不懂當成沒比過"
     );
+    // 格式都對，只在一筆裡多塞一欄很大的：一樣不先存成通用的結構。
+    let extra = format!("[{}0]", r#"{"":0},"#.repeat(4_000_000));
+    let watch = r#"{"spots":[],"skip":[],"path_env":""}"#;
+    let file = format!(r#"{{"other":{{"what":"x","j":{extra}}}}}"#);
+    let seen = format!(r#"{{"control_finds":{{}},"worker_finds":{{}},"files":{{"/x":{file}}}}}"#);
+    let whole = format!(
+        r#"{{"format":1,"run":1,"at":0,"watch":{watch},"worker_path":"","repos":{{}},"seen":{seen}}}"#
+    );
+    write(before_path(&s.runs, JOB), whole).unwrap();
+    let reason = leftover(6).unwrap_err().reason;
+    assert!(reason.contains("/x（不見了）"), "{reason}");
     // 換成資料夾：停一次，起點檔換回自己的，之後不再停在同一處。
     let before = before_path(&s.runs, JOB);
     remove_file(&before).unwrap();
