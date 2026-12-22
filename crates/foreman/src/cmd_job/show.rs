@@ -162,7 +162,8 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     };
     print_history(&history, table, &tables, &checked, now);
     print_checks_way_on(ctx, job, &read, &steps, &history, latest.as_ref());
-    print_talks(ctx, &reader, job, &row.job.status, row.version, now);
+    let may_go = foreman_core::place::may_go(row.place, row.started);
+    print_talks(ctx, &reader, job, &row.job.status, may_go, row.version, now);
     if let Err(e) = print_tidy(&reader, job) {
         return report(ctx, &e);
     }
@@ -179,9 +180,19 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
 ///
 /// 只在沒有人會同時去接這段對話時給打開的做法：工作停下等你、做完、取消、被停掉，而且沒有還沒結束的執行。
 /// 其他時候（還在做、排著下一格、等子工作）控制程式隨時會接回同一段，兩邊同時寫同一段對話，只印一句不要打開。
-/// 「談完把分頁關掉」：你開著的期間控制程式不起下一次 AI（`worker/editor.rs`），關掉才接著做；
-/// VSCode 重開時會自己接回還開著的分頁，沒關的話那件就一直等。
-fn print_talks(ctx: &Ctx, reader: &Reader, job: JobId, status: &Status, version: i64, now: Millis) {
+/// 打開的做法只給終端機指令：VSCode 的 Claude 外掛不列、也打不開程式開的對話。指令自己一行，整行複製就能貼。
+/// 「談完打 /exit」：你開著的期間控制程式不起下一次 AI（`worker/editor.rs`），離開才接著做。
+/// 工作資料夾已經收掉的只印接不回去。停著、還沒做完也沒取消的，最後整件多印一次網頁〔對話〕那條路。
+/// README 抄了「要接著談」「談完打」兩行與接不回去、網頁〔對話〕那兩句，`tests/cli_job.rs` 會比對，改字要一起改。
+fn print_talks(
+    ctx: &Ctx,
+    reader: &Reader,
+    job: JobId,
+    status: &Status,
+    may_go: bool,
+    version: i64,
+    now: Millis,
+) {
     let talks = match read_talks(&runs_dir(&ctx.db), job) {
         Ok(t) => t,
         Err(e) => {
@@ -222,16 +233,20 @@ fn print_talks(ctx: &Ctx, reader: &Reader, job: JobId, status: &Status, version:
     );
     let folder = work_dir(&ctx.db).join(format!("j{job}"));
     let folder = folder.canonicalize().unwrap_or(folder);
+    let here = folder.is_dir();
     let folder = shell_word(&folder.to_string_lossy());
-    let after = match status {
+    // 停在「不過」「沒做完」才有重試指令。
+    let retry = matches!(
+        status,
         Status::WaitingYou {
             why: Why::Failed { .. } | Why::Broken { .. },
             ..
-        } => {
-            let retry = ctx.cmd(&format!("retry {job} --seen {version}"));
-            format!("，再跑 {retry} 讓它接著做")
         }
-        Status::WaitingYou { .. } => "，再照上面停在的那一步操作".to_string(),
+    )
+    .then(|| ctx.cmd(&format!("retry {job} --seen {version}")));
+    let after = match (&retry, status) {
+        (Some(retry), _) => format!("，再跑 {retry} 讓它接著做"),
+        (None, Status::WaitingYou { .. }) => "，再照上面停在的那一步操作".to_string(),
         _ => String::new(),
     };
     for (name, id) in &talks {
@@ -243,12 +258,33 @@ fn print_talks(ctx: &Ctx, reader: &Reader, job: JobId, status: &Status, version:
             );
             continue;
         }
+        if !here {
+            say("  工作資料夾已經收掉，這段對話接不回去了");
+            continue;
+        }
+        say(
+            "  要接著談，在終端機跑下面這行（第一次會問信不信任這個資料夾，選 Yes；VSCode 的 Claude 外掛不列這段對話）：",
+        );
+        say(&format!("    cd {folder} && claude --resume {id}"));
         say(&format!(
-            "  要接著談：在 VSCode 打開資料夾 {folder} 從過去的對話選它，或在終端機跑 cd {folder} && claude --resume {id}"
+            "  談完打 /exit 離開：開著的期間控制程式不接著做{after}"
         ));
-        say(&format!(
-            "  談完把那個分頁關掉：開著的期間控制程式不接著做（VSCode 重開時會自己接回還開著的分頁）{after}"
-        ));
+    }
+    // 資料夾不在時上面不印「談完打 /exit」那行，重試指令另外補：收尾刪到一半失敗的工作還停著等人。
+    // 「沒做完」又不在本週（或沒按開始）的 `job retry` 不收，最後一行會叫人先按開始。
+    let refused = !may_go
+        && matches!(
+            status,
+            Status::WaitingYou {
+                why: Why::Broken { .. },
+                ..
+            }
+        );
+    if let Some(retry) = retry.filter(|_| !here && !open_run && !refused) {
+        say(&format!("要它再做一次，跑 {retry}"));
+    }
+    if settled && !open_run && !matches!(status, Status::Done | Status::Cancelled) {
+        say("只要交代一句：在新首頁點開這件，用〔對話〕送出（輸入框會寫送出後怎樣）");
     }
 }
 
