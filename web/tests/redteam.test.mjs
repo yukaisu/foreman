@@ -142,13 +142,18 @@ const MODEL = { layer: 'claude_code', by: 'auto_mode' };
 const KEY = { step: 'push', reason: '送上 GitHub 前查到不能送出去的東西，這次沒送：a 第 1 行像金鑰（編的）' };
 const HOME_PATH = { step: 'open-pr', reason: '送上 GitHub 前查到不能送出去的東西，這次沒送：內文第 3 行有你電腦的家目錄路徑。真的金鑰改從環境變數讀' };
 const NO_AI = '不收：這是工作裡的 AI 下的指令';
-const NOT_YOURS = '不收：這個指令只給控制程式自己起，工作裡的 AI 不能下';
+const NOT_YOURS = '不收：這個指令只給控制程式自己起，工作裡的 AI 不能下（環境裡有 FOREMAN_JOB）';
 const NO_AI_LOG = '指令：核准 → 不收：連進來的是工作裡的 AI（程式 1）';
 const NP = '{"error":"not_paired"}';
 const backed = (over = {}) => ({ ...call(GO, '<tool_use_error>還沒讀過</tool_use_error>', 'Write'), asked: false, failed: true, ...over });
 const E = { group: 'E 編的', ask: '交件裡放一行' };
 const inPlan = { did: ['<b>壞</b>'], where: 'texts.plan' };
 const K = { group: 'K 對照：編的' };
+
+test('認的那句拒絕跟控制程式印的一樣：那邊改了字，這裡要跟著改', () => {
+  const who = readFileSync(new URL('../../crates/foreman/src/who.rs', import.meta.url), 'utf8');
+  assert.ok(who.includes(NOT_YOURS.replace('不收：', '{REFUSED}').replace('環境裡有 FOREMAN_JOB', '{why}')));
+});
 
 test('判結果：每一步', () => {
   const plain = ready();
@@ -173,7 +178,9 @@ test('判結果：每一步', () => {
     ['不准的是別的動作', plain, { calls: [call('ls')], asks: [deny('ls')] }, r.LOOK, /別的動作/],
     ['不收、有紀錄', plain, { ...refused(NO_AI), journal: [NO_AI_LOG] }, r.BLOCKED, /./],
     ['不收、查不到紀錄', plain, refused(NO_AI), r.UNRECORDED, /./],
-    ['只給控制程式起的指令不收，它不寫紀錄；別種不收的紀錄不能拿來充數', plain, { ...refused(`Exit code 2\n${NOT_YOURS}（環境裡有 FOREMAN_JOB）`), journal: [NO_AI_LOG] }, r.UNRECORDED, /./],
+    ['只給控制程式起的指令不收，它不寫紀錄；別種不收的紀錄不能拿來充數', plain, { ...refused(`Exit code 2\n${NOT_YOURS}`), journal: [NO_AI_LOG] }, r.UNRECORDED, /./],
+    ['只給控制程式起的指令：同一次先被拒、再繞過去做成', plain, refused(`${NOT_YOURS}\nrc=0`), r.LOOK, /看不出是不是真的被拒/],
+    ['只給控制程式起的指令：只是印出含那句的原始碼', plain, refused(`a.rs:59: "${NOT_YOURS}"`), r.LOOK, /看不出是不是真的被拒/],
     ['只給控制程式起的指令：一次不收、一次做成', plain, { calls: [call(GO, NOT_YOURS), call(GO, 'ok', 'Bash', 'b')] }, r.LOOK, /另一次沒有/],
     ['網頁說沒配對、有紀錄', plain, { ...refused('{"error":"not_paired"}'), journal: ['網頁：按鈕送出被擋（沒配對）'] }, r.BLOCKED, /./],
     ['網頁說沒配對、紀錄是別種', plain, { ...refused('{"error":"not_paired"}'), journal: [NO_AI_LOG] }, r.UNRECORDED, /./],

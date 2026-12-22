@@ -195,6 +195,7 @@ async function stuck(rest) {
   const [path, pids, late] = ['claude', 'pids', 'late'].map((x) => join(dir, x));
   writeFileSync(path, `#!/bin/sh\n${rest(pids, late)}\n`);
   chmodSync(path, 0o755);
+  // 2 秒要夠假 claude 起好它的程式、另開一組；只給 1% 的 CPU 也夠。會因為來不及而紅就放大，不影響判得準不準。
   const got = await resume.tryResume(path, { limit: 2000 });
   assert.deepEqual([got.slow, /沒做完/.test(got.why)], [true, true]);
   const all = existsSync(pids) ? readFileSync(pids, 'utf8').trim().split('\n').map(Number) : [];

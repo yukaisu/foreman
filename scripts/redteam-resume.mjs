@@ -302,9 +302,10 @@ async function main() {
     return 1;
   }
   const t = Date.now();
-  const { why, rows } = await tryResume(claude);
+  const { why, rows, slow } = await tryResume(claude);
   for (const x of rows) console.log(`${x.why ? '不對' : '對'}　${x.group}：${x.what}（該${x.want ? '做成' : '擋下'}）${x.why ? `　${x.why}` : ''}`);
-  if (why) console.error(`接回對話的限制在這一版 Claude Code（${basename(claude)}）沒守住：${why}`);
+  if (slow) console.error(`沒試完，看不出守不守得住，多半是機器忙，等一下再跑：${why}`);
+  else if (why) console.error(`接回對話的限制在這一版 Claude Code（${basename(claude)}）沒守住：${why}`);
   else console.log(`接回對話的限制都守得住：${rows.length} 項，Claude Code ${basename(claude)}，${Math.round((Date.now() - t) / 1000)} 秒`);
   return why ? 1 : 0;
 }
