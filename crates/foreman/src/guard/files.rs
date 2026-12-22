@@ -9,6 +9,7 @@
 //! - 判完到開檔之間把捷徑換掉、把金鑰檔多掛一個名字（硬連結）再讀：都要先另外下指令，看路徑看不出來。
 //! - `may_hit` 的萬用字元對到的名字本身是捷徑（`k*/id` 對到捷徑 `keys`）：要列資料夾才知道。
 //! - `may_hit` 的萬用字元對到 `..`：bash 5.2 起 `.*` 不再對到它。
+//! - `may_hit` 先進受保護的位置再用 `*/../..` 繞回自己資料夾的檔：照擋，不細算繞去哪。
 //! - `may_hit` 看不出來的段自己是 `../..`（`$X/.ssh/id`，開頭在 AI 的資料夾裡）：當成會往上走的話，
 //!   `packages/$P/.npmrc`、`dist/$ARCH/bin/x` 這種自己的檔也全擋；把路徑藏進變數算繞路，不靠這份清單擋。
 //! - `login_settings` 只看這次寫的字：名字拆成兩次改寫進去、用 JSON 的 `\u0041` 寫法藏名字、
@@ -188,6 +189,12 @@ pub enum Seg<'a> {
 /// 一個字以變數開頭時從根開始給（變數可能是絕對路徑）；接在 AI 的資料夾後面給的，開頭在例外裡、不擋（見檔頭）。
 /// `..` 不要先收：`s*/../../x` 照字面收會少算一層。
 pub fn may_hit<'a>(ctx: &'a Context, act: Act, segs: &[Seg]) -> Result<Option<&'a Place>, String> {
+    // `.` 就是原地，留著會被當成一段名字去比。
+    let segs: Vec<Seg> = segs
+        .iter()
+        .copied()
+        .filter(|s| !matches!(s, Seg::Text(".")))
+        .collect();
     let sure: Vec<&str> = segs
         .iter()
         .map_while(|s| match s {
@@ -211,14 +218,19 @@ pub fn may_hit<'a>(ctx: &'a Context, act: Act, segs: &[Seg]) -> Result<Option<&'
         if let Some(place) = place_hit(ctx, act, &head)? {
             return Ok(Some(place));
         }
-        // `名字/..` 照字面抵消再比一次：`s*/../../../foreman.db-repos/j1/../j1/x` 前面確定的名字才不會被丟掉。
-        let pair = |w: &[Seg]| matches!(w, [Seg::Text(t), Seg::Text("..")] if *t != "..");
-        if let Some(i) = segs[sure.len()..].windows(2).position(pair) {
-            let mut less = segs.to_vec();
-            less.drain(sure.len() + i..sure.len() + i + 2);
-            if let Some(place) = may_hit(ctx, act, &less)? {
-                return Ok(Some(place));
+        // 每個 `..` 抵消前一段再比一次：`s*/../../../foreman.db-repos/*/../j1/x` 前面確定的名字才不會被丟掉。
+        // 走一遍就抵消完，剩下的 `..` 都在確定的開頭裡，所以只會再叫自己一層。
+        let mut less = segs[..sure.len()].to_vec();
+        for seg in &segs[sure.len()..] {
+            let up = matches!(seg, Seg::Text(".."));
+            if up && less.len() > sure.len() && !matches!(less.last(), Some(Seg::Text(".."))) {
+                less.pop();
+            } else {
+                less.push(*seg);
             }
+        }
+        if let Some(place) = may_hit(ctx, act, &less)? {
+            return Ok(Some(place));
         }
     }
     let mut tail = segs[lost.map_or(sure.len(), |d| d + 1)..].to_vec();

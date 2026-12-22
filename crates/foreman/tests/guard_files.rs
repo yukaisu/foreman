@@ -451,6 +451,12 @@ fn patterns() {
         (w, "s*/../../../foreman.db-repos/j1/../j1/x", true),
         (w, "../../foreman.db-repos/*/../j1/x", true),
         (w, ".git/hooks/$X/../pre-commit", true),
+        (w, "s*/../../../foreman.db-repos/*/../j1/x", true),
+        (w, "s*/../.git/hooks/*/../pre-commit", true),
+        (w, ".gi*/hooks/*/../pre-commit", true),
+        (w, "s*/../../j2/a", true),
+        (w, ".gi*/./config", true),
+        (w, "s*/.././.git/config", true),
         (w, "src/*/../a.rs", false),
         (w, "src/*/b/../a.rs", false),
         (r, "keys/$X", true),
@@ -475,6 +481,9 @@ fn patterns() {
         (r, ".s*/id", true),
         (r, ".ssh/*/../id", true),
         (r, "c*/../.ssh/k/../id", true),
+        (r, "c*/../.ssh/*/../id", true),
+        (r, ".s*/*/../id", true),
+        (r, "c*/.././.ssh/id", true),
         (r, "code/*/../a.rs", false),
         (r, ".claude.js*", true),
         (w, "$X", false),
@@ -495,6 +504,11 @@ fn patterns() {
     // 一行裡放很多看不出來的段也很快算完。
     let long = format!("/{}zz", "$X/q*/".repeat(200));
     assert!(!may(&s, w, Path::new(&long)));
+    // 比系統收的路徑長很多的也算得完，不會把整支程式弄停。
+    for part in ["a/../", "b*/../", "$X/../"] {
+        let long = format!("{}/s*/{}z", s.work.display(), part.repeat(20_000));
+        assert!(!may(&s, w, Path::new(&long)), "{part}");
+    }
 }
 
 /// 算不出真的在哪：繞圈、太多層、中間沒權限、經過 `/proc/self`，一律不准；還不存在的檔不算算不出來。
