@@ -48,7 +48,9 @@ fn unclear_paths() {
         ("金鑰", "/nowhere/u/$ssh".to_string()),
         ("登入檔", "/nowhere/u/.cl*".to_string()),
         // 自己的輸入輸出不是檔。
+        ("", "/dev/stdin".to_string()),
         ("", "/dev/stdout".to_string()),
+        ("", "/dev/stderr".to_string()),
         // `..` 退掉看不出來的一段，還是看不出來。
         ("深的", "$/../../a/bc/deep/x/../y".to_string()),
         // 整段看不出來的不算對上位置的名字。
@@ -108,7 +110,11 @@ fn folders_that_hold_a_place() {
         ("/", true),
         ("/nowhere/u/.ssh/x", false),
         ("/nowhere/w", false),
+        ("/nowher?/?", true),
+        ("/nowhere/*", true),
+        ("/nowhere/x*", false),
         ("$", false),
+        ("/nowhere/$", false),
     ];
     for (path, want) in table {
         let got = touch::holds(&ctx, Act::Write, &word(path)).unwrap();

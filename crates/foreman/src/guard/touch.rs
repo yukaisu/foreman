@@ -3,7 +3,7 @@
 
 use super::files::{Act, NamePattern, Seg, may_hit, real, roots};
 use super::shell::{Part, Word};
-use super::{Context, Place, PlaceKind, normalize};
+use super::{Context, Place, PlaceKind};
 use std::path::Path;
 
 /// 檔名最長幾個位元組（Linux 的上限）：有一段更長的開不了，不是路徑（`python3 -c "<一長段>"`）。
@@ -50,17 +50,28 @@ pub fn hit<'a>(ctx: &'a Context, act: Act, path: &Word) -> Result<Option<&'a Pla
     may_hit(ctx, act, &segs)
 }
 
-/// 反過來：這個資料夾裡面有沒有受保護的位置（`--work-tree=$HOME` 會改到底下每一處）。看不出來的不算；
+/// 反過來：這個資料夾裡面有沒有受保護的位置（`--work-tree=$HOME` 會改到底下每一處）。有看不出來的段不算；
 /// AI 自己資料夾裡那幾樣不算，不然它在自己的資料夾什麼都不能做。
 pub fn holds<'a>(ctx: &'a Context, act: Act, path: &Word) -> Result<Option<&'a Place>, String> {
-    let Some(text) = path.text() else {
-        return Ok(None);
-    };
-    let path = Path::new(&text);
-    let forms = [normalize(path), real(path)?];
+    let mut forms = vec![path.tidy()];
+    if let Some(text) = path.text() {
+        forms.push(Word::new(&real(Path::new(&text))?.to_string_lossy()));
+    }
+    let forms: Vec<Vec<Like>> = (forms.iter())
+        .filter(|w| !w.parts().contains(&Part::Unknown))
+        .map(|w| w.split('/').into_iter().map(Like).collect())
+        .collect();
     let inside = |p: &Place| {
-        let roots = roots(ctx, p);
-        roots.iter().any(|r| forms.iter().any(|f| r.starts_with(f)))
+        roots(ctx, p).iter().any(|root| {
+            let root = root.to_string_lossy();
+            let names: Vec<&str> = root.split('/').collect();
+            let over = |f: &Vec<Like>| {
+                let f: Vec<&Like> = f.iter().filter(|l| !l.0.parts().is_empty()).collect();
+                let names = &names[1..];
+                f.len() <= names.len() && f.iter().zip(names).all(|(l, n)| l.matches(n))
+            };
+            forms.iter().any(over)
+        })
     };
     let mut all = (ctx.places.iter()).filter(|p| act.blocked(p) && p.kind != PlaceKind::AiSettings);
     Ok(all.find(|p| inside(p)))

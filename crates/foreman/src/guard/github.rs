@@ -11,10 +11,10 @@
 //! 擋不到的：`shell.rs`「看不到的」那幾種，加上看不出是哪台主機的 `curl`、看不出是哪個資料夾的 `git`，與 git 自己再去叫
 //! 別的程式的寫法（`GIT_EDITOR=…`、`difftool --extcmd`、`filter-branch --tree-filter`、`grep -O`）。
 
-use super::files::Act;
+use super::files::{Act, covers, real};
 use super::net::{self, hidden_flag, reads, spelled};
 use super::shell::{self, Call, Flag, GIT_COMMANDS, Part, Run, Word, flags, listed};
-use super::{Ask, Context, Place, PlaceKind, touch};
+use super::{Ask, Context, Place, touch};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -110,12 +110,24 @@ pub fn git_control_copy(ask: &Ask, ctx: &Context) -> Answer {
         return Ok(None);
     };
     let mut look = Look::new(ctx);
-    for call in line.calls("git") {
+    // 先看有沒有開新的 git 專案，不管寫在前面後面：`git init t; mv t/.git .; git clean`。
+    let (git, gh) = (line.calls("git"), line.calls("gh"));
+    let makes = |c: &&Call| {
+        Git::of(c)
+            .sub
+            .is_some_and(|w| w.is("init") || w.is("clone"))
+    };
+    let clones = |c: &&Call| c.args.iter().any(|w| w.is("clone"));
+    let new = git.iter().filter(makes).chain(gh.iter().filter(clones));
+    look.made = new
+        .flat_map(|c| look.dirs(c.run))
+        .any(|d| d.above.is_some());
+    for call in git {
         if let Some(why) = look.git(&call)? {
             return Ok(Some(why));
         }
     }
-    for call in line.calls("gh") {
+    for call in gh {
         let Some(targets) = gh_targets(&call) else {
             continue;
         };
@@ -151,13 +163,12 @@ struct At {
 /// 比「會不會改到擋寫的位置」。整個檔只有這裡比位置。
 struct Look<'a> {
     ctx: &'a Context,
-    /// 只有資料檔與它旁邊那幾處：開頭就看不出來的路徑只跟它們比。別處的名字太平常（`config`、`git`、`bin`），
-    /// `git -C "$X/config" add .` 會被擋錯。
-    data: Context,
     /// AI 自己的資料夾（保護位置裡放出來的那幾處）。
     own: Vec<&'a PathBuf>,
     /// 每個上層：拿掉「包住這個上層的位置」之後剩下的。
     beside: BTreeMap<String, Context>,
+    /// 這一行在上層裡開了新的 git 專案：之後「上層沒有 git」就不成立了。
+    made: bool,
     left: usize,
     /// 這一行比過、沒事的：同一處只比一次，比一次要讀檔案系統。
     passed: BTreeSet<(At, bool)>,
@@ -165,26 +176,11 @@ struct Look<'a> {
 
 impl<'a> Look<'a> {
     fn new(ctx: &'a Context) -> Look<'a> {
-        let control = |p: &&Place| p.kind == PlaceKind::Control;
-        let group: Vec<PathBuf> = (ctx.places.iter().filter(control))
-            .filter(|p| p.prefix)
-            .map(|p| ctx.place_path(p))
-            .collect();
-        let near = |p: &&Place| {
-            let path = ctx.place_path(p);
-            group.iter().any(|g| {
-                let name = |p: &Path| p.file_name().map(|n| n.as_encoded_bytes().to_vec());
-                path.parent() == g.parent()
-                    && name(&path)
-                        .unwrap_or_default()
-                        .starts_with(&name(g).unwrap_or_default())
-            })
-        };
         Look {
             ctx,
-            data: only(ctx, ctx.places.iter().filter(control).filter(near)),
             own: ctx.places.iter().flat_map(|p| &p.except).collect(),
             beside: BTreeMap::new(),
+            made: false,
             left: MAX_CHARS,
             passed: BTreeSet::new(),
         }
@@ -203,8 +199,9 @@ impl<'a> Look<'a> {
         let env = env.filter(|(name, _)| GIT_PLACES.contains(&name.as_str()));
         let trees: Vec<&Word> = g.trees.iter().chain(env.map(|(_, w)| w)).collect();
         let mut dirs = self.dirs(call.run);
-        if !trees.is_empty() {
-            // 另外指定了 git 的資料夾，站在哪裡都改得到那裡的檔：上層不放過。
+        let (init, clone) = (sub == "init", sub == "clone");
+        if !trees.is_empty() || (self.made && !init && !clone) {
+            // 另外指定了 git 的資料夾、或這一行剛開了一個：站在上層也改得到那裡的檔，不放過。
             dirs.iter_mut().for_each(|d| d.above = None);
         }
         for w in &g.cd {
@@ -213,7 +210,6 @@ impl<'a> Look<'a> {
             };
             dirs = next;
         }
-        let init = sub == "init";
         for w in trees {
             if let Some(why) = self.reach(&dirs, w, true, false)? {
                 return Ok(Some(why));
@@ -221,7 +217,7 @@ impl<'a> Look<'a> {
         }
         let targets = g.targets(&sub);
         for w in &targets {
-            if let Some(why) = self.reach(&dirs, w, init, init)? {
+            if let Some(why) = self.reach(&dirs, w, init, init || clone)? {
                 return Ok(Some(why));
             }
         }
@@ -233,28 +229,26 @@ impl<'a> Look<'a> {
         if init {
             dirs.iter_mut().for_each(At::plant);
         }
-        self.hit(dirs, true)
+        // `clone` 只寫進新的資料夾，在家目錄下它不會動到別的。
+        self.hit(dirs, !clone)
     }
 
     /// 人可能在的資料夾。`cd web && npm test; cd ..; git add -A` 的 `dirs` 含「`cd web` 失敗、`cd ..` 退到自己資料夾
-    /// 外面」那種，照比的話這種平常寫法全擋；所以上層記成 `above`，從它算起、又沒離開它的路徑，不跟包住它的位置比
-    /// （`foreman.db-work` 本來就整個在保護位置裡）。離開它的（`-C ../foreman.db-repos/j1`）、碰到它裡面別的
-    /// 保護位置的，照比。確定人就站在上層時（`cd ..; git add -A`）不記。
+    /// 外面」那種，照比的話這種平常寫法全擋；所以在外面、又不是「每個 `cd` 都成功」會到的那一處，記下它在自己資料夾的
+    /// 哪一個上層裡（`above`），之後不跟包住那個上層的位置比（`foreman.db-work` 本來就整個在保護位置裡）。
     ///
-    /// 放過的前提是上層沒有 git：在那裡 `git init`、另外指定 `--git-dir` 都不放過（`At::plant`、`git`）。
-    /// 擋不到：更上面的資料夾（家目錄）本來就是一個 git 專案，AI 又故意讓 `cd` 失敗。
+    /// 放過的前提是真的 `cd` 失敗也做不了事，所以下面幾種不記或不算：上層或它的上面已經有 git 專案（`has_git`）、
+    /// 這一行在那裡開一個（`made`、`At::plant`）、另外指定 `--git-dir`、那個路徑真的在硬碟上（`At::stays`）。
     fn dirs(&self, run: &Run) -> Vec<At> {
-        let at = run.here.as_ref().and_then(|w| w.tidy().text());
-        let over = |at: &str| {
-            let at = Path::new(at);
-            self.own
-                .iter()
-                .any(|o| o.starts_with(at) && o.as_path() != at)
-        };
-        let away = at.is_some_and(|t| over(&t));
+        let here = run.here.as_ref().map(Word::tidy);
         let above = |d: &Word| {
-            let at = d.tidy().text().filter(|_| !away)?;
-            over(&at).then_some(at)
+            let at = d.tidy();
+            let text = at.text().filter(|_| Some(&at) != here.as_ref())?;
+            let path = Path::new(&text);
+            let own = self.own.iter().find(|o| !path.starts_with(o))?;
+            let up = own.ancestors().skip(1).find(|a| path.starts_with(a))?;
+            (!has_git(up) && !self.own.iter().any(|o| path.starts_with(o)))
+                .then(|| up.to_string_lossy().into_owned())
         };
         let one = |d: &Word| At {
             word: d.clone(),
@@ -280,19 +274,9 @@ impl<'a> Look<'a> {
         if !self.spend(cost) {
             return None;
         }
-        let head = w.starts();
-        let fixed = head.starts_with('/')
-            || head.starts_with("~/")
-            || w.parts().first() == Some(&Part::Unknown);
-        // 絕對路徑、開頭看不出來的，從哪個資料夾算都一樣。
-        let dirs = if fixed {
-            &dirs[..dirs.len().min(1)]
-        } else {
-            dirs
-        };
         let one = |d: &At| {
             let list = w.paths_from(std::slice::from_ref(&d.word), &self.ctx.home);
-            let above = d.above.clone().filter(|_| !fixed);
+            let above = d.above.clone();
             list.into_iter().map(move |word| At {
                 word,
                 above: above.clone(),
@@ -322,17 +306,22 @@ impl<'a> Look<'a> {
             if let Some(above) = stays
                 && !self.beside.contains_key(above)
             {
-                let rest = outside(self.ctx, above)?;
+                let dir = Path::new(above);
+                let forms = [dir.to_path_buf(), real(dir)?];
+                let out = |p: &&Place| !covers(self.ctx, p, &forms);
+                let rest = only(self.ctx, self.ctx.places.iter().filter(out));
                 self.beside.insert(above.to_string(), rest);
             }
+            let vague = at.word.parts().first() == Some(&Part::Unknown);
+            let near = vague.then(|| named(self.ctx, &at.word));
             let ctx = match stays.and_then(|above| self.beside.get(above)) {
                 Some(rest) => rest,
-                None if at.word.parts().first() == Some(&Part::Unknown) => &self.data,
-                None => self.ctx,
+                None => near.as_ref().unwrap_or(self.ctx),
             };
-            let mut place = touch::hit(ctx, Act::Write, &at.word)?;
+            let word = if vague { &starless(&at.word) } else { &at.word };
+            let mut place = touch::hit(ctx, Act::Write, word)?;
             if place.is_none() && whole && stays.is_none() {
-                place = touch::holds(ctx, Act::Write, &at.word)?;
+                place = touch::holds(ctx, Act::Write, word)?;
             }
             if let Some(place) = place {
                 return Ok(Some(format!(
@@ -347,20 +336,29 @@ impl<'a> Look<'a> {
 }
 
 impl At {
-    /// 還在那個上層裡（或就是它）時回它。離開的那種沒有測試守：同一個 `..` 從自己的資料夾算也會離開，那邊先擋到。
+    /// 就是那個上層，或在它裡面、硬碟上沒有這個路徑（`cd` 真的失敗時也做不了事）時回那個上層。
     fn stays(&self) -> Option<&str> {
         let above = self.above.as_deref()?;
-        let at = self.word.tidy();
-        let rest = at.after(above)?;
-        (rest.parts().is_empty() || above == "/" || rest.starts().starts_with('/')).then_some(above)
+        let text = self.word.tidy().text()?;
+        let path = Path::new(&text);
+        let gone = || path.starts_with(above) && path.symlink_metadata().is_err();
+        (path == Path::new(above) || gone()).then_some(above)
     }
 
-    /// 要在這裡開一個 git 專案：剛好是上層本身就不放過，開了之後 `git clean` 會刪到隔壁。
+    /// 要在這裡開一個 git 專案：剛好是上層本身、或它的 `.git`，就不放過；開了之後 `git clean` 會刪到隔壁。
     fn plant(&mut self) {
-        if self.above.is_some() && self.word.tidy().text() == self.above {
+        let Some(above) = &self.above else { return };
+        let text = self.word.tidy().text().unwrap_or_default();
+        if [Path::new(above), &Path::new(above).join(".git")].contains(&Path::new(&text)) {
             self.above = None;
         }
     }
+}
+
+/// 這個資料夾在不在一個 git 專案裡。
+fn has_git(dir: &Path) -> bool {
+    dir.ancestors()
+        .any(|a| a.join(".git").symlink_metadata().is_ok() || a.join("HEAD").is_file())
 }
 
 fn only<'p>(ctx: &Context, places: impl Iterator<Item = &'p Place>) -> Context {
@@ -370,17 +368,35 @@ fn only<'p>(ctx: &Context, places: impl Iterator<Item = &'p Place>) -> Context {
     }
 }
 
-/// 沒有包住 `dir` 的那幾處。
-fn outside(ctx: &Context, dir: &str) -> Result<Context, String> {
-    let dir = Word::new(dir);
-    let mut out = only(ctx, std::iter::empty());
-    for place in ctx.places.iter().filter(|p| p.write) {
-        let alone = only(ctx, std::iter::once(place));
-        if touch::hit(&alone, Act::Write, &dir)?.is_none() {
-            out.places.push(place.clone());
-        }
-    }
-    Ok(out)
+/// 開頭看不出來的路徑要跟哪幾處比。名字很平常的（`.git/config`、`.local/bin`、`.local/share/foreman`）
+/// 要連上一層的名字都寫出來才比，不然 `git -C "$X/config" add .` 會被擋錯；名字特別的（`.ssh`、`foreman-stage`、
+/// 資料檔那一組）照比。
+fn named(ctx: &Context, path: &Word) -> Context {
+    let text = format!("{}/", flat(&path.tidy()));
+    let near = |p: &&Place| {
+        let at = ctx.place_path(p);
+        let name = |p: Option<&Path>| {
+            let name = p.and_then(Path::file_name).unwrap_or_default();
+            name.to_string_lossy().into_owned()
+        };
+        let (dir, name) = (name(at.parent()), name(Some(&at)));
+        p.prefix
+            || name.starts_with('.')
+            || name.contains('-')
+            || text.contains(&format!("/{dir}/{name}/"))
+    };
+    only(ctx, ctx.places.iter().filter(near))
+}
+
+/// 開頭就看不出來時，整段是 `*` 的也當看不出來：`for d in "$DIR"/*/; do git -C "$d" pull; done`。
+fn starless(path: &Word) -> Word {
+    let one = |seg: Word| match seg.parts() {
+        [Part::Glob(g)] if g == "*" => Word::unknown(),
+        _ => seg,
+    };
+    let mut list = path.split('/').into_iter().map(one);
+    let first = list.next().unwrap_or_default();
+    list.fold(first, |all, seg| all.join("/", &seg))
 }
 
 /// 一個路徑算幾個字；短的也算幾十個，比一次本來就有固定的花費（這個數字只影響快慢，沒有測試守）。
@@ -909,7 +925,9 @@ fn gh_targets(call: &Call) -> Option<Vec<Word>> {
         return Some(Vec::new());
     }
     if (top.is("release") || top.is("run")) && sub.is("download") {
-        return Some(option(rest, "-D", "--dir"));
+        let mut out = option(rest, "-D", "--dir");
+        out.extend(option(rest, "-O", "--output"));
+        return Some(out);
     }
     if !((top.is("repo") || top.is("gist")) && sub.is("clone")) {
         return None;

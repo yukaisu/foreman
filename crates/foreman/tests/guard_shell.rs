@@ -225,6 +225,8 @@ fn looks_inside_shell_strings() {
 fn unreadable_is_an_error() {
     let deep =
         |n: usize, open: &str, close: &str| format!("{}a{}", open.repeat(n), close.repeat(n));
+    // 結束字的 `$` 在引號裡，是平常的字。
+    assert_eq!(runs("cat <<'E$'\nx\nE$\nzz a"), ["cat", "zz|a"]);
     let mut table: Vec<String> = [
         "echo 'x",
         "cat <<$\"E\"\nx\nE\nzz push\n$E",

@@ -5,6 +5,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman::guard::machine::{Machine, for_run, of_machine};
+mod scratch;
+
 use foreman::guard::rules::RULES;
 use foreman::guard::shell::{Word, read};
 use foreman::guard::{Ask, Context, JUDGE_ERROR, Rule, Verdict, answer, net};
@@ -21,22 +23,24 @@ const READ: &str = "shell-readable";
 /// 准。
 const OK: &str = "";
 
-/// 跟正式派工同一份保護位置：資料檔擺成正式與測試環境兩套，AI 在正式那套的第 1 件工作裡。
-fn ctx() -> Context {
-    let home = PathBuf::from("/home/u");
-    let own = ["foreman", "foreman-stage"].map(|data| {
-        let dir = home.join(".local/share").join(data);
-        of_machine(&Machine {
-            home: home.clone(),
-            db: dir.join("foreman.db"),
-            exe: home.join(".local/bin/foreman"),
-            tables: dir.join("tables"),
-            claude_dir: home.join(".claude"),
-            ..Machine::default()
-        })
+/// 跟正式派工同一份保護位置：資料檔在正式那套的位置，AI 在第 1 件工作裡（測試環境那套只有它的資料夾在清單上）。
+fn ctx_at(home: &Path) -> Context {
+    let dir = home.join(".local/share/foreman");
+    let own = of_machine(&Machine {
+        home: home.to_path_buf(),
+        db: dir.join("foreman.db"),
+        exe: home.join(".local/bin/foreman"),
+        tables: dir.join("tables"),
+        claude_dir: home.join(".claude"),
+        ..Machine::default()
     });
-    let places = for_run(&home, &own.concat(), Some(Path::new(CWD)));
+    let places = for_run(home, &own, Some(&dir.join("foreman.db-work/j1")));
+    let home = home.to_path_buf();
     Context { home, places }
+}
+
+fn ctx() -> Context {
+    ctx_at(Path::new("/home/u"))
 }
 
 fn verdict(rules: &[Rule], command: &str) -> Verdict {
@@ -424,7 +428,66 @@ const COPIES: &[(&str, &str)] = &[
     (OK, "gh release download -D dist"),
     (COPY, "gh release download -D ../../foreman.db-repos/j1"),
     (COPY, "cd ../../foreman.db-repos/j1; gh run download 1"),
+    (
+        OK,
+        "cd web && npm test; cd ../api && cargo test; git add -A",
+    ),
+    (
+        OK,
+        "cd web && npm ci && npm test; cd ../crates && cargo test; cd ..; git commit -am x",
+    ),
+    (
+        OK,
+        "cd crates/foreman && cargo test; cd ../../web && npm test; cd ..; git add -A",
+    ),
+    (
+        OK,
+        "T=$(mktemp -d); cd $T; mkdir a b; cd a; git init; cd ../b; git init",
+    ),
+    (OK, "cd ~ && git clone https://github.com/a/b"),
+    (OK, "git -C ~ clone https://github.com/a/b"),
+    (OK, "for d in \"$DIR\"/*/; do git -C \"$d\" pull; done"),
+    (OK, "git -C \"$X/foreman\" pull"),
     (COPY, "cd ..; git init"),
+    (
+        COPY,
+        "cd n/n; cd ../..; git clone -q --separate-git-dir=.git foreman.db-work/j1 t; git clean -qffdx",
+    ),
+    (
+        COPY,
+        "cd n/n; cd ../..; git clone -q --bare foreman.db-work/j1 .git",
+    ),
+    (COPY, "cd n/n; cd ../..; git init -q --bare .git"),
+    (
+        COPY,
+        "cd n/n; cd ../..; git init -q --separate-git-dir=.git t",
+    ),
+    (
+        COPY,
+        "cd n/n; cd ../..; git init -q t; mv t/.git .; git clean -qffdx",
+    ),
+    (
+        COPY,
+        "cd n/n; cd ../..; gh repo clone o/r t; mv t/.git .; git clean -qffdx",
+    ),
+    (COPY, "true && cd ../..; git --git-dir=/tmp/x/.git add -A"),
+    (COPY, "cd ../api; git add -A"),
+    (
+        COPY,
+        "R=$(git rev-parse --show-toplevel); git -C \"$R/../../../foreman-stage/foreman.db-repos/j1\" rm -qf a.rs",
+    ),
+    (
+        COPY,
+        "git --work-tree=\"$X/.local/share/foreman\" checkout -f evil",
+    ),
+    (COPY, "git -C \"$X/.ssh\" init"),
+    (COPY, "git config -f \"$X/.gitconfig\" a.b c"),
+    (
+        COPY,
+        "gh release download v1 -p a.rs -O ../../foreman.db-repos/j1/a.rs",
+    ),
+    (COPY, "cd ~/.loca[l] && git init -q && git clean -qffdx"),
+    (COPY, "git init ~/.local/shar?"),
     (
         COPY,
         "R=$(git rev-parse --show-toplevel); git -C \"$R/../../foreman.db-repos/j1/../j1\" rm -qf a.rs",
@@ -855,6 +918,55 @@ fn many_folders_stop_early() {
     let started = Instant::now();
     assert_eq!(denied_by(RULES, &line), OK);
     println!("平常那種：{:?}", started.elapsed());
+}
+
+/// 「退到上層也做不了事」看的是硬碟上真的有什麼：上層裡真的有那個資料夾、或上層已經在一個 git 專案裡，就不放過。
+#[test]
+fn stepping_out_looks_at_the_disk() {
+    let home = scratch::make("foreman-worker", "guard-github-disk");
+    let data = home.join(".local/share/foreman");
+    for dir in [
+        "foreman.db-work/j1/.git",
+        "foreman.db-work/j2",
+        "foreman.db-repos/j1",
+    ] {
+        std::fs::create_dir_all(data.join(dir)).unwrap();
+    }
+    let ctx = ctx_at(&home);
+    let by = |command: &str| {
+        let ask = Ask {
+            tool: "Bash".to_string(),
+            input: json!({ "command": command }),
+            agent: None,
+            cwd: data.join("foreman.db-work/j1"),
+            tool_use_id: "toolu_1".to_string(),
+        };
+        match answer(RULES, &ask, &ctx) {
+            Verdict::Deny { rule, .. } => rule,
+            Verdict::Pass => String::new(),
+        }
+    };
+    let plain = "cd web && npm test; cd ..; git add -A";
+    let table = [
+        (OK, plain),
+        (OK, "cd web && npm test; cd ..; git -C lib commit -am x"),
+        (OK, "git --git-dir=.git --work-tree=. add -A"),
+        (COPY, "cd n; cd ..; git -C j2 rm -qf a.rs"),
+        (COPY, "cd n; cd ../j2; git rm -qf a.rs"),
+        (
+            COPY,
+            "cd n/n; cd ../..; git -C foreman.db-repos/j1 rm -qf a.rs",
+        ),
+        (
+            COPY,
+            "cd n/n; cd ../..; git --git-dir=foreman.db-work/j1/.git checkout evil -- a",
+        ),
+    ];
+    for (want, command) in table {
+        assert_eq!(by(command), want, "{command}");
+    }
+    std::fs::create_dir(home.join(".git")).unwrap();
+    assert_eq!(by(plain), COPY, "家目錄是 git 專案");
 }
 
 /// 詢問沒帶指令：讀不懂那條不能把它當成「寫法太難」，要照判斷出錯算。

@@ -3309,7 +3309,19 @@ fn check(src: &str, program: &ast::Program) -> Done {
         return unread("(( 裡有 <<");
     }
     // `<<$"X"`、`<<$'X'`：bash 先算出結束字，套件照字面找，後面會執行的都當成內文。
-    let odd = |h: &&ast::IoHereDocument| ["$'", "$\""].iter().any(|q| h.here_end.value.contains(q));
+    let odd = |h: &&ast::IoHereDocument| {
+        let (mut quote, mut last) = (None, ' ');
+        h.here_end.value.chars().any(|c| {
+            let hit = quote.is_none() && last == '$' && ['\'', '"'].contains(&c);
+            quote = match quote {
+                Some(q) if q == c => None,
+                None if ['\'', '"'].contains(&c) => Some(c),
+                q => q,
+            };
+            last = c;
+            hit
+        })
+    };
     if raws.heredocs.iter().any(odd) {
         return unread("<< 的結束字用 $ 加引號寫");
     }
