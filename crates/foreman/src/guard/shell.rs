@@ -721,7 +721,10 @@ const SHELL_FLAGS: &[(&str, &str)] = &[
     ("xargs", " -I -n -P -L -d -a -s -E "),
     ("strace", " -o -e -p -s "),
     ("flock", " -w -E "),
-    ("uv", " --with -p --python --project --directory "),
+    (
+        "uv",
+        " --with -p --python --project --directory --color --cache-dir --config-file --index-url --extra --group --env-file ",
+    ),
     ("npx", " -p --package "),
     ("stdbuf", " -i -o -e "),
     ("exec", " -a "),
@@ -989,6 +992,14 @@ fn is_exec(w: &Word) -> bool {
 pub struct Flag {
     pub name: String,
     pub value: Option<Word>,
+}
+
+/// 這個選項後面的那個字是不是它的值。併寫的看最後一個字母：`-qp foreman` 等於 `-q -p foreman`。
+pub fn takes_value(option: &Word, valued: &[&str]) -> bool {
+    let Some(t) = option.text() else { return false };
+    let short = t.starts_with('-') && !t.starts_with("--");
+    let last = t.chars().last().map(|c| format!("-{c}"));
+    valued.contains(&t.as_str()) || (short && last.is_some_and(|l| valued.contains(&l.as_str())))
 }
 
 /// 旗標與其他參數分開；短旗標併寫拆開（`-sXPUT` → `-s`、`-X PUT`），`--method PUT` 與 `--method=PUT` 一樣；

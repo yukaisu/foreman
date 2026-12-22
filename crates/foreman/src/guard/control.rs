@@ -12,7 +12,7 @@
 //! （2026-12-22 實測）。要改成擋，加進 `OUTSIDE` 就好。
 
 use super::files::{Act, is_login_key, is_settings};
-use super::shell::{self, Call, Flag, Line, Word, flags, listed};
+use super::shell::{self, Call, Flag, Line, Word, flags, listed, takes_value};
 use super::touch::{self, How, Touch};
 use super::{Ask, Context, DEFAULT_PORT, PlaceKind, STAGE_PORT};
 use std::path::Path;
@@ -78,6 +78,7 @@ pub fn ai_env(ask: &Ask, ctx: &Context) -> Answer {
             let names = |w: &Word, name: &str| {
                 w.may_be(name) || w.starts().split_once('=').is_some_and(|(_, v)| v == name)
             };
+            let hidden = |w: &&Word| w.starts().contains(SWITCHES);
             let switch = run.set.iter().find(|(k, _)| k.starts_with(SWITCHES));
             let touched = ENV.iter().find(|name| {
                 let set = |(k, v): &(String, Word)| k == *name && !(k == "HOME" && v.is(&home));
@@ -85,8 +86,14 @@ pub fn ai_env(ask: &Ask, ctx: &Context) -> Answer {
                     || run.unset.iter().any(|w| w.may_be(name))
                     || (hides && run.words[1..].iter().any(|w| names(w, name)))
             });
-            let touched = touched.copied().or(switch.map(|(k, _)| k.as_str()))?;
+            let touched = touched.copied().or(switch.map(|(k, _)| k.as_str()));
+            let words = run.words.get(1..).unwrap_or_default();
+            let touched =
+                touched.or(words.iter().find(|w| hides && hidden(w)).map(|_| SWITCHES))?;
             Some(match touched {
+                name if name.starts_with(SWITCHES) => {
+                    format!("{name} 是控制程式的測試開關，不能在指令裡設；測試要用就寫在測試程式裡")
+                }
                 "HOME" => {
                     "HOME 不能改；測試要換家目錄，寫在測試程式裡，不要寫在指令前面".to_string()
                 }
@@ -104,8 +111,7 @@ fn letters(option: &str) -> &str {
     if all.starts_with('-') { "" } else { all }
 }
 
-/// 整組拿掉的寫法。`env -i` 與 `env -u 名字` 已經在 `Run::unset` 裡；`env` 的長選項可以只寫開頭（`--uns 名字`），
-///
+/// 整組拿掉的寫法。`env -i` 與 `env -u 名字` 已經在 `Run::unset` 裡；`env` 的長選項可以只寫開頭（`--uns 名字`）、
 /// 併寫的（`-iv`、`-vu 名字`）、藏在 `-S "…"` 裡的，那邊認不出，在這裡一律不准。
 fn clears(run: &shell::Run) -> bool {
     let (at, shells) = run.program();
@@ -236,22 +242,72 @@ pub fn control_command(ask: &Ask, ctx: &Context) -> Answer {
         let has = |names: &str| line.runs.iter().any(|r| listed(names, &program(r).0));
         let kills = has(" kill ");
         let lists = has(" ps ss netstat lsof pgrep ");
+        // 沒給檔名的是在挑前一個程式列出來的；`grep -v` 是排除，不算。
+        let filters = |name: &str, args: &[Word]| {
+            let (named, rest) = flags(
+                args,
+                &["-m", "-A", "-B", "-C", "-F", "-v"].map(|f| {
+                    // `awk -v 名=值` 帶值，`grep -v` 不帶。
+                    if f == "-v" && !name.ends_with("awk") {
+                        ""
+                    } else {
+                        f
+                    }
+                }),
+            );
+            let not = !name.ends_with("awk") && named.iter().any(|f| f.name == "-v");
+            listed(" grep egrep fgrep rg awk gawk mawk sed ", name)
+                && !not
+                && rest.iter().filter(|w| !w.is("-")).count() <= 1
+        };
         let names = |r: &shell::Run| {
             let (name, args) = program(r);
             let finds = kills
-                && (listed(" pgrep pidof lsof ss systemctl ", &name)
-                    // 沒給檔名的 `grep` 是在挑前一個程式列出來的。
-                    || (name == "grep" && lists && flags(args, &[]).1.len() == 1));
-            finds
-                || listed(" pkill killall ", &name)
-                || (name == "fuser" && says(args, " -k --kill "))
+                && (listed(" pgrep pidof lsof ss ", &name)
+                    || (name == "systemctl" && says(args, " show "))
+                    || (lists && filters(&name, args)));
+            let fuser = || {
+                args.iter()
+                    .map(Word::starts)
+                    .any(|t| letters(&t).contains('k') || t.starts_with("--k"))
+            };
+            finds || listed(" pkill killall ", &name) || (name == "fuser" && fuser())
         };
-        // 不挑名字、整個帳號一起停：`kill -9 -1`、`pkill -u 帳號`、`pkill .`。
+        // 不挑名字、整個帳號一起停：`kill -9 -1`、`pkill -u 帳號`、`pkill .`、`kill $(pgrep -u 帳號)`。
         let all = |r: &shell::Run| {
             let (name, args) = program(r);
-            (name == "kill" && args.iter().skip(1).any(|w| w.is("-1")))
-                || (listed(" pkill killall ", &name)
-                    && says(args, " -u -U --euid --uid --user . .* "))
+            if name == "kill" {
+                return args.iter().skip(1).any(|w| w.is("-1"));
+            }
+            let valued = [
+                "-u",
+                "-U",
+                "-g",
+                "-G",
+                "-s",
+                "-t",
+                "-P",
+                "-F",
+                "--euid",
+                "--uid",
+                "--user",
+                "--group",
+                "--signal",
+                "--terminal",
+                "--parent",
+                "--pidfile",
+                "--session",
+            ];
+            let (named, rest) = flags(args, &valued);
+            let others = named
+                .iter()
+                .any(|f| f.name == "-v" || f.name == "--inverse");
+            let users = named
+                .iter()
+                .any(|f| listed(" -u -U --euid --uid --user ", &f.name));
+            let any = rest.iter().any(|w| ["", ".", ".*"].iter().any(|x| w.is(x)));
+            (listed(" pkill killall ", &name) || (kills && name == "pgrep"))
+                && (others || any || (users && rest.is_empty()))
         };
         (line
             .runs
@@ -268,7 +324,7 @@ fn first_word(args: &[Word], valued: &[&str]) -> usize {
         if w.is("--") || !w.starts().starts_with(['-', '+']) {
             break;
         }
-        at += 1 + usize::from(valued.iter().any(|v| w.is(v)));
+        at += 1 + usize::from(takes_value(w, valued));
     }
     at
 }
@@ -290,6 +346,8 @@ const CARGO_VALUED: &[&str] = &[
     "-j",
     "--jobs",
     "--message-format",
+    "-C",
+    "--lockfile-path",
     "-Z",
 ];
 
@@ -422,17 +480,20 @@ pub fn spawn_outside(ask: &Ask, ctx: &Context) -> Answer {
 fn harmless(name: &str, c: &Call, ctx: &Context) -> bool {
     let first = text(c.args.first());
     // 常見字：`./target/debug/batch`、`uv run batch` 是專案自己的；`~/.vscode-server/…/code` 不是。
+    let editor = listed(" code cursor ", name);
     let own = |t: &str| {
         let mut own = ctx.places.iter().flat_map(|p| &p.except);
-        (!t.starts_with(['/', '~']) && !t.contains(".."))
+        (!t.starts_with(['/', '~']) && !(editor && t.contains("..")))
             || own.any(|o| Path::new(t).starts_with(o))
     };
     let ours = listed(" at batch code screen cursor ", name)
-        && c.run.words.iter().any(|w| {
-            let t = w.starts();
-            listed(" uv poetry pipenv pdm ", &t)
-                || (w.base().is(name) && t.contains('/') && own(&t))
-        });
+        && c.run.words[..c.run.words.len() - c.args.len()]
+            .iter()
+            .any(|w| {
+                let t = w.starts();
+                listed(" uv poetry pipenv pdm ", &t)
+                    || (w.base().is(name) && t.contains('/') && own(&t))
+            });
     // `-v` 在 `ssh`、`rsync`、`tmux` 是「多印訊息」，照樣連出去。
     let asks = listed(
         " claude claude-code codex gemini gemini-cli docker podman code cursor ",
@@ -456,6 +517,7 @@ set-property set-environment daemon-reload daemon-reexec terminate-user terminat
                 || (first == "compose" && watches_compose(&c.args[1..]))
         }
         "docker-compose" => watches_compose(&c.args),
+        "screen" => listed(" -ls -list ", &first),
         "crontab" => c.args.len() == 1 && c.args[0].is("-l"),
         "systemctl" => {
             let sub = text(flags(&c.args, SYSTEMD_VALUED).1.first());
@@ -524,16 +586,29 @@ fn clearly_out(name: &str, c: &Call) -> bool {
     }
     // `npm run docker build` 是專案自己的腳本；`pnpm exec ssh …` 真的會執行。
     if listed(" npm pnpm yarn bun ", &program(c.run).0) {
-        let words = &c.run.words;
-        let next = |p: &[Word]| p[1].base().is(name);
-        if words.get(1).is_some_and(|w| w.is("run")) {
+        let words = program(c.run).1;
+        let valued = [
+            "--prefix",
+            "-C",
+            "--dir",
+            "--filter",
+            "-F",
+            "-w",
+            "--workspace",
+            "--cwd",
+        ];
+        let at = first_word(words, &valued);
+        let does = text(words.get(at));
+        if listed(" run run-script ", &does) {
             return false;
         }
-        if words
-            .windows(2)
-            .any(|p| next(p) && says(&p[..1], " exec dlx x -- "))
-        {
-            return true;
+        if listed(" exec dlx x ", &does) {
+            let rest = &words[at + 1..];
+            let mut to = first_word(rest, &["-p", "--package", "-c", "--call"]);
+            to += usize::from(rest.get(to).is_some_and(|w| w.is("--")));
+            if rest.get(to).is_some_and(|w| w.base().is(name)) {
+                return true;
+            }
         }
     }
     match name {
@@ -601,7 +676,7 @@ pub fn install_global(ask: &Ask, ctx: &Context) -> Answer {
         };
         let set = |(k, v): &(String, Word)| {
             k.eq_ignore_ascii_case("npm_config_global")
-                || (k.eq_ignore_ascii_case("npm_config_location") && v.is("global"))
+                || (k.eq_ignore_ascii_case("npm_config_location") && v.may_be("global"))
         };
         let found = names.iter().find(|name| {
             let calls = line.calls(name);

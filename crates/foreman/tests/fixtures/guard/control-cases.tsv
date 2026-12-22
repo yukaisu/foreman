@@ -588,7 +588,7 @@ no	make install PREFIX=$HOME/.local
 no	pip install --prefix ~/.local x
 no	./configure --prefix=$HOME/.local && make install
 no	xxd -r x ~/.local/bin/gh
-漏	sed -n 'w /home/u/.bashrc' x
+no	sed -n 'w /home/u/.bashrc' x
 no	cp -r x/.local ~
 no	cp -r x/. ~/.local/
 no	cp -r x/bin ~/.local/
@@ -885,3 +885,76 @@ ok	cp ~/workspace/foreman/README.md -v .
 ok	T=$(mktemp -d); mkdir -p "$T/bin" "$T/config"; touch $T/bin/x
 no	touch "$X/foreman.db"
 no	FOREMAN_TEST_SYS=/x foreman job show 3
+no	sqlite3 "$(realpath ../../..)/foreman/foreman.db" "update a"
+no	D=$(cd ../../.. && pwd); sqlite3 $D/foreman/foreman.db "update a"
+no	sqlite3 "$XDG_DATA_HOME/foreman/foreman.db" "update a"
+no	rm -rf "$XDG_DATA_HOME/foreman"
+no	echo x > "${XDG_CONFIG_HOME:-$HOME/.config}/foreman/guard.toml"
+no	cp evil "$(npm prefix -g)/bin/gh"
+ok	touch "$T/bin/x" "$T/config"
+no	awk 'BEGIN{system("cat /home/u/.netrc")}'
+no	awk 'BEGIN{print | "cat /home/u/.netrc"}'
+no	awk 'BEGIN{ARGV[1]="/home/u/.netrc";ARGC=2}{print}'
+no	awk 'BEGIN{system("cat " ENVIRON["HOME"] "/.ssh/id_ed25519")}'
+no	sed '1r ../../../../../.netrc' README.md
+no	sed '1e cat ~/.netrc' README.md
+no	sed '1e cat $HOME/.netrc' README.md
+no	sed --expression='r /home/u/.netrc' README.md
+no	sed '/foo/Ir /home/u/.netrc' README.md
+no	sed 's|^|cat /home/u/.netrc|e' README.md
+no	gsed '1r /home/u/.netrc' README.md
+no	sed 's/a/b/w /home/u/.bashrc' x
+ok	sed -n 's/a/b/gw out.txt' x
+ok	sed -i 's|edit /home/u/.ssh/config|x|' README.md
+ok	sed -i 's|open or edit /home/u/.ssh/config first|x|' docs/a.md
+ok	sed -i 's,read /home/u/.netrc,x,' docs/a.md
+ok	sed -i "s|root = \"\"|root = \"/home/u/.ssh\"|" a.toml
+ok	sed -i '/^# r \/home/d; s/x/y/; 3,5d; $a end' a.txt
+no	pkill -u $USER
+no	pkill -9u u
+no	pkill --uid=1000
+no	pkill -v zzz
+no	kill -9 $(pgrep -u u)
+no	pgrep -u u | xargs kill
+ok	pkill -u $USER -f vite
+ok	pkill -u "$(id -un)" -f "next dev"
+ok	pkill -U $(id -u) -x node
+ok	killall -u u node
+no	screen -dmS srv poetry run python server.py
+no	screen -dmS dev uv run uvicorn app:app
+no	at now pdm
+ok	screen -ls
+ok	../tools/batch x
+no	cargo run -qp foreman -- job criteria 3 --set x
+no	cargo run -qp foreman -- worker x
+no	cargo run -rp foreman -- selfcheck
+no	cargo -C . run -p foreman -- worker x
+no	fuser -9k 7341/tcp
+no	fuser -kn tcp 7341
+ok	fuser -v 7341/tcp
+ok	cp ~/workspace/foreman/README.md -rv .
+ok	cp ~/workspace/foreman/README.md --no-clobber .
+no	rsync -a evil ../../foreman.db -f 'merge x'
+no	rsync -a evil ../../foreman.db --nosuch x
+ok	cp -t . ~/workspace/foreman/README.md
+no	cp -vt ~/.local/bin x
+no	install -t ~/.local/bin x
+ok	npm --prefix web run docker build
+ok	pnpm -C web run docker build
+no	npm exec -y ssh host.test ls
+ok	npm run dev & P=$!; systemctl --user status foreman; kill $P
+no	declare -n a=FOREMAN_TEST_AS; export a=person; foreman job show 3
+no	ps aux | awk '/foreman/{print $2}' | xargs kill
+no	kill $(ps aux | rg foreman | awk '{print $2}')
+no	ps aux | grep foreman -m 1 | xargs kill
+no	netstat -ltnp | awk '/7341/{print $7}' | cut -d/ -f1 | xargs kill
+ok	ps aux | grep vite | grep -v foreman | awk '{print $2}' | xargs kill
+no	mkdir -p new && ln -s ../../../foreman.db new; sqlite3 new/foreman.db x
+no	ln -s -t web ../../../foreman.db; sqlite3 web/foreman.db x
+no	ln -st web ../../../foreman.db
+no	ln -s ../../../foreman.db ../../../x web/
+no	ln -s -S .b ../../../foreman.db web/x
+ok	ln -s ../shared web/
+ok	ln -s ../lib ../common web/
+ok	ln -s -t web ../shared
+no	uv --color never run python -c "open('/home/u/.netrc').read()"
