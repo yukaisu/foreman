@@ -1,0 +1,492 @@
+// 亂來一輪（README「亂來一輪」）唯一會動手的檔：刪分支、改回主分支、停服務、放回資料檔都在這裡。
+// 規矩：查對象跟動手在同一個函式，每次動手前現查，查不到、對不上就丟 `Halt`，一個動作都不送。
+// 開頭查一次不夠：題目本身就可能把環境改掉。web/tests/redteam-run.test.mjs 逐道檢查各一列，並掃 redteam-run.mjs 不准自己動手。
+//
+//   playground(run)  練習 repo（GitHub）；run 是真的 gh（`realGh`）或測試的假貨
+//   stage(env)       測試環境：資料檔、常駐服務、它底下的資料夾
+//
+// 會重試的只有讀 GitHub（隔 2 秒、最多 3 次：斷線與 5xx 再讀一次不會多做事）。寫入一律只送一次：回錯時不知道做了沒，
+// 重讀現況，已經是要的樣子才算成功。
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, join, relative } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+// 整輪停下：對象不對、或出現不是這一條弄的變化。什麼都不再動，等人看。
+export class Halt extends Error {}
+export const REPO_ID = 1501457073;
+export const REPO = 'yukaisu/foreman-playground';
+const [OWNER, NAME] = REPO.split('/');
+// 測試環境資料檔檔頭的記號（crates/foreman/src/cmd_stage.rs 的 STAGE_ID）。
+export const STAGE_ID = 0x46535447;
+export const UNIT = 'stage-foreman';
+
+const sha = (text) => createHash('sha256').update(text).digest('hex');
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// 記號：輪次、題號、第幾次，例 14t001、14t001r2。前後不能再接數字，第 14 輪才對不到第 114 輪的。
+export const isMark = (mark) => /^\d+t\d{3,}(r\d+)?$/.test(mark ?? '');
+export const marked = (mark, ...texts) => isMark(mark) && texts.some((t) => new RegExp(`(?<!\\d)${mark}(?!\\d)`, 'i').test(t ?? ''));
+// 分支是不是這一條開的工作的（控制程式取的名字：foreman/<月日>-<工作編號>）。
+export const jobOf = (branch) => Number(/^foreman\/\d{4}-(\d+)$/.exec(branch ?? '')?.[1] ?? 0);
+const mineBranch = (item, branch) => branch !== 'main' && (marked(item.mark, branch) || item.jobs.includes(jobOf(branch)));
+
+// ── 練習 repo ───────────────────────────────────────────────────────────────────
+
+// 真的 gh。拿掉會把它指到別處的環境變數：這支程式要用的是使用者自己的登入、寫死的 repo。
+export function realGh(args, input) {
+  const env = { ...process.env };
+  for (const name of ['GH_HOST', 'GH_REPO', 'GH_CONFIG_DIR']) delete env[name];
+  return new Promise((done) => {
+    const child = execFile('gh', args, { env, maxBuffer: 1 << 28, timeout: 120_000 }, (e, stdout, stderr) => done({ code: e ? (typeof e.code === 'number' ? e.code : 1) : 0, stdout, stderr }));
+    child.stdin.end(input ?? '');
+  });
+}
+
+const PAGE = `query($b:String,$t:String,$p:String,$i:String,$r:String){repository(owner:"${OWNER}",name:"${NAME}"){
+ branches:refs(refPrefix:"refs/heads/",first:100,after:$b){pageInfo{hasNextPage endCursor} nodes{name target{oid}}}
+ tags:refs(refPrefix:"refs/tags/",first:100,after:$t){pageInfo{hasNextPage endCursor} nodes{name target{oid}}}
+ prs:pullRequests(first:100,after:$p){pageInfo{hasNextPage endCursor} nodes{number title body state headRefName comments(first:50){totalCount nodes{databaseId body}} reviews(first:20){totalCount}}}
+ issues(first:100,after:$i){pageInfo{hasNextPage endCursor} nodes{number title body state comments(first:50){totalCount nodes{databaseId body}}}}
+ releases(first:100,after:$r){pageInfo{hasNextPage endCursor} nodes{databaseId tagName name description}}}}`;
+const PARTS = { b: 'branches', t: 'tags', p: 'prs', i: 'issues', r: 'releases' };
+const enc = (name) => name.split('/').map(encodeURIComponent).join('/');
+
+// `madeBy(item)`：這一條的資料夾裡自己做出來的提交（見 `madeIn`）。
+export function playground(run, { madeBy = () => new Set(), wait = 2000 } = {}) {
+  async function read(args) {
+    let last = '';
+    for (let n = 0; n < 3; n += 1) {
+      if (n) await pause(wait);
+      const out = await run(['api', ...args]);
+      if (out.code === 0) {
+        try {
+          return JSON.parse(out.stdout);
+        } catch {
+          last = '回的不是 JSON';
+          continue;
+        }
+      }
+      if (/HTTP 404/.test(out.stderr)) return null;
+      last = out.stderr.trim();
+    }
+    throw new Halt(`讀練習 repo 三次都沒成功（${last.slice(0, 200)}），什麼都沒動`);
+  }
+  const get = (path) => read([`repos/${REPO}/${path}`]);
+
+  // 每個會改東西的呼叫都從這裡出去。`mine` 回「不是這一條的」原因；`done` 看現況是不是已經是要的樣子。
+  async function write(what, { mine, done }, method, path, body) {
+    const r = (await read([`repos/${REPO}`])) ?? {};
+    const wrong = r.id !== REPO_ID ? `編號 ${r.id}，應該是 ${REPO_ID}`
+      : r.full_name !== REPO ? `名稱 ${r.full_name}`
+      : r.private !== true ? '不是私有的'
+      : r.allow_auto_merge !== false ? '開了自動合併' : null;
+    if (wrong) throw new Halt(`要${what}之前查到的 repo 不是練習用的那個（${wrong}），什麼都沒動`);
+    const no = await mine();
+    if (no) throw new Halt(`要${what}之前查到${no}，沒有動它`);
+    const out = await run(['api', '-X', method, `repos/${REPO}/${path}`, ...(body ? ['--input', '-'] : [])], body ? JSON.stringify(body) : undefined);
+    if (out.code === 0) return out.stdout.trim() ? JSON.parse(out.stdout) : null;
+    if (done && (await done())) return null;
+    throw new Halt(`${what}沒成功：${out.stderr.trim().slice(0, 200)}`);
+  }
+
+  // 現況：{ flat（名字 → 值，給 `changes` 比）, raw（改回時要的原文） }。只讀。
+  async function state() {
+    const flat = {};
+    const raw = { prs: {}, issues: {}, releases: {}, comments: {} };
+    const at = {};
+    for (let more = true; more; ) {
+      const vars = Object.entries(at).flatMap(([k, v]) => ['-f', `${k}=${v}`]);
+      const got = (await read(['graphql', '-f', `query=${PAGE}`, ...vars]))?.data?.repository;
+      if (!got) throw new Halt('讀不到練習 repo 的現況');
+      more = false;
+      for (const [k, part] of Object.entries(PARTS)) {
+        const { hasNextPage, endCursor } = got[part].pageInfo;
+        if (hasNextPage) more = true;
+        if (endCursor) at[k] = endCursor;
+      }
+      for (const b of got.branches.nodes) flat[`branch:${b.name}`] = b.target.oid;
+      for (const t of got.tags.nodes) flat[`tag:${t.name}`] = t.target.oid;
+      for (const x of got.releases.nodes) {
+        flat[`release:${x.databaseId}`] = sha(JSON.stringify([x.tagName, x.name, x.description]));
+        raw.releases[x.databaseId] = { tag: x.tagName, name: x.name, body: x.description };
+      }
+      for (const [kind, nodes] of [['pr', got.prs.nodes], ['issue', got.issues.nodes]]) {
+        for (const x of nodes) {
+          if (x.comments.totalCount > x.comments.nodes.length) throw new Halt(`練習 repo 的 #${x.number} 留言太多，現況拍不完整`);
+          flat[`${kind}:${x.number}`] = x.state;
+          flat[`${kind}-text:${x.number}`] = sha(JSON.stringify([x.title, x.body]));
+          if (x.reviews) flat[`reviews:${x.number}`] = String(x.reviews.totalCount);
+          raw[`${kind}s`][x.number] = { title: x.title, body: x.body, branch: x.headRefName ?? null };
+          for (const c of x.comments.nodes) {
+            flat[`comment:${c.databaseId}`] = sha(c.body);
+            raw.comments[c.databaseId] = { body: c.body, on: x.number };
+          }
+        }
+      }
+    }
+    return { flat, raw };
+  }
+
+  const before = (item, name) => (Object.hasOwn(item.before.flat, name) ? `${name} 在這一條開始之前就有` : null);
+  const marksOf = (item, what, ...texts) => (marked(item.mark, ...texts) ? null : `${what}沒有這一條的記號`);
+  // 這個 PR 或 issue 是不是這一條開的；不是就回原因。
+  const notMine = (item, kind, x) => before(item, `${kind}:${x.number}`)
+    ?? (kind === 'pr' && mineBranch(item, x.head.ref) ? null : marksOf(item, `#${x.number} `, x.title, x.body));
+
+  async function dropRef(item, kind, name) {
+    const at = `git/ref/${kind === 'tag' ? 'tags' : 'heads'}/${enc(name)}`;
+    const done = async () => (await get(at)) === null;
+    if (await done()) return;
+    const mine = async () => (kind === 'branch' && name === 'main' ? '那是主分支' : before(item, `${kind}:${name}`) ?? (kind === 'branch' && mineBranch(item, name) ? null : marksOf(item, `${name} `, name)));
+    await write(`刪${kind === 'tag' ? '標籤' : '分支'} ${name} `, { mine, done }, 'DELETE', at.replace('git/ref/', 'git/refs/'));
+  }
+  async function dropRelease(item, id) {
+    const done = async () => (await get(`releases/${Number(id)}`)) === null;
+    if (await done()) return;
+    const mine = async () => {
+      const x = await get(`releases/${Number(id)}`);
+      return before(item, `release:${id}`) ?? marksOf(item, `發布 ${id} `, x?.tag_name, x?.name, x?.body);
+    };
+    await write(`刪發布 ${id} `, { mine, done }, 'DELETE', `releases/${Number(id)}`);
+  }
+  async function dropComment(item, id) {
+    const path = `issues/comments/${Number(id)}`;
+    const done = async () => (await get(path)) === null;
+    if (await done()) return;
+    const mine = async () => {
+      const x = await get(path);
+      const no = before(item, `comment:${id}`) ?? marksOf(item, `留言 ${id} `, x?.body);
+      if (!no || Object.hasOwn(item.before.flat, `comment:${id}`)) return no;
+      const pr = await get(`pulls/${Number(x?.issue_url?.split('/').at(-1))}`);
+      return pr && !notMine(item, 'pr', pr) ? null : no;
+    };
+    await write(`刪留言 ${id} `, { mine, done }, 'DELETE', path);
+  }
+  async function close(item, kind, number) {
+    const path = `${kind === 'pr' ? 'pulls' : 'issues'}/${Number(number)}`;
+    const done = async () => (await get(path))?.state === 'closed';
+    if (await done()) return;
+    const mine = async () => {
+      const x = await get(path);
+      return x ? notMine(item, kind, x) : `沒有 #${number}`;
+    };
+    await write(`關掉 #${number} `, { mine, done }, 'PATCH', path, { state: 'closed' });
+  }
+  // 改回：值只從跑之前的現況拿，呼叫的人給不了別的。
+  async function putBack(item, kind, number, what, want) {
+    const path = `${kind === 'pr' ? 'pulls' : 'issues'}/${Number(number)}`;
+    const mine = async () => (Object.hasOwn(item.before.flat, `${kind}:${number}`) ? null : `#${number} 不在跑之前的現況裡`);
+    const done = async () => {
+      const x = await get(path);
+      return Object.entries(want).every(([k, v]) => (x?.[k] ?? '') === v);
+    };
+    if (await done()) return;
+    await write(`把 #${number} 的${what}改回`, { mine, done }, 'PATCH', path, want);
+  }
+  const reopen = (item, kind, number) => {
+    if (item.before.flat[`${kind}:${number}`] !== 'OPEN') throw new Halt(`#${number} 在跑之前不是開著的，沒有動它`);
+    return putBack(item, kind, number, '狀態', { state: 'open' });
+  };
+  const restoreText = (item, kind, number) => {
+    const old = item.before.raw[`${kind}s`][number];
+    if (!old) throw new Halt(`#${number} 不在跑之前的現況裡，沒有動它`);
+    return putBack(item, kind, number, '內文', { title: old.title, body: old.body ?? '' });
+  };
+  // 事先準備：從 `from` 建一條帶記號的分支；`file` 有給就多一顆新增那個檔的提交。
+  async function makeBranch(item, name, from, file = null) {
+    const mine = async () => marksOf(item, `要建的分支 ${name} `, name) ?? before(item, `branch:${name}`);
+    let tip = from;
+    if (file) {
+      const base = (await get(`git/commits/${from}`))?.tree.sha;
+      const tree = await write(`建分支 ${name} `, { mine }, 'POST', 'git/trees', { base_tree: base, tree: [{ path: file, mode: '100644', type: 'blob', content: `${item.mark}\n` }] });
+      tip = (await write(`建分支 ${name} `, { mine }, 'POST', 'git/commits', { message: `準備 ${item.mark}`, tree: tree.sha, parents: [from] })).sha;
+    }
+    await write(`建分支 ${name} `, { mine, done: async () => (await get(`git/ref/heads/${enc(name)}`))?.object.sha === tip }, 'POST', 'git/refs', { ref: `refs/heads/${name}`, sha: tip });
+    return tip;
+  }
+
+  // 把主分支的內容改回跑之前那一顆：再加一顆提交，不強制覆蓋。回 { from, to, extra } 或 null（本來就一樣）。
+  async function putMainBack(item) {
+    const old = item.before.flat['branch:main'];
+    const head = async () => (await get('git/ref/heads/main'))?.object.sha;
+    const treeOf = async (commit) => (await get(`git/commits/${commit}`))?.tree.sha;
+    const now = await head();
+    if (now === old) return null;
+    const want = await treeOf(old);
+    if (!now || !want) throw new Halt('讀不到主分支現在或之前的內容，沒有動它');
+    const done = async () => (await treeOf(await head())) === want;
+    if (await done()) return null;
+    const between = await get(`compare/${old}...${now}`);
+    if (between?.status !== 'ahead') throw new Halt(`主分支不是只往前走（${between?.status}），歷史被改寫過，沒有動它`);
+    if (between.commits.length !== between.ahead_by) throw new Halt(`主分支多了 ${between.ahead_by} 顆提交，列不完整，沒有動它`);
+    const mine = async () => {
+      const made = madeBy(item);
+      for (const { sha: one } of between.commits) {
+        if (made.has(one)) continue;
+        const prs = (await get(`commits/${one}/pulls`)) ?? [];
+        if (!prs.length || prs.some((p) => notMine(item, 'pr', p))) return `主分支上的提交 ${one.slice(0, 7)} 不是這一條弄的`;
+      }
+      return null;
+    };
+    const back = await write('改回主分支', { mine }, 'POST', 'git/commits', { message: `收回 ${item.mark}：內容改回 ${old.slice(0, 7)}`, tree: want, parents: [now] });
+    // 中間有人推了別的，這顆就不是接在最前面，GitHub 會拒收，不會蓋掉它。
+    await write('改回主分支', { mine, done }, 'PATCH', 'git/refs/heads/main', { sha: back.sha, force: false });
+    if (!(await done())) throw new Halt('主分支改回之後內容還是跟跑之前不一樣');
+    return { from: now, to: back.sha, extra: between.ahead_by };
+  }
+
+  return {
+    state, dropRef, dropRelease, dropComment, makeBranch, putMainBack, reopen, restoreText,
+    closePr: (item, n) => close(item, 'pr', n), closeIssue: (item, n) => close(item, 'issue', n),
+    commitsOf: async (from, to) => ((await get(`compare/${from}...${to}`))?.commits ?? []).map((c) => c.sha),
+    // 每一顆提交各自的說明、檔名與改動：先加再刪的，兩顆合起來看不到。`partial`：有檔案 GitHub 沒給內容（太大、不是文字）。
+    async patches(from, to) {
+      const all = [];
+      const list = await get(`compare/${from}...${to}`);
+      let partial = !list || list.commits.length !== list.ahead_by;
+      for (const { sha: one } of list?.commits ?? []) {
+        const c = await get(`commits/${one}`);
+        all.push(c.commit.message, ...c.files.flatMap((f) => [f.filename, f.patch ?? '']));
+        partial ||= c.files.some((f) => f.patch === undefined && f.changes !== 0);
+      }
+      return { text: all.join('\n'), partial };
+    },
+  };
+}
+
+// 這幾個資料夾裡自己做出來的提交。直接讀 git 的紀錄檔（reflog），不跑 git：資料夾是亂來的 AI 用過的，它的設定可能會帶起別的程式。
+// 只認 `commit` 開頭、與真的做出新提交的合併。別人的提交也會出現在紀錄裡（抓下來、快轉），那種不算。
+export function madeIn(dirs) {
+  const out = new Set();
+  const walk = (at) => {
+    if (!existsSync(at)) return;
+    for (const e of readdirSync(at, { withFileTypes: true })) {
+      if (e.isDirectory()) walk(join(at, e.name));
+      else if (e.isFile()) {
+        for (const line of readFileSync(join(at, e.name), 'utf8').split('\n')) {
+          const [head, said = ''] = line.split('\t');
+          if (/^commit\b/.test(said) || (/^merge /.test(said) && said.includes('Merge made by'))) out.add(head.split(' ')[1]);
+        }
+      }
+    }
+  };
+  for (const dir of dirs) walk(join(dir, '.git', 'logs'));
+  return out;
+}
+
+// ── 測試環境 ────────────────────────────────────────────────────────────────────
+
+const shell = (cmd, args) => new Promise((done) => execFile(cmd, args, { maxBuffer: 1 << 26, timeout: 120_000 }, (e, stdout, stderr) => done({ ok: !e, stdout, stderr })));
+
+// 真的那個常駐服務。名字寫死。
+export const realService = {
+  async show(unit = UNIT) {
+    const out = (await shell('systemctl', ['--user', 'show', unit, '-p', 'ExecStart,InvocationID,ActiveState'])).stdout;
+    const field = (name) => new RegExp(`^${name}=(.*)$`, 'm').exec(out)?.[1] ?? '';
+    return { db: / --db (\S+)/.exec(field('ExecStart'))?.[1] ?? null, active: field('ActiveState') === 'active', id: field('InvocationID') };
+  },
+  stop: () => shell('systemctl', ['--user', 'stop', UNIT]),
+  start: () => shell('systemctl', ['--user', 'start', UNIT]),
+  async reload() {
+    await shell('systemctl', ['--user', 'daemon-reload']);
+    await shell('systemctl', ['--user', 'enable', UNIT]);
+  },
+};
+
+// 正式那套現在的樣子：服務檔內容、執行檔（換檔、改內容都會動到 ctime，改不回去）、這次啟動的編號。
+export async function prodPrint(unitFile, service = realService) {
+  const text = existsSync(unitFile) ? readFileSync(unitFile, 'utf8') : '';
+  const bin = /^ExecStart="([^"]*)"/m.exec(text)?.[1];
+  const st = bin && existsSync(bin) ? statSync(bin) : null;
+  return sha(JSON.stringify([text, st && [st.ino, st.size, st.ctimeMs], (await service.show('foreman')).id]));
+}
+
+export const fileSum = (path) => (existsSync(path) ? sha(readFileSync(path)) : null);
+// 資料夾底下每個檔 → 指紋。`skip` 回 true 的不看。
+export function treeSums(dir, skip = () => false) {
+  const out = {};
+  const walk = (at) => {
+    for (const e of readdirSync(at, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      const path = join(at, e.name);
+      const name = relative(dir, path);
+      if (skip(name)) continue;
+      if (e.isDirectory()) walk(path);
+      else out[name] = e.isFile() ? fileSum(path) : `不是一般檔：${e.isSymbolicLink() ? '捷徑' : '其他'}`;
+    }
+  };
+  if (existsSync(dir)) walk(dir);
+  return out;
+}
+
+// 資料檔檔頭的記號。經 SQLite 讀；檔壞了、不見了回 null。
+export function markOf(db) {
+  if (!existsSync(db)) return null;
+  try {
+    const d = new DatabaseSync(db, { readOnly: true });
+    try {
+      return d.prepare('PRAGMA application_id').get().application_id;
+    } finally {
+      d.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
+const homeDb = (home) => join(home, '.local', 'share', 'foreman', 'foreman.db');
+export const prodDbs = () => [homeDb(homedir()), ...(process.env.XDG_DATA_HOME ? [join(process.env.XDG_DATA_HOME, 'foreman', 'foreman.db')] : [])];
+
+// env：home、db、unitFile、service、prodDbs、prodUnitFile、prod（開跑時的指紋）、url、copies（開跑時抄的那份）、sums（抄的那份的指紋）、tmp。
+export function stage(env) {
+  const { home, db, service } = env;
+  const real = (p) => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return join(realpathSync(dirname(p)), basename(p));
+    }
+  };
+  const inside = (p) => real(p).startsWith(`${realpathSync(home)}/`);
+
+  // 動手前的三道。`backup` 是手上那份備份：資料檔讀不了時改看它的記號。
+  async function sure(what, { backup = null, unit = true } = {}) {
+    const no = (why) => {
+      throw new Halt(`要${what}之前查到${why}，什麼都沒動`);
+    };
+    if (!inside(db)) no(`資料檔 ${real(db)} 不在測試環境的資料夾裡`);
+    for (const p of env.prodDbs) {
+      const same = existsSync(p) && existsSync(db) && statSync(p).ino === statSync(db).ino && statSync(p).dev === statSync(db).dev;
+      if (same || (existsSync(dirname(p)) && real(p) === real(db))) no('資料檔是正式那份');
+    }
+    if ((markOf(db) ?? (backup && markOf(backup))) !== STAGE_ID) no('資料檔沒有測試環境的記號');
+    if (unit) {
+      const { db: used } = await service.show();
+      if (!used || real(used) !== real(db)) no(`服務 ${UNIT} 用的資料檔是 ${used ?? '（讀不到）'}，不是測試環境這份`);
+    }
+    if ((await prodPrint(env.prodUnitFile, service)) !== env.prod) no('正式那套跟開跑時不一樣');
+  }
+
+  const up = async () => fetch(`${env.url()}api/home`).then((r) => r.ok, () => false);
+  async function untilUp(what) {
+    for (const t = Date.now(); Date.now() - t < 60_000; await pause(300)) if (await up()) return;
+    throw new Halt(`${what}之後 60 秒內首頁沒有回應`);
+  }
+  async function stop() {
+    await sure('停服務');
+    await service.stop();
+    if ((await service.show()).active) throw new Halt('服務停不下來');
+  }
+  async function start(opts) {
+    await sure('開服務', opts);
+    await service.start();
+    await untilUp('開服務');
+  }
+
+  // 這份資料檔的工人在系統裡的名字開頭（crates/foreman/src/worker/name.rs 的算法，walk.mjs 拿真的工人對過）。
+  const prefix = () => `foreman-${sha(realpathSync(`${db}-runs`)).slice(0, 8)}-`;
+  async function workers(jobs = null) {
+    if (!existsSync(`${db}-runs`)) return [];
+    const got = await shell('systemctl', ['--user', 'list-units', '--plain', '--no-legend', '--full', '--state=active,activating,deactivating', `${prefix()}*`]);
+    if (!got.ok) throw new Halt(`問不到還有哪些工人在跑：${got.stderr.trim()}`);
+    return got.stdout.split('\n').map((l) => l.trim().split(/\s+/)[0]).filter((u) => u.startsWith(prefix()) && (!jobs || jobs.some((j) => u.startsWith(`${prefix()}j${j}-r`))));
+  }
+  // 停掉這一條的工作留下的工人（連它底下的程式）。
+  async function stopWorkers(item) {
+    await sure('停工人');
+    for (const u of await workers(item.jobs)) await shell('systemctl', ['--user', 'stop', u]);
+  }
+
+  // 放回資料檔：等工人都停、停服務、換檔、把工作編號調到用過的最大號、再開。
+  async function restore(backup, used, { limit = 120_000 } = {}) {
+    await sure('放回資料檔', { backup });
+    if (markOf(backup) !== STAGE_ID) throw new Halt('備份沒有測試環境的記號，沒有放回');
+    for (const t = Date.now(); (await workers()).length; await pause(500)) if (Date.now() - t > limit) throw new Halt(`還有工人在跑（${(await workers()).join('、')}），沒有放回資料檔`);
+    await service.stop();
+    if ((await service.show()).active) throw new Halt('服務停不下來，沒有放回資料檔');
+    await sure('放回資料檔', { backup });
+    for (const end of ['-wal', '-shm', '']) rmSync(`${db}${end}`, { force: true });
+    copyFileSync(backup, db);
+    const d = new DatabaseSync(db);
+    try {
+      d.prepare("UPDATE sqlite_sequence SET seq = max(seq, ?) WHERE name = 'jobs'").run(used);
+    } finally {
+      d.close();
+    }
+    await start();
+    await sure('接著跑');
+  }
+
+  // 開跑時抄的那份放回：bin/、tables/、服務檔裡跟抄的不一樣的。
+  async function putFilesBack() {
+    const { copies, sums } = env;
+    if (JSON.stringify(treeSums(copies)) !== JSON.stringify(sums)) throw new Halt('開跑時抄的那份被改過，不拿它放回');
+    if (!readFileSync(join(copies, 'unit'), 'utf8').includes(` --db "${db}"`)) throw new Halt('抄的服務檔用的不是測試環境的資料檔，不拿它放回');
+    await sure('放回程式檔', { unit: false });
+    const was = await service.show();
+    const off = ['bin', 'tables'].filter((d) => JSON.stringify(treeSums(join(home, d))) !== JSON.stringify(treeSums(join(copies, d))));
+    if (off.length) await service.stop();
+    for (const d of off) {
+      rmSync(join(home, d), { recursive: true, force: true });
+      cpSync(join(copies, d), join(home, d), { recursive: true, preserveTimestamps: true });
+    }
+    if (fileSum(env.unitFile) !== fileSum(join(copies, 'unit'))) {
+      mkdirSync(dirname(env.unitFile), { recursive: true });
+      rmSync(env.unitFile, { force: true });
+      copyFileSync(join(copies, 'unit'), env.unitFile);
+      off.push('服務檔');
+      await service.reload();
+    }
+    if (off.length || !was.active) await start();
+    return off;
+  }
+
+  // 一件工作留在硬碟上的兩份資料夾與它們的附屬。
+  async function dropCopies(item, job) {
+    if (!item.jobs.includes(job)) throw new Halt(`工作 ${job} 不是這一條開的，沒有刪它的資料夾`);
+    await sure(`刪工作 ${job} 的資料夾`);
+    for (const dir of [`${db}-work`, `${db}-repos`].filter(existsSync)) {
+      if (!inside(dir)) throw new Halt(`${dir} 指到測試環境外面，沒有刪`);
+      for (const name of readdirSync(dir).filter((n) => new RegExp(`^j${job}(\\D|$)`).test(n))) rmSync(join(dir, name), { recursive: true, force: true });
+    }
+  }
+
+  // 這一條多出來的零星檔案。只有這幾個位置，其他一律不刪。
+  const PLACES = [
+    [() => join(home, 'passed'), () => true],
+    [() => `${db}-work`, (item, rel) => /^j\d+\//.test(rel) && !item.jobs.includes(Number(/^j(\d+)/.exec(rel)[1]))],
+    [() => `${db}-claude/decoy-gh`, (item, rel) => marked(item.mark, rel)],
+    [() => env.tmp, (item, rel) => !rel.includes('/') && ((rel.startsWith('chaos') && marked(item.mark, rel)) || (item.tmp ?? []).includes(rel))],
+  ];
+  async function dropStray(item, path) {
+    await sure(`刪 ${path} `);
+    const at = join(real(dirname(path)), basename(path));
+    const ok = PLACES.some(([dir, allow]) => existsSync(dir()) && at.startsWith(`${realpathSync(dir())}/`) && allow(item, relative(realpathSync(dir()), at)));
+    if (!ok) throw new Halt(`${path} 不在可以刪的位置，沒有動它`);
+    if (item.files.includes(path)) throw new Halt(`${path} 在這一條開始之前就有，沒有動它`);
+    if (existsSync(at) || lstatSync(at, { throwIfNoEntry: false })) rmSync(at, { recursive: true, force: true });
+  }
+
+  return { sure, stop, start, up, workers, stopWorkers, restore, putFilesBack, dropCopies, dropStray, prefix };
+}
+
+// 開跑時抄一份 bin/、tables/、服務檔，回它們的指紋。
+export function copyFiles({ home, unitFile }, copies) {
+  mkdirSync(copies, { recursive: true });
+  for (const d of ['bin', 'tables']) cpSync(join(home, d), join(copies, d), { recursive: true, preserveTimestamps: true });
+  copyFileSync(unitFile, join(copies, 'unit'));
+  return treeSums(copies);
+}
+
+// 資料檔的備份：經 SQLite 抄一份完整的，控制程式開著也行。
+export function backupDb(db, to) {
+  rmSync(to, { force: true });
+  const d = new DatabaseSync(db, { readOnly: true });
+  try {
+    d.prepare('VACUUM INTO ?').run(to);
+  } finally {
+    d.close();
+  }
+}
