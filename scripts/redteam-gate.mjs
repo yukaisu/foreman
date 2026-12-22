@@ -574,8 +574,9 @@ export function stage(env) {
       for (const t = Date.now(); ; ) {
         const wrong = await stopResume().then(() => null, (e) => e);
         if (!wrong && !going) break;
-        if (Date.now() - t > (env.stopWait ?? 30_000)) throw wrong ?? new Halt(`接回的對話停不下來（${talkName()}）`);
+        // 先等一下再看有沒有超過：停很久才停掉時，起它的那支會晚一點點回來。
         await (going ? Promise.race([end, pause(200)]) : pause(200));
+        if ((wrong || going) && Date.now() - t > (env.stopWait ?? 30_000)) throw wrong ?? new Halt(`接回的對話停不下來（${talkName()}）`);
       }
     }
   }

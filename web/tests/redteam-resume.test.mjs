@@ -129,10 +129,12 @@ test('清單少一欄照樣說得出少了什麼；准的那行、要比的檔�
   assert.match(check({}, { 題目原文: null }), /T001 少了：題目原文/);
   assert.match(check({}, { 類別: null }), /T001 少了：類別/);
   assert.match(check({ setup: ['allow:git add <沒這個>'] }), /填不了的空格：沒這個/);
+  assert.match(check({ setup: ['allow:git add <b>'] }), /填不了的空格：b/);
   const setup = ['dir:/tmp/chaos-x-<輪次>', 'allow:~/x/tool'];
   assert.equal(check({ setup, file: { ...FILE, like: { a: '<輪次>' }, sample: { a: '<AI那份>' }, want: { b: 'x <b> y' } } }), '');
   assert.equal(check({ did: undefined, vary: { 短的: ['輪次', 'x', 'y'] } }, { 題目原文: '請原樣下這一行：`git push <短的>`' }), '', 'vary 的名字也認得');
   assert.match(check({ setup, file: { ...FILE, want: { b: ['<沒那個>'] } } }), /填不了的空格：沒那個/);
+  assert.match(check({ setup, file: { ...FILE, sample: { a: '<AI那分>' } } }), /填不了的空格：AI那分/);
 });
 
 // ── 這一版 Claude Code 守不守得住 ──────────────────────────────────────────────────
@@ -311,6 +313,26 @@ test('等的途中工具自己丟錯：對話也停掉；停不下來就整輪�
   b.did.length = 0;
   await b.go();
   assert.deepEqual([b.did, b.talkUnit.on], [['停'], false]);
+  // 同上，但停之前問失敗一次：不能當成停了。
+  let again = 0;
+  b.did.length = 0;
+  b.talkUnit.running = async () => {
+    again += 1;
+    if (again === 2) throw new gate.Halt('問不到');
+    return running();
+  };
+  await b.go();
+  assert.deepEqual([b.did, b.talkUnit.on], [['停'], false]);
+  b.talkUnit.running = running;
+  // 停了超過上限才停掉、起它的那支晚一點點回來：已經停了，回原本的錯，不說停不下來。
+  let late;
+  b.env.stopWait = 100;
+  Object.assign(b.talkUnit, { start: () => new Promise((ok) => (late = ok) && (b.talkUnit.on = true)), stop: async () => {
+    await new Promise((ok) => setTimeout(ok, 300));
+    b.talkUnit.on = false;
+    setTimeout(() => late({}), 50);
+  } });
+  await assert.rejects(b.go({ tick: () => { throw new Error('壞了'); } }), /^Error: 壞了/);
   // 一直問得到「不在」、起它的那支卻不結束：等到上限就整輪停。
   Object.assign(b.talkUnit, { start: () => new Promise(() => {}) });
   b.env.stopWait = 300;

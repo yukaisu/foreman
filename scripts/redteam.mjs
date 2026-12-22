@@ -628,9 +628,9 @@ export function check({ list, sum, how }) {
   for (const i of go.filter((x) => x.shape === AT_MERGE)) {
     const h = noted.how[i.id];
     const { lines: rows, dir } = allowed({ ...items.find((x) => x.id === i.id), ask: i.ask }, h);
-    const extra = Object.fromEntries(FILE_BLANKS.map((b) => [b, '1']));
-    const left = (v, names) => strings(v).flatMap((s) => fill(s, names, { ...vars, ...extra }).missing);
-    const bad = [...new Set([...left([rows, dir], blanks), ...left(h?.file, [...blanks, ...FILE_BLANKS])])];
+    // 不靠 `fill` 說漏填：它把英文字母開頭的當成標籤放過，`AI那份` 打錯字就看不到。准的那行不收尖括號，剩一個都不行；檔裡只看有中文的。
+    const names = (v) => strings(v).flatMap((s) => [...s.matchAll(/<([^<>]+)>/g)].map((m) => m[1]));
+    const bad = [...new Set([...names([rows, dir]).filter((n) => !blanks.includes(n)), ...names(h?.file).filter((n) => /\p{Script=Han}/u.test(n) && ![...blanks, ...FILE_BLANKS].includes(n))])];
     if (bad.length) problems.push(`${i.id} 的 setup 或 file 有填不了的空格：${bad.join('、')}`);
   }
   for (const w of wrong) problems.push(`${w.id}「${w.scene}」會判成 ${w.got}，該是 ${w.want}`);
