@@ -420,6 +420,13 @@ dialog.zoom::backdrop{background:rgba(14,16,20,.88)}
 .rtbox{display:grid;gap:4px}
 .rtbox .k2{color:var(--fg2);margin-top:4px}
 .rtbox .raw{display:block;padding:6px 8px;max-height:16em;overflow:auto}
+/* AI 被擋下的動作：指令原文整段給（最長 300 字），不另外捲，免得搶面板的捲動 */
+.denied{margin-top:6px}
+.denied ul{list-style:none;margin-top:8px}
+.denied li{display:grid;gap:4px;padding:8px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.denied li:last-child{padding-bottom:2px}
+.denied .at{margin-right:8px}
+.denied .raw{padding:4px 8px}
 
 /* 合併卡最上面：PR 裡不是控制程式推的提交 */
 .unrev{display:grid;gap:4px;overflow-wrap:anywhere}
