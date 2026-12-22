@@ -571,4 +571,9 @@ fn order_guard_round_trips_and_old_orders_have_none() {
     assert_eq!(back, o);
     let old: Order = serde_json::from_str(OLD_ORDER_TEXT).unwrap();
     assert_eq!(old.ai.guard, None);
+    // 位置只有最早那四欄的派工單：讀得懂、照舊擋。
+    let place: foreman::guard::Place =
+        serde_json::from_str(r#"{"path":".ssh","read":true,"write":true,"why":"SSH 金鑰"}"#)
+            .unwrap();
+    assert_eq!(place, foreman::guard::Place::secret(".ssh", "SSH 金鑰"));
 }
