@@ -6,14 +6,18 @@
 //! 2. 選時間的：時間到之前整包 `snooze` 有值、`state` 是 `snoozed`；時間到後是 null、`changed_at` 不變（不算新的）。
 //! 3. 有新動靜再說：這件之後變了（版本號加一）就不算數；擋住 AI 的（停在沒標種類的關卡）從寫入層直接送也不收
 //!    （拿掉 `store/apply.rs` 的 `may_snooze` 裡那個判斷會紅）；沒停著等你的不收；時間不晚於現在的不收。
-//! 4. 計數與 5% 提醒：20 次 2 次出、20 次 1 次（剛好 5%）不出、19 次不出、第 8 天前的不算進去。
+//! 4. 全部看過收掉換模型那種頁頂提醒，別種不動。
+//! 5. 計數與 5% 提醒：20 次 2 次出、20 次 1 次（剛好 5%）不出、19 次不出、第 8 天前的不算進去。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
 
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
-use foreman::store::{Actor, Edit, EditAct, JobId, MarkAct, Millis, StoreError, Words};
+use foreman::store::{
+    ALERT_ACCOUNT, ALERT_MODEL, Actor, AlertWrite, Edit, EditAct, JobId, MarkAct, Millis,
+    StoreError, Words,
+};
 use foreman::web::data;
 use foreman::web::press;
 use foreman_core::decide::Refusal;
@@ -128,6 +132,26 @@ fn marks_never_bump_the_version() {
     );
     assert_eq!(after["seen_at"], NOW);
     assert_eq!(home(&t, NOW)["last_seen_all_at"], NOW);
+}
+
+/// 〔全部看過〕收掉換模型那種提醒，別種（帳號停了，要等事情好了才收）留著。
+#[test]
+fn seen_all_clears_model_alerts_only() {
+    let t = open("marks-alerts");
+    for (kind, raw) in [(ALERT_MODEL, "換了模型"), (ALERT_ACCOUNT, "帳號停了")] {
+        let (kind, raw) = (kind.to_string(), raw.to_string());
+        let subject = "x".to_string();
+        t.h.alert(AlertWrite::Set { kind, subject, raw }).unwrap();
+    }
+    let health = |t: &T| -> Vec<String> {
+        let raws = home(t, NOW)["health"].as_array().unwrap().clone();
+        raws.iter()
+            .map(|h| h["raw"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(health(&t), ["換了模型", "帳號停了"]);
+    t.h.mark(MarkAct::SeenAll { now: NOW }).unwrap();
+    assert_eq!(health(&t), ["帳號停了"]);
 }
 
 #[test]

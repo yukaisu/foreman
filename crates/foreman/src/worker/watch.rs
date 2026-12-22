@@ -2526,6 +2526,14 @@ impl<V: Services> Watcher<V> {
         {
             return Flow::Closed;
         }
+        // 模型同帳號：每次都送，第一次才寫得進去。拿掉這段 tests/watch_tick.rs「回報帶模型」那列會紅。
+        if let Some(b) = fresh
+            && self
+                .record_model(r.job, r.run, b.model.as_ref(), b.model_asked.as_ref())
+                .is_err()
+        {
+            return Flow::Closed;
+        }
         // 新回報帶額度、也知道帳號：用量有變才寫（`record_quota`）。只記用量，不停帳號：撞額度由工人收掉 AI、交結果時停。
         if let Some(b) = fresh
             && let (Some(account), Some(quota)) = (b.account.clone(), b.quota.clone())
@@ -2618,6 +2626,13 @@ impl<V: Services> Watcher<V> {
                 // 回報裡的帳號沒機會記，只剩這裡。拿掉這段 tests/watch_tick.rs「一起來就交結果」那列會紅。
                 if let Some(account) = finish.account.as_deref()
                     && self.record_account(job, run, account).is_err()
+                {
+                    return Some(Flow::Closed);
+                }
+                // 模型同理。拿掉這段 tests/watch_tick.rs「只有結果檔帶模型」那列會紅。
+                if self
+                    .record_model(job, run, finish.model.as_ref(), finish.model_asked.as_ref())
+                    .is_err()
                 {
                     return Some(Flow::Closed);
                 }
@@ -2939,6 +2954,35 @@ impl<V: Services> Watcher<V> {
             Err(StoreError::Closed) => Err(()),
             Err(e) => {
                 self.error(format!("工作 {job} 執行 {run}：帳號記不上：{e}"));
+                Ok(())
+            }
+        }
+    }
+
+    /// 記這次執行的模型（`Ledger::Model`）；沒帶就不記。寫入的那一支停了回 `Err`，其他錯記一句、照樣往下。
+    fn record_model(
+        &mut self,
+        job: JobId,
+        run: u64,
+        model: Option<&String>,
+        asked: Option<&String>,
+    ) -> Result<(), ()> {
+        let Some(model) = model else {
+            return Ok(());
+        };
+        let act = LedgerAct {
+            job,
+            run,
+            write: Ledger::Model {
+                model: model.clone(),
+                asked: asked.cloned(),
+            },
+        };
+        match self.handle.ledger(act) {
+            Ok(_) => Ok(()),
+            Err(StoreError::Closed) => Err(()),
+            Err(e) => {
+                self.error(format!("工作 {job} 執行 {run}：模型記不上：{e}"));
                 Ok(())
             }
         }

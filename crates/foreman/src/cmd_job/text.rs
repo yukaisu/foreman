@@ -6,7 +6,7 @@
 use crate::guard::BY_AUTO_MODE;
 use crate::store::denials::DeniedRow;
 use crate::store::snap::AccountRow;
-use crate::store::{By, JobId, Millis, Read, StoreError};
+use crate::store::{By, JobId, Millis, Read, RunRow, StoreError};
 use crate::taipei;
 use foreman_core::decide::{Note, Skip, Status, Why};
 use foreman_core::place::Place;
@@ -51,6 +51,13 @@ impl<'a> Steps<'a> {
             Some(s) => format!("第 {} 格 {}", step.saturating_add(1), s.id),
             None => format!("第 {} 格", step.saturating_add(1)),
         }
+    }
+
+    /// 這一格是不是叫 AI 做的；讀不回步驟表、沒有這一格都算不是（不知道就不說「沒寫」）。
+    pub fn is_ai(&self, step: usize) -> bool {
+        self.table
+            .and_then(|t| t.steps.get(step))
+            .is_some_and(|s| matches!(s.body, Body::Ai { .. }))
     }
 
     /// 跟 `name` 一樣，關卡多帶標題：「第 N 格 id「標題」」。
@@ -723,6 +730,16 @@ pub fn denied_lines(d: &DeniedRow, steps: &Steps) -> [String; 2] {
     let why = part(&d.why).map_or(String::new(), |w| format!("：{w}"));
     let rule = part(&d.rule).map_or(String::new(), |r| format!("（規則 {r}）"));
     [format!("{place}{act}{what}"), format!("{who}{why}{rule}")]
+}
+
+/// 歷史「開始做」那行後面接的模型。有記到就印；AI 的格子已經結束還沒記到才印「沒寫」。
+/// `run` 是那次執行的列；沒有那一列的是還沒開始記每次執行之前的舊工作，早就結束了。
+pub fn model_tail(is_ai: bool, run: Option<&RunRow>) -> String {
+    match run.and_then(|r| r.model.as_deref()) {
+        Some(model) => format!("，模型 {}", plain(model)),
+        None if is_ai && run.is_none_or(|r| r.ended_at.is_some()) => "，模型沒寫".to_string(),
+        None => String::new(),
+    }
 }
 
 /// 別人寫的字印在終端機前：控制字元（含換行、Esc）與看不見的方向字元換成空白。

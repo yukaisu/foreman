@@ -930,6 +930,32 @@ fn denied_lines_say_what_and_who() {
     }
 }
 
+/// 「開始做」後面接的模型：有就印（終端機的控制字元換掉）；AI 的格子結束了還沒有、或早到沒有那一列才寫沒寫；
+/// 還在跑、程式做的格子不印。
+#[test]
+fn model_tail_only_says_missing_when_an_ai_run_is_over() {
+    let db = temp_dir("model-tail").join("foreman.db");
+    let w = Writer::open(&db, clock()).unwrap();
+    let id = w
+        .handle()
+        .open_job(store_common::started_walk_job("模型", true))
+        .unwrap();
+    let mut run = Reader::open(&db).unwrap().runs(id).unwrap().remove(0);
+    assert!(run.ended_at.is_none() && run.model.is_none(), "{run:?}");
+    assert_eq!(text::model_tail(true, Some(&run)), "", "還在跑");
+    run.ended_at = Some(run.started_at);
+    assert_eq!(text::model_tail(true, Some(&run)), "，模型沒寫");
+    assert_eq!(text::model_tail(false, Some(&run)), "", "程式做的格子");
+    assert_eq!(text::model_tail(true, None), "，模型沒寫");
+    run.model = Some("claude-opus-5-6\u{1b}".to_string());
+    for is_ai in [true, false] {
+        assert_eq!(
+            text::model_tail(is_ai, Some(&run)),
+            "，模型 claude-opus-5-6"
+        );
+    }
+}
+
 /// 每次執行只印最早的 20 筆，其餘合成一項跟在那次最後一筆後面；不同次執行照時間排在一起。
 #[test]
 fn denied_items_are_cut_per_run_and_sorted_by_time() {

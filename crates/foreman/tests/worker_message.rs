@@ -79,6 +79,8 @@ const OLD_ORDER_TEXT: &str = r#"{"format":1,"job":7,"run":2,"step":1,"step_name"
 
 fn a_beat() -> Beat {
     Beat {
+        model: None,
+        model_asked: None,
         format: 1,
         seq: 4,
         at: 1_796_774_400_000,
@@ -95,6 +97,8 @@ const BEAT_TEXT: &str =
 
 fn a_finish() -> Finish {
     Finish {
+        model: None,
+        model_asked: None,
         format: 1,
         run: Some(2),
         outcome: Outcome::Failed {
@@ -202,6 +206,35 @@ fn watched_files_fields_have_fixed_text() {
         text,
         format!("{}{want}", FINISH_TEXT.strip_suffix('}').unwrap())
     );
+    assert_eq!(read_finish(&dir).unwrap(), Some(finish));
+}
+
+/// 模型那兩欄：沒有就不寫（上面那支的固定字串沒有它），有就照抄、讀得回來。
+#[test]
+fn model_is_written_only_when_known() {
+    let dir = temp_dir("model");
+    let (model, asked) = (
+        Some("claude-opus-5-6".to_string()),
+        Some("opus".to_string()),
+    );
+    let beat = Beat {
+        model: model.clone(),
+        model_asked: asked.clone(),
+        ..a_beat()
+    };
+    let finish = Finish {
+        model,
+        model_asked: asked,
+        ..a_finish()
+    };
+    write_beat(&dir, &beat).unwrap();
+    write_finish(&dir, &finish).unwrap();
+    for name in [BEAT_FILE, RESULT_FILE] {
+        let text = std::fs::read_to_string(dir.join(name)).unwrap();
+        let want = r#""model":"claude-opus-5-6","model_asked":"opus""#;
+        assert!(text.contains(want), "{name}：{text}");
+    }
+    assert_eq!(read_beat(&dir).unwrap(), Some(beat));
     assert_eq!(read_finish(&dir).unwrap(), Some(finish));
 }
 
