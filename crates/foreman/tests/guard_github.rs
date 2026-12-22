@@ -1261,10 +1261,10 @@ fn many_folders_stop_early() {
             panic!("該擋：{}", &line[..80]);
         };
         assert!(why.contains("牽涉太多資料夾"), "{why}");
-        // 開發建置、機器忙的時候也到不了；沒有上限時是好幾分鐘。
+        // 工人 30 秒內要回答。平常 0.3 秒，GitHub 的機器量過 4.5 秒；沒有上限時是好幾分鐘。
         let took = started.elapsed();
         println!("{} 字：{took:?}", line.len());
-        assert!(took < Duration::from_secs(10), "{took:?}");
+        assert!(took < Duration::from_secs(25), "{took:?}");
     }
     // 一段名字由幾萬個萬用字元與變數組成：不細比，直接當成對得上。
     let twice: String = (1..=7)
@@ -1274,15 +1274,26 @@ fn many_folders_stop_early() {
     let line = format!("P0=\"*$X\"; {twice}git worktree add \"../../$P7\"");
     assert_eq!(denied_by(RULES, &line), COPY);
     let took = started.elapsed();
+    println!("萬用字元：{took:?}");
     assert!(took < Duration::from_secs(3), "{took:?}");
-    // 幾萬段的路徑：逐段比就好，不能每段都重組整個路徑。
+    // 幾千段的路徑：逐段比就好，不能每段都重組整個路徑。看的是長 4 倍時慢幾倍，不寫死秒數：GitHub 的機器慢十幾倍。
+    // 逐段比約 4 倍，每段重組約 12 倍（2026-12-22 實測）；各量三次取最快，免得剛好被別的測試擠到。
+    let time = |start: &str, times: usize| {
+        let grow: String = (1..=times)
+            .map(|i| format!("P{i}={}; ", format!("$P{}", i - 1).repeat(4)))
+            .collect();
+        let line = format!("P0=\"{start}\"; {grow}git worktree add \"/$P{times}\"");
+        let once = |_| {
+            let started = Instant::now();
+            denied_by(&ours(), &line);
+            started.elapsed()
+        };
+        (0..3).map(once).min().unwrap()
+    };
     for start in ["a$X/", "..$X/"] {
-        let line = format!("P0=\"{start}\"; {twice}git worktree add \"/$P7\"");
-        let started = Instant::now();
-        denied_by(RULES, &line);
-        let took = started.elapsed();
-        println!("{start}：{took:?}");
-        assert!(took < Duration::from_secs(5), "{start} {took:?}");
+        let (short, long) = (time(start, 5), time(start, 6));
+        println!("{start}：{short:?} → {long:?}");
+        assert!(long < short * 8, "{start} {short:?} → {long:?}");
     }
     // 換過好幾個資料夾之後連下很多次 git 是平常事。
     let line = format!("{cds}{}", "git add a; ".repeat(60));
