@@ -6,6 +6,7 @@
 //! 2. 提交說明（工作標題）裡的權杖查得到（說明跟改動組進同一份送 stdin 的文字）；標題以 `MZ`、`%PDF` 開頭也不會讓整份被跳過。
 //! 3. `crates/foreman/gitleaks.toml` 抄來的那段（第一個整行是 `[[rules]]` 起）跟正本一字不差。正本是使用者全域 git hooks 的提交前金鑰檢查多加的規則：
 //!    `git config --global core.hooksPath` 底下的 `gitleaks-extra.toml`，讀不到就紅。正本改了這支會紅，照正本整段重抄。
+//! 4. 合併前查別人推的提交：停下的原因不印那串值（標題或檔名裡也寫了同一串時）。
 //!
 //! 誘餌權杖在測試跑的時候才拼出來（原始碼不放一整串，不然 foreman 自己的提交前檢查會擋）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -182,4 +183,89 @@ fn copied_rules_match_the_original() {
     ] {
         assert!(ours.contains(&format!("id = \"{id}\"")), "少了 {id}");
     }
+}
+
+/// 合併前查別人推的提交：真的 gitleaks 認得出內容、認不出標題或檔名裡同一串值時，停下的原因也不印那串值。
+/// 值跟變數名同一行、在下一行（YAML、JSON）、網址裡的短密碼各試標題與檔名。
+#[test]
+#[ignore = "要真的 gitleaks：FOREMAN_TEST_GITLEAKS=<路徑> … -- --ignored"]
+fn the_merge_reason_never_prints_a_value_from_someone_elses_commit() {
+    let s = site("real-gl-merge");
+    s.coded(1, "pub fn a() { 1; }\n");
+    assert_passed(push(&s, 4));
+    let mut order = s.gh_order(1, 5, "open-pr", None, &[]);
+    order.outbound = Some(spec());
+    let pr = workspace_common::pr_of(&s.gh_act(&order));
+    // 從固定的種子算：隨機的偶爾太規律，gitleaks 看亂度就不當它是金鑰。字母往後挪、混大小寫，亂度才夠；數字留著（沒數字也不認）。
+    let hex = foreman_core::snapshot::fingerprint(b"merge reason");
+    let shift = |(i, c): (usize, u8)| match c {
+        b'0'..=b'9' => char::from(c),
+        _ if i % 2 == 0 => char::from(c - b'a' + b'A' + (i % 19) as u8),
+        _ => char::from(c + (i % 19) as u8),
+    };
+    let long: String = hex.bytes().enumerate().take(40).map(shift).collect();
+    let short = "a!b9".to_string();
+    let eight = ["k9xQ", "2z7w"].concat();
+    let q = '\'';
+    let b = "foreman/1217-1";
+    for (value, text) in [
+        (&long, format!("api_token = \"{long}\"\n")),
+        (&long, format!("api_token:\n  {long}\n")),
+        (&long, format!("{{\n  \"api_token\":\n  \"{long}\"\n}}\n")),
+        (&short, format!("redis://app:{short}@db.internal/0\n")),
+        // 工具回的那串連帳號、引號或後面的字一起包。
+        (
+            &eight,
+            format!("curl -u \"admin:{eight}\" https://api.internal/v1\n"),
+        ),
+        (
+            &eight,
+            format!("curl -u {q}admin:{eight}{q} https://api.internal/v1\n"),
+        ),
+        (&eight, format!("cmd --password={eight},db=x run\n")),
+        // `api_token = "<值>"` 的 base64：gitleaks 會自己解開。
+        (
+            &long,
+            format!("blob: {}\n", base64(&format!("api_token = \"{long}\""))),
+        ),
+    ] {
+        for (file, message) in [
+            ("c.yml".to_string(), format!("換金鑰 {value}")),
+            ("c.yml".to_string(), format!("換成 pw={value}。")),
+            (format!("{value}.yml"), "加設定".to_string()),
+        ] {
+            s.reset_remote(b, &pr.head);
+            let head = s.push_other_with(b, &file, &text, &message);
+            let mut order = s.gh_order(1, 6, "merge", Some(pr.clone()), &[&head]);
+            order.outbound = Some(spec());
+            let o = s.gh_act(&order);
+            let missed = format!("真的 gitleaks 沒認出來：{file}、{text}");
+            assert!(!format!("{o:?}").contains("merged"), "{missed}");
+            let why = broken(o);
+            assert!(
+                why.contains("像金鑰（"),
+                "真的 gitleaks 沒認出來：{text}{why}"
+            );
+            assert!(!why.contains(value.as_str()), "{why}");
+        }
+    }
+}
+
+/// 測試只有這裡要編碼，不為它加套件。
+fn base64(text: &str) -> String {
+    const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in text.as_bytes().chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(char::from(ABC[(n >> (18 - 6 * i) & 63) as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
 }

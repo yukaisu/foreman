@@ -8,7 +8,8 @@
 //! 主分支往前走那幾列：兩件改同一檔不同段都合進去、第二件不再停下；自己併的那一版 CI 紅 → 實作 → 取回接得上 → 停下等你；
 //! 兩件改同一段 → 退回實作、留著記號交取回不過、解好後取回的提交兩個上一個、停下等你按；表上沒寫 on_conflict 停在合併那格、
 //! 按重試重跑那格；別人推的那一版跟主分支衝突、AI 全選這件的寫法也照樣記下主分支併進來了；取消〔先同意合併〕後自己併的不算、
-//! 再按一次〔合併〕又算。
+//! 再按一次〔合併〕又算。別人直接推上 PR 的提交：有金鑰就停、照印的指令拿掉後走得回合併卡；退回去修不蓋掉它；
+//! 衝突解完清單還在（直接叫動作的在 `github_others.rs`）。
 //!
 //! 邊界：正式的巡查（`Engine` 裡的 `Watcher`）、資料檔、派工單與收結果都是真的；四個 GitHub 動作與碰程式碼的動作
 //! 照正式的程式在測試行程裡當場跑完寫結果（不起 systemd、不起 `foreman program`）；AI 格子由測試當場改 AI 那份的檔、寫結果。
@@ -139,6 +140,16 @@ fn asks_merge() -> Snapshot {
     let marked = text.replace("title = \"合併\"\n", "title = \"合併\"\nask = \"merge\"\n");
     assert_ne!(marked, text);
     snap_of(&marked)
+}
+
+/// 正式表那樣、關卡標了合併而且寫了退回哪裡的表（〔退回去修〕帶著意見回實作）。
+fn returns_to_implement() -> Snapshot {
+    let text = flow_table("合併後看一下").replace(
+        "title = \"合併\"\n",
+        "title = \"合併\"\nask = \"merge\"\nreject_to = \"implement\"\n",
+    );
+    assert!(text.contains("reject_to"));
+    snap_of(&text)
 }
 
 /// 合併那格沒寫 on_conflict 的表。
@@ -492,6 +503,18 @@ impl Rig {
             .unwrap()
     }
 
+    /// 資料檔記著的、不是控制程式推的提交。
+    fn others(&self, job: JobId) -> Vec<String> {
+        let pr = Reader::open(&self.db).unwrap().pr_row(job).unwrap();
+        let list = pr.unwrap().others.unwrap();
+        list.into_iter().map(|c| c.sha).collect()
+    }
+
+    fn branch(&self, job: JobId) -> String {
+        let b = sh_git(&self.site.control(job), &["branch", "--show-current"]);
+        b.trim().to_string()
+    }
+
     fn sql(&self, sql: &str) {
         rusqlite::Connection::open(&self.db)
             .unwrap()
@@ -700,6 +723,11 @@ fn a_commit_after_you_pressed_merge_sends_it_back_until_you_press_again() {
         (other.as_str(), "mergeable"),
         "等過新那一版的 CI，重新停下等你"
     );
+    assert_eq!(
+        r.others(job),
+        std::slice::from_ref(&other),
+        "合併卡要列出這一個"
+    );
     assert_eq!(r.calls("merged "), 0, "沒合");
     // 合併那格退回、等 CI 那格又各寫了一次 PR 那列，你同意的那一版（與時間）、程式併主分支後推的那版都沒被動。
     assert_eq!(
@@ -721,6 +749,7 @@ fn a_commit_after_you_pressed_merge_sends_it_back_until_you_press_again() {
     assert_eq!(r.calls("merged "), 0, "GitHub 那一側拒合");
     let third = r.pr(job).2;
     assert_ne!(third, other);
+    assert_eq!(r.others(job), [other, third]);
 
     // 再按：合，主分支上有 AI 的改動與別人推的兩顆。
     r.press_merge(job);
@@ -1119,6 +1148,12 @@ fn someone_elses_version_conflicting_with_main_is_resolved_on_top_of_it() {
     r.until_gate(job, "approve-merge");
     let head = r.pr(job).2;
     assert_eq!(parents_of(&r, job, &head), [other.clone(), m]);
+    // 控制程式那份已經接在別人那一版後面了，清單照樣記著它；AI 解出來的那個不算。
+    assert_eq!(
+        r.others(job),
+        std::slice::from_ref(&other),
+        "衝突解完提醒不能自己消失"
+    );
     let tree = |c: &str| {
         sh_git(
             &r.site.control(job),
@@ -1152,7 +1187,7 @@ fn taking_back_merge_ahead_makes_the_merged_in_version_need_your_press_until_you
     r.until_gate(job, "approve-merge");
     let why = r.reasons(job, "merge");
     assert!(
-        why.iter().any(|w| w.contains("在你按合併之後又多了改動")),
+        why.iter().any(|w| w.contains("在你按合併之後換了一版")),
         "{why:?}"
     );
     assert_eq!(r.calls("merged "), 0, "自己併的那一版不算你同意的");
@@ -1163,4 +1198,173 @@ fn taking_back_merge_ahead_makes_the_merged_in_version_need_your_press_until_you
     r.until_gate(job, "after");
     assert_eq!(r.calls("merged "), 1);
     assert!(r.main_file("more.txt").is_some() && r.main_file("news.txt").is_some());
+}
+
+/// 別人推的提交裡有金鑰、主分支又往前走：停在合併那格。照原因裡那行指令從 PR 拿掉、按〔放行重跑〕：走回合併卡、清單空，
+/// 再按就合，金鑰沒進主分支。先併主分支再查的話，拿掉之後會停在「對不上」，這支會紅。
+#[test]
+fn taking_the_key_out_with_the_printed_command_gets_back_to_the_merge_card() {
+    let mut r = Rig::new("ghf-key");
+    r.publish_snap(asks_merge());
+    let job = r.open_with(asks_merge());
+    r.until_gate(job, "approve-merge");
+    let b = r.branch(job);
+    let ours = r.pr(job).2;
+    let key = format!("{}abc123", workspace_common::fake_gitleaks::MARK);
+    r.site
+        .push_other_with(&b, "key.txt", &format!("{key}\n"), "加設定");
+    r.press_merge(job);
+    r.until_gate(job, "approve-merge");
+    assert_eq!(r.others(job).len(), 1);
+    on_main(&r.site, "news", "news.txt", "別件的\n");
+    r.press_merge(job);
+    let (step, why) = r.stopped(job);
+    assert_eq!(step, "merge");
+    assert!(why.contains("查到金鑰") && !why.contains(&key), "{why}");
+    assert_eq!(r.calls("merged "), 0);
+    // 網頁拿得到畫面要的兩樣：哪幾個提交、停在合併那格。
+    let web = r.on_web(job);
+    assert_eq!(web["pr"]["others"][0]["title"], "加設定", "{web}");
+    assert_eq!(web["you"]["detail"]["at_merge"], true, "{web}");
+
+    let line = why.lines().find(|l| l.starts_with("git fetch ")).unwrap();
+    let o = std::process::Command::new("sh")
+        .args(["-c", line])
+        .current_dir(&r.site.user)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(r.site.remote_branch(&b), Some(ours));
+
+    let reply = r.press(job, "B21", serde_json::Value::Null);
+    assert_eq!(reply["ok"], true, "{reply}");
+    r.until_gate(job, "approve-merge");
+    assert!(r.others(job).is_empty(), "拿掉的不再列");
+    assert_eq!(r.calls("merged "), 0, "拿掉之後那一版要你再按");
+    r.press_merge(job);
+    r.until_gate(job, "after");
+    assert_eq!(r.calls("merged "), 1);
+    assert_eq!(r.main_file("key.txt"), None);
+    assert!(r.main_file("news.txt").is_some());
+}
+
+/// 〔退回去修〕：AI 改完要推時，PR 上有別人的提交，停在推分支、不蓋掉它；把它拿掉後重跑，走回合併卡。
+#[test]
+fn sending_back_never_overwrites_someone_elses_commit() {
+    let mut r = Rig::new("ghf-return");
+    r.publish_snap(returns_to_implement());
+    let job = r.open_with(returns_to_implement());
+    r.until_gate(job, "approve-merge");
+    let b = r.branch(job);
+    let ours = r.pr(job).2;
+    let other = r.site.push_other(&b, "other.txt");
+    r.press_merge(job);
+    r.until_gate(job, "approve-merge");
+    let reply = r.press(job, "B26", serde_json::json!({"reason": "名字改短"}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(r.stopped(job).0, "push");
+    assert_eq!(r.on_web(job)["you"]["detail"]["at_merge"], false);
+    assert_eq!(r.site.remote_branch(&b), Some(other), "別人那個還在");
+    r.site.reset_remote(&b, &ours);
+    let reply = r.press(job, "B21", serde_json::Value::Null);
+    assert_eq!(reply["ok"], true, "{reply}");
+    r.until_gate(job, "approve-merge");
+    assert!(r.others(job).is_empty());
+    assert_eq!(r.calls("merged "), 0);
+}
+
+/// 含別人提交的那一版檢查變紅而停下，按〔送回去修〕：退回等檢查、看到同一個紅、交給 AI、停在推分支，別人那個還在。
+/// 失敗卡上那句「AI 改不到別人推的提交」講的就是這個。
+#[test]
+fn sending_back_a_red_version_with_someone_elses_commit_stops_at_push() {
+    let mut r = Rig::new("ghf-other-red");
+    let job = r.open();
+    r.until_gate(job, "approve-merge");
+    let b = r.branch(job);
+    let other = r.site.push_other(&b, "other.txt");
+    r.press_merge(job);
+    r.until_gate(job, "approve-merge");
+    r.site.hub_set(|st| {
+        st.faults
+            .ci
+            .insert(other.clone(), foreman::github::fake::Ci::Red);
+    });
+    r.press_merge(job);
+    let (step, why) = r.stopped(job);
+    assert_eq!(step, "merge", "{why}");
+    assert!(why.contains("程式不會自己改"), "{why}");
+    let reply = r.press(job, "B77", serde_json::json!({"text": "看一下"}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(r.stopped(job).0, "push");
+    assert_eq!(r.reasons(job, "wait-ci").len(), 1);
+    assert_eq!(r.site.remote_branch(&b), Some(other));
+    assert_eq!(r.calls("merged "), 0);
+}
+
+/// 衝突解完、別人的提交已經收進控制程式那份：同意後檢查變紅就退回給 AI（它改得到、推得上去），不停在失敗卡。
+#[test]
+fn a_red_check_after_the_conflict_is_resolved_goes_back_to_the_ai() {
+    let mut r = Rig::new("ghf-resolved-red");
+    let job = r.open();
+    r.until_gate(job, "approve-merge");
+    let b = r.branch(job);
+    let other = r.site.push_other(&b, "other.txt");
+    r.press_merge(job);
+    r.until_gate(job, "approve-merge");
+    on_main(&r.site, "same", "src/lib.rs", "pub fn a() { 9; }\n");
+    r.press_merge(job);
+    r.until_gate(job, "approve-merge");
+    let resolved = r.pr(job).2;
+    r.site.hub_set(|st| {
+        st.faults
+            .ci
+            .insert(resolved.clone(), foreman::github::fake::Ci::Red);
+    });
+    r.press_merge(job);
+    r.until_gate(job, "approve-merge");
+    let why = r.reasons(job, "merge").pop().unwrap();
+    assert!(
+        why.contains("現在這一版") && why.contains("檢查沒過"),
+        "{why}"
+    );
+    let fixed = r.pr(job).2;
+    assert_eq!(parents_of(&r, job, &fixed), [resolved], "AI 接著改、推上去");
+    assert_eq!(r.others(job), [other]);
+    let carried = flow_common::query(
+        &r.db,
+        &format!("SELECT coalesce(carried_head, '') FROM prs WHERE job_id = {job}"),
+    );
+    assert_eq!(carried, [""], "那一版不是程式自己併主分支做的");
+    r.press_merge(job);
+    r.until_gate(job, "after");
+    assert_eq!(r.calls("merged "), 1);
+}
+
+/// 你先勾〔檢查過了就自己合〕同意了 H，之後別人推了帶金鑰的 F、H 那輪檢查沒過（常因此被取消）。照指令拿掉 F 退回到 H、
+/// 按〔放行重跑〕：H 是你同意過的，但檢查沒過就不能合。
+#[test]
+fn going_back_to_a_version_you_agreed_to_still_needs_its_checks() {
+    let mut r = Rig::new("ghf-back-red");
+    let job = r.agree_while_checks_run();
+    let agreed = r.pr(job).2;
+    let b = r.branch(job);
+    let key = format!("{}abc123\n", workspace_common::fake_gitleaks::MARK);
+    let other = r.site.push_other_with(&b, "key.txt", &key, "加設定");
+    r.until_gate(job, "approve-merge");
+    assert_eq!(r.pr(job).2, other);
+    r.press_merge(job);
+    assert_eq!(r.stopped(job).0, "merge");
+    r.site.reset_remote(&b, &agreed);
+    // 這一版的檢查紅一次：退回、AI 重做，之後的新版要你重按。
+    r.site.hub_set(|st| {
+        st.faults
+            .ci
+            .insert(agreed.clone(), foreman::github::fake::Ci::Red);
+    });
+    let reply = r.press(job, "B21", serde_json::Value::Null);
+    assert_eq!(reply["ok"], true, "{reply}");
+    r.until_gate(job, "approve-merge");
+    assert_eq!(r.calls("merged "), 0, "檢查沒過的那一版不能合");
+    assert_ne!(r.pr(job).2, agreed);
 }

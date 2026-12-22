@@ -6,7 +6,10 @@
 //! | 就是 `head` | 往下看檢查 |
 //! | 是 `head` 的祖先（GitHub 還沒換過來） | 繼續等：剛推完那幾秒，查到的是上一版的檢查，不能拿來算 |
 //! | `head` 是它的祖先（有人在我們之後往 PR 推了一顆） | 改等新那一顆，交回時記新的；合併前一定會停下讓你看到這一版 |
+//! | `head` 本來就不是控制程式推的（不在控制程式那份 HEAD 的歷史裡） | GitHub 換成什麼就改等什麼：例如你把帶金鑰的提交從 PR 拿掉、改寫成別的 |
 //! | 兩邊不是祖先關係 | 停下：分支被改寫過 |
+//! 最後那種，GitHub 短暫回舊的一版時也會跟著換回舊的：不會合錯，合併那格看到不是你同意的那一版會退回。
+//! 判出紅或綠、要交回前算一次 PR 裡哪些提交不是控制程式推的（`others.rs`），一起交回。
 //! PR 已經合併：合的就是 `head` → 過；不是 → 停下（之後的改動沒合進去）。PR 被關掉 → 停下。
 //!
 //! 檢查怎麼算（`judge`）：有紅 → 不過（照步驟表退回實作）；沒有在跑的、至少一個綠 → 過，PR 狀態記成可以合併；
@@ -17,8 +20,9 @@ use super::super::Mark;
 use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};
 use super::{
     CHECKING, MERGEABLE, MERGED, Step, broken, fetch_branch, gh_json, have, is_ancestor,
-    merged_elsewhere, need, passed, retrying, short,
+    merged_elsewhere, need, others, passed, retrying, short,
 };
+use crate::store::OtherCommit;
 use crate::worker::run::now_ms;
 use crate::workspace::git::clear_locks;
 use crate::workspace::git_dir;
@@ -43,6 +47,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let mut since = pr.updated_at.unwrap_or(order.started_at);
     let no_checks = i64::try_from(ctx.no_checks.as_millis()).unwrap_or(i64::MAX);
     let mut want = pr.head.clone();
+    let before = pr.others.clone().unwrap_or_default();
     retrying(&ctx, "等 CI ", mark, |mark| {
         let n = pr.number.to_string();
         let v = match gh_json(ctx.gh.call(
@@ -60,16 +65,17 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         };
         mark("wait-ci:viewed")?;
         let at = v["headRefOid"].as_str().unwrap_or("").to_string();
-        let said = |head: &str, state: &str| PrSaid {
+        let said = |head: &str, state: &str, others: Option<Vec<OtherCommit>>| PrSaid {
             head: head.to_string(),
             state: state.to_string(),
             updated_at: None,
             carried: false,
+            others,
             ..pr.clone()
         };
         match v["state"].as_str() {
             Some("MERGED") if at == want => {
-                return Ok(Step::done(passed(Some(said(&want, MERGED)))));
+                return Ok(Step::done(passed(Some(said(&want, MERGED, None)))));
             }
             Some("MERGED") => return Ok(Step::done(merged_elsewhere(pr.number))),
             Some("CLOSED") => {
@@ -96,12 +102,21 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             .as_array()
             .cloned()
             .unwrap_or_default();
-        Ok(match judge(&checks) {
+        let ci = judge(&checks);
+        let mut theirs = None;
+        // 控制程式那份不在（只有收尾後手動重跑）就不動清單：合併那格一開頭就會停下。
+        if matches!(ci, Ci::Red(_) | Ci::Green) && git_dir(control).is_dir() {
+            match others::fetch_then_list(control, &ctx.ws.project.branch, &want, &before) {
+                Ok(list) => theirs = Some(list),
+                Err(step) => return Ok(step),
+            }
+        }
+        Ok(match ci {
             Ci::Red(names) => Step::done(ProgramOutcome::Failed {
                 reason: format!("PR #{} 的檢查沒過：{}", pr.number, names.join("、")),
-                pr: Some(said(&want, CHECKING)),
+                pr: Some(said(&want, CHECKING, theirs)),
             }),
-            Ci::Green => Step::done(passed(Some(said(&want, MERGEABLE)))),
+            Ci::Green => Step::done(passed(Some(said(&want, MERGEABLE, theirs)))),
             Ci::Running => Step::Wait,
             Ci::AllSkipped => Step::done(broken(format!(
                 "PR #{} 的檢查全部跳過，不算過（草稿 PR 有些 repo 不跑檢查）；讓它真的跑一輪再按重試",
@@ -125,7 +140,12 @@ enum Follow {
 
 fn follow(control: &Path, want: &str, at: &str, number: i64) -> Result<Follow, Step> {
     let flaky = |e: String| Step::Flaky(e);
-    if have(control, at).map_err(flaky)? && is_ancestor(control, at, want).map_err(flaky)? {
+    // 等的那一版不在控制程式那份的歷史裡＝本來就是別人推的：GitHub 換成什麼就跟什麼（例如你把帶金鑰的提交拿掉了）。
+    let theirs = !others::in_ours(control, want).map_err(flaky)?;
+    if !theirs
+        && have(control, at).map_err(flaky)?
+        && is_ancestor(control, at, want).map_err(flaky)?
+    {
         return Ok(Follow::Wait);
     }
     let b = crate::workspace::branch(control).map_err(flaky)?;
@@ -136,7 +156,7 @@ fn follow(control: &Path, want: &str, at: &str, number: i64) -> Result<Follow, S
         // 抓了還沒有：GitHub 回的那一顆遠端分支上也沒有（GitHub 那邊落後或超前一點），下一輪再看。
         return Ok(Follow::Wait);
     }
-    if is_ancestor(control, want, at).map_err(flaky)? {
+    if theirs || is_ancestor(control, want, at).map_err(flaky)? {
         return Ok(Follow::Newer);
     }
     Ok(Follow::Stop(broken(format!(
