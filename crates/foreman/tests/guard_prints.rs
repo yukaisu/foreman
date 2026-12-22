@@ -955,23 +955,58 @@ fn peak_kb() -> u64 {
     peak.trim().trim_end_matches(" kB").parse().unwrap()
 }
 
-/// 多出很多沒提交的檔：不一個一個問 git，很快停下。
+/// 記次數的假 git 寫哪個檔。有設＝這支測試是自己起的那支子程序。
+const GIT_LOG: &str = "FOREMAN_TEST_GIT_LOG";
+/// 原本的 `PATH`：假 git 照它找真的 git。
+const REAL_PATH: &str = "FOREMAN_TEST_REAL_PATH";
+
+/// 多出很多沒提交的檔：不一個一個問 git，叫 git 的次數不跟著檔數變多。
+/// 不用秒數判（機器慢時會誤紅）。`PATH` 是整支測試程式共用的，所以起自己一支子程序、只在那裡放假 git。
 #[test]
 fn many_uncommitted_files_are_compared_quickly() {
-    let s = scene("many-new");
+    if let Some(log) = std::env::var_os(GIT_LOG) {
+        // 500 要比 `guard/prints.rs` 的 `ENOUGH`（問到幾處就不再問）大；那個上限調到 500 以上時，這裡跟著調大。
+        let few = git_calls(Path::new(&log), 500);
+        assert!(few > 0, "記次數的假 git 沒被叫到");
+        let many = git_calls(Path::new(&log), 5_000);
+        assert_eq!(many, few, "檔多了十倍，叫 git 的次數跟著變多");
+        return;
+    }
+    let dir = scratch::make("foreman-worker", "count-git");
+    exec_file::write(
+        &dir.join("git"),
+        &format!("#!/bin/sh\necho >> \"${GIT_LOG}\"\nPATH=\"${REAL_PATH}\"\nexec git \"$@\"\n"),
+    );
+    let path = std::env::var("PATH").unwrap();
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "many_uncommitted_files_are_compared_quickly"])
+        .env(GIT_LOG, dir.join("log"))
+        .env("PATH", format!("{}:{path}", dir.display()))
+        .env(REAL_PATH, path)
+        .output()
+        .unwrap();
+    // 兩段都印：不收輸出（`RUST_TEST_NOCAPTURE`）或子程序被中止時，原因在 stderr。
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // 名字對不上時一支都不跑、照樣成功，所以要看真的跑了一支。
+    assert!(out.status.success() && said.contains("1 passed"), "{said}");
+}
+
+/// 多 `n` 個沒提交的檔之後，比一次叫了幾次 git。
+fn git_calls(log: &Path, n: usize) -> usize {
+    let s = scene(&format!("many-new-{n}"));
     let k = s.keeper(1);
     k.take().unwrap();
-    for n in 0..5_000 {
-        write(s.home.join(".claude/hooks").join(format!("n{n}")), "").unwrap();
+    for i in 0..n {
+        write(s.home.join(".claude/hooks").join(format!("n{i}")), "").unwrap();
     }
-    // 一個一個問 git 時量到 4.6 秒以上，不問約 0.3 秒。
-    let began = std::time::Instant::now();
-    assert!(k.check().unwrap_err().reason.contains("變了 5000 處"));
-    assert!(
-        began.elapsed().as_millis() < 2_000,
-        "花了 {:?}",
-        began.elapsed()
-    );
+    write(log, "").unwrap();
+    let reason = k.check().unwrap_err().reason;
+    assert!(reason.contains(&format!("變了 {n} 處")), "{reason}");
+    read_to_string(log).unwrap().lines().count()
 }
 
 /// 派工單挑的：每一類都在；資料檔、登入檔、AI 自己的程式碼不在。
