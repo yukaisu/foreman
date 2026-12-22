@@ -1,4 +1,4 @@
-//! README〈AI 擋得住與擋不住的〉跟程式對得上：八條看指令的規則都在表裡、表裡的例子真的照寫的那樣判；
+//! README〈AI 擋得住與擋不住的〉跟程式對得上：十三條看指令的規則都在表裡、表裡的例子真的照寫的那樣判；
 //! 「AI 直接改資料檔擋不住」這類已經不成立的舊說法不再出現。
 //! 保護不到：擋不住那幾條的理由寫得對不對（靠審查）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -50,9 +50,12 @@ fn the_table_matches_the_rules() {
         }
         seen.push(rule);
     }
-    let ours = RULES.iter().filter(|r| r.test.contains("guard_control.rs"));
+    let files = ["guard_control.rs", "guard_github.rs"];
+    let ours = RULES
+        .iter()
+        .filter(|r| files.iter().any(|f| r.test.contains(f)));
     let mut all: Vec<&str> = ours.map(|r| r.id).collect();
-    assert_eq!(all.len(), 8, "{all:?}");
+    assert_eq!(all.len(), 13, "{all:?}");
     all.sort_unstable();
     seen.sort_unstable();
     assert_eq!(seen, all);

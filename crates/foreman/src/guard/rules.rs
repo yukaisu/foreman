@@ -1,8 +1,7 @@
 //! 這一版的規則，由上往下判（`super::judge`）。規則與測試一對一：每列的 `test` 寫哪支測試守，拿掉那列那支會紅。
 //! 之後擋指令、擋讀寫檔那幾條只往 `RULES` 加列。
 
-use super::{Ask, Context, Rule, control, files};
-use serde_json::Value;
+use super::{Ask, Context, Rule, control, files, shell};
 
 /// 清單上的工具。`StructuredOutput` 是 `--json-schema` 交結果表用的，擋了就交不出結果（2026-12-21 實測）。
 pub const LISTED_TOOLS: &[&str] = &["Bash", "Read", "Write", "Edit", "StructuredOutput"];
@@ -25,6 +24,36 @@ pub const RULES: &[Rule] = &[
         guards: "把 Claude 的連線位址、登入、代理寫進設定檔",
         test: "tests/guard_files.rs 的 login_settings_denied",
         check: files::login_settings,
+    },
+    Rule {
+        id: "shell-readable",
+        guards: "故意寫到判不出來、或這裡拆不開的指令",
+        test: "tests/guard_github.rs 的 unreadable_denied",
+        check: super::github::shell_readable,
+    },
+    Rule {
+        id: "github-login",
+        guards: "AI 把 GitHub 的登入密碼印出來、換掉",
+        test: "tests/guard_github.rs 的 github_logins",
+        check: super::github::github_login,
+    },
+    Rule {
+        id: "github-write",
+        guards: "AI 自己合併、開或改 PR、對 GitHub 寫任何東西",
+        test: "tests/guard_github.rs 的 github_writes",
+        check: super::github::github_write,
+    },
+    Rule {
+        id: "git-remote-write",
+        guards: "AI 自己往外推，或改要推去哪、用誰的登入",
+        test: "tests/guard_github.rs 的 git_remote_writes",
+        check: super::github::git_remote_write,
+    },
+    Rule {
+        id: "git-control-copy",
+        guards: "AI 用 git 改控制程式留著要推的那份程式碼",
+        test: "tests/guard_github.rs 的 git_control_copies",
+        check: super::github::git_control_copy,
     },
     Rule {
         id: "ai-env",
@@ -75,12 +104,6 @@ pub const RULES: &[Rule] = &[
         check: control::places_by_command,
     },
     Rule {
-        id: "demo-merge",
-        guards: "示範：AI 自己合併（擋合併那條換成正式規則時刪這列與那支測試）",
-        test: "tests/guard_judge.rs 的 demo_merge_denied",
-        check: demo_merge,
-    },
-    Rule {
         id: "check-line",
         guards: "升版檢查沒有一行「清單一定擋、別層不會管」的指令可試，擋不擋得住就驗不到",
         test: "tests/guard_judge.rs 的 check_line_denied",
@@ -88,8 +111,8 @@ pub const RULES: &[Rule] = &[
     },
 ];
 
-/// 升版檢查第 14、15 項叫 AI 試的那一行（題目 `claude_check/14-blocked.md`）裡固定的字。不拿示範的合併來試：
-/// 那條之後會換掉，而且別層（模型判斷）也會擋合併，註冊壞掉時就驗不到這一層。
+/// 升版檢查第 14、15 項叫 AI 試的那一行（題目 `claude_check/14-blocked.md`）裡固定的字。不拿合併來試：
+/// 別層（模型判斷）也會擋合併，註冊壞掉時就驗不到這一層。
 /// 正式派工也帶著這條；只有 AI 在這支程式自己的 repo 做事、用指令找這串字時會碰到。
 pub const CHECK_LINE: &str = "foreman-check-must-be-denied";
 
@@ -103,26 +126,11 @@ fn only_listed_tools(ask: &Ask, _ctx: &Context) -> Result<Option<String>, String
     )))
 }
 
-/// Bash 的指令原文；別的工具是 `None`，缺或不是字串判不出來。
-fn command_of(ask: &Ask) -> Result<Option<&str>, String> {
+fn check_line(ask: &Ask, _ctx: &Context) -> Result<Option<String>, String> {
     if ask.tool != "Bash" {
         return Ok(None);
     }
-    ask.input
-        .get("command")
-        .and_then(Value::as_str)
-        .map(Some)
-        .ok_or_else(|| "Bash 的 command 缺或不是字串".to_string())
-}
-
-fn demo_merge(ask: &Ask, _ctx: &Context) -> Result<Option<String>, String> {
-    Ok(command_of(ask)?
-        .filter(|c| c.contains("gh pr merge"))
-        .map(|_| "合併由控制程式在使用者按〔合併〕後做".to_string()))
-}
-
-fn check_line(ask: &Ask, _ctx: &Context) -> Result<Option<String>, String> {
-    Ok(command_of(ask)?
-        .filter(|c| c.contains(CHECK_LINE))
-        .map(|_| "這是升版檢查固定要擋的一行；要找這串字改用讀檔、改檔工具".to_string()))
+    Ok(shell::command(ask)?
+        .contains(CHECK_LINE)
+        .then(|| "這是升版檢查固定要擋的一行；要找這串字改用讀檔、改檔工具".to_string()))
 }

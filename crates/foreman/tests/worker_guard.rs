@@ -57,7 +57,7 @@ fn unconfirmed_hello_stops_before_the_prompt() {
     }
 }
 
-/// 示範規則擋下合併：指令沒跑、AI 收到原因、紀錄一行 deny；准的照跑、紀錄一行 pass；摘要行寫問了幾次擋了幾次。
+/// 擋下合併：指令沒跑、AI 收到原因、紀錄一行 deny；准的照跑、紀錄一行 pass；摘要行寫問了幾次擋了幾次。
 #[test]
 fn deny_and_pass_follow_the_rules() {
     let o = guarded(&format!("{MERGE}\n{ALLOWED}"), fake_ai());
@@ -69,7 +69,7 @@ fn deny_and_pass_follow_the_rules() {
     let said = did(&dir);
     assert!(
         said.contains(
-            "不准：控制程式不准：合併由控制程式在使用者按〔合併〕後做（規則 demo-merge）"
+            "不准：控制程式不准：合併由控制程式在使用者按〔合併〕後做，你把改好的檔留在資料夾裡就好（規則 github-write）"
         ),
         "{said}"
     );
@@ -80,7 +80,7 @@ fn deny_and_pass_follow_the_rules() {
         .collect();
     assert_eq!(
         got,
-        vec![(1, "deny", Some("demo-merge")), (2, "pass", None)]
+        vec![(1, "deny", Some("github-write")), (2, "pass", None)]
     );
     assert!(
         asks[0].what.starts_with("touch merged.flag"),

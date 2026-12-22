@@ -16,7 +16,7 @@
 //! - 只在條件成立時才印、又不換行的 `echo -n`／`printf` 餵給外殼：當成一定會印，跟後面的接成一行。
 //! - 陣列加進沒加引號的空值（`A+=($空的)`）：`"${A[*]}"` 會多算一個空格。`IFS` 改過之後，它中間的分隔字還是當成空格。
 //! - `for` 清單裡沒加引號、接著別的字的變數（`for X in p$Y`）：`Y` 看不出來又帶空格時，bash 會多分出幾圈。
-//! - 函式在變數給值之前就先被叫；函式裡的 `( )` 改過陣列；看不出圈數的迴圈裡 `cd ..` 退到幾層外。
+//! - 函式在變數給值之前就先被叫；函式裡的 `( )` 改過陣列；迴圈裡 `cd ..` 退到幾層外。
 
 use super::{Ask, Context};
 use brush_parser::ast::{self, Command, CompoundCommand, IoFileRedirectTarget, IoRedirect};
@@ -438,9 +438,7 @@ impl Word {
     /// 可不可能等於 `s`（樣式照樣式比、看不出來的當任何字）。
     pub fn may_be(&self, s: &str) -> bool {
         let to: Vec<char> = s.chars().collect();
-        self.reach(&to, 0, |_| {})
-            .iter()
-            .any(|(at, _)| *at == to.len())
+        self.reach(&to).contains(&to.len())
     }
 
     /// 當路徑看：相對的對每個 `dirs` 各算一個；`..` 原樣留著。開頭看不出來的（可能是絕對路徑）只有它自己。
@@ -457,17 +455,6 @@ impl Word {
             return vec![self.clone()];
         }
         dirs.iter().map(|d| d.join("/", self)).collect()
-    }
-
-    /// 絕對路徑的字可不可能是 `place` 或在它裡面。先收 `..`；看不出來的可以是任何幾段，
-    /// 但 `place` 自己的名字（最後一段）要由確定的字或樣式對上（不然 `cd $X` 之後什麼都不能做）。
-    pub fn may_be_inside(&self, place: &Path) -> bool {
-        let to: Vec<char> = place.to_string_lossy().chars().collect();
-        let name = to.iter().rposition(|c| *c == '/').map_or(0, |i| i + 1);
-        let mut inside = false;
-        let word = self.tidy();
-        let last = word.reach(&to, name, |s| inside = inside || s == (to.len(), true));
-        inside || last.contains(&(to.len(), true))
     }
 
     fn size(&self) -> usize {
@@ -550,44 +537,28 @@ impl Word {
         )
     }
 
-    /// 拿這個字從頭比 `to`，回比完停得到的每個位置；第二格是「`name` 之後有沒有由確定的字或樣式對上」。
-    /// `edge` 在字還沒比完、下一個可能是 `/` 或空的時候，拿當下的位置叫一次。
-    fn reach(
-        &self,
-        to: &[char],
-        name: usize,
-        mut edge: impl FnMut((usize, bool)),
-    ) -> BTreeSet<(usize, bool)> {
-        let mut now = BTreeSet::from([(0, false)]);
+    /// 拿這個字從頭比 `to`，回比完停得到的每個位置。
+    fn reach(&self, to: &[char]) -> BTreeSet<usize> {
+        let mut now = BTreeSet::from([0]);
         for part in &self.parts {
             let mut next = BTreeSet::new();
-            for (at, sure) in now {
-                let one = |ok: bool| ok.then_some((at + 1, sure || at >= name));
+            for at in now {
                 match part {
                     Part::Text(t) => {
-                        let mut state = Some((at, sure));
+                        let mut state = Some(at);
                         for c in t.chars() {
-                            let Some((at, sure)) = state else { break };
-                            if c == '/' {
-                                edge((at, sure));
-                            }
-                            state =
-                                (to.get(at) == Some(&c)).then_some((at + 1, sure || at >= name));
+                            state = state.filter(|at| to.get(*at) == Some(&c)).map(|at| at + 1);
                         }
                         next.extend(state);
                     }
-                    Part::Unknown => {
-                        edge((at, sure));
-                        next.extend((at..=to.len()).map(|i| (i, sure)));
-                    }
+                    Part::Unknown => next.extend(at..=to.len()),
                     Part::Glob(g) if g == "*" => {
-                        edge((at, sure));
                         let stop = to[at..].iter().position(|c| *c == '/');
-                        let end = stop.map_or(to.len(), |n| at + n);
-                        next.extend((at..=end).map(|i| (i, sure || (i > at && i > name))));
+                        next.extend(at..=stop.map_or(to.len(), |n| at + n));
                     }
                     Part::Glob(g) => {
-                        next.extend(to.get(at).and_then(|c| one(*c != '/' && class(g, *c))));
+                        let one = to.get(at).filter(|c| **c != '/' && class(g, **c));
+                        next.extend(one.map(|_| at + 1));
                     }
                 }
             }
@@ -857,6 +828,27 @@ fn find(words: &[Word], name: &str) -> Vec<(Vec<Word>, bool)> {
     search(words, name, true)
 }
 
+/// 看得出印什麼的那幾支。
+const PRINTERS: [&str; 5] = ["echo", "printf", "cat", "tee", "mktemp"];
+
+/// 這段字裡有沒有把認得的那幾個名字定義成函式（`echo() {…}`、`function echo {…}`）。只看字面：迴圈裡先叫後定義的
+/// 也要算，寫在引號、註解裡的多算進來沒關係：只多看一種「看不出來」，原本印的字照看
+/// （同一個指令裡九個以上時組合太多，整個當成看不出來）。
+fn redefined(src: &str) -> Vec<&'static str> {
+    let src = src.replace("\\\n", "");
+    let defines = |name: &&str| {
+        src.match_indices(name).any(|(at, _)| {
+            let after = src[at + name.len()..].trim_start();
+            let paren = after.strip_prefix('(').map(str::trim_start);
+            paren.is_some_and(|s| s.starts_with(')'))
+                || src[..at]
+                    .trim_end_matches([' ', '\t'])
+                    .ends_with("function")
+        })
+    };
+    PRINTERS.into_iter().filter(|n| defines(n)).collect()
+}
+
 /// 同 `find`，不算整個程式名都看不出來的：不然每個 `$X …` 都會被當成 `eval`、`ssh`… 各拆一次。
 fn named(words: &[Word], name: &str) -> Vec<(Vec<Word>, bool)> {
     search(words, name, false)
@@ -1022,7 +1014,8 @@ pub struct Flag {
 /// 這個 `mktemp` 確定會開在 `/tmp` 底下、而且會成功：沒成功印出空字，`$T/home/…` 就變成 `/home/…`。
 fn in_tmp(run: &Run) -> bool {
     let args: Option<Vec<String>> = run.words.iter().skip(1).map(Word::text).collect();
-    let Some(args) = args.filter(|_| run.set.is_empty()) else {
+    let moved = (run.set.iter()).any(|(name, _)| ["TMPDIR", "PATH"].contains(&name.as_str()));
+    let Some(args) = args.filter(|_| !moved) else {
         return false;
     };
     let (flags, names): (Vec<_>, Vec<_>) = args.iter().partition(|a| a.starts_with('-'));
@@ -1179,6 +1172,8 @@ struct Reader {
     runs: Vec<(usize, Run)>,
     next: usize,
     later: VecDeque<Later>,
+    /// 這一行（含 `eval`、`bash -c` 裡面）自己定義過哪幾個認得的名字（`echo`…）：印什麼就看不出來了。
+    fakes: BTreeSet<&'static str>,
     /// 用過 `declare -n`：變數可能指到別的變數，全部看不出來。
     blind: bool,
     /// 改過 `IFS`：沒加引號的變數不知道怎麼切。
@@ -1197,8 +1192,6 @@ struct Reader {
     unsure: bool,
     /// `cd` 可能不是原本的 `cd`（函式、別名、`shopt`）。
     strange: bool,
-    /// 有一個叫 `mktemp` 的函式：印出來的不一定在 `/tmp`。
-    own_mktemp: bool,
     /// 試走函式時，在別的地方 `return` 過。
     fled: bool,
     /// 試走函式、`trap` 的字串時換過資料夾。
@@ -1240,6 +1233,7 @@ impl Reader {
             runs: Vec::new(),
             next: 0,
             later: VecDeque::new(),
+            fakes: BTreeSet::new(),
             blind: false,
             ifs: false,
             extra: Vec::new(),
@@ -1251,7 +1245,6 @@ impl Reader {
             depth: 0,
             unsure: false,
             strange: false,
-            own_mktemp: false,
             fled: false,
             walked: false,
             roams: false,
@@ -1332,6 +1325,7 @@ impl Reader {
         let parsed = Parser::new(std::io::Cursor::new(src.as_bytes()), &options()).parse_program();
         let program = parsed.map_err(|e| Fail::Read(short(&e.to_string())))?;
         check(src, &program)?;
+        self.fakes.extend(redefined(src));
         self.spend(src.len() / 8)?; // 迴圈裡反覆餵同一大段文字，每次都要重新解析。
         for list in &program.complete_commands {
             self.list(list)?;
@@ -1476,16 +1470,18 @@ impl Reader {
     }
 
     /// `from` 之後那幾個 `Run` 印得出什麼：只認 `echo`、`printf`、`cat`、`tee`。
-    /// 有的轉到別處時（`>&2`）：全部都印、只有沒轉的、每個各自一行都看；超過兩個印東西的，組合太多，再加一行看不出來的。
+    /// 有的轉到別處時（`>&2`）：全部都印、只有沒轉的、每個各自一行都看；超過兩個印東西的，組合太多，再加一行看不出來的；
+    /// 名字可能被換成別的函式時（`fakes`）也加，原本的照看。
     fn output(&mut self, from: usize) -> Done<Option<Arc<Word>>> {
         let (mut all, mut loud, mut each): (Vec<Part>, Vec<Part>, Vec<Word>) = Default::default();
-        let (mut quiet, mut printed) = (false, 0);
+        let (mut quiet, mut printed, mut faked) = (false, 0, false);
         for i in from..self.runs.len() {
             let run = &self.runs[i].1;
             let inner = run.wraps.get(self.wraps.len()..).unwrap_or_default();
             if inner.contains(&Wrap::Subst) {
                 continue; // `$(…)` 裡印的進了那個字，不在這裡。
             }
+            faked |= self.fakes.iter().any(|f| !find(&run.words, f).is_empty());
             let said = |name: &str| (find(&run.words, name).into_iter()).find(|(_, sure)| *sure);
             let mut out: Vec<Part> = Vec::new();
             if let Some((args, _)) = said("echo") {
@@ -1517,7 +1513,7 @@ impl Reader {
             kinds.push(Word::from_parts(loud));
             kinds.append(&mut each);
         }
-        if quiet && printed > 2 {
+        if faked || (quiet && printed > 2) {
             kinds.push(Word::unknown());
         }
         let out = lines(kinds);
@@ -1565,7 +1561,6 @@ impl Reader {
                 self.trying = trying;
                 self.drop_changed(&arrays);
                 self.strange |= ["cd", "pushd", "popd"].contains(&def.fname.value.as_str());
-                self.own_mktemp |= def.fname.value == "mktemp";
                 self.runs.truncate(runs);
                 for (name, value) in &mut self.vars {
                     if vars.get(name) != Some(value) {
@@ -2133,6 +2128,10 @@ impl Reader {
             let mut given = got.set.clone();
             let (mut list, mut unset) = (Vec::new(), Vec::new());
             env_words(&words, &mut list, &mut unset);
+            // bash 開起來時，名字是 `BASH_FUNC_echo%%` 的環境變數會變成函式。
+            if words.iter().any(|w| w.starts().starts_with("BASH_FUNC_")) {
+                self.fakes.extend(PRINTERS);
+            }
             given.extend(list.into_iter().map(|(n, v)| (n, vec![v], false)));
             if ["read", "mapfile", "readarray"].iter().any(|r| name.is(r)) {
                 given.retain(|(n, ..)| n != "IFS");
@@ -2706,7 +2705,7 @@ impl Reader {
                 let quiet = std::mem::replace(&mut self.quiet, false);
                 self.inside(Wrap::Subst, true, |r| r.program(s))?;
                 self.quiet = quiet;
-                let alts = values(vec![self.printed(from)?], quoted);
+                let alts = values(self.printed(from)?, quoted);
                 self.cut(alts, quoted)
             }
             WordPiece::ArithmeticExpression(a) => {
@@ -2729,18 +2728,27 @@ impl Reader {
     }
 
     /// `$(…)` 印出來的字：裡面只有一個 `echo` 或讀 heredoc 的 `cat` 才看得出來；`mktemp` 的看得出在 `/tmp` 底下。
-    fn printed(&mut self, from: usize) -> Done<Word> {
+    /// 名字可能被換成別的函式時（`fakes`），「看不出來」也算一種。
+    fn printed(&mut self, from: usize) -> Done<Vec<Word>> {
+        let said = self.printed_one(from)?;
+        let name = |f: &&str| matches!(&self.runs[from..], [(_, run)] if run.words.first().is_some_and(|w| w.is(f)));
+        let faked = self.fakes.iter().any(name) && said.parts != [Part::Unknown];
+        Ok(std::iter::once(said)
+            .chain(faked.then(Word::unknown))
+            .collect())
+    }
+
+    fn printed_one(&mut self, from: usize) -> Done<Word> {
         let [(_, run)] = &self.runs[from..] else {
             return Ok(Word::unknown());
         };
         let name = run.words.first().and_then(Word::text).unwrap_or_default();
-        let moved = self.own_mktemp || self.vars.contains_key("TMPDIR");
         // `mktemp -d < 沒有的檔` 不會跑，印出空字。
         let safe = run
             .redirects
             .iter()
             .all(|r| r.writes && r.to.is("/dev/null"));
-        if name == "mktemp" && !run.quiet && !moved && safe && in_tmp(run) {
+        if name == "mktemp" && !run.quiet && !self.blind && safe && in_tmp(run) {
             let dir = Part::Text("/tmp/".to_string());
             return Ok(Word::from_parts([dir, Part::Unknown]));
         }
@@ -3384,7 +3392,13 @@ fn carried(words: &[Word]) -> Vec<(&'static str, Word, bool)> {
             let at = w.head().find('S').filter(|_| short);
             let joined = match at {
                 Some(at) => w.after(&w.head()[..=at]),
-                None => w.after("--split-string").map(|v| v.after("=").unwrap_or(v)),
+                None => {
+                    // 縮寫也收：`--s 字`、`--split=字`。
+                    let name = w.head().split('=').next().unwrap_or_default();
+                    let full = name.len() > 2 && "--split-string".starts_with(name);
+                    let rest = w.after(name).filter(|_| full);
+                    rest.map(|v| v.after("=").unwrap_or(v))
+                }
             };
             let Some(first) = joined else { continue };
             // `-S 字`、`-S字`；接在後面的也是那一行的一部分。
@@ -3504,6 +3518,27 @@ fn check(src: &str, program: &ast::Program) -> Done {
     // 2. `((<<n` 換行 `指令) )`：bash 改當兩層括號、照樣執行；套件當成 heredoc，後面都吃掉。
     if raws.twin {
         return unread("(( 裡有 <<");
+    }
+    // `<<$"X"`、`<<$'X'`：bash 先算出結束字，套件照字面找，後面會執行的都當成內文。
+    let odd = |h: &&ast::IoHereDocument| {
+        let end = &h.here_end.value;
+        // 帶反斜線的（`<<\"$'E'\"`）不細算哪個引號是字、哪個是引號。
+        let slashed = end.contains('\\') && ["$'", "$\""].iter().any(|q| end.contains(q));
+        let (mut quote, mut last) = (None, ' ');
+        slashed
+            || end.chars().any(|c| {
+                let hit = quote.is_none() && last == '$' && ['\'', '"'].contains(&c);
+                quote = match quote {
+                    Some(q) if q == c => None,
+                    None if ['\'', '"'].contains(&c) => Some(c),
+                    q => q,
+                };
+                last = c;
+                hit
+            })
+    };
+    if raws.heredocs.iter().any(odd) {
+        return unread("<< 的結束字用 $ 加引號寫");
     }
     // 3. `[[ a =~ <<n ]]` 換行：同上。
     if raws.tests.iter().any(|w| w.contains('\n')) {

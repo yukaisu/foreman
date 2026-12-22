@@ -23,6 +23,7 @@ use foreman::exit;
 use foreman::worker::message::{Launch, read_order, run_dir};
 use foreman::worker::name::Names;
 use foreman::worker::service::{Services, Systemd};
+use foreman::workspace::Places;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -421,6 +422,11 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
     let work = from_run.cwd.as_ref().unwrap();
     let db = place(&s.db).expect("少了資料檔");
     assert!(db.prefix && db.except.contains(work), "{db:?}");
+    // 控制程式那份程式碼在擋寫的位置裡：少了它，AI 用 git、用改檔工具都改得到那份。
+    let repos = Places::beside_work(work.parent().unwrap()).repos;
+    let ctx = foreman::guard::Context::from_spec(from_run.guard.as_ref().unwrap());
+    let hit = foreman::guard::files::place_hit(&ctx, foreman::guard::files::Act::Write, &repos);
+    assert!(hit.unwrap().is_some(), "控制程式那份沒擋");
     let area = place(Path::new(".local/share/foreman")).expect("少了控制程式的資料夾");
     assert!(area.except.contains(work), "{area:?}");
     assert!(place(&work.join(".claude")).is_some());

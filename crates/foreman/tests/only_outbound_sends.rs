@@ -1,6 +1,7 @@
 //! 送上 GitHub 只能經過送出前的關口（`src/outbound/`）：別處直接加一個推送、開 PR、發留言，就繞過了查金鑰。
 //! 三條：
 //! 1. 帶 `"push"` 字面（git 推送）的只准在 `outbound/` 與收尾刪遠端分支那處（`workspace/cleanup.rs`，只刪不送內容）。
+//!    擋 AI 推送的規則（`guard/github.rs`）拿這個字來比對，例外；同時查它叫不到任何程式，例外才不會變成洞。
 //! 2. 每個 `gh.call(&[…])` 的前兩個字要在唯讀或已知動作的清單上（看 PR、列 PR、合併、關 PR、看檢查）；
 //!    清單外的（開 PR、改內文、發留言、開 issue、`gh api`）只准在 `outbound/` 與假 GitHub（`github/fake.rs`）。
 //! 3. gitleaks 是用路徑變數叫的、搜不到字面，所以改守「起程式（`Command::new(`）只准出現在列出的這幾個檔、各幾處」：
@@ -24,6 +25,17 @@ const SPAWNS: &[(&str, usize)] = &[
     ("crates/foreman/src/worker/run.rs", 2),
     ("crates/foreman/src/worker/service.rs", 1),
     ("crates/foreman/src/workspace/git.rs", 1),
+];
+
+/// 只拿推送的字來比對的檔，與它裡面不准出現的（起程式、叫 git 的入口）。
+const COMPARES: &str = "crates/foreman/src/guard/github.rs";
+const STARTERS: &[&str] = &[
+    "process",
+    "Command",
+    "workspace",
+    "outbound",
+    "engine",
+    "worker",
 ];
 
 /// `gh` 准在別處叫的（前兩個字）。
@@ -74,10 +86,19 @@ fn in_outbound(rel: &str) -> bool {
 #[test]
 fn git_push_only_in_the_outbound_gate() {
     let needle = concat!("\"pu", "sh\"");
-    let found: Vec<String> = sources()
+    let all = sources();
+    let (_, compares) = all.iter().find(|(rel, _)| rel == COMPARES).unwrap();
+    for starter in STARTERS {
+        assert!(
+            !compares.contains(starter),
+            "{COMPARES} 只准比對字，出現了 {starter}：會起程式的話不能當例外"
+        );
+    }
+    let found: Vec<String> = all
         .into_iter()
         .filter(|(rel, text)| {
             text.contains(needle)
+                && rel != COMPARES
                 && !in_outbound(rel)
                 && rel != "crates/foreman/src/engine/program/workspace/cleanup.rs"
         })

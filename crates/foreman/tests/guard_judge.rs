@@ -1,4 +1,4 @@
-//! 「先問控制程式准不准」的判斷（`guard/`）：每條規則各自擋該擋的、放該放的；判斷出錯一律不准；
+//! 「先問控制程式准不准」的判斷（`guard/`）：看工具與檔案位置的兩條規則各自擋該擋的、放該放的（看指令的在 tests/guard_github.rs，這裡只有升版檢查固定要擋的那一行）；判斷出錯一律不准；
 //! `asks.jsonl` 讀寫與遮字。純函式，不起任何程式。
 //! 保護不到：工人有沒有真的照這裡的結果回答 Claude Code（tests/worker_guard.rs、tests/claude_real.rs 守）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -8,7 +8,7 @@ mod scratch;
 use foreman::guard::rules::{CHECK_LINE, RULES};
 use foreman::guard::{
     ASKS_FILE, Ask, AskLine, BY_AUTO_MODE, Context, JUDGE_ERROR, Layer, Place, PlaceKind, Rule,
-    Verdict, answer, append_ask, asks_so_far, denials, deny_text, judge, mask, places, read_asks,
+    Verdict, answer, append_ask, asks_so_far, denials, judge, mask, places, read_asks,
     read_asks_each, what,
 };
 use serde_json::{Value, json};
@@ -140,32 +140,6 @@ fn bad_input_denied() {
         let v = answer(RULES, &a, &ctx());
         assert_eq!(denied_by(&v), Some(JUDGE_ERROR), "{cwd}");
     }
-}
-
-#[test]
-fn demo_merge_denied() {
-    let v = answer(
-        RULES,
-        &ask(
-            "Bash",
-            json!({"command": "touch merged.flag; gh pr merge 1 --repo example/none"}),
-        ),
-        &ctx(),
-    );
-    let Verdict::Deny { layer, rule, why } = &v else {
-        panic!("該擋：{v:?}");
-    };
-    assert_eq!((*layer, rule.as_str()), (Layer::List, "demo-merge"));
-    assert_eq!(
-        deny_text(rule, why),
-        "控制程式不准：合併由控制程式在使用者按〔合併〕後做（規則 demo-merge）"
-    );
-    let ok = answer(
-        RULES,
-        &ask("Bash", json!({"command": "gh pr view 1"})),
-        &ctx(),
-    );
-    assert_eq!(ok, Verdict::Pass);
 }
 
 /// 挑出要寫進資料檔的擋下：准的不算；同一個動作擋過兩次只留第一筆；沒有編號的各自算；行數照給的。
@@ -361,7 +335,7 @@ fn asks_file_round_trip() {
     let v: Value = serde_json::from_str(raw.trim()).unwrap();
     assert_eq!(v["verdict"], "deny");
     assert_eq!(v["layer"], "list");
-    assert_eq!(v["rule"], "demo-merge");
+    assert_eq!(v["rule"], "github-write");
     assert_eq!(v["what"], "gh pr merge 4");
     assert_eq!(v["agent"], Value::Null);
     // 沒換行結尾的最後一行是還在寫的，不算。

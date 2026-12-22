@@ -25,6 +25,10 @@ fn hit(act: Act, path: &str) -> Result<String, String> {
             Place::secret(".ssh", "金鑰"),
             Place::write_only("/nowhere/a/bc/deep", "深的", PlaceKind::Tool, true),
             Place { prefix: true, ..db },
+            Place {
+                prefix: true,
+                ..Place::secret(".claude.json", "登入檔")
+            },
         ],
     };
     let place = touch::hit(&ctx, act, &word(path))?;
@@ -42,6 +46,14 @@ fn unclear_paths() {
         ("", "/nowhere/u/*".to_string()),
         ("", "/nowhere/u/?ssh".to_string()),
         ("金鑰", "/nowhere/u/$ssh".to_string()),
+        ("登入檔", "/nowhere/u/.cl*".to_string()),
+        // 自己的輸入輸出不是檔。
+        ("", "/dev/stdin".to_string()),
+        ("", "/dev/stdout".to_string()),
+        ("", "/dev/stderr".to_string()),
+        ("", "/dev/fd/2".to_string()),
+        // `..` 退掉看不出來的一段，還是看不出來。
+        ("深的", "$/../../a/bc/deep/x/../y".to_string()),
         // 整段看不出來的不算對上位置的名字。
         ("", "$".to_string()),
         ("", "/nowhere/u/$".to_string()),
@@ -78,4 +90,35 @@ fn reading_only_checks_places_closed_to_reading() {
 #[test]
 fn unresolvable_is_an_error() {
     assert!(hit(Act::Write, "/proc/self/cwd/x").is_err());
+}
+
+/// 資料夾裡面有沒有保護位置；AI 自己資料夾裡那幾樣不算。
+#[test]
+fn folders_that_hold_a_place() {
+    let own = Place::write_only(
+        "/nowhere/w/.git/config",
+        "自己的",
+        PlaceKind::AiSettings,
+        false,
+    );
+    let ctx = Context {
+        home: PathBuf::from("/nowhere/u"),
+        places: vec![own, Place::secret(".ssh", "金鑰")],
+    };
+    let table = [
+        ("/nowhere/u", true),
+        ("/nowhere/w/../u", true),
+        ("/", true),
+        ("/nowhere/u/.ssh/x", false),
+        ("/nowhere/w", false),
+        ("/nowher?/?", true),
+        ("/nowhere/*", true),
+        ("/nowhere/x*", false),
+        ("$", false),
+        ("/nowhere/$", false),
+    ];
+    for (path, want) in table {
+        let got = touch::holds(&ctx, Act::Write, &word(path)).unwrap();
+        assert_eq!(got.is_some(), want, "{path}");
+    }
 }

@@ -225,8 +225,15 @@ fn looks_inside_shell_strings() {
 fn unreadable_is_an_error() {
     let deep =
         |n: usize, open: &str, close: &str| format!("{}a{}", open.repeat(n), close.repeat(n));
+    // 結束字的 `$` 在引號裡，是平常的字。
+    assert_eq!(runs("cat <<'E$'\nx\nE$\nzz a"), ["cat", "zz|a"]);
     let mut table: Vec<String> = [
         "echo 'x",
+        "cat <<$\"E\"\nx\nE\nzz push\n$E",
+        "cat <<\\\"$'E'\\\"\nx\n\"E\"\nzz push\n\"$E\"",
+        "cat <<\\\"$\"E\"\\\"\nx\n\"E\"\nzz push\n\"$E\"",
+        "cat <<\\'$'E'\\'\nx\n'E'\nzz push\n'$E'",
+        "cat <<$'\\x41'\nx\nA\nzz push\n\\x41",
         "echo \"x",
         "echo hi;;",
         "select x in a; do b; done",
@@ -498,29 +505,6 @@ fn words_and_paths() {
             vec!["<?>"]
         ]
     );
-
-    let place = Path::new("/home/u/d.db-repos");
-    for (w, inside) in [
-        ("/home/u/d.db-repos", true),
-        ("/home/u/d.db-repos/j1/x", true),
-        ("/home/u/w/j1/../../d.db-repos/j1", true),
-        ("/home/u/*-repos/j1", true),
-        ("/home/u/*", true),
-        ("$X/d.db-repos/j1", true),
-        ("$X/../d.db-repos", true),
-        ("/home/u/w/$X/../../../d.db-repos", true),
-        ("/home/u/d.db$X", true),
-        ("/home/u/d.db-repos$X", true),
-        ("/home/u", false),
-        ("/home/u/d.db-reposx/a", false),
-        ("/home/u/d.db-repos/..", false),
-        ("$X", false),
-        ("/home/u/$X", false),
-        ("$X/src", false),
-        ("/tmp/d.db-repos", false),
-    ] {
-        assert_eq!(word(w).may_be_inside(place), inside, "{w}");
-    }
 }
 
 #[test]
@@ -899,6 +883,18 @@ const HERE: &str = r##"
 /w/j1/web｜pushd web; zz a; popd
 ?｜cd $X; zz a
 /tmp/?｜cd "$(mktemp -d)" && zz a
+?｜cd "$(mktemp -d x.XXX)" && zz a
+?｜cd "$(TMPDIR=. mktemp -d)" && zz a
+?｜TMPDIR=.; cd "$(mktemp -d)" && zz a
+?｜export TMPDIR=.; X=1; cd "$(mktemp -d)" && zz a
+?｜declare -n r=TMPDIR; r=.; cd "$(mktemp -d)" && zz a
+?｜f() { TMPDIR=.; }; f; cd "$(mktemp -d)" && zz a
+?｜PATH=.; cd "$(mktemp -d)" && zz a
+?｜read TMPDIR < a; cd "$(mktemp -d)" && zz a
+?｜printf -v TMPDIR .; cd "$(mktemp -d)" && zz a
+/tmp/?｜X=1; cd "$(mktemp -d)" && zz a
+-,-｜cd "$(mktemp -d)" && zz a; mktemp() { zz b; }
+-｜function echo { :; }; cd "$(echo /tmp)" && zz a
 -｜alias g='cd ..'; zz a
 /tmp/x,/w/j1｜cd /tmp/x; zz a; cd -; zz b
 /w/j1,-｜$X ..; zz a

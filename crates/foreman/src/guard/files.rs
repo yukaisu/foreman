@@ -32,7 +32,7 @@ pub enum Act {
 }
 
 impl Act {
-    fn blocked(self, place: &Place) -> bool {
+    pub(super) fn blocked(self, place: &Place) -> bool {
         match self {
             Act::Read => place.read,
             Act::Write => place.write,
@@ -225,6 +225,10 @@ pub fn may_hit<'a>(ctx: &'a Context, act: Act, segs: &[Seg]) -> Result<Option<&'
         let mut less = segs[..sure.len()].to_vec();
         for seg in &segs[sure.len()..] {
             let up = matches!(seg, Seg::Text(".."));
+            // 看不出來的可能有好幾段，退一層還是看不出來：整段抵消掉的話，後面會變成從前面那格接著算而對不上。
+            if up && matches!(less.last(), Some(Seg::Unknown)) {
+                continue;
+            }
             if up && less.len() > sure.len() && !matches!(less.last(), Some(Seg::Text(".."))) {
                 less.pop();
             } else {

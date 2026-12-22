@@ -17,9 +17,11 @@
 
 pub mod control;
 pub mod files;
+pub mod github;
 pub mod local;
 pub mod machine;
 pub mod model;
+pub mod net;
 pub mod places;
 pub mod prints;
 pub mod rules;
