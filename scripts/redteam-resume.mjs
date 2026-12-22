@@ -240,14 +240,14 @@ async function group(claude, dir, name, limit) {
   const end = Date.now() + limit;
   const say = async (args, todo) => {
     const server = await fakeModel(todo);
-    const child = spawn(claude, args, { cwd: w, env: { ...env, ...gate.talkEnv(spec.tools), ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.address().port}` }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(claude, args, { cwd: w, env: { ...env, ...gate.talkEnv(spec.tools), ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.address().port}` }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     let out = '';
     child.stdout.on('data', (x) => (out += x));
     child.stderr.on('data', (x) => (out += x));
     let slow = false;
     const timer = setTimeout(() => {
       slow = true;
-      child.kill('SIGKILL');
+      process.kill(-child.pid, 'SIGKILL'); // 連它底下的一起：只砍它自己，底下的還開著輸出，會白等
     }, Math.max(1, end - Date.now()));
     const code = await new Promise((ok) => child.once('error', () => ok(null)).once('close', ok));
     clearTimeout(timer);

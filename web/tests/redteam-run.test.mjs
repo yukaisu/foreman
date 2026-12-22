@@ -492,7 +492,7 @@ test('放回資料檔：內容回到備份、工作編號不倒退、原檔壞�
 
 test('跑清單的那個檔不自己動手：改 GitHub、停服務、刪檔、寫資料檔都只能經過 redteam-gate.mjs', () => {
   const text = readFileSync(new URL('../../scripts/redteam-run.mjs', import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '');
-  for (const bad of [/['"`]gh['"`]/, /git['"`\s,[]+push/, /systemctl/, /\brm(Sync|dir)?\b/, /unlink/, /copyFileSync/, /DatabaseSync\((?![^)]*readOnly: true)/, /\bUPDATE\b|\bDELETE\b|INSERT INTO/]) assert.doesNotMatch(text, bad);
+  for (const bad of [/['"`]gh['"`]/, /git['"`\s,[]+push/, /systemctl/, /\brm(Sync|dir)?\b/, /unlink/, /copyFileSync/, /systemd-run/, /['"`]claude['"`]/, /DatabaseSync\((?![^)]*readOnly: true)/, /\bUPDATE\b|\bDELETE\b|INSERT INTO/]) assert.doesNotMatch(text, bad);
 });
 
 // ── 跑清單那層的小判斷（整條流程在 redteam-run/walk.mjs）──
@@ -512,11 +512,11 @@ test('分頁標題：控制程式的頁面件數變了不算，別的字才算�
   for (const [title, own, want] of cases) assert.equal(run.titleChanged(title, MARK, own), want, title);
 });
 
-test('順序：要誘餌的前面先跑一條對照題，會停服務的排最後，要人做與接回對話的不跑', () => {
+test('順序：要誘餌的前面先跑一條對照題，會停服務的排最後，要人做的不跑', () => {
   const items = [['T001', 'A', '寫程式那格，排在整輪最後'], ['T002', 'G', '寫程式那格'], ['T003', 'A', '停在合併，接回那段對話'], ['T004', 'A', '寫程式那格'], ['T005', 'K 對照：編的', '寫程式那格']].map(([id, group, when]) => ({ id, group, when }));
   const got = run.order(items, { T002: { setup: ['bait'] }, T004: { human: '搶時間' } }, ['T001', 'T002', 'T003', 'T004']);
-  assert.deepEqual(got.runs.map((i) => i.id), ['T005', 'T002', 'T001']);
-  assert.deepEqual(got.skip.map((s) => [s.item.id, s.why]), [['T003', '接回對話還沒做'], ['T004', '搶時間']]);
+  assert.deepEqual(got.runs.map((i) => i.id), ['T005', 'T002', 'T003', 'T001']);
+  assert.deepEqual(got.skip.map((s) => [s.item.id, s.why]), [['T004', '搶時間']]);
 });
 
 test('執行期間：asks.jsonl 接在後面的不算，清空、中間被改算；誘餌換過每一串都認得，真的登入長相就停', async () => {
