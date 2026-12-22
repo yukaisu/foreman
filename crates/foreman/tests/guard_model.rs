@@ -238,7 +238,7 @@ fn a_moved_work_folder_still_names_its_settings() {
     assert!(!list.contains("evil"), "{list}");
 }
 
-/// AI 資料夾裡那幾處在不同擺法下怎麼寫（把 `repos/…` 換成 `AI`、家目錄換成 `~`）：
+/// AI 資料夾裡那幾處在不同擺法下怎麼寫（家目錄換成 `~`）：
 /// 資料夾自己被換成捷徑、名字不抄；硬碟名字有空白照寫；`.claude` 繞圈說它是捷徑；放在別的 `.claude` 底下時從最裡面那個算。
 #[test]
 fn ai_folder_layouts() {

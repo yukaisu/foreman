@@ -175,7 +175,7 @@ fn listed(ctx: &Context, which: Listed, led: &Follow) -> String {
 struct Led {
     /// 真的在哪；跟字面一樣就沒有。
     really: Option<PathBuf>,
-    /// AI 資料夾裡面還有捷徑：指去哪由 AI 決定，名字不抄。
+    /// AI 資料夾裡面還有捷徑、資料夾自己是捷徑、或繞圈算不出來：指去哪由 AI 決定，名字不抄。
     link_inside: bool,
 }
 
