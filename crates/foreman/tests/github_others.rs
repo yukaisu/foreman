@@ -424,6 +424,7 @@ fn the_reason_never_prints_the_value_the_tool_only_saw_in_the_content() {
     let next = format!("token:\n  {long}\n");
     let url = format!("token = {short}\n");
     // 編碼過的寫法；拼出來，原始碼不放一整串像金鑰的字。
+    let account = format!("'admin:{short}'");
     let blob = "Zm9yZW1h".repeat(3);
     let coded = format!("token = {blob}\n");
     let cases = [
@@ -499,6 +500,16 @@ fn the_reason_never_prints_the_value_the_tool_only_saw_in_the_content() {
             false,
             true,
         ),
+        // 工具把帳號、引號一起包進那串值，標題只寫密碼。
+        (
+            "c.yml".into(),
+            format!("密碼改成 pw={short}。"),
+            &url,
+            &account,
+            false,
+            true,
+        ),
+        ("c.yml".into(), "加設定".into(), &url, &account, true, true),
         // 工具沒給那串值：不知道有沒有，標題與檔名都不寫。
         ("c.yml".into(), "加設定".into(), &same, "", false, false),
         (
@@ -540,6 +551,7 @@ fn the_reason_never_prints_the_value_the_tool_only_saw_in_the_content() {
             "{file:?}：{why}"
         );
         assert!(secret.is_empty() || !why.contains(secret));
+        assert!(!why.contains(short), "{why}");
         assert!(!why.contains(&long[..10]), "{why}");
         let lines = why.lines().filter(|l| l.starts_with("git fetch")).count();
         assert_eq!(lines, 1, "{why}");

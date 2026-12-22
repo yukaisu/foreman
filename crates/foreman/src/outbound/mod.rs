@@ -188,13 +188,19 @@ pub struct KeyHit {
 
 /// 標題、檔名只寫了那串值的一段：連續這麼多個字一樣就算。再短會撞到常見字（`password`、`config` 這類）。
 const PART: usize = 9;
+/// 那串值照標點拆開的每一段，連續 3 個字以上整段出現就算：gitleaks 有時連帳號、引號、後面的字一起包進去
+/// （`curl -u "admin:密碼"`），標題只寫密碼時整串比不到。3：`gitleaks.toml` 抄來的規則最短從 3 個字就認成密碼。
+const PIECE: usize = 3;
+/// 拆的時候當分隔的字：帳號密碼之間、引號、清單。其他符號留著，`a!b9` 這種密碼才不會被拆碎。
+const SPLIT: &[u8] = b":,;=@/&?\"'`<>()[]{} \t\r\n";
 /// 標題、檔名抄的是編碼過的寫法（gitleaks 解開 base64 才查到，`Secret` 是解開後的）：跟原本那幾行連續這麼多個字一樣就算。
 /// 比 `PART` 長：那幾行裡還有變數名與路徑，短了會把正常的檔名也藏掉。
 const RAW: usize = 16;
 
 impl KeyHit {
     /// `text`（標題、檔名）裡有沒有這一筆查到的值，整串或一段。gitleaks 沒給那串值就當成有（寧可少寫標題或檔名）。
-    /// 認不出：標題寫的是另一種編碼、內容是明碼，或不到 `PART` 個字的一小段。
+    /// 認不出：一邊是明碼、一邊是 gitleaks 沒解開的編碼（Basic 標頭、Kubernetes Secret、網址的 `%40`），兩個方向都是；
+    /// 或只寫了密碼裡不到 `PART` 個字的一小段。標題與檔名本來就公開在 GitHub 上，漏的是多抄一份進工作紀錄。
     pub fn shares(&self, text: &str) -> bool {
         let text = text.as_bytes();
         let part = |of: &[u8], n: usize| {
@@ -204,7 +210,11 @@ impl KeyHit {
         self.keys.iter().any(|(secret, lines)| match secret {
             None => true,
             Some(Secret(s)) => {
-                find(text, s).is_some() || part(s, PART) || lines.iter().any(|l| part(l, RAW))
+                find(text, s).is_some()
+                    || part(s, PART)
+                    || s.split(|b| SPLIT.contains(b))
+                        .any(|w| w.len() >= PIECE && find(text, w).is_some())
+                    || lines.iter().any(|l| part(l, RAW))
             }
         })
     }

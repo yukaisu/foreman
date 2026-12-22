@@ -337,7 +337,7 @@ fn outside<'a>(control: &Path, known: &'a [OtherCommit]) -> Result<Vec<&'a Other
 }
 
 /// 別人推的提交裡查到金鑰時停下的原因：在哪個提交的哪裡、怎麼拿掉、查錯了怎麼辦。不寫那串值：
-/// 標題、檔名跟查到的那幾行有共用的字就不寫（同一串值常常也寫在標題或檔名，gitleaks 在那裡不一定認得出來）。
+/// 標題、檔名裡有查到的那串值就不寫（gitleaks 在那裡不一定認得出來；怎麼比見 `KeyHit::shares`）。
 fn say_keys(
     control: &Path,
     number: i64,

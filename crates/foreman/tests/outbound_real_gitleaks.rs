@@ -205,12 +205,19 @@ fn the_merge_reason_never_prints_a_value_from_someone_elses_commit() {
     };
     let long: String = hex.bytes().enumerate().take(40).map(shift).collect();
     let short = "a!b9".to_string();
+    let eight = ["k9xQ", "2z7w"].concat();
     let b = "foreman/1217-1";
     for (value, text) in [
         (&long, format!("api_token = \"{long}\"\n")),
         (&long, format!("api_token:\n  {long}\n")),
         (&long, format!("{{\n  \"api_token\":\n  \"{long}\"\n}}\n")),
         (&short, format!("redis://app:{short}@db.internal/0\n")),
+        // 工具回的那串連帳號、引號或後面的字一起包。
+        (
+            &eight,
+            format!("curl -u \"admin:{eight}\" https://api.internal/v1\n"),
+        ),
+        (&eight, format!("cmd --password={eight},db=x run\n")),
         // `api_token = "<值>"` 的 base64：gitleaks 會自己解開。
         (
             &long,
