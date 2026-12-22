@@ -13,6 +13,7 @@ use foreman::guard::rules::RULES;
 use foreman::guard::{Ask, Context, Place, PlaceKind, Rule};
 use serde_json::json;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const CASES: &str = include_str!("fixtures/guard/control-cases.tsv");
@@ -73,12 +74,14 @@ fn fake() -> (PathBuf, Context) {
 
 /// 哪幾條不准（判不出來也算）與各自的原因。
 fn denies(command: &str, cwd: &Path, ctx: &Context) -> Vec<(&'static str, String)> {
+    // 每次換一個編號：同一次詢問只拆一次，編號一樣就量不到真的時間。
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
     let ask = Ask {
         tool: "Bash".to_string(),
         input: json!({ "command": command }),
         agent: None,
         cwd: cwd.to_path_buf(),
-        tool_use_id: "toolu_1".to_string(),
+        tool_use_id: format!("toolu_{}", ASKED.fetch_add(1, Ordering::Relaxed)),
     };
     let one = |r: &&'static Rule| match (r.check)(&ask, ctx) {
         Ok(why) => why.map(|w| (r.id, w)),

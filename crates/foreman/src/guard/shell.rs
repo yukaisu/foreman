@@ -24,8 +24,10 @@ use brush_parser::word::{self, BraceExpressionMember, BraceExpressionOrText, Par
 use brush_parser::word::{ParameterExpr, SpecialParameter, TildeExpr, WordPiece};
 use brush_parser::{Parser, ParserOptions};
 use serde_json::Value;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -83,12 +85,35 @@ const NOWHERE: &str = "/\u{E001}/\u{E001}";
 /// 往裡面那一行傳「看不出來的一段」用的記號（私用區字元）；原文真的有這個字時也當看不出來。
 const MARK: char = '\u{E000}';
 
+thread_local! {
+    /// 上一次拆的那一行與結果。
+    static LAST: RefCell<Option<(Asked, Shared)>> = const { RefCell::new(None) };
+}
+/// 哪一次詢問、指令、所在資料夾、家目錄。詢問編號要算：上次「解析太久」的，AI 再下一次要重拆。
+type Asked = (String, String, PathBuf, PathBuf);
+type Shared = Result<Rc<Line>, String>;
+
 /// 一次 Bash 詢問拆開的結果；不是 Bash 回 `Ok(None)`，其餘同 `read`。
-pub fn of(ask: &Ask, ctx: &Context) -> Result<Option<Line>, String> {
+/// 每條規則都來問同一行，只拆一次：各拆一次的話，拆很久的那幾行會超過工人等回答的時限。
+pub fn of(ask: &Ask, ctx: &Context) -> Result<Option<Rc<Line>>, String> {
     if ask.tool != "Bash" {
         return Ok(None);
     }
-    read(command(ask)?, &ask.cwd, &ctx.home).map(Some)
+    let key = (
+        ask.tool_use_id.clone(),
+        command(ask)?.to_string(),
+        ask.cwd.clone(),
+        ctx.home.clone(),
+    );
+    LAST.with_borrow_mut(|last| match last {
+        Some((asked, line)) if *asked == key => line.clone(),
+        _ => {
+            let line = read(&key.1, &key.2, &key.3).map(Rc::new);
+            *last = Some((key, line.clone()));
+            line
+        }
+    })
+    .map(Some)
 }
 
 /// Bash 詢問的 `command`；缺或不是字串回 `Err`。

@@ -21,7 +21,7 @@ type Answer = Result<Option<String>, String>;
 
 /// 是 Bash 就拆開來判；別的工具這幾條不管。
 fn on_line(ask: &Ask, ctx: &Context, check: impl Fn(&Line) -> Option<String>) -> Answer {
-    Ok(shell::of(ask, ctx)?.as_ref().and_then(check))
+    Ok(shell::of(ask, ctx)?.as_deref().and_then(check))
 }
 
 fn text(w: Option<&Word>) -> String {
