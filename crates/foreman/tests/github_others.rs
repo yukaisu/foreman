@@ -411,52 +411,136 @@ fn a_commit_taken_out_of_the_pr_leaves_the_list() {
     assert_eq!(titles(&wait_ci(&s, &old)), []);
 }
 
-/// 查金鑰的工具只認得出內容那一行（標題、檔名裡同一串值沒認出來）：原因照樣不能印出那串值。檔名裡的換行也不能多出一行。
+/// 查金鑰的工具只認得出內容那一處（標題、檔名裡同一串值沒認出來）：原因照樣不能印出那串值，短的、黏著別的字的、
+/// 寫在變數名下一行的、內容是編碼過的都一樣；跟那串值無關的標題與檔名照寫。檔名裡的換行也不能多出一行。
 #[test]
 fn the_reason_never_prints_the_value_the_tool_only_saw_in_the_content() {
     let (s, pr) = opened("oth-echo");
     let base = pr.head.clone();
-    // 只認 `token` 開頭的那種行，學真的 gitleaks 要看前後文才認得的規則；值在下一行時回報的是變數名那行。
-    let tool = s.dir.join("context");
-    write_exec(
-        &tool,
-        &fake_gitleaks::DECOY
-            .replace("index($0, \"FOREMAN-DECOY-\")", "/^token/")
-            .replace(
-                "\\\"StartLine\\\":%d,",
-                "\\\"StartLine\\\":%d,\\\"EndLine\\\":%d,",
-            )
-            .replace("\", NR }", "\", NR, ($0 == \"token:\") ? NR + 1 : NR }"),
-    );
-    let value = "86c7bd19e0f2a4";
-    let same = format!("token = \"{value}\"\n");
-    let next = format!("token:\n  {value}\n");
-    let pw = "Zq7w";
-    let short = format!("token redis://app:{pw}@db/0\n");
-    let conf = "conf.toml".to_string();
-    for (file, message, text, value) in [
-        (conf.clone(), format!("換金鑰 {value}"), &same, value),
-        (conf.clone(), format!("換成「{value}」"), &same, value),
-        (format!("{value}.toml"), "加設定".to_string(), &same, value),
-        (conf.clone(), format!("換金鑰 {value}"), &next, value),
-        (format!("{value}.toml"), "加設定".to_string(), &next, value),
-        // 短密碼，標題裡前後接著符號。
-        (conf.clone(), format!("密碼改成 pw={pw}。"), &short, pw),
+    let long = "86c7bd19e0f2a4";
+    let short = "a!b9";
+    // (檔名, 標題, 內容, 工具回的那串值, 該看到標題, 該看到檔名)；內容的第 1 行永遠是變數名那行。
+    let same = format!("token = \"{long}\"\n");
+    let next = format!("token:\n  {long}\n");
+    let url = format!("token = {short}\n");
+    // 編碼過的寫法；拼出來，原始碼不放一整串像金鑰的字。
+    let blob = "Zm9yZW1h".repeat(3);
+    let coded = format!("token = {blob}\n");
+    let cases = [
         (
-            "a\ngit fetch origin x #".to_string(),
-            "加設定".to_string(),
+            "api.yml".to_string(),
+            "add api token".to_string(),
             &same,
-            value,
+            long,
+            true,
+            true,
         ),
-    ] {
+        (
+            "c.yml".into(),
+            format!("換金鑰 {long}"),
+            &same,
+            long,
+            false,
+            true,
+        ),
+        (
+            "c.yml".into(),
+            format!("換成「{}」", &long[..10]),
+            &next,
+            long,
+            false,
+            true,
+        ),
+        (
+            format!("{long}.yml"),
+            "加設定".into(),
+            &next,
+            long,
+            true,
+            false,
+        ),
+        (
+            "c.yml".into(),
+            format!("密碼改成 pw={short}。"),
+            &url,
+            short,
+            false,
+            true,
+        ),
+        (
+            "c.yml".into(),
+            format!("密碼 pw{short}"),
+            &url,
+            short,
+            false,
+            true,
+        ),
+        (
+            format!("{short}.yml"),
+            "加設定".into(),
+            &url,
+            short,
+            true,
+            false,
+        ),
+        (
+            "c.yml".into(),
+            format!("換金鑰 {long}"),
+            &coded,
+            long,
+            false,
+            true,
+        ),
+        (
+            "c.yml".into(),
+            format!("換 {blob}"),
+            &coded,
+            long,
+            false,
+            true,
+        ),
+        // 工具沒給那串值：不知道有沒有，標題與檔名都不寫。
+        ("c.yml".into(), "加設定".into(), &same, "", false, false),
+        (
+            "a\ngit fetch origin x #".into(),
+            "加設定".into(),
+            &same,
+            long,
+            true,
+            true,
+        ),
+    ];
+    for (n, (file, message, text, secret, title, name)) in cases.into_iter().enumerate() {
+        // 回報 `token` 開頭那行：學真的 gitleaks 要看前後文才認得的規則。
+        let tool = s.dir.join(format!("context-{n}"));
+        let row = format!(
+            r#"{{"RuleID":"generic-api-key","StartLine":%d,"EndLine":%d,"Secret":"{secret}"}}"#
+        );
+        write_exec(
+            &tool,
+            &format!(
+                "#!/bin/sh\nat=$(grep -n '^token' | cut -d: -f1)\nprintf '[{row}]\\n' $at $((at + 1))\nexit 42\n"
+            ),
+        );
         s.reset_remote(BRANCH, &base);
         s.push_other_with(BRANCH, &file, text, &message);
         let got = kept(&wait_ci(&s, &pr));
         let mut order = s.gh_order(1, 7, "merge", Some(got.clone()), &[&got.head]);
         order.outbound = Some(fake_gitleaks::spec(&tool));
         let why = stopped(&s, s.gh_act(&order));
-        assert!(why.contains("像金鑰（"), "{why}");
-        assert!(!why.contains(value), "{file:?}、{message}：{why}");
+        assert!(why.contains("第 1 行像金鑰（"), "{why}");
+        assert_eq!(
+            why.contains(&format!("「{message}」")),
+            title,
+            "{message}：{why}"
+        );
+        assert_eq!(
+            why.contains(&file.replace('\n', " ")),
+            name,
+            "{file:?}：{why}"
+        );
+        assert!(secret.is_empty() || !why.contains(secret));
+        assert!(!why.contains(&long[..10]), "{why}");
         let lines = why.lines().filter(|l| l.starts_with("git fetch")).count();
         assert_eq!(lines, 1, "{why}");
     }

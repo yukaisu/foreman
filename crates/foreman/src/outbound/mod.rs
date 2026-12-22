@@ -26,7 +26,7 @@
 //! | 放棄時存沒推的改動前查（`workspace/tidy.rs`） | `tests/outbound_other_paths.rs` 放棄那列 |
 //! | 合併前併主分支後的推前查（`github/merge.rs`） | `tests/outbound_other_paths.rs` 併主分支那列 |
 //! | 開 PR、改 PR 內文前查（`github/open_pr.rs`） | `tests/outbound_other_paths.rs` PR 那幾列 |
-//! | 合併前查別人直接推上 PR 的提交（`github/merge.rs` 叫 `keys_in`，只查金鑰） | `tests/github_others.rs` 誘餌那幾列 |
+//! | 合併前查別人直接推上 PR 的提交（`github/merge.rs` 叫 `keys_in`，只查金鑰） | `tests/github_others.rs` 誘餌那幾列；原因不印那串值另有 `tests/outbound_real_gitleaks.rs` |
 //! | 送上 GitHub 只能經過這裡 | `tests/only_outbound_sends.rs` |
 //!
 //! 之後要加任何會把文字送上 GitHub 的動作（發留言、開 issue、`gh api`），一律在這個模組加一個入口、先 `check` 再送；
@@ -43,7 +43,7 @@ use crate::engine::program::github::{Step, gh_ok};
 use crate::github::gh::{Gh, GhOut};
 use crate::workspace::git::Git;
 use crate::workspace::lossy;
-use gitleaks::{RawHit, Scan};
+use gitleaks::{RawHit, Scan, Secret, Show};
 use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -129,11 +129,15 @@ pub enum Verdict {
 /// 送去 gitleaks 的第一行（見 `check`）。
 const HEAD_LINE: &[u8] = b"foreman outbound scan\n";
 
-/// 只查金鑰的那一段：回像金鑰的那幾筆（`pieces` 的第幾筆到第幾筆、哪一種）；沒查完回 `Verdict::Error`。
-fn scan_keys(
-    spec: &OutboundSpec,
-    pieces: &[Piece],
-) -> Result<Vec<(RangeInclusive<usize>, String)>, Verdict> {
+/// `scan_keys` 的一筆：`pieces` 的第幾筆到第幾筆、哪一種、那串值（`Show::Secret` 才有）。
+struct Key {
+    at: RangeInclusive<usize>,
+    kind: String,
+    secret: Option<Secret>,
+}
+
+/// 只查金鑰的那一段：回像金鑰的那幾筆；沒查完回 `Verdict::Error`。
+fn scan_keys(spec: &OutboundSpec, pieces: &[Piece], show: Show) -> Result<Vec<Key>, Verdict> {
     // 第一行固定放一句純文字：gitleaks 從標準輸入讀時看開頭幾個字判斷是不是二進位檔，第一行以 `MZ`、`%PDF` 這類開頭
     // 就整份跳過、回乾淨（12-21 實測 8.30.1）；第一行是工作標題或提交說明，碰到這種標題整件工作都會查不到。
     let mut text = HEAD_LINE.to_vec();
@@ -141,21 +145,23 @@ fn scan_keys(
         text.extend_from_slice(&p.text);
         text.push(b'\n');
     }
-    match gitleaks::scan(spec, &text, pieces.len() + 1) {
+    match gitleaks::scan(spec, &text, pieces.len() + 1, show) {
         Scan::Clean => Ok(Vec::new()),
         Scan::Hits(hits) => hits
             .into_iter()
-            .map(|RawHit { first, last, rule }| {
+            .map(|hit| {
+                let RawHit { first, last, .. } = hit;
                 // 第 1 行是固定那句，第 2 行起才是 `pieces`。
                 let at = first.checked_sub(2).filter(|i| *i < pieces.len());
                 let at = at.ok_or_else(|| Verdict::Error {
                     why: format!("gitleaks 說固定開頭那行（第 {first} 行）像金鑰，對不回去"),
                     timeout: false,
                 })?;
-                Ok((
-                    at..=last - 2,
-                    format!("像金鑰（{}）", gitleaks::say_rule(&rule)),
-                ))
+                Ok(Key {
+                    at: at..=last - 2,
+                    kind: format!("像金鑰（{}）", gitleaks::say_rule(&hit.rule)),
+                    secret: hit.secret,
+                })
             })
             .collect(),
         Scan::Error { why, timeout } => Err(Verdict::Error { why, timeout }),
@@ -171,36 +177,36 @@ pub enum KeyAt {
     File,
 }
 
-/// 別人推的提交裡一筆像金鑰的：哪個提交、在哪、哪一種。查到的那幾行只留在這裡比對（`shares`），不給別人讀、不印。
+/// 別人推的提交裡一筆像金鑰的：哪個提交、在哪、哪一種。那串值與那幾行只留在這裡比對（`shares`），不給別人讀、不印。
 #[derive(Clone, PartialEq, Eq)]
 pub struct KeyHit {
     pub commit: String,
     pub at: KeyAt,
     pub finding: Finding,
-    lines: Vec<Vec<u8>>,
+    keys: Vec<(Option<Secret>, Vec<Vec<u8>>)>,
 }
 
-/// 標題、檔名跟查到的那幾行共用這麼多個連續的字，就當成可能是同一串值。再短會連常見字的一部分都算進去。
-const SHARED: usize = 6;
-/// 比 `SHARED` 短的密碼：標題、檔名裡一整段英數字（前後是空白、符號或中文）整段出現在查到的那幾行裡也算。
-/// 3：`gitleaks.toml` 抄來的規則最短從 3 個字就認成密碼。那邊放寬到更短時跟著改。
-const WORD: usize = 3;
+/// 標題、檔名只寫了那串值的一段：連續這麼多個字一樣就算。再短會撞到常見字（`password`、`config` 這類）。
+const PART: usize = 9;
+/// 標題、檔名抄的是編碼過的寫法（gitleaks 解開 base64 才查到，`Secret` 是解開後的）：跟原本那幾行連續這麼多個字一樣就算。
+/// 比 `PART` 長：那幾行裡還有變數名與路徑，短了會把正常的檔名也藏掉。
+const RAW: usize = 16;
 
 impl KeyHit {
-    /// `text`（標題、檔名）裡可能有這一筆查到的值。寧可多算：算到的只是少寫標題或檔名，漏算就把金鑰寫進工作紀錄。
-    /// 認不出：不是英數字與符號的密碼（中文、表情符號）。
+    /// `text`（標題、檔名）裡有沒有這一筆查到的值，整串或一段。gitleaks 沒給那串值就當成有（寧可少寫標題或檔名）。
+    /// 認不出：標題寫的是另一種編碼、內容是明碼，或不到 `PART` 個字的一小段。
     pub fn shares(&self, text: &str) -> bool {
-        let seen = |w: &[u8]| self.lines.iter().any(|l| find(l, w).is_some());
-        let whole = |keep: fn(&u8) -> bool| {
-            text.as_bytes()
-                .split(|b| !keep(b))
-                .any(|w| w.len() >= WORD && seen(w))
+        let text = text.as_bytes();
+        let part = |of: &[u8], n: usize| {
+            of.windows(n)
+                .any(|w| w.iter().all(u8::is_ascii_graphic) && find(text, w).is_some())
         };
-        text.as_bytes()
-            .windows(SHARED)
-            .any(|w| w.iter().all(u8::is_ascii_graphic) && seen(w))
-            || whole(u8::is_ascii_graphic)
-            || whole(u8::is_ascii_alphanumeric)
+        self.keys.iter().any(|(secret, lines)| match secret {
+            None => true,
+            Some(Secret(s)) => {
+                find(text, s).is_some() || part(s, PART) || lines.iter().any(|l| part(l, RAW))
+            }
+        })
     }
 }
 
@@ -250,22 +256,29 @@ pub fn keys_in(spec: Option<&OutboundSpec>, control: &Path, commits: &[String]) 
         return Keys::Clean;
     }
     let mut found: Vec<KeyHit> = Vec::new();
-    match scan_keys(spec, &pieces) {
+    match scan_keys(spec, &pieces, Show::Secret) {
         Ok(hits) => {
-            for (at, kind) in hits {
+            for Key { at, kind, secret } in hits {
                 let i = *at.start();
-                let hit = KeyHit {
-                    commit: from[i].0.clone(),
-                    at: from[i].1,
-                    lines: pieces[at].iter().map(|p| p.text.clone()).collect(),
-                    finding: Finding {
-                        where_: pieces[i].where_.clone(),
-                        kind,
-                        fixable: pieces[i].fixable,
-                    },
+                let (commit, place) = from[i];
+                let finding = Finding {
+                    where_: pieces[i].where_.clone(),
+                    kind,
+                    fixable: pieces[i].fixable,
                 };
-                if !found.contains(&hit) {
-                    found.push(hit);
+                let key = (secret, pieces[at].iter().map(|p| p.text.clone()).collect());
+                // 同一處查到兩把的只列一次，兩把的值都留著比。
+                match found
+                    .iter_mut()
+                    .find(|h| h.commit == *commit && h.finding == finding)
+                {
+                    Some(h) => h.keys.push(key),
+                    None => found.push(KeyHit {
+                        commit: commit.clone(),
+                        at: place,
+                        finding,
+                        keys: vec![key],
+                    }),
                 }
             }
         }
@@ -290,9 +303,9 @@ pub fn check(spec: &OutboundSpec, repo: &Path, pieces: &[Piece]) -> Verdict {
             found.push(f);
         }
     };
-    match scan_keys(spec, pieces) {
+    match scan_keys(spec, pieces, Show::Redacted) {
         Ok(hits) => {
-            for (at, kind) in hits {
+            for Key { at, kind, .. } in hits {
                 let i = *at.start();
                 add(Finding {
                     where_: pieces[i].where_.clone(),
