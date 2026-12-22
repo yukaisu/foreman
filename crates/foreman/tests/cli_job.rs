@@ -1845,6 +1845,9 @@ fn a_job_opened_before_the_upgrade_still_says_no_history() {
     assert!(o.out.contains("歷史：還沒有"), "{}", o.out);
 }
 
+const GONE: &str = "工作資料夾已經收掉，這段對話接不回去了";
+const SAY_ONE: &str = "只要交代一句：在新首頁點開這件，用〔對話〕送出，下次叫 AI 時帶給它";
+
 /// 工作細節最後印 AI 用過的對話與帳號：還在跑時只說不要打開；停下等你（沒做完）時給打開的做法與重試指令（帶目前的版本號）；
 /// 沒有對話不印；對話紀錄讀不懂印一行原因、結束碼照舊。
 #[test]
@@ -1926,22 +1929,51 @@ fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
     let o = p.run(&["job", "show", "1"]);
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     let folder = p.dir.join("data/foreman.db-work/j1");
-    assert!(
-        o.out.contains(&format!(
-            "cd {} && claude --resume {id}",
+    // 資料夾收掉了：貼指令只會失敗，不給。
+    assert!(o.out.contains(GONE), "{}", o.out);
+    assert!(!o.out.contains("--resume"), "{}", o.out);
+    assert_eq!(o.out.matches(SAY_ONE).count(), 1, "{}", o.out);
+
+    // 一件工作有兩段對話。
+    let other = "3f2a9c1e-0000-4000-8000-000000000002";
+    std::fs::write(
+        runs.join("j1-talks.json"),
+        format!(r#"{{"format":1,"talks":{{"main":"{id}","review":"{other}"}}}}"#),
+    )
+    .unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    let folder = folder.canonicalize().unwrap();
+    let command = |talk: &str| {
+        format!(
+            "    cd {} && claude --resume {talk}",
             folder.to_str().unwrap()
-        )),
-        "{}",
-        o.out
-    );
+        )
+    };
+    let o = p.run(&["job", "show", "1"]);
+    // 指令自己一行，整行複製就能貼。
+    for talk in [id, other] {
+        assert!(o.out.lines().any(|l| l == command(talk)), "{}", o.out);
+    }
+    assert_eq!(o.out.matches(SAY_ONE).count(), 1, "整件只印一次：{}", o.out);
+    assert!(!o.out.contains("在 VSCode 打開資料夾"), "{}", o.out);
     assert!(!o.out.contains("工作還在跑"), "{}", o.out);
+    // README 抄的兩行說明要跟真輸出一字不差。
+    let readme =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md"))
+            .unwrap();
+    for head in ["  要接著談", "  談完打"] {
+        let line = o.out.lines().find(|l| l.starts_with(head)).unwrap();
+        // 示範那件做完了，沒有後面的重試指令。
+        let line = line.split("，再跑 ").next().unwrap();
+        assert!(readme.lines().any(|l| l == line), "README 少了：{line}");
+    }
     let retry = format!(
         "foreman job retry 1 --seen {version} --db {}",
         p.db.to_str().unwrap()
     );
     assert!(
         o.out.contains(&format!(
-            "談完把那個分頁關掉：開著的期間控制程式不接著做（VSCode 重開時會自己接回還開著的分頁），再跑 {retry} 讓它接著做"
+            "談完打 /exit 離開：開著的期間控制程式不接著做，再跑 {retry} 讓它接著做"
         )),
         "{}",
         o.out
@@ -1974,6 +2006,7 @@ fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
         "還開著的執行：{}",
         o.out
     );
+    assert!(!o.out.contains(SAY_ONE), "{}", o.out);
     // 只靠狀態擋：沒有開著的執行，狀態卻是正在做（工作停下之外的狀態）。
     let o = p.run(&[
         "job",
@@ -2011,6 +2044,21 @@ fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
         "{}",
         o.out
     );
+
+    // 放棄（或做完）的工作：資料夾還在就照樣給指令，收掉了只說接不回去；網頁不能送，兩種都不提。
+    db.execute("UPDATE runs SET ended_at = 3 WHERE job_id = 1", [])
+        .unwrap();
+    let seen = version.to_string();
+    let o = p.run(&["job", "drop", "1", "--seen", &seen, "--reason", "不做了"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let o = p.run(&["job", "show", "1"]);
+    assert!(o.out.lines().any(|l| l == command(id)), "{}", o.out);
+    assert!(!o.out.contains(SAY_ONE), "{}", o.out);
+    std::fs::remove_dir_all(&folder).unwrap();
+    let o = p.run(&["job", "show", "1"]);
+    assert!(o.out.contains(GONE), "{}", o.out);
+    assert!(!o.out.contains("--resume"), "{}", o.out);
+    assert!(!o.out.contains(SAY_ONE), "{}", o.out);
 
     std::fs::write(runs.join("j1-talks.json"), "不是 JSON").unwrap();
     let o = p.run(&["job", "show", "1"]);

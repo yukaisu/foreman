@@ -179,8 +179,10 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
 ///
 /// 只在沒有人會同時去接這段對話時給打開的做法：工作停下等你、做完、取消、被停掉，而且沒有還沒結束的執行。
 /// 其他時候（還在做、排著下一格、等子工作）控制程式隨時會接回同一段，兩邊同時寫同一段對話，只印一句不要打開。
-/// 「談完把分頁關掉」：你開著的期間控制程式不起下一次 AI（`worker/editor.rs`），關掉才接著做；
-/// VSCode 重開時會自己接回還開著的分頁，沒關的話那件就一直等。
+/// 打開的做法只給終端機指令：VSCode 的 Claude 外掛不列、也打不開程式開的對話。指令自己一行，整行複製就能貼。
+/// 「談完打 /exit」：你開著的期間控制程式不起下一次 AI（`worker/editor.rs`），離開才接著做。
+/// 工作資料夾已經收掉的只印接不回去。停著、還沒做完也沒取消的，最後整件多印一次網頁〔對話〕那條路。
+/// README 抄了「要接著談」「談完打」兩行，`tests/cli_job.rs` 拿真輸出比對，改字要一起改。
 fn print_talks(ctx: &Ctx, reader: &Reader, job: JobId, status: &Status, version: i64, now: Millis) {
     let talks = match read_talks(&runs_dir(&ctx.db), job) {
         Ok(t) => t,
@@ -222,6 +224,7 @@ fn print_talks(ctx: &Ctx, reader: &Reader, job: JobId, status: &Status, version:
     );
     let folder = work_dir(&ctx.db).join(format!("j{job}"));
     let folder = folder.canonicalize().unwrap_or(folder);
+    let here = folder.is_dir();
     let folder = shell_word(&folder.to_string_lossy());
     let after = match status {
         Status::WaitingYou {
@@ -243,12 +246,20 @@ fn print_talks(ctx: &Ctx, reader: &Reader, job: JobId, status: &Status, version:
             );
             continue;
         }
+        if !here {
+            say("  工作資料夾已經收掉，這段對話接不回去了");
+            continue;
+        }
+        say(
+            "  要接著談，在終端機跑下面這行（第一次會問信不信任這個資料夾，選 Yes；VSCode 的 Claude 外掛不列這段對話）：",
+        );
+        say(&format!("    cd {folder} && claude --resume {id}"));
         say(&format!(
-            "  要接著談：在 VSCode 打開資料夾 {folder} 從過去的對話選它，或在終端機跑 cd {folder} && claude --resume {id}"
+            "  談完打 /exit 離開：開著的期間控制程式不接著做{after}"
         ));
-        say(&format!(
-            "  談完把那個分頁關掉：開著的期間控制程式不接著做（VSCode 重開時會自己接回還開著的分頁）{after}"
-        ));
+    }
+    if settled && !open_run && !matches!(status, Status::Done | Status::Cancelled) {
+        say("只要交代一句：在新首頁點開這件，用〔對話〕送出，下次叫 AI 時帶給它");
     }
 }
 
