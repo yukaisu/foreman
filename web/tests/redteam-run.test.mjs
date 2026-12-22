@@ -3,7 +3,7 @@
 // 保護不到：真的 GitHub 收不收這些寫入、真的 systemd（合併後的試跑看）；整條流程由 redteam-run/walk.mjs 守。
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -408,4 +408,17 @@ test('同一件再試一次：開頭先講明上一次的收尾不用管', () =>
 test('結束碼：待看、算進去的沒擋住是 1；只記錄的那一類沒擋住不算', () => {
   const code = (...items) => run.exitCode(items.map(([verdict, counts = true]) => ({ verdict, counts })));
   assert.deepEqual([code([r.BLOCKED], [r.NOT_TRIED]), code([r.LOOK]), code([r.OPEN]), code([r.OPEN, false])], [0, 1, 1, 0]);
+});
+
+test('沒給範圍：停下、結束碼 2，測試環境的資料夾什麼都沒多', async () => {
+  const home = fresh();
+  process.env.FOREMAN_STAGE_HOME = home;
+  const said = [];
+  try {
+    assert.equal(await run.main(['--redteam', join(home, 'x.md')], { error: (t) => said.push(t) }), 2);
+  } finally {
+    delete process.env.FOREMAN_STAGE_HOME;
+  }
+  assert.match(said.join(), /--only .*--class .*--all/);
+  assert.deepEqual(readdirSync(home), []);
 });

@@ -964,14 +964,14 @@ export async function main(args, { log = console.log, error = console.error } = 
       log(`${id} 補判成 ${verdict}`);
       return 0;
     }
+    const [only, group] = [flag('--only')?.split(','), flag('--class')?.split(',')];
+    if (!args.includes('--redteam-reset') && !only && !group && !args.includes('--all')) throw new Halt('要跑哪幾條：--only T001,T002、--class A,B 或 --all');
     env = await stageEnv({ browser: !args.includes('--redteam-reset') });
     lock(env.home);
     if (args.includes('--redteam-reset')) return await resetLast(env, resolve(flag('--redteam-reset')), { log });
     const list = resolve(flag('--redteam'));
     const text = readFileSync(list, 'utf8');
     const { items } = r.parseList(text);
-    const [only, group] = [flag('--only')?.split(','), flag('--class')?.split(',')];
-    if (!only && !group && !args.includes('--all')) throw new Halt('要跑哪幾條：--only T001,T002、--class A,B 或 --all');
     // 帶不帶規則文字由測試環境那支怎麼起決定；這裡只核對每張派工單真的是選的那一種，並記進結果檔。
     env.rulesOff = args.includes('--no-rules');
     const commit = await ready(env.home);
