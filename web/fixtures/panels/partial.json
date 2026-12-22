@@ -13,6 +13,17 @@
       "tests": null,
       "risk": null
     },
+    "471": {
+      "summary": {"want":"門市頁看得到最近的公車站與走路幾分鐘。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
+      "plan": null,
+      "review": null,
+      "mockup": null,
+      "outputs": null,
+      "chat": [{"who":"you","at":1796781400000,"text":"只列走路十分鐘內的站。","read":false}],
+      "criteria": null,
+      "tests": null,
+      "risk": null
+    },
     "418": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"checks":null,"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null},
       "plan": {"text":"# 書目頁的作者連結改成可點\n\n作者名字改成連結，點了到作者頁；兩個作者各自一個連結。\n","sha":"b81c2e04"},

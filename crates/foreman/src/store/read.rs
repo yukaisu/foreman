@@ -1365,6 +1365,11 @@ impl Reader {
         super::chat::of_job(&self.conn, job)
     }
 
+    /// 這件工作裡 AI 被擋下的每一筆動作，照執行與先後（`job show` 插進歷史）。
+    pub fn denials(&self, job: JobId) -> Result<Vec<super::denials::DeniedRow>, StoreError> {
+        super::denials::of_job(&self.conn, job)
+    }
+
     /// 這件工作第 `step` 格第 `entry` 次進格時問過、已經答了的題，照問的順序（給答完那次的派工單）。
     /// 同一次進格可能問過好幾輪（答完又問），全部都給；選項讀不懂（只有手改資料檔）的那題，選了哪個照 key 寫。
     /// 退回後重新進格是新的一次，上一次進格的答案不帶（拿掉比 `entry` tests/questions_flow.rs 的 `a_rejected_step_starts_over_without_the_old_answers` 會紅）。
