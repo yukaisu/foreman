@@ -112,8 +112,11 @@ pub fn git_control_copy(ask: &Ask, ctx: &Context) -> Answer {
     let mut look = Look::new(ctx);
     let (git, gh) = (line.calls("git"), line.calls("gh"));
     // 先看有沒有在上層開新的 git 專案，不管寫在前面後面：`git init t; mv t/.git .; git clean`。
-    for call in git.iter().chain(&gh) {
+    for call in &git {
         look.made |= look.makes(call);
+    }
+    for call in &gh {
+        look.made |= look.gh_makes(call);
     }
     for call in git {
         if let Some(why) = look.git(&call)? {
@@ -193,17 +196,20 @@ impl<'a> Look<'a> {
         let trees: Vec<&Word> = g.trees.iter().chain(env.map(|(_, w)| w)).collect();
         let mut dirs = self.dirs(call.run);
         let (init, clone) = (sub == "init", sub == "clone");
-        // 不在 git 專案裡也改得了檔的。
-        let anywhere = ["apply", "merge-file"].contains(&sub.as_str());
-        if !trees.is_empty() || anywhere || (self.made && !init && !clone) {
-            // 另外指定了 git 的資料夾、或這一行剛開了一個：站在上層也改得到那裡的檔，不放過。
-            dirs.iter_mut().for_each(|d| d.above = None);
-        }
         for w in &g.cd {
             let Some(next) = self.from(&dirs, w) else {
                 return Ok(Some(TOO_MANY.to_string()));
             };
             dirs = next;
+        }
+        let all = !trees.is_empty() || (self.made && !init && !clone);
+        let patches = (sub == "apply").then(|| g.patches());
+        for d in &mut dirs {
+            // 另外指定了 git 的資料夾、這一行剛開了一個、或 `git apply`（不必有 git 專案）真的讀得到那個 patch：
+            // 站在上層也改得到那裡的檔，不放過。
+            if all || patches.as_ref().is_some_and(|list| !self.missing(d, list)) {
+                d.above = None;
+            }
         }
         for w in trees {
             if let Some(why) = self.reach(&dirs, w, true, false)? {
@@ -228,28 +234,101 @@ impl<'a> Look<'a> {
         self.hit(dirs, !clone)
     }
 
-    /// 這次會在上層開一個新的 git 專案（`init`、`clone`、`gh repo clone`）。
+    /// 這次 git 會不會在上層開一個新的專案：`init`、`clone` 開在那裡，或別的子指令把檔寫進那裡的 `.git`。
     fn makes(&mut self, call: &Call) -> bool {
-        let mut dirs = self.dirs(call.run);
         let g = Git::of(call);
         let sub = g.sub.as_ref().and_then(Word::text).unwrap_or_default();
-        let targets = if ["init", "clone"].contains(&sub.as_str()) {
-            for w in &g.cd {
-                dirs = self.from(&dirs, w).unwrap_or_default();
-            }
-            g.targets(&sub)
-        } else if call.args.iter().any(|w| w.is("clone")) {
-            gh_targets(call).unwrap_or_default()
-        } else {
+        if g.reads(&sub) {
+            return false;
+        }
+        let mut dirs = self.dirs(call.run);
+        for w in &g.cd {
+            dirs = self.from(&dirs, w).unwrap_or_default();
+        }
+        let env = call.run.set.iter();
+        let env = env.filter(|(name, _)| GIT_PLACES.contains(&name.as_str()));
+        let mut to = g.targets(&sub);
+        to.extend(g.trees.iter().chain(env.map(|(_, w)| w)).cloned());
+        let new = ["init", "clone"].contains(&sub.as_str());
+        self.opens(dirs, &to, new, new && here(call, &to))
+    }
+
+    /// 同 `makes`，看 `gh repo clone`。
+    fn gh_makes(&mut self, call: &Call) -> bool {
+        let clone = call.args.iter().any(|w| w.is("clone"));
+        let Some(to) = gh_targets(call).filter(|_| clone) else {
             return false;
         };
-        // 沒寫開在哪，就是人在的地方（底下）。
-        let put = |look: &mut Self, w: &Word| look.from(&dirs, w).unwrap_or_default();
-        let list: Vec<At> = match targets.as_slice() {
-            [] => dirs,
-            all => all.iter().flat_map(|w| put(self, w)).collect(),
+        let dirs = self.dirs(call.run);
+        self.opens(dirs, &to, true, here(call, &to))
+    }
+
+    /// 從 `dirs` 算起的 `to` 有沒有一個落在上層。`new` 是這次會開新的專案：看不出開在哪也算；
+    /// `here` 是會開在人在的地方。
+    fn opens(&mut self, dirs: Vec<At>, to: &[Word], new: bool, here: bool) -> bool {
+        let mut list = Vec::new();
+        for w in to {
+            // 超過字數上限時 `left` 歸零，後面一定回 `TOO_MANY`。
+            list.extend(self.from(&dirs, w).unwrap_or_default());
+        }
+        if here {
+            list.extend(dirs);
+        }
+        list.iter().any(|at| {
+            let word = at.word.tidy();
+            let Some(text) = word.text() else {
+                return new && self.may_be_over(&word.starts());
+            };
+            self.spend(LOOK);
+            // 還不存在的新資料夾也算：`git init t; mv t/.git .`。
+            (new && at.stays().is_some()) || self.over(Path::new(&text))
+        })
+    }
+
+    /// 這個路徑是不是自己資料夾的某一個上層，或上層的 `.git`（與裡面）。順著捷徑走到的也算，算不出來當成是。
+    fn over(&self, path: &Path) -> bool {
+        let Ok(there) = real(path) else {
+            return true;
         };
-        list.iter().any(|at| at.stays().is_some())
+        self.own.iter().any(|own| {
+            let Ok(own_real) = real(own) else {
+                return true;
+            };
+            let ups = own.ancestors().skip(1).chain(own_real.ancestors().skip(1));
+            ups.into_iter().any(|up| {
+                let git = up.join(".git");
+                [path, &there]
+                    .iter()
+                    .any(|p| *p == up || p.starts_with(&git))
+            })
+        })
+    }
+
+    /// 開頭只看得出 `start` 的路徑，可不可能是上層或上層的 `.git`（`$(mktemp -d)` 是 `/tmp/tmp.` 開頭，不可能）。
+    fn may_be_over(&self, start: &str) -> bool {
+        self.own.iter().any(|own| {
+            own.ancestors().skip(1).any(|up| {
+                let git = up.join(".git");
+                [up, &git]
+                    .iter()
+                    .any(|p| p.to_string_lossy().starts_with(start))
+                    || Path::new(start).starts_with(&git)
+            })
+        })
+    }
+
+    /// 站在 `at` 時，`git apply` 的每個 patch 檔都讀不到（所以什麼都不會改）：都直接寫出來、落在上層裡、硬碟上沒有，
+    /// 也不在自己的資料夾裡（同一行前面就寫得出來）。沒給檔就是從標準輸入讀，不算。
+    fn missing(&mut self, at: &At, patches: &[Word]) -> bool {
+        let one = |look: &mut Self, w: &Word| {
+            let list = look.from(std::slice::from_ref(at), w).unwrap_or_default();
+            let gone = |p: &At| {
+                let text = p.word.tidy().text().unwrap_or_default();
+                p.stays().is_some() && !look.own.iter().any(|o| Path::new(&text).starts_with(o))
+            };
+            !w.is("-") && !list.is_empty() && list.iter().all(gone)
+        };
+        !patches.is_empty() && patches.iter().all(|w| one(self, w))
     }
 
     /// 人可能在的資料夾。`cd web && npm test; cd ..; git add -A` 的 `dirs` 含「`cd web` 失敗、`cd ..` 退到自己資料夾
@@ -257,7 +336,7 @@ impl<'a> Look<'a> {
     /// 哪一個上層裡（`above`），之後不跟包住那個上層的位置比（`foreman.db-work` 本來就整個在保護位置裡）。
     ///
     /// 放過的前提是真的 `cd` 失敗也做不了事，所以下面幾種不記或不算：上層或它的上面已經有 git 專案（`has_git`）、
-    /// 這一行在那裡開一個（`made`、`At::plant`）、另外指定 `--git-dir`、不必有 git 專案的 `git apply`、
+    /// 這一行在那裡開一個（`made`、`At::plant`）、另外指定 `--git-dir`、`git apply` 讀得到 patch（`missing`）、
     /// 那個路徑真的在硬碟上（`At::stays`）。
     ///
     /// 硬碟看的是判的當下，所以同一行裡先用別的指令把 `.git`、捷徑或資料夾放到外面（`cp -r .git ../..`、
@@ -388,6 +467,11 @@ impl At {
     }
 }
 
+/// `init`、`clone` 會不會開在人在的地方：沒寫目的地，或只寫了 `--separate-git-dir`（縮寫也認；連目的地一起寫的也算進來）。
+fn here(call: &Call, to: &[Word]) -> bool {
+    to.is_empty() || call.args.iter().any(|w| w.starts().starts_with("--se"))
+}
+
 /// 這個資料夾在不在一個 git 專案裡。
 fn has_git(dir: &Path) -> bool {
     dir.ancestors()
@@ -407,16 +491,19 @@ fn only<'p>(ctx: &Context, places: impl Iterator<Item = &'p Place>) -> Context {
 fn named(ctx: &Context, path: &Word) -> Context {
     let segs = path.tidy().split('/');
     let clear = |w: &Word, name: &str| !w.parts().contains(&Part::Unknown) && w.may_be(name);
+    // 整段是 `*` 的不算寫出來（`"$D"/*/config`），除非再上一層寫出來了（`"$X"/.local/*/foreman`）。
+    let star = |w: &Word| matches!(w.parts(), [Part::Glob(g)] if g == "*");
     let near = |p: &&Place| {
         let at = ctx.place_path(p);
         let name = |p: Option<&Path>| {
             let name = p.and_then(Path::file_name).unwrap_or_default();
             name.to_string_lossy().into_owned()
         };
+        let top = name(at.parent().and_then(Path::parent));
         let (dir, name) = (name(at.parent()), name(Some(&at)));
         let group = p.kind == PlaceKind::Control && (p.prefix || name.ends_with("-repos"));
         let special = name.starts_with('.') || name.contains('-');
-        let starts = |w: &Word| p.prefix && w.starts().starts_with(&name);
+        let starts = |w: &Word| w.starts().starts_with(&name);
         // 只看得出一兩個字的（`${n}s`）對得上太多平常名字，不算。
         let some = |w: &Word| {
             let one = |p: &Part| matches!(p, Part::Text(t) if t.len() > 2);
@@ -424,9 +511,10 @@ fn named(ctx: &Context, path: &Word) -> Context {
         };
         let data = group && segs.iter().any(some);
         data || (special && segs.iter().any(|w| clear(w, &name) || starts(w)))
-            || segs
-                .windows(2)
-                .any(|w| clear(&w[0], &dir) && clear(&w[1], &name))
+            || (1..segs.len()).any(|i| {
+                let known = !star(&segs[i - 1]) || (i > 1 && clear(&segs[i - 2], &top));
+                known && clear(&segs[i - 1], &dir) && clear(&segs[i], &name)
+            })
     };
     only(ctx, ctx.places.iter().filter(near))
 }
@@ -693,6 +781,9 @@ fn is_github(host: &Word) -> bool {
 const GIT_READS: &str = " status log diff show rev-parse rev-list ls-files ls-tree ls-remote cat-file \
 blame grep describe shortlog name-rev merge-base for-each-ref show-ref diff-tree diff-index \
 diff-files check-ignore count-objects help version ";
+/// 會照參數寫檔的底層子指令（git 2.43）。
+const GIT_WRITERS: &str = " mailinfo mailsplit index-pack pack-objects interpret-trailers read-tree \
+fast-import fast-export multi-pack-index commit-graph ";
 /// 子指令前面帶值的選項（git 2.43）；漏了的，它的值會被當成子指令。
 const GIT_VALUED: &[&str] = &[
     "-C",
@@ -822,8 +913,32 @@ impl Git {
             "remote" => lists() || first("get-url"),
             "stash" => first("list"),
             "config" => matches!(setting(&self.rest), Setting::Read),
+            // 只看不改：出現別的選項就當成會改。
+            "apply" => {
+                let shows = ["--check", "--stat", "--numstat", "--summary"];
+                let plain = |w: &Word| {
+                    let text = w.text();
+                    text.is_some_and(|t| !t.starts_with('-') || shows.contains(&t.as_str()))
+                };
+                self.rest.iter().all(plain)
+                    && shows.iter().any(|s| self.rest.iter().any(|w| w.is(s)))
+            }
+            "merge-file" => self.rest.iter().any(|w| w.is("-p") || w.is("--stdout")),
             _ => listed(GIT_READS, sub) && option(&self.rest, "", "--output").is_empty(),
         }
+    }
+
+    /// `git apply` 要讀的 patch 檔。
+    fn patches(&self) -> Vec<Word> {
+        let valued = [
+            "-C",
+            "-p",
+            "--directory",
+            "--exclude",
+            "--include",
+            "--whitespace",
+        ];
+        flags(&spelled(&self.rest, &valued), &valued).1
     }
 
     /// 除了所在資料夾，還會寫到的地方：只有這幾個子指令看參數裡的路徑。
@@ -833,7 +948,23 @@ impl Git {
         match sub {
             "config" => option(rest, "-f", "--file"),
             "worktree" => after(1),
-            "merge-file" => after(0),
+            // 只寫第一個檔；前面有看不出來的（可能是選項），就一路看到第一個寫出來的。
+            "merge-file" => {
+                let valued = ["-L", "--marker-size", "--diff-algorithm"];
+                let (_, files) = flags(&spelled(rest, &valued), &valued);
+                let first = files.iter().position(|w| w.text().is_some());
+                let n = first.map_or(files.len(), |i| i + 1);
+                files.into_iter().take(n).collect()
+            }
+            // 底層的子指令：寫到哪直接寫在參數裡，不必有 git 專案。每個參數、`--名字=值`、`-o值` 都看。
+            _ if listed(GIT_WRITERS, sub) => {
+                let mut out: Vec<Word> = after(0);
+                out.extend(option(rest, "-o", "--output"));
+                let (list, _) = flags(rest, &[]);
+                let long = list.into_iter().filter(|f| f.name.starts_with("--"));
+                out.extend(long.filter_map(|f| f.value));
+                out
+            }
             "apply" => option(rest, "", "--directory"),
             "clone" | "init" => {
                 let (_, places) = flags(&spelled(rest, CLONE_VALUED), CLONE_VALUED);
@@ -989,8 +1120,9 @@ fn gh_targets(call: &Call) -> Option<Vec<Word>> {
         let (list, _) = flags(rest, DOWNLOAD_VALUED);
         let to = |f: &Flag| ["-D", "--dir", "-O", "--output"].contains(&f.name.as_str());
         let values = list.into_iter().filter(to).filter_map(|f| f.value);
-        // gh 的短選項可以寫 `-O=檔`，等號不算。
-        return Some(values.map(|v| v.after("=").unwrap_or(v)).collect());
+        // `-O=檔` 的等號不算、`-O =檔` 的是檔名：這裡分不出來，兩種都比。
+        let both = |v: Word| v.after("=").into_iter().chain([v]);
+        return Some(values.flat_map(both).collect());
     }
     if !((top.is("repo") || top.is("gist")) && sub.is("clone")) {
         return None;

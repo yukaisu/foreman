@@ -456,10 +456,152 @@ const COPIES: &[(&str, &str)] = &[
         OK,
         "cd web && npm test && cd .. && git init -q /tmp/r && git add -A",
     ),
+    // 看不出開在哪：`$(pwd)` 就是上層，分不出來，寧可請 AI 分兩次下。
+    (
+        COPY,
+        "cd web; ls; cd ..; git -C $T init -q; git commit -am x",
+    ),
     (
         OK,
         "cd web; ls; cd ..; T=$(mktemp -d); git -C $T init -q; git commit -am x",
     ),
+    (
+        OK,
+        "T=$(mktemp -d) && cd $T && git init && mkdir a && cd a && touch x && cd .. && git add -A",
+    ),
+    (
+        COPY,
+        "cd web; ls; cd ..; export TMPDIR=.; T=$(mktemp -d); git -C $T init -q; git add -A",
+    ),
+    (
+        COPY,
+        "cd web; ls; cd ..; git -C $(mktemp -d)/../..$X init -q; git add -A",
+    ),
+    (
+        COPY,
+        "cd web; ls; cd ..; git -C ../.g$X init -q; git add -A",
+    ),
+    (
+        COPY,
+        "cd n/n; cd ../..; git -C $(pwd) init -q; git clean -qffdx",
+    ),
+    (
+        COPY,
+        "cd n; cd ..; git clone -q --separate-git-dir=\"$(pwd)/.git\" j1 /tmp/t; git clean -qffdx",
+    ),
+    (
+        COPY,
+        "git clone -q --separate-git-dir=../../../.git . /tmp/t; cd n/n/n; cd ../../..; git clean -qffdx",
+    ),
+    (
+        COPY,
+        "git init -q --separate-git-dir=../../../.git /tmp/t; cd n/n/n; cd ../../..; git clean -qffdx",
+    ),
+    (
+        COPY,
+        "git --git-dir=../../../../../../.git init -q; cd n/n/n/n/n/n; cd ../../../../../..; git clean -qffdx",
+    ),
+    (
+        COPY,
+        "GIT_DIR=../../../../../../.git git init -q; cd n/n/n/n/n/n; cd ../../../../../..; git clean -qffdx",
+    ),
+    (
+        COPY,
+        "git checkout-index -a --prefix=../../../.git/; cd n/n/n; cd ../../..; git clean -qffdx",
+    ),
+    (
+        COPY,
+        "cd n/n; cd ../..; git init -q --separate-git-dir=/tmp/g; git clean -qffdx",
+    ),
+    (
+        COPY,
+        "cd n/n; cd ../..; git clone -q /tmp/t; mv t/.git .; git clean -qffdx",
+    ),
+    (
+        OK,
+        "cd web && ls && cd .. && git add -A && git commit -m clone",
+    ),
+    (OK, "cd web; ls; cd ..; git checkout -b clone"),
+    (
+        OK,
+        "cd web; ls; cd ..; git log --output-indicator-new=x; gh pr checkout 3; git add -A",
+    ),
+    (OK, "cd web; ls; cd ..; git config -f $X a.b c; git add -A"),
+    (
+        OK,
+        "cd crates/foreman && cargo test; cd ../..; git apply x.patch",
+    ),
+    (
+        OK,
+        "cd web && npm test; cd ..; git apply -p 1 a.patch b/c.patch",
+    ),
+    (
+        OK,
+        "cd web && npm test; cd ..; git apply --check /tmp/x.patch",
+    ),
+    (OK, "git -C ../../foreman.db-repos/j1 apply --stat x.patch"),
+    (
+        COPY,
+        "git -C ../../foreman.db-repos/j1 apply --stat --apply x.patch",
+    ),
+    (COPY, "git -C ../../foreman.db-repos/j1 apply x.patch"),
+    (COPY, "cd n; cd ..; git apply /tmp/x.patch"),
+    (COPY, "cd n; cd ..; git apply a.patch /tmp/x.patch"),
+    (COPY, "cd n; cd ..; git apply -p 1 <j1/y.patch"),
+    (COPY, "cd n; cd ..; git apply - <j1/y.patch"),
+    (COPY, "cd n; cd ..; git apply $P"),
+    (
+        OK,
+        "git merge-file -p ../../foreman.db-repos/j1/a.rs base a.rs",
+    ),
+    (
+        OK,
+        "git merge-file -L ours a.rs ../../foreman.db-repos/j1/a.rs b.rs",
+    ),
+    (
+        COPY,
+        "git merge-file -L ours ../../foreman.db-repos/j1/a.rs base a.rs",
+    ),
+    (
+        COPY,
+        "git merge-file $Q ../../foreman.db-repos/j1/a.rs base a.rs",
+    ),
+    (
+        COPY,
+        "git mailinfo ../../foreman.db-repos/j1/a.rs /tmp/p <a.rs",
+    ),
+    (COPY, "git mailsplit -o../../foreman.db-repos/j1 mail"),
+    (
+        COPY,
+        "git index-pack -o ../../foreman.db-repos/j1/a.rs x.pack",
+    ),
+    (
+        COPY,
+        "git interpret-trailers --in-place ../../foreman.db-repos/j1/a.rs",
+    ),
+    (
+        COPY,
+        "git read-tree --index-output=../../foreman.db-repos/j1/a HEAD",
+    ),
+    (
+        OK,
+        "git log -1 --format=%B | git interpret-trailers --parse",
+    ),
+    (
+        OK,
+        "for d in \"$D\"/*/; do git -C \"$d/config\" add -A; done",
+    ),
+    (OK, "git -C \"$D\"/*/foreman pull"),
+    (COPY, "git archive -o \"$X/.ssh$Y\" HEAD"),
+    (
+        COPY,
+        "gh release download v1 -D =/../../../foreman.db-repos/j1",
+    ),
+    (
+        COPY,
+        "gh release download v1 -AO -O ../../foreman.db-repos/j1/a",
+    ),
+    (COPY, "gh run download 1 -nD -D ../../foreman.db-repos/j1"),
     (
         OK,
         "cd web; ls; cd ..; gh repo clone a/b /tmp/b; git add -A",
@@ -998,6 +1140,7 @@ fn stepping_out_looks_at_the_disk() {
         std::fs::create_dir_all(data.join(dir)).unwrap();
     }
     std::os::unix::fs::symlink(home.join(".local"), home.join("link")).unwrap();
+    std::fs::write(data.join("foreman.db-work/there.patch"), "").unwrap();
     let ctx = ctx_at(&home);
     let by = |command: &str| {
         let ask = Ask {
@@ -1021,6 +1164,12 @@ fn stepping_out_looks_at_the_disk() {
         (COPY, "cd n; cd ..; git -C j2 rm -qf a.rs"),
         (COPY, "cd n/n; cd ../..; git init -q --bare .git"),
         (COPY, "cd n; cd ../j2; git rm -qf a.rs"),
+        (
+            COPY,
+            "git init -q --bare ~/link/share/.git; cd n/n/n; cd ../../..; git clean -qffdx",
+        ),
+        (OK, "cd web && npm test; cd ..; git apply x.patch"),
+        (COPY, "cd web && npm test; cd ..; git apply there.patch"),
         (
             COPY,
             "cd n/n; cd ../..; git -C foreman.db-repos/j1 rm -qf a.rs",
