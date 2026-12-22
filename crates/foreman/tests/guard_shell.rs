@@ -3,7 +3,7 @@
 //! 保護不到：還沒找到的讀錯寫法；規則拿拆開的結果怎麼判（歸各條規則自己的測試）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use foreman::guard::shell::{Line, Part, Stuck, Word, Wrap, flags, read};
+use foreman::guard::shell::{Line, Part, Stuck, Word, Wrap, flags, read, read_within};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -558,7 +558,11 @@ fn flags_and_the_rest() {
     }
 }
 
-/// 展開有上限、很快做完（平常不到一秒；上限寫 5 秒是留給機器忙的時候）：多值的變數、巢狀迴圈、很多 `cd` 乘很多 `Run`。
+/// 證明「不靠時限停」的兩支用的：程式平常只等 5 秒，GitHub 那兩顆核心同時跑四個測試檔時，半秒的也會被擠過 5 秒。
+/// 停下的原因寫著是哪個上限，所以放寬它還是抓得到「全靠時限才停」。
+const ROOMY: Duration = Duration::from_secs(30);
+
+/// 展開有上限、不靠時限停下來（平常不到一秒）：多值的變數、巢狀迴圈、很多 `cd` 乘很多 `Run`。
 #[test]
 fn stays_small_and_quick() {
     let ten = "1 2 3 4 5 6 7 8 9 10";
@@ -595,14 +599,12 @@ fn stays_small_and_quick() {
     ];
     for (command, ok) in table {
         let started = Instant::now();
-        let got = read(&command, Path::new(CWD), Path::new("/home/u"));
+        let got = read_within(&command, Path::new(CWD), Path::new("/home/u"), ROOMY);
         let short: String = command.chars().take(80).collect();
-        assert_eq!(got.is_ok(), ok, "{short} {:?}", got.err());
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "{short} {:?}",
-            started.elapsed()
-        );
+        let why = got.as_ref().err().cloned().unwrap_or_default();
+        assert_eq!(got.is_ok(), ok, "{short} {why}");
+        assert_ne!(why, "解析太久", "{short}");
+        assert!(started.elapsed() < ROOMY, "{short} {:?}", started.elapsed());
         assert!(got.map_or(0, |l| l.runs.len()) <= 4_096, "{short}");
     }
 }
@@ -1438,7 +1440,7 @@ fn survives_huge_commands() {
     ];
     let one = |(want, command): &(&str, String)| {
         let started = Instant::now();
-        let got = read(command, Path::new(CWD), Path::new("/home/u"));
+        let got = read_within(command, Path::new(CWD), Path::new("/home/u"), ROOMY);
         // 規則會在自己的執行緒上找好幾個名字，那段沒有時限，一起量。
         if let Ok(l) = &got {
             for name in ["git", "gh", "sh", "a"] {
@@ -1453,8 +1455,7 @@ fn survives_huge_commands() {
         };
         let short: String = command.chars().take(60).collect();
         let why = got.err().unwrap_or("讀得懂".to_string());
-        (!ok || took >= Duration::from_secs(5))
-            .then(|| format!("{short}\n  要「{want}」得「{why}」{took:?}"))
+        (!ok || took >= ROOMY).then(|| format!("{short}\n  要「{want}」得「{why}」{took:?}"))
     };
     // 四條一起跑，整支約少等三分之二。
     let wrong: Vec<String> = std::thread::scope(|s| {

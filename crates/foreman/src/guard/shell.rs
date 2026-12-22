@@ -31,7 +31,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 // 上限。平常的指令（真的 AI 下過的 353 條）離每一個都很遠；碰到就是不准，AI 會收到「分成幾次下」。
-// 要放寬：先有真的指令被擋的例子，改完重跑 `stays_small_and_quick` 與 `survives_huge_commands`，要不倒、5 秒內。
+// 要放寬：先有真的指令被擋的例子，改完重跑 `stays_small_and_quick` 與 `survives_huge_commands`，要不倒、不靠時限停，平常一秒內。
 
 /// 語法疊幾層（括號、大括號、`if`、`$(…)` 都算），不讓這裡的遞迴用完堆疊。平常不到 10 層。
 const MAX_DEPTH: usize = 100;
@@ -83,7 +83,6 @@ const NOWHERE: &str = "/\u{E001}/\u{E001}";
 /// 往裡面那一行傳「看不出來的一段」用的記號（私用區字元）；原文真的有這個字時也當看不出來。
 const MARK: char = '\u{E000}';
 
-/// 一次 Bash 詢問拆開的結果；不是 Bash 回 `Ok(None)`。讀不懂、疊太深、解析途中當掉回 `Err`。
 pub fn of(ask: &Ask, ctx: &Context) -> Result<Option<Line>, String> {
     if ask.tool != "Bash" {
         return Ok(None);
@@ -99,7 +98,19 @@ pub fn command(ask: &Ask) -> Result<&str, String> {
         .ok_or_else(|| "Bash 的 command 缺或不是字串".to_string())
 }
 
+/// 拆一行指令。讀不懂、疊太深、展開太多、解析途中當掉、解析太久回 `Err`。
 pub fn read(command: &str, cwd: &Path, home: &Path) -> Result<Line, String> {
+    read_within(command, cwd, home, PATIENCE)
+}
+
+/// 同 `read`，自己給時限。給測試用：要證明的是「別的上限先擋住、不靠時限」，
+/// 在只有兩顆核心、同時跑四個測試檔的 GitHub 上，平常半秒的也會被擠過 5 秒。
+pub fn read_within(
+    command: &str,
+    cwd: &Path,
+    home: &Path,
+    patience: Duration,
+) -> Result<Line, String> {
     if !cwd.is_absolute() {
         return Err(format!("工作資料夾「{}」不是絕對路徑", cwd.display()));
     }
@@ -109,7 +120,7 @@ pub fn read(command: &str, cwd: &Path, home: &Path) -> Result<Line, String> {
     let (src, cwd, home) = (command.to_string(), cwd.to_path_buf(), home.to_path_buf());
     let (tell, told) = std::sync::mpsc::channel();
     let work = move || {
-        let mut r = Reader::new(&cwd, &home);
+        let mut r = Reader::new(&cwd, &home, patience);
         let done = r.program(&src).and_then(|()| r.functions());
         r.runs.sort_by_key(|(order, _)| *order);
         let runs = r.runs.into_iter().map(|(_, run)| run).collect();
@@ -119,7 +130,7 @@ pub fn read(command: &str, cwd: &Path, home: &Path) -> Result<Line, String> {
     // 等不到就回錯、不等它做完。走語法樹那半自己看時間會停；套件解析那半停不下來，靠 `too_deep` 先擋。
     let thread = std::thread::Builder::new().stack_size(STACK).spawn(work);
     let thread = thread.map_err(|e| format!("起不了解析用的執行緒：{e}"))?;
-    let got = told.recv_timeout(PATIENCE);
+    let got = told.recv_timeout(patience);
     // 不能就這樣放掉（drop）：放掉的瞬間它剛好自己結束，glibc 會去寫已經還給系統的堆疊、整支程式倒掉
     // （glibc 2.39 上約千萬次碰到一次，倒在 `pthread_detach`；64 MB 的堆疊一用完就還，所以才會踩到）。
     // 有答案、當掉都是快結束了，等它；還在跑的記在 `STUCK`，之後再收。測試碰不到這個時間差，改這裡要小心。
@@ -1052,7 +1063,7 @@ fn options() -> ParserOptions {
 }
 
 impl Reader {
-    fn new(cwd: &Path, home: &Path) -> Reader {
+    fn new(cwd: &Path, home: &Path, patience: Duration) -> Reader {
         let cwd = Word::new(&cwd.to_string_lossy());
         Reader {
             home: home.to_string_lossy().into_owned(),
@@ -1083,7 +1094,7 @@ impl Reader {
             quiet: false,
             shells: 0,
             cost: 0,
-            until: Instant::now() + PATIENCE,
+            until: Instant::now() + patience,
             single: false,
             wide: false,
         }
