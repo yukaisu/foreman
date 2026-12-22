@@ -1261,6 +1261,15 @@ fn many_folders_stop_early() {
     assert_eq!(denied_by(RULES, &line), COPY);
     let took = started.elapsed();
     assert!(took < Duration::from_secs(3), "{took:?}");
+    // 幾萬段的路徑：逐段比就好，不能每段都重組整個路徑。
+    for start in ["a$X/", "..$X/"] {
+        let line = format!("P0=\"{start}\"; {twice}git worktree add \"/$P7\"");
+        let started = Instant::now();
+        denied_by(RULES, &line);
+        let took = started.elapsed();
+        println!("{start}：{took:?}");
+        assert!(took < Duration::from_secs(5), "{start} {took:?}");
+    }
     // 換過好幾個資料夾之後連下很多次 git 是平常事。
     let line = format!("{cds}{}", "git add a; ".repeat(60));
     let started = Instant::now();

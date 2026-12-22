@@ -12,33 +12,9 @@ const MAX_NAME: usize = 255;
 /// 變數一路加倍能組出幾萬個，每個位置都要從頭比一次，一行要好幾秒。比得更快時可以放大。
 const MAX_PIECES: usize = 64;
 
-/// 同 `hit_as`；`..$X`、`.$X.` 的 `$X` 可以是空的，整段就是 `..`，兩種都比。
-pub fn hit<'a>(ctx: &'a Context, act: Act, path: &Word) -> Result<Option<&'a Place>, String> {
-    let mut found = false;
-    let mut up = |seg: Word| {
-        let vague = seg.parts().contains(&Part::Unknown);
-        let sure = |p: &Part| match p {
-            Part::Text(t) => t.clone(),
-            Part::Glob(g) => g.clone(),
-            Part::Unknown => String::new(),
-        };
-        let dots = vague && seg.parts().iter().map(sure).collect::<String>() == "..";
-        found |= dots;
-        if dots { Word::new("..") } else { seg }
-    };
-    let mut list = path.split('/').into_iter();
-    // 開頭就看不出來的（`$X..`）不知道從哪算起，照舊。
-    let first = list.next().unwrap_or_default();
-    let back = list.fold(first, |all, s| all.join("/", &up(s)));
-    if found && let Some(place) = hit_as(ctx, act, &back)? {
-        return Ok(Some(place));
-    }
-    hit_as(ctx, act, path)
-}
-
 /// `path` 要先換成絕對的（`Word::paths_from`），或開頭就看不出來。碰得到回那一處；算不出真的在哪回 `Err`。
 /// 會讀檔案系統（跟捷徑），一次約 0.1 毫秒以上：同一行裡同一個路徑，呼叫的一方只問一次。
-fn hit_as<'a>(ctx: &'a Context, act: Act, path: &Word) -> Result<Option<&'a Place>, String> {
+pub fn hit<'a>(ctx: &'a Context, act: Act, path: &Word) -> Result<Option<&'a Place>, String> {
     // 自己的輸入輸出：真的位置每支程式不同，`real` 會回錯。轉去哪個檔由看轉向的規則管。
     if ["/dev/stdin", "/dev/stdout", "/dev/stderr"]
         .iter()
@@ -46,8 +22,35 @@ fn hit_as<'a>(ctx: &'a Context, act: Act, path: &Word) -> Result<Option<&'a Plac
     {
         return Ok(None);
     }
+    let segs = path.split('/');
+    // `..$X`、`.$X.` 的 `$X` 可以是空的，整段就是 `..`：兩種都比。開頭那段（`$X..`）不知道從哪算起，照舊。
+    let up = |seg: &Word| {
+        let sure = |p: &Part| match p {
+            Part::Text(t) | Part::Glob(t) => t.clone(),
+            Part::Unknown => String::new(),
+        };
+        let short = seg.parts().len() <= MAX_PIECES && seg.parts().contains(&Part::Unknown);
+        short && seg.parts().iter().map(sure).collect::<String>() == ".."
+    };
+    if segs.iter().skip(1).any(up) {
+        let one = |(i, s): (usize, &Word)| {
+            if i > 0 && up(s) {
+                Word::new("..")
+            } else {
+                s.clone()
+            }
+        };
+        let back: Vec<Word> = segs.iter().enumerate().map(one).collect();
+        if let Some(place) = hit_segs(ctx, act, &back)? {
+            return Ok(Some(place));
+        }
+    }
+    hit_segs(ctx, act, &segs)
+}
+
+fn hit_segs<'a>(ctx: &'a Context, act: Act, path: &[Word]) -> Result<Option<&'a Place>, String> {
     let mut names: Vec<Name> = Vec::new();
-    for seg in path.split('/') {
+    for seg in path {
         match seg.parts() {
             [] => {}
             [Part::Unknown] => names.push(Name::Unknown),
