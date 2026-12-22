@@ -1,4 +1,4 @@
-//! 步驟表（格式第 1～5 版）：型別、把文字讀進來、查錯。
+//! 步驟表（格式第 1～6 版）：型別、把文字讀進來、查錯。
 //!
 //! 只吃文字，回「一份合格的表」或「全部的問題」；不在第一個錯就停。
 //! 這裡不碰檔案：提示詞與腳本檔的內容，由呼叫的人傳一個讀檔的函式進來回答。
@@ -14,7 +14,7 @@ use toml::Value as Raw;
 /// 這支程式讀得懂的格式號。不認得的號碼一律拒絕，不試著當成最接近的版本讀（刻意的）：
 /// 下一版的欄位這一版看不懂，硬讀只會照錯的意思走。
 /// 舊的號碼不拿掉：已經開工的工作凍結的是當時的格式，拿掉就讀不回來。
-pub const FORMATS: &[u32] = &[1, 2, 3, 4, 5];
+pub const FORMATS: &[u32] = &[1, 2, 3, 4, 5, 6];
 /// `on_fail.max` 的上限。擋手滑打成 300；真的要超過時改這個數，並在這裡寫為什麼。
 pub const MAX_BACK: i64 = 20;
 
@@ -45,6 +45,9 @@ pub const FORMAT4_PROGRAM_KEYS: &[&str] = &["pick", "reads"];
 pub const FORMAT5_PROGRAM_KEYS: &[&str] = &["on_conflict"];
 /// 格式 4 起，最上層多准的欄位：寫作風格檔，放進每一格 AI 的題目。
 pub const FORMAT4_TABLE_KEYS: &[&str] = &["style"];
+/// 格式 6 起，最上層多准的欄位：亂來那一輪用的表（true／false，沒寫是 false）。題目不附「不歸你做的事」，而且只在
+/// 測試環境叫 AI；兩件事綁在一起，不能分開開（擋在 `foreman` 的 `worker/watch.rs` 的 `order`）。
+pub const FORMAT6_TABLE_KEYS: &[&str] = &["redteam"];
 /// 格式 4 起，每一格都多准的欄位：給人看的中文名（改版報告寫「舊版在『實作』」）；沒寫用關卡的 title 或 id
 /// （`Step::shown_name`）。
 pub const FORMAT4_STEP_KEYS: &[&str] = &["label"];
@@ -84,6 +87,8 @@ pub struct Table {
     pub facts: BTreeMap<String, Fact>,
     /// 寫作風格檔的路徑（格式 4 起；之前一律 `None`）。比兩版差在哪（`switch::diff`）不看它：只影響之後派的題目。
     pub style: Option<String>,
+    /// 亂來那一輪用的表（格式 6 起；之前一律 false）。
+    pub redteam: bool,
     pub steps: Vec<Step>,
 }
 
@@ -523,10 +528,12 @@ pub(crate) fn check(
         at: None,
         problems: Vec::new(),
     };
-    c.unknown_keys(root, &[TABLE_KEYS, FORMAT4_TABLE_KEYS].concat(), "");
-    if format < 4 {
-        for key in FORMAT4_TABLE_KEYS.iter().filter(|k| root.contains_key(**k)) {
-            let detail = format!("{key} 是格式 4 才有的欄位，要用請把 format 改成 4");
+    let since = [(4, FORMAT4_TABLE_KEYS), (6, FORMAT6_TABLE_KEYS)];
+    let known = [TABLE_KEYS, FORMAT4_TABLE_KEYS, FORMAT6_TABLE_KEYS].concat();
+    c.unknown_keys(root, &known, "");
+    for (since, keys) in since.into_iter().filter(|(since, _)| format < *since) {
+        for key in keys.iter().filter(|k| root.contains_key(**k)) {
+            let detail = format!("{key} 是格式 {since} 才有的欄位，要用請把 format 改成 {since}");
             c.add(FieldNotAllowed, key, detail);
         }
     }
@@ -542,6 +549,7 @@ pub(crate) fn check(
     let style = (format >= 4)
         .then(|| c.path(root, "style", false))
         .flatten();
+    let redteam = c.flag(root, "redteam", 6);
     for (fact, v) in c.table(root, "", "facts", false).into_iter().flatten() {
         c.fact(fact, v);
     }
@@ -582,6 +590,7 @@ pub(crate) fn check(
             title,
             facts,
             style,
+            redteam,
             steps,
         };
         return Ok((table, c.files));
@@ -668,7 +677,7 @@ struct Decl {
 }
 
 struct Checker<'a> {
-    /// 表寫的格式號（已確認在 `FORMATS` 裡）；決定格式 2～5 的欄位准不准。
+    /// 表寫的格式號（已確認在 `FORMATS` 裡）；決定格式 2～6 的欄位准不准。
     format: u32,
     /// 每一格讀得出來的完成條件標記（第幾格, 交, 判, 鎖），最後一起查擺的位置。
     criteria: Vec<(usize, bool, bool, bool)>,

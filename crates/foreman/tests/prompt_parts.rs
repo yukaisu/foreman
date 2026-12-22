@@ -655,6 +655,7 @@ fn the_rules_note_follows_the_order() {
         &[
             "控制程式不准：",
             "不要換一種寫法重試同一件事",
+            "`gh` 在這裡沒有登入 GitHub",
             "`.claude/` 與 `.git/` 裡的設定不要改，用指令也不要",
         ],
     );
