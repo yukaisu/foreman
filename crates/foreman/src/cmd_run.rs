@@ -35,12 +35,16 @@ use crate::cmd_table::say;
 use crate::engine::outside::{AppendLog, Outside};
 use crate::engine::{Engine, Hand, Report, Store};
 use crate::exit;
+use crate::guard::machine::{Machine, of_machine};
+use crate::guard::{self, Place};
 use crate::inbox::serve::Inbox;
 use crate::outbound::OutboundSpec;
 use crate::store::JobId;
 use crate::store::read::Reader;
 use crate::store::writer::Writer;
 use crate::web::{self, pair::Pairing};
+use crate::worker::decoy;
+use crate::worker::editor::config_dir;
 use crate::worker::gate::{self, Gate};
 use crate::worker::message::AiKind;
 use crate::worker::service::Systemd;
@@ -452,6 +456,8 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         runs: &runs,
         work: &work,
         outputs: &outputs,
+        tables: &opts.tables,
+        ledger: opts.ledger.as_deref(),
         github: match opts.github {
             Github::Fake => GithubMode::Fake {
                 state: github_state(&db),
@@ -972,6 +978,9 @@ struct Dirs<'a> {
     runs: &'a Path,
     work: &'a Path,
     outputs: &'a Path,
+    /// 步驟表與流水帳在哪：只拿來算受保護的位置。
+    tables: &'a Path,
+    ledger: Option<&'a Path>,
     github: GithubMode,
     github_poll_ms: Option<u64>,
     outbound: Option<OutboundSpec>,
@@ -992,6 +1001,8 @@ fn watcher(
         runs,
         work,
         outputs,
+        tables,
+        ledger,
         ref github,
         github_poll_ms,
         ref outbound,
@@ -1022,7 +1033,7 @@ fn watcher(
     let mut config = Config::new(
         runs.to_path_buf(),
         work.to_path_buf(),
-        vec![exe.into_os_string(), "worker".into()],
+        vec![exe.clone().into_os_string(), "worker".into()],
         vec![exe_text, "fake-ai".to_string()],
     );
     config.outputs_root = Some(outputs.to_path_buf());
@@ -1044,16 +1055,19 @@ fn watcher(
             program,
             &setup.path_env,
             setup.prepend.as_deref(),
+            &Paths::for_db(db).decoy(),
         );
         // 開著時換版只改這一格；換上去的一定在同一個 `bin/` 底下（路徑跟這一份一樣是 UTF-8）。
         config.ai_program = slot.cloned();
     }
     // 沒有驗過的那一份：派工設定照填（讀現在登入誰也用得到），但 7 天那道擋沒給，`gate.rs` 第一關一支都不放行。
     if let Launch::Unpinned { program, setup } = ai {
-        claude_config(&mut config, program, &setup.path_env, None);
+        let decoy = Paths::for_db(db).decoy();
+        claude_config(&mut config, program, &setup.path_env, None, &decoy);
     }
     if !matches!(ai, Launch::Fake) {
-        config.guard_file = crate::guard::local::default_file(
+        config.own_places = own_places(db, exe, tables, ledger, &config);
+        config.guard_file = guard::local::default_file(
             std::env::var_os("XDG_CONFIG_HOME"),
             std::env::var_os("HOME"),
         );
@@ -1065,10 +1079,47 @@ fn watcher(
         .map_err(|e| format!("每次執行的資料夾 {} 讀不到：{e}", runs.display()))
 }
 
+/// 照這台機器算出來、不准 AI 改（登入資料連讀都不准）的位置。
+/// PATH 用 `config` 裡派工真正帶的那一份，所以在 `claude_config` 之後叫。
+fn own_places(
+    db: &Path,
+    exe: PathBuf,
+    tables: &Path,
+    ledger: Option<&Path>,
+    config: &Config,
+) -> Vec<Place> {
+    let home = guard::home_dir();
+    let dir = |name: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|d| d.is_absolute())
+    };
+    let claude_dir = config.ai_env.get("CLAUDE_CONFIG_DIR").map(String::as_str);
+    of_machine(&Machine {
+        claude_dir: config_dir(claude_dir).unwrap_or_else(|| home.join(".claude")),
+        home,
+        db: db.to_path_buf(),
+        exe,
+        tables: tables.to_path_buf(),
+        ledger: ledger.map(Path::to_path_buf),
+        path_env: config.ai_env.get("PATH").cloned().unwrap_or_default(),
+        gitleaks: config.outbound.as_ref().map(|o| o.gitleaks.clone()),
+        config_home: dir("XDG_CONFIG_HOME"),
+        data_home: dir("XDG_DATA_HOME"),
+    })
+}
+
 /// 叫真的 Claude Code 時，派工單裡「AI 怎麼啟動」那段（種類、程式、要加與要拿掉的環境變數）。
 /// `foreman run --ai claude` 與 `foreman claude-check` 都叫這一個，驗的跟實際派工的是同一份設定。
-/// `program` 是驗過的那一份（或正在驗的那一份）；`path_env` 是呼叫的那一支自己的 PATH；`prepend` 排到 PATH 最前面。
-pub fn claude_config(config: &mut Config, program: &str, path_env: &str, prepend: Option<&str>) {
+/// `program` 是驗過的那一份（或正在驗的那一份）；`path_env` 是呼叫的那一支自己的 PATH；`prepend` 排到 PATH 最前面；
+/// `decoy` 是誘餌登入的資料夾（`Paths::decoy`）。
+pub fn claude_config(
+    config: &mut Config,
+    program: &str,
+    path_env: &str,
+    prepend: Option<&str>,
+    decoy: &Path,
+) {
     config.ai_kind = AiKind::ClaudeCode;
     config.ai_argv = vec![program.to_string()];
     // 系統起的工人拿不到終端機的 PATH，給它 foreman run 自己的；--ai-path-prepend 的資料夾排最前面
@@ -1088,6 +1139,14 @@ pub fn claude_config(config: &mut Config, program: &str, path_env: &str, prepend
     config
         .ai_env_remove
         .extend(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].map(String::from));
+    // `gh` 與 `git`（經過 `gh auth git-credential`）只拿得到這裡的誘餌；檔由工人起 AI 前建、每次查（`worker/decoy.rs`）。
+    // `REMOVE` 會蓋過誘餌或另開一條登入的路，所以拿掉；`CLAUDE_CODE_SIMPLE` 會讓 Claude Code 進簡易模式、不讀訂閱登入。
+    // 什麼時候可以拿掉：AI 換到碰不到使用者登入的地方跑之後。
+    config
+        .ai_env
+        .insert(decoy::ENV.to_string(), decoy.to_string_lossy().into_owned());
+    config.ai_env_remove.extend(decoy::REMOVE.map(String::from));
+    config.ai_env_remove.push("CLAUDE_CODE_SIMPLE".to_string());
     // 起 AI 前查你有沒有在編輯器開著要接回的那段對話（`worker/editor.rs`）。AI 環境設了設定資料夾就照它的。
     let config_dir = config.ai_env.get("CLAUDE_CONFIG_DIR").cloned();
     config.editor_sessions = crate::worker::editor::sessions_dir(config_dir.as_deref());

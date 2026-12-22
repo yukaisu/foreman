@@ -1072,6 +1072,8 @@ fn units_get_the_same_path_as_the_ai_or_our_own() {
         "PATH".to_string(),
         "/guard/bin:/own/bin:/usr/bin".to_string(),
     );
+    // AI 帶著誘餌登入時，控制程式自己起的程式照樣只拿到 PATH。
+    ai.insert("GH_CONFIG_DIR".to_string(), "/x/decoy-gh".to_string());
     assert_eq!(
         unit_env(&ai, own),
         vec![("PATH".into(), "/guard/bin:/own/bin:/usr/bin".into())],

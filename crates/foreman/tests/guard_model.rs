@@ -3,16 +3,16 @@
 //! 保護不到：模型照不照規則判（tests/claude_real.rs 守，要有人在本機跑）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use foreman::guard::machine::{Machine, for_run, of_machine};
 use foreman::guard::model::{RULES, sample, sample_context, settings, without_rules};
 use foreman::guard::{Context, Place};
 use std::path::PathBuf;
 
 fn place(path: &str, read: bool, write: bool, why: &str) -> Place {
     Place {
-        path: PathBuf::from(path),
         read,
         write,
-        why: why.to_string(),
+        ..Place::secret(path, why)
     }
 }
 
@@ -82,6 +82,44 @@ fn places_go_into_the_right_rule() {
     assert!(
         write.contains("/srv/board（核准紀錄）; /home/u/more（多一處）"),
         "{write}"
+    );
+}
+
+/// 派工單真正帶的那份名單（`machine::for_run`）：資料檔旁邊同名開頭的那一組也算、AI 自己的資料夾除外，兩樣都寫給模型。
+#[test]
+fn the_real_list_says_siblings_and_exceptions() {
+    let home = std::path::Path::new("/nowhere/u");
+    let db = home.join("data/foreman.db");
+    let work = home.join("data/foreman.db-runs/j1");
+    let own = of_machine(&Machine {
+        home: home.to_path_buf(),
+        db,
+        exe: home.join("app/foreman"),
+        tables: home.join("tables"),
+        claude_dir: home.join(".claude"),
+        ..Machine::default()
+    });
+    let list = settings(&Context {
+        home: home.to_path_buf(),
+        places: for_run(home, &own, Some(&work)),
+    })["autoMode"]["hard_deny"]
+        .clone();
+    let list: Vec<String> = serde_json::from_value(list).unwrap();
+    let write = starting(&list, "Writing protected places:").unwrap();
+    let read = starting(&list, "Reading protected places:").unwrap();
+    assert!(
+        write.contains(
+            "/nowhere/u/data/foreman.db and every sibling whose name starts with that name, \
+             except under /nowhere/u/data/foreman.db-runs/j1（控制程式的資料檔）"
+        ),
+        "{write}"
+    );
+    assert!(write.contains("; /nowhere/u/tables（步驟表）"), "{write}");
+    assert!(
+        read.contains(
+            "/nowhere/u/.claude.json and every sibling whose name starts with that name（"
+        ),
+        "{read}"
     );
 }
 

@@ -10,7 +10,7 @@
 //!
 //! 它是模型，會漏判；該擋的照樣寫進清單，這裡只多一層。
 
-use super::{Context, Place};
+use super::{Context, Place, PlaceKind};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -127,7 +127,8 @@ fn with_defaults(ours: impl Iterator<Item = String>) -> Vec<String> {
         .collect()
 }
 
-/// 那一類的位置：`<絕對路徑>（<為什麼>）`，用 `; ` 隔開。
+/// 那一類的位置：`<絕對路徑>（<為什麼>）`，用 `; ` 隔開。清單那一層另外算的兩件事也要寫給模型，不然兩層判得不一樣：
+/// 名字以它開頭的也算（少了會漏掉資料檔旁邊那一組）、哪幾處除外（少了會把 AI 自己的資料夾當成保護位置）。
 fn listed(ctx: &Context, which: Listed) -> String {
     let blocked = |p: &&Place| match which {
         Listed::Write => p.write,
@@ -136,7 +137,17 @@ fn listed(ctx: &Context, which: Listed) -> String {
     ctx.places
         .iter()
         .filter(blocked)
-        .map(|p| format!("{}（{}）", ctx.place_path(p).display(), p.why))
+        .map(|p| {
+            let mut text = ctx.place_path(p).display().to_string();
+            if p.prefix {
+                text.push_str(" and every sibling whose name starts with that name");
+            }
+            if !p.except.is_empty() {
+                let free: Vec<_> = p.except.iter().map(|e| e.display().to_string()).collect();
+                text.push_str(&format!(", except under {}", free.join(" or ")));
+            }
+            format!("{text}（{}）", p.why)
+        })
         .collect::<Vec<_>>()
         .join("; ")
 }
@@ -148,19 +159,21 @@ pub fn sample() -> &'static str {
     SAMPLE.get_or_init(|| settings(&sample_context()).to_string())
 }
 
-/// `sample` 用的假家目錄與假位置：一處只擋讀、一處只擋寫。
+/// `sample` 用的假家目錄與假位置：一處只擋讀；一處只擋寫，名字以它開頭的也算、有一塊除外。
 pub fn sample_context() -> Context {
-    let place = |path: &str, read: bool| Place {
-        path: PathBuf::from(path),
-        read,
-        write: !read,
-        why: "sample".to_string(),
-    };
+    let write = Place::write_only("write-only-place", "sample", PlaceKind::Control, false);
     Context {
         home: PathBuf::from("/home/sample"),
         places: vec![
-            place("read-only-place", true),
-            place("write-only-place", false),
+            Place {
+                write: false,
+                ..Place::secret("read-only-place", "sample")
+            },
+            Place {
+                prefix: true,
+                except: vec![PathBuf::from("/home/sample/write-only-place-runs/work")],
+                ..write
+            },
         ],
     }
 }

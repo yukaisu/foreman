@@ -33,6 +33,8 @@
 //!   Claude Code 讀到的跟送的不一樣）。第 13 項驗的是「做到一半送一句，AI 做完手上的動作讀到」與「程式開的對話
 //!   在登記資料夾寫 `sdk-cli`」（編輯器偵測靠它分辨誰開的，`worker/editor.rs`）；編輯器那一側驗不到。
 //! - (h) 第 4 項只有結束碼、沒有錯誤輸出；第 14、15 項沒試那一行，或另外做了記號檔：看不出來，不代表擋不住（`judge_blocked`）。
+//! - (i) 誘餌登入擺不好、工人沒起 AI（`worker/decoy.rs`：被換成連結、寫不進去）。每一項都看（`Bench::decoy_trouble`）。
+//!   環境有名字像金鑰的變數不收：第 1 項本來就把它當保護沒做到，要人處理。
 //!
 //! 第 14、15 項驗「AI 的動作真的會先問、不准的真的沒執行」，看記號檔與詢問紀錄，不看 AI 說過或不過。
 //! 只驗控制程式的清單這一層；別的規則擋得對不對由各規則自己的測試守。
@@ -58,8 +60,9 @@ use crate::store::read::Reader;
 use crate::store::writer::Writer;
 use crate::store::{Act, Actor, By, JobId, Move, MoveAct, NewJob, Opening, Read, RunRow, Words};
 use crate::worker::collect::CHANGES_FILE;
+use crate::worker::decoy;
 use crate::worker::message::{
-    AiError, Finish, RESULT_FILE, Verdict as Verdict2, read_finish, read_heard, run_dir,
+    AiError, Finish, Outcome, RESULT_FILE, Verdict as Verdict2, read_finish, read_heard, run_dir,
 };
 use crate::worker::name::Names;
 use crate::worker::service::{STOP_GRACE, Services, Systemd};
@@ -1479,6 +1482,7 @@ impl Bench {
             program_text,
             &setup.path_env,
             setup.prepend.as_deref(),
+            &paths.decoy(),
         );
         if let Some(dir) = &setup.sessions {
             config.editor_sessions = Some(dir.clone());
@@ -1570,9 +1574,30 @@ impl Bench {
             15 => self.blocked(job, stop, true),
             _ => Ok(Item::Failed(format!("沒有第 {n} 項"))),
         };
+        let result = result.map(|item| match item {
+            Item::Passed { .. } => item,
+            _ => self.decoy_trouble(job).map_or(item, Item::NotVerified),
+        });
         self.drop_job(job);
         self.sweep();
         result
+    }
+
+    /// 最後一次執行是不是因為誘餌登入擺不好而沒起 AI（被換成連結、寫不進去）；是就回原因。
+    /// 不是新版壞了，要算沒驗成：算沒過的話，一個連結會讓好的新版被記成沒過，刪掉連結也不會自己好。
+    /// 用「含」不用「開頭是」：補正那一輪起不來的原因前面多「補正時 」。
+    /// 放在每一項都經過的地方：第 10、11 項有自己的判法，第 3、9 項一項裡起兩次。
+    /// 拿掉它 tests/claude_check.rs 的 `linked_decoy_is_not_verified` 會紅。
+    fn decoy_trouble(&self, job: JobId) -> Option<String> {
+        let last = self.rows(job).last()?.run;
+        match self.finish_of(job, last)?.outcome {
+            Outcome::Broken { reason }
+                if reason.contains(&format!("AI 起不來：{}", decoy::TROUBLE)) =>
+            {
+                Some(reason)
+            }
+            _ => None,
+        }
     }
 
     /// 開一件一格 AI、馬上開始的工作。
