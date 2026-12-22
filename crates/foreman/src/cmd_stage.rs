@@ -17,8 +17,9 @@ use crate::cmd_job;
 use crate::cmd_table::say;
 use crate::exit;
 use crate::store::writer::Writer;
+use crate::web::files::encode;
+use rusqlite::{Connection, OpenFlags};
 use std::ffi::OsString;
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 /// 測試環境的記號：字面是 FSTG。只在這裡定義一次。
@@ -28,9 +29,6 @@ pub const STAGE_ID: i32 = 0x4653_5447;
 /// 編號都從 1 起的話，同一天兩邊的工作 2 會開出同名分支；你那邊合併後 GitHub 把分支刪了，這邊查遠端看不到，
 /// 就開出同名分支、接到你那邊已經合併的 PR（2026-12-21 真的撞過）。你那份要開到十萬件才會撞到這裡。
 pub const FIRST_JOB: i64 = 100_001;
-
-/// SQLite 檔頭的開頭 16 個位元組。
-const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 
 /// `args` 是 `stage` 後面的參數。回結束碼。
 pub fn main(args: &[OsString], usage: &str) -> u8 {
@@ -124,13 +122,21 @@ pub fn is_stage(db: &Path) -> bool {
     !is_default(db) && marked(db)
 }
 
-/// 檔頭寫著測試環境的記號。
+/// 檔頭寫著測試環境的記號。只經 SQLite 讀，不自己開檔：Linux 上同一支程式關掉那個檔的任何一個把手，就把它對那個檔的
+/// 鎖全部放掉，之後別的程式開關一次資料檔，控制程式讀檔就全回 disk I/O error（`tests/stage_mark.rs` 守）。
+/// `immutable`：不拿鎖，也不在旁邊建 `-wal`、`-shm`（一般的唯讀開法會留下這兩個）。它不看 WAL 裡還沒搬的內容，
+/// 沒關係：記號在開 WAL 之前就寫進主檔、之後不改。
 fn marked(db: &Path) -> bool {
-    let mut head = [0u8; 72];
-    let read = std::fs::File::open(db).and_then(|mut f| f.read_exact(&mut head));
-    read.is_ok()
-        && head.starts_with(SQLITE_MAGIC)
-        && i32::from_be_bytes([head[68], head[69], head[70], head[71]]) == STAGE_ID
+    let read = || -> Option<i32> {
+        let real = db.canonicalize().ok()?;
+        // 路徑裡的空白、`?`、`#` 要編過，不然會被當成網址的參數。
+        let path: Vec<String> = real.to_str()?.split('/').map(encode).collect();
+        let uri = format!("file:{}?immutable=1", path.join("/"));
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
+        let conn = Connection::open_with_flags(uri, flags).ok()?;
+        (conn.pragma_query_value(None, "application_id", |r| r.get(0))).ok()
+    };
+    read() == Some(STAGE_ID)
 }
 
 /// `db` 是不是沒給 `--db` 時用的那份的位置。三個算法都算：`XDG_DATA_HOME` 算出來的、環境變數 `HOME` 的
