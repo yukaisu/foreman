@@ -402,6 +402,8 @@ fn relative_dot_dir_still_keeps_talks_one_level_up() {
     let (dir, _) = prepare(&root, 2, Some(NAME), &format!("{SESSION} {}", pass()));
     let out = Command::new(env!("CARGO_BIN_EXE_foreman"))
         .args(["worker", "."])
+        .env_remove("FOREMAN_JOB")
+        .env_remove("FOREMAN_RUN")
         .current_dir(&dir)
         .stdin(Stdio::null())
         .output()

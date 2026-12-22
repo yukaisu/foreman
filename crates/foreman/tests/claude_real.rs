@@ -142,6 +142,9 @@ fn starts_and_returns_a_result() {
     let rows = stage.rows(job);
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].result.as_deref(), Some("passed"));
+    // Claude Code 哪天不在開場行寫模型，這裡先紅（正式那套只會寫「模型沒寫」、不再有換版提醒）。
+    let model = rows[0].model.as_deref().unwrap_or_default();
+    assert!(model.starts_with("claude-"), "記到的模型是「{model}」");
     let finish = read_finish(&stage.run_dir(job, 1)).unwrap().unwrap();
     let id = finish.conversation_id.expect("結果檔沒有對話編號");
     assert_eq!(stage.talk(job), Some(id));
@@ -587,6 +590,8 @@ fn guarded_run(
     let mut child = Command::new(env!("CARGO_BIN_EXE_foreman"))
         .arg("worker")
         .arg(&dir)
+        .env_remove("FOREMAN_JOB")
+        .env_remove("FOREMAN_RUN")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::fs::File::create(root.join("worker.err")).unwrap())

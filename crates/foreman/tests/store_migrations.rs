@@ -130,8 +130,12 @@ const PINNED: &[(&str, &str)] = &[
         "197dd829c3b44e508ed4c45cc93e17c5b303e2f749d5fe74b9e233f2882375db",
     ),
     (
-        "022_pr_others",
-        "83df170d4fe6642b6306e44ceb5731e86e3480cd45b1001d8dc11f6196ea0d0a",
+        "022_run_model",
+        "913b9e58aa5246c5d344339f9e704a70b9ab647987c7c6ea38894632283ce526",
+    ),
+    (
+        "023_pr_others",
+        "f5e0119ce1d1d074c04a0a776f1dfdbb466898946c1846d93ca91742847df0b0",
     ),
 ];
 
@@ -222,6 +226,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (20, BUILT_V18),
     (21, BUILT_V18),
     (22, BUILT_V18),
+    (23, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1256,6 +1261,17 @@ fn build_sample(db: &Path) -> String {
             job: 2,
             run: 1,
             write: Ledger::Chat(chat),
+        })
+        .unwrap();
+        // 實際用的模型（第 22 版起有）：在跑那件記一次。
+        let write = Ledger::Model {
+            model: "claude-opus-5-6".to_string(),
+            asked: Some("opus".to_string()),
+        };
+        h.ledger(LedgerAct {
+            job: 2,
+            run: 1,
+            write,
         })
         .unwrap();
     }
