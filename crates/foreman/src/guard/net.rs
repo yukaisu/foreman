@@ -103,7 +103,7 @@ const CURL_VALUED: &[&str] = &[
     "--trace-ascii",
     "--url-query",
 ];
-/// `wget` 1.21 常用的帶值旗標。決定方法、內容的（`--execute`、`--method`、`--post-*`、`--body-*`）漏了會漏放，其他的只會多擋。
+/// `wget` 1.21 常用的帶值旗標；漏了只會多擋，因為決定方法、內容的旗標接不到值時一律當成寫入。
 const WGET_VALUED: &[&str] = &[
     "-a",
     "-A",
@@ -284,7 +284,7 @@ pub fn spelled(args: &[Word], longs: &[&str]) -> Vec<Word> {
 
 /// `name` 是 `full` 或它的縮寫（`--req`）；這幾支程式與 git 都收長旗標的縮寫。
 pub fn short_for(name: &str, full: &str) -> bool {
-    name == full || (name.len() > 3 && name.starts_with("--") && full.starts_with(name))
+    name == full || (name.len() > 2 && name.starts_with("--") && full.starts_with(name))
 }
 
 fn request(urls: &[Word], writes: bool) -> Request {

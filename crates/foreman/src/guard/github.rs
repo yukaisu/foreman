@@ -64,7 +64,7 @@ pub fn github_login(ask: &Ask, ctx: &Context) -> Answer {
 /// git 說的「開」。
 fn on(value: &Word) -> bool {
     let text = value.text().unwrap_or_default().to_ascii_lowercase();
-    ["1", "true", "yes", "on"].contains(&text.as_str())
+    ["true", "yes", "on"].contains(&text.as_str()) || text.parse::<i64>().is_ok_and(|n| n != 0)
 }
 
 /// `gh` 與 `curl` 這類對 GitHub 的寫入；`gh` 只准 `GH_READS` 那些。
@@ -115,7 +115,8 @@ pub fn git_control_copy(ask: &Ask, ctx: &Context) -> Answer {
 }
 
 /// 一行最多比多少字的路徑（可能的資料夾 × 路徑參數，每個算它的字數）。數字數、不數個數：變數可以一路加倍，
-/// 三百字的一行就能組出一億多字，工人那段時間讀不到 AI 的輸出。五十萬字正式建置約 0.2 秒；平常一行不到一萬字。
+/// 三百字的一行就能組出一億多字，工人那段時間讀不到 AI 的輸出。五十萬字正式建置約 0.2 秒；平常一行不到一萬字。比得更快、
+/// 或真的有平常寫法碰到時可以放大。
 const MAX_CHARS: usize = 500_000;
 const TOO_MANY: &str = "這行指令牽涉太多資料夾，分成幾次、每次在一個資料夾裡做";
 
@@ -208,7 +209,7 @@ impl<'a> Look<'a> {
     }
 }
 
-/// 一個路徑算幾個字；短的也算幾十個，比一次本來就有固定的花費。
+/// 一個路徑算幾個字；短的也算幾十個，比一次本來就有固定的花費（這個數字只影響快慢，沒有測試守）。
 fn size(w: &Word) -> usize {
     let one = |p: &Part| match p {
         Part::Text(t) | Part::Glob(t) => t.len(),
@@ -739,7 +740,8 @@ fn gh_targets(call: &Call) -> Option<Vec<Word>> {
     let end = rest.iter().position(|w| w.is("--")).unwrap_or(rest.len());
     let (_, own) = flags(&rest[..end], &["-u", "--upstream-remote-name"]);
     let git = rest.get(end + 1..).unwrap_or_default();
-    let mut out: Vec<Word> = own.into_iter().skip(1).chain(git.iter().cloned()).collect();
+    let (_, places) = flags(&spelled(git, CLONE_VALUED), CLONE_VALUED);
+    let mut out: Vec<Word> = own.into_iter().skip(1).chain(places).collect();
     out.extend(option(git, "", "--separate-git-dir"));
     Some(out)
 }
