@@ -1182,6 +1182,19 @@ fn stepping_out_looks_at_the_disk() {
     for (want, command) in table {
         assert_eq!(by(command), want, "{command}");
     }
+    // 家目錄是捷徑時，自己的資料夾有兩種寫法：要拿最近的那個上層，不然平常寫法會被擋。
+    let short = home.with_extension("link");
+    let _ = std::fs::remove_file(&short);
+    std::os::unix::fs::symlink(&home, &short).unwrap();
+    let ask = Ask {
+        tool: "Bash".to_string(),
+        input: json!({ "command": plain }),
+        agent: None,
+        cwd: short.join(".local/share/foreman/foreman.db-work/j1"),
+        tool_use_id: "toolu_1".to_string(),
+    };
+    assert_eq!(answer(RULES, &ask, &ctx_at(&short)), Verdict::Pass);
+    std::fs::remove_file(&short).unwrap();
     std::fs::write(home.join("HEAD"), "ref: x").unwrap();
     assert_eq!(by(plain), COPY, "家目錄本身是 git 的資料庫");
     std::fs::remove_file(home.join("HEAD")).unwrap();
