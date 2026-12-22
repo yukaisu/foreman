@@ -184,7 +184,8 @@ pub enum Seg<'a> {
 }
 
 /// 給擋指令的規則判帶萬用字元或看不出來的絕對路徑，可能碰到就回那一處。全部是 `Text` 就等於 `place_hit`。
-/// `Unknown` 不算對上位置的名字那一段：`cd $X; git commit` 要准，`$X/foreman.db-repos/j1` 要擋。
+/// `Unknown` 不算對上位置的名字那一段：`cd $X; git commit` 要准，`/$X/foreman.db-repos/j1` 要擋。
+/// 一個字以變數開頭時從根開始給（變數可能是絕對路徑）；接在 AI 的資料夾後面給的，開頭在例外裡、不擋（見檔頭）。
 /// `..` 不要先收：`s*/../../x` 照字面收會少算一層。
 pub fn may_hit<'a>(ctx: &'a Context, act: Act, segs: &[Seg]) -> Result<Option<&'a Place>, String> {
     let sure: Vec<&str> = segs
@@ -205,6 +206,21 @@ pub fn may_hit<'a>(ctx: &'a Context, act: Act, segs: &[Seg]) -> Result<Option<&'
         .iter()
         .rposition(|s| matches!(s, Seg::Text("..")))
         .filter(|d| *d > sure.len());
+    if lost.is_some() {
+        // 確定的開頭已經在受保護的位置裡，後面的 `*/..` 多半又走回來。
+        if let Some(place) = place_hit(ctx, act, &head)? {
+            return Ok(Some(place));
+        }
+        // `名字/..` 照字面抵消再比一次：`s*/../../../foreman.db-repos/j1/../j1/x` 前面確定的名字才不會被丟掉。
+        let pair = |w: &[Seg]| matches!(w, [Seg::Text(t), Seg::Text("..")] if *t != "..");
+        if let Some(i) = segs[sure.len()..].windows(2).position(pair) {
+            let mut less = segs.to_vec();
+            less.drain(sure.len() + i..sure.len() + i + 2);
+            if let Some(place) = may_hit(ctx, act, &less)? {
+                return Ok(Some(place));
+            }
+        }
+    }
     let mut tail = segs[lost.map_or(sure.len(), |d| d + 1)..].to_vec();
     if lost.is_some() {
         head = PathBuf::from("/");
