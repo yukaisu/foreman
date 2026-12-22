@@ -2319,3 +2319,71 @@ fn who_runs_a_command_decides_whether_it_is_taken() {
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     assert_eq!(version(), 4);
 }
+
+/// 歷史裡插進 AI 被擋下的動作：照時間、沒有序號；同一時間歷史先印；比最後一筆歷史晚的（正在跑的那一格）印在結尾；
+/// 一次執行超過 20 筆的只寫還有幾筆與全部在哪個檔。這裡的歷史都記在固定的 `NOW`。
+#[test]
+fn show_puts_denied_actions_into_the_history_by_time() {
+    use foreman::store::chat::RunChat;
+    use foreman::store::denials::Denied;
+    use foreman::store::{Ledger, LedgerAct};
+    use store_common::{NOW, started_walk_job};
+    let p = site("show-denied");
+    std::fs::create_dir_all(p.db.parent().unwrap()).unwrap();
+    with_writer(&p.db, |h| {
+        let job = h.open_job(started_walk_job("擋下", false)).unwrap();
+        let d = |n: u64, at: i64| Denied {
+            n,
+            at,
+            tool: "Bash".to_string(),
+            what: format!("動作{n}"),
+            layer: "list".to_string(),
+            rule: Some("demo-merge".to_string()),
+            ..Denied::default()
+        };
+        let mut denied = vec![d(1, NOW - 1), d(2, NOW)];
+        denied.extend((3..=22).map(|n| d(n, NOW + 1)));
+        let write = Ledger::Chat(RunChat {
+            run: 1,
+            denied,
+            ..RunChat::default()
+        });
+        h.ledger(LedgerAct { job, run: 1, write }).unwrap();
+    });
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let lines: Vec<&str> = o
+        .out
+        .lines()
+        .skip_while(|l| !l.starts_with("歷史（"))
+        .collect();
+    assert!(
+        lines[0].contains("「擋下」是 AI 的動作沒被執行"),
+        "{}",
+        o.out
+    );
+    assert!(lines[1].starts_with("      ") && lines[1].contains("  擋下  第 1 格"));
+    assert!(lines[1].ends_with("想下指令：動作1"), "{}", o.out);
+    assert_eq!(lines[2].trim(), "控制程式的清單擋的（規則 demo-merge）");
+    assert!(
+        lines[3].trim_start().starts_with("1  "),
+        "同一時間歷史先印：{}",
+        o.out
+    );
+    let at = |what: &str| lines.iter().position(|l| l.ends_with(what)).unwrap();
+    let last_history = lines
+        .iter()
+        .rposition(|l| l.get(..4).is_some_and(|n| n.trim().parse::<u32>().is_ok()))
+        .unwrap();
+    assert!(
+        at("動作2") > last_history && at("動作3") > at("動作2"),
+        "{}",
+        o.out
+    );
+    assert!(!o.out.contains("動作21"), "{}", o.out);
+    assert!(
+        o.out.contains("執行編號 1 另外還擋了 2 筆，全部在 ") && o.out.contains("j1-r1/asks.jsonl"),
+        "{}",
+        o.out
+    );
+}

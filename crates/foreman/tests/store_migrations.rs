@@ -24,6 +24,7 @@
 mod store_common;
 
 use foreman::store::chat::{AiSaid, Heard, RunChat};
+use foreman::store::denials::Denied;
 use foreman::store::read::Reader;
 use foreman::store::said::{CheckSaid, Gave, Image, Said, SaidOption, SaidQuestion};
 use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
@@ -124,6 +125,10 @@ const PINNED: &[(&str, &str)] = &[
         "020_chat_seq",
         "0ad1592413065816380aa032c7b10f0350d54741c69f0039b536f915d0f6bad0",
     ),
+    (
+        "021_denials",
+        "197dd829c3b44e508ed4c45cc93e17c5b303e2f749d5fe74b9e233f2882375db",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -211,6 +216,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (18, BUILT_V18),
     (19, BUILT_V18),
     (20, BUILT_V18),
+    (21, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1228,6 +1234,17 @@ fn build_sample(db: &Path) -> String {
                 text: "收到，欄位順序改成照畫面".to_string(),
             }],
             doing: Some("收到，欄位順序改成照畫面".to_string()),
+            // 被擋下的動作（第 21 版起有程式寫）。
+            denied: vec![Denied {
+                n: 2,
+                at: NOW,
+                tool: "Bash".to_string(),
+                what: "gh pr merge 4".to_string(),
+                layer: "list".to_string(),
+                by: None,
+                rule: Some("demo-merge".to_string()),
+                why: Some("合併由控制程式在使用者按〔合併〕後做".to_string()),
+            }],
         };
         h.ledger(LedgerAct {
             job: 2,

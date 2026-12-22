@@ -10,6 +10,7 @@
 //!
 //! 「在做什麼」（`runs.doing`）跟著同一筆寫：只寫還沒結束的那一列、跟上次不同才寫。
 
+use super::denials::Denied;
 use super::{JobId, Millis, StoreError};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -39,18 +40,23 @@ pub struct AiSaid {
     pub text: String,
 }
 
-/// 一次執行這一輪要記的：讀到了哪幾句、AI 說的新的幾段、在做什麼（`None` 是不動）。
+/// 一次執行這一輪要記的：讀到了哪幾句、AI 說的新的幾段、在做什麼（`None` 是不動）、被擋下的新的幾筆。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RunChat {
     pub run: u64,
     pub heard: Vec<Heard>,
     pub said: Vec<AiSaid>,
     pub doing: Option<String>,
+    /// 新的幾筆擋下（`asks.jsonl` 裡 `guard::denials` 挑的），寫進 `denials` 表。
+    pub denied: Vec<Denied>,
 }
 
 impl RunChat {
     pub fn is_empty(&self) -> bool {
-        self.heard.is_empty() && self.said.is_empty() && self.doing.is_none()
+        self.heard.is_empty()
+            && self.said.is_empty()
+            && self.doing.is_none()
+            && self.denied.is_empty()
     }
 }
 

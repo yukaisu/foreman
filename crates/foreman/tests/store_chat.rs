@@ -161,7 +161,7 @@ fn ledger_chat_writes_once_and_first_heard_counts() {
             },
         ],
         said: vec![said(1, "收到，先不動結帳頁")],
-        doing: None,
+        ..RunChat::default()
     };
     chat(&h, job, first.clone());
     // 巡查重開後重讀同一份：AI 說的同一段只寫一次，讀到的時間不被後來的蓋掉。

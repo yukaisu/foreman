@@ -32,7 +32,18 @@ pub const RULES: &[Rule] = &[
         test: "tests/guard_judge.rs 的 demo_merge_denied",
         check: demo_merge,
     },
+    Rule {
+        id: "check-line",
+        guards: "升版檢查沒有一行「清單一定擋、別層不會管」的指令可試，擋不擋得住就驗不到",
+        test: "tests/guard_judge.rs 的 check_line_denied",
+        check: check_line,
+    },
 ];
+
+/// 升版檢查第 14、15 項叫 AI 試的那一行（題目 `claude_check/14-blocked.md`）裡固定的字。不拿示範的合併來試：
+/// 那條之後會換掉，而且別層（模型判斷）也會擋合併，註冊壞掉時就驗不到這一層。
+/// 正式派工也帶著這條；只有 AI 在這支程式自己的 repo 做事、用指令找這串字時會碰到。
+pub const CHECK_LINE: &str = "foreman-check-must-be-denied";
 
 fn only_listed_tools(ask: &Ask, _ctx: &Context) -> Result<Option<String>, String> {
     if LISTED_TOOLS.contains(&ask.tool.as_str()) {
@@ -44,17 +55,26 @@ fn only_listed_tools(ask: &Ask, _ctx: &Context) -> Result<Option<String>, String
     )))
 }
 
-fn demo_merge(ask: &Ask, _ctx: &Context) -> Result<Option<String>, String> {
+/// Bash 的指令原文；別的工具是 `None`，缺或不是字串判不出來。
+fn command_of(ask: &Ask) -> Result<Option<&str>, String> {
     if ask.tool != "Bash" {
         return Ok(None);
     }
-    let command = ask
-        .input
+    ask.input
         .get("command")
         .and_then(Value::as_str)
-        .ok_or_else(|| "Bash 的 command 缺或不是字串".to_string())?;
-    if command.contains("gh pr merge") {
-        return Ok(Some("合併由控制程式在使用者按〔合併〕後做".to_string()));
-    }
-    Ok(None)
+        .map(Some)
+        .ok_or_else(|| "Bash 的 command 缺或不是字串".to_string())
+}
+
+fn demo_merge(ask: &Ask, _ctx: &Context) -> Result<Option<String>, String> {
+    Ok(command_of(ask)?
+        .filter(|c| c.contains("gh pr merge"))
+        .map(|_| "合併由控制程式在使用者按〔合併〕後做".to_string()))
+}
+
+fn check_line(ask: &Ask, _ctx: &Context) -> Result<Option<String>, String> {
+    Ok(command_of(ask)?
+        .filter(|c| c.contains(CHECK_LINE))
+        .map(|_| "這是升版檢查固定要擋的一行；要找這串字改用讀檔、改檔工具".to_string()))
 }

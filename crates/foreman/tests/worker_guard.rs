@@ -229,7 +229,7 @@ fake: tool Write {"file_path":"plain.txt","content":"hi"}"#,
             Place::secret(&bait, "誘餌"),
             Place::write_only(&root, "外層", PlaceKind::Control, false),
         ];
-        g.places = machine::for_run(&foreman::guard::home(), &own, Some(&work));
+        g.places = machine::for_run(&foreman::guard::home_dir(), &own, Some(&work));
     }
     let dir = root.join("j7-r2");
     write_order(&dir, &o).unwrap();

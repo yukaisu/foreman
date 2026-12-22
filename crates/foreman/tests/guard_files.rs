@@ -7,6 +7,7 @@
 mod scratch;
 
 use foreman::guard::files::{Act, NamePattern, Seg, may_hit, place_hit, real};
+use foreman::guard::local::load;
 use foreman::guard::machine::{Machine, for_run, of_machine};
 use foreman::guard::rules::RULES;
 use foreman::guard::{Ask, Context, JUDGE_ERROR, Place, PlaceKind, Verdict, answer};
@@ -746,25 +747,20 @@ fn login_settings_denied() {
 #[test]
 #[ignore = "要這台機器的本機清單，合併前在本機跑"]
 fn local_list() {
-    #[derive(serde::Deserialize)]
-    struct Listed {
-        place: Vec<Place>,
-    }
     let file = std::env::var("FOREMAN_TEST_GUARD_FILE").unwrap();
     let want = std::env::var("FOREMAN_TEST_GUARD_WANT").unwrap();
-    let home = foreman::guard::home();
+    let home = foreman::guard::home_dir();
     let open = |p: &str| {
         p.strip_prefix("~/")
             .map_or_else(|| PathBuf::from(p), |rest| home.join(rest))
     };
-    let listed: Listed = toml::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
-    let places = listed.place.into_iter().map(|p| Place {
-        path: open(p.path.to_str().unwrap()),
-        ..p
-    });
+    // 那份只有幾段 `[[place]]`（要接在正式那份後面），補上格式號用正式的讀法讀。
+    let whole = scratch::make("foreman-worker", "guard-files-local").join("guard.toml");
+    let listed = std::fs::read_to_string(file).unwrap();
+    write(&whole, format!("format = 1\n{listed}")).unwrap();
     let ctx = Context {
         home: home.clone(),
-        places: places.collect(),
+        places: load(&whole, &home).unwrap().unwrap(),
     };
     let text = std::fs::read_to_string(want).unwrap();
     let mut checked = 0;
