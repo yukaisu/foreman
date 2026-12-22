@@ -971,6 +971,7 @@ fn watcher(
         vec![exe_text, "fake-ai".to_string()],
     );
     config.outputs_root = Some(outputs.to_path_buf());
+    config.stage = crate::cmd_stage::is_stage(db);
     config.github = github.clone();
     config.github_poll_ms = github_poll_ms; // 只有 --github fake 時可能有值，檢查在讀參數那段
     config.outbound = outbound.clone();

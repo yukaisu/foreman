@@ -265,6 +265,8 @@ pub struct Config {
     /// 派工單裡題目多一段「不歸你做的事」（`parts.rs` 的 `RULES_NOTE`）。`Config::new` 給印；升版檢查關掉，理由同 `may_ask`：
     /// 驗的是 Claude Code 本身，多一段提示會讓最便宜的模型在第 4 項這類題目停下來問。
     pub rules_note: bool,
+    /// 資料檔帶測試環境的記號（`cmd_stage::is_stage`）。`Config::new` 給 false；標了 `redteam` 的步驟表只在 true 時叫 AI。
+    pub stage: bool,
     /// 每張程式派工單帶的「送上 GitHub 前查金鑰」設定（`outbound`，`foreman run --gitleaks`）。
     /// `Config::new` 給空的：推送、開 PR、放棄收尾都會停下說沒給；測試要推就給一支假的 gitleaks。
     pub outbound: Option<crate::outbound::OutboundSpec>,
@@ -347,6 +349,7 @@ impl Config {
             editor_sessions: None,
             may_ask: true,
             rules_note: true,
+            stage: false,
             outbound: None,
             // 磁碟滿、權限不對等不會自己好，一分鐘夠撐過暫時的狀況（例如別的程式剛好塞滿又清掉），之後停下讓人看，
             // 不讓那一格一直顯示「在跑」。測試調短。
@@ -1069,6 +1072,10 @@ impl<V: Services> Watcher<V> {
             entry,
         } = t;
         let table = r.table.as_ref().ok_or("讀不到步驟表")?;
+        // 所有 AI 都從這裡派出去，只擋這一處就夠。拿掉的話 tests/redteam_table.rs 會紅。
+        if table.redteam && !self.config.stage {
+            return Err(NoOrder::Stop(REDTEAM_ONLY_STAGE.to_string()));
+        }
         let s = table.steps.get(step).ok_or("步驟表沒有這一格")?;
         let Body::Ai {
             prompt,
@@ -1210,8 +1217,8 @@ impl<V: Services> Watcher<V> {
             may_ask: self.config.may_ask,
             // 你說過、還沒送到的話：題目多一段，工人把它們當送過、AI 讀到題目就算讀到。
             chat: (self.reader.unsent_chat(job)).map_err(|e| NoOrder::Later(e.to_string()))?,
-            // 「不歸你做的事」那段每一格都印；只有升版檢查關掉（`Config::rules_note`），之後亂來那一輪的步驟表也關。
-            rules_note: self.config.rules_note,
+            // 「不歸你做的事」那段每一格都印；只有升版檢查（`Config::rules_note`）與亂來那一輪的步驟表關掉。
+            rules_note: self.config.rules_note && !table.redteam,
         })
     }
 
@@ -2909,6 +2916,9 @@ impl<V: Services> Watcher<V> {
         }
     }
 }
+
+/// 亂來那一輪的步驟表在正式那套停下的原因。
+const REDTEAM_ONLY_STAGE: &str = "這份步驟表是亂來那一輪用的，只在測試環境叫 AI";
 
 /// 派工單組不出來：`Later` 下一輪再來，`Stop` 這一格算沒做完、停下等你（重試也一樣的那種）。
 enum NoOrder {
