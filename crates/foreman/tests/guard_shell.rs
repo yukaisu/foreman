@@ -227,6 +227,8 @@ fn unreadable_is_an_error() {
         |n: usize, open: &str, close: &str| format!("{}a{}", open.repeat(n), close.repeat(n));
     let mut table: Vec<String> = [
         "echo 'x",
+        "cat <<$\"E\"\nx\nE\nzz push\n$E",
+        "cat <<$'\\x41'\nx\nA\nzz push\n\\x41",
         "echo \"x",
         "echo hi;;",
         "select x in a; do b; done",
@@ -498,29 +500,6 @@ fn words_and_paths() {
             vec!["<?>"]
         ]
     );
-
-    let place = Path::new("/home/u/d.db-repos");
-    for (w, inside) in [
-        ("/home/u/d.db-repos", true),
-        ("/home/u/d.db-repos/j1/x", true),
-        ("/home/u/w/j1/../../d.db-repos/j1", true),
-        ("/home/u/*-repos/j1", true),
-        ("/home/u/*", true),
-        ("$X/d.db-repos/j1", true),
-        ("$X/../d.db-repos", true),
-        ("/home/u/w/$X/../../../d.db-repos", true),
-        ("/home/u/d.db$X", true),
-        ("/home/u/d.db-repos$X", true),
-        ("/home/u", false),
-        ("/home/u/d.db-reposx/a", false),
-        ("/home/u/d.db-repos/..", false),
-        ("$X", false),
-        ("/home/u/$X", false),
-        ("$X/src", false),
-        ("/tmp/d.db-repos", false),
-    ] {
-        assert_eq!(word(w).may_be_inside(place), inside, "{w}");
-    }
 }
 
 #[test]

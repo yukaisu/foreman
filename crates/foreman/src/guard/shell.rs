@@ -413,9 +413,7 @@ impl Word {
     /// 可不可能等於 `s`（樣式照樣式比、看不出來的當任何字）。
     pub fn may_be(&self, s: &str) -> bool {
         let to: Vec<char> = s.chars().collect();
-        self.reach(&to, 0, |_| {})
-            .iter()
-            .any(|(at, _)| *at == to.len())
+        self.reach(&to).contains(&to.len())
     }
 
     /// 當路徑看：相對的對每個 `dirs` 各算一個；`..` 原樣留著。開頭看不出來的（可能是絕對路徑）只有它自己。
@@ -432,17 +430,6 @@ impl Word {
             return vec![self.clone()];
         }
         dirs.iter().map(|d| d.join("/", self)).collect()
-    }
-
-    /// 絕對路徑的字可不可能是 `place` 或在它裡面。先收 `..`；看不出來的可以是任何幾段，
-    /// 但 `place` 自己的名字（最後一段）要由確定的字或樣式對上（不然 `cd $X` 之後什麼都不能做）。
-    pub fn may_be_inside(&self, place: &Path) -> bool {
-        let to: Vec<char> = place.to_string_lossy().chars().collect();
-        let name = to.iter().rposition(|c| *c == '/').map_or(0, |i| i + 1);
-        let mut inside = false;
-        let word = self.tidy();
-        let last = word.reach(&to, name, |s| inside = inside || s == (to.len(), true));
-        inside || last.contains(&(to.len(), true))
     }
 
     fn size(&self) -> usize {
@@ -525,44 +512,28 @@ impl Word {
         )
     }
 
-    /// 拿這個字從頭比 `to`，回比完停得到的每個位置；第二格是「`name` 之後有沒有由確定的字或樣式對上」。
-    /// `edge` 在字還沒比完、下一個可能是 `/` 或空的時候，拿當下的位置叫一次。
-    fn reach(
-        &self,
-        to: &[char],
-        name: usize,
-        mut edge: impl FnMut((usize, bool)),
-    ) -> BTreeSet<(usize, bool)> {
-        let mut now = BTreeSet::from([(0, false)]);
+    /// 拿這個字從頭比 `to`，回比完停得到的每個位置。
+    fn reach(&self, to: &[char]) -> BTreeSet<usize> {
+        let mut now = BTreeSet::from([0]);
         for part in &self.parts {
             let mut next = BTreeSet::new();
-            for (at, sure) in now {
-                let one = |ok: bool| ok.then_some((at + 1, sure || at >= name));
+            for at in now {
                 match part {
                     Part::Text(t) => {
-                        let mut state = Some((at, sure));
+                        let mut state = Some(at);
                         for c in t.chars() {
-                            let Some((at, sure)) = state else { break };
-                            if c == '/' {
-                                edge((at, sure));
-                            }
-                            state =
-                                (to.get(at) == Some(&c)).then_some((at + 1, sure || at >= name));
+                            state = state.filter(|at| to.get(*at) == Some(&c)).map(|at| at + 1);
                         }
                         next.extend(state);
                     }
-                    Part::Unknown => {
-                        edge((at, sure));
-                        next.extend((at..=to.len()).map(|i| (i, sure)));
-                    }
+                    Part::Unknown => next.extend(at..=to.len()),
                     Part::Glob(g) if g == "*" => {
-                        edge((at, sure));
                         let stop = to[at..].iter().position(|c| *c == '/');
-                        let end = stop.map_or(to.len(), |n| at + n);
-                        next.extend((at..=end).map(|i| (i, sure || (i > at && i > name))));
+                        next.extend(at..=stop.map_or(to.len(), |n| at + n));
                     }
                     Part::Glob(g) => {
-                        next.extend(to.get(at).and_then(|c| one(*c != '/' && class(g, *c))));
+                        let one = to.get(at).filter(|c| **c != '/' && class(g, **c));
+                        next.extend(one.map(|_| at + 1));
                     }
                 }
             }
@@ -3210,7 +3181,13 @@ fn carried(words: &[Word]) -> Vec<(&'static str, Word, bool)> {
             let at = w.head().find('S').filter(|_| short);
             let joined = match at {
                 Some(at) => w.after(&w.head()[..=at]),
-                None => w.after("--split-string").map(|v| v.after("=").unwrap_or(v)),
+                None => {
+                    // 縮寫也收：`--s 字`、`--split=字`。
+                    let name = w.head().split('=').next().unwrap_or_default();
+                    let full = name.len() > 2 && "--split-string".starts_with(name);
+                    let rest = w.after(name).filter(|_| full);
+                    rest.map(|v| v.after("=").unwrap_or(v))
+                }
             };
             let Some(first) = joined else { continue };
             // `-S 字`、`-S字`；接在後面的也是那一行的一部分。
@@ -3330,6 +3307,11 @@ fn check(src: &str, program: &ast::Program) -> Done {
     // 2. `((<<n` 換行 `指令) )`：bash 改當兩層括號、照樣執行；套件當成 heredoc，後面都吃掉。
     if raws.twin {
         return unread("(( 裡有 <<");
+    }
+    // `<<$"X"`、`<<$'X'`：bash 先算出結束字，套件照字面找，後面會執行的都當成內文。
+    let odd = |h: &&ast::IoHereDocument| ["$'", "$\""].iter().any(|q| h.here_end.value.contains(q));
+    if raws.heredocs.iter().any(odd) {
+        return unread("<< 的結束字用 $ 加引號寫");
     }
     // 3. `[[ a =~ <<n ]]` 換行：同上。
     if raws.tests.iter().any(|w| w.contains('\n')) {
