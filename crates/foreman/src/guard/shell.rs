@@ -36,7 +36,8 @@ const MAX_OPEN: usize = 500;
 /// 解析用的堆疊。只是預留位址，沒用到的不佔記憶體。
 const STACK: usize = 64 * 1024 * 1024;
 /// 同時開著幾個 `( (`（有沒有空白都算）、`case`。套件每多一層要試兩種讀法、時間加倍：6 層不到 1 毫秒，30 層要十幾秒。
-/// 一到三個字的組合各重複 24 次試過，會加倍的只有這兩種。套件改掉這種試法時可以拿掉。
+/// 找到的寫法都列在 `twins`；一到三個字的組合（前面有沒有先放 `( (` 都試）各重複 24 次，沒有別種。
+/// 套件改掉這種試法時可以拿掉。
 const MAX_TWINS: usize = 6;
 /// 最多等多久。最後防線，沒有測試會紅：別的上限都沒擋住時，AI 那邊不會一直卡著。
 /// 平常不到 5 毫秒，5 秒是留給機器忙的時候；工人問一次准不准的時限更短時要跟著調小。
@@ -145,34 +146,36 @@ fn too_deep(src: &str) -> bool {
     most > MAX_OPEN || twins(&all) > MAX_TWINS
 }
 
-/// 同時開著幾個「緊接著另一個 `(`」的 `(`（中間隔空白也算），與幾個 `case … in`：
-/// 這兩種套件都要試兩種讀法。看切好的字，所以引號裡的、檔案內容裡的不算。
+/// 套件要試兩種讀法、每多一層時間加倍的有幾層：`( (` 開著時裡面的每個 `(`（有沒有空白都算）、`case … in`。
+/// 沒收尾的 `(` 也算：本來就是語法錯，套件卻會一直試。看切好的字，所以引號裡的、檔案內容裡的不算。
 fn twins(all: &[brush_parser::Token]) -> usize {
-    let (mut open, mut cases) = (Vec::new(), Vec::new());
-    let (mut now, mut most) = (0usize, 0);
-    for (i, t) in all.iter().enumerate() {
-        let is = |at: usize, s: &str| all.get(at).is_some_and(|t| t.to_str() == s);
-        let mut close = |list: &mut Vec<bool>| now -= usize::from(list.pop() == Some(true));
-        let opened = match t.to_str() {
-            "(" => Some((&mut open, i > 0 && is(i - 1, "("))),
-            "case" => Some((&mut cases, is(i + 2, "in"))),
-            ")" => {
-                close(&mut open);
-                None
-            }
-            "esac" => {
-                close(&mut cases);
-                None
-            }
-            _ => None,
-        };
-        if let Some((list, twice)) = opened {
-            list.push(twice);
-            now += usize::from(twice);
-            most = most.max(now);
-        }
+    enum Open {
+        Paren,
+        Twin,
+        Case,
     }
-    most
+    let all: Vec<&str> = all
+        .iter()
+        .map(|t| t.to_str())
+        .filter(|t| *t != "\n")
+        .collect();
+    let (mut open, mut now, mut most) = (Vec::new(), 0usize, 0);
+    for (i, t) in all.iter().enumerate() {
+        match *t {
+            "(" if now > 0 || (i > 0 && all[i - 1] == "(") => open.push(Open::Twin),
+            "(" => open.push(Open::Paren),
+            "case" if all.get(i + 2) == Some(&"in") => open.push(Open::Case),
+            // `case x in a)` 的 `)` 沒有對應的 `(`。
+            ")" if !matches!(open.last(), Some(Open::Case)) => {
+                open.pop();
+            }
+            "esac" => while open.pop().is_some_and(|o| !matches!(o, Open::Case)) {},
+            _ => continue,
+        }
+        now = open.iter().filter(|o| !matches!(o, Open::Paren)).count();
+        most = most.max(now);
+    }
+    most.max(open.len())
 }
 
 /// 括號最多同時開著幾層（不分引號裡外，只是粗略先擋）。
@@ -245,6 +248,15 @@ pub enum Part {
     /// `*`、`?`、`[…]` 的樣式。
     Glob(String),
     Unknown,
+}
+
+impl Part {
+    fn size(&self) -> usize {
+        match self {
+            Part::Text(t) | Part::Glob(t) => t.len(),
+            Part::Unknown => 1,
+        }
+    }
 }
 
 /// 展開後的一個字。
@@ -356,11 +368,7 @@ impl Word {
     }
 
     fn size(&self) -> usize {
-        let one = |p: &Part| match p {
-            Part::Text(t) | Part::Glob(t) => t.len(),
-            Part::Unknown => 1,
-        };
-        self.parts.iter().map(one).sum()
+        self.parts.iter().map(Part::size).sum()
     }
 
     /// 收掉 `.`、空段與 `..`。`..` 前面那段看不出來時，整個前綴都可能被退掉：剩下「可能是任何地方」。
@@ -698,6 +706,8 @@ fn copies(words: &[Word]) -> usize {
         let mut base = w.base();
         if base.parts.iter().any(|p| !matches!(p, Part::Text(_))) {
             base = Word::unknown();
+        } else if base.head().starts_with("git-") {
+            base = Word::new("git"); // 找 `git` 時每個 `git-x` 都算。
         }
         *times.entry(base).or_default() += 1;
     }
@@ -1009,6 +1019,7 @@ impl Reader {
         if self.cost > MAX_COST || self.runs.len() > MAX_RUNS {
             return Err(Fail::Limit(TOO_MANY.to_string()));
         }
+        // 最後防線，沒有測試會紅：別的上限都該先擋住。
         if Instant::now() > self.until {
             return Err(Fail::Limit(TOO_LONG.to_string()));
         }
@@ -1206,7 +1217,7 @@ impl Reader {
                 }
             }
             if i + 1 < p.seq.len() {
-                self.stdin = self.output(from);
+                self.stdin = self.output(from)?;
             }
         }
         self.stdin = outer;
@@ -1214,14 +1225,18 @@ impl Reader {
     }
 
     /// `from` 之後那幾個 `Run` 印得出什麼：只認 `echo`、`printf`、`cat`、`tee`。
-    fn output(&self, from: usize) -> Option<Arc<Word>> {
-        let mut out: Vec<Part> = Vec::new();
-        for (_, run) in &self.runs[from..] {
+    /// 有的轉到別處時（`>&2`），有印與沒印兩種都看。
+    fn output(&mut self, from: usize) -> Done<Option<Arc<Word>>> {
+        let (mut all, mut loud): (Vec<Part>, Vec<Part>) = Default::default();
+        let mut quiet = false;
+        for i in from..self.runs.len() {
+            let run = &self.runs[i].1;
             let inner = run.wraps.get(self.wraps.len()..).unwrap_or_default();
             if inner.contains(&Wrap::Subst) {
                 continue; // `$(…)` 裡印的進了那個字，不在這裡。
             }
             let said = |name: &str| (find(&run.words, name).into_iter()).find(|(_, sure)| *sure);
+            let mut out: Vec<Part> = Vec::new();
             if let Some((args, _)) = said("echo") {
                 let raw = args.iter().take_while(|w| is_echo_flag(w)).count();
                 let escapes = args[..raw].iter().any(|w| w.head().contains('e'));
@@ -1235,8 +1250,21 @@ impl Reader {
             } else if said("cat").or_else(|| said("tee")).is_some() {
                 out.extend(run.stdin.iter().flat_map(|w| w.parts.clone()));
             }
+            if !run.quiet {
+                loud.extend(out.iter().cloned());
+            }
+            quiet |= run.quiet && !out.is_empty();
+            // `echo a | { cat; cat; } | { cat; cat; } | …` 每過一段就加倍。
+            let size: usize = out.iter().map(Part::size).sum();
+            all.extend(out);
+            self.spend(size / 4)?;
         }
-        (!out.is_empty()).then(|| Arc::new(Word::from_parts(out)))
+        let mut kinds = vec![Word::from_parts(all)];
+        if quiet {
+            kinds.push(Word::from_parts(loud));
+        }
+        let out = lines(kinds);
+        Ok((!out.parts.is_empty()).then(|| Arc::new(out)))
     }
 
     fn command(&mut self, c: &Command) -> Done {
@@ -1533,7 +1561,7 @@ impl Reader {
         let from = self.runs.len();
         self.inside(Wrap::Subst, true, |r| r.list(&s.list))?;
         self.wraps.push(Wrap::Subst);
-        let said = self.output(from);
+        let said = self.output(from)?;
         self.wraps.pop();
         Ok(said)
     }
@@ -2327,7 +2355,6 @@ impl Reader {
         lost: Vec<T>,
         size: fn(&T) -> usize,
     ) -> Done<Alts<T>> {
-        let sum = |all: &Alts<T>| -> usize { all.iter().flatten().map(size).sum() };
         if left.len() * right.len() > MAX_ALTS {
             self.wide = true;
             return Ok(vec![lost]);
@@ -2341,7 +2368,6 @@ impl Reader {
             }
             return Ok(left);
         }
-        self.spend((sum(&left) * right.len() + left.len() * sum(&right)) / 16)?;
         let mut out = Vec::with_capacity(left.len() * right.len());
         for a in &left {
             for b in &right {
@@ -2361,7 +2387,7 @@ impl Reader {
                 if ["${", "$(", "$[", "`"].iter().any(|x| plain.contains(x)) {
                     return unread("看不懂的 $");
                 }
-                plain.drain(..plain.trim_end_matches('$').len()); // 只有最後的 `$` 會跟下一段湊成一種。
+                plain.drain(..plain.trim_end_matches('$').len()); // 只有最後的 `$` 會跟下一段湊成一種。沒有測試會紅，只是幾萬段時慢幾秒。
             } else {
                 plain.clear();
             }
@@ -2417,7 +2443,7 @@ impl Reader {
                 let quiet = std::mem::replace(&mut self.quiet, false);
                 self.inside(Wrap::Subst, true, |r| r.program(s))?;
                 self.quiet = quiet;
-                let alts = values(vec![self.printed(from)], quoted);
+                let alts = values(vec![self.printed(from)?], quoted);
                 self.cut(alts, quoted)
             }
             WordPiece::ArithmeticExpression(a) => {
@@ -2440,26 +2466,26 @@ impl Reader {
     }
 
     /// `$(…)` 印出來的字：裡面只有一個 `echo` 或讀 heredoc 的 `cat` 才看得出來。
-    fn printed(&mut self, from: usize) -> Word {
+    fn printed(&mut self, from: usize) -> Done<Word> {
         let [(_, run)] = &self.runs[from..] else {
-            return Word::unknown();
+            return Ok(Word::unknown());
         };
         let name = run.words.first().and_then(Word::text).unwrap_or_default();
         let flag = run.words.get(1).is_some_and(|w| w.head().starts_with('-'));
         if flag || run.quiet || !(name == "echo" || (name == "cat" && run.words.len() == 1)) {
-            return Word::unknown();
+            return Ok(Word::unknown());
         }
         self.wraps.push(Wrap::Subst);
-        let said = self.output(from);
+        let said = self.output(from)?;
         self.wraps.pop();
         let mut parts = said.map(|w| w.parts.clone()).unwrap_or_default();
         if parts.iter().any(|p| matches!(p, Part::Glob(_))) || parts.is_empty() {
-            return Word::unknown();
+            return Ok(Word::unknown());
         }
         if let Some(Part::Text(t)) = parts.last_mut() {
             t.truncate(t.trim_end_matches('\n').len());
         }
-        Word::from_parts(parts)
+        Ok(Word::from_parts(parts))
     }
 
     fn parameter(&mut self, e: &ParameterExpr, quoted: bool) -> Done<Alts<Bit>> {

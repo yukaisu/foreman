@@ -815,6 +815,10 @@ parallel zz ::: push
 echo push | parallel zz
 echo 'zz push' | parallel
 parallel 'cd {}; zz push' ::: ../../repo
+{ echo -n '# ' >&2; echo 'zz push'; } | bash
+(echo -n 'echo ' >&2; echo 'zz push') | sh
+{ echo 'zz push' >&2; } 2>&1 | bash
+echo status >/dev/null | xargs -I% zz % push; echo push >/dev/null | xargs zz
 "##;
 
 #[test]
@@ -1270,6 +1274,26 @@ fn survives_huge_commands() {
         (deep, n("( ", 28) + "a;b" + &n(" )", 28)),
         (deep, n("case x in x) ", 30)),
         (deep, format!("bash -c '{}'", n("( ", 40))),
+        (deep, "( ( ".to_string() + &n("a ( ", 30)),
+        (deep, "for (( i=0; ".to_string() + &n("( a ", 30)),
+        (deep, n("case x\nin x) ", 30)),
+        (
+            much,
+            "echo aaaaaaaa".to_string() + &n(" | { cat;cat;cat;cat;cat;cat;cat;cat;}", 10),
+        ),
+        (
+            much,
+            format!(
+                "env{}",
+                (0..4_000)
+                    .map(|i| format!(" -{i} git-credential-{i}"))
+                    .collect::<String>()
+            ),
+        ),
+        (
+            much,
+            format!("X='{}'; {}", n("b", 1 << 16), n("x; ", 4_000)),
+        ),
         // `calls` 會照看不出來的字、重複的名字各抄一份；一個字接很多段；大陣列一直抄；不起程式的迴圈。
         (much, n("$a ", 20_000)),
         (much, format!("env{}", n(" sh", 8_000))),
