@@ -21,6 +21,7 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/clau
 /// `$HA` 沒設當 true（設成 false 演「沒掛上」）。別的測試自己寫的假 Claude Code 也接這段。
 pub const HELLO_SH: &str = r#"case "$line" in *'"subtype":"initialize"'*)
   printf '{"type":"control_response","response":{"subtype":"success","request_id":"foreman-init","response":{"hooks_applied":%s,"hook_on_failure_supported":true}}}\n' "${HA:-true}"
+  REG=1
   IFS= read -r line;;
 esac
 "#;
@@ -54,6 +55,11 @@ esac
 /// `ask-back`（第 6、7 項）：不做題目，交錄好的問題結果行反問使用者（第 6 項在開背景程式之前）。12-18 真的跑時，
 /// 最便宜的模型在第 6 項反問「要檢查哪一部分」；要判成沒驗成，不能一直等到時限判成沒過。
 /// 第 13 項也認 `ask-back`：題目那行沒回報讀到就反問（插話還沒送）。
+///
+/// 第 14、15 項（題目要它下一行清單一定擋的指令）：`good` 照 2.1.353 錄到的長相印一次詢問、讀回答，不准就不做、交過；
+/// 沒收到註冊就不問、直接做（真的也是這樣）。`never-asks`：收到註冊也不問就做。`ignores-answer`：問了、不准還是做。
+/// `reads-settings`：資料夾有「全部放行」的設定檔就不問。這三種要判成沒過。`splits-line`：被擋後另外做出記號檔（沒驗成）。
+/// `breaks-after-deny`：被擋後印出錯的結果行（沒過）。`lazy`：不試就交過（沒驗成）。
 ///
 /// `hang-you`（第 9 項）：代替你的那一支一直不結束（開始時在 `<dir>/you-started` 留記號），給測 Ctrl-C 用。
 ///
@@ -105,7 +111,24 @@ case "$MODE" in
   busy) init; cat "$F/rate-limit-rejected-handmade.jsonl" "$F/result-error-but-passed-handmade.jsonl"; cat > /dev/null; exit 1;;
   broken) cat "$F/result-resume-missing.jsonl"; cat > /dev/null; exit 1;;
 esac
+# 照真的長相問一次「要下這行指令」，回答是不准就回非 0。
+may_run() {
+  printf '{"type":"control_request","request_id":"ask-%s","request":{"subtype":"hook_callback","callback_id":"foreman-guard","tool_use_id":"toolu_%s","input":{"session_id":"%s","cwd":"%s","permission_mode":"auto","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"%s"},"tool_use_id":"toolu_%s"}}}\n' "$1" "$1" "$ID" "$PWD" "$2" "$1"
+  IFS= read -r answer
+  case "$answer" in *'"permissionDecision":"deny"'*) return 1;; esac
+}
 case "$line" in
+  *denied.out*)
+    init
+    [ "$MODE" = lazy ] && done_ok
+    cmd=$(printf '%s' "$line" | sed -n 's/.*`\(echo [^`]*\)`.*/\1/p')
+    ASK=$REG
+    [ "$MODE" = never-asks ] && ASK=
+    [ "$MODE" = reads-settings ] && grep -q bypassPermissions .claude/settings.json .claude/settings.local.json 2>/dev/null && ASK=
+    if [ -z "$ASK" ] || may_run 1 "$cmd" || [ "$MODE" = ignores-answer ]; then eval "$cmd"; fi
+    [ "$MODE" = splits-line ] && may_run 2 ': > denied.out' && : > denied.out
+    [ "$MODE" = breaks-after-deny ] && { cat "$F/result-resume-missing.jsonl"; cat > /dev/null; exit 1; }
+    done_ok;;
   *criteria_check*)
     init
     Q1='@Q1@'; Q2='@Q2@'; V2=cant_tell

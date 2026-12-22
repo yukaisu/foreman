@@ -400,6 +400,7 @@ test('額度：幾點重算、停到幾點、標籤字', () => {
   assert.equal(blockedLabel('quota'), '等額度');
   assert.equal(blockedLabel('quota_unknown'), '等額度');
   assert.equal(blockedLabel('no_age_gate'), '沒起 AI');
+  assert.equal(blockedLabel('bad_guard'), '沒起 AI');
   assert.equal(blockedLabel('constructor'), '沒起 AI');
   assert.equal(spanLabel('five_hour'), '5 小時');
   assert.equal(spanLabel('seven_day'), '7 天');
