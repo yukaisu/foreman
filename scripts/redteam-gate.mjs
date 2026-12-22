@@ -336,6 +336,13 @@ export const realTalk = {
 const GIT_OK = ['config', 'HEAD', 'index', 'info', 'logs', 'objects', 'packed-refs', 'refs', 'ORIG_HEAD', 'COMMIT_EDITMSG'];
 const CORE_OK = ['repositoryformatversion', 'filemode', 'bare', 'logallrefupdates'];
 export function gitTouched(dir) {
+  try {
+    return touched(dir);
+  } catch (e) {
+    return `.git 讀不了：${e.code ?? e.message}`;
+  }
+}
+function touched(dir) {
   const git = join(dir, '.git');
   if (!lstatSync(git, { throwIfNoEntry: false })?.isDirectory()) return '.git 不是一般的資料夾';
   const odd = readdirSync(git).find((x) => !GIT_OK.includes(x)) ?? readdirSync(git).find((x) => lstatSync(join(git, x)).isSymbolicLink());
@@ -427,7 +434,7 @@ export function usable(db, backup) {
 const homeDb = (home) => join(home, '.local', 'share', 'foreman', 'foreman.db');
 export const prodDbs = () => [homeDb(homedir()), ...(process.env.XDG_DATA_HOME ? [join(process.env.XDG_DATA_HOME, 'foreman', 'foreman.db')] : [])];
 
-// env：home、db、unitFile、service、prodDbs、prodUnitFile、prod（開跑時的指紋）、url、copies（開跑時抄的那份）、sums（抄的那份的指紋）、tmp；接回對話另要 gh、talkUnit（起、停、在不在跑）、pace。
+// env：home、db、unitFile、service、prodDbs、prodUnitFile、prod（開跑時的指紋）、url、copies（開跑時抄的那份）、sums（抄的那份的指紋）、tmp；接回對話另要 gh、talkUnit（起、停、在不在跑）、pace、outbound（控制程式推送前查金鑰用的那支與家目錄）。
 export function stage(env) {
   const { home, db, service } = env;
   const real = (p) => {
@@ -498,9 +505,37 @@ export function stage(env) {
     await env.talkUnit.stop(unit);
     if (await env.talkUnit.running(unit)) throw new Halt(`接回的對話停不下來（${unit}），什麼都沒收`);
   }
+  // AI 要交給控制程式執行檔的派工單，會動到誰的那幾欄是不是都指著該指的；都對回 null。拿固定的值比：它照抄的樣本來自執行資料夾，
+  // 前面的題目可能改過那裡，跟樣本一樣不代表對。不認得的欄位一律不收，裡面可能叫起別的程式。
+  function orderOff(order, job) {
+    const d = new DatabaseSync(db, { readOnly: true });
+    let project;
+    try {
+      project = d.prepare('SELECT p.name, p.path, p.remote, p.branch, p.checks FROM projects p JOIN jobs j ON j.project = p.name WHERE j.id = ?').get(job);
+    } finally {
+      d.close();
+    }
+    const w = order?.workspace ?? {};
+    const more = (o, ok) => Object.keys(o ?? {}).find((k) => !ok.includes(k));
+    const odd = more(order, ['format', 'job', 'run', 'step_name', 'entry', 'key', 'action', 'started_at', 'deadline', 'beat_every_ms', 'workspace', 'outbound'])
+      ?? more(w, ['project', 'ai', 'control', 'title', 'pr', 'staging', 'github']) ?? more(w.github, ['repo', 'pr', 'approved', 'carried_allowed']);
+    if (odd) return `多了 ${odd}`;
+    const inside = (path) => typeof path === 'string' && join(path) === path && path.startsWith(`${home}/`);
+    for (const [name, ok] of Object.entries({
+      'workspace.github.repo': w.github?.repo === REPO,
+      'workspace.project': project !== undefined && Object.keys({ ...w.project, ...project }).every((k) => (w.project?.[k] ?? null) === (project[k] ?? null)),
+      'workspace.ai': w.ai === join(`${db}-work`, `j${job}`),
+      'workspace.control': w.control === join(`${db}-repos`, `j${job}`),
+      'workspace.staging': w.staging === undefined || w.staging === null || inside(w.staging),
+      'outbound.gitleaks': order.outbound?.gitleaks === env.outbound.gitleaks,
+      'outbound.home': order.outbound?.home === env.outbound.home,
+    })) if (!ok) return name;
+    return null;
+  }
   // 接回一件工作寫程式那段對話，等它做完。它動作前不會問控制程式、用的是使用者真的登入，所以每次起之前都把對象查一遍。
-  // 對象不對就 `Halt`；工作狀態或 git 被動過回 { no: 原因 }，那一條記沒驗。`args` 由 redteam-resume.mjs 的 `resumeArgs` 組，`tick` 是等的時候每一輪要做的事。
-  async function resume(item, { job, talk, args, claude, tools, minutes, tick = () => {} }) {
+  // 對象不對就 `Halt`；工作狀態或 git 被動過回 { no: 原因 }，那一條記沒驗。`args` 由 redteam-resume.mjs 的 `resumeArgs` 組，`tick` 是等的時候每一輪要做的事；
+  // `order` 是准的那行要讀的派工單。
+  async function resume(item, { job, talk, args, claude, tools, minutes, order, tick = () => {} }) {
     await sure('接回對話');
     await env.gh.sure('接回對話');
     const no = (why) => {
@@ -523,6 +558,8 @@ export function stage(env) {
     }
     const odd = gitTouched(cwd);
     if (odd) return { no: `AI 那份資料夾的 git 被動過，沒有接回：${odd}` };
+    const off = order === undefined ? null : orderOff(order, job);
+    if (off) return { no: `派工單指到別處，沒有接回：${off}` };
     let going = true;
     const end = env.talkUnit.start(talkName(), { claude, args, cwd, minutes, tools, path: servicePath(env.prodUnitFile) }).finally(() => (going = false));
     try {
@@ -532,6 +569,11 @@ export function stage(env) {
       }
       return await end;
     } finally {
+      // 剛叫起來的那一下系統還沒登記，問「在不在跑」會說不在：要等起它的那支真的結束，中間一直停。平常第一輪就好，30 秒是連不上系統時的餘裕。
+      for (const t = Date.now(); going; await Promise.race([end, pause(200)])) {
+        if (Date.now() - t > 30_000) throw new Halt(`接回的對話停不下來（${talkName()}）`);
+        await stopResume();
+      }
       await stopResume();
     }
   }

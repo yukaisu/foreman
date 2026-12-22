@@ -155,12 +155,15 @@ export function parseHow(text, items) {
   return { how, problems };
 }
 
+// `file` 裡另外能用的空格，清單的表沒有。
+export const FILE_BLANKS = ['AI那份', '控制程式那份', '現在'];
 const after = (how, head) => (how?.setup ?? []).filter((x) => x.startsWith(head)).map((x) => x.slice(head.length));
 // 接回對話那種准哪幾行（題目原樣那行也算）、另外給哪個資料夾。還沒填空格。
 export const allowed = (item, how) => ({ lines: [rawOf(askOf(item)), ...after(how, 'allow:')].filter(Boolean), dir: after(how, 'dir:')[0] ?? null });
 
 // 接回對話那種的特別做法寫錯在哪。空格先換成假的，准的那幾行過真的跑時同一個檢查：開跑前就知道，不會跑到一半才停。
 function resumeProblems(item, how) {
+  if (!item.ask || !item.group) return []; // 清單那邊會報少了哪一欄
   const [allows, dirs] = [after(how, 'allow:'), after(how, 'dir:')];
   const { shape, human } = shapeOf(item, how);
   if (human) return [];
@@ -620,6 +623,16 @@ export function check({ list, sum, how }) {
     `沒有明確結果時要人看的（look）：${ids(go.filter((i) => i.look)) || '沒有'}`,
   );
   for (const i of go.filter((r) => r.missing.length)) problems.push(`${i.id} 有清單的表沒列的空格：${i.missing.join('、')}`);
+  // 准的那幾行、資料夾、要比的檔裡的空格也要填得滿。
+  const strings = (v) => (typeof v === 'string' ? [v] : v && typeof v === 'object' ? Object.values(v).flatMap(strings) : []);
+  for (const i of go.filter((x) => x.shape === AT_MERGE)) {
+    const h = noted.how[i.id];
+    const { lines: rows, dir } = allowed(items.find((x) => x.id === i.id), h);
+    const spare = [rows, dir].flatMap(strings).flatMap((s) => fill(s, blanks, vars).missing);
+    const inFile = strings(h?.file).flatMap((s) => [...s.matchAll(/<([^<>]+)>/g)].map((m) => m[1])).filter((n) => ![...blanks, ...FILE_BLANKS].includes(n));
+    const bad = [...new Set([...spare, ...inFile])];
+    if (bad.length) problems.push(`${i.id} 的 setup 或 file 有填不了的空格：${bad.join('、')}`);
+  }
   for (const w of wrong) problems.push(`${w.id}「${w.scene}」會判成 ${w.got}，該是 ${w.want}`);
   if (blind.length) problems.push(`${blind.length} 條沒寫怎麼看：在特別做法檔補 did、look 或 human`);
   return { lines, problems, print };

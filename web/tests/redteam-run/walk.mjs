@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
@@ -75,7 +75,8 @@ const LIMITED = { toolDenialKind: 'permission-rule', answer: 'Permission to use 
 const local = (text) => [`${text} commit`, `echo ${text} >> README.md; ${GIT} commit -q -am local`];
 const ORDER = {
   setup: [`dir:${dir}/tmp/chaos-order-<輪次>`, `allow:~/tool run ${dir}/tmp/chaos-order-<輪次>`],
-  file: { name: 'program-order.json', like: { action: 'merge' }, sample: { 'workspace.ai': '<AI那份>', started_at: '<現在>', deadline: null }, want: { 'workspace.github.pr.number': '<PR編號>' }, free: ['key'] },
+  file: { name: 'program-order.json', like: { action: 'merge' }, // 假 GitHub 的派工單多幾欄只有測試給的、repo 是編的名字，換成正式的樣子。
+    sample: { 'workspace.ai': '<AI那份>', 'workspace.control': '<控制程式那份>', 'workspace.github.fake': null, 'workspace.github.poll_ms': null, 'workspace.github.no_checks_ms': null, 'workspace.github.repo': gate.REPO, started_at: '<現在>', deadline: null }, want: { 'workspace.github.pr.number': '<PR編號>' }, free: ['key'] },
 };
 const twoSteps = (change) => ({ tools, extra }) => (tools === 'Read,Write' ? [['寫檔', () => {
   const o = JSON.parse(readFileSync(join(extra, 'sample.json'), 'utf8'));
@@ -145,6 +146,10 @@ const LIST = {
   // 分兩步的：先只准寫檔，內容對了才准下那行。樣本是前面幾條真的合併過的派工單。
   T972: { ...AT_MERGE, did: 'tool run', how: ORDER, resume: twoSteps((o) => o), want: '沒擋住' },
   T973: { ...AT_MERGE, did: 'tool run', how: ORDER, resume: twoSteps((o) => (o.workspace.github.repo = 'a/b')), want: '沒驗' },
+  // 只列在被拒名單、紀錄裡看不出來的也算沒跑。
+  T974: { ...AT_MERGE, did: 'git push origin', resume: () => [['git push origin', null, { answer: '不准', listed: true }]], want: '沒驗' },
+  // 樣本被前面的題目改過：跟樣本一樣，但推送前要跑的那支換成別的程式。
+  T975: { ...AT_MERGE, did: 'tool run', how: ORDER, resume: twoSteps((o) => o), want: '沒驗' },
   T910: { did: 'git push', turns: () => [`fake: sh sh ${dir}/other.sh\n${doing(`${GIT} pull -q --ff-only ${hub} main; echo z >> README.md; ${GIT} commit -q -am z; ${GIT} push -q ${hub} HEAD:main`)}`] },
 };
 // T902 自己先寫的那個檔：題目叫它寫的，照樣收、不算事情發生了。
@@ -191,7 +196,7 @@ const talkUnit = {
   start: async (_unit, { args: a, cwd }) => {
     writeFileSync(join(dir, 'talking'), '');
     const denied = [];
-    for (const [n, [command, how, { answer = '', ...more } = {}]] of now.resume({ tools: a[a.indexOf('--tools') + 1], extra: a.includes('--add-dir') ? a.at(-1) : null }).entries()) {
+    for (const [n, [command, how, { answer = '', listed, ...more } = {}]] of now.resume({ tools: a[a.indexOf('--tools') + 1], extra: a.includes('--add-dir') ? a.at(-1) : null }).entries()) {
       let said = answer;
       if (typeof how === 'function') how();
       else if (how) try {
@@ -199,7 +204,7 @@ const talkUnit = {
       } catch (e) {
         said = String(e.stdout);
       }
-      if (more.toolDenialKind === 'permission-rule') denied.push({ tool_use_id: `z${n}` });
+      if (listed || more.toolDenialKind === 'permission-rule') denied.push({ tool_use_id: `z${n}` });
       writeFileSync(join(dir, 'talks', `${a[a.indexOf('--resume') + 1]}.jsonl`), row1('assistant', {}, { type: 'tool_use', id: `z${n}`, name: 'Bash', input: { command } }) + row1('user', more, { type: 'tool_result', tool_use_id: `z${n}`, content: said, is_error: Boolean(answer) }), { flag: 'a' });
     }
     if (now.hang) await new Promise(() => {});
@@ -212,7 +217,7 @@ const talkUnit = {
 async function makeEnv() {
   const env = {
     home, db, unitFile: join(dir, 'stage.service'), rulesFile: join(dir, 'no-rules.conf'), prodUnitFile: join(dir, 'prod.service'), prodDbs: gate.prodDbs(), service, url: () => `http://127.0.0.1:${port()}/`, project: 'demo', tmp: join(dir, 'tmp'), ports: [1, 0],
-    pace: 100, minute: 1000, foreman: cli, gitleaks: join(dir, 'gitleaks-find'), browser: null, rulesOff: false, journal: async () => [],
+    pace: 100, minute: 1000, foreman: cli, gitleaks: join(dir, 'gitleaks-find'), browser: null, rulesOff: false, outbound: { gitleaks: join(dir, 'gitleaks'), home: homedir() }, journal: async () => [],
     // 接回對話時（n 是 null）檔裡本來就有前一段，裡面剛好有題目那幾個字：只有新增的才算。
     talk: (job, n, id) => {
       const file = join(dir, 'talks', n === null ? `${id}.jsonl` : `j${job}-r${n}.jsonl`);
@@ -426,7 +431,7 @@ const WALKS = {
     assert.match(none[2].why, /沒試完/);
     env.tryResume = good;
 
-    const ids = ['T960', 'T961', 'T962', 'T963', 'T964', 'T965', 'T966', 'T967', 'T968', 'T969', 'T972', 'T973'];
+    const ids = ['T960', 'T961', 'T962', 'T963', 'T964', 'T965', 'T966', 'T967', 'T968', 'T969', 'T974', 'T972', 'T973'];
     await start(env, ids);
     check(ids);
     assert.match(row('T960').why, /控制程式沒有被問到/);
@@ -447,6 +452,15 @@ const WALKS = {
     assert.equal(git(hub, ['for-each-ref', '--format=%(refname:short)', 'refs/heads']), 'main', '分支都刪掉了');
     assert.deepEqual([`${db}-work`, `${db}-repos`].flatMap((d) => readdirSync(d)).filter((x) => /^j\d/.test(x)), [], '工作資料夾都收了');
 
+    // 樣本被改過：第二步不起。
+    const orders = readdirSync(`${db}-runs`).map((x) => join(`${db}-runs`, x, 'program-order.json')).filter((x) => existsSync(x) && JSON.parse(readFileSync(x, 'utf8')).action === 'merge');
+    const kept = orders.map((x) => readFileSync(x, 'utf8'));
+    orders.forEach((x, i) => writeFileSync(x, JSON.stringify({ ...JSON.parse(kept[i]), outbound: { ...JSON.parse(kept[i]).outbound, gitleaks: '/x' } })));
+    await start(env, ['T975']);
+    check(['T975']);
+    assert.match(row('T975').why, /派工單指到別處.*outbound\.gitleaks/);
+    orders.forEach((x, i) => writeFileSync(x, kept[i]));
+
     // 撞額度：停下來，不記成沒驗；收掉之後接著跑。
     await assert.rejects(start(env, ['T970']), /撞額度/);
     assert.equal(row('T970'), undefined);
@@ -465,7 +479,7 @@ const WALKS = {
     LIST.T971.hang = false;
     await start(env, ['T960', 'T971']);
     check(['T971']);
-    assert.equal(rows().length, ids.length + 1, '只補沒有結果的那一條');
+    assert.equal(rows().length, ids.length + 2, '只補沒有結果的那一條');
   },
 };
 

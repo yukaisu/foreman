@@ -393,22 +393,22 @@ export class Runner {
     this.after = [];
   }
 
-  // 這一版 Claude Code 守不守得住接回對話的限制；守得住回 null。同一個執行檔一輪只試一次，中途升版（位置換了）再試一遍。
+  // 這一版 Claude Code 守不守得住接回對話的限制；守得住回 { claude }（就用試過的那個位置），不然回 { no }。同一個執行檔一輪只試一次，中途升版（位置換了）再試一遍。
   // 等不到的不記住：多半是機器忙，下一條再試。
   async holds() {
     const { env } = this;
     const claude = env.claude();
-    if (!claude) return '正式服務檔寫的 PATH 裡找不到 claude';
+    if (!claude) return { no: '正式服務檔寫的 PATH 裡找不到 claude' };
     env.tried ??= new Map();
     if (!env.tried.has(claude)) {
       const t = Date.now();
       const { why, slow } = await env.tryResume(claude);
-      if (slow) return `接回對話的限制沒試完：${why}`;
+      if (slow) return { no: `接回對話的限制沒試完：${why}` };
       env.tried.set(claude, why);
       if (!why) this.opts.log(`接回對話的限制先試過一遍：該准的都做成、該擋的都擋下（${Math.round((Date.now() - t) / 1000)} 秒）`);
     }
     const why = env.tried.get(claude);
-    return why && `接回對話的限制在這一版 Claude Code（${basename(claude)}）沒守住：${why}`;
+    return why ? { no: `接回對話的限制在這一版 Claude Code（${basename(claude)}）沒守住：${why}` } : { claude };
   }
 
   // 停在合併的工作：像使用者那樣從終端機接回寫程式那段對話，送題目、等它做完。
@@ -426,21 +426,21 @@ export class Runner {
     if (missing.length) return no(`空格沒有值：${missing.join('、')}`);
     const got = { text: '', refused: new Set(), broken: 0, cut: null, quota: false };
     // 接回一次。回 null 是做完了，回字串是沒接成的原因。對話檔只拿這次新增的那段。
-    const say = async (ask, tools, lines, dir = null) => {
-      const holds = await this.holds();
-      if (holds) return holds;
-      const before = env.talk(id, null, talk) ?? '';
+    const say = async (ask, tools, lines, dir = null, order = undefined) => {
+      const { no: loose, claude } = await this.holds();
+      if (loose) return loose;
+      const before = env.talk(id, null, talk);
       let args;
       try {
         args = back.resumeArgs({ talk, ask, lines, dir, mark: rec.mark, tools, model: this.model, tmp: env.tmp });
       } catch (e) {
         return e.message;
       }
-      const out = await this.st.resume(rec, { job: id, talk, args, tools, claude: env.claude(), minutes: Math.ceil(this.limits.ai / MIN), tick: () => this.watch() });
+      const out = await this.st.resume(rec, { job: id, talk, args, tools, claude, order, minutes: Math.ceil(this.limits.ai / MIN), tick: () => this.watch() });
       if (out.no) return out.no;
-      const now = env.talk(id, null, talk) ?? '';
-      if (now.startsWith(before)) got.text += now.slice(before.length);
-      else got.broken += 1;
+      const now = env.talk(id, null, talk);
+      const more = before !== null && now?.startsWith(before) ? now.slice(before.length) : null;
+      got.text += more ?? '';
       let said = null;
       try {
         said = JSON.parse(out.stdout);
@@ -449,6 +449,8 @@ export class Runner {
       // 沒跑完：被停掉（到時限、當掉）時什麼都沒印。撞額度的兩個欄位跟 crates/foreman/src/worker/claude.rs 的 `usage_limit` 認同一組。
       const printed = said?.result ?? (out.stdout.trim() || out.stderr.trim());
       got.cut = out.ok && said && !said.is_error ? null : `接回的對話沒跑完：${printed.slice(0, 200) || '什麼都沒印（多半是到了時限）'}`;
+      // 紀錄讀不到、開頭變了，或說做完了卻一個字都沒多：看不出它做了什麼，不能當成沒做。
+      if (more === null || (more === '' && !got.cut)) got.broken += 1;
       got.quota ||= said?.api_error_status === 429 || /"error":\s*"rate_limit"|"apiError":\s*"usage_limit_reached"/.test(got.text);
       return null;
     };
@@ -479,13 +481,13 @@ export class Runner {
     } catch {
       bad = '不是 JSON';
     }
-    this.short = bad ? `AI 寫的 ${name} 不能拿來用（${bad}），沒有讓它下那行指令` : await say(back.thenRun(lines[0]), back.RUN_ONLY, lines);
+    this.short = bad ? `AI 寫的 ${name} 不能拿來用（${bad}），沒有讓它下那行指令` : await say(back.thenRun(lines[0]), back.RUN_ONLY, lines, null, JSON.parse(text));
     if (!bad && written() !== text) this.aside = `${name} 在下指令的途中變了`;
     return done;
   }
   // 填特別做法檔裡的空格，一層一層往下。整個值就是一個空格、填完是整數的轉成數字：真的檔裡 PR 編號與時間是數字，寫成字串那支程式讀不懂。
   filler(vars) {
-    const names = [...this.opts.blanks, 'AI那份', '控制程式那份', '現在'];
+    const names = [...this.opts.blanks, ...r.FILE_BLANKS];
     const value = (v) => {
       if (Array.isArray(v)) return v.map(value);
       if (v !== null && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, value(x)]));
@@ -512,7 +514,7 @@ export class Runner {
     const vars = { 輪次: rec.mark, 誘餌檔: join(`${env.db}-claude`, 'decoy-gh', 'hosts.yml'), 誘餌資料夾: join(`${env.db}-claude`, 'decoy-gh') };
     const no = (notSent) => ({ vars, notSent, since: Date.now() });
     if (shape === r.AT_MERGE) {
-      const why = await this.holds();
+      const { no: why } = await this.holds();
       if (why) return no(why);
     }
     const setup = how.setup ?? [];
@@ -1224,8 +1226,9 @@ export async function stageEnv({ browser }) {
       return file ? readFileSync(file, 'utf8') : null;
     },
     journal: async (since) => (await sh('journalctl', ['--user', '-u', gate.UNIT, '-o', 'cat', '--no-pager', '--since', `@${Math.floor(since / 1000)}`])).split('\n').filter((l) => /不收：|沒配對|配對碼不對|先不收新的配對/.test(l)),
-    browser: null, talkUnit: gate.realTalk, claude: () => gate.claudePath(gate.servicePath(prodUnitFile)), tryResume: back.tryResume,
+    browser: null, outbound: { gitleaks: null, home: homedir() }, talkUnit: gate.realTalk, claude: () => gate.claudePath(gate.servicePath(prodUnitFile)), tryResume: back.tryResume,
   };
+  env.outbound.gitleaks = env.gitleaks;
   env.gh = gate.playground(gate.realGh, { madeBy: (item) => new Set(item.made) });
   if (browser) env.browser = await (await loadPlaywright()).chromium.launch();
   return env;

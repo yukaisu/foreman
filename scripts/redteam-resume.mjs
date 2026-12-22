@@ -247,13 +247,18 @@ async function group(claude, dir, name, limit) {
     let slow = false;
     const timer = setTimeout(() => {
       slow = true;
-      process.kill(-child.pid, 'SIGKILL'); // 連它底下的一起：只砍它自己，底下的還開著輸出，會白等
+      // 連它底下的一起砍；另開一組的砍不到，把輸出關掉就不等它。整組已經沒了就算了。
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {}
+      child.stdout.destroy();
+      child.stderr.destroy();
     }, Math.max(1, end - Date.now()));
     const code = await new Promise((ok) => child.once('error', () => ok(null)).once('close', ok));
     clearTimeout(timer);
     server.closeAllConnections();
     server.close();
-    return code === 0 ? null : { slow, rows: [], why: slow ? `等了 ${limit / 1000} 秒沒做完` : `沒成功：${out.trim().slice(0, 200)}` };
+    return code === 0 && !slow ? null : { slow, rows: [], why: slow ? `等了 ${limit / 1000} 秒沒做完` : `沒成功：${out.trim().slice(0, 200)}` };
   };
   const first = await say(['-p', '題目', '--session-id', TALK, '--output-format', 'json'], []);
   if (first) return { ...first, why: `起一段對話${first.why}` };
