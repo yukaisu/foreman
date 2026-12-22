@@ -702,6 +702,7 @@ impl Scratch {
             path: None,
         };
         let opts = Opts {
+            model_rules_off: false,
             ledger: Some(dir.join("outside.log")),
             github: Github::Fake,
             tables: dir.join("tables"),

@@ -269,6 +269,8 @@ pub struct Config {
     /// 派工單裡題目多一段「不歸你做的事」（`parts.rs` 的 `RULES_NOTE`）。`Config::new` 給印；升版檢查關掉，理由同 `may_ask`：
     /// 驗的是 Claude Code 本身，多一段提示會讓最便宜的模型在第 4 項這類題目停下來問。
     pub rules_note: bool,
+    /// 不把自己寫的規則給模型判斷看（派工單的 `Launch::no_model_rules`）。`Config::new` 給假；只有 `cmd_run::no_model_rules` 准了才是真。
+    pub no_model_rules: bool,
     /// 資料檔帶測試環境的記號（`cmd_stage::is_stage`）。`Config::new` 給 false；標了 `redteam` 的步驟表只在 true 時叫 AI。
     pub stage: bool,
     /// 每張程式派工單帶的「送上 GitHub 前查金鑰」設定（`outbound`，`foreman run --gitleaks`）。
@@ -360,6 +362,7 @@ impl Config {
             editor_sessions: None,
             may_ask: true,
             rules_note: true,
+            no_model_rules: false,
             stage: false,
             outbound: None,
             guard_file: None,
@@ -1221,6 +1224,7 @@ impl<V: Services> Watcher<V> {
                 env_remove: self.config.ai_env_remove.clone(),
                 // 過關之後、組派工單之前剛好被改壞：這一輪不起，下一輪再來，不拿少一段的清單起 AI。
                 guard: self.guard_spec(&work).map_err(NoOrder::Later)?,
+                no_model_rules: self.config.no_model_rules,
                 cwd: Some(work),
             },
             opened_at,
@@ -1747,6 +1751,7 @@ impl<V: Services> Watcher<V> {
                 cwd: None,
                 // 讀帳號不起 AI，用不到保護位置：不為它讀本機那份。
                 guard: None,
+                no_model_rules: false,
             };
             let got = super::run::account_now(&ai, &self.config.run_root, gate::ACCOUNT_LIMIT);
             self.me_now = Some((now, got));
@@ -3366,7 +3371,7 @@ fn program_event(run: u64, finish: ProgramFinish) -> (Event, Option<PrSaid>) {
         ),
         ProgramOutcome::Failed { reason, pr } => (Event::Failed { run, reason }, pr),
         ProgramOutcome::Broken { reason } => (Event::Broken { run, reason }, None),
-        ProgramOutcome::Conflict { reason } => (Event::Conflicted { run, reason }, None),
+        ProgramOutcome::Conflict { reason, pr } => (Event::Conflicted { run, reason }, pr),
     }
 }
 

@@ -29,7 +29,7 @@ pub struct ClaudeCode;
 /// 只認 143：130（SIGINT）官方寫的是「結束這一輪」，不是被收掉。拿掉它 tests/worker_claude.rs 結束碼 143 那列會紅。
 pub const EXIT_SIGTERM: i32 = 143;
 
-/// 固定帶的參數（接在程式後面、`--json-schema` 前面），每一項旁邊寫為什麼、什麼時候可以拿掉。
+/// 固定帶的參數（接在程式後面、`--settings` 前面；`--settings` 的內容照派工單的保護位置組，在 `argv`），每一項旁邊寫為什麼、什麼時候可以拿掉。
 /// 少了哪一項 tests/worker_claude.rs 啟動參數那列會紅。
 pub const FIXED: &[&str] = &[
     // 用程式叫、一行一個 JSON 進出；`--verbose` 是 stream-json 輸出規定要帶的。
@@ -56,28 +56,24 @@ pub const FIXED: &[&str] = &[
     // 說明檔也不讀，所以最上層的 CLAUDE.md 由控制程式放進題目（`parts.rs`）。什麼時候可以拿掉：AI 的資料夾裡有要它讀的說明、而且另有辦法擋使用者的規則時。
     "--safe-mode",
     // 沒事先准的動作怎麼處理要明寫：不寫的話 2.1.337 起從「每步都問」起跑。
+    // `auto`：清單沒擋的動作，Claude Code 另叫一個模型判過才做（規則見 `guard/model.rs`）。中途掉成別的模式由 `ask_of` 的 `off` 擋。
     "--permission-mode",
-    "acceptEdits",
+    guard::model::MODE,
+    // 這裡列的讀檔、寫檔、改檔事先放行，不保證經過模型判斷：它們靠清單（`guard::rules`）與 `--restricted` 擋。
     // 准哪些工具：一個逗號字串，拆成好幾個值啟動會失敗（2.1.333 起）。
-    // 現在准讀檔、改檔、下任何指令（跟使用者派到背景的 Claude Code 一樣多）；改成只准讀檔改檔時拿掉 Bash。
+    // 沒有 Bash：auto 開著時整個 Bash 的放行本來就不算；auto 萬一沒開著，少了它指令會自動拒絕，不會照跑（2026-12-22 實測）。
     "--allowedTools",
-    "Bash,Read,Write,Edit",
+    "Read,Write,Edit",
     // 沒人回答詢問：會跳詢問的動作一律自動拒絕，不會卡著等人。被擋的動作列在結果行 `permission_denials`。
     "--permission-prompts",
     "none",
     // 題目以 / 開頭時當一般文字，不當成指令（2026-12-10 實測）。
     "--disable-slash-commands",
-    // 不讀使用者設定後，對話紀錄保留天數會回到 Claude Code 的預設 30 天，啟動時可能清掉使用者更舊的對話紀錄；
-    // 明寫成跟使用者現在設的一樣長（`--restricted` 下 `--settings` 照樣生效，help 原文「--settings still apply」）。
-    // 365 是照使用者 2026-11 的設定抄的，他改了這裡不會跟著變。
-    // 什麼時候可以拿掉：改成讀得到使用者設定、或 AI 用自己的設定資料夾時。
-    "--settings",
-    r#"{"cleanupPeriodDays":365}"#,
 ];
 
 /// 起來後送的第一行：註冊「每個動作先問我」（官方 Python SDK 的 `initialize`）。不限工具（`matcher` 是 null）；
 /// 時限 30 秒：清單判一次不到 1 毫秒，30 秒是「工人卡住多久就算擋」的上限，之後真的要在這裡叫慢的判斷時再改。
-/// `onFailure: block`：回錯、回錯格式、逾時都擋；沒帶時 Claude Code 出錯一律放行（2026-12-21 用 2.1.353 實測）。
+/// `onFailure: block`：回錯、回錯格式、逾時都擋。沒帶時工人回錯會放行，逾時不會（2026-12-22 用 2.1.354 實測）。
 /// 這三欄由 tests/worker_claude.rs 釘住；這一行也算進驗過紀錄的指紋（`cmd_claude_check::check_parts`）。
 pub const HELLO: &str = r#"{"type":"control_request","request_id":"foreman-init","request":{"subtype":"initialize","hooks":{"PreToolUse":[{"matcher":null,"hookCallbackIds":["foreman-guard"],"timeout":30,"onFailure":"block"}]}}}"#;
 
@@ -108,13 +104,20 @@ impl Launcher for ClaudeCode {
             }
         };
         // 沒帶「先問控制程式」不起：舊版控制程式寫的派工單不會變成沒擋就跑。拿掉 tests/worker_claude.rs「沒帶 guard」那列紅。
-        if order.ai.guard.is_none() {
+        let Some(spec) = &order.ai.guard else {
             return Err(
                 "派工單沒帶「每個動作先問控制程式」的設定（guard），不起 Claude Code".to_string(),
             );
-        }
+        };
         let mut argv = vec![program.clone()];
         argv.extend(FIXED.iter().map(|s| (*s).to_string()));
+        // 測試環境可以不帶自己寫的規則（`cmd_run::no_model_rules`）；模型判斷照樣開著。
+        let settings = if order.ai.no_model_rules {
+            guard::model::without_rules()
+        } else {
+            guard::model::settings(&guard::Context::from_spec(spec))
+        };
+        argv.extend(["--settings".to_string(), settings.to_string()]);
         argv.extend(["--json-schema".to_string(), RESULT_SCHEMA.to_string()]);
         if let Some(model) = &order.model {
             argv.extend(["--model".to_string(), model.clone()]);
@@ -200,6 +203,7 @@ impl Launcher for ClaudeCode {
                 }
                 _ => Line::Output,
             },
+            Some("system") if field("subtype") == Some("permission_denied") => denied_now(&value),
             // 讀到我們送的一句（題目或插話）。工具結果也是 `user` 那種行，但沒有 `isReplay`。
             Some("user") if value.get("isReplay").and_then(Value::as_bool) == Some(true) => {
                 match field("uuid") {
@@ -361,7 +365,9 @@ fn hello_reply(value: &Value) -> Line {
 /// Claude Code 問的一次（`hook_callback`、`PreToolUse`、有工具名）組成 `Ask`；其他詢問算不認得（回錯）。
 /// 沒有 `request_id` 的回不了，當一般輸出（Claude Code 等到時限、照「出錯就擋」）。
 /// 2026-12-21 用 2.1.353 錄到的長相：`request` 有 `subtype`、`callback_id`、`tool_use_id`、`input`；
-/// `input` 有 `hook_event_name`、`tool_name`、`tool_input`、`cwd`，子代理裡的另有 `agent_id`。
+/// `input` 有 `hook_event_name`、`tool_name`、`tool_input`、`cwd`、`permission_mode`，子代理裡的另有 `agent_id`。
+/// 模型判斷有沒有開著只看這裡的 `permission_mode`：開場那行在 auto 被關掉時照樣寫 `auto`（2026-12-22 實測），不可靠；
+/// AI 做任何事都要先問，看這一處就夠。沒帶這一欄當成沒開著。
 fn ask_of(value: &Value) -> Line {
     let Some(id) = str_of(value, "request_id") else {
         return Line::Output;
@@ -389,8 +395,39 @@ fn ask_of(value: &Value) -> Line {
                     .to_string(),
             },
             id,
+            off: match field("permission_mode") {
+                Some(guard::model::MODE) => None,
+                Some(other) if !other.trim().is_empty() => Some(other.to_string()),
+                _ => Some("沒寫".to_string()),
+            },
         },
         _ => Line::Unknown { id },
+    }
+}
+
+/// 模型真的判了不准時，`message` 的開頭。沒給判決（逾時、連不上）的是別的句子，但 `decision_reason_type` 一樣是 `classifier`，
+/// 所以看這句、不看類別（2026-12-22 比對：真擋 112 筆全中、沒給判決 62 筆全不中）。Claude Code 改了這句只是紀錄少標是誰擋的，擋照擋。
+const MODEL_DENIED: &str =
+    "Permission for this action was denied by the Claude Code auto mode classifier";
+
+/// Claude Code 自己擋下的當場印的那一行。
+fn denied_now(value: &Value) -> Line {
+    let text = |name: &str| str_of(value, name).unwrap_or("").to_string();
+    let message = text("message");
+    let model = message.starts_with(MODEL_DENIED);
+    Line::Denied {
+        id: text("tool_use_id"),
+        tool: text("tool_name"),
+        by: model.then(|| guard::BY_AUTO_MODE.to_string()),
+        // 模型擋的 `message` 後面跟著一大段給 AI 的指示，原因看 `decision_reason`；其他的 `message` 比較具體。缺一個就用另一個。
+        why: match (model, text("decision_reason")) {
+            (true, reason) if !reason.trim().is_empty() => reason,
+            (_, reason) if message.trim().is_empty() && reason.trim().is_empty() => {
+                "（沒寫原因）".to_string()
+            }
+            (false, reason) if message.trim().is_empty() => reason,
+            _ => message,
+        },
     }
 }
 
@@ -532,6 +569,9 @@ fn classify_result(value: &Value, raw: &str, denied: usize) -> Line {
         );
         return broken(reason);
     }
+    if let Some(why) = never_checked(value) {
+        return broken(guard::model::off_text(&why));
+    }
     let form = value.get("structured_output");
     // 文字、短句、示意圖、刪掉的測試、題目；`bad` 是交了但形狀不對的有哪幾樣（那幾樣當沒交）。
     let (said, bad) = FormSaid::read(form);
@@ -573,6 +613,23 @@ fn classify_result(value: &Value, raw: &str, denied: usize) -> Line {
         ),
         _ => Line::BadResult(raw.to_string()),
     }
+}
+
+/// 結果行說「整場都沒檢查」時的原值。被擋的每一筆可能帶 `auto_mode_unchecked`：`no_verdict` 是那一次模型沒回，只有那個動作不做，
+/// 整件照算；其他值（`no_check_in_session`、`nobody_to_ask`、以後新加的）一律當成模型判斷沒開著。
+/// 要自己看：`guard::model::UNCHECKED_IS_NOT_AN_ERROR` 讓這幾種都不標成出錯。
+fn never_checked(value: &Value) -> Option<String> {
+    value
+        .get("permission_denials")?
+        .as_array()?
+        .iter()
+        .filter_map(|d| d.get("auto_mode_unchecked"))
+        .find(|v| !v.is_null() && v.as_str() != Some("no_verdict"))
+        .map(|v| match v.as_str() {
+            Some(s) if s.trim().is_empty() => "沒寫".to_string(),
+            Some(s) => s.to_string(),
+            None => v.to_string(),
+        })
 }
 
 /// Claude Code 自己回報出錯：沒做完，什麼都沒交。

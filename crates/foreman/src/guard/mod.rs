@@ -18,6 +18,7 @@
 pub mod files;
 pub mod local;
 pub mod machine;
+pub mod model;
 pub mod places;
 pub mod rules;
 pub mod shell;
@@ -57,7 +58,7 @@ pub struct Ask {
 pub enum Layer {
     /// 我們這一層（`rules::RULES`）。
     List,
-    /// Claude Code 自己擋的（含 `--restricted` 與 auto 模式）：結果行 `permission_denials` 裡、我們沒擋的那幾筆。
+    /// Claude Code 自己擋的（含 `--restricted` 與 auto 模式）：我們放行後它當場印的那行；那行漏了才從結果行 `permission_denials` 補。
     ClaudeCode,
 }
 

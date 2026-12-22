@@ -731,6 +731,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                 return exit::NOT_DONE;
             }
             let opts = Opts {
+                model_rules_off: false,
                 ledger,
                 github,
                 tables,
