@@ -103,6 +103,8 @@ impl Scene {
         c.env("FOREMAN_TEST_LINGER_MS", "3000");
         c.env("HOME", &self.dir)
             .env_remove("XDG_DATA_HOME")
+            // 本機保護清單在 `HOME` 底下的 `.config`：不讀這台機器真的那份。
+            .env_remove("XDG_CONFIG_HOME")
             .env("PATH", self.path())
             // 升版檢查第 13 項與編輯器偵測讀的登記資料夾：假 Claude Code 寫在它旁邊的 sessions/（`claude_fake`）。
             .env("CLAUDE_CONFIG_DIR", &self.bin);
@@ -341,8 +343,19 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
     let s = Scene::new("verified");
     let fake = fake_claude(&s.bin, "good");
     let copy = seed_passed(&s.paths, &fake, "2.1.346", 1);
+    // 這台電腦自己的保護清單，經正式的路徑進得了派工單。
+    let config = s.dir.join(".config/foreman");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("guard.toml"),
+        "format = 1\n[[place]]\npath = \"~/本機的\"\nread = true\nwrite = true\nwhy = \"x\"\n",
+    )
+    .unwrap();
     let mut run = s.run();
-    run.wait_line("驗過的那一份", Duration::from_secs(10));
+    run.wait_line(
+        "保護位置：程式裡 5 處，本機清單 1 處",
+        Duration::from_secs(10),
+    );
     let order_dir = run_dir(&runs_dir(&s.db), 1, 1);
     let until = Instant::now() + Duration::from_secs(10);
     while !order_dir.join("order.json").exists() {
@@ -367,6 +380,10 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
         "1"
     );
     assert!(!from_run.no_model_rules, "平常要帶規則");
+    let places = &from_run.guard.as_ref().unwrap().places;
+    for path in [config, s.dir.join("本機的")] {
+        assert!(places.iter().any(|p| p.path == path), "{places:?}");
+    }
     assert!(
         from_run
             .env_remove
@@ -385,6 +402,7 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
         prepend: Some(s.guard.to_string_lossy().into_owned()),
         model: "claude-haiku-5-5".to_string(),
         sessions: None,
+        fault: None,
     };
     let _ = verify_items(
         &s.paths,

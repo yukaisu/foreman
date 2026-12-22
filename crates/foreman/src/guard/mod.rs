@@ -15,6 +15,7 @@
 //! 刻意不做的：不重試詢問（Claude Code 一次就決定）；遮字只認常見長相，這幾種會留在 `what`：短於 24 字、或缺大寫／小寫／數字
 //! 其中一種的金鑰值，含 `/` 的 base64 字串（被 `/` 切成幾段，每段不一定夠長），網域不是英數的 email（例如 `user@例子.com`）。
 
+pub mod local;
 pub mod model;
 pub mod places;
 pub mod rules;
@@ -56,6 +57,16 @@ pub enum Layer {
     List,
     /// Claude Code 自己擋的（含 `--restricted` 與 auto 模式）：我們放行後它當場印的那行；那行漏了才從結果行 `permission_denials` 補。
     ClaudeCode,
+}
+
+impl Layer {
+    /// 紀錄與資料檔裡寫的字（跟 serde 寫的一樣，tests/guard_judge.rs 比著）。
+    pub fn word(self) -> &'static str {
+        match self {
+            Layer::List => "list",
+            Layer::ClaudeCode => "claude_code",
+        }
+    }
 }
 
 /// 判的結果。
@@ -103,7 +114,7 @@ pub struct Place {
 /// 派工單帶的「先問控制程式」設定（`worker::message::Launch::guard`）。Claude Code 那一種一定要有（沒有不起 AI）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GuardSpec {
-    /// 受保護的位置；控制程式組派工單時放 `places::defaults()`。
+    /// 受保護的位置；控制程式組派工單時放（`worker/watch.rs` 的 `guard_places`：程式裡的、設定檔所在資料夾、本機清單）。
     pub places: Vec<Place>,
     /// 起 AI 後等它確認「會先問」最多多久（毫秒）；沒寫是 `worker/run.rs` 的預設。只有測試寫短。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -114,7 +125,7 @@ pub struct GuardSpec {
     pub fault: Option<Fault>,
 }
 
-/// 開發建置的故障：工人收到詢問時怎麼故意出錯。
+/// 開發建置的故障：工人怎麼故意出錯。
 #[cfg(debug_assertions)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -123,16 +134,22 @@ pub enum Fault {
     Error,
     /// 不回，讓 Claude Code 等到時限。
     Silent,
+    /// 不送「每個動作先問」的註冊、也不等確認：Claude Code 一次都不問。驗升版檢查第 14 項真的會紅。
+    NoHello,
+}
+
+/// 家目錄：保護位置的相對路徑照它算，工人判斷與控制程式讀本機清單用同一支。讀 `HOME`，沒有就用 `/`。
+pub fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map_or_else(|| PathBuf::from("/"), PathBuf::from)
 }
 
 impl Context {
     /// 照派工單帶的設定組；家目錄讀工人的 `HOME`（工人與 AI 同一個帳號），沒有就用 `/`（相對位置都變成根目錄底下，寧可擋多）。
     pub fn from_spec(spec: &GuardSpec) -> Context {
-        let home = std::env::var_os("HOME")
-            .filter(|h| !h.is_empty())
-            .map_or_else(|| PathBuf::from("/"), PathBuf::from);
         Context {
-            home,
+            home: home_dir(),
             places: spec.places.clone(),
         }
     }
@@ -341,18 +358,54 @@ pub fn append_ask(dir: &Path, line: &AskLine) -> std::io::Result<()> {
 /// 讀 `asks.jsonl` 每一行。沒換行結尾的最後一行是還在寫的，不算；其他讀不懂的行回錯（寫明第幾行）。檔不在是空的。
 /// 同一個 `tool_use_id` 可以有好幾行，以最後一行為準（由讀的一方取）。
 pub fn read_asks(dir: &Path) -> Result<Vec<AskLine>, String> {
-    let text = match std::fs::read_to_string(dir.join(ASKS_FILE)) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+    let (good, bad) = read_asks_each(dir)?;
+    match bad.into_iter().next() {
+        Some(why) => Err(why),
+        None => Ok(good.into_iter().map(|(_, a)| a).collect()),
+    }
+}
+
+/// 讀得懂的每一行（帶它是檔裡第幾行，從 1 數），與讀不懂的每一行的原因：壞一行不連累其他行（巡查用）。
+pub type EachAsk = (Vec<(u64, AskLine)>, Vec<String>);
+
+/// 同 `read_asks`，但讀不懂的行另外回、不擋其他行；整個檔讀不到才回錯。
+pub fn read_asks_each(dir: &Path) -> Result<EachAsk, String> {
+    let file = dir.join(ASKS_FILE);
+    // AI 改得到這個檔：換成管道檔（沒人寫就一直等）的話，直接讀會把整個巡查卡住。看完到讀之間才換掉的擋不住。
+    let read = std::fs::metadata(&file).and_then(|m| {
+        if m.is_file() {
+            std::fs::read(&file)
+        } else {
+            Err(std::io::Error::other("不是一般的檔"))
+        }
+    });
+    let bytes = match read {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(EachAsk::default()),
         Err(e) => return Err(format!("讀不到 {ASKS_FILE}：{e}")),
     };
-    let done = text.rfind('\n').map_or("", |end| &text[..end]);
-    done.lines()
-        .enumerate()
-        .filter(|(_, l)| !l.trim().is_empty())
-        .map(|(i, l)| {
-            serde_json::from_str(l).map_err(|e| format!("{ASKS_FILE} 第 {} 行讀不懂：{e}", i + 1))
-        })
+    let done = bytes.iter().rposition(|b| *b == b'\n').unwrap_or(0);
+    let (mut good, mut bad) = EachAsk::default();
+    for (n, line) in (1u64..).zip(bytes[..done].split(|b| *b == b'\n')) {
+        if line.trim_ascii().is_empty() {
+            continue;
+        }
+        match serde_json::from_slice(line) {
+            Ok(ask) => good.push((n, ask)),
+            Err(e) => bad.push(format!("{ASKS_FILE} 第 {n} 行讀不懂：{e}")),
+        }
+    }
+    Ok((good, bad))
+}
+
+/// 挑出擋下的（要寫進資料檔的那幾筆），行數照給的。同一個動作（`tool_use_id` 一樣、不是空的）擋過好幾次只留第一筆：
+/// 清單擋過、工人重起後 Claude Code 的結果行又列一次時，算清單擋的。
+pub fn denials(asks: &[(u64, AskLine)]) -> Vec<(u64, &AskLine)> {
+    let mut seen = std::collections::BTreeSet::new();
+    asks.iter()
+        .filter(|(_, a)| a.verdict == "deny")
+        .filter(|(_, a)| a.tool_use_id.is_empty() || seen.insert(a.tool_use_id.as_str()))
+        .map(|(n, a)| (*n, a))
         .collect()
 }
 

@@ -1,12 +1,14 @@
 //! `foreman job show <編號>`：看一件工作放在哪、停在哪、每一步的經過，最後是 AI 用過的對話與帳號。只讀，不搶鎖。
 
-use super::text::{self, Steps};
+use super::text::{self, DeniedItem, Steps};
 use super::{Ctx, no_db, open_reader, report, shell_word};
 use crate::cmd_run::{runs_dir, work_dir};
 use crate::cmd_table::say;
+use crate::guard::ASKS_FILE;
 use crate::store::RunRow;
 use crate::store::read::Reader;
 use crate::store::{HistoryRow, JobId, Millis, Read, StoreError, Unreadable};
+use crate::worker::message::run_dir;
 use crate::worker::talks::read_talks;
 use foreman_core::decide::{Note, Status, Why};
 use foreman_core::place::Place;
@@ -160,7 +162,11 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         Ok(c) => c,
         Err(e) => return report(ctx, &e),
     };
-    print_history(&history, table, &tables, &checked, now);
+    let denied = match reader.denials(job) {
+        Ok(d) => text::denied_items(d),
+        Err(e) => return report(ctx, &e),
+    };
+    print_history(ctx, job, &history, &denied, table, &tables, &checked, now);
     print_checks_way_on(ctx, job, &read, &steps, &history, latest.as_ref());
     let may_go = foreman_core::place::may_go(row.place, row.started);
     print_talks(ctx, &reader, job, &row.job.status, may_go, row.version, now);
@@ -330,7 +336,14 @@ fn unreadable(ctx: &Ctx, reader: &Reader, u: &Unreadable) -> u8 {
         say(&text::moved_from(from));
     }
     match reader.history(u.id) {
-        Ok(history) => print_history(&history, None, &Switched::new(), &BTreeMap::new(), now),
+        Ok(history) => {
+            let denied = match reader.denials(u.id) {
+                Ok(d) => text::denied_items(d),
+                Err(e) => return report(ctx, &e),
+            };
+            let (tables, checked) = (Switched::new(), BTreeMap::new());
+            print_history(ctx, u.id, &history, &denied, None, &tables, &checked, now);
+        }
         Err(e) => return report(ctx, &e),
     }
     // 狀態讀不出來的工作也放得掉（收尾只靠 `jobs` 表直接存的欄位），收尾那行照印。
@@ -458,14 +471,20 @@ fn print_checks_way_on(
 }
 
 /// 歷史從第一筆換版的 `from` 那份表開始印（沒換過就是工作現在那份），遇到換版換成 `to` 那份。
+/// `denied` 是 AI 被擋下的動作，照時間插在中間、沒有序號（它不是工作往下走的一步）：同一時間歷史先印；
+/// 比最後一筆歷史晚的（正在跑的那一格）印在結尾。
+#[allow(clippy::too_many_arguments)]
 fn print_history(
+    ctx: &Ctx,
+    job: JobId,
     history: &[HistoryRow],
+    denied: &[(Millis, DeniedItem)],
     current: Option<&Table>,
     tables: &Switched,
     checked: &BTreeMap<u64, String>,
     now: Millis,
 ) {
-    if history.is_empty() {
+    if history.is_empty() && denied.is_empty() {
         say("歷史：還沒有");
         return;
     }
@@ -478,8 +497,31 @@ fn print_history(
         _ => None,
     });
     let mut steps = Steps::with_labels(first.unwrap_or(current), labels);
-    say("歷史（誰按的：指令／網頁／程式）：");
+    say(if denied.is_empty() {
+        "歷史（誰按的：指令／網頁／程式）："
+    } else {
+        "歷史（誰按的：指令／網頁／程式；「擋下」是 AI 的動作沒被執行）："
+    });
+    let print_denied = |at: Millis, item: &DeniedItem, steps: &Steps| match item {
+        DeniedItem::One(row) => {
+            let [first, second] = text::denied_lines(row, steps);
+            say(&format!("{:>4}  {}  擋下  {first}", "", text::ago(now, at)));
+            say(&format!("{:22}{second}", ""));
+        }
+        DeniedItem::More { run, left } => {
+            let asks = run_dir(&runs_dir(&ctx.db), job, *run).join(ASKS_FILE);
+            say(&format!(
+                "{:>4}  執行編號 {run} 另外還擋了 {left} 筆，全部在 {}",
+                "",
+                asks.display()
+            ));
+        }
+    };
+    let mut denied = denied.iter().peekable();
     for h in history {
+        while let Some((at, item)) = denied.next_if(|(at, _)| *at < h.at) {
+            print_denied(*at, item, &steps);
+        }
         if let Note::TableSwitched { to, .. } = &h.note {
             steps.switch_to(tables.get(to).and_then(|(t, _)| t.as_ref()));
         }
@@ -495,6 +537,9 @@ fn print_history(
             text::ago(now, h.at),
             text::actor(&h.actor),
         ));
+    }
+    for (at, item) in denied {
+        print_denied(*at, item, &steps);
     }
 }
 

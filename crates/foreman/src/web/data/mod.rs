@@ -87,6 +87,9 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
         if let Some((raw, since)) = gate.editor_health() {
             health.push(json!({"raw": raw, "since": since}));
         }
+        if let Some((raw, since)) = gate.places_health() {
+            health.push(json!({"raw": raw, "since": since}));
+        }
         // 放棄後的收尾連不上、正在重試：一件一則，收好就沒了（不存進提醒表）。
         for t in s.tidies_failing()? {
             let since = t.since.unwrap_or(now);

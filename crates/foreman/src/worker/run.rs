@@ -1704,21 +1704,19 @@ fn answer_ask(
     };
     let mut line = guard::AskLine::of(ask, &verdict);
     #[cfg(debug_assertions)]
-    if let Some(fault) = g.fault {
+    if let Some(rule) = match g.fault {
         // 開發建置的故障：故障放在回答這一步（不放判斷那一層），才驗得到 Claude Code 的「出錯就擋」。
-        if fault == guard::Fault::Error {
+        Some(guard::Fault::Error) => {
             reply(slot, &launcher.error_line(id, "故意回錯（開發建置的故障）"));
+            Some("fault-error")
         }
+        Some(guard::Fault::Silent) => Some("fault-silent"),
+        // 這一種在註冊那一步就出錯（`claude.rs` 的 `hello`），真的收到詢問時照常回答。
+        Some(guard::Fault::NoHello) | None => None,
+    } {
         line.verdict = "deny".to_string();
         line.layer = Some(guard::Layer::List);
-        line.rule = Some(format!(
-            "fault-{}",
-            if fault == guard::Fault::Error {
-                "error"
-            } else {
-                "silent"
-            }
-        ));
+        line.rule = Some(rule.to_string());
         line.why = Some("開發建置的故障".to_string());
         g.log(line);
         return;

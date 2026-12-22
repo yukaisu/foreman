@@ -468,6 +468,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             return exit::BAD_INPUT;
         }
     };
+    let places_line = watcher.places_line();
     // 先綁網頁的埠再開指令通道：通道一開就可能有人取配對碼，那時要答得出網頁起來了沒、在哪。
     let (listener, up) = match web::bind(opts.web_port.unwrap_or(web::DEFAULT_PORT)) {
         Ok((l, at)) => (Some(l), Ok(web::url(at))),
@@ -524,6 +525,9 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         "指令通道：{}（控制程式開著時，job 的寫入指令從這裡送進來）",
         inbox.path().display()
     ));
+    if let Some(line) = places_line {
+        say(&line);
+    }
     if !gate.age_gate() {
         say(gate::NO_AGE_GATE_HEALTH);
     }
@@ -1047,6 +1051,12 @@ fn watcher(
     // 沒有驗過的那一份：派工設定照填（讀現在登入誰也用得到），但 7 天那道擋沒給，`gate.rs` 第一關一支都不放行。
     if let Launch::Unpinned { program, setup } = ai {
         claude_config(&mut config, program, &setup.path_env, None);
+    }
+    if !matches!(ai, Launch::Fake) {
+        config.guard_file = crate::guard::local::default_file(
+            std::env::var_os("XDG_CONFIG_HOME"),
+            std::env::var_os("HOME"),
+        );
     }
     config.worker_env = unit_env(&config.ai_env, std::env::var_os("PATH"));
     config.gate = gate.clone();
