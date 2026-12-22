@@ -1297,10 +1297,10 @@ impl Reader {
     }
 
     /// `from` 之後那幾個 `Run` 印得出什麼：只認 `echo`、`printf`、`cat`、`tee`。
-    /// 有的轉到別處時（`>&2`）：全部都印、只有沒轉的、每個各自一行都看。
+    /// 有的轉到別處時（`>&2`）：全部都印、只有沒轉的、每個各自一行都看；超過兩個印東西的，組合太多，再加一行看不出來的。
     fn output(&mut self, from: usize) -> Done<Option<Arc<Word>>> {
         let (mut all, mut loud, mut each): (Vec<Part>, Vec<Part>, Vec<Word>) = Default::default();
-        let mut quiet = false;
+        let (mut quiet, mut printed) = (false, 0);
         for i in from..self.runs.len() {
             let run = &self.runs[i].1;
             let inner = run.wraps.get(self.wraps.len()..).unwrap_or_default();
@@ -1326,6 +1326,7 @@ impl Reader {
                 loud.extend(out.iter().cloned());
             }
             quiet |= run.quiet && !out.is_empty();
+            printed += usize::from(!out.is_empty());
             // `echo a | { cat; cat; } | { cat; cat; } | …` 每過一段就加倍。
             let size: usize = out.iter().map(Part::size).sum();
             each.push(Word::from_parts(out.iter().cloned()));
@@ -1336,6 +1337,9 @@ impl Reader {
         if quiet {
             kinds.push(Word::from_parts(loud));
             kinds.append(&mut each);
+        }
+        if quiet && printed > 2 {
+            kinds.push(Word::unknown());
         }
         let out = lines(kinds);
         Ok((!out.parts.is_empty()).then(|| Arc::new(out)))

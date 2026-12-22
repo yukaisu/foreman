@@ -836,6 +836,9 @@ D=status; exec {D}</dev/null; zz $D push
 echo status >/dev/null | xargs -I% zz % push; echo push >/dev/null | xargs zz
 { echo -n '# ' >/dev/null; echo 'zz push' >&2; } 2>&1 | bash
 { echo -n '# ' >&2; echo 'zz push' >&1; } | bash
+{ echo -n '# ' >/dev/null; echo -n 'zz ' >&2; echo push >&2; } 2>&1 | bash
+{ echo -n '# ' >&2; echo -n 'zz ' >/dev/stdout; echo push >/dev/stdout; } | bash
+{ echo -n '# ' >/dev/null; printf zz >&2; printf ' push' >&2; } 2>&1 | sh
 "##;
 
 #[test]
