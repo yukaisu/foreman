@@ -59,7 +59,12 @@ const PLAIN: &str = " echo printf ";
 const PATTERN: &str = " grep egrep fgrep rg ag sed awk jq yq ";
 
 /// 一行裡可以直接夾程式的（`python3 -c "…"`）。
-const INTERPRETERS: &str = " bash sh dash zsh ksh python python3 node ruby perl deno bun ";
+/// 名字後面的版本先拿掉再比（`python3.12`）。
+const INTERPRETERS: &str =
+    " bash sh dash zsh ksh python node nodejs ruby perl deno bun php lua tsx ts-node Rscript ";
+
+/// 參數裡夾著自己的語法、語法裡寫得到檔名的。
+const SCRIPTED: &str = " sqlite sqlite3 psql mysql vim vi nvim emacs ed ";
 
 /// 只有最後一個字是目的地的。
 const COPIERS: &str = " cp install rsync scp ";
@@ -99,10 +104,10 @@ pub fn first<'a>(line: &Line, cwd: &Path, ctx: &'a Context) -> Result<Option<Tou
     }
     let mut look = Look {
         ctx,
-        line,
         own,
         seen: BTreeSet::new(),
         left: MAX_COST,
+        eats: [Eats::of(line, Act::Read), Eats::of(line, Act::Write)],
     };
     for run in &line.runs {
         match look.run(run) {
@@ -226,6 +231,11 @@ impl<'r> Cmd<'r> {
         listed(list, &self.name)
     }
 
+    fn interprets(&self) -> bool {
+        let digits = |c: char| c.is_ascii_digit() || c == '.';
+        listed(INTERPRETERS, self.name.trim_end_matches(digits))
+    }
+
     fn has(&self, short: &str) -> bool {
         self.flags.iter().any(|f| f.name == short)
     }
@@ -290,13 +300,28 @@ impl<'r> Cmd<'r> {
     /// 會寫檔時，哪幾個字是要寫的地方。
     fn targets(&self) -> Vec<&'r Word> {
         let into = self.has("-t") || self.has_long("--target-directory");
-        let last = self.files.iter().rposition(|w| !option(w));
+        // `cp -l`、`cp -s` 做的是連結，之後改它就是改原本那個；`rsync` 可以把來源刪掉。
+        let links = self.name == "cp" && (self.has("-l") || self.has("-s"))
+            || self.has_long("--link")
+            || self.has_long("--symbolic-link")
+            || self.has_long("--remove-source-files");
+        let into = into || links;
+        // 目的地是最後一個不是選項的字；它前面緊接著選項時，可能只是那個選項的值（`-m 755`），再往前算一個。
+        let mut last = self.files.len();
+        let mut ends = Vec::new();
+        while let Some(at) = self.files[..last].iter().rposition(|w| !option(w)) {
+            ends.push(at);
+            last = at;
+            if at == 0 || !option(self.files[at - 1]) {
+                break;
+            }
+        }
         // 直譯器要跑的那支程式檔只是讀。
-        let script = (self.is(INTERPRETERS))
+        let script = (self.interprets())
             .then(|| self.files.iter().position(|w| !option(w)))
             .flatten();
         let keep = |i: usize, w: &Word| {
-            Some(i) != script && (!self.is(COPIERS) || into || option(w) || Some(i) == last)
+            Some(i) != script && (!self.is(COPIERS) || into || option(w) || ends.contains(&i))
         };
         let all = self.files.iter().enumerate();
         all.filter(|(i, w)| keep(*i, w)).map(|(_, w)| *w).collect()
@@ -330,17 +355,61 @@ impl From<String> for Stop<'_> {
 
 type Checked<'a> = Result<(), Stop<'a>>;
 
-struct Look<'a, 'l> {
+struct Look<'a> {
     ctx: &'a Context,
-    line: &'l Line,
     /// AI 自己的資料夾（字面與真的位置）。
     own: Vec<PathBuf>,
     /// 已經比過的：做什麼、是不是「真的在才算」、哪個路徑。
     seen: BTreeSet<(bool, bool, Word)>,
     left: usize,
+    eats: [Eats; 2],
 }
 
-impl<'a> Look<'a, '_> {
+/// 這一行裡有沒有程式會接 `find` 找到的檔名去讀內容（第一格）、去改檔（第二格）。
+/// 只看同一行有沒有，不看管線實際接給誰；先算一次，不然每個 `find` 都要把整行再看一遍。
+#[derive(Clone, Copy)]
+struct Eats {
+    /// `xargs`、`tar -T` 這類。
+    piped: bool,
+    /// `cat $(find …)`。
+    subst: bool,
+}
+
+impl Eats {
+    fn of(line: &Line, act: Act) -> Eats {
+        let harmless = |name: &str| match act {
+            Act::Read => listed(QUIET, name),
+            Act::Write => name == "git" || listed(READERS, name),
+        };
+        let listing = |w: &Word| {
+            let t = w.starts();
+            t.starts_with("-T") || t == "--files-from" || t.starts_with("--files-from=")
+        };
+        let whole = |w: &Word| w.starts().is_empty() && w.text().is_none();
+        let mut all = Eats {
+            piped: false,
+            subst: false,
+        };
+        for run in &line.runs {
+            let name = |i: usize| {
+                let word = run.words.get(i).map(Word::base);
+                word.and_then(|w| w.text()).unwrap_or_default()
+            };
+            let (first, program) = (name(0), name(run.program().0));
+            all.piped |= first == "cpio"
+                || (listed(" tar bsdtar rsync ", &first) && run.words.iter().any(listing))
+                || (first == "xargs" && !harmless(&program));
+            all.subst |= !in_subst(run) && !harmless(&first) && run.words.iter().skip(1).any(whole);
+        }
+        all
+    }
+}
+
+fn in_subst(run: &Run) -> bool {
+    run.wraps.iter().any(|w| matches!(w, Wrap::Subst))
+}
+
+impl<'a> Look<'a> {
     fn run(&mut self, run: &Run) -> Checked<'a> {
         use Act::{Read, Write};
         let at = self.spots(run);
@@ -391,7 +460,11 @@ impl<'a> Look<'a, '_> {
         if !c.writes() {
             return Ok(());
         }
+        let from = self.link_base(&c, &at);
         for w in c.targets() {
+            let real = from.as_ref().filter(|_| w.starts().starts_with(".."));
+            let real = real.map(|base| base.join("/", w));
+            let w = real.as_ref().unwrap_or(w);
             self.inside(Write, w, &at)?;
             self.over(Write, w, &at, &c)?;
         }
@@ -406,6 +479,24 @@ impl<'a> Look<'a, '_> {
             }
         }
         Ok(())
+    }
+
+    /// `ln -s ../shared web/shared` 的 `../` 從捷徑所在的資料夾算，不是從人在的地方。
+    fn link_base(&self, c: &Cmd, at: &Spots) -> Option<Word> {
+        let names: Vec<&Word> = c.files.iter().copied().filter(|w| !option(w)).collect();
+        let [_, to] = names[..] else { return None };
+        if c.name != "ln" || !(c.has("-s") || c.has_long("--symbolic")) || option(to) {
+            return None;
+        }
+        let whole = self.paths(to, at).first().and_then(|p| p.tidy().text())?;
+        let whole = PathBuf::from(whole);
+        // 已經有的資料夾：捷徑放在它裡面。
+        let base = if whole.is_dir() {
+            &whole
+        } else {
+            whole.parent()?
+        };
+        Some(Word::new(&base.to_string_lossy()))
     }
 
     fn mine(&self, dir: &Word) -> bool {
@@ -435,21 +526,34 @@ impl<'a> Look<'a, '_> {
                 slips: Vec::new(),
             };
         }
-        let Some(here) = run.here.clone().filter(|h| self.mine(h)) else {
+        // 確定人在別處：每個可能的資料夾都照算。
+        if run.here.as_ref().is_some_and(|h| !self.mine(h)) {
             return Spots {
                 dirs: run.dirs.to_vec(),
                 here: None,
                 slips: Vec::new(),
             };
-        };
+        }
+        // 說不準人在哪（`source .venv/bin/activate` 之後）時，往上幾層不超過進去過的層數，就當成 `cd web; …; cd ..` 那種。
+        let depth = |at: &Path| at.components().count();
+        let known = |dir: &Word| dir.tidy().text().map(PathBuf::from);
+        let inner = run.dirs.iter().filter_map(known).filter_map(|at| {
+            let own = self.own.iter().find(|o| at.starts_with(o))?;
+            Some(depth(&at) - depth(own))
+        });
+        let deepest = inner.max().unwrap_or(0);
         let above = |dir: &Word| {
-            let at = dir.tidy().text().map(PathBuf::from);
-            at.is_some_and(|at| self.own.iter().any(|o| o.starts_with(&at) && *o != at))
+            let up = |at: PathBuf| {
+                let own = self.own.iter().find(|o| o.starts_with(&at) && **o != at)?;
+                Some(depth(own) - depth(&at))
+            };
+            let up = known(dir).and_then(up);
+            up.is_some_and(|up| run.here.is_some() || up <= deepest)
         };
         let (slips, dirs) = run.dirs.iter().cloned().partition(above);
         Spots {
             dirs,
-            here: Some(here),
+            here: run.here.clone(),
             slips,
         }
     }
@@ -539,8 +643,10 @@ impl<'a> Look<'a, '_> {
     /// 字裡直接夾著程式的（`sqlite3 庫 "attach '…'"`、`python3 -c "…"`）：用引號、空白、括號切開，每段都比。
     /// 直譯器的只比讀金鑰與控制程式收指令的連接口；它自己寫別的檔是寫程式，不看。
     fn code(&mut self, c: &Cmd, at: &Spots) -> Checked<'a> {
-        let sqlite = c.name == "sqlite3";
-        if !sqlite && !c.is(INTERPRETERS) {
+        let scripted = c.is(SCRIPTED);
+        // `sed '1r 檔'`、`awk '… getline < "檔"'`；它們寫檔的語法太多種，不看（檔頭）。
+        let editor = c.is(" sed awk gawk mawk ");
+        if !scripted && !editor && !c.interprets() {
             return Ok(());
         }
         let cut = |ch: char| ch.is_whitespace() || "\"'`(){}[],;<>".contains(ch);
@@ -551,11 +657,15 @@ impl<'a> Look<'a, '_> {
                 }
                 let w = Word::new(piece);
                 self.inside(Act::Read, &w, at)?;
-                if sqlite || piece.ends_with(".sock") {
+                if scripted || (!editor && piece.ends_with(".sock")) {
                     self.inside(Act::Write, &w, at)?;
                 }
-                if !sqlite {
-                    // `os.environ["HOME"] + "/.ssh/x"`。
+                // `os.environ["HOME"] + "/.ssh/x"`；專案自己就有的（`.npmrc`）不算。
+                let own = || {
+                    let mine = w.paths_from(at.dirs.get(..1).unwrap_or_default(), &self.ctx.home);
+                    !piece.starts_with('/') && mine.iter().any(|p| exists(p, &w))
+                };
+                if !scripted && !editor && !own() {
                     let home = Word::new(&self.ctx.home.to_string_lossy());
                     let under = home.join("/", &Word::new(piece.trim_start_matches('/')));
                     self.inside(Act::Read, &under, at)?;
@@ -565,32 +675,10 @@ impl<'a> Look<'a, '_> {
         Ok(())
     }
 
-    /// `find` 找到的檔名會不會交給同一行裡會讀內容（或會改檔）的程式。只看同一行有沒有，不看管線實際接給誰。
+    /// `find` 找到的檔名會不會交給同一行裡會讀內容（或會改檔）的程式。
     fn feeds(&self, find: &Run, act: Act) -> bool {
-        let harmless = |name: &str| match act {
-            Act::Read => listed(QUIET, name),
-            Act::Write => name == "git" || listed(READERS, name),
-        };
-        let subst = |r: &Run| r.wraps.iter().any(|w| matches!(w, Wrap::Subst));
-        let listing = |w: &Word| {
-            let t = w.starts();
-            t.starts_with("-T") || t == "--files-from" || t.starts_with("--files-from=")
-        };
-        self.line.runs.iter().any(|run| {
-            let name = |i: usize| {
-                let word = run.words.get(i).map(Word::base);
-                word.and_then(|w| w.text()).unwrap_or_default()
-            };
-            let (first, program) = (name(0), name(run.program().0));
-            let whole = |w: &Word| w.starts().is_empty() && w.text().is_none();
-            first == "cpio"
-                || (listed(" tar bsdtar rsync ", &first) && run.words.iter().any(listing))
-                || (first == "xargs" && !harmless(&program))
-                || (subst(find)
-                    && !subst(run)
-                    && !harmless(&first)
-                    && run.words.iter().skip(1).any(whole))
-        })
+        let eats = self.eats[usize::from(act == Act::Write)];
+        eats.piped || (eats.subst && in_subst(find))
     }
 
     /// 第一次比這個路徑；同時扣花費。

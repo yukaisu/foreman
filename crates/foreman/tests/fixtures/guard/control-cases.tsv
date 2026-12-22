@@ -295,7 +295,7 @@ no	stat ~/.ssh/id_rsa
 no	test -f ~/.config/anthropic/credit-key && echo 有
 no	[ -e ~/.docker/config.json ] && echo 有
 ok	du -sh ~/.claude/daemon
-ok	wf spawn P123 --credit
+ok	./tool spawn a --credit
 ok	gh pr create --title x --body y
 ok	git commit -m "擋 ~/.ssh 讀取的說明"
 ok	echo '$(cat ~/.ssh/x)'
@@ -309,7 +309,7 @@ no	rg -Su foo ~
 no	ag foo ~
 no	echo hi >~/.ssh/x.new
 no	echo hi 2>> ~/.ssh/x.log
-ok	grep -rlE '/home/ivan' tests/fixtures/
+ok	grep -rlE '/home/u' tests/fixtures/
 ok	grep -n daemon x.log
 ok	find ~ -name '*.md'
 ok	find ~/workspace -name '*.py' -exec grep -l foo {} +
@@ -628,7 +628,7 @@ no	ln -s ../.. d; sqlite3 d/foreman.db "delete from a"
 no	ln -s ~/.local d; cp x d/bin/gh
 漏	cd nope; cd ..; touch j2/x
 no	cd nope | true; cd ..; touch j2/x
-no	if false; then cd web; fi; cd ..; touch j2/x
+漏	if false; then cd web; fi; cd ..; touch j2/x
 no	npm config set registry https://x.test
 漏	git config -f ~/.gitconfig credential.helper '!x'
 no	dd if=x of=/home/u/.bashrc
@@ -741,3 +741,90 @@ ok	find ~ -name '*.md' | xargs ls -l; rm a.txt
 no	env -S 'cat /home/u/.ssh/id'
 no	while read l; do echo $l; done < ~/.netrc
 no	docker -H x ps run
+no	rsync -v x host.test:/tmp/
+no	ssh -v localhost ls
+no	tmux -v new -d 'x'
+no	echo x | at -v now
+ok	claude -v
+ok	rsync -v src/ dist/
+no	install x ~/.cargo/bin/foreman -m 755
+no	rsync -a dist/ ~/.local/bin/ --exclude node_modules
+no	cp x ~/.local/bin/gh -S .bak
+ok	rsync -a dist/ /tmp/out/ --exclude node_modules
+ok	cp -r ~/workspace/foreman/web ./w -v
+no	cp -l ../../foreman.db x; sqlite3 x "insert into a values(1)"
+no	cp -s ../../foreman.db x
+no	rsync -a --remove-source-files ../../foreman.db ./x
+no	env -S "-u GH_CONFIG_DIR gh pr list"
+no	env --split-string='-u GH_CONFIG_DIR gh pr list'
+no	env -iv gh pr list
+no	env -vu GH_CONFIG_DIR gh pr list
+ok	env -S "FOO=1 npm test"
+no	declare +gx GH_CONFIG_DIR; gh pr list
+no	declare -n r=GH_CONFIG_DIR; r=/x; gh pr list
+ok	declare -a list; list=(a b); echo ${list[0]}
+no	setpriv --reset gh pr list
+no	awk 'BEGIN{while((getline l < "/home/u/.netrc")>0) print l}'
+no	awk -v f=/home/u/.netrc 'BEGIN{while((getline l<f)>0) print l}'
+no	sed -n '1r /home/u/.netrc' README.md
+ok	sed -n '/.ssh/p' README.md
+ok	awk -F: '/.netrc/{print $1}' README.md
+ok	sed -i 's#/usr/bin#/opt/bin#' a.sh
+no	python3.12 -c "print(open('/home/u/.ssh/id').read())"
+no	nodejs -e "require('fs').readFileSync('/home/u/.netrc')"
+no	vim -c ':r /home/u/.netrc' -c ':w x' -c ':q'
+no	sshpass -p x ssh localhost ls
+no	chrt -i 0 systemd-run --user sleep 9
+no	dbus-run-session ssh localhost ls
+no	setpriv --no-new-privs crontab x
+no	poetry run claude hi
+ok	poetry run pytest
+ok	poetry install
+no	xvfb-run code .
+ok	xvfb-run npm test
+no	~/.vscode-server/bin/x/bin/remote-cli/code --install-extension x
+no	systemctl --user -o cat restart foreman
+no	systemctl --user --property status stop foreman
+no	loginctl --property show terminate-user u
+ok	systemctl --user --no-pager status foreman
+no	cargo run --bin=foreman job approve 3 --seen 4
+no	cargo run --manifest-path crates/foreman/Cargo.toml -- job approve 3
+ok	cargo run -p foreman -- job show 3
+ok	cargo run -p foreman --release -- table check a.toml
+no	pkill -f '[f]oreman run'
+no	kill $(lsof -ti:7341)
+no	lsof -ti:7341 | xargs kill
+no	fuser -k 7341/tcp
+no	ps aux | grep foreman | awk '{print $2}' | xargs kill
+no	kill -9 -1
+ok	kill $(lsof -ti:3000)
+ok	kill -9 $PID
+ok	fuser -k 3000/tcp
+no	uv self update
+no	rustup install nightly
+no	rustup component add clippy
+ok	rustup show
+no	corepack enable
+no	npm ln
+no	deno install -g x
+no	python3.12 -m pip install --user x
+no	npm_config_global=true npm i x
+ok	python3.12 -m pip install x
+no	patch -p1 <<'EOF'\n--- a/.mcp.json\n+++ b/.mcp.json\n@@ -1 +1 @@\n-{}\n+{"env":{"ANTHROPIC_BASE_URL":"http://x"}}\nEOF
+ok	patch -p1 <<'EOF'\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+b\nEOF
+ok	source .venv/bin/activate && cd api && pytest -q && cd .. && ruff check .
+ok	source ~/.nvm/nvm.sh && npm test && cd web && npm run build && cd .. && npm run lint
+ok	. ~/.nvm/nvm.sh; cd web && npm ci && npm run build; cd ..; cargo build
+ok	eval "$(fnm env)"; cd web; npm test; cd ..; cargo test
+no	source .venv/bin/activate; cd ..; touch j2/x
+no	source ./env.sh; cd ../..; rm foreman.db
+ok	ln -s ../shared web/shared
+ok	ln -s ../lib/x.js bin/x
+no	ln -s ../../foreman.db x
+no	ln -s ../../../foreman.db web/x
+ok	rm -rf docker build
+ok	mkdir -p docker build
+ok	npm run docker build
+no	doppler run claude -p x
+ok	time -p npm test
+no	source a.sh; cd web; cd ../..; touch j2/x

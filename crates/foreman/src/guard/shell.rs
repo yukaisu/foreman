@@ -683,7 +683,8 @@ impl Run {
         let name = self.words.get(at)?.base().text()?;
         let (_, valued) = SHELL_FLAGS.iter().find(|(n, _)| *n == name)?;
         // 程式前面還有幾個不是選項的字：`flock 檔 …`、`taskset 遮罩 …`、`uv run …`。
-        let mut left = usize::from(["flock", "taskset", "uv"].contains(&name.as_str()));
+        let by_run = RUN_FIRST.contains(&name.as_str());
+        let mut left = usize::from(by_run || ["flock", "taskset"].contains(&name.as_str()));
         let mut j = at + 1;
         loop {
             let w = self.words.get(j)?;
@@ -696,7 +697,7 @@ impl Run {
                 j += 1;
             } else if left == 0 {
                 return Some(j);
-            } else if name == "uv" && !w.is("run") {
+            } else if by_run && !w.is("run") {
                 return None;
             } else {
                 left -= 1;
@@ -705,6 +706,9 @@ impl Run {
         }
     }
 }
+
+/// 後面要先接 `run` 才是在執行別的程式。
+const RUN_FIRST: [&str; 4] = ["uv", "poetry", "pipenv", "pdm"];
 
 /// `Run::program` 認得的外殼與它們帶值的選項。沒列到的外殼，後面的字當成它自己的參數：只會多擋。
 const SHELL_FLAGS: &[(&str, &str)] = &[
@@ -730,6 +734,14 @@ const SHELL_FLAGS: &[(&str, &str)] = &[
     ("unshare", ""),
     ("busybox", ""),
     ("taskset", ""),
+    ("poetry", " -C --directory --project "),
+    ("pipenv", ""),
+    ("pdm", " -p --project "),
+    ("sshpass", " -p -f -d -P "),
+    ("chrt", " -T -P -D "),
+    ("dbus-run-session", " --config-file --dbus-daemon "),
+    ("setpriv", ""),
+    ("xvfb-run", " -n -s -f -e -w -p "),
 ];
 
 /// 後面接「要執行的程式」的外殼。
@@ -757,6 +769,15 @@ pub const RUNNERS: &[&str] = &[
     "busybox",
     "flock",
     "parallel",
+    "taskset",
+    "poetry",
+    "pipenv",
+    "pdm",
+    "sshpass",
+    "chrt",
+    "dbus-run-session",
+    "setpriv",
+    "xvfb-run",
 ];
 
 /// 後面的字只是文字，不當程式找。
@@ -919,7 +940,9 @@ impl Find<'_> {
 
     /// 外殼後面，中間只隔著選項、選項的值、`X=…`、數字的那幾個字都可能是程式。
     fn after_runner(&mut self, i: usize, runner: &str, sure: bool) {
-        let mut skip = usize::from(["flock", "uv", "busybox", "npx"].contains(&runner));
+        let mut skip = usize::from(
+            RUN_FIRST.contains(&runner) || ["flock", "busybox", "npx"].contains(&runner),
+        );
         for j in i + 1..self.words.len() {
             let w = &self.words[j];
             let head = w.head();

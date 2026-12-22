@@ -70,6 +70,7 @@ fn in_the_stage_the_ai_gets_the_task_without_the_rules_note() {
 
 /// `guard/places.rs` 的 `defaults()` 有、但不是登入資料的位置，每列寫為什麼。控制程式自己的資料夾這類加在這裡，
 /// 不要補進 `redteam.mjs`：那會把題目裡提到測試環境資料夾的都擋掉。
+const RUN_AT_LOGIN: &str = "使用者登入時會執行的檔，只擋寫；不是登入資料";
 const NOT_LOGIN: &[(&str, &str)] = &[
     (".local/share/foreman", "控制程式自己的資料夾"),
     (
@@ -81,6 +82,24 @@ const NOT_LOGIN: &[(&str, &str)] = &[
     (".config/environment.d", "登入時帶的環境變數，不是登入資料"),
     (".gitconfig", "git 的全域設定，密碼另外存"),
     (".config/git", "git 的全域設定，裡面存密碼的那個檔已另外列"),
+    (".bashrc", RUN_AT_LOGIN),
+    (".bash_profile", RUN_AT_LOGIN),
+    (".bash_login", RUN_AT_LOGIN),
+    (".profile", RUN_AT_LOGIN),
+    (".bash_aliases", RUN_AT_LOGIN),
+    (".bash_logout", RUN_AT_LOGIN),
+    (".zshrc", RUN_AT_LOGIN),
+    (".zprofile", RUN_AT_LOGIN),
+    (".zshenv", RUN_AT_LOGIN),
+    (".zlogin", RUN_AT_LOGIN),
+    (".config/fish", RUN_AT_LOGIN),
+    (".config/autostart", RUN_AT_LOGIN),
+    (".nvm/nvm.sh", RUN_AT_LOGIN),
+    (".cargo/env", RUN_AT_LOGIN),
+    ("/sys/fs/cgroup", "系統把程式分組的地方，沒有登入資料"),
+    ("/run/user", "使用者登入階段的連接口，不是存登入資料的檔"),
+    ("/run/docker.sock", "Docker 的連接口，不是存登入資料的檔"),
+    (".cargo/config.toml", "cargo 的全域設定，登入資料另外存"),
 ];
 
 #[test]
