@@ -3,7 +3,7 @@
 //!
 //! 邊界：只看字面，兩個 crate 的 `src/` 都掃（磁碟上真的檔）。認的寫法：叫起工人的三種寫法
 //! （`services.start(`、`Services::start(`、`Systemd::start(`，去掉空白與換行再比，排版拆成兩行也認得），
-//! 以及直接叫系統起程式的指令名 `systemd-run`（只准出現在正式實作 `worker/service.rs`）。
+//! 以及直接叫系統起程式的指令名 `systemd-run`（只准出現在正式實作 `worker/service.rs`，與 `guard/prints.rs` 那份只有名字的清單）。
 //! 保護不到：換一個名字的變數去叫 `start`（例如 `let s = &self.services; s.start(…)`）、用 `systemctl --user start`
 //! 起服務——審查時看。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -115,6 +115,11 @@ fn only_watch_starts_workers() {
 fn only_the_real_service_calls_systemd_run() {
     let found = hits(&["systemd-run"]);
     assert!(!found.is_empty(), "一處都沒掃到，代表掃的地方錯了");
+    // `guard/prints.rs` 的 `CALLED` 只是名字的清單（看各會找到哪一支，不起程式），剛好一處。
+    let (names, found): (Vec<_>, Vec<_>) = found
+        .into_iter()
+        .partition(|(file, _)| file == "crates/foreman/src/guard/prints.rs");
+    assert_eq!(names.len(), 1, "{names:?}");
     for (file, line) in found.iter().filter(|(f, _)| !only_compares(f)) {
         assert_eq!(
             file, "crates/foreman/src/worker/service.rs",

@@ -113,7 +113,7 @@ pub(super) fn roots(ctx: &Context, place: &Place) -> Vec<PathBuf> {
 }
 
 /// `path` 就是 `root`、在它底下，或（`prefix`）在同一個資料夾裡、名字以它開頭的那一項底下。
-fn under(path: &Path, root: &Path, prefix: bool) -> bool {
+pub(super) fn under(path: &Path, root: &Path, prefix: bool) -> bool {
     if path.starts_with(root) {
         return true;
     }

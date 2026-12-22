@@ -41,7 +41,7 @@ html{scrollbar-color:var(--edge) var(--bg)}
 .menu .ic{display:inline-block;vertical-align:-3px}
 .sys{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:7px 16px;background:var(--sysbg);border-top:1px solid var(--sysedge);color:var(--fg)}
 .sys b{font-weight:700}
-.sys .tx{flex:1 1 240px;min-width:0}
+.sys .tx{flex:1 1 240px;min-width:0;overflow-wrap:anywhere}
 /* 配對列：跟系統橫條同底色，輸入框剛好放得下 8 位數；展開的輸入格自成第二行 */
 .pairin{flex-basis:100%;display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap}
 .pairin .tx{flex:1 1 320px}

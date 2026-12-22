@@ -382,7 +382,17 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
         "{}",
         run.text()
     );
-    let from_run: Launch = read_order(&order_dir).unwrap().unwrap().ai;
+    let order = read_order(&order_dir).unwrap().unwrap();
+    // 正式派工才比盯著的檔：帶執行檔、步驟表與控制程式自己的 PATH。
+    let watch = order.watch.expect("正式派工要帶要比的檔");
+    for path in [
+        Path::new(env!("CARGO_BIN_EXE_foreman")),
+        &s.dir.join("tables"),
+    ] {
+        assert!(watch.spots.iter().any(|x| x.path == path), "{watch:?}");
+    }
+    assert_eq!(watch.path_env, s.path());
+    let from_run: Launch = order.ai;
     assert_eq!(from_run.argv, vec![copy.to_string_lossy().into_owned()]);
     let path = &from_run.env["PATH"];
     assert_eq!(path, &format!("{}:{}", s.guard.display(), s.path()));

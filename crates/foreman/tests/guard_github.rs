@@ -952,6 +952,7 @@ fn stepping_out_looks_at_the_disk() {
         (OK, "cd web && npm test; cd ..; git -C lib commit -am x"),
         (OK, "git --git-dir=.git --work-tree=. add -A"),
         (COPY, "cd n; cd ..; git -C j2 rm -qf a.rs"),
+        (COPY, "cd n/n; cd ../..; git init -q --bare .git"),
         (COPY, "cd n; cd ../j2; git rm -qf a.rs"),
         (
             COPY,
