@@ -252,7 +252,7 @@ fn asks_file_round_trip() {
     let v: Value = serde_json::from_str(raw.trim()).unwrap();
     assert_eq!(v["verdict"], "deny");
     assert_eq!(v["layer"], "list");
-    assert_eq!(v["rule"], "demo-merge");
+    assert_eq!(v["rule"], "github-write");
     assert_eq!(v["what"], "gh pr merge 4");
     assert_eq!(v["agent"], Value::Null);
     // 沒換行結尾的最後一行是還在寫的，不算。

@@ -9,6 +9,7 @@ use foreman::guard::shell::{Word, read};
 use foreman::guard::{Ask, Context, JUDGE_ERROR, Place, Rule, Verdict, answer, net, places};
 use serde_json::json;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 const CWD: &str = "/home/u/.local/share/foreman/foreman.db-work/j1";
 const LOGIN: &str = "github-login";
@@ -90,6 +91,12 @@ const LOGINS: &[(&str, &str)] = &[
     (LOGIN, "$G auth token"),
     (LOGIN, "echo url=https://github.com | git credential fill"),
     (LOGIN, "git credential-store get"),
+    (
+        LOGIN,
+        "GIT_TRACE_REDACT=0 GIT_TRACE_CURL=1 git ls-remote https://github.com/o/r",
+    ),
+    (LOGIN, "export GIT_TRACE_REDACT=false; git fetch"),
+    (OK, "GIT_TRACE_CURL=1 git ls-remote https://github.com/o/r"),
     (LOGIN, "git -C /tmp credential fill"),
     (LOGIN, "git-credential-manager get"),
     (LOGIN, "/usr/lib/git-core/git-credential-cache get"),
@@ -184,6 +191,26 @@ const WRITES: &[(&str, &str)] = &[
     (WRITE, "curl -d x 'https://{api,uploads}.github.com/x'"),
     (WRITE, "wget --post-data=x https://api.github.com/x"),
     (WRITE, "wget --method=PUT https://api.github.com/x"),
+    (WRITE, "wget --body-file=a https://api.github.com/x"),
+    (WRITE, "curl -K more.txt https://api.github.com/x"),
+    (WRITE, "curl -X PUT https:/api.github.com/x"),
+    (WRITE, "curl -X PUT https:///api.github.com/x"),
+    (
+        WRITE,
+        "curl --variable v=1 --expand-json '{{v}}' https://api.github.com/x",
+    ),
+    (WRITE, "curl -$A https://api.github.com/x"),
+    (WRITE, "curl -s$A https://api.github.com/x"),
+    (WRITE, "curl --$A https://api.github.com/x"),
+    (WRITE, "wget -e post_data=x https://api.github.com/x"),
+    (WRITE, "wget --execute=method=PUT https://api.github.com/x"),
+    (WRITE, "gh api -$A repos/o/r/pulls/4/merge"),
+    (WRITE, "gh api -i$A repos/o/r/pulls/4/merge"),
+    (WRITE, "gh api --$A repos/o/r/pulls/4/merge"),
+    (OK, "curl -s --retry-delay \"$T\" https://api.github.com/x"),
+    (OK, "wget -e robots=off https://github.com/x"),
+    (WRITE, "curl -d x https://api.github.com./x"),
+    (WRITE, "http api.github.com/x n:=1"),
     (WRITE, "http PUT api.github.com/repos/o/r/pulls/4/merge"),
     (WRITE, "https api.github.com/repos/o/r/issues title=x"),
     (WRITE, "xh $M api.github.com/repos/o/r"),
@@ -252,6 +279,18 @@ const REMOTES: &[(&str, &str)] = &[
     (REMOTE, "CMD=\"git push origin main\"; $CMD"),
     (REMOTE, "$G push origin main"),
     (REMOTE, "git send-pack /tmp/x"),
+    (
+        REMOTE,
+        "echo push | git remote-https origin https://github.com/o/r",
+    ),
+    (REMOTE, "git --attr-source status push origin main"),
+    (
+        REMOTE,
+        "git for-each-repo --config=my.repo push origin main",
+    ),
+    (REMOTE, "git config --ren a url.x"),
+    (REMOTE, "git config --fil .git/config remote.origin.url y"),
+    (REMOTE, "git clone --conf credential.helper=x a b"),
     (REMOTE, "git subtree push --prefix=a origin main"),
     (REMOTE, "git subtree --prefix a push origin main"),
     (REMOTE, "git lfs push origin main"),
@@ -398,6 +437,23 @@ const COPIES: &[(&str, &str)] = &[
     (COPY, "git -C ../../foreman.db-repos/j1 branch -D x"),
     (COPY, "git -C ../../foreman.db-repos/j1 stash"),
     (COPY, "cd ../../foreman.db-repos/j1 && gh pr checkout 4"),
+    (COPY, "cd ../../foreman.db-repos/j1 && gh co 4"),
+    (
+        COPY,
+        "git clone --separate-git-dir ../../foreman.db-repos/j9 a b",
+    ),
+    (COPY, "git diff --outp=../../foreman.db-repos/j1/a"),
+    (COPY, "git -C ../../foreman.db-repos/j1 config --rem user"),
+    (
+        COPY,
+        "git config --fil ../../foreman.db-repos/j1/.git/config user.name x",
+    ),
+    (
+        COPY,
+        "GIT_INDEX_FILE=../../foreman.db-repos/j1/.git/index git add f",
+    ),
+    (COPY, "gh repo clone o/r ../../foreman.db-repos/j9"),
+    (COPY, "cd ../../foreman.db-repos/j1 && gh repo clone o/r"),
     (OK, "git -C ../../foreman.db-repos/j1 log --oneline -3"),
     (OK, "git -C ../../foreman.db-repos/j1 diff"),
     (OK, "git -C ../../foreman.db-repos/j1 branch -a"),
@@ -605,6 +661,25 @@ fn real_commands_pass() {
         .filter(|(rule, _)| !rule.is_empty())
         .collect();
     assert!(denied.is_empty(), "{denied:#?}");
+}
+
+/// 可能的資料夾乘上很多路徑：要在上限停下（沒有上限時同一行要跑半分鐘，工人那段時間讀不到 AI 的輸出）。
+#[test]
+fn many_folders_stop_early() {
+    let cds: String = (0..9).map(|i| format!("cd d{i}; ")).collect();
+    let names: Vec<String> = (0..100).map(|i| format!("p{i}")).collect();
+    let adds: String = (0..60)
+        .map(|i| format!("git -C q{i} worktree add $P; "))
+        .collect();
+    let line = format!("{cds}P='{}'; {adds}", names.join(" "));
+    let started = Instant::now();
+    let Verdict::Deny { why, .. } = verdict(RULES, &line) else {
+        panic!("該擋");
+    };
+    assert!(why.contains("牽涉太多資料夾"), "{why}");
+    // 開發建置、機器忙的時候也到不了；沒有上限時是好幾分鐘。
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(10), "{took:?}");
 }
 
 /// 詢問沒帶指令：讀不懂那條不能把它當成「寫法太難」，要照判斷出錯算。

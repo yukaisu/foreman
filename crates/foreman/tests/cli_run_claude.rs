@@ -23,6 +23,7 @@ use foreman::exit;
 use foreman::worker::message::{Launch, read_order, run_dir};
 use foreman::worker::name::Names;
 use foreman::worker::service::{Services, Systemd};
+use foreman::workspace::Places;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -350,6 +351,11 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
     let path = &from_run.env["PATH"];
     assert_eq!(path, &format!("{}:{}", s.guard.display(), s.path()));
     assert_eq!(from_run.env["DISABLE_AUTOUPDATER"], "1");
+    // 控制程式那份程式碼在擋寫的位置裡（只擋寫）：少了它，AI 用 git、用改檔工具都改得到那份。
+    let repos = Places::beside_work(from_run.cwd.as_ref().unwrap().parent().unwrap()).repos;
+    let place = (from_run.guard.as_ref().unwrap().places.iter()).find(|p| p.path == repos);
+    let place = place.expect("控制程式那份沒放進保護位置");
+    assert!(place.write && !place.read, "{place:?}");
     assert!(
         from_run
             .env_remove

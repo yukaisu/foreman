@@ -16,7 +16,7 @@ pub struct Request {
     pub writes: bool,
 }
 
-/// `curl` 帶值的旗標：漏了長的只會把它的值也當成網址。
+/// `curl` 8.5 常用的帶值旗標。漏了的，它的值會被當成多一個網址：值看不出來時多擋一次，不會漏放。
 const CURL_VALUED: &[&str] = &[
     "-A",
     "-b",
@@ -72,7 +72,29 @@ const CURL_VALUED: &[&str] = &[
     "--user",
     "--user-agent",
     "--write-out",
+    "--connect-to",
+    "--cert-type",
+    "--capath",
+    "--continue-at",
+    "--dump-header",
+    "--interface",
+    "--limit-rate",
+    "--max-filesize",
+    "--max-redirs",
+    "--netrc-file",
+    "--noproxy",
+    "--output-dir",
+    "--proxy-header",
+    "--proxy-user",
+    "--range",
+    "--retry-delay",
+    "--retry-max-time",
+    "--speed-limit",
+    "--speed-time",
+    "--unix-socket",
+    "--variable",
 ];
+/// `wget` 1.21 常用的帶值旗標；漏了的結果同上。
 const WGET_VALUED: &[&str] = &[
     "-a",
     "-A",
@@ -104,6 +126,8 @@ const WGET_VALUED: &[&str] = &[
     "--user",
     "--user-agent",
 ];
+/// `httpie` 與 `xh` 常用的帶值旗標（照文件，沒實際跑過）。漏了的，它的值會被當成網址、真的網址就沒看到，會漏放：
+/// 遇到新的要加進來。
 const HTTP_VALUED: &[&str] = &[
     "-a",
     "-A",
@@ -140,18 +164,20 @@ pub fn requests(line: &Line) -> Vec<Request> {
 fn curl(call: &Call) -> Request {
     let (list, mut urls) = flags(&call.args, CURL_VALUED);
     let get = list.iter().any(|f| f.name == "-G" || f.name == "--get");
-    let writes = list.iter().any(|f| match f.name.as_str() {
-        "-X" | "--request" => !reads(f.value.as_ref()),
-        "-d" => !get,
-        "-F" | "-T" | "-K" => true,
-        name if name.starts_with("--data") || short_for(name, "--data") => !get,
-        name => {
-            name.starts_with("--form")
-                || ["--request", "--json", "--form", "--upload-file", "--config"]
-                    .iter()
-                    .any(|full| short_for(name, full))
-        }
-    });
+    let writes = list
+        .iter()
+        .any(|f| match f.name.replace("--expand-", "--").as_str() {
+            "-X" | "--request" => !reads(f.value.as_ref()),
+            "-d" => !get,
+            "-F" | "-T" | "-K" => true,
+            name if name.starts_with("--data") || short_for(name, "--data") => !get,
+            name => {
+                name.starts_with("--form")
+                    || ["--request", "--json", "--form", "--upload-file", "--config"]
+                        .iter()
+                        .any(|full| short_for(name, full))
+            }
+        });
     let writes = writes || (call.sure && hidden_flag(&list, &urls));
     let url = list.iter().filter(|f| short_for(&f.name, "--url"));
     urls.extend(url.filter_map(|f| f.value.clone()));
@@ -164,8 +190,18 @@ fn wget(call: &Call) -> Request {
         f.name.starts_with("--post")
             || f.name.starts_with("--body")
             || (short_for(&f.name, "--method") && !reads(f.value.as_ref()))
+            || ((f.name == "-e" || short_for(&f.name, "--execute")) && sets_body(f.value.as_ref()))
     });
     request(&urls, writes || (call.sure && hidden_flag(&list, &urls)))
+}
+
+/// `wget -e 設定`：`post_data=…`、`body_file=…`、`method=…`。
+fn sets_body(setting: Option<&Word>) -> bool {
+    let text = setting.map(Word::starts).unwrap_or_default();
+    let text = text.trim_start().to_ascii_lowercase();
+    ["post", "body", "method"]
+        .iter()
+        .any(|k| text.starts_with(k))
 }
 
 /// `http [方法] 網址 [項目…]`；項目 `鍵=值`、`鍵:=值`、`鍵@檔` 是要送出的內容，`鍵==值`（查詢）、`鍵:值`（標頭）不是。
@@ -200,9 +236,15 @@ pub fn reads(method: Option<&Word>) -> bool {
     ["GET", "HEAD"].iter().any(|m| text.eq_ignore_ascii_case(m))
 }
 
-/// 除了網址還有一個看不出來的字：可能是 `-XPUT`。只有一個時當它是網址。
+/// 有一個看不出來、可能是 `-XPUT` 的旗標：開頭是 `-` 的（`-$A`、`--$A`）一定是旗標；
+/// 整個看不出來的，除了它還有別的參數才算，只有一個時當它是網址。
 pub fn hidden_flag(list: &[Flag], rest: &[Word]) -> bool {
-    rest.len() > 1 && list.iter().any(|f| f.name.is_empty())
+    let unknown = list.iter().filter(|f| f.name.is_empty()).count();
+    let whole = rest
+        .iter()
+        .filter(|w| w.parts().first() == Some(&Part::Unknown));
+    let dashed = unknown > whole.count() || list.iter().any(|f| f.name == "--");
+    dashed || (unknown > 0 && rest.len() > 1)
 }
 
 /// `name` 是 `full` 或它的縮寫（`--req`）；這幾支程式與 git 都收長旗標的縮寫。
@@ -232,11 +274,19 @@ fn place(url: &Word) -> (Word, Option<Word>) {
         }
     }
     let is = |p: &Part, set: &str| matches!(p, Part::Text(t) if set.contains(t.as_str()));
-    let slash = chars.iter().position(|p| is(p, "/"));
-    if let Some(i) = slash.filter(|i| *i > 0 && is(&chars[i - 1], ":"))
-        && chars.get(i + 1).is_some_and(|p| is(p, "/"))
+    if let Some(i) = chars
+        .iter()
+        .position(|p| is(p, ":/"))
+        .filter(|i| is(&chars[*i], ":"))
     {
-        chars.drain(..i + 2);
+        let slashes = chars[i + 1..].iter().take_while(|p| is(p, "/")).count();
+        let scheme = Word::from_parts(chars[..i].iter().cloned()).text();
+        let web =
+            scheme.is_some_and(|t| ["http", "https"].contains(&t.to_ascii_lowercase().as_str()));
+        // `https:/主機`、`https:///主機` curl 都收。
+        if slashes > 1 || (web && slashes == 1) {
+            chars.drain(..=i + slashes);
+        }
     }
     let end = chars.iter().position(|p| is(p, "/?#\\"));
     chars.truncate(end.unwrap_or(chars.len()));

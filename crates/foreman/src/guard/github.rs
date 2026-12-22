@@ -8,12 +8,13 @@
 //!   要確定、而且明確是要擋的才擋。
 //!
 //! `gh` 列「准哪些」，`gh` 加了新指令預設不准；代價是冷門的只讀指令也會被擋。
-//! 擋不到的：`shell.rs`「看不到的」那幾種，加上看不出是哪台主機的 `curl`、看不出是哪個資料夾的 `git`。
+//! 擋不到的：`shell.rs`「看不到的」那幾種，加上看不出是哪台主機的 `curl`、看不出是哪個資料夾的 `git`，與 git 自己再去叫
+//! 別的程式的寫法（`GIT_EDITOR=…`、`difftool --extcmd`、`filter-branch --tree-filter`、`grep -O`）。
 
 use super::net::{self, hidden_flag, reads, short_for};
-use super::shell::{self, Call, Flag, GIT_COMMANDS, Line, Part, Word, flags, listed};
+use super::shell::{self, Call, Flag, GIT_COMMANDS, Part, Word, flags, listed};
 use super::{Ask, Context, Place};
-use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 type Answer = Result<Option<String>, String>;
 
@@ -50,8 +51,14 @@ pub fn github_login(ask: &Ask, ctx: &Context) -> Answer {
         let sub = Git::of(c).sub.and_then(|w| w.text()).unwrap_or_default();
         sub == "credential" || sub.starts_with("credential-")
     });
+    // 開了連線紀錄又關掉遮字，紀錄會印出登入標頭。
+    let shown = line
+        .runs
+        .iter()
+        .flat_map(|r| &r.set)
+        .any(|(name, value)| name == "GIT_TRACE_REDACT" && !value.is("1") && !value.is("true"));
     // 名字不在內建清單的（`git-credential-manager`）也在這裡：`calls` 把 `git-credential-*` 都當成 git。
-    Ok((gh || git).then(|| LOGIN.to_string()))
+    Ok((gh || git || shown).then(|| LOGIN.to_string()))
 }
 
 /// `gh` 與 `curl` 這類對 GitHub 的寫入；`gh` 只准 `GH_READS` 那些。
@@ -77,32 +84,93 @@ pub fn git_remote_write(ask: &Ask, ctx: &Context) -> Answer {
     Ok(line.calls("git").iter().find_map(remote_write))
 }
 
-/// 對控制程式那份（與其他擋寫的位置）下會改東西的 git 指令。
+/// 對控制程式那份（與其他擋寫的位置）下會改東西的 git 指令，與在那裡換分支、下載的 `gh`。
 pub fn git_control_copy(ask: &Ask, ctx: &Context) -> Answer {
     let Some(line) = shell::of(ask, ctx)? else {
         return Ok(None);
     };
-    let paths = touched(&line, ctx);
-    for path in &paths {
-        if let Some(place) = write_place(ctx, path)? {
-            return Ok(Some(format!(
-                "這會改到受保護的位置（{}）；改檔只在你自己的資料夾裡做，看那份與改自己那份請分兩次下",
-                place.why
-            )));
+    let mut look = Look::new(ctx);
+    for call in line.calls("git") {
+        if let Some(why) = look.git(&call)? {
+            return Ok(Some(why));
+        }
+    }
+    for call in line.calls("gh") {
+        if let Some(why) = look.paths(gh_places(&call, ctx))? {
+            return Ok(Some(why));
         }
     }
     Ok(None)
 }
 
-/// 這個路徑可不可能在擋寫的位置裡。整個檔只有這裡比位置。
-fn write_place<'a>(ctx: &'a Context, path: &Word) -> Result<Option<&'a Place>, String> {
-    let mut places = ctx.places.iter().filter(|p| p.write);
-    Ok(places.find(|p| path.may_be_inside(&ctx.place_path(p))))
+/// 一行最多比幾個路徑（可能的資料夾 × 路徑參數）。正式建置比一個約 0.01 毫秒，兩萬個約 0.2 秒；
+/// 不設的話兩千字的一行可以比三百萬個、跑半分鐘，工人那段時間讀不到 AI 的輸出。
+/// 平常一行不到一百個；比得夠快時可以放大。
+const MAX_PATHS: usize = 20_000;
+
+/// 比「會不會改到擋寫的位置」。整個檔只有這裡比位置。
+struct Look<'a> {
+    ctx: &'a Context,
+    places: Vec<(&'a Place, PathBuf)>,
+    left: usize,
+}
+
+impl<'a> Look<'a> {
+    fn new(ctx: &'a Context) -> Look<'a> {
+        let places = ctx.places.iter().filter(|p| p.write);
+        Look {
+            ctx,
+            places: places.map(|p| (p, ctx.place_path(p))).collect(),
+            left: MAX_PATHS,
+        }
+    }
+
+    /// 這次 git 會改東西時，看它碰到的每個資料夾、每個檔。
+    fn git(&mut self, call: &Call) -> Answer {
+        let g = Git::of(call);
+        let Some(sub) = g.sub.as_ref().and_then(Word::text) else {
+            return Ok(None);
+        };
+        if g.reads(&sub) || (!call.sure && !listed(GIT_COMMANDS, &sub)) {
+            return Ok(None);
+        }
+        let home = &self.ctx.home;
+        let mut dirs = call.run.dirs.to_vec();
+        for w in &g.cd {
+            dirs = w.paths_from(&dirs, home);
+        }
+        let env = call.run.set.iter();
+        let env = env.filter(|(name, _)| GIT_PLACES.contains(&name.as_str()));
+        let mut others = g.targets(&sub);
+        others.extend(g.trees.iter().chain(env.map(|(_, w)| w)).cloned());
+        for w in &others {
+            if let Some(why) = self.paths(w.paths_from(&dirs, home))? {
+                return Ok(Some(why));
+            }
+        }
+        self.paths(dirs)
+    }
+
+    fn paths(&mut self, list: Vec<Word>) -> Answer {
+        let Some(left) = self.left.checked_sub(list.len()) else {
+            return Ok(Some(
+                "這行指令牽涉太多資料夾，分成幾次、每次在一個資料夾裡做".to_string(),
+            ));
+        };
+        self.left = left;
+        let hit = |w: &Word| self.places.iter().find(|(_, at)| w.may_be_inside(at));
+        Ok(list.iter().find_map(hit).map(|(place, _)| {
+            format!(
+                "這會改到受保護的位置（{}）；改檔只在你自己的資料夾裡做，看那份與改自己那份請分兩次下",
+                place.why
+            )
+        }))
+    }
 }
 
 // ---- gh ----
 
-/// 准的 `gh` 指令：`第一層 第二層`，`*` 是第二層什麼都准。
+/// 准的 `gh` 指令（照 gh 2.106 挑只讀的；漏了只會多擋）：`第一層 第二層`，`*` 是第二層什麼都准。
 const GH_READS: &[(&str, &str)] = &[
     ("pr", " view list diff checks status checkout "),
     ("issue", " view list status "),
@@ -125,12 +193,13 @@ const GH_READS: &[(&str, &str)] = &[
     ("version", "*"),
     ("completion", "*"),
 ];
-/// 程式名看不出來時（`$X pr merge 4`）認得的寫入：兩層都對上才當成在叫 `gh`。
+/// 程式名看不出來時（`$X pr merge 4`）認得的寫入（gh 2.106；漏了的，藏起程式名就過得去）：兩層都對上才當成在叫 `gh`。
 const GH_TOPS: &str = " pr issue repo release run workflow gist label cache ruleset secret variable \
 project codespace ssh-key gpg-key ";
 const GH_WRITES: &str = " merge create edit close reopen comment review ready lock unlock pin unpin \
 transfer develop update-branch revert delete delete-asset upload rename archive unarchive sync fork \
 cancel rerun enable disable set add remove deploy-key autolink ";
+/// `gh auth` 底下會印出或換掉登入的（gh 2.106；沒列到的還有 `GH_READS` 擋）。
 const GH_LOGINS: &[&str] = &[
     "token",
     "git-credential",
@@ -140,6 +209,7 @@ const GH_LOGINS: &[&str] = &[
     "switch",
     "logout",
 ];
+/// `gh api` 帶值的旗標（gh 2.106）；漏了的，它的值會被當成多一個參數，多擋一次。
 const API_VALUED: &[&str] = &[
     "-X",
     "--method",
@@ -176,7 +246,8 @@ fn gh_next(args: &[Word]) -> Option<(&Word, &[Word])> {
     None
 }
 
-/// 只是看說明：`gh --version`、`gh pr merge --help`（子指令加結尾一個 `--help`）。
+/// 只是看說明：`gh --version`、`gh pr merge --help`（子指令加結尾一個 `--help`；gh 的子指令最多三層，
+/// 再多就是參數，`--help` 可能是別的旗標的值）。
 fn gh_help(args: &[Word]) -> bool {
     let Some((last, subs)) = args.split_last() else {
         return true;
@@ -269,7 +340,7 @@ fn api_writes(args: &[Word], sure: bool) -> bool {
         let clear = |f: &&Flag| f.value.as_ref().is_some_and(|v| v.text().is_some());
         return methods.iter().any(|f| clear(f) && !reads(f.value.as_ref()));
     }
-    if hidden_flag(&list, &rest) || list.iter().any(|f| f.name == "--") {
+    if hidden_flag(&list, &rest) {
         return true;
     }
     let fields = list
@@ -319,9 +390,11 @@ fn is_github(host: &Word) -> bool {
 
 // ---- git ----
 
+/// 對控制程式那份也准的子指令（git 2.43）；漏了只會多擋。
 const GIT_READS: &str = " status log diff show rev-parse rev-list ls-files ls-tree ls-remote cat-file \
 blame grep describe shortlog name-rev merge-base for-each-ref show-ref diff-tree diff-index \
 diff-files check-ignore count-objects help version ";
+/// 子指令前面帶值的選項（git 2.43）；漏了的，它的值會被當成子指令。
 const GIT_VALUED: &[&str] = &[
     "-C",
     "-c",
@@ -330,7 +403,10 @@ const GIT_VALUED: &[&str] = &[
     "--namespace",
     "--config-env",
     "--super-prefix",
+    "--attr-source",
+    "--shallow-file",
 ];
+/// `clone`、`init` 帶值的選項（git 2.43）；漏了的，它的值會被當成目的地。
 const CLONE_VALUED: &[&str] = &[
     "-b",
     "--branch",
@@ -356,6 +432,29 @@ const CLONE_VALUED: &[&str] = &[
     "--object-format",
     "--ref-format",
 ];
+/// 指到程式碼放在哪的環境變數。
+const GIT_PLACES: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+];
+/// `git config` 決定做什麼的長選項（git 2.43），認縮寫用。
+const CONFIG_LONG: &[&str] = &[
+    "--file",
+    "--edit",
+    "--list",
+    "--get",
+    "--get-all",
+    "--get-regexp",
+    "--get-urlmatch",
+    "--rename-section",
+    "--remove-section",
+    "--unset",
+    "--unset-all",
+];
+/// `git config` 帶值的選項（git 2.43）；漏了的，它的值會被當成鍵。
 const CONFIG_VALUED: &[&str] = &[
     "-f",
     "--file",
@@ -451,10 +550,24 @@ impl Git {
     }
 }
 
+/// 長選項的縮寫換成全名（`--fil x` → `--file x`），後面的值才接得上。
+fn spelled(args: &[Word], longs: &[&str]) -> Vec<Word> {
+    let one = |w: &Word| {
+        let head = w.starts();
+        let name = head.split('=').next().unwrap_or_default();
+        let full = longs.iter().find(|full| short_for(name, full));
+        match full.filter(|_| !longs.contains(&name)) {
+            Some(full) => Word::new(full).join("", &w.after(name).unwrap_or_default()),
+            None => w.clone(),
+        }
+    };
+    args.iter().map(one).collect()
+}
+
 /// 某個帶路徑的選項給的每個值：`-o x`、`-ox`、`--output x`、`--output=x`（縮寫也認）。
 fn option(args: &[Word], short: &str, long: &str) -> Vec<Word> {
-    let (list, _) = flags(args, &[short, long]);
-    let named = |f: &Flag| (!short.is_empty() && f.name == short) || short_for(&f.name, long);
+    let (list, _) = flags(&spelled(args, &[long]), &[short, long]);
+    let named = |f: &Flag| f.name == long || (!short.is_empty() && f.name == short);
     let found = list.into_iter().filter(named);
     found.map(|f| f.value.unwrap_or_default()).collect()
 }
@@ -487,6 +600,11 @@ fn remote_write(call: &Call) -> Option<String> {
     };
     let why = match sub.as_str() {
         "push" | "send-pack" | "http-push" | "imap-send" | "send-email" => PUSH,
+        // git 推送時自己叫的那幾支；從標準輸入收「推」。
+        "remote-http" | "remote-https" | "remote-ftp" | "remote-ftps" | "remote-ext"
+        | "remote-fd" => PUSH,
+        // 後面接的是另一個 git 子指令。
+        "for-each-repo" if sure => return Some(unclear("git")),
         "subtree" if has(&["push"]) => PUSH,
         "lfs" if has(&["push", "pre-push"]) => PUSH,
         "svn" if has(&["dcommit"]) => PUSH,
@@ -510,7 +628,7 @@ enum Setting {
 
 /// `git config` 這次是讀還是寫；新寫法（`config set 鍵 值`）與舊寫法（`config 鍵 值`）都認。
 fn setting(rest: &[Word]) -> Setting {
-    let (list, words) = flags(rest, CONFIG_VALUED);
+    let (list, words) = flags(&spelled(rest, CONFIG_LONG), CONFIG_VALUED);
     let has = |names: &[&str]| list.iter().any(|f| names.contains(&f.name.as_str()));
     let first = words.first().and_then(Word::text).unwrap_or_default();
     let get = list.iter().any(|f| f.name.starts_with("--get"));
@@ -566,43 +684,30 @@ fn flat(w: &Word) -> String {
     w.parts().iter().map(one).collect()
 }
 
-/// 這一行會改東西的 git（與 `gh pr checkout`）碰到的每個資料夾、每個檔。
-fn touched(line: &Line, ctx: &Context) -> BTreeSet<Word> {
-    let mut out = BTreeSet::new();
-    for call in line.calls("git") {
-        let g = Git::of(&call);
-        let Some(sub) = g.sub.as_ref().and_then(Word::text) else {
-            continue;
-        };
-        if g.reads(&sub) || (!call.sure && !listed(GIT_COMMANDS, &sub)) {
-            continue;
-        }
-        let from = |dirs: &[Word], w: &Word| w.paths_from(dirs, &ctx.home);
-        let mut dirs = call.run.dirs.to_vec();
-        for w in &g.cd {
-            dirs = from(&dirs, w);
-        }
-        let env = call.run.set.iter();
-        let env = env.filter(|(name, _)| name == "GIT_DIR" || name == "GIT_WORK_TREE");
-        let targets = g.targets(&sub);
-        for w in g.trees.iter().chain(env.map(|(_, w)| w)).chain(&targets) {
-            out.extend(from(&dirs, w));
-        }
-        out.extend(dirs);
+/// `gh` 會改到的資料夾：`gh pr checkout`、`gh co` 換所在資料夾的分支，`gh repo clone` 下載到指定的地方。
+fn gh_places(call: &Call, ctx: &Context) -> Vec<Word> {
+    let none = Vec::new;
+    let Some((top, rest)) = gh_next(&call.args) else {
+        return none();
+    };
+    let here = call.run.dirs.to_vec();
+    if call.sure && top.is("co") {
+        return here;
     }
-    for call in line.calls("gh") {
-        if checks_out(&call) {
-            out.extend(call.run.dirs.iter().cloned());
-        }
+    let Some((sub, rest)) = gh_next(rest) else {
+        return none();
+    };
+    if top.is("pr") && sub.is("checkout") {
+        return here;
+    }
+    if !(top.is("repo") && sub.is("clone")) {
+        return none();
+    }
+    let mut out = here;
+    // `gh repo clone 誰/哪個 [資料夾] [-- git 的選項]`。
+    let own = rest.iter().take_while(|w| !w.is("--"));
+    if let Some(to) = own.filter(|w| !w.starts().starts_with('-')).nth(1) {
+        out.extend(to.paths(call.run, &ctx.home));
     }
     out
-}
-
-/// `gh pr checkout`、`gh co`：在所在資料夾換分支。
-fn checks_out(call: &Call) -> bool {
-    let Some((top, rest)) = gh_next(&call.args) else {
-        return false;
-    };
-    let sub = gh_next(rest).is_some_and(|(w, _)| w.is("checkout"));
-    (call.sure && top.is("co")) || (top.is("pr") && sub)
 }
