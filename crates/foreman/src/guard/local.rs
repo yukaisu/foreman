@@ -111,6 +111,16 @@ pub fn load(file: &Path, home: &Path) -> Result<Option<Vec<Place>>, String> {
 /// 路徑裡不收的字：萬用字元、變數與跳脫。照字面收下的話對不到任何檔，等於寫了卻沒擋。
 const ODD: [char; 9] = ['*', '?', '[', ']', '{', '}', '!', '$', '\\'];
 
+/// 整條權限規則貼成路徑：`Read(//x)`、`Edit(~/x)`、`Write (//x)`。資料夾名字真的有括號的（`照片 (舊)/x`）不算。
+fn is_rule(raw: &str) -> bool {
+    raw.split_once('(').is_some_and(|(tool, rest)| {
+        let tool = tool.trim_end();
+        !tool.is_empty()
+            && tool.chars().all(|c| c.is_ascii_alphabetic())
+            && rest.starts_with(['/', '~'])
+    })
+}
+
 /// 設定檔裡寫的路徑換成絕對的：`~/` 開頭與相對的都照家目錄算。會把整個家目錄或它的上層蓋住的不收：AI 什麼都碰不到。
 fn absolute(raw: &str, home: &Path) -> Result<PathBuf, &'static str> {
     if raw.trim().is_empty() {
@@ -119,7 +129,7 @@ fn absolute(raw: &str, home: &Path) -> Result<PathBuf, &'static str> {
     if raw.trim() != raw {
         return Err("頭尾有空白");
     }
-    if raw.contains(ODD) || raw.starts_with("Read(") {
+    if raw.contains(ODD) || is_rule(raw) {
         return Err("看不懂：直接寫路徑，不收萬用字元與變數；寫資料夾就含底下全部，不用加 /**");
     }
     let path = match raw.strip_prefix("~/") {
