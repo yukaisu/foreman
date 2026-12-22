@@ -1,10 +1,10 @@
 // 右側面板的內容：一件工作的面板（摘要、計畫全文、審查全文、示意圖、檢查結果、產出、對話）與改版報告面板。
 // 外框在 panel.js；面板內容打開時才向後端要（source.js 的 panel、file），按鈕跟列上同一套（rows.js 的 button），
 // 句子怎麼組在 text.js。拿不到內容時面板照樣打開，寫原因與〔再試一次〕。
-import { h, fill, icon, okSrc } from './dom.js';
+import { h, fill, icon, okLink, okSrc } from './dom.js';
 import { kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { askedQuestion, chatHint, GATE_SAY, shownQuestion, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, testsNote, testsVerdict, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
+import { askedQuestion, chatHint, GATE_SAY, shownQuestion, unreadText, childLine, clock, criteriaHead, criteriaStale, criteriaVerdict, headline, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, testsNote, testsVerdict, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
 import { draft, markSeen, setDraft } from './act.js';
 import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
 import { file as getFile, panel as getPanel } from './source.js';
@@ -204,7 +204,7 @@ function summaryBody(job, data, ctx) {
       rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('原本想做', planned), kv('怎麼做', S.how), kv('不做', S.not_doing), kv('審查', S.review_note), kv('做完看到', S.outcome), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, false)));
       break;
     case 'merge':
-      rows.push(kv('原本想做', planned), kv('做出了', job.delivered), kv('改了什麼', S.changes), kv('檢查', withNote(S.checks, data?.tests)), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, true)), kv('PR', prLine(job)));
+      rows.push(kv('沒審過', unreviewed(job, job.buttons?.B24 ? 'card' : 'ahead')), kv('原本想做', planned), kv('做出了', job.delivered), kv('改了什麼', S.changes), kv('檢查', withNote(S.checks, data?.tests)), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, true)), kv('PR', prLine(job)));
       break;
     case 'choose': {
       const q = askedQuestion(job);
@@ -224,7 +224,7 @@ function summaryBody(job, data, ctx) {
       rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv('初步看法', str(S.take) ? doc(S.take) : null, none));
       break;
     case 'failed':
-      rows.push(kv('發生什麼', asks ?? (d.how === 'not_passed' ? '這一格的檢查不過，退回次數用完了。' : '這一格沒做完（逾時或出錯）。')), kv('原文', str(d.raw) ? doc(d.raw) : null), kv('PR 草稿', Number.isFinite(d.pr_draft) ? `#${d.pr_draft}` : null));
+      rows.push(job.buttons?.B24 ? kv('沒審過', unreviewed(job, 'press')) : null, kv('發生什麼', asks ?? (d.how === 'not_passed' ? '這一格的檢查不過，退回次數用完了。' : '這一格沒做完（逾時或出錯）。')), kv('原文', str(d.raw) ? doc(d.raw) : null), kv('PR 草稿', Number.isFinite(d.pr_draft) ? `#${d.pr_draft}` : null));
       break;
     case 'unreadable':
       rows.push(kv('發生什麼', '這件存的狀態讀不回來，AI 不會再往下做。'), kv('原文', str(d.raw) ? doc(d.raw) : null));
@@ -384,6 +384,22 @@ function riskLine(risk) {
   return h('div', { class: 'risk' }, h('div', {}, ...first), stop ? h('div', {}, ...stop) : null);
 }
 
+// PR 裡不是控制程式推的提交：一句黃字、每個一行（點了到 GitHub 看那一個），再一句按下去會怎樣。只放在按得到合併的那三處。
+// 標題是外面來的文字，只當純文字放。網址不是 GitHub 的就不給連結（同 prTag）。
+const LISTED = 5;
+function unreviewed(job, how) {
+  const list = objects(job.pr?.others);
+  if (!list.length) return null;
+  const [head, rest] = unreviewedText(list.length, how);
+  const more = list.length - LISTED;
+  const link = (path, text) => (okLink(job.pr.url) ? h('a', { href: `${job.pr.url}/${path}` }, text) : text);
+  return h('div', { class: 'unrev' },
+    h('div', { class: 'tr-note' }, head),
+    h('ul', {}, list.slice(0, LISTED).map((c) => h('li', {}, link(`commits/${c.sha}`, str(c.title) ?? '（沒寫標題）'), ' ', h('code', {}, String(c.sha).slice(0, 7)))),
+      more > 0 ? h('li', {}, link('commits', `另外 ${more} 個，到 GitHub 看`)) : null),
+    h('div', {}, rest));
+}
+
 function prLine(job) {
   const p = prText(job.pr);
   return p ? prTag(job, p, p.title.replace(/^PR /, '')) : null;
@@ -395,6 +411,7 @@ function generalRows(job, S, ctx) {
   const retry = slot === 'working' ? retryOf(job) : null;
   const mi = objects(job.merged_in);
   return [
+    job.buttons?.B25 ? kv('沒審過', unreviewed(job, 'ahead')) : null,
     kv('原本想做', str(job.intended) ?? str(S.want)),
     kv('現在在做', retry ? retryDoing(job, retry) : job.state === 'working' || job.state === 'ai_gone' ? str(job.ai?.doing) ?? childLine(job.children) : null),
     kv('卡在哪', retry ? retryBox(retry, ctx) : null),
@@ -465,6 +482,15 @@ export function sendBackNotes(to) {
   return [
     `〔送回去修〕：退回${to ? `「${to}」` : '寫程式那格'}，AI 帶著你這句去修，修完重跑檢查；不算進自動退回次數。`,
     '〔放行重跑〕：你看過、當它沒問題，在檢查這格再跑一次，之前「時好時壞」的次數從頭數。',
+  ];
+}
+
+// 停在合併那格、PR 裡有不是控制程式推的提交（查到金鑰、檢查沒過、沒查完）：上面那兩句在這裡是錯的，AI 改不到別人推的，
+// 重跑是從頭再查、不是放它過。
+export function sendBackFromOthers(to) {
+  return [
+    `〔送回去修〕：退回${to ? `「${to}」` : '前面那格'}重看檢查；AI 改不到別人推的提交，要先在 GitHub 處理好。`,
+    '〔放行重跑〕：從頭再查一次；都過了、而且還是你同意過的那一版，就直接合；沒過就不合。',
   ];
 }
 
@@ -583,14 +609,18 @@ function actionFoot(job, ctx, entry = null) {
       const back = job.buttons?.B77 ? `back:${job.id}` : null;
       // 停在合併那格、只缺你按〔合併〕：後端這時給 B24、不給 B21，〔送回去修〕照給、改成次要的那顆。
       const press = !!job.buttons?.B24;
-      if (back) more.push(press ? textBox(back, '要改什麼', '先記一句要改什麼，下一張卡才交給 AI') : textBox(back, '要 AI 修什麼', '寫一句要 AI 修什麼，按〔送回去修〕'));
+      // 停在合併那格、PR 裡有別人推的提交：下一步是在 GitHub 處理好再重查，所以〔放行重跑〕是主要的那顆。
+      const others = !press && d.at_merge === true && objects(job.pr?.others).length > 0;
+      if (back) more.push(press ? textBox(back, '要改什麼', '先記一句要改什麼，下一張卡才交給 AI') : others ? textBox(back, '要改什麼', '先記一句要改什麼（不一定用得到）') : textBox(back, '要 AI 修什麼', '寫一句要 AI 修什麼，按〔送回去修〕'));
       if (press) {
         line.push(b('B24', '合併', { cls: '' }));
         notes.push(MERGE_NOTE);
       }
-      if (back) line.push(b('B77', '送回去修', { cls: press ? 'line' : '', input: textInput(back, rs), draftKeys: [back] }));
-      line.push(b('B21', back ? '放行重跑' : '重試', { cls: back ? 'line' : '' }), b('B22', '暫停'), b('B23', '放棄', { reason: true }));
-      if (back) notes.push(...(press ? [sendBackFromMerge(d.send_back_to)] : sendBackNotes(d.send_back_to)));
+      const send = back ? b('B77', '送回去修', { cls: press || others ? 'line' : '', input: textInput(back, rs), draftKeys: [back] }) : null;
+      const again = b('B21', back || others ? '放行重跑' : '重試', { cls: back && !others ? 'line' : '' });
+      line.push(...(others ? [again, send] : [send, again]), b('B22', '暫停'), b('B23', '放棄', { reason: true }));
+      if (others) notes.push(...sendBackFromOthers(d.send_back_to).slice(back ? 0 : 1));
+      else if (back) notes.push(...(press ? [sendBackFromMerge(d.send_back_to)] : sendBackNotes(d.send_back_to)));
       if (job.buttons?.B23) notes.push('放棄要寫一句原因，按兩下才送出。');
       break;
     }

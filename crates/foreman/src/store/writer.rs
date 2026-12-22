@@ -31,12 +31,12 @@
 
 use super::schema;
 use super::{
-    ALERT_ACCOUNT, AccountWrite, Act, AlertWrite, Applied, Brief, By, Changed, DropTrial, Dropped,
-    EditAct, EffectId, GrantAct, HeldDone, HeldWrite, JobId, KeepAct, Ledger, LedgerAct, MarkAct,
-    Marked, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening, PickAct, Project,
-    Publish, PublishOutcome, Published, QuestionDone, QuestionWrite, RiskAct, StoreError,
-    SwitchAct, SwitchBack, TableRefusal, TidyState, TidyWrite, UPGRADE_TABLE, UndoAct, UpgradeDone,
-    UpgradeOpening, UpgradeWrite, Words, apply,
+    ALERT_ACCOUNT, ALERT_MODEL, AccountWrite, Act, AlertWrite, Applied, Brief, By, Changed,
+    DropTrial, Dropped, EditAct, EffectId, GrantAct, HeldDone, HeldWrite, JobId, KeepAct, Ledger,
+    LedgerAct, MarkAct, Marked, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, Opened, Opening,
+    PickAct, Project, Publish, PublishOutcome, Published, QuestionDone, QuestionWrite, RiskAct,
+    StoreError, SwitchAct, SwitchBack, TableRefusal, TidyState, TidyWrite, UPGRADE_TABLE, UndoAct,
+    UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply,
 };
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
@@ -702,20 +702,22 @@ fn serve(
             Request::MarkDone(id, reply) => {
                 out.answer(reply, apply::mark_done(&conn, clock(), id), |()| Vec::new());
             }
-            // 記帳：只有「在不在」翻面的那幾筆發（畫面上「AI 在做」那格會變）；續期每幾秒一次，不發。
+            // 記帳：「在不在」翻面的那幾筆發那件（畫面上「AI 在做」那格會變），開了頁頂提醒的發整頁；續期每幾秒一次，不發。
             Request::Ledger(act, reply) => {
-                let result = ledger(&conn, clock(), &act);
-                let told = result.as_ref().map_or(None, |b| b.flipped);
-                out.answer(reply, result.map(|b| b.hit), |_| Vec::from_iter(told));
+                // 單筆也包交易：記模型時模型與提醒要一起寫進去（`write_model`）。
+                let result = ledger_many(&mut conn, clock(), std::slice::from_ref(&*act));
+                let told = result
+                    .as_ref()
+                    .map_or_else(|_| Vec::new(), |all| told_of(all));
+                let hit = result.map(|all| all.iter().any(|b| b.hit));
+                out.answer(reply, hit, |_| told);
             }
             Request::LedgerMany(acts, reply) => {
-                let (hits, told) = match ledger_many(&mut conn, clock(), &acts) {
-                    Ok(all) => (
-                        Ok(all.iter().map(|b| b.hit).collect()),
-                        all.iter().filter_map(|b| b.flipped).collect(),
-                    ),
-                    Err(e) => (Err(e), Vec::new()),
-                };
+                let result = ledger_many(&mut conn, clock(), &acts);
+                let told = result
+                    .as_ref()
+                    .map_or_else(|_| Vec::new(), |all| told_of(all));
+                let hits = result.map(|all| all.iter().map(|b| b.hit).collect());
                 out.answer(reply, hits, |_| told);
             }
             // 發布本身不動工作；開了改版工作才發那件的通知。
@@ -1305,8 +1307,9 @@ fn alert_write(conn: &mut Connection, now: Millis, w: &AlertWrite) -> Result<boo
 
 /// 開一則提醒：同種類加 `subject` 開著的那則只換原文（開始的時間不動），沒有就新開。回有沒有變。
 /// 原文空的不收（頁頂不會畫空的那則，等於沒開，卻擋住之後同一種的新開）。拿掉這個檢查 tests/store_stage_four.rs 那支紅。
+/// 呼叫的一方要在交易裡：先查再寫，而且提醒要跟引起它的那筆一起寫進去。
 pub(super) fn set_alert(
-    tx: &Transaction,
+    tx: &Connection,
     kind: &str,
     subject: &str,
     raw: &str,
@@ -1398,6 +1401,12 @@ fn mark(conn: &mut Connection, act: &MarkAct) -> Result<Marked, StoreError> {
                 "INSERT INTO web_state (id, buttons_open, buttons_at, seen_all_at) VALUES (1, 0, ?1, ?1) \
                  ON CONFLICT (id) DO UPDATE SET seen_all_at = ?1",
                 [now],
+            )?;
+            // 換模型那種提醒看過就收，別種不動（帳號停了、升版沒過要等事情好了才收）。
+            // 刻意不處理：提醒剛開、畫面還沒更新的那一瞬間按下，會沒看到就收掉；`job show` 照樣查得到。
+            tx.execute(
+                "UPDATE alerts SET cleared_at = ?2 WHERE kind = ?1 AND cleared_at IS NULL",
+                params![ALERT_MODEL, now],
             )?;
             None
         }
@@ -1494,6 +1503,14 @@ fn add_key(conn: &Connection, now: Millis, sha: &str) -> Result<bool, StoreError
 struct Booked {
     hit: bool,
     flipped: Option<Changed>,
+    /// 頁頂提醒開了或換了原文。
+    page: bool,
+}
+
+/// 這幾筆記帳寫成功之後要發的通知。
+fn told_of(all: &[Booked]) -> Vec<Changed> {
+    let page = all.iter().any(|b| b.page).then_some(Changed::Page);
+    all.iter().filter_map(|b| b.flipped).chain(page).collect()
 }
 
 /// 寫一筆記帳，並看「在不在」有沒有翻面、重試那欄有沒有變：前後各讀一次比。寫入只有這一條連線，中間沒有別人。
@@ -1513,23 +1530,26 @@ fn ledger(conn: &Connection, now: Millis, act: &LedgerAct) -> Result<Booked, Sto
             .optional()?)
     };
     let before = flip()?;
-    let hit = book(conn, now, act)?;
+    let (hit, page) = book(conn, now, act)?;
     let after = flip()?;
     let flipped = match (before, after) {
         (Some((old, _)), Some((new, version))) if old != new => Some(job_changed(act.job, version)),
         _ => None,
     };
-    Ok(Booked { hit, flipped })
+    Ok(Booked { hit, flipped, page })
 }
 
-/// 記帳的三種寫入。都只改對得上而且還沒結束的那一列，不碰 `jobs`。
+/// 寫一筆記帳，不碰 `jobs`。借出、續期、不在、帳號、模型只改對得上而且還沒結束的那一列；
+/// 記模型時同一個寫法換了版，另外開一則頁頂提醒（`write_model`）。
 /// `lease_until`、`last_output_at` 只往後。`present_changed_at` 記「在不在」照讀的那邊
-/// （`read::ai_now`：標成不在、或期限過了算不在）最後一次翻面的時間，所以三種各自判斷有沒有翻面：
+/// （`read::ai_now`：標成不在、或期限過了算不在）最後一次翻面的時間，所以這三種各自判斷有沒有翻面：
 /// - 借出：原本標成在、期限也還沒過就不動，其他（空的、不在、期限已經過了）改成現在。
 ///   借出一律標成在：標成不在之後又借出，是重新借給一個工人，算又在了（續期不算，見下一條）。
 /// - 續期：原本標成在、期限卻已經過了（那段時間算不在）改成現在；其他不動，標成不在之後才到的續期不翻回在。
 /// - 不在：原本就是不在不動；期限早就過了改成期限（那時就已經算不在）；否則改成現在。
-fn book(conn: &Connection, now: Millis, act: &LedgerAct) -> Result<bool, StoreError> {
+///
+/// 回（改到那一列沒有, 頁頂提醒有沒有變）。
+fn book(conn: &Connection, now: Millis, act: &LedgerAct) -> Result<(bool, bool), StoreError> {
     let (job, run) = (act.job, apply::sql_int(act.run)?);
     let changed = match &act.write {
         Ledger::Lend {
@@ -1597,8 +1617,76 @@ fn book(conn: &Connection, now: Millis, act: &LedgerAct) -> Result<bool, StoreEr
              WHERE job_id = ?2 AND run = ?3 AND ended_at IS NULL",
             params![account, job, run],
         )?,
+        Ledger::Model { model, asked } => {
+            return write_model(conn, now, (job, run), model, asked.as_deref());
+        }
     };
-    Ok(changed == 1)
+    Ok((changed == 1, false))
+}
+
+/// 記這次執行的模型；真的寫了才跟同一個寫法上一次用的比，不同就開一則提醒
+/// （這次開始之後你才看過收掉的同一種換法不再開）。
+/// 每次新回報都會送：已經有值時不改、不比、不開，收掉的提醒才不會又冒出來。
+/// 回（有沒有這一列，跟帳號那筆同一個意思；提醒有沒有變）。
+///
+/// 「上一次」只看不比這次晚開始的：兩個工人同時起、先起的後回報時，不會倒過來報成換回舊版。
+fn write_model(
+    conn: &Connection,
+    now: Millis,
+    (job, run): (JobId, i64),
+    model: &str,
+    asked: Option<&str>,
+) -> Result<(bool, bool), StoreError> {
+    let wrote: Option<(i64, Millis)> = conn
+        .query_row(
+            "UPDATE runs SET model = ?1, model_asked = ?2 \
+             WHERE job_id = ?3 AND run = ?4 AND ended_at IS NULL AND model IS NULL \
+             RETURNING step, started_at",
+            params![model, asked, job, run],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((step, started_at)) = wrote else {
+        let there: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM runs WHERE job_id = ?1 AND run = ?2 AND ended_at IS NULL)",
+            params![job, run],
+            |r| r.get(0),
+        )?;
+        return Ok((there, false));
+    };
+    let last: Option<String> = conn
+        .query_row(
+            "SELECT model FROM runs WHERE model IS NOT NULL AND model_asked IS ?1 \
+             AND started_at <= ?2 AND NOT (job_id = ?3 AND run = ?4) \
+             ORDER BY started_at DESC, job_id DESC, run DESC LIMIT 1",
+            params![asked, started_at, job, run],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(last) = last.filter(|l| l != model) else {
+        return Ok((true, false));
+    };
+    let cells = match asked {
+        Some(a) => format!("步驟表寫 {a} 的格子"),
+        None => "步驟表沒寫模型的格子".to_string(),
+    };
+    let raw = format!(
+        "{cells}，實際用的模型從 {last} 換成 {model}（工作 {job} 第 {} 格起）。按〔全部看過〕就收掉。",
+        step.saturating_add(1)
+    );
+    let subject = format!("{}|{last}|{model}", asked.unwrap_or_default());
+    // 這次開始之後，你才看過收掉同一種換法：不再開一次（這件可能等你關掉編輯器的對話等了很久才回報）。
+    // 比收掉的時間、不比開始的時間：同一種又發生時開著的那則只換原文，開始的時間停在第一次。
+    let seen: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM alerts WHERE kind = ?1 AND subject = ?2 \
+         AND cleared_at >= ?3)",
+        params![ALERT_MODEL, subject, started_at],
+        |r| r.get(0),
+    )?;
+    if seen {
+        return Ok((true, false));
+    }
+    Ok((true, set_alert(conn, ALERT_MODEL, &subject, &raw, now)?))
 }
 
 /// 好幾筆記帳在同一個交易裡逐筆照 `ledger` 寫，一次 commit；任一筆出錯整批退回。

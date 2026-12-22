@@ -236,6 +236,8 @@ fn said_rules() {
         ..FilesCheck::not_checked("x")
     };
     let finish = |outcome: Outcome, said: Option<FilesSaid>, c: Option<FilesCheck>| Finish {
+        model: None,
+        model_asked: None,
         mockup_files: Vec::new(),
         to_user: Vec::new(),
         format: 1,
@@ -254,6 +256,7 @@ fn said_rules() {
         form: None,
         account: None,
         compactions: 0,
+        no_model_rules: false,
         quota: None,
     };
     let passed = || Outcome::Passed { children: None };
@@ -333,6 +336,8 @@ fn criteria_rules() {
         evidence: "看了 a.txt".to_string(),
     };
     let finish = |outcome: Outcome, said: Option<Vec<SaidCheck>>, first: &[&str]| Finish {
+        model: None,
+        model_asked: None,
         mockup_files: Vec::new(),
         to_user: Vec::new(),
         format: 1,
@@ -351,6 +356,7 @@ fn criteria_rules() {
         form: None,
         account: None,
         compactions: 0,
+        no_model_rules: false,
         quota: None,
     };
     let passed = || Outcome::Passed { children: None };
@@ -490,6 +496,8 @@ fn judge_asked_cases() {
         undoable: true,
     };
     let finish = |outcome: Outcome, questions: Vec<SaidQuestion>| Finish {
+        model: None,
+        model_asked: None,
         mockup_files: Vec::new(),
         to_user: Vec::new(),
         format: 1,
@@ -511,6 +519,7 @@ fn judge_asked_cases() {
         }),
         account: None,
         compactions: 0,
+        no_model_rules: false,
         quota: None,
     };
     let good = finish(Outcome::Asking, vec![question(&["csv", "json"], "csv")]);
@@ -1577,6 +1586,8 @@ fn judge_say_cases() {
     use foreman::cmd_claude_check::SAY_WANT;
     use foreman::worker::message::Outcome;
     let base = |outcome: Outcome| Finish {
+        model: None,
+        model_asked: None,
         mockup_files: Vec::new(),
         to_user: Vec::new(),
         format: 1,
@@ -1595,6 +1606,7 @@ fn judge_say_cases() {
         form: None,
         account: None,
         compactions: 0,
+        no_model_rules: false,
         quota: None,
     };
     let ok = base(Outcome::Passed { children: None });

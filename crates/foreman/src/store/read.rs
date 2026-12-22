@@ -42,7 +42,7 @@ pub struct Reader {
 
 pub(super) const RUN_COLUMNS: &str = "job_id, run, step, entry, started_at, ended_at, result, reason, \
      returned, account, reported_by, worker, lease_until, beat_at, last_output_at, present, \
-     present_changed_at, worker_pid, worker_started, retry";
+     present_changed_at, worker_pid, worker_started, retry, model";
 
 const JOB_COLUMNS: &str = "id, version, project, title, fingerprint, state, not_before, \
      waiting_since, parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, \
@@ -565,10 +565,18 @@ impl Reader {
 
     /// 這件工作的 PR（`prs` 那一列）；沒開過是 `None`。
     pub fn pr_row(&self, job: JobId) -> Result<Option<super::PrSaid>, StoreError> {
-        let sql = "SELECT number, url, head, state, updated_at FROM prs WHERE job_id = ?1";
+        let sql = "SELECT number, url, head, state, updated_at, others FROM prs WHERE job_id = ?1";
         Ok(self
             .conn
             .query_row(sql, [job], |r| {
+                let others: String = r.get(5)?;
+                let others = serde_json::from_str(&others).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        5,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })?;
                 Ok(super::PrSaid {
                     number: r.get(0)?,
                     url: r.get(1)?,
@@ -576,6 +584,7 @@ impl Reader {
                     state: r.get(3)?,
                     updated_at: Some(r.get(4)?),
                     carried: false,
+                    others: Some(others),
                 })
             })
             .optional()?)
@@ -1549,6 +1558,7 @@ pub(super) fn run_row(r: &Row) -> rusqlite::Result<RunRow> {
         present_changed_at: r.get(16)?,
         proc: proc_of(r)?,
         retry: r.get(19)?,
+        model: r.get(20)?,
     })
 }
 
