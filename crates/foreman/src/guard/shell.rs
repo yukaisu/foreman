@@ -2216,10 +2216,6 @@ impl Reader {
             self.before = Some(at);
         }
         let more = to.paths_from(&self.dirs, Path::new(&self.home));
-        // 下面兩次合併每條路徑都要重新整理一遍，是 `cd` 最花時間的地方；`set_dirs` 只算到留下來的那份。
-        // 拿掉沒有測試會紅，只是換很多次資料夾的那種慢一倍。
-        let all = self.all_dirs.iter().chain(&more).chain(&more);
-        self.spend(all.map(|d| d.size() / 2).sum())?;
         self.set_dirs(merged(&self.dirs, &more))?;
         self.all_dirs = merged(&self.all_dirs, &more);
         Ok(())
