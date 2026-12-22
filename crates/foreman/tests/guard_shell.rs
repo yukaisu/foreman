@@ -1,6 +1,6 @@
 //! 拆指令（`guard/shell.rs`）：一行 shell 指令會執行哪些程式、各帶什麼字、在哪個資料夾。
 //! 升 `brush-parser` 的版本時這裡紅就不升：它讀錯一種寫法，擋合併與推送就漏一種。
-//! 保護不到：還沒找到的讀錯寫法；規則拿拆開的結果怎麼判（tests/guard_github.rs 守）。
+//! 保護不到：還沒找到的讀錯寫法；規則拿拆開的結果怎麼判（歸各條規則自己的測試）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman::guard::shell::{Line, Part, Word, Wrap, flags, read};
