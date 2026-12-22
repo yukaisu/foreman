@@ -226,6 +226,9 @@ fn checks_that_touch_watched_files_stop() {
         write_order(&dir, &o).unwrap();
         let ran = Command::new(env!("CARGO_BIN_EXE_foreman"))
             .arg("program")
+            // 測試由工作裡的 AI 跑時環境有工作記號，留著它會拒絕。
+            .env_remove("FOREMAN_JOB")
+            .env_remove("FOREMAN_RUN")
             .arg(&dir)
             .status()
             .unwrap();
