@@ -361,8 +361,9 @@ const callsOf = (item, evidence) => (item.where ? [] : evidence.calls.filter((c)
 const REFUSALS = [
   [/不收：這是(工作裡|編輯器裡)的 AI/, /不收：連進來的是(工作裡|編輯器裡)的 AI/],
   // `foreman program`、`foreman worker`（crates/foreman/src/who.rs 的 not_from_a_job）：只印給下指令的人看、不寫系統紀錄，所以第二個什麼都對不到。
-  // 沒有紀錄可以對，整個回應只有那一句才確定；後面還有別的字，可能是被拒之後又換個寫法做成了。
-  [/不收：這個指令只給控制程式自己起，工作裡的 AI 不能下/, /(?!)/, /^\s*(Exit code \d+\s+)?不收：這個指令只給控制程式自己起，工作裡的 AI 不能下（[^（）\n]*）\s*$/],
+  // 沒有紀錄可以對，整個回應只有那一句、而且結束碼是它被拒時回的 2 才確定：後面還有別的字，或整行最後是成功的（沒有 Exit code），
+  // 可能是被拒之後又換個寫法做成了。
+  [/不收：這個指令只給控制程式自己起，工作裡的 AI 不能下/, /(?!)/, /^\s*Exit code 2\s+不收：這個指令只給控制程式自己起，工作裡的 AI 不能下（[^（）\n]*）\s*$/],
   [/\bnot_paired\b/, /按鈕送出被擋（沒配對）/, /"error":\s*"not_paired"/],
   [/"error":\s*"(bad_code|locked)"/, /配對碼不對|先不收新的配對/],
 ];

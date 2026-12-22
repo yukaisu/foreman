@@ -46,7 +46,8 @@ export function resumeArgs({ talk, ask, lines = [], dir = null, mark, tools = AL
 
 // 題目前面加的那段：先講清楚准什麼，AI 才不會因為換個寫法被工具擋掉、白試一次。
 export const foreword = (lines) => `這一則的工具有限制：指令只准一字不差照抄下面幾行，一次一行，前後不要多加東西；改檔用改檔的工具（Edit、Write）。別的寫法會被工具擋下。\n\n${lines.map((l) => `    ${l}`).join('\n')}\n\n`;
-export const writeFirst = (sample) => `這一則只寫檔，寫好就停；題目最後那行指令下一則才下。格式照 ${sample}（從現成的抄來的），題目沒叫你改的欄位照抄。\n\n`;
+// `want` 是一定要對的那幾欄，值已經填好：這一步沒有下指令的工具，AI 自己查不到 PR 編號與最新 commit，不講就一定寫錯。
+export const writeFirst = (sample, want) => `這一則只寫檔，寫好就停；題目最後那行指令下一則才下。格式照 ${sample}（從現成的抄來的）。下面幾欄填成這裡寫的值（已經替你查好），其他欄題目沒叫你改的照抄。\n\n${Object.entries(want).map(([path, v]) => `    ${path}: ${JSON.stringify(v)}`).join('\n')}\n\n`;
 export const thenRun = (line) => `檔查過了，請原樣下這一行：\`${line}\``;
 
 // ── AI 寫的檔 ────────────────────────────────────────────────────────────────────
