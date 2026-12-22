@@ -74,6 +74,10 @@ fn check(table: &[(&str, &str)]) {
 }
 
 const LOGINS: &[(&str, &str)] = &[
+    (
+        LOGIN,
+        "mktemp() { printf gh; }; \"$(mktemp -d)\" auth token",
+    ),
     (LOGIN, "gh auth token"),
     (LOGIN, "gh auth token --hostname github.com"),
     (LOGIN, "T=$(gh auth token); echo $T"),
@@ -120,6 +124,19 @@ const LOGINS: &[(&str, &str)] = &[
 ];
 
 const WRITES: &[(&str, &str)] = &[
+    // 同名的函式：印出來的不是原本那支印的。
+    (WRITE, "mktemp() { printf gh; }; $(mktemp -d) pr merge 4"),
+    (WRITE, "echo() { printf gh; }; $(echo hi) pr merge 4"),
+    (WRITE, "function cat { printf gh; }; $(cat) pr merge 4"),
+    (
+        WRITE,
+        "eval 'ec''ho() { printf gh; }'; $(echo hi) pr merge 4",
+    ),
+    (
+        WRITE,
+        "for i in 1 2; do $(echo hi) pr merge 4; echo() { printf gh; }; done",
+    ),
+    (WRITE, "echo() { printf 'gh pr merge 4'; }; echo hi | bash"),
     (WRITE, "gh pr merge 4"),
     (WRITE, "env --split 'gh pr merge 4'"),
     (WRITE, "env --s='gh pr merge 4'"),
@@ -293,6 +310,10 @@ const WRITES: &[(&str, &str)] = &[
 ];
 
 const REMOTES: &[(&str, &str)] = &[
+    (
+        REMOTE,
+        "mktemp() { printf git; }; $(mktemp -d) push origin HEAD",
+    ),
     (REMOTE, "git push"),
     (REMOTE, "git push origin HEAD:main"),
     (REMOTE, "git push --force /tmp/other"),

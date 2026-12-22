@@ -712,6 +712,24 @@ fn find(words: &[Word], name: &str) -> Vec<(Vec<Word>, bool)> {
     search(words, name, true)
 }
 
+/// 這段字裡有沒有把認得的那幾個名字定義成函式（`echo() {…}`、`function echo {…}`）。只看字面：迴圈裡先叫後定義的
+/// 也要算，寫在引號裡的多算進來沒關係，只是變成看不出來。
+fn redefined(src: &str) -> Vec<&'static str> {
+    let src = src.replace("\\\n", "");
+    let defines = |name: &&str| {
+        src.match_indices(name).any(|(at, _)| {
+            let after = src[at + name.len()..].trim_start();
+            let paren = after.strip_prefix('(').map(str::trim_start);
+            paren.is_some_and(|s| s.starts_with(')'))
+                || src[..at]
+                    .trim_end_matches([' ', '\t'])
+                    .ends_with("function")
+        })
+    };
+    let names = ["echo", "printf", "cat", "tee", "mktemp"];
+    names.into_iter().filter(|n| defines(n)).collect()
+}
+
 /// 同 `find`，不算整個程式名都看不出來的：不然每個 `$X …` 都會被當成 `eval`、`ssh`… 各拆一次。
 fn named(words: &[Word], name: &str) -> Vec<(Vec<Word>, bool)> {
     search(words, name, false)
@@ -990,6 +1008,8 @@ struct Reader {
     runs: Vec<(usize, Run)>,
     next: usize,
     later: VecDeque<Later>,
+    /// 這一行（含 `eval`、`bash -c` 裡面）自己定義過哪幾個認得的名字（`echo`…）：印什麼就看不出來了。
+    fakes: BTreeSet<&'static str>,
     /// 用過 `declare -n`：變數可能指到別的變數，全部看不出來。
     blind: bool,
     /// 改過 `IFS`：沒加引號的變數不知道怎麼切。
@@ -1049,6 +1069,7 @@ impl Reader {
             runs: Vec::new(),
             next: 0,
             later: VecDeque::new(),
+            fakes: BTreeSet::new(),
             blind: false,
             ifs: false,
             extra: Vec::new(),
@@ -1140,6 +1161,7 @@ impl Reader {
         let parsed = Parser::new(std::io::Cursor::new(src.as_bytes()), &options()).parse_program();
         let program = parsed.map_err(|e| Fail::Read(short(&e.to_string())))?;
         check(src, &program)?;
+        self.fakes.extend(redefined(src));
         self.spend(src.len() / 8)?; // 迴圈裡反覆餵同一大段文字，每次都要重新解析。
         for list in &program.complete_commands {
             self.list(list)?;
@@ -1293,6 +1315,13 @@ impl Reader {
             let inner = run.wraps.get(self.wraps.len()..).unwrap_or_default();
             if inner.contains(&Wrap::Subst) {
                 continue; // `$(…)` 裡印的進了那個字，不在這裡。
+            }
+            if self.fakes.iter().any(|f| !find(&run.words, f).is_empty()) {
+                printed += 1;
+                each.push(Word::unknown());
+                all.push(Part::Unknown);
+                loud.push(Part::Unknown);
+                continue;
             }
             let said = |name: &str| (find(&run.words, name).into_iter()).find(|(_, sure)| *sure);
             let mut out: Vec<Part> = Vec::new();
@@ -2541,6 +2570,9 @@ impl Reader {
             return Ok(Word::unknown());
         };
         let name = run.words.first().and_then(Word::text).unwrap_or_default();
+        if self.fakes.contains(name.as_str()) {
+            return Ok(Word::unknown());
+        }
         let moved = |(n, _): &(String, Word)| n == "TMPDIR";
         let moved = self.blind || self.vars.contains_key("TMPDIR") || run.set.iter().any(moved);
         if name == "mktemp" && run.words.len() == 2 && run.words[1].is("-d") && !moved {

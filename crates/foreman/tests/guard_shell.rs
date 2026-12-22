@@ -885,6 +885,8 @@ const HERE: &str = r##"
 /tmp/tmp.?｜cd "$(mktemp -d)" && zz a
 ?｜cd "$(mktemp -d x.XXX)" && zz a
 ?｜cd "$(TMPDIR=. mktemp -d)" && zz a
+?,-｜cd "$(mktemp -d)" && zz a; mktemp() { zz b; }
+?｜function echo { :; }; cd "$(echo /tmp)" && zz a
 -｜alias g='cd ..'; zz a
 /tmp/x,/w/j1｜cd /tmp/x; zz a; cd -; zz b
 /w/j1,-｜$X ..; zz a
