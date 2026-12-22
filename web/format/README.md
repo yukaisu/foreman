@@ -125,7 +125,7 @@
 | `ai` | 背景 AI：`{running, last_output_at, run_started_at, doing, blocked, chat_mode, retry}`，`blocked` 是 `{why, until, raw}` 或 null，`retry` 是 `{action, after_you, attempt, since, next_at, give_up_at, raw}` 或 null，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at`、`run_started_at`、`doing`、`blocked`、`chat_mode`、`retry` 有（`blocked` 的 `claude_unverified` 還沒有程式給） |
 | `snooze` | 晚點提醒：`{until, on_news}`；沒按過、時間到了、或選「有新動靜再說」之後這件變過（`changed_at` 晚於按下那一刻），都是 null | 物件 | 可 | 不會 | 有 |
 | `progress` | 進度格：`{track, at}`，見下面「`progress`」 | 物件 | 可 | 會 | 有（格式 2 的步驟表有格子標了進度段才有；其他是 null） |
-| `pr` | PR：`{number, state, url}`，`url` 是 PR 的網址（`https://github.com/` 開頭），`state` 是 `checking` 等檢查或等審、`mergeable` 可以合、`merged` 已合併、`draft` 草稿、`closed` 已關 | 物件 | 可 | 會 | 有欄位可讀，開 PR 那件開始寫時就出現 |
+| `pr` | PR：`{number, state, url, others: [{sha, title}]}`，`url` 是 PR 的網址（`https://github.com/` 開頭），`others` 是 PR 裡不是控制程式推的提交（沒經過程式審查，舊的在前），沒有就空陣列；`title` 是外面來的文字，只能當純文字顯示；畫面在按得到〔合併〕或〔檢查過了就自己合〕的卡上寫「有 N 個沒審過」，`state` 是 `checking` 等檢查或等審、`mergeable` 可以合、`merged` 已合併、`draft` 草稿、`closed` 已關 | 物件 | 可 | 會 | 有欄位可讀，開 PR 那件開始寫時就出現 |
 | `grants` | 授權：`{plan, merge, children_plan, children_merge}`，四個真假或 null（null＝還不知道）；後兩個只有指揮線有值，其他是 null；`merge` 勾的那一版已經不是 PR 現在那一版（AI 推了新的）時給 false | 物件 | 否 | 會 | 有（沒勾過的那格是 null） |
 | `held` | 選了、還在等 10 秒才真的送出的：`[{id, button, action, question, input, until}]`，見下面「`held`」；沒有就是空陣列 | 陣列 | 否 | 不會 | 有 |
 | `intended` | 原本想做（AI 寫，核准計畫那一刻存下） | 字串 | 可 | 會 | 有欄位可讀，AI 開始交時就出現 |
@@ -223,7 +223,7 @@
 | `kind` | `detail` |
 |---|---|
 | `choose` | `{questions: [{id, text, context, options: [{key, text, outcome, recommended}], due}]}`：只放還沒答的題（選了、還在等 10 秒的也還沒答），照 AI 問的順序，答掉就拿走；`context` 是這題的背景（AI 寫，沒有是 null）；`outcome` 是選了會怎樣（AI 寫，沒有是 null）、`recommended` 真假；`due` 是 `{at, default, undoable}` 或 null：`at` 時間前不回，`undoable` 為 true 就照 `default`（選項的 `key`）做，false 只提醒、等到使用者回為止 |
-| `failed` | `{how, raw, pr_draft, send_back_to}`；`how` 是 `not_passed`（這一格不過、沒得退）或 `not_finished`（這一格沒做完：逾時、出錯）；`raw` 是原文；`pr_draft` 是 PR 草稿號或 null；`send_back_to` 是能〔送回去修〕（B77）時退到哪一格（「第 3 格 code」），不能送回去修是 null |
+| `failed` | `{how, raw, pr_draft, send_back_to, at_merge}`；`how` 是 `not_passed`（這一格不過、沒得退）或 `not_finished`（這一格沒做完：逾時、出錯）；`raw` 是原文；`pr_draft` 是 PR 草稿號或 null；`send_back_to` 是能〔送回去修〕（B77）時退到哪一格（「第 3 格 code」），不能送回去修是 null；`at_merge` 是停在合併那格：是真、`pr.others` 不是空的、又沒給 B24 時，畫面把〔放行重跑〕（B21）當主要按鈕，兩顆的說明改成「AI 改不到別人推的」「從頭再查一次」 |
 | `unreadable` | `{raw}`：讀到的錯誤原文 |
 | `missing_fact` | `{fact, type, why}`：`fact` 是缺的資料名；`type` 是值的種類 `bool`、`int`、`string`（取步驟表那項資料的種類，字跟 foreman 的一樣）；`why` 是為什麼要問（AI 寫），null 時畫面只寫「要你補一項：<fact>」。問句本身照舊放 `you.asks` |
 | `child_cancelled` | `{count}`：幾件子工作被取消 |
@@ -530,7 +530,7 @@
 | B18 送意見 | `mockup_comment` | 難 | 否 | — | 加一 | `{mockup}` | `{text}` | 有 |
 | B19 確定同意 | `take_accept` | 不可 | 是 | — | 加一 | `{take}` | — | 有 |
 | B20 提意見 | `take_comment` | 難 | 否 | — | 加一 | `{take}` | `{text}` | 有 |
-| B21 重試 | `job_retry` | 難 | 否 | 停在合併那格、缺的只是你按〔合併〕時不列（重跑只會再停一次），那種列 B24 | 加一 | — | — | 有 |
+| B21 重試 | `job_retry` | 難 | 否 | 停在合併那格、缺的只是你按〔合併〕時不列（重跑只會再停一次），那種列 B24。停在合併那格、PR 裡有不是控制程式推的提交時，按了從頭再查一次金鑰與自動檢查，不是放它過 | 加一 | — | — | 有 |
 | B22 暫停 | `place_pause` | 可 | 否 | B38 回本週 | 加一 | — | — | 有 |
 | B23 放棄 | `place_drop` | 難 | 是 | 兩次：預設，可改；子工作被取消面板的〔放棄整件〕也是它 | 加一 | — | `{reason}` | 有 |
 | B24 合併 | `pr_merge` | 不可 | 是 | 〔不等它，照樣合併〕規格沒編號，這次不寫。停在合併那關時列；失敗卡只有「停在合併那格、缺的只是你按、PR 還能合」時列，按了記下你看到的那一版、重跑那格。等檢查時 PR 已經在 GitHub 上合掉的也按得動，按了照已經合併往下走 | 加一 | `{pr, head}` | — | 有 |
@@ -599,7 +599,7 @@
 | B73 讓它往下走（規格沒編號，格式先編） | `gate_pass` | 難 | 是 | 關卡沒標種類（`gate_unknown`）時才有 | 加一 | — | — | 有 |
 | B74 復原（規格沒編號，格式先編） | `press_undo` | 可 | 否 | 再選一次；只在還沒過 10 秒時有 | 不變（還沒真的送出） | — | `{held}` | 有 |
 | B76 計畫寫好先停下給我看（規格沒編號，格式先編） | `risk_raise` | 可 | 否 | 同一顆取消勾；只撤回得了你自己勾的，AI 一開始就標高的改不低。只在方向確認那一關、而且改了真的會讓計畫停或不停時列出 | 加一 | `{risk}` | `{on}` | 有 |
-| B77 送回去修（規格沒編號，格式先編） | `job_send_back` | 難 | 否 | 只在控制程式自己停下（程式格子沒做完）、步驟表那格寫了退回到哪（`detail.send_back_to` 有值）時列出；帶你寫的那句退回那一格，AI 下一輪的題目帶著這句，不算進自動退回次數。這種卡的 B21 畫面寫〔放行重跑〕：你看過、當它沒問題，在原格再跑一次 | 加一 | — | `{text}` | 有 |
+| B77 送回去修（規格沒編號，格式先編） | `job_send_back` | 難 | 否 | 只在控制程式自己停下（程式格子沒做完）、步驟表那格寫了退回到哪（`detail.send_back_to` 有值）時列出；帶你寫的那句退回那一格，AI 下一輪的題目帶著這句，不算進自動退回次數。這種卡的 B21 畫面寫〔放行重跑〕：你看過、當它沒問題，在原格再跑一次（停在合併那格、PR 裡有別人推的提交時意思不同，見 B21） | 加一 | — | `{text}` | 有 |
 | B78 看過這件（規格沒編號，格式先編） | `job_seen` | — | 否 | 打開這件的面板時畫面自動送，只在配對過、按鈕開著時送；不列在 `buttons` 裡。不比版本號（送 `version` 照樣帶，對不上也收）、做完放棄的也收；寫 `seen_at` | 不變（`seen_at` 不讓版本號加一） | — | — | 有 |
 
 「版本號」寫「加一」的，都是「版本號」那節會讓它加一的改動之一（狀態、去處、授權、問一題或答掉一題、完成條件、標題或主線、回顧選的去處）；「看情況」的，畫面照回來的 `job` 換掉那列就好，不要自己算。`check` 的值畫面不解讀；B61、B62、B67 的 `revision` 是整包 `revisions` 那份報告的 `id`、`version` 是那份報告面板裡的 `version`（改版那件工作的修改次數）。B71 的 `criteria` 是面板 `criteria.version`（完成條件第幾版），`items` 是改完的整份條件、一條一個字串。B74 用 `input.held` 指哪一筆，不放 `check`：一件工作每個按鈕編號只有一格，兩題同時在等時放不下兩筆。
@@ -933,7 +933,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 - 版本紀錄：
   - 2：等你改成十三類（方向確認、補資料、子工作被取消從 `other` 改成自己的代號）；加改版報告 `revisions` 與 `touches_ui`、`approved_waiting_start`、`merged_into`、`merged_in` 四個工作欄位；防連按、`children`、`waits_for` 改了意思。
   - 3：送出多帶 `action`（見「每顆按鈕的動作」）；防連按多比動作；`revisions` 的 `id` 定成放在 `check`。
-  - 4：後端重開後配對與按鈕開關都留著（`boot`、`buttons_open`、配對改了意思）；B12 選了先等 10 秒（`held`、B74 復原）；B25、B61、B62、B67 的 `check` 多比一樣；還沒接上的欄位改成整欄不給；加 `accounts`、`ai.blocked`、`pr.url`、`revisions.title`、面板的完成條件與檢查結果與風險、摘要的 `did`、題目的背景從面板摘要搬到每一題（`questions` 的 `context`）、對話每句的 `read`、改版報告面板的 `version` 與 `skipped`、B70～B76、面板 `risk` 的 `will_stop` 與 `by_you`；懂多少、要懂到多深改送代號。B37 的意思改窄（只有 AI 那一格失敗停下送出才重新開始）、加 `ai.chat_mode` 沒加 `format`：B37 在這之前從沒接上（處理表沒有這列、畫面不畫輸入框），沒有哪一端照舊意思做過。
+  - 4：後端重開後配對與按鈕開關都留著（`boot`、`buttons_open`、配對改了意思）；B12 選了先等 10 秒（`held`、B74 復原）；B25、B61、B62、B67 的 `check` 多比一樣；還沒接上的欄位改成整欄不給；加 `accounts`、`ai.blocked`、`pr.url`、`pr.others`、失敗卡的 `at_merge`、`revisions.title`、面板的完成條件與檢查結果與風險、摘要的 `did`、題目的背景從面板摘要搬到每一題（`questions` 的 `context`）、對話每句的 `read`、改版報告面板的 `version` 與 `skipped`、B70～B76、面板 `risk` 的 `will_stop` 與 `by_you`；懂多少、要懂到多深改送代號。B37 的意思改窄（只有 AI 那一格失敗停下送出才重新開始）、加 `ai.chat_mode` 沒加 `format`：B37 在這之前從沒接上（處理表沒有這列、畫面不畫輸入框），沒有哪一端照舊意思做過。
 - foreman 多一種狀態、停下原因、拒絕原因或資料檔的錯：`crates/foreman/tests/web_format.rs` 會紅，回來補對照表與「做不了」那節。
 - 改了假資料或對照表：同一支測試會查對照表每一列在它寫的情境檔裡，至少有一件工作的 place、state、you.kind、other、擋 AI 五格對得上。第一欄的內部條件測試看不到，所以結果五格一樣的幾組（`failed` 與 `broken`、`ready` 與 `waiting_children`、收工後與不在本週、核准後等你按開始與本週沒按過開始、被額度擋住與在做、合併後本機沒更新與還沒有來源的要你親手做）測試分不出來，要靠審查；其中核准後等你按開始、併走與併進來、改版報告、被額度擋住、合併後本機沒更新這幾種另由 `fixtures_show_every_new_row` 查假資料裡有那種工作。
 - 加欄位、加代號、改句子的寫法：`crates/foreman/tests/web_fixtures_shape.rs` 從這份說明讀欄位表、代號與按鈕清單來查假資料，假資料沒跟上就紅；寫成句子的巢狀物件（`{a, b}` 那種）是測試裡抄的第二份，說明改了寫法那支測試也會紅，回來跟著改。

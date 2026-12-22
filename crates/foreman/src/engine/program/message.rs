@@ -234,6 +234,9 @@ pub enum ProgramOutcome {
     /// `reason` 是給 AI 看的那句（衝突的檔與怎麼解）。
     Conflict {
         reason: String,
+        /// 合併那格算出的「不是控制程式推的提交」跟資料檔記的不一樣時才帶：解完衝突它們就進了控制程式那份，之後算不出來。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pr: Option<PrSaid>,
     },
 }
 

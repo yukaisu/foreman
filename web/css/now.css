@@ -427,3 +427,9 @@ dialog.zoom::backdrop{background:rgba(14,16,20,.88)}
 .denied li:last-child{padding-bottom:2px}
 .denied .at{margin-right:8px}
 .denied .raw{padding:4px 8px}
+
+/* 合併卡最上面：PR 裡不是控制程式推的提交 */
+.unrev{display:grid;gap:4px;overflow-wrap:anywhere}
+.unrev .tr-note{margin-top:0}
+.unrev ul{list-style:none;display:grid;gap:2px}
+.unrev a{color:var(--blue)}

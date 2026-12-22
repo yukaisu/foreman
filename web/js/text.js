@@ -384,6 +384,17 @@ export function prText(pr) {
   return { text: quiet ? `#${pr.number} ${s.text}` : `#${pr.number}`, cls: s.cls, title: `PR #${pr.number}：${s.text}` };
 }
 
+// 「沒審過」那格的兩句：有幾個、按下去會怎樣。how：card 合併卡（審查寫在下面）、press 失敗卡只缺你按〔合併〕、ahead 先勾〔檢查過了就自己合〕。
+export function unreviewedText(n, how) {
+  const these = n > 1 ? `這 ${n} 個` : '這個';
+  const review = how === 'card' ? '下面寫的審查' : '程式審查';
+  const when = how === 'ahead' ? '勾了〔檢查過了就自己合〕，合之前會先查' : '按〔合併〕後會先查';
+  return [
+    `PR 裡有 ${n} 個提交不是控制程式推的，沒審過`,
+    `${review}沒看過${these}，要不要合請先點開看。${when}裡面有沒有金鑰，再看一次 GitHub 的自動檢查；有一樣沒過就不合。`,
+  ];
+}
+
 // 晚點提醒放到什麼時候：「已放到 12/9 17:00」或「有新動靜再說」。
 export function snoozeText(snooze, timeZone) {
   if (snooze?.on_news === true) return '有新動靜再說';

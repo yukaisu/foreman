@@ -11,7 +11,7 @@ import {
   blockedLabel, resetLabel, spanLabel, whenLabel, testsNote, testsVerdict,
   heldText, mergeHeld, nextDue, stoppedBecause, NO_ASKS, GATE_SAY,
   answerHeld, answerLeft, answerLine, hasHeld, shownQuestion,
-  criteriaHead, criteriaStale, criteriaVerdict,
+  criteriaHead, criteriaStale, criteriaVerdict, unreviewedText,
   deniedAct, deniedWho,
 } from '../js/text.js';
 
@@ -563,4 +563,13 @@ test('被擋下的動作：想做什麼、誰擋的，跟終端機照同一張�
   const shared = JSON.parse(await readFile(new URL('../../crates/foreman/tests/fixtures/denied-said.json', import.meta.url), 'utf8'));
   assert.ok(shared.length >= 9, `對照表只有 ${shared.length} 列`);
   for (const row of shared) assert.deepEqual([deniedAct(row), deniedWho(row)], [row.act, row.who], JSON.stringify(row));
+});
+
+test('沒審過那格：幾個、審查寫在哪、按合併還是先勾，各寫對的那句', () => {
+  assert.deepEqual(unreviewedText(2, 'card'), [
+    'PR 裡有 2 個提交不是控制程式推的，沒審過',
+    '下面寫的審查沒看過這 2 個，要不要合請先點開看。按〔合併〕後會先查裡面有沒有金鑰，再看一次 GitHub 的自動檢查；有一樣沒過就不合。',
+  ]);
+  assert.match(unreviewedText(1, 'press')[1], /^程式審查沒看過這個，.*按〔合併〕後會先查/);
+  assert.match(unreviewedText(1, 'ahead')[1], /勾了〔檢查過了就自己合〕，合之前會先查/);
 });

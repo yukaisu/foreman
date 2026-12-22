@@ -276,6 +276,7 @@ fn pr(head: &str, state: &str) -> PrSaid {
         state: state.to_string(),
         updated_at: None,
         carried: false,
+        others: None,
     }
 }
 
