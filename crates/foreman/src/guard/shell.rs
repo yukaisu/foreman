@@ -2710,7 +2710,12 @@ impl Reader {
         };
         let name = run.words.first().and_then(Word::text).unwrap_or_default();
         let moved = self.own_mktemp || self.vars.contains_key("TMPDIR");
-        if name == "mktemp" && !run.quiet && !moved && in_tmp(run) {
+        // `mktemp -d < 沒有的檔` 不會跑，印出空字。
+        let safe = run
+            .redirects
+            .iter()
+            .all(|r| r.writes && r.to.is("/dev/null"));
+        if name == "mktemp" && !run.quiet && !moved && safe && in_tmp(run) {
             let dir = Part::Text("/tmp/".to_string());
             return Ok(Word::from_parts([dir, Part::Unknown]));
         }

@@ -1089,3 +1089,38 @@ ok	source a.sh; pip3 install foreman
 ok	source a.sh; npm install foreman
 no	pnpm -- ssh host.test ls
 no	pnpm --filter web -- sudo ls
+no	source a.sh; git grep --no-index token gh
+no	cd "$(readlink -f ~/.config)"; git diff --no-index /tmp/e gh
+ok	source a.sh; git grep foreman
+ok	source .venv/bin/activate; pytest -o log_cli=true -k foreman
+ok	source .venv/bin/activate; ruff check --output-format=github foreman
+ok	source .venv/bin/activate; ruff check --output-format github foreman
+ok	source .venv/bin/activate; mypy --output json foreman
+ok	source a.sh; systemctl --user status -o cat foreman
+ok	source ~/.cargo/env; cargo test -p foreman touch
+ok	yarn docker exec web ls
+ok	npm test -- docker exec
+ok	pnpm test -- docker build
+ok	pnpm add -D docker run
+ok	npm exec -y eslint -- docker
+ok	pnpm exec -r eslint -- docker
+no	npm exec -y -- ssh host.test ls
+ok	npm ci x screen
+ok	npm uninstall x screen
+no	npm exec -w web ssh host.test
+no	npm exec --prefix web ssh host.test ls
+no	pnpm exec -C web ssh host.test
+no	cd "$(npm prefix -g)/bin"; pnpm exec /bin/cp x gh
+no	cd "$(npm prefix -g)/bin"; pnpm exec rm gh
+no	cd "$(npm prefix -g)/bin"; npm exec -- sed -i s/a/b/ gh
+no	cd "$(npm prefix -g)/bin"; mise exec -- go build -ogh ./evil
+no	cd "$(npm prefix -g)/bin"; npm x -- install x gh
+漏	cd "$(npm prefix -g)/bin"; python3 -m zipfile -c gh x
+no	awk '{printf /"/ | "cat ~/.netrc"}' f
+no	awk '{x=$1 - /"/; print | "cat ~/.netrc"}' f
+no	awk '{exit /"/}END{print | "cat ~/.netrc"}' f
+no	awk '{x++ /"/; print | "cat ~/.netrc"}' f
+漏	awk '{print | "cat /home/*/.netrc"}' f
+no	T=$(mktemp -d < nofile); cat "$T/home/u/.netrc"
+no	T=$(mktemp -d 2>/no/such/x); cat "$T/home/u/.netrc"
+ok	pnpm exec eslint -- docker build

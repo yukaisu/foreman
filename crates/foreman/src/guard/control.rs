@@ -604,15 +604,23 @@ fn clearly_out(name: &str, c: &Call) -> bool {
             return false;
         }
         // `npm install x screen`、`npm test -- -t x ssh` 的 `x` 是套件名、參數。
-        let takes = listed(" install i add remove test t view why ", &does);
+        let takes = listed(
+            " install i add ci remove uninstall rm update test t view info show why ",
+            &does,
+        );
         // `exec` 不一定是第一個字：`yarn workspace web exec ssh …`；沒列到的選項的值也會排在它前面。
         let named = |w: Option<&Word>| w.is_some_and(|w| w.base().is(name));
         let runs = |(i, w): (usize, &Word)| {
             let rest = &words[i + 1..];
-            let to = first_word(rest, &["-p", "--package", "-c", "--call"]);
+            let to = first_word(
+                rest,
+                &[&valued[..], &["-p", "--package", "-c", "--call"]].concat(),
+            );
             // `exec --loglevel silent -- ssh`：前面是選項，`silent` 可能是它的值，再看 `--` 後面。
             // `exec eslint -- docker` 的已經是 eslint 的參數。
-            let maybe = to > 0 || rest.first().is_some_and(|w| w.is("--"));
+            let plain = |w: &Word| listed(" -y --yes -r --recursive ", &w.starts());
+            let maybe =
+                rest.get(to).is_some_and(|w| w.is("--")) || (to > 0 && !plain(&rest[to - 1]));
             let split = rest.iter().position(|w| w.is("--")).filter(|_| maybe);
             (listed(" exec dlx ", &text(Some(w))) || (w.is("x") && !takes))
                 && (named(rest.get(to)) || split.is_some_and(|i| named(rest.get(i + 1))))
@@ -622,8 +630,10 @@ fn clearly_out(name: &str, c: &Call) -> bool {
         }
         // 沒有 `exec` 的 `yarn docker build`、`npm test -- docker build` 是專案自己的腳本與它的參數；
         // `pnpm docker run` 找不到腳本時真的會執行 docker。
-        let hands = says(words, " exec dlx x ");
-        if listed(" docker podman ", name) && listed(" npm yarn ", &program(c.run).0) && !hands {
+        let before = words.iter().position(|w| w.base().is(name));
+        let hands = says(&words[..before.unwrap_or(0)], " exec dlx x ");
+        let script = listed(" npm yarn ", &program(c.run).0) && !hands;
+        if listed(" docker podman ", name) && (script || takes) {
             return false;
         }
     }

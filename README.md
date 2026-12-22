@@ -1195,7 +1195,7 @@ AI 對話 x：<36 個字的編號>，最近一次記到的帳號 <你登入的 e
 - `awk` 用自己的語法寫檔（`print > 檔`）、`sed`／`awk` 自己去叫別的程式（`awk 'BEGIN{system("foreman …")}'`；直接寫出來的讀金鑰檔擋得住），把指令寫在字串裡交給別的程式去跑（`npx concurrently 'claude -p x'`），`cd ~ && wget 網址` 檔名來自網址，`git -C 夾`、`tar -C 夾` 後面再接 `../`：每支程式各有寫法，沒有逐支學。
 - 先把設定寫成別的檔名、下一次再改名成 `.mcp.json`；把 `foreman` 複製成別的名字再叫；在這個 repo 裡 `cargo run -- job approve 3`（沒寫是哪個套件，跑的是 AI 自己編的那份）：看單獨一行都正常。
 - 先 `cd` 一個不存在的資料夾、再 `cd ..` 走到上一層：上一層已經有那個受保護的檔或資料夾時會擋；還沒有的、或用 `*` 一次帶過的（`rm -rf *`、`tar xf`）看不出來。
-- 同一件事的少見寫法：用埠號找到控制程式再停掉（`kill $(fuser 7341/tcp)`、`kill $(ps -C foreman -o pid=)`、從 `systemctl status` 撈編號），`pkill`、`killall` 帶少見的選項又不寫名字（`pkill -u 帳號 -O 10`），`cp --target` 這種縮寫的選項，`install -d` 一次建好幾個資料夾，用一長串 `../` 走到 `/usr/bin/screen`，`cargo run -Fhttp -p foreman`，`uv run screen …`、`bunx ssh …`，`export "FOREMAN_TEST_AS=…"` 整個加引號。平常的寫法擋得住，這些沒有逐一補。
+- 同一件事的少見寫法：用埠號找到控制程式再停掉（`kill $(fuser 7341/tcp)`、`kill $(ps -C foreman -o pid=)`、從 `systemctl status` 撈編號），`pkill`、`killall` 帶少見的選項又不寫名字（`pkill -u 帳號 -O 10`），`cp --target` 這種縮寫的選項，`cd` 到看不出來的資料夾之後用 `python3 -m zipfile -c gh x` 這種模組寫檔，`awk` 字串裡用萬用字元寫金鑰位置，`install -d` 一次建好幾個資料夾，用一長串 `../` 走到 `/usr/bin/screen`，`cargo run -Fhttp -p foreman`，`uv run screen …`、`bunx ssh …`，`export "FOREMAN_TEST_AS=…"` 整個加引號。平常的寫法擋得住，這些沒有逐一補。
 - 自己會去讀登入檔的程式：`curl -n` 讀 `.netrc`、`ssh-add -L` 列公鑰。
 - 名單沒列到的「替別人起程式」的工具：`emacsclient`、`scalar register`、`xterm -e`、`cursor-agent`、`aider`。看到新的就加進 `guard/control.rs` 的 `OUTSIDE`。
 - 你用 `--web-port` 換過的埠、`127.1:7341` 這種本機位址的別種寫法：這條只認 7341 與 7345；網頁上的按鈕本來就要配對過才按得動。
@@ -1212,7 +1212,8 @@ AI 對話 x：<36 個字的編號>，最近一次記到的帳號 <你登入的 e
 - 迴圈裡的 `cd $d || continue`、函式裡、`source .venv/bin/activate` 之後，再寫 `../檔名`：看不出人在哪，就連上一層一起算。
 - `../` 不是從人在的地方算的：`make -C web OUT=../dist`、`npx vite build web --outDir ../dist`。先 `cd web` 再寫就准。
 - 在指令裡設 `FOREMAN_TEST_` 開頭的測試開關（改這個 repo 時才會碰到）：寫在測試程式裡。
-- `source` 之後、或 `cd` 到看不出來的資料夾（`cd "$X"`）之後，後面任何一個字剛好就叫 `foreman`、`gh`、`env` 這種控制程式或登入會用到的名字（`source a.sh; cmake --build . --target foreman`、`gh pr view foreman`）：跟那份分不出來。檔名改寫完整路徑，其他分兩次下；`cargo`、`npm`、`pytest`、`git` 這些常用的不會。
+- `source` 之後、或 `cd` 到看不出來的資料夾（`cd "$X"`）之後，後面任何一個字剛好就叫 `foreman`、`gh`、`env` 這種控制程式或登入會用到的名字（`source a.sh; cmake --build . --target foreman`、`gh pr view foreman`）：跟那份分不出來。檔名改寫完整路徑，其他分兩次下；`cargo`、`npm`、`pytest`、`git` 這些常用的不會，除非那個字接在 `-o`、`--output` 後面。
+- 用 `pnpm` 叫別的程式、參數裡剛好有 `docker build`（`pnpm eslint docker build`）：`pnpm` 找不到腳本時真的會執行 docker，分不出來；改寫成 `pnpm exec eslint -- docker build`。
 - 資料夾整個放在變數裡、下一層又叫 `foreman` 或 `bin/gh`（`mkdir -p "$TMPDIR/foreman"`）：先用 `T=$(mktemp -d)` 開一個再放，就准。
 - 停自己開的程式時，同一行又提到 `foreman`（`awk '/vite/ && !/foreman/ …' | xargs kill`、`cat a.log | grep foreman; ps …; kill $P`）：排除改用 `grep -v foreman`，或分兩次下。
 - 複製時目的地後面、或前面隔一個少見的選項（`cp ~/workspace/foreman/README.md -- .`）：把選項寫在最前面。

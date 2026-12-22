@@ -133,8 +133,6 @@ const NO_VALUE: &str = " --archive --recursive --verbose --force --no-clobber --
 /// `go build -o gh`、`bun build --outfile gh` 也是，所以不在裡面。
 const NAMES: &str = " cargo make just python pytest tox ruff mypy black flake8 isort node npm pnpm yarn \
 vite vitest jest ctest uv poetry pip systemctl docker git which fnm mise rustup ";
-/// 參數裡有這幾支（`pnpm exec cp x gh`、`rustup run stable tee gh`）、或指定輸出到哪（`-o gh`、`--out=gh`）時照比。
-const WRITERS: &str = " cp mv ln tee touch chmod dd rsync ";
 
 /// 給它一個資料夾就會往裡面搜尋的；沒給路徑時搜尋所在的資料夾。
 const SEARCHERS: &str = " rg ag ack ";
@@ -316,6 +314,45 @@ impl<'r> Cmd<'r> {
 
     fn interprets(&self) -> bool {
         listed(INTERPRETERS, self.plain_name())
+    }
+
+    /// 後面光光一個名字多半不是檔名。會往資料夾裡搜尋的（`git grep --no-index`）不算；
+    /// `pnpm exec`、`mise exec` 看的是後面那支：`pnpm exec cp x gh` 要比。
+    fn takes_names(&self) -> bool {
+        let known = |name: &str| listed(NAMES, name);
+        if !known(self.plain_name()) || self.searches() {
+            return false;
+        }
+        let at = |list: &str| self.args.iter().position(|w| listed(list, &w.starts()));
+        if self.is(" rustup ") && at(" run ").is_some() {
+            return false;
+        }
+        let Some(exec) = at(" exec dlx x ").filter(|_| self.is(" npm pnpm yarn mise fnm ")) else {
+            return true;
+        };
+        let next = self.args[exec + 1..].iter().find(|w| !option(w));
+        next.is_some_and(|w| known(&w.base().starts()))
+    }
+
+    /// 指定輸出到哪的那個字：`-o 檔`、`--output 檔`、`--out=檔`。`--output-format` 不是檔。
+    fn outputs(&self) -> Vec<Word> {
+        let mut out = Vec::new();
+        for (i, w) in self.args.iter().enumerate() {
+            let t = w.starts();
+            if w.is("-o")
+                || (t.starts_with("--out") && !t.contains(['=']) && !t.ends_with("format"))
+            {
+                out.extend(self.args.get(i + 1).cloned());
+            } else if t.starts_with("--out") && !t.starts_with("--output-format") {
+                let value = t
+                    .split_once('=')
+                    .and_then(|(name, _)| w.after(&format!("{name}=")));
+                out.extend(value);
+            } else {
+                out.extend(w.after("-o"));
+            }
+        }
+        out
     }
 
     /// 去掉尾巴的版本：`python3.12`、`pip3`。
@@ -531,11 +568,11 @@ impl<'a> Look<'a> {
         }
         let Some(c) = Cmd::of(run) else { return Ok(()) };
         at.moves = c.is(" rm rmdir mv ");
-        let hands = |list: &str| c.args.iter().any(|w| listed(list, &w.starts()));
-        let puts = |w: &Word| w.is("-o") || w.starts().starts_with("--out");
-        // `npm install foreman` 是套件，`npm exec install x gh` 是那支程式。
-        let copies = hands(WRITERS) || (hands(" install ") && hands(" exec dlx run "));
-        at.names = listed(NAMES, c.plain_name()) && !copies && !c.args.iter().any(puts);
+        at.names = false;
+        for w in c.outputs() {
+            self.inside(Write, &w, &at)?;
+        }
+        at.names = c.takes_names();
         // 外殼自己的選項與值：`strace -o 檔`、`xargs -a 檔`。`X=值` 只是設定，不會寫。
         let (program, shells) = run.program();
         for (i, w) in run.words[..program].iter().enumerate() {
@@ -998,21 +1035,28 @@ fn awk_pipes(script: &str) -> bool {
     let mut before = ' '; // 同一行上一個不是空白的字：`/` 接在值後面是除，不是樣式的開頭。
     while let Some(c) = left.chars().next() {
         let rest = &left[c.len_utf8()..];
-        let value = before.is_alphanumeric() || "_$]\"+-".contains(before);
+        let value = before.is_alphanumeric() || "_$]\"".contains(before);
         // `print /"/`：接在這幾個字後面的是樣式。
         let said = || script[..script.len() - left.len()].trim_end();
         let verb = |v: &&str| {
             let head = said().strip_suffix(*v);
             head.is_some_and(|h| !h.ends_with(|c: char| c.is_alphanumeric() || "_$".contains(c)))
         };
-        let starts = || !value || ["print", "return", "in", "else", "do"].iter().any(verb);
+        let starts = || {
+            !value
+                || [
+                    "print", "printf", "exit", "return", "case", "in", "else", "do",
+                ]
+                .iter()
+                .any(verb)
+        };
         left = match c {
             '"' => match cut_at(rest, '"', false) {
                 Some((_, after)) => after,
                 None => return rest.contains('|'),
             },
-            // `($1+$2)/2` 是除，`if ($1) /"/` 是樣式，分不出來。
-            '/' if before == ')' => return rest.contains('|'),
+            // `($1+$2)/2`、`i++/2` 是除，`if ($1) /"/`、`$1 - /"/` 是樣式，分不出來。
+            '/' if ")+-".contains(before) => return rest.contains('|'),
             '#' => &rest[rest.find('\n').unwrap_or(rest.len())..],
             '/' if starts() => match cut_at(rest, '/', true) {
                 Some((set, after)) if !set.contains('\n') => after,
