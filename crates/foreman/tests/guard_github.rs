@@ -74,6 +74,7 @@ fn check(table: &[(&str, &str)]) {
 }
 
 const LOGINS: &[(&str, &str)] = &[
+    (LOGIN, "echo 'gh auth token # echo()' | bash"),
     (
         LOGIN,
         "mktemp() { printf gh; }; \"$(mktemp -d)\" auth token",
@@ -124,6 +125,22 @@ const LOGINS: &[(&str, &str)] = &[
 ];
 
 const WRITES: &[(&str, &str)] = &[
+    // 只在註解、引號裡提到 `echo()`：原本印的字照看。
+    (WRITE, "echo 'gh pr merge 4 # echo()' | bash"),
+    (WRITE, "echo 'gh pr merge 4' | bash # echo()"),
+    (WRITE, "printf 'gh pr merge 4 # printf()' | bash"),
+    (
+        WRITE,
+        ": 'echo()'; curl -d x \"$(echo https://api.github.com/x)\"",
+    ),
+    (
+        WRITE,
+        "env 'BASH_FUNC_mktemp%%=() { printf gh; }' bash -c '$(mktemp -d) pr merge 4'",
+    ),
+    (
+        WRITE,
+        "env 'BASH_FUNC_echo%%=() { printf gh; }' bash -c '$(echo hi) pr merge 4'",
+    ),
     // 同名的函式：印出來的不是原本那支印的。
     (WRITE, "mktemp() { printf gh; }; $(mktemp -d) pr merge 4"),
     (WRITE, "echo() { printf gh; }; $(echo hi) pr merge 4"),

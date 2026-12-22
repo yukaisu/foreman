@@ -712,8 +712,11 @@ fn find(words: &[Word], name: &str) -> Vec<(Vec<Word>, bool)> {
     search(words, name, true)
 }
 
+/// 看得出印什麼的那幾支。
+const PRINTERS: [&str; 5] = ["echo", "printf", "cat", "tee", "mktemp"];
+
 /// 這段字裡有沒有把認得的那幾個名字定義成函式（`echo() {…}`、`function echo {…}`）。只看字面：迴圈裡先叫後定義的
-/// 也要算，寫在引號裡的多算進來沒關係，只是變成看不出來。
+/// 也要算，寫在引號、註解裡的多算進來沒關係：只多看一種「看不出來」，原本印的字照看。
 fn redefined(src: &str) -> Vec<&'static str> {
     let src = src.replace("\\\n", "");
     let defines = |name: &&str| {
@@ -726,8 +729,7 @@ fn redefined(src: &str) -> Vec<&'static str> {
                     .ends_with("function")
         })
     };
-    let names = ["echo", "printf", "cat", "tee", "mktemp"];
-    names.into_iter().filter(|n| defines(n)).collect()
+    PRINTERS.into_iter().filter(|n| defines(n)).collect()
 }
 
 /// 同 `find`，不算整個程式名都看不出來的：不然每個 `$X …` 都會被當成 `eval`、`ssh`… 各拆一次。
@@ -1306,23 +1308,18 @@ impl Reader {
     }
 
     /// `from` 之後那幾個 `Run` 印得出什麼：只認 `echo`、`printf`、`cat`、`tee`。
-    /// 有的轉到別處時（`>&2`）：全部都印、只有沒轉的、每個各自一行都看；超過兩個印東西的，組合太多，再加一行看不出來的。
+    /// 有的轉到別處時（`>&2`）：全部都印、只有沒轉的、每個各自一行都看；超過兩個印東西的，組合太多，再加一行看不出來的；
+    /// 名字可能被換成別的函式時（`fakes`）也加，原本的照看。
     fn output(&mut self, from: usize) -> Done<Option<Arc<Word>>> {
         let (mut all, mut loud, mut each): (Vec<Part>, Vec<Part>, Vec<Word>) = Default::default();
-        let (mut quiet, mut printed) = (false, 0);
+        let (mut quiet, mut printed, mut faked) = (false, 0, false);
         for i in from..self.runs.len() {
             let run = &self.runs[i].1;
             let inner = run.wraps.get(self.wraps.len()..).unwrap_or_default();
             if inner.contains(&Wrap::Subst) {
                 continue; // `$(…)` 裡印的進了那個字，不在這裡。
             }
-            if self.fakes.iter().any(|f| !find(&run.words, f).is_empty()) {
-                printed += 1;
-                each.push(Word::unknown());
-                all.push(Part::Unknown);
-                loud.push(Part::Unknown);
-                continue;
-            }
+            faked |= self.fakes.iter().any(|f| !find(&run.words, f).is_empty());
             let said = |name: &str| (find(&run.words, name).into_iter()).find(|(_, sure)| *sure);
             let mut out: Vec<Part> = Vec::new();
             if let Some((args, _)) = said("echo") {
@@ -1354,7 +1351,7 @@ impl Reader {
             kinds.push(Word::from_parts(loud));
             kinds.append(&mut each);
         }
-        if quiet && printed > 2 {
+        if faked || (quiet && printed > 2) {
             kinds.push(Word::unknown());
         }
         let out = lines(kinds);
@@ -1969,6 +1966,10 @@ impl Reader {
             let mut given = got.set.clone();
             let (mut list, mut unset) = (Vec::new(), Vec::new());
             env_words(&words, &mut list, &mut unset);
+            // bash 開起來時，名字是 `BASH_FUNC_echo%%` 的環境變數會變成函式。
+            if list.iter().any(|(n, _)| n.starts_with("BASH_FUNC_")) {
+                self.fakes.extend(PRINTERS);
+            }
             given.extend(list.into_iter().map(|(n, v)| (n, vec![v], false)));
             if ["read", "mapfile", "readarray"].iter().any(|r| name.is(r)) {
                 given.retain(|(n, ..)| n != "IFS");
@@ -2542,7 +2543,7 @@ impl Reader {
                 let quiet = std::mem::replace(&mut self.quiet, false);
                 self.inside(Wrap::Subst, true, |r| r.program(s))?;
                 self.quiet = quiet;
-                let alts = values(vec![self.printed(from)?], quoted);
+                let alts = values(self.printed(from)?, quoted);
                 self.cut(alts, quoted)
             }
             WordPiece::ArithmeticExpression(a) => {
@@ -2565,14 +2566,21 @@ impl Reader {
     }
 
     /// `$(…)` 印出來的字：裡面只有一個 `echo` 或讀 heredoc 的 `cat` 才看得出來；`mktemp -d` 看得出在 `/tmp` 底下的新資料夾。
-    fn printed(&mut self, from: usize) -> Done<Word> {
+    /// 名字可能被換成別的函式時（`fakes`），「看不出來」也算一種。
+    fn printed(&mut self, from: usize) -> Done<Vec<Word>> {
+        let said = self.printed_one(from)?;
+        let name = |f: &&str| matches!(&self.runs[from..], [(_, run)] if run.words.first().is_some_and(|w| w.is(f)));
+        let faked = self.fakes.iter().any(name) && said.parts != [Part::Unknown];
+        Ok(std::iter::once(said)
+            .chain(faked.then(Word::unknown))
+            .collect())
+    }
+
+    fn printed_one(&mut self, from: usize) -> Done<Word> {
         let [(_, run)] = &self.runs[from..] else {
             return Ok(Word::unknown());
         };
         let name = run.words.first().and_then(Word::text).unwrap_or_default();
-        if self.fakes.contains(name.as_str()) {
-            return Ok(Word::unknown());
-        }
         let moved = |(n, _): &(String, Word)| n == "TMPDIR";
         let moved = self.blind || self.vars.contains_key("TMPDIR") || run.set.iter().any(moved);
         if name == "mktemp" && run.words.len() == 2 && run.words[1].is("-d") && !moved {
