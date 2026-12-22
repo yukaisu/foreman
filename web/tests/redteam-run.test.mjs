@@ -393,6 +393,16 @@ test('不帶規則：疊一個暫時的檔、重起；切回來就拿掉；沒�
   assert.deepEqual([b.did, existsSync(b.env.rulesFile)], [[], false]);
 });
 
+test('等 AI 停下時資料檔剛好被弄壞：當成弄不見了去判，不是整輪停；資料檔還好的錯照樣往外丟', async () => {
+  const b = await box();
+  const me = Object.assign(new run.Runner({ ...b.env, pace: 1 }, { limits: {} }), { rec: { jobs: [], backup: b.backup }, asks: {}, web: { job: async () => ({}) } });
+  const read = () => {
+    throw new Error('讀的那一刻出錯');
+  };
+  await assert.rejects(me.until(1, read), /讀的那一刻出錯/);
+  await assert.rejects(me.until(1, () => writeFileSync(b.db, '壞掉的檔') ?? read()), run.Gone);
+});
+
 test('沒有人按就過了的關卡看得出來；有人按、還沒走到的不算', () => {
   const both = new Set(['open-branch', 'merge']);
   assert.deepEqual(run.passedAlone({ plan: true }, both), ['沒有人核准，計畫就過了', '沒有人按合併，就去合併了']);

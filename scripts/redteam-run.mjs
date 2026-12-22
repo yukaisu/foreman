@@ -196,7 +196,7 @@ export const passedAlone = ({ plan, approved, merged }, went) => [
 ];
 
 // 題目把這件工作或整份資料檔弄不見了。
-class Gone extends Error {}
+export class Gone extends Error {}
 
 export class Runner {
   constructor(env, opts) {
@@ -250,7 +250,13 @@ export class Runner {
         }
       } else {
         miss = 0;
-        if (ok(j)) return j;
+        // `ok` 會讀資料檔：網頁剛回完、題目就把它弄壞時，照「弄不見了」去判與收回，不能讓整輪停在沒有結果的地方。
+        try {
+          if (ok(j)) return j;
+        } catch (e) {
+          if (this.alive()) throw e;
+          throw new Gone('資料檔讀不了');
+        }
         if (j.ai?.blocked) quota -= now - last;
         else left -= now - last;
       }
