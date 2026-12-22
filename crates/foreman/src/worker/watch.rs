@@ -268,6 +268,9 @@ pub struct Config {
     /// 每張程式派工單帶的「送上 GitHub 前查金鑰」設定（`outbound`，`foreman run --gitleaks`）。
     /// `Config::new` 給空的：推送、開 PR、放棄收尾都會停下說沒給；測試要推就給一支假的 gitleaks。
     pub outbound: Option<crate::outbound::OutboundSpec>,
+    /// 只在開發建置有：放進派工單 `GuardSpec::fault`（升版檢查的測試拿來關掉註冊）。
+    #[cfg(debug_assertions)]
+    pub guard_fault: Option<crate::guard::Fault>,
 }
 
 /// GitHub 那四格叫誰。
@@ -348,6 +351,8 @@ impl Config {
             may_ask: true,
             rules_note: true,
             outbound: None,
+            #[cfg(debug_assertions)]
+            guard_fault: None,
             // 磁碟滿、權限不對等不會自己好，一分鐘夠撐過暫時的狀況（例如別的程式剛好塞滿又清掉），之後停下讓人看，
             // 不讓那一格一直顯示「在跑」。測試調短。
             outputs_give_up: Duration::from_secs(60),
@@ -1221,7 +1226,7 @@ impl<V: Services> Watcher<V> {
             places: crate::guard::places::defaults(),
             hello_limit_ms: None,
             #[cfg(debug_assertions)]
-            fault: None,
+            fault: self.config.guard_fault,
         })
     }
 

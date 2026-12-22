@@ -113,7 +113,7 @@ pub struct GuardSpec {
     pub fault: Option<Fault>,
 }
 
-/// 開發建置的故障：工人收到詢問時怎麼故意出錯。
+/// 開發建置的故障：工人怎麼故意出錯。
 #[cfg(debug_assertions)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -122,6 +122,8 @@ pub enum Fault {
     Error,
     /// 不回，讓 Claude Code 等到時限。
     Silent,
+    /// 不送「每個動作先問」的註冊、也不等確認：Claude Code 一次都不問。驗升版檢查第 14 項真的會紅。
+    NoHello,
 }
 
 impl Context {

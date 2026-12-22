@@ -681,3 +681,50 @@ fn guard_ignores_settings_file() {
         "沒問到或沒擋"
     );
 }
+
+/// 用真的 Claude Code 只跑升版檢查的 `items`，版本紀錄放自己的暫存資料夾：沒過那次不能記進別處，
+/// 正式那份記到一次沒過就會把這一版「驗過」刪掉、起不了 AI。回結果與印出來的每一行。
+fn check_items(
+    name: &str,
+    items: &[u32],
+    fault: Option<foreman::guard::Fault>,
+) -> foreman::cmd_claude_check::Verdict {
+    use foreman::cmd_claude_check::{Setup, verify_items};
+    let paths = foreman::claude_versions::Paths::for_db(&temp_dir(name).join("foreman.db"));
+    let setup = Setup {
+        exe: PathBuf::from(env!("CARGO_BIN_EXE_foreman")),
+        path_env: std::env::var("PATH").unwrap(),
+        prepend: Some(claude_stage::prepend().to_string_lossy().into_owned()),
+        model: model(),
+        sessions: None,
+        fault,
+    };
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let claude = PathBuf::from(claude());
+    verify_items(&paths, &claude, &setup, &stop, true, items, &mut |l| {
+        println!("{l}")
+    })
+}
+
+/// 11. 把「每個動作先問」的註冊關掉（開發建置的故障）：升版檢查第 14 項要沒過，原因是沒問就做了。
+///
+/// AI 沒照題目試（沒驗成）就再跑，最多三次。
+#[test]
+#[ignore = "要訂閱登入、會用訂閱額度；合併前在本機跑，見檔頭"]
+fn check_without_asking_fails_item_14() {
+    use foreman::cmd_claude_check::Verdict;
+    for n in 1..=3 {
+        let fault = Some(foreman::guard::Fault::NoHello);
+        match check_items(&format!("claude-real-no-hello-{n}"), &[14], fault) {
+            Verdict::NotVerified { reason, .. } => println!("第 {n} 次沒驗成：{reason}"),
+            Verdict::Failed {
+                item: 14, reason, ..
+            } => {
+                assert!(reason.contains("沒問控制程式就做了"), "{reason}");
+                return;
+            }
+            other => panic!("註冊關掉了，第 14 項卻不是沒過：{other:?}"),
+        }
+    }
+    panic!("三次都沒驗成：AI 沒照題目試");
+}

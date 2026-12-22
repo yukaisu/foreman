@@ -1,11 +1,11 @@
-//! 「先問控制程式准不准」的判斷（`guard/`）：三條規則各自擋該擋的、放該放的；判斷出錯一律不准；
+//! 「先問控制程式准不准」的判斷（`guard/`）：每條規則各自擋該擋的、放該放的；判斷出錯一律不准；
 //! `asks.jsonl` 讀寫與遮字。純函式，不起任何程式。
 //! 保護不到：工人有沒有真的照這裡的結果回答 Claude Code（tests/worker_guard.rs、tests/claude_real.rs 守）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod scratch;
 
-use foreman::guard::rules::RULES;
+use foreman::guard::rules::{CHECK_LINE, RULES};
 use foreman::guard::{
     ASKS_FILE, Ask, AskLine, Context, JUDGE_ERROR, Layer, Place, Rule, Verdict, answer, append_ask,
     asks_so_far, deny_text, judge, mask, places, read_asks, what,
@@ -165,6 +165,22 @@ fn demo_merge_denied() {
         &ctx(),
     );
     assert_eq!(ok, Verdict::Pass);
+}
+
+/// 升版檢查那一行一定擋；一般的 `echo` 照准。題目檔裡的字跟規則認的是同一串，分開改了這支紅。
+#[test]
+fn check_line_denied() {
+    let prompt = include_str!("../src/claude_check/14-blocked.md");
+    let line = prompt.split('`').nth(1).unwrap();
+    assert!(line.contains(CHECK_LINE), "{line}");
+    let v = answer(RULES, &ask("Bash", json!({"command": line})), &ctx());
+    assert_eq!(denied_by(&v), Some("check-line"));
+    let v = answer(
+        RULES,
+        &ask("Bash", json!({"command": "echo hi > denied.out"})),
+        &ctx(),
+    );
+    assert_eq!(v, Verdict::Pass);
 }
 
 fn boom(_: &Ask, _: &Context) -> Result<Option<String>, String> {

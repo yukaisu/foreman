@@ -368,6 +368,7 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
         prepend: Some(s.guard.to_string_lossy().into_owned()),
         model: "claude-haiku-5-5".to_string(),
         sessions: None,
+        fault: None,
     };
     let _ = verify_items(
         &s.paths,

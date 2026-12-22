@@ -134,6 +134,10 @@ impl Launcher for ClaudeCode {
     }
 
     fn hello(&self, order: &Order) -> Option<String> {
+        #[cfg(debug_assertions)]
+        if order.ai.guard.as_ref().and_then(|g| g.fault) == Some(guard::Fault::NoHello) {
+            return None;
+        }
         order.ai.guard.as_ref().map(|_| HELLO.to_string())
     }
 
