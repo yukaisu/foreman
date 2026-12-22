@@ -330,8 +330,8 @@ impl Runner<'_> {
             .try_clone()
             .map_err(|e| format!("建不了 {}：{e}", output_path.display()))?;
         let mut cmd = Command::new(self.script);
-        // 測試程式是 AI 寫的：拿掉用不到的兩個連線變數。前者讓它能拿你的 ssh 鑰匙 ssh 回本機、進到你登入那一組
-        // （在那裡下的核准會被認成你本人，見 `who`）；後者讓它能叫系統另開程式。
+        // 測試程式是 AI 寫的：拿掉用不到的兩個連線變數。前者讓它能拿你的 ssh 鑰匙連到別台、
+        // 再連回來進到你登入那一組（在那裡下的核准會被認成你本人；直接 ssh 回本機的 `who` 認得出來）；後者讓它能叫系統另開程式。
         cmd.current_dir(self.control)
             .env_remove("SSH_AUTH_SOCK")
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
