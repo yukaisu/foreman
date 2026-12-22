@@ -111,13 +111,22 @@ pub fn load(file: &Path, home: &Path) -> Result<Option<Vec<Place>>, String> {
 /// 路徑裡不收的字：萬用字元、變數與跳脫。照字面收下的話對不到任何檔，等於寫了卻沒擋。
 const ODD: [char; 9] = ['*', '?', '[', ']', '{', '}', '!', '$', '\\'];
 
-/// 整條權限規則貼成路徑：`Read(//x)`、`Edit(~/x)`、`Write (//x)`。資料夾名字真的有括號的（`照片 (舊)/x`）不算。
+/// 整條權限規則貼成路徑（`Read(./.env)`、`Edit(//x)`、`write (~/x)`）：第一個括號前面是讀寫檔的工具名就算，
+/// 括號裡是什麼不看。資料夾名字真的有括號的（`Photos (old)/x`）不算。
 fn is_rule(raw: &str) -> bool {
-    raw.split_once('(').is_some_and(|(tool, rest)| {
-        let tool = tool.trim_end();
-        !tool.is_empty()
-            && tool.chars().all(|c| c.is_ascii_alphabetic())
-            && rest.starts_with(['/', '~'])
+    const TOOLS: [&str; 7] = [
+        "Read",
+        "Edit",
+        "Write",
+        "MultiEdit",
+        "NotebookEdit",
+        "Glob",
+        "Grep",
+    ];
+    raw.split_once('(').is_some_and(|(tool, _)| {
+        TOOLS
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(tool.trim_end()))
     })
 }
 

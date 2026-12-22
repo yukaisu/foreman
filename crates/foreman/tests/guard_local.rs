@@ -66,6 +66,7 @@ fn paths_are_taken_from_home() {
         ("~/keys/a", "/home/u/keys/a"),
         ("keys/./b/", "/home/u/keys/b"),
         ("Photos (old)/a", "/home/u/Photos (old)/a"),
+        ("Photos (~old)/a", "/home/u/Photos (~old)/a"),
     ] {
         assert_eq!(
             s.load(&place(raw)),
@@ -132,6 +133,11 @@ fn anything_unreadable_is_an_error_that_says_where() {
         (place("Read(//srv/keys)"), "直接寫路徑"),
         (place("Edit(//srv/keys)"), "直接寫路徑"),
         (place("Write (~/keys)"), "直接寫路徑"),
+        (place("Read(./.env)"), "直接寫路徑"),
+        (place("Read( //srv/keys)"), "直接寫路徑"),
+        (place("Read()"), "直接寫路徑"),
+        (place("Edit(secrets/a)"), "直接寫路徑"),
+        (place("read(//srv/keys)"), "直接寫路徑"),
         (place(" /srv/keys"), "頭尾有空白"),
         (place("/srv/keys "), "頭尾有空白"),
         (place("~"), "~ 後面要接 /"),
