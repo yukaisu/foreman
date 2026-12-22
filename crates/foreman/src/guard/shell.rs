@@ -478,7 +478,7 @@ impl Word {
     }
 
     /// 照一個字元切開（只切確定的字）。
-    fn split(&self, by: char) -> Vec<Word> {
+    pub fn split(&self, by: char) -> Vec<Word> {
         let mut out = vec![Vec::new()];
         for p in &self.parts {
             let Part::Text(t) = p else {

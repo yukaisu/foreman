@@ -199,7 +199,13 @@ pub fn control_command(ask: &Ask, ctx: &Context) -> Answer {
         if direct || built {
             return Some(COMMAND.to_string());
         }
-        (line.runs.iter().any(|r| kills_us(r, ctx)))
+        let kill = line.runs.iter().any(|r| program(r).0 == "kill");
+        let stops = if kill {
+            " pkill killall pgrep pidof "
+        } else {
+            " pkill killall "
+        };
+        (line.runs.iter().any(|r| names_us(r, stops, ctx)))
             .then(|| "不能停掉控制程式；要停自己起的程式，用 kill 加它的編號".to_string())
     })
 }
@@ -208,11 +214,12 @@ fn two_layers(one: &str, two: &str) -> bool {
     (CHANGES.iter()).any(|(a, b)| *a == one && *b != "*" && listed(b, two))
 }
 
-/// `pkill -f foreman`：AI 自己資料夾的路徑裡也有 `foreman`，先拿掉再看。
-fn kills_us(run: &shell::Run, ctx: &Context) -> bool {
+/// 這幾支程式照名字找到控制程式：`pkill -f foreman`、`kill $(pgrep foreman)`。
+/// AI 自己資料夾的路徑裡也有 `foreman`，先拿掉再看。
+fn names_us(run: &shell::Run, programs: &str, ctx: &Context) -> bool {
     let (name, args) = program(run);
     let own = || ctx.places.iter().flat_map(|p| &p.except);
-    listed(" pkill killall ", &name)
+    listed(programs, &name)
         && args.iter().filter_map(Word::text).any(|t| {
             own()
                 .fold(t, |t, dir| t.replace(&*dir.to_string_lossy(), ""))
@@ -464,7 +471,7 @@ fn installs(name: &str, args: &[Word]) -> bool {
     let (one, two) = (text(rest.first()), text(rest.get(1)));
     match name {
         // 給了 `--root` 的裝到哪由保護位置判。
-        "cargo" => listed(" install uninstall ", &one) && !has(" --list --root "),
+        "cargo" => listed(" install uninstall binstall ", &one) && !has(" --list --root "),
         "npm" | "pnpm" | "bun" => {
             let location = |to: &str| {
                 let value = |f: &Flag| f.value.as_ref().is_some_and(|v| v.is(to));
@@ -481,7 +488,10 @@ fn installs(name: &str, args: &[Word]) -> bool {
                 || (name == "npm" && sets && !location("project"))
         }
         "yarn" => one == "global",
-        "uv" => one == "tool" && listed(" install upgrade uninstall ", &two),
+        "uv" => {
+            (one == "tool" && listed(" install upgrade uninstall ", &two))
+                || (one == "pip" && has(" --system --break-system-packages "))
+        }
         "pipx" => listed(" install inject upgrade uninstall ", &one),
         "pip" | "pip3" => one == "install" && has(" --user --break-system-packages "),
         "go" => one == "install",

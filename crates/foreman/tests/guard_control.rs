@@ -288,6 +288,9 @@ fn unsure_is_denied() {
     let long = format!("python3 -c \"{}\"", "print(1)/2;".repeat(60));
     assert_eq!(why(&long), "");
     assert!(why(&format!("{long} ~/.netrc")).contains("存密碼的檔"));
+    let code = "x = open('a/b').read()\n".repeat(400);
+    assert_eq!(why(&format!("python3 -c \"{code}\"")), "");
+    assert!(why(&format!("python3 -c \"{code}open('/home/u/.netrc')\"")).contains("存密碼"));
     // 路徑太多：九次「進去再出來」，後面接很多個檔。
     let hops: String = (0..9).map(|i| format!("cd d{i}; x; cd -; ")).collect();
     let names: String = (0..90).map(|i| format!("file{i} ")).collect();
@@ -308,6 +311,8 @@ fn real_files() {
     let data = home.join(".local/share/foreman");
     let work = data.join("foreman.db-work/j1");
     std::fs::create_dir_all(work.join("web")).unwrap();
+    std::fs::create_dir_all(work.join("../j2")).unwrap();
+    std::fs::create_dir_all(data.join("foreman.db-repos/j1")).unwrap();
     std::fs::write(data.join("foreman.db"), "").unwrap();
     let link = |to: &str, at: &str| std::os::unix::fs::symlink(to, work.join(at)).unwrap();
     link("loop", "loop");
@@ -317,7 +322,15 @@ fn real_files() {
     assert!(blocked("cat loop"));
     assert!(blocked("echo x > note"));
     assert!(blocked("cd a/b/c; cd ../..; sqlite3 foreman.db x"));
-    assert!(!blocked("cd a/b/c; cd ../..; sqlite3 mine.db x"));
+    assert!(blocked("cd a/b/c; cd ../..; rm -rf foreman.db-repos"));
+    assert!(blocked("cd a/b/c; cd ../..; touch foreman.db-repos/j1/x"));
+    assert!(blocked("cd no; cd ..; touch j2/x"));
+    assert!(!blocked(
+        "cd a/b/c; cd ../..; sqlite3 mine.db x; rm -rf ./out src/x"
+    ));
+    assert!(!blocked(
+        "cd crates/foreman/src; ls; cd ../../..; make foreman"
+    ));
     assert!(!blocked(
         "cd web; touch b; cd ..; rm -f a; mkdir -p foreman"
     ));

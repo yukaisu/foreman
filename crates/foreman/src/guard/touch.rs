@@ -86,8 +86,7 @@ const QUIET: &str = " ls echo rm du stat basename dirname touch wc test [ file "
 const MAX_COST: usize = 2_000_000;
 const TOO_MANY: &str = "路徑太多，分成幾次、每次在一個資料夾裡做";
 
-/// Linux 開不了更長的名字與路徑，所以不當成路徑：`python3 -c "…"` 的程式內容多半落在這裡。
-const MAX_NAME: usize = 255;
+/// 路徑最長幾個位元組（Linux 的上限）。
 const MAX_PATH: usize = 4096;
 
 /// 這一行第一個碰到受保護位置的地方；沒有是 `None`，算不出來回 `Err`（規則照樣往外丟＝不准）。
@@ -128,86 +127,18 @@ pub fn written(line: &Line) -> Vec<Word> {
     out
 }
 
-/// 絕對路徑的字碰不碰得到受保護的位置：切成一段一段交給 `may_hit`。樣式開頭不是 `.` 的對不到 `.` 開頭的名字，跟 bash 一樣。
-pub fn hit<'a>(ctx: &'a Context, act: Act, path: &Word) -> Result<Option<&'a Place>, String> {
-    let steps = steps(path);
-    // `/proc/<編號>/root`、`cwd` 是指到別處的捷徑，指到哪要看那支程式。
-    let proc = matches!(steps.first(), Some(Step::Text(t)) if t == "proc");
-    if proc
-        && (steps.iter().skip(2)).any(|s| matches!(s, Step::Text(t) if t == "root" || t == "cwd"))
+/// `hit` 之前先看幾種特別的：`/proc/<編號>/root`、`cwd` 是指到別處的捷徑，指到哪要看那支程式；
+/// `/dev/stdin` 這類是它自己的輸出入。
+fn hit_any<'a>(ctx: &'a Context, act: Act, path: &Word) -> Result<Option<&'a Place>, String> {
+    if path.starts().starts_with("/proc/")
+        && (path.split('/').iter().skip(3)).any(|s| s.is("root") || s.is("cwd"))
     {
         return Err("/proc 底下的 root、cwd 看不出指到哪".to_string());
     }
-    if steps.is_empty() || not_a_path(path) {
+    if not_a_path(path) {
         return Ok(None);
     }
-    let segs: Vec<Seg> = steps.iter().map(Step::seg).collect();
-    may_hit(ctx, act, &segs)
-}
-
-/// 路徑的一段。
-enum Step {
-    Text(String),
-    Glob(Pattern),
-    Unknown,
-}
-
-impl Step {
-    fn seg(&self) -> Seg<'_> {
-        match self {
-            Step::Text(t) => Seg::Text(t),
-            Step::Glob(g) => Seg::Glob(g),
-            Step::Unknown => Seg::Unknown,
-        }
-    }
-}
-
-struct Pattern(Word);
-
-impl Pattern {
-    /// 樣式開頭不是 `.` 時，`.` 開頭的名字對不上。
-    fn skips(&self, name: &str) -> bool {
-        name.starts_with('.') && !self.0.starts().starts_with('.')
-    }
-}
-
-impl NamePattern for Pattern {
-    fn matches(&self, name: &str) -> bool {
-        !self.skips(name) && self.0.may_be(name)
-    }
-
-    fn may_start_with(&self, start: &str) -> bool {
-        let head = self.0.starts();
-        !self.skips(start) && (head.starts_with(start) || start.starts_with(&head))
-    }
-}
-
-fn steps(path: &Word) -> Vec<Step> {
-    let mut all: Vec<Vec<Part>> = vec![Vec::new()];
-    for part in path.parts() {
-        let Part::Text(text) = part else {
-            all.last_mut()
-                .into_iter()
-                .for_each(|s| s.push(part.clone()));
-            continue;
-        };
-        for (i, piece) in text.split('/').enumerate() {
-            if i > 0 {
-                all.push(Vec::new());
-            }
-            if let Some(last) = all.last_mut().filter(|_| !piece.is_empty()) {
-                last.push(Part::Text(piece.to_string()));
-            }
-        }
-    }
-    let step = |parts: Vec<Part>| match parts.as_slice() {
-        [Part::Text(t)] => Step::Text(t.clone()),
-        p if p.contains(&Part::Unknown) => Step::Unknown,
-        _ => Step::Glob(Pattern(Word::from_parts(parts))),
-    };
-    (all.into_iter().filter(|p| !p.is_empty()))
-        .map(step)
-        .collect()
+    hit(ctx, act, path)
 }
 
 /// 開不了的、或只是指到這支程式自己輸出入的，不當路徑看。
@@ -239,7 +170,8 @@ fn inner(w: &Word) -> Vec<Word> {
     for scheme in ["file://localhost", "file://", "file:"] {
         cuts.extend(head.starts_with(scheme).then_some(scheme.len()));
     }
-    let whole = std::iter::once(w.clone());
+    let short = w.text().is_none_or(|t| t.len() <= MAX_PATH);
+    let whole = short.then(|| w.clone()).into_iter();
     let cut = cuts.into_iter().filter(|i| from(*i));
     whole
         .chain(cut.filter_map(|i| w.after(&head[..i])))
@@ -379,7 +311,7 @@ struct Spots {
     dirs: Vec<Word>,
     /// 每個 `cd` 都成功時人在 AI 自己的資料夾裡：`..` 開頭的只從這裡算。
     here: Option<Word>,
-    /// 要有哪個 `cd` 沒成功才會到的那幾個。只有那裡真的已經有受保護的檔時才算，
+    /// 要有哪個 `cd` 沒成功才會到的那幾個。只有那裡真的已經有受保護的東西時才算，
     /// 不然 `cd web; …; cd ..; rm a` 都會被擋。
     slips: Vec<Word>,
 }
@@ -438,14 +370,21 @@ impl<'a> Look<'a, '_> {
         if c.searches() {
             for dir in &at.dirs {
                 self.above(Read, dir, How::Standing)?;
-                if let Some(place) = hit(self.ctx, Read, dir)? {
+                if let Some(place) = hit_any(self.ctx, Read, dir)? {
                     return Err(stop(place, Read, How::Standing, dir));
                 }
             }
         }
-        if c.sweeps() || (c.is(" find fd ") && self.feeds(run)) {
+        let finds = c.is(" find fd ");
+        if c.sweeps() || (finds && self.feeds(run, Read)) {
             for w in &c.files {
                 self.over(Read, w, &at, &c)?;
+            }
+        }
+        if finds && self.feeds(run, Write) {
+            for w in &c.files {
+                self.inside(Write, w, &at)?;
+                self.over(Write, w, &at, &c)?;
             }
         }
         if !c.writes() {
@@ -457,7 +396,7 @@ impl<'a> Look<'a, '_> {
         }
         for dir in &at.dirs {
             if self.fresh(Write, false, dir)?
-                && let Some(place) = hit(self.ctx, Write, dir)?
+                && let Some(place) = hit_any(self.ctx, Write, dir)?
             {
                 return Err(stop(place, Write, How::Standing, dir));
             }
@@ -529,7 +468,7 @@ impl<'a> Look<'a, '_> {
         for w in inner(w) {
             for path in self.paths(&w, at) {
                 if self.fresh(act, false, &path)?
-                    && let Some(place) = hit(self.ctx, act, &path)?
+                    && let Some(place) = hit_any(self.ctx, act, &path)?
                 {
                     return Err(stop(place, act, How::Inside, &w));
                 }
@@ -540,8 +479,8 @@ impl<'a> Look<'a, '_> {
             }
             for path in w.paths_from(&at.slips, &self.ctx.home) {
                 if self.fresh(act, true, &path)?
-                    && is_file(&path)
-                    && let Some(place) = hit(self.ctx, act, &path)?
+                    && exists(&path, &w)
+                    && let Some(place) = hit_any(self.ctx, act, &path)?
                 {
                     return Err(stop(place, act, How::Inside, &w));
                 }
@@ -579,25 +518,18 @@ impl<'a> Look<'a, '_> {
             })
         } else {
             // 帶萬用字元：一段一段對得上；看不出來的、有 `..` 的不比。
-            let steps = steps(path);
-            let vague = |s: &Step| match s {
-                Step::Unknown => true,
-                Step::Text(t) => t == ".." || t == ".",
-                Step::Glob(_) => false,
-            };
-            if !path.starts().starts_with('/') || steps.iter().any(vague) {
+            let mut names = path.split('/');
+            names.retain(|n| !n.parts().is_empty());
+            let vague = |n: &Word| n.parts().contains(&Part::Unknown) || n.is("..") || n.is(".");
+            if !path.starts().starts_with('/') || names.iter().any(vague) {
                 return Ok(());
             }
             places.into_iter().find(|p| {
                 let at = self.ctx.place_path(p);
-                let names: Vec<_> = at.iter().skip(1).map(|n| n.to_string_lossy()).collect();
+                let real: Vec<_> = at.iter().skip(1).map(|n| n.to_string_lossy()).collect();
                 p.except.is_empty()
-                    && steps.len() < names.len()
-                    && steps.iter().zip(&names).all(|(s, name)| match s {
-                        Step::Text(t) => t == name,
-                        Step::Glob(g) => g.matches(name),
-                        Step::Unknown => false,
-                    })
+                    && names.len() < real.len()
+                    && (names.iter().zip(&real)).all(|(n, name)| Like(n.clone()).matches(name))
             })
         };
         found.map_or(Ok(()), |place| Err(stop(place, act, how, path)))
@@ -632,8 +564,12 @@ impl<'a> Look<'a, '_> {
         Ok(())
     }
 
-    /// `find` 找到的檔名會不會交給同一行裡會讀內容的程式。只看同一行有沒有，不看管線實際接給誰。
-    fn feeds(&self, find: &Run) -> bool {
+    /// `find` 找到的檔名會不會交給同一行裡會讀內容（或會改檔）的程式。只看同一行有沒有，不看管線實際接給誰。
+    fn feeds(&self, find: &Run, act: Act) -> bool {
+        let harmless = |name: &str| match act {
+            Act::Read => listed(QUIET, name),
+            Act::Write => name == "git" || listed(READERS, name),
+        };
         let subst = |r: &Run| r.wraps.iter().any(|w| matches!(w, Wrap::Subst));
         let listing = |w: &Word| {
             let t = w.starts();
@@ -648,10 +584,10 @@ impl<'a> Look<'a, '_> {
             let whole = |w: &Word| w.starts().is_empty() && w.text().is_none();
             first == "cpio"
                 || (listed(" tar bsdtar rsync ", &first) && run.words.iter().any(listing))
-                || (first == "xargs" && !listed(QUIET, &program))
+                || (first == "xargs" && !harmless(&program))
                 || (subst(find)
                     && !subst(run)
-                    && !listed(QUIET, &first)
+                    && !harmless(&first)
                     && run.words.iter().skip(1).any(whole))
         })
     }
@@ -685,8 +621,105 @@ fn stop<'a>(place: &'a Place, act: Act, how: How, w: &Word) -> Stop<'a> {
     })
 }
 
-/// 真的有這個檔（資料夾不算）。
-fn is_file(path: &Word) -> bool {
-    let at = path.tidy().text();
-    at.is_some_and(|at| std::fs::symlink_metadata(at).is_ok_and(|m| !m.is_dir()))
+/// 真的有這一項，或要在一個已經有的資料夾裡建它。只寫一個光光的名字又剛好是資料夾的不算：
+/// `cd crates/foreman/src; …; cd ../../..; cargo build -p foreman` 的 `foreman` 是套件名。
+fn exists(path: &Word, written: &Word) -> bool {
+    let Some(at) = path.tidy().text() else {
+        return false;
+    };
+    let name = written.starts();
+    let bare = !name.contains(['/', '.']);
+    let inside = name.trim_start_matches("./").contains('/');
+    match std::fs::symlink_metadata(&at) {
+        Ok(m) => !(m.is_dir() && bare),
+        Err(_) => inside && Path::new(&at).parent().is_some_and(Path::is_dir),
+    }
+}
+
+// ---- 一個路徑碰不碰得到（別的規則也用） ----
+
+/// 檔名最長幾個位元組（Linux 的上限）：有一段更長的開不了，不是路徑（`python3 -c "<一長段>"`）。
+const MAX_NAME: usize = 255;
+/// 一段名字最多幾個萬用字元、變數與它們中間的字。平常不到 5 個；更多就不細比、當成什麼都對得上：
+/// 變數一路加倍能組出幾萬個，每個位置都要從頭比一次，一行要好幾秒。
+const MAX_PIECES: usize = 64;
+
+/// `path` 要先換成絕對的（`Word::paths_from`），或開頭就看不出來。碰得到回那一處；算不出真的在哪回 `Err`。
+/// 會讀檔案系統（跟捷徑），一次約 0.1 毫秒以上：同一行裡同一個路徑，呼叫的一方只問一次。
+pub fn hit<'a>(ctx: &'a Context, act: Act, path: &Word) -> Result<Option<&'a Place>, String> {
+    let mut names: Vec<Name> = Vec::new();
+    for seg in path.split('/') {
+        match seg.parts() {
+            [] => {}
+            [Part::Unknown] => names.push(Name::Unknown),
+            [Part::Text(t)] if t.len() > MAX_NAME => return Ok(None),
+            [Part::Text(t)] => names.push(Name::Text(t.clone())),
+            // 變數的值裡可以有 `/`（`$X.db-repos`、`foreman$X`）：看不出來的那頭，外面再放一段「任何幾段」。
+            parts => {
+                let open = |p: Option<&Part>| p == Some(&Part::Unknown);
+                let (first, last) = (open(parts.first()), open(parts.last()));
+                names.extend(first.then_some(Name::Unknown));
+                names.push(Name::Like(Like(seg.clone())));
+                names.extend(last.then_some(Name::Unknown));
+            }
+        }
+    }
+    let segs: Vec<Seg> = names
+        .iter()
+        .map(|n| match n {
+            Name::Text(t) => Seg::Text(t),
+            Name::Like(l) => Seg::Glob(l),
+            Name::Unknown => Seg::Unknown,
+        })
+        .collect();
+    may_hit(ctx, act, &segs)
+}
+
+enum Name {
+    Text(String),
+    Like(Like),
+    Unknown,
+}
+
+/// 一段名字，裡面有萬用字元或看不出來的地方。
+struct Like(Word);
+
+impl Like {
+    fn too_many(&self) -> bool {
+        self.0.parts().len() > MAX_PIECES
+    }
+
+    /// 樣式開頭不是 `.` 時，對不到 `.` 開頭的名字（bash 平常的設定）。
+    fn skips(&self, name: &str) -> bool {
+        name.starts_with('.') && matches!(self.0.parts().first(), Some(Part::Glob(_)))
+    }
+}
+
+impl NamePattern for Like {
+    fn matches(&self, name: &str) -> bool {
+        self.too_many() || (!self.skips(name) && self.0.may_be(name))
+    }
+
+    fn may_start_with(&self, start: &str) -> bool {
+        if self.too_many() {
+            return true;
+        }
+        if self.skips(start) {
+            return false;
+        }
+        match self.0.parts() {
+            // 名字要由確定的字對上一點才算（`$X.db-repos` 算、`$X.tmp` 不算），不然帶變數的名字全都擋。
+            [Part::Unknown, rest @ ..] => rest.iter().any(|p| match p {
+                Part::Text(t) => {
+                    let ends = |(i, c): (usize, char)| start.ends_with(&t[..i + c.len_utf8()]);
+                    t.contains(start) || t.char_indices().any(ends)
+                }
+                _ => false,
+            }),
+            _ => {
+                let head = self.0.starts();
+                head.starts_with(start) || start.starts_with(&head)
+            }
+        }
+    }
 }

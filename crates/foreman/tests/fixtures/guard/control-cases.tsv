@@ -729,3 +729,15 @@ ok	foreman --help
 ok	cat ~/.cargo/registry/src/x/lib.rs
 no	psql -f ~/.netrc
 ok	(cd web && cp ../a.txt .); touch b
+no	uv pip install --system x
+no	cargo binstall x
+no	find ~/.local/share -type f | xargs rm
+no	rm $(find ../.. -name '*.db')
+no	kill $(pgrep -f 'foreman run')
+ok	kill $(pgrep -f "$PWD/server.js")
+ok	pgrep foreman
+ok	rm $(find . -name '*.pyc')
+ok	find ~ -name '*.md' | xargs ls -l; rm a.txt
+no	env -S 'cat /home/u/.ssh/id'
+no	while read l; do echo $l; done < ~/.netrc
+no	docker -H x ps run

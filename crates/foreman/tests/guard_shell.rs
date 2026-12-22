@@ -1502,3 +1502,35 @@ fn stuck_parses_give_their_place_back() {
         std::thread::yield_now();
     }
 }
+
+/// 真正的程式在第幾個字、經過哪幾個外殼；`calls` 也一定找得到同一支，兩邊才不會各走各的。
+#[test]
+fn tells_which_word_is_the_program() {
+    for (command, at, shells) in [
+        ("cat x", 0, vec![]),
+        ("timeout -s KILL 5 cat x", 4, vec![0]),
+        ("timeout -k 5 1m cat x", 4, vec![0]),
+        ("env A=1 -u B -C web cat x", 6, vec![0]),
+        ("nohup env A=1 cat x", 3, vec![0, 1]),
+        ("xargs -I {} -n1 cat {}", 4, vec![0]),
+        ("strace -o log cat x", 3, vec![0]),
+        ("flock -w 5 lock cat x", 4, vec![0]),
+        ("uv run --with a cat x", 4, vec![0]),
+        ("npx -y cat x", 2, vec![0]),
+        ("/usr/bin/time -o log cat x", 3, vec![0]),
+        ("busybox cat x", 1, vec![0]),
+        // 後面沒有程式時就是外殼自己。
+        ("uv sync cat", 0, vec![]),
+        ("flock x", 0, vec![]),
+        ("nohup timeout 5", 1, vec![0]),
+    ] {
+        let line = line(command);
+        let run = line.runs.last().unwrap();
+        assert_eq!(run.program(), (at, shells), "{command}");
+        let name = run.words[at].text().unwrap();
+        assert!(
+            !line.calls(&name).is_empty(),
+            "{command}：calls 找不到 {name}"
+        );
+    }
+}
