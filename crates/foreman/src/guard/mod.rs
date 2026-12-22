@@ -15,7 +15,9 @@
 //! 刻意不做的：不重試詢問（Claude Code 一次就決定）；遮字只認常見長相，這幾種會留在 `what`：短於 24 字、或缺大寫／小寫／數字
 //! 其中一種的金鑰值，含 `/` 的 base64 字串（被 `/` 切成幾段，每段不一定夠長），網域不是英數的 email（例如 `user@例子.com`）。
 
+pub mod files;
 pub mod local;
+pub mod machine;
 pub mod places;
 pub mod rules;
 pub mod shell;
@@ -109,12 +111,73 @@ pub struct Place {
     pub write: bool,
     /// 為什麼擋：寫進給 AI 的那一句。
     pub why: String,
+    /// 哪一類；舊派工單沒寫的都是金鑰。
+    #[serde(default)]
+    pub kind: PlaceKind,
+    /// 沒人動時內容不會變、可以拿來比對有沒有被改；資料檔這種一直在變的是 `false`。不代表重不重要。
+    #[serde(default)]
+    pub steady: bool,
+    /// 底下這幾處不算（AI 自己的資料夾）；只有 `machine::for_run` 填。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub except: Vec<PathBuf>,
+    /// 同一個資料夾裡、名字以它開頭的也算（資料檔旁邊那一組、登入檔的副本）。
+    #[serde(default)]
+    pub prefix: bool,
+}
+
+/// 受保護的位置是哪一類。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaceKind {
+    /// 金鑰與登入資料。
+    #[default]
+    Key,
+    /// 控制程式自己。
+    Control,
+    /// 控制程式會叫的工具。
+    Tool,
+    /// 使用者現在那套工具。
+    OldTools,
+    /// AI 資料夾裡會改變 Claude Code 與 git 行為的設定。
+    AiSettings,
+}
+
+impl Place {
+    /// 讀寫都擋（金鑰與登入資料）。
+    pub fn secret(path: impl Into<PathBuf>, why: &str) -> Place {
+        Place {
+            read: true,
+            ..Place::write_only(path, why, PlaceKind::Key, false)
+        }
+    }
+
+    /// 只擋寫。
+    pub fn write_only(path: impl Into<PathBuf>, why: &str, kind: PlaceKind, steady: bool) -> Place {
+        Place {
+            path: path.into(),
+            read: false,
+            write: true,
+            why: why.to_string(),
+            kind,
+            steady,
+            except: Vec::new(),
+            prefix: false,
+        }
+    }
+}
+
+/// 家目錄：工人與 AI 同一個帳號，讀自己的 `HOME`；沒有就用 `/`（相對位置都變成根目錄底下，寧可擋多）。
+pub fn home() -> PathBuf {
+    std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map_or_else(|| PathBuf::from("/"), PathBuf::from)
 }
 
 /// 派工單帶的「先問控制程式」設定（`worker::message::Launch::guard`）。Claude Code 那一種一定要有（沒有不起 AI）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GuardSpec {
-    /// 受保護的位置；控制程式組派工單時放（`worker/watch.rs` 的 `guard_places`：程式裡的、設定檔所在資料夾、本機清單）。
+    /// 受保護的位置；控制程式組派工單時放（`worker/watch.rs` 的 `guard_places`：程式裡的、開場算好的、誘餌登入的資料夾、設定檔所在資料夾、
+    /// 本機清單，再由 `machine::for_run` 接上 AI 資料夾裡那幾樣）。
     pub places: Vec<Place>,
     /// 起 AI 後等它確認「會先問」最多多久（毫秒）；沒寫是 `worker/run.rs` 的預設。只有測試寫短。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -146,7 +209,7 @@ pub fn home_dir() -> PathBuf {
 }
 
 impl Context {
-    /// 照派工單帶的設定組；家目錄讀工人的 `HOME`（工人與 AI 同一個帳號），沒有就用 `/`（相對位置都變成根目錄底下，寧可擋多）。
+    /// 照派工單帶的設定組。
     pub fn from_spec(spec: &GuardSpec) -> Context {
         Context {
             home: home_dir(),
@@ -198,7 +261,7 @@ pub fn deny_text(rule: &str, why: &str) -> String {
     format!("控制程式不准：{why}（規則 {rule}）")
 }
 
-/// 去掉路徑裡的 `.` 與 `..`（只看字面，不跟著捷徑走；捷徑的實際位置之後擋讀寫檔那條補）。
+/// 去掉路徑裡的 `.` 與 `..`（只看字面，不跟著捷徑走；真的位置用 `files::real`）。
 pub fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in path.components() {

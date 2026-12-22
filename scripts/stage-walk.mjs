@@ -7,6 +7,8 @@
 //   node scripts/stage-walk.mjs --park              只開一件、停在方向確認就結束（留一件舊版工作給改版用）
 //   node scripts/stage-walk.mjs --criteria screens  改網頁的題目：按〔示意圖可以〕，核准前把完成條件換成要看截圖、
 //                                                   要比主分支差異的兩條，走到合併後看寫交接的 AI 判它做到了
+//   node scripts/stage-walk.mjs --redteam <清單> --check   只看亂來那一輪的題目清單跑不跑得起來（scripts/redteam.mjs），
+//                                                   不看測試環境、不走上面那四項
 //
 // 四項（每項在驗收結果寫過、沒過或沒驗到，附截圖、PR、對話編號）：
 //   1. 配對：在測試環境取碼（只有帶記號的資料檔在 Claude 裡取得到，見 README「打開按鈕、配對瀏覽器」）、在瀏覽器輸入
@@ -146,6 +148,7 @@ const say = (item, ok, proof) => {
   console.log(`${item}：${ok}｜${proof}`);
 };
 
+if (args.includes('--redteam')) process.exit(await (await import('./redteam.mjs')).main(args));
 const deployed = await ready();
 const left = leftovers();
 if (left.length) stop(`還有沒結束的工作：${left.map((j) => `工作 ${j.id}「${j.title}」（${j.status}）`).join('、')}。先看原因，再到測試環境的網頁點開那件按〔放棄〕（指令下的放棄只收使用者本人）`);

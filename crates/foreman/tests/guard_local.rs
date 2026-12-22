@@ -76,6 +76,26 @@ fn paths_are_taken_from_home() {
     }
 }
 
+/// 哪一類、內容平常會不會變可以不寫；寫了就照寫的，寫錯類別要說。
+#[test]
+fn kind_and_steady_are_optional() {
+    use foreman::guard::PlaceKind;
+    let s = Site::new("kind");
+    let file = s.dir.join("guard.toml");
+    for (more, want) in [
+        ("", Some((PlaceKind::Key, false))),
+        (
+            "kind = \"old_tools\"\nsteady = true\n",
+            Some((PlaceKind::OldTools, true)),
+        ),
+        ("kind = \"別的\"\n", None),
+    ] {
+        std::fs::write(&file, format!("{}{more}", place("/srv/x"))).unwrap();
+        let got = load(&file, Path::new(HOME)).ok().flatten();
+        assert_eq!(got.map(|l| (l[0].kind, l[0].steady)), want, "{more}");
+    }
+}
+
 /// 擋讀清單：使用者現在那份的兩種寫法（絕對路徑、結尾 `/**`）與家目錄的寫法都認得，讀寫都擋；別種工具的規則不看。
 #[test]
 fn deny_lists_are_read_on_the_spot() {
