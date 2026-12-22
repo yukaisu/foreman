@@ -1154,7 +1154,7 @@ Claude Code 自己會升版（一兩天一版）。控制程式只從「在這�
 手動驗一版（約 3 分鐘、約 18 次最便宜模型的呼叫，其中第 8 項一次讀進約 9 萬 token；`--db` 跟 `foreman run` 用的同一份）：
 
 ```
-cargo run -q --locked -p foreman -- claude-check --candidate "$(command -v claude)" --db /tmp/foreman-claude-demo.db
+cargo run -q --locked -p foreman -- claude-check --candidate "$(command -v claude)" --db /tmp/foreman-claude-demo.db --ai-path-prepend <放 7 天那道擋的資料夾>
 ```
 
 應該看到每一項各一行，最後 `驗 <版本>：過了：之後控制程式改用 <版本>。報告在 …`，結束碼 0。結果分三種：
@@ -1162,7 +1162,7 @@ cargo run -q --locked -p foreman -- claude-check --candidate "$(command -v claud
 | 結果 | 結束碼 | 之後怎麼做 |
 |---|---|---|
 | 過 | 0 | `foreman run --ai claude` 開著的話 10 分鐘內換過去，沒開的話下次開就用這一版 |
-| 沒過：行為跟以前不一樣（例如背景程式收不掉） | 1 | 記下第幾項與原因，不再自動重驗；控制程式繼續用上一個驗過的版本。修好或換版後手動再跑一次。原因是環境有名字像金鑰的變數時也算這種：拿掉變數後照上面那道指令手動跑一次 |
+| 沒過：行為跟以前不一樣（例如背景程式收不掉） | 1 | 記下第幾項與原因，不再自動重驗；控制程式繼續用上一個驗過的版本。修好或換版後手動再跑一次。原因是環境有名字像金鑰的變數時也算這種：拿掉變數後手動驗一版：`foreman claude-check --candidate "$(command -v claude)" --db <資料檔> --ai-path-prepend <資料夾>` |
 | 沒驗成：看得出是環境問題（API 回 429／5xx、額度被拒（rejected）、AI 沒照題目做、拿不到 AI 程序的環境、誘餌登入被換成連結或寫不進去） | 75 | 不代表新版壞了：隔 1、2、4、8 小時再試，四次都沒驗成就停、等你手動跑 |
 
 另一個驗正在跑（同一個資料夾的 `lock` 被拿著）也回 75；Ctrl-C 中斷回 75、不寫紀錄。參數錯回 2。
