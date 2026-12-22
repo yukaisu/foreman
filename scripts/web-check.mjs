@@ -232,6 +232,7 @@ function expectedTop(fx) {
   const locked = wired && b01 && !b01.can && (b01.why === 'unpaired' || b01.why === 'offline') ? b01.why : null;
   return {
     conn: fx.transport === 'up' ? 'ok' : 'unstable',
+    connText: fx.transport === 'up' ? '連線正常' : '連不上',
     paired: s.paired === true ? 'yes' : 'no',
     sys,
     wired,
@@ -254,6 +255,7 @@ async function shownTop(page, presses) {
     const stale = document.querySelector('[data-sys="stale"]');
     return {
       conn: document.getElementById('conn').dataset.conn,
+      connText: document.getElementById('conn-text').textContent,
       paired: document.getElementById('pair').dataset.paired,
       sys: [...document.querySelectorAll('[data-sys]')].map((e) => e.dataset.sys),
       b01: btn.hidden ? 'none' : btn.disabled ? 'off' : 'on',
@@ -287,7 +289,7 @@ async function shownTop(page, presses) {
 
 function compareTop(want, got) {
   const bad = [];
-  for (const k of ['conn', 'paired', 'b01']) if (want[k] !== got[k]) bad.push(`${k} 該是 ${want[k]}，畫面是 ${got[k]}`);
+  for (const k of ['conn', 'connText', 'paired', 'b01']) if (want[k] !== got[k]) bad.push(`${k} 該是 ${want[k]}，畫面是 ${got[k]}`);
   if (want.sys.join(',') !== got.sys.join(',')) bad.push(`系統橫條該是 [${want.sys}]，畫面是 [${got.sys}]`);
   if (want.staleText && !got.staleText?.includes(want.staleText)) bad.push(`系統橫條該有「${want.staleText}」，畫面是「${got.staleText}」`);
   if (got.b01 !== 'on' && got.sent !== 0) bad.push(`〔記下〕停用或沒畫，按 Enter 卻送出去 ${got.sent} 次`);
@@ -2100,6 +2102,42 @@ async function checkTryout(browser, srvUrl) {
     return bad;
   });
 
+  // 停在合併那格、缺的只是你按〔合併〕（從真的資料檔組出來的）：寬 1000、500 都有〔合併〕〔送回去修〕、沒有〔放行重跑〕，
+  // 按一下變〔確定合併？〕，說明講清楚送回去修之後要在哪裡按；停在合併但原因是別的那件照舊沒有〔合併〕。
+  await add(at('from-store'), '缺你按合併的卡', async (page) => {
+    const fx = JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', 'from-store.json'), 'utf8')).snapshot;
+    const stuck = fx.jobs.find((j) => j.state === 'failed' && j.buttons?.B24);
+    const other = fx.jobs.find((j) => j.state === 'failed' && /被關掉/.test(j.you?.detail?.raw ?? ''));
+    if (!stuck || !other) return ['from-store 找不到缺你按合併、或 PR 被關掉的那件，重產情境了嗎'];
+    const bad = [];
+    const foot = '#panel .pf';
+    for (const width of WIDTHS) {
+      const no = (s) => bad.push(`寬 ${width}：${s}`);
+      await page.setViewportSize({ width, height: HEIGHT });
+      await page.reload();
+      if (!(await waitReady(page)) || !(await openJob(page, stuck.id))) return [...bad, `寬 ${width}：#${stuck.id} 的面板沒打開`];
+      const merge = `${foot} button[data-button="B24"]`;
+      if (!(await appear(page, `${merge}:not([disabled])`, 2000))) return [...bad, `寬 ${width}：#${stuck.id} 沒有按得動的〔合併〕`];
+      const labels = await page.$$eval(`${foot} button[data-button]`, (els) => els.map((e) => e.textContent));
+      if (labels.join('、') !== '合併、送回去修、暫停、放棄、晚點提醒') no(`底部按鈕是「${labels.join('、')}」`);
+      const said = await page.textContent('#panel');
+      if (said.includes('放行重跑')) no('面板上還有「放行重跑」');
+      for (const s of ['再按一次才送出；合併後收不回來', `先退回「${stuck.you.detail.send_back_to}」`, '按〔退回去修〕才交給 AI']) if (!said.includes(s)) no(`說明少了「${s}」`);
+      const hold = await page.getAttribute(`${foot} textarea`, 'placeholder');
+      if (hold !== '先記一句要改什麼，下一張卡才交給 AI') no(`輸入框提示寫「${hold}」`);
+      const m = await measure(page);
+      if (m.hscroll || m.findings.length) no(`橫向捲動 ${m.hscroll}、字級或對比 ${m.findings.map((f) => `${f.detail}：${f.label}`).join('；')}`);
+      await shot(page, `merge-unpressed-${width}`);
+      await page.click(merge);
+      if (!(await page.waitForFunction((q) => document.querySelector(q)?.textContent === '確定合併？', merge, { timeout: 2000 }).then(() => true, () => false))) no(`按一下〔合併〕變成「${await page.textContent(merge)}」`);
+      await page.reload();
+      if (!(await waitReady(page)) || !(await openJob(page, other.id))) return [...bad, `寬 ${width}：#${other.id} 的面板沒打開`];
+      if (await page.$(merge)) no('PR 被關掉的那件不該有〔合併〕');
+      if (!(await page.$(`${foot} button[data-button="B21"]`))) no('PR 被關掉的那件少了〔放行重跑〕');
+    }
+    return bad;
+  });
+
   // 真的資料（from-store，控制程式從資料檔組出來的）：標題、計畫全文裡的 <script> 照原字出現在總表與面板，總表與面板裡沒有 script。
   await add(at('from-store'), '真資料照原字', async (page) => {
     const raw = '<script>alert(1)</script>';
@@ -3277,7 +3315,7 @@ async function runFixtures(chromium) {
     await waitReady(page);
     const got = await shownTop(page, presses);
     await page.close();
-    const missBad = compareTop({ conn: 'unstable', paired: 'no', sys: ['no_data'], b01: 'none', staleText: null }, got);
+    const missBad = compareTop({ conn: 'unstable', connText: '連不上', paired: 'no', sys: ['no_data'], b01: 'none', staleText: null }, got);
     if (consoleErrors.length || missBad.length) {
       console.log(`?f=${MISSING}：`);
       report([...consoleErrors.map((e) => `主控台錯誤：${e}`), ...missBad.map((b) => `頁頂對不上：${b}`)]);

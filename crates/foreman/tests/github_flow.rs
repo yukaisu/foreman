@@ -32,6 +32,8 @@ use foreman::store::{
     Act, Actor, Applied, By, Check, JobId, NewJob, Opening, Publish, Read, StoreError, SwitchAct,
     SwitchBack, SwitchHow, Words,
 };
+use foreman::web::data;
+use foreman::web::press::{self, table};
 use foreman::worker::message::{
     FORMAT, FilesSaid, Finish, FormSaid, Order, Outcome, read_order, run_dir, write_finish,
 };
@@ -49,7 +51,7 @@ use workspace_common::{Site, sh_git, site};
 const BRANCH: &str = "foreman/";
 
 /// 小表；`after_title` 換掉最後那關的標題就是下一版（換版那幾支用）。
-fn table(after_title: &str) -> String {
+fn flow_table(after_title: &str) -> String {
     format!(
         r#"title = "到合併的小表"
 name = "gh-flow"
@@ -120,7 +122,7 @@ title = "{after_title}"
 }
 
 fn snap(after_title: &str) -> Snapshot {
-    snap_of(&table(after_title))
+    snap_of(&flow_table(after_title))
 }
 
 fn snap_of(text: &str) -> Snapshot {
@@ -131,10 +133,18 @@ fn snap_of(text: &str) -> Snapshot {
     freeze(text, &read).unwrap().0
 }
 
+/// 正式表那樣、關卡標了「這一關是合併」的表：指令核准不收，〔檢查過了就自己合〕也只認這種關卡。
+fn asks_merge() -> Snapshot {
+    let text = flow_table("合併後看一下");
+    let marked = text.replace("title = \"合併\"\n", "title = \"合併\"\nask = \"merge\"\n");
+    assert_ne!(marked, text);
+    snap_of(&marked)
+}
+
 /// 合併那格沒寫 on_conflict 的表。
 fn without_on_conflict() -> Snapshot {
-    let text =
-        table("合併後看一下").replace("on_conflict = { back_to = \"implement\", max = 2 }\n", "");
+    let text = flow_table("合併後看一下")
+        .replace("on_conflict = { back_to = \"implement\", max = 2 }\n", "");
     assert!(!text.contains("on_conflict"));
     snap_of(&text)
 }
@@ -449,6 +459,24 @@ impl Rig {
         head
     }
 
+    /// 這件在網頁整包裡的樣子。
+    fn on_web(&self, job: JobId) -> serde_json::Value {
+        let home = data::home(&Reader::open(&self.db).unwrap(), cmd_job::now()).unwrap();
+        let jobs = home["jobs"].as_array().unwrap();
+        jobs.iter().find(|j| j["id"] == job).unwrap().clone()
+    }
+
+    /// 真的照網頁送一次按鈕（整包給的比對值原樣帶回），回回應。
+    fn press(&self, job: JobId, button: &str, input: serde_json::Value) -> serde_json::Value {
+        let seen = self.on_web(job);
+        let row = table::ROWS.iter().find(|r| r.button == button).unwrap();
+        let all = serde_json::json!({
+            "format": 4, "button": button, "action": row.action, "job": job, "version": seen["version"],
+            "check": seen["buttons"][button]["check"], "input": input,
+        });
+        press::once(&self.db, &self.h, &all, cmd_job::now()).0
+    }
+
     /// `prs` 那一列：（號、網址、head、狀態）。
     fn pr(&self, job: JobId) -> (i64, String, String, String) {
         rusqlite::Connection::open(&self.db)
@@ -594,7 +622,7 @@ fn review_and_handoff_orders_carry_the_pr_from_the_store() {
     let mut r = Rig::new("ghf-looks");
     let ai_step =
         |id: &str| format!("[[step]]\nid = \"{id}\"\nkind = \"ai\"\nprompt = \"p/a.md\"\n\n");
-    let text = table("合併後看一下")
+    let text = flow_table("合併後看一下")
         .replace(
             "[[step]]\nid = \"approve-merge\"",
             &format!("{}[[step]]\nid = \"approve-merge\"", ai_step("review")),
@@ -763,6 +791,47 @@ fn approving_merge_by_command_stops_at_merge_and_switching_back_there_follows_gi
     );
     assert!(e.to_string().contains("不能換回舊版"), "{e}");
     assert_eq!(r.job_rows(job), before);
+}
+
+/// 關卡沒標種類的表用指令核准，停在合併那格、缺的只是你按：網頁給〔合併〕、不給〔重試〕，按了記下那一版、接著合進去。
+#[test]
+fn a_job_stuck_only_for_your_press_merges_from_the_web() {
+    let mut r = Rig::new("ghf-unpressed");
+    let job = r.open();
+    r.until_gate(job, "approve-merge");
+    r.approve(job);
+    assert_eq!(r.stopped(job).0, "merge");
+    let b = r.on_web(job)["buttons"].clone();
+    assert_eq!(b["B24"]["can"], true, "{b}");
+    assert!(b.get("B21").is_none(), "重跑只會再停一次：{b}");
+    let reply = r.press(job, "B24", serde_json::Value::Null);
+    assert_eq!(reply["ok"], true, "{reply}");
+    r.until_gate(job, "after");
+    assert_eq!(r.pr(job).3, "merged");
+    assert_eq!(r.calls("merged "), 1);
+}
+
+/// 正式表那樣的關卡：指令當場不收、停在原地；網頁按〔合併〕照樣合。
+#[test]
+fn a_marked_merge_gate_refuses_the_command_and_takes_the_web_press() {
+    let mut r = Rig::new("ghf-marked");
+    r.publish_snap(asks_merge());
+    let job = r.open_with(asks_merge());
+    r.until_gate(job, "approve-merge");
+    let Status::WaitingYou { run, .. } = r.status(job) else {
+        panic!()
+    };
+    let before = r.job_rows(job);
+    let cli = Actor::Cli {
+        seen: r.version(job),
+    };
+    let e = send(&r.h, job, Event::Approve { run }, cli).unwrap_err();
+    assert!(matches!(e, StoreError::MergeOnWeb { pr: 1, .. }), "{e}");
+    assert_eq!(r.job_rows(job), before);
+    let reply = r.press(job, "B24", serde_json::Value::Null);
+    assert_eq!(reply["ok"], true, "{reply}");
+    r.until_gate(job, "after");
+    assert_eq!(r.calls("merged "), 1);
 }
 
 #[test]
