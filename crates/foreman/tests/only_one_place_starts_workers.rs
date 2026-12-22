@@ -75,7 +75,10 @@ fn calls(needles: &[&str]) -> Vec<(String, usize)> {
 }
 
 /// 只拿程式名跟 AI 下的指令比對、自己不起程式的檔。列進來的檔同時查沒有起程式的寫法，例外才不會變成洞。
-const ONLY_COMPARES: &[&str] = &["crates/foreman/src/guard/shell.rs"];
+const ONLY_COMPARES: &[&str] = &[
+    "crates/foreman/src/guard/control.rs",
+    "crates/foreman/src/guard/shell.rs",
+];
 
 fn only_compares(file: &str) -> bool {
     if !ONLY_COMPARES.contains(&file) {
