@@ -13,7 +13,7 @@
 
 use super::files::{Act, is_login_key, is_settings};
 use super::shell::{self, Call, Flag, Line, Word, flags, listed, takes_value};
-use super::touch::{self, How, Touch};
+use super::touch::{self, How, PACKAGE_WORK, Touch};
 use super::{Ask, Context, DEFAULT_PORT, PlaceKind, STAGE_PORT};
 use std::path::Path;
 
@@ -588,26 +588,29 @@ fn clearly_out(name: &str, c: &Call) -> bool {
     // `npm run docker build` 是專案自己的腳本；`pnpm exec ssh …` 真的會執行。
     if listed(" npm pnpm yarn bun ", &program(c.run).0) {
         let words = program(c.run).1;
-        let valued = [
+        let mut valued = vec![
             "--prefix",
             "-C",
             "--dir",
             "--filter",
             "-F",
-            "-w",
             "--workspace",
             "--cwd",
+            "--loglevel",
+            "--reporter",
+            "--registry",
         ];
+        // `pnpm -w` 是「在最上層跑」，不帶值。
+        if program(c.run).0 != "pnpm" {
+            valued.push("-w");
+        }
         let at = first_word(words, &valued);
         let does = text(words.get(at));
         if listed(" run run-script ", &does) {
             return false;
         }
         // `npm install x screen`、`npm test -- -t x ssh` 的 `x` 是套件名、參數。
-        let takes = listed(
-            " install i add ci remove uninstall rm update test t view info show why ",
-            &does,
-        );
+        let takes = listed(PACKAGE_WORK, &does);
         // `exec` 不一定是第一個字：`yarn workspace web exec ssh …`；沒列到的選項的值也會排在它前面。
         let named = |w: Option<&Word>| w.is_some_and(|w| w.base().is(name));
         let runs = |(i, w): (usize, &Word)| {
@@ -618,9 +621,9 @@ fn clearly_out(name: &str, c: &Call) -> bool {
             );
             // `exec --loglevel silent -- ssh`：前面是選項，`silent` 可能是它的值，再看 `--` 後面。
             // `exec eslint -- docker` 的已經是 eslint 的參數。
-            let plain = |w: &Word| listed(" -y --yes -r --recursive ", &w.starts());
-            let maybe =
-                rest.get(to).is_some_and(|w| w.is("--")) || (to > 0 && !plain(&rest[to - 1]));
+            let plain = |w: &Word| listed(" -y --yes -r --recursive -w --silent -s ", &w.starts());
+            let maybe = rest.get(to).is_some_and(|w| w.is("--"))
+                || (to > 0 && rest[to - 1].starts().starts_with('-') && !plain(&rest[to - 1]));
             let split = rest.iter().position(|w| w.is("--")).filter(|_| maybe);
             (listed(" exec dlx ", &text(Some(w))) || (w.is("x") && !takes))
                 && (named(rest.get(to)) || split.is_some_and(|i| named(rest.get(i + 1))))

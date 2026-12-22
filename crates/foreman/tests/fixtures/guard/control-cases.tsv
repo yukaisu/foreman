@@ -1125,3 +1125,29 @@ no	T=$(mktemp -d < nofile); cat "$T/home/u/.netrc"
 no	T=$(mktemp -d 2>/no/such/x); cat "$T/home/u/.netrc"
 no	pnpm eslint docker build
 ok	pnpm eslint build docker
+ok	grep -o /home/u/workspace/foreman README.md
+ok	git log -1 | grep -o '/home/u/.local/share/foreman/foreman.db'
+ok	source .venv/bin/activate && pytest -q | grep -o foreman
+ok	cd "$(git rev-parse --show-toplevel)" && grep -o foreman Cargo.toml
+ok	rg -o '/home/u/.cargo/bin/foreman' README.md
+ok	ls -o ~/workspace/foreman
+ok	git ls-files -o ~/workspace/foreman/crates
+no	source a.sh; sort -o foreman a
+no	pnpm exec -w ssh host.test ls
+no	pnpm exec -r -w ssh host.test ls
+no	pnpm -w exec ssh host.test ls
+ok	pnpm exec -w eslint docker
+ok	pnpm -w run docker build
+no	pnpm --loglevel info docker run x
+no	npm --loglevel info x ssh host.test
+ok	npm un x screen
+ok	npm ls x screen
+ok	npm exec -w web eslint -- docker
+ok	npm exec --silent eslint -- docker
+ok	source a.sh; npm install x foreman
+ok	source a.sh; npm test -- -t x foreman
+no	cd "$(npm prefix -g)/bin"; mise exec -- pnpm exec cp a gh
+漏	cd "$(npm prefix -g)/bin"; pnpm cp a gh
+no	cd "$(readlink -f ~/.config)"; pnpm exec git diff --no-index /tmp/e gh
+no	cd "$(readlink -f ~/.config)"; mise exec -- git grep --no-index token gh
+no	cd "$(npm prefix -g)/bin"; npm x -- rm gh

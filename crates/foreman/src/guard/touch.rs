@@ -134,6 +134,10 @@ const NO_VALUE: &str = " --archive --recursive --verbose --force --no-clobber --
 const NAMES: &str = " cargo make just python pytest tox ruff mypy black flake8 isort node npm pnpm yarn \
 vite vitest jest ctest uv poetry pip systemctl docker git which fnm mise rustup ";
 
+/// `npm`、`pnpm` 這幾件事後面的字是套件名或測試的參數，不是要執行的程式。
+pub const PACKAGE_WORK: &str =
+    " install i add ci remove uninstall un rm update test t view info show ls why ";
+
 /// 給它一個資料夾就會往裡面搜尋的；沒給路徑時搜尋所在的資料夾。
 const SEARCHERS: &str = " rg ag ack ";
 const GREPS: &str = " grep egrep fgrep ";
@@ -320,14 +324,23 @@ impl<'r> Cmd<'r> {
     /// `pnpm exec`、`mise exec` 看的是後面那支：`pnpm exec cp x gh` 要比。
     fn takes_names(&self) -> bool {
         let known = |name: &str| listed(NAMES, name);
-        if !known(self.plain_name()) || self.searches() {
+        let hands = |list: &str| self.args.iter().rposition(|w| listed(list, &w.starts()));
+        if !known(self.plain_name()) || self.searches() || hands(" --no-index ").is_some() {
             return false;
         }
-        let at = |list: &str| self.args.iter().position(|w| listed(list, &w.starts()));
-        if self.is(" rustup ") && at(" run ").is_some() {
+        if self.is(" rustup ") && hands(" run ").is_some() {
             return false;
         }
-        let Some(exec) = at(" exec dlx x ").filter(|_| self.is(" npm pnpm yarn mise fnm ")) else {
+        if !self.is(" npm pnpm yarn mise fnm ") {
+            return true;
+        }
+        // 最後一個：`mise exec -- pnpm exec cp x gh`。`npm install x foreman` 的 `x` 是套件名。
+        let short = || {
+            let at = self.args.iter().position(|w| w.is("x"))?;
+            let work = |w: &Word| listed(PACKAGE_WORK, &w.starts());
+            (!self.args[..at].iter().any(work)).then_some(at)
+        };
+        let Some(exec) = hands(" exec dlx ").or_else(short) else {
             return true;
         };
         let next = self.args[exec + 1..].iter().find(|w| !option(w));
@@ -568,11 +581,14 @@ impl<'a> Look<'a> {
         }
         let Some(c) = Cmd::of(run) else { return Ok(()) };
         at.moves = c.is(" rm rmdir mv ");
-        at.names = false;
-        for w in c.outputs() {
-            self.inside(Write, &w, &at)?;
+        if c.takes_names() {
+            // `git` 會寫哪些檔另有規則看。
+            let act = if c.is(" git ") { Read } else { Write };
+            for w in c.outputs() {
+                self.inside(act, &w, &at)?;
+            }
+            at.names = true;
         }
-        at.names = c.takes_names();
         // 外殼自己的選項與值：`strace -o 檔`、`xargs -a 檔`。`X=值` 只是設定，不會寫。
         let (program, shells) = run.program();
         for (i, w) in run.words[..program].iter().enumerate() {
