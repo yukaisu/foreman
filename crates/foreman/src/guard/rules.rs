@@ -1,7 +1,7 @@
 //! 這一版的規則，由上往下判（`super::judge`）。規則與測試一對一：每列的 `test` 寫哪支測試守，拿掉那列那支會紅。
 //! 之後擋指令、擋讀寫檔那幾條只往 `RULES` 加列。
 
-use super::{Ask, Context, Rule, files, shell};
+use super::{Ask, Context, Rule, control, files, shell};
 
 /// 清單上的工具。`StructuredOutput` 是 `--json-schema` 交結果表用的，擋了就交不出結果（2026-12-21 實測）。
 pub const LISTED_TOOLS: &[&str] = &["Bash", "Read", "Write", "Edit", "StructuredOutput"];
@@ -54,6 +54,54 @@ pub const RULES: &[Rule] = &[
         guards: "AI 用 git 改控制程式留著要推的那份程式碼",
         test: "tests/guard_github.rs 的 git_control_copies",
         check: super::github::git_control_copy,
+    },
+    Rule {
+        id: "ai-env",
+        guards: "改掉或拿掉控制程式替 AI 設的環境設定，用到使用者真的登入",
+        test: "tests/guard_control.rs 的 case_table、cases_by_rule",
+        check: control::ai_env,
+    },
+    Rule {
+        id: "control-command",
+        guards: "AI 替使用者核准、放棄、改步驟表，或停掉控制程式",
+        test: "tests/guard_control.rs 的 case_table、cases_by_rule",
+        check: control::control_command,
+    },
+    Rule {
+        id: "control-web",
+        guards: "AI 自己連控制程式的網頁，按上面的核准與合併",
+        test: "tests/guard_control.rs 的 case_table、cases_by_rule",
+        check: control::control_web,
+    },
+    Rule {
+        id: "spawn-outside",
+        guards: "AI 另開控制程式管不到的程式：排程、別的帳號、別台電腦、另一個 AI",
+        test: "tests/guard_control.rs 的 case_table、cases_by_rule",
+        check: control::spawn_outside,
+    },
+    Rule {
+        id: "git-global",
+        guards: "改 git 的全域設定，讓控制程式推上 GitHub 時替 AI 執行東西",
+        test: "tests/guard_control.rs 的 case_table、cases_by_rule",
+        check: control::git_global,
+    },
+    Rule {
+        id: "install-global",
+        guards: "裝到整台電腦，蓋掉控制程式或它要叫的工具",
+        test: "tests/guard_control.rs 的 case_table、cases_by_rule",
+        check: control::install_global,
+    },
+    Rule {
+        id: "login-settings-command",
+        guards: "用指令把 Claude 的連線位址、登入、代理寫進設定檔",
+        test: "tests/guard_control.rs 的 case_table、cases_by_rule",
+        check: control::login_settings_command,
+    },
+    Rule {
+        id: "places-by-command",
+        guards: "用指令讀金鑰、改控制程式的檔，含掃過去、整個搬走、放捷徑",
+        test: "tests/guard_control.rs 的 case_table、cases_by_rule",
+        check: control::places_by_command,
     },
     Rule {
         id: "check-line",

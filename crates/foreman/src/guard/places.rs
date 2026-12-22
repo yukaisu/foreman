@@ -12,6 +12,7 @@ pub(super) const SERVICES: &str = "系統服務的設定";
 pub(super) const GITHUB_LOGIN: &str = "GitHub 登入資料";
 pub(super) const GIT_PASSWORDS: &str = "git 存密碼的檔";
 pub(super) const GIT_SETTINGS: &str = "git 的全域設定";
+const LOGIN_FILES: &str = "登入時會自動執行的檔";
 
 /// 每張派工單都帶的那幾處。
 pub fn defaults() -> Vec<Place> {
@@ -34,6 +35,30 @@ pub fn defaults() -> Vec<Place> {
         (".local/share/systemd", SERVICES, true),
         (".config/environment.d", SERVICES, true),
     ];
+    // 使用者登入時會自動執行的檔：寫進去等於請使用者替 AI 下指令。後兩個由 `.bashrc` 載入。
+    let logins = [
+        ".bashrc",
+        ".bash_profile",
+        ".bash_login",
+        ".profile",
+        ".bash_aliases",
+        ".bash_logout",
+        ".zshrc",
+        ".zprofile",
+        ".zshenv",
+        ".zlogin",
+        ".config/fish",
+        ".config/autostart",
+        ".nvm/nvm.sh",
+        ".cargo/env",
+    ];
+    // 不經過 AI 自己的程式、就能叫別人替它做事的地方。
+    let outside = [
+        ("/sys/fs/cgroup", "系統把程式分組的地方"),
+        ("/run/user", "使用者登入階段的連接口"),
+        ("/run/docker.sock", "Docker 的連接口"),
+        (".cargo/config.toml", "cargo 的全域設定"),
+    ];
     let git = [".gitconfig", ".config/git"];
     secrets
         .into_iter()
@@ -42,6 +67,11 @@ pub fn defaults() -> Vec<Place> {
             controls.into_iter().map(|(path, why, steady)| {
                 Place::write_only(path, why, PlaceKind::Control, steady)
             }),
+        )
+        .chain(
+            (logins.map(|path| (path, LOGIN_FILES)).into_iter())
+                .chain(outside)
+                .map(|(path, why)| Place::write_only(path, why, PlaceKind::Control, false)),
         )
         .chain(git.map(|path| Place::write_only(path, GIT_SETTINGS, PlaceKind::Tool, true)))
         .collect()

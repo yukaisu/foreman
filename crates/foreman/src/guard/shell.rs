@@ -24,8 +24,10 @@ use brush_parser::word::{self, BraceExpressionMember, BraceExpressionOrText, Par
 use brush_parser::word::{ParameterExpr, SpecialParameter, TildeExpr, WordPiece};
 use brush_parser::{Parser, ParserOptions};
 use serde_json::Value;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -83,12 +85,35 @@ const NOWHERE: &str = "/\u{E001}/\u{E001}";
 /// 往裡面那一行傳「看不出來的一段」用的記號（私用區字元）；原文真的有這個字時也當看不出來。
 const MARK: char = '\u{E000}';
 
+thread_local! {
+    /// 上一次拆的那一行與結果。
+    static LAST: RefCell<Option<(Asked, Shared)>> = const { RefCell::new(None) };
+}
+/// 哪一次詢問、指令、所在資料夾、家目錄。詢問編號要算：上次「解析太久」的，AI 再下一次要重拆。
+type Asked = (String, String, PathBuf, PathBuf);
+type Shared = Result<Rc<Line>, String>;
+
 /// 一次 Bash 詢問拆開的結果；不是 Bash 回 `Ok(None)`，其餘同 `read`。
-pub fn of(ask: &Ask, ctx: &Context) -> Result<Option<Line>, String> {
+/// 每條規則都來問同一行，只拆一次：各拆一次的話，拆很久的那幾行會超過 Claude Code 等工人回答的 30 秒。
+pub fn of(ask: &Ask, ctx: &Context) -> Result<Option<Rc<Line>>, String> {
     if ask.tool != "Bash" {
         return Ok(None);
     }
-    read(command(ask)?, &ask.cwd, &ctx.home).map(Some)
+    let key = (
+        ask.tool_use_id.clone(),
+        command(ask)?.to_string(),
+        ask.cwd.clone(),
+        ctx.home.clone(),
+    );
+    LAST.with_borrow_mut(|last| match last {
+        Some((asked, line)) if *asked == key => line.clone(),
+        _ => {
+            let line = read(&key.1, &key.2, &key.3).map(Rc::new);
+            *last = Some((key, line.clone()));
+            line
+        }
+    })
+    .map(Some)
 }
 
 /// Bash 詢問的 `command`；缺或不是字串回 `Err`。
@@ -636,6 +661,88 @@ impl Line {
     }
 }
 
+impl Run {
+    /// 真正的程式在第幾個字，與路上經過的外殼各在第幾個字：`timeout -s KILL 5 cat x` 是 4 與 `[0]`。
+    /// 只剩外殼自己（`xargs`、`uv sync`）時程式就是它。`calls` 答「可能叫了誰」、寧可多列；這支只給一個答案，
+    /// 用來分「哪幾個字是這支程式的參數」。`words` 是空的時候回 0。
+    pub fn program(&self) -> (usize, Vec<usize>) {
+        let (mut at, mut shells) = (0, Vec::new());
+        while let Some(next) = self.after_shell(at) {
+            shells.push(at);
+            at = next;
+        }
+        (at, shells)
+    }
+
+    /// 第 `at` 個字是外殼時，它要執行的程式在第幾個字；不是外殼、或後面沒有程式回 `None`。
+    fn after_shell(&self, at: usize) -> Option<usize> {
+        let name = self.words.get(at)?.base().text()?;
+        let (_, valued) = SHELL_FLAGS.iter().find(|(n, _)| *n == name)?;
+        // 程式前面還有幾個不是選項的字：`flock 檔 …`、`taskset 遮罩 …`、`uv run …`。
+        let by_run = RUN_FIRST.contains(&name.as_str());
+        let mut left = usize::from(by_run || ["flock", "taskset", "chrt"].contains(&name.as_str()));
+        let mut j = at + 1;
+        loop {
+            let w = self.words.get(j)?;
+            let number = |t: &str| t.trim_end_matches(['s', 'm', 'h', 'd']).parse::<f64>();
+            if w.head().starts_with('-') {
+                j += 1 + usize::from(w.text().is_some_and(|t| listed(valued, &t)));
+            } else if (name == "env" && w.head().contains('='))
+                || (name == "timeout" && number(w.head()).is_ok())
+            {
+                j += 1;
+            } else if left == 0 {
+                return Some(j);
+            } else if by_run && !w.is("run") {
+                return None;
+            } else {
+                left -= 1;
+                j += 1;
+            }
+        }
+    }
+}
+
+/// 後面要先接 `run` 才是在執行別的程式。
+const RUN_FIRST: [&str; 4] = ["uv", "poetry", "pipenv", "pdm"];
+
+/// `Run::program` 認得的外殼與它們帶值的選項。沒列到的外殼，後面的字當成它自己的參數：只會多擋。
+const SHELL_FLAGS: &[(&str, &str)] = &[
+    ("timeout", " -s -k --signal --kill-after "),
+    ("nice", " -n --adjustment "),
+    ("ionice", " -c -n -p "),
+    ("env", " -u -C --unset --chdir "),
+    ("sudo", " -u -g "),
+    ("doas", " -u "),
+    ("xargs", " -I -n -P -L -d -a -s -E "),
+    ("strace", " -o -e -p -s "),
+    ("flock", " -w -E "),
+    (
+        "uv",
+        " --with -p --python --project --directory --color --cache-dir --config-file --index-url --extra --group --env-file ",
+    ),
+    ("npx", " -p --package "),
+    ("stdbuf", " -i -o -e "),
+    ("exec", " -a "),
+    ("time", " -o -f "),
+    ("nohup", ""),
+    ("setsid", ""),
+    ("command", ""),
+    ("builtin", ""),
+    ("chronic", ""),
+    ("unshare", ""),
+    ("busybox", ""),
+    ("taskset", ""),
+    ("poetry", " -C --directory --project "),
+    ("pipenv", ""),
+    ("pdm", " -p --project "),
+    ("sshpass", " -p -f -d -P "),
+    ("chrt", " -T -P -D "),
+    ("dbus-run-session", " --config-file --dbus-daemon "),
+    ("setpriv", ""),
+    ("xvfb-run", " -n -s -f -e -w -p "),
+];
+
 /// 後面接「要執行的程式」的外殼。
 pub const RUNNERS: &[&str] = &[
     "timeout",
@@ -661,6 +768,15 @@ pub const RUNNERS: &[&str] = &[
     "busybox",
     "flock",
     "parallel",
+    "taskset",
+    "poetry",
+    "pipenv",
+    "pdm",
+    "sshpass",
+    "chrt",
+    "dbus-run-session",
+    "setpriv",
+    "xvfb-run",
 ];
 
 /// 後面的字只是文字，不當程式找。
@@ -843,7 +959,9 @@ impl Find<'_> {
 
     /// 外殼後面，中間只隔著選項、選項的值、`X=…`、數字的那幾個字都可能是程式。
     fn after_runner(&mut self, i: usize, runner: &str, sure: bool) {
-        let mut skip = usize::from(["flock", "uv", "busybox", "npx"].contains(&runner));
+        let mut by_run = RUN_FIRST.contains(&runner);
+        let mut skip =
+            usize::from(["flock", "busybox", "npx", "taskset", "chrt"].contains(&runner));
         for j in i + 1..self.words.len() {
             let w = &self.words[j];
             let head = w.head();
@@ -858,8 +976,16 @@ impl Find<'_> {
             {
                 continue;
             }
-            self.at(j, sure);
             let of_option = j > i + 1 && self.words[j - 1].head().starts_with('-');
+            // `poetry add docker` 是裝套件，不是在執行它。
+            if by_run && !of_option && !w.is("run") {
+                return;
+            }
+            if by_run {
+                by_run = !w.is("run");
+                continue;
+            }
+            self.at(j, sure);
             if of_option || w.parts.first() == Some(&Part::Unknown) {
                 continue;
             }
@@ -882,6 +1008,40 @@ fn is_exec(w: &Word) -> bool {
 pub struct Flag {
     pub name: String,
     pub value: Option<Word>,
+}
+
+/// 這個 `mktemp` 確定會開在 `/tmp` 底下、而且會成功：沒成功印出空字，`$T/home/…` 就變成 `/home/…`。
+fn in_tmp(run: &Run) -> bool {
+    let args: Option<Vec<String>> = run.words.iter().skip(1).map(Word::text).collect();
+    let Some(args) = args.filter(|_| run.set.is_empty()) else {
+        return false;
+    };
+    let (flags, names): (Vec<_>, Vec<_>) = args.iter().partition(|a| a.starts_with('-'));
+    let known =
+        |f: &&String| ["-d", "-q", "-t", "-dt", "--directory", "--quiet"].contains(&f.as_str());
+    let tagged = flags.iter().any(|f| *f == "-t" || *f == "-dt");
+    let good = |n: &String| {
+        let name = if tagged {
+            Some(n.as_str())
+        } else {
+            n.strip_prefix("/tmp/")
+        };
+        name.is_some_and(|n| n.ends_with("XXX") && !n.contains('/'))
+    };
+    flags.iter().all(known)
+        && match names[..] {
+            [] => !tagged,
+            [one] => good(one),
+            _ => false,
+        }
+}
+
+/// 這個選項後面的那個字是不是它的值。併寫的看最後一個字母：`-qp foreman` 等於 `-q -p foreman`。
+pub fn takes_value(option: &Word, valued: &[&str]) -> bool {
+    let Some(t) = option.text() else { return false };
+    let short = t.starts_with('-') && !t.starts_with("--");
+    let last = t.chars().last().map(|c| format!("-{c}"));
+    valued.contains(&t.as_str()) || (short && last.is_some_and(|l| valued.contains(&l.as_str())))
 }
 
 /// 旗標與其他參數分開；短旗標併寫拆開（`-sXPUT` → `-s`、`-X PUT`），`--method PUT` 與 `--method=PUT` 一樣；
@@ -2565,7 +2725,7 @@ impl Reader {
         }
     }
 
-    /// `$(…)` 印出來的字：裡面只有一個 `echo` 或讀 heredoc 的 `cat` 才看得出來；`mktemp -d` 看得出在 `/tmp` 底下的新資料夾。
+    /// `$(…)` 印出來的字：裡面只有一個 `echo` 或讀 heredoc 的 `cat` 才看得出來；`mktemp` 的看得出在 `/tmp` 底下。
     /// 名字可能被換成別的函式時（`fakes`），「看不出來」也算一種。
     fn printed(&mut self, from: usize) -> Done<Vec<Word>> {
         let said = self.printed_one(from)?;
@@ -2581,11 +2741,15 @@ impl Reader {
             return Ok(Word::unknown());
         };
         let name = run.words.first().and_then(Word::text).unwrap_or_default();
-        let moved = |(n, _): &(String, Word)| n == "TMPDIR";
-        let moved = self.blind || self.vars.contains_key("TMPDIR") || run.set.iter().any(moved);
-        if name == "mktemp" && run.words.len() == 2 && run.words[1].is("-d") && !moved {
-            let start = Part::Text("/tmp/tmp.".to_string());
-            return Ok(Word::from_parts([start, Part::Unknown]));
+        let moved = self.blind || self.vars.contains_key("TMPDIR");
+        // `mktemp -d < 沒有的檔` 不會跑，印出空字。
+        let safe = run
+            .redirects
+            .iter()
+            .all(|r| r.writes && r.to.is("/dev/null"));
+        if name == "mktemp" && !run.quiet && !moved && safe && in_tmp(run) {
+            let dir = Part::Text("/tmp/".to_string());
+            return Ok(Word::from_parts([dir, Part::Unknown]));
         }
         let flag = run.words.get(1).is_some_and(|w| w.head().starts_with('-'));
         if flag || run.quiet || !(name == "echo" || (name == "cat" && run.words.len() == 1)) {

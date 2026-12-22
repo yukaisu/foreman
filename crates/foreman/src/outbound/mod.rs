@@ -32,7 +32,8 @@
 //! 之後要加任何會把文字送上 GitHub 的動作（發留言、開 issue、`gh api`），一律在這個模組加一個入口、先 `check` 再送；
 //! 直接在別處叫，`tests/only_outbound_sends.rs` 會紅。
 //!
-//! 擋不住（README「推上 GitHub 前查什麼」）：AI 把金鑰拆開、編碼、塞進二進位檔；AI 在控制程式重啟前換掉 gitleaks；
+//! 擋不住（README「推上 GitHub 前查什麼」）：AI 把金鑰拆開、編碼、塞進二進位檔；AI 自己寫程式在控制程式重啟前換掉 gitleaks
+//! （直接下指令蓋掉的由 `guard/` 擋）；
 //! 比對完指紋到執行之間被換掉。
 
 pub mod diff;

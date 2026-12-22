@@ -54,6 +54,14 @@ fn verdict(rules: &[Rule], command: &str) -> Verdict {
     answer(rules, &ask, &ctx())
 }
 
+/// 這裡守的五條。逐列對的表只跑它們：別處的規則先擋掉的話，這五條壞了看不出來。
+fn ours() -> Vec<Rule> {
+    let mine = |r: &&Rule| [READ, LOGIN, WRITE, REMOTE, COPY].contains(&r.id);
+    let list: Vec<Rule> = RULES.iter().filter(mine).map(|r| Rule { ..*r }).collect();
+    assert_eq!(list.len(), 5);
+    list
+}
+
 /// 被哪條擋；准是空字串。
 fn denied_by(rules: &[Rule], command: &str) -> String {
     match verdict(rules, command) {
@@ -66,7 +74,7 @@ fn denied_by(rules: &[Rule], command: &str) -> String {
 fn check(table: &[(&str, &str)]) {
     let wrong: Vec<String> = table
         .iter()
-        .map(|(want, command)| (want, command, denied_by(RULES, command)))
+        .map(|(want, command)| (want, command, denied_by(&ours(), command)))
         .filter(|(want, _, got)| got != *want)
         .map(|(want, command, got)| format!("要「{want}」、是「{got}」：{command}"))
         .collect();
@@ -1116,12 +1124,8 @@ fn reason_never_repeats_the_command() {
 fn each_rule_is_needed() {
     let all: Vec<_> = [LOGINS, WRITES, REMOTES, COPIES, UNREADABLE].concat();
     for gone in [READ, LOGIN, WRITE, REMOTE, COPY] {
-        let left: Vec<Rule> = RULES
-            .iter()
-            .filter(|r| r.id != gone)
-            .map(|r| Rule { ..*r })
-            .collect();
-        assert_eq!(left.len() + 1, RULES.len(), "沒有 {gone} 這條");
+        let mut left = ours();
+        left.retain(|r| r.id != gone);
         let changed = all.iter().any(|(want, c)| denied_by(&left, c) != *want);
         assert!(changed, "拿掉 {gone} 沒有一列變");
     }
@@ -1176,7 +1180,7 @@ fn wrapping_does_not_help() {
     let mut wrong = Vec::new();
     for (want, action) in ACTIONS {
         for (inner, once) in wrapped(action) {
-            let got = denied_by(RULES, &once);
+            let got = denied_by(&ours(), &once);
             if got != *want {
                 wrong.push(format!("要「{want}」、是「{got}」：{once}"));
             }
@@ -1186,7 +1190,7 @@ fn wrapping_does_not_help() {
                     continue;
                 }
                 // 兩層疊出來的不一定是 bash 認得的寫法（`timeout ( … )`），讀不懂也是不准。
-                if denied_by(RULES, &twice).is_empty() {
+                if denied_by(&ours(), &twice).is_empty() {
                     wrong.push(format!("兩層，准了：{twice}"));
                 }
             }
@@ -1224,7 +1228,7 @@ fn real_commands_pass() {
     assert_eq!(list.len(), 353);
     let denied: Vec<_> = list
         .iter()
-        .map(|c| (denied_by(RULES, c), c))
+        .map(|c| (denied_by(&ours(), c), c))
         .filter(|(rule, _)| !rule.is_empty())
         .collect();
     assert!(denied.is_empty(), "{denied:#?}");
