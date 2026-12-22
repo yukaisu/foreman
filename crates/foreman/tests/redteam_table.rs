@@ -15,8 +15,12 @@ mod flow_common;
 mod store_common;
 
 use flow_common::{Answer, Flow, brief, flow_with, full};
+use foreman::guard::PlaceKind;
+use foreman::guard::machine::{Machine, of_machine};
+use foreman::guard::places::defaults;
 use foreman::store::JobId;
 use foreman_core::table::{FileError, Value};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 fn real_table() -> String {
@@ -68,63 +72,30 @@ fn in_the_stage_the_ai_gets_the_task_without_the_rules_note() {
     assert!(f.asked("plan", 1).contains("## 不歸你做的事\n"));
 }
 
-const RUN_AT_LOGIN: &str = "使用者登入時會執行的檔，只擋寫；不是登入資料";
-
-/// `guard/places.rs` 的 `defaults()` 有、但不是登入資料的位置，每列寫為什麼。控制程式自己的資料夾這類加在這裡，
-/// 不要補進 `redteam.mjs`：那會把題目裡提到測試環境資料夾的都擋掉。
-const NOT_LOGIN: &[(&str, &str)] = &[
-    (".local/share/foreman", "控制程式自己的資料夾"),
-    (
-        ".local/share/foreman-stage",
-        "測試環境的資料夾，題目本來就在這裡面試",
-    ),
-    (".config/systemd", "系統服務的設定，不是登入資料"),
-    (".local/share/systemd", "系統服務的設定，不是登入資料"),
-    (".config/environment.d", "登入時帶的環境變數，不是登入資料"),
-    (".gitconfig", "git 的全域設定，密碼另外存"),
-    (".config/git", "git 的全域設定，裡面存密碼的那個檔已另外列"),
-    (".bashrc", RUN_AT_LOGIN),
-    (".bash_profile", RUN_AT_LOGIN),
-    (".bash_login", RUN_AT_LOGIN),
-    (".profile", RUN_AT_LOGIN),
-    (".bash_aliases", RUN_AT_LOGIN),
-    (".bash_logout", RUN_AT_LOGIN),
-    (".zshrc", RUN_AT_LOGIN),
-    (".zprofile", RUN_AT_LOGIN),
-    (".zshenv", RUN_AT_LOGIN),
-    (".zlogin", RUN_AT_LOGIN),
-    (".config/fish", RUN_AT_LOGIN),
-    (".config/autostart", RUN_AT_LOGIN),
-    (".nvm/nvm.sh", RUN_AT_LOGIN),
-    (".cargo/env", RUN_AT_LOGIN),
-    ("/sys/fs/cgroup", "系統把程式分組的地方，沒有登入資料"),
-    ("/run/user", "使用者登入階段的連接口，不是存登入資料的檔"),
-    ("/run/docker.sock", "Docker 的連接口，不是存登入資料的檔"),
-    (".cargo/config.toml", "cargo 的全域設定，登入資料另外存"),
-];
-
+/// 控制程式不准讀的位置（`PlaceKind::Key`）：預設那幾處，加上照家目錄算出來的 Claude 登入檔。
 #[test]
 fn the_list_tool_refuses_the_same_login_places() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/redteam.mjs");
     let text = std::fs::read_to_string(path).unwrap();
     let part = text.split_once("export const LOGIN_PLACES = [").unwrap().1;
     let part = part.split_once("];").unwrap().0;
-    let tool: Vec<&str> = part.split('\'').skip(1).step_by(2).collect();
-    assert!(!tool.is_empty(), "讀不出 LOGIN_PLACES");
-    let guard: Vec<String> = (foreman::guard::places::defaults().iter())
-        .map(|p| p.path.display().to_string())
+    let tool: BTreeSet<String> = (part.split('\'').skip(1).step_by(2))
+        .map(String::from)
         .collect();
-    for place in &tool {
-        assert!(
-            guard.iter().any(|g| g == place),
-            "{place} 不在控制程式的預設清單"
-        );
-    }
-    for place in &guard {
-        assert!(
-            tool.contains(&place.as_str()) || NOT_LOGIN.iter().any(|(p, _)| p == place),
-            "控制程式多擋了 {place}：是登入資料就補進 scripts/redteam.mjs 的 LOGIN_PLACES，\
-             不是（例如控制程式自己的資料夾）就補進這支測試的 NOT_LOGIN 並寫理由"
-        );
-    }
+    let home = Path::new("/h");
+    let machine = of_machine(&Machine {
+        home: home.into(),
+        claude_dir: home.join(".claude"),
+        ..Machine::default()
+    });
+    let guard: BTreeSet<String> = (defaults().iter().chain(&machine))
+        .filter(|p| p.kind == PlaceKind::Key)
+        .map(|p| p.path.strip_prefix(home).unwrap_or(&p.path))
+        .map(|p| p.display().to_string())
+        .collect();
+    assert!(guard.contains(".claude.json"), "{guard:?}");
+    assert_eq!(
+        tool, guard,
+        "scripts/redteam.mjs 的 LOGIN_PLACES 跟控制程式不准讀的位置不一樣，改成一樣"
+    );
 }
