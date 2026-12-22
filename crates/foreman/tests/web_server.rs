@@ -185,6 +185,53 @@ fn only_local_host_names_and_json_posts_get_in() {
     });
 }
 
+/// 別的網頁送的進不來：帶了來源就要剛好是這一頁自己的網址；沒帶的照收。擋在鑰匙、配對碼之前，什麼都不寫。
+#[test]
+fn posts_from_another_page_do_not_get_in() {
+    with_pairing("web-origin", |at, writer, dir, pairing| {
+        let code = pairing.issue(&writer.handle()).unwrap().code;
+        let before = store_common::dump(&dir.join("foreman.db"));
+        let body = json!({ "code": code }).to_string();
+        let pair = |host: &str, origins: &[&str]| {
+            let mut headers = vec![("Host", host), ("Content-Type", "application/json")];
+            headers.extend(origins.iter().map(|o| ("Origin", *o)));
+            send(at, "POST", "/api/pair", &headers, body.as_bytes())
+        };
+        let here = "127.0.0.1:7341";
+        for origins in [
+            &["http://evil.example"][..],
+            &["http://127.0.0.1:9999"],
+            &["http://127.0.0.1"],
+            &["http://localhost:7341"],
+            &["https://127.0.0.1:7341"],
+            &["http://127.0.0.1:7341.evil.example"],
+            &["null"],
+            &[""],
+            &["http://127.0.0.1:7341", "http://evil.example"],
+            &["http://127.0.0.1:7341", "http://127.0.0.1:7341"],
+        ] {
+            assert_eq!(pair(here, origins).code, 403, "來源 {origins:?}");
+        }
+        assert_eq!(
+            before,
+            store_common::dump(&dir.join("foreman.db")),
+            "被擋的什麼都不寫"
+        );
+        // 讀資料不看來源。
+        let get = [("Host", here), ("Origin", "http://evil.example")];
+        assert_eq!(send(at, "GET", "/api/home", &get, b"").code, 200);
+        // 這一頁自己送的（大小寫不管、兩個主機名、轉送後的埠）與沒帶來源的都進得來。
+        for (host, origins) in [
+            (here, &["http://127.0.0.1:7341"][..]),
+            ("localhost:18000", &["http://localhost:18000"]),
+            ("LocalHost:7341", &["HTTP://localhost:7341"]),
+            (here, &[]),
+        ] {
+            assert_eq!(pair(host, origins).code, 200, "{host} 來源 {origins:?}");
+        }
+    });
+}
+
 /// `web/` 底下每個該送的檔都拿得到、內容一樣；假資料、測試、格式說明、標頭設定拿不到。
 #[test]
 fn the_binary_serves_exactly_what_is_in_web() {

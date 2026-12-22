@@ -39,6 +39,10 @@ pub const WAIT_CI: &str = "wait-ci";
 pub const MERGE: &str = "merge";
 pub const ACTIONS: &[&str] = &[PUSH_BRANCH, OPEN_PR, WAIT_CI, MERGE];
 
+/// 合併那格因為沒有你按〔合併〕的紀錄停下時，原因開頭的幾個字：`merge` 寫、網頁按鈕表（`web/press/table.rs`）
+/// 認它決定要不要給〔合併〕。改字會認不出已經存在資料檔裡、卡在這裡的舊工作。
+pub const NOT_PRESSED: &str = "沒有你在網頁按〔合併〕的紀錄";
+
 /// `prs.state` 的五個字（正本在 `migrations/015_stage_four.sql` 的 CHECK）裡這裡用到的。
 pub const CHECKING: &str = "checking";
 pub const MERGEABLE: &str = "mergeable";

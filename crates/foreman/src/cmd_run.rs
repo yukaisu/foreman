@@ -355,6 +355,16 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         Ok(w) => w,
         Err(e) => return cmd_job::report(&ctx, &e).max(exit::BAD_INPUT),
     };
+    // 放資料檔的資料夾：在預設那個位置底下才收緊成只給本人（位置規則見 `store/private.rs`）。
+    // 要在上面認出是 foreman 的檔之後：`--db` 打錯、指到別支程式的檔時不能動人家的資料夾。
+    let usual = cmd_job::db_path(
+        None,
+        std::env::var_os("XDG_DATA_HOME"),
+        std::env::var_os("HOME"),
+    );
+    if let Some(root) = usual.as_deref().and_then(|p| p.parent()?.parent()) {
+        crate::store::private::own_dir(&db, root);
+    }
     let reader = match Reader::open(&db) {
         Ok(r) => r,
         Err(e) => return cmd_job::report(&ctx, &e).max(exit::BAD_INPUT),
