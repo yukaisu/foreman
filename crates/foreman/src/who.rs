@@ -11,18 +11,28 @@
 //!    組的成員檔擁有者是 root，你這個帳號的程式搬不進去。控制程式、工人、工作裡的 AI 都在 `user@<uid>.service` 底下，
 //!    你這個帳號自己管得到。只有整段符合、成員檔擁有者是 root 的才可能是人；其他（讀不到、更深的子組、
 //!    `user@` 底下任何單位）→ 工作裡的 AI。
-//! 3. 在你登入那一組：環境有 `CLAUDECODE`，或往上找父程式有 Claude Code → 編輯器裡的 AI。
-//! 4. 其餘 → 你本人。
+//! 3. 在你登入那一組：那次登入是從這台機器自己連進來的（ssh 回本機會多一次登入）→ 工作裡的 AI。看 systemd 用管理員身分
+//!    記的登入紀錄 `/run/systemd/sessions/<N>`（`came_from_here`），不看 `SSH_CONNECTION`：那個在指令前加 `env -u` 就拿得掉。
+//! 4. 環境有 `CLAUDECODE`，或往上找父程式有 Claude Code → 編輯器裡的 AI。
+//! 5. 其餘 → 你本人。
 //!
-//! 讀不到一律當工作裡的 AI（退不回的動作出錯一律擋）；你本人被誤擋時重下一次。
+//! 讀不到、看不出從哪登入，一律當工作裡的 AI（退不回的動作出錯一律擋）；你本人被誤擋時到網頁按。
+//!
+//! `foreman worker`、`foreman program` 只給控制程式起，另用 `not_from_a_job` 判：控制程式正式起的也不在你登入那一組，
+//! 用 `who` 會把它們一起擋掉。
 //!
 //! 開發版的控制程式認連進來那支程式環境裡的測試開關，等於這道判斷關掉：常駐服務一定要裝正式版
-//! （`cargo install`、`stage.sh` 都是），不要用 `cargo run -- service install`。
+//! （`cargo install`、`stage.sh` 都是），開發版下 `service install` 不裝（`cmd_service::refuse_dev_build`）。
 //!
-//! 擋不到：編輯器裡的 AI 存心拿掉 `CLAUDECODE`、斷開上層程式假扮你本人（它在你登入那一組裡）；用 tmux、ssh 回本機、
-//! VSCode 指令列在你登入那一組裡替它下指令。這些要擋「直接寫出來的指令」那層處理，這裡只管「下指令的程式是誰」。
+//! 擋不到：編輯器裡的 AI 存心拿掉 `CLAUDECODE`、斷開上層程式假扮你本人（它在你登入那一組裡）；用 tmux、
+//! VSCode 指令列在你登入那一組裡替它下指令；先連到別台電腦或容器再 ssh 回來（記到的來源不是這台）；
+//! 用這台的區網、VPN 或 docker 網卡位址連回來、登入開著等那個位址換掉（下指令當下才試綁）；用 docker 拿到管理員身分
+//! 去改登入紀錄；故意拿掉工作記號、或交給 systemd 另起再叫 `worker`、`program`。
+//! 這些要擋「直接寫出來的指令」那層處理，這裡只管「下指令的程式是誰」。
 
 use std::ffi::OsString;
+use std::io::ErrorKind;
+use std::net::{IpAddr, UdpSocket};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -54,10 +64,12 @@ pub enum Kind {
 }
 
 /// 讀程式資訊的兩個根目錄：正式是 `/proc`、`/sys`，開發版可換成假的（測試認人那段本身用）。
+/// `logins` 是登入紀錄的資料夾，沒有環境開關：要假的只有直接給 `Roots` 的測試。
 #[derive(Debug, Clone)]
 pub struct Roots {
     pub proc: PathBuf,
     pub sys: PathBuf,
+    pub logins: PathBuf,
 }
 
 impl Roots {
@@ -65,6 +77,7 @@ impl Roots {
         Roots {
             proc: proc_root(),
             sys: sys_root(),
+            logins: PathBuf::from("/run/systemd/sessions"),
         }
     }
 }
@@ -104,12 +117,15 @@ pub fn who(pid: u32, roots: &Roots, env: &dyn Fn(&str) -> Option<OsString>) -> A
     if let Some(name) = AI_ENV.iter().find(|n| env(n).is_some()) {
         return job_ai(format!("環境裡有 {name}"));
     }
-    let group = match login_group(pid, roots) {
-        Ok(group) => group,
+    let session = match login_group(pid, roots) {
+        Ok(Some(session)) => session,
+        Ok(None) => return job_ai("它不在你登入那一組程式裡".to_string()),
         Err(why) => return job_ai(why),
     };
-    if !group {
-        return job_ai("它不在你登入那一組程式裡".to_string());
+    match came_from_here(&roots.logins.join(&session)) {
+        Ok(None) => {}
+        Ok(Some(ip)) => return job_ai(from_here(ip)),
+        Err(why) => return job_ai(why),
     }
     if env("CLAUDECODE").is_some() {
         return Asker::EditorAi {
@@ -125,8 +141,65 @@ pub fn who(pid: u32, roots: &Roots, env: &dyn Fn(&str) -> Option<OsString>) -> A
     }
 }
 
-/// 在不在你登入那一組；讀不到回原因。
-fn login_group(pid: u32, roots: &Roots) -> Result<bool, String> {
+/// `foreman worker`、`foreman program` 開頭用：工作裡的 AI 下的不做，回給人看的一句話（`REFUSED` 開頭）。
+/// 不用 `who`：控制程式正式起的也不在你登入那一組。也不看 `test_as`：開發版的「當成誰」不能放行這兩支。
+pub fn not_from_a_job(
+    pid: u32,
+    roots: &Roots,
+    env: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<(), String> {
+    let no = |why: String| {
+        Err(format!(
+            "{REFUSED}這個指令只給控制程式自己起，工作裡的 AI 不能下（{why}）"
+        ))
+    };
+    if let Some(name) = AI_ENV.iter().find(|n| env(n).is_some()) {
+        return no(format!("環境裡有 {name}"));
+    }
+    // 從這台連回來的是新環境，工作記號不會跟過來：再看一次登入來源。
+    let session = match login_group(pid, roots) {
+        Ok(Some(session)) => session,
+        Ok(None) => return Ok(()),
+        Err(why) => return no(why),
+    };
+    match came_from_here(&roots.logins.join(&session)) {
+        Ok(None) => Ok(()),
+        Ok(Some(ip)) => no(from_here(ip)),
+        Err(why) => no(why),
+    }
+}
+
+fn from_here(ip: IpAddr) -> String {
+    format!("這次登入是從這台機器自己連進來的：{ip}")
+}
+
+/// 這次登入是不是從這台機器自己連進來的：是就回那個位址；看不出來回原因（呼叫的一方不收）。
+/// `file` 是 systemd 記的那份登入紀錄。
+fn came_from_here(file: &Path) -> Result<Option<IpAddr>, String> {
+    let text = std::fs::read_to_string(file)
+        .map_err(|e| format!("讀不到這次登入的紀錄 {}：{e}", file.display()))?;
+    let get = |key: &str| text.lines().find_map(|l| l.strip_prefix(key));
+    // 先看來源再看 `REMOTE=0`：寫了來源就要看得懂，不能因為標「不是遠端」就放過。
+    let Some(host) = get("REMOTE_HOST=") else {
+        return match get("REMOTE=") {
+            Some("0") => Ok(None),
+            _ => Err("看不出這次登入從哪連進來".to_string()),
+        };
+    };
+    let ip = host
+        .parse::<IpAddr>()
+        .map_err(|_| format!("看不懂這次登入從哪連進來：{host}"))?
+        .to_canonical();
+    // 綁得上就是這台的位址（不必列網卡）；只綁不送。
+    match UdpSocket::bind((ip, 0)) {
+        Ok(_) => Ok(Some(ip)),
+        Err(e) if e.kind() == ErrorKind::AddrNotAvailable => Ok(None),
+        Err(e) => Err(format!("分不出 {ip} 是不是這台機器：{e}")),
+    }
+}
+
+/// 在你登入那一組就回是哪一次登入（`session-<N>.scope` 的 N），不在回 `None`；讀不到回原因。
+fn login_group(pid: u32, roots: &Roots) -> Result<Option<String>, String> {
     let file = roots.proc.join(pid.to_string()).join("cgroup");
     let text = std::fs::read_to_string(&file)
         .map_err(|e| format!("讀不到它的管理組 {}：{e}", file.display()))?;
@@ -134,9 +207,9 @@ fn login_group(pid: u32, roots: &Roots) -> Result<bool, String> {
     let Some(path) = text.lines().find_map(|l| l.strip_prefix("0::")) else {
         return Err(format!("它的管理組 {} 格式不對", file.display()));
     };
-    if !is_login_path(path) {
-        return Ok(false);
-    }
+    let Some(session) = login_session(path) else {
+        return Ok(None);
+    };
     let procs = roots
         .sys
         .join("fs/cgroup")
@@ -145,27 +218,28 @@ fn login_group(pid: u32, roots: &Roots) -> Result<bool, String> {
     let meta = std::fs::metadata(&procs)
         .map_err(|e| format!("讀不到它那一組的成員檔 {}：{e}", procs.display()))?;
     // 擁有者是你這個帳號的同名路徑（例如自己建在別處、名字一樣的子組）不算：你這個帳號建不出 root 的。
-    Ok(meta.uid() == 0)
+    Ok((meta.uid() == 0).then(|| session.to_string()))
 }
 
-/// 整段是 `/user.slice/user-<數字>.slice/session-<英數字>.scope`：不收更深的子組。
-fn is_login_path(path: &str) -> bool {
+/// 整段是 `/user.slice/user-<數字>.slice/session-<英數字>.scope` 才回中間那段英數字：不收更深的子組。
+/// 只准英數字，拿去組登入紀錄的檔名不會跑到別的資料夾。
+fn login_session(path: &str) -> Option<&str> {
     let parts: Vec<&str> = path.split('/').collect();
     let [empty, slice, user, session] = parts.as_slice() else {
-        return false;
+        return None;
     };
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let word = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric());
-    empty.is_empty()
+    let login = empty.is_empty()
         && *slice == "user.slice"
         && user
             .strip_prefix("user-")
             .and_then(|u| u.strip_suffix(".slice"))
-            .is_some_and(digits)
-        && session
-            .strip_prefix("session-")
-            .and_then(|s| s.strip_suffix(".scope"))
-            .is_some_and(word)
+            .is_some_and(digits);
+    session
+        .strip_prefix("session-")
+        .and_then(|s| s.strip_suffix(".scope"))
+        .filter(|s| login && word(s))
 }
 
 /// 往上找 Claude Code 的結果。

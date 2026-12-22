@@ -1,5 +1,5 @@
 //! 「跑測試」那一格（`run-checks`）跑的測試程式是 AI 寫的：它在裡面下 `foreman job approve`，認得出是工作裡的 AI、
-//! 不收；它的環境裡沒有 `SSH_AUTH_SOCK`、`DBUS_SESSION_BUS_ADDRESS`（拿你的 ssh 鑰匙 ssh 回本機、叫系統另開程式的兩條路）。
+//! 不收；它的環境裡沒有 `SSH_AUTH_SOCK`、`DBUS_SESSION_BUS_ADDRESS`（拿你的 ssh 鑰匙連到別台再連回來、叫系統另開程式的兩條路）。
 //!
 //! 邊界：跟控制程式一樣用 `systemd-run --user` 把 `foreman program` 起成程式單位（真的使用者層 systemd），
 //! 單位的環境故意帶那兩個變數，看檢查腳本拿不拿得到。核准的對象是另一份資料檔裡停在關卡的工作，控制程式沒開

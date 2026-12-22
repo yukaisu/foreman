@@ -343,6 +343,15 @@ pub(super) struct StdinSlot {
 }
 
 pub fn main(dir: &Path) -> u8 {
+    // 只給控制程式起：工作裡的 AI 下的不做，要在寫任何檔之前（`step` 會寫）。
+    if let Err(why) =
+        crate::who::not_from_a_job(std::process::id(), &crate::who::Roots::real(), &|name| {
+            std::env::var_os(name)
+        })
+    {
+        eprintln!("{why}");
+        return crate::exit::BAD_INPUT;
+    }
     let started = Instant::now();
     step(dir, "起來");
     // 同一個資料夾不做第二次：結果已經在就不叫 AI。拿掉它 tests/worker_run.rs 第 9 列會紅。
