@@ -1,5 +1,5 @@
-//! 認「是誰下的指令」那一段本身（`who::who`、`who::allowed`、`who::under_claude`）：用假的 `/proc`、`/sys` 擺出
-//! 各種程式資訊，看認成誰、收不收。真的系統單位裡的 AI 在 `tests/inbox_who.rs`、`tests/run_checks_who.rs` 試。
+//! 認「是誰下的指令」那一段本身（`who::who`、`who::not_from_a_job`、`who::allowed`、`who::under_claude`）：用假的
+//! `/proc`、`/sys`、登入紀錄擺出各種程式資訊，看認成誰、收不收。不真的 ssh。真的系統單位裡的 AI 在 `tests/inbox_who.rs`、`tests/run_checks_who.rs` 試。
 //!
 //! 假的 `/sys` 裡管理組成員檔的擁有者要是 root：測試建不出 root 的檔，用捷徑指到 `/`（每台都是 root 的）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -7,13 +7,17 @@
 mod exec_file;
 mod store_common;
 
-use foreman::who::{Asker, Kind, Roots, Up, allowed, under_claude, who};
+use foreman::who::{Asker, Kind, Roots, Up, allowed, not_from_a_job, under_claude, who};
 use std::ffi::OsString;
+use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use store_common::temp_dir;
 
 const LOGIN: &str = "/user.slice/user-1003.slice/session-7.scope";
+
+/// 從別台電腦連進來的登入紀錄（192.0.2.x 是文件專用的位址，不會是這台的）。
+const AWAY: &str = "REMOTE=1\nREMOTE_HOST=192.0.2.10\n";
 
 struct Fake {
     roots: Roots,
@@ -25,9 +29,11 @@ impl Fake {
         let roots = Roots {
             proc: dir.join("proc"),
             sys: dir.join("sys"),
+            logins: dir.join("logins"),
         };
         std::fs::create_dir_all(&roots.proc).unwrap();
         std::fs::create_dir_all(&roots.sys).unwrap();
+        std::fs::create_dir_all(&roots.logins).unwrap();
         Fake { roots }
     }
 
@@ -44,7 +50,13 @@ impl Fake {
         }
     }
 
+    /// 第 7 次登入（`LOGIN`）的登入紀錄。
+    fn login(&self, text: &str) {
+        std::fs::write(self.roots.logins.join("7"), text).unwrap();
+    }
+
     /// 一組管理組的成員檔：`root` 為真時用捷徑指到 `/`（擁有者 root），否則是測試自己建的檔。
+    /// 順手放一份「從別台電腦連進來」的登入紀錄，要別種的再用 `login` 蓋掉。
     fn group(&self, path: &str, root: bool) {
         let dir = self.sys_dir(path);
         std::fs::create_dir_all(&dir).unwrap();
@@ -54,6 +66,7 @@ impl Fake {
         } else {
             std::fs::write(procs, "").unwrap();
         }
+        self.login(AWAY);
     }
 
     fn sys_dir(&self, path: &str) -> PathBuf {
@@ -61,6 +74,12 @@ impl Fake {
             .sys
             .join("fs/cgroup")
             .join(path.trim_start_matches('/'))
+    }
+
+    fn not_from_a_job(&self, pid: u32, env: &[&str]) -> Result<(), String> {
+        not_from_a_job(pid, &self.roots, &|name| {
+            env.contains(&name).then(|| OsString::from("1"))
+        })
     }
 
     fn who(&self, pid: u32, env: &[(&str, &str)]) -> Asker {
@@ -144,6 +163,109 @@ fn anything_outside_the_login_group_is_a_job_ai() {
     .unwrap();
     assert!(job_ai(&h.who(402, &[])).contains("格式不對"));
     assert!(job_ai(&h.who(999, &[])).contains("讀不到它的管理組"));
+}
+
+/// 這台機器對外的位址；沒有對外的路由時沒有。UDP 的 `connect` 只選路、不送封包。
+fn own_address() -> Option<String> {
+    let s = UdpSocket::bind("0.0.0.0:0").unwrap();
+    s.connect("192.0.2.1:9").ok()?;
+    Some(s.local_addr().unwrap().ip().to_string())
+}
+
+/// 從這台連回這台的 ssh 會多一次登入，那一組、環境、上層都像你本人：看登入紀錄的來源認出來。
+/// 來源是別台、或直接在這台登入的照樣是你本人。
+#[test]
+fn a_login_from_this_machine_itself_is_not_you() {
+    let f = Fake::new("who-loopback");
+    f.group(LOGIN, true);
+    f.put(100, LOGIN, "foreman", 1, "/x/foreman");
+    f.put(1, "/init.scope", "systemd", 0, "");
+    let mut here: Vec<(String, String)> = [
+        ("127.0.0.1", "127.0.0.1"),
+        ("127.0.1.1", "127.0.1.1"),
+        ("::1", "::1"),
+        ("::ffff:127.0.0.1", "127.0.0.1"),
+    ]
+    .map(|(host, said)| (host.to_string(), said.to_string()))
+    .to_vec();
+    match own_address() {
+        Some(ip) => here.push((ip.clone(), ip)),
+        None => println!("這台沒有對外的路由，「自己對外的位址」那列沒測"),
+    }
+    for (host, said) in here {
+        f.login(&format!("REMOTE=1\nREMOTE_HOST={host}\n"));
+        assert_eq!(
+            job_ai(&f.who(100, &[])),
+            format!("這次登入是從這台機器自己連進來的：{said}"),
+            "{host}"
+        );
+    }
+    for text in [AWAY, "REMOTE=1\nREMOTE_HOST=2001:db8::1\n", "REMOTE=0\n"] {
+        f.login(text);
+        assert_eq!(f.who(100, &[]), Asker::Person, "{text}");
+    }
+    // 編輯器裡的 AI 連回來：比編輯器那一欄嚴，算工作裡的 AI。
+    f.login("REMOTE=1\nREMOTE_HOST=127.0.0.1\n");
+    assert!(job_ai(&f.who(100, &[("CLAUDECODE", "1")])).contains("127.0.0.1"));
+}
+
+/// 看不出從哪登入：不收，寫得出原因。最後一列守順序：標「不是遠端」卻寫了來源，要看來源。
+#[test]
+fn a_login_of_unknown_origin_is_not_you() {
+    let f = Fake::new("who-origin");
+    f.group(LOGIN, true);
+    f.put(100, LOGIN, "foreman", 1, "/x/foreman");
+    f.put(1, "/init.scope", "systemd", 0, "");
+    for (text, why) in [
+        ("REMOTE=1\n", "看不出這次登入從哪連進來"),
+        ("", "看不出這次登入從哪連進來"),
+        (
+            "REMOTE=1\nREMOTE_HOST=laptop\n",
+            "看不懂這次登入從哪連進來：laptop",
+        ),
+        (
+            "REMOTE=0\nREMOTE_HOST=localhost\n",
+            "看不懂這次登入從哪連進來：localhost",
+        ),
+    ] {
+        f.login(text);
+        assert_eq!(job_ai(&f.who(100, &[])), why, "{text:?}");
+    }
+    std::fs::remove_file(f.roots.logins.join("7")).unwrap();
+    assert!(job_ai(&f.who(100, &[])).contains("讀不到這次登入的紀錄"));
+}
+
+/// `foreman worker`、`foreman program` 的那道：控制程式正式起的（`user@` 底下）與你從別台連進來的放過；
+/// 有工作記號、從這台連回來、看不出從哪登入的不做。
+#[test]
+fn worker_and_program_are_not_for_job_ais() {
+    let f = Fake::new("who-not-a-job");
+    let unit = "/user.slice/user-1003.slice/user@1003.service/app.slice/foreman-run-3.service";
+    f.put(100, LOGIN, "foreman", 1, "/x/foreman");
+    f.put(200, unit, "foreman", 1, "/x/foreman");
+    f.group(LOGIN, true);
+    assert_eq!(f.not_from_a_job(100, &[]), Ok(()));
+    for pid in [100, 200] {
+        for name in ["FOREMAN_JOB", "FOREMAN_RUN"] {
+            assert_eq!(
+                f.not_from_a_job(pid, &[name]).unwrap_err(),
+                format!("不收：這個指令只給控制程式自己起，工作裡的 AI 不能下（環境裡有 {name}）")
+            );
+        }
+    }
+    f.login("REMOTE=1\nREMOTE_HOST=127.0.0.1\n");
+    assert_eq!(
+        f.not_from_a_job(100, &[]).unwrap_err(),
+        "不收：這個指令只給控制程式自己起，工作裡的 AI 不能下（這次登入是從這台機器自己連進來的：127.0.0.1）"
+    );
+    std::fs::remove_file(f.roots.logins.join("7")).unwrap();
+    let why = f.not_from_a_job(100, &[]).unwrap_err();
+    assert!(why.contains("讀不到這次登入的紀錄"), "{why}");
+    // 控制程式起的不在你登入那一組：不看登入紀錄。
+    assert_eq!(f.not_from_a_job(200, &[]), Ok(()));
+    // 連自己是哪一組都讀不到：不做。
+    let why = f.not_from_a_job(999, &[]).unwrap_err();
+    assert!(why.contains("讀不到它的管理組"), "{why}");
 }
 
 /// 工人記號在你登入那一組裡也算工作裡的 AI（第一步就停）。

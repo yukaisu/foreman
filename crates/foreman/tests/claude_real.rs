@@ -569,6 +569,8 @@ fn guarded_worker(
     let mut child = Command::new(env!("CARGO_BIN_EXE_foreman"))
         .arg("worker")
         .arg(&dir)
+        .env_remove("FOREMAN_JOB")
+        .env_remove("FOREMAN_RUN")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::fs::File::create(root.join("worker.err")).unwrap())
