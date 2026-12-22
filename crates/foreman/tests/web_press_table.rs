@@ -57,6 +57,11 @@ const MUST: &[(&str, &[&str])] = &[
     ("gate_unknown", &["B73", "B23", "B11"]),
     ("after_cancelled", &["B72", "B23", "B11"]),
     ("send_back", &["B77", "B21", "B22", "B23", "B11", "B37"]),
+    // 停在合併那格、缺的只是你按：〔合併〕按得動，〔送回去修〕留著。
+    ("merge_unpressed", &["B24", "B77", "B22", "B23"]),
+    // 等檢查時有人在 GitHub 上先合了：停在合併那關照樣按得動。
+    ("merge_outside", &["B24", "B26"]),
+    ("merge_other", &["B21", "B77", "B22", "B23"]),
     ("snoozed", &["B11"]),
     ("snoozed_news", &["B11"]),
 ];
@@ -66,6 +71,10 @@ const MUST_NOT: &[(&str, &str, &str)] = &[
     ("merge_checking", "B24", "checks_running"),
     // 那一步沒寫退回到哪一步：照表退回會取消整件。
     ("no_reject_to", "B58", "not_now"),
+    // 缺的只是你按〔合併〕：重跑只會再停一次，不給〔重試〕。
+    ("merge_unpressed", "B21", "absent"),
+    // 停在合併但原因是別的（PR 被關掉）：按〔合併〕沒用，不畫。
+    ("merge_other", "B24", "absent"),
     // 還沒合的 PR 不是 `mergeable`。
     ("failed", "B24", "absent"),
     // 〔送回去修〕只在控制程式自己停下、表裡寫了退回到哪時畫：AI 格子沒做完、這一格不過的都不畫。
@@ -488,6 +497,61 @@ fn buttons_that_must_be_pressable_are() {
             job["id"]
         );
     }
+}
+
+/// 停在合併那格給不給〔合併〕要三樣都對：原因、那格真的是合併、PR 還能合。少一樣就照舊給〔重試〕、不給〔合併〕。
+/// 舊版寫進資料檔的那句原因也認得（換版前就卡住的工作）。
+#[test]
+fn the_merge_button_on_a_stuck_job_needs_the_reason_and_a_mergeable_pr() {
+    let w = World::full("web-press-unpressed");
+    let id = w.ids["merge_unpressed"];
+    let given = |what: &str| {
+        let home = home(&w);
+        let b = &job_of(&home, id)["buttons"];
+        let (merge, again) = (b.get("B24").is_some(), b.get("B21").is_some());
+        assert_ne!(merge, again, "{what}：〔合併〕〔重試〕剛好一顆：{b}");
+        merge
+    };
+    let reason = |text: &str| {
+        w.exec(
+            "UPDATE jobs SET state = json_set(state, '$.status.why.reason', ?2), version = version + 1 WHERE id = ?1",
+            rusqlite::params![id, text],
+        );
+    };
+    let pr = |state: &str| {
+        w.exec(
+            "UPDATE prs SET state = ?2 WHERE job_id = ?1",
+            rusqlite::params![id, state],
+        );
+    };
+    reason(
+        "沒有你在網頁按〔合併〕的紀錄（用指令核准不會記下你看到的是哪一版），請到新首頁的工作面板按〔合併〕；PR #62",
+    );
+    assert!(given("舊版寫的那句"));
+    for state in ["checking", "draft", "closed", "merged"] {
+        pr(state);
+        assert!(!given(state), "PR 是 {state} 時按〔合併〕沒用");
+    }
+    pr("mergeable");
+    for other in [
+        "gh 還沒登入 GitHub",
+        "PR #62 已經在 GitHub 上合併了，合的不是你同意的那一版",
+        "逾時：這一格跑了 30 分鐘沒交回",
+    ] {
+        reason(other);
+        assert!(!given(other));
+    }
+    // 同一句話出現在別的格子（不是合併那格）：不算。
+    let id = w.ids["send_back"];
+    w.exec(
+        "UPDATE jobs SET state = json_set(state, '$.status.why.reason', '沒有你在網頁按〔合併〕的紀錄'), version = version + 1 WHERE id = ?1",
+        [id],
+    );
+    w.put("prs", json!({"job_id": id, "number": 70, "url": "https://github.com/example/shop/pull/70", "head": "a1b2c3", "state": "mergeable", "updated_at": 1}));
+    assert!(
+        job_of(&home(&w), id)["buttons"].get("B24").is_none(),
+        "停在檢查那格不給〔合併〕"
+    );
 }
 
 /// 整包沒列的按鈕直接送：回不能按、資料檔不變。例：停在「其他」卡送〔方向對〕。

@@ -189,6 +189,7 @@ on_fail = { back_to = "implement", max = 3 }
 id = "approve-merge"
 kind = "gate"
 title = "合併"
+ask = "merge"                   # 這一關是合併：有 PR 時只收網頁〔合併〕，指令核准不收
 reject_to = "implement"         # 按〔退回去修〕帶著意見回到實作；沒寫的話退回等於取消整件
 
 [[step]]

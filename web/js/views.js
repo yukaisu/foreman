@@ -468,6 +468,14 @@ export function sendBackNotes(to) {
   ];
 }
 
+// 〔合併〕的提醒：合併卡、停在合併那格只缺你按的失敗卡共用。
+const MERGE_NOTE = '按了會變成〔確定合併？〕，再按一次才送出；合併後收不回來。';
+
+// 停在合併那格、只缺你按〔合併〕的失敗卡：送回去修不會馬上叫 AI 動（退回的那格通常是等檢查），講清楚下一步在哪按。
+export function sendBackFromMerge(to) {
+  return `〔送回去修〕：先退回${to ? `「${to}」` : '前面那格'}，跑完停在合併那張卡，要在那裡按〔退回去修〕才交給 AI。`;
+}
+
 // 「其他」兩種與讀不出來：第一顆做什麼的說明（示意圖 4）。
 const OTHER_NOTE = {
   gate_unknown: '〔讓它往下走〕＝當作你看過、同意這一關，按兩下才送出，送出後收不回。',
@@ -530,7 +538,7 @@ function actionFoot(job, ctx, entry = null) {
       more.push(criteriaEditor(job, ctx, rs, b));
       if (job.buttons?.B24) {
         line.push(b('B24', '合併', { cls: '' }));
-        notes.push('按了會變成〔確定合併？〕，再按一次才送出；合併後收不回來。');
+        notes.push(MERGE_NOTE);
       } else more.push(checkbox(ctx, rs, job, 'B25', '檢查過了就自己合', job.grants?.merge));
       line.push(b('B51', '併回 main', { cls: '', input: { on: true } }));
       if (job.buttons?.B51) notes.push('按了會變成〔確定併回 main？〕，再按一次才送出；開跑後收不回來。');
@@ -573,10 +581,16 @@ function actionFoot(job, ctx, entry = null) {
     case 'failed': {
       // 控制程式自己停下、表裡寫了退回到哪：多一格寫一句與〔送回去修〕，〔重試〕改叫〔放行重跑〕。
       const back = job.buttons?.B77 ? `back:${job.id}` : null;
-      if (back) more.push(textBox(back, '要 AI 修什麼', '寫一句要 AI 修什麼，按〔送回去修〕'));
-      if (back) line.push(b('B77', '送回去修', { cls: '', input: textInput(back, rs), draftKeys: [back] }));
+      // 停在合併那格、只缺你按〔合併〕：後端這時給 B24、不給 B21，〔送回去修〕照給、改成次要的那顆。
+      const press = !!job.buttons?.B24;
+      if (back) more.push(press ? textBox(back, '要改什麼', '先記一句要改什麼，下一張卡才交給 AI') : textBox(back, '要 AI 修什麼', '寫一句要 AI 修什麼，按〔送回去修〕'));
+      if (press) {
+        line.push(b('B24', '合併', { cls: '' }));
+        notes.push(MERGE_NOTE);
+      }
+      if (back) line.push(b('B77', '送回去修', { cls: press ? 'line' : '', input: textInput(back, rs), draftKeys: [back] }));
       line.push(b('B21', back ? '放行重跑' : '重試', { cls: back ? 'line' : '' }), b('B22', '暫停'), b('B23', '放棄', { reason: true }));
-      if (back) notes.push(...sendBackNotes(d.send_back_to));
+      if (back) notes.push(...(press ? [sendBackFromMerge(d.send_back_to)] : sendBackNotes(d.send_back_to)));
       if (job.buttons?.B23) notes.push('放棄要寫一句原因，按兩下才送出。');
       break;
     }
