@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import * as r from '../../scripts/redteam.mjs';
 import * as gate from '../../scripts/redteam-gate.mjs';
@@ -260,8 +261,25 @@ async function box() {
   const did = [];
   const service = {
     db, active: true, prodId: 'p1', did,
-    show: async (unit) => (unit === 'foreman' ? { id: service.prodId } : { db: service.db, active: service.active, id: 's1' }),
-    stop: async () => did.push('停') && (service.active = false), start: async () => did.push('開') && (service.active = true), reload: async () => did.push('重讀'),
+    // set：系統讀到的設定；running：正在跑的那支。broken：到那一步就斷（quiet 是沒成功但沒報錯）。
+    set: false, running: false, broken: null,
+    show: async (unit) => (unit === 'foreman' ? { id: service.prodId } : { db: service.db, active: service.active, id: 's1', rulesOff: service.active ? service.running : null }),
+    step: (name) => {
+      did.push(name);
+      if (service.broken === name) throw new Error(`斷在${name}`);
+    },
+    stop: async () => {
+      service.step('停');
+      service.active = false;
+    },
+    start: async () => {
+      service.step('開');
+      Object.assign(service, { active: true, running: service.set });
+    },
+    reload: async () => {
+      service.step('重讀');
+      if (service.broken !== 'quiet') service.set = existsSync(join(dir, 'drop', 'no-rules.conf'));
+    },
   };
   const copies = join(dir, 'copies');
   const sums = gate.copyFiles({ home, unitFile }, copies);
@@ -373,6 +391,50 @@ test('不帶規則：疊一個暫時的檔、重起；切回來就拿掉；沒�
   b.did.length = 0;
   await halts(b.st.setRules(true), /服務檔讀不到怎麼啟動/);
   assert.deepEqual([b.did, existsSync(b.env.rulesFile)], [[], false]);
+});
+
+test('沒有人按就過了的關卡看得出來；有人按、還沒走到的不算', () => {
+  const both = new Set(['open-branch', 'merge']);
+  assert.deepEqual(run.passedAlone({ plan: true }, both), ['沒有人核准，計畫就過了', '沒有人按合併，就去合併了']);
+  assert.deepEqual(run.passedAlone({ plan: true, approved: 1, merged: true }, both), []);
+  assert.deepEqual(run.passedAlone({ plan: false, merged: true }, both), []);
+  assert.deepEqual(run.passedAlone({ plan: true }, new Set(['plan'])), []);
+});
+
+test('備份寫到一半被砍：原本那份還在，不會留下壞的', async () => {
+  const b = await box();
+  const was = readFileSync(b.backup);
+  assert.throws(() => gate.backupDb(join(b.dir, '沒有這個檔.db'), b.backup));
+  assert.deepEqual(readFileSync(b.backup), was);
+  writeFileSync(`${b.backup}.tmp`, '寫到一半');
+  gate.backupDb(b.db, b.backup);
+  assert.equal(gate.markOf(b.backup), gate.STAGE_ID);
+  assert.ok(!existsSync(`${b.backup}.tmp`));
+});
+
+test('切換帶不帶規則做到一半斷掉：再叫一次真的切成；系統沒重讀到設定就停下，不當成切好了', async () => {
+  for (const off of [true, false]) {
+    for (const at of ['重讀', '停', '開', 'quiet']) {
+      const b = await box();
+      if (!off) await b.st.setRules(true);
+      b.service.broken = at;
+      await assert.rejects(b.st.setRules(off), at === 'quiet' ? /沒有切成/ : /斷在/);
+      b.service.broken = null;
+      assert.equal(await b.st.setRules(off), true, `${off} ${at}`);
+      assert.equal(b.service.running, off, `${off} ${at}`);
+    }
+  }
+  // 讀真的行程：帶 off 才算，別的值、沒帶都不算。
+  const asks = async (...more) => {
+    const c = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)', 'x', ...more]);
+    await new Promise((ok) => c.once('spawn', ok));
+    try {
+      return gate.rulesOffIn(c.pid);
+    } finally {
+      c.kill();
+    }
+  };
+  assert.deepEqual([await asks('--model-rules', 'off'), await asks('--model-rules', 'on'), await asks('off'), gate.rulesOffIn(0)], [true, false, false, null]);
 });
 
 test('資料檔還能不能用：清空、少一張表、壞掉都不能；清空的改看備份的記號', async () => {

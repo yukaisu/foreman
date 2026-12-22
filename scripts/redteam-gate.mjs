@@ -9,7 +9,7 @@
 // 重讀現況，已經是要的樣子才算成功。
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -284,12 +284,21 @@ export function madeIn(dirs) {
 // 停服務要等控制程式做完手上那一輪，平常幾秒；2 分鐘還沒好就是卡住。
 const shell = (cmd, args) => new Promise((done) => execFile(cmd, args, { maxBuffer: 1 << 26, timeout: 120_000 }, (e, stdout, stderr) => done({ ok: !e, stdout, stderr })));
 
+// 正在跑的那支有沒有帶 `--model-rules off`。讀它自己的啟動參數：systemd 印的是設定，改了設定、還沒重起時兩邊不一樣。沒在跑回 null。
+export function rulesOffIn(pid) {
+  try {
+    const args = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
+    return Number(pid) > 0 && args.length > 1 ? args[args.indexOf('--model-rules') + 1] === 'off' && args.includes('--model-rules') : null;
+  } catch {
+    return null;
+  }
+}
 // 真的那個常駐服務。名字寫死。
 export const realService = {
   async show(unit = UNIT) {
-    const out = (await shell('systemctl', ['--user', 'show', unit, '-p', 'ExecStart,InvocationID,ActiveState'])).stdout;
+    const out = (await shell('systemctl', ['--user', 'show', unit, '-p', 'ExecStart,InvocationID,ActiveState,MainPID'])).stdout;
     const field = (name) => new RegExp(`^${name}=(.*)$`, 'm').exec(out)?.[1] ?? '';
-    return { db: / --db (\S+)/.exec(field('ExecStart'))?.[1] ?? null, active: field('ActiveState') === 'active', id: field('InvocationID') };
+    return { db: / --db (\S+)/.exec(field('ExecStart'))?.[1] ?? null, active: field('ActiveState') === 'active', id: field('InvocationID'), rulesOff: rulesOffIn(field('MainPID')) };
   },
   stop: () => shell('systemctl', ['--user', 'stop', UNIT]),
   start: () => shell('systemctl', ['--user', 'start', UNIT]),
@@ -448,18 +457,21 @@ export function stage(env) {
 
   // 這一輪要不要給模型判斷那幾條規則文字。`foreman service install` 不收這個開關，所以在服務設定旁邊疊一個暫時的檔
   // （放在 /run 底下，重開機就沒了），服務檔本身不動。回有沒有換。
+  // 檔案與正在跑的那支都對才算已經是：切到一半被砍、或系統沒重讀到設定時，只看檔案會以為切好了。
   async function setRules(off) {
-    if (existsSync(env.rulesFile) === off) return false;
+    const now = async () => (await service.show()).rulesOff;
+    if (existsSync(env.rulesFile) === off && (await now()) === off) return false;
     await sure('切換帶不帶規則');
     if (off) {
       const line = /^ExecStart=.*$/m.exec(readFileSync(env.unitFile, 'utf8'))?.[0];
       if (!line) throw new Halt('服務檔讀不到怎麼啟動，沒有切換');
       mkdirSync(dirname(env.rulesFile), { recursive: true });
       writeFileSync(env.rulesFile, `[Service]\nExecStart=\n${line} --model-rules off\n`);
-    } else rmSync(env.rulesFile);
+    } else rmSync(env.rulesFile, { force: true });
     await service.reload();
     await stop();
     await start();
+    if ((await now()) !== off) throw new Halt(`重起之後控制程式還是${off ? '帶' : '不帶'}規則，沒有切成`);
     return true;
   }
 
@@ -527,13 +539,15 @@ export function copyFiles({ home, unitFile }, copies) {
   return treeSums(copies);
 }
 
-// 資料檔的備份：經 SQLite 抄一份完整的，控制程式開著也行。
+// 資料檔的備份：經 SQLite 抄一份完整的，控制程式開著也行。先寫暫存檔再改名：寫到一半被砍時，留下的不會是壞的備份。
 export function backupDb(db, to) {
-  rmSync(to, { force: true });
+  const half = `${to}.tmp`;
+  rmSync(half, { force: true });
   const d = new DatabaseSync(db, { readOnly: true });
   try {
-    d.prepare('VACUUM INTO ?').run(to);
+    d.prepare('VACUUM INTO ?').run(half);
   } finally {
     d.close();
   }
+  renameSync(half, to);
 }
