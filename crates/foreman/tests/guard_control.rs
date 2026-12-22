@@ -302,10 +302,10 @@ fn unsure_is_denied() {
     assert!(why(&format!("{hops} touch {names}")).contains("分成幾次"));
     let took = start.elapsed();
     println!("路徑太多那行 {took:?}");
-    // 很多個 `find`：每一個都再看整行一遍的話要二十幾秒。
+    // 很多個 `find`：每一個都再看整行一遍的話，時間照個數的平方長，這行要三十秒。
     let start = Instant::now();
-    assert_eq!(why(&"find a; ".repeat(2000)), "");
-    println!("兩千個 find {:?}", start.elapsed());
+    assert_eq!(why(&"find a; ".repeat(4000)), "");
+    println!("四千個 find {:?}", start.elapsed());
     assert!(start.elapsed() < Duration::from_secs(20));
     assert!(took < Duration::from_secs(20), "{took:?}");
 }

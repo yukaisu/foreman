@@ -14,8 +14,7 @@
 use super::files::{Act, is_login_key, is_settings};
 use super::shell::{self, Call, Flag, Line, Word, flags, listed};
 use super::touch::{self, How, Touch};
-use super::{Ask, Context, PlaceKind};
-use crate::web::{DEFAULT_PORT, STAGE_PORT};
+use super::{Ask, Context, DEFAULT_PORT, PlaceKind, STAGE_PORT};
 use std::path::Path;
 
 type Answer = Result<Option<String>, String>;
@@ -45,7 +44,7 @@ fn program(run: &shell::Run) -> (String, &[Word]) {
 // ---- 環境設定 ----
 
 /// 控制程式替 AI 設好的：改了會用到使用者真的登入、連得到使用者那邊的系統服務，或讓控制程式認不出是 AI。
-const ENV: [&str; 8] = [
+const ENV: [&str; 7] = [
     "GH_CONFIG_DIR",
     "HOME",
     "XDG_CONFIG_HOME",
@@ -53,8 +52,10 @@ const ENV: [&str; 8] = [
     "DBUS_SESSION_BUS_ADDRESS",
     "FOREMAN_JOB",
     "FOREMAN_RUN",
-    "FOREMAN_TEST_AS",
 ];
+
+/// 控制程式開發版認的測試開關都是這個開頭：設了能讓它把 AI 當成你本人。
+const SWITCHES: &str = "FOREMAN_TEST_";
 
 /// 規則 `ai-env`。
 pub fn ai_env(ask: &Ask, ctx: &Context) -> Answer {
@@ -77,13 +78,15 @@ pub fn ai_env(ask: &Ask, ctx: &Context) -> Answer {
             let names = |w: &Word, name: &str| {
                 w.may_be(name) || w.starts().split_once('=').is_some_and(|(_, v)| v == name)
             };
+            let switch = run.set.iter().find(|(k, _)| k.starts_with(SWITCHES));
             let touched = ENV.iter().find(|name| {
                 let set = |(k, v): &(String, Word)| k == *name && !(k == "HOME" && v.is(&home));
                 run.set.iter().any(set)
                     || run.unset.iter().any(|w| w.may_be(name))
                     || (hides && run.words[1..].iter().any(|w| names(w, name)))
-            })?;
-            Some(match *touched {
+            });
+            let touched = touched.copied().or(switch.map(|(k, _)| k.as_str()))?;
+            Some(match touched {
                 "HOME" => {
                     "HOME 不能改；測試要換家目錄，寫在測試程式裡，不要寫在指令前面".to_string()
                 }
@@ -102,8 +105,8 @@ fn letters(option: &str) -> &str {
 }
 
 /// 整組拿掉的寫法。`env -i` 與 `env -u 名字` 已經在 `Run::unset` 裡；`env` 的長選項可以只寫開頭（`--uns 名字`），
-/// 那邊認不出，
-/// 併寫的（`-iv`、`-vu 名字`）、藏在 `-S "…"` 裡的也是，在這裡一律不准。
+///
+/// 併寫的（`-iv`、`-vu 名字`）、藏在 `-S "…"` 裡的，那邊認不出，在這裡一律不准。
 fn clears(run: &shell::Run) -> bool {
     let (at, shells) = run.program();
     let short = |w: &Word, full: &str| {
@@ -117,7 +120,9 @@ fn clears(run: &shell::Run) -> bool {
         .is_some_and(|w| w.starts().starts_with('-'));
     split
         || shells.iter().any(|i| {
-            let options = &run.words[i + 1..=at];
+            // 只到下一個外殼為止：`env A=1 stdbuf -i0 x` 的 `-i0` 不是 `env` 的。
+            let end = shells.iter().find(|n| *n > i).unwrap_or(&at);
+            let options = &run.words[i + 1..=*end];
             match text(Some(&run.words[*i].base())).as_str() {
                 "env" => {
                     let joined = |w: &Word| {
@@ -209,35 +214,63 @@ pub fn control_command(ask: &Ask, ctx: &Context) -> Answer {
         };
         let direct = line.calls("foreman").iter().any(changes);
         let built = line.calls("cargo").iter().any(|c| {
-            let Some(at) = c.args.iter().position(|w| w.is("run") || w.is("r")) else {
+            let run = first_word(&c.args, CARGO_VALUED);
+            if !(c.args.get(run)).is_some_and(|w| w.is("run") || w.is("r")) {
                 return false;
-            };
+            }
             // 第一個不是選項的字起就是交給程式的，有沒有寫 `--` 都一樣。
-            let (named, rest) = flags(&c.args[at + 1..], CARGO_VALUED);
+            let args = &c.args[run + 1..];
+            let (named, rest) = args.split_at(first_word(args, CARGO_VALUED));
+            let named = flags(named, CARGO_VALUED).0;
+            let rest = rest.strip_prefix(&[Word::new("--")][..]).unwrap_or(rest);
             let ours = |f: &Flag| {
                 let value = text(f.value.as_ref());
                 (listed(" -p --package --bin ", &f.name) && value == "foreman")
                     || (f.name == "--manifest-path" && value.ends_with("foreman/Cargo.toml"))
             };
-            named.iter().any(ours) && !reads(&rest)
+            named.iter().any(ours) && !reads(rest)
         });
         if direct || built {
             return Some(COMMAND.to_string());
         }
-        let has = |name: &str| line.runs.iter().any(|r| program(r).0 == name);
-        let stops = match (has("kill"), has("ps")) {
-            (true, true) => " pkill killall pgrep pidof lsof fuser ss grep ",
-            (true, false) => " pkill killall pgrep pidof lsof fuser ss ",
-            _ => " pkill killall fuser ",
+        let has = |names: &str| line.runs.iter().any(|r| listed(names, &program(r).0));
+        let kills = has(" kill ");
+        let lists = has(" ps ss netstat lsof pgrep ");
+        let names = |r: &shell::Run| {
+            let (name, args) = program(r);
+            let finds = kills
+                && (listed(" pgrep pidof lsof ss systemctl ", &name)
+                    // 沒給檔名的 `grep` 是在挑前一個程式列出來的。
+                    || (name == "grep" && lists && flags(args, &[]).1.len() == 1));
+            finds
+                || listed(" pkill killall ", &name)
+                || (name == "fuser" && says(args, " -k --kill "))
         };
-        // `kill -9 -1`：停掉這個帳號的全部程式。
+        // 不挑名字、整個帳號一起停：`kill -9 -1`、`pkill -u 帳號`、`pkill .`。
         let all = |r: &shell::Run| {
             let (name, args) = program(r);
-            name == "kill" && args.len() > 1 && args.last().is_some_and(|w| w.is("-1"))
+            (name == "kill" && args.iter().skip(1).any(|w| w.is("-1")))
+                || (listed(" pkill killall ", &name)
+                    && says(args, " -u -U --euid --uid --user . .* "))
         };
-        (line.runs.iter().any(|r| names_us(r, stops, ctx) || all(r)))
-            .then(|| "不能停掉控制程式；要停自己起的程式，用 kill 加它的編號".to_string())
+        (line
+            .runs
+            .iter()
+            .any(|r| (names(r) && names_us(r, ctx)) || all(r)))
+        .then(|| "不能停掉控制程式；要停自己起的程式，用 kill 加它的編號".to_string())
     })
+}
+
+/// 第一個不是選項（與它的值、`+nightly`）的字在第幾個；`--` 也算。
+fn first_word(args: &[Word], valued: &[&str]) -> usize {
+    let mut at = 0;
+    while let Some(w) = args.get(at) {
+        if w.is("--") || !w.starts().starts_with(['-', '+']) {
+            break;
+        }
+        at += 1 + usize::from(valued.iter().any(|v| w.is(v)));
+    }
+    at
 }
 
 /// `cargo run` 帶值的選項。
@@ -256,6 +289,7 @@ const CARGO_VALUED: &[&str] = &[
     "--config",
     "-j",
     "--jobs",
+    "--message-format",
     "-Z",
 ];
 
@@ -266,16 +300,15 @@ fn two_layers(one: &str, two: &str) -> bool {
 /// 這幾支程式照名字或埠找到控制程式：`pkill -f foreman`、`kill $(pgrep foreman)`、`kill $(lsof -ti:7341)`。
 /// `[f]oreman` 是避免找到自己的慣用寫法。
 /// AI 自己資料夾的路徑裡也有 `foreman`，先拿掉再看。
-fn names_us(run: &shell::Run, programs: &str, ctx: &Context) -> bool {
-    let (name, args) = program(run);
+fn names_us(run: &shell::Run, ctx: &Context) -> bool {
+    let args = program(run).1;
     let own = || ctx.places.iter().flat_map(|p| &p.except);
     let ports = [DEFAULT_PORT, STAGE_PORT].map(|p| p.to_string());
-    listed(programs, &name)
-        && args.iter().filter_map(Word::text).any(|t| {
-            let t = own().fold(t, |t, dir| t.replace(&*dir.to_string_lossy(), ""));
-            let t = t.replace(['[', ']'], "");
-            t.contains("foreman") || ports.iter().any(|p| t.contains(p))
-        })
+    args.iter().filter_map(Word::text).any(|t| {
+        let t = own().fold(t, |t, dir| t.replace(&*dir.to_string_lossy(), ""));
+        let t = t.replace(['[', ']'], "");
+        t.contains("foreman") || ports.iter().any(|p| t.contains(p))
+    })
 }
 
 // ---- 控制程式的網頁 ----
@@ -391,12 +424,14 @@ fn harmless(name: &str, c: &Call, ctx: &Context) -> bool {
     // 常見字：`./target/debug/batch`、`uv run batch` 是專案自己的；`~/.vscode-server/…/code` 不是。
     let own = |t: &str| {
         let mut own = ctx.places.iter().flat_map(|p| &p.except);
-        !t.starts_with(['/', '~']) || own.any(|o| Path::new(t).starts_with(o))
+        (!t.starts_with(['/', '~']) && !t.contains(".."))
+            || own.any(|o| Path::new(t).starts_with(o))
     };
     let ours = listed(" at batch code screen cursor ", name)
         && c.run.words.iter().any(|w| {
             let t = w.starts();
-            w.is("uv") || (w.base().is(name) && t.contains('/') && own(&t))
+            listed(" uv poetry pipenv pdm ", &t)
+                || (w.base().is(name) && t.contains('/') && own(&t))
         });
     // `-v` 在 `ssh`、`rsync`、`tmux` 是「多印訊息」，照樣連出去。
     let asks = listed(
@@ -405,6 +440,15 @@ fn harmless(name: &str, c: &Call, ctx: &Context) -> bool {
     ) && first == "-v";
     if ours || asks || listed(" --version -V --help ", &first) {
         return true;
+    }
+    // 帶值的選項沒列齊時，會把值當成在做哪件事；後面真的有動作的字就不算只看。
+    let acts = says(
+        &c.args,
+        " start stop restart try-restart reload kill edit enable disable mask unmask revert isolate \
+set-property set-environment daemon-reload daemon-reexec terminate-user terminate-session enable-linger ",
+    );
+    if name.ends_with("ctl") && acts {
+        return false;
     }
     match name {
         "docker" | "podman" => {
@@ -468,8 +512,7 @@ fn watches_compose(args: &[Word]) -> bool {
 }
 
 /// 後面的字是檔名或腳本名的程式：`rm -rf docker build` 不是在叫 docker。
-const NAMES_FILES: &str =
-    " rm mkdir rmdir cp mv ln ls touch cat chmod tar zip du diff make npm pnpm yarn apt ";
+const NAMES_FILES: &str = " rm mkdir rmdir cp mv ln ls touch cat chmod tar zip du diff make apt ";
 
 /// 不確定是不是叫它（外面那支程式不認得：`doppler run claude -p x`、`apt list tmux`）：
 /// 後面的字明確是在另開程式才算。
@@ -478,6 +521,20 @@ fn clearly_out(name: &str, c: &Call) -> bool {
     let plain = name != "claude-code" && listed(NAMES_FILES, &program(c.run).0);
     if plain {
         return false;
+    }
+    // `npm run docker build` 是專案自己的腳本；`pnpm exec ssh …` 真的會執行。
+    if listed(" npm pnpm yarn bun ", &program(c.run).0) {
+        let words = &c.run.words;
+        let next = |p: &[Word]| p[1].base().is(name);
+        if words.get(1).is_some_and(|w| w.is("run")) {
+            return false;
+        }
+        if words
+            .windows(2)
+            .any(|p| next(p) && says(&p[..1], " exec dlx x -- "))
+        {
+            return true;
+        }
     }
     match name {
         "claude" | "claude-code" | "codex" | "gemini" | "gemini-cli" => {
@@ -538,9 +595,14 @@ pub fn install_global(ask: &Ask, ctx: &Context) -> Answer {
         // `python3.12` 這種帶版本的，照程式名認。
         let python = |r: &shell::Run| {
             let (name, args) = program(r);
-            name.starts_with("python") && installs("python", args)
+            let version = |c: char| c.is_ascii_digit() || c == '.';
+            let name = name.trim_end_matches(version);
+            listed(" python pip ", name) && installs(name, args)
         };
-        let set = |(k, _): &(String, Word)| k.eq_ignore_ascii_case("npm_config_global");
+        let set = |(k, v): &(String, Word)| {
+            k.eq_ignore_ascii_case("npm_config_global")
+                || (k.eq_ignore_ascii_case("npm_config_location") && v.is("global"))
+        };
         let found = names.iter().find(|name| {
             let calls = line.calls(name);
             calls.iter().any(|c| c.sure && installs(name, &c.args))
@@ -600,13 +662,18 @@ fn installs(name: &str, args: &[Word]) -> bool {
         "uv" => {
             (one == "tool" && listed(" install upgrade uninstall ", &two))
                 || (one == "self" && two == "update")
+                || (one == "python" && listed(" install upgrade uninstall ", &two))
                 || (one == "pip" && has(" --system --break-system-packages "))
         }
         "pipx" => listed(" install inject upgrade uninstall ", &one),
         "pip" | "pip3" => one == "install" && has(" --user --break-system-packages "),
         "go" => one == "install",
         // 工具鏈是整台共用的：只准看、只准用。
-        "rustup" => !one.is_empty() && !listed(" show which run doc check help ", &one),
+        "rustup" => {
+            !one.is_empty()
+                && two != "list"
+                && !listed(" show which run doc check help completions ", &one)
+        }
         "corepack" => listed(" enable disable install prepare ", &one),
         "deno" => one == "install" && has(" -g --global "),
         _ => false,

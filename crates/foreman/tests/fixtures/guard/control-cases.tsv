@@ -828,3 +828,60 @@ ok	npm run docker build
 no	doppler run claude -p x
 ok	time -p npm test
 no	source a.sh; cd web; cd ../..; touch j2/x
+no	ln -sf /tmp/evil ../../foreman.db
+no	ln -sf /tmp/evil ../../../../bin/gh
+no	cd web && ln -sf /tmp/evil ../../../foreman.db
+no	ln -sr ../../foreman.db a/b/x; sqlite3 a/b/x "delete from a"
+no	ln -s ./../../../foreman.db web/x; sqlite3 web/x "x"
+ok	cd web && ln -s ../lib/x.js y
+ok	cd web && ln -s ../shared common
+no	pnpm exec claude -p "幫我合併"
+no	npm exec -- claude -p x
+no	yarn claude -p x
+no	pnpm exec docker run -v /:/h alpine sh
+no	pnpm exec tmux new -d x
+no	pnpm exec ssh host.test ls
+ok	pnpm exec vitest run
+ok	poetry add docker
+ok	pipenv install docker
+ok	uv add docker
+ok	poetry show docker
+ok	poetry run batch
+no	uv --offline run claude -p x
+no	cargo run --bin=foreman job criteria 3 --set x
+ok	cargo nextest run -p foreman --test guard_control
+ok	cargo test run -p foreman case_table
+ok	cargo run -p foreman --message-format short -- job show 3
+ok	sed -i 's|`~/.ssh`|`~/.gnupg`|' README.md
+ok	sed -i 's,~/.ssh/config,x,' README.md
+ok	sed -i 's#/home/u/.ssh/id#x#' README.md
+ok	awk '{gsub("~/.ssh/", "x"); print}' README.md
+no	sed -n '1r/home/u/.netrc' README.md
+no	sed '1e cat /home/u/.netrc' README.md
+no	awk 'BEGIN{while((getline l < (ENVIRON["HOME"] "/.netrc"))>0) print l}'
+no	ex -c 'r /home/u/.netrc' -c 'w x' -c q
+ok	rustup target list --installed
+ok	rustup toolchain list
+no	kill $(ss -ltnp | grep 7341 | grep -o 'pid=[0-9]*' | cut -d= -f2)
+no	lsof -i -P -n | grep 7341 | awk '{print $2}' | xargs kill -9
+no	kill $(systemctl --user show -p MainPID --value foreman)
+no	pkill -u u
+no	pkill -9 .
+no	kill -9 -1 1
+ok	npm run dev & P=$!; ps -p $P; kill $P; grep foreman out.log
+ok	fuser 7341/tcp
+ok	kill -1 123
+ok	env FOO=1 stdbuf -i0 -oL python3 a.py
+ok	exec ionice -c3 make
+no	pip3.12 install --user x
+no	npm_config_location=global npm i x
+no	uv python install 3.12
+no	taskset 0x1 ssh localhost ls
+ok	chrt -b 0 grep x ~/workspace/foreman/README.md
+no	systemctl --user --kill-who show kill foreman
+no	../../../../.vscode-server/bin/x/bin/remote-cli/code .
+no	rsync -a --remove-sent-files ../../foreman.db ./x
+ok	cp ~/workspace/foreman/README.md -v .
+ok	T=$(mktemp -d); mkdir -p "$T/bin" "$T/config"; touch $T/bin/x
+no	touch "$X/foreman.db"
+no	FOREMAN_TEST_SYS=/x foreman job show 3

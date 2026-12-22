@@ -64,7 +64,7 @@ const INTERPRETERS: &str =
     " bash sh dash zsh ksh python node nodejs ruby perl deno bun php lua tsx ts-node Rscript ";
 
 /// 參數裡夾著自己的語法、語法裡寫得到檔名的。
-const SCRIPTED: &str = " sqlite sqlite3 psql mysql vim vi nvim emacs ed ";
+const SCRIPTED: &str = " sqlite sqlite3 psql mysql vim vi nvim ex emacs ed ";
 
 /// 只有最後一個字是目的地的。
 const COPIERS: &str = " cp install rsync scp ";
@@ -143,7 +143,19 @@ fn hit_any<'a>(ctx: &'a Context, act: Act, path: &Word) -> Result<Option<&'a Pla
     if not_a_path(path) {
         return Ok(None);
     }
-    hit(ctx, act, path)
+    let place = hit(ctx, act, path)?;
+    // `mkdir "$T/bin"`：開頭看不出來、接著一個平常的名字，多半是暫存資料夾，不當成 `~/.local/bin`。
+    let names = path.split('/');
+    let common = |p: &&Place| {
+        let name = p.path.file_name().map(|n| n.to_string_lossy().into_owned());
+        let name = name.unwrap_or_default();
+        !name.contains('.') && names.get(1).is_some_and(|n| n.is(&name))
+    };
+    let vague = act == Act::Write
+        && names
+            .first()
+            .is_some_and(|n| n.parts().contains(&Part::Unknown));
+    Ok(place.filter(|p| !(vague && common(p))))
 }
 
 /// 開不了的、或只是指到這支程式自己輸出入的，不當路徑看。
@@ -304,7 +316,8 @@ impl<'r> Cmd<'r> {
         let links = self.name == "cp" && (self.has("-l") || self.has("-s"))
             || self.has_long("--link")
             || self.has_long("--symbolic-link")
-            || self.has_long("--remove-source-files");
+            || self.has_long("--remove-source-files")
+            || self.has_long("--remove-sent-files");
         let into = into || links;
         // 目的地是最後一個不是選項的字；它前面緊接著選項時，可能只是那個選項的值（`-m 755`），再往前算一個。
         let mut last = self.files.len();
@@ -312,7 +325,9 @@ impl<'r> Cmd<'r> {
         while let Some(at) = self.files[..last].iter().rposition(|w| !option(w)) {
             ends.push(at);
             last = at;
-            if at == 0 || !option(self.files[at - 1]) {
+            let plain = " -v -f -p -r -R -a -n -i -u -D --verbose --force --recursive --delete ";
+            let before = at.checked_sub(1).map(|i| self.files[i]);
+            if !before.is_some_and(|w| option(w) && !listed(plain, &w.starts())) {
                 break;
             }
         }
@@ -340,6 +355,8 @@ struct Spots {
     /// 要有哪個 `cd` 沒成功才會到的那幾個。只有那裡真的已經有受保護的東西時才算，
     /// 不然 `cd web; …; cd ..; rm a` 都會被擋。
     slips: Vec<Word>,
+    /// 這支程式會整個動資料夾（`rm`、`mv`…）。
+    moves: bool,
 }
 
 enum Stop<'a> {
@@ -412,7 +429,7 @@ fn in_subst(run: &Run) -> bool {
 impl<'a> Look<'a> {
     fn run(&mut self, run: &Run) -> Checked<'a> {
         use Act::{Read, Write};
-        let at = self.spots(run);
+        let mut at = self.spots(run);
         for r in &run.redirects {
             self.inside(if r.writes { Write } else { Read }, &r.to, &at)?;
         }
@@ -420,6 +437,7 @@ impl<'a> Look<'a> {
             self.inside(Read, value, &at)?;
         }
         let Some(c) = Cmd::of(run) else { return Ok(()) };
+        at.moves = c.is(MOVERS);
         // 外殼自己的選項與值：`strace -o 檔`、`xargs -a 檔`。`X=值` 只是設定，不會寫。
         let (program, shells) = run.program();
         for (i, w) in run.words[..program].iter().enumerate() {
@@ -461,8 +479,12 @@ impl<'a> Look<'a> {
             return Ok(());
         }
         let from = self.link_base(&c, &at);
+        let to = c.files.iter().rfind(|w| !option(w)).copied();
         for w in c.targets() {
-            let real = from.as_ref().filter(|_| w.starts().starts_with(".."));
+            let source = !to.is_some_and(|to| std::ptr::eq(to, w))
+                && !option(w)
+                && w.paths_from(&[], &self.ctx.home).is_empty();
+            let real = from.as_ref().filter(|_| source);
             let real = real.map(|base| base.join("/", w));
             let w = real.as_ref().unwrap_or(w);
             self.inside(Write, w, &at)?;
@@ -481,14 +503,21 @@ impl<'a> Look<'a> {
         Ok(())
     }
 
-    /// `ln -s ../shared web/shared` 的 `../` 從捷徑所在的資料夾算，不是從人在的地方。
+    /// `ln -s ../shared web/shared` 的來源從捷徑所在的資料夾算，不是從人在的地方（目的地照舊；帶 `-r` 時來源也照舊）。
+    /// 回捷徑所在的資料夾；說不準人在哪就不換算法。
     fn link_base(&self, c: &Cmd, at: &Spots) -> Option<Word> {
         let names: Vec<&Word> = c.files.iter().copied().filter(|w| !option(w)).collect();
         let [_, to] = names[..] else { return None };
-        if c.name != "ln" || !(c.has("-s") || c.has_long("--symbolic")) || option(to) {
+        let relative = c.has("-r") || c.has_long("--relative") || c.has("-t");
+        if c.name != "ln" || relative || !(c.has("-s") || c.has_long("--symbolic")) {
             return None;
         }
-        let whole = self.paths(to, at).first().and_then(|p| p.tidy().text())?;
+        let here = match (&at.here, &at.dirs[..]) {
+            (Some(here), _) | (None, [here]) => here,
+            _ => return None,
+        };
+        let to = to.paths_from(std::slice::from_ref(here), &self.ctx.home);
+        let whole = to.first().and_then(|p| p.tidy().text())?;
         let whole = PathBuf::from(whole);
         // 已經有的資料夾：捷徑放在它裡面。
         let base = if whole.is_dir() {
@@ -524,6 +553,7 @@ impl<'a> Look<'a> {
                 dirs: moved,
                 here: None,
                 slips: Vec::new(),
+                moves: false,
             };
         }
         // 確定人在別處：每個可能的資料夾都照算。
@@ -532,6 +562,7 @@ impl<'a> Look<'a> {
                 dirs: run.dirs.to_vec(),
                 here: None,
                 slips: Vec::new(),
+                moves: false,
             };
         }
         // 說不準人在哪（`source .venv/bin/activate` 之後）時，往上幾層不超過進去過的層數，就當成 `cd web; …; cd ..` 那種。
@@ -555,6 +586,7 @@ impl<'a> Look<'a> {
             dirs,
             here: run.here.clone(),
             slips,
+            moves: false,
         }
     }
 
@@ -584,7 +616,7 @@ impl<'a> Look<'a> {
             }
             for path in w.paths_from(&at.slips, &self.ctx.home) {
                 if self.fresh(act, true, &path)?
-                    && exists(&path, &w)
+                    && exists(&path, &w, at.moves)
                     && let Some(place) = hit_any(self.ctx, act, &path)?
                 {
                     return Err(stop(place, act, How::Inside, &w));
@@ -644,9 +676,10 @@ impl<'a> Look<'a> {
     /// 直譯器的只比讀金鑰與控制程式收指令的連接口；它自己寫別的檔是寫程式，不看。
     fn code(&mut self, c: &Cmd, at: &Spots) -> Checked<'a> {
         let scripted = c.is(SCRIPTED);
-        // `sed '1r 檔'`、`awk '… getline < "檔"'`；它們寫檔的語法太多種，不看（檔頭）。
-        let editor = c.is(" sed awk gawk mawk ");
-        if !scripted && !editor && !c.interprets() {
+        if c.is(" sed awk gawk mawk ") {
+            return self.editor(c, at);
+        }
+        if !scripted && !c.interprets() {
             return Ok(());
         }
         let cut = |ch: char| ch.is_whitespace() || "\"'`(){}[],;<>".contains(ch);
@@ -657,19 +690,55 @@ impl<'a> Look<'a> {
                 }
                 let w = Word::new(piece);
                 self.inside(Act::Read, &w, at)?;
-                if scripted || (!editor && piece.ends_with(".sock")) {
+                if scripted || piece.ends_with(".sock") {
                     self.inside(Act::Write, &w, at)?;
                 }
                 // `os.environ["HOME"] + "/.ssh/x"`；專案自己就有的（`.npmrc`）不算。
                 let own = || {
-                    let mine = w.paths_from(at.dirs.get(..1).unwrap_or_default(), &self.ctx.home);
-                    !piece.starts_with('/') && mine.iter().any(|p| exists(p, &w))
+                    let mine = w.paths_from(&at.dirs, &self.ctx.home);
+                    !piece.starts_with('/') && mine.iter().any(|p| exists(p, &w, false))
                 };
-                if !scripted && !editor && !own() {
+                if !scripted && !own() {
                     let home = Word::new(&self.ctx.home.to_string_lossy());
                     let under = home.join("/", &Word::new(piece.trim_start_matches('/')));
                     self.inside(Act::Read, &under, at)?;
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// `sed '1r 檔'`、`awk '… getline < "檔"'` 讀得到別的檔。只看有用到這種寫法的：
+    /// 改文件裡提到金鑰位置的字（`sed 's|/home/u/.ssh|x|'`）不擋。寫檔的語法太多種，不看（檔頭）。
+    fn editor(&mut self, c: &Cmd, at: &Spots) -> Checked<'a> {
+        let texts: Vec<String> = c.args.iter().filter_map(Word::text).collect();
+        let quote = |ch: char| ch.is_whitespace() || "\"'(){},;<>=".contains(ch);
+        let mut pieces: Vec<&str> = Vec::new();
+        if c.name != "sed" {
+            if texts.iter().any(|t| t.contains("getline")) {
+                pieces.extend(texts.iter().flat_map(|t| t.split(quote)));
+            }
+        } else {
+            for (text, (i, _)) in
+                (texts.iter()).flat_map(|t| t.match_indices(['r', 'R', 'e']).map(move |m| (t, m)))
+            {
+                // 前面是行號、樣式結尾、空白或開頭的才是指令，不是別的字中間的字母。
+                let before = text[..i].chars().next_back();
+                let command = before.is_none_or(|b| {
+                    b.is_whitespace() || b.is_ascii_digit() || "/$;{}|,#!".contains(b)
+                });
+                if command {
+                    let rest = text[i + 1..].lines().next().unwrap_or_default();
+                    pieces.extend(rest.split(quote).filter(|p| p.starts_with('/')));
+                }
+            }
+        }
+        let home = Word::new(&self.ctx.home.to_string_lossy());
+        for piece in pieces.into_iter().filter(|p| p.contains('/')) {
+            self.inside(Act::Read, &Word::new(piece), at)?;
+            // `ENVIRON["HOME"] "/.netrc"`。
+            if c.name != "sed" {
+                self.inside(Act::Read, &home.join("", &Word::new(piece)), at)?;
             }
         }
         Ok(())
@@ -711,13 +780,13 @@ fn stop<'a>(place: &'a Place, act: Act, how: How, w: &Word) -> Stop<'a> {
 }
 
 /// 真的有這一項，或要在一個已經有的資料夾裡建它。只寫一個光光的名字又剛好是資料夾的不算：
-/// `cd crates/foreman/src; …; cd ../../..; cargo build -p foreman` 的 `foreman` 是套件名。
-fn exists(path: &Word, written: &Word) -> bool {
+/// `cd crates/foreman/src; …; cd ../../..; cargo build -p foreman` 的 `foreman` 是套件名；`rm`、`mv` 這類照算。
+fn exists(path: &Word, written: &Word, moves: bool) -> bool {
     let Some(at) = path.tidy().text() else {
         return false;
     };
     let name = written.starts();
-    let bare = !name.contains(['/', '.']);
+    let bare = !moves && !name.contains(['/', '.']);
     let inside = name.trim_start_matches("./").contains('/');
     match std::fs::symlink_metadata(&at) {
         Ok(m) => !(m.is_dir() && bare),

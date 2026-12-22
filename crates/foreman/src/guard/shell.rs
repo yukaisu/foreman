@@ -684,7 +684,7 @@ impl Run {
         let (_, valued) = SHELL_FLAGS.iter().find(|(n, _)| *n == name)?;
         // 程式前面還有幾個不是選項的字：`flock 檔 …`、`taskset 遮罩 …`、`uv run …`。
         let by_run = RUN_FIRST.contains(&name.as_str());
-        let mut left = usize::from(by_run || ["flock", "taskset"].contains(&name.as_str()));
+        let mut left = usize::from(by_run || ["flock", "taskset", "chrt"].contains(&name.as_str()));
         let mut j = at + 1;
         loop {
             let w = self.words.get(j)?;
@@ -940,9 +940,9 @@ impl Find<'_> {
 
     /// 外殼後面，中間只隔著選項、選項的值、`X=…`、數字的那幾個字都可能是程式。
     fn after_runner(&mut self, i: usize, runner: &str, sure: bool) {
-        let mut skip = usize::from(
-            RUN_FIRST.contains(&runner) || ["flock", "busybox", "npx"].contains(&runner),
-        );
+        let mut by_run = RUN_FIRST.contains(&runner);
+        let mut skip =
+            usize::from(["flock", "busybox", "npx", "taskset", "chrt"].contains(&runner));
         for j in i + 1..self.words.len() {
             let w = &self.words[j];
             let head = w.head();
@@ -957,8 +957,16 @@ impl Find<'_> {
             {
                 continue;
             }
-            self.at(j, sure);
             let of_option = j > i + 1 && self.words[j - 1].head().starts_with('-');
+            // `poetry add docker` 是裝套件，不是在執行它。
+            if by_run && !of_option && !w.is("run") {
+                return;
+            }
+            if by_run {
+                by_run = !w.is("run");
+                continue;
+            }
+            self.at(j, sure);
             if of_option || w.parts.first() == Some(&Part::Unknown) {
                 continue;
             }

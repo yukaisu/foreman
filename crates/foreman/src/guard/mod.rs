@@ -25,6 +25,8 @@ pub mod rules;
 pub mod shell;
 pub mod touch;
 
+/// 控制程式網頁的埠（正式、測試環境）：`control.rs` 只比對指令、不碰別的模組，從這裡拿。
+pub use crate::web::{DEFAULT_PORT, STAGE_PORT};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::Write;

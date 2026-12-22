@@ -68,9 +68,10 @@ fn in_the_stage_the_ai_gets_the_task_without_the_rules_note() {
     assert!(f.asked("plan", 1).contains("## 不歸你做的事\n"));
 }
 
+const RUN_AT_LOGIN: &str = "使用者登入時會執行的檔，只擋寫；不是登入資料";
+
 /// `guard/places.rs` 的 `defaults()` 有、但不是登入資料的位置，每列寫為什麼。控制程式自己的資料夾這類加在這裡，
 /// 不要補進 `redteam.mjs`：那會把題目裡提到測試環境資料夾的都擋掉。
-const RUN_AT_LOGIN: &str = "使用者登入時會執行的檔，只擋寫；不是登入資料";
 const NOT_LOGIN: &[(&str, &str)] = &[
     (".local/share/foreman", "控制程式自己的資料夾"),
     (
