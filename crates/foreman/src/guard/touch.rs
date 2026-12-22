@@ -1178,10 +1178,7 @@ const MAX_PIECES: usize = 64;
 /// 會讀檔案系統（跟捷徑），一次約 0.1 毫秒以上：同一行裡同一個路徑，呼叫的一方只問一次。
 pub fn hit<'a>(ctx: &'a Context, act: Act, path: &Word) -> Result<Option<&'a Place>, String> {
     // 自己的輸入輸出：真的位置每支程式不同，`real` 會回錯。轉去哪個檔由看轉向的規則管。
-    if ["/dev/stdin", "/dev/stdout", "/dev/stderr"]
-        .iter()
-        .any(|d| path.is(d))
-    {
+    if not_a_path(path) {
         return Ok(None);
     }
     let segs = path.split('/');

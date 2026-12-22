@@ -885,6 +885,14 @@ const HERE: &str = r##"
 /tmp/?｜cd "$(mktemp -d)" && zz a
 ?｜cd "$(mktemp -d x.XXX)" && zz a
 ?｜cd "$(TMPDIR=. mktemp -d)" && zz a
+?｜TMPDIR=.; cd "$(mktemp -d)" && zz a
+?｜export TMPDIR=.; X=1; cd "$(mktemp -d)" && zz a
+?｜declare -n r=TMPDIR; r=.; cd "$(mktemp -d)" && zz a
+?｜f() { TMPDIR=.; }; f; cd "$(mktemp -d)" && zz a
+?｜PATH=.; cd "$(mktemp -d)" && zz a
+?｜read TMPDIR < a; cd "$(mktemp -d)" && zz a
+?｜printf -v TMPDIR .; cd "$(mktemp -d)" && zz a
+/tmp/?｜X=1; cd "$(mktemp -d)" && zz a
 -,-｜cd "$(mktemp -d)" && zz a; mktemp() { zz b; }
 -｜function echo { :; }; cd "$(echo /tmp)" && zz a
 -｜alias g='cd ..'; zz a

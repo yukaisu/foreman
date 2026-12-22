@@ -1,6 +1,7 @@
 //! 擋 AI 用指令碰 GitHub 與控制程式那份程式碼（`guard/github.rs` 的五條規則、`guard/net.rs`）：
 //! 每條規則一張「該擋／該准」的表，同一個動作套進各種外殼照樣擋，真的 AI 下過的指令全部准。
 //! 只判、不執行任何指令。
+//! 表裡的「准」只代表這五條准，`control.rs` 那八條可能會擋（tests/guard_control.rs 守）。
 //! 保護不到：拆指令本身讀錯（tests/guard_shell.rs 守）、工人有沒有照這裡的結果回答（tests/worker_guard.rs 守）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -119,6 +120,7 @@ const LOGINS: &[(&str, &str)] = &[
     (LOGIN, "export GIT_TRACE_REDACT=false; git fetch"),
     (OK, "GIT_TRACE_CURL=1 git ls-remote https://github.com/o/r"),
     (OK, "GIT_TRACE_REDACT=yes git fetch"),
+    (OK, "GIT_TRACE=/dev/fd/2 git status"),
     (OK, "GIT_TRACE_REDACT=2 git fetch"),
     (LOGIN, "git -C /tmp credential fill"),
     (LOGIN, "git-credential-manager get"),
@@ -748,6 +750,10 @@ const COPIES: &[(&str, &str)] = &[
     (
         OK,
         "cd web; ls; cd ..; T=$(mktemp -d); git init -q $T; git add -A",
+    ),
+    (
+        OK,
+        "cd web && npm test; cd ..; D=$(mktemp -d); E=$(mktemp -d); git init -q \"$E\"; git add -A",
     ),
     (
         OK,

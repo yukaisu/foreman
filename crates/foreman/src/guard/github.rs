@@ -335,7 +335,7 @@ impl<'a> Look<'a> {
         })
     }
 
-    /// 開頭只看得出 `start` 的路徑，可不可能是上層或上層的 `.git`（`$(mktemp -d)` 是 `/tmp/tmp.` 開頭，不可能）。
+    /// 開頭只看得出 `start` 的路徑，可不可能是上層或上層的 `.git`（`$(mktemp -d)` 是 `/tmp/` 開頭，不可能）。
     fn may_be_over(&self, start: &str) -> bool {
         // `..$X`：後面那段可以是空的，整段就是退一層。
         if start.ends_with("/..") || start.ends_with("/.") {

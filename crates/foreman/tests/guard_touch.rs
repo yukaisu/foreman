@@ -51,6 +51,7 @@ fn unclear_paths() {
         ("", "/dev/stdin".to_string()),
         ("", "/dev/stdout".to_string()),
         ("", "/dev/stderr".to_string()),
+        ("", "/dev/fd/2".to_string()),
         // `..` 退掉看不出來的一段，還是看不出來。
         ("深的", "$/../../a/bc/deep/x/../y".to_string()),
         // 整段看不出來的不算對上位置的名字。

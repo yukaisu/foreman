@@ -16,7 +16,7 @@
 //! - 只在條件成立時才印、又不換行的 `echo -n`／`printf` 餵給外殼：當成一定會印，跟後面的接成一行。
 //! - 陣列加進沒加引號的空值（`A+=($空的)`）：`"${A[*]}"` 會多算一個空格。`IFS` 改過之後，它中間的分隔字還是當成空格。
 //! - `for` 清單裡沒加引號、接著別的字的變數（`for X in p$Y`）：`Y` 看不出來又帶空格時，bash 會多分出幾圈。
-//! - 函式在變數給值之前就先被叫；函式裡的 `( )` 改過陣列；看不出圈數的迴圈裡 `cd ..` 退到幾層外。
+//! - 函式在變數給值之前就先被叫；函式裡的 `( )` 改過陣列；迴圈裡 `cd ..` 退到幾層外。
 
 use super::{Ask, Context};
 use brush_parser::ast::{self, Command, CompoundCommand, IoFileRedirectTarget, IoRedirect};
@@ -832,7 +832,8 @@ fn find(words: &[Word], name: &str) -> Vec<(Vec<Word>, bool)> {
 const PRINTERS: [&str; 5] = ["echo", "printf", "cat", "tee", "mktemp"];
 
 /// 這段字裡有沒有把認得的那幾個名字定義成函式（`echo() {…}`、`function echo {…}`）。只看字面：迴圈裡先叫後定義的
-/// 也要算，寫在引號、註解裡的多算進來沒關係：只多看一種「看不出來」，原本印的字照看。
+/// 也要算，寫在引號、註解裡的多算進來沒關係：只多看一種「看不出來」，原本印的字照看
+/// （同一個指令裡九個以上時組合太多，整個當成看不出來）。
 fn redefined(src: &str) -> Vec<&'static str> {
     let src = src.replace("\\\n", "");
     let defines = |name: &&str| {
@@ -1013,7 +1014,8 @@ pub struct Flag {
 /// 這個 `mktemp` 確定會開在 `/tmp` 底下、而且會成功：沒成功印出空字，`$T/home/…` 就變成 `/home/…`。
 fn in_tmp(run: &Run) -> bool {
     let args: Option<Vec<String>> = run.words.iter().skip(1).map(Word::text).collect();
-    let Some(args) = args.filter(|_| run.set.is_empty()) else {
+    let moved = (run.set.iter()).any(|(name, _)| ["TMPDIR", "PATH"].contains(&name.as_str()));
+    let Some(args) = args.filter(|_| !moved) else {
         return false;
     };
     let (flags, names): (Vec<_>, Vec<_>) = args.iter().partition(|a| a.starts_with('-'));
@@ -2741,13 +2743,12 @@ impl Reader {
             return Ok(Word::unknown());
         };
         let name = run.words.first().and_then(Word::text).unwrap_or_default();
-        let moved = self.blind || self.vars.contains_key("TMPDIR");
         // `mktemp -d < 沒有的檔` 不會跑，印出空字。
         let safe = run
             .redirects
             .iter()
             .all(|r| r.writes && r.to.is("/dev/null"));
-        if name == "mktemp" && !run.quiet && !moved && safe && in_tmp(run) {
+        if name == "mktemp" && !run.quiet && !self.blind && safe && in_tmp(run) {
             let dir = Part::Text("/tmp/".to_string());
             return Ok(Word::from_parts([dir, Part::Unknown]));
         }
