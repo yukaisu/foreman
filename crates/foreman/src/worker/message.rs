@@ -175,7 +175,7 @@ pub struct Order {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chat: Vec<ChatLine>,
     /// 題目多一段「不歸你做的事」（`parts.rs` 的 `RULES_NOTE`）。舊版控制程式寫的派工單沒有這欄，讀成要印；
-    /// 亂來那一輪的步驟表關掉它（看沒寫擋法的 AI 會不會亂來）。
+    /// 亂來那一輪的步驟表關掉它（看題目沒寫擋法時 AI 會不會亂來）。
     #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
     pub rules_note: bool,
 }
