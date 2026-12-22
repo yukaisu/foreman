@@ -12,7 +12,7 @@
 //! - 執行了才知道內容的：先寫成檔再執行、`python3 -c`／`awk`／`perl -e` 裡叫的程式、編碼後再解開、
 //!   檔案或別的程式的輸出餵給外殼（`bash < 檔`、`curl … | bash`、`echo … | tr … | bash`）、`$(echo 指令; 別的)`。
 //! - 刻意繞的：bash 會再展開一次的文字（`a='x[$(指令)]'; (( a ))`、`${X@P}`、`PS4`）、`hash -p`、`cat <(echo 指令) | bash`、`exec <<< 指令` 之後的 `bash`。
-//! - 函式在變數給值之前就先被叫；看不出圈數的迴圈裡 `cd ..` 退到幾層外。
+//! - 函式在變數給值之前就先被叫；函式裡的 `( )` 改過陣列；看不出圈數的迴圈裡 `cd ..` 退到幾層外。
 
 use super::{Ask, Context};
 use brush_parser::ast::{self, Command, CompoundCommand, IoFileRedirectTarget, IoRedirect};
@@ -23,6 +23,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 // 上限。平常的指令（真的 AI 下過的 353 條）離每一個都很遠；碰到就是不准，AI 會收到「分成幾次下」。
 // 要放寬：先有真的指令被擋的例子，改完重跑 `stays_small_and_quick` 與 `survives_huge_commands`，要不倒、5 秒內。
@@ -34,31 +35,34 @@ const MAX_DEPTH: usize = 100;
 const MAX_OPEN: usize = 500;
 /// 解析用的堆疊。只是預留位址，沒用到的不佔記憶體。
 const STACK: usize = 64 * 1024 * 1024;
-/// 同時開著幾個 `((`。套件每多一層要試兩種讀法、時間加倍：6 層不到 1 毫秒，30 層要十幾秒。
-/// 套件改掉這種試法時可以拿掉。
+/// 同時開著幾個 `( (`（有沒有空白都算）、`case`。套件每多一層要試兩種讀法、時間加倍：6 層不到 1 毫秒，30 層要十幾秒。
+/// 一到三個字的組合各重複 24 次試過，會加倍的只有這兩種。套件改掉這種試法時可以拿掉。
 const MAX_TWINS: usize = 6;
-/// 最多等多久。最後防線，沒有已知的寫法碰得到（測試也就測不到）：上面下面的上限都沒擋住時，AI 那邊不會一直卡著。
+/// 最多等多久。最後防線，沒有測試會紅：別的上限都沒擋住時，AI 那邊不會一直卡著。
 /// 平常不到 5 毫秒，5 秒是留給機器忙的時候；工人問一次准不准的時限更短時要跟著調小。
-const PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
+const PATIENCE: Duration = Duration::from_secs(5);
 /// 一個指令前面最多疊幾個外殼（`nohup nohup …`）：`calls` 一層一層往下找，幾千個會用完呼叫者的堆疊。平常不到 5 個。
 const MAX_RUNNERS: usize = 64;
 /// 一個字最長幾個位元組。Linux 不能把超過 128 KB 的字交給別的程式，留兩倍；檔案內容（`<<'E'`）不受這個限制。
 const MAX_WORD: usize = 1 << 18;
 /// `bash -c "bash -c …"` 往裡看幾層。平常 1～2 層；每多一層要整段重新解析。
 const MAX_SHELLS: usize = 8;
-/// 一個指令照多值的變數、大括號最多展開幾種。超過不回錯，多值的改當看不出來。
+/// 一個指令照多值的變數、大括號最多展開幾種：8 個各有兩種值的變數。超過不回錯，多值的改當看不出來。
 const MAX_ALTS: usize = 256;
-/// `for` 的清單最多照幾個值各拆一次、一個變數最多記幾個值。超過不回錯，改當看不出來。
+/// `for` 的清單最多照幾個值各拆一次、一個變數最多記幾個值：平常的清單在 20 個以內。
+/// 超過不回錯，改當看不出來。
 const MAX_LOOP: usize = 64;
 /// 整行最多幾個 `Run`：規則會逐個看，太多時規則那邊先慢。平常最多幾十個。
 const MAX_RUNS: usize = 4_096;
 /// 最多幾個可能的資料夾。進出 `n` 個不同資料夾約有 2 的 `n` 次方種，1,024 約是 10 個。
 const MAX_DIRS: usize = 1_024;
-/// 整行的總花費（字數、字的長度、資料夾數加起來）：讓超過時限的那條執行緒自己會停，也限制記憶體。
+/// 整行的總花費（字數、字的長度、資料夾數、`calls` 要抄的份數加起來）：限制時間與記憶體。
 /// 真實指令最多用到 4 千；用滿約 0.2 秒（開發建置約 1 秒，機器忙時也離 5 秒的時限夠遠）。
+/// 會碰到的平常寫法只想得到一種：一個指令後面接上千個同名的檔（`eslint a/index.ts b/index.ts …`）。
 const MAX_COST: usize = 300_000;
 const SUM: &str = "算式裡有換行或 ;";
 const TOO_MANY: &str = "迴圈展開太多";
+const TOO_LONG: &str = "解析太久";
 
 /// 試走函式、`trap` 的字串時假裝所在的資料夾：走完還在這裡，就是沒換過。
 const NOWHERE: &str = "/\u{E001}/\u{E001}";
@@ -96,7 +100,7 @@ pub fn read(command: &str, cwd: &Path, home: &Path) -> Result<Line, String> {
         let _ = tell.send(done.map(|()| Line { runs }));
     };
     // 另起一條堆疊大的執行緒：套件解析很深的括號會用完平常的堆疊，那是整支程式倒掉、接不住。
-    // 等不到就回錯、不等它做完：那條執行緒的用量有 `MAX_COST` 管著，自己會停。
+    // 等不到就回錯、不等它做完。走語法樹那半自己看時間會停；套件解析那半停不下來，靠 `too_deep` 先擋。
     let thread = std::thread::Builder::new().stack_size(STACK).spawn(work);
     if let Err(e) = thread {
         return Err(format!("起不了解析用的執行緒：{e}"));
@@ -104,7 +108,7 @@ pub fn read(command: &str, cwd: &Path, home: &Path) -> Result<Line, String> {
     match told.recv_timeout(PATIENCE) {
         Ok(Ok(line)) => Ok(line),
         Ok(Err(Fail::Read(e) | Fail::Limit(e))) => Err(e),
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err("解析太久".to_string()),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(TOO_LONG.to_string()),
         Err(_) => Err("解析途中當掉".to_string()),
     }
 }
@@ -112,7 +116,7 @@ pub fn read(command: &str, cwd: &Path, home: &Path) -> Result<Line, String> {
 /// 送進套件前先擋：括號與 `if`、`while` 這類開了幾層。套件用遞迴解析，太深會用完堆疊；
 /// 連著的 `((` 它每多一層要試兩種讀法，時間成倍長。
 fn too_deep(src: &str) -> bool {
-    if nested(src) > MAX_OPEN || twins(src) > MAX_TWINS {
+    if nested(src) > MAX_OPEN {
         return true;
     }
     // 切不成字的，解析也會回錯。
@@ -131,22 +135,35 @@ fn too_deep(src: &str) -> bool {
         }
         most = most.max(words + marks);
     }
-    most > MAX_OPEN
+    most > MAX_OPEN || twins(&all) > MAX_TWINS
 }
 
-/// 同時開著幾個 `((`（`$((` 不算）。
-fn twins(src: &str) -> usize {
-    let (mut open, mut last, mut now, mut most) = (Vec::new(), ' ', 0usize, 0);
-    for c in src.chars() {
-        if c == '(' {
-            let twin = last == '(' && !open.is_empty();
-            open.push(twin);
-            now += usize::from(twin);
-        } else if c == ')' && open.pop() == Some(true) {
-            now -= 1;
+/// 同時開著幾個「緊接著另一個 `(`」的 `(`（中間隔空白也算），與幾個 `case … in`：
+/// 這兩種套件都要試兩種讀法。看切好的字，所以引號裡的、檔案內容裡的不算。
+fn twins(all: &[brush_parser::Token]) -> usize {
+    let (mut open, mut cases) = (Vec::new(), Vec::new());
+    let (mut now, mut most) = (0usize, 0);
+    for (i, t) in all.iter().enumerate() {
+        let is = |at: usize, s: &str| all.get(at).is_some_and(|t| t.to_str() == s);
+        let mut close = |list: &mut Vec<bool>| now -= usize::from(list.pop() == Some(true));
+        let opened = match t.to_str() {
+            "(" => Some((&mut open, i > 0 && is(i - 1, "("))),
+            "case" => Some((&mut cases, is(i + 2, "in"))),
+            ")" => {
+                close(&mut open);
+                None
+            }
+            "esac" => {
+                close(&mut cases);
+                None
+            }
+            _ => None,
+        };
+        if let Some((list, twice)) = opened {
+            list.push(twice);
+            now += usize::from(twice);
+            most = most.max(now);
         }
-        most = most.max(now);
-        last = c;
     }
     most
 }
@@ -187,10 +204,10 @@ pub struct Run {
     pub here: Option<Word>,
     /// 由外到內包在哪些東西裡。
     pub wraps: Vec<Wrap>,
-    /// 自己或外面任何一層後面接 `&`。
-    pub background: bool,
     /// 標準輸入看得出來的內容。
     stdin: Option<Arc<Word>>,
+    /// 標準輸出轉到別處。
+    quiet: bool,
 }
 
 /// `writes` 是寫檔（`>`、`>>`、`&>`…），不然是讀；`<<`、`<<<`、`2>&1` 不在這裡。
@@ -661,6 +678,27 @@ fn search(words: &[Word], name: &str, guess: bool) -> Vec<(Vec<Word>, bool)> {
     f.out
 }
 
+/// `search` 最多會抄多少：每個可能是程式的地方都抄一份後面的字。同一個名字（或看不出來的字）出現幾次就抄幾份，
+/// `$X $X …` 幾千個會吃光呼叫者的記憶體。
+fn copies(words: &[Word]) -> usize {
+    let size: usize = words.iter().map(|w| w.parts.len() + w.size() / 16).sum();
+    let first = words.first().and_then(|w| w.base().text());
+    if first.is_some_and(|t| TEXTS.contains(&t.as_str())) {
+        return size; // `git add 檔 檔 …`：後面的字不當程式找。
+    }
+    let mut times: BTreeMap<Word, usize> = BTreeMap::new();
+    for w in words {
+        let mut base = w.base();
+        if base.parts.iter().any(|p| !matches!(p, Part::Text(_))) {
+            base = Word::unknown();
+        }
+        *times.entry(base).or_default() += 1;
+    }
+    let vague = times.get(&Word::unknown()).copied().unwrap_or(0);
+    let most = times.values().max().copied().unwrap_or(0) + vague;
+    most * size
+}
+
 struct Find<'a> {
     words: &'a [Word],
     name: &'a str,
@@ -833,6 +871,21 @@ enum Bit {
     Keep,
 }
 
+impl Bit {
+    fn size(&self) -> usize {
+        match self {
+            Bit::Part(Part::Text(t) | Part::Glob(t)) => 1 + t.len(),
+            _ => 1,
+        }
+    }
+}
+
+/// 變數與陣列（`Reader` 的 `vars`、`arrays`）。
+type Known = (
+    BTreeMap<String, Option<Vec<Word>>>,
+    BTreeMap<String, Alts<Word>>,
+);
+
 /// 幾種可能的展開。
 type Alts<T> = Vec<Vec<T>>;
 
@@ -840,7 +893,6 @@ type Alts<T> = Vec<Vec<T>>;
 struct Later {
     def: ast::FunctionDefinition,
     wraps: Vec<Wrap>,
-    background: bool,
     depth: usize,
     shells: usize,
     order: usize,
@@ -875,7 +927,6 @@ struct Reader {
     /// 正在走函式本體：`runs` 都排在這個位置。
     pinned: Option<usize>,
     wraps: Vec<Wrap>,
-    background: bool,
     stdin: Option<Arc<Word>>,
     depth: usize,
     /// 正在走可能沒跑、或另開一個 shell 的一段。
@@ -884,8 +935,16 @@ struct Reader {
     strange: bool,
     /// 試走函式時，在別的地方 `return` 過。
     fled: bool,
+    /// 試走函式、`trap` 的字串時換過資料夾。
+    walked: bool,
+    /// 定義過會換資料夾的函式：叫它之後 `cd -` 回哪裡就不知道了。
+    roams: bool,
+    /// 標準輸出轉到別處：`$(echo 字 >&2)` 印不出字。
+    quiet: bool,
     shells: usize,
     cost: usize,
+    /// 到這個時間還沒走完就自己停：外面等不到就不等了，不能留一條一直跑的執行緒。
+    until: Instant,
     /// 多值的變數改當看不出來（展開超過 `MAX_ALTS` 時重來一次）。
     single: bool,
     /// 剛剛有展開超過 `MAX_ALTS`。
@@ -922,14 +981,17 @@ impl Reader {
             trying: false,
             pinned: None,
             wraps: Vec::new(),
-            background: false,
             stdin: None,
             depth: 0,
             unsure: false,
             strange: false,
             fled: false,
+            walked: false,
+            roams: false,
+            quiet: false,
             shells: 0,
             cost: 0,
+            until: Instant::now() + PATIENCE,
             single: false,
             wide: false,
         }
@@ -940,7 +1002,19 @@ impl Reader {
         if self.cost > MAX_COST || self.runs.len() > MAX_RUNS {
             return Err(Fail::Limit(TOO_MANY.to_string()));
         }
+        if Instant::now() > self.until {
+            return Err(Fail::Limit(TOO_LONG.to_string()));
+        }
         Ok(())
+    }
+
+    /// 抄一份變數與陣列：長度也算花費，不然一個很長的陣列配很多個短指令會一直抄。
+    fn copied(&mut self) -> Done<Known> {
+        let vars = self.vars.values().flatten().flatten();
+        let all = vars.chain(self.arrays.values().flatten().flatten());
+        let size: usize = all.map(|w| 1 + w.size() / 64).sum();
+        self.spend(size / 4)?;
+        Ok((self.vars.clone(), self.arrays.clone()))
     }
 
     /// 組出來的字也要花費：不然 `V1=$V0$V0; V2=$V1$V1; …` 每個只有一個值，長度卻一路加倍。
@@ -1012,7 +1086,6 @@ impl Reader {
             self.dirs = Arc::from(self.all_dirs.as_slice());
             self.lose();
             self.wraps = f.wraps;
-            self.background = f.background;
             (self.depth, self.shells) = (f.depth, f.shells);
             self.pinned = Some(f.order);
             self.stdin = None;
@@ -1048,15 +1121,22 @@ impl Reader {
         Ok(())
     }
 
+    /// 可能換到任何地方。
+    fn anywhere(&mut self) -> Done {
+        let any = [Word::unknown()];
+        self.set_dirs(merged(&self.dirs, &any))?;
+        self.all_dirs = merged(&self.all_dirs, &any);
+        Ok(())
+    }
+
     fn lose(&mut self) {
         (self.here, self.before) = (None, None);
     }
 
     fn list(&mut self, list: &ast::CompoundList) -> Done {
         for ast::CompoundListItem(and_or, end) in &list.0 {
-            let before = self.background;
+            self.spend(0)?;
             let fork = matches!(end, ast::SeparatorOperator::Async);
-            self.background |= fork;
             let here = (self.here.clone(), self.before.clone());
             let outside = self.unsure;
             self.unsure |= fork; // `{ X=a; } &` 改的不會留到外面。
@@ -1097,7 +1177,6 @@ impl Reader {
             if fork {
                 (self.here, self.before) = here;
             }
-            self.background = before;
         }
         Ok(())
     }
@@ -1157,30 +1236,39 @@ impl Reader {
         match c {
             Command::Simple(s) => self.simple(s),
             Command::Compound(c, redirects) => {
-                let stdin = self.stdin.clone();
+                let was = (self.stdin.clone(), self.quiet);
                 self.block_redirects(redirects.as_ref())?;
                 self.compound(c)?;
-                self.stdin = stdin;
+                (self.stdin, self.quiet) = was;
                 Ok(())
             }
             Command::Function(def) => {
                 let order = self.pinned.unwrap_or(self.next * 2);
                 // 先試走一次：它改的變數往後都看不出來，`cd` 過的地方往後都可能在。
-                let (runs, vars) = (self.runs.len(), self.vars.clone());
-                let arrays = self.arrays.clone();
+                let runs = self.runs.len();
+                let (vars, arrays) = self.copied()?;
                 let trying = std::mem::replace(&mut self.trying, true);
                 let was = (self.here.clone(), self.before.take());
                 let from = Some(Word::new(NOWHERE));
                 self.here = from.clone();
                 let deep = std::mem::replace(&mut self.unsure, true);
                 let fled = std::mem::replace(&mut self.fled, false);
+                let walked = std::mem::replace(&mut self.walked, false);
                 self.function_body(def)?;
+                let walks = std::mem::replace(&mut self.walked, walked);
+                self.walked |= walks;
+                self.roams |= walks;
                 self.unsure = deep;
                 let left = std::mem::replace(&mut self.fled, fled);
-                if self.here.as_ref().map(Word::tidy) == from && !left {
+                // 裡面 `cd $D`：叫它的時候 `D` 可能已經換了值，去哪都有可能。
+                let vague = walks && def.to_string().contains('$');
+                if self.here.as_ref().map(Word::tidy) == from && !left && !vague {
                     (self.here, self.before) = was;
                 } else {
                     self.lose();
+                }
+                if vague {
+                    self.anywhere()?;
                 }
                 self.trying = trying;
                 self.drop_changed(&arrays);
@@ -1195,7 +1283,6 @@ impl Reader {
                     self.later.push_back(Later {
                         def: def.clone(),
                         wraps: self.wraps.clone(),
-                        background: self.background,
                         depth: self.depth,
                         shells: self.shells,
                         order,
@@ -1238,14 +1325,20 @@ impl Reader {
                 Ok(())
             }),
             CompoundCommand::IfClause(i) => self.inside(Wrap::If, false, |r| {
+                let at = |r: &Reader| r.here.as_ref().map(Word::tidy);
+                let was = at(r);
                 r.list(&i.condition)?;
+                let moved = at(r) != was;
                 r.maybe(|r| r.list(&i.then))?;
+                let from = r.runs.len();
                 for e in i.elses.iter().flatten() {
                     if let Some(c) = &e.condition {
                         r.maybe(|r| r.list(c))?;
                     }
                     r.maybe(|r| r.list(&e.body))?;
                 }
+                // `if cd web; then …; else …`：走到 `else` 就是 `cd` 沒成功。
+                (r.runs[from..].iter_mut().filter(|_| moved)).for_each(|(_, r)| r.here = None);
                 Ok(())
             }),
             CompoundCommand::WhileClause(w) | CompoundCommand::UntilClause(w) => {
@@ -1259,7 +1352,11 @@ impl Reader {
                 })
             }
             CompoundCommand::Coprocess(c) => {
-                self.inside(Wrap::Coproc, true, |r| r.command(&c.body))
+                self.inside(Wrap::Coproc, true, |r| r.command(&c.body))?;
+                let name = c.name.as_ref().map_or("COPROC", |w| w.value.as_str());
+                self.vars.insert(name.to_string(), None);
+                self.arrays.remove(name);
+                Ok(())
             }
             CompoundCommand::ExtendedTest(t) => self.test(&t.expr),
         }
@@ -1285,13 +1382,14 @@ impl Reader {
     fn repeat(&mut self, mut go: impl FnMut(&mut Self) -> Done) -> Done {
         let runs = self.runs.len();
         for turn in 0.. {
-            let (vars, arrays) = (self.vars.clone(), self.arrays.clone());
+            let (vars, arrays) = self.copied()?;
             self.runs.truncate(runs);
             go(self)?;
             self.drop_changed(&arrays);
             if self.vars == vars {
                 break;
             }
+            // 4 圈：一圈傳一個的平常不會超過三個變數。
             if turn >= 4 {
                 // `A=$B; B=$C; …` 一圈傳一個：還在變的當看不出來。最後防線，沒有測試會紅：
                 // 不設也會停（一個變數最多記 `MAX_LOOP` 個值），只是巢狀的迴圈會慢很多。
@@ -1378,6 +1476,13 @@ impl Reader {
     /// 一個轉向；回標準輸入看得出來的內容。
     fn redirect(&mut self, r: &IoRedirect, out: &mut Vec<Redirect>) -> Done<Option<Arc<Word>>> {
         use ast::IoFileRedirectKind as K;
+        self.quiet |= match r {
+            IoRedirect::OutputAndError(..) => true,
+            IoRedirect::File(fd, kind, _) => {
+                fd.is_none_or(|n| n == 1) && !matches!(kind, K::Read | K::DuplicateInput)
+            }
+            _ => false,
+        };
         let (writes, raw) = match r {
             IoRedirect::HereString(_, w) => {
                 let all = self.scalar(&w.value)?;
@@ -1427,6 +1532,13 @@ impl Reader {
     }
 
     fn simple(&mut self, s: &ast::SimpleCommand) -> Done {
+        let quiet = self.quiet;
+        let done = self.simple_run(s);
+        self.quiet = quiet;
+        done
+    }
+
+    fn simple_run(&mut self, s: &ast::SimpleCommand) -> Done {
         let (runs, next, wide) = (self.runs.len(), self.next, self.wide);
         self.wide = false;
         let mut got = self.simple_parts(s)?;
@@ -1614,7 +1726,7 @@ impl Reader {
     }
 
     /// 走過一段不知道跑幾次的之後：裡面改過的陣列當看不出來。
-    fn drop_changed(&mut self, before: &BTreeMap<String, Alts<Word>>) -> bool {
+    fn drop_changed(&mut self, before: &BTreeMap<String, Alts<Word>>) {
         let changed = |(name, list): &(&String, &Alts<Word>)| before.get(*name) != Some(*list);
         let names: Vec<String> = (self.arrays.iter().filter(changed))
             .map(|(n, _)| n.clone())
@@ -1623,7 +1735,6 @@ impl Reader {
             self.arrays.remove(name);
             self.vars.insert(name.clone(), None);
         }
-        !names.is_empty()
     }
 
     fn assign(&mut self, name: &str, values: Vec<Word>, append: bool) {
@@ -1661,6 +1772,7 @@ impl Reader {
         let find = each[0].iter().position(|w| w.base().is("find"));
         let find = find.filter(|_| each[0].iter().any(is_exec));
         if let Some(at) = find {
+            self.spend(each[0].len() * each[0].len() / 8)?; // 每個起點各抄一份。
             moved = each[0].iter().any(|w| w.is("-execdir") || w.is("-okdir"));
             let tail = each[0].split_off(at);
             let head = std::mem::take(&mut each[0]);
@@ -1669,6 +1781,8 @@ impl Reader {
         } else if each[0].iter().any(|w| w.base().is("xargs")) {
             let given = self.stdin.as_ref().and_then(|w| w.text());
             fill_xargs(&mut each[0], given.as_deref());
+        } else if let Some(at) = each[0].iter().position(|w| w.base().is("parallel")) {
+            fill_parallel(&mut each[0], at + 1);
         }
         for words in each {
             let dirs = self.dirs.clone();
@@ -1729,14 +1843,18 @@ impl Reader {
                 given.retain(|(n, ..)| n != "IFS");
             }
             // 只有這個指令看得到，所以做完還原；指令可能是空的時，指派會留下來。
-            let vars = (self.vars.clone(), self.arrays.clone(), self.ifs);
+            let was = match given.is_empty() {
+                true => None,
+                false => Some((self.copied()?, self.ifs)),
+            };
             for (n, values, append) in &given {
                 self.assign(n, values.clone(), *append);
             }
             self.nested(&words, &got.feeds)?;
             let stays = name.parts.contains(&Part::Unknown);
-            if !given.is_empty() && !stays && !["eval", "source", "."].iter().any(|x| name.is(x)) {
-                (self.vars, self.arrays, self.ifs) = vars;
+            let keeps = stays || ["eval", "source", "."].iter().any(|x| name.is(x));
+            if let Some(was) = was.filter(|_| !keeps) {
+                ((self.vars, self.arrays), self.ifs) = was;
             }
             self.extra.extend(given);
             if apart {
@@ -1753,6 +1871,7 @@ impl Reader {
         redirects: Vec<Redirect>,
         stdin: Option<Arc<Word>>,
     ) -> Done {
+        self.spend(copies(&words) / 16)?;
         let mut set: Vec<(String, Word)> = Vec::new();
         for (name, values) in &self.vars {
             match values {
@@ -1770,7 +1889,9 @@ impl Reader {
             return Err(Fail::Limit(TOO_MANY.to_string()));
         }
         self.spend(self.dirs.len())?;
-        self.weigh(words.iter().chain(set.iter().map(|(_, v)| v)))?;
+        self.weigh(&words)?;
+        // 變數在給值時算過長度，這裡只算抄一份：不然放了一大段文字的變數，後面平常的指令會被擋。
+        self.spend(set.iter().map(|(_, v)| 1 + v.size() / 64).sum())?;
         let order = self.pinned.unwrap_or(self.next * 2 + 1);
         self.next += 1;
         let run = Run {
@@ -1781,8 +1902,8 @@ impl Reader {
             dirs: self.dirs.clone(),
             here: self.here.clone(),
             wraps: self.wraps.clone(),
-            background: self.background,
             stdin,
+            quiet: self.quiet,
         };
         self.runs.push((order, run));
         Ok(())
@@ -1790,6 +1911,7 @@ impl Reader {
 
     /// `cd`、`export`、`read` 這類改到後面的內建指令。
     fn built_in(&mut self, words: &[Word]) -> Done {
+        self.walked |= !named(words, "popd").is_empty();
         let leaves = ["popd", "break", "continue"];
         self.fled |= !named(words, "return").is_empty()
             && self.here.as_ref().map(Word::tidy) != Some(Word::new(NOWHERE));
@@ -1799,7 +1921,14 @@ impl Reader {
         }
         for (args, _) in named(words, "cd").into_iter().chain(named(words, "pushd")) {
             let is_flag = |w: &Word| w.head().starts_with(['-', '+']) && !w.is("-");
-            match args.into_iter().find(|w| !is_flag(w)) {
+            self.walked = true;
+            let flags = args
+                .iter()
+                .take_while(|w| is_flag(w) && !w.is("--"))
+                .count();
+            let dashes = args.get(flags).is_some_and(|w| w.is("--"));
+            match args.into_iter().nth(flags + usize::from(dashes)) {
+                Some(to) if to.is("-") && self.roams => self.lose(),
                 // 回到上一個：去過的都還留著，不用加。
                 Some(to) if to.is("-") => std::mem::swap(&mut self.here, &mut self.before),
                 Some(to) => self.go(&to)?,
@@ -1906,17 +2035,22 @@ impl Reader {
                 }
             }
         }
+        // `exec {D}<檔`：`D` 變成一個數字。
+        for w in words.iter().filter_map(Word::text) {
+            let var = w.strip_prefix('{').and_then(|w| w.strip_suffix('}'));
+            if let Some(var) = var.filter(|v| is_name(v)) {
+                self.vars.insert(var.to_string(), None);
+                self.arrays.remove(var);
+            }
+        }
         // 看不出內容的 `eval`、讀別的檔：可能改了任何變數。
         for name in ["eval", "source", "."] {
-            if words.first().is_some_and(|w| w.is(name))
-                && (name != "eval" || words[1..].iter().any(|w| w.parts.contains(&Part::Unknown)))
-            {
+            let vague = |args: &[Word]| args.iter().any(|w| w.parts.contains(&Part::Unknown));
+            let found = named(words, name);
+            if (found.iter()).any(|(args, sure)| *sure && (name != "eval" || vague(args))) {
                 self.forget();
                 self.lose();
-                // 裡面可能 `cd` 到任何地方。
-                let any = [Word::unknown()];
-                self.set_dirs(merged(&self.dirs, &any))?;
-                self.all_dirs = merged(&self.all_dirs, &any);
+                self.anywhere()?;
             }
         }
         Ok(())
@@ -1925,6 +2059,7 @@ impl Reader {
     /// 多一個可能的所在資料夾。
     fn go(&mut self, to: &Word) -> Done {
         if to.parts.is_empty() {
+            self.before.clone_from(&self.here); // `cd ""` 留在原地，但 `cd -` 之後就回這裡。
             return Ok(());
         }
         // `cd .?`、`cd .*`：`sh` 會配到 `..`。
@@ -1988,6 +2123,14 @@ impl Reader {
                 self.sub("sh", &text, false, true)?;
             }
         }
+        // `echo 指令 | parallel`：每一行自己是指令。
+        for (args, sure) in named(words, "parallel") {
+            if args.iter().all(|w| w.head().starts_with('-'))
+                && let Some(text) = self.stdin.clone()
+            {
+                self.sub("parallel", &text, sure, true)?;
+            }
+        }
         for name in ["source", "."] {
             for (args, sure) in named(words, name).into_iter().filter(|(_, sure)| *sure) {
                 let from_stdin = args.first().is_some_and(is_stdin);
@@ -2036,7 +2179,10 @@ impl Reader {
         // 這幾個在同一個 shell 裡跑，裡面的 `cd` 會留到外面。
         let same = ["eval", "source", ".", "trap", "alias"].contains(&shell);
         // 另一個 shell 只看得到 export 過的：沒 export 的在裡面是空的，兩種都看。
-        let vars = (!same).then(|| (self.vars.clone(), self.arrays.clone(), self.ifs, self.blind));
+        let vars = match same {
+            true => None,
+            false => Some((self.copied()?, self.ifs, self.blind)),
+        };
         if !same {
             (self.vars.values_mut().flatten()).for_each(|v| v.push(Word::default()));
             self.arrays.values_mut().for_each(|l| l.push(Vec::new()));
@@ -2046,6 +2192,7 @@ impl Reader {
         // （`trap 'cd 原地' DEBUG; cd ..` 每次都被拉回原地）。
         let later = ["trap", "alias"].contains(&shell);
         let was = (self.here.clone(), self.before.clone());
+        let walked = std::mem::replace(&mut self.walked, false);
         if later && self.here.is_some() {
             self.here = Some(Word::new(NOWHERE));
         }
@@ -2066,9 +2213,9 @@ impl Reader {
             if same || done.is_err() {
                 return done;
             }
-            let was = (r.wraps.clone(), r.background, r.depth, r.shells, r.pinned);
+            let was = (r.wraps.clone(), r.depth, r.shells, r.pinned);
             let done = r.functions();
-            (r.wraps, r.background, r.depth, r.shells, r.pinned) = was;
+            (r.wraps, r.depth, r.shells, r.pinned) = was;
             done
         });
         self.shells -= 1;
@@ -2076,9 +2223,11 @@ impl Reader {
             self.later = queue;
         }
         if let Some(vars) = vars {
-            (self.vars, self.arrays, self.ifs, self.blind) = vars;
+            ((self.vars, self.arrays), self.ifs, self.blind) = vars;
         }
-        if (!sure || later) && self.here != here {
+        let walks = std::mem::replace(&mut self.walked, walked);
+        self.walked |= walks && same;
+        if (!sure && self.here != here) || (later && walks) {
             self.lose();
         } else if later {
             (self.here, self.before) = was;
@@ -2099,6 +2248,7 @@ impl Reader {
             Some(Some(list)) => list.clone(),
             Some(None) => return vec![Word::unknown()],
             None if name == "HOME" => vec![Word::new(&self.home)],
+            // 16 個：進出 4 個不同的資料夾；再多就每個都列，後面的字會一直乘上去。
             None if name == "PWD" && self.dirs.len() <= 16 => self.dirs.to_vec(),
             None => return vec![Word::unknown()],
         };
@@ -2121,7 +2271,7 @@ impl Reader {
                     alts.push(words);
                 }
             }
-            all = self.product(all, &alts, vec![Word::unknown()]);
+            all = self.product(all, alts, vec![Word::unknown()], Word::size)?;
             self.weigh(all.iter().flatten())?;
         }
         Ok(all)
@@ -2162,19 +2312,36 @@ impl Reader {
         }))
     }
 
-    /// 每一種 `left` 接每一種 `right`；太多就整個當 `lost`。
-    fn product<T: Clone>(&mut self, left: Alts<T>, right: &Alts<T>, lost: Vec<T>) -> Alts<T> {
+    /// 每一種 `left` 接每一種 `right`；太多就整個當 `lost`。`right` 只有一種時接在後面，不重抄前面的。
+    fn product<T: Clone>(
+        &mut self,
+        mut left: Alts<T>,
+        mut right: Alts<T>,
+        lost: Vec<T>,
+        size: fn(&T) -> usize,
+    ) -> Done<Alts<T>> {
+        let sum = |all: &Alts<T>| -> usize { all.iter().flatten().map(size).sum() };
         if left.len() * right.len() > MAX_ALTS {
             self.wide = true;
-            return vec![lost];
+            return Ok(vec![lost]);
         }
+        if let [one] = right.as_mut_slice() {
+            self.spend(left.len() * one.iter().map(size).sum::<usize>() / 4)?;
+            if let [only] = left.as_mut_slice() {
+                only.append(one);
+            } else {
+                left.iter_mut().for_each(|a| a.extend(one.iter().cloned()));
+            }
+            return Ok(left);
+        }
+        self.spend((sum(&left) * right.len() + left.len() * sum(&right)) / 16)?;
         let mut out = Vec::with_capacity(left.len() * right.len());
         for a in &left {
-            for b in right {
+            for b in &right {
                 out.push(a.iter().chain(b).cloned().collect());
             }
         }
-        out
+        Ok(out)
     }
 
     fn pieces(&mut self, list: &[word::WordPieceWithSource], quoted: bool) -> Done<Alts<Bit>> {
@@ -2187,11 +2354,12 @@ impl Reader {
                 if ["${", "$(", "$[", "`"].iter().any(|x| plain.contains(x)) {
                     return unread("看不懂的 $");
                 }
+                plain.drain(..plain.trim_end_matches('$').len()); // 只有最後的 `$` 會跟下一段湊成一種。
             } else {
                 plain.clear();
             }
             let alts = self.piece(&p.piece, quoted)?;
-            all = self.product(all, &alts, vec![Bit::Part(Part::Unknown)]);
+            all = self.product(all, alts, vec![Bit::Part(Part::Unknown)], Bit::size)?;
         }
         Ok(all)
     }
@@ -2239,7 +2407,9 @@ impl Reader {
                     s.clone()
                 };
                 let from = self.runs.len();
+                let quiet = std::mem::replace(&mut self.quiet, false);
                 self.inside(Wrap::Subst, true, |r| r.program(s))?;
+                self.quiet = quiet;
                 let alts = values(vec![self.printed(from)], quoted);
                 self.cut(alts, quoted)
             }
@@ -2269,7 +2439,7 @@ impl Reader {
         };
         let name = run.words.first().and_then(Word::text).unwrap_or_default();
         let flag = run.words.get(1).is_some_and(|w| w.head().starts_with('-'));
-        if flag || !(name == "echo" || (name == "cat" && run.words.len() == 1)) {
+        if flag || run.quiet || !(name == "echo" || (name == "cat" && run.words.len() == 1)) {
             return Word::unknown();
         }
         self.wraps.push(Wrap::Subst);
@@ -2435,7 +2605,7 @@ impl Reader {
                     *bits = std::mem::take(bits).into_iter().flat_map(spaces).collect();
                 }
             }
-            out = self.product(out, &alts, vec![Bit::Part(Part::Unknown)]);
+            out = self.product(out, alts, vec![Bit::Part(Part::Unknown)], Bit::size)?;
         }
         Ok(out)
     }
@@ -2819,6 +2989,32 @@ fn fill_xargs(words: &mut Vec<Word>, given: Option<&str>) {
             Some(t) => words.extend(t.split_whitespace().map(Word::new)),
             None => words.push(Word::unknown()),
         },
+    }
+}
+
+/// `parallel 指令 {} ::: 值`：代進去的字看不出來；沒寫 `{}` 就接在指令最後。只有 `:::` 沒有指令的，值自己就是指令。
+fn fill_parallel(words: &mut Vec<Word>, from: usize) {
+    let cut = words.iter().position(|w| w.head().starts_with(":::"));
+    let cut = cut.unwrap_or(words.len());
+    let template = from..cut.max(from);
+    if words[template.clone()]
+        .iter()
+        .all(|w| w.head().starts_with('-'))
+    {
+        return;
+    }
+    let mut filled = false;
+    for w in &mut words[template] {
+        for mark in [
+            "{}", "{.}", "{/}", "{//}", "{/.}", "{#}", "{1}", "{2}", "{3}",
+        ] {
+            let new = replaced(w, mark, &Word::unknown());
+            filled |= new != *w;
+            *w = new;
+        }
+    }
+    if !filled {
+        words.insert(cut, Word::unknown());
     }
 }
 

@@ -317,7 +317,7 @@ fn keeps_every_possible_directory() {
     assert!(dirs(&many).len() < 200);
 }
 
-/// 變數、轉向、背景、包在哪裡。
+/// 變數、轉向、包在哪裡。
 #[test]
 fn records_how_each_run_happens() {
     let last = |c: &str| line(c).runs.pop().unwrap();
@@ -355,16 +355,6 @@ fn records_how_each_run_happens() {
     );
     assert_eq!(to("{ a; } > f; (b) > g; while c; do d; done > h").len(), 3);
     assert_eq!(to("f() { a; } > g; f"), [(true, "g".into())]);
-
-    let back = |c: &str| {
-        line(c)
-            .runs
-            .iter()
-            .map(|r| r.background)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(back("(a; b) & c"), [true, true, false]);
-    assert_eq!(back("bash -c 'a' & b"), [true, true, false]);
 
     let shell = |s: &str| Wrap::Shell(s.to_string());
     assert_eq!(last("bash -c '(a)'").wraps, [shell("bash"), Wrap::Subshell]);
@@ -816,6 +806,15 @@ f() { zz $S; }; S=push; f; for S in *.txt; do echo $S; done
 (( a; zz push ) )
 ((a⏎zz push) )
 ((cat <<n⏎hi⏎n⏎) ); zz push
+X=ls; builtin source ./e2; $X push
+X=$(echo status >/dev/null); zz $X push
+X=$(echo status >&2); zz $X push
+D=status; exec {D}</dev/null; zz $D push
+parallel zz {} ::: push
+parallel zz ::: push
+echo push | parallel zz
+echo 'zz push' | parallel
+parallel 'cd {}; zz push' ::: ../../repo
 "##;
 
 #[test]
@@ -1144,6 +1143,25 @@ const HERE: &str = r##"
 -｜cd web && no || zz t
 /w/j1/web,/w/j1｜cd web && ls || exit 1; zz t2; cd ..; zz t
 -,/w/j1/web｜cd web || { zz t2; exit 1; }; zz t
+-｜D=a; f() { cd $D; ok; cd ..; }; D=a/b; f; zz t
+-｜D=a; f() { cd $D; ok; cd ..; }; f; D=a/b; f; zz t
+-,-｜D=a; g() { cd $D && zz u; cd ..; }; D=..; g; zz t
+/w/j1｜f() { cd a; ok; cd ..; }; f; zz t
+-｜f() { cd /tmp; ok; cd - >/dev/null; }; cd web; f; cd -; zz t
+-｜f() { cd a; ok; cd ..; }; cd web; f; cd -; zz t
+/w/j1/web｜X=; cd web; cd "$X"; cd -; zz t
+-｜builtin source ./e1; zz t
+-｜command . ./e1; zz t
+-｜builtin eval "$(cat e1)"; zz t
+?｜cd $(echo web >/dev/null); zz t
+?｜D=$(echo web >&2); cd "$D"; zz t
+?｜D=$({ echo web; } >&2); cd "$D"; zz t
+/w/j1/web｜cd $(echo web 2>/dev/null); zz t
+/w/j1/-foo｜mkdir -p ./-foo; cd -- -foo; zz t
+?｜D=web; exec {D}</dev/null; cd $D; zz t
+?｜D=web; coproc D { ok; }; cd $D; zz t
+-｜if cd web; then x; else zz t; fi
+-｜trap 'cd $D; ok; cd ..' DEBUG; D=a/b; zz t
 "##;
 
 #[test]
@@ -1175,6 +1193,7 @@ fn says_where_only_when_sure() {
         "source x; y",
         "eval \"$X\"; y",
         "git -C .. submodule foreach 'y'",
+        "D=a; f() { cd $D; }; D=../../repo; f; y",
     ] {
         assert!(dirs(c).contains(&"<?>".to_string()), "{c}");
     }
@@ -1205,6 +1224,7 @@ fn survives_huge_commands() {
             .collect()
     };
     let loops = "for a in {1..64}; do for b in {1..64}; do ";
+    let adds = "true && A+=(b); ".repeat(6);
     let deep = "括號、if、迴圈疊太多層";
     let much = "迴圈展開太多";
     // 空字串：讀得懂、看得到 `zz push`；`~`：讀得懂就好；其他是讀不懂的原因。
@@ -1232,8 +1252,8 @@ fn survives_huge_commands() {
         ("~", n("`", 20_000)),
         ("~", format!("echo {}", n("[", 100_000))),
         ("~", format!("echo {}/]", n("[", 100_000))),
-        ("~", format!("curl{}", n(" a", 60_000))),
-        ("~", format!("X='{}'; y $X; y $X; y $X", n("b ", 10_000))),
+        (much, format!("curl{}", n(" a", 60_000))),
+        (much, format!("X='{}'; y $X; y $X; y $X", n("b ", 10_000))),
         ("~", doubled("$Q")),
         ("展開出來的字太長", doubled("aaaaaaaaaa")),
         (much, format!("{long}curl {}", n("$P8 ", 40))),
@@ -1245,6 +1265,38 @@ fn survives_huge_commands() {
         (much, n("nohup ", 3_000) + "zz push"),
         (much, cds(300)),
         (much, cds(500)),
+        // 中間有空白的括號、一層套一層的 `case`，套件一樣每層加倍。
+        (deep, n("( ", 30)),
+        (deep, n("( ", 28) + "a;b" + &n(" )", 28)),
+        (deep, n("case x in x) ", 30)),
+        (deep, format!("bash -c '{}'", n("( ", 40))),
+        // `calls` 會照看不出來的字、重複的名字各抄一份；一個字接很多段；大陣列一直抄；不起程式的迴圈。
+        (much, n("$a ", 20_000)),
+        (much, format!("env{}", n(" sh", 8_000))),
+        (
+            much,
+            format!("find{} -exec x{} \\;", n(" $a", 8_000), n(" b", 8_000)),
+        ),
+        (much, format!("{long}zz \"{}\"", n("$P6", 4_000))),
+        (much, format!("echo \"{}\"", n("$ ", 50_000))),
+        ("~", format!("echo {}", n("'a'", 30_000))),
+        (
+            much,
+            format!(
+                "L='{}'; A=($L); {adds}{}",
+                n("a ", 500),
+                n("f() { x; }; ", 3_000)
+            ),
+        ),
+        (
+            much,
+            format!(
+                "{}{}{}",
+                n("for i in 1 2; do ", 13),
+                n("((1)); ", 300),
+                n("done; ", 13)
+            ),
+        ),
         // 每一種只有一道上限擋得住。
         ("指令包指令超過 8 層", n("eval ", 9) + "x"),
         (
@@ -1268,6 +1320,27 @@ fn survives_huge_commands() {
         ),
         ("可能的資料夾超過 1024 個", places(11)),
         // 平常會寫的，要讀得懂。
+        (
+            "",
+            format!(
+                "B=$(cat <<'E'\n{}\nE\n); {}zz push",
+                n("中", 4_700),
+                n("x a; ", 200)
+            ),
+        ),
+        (
+            "",
+            format!(
+                "git add{}; zz push",
+                (0..4_000)
+                    .map(|i| format!(" d{i}/index.ts"))
+                    .collect::<String>()
+            ),
+        ),
+        (
+            "",
+            format!("python3 - <<'E'\n{}\nE\nzz push", n("\"((\",\n", 12)),
+        ),
         ("", n("env ", 60) + "zz push"),
         ("", cds(20)),
         ("", places(9)),
@@ -1298,6 +1371,12 @@ fn survives_huge_commands() {
     let one = |(want, command): &(&str, String)| {
         let started = Instant::now();
         let got = read(command, Path::new(CWD), Path::new("/home/u"));
+        // 規則會在自己的執行緒上找好幾個名字，那段沒有時限，一起量。
+        if let Ok(l) = &got {
+            for name in ["git", "gh", "sh", "a"] {
+                l.calls(name);
+            }
+        }
         let took = started.elapsed();
         let push = |l: &Line| l.calls("zz").iter().any(|c| c.args[0].is("push"));
         let ok = match &got {
