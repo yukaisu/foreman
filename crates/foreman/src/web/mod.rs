@@ -56,6 +56,9 @@ use tokio::sync::oneshot;
 /// 沒給 `--web-port` 時用的埠。舊的看板網頁用 7331，兩個同時開互不干擾。
 pub const DEFAULT_PORT: u16 = 7341;
 
+/// 測試環境那套的埠。正本在 `scripts/stage.sh` 的 `WEB_PORT`（tests/guard_control.rs 比著）。
+pub const STAGE_PORT: u16 = 7345;
+
 /// 送來的內容最多多大；開發用的假後端一樣。按鈕送出最長的是使用者打的一段字。
 const MAX_BODY: usize = 64 * 1024;
 
