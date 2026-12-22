@@ -2918,6 +2918,10 @@ fn row_77_an_open_editor_holds_the_ai_until_it_is_closed() {
     assert_eq!(b.why, watch_gate::Why::EditorOpen);
     assert!(b.raw.starts_with(watch_gate::EDITOR_OPEN_ROW), "{}", b.raw);
     assert!(gate.editor_health().is_none(), ".key 不讀，不算讀不懂");
+    // 在終端機接回的登記寫 `cli`，一樣算你開著。
+    register(&r, "1.json", "sess-1", "cli", None);
+    r.tick();
+    assert!(r.starts().is_empty(), "終端機開著時不起 AI");
     std::fs::remove_file(sessions_dir(&r.runs).join("1.json")).unwrap();
     r.tick();
     assert_eq!(r.starts(), vec![r.unit(job, 1)], "關掉後下一輪就起");

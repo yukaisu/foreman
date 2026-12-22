@@ -85,10 +85,10 @@ pub struct Blocked {
 pub const NO_AGE_GATE_ROW: &str =
     "少了「新版套件滿 7 天才准裝」那道保護，AI 一支都不起；設好那道擋、重開控制程式就接著做";
 /// 編輯器開著那段對話時，那件工作列上那一句。
-pub const EDITOR_OPEN_ROW: &str = "你在編輯器開著這段對話，關掉那個分頁就接著做";
+pub const EDITOR_OPEN_ROW: &str = "你開著這段對話，打 /exit 或關掉那個視窗就接著做";
 /// 登記讀不懂時頁頂那一句的開頭（後面接哪一筆、怎麼讀不懂）。
 pub const EDITOR_UNREADABLE: &str =
-    "編輯器偵測讀不懂登記，現在不會擋（你在編輯器開著的對話，控制程式也可能接著寫）";
+    "編輯器偵測讀不懂登記，現在不會擋（你開著的對話，控制程式也可能接著寫）";
 pub const NO_AGE_GATE_HEALTH: &str = "少了「新版套件滿 7 天才准裝」那道保護，AI 一支都不起。補法：啟動時加 --ai-path-prepend <放那道擋的資料夾>";
 /// 沒給 gitleaks 時頁頂那一句（`outbound`：推送與開 PR 前查金鑰）。
 pub const NO_GITLEAKS_HEALTH: &str =
