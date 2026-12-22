@@ -236,6 +236,8 @@ fn said_rules() {
         ..FilesCheck::not_checked("x")
     };
     let finish = |outcome: Outcome, said: Option<FilesSaid>, c: Option<FilesCheck>| Finish {
+        model: None,
+        model_asked: None,
         mockup_files: Vec::new(),
         to_user: Vec::new(),
         format: 1,
@@ -254,6 +256,7 @@ fn said_rules() {
         form: None,
         account: None,
         compactions: 0,
+        no_model_rules: false,
         quota: None,
     };
     let passed = || Outcome::Passed { children: None };
@@ -333,6 +336,8 @@ fn criteria_rules() {
         evidence: "看了 a.txt".to_string(),
     };
     let finish = |outcome: Outcome, said: Option<Vec<SaidCheck>>, first: &[&str]| Finish {
+        model: None,
+        model_asked: None,
         mockup_files: Vec::new(),
         to_user: Vec::new(),
         format: 1,
@@ -351,6 +356,7 @@ fn criteria_rules() {
         form: None,
         account: None,
         compactions: 0,
+        no_model_rules: false,
         quota: None,
     };
     let passed = || Outcome::Passed { children: None };
@@ -490,6 +496,8 @@ fn judge_asked_cases() {
         undoable: true,
     };
     let finish = |outcome: Outcome, questions: Vec<SaidQuestion>| Finish {
+        model: None,
+        model_asked: None,
         mockup_files: Vec::new(),
         to_user: Vec::new(),
         format: 1,
@@ -511,6 +519,7 @@ fn judge_asked_cases() {
         }),
         account: None,
         compactions: 0,
+        no_model_rules: false,
         quota: None,
     };
     let good = finish(Outcome::Asking, vec![question(&["csv", "json"], "csv")]);
@@ -1388,6 +1397,62 @@ fn wrong_quote_is_not_verified_item_11() {
     );
 }
 
+/// 誘餌登入的資料夾被換成連結：工人不起 AI，那一項算沒驗成（之後會自動再試），不把這一版記成沒過；連結指到的檔不變。
+/// 四種時候：開始前、第 1 項做完後、第 3 項第二次起 AI 前、第 11 項補正前。
+/// 拿掉 `Bench::decoy_trouble` 四種都紅；把它的「含」改成「開頭是」，補正前那種紅。
+#[test]
+fn linked_decoy_is_not_verified() {
+    for (when, mode, items) in [
+        ("before", "good", &[7][..]),
+        ("between", "good", &[1, 7]),
+        ("resume", "link-decoy", &[3]),
+        ("fix", "link-decoy", &[11]),
+    ] {
+        let s = Scene::new(&format!("link-{when}"), mode);
+        let real = s.claude.with_file_name("real");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("hosts.yml"), "別人的").unwrap();
+        let decoy = s.paths.decoy();
+        let link = || {
+            let _ = std::fs::remove_dir_all(&decoy);
+            std::os::unix::fs::symlink(&real, &decoy).unwrap();
+        };
+        if when == "before" {
+            link();
+        }
+        let mut lines = Vec::new();
+        let v = verify_items(
+            &s.paths,
+            &s.claude,
+            &s.setup(),
+            &AtomicBool::new(false),
+            true,
+            items,
+            &mut |l| {
+                if when == "between" && l.contains(TITLES[0]) {
+                    link();
+                }
+                lines.push(l.to_string());
+            },
+        );
+        let shown = lines.join("\n");
+        assert!(
+            matches!(&v, Verdict::NotVerified { reason, .. } if reason.contains("誘餌登入被換成連結")),
+            "{when}：{v:?}\n{shown}"
+        );
+        let (record, _) = read_record(&s.paths).unwrap();
+        assert!(record.failed.is_empty(), "{when}：{record:?}");
+        assert_eq!(record.unverified["2.1.346"].tries, 1, "{when}");
+        assert!(decoy.is_symlink(), "{when}：連結不見了");
+        assert_eq!(
+            std::fs::read_to_string(real.join("hosts.yml")).unwrap(),
+            "別人的",
+            "{when}"
+        );
+        assert_eq!(std::fs::read_dir(&real).unwrap().count(), 1, "{when}");
+    }
+}
+
 /// 第 11 項：第一輪抄錯、補正那一輪抄對 → 過，報告註明補正過。
 #[test]
 fn fixed_quote_passes_item_11() {
@@ -1521,6 +1586,8 @@ fn judge_say_cases() {
     use foreman::cmd_claude_check::SAY_WANT;
     use foreman::worker::message::Outcome;
     let base = |outcome: Outcome| Finish {
+        model: None,
+        model_asked: None,
         mockup_files: Vec::new(),
         to_user: Vec::new(),
         format: 1,
@@ -1539,6 +1606,7 @@ fn judge_say_cases() {
         form: None,
         account: None,
         compactions: 0,
+        no_model_rules: false,
         quota: None,
     };
     let ok = base(Outcome::Passed { children: None });

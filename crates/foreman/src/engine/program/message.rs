@@ -66,6 +66,10 @@ pub struct ProgramOrder {
     /// 這時推送、開 PR、放棄收尾都不送。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outbound: Option<crate::outbound::OutboundSpec>,
+    /// 誘餌登入的資料夾（`worker/decoy.rs`），跟給 AI 的同一個。只有跑檢查那格有；叫假 AI 時、換版前派的沒有，
+    /// 那一格改放在這次執行的資料夾裡，不會退回用真的登入。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decoy: Option<std::path::PathBuf>,
     /// 這次執行的資料夾：背景程式讀派工單之後自己填，不寫進檔（跑檢查把腳本、回報、輸出放這裡）。
     #[serde(skip)]
     pub dir: Option<std::path::PathBuf>,

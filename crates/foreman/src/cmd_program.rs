@@ -5,6 +5,8 @@
 //! 照 `engine::program::BACKGROUND` 挑函式做 → 寫 `program-result.json`。結果已經在就不做（同一次執行被重起）。
 //! 做到一半出錯寫「沒做完」，工作停下等你；被砍掉不寫結果，控制程式判「工人不見了」換執行編號重派，
 //! 那個動作自己認得做到哪（見各動作的檔頭）。
+//!
+//! 只給控制程式起：工作裡的 AI 下的不做、回 2，什麼都不寫（`who::not_from_a_job`）。
 
 use crate::engine::program::message::{
     FORMAT, ProgramFinish, ProgramOutcome, RESULT_FILE, read_order, write_finish,
@@ -22,6 +24,19 @@ const BEAT_EVERY: Duration = Duration::from_secs(10);
 const MIN_BEAT: Duration = Duration::from_millis(10);
 
 pub fn main(dir: &Path) -> u8 {
+    if let Err(why) =
+        crate::who::not_from_a_job(std::process::id(), &crate::who::Roots::real(), &|name| {
+            std::env::var_os(name)
+        })
+    {
+        eprintln!("{why}");
+        return crate::exit::BAD_INPUT;
+    }
+    work(dir)
+}
+
+/// 真的做事那段，不查是誰叫的：測試在自己的程式裡直接叫這個（測試常由工作裡的 AI 跑，環境有工作記號）。
+pub fn work(dir: &Path) -> u8 {
     if dir.join(RESULT_FILE).exists() {
         return EXIT_OK;
     }
@@ -51,6 +66,8 @@ pub fn main(dir: &Path) -> u8 {
                 account: None,
                 quota: None,
                 doing: None,
+                model: None,
+                model_asked: None,
             };
             // 寫不進去：這一次跳過，下一次再寫。
             let _ = write_beat(&beat_dir, &beat);

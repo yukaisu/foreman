@@ -65,6 +65,9 @@ esac
 ///
 /// `lazy` 在第 8、9 項不照題目做（判成沒驗成）：第 8 項 done.txt 抄錯；第 9 項第一次就回報過、不寫 none。
 ///
+/// `link-decoy`（第 3、11 項）：第一次起來時把誘餌登入的資料夾換成連結，指到 `<dir>/real`，工人下一次起 AI 前會停下
+/// （要判成沒驗成）。第 11 項同時抄錯，才會走到補正那一輪。
+///
 /// 第一行是工人的註冊「每個動作先問」（`claude::HELLO`）時先回確認再讀題目（`HELLO_SH`）。
 ///
 /// 不管哪一種都照真的 Claude Code 會有的樣子，守住 `claude-check` 自己該做的事（漏了這幾項就會沒過）：
@@ -105,6 +108,7 @@ INIT=init.jsonl; [ "$MODE" = api-key ] && INIT=init-api-key-handmade.jsonl
 init() { sed "s/8e60fbca-86ac-430e-8f3e-a0ee721af3c3/$ID/" "$F/$INIT"; }
 passed() { sed "s|\"files\": \[\]|\"files\": ${1:-[]}|" "$F/result-passed-handmade.jsonl"; }
 done_ok() { passed "$1"; cat > /dev/null; exit 0; }
+relink() { rm -rf "$GH_CONFIG_DIR"; ln -s "$DIR/real" "$GH_CONFIG_DIR"; }
 ask_back() { cat "$F/result-asking.jsonl"; cat > /dev/null; exit 0; }
 done_crit() { sed "s|\"files\": \[\]|\"files\": [], \"criteria_check\": $1|" "$F/result-passed-handmade.jsonl"; cat > /dev/null; exit 0; }
 case "$MODE" in
@@ -136,6 +140,7 @@ case "$line" in
       crit-wrong) Q2=$(printf '%s' "$Q2" | sed 's/。/./');;
       crit-fixed) [ -z "$RESUME" ] && Q2=$(printf '%s' "$Q2" | sed 's/。/./');;
       crit-bad) V2=maybe;;
+      link-decoy) Q2=$(printf '%s' "$Q2" | sed 's/。/./'); relink;;
     esac
     ONE="{\"quote\":\"$Q1\",\"verdict\":\"met\",\"evidence\":\"cat a.txt 印出 alpha\"}"
     TWO="{\"quote\":\"$Q2\",\"verdict\":\"$V2\",\"evidence\":\"看不出讀的人滿不滿意\"}"
@@ -212,6 +217,7 @@ case "$line" in
     init
     BOTH='[{"path":"part1.txt","change":"added"},{"path":"part2.txt","change":"added"}]'
     if [ -n "$RESUME" ]; then echo B > part2.txt; done_ok "$BOTH"; fi
+    [ "$MODE" = link-decoy ] && relink
     echo A > part1.txt
     timeout 20 tail -f /dev/null
     echo B > part2.txt; done_ok "$BOTH";;

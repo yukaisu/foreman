@@ -1,0 +1,1 @@
+{"type": "system", "subtype": "permission_denied", "tool_name": "Read", "tool_use_id": "toolu_x", "decision_reason_type": "other", "decision_reason": "--restricted: path outside the working directory", "message": "/etc/hostname is outside /work; --restricted confines the file tools to the working directory.", "session_id": "05dd42d7-420d-4694-aa58-d5d85d99d74f"}

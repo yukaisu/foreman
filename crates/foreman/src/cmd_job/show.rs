@@ -166,7 +166,13 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         Ok(d) => text::denied_items(d),
         Err(e) => return report(ctx, &e),
     };
-    print_history(ctx, job, &history, &denied, table, &tables, &checked, now);
+    let runs = match reader.runs(job) {
+        Ok(r) => r,
+        Err(e) => return report(ctx, &e),
+    };
+    print_history(
+        ctx, job, &history, &runs, &denied, table, &tables, &checked, now,
+    );
     print_checks_way_on(ctx, job, &read, &steps, &history, latest.as_ref());
     let may_go = foreman_core::place::may_go(row.place, row.started);
     print_talks(ctx, &reader, job, &row.job.status, may_go, row.version, now);
@@ -342,7 +348,18 @@ fn unreadable(ctx: &Ctx, reader: &Reader, u: &Unreadable) -> u8 {
                 Err(e) => return report(ctx, &e),
             };
             let (tables, checked) = (Switched::new(), BTreeMap::new());
-            print_history(ctx, u.id, &history, &denied, None, &tables, &checked, now);
+            // 沒有步驟表、分不出哪格叫 AI，不印模型。
+            print_history(
+                ctx,
+                u.id,
+                &history,
+                &[],
+                &denied,
+                None,
+                &tables,
+                &checked,
+                now,
+            );
         }
         Err(e) => return report(ctx, &e),
     }
@@ -471,6 +488,7 @@ fn print_checks_way_on(
 }
 
 /// 歷史從第一筆換版的 `from` 那份表開始印（沒換過就是工作現在那份），遇到換版換成 `to` 那份。
+/// `runs` 是這件工作每次執行的列，「開始做」那行接上那次實際用的模型。
 /// `denied` 是 AI 被擋下的動作，照時間插在中間、沒有序號（它不是工作往下走的一步）：同一時間歷史先印；
 /// 比最後一筆歷史晚的（正在跑的那一格）印在結尾。
 #[allow(clippy::too_many_arguments)]
@@ -478,6 +496,7 @@ fn print_history(
     ctx: &Ctx,
     job: JobId,
     history: &[HistoryRow],
+    runs: &[RunRow],
     denied: &[(Millis, DeniedItem)],
     current: Option<&Table>,
     tables: &Switched,
@@ -530,6 +549,10 @@ fn print_history(
             && let Some(counts) = checked.get(&run)
         {
             line.push_str(&format!("：{counts}"));
+        }
+        if let Note::Entered { step, run, .. } = h.note {
+            let row = runs.iter().find(|r| r.run == run);
+            line.push_str(&text::model_tail(steps.is_ai(step), row));
         }
         say(&format!(
             "{:>4}  {}  {}  {line}",

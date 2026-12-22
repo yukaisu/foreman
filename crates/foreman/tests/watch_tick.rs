@@ -491,6 +491,8 @@ impl Rig {
         let dir = self.dir(job, run);
         std::fs::create_dir_all(&dir).unwrap();
         let f = Finish {
+            model: None,
+            model_asked: None,
             format: FORMAT,
             run: Some(run),
             outcome,
@@ -500,6 +502,7 @@ impl Rig {
             result_line_at: None,
             account: account.map(str::to_string),
             compactions: 0,
+            no_model_rules: false,
             quota,
             files_said: None,
             files_check: None,
@@ -531,6 +534,8 @@ impl Rig {
         let dir = self.dir(job, run);
         std::fs::create_dir_all(&dir).unwrap();
         let b = Beat {
+            model: None,
+            model_asked: None,
             format: FORMAT,
             seq,
             at: self.t,
@@ -2223,6 +2228,62 @@ fn row_61_account_from_result_when_ai_finishes_before_any_beat_is_read() {
     );
 }
 
+/// 回報帶模型：第一次的記進這次執行那一列（連同步驟表的寫法），之後的回報不改。拿掉巡查收回報後送模型那段，這列會紅。
+#[test]
+fn row_61b_beat_model_is_recorded_once() {
+    let mut r = rig("r61b");
+    let job = r.open(AI1);
+    r.tick();
+    let beat = |r: &Rig, seq: u64, model: &str| {
+        r.beat(job, 1, seq, None);
+        let mut b = foreman::worker::message::read_beat(&r.dir(job, 1))
+            .unwrap()
+            .unwrap();
+        b.model = Some(model.to_string());
+        b.model_asked = Some("opus".to_string());
+        write_beat(&r.dir(job, 1), &b).unwrap();
+    };
+    for (seq, model) in [(1, "claude-opus-5-5"), (2, "claude-opus-5-6")] {
+        beat(&r, seq, model);
+        r.tick();
+        let row = r.run_row(job, 1);
+        assert_eq!(row.model.as_deref(), Some("claude-opus-5-5"), "第 {seq} 次");
+    }
+    assert_eq!(asked(&r, job).as_deref(), Some("opus"));
+}
+
+/// 只有結果檔帶模型（AI 一起來就交結果）：那一列結束後也查得到。拿掉收結果前送模型那段，這列會紅。
+#[test]
+fn row_61c_model_from_result_when_no_beat_was_read() {
+    let mut r = rig("r61c");
+    let job = r.open(AI1);
+    r.tick();
+    r.finish_as(job, 1, passed(), None);
+    let mut f = foreman::worker::message::read_finish(&r.dir(job, 1))
+        .unwrap()
+        .unwrap();
+    f.model = Some("claude-opus-5-6".to_string());
+    f.model_asked = Some("opus".to_string());
+    write_finish(&r.dir(job, 1), &f).unwrap();
+    r.tick();
+    assert_eq!(r.status(job), Status::Done);
+    let row = r.run_row(job, 1);
+    assert_eq!(row.model.as_deref(), Some("claude-opus-5-6"));
+    assert_eq!(asked(&r, job).as_deref(), Some("opus"));
+}
+
+/// 第一次執行記的「步驟表寫的模型」。
+fn asked(r: &Rig, job: JobId) -> Option<String> {
+    Connection::open(&r.db)
+        .unwrap()
+        .query_row(
+            "SELECT model_asked FROM runs WHERE job_id = ?1 AND run = 1",
+            [job],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
 /// 換 AI 的環境變數（`claude-check` 第 8 項用）：換掉之後新派的派工單帶新的，已經派出去的不動；回換掉前的那一份，換回後照舊。
 #[test]
 fn row_62_set_ai_env_only_changes_orders_written_after_it() {
@@ -2415,6 +2476,39 @@ fn row_65_unregistered_project_stops_with_the_command_then_retry_goes_on() {
     assert_eq!((ws.ai, ws.control), (places.ai(job), places.control(job)));
     assert_eq!(ws.title, "開資料夾");
     assert_eq!(r.starts(), vec![r.unit(job, run)]);
+}
+
+/// 跑檢查那格的派工單帶的誘餌登入位置，跟給 AI 的是同一個（保護清單擋的也是它）。
+/// 組派工單時不填的話這列紅。
+#[test]
+fn row_79_the_checks_order_points_at_the_same_decoy_as_the_ai() {
+    const CHECKS1: &str = r#"title = "只跑檢查"
+name = "checks1"
+format = 1
+
+[[step]]
+id = "checks"
+kind = "program"
+action = "run-checks"
+script = "w.json"
+"#;
+    let mut r = rig("r79");
+    let decoy = "/d/foreman.db-claude/decoy-gh";
+    let env = BTreeMap::from([("GH_CONFIG_DIR".to_string(), decoy.to_string())]);
+    r.engine.hand_mut().set_ai_env(env);
+    let project = Project {
+        name: "foreman".to_string(),
+        path: "/srv/repo".to_string(),
+        remote: None,
+        branch: "main".to_string(),
+        checks: None,
+    };
+    r.h.set_project(project, By::Program).unwrap();
+    let job = r.open_new(with_files(CHECKS1, "跑檢查"));
+    r.tick();
+    let o = program_order(&r, job, 1);
+    assert_eq!(o.action, "run-checks");
+    assert_eq!(o.decoy.as_deref(), Some(Path::new(decoy)));
 }
 
 /// AI 格子的派工單：這件工作有控制程式那份（開資料夾那格做過）就改用 git 取回、帶那份的位置；
@@ -2805,6 +2899,8 @@ fn row_74_chat_is_relayed_and_what_the_ai_heard_and_said_is_kept() {
         append_ai_said(&r.dir(job, 1), &said).unwrap();
     }
     let b = Beat {
+        model: None,
+        model_asked: None,
         format: FORMAT,
         seq: 1,
         at: r.t,
@@ -3225,6 +3321,30 @@ fn a_missing_guard_file_only_lights_a_reminder() {
     std::fs::write(&file, guard_toml("/srv/keys")).unwrap();
     r.tick();
     assert!(gate.places_health().is_none(), "放好了提醒要收掉");
+}
+
+/// 放誘餌登入的資料夾讀寫都擋，不靠本機保護清單：清單檔不在、沒給清單位置（升版檢查）兩種都要在派工單裡。
+#[test]
+fn the_decoy_is_protected_even_without_a_guard_file() {
+    let decoy = "/d/foreman.db-claude/decoy-gh";
+    for with_file in [true, false] {
+        let mut r = rig_config(&format!("guard-decoy-{with_file}"), None, |c| {
+            c.ai_kind = AiKind::ClaudeCode;
+            c.guard_file = with_file.then(|| c.run_root.with_file_name("guard.toml"));
+            c.ai_env
+                .insert("GH_CONFIG_DIR".to_string(), decoy.to_string());
+        });
+        let job = r.open(AI1);
+        r.tick();
+        let order = read_order(&r.dir(job, 1)).unwrap().unwrap();
+        let places = order.ai.guard.unwrap().places;
+        assert!(
+            places
+                .iter()
+                .any(|p| p.path == Path::new(decoy) && p.read && p.write),
+            "有給清單位置：{with_file}：{places:?}"
+        );
+    }
 }
 
 /// AI 把 `asks.jsonl` 換成管道檔（沒人寫就一直等）：巡查不能停在那裡，結果照收；檔變短了要寫得出來。

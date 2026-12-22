@@ -174,6 +174,9 @@ impl Services for InPlace {
         let (form, bad) = FormSaid::read(Some(&flow_common::full(&order)));
         assert!(bad.is_empty(), "測試給的表格不合格：{bad:?}");
         let finish = Finish {
+            no_model_rules: false,
+            model: None,
+            model_asked: None,
             format: FORMAT,
             run: Some(order.run),
             outcome: Outcome::Passed { children: None },
