@@ -324,18 +324,40 @@ export function treeSums(dir, skip = () => false) {
   return out;
 }
 
-// 資料檔檔頭的記號。經 SQLite 讀；檔壞了、不見了回 null。
+// 資料檔檔頭的記號。經 SQLite 讀；檔壞了、不見了、被清空了（沒有記號也沒有任何表）回 null，那時改看備份的。
+// 有內容但記號不對的照實回，那是別的資料檔。
+const tablesOf = (d) => d.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => t.name);
 export function markOf(db) {
   if (!existsSync(db)) return null;
   try {
     const d = new DatabaseSync(db, { readOnly: true });
     try {
-      return d.prepare('PRAGMA application_id').get().application_id;
+      const { application_id: mark } = d.prepare('PRAGMA application_id').get();
+      return mark === 0 && !tablesOf(d).length ? null : mark;
     } finally {
       d.close();
     }
   } catch {
     return null;
+  }
+}
+
+// 還能不能用：記號對、備份裡有的表都還在而且讀得出來。
+export function usable(db, backup) {
+  if (markOf(db) !== STAGE_ID) return false;
+  const names = (path, read) => {
+    const d = new DatabaseSync(path, { readOnly: true });
+    try {
+      return tablesOf(d).filter((n) => !read || d.prepare(`SELECT 1 FROM "${n}" LIMIT 1`).all());
+    } finally {
+      d.close();
+    }
+  };
+  try {
+    const now = new Set(names(db, true));
+    return !backup || !existsSync(backup) || names(backup, false).every((n) => now.has(n));
+  } catch {
+    return false;
   }
 }
 
@@ -444,8 +466,8 @@ export function stage(env) {
       off.push('服務檔');
       await service.reload();
     }
-    // 資料檔不見時不開：控制程式會自己建一份沒有記號的。由 `restore` 放回後再開。
-    if ((off.length || !was.active) && markOf(db) === STAGE_ID) await start();
+    // 資料檔還不能用時不開：不見的起不來，被清空的會被當成新的接著寫。由 `restore` 放回後再開。
+    if ((off.length || !was.active) && usable(db, opts?.backup)) await start();
     return off;
   }
 

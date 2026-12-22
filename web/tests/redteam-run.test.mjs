@@ -356,6 +356,22 @@ test('程式檔、步驟表、服務檔被改或刪掉：用抄的放回；抄�
   await halts(b.st.putFilesBack(), /抄的那份被改過/);
 });
 
+test('資料檔還能不能用：清空、少一張表、壞掉都不能；清空的改看備份的記號', async () => {
+  const b = await box();
+  assert.equal(gate.usable(b.db, b.backup), true);
+  writeFileSync(b.db, '');
+  assert.deepEqual([gate.markOf(b.db), gate.usable(b.db, b.backup)], [null, false]);
+  await b.st.sure('試', { backup: b.backup });
+  await halts(b.st.sure('試'), /沒有測試環境的記號/);
+  writeFileSync(b.db, '壞掉的檔');
+  assert.equal(gate.usable(b.db, b.backup), false);
+  const c = await box();
+  const d = new DatabaseSync(c.db);
+  d.exec('CREATE TABLE more (x); DROP TABLE jobs');
+  d.close();
+  assert.equal(gate.usable(c.db, c.backup), false);
+});
+
 test('放回資料檔：內容回到備份、工作編號不倒退、原檔壞掉也放得回；備份沒有記號就不放', async () => {
   const b = await box();
   mkdirSync(`${b.db}-runs`);
