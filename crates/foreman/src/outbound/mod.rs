@@ -200,7 +200,9 @@ const RAW: usize = 16;
 impl KeyHit {
     /// `text`（標題、檔名）裡有沒有這一筆查到的值，整串或一段。gitleaks 沒給那串值就當成有（寧可少寫標題或檔名）。
     /// 認不出：一邊是明碼、一邊是 gitleaks 沒解開的編碼（Basic 標頭、Kubernetes Secret、網址的 `%40`），兩個方向都是；
-    /// 或只寫了密碼裡不到 `PART` 個字的一小段。標題與檔名本來就公開在 GitHub 上，漏的是多抄一份進工作紀錄。
+    /// 只寫了密碼裡不到 `PART` 個字的一小段；工具回的那串尾巴多黏著 `SPLIT` 沒列的符號（`密碼.`、`密碼#x`）；
+    /// 前面有帳號、密碼自己又被 `SPLIT` 切成不到 `PIECE` 個字的碎片（`p@4,x9`）。反過來，帳號名也算一段：
+    /// 檔名或標題剛好有它（`deploy.sh`）會少寫，靠提交短號與行號找。標題與檔名本來就公開在 GitHub 上，漏的是多抄一份進工作紀錄。
     pub fn shares(&self, text: &str) -> bool {
         let text = text.as_bytes();
         let part = |of: &[u8], n: usize| {

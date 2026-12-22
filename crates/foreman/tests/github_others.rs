@@ -423,8 +423,8 @@ fn the_reason_never_prints_the_value_the_tool_only_saw_in_the_content() {
     let same = format!("token = \"{long}\"\n");
     let next = format!("token:\n  {long}\n");
     let url = format!("token = {short}\n");
+    let account = format!("admin:{short}");
     // 編碼過的寫法；拼出來，原始碼不放一整串像金鑰的字。
-    let account = format!("'admin:{short}'");
     let blob = "Zm9yZW1h".repeat(3);
     let coded = format!("token = {blob}\n");
     let cases = [
@@ -500,7 +500,7 @@ fn the_reason_never_prints_the_value_the_tool_only_saw_in_the_content() {
             false,
             true,
         ),
-        // 工具把帳號、引號一起包進那串值，標題只寫密碼。
+        // 工具把帳號一起包進那串值（連引號的在 `outbound_real_gitleaks.rs`），標題只寫密碼。
         (
             "c.yml".into(),
             format!("密碼改成 pw={short}。"),

@@ -206,6 +206,7 @@ fn the_merge_reason_never_prints_a_value_from_someone_elses_commit() {
     let long: String = hex.bytes().enumerate().take(40).map(shift).collect();
     let short = "a!b9".to_string();
     let eight = ["k9xQ", "2z7w"].concat();
+    let q = '\'';
     let b = "foreman/1217-1";
     for (value, text) in [
         (&long, format!("api_token = \"{long}\"\n")),
@@ -216,6 +217,10 @@ fn the_merge_reason_never_prints_a_value_from_someone_elses_commit() {
         (
             &eight,
             format!("curl -u \"admin:{eight}\" https://api.internal/v1\n"),
+        ),
+        (
+            &eight,
+            format!("curl -u {q}admin:{eight}{q} https://api.internal/v1\n"),
         ),
         (&eight, format!("cmd --password={eight},db=x run\n")),
         // `api_token = "<值>"` 的 base64：gitleaks 會自己解開。
