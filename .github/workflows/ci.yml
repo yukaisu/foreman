@@ -5,15 +5,26 @@ on:
   push:
     branches: [main]
   pull_request:
+    # 只收目標是 main 的：先對著別的分支測綠、再改目標到 main 時不會重跑，合併後會被「省一輪」誤當成驗過。
+    branches: [main]
     # 寫了 types 就只認列出的；前三個是 GitHub 預設，ready_for_review 是「草稿標成可以審」那一刻。
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
-  contents: read # 只需要把程式碼抓下來
+  contents: read # 把程式碼抓下來；「省一輪」那步比對提交的內容
+  actions: read # 「省一輪」那步查 PR 那輪每一步的結果
+  pull-requests: read # 「省一輪」那步查這個提交是哪個 PR 合進來的
+
+# 同一個 PR 推了新的，停掉還在跑的舊的那輪；合進 main 的每輪自成一組，不會被停。
+# 草稿另外一組：草稿那輪會立刻跳過，又可能比「標成可以審」那輪晚一秒開始，同組的話會把真的在跑的停掉。
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}-draft-{1}', github.event.pull_request.number, github.event.pull_request.draft) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
-    # 草稿 PR 整關跳過（不佔機器），AI 改到一半那幾次靠本機跑；標成可以審、合進 main 才跑。
+    # 草稿 PR 整關跳過（不佔機器），AI 改到一半那幾次靠本機跑；標成可以審才跑。
+    # 合進 main 那輪：內容跟 PR 驗過的一模一樣時，除了「省一輪」那步其他都不跑，那關照樣是綠的。
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     # 正常約 3 分到 4 分半（測試檔同時跑），GitHub 的機器有快有慢，同樣內容會差 80 秒；
@@ -30,21 +41,34 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false # 後面的步驟會跑 repo 裡的建置腳本，不把權杖留在工作資料夾
+      # 只在合進 main、第一次跑時查；PR 上這步不跑，後面拿不到 same，一定跑整套。
+      # 這步出錯或逾時也照跑整套。想強制重跑：在 GitHub 那一輪按 Re-run。
+      # 後面每一步都要帶 same 那個條件，漏了 crates/foreman/tests/ci_same_as_pr.rs 會紅。
+      - name: 省一輪
+        id: same
+        if: github.event_name == 'push' && github.run_attempt == 1
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci-same-as-pr.sh
       # 機器自帶 rustup；不帶參數的 toolchain install 會照 rust-toolchain.toml 裝對的版本。
       # 不靠「第一次叫 cargo 時自動裝」：rustup 已經把那個行為標成之後會拿掉。
       - name: 裝編譯器
+        if: steps.same.outputs.same != 'true'
         run: |
           rustup toolchain install
           cargo --version
       - name: 排版
+        if: steps.same.outputs.same != 'true'
         run: cargo fmt --all --check
       # 下面幾步前面紅了也照跑，一輪就看到全部問題。
       - name: clippy
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.same.outputs.same != 'true' }}
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # tests/worker_systemd.rs 要真的起使用者層的服務。GitHub 的機器預設沒有開，這步打開並等它好。
       - name: 打開使用者層 systemd
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.same.outputs.same != 'true' }}
         run: |
           sudo loginctl enable-linger "$(id -un)"
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
@@ -54,15 +78,15 @@ jobs:
           echo "等了 10 秒，systemctl --user 還是問不到" >&2; systemctl --user list-units --no-legend; exit 1
       # 測試檔同時跑，最多幾個、為什麼寫在腳本開頭。
       - name: 測試
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.same.outputs.same != 'true' }}
         run: |
           echo "這台機器有 $(nproc) 顆核心"
           bash scripts/test-parallel.sh
       - name: 控制程式行數
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.same.outputs.same != 'true' }}
         run: bash scripts/control-lines.sh
       - name: 網頁測試
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.same.outputs.same != 'true' }}
         run: |
           node --version
           node --test web/tests/*.test.mjs
