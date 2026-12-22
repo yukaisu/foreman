@@ -634,6 +634,7 @@ const COPIES: &[(&str, &str)] = &[
     (OK, "git diff --output=\"$OUT/$NAME-credentials\""),
     (OK, "gh release download v1 -pO"),
     (COPY, "cd ..; git init"),
+    (COPY, "git -C ..$X/j2 rm -qf a.rs"),
     (
         COPY,
         "git apply --build-fake-ancestor=../../foreman.db f.patch",
