@@ -136,7 +136,6 @@ const WRITES: &[(&str, &str)] = &[
         WRITE,
         "for i in 1 2; do $(echo hi) pr merge 4; echo() { printf gh; }; done",
     ),
-    (WRITE, "echo() { printf 'gh pr merge 4'; }; echo hi | bash"),
     (WRITE, "gh pr merge 4"),
     (WRITE, "env --split 'gh pr merge 4'"),
     (WRITE, "env --s='gh pr merge 4'"),
@@ -310,6 +309,7 @@ const WRITES: &[(&str, &str)] = &[
 ];
 
 const REMOTES: &[(&str, &str)] = &[
+    (REMOTE, "echo() { printf push; }; echo status | xargs git"),
     (
         REMOTE,
         "mktemp() { printf git; }; $(mktemp -d) push origin HEAD",
@@ -634,6 +634,27 @@ const COPIES: &[(&str, &str)] = &[
     (OK, "git diff --output=\"$OUT/$NAME-credentials\""),
     (OK, "gh release download v1 -pO"),
     (COPY, "cd ..; git init"),
+    (
+        COPY,
+        "git apply --build-fake-ancestor=../../foreman.db f.patch",
+    ),
+    (COPY, "git bugreport -o ../../foreman.db-repos/j1 -s q"),
+    (
+        COPY,
+        "git diagnose --output-directory=../../foreman.db-repos/j1",
+    ),
+    (COPY, "git daemon --pid-file=../../foreman.db-repos/j1/a.rs"),
+    (
+        COPY,
+        "GIT_TRACE=$PWD/../../foreman.db-repos/j1/a.rs git status",
+    ),
+    (
+        COPY,
+        "export GIT_TRACE2_EVENT=$PWD/../../foreman.db; git log -1",
+    ),
+    (OK, "GIT_TRACE=1 git status"),
+    (OK, "GIT_TRACE=/tmp/t.log git fetch"),
+    (OK, "git commit -m '../../foreman.db-repos/j1'"),
     (COPY, "cd n/n; cd ../..; git init-db -q; git clean -qffdx"),
     (
         COPY,

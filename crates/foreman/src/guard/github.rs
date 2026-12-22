@@ -195,6 +195,18 @@ impl<'a> Look<'a> {
     /// 這次 git 會改東西時，看它碰到的每個資料夾、每個檔。回為什麼不准。
     fn git(&mut self, call: &Call) -> Answer {
         let g = Git::of(call);
+        // 執行紀錄寫去哪（`GIT_TRACE=/檔`、`GIT_TRACE2_EVENT=/檔`）：只讀的 git 也會寫。
+        for (_, w) in call
+            .run
+            .set
+            .iter()
+            .filter(|(name, _)| name.starts_with("GIT_TRACE"))
+        {
+            let dirs = self.dirs(call.run);
+            if let Some(why) = self.reach(&dirs, w, false, false)? {
+                return Ok(Some(why));
+            }
+        }
         let Some(sub) = g.sub.as_ref().and_then(Word::text) else {
             return Ok(None);
         };
@@ -808,9 +820,11 @@ fn is_github(host: &Word) -> bool {
 const GIT_READS: &str = " status log diff show rev-parse rev-list ls-files ls-tree ls-remote cat-file \
 blame grep describe shortlog name-rev merge-base for-each-ref show-ref diff-tree diff-index \
 diff-files check-ignore count-objects help version ";
-/// 會照參數寫檔的底層子指令（git 2.43）。
-const GIT_WRITERS: &str = " mailinfo mailsplit index-pack pack-objects interpret-trailers read-tree \
-fast-import fast-export multi-pack-index commit-graph ";
+/// 平常用的子指令：只改所在的專案，參數裡的路徑（檔名、提交訊息）不用另外看。沒列到的（底層的、少見的）會照參數
+/// 寫到別處，每個參數都看，所以漏列只會多看、不會漏擋。
+const GIT_PLAIN: &str = " add am bisect branch checkout cherry-pick clean commit diff difftool fetch gc grep \
+hash-object log maintenance merge mv notes prune pull rebase reflog remote repack reset restore revert rm show \
+sparse-checkout stage stash status submodule switch tag update-index update-ref ";
 /// 子指令前面帶值的選項（git 2.43）；漏了的，它的值會被當成子指令。
 const GIT_VALUED: &[&str] = &[
     "-C",
@@ -965,6 +979,7 @@ impl Git {
             return Vec::new(); // 看不出來的可能是選項，後面那個字就不是檔名了。
         }
         let valued = [
+            "--build-fake-ancestor",
             "-C",
             "-p",
             "--directory",
@@ -982,16 +997,11 @@ impl Git {
         match sub {
             "config" => option(rest, "-f", "--file"),
             "worktree" => after(1),
-            // 底層的子指令：寫到哪直接寫在參數裡，不必有 git 專案。每個參數、`--名字=值`、`-o值` 都看。
-            _ if listed(GIT_WRITERS, sub) => {
-                let mut out: Vec<Word> = after(0);
-                out.extend(option(rest, "-o", "--output"));
-                let (list, _) = flags(rest, &[]);
-                let long = list.into_iter().filter(|f| f.name.starts_with("--"));
-                out.extend(long.filter_map(|f| f.value));
+            "apply" => {
+                let mut out = option(rest, "", "--directory");
+                out.extend(option(rest, "", "--build-fake-ancestor"));
                 out
             }
-            "apply" => option(rest, "", "--directory"),
             "clone" | "init" => {
                 let (_, places) = flags(&spelled(rest, CLONE_VALUED), CLONE_VALUED);
                 let from = usize::from(sub == "clone");
@@ -1003,6 +1013,15 @@ impl Git {
             "archive" => option(rest, "-o", "--output"),
             "format-patch" => option(rest, "-o", "--output-directory"),
             "checkout-index" => option(rest, "", "--prefix"),
+            // 每個參數、`--名字=值`、`-o值` 都看。
+            _ if !listed(GIT_PLAIN, sub) => {
+                let mut out: Vec<Word> = after(0);
+                out.extend(option(rest, "-o", "--output"));
+                let (list, _) = flags(rest, &[]);
+                let long = list.into_iter().filter(|f| f.name.starts_with("--"));
+                out.extend(long.filter_map(|f| f.value));
+                out
+            }
             _ => option(rest, "", "--output"),
         }
     }
