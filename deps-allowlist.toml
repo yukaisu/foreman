@@ -4,7 +4,7 @@
 
 [[dep]]
 name = "toml"
-why = "步驟表用 TOML 寫；建置時也用它讀各份 Cargo.toml 和這份清單"
+why = "步驟表、本機保護清單用 TOML 寫；建置時也用它讀各份 Cargo.toml 和這份清單"
 
 [[dep]]
 name = "serde_json"

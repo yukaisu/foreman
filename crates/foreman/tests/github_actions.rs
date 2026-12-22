@@ -318,7 +318,7 @@ fn merge_sends_back_when_the_pr_moved_after_you_pressed() {
     let o = s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&seen]));
     let why = failed(o.clone());
     assert!(
-        why.contains("在你按合併之後又多了改動")
+        why.contains("在你按合併之後換了一版")
             && why.contains(&seen[..7])
             && why.contains(&other[..7]),
         "{why}"
@@ -343,7 +343,7 @@ fn github_refuses_a_merge_when_a_commit_sneaks_in_after_the_check() {
     s.hub_set(|st| st.faults.sneak_on_merge = true);
     let o = s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&h]));
     let why = failed(o);
-    assert!(why.contains("在你按合併之後又多了改動"), "{why}");
+    assert!(why.contains("在你按合併之後換了一版"), "{why}");
     assert_eq!(main_of(&s), before, "GitHub 拒合");
     assert!(!s.hub_state().calls.iter().any(|c| c.starts_with("merge")));
 }
@@ -380,7 +380,7 @@ fn merge_merges_main_in_reports_conflicts_or_stops_for_a_queue() {
     sh_git(&tmp, &["push", "-q", "origin", "main"]);
     let o = s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&h]));
     assert!(
-        matches!(&o, ProgramOutcome::Conflict { reason } if reason.contains("src/lib.rs")),
+        matches!(&o, ProgramOutcome::Conflict { reason, .. } if reason.contains("src/lib.rs")),
         "{o:?}"
     );
 

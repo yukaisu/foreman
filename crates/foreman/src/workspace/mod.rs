@@ -16,7 +16,7 @@
 //! AI 那份是不可信的：只從控制程式那一側用 `--git-dir`、`--work-tree` 讀它（`Cmd::over`），不在它裡面下 git 指令，
 //! 它自己 `.git` 裡的設定不會被執行。所有 git 指令走 `git.rs`。
 //!
-//! 控制程式那份不准 AI 改：改檔工具由 `guard/rules.rs` 的 `places-by-tool` 擋、直接下的 git 指令由 `guard/github.rs` 的
+//! 控制程式那份不准 AI 改：改檔工具由 `guard/files.rs` 的 `places-by-tool` 擋（位置列在 `guard/machine.rs`）、直接下的 git 指令由 `guard/github.rs` 的
 //! `git-control-copy` 擋。刻意不處理：AI 跟使用者同一個帳號，先寫成程式再去執行、或用 git 以外的指令，還是改得到。
 
 pub mod git;

@@ -16,7 +16,9 @@ mod store_common;
 
 use foreman::store::schema::{MIGRATIONS, migrate};
 use foreman::store::writer::Writer;
-use foreman::store::{ALERT_ACCOUNT, ALERT_CLAUDE_CHECK, ALERT_UPGRADE, AlertWrite, StoreError};
+use foreman::store::{
+    ALERT_ACCOUNT, ALERT_CLAUDE_CHECK, ALERT_MODEL, ALERT_UPGRADE, AlertWrite, StoreError,
+};
 use foreman_core::said::{ALERT_KINDS, DEPTH, KNOW, LINE_NAMES, SPANS, TEXT_KINDS};
 use rusqlite::Connection;
 use std::collections::BTreeSet;
@@ -422,7 +424,12 @@ fn readme_says_who_writes_each_new_table() {
 /// 開始的時間不動（頁頂「幾分鐘前開始」不歸零）；收掉後再開是新的一則。拿掉空原文的檢查這支紅。
 #[test]
 fn program_alerts_refuse_blank_keep_since_and_reopen_as_new() {
-    for kind in [ALERT_ACCOUNT, ALERT_CLAUDE_CHECK, ALERT_UPGRADE] {
+    for kind in [
+        ALERT_ACCOUNT,
+        ALERT_CLAUDE_CHECK,
+        ALERT_UPGRADE,
+        ALERT_MODEL,
+    ] {
         assert!(ALERT_KINDS.contains(&kind), "{kind} 不在 said.rs 的清單上");
     }
     let dir = store_common::temp_dir("stage-four-alerts");

@@ -7,11 +7,11 @@ import { readFile } from 'node:fs/promises';
 import {
   pairText,
   ago, askedQuestion, chatHint, unreadText, childLine, clock, dayLabel, goalDone, headline, idle, idleFrom, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
-  reviewSentence, snoozeChoices, snoozeText, standupHead, sysLines, unpickedNote, waited, waitsText, weekRange, whyText, quizDoneText,
+  reviewSentence, snoozeChoices, snoozeText, standupHead, connText, sysLines, unpickedNote, waited, waitsText, weekRange, whyText, quizDoneText,
   blockedLabel, resetLabel, spanLabel, whenLabel, testsNote, testsVerdict,
   heldText, mergeHeld, nextDue, stoppedBecause, NO_ASKS, GATE_SAY,
   answerHeld, answerLeft, answerLine, hasHeld, shownQuestion,
-  criteriaHead, criteriaStale, criteriaVerdict
+  criteriaHead, criteriaStale, criteriaVerdict, unreviewedText,
 } from '../js/text.js';
 
 const TZ = 'Asia/Taipei';
@@ -317,6 +317,14 @@ test('答完的那頁：沒答過也沒有答案的是跳過，寫「跳過，�
   assert.equal(quizDoneText({ state: 'retry', tries: [], answer: null }), '沒全對，再答一次');
 });
 
+test('右上小燈跟頁頂那條用同一個詞說連不上', () => {
+  assert.equal(connText(true), '連線正常');
+  for (const at of [NOW - 5 * MIN, null]) {
+    const [line] = sysLines(view({ transport: 'down', snapshot: snap({ at }) }));
+    assert.ok(line.bold.startsWith(`${connText(false)}，`), line.bold);
+  }
+});
+
 test('連不上時頁頂那條補一句：會改東西的按鈕先不能按；提醒兩種帶 key 才收得起', () => {
   const lines = sysLines(view({ transport: 'down', snapshot: snap({ upgrade_raw: '換不過去', health: [{ raw: '磁碟快滿', since: NOW }] }) }));
   assert.ok(lines.find((l) => l.kind === 'stale').text.includes('會改東西的按鈕先不能按，看東西照常。'));
@@ -392,6 +400,7 @@ test('額度：幾點重算、停到幾點、標籤字', () => {
   assert.equal(blockedLabel('quota'), '等額度');
   assert.equal(blockedLabel('quota_unknown'), '等額度');
   assert.equal(blockedLabel('no_age_gate'), '沒起 AI');
+  assert.equal(blockedLabel('bad_guard'), '沒起 AI');
   assert.equal(blockedLabel('constructor'), '沒起 AI');
   assert.equal(spanLabel('five_hour'), '5 小時');
   assert.equal(spanLabel('seven_day'), '7 天');
@@ -547,4 +556,13 @@ test('重試中的在做那件，第二行寫做哪件事卡住、試了幾次�
   // 形狀不對（沒有第幾次）照平常寫。
   const odd = { id: 2, title: '工作', ai: { doing: '在改檔', blocked: null, retry: { action: 'merge' } } };
   assert.equal(sentence(odd, 'working', ctx), '在改檔');
+});
+
+test('沒審過那格：幾個、審查寫在哪、按合併還是先勾，各寫對的那句', () => {
+  assert.deepEqual(unreviewedText(2, 'card'), [
+    'PR 裡有 2 個提交不是控制程式推的，沒審過',
+    '下面寫的審查沒看過這 2 個，要不要合請先點開看。按〔合併〕後會先查裡面有沒有金鑰，再看一次 GitHub 的自動檢查；有一樣沒過就不合。',
+  ]);
+  assert.match(unreviewedText(1, 'press')[1], /^程式審查沒看過這個，.*按〔合併〕後會先查/);
+  assert.match(unreviewedText(1, 'ahead')[1], /勾了〔檢查過了就自己合〕，合之前會先查/);
 });

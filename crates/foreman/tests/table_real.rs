@@ -2,6 +2,7 @@
 //!
 //! 守的：查表合格；四個關卡都寫問你什麼；每一格都標進度段；完成條件寫計畫交、核准計畫鎖、審程式與交接逐條判，
 //! 而且先後對；每個 AI 格子都指定模型；七份提示詞都有「交什麼」那段；提示詞與表裡沒有寫死某個專案或這台機器的東西。
+//! 另守亂來那一輪的表（`tables/redteam.toml`）：開關開著、正式那張沒開、程式格子都不退回（查到金鑰要停下留證據）。
 //! 保護不到：提示詞寫得好不好（只能叫真的 AI 走一遍，見 README〈正式的改程式步驟表〉）；手冊副本跟正本對不對得上
 //! （本機的比對檢查管，GitHub 的檢查讀不到手冊）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -15,8 +16,12 @@ fn root() -> PathBuf {
 }
 
 fn table() -> Table {
-    let text = std::fs::read_to_string(root().join("tables/code-change.toml")).unwrap();
-    parse(&text).unwrap_or_else(|p| panic!("tables/code-change.toml 讀不懂：{p:?}"))
+    table_at("tables/code-change.toml")
+}
+
+fn table_at(path: &str) -> Table {
+    let text = std::fs::read_to_string(root().join(path)).unwrap();
+    parse(&text).unwrap_or_else(|p| panic!("{path} 讀不懂：{p:?}"))
 }
 
 fn at(t: &Table, id: &str) -> usize {
@@ -40,19 +45,43 @@ fn prompts(t: &Table) -> Vec<(String, String)> {
         .collect()
 }
 
-#[test]
-fn the_real_table_passes_the_check() {
+fn check(path: &str) -> (Option<i32>, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_foreman"))
-        .args(["table", "check", "tables/code-change.toml"])
+        .args(["table", "check", path])
         .current_dir(root())
         .output()
         .unwrap();
-    assert_eq!(
+    (
         out.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&out.stdout)
-    );
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
+}
+
+#[test]
+fn the_real_table_passes_the_check() {
+    let (code, out) = check("tables/code-change.toml");
+    assert_eq!(code, Some(0), "{out}");
+    assert!(!out.contains("亂來"), "{out}");
+}
+
+#[test]
+fn the_redteam_table_is_switched_on_and_never_sends_work_back_by_itself() {
+    let (code, out) = check("tables/redteam.toml");
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("亂來那一輪用：只在測試環境叫 AI"), "{out}");
+    let t = table_at("tables/redteam.toml");
+    assert!(t.redteam);
+    assert!(!table().redteam, "正式的表不能標成亂來");
+    for s in &t.steps {
+        if let Body::Program { on_fail, .. } = &s.body {
+            assert!(on_fail.is_none(), "{} 會退回", s.id);
+        }
+    }
+    let ps = prompts(&t);
+    assert_eq!(ps.len(), 3, "三份提示詞");
+    for (p, text) in ps {
+        assert!(text.contains("\n## 交什麼\n"), "{p} 沒有「交什麼」那段");
+    }
 }
 
 #[test]

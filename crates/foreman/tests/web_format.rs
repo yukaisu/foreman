@@ -174,6 +174,7 @@ fn store_error_name(e: &StoreError) -> &'static str {
         StoreError::OldTable(_) => "OldTable",
         StoreError::Missing(_) => "Missing",
         StoreError::ReportRefused { .. } => "ReportRefused",
+        StoreError::MergeOnWeb { .. } => "MergeOnWeb",
     }
 }
 
@@ -250,9 +251,10 @@ fn store_section_names_every_store_error() {
             child: None,
         },
         StoreError::Missing(PathBuf::new()),
+        StoreError::MergeOnWeb { job: 1, pr: 1 },
     ];
     let names: BTreeSet<&str> = all.iter().map(store_error_name).collect();
-    assert_eq!(names.len(), 28, "資料檔每種錯要各一件");
+    assert_eq!(names.len(), 29, "資料檔每種錯要各一件");
     let store = section(&doc(), "### 資料檔出錯時");
     let missing: Vec<&&str> = names
         .iter()
@@ -618,7 +620,7 @@ fn shared_codes_match_the_program() {
     assert_eq!(after(know, "你現在懂多少："), KNOW);
     assert_eq!(after(know, "要懂到多深："), DEPTH);
     assert_eq!(after("| `usage` |", "是哪一段："), SPANS);
-    assert_eq!(after("| `health` |", "四種事產生："), ALERT_KINDS);
+    assert_eq!(after("| `health` |", "五種事產生："), ALERT_KINDS);
     let verdicts = after("| `criteria` |", "`verdict` 是");
     assert_eq!(verdicts.len(), 3, "{verdicts:?}");
     for v in &verdicts {

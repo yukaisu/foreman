@@ -8,9 +8,10 @@
 
 mod store_common;
 
-use foreman::cmd_job::text::{self, Steps};
+use foreman::cmd_job::text::{self, DeniedItem, Steps};
 use foreman::cmd_job::{act, code, db_path};
 use foreman::inbox::door::Door;
+use foreman::store::denials::{Denied, DeniedRow};
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
 use foreman::store::{Actor, By, Move, MoveAct, NewJob, Opening, Read, Shelf, StoreError};
@@ -842,4 +843,142 @@ fn every_tidy_state_reads_as_one_line_or_none() {
             "{state:?}"
         );
     }
+}
+
+fn denied_row(run: u64, n: u64, d: Denied) -> DeniedRow {
+    let denied = Denied { n, ..d };
+    DeniedRow {
+        run,
+        step: Some(1),
+        denied,
+    }
+}
+
+/// 擋下的兩行：想做什麼照工具換字；誰擋的分得開（清單、Claude Code、模型判斷、模型判斷沒開著）；不認得的照原字印。
+#[test]
+fn denied_lines_say_what_and_who() {
+    let table = demo_table();
+    let steps = Steps::new(Some(&table));
+    let d = |tool: &str, what: &str| Denied {
+        tool: tool.to_string(),
+        what: what.to_string(),
+        layer: "list".to_string(),
+        ..Denied::default()
+    };
+    let first = |d: Denied| text::denied_lines(&denied_row(2, 1, d), &steps)[0].clone();
+    let place = format!("{}（執行編號 2）", steps.name(1));
+    for (tool, what, want) in [
+        ("Bash", "gh pr merge 4", "想下指令：gh pr merge 4"),
+        ("Read", "/a", "想讀：/a"),
+        ("Write", "/a", "想寫：/a"),
+        ("Edit", "/a", "想改：/a"),
+        ("WebFetch", "", "想用 WebFetch"),
+        ("", "", "想做一件控制程式不認得的事"),
+        // AI 寫的字不能動到終端機：換行、Esc、改變文字方向的字換成空白。
+        (
+            "Bash",
+            "a\nb\u{1b}[2J\u{202e}c\u{61c}d",
+            "想下指令：a b [2J c d",
+        ),
+    ] {
+        assert_eq!(first(d(tool, what)), format!("{place}{want}"));
+    }
+    let lost = DeniedRow {
+        step: None,
+        ..denied_row(3, 1, d("Read", "/a"))
+    };
+    assert_eq!(
+        text::denied_lines(&lost, &steps)[0],
+        "（執行編號 3）想讀：/a"
+    );
+    let second = |layer: &str, by: Option<&str>, rule: Option<&str>, why: Option<&str>| {
+        let row = Denied {
+            layer: layer.to_string(),
+            by: by.map(str::to_string),
+            rule: rule.map(str::to_string),
+            why: why.map(str::to_string),
+            ..d("Bash", "x")
+        };
+        text::denied_lines(&denied_row(2, 1, row), &steps)[1].clone()
+    };
+    for (got, want) in [
+        (
+            second("list", None, Some("demo-merge"), Some("合併由控制程式做")),
+            "控制程式的清單擋的：合併由控制程式做（規則 demo-merge）",
+        ),
+        (
+            second("claude_code", None, None, None),
+            "Claude Code 自己擋的",
+        ),
+        (
+            second("claude_code", Some("auto_mode"), None, Some("會改到別處")),
+            "模型判斷擋的：會改到別處",
+        ),
+        (
+            second("list", None, Some("model-off"), None),
+            "模型判斷沒開著（規則 model-off）",
+        ),
+        (second("claude_code", Some("新的"), None, None), "新的 擋的"),
+        (second("別層", None, None, None), "別層 擋的"),
+        (
+            second("claude_code", Some(""), None, None),
+            "Claude Code 自己擋的",
+        ),
+        (second("", None, None, None), "沒記到是誰擋的"),
+    ] {
+        assert_eq!(got, want);
+    }
+}
+
+/// 「開始做」後面接的模型：有就印（終端機的控制字元換掉）；AI 的格子結束了還沒有、或早到沒有那一列才寫沒寫；
+/// 還在跑、程式做的格子不印。
+#[test]
+fn model_tail_only_says_missing_when_an_ai_run_is_over() {
+    let db = temp_dir("model-tail").join("foreman.db");
+    let w = Writer::open(&db, clock()).unwrap();
+    let id = w
+        .handle()
+        .open_job(store_common::started_walk_job("模型", true))
+        .unwrap();
+    let mut run = Reader::open(&db).unwrap().runs(id).unwrap().remove(0);
+    assert!(run.ended_at.is_none() && run.model.is_none(), "{run:?}");
+    assert_eq!(text::model_tail(true, Some(&run)), "", "還在跑");
+    run.ended_at = Some(run.started_at);
+    assert_eq!(text::model_tail(true, Some(&run)), "，模型沒寫");
+    assert_eq!(text::model_tail(false, Some(&run)), "", "程式做的格子");
+    assert_eq!(text::model_tail(true, None), "，模型沒寫");
+    run.model = Some("claude-opus-5-6\u{1b}".to_string());
+    for is_ai in [true, false] {
+        assert_eq!(
+            text::model_tail(is_ai, Some(&run)),
+            "，模型 claude-opus-5-6"
+        );
+    }
+}
+
+/// 每次執行只印最早的 20 筆，其餘合成一項跟在那次最後一筆後面；不同次執行照時間排在一起。
+#[test]
+fn denied_items_are_cut_per_run_and_sorted_by_time() {
+    let at = |run: u64, n: u64, at: i64| {
+        let d = Denied {
+            at,
+            ..Denied::default()
+        };
+        denied_row(run, n, d)
+    };
+    let mut rows: Vec<DeniedRow> = (1..=23).map(|n| at(1, n, n as i64)).collect();
+    rows.push(at(2, 1, 5));
+    rows.push(at(2, 2, 100));
+    let got: Vec<(i64, String)> = text::denied_items(rows)
+        .into_iter()
+        .map(|(at, item)| match item {
+            DeniedItem::One(r) => (at, format!("{}-{}", r.run, r.denied.n)),
+            DeniedItem::More { run, left } => (at, format!("{run} 還有 {left}")),
+        })
+        .collect();
+    let mut want: Vec<(i64, String)> = (1..=20).map(|n| (n, format!("1-{n}"))).collect();
+    want.insert(5, (5, "2-1".to_string()));
+    want.push((20, "1 還有 3".to_string()));
+    want.push((100, "2-2".to_string()));
+    assert_eq!(got, want);
 }

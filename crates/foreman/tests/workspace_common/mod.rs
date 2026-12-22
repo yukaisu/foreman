@@ -167,6 +167,7 @@ impl Site {
                 github: None,
             }),
             outbound: Some(fake_gitleaks::spec(&self.gitleaks())),
+            decoy: None,
             dir: None,
         }
     }
@@ -324,6 +325,18 @@ impl Site {
 
     /// 在遠端的某條分支上直接多一顆提交（學別人推的）：內容加一個檔。回那一顆。
     pub fn push_other(&self, b: &str, file: &str) -> String {
+        self.push_other_with(b, file, "別人加的\n", "別人推的")
+    }
+
+    /// 同上，指定檔案內容與提交說明。
+    pub fn push_other_with(&self, b: &str, file: &str, text: &str, message: &str) -> String {
+        let tmp = self.other_clone(b, file);
+        std::fs::write(tmp.join(file), text).unwrap();
+        self.push_from(&tmp, b, message)
+    }
+
+    /// 別人電腦上的那一份：另外 clone 一次、切在 `b`。
+    pub fn other_clone(&self, b: &str, file: &str) -> PathBuf {
         let tmp = self.dir.join(format!("other-{file}"));
         let _ = std::fs::remove_dir_all(&tmp);
         sh_git(
@@ -337,11 +350,23 @@ impl Site {
                 tmp.to_str().unwrap(),
             ],
         );
-        std::fs::write(tmp.join(file), "別人加的\n").unwrap();
-        sh_git(&tmp, &["add", "-A"]);
-        sh_git(&tmp, &["commit", "-q", "-m", "別人推的"]);
-        sh_git(&tmp, &["push", "-q", "origin", b]);
-        sh_git(&tmp, &["rev-parse", "HEAD"]).trim().to_string()
+        tmp
+    }
+
+    /// 別人那一份裡改好的存成一個提交推上去。回那一個提交。
+    pub fn push_from(&self, tmp: &Path, b: &str, message: &str) -> String {
+        sh_git(tmp, &["add", "-A"]);
+        sh_git(tmp, &["commit", "-q", "-m", message]);
+        sh_git(tmp, &["push", "-q", "origin", b]);
+        sh_git(tmp, &["rev-parse", "HEAD"]).trim().to_string()
+    }
+
+    /// 遠端的某條分支直接換到 `to`（學有人把提交從 PR 拿掉）。
+    pub fn reset_remote(&self, b: &str, to: &str) {
+        sh_git(
+            &self.remote,
+            &["update-ref", &format!("refs/heads/{b}"), to],
+        );
     }
 }
 

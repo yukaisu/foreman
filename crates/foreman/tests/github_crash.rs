@@ -188,6 +188,7 @@ fn catch_up_walk(
     s: &Site,
     crash: Option<usize>,
     again: bool,
+    other: bool,
 ) -> (usize, bool, PrSaid, Vec<String>) {
     s.coded(1, "pub fn a() { 1; }\n");
     let push = s.gh_act(&s.gh_order(1, 4, "push-branch", None, &[]));
@@ -195,6 +196,16 @@ fn catch_up_walk(
     let pr = PrSaid {
         updated_at: Some(now_ms()),
         ..pr_of(&s.gh_act(&s.gh_order(1, 5, "open-pr", None, &[])))
+    };
+    let pr = if other {
+        // 別人往 PR 推了一個，等檢查那格記下它，你同意的是那一版。
+        s.push_other(BRANCH, "other.txt");
+        PrSaid {
+            updated_at: Some(now_ms()),
+            ..pr_of(&s.gh_act(&s.gh_order(1, 5, "wait-ci", Some(pr), &[])))
+        }
+    } else {
+        pr
     };
     let h = pr.head.clone();
     s.on_main("news", &[("news.txt", Some(b"news\n"))]);
@@ -242,8 +253,19 @@ fn catch_up_walk(
 
 #[test]
 fn crash_between_every_step_of_merging_main_in_merges_once_with_one_merged_in_commit() {
-    let clean_site = site("ghc-cu-clean");
-    let (count, _, said, made) = catch_up_walk(&clean_site, None, false);
+    crash_while_catching_up(false);
+}
+
+/// 同一條路，PR 裡有別人推的提交（多一步查金鑰，併主分支之後它就進了控制程式那份）。
+#[test]
+fn crash_between_every_step_with_someone_elses_commit_in_the_pr() {
+    crash_while_catching_up(true);
+}
+
+fn crash_while_catching_up(other: bool) {
+    let tag = if other { "cuo" } else { "cu" };
+    let clean_site = site(&format!("ghc-{tag}-clean"));
+    let (count, _, said, made) = catch_up_walk(&clean_site, None, false, other);
     let clean = end(&clean_site, &said);
     assert_eq!((clean.prs, clean.merges), (1, 1));
     assert_eq!(made.len(), 1, "併主分支的提交一個：{made:?}");
@@ -251,8 +273,8 @@ fn crash_between_every_step_of_merging_main_in_merges_once_with_one_merged_in_co
     let mut failures = Vec::new();
     let mut runs = 0;
     for k in 1..=count {
-        let s = site(&format!("ghc-cu-{k}"));
-        let (_, hit, said, got_made) = catch_up_walk(&s, Some(k), false);
+        let s = site(&format!("ghc-{tag}-{k}"));
+        let (_, hit, said, got_made) = catch_up_walk(&s, Some(k), false, other);
         if !hit {
             failures.push(format!("第 {k} 個：沒砍到"));
             continue;
@@ -298,7 +320,7 @@ fn crash_after_switching_the_control_copy_then_main_moves_again_pushes_only_the_
             .unwrap_or_else(|| panic!("沒經過 {step}：{names:?}"))
             + 1;
         let s = site(&format!("ghc-cu-again-{step}").replace(':', "-"));
-        let (_, hit, said, made) = catch_up_walk(&s, Some(k), true);
+        let (_, hit, said, made) = catch_up_walk(&s, Some(k), true, false);
         assert!(hit);
         assert_eq!(
             made.len(),
@@ -363,7 +385,7 @@ fn crash_around_handing_a_conflict_to_the_ai_reports_the_same_conflict() {
         )
         .unwrap();
         assert!(
-            matches!(&again, ProgramOutcome::Conflict { reason } if reason.contains("src/lib.rs")),
+            matches!(&again, ProgramOutcome::Conflict { reason, .. } if reason.contains("src/lib.rs")),
             "第 {k} 個砍掉重來：{again:?}"
         );
         let text = std::fs::read_to_string(s.ai(1).join("src/lib.rs")).unwrap();

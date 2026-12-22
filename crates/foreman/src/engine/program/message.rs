@@ -66,6 +66,10 @@ pub struct ProgramOrder {
     /// 這時推送、開 PR、放棄收尾都不送。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outbound: Option<crate::outbound::OutboundSpec>,
+    /// 誘餌登入的資料夾（`worker/decoy.rs`），跟給 AI 的同一個。只有跑檢查那格有；叫假 AI 時、換版前派的沒有，
+    /// 那一格改放在這次執行的資料夾裡，不會退回用真的登入。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decoy: Option<std::path::PathBuf>,
     /// 這次執行的資料夾：背景程式讀派工單之後自己填，不寫進檔（跑檢查把腳本、回報、輸出放這裡）。
     #[serde(skip)]
     pub dir: Option<std::path::PathBuf>,
@@ -230,6 +234,9 @@ pub enum ProgramOutcome {
     /// `reason` 是給 AI 看的那句（衝突的檔與怎麼解）。
     Conflict {
         reason: String,
+        /// 合併那格算出的「不是控制程式推的提交」跟資料檔記的不一樣時才帶：解完衝突它們就進了控制程式那份，之後算不出來。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pr: Option<PrSaid>,
     },
 }
 

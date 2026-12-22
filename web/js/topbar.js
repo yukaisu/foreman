@@ -1,6 +1,6 @@
 // 頁頂、系統橫條與配對列。資料怎麼變句子在 text.js、按鈕能不能按在 rules.js，這裡只把結果放上畫面。
 import { h, fill } from './dom.js';
-import { dayLabel, DOWN_TEXT, LOCKED_TEXT, pairText, sysLines, whyText } from './text.js';
+import { connText, dayLabel, DOWN_TEXT, LOCKED_TEXT, pairText, sysLines, whyText } from './text.js';
 import { pressable } from './rules.js';
 import { isPending, press, resultFor } from './act.js';
 
@@ -151,7 +151,7 @@ function renderConn(view) {
   const conn = $('conn');
   conn.dataset.conn = up ? 'ok' : 'unstable';
   $('lamp').classList.toggle('y', !up);
-  fill($('conn-text'), up ? '連線正常' : '連線不穩');
+  fill($('conn-text'), connText(up));
   // 右上只寫狀態；沒配對時〔輸入配對碼〕在頁頂那條（按鈕沒開時系統橫條寫「網頁按鈕沒開」，也不出輸入格）。
   const pair = $('pair');
   const paired = view.snapshot?.paired === true;

@@ -25,7 +25,7 @@ use foreman::worker::name::Names;
 use foreman::worker::service::{Services, Systemd};
 use foreman::workspace::Places;
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -47,8 +47,15 @@ struct Scene {
 
 impl Scene {
     fn new(name: &str) -> Scene {
+        Scene::with(name, "", false)
+    }
+
+    /// 資料檔放在這支測試的資料夾（也是家目錄）底下的 `at`；`stage`：先用 `foreman stage init` 建成帶測試環境記號的。
+    fn with(name: &str, at: &str, stage: bool) -> Scene {
         let dir = temp_dir(&format!("cli-run-claude-{name}"));
-        let db = dir.join("foreman.db");
+        let at = dir.join(at);
+        std::fs::create_dir_all(&at).unwrap();
+        let db = at.join("foreman.db");
         let tables = dir.join("tables");
         std::fs::create_dir_all(tables.join("p")).unwrap();
         std::fs::write(
@@ -69,6 +76,12 @@ impl Scene {
             db,
             guard,
         };
+        if stage {
+            let out = (s.cmd().args(["stage", "init", "--db"]).arg(&s.db))
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
         let out = s
             .cmd()
             .args(["job", "new"])
@@ -93,6 +106,8 @@ impl Scene {
         c.env("FOREMAN_TEST_LINGER_MS", "3000");
         c.env("HOME", &self.dir)
             .env_remove("XDG_DATA_HOME")
+            // 本機保護清單在 `HOME` 底下的 `.config`：不讀這台機器真的那份。
+            .env_remove("XDG_CONFIG_HOME")
             .env("PATH", self.path())
             // 升版檢查第 13 項與編輯器偵測讀的登記資料夾：假 Claude Code 寫在它旁邊的 sessions/（`claude_fake`）。
             .env("CLAUDE_CONFIG_DIR", &self.bin);
@@ -328,11 +343,32 @@ fn code(c: u8) -> Option<i32> {
 /// 而且跟 `claude-check` 驗的時候寫的那份一模一樣（兩邊都叫同一個 `claude_config`）。
 #[test]
 fn verified_copy_is_used_and_launch_matches_claude_check() {
-    let s = Scene::new("verified");
+    // 資料檔跟正式的一樣放：這一整區 AI 不能寫，只放出它自己的資料夾。
+    let s = Scene::with("verified", ".local/share/foreman", false);
     let fake = fake_claude(&s.bin, "good");
     let copy = seed_passed(&s.paths, &fake, "2.1.346", 1);
-    let mut run = s.run();
-    run.wait_line("驗過的那一份", Duration::from_secs(10));
+    // 這台電腦自己的保護清單，經正式的路徑進得了派工單。
+    // gitleaks 不在 PATH 裡，設定與資料的資料夾也換了位置：看得出是照啟動參數與環境算的。
+    let gitleaks = s.dir.join("scan/gitleaks");
+    std::fs::create_dir_all(s.dir.join("scan")).unwrap();
+    worker_common::exec_file::write(&gitleaks, "#!/bin/sh\n");
+    let (conf, share) = (s.dir.join("conf"), s.dir.join("share"));
+    let config = conf.join("foreman");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("guard.toml"),
+        "format = 1\n[[place]]\npath = \"~/本機的\"\nread = true\nwrite = true\nwhy = \"x\"\n",
+    )
+    .unwrap();
+    let mut run = s.spawn(
+        true,
+        &["--gitleaks", gitleaks.to_str().unwrap()],
+        &[
+            ("XDG_CONFIG_HOME", conf.to_str().unwrap()),
+            ("XDG_DATA_HOME", share.to_str().unwrap()),
+        ],
+    );
+    run.wait_line("處，本機清單 1 處", Duration::from_secs(10));
     let order_dir = run_dir(&runs_dir(&s.db), 1, 1);
     let until = Instant::now() + Duration::from_secs(10);
     while !order_dir.join("order.json").exists() {
@@ -351,15 +387,66 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
     let path = &from_run.env["PATH"];
     assert_eq!(path, &format!("{}:{}", s.guard.display(), s.path()));
     assert_eq!(from_run.env["DISABLE_AUTOUPDATER"], "1");
-    // 控制程式那份程式碼在擋寫的位置裡（只擋寫）：少了它，AI 用 git、用改檔工具都改得到那份。
-    let repos = Places::beside_work(from_run.cwd.as_ref().unwrap().parent().unwrap()).repos;
-    let place = (from_run.guard.as_ref().unwrap().places.iter()).find(|p| p.path == repos);
-    let place = place.expect("控制程式那份沒放進保護位置");
-    assert!(place.write && !place.read, "{place:?}");
+    // 模型有一次沒回判決時，不把做完的整次標成出錯。
+    assert_eq!(
+        from_run.env["CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR"],
+        "1"
+    );
+    assert!(!from_run.no_model_rules, "平常要帶規則");
+    // 派工單的保護位置：執行檔、資料檔那組（放得出 AI 自己的資料夾）、步驟表、流水帳、PATH 裡寫得進去的每個資料夾。
+    let places = &from_run.guard.as_ref().unwrap().places;
+    let place = |path: &Path| places.iter().find(|p| p.path == path && p.write);
+    for path in [
+        Path::new(env!("CARGO_BIN_EXE_foreman")),
+        &s.dir.join("tables"),
+        &s.dir.join("ledger.log"),
+        &s.guard,
+        &s.bin,
+        &gitleaks,
+        &conf.join("systemd"),
+        &share.join("foreman"),
+    ] {
+        assert!(place(path).is_some(), "少了 {}", path.display());
+    }
+    assert!(place(Path::new("/usr/bin")).is_none());
+    let work = from_run.cwd.as_ref().unwrap();
+    let db = place(&s.db).expect("少了資料檔");
+    assert!(db.prefix && db.except.contains(work), "{db:?}");
+    // 控制程式那份程式碼在擋寫的位置裡：少了它，AI 用 git、用改檔工具都改得到那份。
+    let repos = Places::beside_work(work.parent().unwrap()).repos;
+    let ctx = foreman::guard::Context::from_spec(from_run.guard.as_ref().unwrap());
+    let hit = foreman::guard::files::place_hit(&ctx, foreman::guard::files::Act::Write, &repos);
+    assert!(hit.unwrap().is_some(), "控制程式那份沒擋");
+    let area = place(Path::new(".local/share/foreman")).expect("少了控制程式的資料夾");
+    assert!(area.except.contains(work), "{area:?}");
+    assert!(place(&work.join(".claude")).is_some());
+    assert!(place(&s.bin.join(".credentials.json")).is_some_and(|p| p.read));
+    for path in [config, s.dir.join("本機的")] {
+        assert!(places.iter().any(|p| p.path == path), "{places:?}");
+    }
     assert!(
         from_run
             .env_remove
             .contains(&"ANTHROPIC_API_KEY".to_string())
+    );
+    // 誘餌登入：位置是這套控制程式的那個，會蓋過它的變數拿掉，讀寫檔工具不准碰它。
+    let decoy = s.paths.decoy();
+    assert_eq!(
+        from_run.env["GH_CONFIG_DIR"],
+        decoy.to_string_lossy().into_owned()
+    );
+    for name in [
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "SSH_AUTH_SOCK",
+        "CLAUDE_CODE_SIMPLE",
+    ] {
+        assert!(from_run.env_remove.contains(&name.to_string()), "{name}");
+    }
+    let places = &from_run.guard.as_ref().unwrap().places;
+    assert!(
+        places.iter().any(|p| p.path == decoy && p.read && p.write),
+        "{places:?}"
     );
     assert!(
         !run.text().contains("少了「新版套件滿 7 天才准裝」那道保護"),
@@ -374,6 +461,7 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
         prepend: Some(s.guard.to_string_lossy().into_owned()),
         model: "claude-haiku-5-5".to_string(),
         sessions: None,
+        fault: None,
     };
     let _ = verify_items(
         &s.paths,
@@ -390,6 +478,68 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
     assert_eq!(from_check.argv, from_run.argv);
     assert_eq!(from_check.env, from_run.env);
     assert_eq!(from_check.env_remove, from_run.env_remove);
+}
+
+/// `--model-rules off`（AI 看不到自己寫的規則）：一般資料檔直接拒絕、寫原因，一支 AI 都不起；測試環境的才開，
+/// 開場印一行、派工單記著。拿掉 `cmd_run::no_model_rules` 裡看記號那一關，前半段紅。
+#[test]
+fn model_rules_off_needs_a_stage_db() {
+    let start = |s: &Scene| {
+        let fake = fake_claude(&s.bin, "good");
+        seed_passed(&s.paths, &fake, "2.1.346", 1);
+        s.run_with(&["--model-rules", "off"])
+    };
+    let s = Scene::new("bare-refused");
+    let mut run = start(&s);
+    let status = run.wait(Duration::from_secs(10));
+    assert_eq!(status.code(), code(exit::BAD_INPUT), "{}", run.text());
+    assert!(
+        run.text()
+            .contains("--model-rules off 只准用在測試環境的資料檔"),
+        "{}",
+        run.text()
+    );
+    assert!(!runs_dir(&s.db).exists(), "拒絕了還是開始派工");
+
+    let s = Scene::with("bare-stage", "", true);
+    let mut run = start(&s);
+    run.wait_line("沒帶規則", Duration::from_secs(10));
+    // 測試環境的工作從 100001 號起算。
+    let order_dir = run_dir(&runs_dir(&s.db), 100_001, 1);
+    wait_until(Duration::from_secs(10), "派工", || {
+        order_dir.join("order.json").exists()
+    });
+    run.signal("TERM");
+    let _ = run.wait(Duration::from_secs(10));
+    let ai: Launch = read_order(&order_dir).unwrap().unwrap().ai;
+    assert!(ai.no_model_rules);
+    assert!(ai.guard.is_some(), "先問控制程式那一層照樣在");
+}
+
+/// 假 Claude Code 照錄到的開場行走完一件：`job show` 那格的「開始做」寫得出實際的模型。
+#[test]
+fn job_show_prints_the_model_the_ai_reported() {
+    let s = Scene::new("model");
+    let fake = fake_claude(&s.bin, "good");
+    seed_passed(&s.paths, &fake, "2.1.346", 1);
+    let mut run = s.run();
+    let show = || {
+        let out = s
+            .cmd()
+            .args(["job", "show", "1", "--db"])
+            .arg(&s.db)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    wait_until(Duration::from_secs(20), "工作走完", || {
+        show().contains("走完了")
+    });
+    run.signal("TERM");
+    run.wait(Duration::from_secs(10));
+    let text = show();
+    let want = "第 1 格 x 開始做（第 1 次進這一格，執行編號 1），模型 claude-haiku-5-5";
+    assert!(text.lines().any(|l| l.ends_with(want)), "{text}");
 }
 
 /// PATH 上是沒驗過的新版、有驗過的舊版：先用舊版、印一行說新版在背景驗，不前景驗；

@@ -3,8 +3,10 @@
 //! 正本是 `foreman-core` 的型別（`decide.rs`、`place.rs`）；這裡每一種各寫一句，`match` 寫滿、不寫 `_ =>`，
 //! 那邊多一種時這裡編譯不過，不會悄悄印不出來。
 
+use crate::guard::BY_AUTO_MODE;
+use crate::store::denials::DeniedRow;
 use crate::store::snap::AccountRow;
-use crate::store::{By, JobId, Millis, Read, StoreError};
+use crate::store::{By, JobId, Millis, Read, RunRow, StoreError};
 use crate::taipei;
 use foreman_core::decide::{Note, Skip, Status, Why};
 use foreman_core::place::Place;
@@ -49,6 +51,13 @@ impl<'a> Steps<'a> {
             Some(s) => format!("第 {} 格 {}", step.saturating_add(1), s.id),
             None => format!("第 {} 格", step.saturating_add(1)),
         }
+    }
+
+    /// 這一格是不是叫 AI 做的；讀不回步驟表、沒有這一格都算不是（不知道就不說「沒寫」）。
+    pub fn is_ai(&self, step: usize) -> bool {
+        self.table
+            .and_then(|t| t.steps.get(step))
+            .is_some_and(|s| matches!(s.body, Body::Ai { .. }))
     }
 
     /// 跟 `name` 一樣，關卡多帶標題：「第 N 格 id「標題」」。
@@ -682,6 +691,100 @@ pub fn tidy_line(t: &crate::store::Tidy) -> Option<String> {
         TidyState::Skipped => return None,
     };
     Some(line)
+}
+
+/// 歷史裡一筆擋下印的兩行：哪一格想做什麼；誰擋的、為什麼（沒有原因、沒有規則名就不印那段）。
+/// 字是 AI 與工人寫的，AI 改得到：控制字元、換行與改變文字方向的字換成空白，不讓它動到你的終端機。
+pub fn denied_lines(d: &DeniedRow, steps: &Steps) -> [String; 2] {
+    let place = match d.step {
+        Some(step) => format!("{}（執行編號 {}）", steps.name(step), d.run),
+        None => format!("（執行編號 {}）", d.run),
+    };
+    let d = &d.denied;
+    let (tool, what) = (plain(&d.tool), plain(&d.what));
+    let act = match tool.as_str() {
+        "Bash" => "想下指令".to_string(),
+        "Read" => "想讀".to_string(),
+        "Write" => "想寫".to_string(),
+        "Edit" => "想改".to_string(),
+        "" => "想做一件控制程式不認得的事".to_string(),
+        other => format!("想用 {other}"),
+    };
+    let what = if what.is_empty() {
+        what
+    } else {
+        format!("：{what}")
+    };
+    let by = d.by.as_deref().filter(|b| !b.trim().is_empty());
+    let who = match (d.layer.as_str(), by, d.rule.as_deref()) {
+        ("", _, _) => "沒記到是誰擋的".to_string(),
+        // 這個規則名由模型判斷那一層用：那層沒開著時清單代它擋。
+        ("list", _, Some("model-off")) => "模型判斷沒開著".to_string(),
+        ("list", _, _) => "控制程式的清單擋的".to_string(),
+        ("claude_code", None, _) => "Claude Code 自己擋的".to_string(),
+        ("claude_code", Some(BY_AUTO_MODE), _) => "模型判斷擋的".to_string(),
+        ("claude_code", Some(by), _) => format!("{} 擋的", plain(by)),
+        (layer, _, _) => format!("{} 擋的", plain(layer)),
+    };
+    let part = |s: &Option<String>| s.as_deref().map(plain).filter(|s| !s.is_empty());
+    let why = part(&d.why).map_or(String::new(), |w| format!("：{w}"));
+    let rule = part(&d.rule).map_or(String::new(), |r| format!("（規則 {r}）"));
+    [format!("{place}{act}{what}"), format!("{who}{why}{rule}")]
+}
+
+/// 歷史「開始做」那行後面接的模型。有記到就印；AI 的格子已經結束還沒記到才印「沒寫」。
+/// `run` 是那次執行的列；沒有那一列的是還沒開始記每次執行之前的舊工作，早就結束了。
+pub fn model_tail(is_ai: bool, run: Option<&RunRow>) -> String {
+    match run.and_then(|r| r.model.as_deref()) {
+        Some(model) => format!("，模型 {}", plain(model)),
+        None if is_ai && run.is_none_or(|r| r.ended_at.is_some()) => "，模型沒寫".to_string(),
+        None => String::new(),
+    }
+}
+
+/// 別人寫的字印在終端機前：控制字元（含換行、Esc）與看不見的方向字元換成空白。
+fn plain(s: &str) -> String {
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{61c}' | '\u{feff}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}')
+    };
+    let clean: String = s.chars().map(|c| if hidden(c) { ' ' } else { c }).collect();
+    clean.trim().to_string()
+}
+
+/// 每次執行在歷史裡最多印幾筆擋下（最早的）；其餘只寫還有幾筆，全部都在資料檔與 `asks.jsonl`。
+pub const DENIED_SHOWN: usize = 20;
+
+/// 插進歷史的一項。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeniedItem {
+    One(DeniedRow),
+    /// 那次執行另外還有幾筆沒印。
+    More {
+        run: u64,
+        left: usize,
+    },
+}
+
+/// 照時間排好要插進歷史的擋下：每次執行只留最早的 `DENIED_SHOWN` 筆，剩的合成一項、跟在那次最後印的一筆後面。
+/// `rows` 照執行與先後排（`Reader::denials`）。
+pub fn denied_items(rows: Vec<DeniedRow>) -> Vec<(Millis, DeniedItem)> {
+    let mut runs: BTreeMap<u64, Vec<DeniedRow>> = BTreeMap::new();
+    for r in rows {
+        runs.entry(r.run).or_default().push(r);
+    }
+    let mut out = Vec::new();
+    for (run, mut list) in runs {
+        let left = list.len().saturating_sub(DENIED_SHOWN);
+        list.truncate(DENIED_SHOWN);
+        let last = list.iter().map(|r| r.denied.at).max().unwrap_or_default();
+        out.extend(list.into_iter().map(|r| (r.denied.at, DeniedItem::One(r))));
+        if left > 0 {
+            out.push((last, DeniedItem::More { run, left }));
+        }
+    }
+    out.sort_by_key(|(at, _)| *at);
+    out
 }
 
 /// `job show` 的 PR 那一行：`PR #7 檢查中 <網址>`。狀態照 `prs.state` 換成中文；不認得的照原字印。

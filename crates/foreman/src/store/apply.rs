@@ -45,6 +45,8 @@
 //! - 改完成條件（`Event::SetCriteria`）只收人送的（網頁、指令）：程式送的一律拒絕，檢查在 `apply` 這個函式、
 //!   跟寫入同一筆交易。控制程式自己與 AI 交的結果都改不了條件；拿掉 `tests/job_criteria.rs` 程式送那列會紅。
 //!   改條件不動狀態，所以不收尾在跑的那一次執行。
+//! - 合併那關的核准一定要帶你看到的是 PR 哪一版（`unseen_merge`）：只有網頁〔合併〕帶，指令核准回 `MergeOnWeb`、
+//!   什麼都不寫。檢查在 `apply_in`、跟寫入同一筆交易，指令自己寫或交給控制程式寫都經過；拿掉 `tests/merge_on_web.rs` 會紅。
 
 #[path = "grant.rs"]
 pub(super) mod grant;
@@ -60,7 +62,7 @@ use super::{
 };
 use foreman_core::criteria::Report;
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
-use foreman_core::needs_you::{OpenQuestion, needs_you};
+use foreman_core::needs_you::{GateAsk, GateKind, OpenQuestion, ask_at, gate_ask, needs_you};
 use foreman_core::place::{self, Place};
 use foreman_core::said::{LINE_NAMES, TEXT_KINDS};
 use foreman_core::snapshot::{self, Frozen, Snapshot};
@@ -148,70 +150,80 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
             seen: act.actor.seen().unwrap_or(row.version),
         });
     }
-    let computed = match act.event {
-        // 巡查送的開始：等開始、能往下走、要等的都好了才收；檢查跟寫入同一筆交易。
-        Event::Start if act.actor == Actor::Program => {
-            program_gate(tx, &row, now).and_then(|gate| match gate {
-                Gate::Go => walk(tx, &row, &act.event).map(|w| change_of(&row, w)),
-                Gate::Wait | Gate::Cancelled { .. } => Err(StoreError::Refused(Refusal::NotNow)),
-            })
+    // 合併那關：核准一定要帶你看到的是 PR 哪一版（只有網頁〔合併〕帶），不然走到合併那格會停住。
+    // 拿掉這道 tests/merge_on_web.rs 會紅。
+    let computed = if let Some(pr) = unseen_merge(tx, &row, act)? {
+        Err(StoreError::MergeOnWeb { job: act.job, pr })
+    } else {
+        match act.event {
+            // 巡查送的開始：等開始、能往下走、要等的都好了才收；檢查跟寫入同一筆交易。
+            Event::Start if act.actor == Actor::Program => {
+                program_gate(tx, &row, now).and_then(|gate| match gate {
+                    Gate::Go => walk(tx, &row, &act.event).map(|w| change_of(&row, w)),
+                    Gate::Wait | Gate::Cancelled { .. } => {
+                        Err(StoreError::Refused(Refusal::NotNow))
+                    }
+                })
+            }
+            // 巡查送的「要等的被取消」：現在算出來的被取消件數要一樣才收。
+            Event::AfterCancelled { count } if act.actor == Actor::Program => {
+                program_gate(tx, &row, now).and_then(|gate| match gate {
+                    Gate::Cancelled { count: n } if n == count => {
+                        walk(tx, &row, &act.event).map(|w| change_of(&row, w))
+                    }
+                    _ => Err(StoreError::Refused(Refusal::NotNow)),
+                })
+            }
+            // 人送的開始只走〔開始〕與開工作時的馬上開始、下一格只由連走送、停下只由移出本週送；
+            // 取消只走放棄、併進（一定帶原因）。
+            Event::Start
+            | Event::Next
+            | Event::Halt
+            | Event::Cancel
+            | Event::AfterCancelled { .. } => Err(StoreError::Refused(Refusal::NotNow)),
+            // 完成條件只准人改：程式（巡查、工人回報）送的一律不收。
+            Event::SetCriteria { .. } if act.actor == Actor::Program => {
+                Err(StoreError::Refused(Refusal::BadCriteria {
+                    detail: "完成條件只准人改，程式送的不收".to_string(),
+                }))
+            }
+            // 工人不見了、撞額度、問了題只收巡查（程式）送的。
+            Event::Lost { .. } | Event::QuotaHit { .. } | Event::Asked { .. }
+                if act.actor != Actor::Program =>
+            {
+                Err(StoreError::Refused(Refusal::NotNow))
+            }
+            // 題答完只由寫答案那筆交易自己送（`answer`），一般入口一律不收：不然沒答題就能叫起 AI。
+            // 拿掉這句 tests/store_questions.rs「從一般入口送答完被拒」會紅。
+            Event::Answered { .. } => Err(StoreError::Refused(Refusal::NotNow)),
+            // 問了題要帶題目、件數對得上：沒題目的話那一格停著等、卻沒有題可答，永遠卡住。
+            Event::Asked { count, .. } if !asks_match(act, count) => {
+                Err(StoreError::Refused(Refusal::NotNow))
+            }
+            // 結果類的事指到已經收尾的那次執行，而工作還停在同一個編號（問了題那次已經收成 asked，工作照樣在跑）：不收。
+            // 工作已經放棄、做完或換了編號的不在這裡擋，照 `decide` 回「已結束」「編號對不上」（tests/store_drop.rs 守）。
+            // 跟寫入同一筆交易判；拿掉 tests/store_questions.rs「asked 之後同編號送過被拒」會紅，
+            // 放寬成不看在跑（例如等子工作也擋）`an_ended_run_is_only_refused_while_the_job_still_runs_it` 會紅。
+            Event::Passed { run, .. }
+            | Event::Failed { run, .. }
+            | Event::Broken { run, .. }
+            | Event::Conflicted { run, .. }
+            | Event::Lost { run }
+            | Event::QuotaHit { run }
+            | Event::Asked { run, .. }
+                if parse_state(&row).is_ok_and(
+                    |j| matches!(j.status, Status::Running { run: r, .. } if r == run),
+                ) && run_ended(tx, act.job, run)? =>
+            {
+                Err(StoreError::Refused(Refusal::NotNow))
+            }
+            // 改完成條件不動狀態：停在關卡上「從什麼時候開始等你」照留，不因為改了一次條件就重算。
+            Event::SetCriteria { .. } => walk(tx, &row, &act.event).map(|w| Change {
+                waiting_since: Some(row.waiting_since),
+                ..change_of(&row, w)
+            }),
+            _ => walk(tx, &row, &act.event).map(|w| change_of(&row, w)),
         }
-        // 巡查送的「要等的被取消」：現在算出來的被取消件數要一樣才收。
-        Event::AfterCancelled { count } if act.actor == Actor::Program => {
-            program_gate(tx, &row, now).and_then(|gate| match gate {
-                Gate::Cancelled { count: n } if n == count => {
-                    walk(tx, &row, &act.event).map(|w| change_of(&row, w))
-                }
-                _ => Err(StoreError::Refused(Refusal::NotNow)),
-            })
-        }
-        // 人送的開始只走〔開始〕與開工作時的馬上開始、下一格只由連走送、停下只由移出本週送；
-        // 取消只走放棄、併進（一定帶原因）。
-        Event::Start | Event::Next | Event::Halt | Event::Cancel | Event::AfterCancelled { .. } => {
-            Err(StoreError::Refused(Refusal::NotNow))
-        }
-        // 完成條件只准人改：程式（巡查、工人回報）送的一律不收。
-        Event::SetCriteria { .. } if act.actor == Actor::Program => {
-            Err(StoreError::Refused(Refusal::BadCriteria {
-                detail: "完成條件只准人改，程式送的不收".to_string(),
-            }))
-        }
-        // 工人不見了、撞額度、問了題只收巡查（程式）送的。
-        Event::Lost { .. } | Event::QuotaHit { .. } | Event::Asked { .. }
-            if act.actor != Actor::Program =>
-        {
-            Err(StoreError::Refused(Refusal::NotNow))
-        }
-        // 題答完只由寫答案那筆交易自己送（`answer`），一般入口一律不收：不然沒答題就能叫起 AI。
-        // 拿掉這句 tests/store_questions.rs「從一般入口送答完被拒」會紅。
-        Event::Answered { .. } => Err(StoreError::Refused(Refusal::NotNow)),
-        // 問了題要帶題目、件數對得上：沒題目的話那一格停著等、卻沒有題可答，永遠卡住。
-        Event::Asked { count, .. } if !asks_match(act, count) => {
-            Err(StoreError::Refused(Refusal::NotNow))
-        }
-        // 結果類的事指到已經收尾的那次執行，而工作還停在同一個編號（問了題那次已經收成 asked，工作照樣在跑）：不收。
-        // 工作已經放棄、做完或換了編號的不在這裡擋，照 `decide` 回「已結束」「編號對不上」（tests/store_drop.rs 守）。
-        // 跟寫入同一筆交易判；拿掉 tests/store_questions.rs「asked 之後同編號送過被拒」會紅，
-        // 放寬成不看在跑（例如等子工作也擋）`an_ended_run_is_only_refused_while_the_job_still_runs_it` 會紅。
-        Event::Passed { run, .. }
-        | Event::Failed { run, .. }
-        | Event::Broken { run, .. }
-        | Event::Conflicted { run, .. }
-        | Event::Lost { run }
-        | Event::QuotaHit { run }
-        | Event::Asked { run, .. }
-            if parse_state(&row)
-                .is_ok_and(|j| matches!(j.status, Status::Running { run: r, .. } if r == run))
-                && run_ended(tx, act.job, run)? =>
-        {
-            Err(StoreError::Refused(Refusal::NotNow))
-        }
-        // 改完成條件不動狀態：停在關卡上「從什麼時候開始等你」照留，不因為改了一次條件就重算。
-        Event::SetCriteria { .. } => walk(tx, &row, &act.event).map(|w| Change {
-            waiting_since: Some(row.waiting_since),
-            ..change_of(&row, w)
-        }),
-        _ => walk(tx, &row, &act.event).map(|w| change_of(&row, w)),
     };
     let closed = (computed.as_ref().ok())
         .and_then(|c| c.close.as_ref())
@@ -247,6 +259,44 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     Ok(grant::pass_by_grant(tx, now, act.job)?.unwrap_or(applied))
 }
 
+/// 停在合併那關、有 PR，核准卻沒帶「你看到的是哪一版」：回那張 PR 的號碼，其他回 `None`。
+/// 看的是帶了什麼，不是從哪裡來的：之後多一個入口也要經過這裡。沒有 PR 的沒有東西可合，照收。
+/// 狀態或表讀不回來時回 `None`：後面的 `walk` 用同一份資料讀，照樣拒絕、什麼都不寫。
+fn unseen_merge(tx: &Transaction, row: &Loaded, act: &Act) -> Result<Option<i64>, StoreError> {
+    let Event::Approve { run } = act.event else {
+        return Ok(None);
+    };
+    if let Some(Check::Pr {
+        head: Some(_),
+        approve: true,
+        ..
+    }) = &act.check
+    {
+        return Ok(None);
+    }
+    let (table, job) = match thaw(tx, row) {
+        Ok(both) => both,
+        Err(e @ (StoreError::Db(_) | StoreError::Io(_))) => return Err(e),
+        Err(_) => return Ok(None),
+    };
+    let Status::WaitingYou {
+        step,
+        run: at,
+        why: Why::Gate,
+    } = job.status
+    else {
+        return Ok(None);
+    };
+    if at != run || gate_ask(ask_at(&table, step)) != GateAsk::Kind(GateKind::Merge) {
+        return Ok(None);
+    }
+    Ok(tx
+        .query_row("SELECT number FROM prs WHERE job_id = ?1", [act.job], |r| {
+            r.get(0)
+        })
+        .optional()?)
+}
+
 /// GitHub 那幾格交回的 PR 寫進 `prs`：沒有那列就新增，有就只改號碼、網址、這一版、狀態與時間，
 /// 不動你同意過的那幾版（`approved_head`、`approved_at`、`carried_head`）。跟收下事件同一筆，事件被拒就不寫。
 fn write_pr(
@@ -266,6 +316,14 @@ fn write_pr(
         tx.execute(
             "UPDATE prs SET carried_head = ?2 WHERE job_id = ?1",
             params![job, pr.head],
+        )?;
+    }
+    // 不是控制程式推的提交：`Some` 整份換掉（算的一方已經把舊清單併進去），`None` 不動。
+    if let Some(others) = &pr.others {
+        let text = serde_json::to_string(others).map_err(|e| StoreError::Db(e.to_string()))?;
+        tx.execute(
+            "UPDATE prs SET others = ?2 WHERE job_id = ?1",
+            params![job, text],
         )?;
     }
     Ok(())
@@ -3124,7 +3182,7 @@ pub(super) fn write_you(
     Ok(conn.last_insert_rowid())
 }
 
-/// 記一次執行讀到的、AI 說的、在做什麼。讀到只填還沒送到、是這件工作你說的那幾句（填過的不動：第一次讀到算數）；
+/// 記一次執行讀到的、AI 說的、在做什麼、被擋下的（同一行只寫一次）。讀到只填還沒送到、是這件工作你說的那幾句（填過的不動：第一次讀到算數）；
 /// AI 說的同一段只寫一次；在做什麼只寫還沒結束、跟上次不同的那一列。都不碰 `jobs`。
 pub(super) fn write_run(
     conn: &Connection,
@@ -3154,6 +3212,24 @@ pub(super) fn write_run(
             "UPDATE runs SET doing = ?1 WHERE job_id = ?2 AND run = ?3 AND ended_at IS NULL \
              AND doing IS NOT ?1",
             params![doing, job, run],
+        )?;
+    }
+    for d in &c.denied {
+        conn.execute(
+            "INSERT OR IGNORE INTO denials (job_id, run, n, at, tool, what, layer, by, rule, why) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                job,
+                run,
+                sql_int(d.n)?,
+                d.at,
+                d.tool,
+                d.what,
+                d.layer,
+                d.by,
+                d.rule,
+                d.why
+            ],
         )?;
     }
     Ok(())

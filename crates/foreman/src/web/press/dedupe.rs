@@ -7,7 +7,8 @@
 //!   或只是重記一次同樣的東西，無害。
 //! - 記下的成功在三種時候清掉（再來的照常處理）：同一件有別的按鈕送出成功（不管版本號變不變）；
 //!   寫入的執行緒說這件變成比記下的更新的版本（自己那次寫入的那則等於記下的，不清；AI 在不在翻面的記帳
-//!   版本號不變，也不清）；〔全部看過〕成功時清掉所有記錄。
+//!   版本號不變，也不清）；〔全部看過〕成功時清掉所有記錄，
+//!   自己那筆也不記（它還會收掉換模型的提醒，5 秒內又開一則再按，要真的再收一次）。
 //! - 改版報告那三顆（`job` 是 null）以改版工作編號（`check.revision`）當「哪一件」：同一份報告上按成功一顆，
 //!   同一份的其他記錄就清掉，5 秒內選甲、乙、再選甲，第三下照常寫入、不回第一下的結果。系統通知的〔看完了〕
 //!   仍是沒有哪一件：同一則重送第二次本來就回不收；成功時只換掉自己那筆，不清別顆的記錄（清了的話，5 秒內
@@ -137,14 +138,19 @@ impl Dedupe {
                         || matches!(s, Slot::Running(_))
                         || (!all && (job.is_none() || k.job != job))
                 });
-                slots.insert(
-                    ticket.key.clone(),
-                    Slot::Done {
-                        reply: reply.clone(),
-                        at: now,
-                        version,
-                    },
-                );
+                if all {
+                    // 自己那筆也不記：它還會收掉頁頂提醒，5 秒內又開一則再按，要真的再收一次。
+                    slots.remove(&ticket.key);
+                } else {
+                    slots.insert(
+                        ticket.key.clone(),
+                        Slot::Done {
+                            reply: reply.clone(),
+                            at: now,
+                            version,
+                        },
+                    );
+                }
             }
             None => {
                 slots.remove(&ticket.key);

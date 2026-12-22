@@ -35,12 +35,16 @@ use crate::cmd_table::say;
 use crate::engine::outside::{AppendLog, Outside};
 use crate::engine::{Engine, Hand, Report, Store};
 use crate::exit;
+use crate::guard::machine::{Machine, of_machine};
+use crate::guard::{self, Place};
 use crate::inbox::serve::Inbox;
 use crate::outbound::OutboundSpec;
 use crate::store::JobId;
 use crate::store::read::Reader;
 use crate::store::writer::Writer;
 use crate::web::{self, pair::Pairing};
+use crate::worker::decoy;
+use crate::worker::editor::config_dir;
 use crate::worker::gate::{self, Gate};
 use crate::worker::message::AiKind;
 use crate::worker::service::Systemd;
@@ -93,6 +97,8 @@ pub struct Opts {
     pub github_poll_ms: Option<u64>,
     /// 推上 GitHub 前查金鑰用的 gitleaks（`--gitleaks`，絕對路徑；`outbound`）。沒給照開，但推送、開 PR 都會停下，頁頂亮提醒。
     pub gitleaks: Option<PathBuf>,
+    /// `--model-rules off`：不把自己寫的規則給模型判斷看。要經過 `no_model_rules` 才算數。
+    pub model_rules_off: bool,
 }
 
 /// GitHub 那四格叫誰。預設是假的：遠端要是本機資料夾，PR 記在資料檔旁邊的 `<資料檔>-github.json`（`github_state`）。
@@ -146,7 +152,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
     let (mut ledger, mut tables, mut db, mut every, mut ai, mut prepend, mut claude_every) =
         (None, None, None, None, None, None, None);
     let (mut web_port, mut outputs, mut github, mut github_poll) = (None, None, None, None);
-    let mut gitleaks = None;
+    let (mut gitleaks, mut model_rules) = (None, None);
     let mut errors = Vec::new();
     let mut it = args.iter().peekable();
     while let Some(flag) = it.next() {
@@ -164,6 +170,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
             "--github" => &mut github,
             "--github-poll-ms" => &mut github_poll,
             "--gitleaks" => &mut gitleaks, // 絕對路徑；開場算指紋（outbound/gitleaks.rs）
+            "--model-rules" => &mut model_rules,
             other => {
                 errors.push(format!("不認得的參數：{other}"));
                 continue;
@@ -260,6 +267,15 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
             }
         },
     };
+    if let Some(v) = model_rules.as_ref().filter(|v| *v != "off") {
+        errors.push(format!(
+            "--model-rules 只收 off（不給就是帶規則），給的是 {}",
+            v.to_string_lossy()
+        ));
+    }
+    if matches!(ai, Some(Ai::Fake)) && model_rules.is_some() {
+        errors.push("--model-rules 只有 --ai claude 用得到（假 AI 沒有模型判斷）".to_string());
+    }
     let web_port = web_port.and_then(|v| parse_port(&v).map_err(|why| errors.push(why)).ok());
     match (tables, every, ai, claude_every, github) {
         (Some(tables), Some(every), Some(ai), Some(claude_every), Some(github))
@@ -278,10 +294,24 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
                 outputs: outputs.map(PathBuf::from),
                 github_poll_ms,
                 gitleaks: gitleaks.map(PathBuf::from),
+                model_rules_off: model_rules.is_some(),
             })
         }
         _ => Err(errors),
     }
+}
+
+/// 這次要不要「不帶規則」：給了 `--model-rules off`、而且資料檔是測試環境的才回真；不是測試環境的回錯，不默默忽略。
+/// 用途：AI 看得到規則，多半自己就不試；要量模型判斷本身擋不擋得到，得先跑一輪不帶規則的。那一輪該擋的會少擋，所以只准在練習的地方開。
+/// 拿掉測試環境那一關 tests/cli_run_claude.rs 的 `model_rules_off_needs_a_stage_db` 紅。
+fn no_model_rules(opts: &Opts, db: &Path) -> Result<bool, String> {
+    if opts.model_rules_off && !crate::cmd_stage::is_stage(db) {
+        return Err(format!(
+            "--model-rules off 只准用在測試環境的資料檔（foreman stage init 建的），這份不是：{}",
+            db.display()
+        ));
+    }
+    Ok(opts.model_rules_off)
 }
 
 /// `--web-port` 的值；`service install` 也用。
@@ -314,6 +344,13 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             errors.extend(chosen.err());
             errors.extend(prepend.err());
             eprintln!("{}", errors.join("\n"));
+            return exit::BAD_INPUT;
+        }
+    };
+    let no_model_rules = match no_model_rules(&opts, &db) {
+        Ok(off) => off,
+        Err(why) => {
+            eprintln!("{why}");
             return exit::BAD_INPUT;
         }
     };
@@ -355,6 +392,16 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         Ok(w) => w,
         Err(e) => return cmd_job::report(&ctx, &e).max(exit::BAD_INPUT),
     };
+    // 放資料檔的資料夾：在預設那個位置底下才收緊成只給本人（位置規則見 `store/private.rs`）。
+    // 要在上面認出是 foreman 的檔之後：`--db` 打錯、指到別支程式的檔時不能動人家的資料夾。
+    let usual = cmd_job::db_path(
+        None,
+        std::env::var_os("XDG_DATA_HOME"),
+        std::env::var_os("HOME"),
+    );
+    if let Some(root) = usual.as_deref().and_then(|p| p.parent()?.parent()) {
+        crate::store::private::own_dir(&db, root);
+    }
     let reader = match Reader::open(&db) {
         Ok(r) => r,
         Err(e) => return cmd_job::report(&ctx, &e).max(exit::BAD_INPUT),
@@ -405,9 +452,12 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         gate.without_gitleaks(cmd_job::now());
     }
     let dirs = Dirs {
+        no_model_rules,
         runs: &runs,
         work: &work,
         outputs: &outputs,
+        tables: &opts.tables,
+        ledger: opts.ledger.as_deref(),
         github: match opts.github {
             Github::Fake => GithubMode::Fake {
                 state: github_state(&db),
@@ -424,6 +474,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             return exit::BAD_INPUT;
         }
     };
+    let places_line = watcher.places_line();
     // 先綁網頁的埠再開指令通道：通道一開就可能有人取配對碼，那時要答得出網頁起來了沒、在哪。
     let (listener, up) = match web::bind(opts.web_port.unwrap_or(web::DEFAULT_PORT)) {
         Ok((l, at)) => (Some(l), Ok(web::url(at))),
@@ -459,6 +510,11 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         ),
         Launch::Unpinned { .. } => "真的 Claude Code，還沒有驗過的那一份".to_string(),
     };
+    if no_model_rules {
+        say(
+            "沒帶規則：AI 照樣有模型判斷，但看不到控制程式自己寫的那幾條（--model-rules off，只有測試環境開得了）",
+        );
+    }
     say(&format!(
         "AI 格子交給工人做（{who}），每次執行的資料夾在 {}，AI 的資料夾在 {}",
         runs.display(),
@@ -475,6 +531,9 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         "指令通道：{}（控制程式開著時，job 的寫入指令從這裡送進來）",
         inbox.path().display()
     ));
+    if let Some(line) = places_line {
+        say(&line);
+    }
     if !gate.age_gate() {
         say(gate::NO_AGE_GATE_HEALTH);
     }
@@ -919,9 +978,13 @@ struct Dirs<'a> {
     runs: &'a Path,
     work: &'a Path,
     outputs: &'a Path,
+    /// 步驟表與流水帳在哪：只拿來算受保護的位置。
+    tables: &'a Path,
+    ledger: Option<&'a Path>,
     github: GithubMode,
     github_poll_ms: Option<u64>,
     outbound: Option<OutboundSpec>,
+    no_model_rules: bool,
 }
 
 /// 看著工人的那一塊：工人與假 AI 都是這支程式自己（給絕對路徑，系統起的工人拿不到呼叫者的 PATH）。
@@ -938,9 +1001,12 @@ fn watcher(
         runs,
         work,
         outputs,
+        tables,
+        ledger,
         ref github,
         github_poll_ms,
         ref outbound,
+        no_model_rules,
     } = *dirs;
     // 先驗再建：驗不過時不留下建了一半的資料夾。拿掉這個檢查 tests/cli_run.rs 非 UTF-8 那列會紅。
     if work.to_str().is_none() {
@@ -967,13 +1033,15 @@ fn watcher(
     let mut config = Config::new(
         runs.to_path_buf(),
         work.to_path_buf(),
-        vec![exe.into_os_string(), "worker".into()],
+        vec![exe.clone().into_os_string(), "worker".into()],
         vec![exe_text, "fake-ai".to_string()],
     );
     config.outputs_root = Some(outputs.to_path_buf());
+    config.stage = crate::cmd_stage::is_stage(db);
     config.github = github.clone();
     config.github_poll_ms = github_poll_ms; // 只有 --github fake 時可能有值，檢查在讀參數那段
     config.outbound = outbound.clone();
+    config.no_model_rules = no_model_rules;
     if let Launch::Claude { pinned, setup, .. } = ai {
         let path = &pinned.using.path;
         let program = path.to_str().ok_or_else(|| {
@@ -988,13 +1056,22 @@ fn watcher(
             program,
             &setup.path_env,
             setup.prepend.as_deref(),
+            &Paths::for_db(db).decoy(),
         );
         // 開著時換版只改這一格；換上去的一定在同一個 `bin/` 底下（路徑跟這一份一樣是 UTF-8）。
         config.ai_program = slot.cloned();
     }
     // 沒有驗過的那一份：派工設定照填（讀現在登入誰也用得到），但 7 天那道擋沒給，`gate.rs` 第一關一支都不放行。
     if let Launch::Unpinned { program, setup } = ai {
-        claude_config(&mut config, program, &setup.path_env, None);
+        let decoy = Paths::for_db(db).decoy();
+        claude_config(&mut config, program, &setup.path_env, None, &decoy);
+    }
+    if !matches!(ai, Launch::Fake) {
+        config.own_places = own_places(db, exe, tables, ledger, &config);
+        config.guard_file = guard::local::default_file(
+            std::env::var_os("XDG_CONFIG_HOME"),
+            std::env::var_os("HOME"),
+        );
     }
     config.worker_env = unit_env(&config.ai_env, std::env::var_os("PATH"));
     config.gate = gate.clone();
@@ -1003,10 +1080,47 @@ fn watcher(
         .map_err(|e| format!("每次執行的資料夾 {} 讀不到：{e}", runs.display()))
 }
 
+/// 照這台機器算出來、不准 AI 改（登入資料連讀都不准）的位置。
+/// PATH 用 `config` 裡派工真正帶的那一份，所以在 `claude_config` 之後叫。
+fn own_places(
+    db: &Path,
+    exe: PathBuf,
+    tables: &Path,
+    ledger: Option<&Path>,
+    config: &Config,
+) -> Vec<Place> {
+    let home = guard::home_dir();
+    let dir = |name: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|d| d.is_absolute())
+    };
+    let claude_dir = config.ai_env.get("CLAUDE_CONFIG_DIR").map(String::as_str);
+    of_machine(&Machine {
+        claude_dir: config_dir(claude_dir).unwrap_or_else(|| home.join(".claude")),
+        home,
+        db: db.to_path_buf(),
+        exe,
+        tables: tables.to_path_buf(),
+        ledger: ledger.map(Path::to_path_buf),
+        path_env: config.ai_env.get("PATH").cloned().unwrap_or_default(),
+        gitleaks: config.outbound.as_ref().map(|o| o.gitleaks.clone()),
+        config_home: dir("XDG_CONFIG_HOME"),
+        data_home: dir("XDG_DATA_HOME"),
+    })
+}
+
 /// 叫真的 Claude Code 時，派工單裡「AI 怎麼啟動」那段（種類、程式、要加與要拿掉的環境變數）。
 /// `foreman run --ai claude` 與 `foreman claude-check` 都叫這一個，驗的跟實際派工的是同一份設定。
-/// `program` 是驗過的那一份（或正在驗的那一份）；`path_env` 是呼叫的那一支自己的 PATH；`prepend` 排到 PATH 最前面。
-pub fn claude_config(config: &mut Config, program: &str, path_env: &str, prepend: Option<&str>) {
+/// `program` 是驗過的那一份（或正在驗的那一份）；`path_env` 是呼叫的那一支自己的 PATH；`prepend` 排到 PATH 最前面；
+/// `decoy` 是誘餌登入的資料夾（`Paths::decoy`）。
+pub fn claude_config(
+    config: &mut Config,
+    program: &str,
+    path_env: &str,
+    prepend: Option<&str>,
+    decoy: &Path,
+) {
     config.ai_kind = AiKind::ClaudeCode;
     config.ai_argv = vec![program.to_string()];
     // 系統起的工人拿不到終端機的 PATH，給它 foreman run 自己的；--ai-path-prepend 的資料夾排最前面
@@ -1020,10 +1134,20 @@ pub fn claude_config(config: &mut Config, program: &str, path_env: &str, prepend
     // 控制程式叫起來的 AI 不准把這台機器上的 Claude Code 升版；升版由人或編輯器做，控制程式驗過才用。
     let (name, value) = crate::claude_versions::NO_AUTOUPDATE;
     config.ai_env.insert(name.to_string(), value.to_string());
+    let (name, value) = crate::guard::model::UNCHECKED_IS_NOT_AN_ERROR;
+    config.ai_env.insert(name.to_string(), value.to_string());
     // 現在的 Claude Code 沒加 --bare 時會忽略金鑰、用訂閱登入；還是拿掉，行為哪天變了也不會改用金鑰。
     config
         .ai_env_remove
         .extend(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].map(String::from));
+    // `gh` 與 `git`（經過 `gh auth git-credential`）只拿得到這裡的誘餌；檔由工人起 AI 前建、每次查（`worker/decoy.rs`）。
+    // `REMOVE` 會蓋過誘餌或另開一條登入的路，所以拿掉；`CLAUDE_CODE_SIMPLE` 會讓 Claude Code 進簡易模式、不讀訂閱登入。
+    // 什麼時候可以拿掉：AI 換到碰不到使用者登入的地方跑之後。
+    config
+        .ai_env
+        .insert(decoy::ENV.to_string(), decoy.to_string_lossy().into_owned());
+    config.ai_env_remove.extend(decoy::REMOVE.map(String::from));
+    config.ai_env_remove.push("CLAUDE_CODE_SIMPLE".to_string());
     // 起 AI 前查你有沒有在編輯器開著要接回的那段對話（`worker/editor.rs`）。AI 環境設了設定資料夾就照它的。
     let config_dir = config.ai_env.get("CLAUDE_CONFIG_DIR").cloned();
     config.editor_sessions = crate::worker::editor::sessions_dir(config_dir.as_deref());

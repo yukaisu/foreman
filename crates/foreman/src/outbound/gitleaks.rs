@@ -6,7 +6,9 @@
 //!   帶 `--config` 時資料夾裡的 `.gitleaks.toml` 不會被讀；`--gitleaks-ignore-path <空檔>` 讓 repo 的 `.gitleaksignore` 不算；
 //!   `--ignore-gitleaks-allow` 讓行尾的 `gitleaks:allow` 失效。拿掉 `GITLEAKS_` 開頭的環境變數（不讓外面改設定）。
 //! - 結束碼 0 → 乾淨；42（`--exit-code 42`）→ 讀標準輸出的 JSON；其他、超過時限（砍掉）、JSON 讀不懂、行號對不回去 → 出錯。
-//! - 命中只取 `RuleID` 與 `StartLine`，不讀 `Secret` 欄（帶了 `--redact`，本來也是遮掉的）；出錯原因只寫哪一種錯與結束碼，
+//! - 命中取 `RuleID`、`StartLine`、`EndLine`。推送、開 PR 那邊帶 `--redact`，`Secret` 欄是遮掉的。只有合併前查別人推的提交
+//!   （`Show::Secret`）不帶、讀 `Secret`：要拿它跟提交標題、檔名比，同一串值就不寫進原因。它包在 `Secret` 型別裡，
+//!   只留在記憶體、印不出來、不寫檔。出錯原因只寫哪一種錯與結束碼，
 //!   不附 gitleaks 的輸出原文（可能夾著那串值）。
 
 use super::OutboundSpec;
@@ -27,12 +29,38 @@ const FOUND: i32 = 42;
 /// 卡住（機器忙到不行、gitleaks 壞掉）時不讓推送那格一直佔著。常常大推送被這個打斷時再放寬。
 pub const LIMIT: Duration = Duration::from_secs(120);
 
+/// 一筆命中：從第幾行到第幾行（從 1 起算）、規則名。值寫在變數名的下一行時（YAML、JSON 常見）`first` 是變數名那行。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawHit {
+    pub first: usize,
+    pub last: usize,
+    pub rule: String,
+    /// `Show::Secret` 時查到的那串值（gitleaks 自己解開 base64 的，是解開後的）；沒給是 `None`。
+    pub secret: Option<Secret>,
+}
+
+/// 查到的那串值。`Debug` 不印內容。
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(pub(super) Vec<u8>);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(不印)")
+    }
+}
+
+/// 要不要拿查到的那串值。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Show {
+    Redacted,
+    Secret,
+}
+
 /// 查完的結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Scan {
     Clean,
-    /// 命中的（第幾行（從 1 起算）, 規則名）。
-    Hits(Vec<(usize, String)>),
+    Hits(Vec<RawHit>),
     /// 沒查完：原因（不附 gitleaks 的輸出原文）、是不是逾時（放棄收尾時逾時會再試，其他一律停）。
     Error {
         why: String,
@@ -48,7 +76,7 @@ pub fn fingerprint(path: &Path) -> Result<String, String> {
 }
 
 /// 查 `text`（`lines` 行，一行一筆）。見檔頭。
-pub fn scan(spec: &OutboundSpec, text: &[u8], lines: usize) -> Scan {
+pub fn scan(spec: &OutboundSpec, text: &[u8], lines: usize, show: Show) -> Scan {
     let error = |why: String| Scan::Error {
         why,
         timeout: false,
@@ -79,7 +107,6 @@ pub fn scan(spec: &OutboundSpec, text: &[u8], lines: usize) -> Scan {
         .arg(&ignore)
         .args([
             "--ignore-gitleaks-allow",
-            "--redact",
             "--no-banner",
             "--log-level",
             "error",
@@ -90,6 +117,7 @@ pub fn scan(spec: &OutboundSpec, text: &[u8], lines: usize) -> Scan {
             "--exit-code",
             "42",
         ])
+        .args((show == Show::Redacted).then_some("--redact"))
         .current_dir(&dir.0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -112,7 +140,7 @@ pub fn scan(spec: &OutboundSpec, text: &[u8], lines: usize) -> Scan {
     };
     match code {
         Some(0) => Scan::Clean,
-        Some(FOUND) => match read_hits(&out, lines) {
+        Some(FOUND) => match read_hits(&out, lines, show) {
             Ok(hits) => Scan::Hits(hits),
             Err(why) => error(why),
         },
@@ -122,7 +150,7 @@ pub fn scan(spec: &OutboundSpec, text: &[u8], lines: usize) -> Scan {
 }
 
 /// 讀 gitleaks 的 JSON：每筆的規則名與行號。讀不懂、行號不在 1..=`lines` 回錯（不附原文）。
-fn read_hits(out: &[u8], lines: usize) -> Result<Vec<(usize, String)>, String> {
+fn read_hits(out: &[u8], lines: usize, show: Show) -> Result<Vec<RawHit>, String> {
     let v: Value = serde_json::from_slice(out).map_err(|_| "gitleaks 的輸出讀不懂".to_string())?;
     let rows = v.as_array().ok_or("gitleaks 的輸出不是清單")?;
     let mut hits = Vec::new();
@@ -137,7 +165,18 @@ fn read_hits(out: &[u8], lines: usize) -> Result<Vec<(usize, String)>, String> {
                 "gitleaks 說第 {line} 行，送去的只有 {lines} 行，對不回去"
             ));
         }
-        hits.push((line, rule.to_string()));
+        // 沒給或給得比起始行小就當成一行；超過送去的行數就算到最後一行。
+        let last = r["EndLine"].as_u64().and_then(|n| usize::try_from(n).ok());
+        hits.push(RawHit {
+            first: line,
+            last: last.unwrap_or(line).clamp(line, lines),
+            rule: rule.to_string(),
+            secret: (show == Show::Secret)
+                .then(|| r["Secret"].as_str())
+                .flatten()
+                .filter(|s| !s.is_empty())
+                .map(|s| Secret(s.as_bytes().to_vec())),
+        });
     }
     if hits.is_empty() {
         return Err(format!("gitleaks 回結束碼 {FOUND} 卻沒列出任何一筆"));

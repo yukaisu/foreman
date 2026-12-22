@@ -7,6 +7,7 @@
 //! 為什麼讀一份 Claude Code 沒公開承諾格式的東西：只讀不寫；同資料夾的 `.key` 是它的金鑰檔，不讀；
 //! 讀不懂時照常起 AI、頁頂亮提醒（`Gate::set_editor`），退回改前的行為，不默默放過。
 //! 程式開的那一側升版檢查第 13 項會驗（`entrypoint` 還是 `sdk-cli`），編輯器那一側沒有自動檢查。
+//! 在終端機互動開的是 `cli`（2026-12-22 用 2.1.354 試過），一樣算你開著；`/exit` 或關掉終端機，登記就沒了。
 //!
 //! 舊登記不算：編輯器當掉時登記會留著，所以要程序還活著、而且開始時間對得上（程序編號被別支重用也分得出）。
 
@@ -27,17 +28,20 @@ pub enum Editor {
     Unreadable(String),
 }
 
-/// 登記資料夾的預設位置：AI 環境或這支程式的 `CLAUDE_CONFIG_DIR`，沒設是 `~/.claude`，底下的 `sessions`。
-/// 找不到家目錄回空的（不查）。
-pub fn sessions_dir(ai_env: Option<&str>) -> Option<PathBuf> {
-    let base = match ai_env
+/// Claude Code 的設定資料夾：AI 環境或這支程式的 `CLAUDE_CONFIG_DIR`，沒設是 `~/.claude`。找不到家目錄回空的。
+pub fn config_dir(ai_env: Option<&str>) -> Option<PathBuf> {
+    match ai_env
         .map(str::to_string)
         .or_else(|| std::env::var("CLAUDE_CONFIG_DIR").ok())
     {
-        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => PathBuf::from(std::env::var_os("HOME")?).join(".claude"),
-    };
-    Some(base.join("sessions"))
+        Some(dir) if !dir.is_empty() => Some(PathBuf::from(dir)),
+        _ => Some(PathBuf::from(std::env::var_os("HOME")?).join(".claude")),
+    }
+}
+
+/// 登記資料夾的預設位置：設定資料夾底下的 `sessions`。找不到家目錄回空的（不查）。
+pub fn sessions_dir(ai_env: Option<&str>) -> Option<PathBuf> {
+    Some(config_dir(ai_env)?.join("sessions"))
 }
 
 /// `session` 這段對話有沒有人用編輯器開著。有一筆對得上又活著就是開著（就算別的登記讀不懂）；

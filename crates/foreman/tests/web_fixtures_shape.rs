@@ -608,7 +608,12 @@ const NESTED: &[(&str, T)] = &[
     ),
     (
         "job.pr",
-        Obj(&[("number", Int), ("state", Code("pr.state")), ("url", Str)]),
+        Obj(&[
+            ("number", Int),
+            ("state", Code("pr.state")),
+            ("url", Str),
+            ("others", Arr(&Obj(&[("sha", Str), ("title", Str)]))),
+        ]),
     ),
     (
         "job.held",
@@ -720,6 +725,7 @@ const DETAILS: &[(&str, T)] = &[
             ("raw", Str),
             ("pr_draft", Opt(&Int)),
             ("send_back_to", Opt(&Str)),
+            ("at_merge", Bool),
         ]),
     ),
     ("unreadable", Obj(&[("raw", Str)])),

@@ -36,6 +36,8 @@ pub struct PrRow {
     pub head: String,
     /// 你按〔合併〕時看到的那一版（`prs.approved_head`；按過就不清）。
     pub approved_head: Option<String>,
+    /// 不是控制程式推的提交，JSON 原文（`prs.others`，`[{sha, title}]`）。
+    pub others: String,
 }
 
 /// 收尾連不上、正在重試的一件（`Snap::tidies_failing`）。
@@ -432,7 +434,7 @@ impl<'a> Snap<'a> {
         put(
             &format!(
                 "SELECT j.id, j.risk_why, s.at, o.dir, p.number, p.url, p.state, \
-                 z.pressed_at, z.until, z.on_news, p.head, p.approved_head FROM jobs j \
+                 z.pressed_at, z.until, z.on_news, p.head, p.approved_head, p.others FROM jobs j \
                  LEFT JOIN seen s ON s.job_id = j.id LEFT JOIN outputs o ON o.job_id = j.id \
                  LEFT JOIN prs p ON p.job_id = j.id LEFT JOIN snoozes z ON z.job_id = j.id \
                  WHERE j.id {THESE}"
@@ -448,6 +450,7 @@ impl<'a> Snap<'a> {
                         state: r.get(6)?,
                         head: r.get(10)?,
                         approved_head: r.get(11)?,
+                        others: r.get(12)?,
                     });
                 }
                 if let Some(pressed_at) = r.get(7)? {

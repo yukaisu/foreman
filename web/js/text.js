@@ -54,6 +54,11 @@ export function whyText(code) {
   return own(WHY, code) ?? own(GLOBAL_WHY, code) ?? `現在不能按（${code}）`;
 }
 
+// 右上小燈旁的字。連不上時頁頂那條（sysLines 的 stale）開頭用同一個詞，兩處不會各說各的。
+export function connText(up) {
+  return up ? '連線正常' : '連不上';
+}
+
 // 系統橫條（頁頂下面，一則一行，由上往下）。每行 {kind, bold, text, refresh}：
 // refresh 是右邊要不要放〔重新整理〕。view 是 source.load() 回的東西加上 versionChanged。
 // timeZone 是「資料停在幾點」用的時區（跟畫面其他時刻同一個）。
@@ -65,7 +70,7 @@ export function sysLines(view, timeZone = 'Asia/Taipei') {
   }
   const lines = [];
   if (transport !== 'up') {
-    const bold = isTime(s.at) ? `連不上，資料停在 ${clock(s.at, timeZone)}（${ago(s.at, now)}）。` : '連不上，不知道資料停在幾點。';
+    const bold = isTime(s.at) ? `${connText(false)}，資料停在 ${clock(s.at, timeZone)}（${ago(s.at, now)}）。` : `${connText(false)}，不知道資料停在幾點。`;
     lines.push({ kind: 'stale', bold, text: `剛才那段時間按的鈕可能沒送到。${LOCKED_TEXT}${DOWN_HINT}`, refresh: true });
   }
   if (s.buttons_open !== true) {
@@ -118,6 +123,7 @@ export const BLOCKED_LABEL = {
   no_age_gate: '沒起 AI',
   claude_unverified: '沒起 AI',
   editor_open: '等你關對話',
+  bad_guard: '沒起 AI',
 };
 export const blockedLabel = (why) => own(BLOCKED_LABEL, why) ?? '沒起 AI';
 
@@ -376,6 +382,17 @@ export function prText(pr) {
   const s = known ?? { text: typeof pr.state === 'string' ? pr.state : '狀態不明', cls: 'x' };
   const quiet = s.cls === 'x' || !known;
   return { text: quiet ? `#${pr.number} ${s.text}` : `#${pr.number}`, cls: s.cls, title: `PR #${pr.number}：${s.text}` };
+}
+
+// 「沒審過」那格的兩句：有幾個、按下去會怎樣。how：card 合併卡（審查寫在下面）、press 失敗卡只缺你按〔合併〕、ahead 先勾〔檢查過了就自己合〕。
+export function unreviewedText(n, how) {
+  const these = n > 1 ? `這 ${n} 個` : '這個';
+  const review = how === 'card' ? '下面寫的審查' : '程式審查';
+  const when = how === 'ahead' ? '勾了〔檢查過了就自己合〕，合之前會先查' : '按〔合併〕後會先查';
+  return [
+    `PR 裡有 ${n} 個提交不是控制程式推的，沒審過`,
+    `${review}沒看過${these}，要不要合請先點開看。${when}裡面有沒有金鑰，再看一次 GitHub 的自動檢查；有一樣沒過就不合。`,
+  ];
 }
 
 // 晚點提醒放到什麼時候：「已放到 12/9 17:00」或「有新動靜再說」。

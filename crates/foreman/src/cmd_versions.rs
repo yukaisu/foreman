@@ -203,7 +203,7 @@ fn publish(ctx: &Ctx, file: &Path, why: Words, trial: bool) -> u8 {
         }
     };
     if let Some(parent) = ctx.db.parent().filter(|p| !p.as_os_str().is_empty())
-        && let Err(e) = std::fs::create_dir_all(parent)
+        && let Err(e) = crate::store::private::make_dir(parent)
     {
         eprintln!("建不了放資料檔的資料夾 {}：{e}", parent.display());
         return 2;

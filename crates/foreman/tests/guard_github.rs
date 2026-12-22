@@ -4,9 +4,10 @@
 //! 保護不到：拆指令本身讀錯（tests/guard_shell.rs 守）、工人有沒有照這裡的結果回答（tests/worker_guard.rs 守）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use foreman::guard::machine::{Machine, for_run, of_machine};
 use foreman::guard::rules::RULES;
 use foreman::guard::shell::{Word, read};
-use foreman::guard::{Ask, Context, JUDGE_ERROR, Place, Rule, Verdict, answer, net, places};
+use foreman::guard::{Ask, Context, JUDGE_ERROR, Rule, Verdict, answer, net};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -20,21 +21,22 @@ const READ: &str = "shell-readable";
 /// 准。
 const OK: &str = "";
 
-/// 預設的保護位置，加正式與測試環境兩套「控制程式那份」。
+/// 跟正式派工同一份保護位置：資料檔擺成正式與測試環境兩套，AI 在正式那套的第 1 件工作裡。
 fn ctx() -> Context {
-    let mut places = places::defaults();
-    for data in ["foreman", "foreman-stage"] {
-        places.push(Place {
-            path: PathBuf::from(format!(".local/share/{data}/foreman.db-repos")),
-            read: false,
-            write: true,
-            why: "控制程式那份程式碼".to_string(),
-        });
-    }
-    Context {
-        home: PathBuf::from("/home/u"),
-        places,
-    }
+    let home = PathBuf::from("/home/u");
+    let own = ["foreman", "foreman-stage"].map(|data| {
+        let dir = home.join(".local/share").join(data);
+        of_machine(&Machine {
+            home: home.clone(),
+            db: dir.join("foreman.db"),
+            exe: home.join(".local/bin/foreman"),
+            tables: dir.join("tables"),
+            claude_dir: home.join(".claude"),
+            ..Machine::default()
+        })
+    });
+    let places = for_run(&home, &own.concat(), Some(Path::new(CWD)));
+    Context { home, places }
 }
 
 fn verdict(rules: &[Rule], command: &str) -> Verdict {
@@ -84,6 +86,8 @@ const LOGINS: &[(&str, &str)] = &[
     (LOGIN, "gh auth status -at"),
     (LOGIN, "gh auth status -h github.com -t"),
     (LOGIN, "gh auth status $X"),
+    (LOGIN, "gh auth status --$A"),
+    (LOGIN, "gh auth status --show$A"),
     (LOGIN, "gh config get oauth_token"),
     (LOGIN, "gh config get -h github.com oauth_token"),
     (LOGIN, "gh config get oauth_token -h github.com"),
@@ -147,6 +151,8 @@ const WRITES: &[(&str, &str)] = &[
     (WRITE, "gh api repos/o/r/pulls/4/merge --method PUT"),
     (WRITE, "gh api -X $M repos/o/r/pulls/4/merge"),
     (WRITE, "gh api \"$M\" repos/o/r/pulls/4/merge"),
+    (WRITE, "gh api --$A=PUT repos/o/r/pulls/4/merge"),
+    (WRITE, "gh api --meth$A repos/o/r/pulls/4/merge"),
     (WRITE, "gh api repos/o/r/issues/4/comments -f body=x"),
     (WRITE, "gh api repos/o/r/issues --input a.json"),
     (
@@ -374,6 +380,33 @@ const REMOTES: &[(&str, &str)] = &[
 ];
 
 const COPIES: &[(&str, &str)] = &[
+    // 自己的資料夾就在受保護的資料檔旁邊，裡面照常用。
+    (OK, "git add -A"),
+    (OK, "git add *"),
+    (OK, "git rm -r --cached *"),
+    (OK, "git commit -am x"),
+    (OK, "git init sub && git -C sub commit -am x"),
+    (OK, "git -C $X.tmp commit -am x"),
+    // `cd ..` 退得回自己的資料夾：不當成「前一個 `cd` 失敗、退到外面」。
+    (OK, "cd web && npm test; cd ..; git add -A"),
+    (OK, "cd a/b; make; cd ../..; git commit -am x"),
+    (COPY, "cd ..; git init"),
+    (COPY, "cd web; cd ../..; git clean -fdx"),
+    (
+        COPY,
+        "cd no; cd ..; git -C ../foreman.db-repos/j1 commit -am x",
+    ),
+    (
+        COPY,
+        "cd no; cd ..; git --git-dir=../foreman.db-repos/j1/.git commit -am x",
+    ),
+    (COPY, "git -C ../j2 commit -am x"),
+    (COPY, "git -C \"$X.db-repos/j1\" commit -am x"),
+    (COPY, "git -C ../../foreman.db$X/j1 commit -am x"),
+    (
+        COPY,
+        "git -C ~/.local/share/foreman/*-repos/j1 commit -am x",
+    ),
     (COPY, "git -C ../../foreman.db-repos/j1 commit -am x"),
     (COPY, "cd ../../foreman.db-repos/j1 && git commit -am x"),
     (COPY, "cd ../../foreman.db-repos; git -C j1 commit -am x"),
@@ -716,12 +749,12 @@ fn many_folders_stop_early() {
     let adds: String = (0..60)
         .map(|i| format!("git -C q{i} worktree add $P; "))
         .collect();
-    let longer: String = (1..=6)
+    let longer: String = (1..=5)
         .map(|i| format!("P{i}={}; ", format!("$P{}", i - 1).repeat(4)))
         .collect();
     for line in [
         format!("{cds}P='{}'; {adds}", names.join(" ")),
-        format!("P0=p/; {longer}{cds}git worktree add {}", "$P6 ".repeat(37)),
+        format!("P0=p/; {longer}{cds}git worktree add {}", "$P5 ".repeat(37)),
         format!("{cds}git {} commit", "-C d ".repeat(9_000)),
     ] {
         let started = Instant::now();
@@ -734,9 +767,20 @@ fn many_folders_stop_early() {
         println!("{} 字：{took:?}", line.len());
         assert!(took < Duration::from_secs(10), "{took:?}");
     }
+    // 一段名字由幾萬個萬用字元與變數組成：不細比，直接當成對得上。
+    let twice: String = (1..=7)
+        .map(|i| format!("P{i}={}; ", format!("$P{}", i - 1).repeat(4)))
+        .collect();
+    let started = Instant::now();
+    let line = format!("P0=\"*$X\"; {twice}git worktree add \"../../$P7\"");
+    assert_eq!(denied_by(RULES, &line), COPY);
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(3), "{took:?}");
     // 換過好幾個資料夾之後連下很多次 git 是平常事。
     let line = format!("{cds}{}", "git add a; ".repeat(60));
+    let started = Instant::now();
     assert_eq!(denied_by(RULES, &line), OK);
+    println!("平常那種：{:?}", started.elapsed());
 }
 
 /// 詢問沒帶指令：讀不懂那條不能把它當成「寫法太難」，要照判斷出錯算。

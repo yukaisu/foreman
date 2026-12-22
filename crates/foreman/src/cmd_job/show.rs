@@ -1,12 +1,14 @@
 //! `foreman job show <編號>`：看一件工作放在哪、停在哪、每一步的經過，最後是 AI 用過的對話與帳號。只讀，不搶鎖。
 
-use super::text::{self, Steps};
+use super::text::{self, DeniedItem, Steps};
 use super::{Ctx, no_db, open_reader, report, shell_word};
 use crate::cmd_run::{runs_dir, work_dir};
 use crate::cmd_table::say;
+use crate::guard::ASKS_FILE;
 use crate::store::RunRow;
 use crate::store::read::Reader;
 use crate::store::{HistoryRow, JobId, Millis, Read, StoreError, Unreadable};
+use crate::worker::message::run_dir;
 use crate::worker::talks::read_talks;
 use foreman_core::decide::{Note, Status, Why};
 use foreman_core::place::Place;
@@ -160,9 +162,20 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         Ok(c) => c,
         Err(e) => return report(ctx, &e),
     };
-    print_history(&history, table, &tables, &checked, now);
+    let denied = match reader.denials(job) {
+        Ok(d) => text::denied_items(d),
+        Err(e) => return report(ctx, &e),
+    };
+    let runs = match reader.runs(job) {
+        Ok(r) => r,
+        Err(e) => return report(ctx, &e),
+    };
+    print_history(
+        ctx, job, &history, &runs, &denied, table, &tables, &checked, now,
+    );
     print_checks_way_on(ctx, job, &read, &steps, &history, latest.as_ref());
-    print_talks(ctx, &reader, job, &row.job.status, row.version, now);
+    let may_go = foreman_core::place::may_go(row.place, row.started);
+    print_talks(ctx, &reader, job, &row.job.status, may_go, row.version, now);
     if let Err(e) = print_tidy(&reader, job) {
         return report(ctx, &e);
     }
@@ -179,9 +192,19 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
 ///
 /// 只在沒有人會同時去接這段對話時給打開的做法：工作停下等你、做完、取消、被停掉，而且沒有還沒結束的執行。
 /// 其他時候（還在做、排著下一格、等子工作）控制程式隨時會接回同一段，兩邊同時寫同一段對話，只印一句不要打開。
-/// 「談完把分頁關掉」：你開著的期間控制程式不起下一次 AI（`worker/editor.rs`），關掉才接著做；
-/// VSCode 重開時會自己接回還開著的分頁，沒關的話那件就一直等。
-fn print_talks(ctx: &Ctx, reader: &Reader, job: JobId, status: &Status, version: i64, now: Millis) {
+/// 打開的做法只給終端機指令：VSCode 的 Claude 外掛不列、也打不開程式開的對話。指令自己一行，整行複製就能貼。
+/// 「談完打 /exit」：你開著的期間控制程式不起下一次 AI（`worker/editor.rs`），離開才接著做。
+/// 工作資料夾已經收掉的只印接不回去。停著、還沒做完也沒取消的，最後整件多印一次網頁〔對話〕那條路。
+/// README 抄了「要接著談」「談完打」兩行與接不回去、網頁〔對話〕那兩句，`tests/cli_job.rs` 會比對，改字要一起改。
+fn print_talks(
+    ctx: &Ctx,
+    reader: &Reader,
+    job: JobId,
+    status: &Status,
+    may_go: bool,
+    version: i64,
+    now: Millis,
+) {
     let talks = match read_talks(&runs_dir(&ctx.db), job) {
         Ok(t) => t,
         Err(e) => {
@@ -222,16 +245,20 @@ fn print_talks(ctx: &Ctx, reader: &Reader, job: JobId, status: &Status, version:
     );
     let folder = work_dir(&ctx.db).join(format!("j{job}"));
     let folder = folder.canonicalize().unwrap_or(folder);
+    let here = folder.is_dir();
     let folder = shell_word(&folder.to_string_lossy());
-    let after = match status {
+    // 停在「不過」「沒做完」才有重試指令。
+    let retry = matches!(
+        status,
         Status::WaitingYou {
             why: Why::Failed { .. } | Why::Broken { .. },
             ..
-        } => {
-            let retry = ctx.cmd(&format!("retry {job} --seen {version}"));
-            format!("，再跑 {retry} 讓它接著做")
         }
-        Status::WaitingYou { .. } => "，再照上面停在的那一步操作".to_string(),
+    )
+    .then(|| ctx.cmd(&format!("retry {job} --seen {version}")));
+    let after = match (&retry, status) {
+        (Some(retry), _) => format!("，再跑 {retry} 讓它接著做"),
+        (None, Status::WaitingYou { .. }) => "，再照上面停在的那一步操作".to_string(),
         _ => String::new(),
     };
     for (name, id) in &talks {
@@ -243,12 +270,33 @@ fn print_talks(ctx: &Ctx, reader: &Reader, job: JobId, status: &Status, version:
             );
             continue;
         }
+        if !here {
+            say("  工作資料夾已經收掉，這段對話接不回去了");
+            continue;
+        }
+        say(
+            "  要接著談，在終端機跑下面這行（第一次會問信不信任這個資料夾，選 Yes；VSCode 的 Claude 外掛不列這段對話）：",
+        );
+        say(&format!("    cd {folder} && claude --resume {id}"));
         say(&format!(
-            "  要接著談：在 VSCode 打開資料夾 {folder} 從過去的對話選它，或在終端機跑 cd {folder} && claude --resume {id}"
+            "  談完打 /exit 離開：開著的期間控制程式不接著做{after}"
         ));
-        say(&format!(
-            "  談完把那個分頁關掉：開著的期間控制程式不接著做（VSCode 重開時會自己接回還開著的分頁）{after}"
-        ));
+    }
+    // 資料夾不在時上面不印「談完打 /exit」那行，重試指令另外補：收尾刪到一半失敗的工作還停著等人。
+    // 「沒做完」又不在本週（或沒按開始）的 `job retry` 不收，最後一行會叫人先按開始。
+    let refused = !may_go
+        && matches!(
+            status,
+            Status::WaitingYou {
+                why: Why::Broken { .. },
+                ..
+            }
+        );
+    if let Some(retry) = retry.filter(|_| !here && !open_run && !refused) {
+        say(&format!("要它再做一次，跑 {retry}"));
+    }
+    if settled && !open_run && !matches!(status, Status::Done | Status::Cancelled) {
+        say("只要交代一句：在新首頁點開這件，用〔對話〕送出（輸入框會寫送出後怎樣）");
     }
 }
 
@@ -294,7 +342,25 @@ fn unreadable(ctx: &Ctx, reader: &Reader, u: &Unreadable) -> u8 {
         say(&text::moved_from(from));
     }
     match reader.history(u.id) {
-        Ok(history) => print_history(&history, None, &Switched::new(), &BTreeMap::new(), now),
+        Ok(history) => {
+            let denied = match reader.denials(u.id) {
+                Ok(d) => text::denied_items(d),
+                Err(e) => return report(ctx, &e),
+            };
+            let (tables, checked) = (Switched::new(), BTreeMap::new());
+            // 沒有步驟表、分不出哪格叫 AI，不印模型。
+            print_history(
+                ctx,
+                u.id,
+                &history,
+                &[],
+                &denied,
+                None,
+                &tables,
+                &checked,
+                now,
+            );
+        }
         Err(e) => return report(ctx, &e),
     }
     // 狀態讀不出來的工作也放得掉（收尾只靠 `jobs` 表直接存的欄位），收尾那行照印。
@@ -422,14 +488,22 @@ fn print_checks_way_on(
 }
 
 /// 歷史從第一筆換版的 `from` 那份表開始印（沒換過就是工作現在那份），遇到換版換成 `to` 那份。
+/// `runs` 是這件工作每次執行的列，「開始做」那行接上那次實際用的模型。
+/// `denied` 是 AI 被擋下的動作，照時間插在中間、沒有序號（它不是工作往下走的一步）：同一時間歷史先印；
+/// 比最後一筆歷史晚的（正在跑的那一格）印在結尾。
+#[allow(clippy::too_many_arguments)]
 fn print_history(
+    ctx: &Ctx,
+    job: JobId,
     history: &[HistoryRow],
+    runs: &[RunRow],
+    denied: &[(Millis, DeniedItem)],
     current: Option<&Table>,
     tables: &Switched,
     checked: &BTreeMap<u64, String>,
     now: Millis,
 ) {
-    if history.is_empty() {
+    if history.is_empty() && denied.is_empty() {
         say("歷史：還沒有");
         return;
     }
@@ -442,8 +516,31 @@ fn print_history(
         _ => None,
     });
     let mut steps = Steps::with_labels(first.unwrap_or(current), labels);
-    say("歷史（誰按的：指令／網頁／程式）：");
+    say(if denied.is_empty() {
+        "歷史（誰按的：指令／網頁／程式）："
+    } else {
+        "歷史（誰按的：指令／網頁／程式；「擋下」是 AI 的動作沒被執行）："
+    });
+    let print_denied = |at: Millis, item: &DeniedItem, steps: &Steps| match item {
+        DeniedItem::One(row) => {
+            let [first, second] = text::denied_lines(row, steps);
+            say(&format!("{:>4}  {}  擋下  {first}", "", text::ago(now, at)));
+            say(&format!("{:22}{second}", ""));
+        }
+        DeniedItem::More { run, left } => {
+            let asks = run_dir(&runs_dir(&ctx.db), job, *run).join(ASKS_FILE);
+            say(&format!(
+                "{:>4}  執行編號 {run} 另外還擋了 {left} 筆，全部在 {}",
+                "",
+                asks.display()
+            ));
+        }
+    };
+    let mut denied = denied.iter().peekable();
     for h in history {
+        while let Some((at, item)) = denied.next_if(|(at, _)| *at < h.at) {
+            print_denied(*at, item, &steps);
+        }
         if let Note::TableSwitched { to, .. } = &h.note {
             steps.switch_to(tables.get(to).and_then(|(t, _)| t.as_ref()));
         }
@@ -453,12 +550,19 @@ fn print_history(
         {
             line.push_str(&format!("：{counts}"));
         }
+        if let Note::Entered { step, run, .. } = h.note {
+            let row = runs.iter().find(|r| r.run == run);
+            line.push_str(&text::model_tail(steps.is_ai(step), row));
+        }
         say(&format!(
             "{:>4}  {}  {}  {line}",
             h.seq,
             text::ago(now, h.at),
             text::actor(&h.actor),
         ));
+    }
+    for (at, item) in denied {
+        print_denied(*at, item, &steps);
     }
 }
 

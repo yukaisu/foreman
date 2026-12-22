@@ -7,6 +7,8 @@
 //   node scripts/stage-walk.mjs --park              只開一件、停在方向確認就結束（留一件舊版工作給改版用）
 //   node scripts/stage-walk.mjs --criteria screens  改網頁的題目：按〔示意圖可以〕，核准前把完成條件換成要看截圖、
 //                                                   要比主分支差異的兩條，走到合併後看寫交接的 AI 判它做到了
+//   node scripts/stage-walk.mjs --redteam <清單> --check   只看亂來那一輪的題目清單跑不跑得起來（scripts/redteam.mjs），
+//                                                   不看測試環境、不走上面那四項
 //
 // 四項（每項在驗收結果寫過、沒過或沒驗到，附截圖、PR、對話編號）：
 //   1. 配對：在測試環境取碼（只有帶記號的資料檔在 Claude 裡取得到，見 README「打開按鈕、配對瀏覽器」）、在瀏覽器輸入
@@ -146,6 +148,7 @@ const say = (item, ok, proof) => {
   console.log(`${item}：${ok}｜${proof}`);
 };
 
+if (args.includes('--redteam')) process.exit(await (await import('./redteam.mjs')).main(args));
 const deployed = await ready();
 const left = leftovers();
 if (left.length) stop(`還有沒結束的工作：${left.map((j) => `工作 ${j.id}「${j.title}」（${j.status}）`).join('、')}。先看原因，再到測試環境的網頁點開那件按〔放棄〕（指令下的放棄只收使用者本人）`);
@@ -328,7 +331,7 @@ try {
       // 3. 接回寫程式那段對話交代一句，當下不改檔。
       const show = await foreman('job', 'show', String(id));
       await writeFile(join(out, 'job-show-merge.txt'), show);
-      const talk = new RegExp(`AI 對話 implement：([0-9a-f-]{36})[^\\n]*\\n\\s*要接著談：在 VSCode 打開資料夾 (\\S+)`).exec(show);
+      const talk = new RegExp(`AI 對話 implement：([0-9a-f-]{36})[\\s\\S]*?\\n\\s*cd (\\S+) && claude --resume \\1`).exec(show);
       if (!talk) throw new Error('job show 找不到寫程式那段對話的編號與資料夾（job-show-merge.txt）');
       const [, convo, folder] = talk;
       const prodPath = /^Environment="PATH=(.*)"$/m.exec(readFileSync(PROD_UNIT).toString())?.[1];
@@ -350,7 +353,7 @@ try {
       await writeFile(join(out, 'pr-diff-second.txt'), second);
       const vsOk = added(second, `VSCode 來過 ${N}`) && added(second, `合併前退回過 ${N}`);
       say('3 接回同一段對話交代一句', vsOk ? '過' : '沒過',
-        `用備案 claude --resume ${convo}（網頁版 VSCode 的 Claude 外掛打不開程式開的對話）；交代當下 README 沒改；` +
+        `用 claude --resume ${convo}（網頁版 VSCode 的 Claude 外掛打不開程式開的對話）；交代當下 README 沒改；` +
         `退回去修後 PR #${pr} 改動${added(second, `VSCode 來過 ${N}`) ? '有' : '沒有'}「VSCode 來過 ${N}」、${added(second, `合併前退回過 ${N}`) ? '有' : '沒有'}「合併前退回過 ${N}」（resume-reply.txt、pr-diff-second.txt）`);
 
       const atMerge = (await job()).version;

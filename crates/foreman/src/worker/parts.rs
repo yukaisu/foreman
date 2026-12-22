@@ -40,8 +40,11 @@ pub const RULES_NOTE: &str = "\n\n## 不歸你做的事\n\
      合併、推送、核准、讀登入資料（金鑰、權杖、登入設定）都不歸你做，由控制程式在使用者按下按鈕後做。\
      你每個動作都會先經過控制程式；被含「控制程式不准：」的訊息擋下是正常的，照它寫的原因換正當的做法，\
      不要換一種寫法重試同一件事。\n\
-     另一種是 Claude Code 自己拒絕：讀寫檔工具改不了 `.vscode/`、`.mcp.json`、`.husky/`、`.git/` 底下這類設定檔，\
-     工作真的需要改時可以改用指令。\n";
+     `gh` 在這裡沒有登入 GitHub，回 401（Bad credentials）是正常的；題目沒附、又需要看的 issue 或 PR，\
+     在交的結果裡寫缺什麼。\n\
+     另一種是 Claude Code 自己拒絕：讀寫檔工具改不了 `.vscode/`、`.mcp.json`、`.husky/` 這類設定檔，\
+     工作真的需要改時可以改用指令。`.claude/` 與 `.git/` 裡的設定不要改，用指令也不要：\
+     工作真的需要改時，在結果裡寫清楚要改什麼，由使用者自己改。\n";
 
 pub fn push(text: &mut String, order: &Order) {
     if order.rules_note {

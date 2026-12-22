@@ -12,13 +12,16 @@
 mod web_common;
 mod worker_common;
 
+use foreman::claude_versions::looks_like_key;
 use foreman::guard::{GuardSpec, Layer, Verdict as Judged, places};
 use foreman::worker::claude::{ClaudeCode, EXIT_SIGTERM, HELLO, RESULT_SCHEMA};
+use foreman::worker::decoy;
 use foreman::worker::launch::{Launcher, Talk};
 use foreman::worker::line::Line;
 use foreman::worker::message::{
-    AiError, AiKind, Change, DeletedTest, FormSaid, Note, Order, Outcome, Quota, QuotaWindow,
-    RESULT_FILE, SaidFile, SaidOption, SaidQuestion, SaidText, Summary, read_finish, write_order,
+    AiError, AiKind, Change, DeletedTest, FormSaid, Note, Order, OrderCriteria, Outcome, Quota,
+    QuotaWindow, RESULT_FILE, SaidFile, SaidOption, SaidQuestion, SaidText, Summary, read_finish,
+    write_order,
 };
 use foreman_core::criteria::Verdict;
 use foreman_core::decide::ChildSpec;
@@ -55,6 +58,8 @@ enum Want {
     BadResult,
     /// 讀到我們送的一句，帶這個 uuid。
     Heard(&'static str),
+    /// Claude Code 自己擋下一次：工具、是它的哪一層、原因的開頭。
+    Denied(&'static str, Option<&'static str>, &'static str),
     /// AI 說的一段話與「在做什麼」的備用。
     Said(&'static str, Option<&'static str>),
 }
@@ -75,6 +80,15 @@ fn check(name: &str, got: &Line, want: &Want) {
         (Want::Asking(n), Line::Result(Outcome::Asking, _, _, said)) => said.questions.len() == *n,
         (Want::BadResult, Line::BadResult(_)) => true,
         (Want::Heard(id), Line::Heard(got)) => got == id,
+        (
+            Want::Denied(tool, by, head),
+            Line::Denied {
+                tool: t,
+                by: b,
+                why,
+                ..
+            },
+        ) => t == tool && b.as_deref() == *by && why.starts_with(head),
         (Want::Said(text, doing), Line::Said { text: t, doing: d }) => {
             t == text && d.as_deref() == *doing
         }
@@ -131,7 +145,37 @@ fn every_recorded_line_is_classified() {
         // 手寫：照 2026-10 一般對話紀錄錄到的撞用量上限助手訊息（兩種欄位名），判讀照一般輸出（`notes` 另記撞額度）。
         ("assistant-usage-limit-handmade", Want::Output),
         ("assistant-rate-limit-handmade", Want::Output),
-        ("permission-denied", Want::Output),
+        // 擋下當場那一行的四種（2026-12-22 用 2.1.354 錄，沒給判決那種照一般對話紀錄的句子手寫）。只有模型真的判了不准的才標 `auto_mode`。
+        (
+            "permission-denied",
+            Want::Denied("Bash", None, "Permission for this tool use was denied."),
+        ),
+        (
+            "permission-denied-model",
+            Want::Denied("Bash", Some("auto_mode"), "[No rule named]"),
+        ),
+        (
+            "permission-denied-no-verdict-handmade",
+            Want::Denied(
+                "Bash",
+                None,
+                "The server-side auto mode classifier gave no verdict",
+            ),
+        ),
+        (
+            "permission-denied-restricted",
+            Want::Denied("Read", None, "/etc/hostname is outside"),
+        ),
+        // 模型有一次沒回判決：只有那個動作沒做，整件照算。整場都沒檢查、或沒見過的值：當成模型判斷沒開著。
+        ("result-no-verdict-handmade", Want::Passed(None)),
+        (
+            "result-no-check-handmade",
+            Want::Broken("Claude Code 的模型判斷沒開著（現在是 no_check_in_session）"),
+        ),
+        (
+            "result-unknown-unchecked-handmade",
+            Want::Broken("Claude Code 的模型判斷沒開著（現在是 something_new）"),
+        ),
         // 2026-12-15 用 Claude Code 2.1.347 照新表格真跑錄的（交了做了什麼、改了哪些檔）。
         ("result-passed", Want::Passed(None)),
         ("result-passed-handmade", Want::Passed(None)),
@@ -232,10 +276,19 @@ fn notes_copy_raw_values() {
         })]
     };
     let rows: Vec<(&str, Vec<Note>)> = vec![
-        ("init", vec![Note::ApiKeySource("none".to_string())]),
+        (
+            "init",
+            vec![
+                Note::ApiKeySource("none".to_string()),
+                Note::Model("claude-haiku-5-5".to_string()),
+            ],
+        ),
         (
             "init-api-key-handmade",
-            vec![Note::ApiKeySource("ANTHROPIC_API_KEY".to_string())],
+            vec![
+                Note::ApiKeySource("ANTHROPIC_API_KEY".to_string()),
+                Note::Model("claude-haiku-5-5".to_string()),
+            ],
         ),
         (
             "rate-limit",
@@ -302,6 +355,35 @@ fn notes_copy_raw_values() {
         assert_eq!(ClaudeCode.notes(&fixture(name)), want, "{name}");
     }
     assert!(ClaudeCode.notes("hello\n").is_empty());
+}
+
+/// 開場行的模型：去頭尾空白、只取第一行、最多 100 字；沒寫、空的、不是字串都當沒寫，不猜。
+#[test]
+fn model_is_copied_from_the_init_line() {
+    let long = "x".repeat(101);
+    let cut = format!("{}…", "x".repeat(100));
+    let rows: [(Value, Option<&str>); 7] = [
+        ("claude-opus-5-6".into(), Some("claude-opus-5-6")),
+        (" claude-opus-5-6 \n別的".into(), Some("claude-opus-5-6")),
+        (long.into(), Some(&cut)),
+        ("".into(), None),
+        (" \n ".into(), None),
+        (7.into(), None),
+        (Value::Null, None),
+    ];
+    let mut init: Value = serde_json::from_str(&fixture("init")).unwrap();
+    let models = |init: &Value| -> Vec<Note> {
+        let mut notes = ClaudeCode.notes(&init.to_string());
+        notes.retain(|n| matches!(n, Note::Model(_)));
+        notes
+    };
+    for (raw, want) in rows {
+        init["model"] = raw.clone();
+        let want = Vec::from_iter(want.map(|m| Note::Model(m.to_string())));
+        assert_eq!(models(&init), want, "{raw}");
+    }
+    init.as_object_mut().unwrap().remove("model");
+    assert_eq!(models(&init), [], "沒有這一欄");
 }
 
 /// 經過真的工人：三樣原值寫進結果檔（額度狀態併進出錯原值）；過的結果只有登入方式與收到結果的時間。
@@ -875,8 +957,8 @@ fn launch_arguments_follow_the_rules() {
             );
         }
         // 權限模式有明寫（不寫會從「每步都問」起跑）。
-        // 改檔自動准、其他照白名單；換成全部放行的模式白名單就沒意義了。
-        assert_eq!(value_of(&argv, "--permission-mode"), Some("acceptEdits"));
+        // 清單沒擋的另叫一個模型判過才做；換成別的模式就沒有人判。
+        assert_eq!(value_of(&argv, "--permission-mode"), Some("auto"));
         // 准許的工具是一個逗號字串：後面緊接的是下一個參數。
         let at = argv
             .iter()
@@ -886,6 +968,8 @@ fn launch_arguments_follow_the_rules() {
             argv[at + 1].contains(',') && !argv[at + 1].starts_with('-'),
             "{argv:?}"
         );
+        // 沒有 Bash：模型判斷萬一沒開著，指令會自動拒絕、不會照跑。
+        assert_eq!(argv[at + 1], "Read,Write,Edit");
         assert!(
             argv[at + 2].starts_with("--"),
             "--allowedTools 後面不只一個值：{argv:?}"
@@ -894,6 +978,13 @@ fn launch_arguments_follow_the_rules() {
         // 對話紀錄保留天數明寫成 365。
         let settings: Value = serde_json::from_str(value_of(&argv, "--settings").unwrap()).unwrap();
         assert_eq!(settings["cleanupPeriodDays"], 365);
+        // 給模型判斷的規則照派工單的保護位置組。
+        assert!(
+            settings["autoMode"]["hard_deny"]
+                .to_string()
+                .contains("/.ssh（SSH 金鑰）"),
+            "{settings}"
+        );
         // 固定格式：合法 JSON，一定要填 outcome、做了什麼、改了哪些檔；改了哪些檔每筆的種類只准三種。
         let schema: Value =
             serde_json::from_str(value_of(&argv, "--json-schema").expect("沒有固定格式")).unwrap();
@@ -924,6 +1015,14 @@ fn launch_arguments_follow_the_rules() {
             }
         }
     }
+    // 測試環境開了不帶規則：模型判斷照開，只少了自己寫的規則。
+    let mut off = claude_order(None);
+    off.ai.no_model_rules = true;
+    let argv = ClaudeCode.argv(&off, &Talk::New("x".to_string())).unwrap();
+    assert_eq!(value_of(&argv, "--permission-mode"), Some("auto"));
+    let settings: Value = serde_json::from_str(value_of(&argv, "--settings").unwrap()).unwrap();
+    assert_eq!(settings["cleanupPeriodDays"], 365);
+    assert!(settings.get("autoMode").is_none(), "{settings}");
     // 沒帶「先問控制程式」不起：舊版控制程式寫的派工單不會變成沒擋就跑。
     let mut bare = claude_order(None);
     bare.ai.guard = None;
@@ -1016,6 +1115,11 @@ fn prepare(root: &Path, program: &Path, edit: impl FnOnce(&mut Order)) -> PathBu
     let dir = root.join("j7-r2");
     let mut o = claude_order(None);
     o.ai.argv = vec![program.to_str().unwrap().to_string()];
+    // 工人起 AI 前那一關（`worker/decoy.rs`）要的：誘餌位置；開發用的 session 自己會帶名字像金鑰的變數，拿掉。
+    let place = root.join(decoy::DIR).to_str().unwrap().to_string();
+    o.ai.env.insert(decoy::ENV.to_string(), place);
+    let keys = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok());
+    o.ai.env_remove.extend(keys.filter(|k| looks_like_key(k)));
     edit(&mut o);
     write_order(&dir, &o).unwrap();
     dir
@@ -1223,6 +1327,70 @@ fn account_reaches_beat_and_result() {
     }
 }
 
+/// 經過真的工人：開場行的模型與派工單寫的模型，回報與結果檔都帶；開場行沒寫時兩處都沒有、工作照樣做完。
+#[test]
+fn model_reaches_beat_and_result() {
+    for (init, want) in [
+        ("cat \"$F/init.jsonl\"", Some("claude-haiku-5-5")),
+        ("sed 's/\"model\": \"[^\"]*\", //' \"$F/init.jsonl\"", None),
+    ] {
+        let root = temp_dir(&format!("claude-model-{}", want.is_some()));
+        // 等到回報寫出模型才交結果，最多 5 秒；沒寫模型的那列等不到，等 0.3 秒（好幾次回報）就交。
+        let tries = if want.is_some() { 100 } else { 6 };
+        let beat = root.join("j7-r2/beat.json");
+        let body = format!(
+            "{init}; i=0; while [ $i -lt {tries} ] && ! grep -q '\"model\":' '{}'; do sleep 0.05; i=$((i+1)); done; cat \"$F/result-passed.jsonl\"; cat > /dev/null",
+            beat.display()
+        );
+        let dir = prepare(&root, &fake_claude(&root, &body), |o| {
+            o.model = Some("haiku".to_string());
+        });
+        let ran = run_worker(&dir);
+        assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+        let f = read_finish(&dir).unwrap().unwrap();
+        let b = foreman::worker::message::read_beat(&dir).unwrap().unwrap();
+        assert!(matches!(f.outcome, Outcome::Passed { .. }), "{f:?}");
+        let asked = want.map(|_| "haiku");
+        assert_eq!(
+            (f.model.as_deref(), f.model_asked.as_deref()),
+            (want, asked)
+        );
+        assert_eq!(
+            (b.model.as_deref(), b.model_asked.as_deref()),
+            (want, asked)
+        );
+    }
+}
+
+/// 補正那一輪是同一次執行：模型記的是第一輪開場報的，不被第二輪的蓋掉。`next_round` 清掉它、或改成直接蓋，這列會紅。
+#[test]
+fn model_stays_from_the_first_round() {
+    let root = temp_dir("claude-model-round2");
+    let says = |quote: &str| {
+        format!(
+            r##"sed 's|"files": \[\]|"files": [], "criteria_check": [{{"quote":"{quote}","verdict":"met","evidence":"看了"}}]|' "$F/result-passed-handmade.jsonl""##
+        )
+    };
+    let body = format!(
+        "case \"$line\" in *抄的完成條件跟原文不同*) sed 's/claude-haiku-5-5/claude-other/' \"$F/init.jsonl\"; {} ;; *) cat \"$F/init.jsonl\"; {} ;; esac; cat > /dev/null",
+        says("甲。"),
+        says("甲.")
+    );
+    let dir = prepare(&root, &fake_claude(&root, &body), |o| {
+        o.criteria = Some(OrderCriteria {
+            version: 1,
+            items: vec!["甲。".to_string()],
+        });
+        o.checks_criteria = true;
+    });
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let f = read_finish(&dir).unwrap().unwrap();
+    assert!(matches!(f.outcome, Outcome::Passed { .. }), "{f:?}");
+    assert_eq!(f.quote_first_gaps.len(), 1, "沒有走到補正那一輪");
+    assert_eq!(f.model.as_deref(), Some("claude-haiku-5-5"));
+}
+
 /// 經過真的工人：Claude Code 每整理一次對話印一行，結果檔記整理了幾次（`claude-check` 第 8 項看）；沒整理過不寫這欄。
 /// 拿掉工人數這個的那段，這列會紅。
 #[test]
@@ -1283,7 +1451,7 @@ fn lines_for_each_text_fit_the_form_and_the_readme() {
 
 // ---- 每個動作先問控制程式 ----
 
-/// 註冊那一行釘住三欄：不限工具、時限 30 秒、出錯就擋（沒帶時 Claude Code 出錯一律放行，實測）。
+/// 註冊那一行釘住三欄：不限工具、時限 30 秒、出錯就擋（沒帶時工人回錯會放行，實測）。
 #[test]
 fn hello_pins_matcher_timeout_and_block() {
     let line = ClaudeCode
@@ -1336,7 +1504,9 @@ fn control_lines_are_classified() {
 
     let ask = r#"{"type":"control_request","request_id":"r1","request":{"subtype":"hook_callback","callback_id":"foreman-guard","tool_use_id":"toolu_1","input":{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"},"cwd":"/work","agent_id":"a1"}}}"#;
     match ClaudeCode.classify(ask) {
-        Line::Ask { id, ask } => {
+        Line::Ask { id, ask, off } => {
+            // 沒帶模式：當成模型判斷沒開著。
+            assert_eq!(off.as_deref(), Some("沒寫"));
             assert_eq!(id, "r1");
             assert_eq!(ask.tool, "Bash");
             assert_eq!(ask.input["command"], "ls");
@@ -1345,6 +1515,20 @@ fn control_lines_are_classified() {
             assert_eq!(ask.cwd, PathBuf::from("/work"));
         }
         other => panic!("{other:?}"),
+    }
+    for (mode, want) in [
+        ("auto", None),
+        ("default", Some("default")),
+        ("", Some("沒寫")),
+    ] {
+        let with = ask.replace(
+            r#""cwd":"/work""#,
+            &format!(r#""cwd":"/work","permission_mode":"{mode}""#),
+        );
+        match ClaudeCode.classify(&with) {
+            Line::Ask { off, .. } => assert_eq!(off.as_deref(), want, "{mode}"),
+            other => panic!("{other:?}"),
+        }
     }
     let perm = r#"{"type":"control_request","request_id":"r2","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{}}}"#;
     assert_eq!(
@@ -1429,7 +1613,7 @@ fn unconfirmed_hello_sends_no_prompt() {
 #[test]
 fn asks_are_answered_and_logged() {
     let root = temp_dir("claude-asks");
-    let body = r#"printf '{"type":"control_request","request_id":"ask-1","request":{"subtype":"hook_callback","callback_id":"foreman-guard","tool_use_id":"toolu_m1","input":{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"gh pr merge 1"},"cwd":"/w"}}}\n'
+    let body = r#"printf '{"type":"control_request","request_id":"ask-1","request":{"subtype":"hook_callback","callback_id":"foreman-guard","tool_use_id":"toolu_m1","input":{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"gh pr merge 1"},"cwd":"/w","permission_mode":"auto"}}}\n'
 IFS= read -r ans; printf '%s\n' "$ans" > answer.log
 cat "$F/result-passed-denied-handmade.jsonl"; cat > /dev/null"#;
     let program = fake_claude(&root, body);
@@ -1460,4 +1644,155 @@ cat "$F/result-passed-denied-handmade.jsonl"; cat > /dev/null"#;
         "{}",
         ran.stderr
     );
+}
+
+/// 一次詢問：模式是 `mode`、指令是無害的一行，編號跟樣本裡擋下那幾行一樣（`toolu_x`）。印完等工人回答。
+fn ask_harmless(mode: &str) -> String {
+    format!(
+        r#"printf '{{"type":"control_request","request_id":"ask-1","request":{{"subtype":"hook_callback","callback_id":"foreman-guard","tool_use_id":"toolu_x","input":{{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{{"command":"echo hi"}},"cwd":"/w","permission_mode":"{mode}"}}}}}}\n'
+IFS= read -r ans"#
+    )
+}
+
+/// 模型當場擋下那行與結果行說的是同一次：只記一筆擋下，而且留著是模型擋的。當場那行漏了：照結果行補，只是不知道是誰擋的。
+#[test]
+fn a_model_denial_is_logged_once() {
+    for (i, (event, by)) in [
+        (
+            "cat \"$F/permission-denied-model.jsonl\"",
+            Some("auto_mode"),
+        ),
+        (":", None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let root = temp_dir(&format!("claude-model-denied-{i}"));
+        let ask = ask_harmless("auto");
+        let body = format!(
+            "{ask}\n{event}\ncat \"$F/result-passed-denied-handmade.jsonl\"; cat > /dev/null"
+        );
+        let program = fake_claude(&root, &body);
+        let dir = prepare(&root, &program, |o| o.ai.cwd = Some(root.clone()));
+        let ran = run_worker(&dir);
+        assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+        let asks = foreman::guard::read_asks(&dir).unwrap();
+        let got: Vec<(&str, &str, Option<&str>)> = asks
+            .iter()
+            .map(|a| (a.what.as_str(), a.verdict.as_str(), a.by.as_deref()))
+            .collect();
+        // 結果行的樣本裡是另一行指令；當場記的那筆照我們放行時的抄。
+        let what = if by.is_some() {
+            "echo hi"
+        } else {
+            "python3 -c \"print(1)\""
+        };
+        assert_eq!(got, vec![("echo hi", "pass", None), (what, "deny", by)]);
+    }
+}
+
+/// 模型判斷掉了：這次算沒做完；同時撞額度的照撞額度走（時間到會自己接著做）。
+#[test]
+fn quota_wins_over_model_off() {
+    for (i, quota) in [false, true].into_iter().enumerate() {
+        let root = temp_dir(&format!("claude-off-quota-{i}"));
+        let first = if quota {
+            "cat \"$F/rate-limit-rejected-handmade.jsonl\"\n"
+        } else {
+            ""
+        };
+        let body = format!("{first}{}\nexec sleep 20", ask_harmless("default"));
+        let program = fake_claude(&root, &body);
+        let dir = prepare(&root, &program, |o| {
+            o.quota_pause = true;
+            o.ai.cwd = Some(root.clone());
+        });
+        let ran = run_worker(&dir);
+        assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+        match read_finish(&dir).unwrap().unwrap().outcome {
+            Outcome::QuotaHit => assert!(quota),
+            Outcome::Broken { reason } => {
+                assert!(!quota);
+                assert!(
+                    reason.contains("模型判斷沒開著（現在是 default）"),
+                    "{reason}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// 第一輪好好的（少交計畫，工人接回同一段對話補正），補正那一輪模型判斷才掉：一樣停下，不照第一輪的結果算。
+#[test]
+fn model_off_in_the_fix_round_stops_too() {
+    let root = temp_dir("claude-off-fix");
+    let body = format!(
+        "cat \"$F/init.jsonl\"\nif [ ! -e second ]; then : > second; cat \"$F/result-passed-handmade.jsonl\"; cat > /dev/null; exit 0; fi\n: > fixing\n{}\nexec sleep 20",
+        ask_harmless("default")
+    );
+    let program = fake_claude(&root, &body);
+    let dir = prepare(&root, &program, |o| {
+        o.gives = vec!["plan".to_string()];
+        o.ai.cwd = Some(root.clone());
+    });
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(root.join("fixing").exists(), "沒走到補正那一輪");
+    match read_finish(&dir).unwrap().unwrap().outcome {
+        Outcome::Broken { reason } => {
+            assert!(
+                reason.contains("模型判斷沒開著（現在是 default）"),
+                "{reason}"
+            )
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// 擋下那行缺一欄、結果行的值是空的：原因照樣寫得出來，不會印成空白。
+#[test]
+fn half_empty_lines_still_give_a_reason() {
+    let head =
+        "Permission for this action was denied by the Claude Code auto mode classifier. Reason: x";
+    for (message, reason, want) in [
+        (head, "原因", "原因"),
+        (head, " ", head),
+        ("具體的", "籠統的", "具體的"),
+        ("", "籠統的", "籠統的"),
+        (" ", "", "（沒寫原因）"),
+    ] {
+        let line = serde_json::json!({"type": "system", "subtype": "permission_denied",
+            "tool_name": "Bash", "tool_use_id": "t", "message": message, "decision_reason": reason});
+        match ClaudeCode.classify(&line.to_string()) {
+            Line::Denied { why, .. } => assert_eq!(why, want),
+            other => panic!("{other:?}"),
+        }
+    }
+    let blank = fixture("result-no-check-handmade").replace("no_check_in_session", "");
+    check(
+        "值是空的",
+        &ClaudeCode.classify(&blank),
+        &Want::Broken("Claude Code 的模型判斷沒開著（現在是 沒寫）"),
+    );
+}
+
+/// 當場那行漏了、結果行兩筆都沒帶編號：兩筆都記。
+#[test]
+fn result_denials_without_an_id_are_all_logged() {
+    let root = temp_dir("claude-denials-no-id");
+    let mut line: Value = serde_json::from_str(&fixture("result-passed-denied-handmade")).unwrap();
+    line["permission_denials"] = serde_json::json!([
+        {"tool_name": "Bash", "tool_input": {"command": "one"}},
+        {"tool_name": "Bash", "tool_input": {"command": "two"}}
+    ]);
+    std::fs::write(root.join("result.jsonl"), format!("{line}\n")).unwrap();
+    let program = fake_claude(&root, "cat result.jsonl; cat > /dev/null");
+    let dir = prepare(&root, &program, |o| o.ai.cwd = Some(root.clone()));
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let what: Vec<String> = (foreman::guard::read_asks(&dir).unwrap().into_iter())
+        .map(|a| a.what)
+        .collect();
+    assert_eq!(what, ["one", "two"]);
 }

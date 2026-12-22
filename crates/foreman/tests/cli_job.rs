@@ -1845,6 +1845,9 @@ fn a_job_opened_before_the_upgrade_still_says_no_history() {
     assert!(o.out.contains("歷史：還沒有"), "{}", o.out);
 }
 
+const GONE: &str = "工作資料夾已經收掉，這段對話接不回去了";
+const SAY_ONE: &str = "只要交代一句：在新首頁點開這件，用〔對話〕送出（輸入框會寫送出後怎樣）";
+
 /// 工作細節最後印 AI 用過的對話與帳號：還在跑時只說不要打開；停下等你（沒做完）時給打開的做法與重試指令（帶目前的版本號）；
 /// 沒有對話不印；對話紀錄讀不懂印一行原因、結束碼照舊。
 #[test]
@@ -1926,22 +1929,62 @@ fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
     let o = p.run(&["job", "show", "1"]);
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     let folder = p.dir.join("data/foreman.db-work/j1");
-    assert!(
-        o.out.contains(&format!(
-            "cd {} && claude --resume {id}",
-            folder.to_str().unwrap()
-        )),
-        "{}",
-        o.out
+    // 資料夾收掉了：貼指令只會失敗，不給。
+    assert!(o.out.contains(GONE), "{}", o.out);
+    assert!(!o.out.contains("--resume"), "{}", o.out);
+    assert_eq!(o.out.matches(SAY_ONE).count(), 1, "{}", o.out);
+    // 工作還停著等人：重試指令不能跟著接回指令一起不見。
+    let again = format!(
+        "要它再做一次，跑 foreman job retry 1 --seen {version} --db {}",
+        p.db.to_str().unwrap()
     );
+    assert_eq!(o.out.matches(&again).count(), 1, "{}", o.out);
+
+    // 一件工作有兩段對話。
+    let other = "3f2a9c1e-0000-4000-8000-000000000002";
+    std::fs::write(
+        runs.join("j1-talks.json"),
+        format!(r#"{{"format":1,"talks":{{"main":"{id}","review":"{other}"}}}}"#),
+    )
+    .unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    let folder = folder.canonicalize().unwrap();
+    let command = |talk: &str| {
+        format!(
+            "    cd {} && claude --resume {talk}",
+            folder.to_str().unwrap()
+        )
+    };
+    let o = p.run(&["job", "show", "1"]);
+    // 指令自己一行，整行複製就能貼。
+    for talk in [id, other] {
+        assert!(o.out.lines().any(|l| l == command(talk)), "{}", o.out);
+    }
+    assert_eq!(o.out.matches(SAY_ONE).count(), 1, "整件只印一次：{}", o.out);
+    // 資料夾在：重試指令已經接在「談完打」那行，不另外再印。
+    assert!(!o.out.contains("要它再做一次"), "{}", o.out);
+    assert!(!o.out.contains("在 VSCode 打開資料夾"), "{}", o.out);
     assert!(!o.out.contains("工作還在跑"), "{}", o.out);
+    // README 抄的兩行說明要跟真輸出一字不差。
+    let readme =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md"))
+            .unwrap();
+    for head in ["  要接著談", "  談完打"] {
+        let line = o.out.lines().find(|l| l.starts_with(head)).unwrap();
+        // 示範那件做完了，沒有後面的重試指令。
+        let line = line.split("，再跑 ").next().unwrap();
+        assert!(readme.lines().any(|l| l == line), "README 少了：{line}");
+    }
+    for said in [GONE, SAY_ONE] {
+        assert!(readme.contains(said), "README 少了：{said}");
+    }
     let retry = format!(
         "foreman job retry 1 --seen {version} --db {}",
         p.db.to_str().unwrap()
     );
     assert!(
         o.out.contains(&format!(
-            "談完把那個分頁關掉：開著的期間控制程式不接著做（VSCode 重開時會自己接回還開著的分頁），再跑 {retry} 讓它接著做"
+            "談完打 /exit 離開：開著的期間控制程式不接著做，再跑 {retry} 讓它接著做"
         )),
         "{}",
         o.out
@@ -1974,6 +2017,13 @@ fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
         "還開著的執行：{}",
         o.out
     );
+    assert!(!o.out.contains(SAY_ONE), "{}", o.out);
+    // 執行還開著、資料夾不在：上面叫人不要打開，下面就不能叫人重試。
+    let aside = p.dir.join("data/j1-aside");
+    std::fs::rename(&folder, &aside).unwrap();
+    let o = p.run(&["job", "show", "1"]);
+    assert!(!o.out.contains("要它再做一次"), "{}", o.out);
+    std::fs::rename(&aside, &folder).unwrap();
     // 只靠狀態擋：沒有開著的執行，狀態卻是正在做（工作停下之外的狀態）。
     let o = p.run(&[
         "job",
@@ -2006,16 +2056,89 @@ fn show_lists_talks_with_account_and_how_to_open_only_when_stopped() {
         "正在做的狀態：{}",
         o.out
     );
+    assert!(!o.out.contains(SAY_ONE), "{}", o.out);
     assert!(
         o.out.contains(r"AI 對話 main：'x y'\''z'，還沒記到帳號"),
         "{}",
         o.out
     );
 
+    // 放棄（或做完）的工作：資料夾還在就照樣給指令，收掉了只說接不回去；網頁不能送，兩種都不提。
+    db.execute("UPDATE runs SET ended_at = 3 WHERE job_id = 1", [])
+        .unwrap();
+    let seen = version.to_string();
+    let o = p.run(&["job", "drop", "1", "--seen", &seen, "--reason", "不做了"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let o = p.run(&["job", "show", "1"]);
+    assert!(o.out.lines().any(|l| l == command(id)), "{}", o.out);
+    assert!(!o.out.contains(SAY_ONE), "{}", o.out);
+    std::fs::remove_dir_all(&folder).unwrap();
+    let o = p.run(&["job", "show", "1"]);
+    assert!(o.out.contains(GONE), "{}", o.out);
+    assert!(!o.out.contains("--resume"), "{}", o.out);
+    assert!(!o.out.contains(SAY_ONE), "{}", o.out);
+
     std::fs::write(runs.join("j1-talks.json"), "不是 JSON").unwrap();
     let o = p.run(&["job", "show", "1"]);
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     assert!(o.out.contains("AI 對話紀錄讀不懂"), "{}", o.out);
+}
+
+/// 沒做完又被暫停、資料夾也不在的：`job retry` 不收，`job show` 不叫人跑它，只叫人先按開始。
+#[test]
+fn show_does_not_offer_a_retry_that_would_be_refused() {
+    use foreman_core::decide::Event;
+    let p = site("show-paused");
+    let table =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tables/code-change.toml");
+    let o = p.run(&[
+        "job",
+        "new",
+        table.to_str().unwrap(),
+        "--project",
+        "foreman",
+        "--title",
+        "暫停",
+        "--given",
+        "touches_ui=false",
+        "--given",
+        "risk=low",
+        "--risk-why",
+        "只改一句話",
+        "--now",
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let runs = p.dir.join("data/foreman.db-runs");
+    std::fs::create_dir_all(&runs).unwrap();
+    std::fs::write(
+        runs.join("j1-talks.json"),
+        r#"{"format":1,"talks":{"main":"id-main"}}"#,
+    )
+    .unwrap();
+    with_writer(&p.db, |h| {
+        store_common::send(
+            h,
+            1,
+            Event::Broken {
+                run: 1,
+                reason: "做太久".to_string(),
+            },
+            Actor::Program,
+        )
+        .unwrap()
+    });
+    let o = p.run(&["job", "show", "1"]);
+    assert!(o.out.contains("要它再做一次"), "{}", o.out);
+    rusqlite::Connection::open(&p.db)
+        .unwrap()
+        .execute(
+            "UPDATE jobs SET place = 'paused', started = 0, version = version + 1 WHERE id = 1",
+            [],
+        )
+        .unwrap();
+    let o = p.run(&["job", "show", "1"]);
+    assert!(o.out.contains("還沒按開始。要它動"), "{}", o.out);
+    assert!(!o.out.contains("要它再做一次"), "{}", o.out);
 }
 
 /// 交計畫、風險低時跳過核准的表。
@@ -2195,4 +2318,72 @@ fn who_runs_a_command_decides_whether_it_is_taken() {
     let o = p.run_by("person", &["job", "approve", "1", "--seen", "3"]);
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     assert_eq!(version(), 4);
+}
+
+/// 歷史裡插進 AI 被擋下的動作：照時間、沒有序號；同一時間歷史先印；比最後一筆歷史晚的（正在跑的那一格）印在結尾；
+/// 一次執行超過 20 筆的只寫還有幾筆與全部在哪個檔。這裡的歷史都記在固定的 `NOW`。
+#[test]
+fn show_puts_denied_actions_into_the_history_by_time() {
+    use foreman::store::chat::RunChat;
+    use foreman::store::denials::Denied;
+    use foreman::store::{Ledger, LedgerAct};
+    use store_common::{NOW, started_walk_job};
+    let p = site("show-denied");
+    std::fs::create_dir_all(p.db.parent().unwrap()).unwrap();
+    with_writer(&p.db, |h| {
+        let job = h.open_job(started_walk_job("擋下", false)).unwrap();
+        let d = |n: u64, at: i64| Denied {
+            n,
+            at,
+            tool: "Bash".to_string(),
+            what: format!("動作{n}"),
+            layer: "list".to_string(),
+            rule: Some("demo-merge".to_string()),
+            ..Denied::default()
+        };
+        let mut denied = vec![d(1, NOW - 1), d(2, NOW)];
+        denied.extend((3..=22).map(|n| d(n, NOW + 1)));
+        let write = Ledger::Chat(RunChat {
+            run: 1,
+            denied,
+            ..RunChat::default()
+        });
+        h.ledger(LedgerAct { job, run: 1, write }).unwrap();
+    });
+    let o = p.run(&["job", "show", "1"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let lines: Vec<&str> = o
+        .out
+        .lines()
+        .skip_while(|l| !l.starts_with("歷史（"))
+        .collect();
+    assert!(
+        lines[0].contains("「擋下」是 AI 的動作沒被執行"),
+        "{}",
+        o.out
+    );
+    assert!(lines[1].starts_with("      ") && lines[1].contains("  擋下  第 1 格"));
+    assert!(lines[1].ends_with("想下指令：動作1"), "{}", o.out);
+    assert_eq!(lines[2].trim(), "控制程式的清單擋的（規則 demo-merge）");
+    assert!(
+        lines[3].trim_start().starts_with("1  "),
+        "同一時間歷史先印：{}",
+        o.out
+    );
+    let at = |what: &str| lines.iter().position(|l| l.ends_with(what)).unwrap();
+    let last_history = lines
+        .iter()
+        .rposition(|l| l.get(..4).is_some_and(|n| n.trim().parse::<u32>().is_ok()))
+        .unwrap();
+    assert!(
+        at("動作2") > last_history && at("動作3") > at("動作2"),
+        "{}",
+        o.out
+    );
+    assert!(!o.out.contains("動作21"), "{}", o.out);
+    assert!(
+        o.out.contains("執行編號 1 另外還擋了 2 筆，全部在 ") && o.out.contains("j1-r1/asks.jsonl"),
+        "{}",
+        o.out
+    );
 }

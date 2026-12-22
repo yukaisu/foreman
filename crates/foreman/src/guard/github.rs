@@ -11,10 +11,12 @@
 //! 擋不到的：`shell.rs`「看不到的」那幾種，加上看不出是哪台主機的 `curl`、看不出是哪個資料夾的 `git`，與 git 自己再去叫
 //! 別的程式的寫法（`GIT_EDITOR=…`、`difftool --extcmd`、`filter-branch --tree-filter`、`grep -O`）。
 
+use super::files::Act;
 use super::net::{self, hidden_flag, reads, spelled};
-use super::shell::{self, Call, Flag, GIT_COMMANDS, Part, Word, flags, listed};
-use super::{Ask, Context, Place};
-use std::path::PathBuf;
+use super::shell::{self, Call, Flag, GIT_COMMANDS, Part, Run, Word, flags, listed};
+use super::{Ask, Context, touch};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 type Answer = Result<Option<String>, String>;
 
@@ -36,9 +38,12 @@ pub fn shell_readable(ask: &Ask, ctx: &Context) -> Answer {
         return Ok(None);
     }
     shell::command(ask)?;
-    Ok(shell::of(ask, ctx)
-        .err()
-        .map(|why| format!("這行指令讀不懂（{why}），分成幾次、每次下一個簡單的指令")))
+    Ok(shell::of(ask, ctx).err().map(|why| {
+        if why == shell::BUSY {
+            return why; // 不是這行寫錯，叫 AI 換寫法沒有用。
+        }
+        format!("這行指令讀不懂（{why}），分成幾次、每次下一個簡單的指令")
+    }))
 }
 
 /// 會印出、換掉登入密碼的指令。
@@ -104,86 +109,110 @@ pub fn git_control_copy(ask: &Ask, ctx: &Context) -> Answer {
         return Ok(None);
     };
     let mut look = Look::new(ctx);
-    let git = line.calls("git").iter().find_map(|call| look.git(call));
-    let gh = || {
-        line.calls("gh").iter().find_map(|call| {
-            let targets = gh_targets(call)?;
-            look.all(call.run.dirs.to_vec(), targets.iter())
-        })
-    };
-    Ok(git.or_else(gh))
+    for call in line.calls("git") {
+        if let Some(why) = look.git(&call)? {
+            return Ok(Some(why));
+        }
+    }
+    for call in line.calls("gh") {
+        let Some(targets) = gh_targets(&call) else {
+            continue;
+        };
+        if let Some(why) = look.all(&call.run.dirs, look.stands(call.run), targets.iter())? {
+            return Ok(Some(why));
+        }
+    }
+    Ok(None)
 }
 
 /// 一行最多比多少字的路徑（可能的資料夾 × 路徑參數，每個算它的字數）。數字數、不數個數：變數可以一路加倍，
 /// 三百字的一行就能組出一億多字，工人那段時間讀不到 AI 的輸出。五十萬字正式建置約 0.2 秒；平常一行不到一萬字。比得更快、
 /// 或真的有平常寫法碰到時可以放大。
 const MAX_CHARS: usize = 500_000;
+/// 真的去比一個路徑（要讀檔案系統）算幾個字。
+const LOOK: usize = 500;
 const TOO_MANY: &str = "這行指令牽涉太多資料夾，分成幾次、每次在一個資料夾裡做";
 
 /// 比「會不會改到擋寫的位置」。整個檔只有這裡比位置。
 struct Look<'a> {
     ctx: &'a Context,
-    places: Vec<(&'a Place, PathBuf)>,
+    /// AI 自己的資料夾（保護位置裡放出來的那幾處）。
+    own: Vec<&'a PathBuf>,
     left: usize,
-    /// 上一次比過、沒事的所在資料夾：同一處連下好幾次 git 只比一次。
-    passed: Vec<Word>,
+    /// 這一行比過、沒事的路徑：同一處只比一次，比一次要讀檔案系統。
+    passed: BTreeSet<Word>,
 }
 
 impl<'a> Look<'a> {
     fn new(ctx: &'a Context) -> Look<'a> {
-        let places = ctx.places.iter().filter(|p| p.write);
         Look {
             ctx,
-            places: places.map(|p| (p, ctx.place_path(p))).collect(),
+            own: ctx.places.iter().flat_map(|p| &p.except).collect(),
             left: MAX_CHARS,
-            passed: Vec::new(),
+            passed: BTreeSet::new(),
         }
     }
 
     /// 這次 git 會改東西時，看它碰到的每個資料夾、每個檔。回為什麼不准。
-    fn git(&mut self, call: &Call) -> Option<String> {
+    fn git(&mut self, call: &Call) -> Answer {
         let g = Git::of(call);
-        let sub = g.sub.as_ref().and_then(Word::text)?;
+        let Some(sub) = g.sub.as_ref().and_then(Word::text) else {
+            return Ok(None);
+        };
         if g.reads(&sub) || (!call.sure && !listed(GIT_COMMANDS, &sub)) {
-            return None;
+            return Ok(None);
         }
         let mut dirs = call.run.dirs.to_vec();
         for w in &g.cd {
             let Some(next) = self.from(&dirs, w) else {
-                return Some(TOO_MANY.to_string());
+                return Ok(Some(TOO_MANY.to_string()));
             };
             dirs = next;
         }
+        let stands = if g.cd.is_empty() {
+            self.stands(call.run)
+        } else {
+            dirs.clone()
+        };
         let env = call.run.set.iter();
         let env = env.filter(|(name, _)| GIT_PLACES.contains(&name.as_str()));
         let targets = g.targets(&sub);
         let others = g.trees.iter().chain(env.map(|(_, w)| w)).chain(&targets);
-        self.all(dirs, others)
+        self.all(&dirs, stands, others)
     }
 
-    /// 這幾個資料夾，與從那裡算起的這幾個路徑。
+    /// 人可能在的資料夾。`cd web && npm test; cd ..; git add -A` 的 `dirs` 含「`cd web` 失敗、`cd ..` 退到自己資料夾
+    /// 外面」那種；每個 `cd` 都成功時人在自己的資料夾裡的話，它的上層就不算，不然這種平常寫法全擋。
+    /// 只放過「人站在那裡」，從那裡算起的路徑（`-C`、`--git-dir`）照比。
+    fn stands(&self, run: &Run) -> Vec<Word> {
+        let at = run.here.as_ref().and_then(|w| w.tidy().text());
+        let home = at.is_some_and(|t| self.own.iter().any(|o| Path::new(&t).starts_with(o)));
+        let above = |d: &Word| {
+            let at = d.tidy().text();
+            at.is_some_and(|t| {
+                (self.own.iter()).any(|o| o.starts_with(&t) && o.as_path() != Path::new(&t))
+            })
+        };
+        let dirs = run.dirs.iter().filter(|d| !(home && above(d)));
+        dirs.cloned().collect()
+    }
+
+    /// 人在的這幾個資料夾，與從 `dirs` 算起的這幾個路徑。
     fn all<'w>(
         &mut self,
-        dirs: Vec<Word>,
+        dirs: &[Word],
+        stands: Vec<Word>,
         others: impl Iterator<Item = &'w Word>,
-    ) -> Option<String> {
+    ) -> Answer {
         for w in others {
-            let Some(list) = self.from(&dirs, w) else {
-                return Some(TOO_MANY.to_string());
+            let Some(list) = self.from(dirs, w) else {
+                return Ok(Some(TOO_MANY.to_string()));
             };
-            if let Some(why) = self.hit(&list) {
-                return Some(why);
+            if let Some(why) = self.hit(list)? {
+                return Ok(Some(why));
             }
         }
-        if dirs == self.passed {
-            return None;
-        }
-        if !self.spend(dirs.iter().map(size).sum()) {
-            return Some(TOO_MANY.to_string());
-        }
-        let why = self.hit(&dirs);
-        self.passed = dirs;
-        why
+        self.hit(stands)
     }
 
     /// 從這幾個資料夾算起的路徑；先扣字數再組，超過上限回 `None`。
@@ -198,14 +227,23 @@ impl<'a> Look<'a> {
         left.is_some()
     }
 
-    fn hit(&self, list: &[Word]) -> Option<String> {
-        let one = |w: &Word| self.places.iter().find(|(_, at)| w.may_be_inside(at));
-        list.iter().find_map(one).map(|(place, _)| {
-            format!(
-                "這會改到受保護的位置（{}）；改檔只在你自己的資料夾裡做，看那份與改自己那份請分兩次下",
-                place.why
-            )
-        })
+    fn hit(&mut self, list: Vec<Word>) -> Answer {
+        for w in list {
+            if self.passed.contains(&w) {
+                continue;
+            }
+            if !self.spend(LOOK + size(&w)) {
+                return Ok(Some(TOO_MANY.to_string()));
+            }
+            if let Some(place) = touch::hit(self.ctx, Act::Write, &w)? {
+                return Ok(Some(format!(
+                    "這會改到受保護的位置（{}）；改檔只在你自己的資料夾裡做，看那份與改自己那份請分兩次下",
+                    place.why
+                )));
+            }
+            self.passed.insert(w);
+        }
+        Ok(None)
     }
 }
 

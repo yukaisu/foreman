@@ -5,17 +5,23 @@
 //! 2. 已經合併：合的那一版在你同意的清單裡、就是資料檔記的那一版、或是自己併主分支做出的那一版（合完、交回之前被砍）→ 過；
 //!    都不是 → 停下。被關掉 → 停下。
 //! 3. 還開著、派工單裡卻沒有你同意的版本（`approved`：按〔合併〕時看到的、〔先同意合併〕勾著時的、程式併主分支後推的）
-//!    → 停下請你到網頁按。用 `foreman job approve` 核准合併那一關不會記下你看到哪一版，所以走到這裡會停；不算退回次數。
+//!    → 停下請你到網頁按（原因用 `NOT_PRESSED` 開頭，網頁認它給〔合併〕）；不算退回次數。標了 `ask = "merge"` 的關卡
+//!    指令核准在收的當下就擋（`store/apply.rs` 的 `unseen_merge`），會走到這裡的是關卡沒標的表與換版前就卡住的工作。
 //!    `mergeable` 是 `UNKNOWN` → GitHub 還在算，等一下再查。
-//! 4. `at` 不算你同意的（你按完之後又有人推了）→ 不過，照步驟表退回等 CI，原因寫兩個版本號，
+//! 4. `at` 不算你同意的（你按完之後又有人推了、或把提交拿掉了）→ 不過，照步驟表退回等 CI，原因寫兩個版本號，
 //!    同一筆把 PR 那一版記成新的、狀態改回檢查中：新那一版的 CI 綠了、你重按之後才合。
 //!    「算你同意的」＝在 `approved` 裡，或是自己併主分支做出的那一版（`mine`）而且派工單的 `carried_allowed` 是真。
-//! 5. M 不是 `at` 的祖先（主分支往前走了）→ 併主分支（`catch_up`），做完回到第 1 步重查。GitHub 說 `CONFLICTING`
+//! 5. PR 裡有不是控制程式推的提交（`others.rs`）→ 逐個查金鑰（`outbound::keys_in`）；查到、沒查完、沒給工具 → 停下。
+//!    要在第 6 步之前：先併主分支的話，帶金鑰的提交會進控制程式那份，你從 PR 拿掉它之後兩邊對不上（`point_head`），
+//!    每次重試都停（`tests/github_others.rs` 主分支先往前走那列守）。
+//! 6. M 不是 `at` 的祖先（主分支往前走了）→ 併主分支（`catch_up`），做完回到第 1 步重查。GitHub 說 `CONFLICTING`
 //!    但 M 已經是祖先 → 等一輪（GitHub 還在算），衝突只看本機算的。
-//! 6. `at` 是自己併出來的（你沒親眼看過那一版）→ 看 CI：綠才往下；在跑就等；紅 → 不過、照步驟表退回等 CI；
-//!    全部跳過、從這次執行第一次看到 `at` 起一段時間（同等 CI 那格）沒有檢查 → 停下。跟第 7 步在同一個函式，
+//! 7. `at` 是自己併出來的（你沒親眼看過那一版）、PR 裡有別人推的提交、或不是資料檔記的那一版（等檢查那格沒判過它，
+//!    例如把別人的提交拿掉、退回到你先前同意過的那一版）→ 看 CI：綠才往下；在跑就等；
+//!    紅 → `at` 在控制程式那份裡（AI 改得到）就不過、照步驟表退回等 CI，不在就停下（AI 改不到別人推的）；
+//!    全部跳過、從這次執行第一次看到 `at` 起一段時間（同等 CI 那格）沒有檢查 → 停下。跟第 8 步在同一個函式，
 //!    被砍重來、按重試、等一輪重查都會經過（`tests/github_catch_up.rs` 推完後再叫一次那列守）。
-//! 7. `gh pr merge <號> --squash --match-head-commit <at>`：GitHub 那一側再比一次，查完到合併之間有人推了也會拒合。
+//! 8. `gh pr merge <號> --squash --match-head-commit <at>`：GitHub 那一側再比一次，查完到合併之間有人推了也會拒合。
 //!    要排隊合併的 repo → 停下（還不支援）。合完再查一次確定已合併才交回。
 //!
 //! 併主分支（`catch_up`，從 `at` 併，不從控制程式那份現在那一版）：
@@ -34,13 +40,15 @@
 
 use super::super::Mark;
 use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};
+use super::super::workspace::open::fetch_main;
 use super::push::remote_head;
 use super::wait_ci::{Ci, judge};
 use super::{
-    CHECKING, Ctx, MERGED, Step, broken, fetch_branch, gh_json, gh_ok, have, is_ancestor,
-    merged_elsewhere, need, passed, retrying, short,
+    CHECKING, Ctx, MERGED, NOT_PRESSED, Step, broken, fetch_branch, gh_json, gh_ok, have,
+    is_ancestor, merged_elsewhere, need, others, passed, retrying, short,
 };
-use crate::outbound::{self, Sent};
+use crate::outbound::{self, KeyAt, KeyHit, Keys, Sent};
+use crate::store::OtherCommit;
 use crate::worker::run::now_ms;
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::merge_tree::{MARKERS, merge_tree, say_other};
@@ -85,18 +93,14 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     // 自己併的那一版在這次執行第一次被 GitHub 回成 PR 現在那一版的時刻：「多久沒出現檢查」從這裡算
     // （那個提交可能早就做好、推送被拖延，不用提交時間）。
     let mut first_seen: Option<(String, i64)> = None;
+    // PR 裡不是控制程式推的提交（`others.rs`）：從資料檔記的那份開始，每輪接著累積。
+    let mut known = pr.others.clone().unwrap_or_default();
+    // 這次執行已經查過、沒有金鑰的提交：編號對應的內容不會變，等 CI 時每 15 秒一輪不必重查。重試、被砍重來是新的執行，會重查。
+    let mut clean: Vec<String> = Vec::new();
     retrying(&ctx, "合併", mark, |mark| {
         let n = pr.number.to_string();
-        let fetched = Git::remote(control)
-            .args(["fetch", "-q", "--no-tags", "origin"])
-            .arg(format!("+refs/heads/{main}:{tip}"))
-            .output()?;
-        if fetched.code != 0 {
-            return Ok(Step::Flaky(format!(
-                "git fetch 主分支失敗（結束碼 {}）：{}",
-                fetched.code,
-                fetched.stderr.trim()
-            )));
+        if let Err(e) = fetch_main(control, &main) {
+            return Ok(Step::Flaky(e));
         }
         let v = match gh_json(ctx.gh.call(
             &[
@@ -114,14 +118,16 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         mark("merge:viewed")?;
         let at = v["headRefOid"].as_str().unwrap_or("").to_string();
         // 交回的 PR 一律明寫 `carried`：不從資料檔那列帶過去，免得把之後被清掉的舊值寫回。
-        let said = |head: &str, state: &str, carried: bool| PrSaid {
-            number: pr.number,
-            url: pr.url.clone(),
-            head: head.to_string(),
-            state: state.to_string(),
-            updated_at: None,
-            carried,
-        };
+        let said =
+            |head: &str, state: &str, carried: bool, others: Option<Vec<OtherCommit>>| PrSaid {
+                number: pr.number,
+                url: pr.url.clone(),
+                head: head.to_string(),
+                state: state.to_string(),
+                updated_at: None,
+                carried,
+                others,
+            };
         match v["state"].as_str() {
             // 已經合了：合的是你同意的那一版、資料檔記的那一版（有人在 GitHub 上先合了，內容跟這件工作推的一樣），
             // 或自己併主分支做出的那一版（合完、交回之前被砍）。照實記成已合併；沒按合併紀錄也一樣，合併已經發生，
@@ -129,7 +135,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             Some("MERGED") => {
                 let ours = have(control, &at)? && mine(control, approved, &tip, &at)?;
                 if approved.contains(&at) || at == pr.head || (allowed && ours) {
-                    return Ok(Step::done(passed(Some(said(&at, MERGED, ours)))));
+                    return Ok(Step::done(passed(Some(said(&at, MERGED, ours, None)))));
                 }
                 return Ok(Step::done(merged_elsewhere(pr.number)));
             }
@@ -144,7 +150,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         }
         if approved.is_empty() {
             return Ok(Step::done(broken(format!(
-                "沒有你在網頁按〔合併〕的紀錄（用指令核准不會記下你看到的是哪一版），請到新首頁的工作面板按〔合併〕；PR #{}",
+                "{NOT_PRESSED}，不知道你看過的是哪一版，所以先不合：在新首頁這件的面板按〔合併〕就會接著合；PR #{}",
                 pr.number
             ))));
         }
@@ -163,28 +169,72 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             return Ok(Step::Flaky(format!("抓不到 PR 那一版（{}）", short(&at))));
         }
         let ours = mine(control, approved, &tip, &at)?;
+        // 接著上一輪算的往下累積：這一輪併過主分支之後別人的提交就進了控制程式那份，只拿派工單那份會漏。
+        known = others::list(control, &main, &at, &known)?;
         if !approved.contains(&at) && !(allowed && ours) {
             return Ok(Step::done(ProgramOutcome::Failed {
                 reason: format!(
-                    "PR #{} 在你按合併之後又多了改動（你看的是 {}，現在是 {}），等新那一版的檢查跑完，重新看過再按",
+                    "PR #{} 在你按合併之後換了一版（你看的是 {}，現在是 {}），等新那一版的檢查跑完，重新看過再按",
                     pr.number,
                     short(&seen),
                     short(&at)
                 ),
-                pr: Some(said(&at, CHECKING, false)),
+                pr: Some(said(&at, CHECKING, false, Some(known.clone()))),
             }));
         }
+        // 別人推的提交先查金鑰再併主分支：先併的話它會進控制程式那份，你從 PR 拿掉它之後兩邊對不上、每次重試都停。
+        let todo: Vec<String> = known
+            .iter()
+            .map(|c| c.sha.clone())
+            .filter(|sha| !clean.contains(sha))
+            .collect();
+        match outbound::keys_in(ctx.outbound, control, &todo) {
+            Keys::Clean => clean.extend(todo),
+            Keys::Hit(hits) => {
+                let why = say_keys(control, pr.number, &at, &known, &hits)?;
+                return Ok(Step::done(broken(why)));
+            }
+            Keys::Error(why) => {
+                return Ok(Step::done(broken(format!(
+                    "PR #{} 沒有合併：查 {} 個不是控制程式推的提交有沒有金鑰時沒做完（{why}）。修好後按〔放行重跑〕。",
+                    pr.number,
+                    todo.len()
+                ))));
+            }
+        }
+        mark("merge:keys")?;
         if !is_ancestor(control, &tip, &at)? {
             // 主分支往前走了：從 PR 現在那一版（你同意的）把它併進來。沒衝突就推上去、回到開頭重查；
             // 文字衝突把帶記號的內容放進 AI 那份、交回「衝突」（步驟表 on_conflict）；別種衝突停下。
-            return catch_up(&ctx, &at, &tip, mark);
+            let step = catch_up(&ctx, &at, &tip, mark)?;
+            // 衝突：AI 解完，別人的提交就進了控制程式那份，現在不交回清單之後就算不出來。
+            if let Step::Done(o) = &step
+                && let ProgramOutcome::Conflict { reason, .. } = o.as_ref()
+                && pr.others.as_ref() != Some(&known)
+            {
+                return Ok(Step::done(ProgramOutcome::Conflict {
+                    reason: reason.clone(),
+                    pr: Some(PrSaid {
+                        others: Some(known.clone()),
+                        updated_at: None,
+                        ..pr.clone()
+                    }),
+                }));
+            }
+            return Ok(step);
         }
         if github_conflict {
             // 本機算主分支已經併進來了，GitHub 還說衝突：它還沒算完新的那一版，下一輪再看。
             return Ok(Step::Wait);
         }
-        if ours {
-            // 你沒親眼看過的那一版（程式自己併主分支做出的）：合併前在這裡看 CI，綠了才往下。
+        if ours || !known.is_empty() || at != pr.head {
+            // 程式自己併主分支做出的那一版、裡面有別人推的提交、或不是等檢查那格判過綠的那一版（你先前同意過 H，
+            // 之後別人推的又從 PR 拿掉、退回到 H）：合併前在這裡再看一次 CI，綠了才往下。
+            let which = if ours {
+                "把主分支併進來的那一版"
+            } else {
+                "現在這一版"
+            };
             let checks = v["statusCheckRollup"]
                 .as_array()
                 .cloned()
@@ -192,20 +242,31 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             match judge(&checks) {
                 Ci::Green => {}
                 Ci::Running => return Ok(Step::Wait),
-                Ci::Red(names) => {
+                // 這一版在控制程式那份裡（自己併的、AI 解完衝突的）：AI 改得到，退回去修。
+                Ci::Red(names) if others::in_ours(control, &at)? => {
                     return Ok(Step::done(ProgramOutcome::Failed {
                         reason: format!(
-                            "PR #{} 把主分支併進來的那一版（{}）檢查沒過：{}",
+                            "PR #{} {which}（{}）檢查沒過：{}",
                             pr.number,
                             short(&at),
                             names.join("、")
                         ),
-                        pr: Some(said(&at, CHECKING, true)),
+                        pr: Some(said(&at, CHECKING, ours, Some(known.clone()))),
                     }));
+                }
+                // 最上面是別人推的：退回去 AI 也改不到那個提交，只會白跑一輪再停在推分支。
+                Ci::Red(names) => {
+                    return Ok(Step::done(broken(format!(
+                        "PR #{} 沒有合併：{which}（{}）的自動檢查沒過：{}。裡面有 {} 個提交不是控制程式推的，程式不會自己改；到 GitHub 處理好、檢查過了再按〔放行重跑〕。",
+                        pr.number,
+                        short(&at),
+                        names.join("、"),
+                        outside(control, &known)?.len()
+                    ))));
                 }
                 Ci::AllSkipped => {
                     return Ok(Step::done(broken(format!(
-                        "PR #{} 把主分支併進來的那一版（{}）檢查全部跳過，不算過；讓它真的跑一輪再按重試",
+                        "PR #{} {which}（{}）檢查全部跳過，不算過；讓它真的跑一輪再按重試",
                         pr.number,
                         short(&at)
                     ))));
@@ -221,7 +282,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                     };
                     if now_ms() - since >= no_checks {
                         return Ok(Step::done(broken(format!(
-                            "PR #{} 把主分支併進來的那一版（{}）一個檢查都沒有，不算過；確定這個 repo 有自動檢查再按重試",
+                            "PR #{} {which}（{}）一個檢查都沒有，不算過；確定這個 repo 有自動檢查再按重試",
                             pr.number,
                             short(&at)
                         ))));
@@ -255,13 +316,95 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             Err(step) => return Ok(step),
         };
         if v["state"] == "MERGED" && v["headRefOid"] == at.as_str() {
-            return Ok(Step::done(passed(Some(said(&at, MERGED, ours)))));
+            return Ok(Step::done(passed(Some(said(&at, MERGED, ours, None)))));
         }
         Ok(Step::Flaky(format!(
             "gh pr merge 說好了，PR #{} 卻還沒合併",
             pr.number
         )))
     })
+}
+
+/// `known` 裡還沒收進控制程式那份的：從 PR 拿掉不會跟它對不上的那幾個。
+fn outside<'a>(control: &Path, known: &'a [OtherCommit]) -> Result<Vec<&'a OtherCommit>, String> {
+    let mut out = Vec::new();
+    for c in known {
+        if !others::in_ours(control, &c.sha)? {
+            out.push(c);
+        }
+    }
+    Ok(out)
+}
+
+/// 別人推的提交裡查到金鑰時停下的原因：在哪個提交的哪裡、怎麼拿掉、查錯了怎麼辦。不寫那串值：
+/// 標題、檔名裡有查到的那串值就不寫（gitleaks 在那裡不一定認得出來；怎麼比見 `KeyHit::shares`）。
+fn say_keys(
+    control: &Path,
+    number: i64,
+    at: &str,
+    known: &[OtherCommit],
+    hits: &[KeyHit],
+) -> Result<String, String> {
+    let leaks = |text: &str| hits.iter().any(|h| h.shares(text));
+    let mut lines = vec![format!(
+        "PR #{number} 沒有合併：不是控制程式推的提交裡查到金鑰。"
+    )];
+    for h in hits.iter().take(MAX_LISTED) {
+        let c = short(&h.commit);
+        let title = known
+            .iter()
+            .find(|k| k.sha == h.commit && !leaks(&k.title))
+            .map(|k| format!("「{}」", k.title))
+            .unwrap_or_default();
+        let gap = if title.is_empty() { " " } else { "" };
+        let place = match h.at {
+            // 說明與檔名那兩種的「在哪」自己就帶「提交 <短號>」。
+            KeyAt::Commit if !leaks(&h.finding.where_) => h.finding.where_.clone(),
+            _ if leaks(&h.finding.where_) => {
+                let line = h.finding.where_.rsplit_once(" 第 ").map_or("", |(_, n)| n);
+                format!("提交 {c}{title}{gap}的一個檔（檔名裡可能有同一串字，不寫）第 {line}")
+            }
+            _ => format!("提交 {c}{title}{gap}的 {}", h.finding.where_),
+        };
+        // 檔名是別人取的：換行這類控制字元換成空白，不然會多出一行、看起來像要你照貼的指令。
+        let place = place.replace(|c: char| c.is_control(), " ");
+        lines.push(format!("{place}{}。", h.finding.kind));
+    }
+    if hits.len() > MAX_LISTED {
+        lines.push(format!("另外還有 {} 筆。", hits.len() - MAX_LISTED));
+    }
+    let now = head(control)?;
+    let away = outside(control, known)?;
+    if hits.iter().all(|h| away.iter().any(|c| c.sha == h.commit)) {
+        lines.push(
+            "這把金鑰已經在 GitHub 上了：先把它作廢，再把這個提交從 PR 拿掉，然後按〔放行重跑〕。"
+                .to_string(),
+        );
+        lines.push("只再推一個「刪掉金鑰」的提交不算，前一個還留在 PR 裡。".to_string());
+        if let Some(b) = crate::workspace::branch(control)?
+            && is_ancestor(control, &now, at)?
+        {
+            lines.push(format!(
+                "要把 {} 之後別人推的 {} 個全部拿掉，在專案資料夾貼：",
+                short(&now),
+                away.len()
+            ));
+            // 帶 `at`：之後又有人推就推不掉，不會多刪。先抓一次：只抓單一分支的 clone 也有那個提交可比。
+            lines.push(format!(
+                "git fetch origin {b} && git push --force-with-lease={b}:{at} origin {now}:refs/heads/{b}"
+            ));
+        }
+    } else {
+        // 併過主分支、AI 解過衝突之後，別人的提交已經在控制程式那份裡：從 PR 拿掉會兩邊對不上，每次重試都停。
+        lines.push(
+            "這把金鑰已經在 GitHub 上了：先把它作廢。這個提交已經收進控制程式那份，從 PR 拿掉會兩邊對不上；作廢後到 GitHub 上自己合，再按〔放行重跑〕，或按〔放棄〕重開一件。"
+                .to_string(),
+        );
+    }
+    lines.push(
+        "看過確定不是金鑰，就到 GitHub 上自己合，再按〔放行重跑〕，程式會記成已合併。".to_string(),
+    );
+    Ok(lines.join("\n"))
 }
 
 /// `at` 是合併那格自己併主分支做出的那一版，而且一路往回是你同意的那一版：`refs/foreman/carried` 指著它（或它往回的路上），
@@ -478,5 +621,6 @@ fn conflict(
             MARKERS[0].trim_end(),
             short(m)
         ),
+        pr: None,
     }))
 }
