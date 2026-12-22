@@ -8,7 +8,9 @@
 //! `{"type":"heard","id":"<uuid>"}` 是「讀到了送進去的那一句」（學 Claude Code 加 `--replay-user-messages` 時的回報），
 //! `{"type":"said","text":"…"}` 是 AI 說的一段話；
 //! 派工單帶 `guard` 時：`{"type":"hello","ok":true}` 是「會先問」（`ok` 是假的、帶 `why` 是不支援），
-//! `{"type":"ask","id":"…","tool":"…","input":{…}}` 是「要用工具，准不准」（沒有 `tool` 算不認得的詢問）；
+//! `{"type":"ask","id":"…","tool":"…","input":{…}}` 是「要用工具，准不准」（沒有 `tool` 算不認得的詢問；多 `mode` 一欄是
+//! 「模型判斷沒開著，現在是這個模式」），`{"type":"denied","id":"…","tool":"…","by":"auto_mode","why":"…"}` 是「放行之後
+//! AI 那邊自己擋下」（沒有 `by` 是分不出誰擋的）；
 //! 其他（不是 JSON、`type` 是別的、純文字）都算一般輸出。
 //! 送進 AI 輸入的一行：`{"type":"user","text":"…","uuid":"<uuid>"}`（題目與插話都是這種）；
 //! 派工單帶 `guard` 時第一行先送 `{"type":"hello"}`，回答詢問送 `{"type":"answer","id":"…","deny":…,"why":…}`、
@@ -41,7 +43,21 @@ pub enum Line {
     /// AI 回了起來後那一行註冊（`Launcher::hello`）：`Ok` 是確認每個動作會先問；`Err` 帶為什麼不算確認。
     Hello(Result<(), String>),
     /// AI 要用一次工具、問准不准；`id` 照原樣放進回答（`Launcher::answer_line`）。
-    Ask { id: String, ask: Ask },
+    /// `off` 有值是「那一刻 AI 自己的模型判斷沒開著」，帶它說的模式：清單以外的動作沒有人判，工人不准並收掉 AI。
+    /// 不放進 `guard::Ask`：那是給清單判的內容，這個不歸清單判。
+    Ask {
+        id: String,
+        ask: Ask,
+        off: Option<String>,
+    },
+    /// AI 那邊自己擋下一次工具（工人剛剛放行的）：`id` 是工具呼叫的編號，`by` 是它的哪一層擋的（`guard::BY_AUTO_MODE`；
+    /// 分不出來是空的），`why` 是它寫的原因。
+    Denied {
+        id: String,
+        tool: String,
+        by: Option<String>,
+        why: String,
+    },
     /// 不認得的詢問（回錯，配上「出錯就擋」等於不准）。
     Unknown { id: String },
 }
@@ -100,6 +116,7 @@ pub fn classify(line: &str) -> Line {
             let Some(id) = value.get("id").and_then(Value::as_str) else {
                 return Line::Output;
             };
+            let text = |name: &str| value.get(name).and_then(Value::as_str).map(str::to_string);
             match value.get("tool").and_then(Value::as_str) {
                 Some(tool) => Line::Ask {
                     id: id.to_string(),
@@ -110,8 +127,18 @@ pub fn classify(line: &str) -> Line {
                         cwd: PathBuf::from(value.get("cwd").and_then(Value::as_str).unwrap_or("")),
                         tool_use_id: id.to_string(),
                     },
+                    off: text("mode"),
                 },
                 None => Line::Unknown { id: id.to_string() },
+            }
+        }
+        Some("denied") => {
+            let text = |name: &str| value.get(name).and_then(Value::as_str).map(str::to_string);
+            Line::Denied {
+                id: text("id").unwrap_or_default(),
+                tool: text("tool").unwrap_or_default(),
+                by: text("by"),
+                why: text("why").unwrap_or_default(),
             }
         }
         Some("said") => match value.get("text").and_then(Value::as_str) {
@@ -208,12 +235,27 @@ pub fn hello_reply(why: Option<&str>) -> String {
 }
 
 /// 假 AI 問「要用工具」的那一行（不含換行）；`tool` 是 `None` 演不認得的詢問。
-pub fn ask_line(id: &str, tool: Option<&str>, input: &Value, cwd: &str) -> String {
+/// `mode` 有值演「模型判斷沒開著」。
+pub fn ask_line(
+    id: &str,
+    tool: Option<&str>,
+    input: &Value,
+    cwd: &str,
+    mode: Option<&str>,
+) -> String {
     let mut line = json!({ "type": "ask", "id": id, "input": input, "cwd": cwd });
     if let Some(tool) = tool {
         line["tool"] = json!(tool);
     }
+    if let Some(mode) = mode {
+        line["mode"] = json!(mode);
+    }
     line.to_string()
+}
+
+/// 假 AI 說「放行之後自己擋下」的那一行（不含換行）；`by` 是 `None` 演模型沒給判決。
+pub fn denied_line(id: &str, tool: &str, by: Option<&str>, why: &str) -> String {
+    json!({ "type": "denied", "id": id, "tool": tool, "by": by, "why": why }).to_string()
 }
 
 /// 工人回答假 AI 的那一行（不含換行）。

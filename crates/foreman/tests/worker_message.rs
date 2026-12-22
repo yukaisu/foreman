@@ -97,6 +97,7 @@ const BEAT_TEXT: &str =
 
 fn a_finish() -> Finish {
     Finish {
+        no_model_rules: false,
         model: None,
         model_asked: None,
         format: 1,

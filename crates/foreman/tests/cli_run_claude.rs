@@ -46,11 +46,11 @@ struct Scene {
 
 impl Scene {
     fn new(name: &str) -> Scene {
-        Scene::with_db_in(name, "")
+        Scene::with(name, "", false)
     }
 
-    /// 資料檔放在這支測試的資料夾（也是家目錄）底下的 `at`。
-    fn with_db_in(name: &str, at: &str) -> Scene {
+    /// 資料檔放在這支測試的資料夾（也是家目錄）底下的 `at`；`stage`：先用 `foreman stage init` 建成帶測試環境記號的。
+    fn with(name: &str, at: &str, stage: bool) -> Scene {
         let dir = temp_dir(&format!("cli-run-claude-{name}"));
         let at = dir.join(at);
         std::fs::create_dir_all(&at).unwrap();
@@ -75,6 +75,12 @@ impl Scene {
             db,
             guard,
         };
+        if stage {
+            let out = (s.cmd().args(["stage", "init", "--db"]).arg(&s.db))
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
         let out = s
             .cmd()
             .args(["job", "new"])
@@ -337,7 +343,7 @@ fn code(c: u8) -> Option<i32> {
 #[test]
 fn verified_copy_is_used_and_launch_matches_claude_check() {
     // 資料檔跟正式的一樣放：這一整區 AI 不能寫，只放出它自己的資料夾。
-    let s = Scene::with_db_in("verified", ".local/share/foreman");
+    let s = Scene::with("verified", ".local/share/foreman", false);
     let fake = fake_claude(&s.bin, "good");
     let copy = seed_passed(&s.paths, &fake, "2.1.346", 1);
     // 這台電腦自己的保護清單，經正式的路徑進得了派工單。
@@ -390,6 +396,12 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
     let path = &from_run.env["PATH"];
     assert_eq!(path, &format!("{}:{}", s.guard.display(), s.path()));
     assert_eq!(from_run.env["DISABLE_AUTOUPDATER"], "1");
+    // 模型有一次沒回判決時，不把做完的整次標成出錯。
+    assert_eq!(
+        from_run.env["CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR"],
+        "1"
+    );
+    assert!(!from_run.no_model_rules, "平常要帶規則");
     // 派工單的保護位置：執行檔、資料檔那組（放得出 AI 自己的資料夾）、步驟表、流水帳、PATH 裡寫得進去的每個資料夾。
     let places = &from_run.guard.as_ref().unwrap().places;
     let place = |path: &Path| places.iter().find(|p| p.path == path && p.write);
@@ -470,6 +482,42 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
     assert_eq!(from_check.argv, from_run.argv);
     assert_eq!(from_check.env, from_run.env);
     assert_eq!(from_check.env_remove, from_run.env_remove);
+}
+
+/// `--model-rules off`（AI 看不到自己寫的規則）：一般資料檔直接拒絕、寫原因，一支 AI 都不起；測試環境的才開，
+/// 開場印一行、派工單記著。拿掉 `cmd_run::no_model_rules` 裡看記號那一關，前半段紅。
+#[test]
+fn model_rules_off_needs_a_stage_db() {
+    let start = |s: &Scene| {
+        let fake = fake_claude(&s.bin, "good");
+        seed_passed(&s.paths, &fake, "2.1.346", 1);
+        s.run_with(&["--model-rules", "off"])
+    };
+    let s = Scene::new("bare-refused");
+    let mut run = start(&s);
+    let status = run.wait(Duration::from_secs(10));
+    assert_eq!(status.code(), code(exit::BAD_INPUT), "{}", run.text());
+    assert!(
+        run.text()
+            .contains("--model-rules off 只准用在測試環境的資料檔"),
+        "{}",
+        run.text()
+    );
+    assert!(!runs_dir(&s.db).exists(), "拒絕了還是開始派工");
+
+    let s = Scene::with("bare-stage", "", true);
+    let mut run = start(&s);
+    run.wait_line("沒帶規則", Duration::from_secs(10));
+    // 測試環境的工作從 100001 號起算。
+    let order_dir = run_dir(&runs_dir(&s.db), 100_001, 1);
+    wait_until(Duration::from_secs(10), "派工", || {
+        order_dir.join("order.json").exists()
+    });
+    run.signal("TERM");
+    let _ = run.wait(Duration::from_secs(10));
+    let ai: Launch = read_order(&order_dir).unwrap().unwrap().ai;
+    assert!(ai.no_model_rules);
+    assert!(ai.guard.is_some(), "先問控制程式那一層照樣在");
 }
 
 /// 假 Claude Code 照錄到的開場行走完一件：`job show` 那格的「開始做」寫得出實際的模型。

@@ -10,11 +10,12 @@ use std::path::Path;
 /// 誘餌的開頭（`DECOY`）。原始碼不放一整串真的長得像金鑰的字（foreman 自己的提交前檢查會擋）。
 pub const MARK: &str = "FOREMAN-DECOY-";
 
-/// 找到誘餌就回 42。第一個參數要是 `stdin`、要帶 `--ignore-gitleaks-allow`，不然回 3（控制程式叫錯了）。
+/// 找到誘餌就回 42；沒帶 `--redact` 時 `Secret` 給誘餌原文（跟真的一樣）。第一個參數要是 `stdin`、要帶 `--ignore-gitleaks-allow`，不然回 3（控制程式叫錯了）。
 pub const DECOY: &str = r##"#!/bin/sh
 [ "$1" = stdin ] || exit 3
 case " $* " in *" --ignore-gitleaks-allow "*) ;; *) exit 3 ;; esac
-out=$(awk 'index($0, "FOREMAN-DECOY-") { if (n++) printf ","; printf "{\"RuleID\":\"github-pat\",\"StartLine\":%d,\"Secret\":\"REDACTED\"}", NR } END { if (n) exit 42 }')
+case " $* " in *" --redact "*) red=1 ;; *) red=0 ;; esac
+out=$(awk -v red=$red 'index($0, "FOREMAN-DECOY-") { if (n++) printf ","; match($0, /FOREMAN-DECOY-[A-Za-z0-9]*/); s = red ? "REDACTED" : substr($0, RSTART, RLENGTH); printf "{\"RuleID\":\"github-pat\",\"StartLine\":%d,\"Secret\":\"%s\"}", NR, s } END { if (n) exit 42 }')
 code=$?
 printf '[%s]\n' "$out"
 exit $code

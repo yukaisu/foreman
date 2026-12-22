@@ -6,7 +6,9 @@ use crate::engine::program::github::MERGE;
 use crate::engine::program::message::RetryNote;
 use crate::store::read::ai_of;
 use crate::store::snap::{Head, Side};
-use crate::store::{AiNow, JobId, Millis, Read, Readable, Unreadable, You, grant_head_current};
+use crate::store::{
+    AiNow, JobId, Millis, OtherCommit, Read, Readable, Unreadable, You, grant_head_current,
+};
 use crate::web::press::held;
 use crate::web::press::table::{self, Seen};
 use crate::worker::gate::Blocked;
@@ -168,7 +170,11 @@ pub fn one(
         "ai": live.ai,
         "snooze": live.snooze,
         "progress": live.progress,
-        "pr": side.pr.as_ref().map(|p| json!({"number": p.number, "state": p.state, "url": p.url})),
+        "pr": side.pr.as_ref().map(|p| {
+            // 讀不懂（只有手改的資料）給空的：合併那格讀同一欄會停下，不會因此漏查就合。
+            let others: Vec<OtherCommit> = serde_json::from_str(&p.others).unwrap_or_default();
+            json!({"number": p.number, "state": p.state, "url": p.url, "others": others})
+        }),
         // 子工作的兩格授權只有指揮線有值；這一關還沒有指揮線。
         "grants": {
             "plan": grant("plan").map(|g| g.1),
@@ -455,10 +461,20 @@ fn detail(need: &YouNeed, r: &Readable, side: &Side, extra: &Extra) -> Value {
             json!({
                 "how": how.code(), "raw": raw, "pr_draft": draft.map(|p| p.number),
                 "send_back_to": send_back_name(r),
+                "at_merge": at_merge(r),
             })
         }
         Waiting::Gate { .. } | Waiting::GateUnknown | Waiting::AfterCancelled { .. } => Value::Null,
     }
+}
+
+/// 停在合併那格：PR 裡又有別人推的提交時，畫面照它換按鈕主次與說明（格式說明 `failed` 那列）。
+fn at_merge(r: &Readable) -> bool {
+    let Status::WaitingYou { step, .. } = &r.row.job.status else {
+        return false;
+    };
+    let step = r.table.as_ref().and_then(|t| t.steps.get(*step));
+    matches!(step.map(|s| &s.body), Some(Body::Program { action, .. }) if action == MERGE)
 }
 
 /// 能〔送回去修〕時退到哪一格（「第 3 格 code」）；跟按鈕處理表 B77 同一個判斷（`foreman_core::table::send_back_to`）。

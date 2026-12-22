@@ -321,6 +321,14 @@ fn write_pr(
             params![job, pr.head],
         )?;
     }
+    // 不是控制程式推的提交：`Some` 整份換掉（算的一方已經把舊清單併進去），`None` 不動。
+    if let Some(others) = &pr.others {
+        let text = serde_json::to_string(others).map_err(|e| StoreError::Db(e.to_string()))?;
+        tx.execute(
+            "UPDATE prs SET others = ?2 WHERE job_id = ?1",
+            params![job, text],
+        )?;
+    }
     Ok(())
 }
 

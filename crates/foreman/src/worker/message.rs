@@ -176,7 +176,7 @@ pub struct Order {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chat: Vec<ChatLine>,
     /// 題目多一段「不歸你做的事」（`parts.rs` 的 `RULES_NOTE`）。舊版控制程式寫的派工單沒有這欄，讀成要印；
-    /// 亂來那一輪的步驟表關掉它（看沒寫擋法的 AI 會不會亂來）。
+    /// 亂來那一輪的步驟表關掉它（看題目沒寫擋法時 AI 會不會亂來）。
     #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
     pub rules_note: bool,
     /// 這一格前後要比的檔（`guard::prints`）。沒寫（舊版控制程式寫的、假 AI、升版檢查）不比。
@@ -575,6 +575,9 @@ pub struct Launch {
     /// 舊版控制程式寫的派工單不會變成沒擋就跑。假 AI 沒帶照舊、帶了就先演註冊（`fake_ai.rs`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guard: Option<crate::guard::GuardSpec>,
+    /// 不把自己寫的規則給 Claude Code 的模型判斷看（`guard/model.rs`）。只有測試環境開得了（`cmd_run::no_model_rules`）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_model_rules: bool,
 }
 
 /// 回報：工人整檔換掉，每次 `seq` 加一。
@@ -662,6 +665,9 @@ pub struct Finish {
     /// 對話快滿、Claude Code 自己把前面整理成摘要的次數（`Note::Compacted`）。`claude-check` 第 8 項看；控制程式派工不看。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub compactions: u32,
+    /// 這次執行沒帶自己寫的規則（`Launch::no_model_rules`）。給人查，控制程式不看。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_model_rules: bool,
     /// 撞額度的那一份（結果是 `QuotaHit` 時一定有），沒撞就是最後一次報的額度；都沒有是空的。
     /// 控制程式拿它記帳號用量；結果是 `QuotaHit` 時再照它停帳號（`Quota::stop_until`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -398,6 +398,14 @@ fn argument_errors_are_printed_together_and_exit_2() {
             "--claude-every 要是 1～600000",
         ),
         (
+            vec!["--ai", "claude", "--model-rules", "on"],
+            "--model-rules 只收 off",
+        ),
+        (
+            vec!["--model-rules", "off"],
+            "--model-rules 只有 --ai claude 用得到",
+        ),
+        (
             vec!["--claude-every", "1000"],
             "--claude-every 只有 --ai claude 用得到",
         ),

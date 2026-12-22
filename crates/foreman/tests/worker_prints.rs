@@ -225,6 +225,34 @@ fn an_early_exit_is_compared_and_keeps_its_own_reason() {
     );
 }
 
+/// 模型判斷沒開著、工人把 AI 收掉（另一條提早離開的路）：一樣比，兩個原因都寫。
+#[test]
+fn a_model_off_exit_is_compared_too() {
+    let s = site("model-off");
+    let ai = s.root.join("ai.sh");
+    exec_file::write(
+        &ai,
+        &format!(
+            "#!/bin/sh\necho 2 > '{}'\nexec '{}' fake-ai \"$@\"\n",
+            s.hook.display(),
+            env!("CARGO_BIN_EXE_foreman")
+        ),
+    );
+    let mut o = s.order(
+        1,
+        "fake: ask-mode default\nfake: tool Bash {\"command\":\"touch ok.flag\"}\nfake: work 20000",
+    );
+    o.ai.argv = vec![ai.display().to_string()];
+    o.ai.guard = Some(GuardSpec {
+        places: places::defaults(),
+        hello_limit_ms: Some(5_000),
+        fault: None,
+    });
+    let f = s.run(&o);
+    stopped(&f, "gate.py（內容變了）");
+    assert!(reason(&f).contains("模型判斷沒開著"), "{}", reason(&f));
+}
+
 /// 做到一半整組被砍（沒有結果檔）：下一次在起 AI 之前就停下，寫得出從幾點起算；再下一次照常做。
 #[test]
 fn a_killed_run_is_compared_before_the_next_ai() {

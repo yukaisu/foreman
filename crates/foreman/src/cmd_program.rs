@@ -128,7 +128,7 @@ fn finish(dir: &Path, run: u64, keeper: &Keeper, done: BackgroundDone) -> u8 {
             let was = match &done.outcome {
                 ProgramOutcome::Failed { reason, .. }
                 | ProgramOutcome::Broken { reason }
-                | ProgramOutcome::Conflict { reason } => reason.as_str(),
+                | ProgramOutcome::Conflict { reason, .. } => reason.as_str(),
                 ProgramOutcome::Passed { .. } => "",
             };
             (broken(&joined(&stop.reason, was)), stop.alert)

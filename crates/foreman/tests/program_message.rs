@@ -80,6 +80,7 @@ fn order() -> ProgramOrder {
                     state: "checking".to_string(),
                     updated_at: Some(1500),
                     carried: false,
+                    others: None,
                 }),
                 body: Some("以下由 foreman 量的：".to_string()),
                 approved: vec!["abc123".to_string()],
@@ -198,6 +199,7 @@ fn finishes_have_fixed_text_and_read_back() {
                     state: "mergeable".to_string(),
                     updated_at: None,
                     carried: true,
+                    others: None,
                 }),
             },
             None,
@@ -208,6 +210,7 @@ fn finishes_have_fixed_text_and_read_back() {
         (
             ProgramOutcome::Conflict {
                 reason: "跟主分支衝突的檔：a.rs".to_string(),
+                pr: None,
             },
             None,
             None,

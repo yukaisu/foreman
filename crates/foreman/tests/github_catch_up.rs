@@ -190,7 +190,7 @@ fn a_push_to_the_pr_after_the_merge_in_sends_it_back_to_wait_for_ci() {
     s.hub_set(|st| st.faults.ci_default = FakeCi::Green);
     let o = s.gh_act(&s.gh_order(1, 7, "merge", Some(pr), &[&h]));
     let why = failed(o.clone());
-    assert!(why.contains("在你按合併之後又多了改動"), "{why}");
+    assert!(why.contains("在你按合併之後換了一版"), "{why}");
     let got = pr_of(&o);
     assert_eq!((got.head.as_str(), got.carried), (other.as_str(), false));
     assert_eq!(merges(&s), 0);
@@ -239,7 +239,7 @@ fn after_you_take_back_merge_ahead_the_merged_in_version_does_not_count() {
         .carried_allowed = false;
     let o = s.gh_act(&order);
     let why = failed(o.clone());
-    assert!(why.contains("在你按合併之後又多了改動"), "{why}");
+    assert!(why.contains("在你按合併之後換了一版"), "{why}");
     let got = pr_of(&o);
     assert_ne!(got.head, h, "併好推上去了，要你重新看過那一版");
     assert!(!got.carried);
@@ -269,7 +269,7 @@ fn a_text_conflict_puts_markers_in_the_ai_copy_and_reports_a_conflict() {
     let pr = opened_pr(&s);
     let m = s.on_main("same", &[("src/lib.rs", Some(b"pub fn a() { 9; }\n"))]);
     let o = s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&h]));
-    let ProgramOutcome::Conflict { reason } = &o else {
+    let ProgramOutcome::Conflict { reason, .. } = &o else {
         panic!("該回報衝突：{o:?}");
     };
     assert!(
