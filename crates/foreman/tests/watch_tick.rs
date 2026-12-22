@@ -302,6 +302,11 @@ fn rig_account(name: &str, account: &str) -> Rig {
 }
 
 fn rig_with(name: &str, program: Option<watch::AiProgram>, account: Option<&str>) -> Rig {
+    rig_config(name, account, |c| c.ai_program = program)
+}
+
+/// 同 `rig`，設定由 `change` 改過。
+fn rig_config(name: &str, account: Option<&str>, change: impl FnOnce(&mut Config)) -> Rig {
     let dir = temp_dir(&format!("watch-{name}"));
     let (db, runs) = (dir.join("foreman.db"), dir.join("runs"));
     std::fs::create_dir_all(&runs).unwrap();
@@ -310,7 +315,7 @@ fn rig_with(name: &str, program: Option<watch::AiProgram>, account: Option<&str>
     let h = writer.handle();
     let sys = Sys::default();
     let mut config = config_as(&runs, account);
-    config.ai_program = program;
+    change(&mut config);
     let watcher = Watcher::new(h.clone(), Reader::open(&db).unwrap(), sys.clone(), config).unwrap();
     // 一輪處理要做的事不設上限：這支測的是巡查交工人、收工人的每一列情況、不是一輪上限；上限與輪流起頭由 engine_claim 第 9～11 列專門測。
     // 設了上限的話機器忙時一輪做不完、留到下一輪，「巡固定幾輪就要全部到位」的列會偶爾紅（2026-12-15 switch_forty 實測）。
@@ -3122,4 +3127,95 @@ fn a_tampered_ask_log_does_not_stop_the_result() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[1].denied.what.chars().count(), 300);
     assert_eq!(rows[1].denied.why.as_ref().unwrap().chars().count(), 500);
+}
+
+/// 叫 Claude Code 那一種、本機保護清單放在暫存資料夾的 `config/guard.toml`（一開始不在）。
+fn rig_guard(name: &str) -> (Rig, PathBuf) {
+    let mut file = PathBuf::new();
+    let r = rig_config(name, None, |c| {
+        c.ai_kind = AiKind::ClaudeCode;
+        file = c.run_root.with_file_name("config").join("guard.toml");
+        c.guard_file = Some(file.clone());
+    });
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    (r, file)
+}
+
+fn guard_toml(path: &str) -> String {
+    format!("format = 1\n[[place]]\npath = {path:?}\nread = true\nwrite = true\nwhy = \"本機的\"\n")
+}
+
+/// 本機保護清單讀不懂：一支 AI 都不起、原因寫得出哪個檔；修好後下一輪自己起，不用按。
+#[test]
+fn an_unreadable_guard_file_holds_the_ai_until_fixed() {
+    let (mut r, file) = rig_guard("guard-bad");
+    std::fs::write(&file, "format = 1\ndeny_list = []\n").unwrap();
+    let job = r.open(AI1);
+    r.ticks(2);
+    assert!(r.starts().is_empty(), "讀不懂還起了工人：{:?}", r.starts());
+    let gate = r.engine.hand().config().gate.clone();
+    let b = gate.blocked(job).expect("要寫得出為什麼沒起");
+    assert_eq!(b.why.code(), "bad_guard");
+    assert!(
+        b.raw.contains(&file.display().to_string()) && b.raw.contains("deny_list"),
+        "{}",
+        b.raw
+    );
+    assert!(gate.places_health().is_none(), "檔在，不是沒有");
+    std::fs::write(&file, guard_toml("/srv/keys")).unwrap();
+    r.ticks(2);
+    assert_eq!(r.starts().len(), 1);
+    assert!(gate.blocked(job).is_none());
+    // 派工單帶到了：程式裡那幾處、設定檔自己所在的資料夾只擋寫、設定檔寫的。
+    let places = r.order(job, 1).ai.guard.unwrap().places;
+    let own = foreman::guard::places::defaults();
+    assert_eq!(places[..own.len()], own[..]);
+    let rest: Vec<(&Path, bool, bool)> = places[own.len()..]
+        .iter()
+        .map(|p| (p.path.as_path(), p.read, p.write))
+        .collect();
+    let want = [
+        (file.parent().unwrap(), false, true),
+        (Path::new("/srv/keys"), true, true),
+    ];
+    assert_eq!(rest, want);
+}
+
+/// 設定檔寫一處蓋住放 AI 資料夾的地方：AI 會什麼都碰不到，當成寫錯、不起。程式裡算的位置不查這條：
+/// 設定檔所在的資料夾剛好包住 AI 資料夾時照樣起得來。
+#[test]
+fn a_place_covering_the_ai_folders_is_refused_only_from_the_file() {
+    let (mut r, file) = rig_guard("guard-cover");
+    let above = work_root(&r.runs).parent().unwrap().to_path_buf();
+    std::fs::write(&file, guard_toml(above.to_str().unwrap())).unwrap();
+    let job = r.open(AI1);
+    r.tick();
+    assert!(r.starts().is_empty());
+    let b = r.engine.hand().config().gate.blocked(job).unwrap();
+    assert!(b.raw.contains("蓋住放 AI 資料夾的地方"), "{}", b.raw);
+
+    let mut r = rig_config("guard-above", None, |c| {
+        c.ai_kind = AiKind::ClaudeCode;
+        c.guard_file = Some(c.run_root.with_file_name("guard.toml"));
+    });
+    r.open(AI1);
+    r.tick();
+    assert_eq!(r.starts().len(), 1);
+}
+
+/// 沒有本機保護清單：照起 AI，頁頂亮提醒、一直沒有時開始時間不動；放好後下一輪提醒消失。
+#[test]
+fn a_missing_guard_file_only_lights_a_reminder() {
+    let (mut r, file) = rig_guard("guard-missing");
+    r.open(AI1);
+    r.tick();
+    assert_eq!(r.starts().len(), 1, "檔不在照起");
+    let gate = r.engine.hand().config().gate.clone();
+    let first = gate.places_health().expect("要亮提醒");
+    assert!(first.0.contains(&file.display().to_string()), "{}", first.0);
+    r.tick();
+    assert_eq!(gate.places_health(), Some(first));
+    std::fs::write(&file, guard_toml("/srv/keys")).unwrap();
+    r.tick();
+    assert!(gate.places_health().is_none(), "放好了提醒要收掉");
 }
