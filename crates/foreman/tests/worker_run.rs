@@ -299,6 +299,8 @@ fn existing_result_means_no_second_run() {
     let ai = sh("touch ran");
     let dir = prepared("done-already", &order("x", ai.clone()));
     let old = Finish {
+        model: None,
+        model_asked: None,
         format: 1,
         run: Some(2),
         outcome: Outcome::Failed {
@@ -338,6 +340,8 @@ fn existing_result_means_no_second_run() {
 fn beat_seq_continues_from_old_beat() {
     let dir = prepared("seq", &order("fake: work 100", fake_ai()));
     let old = Beat {
+        model: None,
+        model_asked: None,
         format: 1,
         seq: 40,
         at: 0,

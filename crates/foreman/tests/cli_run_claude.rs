@@ -404,6 +404,32 @@ fn verified_copy_is_used_and_launch_matches_claude_check() {
     assert_eq!(from_check.env_remove, from_run.env_remove);
 }
 
+/// 假 Claude Code 照錄到的開場行走完一件：`job show` 那格的「開始做」寫得出實際的模型。
+#[test]
+fn job_show_prints_the_model_the_ai_reported() {
+    let s = Scene::new("model");
+    let fake = fake_claude(&s.bin, "good");
+    seed_passed(&s.paths, &fake, "2.1.346", 1);
+    let mut run = s.run();
+    let show = || {
+        let out = s
+            .cmd()
+            .args(["job", "show", "1", "--db"])
+            .arg(&s.db)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    wait_until(Duration::from_secs(20), "工作走完", || {
+        show().contains("走完了")
+    });
+    run.signal("TERM");
+    run.wait(Duration::from_secs(10));
+    let text = show();
+    let want = "第 1 格 x 開始做（第 1 次進這一格，執行編號 1），模型 claude-haiku-5-5";
+    assert!(text.lines().any(|l| l.ends_with(want)), "{text}");
+}
+
 /// PATH 上是沒驗過的新版、有驗過的舊版：先用舊版、印一行說新版在背景驗，不前景驗；
 /// 背景驗到一半按 Ctrl-C：照常收尾、結束碼 0、驗的工人都收掉、紀錄沒寫。
 #[test]

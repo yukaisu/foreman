@@ -1,5 +1,6 @@
-//! 每次執行那張表（`runs`）：AI 或程式每開始做一格開一列、離開在跑或等子工作時收尾；記帳四種寫入
-//! （借出、續期、標成不在、記帳號）不動工作的版本號；「AI 在不在」照記帳算。
+//! 每次執行那張表（`runs`）：AI 或程式每開始做一格開一列、離開在跑或等子工作時收尾；記帳的寫入
+//! （借出、續期、標成不在、記帳號）不動工作的版本號；「AI 在不在」照記帳算；
+//! 記實際用的模型，同一個寫法換了版時開頁頂提醒。
 //!
 //! 邊界：真的資料檔、真的寫入的執行緒、真的 `decide`；時間是假的（測試自己撥的時鐘）。
 //! 沒有真的工人與巡查：記帳與「工人不見了」都由測試直接送。
@@ -11,8 +12,8 @@ mod store_common;
 use foreman::store::read::{Reader, ai_now};
 use foreman::store::writer::{Clock, Handle, Writer};
 use foreman::store::{
-    Actor, AiNow, By, Changed, JobId, Ledger, LedgerAct, Millis, Move, NewJob, Opening, ProcId,
-    RunRow, Shelf, StoreError,
+    Actor, AiNow, By, Changed, JobId, Ledger, LedgerAct, MarkAct, Millis, Move, NewJob, Opening,
+    ProcId, RunRow, Shelf, StoreError,
 };
 use foreman_core::criteria::Report;
 use foreman_core::decide::{Event, Refusal, Status, Why};
@@ -703,6 +704,7 @@ fn row(present: Option<bool>, lease: Option<Millis>, since: Option<Millis>) -> R
         present_changed_at: since,
         proc: None,
         retry: None,
+        model: None,
     }
 }
 
@@ -1067,6 +1069,180 @@ fn t14_account_is_written_once_and_kept() {
     assert!(!b.ledger(job, 1, account("late@example.com")));
     assert!(!b.ledger(job, 99, account("late@example.com")));
     assert_eq!(b.run(job, 1), ended, "已經結束的列被改了帳號");
+}
+
+// ───────────── 12. 實際用的模型：只記第一次，換了就提醒 ─────────────
+
+const V5: &str = "claude-opus-5-5";
+const V6: &str = "claude-opus-5-6";
+const V7: &str = "claude-opus-5-7";
+
+fn model(model: &str, asked: Option<&str>) -> Ledger {
+    Ledger::Model {
+        model: model.to_string(),
+        asked: asked.map(str::to_string),
+    }
+}
+
+impl Bench {
+    /// 在 `t` 開一件工作，記第一次執行的模型（步驟表寫 opus）。
+    fn ran(&self, t: Millis, used: &str) -> JobId {
+        self.dial.set(t);
+        let job = self.open_runs_job("換模型");
+        assert!(self.ledger(job, 1, model(used, Some("opus"))));
+        job
+    }
+    /// 換模型的提醒照開的先後：（原文, 開始時間, 收掉的時間）。
+    fn model_alerts(&self) -> Vec<(String, Millis, Option<Millis>)> {
+        let conn = Connection::open(&self.db).unwrap();
+        let mut s = conn
+            .prepare("SELECT raw, since, cleared_at FROM alerts WHERE kind = 'model' ORDER BY id")
+            .unwrap();
+        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+}
+
+fn switched(from: &str, to: &str, job: JobId) -> String {
+    format!(
+        "步驟表寫 opus 的格子，實際用的模型從 {from} 換成 {to}（工作 {job} 第 1 格起）。按〔全部看過〕就收掉。"
+    )
+}
+
+/// 一次執行只記第一次報的模型，不動工作的版本號；已經結束的列、沒有的編號寫不進。拿掉 `model IS NULL` 這列會紅。
+#[test]
+fn t17_model_is_written_once_and_kept() {
+    let b = bench("runs-model");
+    let job = b.open_runs_job("記模型");
+    let before = job_mark(&b, job);
+    let rx = b.h().subscribe().unwrap();
+    assert_eq!(b.run(job, 1).model, None);
+    for used in [V5, V5, V6] {
+        assert!(b.ledger(job, 1, model(used, Some("opus"))), "有這一列");
+        assert_eq!(b.run(job, 1).model.as_deref(), Some(V5));
+    }
+    assert_eq!(job_mark(&b, job), before, "記模型動了工作的版本號");
+    assert!(b.model_alerts().is_empty(), "第一次記到沒有上一次可以比");
+    assert_eq!(rx.try_iter().count(), 0, "沒換模型不發通知");
+    b.send(job, passed(1, None));
+    let ended = b.run(job, 1);
+    assert!(!b.ledger(job, 1, model(V6, Some("opus"))));
+    assert!(!b.ledger(job, 99, model(V6, Some("opus"))));
+    assert_eq!(b.run(job, 1), ended);
+}
+
+/// 同一個寫法換了版開一則、叫網頁重抓；同一版不開；還沒收又換一次是兩則、時間各自對。
+/// `subject` 少了新舊版本的話第二則會蓋掉第一則，這列會紅。
+#[test]
+fn t18_each_switch_opens_its_own_alert() {
+    let b = bench("runs-model-switch");
+    b.ran(sec(0), V5);
+    b.ran(sec(10), V5);
+    assert!(b.model_alerts().is_empty(), "同一版也提醒");
+    b.dial.set(sec(20));
+    let second = b.open_runs_job("換了");
+    let rx = b.h().subscribe().unwrap();
+    assert!(b.ledger(second, 1, model(V6, Some("opus"))));
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), [Changed::Page]);
+    // 整批那條路也要發。
+    b.dial.set(sec(30));
+    let third = b.open_runs_job("又換了");
+    rx.try_iter().for_each(drop);
+    let act = LedgerAct {
+        job: third,
+        run: 1,
+        write: model(V7, Some("opus")),
+    };
+    b.h().ledger_many(vec![act]).unwrap();
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), [Changed::Page]);
+    assert_eq!(
+        b.model_alerts(),
+        [
+            (switched(V5, V6, second), sec(20), None),
+            (switched(V6, V7, third), sec(30), None),
+        ]
+    );
+}
+
+/// 步驟表換寫法不提醒；沒寫模型的格子自己算一種、照樣比。
+#[test]
+fn t19_only_the_same_wording_is_compared() {
+    let b = bench("runs-model-asked");
+    b.ran(sec(0), V5);
+    let with = |t: Millis, used: &str, asked: Option<&str>| {
+        b.dial.set(t);
+        let job = b.open_runs_job("別的寫法");
+        assert!(b.ledger(job, 1, model(used, asked)));
+        job
+    };
+    with(sec(10), "claude-haiku-5-5", Some("haiku"));
+    with(sec(20), V5, None);
+    assert!(b.model_alerts().is_empty(), "{:?}", b.model_alerts());
+    let job = with(sec(30), V6, None);
+    let got = b.model_alerts();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(
+        got[0].0,
+        format!(
+            "步驟表沒寫模型的格子，實際用的模型從 {V5} 換成 {V6}（工作 {job} 第 1 格起）。按〔全部看過〕就收掉。"
+        )
+    );
+}
+
+/// 每次新回報都會再送一次：看過收掉之後，同一次執行再送不會又冒出來。
+#[test]
+fn t20_a_seen_alert_does_not_come_back_for_the_same_run() {
+    let b = bench("runs-model-again");
+    b.ran(sec(0), V5);
+    let job = b.ran(sec(10), V6);
+    let now = sec(20);
+    b.h().mark(MarkAct::SeenAll { now }).unwrap();
+    assert!(b.ledger(job, 1, model(V6, Some("opus"))));
+    let want = [(switched(V5, V6, job), sec(10), Some(now))];
+    assert_eq!(b.model_alerts(), want);
+}
+
+/// 兩個工人同時起、先起的（舊版）後回報：不倒過來報成換回舊版。拿掉 `started_at <=` 這列會紅。
+#[test]
+fn t21_an_earlier_run_reporting_late_is_not_a_switch_back() {
+    let b = bench("runs-model-late");
+    b.ran(sec(0), V5);
+    b.dial.set(sec(10));
+    let slow = b.open_runs_job("先起、後回報");
+    let fast = b.ran(sec(20), V6);
+    b.dial.set(sec(30));
+    assert!(b.ledger(slow, 1, model(V5, Some("opus"))));
+    let want = [(switched(V5, V6, fast), sec(20), None)];
+    assert_eq!(b.model_alerts(), want);
+}
+
+/// 模型與提醒同一筆：提醒寫不進去時模型也沒寫，下一次回報會兩樣一起補上。單筆記帳不包交易的話這列會紅。
+#[test]
+fn t22_model_and_alert_are_written_together() {
+    let b = bench("runs-model-tx");
+    b.ran(sec(0), V5);
+    b.dial.set(sec(10));
+    let job = b.open_runs_job("提醒寫不進");
+    let conn = Connection::open(&b.db).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER test_fail BEFORE INSERT ON alerts \
+         BEGIN SELECT RAISE(ABORT, '測試故意讓這筆失敗'); END;",
+    )
+    .unwrap();
+    let act = LedgerAct {
+        job,
+        run: 1,
+        write: model(V6, Some("opus")),
+    };
+    let got = b.h().ledger(act.clone());
+    assert!(matches!(got, Err(StoreError::Db(_))), "{got:?}");
+    assert_eq!(b.run(job, 1).model, None, "提醒沒開成、模型卻寫了");
+    conn.execute_batch("DROP TRIGGER test_fail;").unwrap();
+    assert!(b.h().ledger(act).unwrap());
+    assert_eq!(b.run(job, 1).model.as_deref(), Some(V6));
+    assert_eq!(b.model_alerts().len(), 1);
 }
 
 /// 交條件 → 核准時鎖住 → 審查逐條判（沒達到退回交條件那格）。
