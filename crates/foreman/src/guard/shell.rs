@@ -146,8 +146,8 @@ fn too_deep(src: &str) -> bool {
     most > MAX_OPEN || twins(&all) > MAX_TWINS
 }
 
-/// 套件要試兩種讀法、每多一層時間加倍的有幾層：`( (` 開著時裡面的每個 `(`（有沒有空白都算）、`case … in`。
-/// 沒收尾的 `(` 也算：本來就是語法錯，套件卻會一直試。看切好的字，所以引號裡的、檔案內容裡的不算。
+/// 套件要試兩種讀法、每多一層時間加倍的有幾層：`( (`（有沒有空白都算）、`case … in`。
+/// 沒收尾的 `(` 也算：本來就是語法錯，套件卻會一直試（`( ( a ( a ( …`；有收尾的 40 層也不到 1 毫秒）。看切好的字，所以引號裡的、檔案內容裡的不算。
 fn twins(all: &[brush_parser::Token]) -> usize {
     enum Open {
         Paren,
@@ -159,20 +159,26 @@ fn twins(all: &[brush_parser::Token]) -> usize {
         .map(|t| t.to_str())
         .filter(|t| *t != "\n")
         .collect();
-    let (mut open, mut now, mut most) = (Vec::new(), 0usize, 0);
+    let (mut open, mut most) = (Vec::new(), 0);
     for (i, t) in all.iter().enumerate() {
         match *t {
-            "(" if now > 0 || (i > 0 && all[i - 1] == "(") => open.push(Open::Twin),
+            "(" if i > 0 && all[i - 1] == "(" => open.push(Open::Twin),
             "(" => open.push(Open::Paren),
             "case" if all.get(i + 2) == Some(&"in") => open.push(Open::Case),
             // `case x in a)` 的 `)` 沒有對應的 `(`。
             ")" if !matches!(open.last(), Some(Open::Case)) => {
                 open.pop();
             }
-            "esac" => while open.pop().is_some_and(|o| !matches!(o, Open::Case)) {},
+            "esac" =>
+            // 只抵掉那個 `case`，裡面沒收尾的 `(` 留著。
+            {
+                if let Some(at) = open.iter().rposition(|o| matches!(o, Open::Case)) {
+                    open.remove(at);
+                }
+            }
             _ => continue,
         }
-        now = open.iter().filter(|o| !matches!(o, Open::Paren)).count();
+        let now = open.iter().filter(|o| !matches!(o, Open::Paren)).count();
         most = most.max(now);
     }
     most.max(open.len())
@@ -716,6 +722,15 @@ fn copies(words: &[Word]) -> usize {
     most * size
 }
 
+/// 這個指令是 shell 自己的 `name` 時，後面的字：前面只能是 `builtin`、`command`、`time`。
+/// `npx eslint .` 的 `.` 不算，`npx`、`env` 叫不動 shell 自己的指令。
+fn own<'a>(words: &'a [Word], name: &str) -> Option<&'a [Word]> {
+    let at = (words.iter()).position(|w| {
+        !["builtin", "command", "time"].iter().any(|x| w.is(x)) && !w.head().starts_with('-')
+    })?;
+    words[at].is(name).then(|| &words[at + 1..])
+}
+
 struct Find<'a> {
     words: &'a [Word],
     name: &'a str,
@@ -1057,7 +1072,7 @@ impl Reader {
         let here = (self.here.clone(), self.before.clone());
         self.depth += 1;
         self.wraps.push(wrap);
-        let deep = self.unsure;
+        let (deep, walked) = (self.unsure, self.walked);
         self.unsure |= fork;
         let done = go(self);
         self.unsure = deep;
@@ -1066,6 +1081,7 @@ impl Reader {
         self.stdin = stdin;
         if fork {
             self.dirs = dirs;
+            self.walked = walked;
             (self.here, self.before) = here;
         }
         done
@@ -1816,8 +1832,9 @@ impl Reader {
         } else if each[0].iter().any(|w| w.base().is("xargs")) {
             let given = self.stdin.as_ref().and_then(|w| w.text());
             fill_xargs(&mut each[0], given.as_deref());
-        } else if let Some(at) = each[0].iter().position(|w| w.base().is("parallel")) {
-            fill_parallel(&mut each[0], at + 1);
+        } else if let Some((args, _)) = named(&each[0], "parallel").iter().find(|(_, sure)| *sure) {
+            let from = each[0].len() - args.len();
+            fill_parallel(&mut each[0], from);
         }
         for words in each {
             let dirs = self.dirs.clone();
@@ -1954,8 +1971,16 @@ impl Reader {
         if unknown || leaves.iter().any(|x| !named(words, x).is_empty()) {
             self.lose();
         }
-        for (args, _) in named(words, "cd").into_iter().chain(named(words, "pushd")) {
-            let is_flag = |w: &Word| w.head().starts_with(['-', '+']) && !w.is("-");
+        let cds = named(words, "cd")
+            .into_iter()
+            .map(|(args, _)| (args, false));
+        let pushes = named(words, "pushd")
+            .into_iter()
+            .map(|(args, _)| (args, true));
+        for (args, push) in cds.chain(pushes) {
+            let is_flag = |w: &Word| {
+                (w.head().starts_with('-') && !w.is("-")) || (push && w.head().starts_with('+'))
+            };
             self.walked = true;
             let flags = args
                 .iter()
@@ -1983,8 +2008,10 @@ impl Reader {
             .iter()
             .any(|x| !named(words, x).is_empty());
         // `timeout 5 cd web` 叫的不是 shell 自己的 `cd`。
-        let own = ["cd", "pushd", "command", "builtin"];
-        let own = words.first().is_some_and(|w| own.iter().any(|x| w.is(x)));
+        let native = ["cd", "pushd", "command", "builtin"];
+        let native = words
+            .first()
+            .is_some_and(|w| native.iter().any(|x| w.is(x)));
         let real = words
             .iter()
             .any(|w| w.head().starts_with('-') && w.head().contains('P'));
@@ -1993,7 +2020,7 @@ impl Reader {
         let odd = |w: &Word| w.is("-n") || w.head().starts_with('+');
         let push = !named(words, "pushd").is_empty() && words.iter().any(odd);
         if moves
-            && (!own
+            && (!native
                 || real
                 || self.strange
                 || push
@@ -2081,8 +2108,7 @@ impl Reader {
         // 看不出內容的 `eval`、讀別的檔：可能改了任何變數。
         for name in ["eval", "source", "."] {
             let vague = |args: &[Word]| args.iter().any(|w| w.parts.contains(&Part::Unknown));
-            let found = named(words, name);
-            if (found.iter()).any(|(args, sure)| *sure && (name != "eval" || vague(args))) {
+            if own(words, name).is_some_and(|args| name != "eval" || vague(args)) {
                 self.forget();
                 self.lose();
                 self.anywhere()?;
@@ -2160,18 +2186,19 @@ impl Reader {
         }
         // `echo 指令 | parallel`：每一行自己是指令。
         for (args, sure) in named(words, "parallel") {
-            if args.iter().all(|w| w.head().starts_with('-'))
+            let (from, cut) = template(&args);
+            if from == cut
                 && let Some(text) = self.stdin.clone()
             {
                 self.sub("parallel", &text, sure, true)?;
             }
         }
         for name in ["source", "."] {
-            for (args, sure) in named(words, name).into_iter().filter(|(_, sure)| *sure) {
+            if let Some(args) = own(words, name) {
                 let from_stdin = args.first().is_some_and(is_stdin);
                 let given = self.stdin.clone().filter(|_| from_stdin);
                 for text in given.iter().chain(feeds) {
-                    self.sub(name, text, sure, true)?;
+                    self.sub(name, text, true, true)?;
                 }
             }
         }
@@ -3025,30 +3052,49 @@ fn fill_xargs(words: &mut Vec<Word>, given: Option<&str>) {
     }
 }
 
-/// `parallel 指令 {} ::: 值`：代進去的字看不出來；沒寫 `{}` 就接在指令最後。只有 `:::` 沒有指令的，值自己就是指令。
-fn fill_parallel(words: &mut Vec<Word>, from: usize) {
-    let cut = words.iter().position(|w| w.head().starts_with(":::"));
-    let cut = cut.unwrap_or(words.len());
-    let template = from..cut.max(from);
-    if words[template.clone()]
-        .iter()
-        .all(|w| w.head().starts_with('-'))
-    {
+/// `parallel` 後面的字裡，指令從第幾個開始（跳過選項與它的值）、到哪裡為止（`:::` 之前）。
+fn template(args: &[Word]) -> (usize, usize) {
+    let valued = [
+        "-j",
+        "--jobs",
+        "-I",
+        "-N",
+        "-n",
+        "-L",
+        "-a",
+        "--arg-file",
+        "-d",
+        "-C",
+        "-S",
+        "-P",
+    ];
+    let (mut from, cut) = (0, args.iter().position(|w| w.head().starts_with(":::")));
+    let cut = cut.unwrap_or(args.len());
+    while from < cut && args[from].head().starts_with('-') {
+        from += 1 + usize::from(valued.iter().any(|v| args[from].is(v)));
+    }
+    (from.min(cut), cut)
+}
+
+/// `parallel 指令 {} ::: 值`：代進去的字看不出來，指令最後也可能再接。只有 `:::` 沒有指令的，值自己就是指令。
+fn fill_parallel(words: &mut Vec<Word>, at: usize) {
+    let (from, cut) = template(&words[at..]);
+    if from == cut {
         return;
     }
-    let mut filled = false;
-    for w in &mut words[template] {
-        for mark in [
-            "{}", "{.}", "{/}", "{//}", "{/.}", "{#}", "{1}", "{2}", "{3}",
-        ] {
-            let new = replaced(w, mark, &Word::unknown());
-            filled |= new != *w;
-            *w = new;
+    // 換了代字的記號（`-I @`）：整個指令都看不出代在哪。
+    let marked = |w: &Word| w.head().starts_with("-I") || w.head().starts_with("--rep");
+    let marked = words[at..at + from].iter().any(marked);
+    for w in &mut words[at + from + 1..at + cut] {
+        if marked
+            || w.parts
+                .iter()
+                .any(|p| matches!(p, Part::Text(t) if t.contains('{')))
+        {
+            *w = Word::unknown();
         }
     }
-    if !filled {
-        words.insert(cut, Word::unknown());
-    }
+    words.insert(at + cut, Word::unknown());
 }
 
 /// `env X=… -u Y -i` 設的與拿掉的變數。
@@ -3190,8 +3236,8 @@ fn carried(words: &[Word]) -> Vec<(&'static str, Word, bool)> {
         }
     }
     for (args, sure) in named(words, "parallel") {
-        let cut = args.iter().position(|w| w.is(":::")).unwrap_or(args.len());
-        add("parallel", &args[..cut], sure);
+        let (from, cut) = template(&args);
+        add("parallel", &args[from..cut], sure);
         for w in args.iter().skip(cut + 1) {
             add("parallel", std::slice::from_ref(w), false);
         }

@@ -128,6 +128,14 @@ fn splits_into_runs() {
             "y ${Q:-a} ${Q:-a} ${Q:-a} ${Q:-a} ${Q:-a} ${Q:-a} ${Q:-a} ${Q:-a} ${Q:-a}",
             &["y|<?>|<?>|<?>|<?>|<?>|<?>|<?>|<?>|<?>"],
         ),
+        (
+            "B=status; npx --yes prettier . ; x $B",
+            &["npx|--yes|prettier|.", "x|status"],
+        ),
+        (
+            "rm -rf tests/parallel tests/foo",
+            &["rm|-rf|tests/parallel|tests/foo", "tests/foo"],
+        ),
         ("X=; for i in a a; do X+=z; done; x $X", &["x|<?>"]),
         ("${G:-git push} x", &["<?>|x", "git|push|x"]),
         (
@@ -819,6 +827,10 @@ parallel 'cd {}; zz push' ::: ../../repo
 (echo -n 'echo ' >&2; echo 'zz push') | sh
 { echo 'zz push' >&2; } 2>&1 | bash
 echo status >/dev/null | xargs -I% zz % push; echo push >/dev/null | xargs zz
+echo 'zz push' | parallel -j 4
+parallel zz {4} ::: a ::: b ::: c ::: push
+parallel zz {1/} ::: push
+parallel -I @ zz @ ::: push
 "##;
 
 #[test]
@@ -1166,6 +1178,14 @@ const HERE: &str = r##"
 ?｜D=web; coproc D { ok; }; cd $D; zz t
 -｜if cd web; then x; else zz t; fi
 -｜trap 'cd $D; ok; cd ..' DEBUG; D=a/b; zz t
+/w/j1｜npx eslint . && zz t
+/w/j1/web｜npx prettier --check . ; cd web; zz t
+/w/j1｜f() { (cd "$1" && make); }; f a; zz t
+/w/j1｜f() { D=$(cd "$1" && pwd); echo "$D"; }; f a; zz t
+/w/j1/+foo｜cd +foo; zz t
+-｜D=a; trap 'cd $D; ok; cd ..' DEBUG; D=a/b; zz t
+-｜trap 'cd a; ok; cd ..' DEBUG; cd -; zz t
+-｜cd a; no && cd ../a; cd -; zz t
 "##;
 
 #[test]
@@ -1277,6 +1297,8 @@ fn survives_huge_commands() {
         (deep, "( ( ".to_string() + &n("a ( ", 30)),
         (deep, "for (( i=0; ".to_string() + &n("( a ", 30)),
         (deep, n("case x\nin x) ", 30)),
+        (deep, "( ( ".to_string() + &n("case x in x) ( esac;; ", 24)),
+        (deep, "( ( ".to_string() + &n("esac;; ((", 24)),
         (
             much,
             "echo aaaaaaaa".to_string() + &n(" | { cat;cat;cat;cat;cat;cat;cat;cat;}", 10),
