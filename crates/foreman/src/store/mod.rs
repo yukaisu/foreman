@@ -941,6 +941,8 @@ pub struct Act {
     /// 這次執行讀到了哪幾句、AI 說的話、在做什麼：巡查收結果那輪最後讀一次，跟結果同一筆寫（`store/chat.rs`），
     /// 不然 AI 讀到、交結果、結束落在同一秒時那句會一直算沒送到。事件被拒時巡查另外記（`Ledger::Chat`）。
     pub chat: Option<chat::RunChat>,
+    /// 這一格跑的時候盯著的檔變了：頁頂那一句，跟「停下」同一筆開提醒（`ALERT_GUARD_CHANGED`）；事件被拒就不開。
+    pub changed: Option<String>,
 }
 
 impl Act {
@@ -955,6 +957,7 @@ impl Act {
             check: None,
             you_said: None,
             chat: None,
+            changed: None,
         }
     }
 }
@@ -1032,6 +1035,9 @@ pub const ALERT_UPGRADE: &str = "upgrade";
 /// 等 10 秒的選擇（`held`）到時送不出去：`subject` 是 `held:<那一筆的編號>`，每筆各一則。
 /// 那件之後任何一次讓版本號加一的寫入同一筆收掉（`apply.rs` 的 `write`），一直沒動的 7 天後巡查收掉。
 pub const ALERT_HELD_REFUSED: &str = "held_refused";
+/// 某一格跑的時候盯著的檔變了（`guard/prints.rs`）：`subject` 是工作編號，一件一則，跟「停下等你」同一筆開。
+/// 那件離開「停下等你」（再試、送回去修、放棄）的那一筆收掉（`apply.rs` 的 `write`）；改標題、改完成條件不收。
+pub const ALERT_GUARD_CHANGED: &str = "guard_changed";
 /// 步驟表同一個寫法實際用的模型換了一版：`subject` 是 `<寫法>|<舊版>|<新版>`，每種換法各一則、時間各自對。
 /// 你按〔全部看過〕就收掉（`MarkAct::SeenAll`）。
 pub const ALERT_MODEL: &str = "model";

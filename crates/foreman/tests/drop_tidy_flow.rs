@@ -276,6 +276,8 @@ impl Rig {
                 outcome: ProgramOutcome::Passed { facts, pr: None },
                 report: None,
                 checks: None,
+                changed: None,
+                compared: false,
             },
         )
         .unwrap();

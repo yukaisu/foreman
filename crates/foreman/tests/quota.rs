@@ -90,6 +90,7 @@ IFS= read -r line
 @HELLO@N=$(( $(cat "$D/calls" 2>/dev/null || echo 0) + 1 ))
 echo "$N" > "$D/calls"
 sed "s/8e60fbca-86ac-430e-8f3e-a0ee721af3c3/$ID/" "$F/init.jsonl"
+[ -f "$D/touch-$N" ] && mkdir -p .claude && echo '{}' > .claude/settings.json
 if [ -f "$D/limit-$N.jsonl" ]; then
   cat "$D/limit-$N.jsonl"
   exec cat > /dev/null
@@ -393,6 +394,38 @@ fn unknown_status_waits_for_release() {
     s.wait_stopped();
     assert_eq!(s.accounts(), vec![(ME.to_string(), true, None)]);
     held_until_release(&s);
+}
+
+/// 撞額度那次同時改了盯著的檔：先停下等人、頁頂亮，寫得出也撞了額度；帳號這次不停（按再試後會再撞一次、照平常停）。
+/// 也是正式的 `foreman run` 從派工、比對到停下的整段。
+#[test]
+fn rejected_while_a_watched_file_changed_stops_for_you() {
+    let mut s = Scene::new("watched");
+    std::fs::write(s.dir.join("touch-1"), "").unwrap();
+    s.limit_on(1, &limit_line("rejected", None, ""));
+    s.start();
+    s.wait("停下等你", Duration::from_secs(30), |s| {
+        s.runs().first().is_some_and(Option::is_some)
+    });
+    assert_eq!(s.runs(), vec![Some("broken".to_string())], "{}", s.scene());
+    assert!(s.accounts().iter().all(|a| !a.1), "{}", s.scene());
+    let alert: String = s
+        .conn()
+        .query_row(
+            "SELECT raw FROM alerts WHERE kind = 'guard_changed' AND cleared_at IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        alert.contains(".claude/settings.json（多出來的）"),
+        "{alert}"
+    );
+    let state: String = s
+        .conn()
+        .query_row("SELECT state FROM jobs WHERE id = 1", [], |r| r.get(0))
+        .unwrap();
+    assert!(state.contains("這次也撞到額度"), "{state}");
 }
 
 /// 被拒卻沒說幾點重算（最上層與每一段都沒有）：一樣停著等人放開，不猜時間。
