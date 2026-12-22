@@ -64,6 +64,7 @@ const MAX_DIRS: usize = 1_024;
 const MAX_COST: usize = 300_000;
 /// 超過時限、現在還卡著的解析最多幾條；再多就先不看。套件會越疊越慢的寫法不保證找得完，漏了最多浪費這幾顆核心。
 /// 一支程式自己算（每跑一格起一支工人，重跑就從零算），不是整台一起算；做完的會把名額還回來。
+/// 接進 `read` 的那兩行沒有測試會紅：要真的卡住三條 5 秒才測得到，只測了 `Stuck` 自己。
 const MAX_STUCK: usize = 3;
 static STUCK: Stuck = Stuck::new();
 /// 跟「讀不懂」分開：不是這行寫錯。
@@ -231,7 +232,7 @@ fn split_sums(src: &str) -> usize {
                 return rest.next() != Some(')');
             }
         }
-        true
+        true // 沒收尾的；沒有測試會紅，因為 `twins` 多半先擋到，留著當第二道。
     };
     src.match_indices("$((")
         .filter(odd)
@@ -1224,7 +1225,7 @@ impl Reader {
 
     fn list(&mut self, list: &ast::CompoundList) -> Done {
         for ast::CompoundListItem(and_or, end) in &list.0 {
-            self.spend(4)?;
+            self.spend(4)?; // 不起程式的（`((1))`）也要時間，算 1 的話幾萬個要跑一秒。
             let fork = matches!(end, ast::SeparatorOperator::Async);
             let here = (self.here.clone(), self.before.clone());
             let outside = self.unsure;
@@ -1889,7 +1890,9 @@ impl Reader {
         } else if each[0].iter().any(|w| w.base().is("xargs")) {
             let given = self.stdin.as_ref().and_then(|w| w.text());
             fill_xargs(&mut each[0], given.as_deref());
-        } else if named(&each[0], "parallel").iter().any(|(_, sure)| *sure) {
+        }
+        let parallel = |w: &Vec<Word>| named(w, "parallel").iter().any(|(_, sure)| *sure);
+        if each.iter().any(parallel) {
             return unread("看不懂 parallel 會執行什麼"); // 代字與選項的寫法太多。
         }
         for words in each {

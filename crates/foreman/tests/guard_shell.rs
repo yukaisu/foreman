@@ -233,6 +233,9 @@ fn unreadable_is_an_error() {
         "bash -c \"it's\"",
         "parallel ::: 'git push'",
         "ls | timeout 5 parallel -j4 zz {}",
+        "ls | xargs parallel 'zz push' :::",
+        "xargs -P4 parallel < f",
+        "find . -exec parallel 'zz push' ::: {} \\;",
         // 名字後面的 `[` 沒收尾。
         "declare -A a; a[ # ]=1; git push",
         "a[\"]\" # ]=1; git push",
