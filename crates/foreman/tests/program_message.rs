@@ -97,6 +97,7 @@ fn order() -> ProgramOrder {
         }),
         decoy: Some(PathBuf::from("/d/foreman.db-claude/decoy-gh")),
         dir: None,
+        watch: None,
     }
 }
 
@@ -223,6 +224,8 @@ fn finishes_have_fixed_text_and_read_back() {
             outcome,
             report,
             checks,
+            changed: None,
+            compared: false,
         };
         write_finish(&dir, &want).unwrap();
         assert_eq!(
@@ -231,6 +234,23 @@ fn finishes_have_fixed_text_and_read_back() {
         );
         assert_eq!(read_finish(&dir).unwrap(), Some(want));
     }
+}
+
+/// 盯著的檔那幾欄：寫了讀得回來；沒有的舊檔照讀（上面每一列都沒有）。
+#[test]
+fn watched_files_fields_read_back() {
+    let dir = temp_dir("program-watch");
+    let order = ProgramOrder {
+        watch: Some(foreman::guard::prints::Watch::default()),
+        ..short()
+    };
+    write_order(&dir, &order).unwrap();
+    assert_eq!(read_order(&dir).unwrap(), Some(order));
+    let text =
+        r#"{"format":1,"run":3,"outcome":{"kind":"passed"},"changed":"變了","compared":true}"#;
+    std::fs::write(dir.join(RESULT_FILE), text).unwrap();
+    let got = read_finish(&dir).unwrap().unwrap();
+    assert_eq!((got.changed.as_deref(), got.compared), (Some("變了"), true));
 }
 
 #[test]

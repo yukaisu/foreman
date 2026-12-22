@@ -68,6 +68,7 @@ fn an_order() -> Order {
         may_ask: false,
         chat: Vec::new(),
         rules_note: true,
+        watch: None,
     }
 }
 
@@ -120,6 +121,8 @@ fn a_finish() -> Finish {
         quota: None,
         mockup_files: Vec::new(),
         to_user: Vec::new(),
+        changed: None,
+        compared: false,
     }
 }
 
@@ -158,6 +161,53 @@ fn three_messages_have_fixed_text_and_read_back() {
     assert_eq!(read_order(&dir).unwrap(), Some(an_order()));
     assert_eq!(read_beat(&dir).unwrap(), Some(a_beat()));
     assert_eq!(read_finish(&dir).unwrap(), Some(a_finish()));
+}
+
+/// 盯著的檔那幾欄：寫了讀得回來；沒有的舊派工單、舊結果檔照讀，當成不比、沒比過（上面 `ORDER_TEXT`、`FINISH_TEXT`）。
+#[test]
+fn watched_files_fields_have_fixed_text() {
+    use foreman::guard::prints::{Built, Skip, Spot, Watch};
+    let dir = temp_dir("watch-fields");
+    let order = Order {
+        watch: Some(Watch {
+            spots: vec![Spot {
+                path: PathBuf::from("/h/a"),
+                committed_ok: true,
+                settings: false,
+            }],
+            skip: vec![Skip {
+                path: PathBuf::from("/h/k"),
+                prefix: true,
+            }],
+            path_env: "/bin".to_string(),
+            built_exe: Some(Built {
+                exe: PathBuf::from("/h/f"),
+                from: PathBuf::from("/s/f"),
+            }),
+        }),
+        ..an_order()
+    };
+    write_order(&dir, &order).unwrap();
+    let text = std::fs::read_to_string(dir.join(ORDER_FILE)).unwrap();
+    let want = r#","watch":{"spots":[{"path":"/h/a","committed_ok":true,"settings":false}],"skip":[{"path":"/h/k","prefix":true}],"path_env":"/bin","built_exe":{"exe":"/h/f","from":"/s/f"}}}"#;
+    assert_eq!(
+        text,
+        format!("{}{want}", ORDER_TEXT.strip_suffix('}').unwrap())
+    );
+    assert_eq!(read_order(&dir).unwrap(), Some(order));
+    let finish = Finish {
+        changed: Some("變了".to_string()),
+        compared: true,
+        ..a_finish()
+    };
+    write_finish(&dir, &finish).unwrap();
+    let text = std::fs::read_to_string(dir.join(RESULT_FILE)).unwrap();
+    let want = r#","changed":"變了","compared":true}"#;
+    assert_eq!(
+        text,
+        format!("{}{want}", FINISH_TEXT.strip_suffix('}').unwrap())
+    );
+    assert_eq!(read_finish(&dir).unwrap(), Some(finish));
 }
 
 /// 模型那兩欄：沒有就不寫（上面那支的固定字串沒有它），有就照抄、讀得回來。

@@ -54,11 +54,11 @@ pub(super) mod grant;
 use super::risk::{self, RiskSet};
 use super::said::{Said, checks_words_of};
 use super::{
-    ALERT_HELD_REFUSED, Act, Actor, Answer, AnswerHow, Applied, BLANK, Brief, By, Changed, Check,
-    CheckResult, Edit, EditAct, EffectId, FireAct, Grasp, HeldDone, HeldWrite, ITEM_OUTCOMES,
-    JobId, KeepAct, Millis, Move, MoveAct, NewJob, Opening, PickAct, QuestionDone, QuestionWrite,
-    RECHOOSE_MS, RiskAct, SWITCH_HOWS, StoreError, SwitchAct, SwitchBack, SwitchHow, UPGRADE_TABLE,
-    UndoAct, UpgradeDone, UpgradeWrite, Words,
+    ALERT_GUARD_CHANGED, ALERT_HELD_REFUSED, Act, Actor, Answer, AnswerHow, Applied, BLANK, Brief,
+    By, Changed, Check, CheckResult, Edit, EditAct, EffectId, FireAct, Grasp, HeldDone, HeldWrite,
+    ITEM_OUTCOMES, JobId, KeepAct, Millis, Move, MoveAct, NewJob, Opening, PickAct, QuestionDone,
+    QuestionWrite, RECHOOSE_MS, RiskAct, SWITCH_HOWS, StoreError, SwitchAct, SwitchBack, SwitchHow,
+    UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeWrite, Words,
 };
 use foreman_core::criteria::Report;
 use foreman_core::decide::{self, Decision, Effect, Event, Job, Note, Refusal, Status, Why};
@@ -240,6 +240,9 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     }
     if let Some(c) = &act.chat {
         write_run(tx, act.job, c)?;
+    }
+    if let Some(raw) = &act.changed {
+        super::writer::set_alert(tx, ALERT_GUARD_CHANGED, &act.job.to_string(), raw, now)?;
     }
     // 按〔合併〕收下了：同一筆記下你同意的是哪一版，之後又推新的就不照這次的同意合
     // （拿掉 tests/store_press_check.rs「合併後記下的那一版」會紅）。
@@ -1109,6 +1112,13 @@ fn write(
          AND subject IN (SELECT 'held:' || id FROM held WHERE job_id = ?2)",
         params![ALERT_HELD_REFUSED, job, now],
     )?;
+    // 「盯著的檔變了」那則：離開停下等你（再試、送回去修、放棄）才算看過；改標題（沒帶狀態）、改完成條件（還在等你）不收。
+    if (c.state.as_ref()).is_some_and(|j| !matches!(j.status, Status::WaitingYou { .. })) {
+        tx.execute(
+            "UPDATE alerts SET cleared_at = ?3 WHERE kind = ?1 AND cleared_at IS NULL AND subject = ?2",
+            params![ALERT_GUARD_CHANGED, job.to_string(), now],
+        )?;
+    }
     let version = expected + 1;
     let trail = Trail {
         notes: &c.notes,

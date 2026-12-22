@@ -202,6 +202,65 @@ fn seven_cases_each_go_where_they_should() {
     assert!(done.report.is_none() && done.checks.is_none());
 }
 
+/// 測試程式改了盯著的檔（控制程式那份的 git 設定）：真的 `foreman program` 跑完停下、不帶檢查回報；沒改照原本；
+/// 跑完之後才改的，下一次不停；被砍、沒寫結果的，下一次跑測試之前就停。
+#[test]
+fn checks_that_touch_watched_files_stop() {
+    use foreman::engine::program::message::{ProgramFinish, RESULT_FILE, read_finish, write_order};
+    use foreman::guard::prints::{Spot, Watch};
+    let r = rig("watched");
+    let control = r.site.control(JOB);
+    let runs = r.site.dir.join("runs");
+    let config = control.join(".git/config");
+    let go = |run: u64| -> ProgramFinish {
+        let mut o = r.order(run);
+        o.watch = Some(Watch {
+            spots: vec![Spot {
+                path: config.clone(),
+                committed_ok: false,
+                settings: false,
+            }],
+            ..Watch::default()
+        });
+        let dir = foreman::worker::message::run_dir(&runs, JOB, run);
+        write_order(&dir, &o).unwrap();
+        let ran = Command::new(env!("CARGO_BIN_EXE_foreman"))
+            .arg("program")
+            // 測試由工作裡的 AI 跑時環境有工作記號，留著它會拒絕。
+            .env_remove("FOREMAN_JOB")
+            .env_remove("FOREMAN_RUN")
+            .arg(&dir)
+            .status()
+            .unwrap();
+        assert!(ran.success());
+        read_finish(&dir).unwrap().unwrap()
+    };
+    let touch = format!("git -C '{}' config a.b c", control.display());
+    r.plan(&[line(0, &rep(3, &[], &[]))]);
+    let f = go(20);
+    assert!(matches!(f.outcome, ProgramOutcome::Passed { .. }), "{f:?}");
+    assert!(f.compared && f.changed.is_none() && f.report.is_some());
+    sh_git(&control, &["config", "x.y", "z"]);
+    let f = go(21);
+    assert!(matches!(f.outcome, ProgramOutcome::Passed { .. }), "{f:?}");
+
+    r.plan(&[format!("{}{touch}", line(0, &rep(3, &[], &[])))]);
+    let f = go(22);
+    let ProgramOutcome::Broken { reason } = &f.outcome else {
+        panic!("該停下：{f:?}");
+    };
+    assert!(reason.contains(".git/config（內容變了）"), "{reason}");
+    assert!(reason.contains("檢查結果先不算"), "{reason}");
+    assert!(f.changed.is_some() && f.report.is_none() && f.checks.is_none());
+
+    // 第 22 次的結果不見（學寫結果前被砍）：第 23 次不跑測試就停。
+    std::fs::remove_file(runs.join(format!("j{JOB}-r22")).join(RESULT_FILE)).unwrap();
+    let before = r.file("n");
+    let f = go(23);
+    assert!(matches!(f.outcome, ProgramOutcome::Broken { .. }), "{f:?}");
+    assert_eq!(r.file("n"), before, "測試被跑了");
+}
+
 #[test]
 fn pick_chooses_some_then_the_full_set_and_unlisted_paths_run_everything() {
     let r = rig("pick");
