@@ -256,7 +256,7 @@ impl Launcher for ClaudeCode {
             .map(str::to_string)
     }
 
-    /// 開場那行抄登入方式；對話快滿整理過一次記一筆；額度事件一律抄一份 `Quota`，最上層被拒時另外抄狀態（`claude-check` 用）；
+    /// 開場那行抄登入方式與模型；對話快滿整理過一次記一筆；額度事件一律抄一份 `Quota`，最上層被拒時另外抄狀態（`claude-check` 用）；
     /// 結果行是 Claude Code 自己回報出錯時抄三個原值（怎樣算出錯跟 `classify_result` 同一個判斷：`claude_error`），
     /// 狀態碼又是 429 時另記一筆撞額度；助手訊息寫了用量上限也記一筆撞額度（`usage_limit`）。
     fn notes(&self, text: &str) -> Vec<Note> {
@@ -266,10 +266,12 @@ impl Launcher for ClaudeCode {
         let field = |v: &Value, name: &str| v.get(name).and_then(Value::as_str).map(str::to_string);
         match field(&value, "type").as_deref() {
             Some("system") if field(&value, "subtype").as_deref() == Some("init") => {
-                field(&value, "apiKeySource")
+                let model = field(&value, "model").and_then(|m| model_name(&m));
+                (field(&value, "apiKeySource")
                     .map(Note::ApiKeySource)
-                    .into_iter()
-                    .collect()
+                    .into_iter())
+                .chain(model.map(Note::Model))
+                .collect()
             }
             // 2026-12-15 用 2.1.347 錄到的那行（tests/fixtures/claude/compact-boundary.jsonl）。
             Some("system") if field(&value, "subtype").as_deref() == Some("compact_boundary") => {
@@ -311,6 +313,16 @@ impl Launcher for ClaudeCode {
             _ => Vec::new(),
         }
     }
+}
+
+/// 模型名最多留幾個字：正常的不到 40 字，只防哪天塞了一大段進來。
+const MODEL_CHARS: usize = 100;
+
+/// 開場那行的模型：去頭尾空白、只取第一行、截長。空的當沒寫。
+/// 2026-12-22 用 2.1.354 實測：`--model opus` 寫的是 `claude-opus-5-6`，是真正的版本、不是簡稱。
+fn model_name(raw: &str) -> Option<String> {
+    let line = raw.trim().lines().next().unwrap_or_default().trim_end();
+    (!line.is_empty()).then(|| super::chat::cut(line, MODEL_CHARS))
 }
 
 fn str_of<'a>(v: &'a Value, name: &str) -> Option<&'a str> {
