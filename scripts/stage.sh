@@ -283,8 +283,8 @@ web_passed() {
 		return 0
 	fi
 	say "$3沒過：" >&2
-	# 同一條會重複上百次：去掉重複，別種問題才不會被擠掉。
-	awk '/^  / && !seen[$0]++' "$out.txt" | tail -n 20 >&2
+	# 同一條會重複上百次（真程式那份每行前面還帶截圖名）：同一個畫面問題只留一次，別種問題才不會被擠掉。
+	awk '/^  / { k = $0; if (match($0, /(字太小|對比不夠|安全設定攔截|有橫向捲動|一段字都沒量到)/)) k = substr($0, RSTART); if (!seen[k]++) print }' "$out.txt" | tail -n 20 >&2
 	# 最後一行平常是總數；中途丟錯時是問題行，上面印過了。
 	tail -n 1 "$out.txt" | grep -v '^  ' >&2 || true
 	tail -n 20 "$out.err" >&2

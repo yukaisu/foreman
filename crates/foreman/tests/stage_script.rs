@@ -36,7 +36,7 @@ esac
 "##;
 
 /// 兩份真瀏覽器檢查的替身（帶 `--foreman` 的是真程式那份）。`NODE_BAD`：`fixtures`／`real` 那一份先印一條問題、
-/// 再印 30 條同樣的問題、結束碼 1；`crash` 兩份都只往 stderr 印錯誤；`cannot` 兩份都回結束碼 2（沒有 playwright）。
+/// 再印 30 張截圖上的同一個字級問題（跟真程式那份一樣每行前面帶截圖名）、結束碼 1；`crash` 兩份都只往 stderr 印錯誤；`cannot` 兩份都回結束碼 2（沒有 playwright）。
 const NODE: &str = r##"#!/bin/sh
 echo "node $*" >> "$LOG"
 [ -n "$NODE_OPTIONS" ] && echo "node 帶著 NODE_OPTIONS=$NODE_OPTIONS" >> "$LOG"
@@ -45,7 +45,7 @@ case " $* " in *" --foreman "*) which=real ;; esac
 case "$NODE_BAD" in
 "$which")
   echo "  按了沒反應：〔核准〕"
-  i=0; while [ $i -lt 30 ]; do echo "  字太小 11px：h2「本週總表」"; i=$((i+1)); done
+  i=0; while [ $i -lt 30 ]; do echo "  第 $i 張：字太小 11px：h2「本週總表」"; i=$((i+1)); done
   echo "$which 的總數：31 處"
   exit 1 ;;
 crash)
@@ -371,7 +371,7 @@ fn promote_stops_when_a_browser_check_fails() {
             "{}",
             r.all
         );
-        // 重複 30 次的那條只印一次，另一種問題沒被擠掉。
+        // 30 張截圖上的同一個問題只印一次，另一種問題沒被擠掉。
         assert!(r.all.contains("按了沒反應：〔核准〕"), "{}", r.all);
         assert_eq!(r.all.matches("字太小 11px").count(), 1, "{}", r.all);
         assert!(r.all.contains(&format!("{bad} 的總數：31 處")), "{}", r.all);
