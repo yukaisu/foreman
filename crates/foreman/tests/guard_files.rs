@@ -237,6 +237,7 @@ fn links_into_places_denied() {
         "g/config",
         "g/hooks/pre-commit",
         // 字面收掉 `..` 是自己的檔，照系統的走法會走到資料檔旁邊。
+        "other/../x",
         "up/foreman.db-repos/../foreman.db",
         "other/../../foreman.db",
         // 反過來：系統的走法是自己的檔，字面收掉 `..` 是受保護的。

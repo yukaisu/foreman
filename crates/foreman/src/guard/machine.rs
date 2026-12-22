@@ -28,13 +28,8 @@ pub struct Machine {
     pub data_home: Option<PathBuf>,
 }
 
-/// 控制程式照名字找的四支程式，與它的內容平常會不會變（`claude` 會自動升版）。
-const TOOLS: [(&str, bool); 4] = [
-    ("gh", true),
-    ("gitleaks", true),
-    ("claude", false),
-    ("git", true),
-];
+/// 控制程式照名字找的四支程式。這裡只拿名字找檔在哪，不執行。
+const TOOLS: [&str; 4] = ["claude", "gitleaks", "gh", "git"];
 
 /// 控制程式自己、它會叫的工具、Claude 的登入與設定。
 pub fn of_machine(m: &Machine) -> Vec<Place> {
@@ -76,9 +71,9 @@ pub fn of_machine(m: &Machine) -> Vec<Place> {
     for dir in dirs.iter().filter(|d| may_write(d)) {
         all.write(dir, "控制程式找程式的資料夾", Tool, false);
     }
-    let found = TOOLS.iter().filter_map(|(name, steady)| {
+    let found = TOOLS.iter().filter_map(|name| {
         let file = dirs.iter().map(|d| d.join(name)).find(|f| f.is_file())?;
-        Some((file, *steady))
+        Some((file, *name != "claude")) // `claude` 會自動升版，內容本來就會變
     });
     for (file, steady) in found.chain(m.gitleaks.iter().map(|g| (absolute(g), true))) {
         let Ok(file) = file.canonicalize() else {
