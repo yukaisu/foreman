@@ -2417,6 +2417,39 @@ fn row_65_unregistered_project_stops_with_the_command_then_retry_goes_on() {
     assert_eq!(r.starts(), vec![r.unit(job, run)]);
 }
 
+/// 跑檢查那格的派工單帶的誘餌登入位置，跟給 AI 的是同一個（保護清單擋的也是它）。
+/// 組派工單時不填的話這列紅。
+#[test]
+fn row_79_the_checks_order_points_at_the_same_decoy_as_the_ai() {
+    const CHECKS1: &str = r#"title = "只跑檢查"
+name = "checks1"
+format = 1
+
+[[step]]
+id = "checks"
+kind = "program"
+action = "run-checks"
+script = "w.json"
+"#;
+    let mut r = rig("r79");
+    let decoy = "/d/foreman.db-claude/decoy-gh";
+    let env = BTreeMap::from([("GH_CONFIG_DIR".to_string(), decoy.to_string())]);
+    r.engine.hand_mut().set_ai_env(env);
+    let project = Project {
+        name: "foreman".to_string(),
+        path: "/srv/repo".to_string(),
+        remote: None,
+        branch: "main".to_string(),
+        checks: None,
+    };
+    r.h.set_project(project, By::Program).unwrap();
+    let job = r.open_new(with_files(CHECKS1, "跑檢查"));
+    r.tick();
+    let o = program_order(&r, job, 1);
+    assert_eq!(o.action, "run-checks");
+    assert_eq!(o.decoy.as_deref(), Some(Path::new(decoy)));
+}
+
 /// AI 格子的派工單：這件工作有控制程式那份（開資料夾那格做過）就改用 git 取回、帶那份的位置；
 /// 分支還沒開（計畫階段）不還原。沒有那份的照設定（預設複製）取回、不帶位置。每次派工都重看一次。
 #[test]
@@ -3225,6 +3258,30 @@ fn a_missing_guard_file_only_lights_a_reminder() {
     std::fs::write(&file, guard_toml("/srv/keys")).unwrap();
     r.tick();
     assert!(gate.places_health().is_none(), "放好了提醒要收掉");
+}
+
+/// 放誘餌登入的資料夾讀寫都擋，不靠本機保護清單：清單檔不在、沒給清單位置（升版檢查）兩種都要在派工單裡。
+#[test]
+fn the_decoy_is_protected_even_without_a_guard_file() {
+    let decoy = "/d/foreman.db-claude/decoy-gh";
+    for with_file in [true, false] {
+        let mut r = rig_config(&format!("guard-decoy-{with_file}"), None, |c| {
+            c.ai_kind = AiKind::ClaudeCode;
+            c.guard_file = with_file.then(|| c.run_root.with_file_name("guard.toml"));
+            c.ai_env
+                .insert("GH_CONFIG_DIR".to_string(), decoy.to_string());
+        });
+        let job = r.open(AI1);
+        r.tick();
+        let order = read_order(&r.dir(job, 1)).unwrap().unwrap();
+        let places = order.ai.guard.unwrap().places;
+        assert!(
+            places
+                .iter()
+                .any(|p| p.path == Path::new(decoy) && p.read && p.write),
+            "有給清單位置：{with_file}：{places:?}"
+        );
+    }
 }
 
 /// AI 把 `asks.jsonl` 換成管道檔（沒人寫就一直等）：巡查不能停在那裡，結果照收；檔變短了要寫得出來。

@@ -12,8 +12,10 @@
 mod web_common;
 mod worker_common;
 
+use foreman::claude_versions::looks_like_key;
 use foreman::guard::{GuardSpec, Layer, Verdict as Judged, places};
 use foreman::worker::claude::{ClaudeCode, EXIT_SIGTERM, HELLO, RESULT_SCHEMA};
+use foreman::worker::decoy;
 use foreman::worker::launch::{Launcher, Talk};
 use foreman::worker::line::Line;
 use foreman::worker::message::{
@@ -1016,6 +1018,11 @@ fn prepare(root: &Path, program: &Path, edit: impl FnOnce(&mut Order)) -> PathBu
     let dir = root.join("j7-r2");
     let mut o = claude_order(None);
     o.ai.argv = vec![program.to_str().unwrap().to_string()];
+    // 工人起 AI 前那一關（`worker/decoy.rs`）要的：誘餌位置；開發用的 session 自己會帶名字像金鑰的變數，拿掉。
+    let place = root.join(decoy::DIR).to_str().unwrap().to_string();
+    o.ai.env.insert(decoy::ENV.to_string(), place);
+    let keys = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok());
+    o.ai.env_remove.extend(keys.filter(|k| looks_like_key(k)));
     edit(&mut o);
     write_order(&dir, &o).unwrap();
     dir
