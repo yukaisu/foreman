@@ -773,22 +773,35 @@ fn a_run_that_never_compared_is_compared_next_time() {
 fn a_bad_starting_point_is_not_quoted() {
     let s = scene("bad-before");
     let at = before_path(&s.runs, JOB);
-    let text = "sk-Ant0123456789ABCDEFabcdef0123 me@example.com\n\u{202e}abc";
-    write(&at, text).unwrap();
-    let stop = s.keeper(1).leftover().unwrap_err();
-    for text in [&stop.reason, stop.alert.as_ref().unwrap()] {
-        assert!(text.contains("不是合法 JSON"), "{text}");
-        for w in ["sk-Ant", "me@", "\n", "\u{202e}"] {
-            assert!(!text.contains(w), "{text}");
+    for (n, bad, want) in [
+        (
+            1,
+            "sk-Ant0123 me@example.com\n\u{202e}abc",
+            "不是認得的 JSON",
+        ),
+        (
+            2,
+            r#"{"format":1,"run":"sk-Ant0123 me@example.com"}"#,
+            "欄位不對",
+        ),
+        (3, r#"{"format":2,"x":"sk-Ant0123"}"#, "格式號 2 不認得"),
+    ] {
+        write(&at, bad).unwrap();
+        let stop = s.keeper(n).leftover().unwrap_err();
+        for text in [&stop.reason, stop.alert.as_ref().unwrap()] {
+            assert!(text.contains(want), "{text}");
+            for w in ["sk-Ant", "me@", "\n", "\u{202e}"] {
+                assert!(!text.contains(w), "{text}");
+            }
         }
     }
-    s.keeper(2).take().unwrap();
+    s.keeper(4).take().unwrap();
     let mut bytes = std::fs::read(&at).unwrap();
     let mark = b"\"worker_path\":\"";
     let n = bytes.windows(mark.len()).position(|w| w == mark).unwrap();
     bytes.insert(n + mark.len() + 1, 0xff);
     write(&at, bytes).unwrap();
-    let stop = s.keeper(3).leftover().unwrap_err();
+    let stop = s.keeper(5).leftover().unwrap_err();
     assert!(stop.reason.contains("不是 UTF-8"), "{}", stop.reason);
 }
 
@@ -872,7 +885,7 @@ fn traps_do_not_hang_or_eat_memory() {
         "{}",
         stop.reason
     );
-    assert!(peak_kb() < 1_000_000, "吃了 {} kB", peak_kb());
+    assert!(peak_kb() < 400_000, "吃了 {} kB", peak_kb());
 
     // 卡住的話由另一條執行緒等不到、測試紅，不會一直等。
     let (root, watch) = (s.runs.clone(), s.watch.clone());
@@ -899,13 +912,25 @@ fn traps_do_not_hang_or_eat_memory() {
     fifo(&before_path(&s.runs, JOB));
     fifo(&s.runs.join(format!(".j{JOB}-prints.json.tmp")));
     assert!(leftover(3).unwrap_err().reason.contains("起點讀不懂"));
+    // 不超過上限、但解開後會脹到近百倍的內容：結果檔、起點檔都不整份解開。
+    let puffy = format!("[{}{{}}]", r#"{"":0},"#.repeat(1_500_000));
+    write(&second, &puffy).unwrap();
+    fifo(&before_path(&s.runs, JOB));
+    assert!(leftover(2).is_err());
+    remove_file(before_path(&s.runs, JOB)).unwrap();
+    write(before_path(&s.runs, JOB), &puffy).unwrap();
+    assert!(leftover(2).unwrap_err().reason.contains("起點讀不懂"));
+    assert!(
+        leftover(5).is_err(),
+        "看的是第 2 次的結果檔：讀不懂當成沒比過"
+    );
     // 換成資料夾：停一次，起點檔換回自己的，之後不再停在同一處。
     let before = before_path(&s.runs, JOB);
     remove_file(&before).unwrap();
     create_dir_all(before.join("x")).unwrap();
     assert!(leftover(4).unwrap_err().reason.contains("起點讀不懂"));
     assert!(before.is_file());
-    assert!(peak_kb() < 1_000_000, "吃了 {} kB", peak_kb());
+    assert!(peak_kb() < 400_000, "吃了 {} kB", peak_kb());
 }
 
 /// 這支測試程式到現在最多用過多少記憶體。

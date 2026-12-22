@@ -1043,20 +1043,17 @@ pub(crate) fn read_json<T: DeserializeOwned>(
         }
         Err(e) => return Err(ReadError::Io(e)),
     };
-    parse_json(&text, format).map(Some)
-}
-
-/// 讀進來的文字換成結構（`read_json` 的後半；自己讀檔的 `guard::prints` 也用）。
-pub(crate) fn parse_json<T: DeserializeOwned>(text: &str, format: u32) -> Result<T, ReadError> {
     // 先只看格式號：號碼不認得時，後面的欄位長什麼樣都不該拿來猜。
     let value: serde_json::Value =
-        serde_json::from_str(text).map_err(|e| bad(format!("不是合法 JSON：{e}"), text))?;
+        serde_json::from_str(&text).map_err(|e| bad(format!("不是合法 JSON：{e}"), &text))?;
     match value.get("format").and_then(serde_json::Value::as_u64) {
         Some(n) if n == u64::from(format) => {}
-        Some(n) => return Err(bad(format!("格式號 {n} 不認得（認得 {format}）"), text)),
-        None => return Err(bad("沒有格式號".to_string(), text)),
+        Some(n) => return Err(bad(format!("格式號 {n} 不認得（認得 {format}）"), &text)),
+        None => return Err(bad("沒有格式號".to_string(), &text)),
     }
-    serde_json::from_value(value).map_err(|e| bad(format!("欄位不對：{e}"), text))
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(|e| bad(format!("欄位不對：{e}"), &text))
 }
 
 fn bad(why: String, text: &str) -> ReadError {
