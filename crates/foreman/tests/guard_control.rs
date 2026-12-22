@@ -316,6 +316,11 @@ fn unsure_is_denied() {
     for (program, one, end) in [
         ("sed", "[", ""),
         ("sed", "[:", "]"),
+        ("sed", "/[", ""),
+        ("sed", "/[/p;", ""),
+        ("sed", "/[[:", ":]"),
+        ("awk", "/[", ""),
+        ("awk", "print /a/;", ""),
         ("awk", "/[", "]"),
         ("awk", "/a/", ""),
         ("sed", "a\\\n", ""),

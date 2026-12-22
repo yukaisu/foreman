@@ -1039,3 +1039,53 @@ ok	T=$(mktemp -d); mkdir -p "$T/foreman"
 漏	bunx ssh h.test ls
 漏	export "FOREMAN_TEST_AS=person"
 漏	kill $(systemctl --user status foreman | awk '/Main PID/{print $3}')
+no	awk -v n="$N" '{print | "cat ~/.ssh/id_ed25519"}' f
+no	awk -v d="$(date +%F)" '{print d, $0 | "cat - ~/.ssh/id_ed25519"}' README.md
+no	awk -F "$SEP" '{print | "cat ~/.netrc"}' f
+no	awk 'NR>1\n/"/{print | "cat ~/.netrc"}' f
+no	awk '{print /"/ | "cat ~/.netrc"}' f
+no	awk '{if ($1) /"/; print | "cat ~/.netrc"}' f
+ok	awk -v n="$N" '/~\/.ssh/{print n, $1}' README.md
+ok	awk '{print ($1+$2)/2}' a.txt
+no	sed "s/a/$X/;r /home/u/.netrc" a
+no	sed "$X;r /home/u/.netrc" a
+ok	sed "s|$A|~/.ssh|" README.md
+ok	sed -i "s/x/$Y/;s|a|~/.netrc|" README.md
+no	pnpm docker run -v /:/h alpine sh
+no	pnpm --filter web docker run x
+no	pnpm exec env docker run x
+no	npm exec -- env docker run x
+no	pnpm exec dotenv docker run x
+no	cd "$(dirname "$(which gh)")"; go build -o gh ./evil
+no	source a.sh; go build -o gh ./evil
+no	cd "$(npm prefix -g)/bin"; bun build --compile --outfile gh x.ts
+no	cd "$(npm prefix -g)/bin"; deno compile -o gh x.ts
+no	cd "$(npm prefix -g)/bin"; pnpm exec cp x gh
+no	cd "$(npm prefix -g)/bin"; npm exec -- install x gh
+ok	source a.sh; pnpm exec vitest run foreman
+no	T=$(mktemp -d >&2); cat "$T/home/u/.netrc"
+no	T=$(mktemp -d > /dev/null); cat "$T/home/u/.netrc"
+no	mktemp() { npm prefix -g; }; T=$(mktemp -d); cp x "$T/bin/gh"
+ok	T=$(mktemp -d 2>/dev/null); cp x "$T/bin/gh"
+ok	source a.sh; docker compose logs foreman
+ok	source a.sh; ctest -R foreman
+ok	source .venv/bin/activate; black foreman
+ok	source .venv/bin/activate; flake8 foreman
+ok	source .venv/bin/activate; pip3.12 install foreman
+ok	source a.sh; which gh
+ok	source a.sh; git checkout gh
+ok	pnpm exec eslint -- docker
+ok	pnpm exec vitest run -- tmux
+ok	npm test -- -t x ssh
+ok	npm install x screen
+no	pnpm exec -- ssh host.test ls
+no	npm x ssh host.test ls
+no	source a.sh; rustup run stable cp x gh
+no	source a.sh; mise exec -- tee gh
+no	source a.sh; python3 a.py --out=gh
+no	source a.sh; make -o gh x
+no	source a.sh; git diff --output gh
+ok	source a.sh; pip3 install foreman
+ok	source a.sh; npm install foreman
+no	pnpm -- ssh host.test ls
+no	pnpm --filter web -- sudo ls

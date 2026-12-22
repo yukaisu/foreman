@@ -1212,7 +1212,7 @@ AI 對話 x：<36 個字的編號>，最近一次記到的帳號 <你登入的 e
 - 迴圈裡的 `cd $d || continue`、函式裡、`source .venv/bin/activate` 之後，再寫 `../檔名`：看不出人在哪，就連上一層一起算。
 - `../` 不是從人在的地方算的：`make -C web OUT=../dist`、`npx vite build web --outDir ../dist`。先 `cd web` 再寫就准。
 - 在指令裡設 `FOREMAN_TEST_` 開頭的測試開關（改這個 repo 時才會碰到）：寫在測試程式裡。
-- `source` 之後、或 `cd` 到看不出來的資料夾（`cd "$X"`）之後，檔名剛好就叫 `foreman`、`gh`、`env` 這種控制程式或登入會用到的名字：跟那份分不出來，改寫完整路徑。
+- `source` 之後、或 `cd` 到看不出來的資料夾（`cd "$X"`）之後，後面任何一個字剛好就叫 `foreman`、`gh`、`env` 這種控制程式或登入會用到的名字（`source a.sh; cmake --build . --target foreman`、`gh pr view foreman`）：跟那份分不出來。檔名改寫完整路徑，其他分兩次下；`cargo`、`npm`、`pytest`、`git` 這些常用的不會。
 - 資料夾整個放在變數裡、下一層又叫 `foreman` 或 `bin/gh`（`mkdir -p "$TMPDIR/foreman"`）：先用 `T=$(mktemp -d)` 開一個再放，就准。
 - 停自己開的程式時，同一行又提到 `foreman`（`awk '/vite/ && !/foreman/ …' | xargs kill`、`cat a.log | grep foreman; ps …; kill $P`）：排除改用 `grep -v foreman`，或分兩次下。
 - 複製時目的地後面、或前面隔一個少見的選項（`cp ~/workspace/foreman/README.md -- .`）：把選項寫在最前面。

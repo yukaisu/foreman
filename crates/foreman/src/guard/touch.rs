@@ -130,8 +130,11 @@ const NO_VALUE: &str = " --archive --recursive --verbose --force --no-clobber --
 --remove-source-files --remove-sent-files --link --symbolic-link --human-readable --partial ";
 /// 後面的字多半是套件、測試、目標的名字，不是檔名：`source a.sh; cargo test -p foreman`。
 /// 會照名字寫檔的（`cp`、`tee`、`chmod`）不要加進來：`cd "$(npm prefix -g)/bin"; cp x gh` 會放過。
-const NAMES: &str = " cargo make just go python python3 pytest tox ruff mypy node npm npx pnpm yarn bun bunx deno \
-tsc vite vitest jest uv poetry pip pip3 systemctl fnm mise rustup ";
+/// `go build -o gh`、`bun build --outfile gh` 也是，所以不在裡面。
+const NAMES: &str = " cargo make just python pytest tox ruff mypy black flake8 isort node npm pnpm yarn \
+vite vitest jest ctest uv poetry pip systemctl docker git which fnm mise rustup ";
+/// 參數裡有這幾支（`pnpm exec cp x gh`、`rustup run stable tee gh`）、或指定輸出到哪（`-o gh`、`--out=gh`）時照比。
+const WRITERS: &str = " cp mv ln tee touch chmod dd rsync ";
 
 /// 給它一個資料夾就會往裡面搜尋的；沒給路徑時搜尋所在的資料夾。
 const SEARCHERS: &str = " rg ag ack ";
@@ -312,8 +315,18 @@ impl<'r> Cmd<'r> {
     }
 
     fn interprets(&self) -> bool {
+        listed(INTERPRETERS, self.plain_name())
+    }
+
+    /// 去掉尾巴的版本：`python3.12`、`pip3`。
+    fn plain_name(&self) -> &str {
         let digits = |c: char| c.is_ascii_digit() || c == '.';
-        listed(INTERPRETERS, self.name.trim_end_matches(digits))
+        let name = self.name.trim_end_matches(digits);
+        if self.name == "flake8" {
+            &self.name
+        } else {
+            name
+        }
     }
 
     fn has(&self, short: &str) -> bool {
@@ -518,7 +531,11 @@ impl<'a> Look<'a> {
         }
         let Some(c) = Cmd::of(run) else { return Ok(()) };
         at.moves = c.is(" rm rmdir mv ");
-        at.names = c.is(NAMES);
+        let hands = |list: &str| c.args.iter().any(|w| listed(list, &w.starts()));
+        let puts = |w: &Word| w.is("-o") || w.starts().starts_with("--out");
+        // `npm install foreman` 是套件，`npm exec install x gh` 是那支程式。
+        let copies = hands(WRITERS) || (hands(" install ") && hands(" exec dlx run "));
+        at.names = listed(NAMES, c.plain_name()) && !copies && !c.args.iter().any(puts);
         // 外殼自己的選項與值：`strace -o 檔`、`xargs -a 檔`。`X=值` 只是設定，不會寫。
         let (program, shells) = run.program();
         for (i, w) in run.words[..program].iter().enumerate() {
@@ -823,7 +840,13 @@ impl<'a> Look<'a> {
     /// （`sed 's|~/.ssh|x|'`、`awk '{gsub("~/.ssh", "x")}'`）不擋。`awk` 寫檔的語法不看（檔頭）。
     fn editor(&mut self, c: &Cmd, at: &Spots) -> Checked<'a> {
         let quote = |ch: char| ch.is_whitespace() || "\"'(){},;<>=|".contains(ch);
-        let texts: Vec<String> = c.args.iter().filter_map(Word::text).collect();
+        // 看不出來的地方留一個 `?`：整個字丟掉的話，`-v n="$N" '程式'` 會把程式當成 `-v` 的值。
+        let seen = |p: &Part| match p {
+            Part::Text(t) | Part::Glob(t) => t.clone(),
+            Part::Unknown => "?".to_string(),
+        };
+        let seen = |w: &Word| w.parts().iter().map(seen).collect::<String>();
+        let texts: Vec<String> = c.args.iter().map(seen).collect();
         let mut found: Vec<(Act, String)> = Vec::new();
         if c.is(" sed gsed ") {
             for script in sed_scripts(&texts) {
@@ -906,6 +929,7 @@ fn cut_at(text: &str, end: char, mut sets: bool) -> Option<(&str, &str)> {
 
 /// 方括號 `[` 後面到收尾的 `]` 有多長。開頭的 `]`、`[:alpha:]` 裡的不是收尾；`\` 在裡面是普通字。
 fn set_len(text: &str) -> Option<usize> {
+    text.rfind(']')?; // 沒有收尾就不必一個一個找。
     let mut from = usize::from(text.starts_with('^'));
     from += usize::from(text[from..].starts_with(']'));
     let mut classes = true;
@@ -971,14 +995,26 @@ fn awk_opens(texts: &[String]) -> bool {
 /// 一段 `awk` 程式有沒有管線：字串、樣式、註解裡的 `|` 與 `||` 不算。
 fn awk_pipes(script: &str) -> bool {
     let mut left = script;
-    let mut before = ' '; // 上一個不是空白的字：`/` 接在值後面是除，不是樣式的開頭。
+    let mut before = ' '; // 同一行上一個不是空白的字：`/` 接在值後面是除，不是樣式的開頭。
     while let Some(c) = left.chars().next() {
         let rest = &left[c.len_utf8()..];
-        let value = before.is_alphanumeric() || "_$)]\"+-".contains(before);
+        let value = before.is_alphanumeric() || "_$]\"+-".contains(before);
+        // `print /"/`：接在這幾個字後面的是樣式。
+        let said = || script[..script.len() - left.len()].trim_end();
+        let verb = |v: &&str| {
+            let head = said().strip_suffix(*v);
+            head.is_some_and(|h| !h.ends_with(|c: char| c.is_alphanumeric() || "_$".contains(c)))
+        };
+        let starts = || !value || ["print", "return", "in", "else", "do"].iter().any(verb);
         left = match c {
-            '"' => cut_at(rest, '"', false).map_or("", |p| p.1),
+            '"' => match cut_at(rest, '"', false) {
+                Some((_, after)) => after,
+                None => return rest.contains('|'),
+            },
+            // `($1+$2)/2` 是除，`if ($1) /"/` 是樣式，分不出來。
+            '/' if before == ')' => return rest.contains('|'),
             '#' => &rest[rest.find('\n').unwrap_or(rest.len())..],
-            '/' if !value => match cut_at(rest, '/', true) {
+            '/' if starts() => match cut_at(rest, '/', true) {
                 Some((set, after)) if !set.contains('\n') => after,
                 _ => return rest.contains('|'), // 不是樣式，讀不懂了：有 `|` 就當成有。
             },
@@ -986,7 +1022,7 @@ fn awk_pipes(script: &str) -> bool {
             '|' => return true,
             _ => rest,
         };
-        if !c.is_whitespace() {
+        if c == '\n' || !c.is_whitespace() {
             before = c;
         }
     }

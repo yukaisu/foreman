@@ -598,24 +598,32 @@ fn clearly_out(name: &str, c: &Call) -> bool {
             "--workspace",
             "--cwd",
         ];
-        let does = text(words.get(first_word(words, &valued)));
+        let at = first_word(words, &valued);
+        let does = text(words.get(at));
         if listed(" run run-script ", &does) {
             return false;
         }
+        // `npm install x screen`、`npm test -- -t x ssh` 的 `x` 是套件名、參數。
+        let takes = listed(" install i add remove test t view why ", &does);
         // `exec` 不一定是第一個字：`yarn workspace web exec ssh …`；沒列到的選項的值也會排在它前面。
         let named = |w: Option<&Word>| w.is_some_and(|w| w.base().is(name));
         let runs = |(i, w): (usize, &Word)| {
             let rest = &words[i + 1..];
             let to = first_word(rest, &["-p", "--package", "-c", "--call"]);
-            let split = rest.iter().position(|w| w.is("--"));
-            listed(" exec dlx x ", &text(Some(w)))
+            // `exec --loglevel silent -- ssh`：前面是選項，`silent` 可能是它的值，再看 `--` 後面。
+            // `exec eslint -- docker` 的已經是 eslint 的參數。
+            let maybe = to > 0 || rest.first().is_some_and(|w| w.is("--"));
+            let split = rest.iter().position(|w| w.is("--")).filter(|_| maybe);
+            (listed(" exec dlx ", &text(Some(w))) || (w.is("x") && !takes))
                 && (named(rest.get(to)) || split.is_some_and(|i| named(rest.get(i + 1))))
         };
-        if words.iter().enumerate().any(runs) {
+        if words.iter().enumerate().any(runs) || (does == "--" && named(words.get(at + 1))) {
             return true;
         }
-        // 沒有 `exec` 的 `yarn docker build`、`npm test -- docker build` 是專案自己的腳本與它的參數。
-        if listed(" docker podman ", name) {
+        // 沒有 `exec` 的 `yarn docker build`、`npm test -- docker build` 是專案自己的腳本與它的參數；
+        // `pnpm docker run` 找不到腳本時真的會執行 docker。
+        let hands = says(words, " exec dlx x ");
+        if listed(" docker podman ", name) && listed(" npm yarn ", &program(c.run).0) && !hands {
             return false;
         }
     }

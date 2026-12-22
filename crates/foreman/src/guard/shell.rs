@@ -1172,6 +1172,8 @@ struct Reader {
     unsure: bool,
     /// `cd` 可能不是原本的 `cd`（函式、別名、`shopt`）。
     strange: bool,
+    /// 有一個叫 `mktemp` 的函式：印出來的不一定在 `/tmp`。
+    own_mktemp: bool,
     /// 試走函式時，在別的地方 `return` 過。
     fled: bool,
     /// 試走函式、`trap` 的字串時換過資料夾。
@@ -1224,6 +1226,7 @@ impl Reader {
             depth: 0,
             unsure: false,
             strange: false,
+            own_mktemp: false,
             fled: false,
             walked: false,
             roams: false,
@@ -1537,6 +1540,7 @@ impl Reader {
                 self.trying = trying;
                 self.drop_changed(&arrays);
                 self.strange |= ["cd", "pushd", "popd"].contains(&def.fname.value.as_str());
+                self.own_mktemp |= def.fname.value == "mktemp";
                 self.runs.truncate(runs);
                 for (name, value) in &mut self.vars {
                     if vars.get(name) != Some(value) {
@@ -2705,7 +2709,8 @@ impl Reader {
             return Ok(Word::unknown());
         };
         let name = run.words.first().and_then(Word::text).unwrap_or_default();
-        if name == "mktemp" && in_tmp(run) && !self.vars.contains_key("TMPDIR") {
+        let moved = self.own_mktemp || self.vars.contains_key("TMPDIR");
+        if name == "mktemp" && !run.quiet && !moved && in_tmp(run) {
             let dir = Part::Text("/tmp/".to_string());
             return Ok(Word::from_parts([dir, Part::Unknown]));
         }
