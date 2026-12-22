@@ -33,6 +33,7 @@
 //                                                   最後走整關驗收那段（walkStageFour：正式步驟表接 crates/foreman/tests/fixtures/stage-four/ 的劇本，
 //                                                   另起一支假 GitHub 的控制程式，按到合併、中途砍控制程式同一埠重起、另一件合併一直回錯後〔再試〕，
 //                                                   每個停下等你的地方寬 1000、500 各截一張 stage4-*.png，乙類 25 件結果寫 stage4-乙類25件.md）
+//                                                   暫存資料放 /dev/shm（沒有那個資料夾才放系統暫存區），硬碟忙不忙不影響
 //                                                   CI 不跑這一種（要先編出執行檔、起真的控制程式）：改到網頁後端的線標可合併前在本機跑，換正式版時 promote 也跑
 //   node scripts/web-check.mjs --stage-four <執行檔>  只走整關驗收那段（截圖寫到 --out 或 target/web-shots-real/）
 //   node scripts/web-check.mjs --self-test         開 web/tests/pages/bad-contrast.html，四類壞示範都要報得出來
@@ -4106,8 +4107,6 @@ const Y_CHECKS = {
   Y25: ['walkMore', '〔併進〕到時那件離開還沒決定'],
 };
 
-const FAKE_GITLEAKS = '#!/bin/sh\ncat >/dev/null\nexit 0\n';
-
 async function walkStageFour(browser, exe, out) {
   const bad = [];
   const ys = {};
@@ -4121,8 +4120,6 @@ async function walkStageFour(browser, exe, out) {
   await writeFile(gitleaks, '#!/bin/sh\ncat > /dev/null\nexit 0\n', { mode: 0o755 });
   let child = null;
   let url = null;
-  const gitleaks = join(dir, 'gitleaks');
-  await writeFile(gitleaks, FAKE_GITLEAKS, { mode: 0o755 });
   const startRun = async (port) => {
     child = spawn(exe, ['run', '--ledger', join(dir, 'ledger'), '--tables', join(dir, 'tables'), '--db', db, '--web-port', String(port), '--every', '100', '--github', 'fake', '--github-poll-ms', '50', '--gitleaks', gitleaks], { stdio: ['ignore', 'pipe', 'inherit'] });
     let said = '';
@@ -4467,6 +4464,9 @@ async function selfTest(chromium) {
 }
 
 async function main() {
+  // 打真程式的兩種跑法把暫存資料（資料檔、練習 repo）放記憶體：硬碟很忙時控制程式寫一筆要好幾秒，超過按鈕的
+  // 10 秒倒數，〔併進〕〔複製路徑〕那幾步就誤報。這支查的是畫面，不是硬碟快慢。沒有 /dev/shm 的機器照舊。
+  if ((arg('--foreman') || arg('--stage-four')) && existsSync('/dev/shm')) process.env.TMPDIR = '/dev/shm';
   const { chromium } = await loadPlaywright();
   let ok;
   if (process.argv.includes('--self-test')) ok = await selfTest(chromium);
