@@ -84,7 +84,7 @@ use crate::engine::program::workspace::collect::CHANGED_LINES;
 use crate::engine::program::workspace::tidy;
 use crate::engine::program::workspace::{CLEANUP, NEEDS_WORKSPACE};
 use crate::engine::{self, Dispatch, Hand};
-use crate::guard::{GuardSpec, Place, home_dir, local};
+use crate::guard::{GuardSpec, Place, PlaceKind, home_dir, local, machine};
 use crate::store::chat::RunChat;
 use crate::store::denials::Denied;
 use crate::store::read::Reader;
@@ -219,6 +219,9 @@ pub struct Config {
     pub ai_argv: Vec<String>,
     pub ai_env: BTreeMap<String, String>,
     pub ai_env_remove: Vec<String>,
+    /// 開場照這台機器算好的受保護位置（`guard::machine::of_machine`），每張派工單都帶。`Config::new` 給空的：
+    /// 只有 `foreman run --ai claude` 填（`cmd_run.rs`），升版檢查只有預設的與 AI 資料夾裡那幾樣。
+    pub own_places: Vec<Place>,
     /// 有值時派工單 `ai.argv` 的第一個換成它現在的值（開著時換版，見 `AiProgram`）。`Config::new` 給 `None`。
     pub ai_program: Option<AiProgram>,
     /// 派工單裡「怎麼取回 AI 的改動」。
@@ -322,6 +325,7 @@ impl Config {
                 "XDG_RUNTIME_DIR".to_string(),
                 "DBUS_SESSION_BUS_ADDRESS".to_string(),
             ],
+            own_places: Vec::new(),
             ai_program: None,
             // 每一格 AI 做完把改過的檔複製一份、列清單（`collect.rs`）。什麼時候換：改成用 git 取回、
             // 或 AI 被隔離起來之後換零件時。改成不取回的話 tests/watch_tick.rs 第 41 列會紅。
@@ -1208,9 +1212,9 @@ impl<V: Services> Watcher<V> {
                 argv: self.ai_argv(),
                 env: self.config.ai_env.clone(),
                 env_remove: self.config.ai_env_remove.clone(),
-                cwd: Some(work),
                 // 過關之後、組派工單之前剛好被改壞：這一輪不起，下一輪再來，不拿少一段的清單起 AI。
-                guard: self.guard_spec().map_err(NoOrder::Later)?,
+                guard: self.guard_spec(&work).map_err(NoOrder::Later)?,
+                cwd: Some(work),
             },
             opened_at,
             interrupted,
@@ -1257,48 +1261,50 @@ impl<V: Services> Watcher<V> {
         })
     }
 
-    /// 派工單的「先問控制程式」設定：Claude Code 那一種帶保護位置；假 AI 不帶（照舊，不演註冊）。
-    fn guard_spec(&self) -> Result<Option<GuardSpec>, String> {
+    /// 派工單的「先問控制程式」設定：Claude Code 那一種帶保護位置（AI 在 `work` 做事）；假 AI 不帶（照舊，不演註冊）。
+    fn guard_spec(&self, work: &Path) -> Result<Option<GuardSpec>, String> {
         if self.config.ai_kind != AiKind::ClaudeCode {
             return Ok(None);
         }
         Ok(Some(GuardSpec {
-            places: self.guard_places()?,
+            places: self.guard_places(Some(work))?,
             hello_limit_ms: None,
             #[cfg(debug_assertions)]
             fault: self.config.guard_fault,
         }))
     }
 
-    /// 這次派工的保護位置，依序：程式裡那幾處、設定檔所在的資料夾（只擋寫：AI 改得到它就能拿掉自己的限制）、設定檔寫的。
+    /// 這次派工的保護位置，依序：程式裡那幾處、開場照這台機器算好的、設定檔所在的資料夾（只擋寫：AI 改得到它就能拿掉自己的限制）、設定檔寫的、
+    /// AI 資料夾 `work` 裡那幾樣（`machine::for_run` 接起來，並把 `work` 從包住它的位置放出來）。
     /// 設定檔讀不懂、或寫了一處蓋住放 AI 資料夾的地方（AI 會什麼都碰不到）回錯，不默默少擋。
-    fn guard_places(&self) -> Result<Vec<Place>, String> {
-        let mut places = crate::guard::places::defaults();
+    fn guard_places(&self, work: Option<&Path>) -> Result<Vec<Place>, String> {
+        let home = home_dir();
+        let mut more = self.config.own_places.clone();
         let Some(file) = &self.config.guard_file else {
-            return Ok(places);
+            return Ok(machine::for_run(&home, &more, work));
         };
         if let Some(dir) = file.parent() {
-            places.push(Place {
-                path: dir.to_path_buf(),
-                read: false,
-                write: true,
-                why: "控制程式的本機設定，只有使用者改".to_string(),
-            });
+            more.push(Place::write_only(
+                dir,
+                "控制程式的本機設定，只有使用者改",
+                PlaceKind::Control,
+                true,
+            ));
         }
-        let local = local::load(file, &home_dir())?.unwrap_or_default();
-        let work = std::path::absolute(&self.config.work_root)
+        let local = local::load(file, &home)?.unwrap_or_default();
+        let root = std::path::absolute(&self.config.work_root)
             .unwrap_or_else(|_| self.config.work_root.clone());
-        // 只查設定檔來的：程式裡算出來的位置之後可能本來就含 AI 資料夾的上層、另外放出 AI 的資料夾。
-        if let Some(p) = local.iter().find(|p| work.starts_with(&p.path)) {
+        // 只查設定檔來的：程式裡算的位置本來就含 AI 資料夾的上層（資料檔旁邊那組），由 `for_run` 放出 AI 的資料夾。
+        if let Some(p) = local.iter().find(|p| root.starts_with(&p.path)) {
             return Err(format!(
                 "{}：{} 蓋住放 AI 資料夾的地方（{}），AI 會什麼都碰不到",
                 file.display(),
                 p.path.display(),
-                work.display()
+                root.display()
             ));
         }
-        places.extend(local);
-        Ok(places)
+        more.extend(local);
+        Ok(machine::for_run(&home, &more, work))
     }
 
     /// 本機保護清單那關：讀不懂回擋下的原因（寫哪個檔、哪裡不對），每輪再看，修好就自己接著做。
@@ -1306,7 +1312,7 @@ impl<V: Services> Watcher<V> {
         if self.config.ai_kind != AiKind::ClaudeCode {
             return None;
         }
-        self.guard_places().err().map(|raw| Blocked {
+        self.guard_places(None).err().map(|raw| Blocked {
             why: Why::BadGuard,
             until: None,
             raw: format!("本機保護清單讀不懂，修好就接著做：{raw}"),
@@ -1316,9 +1322,9 @@ impl<V: Services> Watcher<V> {
     /// 開場那一行：程式裡幾處、本機清單幾處；讀不懂寫原因。沒有這份清單的設定（假 AI、升版檢查）是空的。
     pub fn places_line(&self) -> Option<String> {
         let file = self.config.guard_file.as_ref()?;
-        let own = crate::guard::places::defaults().len();
+        let own = crate::guard::places::defaults().len() + self.config.own_places.len();
         let local = match self
-            .guard_places()
+            .guard_places(None)
             .and_then(|_| local::load(file, &home_dir()))
         {
             Ok(Some(l)) => format!("{} 處（{}）", l.len(), file.display()),

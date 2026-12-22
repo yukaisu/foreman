@@ -4,11 +4,11 @@
 //! 規矩：
 //! - 讀不懂一律回錯，不略過看不懂的那一條：略過等於默默少擋。拿到錯的一方先不起 AI（`worker/watch.rs` 的 `guard_check`）。
 //! - `deny_lists` 指的那份 Claude Code 設定每次當場讀，不另抄一份：抄兩份遲早對不上。
-//! - 之後要加欄位就在 `LocalPlace` 加同名的（擋讀寫檔那條）。
+//! - 要加欄位就在 `LocalPlace` 加同名的。
 //!
-//! 刻意不處理：路徑只看字面，不跟著捷徑走；設定檔裡 `Edit`、`Bash` 這類別的規則不讀。
+//! 刻意不處理：「會不會蓋住家目錄」只看字面，不跟著捷徑走；設定檔裡 `Edit`、`Bash` 這類別的規則不讀。
 
-use super::{Place, normalize};
+use super::{Place, PlaceKind, normalize};
 use serde::Deserialize;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
@@ -38,6 +38,10 @@ struct LocalPlace {
     read: bool,
     write: bool,
     why: String,
+    #[serde(default)]
+    kind: PlaceKind,
+    #[serde(default)]
+    steady: bool,
 }
 
 /// 設定檔放哪：`$XDG_CONFIG_HOME/foreman/guard.toml`，沒設（或不是絕對路徑）用 `~/.config`。兩個都沒有回空的。
@@ -73,10 +77,9 @@ pub fn load(file: &Path, home: &Path) -> Result<Option<Vec<Place>>, String> {
     for p in parsed.places {
         match absolute(&p.path, home) {
             Ok(path) => places.push(Place {
-                path,
                 read: p.read,
                 write: p.write,
-                why: p.why,
+                ..Place::write_only(path, &p.why, p.kind, p.steady)
             }),
             Err(why) => wrong.push(format!("{at}：path = {:?} {why}", p.path)),
         }
@@ -84,19 +87,14 @@ pub fn load(file: &Path, home: &Path) -> Result<Option<Vec<Place>>, String> {
     for list in parsed.deny_lists {
         match denied_reads(&list, home) {
             Ok(paths) => {
-                places.extend(paths.into_iter().map(|path| Place {
-                    path,
-                    read: true,
-                    write: true,
-                    why: FROM_LIST.to_string(),
-                }));
+                places.extend(paths.into_iter().map(|path| Place::secret(path, FROM_LIST)));
                 // 那份清單本身也擋寫：AI 拿掉一條就少擋一處。
-                places.push(Place {
-                    path: normalize(&list),
-                    read: false,
-                    write: true,
-                    why: "擋讀清單在這裡，只有使用者改".to_string(),
-                });
+                places.push(Place::write_only(
+                    normalize(&list),
+                    "擋讀清單在這裡，只有使用者改",
+                    PlaceKind::OldTools,
+                    true,
+                ));
             }
             Err(mut e) => wrong.append(&mut e),
         }
