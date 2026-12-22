@@ -3445,6 +3445,7 @@ async function runForeman(chromium, bin) {
     bad.push(...consoleErrors.map((e) => `主控台錯誤：${e}`));
     await page.close();
     bad.push(...(await walkFlow(browser, f, out, look)));
+    bad.push(...(await pressFromBothNames(browser, f)));
     bad.push(...(await walkMore(browser, f, look)));
     bad.push(...(await walkAsk(browser, f, look)));
     bad.push(...(await walkChat(browser, f, look)));
@@ -3457,6 +3458,39 @@ async function runForeman(chromium, bin) {
   report(bad);
   console.log(`真的控制程式（寬 ${WIDTHS[0]}）：${bad.length} 處；截圖在 ${out}`);
   return bad.length === 0;
+}
+
+// 網頁後端只收「這一頁自己」送的按鈕（看瀏覽器帶的來源）：從 127.0.0.1 與 localhost 各打開一次、各按〔全部看過〕，都要收下；
+// 別的網頁（同一台、別的埠）替你送的要被拒。鑰匙是 walkFlow 寫進暫存資料檔的那把。
+async function pressFromBothNames(browser, f) {
+  const bad = [];
+  for (const host of ['127.0.0.1', 'localhost']) {
+    const url = f.url.replace('127.0.0.1', host);
+    const { page, consoleErrors } = await openPage(browser, WIDTHS[0], url);
+    try {
+      await page.evaluate((k) => localStorage.setItem('foreman.key.v1', k), FLOW_KEY);
+      await page.reload({ waitUntil: 'load' });
+      if (!(await waitReady(page))) {
+        bad.push(`從 ${host} 打開：頁面沒畫完`);
+        continue;
+      }
+      const [res] = await Promise.all([
+        page.waitForResponse((r) => new URL(r.url()).pathname === '/api/press', { timeout: 5000 }).catch(() => null),
+        page.click('button[data-button="B08"]:not([disabled])', { timeout: 5000 }).catch(() => {}),
+      ]);
+      const origin = res && (await res.request().allHeaders()).origin;
+      const reply = res && (await res.json().catch(() => null));
+      if (!res) bad.push(`從 ${host} 打開：〔全部看過〕按不到或沒送出`);
+      else if (res.status() !== 200 || reply?.ok !== true) bad.push(`從 ${host} 打開：〔全部看過〕沒收下（來源 ${origin}）：${res.status()} ${JSON.stringify(reply)}`);
+      else if (origin !== new URL(url).origin) bad.push(`從 ${host} 打開：瀏覽器帶的來源是 ${origin}，沒驗到比對`);
+      bad.push(...consoleErrors.map((e) => `從 ${host} 打開：主控台錯誤：${e}`));
+    } finally {
+      await page.close();
+    }
+  }
+  const other = await fetch(`${f.url}api/press`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Now-Key': FLOW_KEY, Origin: 'http://127.0.0.1:9' }, body: '{}' });
+  if (other.status !== 403) bad.push(`別的網頁送的按鈕沒被拒：${other.status}`);
+  return bad;
 }
 
 // 走完整條流程：在暫存資料檔寫一把鑰匙、打開按鈕（`foreman web pair` 刻意不給 AI 取碼，只動這支自己開的暫存檔），
@@ -4060,10 +4094,13 @@ async function walkStageFour(browser, exe, out) {
   const dir = await mkdtemp(join(tmpdir(), 'foreman-stage4-'));
   const db = join(dir, 'foreman.db');
   const git = (cwd, args) => run('git', ['-c', 'user.name=測試', '-c', 'user.email=t@example.com', '-c', 'init.defaultBranch=main', ...args], { cwd, env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+  // 推上 GitHub 前查金鑰的工具：這段演的是流程，給一支假的（讀完輸入、說乾淨）；真的那支由 tests/outbound_real_gitleaks.rs 守。
+  const gitleaks = join(dir, 'gitleaks');
+  await writeFile(gitleaks, '#!/bin/sh\ncat > /dev/null\nexit 0\n', { mode: 0o755 });
   let child = null;
   let url = null;
   const startRun = async (port) => {
-    child = spawn(exe, ['run', '--ledger', join(dir, 'ledger'), '--tables', join(dir, 'tables'), '--db', db, '--web-port', String(port), '--every', '100', '--github', 'fake', '--github-poll-ms', '50'], { stdio: ['ignore', 'pipe', 'inherit'] });
+    child = spawn(exe, ['run', '--ledger', join(dir, 'ledger'), '--tables', join(dir, 'tables'), '--db', db, '--web-port', String(port), '--every', '100', '--github', 'fake', '--github-poll-ms', '50', '--gitleaks', gitleaks], { stdio: ['ignore', 'pipe', 'inherit'] });
     let said = '';
     url = await new Promise((ok, fail) => {
       const timer = setTimeout(() => fail(new Error(`控制程式 10 秒沒印出「網頁：」：${said}`)), 10_000);

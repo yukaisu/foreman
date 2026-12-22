@@ -834,6 +834,79 @@ fn a_marked_merge_gate_refuses_the_command_and_takes_the_web_press() {
     assert_eq!(r.calls("merged "), 1);
 }
 
+impl Rig {
+    /// 走到等檢查那格剛開始、結果還沒讀進來（資料檔已經有 PR），在網頁勾〔檢查過了就自己合〕。
+    fn agree_while_checks_run(&mut self) -> JobId {
+        self.publish_snap(asks_merge());
+        let job = self.open_with(asks_merge());
+        let began = Instant::now();
+        loop {
+            if let Status::Running { step, .. } = self.status(job)
+                && self.step_name(job, step) == "wait-ci"
+            {
+                break;
+            }
+            assert!(began.elapsed() < Duration::from_secs(60), "沒走到等檢查");
+            self.engine.tick(cmd_job::now()).unwrap();
+        }
+        let reply = self.press(job, "B25", serde_json::json!({"on": true}));
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(self.on_web(job)["grants"]["merge"], true);
+        job
+    }
+}
+
+/// 〔檢查過了就自己合〕：勾了之後沒有新改動，檢查一過就自己合，不停下等你。
+#[test]
+fn agreeing_ahead_merges_by_itself_when_nothing_new_was_pushed() {
+    let mut r = Rig::new("ghf-ahead");
+    let job = r.agree_while_checks_run();
+    r.until_gate(job, "after");
+    assert_eq!(r.calls("merged "), 1);
+}
+
+/// 勾了之後檢查紅、AI 重做推了第二版：檢查綠了也不合，停下重新等你按。
+#[test]
+fn agreeing_ahead_does_not_cover_what_the_ai_redid() {
+    let mut r = Rig::new("ghf-ahead-redo");
+    r.site
+        .hub_set(|st| st.faults.ci_default = foreman::github::fake::Ci::Red);
+    let job = r.agree_while_checks_run();
+    let agreed = r.pr(job).2;
+    // 等檢查紅的結果真的讀進來、退回實作了，才讓之後的檢查變綠：太早改綠，紅的那一輪根本不會發生。
+    let began = Instant::now();
+    while r.reasons(job, "wait-ci").is_empty() {
+        assert!(began.elapsed() < Duration::from_secs(60), "檢查沒有紅");
+        r.engine.tick(cmd_job::now()).unwrap();
+    }
+    assert_eq!(r.pr(job).2, agreed);
+    r.site
+        .hub_set(|st| st.faults.ci_default = foreman::github::fake::Ci::Green);
+    r.until_gate(job, "approve-merge");
+    assert_ne!(r.pr(job).2, agreed, "AI 重做推了新的一版");
+    assert_eq!(r.calls("merged "), 0, "你沒看過的那一版不能合");
+    assert_eq!(r.on_web(job)["grants"]["merge"], false);
+    assert_eq!(r.press(job, "B24", serde_json::Value::Null)["ok"], true);
+    r.until_gate(job, "after");
+    assert_eq!(r.calls("merged "), 1);
+}
+
+/// 勾了之後有人（或 AI 自己）直接往 PR 分支推一顆：不合，停下重新等你按。
+#[test]
+fn agreeing_ahead_does_not_cover_a_commit_pushed_to_the_branch() {
+    let mut r = Rig::new("ghf-ahead-push");
+    let job = r.agree_while_checks_run();
+    let b = sh_git(&r.site.control(job), &["branch", "--show-current"]);
+    let other = r.site.push_other(b.trim(), "other.txt");
+    r.until_gate(job, "approve-merge");
+    assert_eq!(r.pr(job).2, other);
+    assert_eq!(r.calls("merged "), 0);
+    assert_eq!(r.main_file("other.txt"), None);
+    assert_eq!(r.press(job, "B24", serde_json::Value::Null)["ok"], true);
+    r.until_gate(job, "after");
+    assert_eq!(r.calls("merged "), 1);
+}
+
 #[test]
 fn a_merged_job_cannot_go_back_before_the_merge() {
     let mut r = Rig::new("ghf-merged");
