@@ -169,7 +169,7 @@ impl Place {
 /// 派工單帶的「先問控制程式」設定（`worker::message::Launch::guard`）。Claude Code 那一種一定要有（沒有不起 AI）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GuardSpec {
-    /// 受保護的位置；控制程式組派工單時放（`worker/watch.rs` 的 `guard_places`：程式裡的、開場算好的、設定檔所在資料夾、
+    /// 受保護的位置；控制程式組派工單時放（`worker/watch.rs` 的 `guard_places`：程式裡的、開場算好的、誘餌登入的資料夾、設定檔所在資料夾、
     /// 本機清單，再由 `machine::for_run` 接上 AI 資料夾裡那幾樣）。
     pub places: Vec<Place>,
     /// 起 AI 後等它確認「會先問」最多多久（毫秒）；沒寫是 `worker/run.rs` 的預設。只有測試寫短。

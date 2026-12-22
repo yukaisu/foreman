@@ -52,13 +52,14 @@
 use super::chat::{self, Chat, Talker};
 use super::collect::{self, Collector, Counts};
 use super::compare;
+use super::decoy;
 use super::gave::{self, Gave};
 use super::launch::{Launcher, Talk, new_talk_id, pick};
 use super::line::Line;
 use super::message::{
-    AiError, Beat, CriteriaSaid, FORMAT, FilesCheck, FilesSaid, Finish, FormSaid, Launch, Note,
-    ORDER_FILE, Order, OrderGiven, Outcome, Quota, RESULT_FILE, STDERR_FILE, STEPS_FILE, Verdict,
-    head, prompt_uuid, read_beat, read_order, write_beat, write_finish,
+    AiError, AiKind, Beat, CriteriaSaid, FORMAT, FilesCheck, FilesSaid, Finish, FormSaid, Launch,
+    Note, ORDER_FILE, Order, OrderGiven, Outcome, Quota, RESULT_FILE, STDERR_FILE, STEPS_FILE,
+    Verdict, head, prompt_uuid, read_beat, read_order, write_beat, write_finish,
 };
 use super::parts;
 use super::quote;
@@ -1246,6 +1247,10 @@ fn spawn_ai(
         .open(dir.join(STDERR_FILE))
         .map_err(|e| format!("開不了 {STDERR_FILE}：{e}"))?;
     let mut cmd = ai_command(dir, order, program);
+    // 拿掉這一關 tests/decoy_login.rs 停下那幾支紅。
+    if order.ai.kind == AiKind::ClaudeCode {
+        decoy::ready(&cmd)?;
+    }
     cmd.args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

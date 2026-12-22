@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use store_common::temp_dir;
 
 /// 每個欄位都有值的派工單，與它寫進檔的樣子。
-const ORDER: &str = r##"{"format":1,"job":7,"run":3,"step_name":"checks","entry":2,"key":"7:checks:2","action":"run-checks","script":{"path":"checks/run.sh","text":"#!/bin/sh"},"checks":["web"],"only":["a b"],"pick":[{"paths":["web/"],"run":["web"]}],"flaky_before":[{"name":"去背","first_red":"紅了"}],"started_at":1000,"deadline":2000,"sets":["changed_lines"],"beat_every_ms":10000,"workspace":{"project":{"name":"demo","path":"/work/demo","remote":"https://github.com/o/demo","branch":"main","checks":"scripts/check.sh"},"ai":"/d/foreman.db-work/j7","control":"/d/foreman.db-repos/j7","title":"改一段","pr":{"state":"merged","head":"abc123"},"staging":"/out/.foreman-staging","github":{"repo":"o/demo","fake":"/d/foreman.db-github.json","pr":{"number":7,"url":"https://github.com/o/demo/pull/7","head":"abc123","state":"checking","updated_at":1500},"body":"以下由 foreman 量的：","approved":["abc123"],"carried_allowed":true,"poll_ms":10,"no_checks_ms":50}},"outbound":{"gitleaks":"/opt/gitleaks","sha256":"ab12","home":"/home/u"}}"##;
+const ORDER: &str = r##"{"format":1,"job":7,"run":3,"step_name":"checks","entry":2,"key":"7:checks:2","action":"run-checks","script":{"path":"checks/run.sh","text":"#!/bin/sh"},"checks":["web"],"only":["a b"],"pick":[{"paths":["web/"],"run":["web"]}],"flaky_before":[{"name":"去背","first_red":"紅了"}],"started_at":1000,"deadline":2000,"sets":["changed_lines"],"beat_every_ms":10000,"workspace":{"project":{"name":"demo","path":"/work/demo","remote":"https://github.com/o/demo","branch":"main","checks":"scripts/check.sh"},"ai":"/d/foreman.db-work/j7","control":"/d/foreman.db-repos/j7","title":"改一段","pr":{"state":"merged","head":"abc123"},"staging":"/out/.foreman-staging","github":{"repo":"o/demo","fake":"/d/foreman.db-github.json","pr":{"number":7,"url":"https://github.com/o/demo/pull/7","head":"abc123","state":"checking","updated_at":1500},"body":"以下由 foreman 量的：","approved":["abc123"],"carried_allowed":true,"poll_ms":10,"no_checks_ms":50}},"outbound":{"gitleaks":"/opt/gitleaks","sha256":"ab12","home":"/home/u"},"decoy":"/d/foreman.db-claude/decoy-gh"}"##;
 /// 只有必填的。
 const ORDER_SHORT: &str = r#"{"format":1,"job":7,"run":3,"step_name":"pr","entry":1,"key":"7:pr:1","action":"open-pr","started_at":1000}"#;
 
@@ -94,6 +94,7 @@ fn order() -> ProgramOrder {
             home: PathBuf::from("/home/u"),
             timeout_ms: None,
         }),
+        decoy: Some(PathBuf::from("/d/foreman.db-claude/decoy-gh")),
         dir: None,
         watch: None,
     }
@@ -115,6 +116,7 @@ fn short() -> ProgramOrder {
         beat_every_ms: None,
         workspace: None,
         outbound: None,
+        decoy: None,
         ..order()
     }
 }

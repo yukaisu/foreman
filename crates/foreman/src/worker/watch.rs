@@ -222,7 +222,7 @@ pub struct Config {
     pub ai_env: BTreeMap<String, String>,
     pub ai_env_remove: Vec<String>,
     /// 開場照這台機器算好的受保護位置（`guard::machine::of_machine`），每張派工單都帶。`Config::new` 給空的：
-    /// 只有 `foreman run --ai claude` 填（`cmd_run.rs`），升版檢查只有預設的與 AI 資料夾裡那幾樣。
+    /// 只有 `foreman run --ai claude` 填（`cmd_run.rs`），升版檢查只有預設的、誘餌登入的資料夾與 AI 資料夾裡那幾樣。
     pub own_places: Vec<Place>,
     /// 有值時派工單 `ai.argv` 的第一個換成它現在的值（開著時換版，見 `AiProgram`）。`Config::new` 給 `None`。
     pub ai_program: Option<AiProgram>,
@@ -1312,12 +1312,15 @@ impl<V: Services> Watcher<V> {
         }))
     }
 
-    /// 這次派工的保護位置，依序：程式裡那幾處、開場照這台機器算好的、設定檔所在的資料夾（只擋寫：AI 改得到它就能拿掉自己的限制）、設定檔寫的、
+    /// 這次派工的保護位置，依序：程式裡那幾處、開場照這台機器算好的、誘餌登入的資料夾、設定檔所在的資料夾（只擋寫：AI 改得到它就能拿掉自己的限制）、設定檔寫的、
     /// AI 資料夾 `work` 裡那幾樣（`machine::for_run` 接起來，並把 `work` 從包住它的位置放出來）。
     /// 設定檔讀不懂、或寫了一處蓋住放 AI 資料夾的地方（AI 會什麼都碰不到）回錯，不默默少擋。
     fn guard_places(&self, work: Option<&Path>) -> Result<Vec<Place>, String> {
         let home = home_dir();
         let mut more = self.config.own_places.clone();
+        // 位置跟派工單給 AI 的同一個；放在設定檔之前，沒有設定檔也擋。
+        let decoy = self.config.ai_env.get(super::decoy::ENV);
+        more.extend(decoy.map(crate::guard::places::decoy));
         let Some(file) = &self.config.guard_file else {
             return Ok(machine::for_run(&home, &more, work));
         };
@@ -1589,6 +1592,9 @@ impl<V: Services> Watcher<V> {
             workspace,
             outbound: self.config.outbound.clone(),
             watch,
+            decoy: (action == RUN_CHECKS)
+                .then(|| self.config.ai_env.get(super::decoy::ENV).map(PathBuf::from))
+                .flatten(),
             dir: None,
         })
     }
@@ -2262,6 +2268,7 @@ impl<V: Services> Watcher<V> {
             workspace: Some(ws),
             outbound: self.config.outbound.clone(),
             watch: None,
+            decoy: None,
             dir: None,
         })
     }
