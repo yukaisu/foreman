@@ -11,7 +11,7 @@
 //! 擋不到的：`shell.rs`「看不到的」那幾種，加上看不出是哪台主機的 `curl`、看不出是哪個資料夾的 `git`，與 git 自己再去叫
 //! 別的程式的寫法（`GIT_EDITOR=…`、`difftool --extcmd`、`filter-branch --tree-filter`、`grep -O`）。
 
-use super::net::{self, hidden_flag, reads, short_for};
+use super::net::{self, hidden_flag, reads, spelled};
 use super::shell::{self, Call, Flag, GIT_COMMANDS, Part, Word, flags, listed};
 use super::{Ask, Context, Place};
 use std::path::PathBuf;
@@ -56,9 +56,15 @@ pub fn github_login(ask: &Ask, ctx: &Context) -> Answer {
         .runs
         .iter()
         .flat_map(|r| &r.set)
-        .any(|(name, value)| name == "GIT_TRACE_REDACT" && !value.is("1") && !value.is("true"));
+        .any(|(name, value)| name == "GIT_TRACE_REDACT" && !on(value));
     // 名字不在內建清單的（`git-credential-manager`）也在這裡：`calls` 把 `git-credential-*` 都當成 git。
     Ok((gh || git || shown).then(|| LOGIN.to_string()))
+}
+
+/// git 說的「開」。
+fn on(value: &Word) -> bool {
+    let text = value.text().unwrap_or_default().to_ascii_lowercase();
+    ["1", "true", "yes", "on"].contains(&text.as_str())
 }
 
 /// `gh` 與 `curl` 這類對 GitHub 的寫入；`gh` 只准 `GH_READS` 那些。
@@ -81,7 +87,15 @@ pub fn git_remote_write(ask: &Ask, ctx: &Context) -> Answer {
     let Some(line) = shell::of(ask, ctx)? else {
         return Ok(None);
     };
-    Ok(line.calls("git").iter().find_map(remote_write))
+    // `gh repo clone 甲 -- -c 鍵=值`：`--` 後面原樣交給 git。
+    let sets = |call: &Call| {
+        let end = call.args.iter().position(|w| w.is("--"))?;
+        gh_targets(call)?;
+        let keys = option(&call.args[end..][1..], "-c", "--config");
+        (keys.iter().any(|k| risky(k, call.sure))).then(|| SETTING.to_string())
+    };
+    let git = line.calls("git").iter().find_map(remote_write);
+    Ok(git.or_else(|| line.calls("gh").iter().find_map(sets)))
 }
 
 /// 對控制程式那份（與其他擋寫的位置）下會改東西的 git 指令，與在那裡換分支、下載的 `gh`。
@@ -90,29 +104,28 @@ pub fn git_control_copy(ask: &Ask, ctx: &Context) -> Answer {
         return Ok(None);
     };
     let mut look = Look::new(ctx);
-    for call in line.calls("git") {
-        if let Some(why) = look.git(&call)? {
-            return Ok(Some(why));
-        }
-    }
-    for call in line.calls("gh") {
-        if let Some(why) = look.paths(gh_places(&call, ctx))? {
-            return Ok(Some(why));
-        }
-    }
-    Ok(None)
+    let git = line.calls("git").iter().find_map(|call| look.git(call));
+    let gh = || {
+        line.calls("gh").iter().find_map(|call| {
+            let targets = gh_targets(call)?;
+            look.all(call.run.dirs.to_vec(), targets.iter())
+        })
+    };
+    Ok(git.or_else(gh))
 }
 
-/// 一行最多比幾個路徑（可能的資料夾 × 路徑參數）。正式建置比一個約 0.01 毫秒，兩萬個約 0.2 秒；
-/// 不設的話兩千字的一行可以比三百萬個、跑半分鐘，工人那段時間讀不到 AI 的輸出。
-/// 平常一行不到一百個；比得夠快時可以放大。
-const MAX_PATHS: usize = 20_000;
+/// 一行最多比多少字的路徑（可能的資料夾 × 路徑參數，每個算它的字數）。數字數、不數個數：變數可以一路加倍，
+/// 三百字的一行就能組出一億多字，工人那段時間讀不到 AI 的輸出。五十萬字正式建置約 0.2 秒；平常一行不到一萬字。
+const MAX_CHARS: usize = 500_000;
+const TOO_MANY: &str = "這行指令牽涉太多資料夾，分成幾次、每次在一個資料夾裡做";
 
 /// 比「會不會改到擋寫的位置」。整個檔只有這裡比位置。
 struct Look<'a> {
     ctx: &'a Context,
     places: Vec<(&'a Place, PathBuf)>,
     left: usize,
+    /// 上一次比過、沒事的所在資料夾：同一處連下好幾次 git 只比一次。
+    passed: Vec<Word>,
 }
 
 impl<'a> Look<'a> {
@@ -121,51 +134,87 @@ impl<'a> Look<'a> {
         Look {
             ctx,
             places: places.map(|p| (p, ctx.place_path(p))).collect(),
-            left: MAX_PATHS,
+            left: MAX_CHARS,
+            passed: Vec::new(),
         }
     }
 
-    /// 這次 git 會改東西時，看它碰到的每個資料夾、每個檔。
-    fn git(&mut self, call: &Call) -> Answer {
+    /// 這次 git 會改東西時，看它碰到的每個資料夾、每個檔。回為什麼不准。
+    fn git(&mut self, call: &Call) -> Option<String> {
         let g = Git::of(call);
-        let Some(sub) = g.sub.as_ref().and_then(Word::text) else {
-            return Ok(None);
-        };
+        let sub = g.sub.as_ref().and_then(Word::text)?;
         if g.reads(&sub) || (!call.sure && !listed(GIT_COMMANDS, &sub)) {
-            return Ok(None);
+            return None;
         }
-        let home = &self.ctx.home;
         let mut dirs = call.run.dirs.to_vec();
         for w in &g.cd {
-            dirs = w.paths_from(&dirs, home);
+            let Some(next) = self.from(&dirs, w) else {
+                return Some(TOO_MANY.to_string());
+            };
+            dirs = next;
         }
         let env = call.run.set.iter();
         let env = env.filter(|(name, _)| GIT_PLACES.contains(&name.as_str()));
-        let mut others = g.targets(&sub);
-        others.extend(g.trees.iter().chain(env.map(|(_, w)| w)).cloned());
-        for w in &others {
-            if let Some(why) = self.paths(w.paths_from(&dirs, home))? {
-                return Ok(Some(why));
-            }
-        }
-        self.paths(dirs)
+        let targets = g.targets(&sub);
+        let others = g.trees.iter().chain(env.map(|(_, w)| w)).chain(&targets);
+        self.all(dirs, others)
     }
 
-    fn paths(&mut self, list: Vec<Word>) -> Answer {
-        let Some(left) = self.left.checked_sub(list.len()) else {
-            return Ok(Some(
-                "這行指令牽涉太多資料夾，分成幾次、每次在一個資料夾裡做".to_string(),
-            ));
-        };
-        self.left = left;
-        let hit = |w: &Word| self.places.iter().find(|(_, at)| w.may_be_inside(at));
-        Ok(list.iter().find_map(hit).map(|(place, _)| {
+    /// 這幾個資料夾，與從那裡算起的這幾個路徑。
+    fn all<'w>(
+        &mut self,
+        dirs: Vec<Word>,
+        others: impl Iterator<Item = &'w Word>,
+    ) -> Option<String> {
+        for w in others {
+            let Some(list) = self.from(&dirs, w) else {
+                return Some(TOO_MANY.to_string());
+            };
+            if let Some(why) = self.hit(&list) {
+                return Some(why);
+            }
+        }
+        if dirs == self.passed {
+            return None;
+        }
+        if !self.spend(dirs.iter().map(size).sum()) {
+            return Some(TOO_MANY.to_string());
+        }
+        let why = self.hit(&dirs);
+        self.passed = dirs;
+        why
+    }
+
+    /// 從這幾個資料夾算起的路徑；先扣字數再組，超過上限回 `None`。
+    fn from(&mut self, dirs: &[Word], w: &Word) -> Option<Vec<Word>> {
+        let cost = dirs.iter().map(|d| size(d) + size(w)).sum();
+        self.spend(cost).then(|| w.paths_from(dirs, &self.ctx.home))
+    }
+
+    fn spend(&mut self, cost: usize) -> bool {
+        let left = self.left.checked_sub(cost);
+        self.left = left.unwrap_or(0);
+        left.is_some()
+    }
+
+    fn hit(&self, list: &[Word]) -> Option<String> {
+        let one = |w: &Word| self.places.iter().find(|(_, at)| w.may_be_inside(at));
+        list.iter().find_map(one).map(|(place, _)| {
             format!(
                 "這會改到受保護的位置（{}）；改檔只在你自己的資料夾裡做，看那份與改自己那份請分兩次下",
                 place.why
             )
-        }))
+        })
     }
+}
+
+/// 一個路徑算幾個字；短的也算幾十個，比一次本來就有固定的花費。
+fn size(w: &Word) -> usize {
+    let one = |p: &Part| match p {
+        Part::Text(t) | Part::Glob(t) => t.len(),
+        Part::Unknown => 1,
+    };
+    32 + w.parts().iter().map(one).sum::<usize>()
 }
 
 // ---- gh ----
@@ -340,7 +389,7 @@ fn api_writes(args: &[Word], sure: bool) -> bool {
         let clear = |f: &&Flag| f.value.as_ref().is_some_and(|v| v.text().is_some());
         return methods.iter().any(|f| clear(f) && !reads(f.value.as_ref()));
     }
-    if hidden_flag(&list, &rest) {
+    if hidden_flag(args, API_VALUED, rest.len()) {
         return true;
     }
     let fields = list
@@ -535,7 +584,7 @@ impl Git {
             "config" => option(rest, "-f", "--file"),
             "worktree" => after(1),
             "clone" | "init" => {
-                let (_, places) = flags(rest, CLONE_VALUED);
+                let (_, places) = flags(&spelled(rest, CLONE_VALUED), CLONE_VALUED);
                 let from = usize::from(sub == "clone");
                 let mut out = option(rest, "", "--separate-git-dir");
                 out.extend(places.into_iter().skip(from).next_back());
@@ -548,20 +597,6 @@ impl Git {
             _ => option(rest, "", "--output"),
         }
     }
-}
-
-/// 長選項的縮寫換成全名（`--fil x` → `--file x`），後面的值才接得上。
-fn spelled(args: &[Word], longs: &[&str]) -> Vec<Word> {
-    let one = |w: &Word| {
-        let head = w.starts();
-        let name = head.split('=').next().unwrap_or_default();
-        let full = longs.iter().find(|full| short_for(name, full));
-        match full.filter(|_| !longs.contains(&name)) {
-            Some(full) => Word::new(full).join("", &w.after(name).unwrap_or_default()),
-            None => w.clone(),
-        }
-    };
-    args.iter().map(one).collect()
 }
 
 /// 某個帶路徑的選項給的每個值：`-o x`、`-ox`、`--output x`、`--output=x`（縮寫也認）。
@@ -628,7 +663,10 @@ enum Setting {
 
 /// `git config` 這次是讀還是寫；新寫法（`config set 鍵 值`）與舊寫法（`config 鍵 值`）都認。
 fn setting(rest: &[Word]) -> Setting {
-    let (list, words) = flags(&spelled(rest, CONFIG_LONG), CONFIG_VALUED);
+    let (list, words) = flags(
+        &spelled(rest, &[CONFIG_LONG, CONFIG_VALUED].concat()),
+        CONFIG_VALUED,
+    );
     let has = |names: &[&str]| list.iter().any(|f| names.contains(&f.name.as_str()));
     let first = words.first().and_then(Word::text).unwrap_or_default();
     let get = list.iter().any(|f| f.name.starts_with("--get"));
@@ -684,30 +722,24 @@ fn flat(w: &Word) -> String {
     w.parts().iter().map(one).collect()
 }
 
-/// `gh` 會改到的資料夾：`gh pr checkout`、`gh co` 換所在資料夾的分支，`gh repo clone` 下載到指定的地方。
-fn gh_places(call: &Call, ctx: &Context) -> Vec<Word> {
-    let none = Vec::new;
-    let Some((top, rest)) = gh_next(&call.args) else {
-        return none();
-    };
-    let here = call.run.dirs.to_vec();
+/// 會改到所在資料夾的 `gh`（換分支、下載），與它另外指定的目的地；別的回 `None`。
+fn gh_targets(call: &Call) -> Option<Vec<Word>> {
+    let (top, rest) = gh_next(&call.args)?;
     if call.sure && top.is("co") {
-        return here;
+        return Some(Vec::new());
     }
-    let Some((sub, rest)) = gh_next(rest) else {
-        return none();
-    };
+    let (sub, rest) = gh_next(rest)?;
     if top.is("pr") && sub.is("checkout") {
-        return here;
+        return Some(Vec::new());
     }
-    if !(top.is("repo") && sub.is("clone")) {
-        return none();
+    if !((top.is("repo") || top.is("gist")) && sub.is("clone")) {
+        return None;
     }
-    let mut out = here;
     // `gh repo clone 誰/哪個 [資料夾] [-- git 的選項]`。
-    let own = rest.iter().take_while(|w| !w.is("--"));
-    if let Some(to) = own.filter(|w| !w.starts().starts_with('-')).nth(1) {
-        out.extend(to.paths(call.run, &ctx.home));
-    }
-    out
+    let end = rest.iter().position(|w| w.is("--")).unwrap_or(rest.len());
+    let (_, own) = flags(&rest[..end], &["-u", "--upstream-remote-name"]);
+    let git = rest.get(end + 1..).unwrap_or_default();
+    let mut out: Vec<Word> = own.into_iter().skip(1).chain(git.iter().cloned()).collect();
+    out.extend(option(git, "", "--separate-git-dir"));
+    Some(out)
 }

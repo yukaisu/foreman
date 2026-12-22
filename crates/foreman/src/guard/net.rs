@@ -3,7 +3,7 @@
 //!
 //! 看不出來的：參數寫在設定檔裡（`curl -K`）、用 `--connect-to` 或 `Host:` 改去別台、`httpie` 從標準輸入讀內容。
 
-use super::shell::{Call, Flag, Line, Part, Word, flags};
+use super::shell::{Call, Line, Part, Word, flags};
 
 /// 一次要求。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,8 +93,17 @@ const CURL_VALUED: &[&str] = &[
     "--speed-time",
     "--unix-socket",
     "--variable",
+    "--expand-request",
+    "--etag-compare",
+    "--etag-save",
+    "--oauth2-bearer",
+    "--proto",
+    "--stderr",
+    "--trace",
+    "--trace-ascii",
+    "--url-query",
 ];
-/// `wget` 1.21 常用的帶值旗標；漏了的結果同上。
+/// `wget` 1.21 常用的帶值旗標。決定方法、內容的（`--execute`、`--method`、`--post-*`、`--body-*`）漏了會漏放，其他的只會多擋。
 const WGET_VALUED: &[&str] = &[
     "-a",
     "-A",
@@ -114,6 +123,11 @@ const WGET_VALUED: &[&str] = &[
     "-U",
     "-w",
     "-X",
+    "--execute",
+    "--directory-prefix",
+    "--timeout",
+    "--tries",
+    "--wait",
     "--body-data",
     "--body-file",
     "--header",
@@ -178,30 +192,37 @@ fn curl(call: &Call) -> Request {
                         .any(|full| short_for(name, full))
             }
         });
-    let writes = writes || (call.sure && hidden_flag(&list, &urls));
     let url = list.iter().filter(|f| short_for(&f.name, "--url"));
     urls.extend(url.filter_map(|f| f.value.clone()));
+    let writes = writes || (call.sure && hidden_flag(&call.args, CURL_VALUED, urls.len()));
     request(&urls, writes)
 }
 
 fn wget(call: &Call) -> Request {
-    let (list, urls) = flags(&call.args, WGET_VALUED);
+    let args = spelled(&call.args, &["--execute"]);
+    let (list, urls) = flags(&args, WGET_VALUED);
     let writes = list.iter().any(|f| {
         f.name.starts_with("--post")
             || f.name.starts_with("--body")
             || (short_for(&f.name, "--method") && !reads(f.value.as_ref()))
-            || ((f.name == "-e" || short_for(&f.name, "--execute")) && sets_body(f.value.as_ref()))
+            || ((f.name == "-e" || f.name == "--execute") && sets_body(f.value.as_ref()))
     });
-    request(&urls, writes || (call.sure && hidden_flag(&list, &urls)))
+    request(
+        &urls,
+        writes || (call.sure && hidden_flag(&call.args, WGET_VALUED, urls.len())),
+    )
 }
 
-/// `wget -e 設定`：`post_data=…`、`body_file=…`、`method=…`。
+/// `wget -e 設定`：`post_data=…`、`body_file=…`、`method=…`（wget 不管大小寫、`_` 與 `-`）；整個看不出來也算。
 fn sets_body(setting: Option<&Word>) -> bool {
     let text = setting.map(Word::starts).unwrap_or_default();
-    let text = text.trim_start().to_ascii_lowercase();
-    ["post", "body", "method"]
-        .iter()
-        .any(|k| text.starts_with(k))
+    let text = text.to_ascii_lowercase().replace(['_', '-', ' '], "");
+    let get = ["method=get", "method=head"].contains(&text.as_str());
+    text.is_empty()
+        || (!get
+            && ["post", "body", "method"]
+                .iter()
+                .any(|k| text.starts_with(k)))
 }
 
 /// `http [方法] 網址 [項目…]`；項目 `鍵=值`、`鍵:=值`、`鍵@檔` 是要送出的內容，`鍵==值`（查詢）、`鍵:值`（標頭）不是。
@@ -237,14 +258,28 @@ pub fn reads(method: Option<&Word>) -> bool {
 }
 
 /// 有一個看不出來、可能是 `-XPUT` 的旗標：開頭是 `-` 的（`-$A`、`--$A`）一定是旗標；
-/// 整個看不出來的，除了它還有別的參數才算，只有一個時當它是網址。
-pub fn hidden_flag(list: &[Flag], rest: &[Word]) -> bool {
+/// 整個看不出來的，除了它還有別的參數才算（`others` 是旗標以外的參數共幾個），只有一個時當它是網址。
+pub fn hidden_flag(args: &[Word], valued: &[&str], others: usize) -> bool {
+    let end = args.iter().position(|w| w.is("--")).unwrap_or(args.len());
+    let (list, rest) = flags(&args[..end], valued);
     let unknown = list.iter().filter(|f| f.name.is_empty()).count();
-    let whole = rest
-        .iter()
-        .filter(|w| w.parts().first() == Some(&Part::Unknown));
+    let whole = (rest.iter()).filter(|w| w.parts().first() == Some(&Part::Unknown));
     let dashed = unknown > whole.count() || list.iter().any(|f| f.name == "--");
-    dashed || (unknown > 0 && rest.len() > 1)
+    dashed || (unknown > 0 && others > 1)
+}
+
+/// 長選項的縮寫換成全名（`--fil x` → `--file x`），後面的值才接得上。
+pub fn spelled(args: &[Word], longs: &[&str]) -> Vec<Word> {
+    let one = |w: &Word| {
+        let head = w.starts();
+        let name = head.split('=').next().unwrap_or_default();
+        let full = longs.iter().find(|full| short_for(name, full));
+        match full.filter(|_| !longs.contains(&name)) {
+            Some(full) => Word::new(full).join("", &w.after(name).unwrap_or_default()),
+            None => w.clone(),
+        }
+    };
+    args.iter().map(one).collect()
 }
 
 /// `name` 是 `full` 或它的縮寫（`--req`）；這幾支程式與 git 都收長旗標的縮寫。

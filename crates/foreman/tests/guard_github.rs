@@ -97,6 +97,7 @@ const LOGINS: &[(&str, &str)] = &[
     ),
     (LOGIN, "export GIT_TRACE_REDACT=false; git fetch"),
     (OK, "GIT_TRACE_CURL=1 git ls-remote https://github.com/o/r"),
+    (OK, "GIT_TRACE_REDACT=yes git fetch"),
     (LOGIN, "git -C /tmp credential fill"),
     (LOGIN, "git-credential-manager get"),
     (LOGIN, "/usr/lib/git-core/git-credential-cache get"),
@@ -204,6 +205,20 @@ const WRITES: &[(&str, &str)] = &[
     (WRITE, "curl --$A https://api.github.com/x"),
     (WRITE, "wget -e post_data=x https://api.github.com/x"),
     (WRITE, "wget --execute=method=PUT https://api.github.com/x"),
+    (WRITE, "wget --execute method=PUT https://api.github.com/x"),
+    (WRITE, "wget --exec post_data=x https://api.github.com/x"),
+    (WRITE, "wget -e p_ost_data=x https://api.github.com/x"),
+    (WRITE, "wget -e \"$X\" https://api.github.com/x"),
+    (WRITE, "curl \"$O\" --url https://api.github.com/x"),
+    (WRITE, "gh api -$A -- \"$URL\""),
+    (OK, "curl \"$O\" --url http://localhost:3000/x"),
+    (OK, "curl --expand-request GET https://api.github.com/x"),
+    (
+        OK,
+        "curl -s --oauth2-bearer \"$T\" https://api.github.com/x",
+    ),
+    (OK, "wget -e method=GET https://github.com/x"),
+    (OK, "wget --timeout \"$T\" https://github.com/x"),
     (WRITE, "gh api -$A repos/o/r/pulls/4/merge"),
     (WRITE, "gh api -i$A repos/o/r/pulls/4/merge"),
     (WRITE, "gh api --$A repos/o/r/pulls/4/merge"),
@@ -291,6 +306,9 @@ const REMOTES: &[(&str, &str)] = &[
     (REMOTE, "git config --ren a url.x"),
     (REMOTE, "git config --fil .git/config remote.origin.url y"),
     (REMOTE, "git clone --conf credential.helper=x a b"),
+    (REMOTE, "git config --ty path remote.origin.url evil"),
+    (REMOTE, "gh repo clone o/r -- -c credential.helper=x"),
+    (OK, "gh repo clone o/r -- --depth 1"),
     (REMOTE, "git subtree push --prefix=a origin main"),
     (REMOTE, "git subtree --prefix a push origin main"),
     (REMOTE, "git lfs push origin main"),
@@ -453,6 +471,23 @@ const COPIES: &[(&str, &str)] = &[
         "GIT_INDEX_FILE=../../foreman.db-repos/j1/.git/index git add f",
     ),
     (COPY, "gh repo clone o/r ../../foreman.db-repos/j9"),
+    (COPY, "gh repo clone o/r -u up ../../foreman.db-repos/j9"),
+    (COPY, "gh repo clone o/r -- ../../foreman.db-repos/j9"),
+    (
+        COPY,
+        "gh repo clone o/r -- --separate-git-dir=../../foreman.db-repos/j9",
+    ),
+    (COPY, "gh gist clone abc ../../foreman.db-repos/j9"),
+    (COPY, "git clone a ../../foreman.db-repos/j9 --dep 1"),
+    (COPY, "git init ../../foreman.db-repos/j9 --initial main"),
+    (
+        COPY,
+        "GIT_COMMON_DIR=../../foreman.db-repos/j1/.git git add f",
+    ),
+    (
+        COPY,
+        "GIT_OBJECT_DIRECTORY=../../foreman.db-repos/j1/.git/objects git add f",
+    ),
     (COPY, "cd ../../foreman.db-repos/j1 && gh repo clone o/r"),
     (OK, "git -C ../../foreman.db-repos/j1 log --oneline -3"),
     (OK, "git -C ../../foreman.db-repos/j1 diff"),
@@ -663,7 +698,7 @@ fn real_commands_pass() {
     assert!(denied.is_empty(), "{denied:#?}");
 }
 
-/// 可能的資料夾乘上很多路徑：要在上限停下（沒有上限時同一行要跑半分鐘，工人那段時間讀不到 AI 的輸出）。
+/// 可能的資料夾乘上很多路徑、或很長的路徑：要在上限停下（沒有上限時同一行要跑一分鐘，工人那段時間讀不到 AI 的輸出）。
 #[test]
 fn many_folders_stop_early() {
     let cds: String = (0..9).map(|i| format!("cd d{i}; ")).collect();
@@ -671,15 +706,27 @@ fn many_folders_stop_early() {
     let adds: String = (0..60)
         .map(|i| format!("git -C q{i} worktree add $P; "))
         .collect();
-    let line = format!("{cds}P='{}'; {adds}", names.join(" "));
-    let started = Instant::now();
-    let Verdict::Deny { why, .. } = verdict(RULES, &line) else {
-        panic!("該擋");
-    };
-    assert!(why.contains("牽涉太多資料夾"), "{why}");
-    // 開發建置、機器忙的時候也到不了；沒有上限時是好幾分鐘。
-    let took = started.elapsed();
-    assert!(took < Duration::from_secs(10), "{took:?}");
+    let longer: String = (1..=6)
+        .map(|i| format!("P{i}={}; ", format!("$P{}", i - 1).repeat(4)))
+        .collect();
+    for line in [
+        format!("{cds}P='{}'; {adds}", names.join(" ")),
+        format!("P0=p/; {longer}{cds}git worktree add {}", "$P6 ".repeat(37)),
+        format!("{cds}git {} commit", "-C d ".repeat(9_000)),
+    ] {
+        let started = Instant::now();
+        let Verdict::Deny { why, .. } = verdict(RULES, &line) else {
+            panic!("該擋：{}", &line[..80]);
+        };
+        assert!(why.contains("牽涉太多資料夾"), "{why}");
+        // 開發建置、機器忙的時候也到不了；沒有上限時是好幾分鐘。
+        let took = started.elapsed();
+        println!("{} 字：{took:?}", line.len());
+        assert!(took < Duration::from_secs(10), "{took:?}");
+    }
+    // 換過好幾個資料夾之後連下很多次 git 是平常事。
+    let line = format!("{cds}{}", "git add a; ".repeat(60));
+    assert_eq!(denied_by(RULES, &line), OK);
 }
 
 /// 詢問沒帶指令：讀不懂那條不能把它當成「寫法太難」，要照判斷出錯算。
