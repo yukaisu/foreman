@@ -259,6 +259,9 @@ fn each_situation_lands_where_it_should() {
         ("upgrade_back", "this_week", "needs_you", "approve_plan", "-"),
         ("upgrade_unsure", "this_week", "needs_you", "approve_plan", "-"),
         ("upgrade_skipped", "this_week", "failed", "unreadable", "-"),
+        ("merge_unpressed", "this_week", "failed", "failed", "-"),
+        ("merge_outside", "this_week", "needs_you", "merge", "-"),
+        ("merge_other", "this_week", "failed", "failed", "-"),
     ];
     // 停在先看那關的改版工作只出改版報告，不列進總表。
     let up = &w.ids["upgrade"];

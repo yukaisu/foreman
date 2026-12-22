@@ -5,7 +5,8 @@
 //! 2. 已經合併：合的那一版在你同意的清單裡、就是資料檔記的那一版、或是自己併主分支做出的那一版（合完、交回之前被砍）→ 過；
 //!    都不是 → 停下。被關掉 → 停下。
 //! 3. 還開著、派工單裡卻沒有你同意的版本（`approved`：按〔合併〕時看到的、〔先同意合併〕勾著時的、程式併主分支後推的）
-//!    → 停下請你到網頁按。用 `foreman job approve` 核准合併那一關不會記下你看到哪一版，所以走到這裡會停；不算退回次數。
+//!    → 停下請你到網頁按（原因用 `NOT_PRESSED` 開頭，網頁認它給〔合併〕）；不算退回次數。標了 `ask = "merge"` 的關卡
+//!    指令核准在收的當下就擋（`store/apply.rs` 的 `unseen_merge`），會走到這裡的是關卡沒標的表與換版前就卡住的工作。
 //!    `mergeable` 是 `UNKNOWN` → GitHub 還在算，等一下再查。
 //! 4. `at` 不算你同意的（你按完之後又有人推了）→ 不過，照步驟表退回等 CI，原因寫兩個版本號，
 //!    同一筆把 PR 那一版記成新的、狀態改回檢查中：新那一版的 CI 綠了、你重按之後才合。
@@ -37,8 +38,8 @@ use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};
 use super::push::remote_head;
 use super::wait_ci::{Ci, judge};
 use super::{
-    CHECKING, Ctx, MERGED, Step, broken, fetch_branch, gh_json, gh_ok, have, is_ancestor,
-    merged_elsewhere, need, passed, retrying, short,
+    CHECKING, Ctx, MERGED, NOT_PRESSED, Step, broken, fetch_branch, gh_json, gh_ok, have,
+    is_ancestor, merged_elsewhere, need, passed, retrying, short,
 };
 use crate::outbound::{self, Sent};
 use crate::worker::run::now_ms;
@@ -144,7 +145,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         }
         if approved.is_empty() {
             return Ok(Step::done(broken(format!(
-                "沒有你在網頁按〔合併〕的紀錄（用指令核准不會記下你看到的是哪一版），請到新首頁的工作面板按〔合併〕；PR #{}",
+                "{NOT_PRESSED}，不知道你看過的是哪一版，所以先不合：在新首頁這件的面板按〔合併〕就會接著合；PR #{}",
                 pr.number
             ))));
         }
