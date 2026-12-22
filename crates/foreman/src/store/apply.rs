@@ -3124,7 +3124,7 @@ pub(super) fn write_you(
     Ok(conn.last_insert_rowid())
 }
 
-/// 記一次執行讀到的、AI 說的、在做什麼。讀到只填還沒送到、是這件工作你說的那幾句（填過的不動：第一次讀到算數）；
+/// 記一次執行讀到的、AI 說的、在做什麼、被擋下的（同一行只寫一次）。讀到只填還沒送到、是這件工作你說的那幾句（填過的不動：第一次讀到算數）；
 /// AI 說的同一段只寫一次；在做什麼只寫還沒結束、跟上次不同的那一列。都不碰 `jobs`。
 pub(super) fn write_run(
     conn: &Connection,
@@ -3154,6 +3154,24 @@ pub(super) fn write_run(
             "UPDATE runs SET doing = ?1 WHERE job_id = ?2 AND run = ?3 AND ended_at IS NULL \
              AND doing IS NOT ?1",
             params![doing, job, run],
+        )?;
+    }
+    for d in &c.denied {
+        conn.execute(
+            "INSERT OR IGNORE INTO denials (job_id, run, n, at, tool, what, layer, by, rule, why) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                job,
+                run,
+                sql_int(d.n)?,
+                d.at,
+                d.tool,
+                d.what,
+                d.layer,
+                d.by,
+                d.rule,
+                d.why
+            ],
         )?;
     }
     Ok(())

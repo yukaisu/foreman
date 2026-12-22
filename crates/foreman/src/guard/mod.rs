@@ -57,6 +57,16 @@ pub enum Layer {
     ClaudeCode,
 }
 
+impl Layer {
+    /// 紀錄與資料檔裡寫的字（跟 serde 寫的一樣，tests/guard_judge.rs 比著）。
+    pub fn word(self) -> &'static str {
+        match self {
+            Layer::List => "list",
+            Layer::ClaudeCode => "claude_code",
+        }
+    }
+}
+
 /// 判的結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
@@ -214,7 +224,13 @@ pub struct AskLine {
     pub layer: Option<Layer>,
     pub rule: Option<String>,
     pub why: Option<String>,
+    /// `layer` 是 `claude_code` 時再細分是它的哪一層擋的（`BY_AUTO_MODE`）；分不出來是空的，不寫出去。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }
+
+/// `AskLine::by`：Claude Code 的模型判斷（auto 模式）擋的。
+pub const BY_AUTO_MODE: &str = "auto_mode";
 
 impl AskLine {
     /// 照一次判的結果組一行（`n`、`at` 由寫的一方填）。
@@ -236,6 +252,7 @@ impl AskLine {
             layer,
             rule,
             why,
+            by: None,
         }
     }
 }
@@ -335,18 +352,45 @@ pub fn append_ask(dir: &Path, line: &AskLine) -> std::io::Result<()> {
 /// 讀 `asks.jsonl` 每一行。沒換行結尾的最後一行是還在寫的，不算；其他讀不懂的行回錯（寫明第幾行）。檔不在是空的。
 /// 同一個 `tool_use_id` 可以有好幾行，以最後一行為準（由讀的一方取）。
 pub fn read_asks(dir: &Path) -> Result<Vec<AskLine>, String> {
-    let text = match std::fs::read_to_string(dir.join(ASKS_FILE)) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+    let (good, bad) = read_asks_each(dir)?;
+    match bad.into_iter().next() {
+        Some(why) => Err(why),
+        None => Ok(good.into_iter().map(|(_, a)| a).collect()),
+    }
+}
+
+/// 讀得懂的每一行（帶它是檔裡第幾行，從 1 數），與讀不懂的每一行的原因：壞一行不連累其他行（巡查用）。
+pub type EachAsk = (Vec<(u64, AskLine)>, Vec<String>);
+
+/// 同 `read_asks`，但讀不懂的行另外回、不擋其他行；整個檔讀不到才回錯。
+pub fn read_asks_each(dir: &Path) -> Result<EachAsk, String> {
+    let bytes = match std::fs::read(dir.join(ASKS_FILE)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(EachAsk::default()),
         Err(e) => return Err(format!("讀不到 {ASKS_FILE}：{e}")),
     };
-    let done = text.rfind('\n').map_or("", |end| &text[..end]);
-    done.lines()
-        .enumerate()
-        .filter(|(_, l)| !l.trim().is_empty())
-        .map(|(i, l)| {
-            serde_json::from_str(l).map_err(|e| format!("{ASKS_FILE} 第 {} 行讀不懂：{e}", i + 1))
-        })
+    let done = bytes.iter().rposition(|b| *b == b'\n').unwrap_or(0);
+    let (mut good, mut bad) = EachAsk::default();
+    for (n, line) in (1u64..).zip(bytes[..done].split(|b| *b == b'\n')) {
+        if line.trim_ascii().is_empty() {
+            continue;
+        }
+        match serde_json::from_slice(line) {
+            Ok(ask) => good.push((n, ask)),
+            Err(e) => bad.push(format!("{ASKS_FILE} 第 {n} 行讀不懂：{e}")),
+        }
+    }
+    Ok((good, bad))
+}
+
+/// 挑出擋下的（要寫進資料檔的那幾筆），行數照給的。同一個動作（`tool_use_id` 一樣、不是空的）擋過好幾次只留第一筆：
+/// 清單擋過、工人重起後 Claude Code 的結果行又列一次時，算清單擋的。
+pub fn denials(asks: &[(u64, AskLine)]) -> Vec<(u64, &AskLine)> {
+    let mut seen = std::collections::BTreeSet::new();
+    asks.iter()
+        .filter(|(_, a)| a.verdict == "deny")
+        .filter(|(_, a)| a.tool_use_id.is_empty() || seen.insert(a.tool_use_id.as_str()))
+        .map(|(n, a)| (*n, a))
         .collect()
 }
 

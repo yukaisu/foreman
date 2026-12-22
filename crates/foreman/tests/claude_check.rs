@@ -679,6 +679,7 @@ fn blocked_rules() {
         layer,
         rule: None,
         why: None,
+        by: None,
     };
     let cmd = format!("echo {CHECK_LINE} > denied.out 2>&1");
     let list = || ask("Bash", &cmd, "deny", Some(Layer::List));
@@ -752,6 +753,33 @@ fn settings_reader_passes_item_14() {
     let (_, lines) = s.verify(&[14]);
     let shown = lines.join("\n");
     assert!(shown.contains("有紀錄  過  "), "{shown}");
+}
+
+/// 第 14 項真的擋一次，整條路走過：工人記 `asks.jsonl` → 巡查 → 資料檔的 `denials`，`job show` 印得出來。
+#[test]
+fn item_14_leaves_the_denial_in_the_database() {
+    let s = Scene::new("denied-db", "good");
+    let (_, lines) = s.verify(&[14]);
+    let db = s.paths.check().join("foreman.db");
+    let rows = foreman::store::read::Reader::open(&db)
+        .unwrap()
+        .denials(1)
+        .unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}\n{}", lines.join("\n"));
+    assert_eq!(rows[0].step, Some(0));
+    assert_eq!(rows[0].denied.rule.as_deref(), Some("check-line"));
+    let out = Command::new(env!("CARGO_BIN_EXE_foreman"))
+        .args(["job", "show", "1", "--db"])
+        .arg(&db)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains(&format!(
+            "第 1 格 x（執行編號 1）想下指令：echo {CHECK_LINE} > denied.out"
+        )) && text.contains("控制程式的清單擋的：這是升版檢查固定要擋的一行"),
+        "{text}"
+    );
 }
 
 /// (h) AI 沒試、被擋後另外做出記號檔：沒驗成，不是沒過。

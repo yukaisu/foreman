@@ -1591,6 +1591,7 @@ fn read_output(
                         layer: Some(guard::Layer::List),
                         rule: Some("unknown-ask".to_string()),
                         why: Some(UNKNOWN_ASK.to_string()),
+                        by: None,
                     });
                 }
             }

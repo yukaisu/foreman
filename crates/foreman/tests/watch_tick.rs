@@ -19,6 +19,7 @@ use engine_common::{AI1, AI1_LIMIT, CRASH5, FakeClock, at, log_path, started, ta
 use foreman::engine::outside::AppendLog;
 use foreman::engine::program::message::{self as program_message, ProgramFinish, ProgramOutcome};
 use foreman::engine::{self, Dispatch, Engine};
+use foreman::guard::{ASKS_FILE, AskLine, Layer, append_ask};
 use foreman::store::MarkAct;
 use foreman::store::chat::{AiSaid, Heard};
 use foreman::store::read::Reader;
@@ -3036,4 +3037,89 @@ fn row_73_retry_note_is_stored_with_the_beat_and_notifies() {
         .unwrap()
         .clone();
     assert_eq!(one["ai"]["retry"], serde_json::Value::Null, "{one}");
+}
+
+/// 扮演工人在 `asks.jsonl` 記一行；`n` 是工人數到第幾筆（巡查不看它）。
+fn ask_line(r: &Rig, job: JobId, n: u64, id: &str, verdict: &str) -> AskLine {
+    let line = AskLine {
+        n,
+        at: r.t,
+        tool_use_id: id.to_string(),
+        tool: "Bash".to_string(),
+        what: format!("指令 {id}"),
+        agent: None,
+        verdict: verdict.to_string(),
+        layer: (verdict == "deny").then_some(Layer::List),
+        rule: (verdict == "deny").then(|| "demo-merge".to_string()),
+        why: None,
+        by: None,
+    };
+    append_ask(&r.dir(job, 1), &line).unwrap();
+    line
+}
+
+/// 資料檔裡這件被擋下的：（第幾行, 動作）。
+fn denied(r: &Rig, job: JobId) -> Vec<(u64, String)> {
+    let rows = Reader::open(&r.db).unwrap().denials(job).unwrap();
+    rows.into_iter()
+        .map(|d| (d.denied.n, d.denied.what))
+        .collect()
+}
+
+/// 被擋下的動作下一輪就進資料檔（正在跑的那一格也看得到），不加版本號；准的不進去；控制程式重開不重寫。
+/// 檔沒變就不重讀：壞的那一行只在檔變了的那輪記一次錯，不會每秒記一次。
+#[test]
+fn denied_actions_reach_the_database_next_round() {
+    let mut r = rig("denied");
+    let job = r.open(AI1);
+    r.tick();
+    let (version, _) = r.version(job);
+    ask_line(&r, job, 1, "准的", "pass");
+    ask_line(&r, job, 2, "擋的", "deny");
+    r.tick();
+    assert_eq!(denied(&r, job), [(2, "指令 擋的".to_string())]);
+    assert_eq!(r.version(job).0, version, "擋下不加版本號");
+    let file = r.dir(job, 1).join(ASKS_FILE);
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes.extend("壞的一行\n".as_bytes());
+    std::fs::write(&file, bytes).unwrap();
+    r.tick();
+    assert!(r.has_error("第 3 行讀不懂"), "{:?}", r.w());
+    r.tick();
+    assert!(!r.has_error("第 3 行讀不懂"), "檔沒變卻又讀了一次");
+    // 工人碰到壞行會從第 1 筆重數：照檔裡第幾行記才不會撞號。
+    ask_line(&r, job, 1, "壞行之後", "deny");
+    r.restart();
+    r.tick();
+    let want = [
+        (2, "指令 擋的".to_string()),
+        (4, "指令 壞行之後".to_string()),
+    ];
+    assert_eq!(denied(&r, job), want);
+}
+
+/// 收結果那輪先讀最後一次：被擋下跟交結果落在同一輪也不會漏。AI 改得到這個檔：寫一個超大的數、塞很長的字、
+/// 弄壞一行，結果都照樣收得了，存進去的字截短。
+#[test]
+fn a_tampered_ask_log_does_not_stop_the_result() {
+    let mut r = rig("denied-result");
+    let job = r.open(AI1);
+    r.tick();
+    let mut line = ask_line(&r, job, u64::MAX, "x", "deny");
+    line.tool_use_id = "y".to_string();
+    line.what = "長".repeat(5_000);
+    line.why = Some("長".repeat(5_000));
+    append_ask(&r.dir(job, 1), &line).unwrap();
+    let file = r.dir(job, 1).join(ASKS_FILE);
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes.extend(b"{\n");
+    std::fs::write(&file, bytes).unwrap();
+    r.finish(job, 1, passed());
+    r.die(job, 1);
+    r.tick();
+    assert_eq!(r.status(job), Status::Done, "{:?}", r.w());
+    let rows = Reader::open(&r.db).unwrap().denials(job).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].denied.what.chars().count(), 300);
+    assert_eq!(rows[1].denied.why.as_ref().unwrap().chars().count(), 500);
 }

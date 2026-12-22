@@ -86,6 +86,7 @@ use crate::engine::program::workspace::{CLEANUP, NEEDS_WORKSPACE};
 use crate::engine::{self, Dispatch, Hand};
 use crate::guard::GuardSpec;
 use crate::store::chat::RunChat;
+use crate::store::denials::Denied;
 use crate::store::read::Reader;
 use crate::store::said::{CheckSaid, Gave, Handed, Said, checks_words_of};
 use crate::store::writer::Handle;
@@ -511,6 +512,33 @@ struct ChatKept {
     heard: BTreeSet<i64>,
     said_n: u64,
     doing: Option<String>,
+    /// `asks.jsonl` 看過的大小：一樣就不重讀（每秒一輪，AI 一格可以問上千次）。
+    asks_len: u64,
+    /// 這次讀的時候的大小；讀到新的擋下時，等寫進資料檔才搬進 `asks_len`（寫不進去下一輪再讀）。
+    asks_read: u64,
+    /// 記過的擋下最後一筆是檔裡第幾行。
+    denied_n: u64,
+}
+
+/// 擋下的紀錄每一欄最多幾個字：AI 改得到 `asks.jsonl`，不讓它塞爆資料檔。前三個是名字、動作、原因。
+const DENIED_NAME: usize = 60;
+const DENIED_WHAT: usize = 300;
+const DENIED_WHY: usize = 500;
+
+/// 一筆擋下從 `asks.jsonl` 的樣子換成資料檔的一列。
+fn denied_row(n: u64, a: &crate::guard::AskLine) -> Denied {
+    let cut = |s: &str, max: usize| s.chars().take(max).collect::<String>();
+    let some = |s: &Option<String>, max| s.as_deref().map(|s| cut(s, max));
+    Denied {
+        n,
+        at: a.at,
+        tool: cut(&a.tool, DENIED_NAME),
+        what: cut(&a.what, DENIED_WHAT),
+        layer: a.layer.map_or("", crate::guard::Layer::word).to_string(),
+        by: some(&a.by, DENIED_NAME),
+        rule: some(&a.rule, DENIED_NAME),
+        why: some(&a.why, DENIED_WHY),
+    }
 }
 
 impl<V: Services> Watcher<V> {
@@ -2671,10 +2699,13 @@ impl<V: Services> Watcher<V> {
         }
     }
 
-    /// 工人寫的讀到（`heard.json`）、AI 說的話（`ai-said.jsonl`）、回報的在做什麼，還沒記進資料檔的那些。
+    /// 工人寫的讀到（`heard.json`）、AI 說的話（`ai-said.jsonl`）、被擋下的動作（`asks.jsonl`）、回報的在做什麼，
+    /// 還沒記進資料檔的那些。`asks.jsonl` 壞一行只少那一行（AI 改得到這個檔，不讓它一行就把整份紀錄弄不見）。
     /// 讀不懂記一筆錯、那一樣這一輪不記（工人整檔換掉、只接在後面寫，讀到一半的情況不會有）。
     fn chat_news(&mut self, job: JobId, run: u64, dir: &Path, doing: Option<String>) -> RunChat {
         let (heard, said) = (read_heard(dir), read_ai_said(dir));
+        // 大小在讀檔之前取：讀的途中長出來的，下一輪大小不同會再讀。
+        let asks_len = std::fs::metadata(dir.join(crate::guard::ASKS_FILE)).map_or(0, |m| m.len());
         let kept = self.chat_kept.entry((job, run)).or_default();
         let mut news = RunChat {
             run,
@@ -2693,6 +2724,22 @@ impl<V: Services> Watcher<V> {
         }
         if doing.is_some() && doing != kept.doing {
             news.doing = doing;
+        }
+        if asks_len != kept.asks_len {
+            match crate::guard::read_asks_each(dir) {
+                Ok((asks, bad)) => {
+                    errors.extend(bad);
+                    news.denied = (crate::guard::denials(&asks).into_iter())
+                        .filter(|(n, _)| *n > kept.denied_n)
+                        .map(|(n, a)| denied_row(n, a))
+                        .collect();
+                    kept.asks_read = asks_len;
+                    if news.denied.is_empty() {
+                        kept.asks_len = asks_len;
+                    }
+                }
+                Err(e) => errors.push(e),
+            }
         }
         for e in errors {
             self.error(format!("工作 {job} 執行 {run}：{e}"));
@@ -2718,6 +2765,10 @@ impl<V: Services> Watcher<V> {
                 kept.said_n = (news.said.iter().map(|s| s.n)).fold(kept.said_n, u64::max);
                 if news.doing.is_some() {
                     kept.doing = news.doing;
+                }
+                if let Some(last) = news.denied.last() {
+                    kept.denied_n = last.n;
+                    kept.asks_len = kept.asks_read;
                 }
                 Ok(())
             }

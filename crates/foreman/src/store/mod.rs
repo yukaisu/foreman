@@ -9,6 +9,7 @@
 
 mod apply;
 pub mod chat;
+pub mod denials;
 pub mod read;
 pub mod risk;
 pub mod said;
